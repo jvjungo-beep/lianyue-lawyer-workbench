@@ -1,18 +1,17 @@
 pageType: content
 background:
   type: solid
-  color: "$paper"
+  color: $paper
 elements:
-  # ===== Header =====
   - elementId: logo-rect
     elementType: shape
     bounds: [56, 44, 40, 40]
     shapeName: rect
-    fill: {type: solid, color: "$red"}
+    fill: {type: solid, color: $red}
   - elementId: logo-icon
     elementType: icon
     bounds: [66, 54, 20, 20]
-    iconName: "fas:scale-balanced"
+    iconName: fas:scale-balanced
     fill: {type: solid, color: "#FFFFFF"}
   - elementId: title
     elementType: text
@@ -21,7 +20,7 @@ elements:
       fontFamily: 思源宋体
       fontSize: 28
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: 连越律师工作台 · 技术架构
@@ -30,7 +29,7 @@ elements:
     bounds: [108, 82, 780, 16]
     content:
       fontSize: 11.5
-      color: "$muted"
+      color: $muted
       align: [left, middle]
       wrap: false
       text: 自研三栏 Web 前端 · dsh 智能内核 · 律所 Qwen 模型 · MinerU OCR · 本地案卷存储
@@ -39,7 +38,7 @@ elements:
     bounds: [944, 50, 280, 16]
     content:
       fontSize: 11
-      color: "$muted"
+      color: $muted
       align: [right, middle]
       wrap: false
       text: 架构随 v0.10 · 2026-11
@@ -47,14 +46,12 @@ elements:
     elementType: shape
     bounds: [56, 112, 1168, 1]
     shapeName: rect
-    fill: {type: solid, color: "$hairline"}
-
-  # ===== L1 前端层 =====
+    fill: {type: solid, color: $hairline}
   - elementId: tab1
     elementType: shape
     bounds: [56, 126, 56, 112]
     shapeName: rect
-    fill: {type: solid, color: "$dark"}
+    fill: {type: solid, color: $dark}
   - elementId: tab1-text
     elementType: text
     bounds: [56, 126, 56, 112]
@@ -69,15 +66,15 @@ elements:
     elementType: shape
     bounds: [128, 138, 360, 88]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m1-title
     elementType: text
     bounds: [142, 148, 332, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: 三栏工作台 UI · React + Vite
@@ -86,7 +83,7 @@ elements:
     bounds: [142, 168, 332, 50]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       lineHeight: 1.55
       align: [left, top]
       text: |
@@ -97,15 +94,15 @@ elements:
     elementType: shape
     bounds: [504, 138, 340, 88]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m2-title
     elementType: text
     bounds: [518, 148, 312, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: 页面体系
@@ -114,7 +111,7 @@ elements:
     bounds: [518, 168, 312, 50]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       lineHeight: 1.55
       align: [left, top]
       text: |
@@ -125,15 +122,15 @@ elements:
     elementType: shape
     bounds: [860, 138, 364, 88]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m3-title
     elementType: text
     bounds: [874, 148, 336, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: 个性化功能
@@ -142,36 +139,32 @@ elements:
     bounds: [874, 168, 336, 50]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       lineHeight: 1.55
       align: [left, top]
       text: |
         <p>连越品牌主题 · 轻量视觉风格</p>
         <p>模型与隐私二级设置 · 云端一键可断</p>
         <p>自然语言办事 · 自动区分节点 / 成果 / 办案</p>
-
-  # ===== gap L1-L2 =====
   - elementId: gap1-arrow
     elementType: icon
     bounds: [633, 242, 12, 12]
-    iconName: "fas:arrow-down"
-    fill: {type: solid, color: "$red"}
+    iconName: fas:arrow-down
+    fill: {type: solid, color: $red}
   - elementId: gap1-label
     elementType: text
     bounds: [653, 241, 220, 14]
     content:
       fontSize: 9.5
-      color: "$muted"
+      color: $muted
       align: [left, middle]
       wrap: false
       text: 页面事件 · 统一指令
-
-  # ===== L2 服务层 =====
   - elementId: tab2
     elementType: shape
     bounds: [56, 258, 56, 122]
     shapeName: rect
-    fill: {type: solid, color: "$dark"}
+    fill: {type: solid, color: $dark}
   - elementId: tab2-text
     elementType: text
     bounds: [56, 258, 56, 122]
@@ -186,15 +179,15 @@ elements:
     elementType: shape
     bounds: [128, 268, 280, 104]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m4-title
     elementType: text
     bounds: [142, 278, 252, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: 案件与材料引擎
@@ -203,7 +196,7 @@ elements:
     bounds: [142, 298, 252, 66]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       lineHeight: 1.5
       align: [left, top]
       text: |
@@ -215,15 +208,15 @@ elements:
     elementType: shape
     bounds: [424, 268, 260, 104]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m5-title
     elementType: text
     bounds: [438, 278, 232, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: 节点与提醒调度
@@ -232,7 +225,7 @@ elements:
     bounds: [438, 298, 232, 66]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       lineHeight: 1.5
       align: [left, top]
       text: |
@@ -243,15 +236,15 @@ elements:
     elementType: shape
     bounds: [700, 268, 240, 104]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m6-title
     elementType: text
     bounds: [714, 278, 212, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: 日志与审计
@@ -260,7 +253,7 @@ elements:
     bounds: [714, 298, 212, 66]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       lineHeight: 1.5
       align: [left, top]
       text: |
@@ -271,15 +264,15 @@ elements:
     elementType: shape
     bounds: [956, 268, 268, 104]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m7-title
     elementType: text
     bounds: [970, 278, 240, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: AI 编排层
@@ -288,36 +281,32 @@ elements:
     bounds: [970, 298, 240, 66]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       lineHeight: 1.5
       align: [left, top]
       text: |
         <p>dsh --profile sdk 子进程适配</p>
         <p>独立法律 MCP · 法条 / 案例检索</p>
         <p>MinerU 客户端 · 串行队列 / 自动分片</p>
-
-  # ===== gap L2-L3 =====
   - elementId: gap2-arrow
     elementType: icon
     bounds: [633, 384, 12, 12]
-    iconName: "fas:arrow-down"
-    fill: {type: solid, color: "$red"}
+    iconName: fas:arrow-down
+    fill: {type: solid, color: $red}
   - elementId: gap2-label
     elementType: text
     bounds: [653, 383, 220, 14]
     content:
       fontSize: 9.5
-      color: "$muted"
+      color: $muted
       align: [left, middle]
       wrap: false
       text: Skill 调用 · 工具执行
-
-  # ===== L3 内核层 =====
   - elementId: tab3
     elementType: shape
     bounds: [56, 400, 56, 78]
     shapeName: rect
-    fill: {type: solid, color: "$dark"}
+    fill: {type: solid, color: $dark}
   - elementId: tab3-text
     elementType: text
     bounds: [56, 400, 56, 78]
@@ -332,15 +321,15 @@ elements:
     elementType: shape
     bounds: [128, 410, 560, 62]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m8-title
     elementType: text
     bounds: [142, 418, 532, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: dsh · DeepSeek Harness 智能内核
@@ -349,7 +338,7 @@ elements:
     bounds: [142, 438, 532, 28]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       lineHeight: 1.4
       align: [left, top]
       text: |
@@ -358,15 +347,15 @@ elements:
     elementType: shape
     bounds: [704, 410, 520, 62]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m9-title
     elementType: text
     bounds: [718, 418, 492, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: 隔离运行时 · 安全红线
@@ -375,34 +364,30 @@ elements:
     bounds: [718, 438, 492, 28]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       lineHeight: 1.4
       align: [left, top]
       text: |
         <p>dsh 子进程运行于隔离运行时目录；env 删除 DEEPSEEK_BASE_URL，不触碰本机 ~/.dsh 个人配置</p>
-
-  # ===== gap L3-L4 =====
   - elementId: gap3-arrow
     elementType: icon
     bounds: [633, 481, 12, 12]
-    iconName: "fas:arrow-down"
-    fill: {type: solid, color: "$red"}
+    iconName: fas:arrow-down
+    fill: {type: solid, color: $red}
   - elementId: gap3-label
     elementType: text
     bounds: [653, 480, 220, 14]
     content:
       fontSize: 9.5
-      color: "$muted"
+      color: $muted
       align: [left, middle]
       wrap: false
       text: 文本 / 视觉模型请求
-
-  # ===== L4 模型层 =====
   - elementId: tab4
     elementType: shape
     bounds: [56, 496, 56, 112]
     shapeName: rect
-    fill: {type: solid, color: "$dark"}
+    fill: {type: solid, color: $dark}
   - elementId: tab4-text
     elementType: text
     bounds: [56, 496, 56, 112]
@@ -417,15 +402,15 @@ elements:
     elementType: shape
     bounds: [128, 506, 430, 92]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m10-title
     elementType: text
     bounds: [142, 516, 402, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: 律所 Qwen · qwen3.8-flash（私有部署）
@@ -434,7 +419,7 @@ elements:
     bounds: [142, 536, 402, 54]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       lineHeight: 1.5
       align: [left, top]
       text: |
@@ -445,15 +430,15 @@ elements:
     elementType: shape
     bounds: [574, 506, 270, 92]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m11-title
     elementType: text
     bounds: [588, 516, 242, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: 其他模型（可切换）
@@ -462,7 +447,7 @@ elements:
     bounds: [588, 536, 242, 54]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       lineHeight: 1.5
       align: [left, top]
       text: |
@@ -473,15 +458,15 @@ elements:
     elementType: shape
     bounds: [860, 506, 364, 92]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m12-title
     elementType: text
     bounds: [874, 516, 336, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: MinerU OCR 引擎 · Pro 4000
@@ -490,7 +475,7 @@ elements:
     bounds: [874, 536, 336, 54]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       lineHeight: 1.45
       align: [left, top]
       text: |
@@ -498,29 +483,25 @@ elements:
         <p>严格串行 · 同 Key 并发 = 1</p>
         <p>单任务 ≤ 20 页 / 20 MiB · 自动分片</p>
         <p>逐页任务 · 保留真实物理页码</p>
-
-  # ===== gap L4-L5 =====
   - elementId: gap4-arrow
     elementType: icon
     bounds: [633, 611, 12, 12]
-    iconName: "fas:arrow-down"
-    fill: {type: solid, color: "$red"}
+    iconName: fas:arrow-down
+    fill: {type: solid, color: $red}
   - elementId: gap4-label
     elementType: text
     bounds: [653, 610, 220, 14]
     content:
       fontSize: 9.5
-      color: "$muted"
+      color: $muted
       align: [left, middle]
       wrap: false
       text: 文件读写 · 索引更新
-
-  # ===== L5 存储层 =====
   - elementId: tab5
     elementType: shape
     bounds: [56, 626, 56, 72]
     shapeName: rect
-    fill: {type: solid, color: "$dark"}
+    fill: {type: solid, color: $dark}
   - elementId: tab5-text
     elementType: text
     bounds: [56, 626, 56, 72]
@@ -535,15 +516,15 @@ elements:
     elementType: shape
     bounds: [128, 634, 560, 56]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m13-title
     elementType: text
     bounds: [142, 642, 532, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: 真实案件目录 · 外置硬盘
@@ -552,7 +533,7 @@ elements:
     bounds: [142, 662, 532, 16]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       align: [left, middle]
       wrap: false
       text: 案卷即文件 · 关掉软件访达照常打开；六大诉讼目录双轨结构
@@ -560,15 +541,15 @@ elements:
     elementType: shape
     bounds: [704, 634, 260, 56]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m14-title
     elementType: text
     bounds: [718, 642, 232, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: SQLite 影子索引
@@ -577,7 +558,7 @@ elements:
     bounds: [718, 662, 232, 16]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       align: [left, middle]
       wrap: false
       text: 案件 / 材料 / 节点 / 任务索引
@@ -585,15 +566,15 @@ elements:
     elementType: shape
     bounds: [980, 634, 244, 56]
     shapeName: rect
-    fill: {type: solid, color: "$panel"}
-    border: {style: solid, width: 1, color: "$frame"}
+    fill: {type: solid, color: $panel}
+    border: {style: solid, width: 1, color: $frame}
   - elementId: m15-title
     elementType: text
     bounds: [994, 642, 216, 16]
     content:
       fontSize: 12.5
       bold: true
-      color: "$ink"
+      color: $ink
       align: [left, middle]
       wrap: false
       text: 日志与断点留档
@@ -602,22 +583,20 @@ elements:
     bounds: [994, 662, 216, 16]
     content:
       fontSize: 10.5
-      color: "$muted"
+      color: $muted
       align: [left, middle]
       wrap: false
       text: 操作 · AI 运行 · 实测批次
-
-  # ===== Bottom band: dynamic capabilities =====
   - elementId: band
     elementType: shape
     bounds: [56, 716, 1168, 76]
     shapeName: rect
-    fill: {type: solid, color: "$dark"}
+    fill: {type: solid, color: $dark}
   - elementId: band-accent
     elementType: shape
     bounds: [56, 716, 4, 76]
     shapeName: rect
-    fill: {type: solid, color: "$red"}
+    fill: {type: solid, color: $red}
   - elementId: band-label
     elementType: text
     bounds: [88, 716, 120, 76]
@@ -631,22 +610,22 @@ elements:
     elementType: shape
     bounds: [462, 732, 1, 44]
     shapeName: rect
-    fill: {type: solid, color: "$darkLine"}
+    fill: {type: solid, color: $darkLine}
   - elementId: band-sep2
     elementType: shape
     bounds: [710, 732, 1, 44]
     shapeName: rect
-    fill: {type: solid, color: "$darkLine"}
+    fill: {type: solid, color: $darkLine}
   - elementId: band-sep3
     elementType: shape
     bounds: [958, 732, 1, 44]
     shapeName: rect
-    fill: {type: solid, color: "$darkLine"}
+    fill: {type: solid, color: $darkLine}
   - elementId: b1-icon
     elementType: icon
     bounds: [226, 738, 18, 18]
-    iconName: "fas:arrows-rotate"
-    fill: {type: solid, color: "$redSoft"}
+    iconName: fas:arrows-rotate
+    fill: {type: solid, color: $redSoft}
   - elementId: b1-head
     elementType: text
     bounds: [252, 730, 200, 18]
@@ -662,15 +641,15 @@ elements:
     bounds: [252, 752, 200, 14]
     content:
       fontSize: 9.5
-      color: "$darkSub"
+      color: $darkSub
       align: [left, middle]
       wrap: false
       text: 识别 → 确认 → 投递 → 归档
   - elementId: b2-icon
     elementType: icon
     bounds: [474, 738, 18, 18]
-    iconName: "fas:file-pen"
-    fill: {type: solid, color: "$redSoft"}
+    iconName: fas:file-pen
+    fill: {type: solid, color: $redSoft}
   - elementId: b2-head
     elementType: text
     bounds: [500, 730, 200, 18]
@@ -686,15 +665,15 @@ elements:
     bounds: [500, 752, 200, 14]
     content:
       fontSize: 9.5
-      color: "$darkSub"
+      color: $darkSub
       align: [left, middle]
       wrap: false
       text: 操作与 AI 运行全程留痕
   - elementId: b3-icon
     elementType: icon
     bounds: [722, 738, 18, 18]
-    iconName: "fas:bell"
-    fill: {type: solid, color: "$redSoft"}
+    iconName: fas:bell
+    fill: {type: solid, color: $redSoft}
   - elementId: b3-head
     elementType: text
     bounds: [748, 730, 200, 18]
@@ -710,15 +689,15 @@ elements:
     bounds: [748, 752, 200, 14]
     content:
       fontSize: 9.5
-      color: "$darkSub"
+      color: $darkSub
       align: [left, middle]
       wrap: false
       text: 开庭 · 举证 · 上诉期，逾期标红
   - elementId: b4-icon
     elementType: icon
     bounds: [970, 738, 18, 18]
-    iconName: "fas:gauge-high"
-    fill: {type: solid, color: "$redSoft"}
+    iconName: fas:gauge-high
+    fill: {type: solid, color: $redSoft}
   - elementId: b4-head
     elementType: text
     bounds: [996, 730, 210, 18]
@@ -734,7 +713,15 @@ elements:
     bounds: [996, 752, 210, 14]
     content:
       fontSize: 9.5
-      color: "$darkSub"
+      color: $darkSub
       align: [left, middle]
       wrap: false
       text: 705 案一屏总览 · 实测在办
+  - elementId: HTPe8a
+    elementType: text
+    bounds: [363.4, 261.1, 200, 70]
+    content:
+      text: <p><span></span></p>
+      align:
+        - left
+        - top
