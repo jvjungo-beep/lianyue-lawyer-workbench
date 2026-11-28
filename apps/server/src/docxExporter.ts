@@ -36,7 +36,8 @@ export async function generateEvidenceListDocx(params: {
   const { caseId, rootPath, profile, entries } = params;
   const docTitle = params.title || '证 据 清 单';
   const ourPartyNames = profile.ourParties.map((p) => p.name).join('、') || '我方当事人';
-  const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const nowDate = new Date();
+  const todayStr = `${nowDate.getFullYear()}${String(nowDate.getMonth() + 1).padStart(2, '0')}${String(nowDate.getDate()).padStart(2, '0')}`;
 
   const cellBorder = {
     top: { style: BorderStyle.SINGLE, size: 4, color: '333333' },

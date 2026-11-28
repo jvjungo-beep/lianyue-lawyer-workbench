@@ -2,7 +2,7 @@
 cd "$(dirname "$0")"
 
 echo "=================================================="
-echo "  法枢 · 国内诉讼律师智能体工作台 (DeepSeek Harness)"
+echo "  连越 · 国内诉讼律师智能体工作台 (DeepSeek Harness)"
 echo "=================================================="
 
 # A previous build can exist while the API and UI sources have moved on.
