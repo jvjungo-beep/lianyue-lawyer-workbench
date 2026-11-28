@@ -3,7 +3,7 @@
 本项目是面向国内诉讼律师的定制智能体工作台（自研三栏 Web 前端 + DeepSeek Harness `dsh` 内核 + 独立法律 MCP + Pro 4000 MinerU 4.2.3 远程 OCR）。
 
 ## 接手必读
-1. **先读最新交接文档**：打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引，并完整阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.13.md](docs/handover/HANDOVER_v0.13.md)）。
+1. **先读最新交接文档**：打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引，并完整阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.14.md](docs/handover/HANDOVER_v0.14.md)）。
 2. **数据与安全红线**：
    - 案件文件真实存放在 `CASE_STORAGE_ROOT`（未指定时：若外置硬盘 `/Volumes/external 4t` 已挂载则用 `/Volumes/external 4t/自研harness`，否则自动回退至 `~/LitigationHarnessData`；不要把业务案卷写进代码仓库目录）。
    - 严禁将 `.env` 中的任何 API Key（DeepSeek / Qwen / MinerU）提交到文档、代码或日志中。
@@ -18,7 +18,7 @@
 ## 强制 Git 提交纪律
 1. **每一次改动完成后都必须立即执行 `git commit`，不得只在工作区保存未提交修改。** 代码、配置、脚本、文档、交接文档及规则文件均不例外。
 2. 一轮工作包含多个相互独立的改动时，应拆成多个小提交；提交信息必须统一采用**版本号 + 类型 + 中文描述**格式（例如 `v0.13 feat: ...`、`v0.13 fix: ...`、`v0.13 docs: ...`），便于在 GitHub 提交列表中直接识别版本与改动内容。
-3. 每次新增版本交接文档（`HANDOVER_vX.Y.md`）后，必须同步更新根目录 `CHANGELOG.md`，为对应提交打上带中文说明的 annotated tag（`git tag -a vX.Y -m "..."`），并执行 `git push origin main --tags` 将代码与标签一并推送远端。
+3. 每次新增版本交接文档（`HANDOVER_vX.Y.md`）后，必须同步更新根目录 `CHANGELOG.md` 与 `README.md` 的发布记录表，为对应提交打上带中文说明的 annotated tag（`git tag -a vX.Y -m "..."`），并执行 `git push origin main --tags` 将代码与标签一并推送远端。
 4. 提交前必须检查待提交清单及敏感信息。案卷、`.env`、API Key、数据库、日志、扫描结果、`node_modules`、构建产物、`.dsh-runtime` 和其他运行时文件严禁入库。
 5. 提交后必须核对 `HEAD` 与 `git status`；已配置远端时应同步执行 `git push`，推送失败必须明确报告，不得把本地提交宣称为远端已同步。
 6. 即使本轮只修改文档或 `AGENTS.md`，也必须单独提交；不得以“没有改代码”为由跳过。

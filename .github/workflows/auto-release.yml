@@ -1,0 +1,53 @@
+name: Auto Publish GitHub Releases
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-releases:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create missing GitHub Releases for version tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for tag in $(git tag -l 'v*' --sort=v:refname); do
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "Release $tag already exists, skipping."
+              continue
+            fi
+
+            annotation="$(git for-each-ref "refs/tags/$tag" --format='%(contents)')"
+            first_line="$(printf '%s\n' "$annotation" | sed -n '1p' | tr -d '\r')"
+            title="${first_line:-$tag}"
+
+            notes="$annotation"
+            if [ -z "$notes" ]; then
+              notes="发布版本 **$tag**"
+            fi
+
+            handover_file="docs/handover/HANDOVER_${tag}.md"
+            notes="${notes}
+
+---
+- 完整更新日志：[CHANGELOG.md](../../blob/main/CHANGELOG.md)"
+            if [ -f "$handover_file" ]; then
+              notes="${notes}
+- 详细交接说明：[${handover_file}](../../blob/main/${handover_file})"
+            fi
+
+            echo "Creating release for $tag..."
+            gh release create "$tag" --title "$title" --notes "$notes"
+          done

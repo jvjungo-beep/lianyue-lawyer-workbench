@@ -2,7 +2,26 @@
 
 基于 **DeepSeek Harness (`dsh`) 可选内核 + 通用 OpenAI 兼容模型运行时 + 本地 MCP + Pro 4000 MinerU 4.2.3 OCR + 自研 React 工作台** 构建的本地化诉讼办案智能体。
 
-> **版本历史**：每次迭代与详细变更说明见 [更新日志 (CHANGELOG.md)](CHANGELOG.md) 与 [交接文档索引](docs/handover/README.md)。
+## 发布记录（Releases）
+
+当前版本：**`v0.14`** · 累计迭代：**14 个版本**（`v0.1` → `v0.14`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+
+| 版本 | 日期 | 发布内容摘要 | 详细记录 |
+| :--- | :--- | :--- | :--- |
+| [**v0.14**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.14) | 2026-11-28 | 仓库主页直接展示全量 Release 版本表格，并新增 GitHub Actions 自动同步发布 Releases | [HANDOVER_v0.14.md](docs/handover/HANDOVER_v0.14.md) |
+| [**v0.13**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.13) | 2026-11-28 | 新增根目录 `CHANGELOG.md`、约定中文版本号提交格式并补齐 `v0.9`～`v0.13` 版本标签 | [HANDOVER_v0.13.md](docs/handover/HANDOVER_v0.13.md) |
+| [**v0.12**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.12) | 2026-11-28 | 分 4 批修复全量 4 项 P0 与 6 项 P1 缺陷，服务端自动化测试增至 35/35 全通过 | [HANDOVER_v0.12.md](docs/handover/HANDOVER_v0.12.md) |
+| [**v0.11**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.11) | 2026-11-28 | 新增 MinerU `/ocr` 直连 REST 备用通道与 ZIP 提取，恢复扫描 PDF OCR 可用性 | [HANDOVER_v0.11.md](docs/handover/HANDOVER_v0.11.md) |
+| [**v0.10**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.10) | 2026-11-28 | 品牌名称全量由“连月”更正为“连越”，并完成前后端全量功能缺陷排查 | [HANDOVER_v0.10.md](docs/handover/HANDOVER_v0.10.md) |
+| [**v0.9**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.9) | 2026-11-28 | 初始入库基线：复核 MinerU HTTP MCP 配置与 Bearer 鉴权，定位上游 Key 边界 | [HANDOVER_v0.9.md](docs/handover/HANDOVER_v0.9.md) |
+| **v0.8** | 2026-11-28 | 律所千问多模态切换至 Responses `input_image` + `detail: auto`，真实图片验收通过 | [HANDOVER_v0.8.md](docs/handover/HANDOVER_v0.8.md) |
+| **v0.7** | 2026-11-28 | 启用千问外网完成 705 个现存案卷全量审计，修复视觉假成功、熔断与超时并发 | [HANDOVER_v0.7.md](docs/handover/HANDOVER_v0.7.md) |
+| **v0.6** | 2026-11-28 | 自然语言事务办理：收件箱一键清空、案件检索、节点候选确认与统一指令路由 | [HANDOVER_v0.6.md](docs/handover/HANDOVER_v0.6.md) |
+| **v0.5** | 2026-11-28 | 新增律所 Qwen 内网／外网预设（`qwen3.8-flash`）与独立个人 Key | [HANDOVER_v0.5.md](docs/handover/HANDOVER_v0.5.md) |
+| **v0.4** | 2026-11-28 | 轻量极简桌面 UI 与连越品牌视觉统一，顶栏改白底并优化数据栏 | [HANDOVER_v0.4.md](docs/handover/HANDOVER_v0.4.md) |
+| **v0.3** | 2026-11-27 | 第一性原理减法整改：导航收敛为今日/案件/收件箱，单案改为概况/办案/节点/成果 | [HANDOVER_v0.3.md](docs/handover/HANDOVER_v0.3.md) |
+| **v0.2** | 2026-11-27 | 模型与隐私二级设置、真实证据定位（物理页/结构/行号）与跨案归档防错 | [HANDOVER_v0.2.md](docs/handover/HANDOVER_v0.2.md) |
+| **v0.1** | 2026-11-27 | 初版 MVP 交付：6 大诉讼目录双轨存储、`dsh` + 法律 MCP、三栏工作台与智能投递 | [HANDOVER_v0.1.md](docs/handover/HANDOVER_v0.1.md) |
 
 ## 当前核心能力
 

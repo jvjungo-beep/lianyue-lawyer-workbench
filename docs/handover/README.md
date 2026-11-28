@@ -19,6 +19,7 @@
 | **v0.11** | 2026-11-28 | MinerU 可用性修复：以同 Key 直连 `/ocr` 实测确认个人 Key 有效，客户端新增 MCP 上游鉴权失败后的 REST 自动备用通道及 ZIP Markdown 提取；27 项测试、全量构建和合成 PDF 全链路验收通过，原 MCP Worker 故障仍如实保留。 | [HANDOVER_v0.11.md](HANDOVER_v0.11.md) |
 | **v0.12** | 2026-11-28 | 分 4 批完成全部 4 项 P0 与 6 项 P1 缺陷修复（DSH 隐私硬拦截与多轮记忆、日期与指令防劫持、Word 哈希缓存、1 页 PDF/Word 跳页、设置重置、收件箱防误建及总控精准跳转），补齐测试至 35/35 全通过。 | [HANDOVER_v0.12.md](HANDOVER_v0.12.md) |
 | **v0.13** | 2026-11-28 | 完善 GitHub 版本可观测性：新增根目录 `CHANGELOG.md` 与 `README.md` 入口、约定 `AGENTS.md` 中文版本号提交与打标规范，并补齐推送 `v0.9`～`v0.13` 全部版本标签。 | [HANDOVER_v0.13.md](HANDOVER_v0.13.md) |
+| **v0.14** | 2026-11-28 | 仓库主页直接展示全量 14 个版本的 Release 记录表，并新增 `.github/workflows/auto-release.yml` 自动为推送的 `v*` 标签生成 GitHub Releases（含回填 `v0.9`～`v0.14`）。 | [HANDOVER_v0.14.md](HANDOVER_v0.14.md) |
 | **v0.13** | 2026-11-28 | 解除 `/Volumes/external 4t` 外置盘硬依赖（未挂载自动回退至 `~/LitigationHarnessData`），全新电脑无 `.env` 默认预设律所外网 Qwen，并打通 Qwen 与 MinerU 单 Key 共用及未配置 Key 引导条；全量构建与 37/37 测试通过。 | [HANDOVER_v0.13.md](HANDOVER_v0.13.md) |
 
 ## 新版交接文档编写模板（后续 Agent 请遵循）

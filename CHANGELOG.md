@@ -6,6 +6,11 @@
 
 ---
 
+## v0.14（2026-11-28）— 主页全量 Release 展示与自动发布工作流
+* 交接文档：[HANDOVER_v0.14.md](docs/handover/HANDOVER_v0.14.md)
+* 在仓库首页 `README.md` 顶部新增 **发布记录（Releases）** 板块，直接展示 `v0.1`～`v0.14` 全部 14 个版本的日期、变更摘要及 Release / 交接文档直达链接。
+* 新增 GitHub Actions 工作流 `.github/workflows/auto-release.yml`：每次推送 `v*` 标签（或手动触发）时自动为缺失 Release 的版本创建正式 GitHub Release（含历史 `v0.9`～`v0.14`），让仓库右侧边栏 **Releases** 面板实时显示。
+
 ## v0.13（2026-11-28）— GitHub 版本可观测性与发布规范完善
 * 提交规范与文档：[HANDOVER_v0.13.md](docs/handover/HANDOVER_v0.13.md)
 * 新增根目录 `CHANGELOG.md` 并在 `README.md` 顶部挂载入口，在 GitHub 首页即可直接查看全部版本演进。
