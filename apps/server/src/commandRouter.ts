@@ -11,14 +11,21 @@ export interface CaseCommandRoute {
 
 export function routeCaseCommand(input: string): CaseCommandRoute {
   const text = input.trim();
-  if (/证据(清单|目录)|案件成果|文书成果|已有成果/.test(text)) {
+  const hasAnalysisIntent = /(什么|哪些|哪里|怎么|如何|为何|为什么|是否|有没有|分析|审查|核对|梳理|总结|对比|漏洞|瑕疵|承认|回应|反驳|质证|责任分配|[？?]$)/.test(text);
+  const hasTimeSignal = /(20\d{2}[-年/.]\d{1,2}[-月/.]\d{1,2}|(?<!\d)\d{1,2}月\d{1,2}日?|今天|今日|明天|后天|大后天|(?:下|本|这)周[一二三四五六日天]|截止|期限|到期|日前|之前|上午|下午|中午|早上|晚上|\d{1,2}[点时:：]|[一二两三四五六七八九十]+[点时])/.test(text);
+  const hasCreateOrManageDeadlineIntent = /(新增|添加|记一下|记录|登记|提醒|安排|定于|将于|改为|改期|顺延|取消|办结|创建).*(节点|开庭|庭期|期限|举证|上诉|缴费|续封|查封|保全|会见|答辩期|履行期)/.test(text)
+    || /^(查看|列出).*(节点|期限)$/.test(text);
+  const hasArtifactActionIntent = /(生成|制作|导出|编制|整理|查看|打开|列出).*(证据(清单|目录)|案件成果|文书成果|已有成果)/.test(text)
+    || /^(证据(清单|目录)|案件成果|文书成果|已有成果)$/.test(text);
+
+  if (hasArtifactActionIntent && !/(对方|被告|原告|审查|核对|漏洞|瑕疵|分析|质证)/.test(text)) {
     return { kind: 'artifact', skillId: 'evidence-list', reason: '识别为案件成果或证据清单任务' };
   }
-  if (/节点|开庭|庭期|期限|截止|举证|上诉|缴费|续封|查封|保全|会见|开庭|答辩期|履行期/.test(text)) {
+  if (
+    /(节点|开庭|庭期|期限|截止|举证|上诉|缴费|续封|查封|保全|会见|答辩期|履行期)/.test(text)
+    && (hasCreateOrManageDeadlineIntent || (hasTimeSignal && !hasAnalysisIntent))
+  ) {
     return { kind: 'deadline', reason: '识别为时间、期限或程序节点任务' };
-  }
-  if (/证据目录|证据清单/.test(text)) {
-    return { kind: 'artifact', skillId: 'evidence-list', reason: '识别为证据清单成果任务' };
   }
   if (/精读|阅读|这份|这份材料|扫描件|截图/.test(text)) {
     return { kind: 'assistant', skillId: 'doc-deep-read', reason: '识别为当前材料阅读任务' };
@@ -51,10 +58,69 @@ function addDays(date: Date, days: number): Date {
 }
 
 function nextWeekday(now: Date, target: number, nextWeek: boolean): Date {
-  const current = now.getDay();
-  let delta = (target - current + 7) % 7;
-  if (delta === 0) delta = 7;
+  const currentIso = now.getDay() === 0 ? 7 : now.getDay();
+  const targetIso = target === 0 ? 7 : target;
+  if (nextWeek) {
+    return addDays(now, (7 - currentIso) + targetIso);
+  }
+  let delta = targetIso - currentIso;
+  if (delta < 0) delta += 7;
   return addDays(now, delta);
+}
+
+const CN_DIGITS: Record<string, number> = {
+  零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9
+};
+
+function parseChineseInt(raw: string): number | null {
+  if (!raw) return null;
+  if (raw === '十') return 10;
+  if (raw.includes('十')) {
+    const [tensRaw, onesRaw] = raw.split('十');
+    const tens = tensRaw ? CN_DIGITS[tensRaw] : 1;
+    const ones = onesRaw ? CN_DIGITS[onesRaw] : 0;
+    if (tens === undefined || ones === undefined) return null;
+    return tens * 10 + ones;
+  }
+  let value = 0;
+  for (const ch of raw) {
+    const d = CN_DIGITS[ch];
+    if (d === undefined) return null;
+    value = value * 10 + d;
+  }
+  return value;
+}
+
+function parseEventTime(text: string): string {
+  const adjustHour = (hour: number, period?: string): number => {
+    if (!period) return hour;
+    if ((period === '下午' || period === '晚上') && hour < 12) return hour + 12;
+    if (period === '中午' && hour >= 1 && hour <= 10) return hour + 12;
+    return hour;
+  };
+
+  const arabic = text.match(/(上午|下午|中午|早上|晚上)?\s*(\d{1,2})\s*[点时:：]\s*(\d{1,2}|半)?/);
+  if (arabic) {
+    const hour = adjustHour(Number(arabic[2]), arabic[1]);
+    const minute = arabic[3] === '半' ? 30 : Number(arabic[3] || 0);
+    if (hour <= 23 && minute <= 59) {
+      return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+    }
+  }
+
+  const chinese = text.match(/(上午|下午|中午|早上|晚上)?\s*([零一二两三四五六七八九十]{1,3})\s*[点时](?:(半)|([零一二三四五六七八九十]{1,3})分)?/);
+  if (chinese) {
+    const rawHour = parseChineseInt(chinese[2]);
+    if (rawHour !== null) {
+      const hour = adjustHour(rawHour, chinese[1]);
+      const minute = chinese[3] === '半' ? 30 : chinese[4] ? (parseChineseInt(chinese[4]) ?? 0) : 0;
+      if (hour <= 23 && minute <= 59) {
+        return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+      }
+    }
+  }
+
+  return '';
 }
 
 function inferEventType(text: string): string {
@@ -66,37 +132,52 @@ function inferEventType(text: string): string {
   return '其他';
 }
 
+function resolveCalendarDate(year: number, month: number, day: number): string | null {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const candidate = new Date(year, month - 1, day);
+  if (candidate.getFullYear() !== year || candidate.getMonth() !== month - 1 || candidate.getDate() !== day) {
+    return null;
+  }
+  return localIsoDate(candidate);
+}
+
 export function parseDeadlineByRules(input: string, now = new Date()): DeadlineDraft[] {
   const text = input.trim();
   if (!text) return [];
   let eventDate = '';
   const absolute = text.match(/(20\d{2})[-年/.](\d{1,2})[-月/.](\d{1,2})日?/);
   if (absolute) {
-    eventDate = localIsoDate(new Date(Number(absolute[1]), Number(absolute[2]) - 1, Number(absolute[3])));
-  } else if (/大后天/.test(text)) {
-    eventDate = localIsoDate(addDays(now, 3));
-  } else if (/后天/.test(text)) {
-    eventDate = localIsoDate(addDays(now, 2));
-  } else if (/明天/.test(text)) {
-    eventDate = localIsoDate(addDays(now, 1));
-  } else if (/今天|今日/.test(text)) {
-    eventDate = localIsoDate(now);
+    eventDate = resolveCalendarDate(Number(absolute[1]), Number(absolute[2]), Number(absolute[3])) || '';
   } else {
-    const week = text.match(/(下|本|这)周([一二三四五六日天])/);
-    if (week) {
-      const target = '日天'.includes(week[2]) ? 0 : '一二三四五六'.indexOf(week[2]) + 1;
-      eventDate = localIsoDate(nextWeekday(now, target, week[1] === '下'));
+    const monthDay = text.match(/(?<!\d)(\d{1,2})月(\d{1,2})日?/);
+    if (monthDay) {
+      const m = Number(monthDay[1]);
+      const d = Number(monthDay[2]);
+      const todayIso = localIsoDate(now);
+      const thisYearDate = resolveCalendarDate(now.getFullYear(), m, d);
+      if (thisYearDate && thisYearDate >= todayIso) {
+        eventDate = thisYearDate;
+      } else if (thisYearDate) {
+        eventDate = resolveCalendarDate(now.getFullYear() + 1, m, d) || '';
+      }
+    } else if (/大后天/.test(text)) {
+      eventDate = localIsoDate(addDays(now, 3));
+    } else if (/后天/.test(text)) {
+      eventDate = localIsoDate(addDays(now, 2));
+    } else if (/明天/.test(text)) {
+      eventDate = localIsoDate(addDays(now, 1));
+    } else if (/今天|今日/.test(text)) {
+      eventDate = localIsoDate(now);
+    } else {
+      const week = text.match(/(下|本|这)周([一二三四五六日天])/);
+      if (week) {
+        const target = '日天'.includes(week[2]) ? 0 : '一二三四五六'.indexOf(week[2]) + 1;
+        eventDate = localIsoDate(nextWeekday(now, target, week[1] === '下'));
+      }
     }
   }
   if (!eventDate) return [];
-  const time = text.match(/(?:上午|下午|早上|晚上)?\s*(\d{1,2})[点时:：](\d{1,2})?/);
-  let eventTime = '';
-  if (time) {
-    let hour = Number(time[1]);
-    const minute = Number(time[2] || 0);
-    if (/下午|晚上/.test(text) && hour < 12) hour += 12;
-    if (hour <= 23 && minute <= 59) eventTime = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-  }
+  const eventTime = parseEventTime(text);
   const place = text.match(/(?:在|地点[是为：]?)\s*([^，,。；;]*(?:法院|法庭|审判庭|仲裁委|看守所)[^，,。；;]*)/)?.[1]
     ?.trim()
     .replace(/(?:开庭|庭审|会见|听证)$/, '');

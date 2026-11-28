@@ -35,6 +35,43 @@ test('parses next weekday from a fixed local date', () => {
   assert.equal(drafts[0].eventTime, '09:00');
 });
 
+test('parses next weekday on Monday to the following week instead of current week', () => {
+  const monday = new Date('2026-11-30T08:00:00');
+  const nextWed = parseDeadlineByRules('下周三上午九点开庭', monday);
+  assert.equal(nextWed.length, 1);
+  assert.equal(nextWed[0].eventDate, '2026-12-09');
+  assert.equal(nextWed[0].eventTime, '09:00');
+
+  const thisWed = parseDeadlineByRules('本周三下午三点半开庭', monday);
+  assert.equal(thisWed.length, 1);
+  assert.equal(thisWed[0].eventDate, '2026-12-02');
+  assert.equal(thisWed[0].eventTime, '15:30');
+});
+
+test('parses month-day without explicit year and rolls past dates to next year', () => {
+  const base = new Date('2026-11-28T08:00:00');
+  const dec = parseDeadlineByRules('12月18日前提交代理词', base);
+  assert.equal(dec.length, 1);
+  assert.equal(dec[0].eventDate, '2026-12-18');
+
+  const jan = parseDeadlineByRules('1月5日上午10点开庭', base);
+  assert.equal(jan.length, 1);
+  assert.equal(jan[0].eventDate, '2027-01-05');
+  assert.equal(jan[0].eventTime, '10:00');
+});
+
+test('does not hijack analytical questions about hearings, evidence burden, or opponent lists', () => {
+  assert.deepEqual(
+    { kind: routeCaseCommand('开庭笔录里对方承认了什么').kind, skillId: routeCaseCommand('开庭笔录里对方承认了什么').skillId },
+    { kind: 'assistant', skillId: 'case-qa' }
+  );
+  assert.equal(routeCaseCommand('帮我分析本案的举证责任分配').kind, 'assistant');
+  assert.equal(routeCaseCommand('审查对方提交的证据目录有哪些漏洞').kind, 'assistant');
+  const readRoute = routeCaseCommand('这份开庭传票有哪些形式瑕疵');
+  assert.equal(readRoute.kind, 'assistant');
+  assert.equal(readRoute.skillId, 'doc-deep-read');
+});
+
 test('missing dates never produce a persistable candidate', () => {
   assert.deepEqual(parseDeadlineByRules('记得提交代理词'), []);
 });

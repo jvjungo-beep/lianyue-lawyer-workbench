@@ -7,7 +7,14 @@ import { PDFDocument, StandardFonts } from 'pdf-lib';
 const WORKSPACE_ROOT = path.resolve(process.cwd(), '../..');
 // The parser test must remain offline even when the developer machine has a real OCR key.
 process.env.MINERU_API_KEY = '';
-const { extractResponsesOutputText, isInvalidVisionResponse, parseDocumentFile, splitMarkdownIntoPages, splitPlainTextByLines } = await import('../docParser.js');
+const {
+  extractResponsesOutputText,
+  getWordCacheTarget,
+  isInvalidVisionResponse,
+  parseDocumentFile,
+  splitMarkdownIntoPages,
+  splitPlainTextByLines
+} = await import('../docParser.js');
 
 test('plain text citations use real line ranges instead of synthetic pages', () => {
   const input = Array.from({ length: 30 }, (_, i) => `第${i + 1}行：合同事实${'内容'.repeat(50)}`).join('\n');
@@ -69,4 +76,29 @@ test('Responses vision output extracts final text and ignores reasoning blocks',
   const text = extractResponsesOutputText(body);
   assert.ok(text.includes('VISION OK 4827'));
   assert.equal(text.includes('不应写入正文'), false);
+});
+
+test('Word layout/preview cache key invalidates on content change and isolates same-named files', () => {
+  const testDir = path.join(WORKSPACE_ROOT, '.test-tmp', 'word-cache');
+  const dirA = path.join(testDir, 'dirA');
+  const dirB = path.join(testDir, 'dirB');
+  const cacheDir = path.join(testDir, 'cache');
+  fs.mkdirSync(dirA, { recursive: true });
+  fs.mkdirSync(dirB, { recursive: true });
+  const fileA = path.join(dirA, '合同.docx');
+  const fileB = path.join(dirB, '合同.docx');
+  fs.writeFileSync(fileA, '版本一内容');
+  fs.writeFileSync(fileB, '另一目录同名文件');
+
+  try {
+    const firstA = getWordCacheTarget(cacheDir, 'fixed-layout', fileA, 'pdf');
+    const firstB = getWordCacheTarget(cacheDir, 'fixed-layout', fileB, 'pdf');
+    assert.notEqual(firstA.expectedPath, firstB.expectedPath);
+
+    fs.writeFileSync(fileA, '本地WPS修改后的版本二内容');
+    const updatedA = getWordCacheTarget(cacheDir, 'fixed-layout', fileA, 'pdf');
+    assert.notEqual(updatedA.expectedPath, firstA.expectedPath);
+  } finally {
+    fs.rmSync(testDir, { recursive: true, force: true });
+  }
 });

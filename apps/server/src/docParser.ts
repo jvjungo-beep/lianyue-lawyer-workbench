@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -140,12 +141,26 @@ function convertViaLibreOffice(inputAbsPath: string, outFormat: 'docx' | 'pdf', 
   });
 }
 
+export function getWordCacheTarget(
+  cacheDir: string,
+  bucket: 'fixed-layout' | 'converted',
+  inputAbsPath: string,
+  outFormat: 'pdf' | 'docx'
+): { outDir: string; expectedPath: string } {
+  const hash = crypto
+    .createHash('sha256')
+    .update(fs.readFileSync(inputAbsPath))
+    .digest('hex')
+    .slice(0, 16);
+  const outDir = path.join(cacheDir, bucket, hash);
+  const base = path.basename(inputAbsPath, path.extname(inputAbsPath));
+  return { outDir, expectedPath: path.join(outDir, `${base}.${outFormat}`) };
+}
+
 async function tryReadWordPhysicalPages(wordPath: string, cacheDir: string): Promise<DocumentPage[] | null> {
   if (!runtimeConfig.libreOfficeBin) return null;
   try {
-    const outDir = path.join(cacheDir, 'fixed-layout');
-    const base = path.basename(wordPath, path.extname(wordPath));
-    const cached = path.join(outDir, `${base}.pdf`);
+    const { outDir, expectedPath: cached } = getWordCacheTarget(cacheDir, 'fixed-layout', wordPath, 'pdf');
     const pdfPath = fs.existsSync(cached) ? cached : await convertViaLibreOffice(wordPath, 'pdf', outDir);
     const result = await extractNativePdfPages(fs.readFileSync(pdfPath));
     return result.pages.length ? result.pages : null;
@@ -308,7 +323,8 @@ export async function parseDocumentFile(params: {
     let parseMethod: ParseMethod = 'native_docx';
     if (ext !== '.docx') {
       onProgress?.(`检测到 ${ext} 文件，正在通过本地 LibreOffice 转换为标准 .docx...`);
-      wordPath = await convertViaLibreOffice(absPath, 'docx', path.join(cacheDir, 'converted'));
+      const { outDir, expectedPath: cachedDocx } = getWordCacheTarget(cacheDir, 'converted', absPath, 'docx');
+      wordPath = fs.existsSync(cachedDocx) ? cachedDocx : await convertViaLibreOffice(absPath, 'docx', outDir);
       parseMethod = 'libreoffice_docx';
     } else {
       onProgress?.('正在提取 Word 文本结构并建立固定版式页码...');
@@ -430,9 +446,7 @@ export async function ensureDocxPreviewFile(absPath: string, ext: string, cacheD
   const lower = ext.toLowerCase();
   if (lower === '.docx') return absPath;
   if (['.doc', '.wps', '.rtf'].includes(lower) && runtimeConfig.libreOfficeBin) {
-    const outDir = path.join(cacheDir, 'converted');
-    const base = path.basename(absPath, path.extname(absPath));
-    const cached = path.join(outDir, `${base}.docx`);
+    const { outDir, expectedPath: cached } = getWordCacheTarget(cacheDir, 'converted', absPath, 'docx');
     if (fs.existsSync(cached)) return cached;
     try {
       return await convertViaLibreOffice(absPath, 'docx', outDir);
