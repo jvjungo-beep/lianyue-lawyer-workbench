@@ -295,7 +295,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               aria-hidden="true"
               className="h-8 w-10 shrink-0 object-contain"
             />
-            <span className="text-[15px] font-semibold tracking-[0.02em] text-[#17243a]">连月专属律师工作台</span>
+            <span className="text-[15px] font-semibold tracking-[0.02em] text-[#17243a]">连越专属律师工作台</span>
           </button>
 
           {viewMode === 'case' && <div className="hidden xl:block h-5 w-px bg-slate-200" />}

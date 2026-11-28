@@ -1,4 +1,4 @@
-# 连月专属律师工作台（自研 Harness）
+# 连越专属律师工作台（自研 Harness）
 
 基于 **DeepSeek Harness (`dsh`) 可选内核 + 通用 OpenAI 兼容模型运行时 + 本地 MCP + Pro 4000 MinerU 4.2.3 OCR + 自研 React 工作台** 构建的本地化诉讼办案智能体。
 
