@@ -7,7 +7,7 @@ import mammoth from 'mammoth';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { getLawFirmModelPreset, isLawFirmModelProvider, type DocumentPage, type EvidenceLocatorType, type ParseMethod, type ParseStatus } from '@litigation/shared';
 import type { ResolvedModelConfig } from './modelProvider.js';
-import { runtimeConfig } from './config.js';
+import { getEffectiveMineruApiKey, runtimeConfig } from './config.js';
 import { createModelClient, describeActualModel, getModelRequestDefaults, resolveVisionModel } from './modelProvider.js';
 import { parsePdfWithMineru, wrapImageAsPdf } from './mineruClient.js';
 
@@ -372,7 +372,7 @@ export async function parseDocumentFile(params: {
         visualNotes: `电子版 PDF（共 ${nativePages.length} 页，使用真实物理页码）`
       };
     }
-    if (runtimeConfig.mineruApiKey) {
+    if (getEffectiveMineruApiKey()) {
       onProgress?.(`检测到扫描版 PDF（${nativePages.length || '?'} 页），提交至 Pro 4000 MinerU 逐页 OCR...`);
       const mineruRes = await parsePdfWithMineru(buffer, fileName, onProgress);
       return {
@@ -384,18 +384,18 @@ export async function parseDocumentFile(params: {
     }
     const fallbackPages = nativePages.length
       ? nativePages
-      : [{ pageNumber: 1, text: '[扫描版 PDF：尚未配置 MINERU_API_KEY]', locatorType: 'physical_page' as const }];
+      : [{ pageNumber: 1, text: '[扫描版 PDF：尚未配置个人 Key]', locatorType: 'physical_page' as const }];
     return {
       pages: fallbackPages,
       pageCount: fallbackPages.length,
       parseMethod: 'native_pdf',
       parseStatus: 'failed',
-      visualNotes: '扫描件尚未完成 OCR；当前内容不得作为已读依据。请配置 MinerU 后重新解析'
+      visualNotes: '扫描件尚未完成 OCR；当前内容不得作为已读依据。请填写律所个人 Key 后重新解析'
     };
   }
 
   if (['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) {
-    if (forceMineru && runtimeConfig.mineruApiKey && ['.png', '.jpg', '.jpeg'].includes(ext)) {
+    if (forceMineru && getEffectiveMineruApiKey() && ['.png', '.jpg', '.jpeg'].includes(ext)) {
       onProgress?.('正在将图片封装为单页 PDF 并发送至 Pro 4000 MinerU OCR...');
       const pdfBuf = await wrapImageAsPdf(buffer, ext);
       const mineruRes = await parsePdfWithMineru(pdfBuf, `${path.basename(fileName, ext)}.pdf`, onProgress);
@@ -417,7 +417,7 @@ export async function parseDocumentFile(params: {
           visualNotes: vRes.visualNotes
         };
       } catch (visionErr) {
-        if (runtimeConfig.mineruApiKey && ['.png', '.jpg', '.jpeg'].includes(ext)) {
+        if (getEffectiveMineruApiKey() && ['.png', '.jpg', '.jpeg'].includes(ext)) {
           onProgress?.('视觉接口回退，改用 Pro 4000 MinerU OCR 解析图片...');
           const pdfBuf = await wrapImageAsPdf(buffer, ext);
           const mineruRes = await parsePdfWithMineru(pdfBuf, `${path.basename(fileName, ext)}.pdf`, onProgress);

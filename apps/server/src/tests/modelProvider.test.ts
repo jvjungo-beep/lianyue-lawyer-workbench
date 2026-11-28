@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
 import { LAW_FIRM_MODEL_PRESETS, getLawFirmModelPreset } from '@litigation/shared';
-import { runtimeConfig } from '../config.js';
+import {
+  getEffectiveMineruApiKey,
+  isUnmountedMacVolume,
+  resolveDefaultStorageRoot,
+  runtimeConfig
+} from '../config.js';
 import { canUseDshRuntime, getModelRequestDefaults, isLocalEndpoint, resolveChatModel, type ResolvedModelConfig } from '../modelProvider.js';
 
 function modelConfig(provider: ResolvedModelConfig['provider']): ResolvedModelConfig {
@@ -106,4 +113,18 @@ test('关闭云端模型许可后同时禁用 DSH 并拦截云端接口，本地
     runtimeConfig.chatBaseUrl = snapshot.chatBaseUrl;
     runtimeConfig.chatModel = snapshot.chatModel;
   }
+});
+
+test('存储目录解析不强依赖外置硬盘，且能识别未挂载卷路径', () => {
+  assert.equal(resolveDefaultStorageRoot('', false), path.join(os.homedir(), 'LitigationHarnessData'));
+  assert.equal(resolveDefaultStorageRoot('', true), '/Volumes/external 4t/自研harness');
+  assert.equal(resolveDefaultStorageRoot('~/CustomCases', false), path.join(os.homedir(), 'CustomCases'));
+  assert.equal(isUnmountedMacVolume('/Volumes/nonexistent-drive-xyz/自研harness'), true);
+  assert.equal(isUnmountedMacVolume(path.join(os.homedir(), 'LitigationHarnessData')), false);
+});
+
+test('未单独配置 MinerU Key 时自动复用律所个人 Key', () => {
+  assert.equal(getEffectiveMineruApiKey({ mineruApiKey: '', lawFirmApiKey: 'qwen-key-1' }), 'qwen-key-1');
+  assert.equal(getEffectiveMineruApiKey({ mineruApiKey: 'mineru-override', lawFirmApiKey: 'qwen-key-1' }), 'mineru-override');
+  assert.equal(getEffectiveMineruApiKey({ mineruApiKey: '', lawFirmApiKey: '' }), '');
 });

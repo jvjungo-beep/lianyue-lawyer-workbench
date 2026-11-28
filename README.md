@@ -2,10 +2,12 @@
 
 基于 **DeepSeek Harness (`dsh`) 可选内核 + 通用 OpenAI 兼容模型运行时 + 本地 MCP + Pro 4000 MinerU 4.2.3 OCR + 自研 React 工作台** 构建的本地化诉讼办案智能体。
 
+> **版本历史**：每次迭代与详细变更说明见 [更新日志 (CHANGELOG.md)](CHANGELOG.md) 与 [交接文档索引](docs/handover/README.md)。
+
 ## 当前核心能力
 
 - **今日总控**：聚合案件、待确认材料、逾期节点、同日开庭冲突、近期节点与任务记录。
-- **真实本地文件夹 + SQLite 影子索引**：案卷文件真实存放在 `/Volumes/external 4t/自研harness/<案件目录>`，关掉软件也可用访达查看。
+- **真实本地文件夹 + SQLite 影子索引**：若挂载了 `/Volumes/external 4t` 则默认存于 `/Volumes/external 4t/自研harness/<案件目录>`，未挂载外置盘时自动存于本机 `~/LitigationHarnessData/<案件目录>`（可通过 `CASE_STORAGE_ROOT` 覆盖），关掉软件也可用访达查看。
 - **可信材料定位**：PDF 使用真实物理页；扫描 PDF 由 MinerU 逐页 OCR，保留真实页码；Word 优先通过本地 LibreOffice 固定版式取得页码，失败则明确标为文档结构位置；TXT／MD 使用真实行号。
 - **跨案投递防错**：案号或当事人多案命中时不自动选择；未明确分配的材料不会默认进入首个案件；提交时复核原件 SHA-256、目标案件和合法目录。
 - **异构材料解析**：Word、旧版 `.doc`／`.wps`、PDF、扫描件、图片和微信截图分层处理。文本、归档与视觉模型可以分别配置。

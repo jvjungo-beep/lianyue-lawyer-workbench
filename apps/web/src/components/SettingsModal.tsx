@@ -41,12 +41,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
   useEffect(() => {
     if (!open) return;
     setSection('models');
-    setChatProvider(settings?.chatProvider || 'deepseek');
-    setChatModel(settings?.chatModel || 'deepseek-flash');
-    setChatBaseUrl(settings?.chatBaseUrl || 'https://api.deepseek.com');
-    setVisionProvider(settings?.visionProvider || 'deepseek');
-    setVisionModel(settings?.visionModel || 'deepseek-flash');
-    setVisionBaseUrl(settings?.visionBaseUrl || 'https://api.deepseek.com');
+    setChatProvider(settings?.chatProvider || 'law-firm-extranet');
+    setChatModel(settings?.chatModel || 'qwen3.8-flash');
+    setChatBaseUrl(settings?.chatBaseUrl || 'https://47.107.140.75:9443/v1');
+    setVisionProvider(settings?.visionProvider || 'law-firm-extranet');
+    setVisionModel(settings?.visionModel || 'qwen3.8-flash');
+    setVisionBaseUrl(settings?.visionBaseUrl || 'https://47.107.140.75:9443/v1');
     setAllowCloud(settings?.allowCloudModels ?? true);
     setAgentEngine(settings?.agentEngine || 'dsh');
     setMineruTier(settings?.mineruTier || 'standard');
@@ -203,8 +203,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                         </div>
                       ))}
                     </div>
-                    <label className="block">律所模型个人 API Key（内网与外网共用，留空保持原值）<input type="password" value={lawFirmKey} onChange={(e) => setLawFirmKey(e.target.value)} placeholder={settings?.hasLawFirmKey ? '已保存，输入新值覆盖' : '填写本人有效个人密钥'} autoComplete="off" className="mt-1 w-full p-2 rounded border border-slate-200 bg-white font-mono" /></label>
-                    <p className="text-[10px] text-slate-500">不同人员不要共享 Key。工作台请求使用 OpenAI 地址，Anthropic SDK 地址随预设保留。</p>
+                    <label className="block">
+                      律所个人 API Key（千问对话、图片识别与 MinerU 扫描件 OCR 共用此 Key；留空保持原值）
+                      <input
+                        type="password"
+                        value={lawFirmKey}
+                        onChange={(e) => setLawFirmKey(e.target.value)}
+                        placeholder={settings?.hasLawFirmKey ? '已保存（已同步用于千问与 MinerU OCR），输入新值覆盖' : '填写 1 个本人有效个人密钥即可'}
+                        autoComplete="off"
+                        className="mt-1 w-full p-2 rounded border border-slate-200 bg-white font-mono"
+                      />
+                    </label>
+                    <p className="text-[10px] text-slate-500">不同人员不要共享 Key。保存后将同时启用千问文本/视觉与 MinerU 扫描件 OCR，无需重复填写。</p>
                   </section>
                 )}
                 <label className="rounded-lg border border-amber-200 bg-amber-50 p-4 flex items-start gap-3 cursor-pointer">
@@ -219,7 +229,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                 <div><h4 className="font-semibold text-slate-900">Pro 4000 MinerU 4.2.3</h4><p className="text-[11px] text-slate-600 mt-1">仅作为远程扫描 PDF OCR 通道，不作为本地视觉模型。为保证证据页码，当前按真实物理页逐页处理，串行队列保持不变。</p></div>
                 <div className="font-mono text-[11px] text-slate-500 break-all">{settings?.mineruMcpUrl}</div>
                 <div className="grid grid-cols-3 gap-3">
-                  <label className="col-span-2">MinerU 个人 Key<input type="password" value={mineruKey} onChange={(e) => setMineruKey(e.target.value)} placeholder={settings?.hasMineruKey ? '已保存，输入新值覆盖' : '填写个人 Key'} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white font-mono" /></label>
+                  <label className="col-span-2">
+                    MinerU 个人 Key（留空时默认共用律所个人 API Key）
+                    <input
+                      type="password"
+                      value={mineruKey}
+                      onChange={(e) => setMineruKey(e.target.value)}
+                      placeholder={settings?.hasMineruKey ? '已就绪（留空保持或共用律所 Key）' : '留空将共用律所 Key，或在此单独填写'}
+                      className="mt-1 w-full p-2 rounded border border-slate-200 bg-white font-mono"
+                    />
+                  </label>
                   <label>解析档位<select value={mineruTier} onChange={(e) => setMineruTier(e.target.value)} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white">{['flash', 'basic', 'standard', 'advanced'].map((x) => <option key={x}>{x}</option>)}</select></label>
                 </div>
                 <div className="flex items-center gap-3">

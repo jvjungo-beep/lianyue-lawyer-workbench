@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import { isLawFirmModelProvider, type ModelProviderKind, type RuntimeSettingsPublic } from '@litigation/shared';
+import {
+  getLawFirmModelPreset,
+  isLawFirmModelProvider,
+  type ModelProviderKind,
+  type RuntimeSettingsPublic
+} from '@litigation/shared';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,8 +69,30 @@ function detectWpsOffice(): boolean {
   return fs.existsSync('/Applications/wpsoffice.app') || fs.existsSync('/Applications/WPS Office.app');
 }
 
-const defaultStorageRoot = expandHome(process.env.CASE_STORAGE_ROOT || '/Volumes/external 4t/自研harness');
+const EXTERNAL_DRIVE_ROOT = '/Volumes/external 4t';
+const EXTERNAL_DRIVE_STORAGE = '/Volumes/external 4t/自研harness';
 const SETTINGS_FILE_NAME = '.litigation-harness-settings.json';
+
+export function isUnmountedMacVolume(targetPath: string): boolean {
+  const normalized = path.posix.normalize(targetPath);
+  if (!normalized.startsWith('/Volumes/')) return false;
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length < 2) return false;
+  return !fs.existsSync(path.posix.join('/Volumes', parts[1]));
+}
+
+export function resolveDefaultStorageRoot(
+  envStorageRoot = process.env.CASE_STORAGE_ROOT,
+  hasExternalDrive = fs.existsSync(EXTERNAL_DRIVE_ROOT)
+): string {
+  if (envStorageRoot?.trim()) {
+    return expandHome(envStorageRoot.trim());
+  }
+  if (hasExternalDrive) {
+    return EXTERNAL_DRIVE_STORAGE;
+  }
+  return path.join(os.homedir(), 'LitigationHarnessData');
+}
 
 function loadOverrideSettings(storageRoot: string): Partial<RuntimeConfig> {
   const filePath = path.join(storageRoot, SETTINGS_FILE_NAME);
@@ -77,22 +104,45 @@ function loadOverrideSettings(storageRoot: string): Partial<RuntimeConfig> {
   }
 }
 
+const defaultStorageRoot = resolveDefaultStorageRoot();
 const overrides = loadOverrideSettings(defaultStorageRoot);
+const overrideStorageRoot =
+  overrides.caseStorageRoot && !isUnmountedMacVolume(overrides.caseStorageRoot)
+    ? overrides.caseStorageRoot
+    : undefined;
+const hasDeepseekEnv = Boolean(process.env.DEEPSEEK_API_KEY?.trim());
+const initialChatProvider: ModelProviderKind =
+  overrides.chatProvider ?? (hasDeepseekEnv && !process.env.LAW_FIRM_QWEN_API_KEY?.trim() ? 'deepseek' : 'law-firm-extranet');
+const initialVisionProvider: ModelProviderKind = overrides.visionProvider ?? initialChatProvider;
+const initialChatPreset = getLawFirmModelPreset(initialChatProvider);
+const initialVisionPreset = getLawFirmModelPreset(initialVisionProvider);
+
 const initialChatKey = overrides.chatApiKey ?? overrides.deepseekApiKey ?? process.env.DEEPSEEK_API_KEY ?? '';
-const initialChatModel = overrides.chatModel ?? overrides.deepseekModel ?? process.env.DEEPSEEK_MODEL ?? 'deepseek-flash';
-const initialChatBase = overrides.chatBaseUrl ?? overrides.deepseekBaseUrl ?? process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com';
+const initialChatModel =
+  overrides.chatModel ?? overrides.deepseekModel ?? process.env.DEEPSEEK_MODEL ?? (initialChatPreset?.model || 'deepseek-flash');
+const initialChatBase =
+  overrides.chatBaseUrl ??
+  overrides.deepseekBaseUrl ??
+  process.env.DEEPSEEK_BASE_URL ??
+  (initialChatPreset?.openAIBaseUrl || 'https://api.deepseek.com');
+const initialLawFirmKey = overrides.lawFirmApiKey ?? process.env.LAW_FIRM_QWEN_API_KEY ?? '';
 
 export const runtimeConfig: RuntimeConfig = {
   port: Number(process.env.PORT || 3090),
-  chatProvider: overrides.chatProvider ?? 'deepseek',
+  chatProvider: initialChatProvider,
   chatApiKey: initialChatKey,
   chatBaseUrl: initialChatBase.replace(/\/+$/, ''),
   chatModel: initialChatModel,
-  visionProvider: overrides.visionProvider ?? 'deepseek',
+  visionProvider: initialVisionProvider,
   visionApiKey: overrides.visionApiKey ?? initialChatKey,
-  visionBaseUrl: (overrides.visionBaseUrl ?? process.env.VISION_BASE_URL ?? initialChatBase).replace(/\/+$/, ''),
-  visionModel: overrides.visionModel ?? process.env.VISION_MODEL ?? initialChatModel,
-  lawFirmApiKey: overrides.lawFirmApiKey ?? process.env.LAW_FIRM_QWEN_API_KEY ?? '',
+  visionBaseUrl: (
+    overrides.visionBaseUrl ??
+    process.env.VISION_BASE_URL ??
+    (initialVisionPreset?.openAIBaseUrl || initialChatBase)
+  ).replace(/\/+$/, ''),
+  visionModel:
+    overrides.visionModel ?? process.env.VISION_MODEL ?? (initialVisionPreset?.model || initialChatModel),
+  lawFirmApiKey: initialLawFirmKey,
   allowCloudModels: overrides.allowCloudModels ?? true,
   deepseekApiKey: initialChatKey,
   deepseekBaseUrl: initialChatBase.replace(/\/+$/, ''),
@@ -102,7 +152,7 @@ export const runtimeConfig: RuntimeConfig = {
   mineruApiKey: overrides.mineruApiKey ?? process.env.MINERU_API_KEY ?? '',
   mineruTier: overrides.mineruTier ?? (process.env.MINERU_TIER as RuntimeConfig['mineruTier']) ?? 'standard',
   mineruOcrMode: overrides.mineruOcrMode ?? (process.env.MINERU_OCR_MODE as RuntimeConfig['mineruOcrMode']) ?? 'auto',
-  caseStorageRoot: expandHome(overrides.caseStorageRoot ?? defaultStorageRoot),
+  caseStorageRoot: expandHome(overrideStorageRoot ?? defaultStorageRoot),
   localSkillDirs: (
     overrides.localSkillDirs ??
     (process.env.LOCAL_SKILL_DIRS || '~/.claude/skills:~/.agents/skills').split(':').map((s) => s.trim()).filter(Boolean)
@@ -111,6 +161,12 @@ export const runtimeConfig: RuntimeConfig = {
   libreOfficeBin: detectLibreOffice(),
   hasWpsOffice: detectWpsOffice()
 };
+
+export function getEffectiveMineruApiKey(
+  cfg: Pick<RuntimeConfig, 'mineruApiKey' | 'lawFirmApiKey'> = runtimeConfig
+): string {
+  return cfg.mineruApiKey.trim() || cfg.lawFirmApiKey.trim();
+}
 
 export function ensureStorageRoot(): void {
   fs.mkdirSync(runtimeConfig.caseStorageRoot, { recursive: true });
@@ -139,7 +195,7 @@ export function getPublicSettings(): RuntimeSettingsPublic {
     mineruMcpUrl: runtimeConfig.mineruMcpUrl,
     mineruTier: runtimeConfig.mineruTier,
     mineruOcrMode: runtimeConfig.mineruOcrMode,
-    hasMineruKey: Boolean(runtimeConfig.mineruApiKey),
+    hasMineruKey: Boolean(getEffectiveMineruApiKey()),
     caseStorageRoot: runtimeConfig.caseStorageRoot,
     localSkillDirs: runtimeConfig.localSkillDirs,
     agentEngine: runtimeConfig.agentEngine,
@@ -191,8 +247,12 @@ export function updateRuntimeSettings(patch: Partial<{
     runtimeConfig.visionBaseUrl = patch.visionBaseUrl.trim().replace(/\/+$/, '');
   }
   if (patch.visionModel !== undefined && patch.visionModel.trim()) runtimeConfig.visionModel = patch.visionModel.trim();
+  const prevLawFirmKey = runtimeConfig.lawFirmApiKey;
   if (patch.lawFirmApiKey !== undefined && patch.lawFirmApiKey.trim()) {
     runtimeConfig.lawFirmApiKey = patch.lawFirmApiKey.trim();
+    if (patch.mineruApiKey === undefined && runtimeConfig.mineruApiKey === prevLawFirmKey) {
+      runtimeConfig.mineruApiKey = runtimeConfig.lawFirmApiKey;
+    }
   }
   if (patch.allowCloudModels !== undefined) runtimeConfig.allowCloudModels = patch.allowCloudModels;
   if (patch.mineruBaseUrl !== undefined && patch.mineruBaseUrl.trim()) {

@@ -113,7 +113,7 @@ async function startServer() {
     ok: true,
     storageRoot: runtimeConfig.caseStorageRoot,
     engine: runtimeConfig.agentEngine,
-    model: runtimeConfig.deepseekModel
+    model: runtimeConfig.chatModel
   }));
 
   app.get('/api/settings', async () => getPublicSettings());
@@ -861,7 +861,7 @@ async function startServer() {
 
   await app.listen({ port: runtimeConfig.port, host: '127.0.0.1' });
   console.log(
-    `[法枢 Litigation Harness Server] listening on http://127.0.0.1:${runtimeConfig.port} | storage=${runtimeConfig.caseStorageRoot} | engine=${runtimeConfig.agentEngine} | model=${runtimeConfig.deepseekModel}`
+    `[连越律师工作台 Server] listening on http://127.0.0.1:${runtimeConfig.port} | storage=${runtimeConfig.caseStorageRoot} | engine=${runtimeConfig.agentEngine} | model=${runtimeConfig.chatModel}`
   );
 }
 

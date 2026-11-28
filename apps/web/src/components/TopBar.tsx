@@ -32,6 +32,7 @@ interface TopBarProps {
   settings: RuntimeSettingsPublic | null;
   showPreview: boolean;
   createModalSignal: number;
+  openSettingsSignal?: number;
   onGoOverview: () => void;
   onOpenGlobalIntake: () => void;
   onSelectCase: (caseId: string) => void;
@@ -57,6 +58,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   settings,
   showPreview,
   createModalSignal,
+  openSettingsSignal,
   onGoOverview,
   onOpenGlobalIntake,
   onSelectCase,
@@ -74,6 +76,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   useEffect(() => {
     if (createModalSignal > 0) setCreateModalOpen(true);
   }, [createModalSignal]);
+
+  useEffect(() => {
+    if (openSettingsSignal && openSettingsSignal > 0) {
+      setSettingsModalOpen(true);
+    }
+  }, [openSettingsSignal]);
 
   // Create Case form state
   const [newName, setNewName] = useState('');

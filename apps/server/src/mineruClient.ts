@@ -3,7 +3,7 @@ import { PDFDocument } from 'pdf-lib';
 import { strFromU8, unzipSync } from 'fflate';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { runtimeConfig } from './config.js';
+import { getEffectiveMineruApiKey, runtimeConfig } from './config.js';
 
 const MAX_PAGES_PER_JOB = 20;
 const MAX_BYTES_PER_JOB = 19 * 1024 * 1024; // stay safely under 20MiB limit
@@ -80,9 +80,9 @@ function parseToolJson(result: unknown): Record<string, unknown> {
 }
 
 async function withMineruMcpClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
-  const apiKey = runtimeConfig.mineruApiKey;
+  const apiKey = getEffectiveMineruApiKey();
   if (!apiKey) {
-    throw new Error('未配置 MINERU_API_KEY，请在设置弹窗或 .env 中填写律所个人 Key');
+    throw new Error('未配置个人 Key，请在设置弹窗或 .env 中填写律所个人 Key');
   }
 
   const transport = new StreamableHTTPClientTransport(new URL(runtimeConfig.mineruMcpUrl), {
@@ -113,8 +113,8 @@ export async function testMineruConnection(): Promise<{
   if (!runtimeConfig.allowCloudModels) {
     return { ok: false, message: '隐私模式已禁止云端处理，不能连接远程 MinerU OCR' };
   }
-  if (!runtimeConfig.mineruApiKey) {
-    return { ok: false, message: '未配置 MINERU_API_KEY' };
+  if (!getEffectiveMineruApiKey()) {
+    return { ok: false, message: '未配置个人 Key（可在“模型与隐私”填写律所个人 Key，或单独填写 MinerU Key）' };
   }
   try {
     const tools = await withMineruMcpClient(async (client) => {
@@ -138,7 +138,7 @@ async function uploadRawPdf(pdfBytes: Uint8Array, fileName: string): Promise<{
   upload_id: string;
   page_count?: number;
 }> {
-  const apiKey = runtimeConfig.mineruApiKey;
+  const apiKey = getEffectiveMineruApiKey();
   const encodedName = encodeURIComponent(fileName);
   const uploadUrl = `${runtimeConfig.mineruBaseUrl}/mineru/api/uploads`;
 
@@ -165,7 +165,7 @@ async function uploadRawPdf(pdfBytes: Uint8Array, fileName: string): Promise<{
 }
 
 async function downloadMineruAsset(assetPath: string): Promise<string> {
-  const apiKey = runtimeConfig.mineruApiKey;
+  const apiKey = getEffectiveMineruApiKey();
   const fullUrl = assetPath.startsWith('http')
     ? assetPath
     : `${runtimeConfig.mineruBaseUrl}${assetPath.startsWith('/') ? '' : '/'}${assetPath}`;
@@ -323,7 +323,7 @@ async function runSingleMineruDirectPdfJob(
   if (pdfBytes.byteLength > MAX_BYTES_PER_JOB) {
     throw new Error(`单次分片 PDF 超过 20MiB 限制 (${(pdfBytes.byteLength / 1024 / 1024).toFixed(1)}MiB)`);
   }
-  const apiKey = runtimeConfig.mineruApiKey;
+  const apiKey = getEffectiveMineruApiKey();
   if (!apiKey) throw new Error('未配置 MINERU_API_KEY');
   const base = mineruDirectBaseUrl();
   const auth = { Authorization: `Bearer ${apiKey}` };
