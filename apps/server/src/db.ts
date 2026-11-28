@@ -39,6 +39,11 @@ export function getDb(): DatabaseSync {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS ledger_bindings (
+      case_id TEXT PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
+      external_id TEXT NOT NULL UNIQUE
+    );
+
     CREATE TABLE IF NOT EXISTS documents (
       id TEXT PRIMARY KEY,
       case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,

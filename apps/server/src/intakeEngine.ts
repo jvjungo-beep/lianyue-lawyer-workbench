@@ -1,3 +1,5 @@
+import { extractHearing } from './hearingCandidate.js';
+import { createDeadline, type DeadlineInput } from './workflowService.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -361,6 +363,7 @@ ${folderCatalog}
         originalFileName: file.filename,
         ext,
         sizeBytes: file.buffer.length,
+        hearing: extractHearing(parsed.pages),
         pageCount: parsed.pageCount,
         parseMethod: parsed.parseMethod,
         parseStatus: parsed.parseStatus || 'ready',
@@ -424,6 +427,7 @@ ${folderCatalog}
 }
 
 export interface IntakeCommitAssignment {
+  confirmHearing?: boolean;
   intakeId: string;
   caseId?: string;
   createNewCase?: SuggestedNewCaseInfo;
@@ -431,7 +435,7 @@ export interface IntakeCommitAssignment {
   fileName?: string;
 }
 
-export function commitIntakeAssignments(assignments: IntakeCommitAssignment[]): {
+export async function commitIntakeAssignments(assignments: IntakeCommitAssignment[], writeDeadline: (input:DeadlineInput) => unknown = createDeadline): Promise<{
   results: Array<{
     intakeId: string;
     ok: boolean;
@@ -443,7 +447,7 @@ export function commitIntakeAssignments(assignments: IntakeCommitAssignment[]): 
     duplicate?: boolean;
     error?: string;
   }>;
-} {
+}> {
   const stagingRoot = getStagingRoot();
   const createdCaseCache = new Map<string, { caseId: string; caseName: string; rootPath: string }>();
   const results: Array<{
@@ -525,9 +529,18 @@ export function commitIntakeAssignments(assignments: IntakeCommitAssignment[]): 
       const folderPath = a.targetFolderPath || INBOX_FOLDER_PATH;
       assertValidTargetFolder(targetCaseId, folderPath);
 
+      const recordHearing = async (docId: string) => {
+        const hearing = bundle.item.hearing;
+        if (a.confirmHearing && hearing) {
+          await writeDeadline({ ...hearing, caseId: targetCaseId!, sourceDocId: docId,
+            notes: `来源${hearing.sourceLabel || `第${hearing.sourcePage}页`}：${hearing.quote}`,
+            operationId: `intake-hearing:${targetCaseId}:${bundle.sha256}` });
+        }
+      };
       // Dedup check inside target case
       const dup = findDuplicateDocument(targetCaseId, bundle.sha256);
       if (dup) {
+        await recordHearing(dup.id);
         fs.rmSync(itemDir, { recursive: true, force: true });
         results.push({
           intakeId: a.intakeId,
@@ -595,6 +608,7 @@ export function commitIntakeAssignments(assignments: IntakeCommitAssignment[]): 
       insertChatMessage(logMsg);
       caseEvents.emit('case_update', { caseId: targetCaseId, type: 'doc_created', docId });
 
+      await recordHearing(docId);
       // Remove staged temp dir
       fs.rmSync(itemDir, { recursive: true, force: true });
 

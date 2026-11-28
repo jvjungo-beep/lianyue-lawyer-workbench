@@ -5,7 +5,7 @@ import { api } from '../api';
 
 interface TodayDashboardProps {
   cases: CaseSummary[];
-  onEnterCase: (caseId: string, tab?: 'assistant' | 'deadlines' | 'artifacts' | 'info') => void;
+  onEnterCase: (caseId: string, tab?: 'assistant' | 'deadlines' | 'artifacts' | 'info', deadlineId?: string) => void;
   onOpenIntake: () => void;
   onOpenPendingCases: () => void;
   onOpenTasks: () => void;
@@ -40,14 +40,14 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
 
   const allDeadlines = [...(data?.overdueItems || []), ...(data?.upcomingDeadlines || [])];
   const hearingsByDate = new Map<string, typeof allDeadlines>();
-  for (const d of allDeadlines) {
+  for (const d of data?.hearingSchedule || allDeadlines) {
     if (d.eventType.includes('开庭') || d.title.includes('开庭')) {
       const list = hearingsByDate.get(d.eventDate) || [];
       list.push(d);
       hearingsByDate.set(d.eventDate, list);
     }
   }
-  const firstConflict = Array.from(hearingsByDate.values()).find((list) => list.length > 1)?.[0];
+  const sameDay = Array.from(hearingsByDate.values()).filter(list => list.length > 1 && list[0].eventDate >= (data?.today || ''));
   const scrollToDeadlines = () => document.getElementById('today-deadlines')?.scrollIntoView({ behavior: 'smooth' });
 
   const cards = [
@@ -62,13 +62,13 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
       label: '逾期／待回填',
       value: data?.overdueDeadlines ?? 0,
       icon: FileWarning,
-      action: data?.overdueItems[0] ? () => onEnterCase(data.overdueItems[0].caseId, 'deadlines') : scrollToDeadlines
+      action: data?.overdueItems[0] ? () => onEnterCase(data.overdueItems[0].caseId, 'deadlines', data.overdueItems[0].id) : scrollToDeadlines
     },
     {
-      label: '同日开庭冲突',
-      value: data?.conflictDays ?? 0,
+      label: '同日庭期需核对',
+      value: sameDay.length,
       icon: AlertTriangle,
-      action: firstConflict ? () => onEnterCase(firstConflict.caseId, 'deadlines') : scrollToDeadlines
+      action: () => document.getElementById('same-day')?.scrollIntoView({block:'center'})
     }
   ];
 
@@ -87,6 +87,13 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
 
         {error && <div className="mt-4 rounded-md border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div>}
 
+        {sameDay.length > 0 && <section id="same-day" className="mt-4 rounded border bg-white p-3 text-xs">
+          {sameDay.map(group => <div key={group[0].eventDate} className="mb-2">
+            <strong>{group[0].eventDate} · {group.some((d,i)=>d.eventTime && group.some((other,j)=>i!==j && other.eventTime===d.eventTime))?'开庭时间重合':'同日庭期，请核对行程'}</strong>
+            {group.map(d=><button className="ml-3 underline" key={d.id} onClick={()=>onEnterCase(d.caseId,'deadlines',d.id)}>{d.eventTime || '时间待核'} {caseMap.get(d.caseId)} {d.place}</button>)}
+          </div>)}
+        </section>}
+        {data?.sharedWarning && <p className="mt-3 text-xs text-amber-800">共享节点未载入 · {data.sharedWarning}</p>}
         <div className="mt-6 grid grid-cols-4 border-y border-[#e3e6eb]" aria-live="polite">
           {cards.map((card, index) => {
             const Icon = card.icon;
@@ -115,7 +122,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             </div>
             <div className="divide-y divide-[#edf0f3]">
               {[...(data?.overdueItems || []), ...(data?.upcomingDeadlines || [])].map((d) => (
-                <button key={d.id} onClick={() => onEnterCase(d.caseId, 'deadlines')} className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#fafbfc] cursor-pointer">
+                <button key={d.id} onClick={() => onEnterCase(d.caseId, 'deadlines', d.id)} className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#fafbfc] cursor-pointer">
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${d.eventDate < (data?.today || '') ? 'bg-[#b42343]' : 'bg-[#536b8a]'}`} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-xs font-medium text-slate-800">{d.title}</div>

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
@@ -60,6 +61,8 @@ import {
   updateCaseProfile,
   watchCaseDirectory
 } from './caseManager.js';
+import {bindings, bindLedger, sharedNodes, addSharedNode, changeSharedNode} from './sharedLedger.js';
+import { browseFolders } from './folderPicker.js';
 import { scanLocalCasesWithAi } from './localCaseScanner.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
@@ -76,6 +79,7 @@ import {
   getDashboardData,
   listDeadlines,
   listTasks,
+  rescheduleDeadline,
   setDeadlineStatus,
   type DeadlineInput
 } from './workflowService.js';
@@ -95,7 +99,7 @@ const MIME_BY_EXT: Record<string, string> = {
   '.json': 'application/json; charset=utf-8'
 };
 
-async function startServer() {
+export async function createApp() {
   ensureStorageRoot();
   getDb();
 
@@ -605,18 +609,20 @@ async function startServer() {
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/export/evidence-list', async (req, reply) => {
     const caseRow = getCaseRow(req.params.caseId);
     if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
-    const body = (req.body || {}) as { title?: string; entries?: EvidenceListEntry[] };
+    const body = (req.body || {}) as { title?: string; entries?: EvidenceListEntry[]; documentIds?: string[] };
+    const caseDocs = listDocuments(req.params.caseId);
+    const selected = body.documentIds ? [...new Set(body.documentIds)].map(id=>caseDocs.find(d=>d.id===id)) : null;
+    if (selected?.some(d=>!d)) return reply.code(400).send({error:'所选材料与当前案件不匹配'});
     const entries =
       body.entries && body.entries.length > 0
         ? body.entries
-        : listDocuments(req.params.caseId)
-            .filter((d) => d.folderPath.startsWith('02_我方提交材料/02_我方证据材料'))
+        : (selected ? selected.filter((d): d is CaseDocument => !!d) : caseDocs.filter((d) => d.folderPath.startsWith('02_我方提交材料/02_我方证据材料')))
             .map((d, i) => ({
               indexLabel: `证据${i + 1}`,
-              name: d.docType || d.fileName,
+              name: d.fileName,
               sourceForm: d.ext === '.pdf' ? '复印件（核对原件）' : '电子文档打印件',
               pageCount: d.pageCount || 1,
-              purpose: d.summary || '证明案件相关事实'
+              purpose: d.summary || '待填写证明目的'
             }));
     if (entries.length === 0) {
       return reply.code(400).send({ error: '本案尚无我方证据材料，请先加入并核对证据后再生成清单' });
@@ -676,7 +682,11 @@ async function startServer() {
     if (!body.assignments || body.assignments.length === 0) {
       return reply.code(400).send({ error: '缺少待提交的归档分配清单' });
     }
-    return commitIntakeAssignments(body.assignments);
+    return commitIntakeAssignments(body.assignments, async input => {
+      const match = bindings().find(b=>b.case_id===input.caseId);
+      if (match) await addSharedNode(req,match,input);
+      else createDeadline(input);
+    });
   });
 
   app.delete('/api/intake', async () => clearIntakeItems());
@@ -792,7 +802,11 @@ async function startServer() {
   });
 
   // Matter workflow: deadlines, result closure, task runs and the global decision dashboard.
-  app.get('/api/dashboard', async () => getDashboardData());
+  app.get('/api/dashboard', async (req) => {
+    try { return getDashboardData(await sharedNodes(req)); }
+    catch (err) { return {...getDashboardData(),sharedWarning: String(err instanceof Error ? err.message : err)}; }
+  });
+  app.post<{Params:{caseId:string}}>('/api/cases/:caseId/bind-ledger', async req => bindLedger(req,req.params.caseId));
 
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/route-command', async (req, reply) => {
     if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
@@ -812,19 +826,35 @@ async function startServer() {
 
   app.get<{ Params: { caseId: string }; Querystring: { includeClosed?: string } }>(
     '/api/cases/:caseId/deadlines',
-    async (req) => ({ deadlines: listDeadlines(req.params.caseId, req.query.includeClosed !== 'false') })
+    async (req) => {
+      const match = bindings().filter(b => b.case_id===req.params.caseId);
+      const nodes = match.length ? await sharedNodes(req,match) : listDeadlines(req.params.caseId);
+      return {shared:!!match.length, deadlines:nodes.filter(d => req.query.includeClosed !== 'false' || d.status==='pending')};
+    }
   );
 
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/deadlines', async (req) => {
     const body = (req.body || {}) as Partial<DeadlineInput>;
-    const deadline = createDeadline({ ...body, caseId: req.params.caseId } as DeadlineInput);
+    const input = { ...body, caseId: req.params.caseId } as DeadlineInput;
+    const match = bindings().find(b=>b.case_id===input.caseId);
+    const deadline = match ? await addSharedNode(req,match,input) : createDeadline(input);
     caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'deadline_created', deadlineId: deadline.id });
     return { deadline };
+  });
+
+  app.post<{Params: {deadlineId: string}; Body:{date:string;time?:string;expected:string}}>('/api/deadlines/:deadlineId/reschedule', async (req) => {
+    if (req.params.deadlineId.startsWith('shared-')) throw new Error('总控当前接口不支持修改节点日期，请在案件总控核对庭期');
+    const deadline = rescheduleDeadline(req.params.deadlineId, req.body.date, req.body.time || '', req.body.expected);
+    caseEvents.emit('case_update', {caseId: deadline.caseId, type: 'deadline_updated', deadlineId: deadline.id});
+    return {deadline};
   });
 
   app.patch<{ Params: { deadlineId: string } }>('/api/deadlines/:deadlineId', async (req) => {
     const body = (req.body || {}) as { status?: 'pending' | 'done' | 'cancelled'; result?: string };
     if (!body.status) return { error: '缺少节点状态' };
+    if (req.params.deadlineId.startsWith('shared-')) {
+      return {deadline:await changeSharedNode(req,req.params.deadlineId,'node',body)};
+    }
     const deadline = setDeadlineStatus(req.params.deadlineId, body.status, body.result);
     caseEvents.emit('case_update', { caseId: deadline.caseId, type: 'deadline_updated', deadlineId: deadline.id });
     return { deadline };
@@ -832,6 +862,10 @@ async function startServer() {
 
   app.post<{ Params: { deadlineId: string } }>('/api/deadlines/:deadlineId/complete', async (req) => {
     const body = (req.body || {}) as { result?: string; next?: Omit<DeadlineInput, 'caseId'> };
+    if (req.params.deadlineId.startsWith('shared-')) {
+      const completed = await changeSharedNode(req,req.params.deadlineId,'result',{result:body.result,next_date:body.next?.eventDate,next_notes:body.next?.title});
+      return {completed};
+    }
     const result = completeDeadlineWithNext(req.params.deadlineId, String(body.result || ''), body.next);
     caseEvents.emit('case_update', {
       caseId: result.completed.caseId,
@@ -846,6 +880,19 @@ async function startServer() {
   }));
 
   // AI One-Click Local Case Scanner
+  app.post('/api/scan/folders', async (req, reply) => {
+    const origin = req.headers.origin;
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(req.hostname) || req.headers['sec-fetch-site'] === 'cross-site' ||
+        (origin && new URL(origin).host !== req.headers.host)) {
+      return reply.code(403).send({ error: '请从本机工作台选择目录' });
+    }
+    try {
+      return await browseFolders((req.body as { directory?: string })?.directory);
+    } catch {
+      return reply.code(400).send({ error: '无法读取此目录，请检查目录权限或选择其他位置' });
+    }
+  });
+
   app.post('/api/scan/pick-folder', async (_req, reply) => {
     if (process.platform !== 'darwin') {
       return reply.code(400).send({ error: '当前系统不支持弹窗选目录，请直接粘贴文件夹路径' });
@@ -892,7 +939,7 @@ async function startServer() {
     };
 
     const abortController = new AbortController();
-    req.raw.on('close', () => abortController.abort());
+    reply.raw.on('close', () => abortController.abort());
 
     try {
       await scanLocalCasesWithAi({
@@ -992,6 +1039,11 @@ async function startServer() {
     });
   }
 
+  return app;
+}
+
+async function startServer() {
+  const app = await createApp();
   const shutdown = async () => {
     await closeAllDshHarnesses();
     await app.close();
@@ -1006,7 +1058,7 @@ async function startServer() {
   );
 }
 
-startServer().catch((err) => {
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) startServer().catch((err) => {
   console.error('Failed to start server:', err);
   process.exit(1);
 });

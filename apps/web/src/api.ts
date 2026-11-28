@@ -29,7 +29,9 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${url}`, init);
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
-    throw new Error(txt || `HTTP ${res.status}`);
+    let message = txt;
+    try { const body = JSON.parse(txt); message = body.message || body.error || txt; } catch { /* plain-text response */ }
+    throw new Error(message || `HTTP ${res.status}`);
   }
   return res.json() as Promise<T>;
 }
@@ -195,10 +197,10 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ batchId, messageId })
     }),
-  generateEvidenceList: (caseId: string) => req<{ document: CaseDocument }>(`/api/cases/${encodeURIComponent(caseId)}/export/evidence-list`, {
+  generateEvidenceList: (caseId: string, documentIds?: string[]) => req<{ document: CaseDocument }>(`/api/cases/${encodeURIComponent(caseId)}/export/evidence-list`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({})
+    body: JSON.stringify({documentIds})
   }),
 
   // Skills
@@ -280,7 +282,7 @@ export const api = {
     body: JSON.stringify({ command })
   }),
   listDeadlines: (caseId: string, includeClosed = true) =>
-    req<{ deadlines: DeadlineRecord[] }>(`/api/cases/${encodeURIComponent(caseId)}/deadlines?includeClosed=${includeClosed}`),
+    req<{ shared?:boolean; deadlines: DeadlineRecord[] }>(`/api/cases/${encodeURIComponent(caseId)}/deadlines?includeClosed=${includeClosed}`),
   createDeadline: (caseId: string, payload: {
     eventType: string;
     title: string;
@@ -296,6 +298,9 @@ export const api = {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   }),
+  bindLedger: (id:string) => req<{ok:boolean}>(`/api/cases/${encodeURIComponent(id)}/bind-ledger`,{method:'POST'}),
+  rescheduleDeadline: (id:string,date:string,time:string,expected:string) =>
+    req<{deadline:DeadlineRecord}>(`/api/deadlines/${encodeURIComponent(id)}/reschedule`, {method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify({date,time,expected})}),
   updateDeadline: (deadlineId: string, payload: { status: 'pending' | 'done' | 'cancelled'; result?: string }) =>
     req<{ deadline: DeadlineRecord }>(`/api/deadlines/${encodeURIComponent(deadlineId)}`, {
       method: 'PATCH',
@@ -321,6 +326,10 @@ export const api = {
   listTasks: (caseId?: string) => req<{ tasks: TaskRunRecord[] }>(`/api/tasks${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`),
 
   // AI Local Case Scanner (pure AI hierarchy & 4-category recognition)
+  browseFolders: (directory?: string) =>
+    req<{current: string; parent: string | null; folders: Array<{name: string; path: string}>}>('/api/scan/folders', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({directory})
+    }),
   pickLocalFolder: () =>
     req<{ path: string | null; cancelled?: boolean }>('/api/scan/pick-folder', { method: 'POST' }),
   revealLocalPath: (targetPath: string) =>

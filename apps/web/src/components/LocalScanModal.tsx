@@ -94,15 +94,14 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     return next;
   };
 
-  const handlePickFolder = async () => {
+  const [browser, setBrowser] = useState<Awaited<ReturnType<typeof api.browseFolders>> | null>(null);
+  const handlePickFolder = async (directory?: string) => {
     setPickingFolder(true);
     try {
-      const res = await api.pickLocalFolder();
-      if (res.path) {
-        setRootPath(res.path);
-      }
-    } catch (err) {
-      onNotify(`选择文件夹失败：${err instanceof Error ? err.message : String(err)}`);
+      setBrowser(await api.browseFolders(directory));
+      setErrorMessage('');
+    } catch {
+      setErrorMessage('无法读取该目录。请选择其他目录，或粘贴有访问权限的绝对路径。');
     } finally {
       setPickingFolder(false);
     }
@@ -393,13 +392,25 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             </div>
             <button
               type="button"
-              onClick={handlePickFolder}
+              onClick={() => void handlePickFolder()}
               disabled={scanning || pickingFolder}
               className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
             >
               {pickingFolder ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderTree className="h-3.5 w-3.5" />}
               选择文件夹
             </button>
+            {browser && <section aria-label="本地目录" className="order-last basis-full rounded border bg-white p-3 text-xs">
+              <div className="flex items-center gap-3">
+                <button disabled={!browser.parent || pickingFolder} onClick={() => void handlePickFolder(browser.parent!)}>上一级</button>
+                <span className="flex-1 break-all">{browser.current}</span>
+                <button disabled={pickingFolder} onClick={() => { setRootPath(browser.current); setBrowser(null); setErrorMessage(''); }}>选用此目录</button>
+                <button onClick={() => setBrowser(null)}>关闭</button>
+              </div>
+              <div className="mt-2 grid max-h-44 grid-cols-2 gap-1 overflow-auto">
+                {browser.folders.map(folder => <button key={folder.path} disabled={pickingFolder} className="truncate rounded p-1 text-left hover:bg-slate-100" onClick={() => void handlePickFolder(folder.path)}>📁 {folder.name}</button>)}
+                {!browser.folders.length && <span>当前目录没有可选子目录</span>}
+              </div>
+            </section>}
             <label className="flex items-center gap-1.5 text-xs text-slate-600">
               <span>最大穿透层级</span>
               <select
@@ -417,7 +428,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             </label>
             <button
               type="button"
-              onClick={handleStartScan}
+              disabled={!!browser || pickingFolder} onClick={handleStartScan}
               className={`flex h-9 items-center gap-1.5 rounded-md px-4 text-xs font-medium text-white cursor-pointer ${
                 scanning ? 'bg-slate-700 hover:bg-slate-800' : 'brand-primary'
               }`}

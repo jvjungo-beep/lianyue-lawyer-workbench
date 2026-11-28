@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前版本：**`v0.16`** · 累计迭代：**16 个版本**（`v0.1` → `v0.16`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.17`** · 累计迭代：**17 个版本**（`v0.1` → `v0.17`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| **v0.17（待发布）** | 2026-11-28 | 工作台内选择目录、逐件收件登记庭期、节点改期及共享台账绑定 | [HANDOVER_v0.17.md](docs/handover/HANDOVER_v0.17.md) |
 | [**v0.16**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.16) | 2026-11-28 | 新增「一键扫描案件」：纯 AI 智能穿透子目录识别独立子项目并区分民事/刑事/常顾/专项非诉，支持导出报告与无侵入登记 | [HANDOVER_v0.16.md](docs/handover/HANDOVER_v0.16.md) |
 | [**v0.15**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.15) | 2026-11-28 | 设置 Key 框醒目置顶并自动沿用到 OCR，放大总览拖入窗口，扫描 PDF 默认视觉识读前两页归档 | [HANDOVER_v0.15.md](docs/handover/HANDOVER_v0.15.md) |
 | [**v0.14**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.14) | 2026-11-28 | 仓库主页直接展示全量 Release 版本表格，并新增 GitHub Actions 自动同步发布 Releases | [HANDOVER_v0.14.md](docs/handover/HANDOVER_v0.14.md) |

@@ -27,6 +27,7 @@ export const App: React.FC = () => {
   const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks'>('today');
   const [overviewPendingOnly, setOverviewPendingOnly] = useState(false);
   const [caseTab, setCaseTab] = useState<'assistant' | 'deadlines' | 'artifacts' | 'info'>('info');
+  const [focusDeadlineId, setFocusDeadlineId] = useState<string>();
   const [deadlineCommandRequest, setDeadlineCommandRequest] = useState<{ text: string; nonce: number }>();
   const [settings, setSettings] = useState<RuntimeSettingsPublic | null>(null);
   const [cases, setCases] = useState<CaseSummary[]>([]);
@@ -81,9 +82,11 @@ export const App: React.FC = () => {
   const loadCaseDetail = useCallback(
     async (
       caseId: string,
-      options?: { focusDocId?: string; tab?: 'assistant' | 'deadlines' | 'artifacts' | 'info' }
+      options?: { deadlineId?: string; focusDocId?: string; tab?: 'assistant' | 'deadlines' | 'artifacts' | 'info' }
     ) => {
       const [detail, chat] = await Promise.all([api.getCase(caseId), api.listMessages(caseId)]);
+      setDeadlineCommandRequest(undefined);
+      setFocusDeadlineId(options?.deadlineId);
       setCurrentCaseId(caseId);
       setCurrentProfile(detail.profile);
       setCurrentRootPath(detail.rootPath);
@@ -231,6 +234,15 @@ export const App: React.FC = () => {
 
   const handleSendChat = async (text: string, referencedDocIds: string[], skillOverride?: string) => {
     if (!currentCaseId) return;
+    if (referencedDocIds.length && /(?:生成|导出|编制|制作|整理).*证据(?:目录|清单)/.test(text) && !/审查|核对|分析/.test(text)) {
+      try {
+        const result = await api.generateEvidenceList(currentCaseId,referencedDocIds);
+        setDocuments((await api.listDocuments(currentCaseId)).documents);
+        setCaseTab('artifacts'); handleJumpCitation(result.document.id,1);
+        notify('已用所选材料生成证据目录，请核对证明目的');
+      } catch(err) {notify(String(err));}
+      return;
+    }
     const effectiveSkillId = skillOverride || activeSkillId;
     const optimisticUser: ChatMessageRecord = {
       id: `tmp_${Date.now()}`,
@@ -313,7 +325,7 @@ export const App: React.FC = () => {
       }
       if (route.kind === 'artifact') {
         setCaseTab('artifacts');
-        if (/生成|制作|整理/.test(text) && /证据(清单|目录)/.test(text)) {
+        if (/生成|制作|整理|编制|导出/.test(text) && /证据(清单|目录)/.test(text)) {
           const evidenceCount = documents.filter((d) => d.folderPath.startsWith('02_我方提交材料/02_我方证据材料')).length;
           if (evidenceCount === 0) {
             notify('本案还没有我方证据，请先收材料并完成归档');
@@ -395,7 +407,7 @@ export const App: React.FC = () => {
       {viewMode === 'today' ? (
         <TodayDashboard
           cases={cases}
-          onEnterCase={(id, tab) => loadCaseDetail(id, { tab })}
+          onEnterCase={(id, tab, deadlineId) => loadCaseDetail(id, { tab, deadlineId })}
           onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
           onOpenPendingCases={() => {
             setOverviewPendingOnly(true);
@@ -531,7 +543,7 @@ export const App: React.FC = () => {
                 onJumpCitation={handleJumpCitation}
               />
             ) : caseTab === 'deadlines' ? (
-              <DeadlinesPanel caseId={currentCaseId} onNotify={notify} commandRequest={deadlineCommandRequest} />
+              <DeadlinesPanel key={currentCaseId} focusId={focusDeadlineId} onOpenSource={handleJumpCitation} caseId={currentCaseId} onNotify={notify} commandRequest={deadlineCommandRequest} />
             ) : caseTab === 'artifacts' ? (
               <ArtifactsPanel
                 caseId={currentCaseId}

@@ -4,13 +4,16 @@ import type { DeadlineRecord, NaturalDeadlineDraft } from '@litigation/shared';
 import { api } from '../api';
 
 interface DeadlinesPanelProps {
+  focusId?: string;
+  onOpenSource: (id: string, page: number) => void;
   caseId: string;
   onNotify: (message: string) => void;
   commandRequest?: { text: string; nonce: number };
 }
 
-export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify, commandRequest }) => {
+export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify, commandRequest, focusId, onOpenSource }) => {
   const [deadlines, setDeadlines] = useState<DeadlineRecord[]>([]);
+  const [shared,setShared] = useState(false);
   const [loading, setLoading] = useState(false);
   const [command, setCommand] = useState('');
   const [parsing, setParsing] = useState(false);
@@ -18,11 +21,14 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
   const [resultDrafts, setResultDrafts] = useState<Record<string, string>>({});
   const [nextDrafts, setNextDrafts] = useState<Record<string, { eventDate: string; title: string }>>({});
 
+  const [move, setMove] = useState<{id:string;date:string;time:string;expected:string}>();
+  const [waiting, setWaiting] = useState(false);
+  const [followDate, setFollowDate] = useState('');
   const load = async () => {
     setLoading(true);
     try {
       const res = await api.listDeadlines(caseId);
-      setDeadlines(res.deadlines);
+      setDeadlines(res.deadlines); setShared(!!res.shared);
     } catch (err) {
       onNotify(`节点读取失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -31,10 +37,28 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
   };
   useEffect(() => { void load(); }, [caseId]);
 
+  useEffect(() => {
+    if (focusId && deadlines.length) document.getElementById(`node-${focusId}`)?.scrollIntoView({block:'center'});
+  }, [focusId, deadlines]);
+
   const parse = async (text = command) => {
     const trimmed = text.trim();
     if (!trimmed) return;
     setCommand(trimmed);
+    if (/改期|改到|改至|顺延|取消/.test(trimmed)) {
+      setDrafts([]);
+      const current = await api.listDeadlines(caseId).catch(() => null);
+      const pending = (current?.deadlines || []).filter(d => d.status === 'pending' && (!/庭/.test(trimmed) || d.eventType === '开庭'));
+      if (current?.shared) {onNotify('共享台账的日期变更请在案件总控核对');return;}
+      if (pending.length === 1 && !/取消/.test(trimmed)) {
+        const d = pending[0];
+        const expression = trimmed.split(/改期至|改期到|改到|改至|顺延到|顺延至|改期/).pop()?.trim();
+        const suggestion = expression ? (await api.parseDeadlineCommand(caseId,expression).catch(()=>null))?.drafts[0] : undefined;
+        setMove({id:d.id,date:suggestion?.eventDate || d.eventDate,time:suggestion?.eventTime || d.eventTime || '',expected:d.updatedAt});
+        document.getElementById(`node-${d.id}`)?.scrollIntoView({block:'center'});
+      }
+      onNotify('请在原节点核对新日期，或选择取消节点'); return;
+    }
     setParsing(true);
     try {
       const res = await api.parseDeadlineCommand(caseId, trimmed);
@@ -56,6 +80,9 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
 
   const confirmDraft = async (draft: NaturalDeadlineDraft) => {
     try {
+      if (/改期|改到|改至|顺延|取消/.test(command)) {
+        onNotify('请在原节点上选择改期或取消'); return;
+      }
       await api.createDeadline(caseId, {
         ...draft,
         operationId: `natural:${caseId}:${draft.eventDate}:${draft.eventType}:${draft.title}`
@@ -99,6 +126,10 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
           <button onClick={() => void load()} title="刷新节点" className="p-2 rounded border border-slate-200 bg-white cursor-pointer"><RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /></button>
         </div>
 
+        <details className="text-xs text-slate-600"><summary className="cursor-pointer">{shared?'使用案件总控台账':'关联已有案件总控台账'}</summary>
+          <a href="http://127.0.0.1:8788" target="_blank" rel="noreferrer" className="underline">打开本机案件总控</a>
+          {!shared && <button className="ml-3 underline" onClick={async()=>{try{await api.bindLedger(caseId);await load();onNotify('已绑定同一卷宗的共享节点台账');}catch(err){onNotify(String(err));}}}>按本案目录绑定</button>}
+        </details>
         <section className="rounded-xl border border-slate-200 bg-white p-4">
           <label className="text-xs font-medium text-slate-700">需要记什么？</label>
           <textarea
@@ -122,6 +153,21 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
           </div>
         </section>
 
+        <details className="rounded border bg-white p-3 text-xs" open={waiting} onToggle={e => setWaiting(e.currentTarget.open)}>
+          <summary className="cursor-pointer">记一条待回复事项</summary>
+          <form className="mt-2 flex gap-2" onSubmit={async e => {
+            e.preventDefault();
+            const form = e.currentTarget;
+            const title = String(new FormData(form).get('matter') || '').trim();
+            if (!title) return;
+            try { await api.createDeadline(caseId,{eventType:'等待回复', title, eventDate:followDate}); form.reset(); setFollowDate(''); setWaiting(false); await load(); }
+            catch (err) { onNotify(String(err)); }
+          }}>
+            <input required name="matter" className="field-control flex-1" placeholder="等谁回复什么？"/>
+            <input type="date" aria-label="复查日期（可选）" value={followDate} onChange={e => setFollowDate(e.target.value)}/>
+            <button>记下</button>
+          </form>
+        </details>
         {drafts.length > 0 && (
           <section className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-3">
             <div><h3 className="text-xs font-semibold text-slate-900">请确认识别结果</h3><p className="mt-1 text-[11px] text-slate-500">不对就放弃并重新描述；只有点击确认才写入。</p></div>
@@ -140,21 +186,28 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
         )}
 
         {deadlines.map((d) => (
-          <section key={d.id} className="rounded-xl bg-white border border-slate-200 p-4 space-y-3">
+          <section id={`node-${d.id}`} key={d.id} className="rounded-xl bg-white border border-slate-200 p-4 space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div><div className="text-xs font-semibold text-slate-900">{d.title}</div><div className="text-[11px] text-slate-500 mt-1">{d.eventType} · {d.eventDate}{d.eventTime ? ` ${d.eventTime}` : ''}{d.place ? ` · ${d.place}` : ''}</div></div>
               <span className={`text-[11px] px-2 py-0.5 rounded ${d.status === 'pending' ? 'bg-amber-100 text-amber-800' : d.status === 'done' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>{d.status === 'pending' ? '待办' : d.status === 'done' ? '已办结' : '已取消'}</span>
             </div>
+            {d.sourceDocId && <button className="text-xs underline" onClick={() => onOpenSource(d.sourceDocId!, Number(d.notes?.match(/来源第(\d+)页/)?.[1] || 1))}>查看原件</button>}
             {(d.notes || d.result) && <div className="text-xs text-slate-600 whitespace-pre-wrap">{d.result || d.notes}</div>}
             {d.status === 'pending' && (
               <div className="pt-3 border-t border-slate-100 space-y-2">
+                {move?.id === d.id ? <div className="flex gap-2 text-xs">
+                  <input aria-label="新日期" type="date" value={move.date} onChange={e => setMove({...move,date:e.target.value})}/>
+                  <input aria-label="新时间" type="time" value={move.time} onChange={e => setMove({...move,time:e.target.value})}/>
+                  <button onClick={async () => {try { await api.rescheduleDeadline(d.id,move.date,move.time,move.expected); setMove(undefined); await load(); } catch(err){onNotify(String(err));} }}>确认改期</button>
+                  <button onClick={() => setMove(undefined)}>放弃</button>
+                </div> : !shared && <button className="text-xs underline" onClick={() => setMove({id:d.id,date:d.eventDate,time:d.eventTime || '',expected:d.updatedAt})}>改期</button>}
                 <textarea value={resultDrafts[d.id] || ''} onChange={(e) => setResultDrafts({ ...resultDrafts, [d.id]: e.target.value })} placeholder="实际结果（必填），例如：已完成庭审，法院要求庭后补交代理意见" className="w-full p-2 rounded border border-slate-200 text-xs" rows={2} />
                 <div className="grid grid-cols-2 gap-2">
                   <input placeholder="下一节点标题（可选）" value={nextDrafts[d.id]?.title || ''} onChange={(e) => setNextDrafts({ ...nextDrafts, [d.id]: { title: e.target.value, eventDate: nextDrafts[d.id]?.eventDate || '' } })} className="p-2 rounded border border-slate-200 text-xs" />
                   <input aria-label="下一节点日期" type="date" value={nextDrafts[d.id]?.eventDate || ''} onChange={(e) => setNextDrafts({ ...nextDrafts, [d.id]: { title: nextDrafts[d.id]?.title || '', eventDate: e.target.value } })} className="p-2 rounded border border-slate-200 text-xs" />
                 </div>
                 <div className="flex justify-end gap-2">
-                  <button onClick={async () => { await api.updateDeadline(d.id, { status: 'cancelled', result: resultDrafts[d.id] || '律师确认取消' }); await load(); }} className="px-3 py-1.5 rounded border border-slate-200 text-xs text-slate-500 cursor-pointer">取消节点</button>
+                  <button onClick={async () => { try { await api.updateDeadline(d.id, { status: 'cancelled', result: resultDrafts[d.id] || '律师确认取消' }); await load(); } catch(err) {onNotify(String(err));} }} className="px-3 py-1.5 rounded border border-slate-200 text-xs text-slate-500 cursor-pointer">取消节点</button>
                   <button onClick={() => void complete(d)} className="px-3 py-1.5 rounded bg-slate-900 text-white text-xs flex items-center gap-1 cursor-pointer"><Check className="w-3.5 h-3.5" />回填结果并办结</button>
                 </div>
               </div>

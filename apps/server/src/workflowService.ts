@@ -91,7 +91,7 @@ function validateDeadlineInput(input: DeadlineInput): void {
   if (!getCaseRow(input.caseId)) throw new Error('案件不存在');
   if (!input.title.trim()) throw new Error('节点标题不能为空');
   if (!input.eventType.trim()) throw new Error('节点类型不能为空');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.eventDate)) throw new Error('节点日期必须为 YYYY-MM-DD');
+  if (!(input.eventType === '等待回复' && input.eventDate === '') && !/^\d{4}-\d{2}-\d{2}$/.test(input.eventDate)) throw new Error('节点日期必须为 YYYY-MM-DD');
   if (input.eventTime && !/^\d{2}:\d{2}$/.test(input.eventTime)) throw new Error('节点时间必须为 HH:MM');
 }
 
@@ -123,6 +123,18 @@ export function createDeadline(input: DeadlineInput): DeadlineRecord {
       now,
       now
     );
+  return getDeadline(id)!;
+}
+
+export function rescheduleDeadline(id: string, date: string, time: string, expected: string) {
+  const current = getDeadline(id);
+  if (!current || current.status !== 'pending') throw new Error('该节点已变更，请刷新');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0, 10) !== date || (time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))) throw new Error('请核对新日期和时间');
+  const history = [current.notes, `改期：${current.eventDate} ${current.eventTime || ''} → ${date} ${time}`].filter(Boolean).join('\n');
+  const result = getDb().prepare("UPDATE deadlines SET event_date=?,event_time=?,notes=?,updated_at=? WHERE id=? AND updated_at=? AND status='pending'")
+    .run(date,time || null,history,nowIso(),id,expected);
+  if (!result.changes) throw new Error('该节点已经更新，请刷新后重新核对');
   return getDeadline(id)!;
 }
 
@@ -207,10 +219,10 @@ export function finishTaskRun(
     );
 }
 
-export function getDashboardData(): DashboardData {
+export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
   const today = localDateString();
-  const allDeadlines = listDeadlines(undefined, false);
-  const overdueItems = allDeadlines.filter((d) => d.eventDate < today);
+  const allDeadlines = [...listDeadlines(undefined, false), ...shared.filter(d=>d.status==='pending')].sort((a,b)=>a.eventDate.localeCompare(b.eventDate) || (a.eventTime || '').localeCompare(b.eventTime || ''));
+  const overdueItems = allDeadlines.filter((d) => d.eventDate && d.eventDate < today);
   const upcomingDeadlines = allDeadlines.filter((d) => d.eventDate >= today).slice(0, 30);
   const hearingDays = new Map<string, number>();
   for (const d of allDeadlines.filter((item) => item.eventType.includes('开庭') || item.title.includes('开庭'))) {
@@ -225,6 +237,7 @@ export function getDashboardData(): DashboardData {
     conflictDays: Array.from(hearingDays.values()).filter((count) => count > 1).length,
     upcomingDeadlines,
     overdueItems,
+    hearingSchedule: allDeadlines.filter(d=>d.eventDate >= today && (d.eventType.includes('开庭') || d.title.includes('开庭'))),
     recentTasks: listTasks(undefined, 12)
   };
 }

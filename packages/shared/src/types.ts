@@ -181,6 +181,7 @@ export interface SuggestedNewCaseInfo {
 }
 
 export interface IntakeStagedItem {
+  hearing?: NaturalDeadlineDraft & {sourcePage: number; sourceLabel?: string; quote: string};
   intakeId: string;
   originalFileName: string;
   ext: string;
@@ -250,6 +251,8 @@ export interface TaskRunRecord {
 }
 
 export interface DashboardData {
+  sharedWarning?: string;
+  hearingSchedule?: DeadlineRecord[];
   today: string;
   totalCases: number;
   pendingDocuments: number;

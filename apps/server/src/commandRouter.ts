@@ -18,6 +18,9 @@ export function routeCaseCommand(input: string): CaseCommandRoute {
   const hasArtifactActionIntent = /(生成|制作|导出|编制|整理|查看|打开|列出).*(证据(清单|目录)|案件成果|文书成果|已有成果)/.test(text)
     || /^(证据(清单|目录)|案件成果|文书成果|已有成果)$/.test(text);
 
+  if (/(开庭|庭期|这场庭|节点|期限)/.test(text) && /改期|改到|改至|顺延|取消/.test(text)) {
+    return {kind:'deadline',reason:'定位原节点办理变更'};
+  }
   if (hasArtifactActionIntent && !/(对方|被告|原告|审查|核对|漏洞|瑕疵|分析|质证)/.test(text)) {
     return { kind: 'artifact', skillId: 'evidence-list', reason: '识别为案件成果或证据清单任务' };
   }

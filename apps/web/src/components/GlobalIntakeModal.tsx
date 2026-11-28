@@ -35,6 +35,10 @@ interface GlobalIntakeModalProps {
 const CREATE_NEW_SENTINEL = '__CREATE_NEW_CASE__';
 
 interface ItemOverride {
+  confirmHearing?: boolean;
+  ourPartyNames?: string;
+  opponentNames?: string;
+  position?: SuggestedNewCaseInfo['ourPosition'];
   caseSelection: string; // caseId | '__CREATE_NEW_CASE__' | ''
   targetFolderPath: string;
   fileName: string;
@@ -78,6 +82,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     }> | null
   >(null);
 
+  const [sms, setSms] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const validFolders = useMemo(() => getAllValidFolderPaths('civil_first'), []);
   const processedInitialFilesRef = useRef<File[] | undefined>(undefined);
@@ -87,7 +92,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     setMode(initialMode);
     setManualCaseId(initialManualCaseId || cases[0]?.id || '');
     setCommitSummary(null);
-  }, [open, initialMode, initialManualCaseId, cases]);
+  }, [open, initialMode, initialManualCaseId]);
 
   // If opened via dropping files onto overview banner / case card, auto-analyze them right away
   useEffect(() => {
@@ -170,8 +175,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     }
   };
 
-  const handleCommitAll = async () => {
-    const validStaged = stagedItems.filter((it) => it.status === 'staged');
+  const commitItem = async (selectedId: string) => {
+    const validStaged = stagedItems.filter((it) => it.intakeId === selectedId && it.status === 'staged');
     if (validStaged.length === 0) return;
     const getSelection = (it: IntakeStagedItem) =>
       overrides[it.intakeId] !== undefined ? overrides[it.intakeId].caseSelection : it.matchedCaseId || '';
@@ -181,6 +186,9 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       return;
     }
 
+    if (validStaged.some(it => getSelection(it) === CREATE_NEW_SENTINEL && !overrides[it.intakeId]?.position)) {
+      onNotify('请先确认新案的我方诉讼地位'); return;
+    }
     const assignments = validStaged.map((it) => {
       const ov = overrides[it.intakeId];
       const selection = getSelection(it);
@@ -190,22 +198,14 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           caseNumber: ov?.newCaseNumber?.trim() || it.extractedCaseNumber || '',
           court: ov?.newCourt?.trim() || it.extractedCourt || '',
           causeOfAction: it.suggestedNewCase?.causeOfAction || it.extractedCauseOfAction || '',
-          ourPosition: it.suggestedNewCase?.ourPosition || 'plaintiff',
-          ourParties:
-            it.suggestedNewCase?.ourParties?.length
-              ? it.suggestedNewCase.ourParties
-              : it.extractedParties[0]
-                ? [{ name: it.extractedParties[0], aliases: [] }]
-                : [],
-          opponentParties:
-            it.suggestedNewCase?.opponentParties?.length
-              ? it.suggestedNewCase.opponentParties
-              : it.extractedParties[1]
-                ? [{ name: it.extractedParties[1], aliases: [] }]
-                : []
+          ourPosition: ov.position!,
+          ourParties: (ov.ourPartyNames || '').split('、').map(s=>s.trim()).filter(Boolean).map(name=>({name,aliases:[]})),
+          opponentParties: (ov.opponentNames || '').split('、').map(s=>s.trim()).filter(Boolean).map(name=>({name,aliases:[]}))
+
         };
         return {
           intakeId: it.intakeId,
+          confirmHearing: !!ov?.confirmHearing,
           createNewCase,
           targetFolderPath: ov?.targetFolderPath || it.targetFolderPath,
           fileName: ov?.fileName || it.suggestedFileName
@@ -213,6 +213,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       }
       return {
         intakeId: it.intakeId,
+          confirmHearing: !!ov?.confirmHearing,
         caseId: selection,
         targetFolderPath: ov?.targetFolderPath || it.targetFolderPath,
         fileName: ov?.fileName || it.suggestedFileName
@@ -223,8 +224,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     try {
       const res = await api.commitIntake(assignments);
       setCommitSummary(res.results);
-      const failedIds = new Set(res.results.filter((r) => !r.ok).map((r) => r.intakeId));
-      setStagedItems((prev) => prev.filter((item) => failedIds.has(item.intakeId)));
+      const completedIds = new Set(res.results.filter((r) => r.ok).map((r) => r.intakeId));
+      setStagedItems((prev) => prev.filter((item) => !completedIds.has(item.intakeId)));
       const affectedIds = Array.from(
         new Set(res.results.filter((r) => r.ok && r.caseId).map((r) => r.caseId as string))
       );
@@ -286,6 +287,10 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           </div>
         </div>
 
+        <div className="flex items-center gap-2 px-5 py-2">
+          <textarea aria-label="法院短信" placeholder="粘贴法院短信，也可在下方拖入文件" value={sms} onChange={e => setSms(e.target.value)} rows={1} className="field-control flex-1 text-xs"/>
+          <button className="btn-secondary text-xs" disabled={analyzing || !sms.trim()} onClick={() => void handleAnalyzeFiles([new File([sms.trim()], '法院短信.txt', {type:'text/plain'})])}>识别短信</button>
+        </div>
         <div className="px-5 py-3 bg-stone-50 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="text-slate-600">系统先识别案号与当事人；你可以在确认清单中改选案件、目录和文件名。</span>
           <span className="text-[11px] text-slate-400">未明确选择案件的材料不会被归档</span>
@@ -392,6 +397,17 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                       </button>
                     </div>
 
+                    {it.status === 'staged' && <>
+                      {isNewCase && <label>确认我方身份 <select value={ov?.position || ''} onChange={e => setOverrides(prev => ({...prev, [it.intakeId]: {...ov, position: e.target.value as ItemOverride['position']}}))}>
+                        <option value="">请选择</option><option value="plaintiff">原告</option><option value="defendant">被告</option><option value="third_party">第三人</option><option value="appellant">上诉人</option><option value="appellee">被上诉人</option>
+                      </select></label>}
+                      {isNewCase && <div className="flex gap-2"><input className="field-control" aria-label="我方当事人" placeholder="我方当事人（可后补）" value={ov.ourPartyNames || ''} onChange={e=>setOverrides(prev=>({...prev,[it.intakeId]:{...ov,ourPartyNames:e.target.value}}))}/><input className="field-control" aria-label="对方当事人" placeholder="对方当事人（可后补）" value={ov.opponentNames || ''} onChange={e=>setOverrides(prev=>({...prev,[it.intakeId]:{...ov,opponentNames:e.target.value}}))}/></div>}
+                      {it.hearing && <label className="block rounded bg-blue-50 p-2">
+                        <input type="checkbox" checked={!!ov?.confirmHearing} onChange={e => setOverrides(prev => ({...prev, [it.intakeId]: {...ov, confirmHearing: e.target.checked}}))}/>
+                        同时登记开庭 {it.hearing.eventDate} {it.hearing.eventTime} · {it.hearing.sourceLabel || `第${it.hearing.sourcePage}页`}：{it.hearing.quote}
+                      </label>}
+                      <button disabled={committing} onClick={() => void commitItem(it.intakeId)} className="btn-secondary px-3 py-1">确认本件{ov?.confirmHearing ? '并登记庭期' : '归档'}</button>
+                    </>}
                     {it.status === 'error' ? (
                       <div className="p-2 rounded bg-rose-50 text-rose-700 text-[11px]">
                         解析出错：{it.errorMessage}
@@ -578,16 +594,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
             >
               关闭
             </button>
-            {stagedItems.some((s) => s.status === 'staged') && (
-              <button
-                disabled={committing}
-                onClick={handleCommitAll}
-                className="brand-primary flex items-center gap-1.5 rounded-md px-4 py-2 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"
-              >
-                {committing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>确认分发至对应案件（{stagedItems.filter((s) => s.status === 'staged').length} 份）</span>
-              </button>
-            )}
+
           </div>
         </div>
       </div>
