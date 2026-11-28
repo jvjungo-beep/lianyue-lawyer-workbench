@@ -22,6 +22,7 @@ import {
   type ScannedCaseItem
 } from '@litigation/shared';
 import { api } from '../api';
+import { FolderPickerDialog } from './FolderPickerDialog';
 
 interface LocalScanModalProps {
   open: boolean;
@@ -56,7 +57,6 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   const [rootPath, setRootPath] = useState(defaultRootPath);
   const [maxDepth, setMaxDepth] = useState(5);
   const [scanning, setScanning] = useState(false);
-  const [pickingFolder, setPickingFolder] = useState(false);
   const [registering, setRegistering] = useState(false);
 
   const [statusMessage, setStatusMessage] = useState('');
@@ -96,62 +96,26 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     return next;
   };
 
-  const [browser, setBrowser] = useState<Awaited<ReturnType<typeof api.browseFolders>> | null>(null);
+  // 内置目录选择窗口：single=选一个作为扫描根目录，multi=勾选多个追加到全盘扫描
+  const [pickerMode, setPickerMode] = useState<'single' | 'multi' | null>(null);
   // 随全盘扫描一并排查的追加文件夹（如与不同律师协作的多个坚果云同步目录）
   const [extraRoots, setExtraRoots] = useState<string[]>([]);
-
-  const handleAddFolder = async () => {
-    if (scanning || pickingFolder) return;
-    setPickingFolder(true);
-    try {
-      const picked = await api.pickLocalFolder();
-      if (picked.path && !extraRoots.includes(picked.path)) {
-        setExtraRoots((prev) => [...prev, picked.path as string]);
-        setErrorMessage('');
-      }
-    } catch {
-      // 弹窗不可用时不阻塞：仍可手动在输入框粘贴路径
-    } finally {
-      setPickingFolder(false);
-    }
-  };
 
   const handleRemoveFolder = (target: string) => {
     setExtraRoots((prev) => prev.filter((p) => p !== target));
   };
-  const handlePickFolder = async (directory?: string) => {
-    setPickingFolder(true);
-    try {
-      setBrowser(await api.browseFolders(directory));
-      setErrorMessage('');
-    } catch {
-      setErrorMessage('无法读取该目录。请选择其他目录，或粘贴有访问权限的绝对路径。');
-    } finally {
-      setPickingFolder(false);
-    }
-  };
 
-  // 点击「选择文件夹」：先弹 macOS 原生访达选目录窗口；
-  // 用户取消或系统不支持弹窗时，退回工作台内置目录浏览，保证任何情况下都不必手填路径。
-  const handleSelectFolder = async () => {
-    if (scanning || pickingFolder) return;
-    setPickingFolder(true);
-    setErrorMessage('');
-    let pickedPath: string | null = null;
-    try {
-      const picked = await api.pickLocalFolder();
-      pickedPath = picked.path;
-    } catch {
-      pickedPath = null; // 弹窗不可用时静默降级到内置目录浏览
+  const handlePickerConfirm = (paths: string[]) => {
+    if (pickerMode === 'single') {
+      if (paths[0]) {
+        setRootPath(paths[0]);
+        setErrorMessage('');
+      }
+    } else {
+      setExtraRoots((prev) => Array.from(new Set([...prev, ...paths])));
+      setErrorMessage('');
     }
-    // 必须先复位转圈状态再处理后续分支，任何提前 return 都不能绕过
-    setPickingFolder(false);
-    if (pickedPath) {
-      setRootPath(pickedPath);
-      setBrowser(null);
-      return;
-    }
-    await handlePickFolder();
+    setPickerMode(null);
   };
 
   const handleStartScan = async (fullDisk = false) => {
@@ -440,17 +404,18 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => void handleSelectFolder()}
-              disabled={scanning || pickingFolder}
+              onClick={() => setPickerMode('single')}
+              disabled={scanning}
+              title="在工作台内浏览并选择扫描根目录，无需等待系统弹窗"
               className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
             >
-              {pickingFolder ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderTree className="h-3.5 w-3.5" />}
+              <FolderTree className="h-3.5 w-3.5" />
               选择文件夹
             </button>
             <button
               type="button"
               onClick={() => void handleStartScan(true)}
-              disabled={scanning || pickingFolder || !!browser}
+              disabled={scanning}
               title="自动排查本机所有用户目录与外挂磁盘，无需选择文件夹；系统目录自动跳过"
               className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
             >
@@ -459,12 +424,12 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => void handleAddFolder()}
-              disabled={scanning || pickingFolder || !!browser}
-              title="把与不同律师协作的坚果云同步文件夹等一并加入全盘扫描，可添加多个"
+              onClick={() => setPickerMode('multi')}
+              disabled={scanning}
+              title="在一个窗口里勾选多个文件夹（如各位律师的坚果云同步目录），一次加入全盘扫描"
               className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
             >
-              {pickingFolder ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+              <Plus className="h-3.5 w-3.5" />
               添加文件夹
             </button>
             {extraRoots.length > 0 && (
@@ -490,18 +455,6 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
                 ))}
               </div>
             )}
-            {browser && <section aria-label="本地目录" className="order-last basis-full rounded border bg-white p-3 text-xs">
-              <div className="flex items-center gap-3">
-                <button disabled={!browser.parent || pickingFolder} onClick={() => void handlePickFolder(browser.parent!)}>上一级</button>
-                <span className="flex-1 break-all">{browser.current}</span>
-                <button disabled={pickingFolder} onClick={() => { setRootPath(browser.current); setBrowser(null); setErrorMessage(''); }}>选用此目录</button>
-                <button onClick={() => setBrowser(null)}>关闭</button>
-              </div>
-              <div className="mt-2 grid max-h-44 grid-cols-2 gap-1 overflow-auto">
-                {browser.folders.map(folder => <button key={folder.path} disabled={pickingFolder} className="truncate rounded p-1 text-left hover:bg-slate-100" onClick={() => void handlePickFolder(folder.path)}>📁 {folder.name}</button>)}
-                {!browser.folders.length && <span>当前目录没有可选子目录</span>}
-              </div>
-            </section>}
             <label className="flex items-center gap-1.5 text-xs text-slate-600">
               <span>最大穿透层级</span>
               <select
@@ -519,7 +472,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             </label>
             <button
               type="button"
-              disabled={!!browser || pickingFolder} onClick={() => void handleStartScan(false)}
+              onClick={() => void handleStartScan(false)}
               className={`flex h-9 items-center gap-1.5 rounded-md px-4 text-xs font-medium text-white cursor-pointer ${
                 scanning ? 'bg-slate-700 hover:bg-slate-800' : 'brand-primary'
               }`}
@@ -749,6 +702,15 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
           </div>
         </div>
       </div>
+
+      <FolderPickerDialog
+        open={pickerMode !== null}
+        mode={pickerMode === 'multi' ? 'multi' : 'single'}
+        initialPath={rootPath.trim() || defaultRootPath}
+        preselected={extraRoots}
+        onConfirm={handlePickerConfirm}
+        onClose={() => setPickerMode(null)}
+      />
     </div>
   );
 };

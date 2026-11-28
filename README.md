@@ -4,11 +4,12 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.21`** · 累计迭代：**21 个版本**（`v0.1` → `v0.21`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.22`** · 累计迭代：**22 个版本**（`v0.1` → `v0.22`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
-| **v0.21（待发布）** | 2026-11-28 | 修复批量登记后 EMFILE 崩溃：fsevents 原生监听（942 案 fd 仅 36）、启动脚本抬高 fd 上限 | [HANDOVER_v0.21.md](docs/handover/HANDOVER_v0.21.md) |
+| **v0.22（待发布）** | 2026-11-28 | 内置目录选择窗口替代访达弹窗（解决卡顿），添加文件夹支持复选框一次多选 | [HANDOVER_v0.22.md](docs/handover/HANDOVER_v0.22.md) |
+| [**v0.21**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.21) | 2026-11-28 | 修复批量登记后 EMFILE 崩溃：fsevents 原生监听（942 案 fd 仅 36）、启动脚本抬高 fd 上限 | [HANDOVER_v0.21.md](docs/handover/HANDOVER_v0.21.md) |
 | [**v0.20**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.20) | 2026-11-28 | 扫描支持添加多个文件夹合并排查，目录名含"结案"自动归类已结案 | [HANDOVER_v0.20.md](docs/handover/HANDOVER_v0.20.md) |
 | [**v0.19**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.19) | 2026-11-28 | 一键扫描新增「全盘扫描」：自动排查所有用户目录与外挂磁盘，穿透隐藏同步目录、解析软链、跳过系统目录 | [HANDOVER_v0.19.md](docs/handover/HANDOVER_v0.19.md) |
 | [**v0.18**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.18) | 2026-11-28 | 一键扫描「选择文件夹」点击弹 macOS 原生访达窗口，取消自动降级内置浏览，修复旧服务进程导致的按钮不可用 | [HANDOVER_v0.18.md](docs/handover/HANDOVER_v0.18.md) |

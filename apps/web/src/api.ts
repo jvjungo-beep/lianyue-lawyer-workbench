@@ -330,8 +330,6 @@ export const api = {
     req<{current: string; parent: string | null; folders: Array<{name: string; path: string}>}>('/api/scan/folders', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({directory})
     }),
-  pickLocalFolder: () =>
-    req<{ path: string | null; cancelled?: boolean }>('/api/scan/pick-folder', { method: 'POST' }),
   revealLocalPath: (targetPath: string) =>
     req<{ ok: boolean }>('/api/scan/reveal-path', {
       method: 'POST',
