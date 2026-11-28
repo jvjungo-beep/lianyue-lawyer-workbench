@@ -1,0 +1,232 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import { isLawFirmModelProvider, type ModelProviderKind, type RuntimeSettingsPublic } from '@litigation/shared';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+export const WORKSPACE_ROOT = path.resolve(__dirname, '../../..');
+
+dotenv.config({ path: path.join(WORKSPACE_ROOT, '.env') });
+
+export interface RuntimeConfig {
+  port: number;
+  chatProvider: ModelProviderKind;
+  chatApiKey: string;
+  chatBaseUrl: string;
+  chatModel: string;
+  visionProvider: ModelProviderKind;
+  visionApiKey: string;
+  visionBaseUrl: string;
+  visionModel: string;
+  lawFirmApiKey: string;
+  allowCloudModels: boolean;
+  // DeepSeek aliases retained for the official dsh adapter.
+  deepseekApiKey: string;
+  deepseekBaseUrl: string;
+  deepseekModel: string;
+  mineruBaseUrl: string;
+  mineruMcpUrl: string;
+  mineruApiKey: string;
+  mineruTier: 'flash' | 'basic' | 'standard' | 'advanced';
+  mineruOcrMode: 'auto' | 'txt' | 'ocr';
+  caseStorageRoot: string;
+  localSkillDirs: string[];
+  agentEngine: 'dsh' | 'direct';
+  libreOfficeBin: string | null;
+  hasWpsOffice: boolean;
+}
+
+export function expandHome(p: string): string {
+  if (!p) return p;
+  if (p === '~') return os.homedir();
+  if (p.startsWith('~/')) return path.join(os.homedir(), p.slice(2));
+  return p;
+}
+
+function detectLibreOffice(): string | null {
+  const candidates = [
+    '/Applications/LibreOffice.app/Contents/MacOS/soffice',
+    '/opt/homebrew/bin/soffice',
+    '/usr/local/bin/soffice',
+    '/usr/bin/soffice',
+    '/usr/bin/libreoffice'
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+function detectWpsOffice(): boolean {
+  return fs.existsSync('/Applications/wpsoffice.app') || fs.existsSync('/Applications/WPS Office.app');
+}
+
+const defaultStorageRoot = expandHome(process.env.CASE_STORAGE_ROOT || '/Volumes/external 4t/自研harness');
+const SETTINGS_FILE_NAME = '.litigation-harness-settings.json';
+
+function loadOverrideSettings(storageRoot: string): Partial<RuntimeConfig> {
+  const filePath = path.join(storageRoot, SETTINGS_FILE_NAME);
+  if (!fs.existsSync(filePath)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  } catch {
+    return {};
+  }
+}
+
+const overrides = loadOverrideSettings(defaultStorageRoot);
+const initialChatKey = overrides.chatApiKey ?? overrides.deepseekApiKey ?? process.env.DEEPSEEK_API_KEY ?? '';
+const initialChatModel = overrides.chatModel ?? overrides.deepseekModel ?? process.env.DEEPSEEK_MODEL ?? 'deepseek-flash';
+const initialChatBase = overrides.chatBaseUrl ?? overrides.deepseekBaseUrl ?? process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com';
+
+export const runtimeConfig: RuntimeConfig = {
+  port: Number(process.env.PORT || 3090),
+  chatProvider: overrides.chatProvider ?? 'deepseek',
+  chatApiKey: initialChatKey,
+  chatBaseUrl: initialChatBase.replace(/\/+$/, ''),
+  chatModel: initialChatModel,
+  visionProvider: overrides.visionProvider ?? 'deepseek',
+  visionApiKey: overrides.visionApiKey ?? initialChatKey,
+  visionBaseUrl: (overrides.visionBaseUrl ?? process.env.VISION_BASE_URL ?? initialChatBase).replace(/\/+$/, ''),
+  visionModel: overrides.visionModel ?? process.env.VISION_MODEL ?? initialChatModel,
+  lawFirmApiKey: overrides.lawFirmApiKey ?? process.env.LAW_FIRM_QWEN_API_KEY ?? '',
+  allowCloudModels: overrides.allowCloudModels ?? true,
+  deepseekApiKey: initialChatKey,
+  deepseekBaseUrl: initialChatBase.replace(/\/+$/, ''),
+  deepseekModel: initialChatModel,
+  mineruBaseUrl: (overrides.mineruBaseUrl ?? process.env.MINERU_BASE_URL ?? 'https://47.107.140.75:9443').replace(/\/+$/, ''),
+  mineruMcpUrl: overrides.mineruMcpUrl ?? process.env.MINERU_MCP_URL ?? 'https://47.107.140.75:9443/mineru/mcp',
+  mineruApiKey: overrides.mineruApiKey ?? process.env.MINERU_API_KEY ?? '',
+  mineruTier: overrides.mineruTier ?? (process.env.MINERU_TIER as RuntimeConfig['mineruTier']) ?? 'standard',
+  mineruOcrMode: overrides.mineruOcrMode ?? (process.env.MINERU_OCR_MODE as RuntimeConfig['mineruOcrMode']) ?? 'auto',
+  caseStorageRoot: expandHome(overrides.caseStorageRoot ?? defaultStorageRoot),
+  localSkillDirs: (
+    overrides.localSkillDirs ??
+    (process.env.LOCAL_SKILL_DIRS || '~/.claude/skills:~/.agents/skills').split(':').map((s) => s.trim()).filter(Boolean)
+  ).map(expandHome),
+  agentEngine: overrides.agentEngine ?? (process.env.AGENT_ENGINE as 'dsh' | 'direct') ?? 'dsh',
+  libreOfficeBin: detectLibreOffice(),
+  hasWpsOffice: detectWpsOffice()
+};
+
+export function ensureStorageRoot(): void {
+  fs.mkdirSync(runtimeConfig.caseStorageRoot, { recursive: true });
+}
+
+export function getPublicSettings(): RuntimeSettingsPublic {
+  return {
+    deepseekModel: runtimeConfig.chatModel,
+    deepseekBaseUrl: runtimeConfig.chatBaseUrl,
+    hasDeepseekKey: Boolean(runtimeConfig.chatApiKey),
+    chatProvider: runtimeConfig.chatProvider,
+    chatModel: runtimeConfig.chatModel,
+    chatBaseUrl: runtimeConfig.chatBaseUrl,
+    hasChatKey: isLawFirmModelProvider(runtimeConfig.chatProvider)
+      ? Boolean(runtimeConfig.lawFirmApiKey)
+      : Boolean(runtimeConfig.chatApiKey),
+    visionProvider: runtimeConfig.visionProvider,
+    visionModel: runtimeConfig.visionModel,
+    visionBaseUrl: runtimeConfig.visionBaseUrl,
+    hasVisionKey: isLawFirmModelProvider(runtimeConfig.visionProvider)
+      ? Boolean(runtimeConfig.lawFirmApiKey)
+      : Boolean(runtimeConfig.visionApiKey),
+    hasLawFirmKey: Boolean(runtimeConfig.lawFirmApiKey),
+    allowCloudModels: runtimeConfig.allowCloudModels,
+    mineruBaseUrl: runtimeConfig.mineruBaseUrl,
+    mineruMcpUrl: runtimeConfig.mineruMcpUrl,
+    mineruTier: runtimeConfig.mineruTier,
+    mineruOcrMode: runtimeConfig.mineruOcrMode,
+    hasMineruKey: Boolean(runtimeConfig.mineruApiKey),
+    caseStorageRoot: runtimeConfig.caseStorageRoot,
+    localSkillDirs: runtimeConfig.localSkillDirs,
+    agentEngine: runtimeConfig.agentEngine,
+    hasLibreOffice: Boolean(runtimeConfig.libreOfficeBin),
+    hasWpsOffice: runtimeConfig.hasWpsOffice
+  };
+}
+
+export function updateRuntimeSettings(patch: Partial<{
+  chatProvider: ModelProviderKind;
+  chatApiKey: string;
+  chatBaseUrl: string;
+  chatModel: string;
+  visionProvider: ModelProviderKind;
+  visionApiKey: string;
+  visionBaseUrl: string;
+  visionModel: string;
+  lawFirmApiKey: string;
+  allowCloudModels: boolean;
+  deepseekApiKey: string;
+  deepseekBaseUrl: string;
+  deepseekModel: string;
+  mineruBaseUrl: string;
+  mineruMcpUrl: string;
+  mineruApiKey: string;
+  mineruTier: RuntimeConfig['mineruTier'];
+  mineruOcrMode: RuntimeConfig['mineruOcrMode'];
+  agentEngine: 'dsh' | 'direct';
+}>): RuntimeSettingsPublic {
+  const legacyChatKey = patch.chatApiKey ?? patch.deepseekApiKey;
+  const legacyChatBase = patch.chatBaseUrl ?? patch.deepseekBaseUrl;
+  const legacyChatModel = patch.chatModel ?? patch.deepseekModel;
+  if (patch.chatProvider !== undefined) runtimeConfig.chatProvider = patch.chatProvider;
+  if (legacyChatKey !== undefined && legacyChatKey.trim()) {
+    runtimeConfig.chatApiKey = legacyChatKey.trim();
+    runtimeConfig.deepseekApiKey = runtimeConfig.chatApiKey;
+  }
+  if (legacyChatBase !== undefined && legacyChatBase.trim()) {
+    runtimeConfig.chatBaseUrl = legacyChatBase.trim().replace(/\/+$/, '');
+    runtimeConfig.deepseekBaseUrl = runtimeConfig.chatBaseUrl;
+  }
+  if (legacyChatModel !== undefined && legacyChatModel.trim()) {
+    runtimeConfig.chatModel = legacyChatModel.trim();
+    runtimeConfig.deepseekModel = runtimeConfig.chatModel;
+  }
+  if (patch.visionProvider !== undefined) runtimeConfig.visionProvider = patch.visionProvider;
+  if (patch.visionApiKey !== undefined && patch.visionApiKey.trim()) runtimeConfig.visionApiKey = patch.visionApiKey.trim();
+  if (patch.visionBaseUrl !== undefined && patch.visionBaseUrl.trim()) {
+    runtimeConfig.visionBaseUrl = patch.visionBaseUrl.trim().replace(/\/+$/, '');
+  }
+  if (patch.visionModel !== undefined && patch.visionModel.trim()) runtimeConfig.visionModel = patch.visionModel.trim();
+  if (patch.lawFirmApiKey !== undefined && patch.lawFirmApiKey.trim()) {
+    runtimeConfig.lawFirmApiKey = patch.lawFirmApiKey.trim();
+  }
+  if (patch.allowCloudModels !== undefined) runtimeConfig.allowCloudModels = patch.allowCloudModels;
+  if (patch.mineruBaseUrl !== undefined && patch.mineruBaseUrl.trim()) {
+    runtimeConfig.mineruBaseUrl = patch.mineruBaseUrl.trim().replace(/\/+$/, '');
+  }
+  if (patch.mineruMcpUrl !== undefined && patch.mineruMcpUrl.trim()) runtimeConfig.mineruMcpUrl = patch.mineruMcpUrl.trim();
+  if (patch.mineruApiKey !== undefined && patch.mineruApiKey.trim()) runtimeConfig.mineruApiKey = patch.mineruApiKey.trim();
+  if (patch.mineruTier !== undefined) runtimeConfig.mineruTier = patch.mineruTier;
+  if (patch.mineruOcrMode !== undefined) runtimeConfig.mineruOcrMode = patch.mineruOcrMode;
+  if (patch.agentEngine !== undefined) runtimeConfig.agentEngine = patch.agentEngine;
+
+  ensureStorageRoot();
+  const persisted = {
+    chatProvider: runtimeConfig.chatProvider,
+    chatApiKey: runtimeConfig.chatApiKey,
+    chatBaseUrl: runtimeConfig.chatBaseUrl,
+    chatModel: runtimeConfig.chatModel,
+    visionProvider: runtimeConfig.visionProvider,
+    visionApiKey: runtimeConfig.visionApiKey,
+    visionBaseUrl: runtimeConfig.visionBaseUrl,
+    visionModel: runtimeConfig.visionModel,
+    lawFirmApiKey: runtimeConfig.lawFirmApiKey,
+    allowCloudModels: runtimeConfig.allowCloudModels,
+    mineruBaseUrl: runtimeConfig.mineruBaseUrl,
+    mineruMcpUrl: runtimeConfig.mineruMcpUrl,
+    mineruApiKey: runtimeConfig.mineruApiKey,
+    mineruTier: runtimeConfig.mineruTier,
+    mineruOcrMode: runtimeConfig.mineruOcrMode,
+    agentEngine: runtimeConfig.agentEngine
+  };
+  fs.writeFileSync(
+    path.join(runtimeConfig.caseStorageRoot, SETTINGS_FILE_NAME),
+    JSON.stringify(persisted, null, 2),
+    { mode: 0o600 }
+  );
+  return getPublicSettings();
+}

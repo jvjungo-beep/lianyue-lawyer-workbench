@@ -1,0 +1,74 @@
+# 连月专属律师工作台（自研 Harness）
+
+基于 **DeepSeek Harness (`dsh`) 可选内核 + 通用 OpenAI 兼容模型运行时 + 本地 MCP + Pro 4000 MinerU 4.2.3 OCR + 自研 React 工作台** 构建的本地化诉讼办案智能体。
+
+## 当前核心能力
+
+- **今日总控**：聚合案件、待确认材料、逾期节点、同日开庭冲突、近期节点与任务记录。
+- **真实本地文件夹 + SQLite 影子索引**：案卷文件真实存放在 `/Volumes/external 4t/自研harness/<案件目录>`，关掉软件也可用访达查看。
+- **可信材料定位**：PDF 使用真实物理页；扫描 PDF 由 MinerU 逐页 OCR，保留真实页码；Word 优先通过本地 LibreOffice 固定版式取得页码，失败则明确标为文档结构位置；TXT／MD 使用真实行号。
+- **跨案投递防错**：案号或当事人多案命中时不自动选择；未明确分配的材料不会默认进入首个案件；提交时复核原件 SHA-256、目标案件和合法目录。
+- **异构材料解析**：Word、旧版 `.doc`／`.wps`、PDF、扫描件、图片和微信截图分层处理。文本、归档与视觉模型可以分别配置。
+- **模型与隐私二级设置**：支持 DeepSeek 云端、OpenAI 兼容本地模型及后续千问兼容接口；关闭云端许可后，服务端同时阻止云端文本、视觉与 MinerU。
+- **节点与任务闭环**：节点新增、结果必填回填、取消、下一节点事务派生；AI 运行保存实际模型、状态、输入与结果摘要。
+- **单案工作区**：概况、办案、节点、成果四个页签；原始 Skill 与模型运行时术语不进入普通办案界面，保留目录树、原件预览、OCR 校对和证据角标联动。
+- **精简收件流程**：一级导航仅保留今日、案件、收件箱；材料统一先识别、再由律师确认，无需选择自动／手动模式或 OCR 通道。
+- **案件成果管理**：集中预览和本地打开清单、底稿与 Word 文书；无我方证据时不生成空清单。
+- **自然语言事务办理**：单案统一指令入口自动区分节点、成果与办案；新增节点先生成候选，律师确认后才写入，不再要求填写表格。
+- **收件箱效率**：支持一键清空暂存材料；指定案件时可按名称、案号或法院关键词搜索。
+
+## 快速启动
+
+### 生产单端口启动（推荐）
+
+```bash
+pnpm build
+pnpm start
+# 浏览器打开 http://127.0.0.1:3090
+```
+
+### 开发热更新模式
+
+```bash
+pnpm dev
+# 前端 5173，后端 3090
+```
+
+### 自动化测试
+
+```bash
+pnpm test
+```
+
+当前测试覆盖真实 PDF 页码、文本行号、案号归一化、重复案号与当事人歧义、节点幂等、结果回填、下一节点派生和任务状态。
+
+## 模型设置
+
+右上角设置 → **模型与隐私**：
+
+- 文本与推理模型：DeepSeek 云端、OpenAI 兼容接口，或律所 Qwen 内网／外网预设。
+- 律所预设自动使用 `qwen3.8-flash` 与对应接口；独立个人 Key 不覆盖旧模型 Key。
+- 非 DeepSeek 文本提供商自动使用通用工具运行时；DSH 仅承担 DeepSeek 官方模型路径。
+- 扫描件 OCR：Pro 4000 MinerU 是独立远程 OCR 通道，不是本地视觉模型。
+- 律所 Qwen 图片识别使用已实测通过的 OpenAI Responses `input_image` 通道，并显式携带 `detail: auto`；其他视觉提供商仍使用 Chat Completions。
+- 视觉模型明确返回“未收到图片”时不得作为识别成功；系统会尝试 MinerU，仍不可用则明确失败。
+
+## 本机只读盘点与案卷实测
+
+```bash
+python scripts/local_file_inventory.py --out ".scan-output/<批次>"
+python scripts/audit_local_cases.py ".tmp/reference/case-index.json" ".scan-output/<案件批次>"
+pnpm --filter @litigation/server exec tsx ../../scripts/qwen_case_audit.ts ".scan-output/<案件批次>/cases.ndjson" ".scan-output/<模型结果>" 1000
+python scripts/render_case_audit_report.py ".scan-output/<案件批次>/summary.json" ".scan-output/<模型结果>/results.ndjson" ".scan-output/<模型结果>/report.md"
+```
+
+盘点只采集文件元数据，不读取正文、不上传、不跟随符号链接，并排除系统目录、应用包、依赖缓存、隐藏配置与凭据。案件实测支持断点、双并发、45 秒超时、有限重试和失败留档，不自动归档、不建案、不写节点。
+
+## 已知边界
+
+- 千问外网文本、工具调用和图片识别均已通过真实冒烟；图片必须走 Responses，Chat Completions 与 Anthropic 图片入口在当前网关上仍会丢失图片。
+- 图片修复不自动覆盖扫描版 PDF；后者目前仍走 MinerU，可后续增加逐页渲染到 Qwen Responses 的解析链。
+- 千问内网地址尚未连通；需在内网环境继续排查。
+- MinerU HTTP MCP 地址、Bearer 请求头和个人 Key 配置已复核；合成 PDF 在 `standard`／`flash` 均能上传并提交，但 Worker 返回 `upstream_invalid_api_key`，需部署方检查上游权限或服务端 Key。只有真实解析成功才代表 OCR 可用。
+- 本地 API 鉴权、CORS 收敛与渲染安全加固按业主要求留到后续专项处理。
+- 事实证据矩阵、争议焦点工作表和受控多 Agent 编排尚未完成，不属于当前已交付能力。

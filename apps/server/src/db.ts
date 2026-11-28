@@ -1,0 +1,599 @@
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type {
+  CaseDocument,
+  CaseProfile,
+  CaseSummary,
+  ChatMessageRecord,
+  DocumentPage,
+  LitigationTemplateKey,
+  PartyPosition
+} from '@litigation/shared';
+import { INBOX_FOLDER_PATH } from '@litigation/shared';
+import { ensureStorageRoot, runtimeConfig } from './config.js';
+
+let dbInstance: DatabaseSync | null = null;
+
+export function getDb(): DatabaseSync {
+  if (dbInstance) return dbInstance;
+  ensureStorageRoot();
+  const dbPath = path.join(runtimeConfig.caseStorageRoot, '.litigation-harness.db');
+  const db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cases (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      case_number TEXT NOT NULL DEFAULT '',
+      court TEXT NOT NULL DEFAULT '',
+      cause_of_action TEXT NOT NULL DEFAULT '',
+      stage TEXT NOT NULL DEFAULT '一审',
+      our_position TEXT NOT NULL DEFAULT 'plaintiff',
+      template_key TEXT NOT NULL DEFAULT 'civil_first',
+      root_path TEXT NOT NULL,
+      profile_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS documents (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+      folder_path TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      original_file_name TEXT NOT NULL,
+      rel_path TEXT NOT NULL,
+      ext TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      sha256 TEXT NOT NULL,
+      page_count INTEGER NOT NULL DEFAULT 1,
+      parse_status TEXT NOT NULL DEFAULT 'pending',
+      parse_method TEXT,
+      parse_error TEXT,
+      doc_type TEXT,
+      party_role TEXT,
+      doc_date TEXT,
+      summary TEXT,
+      visual_notes TEXT,
+      confidence REAL,
+      archive_reason TEXT,
+      is_archived INTEGER NOT NULL DEFAULT 0,
+      needs_review INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_docs_case ON documents(case_id);
+    CREATE INDEX IF NOT EXISTS idx_docs_sha ON documents(case_id, sha256);
+
+    CREATE TABLE IF NOT EXISTS document_pages (
+      doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+      case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+      page_number INTEGER NOT NULL,
+      text TEXT NOT NULL,
+      ocr_corrected INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (doc_id, page_number)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pages_case ON document_pages(case_id);
+
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+      role TEXT NOT NULL,
+      skill_id TEXT,
+      content TEXT NOT NULL,
+      metadata_json TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chat_case ON chat_messages(case_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS archive_history (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+      batch_id TEXT NOT NULL,
+      doc_id TEXT NOT NULL,
+      from_folder TEXT NOT NULL,
+      from_file_name TEXT NOT NULL,
+      to_folder TEXT NOT NULL,
+      to_file_name TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'applied',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS deadlines (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+      event_type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      event_date TEXT NOT NULL,
+      event_time TEXT,
+      place TEXT,
+      owner TEXT,
+      notes TEXT,
+      source_doc_id TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      result TEXT,
+      operation_id TEXT UNIQUE,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      completed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_deadlines_case ON deadlines(case_id, event_date);
+    CREATE INDEX IF NOT EXISTS idx_deadlines_status ON deadlines(status, event_date);
+
+    CREATE TABLE IF NOT EXISTS task_runs (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      skill_id TEXT,
+      status TEXT NOT NULL,
+      input_summary TEXT,
+      output_summary TEXT,
+      error_message TEXT,
+      model_label TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      completed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_tasks_case ON task_runs(case_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_tasks_status ON task_runs(status, updated_at);
+
+    CREATE TABLE IF NOT EXISTS skill_overrides (
+      skill_id TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL
+    );
+  `);
+
+  const pageColumns = db.prepare('PRAGMA table_info(document_pages)').all() as Array<{ name: string }>;
+  const existingPageColumns = new Set(pageColumns.map((c) => c.name));
+  if (!existingPageColumns.has('locator_type')) {
+    db.exec("ALTER TABLE document_pages ADD COLUMN locator_type TEXT NOT NULL DEFAULT 'physical_page'");
+  }
+  if (!existingPageColumns.has('start_line')) db.exec('ALTER TABLE document_pages ADD COLUMN start_line INTEGER');
+  if (!existingPageColumns.has('end_line')) db.exec('ALTER TABLE document_pages ADD COLUMN end_line INTEGER');
+
+  dbInstance = db;
+  return db;
+}
+
+export function listCases(): CaseSummary[] {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT c.*,
+        (SELECT COUNT(*) FROM documents d WHERE d.case_id = c.id) AS file_count,
+        (SELECT COUNT(*) FROM documents d WHERE d.case_id = c.id AND (d.folder_path = ? OR d.needs_review = 1)) AS inbox_count
+       FROM cases c
+       ORDER BY c.updated_at DESC`
+    )
+    .all(INBOX_FOLDER_PATH) as Array<Record<string, unknown>>;
+
+  return rows.map((r) => ({
+    id: String(r.id),
+    name: String(r.name),
+    caseNumber: String(r.case_number || ''),
+    court: String(r.court || ''),
+    ourPosition: String(r.our_position || 'plaintiff') as PartyPosition,
+    templateKey: String(r.template_key || 'civil_first') as LitigationTemplateKey,
+    rootPath: String(r.root_path),
+    fileCount: Number(r.file_count || 0),
+    inboxCount: Number(r.inbox_count || 0),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at)
+  }));
+}
+
+export function getCaseRow(caseId: string): { rootPath: string; profile: CaseProfile } | null {
+  const db = getDb();
+  const row = db.prepare('SELECT root_path, profile_json FROM cases WHERE id = ?').get(caseId) as
+    | { root_path: string; profile_json: string }
+    | undefined;
+  if (!row) return null;
+  return {
+    rootPath: row.root_path,
+    profile: JSON.parse(row.profile_json) as CaseProfile
+  };
+}
+
+export function saveCaseRow(profile: CaseProfile, rootPath: string, isNew = false): void {
+  const db = getDb();
+  const now = new Date().toISOString();
+  profile.updatedAt = now;
+  if (isNew) {
+    db.prepare(
+      `INSERT INTO cases (id, name, case_number, court, cause_of_action, stage, our_position, template_key, root_path, profile_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      profile.caseId,
+      profile.caseName,
+      profile.caseNumber,
+      profile.court,
+      profile.causeOfAction,
+      profile.stage,
+      profile.ourPosition,
+      profile.templateKey,
+      rootPath,
+      JSON.stringify(profile),
+      now,
+      now
+    );
+  } else {
+    db.prepare(
+      `UPDATE cases SET name=?, case_number=?, court=?, cause_of_action=?, stage=?, our_position=?, template_key=?, profile_json=?, updated_at=? WHERE id=?`
+    ).run(
+      profile.caseName,
+      profile.caseNumber,
+      profile.court,
+      profile.causeOfAction,
+      profile.stage,
+      profile.ourPosition,
+      profile.templateKey,
+      JSON.stringify(profile),
+      now,
+      profile.caseId
+    );
+  }
+}
+
+export function deleteCaseRow(caseId: string): void {
+  const db = getDb();
+  db.prepare('DELETE FROM cases WHERE id = ?').run(caseId);
+}
+
+function mapDocRow(r: Record<string, unknown>): CaseDocument {
+  return {
+    id: String(r.id),
+    caseId: String(r.case_id),
+    folderPath: String(r.folder_path),
+    fileName: String(r.file_name),
+    originalFileName: String(r.original_file_name),
+    relPath: String(r.rel_path),
+    ext: String(r.ext),
+    mimeType: String(r.mime_type),
+    sizeBytes: Number(r.size_bytes),
+    sha256: String(r.sha256),
+    pageCount: Number(r.page_count || 1),
+    parseStatus: String(r.parse_status) as CaseDocument['parseStatus'],
+    parseMethod: (r.parse_method ? String(r.parse_method) : undefined) as CaseDocument['parseMethod'],
+    parseError: r.parse_error ? String(r.parse_error) : undefined,
+    docType: r.doc_type ? String(r.doc_type) : undefined,
+    partyRole: (r.party_role ? String(r.party_role) : undefined) as CaseDocument['partyRole'],
+    docDate: r.doc_date ? String(r.doc_date) : undefined,
+    summary: r.summary ? String(r.summary) : undefined,
+    visualNotes: r.visual_notes ? String(r.visual_notes) : undefined,
+    confidence: r.confidence !== null && r.confidence !== undefined ? Number(r.confidence) : undefined,
+    archiveReason: r.archive_reason ? String(r.archive_reason) : undefined,
+    isArchived: Boolean(r.is_archived),
+    needsReview: Boolean(r.needs_review),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at)
+  };
+}
+
+export function listDocuments(caseId: string): CaseDocument[] {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT * FROM documents WHERE case_id = ? ORDER BY folder_path ASC, file_name ASC')
+    .all(caseId) as Array<Record<string, unknown>>;
+  return rows.map(mapDocRow);
+}
+
+export function getDocument(docId: string): CaseDocument | null {
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM documents WHERE id = ?').get(docId) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? mapDocRow(row) : null;
+}
+
+export function findDuplicateDocument(caseId: string, sha256: string): CaseDocument | null {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM documents WHERE case_id = ? AND sha256 = ? LIMIT 1')
+    .get(caseId, sha256) as Record<string, unknown> | undefined;
+  return row ? mapDocRow(row) : null;
+}
+
+export function upsertDocument(doc: CaseDocument): void {
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO documents (
+      id, case_id, folder_path, file_name, original_file_name, rel_path, ext, mime_type,
+      size_bytes, sha256, page_count, parse_status, parse_method, parse_error, doc_type,
+      party_role, doc_date, summary, visual_notes, confidence, archive_reason,
+      is_archived, needs_review, created_at, updated_at
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    )
+    ON CONFLICT(id) DO UPDATE SET
+      folder_path=excluded.folder_path,
+      file_name=excluded.file_name,
+      rel_path=excluded.rel_path,
+      size_bytes=excluded.size_bytes,
+      sha256=excluded.sha256,
+      page_count=excluded.page_count,
+      parse_status=excluded.parse_status,
+      parse_method=excluded.parse_method,
+      parse_error=excluded.parse_error,
+      doc_type=excluded.doc_type,
+      party_role=excluded.party_role,
+      doc_date=excluded.doc_date,
+      summary=excluded.summary,
+      visual_notes=excluded.visual_notes,
+      confidence=excluded.confidence,
+      archive_reason=excluded.archive_reason,
+      is_archived=excluded.is_archived,
+      needs_review=excluded.needs_review,
+      updated_at=excluded.updated_at`
+  ).run(
+    doc.id,
+    doc.caseId,
+    doc.folderPath,
+    doc.fileName,
+    doc.originalFileName,
+    doc.relPath,
+    doc.ext,
+    doc.mimeType,
+    doc.sizeBytes,
+    doc.sha256,
+    doc.pageCount,
+    doc.parseStatus,
+    doc.parseMethod ?? null,
+    doc.parseError ?? null,
+    doc.docType ?? null,
+    doc.partyRole ?? null,
+    doc.docDate ?? null,
+    doc.summary ?? null,
+    doc.visualNotes ?? null,
+    doc.confidence ?? null,
+    doc.archiveReason ?? null,
+    doc.isArchived ? 1 : 0,
+    doc.needsReview ? 1 : 0,
+    doc.createdAt,
+    doc.updatedAt
+  );
+  db.prepare('UPDATE cases SET updated_at = ? WHERE id = ?').run(doc.updatedAt, doc.caseId);
+}
+
+export function deleteDocumentRow(docId: string): void {
+  const db = getDb();
+  db.prepare('DELETE FROM documents WHERE id = ?').run(docId);
+}
+
+export function saveDocumentPages(caseId: string, docId: string, pages: DocumentPage[]): void {
+  const db = getDb();
+  db.prepare('DELETE FROM document_pages WHERE doc_id = ?').run(docId);
+  const stmt = db.prepare(
+    'INSERT INTO document_pages (doc_id, case_id, page_number, text, ocr_corrected, locator_type, start_line, end_line) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  for (const p of pages) {
+    stmt.run(
+      docId,
+      caseId,
+      p.pageNumber,
+      p.text,
+      p.ocrCorrected ? 1 : 0,
+      p.locatorType || 'physical_page',
+      p.startLine ?? null,
+      p.endLine ?? null
+    );
+  }
+}
+
+export function getDocumentPages(docId: string): DocumentPage[] {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT page_number, text, ocr_corrected, locator_type, start_line, end_line FROM document_pages WHERE doc_id = ? ORDER BY page_number ASC')
+    .all(docId) as Array<{
+    page_number: number;
+    text: string;
+    ocr_corrected: number;
+    locator_type: string;
+    start_line: number | null;
+    end_line: number | null;
+  }>;
+  return rows.map((r) => ({
+    pageNumber: r.page_number,
+    text: r.text,
+    ocrCorrected: Boolean(r.ocr_corrected),
+    locatorType: r.locator_type as DocumentPage['locatorType'],
+    startLine: r.start_line ?? undefined,
+    endLine: r.end_line ?? undefined
+  }));
+}
+
+export function updateSinglePageText(docId: string, pageNumber: number, text: string): void {
+  const db = getDb();
+  db.prepare(
+    'UPDATE document_pages SET text = ?, ocr_corrected = 1 WHERE doc_id = ? AND page_number = ?'
+  ).run(text, docId, pageNumber);
+}
+
+export interface EvidenceSearchHit {
+  docId: string;
+  fileName: string;
+  folderPath: string;
+  pageNumber: number;
+  snippet: string;
+}
+
+export function searchEvidence(caseId: string, query: string, limit = 12): EvidenceSearchHit[] {
+  const db = getDb();
+  const terms = query
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length > 0);
+  if (terms.length === 0) return [];
+
+  const clauses = terms.map(() => '(p.text LIKE ? OR d.file_name LIKE ? OR COALESCE(d.summary, \'\') LIKE ?)');
+  const params: Array<string | number> = [caseId];
+  for (const term of terms) {
+    const like = `%${term}%`;
+    params.push(like, like, like);
+  }
+  params.push(limit);
+
+  const rows = db
+    .prepare(
+      `SELECT p.doc_id, d.file_name, d.folder_path, p.page_number, p.text
+       FROM document_pages p
+       JOIN documents d ON d.id = p.doc_id
+       WHERE p.case_id = ? AND (${clauses.join(' AND ')})
+       ORDER BY d.folder_path ASC, p.page_number ASC
+       LIMIT ?`
+    )
+    .all(...params) as Array<{
+    doc_id: string;
+    file_name: string;
+    folder_path: string;
+    page_number: number;
+    text: string;
+  }>;
+
+  // Fallback to OR matching if AND returned nothing and multiple terms were provided
+  let finalRows = rows;
+  if (finalRows.length === 0 && terms.length > 1) {
+    const orClauses = terms.map(() => 'p.text LIKE ?');
+    const orParams: Array<string | number> = [caseId, ...terms.map((t) => `%${t}%`), limit];
+    finalRows = db
+      .prepare(
+        `SELECT p.doc_id, d.file_name, d.folder_path, p.page_number, p.text
+         FROM document_pages p
+         JOIN documents d ON d.id = p.doc_id
+         WHERE p.case_id = ? AND (${orClauses.join(' OR ')})
+         ORDER BY d.folder_path ASC, p.page_number ASC
+         LIMIT ?`
+      )
+      .all(...orParams) as typeof rows;
+  }
+
+  return finalRows.map((r) => {
+    const firstTerm = terms[0];
+    const idx = r.text.toLowerCase().indexOf(firstTerm.toLowerCase());
+    const start = Math.max(0, idx >= 0 ? idx - 80 : 0);
+    const snippet = r.text.slice(start, start + 260).replace(/\s+/g, ' ');
+    return {
+      docId: r.doc_id,
+      fileName: r.file_name,
+      folderPath: r.folder_path,
+      pageNumber: r.page_number,
+      snippet
+    };
+  });
+}
+
+export function listChatMessages(caseId: string): ChatMessageRecord[] {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT * FROM chat_messages WHERE case_id = ? ORDER BY created_at ASC')
+    .all(caseId) as Array<Record<string, unknown>>;
+  return rows.map((r) => ({
+    id: String(r.id),
+    caseId: String(r.case_id),
+    role: String(r.role) as ChatMessageRecord['role'],
+    skillId: r.skill_id ? String(r.skill_id) : undefined,
+    content: String(r.content),
+    metadata: r.metadata_json ? JSON.parse(String(r.metadata_json)) : undefined,
+    createdAt: String(r.created_at)
+  }));
+}
+
+export function insertChatMessage(msg: ChatMessageRecord): void {
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO chat_messages (id, case_id, role, skill_id, content, metadata_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    msg.id,
+    msg.caseId,
+    msg.role,
+    msg.skillId ?? null,
+    msg.content,
+    msg.metadata ? JSON.stringify(msg.metadata) : null,
+    msg.createdAt
+  );
+}
+
+export function updateChatMessageMetadata(msgId: string, metadata: ChatMessageRecord['metadata']): void {
+  const db = getDb();
+  db.prepare('UPDATE chat_messages SET metadata_json = ? WHERE id = ?').run(
+    metadata ? JSON.stringify(metadata) : null,
+    msgId
+  );
+}
+
+export function clearChatMessages(caseId: string): void {
+  const db = getDb();
+  db.prepare('DELETE FROM chat_messages WHERE case_id = ?').run(caseId);
+}
+
+export function recordArchiveAction(entry: {
+  id: string;
+  caseId: string;
+  batchId: string;
+  docId: string;
+  fromFolder: string;
+  fromFileName: string;
+  toFolder: string;
+  toFileName: string;
+}): void {
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO archive_history (id, case_id, batch_id, doc_id, from_folder, from_file_name, to_folder, to_file_name, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'applied', ?)`
+  ).run(
+    entry.id,
+    entry.caseId,
+    entry.batchId,
+    entry.docId,
+    entry.fromFolder,
+    entry.fromFileName,
+    entry.toFolder,
+    entry.toFileName,
+    new Date().toISOString()
+  );
+}
+
+export function getArchiveBatchHistory(batchId: string) {
+  const db = getDb();
+  return db
+    .prepare('SELECT * FROM archive_history WHERE batch_id = ? AND status = ?')
+    .all(batchId, 'applied') as Array<{
+    id: string;
+    case_id: string;
+    batch_id: string;
+    doc_id: string;
+    from_folder: string;
+    from_file_name: string;
+    to_folder: string;
+    to_file_name: string;
+  }>;
+}
+
+export function markArchiveBatchReverted(batchId: string): void {
+  const db = getDb();
+  db.prepare("UPDATE archive_history SET status = 'reverted' WHERE batch_id = ?").run(batchId);
+}
+
+export function getSkillOverrides(): Record<string, boolean> {
+  const db = getDb();
+  const rows = db.prepare('SELECT skill_id, enabled FROM skill_overrides').all() as Array<{
+    skill_id: string;
+    enabled: number;
+  }>;
+  const map: Record<string, boolean> = {};
+  for (const r of rows) map[r.skill_id] = Boolean(r.enabled);
+  return map;
+}
+
+export function setSkillOverride(skillId: string, enabled: boolean): void {
+  const db = getDb();
+  db.prepare(
+    'INSERT INTO skill_overrides (skill_id, enabled) VALUES (?, ?) ON CONFLICT(skill_id) DO UPDATE SET enabled=excluded.enabled'
+  ).run(skillId, enabled ? 1 : 0);
+}

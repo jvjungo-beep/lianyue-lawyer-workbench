@@ -1,0 +1,234 @@
+import React, { useEffect, useState } from 'react';
+import { AlertCircle, CheckCircle2, Loader2, X } from 'lucide-react';
+import {
+  LAW_FIRM_MODEL_PRESETS,
+  getLawFirmModelPreset,
+  isLawFirmModelProvider,
+  type ModelProviderKind,
+  type RuntimeSettingsPublic
+} from '@litigation/shared';
+import { api } from '../api';
+
+type SettingsSection = 'models' | 'ocr' | 'runtime';
+
+interface SettingsModalProps {
+  open: boolean;
+  settings: RuntimeSettingsPublic | null;
+  onClose: () => void;
+  onUpdated: (settings: RuntimeSettingsPublic) => void;
+  onNotify: (message: string) => void;
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, onClose, onUpdated, onNotify }) => {
+  const [section, setSection] = useState<SettingsSection>('models');
+  const [saving, setSaving] = useState(false);
+  const [chatProvider, setChatProvider] = useState<ModelProviderKind>('deepseek');
+  const [chatModel, setChatModel] = useState('');
+  const [chatBaseUrl, setChatBaseUrl] = useState('');
+  const [chatKey, setChatKey] = useState('');
+  const [visionProvider, setVisionProvider] = useState<ModelProviderKind>('deepseek');
+  const [visionModel, setVisionModel] = useState('');
+  const [visionBaseUrl, setVisionBaseUrl] = useState('');
+  const [visionKey, setVisionKey] = useState('');
+  const [lawFirmKey, setLawFirmKey] = useState('');
+  const [allowCloud, setAllowCloud] = useState(true);
+  const [agentEngine, setAgentEngine] = useState<'dsh' | 'direct'>('dsh');
+  const [mineruKey, setMineruKey] = useState('');
+  const [mineruTier, setMineruTier] = useState('standard');
+  const [testing, setTesting] = useState(false);
+  const [testMessage, setTestMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setSection('models');
+    setChatProvider(settings?.chatProvider || 'deepseek');
+    setChatModel(settings?.chatModel || 'deepseek-flash');
+    setChatBaseUrl(settings?.chatBaseUrl || 'https://api.deepseek.com');
+    setVisionProvider(settings?.visionProvider || 'deepseek');
+    setVisionModel(settings?.visionModel || 'deepseek-flash');
+    setVisionBaseUrl(settings?.visionBaseUrl || 'https://api.deepseek.com');
+    setAllowCloud(settings?.allowCloudModels ?? true);
+    setAgentEngine(settings?.agentEngine || 'dsh');
+    setMineruTier(settings?.mineruTier || 'standard');
+    setChatKey('');
+    setVisionKey('');
+    setLawFirmKey('');
+    setMineruKey('');
+    setTestMessage(null);
+  }, [open, settings]);
+
+  if (!open) return null;
+
+  const selectChatProvider = (provider: ModelProviderKind) => {
+    setChatProvider(provider);
+    const preset = getLawFirmModelPreset(provider);
+    if (preset) {
+      setChatModel(preset.model);
+      setChatBaseUrl(preset.openAIBaseUrl);
+    }
+  };
+
+  const selectVisionProvider = (provider: ModelProviderKind) => {
+    setVisionProvider(provider);
+    const preset = getLawFirmModelPreset(provider);
+    if (preset) {
+      setVisionModel(preset.model);
+      setVisionBaseUrl(preset.openAIBaseUrl);
+    }
+  };
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const updated = await api.updateSettings({
+        chatProvider,
+        chatModel,
+        chatBaseUrl,
+        chatApiKey: chatKey || undefined,
+        visionProvider,
+        visionModel,
+        visionBaseUrl,
+        visionApiKey: visionKey || undefined,
+        lawFirmApiKey: lawFirmKey || undefined,
+        allowCloudModels: allowCloud,
+        agentEngine,
+        mineruTier,
+        mineruApiKey: mineruKey || undefined
+      });
+      onUpdated(updated);
+      setChatKey('');
+      setVisionKey('');
+      setLawFirmKey('');
+      setMineruKey('');
+      onNotify('设置已保存；后续任务将使用新的模型与隐私策略');
+    } catch (err) {
+      onNotify(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const testMineru = async () => {
+    setTesting(true);
+    setTestMessage(null);
+    try {
+      if (mineruKey.trim()) {
+        const updated = await api.updateSettings({ mineruApiKey: mineruKey.trim() });
+        onUpdated(updated);
+        setMineruKey('');
+      }
+      const result = await api.testMineru();
+      setTestMessage({ ok: result.ok, text: result.message });
+    } catch (err) {
+      setTestMessage({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const menu = [
+    { key: 'models', label: '模型与隐私', hint: '文本、视觉、云端边界' },
+    { key: 'ocr', label: '扫描件 OCR', hint: 'Pro 4000 MinerU' },
+    { key: 'runtime', label: '运行环境', hint: 'Harness、存储与本机组件' }
+  ] as const;
+  const showLawFirmSettings = isLawFirmModelProvider(chatProvider) || isLawFirmModelProvider(visionProvider);
+
+  return (
+    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center z-50 p-4">
+      <form onSubmit={save} className="w-full max-w-4xl h-[82vh] rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col">
+        <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between shrink-0">
+          <div><h3 className="text-sm font-semibold text-slate-900">工作台设置</h3><p className="text-[11px] text-slate-500 mt-0.5">模型与隐私作为设置页的独立二级菜单</p></div>
+          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"><X className="w-4 h-4" /></button>
+        </div>
+        <div className="flex-1 flex min-h-0">
+          <aside className="w-48 shrink-0 border-r border-slate-200 bg-stone-50 p-2 space-y-1">
+            {menu.map((item) => (
+              <button key={item.key} type="button" onClick={() => setSection(item.key)} className={`w-full text-left px-3 py-2.5 rounded-lg cursor-pointer ${section === item.key ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
+                <div className="text-xs font-medium">{item.label}</div>
+                <div className={`text-[10px] mt-0.5 ${section === item.key ? 'text-slate-300' : 'text-slate-400'}`}>{item.hint}</div>
+              </button>
+            ))}
+          </aside>
+          <div className="flex-1 overflow-y-auto thin-scroll p-5 text-xs space-y-4">
+            {section === 'models' && (
+              <>
+                <section className="rounded-lg border border-slate-200 p-4 space-y-3">
+                  <div><h4 className="font-semibold text-slate-900">文本与推理模型</h4><p className="text-[11px] text-slate-500 mt-1">用于案卷分析、归档分类和工具调用。选择非 DeepSeek 提供商时使用通用运行时。</p></div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label>提供商<select value={chatProvider} onChange={(e) => selectChatProvider(e.target.value as ModelProviderKind)} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white"><option value="deepseek">DeepSeek 云端</option><option value="openai-compatible">OpenAI 兼容／本地模型</option>{LAW_FIRM_MODEL_PRESETS.map((preset) => <option key={preset.provider} value={preset.provider}>{preset.label}</option>)}</select></label>
+                    <label>模型名称<input value={chatModel} onChange={(e) => setChatModel(e.target.value)} className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
+                    <label className="col-span-2">OpenAI 接口地址<input value={chatBaseUrl} onChange={(e) => setChatBaseUrl(e.target.value)} placeholder="http://127.0.0.1:11434/v1" className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
+                    {!isLawFirmModelProvider(chatProvider) && <label className="col-span-2">API Key（留空保持原值；本地服务可无 Key）<input type="password" value={chatKey} onChange={(e) => setChatKey(e.target.value)} placeholder={settings?.hasChatKey ? '已保存，输入新值覆盖' : '可选'} className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>}
+                  </div>
+                </section>
+                <section className="rounded-lg border border-slate-200 p-4 space-y-3">
+                  <div><h4 className="font-semibold text-slate-900">视觉识别模型</h4><p className="text-[11px] text-slate-500 mt-1">用于微信截图、照片和图片材料。可选择律所 Qwen 内网／外网预设，图片以实际内容发送。</p></div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label>提供商<select value={visionProvider} onChange={(e) => selectVisionProvider(e.target.value as ModelProviderKind)} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white"><option value="deepseek">DeepSeek 视觉</option><option value="openai-compatible">本地／千问兼容视觉</option>{LAW_FIRM_MODEL_PRESETS.map((preset) => <option key={preset.provider} value={preset.provider}>{preset.label}</option>)}</select></label>
+                    <label>模型名称<input value={visionModel} onChange={(e) => setVisionModel(e.target.value)} placeholder="填写实际视觉模型 ID" className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
+                    <label className="col-span-2">OpenAI 接口地址<input value={visionBaseUrl} onChange={(e) => setVisionBaseUrl(e.target.value)} placeholder="本地视觉地址或千问兼容接口" className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
+                    {!isLawFirmModelProvider(visionProvider) && <label className="col-span-2">视觉 API Key（留空保持原值）<input type="password" value={visionKey} onChange={(e) => setVisionKey(e.target.value)} placeholder={settings?.hasVisionKey ? '已保存，输入新值覆盖' : '本地服务可留空'} className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>}
+                  </div>
+                </section>
+                {showLawFirmSettings && (
+                  <section className="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-3">
+                    <div><h4 className="font-semibold text-slate-900">律所模型共用参数</h4><p className="text-[11px] leading-5 text-slate-500 mt-1">支持文字、图片输入、工具调用和流式输出。上下文合计 262144 tokens，建议最大输出 16384 tokens；每次请求显式使用 medium 思考等级。</p></div>
+                    <div className="space-y-2 text-[11px] text-slate-600">
+                      {LAW_FIRM_MODEL_PRESETS.map((preset) => (
+                        <div key={preset.provider} className="rounded border border-slate-200 bg-white p-2.5 space-y-1">
+                          <div className="font-medium text-slate-800">{preset.label} · <span className="font-mono">{preset.model}</span></div>
+                          <div className="font-mono break-all">OpenAI：{preset.openAIBaseUrl}</div>
+                          <div className="font-mono break-all">Anthropic SDK：{preset.anthropicBaseUrl}</div>
+                        </div>
+                      ))}
+                    </div>
+                    <label className="block">律所模型个人 API Key（内网与外网共用，留空保持原值）<input type="password" value={lawFirmKey} onChange={(e) => setLawFirmKey(e.target.value)} placeholder={settings?.hasLawFirmKey ? '已保存，输入新值覆盖' : '填写本人有效个人密钥'} autoComplete="off" className="mt-1 w-full p-2 rounded border border-slate-200 bg-white font-mono" /></label>
+                    <p className="text-[10px] text-slate-500">不同人员不要共享 Key。工作台请求使用 OpenAI 地址，Anthropic SDK 地址随预设保留。</p>
+                  </section>
+                )}
+                <label className="rounded-lg border border-amber-200 bg-amber-50 p-4 flex items-start gap-3 cursor-pointer">
+                  <input type="checkbox" checked={allowCloud} onChange={(e) => setAllowCloud(e.target.checked)} className="mt-0.5 accent-slate-900" />
+                  <span><span className="font-semibold text-slate-900">允许云端模型与远程 OCR</span><span className="block text-[11px] text-slate-600 mt-1">关闭后，云端文本、视觉和 MinerU 调用都会被服务端阻止。请同时把文本和视觉接口切换为本地或内网地址。</span></span>
+                </label>
+              </>
+            )}
+
+            {section === 'ocr' && (
+              <section className="rounded-lg border border-amber-200 bg-amber-50/50 p-4 space-y-3">
+                <div><h4 className="font-semibold text-slate-900">Pro 4000 MinerU 4.2.3</h4><p className="text-[11px] text-slate-600 mt-1">仅作为远程扫描 PDF OCR 通道，不作为本地视觉模型。为保证证据页码，当前按真实物理页逐页处理，串行队列保持不变。</p></div>
+                <div className="font-mono text-[11px] text-slate-500 break-all">{settings?.mineruMcpUrl}</div>
+                <div className="grid grid-cols-3 gap-3">
+                  <label className="col-span-2">MinerU 个人 Key<input type="password" value={mineruKey} onChange={(e) => setMineruKey(e.target.value)} placeholder={settings?.hasMineruKey ? '已保存，输入新值覆盖' : '填写个人 Key'} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white font-mono" /></label>
+                  <label>解析档位<select value={mineruTier} onChange={(e) => setMineruTier(e.target.value)} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white">{['flash', 'basic', 'standard', 'advanced'].map((x) => <option key={x}>{x}</option>)}</select></label>
+                </div>
+                <div className="flex items-center gap-3">
+                  <button type="button" disabled={testing} onClick={() => void testMineru()} className="px-3 py-2 rounded border border-slate-300 bg-white font-medium flex items-center gap-1.5 cursor-pointer">{testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}测试连通性</button>
+                  {testMessage && <span className={`flex items-center gap-1 text-[11px] ${testMessage.ok ? 'text-emerald-700' : 'text-rose-700'}`}>{testMessage.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}{testMessage.text}</span>}
+                </div>
+              </section>
+            )}
+
+            {section === 'runtime' && (
+              <>
+                <section className="rounded-lg border border-slate-200 p-4 space-y-3">
+                  <h4 className="font-semibold text-slate-900">处理通道</h4>
+                  <p className="text-[11px] leading-5 text-slate-500">系统按模型类型自动选择处理方式。DeepSeek 测试模型与律所本地模型使用各自的适配通道，不需要在办案页面手动切换。</p>
+                </section>
+                <section className="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-2 text-[11px] text-slate-600">
+                  <div>案卷存储：<span className="font-mono text-slate-800">{settings?.caseStorageRoot}</span></div>
+                  <div>WPS Office：{settings?.hasWpsOffice ? '已就绪' : '未检测到'}</div>
+                  <div>LibreOffice：{settings?.hasLibreOffice ? '已就绪，可建立 Word 固定版式页码' : '未检测到；Word 将使用结构定位'}</div>
+                </section>
+              </>
+            )}
+          </div>
+        </div>
+        <div className="px-4 py-3 bg-stone-50 border-t border-slate-100 flex justify-end gap-2 shrink-0">
+          <button type="button" onClick={onClose} className="px-4 py-1.5 rounded border border-slate-200 bg-white cursor-pointer">关闭</button>
+          <button type="submit" disabled={saving} className="px-4 py-1.5 rounded bg-slate-900 text-white cursor-pointer">{saving ? '保存中…' : '保存设置'}</button>
+        </div>
+      </form>
+    </div>
+  );
+};

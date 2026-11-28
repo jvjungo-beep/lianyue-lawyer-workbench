@@ -1,0 +1,869 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import multipart from '@fastify/multipart';
+import fastifyStatic from '@fastify/static';
+import {
+  INBOX_FOLDER_PATH,
+  LITIGATION_TEMPLATES,
+  type ArchiveProposalItem,
+  type CaseDocument,
+  type CaseProfile,
+  type ChatMessageRecord,
+  type LitigationTemplateKey
+} from '@litigation/shared';
+import {
+  ensureStorageRoot,
+  getPublicSettings,
+  runtimeConfig,
+  updateRuntimeSettings,
+  WORKSPACE_ROOT
+} from './config.js';
+import {
+  clearChatMessages,
+  deleteCaseRow,
+  findDuplicateDocument,
+  getArchiveBatchHistory,
+  getCaseRow,
+  getDb,
+  getDocument,
+  getDocumentPages,
+  insertChatMessage,
+  listCases,
+  listChatMessages,
+  listDocuments,
+  markArchiveBatchReverted,
+  saveDocumentPages,
+  searchEvidence,
+  setSkillOverride,
+  updateChatMessageMetadata,
+  updateSinglePageText,
+  upsertDocument
+} from './db.js';
+import {
+  caseEvents,
+  computeSha256,
+  createDemoConstructionCase,
+  createNewCase,
+  deleteDocument,
+  getUniqueFilePath,
+  moveOrRenameDocument,
+  openFileInLocalApp,
+  resolveSafeCasePath,
+  updateCaseProfile,
+  watchCaseDirectory
+} from './caseManager.js';
+import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
+import { classifyAndArchiveDocument } from './archiveEngine.js';
+import { analyzeIntakeFiles, clearIntakeItems, commitIntakeAssignments, discardIntakeItem, type IntakeCommitAssignment } from './intakeEngine.js';
+import { testMineruConnection } from './mineruClient.js';
+import { listPublicSkills } from './skillLoader.js';
+import { closeAllDshHarnesses, runAgentTurn } from './dshBridge.js';
+import { generateEvidenceListDocx, type EvidenceListEntry } from './docxExporter.js';
+import {
+  completeDeadlineWithNext,
+  createDeadline,
+  createTaskRun,
+  finishTaskRun,
+  getDashboardData,
+  listDeadlines,
+  listTasks,
+  setDeadlineStatus,
+  type DeadlineInput
+} from './workflowService.js';
+import { describeActualModel, resolveChatModel } from './modelProvider.js';
+import { parseDeadlineCommand, routeCaseCommand } from './commandRouter.js';
+
+const MIME_BY_EXT: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.doc': 'application/msword',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.json': 'application/json; charset=utf-8'
+};
+
+async function startServer() {
+  ensureStorageRoot();
+  getDb();
+
+  // Start watching all existing cases on boot
+  for (const c of listCases()) {
+    watchCaseDirectory(c.id, c.rootPath);
+  }
+
+  const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024 });
+
+  await app.register(cors, { origin: true });
+  await app.register(multipart, {
+    limits: {
+      fileSize: 80 * 1024 * 1024,
+      files: 40
+    }
+  });
+
+  // Health & Settings
+  app.get('/api/health', async () => ({
+    ok: true,
+    storageRoot: runtimeConfig.caseStorageRoot,
+    engine: runtimeConfig.agentEngine,
+    model: runtimeConfig.deepseekModel
+  }));
+
+  app.get('/api/settings', async () => getPublicSettings());
+
+  app.patch('/api/settings', async (req) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    return updateRuntimeSettings(body as Parameters<typeof updateRuntimeSettings>[0]);
+  });
+
+  app.post('/api/settings/test-mineru', async () => testMineruConnection());
+
+  app.get('/api/templates', async () => ({ templates: LITIGATION_TEMPLATES }));
+
+  // Cases CRUD
+  app.get('/api/cases', async () => ({ cases: listCases() }));
+
+  app.post('/api/cases', async (req, reply) => {
+    const body = (req.body || {}) as Parameters<typeof createNewCase>[0];
+    if (!body.caseName || !body.caseName.trim()) {
+      return reply.code(400).send({ error: '案件名称不能为空' });
+    }
+    const created = createNewCase(body);
+    return created;
+  });
+
+  app.post('/api/cases/demo', async () => createDemoConstructionCase());
+
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req, reply) => {
+    const row = getCaseRow(req.params.caseId);
+    if (!row) return reply.code(404).send({ error: '案件不存在' });
+    return {
+      profile: row.profile,
+      rootPath: row.rootPath,
+      documents: listDocuments(req.params.caseId)
+    };
+  });
+
+  app.patch<{ Params: { caseId: string } }>('/api/cases/:caseId/profile', async (req, reply) => {
+    const patch = (req.body || {}) as Partial<CaseProfile>;
+    const updated = updateCaseProfile(req.params.caseId, patch);
+    if (!updated) return reply.code(404).send({ error: '案件不存在' });
+    return { profile: updated };
+  });
+
+  app.delete<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req) => {
+    deleteCaseRow(req.params.caseId);
+    return { ok: true };
+  });
+
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/reveal', async (req, reply) => {
+    const row = getCaseRow(req.params.caseId);
+    if (!row) return reply.code(404).send({ error: '案件不存在' });
+    await openFileInLocalApp(row.rootPath, false);
+    return { ok: true };
+  });
+
+  // Real-time SSE events per case (file watcher & archive notifications)
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/events', async (req, reply) => {
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive'
+    });
+    const send = (ev: string, data: unknown) => {
+      reply.raw.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    send('connected', { caseId: req.params.caseId });
+
+    const listener = (payload: { caseId: string; type: string; [k: string]: unknown }) => {
+      if (payload.caseId === req.params.caseId) {
+        send('case_update', payload);
+      }
+    };
+    caseEvents.on('case_update', listener);
+    const heartbeat = setInterval(() => {
+      reply.raw.write(': keepalive\n\n');
+    }, 20_000);
+
+    req.raw.on('close', () => {
+      clearInterval(heartbeat);
+      caseEvents.off('case_update', listener);
+    });
+  });
+
+  // Documents & Search
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/documents', async (req) => ({
+    documents: listDocuments(req.params.caseId)
+  }));
+
+  app.get<{ Params: { caseId: string }; Querystring: { q?: string; limit?: string } }>(
+    '/api/cases/:caseId/search',
+    async (req) => {
+      const q = req.query.q || '';
+      const limit = Number(req.query.limit || 12);
+      return { hits: searchEvidence(req.params.caseId, q, limit) };
+    }
+  );
+
+  // Drag-and-drop Upload -> Parse (Word / PDF / Pro 4000 MinerU / Vision) -> Subject-Aware Auto-Archive
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/upload', async (req, reply) => {
+    const caseId = req.params.caseId;
+    const caseRow = getCaseRow(caseId);
+    if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
+
+    const batchId = `batch_${crypto.randomUUID().slice(0, 8)}`;
+    const uploadedFiles: Array<{ filename: string; mimetype: string; buffer: Buffer }> = [];
+    let autoApply = true;
+    let forceMineru = false;
+    let targetFolderPath = '';
+
+    const parts = req.parts();
+    for await (const part of parts) {
+      if (part.type === 'file') {
+        const buffer = await part.toBuffer();
+        uploadedFiles.push({
+          filename: part.filename || `材料_${Date.now()}`,
+          mimetype: part.mimetype || 'application/octet-stream',
+          buffer
+        });
+      } else if (part.fieldname === 'autoApply') {
+        autoApply = String(part.value) !== 'false';
+      } else if (part.fieldname === 'forceMineru') {
+        forceMineru = String(part.value) === 'true';
+      } else if (part.fieldname === 'targetFolderPath') {
+        targetFolderPath = String(part.value || '').trim();
+      }
+    }
+
+    if (uploadedFiles.length === 0) {
+      return reply.code(400).send({ error: '未收到上传文件' });
+    }
+
+    const proposals: ArchiveProposalItem[] = [];
+    const inboxDirAbs = resolveSafeCasePath(caseRow.rootPath, INBOX_FOLDER_PATH);
+    fs.mkdirSync(inboxDirAbs, { recursive: true });
+    const cacheDir = path.join(caseRow.rootPath, '.litigation_index');
+
+    for (const file of uploadedFiles) {
+      const sha256 = computeSha256(file.buffer);
+      const dup = findDuplicateDocument(caseId, sha256);
+      if (dup) {
+        proposals.push({
+          docId: dup.id,
+          originalFileName: file.filename,
+          suggestedFileName: dup.fileName,
+          currentFolderPath: dup.folderPath,
+          targetFolderPath: dup.folderPath,
+          docType: dup.docType || '重复材料',
+          partyRole: dup.partyRole || 'unknown',
+          docDate: dup.docDate || '',
+          summary: `与已有文件「${dup.fileName}」内容完全一致，已跳过重复入库`,
+          confidence: 1,
+          reason: `SHA-256 哈希去重命中，原件位于 ${dup.folderPath}`,
+          autoApplied: false,
+          needsReview: false,
+          status: 'duplicate',
+          duplicateOfDocId: dup.id
+        });
+        continue;
+      }
+
+      const ext = path.extname(file.filename).toLowerCase();
+      const { absPath, fileName: savedName } = getUniqueFilePath(inboxDirAbs, file.filename);
+      fs.writeFileSync(absPath, file.buffer);
+
+      const now = new Date().toISOString();
+      const docId = `doc_${crypto.randomUUID().slice(0, 8)}`;
+      const relPath = path.posix.join(INBOX_FOLDER_PATH, savedName);
+
+      const initialDoc: CaseDocument = {
+        id: docId,
+        caseId,
+        folderPath: INBOX_FOLDER_PATH,
+        fileName: savedName,
+        originalFileName: file.filename,
+        relPath,
+        ext,
+        mimeType: MIME_BY_EXT[ext] || file.mimetype,
+        sizeBytes: file.buffer.length,
+        sha256,
+        pageCount: 1,
+        parseStatus: 'parsing',
+        isArchived: false,
+        needsReview: true,
+        createdAt: now,
+        updatedAt: now
+      };
+      upsertDocument(initialDoc);
+
+      try {
+        const parsed = await parseDocumentFile({
+          absPath,
+          fileName: file.filename,
+          ext,
+          mimeType: initialDoc.mimeType,
+          cacheDir,
+          forceMineru,
+          onProgress: (message) => {
+            caseEvents.emit('case_update', {
+              caseId,
+              type: 'parse_progress',
+              docId,
+              fileName: file.filename,
+              message
+            });
+          }
+        });
+
+        const parsedDoc: CaseDocument = {
+          ...initialDoc,
+          pageCount: parsed.pageCount,
+          parseStatus: parsed.parseStatus || 'ready',
+          parseMethod: parsed.parseMethod,
+          parseError: parsed.parseStatus === 'failed' ? parsed.visualNotes || '材料尚未完成阅读' : undefined,
+          visualNotes: parsed.visualNotes,
+          updatedAt: new Date().toISOString()
+        };
+        upsertDocument(parsedDoc);
+        saveDocumentPages(caseId, docId, parsed.pages);
+
+        const proposal = await classifyAndArchiveDocument({
+          batchId,
+          profile: caseRow.profile,
+          doc: parsedDoc,
+          pages: parsed.pages,
+          autoApply,
+          forcedTargetFolderPath: targetFolderPath || undefined
+        });
+        proposals.push(proposal);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        upsertDocument({
+          ...initialDoc,
+          parseStatus: 'failed',
+          parseError: errMsg,
+          needsReview: true,
+          updatedAt: new Date().toISOString()
+        });
+        proposals.push({
+          docId,
+          originalFileName: file.filename,
+          suggestedFileName: savedName,
+          currentFolderPath: INBOX_FOLDER_PATH,
+          targetFolderPath: INBOX_FOLDER_PATH,
+          docType: '解析失败',
+          partyRole: 'unknown',
+          docDate: '',
+          summary: `文件已安全保留在待确认收件箱，但解析失败：${errMsg}`,
+          confidence: 0,
+          reason: errMsg,
+          autoApplied: false,
+          needsReview: true,
+          status: 'error',
+          errorMessage: errMsg
+        });
+      }
+    }
+
+    // Persist an archive confirmation card message in the chat stream
+    const confirmedCount = proposals.filter((p) => p.status === 'confirmed').length;
+    const pendingCount = proposals.filter((p) => p.status === 'pending').length;
+    const dupCount = proposals.filter((p) => p.status === 'duplicate').length;
+
+    const msgId = `msg_${crypto.randomUUID().slice(0, 8)}`;
+    const summaryLine = `已处理 ${proposals.length} 份材料：自动归档 ${confirmedCount} 份，待复核 ${pendingCount} 份${dupCount ? `，去重跳过 ${dupCount} 份` : ''}。`;
+    const cardMsg: ChatMessageRecord = {
+      id: msgId,
+      caseId,
+      role: 'assistant',
+      skillId: 'case-archive',
+      content: summaryLine,
+      metadata: {
+        type: 'archive_batch',
+        batchId,
+        proposals
+      },
+      createdAt: new Date().toISOString()
+    };
+    insertChatMessage(cardMsg);
+    caseEvents.emit('case_update', { caseId, type: 'batch_uploaded', batchId, count: proposals.length });
+
+    return { batchId, messageId: msgId, proposals };
+  });
+
+  // Confirm / adjust individual archive item from confirmation card
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/archive/confirm', async (req, reply) => {
+    const body = (req.body || {}) as {
+      messageId?: string;
+      docId: string;
+      targetFolderPath: string;
+      newFileName?: string;
+    };
+    if (!body.docId || !body.targetFolderPath) {
+      return reply.code(400).send({ error: '缺少 docId 或 targetFolderPath' });
+    }
+    const moved = moveOrRenameDocument(body.docId, body.targetFolderPath, body.newFileName, {
+      needsReview: false
+    });
+
+    if (body.messageId) {
+      const msgs = listChatMessages(req.params.caseId);
+      const targetMsg = msgs.find((m) => m.id === body.messageId);
+      if (targetMsg?.metadata?.proposals) {
+        const updatedProposals = targetMsg.metadata.proposals.map((p) =>
+          p.docId === body.docId
+            ? {
+                ...p,
+                currentFolderPath: moved.folderPath,
+                targetFolderPath: moved.folderPath,
+                suggestedFileName: moved.fileName,
+                needsReview: false,
+                status: 'confirmed' as const
+              }
+            : p
+        );
+        updateChatMessageMetadata(body.messageId, {
+          ...targetMsg.metadata,
+          proposals: updatedProposals
+        });
+      }
+    }
+
+    return { ok: true, document: moved };
+  });
+
+  // Revert an entire auto-archive batch back to original folder/name
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/archive/revert', async (req) => {
+    const body = (req.body || {}) as { batchId: string; messageId?: string };
+    const entries = getArchiveBatchHistory(body.batchId);
+    let revertedCount = 0;
+    for (const e of entries) {
+      try {
+        moveOrRenameDocument(e.doc_id, e.from_folder, e.from_file_name, { needsReview: true });
+        revertedCount += 1;
+      } catch {
+        // ignore missing doc
+      }
+    }
+    markArchiveBatchReverted(body.batchId);
+
+    if (body.messageId) {
+      const msgs = listChatMessages(req.params.caseId);
+      const targetMsg = msgs.find((m) => m.id === body.messageId);
+      if (targetMsg?.metadata?.proposals) {
+        const updatedProposals = targetMsg.metadata.proposals.map((p) =>
+          p.autoApplied
+            ? { ...p, status: 'reverted' as const, currentFolderPath: INBOX_FOLDER_PATH, needsReview: true }
+            : p
+        );
+        updateChatMessageMetadata(body.messageId, {
+          ...targetMsg.metadata,
+          proposals: updatedProposals
+        });
+      }
+    }
+
+    return { ok: true, revertedCount };
+  });
+
+  // Single Document Operations & Preview
+  app.get<{ Params: { docId: string }; Querystring: { startPage?: string; endPage?: string } }>(
+    '/api/documents/:docId/pages',
+    async (req, reply) => {
+      const doc = getDocument(req.params.docId);
+      if (!doc) return reply.code(404).send({ error: '文档不存在' });
+      let pages = getDocumentPages(doc.id);
+      const sp = req.query.startPage ? Number(req.query.startPage) : null;
+      const ep = req.query.endPage ? Number(req.query.endPage) : null;
+      if (sp || ep) {
+        pages = pages.filter((p) => (sp ? p.pageNumber >= sp : true) && (ep ? p.pageNumber <= ep : true));
+      }
+      return { document: doc, pages };
+    }
+  );
+
+  app.patch<{ Params: { docId: string; pageNumber: string } }>(
+    '/api/documents/:docId/pages/:pageNumber',
+    async (req, reply) => {
+      const doc = getDocument(req.params.docId);
+      if (!doc) return reply.code(404).send({ error: '文档不存在' });
+      const body = (req.body || {}) as { text?: string };
+      updateSinglePageText(doc.id, Number(req.params.pageNumber), String(body.text || ''));
+      return { ok: true };
+    }
+  );
+
+  app.post<{ Params: { docId: string } }>('/api/documents/:docId/move', async (req) => {
+    const body = (req.body || {}) as {
+      targetFolderPath: string;
+      newFileName?: string;
+      docType?: string;
+      summary?: string;
+      archiveReason?: string;
+      needsReview?: boolean;
+    };
+    const doc = moveOrRenameDocument(req.params.docId, body.targetFolderPath, body.newFileName, {
+      docType: body.docType,
+      summary: body.summary,
+      archiveReason: body.archiveReason,
+      needsReview: body.needsReview
+    });
+    return { document: doc };
+  });
+
+  app.post<{ Params: { docId: string } }>('/api/documents/:docId/reparse', async (req, reply) => {
+    const doc = getDocument(req.params.docId);
+    if (!doc) return reply.code(404).send({ error: '文档不存在' });
+    const caseRow = getCaseRow(doc.caseId);
+    if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
+
+    const body = (req.body || {}) as { forceMineru?: boolean };
+    const absPath = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
+    const cacheDir = path.join(caseRow.rootPath, '.litigation_index');
+    const parsed = await parseDocumentFile({
+      absPath,
+      fileName: doc.fileName,
+      ext: doc.ext,
+      mimeType: doc.mimeType,
+      cacheDir,
+      forceMineru: Boolean(body.forceMineru)
+    });
+
+    const updated: CaseDocument = {
+      ...doc,
+      pageCount: parsed.pageCount,
+      parseStatus: parsed.parseStatus || 'ready',
+      parseMethod: parsed.parseMethod,
+      parseError: parsed.parseStatus === 'failed' ? parsed.visualNotes || '材料尚未完成阅读' : undefined,
+      visualNotes: parsed.visualNotes,
+      updatedAt: new Date().toISOString()
+    };
+    upsertDocument(updated);
+    saveDocumentPages(doc.caseId, doc.id, parsed.pages);
+    return { document: updated, pages: parsed.pages };
+  });
+
+  app.delete<{ Params: { docId: string } }>('/api/documents/:docId', async (req) => {
+    deleteDocument(req.params.docId);
+    return { ok: true };
+  });
+
+  app.post<{ Params: { docId: string } }>('/api/documents/:docId/open-local', async (req, reply) => {
+    const doc = getDocument(req.params.docId);
+    if (!doc) return reply.code(404).send({ error: '文档不存在' });
+    const caseRow = getCaseRow(doc.caseId);
+    if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
+    const body = (req.body || {}) as { reveal?: boolean };
+    const absPath = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
+    await openFileInLocalApp(absPath, Boolean(body.reveal));
+    return { ok: true };
+  });
+
+  app.get<{ Params: { docId: string } }>('/api/documents/:docId/raw', async (req, reply) => {
+    const doc = getDocument(req.params.docId);
+    if (!doc) return reply.code(404).send({ error: '文档不存在' });
+    const caseRow = getCaseRow(doc.caseId);
+    if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
+    const absPath = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
+    if (!fs.existsSync(absPath)) return reply.code(404).send({ error: '磁盘原件不存在' });
+
+    const mime = MIME_BY_EXT[doc.ext.toLowerCase()] || doc.mimeType || 'application/octet-stream';
+    reply.header('Content-Type', mime);
+    reply.header('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(doc.fileName)}`);
+    return reply.send(fs.createReadStream(absPath));
+  });
+
+  app.get<{ Params: { docId: string } }>('/api/documents/:docId/docx-preview', async (req, reply) => {
+    const doc = getDocument(req.params.docId);
+    if (!doc) return reply.code(404).send({ error: '文档不存在' });
+    const caseRow = getCaseRow(doc.caseId);
+    if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
+    const absPath = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
+    const cacheDir = path.join(caseRow.rootPath, '.litigation_index');
+    const previewPath = await ensureDocxPreviewFile(absPath, doc.ext, cacheDir);
+    if (!previewPath || !fs.existsSync(previewPath)) {
+      return reply.code(404).send({ error: '无法生成 Word 预览文件' });
+    }
+    reply.header('Content-Type', MIME_BY_EXT['.docx']);
+    return reply.send(fs.createReadStream(previewPath));
+  });
+
+  // Export 《证据清单》 .docx
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/export/evidence-list', async (req, reply) => {
+    const caseRow = getCaseRow(req.params.caseId);
+    if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
+    const body = (req.body || {}) as { title?: string; entries?: EvidenceListEntry[] };
+    const entries =
+      body.entries && body.entries.length > 0
+        ? body.entries
+        : listDocuments(req.params.caseId)
+            .filter((d) => d.folderPath.startsWith('02_我方提交材料/02_我方证据材料'))
+            .map((d, i) => ({
+              indexLabel: `证据${i + 1}`,
+              name: d.docType || d.fileName,
+              sourceForm: d.ext === '.pdf' ? '复印件（核对原件）' : '电子文档打印件',
+              pageCount: d.pageCount || 1,
+              purpose: d.summary || '证明案件相关事实'
+            }));
+    if (entries.length === 0) {
+      return reply.code(400).send({ error: '本案尚无我方证据材料，请先加入并核对证据后再生成清单' });
+    }
+
+    const created = await generateEvidenceListDocx({
+      caseId: req.params.caseId,
+      rootPath: caseRow.rootPath,
+      profile: caseRow.profile,
+      title: body.title,
+      entries
+    });
+    caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: created.id });
+    return { document: created };
+  });
+
+  // Global Cross-Case Intake: Upload -> Parse -> Match Case Number & Parties -> Commit to Target Cases
+  app.post('/api/intake/analyze', async (req, reply) => {
+    const uploadedFiles: Array<{ filename: string; mimetype: string; buffer: Buffer }> = [];
+    let mode: 'auto' | 'manual' = 'auto';
+    let manualCaseId = '';
+    let forceMineru = false;
+
+    const parts = req.parts();
+    for await (const part of parts) {
+      if (part.type === 'file') {
+        const buffer = await part.toBuffer();
+        uploadedFiles.push({
+          filename: part.filename || `材料_${Date.now()}`,
+          mimetype: part.mimetype || 'application/octet-stream',
+          buffer
+        });
+      } else if (part.fieldname === 'mode') {
+        mode = String(part.value) === 'manual' ? 'manual' : 'auto';
+      } else if (part.fieldname === 'manualCaseId') {
+        manualCaseId = String(part.value || '').trim();
+      } else if (part.fieldname === 'forceMineru') {
+        forceMineru = String(part.value) === 'true';
+      }
+    }
+
+    if (uploadedFiles.length === 0) {
+      return reply.code(400).send({ error: '请至少拖入或选择 1 份材料' });
+    }
+
+    const items = await analyzeIntakeFiles({
+      files: uploadedFiles,
+      mode,
+      manualCaseId: manualCaseId || undefined,
+      forceMineru
+    });
+    return { items };
+  });
+
+  app.post('/api/intake/commit', async (req, reply) => {
+    const body = (req.body || {}) as { assignments?: IntakeCommitAssignment[] };
+    if (!body.assignments || body.assignments.length === 0) {
+      return reply.code(400).send({ error: '缺少待提交的归档分配清单' });
+    }
+    return commitIntakeAssignments(body.assignments);
+  });
+
+  app.delete('/api/intake', async () => clearIntakeItems());
+
+  app.delete<{ Params: { intakeId: string } }>('/api/intake/:intakeId', async (req) => {
+    discardIntakeItem(req.params.intakeId);
+    return { ok: true };
+  });
+
+  // Skills management (Built-in + Local ~/.claude/skills & ~/.agents/skills)
+  app.get('/api/skills', async () => ({ skills: listPublicSkills() }));
+
+  app.patch<{ Params: { skillId: string } }>('/api/skills/:skillId', async (req) => {
+    const body = (req.body || {}) as { enabled?: boolean };
+    setSkillOverride(req.params.skillId, Boolean(body.enabled));
+    return { skills: listPublicSkills() };
+  });
+
+  // Chat Messages & Streaming Agent Turn (DeepSeek Harness + Legal MCP)
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/messages', async (req) => ({
+    messages: listChatMessages(req.params.caseId)
+  }));
+
+  app.delete<{ Params: { caseId: string } }>('/api/cases/:caseId/messages', async (req) => {
+    clearChatMessages(req.params.caseId);
+    return { ok: true };
+  });
+
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/chat', async (req, reply) => {
+    const caseId = req.params.caseId;
+    const caseRow = getCaseRow(caseId);
+    if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
+
+    const body = (req.body || {}) as {
+      message?: string;
+      skillId?: string;
+      referencedDocIds?: string[];
+    };
+    const userText = (body.message || '').trim();
+    if (!userText) return reply.code(400).send({ error: '消息不能为空' });
+
+    const userMsg: ChatMessageRecord = {
+      id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+      caseId,
+      role: 'user',
+      skillId: body.skillId,
+      content: userText,
+      createdAt: new Date().toISOString()
+    };
+    insertChatMessage(userMsg);
+
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive'
+    });
+    const sendSse = (event: string, data: unknown) => {
+      reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    let actualModelLabel = '未识别模型';
+    try {
+      actualModelLabel = describeActualModel(resolveChatModel());
+    } catch {
+      actualModelLabel = '模型配置待完善';
+    }
+    const taskRun = createTaskRun({
+      caseId,
+      title: userText.slice(0, 80),
+      skillId: body.skillId,
+      inputSummary: userText.slice(0, 500),
+      modelLabel: actualModelLabel
+    });
+
+    try {
+      const result = await runAgentTurn({
+        caseId,
+        userMessage: userText,
+        skillId: body.skillId,
+        referencedDocIds: body.referencedDocIds,
+        callbacks: {
+          onStatus: (message) => sendSse('status', { message }),
+          onTool: (tool) => sendSse('tool', tool),
+          onDelta: (text) => sendSse('delta', { text })
+        }
+      });
+
+      const assistantMsg: ChatMessageRecord = {
+        id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+        caseId,
+        role: 'assistant',
+        skillId: body.skillId,
+        content: result.finalText || '（已完成处理）',
+        metadata: {
+          type: 'normal',
+          toolTrace: result.toolTrace,
+          engineUsed: result.engineUsed,
+          modelLabel: result.modelLabel
+        },
+        createdAt: new Date().toISOString()
+      };
+      insertChatMessage(assistantMsg);
+      finishTaskRun(taskRun.id, 'done', { outputSummary: assistantMsg.content.slice(0, 1000) });
+      sendSse('done', { message: assistantMsg, taskId: taskRun.id });
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      finishTaskRun(taskRun.id, 'failed', { errorMessage });
+      sendSse('error', { error: errorMessage, taskId: taskRun.id });
+    } finally {
+      reply.raw.end();
+    }
+  });
+
+  // Matter workflow: deadlines, result closure, task runs and the global decision dashboard.
+  app.get('/api/dashboard', async () => getDashboardData());
+
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/route-command', async (req, reply) => {
+    if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+    const body = (req.body || {}) as { command?: string };
+    const command = String(body.command || '').trim();
+    if (!command) return reply.code(400).send({ error: '请输入需要办理的事项' });
+    return routeCaseCommand(command);
+  });
+
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/deadlines/parse', async (req, reply) => {
+    if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+    const body = (req.body || {}) as { command?: string };
+    const command = String(body.command || '').trim();
+    if (!command) return reply.code(400).send({ error: '请输入节点内容' });
+    return parseDeadlineCommand(command);
+  });
+
+  app.get<{ Params: { caseId: string }; Querystring: { includeClosed?: string } }>(
+    '/api/cases/:caseId/deadlines',
+    async (req) => ({ deadlines: listDeadlines(req.params.caseId, req.query.includeClosed !== 'false') })
+  );
+
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/deadlines', async (req) => {
+    const body = (req.body || {}) as Partial<DeadlineInput>;
+    const deadline = createDeadline({ ...body, caseId: req.params.caseId } as DeadlineInput);
+    caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'deadline_created', deadlineId: deadline.id });
+    return { deadline };
+  });
+
+  app.patch<{ Params: { deadlineId: string } }>('/api/deadlines/:deadlineId', async (req) => {
+    const body = (req.body || {}) as { status?: 'pending' | 'done' | 'cancelled'; result?: string };
+    if (!body.status) return { error: '缺少节点状态' };
+    const deadline = setDeadlineStatus(req.params.deadlineId, body.status, body.result);
+    caseEvents.emit('case_update', { caseId: deadline.caseId, type: 'deadline_updated', deadlineId: deadline.id });
+    return { deadline };
+  });
+
+  app.post<{ Params: { deadlineId: string } }>('/api/deadlines/:deadlineId/complete', async (req) => {
+    const body = (req.body || {}) as { result?: string; next?: Omit<DeadlineInput, 'caseId'> };
+    const result = completeDeadlineWithNext(req.params.deadlineId, String(body.result || ''), body.next);
+    caseEvents.emit('case_update', {
+      caseId: result.completed.caseId,
+      type: 'deadline_completed',
+      deadlineId: result.completed.id
+    });
+    return result;
+  });
+
+  app.get<{ Querystring: { caseId?: string; limit?: string } }>('/api/tasks', async (req) => ({
+    tasks: listTasks(req.query.caseId, Number(req.query.limit || 100))
+  }));
+
+  // Serve built web frontend if present (single-port production mode)
+  const webDist = path.join(WORKSPACE_ROOT, 'apps/web/dist');
+  if (fs.existsSync(webDist)) {
+    await app.register(fastifyStatic, { root: webDist, prefix: '/' });
+    app.setNotFoundHandler((req, reply) => {
+      if (req.url.startsWith('/api/')) {
+        return reply.code(404).send({ error: 'API route not found' });
+      }
+      return reply.sendFile('index.html');
+    });
+  }
+
+  const shutdown = async () => {
+    await closeAllDshHarnesses();
+    await app.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+
+  await app.listen({ port: runtimeConfig.port, host: '127.0.0.1' });
+  console.log(
+    `[法枢 Litigation Harness Server] listening on http://127.0.0.1:${runtimeConfig.port} | storage=${runtimeConfig.caseStorageRoot} | engine=${runtimeConfig.agentEngine} | model=${runtimeConfig.deepseekModel}`
+  );
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

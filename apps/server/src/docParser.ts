@@ -1,0 +1,448 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import mammoth from 'mammoth';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { getLawFirmModelPreset, isLawFirmModelProvider, type DocumentPage, type EvidenceLocatorType, type ParseMethod, type ParseStatus } from '@litigation/shared';
+import type { ResolvedModelConfig } from './modelProvider.js';
+import { runtimeConfig } from './config.js';
+import { createModelClient, describeActualModel, getModelRequestDefaults, resolveVisionModel } from './modelProvider.js';
+import { parsePdfWithMineru, wrapImageAsPdf } from './mineruClient.js';
+
+export interface ParsedDocumentResult {
+  pages: DocumentPage[];
+  pageCount: number;
+  parseMethod: ParseMethod;
+  parseStatus?: ParseStatus;
+  visualNotes?: string;
+  previewConvertedPath?: string;
+}
+
+export function splitMarkdownIntoPages(
+  markdown: string,
+  expectedPageCount: number,
+  locatorType: EvidenceLocatorType = 'document_structure'
+): DocumentPage[] {
+  const clean = markdown.trim();
+  if (!clean) return [{ pageNumber: 1, text: '', locatorType }];
+  if (expectedPageCount <= 1) return [{ pageNumber: 1, text: clean, locatorType }];
+
+  const explicitSplit = clean.split(/\n---+\s*第\s*\d+\s*页\s*---+\n|\f/);
+  if (explicitSplit.length >= 2) {
+    return explicitSplit.map((chunk, i) => ({ pageNumber: i + 1, text: chunk.trim(), locatorType }));
+  }
+
+  const paragraphs = clean.split(/\n{2,}/);
+  const targetCharsPerPage = Math.max(300, Math.ceil(clean.length / expectedPageCount));
+  const pages: DocumentPage[] = [];
+  let buf: string[] = [];
+  let bufLen = 0;
+  for (const para of paragraphs) {
+    if (bufLen + para.length > targetCharsPerPage && buf.length > 0 && pages.length < expectedPageCount - 1) {
+      pages.push({ pageNumber: pages.length + 1, text: buf.join('\n\n'), locatorType });
+      buf = [para];
+      bufLen = para.length;
+    } else {
+      buf.push(para);
+      bufLen += para.length + 2;
+    }
+  }
+  if (buf.length > 0) pages.push({ pageNumber: pages.length + 1, text: buf.join('\n\n'), locatorType });
+  return pages.length ? pages : [{ pageNumber: 1, text: clean, locatorType }];
+}
+
+export function splitPlainTextByLines(textInput: string, maxChars = 2200): DocumentPage[] {
+  const lines = textInput.replace(/\r\n/g, '\n').split('\n');
+  const pages: DocumentPage[] = [];
+  let current: string[] = [];
+  let chars = 0;
+  let startLine = 1;
+  const flush = (endLine: number) => {
+    if (!current.length) return;
+    pages.push({
+      pageNumber: pages.length + 1,
+      text: current.join('\n').trim(),
+      locatorType: 'line_range',
+      startLine,
+      endLine
+    });
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (current.length && chars + line.length + 1 > maxChars) {
+      flush(i);
+      current = [];
+      chars = 0;
+      startLine = i + 1;
+    }
+    current.push(line);
+    chars += line.length + 1;
+  }
+  flush(lines.length);
+  return pages.length ? pages : [{ pageNumber: 1, text: '', locatorType: 'line_range', startLine: 1, endLine: 1 }];
+}
+
+async function extractNativePdfPages(pdfBuffer: Buffer): Promise<{ pages: DocumentPage[]; avgCharsPerPage: number }> {
+  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(pdfBuffer), useSystemFonts: true, disableFontFace: true });
+  const pdf = await loadingTask.promise;
+  const pages: DocumentPage[] = [];
+  let totalNonSpace = 0;
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const page = await pdf.getPage(p);
+    const textContent = await page.getTextContent();
+    const lines: string[] = [];
+    let currentLine = '';
+    for (const item of textContent.items) {
+      if ('str' in item) {
+        currentLine += item.str;
+        if (item.hasEOL) {
+          lines.push(currentLine);
+          currentLine = '';
+        }
+      }
+    }
+    if (currentLine) lines.push(currentLine);
+    const text = lines.join('\n').trim();
+    totalNonSpace += text.replace(/\s+/g, '').length;
+    pages.push({ pageNumber: p, text, locatorType: 'physical_page' });
+  }
+  const avgCharsPerPage = pdf.numPages > 0 ? totalNonSpace / pdf.numPages : 0;
+  await pdf.destroy().catch(() => {});
+  return { pages, avgCharsPerPage };
+}
+
+function convertViaLibreOffice(inputAbsPath: string, outFormat: 'docx' | 'pdf', outDir: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!runtimeConfig.libreOfficeBin) {
+      reject(new Error('未检测到 LibreOffice，无法转换旧版 .doc/.wps 文件'));
+      return;
+    }
+    fs.mkdirSync(outDir, { recursive: true });
+    execFile(
+      runtimeConfig.libreOfficeBin,
+      ['--headless', '--convert-to', outFormat, '--outdir', outDir, inputAbsPath],
+      { timeout: 60_000 },
+      (err) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        const base = path.basename(inputAbsPath, path.extname(inputAbsPath));
+        const expected = path.join(outDir, `${base}.${outFormat}`);
+        if (!fs.existsSync(expected)) {
+          reject(new Error(`LibreOffice 转换后未找到输出文件 ${expected}`));
+          return;
+        }
+        resolve(expected);
+      }
+    );
+  });
+}
+
+async function tryReadWordPhysicalPages(wordPath: string, cacheDir: string): Promise<DocumentPage[] | null> {
+  if (!runtimeConfig.libreOfficeBin) return null;
+  try {
+    const outDir = path.join(cacheDir, 'fixed-layout');
+    const base = path.basename(wordPath, path.extname(wordPath));
+    const cached = path.join(outDir, `${base}.pdf`);
+    const pdfPath = fs.existsSync(cached) ? cached : await convertViaLibreOffice(wordPath, 'pdf', outDir);
+    const result = await extractNativePdfPages(fs.readFileSync(pdfPath));
+    return result.pages.length ? result.pages : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isInvalidVisionResponse(raw: string): boolean {
+  const text = raw.trim();
+  if (!text || text === '{}') return true;
+  return /未收到图片|没有附带.{0,8}图片|未检测到.{0,8}图片|没有收到.{0,8}图片|无法判断.{0,12}图片|无法识别.{0,12}图片|请重新上传图片|请.{0,6}上传图片/.test(text);
+}
+
+export function extractResponsesOutputText(body: unknown): string {
+  if (!body || typeof body !== 'object') return '';
+  const record = body as Record<string, unknown>;
+  if (typeof record.output_text === 'string' && record.output_text.trim()) return record.output_text;
+  const parts: string[] = [];
+  if (!Array.isArray(record.output)) return '';
+  for (const item of record.output) {
+    if (!item || typeof item !== 'object') continue;
+    const content = (item as Record<string, unknown>).content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (!block || typeof block !== 'object') continue;
+      const value = block as Record<string, unknown>;
+      if (value.type && value.type !== 'output_text') continue;
+      if (typeof value.text === 'string') parts.push(value.text);
+    }
+  }
+  return parts.join('\n');
+}
+
+async function requestLawFirmVisionResponses(
+  visionModel: ResolvedModelConfig,
+  dataUrl: string,
+  systemPrompt: string,
+  userPrompt: string
+): Promise<string> {
+  const preset = getLawFirmModelPreset(visionModel.provider);
+  if (!preset) throw new Error('当前视觉模型不是律所 Qwen 预设');
+  const response = await fetch(`${visionModel.baseUrl.replace(/\/$/, '')}/responses`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${visionModel.apiKey || 'local-no-key'}`
+    },
+    body: JSON.stringify({
+      model: visionModel.model,
+      max_output_tokens: preset.maxOutputTokens,
+      input: [
+        { role: 'system', content: [{ type: 'input_text', text: systemPrompt }] },
+        {
+          role: 'user',
+          content: [
+            { type: 'input_image', image_url: dataUrl, detail: 'auto' },
+            { type: 'input_text', text: userPrompt }
+          ]
+        }
+      ],
+      text: { format: { type: 'json_object' } }
+    }),
+    signal: AbortSignal.timeout(120_000)
+  });
+  const responseText = await response.text();
+  let body: unknown = responseText;
+  try { body = JSON.parse(responseText) as unknown; } catch { /* Preserve non-JSON error text. */ }
+  if (!response.ok) {
+    const detail = typeof body === 'string' ? body : JSON.stringify(body);
+    throw new Error(`${visionModel.label} Responses 视觉请求失败（HTTP ${response.status}）：${detail.slice(0, 600)}`);
+  }
+  const raw = extractResponsesOutputText(body);
+  if (!raw.trim()) throw new Error(`${visionModel.label} Responses 视觉请求没有返回可读取正文`);
+  return raw;
+}
+
+async function parseImageWithDeepSeekVision(
+  imageBuffer: Buffer,
+  mimeType: string,
+  fileName: string
+): Promise<{ text: string; visualNotes: string }> {
+  const visionModel = resolveVisionModel();
+  if (!visionModel.apiKey && !visionModel.isLocal) {
+    throw new Error(`未配置${visionModel.label} API Key，请在设置的「模型与隐私」中配置`);
+  }
+  const actualModel = describeActualModel(visionModel);
+  const base64 = imageBuffer.toString('base64');
+  const dataUrl = `data:${mimeType};base64,${base64}`;
+  const systemPrompt = '你是中国诉讼律师的证据材料视觉识别助手。请忠实完整地转写图片/微信聊天截图/扫描件中的全部中文文字、日期、金额、说话人备注，并单独标注印章、手写签字、捺印或模糊瑕疵情况。严禁编造看不清的文字，看不清请标注 [模糊]。如果没有实际收到图片，请明确回答“未收到图片”。只输出 JSON，不要输出分析过程或 Markdown。';
+  const userPrompt = `请识别文件「${fileName}」，按 JSON 返回 {"text": "完整逐字转写内容", "visualNotes": "印章/签字/微信主体/清晰度视觉核验说明"}。`;
+  let raw: string;
+  if (isLawFirmModelProvider(visionModel.provider)) {
+    raw = await requestLawFirmVisionResponses(visionModel, dataUrl, systemPrompt, userPrompt);
+  } else {
+    const client = createModelClient(visionModel);
+    const completion = await client.chat.completions.create({
+      ...getModelRequestDefaults(visionModel),
+      messages: [
+        { role: 'system', content: systemPrompt },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: userPrompt },
+            { type: 'image_url', image_url: { url: dataUrl } }
+          ]
+        }
+      ],
+      response_format: { type: 'json_object' },
+      temperature: 0.1
+    });
+    raw = completion.choices[0]?.message?.content || '{}';
+  }
+  if (isInvalidVisionResponse(raw)) {
+    throw new Error(`${actualModel} 未实际接收或识别图片，不能把该回应当作识别结果`);
+  }
+  let parsed: { text?: string; visualNotes?: string };
+  try {
+    parsed = JSON.parse(raw) as { text?: string; visualNotes?: string };
+  } catch {
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        parsed = JSON.parse(raw.slice(start, end + 1)) as { text?: string; visualNotes?: string };
+      } catch {
+        return { text: raw, visualNotes: `视觉识别完成｜实际通道：${actualModel}` };
+      }
+    } else {
+      return { text: raw, visualNotes: `视觉识别完成｜实际通道：${actualModel}` };
+    }
+  }
+  if (!parsed.text?.trim()) throw new Error('视觉模型没有返回图片转写正文');
+  return {
+    text: parsed.text,
+    visualNotes: `${parsed.visualNotes || '视觉识别完成'}｜实际通道：${actualModel}`
+  };
+}
+
+export async function parseDocumentFile(params: {
+  absPath: string;
+  fileName: string;
+  ext: string;
+  mimeType: string;
+  cacheDir: string;
+  forceMineru?: boolean;
+  onProgress?: (msg: string) => void;
+}): Promise<ParsedDocumentResult> {
+  const { absPath, fileName, mimeType, cacheDir, forceMineru, onProgress } = params;
+  const ext = params.ext.toLowerCase();
+  const buffer = fs.readFileSync(absPath);
+
+  if (['.txt', '.md', '.csv', '.json'].includes(ext)) {
+    const pages = splitPlainTextByLines(buffer.toString('utf-8'));
+    return { pages, pageCount: pages.length, parseMethod: 'plain_text', visualNotes: '纯文本使用真实行号范围定位，不生成虚假页码' };
+  }
+
+  if (ext === '.docx' || ['.doc', '.wps', '.rtf'].includes(ext)) {
+    let wordPath = absPath;
+    let parseMethod: ParseMethod = 'native_docx';
+    if (ext !== '.docx') {
+      onProgress?.(`检测到 ${ext} 文件，正在通过本地 LibreOffice 转换为标准 .docx...`);
+      wordPath = await convertViaLibreOffice(absPath, 'docx', path.join(cacheDir, 'converted'));
+      parseMethod = 'libreoffice_docx';
+    } else {
+      onProgress?.('正在提取 Word 文本结构并建立固定版式页码...');
+    }
+    const res = await mammoth.extractRawText({ buffer: fs.readFileSync(wordPath) });
+    const physicalPages = await tryReadWordPhysicalPages(wordPath, cacheDir);
+    if (physicalPages) {
+      return {
+        pages: physicalPages,
+        pageCount: physicalPages.length,
+        parseMethod,
+        visualNotes: 'Word 已经本地 LibreOffice 固定版式转换，引用使用转换后 PDF 的真实物理页码',
+        previewConvertedPath: ext === '.docx' ? undefined : wordPath
+      };
+    }
+    const text = (res.value || '').trim();
+    const pages = splitMarkdownIntoPages(text, Math.max(1, Math.ceil(text.length / 1800)), 'document_structure');
+    return {
+      pages,
+      pageCount: pages.length,
+      parseMethod,
+      visualNotes: '未能建立固定版式页码；当前引用为文档结构位置，不是纸张页码',
+      previewConvertedPath: ext === '.docx' ? undefined : wordPath
+    };
+  }
+
+  if (ext === '.pdf') {
+    onProgress?.('正在逐页检测 PDF 文字层...');
+    let nativePages: DocumentPage[] = [];
+    let avgChars = 0;
+    try {
+      const native = await extractNativePdfPages(buffer);
+      nativePages = native.pages;
+      avgChars = native.avgCharsPerPage;
+    } catch {
+      nativePages = [];
+      avgChars = 0;
+    }
+    const isScanned = forceMineru || nativePages.length === 0 || avgChars < 45;
+    if (!isScanned) {
+      return {
+        pages: nativePages,
+        pageCount: nativePages.length,
+        parseMethod: 'native_pdf',
+        visualNotes: `电子版 PDF（共 ${nativePages.length} 页，使用真实物理页码）`
+      };
+    }
+    if (runtimeConfig.mineruApiKey) {
+      onProgress?.(`检测到扫描版 PDF（${nativePages.length || '?'} 页），提交至 Pro 4000 MinerU 逐页 OCR...`);
+      const mineruRes = await parsePdfWithMineru(buffer, fileName, onProgress);
+      return {
+        pages: mineruRes.pages,
+        pageCount: mineruRes.pageCount,
+        parseMethod: 'mineru_ocr',
+        visualNotes: `Pro 4000 MinerU 逐页 OCR（共 ${mineruRes.pageCount} 页，${mineruRes.chunks.length} 个真实页面任务）`
+      };
+    }
+    const fallbackPages = nativePages.length
+      ? nativePages
+      : [{ pageNumber: 1, text: '[扫描版 PDF：尚未配置 MINERU_API_KEY]', locatorType: 'physical_page' as const }];
+    return {
+      pages: fallbackPages,
+      pageCount: fallbackPages.length,
+      parseMethod: 'native_pdf',
+      parseStatus: 'failed',
+      visualNotes: '扫描件尚未完成 OCR；当前内容不得作为已读依据。请配置 MinerU 后重新解析'
+    };
+  }
+
+  if (['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) {
+    if (forceMineru && runtimeConfig.mineruApiKey && ['.png', '.jpg', '.jpeg'].includes(ext)) {
+      onProgress?.('正在将图片封装为单页 PDF 并发送至 Pro 4000 MinerU OCR...');
+      const pdfBuf = await wrapImageAsPdf(buffer, ext);
+      const mineruRes = await parsePdfWithMineru(pdfBuf, `${path.basename(fileName, ext)}.pdf`, onProgress);
+      return {
+        pages: mineruRes.pages.map((p) => ({ ...p, locatorType: 'image' as const })),
+        pageCount: 1,
+        parseMethod: 'mineru_ocr',
+        visualNotes: '图片已通过 Pro 4000 MinerU OCR 完成识别'
+      };
+    }
+    if (runtimeConfig.visionModel) {
+      try {
+        onProgress?.('正在调用已配置的 DeepSeek／千问兼容视觉通道识别图片...');
+        const vRes = await parseImageWithDeepSeekVision(buffer, mimeType || 'image/png', fileName);
+        return {
+          pages: [{ pageNumber: 1, text: vRes.text, locatorType: 'image' }],
+          pageCount: 1,
+          parseMethod: 'deepseek_vision',
+          visualNotes: vRes.visualNotes
+        };
+      } catch (visionErr) {
+        if (runtimeConfig.mineruApiKey && ['.png', '.jpg', '.jpeg'].includes(ext)) {
+          onProgress?.('视觉接口回退，改用 Pro 4000 MinerU OCR 解析图片...');
+          const pdfBuf = await wrapImageAsPdf(buffer, ext);
+          const mineruRes = await parsePdfWithMineru(pdfBuf, `${path.basename(fileName, ext)}.pdf`, onProgress);
+          return {
+            pages: mineruRes.pages.map((p) => ({ ...p, locatorType: 'image' as const })),
+            pageCount: 1,
+            parseMethod: 'mineru_ocr',
+            visualNotes: `视觉接口回退（${visionErr instanceof Error ? visionErr.message : 'err'}），已改用 MinerU OCR`
+          };
+        }
+        throw visionErr;
+      }
+    }
+  }
+
+  return {
+    pages: [{ pageNumber: 1, text: `[暂不支持直接提取正文的文件格式: ${ext || 'unknown'}，已安全保存原件]`, locatorType: 'document_structure' }],
+    pageCount: 1,
+    parseMethod: 'manual',
+    parseStatus: 'failed',
+    visualNotes: `未解析格式 (${ext})，已留存原件，不得视为已阅读`
+  };
+}
+
+export async function ensureDocxPreviewFile(absPath: string, ext: string, cacheDir: string): Promise<string | null> {
+  const lower = ext.toLowerCase();
+  if (lower === '.docx') return absPath;
+  if (['.doc', '.wps', '.rtf'].includes(lower) && runtimeConfig.libreOfficeBin) {
+    const outDir = path.join(cacheDir, 'converted');
+    const base = path.basename(absPath, path.extname(absPath));
+    const cached = path.join(outDir, `${base}.docx`);
+    if (fs.existsSync(cached)) return cached;
+    try {
+      return await convertViaLibreOffice(absPath, 'docx', outDir);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function getTempDir(): string {
+  return os.tmpdir();
+}

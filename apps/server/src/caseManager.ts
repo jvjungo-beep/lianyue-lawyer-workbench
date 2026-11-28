@@ -1,0 +1,431 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import chokidar, { type FSWatcher } from 'chokidar';
+import {
+  getAllValidFolderPaths,
+  INBOX_FOLDER_PATH,
+  LITIGATION_TEMPLATES,
+  type CaseDocument,
+  type CaseProfile,
+  type LitigationTemplateKey,
+  type PartyInfo,
+  type PartyPosition
+} from '@litigation/shared';
+import { ensureStorageRoot, runtimeConfig } from './config.js';
+import {
+  deleteDocumentRow,
+  getCaseRow,
+  getDocument,
+  listDocuments,
+  saveCaseRow,
+  saveDocumentPages,
+  upsertDocument
+} from './db.js';
+
+export const caseEvents = new EventEmitter();
+const watchers = new Map<string, FSWatcher>();
+
+export function sanitizeSegment(input: string, fallback = '未命名'): string {
+  const cleaned = input
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 110);
+  return cleaned || fallback;
+}
+
+export function computeSha256(buf: Buffer): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+export function ensureCaseFolders(rootPath: string, templateKey: LitigationTemplateKey): void {
+  const tpl = LITIGATION_TEMPLATES[templateKey] || LITIGATION_TEMPLATES.civil_first;
+  fs.mkdirSync(rootPath, { recursive: true });
+  fs.mkdirSync(path.join(rootPath, '.litigation_index'), { recursive: true });
+  for (const l1 of tpl.folders) {
+    fs.mkdirSync(path.join(rootPath, l1.id), { recursive: true });
+    for (const l2 of l1.children) {
+      fs.mkdirSync(path.join(rootPath, l2.id), { recursive: true });
+    }
+  }
+}
+
+export function writeCaseProfileFile(rootPath: string, profile: CaseProfile): void {
+  const profileDir = path.join(rootPath, '01_基础信息与代理手续');
+  fs.mkdirSync(profileDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(profileDir, 'case_profile.json'),
+    JSON.stringify(profile, null, 2),
+    'utf-8'
+  );
+}
+
+export function createNewCase(input: {
+  caseName: string;
+  caseNumber?: string;
+  court?: string;
+  causeOfAction?: string;
+  stage?: string;
+  ourPosition?: PartyPosition;
+  ourParties?: PartyInfo[];
+  opponentParties?: PartyInfo[];
+  thirdParties?: PartyInfo[];
+  templateKey?: LitigationTemplateKey;
+  autoArchiveThreshold?: number;
+  notes?: string;
+}): { rootPath: string; profile: CaseProfile } {
+  ensureStorageRoot();
+  const caseId = `case_${crypto.randomUUID().slice(0, 8)}`;
+  const templateKey = input.templateKey || 'civil_first';
+  const dirName = sanitizeSegment(
+    `${new Date().getFullYear()}_${input.caseName}`,
+    caseId
+  );
+  let rootPath = path.join(runtimeConfig.caseStorageRoot, dirName);
+  if (fs.existsSync(rootPath)) {
+    rootPath = path.join(runtimeConfig.caseStorageRoot, `${dirName}_${caseId.slice(-4)}`);
+  }
+
+  const profile: CaseProfile = {
+    caseId,
+    caseName: input.caseName.trim(),
+    caseNumber: (input.caseNumber || '').trim(),
+    court: (input.court || '').trim(),
+    causeOfAction: (input.causeOfAction || '').trim(),
+    stage: (input.stage || '一审').trim(),
+    ourPosition: input.ourPosition || 'plaintiff',
+    ourParties: input.ourParties?.length ? input.ourParties : [],
+    opponentParties: input.opponentParties?.length ? input.opponentParties : [],
+    thirdParties: input.thirdParties || [],
+    templateKey,
+    autoArchiveThreshold: input.autoArchiveThreshold ?? 0.85,
+    notes: input.notes || '',
+    updatedAt: new Date().toISOString()
+  };
+
+  ensureCaseFolders(rootPath, templateKey);
+  writeCaseProfileFile(rootPath, profile);
+  saveCaseRow(profile, rootPath, true);
+  watchCaseDirectory(caseId, rootPath);
+
+  return { rootPath, profile };
+}
+
+export function updateCaseProfile(caseId: string, patch: Partial<CaseProfile>): CaseProfile | null {
+  const existing = getCaseRow(caseId);
+  if (!existing) return null;
+  const updated: CaseProfile = {
+    ...existing.profile,
+    ...patch,
+    caseId,
+    updatedAt: new Date().toISOString()
+  };
+  writeCaseProfileFile(existing.rootPath, updated);
+  saveCaseRow(updated, existing.rootPath, false);
+  return updated;
+}
+
+export function resolveSafeCasePath(rootPath: string, relPath: string): string {
+  const resolved = path.resolve(rootPath, relPath);
+  const normalizedRoot = path.resolve(rootPath);
+  if (!resolved.startsWith(normalizedRoot + path.sep) && resolved !== normalizedRoot) {
+    throw new Error('Illegal path traversal detected');
+  }
+  return resolved;
+}
+
+export function assertValidTargetFolder(caseId: string, targetFolderPath: string): void {
+  const caseRow = getCaseRow(caseId);
+  if (!caseRow) throw new Error(`Case ${caseId} not found`);
+  const valid = new Set(getAllValidFolderPaths(caseRow.profile.templateKey).map((f) => f.path));
+  if (!valid.has(targetFolderPath)) {
+    throw new Error(`目标目录不在本案允许的诉讼目录模板内：${targetFolderPath}`);
+  }
+}
+
+export function getUniqueFilePath(dirAbsPath: string, desiredFileName: string): { absPath: string; fileName: string } {
+  const ext = path.extname(desiredFileName);
+  const base = sanitizeSegment(path.basename(desiredFileName, ext), '材料');
+  let candidate = `${base}${ext}`;
+  let abs = path.join(dirAbsPath, candidate);
+  let counter = 2;
+  while (fs.existsSync(abs)) {
+    candidate = `${base}_${counter}${ext}`;
+    abs = path.join(dirAbsPath, candidate);
+    counter += 1;
+  }
+  return { absPath: abs, fileName: candidate };
+}
+
+export function moveOrRenameDocument(
+  docId: string,
+  targetFolderPath: string,
+  newFileName?: string,
+  metaPatch?: Partial<CaseDocument>
+): CaseDocument {
+  const doc = getDocument(docId);
+  if (!doc) throw new Error(`Document ${docId} not found`);
+  const caseRow = getCaseRow(doc.caseId);
+  if (!caseRow) throw new Error(`Case ${doc.caseId} not found`);
+  assertValidTargetFolder(doc.caseId, targetFolderPath);
+
+  const targetDirAbs = resolveSafeCasePath(caseRow.rootPath, targetFolderPath);
+  fs.mkdirSync(targetDirAbs, { recursive: true });
+  const oldAbs = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
+  let desiredName = newFileName ? sanitizeSegment(newFileName, doc.fileName) : doc.fileName;
+  if (doc.ext && !desiredName.toLowerCase().endsWith(doc.ext.toLowerCase())) {
+    desiredName = `${desiredName}${doc.ext}`;
+  }
+
+  let finalAbs = path.join(targetDirAbs, desiredName);
+  let finalName = desiredName;
+  if (path.resolve(finalAbs) !== path.resolve(oldAbs)) {
+    const unique = getUniqueFilePath(targetDirAbs, desiredName);
+    finalAbs = unique.absPath;
+    finalName = unique.fileName;
+    if (fs.existsSync(oldAbs)) fs.renameSync(oldAbs, finalAbs);
+  }
+
+  const newRelPath = path.posix.join(targetFolderPath.replace(/\\/g, '/'), finalName);
+  const updated: CaseDocument = {
+    ...doc,
+    ...metaPatch,
+    folderPath: targetFolderPath,
+    fileName: finalName,
+    relPath: newRelPath,
+    isArchived: targetFolderPath !== INBOX_FOLDER_PATH,
+    needsReview: metaPatch?.needsReview ?? (targetFolderPath === INBOX_FOLDER_PATH),
+    updatedAt: new Date().toISOString()
+  };
+  upsertDocument(updated);
+  caseEvents.emit('case_update', { caseId: doc.caseId, type: 'doc_moved', docId: doc.id });
+  return updated;
+}
+
+export function deleteDocument(docId: string): void {
+  const doc = getDocument(docId);
+  if (!doc) return;
+  const caseRow = getCaseRow(doc.caseId);
+  if (!caseRow) throw new Error(`Case ${doc.caseId} not found`);
+  const abs = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
+  if (fs.existsSync(abs)) {
+    const trashDir = path.join(caseRow.rootPath, '.litigation_index', 'trash');
+    fs.mkdirSync(trashDir, { recursive: true });
+    const unique = getUniqueFilePath(trashDir, `${doc.id}_${doc.fileName}`);
+    fs.renameSync(abs, unique.absPath);
+  }
+  deleteDocumentRow(docId);
+  caseEvents.emit('case_update', { caseId: doc.caseId, type: 'doc_deleted', docId });
+}
+
+export function watchCaseDirectory(caseId: string, rootPath: string): void {
+  if (watchers.has(caseId)) return;
+  if (!fs.existsSync(rootPath)) return;
+
+  const watcher = chokidar.watch(rootPath, {
+    ignored: /(^|[\/\\])(\.|node_modules)/,
+    ignoreInitial: true,
+    awaitWriteFinish: { stabilityThreshold: 600, pollInterval: 150 }
+  });
+
+  watcher.on('change', (changedAbsPath) => {
+    const rel = path.relative(rootPath, changedAbsPath).split(path.sep).join('/');
+    const docs = listDocuments(caseId);
+    const matched = docs.find((d) => d.relPath === rel);
+    if (matched) {
+      caseEvents.emit('case_update', {
+        caseId,
+        type: 'file_modified_externally',
+        docId: matched.id,
+        fileName: matched.fileName
+      });
+    }
+  });
+
+  watchers.set(caseId, watcher);
+}
+
+export async function closeAllCaseWatchers(): Promise<void> {
+  const active = Array.from(watchers.values());
+  watchers.clear();
+  await Promise.all(active.map((watcher) => watcher.close()));
+}
+
+export function openFileInLocalApp(absPath: string, revealInFolder = false): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!fs.existsSync(absPath)) {
+      reject(new Error('文件不存在'));
+      return;
+    }
+    const platform = process.platform;
+    if (platform === 'darwin') {
+      const args = revealInFolder ? ['-R', absPath] : [absPath];
+      execFile('open', args, (err) => (err ? reject(err) : resolve()));
+    } else if (platform === 'win32') {
+      const args = revealInFolder ? ['/select,', absPath] : ['', absPath];
+      execFile(revealInFolder ? 'explorer' : 'cmd', revealInFolder ? args : ['/c', 'start', ...args], (err) =>
+        err ? reject(err) : resolve()
+      );
+    } else {
+      execFile('xdg-open', [revealInFolder ? path.dirname(absPath) : absPath], (err) =>
+        err ? reject(err) : resolve()
+      );
+    }
+  });
+}
+
+export function createDemoConstructionCase(): { rootPath: string; profile: CaseProfile } {
+  const created = createNewCase({
+    caseName: '华兴建工诉铭远置业施工合同纠纷（示例）',
+    caseNumber: '（2026）沪0104民初1284号',
+    court: '上海市徐汇区人民法院',
+    causeOfAction: '建设工程施工合同纠纷',
+    stage: '一审',
+    ourPosition: 'plaintiff',
+    templateKey: 'construction',
+    ourParties: [{ name: '上海华兴建设工程有限公司', aliases: ['华兴建工', '华兴公司', '张经理'], roleLabel: '原告' }],
+    opponentParties: [{ name: '铭远置业发展有限公司', aliases: ['铭远置业', '铭远项目部', '李总'], roleLabel: '被告' }],
+    notes: '诉请拖欠工程款 485 万元及逾期付款违约金'
+  });
+
+  const sampleDocs: Array<{
+    folder: string;
+    fileName: string;
+    docType: string;
+    partyRole: CaseDocument['partyRole'];
+    docDate: string;
+    summary: string;
+    visualNotes: string;
+    needsReview?: boolean;
+    pages: Array<{ pageNumber: number; text: string }>;
+  }> = [
+    {
+      folder: '02_我方提交材料/01_诉状与核心文书',
+      fileName: '20260115_民事起诉状_华兴建工.txt',
+      docType: '民事起诉状',
+      partyRole: 'ours',
+      docDate: '20260115',
+      summary: '诉请被告支付拖欠幕墙工程款 485 万元及逾期违约金',
+      visualNotes: '原生电子文书',
+      pages: [
+        {
+          pageNumber: 1,
+          text: '民事起诉状\n原告：上海华兴建设工程有限公司\n被告：铭远置业发展有限公司\n诉讼请求：\n1. 判令被告立即向原告支付拖欠工程款人民币 4,850,000 元；\n2. 判令被告支付逾期付款违约金（按同期 LPR 1.5 倍计算至实际清偿之日止）。'
+        },
+        {
+          pageNumber: 2,
+          text: '事实与理由：\n2024年3月18日，原、被告签订《铭远商业广场幕墙施工合同》，暂定总价 1,800 万元。2025年8月20日案涉工程通过五方竣工验收。2025年10月12日双方签署《工程结算确认单》，审定结算总价 1,865 万元，已付 1,380 万元，尚欠 485 万元至今未付。'
+        }
+      ]
+    },
+    {
+      folder: '02_我方提交材料/02_我方证据材料',
+      fileName: '20240318_证据1_幕墙施工合同_双方盖章.txt',
+      docType: '建设工程施工合同',
+      partyRole: 'ours',
+      docDate: '20240318',
+      summary: '约定工程总价 1800 万、28天默示结算及逾期日万分之五违约金',
+      visualNotes: '双方公章+骑缝章完整',
+      pages: [
+        {
+          pageNumber: 1,
+          text: '建设工程施工合同\n发包人（甲方）：铭远置业发展有限公司\n承包人（乙方）：上海华兴建设工程有限公司\n工程名称：铭远商业广场外立面幕墙工程\n合同暂定总价：人民币 18,000,000 元。'
+        },
+        {
+          pageNumber: 2,
+          text: '第十二条 竣工结算与违约责任\n12.2 发包人应在收到承包人提交的完整竣工结算文件后 28 天内完成审核；逾期未提出书面异议的，视为认可结算文件。\n12.4 发包人逾期支付工程款的，每逾期一日应按应付未付款项的万分之五向承包人支付违约金，且承包人享有建设工程价款优先受偿权。'
+        }
+      ]
+    },
+    {
+      folder: '03_对方提交材料/01_对方诉状与答辩意见',
+      fileName: '20260205_民事答辩状_铭远置业.txt',
+      docType: '民事答辩状',
+      partyRole: 'opponent',
+      docDate: '20260205',
+      summary: '被告否认65万增项称工程部技术章无授权，并主张抵扣工期及渗水违约金',
+      visualNotes: '被告公章',
+      pages: [
+        {
+          pageNumber: 1,
+          text: '民事答辩状\n答辩人：铭远置业发展有限公司\n一、答辩人对《工程结算确认单》中 65 万元签证增项不予认可，该确认单仅加盖工程部技术专用章，未经公司授权。\n二、原告工期延误 42 天且裙楼幕墙渗水，应抵扣违约金 120 万元及质保金 55.95 万元。'
+        }
+      ]
+    },
+    {
+      folder: '04_法院程序文件/01_立案与传票通知',
+      fileName: '20260122_开庭传票与举证通知书_徐汇法院.txt',
+      docType: '开庭传票与举证通知书',
+      partyRole: 'court',
+      docDate: '20260122',
+      summary: '定于2026年3月10日第三法庭开庭，举证期限15日',
+      visualNotes: '法院电子签章',
+      pages: [
+        {
+          pageNumber: 1,
+          text: '上海市徐汇区人民法院 传票\n案号：（2026）沪0104民初1284号\n开庭时间：2026年3月10日 09:30，第三法庭。\n举证通知书：举证期限自收到本通知之日起 15 日内届满。'
+        }
+      ]
+    },
+    {
+      folder: INBOX_FOLDER_PATH,
+      fileName: '20251011_微信聊天记录_备注李总确认1865万.txt',
+      docType: '微信聊天记录',
+      partyRole: 'unknown',
+      docDate: '20251011',
+      summary: '备注“铭远-李总”确认1865万结算总价并让工程部先盖项目章',
+      visualNotes: '需核实微信号实名主体（待复核归档）',
+      needsReview: true,
+      pages: [
+        {
+          pageNumber: 1,
+          text: '[2025-10-11 16:22] 备注“铭远-李总”：结算单我看了，总价1865万没问题，明天让工程部先盖项目章签回，公章走完集团OA补盖。\n[2025-10-11 16:25] 我方张经理：好的李总，那我们明天安排人送去签收。'
+        }
+      ]
+    }
+  ];
+
+  const now = new Date().toISOString();
+  for (const s of sampleDocs) {
+    const absDir = resolveSafeCasePath(created.rootPath, s.folder);
+    fs.mkdirSync(absDir, { recursive: true });
+    const fullText = s.pages.map((p) => `--- 第 ${p.pageNumber} 页 ---\n${p.text}`).join('\n\n');
+    const buf = Buffer.from(fullText, 'utf-8');
+    const absFile = path.join(absDir, s.fileName);
+    fs.writeFileSync(absFile, buf);
+    const docId = `doc_${crypto.randomUUID().slice(0, 8)}`;
+    const doc: CaseDocument = {
+      id: docId,
+      caseId: created.profile.caseId,
+      folderPath: s.folder,
+      fileName: s.fileName,
+      originalFileName: s.fileName,
+      relPath: path.posix.join(s.folder, s.fileName),
+      ext: '.txt',
+      mimeType: 'text/plain',
+      sizeBytes: buf.length,
+      sha256: computeSha256(buf),
+      pageCount: s.pages.length,
+      parseStatus: 'ready',
+      parseMethod: 'plain_text',
+      docType: s.docType,
+      partyRole: s.partyRole,
+      docDate: s.docDate,
+      summary: s.summary,
+      visualNotes: s.visualNotes,
+      confidence: s.needsReview ? 0.68 : 0.96,
+      archiveReason: s.needsReview ? '微信备注未体现公司实名认证页，暂存待确认收件箱' : '示例案卷已按标准目录预置归档',
+      isArchived: !s.needsReview,
+      needsReview: Boolean(s.needsReview),
+      createdAt: now,
+      updatedAt: now
+    };
+    upsertDocument(doc);
+    saveDocumentPages(created.profile.caseId, docId, s.pages);
+  }
+
+  return created;
+}

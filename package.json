@@ -1,0 +1,12 @@
+{
+  "name": "litigation-harness-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "pnpm --filter @litigation/shared build && pnpm --filter @litigation/legal-mcp build && pnpm --filter @litigation/server build && pnpm --filter @litigation/web build",
+    "start": "pnpm --filter @litigation/server start",
+    "test": "pnpm --filter @litigation/server test"
+  }
+}

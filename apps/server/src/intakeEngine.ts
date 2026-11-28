@@ -1,0 +1,639 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  getAllValidFolderPaths,
+  INBOX_FOLDER_PATH,
+  type CaseDocument,
+  type CaseProfile,
+  type ChatMessageRecord,
+  type DocumentPage,
+  type IntakeStagedItem,
+  type SuggestedNewCaseInfo
+} from '@litigation/shared';
+import { ensureStorageRoot, runtimeConfig } from './config.js';
+import { createModelClient, getModelRequestDefaults, resolveChatModel } from './modelProvider.js';
+import {
+  assertValidTargetFolder,
+  caseEvents,
+  computeSha256,
+  createNewCase,
+  getUniqueFilePath,
+  resolveSafeCasePath,
+  sanitizeSegment
+} from './caseManager.js';
+import {
+  findDuplicateDocument,
+  getCaseRow,
+  insertChatMessage,
+  listCases,
+  saveDocumentPages,
+  upsertDocument
+} from './db.js';
+import { parseDocumentFile } from './docParser.js';
+
+interface StagedBundleOnDisk {
+  item: IntakeStagedItem;
+  rawFileName: string;
+  mimeType: string;
+  sha256: string;
+  pages: DocumentPage[];
+}
+
+function getStagingRoot(): string {
+  ensureStorageRoot();
+  const dir = path.join(runtimeConfig.caseStorageRoot, '.intake_staging');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export function normalizeCaseNumber(raw: string): string {
+  return raw
+    .replace(/[（(\[【]/g, '(')
+    .replace(/[）)\]】]/g, ')')
+    .replace(/\s+/g, '')
+    .toLowerCase();
+}
+
+function buildExcerpt(pages: DocumentPage[], maxChars = 5500): string {
+  if (!pages.length) return '';
+  const head = pages
+    .slice(0, 3)
+    .map((p) => `[第${p.pageNumber}页]\n${p.text}`)
+    .join('\n\n');
+  if (pages.length <= 3) return head.slice(0, maxChars);
+  const tail = `[末页 第${pages[pages.length - 1].pageNumber}页]\n${pages[pages.length - 1].text}`;
+  return `${head.slice(0, Math.floor(maxChars * 0.72))}\n\n...\n\n${tail.slice(0, Math.floor(maxChars * 0.25))}`;
+}
+
+export function deterministicPreMatch(
+  fullText: string,
+  allCases: Array<{ profile: CaseProfile }>
+): {
+  caseId: string;
+  caseName: string;
+  confidence: number;
+  method: 'case_number' | 'parties';
+  reason: string;
+} | null {
+  const normDoc = normalizeCaseNumber(fullText);
+  const caseNumberHits = allCases.filter((c) => {
+    const cn = c.profile.caseNumber?.trim();
+    return Boolean(cn && cn.length >= 6 && normDoc.includes(normalizeCaseNumber(cn)));
+  });
+  // A case number shared by multiple matters is an ambiguity, never a first-row match.
+  if (caseNumberHits.length > 1) return null;
+  if (caseNumberHits.length === 1) {
+    const hit = caseNumberHits[0].profile;
+    return {
+      caseId: hit.caseId,
+      caseName: hit.caseName,
+      confidence: 0.99,
+      method: 'case_number',
+      reason: `正文精确命中案号 ${hit.caseNumber}`
+    };
+  }
+
+  const partyMatches: Array<{
+    caseId: string;
+    caseName: string;
+    confidence: number;
+    method: 'parties';
+    reason: string;
+  }> = [];
+  for (const c of allCases) {
+    const ourTokens = c.profile.ourParties.flatMap((p) => [p.name, ...p.aliases]).filter((s) => s.length >= 2);
+    const oppTokens = c.profile.opponentParties.flatMap((p) => [p.name, ...p.aliases]).filter((s) => s.length >= 2);
+    const hitOurs = ourTokens.filter((t) => fullText.includes(t));
+    const hitOpps = oppTokens.filter((t) => fullText.includes(t));
+    if (hitOurs.length > 0 && hitOpps.length > 0) {
+      partyMatches.push({
+        caseId: c.profile.caseId,
+        caseName: c.profile.caseName,
+        confidence: 0.93,
+        method: 'parties',
+        reason: `正文同时命中双方当事人：我方「${hitOurs[0]}」与对方「${hitOpps[0]}」`
+      });
+    } else if (hitOurs.length > 0 || hitOpps.length > 0) {
+      const hitLabel = hitOurs[0] || hitOpps[0];
+      partyMatches.push({
+        caseId: c.profile.caseId,
+        caseName: c.profile.caseName,
+        confidence: hitLabel.length >= 4 ? 0.78 : 0.65,
+        method: 'parties',
+        reason: `正文命中当事人名称「${hitLabel}」`
+      });
+    }
+  }
+  partyMatches.sort((a, b) => b.confidence - a.confidence);
+  if (partyMatches.length > 1 && partyMatches[0].confidence === partyMatches[1].confidence) return null;
+  return partyMatches[0] || null;
+}
+
+export async function analyzeIntakeFiles(params: {
+  files: Array<{ filename: string; mimetype: string; buffer: Buffer }>;
+  mode: 'auto' | 'manual';
+  manualCaseId?: string;
+  forceMineru?: boolean;
+}): Promise<IntakeStagedItem[]> {
+  const { files, mode, manualCaseId, forceMineru } = params;
+  const stagingRoot = getStagingRoot();
+
+  // Load full CaseProfiles for all existing cases
+  const caseSummaries = listCases();
+  const allCaseProfiles: Array<{ profile: CaseProfile; rootPath: string }> = [];
+  for (const cs of caseSummaries) {
+    const row = getCaseRow(cs.id);
+    if (row) allCaseProfiles.push(row);
+  }
+
+  const validFolders = getAllValidFolderPaths('civil_first');
+  const validFolderSet = new Set(validFolders.map((f) => f.path));
+
+  const results: IntakeStagedItem[] = [];
+
+  for (const file of files) {
+    const intakeId = `intake_${crypto.randomUUID().slice(0, 8)}`;
+    const itemDir = path.join(stagingRoot, intakeId);
+    fs.mkdirSync(itemDir, { recursive: true });
+
+    const ext = path.extname(file.filename).toLowerCase();
+    const safeOrigName = sanitizeSegment(path.basename(file.filename, ext), '材料') + ext;
+    const rawPath = path.join(itemDir, safeOrigName);
+    fs.writeFileSync(rawPath, file.buffer);
+    const sha256 = computeSha256(file.buffer);
+
+    try {
+      const parsed = await parseDocumentFile({
+        absPath: rawPath,
+        fileName: file.filename,
+        ext,
+        mimeType: file.mimetype,
+        cacheDir: path.join(itemDir, 'cache'),
+        forceMineru: Boolean(forceMineru)
+      });
+
+      const fullText = parsed.pages.map((p) => p.text).join('\n\n');
+      const excerpt = buildExcerpt(parsed.pages);
+
+      const preMatch =
+        mode === 'manual' && manualCaseId
+          ? (() => {
+              const target = allCaseProfiles.find((c) => c.profile.caseId === manualCaseId);
+              return target
+                ? {
+                    caseId: target.profile.caseId,
+                    caseName: target.profile.caseName,
+                    confidence: 1,
+                    method: 'manual' as const,
+                    reason: '律师手动指定关联案件'
+                  }
+                : null;
+            })()
+          : deterministicPreMatch(fullText, allCaseProfiles);
+
+      let extracted: {
+        extractedCaseNumber: string;
+        extractedCourt: string;
+        extractedParties: string[];
+        extractedCauseOfAction: string;
+        docType: string;
+        docDate: string;
+        summary: string;
+        suggestedBaseName: string;
+        matchedCaseId: string | null;
+        matchConfidence: number;
+        matchReason: string;
+        targetFolderPath: string;
+        suggestedNewCase?: SuggestedNewCaseInfo;
+      } = {
+        extractedCaseNumber: '',
+        extractedCourt: '',
+        extractedParties: [],
+        extractedCauseOfAction: '',
+        docType: '待分类材料',
+        docDate: '',
+        summary: excerpt.slice(0, 80),
+        suggestedBaseName: path.basename(file.filename, ext),
+        matchedCaseId: preMatch?.caseId ?? null,
+        matchConfidence: preMatch?.confidence ?? 0,
+        matchReason: preMatch?.reason ?? '尚未匹配到已有案件',
+        targetFolderPath: INBOX_FOLDER_PATH
+      };
+
+      const chatModel = resolveChatModel();
+      if (chatModel.apiKey || chatModel.isLocal) {
+        const client = createModelClient(chatModel);
+
+        const existingCasesCatalog =
+          allCaseProfiles.length > 0
+            ? allCaseProfiles
+                .map(
+                  (c) =>
+                    `- caseId="${c.profile.caseId}" | 案名="${c.profile.caseName}" | 案号="${c.profile.caseNumber || '无'}" | 法院="${c.profile.court || '无'}" | 我方(${c.profile.ourPosition})=[${c.profile.ourParties
+                      .map((p) => `${p.name}(${p.aliases.join('/')})`)
+                      .join('、')}] | 对方=[${c.profile.opponentParties
+                      .map((p) => `${p.name}(${p.aliases.join('/')})`)
+                      .join('、')}]`
+                )
+                .join('\n')
+            : '（当前系统尚无已有案件）';
+
+        const folderCatalog = validFolders.map((f) => `- "${f.path}"（${f.description}）`).join('\n');
+
+        const promptSystem = `你是服务于中国诉讼律师的「跨案件材料智能分拣与归档专家」。
+请阅读上传材料的内容节选，完成两件事：
+1. 提取材料中的核心案件线索：案号（如（2026）沪0104民初1284号）、法院名称、涉及当事人名单、案由、文书类型、日期、核心摘要，并生成规范化文件名（不含扩展名）。
+2. 将该材料与【系统中已有案件清单】逐一比对（优先案号，其次当事人名称与别名，再次法院与案由），判断它属于哪一个案件以及该案件内的哪个标准子目录。
+   - ${mode === 'manual' && manualCaseId ? `注意：律师已手动指定目标案件为 caseId="${manualCaseId}"，请直接按该案件的当事人视角判断 target_folder_path！` : '若命中已有案件，填对应 caseId；若明显属于一个尚未建档的新案件，matched_case_id 填 null，并在 suggested_new_case 中给出可直接一键建案的结构化信息。'}
+
+【系统中已有案件清单】
+${existingCasesCatalog}
+
+【合法的子目录路径列表（target_folder_path 必须严格从中选取）】
+${folderCatalog}
+
+请严格输出合法 JSON：
+{
+  "extracted_case_number": "提取到的案号或空字符串",
+  "extracted_court": "提取到的法院或空字符串",
+  "extracted_parties": ["当事人1", "当事人2"],
+  "extracted_cause_of_action": "提取到的案由或空字符串",
+  "doc_type": "如 开庭传票 / 民事起诉状 / 施工合同 / 银行回单 / 微信聊天记录",
+  "doc_date": "YYYYMMDD 或空字符串",
+  "summary": "30-60字摘要",
+  "suggested_base_name": "规范文件名（不含扩展名），格式 [YYYYMMDD]_[文书类型]_[核心主体/摘要]",
+  "matched_case_id": "命中的 caseId 或 null",
+  "match_confidence": 0.95,
+  "match_reason": "一句话说明为何关联该案件（例如：传票案号与本案完全一致）",
+  "target_folder_path": "严格匹配上方目录列表之一",
+  "suggested_new_case": {
+    "caseName": "如 张三诉李四借款纠纷",
+    "caseNumber": "案号或空",
+    "court": "法院或空",
+    "causeOfAction": "案由或空",
+    "ourPosition": "plaintiff",
+    "ourParties": [{"name": "原告全称", "aliases": []}],
+    "opponentParties": [{"name": "被告全称", "aliases": []}]
+  }
+}`;
+
+        const completion = await client.chat.completions.create({
+          ...getModelRequestDefaults(chatModel),
+          messages: [
+            { role: 'system', content: promptSystem },
+            {
+              role: 'user',
+              content: `原文件名：${file.filename}\n页数：${parsed.pageCount}\n解析方式：${parsed.parseMethod}\n预匹配线索：${preMatch ? `${preMatch.caseId} (${preMatch.reason})` : '无'}\n\n【材料正文节选】\n${excerpt || '(正文为空，请根据文件名谨慎判断)'}`
+            }
+          ],
+          response_format: { type: 'json_object' },
+          temperature: 0.1
+        });
+
+        const rawJson = completion.choices[0]?.message?.content || '{}';
+        try {
+          const j = JSON.parse(rawJson) as Record<string, unknown>;
+          const llmMatchedId =
+            typeof j.matched_case_id === 'string' &&
+            allCaseProfiles.some((c) => c.profile.caseId === j.matched_case_id)
+              ? j.matched_case_id
+              : null;
+
+          // Respect manual override first, then exact case_number deterministic match, then LLM match
+          const finalMatchedId =
+            mode === 'manual' && manualCaseId
+              ? manualCaseId
+              : preMatch?.method === 'case_number'
+                ? preMatch.caseId
+                : llmMatchedId || preMatch?.caseId || null;
+
+          const folderCandidate = String(j.target_folder_path || '');
+          extracted = {
+            extractedCaseNumber: String(j.extracted_case_number || ''),
+            extractedCourt: String(j.extracted_court || ''),
+            extractedParties: Array.isArray(j.extracted_parties) ? j.extracted_parties.map(String) : [],
+            extractedCauseOfAction: String(j.extracted_cause_of_action || ''),
+            docType: String(j.doc_type || '未分类材料'),
+            docDate: String(j.doc_date || ''),
+            summary: String(j.summary || ''),
+            suggestedBaseName: String(j.suggested_base_name || path.basename(file.filename, ext)),
+            matchedCaseId: finalMatchedId,
+            matchConfidence:
+              mode === 'manual' && manualCaseId
+                ? 1
+                : preMatch?.method === 'case_number'
+                  ? 0.99
+                  : Math.max(0, Math.min(1, Number(j.match_confidence) || preMatch?.confidence || 0.5)),
+            matchReason:
+              mode === 'manual' && manualCaseId
+                ? '律师手动指定关联案件'
+                : preMatch?.method === 'case_number'
+                  ? preMatch.reason
+                  : String(j.match_reason || preMatch?.reason || '综合当事人与案情要素识别'),
+            targetFolderPath: validFolderSet.has(folderCandidate) ? folderCandidate : INBOX_FOLDER_PATH,
+            suggestedNewCase:
+              j.suggested_new_case && typeof j.suggested_new_case === 'object'
+                ? (j.suggested_new_case as SuggestedNewCaseInfo)
+                : undefined
+          };
+        } catch {
+          // keep fallback extracted
+        }
+      }
+
+      const matchedProfile = extracted.matchedCaseId
+        ? allCaseProfiles.find((c) => c.profile.caseId === extracted.matchedCaseId)?.profile
+        : null;
+
+      const suggestedFileName = `${sanitizeSegment(extracted.suggestedBaseName, path.basename(file.filename, ext))}${ext}`;
+      const matchMethod: IntakeStagedItem['matchMethod'] =
+        mode === 'manual' && manualCaseId
+          ? 'manual'
+          : !extracted.matchedCaseId
+            ? 'none'
+            : preMatch && preMatch.caseId === extracted.matchedCaseId
+              ? preMatch.method
+              : 'llm';
+
+      const item: IntakeStagedItem = {
+        intakeId,
+        originalFileName: file.filename,
+        ext,
+        sizeBytes: file.buffer.length,
+        pageCount: parsed.pageCount,
+        parseMethod: parsed.parseMethod,
+        parseStatus: parsed.parseStatus || 'ready',
+        visualNotes: parsed.visualNotes,
+        extractedCaseNumber: extracted.extractedCaseNumber,
+        extractedCourt: extracted.extractedCourt,
+        extractedParties: extracted.extractedParties,
+        extractedCauseOfAction: extracted.extractedCauseOfAction,
+        docType: extracted.docType,
+        docDate: extracted.docDate,
+        summary: extracted.summary,
+        suggestedFileName,
+        matchedCaseId: matchedProfile ? matchedProfile.caseId : null,
+        matchedCaseName: matchedProfile ? matchedProfile.caseName : null,
+        matchConfidence: matchedProfile ? extracted.matchConfidence : 0,
+        matchReason: extracted.matchReason,
+        matchMethod,
+        targetFolderPath: extracted.targetFolderPath,
+        suggestedNewCase: extracted.suggestedNewCase,
+        status: 'staged'
+      };
+
+      const bundle: StagedBundleOnDisk = {
+        item,
+        rawFileName: safeOrigName,
+        mimeType: file.mimetype || 'application/octet-stream',
+        sha256,
+        pages: parsed.pages
+      };
+      fs.writeFileSync(path.join(itemDir, 'bundle.json'), JSON.stringify(bundle, null, 2), 'utf-8');
+      results.push(item);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      results.push({
+        intakeId,
+        originalFileName: file.filename,
+        ext,
+        sizeBytes: file.buffer.length,
+        pageCount: 1,
+        extractedCaseNumber: '',
+        extractedCourt: '',
+        extractedParties: [],
+        extractedCauseOfAction: '',
+        docType: '解析失败',
+        docDate: '',
+        summary: errMsg,
+        suggestedFileName: file.filename,
+        matchedCaseId: null,
+        matchedCaseName: null,
+        matchConfidence: 0,
+        matchReason: errMsg,
+        matchMethod: 'none',
+        targetFolderPath: INBOX_FOLDER_PATH,
+        status: 'error',
+        errorMessage: errMsg
+      });
+    }
+  }
+
+  return results;
+}
+
+export interface IntakeCommitAssignment {
+  intakeId: string;
+  caseId?: string;
+  createNewCase?: SuggestedNewCaseInfo;
+  targetFolderPath: string;
+  fileName?: string;
+}
+
+export function commitIntakeAssignments(assignments: IntakeCommitAssignment[]): {
+  results: Array<{
+    intakeId: string;
+    ok: boolean;
+    caseId?: string;
+    caseName?: string;
+    docId?: string;
+    fileName?: string;
+    folderPath?: string;
+    duplicate?: boolean;
+    error?: string;
+  }>;
+} {
+  const stagingRoot = getStagingRoot();
+  const createdCaseCache = new Map<string, { caseId: string; caseName: string; rootPath: string }>();
+  const results: Array<{
+    intakeId: string;
+    ok: boolean;
+    caseId?: string;
+    caseName?: string;
+    docId?: string;
+    fileName?: string;
+    folderPath?: string;
+    duplicate?: boolean;
+    error?: string;
+  }> = [];
+
+  for (const a of assignments) {
+    const itemDir = path.join(stagingRoot, a.intakeId);
+    const bundlePath = path.join(itemDir, 'bundle.json');
+    if (!fs.existsSync(bundlePath)) {
+      results.push({ intakeId: a.intakeId, ok: false, error: '暂存文件已过期或已被处理' });
+      continue;
+    }
+
+    try {
+      const bundle = JSON.parse(fs.readFileSync(bundlePath, 'utf-8')) as StagedBundleOnDisk;
+      const rawSrc = path.join(itemDir, bundle.rawFileName);
+      if (!fs.existsSync(rawSrc)) {
+        results.push({ intakeId: a.intakeId, ok: false, error: '暂存原始文件缺失' });
+        continue;
+      }
+
+      let targetCaseId = a.caseId;
+      let targetCaseName = '';
+      let targetRootPath = '';
+
+      if (a.createNewCase) {
+        const cacheKey = `${a.createNewCase.caseNumber || ''}|${a.createNewCase.caseName}`;
+        const cached = createdCaseCache.get(cacheKey);
+        if (cached) {
+          targetCaseId = cached.caseId;
+          targetCaseName = cached.caseName;
+          targetRootPath = cached.rootPath;
+        } else {
+          const created = createNewCase({
+            caseName: a.createNewCase.caseName || path.basename(bundle.item.originalFileName, bundle.item.ext),
+            caseNumber: a.createNewCase.caseNumber || '',
+            court: a.createNewCase.court || '',
+            causeOfAction: a.createNewCase.causeOfAction || '',
+            ourPosition: a.createNewCase.ourPosition || 'plaintiff',
+            ourParties: a.createNewCase.ourParties || [],
+            opponentParties: a.createNewCase.opponentParties || []
+          });
+          targetCaseId = created.profile.caseId;
+          targetCaseName = created.profile.caseName;
+          targetRootPath = created.rootPath;
+          createdCaseCache.set(cacheKey, {
+            caseId: targetCaseId,
+            caseName: targetCaseName,
+            rootPath: targetRootPath
+          });
+        }
+      } else if (targetCaseId) {
+        const row = getCaseRow(targetCaseId);
+        if (!row) {
+          results.push({ intakeId: a.intakeId, ok: false, error: `目标案件 ${targetCaseId} 不存在` });
+          continue;
+        }
+        targetCaseName = row.profile.caseName;
+        targetRootPath = row.rootPath;
+      } else {
+        results.push({ intakeId: a.intakeId, ok: false, error: '未指定目标案件或新建案件信息' });
+        continue;
+      }
+
+      const actualSha = computeSha256(fs.readFileSync(rawSrc));
+      if (actualSha !== bundle.sha256) {
+        results.push({ intakeId: a.intakeId, ok: false, error: '暂存原件指纹已变化，本次建议单失效，请重新解析' });
+        continue;
+      }
+      const folderPath = a.targetFolderPath || INBOX_FOLDER_PATH;
+      assertValidTargetFolder(targetCaseId, folderPath);
+
+      // Dedup check inside target case
+      const dup = findDuplicateDocument(targetCaseId, bundle.sha256);
+      if (dup) {
+        fs.rmSync(itemDir, { recursive: true, force: true });
+        results.push({
+          intakeId: a.intakeId,
+          ok: true,
+          caseId: targetCaseId,
+          caseName: targetCaseName,
+          docId: dup.id,
+          fileName: dup.fileName,
+          folderPath: dup.folderPath,
+          duplicate: true
+        });
+        continue;
+      }
+
+      const targetDirAbs = resolveSafeCasePath(targetRootPath, folderPath);
+      fs.mkdirSync(targetDirAbs, { recursive: true });
+
+      let desiredName = a.fileName || bundle.item.suggestedFileName || bundle.item.originalFileName;
+      if (bundle.item.ext && !desiredName.toLowerCase().endsWith(bundle.item.ext.toLowerCase())) {
+        desiredName = `${desiredName}${bundle.item.ext}`;
+      }
+      const { absPath: finalAbs, fileName: finalName } = getUniqueFilePath(targetDirAbs, desiredName);
+      fs.copyFileSync(rawSrc, finalAbs);
+
+      const now = new Date().toISOString();
+      const docId = `doc_${crypto.randomUUID().slice(0, 8)}`;
+      const doc: CaseDocument = {
+        id: docId,
+        caseId: targetCaseId,
+        folderPath,
+        fileName: finalName,
+        originalFileName: bundle.item.originalFileName,
+        relPath: path.posix.join(folderPath.replace(/\\/g, '/'), finalName),
+        ext: bundle.item.ext,
+        mimeType: bundle.mimeType,
+        sizeBytes: bundle.item.sizeBytes,
+        sha256: bundle.sha256,
+        pageCount: bundle.item.pageCount,
+        parseStatus: bundle.item.parseStatus || 'ready',
+        parseMethod: bundle.item.parseMethod,
+        docType: bundle.item.docType,
+        docDate: bundle.item.docDate,
+        summary: bundle.item.summary,
+        visualNotes: bundle.item.visualNotes,
+        confidence: bundle.item.matchConfidence,
+        archiveReason: `全局跨案智能投递（${bundle.item.matchReason}）`,
+        isArchived: folderPath !== INBOX_FOLDER_PATH,
+        needsReview: folderPath === INBOX_FOLDER_PATH,
+        createdAt: now,
+        updatedAt: now
+      };
+      upsertDocument(doc);
+      saveDocumentPages(targetCaseId, docId, bundle.pages);
+
+      // Leave an audit note inside the target case's chat history
+      const logMsg: ChatMessageRecord = {
+        id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+        caseId: targetCaseId,
+        role: 'assistant',
+        skillId: 'case-archive',
+        content: `已通过「跨案智能投递」归入材料 [[ref:${docId}#page=1|${finalName}·P1]] 至目录 \`${folderPath}\`（依据：${bundle.item.matchReason}）。`,
+        metadata: { type: 'normal' },
+        createdAt: now
+      };
+      insertChatMessage(logMsg);
+      caseEvents.emit('case_update', { caseId: targetCaseId, type: 'doc_created', docId });
+
+      // Remove staged temp dir
+      fs.rmSync(itemDir, { recursive: true, force: true });
+
+      results.push({
+        intakeId: a.intakeId,
+        ok: true,
+        caseId: targetCaseId,
+        caseName: targetCaseName,
+        docId,
+        fileName: finalName,
+        folderPath
+      });
+    } catch (err) {
+      results.push({
+        intakeId: a.intakeId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err)
+      });
+    }
+  }
+
+  return { results };
+}
+
+export function discardIntakeItem(intakeId: string): void {
+  const stagingRoot = getStagingRoot();
+  const itemDir = path.resolve(stagingRoot, path.basename(intakeId));
+  if (itemDir.startsWith(stagingRoot + path.sep) && fs.existsSync(itemDir)) {
+    fs.rmSync(itemDir, { recursive: true, force: true });
+  }
+}
+
+export function clearIntakeItems(): { cleared: number } {
+  const stagingRoot = getStagingRoot();
+  let cleared = 0;
+  for (const entry of fs.readdirSync(stagingRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith('intake_')) continue;
+    fs.rmSync(path.join(stagingRoot, entry.name), { recursive: true, force: true });
+    cleared += 1;
+  }
+  return { cleared };
+}

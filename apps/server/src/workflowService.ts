@@ -1,0 +1,230 @@
+import crypto from 'node:crypto';
+import type {
+  DashboardData,
+  DeadlineRecord,
+  DeadlineStatus,
+  TaskRunRecord,
+  TaskRunStatus
+} from '@litigation/shared';
+import { getCaseRow, getDb, listCases, listDocuments } from './db.js';
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function localDateString(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function mapDeadline(row: Record<string, unknown>): DeadlineRecord {
+  return {
+    id: String(row.id),
+    caseId: String(row.case_id),
+    eventType: String(row.event_type),
+    title: String(row.title),
+    eventDate: String(row.event_date),
+    eventTime: row.event_time ? String(row.event_time) : undefined,
+    place: row.place ? String(row.place) : undefined,
+    owner: row.owner ? String(row.owner) : undefined,
+    notes: row.notes ? String(row.notes) : undefined,
+    sourceDocId: row.source_doc_id ? String(row.source_doc_id) : undefined,
+    status: String(row.status) as DeadlineStatus,
+    result: row.result ? String(row.result) : undefined,
+    operationId: row.operation_id ? String(row.operation_id) : undefined,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    completedAt: row.completed_at ? String(row.completed_at) : undefined
+  };
+}
+
+function mapTask(row: Record<string, unknown>): TaskRunRecord {
+  return {
+    id: String(row.id),
+    caseId: String(row.case_id),
+    title: String(row.title),
+    skillId: row.skill_id ? String(row.skill_id) : undefined,
+    status: String(row.status) as TaskRunStatus,
+    inputSummary: row.input_summary ? String(row.input_summary) : undefined,
+    outputSummary: row.output_summary ? String(row.output_summary) : undefined,
+    errorMessage: row.error_message ? String(row.error_message) : undefined,
+    modelLabel: row.model_label ? String(row.model_label) : undefined,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    completedAt: row.completed_at ? String(row.completed_at) : undefined
+  };
+}
+
+export function listDeadlines(caseId?: string, includeClosed = true): DeadlineRecord[] {
+  const where: string[] = [];
+  const params: string[] = [];
+  if (caseId) {
+    where.push('case_id = ?');
+    params.push(caseId);
+  }
+  if (!includeClosed) where.push("status = 'pending'");
+  const sql = `SELECT * FROM deadlines ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY event_date ASC, COALESCE(event_time, '') ASC, created_at ASC`;
+  return (getDb().prepare(sql).all(...params) as Array<Record<string, unknown>>).map(mapDeadline);
+}
+
+export function getDeadline(id: string): DeadlineRecord | null {
+  const row = getDb().prepare('SELECT * FROM deadlines WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  return row ? mapDeadline(row) : null;
+}
+
+export interface DeadlineInput {
+  caseId: string;
+  eventType: string;
+  title: string;
+  eventDate: string;
+  eventTime?: string;
+  place?: string;
+  owner?: string;
+  notes?: string;
+  sourceDocId?: string;
+  operationId?: string;
+}
+
+function validateDeadlineInput(input: DeadlineInput): void {
+  if (!getCaseRow(input.caseId)) throw new Error('案件不存在');
+  if (!input.title.trim()) throw new Error('节点标题不能为空');
+  if (!input.eventType.trim()) throw new Error('节点类型不能为空');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.eventDate)) throw new Error('节点日期必须为 YYYY-MM-DD');
+  if (input.eventTime && !/^\d{2}:\d{2}$/.test(input.eventTime)) throw new Error('节点时间必须为 HH:MM');
+}
+
+export function createDeadline(input: DeadlineInput): DeadlineRecord {
+  validateDeadlineInput(input);
+  const db = getDb();
+  if (input.operationId) {
+    const existing = db.prepare('SELECT * FROM deadlines WHERE operation_id = ?').get(input.operationId) as Record<string, unknown> | undefined;
+    if (existing) return mapDeadline(existing);
+  }
+  const id = `dl_${crypto.randomUUID().slice(0, 10)}`;
+  const now = nowIso();
+  db.prepare(`INSERT INTO deadlines (
+    id, case_id, event_type, title, event_date, event_time, place, owner, notes,
+    source_doc_id, status, operation_id, created_at, updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`)
+    .run(
+      id,
+      input.caseId,
+      input.eventType.trim(),
+      input.title.trim(),
+      input.eventDate,
+      input.eventTime || null,
+      input.place || null,
+      input.owner || null,
+      input.notes || null,
+      input.sourceDocId || null,
+      input.operationId || null,
+      now,
+      now
+    );
+  return getDeadline(id)!;
+}
+
+export function setDeadlineStatus(id: string, status: DeadlineStatus, result?: string): DeadlineRecord {
+  const current = getDeadline(id);
+  if (!current) throw new Error('节点不存在');
+  if (status === 'done' && !(result || current.result)?.trim()) throw new Error('办结节点必须填写实际结果');
+  const now = nowIso();
+  getDb().prepare('UPDATE deadlines SET status = ?, result = ?, updated_at = ?, completed_at = ? WHERE id = ?')
+    .run(status, result ?? current.result ?? null, now, status === 'pending' ? null : now, id);
+  return getDeadline(id)!;
+}
+
+export function completeDeadlineWithNext(
+  id: string,
+  result: string,
+  next?: Omit<DeadlineInput, 'caseId' | 'operationId'> & { operationId?: string }
+): { completed: DeadlineRecord; next?: DeadlineRecord } {
+  if (!result.trim()) throw new Error('请填写实际结果，不能只修改节点状态');
+  const current = getDeadline(id);
+  if (!current) throw new Error('节点不存在');
+  const db = getDb();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const completed = setDeadlineStatus(id, 'done', result.trim());
+    let createdNext: DeadlineRecord | undefined;
+    if (next) {
+      createdNext = createDeadline({
+        ...next,
+        caseId: current.caseId,
+        operationId: next.operationId || `derived:${id}:${next.eventDate}:${next.eventType}`
+      });
+    }
+    db.exec('COMMIT');
+    return { completed, next: createdNext };
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+export function listTasks(caseId?: string, limit = 100): TaskRunRecord[] {
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+  const rows = caseId
+    ? getDb().prepare('SELECT * FROM task_runs WHERE case_id = ? ORDER BY created_at DESC LIMIT ?').all(caseId, safeLimit)
+    : getDb().prepare('SELECT * FROM task_runs ORDER BY created_at DESC LIMIT ?').all(safeLimit);
+  return (rows as Array<Record<string, unknown>>).map(mapTask);
+}
+
+export function createTaskRun(input: {
+  caseId: string;
+  title: string;
+  skillId?: string;
+  inputSummary?: string;
+  modelLabel?: string;
+}): TaskRunRecord {
+  if (!getCaseRow(input.caseId)) throw new Error('案件不存在');
+  const id = `task_${crypto.randomUUID().slice(0, 10)}`;
+  const now = nowIso();
+  getDb().prepare(`INSERT INTO task_runs (
+    id, case_id, title, skill_id, status, input_summary, model_label, created_at, updated_at
+  ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?)`)
+    .run(id, input.caseId, input.title.trim() || '办案任务', input.skillId || null, input.inputSummary || null, input.modelLabel || null, now, now);
+  const row = getDb().prepare('SELECT * FROM task_runs WHERE id = ?').get(id) as Record<string, unknown>;
+  return mapTask(row);
+}
+
+export function finishTaskRun(
+  id: string,
+  status: Extract<TaskRunStatus, 'done' | 'failed' | 'cancelled' | 'waiting_approval'>,
+  details: { outputSummary?: string; errorMessage?: string } = {}
+): void {
+  const now = nowIso();
+  getDb().prepare(`UPDATE task_runs SET status = ?, output_summary = ?, error_message = ?, updated_at = ?, completed_at = ? WHERE id = ?`)
+    .run(
+      status,
+      details.outputSummary || null,
+      details.errorMessage || null,
+      now,
+      ['done', 'failed', 'cancelled'].includes(status) ? now : null,
+      id
+    );
+}
+
+export function getDashboardData(): DashboardData {
+  const today = localDateString();
+  const allDeadlines = listDeadlines(undefined, false);
+  const overdueItems = allDeadlines.filter((d) => d.eventDate < today);
+  const upcomingDeadlines = allDeadlines.filter((d) => d.eventDate >= today).slice(0, 30);
+  const hearingDays = new Map<string, number>();
+  for (const d of allDeadlines.filter((item) => item.eventType.includes('开庭') || item.title.includes('开庭'))) {
+    hearingDays.set(d.eventDate, (hearingDays.get(d.eventDate) || 0) + 1);
+  }
+  const pendingDocuments = listCases().reduce((sum, c) => sum + c.inboxCount, 0);
+  return {
+    today,
+    totalCases: listCases().length,
+    pendingDocuments,
+    overdueDeadlines: overdueItems.length,
+    conflictDays: Array.from(hearingDays.values()).filter((count) => count > 1).length,
+    upcomingDeadlines,
+    overdueItems,
+    recentTasks: listTasks(undefined, 12)
+  };
+}

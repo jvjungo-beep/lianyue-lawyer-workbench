@@ -1,0 +1,340 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  Building2,
+  ExternalLink,
+  FileText,
+  FolderPlus,
+  Inbox,
+  Search,
+  Sparkles,
+  Trash2,
+  AlertTriangle,
+  FolderOpen
+} from 'lucide-react';
+import type { CaseSummary, PartyPosition } from '@litigation/shared';
+
+interface CasesOverviewProps {
+  loading?: boolean;
+  cases: CaseSummary[];
+  storageRoot: string;
+  onEnterCase: (caseId: string) => void;
+  onOpenCreateCase: () => void;
+  onCreateDemoCase: () => Promise<void>;
+  onOpenGlobalIntake: (preset?: { mode: 'auto' | 'manual'; manualCaseId?: string; initialFiles?: File[] }) => void;
+  onRevealCaseFolder: (caseId: string) => void;
+  onDeleteCase: (caseId: string) => Promise<void>;
+}
+
+const POSITION_LABELS: Record<PartyPosition, string> = {
+  plaintiff: '我方原告',
+  defendant: '我方被告',
+  third_party: '我方第三人',
+  appellant: '我方上诉人',
+  appellee: '我方被上诉人'
+};
+
+export const CasesOverview: React.FC<CasesOverviewProps> = ({
+  loading = false,
+  cases,
+  storageRoot,
+  onEnterCase,
+  onOpenCreateCase,
+  onCreateDemoCase,
+  onOpenGlobalIntake,
+  onRevealCaseFolder,
+  onDeleteCase
+}) => {
+  const [search, setSearch] = useState('');
+  const [onlyPendingInbox, setOnlyPendingInbox] = useState(false);
+  const [dragOverCaseId, setDragOverCaseId] = useState<string | null>(null);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return cases.filter((c) => {
+      if (onlyPendingInbox && c.inboxCount === 0) return false;
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        c.caseNumber.toLowerCase().includes(q) ||
+        c.court.toLowerCase().includes(q)
+      );
+    });
+  }, [cases, search, onlyPendingInbox]);
+
+  const totalFiles = useMemo(() => cases.reduce((s, c) => s + c.fileCount, 0), [cases]);
+  const totalInbox = useMemo(() => cases.reduce((s, c) => s + c.inboxCount, 0), [cases]);
+  const pendingCases = cases.filter((c) => c.inboxCount > 0).length;
+
+  if (loading) {
+    return (
+      <div className="overview-page flex-1 overflow-y-auto thin-scroll" aria-label="正在加载案件">
+        <div className="mx-auto max-w-[1280px] px-8 py-8">
+          <div className="skeleton h-7 w-36 rounded" />
+          <div className="skeleton mt-3 h-3 w-64 rounded" />
+          <div className="mt-8 border-y border-[#e5e8ed] py-4">
+            <div className="skeleton h-4 w-80 rounded" />
+          </div>
+          <div className="mt-8 space-y-1">
+            {[0, 1, 2].map((item) => (
+              <div key={item} className="flex items-center gap-8 border-b border-[#edf0f3] px-3 py-5">
+                <div className="skeleton h-4 flex-1 rounded" />
+                <div className="skeleton h-4 w-52 rounded" />
+                <div className="skeleton h-4 w-16 rounded" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="overview-page flex-1 overflow-y-auto thin-scroll">
+      <div className="mx-auto max-w-[1280px] px-8 py-7">
+        <section className="flex items-start justify-between gap-8">
+          <div>
+            <h1 className="text-[24px] font-semibold tracking-[-0.025em] text-[#17243a]">案件总览</h1>
+            <p className="mt-1.5 text-xs leading-5 text-slate-500">管理案卷材料、归档进度与待复核事项。</p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              onClick={() => onOpenGlobalIntake({ mode: 'auto' })}
+              className="btn-secondary flex h-9 items-center gap-2 px-3 text-xs font-medium cursor-pointer"
+            >
+              <Inbox className="h-4 w-4 text-[#a61e3c]" />
+              收材料
+            </button>
+            <button
+              onClick={onOpenCreateCase}
+              className="brand-primary flex h-9 items-center gap-2 px-3.5 text-xs font-medium text-white cursor-pointer"
+            >
+              <FolderPlus className="h-4 w-4" />
+              新建案件
+            </button>
+            {import.meta.env.DEV && (
+              <button
+                onClick={onCreateDemoCase}
+                className="flex h-9 items-center gap-1.5 px-2 text-xs text-slate-500 hover:text-[#a61e3c] cursor-pointer"
+                title="生成示例案卷"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                示例
+              </button>
+            )}
+          </div>
+        </section>
+
+        <dl className="overview-stats mt-6 flex items-center border-y border-[#e3e6eb] py-4">
+          <div className="overview-stat">
+            <dt className="overview-stat-label">在办案件</dt>
+            <dd className="overview-stat-value">{cases.length}</dd>
+          </div>
+          <div className="overview-stat">
+            <dt className="overview-stat-label">案卷材料</dt>
+            <dd className="overview-stat-value">{totalFiles}</dd>
+          </div>
+          <div className="overview-stat">
+            <dt className="overview-stat-label">待人工复核</dt>
+            <dd className={`overview-stat-value ${totalInbox > 0 ? 'text-[#a61e3c]' : ''}`}>{totalInbox}</dd>
+          </div>
+        </dl>
+
+        <section
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+          }}
+          onDrop={(e) => {
+            if (e.dataTransfer.files?.length) {
+              e.preventDefault();
+              onOpenGlobalIntake({ mode: 'auto', initialFiles: Array.from(e.dataTransfer.files) });
+            }
+          }}
+          className="intake-strip mt-5 flex items-center justify-between gap-5 rounded-md border border-dashed border-[#cfd5df] px-4 py-3"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <Inbox className="h-4 w-4 shrink-0 text-[#a61e3c]" />
+            <p className="truncate text-xs text-slate-600">
+              将传票、证据或微信材料拖到这里，自动识别案号与当事人并归档。
+            </p>
+          </div>
+          <button
+            onClick={() => onOpenGlobalIntake({ mode: 'auto' })}
+            className="shrink-0 text-xs font-medium text-[#a61e3c] hover:underline cursor-pointer"
+          >
+            选择材料
+          </button>
+        </section>
+
+        <section className="mt-8">
+          <div className="flex items-center justify-between gap-5">
+            <h2 className="text-sm font-semibold text-[#17243a]">我的案件</h2>
+            <div className="flex items-center gap-2.5">
+              <div className="relative w-[280px]">
+                <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="搜索案件、案号或法院"
+                  aria-label="搜索案件、案号或法院"
+                  className="field-control h-9 w-full rounded-md border border-[#dce1e8] bg-white pl-8 pr-3 text-xs text-slate-800"
+                />
+              </div>
+              <div className="flex items-center rounded-md border border-[#dce1e8] bg-white p-0.5 text-[11px]">
+                <button
+                  onClick={() => setOnlyPendingInbox(false)}
+                  className={`rounded px-3 py-1.5 cursor-pointer ${
+                    !onlyPendingInbox ? 'bg-[#f0f2f5] font-medium text-[#17243a]' : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  全部 {cases.length}
+                </button>
+                <button
+                  onClick={() => setOnlyPendingInbox(true)}
+                  className={`rounded px-3 py-1.5 cursor-pointer ${
+                    onlyPendingInbox ? 'bg-[#f9edf0] font-medium text-[#a61e3c]' : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  待复核 {pendingCases}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {filtered.length === 0 ? (
+            <div className="empty-case-panel mt-4 flex min-h-[240px] flex-col items-center justify-center border-y border-[#e3e6eb] px-6 py-10 text-center">
+              <FolderOpen className="h-6 w-6 text-slate-400" />
+              <h3 className="mt-3 text-sm font-medium text-[#17243a]">
+                {cases.length === 0 ? '从第一份案卷开始' : '没有匹配的案件'}
+              </h3>
+              <p className="mt-1.5 text-xs text-slate-500">
+                {cases.length === 0 ? '新建案件，或拖入法院传票由系统自动识别。' : '请调整关键词或切换到全部案件。'}
+              </p>
+              {cases.length === 0 && (
+                <button
+                  onClick={onOpenCreateCase}
+                  className="brand-primary mt-4 flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-white cursor-pointer"
+                >
+                  <FolderPlus className="h-4 w-4" />
+                  新建案件
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="mt-4 border-t border-[#dfe3e9]">
+              <div className="case-grid px-3 py-2.5 text-[10px] font-medium tracking-wide text-slate-400">
+                <span>案件 / 案号</span>
+                <span>管辖法院</span>
+                <span>材料</span>
+                <span>状态</span>
+                <span className="text-right">操作</span>
+              </div>
+              {filtered.map((c) => {
+                const isDragTarget = dragOverCaseId === c.id;
+                return (
+                  <article
+                    key={c.id}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onEnterCase(c.id);
+                      }
+                    }}
+                    onClick={() => onEnterCase(c.id)}
+                    onDragOver={(e) => {
+                      if (e.dataTransfer.types.includes('Files')) {
+                        e.preventDefault();
+                        setDragOverCaseId(c.id);
+                      }
+                    }}
+                    onDragLeave={() => setDragOverCaseId((cur) => (cur === c.id ? null : cur))}
+                    onDrop={(e) => {
+                      if (e.dataTransfer.files?.length) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setDragOverCaseId(null);
+                        onOpenGlobalIntake({
+                          mode: 'manual',
+                          manualCaseId: c.id,
+                          initialFiles: Array.from(e.dataTransfer.files)
+                        });
+                      }
+                    }}
+                    className={`case-row case-grid group cursor-pointer px-3 py-4 outline-none ${
+                      isDragTarget ? 'bg-[#f9edf0]' : 'hover:bg-[#fafbfc]'
+                    }`}
+                  >
+                    <div className="min-w-0 pr-5">
+                      <h3 className="truncate text-[13px] font-medium text-[#17243a] group-hover:text-[#a61e3c]">{c.name}</h3>
+                      <div className="mt-1.5 truncate font-mono text-[10px] text-slate-400">
+                        {c.caseNumber || '案号待补充'} · {POSITION_LABELS[c.ourPosition] || '我方'}
+                      </div>
+                    </div>
+                    <div className="flex min-w-0 items-center gap-1.5 pr-4 text-[11px] text-slate-500">
+                      <Building2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <span className="truncate">{c.court || '管辖法院待填'}</span>
+                    </div>
+                    <span className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                      <FileText className="h-3.5 w-3.5 text-slate-400" />
+                      {c.fileCount} 份
+                    </span>
+                    <span>
+                      {c.inboxCount > 0 ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#9a5a12]">
+                          <AlertTriangle className="h-3 w-3" />
+                          {c.inboxCount} 份待确认
+                        </span>
+                      ) : (
+                        <span className="font-mono text-[10px] text-slate-400">{c.updatedAt.slice(0, 10)}</span>
+                      )}
+                    </span>
+                    <div className="flex items-center justify-end gap-1">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRevealCaseFolder(c.id);
+                        }}
+                        title="在访达中打开案件真实目录"
+                        aria-label="在访达中打开案件真实目录"
+                        className="rounded p-1.5 text-slate-400 hover:bg-white hover:text-slate-700 cursor-pointer"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (
+                            confirm(`确认从工作台移除案件「${c.name}」的索引记录？（外置硬盘原文件夹会保留，不会被强制清空）`)
+                          ) {
+                            onDeleteCase(c.id);
+                          }
+                        }}
+                        title="移除案件记录"
+                        aria-label="移除案件记录"
+                        className="rounded p-1.5 text-slate-400 hover:bg-white hover:text-[#a61e3c] cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                      <ArrowRight className="ml-1 h-4 w-4 text-slate-400 group-hover:text-[#a61e3c]" />
+                    </div>
+                    {isDragTarget && <div className="col-span-full mt-2 text-[11px] text-[#a61e3c]">松手将材料关联归档至本案</div>}
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <footer className="mt-6 flex items-center justify-between gap-4 text-[10px] text-slate-400">
+          <span className="flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            本地案卷
+          </span>
+          <span className="truncate font-mono" title={storageRoot}>{storageRoot}</span>
+        </footer>
+      </div>
+    </div>
+  );
+};

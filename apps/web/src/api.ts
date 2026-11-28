@@ -1,0 +1,318 @@
+import type {
+  ArchiveProposalItem,
+  CaseDocument,
+  CaseProfile,
+  CaseCommandRoute,
+  CaseSummary,
+  ChatMessageRecord,
+  DashboardData,
+  DeadlineRecord,
+  DeadlineParseResult,
+  DocumentPage,
+  IntakeStagedItem,
+  LitigationTemplateKey,
+  PartyInfo,
+  PartyPosition,
+  RuntimeSettingsPublic,
+  SkillInfo,
+  SuggestedNewCaseInfo,
+  TaskRunRecord
+} from '@litigation/shared';
+
+const BASE = '';
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE}${url}`, init);
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(txt || `HTTP ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  // Settings & Health
+  getSettings: () => req<RuntimeSettingsPublic>('/api/settings'),
+  updateSettings: (patch: Record<string, unknown>) =>
+    req<RuntimeSettingsPublic>('/api/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    }),
+  testMineru: () => req<{ ok: boolean; tools?: string[]; message: string }>('/api/settings/test-mineru', { method: 'POST' }),
+
+  // Cases
+  listCases: () => req<{ cases: CaseSummary[] }>('/api/cases'),
+  createCase: (payload: {
+    caseName: string;
+    caseNumber?: string;
+    court?: string;
+    causeOfAction?: string;
+    stage?: string;
+    ourPosition?: PartyPosition;
+    ourParties?: PartyInfo[];
+    opponentParties?: PartyInfo[];
+    templateKey?: LitigationTemplateKey;
+    autoArchiveThreshold?: number;
+    notes?: string;
+  }) =>
+    req<{ profile: CaseProfile; rootPath: string }>('/api/cases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+  createDemoCase: () => req<{ profile: CaseProfile; rootPath: string }>('/api/cases/demo', { method: 'POST' }),
+  getCase: (caseId: string) =>
+    req<{ profile: CaseProfile; rootPath: string; documents: CaseDocument[] }>(`/api/cases/${encodeURIComponent(caseId)}`),
+  updateCaseProfile: (caseId: string, patch: Partial<CaseProfile>) =>
+    req<{ profile: CaseProfile }>(`/api/cases/${encodeURIComponent(caseId)}/profile`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    }),
+  deleteCase: (caseId: string) =>
+    req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' }),
+  revealCaseFolder: (caseId: string) =>
+    req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}/reveal`, { method: 'POST' }),
+
+  // Documents
+  listDocuments: (caseId: string) => req<{ documents: CaseDocument[] }>(`/api/cases/${encodeURIComponent(caseId)}/documents`),
+  getDocumentPages: (docId: string) =>
+    req<{ document: CaseDocument; pages: DocumentPage[] }>(`/api/documents/${encodeURIComponent(docId)}/pages`),
+  updatePageOcr: (docId: string, pageNumber: number, text: string) =>
+    req<{ ok: boolean }>(`/api/documents/${encodeURIComponent(docId)}/pages/${pageNumber}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text })
+    }),
+  moveDocument: (docId: string, payload: { targetFolderPath: string; newFileName?: string; needsReview?: boolean }) =>
+    req<{ document: CaseDocument }>(`/api/documents/${encodeURIComponent(docId)}/move`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+  reparseDocument: (docId: string, forceMineru = false) =>
+    req<{ document: CaseDocument; pages: DocumentPage[] }>(`/api/documents/${encodeURIComponent(docId)}/reparse`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ forceMineru })
+    }),
+  deleteDocument: (docId: string) =>
+    req<{ ok: boolean }>(`/api/documents/${encodeURIComponent(docId)}`, { method: 'DELETE' }),
+  openDocumentLocal: (docId: string, reveal = false) =>
+    req<{ ok: boolean }>(`/api/documents/${encodeURIComponent(docId)}/open-local`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reveal })
+    }),
+  documentRawUrl: (docId: string) => `/api/documents/${encodeURIComponent(docId)}/raw`,
+  documentDocxPreviewUrl: (docId: string) => `/api/documents/${encodeURIComponent(docId)}/docx-preview`,
+
+  // Upload & Auto-Archive (supports optional targetFolderPath when dropped directly onto a left folder)
+  uploadFiles: async (
+    caseId: string,
+    files: File[],
+    options: { autoApply?: boolean; forceMineru?: boolean; targetFolderPath?: string } = {}
+  ): Promise<{ batchId: string; messageId: string; proposals: ArchiveProposalItem[] }> => {
+    const form = new FormData();
+    files.forEach((f) => form.append('files', f, f.name));
+    form.append('autoApply', String(options.autoApply ?? true));
+    form.append('forceMineru', String(options.forceMineru ?? false));
+    if (options.targetFolderPath) {
+      form.append('targetFolderPath', options.targetFolderPath);
+    }
+    return req(`/api/cases/${encodeURIComponent(caseId)}/upload`, {
+      method: 'POST',
+      body: form
+    });
+  },
+
+  // Global Cross-Case Intake
+  analyzeIntake: async (
+    files: File[],
+    options: { mode: 'auto' | 'manual'; manualCaseId?: string; forceMineru?: boolean }
+  ): Promise<{ items: IntakeStagedItem[] }> => {
+    const form = new FormData();
+    files.forEach((f) => form.append('files', f, f.name));
+    form.append('mode', options.mode);
+    if (options.manualCaseId) form.append('manualCaseId', options.manualCaseId);
+    form.append('forceMineru', String(options.forceMineru ?? false));
+    return req('/api/intake/analyze', {
+      method: 'POST',
+      body: form
+    });
+  },
+  commitIntake: (
+    assignments: Array<{
+      intakeId: string;
+      caseId?: string;
+      createNewCase?: SuggestedNewCaseInfo;
+      targetFolderPath: string;
+      fileName?: string;
+    }>
+  ) =>
+    req<{
+      results: Array<{
+        intakeId: string;
+        ok: boolean;
+        caseId?: string;
+        caseName?: string;
+        docId?: string;
+        fileName?: string;
+        folderPath?: string;
+        duplicate?: boolean;
+        error?: string;
+      }>;
+    }>('/api/intake/commit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assignments })
+    }),
+  discardIntake: (intakeId: string) =>
+    req<{ ok: boolean }>(`/api/intake/${encodeURIComponent(intakeId)}`, { method: 'DELETE' }),
+  clearIntake: () => req<{ cleared: number }>('/api/intake', { method: 'DELETE' }),
+  confirmArchiveProposal: (
+    caseId: string,
+    payload: {
+      messageId: string;
+      docId: string;
+      targetFolderPath: string;
+      newFileName?: string;
+    }
+  ) =>
+    req<{ ok: boolean; document: CaseDocument }>(`/api/cases/${encodeURIComponent(caseId)}/archive/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+  revertArchiveBatch: (caseId: string, batchId: string, messageId?: string) =>
+    req<{ ok: boolean; revertedCount: number }>(`/api/cases/${encodeURIComponent(caseId)}/archive/revert`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ batchId, messageId })
+    }),
+  generateEvidenceList: (caseId: string) => req<{ document: CaseDocument }>(`/api/cases/${encodeURIComponent(caseId)}/export/evidence-list`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({})
+  }),
+
+  // Skills
+  listSkills: () => req<{ skills: SkillInfo[] }>('/api/skills'),
+  toggleSkill: (skillId: string, enabled: boolean) =>
+    req<{ skills: SkillInfo[] }>(`/api/skills/${encodeURIComponent(skillId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled })
+    }),
+
+  // Chat
+  listMessages: (caseId: string) => req<{ messages: ChatMessageRecord[] }>(`/api/cases/${encodeURIComponent(caseId)}/messages`),
+  clearMessages: (caseId: string) =>
+    req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}/messages`, { method: 'DELETE' }),
+  streamChat: async (
+    caseId: string,
+    payload: { message: string; skillId?: string; referencedDocIds?: string[] },
+    handlers: {
+      onDelta?: (delta: string) => void;
+      onTool?: (event: { name: string; status: string; summary?: string }) => void;
+      onStatus?: (status: string) => void;
+      onDone?: (msg: ChatMessageRecord) => void;
+      onError?: (err: string) => void;
+    }
+  ) => {
+    const res = await fetch(`/api/cases/${encodeURIComponent(caseId)}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok || !res.body) {
+      handlers.onError?.(await res.text());
+      return;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n\n');
+      buffer = parts.pop() || '';
+      for (const part of parts) {
+        const lines = part.split('\n');
+        let eventName = 'message';
+        let dataStr = '';
+        for (const line of lines) {
+          if (line.startsWith('event:')) eventName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+        }
+        if (!dataStr) continue;
+        try {
+          const parsed = JSON.parse(dataStr);
+          if (eventName === 'delta') handlers.onDelta?.(parsed.text || '');
+          else if (eventName === 'tool') handlers.onTool?.(parsed);
+          else if (eventName === 'status') handlers.onStatus?.(parsed.message || '');
+          else if (eventName === 'done') handlers.onDone?.(parsed.message);
+          else if (eventName === 'error') handlers.onError?.(parsed.error || '未知错误');
+        } catch {
+          // ignore partial json
+        }
+      }
+    }
+  },
+
+  // Global dashboard, matter deadlines and persisted task runs.
+  getDashboard: () => req<DashboardData>('/api/dashboard'),
+  routeCaseCommand: (caseId: string, command: string) => req<CaseCommandRoute>(`/api/cases/${encodeURIComponent(caseId)}/route-command`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command })
+  }),
+  parseDeadlineCommand: (caseId: string, command: string) => req<DeadlineParseResult>(`/api/cases/${encodeURIComponent(caseId)}/deadlines/parse`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command })
+  }),
+  listDeadlines: (caseId: string, includeClosed = true) =>
+    req<{ deadlines: DeadlineRecord[] }>(`/api/cases/${encodeURIComponent(caseId)}/deadlines?includeClosed=${includeClosed}`),
+  createDeadline: (caseId: string, payload: {
+    eventType: string;
+    title: string;
+    eventDate: string;
+    eventTime?: string;
+    place?: string;
+    owner?: string;
+    notes?: string;
+    sourceDocId?: string;
+    operationId?: string;
+  }) => req<{ deadline: DeadlineRecord }>(`/api/cases/${encodeURIComponent(caseId)}/deadlines`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }),
+  updateDeadline: (deadlineId: string, payload: { status: 'pending' | 'done' | 'cancelled'; result?: string }) =>
+    req<{ deadline: DeadlineRecord }>(`/api/deadlines/${encodeURIComponent(deadlineId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+  completeDeadline: (deadlineId: string, payload: {
+    result: string;
+    next?: {
+      eventType: string;
+      title: string;
+      eventDate: string;
+      eventTime?: string;
+      place?: string;
+      owner?: string;
+      notes?: string;
+    };
+  }) => req<{ completed: DeadlineRecord; next?: DeadlineRecord }>(`/api/deadlines/${encodeURIComponent(deadlineId)}/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }),
+  listTasks: (caseId?: string) => req<{ tasks: TaskRunRecord[] }>(`/api/tasks${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`)
+};

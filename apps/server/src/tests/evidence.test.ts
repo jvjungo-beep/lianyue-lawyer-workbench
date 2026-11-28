@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+
+const WORKSPACE_ROOT = path.resolve(process.cwd(), '../..');
+// The parser test must remain offline even when the developer machine has a real OCR key.
+process.env.MINERU_API_KEY = '';
+const { extractResponsesOutputText, isInvalidVisionResponse, parseDocumentFile, splitMarkdownIntoPages, splitPlainTextByLines } = await import('../docParser.js');
+
+test('plain text citations use real line ranges instead of synthetic pages', () => {
+  const input = Array.from({ length: 30 }, (_, i) => `第${i + 1}行：合同事实${'内容'.repeat(50)}`).join('\n');
+  const pages = splitPlainTextByLines(input, 500);
+  assert.ok(pages.length > 1);
+  assert.equal(pages[0].locatorType, 'line_range');
+  assert.equal(pages[0].startLine, 1);
+  assert.ok((pages[0].endLine || 0) >= 1);
+  assert.equal(pages[1].startLine, (pages[0].endLine || 0) + 1);
+});
+
+test('non-fixed Word fallback is explicitly a document-structure location', () => {
+  const pages = splitMarkdownIntoPages('第一段\n\n第二段', 2);
+  assert.equal(pages[0].locatorType, 'document_structure');
+});
+
+test('native PDF parser retains physical page numbers', async () => {
+  const testDir = path.join(WORKSPACE_ROOT, '.test-tmp', 'pdf');
+  fs.mkdirSync(testDir, { recursive: true });
+  const filePath = path.join(testDir, 'two-pages.pdf');
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  for (const label of ['FIRST_PAGE_UNIQUE', 'SECOND_PAGE_UNIQUE']) {
+    const page = pdf.addPage([400, 600]);
+    page.drawText(`${label}_WITH_SUFFICIENT_NATIVE_TEXT_FOR_OFFLINE_PARSER_TEST`, { x: 30, y: 500, size: 10, font });
+  }
+  fs.writeFileSync(filePath, await pdf.save());
+  try {
+    const parsed = await parseDocumentFile({
+      absPath: filePath,
+      fileName: 'two-pages.pdf',
+      ext: '.pdf',
+      mimeType: 'application/pdf',
+      cacheDir: testDir
+    });
+    assert.equal(parsed.pageCount, 2);
+    assert.deepEqual(parsed.pages.map((p) => p.pageNumber), [1, 2]);
+    assert.ok(parsed.pages.every((p) => p.locatorType === 'physical_page'));
+    assert.ok(parsed.pages[0].text.includes('FIRST_PAGE_UNIQUE'));
+    assert.ok(parsed.pages[1].text.includes('SECOND_PAGE_UNIQUE'));
+  } finally {
+    fs.rmSync(path.join(WORKSPACE_ROOT, '.test-tmp'), { recursive: true, force: true });
+  }
+});
+
+test('vision responses that never received an image are rejected as OCR results', () => {
+  assert.equal(isInvalidVisionResponse('未收到图片。这条消息中没有附带任何图片。'), true);
+  assert.equal(isInvalidVisionResponse('{"text":"","visualNotes":"未检测到图片"}'), true);
+  assert.equal(isInvalidVisionResponse('{"text":"这是一份开庭传票，案号为测试号","visualNotes":"印章清晰"}'), false);
+});
+
+test('Responses vision output extracts final text and ignores reasoning blocks', () => {
+  const body = {
+    output: [
+      { type: 'reasoning', content: [{ type: 'reasoning_text', text: '不应写入正文' }] },
+      { type: 'message', content: [{ type: 'output_text', text: '{"text":"VISION OK 4827","visualNotes":"红色圆形"}' }] }
+    ]
+  };
+  const text = extractResponsesOutputText(body);
+  assert.ok(text.includes('VISION OK 4827'));
+  assert.equal(text.includes('不应写入正文'), false);
+});

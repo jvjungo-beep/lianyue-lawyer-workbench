@@ -1,0 +1,576 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  FileUp,
+  FolderPlus,
+  Inbox,
+  Loader2,
+  Sparkles,
+  Target,
+  Trash2,
+  X
+} from 'lucide-react';
+import {
+  getAllValidFolderPaths,
+  type CaseSummary,
+  type IntakeStagedItem,
+  type SuggestedNewCaseInfo
+} from '@litigation/shared';
+import { api } from '../api';
+import { SearchableCaseSelect } from './SearchableCaseSelect';
+
+interface GlobalIntakeModalProps {
+  open: boolean;
+  cases: CaseSummary[];
+  initialMode?: 'auto' | 'manual';
+  initialManualCaseId?: string;
+  initialFiles?: File[];
+  onClose: () => void;
+  onCommitted: (affectedCaseIds: string[]) => Promise<void>;
+  onJumpToCase: (caseId: string, docId?: string) => void;
+  onNotify: (msg: string) => void;
+}
+
+const CREATE_NEW_SENTINEL = '__CREATE_NEW_CASE__';
+
+interface ItemOverride {
+  caseSelection: string; // caseId | '__CREATE_NEW_CASE__' | ''
+  targetFolderPath: string;
+  fileName: string;
+  newCaseName: string;
+  newCaseNumber: string;
+  newCourt: string;
+}
+
+export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
+  open,
+  cases,
+  initialMode = 'auto',
+  initialManualCaseId = '',
+  initialFiles,
+  onClose,
+  onCommitted,
+  onJumpToCase,
+  onNotify
+}) => {
+  const [mode, setMode] = useState<'auto' | 'manual'>(initialMode);
+  const [manualCaseId, setManualCaseId] = useState<string>(initialManualCaseId || cases[0]?.id || '');
+  const [forceMineru, setForceMineru] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [committing, setCommitting] = useState(false);
+  const [clearing, setClearing] = useState(false);
+
+  const [stagedItems, setStagedItems] = useState<IntakeStagedItem[]>([]);
+  const [overrides, setOverrides] = useState<Record<string, ItemOverride>>({});
+  const [commitSummary, setCommitSummary] = useState<
+    Array<{
+      intakeId: string;
+      ok: boolean;
+      caseId?: string;
+      caseName?: string;
+      docId?: string;
+      fileName?: string;
+      folderPath?: string;
+      duplicate?: boolean;
+      error?: string;
+    }> | null
+  >(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const validFolders = useMemo(() => getAllValidFolderPaths('civil_first'), []);
+  const processedInitialFilesRef = useRef<File[] | undefined>(undefined);
+
+  useEffect(() => {
+    if (!open) return;
+    setMode(initialMode);
+    setManualCaseId(initialManualCaseId || cases[0]?.id || '');
+    setCommitSummary(null);
+  }, [open, initialMode, initialManualCaseId, cases]);
+
+  // If opened via dropping files onto overview banner / case card, auto-analyze them right away
+  useEffect(() => {
+    if (!open || !initialFiles || initialFiles.length === 0) return;
+    if (processedInitialFilesRef.current === initialFiles) return;
+    processedInitialFilesRef.current = initialFiles;
+    handleAnalyzeFiles(initialFiles, initialMode, initialManualCaseId || cases[0]?.id || '');
+  }, [open, initialFiles]);
+
+  if (!open) return null;
+
+  const initOverridesForItems = (items: IntakeStagedItem[]) => {
+    setOverrides((prev) => {
+      const next = { ...prev };
+      for (const it of items) {
+        const defaultNewName =
+          it.suggestedNewCase?.caseName ||
+          (it.extractedParties.length >= 2
+            ? `${it.extractedParties[0]}与${it.extractedParties[1]}${it.extractedCauseOfAction || '纠纷'}`
+            : it.extractedCaseNumber || it.docType || '新诉讼案件');
+
+        next[it.intakeId] = {
+          caseSelection: it.matchedCaseId
+            ? it.matchedCaseId
+            : it.suggestedNewCase || it.extractedCaseNumber || it.extractedParties.length > 0
+              ? CREATE_NEW_SENTINEL
+              : '',
+          targetFolderPath: it.targetFolderPath,
+          fileName: it.suggestedFileName,
+          newCaseName: defaultNewName,
+          newCaseNumber: it.suggestedNewCase?.caseNumber || it.extractedCaseNumber || '',
+          newCourt: it.suggestedNewCase?.court || it.extractedCourt || ''
+        };
+      }
+      return next;
+    });
+  };
+
+  const handleAnalyzeFiles = async (
+    files: File[],
+    runMode: 'auto' | 'manual' = mode,
+    runManualCaseId: string = manualCaseId
+  ) => {
+    if (!files.length) return;
+    if (runMode === 'manual' && !runManualCaseId) {
+      onNotify('请先在下拉框中选择要关联的目标案件');
+      return;
+    }
+    setAnalyzing(true);
+    setCommitSummary(null);
+    try {
+      const res = await api.analyzeIntake(files, {
+        mode: runMode,
+        manualCaseId: runMode === 'manual' ? runManualCaseId : undefined,
+        forceMineru
+      });
+      setStagedItems((prev) => [...prev, ...res.items]);
+      initOverridesForItems(res.items);
+    } catch (err) {
+      onNotify(`解析识别失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const handleRemoveStaged = async (intakeId: string) => {
+    setStagedItems((prev) => prev.filter((x) => x.intakeId !== intakeId));
+    api.discardIntake(intakeId).catch(() => {});
+  };
+
+  const handleClearAll = async () => {
+    if (!confirm('确认清空收件箱中的全部暂存材料和处理结果？不会删除已归档的案件文件。')) return;
+    setClearing(true);
+    try {
+      const res = await api.clearIntake();
+      setStagedItems([]);
+      setOverrides({});
+      setCommitSummary(null);
+      onNotify(res.cleared > 0 ? `已清空 ${res.cleared} 份暂存材料` : '收件箱已清空');
+    } catch (err) {
+      onNotify(`清空失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const handleCommitAll = async () => {
+    const validStaged = stagedItems.filter((it) => it.status === 'staged');
+    if (validStaged.length === 0) return;
+    const unassigned = validStaged.filter((it) => !(overrides[it.intakeId]?.caseSelection || it.matchedCaseId));
+    if (unassigned.length > 0) {
+      onNotify(`还有 ${unassigned.length} 份材料未明确选择案件，系统不会默认放入任何案件`);
+      return;
+    }
+
+    const assignments = validStaged.map((it) => {
+      const ov = overrides[it.intakeId];
+      const selection = ov?.caseSelection || it.matchedCaseId || CREATE_NEW_SENTINEL;
+      if (selection === CREATE_NEW_SENTINEL) {
+        const createNewCase: SuggestedNewCaseInfo = {
+          caseName: ov?.newCaseName?.trim() || it.suggestedNewCase?.caseName || '新建诉讼案件',
+          caseNumber: ov?.newCaseNumber?.trim() || it.extractedCaseNumber || '',
+          court: ov?.newCourt?.trim() || it.extractedCourt || '',
+          causeOfAction: it.suggestedNewCase?.causeOfAction || it.extractedCauseOfAction || '',
+          ourPosition: it.suggestedNewCase?.ourPosition || 'plaintiff',
+          ourParties:
+            it.suggestedNewCase?.ourParties?.length
+              ? it.suggestedNewCase.ourParties
+              : it.extractedParties[0]
+                ? [{ name: it.extractedParties[0], aliases: [] }]
+                : [],
+          opponentParties:
+            it.suggestedNewCase?.opponentParties?.length
+              ? it.suggestedNewCase.opponentParties
+              : it.extractedParties[1]
+                ? [{ name: it.extractedParties[1], aliases: [] }]
+                : []
+        };
+        return {
+          intakeId: it.intakeId,
+          createNewCase,
+          targetFolderPath: ov?.targetFolderPath || it.targetFolderPath,
+          fileName: ov?.fileName || it.suggestedFileName
+        };
+      }
+      return {
+        intakeId: it.intakeId,
+        caseId: selection,
+        targetFolderPath: ov?.targetFolderPath || it.targetFolderPath,
+        fileName: ov?.fileName || it.suggestedFileName
+      };
+    });
+
+    setCommitting(true);
+    try {
+      const res = await api.commitIntake(assignments);
+      setCommitSummary(res.results);
+      const failedIds = new Set(res.results.filter((r) => !r.ok).map((r) => r.intakeId));
+      setStagedItems((prev) => prev.filter((item) => failedIds.has(item.intakeId)));
+      const affectedIds = Array.from(
+        new Set(res.results.filter((r) => r.ok && r.caseId).map((r) => r.caseId as string))
+      );
+      await onCommitted(affectedIds);
+      onNotify(`已完成 ${res.results.filter((r) => r.ok).length} 份材料的跨案分发归档`);
+    } catch (err) {
+      onNotify(`提交归档失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const matchBadge = (it: IntakeStagedItem) => {
+    if (it.matchMethod === 'manual') {
+      return <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px]">手动指定</span>;
+    }
+    if (it.matchMethod === 'case_number') {
+      return <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-medium">案号一致</span>;
+    }
+    if (it.matchMethod === 'parties' || (it.matchedCaseId && it.matchConfidence >= 0.75)) {
+      return <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 text-[11px] font-medium">当事人匹配，请确认</span>;
+    }
+    return <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-medium">未确认案件，请选择或新建</span>;
+  };
+
+  return (
+    <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="modal-panel flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-white">
+        {/* Header */}
+        <div className="modal-header flex items-center justify-between gap-3 border-b border-[#e2e7ee] px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <div className="brand-surface flex h-10 w-10 items-center justify-center rounded-lg text-white">
+              <Inbox className="h-4 w-4 text-[#efb3c0]" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">收件箱 · 材料识别与归档</h3>
+              <p className="text-[11px] text-slate-500">
+                拖入法院文书、证据、合同或截图；识别完成后，由你确认案件与归档位置
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleClearAll()}
+              disabled={clearing}
+              className="flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40 cursor-pointer"
+            >
+              {clearing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+              一键清空
+            </button>
+            <button
+              onClick={onClose}
+              title="关闭收件箱"
+              className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="px-5 py-3 bg-stone-50 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-slate-600">系统先识别案号与当事人；你可以在确认清单中改选案件、目录和文件名。</span>
+          <span className="text-[11px] text-slate-400">未明确选择案件的材料不会被归档</span>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto thin-scroll p-5 space-y-4">
+          {/* Drop Area */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragging(false);
+              if (e.dataTransfer.files?.length) {
+                handleAnalyzeFiles(Array.from(e.dataTransfer.files));
+              }
+            }}
+            onClick={() => !analyzing && fileInputRef.current?.click()}
+            className={`rounded-xl border-2 border-dashed p-6 text-center transition-colors cursor-pointer ${
+              isDragging
+                ? 'border-blue-600 bg-blue-50'
+                : 'border-slate-300 bg-stone-50/70 hover:border-slate-400 hover:bg-stone-50'
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  handleAnalyzeFiles(Array.from(e.target.files));
+                  e.target.value = '';
+                }
+              }}
+            />
+            {analyzing ? (
+              <div className="flex flex-col items-center gap-2 py-2">
+                <Loader2 className="w-7 h-7 text-blue-700 animate-spin" />
+                <div className="text-xs font-medium text-slate-800">
+                  正在解析文档并比对全部案件的案号、法院与当事人信息...
+                </div>
+                <div className="text-[11px] text-slate-500">扫描件 PDF 会自动进入 Pro 4000 MinerU 串行队列</div>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center gap-1.5">
+                <FileUp className="w-7 h-7 text-slate-500" />
+                <div className="text-xs font-semibold text-slate-800">
+                  将不同案件的传票、诉状、证据 PDF / Word / 截图直接拖入此处，或点击选择文件
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  先读取并生成确认清单，再写入对应案件目录
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Staged Review List */}
+          {stagedItems.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-800">
+                  待确认分发清单（共 {stagedItems.length} 份，可逐条修改关联案件、目标目录与命名）
+                </span>
+              </div>
+
+              {stagedItems.map((it) => {
+                const ov = overrides[it.intakeId];
+                const isNewCase = ov?.caseSelection === CREATE_NEW_SENTINEL;
+                return (
+                  <div
+                    key={it.intakeId}
+                    className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5 text-xs shadow-2xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-semibold text-slate-900 truncate">{it.originalFileName}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px]">
+                            {it.docType}
+                          </span>
+                          {matchBadge(it)}
+                        </div>
+                        <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                          {it.extractedCaseNumber && <span>案号：<strong className="text-slate-700 font-mono">{it.extractedCaseNumber}</strong></span>}
+                          {it.extractedCourt && <span>法院：{it.extractedCourt}</span>}
+                          {it.extractedParties.length > 0 && <span>当事人：{it.extractedParties.join(' / ')}</span>}
+                        </div>
+                        <div className="text-[11px] text-slate-600">匹配依据：{it.matchReason}</div>
+                      </div>
+                      <button
+                        onClick={() => handleRemoveStaged(it.intakeId)}
+                        title="移除此条"
+                        className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {it.status === 'error' ? (
+                      <div className="p-2 rounded bg-rose-50 text-rose-700 text-[11px]">
+                        解析出错：{it.errorMessage}
+                      </div>
+                    ) : (
+                      <div className="p-2.5 rounded-lg bg-stone-50 border border-slate-200/80 space-y-2">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">关联案件（支持名称、案号或法院关键词搜索）</label>
+                            <SearchableCaseSelect
+                              cases={cases}
+                              value={ov?.caseSelection ?? ''}
+                              createValue={CREATE_NEW_SENTINEL}
+                              onChange={(caseSelection) =>
+                                setOverrides((prev) => ({
+                                  ...prev,
+                                  [it.intakeId]: { ...ov, caseSelection }
+                                }))
+                              }
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-1">归入案件子目录</label>
+                            <select
+                              value={ov?.targetFolderPath || it.targetFolderPath}
+                              onChange={(e) =>
+                                setOverrides((prev) => ({
+                                  ...prev,
+                                  [it.intakeId]: { ...ov, targetFolderPath: e.target.value }
+                                }))
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-md bg-white border border-slate-300 text-xs text-slate-900"
+                            >
+                              {validFolders.map((vf) => (
+                                <option key={vf.path} value={vf.path}>
+                                  {vf.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        {isNewCase && (
+                          <div className="p-2.5 rounded-md bg-blue-50/70 border border-blue-200 grid grid-cols-1 md:grid-cols-3 gap-2">
+                            <div>
+                              <label className="block text-[11px] text-blue-900 mb-0.5 flex items-center gap-1">
+                                <FolderPlus className="w-3 h-3" /> 新建案件名称
+                              </label>
+                              <input
+                                value={ov?.newCaseName || ''}
+                                onChange={(e) =>
+                                  setOverrides((prev) => ({
+                                    ...prev,
+                                    [it.intakeId]: { ...ov, newCaseName: e.target.value }
+                                  }))
+                                }
+                                className="w-full px-2 py-1 rounded bg-white border border-blue-200 text-xs"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-blue-900 mb-0.5">案号</label>
+                              <input
+                                value={ov?.newCaseNumber || ''}
+                                onChange={(e) =>
+                                  setOverrides((prev) => ({
+                                    ...prev,
+                                    [it.intakeId]: { ...ov, newCaseNumber: e.target.value }
+                                  }))
+                                }
+                                className="w-full px-2 py-1 rounded bg-white border border-blue-200 text-xs font-mono"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-blue-900 mb-0.5">管辖法院</label>
+                              <input
+                                value={ov?.newCourt || ''}
+                                onChange={(e) =>
+                                  setOverrides((prev) => ({
+                                    ...prev,
+                                    [it.intakeId]: { ...ov, newCourt: e.target.value }
+                                  }))
+                                }
+                                className="w-full px-2 py-1 rounded bg-white border border-blue-200 text-xs"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] text-slate-500 shrink-0">规范文件名:</span>
+                          <input
+                            value={ov?.fileName || it.suggestedFileName}
+                            onChange={(e) =>
+                              setOverrides((prev) => ({
+                                ...prev,
+                                [it.intakeId]: { ...ov, fileName: e.target.value }
+                              }))
+                            }
+                            className="flex-1 px-2 py-1 rounded bg-white border border-slate-200 text-xs text-slate-900"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Commit Result Summary */}
+          {commitSummary && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-2.5 text-xs">
+              <div className="font-semibold text-emerald-900 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                <span>分发归档完成</span>
+              </div>
+              <div className="space-y-1.5">
+                {commitSummary.map((r) => (
+                  <div
+                    key={r.intakeId}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-emerald-100"
+                  >
+                    <div className="min-w-0">
+                      {r.ok ? (
+                        <>
+                          <span className="font-medium text-slate-900">{r.fileName}</span>
+                          <span className="text-slate-500 mx-1.5">→</span>
+                          <span className="text-blue-800 font-medium">{r.caseName}</span>
+                          <span className="text-slate-400 ml-1.5">({r.folderPath})</span>
+                          {r.duplicate && <span className="ml-1.5 text-amber-700">[内容重复已跳过]</span>}
+                        </>
+                      ) : (
+                        <span className="text-rose-700">失败：{r.error}</span>
+                      )}
+                    </div>
+                    {r.ok && r.caseId && (
+                      <button
+                        onClick={() => {
+                          onJumpToCase(r.caseId!, r.docId);
+                          onClose();
+                        }}
+                        className="px-2.5 py-1 rounded bg-slate-900 text-white hover:bg-slate-800 text-[11px] flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        <span>进入查看</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+          <span className="text-[11px] text-slate-500">
+            确认前原件仅暂存在独立隔离区，点击确认后才写入对应案件的真实硬盘目录
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={onClose}
+              className="px-3.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              关闭
+            </button>
+            {stagedItems.some((s) => s.status === 'staged') && (
+              <button
+                disabled={committing}
+                onClick={handleCommitAll}
+                className="brand-primary flex items-center gap-1.5 rounded-md px-4 py-2 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"
+              >
+                {committing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>确认分发至对应案件（{stagedItems.filter((s) => s.status === 'staged').length} 份）</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
