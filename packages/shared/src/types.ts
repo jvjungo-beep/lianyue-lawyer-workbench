@@ -303,6 +303,8 @@ export interface ScannedCaseItem {
   inspectedContent: boolean;
   needsReview: boolean;
   alreadyRegisteredCaseId?: string | null;
+  /** 目录名含"结案"（未/待结案除外）时自动归类为已结案 */
+  closed?: boolean;
 }
 
 export interface LocalScanCounts {

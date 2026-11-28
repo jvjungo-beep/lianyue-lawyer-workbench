@@ -140,6 +140,7 @@ export function registerExistingCaseFolder(input: {
   court?: string;
   parentProject?: string;
   notes?: string;
+  stage?: string;
 }): { existed: boolean; rootPath: string; profile: CaseProfile } {
   const normalizedRoot = path.resolve(input.rootPath);
   if (!fs.existsSync(normalizedRoot) || !fs.statSync(normalizedRoot).isDirectory()) {
@@ -176,7 +177,7 @@ export function registerExistingCaseFolder(input: {
     caseNumber: (input.caseNumber || '').trim(),
     court: (input.court || '').trim(),
     causeOfAction: '',
-    stage: stageByCategory[input.businessCategory],
+    stage: input.stage?.trim() || stageByCategory[input.businessCategory],
     ourPosition: 'plaintiff',
     businessCategory: input.businessCategory,
     ourParties: [],

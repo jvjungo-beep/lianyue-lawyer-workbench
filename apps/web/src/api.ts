@@ -347,6 +347,7 @@ export const api = {
       court?: string;
       parentProject?: string;
       reason?: string;
+      closed?: boolean;
     }>
   ) =>
     req<{
@@ -359,7 +360,7 @@ export const api = {
       body: JSON.stringify({ items })
     }),
   streamLocalCaseScan: async (
-    payload: { rootPath?: string; maxDepth?: number; fullDisk?: boolean },
+    payload: { rootPath?: string; maxDepth?: number; fullDisk?: boolean; extraRoots?: string[] },
     handlers: {
       onStatus?: (data: { message: string; modelLabel?: string; depth?: number; inspectedDirs?: number }) => void;
       onBatchResult?: (data: {

@@ -904,13 +904,16 @@ export async function createApp() {
   });
 
   app.post('/api/scan/local-cases', async (req, reply) => {
-    const body = (req.body || {}) as { rootPath?: string; maxDepth?: number; fullDisk?: boolean };
+    const body = (req.body || {}) as { rootPath?: string; maxDepth?: number; fullDisk?: boolean; extraRoots?: string[] };
     const fullDisk = Boolean(body.fullDisk);
     const rawRoot = fullDisk ? '' : (body.rootPath || runtimeConfig.caseStorageRoot || '').trim();
     const targetRoot = rawRoot ? path.resolve(expandHome(rawRoot)) : '';
     if (!fullDisk && (!fs.existsSync(targetRoot) || !fs.statSync(targetRoot).isDirectory())) {
       return reply.code(400).send({ error: `待扫描目录不存在或不可访问：${targetRoot}` });
     }
+    const extraRoots = Array.isArray(body.extraRoots)
+      ? body.extraRoots.filter((p): p is string => typeof p === 'string' && Boolean(p.trim())).map((p) => path.resolve(expandHome(p.trim())))
+      : [];
 
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -930,6 +933,7 @@ export async function createApp() {
       await scanLocalCasesWithAi({
         rootPath: targetRoot,
         fullDisk,
+        extraRoots,
         maxDepth: typeof body.maxDepth === 'number' ? body.maxDepth : 5,
         signal: abortController.signal,
         onProgress: (ev) => {
@@ -975,6 +979,7 @@ export async function createApp() {
         court?: string;
         parentProject?: string;
         reason?: string;
+        closed?: boolean;
       }>;
     };
     const items = Array.isArray(body.items) ? body.items : [];
@@ -998,7 +1003,10 @@ export async function createApp() {
         caseNumber: item.caseNumber,
         court: item.court,
         parentProject: item.parentProject,
-        notes: item.reason ? `AI 扫描识别：${item.reason}` : ''
+        stage: item.closed ? '已结案' : undefined,
+        notes: [item.reason ? `AI 扫描识别：${item.reason}` : '', item.closed ? '来源目录名含"结案"，自动归类为已结案' : '']
+          .filter(Boolean)
+          .join(' | ')
       });
       if (res.existed) skippedCount += 1;
       else registeredCount += 1;

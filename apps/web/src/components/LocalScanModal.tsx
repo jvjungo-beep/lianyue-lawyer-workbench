@@ -7,6 +7,7 @@ import {
   FolderTree,
   HardDrive,
   Loader2,
+  Plus,
   ScanSearch,
   Search,
   Sparkles,
@@ -96,6 +97,28 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   };
 
   const [browser, setBrowser] = useState<Awaited<ReturnType<typeof api.browseFolders>> | null>(null);
+  // 随全盘扫描一并排查的追加文件夹（如与不同律师协作的多个坚果云同步目录）
+  const [extraRoots, setExtraRoots] = useState<string[]>([]);
+
+  const handleAddFolder = async () => {
+    if (scanning || pickingFolder) return;
+    setPickingFolder(true);
+    try {
+      const picked = await api.pickLocalFolder();
+      if (picked.path && !extraRoots.includes(picked.path)) {
+        setExtraRoots((prev) => [...prev, picked.path as string]);
+        setErrorMessage('');
+      }
+    } catch {
+      // 弹窗不可用时不阻塞：仍可手动在输入框粘贴路径
+    } finally {
+      setPickingFolder(false);
+    }
+  };
+
+  const handleRemoveFolder = (target: string) => {
+    setExtraRoots((prev) => prev.filter((p) => p !== target));
+  };
   const handlePickFolder = async (directory?: string) => {
     setPickingFolder(true);
     try {
@@ -160,7 +183,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
 
     try {
       await api.streamLocalCaseScan(
-        { rootPath: fullDisk ? undefined : target, maxDepth, fullDisk },
+        { rootPath: fullDisk ? undefined : target, maxDepth, fullDisk, extraRoots: fullDisk ? extraRoots : undefined },
         {
           onStatus: (ev) => {
             if (ev.message) setStatusMessage(ev.message);
@@ -287,7 +310,8 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
           caseNumber: c.caseNumber,
           court: c.court,
           parentProject: c.parentProject,
-          reason: c.reason
+          reason: c.reason,
+          closed: c.closed
         }))
       );
       const registeredMap = new Map(res.results.map((r) => [r.absPath, r.caseId]));
@@ -351,7 +375,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
         const subTag = item.isIndependentSubproject ? '【独立子项目】' : '';
         const parentTag = item.parentProject ? `｜上级项目：${item.parentProject}` : '';
         lines.push(
-          `${idx + 1}. **${item.caseName}** ${subTag}${parentTag}`,
+          `${idx + 1}. **${item.caseName}** ${subTag}${parentTag}${item.closed ? '【已结案】' : ''}`,
           `   - 相对路径：\`${item.relPath}\`（约 ${item.fileCount} 份文件）`,
           `   - AI 判定依据：${item.reason}（置信度 ${Math.round(item.confidence * 100)}%）`,
           ''
@@ -433,6 +457,39 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
               <HardDrive className="h-3.5 w-3.5" />
               全盘扫描
             </button>
+            <button
+              type="button"
+              onClick={() => void handleAddFolder()}
+              disabled={scanning || pickingFolder || !!browser}
+              title="把与不同律师协作的坚果云同步文件夹等一并加入全盘扫描，可添加多个"
+              className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
+            >
+              {pickingFolder ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+              添加文件夹
+            </button>
+            {extraRoots.length > 0 && (
+              <div className="order-last flex basis-full flex-wrap items-center gap-1.5" aria-label="追加扫描文件夹">
+                <span className="text-[11px] text-slate-400">将随全盘扫描一并排查：</span>
+                {extraRoots.map((p) => (
+                  <span
+                    key={p}
+                    className="flex max-w-md items-center gap-1 rounded border border-[#dce1e8] bg-white py-0.5 pl-2 pr-1 font-mono text-[11px] text-slate-600"
+                    title={p}
+                  >
+                    <span className="truncate">{p}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveFolder(p)}
+                      disabled={scanning}
+                      aria-label={`移除 ${p}`}
+                      className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer disabled:opacity-40"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             {browser && <section aria-label="本地目录" className="order-last basis-full rounded border bg-white p-3 text-xs">
               <div className="flex items-center gap-3">
                 <button disabled={!browser.parent || pickingFolder} onClick={() => void handlePickFolder(browser.parent!)}>上一级</button>
@@ -597,6 +654,11 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
                         {item.inspectedContent && (
                           <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-600">
                             已抽样读文
+                          </span>
+                        )}
+                        {item.closed && (
+                          <span className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                            已结案
                           </span>
                         )}
                         {registered && (

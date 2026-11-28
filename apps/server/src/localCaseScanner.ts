@@ -135,6 +135,8 @@ export interface ScanLocalCasesOptions {
   fullDisk?: boolean;
   /** 内部/测试注入：覆盖全盘起始根列表 */
   fullDiskRoots?: string[];
+  /** 额外追加的扫描文件夹（如与不同律师协作的多个坚果云同步目录），先于全盘根扫描 */
+  extraRoots?: string[];
 }
 
 function isTechnicalIgnoredDir(name: string): boolean {
@@ -537,6 +539,11 @@ function buildCounts(cases: ScannedCaseItem[]): LocalScanCounts {
   return counts;
 }
 
+export function isClosedCaseName(relPath: string): boolean {
+  // 任一路径段含"结案"即视为已结案归档；"未结案/待结案"除外
+  return relPath.split('/').some((seg) => /(?<![未待])结案/.test(seg));
+}
+
 function toScannedCaseItem(
   snap: DirSnapshot,
   decision: AiDirDecision,
@@ -577,7 +584,8 @@ function toScannedCaseItem(
     sampleFiles: sampleFiles.slice(0, 6),
     inspectedContent: Boolean(snap.inspectedContent),
     needsReview: Boolean(decision.needsReview || (decision.confidence !== undefined && decision.confidence < 0.72)),
-    alreadyRegisteredCaseId: registeredByPath.get(normalizedAbs) || null
+    alreadyRegisteredCaseId: registeredByPath.get(normalizedAbs) || null,
+    closed: isClosedCaseName(snap.relPath)
   };
 }
 
@@ -652,16 +660,47 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
     // Allow isolated scanner invocations before DB initialization if needed.
   }
 
-  const roots: string[] = fullDisk
-    ? options.fullDiskRoots && options.fullDiskRoots.length > 0
-      ? options.fullDiskRoots
-      : collectFullDiskRoots()
-    : [normalizedRoot];
+  const roots: string[] = [];
+  const seenRoots = new Set<string>();
+  const pushRoot = (candidate: string) => {
+    let real = candidate;
+    try {
+      real = fs.realpathSync(candidate);
+    } catch {
+      return; // 不存在或不可访问的追加目录直接忽略
+    }
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(real);
+    } catch {
+      return;
+    }
+    if (!st.isDirectory() || seenRoots.has(real)) return;
+    seenRoots.add(real);
+    roots.push(real);
+  };
+  let extraPushed = 0;
+  for (const extra of options.extraRoots || []) {
+    if (typeof extra === 'string' && extra.trim()) {
+      const before = roots.length;
+      pushRoot(extra.trim());
+      if (roots.length > before) extraPushed += 1;
+    }
+  }
+  if (fullDisk) {
+    const diskRoots =
+      options.fullDiskRoots && options.fullDiskRoots.length > 0
+        ? options.fullDiskRoots
+        : collectFullDiskRoots();
+    for (const r of diskRoots) pushRoot(r);
+  } else {
+    pushRoot(normalizedRoot);
+  }
 
   emit({
     type: 'status',
     message: fullDisk
-      ? `全盘模式：将依次排查 ${roots.length} 个起始位置（所有用户目录与外挂磁盘），系统目录自动跳过、隐藏同步目录仅穿透不上送（模型：${modelLabel}）...`
+      ? `全盘模式：将依次排查 ${roots.length} 个起始位置（所有用户目录与外挂磁盘${extraPushed > 0 ? `，含 ${extraPushed} 个追加文件夹` : ''}），系统目录自动跳过、隐藏同步目录仅穿透不上送（模型：${modelLabel}）...`
       : `正在准备目录结构快照（模型：${modelLabel}）...`,
     modelLabel,
     depth: 0,

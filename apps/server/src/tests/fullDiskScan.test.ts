@@ -10,7 +10,7 @@ const storageRoot = path.join(testRoot, 'storage');
 fs.mkdirSync(storageRoot, { recursive: true });
 process.env.CASE_STORAGE_ROOT = storageRoot;
 
-const { scanLocalCasesWithAi, FULL_DISK_LABEL } = await import('../localCaseScanner.js');
+const { scanLocalCasesWithAi, FULL_DISK_LABEL, isClosedCaseName } = await import('../localCaseScanner.js');
 
 after(() => {
   fs.rmSync(testRoot, { recursive: true, force: true });
@@ -80,6 +80,44 @@ test('全盘模式：穿透隐藏同步目录与软链、跳过系统目录、�
     `隐藏穿透目录自身不得上送 AI，实际收到：${seenRelPaths}`
   );
   assert.ok(seenRelPaths.includes('.symlinks/坚果云'), '软链目录本身应正常参与 AI 判定');
+});
+
+test('追加文件夹可与指定目录合并扫描，自动去重并忽略失效路径', async () => {
+  const rootA = path.join(testRoot, 'multi-rootA');
+  const rootB = path.join(testRoot, 'multi-rootB');
+  fs.mkdirSync(path.join(rootA, '甲诉乙买卖合同纠纷'), { recursive: true });
+  fs.mkdirSync(path.join(rootB, '丙常年法律顾问服务'), { recursive: true });
+
+  const summary = await scanLocalCasesWithAi({
+    rootPath: rootA,
+    extraRoots: [rootB, rootB, path.join(testRoot, 'not-exists')],
+    classifierOverride: fakeClassifier
+  });
+
+  const names = summary.cases.map((c) => c.caseName);
+  assert.ok(names.includes('甲诉乙买卖合同纠纷'), '指定目录仍应扫描');
+  assert.ok(names.includes('丙常年法律顾问服务'), '追加文件夹应一并扫描');
+  assert.equal(names.filter((n) => n === '丙常年法律顾问服务').length, 1, '重复追加应去重');
+});
+
+test('目录名含结案自动归类：已结案/结案归档命中，未结案与待结案排除', async () => {
+  assert.equal(isClosedCaseName('2024年结案归档/某买卖合同纠纷'), true);
+  assert.equal(isClosedCaseName('某案（已结案）'), true);
+  assert.equal(isClosedCaseName('未结案/某借贷纠纷'), false);
+  assert.equal(isClosedCaseName('待结案案件'), false);
+  assert.equal(isClosedCaseName('某劳动争议'), false);
+
+  const root = path.join(testRoot, 'closed-scenario');
+  fs.mkdirSync(path.join(root, '2023年已结案/甲诉乙货款纠纷'), { recursive: true });
+  fs.mkdirSync(path.join(root, '在办/丙诉丁股权纠纷'), { recursive: true });
+  const summary = await scanLocalCasesWithAi({
+    rootPath: root,
+    classifierOverride: fakeClassifier
+  });
+  const closed = summary.cases.filter((c) => c.closed).map((c) => c.caseName);
+  const open = summary.cases.filter((c) => !c.closed).map((c) => c.caseName);
+  assert.deepEqual(closed, ['甲诉乙货款纠纷']);
+  assert.deepEqual(open, ['丙诉丁股权纠纷']);
 });
 
 test('普通目录扫描不受影响：隐藏目录与软链仍被跳过', async () => {
