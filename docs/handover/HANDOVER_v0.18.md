@@ -20,6 +20,15 @@
 | 前端接线 | apps/web/src/components/LocalScanModal.tsx（api.ts 沿用 v0.17 的 `pickLocalFolder`） |
 | 测试 | apps/server/src/tests/folderPicker.test.ts（新增 4 项） |
 
+## 追加修复：前端缓存导致的「点了没反应」（同日第二轮）
+
+v0.18 发布后用户反馈「一键 AI 扫描」点击无任何反应。实测服务端扫描链路完整可用（临时目录 curl 实测 SSE 状态、AI 识别结果、done 事件全部正常），根因是**浏览器标签页驻留着旧前端**：旧服务未返回 `Cache-Control`，index.html 被启发式缓存，用户刷新不足时一直在跑修复前的 JS。
+
+处理：
+- `index.ts` 静态资源注册改为 `cacheControl: false` + `setHeaders`：`index.html` 返回 `Cache-Control: no-cache`（每次回源校验），带内容哈希的 JS/CSS 返回 `public, max-age=31536000, immutable`。注意 fastify-static 原逻辑下 `send` 模块的缓存头会覆盖 `setHeaders` 的设置，必须显式关闭 `cacheControl`。
+- 已验证响应头正确（首页 no-cache、资源 immutable），目录接口 200。
+- 用户侧需对旧标签页执行一次强制刷新（Cmd+Shift+R）即可加载新前端。
+
 ## 接口变更
 
 - `POST /api/scan/pick-folder` 语义不变：返回 `{ path, cancelled }`；取消返回 `path: null, cancelled: true`；失败返回 500 及错误详情。非 darwin 平台返回 400 提示。

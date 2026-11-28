@@ -1014,7 +1014,20 @@ export async function createApp() {
   // Serve built web frontend if present (single-port production mode)
   const webDist = path.join(WORKSPACE_ROOT, 'apps/web/dist');
   if (fs.existsSync(webDist)) {
-    await app.register(fastifyStatic, { root: webDist, prefix: '/' });
+    await app.register(fastifyStatic, {
+      root: webDist,
+      prefix: '/',
+      cacheControl: false,
+      setHeaders: (res, filePath) => {
+        // index.html 必须每次回源校验，避免浏览器启发式缓存旧前端导致「按钮点了没反应」；
+        // 带内容哈希的 JS/CSS 资源可长缓存
+        if (filePath.endsWith('index.html')) {
+          res.setHeader('Cache-Control', 'no-cache');
+        } else {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      }
+    });
     app.setNotFoundHandler((req, reply) => {
       if (req.url.startsWith('/api/')) {
         return reply.code(404).send({ error: 'API route not found' });
