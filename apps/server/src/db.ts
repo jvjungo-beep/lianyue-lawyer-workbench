@@ -12,6 +12,7 @@ import type {
 } from '@litigation/shared';
 import { INBOX_FOLDER_PATH } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
+import { attorneyFromProfileJson, readConfirmedAttorney } from './caseAttorney.js';
 
 let dbInstance: DatabaseSync | null = null;
 
@@ -215,6 +216,7 @@ export function listCases(): CaseSummary[] {
     court: String(r.court || ''),
     ourPosition: String(r.our_position || 'plaintiff') as PartyPosition,
     businessCategory: parseBusinessCategory(r.business_category, r.profile_json),
+    attorney: attorneyFromProfileJson(r.profile_json, String(r.root_path)),
     templateKey: String(r.template_key || 'civil_first') as LitigationTemplateKey,
     rootPath: String(r.root_path),
     fileCount: Number(r.file_count || 0),
@@ -230,9 +232,11 @@ export function getCaseRow(caseId: string): { rootPath: string; profile: CasePro
     | { root_path: string; profile_json: string }
     | undefined;
   if (!row) return null;
+  const profile = JSON.parse(row.profile_json) as CaseProfile;
+  if (!profile.attorney?.trim()) profile.attorney = readConfirmedAttorney(row.root_path);
   return {
     rootPath: row.root_path,
-    profile: JSON.parse(row.profile_json) as CaseProfile
+    profile
   };
 }
 

@@ -26,6 +26,7 @@ export interface CaseProfile {
   stage: string;
   ourPosition: PartyPosition;
   businessCategory?: CaseBusinessCategory;
+  attorney?: string;
   ourParties: PartyInfo[];
   opponentParties: PartyInfo[];
   thirdParties: PartyInfo[];
@@ -42,6 +43,7 @@ export interface CaseSummary {
   court: string;
   ourPosition: PartyPosition;
   businessCategory?: CaseBusinessCategory;
+  attorney?: string;
   templateKey: LitigationTemplateKey;
   rootPath: string;
   fileCount: number;

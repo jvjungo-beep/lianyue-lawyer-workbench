@@ -232,6 +232,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         court: editProfile.court,
         causeOfAction: editProfile.causeOfAction,
         stage: editProfile.stage,
+        attorney: editProfile.attorney || '',
         ourPosition: editProfile.ourPosition,
         autoArchiveThreshold: editProfile.autoArchiveThreshold,
         ourParties: parsePartyLines(ourText),
@@ -612,6 +613,15 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <input
                     value={editProfile.caseNumber}
                     onChange={(e) => setEditProfile({ ...editProfile, caseNumber: e.target.value })}
+                    className="w-full px-2.5 py-1.5 rounded-md border border-slate-200"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">承办人（人工确认，多人用顿号分隔）</label>
+                  <input
+                    value={editProfile.attorney || ''}
+                    onChange={(e) => setEditProfile({ ...editProfile, attorney: e.target.value })}
+                    placeholder="未指定承办人"
                     className="w-full px-2.5 py-1.5 rounded-md border border-slate-200"
                   />
                 </div>

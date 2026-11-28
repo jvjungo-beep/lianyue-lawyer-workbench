@@ -17,6 +17,7 @@ import {
   type PartyPosition
 } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
+import { readConfirmedAttorney } from './caseAttorney.js';
 import {
   deleteDocumentRow,
   getCaseRow,
@@ -98,6 +99,7 @@ export function createNewCase(input: {
   court?: string;
   causeOfAction?: string;
   stage?: string;
+  attorney?: string;
   ourPosition?: PartyPosition;
   ourParties?: PartyInfo[];
   opponentParties?: PartyInfo[];
@@ -125,6 +127,7 @@ export function createNewCase(input: {
     court: (input.court || '').trim(),
     causeOfAction: (input.causeOfAction || '').trim(),
     stage: (input.stage || '一审').trim(),
+    attorney: (input.attorney || '').trim(),
     ourPosition: input.ourPosition || 'plaintiff',
     ourParties: input.ourParties?.length ? input.ourParties : [],
     opponentParties: input.opponentParties?.length ? input.opponentParties : [],
@@ -207,6 +210,7 @@ export function registerExistingCaseFolder(input: {
     stage: input.stage?.trim() || stageByCategory[input.businessCategory],
     ourPosition: 'plaintiff',
     businessCategory: input.businessCategory,
+    attorney: readConfirmedAttorney(normalizedRoot),
     ourParties: [],
     opponentParties: [],
     thirdParties: [],

@@ -55,6 +55,7 @@ export const api = {
     court?: string;
     causeOfAction?: string;
     stage?: string;
+    attorney?: string;
     ourPosition?: PartyPosition;
     ourParties?: PartyInfo[];
     opponentParties?: PartyInfo[];

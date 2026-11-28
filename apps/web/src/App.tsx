@@ -82,7 +82,7 @@ export const App: React.FC = () => {
   const loadCaseDetail = useCallback(
     async (
       caseId: string,
-      options?: { deadlineId?: string; focusDocId?: string; tab?: 'assistant' | 'deadlines' | 'artifacts' | 'info' }
+      options?: { deadlineId?: string; focusDocId?: string; focusInbox?: boolean; tab?: 'assistant' | 'deadlines' | 'artifacts' | 'info' }
     ) => {
       const [detail, chat] = await Promise.all([api.getCase(caseId), api.listMessages(caseId)]);
       setDeadlineCommandRequest(undefined);
@@ -94,8 +94,13 @@ export const App: React.FC = () => {
       setMessages(chat.messages);
       setModifiedDocId(null);
       setViewMode('case');
-      setCaseTab(options?.tab || (options?.focusDocId ? 'assistant' : 'info'));
-      if (options?.focusDocId && detail.documents.some((d) => d.id === options.focusDocId)) {
+      setCaseTab(options?.tab || (options?.focusDocId || options?.focusInbox ? 'assistant' : 'info'));
+      const inboxDoc = options?.focusInbox
+        ? detail.documents.find((doc) => doc.folderPath.startsWith('06_') || doc.needsReview)
+        : undefined;
+      if (inboxDoc) {
+        setSelectedDocId(inboxDoc.id);
+      } else if (options?.focusDocId && detail.documents.some((d) => d.id === options.focusDocId)) {
         setSelectedDocId(options.focusDocId);
       } else {
         setSelectedDocId((prev) =>
@@ -428,7 +433,7 @@ export const App: React.FC = () => {
           storageRoot={settings?.caseStorageRoot || '本机默认案卷目录（~/LitigationHarnessData）'}
           onlyPendingInbox={overviewPendingOnly}
           onOnlyPendingInboxChange={setOverviewPendingOnly}
-          onEnterCase={(id) => loadCaseDetail(id)}
+          onEnterCase={(id, target) => loadCaseDetail(id, { tab: target ? 'assistant' : undefined, focusInbox: target === 'review' })}
           onOpenCreateCase={() => setCreateModalSignal((n) => n + 1)}
           onOpenLocalScan={() => setLocalScanOpen(true)}
           onCreateDemoCase={async () => {

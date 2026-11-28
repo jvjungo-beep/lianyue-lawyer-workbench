@@ -114,6 +114,7 @@ export const CaseInfoPanel: React.FC<{
         <section className="rounded-xl bg-white border border-slate-200 p-5 text-xs space-y-3">
           <div><span className="text-slate-400">我方当事人</span><div className="mt-1 text-slate-800">{profile.ourParties.map((p) => p.name).join('、') || '未填写'}</div></div>
           <div><span className="text-slate-400">对方当事人</span><div className="mt-1 text-slate-800">{profile.opponentParties.map((p) => p.name).join('、') || '未填写'}</div></div>
+          <div><span className="text-slate-400">承办人</span><div className="mt-1 text-slate-800">{profile.attorney || '未指定'}</div></div>
           <div><span className="text-slate-400">材料数量</span><div className="mt-1 text-slate-800">{documentCount} 份</div></div>
           <div><span className="text-slate-400">本地案卷</span><div className="mt-1 font-mono text-slate-600 break-all">{rootPath}</div></div>
           {profile.notes && <div><span className="text-slate-400">办案备注</span><div className="mt-1 whitespace-pre-wrap text-slate-800">{profile.notes}</div></div>}
