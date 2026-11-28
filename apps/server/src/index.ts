@@ -86,6 +86,7 @@ import {
 } from './workflowService.js';
 import { describeActualModel, resolveChatModel } from './modelProvider.js';
 import { parseDeadlineCommand, routeCaseCommand } from './commandRouter.js';
+import { extractCaseProfileFromMaterials } from './caseProfileExtractor.js';
 
 const MIME_BY_EXT: Record<string, string> = {
   '.pdf': 'application/pdf',
@@ -170,6 +171,11 @@ export async function createApp() {
     const updated = updateCaseProfile(req.params.caseId, patch);
     if (!updated) return reply.code(404).send({ error: '案件不存在' });
     return { profile: updated };
+  });
+
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/extract-profile', async (req, reply) => {
+    if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+    return extractCaseProfileFromMaterials(req.params.caseId);
   });
 
   app.delete<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req) => {

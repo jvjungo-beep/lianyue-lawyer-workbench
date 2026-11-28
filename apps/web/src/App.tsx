@@ -492,7 +492,7 @@ export const App: React.FC = () => {
               refreshCasesList();
               notify('已移至本案回收站');
             }}
-            onRevealCaseFolder={() => api.revealCaseFolder(currentCaseId).catch(() => {})}
+            onRevealCaseFolder={() => api.revealCaseFolder(currentCaseId).catch((err) => notify(`打开案件文件夹失败：${err instanceof Error ? err.message : String(err)}`))}
           />
 
           <div className="flex-1 flex flex-col min-w-0 min-h-0">
@@ -512,7 +512,7 @@ export const App: React.FC = () => {
                 </button>
               ))}
             </div>
-            <CaseCommandBar onCommand={handleCaseCommand} />
+            {caseTab !== 'info' && <CaseCommandBar onCommand={handleCaseCommand} />}
             {caseTab === 'assistant' ? (
               <ChatWorkspace
                 caseId={currentCaseId}
@@ -560,7 +560,18 @@ export const App: React.FC = () => {
                 onNotify={notify}
               />
             ) : (
-              <CaseInfoPanel profile={currentProfile} rootPath={currentRootPath} documentCount={documents.length} />
+              <div className="flex-1 min-h-0 flex flex-col">
+                <CaseInfoPanel
+                  profile={currentProfile}
+                  rootPath={currentRootPath}
+                  documentCount={documents.length}
+                  onProfileUpdated={(profile) => {
+                    setCurrentProfile(profile);
+                    refreshCasesList().catch(() => {});
+                  }}
+                />
+                <CaseCommandBar onCommand={handleCaseCommand} placement="bottom" />
+              </div>
             )}
           </div>
 

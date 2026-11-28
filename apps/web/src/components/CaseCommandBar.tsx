@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowUpRight, Loader2 } from 'lucide-react';
 
-export const CaseCommandBar: React.FC<{ onCommand: (text: string) => Promise<void> }> = ({ onCommand }) => {
+export const CaseCommandBar: React.FC<{ onCommand: (text: string) => Promise<void>; placement?: 'top' | 'bottom' }> = ({ onCommand, placement = 'top' }) => {
   const [input, setInput] = useState('');
   const [running, setRunning] = useState(false);
   const submit = async () => {
@@ -16,7 +16,7 @@ export const CaseCommandBar: React.FC<{ onCommand: (text: string) => Promise<voi
     }
   };
   return (
-    <div className="shrink-0 border-b border-slate-200 bg-white px-4 py-2.5">
+    <div className={`shrink-0 ${placement === 'bottom' ? 'border-t' : 'border-b'} border-slate-200 bg-white px-4 py-2.5`}>
       <div className="flex items-center gap-2 rounded-lg border border-slate-300 bg-stone-50 px-3 py-1.5 focus-within:border-slate-600">
         <input
           value={input}

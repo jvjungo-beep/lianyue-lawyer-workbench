@@ -107,10 +107,18 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   return (
     <aside className="folder-sidebar flex w-[278px] shrink-0 select-none flex-col border-r border-[#d7dde7] min-h-0">
       <div className="folder-sidebar-header shrink-0 border-b border-[#e4e7ec] px-4 py-4">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className="text-[13px] font-semibold text-[#17243a]">案卷目录</span>
-          <span className="font-mono text-[10px] text-slate-400">{documents.length} 份材料</span>
+          <button
+            onClick={onRevealCaseFolder}
+            className="flex items-center gap-1 rounded-md border border-[#d7dde7] bg-white px-2 py-1.5 text-[10px] font-medium text-[#334c6d] hover:border-[#a61e3c] hover:text-[#a61e3c] cursor-pointer"
+            title="在访达中打开当前案件文件夹"
+          >
+            <FolderOpen className="h-3 w-3" />
+            打开文件夹
+          </button>
         </div>
+        <div className="mt-1 font-mono text-[10px] text-slate-400">{documents.length} 份材料</div>
         <div className="relative mt-3">
           <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8391a7]" />
           <input

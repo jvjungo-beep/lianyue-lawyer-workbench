@@ -80,6 +80,15 @@ export const api = {
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' }),
   revealCaseFolder: (caseId: string) =>
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}/reveal`, { method: 'POST' }),
+  extractCaseProfile: (caseId: string) =>
+    req<{
+      profile: CaseProfile;
+      updatedFields: Array<'caseNumber' | 'court' | 'causeOfAction' | 'ourParties' | 'opponentParties' | 'thirdParties'>;
+      sourceDocumentCount: number;
+      diskReadCount: number;
+      sources: Array<{ field: string; source: string; quote: string }>;
+      message: string;
+    }>(`/api/cases/${encodeURIComponent(caseId)}/extract-profile`, { method: 'POST' }),
 
   // Documents
   listDocuments: (caseId: string) => req<{ documents: CaseDocument[] }>(`/api/cases/${encodeURIComponent(caseId)}/documents`),
