@@ -6,6 +6,7 @@
 
 | 版本 | 日期 | 摘要 | 文档链接 |
 | :--- | :--- | :--- | :--- |
+| **v0.23** | 2026-11-28 | 修复 GitHub Releases 自动发布工作流 YAML 截断（v0.18 起全部失败）；补提交 fsevents 锁文件、删除案件释放监听、清理启动脚本旧品牌与证据清单日期时区，并修正文档版本索引。 | [HANDOVER_v0.23.md](HANDOVER_v0.23.md) |
 | **v0.22** | 2026-11-28 | 选目录改用工作台内置窗口，告别访达弹窗卡顿；「添加文件夹」支持复选框跨目录一次勾选多个同步文件夹。 | [HANDOVER_v0.22.md](HANDOVER_v0.22.md) |
 | **v0.21** | 2026-11-28 | 修复 942 案件登记后 EMFILE 崩溃/挂死：改用 fsevents 原生递归监听（fd 36）、启动脚本抬高手动上限、watcher 错误捕获。 | [HANDOVER_v0.21.md](HANDOVER_v0.21.md) |
 | **v0.20** | 2026-11-28 | 扫描支持添加多个文件夹合并排查（多个坚果云同步目录），目录名含"结案"自动归类已结案（徽标、登记阶段、报告标注）。 | [HANDOVER_v0.20.md](HANDOVER_v0.20.md) |
@@ -28,7 +29,6 @@
 | **v0.13** | 2026-11-28 | 完善 GitHub 版本可观测性：新增根目录 `CHANGELOG.md` 与 `README.md` 入口、约定 `AGENTS.md` 中文版本号提交与打标规范，并补齐推送 `v0.9`～`v0.13` 全部版本标签。 | [HANDOVER_v0.13.md](HANDOVER_v0.13.md) |
 | **v0.14** | 2026-11-28 | 仓库主页直接展示全量 14 个版本的 Release 记录表，并新增 `.github/workflows/auto-release.yml` 自动为推送的 `v*` 标签生成 GitHub Releases（含回填 `v0.9`～`v0.14`）。 | [HANDOVER_v0.14.md](HANDOVER_v0.14.md) |
 | **v0.15** | 2026-11-28 | 设置页 API Key 醒目置顶并自动沿用至视觉与 OCR，案件总览放大拖入材料窗口，扫描 PDF 默认由视觉模型识读前两页给出归档建议（不强制整份 OCR）；全仓构建及 39/39 测试通过。 | [HANDOVER_v0.15.md](HANDOVER_v0.15.md) |
-| **v0.13** | 2026-11-28 | 解除 `/Volumes/external 4t` 外置盘硬依赖（未挂载自动回退至 `~/LitigationHarnessData`），全新电脑无 `.env` 默认预设律所外网 Qwen，并打通 Qwen 与 MinerU 单 Key 共用及未配置 Key 引导条；全量构建与 37/37 测试通过。 | [HANDOVER_v0.13.md](HANDOVER_v0.13.md) |
 
 ## 新版交接文档编写模板（后续 Agent 请遵循）
 
