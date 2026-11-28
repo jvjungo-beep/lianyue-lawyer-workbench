@@ -124,6 +124,8 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
       // 弹窗不可用时静默降级到内置目录浏览
     }
     await handlePickFolder();
+    // 无论选定、取消还是降级浏览，都必须复位转圈状态，否则扫描按钮会被永久禁用
+    setPickingFolder(false);
   };
 
   const handleStartScan = async () => {

@@ -29,6 +29,10 @@ v0.18 发布后用户反馈「一键 AI 扫描」点击无任何反应。实测�
 - 已验证响应头正确（首页 no-cache、资源 immutable），目录接口 200。
 - 用户侧需对旧标签页执行一次强制刷新（Cmd+Shift+R）即可加载新前端。
 
+## 追加修复：选目录后转圈不停、扫描按钮永久禁用（同日第三轮）
+
+第一轮接线时 `handleSelectFolder` 遗漏了转圈状态复位：访达选定目录后提前 `return`，`pickingFolder` 一直为 `true`，导致「选择文件夹」按钮无限转圈、「一键 AI 扫描」因 `disabled` 条件含 `pickingFolder` 而永久无响应。已在函数末尾统一复位（覆盖选定 / 取消 / 降级浏览全部分支），重建前端验证线上引用新包。教训：该按钮的 `disabled` 与转圈共用同一状态，任何提前返回分支都必须复位。
+
 ## 接口变更
 
 - `POST /api/scan/pick-folder` 语义不变：返回 `{ path, cancelled }`；取消返回 `path: null, cancelled: true`；失败返回 500 及错误详情。非 darwin 平台返回 400 提示。
