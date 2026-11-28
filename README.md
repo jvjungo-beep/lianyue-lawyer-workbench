@@ -4,11 +4,12 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.24`** · 累计迭代：**24 个版本**（`v0.1` → `v0.24`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.25`** · 累计迭代：**25 个版本**（`v0.1` → `v0.25`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
-| **v0.24（待发布）** | 2026-11-28 | Releases 发布说明携带本版完整正文与全量历史版本索引，历史版本页同步刷新 | [HANDOVER_v0.24.md](docs/handover/HANDOVER_v0.24.md) |
+| **v0.25（待发布）** | 2026-11-28 | 修复发布标题误取提交信息：显式拉取注解标签对象，正文剥离「待发布」标记 | [HANDOVER_v0.25.md](docs/handover/HANDOVER_v0.25.md) |
+| [**v0.24**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.24) | 2026-11-28 | Releases 发布说明携带本版完整正文与全量历史版本索引，历史版本页同步刷新 | [HANDOVER_v0.24.md](docs/handover/HANDOVER_v0.24.md) |
 | [**v0.23**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.23) | 2026-11-28 | 修复 GitHub Releases 自动发布（YAML 截断致 v0.18 起全部失败）；补提交 fsevents 锁文件、案件删除释放监听、清理旧品牌与日期时区 | [HANDOVER_v0.23.md](docs/handover/HANDOVER_v0.23.md) |
 | [**v0.22**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.22) | 2026-11-28 | 内置目录选择窗口替代访达弹窗（解决卡顿），添加文件夹支持复选框一次多选 | [HANDOVER_v0.22.md](docs/handover/HANDOVER_v0.22.md) |
 | [**v0.21**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.21) | 2026-11-28 | 修复批量登记后 EMFILE 崩溃：fsevents 原生监听（942 案 fd 仅 36）、启动脚本抬高 fd 上限 | [HANDOVER_v0.21.md](docs/handover/HANDOVER_v0.21.md) |

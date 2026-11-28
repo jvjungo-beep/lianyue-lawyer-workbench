@@ -6,7 +6,11 @@
 
 ---
 
-## v0.24（2026-11-28，待发布）
+## v0.25（2026-11-28，待发布）
+
+修复发布标题与正文取错来源的问题：`actions/checkout` 在标签触发时只带轻量引用，runner 内没有注解标签对象，`%(contents)` 退化为提交信息（导致 `v0.23`、`v0.24` 标题显示成提交摘要）。工作流新增「Fetch annotated tag objects」步骤显式拉取全量标签对象，并从发布正文中剥离标题里的「待发布」标记。详见 [v0.25 交接文档](docs/handover/HANDOVER_v0.25.md)。
+
+## v0.24（2026-11-28）
 
 GitHub Releases 发布说明升级为「本版完整正文 + 全量历史版本索引」：工作流从 `CHANGELOG.md` 自动抽取对应版本段落，并在每个 Release 附上截至当前的全部版本记录表（版本号、发布日期、修改内容），同时对已存在的 Release 执行 `gh release edit` 刷新，确保历史修改内容始终可见。标题也统一清洗为 `vX.Y 中文摘要`。详见 [v0.24 交接文档](docs/handover/HANDOVER_v0.24.md)。
 
