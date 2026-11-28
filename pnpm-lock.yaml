@@ -49,6 +49,9 @@ importers:
       fflate:
         specifier: 0.8.3
         version: 0.8.3
+      fsevents:
+        specifier: ^2.3.3
+        version: 2.3.3
       mammoth:
         specifier: ^1.9.0
         version: 1.13.0
@@ -11672,8 +11675,7 @@ snapshots:
 
   fresh@2.0.0: {}
 
-  fsevents@2.3.3:
-    optional: true
+  fsevents@2.3.3: {}
 
   function-bind@1.1.2: {}
 
