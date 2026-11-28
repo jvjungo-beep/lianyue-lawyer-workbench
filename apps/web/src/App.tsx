@@ -24,6 +24,7 @@ import { CaseCommandBar } from './components/CaseCommandBar';
 
 export const App: React.FC = () => {
   const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks'>('today');
+  const [overviewPendingOnly, setOverviewPendingOnly] = useState(false);
   const [caseTab, setCaseTab] = useState<'assistant' | 'deadlines' | 'artifacts' | 'info'>('info');
   const [deadlineCommandRequest, setDeadlineCommandRequest] = useState<{ text: string; nonce: number }>();
   const [settings, setSettings] = useState<RuntimeSettingsPublic | null>(null);
@@ -74,25 +75,31 @@ export const App: React.FC = () => {
     return res.cases;
   }, []);
 
-  const loadCaseDetail = useCallback(async (caseId: string, focusDocId?: string) => {
-    const [detail, chat] = await Promise.all([api.getCase(caseId), api.listMessages(caseId)]);
-    setCurrentCaseId(caseId);
-    setCurrentProfile(detail.profile);
-    setCurrentRootPath(detail.rootPath);
-    setDocuments(detail.documents);
-    setMessages(chat.messages);
-    setModifiedDocId(null);
-    setViewMode('case');
-    setCaseTab(focusDocId ? 'assistant' : 'info');
-    if (focusDocId && detail.documents.some((d) => d.id === focusDocId)) {
-      setSelectedDocId(focusDocId);
-    } else {
-      setSelectedDocId((prev) =>
-        detail.documents.some((d) => d.id === prev) ? prev : detail.documents[0]?.id || null
-      );
-    }
-    setPreviewPage(1);
-  }, []);
+  const loadCaseDetail = useCallback(
+    async (
+      caseId: string,
+      options?: { focusDocId?: string; tab?: 'assistant' | 'deadlines' | 'artifacts' | 'info' }
+    ) => {
+      const [detail, chat] = await Promise.all([api.getCase(caseId), api.listMessages(caseId)]);
+      setCurrentCaseId(caseId);
+      setCurrentProfile(detail.profile);
+      setCurrentRootPath(detail.rootPath);
+      setDocuments(detail.documents);
+      setMessages(chat.messages);
+      setModifiedDocId(null);
+      setViewMode('case');
+      setCaseTab(options?.tab || (options?.focusDocId ? 'assistant' : 'info'));
+      if (options?.focusDocId && detail.documents.some((d) => d.id === options.focusDocId)) {
+        setSelectedDocId(options.focusDocId);
+      } else {
+        setSelectedDocId((prev) =>
+          detail.documents.some((d) => d.id === prev) ? prev : detail.documents[0]?.id || null
+        );
+      }
+      setPreviewPage(1);
+    },
+    []
+  );
 
   // Initial load: land on Overview page (so user sees all cases & global intake immediately)
   useEffect(() => {
@@ -339,6 +346,7 @@ export const App: React.FC = () => {
         createModalSignal={createModalSignal}
         onGoOverview={() => {
           refreshCasesList().catch(() => {});
+          setOverviewPendingOnly(false);
           setViewMode('overview');
         }}
         onOpenGlobalIntake={() => openGlobalIntake({ mode: 'auto' })}
@@ -359,7 +367,10 @@ export const App: React.FC = () => {
       <GlobalNav
         viewMode={viewMode}
         onToday={() => setViewMode('today')}
-        onCases={() => setViewMode('overview')}
+        onCases={() => {
+          setOverviewPendingOnly(false);
+          setViewMode('overview');
+        }}
         onIntake={() => openGlobalIntake({ mode: 'auto' })}
         onTasks={() => setViewMode('tasks')}
       />
@@ -367,18 +378,27 @@ export const App: React.FC = () => {
       {viewMode === 'today' ? (
         <TodayDashboard
           cases={cases}
-          onEnterCase={(id) => loadCaseDetail(id)}
+          onEnterCase={(id, tab) => loadCaseDetail(id, { tab })}
           onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
+          onOpenPendingCases={() => {
+            setOverviewPendingOnly(true);
+            setViewMode('overview');
+          }}
           onOpenTasks={() => setViewMode('tasks')}
-          onOpenCases={() => setViewMode('overview')}
+          onOpenCases={() => {
+            setOverviewPendingOnly(false);
+            setViewMode('overview');
+          }}
         />
       ) : viewMode === 'tasks' ? (
-        <TaskCenter cases={cases} onEnterCase={(id) => loadCaseDetail(id)} />
+        <TaskCenter cases={cases} onEnterCase={(id) => loadCaseDetail(id, { tab: 'assistant' })} />
       ) : viewMode === 'overview' || !currentCaseId || !currentProfile ? (
         <CasesOverview
           loading={!settings}
           cases={cases}
           storageRoot={settings?.caseStorageRoot || '/Volumes/external 4t/自研harness'}
+          onlyPendingInbox={overviewPendingOnly}
+          onOnlyPendingInboxChange={setOverviewPendingOnly}
           onEnterCase={(id) => loadCaseDetail(id)}
           onOpenCreateCase={() => setCreateModalSignal((n) => n + 1)}
           onCreateDemoCase={async () => {
@@ -545,7 +565,7 @@ export const App: React.FC = () => {
             await loadCaseDetail(currentCaseId);
           }
         }}
-        onJumpToCase={(caseId, docId) => loadCaseDetail(caseId, docId)}
+        onJumpToCase={(caseId, docId) => loadCaseDetail(caseId, { focusDocId: docId })}
         onNotify={notify}
       />
 

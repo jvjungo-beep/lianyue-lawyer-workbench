@@ -110,11 +110,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
             : it.extractedCaseNumber || it.docType || '新诉讼案件');
 
         next[it.intakeId] = {
-          caseSelection: it.matchedCaseId
-            ? it.matchedCaseId
-            : it.suggestedNewCase || it.extractedCaseNumber || it.extractedParties.length > 0
-              ? CREATE_NEW_SENTINEL
-              : '',
+          caseSelection: it.matchedCaseId ? it.matchedCaseId : '',
           targetFolderPath: it.targetFolderPath,
           fileName: it.suggestedFileName,
           newCaseName: defaultNewName,
@@ -177,7 +173,9 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const handleCommitAll = async () => {
     const validStaged = stagedItems.filter((it) => it.status === 'staged');
     if (validStaged.length === 0) return;
-    const unassigned = validStaged.filter((it) => !(overrides[it.intakeId]?.caseSelection || it.matchedCaseId));
+    const getSelection = (it: IntakeStagedItem) =>
+      overrides[it.intakeId] !== undefined ? overrides[it.intakeId].caseSelection : it.matchedCaseId || '';
+    const unassigned = validStaged.filter((it) => !getSelection(it));
     if (unassigned.length > 0) {
       onNotify(`还有 ${unassigned.length} 份材料未明确选择案件，系统不会默认放入任何案件`);
       return;
@@ -185,7 +183,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
 
     const assignments = validStaged.map((it) => {
       const ov = overrides[it.intakeId];
-      const selection = ov?.caseSelection || it.matchedCaseId || CREATE_NEW_SENTINEL;
+      const selection = getSelection(it);
       if (selection === CREATE_NEW_SENTINEL) {
         const createNewCase: SuggestedNewCaseInfo = {
           caseName: ov?.newCaseName?.trim() || it.suggestedNewCase?.caseName || '新建诉讼案件',
@@ -411,6 +409,25 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                                 }))
                               }
                             />
+                            {!ov?.caseSelection && (
+                              <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-700">
+                                <span>未确认案件：请选择已有案件或明确新建，避免跨案误归档</span>
+                                {(it.suggestedNewCase || it.extractedCaseNumber || it.extractedParties.length > 0) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setOverrides((prev) => ({
+                                        ...prev,
+                                        [it.intakeId]: { ...ov, caseSelection: CREATE_NEW_SENTINEL }
+                                      }))
+                                    }
+                                    className="font-medium text-blue-700 hover:underline cursor-pointer"
+                                  >
+                                    按此材料新建案件
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
 
                           <div>

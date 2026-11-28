@@ -18,6 +18,8 @@ interface CasesOverviewProps {
   loading?: boolean;
   cases: CaseSummary[];
   storageRoot: string;
+  onlyPendingInbox?: boolean;
+  onOnlyPendingInboxChange?: (val: boolean) => void;
   onEnterCase: (caseId: string) => void;
   onOpenCreateCase: () => void;
   onCreateDemoCase: () => Promise<void>;
@@ -38,6 +40,8 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
   loading = false,
   cases,
   storageRoot,
+  onlyPendingInbox: controlledOnlyPendingInbox,
+  onOnlyPendingInboxChange,
   onEnterCase,
   onOpenCreateCase,
   onCreateDemoCase,
@@ -46,7 +50,9 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
   onDeleteCase
 }) => {
   const [search, setSearch] = useState('');
-  const [onlyPendingInbox, setOnlyPendingInbox] = useState(false);
+  const [internalOnlyPendingInbox, setInternalOnlyPendingInbox] = useState(false);
+  const onlyPendingInbox = controlledOnlyPendingInbox ?? internalOnlyPendingInbox;
+  const setOnlyPendingInbox = onOnlyPendingInboxChange ?? setInternalOnlyPendingInbox;
   const [dragOverCaseId, setDragOverCaseId] = useState<string | null>(null);
 
   const filtered = useMemo(() => {

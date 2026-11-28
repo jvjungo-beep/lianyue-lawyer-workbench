@@ -14,10 +14,16 @@ export const SearchableCaseSelect: React.FC<SearchableCaseSelectProps> = ({ case
   const [query, setQuery] = useState('');
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const selected = cases.find((c) => c.id === value);
+  const isCreateSelected = value === createValue;
+  const displayLabel = selected
+    ? `${selected.name}${selected.caseNumber ? ` ${selected.caseNumber}` : ''}`
+    : isCreateSelected
+      ? '以此材料新建案件'
+      : '';
 
   useEffect(() => {
-    setQuery(selected ? `${selected.name}${selected.caseNumber ? ` ${selected.caseNumber}` : ''}` : value === createValue ? '以此材料新建案件' : '');
-  }, [value, selected, createValue]);
+    setQuery(displayLabel);
+  }, [displayLabel]);
 
   useEffect(() => () => {
     if (blurTimer.current) clearTimeout(blurTimer.current);
@@ -25,9 +31,9 @@ export const SearchableCaseSelect: React.FC<SearchableCaseSelectProps> = ({ case
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q || selected) return cases;
+    if (!q || selected || isCreateSelected) return cases;
     return cases.filter((c) => `${c.name} ${c.caseNumber} ${c.court}`.toLowerCase().includes(q));
-  }, [cases, query, selected]);
+  }, [cases, query, selected, isCreateSelected]);
 
   const choose = (next: string) => {
     onChange(next);
@@ -47,7 +53,7 @@ export const SearchableCaseSelect: React.FC<SearchableCaseSelectProps> = ({ case
           onFocus={() => {
             if (blurTimer.current) clearTimeout(blurTimer.current);
             setOpen(true);
-            if (selected) setQuery('');
+            if (selected || isCreateSelected) setQuery('');
           }}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -57,7 +63,7 @@ export const SearchableCaseSelect: React.FC<SearchableCaseSelectProps> = ({ case
           onBlur={() => {
             blurTimer.current = setTimeout(() => {
               setOpen(false);
-              setQuery(selected ? `${selected.name}${selected.caseNumber ? ` ${selected.caseNumber}` : ''}` : value === createValue ? '以此材料新建案件' : '');
+              setQuery(displayLabel);
             }, 120);
           }}
           className="w-full min-w-0 px-2 py-2 text-xs outline-none"

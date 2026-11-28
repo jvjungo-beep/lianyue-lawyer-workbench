@@ -5,8 +5,9 @@ import { api } from '../api';
 
 interface TodayDashboardProps {
   cases: CaseSummary[];
-  onEnterCase: (caseId: string) => void;
+  onEnterCase: (caseId: string, tab?: 'assistant' | 'deadlines' | 'artifacts' | 'info') => void;
   onOpenIntake: () => void;
+  onOpenPendingCases: () => void;
   onOpenTasks: () => void;
   onOpenCases: () => void;
 }
@@ -15,6 +16,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   cases,
   onEnterCase,
   onOpenIntake,
+  onOpenPendingCases,
   onOpenTasks,
   onOpenCases
 }) => {
@@ -36,11 +38,38 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   };
   useEffect(() => { void load(); }, []);
 
+  const allDeadlines = [...(data?.overdueItems || []), ...(data?.upcomingDeadlines || [])];
+  const hearingsByDate = new Map<string, typeof allDeadlines>();
+  for (const d of allDeadlines) {
+    if (d.eventType.includes('开庭') || d.title.includes('开庭')) {
+      const list = hearingsByDate.get(d.eventDate) || [];
+      list.push(d);
+      hearingsByDate.set(d.eventDate, list);
+    }
+  }
+  const firstConflict = Array.from(hearingsByDate.values()).find((list) => list.length > 1)?.[0];
+  const scrollToDeadlines = () => document.getElementById('today-deadlines')?.scrollIntoView({ behavior: 'smooth' });
+
   const cards = [
     { label: '在册案件', value: data?.totalCases ?? 0, icon: CalendarClock, action: onOpenCases },
-    { label: '待确认材料', value: data?.pendingDocuments ?? 0, icon: Inbox, action: onOpenIntake },
-    { label: '逾期／待回填', value: data?.overdueDeadlines ?? 0, icon: FileWarning, action: onOpenCases },
-    { label: '同日开庭冲突', value: data?.conflictDays ?? 0, icon: AlertTriangle, action: onOpenCases }
+    {
+      label: '待确认材料',
+      value: data?.pendingDocuments ?? 0,
+      icon: Inbox,
+      action: (data?.pendingDocuments ?? 0) > 0 ? onOpenPendingCases : onOpenIntake
+    },
+    {
+      label: '逾期／待回填',
+      value: data?.overdueDeadlines ?? 0,
+      icon: FileWarning,
+      action: data?.overdueItems[0] ? () => onEnterCase(data.overdueItems[0].caseId, 'deadlines') : scrollToDeadlines
+    },
+    {
+      label: '同日开庭冲突',
+      value: data?.conflictDays ?? 0,
+      icon: AlertTriangle,
+      action: firstConflict ? () => onEnterCase(firstConflict.caseId, 'deadlines') : scrollToDeadlines
+    }
   ];
 
   return (
@@ -79,14 +108,14 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         </div>
 
         <div className="mt-6 grid grid-cols-1 gap-4 xl:grid-cols-3">
-          <section className="overflow-hidden rounded-lg border border-[#e0e4ea] bg-white xl:col-span-2">
+          <section id="today-deadlines" className="overflow-hidden rounded-lg border border-[#e0e4ea] bg-white xl:col-span-2">
             <div className="flex items-center justify-between border-b border-[#edf0f3] px-4 py-3">
               <h2 className="text-[13px] font-semibold text-[#17243a]">节点与期限</h2>
               <span className="font-mono text-[10px] text-slate-400">{data?.today}</span>
             </div>
             <div className="divide-y divide-[#edf0f3]">
               {[...(data?.overdueItems || []), ...(data?.upcomingDeadlines || [])].map((d) => (
-                <button key={d.id} onClick={() => onEnterCase(d.caseId)} className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#fafbfc] cursor-pointer">
+                <button key={d.id} onClick={() => onEnterCase(d.caseId, 'deadlines')} className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#fafbfc] cursor-pointer">
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${d.eventDate < (data?.today || '') ? 'bg-[#b42343]' : 'bg-[#536b8a]'}`} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-xs font-medium text-slate-800">{d.title}</div>
@@ -109,7 +138,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             </div>
             <div className="divide-y divide-[#edf0f3]">
               {(data?.recentTasks || []).slice(0, 8).map((task) => (
-                <button key={task.id} onClick={() => onEnterCase(task.caseId)} className="w-full px-4 py-3.5 text-left hover:bg-[#fafbfc] cursor-pointer">
+                <button key={task.id} onClick={() => onEnterCase(task.caseId, 'assistant')} className="w-full px-4 py-3.5 text-left hover:bg-[#fafbfc] cursor-pointer">
                   <div className="truncate text-xs text-slate-800">{task.title}</div>
                   <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
                     <span className="truncate">{caseMap.get(task.caseId) || '当前案件'}</span>
