@@ -65,6 +65,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     if (preset) {
       setChatModel(preset.model);
       setChatBaseUrl(preset.openAIBaseUrl);
+      return;
+    }
+    if (provider === 'deepseek') {
+      setChatModel(settings?.chatProvider === 'deepseek' && settings.chatModel ? settings.chatModel : 'deepseek-flash');
+      setChatBaseUrl(settings?.chatProvider === 'deepseek' && settings.chatBaseUrl ? settings.chatBaseUrl : 'https://api.deepseek.com');
+      return;
+    }
+    if (isLawFirmModelProvider(chatProvider) || LAW_FIRM_MODEL_PRESETS.some((p) => p.openAIBaseUrl === chatBaseUrl)) {
+      setChatModel(settings?.chatProvider === 'openai-compatible' ? settings.chatModel : '');
+      setChatBaseUrl(settings?.chatProvider === 'openai-compatible' ? settings.chatBaseUrl : '');
     }
   };
 
@@ -74,6 +84,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     if (preset) {
       setVisionModel(preset.model);
       setVisionBaseUrl(preset.openAIBaseUrl);
+      return;
+    }
+    if (provider === 'deepseek') {
+      setVisionModel(settings?.visionProvider === 'deepseek' && settings.visionModel ? settings.visionModel : 'deepseek-flash');
+      setVisionBaseUrl(settings?.visionProvider === 'deepseek' && settings.visionBaseUrl ? settings.visionBaseUrl : 'https://api.deepseek.com');
+      return;
+    }
+    if (isLawFirmModelProvider(visionProvider) || LAW_FIRM_MODEL_PRESETS.some((p) => p.openAIBaseUrl === visionBaseUrl)) {
+      setVisionModel(settings?.visionProvider === 'openai-compatible' ? settings.visionModel : '');
+      setVisionBaseUrl(settings?.visionProvider === 'openai-compatible' ? settings.visionBaseUrl : '');
     }
   };
 

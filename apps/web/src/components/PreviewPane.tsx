@@ -48,6 +48,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [zoom, setZoom] = useState(1.1);
   const [rotation, setRotation] = useState(0);
   const [pdfPageTotal, setPdfPageTotal] = useState<number>(1);
+  const [pdfRenderVersion, setPdfRenderVersion] = useState<number>(0);
+  const [docxRenderVersion, setDocxRenderVersion] = useState<number>(0);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [flashActive, setFlashActive] = useState(false);
 
@@ -124,6 +126,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           ignoreHeight: false,
           breakPages: true
         });
+        if (!cancelled) setDocxRenderVersion((v) => v + 1);
       })
       .catch((err) => {
         if (!cancelled) setRenderError(err instanceof Error ? err.message : String(err));
@@ -133,6 +136,15 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       cancelled = true;
     };
   }, [doc?.id, doc?.updatedAt, isDocx, viewMode]);
+
+  // Scroll DOCX preview to the requested page section when clicking citation or paging
+  useEffect(() => {
+    if (!isDocx || viewMode !== 'native' || !docxContainerRef.current) return;
+    const sections = docxContainerRef.current.querySelectorAll<HTMLElement>('section.docx');
+    if (!sections.length) return;
+    const idx = Math.max(0, Math.min(targetPage - 1, sections.length - 1));
+    sections[idx]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [isDocx, viewMode, targetPage, highlightToken, docxRenderVersion]);
 
   // Load PDF document once per doc
   useEffect(() => {
@@ -151,6 +163,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         }
         pdfDocRef.current = pdf;
         setPdfPageTotal(pdf.numPages);
+        setPdfRenderVersion((v) => v + 1);
       })
       .catch((err) => {
         if (!cancelled) setRenderError(`PDF 加载失败：${err instanceof Error ? err.message : String(err)}`);
@@ -171,6 +184,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (!pdf || !canvas) return;
 
     let cancelled = false;
+    let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
     const safePage = Math.max(1, Math.min(targetPage, pdf.numPages));
     pdf
       .getPage(safePage)
@@ -181,14 +195,16 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         canvas.height = viewport.height;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
-        return page.render({ canvasContext: ctx, viewport, canvas }).promise;
+        renderTask = page.render({ canvasContext: ctx, viewport, canvas });
+        return renderTask.promise;
       })
       .catch(() => {});
 
     return () => {
       cancelled = true;
+      renderTask?.cancel?.();
     };
-  }, [doc?.id, isPdf, viewMode, targetPage, zoom, rotation, pdfPageTotal]);
+  }, [doc?.id, isPdf, viewMode, targetPage, zoom, rotation, pdfPageTotal, pdfRenderVersion]);
 
   const totalPages = isPdf ? pdfPageTotal : Math.max(doc?.pageCount || 1, pages.length || 1);
   const currentPage = pages.find((p) => p.pageNumber === targetPage) || pages[0];
