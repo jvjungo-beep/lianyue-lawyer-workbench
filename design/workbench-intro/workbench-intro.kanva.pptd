@@ -1,0 +1,26 @@
+version: v2
+title: 连月律师工作台 · 功能说明
+size: [960, 1440]
+customFonts:
+  - family: 思源宋体
+    src: "https://statics.kimi.ai/neo-design-static/p-font/思源宋体.ttf"
+theme:
+  colors:
+    paper: "#FBF9F5"
+    ink: "#201C18"
+    red: "#9E2B25"
+    redTint: "#F4E5E2"
+    redHl: "#F0D8D4"
+    hairline: "#DAD3C7"
+    muted: "#6F675C"
+    faint: "#9A9083"
+    panel: "#FFFFFF"
+    topbar: "#F3EFE9"
+    frame: "#C9C0B2"
+    simline: "#E3DCCF"
+    chat: "#EFEBE2"
+    softbox: "#F7F4EE"
+    dark: "#221E1A"
+    darkText: "#DDD5C7"
+pages:
+  - pages/1_main.page

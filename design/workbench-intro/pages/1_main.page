@@ -1,0 +1,861 @@
+pageType: content
+background:
+  type: solid
+  color: "$paper"
+elements:
+  # ===== Header =====
+  - elementId: logo-rect
+    elementType: shape
+    bounds: [64, 60, 56, 56]
+    shapeName: rect
+    fill: {type: solid, color: "$red"}
+  - elementId: logo-icon
+    elementType: icon
+    bounds: [78, 74, 28, 28]
+    iconName: "fas:scale-balanced"
+    fill: {type: solid, color: "#FFFFFF"}
+  - elementId: wordmark
+    elementType: text
+    bounds: [136, 60, 420, 44]
+    content:
+      fontFamily: 思源宋体
+      fontSize: 36
+      bold: true
+      color: "$ink"
+      align: [left, middle]
+      wrap: false
+      text: 连月律师工作台
+  - elementId: wordmark-sub
+    elementType: text
+    bounds: [136, 110, 560, 18]
+    content:
+      fontSize: 11
+      color: "$muted"
+      letterSpacing: 2
+      align: [left, middle]
+      wrap: false
+      text: LIANYUE LAWYER WORKBENCH · 自研诉讼办案智能体
+  - elementId: positioning
+    elementType: text
+    bounds: [64, 166, 720, 26]
+    content:
+      fontSize: 15.5
+      color: "$ink"
+      align: [left, middle]
+      wrap: false
+      text: 案卷仍在您的硬盘里，访达照常打开；材料识别、归档防错、节点与成果跟进，由工作台完成。
+  - elementId: meta
+    elementType: text
+    bounds: [656, 66, 240, 16]
+    content:
+      fontSize: 11
+      color: "$muted"
+      align: [right, middle]
+      wrap: false
+      text: v0.9 · 2026-11
+  - elementId: header-rule
+    elementType: shape
+    bounds: [64, 214, 832, 1]
+    shapeName: rect
+    fill: {type: solid, color: "$hairline"}
+
+  # ===== Section 01: workflow =====
+  - elementId: s1-label
+    elementType: text
+    bounds: [64, 244, 600, 28]
+    content:
+      fontSize: 18
+      bold: true
+      align: [left, middle]
+      wrap: false
+      text: |
+        <p><span style="color:$red; font-family:思源宋体">01</span><span style="color:$ink">  材料的一天：从丢进来到归好档</span></p>
+  - elementId: flow-line
+    elementType: shape
+    bounds: [139, 323, 680, 2]
+    shapeName: rect
+    fill: {type: solid, color: "$hairline"}
+  - elementId: st1-circle
+    elementType: shape
+    bounds: [111, 296, 56, 56]
+    shapeName: ellipse
+    fill: {type: solid, color: "$redTint"}
+  - elementId: st1-icon
+    elementType: icon
+    bounds: [129, 314, 20, 20]
+    iconName: "fas:inbox"
+    fill: {type: solid, color: "$red"}
+  - elementId: st1-num
+    elementType: text
+    bounds: [64, 368, 150, 24]
+    content:
+      fontFamily: 思源宋体
+      fontSize: 20
+      bold: true
+      color: "$red"
+      align: [center, middle]
+      wrap: false
+      text: "1"
+  - elementId: st1-title
+    elementType: text
+    bounds: [64, 396, 150, 20]
+    content:
+      fontSize: 14.5
+      bold: true
+      color: "$ink"
+      align: [center, middle]
+      wrap: false
+      text: 丢进收件箱
+  - elementId: st1-cap
+    elementType: text
+    bounds: [64, 420, 150, 50]
+    content:
+      fontSize: 11
+      color: "$muted"
+      lineHeight: 1.5
+      align: [center, top]
+      text: 拖入文件、微信截图，先暂存、再识别
+  - elementId: st2-circle
+    elementType: shape
+    bounds: [281, 296, 56, 56]
+    shapeName: ellipse
+    fill: {type: solid, color: "$redTint"}
+  - elementId: st2-icon
+    elementType: icon
+    bounds: [299, 314, 20, 20]
+    iconName: "fas:magnifying-glass"
+    fill: {type: solid, color: "$red"}
+  - elementId: st2-num
+    elementType: text
+    bounds: [234, 368, 150, 24]
+    content:
+      fontFamily: 思源宋体
+      fontSize: 20
+      bold: true
+      color: "$red"
+      align: [center, middle]
+      wrap: false
+      text: "2"
+  - elementId: st2-title
+    elementType: text
+    bounds: [234, 396, 150, 20]
+    content:
+      fontSize: 14.5
+      bold: true
+      color: "$ink"
+      align: [center, middle]
+      wrap: false
+      text: AI 先读一遍
+  - elementId: st2-cap
+    elementType: text
+    bounds: [234, 420, 150, 50]
+    content:
+      fontSize: 11
+      color: "$muted"
+      lineHeight: 1.5
+      align: [center, top]
+      text: 自动识别案号、当事人与材料类型
+  - elementId: st3-circle
+    elementType: shape
+    bounds: [451, 296, 56, 56]
+    shapeName: ellipse
+    fill: {type: solid, color: "$redTint"}
+  - elementId: st3-icon
+    elementType: icon
+    bounds: [469, 314, 20, 20]
+    iconName: "fas:user-check"
+    fill: {type: solid, color: "$red"}
+  - elementId: st3-num
+    elementType: text
+    bounds: [404, 368, 150, 24]
+    content:
+      fontFamily: 思源宋体
+      fontSize: 20
+      bold: true
+      color: "$red"
+      align: [center, middle]
+      wrap: false
+      text: "3"
+  - elementId: st3-title
+    elementType: text
+    bounds: [404, 396, 150, 20]
+    content:
+      fontSize: 14.5
+      bold: true
+      color: "$ink"
+      align: [center, middle]
+      wrap: false
+      text: 律师确认
+  - elementId: st3-cap
+    elementType: text
+    bounds: [404, 420, 150, 50]
+    content:
+      fontSize: 11
+      color: "$muted"
+      lineHeight: 1.5
+      align: [center, top]
+      text: 多案命中时不擅自归档，确认后才投递
+  - elementId: st4-circle
+    elementType: shape
+    bounds: [621, 296, 56, 56]
+    shapeName: ellipse
+    fill: {type: solid, color: "$redTint"}
+  - elementId: st4-icon
+    elementType: icon
+    bounds: [639, 314, 20, 20]
+    iconName: "fas:folder-tree"
+    fill: {type: solid, color: "$red"}
+  - elementId: st4-num
+    elementType: text
+    bounds: [574, 368, 150, 24]
+    content:
+      fontFamily: 思源宋体
+      fontSize: 20
+      bold: true
+      color: "$red"
+      align: [center, middle]
+      wrap: false
+      text: "4"
+  - elementId: st4-title
+    elementType: text
+    bounds: [574, 396, 150, 20]
+    content:
+      fontSize: 14.5
+      bold: true
+      color: "$ink"
+      align: [center, middle]
+      wrap: false
+      text: 落入案件目录
+  - elementId: st4-cap
+    elementType: text
+    bounds: [574, 420, 150, 50]
+    content:
+      fontSize: 11
+      color: "$muted"
+      lineHeight: 1.5
+      align: [center, top]
+      text: 写进真实本地文件夹，访达直接可见
+  - elementId: st5-circle
+    elementType: shape
+    bounds: [791, 296, 56, 56]
+    shapeName: ellipse
+    fill: {type: solid, color: "$redTint"}
+  - elementId: st5-icon
+    elementType: icon
+    bounds: [809, 314, 20, 20]
+    iconName: "fas:list-check"
+    fill: {type: solid, color: "$red"}
+  - elementId: st5-num
+    elementType: text
+    bounds: [744, 368, 150, 24]
+    content:
+      fontFamily: 思源宋体
+      fontSize: 20
+      bold: true
+      color: "$red"
+      align: [center, middle]
+      wrap: false
+      text: "5"
+  - elementId: st5-title
+    elementType: text
+    bounds: [744, 396, 150, 20]
+    content:
+      fontSize: 14.5
+      bold: true
+      color: "$ink"
+      align: [center, middle]
+      wrap: false
+      text: 节点与成果
+  - elementId: st5-cap
+    elementType: text
+    bounds: [744, 420, 150, 50]
+    content:
+      fontSize: 11
+      color: "$muted"
+      lineHeight: 1.5
+      align: [center, top]
+      text: 开庭、举证自动提醒，办结归集成果
+
+  # ===== Section 02: workbench wireframe =====
+  - elementId: s2-label
+    elementType: text
+    bounds: [64, 530, 600, 28]
+    content:
+      fontSize: 18
+      bold: true
+      align: [left, middle]
+      wrap: false
+      text: |
+        <p><span style="color:$red; font-family:思源宋体">02</span><span style="color:$ink">  打开软件：三栏工作台</span></p>
+  - elementId: wf-frame
+    elementType: shape
+    bounds: [64, 570, 832, 320]
+    shapeName: rect
+    fill: {type: solid, color: "$panel"}
+    border: {style: solid, width: 1, color: "$frame"}
+  - elementId: wf-topbar
+    elementType: shape
+    bounds: [64, 570, 832, 42]
+    shapeName: rect
+    fill: {type: solid, color: "$topbar"}
+  - elementId: wf-topdivider
+    elementType: shape
+    bounds: [64, 612, 832, 1]
+    shapeName: rect
+    fill: {type: solid, color: "$hairline"}
+  - elementId: nav1
+    elementType: text
+    bounds: [88, 570, 48, 42]
+    content:
+      fontSize: 13
+      bold: true
+      color: "$red"
+      align: [center, middle]
+      wrap: false
+      text: 今日
+  - elementId: nav1-underline
+    elementType: shape
+    bounds: [94, 605, 36, 3]
+    shapeName: rect
+    fill: {type: solid, color: "$red"}
+  - elementId: nav2
+    elementType: text
+    bounds: [146, 570, 48, 42]
+    content:
+      fontSize: 13
+      color: "$muted"
+      align: [center, middle]
+      wrap: false
+      text: 案件
+  - elementId: nav3
+    elementType: text
+    bounds: [204, 570, 60, 42]
+    content:
+      fontSize: 13
+      color: "$muted"
+      align: [center, middle]
+      wrap: false
+      text: 收件箱
+  - elementId: wf-logo
+    elementType: shape
+    bounds: [846, 582, 18, 18]
+    shapeName: rect
+    fill: {type: solid, color: "$red"}
+  - elementId: wf-logo-icon
+    elementType: icon
+    bounds: [850, 586, 10, 10]
+    iconName: "fas:scale-balanced"
+    fill: {type: solid, color: "#FFFFFF"}
+  - elementId: wf-divider-left
+    elementType: shape
+    bounds: [250, 612, 1, 278]
+    shapeName: rect
+    fill: {type: solid, color: "$hairline"}
+  - elementId: wf-divider-right
+    elementType: shape
+    bounds: [642, 612, 1, 278]
+    shapeName: rect
+    fill: {type: solid, color: "$hairline"}
+  - elementId: case-header
+    elementType: text
+    bounds: [80, 626, 170, 18]
+    content:
+      fontSize: 12
+      bold: true
+      color: "$ink"
+      align: [left, middle]
+      wrap: false
+      text: |
+        <p>全部案件 · <span style="color:$red">705</span></p>
+  - elementId: search-box
+    elementType: shape
+    bounds: [80, 650, 154, 22]
+    shapeName: rect
+    fill: {type: solid, color: "$softbox"}
+    border: {style: solid, width: 1, color: "$hairline"}
+  - elementId: search-text
+    elementType: text
+    bounds: [90, 650, 140, 22]
+    content:
+      fontSize: 10
+      color: "$muted"
+      align: [left, middle]
+      wrap: false
+      text: 搜索案号 / 当事人
+  - elementId: tree-icon1
+    elementType: icon
+    bounds: [80, 689, 12, 12]
+    iconName: "fas:folder-open"
+    fill: {type: solid, color: "$muted"}
+  - elementId: tree-text1
+    elementType: text
+    bounds: [98, 684, 148, 22]
+    content:
+      fontSize: 10.5
+      bold: true
+      color: "$ink"
+      align: [left, middle]
+      wrap: false
+      text: 民事 · 合同纠纷
+  - elementId: tree-icon2
+    elementType: icon
+    bounds: [96, 715, 10, 12]
+    iconName: "fas:file-lines"
+    fill: {type: solid, color: "$faint"}
+  - elementId: tree-text2
+    elementType: text
+    bounds: [112, 710, 132, 22]
+    content:
+      fontSize: 10.5
+      color: "$ink"
+      align: [left, middle]
+      wrap: false
+      text: 沪 01 民初 1234 号
+  - elementId: tree-sel-bg
+    elementType: shape
+    bounds: [72, 734, 170, 24]
+    shapeName: rect
+    fill: {type: solid, color: "$redTint"}
+  - elementId: tree-icon3
+    elementType: icon
+    bounds: [96, 740, 10, 12]
+    iconName: "fas:file-lines"
+    fill: {type: solid, color: "$red"}
+  - elementId: tree-text3
+    elementType: text
+    bounds: [112, 735, 132, 22]
+    content:
+      fontSize: 10.5
+      color: "$red"
+      align: [left, middle]
+      wrap: false
+      text: 沪 01 民初 1235 号
+  - elementId: tree-icon4
+    elementType: icon
+    bounds: [80, 767, 12, 12]
+    iconName: "fas:folder-open"
+    fill: {type: solid, color: "$muted"}
+  - elementId: tree-text4
+    elementType: text
+    bounds: [98, 762, 148, 22]
+    content:
+      fontSize: 10.5
+      bold: true
+      color: "$ink"
+      align: [left, middle]
+      wrap: false
+      text: 劳动争议
+  - elementId: tree-icon5
+    elementType: icon
+    bounds: [96, 793, 10, 12]
+    iconName: "fas:file-lines"
+    fill: {type: solid, color: "$faint"}
+  - elementId: tree-text5
+    elementType: text
+    bounds: [112, 788, 132, 22]
+    content:
+      fontSize: 10.5
+      color: "$ink"
+      align: [left, middle]
+      wrap: false
+      text: 京 03 民终 888 号
+  - elementId: mid-tabs
+    elementType: text
+    bounds: [266, 626, 360, 18]
+    content:
+      fontSize: 12
+      color: "$muted"
+      align: [left, middle]
+      wrap: false
+      text: |
+        <p>概况<span> · </span>办案<span> · </span><span style="color:$red"><strong>节点</strong></span><span> · </span>成果</p>
+  - elementId: viewer
+    elementType: shape
+    bounds: [266, 652, 210, 212]
+    shapeName: rect
+    fill: {type: solid, color: "#FBF9F4"}
+    border: {style: solid, width: 1, color: "$frame"}
+  - elementId: viewer-line1
+    elementType: shape
+    bounds: [282, 668, 150, 6]
+    shapeName: rect
+    fill: {type: solid, color: "$simline"}
+  - elementId: viewer-line2
+    elementType: shape
+    bounds: [282, 684, 178, 6]
+    shapeName: rect
+    fill: {type: solid, color: "$simline"}
+  - elementId: viewer-line3
+    elementType: shape
+    bounds: [282, 700, 160, 6]
+    shapeName: rect
+    fill: {type: solid, color: "$simline"}
+  - elementId: viewer-line4
+    elementType: shape
+    bounds: [282, 716, 178, 6]
+    shapeName: rect
+    fill: {type: solid, color: "$simline"}
+  - elementId: viewer-line5
+    elementType: shape
+    bounds: [282, 732, 120, 6]
+    shapeName: rect
+    fill: {type: solid, color: "$simline"}
+  - elementId: viewer-hl
+    elementType: shape
+    bounds: [282, 752, 178, 10]
+    shapeName: rect
+    fill: {type: solid, color: "$redHl"}
+  - elementId: page-tag
+    elementType: shape
+    bounds: [282, 824, 78, 22]
+    shapeName: rect
+    fill: {type: solid, color: "$red"}
+  - elementId: page-tag-text
+    elementType: text
+    bounds: [282, 824, 78, 22]
+    content:
+      fontSize: 10.5
+      bold: true
+      color: "#FFFFFF"
+      align: [center, middle]
+      wrap: false
+      text: 第 12 页
+  - elementId: ocr-header
+    elementType: text
+    bounds: [492, 652, 134, 16]
+    content:
+      fontSize: 11
+      bold: true
+      color: "$ink"
+      align: [left, middle]
+      wrap: false
+      text: OCR 校对
+  - elementId: ocr-line1
+    elementType: shape
+    bounds: [492, 676, 110, 5]
+    shapeName: rect
+    fill: {type: solid, color: "$simline"}
+  - elementId: ocr-line2
+    elementType: shape
+    bounds: [492, 690, 126, 5]
+    shapeName: rect
+    fill: {type: solid, color: "$simline"}
+  - elementId: ocr-line3
+    elementType: shape
+    bounds: [492, 704, 104, 5]
+    shapeName: rect
+    fill: {type: solid, color: "$simline"}
+  - elementId: ocr-line4
+    elementType: shape
+    bounds: [492, 718, 126, 5]
+    shapeName: rect
+    fill: {type: solid, color: "$simline"}
+  - elementId: ocr-line5
+    elementType: shape
+    bounds: [492, 732, 96, 5]
+    shapeName: rect
+    fill: {type: solid, color: "$simline"}
+  - elementId: ocr-locator
+    elementType: text
+    bounds: [492, 752, 134, 16]
+    content:
+      fontSize: 10.5
+      bold: true
+      color: "$red"
+      align: [left, middle]
+      wrap: false
+      text: 定位：物理页 12
+  - elementId: ocr-note
+    elementType: text
+    bounds: [492, 774, 134, 14]
+    content:
+      fontSize: 10
+      color: "$muted"
+      align: [left, middle]
+      wrap: false
+      text: 点击即跳原件对应页
+  - elementId: ai-header
+    elementType: text
+    bounds: [658, 626, 120, 18]
+    content:
+      fontSize: 12
+      bold: true
+      color: "$ink"
+      align: [left, middle]
+      wrap: false
+      text: AI 办案
+  - elementId: user-bubble
+    elementType: shape
+    bounds: [700, 652, 180, 30]
+    shapeName: rect
+    fill: {type: solid, color: "$chat"}
+  - elementId: user-text
+    elementType: text
+    bounds: [710, 652, 162, 30]
+    content:
+      fontSize: 10.5
+      color: "$ink"
+      align: [right, middle]
+      wrap: false
+      text: 下周一开庭前提醒我
+  - elementId: ai-bubble1
+    elementType: shape
+    bounds: [658, 692, 156, 46]
+    shapeName: rect
+    fill: {type: solid, color: "$redTint"}
+  - elementId: ai-text1
+    elementType: text
+    bounds: [668, 692, 138, 46]
+    content:
+      fontSize: 10.5
+      color: "$ink"
+      lineHeight: 1.4
+      align: [left, middle]
+      text: 已生成节点候选：开庭提醒，待您确认
+  - elementId: ai-bubble2
+    elementType: shape
+    bounds: [658, 746, 172, 46]
+    shapeName: rect
+    fill: {type: solid, color: "$redTint"}
+  - elementId: ai-text2
+    elementType: text
+    bounds: [668, 746, 154, 46]
+    content:
+      fontSize: 10.5
+      color: "$ink"
+      lineHeight: 1.4
+      align: [left, middle]
+      text: 《证据清单》初稿已归入成果页
+  - elementId: input-box
+    elementType: shape
+    bounds: [658, 838, 222, 26]
+    shapeName: rect
+    fill: {type: solid, color: "$softbox"}
+    border: {style: solid, width: 1, color: "$hairline"}
+  - elementId: input-text
+    elementType: text
+    bounds: [668, 838, 204, 26]
+    content:
+      fontSize: 10
+      color: "$muted"
+      align: [left, middle]
+      wrap: false
+      text: 输入指令，如：整理本节点成果
+  - elementId: cap-left
+    elementType: text
+    bounds: [64, 902, 186, 16]
+    content:
+      fontSize: 11
+      color: "$muted"
+      align: [center, middle]
+      wrap: false
+      text: 案件与本地目录树
+  - elementId: cap-mid
+    elementType: text
+    bounds: [250, 902, 392, 16]
+    content:
+      fontSize: 11
+      color: "$muted"
+      align: [center, middle]
+      wrap: false
+      text: 原件预览 · OCR 校对 · 真实页码
+  - elementId: cap-right
+    elementType: text
+    bounds: [642, 902, 254, 16]
+    content:
+      fontSize: 11
+      color: "$muted"
+      align: [center, middle]
+      wrap: false
+      text: 一句话办事，自动区分节点 / 成果
+
+  # ===== Section 03: trust rules =====
+  - elementId: s3-label
+    elementType: text
+    bounds: [64, 968, 600, 28]
+    content:
+      fontSize: 18
+      bold: true
+      align: [left, middle]
+      wrap: false
+      text: |
+        <p><span style="color:$red; font-family:思源宋体">03</span><span style="color:$ink">  放心用的几条硬规矩</span></p>
+  - elementId: r1-iconbg
+    elementType: shape
+    bounds: [64, 1010, 40, 40]
+    shapeName: rect
+    fill: {type: solid, color: "$redTint"}
+  - elementId: r1-icon
+    elementType: icon
+    bounds: [74, 1020, 20, 20]
+    iconName: "fas:hard-drive"
+    fill: {type: solid, color: "$red"}
+  - elementId: r1-head
+    elementType: text
+    bounds: [120, 1008, 776, 22]
+    content:
+      fontSize: 15
+      bold: true
+      color: "$ink"
+      align: [left, middle]
+      wrap: false
+      text: 案卷在您自己的硬盘里
+  - elementId: r1-sub
+    elementType: text
+    bounds: [120, 1034, 776, 18]
+    content:
+      fontSize: 12
+      color: "$muted"
+      align: [left, middle]
+      wrap: false
+      text: 文件写入真实案件目录（外置硬盘）；关掉软件，访达照常打开、拷贝、备份
+  - elementId: sep1
+    elementType: shape
+    bounds: [120, 1066, 776, 1]
+    shapeName: rect
+    fill: {type: solid, color: "$hairline"}
+  - elementId: r2-iconbg
+    elementType: shape
+    bounds: [64, 1074, 40, 40]
+    shapeName: rect
+    fill: {type: solid, color: "$redTint"}
+  - elementId: r2-icon
+    elementType: icon
+    bounds: [74, 1084, 20, 20]
+    iconName: "fas:book-open"
+    fill: {type: solid, color: "$red"}
+  - elementId: r2-head
+    elementType: text
+    bounds: [120, 1072, 776, 22]
+    content:
+      fontSize: 15
+      bold: true
+      color: "$ink"
+      align: [left, middle]
+      wrap: false
+      text: 每条证据都有真实页码
+  - elementId: r2-sub
+    elementType: text
+    bounds: [120, 1098, 776, 18]
+    content:
+      fontSize: 12
+      color: "$muted"
+      align: [left, middle]
+      wrap: false
+      text: PDF 按物理页定位；扫描件 OCR 后仍保留原页码，写代理词引用不愁
+  - elementId: sep2
+    elementType: shape
+    bounds: [120, 1130, 776, 1]
+    shapeName: rect
+    fill: {type: solid, color: "$hairline"}
+  - elementId: r3-iconbg
+    elementType: shape
+    bounds: [64, 1138, 40, 40]
+    shapeName: rect
+    fill: {type: solid, color: "$redTint"}
+  - elementId: r3-icon
+    elementType: icon
+    bounds: [74, 1148, 20, 20]
+    iconName: "fas:shield-halved"
+    fill: {type: solid, color: "$red"}
+  - elementId: r3-head
+    elementType: text
+    bounds: [120, 1136, 776, 22]
+    content:
+      fontSize: 15
+      bold: true
+      color: "$ink"
+      align: [left, middle]
+      wrap: false
+      text: 投递三重防错
+  - elementId: r3-sub
+    elementType: text
+    bounds: [120, 1162, 776, 18]
+    content:
+      fontSize: 12
+      color: "$muted"
+      align: [left, middle]
+      wrap: false
+      text: 案号、当事人与原件指纹（SHA-256）逐项复核；一案多号、多案命中绝不自动选案
+  - elementId: sep3
+    elementType: shape
+    bounds: [120, 1194, 776, 1]
+    shapeName: rect
+    fill: {type: solid, color: "$hairline"}
+  - elementId: r4-iconbg
+    elementType: shape
+    bounds: [64, 1202, 40, 40]
+    shapeName: rect
+    fill: {type: solid, color: "$redTint"}
+  - elementId: r4-icon
+    elementType: icon
+    bounds: [74, 1212, 20, 20]
+    iconName: "fas:lock"
+    fill: {type: solid, color: "$red"}
+  - elementId: r4-head
+    elementType: text
+    bounds: [120, 1200, 776, 22]
+    content:
+      fontSize: 15
+      bold: true
+      color: "$ink"
+      align: [left, middle]
+      wrap: false
+      text: 云端一键可断
+  - elementId: r4-sub
+    elementType: text
+    bounds: [120, 1226, 776, 18]
+    content:
+      fontSize: 12
+      color: "$muted"
+      align: [left, middle]
+      wrap: false
+      text: 关闭云端许可后，服务端同时拒绝云端文本、视觉与 OCR 请求
+
+  # ===== Footer =====
+  - elementId: footer-band
+    elementType: shape
+    bounds: [0, 1320, 960, 120]
+    shapeName: rect
+    fill: {type: solid, color: "$dark"}
+  - elementId: footer-accent
+    elementType: shape
+    bounds: [0, 1320, 960, 3]
+    shapeName: rect
+    fill: {type: solid, color: "$red"}
+  - elementId: ft-line1
+    elementType: text
+    bounds: [64, 1352, 640, 18]
+    content:
+      fontSize: 12
+      color: "$darkText"
+      align: [left, middle]
+      wrap: false
+      text: 模型可配：律所千问 · DeepSeek · 本地兼容接口，文本 / 视觉 / OCR 分通道设置
+  - elementId: ft-line2
+    elementType: text
+    bounds: [64, 1378, 640, 16]
+    content:
+      fontSize: 10.5
+      color: "$faint"
+      align: [left, middle]
+      wrap: false
+      text: 扫描件 OCR（MinerU 通道）修复中，其余功能均已实测可用 · v0.9 · 2026-11
+  - elementId: ft-right1
+    elementType: text
+    bounds: [656, 1352, 240, 18]
+    content:
+      fontSize: 12
+      color: "$darkText"
+      align: [right, middle]
+      wrap: false
+      text: 连月律师工作台
+  - elementId: ft-right2
+    elementType: text
+    bounds: [656, 1378, 240, 16]
+    content:
+      fontSize: 10.5
+      color: "$faint"
+      align: [right, middle]
+      wrap: false
+      text: 案卷在本地 · 云端可断
