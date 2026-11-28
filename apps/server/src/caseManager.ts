@@ -18,6 +18,7 @@ import {
 } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { readConfirmedAttorney } from './caseAttorney.js';
+import { syncCaseProfileToSummary } from './caseSummary.js';
 import {
   deleteDocumentRow,
   getCaseRow,
@@ -128,6 +129,7 @@ export function createNewCase(input: {
     causeOfAction: (input.causeOfAction || '').trim(),
     stage: (input.stage || '一审').trim(),
     attorney: (input.attorney || '').trim(),
+    workStatus: 'active',
     ourPosition: input.ourPosition || 'plaintiff',
     ourParties: input.ourParties?.length ? input.ourParties : [],
     opponentParties: input.opponentParties?.length ? input.opponentParties : [],
@@ -140,6 +142,7 @@ export function createNewCase(input: {
 
   ensureCaseFolders(rootPath, templateKey);
   writeCaseProfileFile(rootPath, profile);
+  syncCaseProfileToSummary(rootPath, profile);
   saveCaseRow(profile, rootPath, true);
   watchCaseDirectory(caseId, rootPath);
 
@@ -158,6 +161,7 @@ export function updateCaseProfile(caseId: string, patch: Partial<CaseProfile>): 
   if (fs.existsSync(path.join(existing.rootPath, '01_基础信息与代理手续'))) {
     writeCaseProfileFile(existing.rootPath, updated);
   }
+  syncCaseProfileToSummary(existing.rootPath, updated);
   saveCaseRow(updated, existing.rootPath, false);
   return updated;
 }
@@ -211,6 +215,7 @@ export function registerExistingCaseFolder(input: {
     ourPosition: 'plaintiff',
     businessCategory: input.businessCategory,
     attorney: readConfirmedAttorney(normalizedRoot),
+    workStatus: input.stage === '已结案' ? 'pending_archive' : 'active',
     ourParties: [],
     opponentParties: [],
     thirdParties: [],
@@ -239,8 +244,14 @@ export function assertValidTargetFolder(caseId: string, targetFolderPath: string
   const caseRow = getCaseRow(caseId);
   if (!caseRow) throw new Error(`Case ${caseId} not found`);
   const valid = new Set(getAllValidFolderPaths(caseRow.profile.templateKey).map((f) => f.path));
-  if (!valid.has(targetFolderPath)) {
-    throw new Error(`目标目录不在本案允许的诉讼目录模板内：${targetFolderPath}`);
+  if (valid.has(targetFolderPath)) return;
+  if (!targetFolderPath || path.isAbsolute(targetFolderPath) || targetFolderPath.split(/[\\/]/).includes('..')) {
+    throw new Error(`目标目录不是本案内的安全目录：${targetFolderPath}`);
+  }
+  const targetAbs = resolveSafeCasePath(caseRow.rootPath, targetFolderPath);
+  const stat = fs.lstatSync(targetAbs);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+    throw new Error(`目标目录不是本案内已存在的普通文件夹：${targetFolderPath}`);
   }
 }
 

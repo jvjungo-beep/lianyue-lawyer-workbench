@@ -1,19 +1,22 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, Sparkles } from 'lucide-react';
+import { Loader2, Save, Sparkles } from 'lucide-react';
 import { api } from '../api';
-import type { CaseProfile, DeadlineRecord } from '@litigation/shared';
+import type { CaseProfile, CaseWorkStatus, DeadlineRecord } from '@litigation/shared';
 
 const FIELD_LABELS: Record<string, string> = {
-  caseNumber: '案号',
-  court: '法院',
-  causeOfAction: '案由',
-  ourParties: '我方当事人',
-  opponentParties: '对方当事人',
-  thirdParties: '第三人'
+  caseNumber: '案号', court: '法院', causeOfAction: '案由', ourParties: '我方当事人', opponentParties: '对方当事人', thirdParties: '第三人'
 };
+const STATUS_LABELS: Record<CaseWorkStatus, string> = { active: '在办', pending_archive: '结案待归档', archived: '已归档' };
+const INPUT_CLASS = 'mt-1 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-slate-400 focus:outline-none';
 
 function hasMissingProfile(profile: CaseProfile): boolean {
   return !profile.caseNumber || !profile.court || !profile.causeOfAction || !profile.ourParties.length || !profile.opponentParties.length;
+}
+function partyText(profile: CaseProfile, key: 'ourParties' | 'opponentParties'): string {
+  return profile[key].map((party) => party.name).join('、');
+}
+function parseParties(value: string) {
+  return value.split('、').map((name) => name.trim()).filter(Boolean).map((name) => ({ name, aliases: [] }));
 }
 
 export const CaseInfoPanel: React.FC<{
@@ -21,21 +24,39 @@ export const CaseInfoPanel: React.FC<{
   rootPath: string;
   documentCount: number;
   onProfileUpdated: (profile: CaseProfile) => void;
-}> = ({ profile, rootPath, documentCount, onProfileUpdated }) => {
+  onStatusChange: (status: CaseWorkStatus) => Promise<void>;
+}> = ({ profile, rootPath, documentCount, onProfileUpdated, onStatusChange }) => {
   const [items, setItems] = useState<DeadlineRecord[]>([]);
   const [copied, setCopied] = useState('');
   const [error, setError] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [extractionMessage, setExtractionMessage] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [statusSaving, setStatusSaving] = useState(false);
+  const [editMessage, setEditMessage] = useState('');
+  const [draft, setDraft] = useState({
+    caseNumber: '', court: '', causeOfAction: '', stage: '', attorney: '', ourParties: '', opponentParties: ''
+  });
   const attemptedCaseId = useRef<string | null>(null);
   const activeCaseId = useRef(profile.caseId);
   activeCaseId.current = profile.caseId;
 
   useEffect(() => {
+    setDraft({
+      caseNumber: profile.caseNumber,
+      court: profile.court,
+      causeOfAction: profile.causeOfAction,
+      stage: profile.stage,
+      attorney: profile.attorney || '',
+      ourParties: partyText(profile, 'ourParties'),
+      opponentParties: partyText(profile, 'opponentParties')
+    });
+    setEditMessage('');
+  }, [profile.caseId, profile.updatedAt]);
+
+  useEffect(() => {
     let active = true;
-    setCopied('');
-    setItems([]);
-    setError(false);
+    setCopied(''); setItems([]); setError(false);
     api.listDeadlines(profile.caseId).then((r) => { if (active) setItems(r.deadlines); }).catch(() => { if (active) setError(true); });
     return () => { active = false; };
   }, [profile.caseId]);
@@ -52,9 +73,7 @@ export const CaseInfoPanel: React.FC<{
       const changed = result.updatedFields.map((field) => FIELD_LABELS[field] || field).join('、');
       setExtractionMessage(`${result.message}${changed ? `：${changed}` : ''}（读取 ${result.sourceDocumentCount} 份，本地补读 ${result.diskReadCount} 份）`);
     } catch (err) {
-      if (activeCaseId.current === requestCaseId) {
-        setExtractionMessage(`自动提取失败：${err instanceof Error ? err.message : String(err)}`);
-      }
+      if (activeCaseId.current === requestCaseId) setExtractionMessage(`自动提取失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       if (activeCaseId.current === requestCaseId) setExtracting(false);
     }
@@ -69,6 +88,30 @@ export const CaseInfoPanel: React.FC<{
     // Auto extraction is attempted once per opened case; the button remains available for retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile.caseId]);
+
+  const saveProfile = async () => {
+    setSaving(true); setEditMessage('');
+    try {
+      const result = await api.updateCaseProfile(profile.caseId, {
+        caseNumber: draft.caseNumber.trim(), court: draft.court.trim(), causeOfAction: draft.causeOfAction.trim(),
+        stage: draft.stage.trim() || profile.stage, attorney: draft.attorney.trim(),
+        ourParties: parseParties(draft.ourParties), opponentParties: parseParties(draft.opponentParties)
+      });
+      onProfileUpdated(result.profile);
+      setEditMessage('已保存，并同步到案件目录的 _案件摘要.md');
+    } catch (err) {
+      setEditMessage(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally { setSaving(false); }
+  };
+  const changeStatus = async (workStatus: CaseWorkStatus) => {
+    setStatusSaving(true); setEditMessage('');
+    try {
+      await onStatusChange(workStatus);
+      setEditMessage(`状态已更新为「${STATUS_LABELS[workStatus]}」，案件目录与摘要已同步`);
+    } catch (err) {
+      setEditMessage(`状态更新失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally { setStatusSaving(false); }
+  };
 
   const last = items.filter((d) => d.status === 'done').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
   const next = items.find((d) => d.status === 'pending' && d.eventDate);
@@ -89,33 +132,36 @@ export const CaseInfoPanel: React.FC<{
           </>}
         </section>
         <section className="rounded-xl bg-white border border-slate-200 p-5">
-          <div className="flex items-start justify-between gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="text-[11px] text-slate-400">当前案件</div>
               <h2 className="text-lg font-semibold text-slate-900 mt-1">{profile.caseName}</h2>
             </div>
-            <button
-              onClick={() => void runExtraction()}
-              disabled={extracting}
-              className="flex shrink-0 items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:border-[#a61e3c] hover:text-[#a61e3c] disabled:opacity-50 cursor-pointer"
-            >
-              {extracting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-              {extracting ? '正在提取' : '从案卷更新概况'}
-            </button>
+            <div className="flex items-center gap-2">
+              <select aria-label="案件状态" value={profile.workStatus || 'active'} disabled={statusSaving} onChange={(event) => void changeStatus(event.target.value as CaseWorkStatus)} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] text-slate-700">
+                {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+              <button onClick={() => void saveProfile()} disabled={saving} className="flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:border-[#a61e3c] hover:text-[#a61e3c] disabled:opacity-50 cursor-pointer">
+                {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}保存并同步摘要
+              </button>
+              <button onClick={() => void runExtraction()} disabled={extracting} className="flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:border-[#a61e3c] hover:text-[#a61e3c] disabled:opacity-50 cursor-pointer">
+                {extracting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}{extracting ? '正在提取' : '从案卷更新概况'}
+              </button>
+            </div>
           </div>
-          {extractionMessage && <p className="mt-3 rounded-md bg-stone-50 px-3 py-2 text-[11px] leading-5 text-slate-500">{extractionMessage}</p>}
+          {(editMessage || extractionMessage) && <div className="mt-3 space-y-1 rounded-md bg-stone-50 px-3 py-2 text-[11px] leading-5 text-slate-500">{editMessage && <p>{editMessage}</p>}{extractionMessage && <p>{extractionMessage}</p>}</div>}
           <div className="grid grid-cols-2 gap-4 mt-5 text-xs">
-            <div><span className="text-slate-400">案号</span><div className="mt-1 font-mono text-slate-800">{profile.caseNumber || '未填写'}</div></div>
-            <div><span className="text-slate-400">法院</span><div className="mt-1 text-slate-800">{profile.court || '未填写'}</div></div>
-            <div><span className="text-slate-400">案由</span><div className="mt-1 text-slate-800">{profile.causeOfAction || '未填写'}</div></div>
-            <div><span className="text-slate-400">阶段</span><div className="mt-1 text-slate-800">{profile.stage}</div></div>
+            <label><span className="text-slate-400">案号</span><input aria-label="案号" className={INPUT_CLASS} value={draft.caseNumber} onChange={(e) => setDraft({ ...draft, caseNumber: e.target.value })} placeholder="未填写" /></label>
+            <label><span className="text-slate-400">法院</span><input aria-label="法院" className={INPUT_CLASS} value={draft.court} onChange={(e) => setDraft({ ...draft, court: e.target.value })} placeholder="未填写" /></label>
+            <label><span className="text-slate-400">案由</span><input aria-label="案由" className={INPUT_CLASS} value={draft.causeOfAction} onChange={(e) => setDraft({ ...draft, causeOfAction: e.target.value })} placeholder="未填写" /></label>
+            <label><span className="text-slate-400">阶段</span><input aria-label="阶段" className={INPUT_CLASS} value={draft.stage} onChange={(e) => setDraft({ ...draft, stage: e.target.value })} /></label>
+            <label><span className="text-slate-400">承办人</span><input aria-label="承办人" className={INPUT_CLASS} value={draft.attorney} onChange={(e) => setDraft({ ...draft, attorney: e.target.value })} placeholder="未指定" /></label>
+            <label><span className="text-slate-400">材料数量</span><div className="mt-1 px-2 py-1.5 text-slate-800">{documentCount} 份</div></label>
           </div>
         </section>
         <section className="rounded-xl bg-white border border-slate-200 p-5 text-xs space-y-3">
-          <div><span className="text-slate-400">我方当事人</span><div className="mt-1 text-slate-800">{profile.ourParties.map((p) => p.name).join('、') || '未填写'}</div></div>
-          <div><span className="text-slate-400">对方当事人</span><div className="mt-1 text-slate-800">{profile.opponentParties.map((p) => p.name).join('、') || '未填写'}</div></div>
-          <div><span className="text-slate-400">承办人</span><div className="mt-1 text-slate-800">{profile.attorney || '未指定'}</div></div>
-          <div><span className="text-slate-400">材料数量</span><div className="mt-1 text-slate-800">{documentCount} 份</div></div>
+          <label className="block"><span className="text-slate-400">我方当事人（多人用顿号分隔）</span><input aria-label="我方当事人" className={INPUT_CLASS} value={draft.ourParties} onChange={(e) => setDraft({ ...draft, ourParties: e.target.value })} placeholder="未填写" /></label>
+          <label className="block"><span className="text-slate-400">对方当事人（多人用顿号分隔）</span><input aria-label="对方当事人" className={INPUT_CLASS} value={draft.opponentParties} onChange={(e) => setDraft({ ...draft, opponentParties: e.target.value })} placeholder="未填写" /></label>
           <div><span className="text-slate-400">本地案卷</span><div className="mt-1 font-mono text-slate-600 break-all">{rootPath}</div></div>
           {profile.notes && <div><span className="text-slate-400">办案备注</span><div className="mt-1 whitespace-pre-wrap text-slate-800">{profile.notes}</div></div>}
         </section>

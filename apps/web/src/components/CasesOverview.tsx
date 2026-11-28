@@ -14,7 +14,7 @@ import {
   AlertTriangle,
   FolderOpen
 } from 'lucide-react';
-import { CASE_BUSINESS_CATEGORY_LABELS, type CaseBusinessCategory, type CaseSummary, type PartyPosition } from '@litigation/shared';
+import { CASE_BUSINESS_CATEGORY_LABELS, type CaseBusinessCategory, type CaseSummary, type CaseWorkStatus, type PartyPosition } from '@litigation/shared';
 
 interface CasesOverviewProps {
   loading?: boolean;
@@ -68,6 +68,7 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
   const [isIntakeDragging, setIsIntakeDragging] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<'all' | CaseBusinessCategory>('all');
   const [attorneyFilter, setAttorneyFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState<CaseWorkStatus>('active');
   const [onlyWithFiles, setOnlyWithFiles] = useState(false);
   const intakeFileInputRef = useRef<HTMLInputElement>(null);
   const caseListRef = useRef<HTMLElement>(null);
@@ -76,6 +77,7 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const result = cases.filter((c) => {
+      if ((c.workStatus || 'active') !== statusFilter) return false;
       if (onlyPendingInbox && c.inboxCount === 0) return false;
       if (onlyWithFiles && c.fileCount === 0) return false;
       if (categoryFilter !== 'all' && c.businessCategory !== categoryFilter) return false;
@@ -90,34 +92,34 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
       );
     });
     return onlyWithFiles ? result.sort((a, b) => b.fileCount - a.fileCount) : result;
-  }, [cases, search, onlyPendingInbox, onlyWithFiles, categoryFilter, attorneyFilter]);
+  }, [cases, search, onlyPendingInbox, onlyWithFiles, categoryFilter, attorneyFilter, statusFilter]);
 
   const scrollToCases = () => caseListRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  const showAllCases = () => {
+  const resetFilters = (status: CaseWorkStatus) => {
+    setStatusFilter(status);
     setOnlyPendingInbox(false);
     setOnlyWithFiles(false);
     setCategoryFilter('all');
     setAttorneyFilter('all');
-    scrollToCases();
   };
+  const showAllCases = () => { resetFilters('active'); scrollToCases(); };
   const showMaterialCases = () => {
-    setOnlyPendingInbox(false);
+    resetFilters('active');
     setOnlyWithFiles(true);
-    setCategoryFilter('all');
-    setAttorneyFilter('all');
     scrollToCases();
   };
   const showReviewCases = () => {
-    setOnlyWithFiles(false);
-    setCategoryFilter('all');
-    setAttorneyFilter('all');
+    resetFilters('active');
     setOnlyPendingInbox(true);
     scrollToCases();
   };
+  const showStatusCases = (status: CaseWorkStatus) => { resetFilters(status); scrollToCases(); };
 
-  const totalFiles = useMemo(() => cases.reduce((s, c) => s + c.fileCount, 0), [cases]);
-  const totalInbox = useMemo(() => cases.reduce((s, c) => s + c.inboxCount, 0), [cases]);
-  const pendingCases = cases.filter((c) => c.inboxCount > 0).length;
+  const activeCases = useMemo(() => cases.filter((c) => (c.workStatus || 'active') === 'active'), [cases]);
+  const unarchivedCases = useMemo(() => cases.filter((c) => (c.workStatus || 'active') !== 'archived'), [cases]);
+  const totalFiles = useMemo(() => unarchivedCases.reduce((s, c) => s + c.fileCount, 0), [unarchivedCases]);
+  const totalInbox = useMemo(() => unarchivedCases.reduce((s, c) => s + c.inboxCount, 0), [unarchivedCases]);
+  const pendingCases = unarchivedCases.filter((c) => c.inboxCount > 0).length;
 
   if (loading) {
     return (
@@ -187,9 +189,9 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
         </section>
 
         <div className="overview-stats mt-6 flex items-center border-y border-[#e3e6eb] py-4">
-          <button type="button" onClick={showAllCases} className="overview-stat text-left cursor-pointer" title="查看全部案件">
+          <button type="button" onClick={showAllCases} className="overview-stat text-left cursor-pointer" title="查看全部在办案件">
             <span className="overview-stat-label block">在办案件</span>
-            <span className="overview-stat-value block">{cases.length}</span>
+            <span className="overview-stat-value block">{activeCases.length}</span>
           </button>
           <button type="button" onClick={showMaterialCases} className="overview-stat text-left cursor-pointer" title="查看已登记案卷材料的案件，按材料数排序">
             <span className="overview-stat-label block">案卷材料</span>
@@ -201,25 +203,31 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
           </button>
         </div>
 
-        <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5" aria-label="按案件类型筛选">
+        <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7" aria-label="按案件类型筛选">
           {([
-            ['all', '全部案件', cases.length],
-            ['civil', '民事／行政', cases.filter((c) => c.businessCategory === 'civil').length],
-            ['criminal', '刑事', cases.filter((c) => c.businessCategory === 'criminal').length],
-            ['retainer', '常年法律顾问', cases.filter((c) => c.businessCategory === 'retainer').length],
-            ['non_litigation', '专项非诉讼案件', cases.filter((c) => c.businessCategory === 'non_litigation').length]
+            ['all', '全部在办', activeCases.length],
+            ['civil', '民事／行政', activeCases.filter((c) => c.businessCategory === 'civil').length],
+            ['criminal', '刑事', activeCases.filter((c) => c.businessCategory === 'criminal').length],
+            ['retainer', '常年法律顾问', activeCases.filter((c) => c.businessCategory === 'retainer').length],
+            ['non_litigation', '专项非诉讼案件', activeCases.filter((c) => c.businessCategory === 'non_litigation').length]
           ] as const).map(([key, label, count]) => (
             <button
               type="button"
               key={key}
-              onClick={() => { setOnlyPendingInbox(false); setOnlyWithFiles(false); setCategoryFilter(key); }}
-              aria-pressed={categoryFilter === key}
-              className={`rounded-xl border px-4 py-3 text-left transition-colors cursor-pointer ${categoryFilter === key ? 'border-[#a61e3c] bg-[#f9edf0] text-[#8f1c36]' : 'border-[#e1e5eb] bg-white text-[#334c6d] hover:border-[#c6a0aa]'}`}
+              onClick={() => { setStatusFilter('active'); setOnlyPendingInbox(false); setOnlyWithFiles(false); setCategoryFilter(key); }}
+              aria-pressed={statusFilter === 'active' && categoryFilter === key}
+              className={`rounded-xl border px-4 py-3 text-left transition-colors cursor-pointer ${statusFilter === 'active' && categoryFilter === key ? 'border-[#a61e3c] bg-[#f9edf0] text-[#8f1c36]' : 'border-[#e1e5eb] bg-white text-[#334c6d] hover:border-[#c6a0aa]'}`}
             >
               <div className="text-xs font-medium">{label}</div>
               <div className="mt-1 font-mono text-lg">{count}</div>
             </button>
           ))}
+          <button type="button" onClick={() => showStatusCases('pending_archive')} aria-pressed={statusFilter === 'pending_archive'} className={`rounded-xl border px-4 py-3 text-left cursor-pointer ${statusFilter === 'pending_archive' ? 'border-amber-500 bg-amber-50 text-amber-800' : 'border-amber-200 bg-white text-amber-700 hover:border-amber-400'}`}>
+            <div className="text-xs font-medium">结案待归档</div><div className="mt-1 font-mono text-lg">{cases.filter((c) => c.workStatus === 'pending_archive').length}</div>
+          </button>
+          <button type="button" onClick={() => showStatusCases('archived')} aria-pressed={statusFilter === 'archived'} className={`rounded-xl border px-4 py-3 text-left cursor-pointer ${statusFilter === 'archived' ? 'border-slate-600 bg-slate-100 text-slate-800' : 'border-slate-200 bg-white text-slate-600 hover:border-slate-400'}`}>
+            <div className="text-xs font-medium">已归档</div><div className="mt-1 font-mono text-lg">{cases.filter((c) => c.workStatus === 'archived').length}</div>
+          </button>
         </div>
 
         <section

@@ -142,7 +142,8 @@ ${folderCatalogText}
     }
   }
 
-  const hasForcedFolder = Boolean(forcedTargetFolderPath && validPathSet.has(forcedTargetFolderPath));
+  // The upload route validates forced targets against the real case directory, not only the template.
+  const hasForcedFolder = Boolean(forcedTargetFolderPath);
   const confidence = hasForcedFolder ? 1 : Math.max(0, Math.min(1, Number(llmRes.confidence) || 0.5));
   let targetFolder = hasForcedFolder
     ? (forcedTargetFolderPath as string)

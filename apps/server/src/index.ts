@@ -14,6 +14,7 @@ import {
   type CaseBusinessCategory,
   type CaseDocument,
   type CaseProfile,
+  type CaseWorkStatus,
   type ChatMessageRecord,
   type LitigationTemplateKey
 } from '@litigation/shared';
@@ -51,6 +52,7 @@ import {
   closeAllCaseWatchers,
   closeCaseWatcher,
   computeSha256,
+  assertValidTargetFolder,
   createDemoConstructionCase,
   createNewCase,
   deleteDocument,
@@ -66,6 +68,8 @@ import {bindings, bindLedger, sharedNodes, addSharedNode, changeSharedNode} from
 import { browseFolders, pickFolderNative } from './folderPicker.js';
 import { scanLocalCasesWithAi } from './localCaseScanner.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
+import { listCaseFileTree, openCaseFileLocally } from './caseFiles.js';
+import { updateCaseWorkStatus } from './caseStatus.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
 import { analyzeIntakeFiles, clearIntakeItems, commitIntakeAssignments, discardIntakeItem, type IntakeCommitAssignment } from './intakeEngine.js';
 import { testMineruConnection } from './mineruClient.js';
@@ -173,6 +177,10 @@ export async function createApp() {
     return { profile: updated };
   });
 
+  app.patch<{ Params: { caseId: string }; Body: { workStatus?: CaseWorkStatus } }>('/api/cases/:caseId/status', async (req) => {
+    return updateCaseWorkStatus(req.params.caseId, req.body?.workStatus as CaseWorkStatus);
+  });
+
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/extract-profile', async (req, reply) => {
     if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
     return extractCaseProfileFromMaterials(req.params.caseId);
@@ -188,6 +196,18 @@ export async function createApp() {
     const row = getCaseRow(req.params.caseId);
     if (!row) return reply.code(404).send({ error: '案件不存在' });
     await openFileInLocalApp(row.rootPath, false);
+    return { ok: true };
+  });
+
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/files', async (req, reply) => {
+    if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+    return { files: listCaseFileTree(req.params.caseId) };
+  });
+
+  app.post<{ Params: { caseId: string }; Body: { relPath?: string; reveal?: boolean } }>('/api/cases/:caseId/open-file', async (req, reply) => {
+    const relPath = String(req.body?.relPath || '').trim();
+    if (!relPath) return reply.code(400).send({ error: '缺少文件相对路径' });
+    await openCaseFileLocally(req.params.caseId, relPath, Boolean(req.body?.reveal));
     return { ok: true };
   });
 
@@ -266,6 +286,7 @@ export async function createApp() {
     if (uploadedFiles.length === 0) {
       return reply.code(400).send({ error: '未收到上传文件' });
     }
+    if (targetFolderPath) assertValidTargetFolder(caseId, targetFolderPath);
 
     const proposals: ArchiveProposalItem[] = [];
     const inboxDirAbs = resolveSafeCasePath(caseRow.rootPath, INBOX_FOLDER_PATH);

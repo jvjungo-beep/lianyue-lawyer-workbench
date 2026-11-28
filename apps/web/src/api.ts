@@ -2,7 +2,9 @@ import type {
   ArchiveProposalItem,
   CaseBusinessCategory,
   CaseDocument,
+  CaseFileNode,
   CaseProfile,
+  CaseWorkStatus,
   CaseCommandRoute,
   CaseSummary,
   ChatMessageRecord,
@@ -77,10 +79,24 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch)
     }),
+  updateCaseWorkStatus: (caseId: string, workStatus: CaseWorkStatus) =>
+    req<{ profile: CaseProfile; rootPath: string }>(`/api/cases/${encodeURIComponent(caseId)}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workStatus })
+    }),
   deleteCase: (caseId: string) =>
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' }),
   revealCaseFolder: (caseId: string) =>
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}/reveal`, { method: 'POST' }),
+  listCaseFiles: (caseId: string) =>
+    req<{ files: CaseFileNode[] }>(`/api/cases/${encodeURIComponent(caseId)}/files`),
+  openCaseFile: (caseId: string, relPath: string, reveal = false) =>
+    req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}/open-file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ relPath, reveal })
+    }),
   extractCaseProfile: (caseId: string) =>
     req<{
       profile: CaseProfile;

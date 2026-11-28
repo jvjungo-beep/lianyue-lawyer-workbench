@@ -17,6 +17,18 @@ export interface PartyInfo {
   roleLabel?: string;
 }
 
+export type CaseWorkStatus = 'active' | 'pending_archive' | 'archived';
+
+export interface CaseFileNode {
+  name: string;
+  relPath: string;
+  kind: 'directory' | 'file';
+  children?: CaseFileNode[];
+  docId?: string;
+  ext?: string;
+  sizeBytes?: number;
+}
+
 export interface CaseProfile {
   caseId: string;
   caseName: string;
@@ -27,6 +39,8 @@ export interface CaseProfile {
   ourPosition: PartyPosition;
   businessCategory?: CaseBusinessCategory;
   attorney?: string;
+  workStatus?: CaseWorkStatus;
+  workingRootPath?: string;
   ourParties: PartyInfo[];
   opponentParties: PartyInfo[];
   thirdParties: PartyInfo[];
@@ -44,6 +58,7 @@ export interface CaseSummary {
   ourPosition: PartyPosition;
   businessCategory?: CaseBusinessCategory;
   attorney?: string;
+  workStatus?: CaseWorkStatus;
   templateKey: LitigationTemplateKey;
   rootPath: string;
   fileCount: number;

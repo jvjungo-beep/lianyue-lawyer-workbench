@@ -13,6 +13,7 @@ import type {
 import { INBOX_FOLDER_PATH } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { attorneyFromProfileJson, readConfirmedAttorney } from './caseAttorney.js';
+import { normalizeWorkStatus } from './caseSummary.js';
 
 let dbInstance: DatabaseSync | null = null;
 
@@ -197,6 +198,13 @@ function parseBusinessCategory(raw: unknown, profileJson?: unknown): CaseBusines
   return undefined;
 }
 
+function parseWorkStatus(profileJson: unknown): ReturnType<typeof normalizeWorkStatus> {
+  if (typeof profileJson === 'string' && profileJson) {
+    try { return normalizeWorkStatus(JSON.parse(profileJson) as CaseProfile); } catch { return 'active'; }
+  }
+  return 'active';
+}
+
 export function listCases(): CaseSummary[] {
   const db = getDb();
   const rows = db
@@ -217,6 +225,7 @@ export function listCases(): CaseSummary[] {
     ourPosition: String(r.our_position || 'plaintiff') as PartyPosition,
     businessCategory: parseBusinessCategory(r.business_category, r.profile_json),
     attorney: attorneyFromProfileJson(r.profile_json, String(r.root_path)),
+    workStatus: parseWorkStatus(r.profile_json),
     templateKey: String(r.template_key || 'civil_first') as LitigationTemplateKey,
     rootPath: String(r.root_path),
     fileCount: Number(r.file_count || 0),
@@ -233,6 +242,7 @@ export function getCaseRow(caseId: string): { rootPath: string; profile: CasePro
     | undefined;
   if (!row) return null;
   const profile = JSON.parse(row.profile_json) as CaseProfile;
+  profile.workStatus = normalizeWorkStatus(profile);
   if (!profile.attorney?.trim()) profile.attorney = readConfirmedAttorney(row.root_path);
   return {
     rootPath: row.root_path,
@@ -281,6 +291,11 @@ export function saveCaseRow(profile: CaseProfile, rootPath: string, isNew = fals
       profile.caseId
     );
   }
+}
+
+export function updateCaseRootPath(caseId: string, rootPath: string): void {
+  const db = getDb();
+  db.prepare('UPDATE cases SET root_path = ?, updated_at = ? WHERE id = ?').run(rootPath, new Date().toISOString(), caseId);
 }
 
 export function deleteCaseRow(caseId: string): void {

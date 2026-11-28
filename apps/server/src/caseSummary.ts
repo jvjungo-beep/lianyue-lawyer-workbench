@@ -1,0 +1,64 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { CaseProfile, CaseWorkStatus } from '@litigation/shared';
+
+export const WORK_STATUS_LABELS: Record<CaseWorkStatus, string> = {
+  active: '在办',
+  pending_archive: '结案待归档',
+  archived: '已归档'
+};
+
+export function normalizeWorkStatus(profile: Pick<CaseProfile, 'workStatus' | 'stage'>): CaseWorkStatus {
+  if (profile.workStatus === 'active' || profile.workStatus === 'pending_archive' || profile.workStatus === 'archived') {
+    return profile.workStatus;
+  }
+  return profile.stage === '已结案' ? 'pending_archive' : 'active';
+}
+
+function cleanValue(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim();
+}
+
+export function writeCaseSummaryFields(rootPath: string, fields: Record<string, string>): void {
+  const summaryPath = path.join(rootPath, '_案件摘要.md');
+  let body = '';
+  try { body = fs.readFileSync(summaryPath, 'utf-8'); } catch { /* Create a new summary. */ }
+  const match = body.match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)([\s\S]*)$/);
+  const existingLines = match ? match[1].split(/\r?\n/) : [];
+  const remainingBody = match ? match[2] : body;
+  const updates = new Map(Object.entries(fields).map(([key, value]) => [key, cleanValue(value)]));
+  const written = new Set<string>();
+  const lines: string[] = [];
+  for (const line of existingLines) {
+    const field = line.match(/^([^:#]+?)\s*[:：]/)?.[1]?.trim();
+    if (field && updates.has(field)) {
+      if (!written.has(field)) {
+        lines.push(`${field}: ${updates.get(field)}`);
+        written.add(field);
+      }
+    } else {
+      lines.push(line);
+    }
+  }
+  for (const [key, value] of updates) {
+    if (!written.has(key)) lines.push(`${key}: ${value}`);
+  }
+  const output = `---\n${lines.join('\n')}\n---\n${remainingBody}`;
+  const temporaryPath = path.join(rootPath, '.case-summary-tmp');
+  fs.writeFileSync(temporaryPath, output, 'utf-8');
+  fs.renameSync(temporaryPath, summaryPath);
+}
+
+export function syncCaseProfileToSummary(rootPath: string, profile: CaseProfile): void {
+  const workStatus = normalizeWorkStatus(profile);
+  writeCaseSummaryFields(rootPath, {
+    案件名称: profile.caseName,
+    案号: profile.caseNumber,
+    办案机关: profile.court,
+    案由: profile.causeOfAction,
+    阶段: profile.stage,
+    承办律师: profile.attorney || '',
+    工作状态: WORK_STATUS_LABELS[workStatus],
+    是否结案: workStatus === 'archived' ? 'true' : 'false'
+  });
+}

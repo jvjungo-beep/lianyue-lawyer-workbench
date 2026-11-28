@@ -574,8 +574,19 @@ export const App: React.FC = () => {
                     setCurrentProfile(profile);
                     refreshCasesList().catch(() => {});
                   }}
+                  onStatusChange={async (workStatus) => {
+                    const result = await api.updateCaseWorkStatus(currentCaseId, workStatus);
+                    setCurrentProfile(result.profile);
+                    setCurrentRootPath(result.rootPath);
+                    await refreshCasesList();
+                    notify(`案件状态已更新为${workStatus === 'active' ? '在办' : workStatus === 'pending_archive' ? '结案待归档' : '已归档'}`);
+                  }}
                 />
-                <CaseCommandBar onCommand={handleCaseCommand} placement="bottom" />
+                <CaseCommandBar
+                  onCommand={handleCaseCommand}
+                  placement="bottom"
+                  onUploadFiles={async (files) => handleUploadFiles(files, { autoApply: true, forceMineru: false })}
+                />
               </div>
             )}
           </div>
