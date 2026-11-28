@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
 import chokidar, { type FSWatcher } from 'chokidar';
 import {
   getAllValidFolderPaths,
@@ -28,7 +29,33 @@ import {
 } from './db.js';
 
 export const caseEvents = new EventEmitter();
-const watchers = new Map<string, FSWatcher>();
+
+/** 统一的可关闭句柄：fsevents 原生流或 chokidar 都适配此接口 */
+interface CaseWatcherHandle {
+  close: () => Promise<void> | void;
+}
+
+// macOS 原生递归目录事件流（每个案件根一条流，几乎不占 fd）。
+// chokidar 在 fsevents 不可用时会对每个子目录各建一个 fs.watch，
+// 几百个案件树会耗尽文件描述符并拖垮事件循环——这是 2026-11-28 EMFILE 事故的根因。
+const nodeRequire = createRequire(import.meta.url);
+type FseventsApi = {
+  watch: (targetPath: string, handler: (filePath: string, flags: number, id: string) => void) => () => Promise<void>;
+};
+let fseventsApi: FseventsApi | null | undefined;
+function loadFsevents(): FseventsApi | null {
+  if (fseventsApi !== undefined) return fseventsApi;
+  try {
+    fseventsApi = nodeRequire('fsevents') as FseventsApi;
+  } catch {
+    fseventsApi = null;
+  }
+  return fseventsApi;
+}
+
+// kFSEventStreamEventFlag 变更类位：创建/删除/改名/内容修改/属主与扩展属性变化
+const FSE_CHANGE_FLAGS = 0x100 | 0x200 | 0x400 | 0x800 | 0x1000 | 0x4000 | 0x8000;
+const watchers = new Map<string, CaseWatcherHandle>();
 
 export function sanitizeSegment(input: string, fallback = '未命名'): string {
   const cleaned = input
@@ -288,28 +315,62 @@ export function deleteDocument(docId: string): void {
   caseEvents.emit('case_update', { caseId: doc.caseId, type: 'doc_deleted', docId });
 }
 
+function handleCaseFileChange(caseId: string, rootPath: string, changedAbsPath: string): void {
+  const rel = path.relative(rootPath, changedAbsPath).split(path.sep).join('/');
+  const docs = listDocuments(caseId);
+  const matched = docs.find((d) => d.relPath === rel);
+  if (matched) {
+    caseEvents.emit('case_update', {
+      caseId,
+      type: 'file_modified_externally',
+      docId: matched.id,
+      fileName: matched.fileName
+    });
+  }
+}
+
 export function watchCaseDirectory(caseId: string, rootPath: string): void {
   if (watchers.has(caseId)) return;
   if (!fs.existsSync(rootPath)) return;
 
+  // 优先走 macOS 原生 fsevents：一条流递归覆盖整个案件目录，几乎不占 fd
+  const fse = process.platform === 'darwin' ? loadFsevents() : null;
+  if (fse) {
+    let stopped = false;
+    let stopStream: (() => Promise<void>) | null = null;
+    try {
+      stopStream = fse.watch(rootPath, (changedAbsPath, flags) => {
+        if (stopped || !(flags & FSE_CHANGE_FLAGS)) return;
+        handleCaseFileChange(caseId, rootPath, changedAbsPath);
+      });
+    } catch (err) {
+      console.warn(`[watch] 案件 ${caseId} fsevents 监听失败（不影响其他功能）：${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    watchers.set(caseId, {
+      close: async () => {
+        stopped = true;
+        await stopStream?.();
+      }
+    });
+    return;
+  }
+
+  // 非 darwin 或 fsevents 不可用的降级路径：chokidar 逐目录 fs.watch，
+  // 案件量大时会占用大量 fd，错误已被捕获，不会拖垮服务
   const watcher = chokidar.watch(rootPath, {
     ignored: /(^|[\/\\])(\.|node_modules)/,
     ignoreInitial: true,
     awaitWriteFinish: { stabilityThreshold: 600, pollInterval: 150 }
   });
 
+  watcher.on('error', (err) => {
+    watchers.delete(caseId);
+    console.warn(`[watch] 案件 ${caseId} 目录监听失败（不影响其他功能）：${err instanceof Error ? err.message : String(err)}`);
+  });
+
   watcher.on('change', (changedAbsPath) => {
-    const rel = path.relative(rootPath, changedAbsPath).split(path.sep).join('/');
-    const docs = listDocuments(caseId);
-    const matched = docs.find((d) => d.relPath === rel);
-    if (matched) {
-      caseEvents.emit('case_update', {
-        caseId,
-        type: 'file_modified_externally',
-        docId: matched.id,
-        fileName: matched.fileName
-      });
-    }
+    handleCaseFileChange(caseId, rootPath, changedAbsPath);
   });
 
   watchers.set(caseId, watcher);

@@ -27,7 +27,8 @@
     "openai": "^4.96.0",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^5.2.133",
-    "zod": "^3.24.0"
+    "zod": "^3.24.0",
+    "fsevents": "^2.3.3"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
