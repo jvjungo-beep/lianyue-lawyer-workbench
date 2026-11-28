@@ -107,6 +107,25 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     }
   };
 
+  // 点击「选择文件夹」：先弹 macOS 原生访达选目录窗口；
+  // 用户取消或系统不支持弹窗时，退回工作台内置目录浏览，保证任何情况下都不必手填路径。
+  const handleSelectFolder = async () => {
+    if (scanning || pickingFolder) return;
+    setPickingFolder(true);
+    setErrorMessage('');
+    try {
+      const picked = await api.pickLocalFolder();
+      if (picked.path) {
+        setRootPath(picked.path);
+        setBrowser(null);
+        return;
+      }
+    } catch {
+      // 弹窗不可用时静默降级到内置目录浏览
+    }
+    await handlePickFolder();
+  };
+
   const handleStartScan = async () => {
     if (scanning) {
       abortRef.current?.abort();
@@ -392,7 +411,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => void handlePickFolder()}
+              onClick={() => void handleSelectFolder()}
               disabled={scanning || pickingFolder}
               className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
             >

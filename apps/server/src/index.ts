@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -62,7 +61,7 @@ import {
   watchCaseDirectory
 } from './caseManager.js';
 import {bindings, bindLedger, sharedNodes, addSharedNode, changeSharedNode} from './sharedLedger.js';
-import { browseFolders } from './folderPicker.js';
+import { browseFolders, pickFolderNative } from './folderPicker.js';
 import { scanLocalCasesWithAi } from './localCaseScanner.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
@@ -897,26 +896,11 @@ export async function createApp() {
     if (process.platform !== 'darwin') {
       return reply.code(400).send({ error: '当前系统不支持弹窗选目录，请直接粘贴文件夹路径' });
     }
-    return new Promise((resolve) => {
-      execFile(
-        'osascript',
-        ['-e', 'POSIX path of (choose folder with prompt "选择要由 AI 排查的本地案件总文件夹")'],
-        { timeout: 120000 },
-        (err, stdout, stderr) => {
-          if (err) {
-            const msg = `${err.message || ''} ${stderr || ''}`;
-            if (msg.includes('-128') || msg.toLowerCase().includes('cancel')) {
-              resolve({ path: null, cancelled: true });
-              return;
-            }
-            resolve(reply.code(500).send({ error: `打开访达目录选择器失败：${msg.trim()}` }));
-            return;
-          }
-          const picked = stdout.trim().replace(/\/+$/, '') || '/';
-          resolve({ path: picked, cancelled: false });
-        }
-      );
-    });
+    const result = await pickFolderNative();
+    if (result.error) {
+      return reply.code(500).send({ error: `打开访达目录选择器失败：${result.error}` });
+    }
+    return { path: result.path, cancelled: result.cancelled };
   });
 
   app.post('/api/scan/local-cases', async (req, reply) => {
