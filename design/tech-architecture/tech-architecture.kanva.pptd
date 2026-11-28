@@ -1,0 +1,24 @@
+version: v2
+title: 连越律师工作台 · 技术架构
+size: [1280, 840]
+customFonts:
+  - family: 思源宋体
+    src: "https://statics.kimi.ai/neo-design-static/p-font/思源宋体.ttf"
+theme:
+  colors:
+    paper: "#FBF9F5"
+    ink: "#201C18"
+    red: "#9E2B25"
+    redTint: "#F4E5E2"
+    redSoft: "#E5B8B2"
+    hairline: "#DAD3C7"
+    muted: "#6F675C"
+    faint: "#9A9083"
+    panel: "#FFFFFF"
+    frame: "#C9C0B2"
+    dark: "#221E1A"
+    darkLine: "#3A352F"
+    darkText: "#DDD5C7"
+    darkSub: "#B8AEA0"
+pages:
+  - pages/1_arch.page
