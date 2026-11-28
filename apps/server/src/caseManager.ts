@@ -376,6 +376,13 @@ export function watchCaseDirectory(caseId: string, rootPath: string): void {
   watchers.set(caseId, watcher);
 }
 
+export async function closeCaseWatcher(caseId: string): Promise<void> {
+  const watcher = watchers.get(caseId);
+  if (!watcher) return;
+  watchers.delete(caseId);
+  await watcher.close();
+}
+
 export async function closeAllCaseWatchers(): Promise<void> {
   const active = Array.from(watchers.values());
   watchers.clear();

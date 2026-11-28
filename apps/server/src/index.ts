@@ -48,6 +48,8 @@ import {
 } from './db.js';
 import {
   caseEvents,
+  closeAllCaseWatchers,
+  closeCaseWatcher,
   computeSha256,
   createDemoConstructionCase,
   createNewCase,
@@ -108,6 +110,9 @@ export async function createApp() {
   }
 
   const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024 });
+  app.addHook('onClose', async () => {
+    await closeAllCaseWatchers();
+  });
 
   await app.register(cors, { origin: true });
   await app.register(multipart, {
@@ -168,6 +173,7 @@ export async function createApp() {
   });
 
   app.delete<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req) => {
+    await closeCaseWatcher(req.params.caseId);
     deleteCaseRow(req.params.caseId);
     return { ok: true };
   });
