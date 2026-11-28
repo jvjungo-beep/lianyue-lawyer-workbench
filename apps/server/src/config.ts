@@ -69,6 +69,22 @@ function detectWpsOffice(): boolean {
   return fs.existsSync('/Applications/wpsoffice.app') || fs.existsSync('/Applications/WPS Office.app');
 }
 
+export function resolveInitialModelConnection(params: {
+  provider: ModelProviderKind;
+  overrideModel?: string;
+  overrideBaseUrl?: string;
+  envModel?: string;
+  envBaseUrl?: string;
+  fallbackModel: string;
+  fallbackBaseUrl: string;
+}): { model: string; baseUrl: string } {
+  const preset = getLawFirmModelPreset(params.provider);
+  return {
+    model: params.overrideModel ?? (preset ? preset.model : params.envModel) ?? params.fallbackModel,
+    baseUrl: params.overrideBaseUrl ?? (preset ? preset.openAIBaseUrl : params.envBaseUrl) ?? params.fallbackBaseUrl
+  };
+}
+
 const EXTERNAL_DRIVE_ROOT = '/Volumes/external 4t';
 const EXTERNAL_DRIVE_STORAGE = '/Volumes/external 4t/自研harness';
 const SETTINGS_FILE_NAME = '.litigation-harness-settings.json';
@@ -114,39 +130,43 @@ const hasDeepseekEnv = Boolean(process.env.DEEPSEEK_API_KEY?.trim());
 const initialChatProvider: ModelProviderKind =
   overrides.chatProvider ?? (hasDeepseekEnv && !process.env.LAW_FIRM_QWEN_API_KEY?.trim() ? 'deepseek' : 'law-firm-extranet');
 const initialVisionProvider: ModelProviderKind = overrides.visionProvider ?? initialChatProvider;
-const initialChatPreset = getLawFirmModelPreset(initialChatProvider);
-const initialVisionPreset = getLawFirmModelPreset(initialVisionProvider);
 
 const initialChatKey = overrides.chatApiKey ?? overrides.deepseekApiKey ?? process.env.DEEPSEEK_API_KEY ?? '';
-const initialChatModel =
-  overrides.chatModel ?? overrides.deepseekModel ?? process.env.DEEPSEEK_MODEL ?? (initialChatPreset?.model || 'deepseek-flash');
-const initialChatBase =
-  overrides.chatBaseUrl ??
-  overrides.deepseekBaseUrl ??
-  process.env.DEEPSEEK_BASE_URL ??
-  (initialChatPreset?.openAIBaseUrl || 'https://api.deepseek.com');
+const initialChatConnection = resolveInitialModelConnection({
+  provider: initialChatProvider,
+  overrideModel: overrides.chatModel ?? overrides.deepseekModel,
+  overrideBaseUrl: overrides.chatBaseUrl ?? overrides.deepseekBaseUrl,
+  envModel: process.env.DEEPSEEK_MODEL,
+  envBaseUrl: process.env.DEEPSEEK_BASE_URL,
+  fallbackModel: 'deepseek-flash',
+  fallbackBaseUrl: 'https://api.deepseek.com'
+});
+const initialVisionConnection = resolveInitialModelConnection({
+  provider: initialVisionProvider,
+  overrideModel: overrides.visionModel,
+  overrideBaseUrl: overrides.visionBaseUrl,
+  envModel: process.env.VISION_MODEL,
+  envBaseUrl: process.env.VISION_BASE_URL,
+  fallbackModel: initialChatConnection.model,
+  fallbackBaseUrl: initialChatConnection.baseUrl
+});
 const initialLawFirmKey = overrides.lawFirmApiKey ?? process.env.LAW_FIRM_QWEN_API_KEY ?? '';
 
 export const runtimeConfig: RuntimeConfig = {
   port: Number(process.env.PORT || 3090),
   chatProvider: initialChatProvider,
   chatApiKey: initialChatKey,
-  chatBaseUrl: initialChatBase.replace(/\/+$/, ''),
-  chatModel: initialChatModel,
+  chatBaseUrl: initialChatConnection.baseUrl.replace(/\/+$/, ''),
+  chatModel: initialChatConnection.model,
   visionProvider: initialVisionProvider,
   visionApiKey: overrides.visionApiKey ?? initialChatKey,
-  visionBaseUrl: (
-    overrides.visionBaseUrl ??
-    process.env.VISION_BASE_URL ??
-    (initialVisionPreset?.openAIBaseUrl || initialChatBase)
-  ).replace(/\/+$/, ''),
-  visionModel:
-    overrides.visionModel ?? process.env.VISION_MODEL ?? (initialVisionPreset?.model || initialChatModel),
+  visionBaseUrl: initialVisionConnection.baseUrl.replace(/\/+$/, ''),
+  visionModel: initialVisionConnection.model,
   lawFirmApiKey: initialLawFirmKey,
   allowCloudModels: overrides.allowCloudModels ?? true,
   deepseekApiKey: initialChatKey,
-  deepseekBaseUrl: initialChatBase.replace(/\/+$/, ''),
-  deepseekModel: initialChatModel,
+  deepseekBaseUrl: initialChatConnection.baseUrl.replace(/\/+$/, ''),
+  deepseekModel: initialChatConnection.model,
   mineruBaseUrl: (overrides.mineruBaseUrl ?? process.env.MINERU_BASE_URL ?? 'https://47.107.140.75:9443').replace(/\/+$/, ''),
   mineruMcpUrl: overrides.mineruMcpUrl ?? process.env.MINERU_MCP_URL ?? 'https://47.107.140.75:9443/mineru/mcp',
   mineruApiKey: overrides.mineruApiKey ?? process.env.MINERU_API_KEY ?? '',

@@ -7,6 +7,7 @@ import {
   getEffectiveMineruApiKey,
   isUnmountedMacVolume,
   resolveDefaultStorageRoot,
+  resolveInitialModelConnection,
   runtimeConfig
 } from '../config.js';
 import { canUseDshRuntime, getModelRequestDefaults, isLocalEndpoint, resolveChatModel, type ResolvedModelConfig } from '../modelProvider.js';
@@ -140,4 +141,37 @@ test('未单独配置 MinerU Key 时自动沿用大模型 Key，单独配置后�
     getEffectiveMineruApiKey({ mineruApiKey: '', lawFirmApiKey: '', chatApiKey: '', chatProvider: 'deepseek' }),
     ''
   );
+});
+
+test('律所预设不会被 DeepSeek 环境变量拼接成错误通道，显式覆盖仍然有效', () => {
+  assert.deepEqual(resolveInitialModelConnection({
+    provider: 'law-firm-extranet',
+    envModel: 'deepseek-flash',
+    envBaseUrl: 'https://api.deepseek.com',
+    fallbackModel: 'deepseek-flash',
+    fallbackBaseUrl: 'https://api.deepseek.com'
+  }), {
+    model: 'qwen3.8-flash',
+    baseUrl: 'https://47.107.140.75:9443/v1'
+  });
+  assert.deepEqual(resolveInitialModelConnection({
+    provider: 'law-firm-extranet',
+    overrideModel: 'custom-model',
+    overrideBaseUrl: 'http://127.0.0.1:8000/v1',
+    fallbackModel: 'deepseek-flash',
+    fallbackBaseUrl: 'https://api.deepseek.com'
+  }), {
+    model: 'custom-model',
+    baseUrl: 'http://127.0.0.1:8000/v1'
+  });
+  assert.deepEqual(resolveInitialModelConnection({
+    provider: 'deepseek',
+    envModel: 'deepseek-flash',
+    envBaseUrl: 'https://api.deepseek.com',
+    fallbackModel: 'fallback',
+    fallbackBaseUrl: 'http://fallback'
+  }), {
+    model: 'deepseek-flash',
+    baseUrl: 'https://api.deepseek.com'
+  });
 });
