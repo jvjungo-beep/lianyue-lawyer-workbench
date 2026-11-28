@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import mammoth from 'mammoth';
+import { PDFDocument } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { getLawFirmModelPreset, isLawFirmModelProvider, type DocumentPage, type EvidenceLocatorType, type ParseMethod, type ParseStatus } from '@litigation/shared';
 import type { ResolvedModelConfig } from './modelProvider.js';
@@ -300,6 +301,92 @@ async function parseImageWithDeepSeekVision(
   };
 }
 
+function detectPdftoppmBin(): string | null {
+  const candidates = ['/opt/homebrew/bin/pdftoppm', '/usr/local/bin/pdftoppm', '/usr/bin/pdftoppm'];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+function runExecFile(bin: string, args: string[], timeout = 60_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(bin, args, { timeout }, (err) => (err ? reject(err) : resolve()));
+  });
+}
+
+export async function renderPdfFirstPagesToPngs(
+  pdfAbsPath: string,
+  cacheDir: string,
+  maxPages = 2
+): Promise<Array<{ pageNumber: number; pngBuffer: Buffer }>> {
+  const limit = Math.max(1, Math.floor(maxPages));
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'litigation-pdf-png-'));
+  try {
+    const pdftoppm = detectPdftoppmBin();
+    if (pdftoppm) {
+      try {
+        const prefix = path.join(workDir, 'page');
+        await runExecFile(pdftoppm, ['-png', '-r', '150', '-f', '1', '-l', String(limit), pdfAbsPath, prefix]);
+        const pngs = fs
+          .readdirSync(workDir)
+          .filter((name) => /^page-\d+\.png$/i.test(name))
+          .sort((a, b) => {
+            const na = Number(a.match(/(\d+)/)?.[1] || 0);
+            const nb = Number(b.match(/(\d+)/)?.[1] || 0);
+            return na - nb;
+          })
+          .slice(0, limit);
+        if (pngs.length > 0) {
+          return pngs.map((name, idx) => ({
+            pageNumber: Number(name.match(/(\d+)/)?.[1] || idx + 1),
+            pngBuffer: fs.readFileSync(path.join(workDir, name))
+          }));
+        }
+      } catch {
+        // Fall through to Python PyMuPDF or macOS sips.
+      }
+    }
+
+    try {
+      const pyScript = [
+        'import sys, os, fitz',
+        'pdf_path, out_dir, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])',
+        'doc = fitz.open(pdf_path)',
+        'for i in range(min(limit, len(doc))):',
+        '    pix = doc[i].get_pixmap(dpi=150)',
+        '    pix.save(os.path.join(out_dir, f"py-{i+1}.png"))'
+      ].join('\n');
+      await runExecFile('python3', ['-c', pyScript, pdfAbsPath, workDir, String(limit)]);
+      const pyPngs = fs
+        .readdirSync(workDir)
+        .filter((name) => /^py-\d+\.png$/i.test(name))
+        .sort((a, b) => Number(a.match(/(\d+)/)?.[1] || 0) - Number(b.match(/(\d+)/)?.[1] || 0))
+        .slice(0, limit);
+      if (pyPngs.length > 0) {
+        return pyPngs.map((name, idx) => ({
+          pageNumber: Number(name.match(/(\d+)/)?.[1] || idx + 1),
+          pngBuffer: fs.readFileSync(path.join(workDir, name))
+        }));
+      }
+    } catch {
+      // Fall through to macOS sips.
+    }
+
+    if (process.platform === 'darwin' && fs.existsSync('/usr/bin/sips')) {
+      const sipsOut = path.join(workDir, 'sips-1.png');
+      await runExecFile('/usr/bin/sips', ['-s', 'format', 'png', pdfAbsPath, '--out', sipsOut]);
+      if (fs.existsSync(sipsOut)) {
+        return [{ pageNumber: 1, pngBuffer: fs.readFileSync(sipsOut) }];
+      }
+    }
+
+    throw new Error(`无法将扫描 PDF 渲染为图片（目录缓存：${cacheDir}）`);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
 export async function parseDocumentFile(params: {
   absPath: string;
   fileName: string;
@@ -307,9 +394,11 @@ export async function parseDocumentFile(params: {
   mimeType: string;
   cacheDir: string;
   forceMineru?: boolean;
+  maxVisionPages?: number;
+  visionRecognizer?: (imageBuffer: Buffer, mimeType: string, fileName: string) => Promise<{ text: string; visualNotes: string }>;
   onProgress?: (msg: string) => void;
 }): Promise<ParsedDocumentResult> {
-  const { absPath, fileName, mimeType, cacheDir, forceMineru, onProgress } = params;
+  const { absPath, fileName, mimeType, cacheDir, forceMineru, maxVisionPages = 2, visionRecognizer, onProgress } = params;
   const ext = params.ext.toLowerCase();
   const buffer = fs.readFileSync(absPath);
 
@@ -363,6 +452,16 @@ export async function parseDocumentFile(params: {
       nativePages = [];
       avgChars = 0;
     }
+    let totalPages = nativePages.length;
+    if (totalPages === 0) {
+      try {
+        const pdfDoc = await PDFDocument.load(buffer, { ignoreEncryption: true });
+        totalPages = pdfDoc.getPageCount();
+      } catch {
+        totalPages = 1;
+      }
+    }
+
     const isScanned = forceMineru || nativePages.length === 0 || avgChars < 45;
     if (!isScanned) {
       return {
@@ -372,8 +471,66 @@ export async function parseDocumentFile(params: {
         visualNotes: `电子版 PDF（共 ${nativePages.length} 页，使用真实物理页码）`
       };
     }
-    if (getEffectiveMineruApiKey()) {
-      onProgress?.(`检测到扫描版 PDF（${nativePages.length || '?'} 页），提交至 Pro 4000 MinerU 逐页 OCR...`);
+
+    let visionErrMessage = '';
+    if (!forceMineru) {
+      let visionReady = Boolean(visionRecognizer);
+      if (!visionReady && runtimeConfig.visionModel) {
+        try {
+          const vCfg = resolveVisionModel();
+          visionReady = Boolean(vCfg.apiKey || vCfg.isLocal);
+        } catch {
+          visionReady = false;
+        }
+      }
+
+      if (visionReady) {
+        try {
+          const pageLimit = Math.min(Math.max(1, totalPages), Math.max(1, maxVisionPages));
+          onProgress?.(`检测到扫描版 PDF（共 ${totalPages} 页），正在用视觉模型快速识读前 ${pageLimit} 页以生成归档建议（无需强制整份 OCR）...`);
+          const rendered = await renderPdfFirstPagesToPngs(absPath, cacheDir, pageLimit);
+          const recognize = visionRecognizer || parseImageWithDeepSeekVision;
+          const recognizedByPage = new Map<number, { text: string; visualNotes: string }>();
+          for (const item of rendered) {
+            onProgress?.(`视觉模型正在识读扫描 PDF 第 ${item.pageNumber}/${rendered.length} 页...`);
+            const vRes = await recognize(item.pngBuffer, 'image/png', `${fileName}#P${item.pageNumber}`);
+            recognizedByPage.set(item.pageNumber, vRes);
+          }
+
+          const pages: DocumentPage[] = [];
+          for (let p = 1; p <= totalPages; p++) {
+            const hit = recognizedByPage.get(p);
+            if (hit) {
+              pages.push({ pageNumber: p, text: hit.text, locatorType: 'physical_page' });
+            } else {
+              const nativeFallback = nativePages[p - 1]?.text?.trim();
+              pages.push({
+                pageNumber: p,
+                text: nativeFallback || `[扫描件第 ${p} 页：默认仅由视觉模型识读前 ${rendered.length} 页以完成归档；如需全文 OCR，可在预览区点击「MinerU OCR」]`,
+                locatorType: 'physical_page'
+              });
+            }
+          }
+
+          const firstNote = recognizedByPage.get(1)?.visualNotes || '视觉模型已识读前两页';
+          return {
+            pages,
+            pageCount: totalPages,
+            parseMethod: 'deepseek_vision',
+            parseStatus: 'ready',
+            visualNotes:
+              totalPages > rendered.length
+                ? `视觉模型已自动识读前 ${rendered.length} 页（共 ${totalPages} 页，未强制整份 OCR）｜${firstNote}`
+                : `视觉模型已自动识读全部 ${rendered.length} 页｜${firstNote}`
+          };
+        } catch (err) {
+          visionErrMessage = err instanceof Error ? err.message : String(err);
+        }
+      }
+    }
+
+    if (getEffectiveMineruApiKey() && runtimeConfig.allowCloudModels) {
+      onProgress?.(`检测到扫描版 PDF（${totalPages || '?'} 页），提交至 Pro 4000 MinerU 逐页 OCR...`);
       const mineruRes = await parsePdfWithMineru(buffer, fileName, onProgress);
       return {
         pages: mineruRes.pages,
@@ -382,15 +539,18 @@ export async function parseDocumentFile(params: {
         visualNotes: `Pro 4000 MinerU 逐页 OCR（共 ${mineruRes.pageCount} 页，${mineruRes.chunks.length} 个真实页面任务）`
       };
     }
+
     const fallbackPages = nativePages.length
       ? nativePages
-      : [{ pageNumber: 1, text: '[扫描版 PDF：尚未配置个人 Key]', locatorType: 'physical_page' as const }];
+      : [{ pageNumber: 1, text: '[扫描版 PDF：尚未配置可用的视觉模型或个人 Key]', locatorType: 'physical_page' as const }];
     return {
       pages: fallbackPages,
-      pageCount: fallbackPages.length,
+      pageCount: totalPages,
       parseMethod: 'native_pdf',
       parseStatus: 'failed',
-      visualNotes: '扫描件尚未完成 OCR；当前内容不得作为已读依据。请填写律所个人 Key 后重新解析'
+      visualNotes: visionErrMessage
+        ? `视觉识读前两页失败且未启用 OCR（${visionErrMessage}）。请检查模型配置或 Key 后重试`
+        : '扫描件尚未完成识读；请先在设置顶部填写 API Key 后重新解析'
     };
   }
 

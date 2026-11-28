@@ -123,8 +123,21 @@ test('存储目录解析不强依赖外置硬盘，且能识别未挂载卷路�
   assert.equal(isUnmountedMacVolume(path.join(os.homedir(), 'LitigationHarnessData')), false);
 });
 
-test('未单独配置 MinerU Key 时自动复用律所个人 Key', () => {
-  assert.equal(getEffectiveMineruApiKey({ mineruApiKey: '', lawFirmApiKey: 'qwen-key-1' }), 'qwen-key-1');
-  assert.equal(getEffectiveMineruApiKey({ mineruApiKey: 'mineru-override', lawFirmApiKey: 'qwen-key-1' }), 'mineru-override');
-  assert.equal(getEffectiveMineruApiKey({ mineruApiKey: '', lawFirmApiKey: '' }), '');
+test('未单独配置 MinerU Key 时自动沿用大模型 Key，单独配置后可覆盖并支持恢复沿用', () => {
+  assert.equal(
+    getEffectiveMineruApiKey({ mineruApiKey: '', lawFirmApiKey: 'qwen-key-1', chatApiKey: '', chatProvider: 'law-firm-extranet' }),
+    'qwen-key-1'
+  );
+  assert.equal(
+    getEffectiveMineruApiKey({ mineruApiKey: '', lawFirmApiKey: '', chatApiKey: 'llm-key-2', chatProvider: 'deepseek' }),
+    'llm-key-2'
+  );
+  assert.equal(
+    getEffectiveMineruApiKey({ mineruApiKey: 'mineru-override', lawFirmApiKey: 'qwen-key-1', chatApiKey: 'llm-key-2', chatProvider: 'deepseek' }),
+    'mineru-override'
+  );
+  assert.equal(
+    getEffectiveMineruApiKey({ mineruApiKey: '', lawFirmApiKey: '', chatApiKey: '', chatProvider: 'deepseek' }),
+    ''
+  );
 });

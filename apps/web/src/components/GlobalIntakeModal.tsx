@@ -332,7 +332,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                 <div className="text-xs font-medium text-slate-800">
                   正在解析文档并比对全部案件的案号、法院与当事人信息...
                 </div>
-                <div className="text-[11px] text-slate-500">扫描件 PDF 会自动进入 Pro 4000 MinerU 串行队列</div>
+                <div className="text-[11px] text-slate-500">扫描件 PDF 默认由视觉模型自动解析前 2 页并给出归档建议，无需强制 OCR</div>
               </div>
             ) : (
               <div className="flex flex-col items-center gap-1.5">
@@ -379,6 +379,9 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                           {it.extractedParties.length > 0 && <span>当事人：{it.extractedParties.join(' / ')}</span>}
                         </div>
                         <div className="text-[11px] text-slate-600">匹配依据：{it.matchReason}</div>
+                        {it.visualNotes && (
+                          <div className="text-[11px] text-slate-500">识读说明：{it.visualNotes}</div>
+                        )}
                       </div>
                       <button
                         onClick={() => handleRemoveStaged(it.intakeId)}

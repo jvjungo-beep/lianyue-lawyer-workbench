@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Building2,
   ExternalLink,
   FileText,
+  FileUp,
   FolderPlus,
   Inbox,
   Search,
@@ -54,6 +55,8 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
   const onlyPendingInbox = controlledOnlyPendingInbox ?? internalOnlyPendingInbox;
   const setOnlyPendingInbox = onOnlyPendingInboxChange ?? setInternalOnlyPendingInbox;
   const [dragOverCaseId, setDragOverCaseId] = useState<string | null>(null);
+  const [isIntakeDragging, setIsIntakeDragging] = useState(false);
+  const intakeFileInputRef = useRef<HTMLInputElement>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -148,28 +151,74 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
 
         <section
           onDragOver={(e) => {
-            if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+            if (e.dataTransfer.types.includes('Files')) {
+              e.preventDefault();
+              setIsIntakeDragging(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+            setIsIntakeDragging(false);
           }}
           onDrop={(e) => {
+            setIsIntakeDragging(false);
             if (e.dataTransfer.files?.length) {
               e.preventDefault();
               onOpenGlobalIntake({ mode: 'auto', initialFiles: Array.from(e.dataTransfer.files) });
             }
           }}
-          className="intake-strip mt-5 flex items-center justify-between gap-5 rounded-md border border-dashed border-[#cfd5df] px-4 py-3"
+          onClick={() => intakeFileInputRef.current?.click()}
+          className={`mt-5 flex min-h-[156px] cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-7 text-center transition-colors ${
+            isIntakeDragging
+              ? 'border-[#b42343] bg-[#fdf4f6]'
+              : 'border-[#cfd5df] bg-white hover:border-[#b42343]/60 hover:bg-[#fcfcfd]'
+          }`}
         >
-          <div className="flex min-w-0 items-center gap-3">
-            <Inbox className="h-4 w-4 shrink-0 text-[#a61e3c]" />
-            <p className="truncate text-xs text-slate-600">
-              将传票、证据或微信材料拖到这里，自动识别案号与当事人并归档。
-            </p>
+          <input
+            ref={intakeFileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                onOpenGlobalIntake({ mode: 'auto', initialFiles: Array.from(e.target.files) });
+                e.target.value = '';
+              }
+            }}
+          />
+          <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[#f9edf0] text-[#b42343]">
+            <FileUp className="h-5 w-5" />
           </div>
-          <button
-            onClick={() => onOpenGlobalIntake({ mode: 'auto' })}
-            className="shrink-0 text-xs font-medium text-[#a61e3c] hover:underline cursor-pointer"
-          >
-            选择材料
-          </button>
+          <h2 className="mt-3 text-sm font-semibold text-[#17243a]">
+            拖入诉讼材料到这里，智能识别并生成归档建议
+          </h2>
+          <p className="mt-1.5 max-w-2xl text-xs leading-5 text-slate-500">
+            支持扫描件 PDF、Word、图片与微信截图；扫描版 PDF 默认由视觉模型自动解析前 2 页并给出归档建议，无需强制整份 OCR。
+          </p>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                intakeFileInputRef.current?.click();
+              }}
+              className="brand-primary flex h-9 items-center gap-1.5 px-4 text-xs font-medium text-white cursor-pointer"
+            >
+              <FileUp className="h-3.5 w-3.5" />
+              选择文件立即识别
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenGlobalIntake({ mode: 'auto' });
+              }}
+              className="btn-secondary flex h-9 items-center gap-1.5 px-3.5 text-xs font-medium cursor-pointer"
+            >
+              <Inbox className="h-3.5 w-3.5 text-[#a61e3c]" />
+              打开收件箱
+            </button>
+          </div>
         </section>
 
         <section className="mt-8">

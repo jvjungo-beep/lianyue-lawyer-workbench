@@ -151,6 +151,7 @@ export interface RuntimeSettingsPublic {
   mineruTier: string;
   mineruOcrMode: string;
   hasMineruKey: boolean;
+  hasSeparateMineruKey: boolean;
   caseStorageRoot: string;
   localSkillDirs: string[];
   agentEngine: 'dsh' | 'direct';

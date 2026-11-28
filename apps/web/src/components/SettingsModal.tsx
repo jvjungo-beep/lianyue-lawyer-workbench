@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Loader2, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, KeyRound, Loader2, X } from 'lucide-react';
 import {
   LAW_FIRM_MODEL_PRESETS,
   getLawFirmModelPreset,
@@ -153,6 +153,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     { key: 'runtime', label: '运行环境', hint: 'Harness、存储与本机组件' }
   ] as const;
   const showLawFirmSettings = isLawFirmModelProvider(chatProvider) || isLawFirmModelProvider(visionProvider);
+  const primaryKeyConfigured = showLawFirmSettings
+    ? Boolean(settings?.hasLawFirmKey)
+    : Boolean(settings?.hasChatKey);
+
+  const resetOcrToInherited = async () => {
+    setSaving(true);
+    try {
+      const updated = await api.updateSettings({ mineruApiKey: '' });
+      onUpdated(updated);
+      setMineruKey('');
+      onNotify('已恢复自动沿用大模型 API Key');
+    } catch (err) {
+      onNotify(`重置失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center z-50 p-4">
@@ -173,27 +190,98 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
           <div className="flex-1 overflow-y-auto thin-scroll p-5 text-xs space-y-4">
             {section === 'models' && (
               <>
+                <section className="rounded-xl border-2 border-[#e3bac4] bg-[#fdf5f7] p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#b42343] text-white">
+                        <KeyRound className="h-4 w-4" />
+                      </span>
+                      <div>
+                        <h4 className="font-semibold text-[#17243a]">第一步：填写 API Key</h4>
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          {showLawFirmSettings
+                            ? '填好后自动同时用于千问文本、图片视觉与扫描件 OCR，无需多处重复填写。'
+                            : '填好大模型 Key 后，视觉模型与扫描件 OCR 默认自动沿用此 Key；如需单独指定可再覆盖。'}
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                        primaryKeyConfigured
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-rose-100 text-rose-700'
+                      }`}
+                    >
+                      {primaryKeyConfigured ? '已配置' : '待填写'}
+                    </span>
+                  </div>
+
+                  {showLawFirmSettings ? (
+                    <label className="block">
+                      <span className="font-medium text-slate-800">大模型 / 视觉 / OCR 统一 API Key</span>
+                      <input
+                        type="password"
+                        value={lawFirmKey}
+                        onChange={(e) => setLawFirmKey(e.target.value)}
+                        placeholder={
+                          settings?.hasLawFirmKey
+                            ? '已保存（同步用于千问文本、图片识别与 OCR），输入新值覆盖'
+                            : '请在此粘贴你的个人 API Key'
+                        }
+                        autoComplete="off"
+                        className="mt-1.5 w-full rounded-md border border-[#d7b4be] bg-white px-3 py-2.5 font-mono text-xs text-slate-900 focus:border-[#b42343] focus:outline-none"
+                      />
+                    </label>
+                  ) : (
+                    <label className="block">
+                      <span className="font-medium text-slate-800">大模型 API Key（本地模型可留空）</span>
+                      <input
+                        type="password"
+                        value={chatKey}
+                        onChange={(e) => setChatKey(e.target.value)}
+                        placeholder={
+                          settings?.hasChatKey
+                            ? '已保存（默认同步沿用于视觉与扫描件 OCR），输入新值覆盖'
+                            : '请在此粘贴你的大模型 API Key'
+                        }
+                        autoComplete="off"
+                        className="mt-1.5 w-full rounded-md border border-[#d7b4be] bg-white px-3 py-2.5 font-mono text-xs text-slate-900 focus:border-[#b42343] focus:outline-none"
+                      />
+                    </label>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span>
+                      当前扫描件 OCR 密钥状态：
+                      {settings?.hasSeparateMineruKey
+                        ? '已单独配置 OCR Key（优先级高于大模型 Key）'
+                        : settings?.hasMineruKey
+                          ? '自动沿用上方大模型 Key'
+                          : '待填写（填写上方 Key 即自动生效）'}
+                    </span>
+                  </div>
+                </section>
+
                 <section className="rounded-lg border border-slate-200 p-4 space-y-3">
                   <div><h4 className="font-semibold text-slate-900">文本与推理模型</h4><p className="text-[11px] text-slate-500 mt-1">用于案卷分析、归档分类和工具调用。选择非 DeepSeek 提供商时使用通用运行时。</p></div>
                   <div className="grid grid-cols-2 gap-3">
                     <label>提供商<select value={chatProvider} onChange={(e) => selectChatProvider(e.target.value as ModelProviderKind)} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white"><option value="deepseek">DeepSeek 云端</option><option value="openai-compatible">OpenAI 兼容／本地模型</option>{LAW_FIRM_MODEL_PRESETS.map((preset) => <option key={preset.provider} value={preset.provider}>{preset.label}</option>)}</select></label>
                     <label>模型名称<input value={chatModel} onChange={(e) => setChatModel(e.target.value)} className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
                     <label className="col-span-2">OpenAI 接口地址<input value={chatBaseUrl} onChange={(e) => setChatBaseUrl(e.target.value)} placeholder="http://127.0.0.1:11434/v1" className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
-                    {!isLawFirmModelProvider(chatProvider) && <label className="col-span-2">API Key（留空保持原值；本地服务可无 Key）<input type="password" value={chatKey} onChange={(e) => setChatKey(e.target.value)} placeholder={settings?.hasChatKey ? '已保存，输入新值覆盖' : '可选'} className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>}
                   </div>
                 </section>
                 <section className="rounded-lg border border-slate-200 p-4 space-y-3">
-                  <div><h4 className="font-semibold text-slate-900">视觉识别模型</h4><p className="text-[11px] text-slate-500 mt-1">用于微信截图、照片和图片材料。可选择律所 Qwen 内网／外网预设，图片以实际内容发送。</p></div>
+                  <div><h4 className="font-semibold text-slate-900">视觉识别模型</h4><p className="text-[11px] text-slate-500 mt-1">用于扫描 PDF 前两页快速归档、微信截图和图片材料。图片以实际内容发送。</p></div>
                   <div className="grid grid-cols-2 gap-3">
                     <label>提供商<select value={visionProvider} onChange={(e) => selectVisionProvider(e.target.value as ModelProviderKind)} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white"><option value="deepseek">DeepSeek 视觉</option><option value="openai-compatible">本地／千问兼容视觉</option>{LAW_FIRM_MODEL_PRESETS.map((preset) => <option key={preset.provider} value={preset.provider}>{preset.label}</option>)}</select></label>
                     <label>模型名称<input value={visionModel} onChange={(e) => setVisionModel(e.target.value)} placeholder="填写实际视觉模型 ID" className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
                     <label className="col-span-2">OpenAI 接口地址<input value={visionBaseUrl} onChange={(e) => setVisionBaseUrl(e.target.value)} placeholder="本地视觉地址或千问兼容接口" className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
-                    {!isLawFirmModelProvider(visionProvider) && <label className="col-span-2">视觉 API Key（留空保持原值）<input type="password" value={visionKey} onChange={(e) => setVisionKey(e.target.value)} placeholder={settings?.hasVisionKey ? '已保存，输入新值覆盖' : '本地服务可留空'} className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>}
+                    {!isLawFirmModelProvider(visionProvider) && <label className="col-span-2">单独视觉 API Key（可选，留空自动沿用上方大模型 Key）<input type="password" value={visionKey} onChange={(e) => setVisionKey(e.target.value)} placeholder={settings?.hasVisionKey ? '已就绪（留空沿用大模型 Key），输入新值覆盖' : '留空将沿用上方大模型 Key'} className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>}
                   </div>
                 </section>
                 {showLawFirmSettings && (
                   <section className="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-3">
-                    <div><h4 className="font-semibold text-slate-900">律所模型共用参数</h4><p className="text-[11px] leading-5 text-slate-500 mt-1">支持文字、图片输入、工具调用和流式输出。上下文合计 262144 tokens，建议最大输出 16384 tokens；每次请求显式使用 medium 思考等级。</p></div>
+                    <div><h4 className="font-semibold text-slate-900">律所模型接口参考</h4><p className="text-[11px] leading-5 text-slate-500 mt-1">支持文字、图片输入、工具调用和流式输出（上下文 262144 tokens，最大输出 16384 tokens，medium 思考等级）；不同人员请勿共享 Key。</p></div>
                     <div className="space-y-2 text-[11px] text-slate-600">
                       {LAW_FIRM_MODEL_PRESETS.map((preset) => (
                         <div key={preset.provider} className="rounded border border-slate-200 bg-white p-2.5 space-y-1">
@@ -203,18 +291,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                         </div>
                       ))}
                     </div>
-                    <label className="block">
-                      律所个人 API Key（千问对话、图片识别与 MinerU 扫描件 OCR 共用此 Key；留空保持原值）
-                      <input
-                        type="password"
-                        value={lawFirmKey}
-                        onChange={(e) => setLawFirmKey(e.target.value)}
-                        placeholder={settings?.hasLawFirmKey ? '已保存（已同步用于千问与 MinerU OCR），输入新值覆盖' : '填写 1 个本人有效个人密钥即可'}
-                        autoComplete="off"
-                        className="mt-1 w-full p-2 rounded border border-slate-200 bg-white font-mono"
-                      />
-                    </label>
-                    <p className="text-[10px] text-slate-500">不同人员不要共享 Key。保存后将同时启用千问文本/视觉与 MinerU 扫描件 OCR，无需重复填写。</p>
                   </section>
                 )}
                 <label className="rounded-lg border border-amber-200 bg-amber-50 p-4 flex items-start gap-3 cursor-pointer">
@@ -226,16 +302,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
 
             {section === 'ocr' && (
               <section className="rounded-lg border border-amber-200 bg-amber-50/50 p-4 space-y-3">
-                <div><h4 className="font-semibold text-slate-900">Pro 4000 MinerU 4.2.3</h4><p className="text-[11px] text-slate-600 mt-1">仅作为远程扫描 PDF OCR 通道，不作为本地视觉模型。为保证证据页码，当前按真实物理页逐页处理，串行队列保持不变。</p></div>
+                <div><h4 className="font-semibold text-slate-900">Pro 4000 MinerU 4.2.3</h4><p className="text-[11px] text-slate-600 mt-1">仅用于需要全文高精度 OCR 时（收件归档阶段默认已用视觉模型识读扫描件前两页）。未单独配置时，OCR 自动沿用大模型 API Key。</p></div>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px]">
+                  <span className={settings?.hasMineruKey ? 'text-emerald-800 font-medium' : 'text-amber-800'}>
+                    {settings?.hasSeparateMineruKey
+                      ? '当前使用独立 OCR Key（不随大模型 Key 变动）'
+                      : settings?.hasMineruKey
+                        ? '当前自动沿用大模型 API Key（无需单独填写）'
+                        : '尚未填写 Key：请先在「模型与隐私」顶部填写大模型 Key，或在此单独填写'}
+                  </span>
+                  {settings?.hasSeparateMineruKey && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void resetOcrToInherited()}
+                      className="text-blue-700 hover:underline cursor-pointer"
+                    >
+                      恢复沿用大模型 Key
+                    </button>
+                  )}
+                </div>
                 <div className="font-mono text-[11px] text-slate-500 break-all">{settings?.mineruMcpUrl}</div>
                 <div className="grid grid-cols-3 gap-3">
                   <label className="col-span-2">
-                    MinerU 个人 Key（留空时默认共用律所个人 API Key）
+                    单独配置 OCR Key（可选，留空自动沿用大模型 Key）
                     <input
                       type="password"
                       value={mineruKey}
                       onChange={(e) => setMineruKey(e.target.value)}
-                      placeholder={settings?.hasMineruKey ? '已就绪（留空保持或共用律所 Key）' : '留空将共用律所 Key，或在此单独填写'}
+                      placeholder={settings?.hasSeparateMineruKey ? '已单独配置，输入新值覆盖' : '留空将自动沿用大模型 API Key'}
                       className="mt-1 w-full p-2 rounded border border-slate-200 bg-white font-mono"
                     />
                   </label>

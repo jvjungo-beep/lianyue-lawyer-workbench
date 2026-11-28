@@ -162,10 +162,19 @@ export const runtimeConfig: RuntimeConfig = {
   hasWpsOffice: detectWpsOffice()
 };
 
-export function getEffectiveMineruApiKey(
-  cfg: Pick<RuntimeConfig, 'mineruApiKey' | 'lawFirmApiKey'> = runtimeConfig
+export function getEffectiveChatApiKey(
+  cfg: Pick<RuntimeConfig, 'chatProvider' | 'chatApiKey' | 'lawFirmApiKey'> = runtimeConfig
 ): string {
-  return cfg.mineruApiKey.trim() || cfg.lawFirmApiKey.trim();
+  if (isLawFirmModelProvider(cfg.chatProvider)) {
+    return cfg.lawFirmApiKey.trim() || cfg.chatApiKey.trim();
+  }
+  return cfg.chatApiKey.trim() || cfg.lawFirmApiKey.trim();
+}
+
+export function getEffectiveMineruApiKey(
+  cfg: Pick<RuntimeConfig, 'mineruApiKey' | 'lawFirmApiKey' | 'chatApiKey' | 'chatProvider'> = runtimeConfig
+): string {
+  return cfg.mineruApiKey.trim() || getEffectiveChatApiKey(cfg);
 }
 
 export function ensureStorageRoot(): void {
@@ -188,7 +197,7 @@ export function getPublicSettings(): RuntimeSettingsPublic {
     visionBaseUrl: runtimeConfig.visionBaseUrl,
     hasVisionKey: isLawFirmModelProvider(runtimeConfig.visionProvider)
       ? Boolean(runtimeConfig.lawFirmApiKey)
-      : Boolean(runtimeConfig.visionApiKey),
+      : Boolean(runtimeConfig.visionApiKey || runtimeConfig.chatApiKey),
     hasLawFirmKey: Boolean(runtimeConfig.lawFirmApiKey),
     allowCloudModels: runtimeConfig.allowCloudModels,
     mineruBaseUrl: runtimeConfig.mineruBaseUrl,
@@ -196,6 +205,7 @@ export function getPublicSettings(): RuntimeSettingsPublic {
     mineruTier: runtimeConfig.mineruTier,
     mineruOcrMode: runtimeConfig.mineruOcrMode,
     hasMineruKey: Boolean(getEffectiveMineruApiKey()),
+    hasSeparateMineruKey: Boolean(runtimeConfig.mineruApiKey.trim()),
     caseStorageRoot: runtimeConfig.caseStorageRoot,
     localSkillDirs: runtimeConfig.localSkillDirs,
     agentEngine: runtimeConfig.agentEngine,
@@ -225,6 +235,8 @@ export function updateRuntimeSettings(patch: Partial<{
   mineruOcrMode: RuntimeConfig['mineruOcrMode'];
   agentEngine: 'dsh' | 'direct';
 }>): RuntimeSettingsPublic {
+  const prevChatKey = runtimeConfig.chatApiKey;
+  const prevLawFirmKey = runtimeConfig.lawFirmApiKey;
   const legacyChatKey = patch.chatApiKey ?? patch.deepseekApiKey;
   const legacyChatBase = patch.chatBaseUrl ?? patch.deepseekBaseUrl;
   const legacyChatModel = patch.chatModel ?? patch.deepseekModel;
@@ -232,6 +244,15 @@ export function updateRuntimeSettings(patch: Partial<{
   if (legacyChatKey !== undefined && legacyChatKey.trim()) {
     runtimeConfig.chatApiKey = legacyChatKey.trim();
     runtimeConfig.deepseekApiKey = runtimeConfig.chatApiKey;
+    if (patch.visionApiKey === undefined && runtimeConfig.visionApiKey === prevChatKey) {
+      runtimeConfig.visionApiKey = runtimeConfig.chatApiKey;
+    }
+    if (
+      patch.mineruApiKey === undefined &&
+      (runtimeConfig.mineruApiKey === prevChatKey || runtimeConfig.mineruApiKey === prevLawFirmKey)
+    ) {
+      runtimeConfig.mineruApiKey = '';
+    }
   }
   if (legacyChatBase !== undefined && legacyChatBase.trim()) {
     runtimeConfig.chatBaseUrl = legacyChatBase.trim().replace(/\/+$/, '');
@@ -247,11 +268,13 @@ export function updateRuntimeSettings(patch: Partial<{
     runtimeConfig.visionBaseUrl = patch.visionBaseUrl.trim().replace(/\/+$/, '');
   }
   if (patch.visionModel !== undefined && patch.visionModel.trim()) runtimeConfig.visionModel = patch.visionModel.trim();
-  const prevLawFirmKey = runtimeConfig.lawFirmApiKey;
   if (patch.lawFirmApiKey !== undefined && patch.lawFirmApiKey.trim()) {
     runtimeConfig.lawFirmApiKey = patch.lawFirmApiKey.trim();
-    if (patch.mineruApiKey === undefined && runtimeConfig.mineruApiKey === prevLawFirmKey) {
-      runtimeConfig.mineruApiKey = runtimeConfig.lawFirmApiKey;
+    if (
+      patch.mineruApiKey === undefined &&
+      (runtimeConfig.mineruApiKey === prevLawFirmKey || runtimeConfig.mineruApiKey === prevChatKey)
+    ) {
+      runtimeConfig.mineruApiKey = '';
     }
   }
   if (patch.allowCloudModels !== undefined) runtimeConfig.allowCloudModels = patch.allowCloudModels;
@@ -259,7 +282,7 @@ export function updateRuntimeSettings(patch: Partial<{
     runtimeConfig.mineruBaseUrl = patch.mineruBaseUrl.trim().replace(/\/+$/, '');
   }
   if (patch.mineruMcpUrl !== undefined && patch.mineruMcpUrl.trim()) runtimeConfig.mineruMcpUrl = patch.mineruMcpUrl.trim();
-  if (patch.mineruApiKey !== undefined && patch.mineruApiKey.trim()) runtimeConfig.mineruApiKey = patch.mineruApiKey.trim();
+  if (patch.mineruApiKey !== undefined) runtimeConfig.mineruApiKey = patch.mineruApiKey.trim();
   if (patch.mineruTier !== undefined) runtimeConfig.mineruTier = patch.mineruTier;
   if (patch.mineruOcrMode !== undefined) runtimeConfig.mineruOcrMode = patch.mineruOcrMode;
   if (patch.agentEngine !== undefined) runtimeConfig.agentEngine = patch.agentEngine;

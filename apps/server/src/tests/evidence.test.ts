@@ -12,6 +12,7 @@ const {
   getWordCacheTarget,
   isInvalidVisionResponse,
   parseDocumentFile,
+  renderPdfFirstPagesToPngs,
   splitMarkdownIntoPages,
   splitPlainTextByLines
 } = await import('../docParser.js');
@@ -98,6 +99,66 @@ test('Word layout/preview cache key invalidates on content change and isolates s
     fs.writeFileSync(fileA, '本地WPS修改后的版本二内容');
     const updatedA = getWordCacheTarget(cacheDir, 'fixed-layout', fileA, 'pdf');
     assert.notEqual(updatedA.expectedPath, firstA.expectedPath);
+  } finally {
+    fs.rmSync(testDir, { recursive: true, force: true });
+  }
+});
+
+test('renderPdfFirstPagesToPngs renders only the first 2 pages of a multi-page PDF', async () => {
+  const testDir = path.join(WORKSPACE_ROOT, '.test-tmp', 'pdf-render-two');
+  fs.mkdirSync(testDir, { recursive: true });
+  const filePath = path.join(testDir, 'three-pages.pdf');
+  const pdf = await PDFDocument.create();
+  for (let i = 0; i < 3; i++) {
+    pdf.addPage([300, 400]);
+  }
+  fs.writeFileSync(filePath, await pdf.save());
+  try {
+    const rendered = await renderPdfFirstPagesToPngs(filePath, testDir, 2);
+    assert.equal(rendered.length, 2);
+    assert.deepEqual(rendered.map((r) => r.pageNumber), [1, 2]);
+    assert.ok(rendered.every((r) => r.pngBuffer.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))));
+  } finally {
+    fs.rmSync(testDir, { recursive: true, force: true });
+  }
+});
+
+test('scanned PDF defaults to 2-page vision parsing without forcing MinerU OCR', async () => {
+  const testDir = path.join(WORKSPACE_ROOT, '.test-tmp', 'scanned-pdf-vision');
+  fs.mkdirSync(testDir, { recursive: true });
+  const filePath = path.join(testDir, 'scanned-three.pdf');
+  const pdf = await PDFDocument.create();
+  for (let i = 0; i < 3; i++) {
+    pdf.addPage([300, 400]);
+  }
+  fs.writeFileSync(filePath, await pdf.save());
+
+  const seenPages: string[] = [];
+  try {
+    const parsed = await parseDocumentFile({
+      absPath: filePath,
+      fileName: '起诉状扫描件.pdf',
+      ext: '.pdf',
+      mimeType: 'application/pdf',
+      cacheDir: testDir,
+      forceMineru: false,
+      visionRecognizer: async (_buf, _mime, name) => {
+        seenPages.push(name);
+        return {
+          text: `视觉识读正文：${name}`,
+          visualNotes: '印章清晰'
+        };
+      }
+    });
+
+    assert.equal(seenPages.length, 2);
+    assert.deepEqual(seenPages, ['起诉状扫描件.pdf#P1', '起诉状扫描件.pdf#P2']);
+    assert.equal(parsed.pageCount, 3);
+    assert.equal(parsed.parseMethod, 'deepseek_vision');
+    assert.equal(parsed.parseStatus, 'ready');
+    assert.ok(parsed.pages[0].text.includes('起诉状扫描件.pdf#P1'));
+    assert.ok(parsed.pages[1].text.includes('起诉状扫描件.pdf#P2'));
+    assert.ok(parsed.pages[2].text.includes('未强制') || parsed.pages[2].text.includes('MinerU OCR'));
   } finally {
     fs.rmSync(testDir, { recursive: true, force: true });
   }

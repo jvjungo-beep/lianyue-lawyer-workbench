@@ -61,7 +61,9 @@ export function resolveVisionModel(): ResolvedModelConfig {
     provider,
     model: runtimeConfig.visionModel,
     baseUrl: runtimeConfig.visionBaseUrl,
-    apiKey: isLawFirmModelProvider(provider) ? runtimeConfig.lawFirmApiKey : runtimeConfig.visionApiKey,
+    apiKey: isLawFirmModelProvider(provider)
+      ? runtimeConfig.lawFirmApiKey
+      : (runtimeConfig.visionApiKey.trim() || runtimeConfig.chatApiKey.trim()),
     isLocal: isLocalEndpoint(runtimeConfig.visionBaseUrl),
     label: providerLabel(provider, 'vision')
   };

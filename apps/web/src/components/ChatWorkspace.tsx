@@ -195,7 +195,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               {uploading ? uploadStatusText || '正在解析与智能归档…' : '拖入诉讼材料，自动 OCR 解析并归档'}
             </div>
             <div className="mt-1 text-[10px] text-slate-500">
-              自动选择阅读方式；归属不清或内容未读完整时，先由你确认
+              自动选择阅读方式（扫描 PDF 默认视觉识读前 2 页）；归属不清或内容未读完整时，先由你确认
             </div>
           </div>
         </div>
