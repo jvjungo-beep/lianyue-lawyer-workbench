@@ -113,19 +113,21 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     if (scanning || pickingFolder) return;
     setPickingFolder(true);
     setErrorMessage('');
+    let pickedPath: string | null = null;
     try {
       const picked = await api.pickLocalFolder();
-      if (picked.path) {
-        setRootPath(picked.path);
-        setBrowser(null);
-        return;
-      }
+      pickedPath = picked.path;
     } catch {
-      // 弹窗不可用时静默降级到内置目录浏览
+      pickedPath = null; // 弹窗不可用时静默降级到内置目录浏览
+    }
+    // 必须先复位转圈状态再处理后续分支，任何提前 return 都不能绕过
+    setPickingFolder(false);
+    if (pickedPath) {
+      setRootPath(pickedPath);
+      setBrowser(null);
+      return;
     }
     await handlePickFolder();
-    // 无论选定、取消还是降级浏览，都必须复位转圈状态，否则扫描按钮会被永久禁用
-    setPickingFolder(false);
   };
 
   const handleStartScan = async () => {

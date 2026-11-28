@@ -33,6 +33,8 @@ v0.18 发布后用户反馈「一键 AI 扫描」点击无任何反应。实测�
 
 第一轮接线时 `handleSelectFolder` 遗漏了转圈状态复位：访达选定目录后提前 `return`，`pickingFolder` 一直为 `true`，导致「选择文件夹」按钮无限转圈、「一键 AI 扫描」因 `disabled` 条件含 `pickingFolder` 而永久无响应。已在函数末尾统一复位（覆盖选定 / 取消 / 降级浏览全部分支），重建前端验证线上引用新包。教训：该按钮的 `disabled` 与转圈共用同一状态，任何提前返回分支都必须复位。
 
+**第三轮更正**：第二轮的"修复"把复位语句放在 `await handlePickFolder()` 之后，选定目录的 `return` 分支依然绕过，等于没修。已改为先取结果、立即复位、再分支处理的结构（见 `handleSelectFolder`），并用 WebBridge 实测用户浏览器：新版包 `index-CIuMEzbv.js` 下两按钮均 enabled、不转圈、路径正常回填。教训：早退分支多的异步函数，状态复位必须放在分支之前或用 `finally`，并在真实浏览器验证而非只看代码。
+
 ## 接口变更
 
 - `POST /api/scan/pick-folder` 语义不变：返回 `{ path, cancelled }`；取消返回 `path: null, cancelled: true`；失败返回 500 及错误详情。非 darwin 平台返回 400 提示。
