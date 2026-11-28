@@ -733,8 +733,10 @@ async function startServer() {
     let actualModelLabel = '未识别模型';
     try {
       actualModelLabel = describeActualModel(resolveChatModel());
-    } catch {
-      actualModelLabel = '模型配置待完善';
+    } catch (err) {
+      actualModelLabel = err instanceof Error && err.message.includes('隐私模式')
+        ? '已被隐私模式拦截'
+        : '模型配置待完善';
     }
     const taskRun = createTaskRun({
       caseId,

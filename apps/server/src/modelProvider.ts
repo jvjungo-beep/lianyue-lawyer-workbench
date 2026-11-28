@@ -93,7 +93,11 @@ export function getModelRequestDefaults(config: ResolvedModelConfig): {
 }
 
 export function canUseDshRuntime(): boolean {
-  return runtimeConfig.agentEngine === 'dsh' && runtimeConfig.chatProvider === 'deepseek';
+  return (
+    runtimeConfig.agentEngine === 'dsh' &&
+    runtimeConfig.chatProvider === 'deepseek' &&
+    runtimeConfig.allowCloudModels
+  );
 }
 
 export function describeActualModel(config: ResolvedModelConfig): string {

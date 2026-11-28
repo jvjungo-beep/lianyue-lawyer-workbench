@@ -2,13 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import OpenAI from 'openai';
 import { DeepSeekHarness, type HarnessNotification } from '@deepseek-ai/dsh-sdk-client';
-import type { CaseProfile } from '@litigation/shared';
+import type { CaseProfile, ChatMessageRecord } from '@litigation/shared';
 import { runtimeConfig, WORKSPACE_ROOT } from './config.js';
 import { canUseDshRuntime, createModelClient, describeActualModel, getModelRequestDefaults, resolveChatModel } from './modelProvider.js';
 import {
   getCaseRow,
   getDocument,
   getDocumentPages,
+  listChatMessages,
   listDocuments,
   searchEvidence
 } from './db.js';
@@ -249,30 +250,49 @@ function extractTextDeltaFromDshNotification(n: HarnessNotification): {
   return {};
 }
 
-// Direct DeepSeek-Flash tool-calling loop with the exact same 7 legal tools (used when AGENT_ENGINE=direct or as automatic resilience fallback)
-async function runDirectDeepSeekLoop(params: {
-  caseId: string;
-  profile: CaseProfile;
-  rootPath: string;
-  userMessage: string;
-  skillId?: string;
-  referencedDocIds?: string[];
-  callbacks: AgentStreamCallbacks;
-}): Promise<AgentTurnResult> {
-  const { caseId, profile, rootPath, userMessage, skillId, referencedDocIds, callbacks } = params;
-  const chatModel = resolveChatModel();
-  if (!chatModel.apiKey && !chatModel.isLocal) {
-    throw new Error(`未配置${chatModel.label} API Key，请在设置的「模型与隐私」中配置`);
-  }
-  const client = createModelClient(chatModel);
-
-  const { systemInstruction, userContextPrefix } = buildCaseContextPreamble(
-    profile,
-    skillId,
-    referencedDocIds
+export function buildDirectConversationHistory(
+  records: ChatMessageRecord[],
+  currentUserMessage: string,
+  maxMessages = 12
+): Array<{ role: 'user' | 'assistant'; content: string }> {
+  const usable = records.filter(
+    (r): r is ChatMessageRecord & { role: 'user' | 'assistant' } =>
+      (r.role === 'user' || r.role === 'assistant') && Boolean(r.content?.trim())
   );
 
-  const tools: OpenAI.Chat.Completions.ChatCompletionTool[] = [
+  // /api/cases/:caseId/chat inserts the active user turn before invoking runAgentTurn.
+  const trimmed =
+    usable.length > 0 &&
+    usable[usable.length - 1].role === 'user' &&
+    usable[usable.length - 1].content.trim() === currentUserMessage.trim()
+      ? usable.slice(0, -1)
+      : usable;
+
+  return trimmed.slice(-maxMessages).map((r) => {
+    let text = r.content.trim();
+    if (r.metadata?.type === 'archive_batch' && r.metadata.proposals?.length) {
+      const items = r.metadata.proposals
+        .slice(0, 8)
+        .map((p) => `${p.suggestedFileName || p.originalFileName} → ${p.targetFolderPath}`)
+        .join('；');
+      text = `${text}\n（涉及材料：${items}）`.slice(0, 600);
+    } else if (text.length > 4000) {
+      text = `${text.slice(0, 4000)}…（历史内容已截断）`;
+    }
+    return { role: r.role, content: text };
+  });
+}
+
+export function getDirectLegalTools(): OpenAI.Chat.Completions.ChatCompletionTool[] {
+  return [
+    {
+      type: 'function',
+      function: {
+        name: 'get_case_profile',
+        description: '获取当前诉讼案件的案件画像（案号、管辖法院、审级、我方与对方当事人名称及别名、自动归档阈值）',
+        parameters: { type: 'object', properties: {} }
+      }
+    },
     {
       type: 'function',
       function: {
@@ -375,9 +395,37 @@ async function runDirectDeepSeekLoop(params: {
       }
     }
   ];
+}
+
+// Direct tool-calling loop with the exact same 7 legal tools (used for non-DeepSeek providers or as automatic resilience fallback)
+async function runDirectDeepSeekLoop(params: {
+  caseId: string;
+  profile: CaseProfile;
+  rootPath: string;
+  userMessage: string;
+  skillId?: string;
+  referencedDocIds?: string[];
+  callbacks: AgentStreamCallbacks;
+}): Promise<AgentTurnResult> {
+  const { caseId, profile, rootPath, userMessage, skillId, referencedDocIds, callbacks } = params;
+  const chatModel = resolveChatModel();
+  if (!chatModel.apiKey && !chatModel.isLocal) {
+    throw new Error(`未配置${chatModel.label} API Key，请在设置的「模型与隐私」中配置`);
+  }
+  const client = createModelClient(chatModel);
+
+  const { systemInstruction, userContextPrefix } = buildCaseContextPreamble(
+    profile,
+    skillId,
+    referencedDocIds
+  );
+
+  const tools = getDirectLegalTools();
+  const historyMessages = buildDirectConversationHistory(listChatMessages(caseId), userMessage);
 
   const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
     { role: 'system', content: systemInstruction },
+    ...historyMessages,
     { role: 'user', content: userContextPrefix ? `${userContextPrefix}\n\n${userMessage}` : userMessage }
   ];
 
@@ -440,7 +488,14 @@ async function runDirectDeepSeekLoop(params: {
       let summary = '';
       try {
         const parsedArgs = tc.args ? JSON.parse(tc.args) : {};
-        if (tc.name === 'list_case_tree') {
+        if (tc.name === 'get_case_profile') {
+          const latest = getCaseRow(caseId);
+          toolResultObj = {
+            profile: latest?.profile || profile,
+            rootPath: latest?.rootPath || rootPath
+          };
+          summary = '读取案件画像信息';
+        } else if (tc.name === 'list_case_tree') {
           const docs = listDocuments(caseId).map((d) => ({
             docId: d.id,
             folderPath: d.folderPath,
@@ -538,6 +593,9 @@ export async function runAgentTurn(params: {
 }): Promise<AgentTurnResult> {
   const caseRow = getCaseRow(params.caseId);
   if (!caseRow) throw new Error(`Case ${params.caseId} not found`);
+
+  // Enforce model configuration & cloud privacy boundaries before starting any runtime.
+  resolveChatModel();
 
   const { profile, rootPath } = caseRow;
 

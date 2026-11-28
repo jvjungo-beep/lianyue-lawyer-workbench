@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LAW_FIRM_MODEL_PRESETS, getLawFirmModelPreset } from '@litigation/shared';
-import { getModelRequestDefaults, isLocalEndpoint, type ResolvedModelConfig } from '../modelProvider.js';
+import { runtimeConfig } from '../config.js';
+import { canUseDshRuntime, getModelRequestDefaults, isLocalEndpoint, resolveChatModel, type ResolvedModelConfig } from '../modelProvider.js';
 
 function modelConfig(provider: ResolvedModelConfig['provider']): ResolvedModelConfig {
   return {
@@ -67,5 +68,42 @@ test('本地与 RFC1918 内网地址识别正确', () => {
   }
   for (const url of ['https://47.107.140.75:9443/v1', 'http://172.32.0.1/v1', 'not-a-url']) {
     assert.equal(isLocalEndpoint(url), false, url);
+  }
+});
+
+test('关闭云端模型许可后同时禁用 DSH 并拦截云端接口，本地与内网地址放行', () => {
+  const snapshot = {
+    allowCloudModels: runtimeConfig.allowCloudModels,
+    agentEngine: runtimeConfig.agentEngine,
+    chatProvider: runtimeConfig.chatProvider,
+    chatBaseUrl: runtimeConfig.chatBaseUrl,
+    chatModel: runtimeConfig.chatModel
+  };
+  try {
+    runtimeConfig.allowCloudModels = false;
+    runtimeConfig.agentEngine = 'dsh';
+    runtimeConfig.chatProvider = 'deepseek';
+    runtimeConfig.chatBaseUrl = 'https://api.deepseek.com';
+    assert.equal(canUseDshRuntime(), false);
+    assert.throws(() => resolveChatModel(), /隐私模式/);
+
+    runtimeConfig.chatProvider = 'law-firm-extranet';
+    runtimeConfig.chatBaseUrl = 'https://47.107.140.75:9443/v1';
+    runtimeConfig.chatModel = 'qwen3.8-flash';
+    assert.throws(() => resolveChatModel(), /隐私模式/);
+
+    runtimeConfig.chatProvider = 'law-firm-intranet';
+    runtimeConfig.chatBaseUrl = 'http://192.168.8.77:8000/v1';
+    assert.equal(resolveChatModel().isLocal, true);
+
+    runtimeConfig.chatProvider = 'openai-compatible';
+    runtimeConfig.chatBaseUrl = 'http://127.0.0.1:11434/v1';
+    assert.equal(resolveChatModel().isLocal, true);
+  } finally {
+    runtimeConfig.allowCloudModels = snapshot.allowCloudModels;
+    runtimeConfig.agentEngine = snapshot.agentEngine;
+    runtimeConfig.chatProvider = snapshot.chatProvider;
+    runtimeConfig.chatBaseUrl = snapshot.chatBaseUrl;
+    runtimeConfig.chatModel = snapshot.chatModel;
   }
 });
