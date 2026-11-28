@@ -18,6 +18,14 @@ jobs:
         with:
           fetch-depth: 0
 
+      # 标签触发时 checkout 只带轻量引用，注解标签对象不在本地，
+      # %(contents) 会退化成提交信息；显式拉取全量标签对象后再生成发布说明
+      - name: Fetch annotated tag objects
+        run: |
+          set -euo pipefail
+          git fetch --force --tags origin '+refs/tags/*:refs/tags/*'
+          git for-each-ref refs/tags --format='%(refname:short) %(objecttype)' | tail -5
+
       - name: Create or refresh GitHub Releases for version tags
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -34,6 +42,7 @@ jobs:
           }
 
           # 从 CHANGELOG.md 抽取该版本的完整正文（v0.1～v0.9 合并为基线段落）
+          # 抽取结果去掉标题里的“待发布”标记，避免发布页长期显示未发布
           extract_section() {
             tag="$1"
             if [ ! -f CHANGELOG.md ]; then
@@ -44,7 +53,7 @@ jobs:
                 $0 ~ "^## " t "(（|\\()" { inside = 1 }
                 inside && /^## / && $0 !~ ("^## " t "(（|\\()") { exit }
                 inside { print }
-              ' CHANGELOG.md
+              ' CHANGELOG.md | sed -E 's/，待发布//'
               return 0
             fi
             if [ "$tag" = "v0.9" ] && grep -q '^## v0\.1 ～ v0\.9' CHANGELOG.md; then
