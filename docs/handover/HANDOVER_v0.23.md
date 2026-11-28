@@ -35,8 +35,9 @@
 - `pnpm build`：shared / legal-mcp / server / web 全部构建通过。
 - `pnpm test`：**55 / 55 通过**，0 失败。
 - 工作流：Python `yaml.safe_load` 解析为**单一文档**，`run` 脚本 27 行完整；`bash -n` 语法检查通过。
+- GitHub：已用 `gh release create` 手动回填 `v0.9`～`v0.22` 共 14 个 Releases，README 中的历史发布链接恢复可用。
 - 代码：服务端 TypeScript 编译通过；删除案件与 `onClose` 路径均已接通 watcher 释放。
-- 未实测：真实删除案件后 fsevents 句柄归零（需在运行中的服务上删除一个真实案件并用 `lsof` 核对）；GitHub Actions 的实际运行结果以推送后的运行记录为准。
+- 未实测：真实删除案件后 fsevents 句柄归零（需在运行中的服务上删除一个真实案件并用 `lsof` 核对）；修复后的工作流待 `workflow` 权限授权后推送并触发一次真实运行验证。
 
 ## 新发现的坑或约束
 

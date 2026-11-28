@@ -9,7 +9,7 @@
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
 | **v0.23（待发布）** | 2026-11-28 | 修复 GitHub Releases 自动发布（YAML 截断致 v0.18 起全部失败）；补提交 fsevents 锁文件、案件删除释放监听、清理旧品牌与日期时区 | [HANDOVER_v0.23.md](docs/handover/HANDOVER_v0.23.md) |
-| **v0.22（待发布）** | 2026-11-28 | 内置目录选择窗口替代访达弹窗（解决卡顿），添加文件夹支持复选框一次多选 | [HANDOVER_v0.22.md](docs/handover/HANDOVER_v0.22.md) |
+| [**v0.22**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.22) | 2026-11-28 | 内置目录选择窗口替代访达弹窗（解决卡顿），添加文件夹支持复选框一次多选 | [HANDOVER_v0.22.md](docs/handover/HANDOVER_v0.22.md) |
 | [**v0.21**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.21) | 2026-11-28 | 修复批量登记后 EMFILE 崩溃：fsevents 原生监听（942 案 fd 仅 36）、启动脚本抬高 fd 上限 | [HANDOVER_v0.21.md](docs/handover/HANDOVER_v0.21.md) |
 | [**v0.20**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.20) | 2026-11-28 | 扫描支持添加多个文件夹合并排查，目录名含"结案"自动归类已结案 | [HANDOVER_v0.20.md](docs/handover/HANDOVER_v0.20.md) |
 | [**v0.19**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.19) | 2026-11-28 | 一键扫描新增「全盘扫描」：自动排查所有用户目录与外挂磁盘，穿透隐藏同步目录、解析软链、跳过系统目录 | [HANDOVER_v0.19.md](docs/handover/HANDOVER_v0.19.md) |
