@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前版本：**`v0.14`** · 累计迭代：**14 个版本**（`v0.1` → `v0.14`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前版本：**`v0.15`** · 累计迭代：**15 个版本**（`v0.1` → `v0.15`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| [**v0.15**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.15) | 2026-11-28 | 设置 Key 框醒目置顶并自动沿用到 OCR，放大总览拖入窗口，扫描 PDF 默认视觉识读前两页归档 | [HANDOVER_v0.15.md](docs/handover/HANDOVER_v0.15.md) |
 | [**v0.14**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.14) | 2026-11-28 | 仓库主页直接展示全量 Release 版本表格，并新增 GitHub Actions 自动同步发布 Releases | [HANDOVER_v0.14.md](docs/handover/HANDOVER_v0.14.md) |
 | [**v0.13**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.13) | 2026-11-28 | 新增根目录 `CHANGELOG.md`、约定中文版本号提交格式并补齐 `v0.9`～`v0.13` 版本标签 | [HANDOVER_v0.13.md](docs/handover/HANDOVER_v0.13.md) |
 | [**v0.12**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.12) | 2026-11-28 | 分 4 批修复全量 4 项 P0 与 6 项 P1 缺陷，服务端自动化测试增至 35/35 全通过 | [HANDOVER_v0.12.md](docs/handover/HANDOVER_v0.12.md) |
