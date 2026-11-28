@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,9 +7,11 @@ import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import {
+  CASE_BUSINESS_CATEGORY_LABELS,
   INBOX_FOLDER_PATH,
   LITIGATION_TEMPLATES,
   type ArchiveProposalItem,
+  type CaseBusinessCategory,
   type CaseDocument,
   type CaseProfile,
   type ChatMessageRecord,
@@ -16,6 +19,7 @@ import {
 } from '@litigation/shared';
 import {
   ensureStorageRoot,
+  expandHome,
   getPublicSettings,
   runtimeConfig,
   updateRuntimeSettings,
@@ -51,10 +55,12 @@ import {
   getUniqueFilePath,
   moveOrRenameDocument,
   openFileInLocalApp,
+  registerExistingCaseFolder,
   resolveSafeCasePath,
   updateCaseProfile,
   watchCaseDirectory
 } from './caseManager.js';
+import { scanLocalCasesWithAi } from './localCaseScanner.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
 import { analyzeIntakeFiles, clearIntakeItems, commitIntakeAssignments, discardIntakeItem, type IntakeCommitAssignment } from './intakeEngine.js';
@@ -838,6 +844,141 @@ async function startServer() {
   app.get<{ Querystring: { caseId?: string; limit?: string } }>('/api/tasks', async (req) => ({
     tasks: listTasks(req.query.caseId, Number(req.query.limit || 100))
   }));
+
+  // AI One-Click Local Case Scanner
+  app.post('/api/scan/pick-folder', async (_req, reply) => {
+    if (process.platform !== 'darwin') {
+      return reply.code(400).send({ error: '当前系统不支持弹窗选目录，请直接粘贴文件夹路径' });
+    }
+    return new Promise((resolve) => {
+      execFile(
+        'osascript',
+        ['-e', 'POSIX path of (choose folder with prompt "选择要由 AI 排查的本地案件总文件夹")'],
+        { timeout: 120000 },
+        (err, stdout, stderr) => {
+          if (err) {
+            const msg = `${err.message || ''} ${stderr || ''}`;
+            if (msg.includes('-128') || msg.toLowerCase().includes('cancel')) {
+              resolve({ path: null, cancelled: true });
+              return;
+            }
+            resolve(reply.code(500).send({ error: `打开访达目录选择器失败：${msg.trim()}` }));
+            return;
+          }
+          const picked = stdout.trim().replace(/\/+$/, '') || '/';
+          resolve({ path: picked, cancelled: false });
+        }
+      );
+    });
+  });
+
+  app.post('/api/scan/local-cases', async (req, reply) => {
+    const body = (req.body || {}) as { rootPath?: string; maxDepth?: number };
+    const rawRoot = (body.rootPath || runtimeConfig.caseStorageRoot || '').trim();
+    const targetRoot = path.resolve(expandHome(rawRoot));
+    if (!fs.existsSync(targetRoot) || !fs.statSync(targetRoot).isDirectory()) {
+      return reply.code(400).send({ error: `待扫描目录不存在或不可访问：${targetRoot}` });
+    }
+
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive'
+    });
+    const sendSse = (event: string, data: unknown) => {
+      if (!reply.raw.writableEnded) {
+        reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      }
+    };
+
+    const abortController = new AbortController();
+    req.raw.on('close', () => abortController.abort());
+
+    try {
+      await scanLocalCasesWithAi({
+        rootPath: targetRoot,
+        maxDepth: typeof body.maxDepth === 'number' ? body.maxDepth : 5,
+        signal: abortController.signal,
+        onProgress: (ev) => {
+          if (ev.type === 'status') {
+            sendSse('status', ev);
+          } else if (ev.type === 'batch_result') {
+            sendSse('batch_result', ev);
+          } else if (ev.type === 'done') {
+            sendSse('done', { summary: ev.summary });
+          } else if (ev.type === 'error') {
+            sendSse('error', { message: ev.message });
+          }
+        }
+      });
+    } catch (err) {
+      if ((err as Error)?.name !== 'AbortError') {
+        sendSse('error', { message: err instanceof Error ? err.message : String(err) });
+      }
+    } finally {
+      if (!reply.raw.writableEnded) reply.raw.end();
+    }
+  });
+
+  app.post('/api/scan/reveal-path', async (req, reply) => {
+    const body = (req.body || {}) as { targetPath?: string };
+    const raw = String(body.targetPath || '').trim();
+    if (!raw) return reply.code(400).send({ error: '缺少目标路径' });
+    const resolved = path.resolve(expandHome(raw));
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      return reply.code(404).send({ error: '目标目录不存在' });
+    }
+    await openFileInLocalApp(resolved, false);
+    return { ok: true };
+  });
+
+  app.post('/api/scan/register', async (req, reply) => {
+    const body = (req.body || {}) as {
+      items?: Array<{
+        absPath: string;
+        caseName: string;
+        category: CaseBusinessCategory;
+        caseNumber?: string;
+        court?: string;
+        parentProject?: string;
+        reason?: string;
+      }>;
+    };
+    const items = Array.isArray(body.items) ? body.items : [];
+    if (items.length === 0) {
+      return reply.code(400).send({ error: '请至少勾选 1 个案件' });
+    }
+
+    let registeredCount = 0;
+    let skippedCount = 0;
+    const results: Array<{ absPath: string; caseId: string; caseName: string; existed: boolean }> = [];
+
+    for (const item of items) {
+      const cat: CaseBusinessCategory =
+        item.category && Object.prototype.hasOwnProperty.call(CASE_BUSINESS_CATEGORY_LABELS, item.category)
+          ? item.category
+          : 'civil';
+      const res = registerExistingCaseFolder({
+        rootPath: item.absPath,
+        caseName: item.caseName,
+        businessCategory: cat,
+        caseNumber: item.caseNumber,
+        court: item.court,
+        parentProject: item.parentProject,
+        notes: item.reason ? `AI 扫描识别：${item.reason}` : ''
+      });
+      if (res.existed) skippedCount += 1;
+      else registeredCount += 1;
+      results.push({
+        absPath: res.rootPath,
+        caseId: res.profile.caseId,
+        caseName: res.profile.caseName,
+        existed: res.existed
+      });
+    }
+
+    return { registeredCount, skippedCount, results };
+  });
 
   // Serve built web frontend if present (single-port production mode)
   const webDist = path.join(WORKSPACE_ROOT, 'apps/web/dist');

@@ -1,0 +1,800 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import mammoth from 'mammoth';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import type {
+  CaseBusinessCategory,
+  LocalScanCounts,
+  LocalScanProgressEvent,
+  LocalScanSummary,
+  ScannedCaseItem
+} from '@litigation/shared';
+import { listCases } from './db.js';
+import {
+  createModelClient,
+  describeActualModel,
+  getModelRequestDefaults,
+  resolveChatModel,
+  type ResolvedModelConfig
+} from './modelProvider.js';
+
+export const IGNORED_DIR_NAMES = new Set([
+  '.git',
+  '.svn',
+  '.hg',
+  '.DS_Store',
+  'node_modules',
+  '__MACOSX',
+  '.litigation_index',
+  '.dsh-runtime',
+  '.intake_staging',
+  'dist',
+  'build',
+  '$RECYCLE.BIN',
+  'System Volume Information'
+]);
+
+const VALID_CATEGORIES = new Set<CaseBusinessCategory>([
+  'civil',
+  'criminal',
+  'retainer',
+  'non_litigation'
+]);
+
+const BATCH_SIZE = 18;
+const DEFAULT_MAX_DEPTH = 5;
+const DEFAULT_MAX_DIRS = 1200;
+const MAX_SAMPLE_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_EXCERPT_CHARS = 1200;
+
+export interface DirChildPreview {
+  name: string;
+  sampleItems: string[];
+}
+
+export interface DirSnapshot {
+  absPath: string;
+  relPath: string;
+  name: string;
+  parentRelPath: string;
+  depth: number;
+  directFiles: string[];
+  directSubdirs: string[];
+  nestedPreview: DirChildPreview[];
+  approxFileCount: number;
+  contentExcerpts?: string;
+  inspectedContent?: boolean;
+}
+
+export type AiDirDecisionKind = 'case' | 'expand' | 'inspect' | 'ignore';
+
+export interface AiDirDecision {
+  relPath: string;
+  decision: AiDirDecisionKind;
+  category?: CaseBusinessCategory;
+  caseName?: string;
+  caseNumber?: string;
+  court?: string;
+  isIndependentSubproject?: boolean;
+  parentProject?: string;
+  confidence?: number;
+  reason?: string;
+  needsReview?: boolean;
+  alsoExpandSubdirs?: boolean;
+  expandSubdirNames?: string[];
+}
+
+export type AiDirClassifierFn = (params: {
+  rootPath: string;
+  snapshots: DirSnapshot[];
+  allowInspect: boolean;
+  signal?: AbortSignal;
+}) => Promise<AiDirDecision[]>;
+
+export interface ScanLocalCasesOptions {
+  rootPath: string;
+  maxDepth?: number;
+  maxDirs?: number;
+  signal?: AbortSignal;
+  onProgress?: (event: LocalScanProgressEvent) => void;
+  classifierOverride?: AiDirClassifierFn;
+  modelLabelOverride?: string;
+}
+
+function isTechnicalIgnoredDir(name: string): boolean {
+  if (!name) return true;
+  if (name.startsWith('.')) return true;
+  if (IGNORED_DIR_NAMES.has(name)) return true;
+  if (name.toLowerCase().endsWith('.app')) return true;
+  return false;
+}
+
+function countFilesBounded(dirAbsPath: string, budget = 500, depth = 0): number {
+  if (budget <= 0 || depth > 4) return 0;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dirAbsPath, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let count = 0;
+  for (const entry of entries) {
+    if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+    if (entry.isFile()) {
+      count += 1;
+      if (count >= budget) return budget;
+    } else if (entry.isDirectory() && !isTechnicalIgnoredDir(entry.name)) {
+      count += countFilesBounded(path.join(dirAbsPath, entry.name), budget - count, depth + 1);
+      if (count >= budget) return budget;
+    }
+  }
+  return count;
+}
+
+export function buildDirSnapshot(
+  targetAbsPath: string,
+  rootAbsPath: string,
+  depth: number
+): DirSnapshot | null {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(targetAbsPath, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+
+  const directFiles: string[] = [];
+  const directSubdirs: string[] = [];
+  for (const entry of entries) {
+    if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+    if (entry.isFile()) {
+      if (directFiles.length < 15) directFiles.push(entry.name);
+    } else if (entry.isDirectory()) {
+      if (!isTechnicalIgnoredDir(entry.name) && directSubdirs.length < 25) {
+        directSubdirs.push(entry.name);
+      }
+    }
+  }
+
+  const nestedPreview: DirChildPreview[] = [];
+  for (const sub of directSubdirs.slice(0, 12)) {
+    const subAbs = path.join(targetAbsPath, sub);
+    try {
+      const subEntries = fs.readdirSync(subAbs, { withFileTypes: true });
+      const items = subEntries
+        .filter((e) => !e.isSymbolicLink() && !e.name.startsWith('.') && !isTechnicalIgnoredDir(e.name))
+        .slice(0, 5)
+        .map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
+      nestedPreview.push({ name: sub, sampleItems: items });
+    } catch {
+      nestedPreview.push({ name: sub, sampleItems: [] });
+    }
+  }
+
+  const relRaw = path.relative(rootAbsPath, targetAbsPath).split(path.sep).join('/');
+  const relPath = relRaw || '.';
+  const parentRaw = relPath === '.' ? '' : path.posix.dirname(relPath);
+  const parentRelPath = parentRaw === '.' ? '' : parentRaw;
+
+  return {
+    absPath: targetAbsPath,
+    relPath,
+    name: path.basename(targetAbsPath),
+    parentRelPath,
+    depth,
+    directFiles,
+    directSubdirs,
+    nestedPreview,
+    approxFileCount: countFilesBounded(targetAbsPath, 500)
+  };
+}
+
+export function collectChildSnapshots(
+  parentAbsPath: string,
+  rootAbsPath: string,
+  childDepth: number,
+  onlyNames?: string[]
+): DirSnapshot[] {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(parentAbsPath, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const allowSet = onlyNames && onlyNames.length > 0 ? new Set(onlyNames) : null;
+  const snapshots: DirSnapshot[] = [];
+  const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
+  for (const entry of sorted) {
+    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+    if (isTechnicalIgnoredDir(entry.name)) continue;
+    if (allowSet && !allowSet.has(entry.name)) continue;
+    const snap = buildDirSnapshot(path.join(parentAbsPath, entry.name), rootAbsPath, childDepth);
+    if (snap) snapshots.push(snap);
+  }
+  return snapshots;
+}
+
+async function extractReadableSample(fileAbsPath: string): Promise<string> {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(fileAbsPath);
+  } catch {
+    return '';
+  }
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.size === 0 || stat.size > MAX_SAMPLE_FILE_BYTES) {
+    return '';
+  }
+
+  const ext = path.extname(fileAbsPath).toLowerCase();
+  try {
+    if (ext === '.txt' || ext === '.md' || ext === '.csv' || ext === '.json') {
+      return fs.readFileSync(fileAbsPath, 'utf-8').replace(/\s+/g, ' ').trim().slice(0, 700);
+    }
+    if (ext === '.docx') {
+      const result = await mammoth.extractRawText({ path: fileAbsPath });
+      return result.value.replace(/\s+/g, ' ').trim().slice(0, 700);
+    }
+    if (ext === '.pdf') {
+      const buf = fs.readFileSync(fileAbsPath);
+      const loadingTask = pdfjsLib.getDocument({
+        data: new Uint8Array(buf),
+        useSystemFonts: true,
+        disableFontFace: true
+      });
+      const pdf = await loadingTask.promise;
+      const chunks: string[] = [];
+      const limit = Math.min(2, pdf.numPages);
+      for (let p = 1; p <= limit; p++) {
+        const page = await pdf.getPage(p);
+        const content = await page.getTextContent();
+        const text = content.items
+          .map((item) => ('str' in item ? item.str : ''))
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (text) chunks.push(text);
+      }
+      await pdf.destroy().catch(() => {});
+      return chunks.join(' ').trim().slice(0, 700);
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+export async function sampleDirectoryExcerpts(dirAbsPath: string): Promise<string> {
+  const candidates: Array<{ rel: string; abs: string }> = [];
+  const sampleExts = new Set(['.txt', '.md', '.docx', '.pdf', '.csv', '.json']);
+
+  const collectFrom = (dir: string, prefix: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+      if (entry.isFile() && sampleExts.has(path.extname(entry.name).toLowerCase())) {
+        candidates.push({
+          rel: prefix ? `${prefix}/${entry.name}` : entry.name,
+          abs: path.join(dir, entry.name)
+        });
+      }
+    }
+  };
+
+  collectFrom(dirAbsPath, '');
+  if (candidates.length < 2) {
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(dirAbsPath, { withFileTypes: true });
+    } catch {
+      entries = [];
+    }
+    for (const entry of entries) {
+      if (candidates.length >= 6) break;
+      if (entry.isSymbolicLink() || !entry.isDirectory() || isTechnicalIgnoredDir(entry.name)) continue;
+      collectFrom(path.join(dirAbsPath, entry.name), entry.name);
+    }
+  }
+
+  const excerpts: string[] = [];
+  let totalChars = 0;
+  for (const item of candidates) {
+    if (excerpts.length >= 2 || totalChars >= MAX_EXCERPT_CHARS) break;
+    const text = await extractReadableSample(item.abs);
+    if (!text) continue;
+    const remain = MAX_EXCERPT_CHARS - totalChars;
+    const snippet = text.slice(0, remain);
+    excerpts.push(`[文件 ${item.rel}] ${snippet}`);
+    totalChars += snippet.length;
+  }
+
+  return excerpts.join('\n');
+}
+
+function cleanJson(raw: string): string {
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const fenced = withoutThink.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  return (fenced ? fenced[1] : withoutThink).trim();
+}
+
+function buildClassifierSystemPrompt(allowInspect: boolean): string {
+  const inspectDesc = allowInspect
+    ? '- "inspect": 仅凭目录名与文件名无法判断是否为独立案件或无法区分四大业务类型时，可请求系统抽样读取该目录下最多 2 份文本/PDF/Word 的前几百字后再次判断。'
+    : '- 本轮为最终判定，禁止输出 "inspect"，必须明确给出 "case"、"expand" 或 "ignore"。';
+
+  return `你是一位精通中国律所案件归档、组织结构与四大业务条线管理的高级合伙人兼档案盘点专家。
+你的任务：根据输入的本地目录快照（相对路径、层级、直属文件、子目录及子目录内容预览、以及可能包含的文档摘录），纯靠专业理解逐个判断每个目录的性质。
+
+【核心业务背景：用户本地盘结构多样】
+1. 有的顶层文件夹按客户、年份、主办律师、业务类型或系列项目分组（如"2025年项目""某集团客户"），必须下钻展开（"expand"）才能看到里面的独立案件；
+2. 同一个客户文件夹或总项目文件夹下，可能同时挂着多个【独立子项目】（例如：常年法律顾问 + 单起民事诉讼 + 刑事控告 + 投融资专项非诉）。这些独立的子项目必须各自识别为独立案件并标注 parentProject 与 isIndependentSubproject=true；
+3. 与之相对，单个案件目录内部的材料归档子目录（例如：01_基础信息、起诉状、证据材料、一审/二审、庭审笔录、扫描件、来往函件等）属于同一案件的组成部分，【绝不能拆分成多个案件】，应把外层案件目录整体判为 "case"；
+4. 若某目录本身是一个主项目/常顾主目录，但下面除了自身材料外还夹杂着若干独立子项目目录，可判为 "case" 并设置 alsoExpandSubdirs=true，且在 expandSubdirNames 中只列出可能是独立子项目的子目录名。
+
+【四大业务分类枚举（category 字段严格限定为以下 4 选 1）】
+- "civil"（民事案件）：民商事诉讼、仲裁、强制执行、劳动仲裁、家事继承、建工/买卖/借款合同、知识产权民事、公司股权纠纷、破产债权申报等诉讼或仲裁案件。
+- "criminal"（刑事案件）：刑事辩护、刑事控告、取保候审、批捕/审查起诉、刑事申诉、涉及具体罪名（诈骗、职务侵占、非吸、走私、帮信等）的刑事案件。
+- "retainer"（常年顾问案件）：常年法律顾问、年度/月度法顾服务、常年客户日常咨询与合同审核归档总包。
+- "non_litigation"（专项非诉讼法律服务案件）：尽职调查、投融资、并购重组、股权激励、常顾之外的单项合规专项、IPO/发债、破产管理人/清算专项、单项法律意见书等非诉讼专项。
+
+【decision 枚举】
+- "case": 该目录本身就是一个独立案件 / 独立法律服务项目。
+- "expand": 该目录是分组/客户/年份/业务线容器，或里面包含多个独立案件/子项目，需要进入其下一层子目录继续排查。
+${inspectDesc}
+- "ignore": 非法律业务目录（软件安装包、系统备份、空白目录、纯模板库、行政杂项、临时目录或误入的内部附件子目录）。
+
+【输出严格 JSON】
+只输出合法 JSON 对象，格式如下：
+{
+  "decisions": [
+    {
+      "relPath": "原样复制输入中的 relPath",
+      "decision": "case" | "expand" | ${allowInspect ? '"inspect" | ' : ''}"ignore",
+      "category": "civil" | "criminal" | "retainer" | "non_litigation",
+      "caseName": "仅 decision=case 时填写规范案件名称",
+      "caseNumber": "如从目录名或摘要可见案号可填写，否则留空字符串",
+      "court": "如可见审理/办案机关可填写，否则留空字符串",
+      "isIndependentSubproject": true或false,
+      "parentProject": "若嵌套在客户/总项目/年份分组下则填上级路径名称，否则留空字符串",
+      "confidence": 0.0到1.0之间的小数,
+      "reason": "15-45字中文简明说明判断依据",
+      "needsReview": false,
+      "alsoExpandSubdirs": false,
+      "expandSubdirNames": []
+    }
+  ]
+}`;
+}
+
+async function runDefaultAiBatch(params: {
+  modelConfig: ResolvedModelConfig;
+  rootPath: string;
+  snapshots: DirSnapshot[];
+  allowInspect: boolean;
+  signal?: AbortSignal;
+}): Promise<AiDirDecision[]> {
+  if (!params.modelConfig.apiKey && !params.modelConfig.isLocal) {
+    throw new Error(`未配置 ${params.modelConfig.label} API Key，请先点击右上角「设置」填写模型密钥后再执行 AI 扫描`);
+  }
+
+  const client = createModelClient(params.modelConfig);
+  const payload = {
+    scanRootPath: params.rootPath,
+    allowInspect: params.allowInspect,
+    directories: params.snapshots.map((s) => ({
+      relPath: s.relPath,
+      name: s.name,
+      parentRelPath: s.parentRelPath,
+      depth: s.depth,
+      approxFileCount: s.approxFileCount,
+      directFiles: s.directFiles,
+      directSubdirs: s.directSubdirs,
+      nestedPreview: s.nestedPreview,
+      ...(s.contentExcerpts ? { contentExcerpts: s.contentExcerpts } : {})
+    }))
+  };
+
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (params.signal?.aborted) {
+      throw new DOMException('扫描已取消', 'AbortError');
+    }
+    try {
+      const response = await client.chat.completions.create(
+        {
+          ...getModelRequestDefaults(params.modelConfig),
+          temperature: 0.1,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: buildClassifierSystemPrompt(params.allowInspect) },
+            { role: 'user', content: JSON.stringify(payload) }
+          ]
+        },
+        { signal: params.signal }
+      );
+      const raw = response.choices[0]?.message?.content || '';
+      const parsed = JSON.parse(cleanJson(raw)) as { decisions?: AiDirDecision[] };
+      if (!Array.isArray(parsed.decisions)) {
+        throw new Error('模型返回 JSON 缺少 decisions 数组');
+      }
+      return parsed.decisions;
+    } catch (err) {
+      if (params.signal?.aborted) {
+        throw new DOMException('扫描已取消', 'AbortError');
+      }
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+      }
+    }
+  }
+  throw new Error(`AI 目录分析失败：${lastError?.message || '未知错误'}`);
+}
+
+function normalizeCategory(cat: unknown): CaseBusinessCategory {
+  if (typeof cat === 'string' && VALID_CATEGORIES.has(cat as CaseBusinessCategory)) {
+    return cat as CaseBusinessCategory;
+  }
+  return 'civil';
+}
+
+function buildCounts(cases: ScannedCaseItem[]): LocalScanCounts {
+  const counts: LocalScanCounts = {
+    total: cases.length,
+    civil: 0,
+    criminal: 0,
+    retainer: 0,
+    non_litigation: 0
+  };
+  for (const c of cases) {
+    counts[c.category] += 1;
+  }
+  return counts;
+}
+
+function toScannedCaseItem(
+  snap: DirSnapshot,
+  decision: AiDirDecision,
+  registeredByPath: Map<string, string>
+): ScannedCaseItem {
+  const normalizedAbs = path.resolve(snap.absPath);
+  const category = normalizeCategory(decision.category);
+  const sampleFiles = [...snap.directFiles];
+  if (sampleFiles.length < 4) {
+    for (const np of snap.nestedPreview) {
+      for (const item of np.sampleItems) {
+        if (sampleFiles.length >= 6) break;
+        sampleFiles.push(`${np.name}/${item}`);
+      }
+    }
+  }
+  const parentProject =
+    (decision.parentProject || '').trim() || (snap.depth >= 2 && snap.parentRelPath ? snap.parentRelPath : '');
+  const isIndependentSubproject =
+    typeof decision.isIndependentSubproject === 'boolean'
+      ? decision.isIndependentSubproject
+      : snap.depth >= 2 && Boolean(parentProject);
+
+  return {
+    id: `scan_${crypto.createHash('sha1').update(normalizedAbs).digest('hex').slice(0, 12)}`,
+    absPath: normalizedAbs,
+    relPath: snap.relPath,
+    caseName: (decision.caseName || '').trim() || snap.name,
+    category,
+    parentProject: parentProject || undefined,
+    isIndependentSubproject,
+    caseNumber: (decision.caseNumber || '').trim() || undefined,
+    court: (decision.court || '').trim() || undefined,
+    confidence: typeof decision.confidence === 'number' ? Math.max(0, Math.min(1, decision.confidence)) : 0.85,
+    reason: (decision.reason || '').trim() || 'AI 基于目录结构与文档特征识别',
+    fileCount: snap.approxFileCount,
+    subdirCount: snap.directSubdirs.length,
+    sampleFiles: sampleFiles.slice(0, 6),
+    inspectedContent: Boolean(snap.inspectedContent),
+    needsReview: Boolean(decision.needsReview || (decision.confidence !== undefined && decision.confidence < 0.72)),
+    alreadyRegisteredCaseId: registeredByPath.get(normalizedAbs) || null
+  };
+}
+
+export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Promise<LocalScanSummary> {
+  const startedAt = Date.now();
+  const normalizedRoot = path.resolve(options.rootPath);
+  if (!fs.existsSync(normalizedRoot) || !fs.statSync(normalizedRoot).isDirectory()) {
+    throw new Error(`扫描路径不存在或不是文件夹：${options.rootPath}`);
+  }
+
+  const maxDepth = Math.max(1, Math.min(8, options.maxDepth ?? DEFAULT_MAX_DEPTH));
+  const maxDirs = Math.max(20, Math.min(3000, options.maxDirs ?? DEFAULT_MAX_DIRS));
+
+  let modelConfig: ResolvedModelConfig | null = null;
+  let modelLabel = options.modelLabelOverride || '自定义分类器';
+  if (!options.classifierOverride) {
+    modelConfig = resolveChatModel();
+    modelLabel = describeActualModel(modelConfig);
+    if (!modelConfig.apiKey && !modelConfig.isLocal) {
+      throw new Error(`未配置 ${modelConfig.label} API Key，请先点击右上角「设置」填写模型密钥后再执行 AI 扫描`);
+    }
+  }
+
+  const runClassifier: AiDirClassifierFn = options.classifierOverride
+    ? options.classifierOverride
+    : (params) =>
+        runDefaultAiBatch({
+          modelConfig: modelConfig!,
+          rootPath: params.rootPath,
+          snapshots: params.snapshots,
+          allowInspect: params.allowInspect,
+          signal: params.signal
+        });
+
+  const emit = (ev: LocalScanProgressEvent) => {
+    options.onProgress?.(ev);
+  };
+
+  const registeredByPath = new Map<string, string>();
+  try {
+    for (const c of listCases()) {
+      registeredByPath.set(path.resolve(c.rootPath), c.id);
+    }
+  } catch {
+    // Allow isolated scanner invocations before DB initialization if needed.
+  }
+
+  emit({
+    type: 'status',
+    message: `正在准备目录结构快照（模型：${modelLabel}）...`,
+    modelLabel,
+    depth: 0,
+    inspectedDirs: 0
+  });
+
+  let queue: DirSnapshot[] = collectChildSnapshots(normalizedRoot, normalizedRoot, 1);
+  if (queue.length === 0) {
+    const rootSnap = buildDirSnapshot(normalizedRoot, normalizedRoot, 1);
+    if (rootSnap && rootSnap.approxFileCount > 0) {
+      queue = [rootSnap];
+    }
+  }
+
+  const casesMap = new Map<string, ScannedCaseItem>();
+  const expandedContainers: DirSnapshot[] = [];
+  const visitedDirs = new Set<string>();
+  let inspectedDirCount = 0;
+  let llmRoundCount = 0;
+  let contentSampledCount = 0;
+  let truncated = false;
+
+  const checkAborted = () => {
+    if (options.signal?.aborted) {
+      throw new DOMException('扫描已用户取消', 'AbortError');
+    }
+  };
+
+  while (queue.length > 0) {
+    checkAborted();
+    if (inspectedDirCount >= maxDirs) {
+      truncated = true;
+      break;
+    }
+
+    const remainingBudget = maxDirs - inspectedDirCount;
+    const levelSnapshots = queue.slice(0, remainingBudget);
+    if (queue.length > remainingBudget) truncated = true;
+    queue = [];
+
+    const nextQueue: DirSnapshot[] = [];
+
+    for (let i = 0; i < levelSnapshots.length; i += BATCH_SIZE) {
+      checkAborted();
+      const batch = levelSnapshots.slice(i, i + BATCH_SIZE).filter((s) => {
+        const key = path.resolve(s.absPath);
+        if (visitedDirs.has(key)) return false;
+        visitedDirs.add(key);
+        return true;
+      });
+      if (batch.length === 0) continue;
+
+      inspectedDirCount += batch.length;
+      const depthNow = batch[0].depth;
+      emit({
+        type: 'status',
+        message: `AI 正在分析第 ${depthNow} 层目录（本批 ${batch.length} 个文件夹，累计已排查 ${inspectedDirCount} 个）...`,
+        modelLabel,
+        depth: depthNow,
+        inspectedDirs: inspectedDirCount
+      });
+
+      llmRoundCount += 1;
+      const decisions = await runClassifier({
+        rootPath: normalizedRoot,
+        snapshots: batch,
+        allowInspect: true,
+        signal: options.signal
+      });
+      const decisionByRel = new Map<string, AiDirDecision>();
+      for (const d of decisions) {
+        if (d && d.relPath) decisionByRel.set(d.relPath, d);
+      }
+
+      const needInspect: DirSnapshot[] = [];
+      const newlyFound: ScannedCaseItem[] = [];
+
+      const applyDecision = (snap: DirSnapshot, dec: AiDirDecision | undefined) => {
+        if (!dec || dec.decision === 'ignore') return;
+        if (dec.decision === 'case') {
+          const item = toScannedCaseItem(snap, dec, registeredByPath);
+          if (!casesMap.has(item.absPath)) {
+            casesMap.set(item.absPath, item);
+            newlyFound.push(item);
+          }
+          if (dec.alsoExpandSubdirs && snap.directSubdirs.length > 0) {
+            if (snap.depth < maxDepth) {
+              const children = collectChildSnapshots(
+                snap.absPath,
+                normalizedRoot,
+                snap.depth + 1,
+                dec.expandSubdirNames
+              );
+              nextQueue.push(...children);
+            } else {
+              truncated = true;
+            }
+          }
+          return;
+        }
+        if (dec.decision === 'expand') {
+          expandedContainers.push(snap);
+          if (snap.directSubdirs.length > 0) {
+            if (snap.depth < maxDepth) {
+              nextQueue.push(...collectChildSnapshots(snap.absPath, normalizedRoot, snap.depth + 1));
+            } else {
+              truncated = true;
+            }
+          }
+        }
+      };
+
+      for (const snap of batch) {
+        const dec = decisionByRel.get(snap.relPath);
+        if (dec?.decision === 'inspect') {
+          needInspect.push(snap);
+        } else {
+          applyDecision(snap, dec);
+        }
+      }
+
+      if (needInspect.length > 0) {
+        checkAborted();
+        emit({
+          type: 'status',
+          message: `发现 ${needInspect.length} 个命名较模糊的文件夹，正在只读抽样关键文档交由 AI 复判...`,
+          modelLabel,
+          depth: depthNow,
+          inspectedDirs: inspectedDirCount
+        });
+
+        for (const snap of needInspect) {
+          const excerpts = await sampleDirectoryExcerpts(snap.absPath);
+          snap.contentExcerpts = excerpts || '（目录下未提取到可读纯文本摘要，请结合文件名和目录层级综合判断）';
+          snap.inspectedContent = Boolean(excerpts);
+          contentSampledCount += 1;
+        }
+
+        llmRoundCount += 1;
+        const refined = await runClassifier({
+          rootPath: normalizedRoot,
+          snapshots: needInspect,
+          allowInspect: false,
+          signal: options.signal
+        });
+        const refinedByRel = new Map<string, AiDirDecision>();
+        for (const d of refined) {
+          if (d && d.relPath) refinedByRel.set(d.relPath, d);
+        }
+        for (const snap of needInspect) {
+          const d = refinedByRel.get(snap.relPath);
+          if (d && d.decision === 'inspect') {
+            // Defensive guard if model still returns inspect despite allowInspect=false
+            continue;
+          }
+          applyDecision(snap, d);
+        }
+      }
+
+      if (newlyFound.length > 0) {
+        const currentAll = Array.from(casesMap.values());
+        emit({
+          type: 'batch_result',
+          cases: newlyFound,
+          counts: buildCounts(currentAll),
+          inspectedDirs: inspectedDirCount,
+          llmRounds: llmRoundCount
+        });
+      }
+    }
+
+    queue = nextQueue;
+  }
+
+  // Zero-child recheck: if AI marked a folder as "expand" (container) yet 0 descendant cases were found
+  // inside it and it directly holds files, sample its contents once and let AI confirm whether itself is a case.
+  const allFoundPaths = Array.from(casesMap.keys());
+  const emptyExpanded = expandedContainers.filter((container) => {
+    if (container.approxFileCount === 0) return false;
+    const prefix = container.absPath + path.sep;
+    const hasDescendantCase = allFoundPaths.some((p) => p === container.absPath || p.startsWith(prefix));
+    return !hasDescendantCase;
+  });
+
+  if (emptyExpanded.length > 0 && !options.signal?.aborted) {
+    emit({
+      type: 'status',
+      message: `正在复核 ${emptyExpanded.length} 个未发现子案件但包含材料的目录...`,
+      modelLabel,
+      inspectedDirs: inspectedDirCount
+    });
+    for (let i = 0; i < emptyExpanded.length; i += BATCH_SIZE) {
+      checkAborted();
+      const batch = emptyExpanded.slice(i, i + BATCH_SIZE);
+      for (const snap of batch) {
+        if (!snap.contentExcerpts) {
+          const excerpts = await sampleDirectoryExcerpts(snap.absPath);
+          snap.contentExcerpts =
+            excerpts || '（此目录曾被视为容器文件夹但其子目录未检出独立案件，请确认本目录自身是否为单一案件或应忽略）';
+          snap.inspectedContent = Boolean(excerpts);
+          contentSampledCount += 1;
+        }
+      }
+      llmRoundCount += 1;
+      const decisions = await runClassifier({
+        rootPath: normalizedRoot,
+        snapshots: batch,
+        allowInspect: false,
+        signal: options.signal
+      });
+      const byRel = new Map(decisions.map((d) => [d.relPath, d]));
+      const newlyFound: ScannedCaseItem[] = [];
+      for (const snap of batch) {
+        const d = byRel.get(snap.relPath);
+        if (d?.decision === 'case') {
+          const item = toScannedCaseItem(snap, d, registeredByPath);
+          if (!casesMap.has(item.absPath)) {
+            casesMap.set(item.absPath, item);
+            newlyFound.push(item);
+          }
+        }
+      }
+      if (newlyFound.length > 0) {
+        emit({
+          type: 'batch_result',
+          cases: newlyFound,
+          counts: buildCounts(Array.from(casesMap.values())),
+          inspectedDirs: inspectedDirCount,
+          llmRounds: llmRoundCount
+        });
+      }
+    }
+  }
+
+  const finalCases = Array.from(casesMap.values()).sort((a, b) => a.relPath.localeCompare(b.relPath, 'zh-Hans-CN'));
+  const summary: LocalScanSummary = {
+    rootPath: normalizedRoot,
+    modelLabel,
+    scannedAt: new Date().toISOString(),
+    durationMs: Date.now() - startedAt,
+    inspectedDirCount,
+    llmRoundCount,
+    contentSampledCount,
+    truncated,
+    counts: buildCounts(finalCases),
+    cases: finalCases
+  };
+
+  emit({ type: 'done', summary });
+  return summary;
+}

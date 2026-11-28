@@ -14,6 +14,7 @@ import { FolderTree } from './components/FolderTree';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { PreviewPane } from './components/PreviewPane';
 import { GlobalIntakeModal } from './components/GlobalIntakeModal';
+import { LocalScanModal } from './components/LocalScanModal';
 import { GlobalNav } from './components/GlobalNav';
 import { TodayDashboard } from './components/TodayDashboard';
 import { TaskCenter } from './components/TaskCenter';
@@ -45,6 +46,7 @@ export const App: React.FC = () => {
 
   const [createModalSignal, setCreateModalSignal] = useState(0);
   const [settingsModalSignal, setSettingsModalSignal] = useState(0);
+  const [localScanOpen, setLocalScanOpen] = useState(false);
   const [intakeOpen, setIntakeOpen] = useState(false);
   const [intakePreset, setIntakePreset] = useState<{
     mode: 'auto' | 'manual';
@@ -416,6 +418,7 @@ export const App: React.FC = () => {
           onOnlyPendingInboxChange={setOverviewPendingOnly}
           onEnterCase={(id) => loadCaseDetail(id)}
           onOpenCreateCase={() => setCreateModalSignal((n) => n + 1)}
+          onOpenLocalScan={() => setLocalScanOpen(true)}
           onCreateDemoCase={async () => {
             const res = await api.createDemoCase();
             await refreshCasesList();
@@ -565,6 +568,16 @@ export const App: React.FC = () => {
           )}
         </div>
       )}
+
+      <LocalScanModal
+        open={localScanOpen}
+        defaultRootPath={settings?.caseStorageRoot || ''}
+        onClose={() => setLocalScanOpen(false)}
+        onRegistered={async () => {
+          await refreshCasesList();
+        }}
+        onNotify={notify}
+      />
 
       {/* Global Cross-Case Intake Modal */}
       <GlobalIntakeModal

@@ -1,5 +1,6 @@
 import type {
   ArchiveProposalItem,
+  CaseBusinessCategory,
   CaseDocument,
   CaseProfile,
   CaseCommandRoute,
@@ -11,9 +12,12 @@ import type {
   DocumentPage,
   IntakeStagedItem,
   LitigationTemplateKey,
+  LocalScanCounts,
+  LocalScanSummary,
   PartyInfo,
   PartyPosition,
   RuntimeSettingsPublic,
+  ScannedCaseItem,
   SkillInfo,
   SuggestedNewCaseInfo,
   TaskRunRecord
@@ -314,5 +318,91 @@ export const api = {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   }),
-  listTasks: (caseId?: string) => req<{ tasks: TaskRunRecord[] }>(`/api/tasks${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`)
+  listTasks: (caseId?: string) => req<{ tasks: TaskRunRecord[] }>(`/api/tasks${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`),
+
+  // AI Local Case Scanner (pure AI hierarchy & 4-category recognition)
+  pickLocalFolder: () =>
+    req<{ path: string | null; cancelled?: boolean }>('/api/scan/pick-folder', { method: 'POST' }),
+  revealLocalPath: (targetPath: string) =>
+    req<{ ok: boolean }>('/api/scan/reveal-path', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetPath })
+    }),
+  registerScannedCases: (
+    items: Array<{
+      absPath: string;
+      caseName: string;
+      category: CaseBusinessCategory;
+      caseNumber?: string;
+      court?: string;
+      parentProject?: string;
+      reason?: string;
+    }>
+  ) =>
+    req<{
+      registeredCount: number;
+      skippedCount: number;
+      results: Array<{ absPath: string; caseId: string; caseName: string; existed: boolean }>;
+    }>('/api/scan/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items })
+    }),
+  streamLocalCaseScan: async (
+    payload: { rootPath?: string; maxDepth?: number },
+    handlers: {
+      onStatus?: (data: { message: string; modelLabel?: string; depth?: number; inspectedDirs?: number }) => void;
+      onBatchResult?: (data: {
+        cases: ScannedCaseItem[];
+        counts: LocalScanCounts;
+        inspectedDirs: number;
+        llmRounds: number;
+      }) => void;
+      onDone?: (summary: LocalScanSummary) => void;
+      onError?: (err: string) => void;
+    },
+    signal?: AbortSignal
+  ) => {
+    const res = await fetch('/api/scan/local-cases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal
+    });
+    if (!res.ok || !res.body) {
+      handlers.onError?.(await res.text());
+      return;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n\n');
+      buffer = parts.pop() || '';
+      for (const part of parts) {
+        const lines = part.split('\n');
+        let eventName = 'message';
+        let dataStr = '';
+        for (const line of lines) {
+          if (line.startsWith('event:')) eventName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+        }
+        if (!dataStr) continue;
+        try {
+          const parsed = JSON.parse(dataStr);
+          if (eventName === 'status') handlers.onStatus?.(parsed);
+          else if (eventName === 'batch_result') handlers.onBatchResult?.(parsed);
+          else if (eventName === 'done') handlers.onDone?.(parsed.summary);
+          else if (eventName === 'error') handlers.onError?.(parsed.message || parsed.error || '扫描失败');
+        } catch {
+          // ignore partial json
+        }
+      }
+    }
+  }
 };

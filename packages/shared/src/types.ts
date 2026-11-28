@@ -2,6 +2,15 @@ import type { LitigationTemplateKey } from './litigationSchema.js';
 
 export type PartyPosition = 'plaintiff' | 'defendant' | 'third_party' | 'appellant' | 'appellee';
 
+export type CaseBusinessCategory = 'civil' | 'criminal' | 'retainer' | 'non_litigation';
+
+export const CASE_BUSINESS_CATEGORY_LABELS: Record<CaseBusinessCategory, string> = {
+  civil: '民事案件',
+  criminal: '刑事案件',
+  retainer: '常年顾问案件',
+  non_litigation: '专项非诉讼法律服务案件'
+};
+
 export interface PartyInfo {
   name: string;
   aliases: string[];
@@ -16,6 +25,7 @@ export interface CaseProfile {
   causeOfAction: string;
   stage: string;
   ourPosition: PartyPosition;
+  businessCategory?: CaseBusinessCategory;
   ourParties: PartyInfo[];
   opponentParties: PartyInfo[];
   thirdParties: PartyInfo[];
@@ -31,6 +41,7 @@ export interface CaseSummary {
   caseNumber: string;
   court: string;
   ourPosition: PartyPosition;
+  businessCategory?: CaseBusinessCategory;
   templateKey: LitigationTemplateKey;
   rootPath: string;
   fileCount: number;
@@ -270,3 +281,50 @@ export interface CaseCommandRoute {
   skillId?: string;
   reason: string;
 }
+
+export interface ScannedCaseItem {
+  id: string;
+  absPath: string;
+  relPath: string;
+  caseName: string;
+  category: CaseBusinessCategory;
+  parentProject?: string;
+  isIndependentSubproject: boolean;
+  caseNumber?: string;
+  court?: string;
+  confidence: number;
+  reason: string;
+  fileCount: number;
+  subdirCount: number;
+  sampleFiles: string[];
+  inspectedContent: boolean;
+  needsReview: boolean;
+  alreadyRegisteredCaseId?: string | null;
+}
+
+export interface LocalScanCounts {
+  total: number;
+  civil: number;
+  criminal: number;
+  retainer: number;
+  non_litigation: number;
+}
+
+export interface LocalScanSummary {
+  rootPath: string;
+  modelLabel: string;
+  scannedAt: string;
+  durationMs: number;
+  inspectedDirCount: number;
+  llmRoundCount: number;
+  contentSampledCount: number;
+  truncated: boolean;
+  counts: LocalScanCounts;
+  cases: ScannedCaseItem[];
+}
+
+export type LocalScanProgressEvent =
+  | { type: 'status'; message: string; modelLabel?: string; depth?: number; inspectedDirs?: number }
+  | { type: 'batch_result'; cases: ScannedCaseItem[]; counts: LocalScanCounts; inspectedDirs: number; llmRounds: number }
+  | { type: 'done'; summary: LocalScanSummary }
+  | { type: 'error'; message: string };

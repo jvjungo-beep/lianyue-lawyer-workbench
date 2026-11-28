@@ -7,13 +7,14 @@ import {
   FileUp,
   FolderPlus,
   Inbox,
+  ScanSearch,
   Search,
   Sparkles,
   Trash2,
   AlertTriangle,
   FolderOpen
 } from 'lucide-react';
-import type { CaseSummary, PartyPosition } from '@litigation/shared';
+import { CASE_BUSINESS_CATEGORY_LABELS, type CaseBusinessCategory, type CaseSummary, type PartyPosition } from '@litigation/shared';
 
 interface CasesOverviewProps {
   loading?: boolean;
@@ -23,6 +24,7 @@ interface CasesOverviewProps {
   onOnlyPendingInboxChange?: (val: boolean) => void;
   onEnterCase: (caseId: string) => void;
   onOpenCreateCase: () => void;
+  onOpenLocalScan: () => void;
   onCreateDemoCase: () => Promise<void>;
   onOpenGlobalIntake: (preset?: { mode: 'auto' | 'manual'; manualCaseId?: string; initialFiles?: File[] }) => void;
   onRevealCaseFolder: (caseId: string) => void;
@@ -37,6 +39,13 @@ const POSITION_LABELS: Record<PartyPosition, string> = {
   appellee: '我方被上诉人'
 };
 
+const BUSINESS_CATEGORY_BADGE: Record<CaseBusinessCategory, string> = {
+  civil: 'border-sky-200 bg-sky-50 text-sky-700',
+  criminal: 'border-rose-200 bg-rose-50 text-rose-700',
+  retainer: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+  non_litigation: 'border-amber-200 bg-amber-50 text-amber-700'
+};
+
 export const CasesOverview: React.FC<CasesOverviewProps> = ({
   loading = false,
   cases,
@@ -45,6 +54,7 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
   onOnlyPendingInboxChange,
   onEnterCase,
   onOpenCreateCase,
+  onOpenLocalScan,
   onCreateDemoCase,
   onOpenGlobalIntake,
   onRevealCaseFolder,
@@ -107,6 +117,14 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
             <p className="mt-1.5 text-xs leading-5 text-slate-500">管理案卷材料、归档进度与待复核事项。</p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            <button
+              onClick={onOpenLocalScan}
+              className="btn-secondary flex h-9 items-center gap-2 border-[#a61e3c]/35 bg-[#fdf4f6] px-3 text-xs font-medium text-[#a61e3c] hover:bg-[#f9e5ea] cursor-pointer"
+              title="使用大模型智能穿透本地子目录，排查案件数量与四大业务类别"
+            >
+              <ScanSearch className="h-4 w-4 text-[#a61e3c]" />
+              一键扫描案件
+            </button>
             <button
               onClick={() => onOpenGlobalIntake({ mode: 'auto' })}
               className="btn-secondary flex h-9 items-center gap-2 px-3 text-xs font-medium cursor-pointer"
@@ -266,13 +284,22 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
                 {cases.length === 0 ? '新建案件，或拖入法院传票由系统自动识别。' : '请调整关键词或切换到全部案件。'}
               </p>
               {cases.length === 0 && (
-                <button
-                  onClick={onOpenCreateCase}
-                  className="brand-primary mt-4 flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-white cursor-pointer"
-                >
-                  <FolderPlus className="h-4 w-4" />
-                  新建案件
-                </button>
+                <div className="mt-4 flex items-center gap-2.5">
+                  <button
+                    onClick={onOpenLocalScan}
+                    className="btn-secondary flex items-center gap-2 border-[#a61e3c]/35 bg-[#fdf4f6] px-3.5 py-2 text-xs font-medium text-[#a61e3c] hover:bg-[#f9e5ea] cursor-pointer"
+                  >
+                    <ScanSearch className="h-4 w-4" />
+                    一键扫描本地案件
+                  </button>
+                  <button
+                    onClick={onOpenCreateCase}
+                    className="brand-primary flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-white cursor-pointer"
+                  >
+                    <FolderPlus className="h-4 w-4" />
+                    新建案件
+                  </button>
+                </div>
               )}
             </div>
           ) : (
@@ -322,7 +349,14 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
                     }`}
                   >
                     <div className="min-w-0 pr-5">
-                      <h3 className="truncate text-[13px] font-medium text-[#17243a] group-hover:text-[#a61e3c]">{c.name}</h3>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <h3 className="truncate text-[13px] font-medium text-[#17243a] group-hover:text-[#a61e3c]">{c.name}</h3>
+                        {c.businessCategory && (
+                          <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium ${BUSINESS_CATEGORY_BADGE[c.businessCategory]}`}>
+                            {CASE_BUSINESS_CATEGORY_LABELS[c.businessCategory]}
+                          </span>
+                        )}
+                      </div>
                       <div className="mt-1.5 truncate font-mono text-[10px] text-slate-400">
                         {c.caseNumber || '案号待补充'} · {POSITION_LABELS[c.ourPosition] || '我方'}
                       </div>

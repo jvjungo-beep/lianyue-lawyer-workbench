@@ -8,6 +8,7 @@ import {
   getAllValidFolderPaths,
   INBOX_FOLDER_PATH,
   LITIGATION_TEMPLATES,
+  type CaseBusinessCategory,
   type CaseDocument,
   type CaseProfile,
   type LitigationTemplateKey,
@@ -19,6 +20,7 @@ import {
   deleteDocumentRow,
   getCaseRow,
   getDocument,
+  listCases,
   listDocuments,
   saveCaseRow,
   saveDocumentPages,
@@ -123,9 +125,73 @@ export function updateCaseProfile(caseId: string, patch: Partial<CaseProfile>): 
     caseId,
     updatedAt: new Date().toISOString()
   };
-  writeCaseProfileFile(existing.rootPath, updated);
+  if (fs.existsSync(path.join(existing.rootPath, '01_基础信息与代理手续'))) {
+    writeCaseProfileFile(existing.rootPath, updated);
+  }
   saveCaseRow(updated, existing.rootPath, false);
   return updated;
+}
+
+export function registerExistingCaseFolder(input: {
+  rootPath: string;
+  caseName: string;
+  businessCategory: CaseBusinessCategory;
+  caseNumber?: string;
+  court?: string;
+  parentProject?: string;
+  notes?: string;
+}): { existed: boolean; rootPath: string; profile: CaseProfile } {
+  const normalizedRoot = path.resolve(input.rootPath);
+  if (!fs.existsSync(normalizedRoot) || !fs.statSync(normalizedRoot).isDirectory()) {
+    throw new Error(`目录不存在或不可访问：${input.rootPath}`);
+  }
+
+  const existingSummary = listCases().find((c) => path.resolve(c.rootPath) === normalizedRoot);
+  if (existingSummary) {
+    const existingRow = getCaseRow(existingSummary.id);
+    if (existingRow) {
+      return {
+        existed: true,
+        rootPath: normalizedRoot,
+        profile: existingRow.profile
+      };
+    }
+  }
+
+  const caseId = `case_${crypto.randomUUID().slice(0, 8)}`;
+  const stageByCategory: Record<CaseBusinessCategory, string> = {
+    civil: '诉讼/仲裁',
+    criminal: '刑事程序',
+    retainer: '常年法律顾问',
+    non_litigation: '专项非诉服务'
+  };
+  const noteParts = [
+    input.parentProject ? `所属上级目录：${input.parentProject}` : '',
+    input.notes?.trim() || ''
+  ].filter(Boolean);
+
+  const profile: CaseProfile = {
+    caseId,
+    caseName: input.caseName.trim() || path.basename(normalizedRoot),
+    caseNumber: (input.caseNumber || '').trim(),
+    court: (input.court || '').trim(),
+    causeOfAction: '',
+    stage: stageByCategory[input.businessCategory],
+    ourPosition: 'plaintiff',
+    businessCategory: input.businessCategory,
+    ourParties: [],
+    opponentParties: [],
+    thirdParties: [],
+    templateKey: 'civil_first',
+    autoArchiveThreshold: 0.85,
+    notes: noteParts.join(' | '),
+    updatedAt: new Date().toISOString()
+  };
+
+  // Strictly non-invasive: only index in SQLite and watch existing folder; never write folders/files into user disk.
+  saveCaseRow(profile, normalizedRoot, true);
+  watchCaseDirectory(caseId, normalizedRoot);
+  return { existed: false, rootPath: normalizedRoot, profile };
 }
 
 export function resolveSafeCasePath(rootPath: string, relPath: string): string {

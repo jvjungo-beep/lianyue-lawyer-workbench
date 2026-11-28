@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
+  CaseBusinessCategory,
   CaseDocument,
   CaseProfile,
   CaseSummary,
@@ -157,8 +158,37 @@ export function getDb(): DatabaseSync {
   if (!existingPageColumns.has('start_line')) db.exec('ALTER TABLE document_pages ADD COLUMN start_line INTEGER');
   if (!existingPageColumns.has('end_line')) db.exec('ALTER TABLE document_pages ADD COLUMN end_line INTEGER');
 
+  const caseColumns = db.prepare('PRAGMA table_info(cases)').all() as Array<{ name: string }>;
+  const existingCaseColumns = new Set(caseColumns.map((c) => c.name));
+  if (!existingCaseColumns.has('business_category')) {
+    db.exec('ALTER TABLE cases ADD COLUMN business_category TEXT');
+  }
+
   dbInstance = db;
   return db;
+}
+
+function parseBusinessCategory(raw: unknown, profileJson?: unknown): CaseBusinessCategory | undefined {
+  const val = typeof raw === 'string' && raw ? raw : undefined;
+  if (val === 'civil' || val === 'criminal' || val === 'retainer' || val === 'non_litigation') {
+    return val;
+  }
+  if (typeof profileJson === 'string' && profileJson) {
+    try {
+      const parsed = JSON.parse(profileJson) as { businessCategory?: unknown };
+      if (
+        parsed.businessCategory === 'civil' ||
+        parsed.businessCategory === 'criminal' ||
+        parsed.businessCategory === 'retainer' ||
+        parsed.businessCategory === 'non_litigation'
+      ) {
+        return parsed.businessCategory;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return undefined;
 }
 
 export function listCases(): CaseSummary[] {
@@ -179,6 +209,7 @@ export function listCases(): CaseSummary[] {
     caseNumber: String(r.case_number || ''),
     court: String(r.court || ''),
     ourPosition: String(r.our_position || 'plaintiff') as PartyPosition,
+    businessCategory: parseBusinessCategory(r.business_category, r.profile_json),
     templateKey: String(r.template_key || 'civil_first') as LitigationTemplateKey,
     rootPath: String(r.root_path),
     fileCount: Number(r.file_count || 0),
@@ -204,10 +235,11 @@ export function saveCaseRow(profile: CaseProfile, rootPath: string, isNew = fals
   const db = getDb();
   const now = new Date().toISOString();
   profile.updatedAt = now;
+  const businessCategory = profile.businessCategory || null;
   if (isNew) {
     db.prepare(
-      `INSERT INTO cases (id, name, case_number, court, cause_of_action, stage, our_position, template_key, root_path, profile_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO cases (id, name, case_number, court, cause_of_action, stage, our_position, business_category, template_key, root_path, profile_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       profile.caseId,
       profile.caseName,
@@ -216,6 +248,7 @@ export function saveCaseRow(profile: CaseProfile, rootPath: string, isNew = fals
       profile.causeOfAction,
       profile.stage,
       profile.ourPosition,
+      businessCategory,
       profile.templateKey,
       rootPath,
       JSON.stringify(profile),
@@ -224,7 +257,7 @@ export function saveCaseRow(profile: CaseProfile, rootPath: string, isNew = fals
     );
   } else {
     db.prepare(
-      `UPDATE cases SET name=?, case_number=?, court=?, cause_of_action=?, stage=?, our_position=?, template_key=?, profile_json=?, updated_at=? WHERE id=?`
+      `UPDATE cases SET name=?, case_number=?, court=?, cause_of_action=?, stage=?, our_position=?, business_category=?, template_key=?, profile_json=?, updated_at=? WHERE id=?`
     ).run(
       profile.caseName,
       profile.caseNumber,
@@ -232,6 +265,7 @@ export function saveCaseRow(profile: CaseProfile, rootPath: string, isNew = fals
       profile.causeOfAction,
       profile.stage,
       profile.ourPosition,
+      businessCategory,
       profile.templateKey,
       JSON.stringify(profile),
       now,
