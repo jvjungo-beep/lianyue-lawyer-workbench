@@ -38,15 +38,13 @@ jobs:
               notes="发布版本 **$tag**"
             fi
 
+            repo_url="https://github.com/${GITHUB_REPOSITORY}"
             handover_file="docs/handover/HANDOVER_${tag}.md"
-            notes="${notes}
-
----
-- 完整更新日志：[CHANGELOG.md](../../blob/main/CHANGELOG.md)"
+            footer="$(printf '\n\n---\n\n- 完整更新日志：[CHANGELOG.md](%s/blob/main/CHANGELOG.md)' "$repo_url")"
             if [ -f "$handover_file" ]; then
-              notes="${notes}
-- 详细交接说明：[${handover_file}](../../blob/main/${handover_file})"
+              footer="${footer}$(printf '\n- 详细交接说明：[%s](%s/blob/main/%s)' "$handover_file" "$repo_url" "$handover_file")"
             fi
+            notes="${notes}${footer}"
 
             echo "Creating release for $tag..."
             gh release create "$tag" --title "$title" --notes "$notes"
