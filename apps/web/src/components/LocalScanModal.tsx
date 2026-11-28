@@ -5,6 +5,7 @@ import {
   ExternalLink,
   FolderOpen,
   FolderTree,
+  HardDrive,
   Loader2,
   ScanSearch,
   Search,
@@ -130,7 +131,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     await handlePickFolder();
   };
 
-  const handleStartScan = async () => {
+  const handleStartScan = async (fullDisk = false) => {
     if (scanning) {
       abortRef.current?.abort();
       abortRef.current = null;
@@ -139,8 +140,8 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
       return;
     }
 
-    const target = rootPath.trim() || defaultRootPath;
-    if (!target) {
+    const target = fullDisk ? '本机全盘' : rootPath.trim() || defaultRootPath;
+    if (!fullDisk && !target) {
       setErrorMessage('请先填写或选择需要排查的本地案件总文件夹');
       return;
     }
@@ -155,11 +156,11 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     setSelectedIds({});
     setInspectedDirs(0);
     setLlmRounds(0);
-    setStatusMessage('正在启动 AI 本地目录盘点...');
+    setStatusMessage(fullDisk ? '正在启动全盘 AI 排查（所有用户目录与外挂磁盘）...' : '正在启动 AI 本地目录盘点...');
 
     try {
       await api.streamLocalCaseScan(
-        { rootPath: target, maxDepth },
+        { rootPath: fullDisk ? undefined : target, maxDepth, fullDisk },
         {
           onStatus: (ev) => {
             if (ev.message) setStatusMessage(ev.message);
@@ -422,6 +423,16 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
               {pickingFolder ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderTree className="h-3.5 w-3.5" />}
               选择文件夹
             </button>
+            <button
+              type="button"
+              onClick={() => void handleStartScan(true)}
+              disabled={scanning || pickingFolder || !!browser}
+              title="自动排查本机所有用户目录与外挂磁盘，无需选择文件夹；系统目录自动跳过"
+              className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
+            >
+              <HardDrive className="h-3.5 w-3.5" />
+              全盘扫描
+            </button>
             {browser && <section aria-label="本地目录" className="order-last basis-full rounded border bg-white p-3 text-xs">
               <div className="flex items-center gap-3">
                 <button disabled={!browser.parent || pickingFolder} onClick={() => void handlePickFolder(browser.parent!)}>上一级</button>
@@ -451,7 +462,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             </label>
             <button
               type="button"
-              disabled={!!browser || pickingFolder} onClick={handleStartScan}
+              disabled={!!browser || pickingFolder} onClick={() => void handleStartScan(false)}
               className={`flex h-9 items-center gap-1.5 rounded-md px-4 text-xs font-medium text-white cursor-pointer ${
                 scanning ? 'bg-slate-700 hover:bg-slate-800' : 'brand-primary'
               }`}
@@ -556,7 +567,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
                 {scanning
                   ? 'AI 正在分层理解目录结构与文档特征，识别出的案件会实时显示在这里...'
                   : items.length === 0
-                  ? '选择本地总文件夹后点击「一键 AI 扫描」，系统将智能穿透子目录并区分四大业务类别。'
+                  ? '选择本地总文件夹（或直接点击「全盘扫描」）后点击「一键 AI 扫描」，系统将智能穿透子目录并区分四大业务类别。'
                   : '当前筛选条件下暂无案件记录。'}
               </p>
             </div>

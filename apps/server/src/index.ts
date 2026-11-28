@@ -904,10 +904,11 @@ export async function createApp() {
   });
 
   app.post('/api/scan/local-cases', async (req, reply) => {
-    const body = (req.body || {}) as { rootPath?: string; maxDepth?: number };
-    const rawRoot = (body.rootPath || runtimeConfig.caseStorageRoot || '').trim();
-    const targetRoot = path.resolve(expandHome(rawRoot));
-    if (!fs.existsSync(targetRoot) || !fs.statSync(targetRoot).isDirectory()) {
+    const body = (req.body || {}) as { rootPath?: string; maxDepth?: number; fullDisk?: boolean };
+    const fullDisk = Boolean(body.fullDisk);
+    const rawRoot = fullDisk ? '' : (body.rootPath || runtimeConfig.caseStorageRoot || '').trim();
+    const targetRoot = rawRoot ? path.resolve(expandHome(rawRoot)) : '';
+    if (!fullDisk && (!fs.existsSync(targetRoot) || !fs.statSync(targetRoot).isDirectory())) {
       return reply.code(400).send({ error: `待扫描目录不存在或不可访问：${targetRoot}` });
     }
 
@@ -928,6 +929,7 @@ export async function createApp() {
     try {
       await scanLocalCasesWithAi({
         rootPath: targetRoot,
+        fullDisk,
         maxDepth: typeof body.maxDepth === 'number' ? body.maxDepth : 5,
         signal: abortController.signal,
         onProgress: (ev) => {

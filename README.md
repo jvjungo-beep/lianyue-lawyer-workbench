@@ -4,11 +4,12 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.18`** · 累计迭代：**18 个版本**（`v0.1` → `v0.18`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.19`** · 累计迭代：**19 个版本**（`v0.1` → `v0.19`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
-| **v0.18（待发布）** | 2026-11-28 | 一键扫描「选择文件夹」点击弹 macOS 原生访达窗口，取消自动降级内置浏览，修复旧服务进程导致的按钮不可用 | [HANDOVER_v0.18.md](docs/handover/HANDOVER_v0.18.md) |
+| **v0.19（待发布）** | 2026-11-28 | 一键扫描新增「全盘扫描」：自动排查所有用户目录与外挂磁盘，穿透隐藏同步目录、解析软链、跳过系统目录 | [HANDOVER_v0.19.md](docs/handover/HANDOVER_v0.19.md) |
+| [**v0.18**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.18) | 2026-11-28 | 一键扫描「选择文件夹」点击弹 macOS 原生访达窗口，取消自动降级内置浏览，修复旧服务进程导致的按钮不可用 | [HANDOVER_v0.18.md](docs/handover/HANDOVER_v0.18.md) |
 | [**v0.17**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.17) | 2026-11-28 | 工作台内选择目录、逐件收件登记庭期、节点改期及共享台账绑定 | [HANDOVER_v0.17.md](docs/handover/HANDOVER_v0.17.md) |
 | [**v0.16**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.16) | 2026-11-28 | 新增「一键扫描案件」：纯 AI 智能穿透子目录识别独立子项目并区分民事/刑事/常顾/专项非诉，支持导出报告与无侵入登记 | [HANDOVER_v0.16.md](docs/handover/HANDOVER_v0.16.md) |
 | [**v0.15**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.15) | 2026-11-28 | 设置 Key 框醒目置顶并自动沿用到 OCR，放大总览拖入窗口，扫描 PDF 默认视觉识读前两页归档 | [HANDOVER_v0.15.md](docs/handover/HANDOVER_v0.15.md) |

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import mammoth from 'mammoth';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
@@ -35,6 +36,34 @@ export const IGNORED_DIR_NAMES = new Set([
   'System Volume Information'
 ]);
 
+// 仅全盘扫描（fullDisk）模式下额外硬跳过的系统/缓存目录；指定目录扫描不受影响，
+// 避免把系统目录名与海量子目录送交 AI 或无谓遍历
+export const FULL_DISK_EXTRA_IGNORED = new Set([
+  'Library',
+  'Applications',
+  'System',
+  'System32',
+  'bin',
+  'sbin',
+  'usr',
+  'lib',
+  'lib64',
+  'etc',
+  'var',
+  'tmp',
+  'private',
+  'opt',
+  'dev',
+  'cores',
+  'net',
+  'boot',
+  'System Volume Information'
+]);
+
+const FULL_DISK_VOLUME_SKIP = new Set(['Recovery', 'vm']);
+
+export const FULL_DISK_LABEL = '本机全盘（所有用户目录与外挂磁盘）';
+
 const VALID_CATEGORIES = new Set<CaseBusinessCategory>([
   'civil',
   'criminal',
@@ -65,6 +94,8 @@ export interface DirSnapshot {
   approxFileCount: number;
   contentExcerpts?: string;
   inspectedContent?: boolean;
+  /** 全盘模式下：隐藏目录（如 .symlinks）仅穿透展开，目录本身不上送 AI */
+  passThrough?: boolean;
 }
 
 export type AiDirDecisionKind = 'case' | 'expand' | 'inspect' | 'ignore';
@@ -100,6 +131,10 @@ export interface ScanLocalCasesOptions {
   onProgress?: (event: LocalScanProgressEvent) => void;
   classifierOverride?: AiDirClassifierFn;
   modelLabelOverride?: string;
+  /** 全盘模式：依次排查 /Users 下所有用户与 /Volumes 下所有外挂磁盘 */
+  fullDisk?: boolean;
+  /** 内部/测试注入：覆盖全盘起始根列表 */
+  fullDiskRoots?: string[];
 }
 
 function isTechnicalIgnoredDir(name: string): boolean {
@@ -190,11 +225,18 @@ export function buildDirSnapshot(
   };
 }
 
+export interface ChildCollectMode {
+  fullDisk?: boolean;
+  /** 跨根共享的 realpath 去重集合，防软链/穿透循环 */
+  realVisited?: Set<string>;
+}
+
 export function collectChildSnapshots(
   parentAbsPath: string,
   rootAbsPath: string,
   childDepth: number,
-  onlyNames?: string[]
+  onlyNames?: string[],
+  mode?: ChildCollectMode
 ): DirSnapshot[] {
   let entries: fs.Dirent[];
   try {
@@ -203,11 +245,49 @@ export function collectChildSnapshots(
     return [];
   }
   const allowSet = onlyNames && onlyNames.length > 0 ? new Set(onlyNames) : null;
+  const fullDisk = Boolean(mode?.fullDisk);
+  const realVisited = mode?.realVisited;
   const snapshots: DirSnapshot[] = [];
   const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
   for (const entry of sorted) {
-    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+    if (!entry.isDirectory() && !(fullDisk && entry.isSymbolicLink())) continue;
+
+    if (entry.name.startsWith('.') || entry.isSymbolicLink()) {
+      // 全盘模式：隐藏目录与软链解析后继续穿透（如坚果云 .symlinks），但目录本身不上送 AI
+      if (!fullDisk) continue;
+      if (FULL_DISK_EXTRA_IGNORED.has(entry.name)) continue;
+      if (allowSet && !allowSet.has(entry.name)) continue;
+      let real: string;
+      try {
+        real = fs.realpathSync(path.join(parentAbsPath, entry.name));
+      } catch {
+        continue;
+      }
+      let st: fs.Stats;
+      try {
+        st = fs.statSync(real);
+      } catch {
+        continue;
+      }
+      if (!st.isDirectory()) continue;
+      const realBase = path.basename(real);
+      if (IGNORED_DIR_NAMES.has(realBase) || realBase.toLowerCase().endsWith('.app')) continue;
+      if (realVisited) {
+        if (realVisited.has(real)) continue;
+        realVisited.add(real);
+      }
+      const snap = buildDirSnapshot(real, rootAbsPath, childDepth);
+      if (snap) {
+        snap.name = entry.name;
+        snap.relPath = path.relative(rootAbsPath, path.join(parentAbsPath, entry.name)).split(path.sep).join('/') || snap.relPath;
+        if (entry.name.startsWith('.')) snap.passThrough = true;
+        snapshots.push(snap);
+      }
+      continue;
+    }
+
     if (isTechnicalIgnoredDir(entry.name)) continue;
+    if (fullDisk && FULL_DISK_EXTRA_IGNORED.has(entry.name)) continue;
     if (allowSet && !allowSet.has(entry.name)) continue;
     const snap = buildDirSnapshot(path.join(parentAbsPath, entry.name), rootAbsPath, childDepth);
     if (snap) snapshots.push(snap);
@@ -501,15 +581,42 @@ function toScannedCaseItem(
   };
 }
 
+function collectFullDiskRoots(): string[] {
+  const roots = new Set<string>();
+  const pushChildren = (dir: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      if (FULL_DISK_EXTRA_IGNORED.has(entry.name)) continue;
+      if (dir === '/Volumes' && (FULL_DISK_VOLUME_SKIP.has(entry.name) || entry.name.startsWith('Macintosh HD'))) {
+        continue;
+      }
+      roots.add(path.join(dir, entry.name));
+    }
+  };
+  pushChildren('/Users');
+  pushChildren('/Volumes');
+  if (roots.size === 0) roots.add(os.homedir());
+  return [...roots];
+}
+
 export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Promise<LocalScanSummary> {
   const startedAt = Date.now();
-  const normalizedRoot = path.resolve(options.rootPath);
-  if (!fs.existsSync(normalizedRoot) || !fs.statSync(normalizedRoot).isDirectory()) {
+  const fullDisk = Boolean(options.fullDisk);
+  const normalizedRoot = path.resolve(options.rootPath || os.homedir());
+  if (!fullDisk && (!fs.existsSync(normalizedRoot) || !fs.statSync(normalizedRoot).isDirectory())) {
     throw new Error(`扫描路径不存在或不是文件夹：${options.rootPath}`);
   }
 
-  const maxDepth = Math.max(1, Math.min(8, options.maxDepth ?? DEFAULT_MAX_DEPTH));
-  const maxDirs = Math.max(20, Math.min(3000, options.maxDirs ?? DEFAULT_MAX_DIRS));
+  const maxDepth = fullDisk ? 8 : Math.max(1, Math.min(8, options.maxDepth ?? DEFAULT_MAX_DEPTH));
+  const maxDirs = fullDisk
+    ? Math.max(100, Math.min(3000, options.maxDirs ?? 3000))
+    : Math.max(20, Math.min(3000, options.maxDirs ?? DEFAULT_MAX_DIRS));
 
   let modelConfig: ResolvedModelConfig | null = null;
   let modelLabel = options.modelLabelOverride || '自定义分类器';
@@ -545,25 +652,26 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
     // Allow isolated scanner invocations before DB initialization if needed.
   }
 
+  const roots: string[] = fullDisk
+    ? options.fullDiskRoots && options.fullDiskRoots.length > 0
+      ? options.fullDiskRoots
+      : collectFullDiskRoots()
+    : [normalizedRoot];
+
   emit({
     type: 'status',
-    message: `正在准备目录结构快照（模型：${modelLabel}）...`,
+    message: fullDisk
+      ? `全盘模式：将依次排查 ${roots.length} 个起始位置（所有用户目录与外挂磁盘），系统目录自动跳过、隐藏同步目录仅穿透不上送（模型：${modelLabel}）...`
+      : `正在准备目录结构快照（模型：${modelLabel}）...`,
     modelLabel,
     depth: 0,
     inspectedDirs: 0
   });
 
-  let queue: DirSnapshot[] = collectChildSnapshots(normalizedRoot, normalizedRoot, 1);
-  if (queue.length === 0) {
-    const rootSnap = buildDirSnapshot(normalizedRoot, normalizedRoot, 1);
-    if (rootSnap && rootSnap.approxFileCount > 0) {
-      queue = [rootSnap];
-    }
-  }
-
   const casesMap = new Map<string, ScannedCaseItem>();
   const expandedContainers: DirSnapshot[] = [];
   const visitedDirs = new Set<string>();
+  const realVisited = new Set<string>();
   let inspectedDirCount = 0;
   let llmRoundCount = 0;
   let contentSampledCount = 0;
@@ -575,150 +683,211 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
     }
   };
 
-  while (queue.length > 0) {
-    checkAborted();
-    if (inspectedDirCount >= maxDirs) {
-      truncated = true;
-      break;
+  const scanRootForCases = async (rootAbsPath: string) => {
+    let rootReal = rootAbsPath;
+    try {
+      rootReal = fs.realpathSync(rootAbsPath);
+    } catch {
+      rootReal = rootAbsPath;
+    }
+    let queue: DirSnapshot[] = collectChildSnapshots(rootReal, rootReal, 1, undefined, {
+      fullDisk,
+      realVisited
+    });
+    if (queue.length === 0) {
+      const rootSnap = buildDirSnapshot(rootReal, rootReal, 1);
+      if (rootSnap && rootSnap.approxFileCount > 0) {
+        queue = [rootSnap];
+      }
     }
 
-    const remainingBudget = maxDirs - inspectedDirCount;
-    const levelSnapshots = queue.slice(0, remainingBudget);
-    if (queue.length > remainingBudget) truncated = true;
-    queue = [];
-
-    const nextQueue: DirSnapshot[] = [];
-
-    for (let i = 0; i < levelSnapshots.length; i += BATCH_SIZE) {
+    while (queue.length > 0) {
       checkAborted();
-      const batch = levelSnapshots.slice(i, i + BATCH_SIZE).filter((s) => {
-        const key = path.resolve(s.absPath);
-        if (visitedDirs.has(key)) return false;
+      if (inspectedDirCount >= maxDirs) {
+        truncated = true;
+        break;
+      }
+
+      const remainingBudget = maxDirs - inspectedDirCount;
+      const levelSnapshots = queue.slice(0, remainingBudget);
+      if (queue.length > remainingBudget) truncated = true;
+      queue = [];
+
+      const nextQueue: DirSnapshot[] = [];
+
+      // 穿透目录（全盘模式下的隐藏目录如 .symlinks）：仅展开子级，目录本身不上送 AI、不计入排查数
+      const normalNow: DirSnapshot[] = [];
+      for (const snap of levelSnapshots) {
+        if (!snap.passThrough) {
+          normalNow.push(snap);
+          continue;
+        }
+        const key = path.resolve(snap.absPath);
+        if (visitedDirs.has(key)) continue;
         visitedDirs.add(key);
-        return true;
-      });
-      if (batch.length === 0) continue;
-
-      inspectedDirCount += batch.length;
-      const depthNow = batch[0].depth;
-      emit({
-        type: 'status',
-        message: `AI 正在分析第 ${depthNow} 层目录（本批 ${batch.length} 个文件夹，累计已排查 ${inspectedDirCount} 个）...`,
-        modelLabel,
-        depth: depthNow,
-        inspectedDirs: inspectedDirCount
-      });
-
-      llmRoundCount += 1;
-      const decisions = await runClassifier({
-        rootPath: normalizedRoot,
-        snapshots: batch,
-        allowInspect: true,
-        signal: options.signal
-      });
-      const decisionByRel = new Map<string, AiDirDecision>();
-      for (const d of decisions) {
-        if (d && d.relPath) decisionByRel.set(d.relPath, d);
-      }
-
-      const needInspect: DirSnapshot[] = [];
-      const newlyFound: ScannedCaseItem[] = [];
-
-      const applyDecision = (snap: DirSnapshot, dec: AiDirDecision | undefined) => {
-        if (!dec || dec.decision === 'ignore') return;
-        if (dec.decision === 'case') {
-          const item = toScannedCaseItem(snap, dec, registeredByPath);
-          if (!casesMap.has(item.absPath)) {
-            casesMap.set(item.absPath, item);
-            newlyFound.push(item);
-          }
-          if (dec.alsoExpandSubdirs && snap.directSubdirs.length > 0) {
-            if (snap.depth < maxDepth) {
-              const children = collectChildSnapshots(
-                snap.absPath,
-                normalizedRoot,
-                snap.depth + 1,
-                dec.expandSubdirNames
-              );
-              nextQueue.push(...children);
-            } else {
-              truncated = true;
-            }
-          }
-          return;
-        }
-        if (dec.decision === 'expand') {
-          expandedContainers.push(snap);
-          if (snap.directSubdirs.length > 0) {
-            if (snap.depth < maxDepth) {
-              nextQueue.push(...collectChildSnapshots(snap.absPath, normalizedRoot, snap.depth + 1));
-            } else {
-              truncated = true;
-            }
-          }
-        }
-      };
-
-      for (const snap of batch) {
-        const dec = decisionByRel.get(snap.relPath);
-        if (dec?.decision === 'inspect') {
-          needInspect.push(snap);
+        if (snap.depth < maxDepth) {
+          nextQueue.push(
+            ...collectChildSnapshots(snap.absPath, rootReal, snap.depth, undefined, { fullDisk, realVisited })
+          );
         } else {
-          applyDecision(snap, dec);
+          truncated = true;
         }
       }
 
-      if (needInspect.length > 0) {
+      for (let i = 0; i < normalNow.length; i += BATCH_SIZE) {
         checkAborted();
+        const batch = normalNow.slice(i, i + BATCH_SIZE).filter((s) => {
+          const key = path.resolve(s.absPath);
+          if (visitedDirs.has(key)) return false;
+          visitedDirs.add(key);
+          return true;
+        });
+        if (batch.length === 0) continue;
+
+        inspectedDirCount += batch.length;
+        const depthNow = batch[0].depth;
         emit({
           type: 'status',
-          message: `发现 ${needInspect.length} 个命名较模糊的文件夹，正在只读抽样关键文档交由 AI 复判...`,
+          message: `AI 正在分析第 ${depthNow} 层目录（本批 ${batch.length} 个文件夹，累计已排查 ${inspectedDirCount} 个）...`,
           modelLabel,
           depth: depthNow,
           inspectedDirs: inspectedDirCount
         });
 
-        for (const snap of needInspect) {
-          const excerpts = await sampleDirectoryExcerpts(snap.absPath);
-          snap.contentExcerpts = excerpts || '（目录下未提取到可读纯文本摘要，请结合文件名和目录层级综合判断）';
-          snap.inspectedContent = Boolean(excerpts);
-          contentSampledCount += 1;
-        }
-
         llmRoundCount += 1;
-        const refined = await runClassifier({
+        const decisions = await runClassifier({
           rootPath: normalizedRoot,
-          snapshots: needInspect,
-          allowInspect: false,
+          snapshots: batch,
+          allowInspect: true,
           signal: options.signal
         });
-        const refinedByRel = new Map<string, AiDirDecision>();
-        for (const d of refined) {
-          if (d && d.relPath) refinedByRel.set(d.relPath, d);
+        const decisionByRel = new Map<string, AiDirDecision>();
+        for (const d of decisions) {
+          if (d && d.relPath) decisionByRel.set(d.relPath, d);
         }
-        for (const snap of needInspect) {
-          const d = refinedByRel.get(snap.relPath);
-          if (d && d.decision === 'inspect') {
-            // Defensive guard if model still returns inspect despite allowInspect=false
-            continue;
+
+        const needInspect: DirSnapshot[] = [];
+        const newlyFound: ScannedCaseItem[] = [];
+
+        const applyDecision = (snap: DirSnapshot, dec: AiDirDecision | undefined) => {
+          if (!dec || dec.decision === 'ignore') return;
+          if (dec.decision === 'case') {
+            const item = toScannedCaseItem(snap, dec, registeredByPath);
+            if (!casesMap.has(item.absPath)) {
+              casesMap.set(item.absPath, item);
+              newlyFound.push(item);
+            }
+            if (dec.alsoExpandSubdirs && snap.directSubdirs.length > 0) {
+              if (snap.depth < maxDepth) {
+                const children = collectChildSnapshots(
+                  snap.absPath,
+                  rootReal,
+                  snap.depth + 1,
+                  dec.expandSubdirNames,
+                  { fullDisk, realVisited }
+                );
+                nextQueue.push(...children);
+              } else {
+                truncated = true;
+              }
+            }
+            return;
           }
-          applyDecision(snap, d);
+          if (dec.decision === 'expand') {
+            expandedContainers.push(snap);
+            if (snap.directSubdirs.length > 0) {
+              if (snap.depth < maxDepth) {
+                nextQueue.push(
+                  ...collectChildSnapshots(snap.absPath, rootReal, snap.depth + 1, undefined, {
+                    fullDisk,
+                    realVisited
+                  })
+                );
+              } else {
+                truncated = true;
+              }
+            }
+          }
+        };
+
+        for (const snap of batch) {
+          const dec = decisionByRel.get(snap.relPath);
+          if (dec?.decision === 'inspect') {
+            needInspect.push(snap);
+          } else {
+            applyDecision(snap, dec);
+          }
+        }
+
+        if (needInspect.length > 0) {
+          checkAborted();
+          emit({
+            type: 'status',
+            message: `发现 ${needInspect.length} 个命名较模糊的文件夹，正在只读抽样关键文档交由 AI 复判...`,
+            modelLabel,
+            depth: depthNow,
+            inspectedDirs: inspectedDirCount
+          });
+
+          for (const snap of needInspect) {
+            const excerpts = await sampleDirectoryExcerpts(snap.absPath);
+            snap.contentExcerpts = excerpts || '（目录下未提取到可读纯文本摘要，请结合文件名和目录层级综合判断）';
+            snap.inspectedContent = Boolean(excerpts);
+            contentSampledCount += 1;
+          }
+
+          llmRoundCount += 1;
+          const refined = await runClassifier({
+            rootPath: normalizedRoot,
+            snapshots: needInspect,
+            allowInspect: false,
+            signal: options.signal
+          });
+          const refinedByRel = new Map<string, AiDirDecision>();
+          for (const d of refined) {
+            if (d && d.relPath) refinedByRel.set(d.relPath, d);
+          }
+          for (const snap of needInspect) {
+            const d = refinedByRel.get(snap.relPath);
+            if (d && d.decision === 'inspect') {
+              // Defensive guard if model still returns inspect despite allowInspect=false
+              continue;
+            }
+            applyDecision(snap, d);
+          }
+        }
+
+        if (newlyFound.length > 0) {
+          const currentAll = Array.from(casesMap.values());
+          emit({
+            type: 'batch_result',
+            cases: newlyFound,
+            counts: buildCounts(currentAll),
+            inspectedDirs: inspectedDirCount,
+            llmRounds: llmRoundCount
+          });
         }
       }
 
-      if (newlyFound.length > 0) {
-        const currentAll = Array.from(casesMap.values());
-        emit({
-          type: 'batch_result',
-          cases: newlyFound,
-          counts: buildCounts(currentAll),
-          inspectedDirs: inspectedDirCount,
-          llmRounds: llmRoundCount
-        });
-      }
+      queue = nextQueue;
     }
+  };
 
-    queue = nextQueue;
+  for (let r = 0; r < roots.length; r++) {
+    checkAborted();
+    if (inspectedDirCount >= maxDirs) {
+      truncated = true;
+      break;
+    }
+    if (fullDisk && roots.length > 1) {
+      emit({
+        type: 'status',
+        message: `全盘排查起始位置 ${r + 1}/${roots.length}：${roots[r]}`,
+        modelLabel,
+        inspectedDirs: inspectedDirCount
+      });
+    }
+    await scanRootForCases(roots[r]);
   }
 
   // Zero-child recheck: if AI marked a folder as "expand" (container) yet 0 descendant cases were found
@@ -783,7 +952,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
 
   const finalCases = Array.from(casesMap.values()).sort((a, b) => a.relPath.localeCompare(b.relPath, 'zh-Hans-CN'));
   const summary: LocalScanSummary = {
-    rootPath: normalizedRoot,
+    rootPath: fullDisk ? FULL_DISK_LABEL : normalizedRoot,
     modelLabel,
     scannedAt: new Date().toISOString(),
     durationMs: Date.now() - startedAt,
