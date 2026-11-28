@@ -69,6 +69,6 @@ python scripts/render_case_audit_report.py ".scan-output/<案件批次>/summary.
 - 千问外网文本、工具调用和图片识别均已通过真实冒烟；图片必须走 Responses，Chat Completions 与 Anthropic 图片入口在当前网关上仍会丢失图片。
 - 图片修复不自动覆盖扫描版 PDF；后者目前仍走 MinerU，可后续增加逐页渲染到 Qwen Responses 的解析链。
 - 千问内网地址尚未连通；需在内网环境继续排查。
-- MinerU HTTP MCP 地址、Bearer 请求头和个人 Key 配置已复核；合成 PDF 在 `standard`／`flash` 均能上传并提交，但 Worker 返回 `upstream_invalid_api_key`，需部署方检查上游权限或服务端 Key。只有真实解析成功才代表 OCR 可用。
+- MinerU MCP Worker 的上游 Key 故障仍由部署侧保留排查；客户端遇到 `upstream_invalid_api_key`／`invalid_token` 时会自动切换同网关 `/ocr` 直连 REST 备用通道，同一把个人 Key、串行队列、逐页真实页码与 10 分钟超时均不变。2026-11-28 合成 PDF 实测 `parse.ok=true`、`understoodImage=true`，识别出 `VISION OK CODE 4827`。
 - 本地 API 鉴权、CORS 收敛与渲染安全加固按业主要求留到后续专项处理。
 - 事实证据矩阵、争议焦点工作表和受控多 Agent 编排尚未完成，不属于当前已交付能力。

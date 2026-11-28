@@ -3,7 +3,7 @@
 本项目是面向国内诉讼律师的定制智能体工作台（自研三栏 Web 前端 + DeepSeek Harness `dsh` 内核 + 独立法律 MCP + Pro 4000 MinerU 4.2.3 远程 OCR）。
 
 ## 接手必读
-1. **先读最新交接文档**：打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引，并完整阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.10.md](docs/handover/HANDOVER_v0.10.md)）。
+1. **先读最新交接文档**：打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引，并完整阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.11.md](docs/handover/HANDOVER_v0.11.md)）。
 2. **数据与安全红线**：
    - 案件文件真实存放在外置硬盘 `/Volumes/external 4t/自研harness`（不要把业务案卷写进代码仓库目录）。
    - 严禁将 `.env` 中的任何 API Key（DeepSeek / MinerU）提交到文档、代码或日志中。

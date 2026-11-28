@@ -320,6 +320,9 @@ async function runSingleMineruDirectPdfJob(
   fileName: string,
   onProgress?: (msg: string) => void
 ): Promise<{ jobId: string; markdown: string }> {
+  if (pdfBytes.byteLength > MAX_BYTES_PER_JOB) {
+    throw new Error(`单次分片 PDF 超过 20MiB 限制 (${(pdfBytes.byteLength / 1024 / 1024).toFixed(1)}MiB)`);
+  }
   const apiKey = runtimeConfig.mineruApiKey;
   if (!apiKey) throw new Error('未配置 MINERU_API_KEY');
   const base = mineruDirectBaseUrl();

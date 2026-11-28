@@ -1,10 +1,17 @@
 # MinerU 上游故障交接文档（给其他 Agent / 部署方）
 
 - **日期**：2026-11-28
-- **状态**：客户端配置已复核无误，故障定位在**部署侧上游 Worker 阶段**
+- **状态**：**智能体 OCR 已通过客户端备用直连恢复**；原 MCP Worker 上游 Key 故障仍待部署侧修复
 - **依据**：`docs/handover/HANDOVER_v0.9.md`（实测原始记录）、`apps/server/src/mineruClient.ts`、`scripts/mineru_mcp_probe.ts`
+- **修复版本**：`docs/handover/HANDOVER_v0.11.md`
 
-## 一句话结论
+## 修复结果（2026-11-28 10:18 更新）
+
+同一类个人 Key 经 `https://47.107.140.75:9443/ocr` 直连自检未被拒绝，合成图真实 OCR 在 4 秒内识别出 `VISION OK CODE 4827`，证明原结论中的“个人 Key 缺少上游权限”并非本次唯一解释，MCP 适配器／Worker 这一跳仍是原错误来源。
+
+客户端现已在 MCP 返回 `upstream_invalid_api_key`／`invalid_token` 时自动切换 `/ocr/v1/tasks` REST 备用通道。串行队列、逐页拆分、真实页码、19MiB 上限及 10 分钟超时保持不变。最终探针 `parse.ok=true`、`understoodImage=true`。这只代表智能体 OCR 链路恢复，不代表原 MCP Worker 已被远端修复。
+
+## 修复前一句话结论（留档）
 
 MinerU MCP 网关**能连接、能上传、能提交任务**，但任务进入 Worker 执行后返回 `failed / upstream_invalid_api_key`。
 这不是客户端配错，而是**网关背后的上游 MinerU 服务拒绝了当前 Key**。需要部署方或持Key方解决，客户端没有可改的空间。

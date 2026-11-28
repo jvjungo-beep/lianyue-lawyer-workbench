@@ -19,14 +19,16 @@ try {
     console.log(JSON.stringify({ progress: message }));
   });
   const text = result.pages.map((page) => page.text).join('\n');
+  const understoodImage = /VISION/i.test(text) && /4827/.test(text);
   report.parse = {
-    ok: text.trim().length > 0,
+    ok: Boolean(result.pageCount && text.trim()) && understoodImage,
     pageCount: result.pageCount,
     chunkCount: result.chunks.length,
-    understoodImage: /VISION/i.test(text) && /4827/.test(text),
+    understoodImage,
     textPreview: text.slice(0, 1000)
   };
   if (!result.pageCount || !text.trim()) throw new Error('MinerU 返回了空正文');
+  if (!understoodImage) process.exitCode = 1;
 } catch (error) {
   report.parse = { ok: false, error: error instanceof Error ? error.message : String(error) };
   process.exitCode = 1;

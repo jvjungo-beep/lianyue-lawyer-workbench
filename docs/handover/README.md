@@ -16,6 +16,7 @@
 | **v0.8** | 2026-11-28 | 千问多模态根因定位与修复：确认模型可识别图片，律所视觉切换至 Responses `input_image` + `detail: auto`；真实图片正文验收、23 项测试及正式服务重启通过，扫描 PDF 边界单独保留。 | [HANDOVER_v0.8.md](HANDOVER_v0.8.md) |
 | **v0.9** | 2026-11-28 | 复核 MinerU HTTP MCP 与 Bearer 配置，确认客户端、URL 和个人 Key 均符合给定方式；合成 PDF 在 standard／flash 均上传提交成功、Worker 返回上游 Key 错误，定位至部署侧权限或上游配置。 | [HANDOVER_v0.9.md](HANDOVER_v0.9.md) |
 | **v0.10** | 2026-11-28 | 品牌名称全量由“连月”更正为“连越”（`TopBar.tsx`、`index.html`、根 `README.md` 及前端重构建），并完成前后端全量功能缺陷排查与分级清单梳理（P0 4 项、P1 6 项、P2 若干）。 | [HANDOVER_v0.10.md](HANDOVER_v0.10.md) |
+| **v0.11** | 2026-11-28 | MinerU 可用性修复：以同 Key 直连 `/ocr` 实测确认个人 Key 有效，客户端新增 MCP 上游鉴权失败后的 REST 自动备用通道及 ZIP Markdown 提取；27 项测试、全量构建和合成 PDF 全链路验收通过，原 MCP Worker 故障仍如实保留。 | [HANDOVER_v0.11.md](HANDOVER_v0.11.md) |
 
 ## 新版交接文档编写模板（后续 Agent 请遵循）
 
