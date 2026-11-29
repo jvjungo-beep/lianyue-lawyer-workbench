@@ -408,6 +408,18 @@ export const api = {
     req<{current: string; parent: string | null; folders: Array<{name: string; path: string}>}>('/api/scan/folders', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({directory})
     }),
+  createLocalFolder: (directory: string, name: string) =>
+    req<{ folder: { name: string; path: string } }>('/api/scan/folders/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ directory, name })
+    }),
+  createCaseFolder: (caseId: string, parentRelPath: string, name: string) =>
+    req<{ folder: { name: string; relPath: string } }>(`/api/cases/${encodeURIComponent(caseId)}/folders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parentRelPath, name })
+    }),
   revealLocalPath: (targetPath: string) =>
     req<{ ok: boolean }>('/api/scan/reveal-path', {
       method: 'POST',

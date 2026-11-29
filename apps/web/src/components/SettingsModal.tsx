@@ -9,17 +9,18 @@ import {
 } from '@litigation/shared';
 import { api } from '../api';
 
-type SettingsSection = 'models' | 'ocr' | 'runtime';
+type SettingsSection = 'models' | 'runtime';
 
 interface SettingsModalProps {
   open: boolean;
   settings: RuntimeSettingsPublic | null;
   onClose: () => void;
   onUpdated: (settings: RuntimeSettingsPublic) => void;
+  onOpenTasks?: () => void;
   onNotify: (message: string) => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, onClose, onUpdated, onNotify }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, onClose, onUpdated, onOpenTasks, onNotify }) => {
   const [section, setSection] = useState<SettingsSection>('models');
   const [saving, setSaving] = useState(false);
   const [chatProvider, setChatProvider] = useState<ModelProviderKind>('deepseek');
@@ -148,9 +149,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
   };
 
   const menu = [
-    { key: 'models', label: '模型与隐私', hint: '文本、视觉、云端边界' },
-    { key: 'ocr', label: '扫描件 OCR', hint: 'Pro 4000 MinerU' },
-    { key: 'runtime', label: '运行环境', hint: 'Harness、存储与本机组件' }
+    { key: 'models', label: '模型与密钥', hint: 'API Key、模型与隐私' },
+    { key: 'runtime', label: '本机环境', hint: '存储、组件与后台记录' }
   ] as const;
   const showLawFirmSettings = isLawFirmModelProvider(chatProvider) || isLawFirmModelProvider(visionProvider);
   const primaryKeyConfigured = showLawFirmSettings
@@ -297,63 +297,81 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                   <input type="checkbox" checked={allowCloud} onChange={(e) => setAllowCloud(e.target.checked)} className="mt-0.5 accent-[#b42343]" />
                   <span><span className="font-semibold text-slate-900">允许云端模型与远程 OCR</span><span className="block text-[11px] text-slate-600 mt-1">关闭后，云端文本、视觉和 MinerU 调用都会被服务端阻止。请同时把文本和视觉接口切换为本地或内网地址。</span></span>
                 </label>
-              </>
-            )}
 
-            {section === 'ocr' && (
-              <section className="rounded-lg border border-amber-200 bg-amber-50/50 p-4 space-y-3">
-                <div><h4 className="font-semibold text-slate-900">Pro 4000 MinerU 4.2.3</h4><p className="text-[11px] text-slate-600 mt-1">仅用于需要全文高精度 OCR 时（收件归档阶段默认已用视觉模型识读扫描件前两页）。未单独配置时，OCR 自动沿用大模型 API Key。</p></div>
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px]">
-                  <span className={settings?.hasMineruKey ? 'text-emerald-800 font-medium' : 'text-amber-800'}>
-                    {settings?.hasSeparateMineruKey
-                      ? '当前使用独立 OCR Key（不随大模型 Key 变动）'
-                      : settings?.hasMineruKey
-                        ? '当前自动沿用大模型 API Key（无需单独填写）'
-                        : '尚未填写 Key：请先在「模型与隐私」顶部填写大模型 Key，或在此单独填写'}
-                  </span>
-                  {settings?.hasSeparateMineruKey && (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void resetOcrToInherited()}
-                      className="text-blue-700 hover:underline cursor-pointer"
-                    >
-                      恢复沿用大模型 Key
-                    </button>
-                  )}
-                </div>
-                <div className="font-mono text-[11px] text-slate-500 break-all">{settings?.mineruMcpUrl}</div>
-                <div className="grid grid-cols-3 gap-3">
-                  <label className="col-span-2">
-                    单独配置 OCR Key（可选，留空自动沿用大模型 Key）
-                    <input
-                      type="password"
-                      value={mineruKey}
-                      onChange={(e) => setMineruKey(e.target.value)}
-                      placeholder={settings?.hasSeparateMineruKey ? '已单独配置，输入新值覆盖' : '留空将自动沿用大模型 API Key'}
-                      className="mt-1 w-full p-2 rounded border border-slate-200 bg-white font-mono"
-                    />
-                  </label>
-                  <label>解析档位<select value={mineruTier} onChange={(e) => setMineruTier(e.target.value)} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white">{['flash', 'basic', 'standard', 'advanced'].map((x) => <option key={x}>{x}</option>)}</select></label>
-                </div>
-                <div className="flex items-center gap-3">
-                  <button type="button" disabled={testing} onClick={() => void testMineru()} className="px-3 py-2 rounded border border-slate-300 bg-white font-medium flex items-center gap-1.5 cursor-pointer">{testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}测试连通性</button>
-                  {testMessage && <span className={`flex items-center gap-1 text-[11px] ${testMessage.ok ? 'text-emerald-700' : 'text-rose-700'}`}>{testMessage.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}{testMessage.text}</span>}
-                </div>
-              </section>
+                <details className="rounded-lg border border-slate-200 bg-stone-50 p-4 text-xs">
+                  <summary className="cursor-pointer font-semibold text-slate-800">
+                    高级：独立扫描件 OCR 配置（Pro 4000 MinerU，默认自动沿用大模型 Key）
+                  </summary>
+                  <div className="mt-3 space-y-3">
+                    <p className="text-[11px] text-slate-600">仅用于需要全文高精度 OCR 时（收件归档默认已用视觉模型识读扫描件前两页）。</p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px]">
+                      <span className={settings?.hasMineruKey ? 'text-emerald-800 font-medium' : 'text-amber-800'}>
+                        {settings?.hasSeparateMineruKey
+                          ? '当前使用独立 OCR Key（不随大模型 Key 变动）'
+                          : settings?.hasMineruKey
+                            ? '当前自动沿用大模型 API Key（无需单独填写）'
+                            : '尚未填写 Key：请先在上方填写大模型 Key，或在此单独填写'}
+                      </span>
+                      {settings?.hasSeparateMineruKey && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => void resetOcrToInherited()}
+                          className="text-blue-700 hover:underline cursor-pointer"
+                        >
+                          恢复沿用大模型 Key
+                        </button>
+                      )}
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-500 break-all">{settings?.mineruMcpUrl}</div>
+                    <div className="grid grid-cols-3 gap-3">
+                      <label className="col-span-2">
+                        单独配置 OCR Key（可选，留空自动沿用大模型 Key）
+                        <input
+                          type="password"
+                          value={mineruKey}
+                          onChange={(e) => setMineruKey(e.target.value)}
+                          placeholder={settings?.hasSeparateMineruKey ? '已单独配置，输入新值覆盖' : '留空将自动沿用大模型 API Key'}
+                          className="mt-1 w-full p-2 rounded border border-slate-200 bg-white font-mono"
+                        />
+                      </label>
+                      <label>解析档位<select value={mineruTier} onChange={(e) => setMineruTier(e.target.value)} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white">{['flash', 'basic', 'standard', 'advanced'].map((x) => <option key={x}>{x}</option>)}</select></label>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <button type="button" disabled={testing} onClick={() => void testMineru()} className="px-3 py-2 rounded border border-slate-300 bg-white font-medium flex items-center gap-1.5 cursor-pointer">{testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}测试连通性</button>
+                      {testMessage && <span className={`flex items-center gap-1 text-[11px] ${testMessage.ok ? 'text-emerald-700' : 'text-rose-700'}`}>{testMessage.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}{testMessage.text}</span>}
+                    </div>
+                  </div>
+                </details>
+              </>
             )}
 
             {section === 'runtime' && (
               <>
-                <section className="rounded-lg border border-slate-200 p-4 space-y-3">
-                  <h4 className="font-semibold text-slate-900">处理通道</h4>
-                  <p className="text-[11px] leading-5 text-slate-500">系统按模型类型自动选择处理方式。DeepSeek 测试模型与律所本地模型使用各自的适配通道，不需要在办案页面手动切换。</p>
-                </section>
                 <section className="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-2 text-[11px] text-slate-600">
+                  <h4 className="font-semibold text-slate-900 text-xs">本机存储与办公组件</h4>
                   <div>案卷存储：<span className="font-mono text-slate-800">{settings?.caseStorageRoot}</span></div>
                   <div>WPS Office：{settings?.hasWpsOffice ? '已就绪' : '未检测到'}</div>
                   <div>LibreOffice：{settings?.hasLibreOffice ? '已就绪，可建立 Word 固定版式页码' : '未检测到；Word 将使用结构定位'}</div>
                 </section>
+                {onOpenTasks && (
+                  <section className="rounded-lg border border-slate-200 p-4 flex items-center justify-between gap-3">
+                    <div>
+                      <h4 className="font-semibold text-slate-900">后台 AI 运行记录</h4>
+                      <p className="text-[11px] text-slate-500 mt-0.5">查看历史 AI 对话与解析任务的模型、耗时及结果摘要。</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenTasks();
+                      }}
+                      className="btn-secondary shrink-0 px-3 py-1.5 text-xs cursor-pointer"
+                    >
+                      查看任务记录
+                    </button>
+                  </section>
+                )}
               </>
             )}
           </div>

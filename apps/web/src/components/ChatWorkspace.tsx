@@ -35,6 +35,7 @@ interface ChatWorkspaceProps {
   streamingStatus: string;
   streamingTools: Array<{ name: string; status: string; summary?: string }>;
   isStreaming: boolean;
+  hideComposer?: boolean;
   onChangeSkill: (skillId: string) => void;
   onToggleSkill: (skillId: string, enabled: boolean) => Promise<void>;
   onUploadFiles: (files: File[], opts: { autoApply: boolean; forceMineru: boolean }) => Promise<void>;
@@ -97,6 +98,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   streamingStatus,
   streamingTools,
   isStreaming,
+  hideComposer = false,
   onChangeSkill,
   onToggleSkill,
   onUploadFiles,
@@ -199,7 +201,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </div>
           </div>
         </div>
-        <div className="shrink-0">
+        <div className="flex shrink-0 items-center gap-2">
           <input
             ref={fileInputRef}
             type="file"
@@ -210,6 +212,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               e.target.value = '';
             }}
           />
+          {hideComposer && messages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (confirm('清空当前案件的对话记录？（不会删除任何案卷文件）')) void onClearChat();
+              }}
+              className="flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-2 text-[11px] text-slate-500 hover:bg-[#f9edf0] hover:text-[#a61e3c] cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              清空记录
+            </button>
+          )}
           <button
             disabled={uploading}
             onClick={() => fileInputRef.current?.click()}
@@ -435,6 +449,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         <div ref={scrollEndRef} />
       </div>
 
+      {!hideComposer && (
       <div className="chat-composer shrink-0 space-y-2.5 border-t border-[#d9dfe9] px-4 pb-4 pt-3">
         <div className="flex items-center gap-1.5 overflow-x-auto thin-scroll pb-0.5" aria-label="常用办案工作">
           <span className="mr-1 shrink-0 text-[10px] font-medium tracking-wide text-slate-400">常用工作</span>
@@ -548,6 +563,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           </div>
         </div>
       </div>
+      )}
 
     </main>
   );

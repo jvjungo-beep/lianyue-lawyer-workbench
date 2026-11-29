@@ -6,12 +6,8 @@ import {
   Inbox,
   PanelRightClose,
   PanelRightOpen,
-  Scale,
   Settings,
   Sparkles,
-  CheckCircle2,
-  AlertCircle,
-  Loader2,
   X
 } from 'lucide-react';
 import {
@@ -37,8 +33,8 @@ interface TopBarProps {
   onOpenGlobalIntake: () => void;
   onSelectCase: (caseId: string) => void;
   onCaseCreated: (caseId: string) => void;
-  onProfileUpdated: (profile: CaseProfile) => void;
   onSettingsUpdated: (settings: RuntimeSettingsPublic) => void;
+  onOpenTasks?: () => void;
   onTogglePreview: () => void;
   onNotify: (msg: string) => void;
 }
@@ -63,14 +59,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenGlobalIntake,
   onSelectCase,
   onCaseCreated,
-  onProfileUpdated,
   onSettingsUpdated,
+  onOpenTasks,
   onTogglePreview,
   onNotify
 }) => {
   const [caseMenuOpen, setCaseMenuOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
 
   useEffect(() => {
@@ -96,66 +91,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [newOppAlias, setNewOppAlias] = useState('');
   const [creating, setCreating] = useState(false);
 
-  // Profile edit form state
-  const [editProfile, setEditProfile] = useState<CaseProfile | null>(null);
-  const [ourText, setOurText] = useState('');
-  const [oppText, setOppText] = useState('');
-  const [savingProfile, setSavingProfile] = useState(false);
-
-  // Settings edit state
-  const [dsKey, setDsKey] = useState('');
-  const [dsModel, setDsModel] = useState(settings?.deepseekModel || 'deepseek-flash');
-  const [mineruKey, setMineruKey] = useState('');
-  const [mineruTier, setMineruTier] = useState(settings?.mineruTier || 'standard');
-  const [agentEngine, setAgentEngine] = useState<'dsh' | 'direct'>(settings?.agentEngine || 'dsh');
-  const [testingMineru, setTestingMineru] = useState(false);
-  const [mineruTestMsg, setMineruTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [savingSettings, setSavingSettings] = useState(false);
-
-  const openProfileModal = () => {
-    if (!currentCase) return;
-    setEditProfile({ ...currentCase });
-    setOurText(
-      currentCase.ourParties
-        .map((p) => (p.aliases.length ? `${p.name} (${p.aliases.join('、')})` : p.name))
-        .join('\n')
-    );
-    setOppText(
-      currentCase.opponentParties
-        .map((p) => (p.aliases.length ? `${p.name} (${p.aliases.join('、')})` : p.name))
-        .join('\n')
-    );
-    setProfileModalOpen(true);
-  };
-
   const openSettingsModal = () => {
-    setDsKey('');
-    setMineruKey('');
-    setDsModel(settings?.deepseekModel || 'deepseek-flash');
-    setMineruTier(settings?.mineruTier || 'standard');
-    setAgentEngine(settings?.agentEngine || 'dsh');
-    setMineruTestMsg(null);
     setSettingsModalOpen(true);
   };
-
-  const parsePartyLines = (raw: string) =>
-    raw
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .map((line) => {
-        const m = line.match(/^(.+?)[（(](.+)[）)]$/);
-        if (m) {
-          return {
-            name: m[1].trim(),
-            aliases: m[2]
-              .split(/[,，、;；]/)
-              .map((s) => s.trim())
-              .filter(Boolean)
-          };
-        }
-        return { name: line, aliases: [] };
-      });
 
   const handleCreateCase = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -218,74 +156,6 @@ export const TopBar: React.FC<TopBarProps> = ({
       onNotify('已生成示例建工案卷，可直接体验溯源问答、证据目录与拖拽归档');
     } catch (err) {
       onNotify(`创建示例失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  };
-
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editProfile) return;
-    setSavingProfile(true);
-    try {
-      const res = await api.updateCaseProfile(editProfile.caseId, {
-        caseName: editProfile.caseName,
-        caseNumber: editProfile.caseNumber,
-        court: editProfile.court,
-        causeOfAction: editProfile.causeOfAction,
-        stage: editProfile.stage,
-        attorney: editProfile.attorney || '',
-        ourPosition: editProfile.ourPosition,
-        autoArchiveThreshold: editProfile.autoArchiveThreshold,
-        ourParties: parsePartyLines(ourText),
-        opponentParties: parsePartyLines(oppText),
-        notes: editProfile.notes
-      });
-      onProfileUpdated(res.profile);
-      setProfileModalOpen(false);
-      onNotify('案件画像已更新并同步至 01_基础信息与代理手续/case_profile.json');
-    } catch (err) {
-      onNotify(`保存失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setSavingProfile(false);
-    }
-  };
-
-  const handleSaveSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingSettings(true);
-    try {
-      const updated = await api.updateSettings({
-        deepseekApiKey: dsKey || undefined,
-        deepseekModel: dsModel,
-        mineruApiKey: mineruKey || undefined,
-        mineruTier,
-        agentEngine
-      });
-      onSettingsUpdated(updated);
-      setDsKey('');
-      setMineruKey('');
-      onNotify('配置已保存并生效');
-    } catch (err) {
-      onNotify(`保存设置失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setSavingSettings(false);
-    }
-  };
-
-  const handleTestMineru = async () => {
-    setTestingMineru(true);
-    setMineruTestMsg(null);
-    try {
-      if (mineruKey.trim()) {
-        const updated = await api.updateSettings({ mineruApiKey: mineruKey.trim() });
-        onSettingsUpdated(updated);
-        setMineruKey('');
-      }
-      const res = await api.testMineru();
-      setMineruTestMsg({ ok: res.ok, text: res.message });
-    } catch (err) {
-      setMineruTestMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setTestingMineru(false);
     }
   };
 
@@ -409,22 +279,12 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          {viewMode === 'case' && currentCase && (
-            <button
-              onClick={openProfileModal}
-              className="topbar-glass hidden lg:flex h-9 items-center gap-1.5 rounded-md px-3 text-xs cursor-pointer"
-            >
-              <Scale className="w-3.5 h-3.5" />
-              <span>案件画像</span>
-            </button>
-          )}
-
           <button
             onClick={openSettingsModal}
             className="topbar-glass flex h-9 items-center gap-2 rounded-md px-3 text-xs cursor-pointer"
-            title="模型、隐私、OCR 与运行设置"
+            title="模型、隐私与本机运行设置"
           >
-            <span className={`status-dot ${settings?.hasMineruKey ? 'bg-emerald-600' : 'bg-amber-500'}`} />
+            <span className={`status-dot ${settings?.hasChatKey || settings?.hasLawFirmKey ? 'bg-emerald-600' : 'bg-amber-500'}`} />
             <span className="hidden md:inline">设置</span>
             <Settings className="w-3.5 h-3.5 text-slate-400" />
           </button>
@@ -585,143 +445,12 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       )}
 
-      {/* 案件画像编辑弹窗 */}
-      {profileModalOpen && editProfile && (
-        <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleSaveProfile}
-            className="w-full max-w-xl modal-panel overflow-hidden rounded-xl bg-white"
-          >
-            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="flex items-center gap-2 text-sm font-semibold text-[#17243a]"><Scale className="h-4 w-4 text-[#a61e3c]" />案件画像（case_profile.json · 自动归档核心依据）</h3>
-              <button type="button" onClick={() => setProfileModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 space-y-3 text-xs max-h-[75vh] overflow-y-auto thin-scroll">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">案件名称</label>
-                  <input
-                    value={editProfile.caseName}
-                    onChange={(e) => setEditProfile({ ...editProfile, caseName: e.target.value })}
-                    className="w-full px-2.5 py-1.5 rounded-md border border-slate-200"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">案号</label>
-                  <input
-                    value={editProfile.caseNumber}
-                    onChange={(e) => setEditProfile({ ...editProfile, caseNumber: e.target.value })}
-                    className="w-full px-2.5 py-1.5 rounded-md border border-slate-200"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">承办人（人工确认，多人用顿号分隔）</label>
-                  <input
-                    value={editProfile.attorney || ''}
-                    onChange={(e) => setEditProfile({ ...editProfile, attorney: e.target.value })}
-                    placeholder="未指定承办人"
-                    className="w-full px-2.5 py-1.5 rounded-md border border-slate-200"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">管辖法院</label>
-                  <input
-                    value={editProfile.court}
-                    onChange={(e) => setEditProfile({ ...editProfile, court: e.target.value })}
-                    className="w-full px-2.5 py-1.5 rounded-md border border-slate-200"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">我方诉讼地位 / 审级</label>
-                  <div className="flex gap-2">
-                    <select
-                      value={editProfile.ourPosition}
-                      onChange={(e) => setEditProfile({ ...editProfile, ourPosition: e.target.value as PartyPosition })}
-                      className="flex-1 px-2 py-1.5 rounded-md border border-slate-200 bg-white"
-                    >
-                      <option value="plaintiff">原告</option>
-                      <option value="defendant">被告</option>
-                      <option value="appellant">上诉人</option>
-                      <option value="appellee">被上诉人</option>
-                      <option value="third_party">第三人</option>
-                    </select>
-                    <input
-                      value={editProfile.stage}
-                      onChange={(e) => setEditProfile({ ...editProfile, stage: e.target.value })}
-                      className="w-24 px-2 py-1.5 rounded-md border border-slate-200"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">我方当事人（每行一位，括号写别名）</label>
-                  <textarea
-                    rows={3}
-                    value={ourText}
-                    onChange={(e) => setOurText(e.target.value)}
-                    placeholder="上海华兴建设工程有限公司 (华兴建工、张经理)"
-                    className="w-full px-2.5 py-1.5 rounded-md border border-slate-200 font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">对方当事人（每行一位，括号写别名）</label>
-                  <textarea
-                    rows={3}
-                    value={oppText}
-                    onChange={(e) => setOppText(e.target.value)}
-                    placeholder="铭远置业发展有限公司 (铭远置业、李总)"
-                    className="w-full px-2.5 py-1.5 rounded-md border border-slate-200 font-mono text-xs"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="flex items-center justify-between font-medium text-slate-700 mb-1">
-                  <span>自动归档置信度阈值（低于此值进入 06_待确认收件箱）</span>
-                  <span className="font-mono text-slate-900">{Math.round((editProfile.autoArchiveThreshold ?? 0.85) * 100)}%</span>
-                </label>
-                <input
-                  type="range"
-                  min={0.5}
-                  max={0.98}
-                  step={0.01}
-                  value={editProfile.autoArchiveThreshold ?? 0.85}
-                  onChange={(e) => setEditProfile({ ...editProfile, autoArchiveThreshold: Number(e.target.value) })}
-                  className="w-full accent-[#b42343]"
-                />
-              </div>
-
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">案情核心备注</label>
-                <textarea
-                  rows={2}
-                  value={editProfile.notes || ''}
-                  onChange={(e) => setEditProfile({ ...editProfile, notes: e.target.value })}
-                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-200"
-                />
-              </div>
-            </div>
-            <div className="px-4 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
-              <button type="button" onClick={() => setProfileModalOpen(false)} className="px-3 py-1.5 text-xs rounded-md border border-slate-200 bg-white cursor-pointer">
-                取消
-              </button>
-              <button type="submit" disabled={savingProfile} className="px-4 py-1.5 text-xs font-medium rounded-md brand-primary text-white cursor-pointer">
-                {savingProfile ? '保存中...' : '保存并同步磁盘'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
       <SettingsModal
         open={settingsModalOpen}
         settings={settings}
         onClose={() => setSettingsModalOpen(false)}
         onUpdated={onSettingsUpdated}
+        onOpenTasks={onOpenTasks}
         onNotify={onNotify}
       />
 

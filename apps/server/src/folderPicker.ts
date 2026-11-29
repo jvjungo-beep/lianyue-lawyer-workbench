@@ -15,6 +15,39 @@ export async function browseFolders(directory?: string) {
   return { current: resolved, parent: parent === resolved ? null : parent, folders };
 }
 
+export function validateFolderName(rawName: string): string {
+  const cleaned = String(rawName || '').trim();
+  if (!cleaned) throw new Error('文件夹名称不能为空');
+  if (cleaned === '.' || cleaned === '..' || cleaned.startsWith('.')) {
+    throw new Error('文件夹名称不能以点开头');
+  }
+  if (/[<>:"/\\|?*\x00-\x1F]/.test(cleaned)) {
+    throw new Error('文件夹名称包含不支持的特殊字符');
+  }
+  return cleaned;
+}
+
+export async function createSubfolder(parentDir: string, name: string): Promise<{ name: string; path: string }> {
+  const rawParent = String(parentDir || '').trim();
+  if (!rawParent || !path.isAbsolute(rawParent)) throw new Error('请选择有效的父级绝对路径');
+  const resolvedParent = await fs.realpath(rawParent);
+  const parentStat = await fs.stat(resolvedParent);
+  if (!parentStat.isDirectory()) throw new Error('目标位置不是文件夹');
+
+  const safeName = validateFolderName(name);
+  const targetPath = path.join(resolvedParent, safeName);
+  try {
+    await fs.lstat(targetPath);
+    throw new Error(`文件夹「${safeName}」已存在`);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      throw err instanceof Error ? err : new Error(String(err));
+    }
+  }
+  await fs.mkdir(targetPath);
+  return { name: safeName, path: targetPath };
+}
+
 export interface FolderPickResult {
   path: string | null;
   cancelled: boolean;

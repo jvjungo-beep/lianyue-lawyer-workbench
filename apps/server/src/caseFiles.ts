@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { CaseFileNode } from '@litigation/shared';
 import { getCaseRow, listDocuments } from './db.js';
 import { openFileInLocalApp, resolveSafeCasePath } from './caseManager.js';
+import { validateFolderName } from './folderPicker.js';
 
 const MAX_NODES = 2500;
 const MAX_DEPTH = 10;
@@ -57,4 +58,32 @@ export async function openCaseFileLocally(caseId: string, relPath: string, revea
   const stat = fs.lstatSync(absPath);
   if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('目标不是可打开的普通文件');
   await openFileInLocalApp(absPath, reveal);
+}
+
+export function createCaseSubfolder(
+  caseId: string,
+  parentRelPath: string,
+  folderName: string
+): { name: string; relPath: string } {
+  const row = getCaseRow(caseId);
+  if (!row) throw new Error('案件不存在');
+  const safeName = validateFolderName(folderName);
+  const cleanParent = String(parentRelPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (cleanParent) {
+    if (cleanParent.split('/').some((seg) => !seg || seg === '.' || seg === '..' || seg.startsWith('.'))) {
+      throw new Error('父级目录路径不合法');
+    }
+    const parentAbs = resolveSafeCasePath(row.rootPath, cleanParent);
+    const parentStat = fs.lstatSync(parentAbs);
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+      throw new Error('父级路径不是本案内的有效文件夹');
+    }
+  }
+  const childRel = cleanParent ? `${cleanParent}/${safeName}` : safeName;
+  const targetAbs = resolveSafeCasePath(row.rootPath, childRel);
+  if (fs.existsSync(targetAbs)) {
+    throw new Error(`目录「${safeName}」已存在`);
+  }
+  fs.mkdirSync(targetAbs);
+  return { name: safeName, relPath: childRel };
 }

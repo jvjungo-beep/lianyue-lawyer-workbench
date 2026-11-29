@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Save, Sparkles } from 'lucide-react';
 import { api } from '../api';
-import type { CaseProfile, CaseWorkStatus, DeadlineRecord } from '@litigation/shared';
+import type { CaseProfile, CaseWorkStatus, DeadlineRecord, PartyPosition } from '@litigation/shared';
 
 const FIELD_LABELS: Record<string, string> = {
   caseNumber: '案号', court: '法院', causeOfAction: '案由', ourParties: '我方当事人', opponentParties: '对方当事人', thirdParties: '第三人'
@@ -38,7 +38,7 @@ export const CaseInfoPanel: React.FC<{
   const [statusSaving, setStatusSaving] = useState(false);
   const [editMessage, setEditMessage] = useState('');
   const [draft, setDraft] = useState({
-    caseNumber: '', court: '', causeOfAction: '', stage: '', attorney: '', ourParties: '', opponentParties: ''
+    caseNumber: '', court: '', causeOfAction: '', stage: '', attorney: '', ourPosition: 'plaintiff' as PartyPosition, ourParties: '', opponentParties: '', notes: ''
   });
   const attemptedCaseId = useRef<string | null>(null);
   const activeCaseId = useRef(profile.caseId);
@@ -51,8 +51,10 @@ export const CaseInfoPanel: React.FC<{
       causeOfAction: profile.causeOfAction,
       stage: profile.stage,
       attorney: profile.attorney || '',
+      ourPosition: profile.ourPosition || 'plaintiff',
       ourParties: partyText(profile, 'ourParties'),
-      opponentParties: partyText(profile, 'opponentParties')
+      opponentParties: partyText(profile, 'opponentParties'),
+      notes: profile.notes || ''
     });
     setEditMessage('');
   }, [profile.caseId, profile.updatedAt]);
@@ -98,7 +100,9 @@ export const CaseInfoPanel: React.FC<{
       const result = await api.updateCaseProfile(profile.caseId, {
         caseNumber: draft.caseNumber.trim(), court: draft.court.trim(), causeOfAction: draft.causeOfAction.trim(),
         stage: draft.stage.trim() || profile.stage, attorney: draft.attorney.trim(),
-        ourParties: parseParties(draft.ourParties), opponentParties: parseParties(draft.opponentParties)
+        ourPosition: draft.ourPosition,
+        ourParties: parseParties(draft.ourParties), opponentParties: parseParties(draft.opponentParties),
+        notes: draft.notes
       });
       onProfileUpdated(result.profile);
       setEditMessage('已保存，并同步到案件目录的 _案件摘要.md');
@@ -129,9 +133,8 @@ export const CaseInfoPanel: React.FC<{
       <div className="max-w-3xl mx-auto space-y-4">
         <section className="rounded-xl border bg-white p-5 text-sm space-y-2">
           <h2 className="font-semibold">办案进展</h2>
-          {error ? <p>节点读取失败，请在节点页刷新</p> : <>
+          {error ? <p>节点读取失败，请在待办区刷新</p> : <>
             <p>上次办结 · {last?.result || '尚无回填记录'}</p>
-            <p>正在等待 · {items.filter((d) => d.status === 'pending' && d.eventType === '等待回复').map((d) => d.title).join('、') || '暂无'}</p>
             <p>待办节点 · {next ? next.eventDate + ' ' + next.title : '暂无'}</p>
             {last && <button className="text-xs underline" onClick={async () => {
               const content = [profile.caseName + '办理进展', last.result, next && '下一步：' + next.eventDate + ' ' + next.title].filter(Boolean).join('\n');
@@ -164,15 +167,16 @@ export const CaseInfoPanel: React.FC<{
             <label><span className="text-slate-400">法院</span><input aria-label="法院" className={INPUT_CLASS} value={draft.court} onChange={(e) => setDraft({ ...draft, court: e.target.value })} placeholder="未填写" /></label>
             <label><span className="text-slate-400">案由</span><input aria-label="案由" className={INPUT_CLASS} value={draft.causeOfAction} onChange={(e) => setDraft({ ...draft, causeOfAction: e.target.value })} placeholder="未填写" /></label>
             <label><span className="text-slate-400">阶段</span><input aria-label="阶段" className={INPUT_CLASS} value={draft.stage} onChange={(e) => setDraft({ ...draft, stage: e.target.value })} /></label>
+            <label><span className="text-slate-400">我方诉讼地位</span><select aria-label="我方诉讼地位" className={INPUT_CLASS} value={draft.ourPosition} onChange={(e) => setDraft({ ...draft, ourPosition: e.target.value as PartyPosition })}><option value="plaintiff">原告</option><option value="defendant">被告</option><option value="appellant">上诉人</option><option value="appellee">被上诉人</option><option value="third_party">第三人</option></select></label>
             <label><span className="text-slate-400">承办人</span><input aria-label="承办人" className={INPUT_CLASS} value={draft.attorney} onChange={(e) => setDraft({ ...draft, attorney: e.target.value })} placeholder="未指定" /></label>
-            <label><span className="text-slate-400">材料数量</span><div className="mt-1 px-2 py-1.5 text-slate-800">{documentCount} 份</div></label>
+            <label><span className="text-slate-400">材料数量</span><div className="mt-1 px-2 py-1.5 text-slate-800">{documentCount} 份已入库</div></label>
           </div>
         </section>
         <section className="rounded-xl bg-white border border-slate-200 p-5 text-xs space-y-3">
           <label className="block"><span className="text-slate-400">我方当事人（多人用顿号分隔）</span><input aria-label="我方当事人" className={INPUT_CLASS} value={draft.ourParties} onChange={(e) => setDraft({ ...draft, ourParties: e.target.value })} placeholder="未填写" /></label>
           <label className="block"><span className="text-slate-400">对方当事人（多人用顿号分隔）</span><input aria-label="对方当事人" className={INPUT_CLASS} value={draft.opponentParties} onChange={(e) => setDraft({ ...draft, opponentParties: e.target.value })} placeholder="未填写" /></label>
+          <label className="block"><span className="text-slate-400">办案备注</span><textarea aria-label="办案备注" rows={2} className={INPUT_CLASS} value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} placeholder="补充核心案情、诉请要点或特别提示" /></label>
           <div><span className="text-slate-400">本地案卷</span><div className="mt-1 font-mono text-slate-600 break-all">{rootPath}</div></div>
-          {profile.notes && <div><span className="text-slate-400">办案备注</span><div className="mt-1 whitespace-pre-wrap text-slate-800">{profile.notes}</div></div>}
         </section>
       </div>
     </main>

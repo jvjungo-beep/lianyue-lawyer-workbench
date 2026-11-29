@@ -330,18 +330,25 @@ export const App: React.FC = () => {
     setIntakeOpen(true);
   };
 
-  const handleCaseCommand = async (text: string) => {
+  const handleCaseCommand = async (text: string, options?: { referencedDocIds?: string[] }) => {
     if (!currentCaseId) return;
+    const expandSection = (id: string) => {
+      const el = document.getElementById(id);
+      if (el instanceof HTMLDetailsElement) el.open = true;
+      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
     try {
       const route = await api.routeCaseCommand(currentCaseId, text);
       notify(route.reason);
       if (route.kind === 'deadline') {
         setCaseTab('deadlines');
         setDeadlineCommandRequest({ text, nonce: Date.now() });
+        expandSection('case-deadlines');
         return;
       }
       if (route.kind === 'artifact') {
         setCaseTab('artifacts');
+        expandSection('case-artifacts');
         if (/生成|制作|整理|编制|导出/.test(text) && /证据(清单|目录)/.test(text)) {
           const evidenceCount = documents.filter((d) => d.folderPath.startsWith('02_我方提交材料/02_我方证据材料')).length;
           if (evidenceCount === 0) {
@@ -360,7 +367,12 @@ export const App: React.FC = () => {
       }
       setActiveSkillId(route.skillId || 'case-qa');
       setCaseTab('assistant');
-      const refs = route.skillId === 'doc-deep-read' && selectedDocId ? [selectedDocId] : [];
+      expandSection('case-assistant');
+      const refs = options?.referencedDocIds?.length
+        ? options.referencedDocIds
+        : route.skillId === 'doc-deep-read' && selectedDocId
+          ? [selectedDocId]
+          : [];
       await handleSendChat(text, refs, route.skillId);
     } catch (err) {
       notify(`指令办理失败：${err instanceof Error ? err.message : String(err)}`);
@@ -405,11 +417,8 @@ export const App: React.FC = () => {
           await refreshCasesList();
           await loadCaseDetail(id);
         }}
-        onProfileUpdated={(p) => {
-          setCurrentProfile(p);
-          refreshCasesList();
-        }}
         onSettingsUpdated={(s) => setSettings(s)}
+        onOpenTasks={() => setViewMode('tasks')}
         onTogglePreview={() => setShowPreview((v) => !v)}
         onNotify={notify}
       />
@@ -434,7 +443,6 @@ export const App: React.FC = () => {
           cases={cases}
           onEnterCase={(id, tab, deadlineId) => loadCaseDetail(id, { tab, deadlineId })}
           onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
-          onOpenTasks={() => setViewMode('tasks')}
           onOpenCreateCase={() => setCreateModalSignal((n) => n + 1)}
           onOpenLocalScan={() => setLocalScanOpen(true)}
         />
@@ -534,28 +542,33 @@ export const App: React.FC = () => {
               <section id="case-deadlines" className="scroll-mt-5">
                 <DeadlinesPanel key={currentCaseId} embedded focusId={focusDeadlineId} onOpenSource={handleJumpCitation} caseId={currentCaseId} onNotify={notify} commandRequest={deadlineCommandRequest} />
               </section>
-              <section id="case-artifacts" className="scroll-mt-5 border-t border-slate-200">
-                <ArtifactsPanel
-                  embedded
-                  caseId={currentCaseId}
-                  documents={documents}
-                  onSelectDoc={(docId) => {
-                    setSelectedDocId(docId);
-                    setPreviewPage(1);
-                    setShowPreview(true);
-                  }}
-                  onDocumentsChanged={async () => {
-                    const docsRes = await api.listDocuments(currentCaseId);
-                    setDocuments(docsRes.documents);
-                  }}
-                  onNotify={notify}
-                />
-              </section>
+              <details id="case-artifacts" className="scroll-mt-5 border-t border-slate-200 bg-white">
+                <summary className="cursor-pointer px-5 py-4 text-[13px] font-semibold text-[#17243a]">
+                  案件成果 <span className="ml-2 text-[11px] font-normal text-slate-400">展开管理清单、底稿与文书</span>
+                </summary>
+                <div className="border-t border-slate-200">
+                  <ArtifactsPanel
+                    embedded
+                    caseId={currentCaseId}
+                    documents={documents}
+                    onSelectDoc={(docId) => {
+                      setSelectedDocId(docId);
+                      setPreviewPage(1);
+                      setShowPreview(true);
+                    }}
+                    onDocumentsChanged={async () => {
+                      const docsRes = await api.listDocuments(currentCaseId);
+                      setDocuments(docsRes.documents);
+                    }}
+                    onNotify={notify}
+                  />
+                </div>
+              </details>
               <details id="case-assistant" className="scroll-mt-5 border-t border-slate-200 bg-white">
                 <summary className="cursor-pointer px-5 py-4 text-[13px] font-semibold text-[#17243a]">
                   办案记录与 AI 协作 <span className="ml-2 text-[11px] font-normal text-slate-400">展开查看对话、材料归档与 AI 建议</span>
                 </summary>
-                <div className="flex h-[680px] min-h-[480px] border-t border-slate-200">
+                <div className="flex h-[560px] min-h-[380px] border-t border-slate-200">
                   <ChatWorkspace
                     caseId={currentCaseId}
                     templateKey={currentProfile.templateKey}
@@ -569,6 +582,7 @@ export const App: React.FC = () => {
                     streamingStatus={streamingStatus}
                     streamingTools={streamingTools}
                     isStreaming={isStreaming}
+                    hideComposer
                     onChangeSkill={(id) => setActiveSkillId(id)}
                     onToggleSkill={async (id, enabled) => {
                       const res = await api.toggleSkill(id, enabled);
@@ -618,6 +632,7 @@ export const App: React.FC = () => {
             <CaseCommandBar
               onCommand={handleCaseCommand}
               placement="bottom"
+              selectedDoc={selectedDoc}
               onUploadFiles={async (files) => handleUploadFiles(files, { autoApply: true, forceMineru: false })}
             />
           </div>

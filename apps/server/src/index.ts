@@ -65,10 +65,10 @@ import {
   watchCaseDirectory
 } from './caseManager.js';
 import {bindings, bindLedger, sharedNodes, addSharedNode, changeSharedNode} from './sharedLedger.js';
-import { browseFolders, pickFolderNative } from './folderPicker.js';
+import { browseFolders, createSubfolder, pickFolderNative } from './folderPicker.js';
 import { scanLocalCasesWithAi } from './localCaseScanner.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
-import { listCaseFileTree, openCaseFileLocally } from './caseFiles.js';
+import { createCaseSubfolder, listCaseFileTree, openCaseFileLocally } from './caseFiles.js';
 import { updateCaseWorkStatus } from './caseStatus.js';
 import { setCaseExcluded } from './caseExclusion.js';
 import { getLedgerStatus, initializeLedger, syncLedgerFiles } from './ledgerService.js';
@@ -236,6 +236,17 @@ export async function createApp() {
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/files', async (req, reply) => {
     if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
     return { files: listCaseFileTree(req.params.caseId) };
+  });
+
+  app.post<{ Params: { caseId: string }; Body: { parentRelPath?: string; name?: string } }>('/api/cases/:caseId/folders', async (req, reply) => {
+    if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+    try {
+      const folder = createCaseSubfolder(req.params.caseId, String(req.body?.parentRelPath || ''), String(req.body?.name || ''));
+      caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created' });
+      return { folder };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   app.post<{ Params: { caseId: string }; Body: { relPath?: string; previewOnly?: boolean } }>('/api/cases/:caseId/register-file', async (req, reply) => {
@@ -983,16 +994,36 @@ export async function createApp() {
   }));
 
   // AI One-Click Local Case Scanner
+  const isLocalFolderRequest = (req: { headers: Record<string, string | string[] | undefined>; hostname: string }) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    return (
+      ['127.0.0.1', 'localhost', '[::1]'].includes(req.hostname) &&
+      req.headers['sec-fetch-site'] !== 'cross-site' &&
+      (!origin || new URL(origin).host === req.headers.host)
+    );
+  };
+
   app.post('/api/scan/folders', async (req, reply) => {
-    const origin = req.headers.origin;
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(req.hostname) || req.headers['sec-fetch-site'] === 'cross-site' ||
-        (origin && new URL(origin).host !== req.headers.host)) {
+    if (!isLocalFolderRequest(req)) {
       return reply.code(403).send({ error: '请从本机工作台选择目录' });
     }
     try {
       return await browseFolders((req.body as { directory?: string })?.directory);
     } catch {
       return reply.code(400).send({ error: '无法读取此目录，请检查目录权限或选择其他位置' });
+    }
+  });
+
+  app.post('/api/scan/folders/create', async (req, reply) => {
+    if (!isLocalFolderRequest(req)) {
+      return reply.code(403).send({ error: '请从本机工作台创建目录' });
+    }
+    const body = (req.body || {}) as { directory?: string; name?: string };
+    try {
+      const folder = await createSubfolder(String(body.directory || ''), String(body.name || ''));
+      return { folder };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 

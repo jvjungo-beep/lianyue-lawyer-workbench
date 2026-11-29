@@ -119,7 +119,7 @@ function validateDeadlineInput(input: DeadlineInput): void {
   if (!getCaseRow(input.caseId)) throw new Error('案件不存在');
   if (!input.title.trim()) throw new Error('节点标题不能为空');
   if (!input.eventType.trim()) throw new Error('节点类型不能为空');
-  if (!(input.eventType === '等待回复' && input.eventDate === '') && !/^\d{4}-\d{2}-\d{2}$/.test(input.eventDate)) throw new Error('节点日期必须为 YYYY-MM-DD');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.eventDate)) throw new Error('节点日期必须为 YYYY-MM-DD');
   if (input.eventTime && !/^\d{2}:\d{2}$/.test(input.eventTime)) throw new Error('节点时间必须为 HH:MM');
 }
 
@@ -272,7 +272,7 @@ export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
   const today = localDateString();
   const allDeadlines = [...listDeadlines(undefined, false), ...shared.filter(d=>d.status==='pending')].sort((a,b)=>a.eventDate.localeCompare(b.eventDate) || (a.eventTime || '').localeCompare(b.eventTime || ''));
   const overdueItems = allDeadlines.filter((d) => d.eventDate && d.eventDate < today);
-  const unscheduledItems = allDeadlines.filter((d) => !d.eventDate);
+  const unscheduledItems: DeadlineRecord[] = [];
   const next30Days = addLocalDays(today, 30);
   const upcomingDeadlines = allDeadlines.filter((d) => d.eventDate >= today && d.eventDate <= next30Days);
   const hearingDays = new Map<string, number>();

@@ -1,13 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowUp, CheckSquare, ChevronRight, FolderOpen, Loader2, Square, X } from 'lucide-react';
+import { ArrowUp, Check, CheckSquare, ChevronRight, FolderOpen, FolderPlus, Loader2, Square, X } from 'lucide-react';
 import { api } from '../api';
 
 interface FolderPickerDialogProps {
   open: boolean;
-  /** single：选一个文件夹作为扫描根目录；multi：勾选多个文件夹追加到扫描列表 */
+  /** single：选一个文件夹；multi：勾选多个文件夹 */
   mode: 'single' | 'multi';
   initialPath: string;
   preselected?: string[];
+  title?: string;
+  subtitle?: string;
+  footerHint?: string;
+  confirmLabel?: string;
+  allowCreateFolder?: boolean;
   onConfirm: (paths: string[]) => void;
   onClose: () => void;
 }
@@ -23,6 +28,11 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
   mode,
   initialPath,
   preselected,
+  title,
+  subtitle,
+  footerHint,
+  confirmLabel,
+  allowCreateFolder = true,
   onConfirm,
   onClose
 }) => {
@@ -30,6 +40,9 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
+  const [creatingOpen, setCreatingOpen] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [creatingBusy, setCreatingBusy] = useState(false);
 
   const loadDir = async (dir?: string) => {
     setLoading(true);
@@ -47,6 +60,8 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
     if (open) {
       setSelected(preselected || []);
       setBrowse(null);
+      setCreatingOpen(false);
+      setNewFolderName('');
       void loadDir(initialPath || undefined);
     }
     // 仅在打开时初始化一次；浏览过程由按钮驱动
@@ -70,6 +85,28 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
     toggle(browse.current);
   };
 
+  const handleCreateFolder = async (event?: React.FormEvent) => {
+    event?.preventDefault();
+    if (!browse || !newFolderName.trim() || creatingBusy) return;
+    setCreatingBusy(true);
+    setError('');
+    try {
+      const res = await api.createLocalFolder(browse.current, newFolderName.trim());
+      setNewFolderName('');
+      setCreatingOpen(false);
+      await loadDir(browse.current);
+      if (mode === 'single') {
+        setSelected([res.folder.path]);
+      } else {
+        setSelected((prev) => (prev.includes(res.folder.path) ? prev : [...prev, res.folder.path]));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreatingBusy(false);
+    }
+  };
+
   const handleConfirm = () => {
     if (mode === 'single') {
       if (selected.length === 1) onConfirm(selected);
@@ -78,12 +115,22 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
     onConfirm(selected);
   };
 
+  const resolvedTitle = title || (mode === 'single' ? '选择文件夹' : '勾选多个文件夹');
+  const resolvedSubtitle =
+    subtitle ||
+    (mode === 'single'
+      ? '点文件夹名进入，勾选后确定；也可直接选用当前目录或新建文件夹'
+      : '可跨目录浏览，勾选的文件夹会保留在右侧列表中');
+  const resolvedFooterHint =
+    footerHint ||
+    (mode === 'single' ? '选中的文件夹将作为本次操作的目标目录' : '确定后全部加入追加列表');
+
   return (
     <div className="modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4">
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={mode === 'single' ? '选择文件夹' : '添加扫描文件夹'}
+        aria-label={resolvedTitle}
         className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl"
       >
         {/* Header */}
@@ -93,14 +140,8 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
               <FolderOpen className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold text-[#17243a]">
-                {mode === 'single' ? '选择扫描根目录' : '勾选要一并扫描的文件夹'}
-              </h3>
-              <p className="text-[11px] text-slate-500">
-                {mode === 'single'
-                  ? '点文件夹名进入，勾选后确定；也可直接选用当前目录'
-                  : '可跨目录浏览，勾选的文件夹会保留在右侧列表中'}
-              </p>
+              <h3 className="text-sm font-semibold text-[#17243a]">{resolvedTitle}</h3>
+              <p className="text-[11px] text-slate-500">{resolvedSubtitle}</p>
             </div>
           </div>
           <button
@@ -114,28 +155,75 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
         </div>
 
         {/* Toolbar */}
-        <div className="flex items-center gap-2 border-b border-[#e5e8ed] bg-[#fafbfc] px-5 py-2.5">
-          <button
-            type="button"
-            disabled={!browse?.parent || loading}
-            onClick={() => browse?.parent && void loadDir(browse.parent)}
-            className="btn-secondary flex h-7 items-center gap-1 px-2 text-[11px] cursor-pointer disabled:opacity-40"
-          >
-            <ArrowUp className="h-3 w-3" />
-            上一级
-          </button>
-          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-slate-600" title={browse?.current}>
-            {browse?.current || initialPath || '…'}
-          </span>
-          <button
-            type="button"
-            disabled={!browse || loading}
-            onClick={addCurrent}
-            className="btn-secondary h-7 shrink-0 px-2 text-[11px] cursor-pointer disabled:opacity-40"
-            title="把当前所在目录加入选择"
-          >
-            {mode === 'single' ? '选用当前目录' : '勾选当前目录'}
-          </button>
+        <div className="border-b border-[#e5e8ed] bg-[#fafbfc] px-5 py-2.5 space-y-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!browse?.parent || loading}
+              onClick={() => browse?.parent && void loadDir(browse.parent)}
+              className="btn-secondary flex h-7 items-center gap-1 px-2 text-[11px] cursor-pointer disabled:opacity-40"
+            >
+              <ArrowUp className="h-3 w-3" />
+              上一级
+            </button>
+            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-slate-600" title={browse?.current}>
+              {browse?.current || initialPath || '…'}
+            </span>
+            {allowCreateFolder && (
+              <button
+                type="button"
+                disabled={!browse || loading}
+                onClick={() => {
+                  setCreatingOpen((v) => !v);
+                  setError('');
+                }}
+                className="btn-secondary flex h-7 shrink-0 items-center gap-1 px-2 text-[11px] cursor-pointer disabled:opacity-40"
+                title="在当前目录下新建子文件夹"
+              >
+                <FolderPlus className="h-3 w-3 text-[#a61e3c]" />
+                新建文件夹
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!browse || loading}
+              onClick={addCurrent}
+              className="btn-secondary h-7 shrink-0 px-2 text-[11px] cursor-pointer disabled:opacity-40"
+              title="把当前所在目录加入选择"
+            >
+              {mode === 'single' ? '选用当前目录' : '勾选当前目录'}
+            </button>
+          </div>
+          {creatingOpen && (
+            <form onSubmit={handleCreateFolder} className="flex items-center gap-2 rounded-md border border-[#e7c9d2] bg-white px-2.5 py-1.5">
+              <input
+                autoFocus
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                placeholder="输入新文件夹名称，例如：2026诉讼案卷"
+                aria-label="新文件夹名称"
+                className="min-w-0 flex-1 bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
+              />
+              <button
+                type="submit"
+                disabled={creatingBusy || !newFolderName.trim()}
+                className="brand-primary flex h-6 items-center gap-1 px-2.5 text-[11px] font-medium text-white disabled:opacity-45 cursor-pointer"
+              >
+                {creatingBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                创建
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatingOpen(false);
+                  setNewFolderName('');
+                }}
+                className="btn-secondary h-6 px-2 text-[11px] cursor-pointer"
+              >
+                取消
+              </button>
+            </form>
+          )}
         </div>
 
         {/* Body */}
@@ -211,9 +299,7 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
 
         {/* Footer */}
         <div className="flex items-center justify-between border-t border-[#e5e8ed] bg-[#fafbfc] px-5 py-3">
-          <span className="text-[11px] text-slate-400">
-            {mode === 'single' ? '选中的文件夹将作为本次扫描的根目录' : '确定后全部加入「全盘扫描」的追加列表'}
-          </span>
+          <span className="text-[11px] text-slate-400">{resolvedFooterHint}</span>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -228,7 +314,7 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
               onClick={handleConfirm}
               className="brand-primary h-8 px-4 text-xs font-medium text-white cursor-pointer disabled:opacity-45"
             >
-              {mode === 'single' ? '确定' : `确定（已勾选 ${selected.length} 个）`}
+              {confirmLabel || (mode === 'single' ? '确定' : `确定（已勾选 ${selected.length} 个）`)}
             </button>
           </div>
         </div>

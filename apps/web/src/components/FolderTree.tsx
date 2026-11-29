@@ -1,18 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   ChevronDown,
   ChevronRight,
-  ExternalLink,
   FileImage,
   FileText,
   Folder,
   FolderOpen,
+  FolderPlus,
   HardDrive,
   Loader2,
   Pencil,
+  Plus,
   Search,
-  Trash2
+  Trash2,
+  X
 } from 'lucide-react';
 import { INBOX_FOLDER_PATH, type CaseDocument, type CaseFileNode, type LitigationTemplateKey } from '@litigation/shared';
 import { api } from '../api';
@@ -42,6 +45,15 @@ function filterFileTree(nodes: CaseFileNode[], query: string): CaseFileNode[] {
   });
 }
 
+function countTreeFiles(nodes: CaseFileNode[]): number {
+  let total = 0;
+  for (const node of nodes) {
+    if (node.kind === 'file') total += 1;
+    else if (node.children?.length) total += countTreeFiles(node.children);
+  }
+  return total;
+}
+
 const PREVIEWABLE_EXTENSIONS = new Set(['.docx', '.doc', '.wps', '.rtf', '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.txt', '.md', '.csv', '.json']);
 
 export const FolderTree: React.FC<FolderTreeProps> = ({
@@ -65,6 +77,9 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   const [renameDraft, setRenameDraft] = useState('');
   const [loading, setLoading] = useState(false);
   const [registeringPath, setRegisteringPath] = useState<string | null>(null);
+  const [creatingUnder, setCreatingUnder] = useState<string | null>(null);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [creatingBusy, setCreatingBusy] = useState(false);
   const [error, setError] = useState('');
 
   const refresh = useCallback(async () => {
@@ -85,9 +100,15 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
     }
   }, [caseId]);
 
-  useEffect(() => { void refresh(); }, [refresh, rootPath, documents.length]);
+  useEffect(() => {
+    setCreatingUnder(null);
+    setNewFolderName('');
+    void refresh();
+  }, [refresh, rootPath, documents.length]);
 
   const visibleFiles = useMemo(() => filterFileTree(files, search), [files, search]);
+  const totalRealFiles = useMemo(() => countTreeFiles(files), [files]);
+
   const toggle = (relPath: string) => {
     setExpanded((previous) => {
       const next = new Set(previous);
@@ -119,6 +140,27 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
     await onRenameDoc(docId, name);
     await refresh();
   };
+  const handleCreateFolder = async (event?: React.FormEvent) => {
+    event?.preventDefault();
+    if (creatingUnder === null || !newFolderName.trim() || creatingBusy) return;
+    setCreatingBusy(true);
+    setError('');
+    try {
+      await api.createCaseFolder(caseId, creatingUnder, newFolderName.trim());
+      const parent = creatingUnder;
+      setCreatingUnder(null);
+      setNewFolderName('');
+      if (parent) {
+        setExpanded((previous) => new Set([...previous, parent]));
+      }
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreatingBusy(false);
+    }
+  };
+
   const fileIcon = (node: CaseFileNode, active: boolean) => {
     if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'].includes(node.ext || '')) {
       return <FileImage className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-[#a61e3c]' : 'text-[#a36a32]'}`} />;
@@ -172,12 +214,28 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
           style={{ paddingLeft: `${Math.min(depth, 8) * 12 + 6}px` }}
         >
           {isDirectory ? (
-            <button onClick={() => toggle(node.relPath)} className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer" title={`${node.relPath}（可拖入文件）`}>
-              {isOpen ? <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" /> : <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" />}
-              {isOpen ? <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#8795a8]" /> : <Folder className="h-3.5 w-3.5 shrink-0 text-[#8795a8]" />}
-              <span className="truncate text-[11px] font-medium">{node.name}</span>
-              {dragOverFolder === node.relPath && <span className="ml-auto shrink-0 rounded-sm bg-[#b42343] px-1.5 py-0.5 text-[9px] text-white">松手存入</span>}
-            </button>
+            <>
+              <button onClick={() => toggle(node.relPath)} className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer" title={`${node.relPath}（可拖入文件）`}>
+                {isOpen ? <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" /> : <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" />}
+                {isOpen ? <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#8795a8]" /> : <Folder className="h-3.5 w-3.5 shrink-0 text-[#8795a8]" />}
+                <span className="truncate text-[11px] font-medium">{node.name}</span>
+                {dragOverFolder === node.relPath && <span className="ml-auto shrink-0 rounded-sm bg-[#b42343] px-1.5 py-0.5 text-[9px] text-white">松手存入</span>}
+              </button>
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setCreatingUnder(node.relPath);
+                  setNewFolderName('');
+                  setExpanded((previous) => new Set([...previous, node.relPath]));
+                }}
+                title={`在「${node.name}」下新建子文件夹`}
+                aria-label={`在 ${node.name} 下新建子文件夹`}
+                className="hidden shrink-0 rounded p-0.5 text-slate-400 hover:bg-white hover:text-[#a61e3c] group-hover:flex cursor-pointer"
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+            </>
           ) : renamingId === node.docId ? (
             <input
               autoFocus
@@ -200,12 +258,11 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
                     ? void registerAndPreview(node.relPath)
                     : void openLocal(node.relPath)}
                 className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer disabled:cursor-wait disabled:opacity-60"
-                title={registeringPath === node.relPath ? '正在生成预览，请稍候' : `${node.relPath}${node.docId ? '' : PREVIEWABLE_EXTENSIONS.has(node.ext || '') ? '（点击右侧预览）' : '（未登记索引，点击本地打开）'}`}
+                title={registeringPath === node.relPath ? '正在生成预览，请稍候' : `${node.relPath}${node.docId ? '' : PREVIEWABLE_EXTENSIONS.has(node.ext || '') ? '（点击右侧预览）' : '（点击本地打开）'}`}
               >
                 {fileIcon(node, isActive)}
                 <span className="truncate text-[11px]">{node.name}</span>
                 {isInbox && <AlertTriangle className="h-3 w-3 shrink-0 text-amber-500" />}
-                {!node.docId && <span className="shrink-0 rounded bg-slate-100 px-1 text-[9px] text-slate-400">本地</span>}
               </button>
               {node.docId && (
                 <span className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
@@ -216,6 +273,24 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
             </>
           )}
         </div>
+        {isDirectory && creatingUnder === node.relPath && (
+          <form onSubmit={handleCreateFolder} className="my-1 flex items-center gap-1 pr-1" style={{ paddingLeft: `${Math.min(depth + 1, 8) * 12 + 6}px` }}>
+            <input
+              autoFocus
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder="新建子文件夹名称"
+              aria-label="新建子文件夹名称"
+              className="min-w-0 flex-1 rounded border border-[#d7b4be] bg-white px-2 py-1 text-[11px] text-slate-800 outline-none focus:border-[#b42343]"
+            />
+            <button type="submit" disabled={creatingBusy || !newFolderName.trim()} className="rounded bg-[#b42343] p-1 text-white disabled:opacity-45 cursor-pointer" title="创建">
+              <Check className="h-3 w-3" />
+            </button>
+            <button type="button" onClick={() => setCreatingUnder(null)} className="rounded border border-slate-200 bg-white p-1 text-slate-500 cursor-pointer" title="取消">
+              <X className="h-3 w-3" />
+            </button>
+          </form>
+        )}
         {isDirectory && isOpen && node.children && <div>{renderNodes(node.children, depth + 1)}</div>}
       </div>
     );
@@ -226,15 +301,46 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
       <div className="folder-sidebar-header shrink-0 border-b border-[#e4e7ec] px-4 py-4">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[13px] font-semibold text-[#17243a]">案卷目录</span>
-          <button onClick={onRevealCaseFolder} className="flex items-center gap-1 rounded-md border border-[#d7dde7] bg-white px-2 py-1.5 text-[10px] font-medium text-[#334c6d] hover:border-[#a61e3c] hover:text-[#a61e3c] cursor-pointer" title="在访达中打开当前案件文件夹">
-            <FolderOpen className="h-3 w-3" />打开文件夹
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setCreatingUnder('');
+                setNewFolderName('');
+              }}
+              className="flex items-center gap-1 rounded-md border border-[#d7dde7] bg-white px-2 py-1.5 text-[10px] font-medium text-[#334c6d] hover:border-[#a61e3c] hover:text-[#a61e3c] cursor-pointer"
+              title="在当前案件根目录下新建子文件夹"
+            >
+              <FolderPlus className="h-3 w-3" />新建
+            </button>
+            <button onClick={onRevealCaseFolder} className="flex items-center gap-1 rounded-md border border-[#d7dde7] bg-white px-2 py-1.5 text-[10px] font-medium text-[#334c6d] hover:border-[#a61e3c] hover:text-[#a61e3c] cursor-pointer" title="在访达中打开当前案件文件夹">
+              <FolderOpen className="h-3 w-3" />打开文件夹
+            </button>
+          </div>
         </div>
-        <div className="mt-1 font-mono text-[10px] text-slate-400">{documents.length} 份已索引材料</div>
+        <div className="mt-1 font-mono text-[10px] text-slate-400">共 {totalRealFiles} 份文件</div>
         <div className="relative mt-3">
           <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8391a7]" />
           <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索真实目录和文件" aria-label="搜索真实目录和文件" className="folder-search h-9 w-full rounded-md pl-8 pr-3 text-[11px] focus:outline-none" />
         </div>
+        {creatingUnder === '' && (
+          <form onSubmit={handleCreateFolder} className="mt-2.5 flex items-center gap-1">
+            <input
+              autoFocus
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder="输入根目录子文件夹名称"
+              aria-label="新子文件夹名称"
+              className="min-w-0 flex-1 rounded border border-[#d7b4be] bg-white px-2 py-1 text-[11px] text-slate-800 outline-none focus:border-[#b42343]"
+            />
+            <button type="submit" disabled={creatingBusy || !newFolderName.trim()} className="rounded bg-[#b42343] p-1.5 text-white disabled:opacity-45 cursor-pointer" title="创建">
+              <Check className="h-3 w-3" />
+            </button>
+            <button type="button" onClick={() => setCreatingUnder(null)} className="rounded border border-slate-200 bg-white p-1.5 text-slate-500 cursor-pointer" title="取消">
+              <X className="h-3 w-3" />
+            </button>
+          </form>
+        )}
       </div>
       <div className="flex-1 overflow-y-auto thin-scroll p-2">
         {registeringPath && (
@@ -248,9 +354,9 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         {!loading && !visibleFiles.length && <div className="px-3 py-8 text-center text-[11px] text-slate-400">{search ? '没有匹配的文件' : '本案目录暂无文件'}</div>}
         {renderNodes(visibleFiles)}
       </div>
-      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#dce1e9] bg-white px-3 py-3 text-[10px] text-slate-500">
-        <span className="flex min-w-0 items-center gap-1.5"><HardDrive className="h-3 w-3 shrink-0 text-[#8795a8]" /><span className="truncate font-mono" title={rootPath}>{rootPath.split('/').slice(-2).join('/')}</span></span>
-        <button onClick={onRevealCaseFolder} className="flex shrink-0 items-center gap-1 font-medium text-[#334c6d] hover:text-[#a61e3c] cursor-pointer">访达打开<ExternalLink className="h-3 w-3" /></button>
+      <div className="flex shrink-0 items-center gap-2 border-t border-[#dce1e9] bg-white px-3 py-2.5 text-[10px] text-slate-500">
+        <HardDrive className="h-3 w-3 shrink-0 text-[#8795a8]" />
+        <span className="truncate font-mono" title={rootPath}>{rootPath.split('/').slice(-2).join('/')}</span>
       </div>
     </aside>
   );

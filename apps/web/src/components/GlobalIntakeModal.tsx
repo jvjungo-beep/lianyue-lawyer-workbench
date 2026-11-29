@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   getAllValidFolderPaths,
+  type CaseFileNode,
   type CaseSummary,
   type IntakeStagedItem,
   type SuggestedNewCaseInfo
@@ -33,6 +34,17 @@ interface GlobalIntakeModalProps {
 }
 
 const CREATE_NEW_SENTINEL = '__CREATE_NEW_CASE__';
+
+function collectFolderPaths(nodes: CaseFileNode[]): string[] {
+  const dirs: string[] = [];
+  for (const node of nodes) {
+    if (node.kind === 'directory') {
+      dirs.push(node.relPath);
+      if (node.children?.length) dirs.push(...collectFolderPaths(node.children));
+    }
+  }
+  return dirs;
+}
 
 interface ItemOverride {
   confirmHearing?: boolean;
@@ -95,9 +107,38 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   >(null);
 
   const [sms, setSms] = useState('');
+  const [caseFoldersCache, setCaseFoldersCache] = useState<Record<string, string[]>>({});
+  const [creatingFolderForItem, setCreatingFolderForItem] = useState<string | null>(null);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [creatingFolderBusy, setCreatingFolderBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const validFolders = useMemo(() => getAllValidFolderPaths('civil_first'), []);
   const processedInitialFilesRef = useRef<File[] | undefined>(undefined);
+
+  const ensureCaseFoldersLoaded = async (caseId: string) => {
+    if (!caseId || caseId === CREATE_NEW_SENTINEL || caseFoldersCache[caseId]) return;
+    try {
+      const res = await api.listCaseFiles(caseId);
+      const dirs = collectFolderPaths(res.files);
+      setCaseFoldersCache((prev) => ({ ...prev, [caseId]: dirs }));
+      setOverrides((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const [id, ov] of Object.entries(next)) {
+          if (ov.caseSelection === caseId && dirs.length > 0 && !dirs.includes(ov.targetFolderPath)) {
+            const templatePaths = new Set(validFolders.map((vf) => vf.path));
+            if (templatePaths.has(ov.targetFolderPath)) {
+              next[id] = { ...ov, targetFolderPath: dirs[0] };
+              changed = true;
+            }
+          }
+        }
+        return changed ? next : prev;
+      });
+    } catch {
+      // Fallback gracefully to template folders if real directory listing fails.
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -159,6 +200,9 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       });
       setStagedItems((prev) => [...prev, ...res.items]);
       initOverridesForItems(res.items);
+      for (const it of res.items) {
+        if (it.matchedCaseId) void ensureCaseFoldersLoaded(it.matchedCaseId);
+      }
     } catch (err) {
       onNotify(`解析识别失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -438,12 +482,15 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                               cases={cases}
                               value={ov?.caseSelection ?? ''}
                               createValue={CREATE_NEW_SENTINEL}
-                              onChange={(caseSelection) =>
+                              onChange={(caseSelection) => {
                                 setOverrides((prev) => ({
                                   ...prev,
                                   [it.intakeId]: { ...ov, caseSelection }
-                                }))
-                              }
+                                }));
+                                if (caseSelection && caseSelection !== CREATE_NEW_SENTINEL) {
+                                  void ensureCaseFoldersLoaded(caseSelection);
+                                }
+                              }}
                             />
                             {!ov?.caseSelection && (
                               <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-700">
@@ -467,7 +514,21 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                           </div>
 
                           <div>
-                            <label className="block text-[11px] text-slate-500 mb-1">归入案件子目录</label>
+                            <div className="mb-1 flex items-center justify-between gap-2">
+                              <label className="text-[11px] text-slate-500">归入案件子目录</label>
+                              {ov?.caseSelection && ov.caseSelection !== CREATE_NEW_SENTINEL && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCreatingFolderForItem(creatingFolderForItem === it.intakeId ? null : it.intakeId);
+                                    setNewFolderName('');
+                                  }}
+                                  className="text-[11px] text-[#a61e3c] hover:underline cursor-pointer"
+                                >
+                                  + 新建目录
+                                </button>
+                              )}
+                            </div>
                             <select
                               value={ov?.targetFolderPath || it.targetFolderPath}
                               onChange={(e) =>
@@ -478,12 +539,85 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                               }
                               className="w-full px-2.5 py-1.5 rounded-md bg-white border border-slate-300 text-xs text-slate-900"
                             >
-                              {validFolders.map((vf) => (
-                                <option key={vf.path} value={vf.path}>
-                                  {vf.label}
-                                </option>
-                              ))}
+                              {(() => {
+                                const realDirs =
+                                  ov?.caseSelection && ov.caseSelection !== CREATE_NEW_SENTINEL
+                                    ? caseFoldersCache[ov.caseSelection] || []
+                                    : [];
+                                const templateOnly = validFolders.filter((vf) => !realDirs.includes(vf.path));
+                                if (realDirs.length === 0) {
+                                  return validFolders.map((vf) => (
+                                    <option key={vf.path} value={vf.path}>
+                                      {vf.label}
+                                    </option>
+                                  ));
+                                }
+                                return (
+                                  <>
+                                    <optgroup label="本案已有真实目录">
+                                      {realDirs.map((dir) => (
+                                        <option key={dir} value={dir}>
+                                          {dir}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                    <optgroup label="标准目录（不存在时将新建）">
+                                      {templateOnly.map((vf) => (
+                                        <option key={vf.path} value={vf.path}>
+                                          {vf.label}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  </>
+                                );
+                              })()}
                             </select>
+                            {creatingFolderForItem === it.intakeId && ov?.caseSelection && ov.caseSelection !== CREATE_NEW_SENTINEL && (
+                              <div className="mt-1.5 flex items-center gap-1.5">
+                                <input
+                                  autoFocus
+                                  value={newFolderName}
+                                  onChange={(e) => setNewFolderName(e.target.value)}
+                                  placeholder="输入本案子目录名称"
+                                  aria-label="新建案件子目录名称"
+                                  className="min-w-0 flex-1 rounded border border-[#d7b4be] bg-white px-2 py-1 text-xs text-slate-800 outline-none focus:border-[#b42343]"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={creatingFolderBusy || !newFolderName.trim()}
+                                  onClick={async () => {
+                                    const caseId = ov.caseSelection;
+                                    if (!caseId || caseId === CREATE_NEW_SENTINEL) return;
+                                    setCreatingFolderBusy(true);
+                                    try {
+                                      const created = await api.createCaseFolder(caseId, '', newFolderName.trim());
+                                      const res = await api.listCaseFiles(caseId);
+                                      setCaseFoldersCache((prev) => ({ ...prev, [caseId]: collectFolderPaths(res.files) }));
+                                      setOverrides((prev) => ({
+                                        ...prev,
+                                        [it.intakeId]: { ...ov, targetFolderPath: created.folder.relPath }
+                                      }));
+                                      setCreatingFolderForItem(null);
+                                      setNewFolderName('');
+                                    } catch (err) {
+                                      onNotify(`新建目录失败：${err instanceof Error ? err.message : String(err)}`);
+                                    } finally {
+                                      setCreatingFolderBusy(false);
+                                    }
+                                  }}
+                                  className="brand-primary shrink-0 px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-45 cursor-pointer"
+                                >
+                                  创建
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setCreatingFolderForItem(null)}
+                                  className="btn-secondary shrink-0 px-2 py-1 text-[11px] cursor-pointer"
+                                >
+                                  取消
+                                </button>
+                              </div>
+                            )}
                           </div>
                         </div>
 
