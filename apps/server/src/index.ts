@@ -66,10 +66,12 @@ import {
   watchCaseDirectory
 } from './caseManager.js';
 import {bindings, bindLedger, sharedNodes, addSharedNode, changeSharedNode} from './sharedLedger.js';
+import { discoverBusinessControlSources, importBusinessControlDeadlines } from './businessControlImport.js';
 import { browseFolders, createSubfolder, pickFolderNative } from './folderPicker.js';
 import { scanLocalCasesWithAi } from './localCaseScanner.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import { createCaseSubfolder, listCaseFileTree, openCaseFileLocally } from './caseFiles.js';
+import { getCaseOcrStatus, runCaseIncrementalOcr } from './caseOcrService.js';
 import { updateCaseWorkStatus } from './caseStatus.js';
 import { setCaseExcluded } from './caseExclusion.js';
 import { getLedgerStatus, initializeLedger, syncLedgerFiles } from './ledgerService.js';
@@ -114,11 +116,6 @@ const MIME_BY_EXT: Record<string, string> = {
 export async function createApp() {
   ensureStorageRoot();
   getDb();
-
-  // Start watching all existing cases on boot
-  for (const c of listCases()) {
-    watchCaseDirectory(c.id, c.rootPath);
-  }
   syncLedgerFiles();
 
   const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024 });
@@ -189,6 +186,7 @@ export async function createApp() {
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req, reply) => {
     const row = getCaseRow(req.params.caseId);
     if (!row) return reply.code(404).send({ error: '案件不存在' });
+    watchCaseDirectory(req.params.caseId, row.rootPath);
     return {
       profile: row.profile,
       rootPath: row.rootPath,
@@ -236,8 +234,15 @@ export async function createApp() {
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/reveal', async (req, reply) => {
     const row = getCaseRow(req.params.caseId);
     if (!row) return reply.code(404).send({ error: '案件不存在' });
-    await openFileInLocalApp(row.rootPath, false);
-    return { ok: true };
+    try {
+      await openFileInLocalApp(row.rootPath, false);
+      return { ok: true, path: row.rootPath };
+    } catch (err) {
+      return reply.code(400).send({
+        error: err instanceof Error ? err.message : String(err),
+        path: row.rootPath
+      });
+    }
   });
 
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/files', async (req, reply) => {
@@ -265,12 +270,60 @@ export async function createApp() {
   app.post<{ Params: { caseId: string }; Body: { relPath?: string; reveal?: boolean } }>('/api/cases/:caseId/open-file', async (req, reply) => {
     const relPath = String(req.body?.relPath || '').trim();
     if (!relPath) return reply.code(400).send({ error: '缺少文件相对路径' });
-    await openCaseFileLocally(req.params.caseId, relPath, Boolean(req.body?.reveal));
-    return { ok: true };
+    try {
+      await openCaseFileLocally(req.params.caseId, relPath, Boolean(req.body?.reveal));
+      return { ok: true };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Incremental PDF -> Markdown via Pro 4000 MinerU OCR (strictly queued & logged)
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/ocr/status', async (req, reply) => {
+    try {
+      return getCaseOcrStatus(req.params.caseId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return reply.code(msg === '案件不存在' ? 404 : 400).send({ error: msg });
+    }
+  });
+
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/ocr/run', async (req, reply) => {
+    const row = getCaseRow(req.params.caseId);
+    if (!row) return reply.code(404).send({ error: '案件不存在' });
+
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive'
+    });
+    const sendSse = (event: string, data: unknown) => {
+      if (!reply.raw.writableEnded) {
+        reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      }
+    };
+
+    try {
+      await runCaseIncrementalOcr(req.params.caseId, {
+        onStatus: (d) => sendSse('status', d),
+        onFileStart: (d) => sendSse('file_start', d),
+        onFileProgress: (d) => sendSse('file_progress', d),
+        onFileDone: (d) => sendSse('file_done', d),
+        onFileError: (d) => sendSse('file_error', d),
+        onDone: (d) => sendSse('done', d),
+        onError: (message) => sendSse('error', { error: message })
+      });
+    } catch (err) {
+      sendSse('error', { error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      if (!reply.raw.writableEnded) reply.raw.end();
+    }
   });
 
   // Real-time SSE events per case (file watcher & archive notifications)
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/events', async (req, reply) => {
+    const row = getCaseRow(req.params.caseId);
+    if (row) watchCaseDirectory(req.params.caseId, row.rootPath);
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
@@ -661,9 +714,13 @@ export async function createApp() {
     const caseRow = getCaseRow(doc.caseId);
     if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
     const body = (req.body || {}) as { reveal?: boolean };
-    const absPath = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
-    await openFileInLocalApp(absPath, Boolean(body.reveal));
-    return { ok: true };
+    try {
+      const absPath = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
+      await openFileInLocalApp(absPath, Boolean(body.reveal));
+      return { ok: true };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   app.get<{ Params: { docId: string } }>('/api/documents/:docId/raw', async (req, reply) => {
@@ -927,6 +984,50 @@ export async function createApp() {
     try { return getDashboardData(await sharedNodes(req)); }
     catch (err) { return {...getDashboardData(),sharedWarning: String(err instanceof Error ? err.message : err)}; }
   });
+
+  app.get('/api/sync/business-control/sources', async () => ({
+    sources: discoverBusinessControlSources()
+  }));
+
+  app.post('/api/sync/business-control/preview', async (req, reply) => {
+    const body = (req.body || {}) as {
+      sourcePath?: string;
+      caseOverrides?: Record<string, string>;
+      includePast?: boolean;
+    };
+    const raw = String(body.sourcePath || '').trim();
+    if (!raw) return reply.code(400).send({ error: '请选择或输入总控排期文件路径' });
+    try {
+      return await importBusinessControlDeadlines(path.resolve(expandHome(raw)), {
+        apply: false,
+        caseOverrides: body.caseOverrides,
+        includePast: Boolean(body.includePast)
+      });
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/sync/business-control/apply', async (req, reply) => {
+    const body = (req.body || {}) as {
+      sourcePath?: string;
+      caseOverrides?: Record<string, string>;
+      includePast?: boolean;
+    };
+    const raw = String(body.sourcePath || '').trim();
+    if (!raw) return reply.code(400).send({ error: '请选择或输入总控排期文件路径' });
+    try {
+      const result = await importBusinessControlDeadlines(path.resolve(expandHome(raw)), {
+        apply: true,
+        caseOverrides: body.caseOverrides,
+        includePast: Boolean(body.includePast)
+      });
+      caseEvents.emit('case_update', { caseId: '*', type: 'deadline_created' });
+      return result;
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
   app.post<{Params:{caseId:string}}>('/api/cases/:caseId/bind-ledger', async req => bindLedger(req,req.params.caseId));
 
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/route-command', async (req, reply) => {
@@ -983,11 +1084,28 @@ export async function createApp() {
 
   app.post<{ Params: { deadlineId: string } }>('/api/deadlines/:deadlineId/complete', async (req) => {
     const body = (req.body || {}) as { result?: string; next?: Omit<DeadlineInput, 'caseId'> };
+    const noteText = typeof body.result === 'string' ? body.result : '';
     if (req.params.deadlineId.startsWith('shared-')) {
-      const completed = await changeSharedNode(req,req.params.deadlineId,'result',{result:body.result,next_date:body.next?.eventDate,next_notes:body.next?.title});
-      return {completed};
+      try {
+        const completed = await changeSharedNode(req, req.params.deadlineId, 'result', {
+          result: noteText,
+          next_date: body.next?.eventDate,
+          next_notes: body.next?.title
+        });
+        return { completed };
+      } catch (err) {
+        if (!noteText.trim()) {
+          const completed = await changeSharedNode(req, req.params.deadlineId, 'result', {
+            result: '已办结',
+            next_date: body.next?.eventDate,
+            next_notes: body.next?.title
+          });
+          return { completed };
+        }
+        throw err;
+      }
     }
-    const result = completeDeadlineWithNext(req.params.deadlineId, String(body.result || ''), body.next);
+    const result = completeDeadlineWithNext(req.params.deadlineId, noteText, body.next);
     caseEvents.emit('case_update', {
       caseId: result.completed.caseId,
       type: 'deadline_completed',
@@ -1105,10 +1223,14 @@ export async function createApp() {
     if (!raw) return reply.code(400).send({ error: '缺少目标路径' });
     const resolved = path.resolve(expandHome(raw));
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
-      return reply.code(404).send({ error: '目标目录不存在' });
+      return reply.code(404).send({ error: `目标目录不存在：${resolved}` });
     }
-    await openFileInLocalApp(resolved, false);
-    return { ok: true };
+    try {
+      await openFileInLocalApp(resolved, false);
+      return { ok: true, path: resolved };
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err), path: resolved });
+    }
   });
 
   app.post('/api/scan/register', async (req, reply) => {

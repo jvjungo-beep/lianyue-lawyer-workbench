@@ -1,0 +1,313 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { CalendarClock, CheckCircle2, FileSpreadsheet, Loader2, RefreshCw, ShieldAlert, X } from 'lucide-react';
+import type { BusinessControlSourceInfo, BusinessControlSyncResult, CaseSummary } from '@litigation/shared';
+import { api } from '../api';
+import { SearchableCaseSelect } from './SearchableCaseSelect';
+
+interface BusinessControlSyncModalProps {
+  open: boolean;
+  cases: CaseSummary[];
+  onClose: () => void;
+  onSynced: (message: string) => Promise<void> | void;
+}
+
+export const BusinessControlSyncModal: React.FC<BusinessControlSyncModalProps> = ({
+  open,
+  cases,
+  onClose,
+  onSynced
+}) => {
+  const [sources, setSources] = useState<BusinessControlSourceInfo[]>([]);
+  const [selectedPath, setSelectedPath] = useState('');
+  const [includePast, setIncludePast] = useState(false);
+  const [caseOverrides, setCaseOverrides] = useState<Record<string, string>>({});
+  const [preview, setPreview] = useState<BusinessControlSyncResult | null>(null);
+  const [loadingSources, setLoadingSources] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [error, setError] = useState('');
+
+  const runPreview = useCallback(
+    async (pathToUse: string, overrides: Record<string, string>, past: boolean) => {
+      if (!pathToUse.trim()) return;
+      setPreviewing(true);
+      setError('');
+      try {
+        const res = await api.previewBusinessControlSync({
+          sourcePath: pathToUse.trim(),
+          caseOverrides: overrides,
+          includePast: past
+        });
+        setPreview(res);
+      } catch (err) {
+        setPreview(null);
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setPreviewing(false);
+      }
+    },
+    []
+  );
+
+  const loadSources = useCallback(async () => {
+    setLoadingSources(true);
+    setError('');
+    try {
+      const res = await api.listBusinessControlSources();
+      setSources(res.sources);
+      if (res.sources.length > 0 && !selectedPath) {
+        const firstPath = res.sources[0].path;
+        setSelectedPath(firstPath);
+        await runPreview(firstPath, {}, includePast);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingSources(false);
+    }
+  }, [includePast, runPreview, selectedPath]);
+
+  useEffect(() => {
+    if (!open) return;
+    setCaseOverrides({});
+    void loadSources();
+  }, [open, loadSources]);
+
+  if (!open) return null;
+
+  const handleSelectSource = (nextPath: string) => {
+    setSelectedPath(nextPath);
+    setCaseOverrides({});
+    void runPreview(nextPath, {}, includePast);
+  };
+
+  const handleOverrideCase = (recordKey: string, nextCaseId: string) => {
+    if (!nextCaseId || nextCaseId === '__NONE__') return;
+    const updated = { ...caseOverrides, [recordKey]: nextCaseId };
+    setCaseOverrides(updated);
+    void runPreview(selectedPath, updated, includePast);
+  };
+
+  const handleApply = async () => {
+    if (!selectedPath.trim() || applying) return;
+    setApplying(true);
+    setError('');
+    try {
+      const result = await api.applyBusinessControlSync({
+        sourcePath: selectedPath.trim(),
+        caseOverrides,
+        includePast
+      });
+      await onSynced(
+        `已完成只读备份并同步：新增 ${result.createdCount} 条、更新 ${result.updatedCount} 条、已存在跳过 ${result.existingCount} 条`
+      );
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const actionLabel = (action: string) => {
+    if (action === 'created' || action === 'register-and-create') return '将新增';
+    if (action === 'updated') return '将更新';
+    if (action === 'existing') return '已存在';
+    return '跳过';
+  };
+
+  const actionClass = (action: string) => {
+    if (action === 'created' || action === 'register-and-create') return 'bg-emerald-100 text-emerald-800';
+    if (action === 'updated') return 'bg-sky-100 text-sky-800';
+    if (action === 'existing') return 'bg-slate-100 text-slate-600';
+    return 'bg-amber-100 text-amber-800';
+  };
+
+  const actionableCount = (preview?.createdCount || 0) + (preview?.updatedCount || 0);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]">
+      <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+          <div>
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-[#17243a]">
+              <FileSpreadsheet className="h-4 w-4 text-[#a61e3c]" />
+              同步案件总控排期表格（开庭 / 财产保全到期）
+            </h2>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              全程仅读取总控文件副本，写入前自动用 <code className="rounded bg-slate-100 px-1">VACUUM INTO</code> 备份本地台账；绝不改写源文件、不推算法定保全期限。
+            </p>
+          </div>
+          <button type="button" onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto thin-scroll p-5 space-y-4">
+          {error && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
+              {error}
+            </div>
+          )}
+
+          <section className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-[#17243a]">1. 选择总控排期文件（自动发现）</h3>
+              <button
+                type="button"
+                onClick={() => void loadSources()}
+                disabled={loadingSources}
+                className="flex items-center gap-1 text-[11px] text-slate-500 hover:text-[#17243a] cursor-pointer"
+              >
+                <RefreshCw className={`h-3 w-3 ${loadingSources ? 'animate-spin' : ''}`} />重新发现
+              </button>
+            </div>
+            {sources.length > 0 && (
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                {sources.map((src) => {
+                  const active = selectedPath === src.path;
+                  return (
+                    <button
+                      key={src.path}
+                      type="button"
+                      onClick={() => handleSelectSource(src.path)}
+                      className={`rounded-lg border px-3 py-2.5 text-left transition cursor-pointer ${active ? 'border-[#a61e3c] bg-[#fff8fa]' : 'border-slate-200 bg-white hover:bg-slate-50'}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-xs font-medium text-slate-800">{src.name}</span>
+                        <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">{src.label}</span>
+                      </div>
+                      <div className="mt-1 truncate font-mono text-[10px] text-slate-400" title={src.path}>
+                        {src.path}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <input
+                value={selectedPath}
+                onChange={(e) => setSelectedPath(e.target.value)}
+                placeholder="或粘贴本地 .xlsx / .csv / deadlines.json 排期文件完整路径"
+                className="field-control h-9 min-w-[260px] flex-1 px-3 text-xs font-mono"
+              />
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includePast}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setIncludePast(checked);
+                    if (selectedPath.trim()) void runPreview(selectedPath, caseOverrides, checked);
+                  }}
+                />
+                包含历史已过日期
+              </label>
+              <button
+                type="button"
+                disabled={!selectedPath.trim() || previewing}
+                onClick={() => void runPreview(selectedPath, caseOverrides, includePast)}
+                className="btn-secondary h-9 px-3 text-xs cursor-pointer disabled:opacity-50"
+              >
+                {previewing ? '预览核对中…' : '预演比对'}
+              </button>
+            </div>
+          </section>
+
+          {preview && (
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+                <span className="font-medium text-slate-800">预演比对结果：共 {preview.total} 条</span>
+                <span className="text-emerald-700">可新增 {preview.createdCount}</span>
+                <span className="text-sky-700">可更新 {preview.updatedCount}</span>
+                <span className="text-slate-500">已存在去重 {preview.existingCount}</span>
+                <span className="text-amber-700">跳过 {preview.skippedCount}</span>
+              </div>
+
+              <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+                {preview.items.map((item) => (
+                  <div key={item.recordKey} className="space-y-2 px-3.5 py-3 text-xs">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="inline-flex items-center gap-1 font-medium text-slate-900">
+                            {item.eventType.includes('保全') ? (
+                              <ShieldAlert className="h-3.5 w-3.5 text-amber-600" />
+                            ) : (
+                              <CalendarClock className="h-3.5 w-3.5 text-[#a61e3c]" />
+                            )}
+                            {item.caseName}
+                          </span>
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">{item.eventType}</span>
+                          {item.eventDate && (
+                            <span className="font-mono text-[11px] text-slate-700">
+                              {item.eventDate}{item.eventTime ? ` ${item.eventTime}` : ''}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 text-[11px] text-slate-500">
+                          {item.caseno ? `${item.caseno} · ` : ''}
+                          {item.place || item.preservationCourt || ''}
+                          {item.propertySummary ? ` · ${item.propertySummary}` : ''}
+                        </div>
+                        <div className="mt-1 text-[11px] text-slate-600">
+                          {item.targetCaseName ? `匹配案件：${item.targetCaseName}（${item.reason}）` : item.reason}
+                        </div>
+                      </div>
+                      <span className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-medium ${actionClass(item.action)}`}>
+                        {actionLabel(item.action)}
+                      </span>
+                    </div>
+
+                    {item.needsCaseSelection && (
+                      <div className="rounded border border-amber-200 bg-amber-50/60 p-2">
+                        <div className="mb-1 text-[10px] font-medium text-amber-900">请人工指定已有在册案件（不重复建案）：</div>
+                        <SearchableCaseSelect
+                          cases={
+                            item.candidateCaseIds?.length
+                              ? cases.filter((c) => item.candidateCaseIds!.includes(c.id))
+                              : cases
+                          }
+                          value={caseOverrides[item.recordKey] || ''}
+                          createValue="__NONE__"
+                          onChange={(val) => handleOverrideCase(item.recordKey, val)}
+                        />
+                      </div>
+                    )}
+                  </div>
+                ))}
+                {preview.items.length === 0 && (
+                  <div className="px-4 py-6 text-center text-xs text-slate-400">
+                    该文件中没有识别到符合条件的开庭或保全到期排期记录。
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-5 py-3.5">
+          <div className="text-[11px] text-slate-500">
+            按 <code className="rounded bg-white px-1">business-control:</code> 去重；未明确保全到期日仅跳过，绝不推算。
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={onClose} className="btn-secondary px-3 py-1.5 text-xs cursor-pointer">
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={applying || previewing || !preview || actionableCount === 0}
+              onClick={() => void handleApply()}
+              className="brand-primary flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-45"
+            >
+              {applying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+              {applying ? '正在备份并同步…' : `备份台账并同步（${actionableCount} 条）`}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

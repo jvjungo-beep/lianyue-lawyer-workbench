@@ -345,9 +345,32 @@ function handleCaseFileChange(caseId: string, rootPath: string, changedAbsPath: 
   }
 }
 
+export const MAX_ACTIVE_CASE_WATCHERS = 24;
+
+export function getActiveWatcherCount(): number {
+  return watchers.size;
+}
+
 export function watchCaseDirectory(caseId: string, rootPath: string): void {
-  if (watchers.has(caseId)) return;
+  const existing = watchers.get(caseId);
+  if (existing) {
+    // 刷新 LRU 活跃顺序
+    watchers.delete(caseId);
+    watchers.set(caseId, existing);
+    return;
+  }
   if (!fs.existsSync(rootPath)) return;
+
+  // 超出活跃上限时回收最久未用的目录监听，避免大量案件打开过多 FD 触发 macOS spawn EBADF / EMFILE
+  while (watchers.size >= MAX_ACTIVE_CASE_WATCHERS) {
+    const oldestKey = watchers.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = watchers.get(oldestKey);
+    watchers.delete(oldestKey);
+    if (oldest) {
+      Promise.resolve(oldest.close()).catch(() => {});
+    }
+  }
 
   // 优先走 macOS 原生 fsevents：一条流递归覆盖整个案件目录，几乎不占 fd
   const fse = process.platform === 'darwin' ? loadFsevents() : null;
@@ -405,27 +428,96 @@ export async function closeAllCaseWatchers(): Promise<void> {
   await Promise.all(active.map((watcher) => watcher.close()));
 }
 
-export function openFileInLocalApp(absPath: string, revealInFolder = false): Promise<void> {
+function execLocalCommand(bin: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
-    if (!fs.existsSync(absPath)) {
-      reject(new Error('文件不存在'));
-      return;
-    }
-    const platform = process.platform;
-    if (platform === 'darwin') {
-      const args = revealInFolder ? ['-R', absPath] : [absPath];
-      execFile('open', args, (err) => (err ? reject(err) : resolve()));
-    } else if (platform === 'win32') {
-      const args = revealInFolder ? ['/select,', absPath] : ['', absPath];
-      execFile(revealInFolder ? 'explorer' : 'cmd', revealInFolder ? args : ['/c', 'start', ...args], (err) =>
-        err ? reject(err) : resolve()
-      );
-    } else {
-      execFile('xdg-open', [revealInFolder ? path.dirname(absPath) : absPath], (err) =>
-        err ? reject(err) : resolve()
-      );
-    }
+    execFile(bin, args, { timeout: 10000 }, (err, _stdout, stderr) => {
+      if (err) {
+        const detail = String(stderr || err.message || '执行失败').trim();
+        reject(new Error(detail));
+        return;
+      }
+      resolve();
+    });
   });
+}
+
+export async function openFileInLocalApp(absPath: string, revealInFolder = false): Promise<void> {
+  const target = path.resolve(absPath);
+  if (!fs.existsSync(target)) {
+    throw new Error(`文件夹或文件不存在（若在外置硬盘请先确认已挂载）：${target}`);
+  }
+  const isDir = fs.statSync(target).isDirectory();
+  const platform = process.platform;
+
+  if (platform === 'darwin') {
+    const attempts: Array<[string, string[]]> = revealInFolder
+      ? [
+          ['/usr/bin/open', ['-R', target]],
+          [
+            '/usr/bin/osascript',
+            [
+              '-e',
+              'on run argv',
+              '-e',
+              'tell application "Finder"',
+              '-e',
+              'reveal (POSIX file (item 1 of argv))',
+              '-e',
+              'activate',
+              '-e',
+              'end tell',
+              '-e',
+              'end run',
+              '--',
+              target
+            ]
+          ]
+        ]
+      : isDir
+        ? [
+            ['/usr/bin/open', ['-a', 'Finder', target]],
+            ['/usr/bin/open', [target]],
+            [
+              '/usr/bin/osascript',
+              [
+                '-e',
+                'on run argv',
+                '-e',
+                'tell application "Finder"',
+                '-e',
+                'open (POSIX file (item 1 of argv))',
+                '-e',
+                'activate',
+                '-e',
+                'end tell',
+                '-e',
+                'end run',
+                '--',
+                target
+              ]
+            ]
+          ]
+        : [['/usr/bin/open', [target]]];
+
+    let lastError = '未知错误';
+    for (const [bin, args] of attempts) {
+      try {
+        await execLocalCommand(bin, args);
+        return;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+    throw new Error(`无法在访达中打开目录（${lastError}），路径：${target}`);
+  }
+
+  if (platform === 'win32') {
+    const args = revealInFolder ? ['/select,', target] : ['', target];
+    await execLocalCommand(revealInFolder ? 'explorer' : 'cmd', revealInFolder ? args : ['/c', 'start', ...args]);
+    return;
+  }
+
+  await execLocalCommand('xdg-open', [revealInFolder ? path.dirname(target) : target]);
 }
 
 export function createDemoConstructionCase(): { rootPath: string; profile: CaseProfile } {

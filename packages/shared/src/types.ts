@@ -364,3 +364,99 @@ export type LocalScanProgressEvent =
   | { type: 'batch_result'; cases: ScannedCaseItem[]; counts: LocalScanCounts; inspectedDirs: number; llmRounds: number }
   | { type: 'done'; summary: LocalScanSummary }
   | { type: 'error'; message: string };
+
+export type CaseOcrItemStatus =
+  | 'done'
+  | 'pending_new'
+  | 'pending_updated'
+  | 'pending_missing_output'
+  | 'failed';
+
+export type CaseOcrBatchKind = 'initial' | 'incremental' | 'updated';
+
+export interface CaseOcrFileEntry {
+  sourceRelPath: string;
+  outputRelPath: string;
+  sha256: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  firstSeenAt: string;
+  lastOcrAt?: string;
+  batchKind: CaseOcrBatchKind;
+  pageCount?: number;
+  status: CaseOcrItemStatus;
+  error?: string;
+  removedFromSource?: boolean;
+}
+
+export interface CaseOcrRunRecord {
+  runId: string;
+  startedAt: string;
+  finishedAt: string;
+  mode: 'initial' | 'incremental';
+  detectedNewCount: number;
+  convertedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  convertedFiles: string[];
+  failedFiles: Array<{ sourceRelPath: string; error: string }>;
+}
+
+export interface CaseOcrStatusSummary {
+  caseId: string;
+  caseName: string;
+  outputDirRelPath: string;
+  logRelPath: string;
+  running: boolean;
+  totalPdfs: number;
+  doneCount: number;
+  pendingCount: number;
+  failedCount: number;
+  hasMineruKey: boolean;
+  allowCloudModels: boolean;
+  entries: CaseOcrFileEntry[];
+  runs: CaseOcrRunRecord[];
+}
+
+export interface BusinessControlSourceInfo {
+  path: string;
+  name: string;
+  kind: 'json' | 'xlsx' | 'csv';
+  label: string;
+  updatedAt: string;
+  sizeBytes: number;
+}
+
+export interface BusinessControlImportItem {
+  recordKey: string;
+  recordId: number | string;
+  caseName: string;
+  caseno?: string;
+  eventType: string;
+  title: string;
+  eventDate: string;
+  eventTime?: string;
+  place?: string;
+  preservationCourt?: string;
+  propertySummary?: string;
+  action: 'created' | 'updated' | 'existing' | 'register-and-create' | 'skipped';
+  needsCaseSelection?: boolean;
+  candidateCaseIds?: string[];
+  reason: string;
+  targetCaseId?: string;
+  targetCaseName?: string;
+  skippedPast?: boolean;
+}
+
+export interface BusinessControlSyncResult {
+  sourcePath: string;
+  applied: boolean;
+  backupPath?: string;
+  total: number;
+  createdCount: number;
+  updatedCount: number;
+  existingCount: number;
+  skippedCount: number;
+  needsSelectionCount: number;
+  items: BusinessControlImportItem[];
+}

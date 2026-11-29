@@ -62,6 +62,11 @@ test('短信逐件归档到真实子目录、重复投递、原节点改期、�
 
   const done=await app.inject({method:'POST',url:'/api/deadlines/'+first.id+'/complete',payload:{result:'庭审完成',next:{eventType:'其他',title:'督促客户补交流水',eventDate:'2026-12-18'}}});
   assert.equal(done.json().completed.status,'done');assert.equal((await nodes()).length,2);
+  const nextId = done.json().next.id;
+  const emptyComplete = await app.inject({ method: 'POST', url: '/api/deadlines/' + nextId + '/complete', payload: { result: '' } });
+  assert.equal(emptyComplete.statusCode, 200);
+  assert.equal(emptyComplete.json().completed.status, 'done');
+  assert.equal(emptyComplete.json().completed.result, undefined);
   assert.ok(!(await app.inject('/api/dashboard')).json().overdueItems.some((n:{title:string})=>n.title==='督促客户补交流水'));
   assert.equal(extractHearing([{pageNumber:1,text:'原定2026年12月9日开庭，另行通知。'}]),undefined);
 });

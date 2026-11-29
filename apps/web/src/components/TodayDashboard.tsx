@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, CalendarClock, FileWarning, Inbox, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CalendarClock, FileSpreadsheet, FileWarning, Inbox, RefreshCw } from 'lucide-react';
 import type { CaseSummary, DashboardData, DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
+import { BusinessControlSyncModal } from './BusinessControlSyncModal';
 import { CaseCardGrid } from './CaseCardGrid';
 
 interface TodayDashboardProps {
@@ -28,6 +29,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [syncNotice, setSyncNotice] = useState('');
   const caseMap = useMemo(() => new Map(cases.map((item) => [item.id, item.name])), [cases]);
 
   const load = async () => {
@@ -62,11 +65,14 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     { label: '同日庭期需核对', value: sameDay.length, icon: AlertTriangle, action: () => document.getElementById('same-day')?.scrollIntoView({ block: 'center' }) }
   ];
 
-  const DeadlineSection: React.FC<{ id: string; title: string; subtitle: string; items: DeadlineRecord[]; empty: string; attention?: boolean }> = ({ id, title, subtitle, items, empty, attention = false }) => (
+  const DeadlineSection: React.FC<{ id: string; title: string; subtitle: string; items: DeadlineRecord[]; empty: string; attention?: boolean; headerAction?: React.ReactNode; emptyAction?: React.ReactNode }> = ({ id, title, subtitle, items, empty, attention = false, headerAction, emptyAction }) => (
     <section id={id} className="scroll-mt-5 overflow-hidden rounded-lg border border-[#e0e4ea] bg-white">
       <div className="flex items-center justify-between gap-3 border-b border-[#edf0f3] px-4 py-3">
         <h2 className="text-[13px] font-semibold text-[#17243a]">{title}</h2>
-        <span className="text-[10px] text-slate-400">{subtitle}</span>
+        <div className="flex items-center gap-2.5">
+          <span className="text-[10px] text-slate-400">{subtitle}</span>
+          {headerAction}
+        </div>
       </div>
       <div className="divide-y divide-[#edf0f3]">
         {items.map((item) => (
@@ -82,7 +88,12 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
           </button>
         ))}
-        {!loading && items.length === 0 && <div className="p-7 text-center text-xs text-slate-400">{empty}</div>}
+        {!loading && items.length === 0 && (
+          <div className="p-7 text-center text-xs text-slate-400">
+            <div>{empty}</div>
+            {emptyAction && <div className="mt-2.5">{emptyAction}</div>}
+          </div>
+        )}
       </div>
     </section>
   );
@@ -95,11 +106,27 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             <h1 className="text-[24px] font-semibold tracking-[-0.025em] text-[#17243a]">工作台</h1>
             <p className="mt-1.5 text-xs text-slate-500">先清理遗留，再核对今天和未来 30 天；下方直接进入具体案件。</p>
           </div>
-          <button onClick={() => void load()} className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs cursor-pointer">
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />刷新
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSyncOpen(true)}
+              className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs cursor-pointer"
+              title="从业务总控 deadlines.json 或开庭/保全排期表格同步行程"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 text-[#a61e3c]" />同步总控排期
+            </button>
+            <button onClick={() => void load()} className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs cursor-pointer">
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />刷新
+            </button>
+          </div>
         </div>
 
+        {syncNotice && (
+          <div className="mt-4 flex items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">
+            <span>{syncNotice}</span>
+            <button type="button" onClick={() => setSyncNotice('')} className="text-emerald-700 hover:underline cursor-pointer">关闭</button>
+          </div>
+        )}
         {error && <div className="mt-4 rounded-md border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div>}
         {sameDay.length > 0 && (
           <section id="same-day" className="mt-4 rounded border border-amber-200 bg-amber-50 p-3 text-xs">
@@ -134,11 +161,45 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           <DeadlineSection id="today-deadlines" title="今天要办" subtitle={today} items={todayItems} empty="今天没有已确认的节点，可核对未来行程" />
         </div>
         <div className="mt-4">
-          <DeadlineSection id="next-30-days" title="未来 30 天" subtitle="按日期排列的完整行程" items={next30Days} empty="未来 30 天暂无已确认行程" />
+          <DeadlineSection
+            id="next-30-days"
+            title="未来 30 天"
+            subtitle="按日期排列的完整行程"
+            items={next30Days}
+            empty="未来 30 天暂无已确认行程"
+            headerAction={
+              <button
+                type="button"
+                onClick={() => setSyncOpen(true)}
+                className="rounded border border-[#e3cad2] bg-[#fff8fa] px-2 py-0.5 text-[10px] font-medium text-[#9f1e3a] hover:bg-[#f9edf0] cursor-pointer"
+              >
+                导入总控表格
+              </button>
+            }
+            emptyAction={
+              <button
+                type="button"
+                onClick={() => setSyncOpen(true)}
+                className="inline-flex items-center gap-1 rounded border border-[#e3cad2] bg-[#fff8fa] px-3 py-1.5 text-[11px] font-medium text-[#9f1e3a] hover:bg-[#f9edf0] cursor-pointer"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />从业务总控 / 排期表格同步
+              </button>
+            }
+          />
         </div>
 
         <CaseCardGrid cases={cases} onEnterCase={(id) => onEnterCase(id)} onOpenCreateCase={onOpenCreateCase} onOpenLocalScan={onOpenLocalScan} onReconcileCases={onReconcileCases} />
       </div>
+
+      <BusinessControlSyncModal
+        open={syncOpen}
+        cases={cases}
+        onClose={() => setSyncOpen(false)}
+        onSynced={async (message) => {
+          setSyncNotice(message);
+          await load();
+        }}
+      />
     </div>
   );
 };

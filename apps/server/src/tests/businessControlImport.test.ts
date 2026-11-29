@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { strToU8, zipSync } from 'fflate';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-business-control-'));
 process.env.CASE_STORAGE_ROOT = root;
@@ -88,4 +89,138 @@ test('未登记但真实存在的卷宗可先登记再导入，无法匹配的�
   const targetCaseId = result.items[0].targetCaseId!;
   assert.equal(listDeadlines(targetCaseId).length, 1);
   assert.equal(listDeadlines(targetCaseId)[0].operationId, 'business-control:external-case-2:2');
+});
+
+function buildMinimalXlsx(sheets: Array<{ name: string; rows: string[][] }>): Uint8Array {
+  const strings: string[] = [];
+  const strMap = new Map<string, number>();
+  const getIdx = (val: string) => {
+    const existing = strMap.get(val);
+    if (existing !== undefined) return existing;
+    const idx = strings.length;
+    strings.push(val);
+    strMap.set(val, idx);
+    return idx;
+  };
+  const esc = (s: string) =>
+    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const colName = (idx: number) => {
+    let n = idx + 1;
+    let out = '';
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      out = String.fromCharCode(65 + rem) + out;
+      n = Math.floor((n - 1) / 26);
+    }
+    return out;
+  };
+
+  const files: Record<string, Uint8Array> = {};
+  const wbSheetsXml: string[] = [];
+  const relsXml: string[] = [];
+
+  sheets.forEach((sheet, sheetIdx) => {
+    const num = sheetIdx + 1;
+    const rowsXml = sheet.rows
+      .map((row, rIdx) => {
+        const cellsXml = row
+          .map((cell, cIdx) => {
+            if (!cell) return '';
+            const sIdx = getIdx(cell);
+            return `<c r="${colName(cIdx)}${rIdx + 1}" t="s"><v>${sIdx}</v></c>`;
+          })
+          .join('');
+        return `<row r="${rIdx + 1}">${cellsXml}</row>`;
+      })
+      .join('');
+    files[`xl/worksheets/sheet${num}.xml`] = strToU8(
+      `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowsXml}</sheetData></worksheet>`
+    );
+    wbSheetsXml.push(`<sheet name="${esc(sheet.name)}" sheetId="${num}" r:id="rId${num}"/>`);
+    relsXml.push(
+      `<Relationship Id="rId${num}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${num}.xml"/>`
+    );
+  });
+
+  const sstXml = strings.map((s) => `<si><t>${esc(s)}</t></si>`).join('');
+  files['xl/sharedStrings.xml'] = strToU8(
+    `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${strings.length}" uniqueCount="${strings.length}">${sstXml}</sst>`
+  );
+  files['xl/workbook.xml'] = strToU8(
+    `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${wbSheetsXml.join('')}</sheets></workbook>`
+  );
+  files['xl/_rels/workbook.xml.rels'] = strToU8(
+    `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relsXml.join('')}</Relationships>`
+  );
+  return zipSync(files);
+}
+
+test('支持只读解析开庭与财产保全 Excel 表、自动备份数据库且绝不推算法定保全期限', async () => {
+  const hearingCase = createNewCase({ caseName: '甲公司诉乙公司买卖合同纠纷', caseNumber: '（2026）粤0304民初9001号' });
+  const presCase = createNewCase({ caseName: '甲公司诉丙公司保全执行案', caseNumber: '（2026）粤0304执保888号' });
+  const overrideCase = createNewCase({ caseName: '人工指定关联案件' });
+
+  const xlsxPath = path.join(root, '待开庭与保全排期汇总.xlsx');
+  const xlsxBytes = buildMinimalXlsx([
+    {
+      name: '待开庭',
+      rows: [
+        ['序号', '开庭日期', '时间', '案号', '案由', '法院', '法庭', '我方当事人', '对方当事人'],
+        ['1', '2099-12-08', '10:30', '（2026）粤0304民初9001号', '买卖合同纠纷', '福田区人民法院', '第六审判庭', '甲公司', '乙公司'],
+        ['2', '2099-12-18', '08:45', '（2026）未登记案号1号', '服务合同纠纷', '高新区法院', '第三法庭', '甲公司', '丁公司']
+      ]
+    },
+    {
+      name: '已开庭',
+      rows: [
+        ['开庭日期', '案号', '案由'],
+        ['2026-08-01', '（2026）粤0304民初9001号', '不应重复导入的历史已开庭']
+      ]
+    },
+    {
+      name: '保全期限',
+      rows: [
+        ['对方当事人', '管辖法院', '保全起止时间', '保全期限', '保全金额', '案号'],
+        ['丙公司（明确区间）', '福田法院', '2026/01/01-2099/12/20', '一年', '500000', '（2026）粤0304执保888号'],
+        ['戊公司（仅有起算和期限）', '龙华法院', '2026/01/01', '一年', '300000', '（2026）粤0309执保999号'],
+        ['己公司（已撤诉）', '南山法院', '已撤诉', '', '100000', '（2026）粤0305执保111号']
+      ]
+    }
+  ]);
+  fs.writeFileSync(xlsxPath, xlsxBytes);
+  const originalContent = fs.readFileSync(xlsxPath);
+
+  const dryRun = await importBusinessControlDeadlines(xlsxPath, { apply: false });
+  assert.equal(dryRun.createdCount, 2);
+  assert.equal(dryRun.needsSelectionCount, 1);
+  const missingExpiryItem = dryRun.items.find((i) => i.caseName.includes('戊公司'));
+  assert.equal(missingExpiryItem?.action, 'skipped');
+  assert.match(missingExpiryItem?.reason || '', /不推算法定保全期限/);
+  assert.equal(dryRun.items.some((i) => i.caseName.includes('已开庭')), false);
+
+  const overrideTarget = dryRun.items.find((i) => i.needsCaseSelection);
+  assert.ok(overrideTarget);
+  const applied = await importBusinessControlDeadlines(xlsxPath, {
+    apply: true,
+    caseOverrides: { [overrideTarget.recordKey]: overrideCase.profile.caseId }
+  });
+  assert.equal(applied.createdCount, 3);
+  assert.ok(applied.backupPath && fs.existsSync(applied.backupPath));
+  assert.equal(Buffer.compare(fs.readFileSync(xlsxPath), originalContent), 0);
+
+  const presDeadlines = listDeadlines(presCase.profile.caseId);
+  assert.equal(presDeadlines.length, 1);
+  assert.equal(presDeadlines[0].eventType, '保全到期');
+  assert.equal(presDeadlines[0].eventDate, '2099-12-20');
+  assert.deepEqual(presDeadlines[0].remindBeforeDays, [30, 15, 7, 1]);
+  assert.equal(listDeadlines(hearingCase.profile.caseId).length, 1);
+  assert.equal(listDeadlines(overrideCase.profile.caseId).length, 1);
+
+  // Repeat apply must be idempotent
+  const second = await importBusinessControlDeadlines(xlsxPath, {
+    apply: true,
+    caseOverrides: { [overrideTarget.recordKey]: overrideCase.profile.caseId }
+  });
+  assert.equal(second.createdCount, 0);
+  assert.equal(second.existingCount, 3);
 });

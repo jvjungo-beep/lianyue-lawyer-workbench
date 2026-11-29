@@ -1,8 +1,14 @@
 import type {
   ArchiveProposalItem,
+  BusinessControlSourceInfo,
+  BusinessControlSyncResult,
   CaseBusinessCategory,
   CaseDocument,
   CaseFileNode,
+  CaseOcrBatchKind,
+  CaseOcrFileEntry,
+  CaseOcrRunRecord,
+  CaseOcrStatusSummary,
   CaseProfile,
   CaseWorkStatus,
   CaseCommandRoute,
@@ -116,7 +122,64 @@ export const api = {
   deleteCase: (caseId: string) =>
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' }),
   revealCaseFolder: (caseId: string) =>
-    req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}/reveal`, { method: 'POST' }),
+    req<{ ok: boolean; path?: string }>(`/api/cases/${encodeURIComponent(caseId)}/reveal`, { method: 'POST' }),
+  getCaseOcrStatus: (caseId: string) =>
+    req<CaseOcrStatusSummary>(`/api/cases/${encodeURIComponent(caseId)}/ocr/status`),
+  streamCaseIncrementalOcr: async (
+    caseId: string,
+    handlers: {
+      onStatus?: (data: { message: string; totalPending?: number; skippedCount?: number; currentIndex?: number }) => void;
+      onFileStart?: (data: { sourceRelPath: string; outputRelPath: string; batchKind: CaseOcrBatchKind; index: number; total: number }) => void;
+      onFileProgress?: (data: { sourceRelPath: string; message: string }) => void;
+      onFileDone?: (data: { entry: CaseOcrFileEntry; index: number; total: number }) => void;
+      onFileError?: (data: { sourceRelPath: string; error: string; index: number; total: number }) => void;
+      onDone?: (data: { summary: CaseOcrStatusSummary; run: CaseOcrRunRecord | null; message: string }) => void;
+      onError?: (err: string) => void;
+    }
+  ) => {
+    const res = await fetch(`/api/cases/${encodeURIComponent(caseId)}/ocr/run`, {
+      method: 'POST'
+    });
+    if (!res.ok || !res.body) {
+      const txt = await res.text().catch(() => '');
+      let msg = txt;
+      try { const body = JSON.parse(txt); msg = body.message || body.error || txt; } catch { /* plain */ }
+      handlers.onError?.(msg || `HTTP ${res.status}`);
+      return;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n\n');
+      buffer = parts.pop() || '';
+      for (const part of parts) {
+        const lines = part.split('\n');
+        let eventName = 'message';
+        let dataStr = '';
+        for (const line of lines) {
+          if (line.startsWith('event:')) eventName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+        }
+        if (!dataStr) continue;
+        try {
+          const parsed = JSON.parse(dataStr);
+          if (eventName === 'status') handlers.onStatus?.(parsed);
+          else if (eventName === 'file_start') handlers.onFileStart?.(parsed);
+          else if (eventName === 'file_progress') handlers.onFileProgress?.(parsed);
+          else if (eventName === 'file_done') handlers.onFileDone?.(parsed);
+          else if (eventName === 'file_error') handlers.onFileError?.(parsed);
+          else if (eventName === 'done') handlers.onDone?.(parsed);
+          else if (eventName === 'error') handlers.onError?.(parsed.error || parsed.message || 'PDF OCR 转换失败');
+        } catch {
+          // ignore partial json
+        }
+      }
+    }
+  },
   listCaseFiles: (caseId: string) =>
     req<{ files: CaseFileNode[] }>(`/api/cases/${encodeURIComponent(caseId)}/files`),
   registerCaseFile: (caseId: string, relPath: string) =>
@@ -389,7 +452,7 @@ export const api = {
       body: JSON.stringify(payload)
     }),
   completeDeadline: (deadlineId: string, payload: {
-    result: string;
+    result?: string;
     next?: {
       eventType: string;
       title: string;
@@ -408,6 +471,20 @@ export const api = {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   }),
+  listBusinessControlSources: () =>
+    req<{ sources: BusinessControlSourceInfo[] }>('/api/sync/business-control/sources'),
+  previewBusinessControlSync: (payload: { sourcePath: string; caseOverrides?: Record<string, string>; includePast?: boolean }) =>
+    req<BusinessControlSyncResult>('/api/sync/business-control/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+  applyBusinessControlSync: (payload: { sourcePath: string; caseOverrides?: Record<string, string>; includePast?: boolean }) =>
+    req<BusinessControlSyncResult>('/api/sync/business-control/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
   listTasks: (caseId?: string) => req<{ tasks: TaskRunRecord[] }>(`/api/tasks${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`),
 
   // AI Local Case Scanner (pure AI hierarchy & 4-category recognition)

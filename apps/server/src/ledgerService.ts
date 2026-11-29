@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { closeAllCaseWatchers, watchCaseDirectory } from './caseManager.js';
+import { closeAllCaseWatchers } from './caseManager.js';
 import { closeDb, getDb, listCases } from './db.js';
 import { runtimeConfig, updateRuntimeSettings, WORKSPACE_ROOT } from './config.js';
 import { flushLedgerRefresh, getDashboardData, listDeadlines } from './workflowService.js';
@@ -152,7 +152,6 @@ export async function initializeLedger(requestedRoot?: string): Promise<{ rootPa
   }
   if (!fs.existsSync(path.join(target, '_工作台摘要.md'))) atomicWrite(path.join(target, '_工作台摘要.md'), '# 律师工作台摘要\n');
   syncLedgerFiles();
-  for (const item of listCases()) watchCaseDirectory(item.id, item.rootPath);
   appendSyncLog(migrated ? 'ledger_migrated' : 'ledger_initialized', { targetRoot: target, backupPath });
   return { rootPath: target, migrated, backupPath, caseCount: listCases().length, deadlineCount: listDeadlines().length };
 }

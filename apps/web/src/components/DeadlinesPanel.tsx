@@ -22,6 +22,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
   const [resultDrafts, setResultDrafts] = useState<Record<string, string>>({});
   const [nextDrafts, setNextDrafts] = useState<Record<string, { eventDate: string; title: string }>>({});
   const [expandedActionId, setExpandedActionId] = useState<string | null>(null);
+  const [completingId, setCompletingId] = useState<string | null>(null);
   const [move, setMove] = useState<{ id: string; date: string; time: string; expected: string }>();
 
   const load = async () => {
@@ -107,9 +108,11 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
   };
 
   const complete = async (deadline: DeadlineRecord) => {
+    if (completingId) return;
     const result = (resultDrafts[deadline.id] || '').trim();
     const nextDraft = nextDrafts[deadline.id];
     const isPreservation = /保全|续封/.test(deadline.eventType);
+    setCompletingId(deadline.id);
     try {
       await api.completeDeadline(deadline.id, {
         result,
@@ -130,6 +133,8 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
       onNotify(result ? '已记录备注并办结该事项' : '事项已办结');
     } catch (err) {
       onNotify(`办结失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCompletingId(null);
     }
   };
 
@@ -206,11 +211,12 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
                     )}
                     <button
                       type="button"
+                      disabled={completingId === d.id}
                       onClick={() => void complete(d)}
                       title="直接办结（无需填写具体情况）"
-                      className="flex items-center gap-1 rounded brand-primary px-2.5 py-1 text-[11px] text-white cursor-pointer"
+                      className="flex items-center gap-1 rounded brand-primary px-2.5 py-1 text-[11px] text-white cursor-pointer disabled:opacity-60"
                     >
-                      <Check className="w-3 h-3" />办结
+                      <Check className="w-3 h-3" />{completingId === d.id ? '办结中…' : '办结'}
                     </button>
                     <button
                       type="button"
@@ -308,8 +314,13 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
                     >
                       取消节点
                     </button>
-                    <button onClick={() => void complete(d)} className="px-3 py-1.5 rounded brand-primary text-white text-xs flex items-center gap-1 cursor-pointer">
-                      <Check className="w-3.5 h-3.5" />保存并办结
+                    <button
+                      type="button"
+                      disabled={completingId === d.id}
+                      onClick={() => void complete(d)}
+                      className="px-3 py-1.5 rounded brand-primary text-white text-xs flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                    >
+                      <Check className="w-3.5 h-3.5" />{completingId === d.id ? '办结中…' : '保存并办结'}
                     </button>
                   </div>
                 </div>

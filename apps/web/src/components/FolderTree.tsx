@@ -14,11 +14,13 @@ import {
   Pencil,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   X
 } from 'lucide-react';
 import { INBOX_FOLDER_PATH, type CaseDocument, type CaseFileNode, type LitigationTemplateKey } from '@litigation/shared';
 import { api } from '../api';
+import { CaseOcrModal } from './CaseOcrModal';
 
 interface FolderTreeProps {
   caseId: string;
@@ -80,7 +82,18 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   const [creatingUnder, setCreatingUnder] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingBusy, setCreatingBusy] = useState(false);
+  const [ocrOpen, setOcrOpen] = useState(false);
+  const [ocrPendingCount, setOcrPendingCount] = useState<number>(0);
   const [error, setError] = useState('');
+
+  const refreshOcrCount = useCallback(async () => {
+    try {
+      const ocr = await api.getCaseOcrStatus(caseId);
+      setOcrPendingCount(ocr.pendingCount);
+    } catch {
+      setOcrPendingCount(0);
+    }
+  }, [caseId]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -93,12 +106,13 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         result.files.forEach((node) => next.add(node.relPath));
         return next;
       });
+      void refreshOcrCount();
     } catch (err) {
       setError(`真实目录读取失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setLoading(false);
     }
-  }, [caseId]);
+  }, [caseId, refreshOcrCount]);
 
   useEffect(() => {
     setCreatingUnder(null);
@@ -301,24 +315,38 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
       <div className="folder-sidebar-header shrink-0 border-b border-[#e4e7ec] px-4 py-4">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[13px] font-semibold text-[#17243a]">案卷目录</span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => {
                 setCreatingUnder('');
                 setNewFolderName('');
               }}
-              className="flex items-center gap-1 rounded-md border border-[#d7dde7] bg-white px-2 py-1.5 text-[10px] font-medium text-[#334c6d] hover:border-[#a61e3c] hover:text-[#a61e3c] cursor-pointer"
+              className="flex items-center gap-1 rounded-md border border-[#d7dde7] bg-white px-2 py-1 text-[10px] font-medium text-[#334c6d] hover:border-[#a61e3c] hover:text-[#a61e3c] cursor-pointer"
               title="在当前案件根目录下新建子文件夹"
             >
               <FolderPlus className="h-3 w-3" />新建
             </button>
-            <button onClick={onRevealCaseFolder} className="flex items-center gap-1 rounded-md border border-[#d7dde7] bg-white px-2 py-1.5 text-[10px] font-medium text-[#334c6d] hover:border-[#a61e3c] hover:text-[#a61e3c] cursor-pointer" title="在访达中打开当前案件文件夹">
+            <button onClick={onRevealCaseFolder} className="flex items-center gap-1 rounded-md border border-[#d7dde7] bg-white px-2 py-1 text-[10px] font-medium text-[#334c6d] hover:border-[#a61e3c] hover:text-[#a61e3c] cursor-pointer" title="在访达中打开当前案件文件夹">
               <FolderOpen className="h-3 w-3" />打开文件夹
             </button>
           </div>
         </div>
-        <div className="mt-1 font-mono text-[10px] text-slate-400">共 {totalRealFiles} 份文件</div>
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <div className="font-mono text-[10px] text-slate-400">共 {totalRealFiles} 份文件</div>
+          <button
+            type="button"
+            onClick={() => setOcrOpen(true)}
+            className="flex items-center gap-1 rounded-md border border-[#e3cad2] bg-[#fff8fa] px-2 py-1 text-[10px] font-medium text-[#9f1e3a] hover:bg-[#f9edf0] cursor-pointer"
+            title="调用 MinerU 远程 OCR 将本案 PDF 增量转为 Markdown（结果存放在 OCR_Markdown 子目录并记录日志）"
+          >
+            <Sparkles className="h-3 w-3" />
+            <span>PDF转MD</span>
+            {ocrPendingCount > 0 && (
+              <span className="rounded-full bg-[#a61e3c] px-1.5 py-0.2 text-[9px] text-white">{ocrPendingCount}</span>
+            )}
+          </button>
+        </div>
         <div className="relative mt-3">
           <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8391a7]" />
           <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索真实目录和文件" aria-label="搜索真实目录和文件" className="folder-search h-9 w-full rounded-md pl-8 pr-3 text-[11px] focus:outline-none" />
@@ -358,6 +386,13 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         <HardDrive className="h-3 w-3 shrink-0 text-[#8795a8]" />
         <span className="truncate font-mono" title={rootPath}>{rootPath.split('/').slice(-2).join('/')}</span>
       </div>
+      <CaseOcrModal
+        open={ocrOpen}
+        caseId={caseId}
+        onClose={() => setOcrOpen(false)}
+        onCompleted={() => refresh()}
+        onOpenLogPreview={(logRelPath) => registerAndPreview(logRelPath)}
+      />
     </aside>
   );
 };

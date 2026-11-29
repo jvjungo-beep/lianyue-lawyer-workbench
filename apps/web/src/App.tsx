@@ -521,7 +521,11 @@ export const App: React.FC = () => {
                 throw err;
               }
             }}
-            onRevealCaseFolder={() => api.revealCaseFolder(currentCaseId).catch((err) => notify(`打开案件文件夹失败：${err instanceof Error ? err.message : String(err)}`))}
+            onRevealCaseFolder={() =>
+              api.revealCaseFolder(currentCaseId)
+                .then(() => notify('已在访达中打开案件文件夹'))
+                .catch((err) => notify(`打开案件文件夹失败：${err instanceof Error ? err.message : String(err)}`))
+            }
           />
 
           <div className="flex-1 flex flex-col min-w-0 min-h-0">

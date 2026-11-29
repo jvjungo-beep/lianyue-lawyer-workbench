@@ -7,7 +7,18 @@ import path from 'node:path';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-files-status-'));
 process.env.CASE_STORAGE_ROOT = root;
 
-const { createNewCase, closeAllCaseWatchers, assertValidTargetFolder, updateCaseProfile, registerExistingCaseFolder, reconcileCaseFolders } = await import('../caseManager.js');
+const {
+  createNewCase,
+  closeAllCaseWatchers,
+  assertValidTargetFolder,
+  getActiveWatcherCount,
+  MAX_ACTIVE_CASE_WATCHERS,
+  openFileInLocalApp,
+  updateCaseProfile,
+  registerExistingCaseFolder,
+  reconcileCaseFolders,
+  watchCaseDirectory
+} = await import('../caseManager.js');
 const { listCaseFileTree } = await import('../caseFiles.js');
 const { updateCaseWorkStatus } = await import('../caseStatus.js');
 const { getCaseRow, listCases } = await import('../db.js');
@@ -107,4 +118,21 @@ test('reconcileCaseFolders 清理已删除或移走的本地目录并保护未�
   assert.equal(reconciled.unmountedSkipped, 1);
   assert.equal(getCaseRow(registeredDeleted.profile.caseId), null);
   assert.ok(getCaseRow('case_unmounted_1'));
+
+  await assert.rejects(
+    () => openFileInLocalApp(path.join(root, 'definitely-missing-folder'), false),
+    /文件夹或文件不存在/
+  );
+});
+
+test('watchCaseDirectory 采用 LRU 上限回收，避免大量案件占满 FD 触发 spawn EBADF', () => {
+  const dirs: string[] = [];
+  for (let i = 0; i < MAX_ACTIVE_CASE_WATCHERS + 6; i++) {
+    const dir = path.join(root, `lru-watch-${i}`);
+    fs.mkdirSync(dir, { recursive: true });
+    dirs.push(dir);
+    watchCaseDirectory(`lru_case_${i}`, dir);
+  }
+  assert.ok(getActiveWatcherCount() <= MAX_ACTIVE_CASE_WATCHERS);
+  assert.equal(getActiveWatcherCount(), MAX_ACTIVE_CASE_WATCHERS);
 });
