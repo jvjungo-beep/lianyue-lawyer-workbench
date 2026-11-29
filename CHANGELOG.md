@@ -6,6 +6,14 @@
 
 ---
 
+## v0.45（2026-11-29）— 修复访达打开与免填办结、本案 PDF 增量 MinerU 转 MD 及总控排期同步
+* 交接文档：[HANDOVER_v0.45.md](docs/handover/HANDOVER_v0.45.md) | 对应标签：`v0.45`
+* **根治「打开文件夹」报错（`spawn EBADF`）**：定位到启动时全量监听 942 个案件目录导致打开 11,088 个 FD 触发 macOS Node.js `spawn EBADF`；改为打开具体案件时按需挂载并在 `caseManager` 实施 LRU 限流（上限 24，进程 FD 降至 494），同时加固 `/usr/bin/open -a Finder` + `osascript` 双重唤起。
+* **空内容一键办结加固与生效**：统一本地与共享节点空备注办结逻辑、增加前端防连点状态，并重启本机 3090 服务替换旧版进程，不填内容直接点「办结」与选填备注保存均实测可用。
+* **本案 PDF 增量 MinerU OCR 转 Markdown**：在左侧案卷目录头部新增 `PDF转MD` 入口与 `CaseOcrModal`，严格复用 `parsePdfWithMineru()` 串行队列，输出存至独立子文件夹 `OCR_Markdown/`，通过 SHA-256 与清单增量比对跳过已识别 PDF，不生成重复 `.md`，并持久化 `_OCR识别日志.md` 记录初次与后续新增批次。
+* **业务总控开庭 / 保全排期同步（「未来 30 天」恢复）**：扩展 `businessControlImport` 支持自动发现并只读解析 `.json` / `.xlsx` / `.csv` 开庭与财产保全表格（严格不推算法定保全期限、写入前 `VACUUM INTO` 备份、多案支持前端人工下拉消歧），并新增 `BusinessControlSyncModal` 同步工作台行程。
+* **验证**：全仓 4 包编译通过，服务端 **81 / 81**、Web **3 / 3** 自动化测试全通过；本机 3090 `/reveal`（200 OK）、`/dashboard`（未来 30 天 2 条）与 `/ocr/status`（32 份 PDF）实测通过。
+
 ## v0.44（2026-11-29）— 首页重新扫描核对、筛选交互与 7 项 Bug 修复
 * 交接文档：[HANDOVER_v0.44.md](docs/handover/HANDOVER_v0.44.md) | 对应标签：`v0.44`
 * **首页「重新扫描」清理失效目录**：新增 `POST /api/cases/reconcile`，点击首页「重新扫描」自动清理本地已删除/移走的失效案件索引（同时保护未挂载 `/Volumes` 外置盘案件不被误删），并支持一键继续扫描新目录。
