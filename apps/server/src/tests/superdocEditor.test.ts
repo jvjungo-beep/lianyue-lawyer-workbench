@@ -1,0 +1,61 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Document, Header, Packer, Paragraph, Table, TableCell, TableRow, TextRun } from 'docx';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-superdoc-'));
+process.env.CASE_STORAGE_ROOT = root;
+
+const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const { registerCaseFile } = await import('../wordEditor.js');
+const { saveSuperDocFile, serveSuperDocFile } = await import('../superdocEditor.js');
+const { getDocumentPages } = await import('../db.js');
+
+after(async () => {
+  await closeAllCaseWatchers();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('SuperDoc 保存先备份再回写并保留页眉、表格和正文索引', async () => {
+  const created = createNewCase({ caseName: '轻量 Word 测试案' });
+  const dir = path.join(created.rootPath, '07_客户补充材料');
+  fs.mkdirSync(dir, { recursive: true });
+  const initial = new Document({ sections: [{ properties: {}, children: [new Paragraph({ children: [new TextRun('初始条款')] })] }] });
+  fs.writeFileSync(path.join(dir, '测试.docx'), await Packer.toBuffer(initial));
+  const { document: doc } = await registerCaseFile(created.profile.caseId, '07_客户补充材料/测试.docx');
+  assert.equal((await serveSuperDocFile(doc.id)).sourcePath.endsWith('.docx'), true);
+
+  const edited = new Document({
+    sections: [{
+      properties: {},
+      headers: { default: new Header({ children: [new Paragraph('保留页眉')] }) },
+      children: [
+        new Paragraph({ children: [new TextRun({ text: '轻量编辑后的条款', bold: true })] }),
+        new Table({ rows: [new TableRow({ children: [new TableCell({ children: [new Paragraph('保留表格')] })] })] })
+      ]
+    }]
+  });
+  const result = await saveSuperDocFile(doc.id, await Packer.toBuffer(edited));
+  assert.equal(fs.existsSync(result.backupPath), true);
+  const indexedText = getDocumentPages(doc.id).map((page) => page.text).join('\n');
+  assert.match(indexedText, /轻量编辑后的条款/);
+  assert.match(indexedText, /保留表格/);
+  const xml = fs.readFileSync(path.join(dir, '测试.docx'));
+  assert.equal(xml[0] === 0x50 && xml[1] === 0x4b, true);
+  assert.equal(result.document.sha256 === doc.sha256, false);
+});
+
+test('SuperDoc 非 DOCX 内容不得覆盖原件', async () => {
+  const created = createNewCase({ caseName: '轻量 Word 防错测试案' });
+  const dir = path.join(created.rootPath, '07_客户补充材料');
+  fs.mkdirSync(dir, { recursive: true });
+  const initial = new Document({ sections: [{ properties: {}, children: [new Paragraph('不得覆盖')] }] });
+  const sourcePath = path.join(dir, '测试.docx');
+  fs.writeFileSync(sourcePath, await Packer.toBuffer(initial));
+  const { document: doc } = await registerCaseFile(created.profile.caseId, '07_客户补充材料/测试.docx');
+  const before = fs.readFileSync(sourcePath);
+  await assert.rejects(saveSuperDocFile(doc.id, Buffer.from('not-a-docx')), /有效的 DOCX/);
+  assert.deepEqual(fs.readFileSync(sourcePath), before);
+});

@@ -1,0 +1,15 @@
+/* SuperDoc's flex layer otherwise keeps growing with the page's intrinsic width. */
+.superdoc-editor-shell .superdoc__layers {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.superdoc-editor-shell .superdoc__document {
+  width: 100%;
+  min-width: 0;
+}
+
+.superdoc-editor-shell .superdoc__sub-document {
+  min-width: 0;
+  max-width: 100%;
+}

@@ -71,7 +71,7 @@ import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import { listCaseFileTree, openCaseFileLocally } from './caseFiles.js';
 import { updateCaseWorkStatus } from './caseStatus.js';
 import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor.js';
-import { buildOnlyOfficeEditorConfig, buildOnlyOfficeEditorHtml, handleOnlyOfficeCallback, serveOnlyOfficeFile } from './onlyofficeEditor.js';
+import { saveSuperDocFile, serveSuperDocFile } from './superdocEditor.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
 import { analyzeIntakeFiles, clearIntakeItems, commitIntakeAssignments, discardIntakeItem, type IntakeCommitAssignment } from './intakeEngine.js';
 import { testMineruConnection } from './mineruClient.js';
@@ -117,6 +117,9 @@ export async function createApp() {
   }
 
   const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024 });
+  app.addContentTypeParser('application/vnd.openxmlformats-officedocument.wordprocessingml.document', { parseAs: 'buffer' }, (_req, body, done) => {
+    done(null, body);
+  });
   app.addHook('onClose', async () => {
     await closeAllCaseWatchers();
   });
@@ -661,27 +664,17 @@ export async function createApp() {
     return saveWordContent(req.params.docId, req.body.text);
   });
 
-  app.get<{ Querystring: { docId?: string } }>('/onlyoffice/editor', async (req, reply) => {
-    const docId = String(req.query.docId || '').trim();
-    if (!docId) return reply.code(400).send({ error: '缺少文档 ID' });
-    reply.header('Content-Type', 'text/html; charset=utf-8');
-    reply.header('Cache-Control', 'no-store');
-    return buildOnlyOfficeEditorHtml(docId);
-  });
-
-  app.get<{ Params: { docId: string } }>('/api/documents/:docId/onlyoffice-config', async (req) => {
-    return buildOnlyOfficeEditorConfig(req.params.docId);
-  });
-
-  app.get<{ Params: { docId: string } }>('/api/documents/:docId/onlyoffice-file', async (req, reply) => {
-    const { sourcePath } = await serveOnlyOfficeFile(req.params.docId);
+  app.get<{ Params: { docId: string } }>('/api/documents/:docId/superdoc-file', async (req, reply) => {
+    const { sourcePath } = await serveSuperDocFile(req.params.docId);
     reply.header('Content-Type', MIME_BY_EXT['.docx']);
     reply.header('Content-Disposition', 'inline');
+    reply.header('Cache-Control', 'no-store');
     return reply.send(fs.createReadStream(sourcePath));
   });
 
-  app.post<{ Params: { docId: string }; Body: { status?: number; url?: string; error?: string; message?: string } }>('/api/documents/:docId/onlyoffice-callback', async (req) => {
-    return handleOnlyOfficeCallback(req.params.docId, req.body || {});
+  app.put<{ Params: { docId: string } }>('/api/documents/:docId/superdoc-file', async (req, reply) => {
+    if (!Buffer.isBuffer(req.body)) return reply.code(400).send({ error: '请求正文必须是 DOCX 文件' });
+    return saveSuperDocFile(req.params.docId, req.body);
   });
 
   // Export 《证据清单》 .docx

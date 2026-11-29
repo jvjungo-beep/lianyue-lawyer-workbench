@@ -7,7 +7,6 @@
     "dev": "node scripts/dev.mjs",
     "build": "pnpm --filter @litigation/shared build && pnpm --filter @litigation/legal-mcp build && pnpm --filter @litigation/server build && pnpm --filter @litigation/web build",
     "start": "pnpm --filter @litigation/server start",
-    "test": "pnpm --filter @litigation/server test",
-    "onlyoffice:start": "bash scripts/start_onlyoffice.sh"
+    "test": "pnpm --filter @litigation/server test"
   }
 }

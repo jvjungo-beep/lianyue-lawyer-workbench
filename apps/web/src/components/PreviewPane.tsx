@@ -18,6 +18,8 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { CaseDocument, DocumentPage } from '@litigation/shared';
 import { api } from '../api';
 
+const SuperDocEditor = React.lazy(() => import('./SuperDocEditor'));
+
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 interface PreviewPaneProps {
@@ -376,7 +378,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               title="选择文件打开方式"
             >
               <option value="preview">在右侧预览区打开</option>
-              {isDocx && <option value="office">完整 Word 实时编辑器</option>}
+              {isDocx && <option value="office">轻量 Word 格式微调</option>}
               {isDocx && <option value="editor">正文级编辑</option>}
               <option value="local">{isDocx ? '用 WPS / Word 打开' : '用默认应用打开'}</option>
               <option value="folder">在文件夹中打开</option>
@@ -447,11 +449,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       {/* Preview Body */}
       <div className={`flex-1 min-h-0 ${viewMode === 'office' ? 'overflow-hidden bg-white' : 'overflow-auto thin-scroll bg-[#edf0f4] p-4'}`}>
         {viewMode === 'office' ? (
-          <iframe
-            src={api.onlyofficeEditorUrl(doc.id)}
-            title="ONLYOFFICE 实时 Word 编辑器"
-            className="h-full w-full border-0 bg-white"
-          />
+          <React.Suspense fallback={<div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />正在加载轻量编辑器…</div>}>
+            <SuperDocEditor doc={doc} onSaved={onReparseDone} onNotify={onNotify} />
+          </React.Suspense>
         ) : viewMode === 'word' ? (
           <div className="max-w-3xl mx-auto rounded-lg bg-white border border-slate-200 p-4 space-y-3 shadow-xs">
             <div className="flex items-center justify-between text-xs">

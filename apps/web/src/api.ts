@@ -125,7 +125,13 @@ export const api = {
     req<{ document: CaseDocument; pages: DocumentPage[] }>(`/api/documents/${encodeURIComponent(docId)}/pages`),
   getWordContent: (docId: string) =>
     req<{ text: string; formatNotice: string }>(`/api/documents/${encodeURIComponent(docId)}/word-content`),
-  onlyofficeEditorUrl: (docId: string) => `/onlyoffice/editor?docId=${encodeURIComponent(docId)}`,
+  superdocFileUrl: (docId: string) => `/api/documents/${encodeURIComponent(docId)}/superdoc-file`,
+  saveSuperDocFile: (docId: string, file: Blob) =>
+    req<{ document: CaseDocument; pages: DocumentPage[]; backupPath: string }>(`/api/documents/${encodeURIComponent(docId)}/superdoc-file`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+      body: file
+    }),
   saveWordContent: (docId: string, text: string) =>
     req<{ document: CaseDocument; pages: DocumentPage[]; backupPath: string; formatNotice: string }>(`/api/documents/${encodeURIComponent(docId)}/word-content`, {
       method: 'PUT',
