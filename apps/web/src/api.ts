@@ -125,6 +125,7 @@ export const api = {
     req<{ document: CaseDocument; pages: DocumentPage[] }>(`/api/documents/${encodeURIComponent(docId)}/pages`),
   getWordContent: (docId: string) =>
     req<{ text: string; formatNotice: string }>(`/api/documents/${encodeURIComponent(docId)}/word-content`),
+  onlyofficeEditorUrl: (docId: string) => `/onlyoffice/editor?docId=${encodeURIComponent(docId)}`,
   saveWordContent: (docId: string, text: string) =>
     req<{ document: CaseDocument; pages: DocumentPage[]; backupPath: string; formatNotice: string }>(`/api/documents/${encodeURIComponent(docId)}/word-content`, {
       method: 'PUT',

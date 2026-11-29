@@ -71,6 +71,7 @@ import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import { listCaseFileTree, openCaseFileLocally } from './caseFiles.js';
 import { updateCaseWorkStatus } from './caseStatus.js';
 import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor.js';
+import { buildOnlyOfficeEditorConfig, buildOnlyOfficeEditorHtml, handleOnlyOfficeCallback, serveOnlyOfficeFile } from './onlyofficeEditor.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
 import { analyzeIntakeFiles, clearIntakeItems, commitIntakeAssignments, discardIntakeItem, type IntakeCommitAssignment } from './intakeEngine.js';
 import { testMineruConnection } from './mineruClient.js';
@@ -658,6 +659,29 @@ export async function createApp() {
   app.put<{ Params: { docId: string }; Body: { text?: string } }>('/api/documents/:docId/word-content', async (req, reply) => {
     if (typeof req.body?.text !== 'string') return reply.code(400).send({ error: '缺少 Word 正文' });
     return saveWordContent(req.params.docId, req.body.text);
+  });
+
+  app.get<{ Querystring: { docId?: string } }>('/onlyoffice/editor', async (req, reply) => {
+    const docId = String(req.query.docId || '').trim();
+    if (!docId) return reply.code(400).send({ error: '缺少文档 ID' });
+    reply.header('Content-Type', 'text/html; charset=utf-8');
+    reply.header('Cache-Control', 'no-store');
+    return buildOnlyOfficeEditorHtml(docId);
+  });
+
+  app.get<{ Params: { docId: string } }>('/api/documents/:docId/onlyoffice-config', async (req) => {
+    return buildOnlyOfficeEditorConfig(req.params.docId);
+  });
+
+  app.get<{ Params: { docId: string } }>('/api/documents/:docId/onlyoffice-file', async (req, reply) => {
+    const { sourcePath } = await serveOnlyOfficeFile(req.params.docId);
+    reply.header('Content-Type', MIME_BY_EXT['.docx']);
+    reply.header('Content-Disposition', 'inline');
+    return reply.send(fs.createReadStream(sourcePath));
+  });
+
+  app.post<{ Params: { docId: string }; Body: { status?: number; url?: string; error?: string; message?: string } }>('/api/documents/:docId/onlyoffice-callback', async (req) => {
+    return handleOnlyOfficeCallback(req.params.docId, req.body || {});
   });
 
   // Export 《证据清单》 .docx

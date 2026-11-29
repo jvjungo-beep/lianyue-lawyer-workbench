@@ -39,8 +39,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   onReparseDone,
   onNotify
 }) => {
-  const [viewMode, setViewMode] = useState<'native' | 'ocr' | 'word'>('native');
-  const [openAction, setOpenAction] = useState<'preview' | 'editor' | 'local' | 'folder'>('preview');
+  const [viewMode, setViewMode] = useState<'native' | 'ocr' | 'word' | 'office'>('native');
+  const [openAction, setOpenAction] = useState<'preview' | 'editor' | 'office' | 'local' | 'folder'>('preview');
   const [wordDraft, setWordDraft] = useState('');
   const [wordNotice, setWordNotice] = useState('');
   const [loadingWord, setLoadingWord] = useState(false);
@@ -258,12 +258,20 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     }
   };
 
-  const handleOpenAction = async (action: 'preview' | 'editor' | 'local' | 'folder') => {
+  const handleViewModeChange = (mode: 'native' | 'ocr' | 'word' | 'office') => {
+    if (viewMode === 'office' && mode !== 'office' && doc) void handleForceReparse(false);
+    setViewMode(mode);
+    setOpenAction(mode === 'office' ? 'office' : mode === 'word' ? 'editor' : 'preview');
+  };
+
+  const handleOpenAction = async (action: 'preview' | 'editor' | 'office' | 'local' | 'folder') => {
     setOpenAction(action);
-    if (action === 'editor') {
-      setViewMode('word');
+    if (action === 'office') {
+      handleViewModeChange('office');
+    } else if (action === 'editor') {
+      handleViewModeChange('word');
     } else if (action === 'preview') {
-      setViewMode('native');
+      handleViewModeChange('native');
     } else if (action === 'local') {
       await handleOpenLocalWord();
     } else if (action === 'folder' && doc) {
@@ -363,12 +371,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             <select
               aria-label="打开方式"
               value={openAction}
-              onChange={(event) => void handleOpenAction(event.target.value as 'preview' | 'editor' | 'local' | 'folder')}
+              onChange={(event) => void handleOpenAction(event.target.value as 'preview' | 'editor' | 'office' | 'local' | 'folder')}
               className="btn-navy px-2.5 py-1.5 text-[11px] font-medium cursor-pointer"
               title="选择文件打开方式"
             >
               <option value="preview">在右侧预览区打开</option>
-              {isDocx && <option value="editor">编辑 Word</option>}
+              {isDocx && <option value="office">完整 Word 实时编辑器</option>}
+              {isDocx && <option value="editor">正文级编辑</option>}
               <option value="local">{isDocx ? '用 WPS / Word 打开' : '用默认应用打开'}</option>
               <option value="folder">在文件夹中打开</option>
             </select>
@@ -381,7 +390,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           </span>
           <div className="flex items-center gap-1 shrink-0">
             <button
-              onClick={() => setViewMode('native')}
+              onClick={() => handleViewModeChange('native')}
               className={`px-2 py-0.5 rounded border cursor-pointer ${
                 viewMode === 'native'
                   ? 'bg-slate-900 text-white border-slate-900'
@@ -391,7 +400,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               原件预览
             </button>
             <button
-              onClick={() => setViewMode('ocr')}
+              onClick={() => handleViewModeChange('ocr')}
               className={`px-2 py-0.5 rounded border cursor-pointer ${
                 viewMode === 'ocr'
                   ? 'bg-slate-900 text-white border-slate-900'
@@ -402,9 +411,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             </button>
             {isDocx && (
               <button
-                onClick={() => setViewMode('word')}
+                onClick={() => handleViewModeChange('office')}
                 className={`px-2 py-0.5 rounded border cursor-pointer ${
-                  viewMode === 'word'
+                  viewMode === 'office'
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                 }`}
@@ -415,7 +424,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           </div>
         </div>
 
-        {doc.visualNotes && (
+        {doc.visualNotes && viewMode !== 'office' && (
           <div className="px-2 py-1 rounded bg-stone-50 border border-slate-200/80 text-[11px] text-slate-600 truncate" title={doc.visualNotes}>
             解析备注：{doc.visualNotes}
           </div>
@@ -436,8 +445,14 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       </div>
 
       {/* Preview Body */}
-      <div className="flex-1 overflow-auto thin-scroll bg-[#edf0f4] p-4">
-        {viewMode === 'word' ? (
+      <div className={`flex-1 min-h-0 ${viewMode === 'office' ? 'overflow-hidden bg-white' : 'overflow-auto thin-scroll bg-[#edf0f4] p-4'}`}>
+        {viewMode === 'office' ? (
+          <iframe
+            src={api.onlyofficeEditorUrl(doc.id)}
+            title="ONLYOFFICE 实时 Word 编辑器"
+            className="h-full w-full border-0 bg-white"
+          />
+        ) : viewMode === 'word' ? (
           <div className="max-w-3xl mx-auto rounded-lg bg-white border border-slate-200 p-4 space-y-3 shadow-xs">
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-slate-800">编辑 Word 正文</span>
@@ -570,7 +585,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       </div>
 
       {/* Preview Footer: Page Controls & Zoom */}
-      <div className="px-3 py-2 border-t border-slate-200 bg-white flex items-center justify-between text-xs text-slate-600 shrink-0">
+      {viewMode !== 'office' && <div className="px-3 py-2 border-t border-slate-200 bg-white flex items-center justify-between text-xs text-slate-600 shrink-0">
         <div className="flex items-center gap-1.5">
           <button
             disabled={targetPage <= 1}
@@ -617,7 +632,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             </button>
           </div>
         )}
-      </div>
+      </div>}
     </section>
   );
 };
