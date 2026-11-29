@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.39`** · 累计迭代：**39 个版本**（`v0.1` → `v0.39`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.40`** · 累计迭代：**40 个版本**（`v0.1` → `v0.40`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| **v0.40（待发布）** | 2026-11-29 | 修复预览重复启动后端导致的端口冲突，7100 与正式 3090 服务共存 | [HANDOVER_v0.40.md](docs/handover/HANDOVER_v0.40.md) |
 | **v0.39（待发布）** | 2026-11-29 | 本地台账初始化与安全迁移、案件索引与摘要、保全提醒和续封派生、今日与案件总览减法 | [HANDOVER_v0.39.md](docs/handover/HANDOVER_v0.39.md) |
 | **v0.38（待发布）** | 2026-11-29 | 业务总控 3 条开庭节点去重同步，目录／案号匹配、现有卷宗登记与改期更新 | [HANDOVER_v0.38.md](docs/handover/HANDOVER_v0.38.md) |
 | **v0.37（待发布）** | 2026-11-29 | 右栏纯预览＋轻量编辑，取消预览视觉识读，支持 DOCX／DOC／MD／TXT 编辑备份 | [HANDOVER_v0.37.md](docs/handover/HANDOVER_v0.37.md) |
