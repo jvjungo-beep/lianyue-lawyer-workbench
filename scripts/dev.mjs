@@ -5,10 +5,10 @@ const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 const children = [];
 let stopping = false;
 
-function launch(args) {
+function launch(args, env = process.env) {
   const child = spawn(pnpm, args, {
     cwd: process.cwd(),
-    env: process.env,
+    env,
     stdio: 'inherit'
   });
   children.push(child);
@@ -37,7 +37,28 @@ function stop(code = 0) {
 process.on('SIGINT', () => stop(0));
 process.on('SIGTERM', () => stop(0));
 
-launch(['--filter', '@litigation/server', 'dev']);
+const backendPort = Number(process.env.DEV_BACKEND_PORT || 3090);
+const backendOrigin = `http://127.0.0.1:${backendPort}`;
+
+async function hasHealthyBackend() {
+  try {
+    const response = await fetch(`${backendOrigin}/api/health`, { signal: AbortSignal.timeout(1500) });
+    if (!response.ok) return false;
+    const health = await response.json();
+    return health.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+if (await hasHealthyBackend()) {
+  console.log(`[dev] 复用已运行的后端 ${backendOrigin}，不重复启动`);
+} else {
+  launch(
+    ['--filter', '@litigation/server', 'dev'],
+    { ...process.env, PORT: String(backendPort) }
+  );
+}
 const web = launch(['--filter', '@litigation/web', 'exec', 'vite', ...forwardedArgs]);
 
 for (const child of children) {
