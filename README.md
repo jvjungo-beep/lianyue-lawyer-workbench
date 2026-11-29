@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.28`** · 累计迭代：**28 个版本**（`v0.1` → `v0.28`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.29`** · 累计迭代：**29 个版本**（`v0.1` → `v0.29`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| **v0.29（待发布）** | 2026-11-29 | Word 右侧预览与 DOCX 正文编辑备份回写，误收录软排除与恢复 | [HANDOVER_v0.29.md](docs/handover/HANDOVER_v0.29.md) |
 | **v0.28（待发布）** | 2026-11-28 | 真实文件管理器、概况编辑同步摘要、三态与归档目录移动、三行输入及＋图片上传 | [HANDOVER_v0.28.md](docs/handover/HANDOVER_v0.28.md) |
 | **v0.27（待发布）** | 2026-11-28 | 材料与待复核数字可点击，四类案件卡片与承办人筛选，复用总控 canonical 承办律师 | [HANDOVER_v0.27.md](docs/handover/HANDOVER_v0.27.md) |
 | **v0.26（待发布）** | 2026-11-28 | 案卷目录顶部打开文件夹、概况自动提取且不覆盖人工字段、概况输入框置底、新环境模型默认配置修复 | [HANDOVER_v0.26.md](docs/handover/HANDOVER_v0.26.md) |
