@@ -72,6 +72,7 @@ import { listCaseFileTree, openCaseFileLocally } from './caseFiles.js';
 import { updateCaseWorkStatus } from './caseStatus.js';
 import { setCaseExcluded } from './caseExclusion.js';
 import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor.js';
+import { readTextContent, saveTextContent } from './textEditor.js';
 import { saveSuperDocFile, serveSuperDocFile } from './superdocEditor.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
 import { analyzeIntakeFiles, clearIntakeItems, commitIntakeAssignments, discardIntakeItem, type IntakeCommitAssignment } from './intakeEngine.js';
@@ -220,10 +221,10 @@ export async function createApp() {
     return { files: listCaseFileTree(req.params.caseId) };
   });
 
-  app.post<{ Params: { caseId: string }; Body: { relPath?: string } }>('/api/cases/:caseId/register-file', async (req, reply) => {
+  app.post<{ Params: { caseId: string }; Body: { relPath?: string; previewOnly?: boolean } }>('/api/cases/:caseId/register-file', async (req, reply) => {
     const relPath = String(req.body?.relPath || '').trim();
     if (!relPath) return reply.code(400).send({ error: '缺少文件相对路径' });
-    return registerCaseFile(req.params.caseId, relPath);
+    return registerCaseFile(req.params.caseId, relPath, { previewOnly: Boolean(req.body?.previewOnly) });
   });
 
   app.post<{ Params: { caseId: string }; Body: { relPath?: string; reveal?: boolean } }>('/api/cases/:caseId/open-file', async (req, reply) => {
@@ -666,6 +667,15 @@ export async function createApp() {
   app.put<{ Params: { docId: string }; Body: { text?: string } }>('/api/documents/:docId/word-content', async (req, reply) => {
     if (typeof req.body?.text !== 'string') return reply.code(400).send({ error: '缺少 Word 正文' });
     return saveWordContent(req.params.docId, req.body.text);
+  });
+
+  app.get<{ Params: { docId: string } }>('/api/documents/:docId/text-content', async (req) => {
+    return readTextContent(req.params.docId);
+  });
+
+  app.put<{ Params: { docId: string }; Body: { text?: string } }>('/api/documents/:docId/text-content', async (req, reply) => {
+    if (typeof req.body?.text !== 'string') return reply.code(400).send({ error: '缺少文本内容' });
+    return saveTextContent(req.params.docId, req.body.text);
   });
 
   app.get<{ Params: { docId: string } }>('/api/documents/:docId/superdoc-file', async (req, reply) => {

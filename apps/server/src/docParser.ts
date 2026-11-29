@@ -396,6 +396,7 @@ export async function parseDocumentFile(params: {
   forceMineru?: boolean;
   maxVisionPages?: number;
   preferRawText?: boolean;
+  skipVision?: boolean;
   visionRecognizer?: (imageBuffer: Buffer, mimeType: string, fileName: string) => Promise<{ text: string; visualNotes: string }>;
   onProgress?: (msg: string) => void;
 }): Promise<ParsedDocumentResult> {
@@ -461,6 +462,19 @@ export async function parseDocumentFile(params: {
       } catch {
         totalPages = 1;
       }
+    }
+
+    if (params.skipVision && !forceMineru) {
+      const pages = nativePages.length
+        ? nativePages
+        : Array.from({ length: totalPages }, (_, index) => ({ pageNumber: index + 1, text: '', locatorType: 'physical_page' as const }));
+      return {
+        pages,
+        pageCount: totalPages,
+        parseMethod: 'native_pdf',
+        parseStatus: 'ready',
+        visualNotes: '仅本地预览，未调用视觉模型或 OCR'
+      };
     }
 
     const isScanned = forceMineru || nativePages.length === 0 || avgChars < 45;
@@ -556,6 +570,15 @@ export async function parseDocumentFile(params: {
   }
 
   if (['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) {
+    if (params.skipVision && !forceMineru) {
+      return {
+        pages: [{ pageNumber: 1, text: '', locatorType: 'image' }],
+        pageCount: 1,
+        parseMethod: 'manual',
+        parseStatus: 'ready',
+        visualNotes: '仅本地预览，未调用视觉模型或 OCR'
+      };
+    }
     if (forceMineru && getEffectiveMineruApiKey() && ['.png', '.jpg', '.jpeg'].includes(ext)) {
       onProgress?.('正在将图片封装为单页 PDF 并发送至 Pro 4000 MinerU OCR...');
       const pdfBuf = await wrapImageAsPdf(buffer, ext);

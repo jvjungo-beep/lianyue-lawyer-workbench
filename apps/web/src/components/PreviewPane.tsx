@@ -8,7 +8,6 @@ import {
   RefreshCw,
   RotateCw,
   Save,
-  ScanText,
   ZoomIn,
   ZoomOut
 } from 'lucide-react';
@@ -41,7 +40,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   onReparseDone,
   onNotify
 }) => {
-  const [viewMode, setViewMode] = useState<'native' | 'ocr' | 'word' | 'office'>('native');
+  const [viewMode, setViewMode] = useState<'native' | 'word' | 'office'>('native');
   const [openAction, setOpenAction] = useState<'preview' | 'editor' | 'office' | 'local' | 'folder'>('preview');
   const [wordDraft, setWordDraft] = useState('');
   const [wordNotice, setWordNotice] = useState('');
@@ -49,8 +48,6 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [savingWord, setSavingWord] = useState(false);
   const [pages, setPages] = useState<DocumentPage[]>([]);
   const [loadingPages, setLoadingPages] = useState(false);
-  const [ocrDraft, setOcrDraft] = useState('');
-  const [savingOcr, setSavingOcr] = useState(false);
   const [reparsing, setReparsing] = useState(false);
   const [zoom, setZoom] = useState(1.1);
   const [rotation, setRotation] = useState(0);
@@ -68,6 +65,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
   const ext = (doc?.ext || '').toLowerCase();
   const isDocx = ['.docx', '.doc', '.wps', '.rtf'].includes(ext);
+  const isText = ['.md', '.txt'].includes(ext);
   const isPdf = ext === '.pdf';
   const isImage = ['.png', '.jpg', '.jpeg', '.webp'].includes(ext);
 
@@ -94,8 +92,6 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       .then((res) => {
         if (cancelled) return;
         setPages(res.pages);
-        const cur = res.pages.find((p) => p.pageNumber === targetPage) || res.pages[0];
-        setOcrDraft(cur?.text || '');
       })
       .catch((err) => {
         if (!cancelled) setRenderError(err instanceof Error ? err.message : String(err));
@@ -116,11 +112,12 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   }, [doc?.id]);
 
   useEffect(() => {
-    if (!doc || !isDocx || viewMode !== 'word') return;
+    if (!doc || (!isDocx && !isText) || viewMode !== 'word') return;
     let cancelled = false;
     setLoadingWord(true);
     setRenderError(null);
-    api.getWordContent(doc.id)
+    const request = isText ? api.getTextContent(doc.id) : api.getWordContent(doc.id);
+    request
       .then((result) => {
         if (cancelled) return;
         setWordDraft(result.text);
@@ -133,13 +130,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         if (!cancelled) setLoadingWord(false);
       });
     return () => { cancelled = true; };
-  }, [doc?.id, isDocx, viewMode]);
-
-  // Sync OCR editor draft when page changes
-  useEffect(() => {
-    const cur = pages.find((p) => p.pageNumber === targetPage) || pages[0];
-    setOcrDraft(cur?.text || '');
-  }, [targetPage, pages]);
+  }, [doc?.id, isDocx, isText, viewMode]);
 
   // Render DOCX with docx-preview
   useEffect(() => {
@@ -278,7 +269,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     }
   };
 
-  const handleViewModeChange = (mode: 'native' | 'ocr' | 'word' | 'office') => {
+  const handleViewModeChange = (mode: 'native' | 'word' | 'office') => {
     if (viewMode === 'office' && mode !== 'office' && doc) void handleForceReparse(false);
     setViewMode(mode);
     setOpenAction(mode === 'office' ? 'office' : mode === 'word' ? 'editor' : 'preview');
@@ -304,33 +295,19 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     }
   };
 
-  const handleSaveOcr = async () => {
-    if (!doc) return;
-    setSavingOcr(true);
-    try {
-      await api.updatePageOcr(doc.id, targetPage, ocrDraft);
-      setPages((prev) =>
-        prev.map((p) => (p.pageNumber === targetPage ? { ...p, text: ocrDraft, ocrCorrected: true } : p))
-      );
-      onNotify(`第 ${targetPage} 页 OCR 校对文本已保存并回写索引`);
-    } catch (err) {
-      onNotify(`保存失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setSavingOcr(false);
-    }
-  };
-
   const handleSaveWord = async () => {
     if (!doc) return;
     setSavingWord(true);
     try {
-      const result = await api.saveWordContent(doc.id, wordDraft);
+      const result = isText
+        ? await api.saveTextContent(doc.id, wordDraft)
+        : await api.saveWordContent(doc.id, wordDraft);
       setPages(result.pages);
       setWordNotice(result.formatNotice);
       onReparseDone(result.document);
-      onNotify('Word 正文已保存，原件已自动备份，右侧预览与检索索引已刷新');
+      onNotify(isText ? '文本已保存，原件已自动备份，右侧预览与行号索引已刷新' : 'Word 正文已保存，原件已自动备份，右侧预览与检索索引已刷新');
     } catch (err) {
-      onNotify(`Word 保存失败：${err instanceof Error ? err.message : String(err)}`);
+      onNotify(`${isText ? '文本' : 'Word'}保存失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSavingWord(false);
     }
@@ -357,7 +334,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         <FileText className="w-10 h-10 mb-2 opacity-40" />
         <div className="text-sm font-medium text-slate-600">文档高保真预览与 Word 联动区</div>
         <p className="text-xs mt-1 max-w-xs leading-relaxed">
-          点击左侧案卷目录中的任意文件，或点击中间对话中的蓝色证据页码角标，即可在此查看 Word 排版、扫描件 PDF 或 OCR 对照文本。
+          点击左侧案卷目录中的任意文件，或点击中间对话中的蓝色证据页码角标，即可在此预览原件，或轻量编辑 DOCX／DOC／MD／TXT。
         </p>
       </section>
     );
@@ -377,17 +354,6 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            {(isPdf || isImage) && (
-              <button
-                disabled={reparsing}
-                onClick={() => handleForceReparse(true)}
-                className="px-2 py-1 text-[11px] rounded border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 flex items-center gap-1 cursor-pointer"
-                title="强制发送至 Pro 4000 MinerU 4.2.3 重新 OCR 识别"
-              >
-                {reparsing ? <Loader2 className="w-3 h-3 animate-spin" /> : <ScanText className="w-3 h-3" />}
-                <span>MinerU OCR</span>
-              </button>
-            )}
             <select
               aria-label="打开方式"
               value={openAction}
@@ -398,6 +364,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               <option value="preview">在右侧预览区打开</option>
               {isDocx && <option value="office">轻量 Word 格式微调</option>}
               {isDocx && <option value="editor">正文级编辑</option>}
+              {isText && <option value="editor">编辑纯文本</option>}
               <option value="local">{isDocx ? '用 WPS / Word 打开' : '用默认应用打开'}</option>
               <option value="folder">在文件夹中打开</option>
             </select>
@@ -419,16 +386,18 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             >
               原件预览
             </button>
-            <button
-              onClick={() => handleViewModeChange('ocr')}
-              className={`shrink-0 whitespace-nowrap rounded border px-2 py-0.5 cursor-pointer ${
-                viewMode === 'ocr'
-                  ? 'border-[#e2bdc8] bg-[#f9edf0] font-medium text-[#9f1e3a]'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              OCR / 索引文本
-            </button>
+            {isText && (
+              <button
+                onClick={() => handleViewModeChange('word')}
+                className={`shrink-0 whitespace-nowrap rounded border px-2 py-0.5 cursor-pointer ${
+                  viewMode === 'word'
+                    ? 'border-[#e2bdc8] bg-[#f9edf0] font-medium text-[#9f1e3a]'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                编辑文本
+              </button>
+            )}
             {isDocx && (
               <button
                 onClick={() => handleViewModeChange('office')}
@@ -444,15 +413,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           </div>
         </div>
 
-        {doc.visualNotes && viewMode !== 'office' && (
-          <div className="px-2 py-1 rounded bg-stone-50 border border-slate-200/80 text-[11px] text-slate-600 truncate" title={doc.visualNotes}>
-            解析备注：{doc.visualNotes}
-          </div>
-        )}
-
         {externalModifiedNotice && (
           <div className="px-2.5 py-1.5 rounded bg-blue-50 border border-blue-200 flex items-center justify-between gap-2 text-[11px] text-blue-900">
-            <span>检测到你在本地 Word/WPS 中修改并保存了此文件</span>
+            <span>检测到你在本地修改并保存了此文件</span>
             <button
               onClick={() => handleForceReparse(false)}
               className="flex items-center gap-1 rounded border border-blue-200 bg-white px-2 py-0.5 text-blue-800 hover:bg-blue-100 cursor-pointer"
@@ -473,18 +436,18 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         ) : viewMode === 'word' ? (
           <div className="max-w-3xl mx-auto rounded-lg bg-white border border-slate-200 p-4 space-y-3 shadow-xs">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-800">编辑 Word 正文</span>
+              <span className="font-semibold text-slate-800">{isText ? '编辑纯文本' : '编辑 Word 正文'}</span>
               <span className="text-[11px] text-slate-400">保存前自动备份原件</span>
             </div>
             {renderError && <div className="rounded bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700">{renderError}</div>}
             {loadingWord ? (
-              <div className="flex items-center justify-center gap-2 py-16 text-xs text-slate-500"><Loader2 className="w-4 h-4 animate-spin" />正在读取 Word 正文…</div>
+              <div className="flex items-center justify-center gap-2 py-16 text-xs text-slate-500"><Loader2 className="w-4 h-4 animate-spin" />正在读取{isText ? '文本' : 'Word 正文'}…</div>
             ) : (
               <textarea
                 rows={22}
                 value={wordDraft}
                 onChange={(event) => setWordDraft(event.target.value)}
-                aria-label="Word 正文编辑"
+                aria-label={isText ? '纯文本编辑' : 'Word 正文编辑'}
                 className="w-full rounded-md bg-stone-50 border border-slate-200 p-3 font-sans text-sm leading-6 text-slate-800 focus:border-[#b42343] focus:outline-none"
               />
             )}
@@ -493,11 +456,11 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               <button
                 disabled={savingWord || loadingWord}
                 onClick={handleSaveWord}
-                aria-label="保存 Word 正文"
+                aria-label={isText ? '保存纯文本' : '保存 Word 正文'}
                 className="brand-primary flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"
               >
                 {savingWord ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                {savingWord ? '正在保存…' : '保存 Word 并刷新预览'}
+                {savingWord ? '正在保存…' : isText ? '保存文本并刷新预览' : '保存 Word 并刷新预览'}
               </button>
             </div>
           </div>
@@ -571,40 +534,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               </div>
             )}
           </>
-        ) : (
-          /* OCR / Indexed Text Editor Mode */
-          <div
-            className={`max-w-xl mx-auto rounded-lg bg-white border border-slate-200 p-4 space-y-3 shadow-xs ${
-              flashActive ? 'cite-highlight-flash' : ''
-            }`}
-          >
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-800">
-                {locatorLabel} · OCR / 索引文本（可直接修正并回写检索库）
-              </span>
-              <span className="text-[11px] text-slate-400 font-mono">{doc.parseMethod || 'indexed'}</span>
-            </div>
-            <textarea
-              rows={18}
-              value={ocrDraft}
-              onChange={(e) => setOcrDraft(e.target.value)}
-              className="w-full p-3 rounded-md bg-stone-50 border border-slate-200 font-mono text-xs text-slate-800 leading-relaxed focus:outline-none focus:border-[#b42343]"
-            />
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-slate-400">
-                保存后，后续跨案卷检索与问答将立即使用你校对后的文本
-              </span>
-              <button
-                disabled={savingOcr}
-                onClick={handleSaveOcr}
-                className="brand-primary flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {savingOcr ? '保存中...' : '保存校对'}
-              </button>
-            </div>
-          </div>
-        )}
+        ) : null}
       </div>
 
       {/* Preview Footer: Page Controls & Zoom */}

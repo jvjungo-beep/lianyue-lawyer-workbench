@@ -17,7 +17,7 @@ function mimeForExtension(ext: string): string {
   return 'application/octet-stream';
 }
 
-export async function registerCaseFile(caseId: string, relPath: string): Promise<{ document: CaseDocument; pages: DocumentPage[] }> {
+export async function registerCaseFile(caseId: string, relPath: string, options: { previewOnly?: boolean } = {}): Promise<{ document: CaseDocument; pages: DocumentPage[] }> {
   const row = getCaseRow(caseId);
   if (!row) throw new Error('案件不存在');
   const absPath = resolveSafeCasePath(row.rootPath, relPath);
@@ -55,7 +55,8 @@ export async function registerCaseFile(caseId: string, relPath: string): Promise
       fileName: doc.fileName,
       ext,
       mimeType: doc.mimeType,
-      cacheDir: path.join(row.rootPath, '.litigation_index')
+      cacheDir: path.join(row.rootPath, '.litigation_index'),
+      skipVision: options.previewOnly
     });
     const updated: CaseDocument = {
       ...doc,

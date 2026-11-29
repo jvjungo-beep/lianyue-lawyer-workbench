@@ -101,7 +101,7 @@ export const api = {
     req<{ document: CaseDocument; pages: DocumentPage[] }>(`/api/cases/${encodeURIComponent(caseId)}/register-file`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ relPath })
+      body: JSON.stringify({ relPath, previewOnly: true })
     }),
   openCaseFile: (caseId: string, relPath: string, reveal = false) =>
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}/open-file`, {
@@ -138,9 +138,11 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text })
     }),
-  updatePageOcr: (docId: string, pageNumber: number, text: string) =>
-    req<{ ok: boolean }>(`/api/documents/${encodeURIComponent(docId)}/pages/${pageNumber}`, {
-      method: 'PATCH',
+  getTextContent: (docId: string) =>
+    req<{ text: string; formatNotice: string }>(`/api/documents/${encodeURIComponent(docId)}/text-content`),
+  saveTextContent: (docId: string, text: string) =>
+    req<{ document: CaseDocument; pages: DocumentPage[]; backupPath: string; formatNotice: string }>(`/api/documents/${encodeURIComponent(docId)}/text-content`, {
+      method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text })
     }),
