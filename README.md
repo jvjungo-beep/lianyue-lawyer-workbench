@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.43`** · 累计迭代：**43 个版本**（`v0.1` → `v0.43`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.44`** · 累计迭代：**44 个版本**（`v0.1` → `v0.44`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| [**v0.44**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.44) | 2026-11-29 | 7项Bug修复：首页重扫清理失效目录、修复下拉与单人承办人输入筛选、新增准备立案、免填办结、Word字体置左、去保全框与成果栏 | [HANDOVER_v0.44.md](docs/handover/HANDOVER_v0.44.md) |
 | [**v0.43**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.43) | 2026-11-29 | 第一阶段减法瘦身（去待回复/合输入框/折叠待办与成果/2Tab设置）、目录器与收件支持新建文件夹及真实目录归档 | [HANDOVER_v0.43.md](docs/handover/HANDOVER_v0.43.md) |
 | **v0.42（待发布）** | 2026-11-29 | Word 快速预览兼容与懒加载、编辑器纸张工具栏美化，保留备份写回 | [HANDOVER_v0.42.md](docs/handover/HANDOVER_v0.42.md) |
 | **v0.41（待发布）** | 2026-11-29 | 工作台与自适应案件卡片、单案同页、PDF 连续滚动、真实名称编辑及收件交互收敛 | [HANDOVER_v0.41.md](docs/handover/HANDOVER_v0.41.md) |
