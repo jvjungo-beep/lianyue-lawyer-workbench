@@ -9,9 +9,10 @@ interface DeadlinesPanelProps {
   caseId: string;
   onNotify: (message: string) => void;
   commandRequest?: { text: string; nonce: number };
+  embedded?: boolean;
 }
 
-export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify, commandRequest, focusId, onOpenSource }) => {
+export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify, commandRequest, focusId, onOpenSource, embedded = false }) => {
   const [deadlines, setDeadlines] = useState<DeadlineRecord[]>([]);
   const [shared,setShared] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -127,7 +128,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
   };
 
   return (
-    <main className="flex-1 min-w-[380px] overflow-y-auto thin-scroll bg-stone-50 p-4">
+    <main className={embedded ? 'bg-stone-50 p-4' : 'flex-1 min-w-[380px] overflow-y-auto thin-scroll bg-stone-50 p-4'}>
       <div className="max-w-3xl mx-auto space-y-3">
         <div className="flex items-center justify-between">
           <div><h2 className="text-sm font-semibold text-slate-900">节点台账</h2><p className="text-[11px] text-slate-500 mt-0.5">直接说出事项和时间，确认候选后才会写入</p></div>

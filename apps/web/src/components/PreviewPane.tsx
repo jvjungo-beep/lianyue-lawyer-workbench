@@ -16,6 +16,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { CaseDocument, DocumentPage } from '@litigation/shared';
 import { api } from '../api';
+import { PdfContinuousViewer } from './PdfContinuousViewer';
 
 const SuperDocEditor = React.lazy(() => import('./SuperDocEditor'));
 
@@ -60,7 +61,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [flashActive, setFlashActive] = useState(false);
 
   const docxContainerRef = useRef<HTMLDivElement>(null);
-  const pdfCanvasRef = useRef<HTMLCanvasElement>(null);
+  const previewBodyRef = useRef<HTMLDivElement>(null);
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
 
   const ext = (doc?.ext || '').toLowerCase();
@@ -218,36 +219,6 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       pdfDocRef.current = null;
     };
   }, [doc?.id, doc?.updatedAt, isPdf]);
-
-  // Render current PDF page on canvas
-  useEffect(() => {
-    if (!doc || !isPdf || viewMode !== 'native') return;
-    const pdf = pdfDocRef.current;
-    const canvas = pdfCanvasRef.current;
-    if (!pdf || !canvas) return;
-
-    let cancelled = false;
-    let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
-    const safePage = Math.max(1, Math.min(targetPage, pdf.numPages));
-    pdf
-      .getPage(safePage)
-      .then((page) => {
-        if (cancelled) return;
-        const viewport = page.getViewport({ scale: zoom * 1.2, rotation });
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        renderTask = page.render({ canvasContext: ctx, viewport, canvas });
-        return renderTask.promise;
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-      renderTask?.cancel?.();
-    };
-  }, [doc?.id, isPdf, viewMode, targetPage, zoom, rotation, pdfPageTotal, pdfRenderVersion]);
 
   const totalPages = isPdf ? pdfPageTotal : Math.max(doc?.pageCount || 1, pages.length || 1);
   const currentPage = pages.find((p) => p.pageNumber === targetPage) || pages[0];
@@ -428,7 +399,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       </div>
 
       {/* Preview Body */}
-      <div className={`flex-1 min-h-0 ${viewMode === 'office' ? 'overflow-hidden bg-white' : 'overflow-auto thin-scroll bg-[#edf0f4] p-4'}`}>
+      <div ref={previewBodyRef} className={`flex-1 min-h-0 ${viewMode === 'office' ? 'overflow-hidden bg-white' : 'overflow-auto thin-scroll bg-[#edf0f4] p-4'}`}>
         {viewMode === 'office' ? (
           <React.Suspense fallback={<div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />正在加载轻量编辑器…</div>}>
             <SuperDocEditor doc={doc} onSaved={onReparseDone} onNotify={onNotify} />
@@ -484,15 +455,18 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               />
             )}
 
-            {isPdf && (
-              <div className="flex flex-col items-center">
-                <canvas
-                  ref={pdfCanvasRef}
-                  className={`bg-white shadow-md border border-slate-200 rounded max-w-full ${
-                    flashActive ? 'cite-highlight-flash' : ''
-                  }`}
-                />
-              </div>
+            {isPdf && pdfDocRef.current && (
+              <PdfContinuousViewer
+                key={pdfRenderVersion}
+                pdf={pdfDocRef.current}
+                targetPage={targetPage}
+                highlightToken={highlightToken}
+                flashActive={flashActive}
+                zoom={zoom}
+                rotation={rotation}
+                scrollContainer={previewBodyRef}
+                onPageChange={onPageChange}
+              />
             )}
 
             {isImage && (

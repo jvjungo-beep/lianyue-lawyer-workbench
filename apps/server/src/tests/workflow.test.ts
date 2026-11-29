@@ -85,6 +85,17 @@ test('preservation renewal derives linked expiry without calculating a legal dea
   assert.equal(result.next?.eventDate, '2027-09-01');
 });
 
+test('dashboard keeps overdue and unscheduled work visible and limits upcoming items to 30 days', () => {
+  createDeadline({ caseId, eventType: '等待回复', title: '等待法院回复', eventDate: '', operationId: 'dashboard-unscheduled' });
+  createDeadline({ caseId, eventType: '其他', title: '超过三十天的远期事项', eventDate: '2027-12-31', operationId: 'dashboard-far-future' });
+  createDeadline({ caseId, eventType: '其他', title: '历史遗留事项', eventDate: '2020-01-01', operationId: 'dashboard-overdue' });
+  const dashboard = getDashboardData();
+  assert.ok(dashboard.unscheduledItems.some((item) => item.title === '等待法院回复'));
+  assert.ok(dashboard.overdueItems.some((item) => item.title === '历史遗留事项'));
+  assert.equal(dashboard.upcomingDeadlines.some((item) => item.title === '超过三十天的远期事项'), false);
+  assert.equal(dashboard.upcomingDeadlines.every((item) => item.eventDate >= dashboard.today), true);
+});
+
 test('task runs retain terminal result and dashboard aggregates deadlines', () => {
   const task = createTaskRun({ caseId, title: '测试任务', modelLabel: '本地测试模型' });
   finishTaskRun(task.id, 'done', { outputSummary: '完成' });

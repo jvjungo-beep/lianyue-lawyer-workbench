@@ -233,6 +233,7 @@ export function listCases(): CaseSummary[] {
     name: String(r.name),
     caseNumber: String(r.case_number || ''),
     court: String(r.court || ''),
+    stage: String(r.stage || '一审'),
     ourPosition: String(r.our_position || 'plaintiff') as PartyPosition,
     businessCategory: parseBusinessCategory(r.business_category, r.profile_json),
     attorney: attorneyFromProfileJson(r.profile_json, String(r.root_path)),

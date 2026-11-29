@@ -10,24 +10,22 @@ import type {
 import { api, type LedgerStatus } from './api';
 import { LedgerOnboarding } from './components/LedgerOnboarding';
 import { TopBar } from './components/TopBar';
-import { CasesOverview } from './components/CasesOverview';
 import { FolderTree } from './components/FolderTree';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { PreviewPane } from './components/PreviewPane';
 import { GlobalIntakeModal } from './components/GlobalIntakeModal';
 import { LocalScanModal } from './components/LocalScanModal';
-import { GlobalNav } from './components/GlobalNav';
 import { TodayDashboard } from './components/TodayDashboard';
 import { TaskCenter } from './components/TaskCenter';
 import { DeadlinesPanel } from './components/DeadlinesPanel';
 import { CaseInfoPanel } from './components/CaseInfoPanel';
 import { ArtifactsPanel } from './components/ArtifactsPanel';
 import { CaseCommandBar } from './components/CaseCommandBar';
+import { CaseNameHeader } from './components/CaseNameHeader';
 
 export const App: React.FC = () => {
   const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks'>('today');
-  const [overviewPendingOnly, setOverviewPendingOnly] = useState(false);
-  const [caseTab, setCaseTab] = useState<'assistant' | 'deadlines' | 'artifacts' | 'info'>('info');
+  const [caseTab, setCaseTab] = useState<'assistant' | 'deadlines' | 'artifacts' | 'info'>('deadlines');
   const [focusDeadlineId, setFocusDeadlineId] = useState<string>();
   const [deadlineCommandRequest, setDeadlineCommandRequest] = useState<{ text: string; nonce: number }>();
   const [settings, setSettings] = useState<RuntimeSettingsPublic | null>(null);
@@ -96,7 +94,7 @@ export const App: React.FC = () => {
       setMessages(chat.messages);
       setModifiedDocId(null);
       setViewMode('case');
-      setCaseTab(options?.tab || (options?.focusDocId || options?.focusInbox ? 'assistant' : 'info'));
+      setCaseTab(options?.tab || (options?.focusDocId || options?.focusInbox ? 'assistant' : 'deadlines'));
       const inboxDoc = options?.focusInbox
         ? detail.documents.find((doc) => doc.folderPath.startsWith('06_') || doc.needsReview)
         : undefined;
@@ -114,6 +112,16 @@ export const App: React.FC = () => {
     },
     []
   );
+
+  useEffect(() => {
+    if (viewMode !== 'case' || !currentCaseId) return;
+    const timer = window.setTimeout(() => {
+      const section = document.getElementById(`case-${caseTab}`);
+      if (section instanceof HTMLDetailsElement) section.open = true;
+      section?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [caseTab, currentCaseId, viewMode]);
 
   // Initial load: land on Overview page (so user sees all cases & global intake immediately)
   useEffect(() => {
@@ -389,8 +397,7 @@ export const App: React.FC = () => {
         openSettingsSignal={settingsModalSignal}
         onGoOverview={() => {
           refreshCasesList().catch(() => {});
-          setOverviewPendingOnly(false);
-          setViewMode('overview');
+          setViewMode('today');
         }}
         onOpenGlobalIntake={() => openGlobalIntake({ mode: 'auto' })}
         onSelectCase={(id) => loadCaseDetail(id)}
@@ -407,17 +414,6 @@ export const App: React.FC = () => {
         onNotify={notify}
       />
 
-      <GlobalNav
-        viewMode={viewMode}
-        onToday={() => setViewMode('today')}
-        onCases={() => {
-          setOverviewPendingOnly(false);
-          setViewMode('overview');
-        }}
-        onIntake={() => openGlobalIntake({ mode: 'auto' })}
-        onTasks={() => setViewMode('tasks')}
-      />
-
       {settings && !settings.hasChatKey && !settings.hasVisionKey && !settings.hasMineruKey && (
         <div className="border-b border-amber-200 bg-amber-50 px-5 py-2 flex items-center justify-between gap-4 text-xs text-amber-950 shrink-0">
           <span>尚未配置个人密钥：只需填写 1 个律所个人 Key，即可同时启用千问对话、图片识图与 MinerU 扫描件 OCR。</span>
@@ -431,55 +427,16 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {viewMode === 'today' ? (
+      {viewMode === 'tasks' ? (
+        <TaskCenter cases={cases} onEnterCase={(id) => loadCaseDetail(id, { tab: 'assistant' })} />
+      ) : viewMode === 'today' || !currentCaseId || !currentProfile ? (
         <TodayDashboard
           cases={cases}
           onEnterCase={(id, tab, deadlineId) => loadCaseDetail(id, { tab, deadlineId })}
           onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
-          onOpenPendingCases={() => {
-            setOverviewPendingOnly(true);
-            setViewMode('overview');
-          }}
           onOpenTasks={() => setViewMode('tasks')}
-          onOpenCases={() => {
-            setOverviewPendingOnly(false);
-            setViewMode('overview');
-          }}
-        />
-      ) : viewMode === 'tasks' ? (
-        <TaskCenter cases={cases} onEnterCase={(id) => loadCaseDetail(id, { tab: 'assistant' })} />
-      ) : viewMode === 'overview' || !currentCaseId || !currentProfile ? (
-        <CasesOverview
-          loading={!settings}
-          cases={cases}
-          storageRoot={settings?.caseStorageRoot || '本机默认案卷目录（~/LitigationHarnessData）'}
-          onlyPendingInbox={overviewPendingOnly}
-          onOnlyPendingInboxChange={setOverviewPendingOnly}
-          onEnterCase={(id, target) => loadCaseDetail(id, { tab: target ? 'assistant' : undefined, focusInbox: target === 'review' })}
           onOpenCreateCase={() => setCreateModalSignal((n) => n + 1)}
           onOpenLocalScan={() => setLocalScanOpen(true)}
-          onCreateDemoCase={async () => {
-            const res = await api.createDemoCase();
-            await refreshCasesList();
-            await loadCaseDetail(res.profile.caseId);
-            notify('示例建工案卷已创建，欢迎体验三栏办案工作台');
-          }}
-          onOpenGlobalIntake={openGlobalIntake}
-          onRevealCaseFolder={(id) => api.revealCaseFolder(id).catch(() => {})}
-          onDeleteCase={async (id) => {
-            await api.deleteCase(id);
-            if (currentCaseId === id) {
-              setCurrentCaseId(null);
-              setCurrentProfile(null);
-            }
-            await refreshCasesList();
-            notify('已移除案件记录');
-          }}
-          onExcludeCase={async (id, excluded) => {
-            await api.excludeCase(id, excluded);
-            await refreshCasesList();
-            notify(excluded ? '已标记为并非案件项目并生成标识文件，可在「并非案件项目」中恢复' : '已恢复为案件项目并移除标识文件');
-          }}
         />
       ) : (
         <div className="workspace-shell flex min-h-0 flex-1 overflow-hidden">
@@ -544,72 +501,97 @@ export const App: React.FC = () => {
           />
 
           <div className="flex-1 flex flex-col min-w-0 min-h-0">
-            <div className="h-10 shrink-0 px-3 bg-white border-b border-slate-200 flex items-center gap-1">
+            <CaseNameHeader
+              profile={currentProfile}
+              onUpdated={(profile) => {
+                setCurrentProfile(profile);
+                refreshCasesList().catch(() => {});
+              }}
+              onNotify={notify}
+            />
+            <div className="h-10 shrink-0 px-3 bg-white border-b border-slate-200 flex items-center gap-1" aria-label="案件工作页定位">
               {([
-                ['info', '概况'],
-                ['assistant', '办案'],
-                ['deadlines', '节点'],
-                ['artifacts', '成果']
+                ['deadlines', '待办'],
+                ['artifacts', '成果'],
+                ['assistant', '办案记录'],
+                ['info', '案件资料']
               ] as const).map(([key, label]) => (
                 <button
                   key={key}
-                  onClick={() => setCaseTab(key)}
+                  onClick={() => {
+                    setCaseTab(key);
+                    const section = document.getElementById(`case-${key}`);
+                    if (section instanceof HTMLDetailsElement) section.open = true;
+                    section?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
                   className={`shrink-0 whitespace-nowrap rounded px-3 py-1.5 text-xs cursor-pointer ${caseTab === key ? 'bg-[#f9edf0] font-medium text-[#9f1e3a]' : 'text-slate-500 hover:bg-slate-50'}`}
                 >
                   {label}
                 </button>
               ))}
             </div>
-            {caseTab !== 'info' && <CaseCommandBar onCommand={handleCaseCommand} />}
-            {caseTab === 'assistant' ? (
-              <ChatWorkspace
-                caseId={currentCaseId}
-                templateKey={currentProfile.templateKey}
-                messages={messages}
-                skills={skills}
-                activeSkillId={activeSkillId}
-                selectedDoc={selectedDoc}
-                uploading={uploading}
-                uploadStatusText={uploadStatusText}
-                streamingText={streamingText}
-                streamingStatus={streamingStatus}
-                streamingTools={streamingTools}
-                isStreaming={isStreaming}
-                onChangeSkill={(id) => setActiveSkillId(id)}
-                onToggleSkill={async (id, enabled) => {
-                  const res = await api.toggleSkill(id, enabled);
-                  setSkills(res.skills);
-                }}
-                onUploadFiles={handleUploadFiles}
-                onConfirmProposal={handleConfirmProposal}
-                onRevertBatch={handleRevertBatch}
-                onSendChat={handleSendChat}
-                onClearChat={async () => {
-                  await api.clearMessages(currentCaseId);
-                  setMessages([]);
-                }}
-                onJumpCitation={handleJumpCitation}
-              />
-            ) : caseTab === 'deadlines' ? (
-              <DeadlinesPanel key={currentCaseId} focusId={focusDeadlineId} onOpenSource={handleJumpCitation} caseId={currentCaseId} onNotify={notify} commandRequest={deadlineCommandRequest} />
-            ) : caseTab === 'artifacts' ? (
-              <ArtifactsPanel
-                caseId={currentCaseId}
-                documents={documents}
-                onSelectDoc={(docId) => {
-                  setSelectedDocId(docId);
-                  setPreviewPage(1);
-                  setShowPreview(true);
-                }}
-                onDocumentsChanged={async () => {
-                  const docsRes = await api.listDocuments(currentCaseId);
-                  setDocuments(docsRes.documents);
-                }}
-                onNotify={notify}
-              />
-            ) : (
-              <div className="flex-1 min-h-0 flex flex-col">
+            <div className="flex-1 min-h-0 overflow-y-auto thin-scroll">
+              <section id="case-deadlines" className="scroll-mt-5">
+                <DeadlinesPanel key={currentCaseId} embedded focusId={focusDeadlineId} onOpenSource={handleJumpCitation} caseId={currentCaseId} onNotify={notify} commandRequest={deadlineCommandRequest} />
+              </section>
+              <section id="case-artifacts" className="scroll-mt-5 border-t border-slate-200">
+                <ArtifactsPanel
+                  embedded
+                  caseId={currentCaseId}
+                  documents={documents}
+                  onSelectDoc={(docId) => {
+                    setSelectedDocId(docId);
+                    setPreviewPage(1);
+                    setShowPreview(true);
+                  }}
+                  onDocumentsChanged={async () => {
+                    const docsRes = await api.listDocuments(currentCaseId);
+                    setDocuments(docsRes.documents);
+                  }}
+                  onNotify={notify}
+                />
+              </section>
+              <details id="case-assistant" className="scroll-mt-5 border-t border-slate-200 bg-white">
+                <summary className="cursor-pointer px-5 py-4 text-[13px] font-semibold text-[#17243a]">
+                  办案记录与 AI 协作 <span className="ml-2 text-[11px] font-normal text-slate-400">展开查看对话、材料归档与 AI 建议</span>
+                </summary>
+                <div className="flex h-[680px] min-h-[480px] border-t border-slate-200">
+                  <ChatWorkspace
+                    caseId={currentCaseId}
+                    templateKey={currentProfile.templateKey}
+                    messages={messages}
+                    skills={skills}
+                    activeSkillId={activeSkillId}
+                    selectedDoc={selectedDoc}
+                    uploading={uploading}
+                    uploadStatusText={uploadStatusText}
+                    streamingText={streamingText}
+                    streamingStatus={streamingStatus}
+                    streamingTools={streamingTools}
+                    isStreaming={isStreaming}
+                    onChangeSkill={(id) => setActiveSkillId(id)}
+                    onToggleSkill={async (id, enabled) => {
+                      const res = await api.toggleSkill(id, enabled);
+                      setSkills(res.skills);
+                    }}
+                    onUploadFiles={handleUploadFiles}
+                    onConfirmProposal={handleConfirmProposal}
+                    onRevertBatch={handleRevertBatch}
+                    onSendChat={handleSendChat}
+                    onClearChat={async () => {
+                      await api.clearMessages(currentCaseId);
+                      setMessages([]);
+                    }}
+                    onJumpCitation={handleJumpCitation}
+                  />
+                </div>
+              </details>
+              <details id="case-info" className="scroll-mt-5 border-t border-slate-200 bg-white">
+                <summary className="cursor-pointer px-5 py-4 text-[13px] font-semibold text-[#17243a]">
+                  案件资料、状态与进展 <span className="ml-2 text-[11px] font-normal text-slate-400">案号、法院、当事人、阶段与办理结果</span>
+                </summary>
                 <CaseInfoPanel
+                  embedded
                   profile={currentProfile}
                   rootPath={currentRootPath}
                   documentCount={documents.length}
@@ -631,13 +613,13 @@ export const App: React.FC = () => {
                     notify(excluded ? '已生成 _并非案件项目.md，资料包未删除' : '已恢复为案件项目并移除标识文件');
                   }}
                 />
-                <CaseCommandBar
-                  onCommand={handleCaseCommand}
-                  placement="bottom"
-                  onUploadFiles={async (files) => handleUploadFiles(files, { autoApply: true, forceMineru: false })}
-                />
-              </div>
-            )}
+              </details>
+            </div>
+            <CaseCommandBar
+              onCommand={handleCaseCommand}
+              placement="bottom"
+              onUploadFiles={async (files) => handleUploadFiles(files, { autoApply: true, forceMineru: false })}
+            />
           </div>
 
           {showPreview && (

@@ -7,7 +7,7 @@ import path from 'node:path';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-files-status-'));
 process.env.CASE_STORAGE_ROOT = root;
 
-const { createNewCase, closeAllCaseWatchers, assertValidTargetFolder } = await import('../caseManager.js');
+const { createNewCase, closeAllCaseWatchers, assertValidTargetFolder, updateCaseProfile } = await import('../caseManager.js');
 const { listCaseFileTree } = await import('../caseFiles.js');
 const { updateCaseWorkStatus } = await import('../caseStatus.js');
 const { getCaseRow, listCases } = await import('../db.js');
@@ -33,6 +33,14 @@ test('真实文件树、摘要同步、三态移动与恢复均保留案件身�
   const nested = custom.children?.find((node) => node.relPath === '07_客户补充材料/图片与扫描件');
   assert.equal(nested?.children?.[0]?.name, '未登记图片.txt');
   assert.equal(nested?.children?.[0]?.docId, undefined);
+
+  const renamed = updateCaseProfile(caseId, { caseName: '人工确认的真实案件名称' });
+  assert.equal(renamed?.caseName, '人工确认的真实案件名称');
+  assert.equal(getCaseRow(caseId)?.rootPath, originalRoot);
+  assert.equal(listCases().find((item) => item.id === caseId)?.name, '人工确认的真实案件名称');
+  assert.equal(listCases().find((item) => item.id === caseId)?.stage, '一审');
+  assert.match(fs.readFileSync(path.join(originalRoot, '_案件摘要.md'), 'utf-8'), /人工确认的真实案件名称/);
+  assert.match(fs.readFileSync(path.join(originalRoot, '01_基础信息与代理手续', 'case_profile.json'), 'utf-8'), /人工确认的真实案件名称/);
 
   const pending = await updateCaseWorkStatus(caseId, 'pending_archive');
   assert.equal(pending.rootPath, originalRoot);

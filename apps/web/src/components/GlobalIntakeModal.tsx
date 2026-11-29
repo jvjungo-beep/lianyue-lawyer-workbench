@@ -58,6 +58,18 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   onJumpToCase,
   onNotify
 }) => {
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose]);
+
   const [mode, setMode] = useState<'auto' | 'manual'>(initialMode);
   const [manualCaseId, setManualCaseId] = useState<string>(initialManualCaseId || cases[0]?.id || '');
   const [forceMineru, setForceMineru] = useState(false);
@@ -252,8 +264,13 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   };
 
   return (
-    <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="modal-panel flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-white">
+    <div
+      className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div role="dialog" aria-modal="true" aria-label="收件窗口" className="modal-panel flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-white">
         {/* Header */}
         <div className="modal-header flex items-center justify-between gap-3 border-b border-[#e2e7ee] px-5 py-4">
           <div className="flex items-center gap-2.5">

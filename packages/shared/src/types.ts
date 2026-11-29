@@ -57,6 +57,7 @@ export interface CaseSummary {
   name: string;
   caseNumber: string;
   court: string;
+  stage?: string;
   ourPosition: PartyPosition;
   businessCategory?: CaseBusinessCategory;
   attorney?: string;
@@ -285,6 +286,7 @@ export interface DashboardData {
   conflictDays: number;
   upcomingDeadlines: DeadlineRecord[];
   overdueItems: DeadlineRecord[];
+  unscheduledItems: DeadlineRecord[];
   recentTasks: TaskRunRecord[];
 }
 

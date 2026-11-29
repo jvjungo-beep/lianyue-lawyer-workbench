@@ -45,7 +45,7 @@ test('现有数据初始化生成真实索引、节点台账和摘要，重复�
     caseId,
     eventType: '保全到期',
     title: '银行账户查封到期',
-    eventDate: '2027-01-20',
+    eventDate: '2026-12-20',
     propertySummary: '被申请人名下测试银行账户',
     preservationCourt: '测试市中级人民法院',
     operationId: 'ledger-preservation-001'

@@ -9,6 +9,7 @@ interface ArtifactsPanelProps {
   onSelectDoc: (docId: string) => void;
   onDocumentsChanged: () => Promise<void>;
   onNotify: (message: string) => void;
+  embedded?: boolean;
 }
 
 export const ArtifactsPanel: React.FC<ArtifactsPanelProps> = ({
@@ -16,7 +17,8 @@ export const ArtifactsPanel: React.FC<ArtifactsPanelProps> = ({
   documents,
   onSelectDoc,
   onDocumentsChanged,
-  onNotify
+  onNotify,
+  embedded = false
 }) => {
   const [creating, setCreating] = useState(false);
   const artifacts = useMemo(
@@ -43,7 +45,7 @@ export const ArtifactsPanel: React.FC<ArtifactsPanelProps> = ({
   };
 
   return (
-    <main className="flex-1 min-w-[380px] overflow-y-auto thin-scroll bg-stone-50 p-5">
+    <main className={embedded ? 'bg-stone-50 p-5' : 'flex-1 min-w-[380px] overflow-y-auto thin-scroll bg-stone-50 p-5'}>
       <div className="max-w-3xl mx-auto space-y-4">
         <div className="flex items-center justify-between gap-3">
           <div>

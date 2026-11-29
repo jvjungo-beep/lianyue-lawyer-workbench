@@ -34,6 +34,11 @@ function localDateString(date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
+function addLocalDays(dateString: string, days: number): string {
+  const [year, month, day] = dateString.split('-').map(Number);
+  return localDateString(new Date(year, month - 1, day + days));
+}
+
 function mapDeadline(row: Record<string, unknown>): DeadlineRecord {
   return {
     id: String(row.id),
@@ -267,7 +272,9 @@ export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
   const today = localDateString();
   const allDeadlines = [...listDeadlines(undefined, false), ...shared.filter(d=>d.status==='pending')].sort((a,b)=>a.eventDate.localeCompare(b.eventDate) || (a.eventTime || '').localeCompare(b.eventTime || ''));
   const overdueItems = allDeadlines.filter((d) => d.eventDate && d.eventDate < today);
-  const upcomingDeadlines = allDeadlines.filter((d) => d.eventDate >= today).slice(0, 30);
+  const unscheduledItems = allDeadlines.filter((d) => !d.eventDate);
+  const next30Days = addLocalDays(today, 30);
+  const upcomingDeadlines = allDeadlines.filter((d) => d.eventDate >= today && d.eventDate <= next30Days);
   const hearingDays = new Map<string, number>();
   for (const d of allDeadlines.filter((item) => item.eventType.includes('开庭') || item.title.includes('开庭'))) {
     hearingDays.set(d.eventDate, (hearingDays.get(d.eventDate) || 0) + 1);
@@ -281,6 +288,7 @@ export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
     conflictDays: Array.from(hearingDays.values()).filter((count) => count > 1).length,
     upcomingDeadlines,
     overdueItems,
+    unscheduledItems,
     hearingSchedule: allDeadlines.filter(d=>d.eventDate >= today && (d.eventType.includes('开庭') || d.title.includes('开庭'))),
     recentTasks: listTasks(undefined, 12)
   };

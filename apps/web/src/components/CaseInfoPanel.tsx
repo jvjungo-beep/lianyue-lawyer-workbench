@@ -27,7 +27,8 @@ export const CaseInfoPanel: React.FC<{
   onProfileUpdated: (profile: CaseProfile) => void;
   onStatusChange: (status: CaseWorkStatus) => Promise<void>;
   onExcludedChange: (excluded: boolean) => Promise<void>;
-}> = ({ profile, rootPath, documentCount, onProfileUpdated, onStatusChange, onExcludedChange }) => {
+  embedded?: boolean;
+}> = ({ profile, rootPath, documentCount, onProfileUpdated, onStatusChange, onExcludedChange, embedded = false }) => {
   const [items, setItems] = useState<DeadlineRecord[]>([]);
   const [copied, setCopied] = useState('');
   const [error, setError] = useState(false);
@@ -124,7 +125,7 @@ export const CaseInfoPanel: React.FC<{
   const last = items.filter((d) => d.status === 'done').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
   const next = items.find((d) => d.status === 'pending' && d.eventDate);
   return (
-    <main className="flex-1 min-w-[380px] overflow-y-auto thin-scroll bg-stone-50 p-5">
+    <main className={embedded ? 'bg-stone-50 p-5' : 'flex-1 min-w-[380px] overflow-y-auto thin-scroll bg-stone-50 p-5'}>
       <div className="max-w-3xl mx-auto space-y-4">
         <section className="rounded-xl border bg-white p-5 text-sm space-y-2">
           <h2 className="font-semibold">办案进展</h2>
