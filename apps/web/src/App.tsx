@@ -16,6 +16,7 @@ import { PreviewPane } from './components/PreviewPane';
 import { GlobalIntakeModal } from './components/GlobalIntakeModal';
 import { LocalScanModal } from './components/LocalScanModal';
 import { TodayDashboard } from './components/TodayDashboard';
+import { CaseIntakeWizard } from './components/CaseIntakeWizard';
 import { TaskCenter } from './components/TaskCenter';
 import { DeadlinesPanel } from './components/DeadlinesPanel';
 import { CaseInfoPanel } from './components/CaseInfoPanel';
@@ -45,6 +46,7 @@ export const App: React.FC = () => {
   const [modifiedDocId, setModifiedDocId] = useState<string | null>(null);
 
   const [createModalSignal, setCreateModalSignal] = useState(0);
+  const [intakeWizardOpen, setIntakeWizardOpen] = useState(false);
   const [settingsModalSignal, setSettingsModalSignal] = useState(0);
   const [localScanOpen, setLocalScanOpen] = useState(false);
   const [intakeOpen, setIntakeOpen] = useState(false);
@@ -445,7 +447,7 @@ export const App: React.FC = () => {
           cases={cases}
           onEnterCase={(id, tab, deadlineId) => loadCaseDetail(id, { tab, deadlineId })}
           onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
-          onOpenCreateCase={() => setCreateModalSignal((n) => n + 1)}
+          onOpenCreateCase={() => setIntakeWizardOpen(true)}
           onOpenLocalScan={() => setLocalScanOpen(true)}
           onReconcileCases={async () => {
             const res = await api.reconcileCases();
@@ -615,7 +617,7 @@ export const App: React.FC = () => {
                     setCurrentProfile(result.profile);
                     setCurrentRootPath(result.rootPath);
                     await refreshCasesList();
-                    notify(`案件状态已更新为${workStatus === 'preparing' ? '准备立案' : workStatus === 'active' ? '在办' : workStatus === 'pending_archive' ? '结案待归档' : '已归档'}`);
+                    notify(`案件状态已更新为${workStatus === 'preparing' ? '准备立案' : workStatus === 'active' ? '在办' : workStatus === 'pending_archive' ? '结案待归档' : '已归档'}，目录位置保持不变`);
                   }}
                   onExcludedChange={async (excluded) => {
                     const result = await api.excludeCase(currentCaseId, excluded);
@@ -657,6 +659,18 @@ export const App: React.FC = () => {
         onClose={() => setLocalScanOpen(false)}
         onRegistered={async () => {
           await refreshCasesList();
+        }}
+        onNotify={notify}
+      />
+
+      {/* 三步立案向导：建立案件 → 生成委托手续 → 金助理立案 */}
+      <CaseIntakeWizard
+        open={intakeWizardOpen}
+        defaultStorageRoot={settings?.caseStorageRoot}
+        onClose={() => setIntakeWizardOpen(false)}
+        onCaseCreated={async (id) => {
+          await refreshCasesList();
+          await loadCaseDetail(id);
         }}
         onNotify={notify}
       />

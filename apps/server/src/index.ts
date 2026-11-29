@@ -84,6 +84,30 @@ import { testMineruConnection } from './mineruClient.js';
 import { listPublicSkills } from './skillLoader.js';
 import { closeAllDshHarnesses, runAgentTurn } from './dshBridge.js';
 import { generateEvidenceListDocx, type EvidenceListEntry } from './docxExporter.js';
+import { createLawyer, deleteLawyer, listLawyers, updateLawyer } from './lawyerService.js';
+import { generateRetainerDocuments } from './retainerService.js';
+import {
+  approveFiling,
+  beginStep,
+  buildPreparation,
+  confirmFinalForm,
+  confirmRoute,
+  filingStatus,
+  prepareFiling,
+  recordStep
+} from './kinglexService.js';
+import {
+  closeSession,
+  cdpEndpoint,
+  getSessionStatus,
+  hasCredentials,
+  openSession,
+  readHookLog,
+  runConflictCheck,
+  runDuplicateCheck,
+  saveCredentials,
+  startHookCapture
+} from './kinglexBrowser.js';
 import {
   completeDeadlineWithNext,
   createDeadline,
@@ -203,10 +227,94 @@ export async function createApp() {
   });
 
   app.patch<{ Params: { caseId: string }; Body: { workStatus?: CaseWorkStatus } }>('/api/cases/:caseId/status', async (req) => {
-    const updated = await updateCaseWorkStatus(req.params.caseId, req.body?.workStatus as CaseWorkStatus);
+    const updated = updateCaseWorkStatus(req.params.caseId, req.body?.workStatus as CaseWorkStatus);
     syncLedgerFiles();
     return updated;
   });
+
+  // ─── 律师名册与委托手续生成 ───────────────────────────
+  app.get('/api/lawyers', async () => listLawyers());
+  app.post<{ Body: { name?: string; phone?: string; title?: string; isDefault?: boolean } }>('/api/lawyers', async (req) => {
+    return createLawyer({ name: String(req.body?.name || ''), phone: req.body?.phone, title: req.body?.title, isDefault: Boolean(req.body?.isDefault) });
+  });
+  app.patch<{ Params: { id: string }; Body: { name?: string; phone?: string; title?: string; isDefault?: boolean; sortOrder?: number } }>('/api/lawyers/:id', async (req) => {
+    return updateLawyer(req.params.id, req.body || {});
+  });
+  app.delete<{ Params: { id: string } }>('/api/lawyers/:id', async (req) => {
+    deleteLawyer(req.params.id);
+    return { ok: true };
+  });
+
+  app.post<{ Params: { caseId: string }; Body: Record<string, unknown> }>('/api/cases/:caseId/retainer/generate', async (req) => {
+    return generateRetainerDocuments({ ...(req.body || {}), caseId: req.params.caseId } as Parameters<typeof generateRetainerDocuments>[0]);
+  });
+
+  // ─── 金助理立案（准备单 / 台账 / 会话）─────────────────
+  app.post<{ Body: { caseId?: string; overrides?: Record<string, unknown> } }>('/api/kinglex/filing/preparation-preview', async (req) => {
+    if (!req.body?.caseId) throw new Error('缺少 caseId');
+    return { preparation: buildPreparation(req.body.caseId, { caseId: req.body.caseId, overrides: req.body.overrides }) };
+  });
+  app.post<{ Body: { caseId?: string; overrides?: Record<string, unknown>; declarations?: Array<{ id: string; confirmed: boolean; note?: string }> } }>('/api/kinglex/filing/prepare', async (req) => {
+    if (!req.body?.caseId) throw new Error('缺少 caseId');
+    return prepareFiling({ caseId: req.body.caseId, overrides: req.body.overrides, declarations: req.body.declarations });
+  });
+  app.post<{ Body: { runDir?: string; fingerprint?: string } }>('/api/kinglex/filing/approve', async (req) => {
+    if (!req.body?.runDir || !req.body?.fingerprint) throw new Error('缺少 runDir 或 fingerprint');
+    const state = await approveFiling(req.body.runDir, req.body.fingerprint);
+    return { ok: true, status: state.status, nextStep: state.next_step };
+  });
+  app.post<{ Body: { runDir?: string; fingerprint?: string; evidence?: string } }>('/api/kinglex/filing/confirm-final-form', async (req) => {
+    if (!req.body?.runDir || !req.body?.fingerprint) throw new Error('缺少 runDir 或 fingerprint');
+    const state = await confirmFinalForm(req.body.runDir, req.body.fingerprint, req.body.evidence || '');
+    return { ok: true, finalFormChecked: state.final_form_checked };
+  });
+  app.post<{ Body: { runDir?: string; fingerprint?: string; summary?: string } }>('/api/kinglex/filing/confirm-route', async (req) => {
+    if (!req.body?.runDir || !req.body?.fingerprint) throw new Error('缺少 runDir 或 fingerprint');
+    const state = await confirmRoute(req.body.runDir, req.body.fingerprint, req.body.summary || '');
+    return { ok: true, route: state.route };
+  });
+  app.post<{ Body: { runDir?: string; step?: string } }>('/api/kinglex/filing/begin', async (req) => {
+    if (!req.body?.runDir || !req.body?.step) throw new Error('缺少 runDir 或 step');
+    const state = await beginStep(req.body.runDir, req.body.step);
+    return { ok: true, inFlight: state.in_flight };
+  });
+  app.post<{ Body: { runDir?: string; step?: 'save_case' | 'submit_case' | 'verify'; id?: string; status?: string; relatedId?: string; version?: string; source?: string; evidence?: string } }>('/api/kinglex/filing/record', async (req) => {
+    if (!req.body.runDir || !req.body.step || !req.body.id || !req.body.status) throw new Error('缺少 runDir/step/id/status');
+    const state = await recordStep({
+      runDir: req.body.runDir,
+      step: req.body.step,
+      id: req.body.id,
+      status: req.body.status,
+      relatedId: req.body.relatedId,
+      version: req.body.version,
+      source: req.body.source,
+      evidence: req.body.evidence
+    });
+    return { ok: true, status: state.status, nextStep: state.next_step };
+  });
+  app.get<{ Querystring: { runDir?: string } }>('/api/kinglex/filing/status', async (req) => {
+    if (!req.query.runDir) throw new Error('缺少 runDir');
+    return filingStatus(req.query.runDir);
+  });
+  app.post('/api/kinglex/session/open', async () => openSession());
+  app.get('/api/kinglex/session/status', async () => getSessionStatus());
+  app.post('/api/kinglex/session/close', async () => { await closeSession(); return { ok: true }; });
+  app.post<{ Body: { account?: string; password?: string } }>('/api/kinglex/session/credentials', async (req) => {
+    const account = String(req.body?.account || '').trim();
+    const password = String(req.body?.password || '');
+    if (!account || !password) throw new Error('账号与密码不能为空');
+    await saveCredentials(account, password);
+    return { ok: true, message: '凭据已保存到本机私有目录（0600，不入仓库与日志），会话失效后将自动重登' };
+  });
+  app.get('/api/kinglex/session/cdp', async () => ({ endpoint: cdpEndpoint(), credentialsStored: hasCredentials(), note: '外部自动化脚本通过 connectOverCDP 复用同一长驻浏览器' }));
+  app.post<{ Body: { parties?: string[] } }>('/api/kinglex/session/conflict-check', async (req) => {
+    return runConflictCheck(Array.isArray(req.body?.parties) ? req.body.parties : []);
+  });
+  app.post<{ Body: { caseName?: string } }>('/api/kinglex/session/duplicate-check', async (req) => {
+    return runDuplicateCheck(String(req.body?.caseName || ''));
+  });
+  app.post('/api/kinglex/session/capture-start', async () => startHookCapture());
+  app.get('/api/kinglex/session/capture-read', async () => readHookLog());
 
   app.post<{ Params: { caseId: string }; Body: { excluded?: boolean } }>('/api/cases/:caseId/exclude', async (req, reply) => {
     try {

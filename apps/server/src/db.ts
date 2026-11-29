@@ -155,6 +155,17 @@ export function getDb(): DatabaseSync {
       skill_id TEXT PRIMARY KEY,
       enabled INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS lawyers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      phone TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL DEFAULT '律师',
+      is_default INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   const pageColumns = db.prepare('PRAGMA table_info(document_pages)').all() as Array<{ name: string }>;

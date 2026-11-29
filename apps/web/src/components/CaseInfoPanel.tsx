@@ -119,7 +119,7 @@ export const CaseInfoPanel: React.FC<{
       } else {
         if (profile.excluded) await onExcludedChange(false);
         await onStatusChange(choice);
-        setEditMessage(`状态已更新为「${STATUS_LABELS[choice]}」，案件目录与摘要已同步`);
+        setEditMessage(`状态已更新为「${STATUS_LABELS[choice]}」，摘要与索引已同步，目录位置保持不变`);
       }
     } catch (err) {
       setEditMessage(`状态更新失败：${err instanceof Error ? err.message : String(err)}`);

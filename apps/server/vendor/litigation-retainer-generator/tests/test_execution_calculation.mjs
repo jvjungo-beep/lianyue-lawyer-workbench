@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {buildCalculation} from '../scripts/execution_calculation.mjs';
+const {wb,sh}=await buildCalculation({case_number:'虚构公式验算',principal_award:10000,remaining_fixed_interest:0,costs_award:100,remaining_principal:10000,remaining_costs:100,performance_status:'期间未还款',ordinary_base:10000,annual_rate:0.036,annual_day_basis:360,ordinary_start:'2025-01-01',as_of_date:'2025-01-11',ordinary_day_count:'不含起算日',delay_day_count:'不含起算日',effective_date:'2025-01-01',delay_start:'2025-01-03',delay_base:10000,delay_reviewed:'已核实'});
+const val=(c)=>sh.getRange(c).values[0][0];
+const put=(c,v)=>{sh.getRange(c).values=[[v]];wb.recalculate();};
+assert.equal(val('C13'),10);assert.equal(val('E13'),10);assert.equal(val('C23'),8);assert.equal(val('E23'),14);assert.equal(val('C9'),10124);
+put('C4',20);assert.equal(val('C9'),10144);put('C4',0);
+put('E16',new Date('2025-01-12T00:00:00Z'));assert.equal(val('C9'),10126.75);
+put('E16',null);assert.equal(val('E13'),'待核实');assert.equal(val('E23'),'待核实');assert.equal(val('C9'),'待核实');
+put('E16',new Date('2025-01-11T00:00:00Z'));put('C28',null);assert.equal(val('E23'),'待核实');assert.equal(val('C9'),'待核实');
+put('C28',new Date('2025-01-01T00:00:00Z'));put('C25',0);assert.equal(val('E23'),0);assert.equal(val('C9'),10110);
+put('D13',0);assert.equal(val('E13'),0);assert.equal(val('C9'),10100);
+put('E4','需分段核算');assert.equal(val('E13'),'待核实');assert.equal(val('E23'),'待核实');assert.equal(val('C9'),'待核实');
+put('E4','期间未还款');put('E16',new Date('2025-01-01T00:00:00Z'));put('C17','不含起算日');assert.equal(val('C13'),0);put('C17','含首尾日');assert.equal(val('C13'),1);
+put('E16',new Date('2024-12-31T00:00:00Z'));assert.equal(val('C13'),'截止早于起算日');assert.equal(val('C9'),'待核实');
+console.log('PASS: formula recalculation, missing inputs, genuine zero, partial repayment, date order and endpoint conventions');

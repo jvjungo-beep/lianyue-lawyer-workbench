@@ -1,0 +1,20 @@
+{
+  "source": "product_ui",
+  "organization": "",
+  "account_scope": "",
+  "observed_at": "",
+  "reviewer": "",
+  "workflow_id": "",
+  "category": "",
+  "approval_status": "",
+  "action_available": "",
+  "checks": {},
+  "additional_checks": [],
+  "comparisons": [],
+  "reference_kind": "workflow_id",
+  "work_name": "",
+  "applicant": "",
+  "application_time": "",
+  "received_at": "",
+  "observation_run": ""
+}

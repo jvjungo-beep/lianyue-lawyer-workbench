@@ -103,6 +103,9 @@ export function createNewCase(input: {
   stage?: string;
   attorney?: string;
   ourPosition?: PartyPosition;
+  businessCategory?: CaseBusinessCategory;
+  /** 案件文件夹的父目录（跟不同律师合作可放到不同坚果云同步文件夹）；缺省用 caseStorageRoot */
+  parentDir?: string;
   ourParties?: PartyInfo[];
   opponentParties?: PartyInfo[];
   thirdParties?: PartyInfo[];
@@ -117,9 +120,17 @@ export function createNewCase(input: {
     `${new Date().getFullYear()}_${input.caseName}`,
     caseId
   );
-  let rootPath = path.join(runtimeConfig.caseStorageRoot, dirName);
+  let parentResolved = runtimeConfig.caseStorageRoot;
+  if (input.parentDir?.trim()) {
+    const resolved = path.resolve(input.parentDir.trim());
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      throw new Error(`案件文件夹位置不存在或不可访问：${resolved}`);
+    }
+    parentResolved = resolved;
+  }
+  let rootPath = path.join(parentResolved, dirName);
   if (fs.existsSync(rootPath)) {
-    rootPath = path.join(runtimeConfig.caseStorageRoot, `${dirName}_${caseId.slice(-4)}`);
+    rootPath = path.join(parentResolved, `${dirName}_${caseId.slice(-4)}`);
   }
 
   const profile: CaseProfile = {
@@ -138,6 +149,7 @@ export function createNewCase(input: {
     templateKey,
     autoArchiveThreshold: input.autoArchiveThreshold ?? 0.85,
     notes: input.notes || '',
+    businessCategory: input.businessCategory || 'civil',
     updatedAt: new Date().toISOString()
   };
 

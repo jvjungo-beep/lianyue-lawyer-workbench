@@ -1,0 +1,14 @@
+{
+  "kind": "stamp_request",
+  "organization": "",
+  "applicant": "",
+  "source": {"type": "", "id": "", "name": "", "verified": false},
+  "document": {"mode": "", "name": "", "type": "", "id": "", "version": "", "local_path": ""},
+  "seal_type": "",
+  "copies": null,
+  "purpose": "",
+  "document_review": {"confirmed": false, "reviewer": ""},
+  "duplicate": {"status": "unresolved", "evidence": ""},
+  "approval_route": {"status": "unresolved", "summary": "", "source": ""},
+  "notes": ""
+}

@@ -8,8 +8,9 @@ import {
   type RuntimeSettingsPublic
 } from '@litigation/shared';
 import { api } from '../api';
+import { LawyerRosterPanel } from './LawyerRosterPanel';
 
-type SettingsSection = 'models' | 'runtime';
+type SettingsSection = 'models' | 'runtime' | 'retainer';
 
 interface SettingsModalProps {
   open: boolean;
@@ -150,6 +151,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
 
   const menu = [
     { key: 'models', label: '模型与密钥', hint: 'API Key、模型与隐私' },
+    { key: 'retainer', label: '委托手续档案', hint: '律师名册与常用信息' },
     { key: 'runtime', label: '本机环境', hint: '存储、组件与后台记录' }
   ] as const;
   const showLawFirmSettings = isLawFirmModelProvider(chatProvider) || isLawFirmModelProvider(visionProvider);
@@ -344,6 +346,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                   </div>
                 </details>
               </>
+            )}
+
+            {section === 'retainer' && (
+              <LawyerRosterPanel onNotify={onNotify} />
             )}
 
             {section === 'runtime' && (

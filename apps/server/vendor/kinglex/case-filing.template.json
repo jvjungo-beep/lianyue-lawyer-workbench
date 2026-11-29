@@ -1,0 +1,81 @@
+{
+  "kind": "case_filing",
+  "organization": "",
+  "applicant": "",
+  "case_title": "",
+  "case_type": "",
+  "matter": "",
+  "clients": [
+    {
+      "name": "",
+      "match_status": "unresolved",
+      "reference": ""
+    }
+  ],
+  "opponents": [],
+  "no_opponent_reason": "",
+  "stage": "",
+  "position": "",
+  "accept_date": "",
+  "engagement_basis": "",
+  "team": "",
+  "lead_lawyer": "",
+  "other_roles": {
+    "lead_acquirer": "",
+    "business_supervisor": "",
+    "source_originator": ""
+  },
+  "allocation": [],
+  "allocation_review": "",
+  "fee": {
+    "mode": "",
+    "amount": null,
+    "risk_percent": null,
+    "unit": "",
+    "terms": "",
+    "payment_method": "",
+    "receivables": [],
+    "plan_difference_reason": ""
+  },
+  "subject_amount": null,
+  "subject_amount_reason": "",
+  "case_source": "",
+  "conflict": {
+    "status": "unresolved",
+    "checked_parties": [],
+    "reviewer": "",
+    "evidence": "",
+    "checked_at": ""
+  },
+  "duplicate": {
+    "status": "unresolved",
+    "evidence": "",
+    "existing_project_id": ""
+  },
+  "approval_route": {
+    "status": "unresolved",
+    "summary": "",
+    "source": ""
+  },
+  "notes": "",
+  "group_case": {
+    "status": "unresolved",
+    "confirmed_by": "",
+    "confirmed_at": "",
+    "basis": ""
+  },
+  "form_review": {
+    "status": "unresolved",
+    "source": "",
+    "checked_at": "",
+    "items": []
+  },
+  "category_path": [],
+  "scope_stages": [],
+  "case_flags": {
+    "foreign": null,
+    "public_interest": null,
+    "legal_aid": null,
+    "legal_aid_disabled_evidence": ""
+  }
+}

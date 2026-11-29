@@ -1,0 +1,20 @@
+{
+  "effective_date": null,
+  "effective_date_status": "unknown",
+  "effective_date_source": "",
+  "parties_confirmed": false,
+  "performance": {"status": "unknown", "source": "", "remaining_principal": null, "remaining_costs": null},
+  "agent": {"name": "", "organization": "", "position": "", "phone": "", "authority": "", "source": ""},
+  "calculation": {
+    "as_of_date": null,
+    "annual_day_basis": null,
+    "basis_source": "",
+    "ordinary_day_count": "待核实",
+    "delay_day_count": "待核实",
+    "delay_start": null,
+    "delay_base": null,
+    "delay_source": "",
+    "delay_reviewed": false
+  },
+  "overrides": {}
+}

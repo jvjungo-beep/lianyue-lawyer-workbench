@@ -19,11 +19,18 @@ import type {
   DeadlineParseResult,
   DocumentPage,
   IntakeStagedItem,
+  KinglexPrepareResult,
+  KinglexRecordRequest,
+  KinglexSessionStatus,
+  LawyerProfile,
+  LawyerTitle,
   LitigationTemplateKey,
   LocalScanCounts,
   LocalScanSummary,
   PartyInfo,
   PartyPosition,
+  RetainerGenerateRequest,
+  RetainerGenerateResult,
   RuntimeSettingsPublic,
   ScannedCaseItem,
   SkillInfo,
@@ -87,6 +94,8 @@ export const api = {
     stage?: string;
     attorney?: string;
     ourPosition?: PartyPosition;
+    businessCategory?: CaseBusinessCategory;
+    parentDir?: string;
     ourParties?: PartyInfo[];
     opponentParties?: PartyInfo[];
     templateKey?: LitigationTemplateKey;
@@ -113,6 +122,90 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ workStatus })
     }),
+  // ─── 律师名册与委托手续生成 ───────────────────────────
+  listLawyers: () => req<LawyerProfile[]>('/api/lawyers'),
+  createLawyer: (payload: { name: string; phone?: string; title?: LawyerTitle; isDefault?: boolean }) =>
+    req<LawyerProfile>('/api/lawyers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+  updateLawyer: (id: string, patch: { name?: string; phone?: string; title?: LawyerTitle; isDefault?: boolean; sortOrder?: number }) =>
+    req<LawyerProfile>(`/api/lawyers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    }),
+  deleteLawyer: (id: string) =>
+    req<{ ok: boolean }>(`/api/lawyers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  generateRetainerDocuments: (caseId: string, payload: Omit<RetainerGenerateRequest, 'caseId'>) =>
+    req<RetainerGenerateResult>(`/api/cases/${encodeURIComponent(caseId)}/retainer/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+
+  // ─── 金助理立案 ──────────────────────────────────────
+  kinglexOpenSession: () => req<KinglexSessionStatus>('/api/kinglex/session/open', { method: 'POST' }),
+  kinglexSessionStatus: () => req<KinglexSessionStatus>('/api/kinglex/session/status'),
+  kinglexCloseSession: () => req<{ ok: boolean }>('/api/kinglex/session/close', { method: 'POST' }),
+  kinglexPrepareFiling: (payload: { caseId: string; overrides?: Record<string, unknown>; declarations?: Array<{ id: string; confirmed: boolean; note?: string }> }) =>
+    req<KinglexPrepareResult>('/api/kinglex/filing/prepare', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+  kinglexApproveFiling: (runDir: string, fingerprint: string) =>
+    req<{ ok: boolean; status: string; nextStep: string }>('/api/kinglex/filing/approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ runDir, fingerprint })
+    }),
+  kinglexConfirmFinalForm: (runDir: string, fingerprint: string, evidence: string) =>
+    req<{ ok: boolean; finalFormChecked: boolean }>('/api/kinglex/filing/confirm-final-form', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ runDir, fingerprint, evidence })
+    }),
+  kinglexConfirmRoute: (runDir: string, fingerprint: string, summary: string) =>
+    req<{ ok: boolean }>('/api/kinglex/filing/confirm-route', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ runDir, fingerprint, summary })
+    }),
+  kinglexBeginStep: (runDir: string, step: string) =>
+    req<{ ok: boolean; inFlight: unknown }>('/api/kinglex/filing/begin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ runDir, step })
+    }),
+  kinglexRecordStep: (payload: KinglexRecordRequest) =>
+    req<{ ok: boolean; status: string; nextStep: string }>('/api/kinglex/filing/record', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+  kinglexFilingStatus: (runDir: string) =>
+    req<{ status: string; fingerprint: string; issues: string[]; next_step: string; in_flight: unknown; workflow_status: unknown; final_form_checked: boolean }>(
+      `/api/kinglex/filing/status?runDir=${encodeURIComponent(runDir)}`
+    ),
+  kinglexConflictCheck: (parties: string[]) =>
+    req<{ ok: boolean; pageUrl?: string; resultText?: string; message?: string }>('/api/kinglex/session/conflict-check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parties })
+    }),
+  kinglexDuplicateCheck: (caseName: string) =>
+    req<{ ok: boolean; total?: number; records?: Array<{ caseId?: string; caseName?: string; caseStatus?: number }>; message?: string }>(
+      '/api/kinglex/session/duplicate-check',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ caseName })
+      }
+    ),
+  kinglexCaptureStart: () => req<{ ok: boolean; message?: string }>('/api/kinglex/session/capture-start', { method: 'POST' }),
+  kinglexCaptureRead: () => req<{ ok: boolean; entries: Array<{ url: string; body: string | null }> }>('/api/kinglex/session/capture-read'),
   excludeCase: (caseId: string, excluded: boolean) =>
     req<{ profile: CaseProfile }>(`/api/cases/${encodeURIComponent(caseId)}/exclude`, {
       method: 'POST',

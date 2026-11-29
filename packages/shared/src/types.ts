@@ -460,3 +460,125 @@ export interface BusinessControlSyncResult {
   needsSelectionCount: number;
   items: BusinessControlImportItem[];
 }
+
+// ─── 律师名册与委托手续生成 ───────────────────────────────
+
+export type LawyerTitle = '律师' | '实习律师';
+
+export interface LawyerProfile {
+  id: string;
+  name: string;
+  phone: string;
+  title: LawyerTitle;
+  isDefault: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type RetainerCaseType = 'civil' | 'criminal' | 'legal_counsel';
+
+export interface RetainerGenerateRequest {
+  caseId: string;
+  /** 勾选律师（顺序即律师1、律师2，最多两名） */
+  lawyerIds: string[];
+  /**
+   * 生成件的保存文件夹（绝对路径）：
+   * 缺省平铺写入本案 01_基础信息与代理手续；可自选任意文件夹（如与不同律师合作的坚果云同步文件夹）。
+   */
+  targetDir?: string;
+  caseType: RetainerCaseType;
+  partyType?: 'individual' | 'organization';
+  feeType?: 'fixed' | 'semi-risk';
+  upfrontFee?: string;
+  riskRate?: string;
+  /** 委托方：民事甲方 / 刑事签约委托人 / 常法甲方 */
+  plaintiff: string;
+  /** 对方当事人；刑事为犯罪嫌疑人/被告人 */
+  defendant?: string;
+  /** 刑事罪名（不带“罪”字，脚本自动补） */
+  crime?: string;
+  /** 案由（组织民事授权委托书使用） */
+  cause?: string;
+  /** 律师费描述，如 “8万元”、“前期3万元加回款5%” */
+  feeDesc: string;
+  /** 代理阶段，如 “一审、二审” */
+  stage: string;
+  court?: string;
+  legalRep?: string;
+  legalRepPosition?: string;
+  detention?: string;
+  clientIdNo?: string;
+  clientPhone?: string;
+  clientRelationship?: string;
+  counselStartDate?: string;
+  counselEndDate?: string;
+  counselTerm?: string;
+  /** 显式覆盖律师职务（缺省用名册中的职务） */
+  lawyerTitles?: string[];
+}
+
+export interface RetainerGeneratedFile {
+  fileName: string;
+  kind: string;
+  role: string;
+  /** 案卷根目录下的相对路径 */
+  relPath: string;
+}
+
+export interface RetainerGenerateResult {
+  success: boolean;
+  /** 案卷根目录下的批次子目录相对路径 */
+  batchDirRelPath: string;
+  files: RetainerGeneratedFile[];
+  pendingItems: string[];
+  errors: string[];
+}
+
+// ─── 金助理立案准备单与台账 ───────────────────────────────
+
+export interface KinglexGateItem {
+  id: string;
+  label: string;
+  status: 'pending' | 'confirmed' | 'unresolved';
+  detail?: string;
+  confirmedBy?: string;
+  confirmedAt?: string;
+}
+
+export interface KinglexPrepareRequest {
+  caseId: string;
+  /** 覆盖准备单自动映射的字段（均为可选） */
+  overrides?: Record<string, unknown>;
+  /** 人工声明：群体性案件等，由承办人在前端明确确认 */
+  declarations?: Array<{ id: string; confirmed: boolean; note?: string }>;
+}
+
+export interface KinglexPrepareResult {
+  ok: boolean;
+  runDir?: string;
+  fingerprint?: string;
+  preparation?: Record<string, unknown>;
+  gates: KinglexGateItem[];
+  message?: string;
+}
+
+export interface KinglexRecordRequest {
+  runDir: string;
+  step: 'save_case' | 'submit_case' | 'verify';
+  id: string;
+  status: string;
+  relatedId?: string;
+  version?: string;
+  source?: string;
+  evidence?: string;
+}
+
+export interface KinglexSessionStatus {
+  browserOpen: boolean;
+  loggedIn: boolean;
+  empName?: string;
+  companyName?: string;
+  homeUrl?: string;
+  message?: string;
+}
