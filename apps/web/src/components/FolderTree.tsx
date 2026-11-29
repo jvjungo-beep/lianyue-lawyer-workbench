@@ -9,6 +9,7 @@ import {
   Folder,
   FolderOpen,
   HardDrive,
+  Loader2,
   Pencil,
   Search,
   Trash2
@@ -63,6 +64,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [loading, setLoading] = useState(false);
+  const [registeringPath, setRegisteringPath] = useState<string | null>(null);
   const [error, setError] = useState('');
 
   const refresh = useCallback(async () => {
@@ -96,6 +98,18 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   const openLocal = async (relPath: string) => {
     try { await api.openCaseFile(caseId, relPath); } catch (err) {
       setError(`打开文件失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  const registerAndPreview = async (relPath: string) => {
+    if (registeringPath) return;
+    setRegisteringPath(relPath);
+    setError('');
+    try {
+      await onRegisterFile(relPath);
+    } catch (err) {
+      setError(`预览加载失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setRegisteringPath(null);
     }
   };
   const commitRename = async (docId: string) => {
@@ -179,13 +193,14 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
           ) : (
             <>
               <button
+                disabled={Boolean(registeringPath)}
                 onClick={() => node.docId
                   ? onSelectDoc(node.docId)
                   : PREVIEWABLE_EXTENSIONS.has(node.ext || '')
-                    ? void onRegisterFile(node.relPath)
+                    ? void registerAndPreview(node.relPath)
                     : void openLocal(node.relPath)}
-                className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
-                title={`${node.relPath}${node.docId ? '' : PREVIEWABLE_EXTENSIONS.has(node.ext || '') ? '（点击右侧预览）' : '（未登记索引，点击本地打开）'}`}
+                className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer disabled:cursor-wait disabled:opacity-60"
+                title={registeringPath === node.relPath ? '正在生成预览，请稍候' : `${node.relPath}${node.docId ? '' : PREVIEWABLE_EXTENSIONS.has(node.ext || '') ? '（点击右侧预览）' : '（未登记索引，点击本地打开）'}`}
               >
                 {fileIcon(node, isActive)}
                 <span className="truncate text-[11px]">{node.name}</span>
@@ -222,6 +237,12 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         </div>
       </div>
       <div className="flex-1 overflow-y-auto thin-scroll p-2">
+        {registeringPath && (
+          <div role="status" className="mb-2 flex items-start gap-2 rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-[11px] leading-5 text-blue-800">
+            <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" />
+            <span>正在读取「{registeringPath.split('/').pop()}」并生成预览，首次扫描件可能需要十几秒，请勿重复点击…</span>
+          </div>
+        )}
         {loading && <div className="px-3 py-3 text-[11px] text-slate-400">正在读取真实目录…</div>}
         {error && <div className="mb-2 rounded-md bg-rose-50 px-3 py-2 text-[11px] leading-5 text-rose-700">{error}</div>}
         {!loading && !visibleFiles.length && <div className="px-3 py-8 text-center text-[11px] text-slate-400">{search ? '没有匹配的文件' : '本案目录暂无文件'}</div>}

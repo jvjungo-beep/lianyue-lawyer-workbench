@@ -58,6 +58,8 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [pdfRenderVersion, setPdfRenderVersion] = useState<number>(0);
   const [docxRenderVersion, setDocxRenderVersion] = useState<number>(0);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [docxRendering, setDocxRendering] = useState(false);
+  const [pdfRendering, setPdfRendering] = useState(false);
   const [flashActive, setFlashActive] = useState(false);
 
   const docxContainerRef = useRef<HTMLDivElement>(null);
@@ -141,9 +143,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
   // Render DOCX with docx-preview
   useEffect(() => {
-    if (!doc || !isDocx || viewMode !== 'native') return;
+    if (!doc || !isDocx || viewMode !== 'native') {
+      setDocxRendering(false);
+      return;
+    }
     let cancelled = false;
     setRenderError(null);
+    setDocxRendering(true);
 
     const url = api.documentDocxPreviewUrl(doc.id);
     fetch(url)
@@ -160,10 +166,16 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           ignoreHeight: false,
           breakPages: true
         });
-        if (!cancelled) setDocxRenderVersion((v) => v + 1);
+        if (!cancelled) {
+          setDocxRenderVersion((v) => v + 1);
+          setDocxRendering(false);
+        }
       })
       .catch((err) => {
-        if (!cancelled) setRenderError(err instanceof Error ? err.message : String(err));
+        if (!cancelled) {
+          setRenderError(err instanceof Error ? err.message : String(err));
+          setDocxRendering(false);
+        }
       });
 
     return () => {
@@ -184,10 +196,12 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   useEffect(() => {
     if (!doc || !isPdf) {
       pdfDocRef.current = null;
+      setPdfRendering(false);
       return;
     }
     let cancelled = false;
     setRenderError(null);
+    setPdfRendering(true);
     const loadingTask = pdfjsLib.getDocument(api.documentRawUrl(doc.id));
     loadingTask.promise
       .then((pdf) => {
@@ -198,9 +212,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
         pdfDocRef.current = pdf;
         setPdfPageTotal(pdf.numPages);
         setPdfRenderVersion((v) => v + 1);
+        setPdfRendering(false);
       })
       .catch((err) => {
-        if (!cancelled) setRenderError(`PDF 加载失败：${err instanceof Error ? err.message : String(err)}`);
+        if (!cancelled) {
+          setRenderError(`PDF 加载失败：${err instanceof Error ? err.message : String(err)}`);
+          setPdfRendering(false);
+        }
       });
 
     return () => {
@@ -485,6 +503,11 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           </div>
         ) : viewMode === 'native' ? (
           <>
+            {(docxRendering || pdfRendering) && (
+              <div role="status" className="mb-3 flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+                <Loader2 className="h-4 w-4 animate-spin" />正在生成{isPdf ? 'PDF' : 'Word'}预览，请稍候…
+              </div>
+            )}
             {renderError && (
               <div className="mb-3 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
                 {renderError}

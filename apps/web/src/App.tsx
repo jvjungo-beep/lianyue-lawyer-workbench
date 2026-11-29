@@ -513,7 +513,10 @@ export const App: React.FC = () => {
                 setShowPreview(true);
                 notify(`已将「${result.document.fileName}」载入右侧预览`);
               } catch (err) {
-                notify(`Word 预览加载失败：${err instanceof Error ? err.message : String(err)}`);
+                const extension = relPath.split('.').pop()?.toLowerCase();
+                const fileType = extension === 'pdf' ? 'PDF' : ['doc', 'docx', 'wps', 'rtf'].includes(extension || '') ? 'Word' : '文件';
+                notify(`${fileType}预览加载失败：${err instanceof Error ? err.message : String(err)}`);
+                throw err;
               }
             }}
             onRevealCaseFolder={() => api.revealCaseFolder(currentCaseId).catch((err) => notify(`打开案件文件夹失败：${err instanceof Error ? err.message : String(err)}`))}
