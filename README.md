@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.34`** · 累计迭代：**34 个版本**（`v0.1` → `v0.34`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.35`** · 累计迭代：**35 个版本**（`v0.1` → `v0.35`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| **v0.35（待发布）** | 2026-11-29 | 仿宋及 eastAsia 中文字体保存；新增“并非案件项目”状态与可逆 MD 标识 | [HANDOVER_v0.35.md](docs/handover/HANDOVER_v0.35.md) |
 | **v0.34（待发布）** | 2026-11-29 | 轻量 SuperDoc 格式微调、备份回写与按需加载，替换并清理约 8.03 GB 的 ONLYOFFICE 镜像 | [HANDOVER_v0.34.md](docs/handover/HANDOVER_v0.34.md) |
 | **v0.33（待发布）** | 2026-11-29 | 清理全部近黑色块，统一品牌红主按钮、浅红选中态、浅色消息与弹窗，优化焦点和禁用态 | [HANDOVER_v0.33.md](docs/handover/HANDOVER_v0.33.md) |
 | **v0.32（待发布）** | 2026-11-29 | 右侧预览默认收起、按需展开，办案空间约翻倍；完成运行依赖和完整编辑器体积核算 | [HANDOVER_v0.32.md](docs/handover/HANDOVER_v0.32.md) |
