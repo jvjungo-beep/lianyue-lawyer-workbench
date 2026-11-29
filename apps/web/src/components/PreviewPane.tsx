@@ -40,6 +40,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   onNotify
 }) => {
   const [viewMode, setViewMode] = useState<'native' | 'ocr' | 'word'>('native');
+  const [openAction, setOpenAction] = useState<'preview' | 'editor' | 'local' | 'folder'>('preview');
   const [wordDraft, setWordDraft] = useState('');
   const [wordNotice, setWordNotice] = useState('');
   const [loadingWord, setLoadingWord] = useState(false);
@@ -105,6 +106,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
   useEffect(() => {
     setViewMode('native');
+    setOpenAction('preview');
     setWordDraft('');
     setWordNotice('');
   }, [doc?.id]);
@@ -256,6 +258,24 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     }
   };
 
+  const handleOpenAction = async (action: 'preview' | 'editor' | 'local' | 'folder') => {
+    setOpenAction(action);
+    if (action === 'editor') {
+      setViewMode('word');
+    } else if (action === 'preview') {
+      setViewMode('native');
+    } else if (action === 'local') {
+      await handleOpenLocalWord();
+    } else if (action === 'folder' && doc) {
+      try {
+        await api.openDocumentLocal(doc.id, true);
+        onNotify(`已在文件夹中定位「${doc.fileName}」`);
+      } catch (err) {
+        onNotify(`打开所在文件夹失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  };
+
   const handleSaveOcr = async () => {
     if (!doc) return;
     setSavingOcr(true);
@@ -340,13 +360,18 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 <span>MinerU OCR</span>
               </button>
             )}
-            <button
-              onClick={handleOpenLocalWord}
-              className="btn-navy flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium cursor-pointer"
+            <select
+              aria-label="打开方式"
+              value={openAction}
+              onChange={(event) => void handleOpenAction(event.target.value as 'preview' | 'editor' | 'local' | 'folder')}
+              className="btn-navy px-2.5 py-1.5 text-[11px] font-medium cursor-pointer"
+              title="选择文件打开方式"
             >
-              <ExternalLink className="w-3 h-3" />
-              <span>{isDocx ? '本地 WPS/Word 打开' : '本地打开原件'}</span>
-            </button>
+              <option value="preview">在右侧预览区打开</option>
+              {isDocx && <option value="editor">编辑 Word</option>}
+              <option value="local">{isDocx ? '用 WPS / Word 打开' : '用默认应用打开'}</option>
+              <option value="folder">在文件夹中打开</option>
+            </select>
           </div>
         </div>
 

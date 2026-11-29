@@ -41,6 +41,8 @@ function filterFileTree(nodes: CaseFileNode[], query: string): CaseFileNode[] {
   });
 }
 
+const PREVIEWABLE_EXTENSIONS = new Set(['.docx', '.doc', '.wps', '.rtf', '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.txt', '.md', '.csv', '.json']);
+
 export const FolderTree: React.FC<FolderTreeProps> = ({
   caseId,
   rootPath,
@@ -179,11 +181,11 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
               <button
                 onClick={() => node.docId
                   ? onSelectDoc(node.docId)
-                  : ['.docx', '.doc', '.wps', '.rtf'].includes(node.ext || '')
+                  : PREVIEWABLE_EXTENSIONS.has(node.ext || '')
                     ? void onRegisterFile(node.relPath)
                     : void openLocal(node.relPath)}
                 className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
-                title={`${node.relPath}${node.docId ? '' : ['.docx', '.doc', '.wps', '.rtf'].includes(node.ext || '') ? '（Word 点击右侧预览）' : '（未登记索引，点击本地打开）'}`}
+                title={`${node.relPath}${node.docId ? '' : PREVIEWABLE_EXTENSIONS.has(node.ext || '') ? '（点击右侧预览）' : '（未登记索引，点击本地打开）'}`}
               >
                 {fileIcon(node, isActive)}
                 <span className="truncate text-[11px]">{node.name}</span>
