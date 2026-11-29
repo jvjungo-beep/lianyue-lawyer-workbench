@@ -3,7 +3,7 @@
 本项目是面向国内诉讼律师的定制智能体工作台（自研三栏 Web 前端 + DeepSeek Harness `dsh` 内核 + 独立法律 MCP + Pro 4000 MinerU 4.2.3 远程 OCR）。
 
 ## 接手必读
-1. **先读最新交接文档**：打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引，并完整阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.38.md](docs/handover/HANDOVER_v0.38.md)）。
+1. **先读最新交接文档**：打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引，并完整阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.39.md](docs/handover/HANDOVER_v0.39.md)）。
 2. **数据与安全红线**：
    - 案件文件真实存放在 `CASE_STORAGE_ROOT`（未指定时：若外置硬盘 `/Volumes/external 4t` 已挂载则用 `/Volumes/external 4t/自研harness`，否则自动回退至 `~/LitigationHarnessData`；不要把业务案卷写进代码仓库目录）。
    - 严禁将 `.env` 中的任何 API Key（DeepSeek / Qwen / MinerU）提交到文档、代码或日志中。
@@ -14,6 +14,7 @@
    - Word 微调使用浏览器内 SuperDoc，必须保持 `telemetry: { enabled: false }`；不得恢复外部 ONLYOFFICE 服务或默认遥测。AGPL／商业许可边界见最新交接。
    - 右栏仅限原件预览与 DOCX／DOC／MD／TXT 轻量编辑，登记时必须 `previewOnly: true`，不得为预览调用视觉模型或 OCR，不得恢复 OCR／索引文本入口。
    - 业务总控同步只读复制件，先 dry-run 再备份数据库；按唯一目录／案号匹配，使用 `business-control:` operationId 去重，禁止改写总控源文件或重复建案。
+   - 本地台账的 JSON／MD 由系统生成，不作为独立可编辑事实源；迁移前必须用 `VACUUM INTO` 备份并等待刷新完成，禁止覆盖目标已有数据库或推算法定保全期限。
 
 ## 强制交接纪律
 **每一次功能迭代或架构改动完成后，必须在 `docs/handover/` 下新增一份递增版本的交接文档（如 `HANDOVER_v0.2.md`），并同步更新 `docs/handover/README.md` 的版本索引表。** 交接文档必须写明：改动背景与思路、修改文件清单、新增/变更接口、已实测项与未测项、遗留问题及下一步建议。

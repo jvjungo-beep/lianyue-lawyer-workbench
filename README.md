@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.38`** · 累计迭代：**38 个版本**（`v0.1` → `v0.38`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.39`** · 累计迭代：**39 个版本**（`v0.1` → `v0.39`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| **v0.39（待发布）** | 2026-11-29 | 本地台账初始化与安全迁移、案件索引与摘要、保全提醒和续封派生、今日与案件总览减法 | [HANDOVER_v0.39.md](docs/handover/HANDOVER_v0.39.md) |
 | **v0.38（待发布）** | 2026-11-29 | 业务总控 3 条开庭节点去重同步，目录／案号匹配、现有卷宗登记与改期更新 | [HANDOVER_v0.38.md](docs/handover/HANDOVER_v0.38.md) |
 | **v0.37（待发布）** | 2026-11-29 | 右栏纯预览＋轻量编辑，取消预览视觉识读，支持 DOCX／DOC／MD／TXT 编辑备份 | [HANDOVER_v0.37.md](docs/handover/HANDOVER_v0.37.md) |
 | **v0.36（待发布）** | 2026-11-29 | 文件登记与预览加载状态、重复点击防护、按类型错误提示及隔离画布验收 | [HANDOVER_v0.36.md](docs/handover/HANDOVER_v0.36.md) |
@@ -50,6 +51,7 @@
 ## 当前核心能力
 
 - **今日总控**：聚合案件、待确认材料、逾期节点、同日开庭冲突、近期节点与任务记录。
+- **本地统一台账**：首次使用选择台账目录，生成案件索引、节点 JSON 与工作台摘要；保全支持到期提醒、续封回填和关联下一节点，不自动猜法定期限。
 - **真实本地文件夹 + SQLite 影子索引**：若挂载了 `/Volumes/external 4t` 则默认存于 `/Volumes/external 4t/自研harness/<案件目录>`，未挂载外置盘时自动存于本机 `~/LitigationHarnessData/<案件目录>`（可通过 `CASE_STORAGE_ROOT` 覆盖），关掉软件也可用访达查看。
 - **可信材料定位**：PDF 使用真实物理页；扫描 PDF 由 MinerU 逐页 OCR，保留真实页码；Word 优先通过本地 LibreOffice 固定版式取得页码，失败则明确标为文档结构位置；TXT／MD 使用真实行号。
 - **跨案投递防错**：案号或当事人多案命中时不自动选择；未明确分配的材料不会默认进入首个案件；提交时复核原件 SHA-256、目标案件和合法目录。
