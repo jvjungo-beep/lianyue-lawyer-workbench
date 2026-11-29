@@ -5,6 +5,7 @@ import type { CaseDocument, DocumentPage } from '@litigation/shared';
 import { getCaseRow, getDocument, saveDocumentPages, upsertDocument } from './db.js';
 import { caseEvents, resolveSafeCasePath } from './caseManager.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
+import { normalizeDocxEastAsianFonts } from './docxFonts.js';
 
 const EDITOR_EXTENSIONS = new Set(['.docx', '.doc', '.wps', '.rtf']);
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -34,6 +35,7 @@ export async function saveEditedDocx(
     throw new Error('保存结果不是有效的 DOCX 文件');
   }
   if (buffer.length > 80 * 1024 * 1024) throw new Error('编辑后的 DOCX 超过 80 MiB，无法保存');
+  const normalizedBuffer = normalizeDocxEastAsianFonts(buffer);
   const { doc, rootPath, sourcePath } = await resolveEditableDocx(docId);
   const cacheDir = path.join(rootPath, '.litigation_index');
   const backupDir = path.join(cacheDir, backupFolder);
@@ -41,7 +43,7 @@ export async function saveEditedDocx(
   const backupPath = path.join(backupDir, `${doc.id}-${Date.now()}.docx`);
   fs.copyFileSync(sourcePath, backupPath);
   const temporaryPath = path.join(cacheDir, `${doc.id}-edit-temp-${process.pid}.docx`);
-  fs.writeFileSync(temporaryPath, buffer);
+  fs.writeFileSync(temporaryPath, normalizedBuffer);
   fs.renameSync(temporaryPath, sourcePath);
 
   const parsed = await parseDocumentFile({
@@ -54,8 +56,8 @@ export async function saveEditedDocx(
   });
   const updated: CaseDocument = {
     ...doc,
-    sizeBytes: buffer.length,
-    sha256: crypto.createHash('sha256').update(buffer).digest('hex'),
+    sizeBytes: normalizedBuffer.length,
+    sha256: crypto.createHash('sha256').update(normalizedBuffer).digest('hex'),
     pageCount: parsed.pageCount,
     parseStatus: parsed.parseStatus || 'ready',
     parseMethod: parsed.parseMethod,

@@ -457,7 +457,7 @@ export const App: React.FC = () => {
           onExcludeCase={async (id, excluded) => {
             await api.excludeCase(id, excluded);
             await refreshCasesList();
-            notify(excluded ? '已排除误收录项目，原文件未删除，可在「已排除」中恢复' : '已恢复为在办案件');
+            notify(excluded ? '已标记为并非案件项目并生成标识文件，可在「并非案件项目」中恢复' : '已恢复为案件项目并移除标识文件');
           }}
         />
       ) : (
@@ -599,6 +599,12 @@ export const App: React.FC = () => {
                     setCurrentRootPath(result.rootPath);
                     await refreshCasesList();
                     notify(`案件状态已更新为${workStatus === 'active' ? '在办' : workStatus === 'pending_archive' ? '结案待归档' : '已归档'}`);
+                  }}
+                  onExcludedChange={async (excluded) => {
+                    const result = await api.excludeCase(currentCaseId, excluded);
+                    setCurrentProfile(result.profile);
+                    await refreshCasesList();
+                    notify(excluded ? '已生成 _并非案件项目.md，资料包未删除' : '已恢复为案件项目并移除标识文件');
                   }}
                 />
                 <CaseCommandBar

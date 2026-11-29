@@ -59,3 +59,25 @@ test('SuperDoc 非 DOCX 内容不得覆盖原件', async () => {
   await assert.rejects(saveSuperDocFile(doc.id, Buffer.from('not-a-docx')), /有效的 DOCX/);
   assert.deepEqual(fs.readFileSync(sourcePath), before);
 });
+
+
+test('SuperDoc 保存补齐仿宋的 eastAsia 中文字体映射', async () => {
+  const created = createNewCase({ caseName: '仿宋字体测试案' });
+  const dir = path.join(created.rootPath, '07_客户补充材料');
+  fs.mkdirSync(dir, { recursive: true });
+  const initial = new Document({ sections: [{ properties: {}, children: [new Paragraph('初始')] }] });
+  const sourcePath = path.join(dir, '测试.docx');
+  fs.writeFileSync(sourcePath, await Packer.toBuffer(initial));
+  const { document: doc } = await registerCaseFile(created.profile.caseId, '07_客户补充材料/测试.docx');
+
+  const edited = new Document({ sections: [{ properties: {}, children: [new Paragraph({ children: [new TextRun({ text: '仿宋正文', font: '仿宋' })] })] }] });
+  const { strFromU8, strToU8, unzipSync, zipSync } = await import('fflate');
+  const entries = unzipSync(await Packer.toBuffer(edited));
+  const xml = strFromU8(entries['word/document.xml']).replace(/ w:eastAsia="仿宋"/g, '');
+  entries['word/document.xml'] = strToU8(xml);
+  await saveSuperDocFile(doc.id, Buffer.from(zipSync(entries)));
+  const saved = strFromU8(unzipSync(fs.readFileSync(sourcePath))['word/document.xml']);
+  assert.match(saved, /w:ascii="仿宋"/);
+  assert.match(saved, /w:hAnsi="仿宋"/);
+  assert.match(saved, /w:eastAsia="仿宋"/);
+});

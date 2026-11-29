@@ -37,11 +37,21 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
       contained: true,
       disablePiniaDevtools: true,
       telemetry: { enabled: false },
+      fonts: {
+        map: { '仿宋': 'STFangsong', 'FangSong': 'STFangsong' }
+      },
       ui: {
         toolbar: {
           container: toolbarRef.current,
           responsiveTo: 'container',
           overflow: 'menu',
+          fontOptions: [
+            { label: '仿宋', value: '仿宋', previewFamily: 'STFangsong, FangSong, 仿宋, serif' },
+            { label: 'Arial', value: 'Arial' },
+            { label: 'Courier New', value: 'Courier New' },
+            { label: 'PingFang SC', value: 'PingFang SC' },
+            { label: 'Times New Roman', value: 'Times New Roman' }
+          ],
           items: {
             left: ['undo', 'redo', 'font-family', 'font-size', 'bold', 'italic', 'underline', 'text-align', 'line-height', 'bullet-list', 'numbered-list', 'table', 'clear-formatting'],
             right: ['zoom']

@@ -54,11 +54,16 @@ test('未登记 Word 可预览编辑备份回写，误收录可软排除并恢�
   assert.equal(fs.existsSync(originalRoot), true);
   assert.match(fs.readFileSync(path.join(originalRoot, '_案件摘要.md'), 'utf-8'), /是否排除: true/);
   assert.equal(listCases().find((item) => item.id === caseId)?.excluded, true);
+  const marker = fs.readFileSync(path.join(originalRoot, '_并非案件项目.md'), 'utf-8');
+  assert.match(marker, /标识类型: 并非案件项目/);
+  assert.match(marker, new RegExp(`原案件ID: ${caseId}`));
+  assert.match(marker, /原目录及其中材料未被移动或删除/);
 
   const restored = await app.inject({ method: 'POST', url: `/api/cases/${caseId}/exclude`, payload: { excluded: false } });
   assert.equal(restored.statusCode, 200);
   assert.equal(restored.json().profile.excluded, false);
   assert.match(fs.readFileSync(path.join(originalRoot, '_案件摘要.md'), 'utf-8'), /是否排除: false/);
+  assert.equal(fs.existsSync(path.join(originalRoot, '_并非案件项目.md')), false);
   assert.equal(fs.existsSync(originalRoot), true);
 });
 

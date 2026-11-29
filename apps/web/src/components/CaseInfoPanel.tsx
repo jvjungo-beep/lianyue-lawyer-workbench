@@ -6,7 +6,8 @@ import type { CaseProfile, CaseWorkStatus, DeadlineRecord } from '@litigation/sh
 const FIELD_LABELS: Record<string, string> = {
   caseNumber: '案号', court: '法院', causeOfAction: '案由', ourParties: '我方当事人', opponentParties: '对方当事人', thirdParties: '第三人'
 };
-const STATUS_LABELS: Record<CaseWorkStatus, string> = { active: '在办', pending_archive: '结案待归档', archived: '已归档' };
+type CaseStatusChoice = CaseWorkStatus | 'excluded';
+const STATUS_LABELS: Record<CaseStatusChoice, string> = { active: '在办', pending_archive: '结案待归档', archived: '已归档', excluded: '并非案件项目' };
 const INPUT_CLASS = 'mt-1 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-slate-400 focus:outline-none';
 
 function hasMissingProfile(profile: CaseProfile): boolean {
@@ -25,7 +26,8 @@ export const CaseInfoPanel: React.FC<{
   documentCount: number;
   onProfileUpdated: (profile: CaseProfile) => void;
   onStatusChange: (status: CaseWorkStatus) => Promise<void>;
-}> = ({ profile, rootPath, documentCount, onProfileUpdated, onStatusChange }) => {
+  onExcludedChange: (excluded: boolean) => Promise<void>;
+}> = ({ profile, rootPath, documentCount, onProfileUpdated, onStatusChange, onExcludedChange }) => {
   const [items, setItems] = useState<DeadlineRecord[]>([]);
   const [copied, setCopied] = useState('');
   const [error, setError] = useState(false);
@@ -103,11 +105,17 @@ export const CaseInfoPanel: React.FC<{
       setEditMessage(`保存失败：${err instanceof Error ? err.message : String(err)}`);
     } finally { setSaving(false); }
   };
-  const changeStatus = async (workStatus: CaseWorkStatus) => {
+  const changeStatus = async (choice: CaseStatusChoice) => {
     setStatusSaving(true); setEditMessage('');
     try {
-      await onStatusChange(workStatus);
-      setEditMessage(`状态已更新为「${STATUS_LABELS[workStatus]}」，案件目录与摘要已同步`);
+      if (choice === 'excluded') {
+        await onExcludedChange(true);
+        setEditMessage('已标记为「并非案件项目」，原目录已生成 _并非案件项目.md，材料未删除');
+      } else {
+        if (profile.excluded) await onExcludedChange(false);
+        await onStatusChange(choice);
+        setEditMessage(`状态已更新为「${STATUS_LABELS[choice]}」，案件目录与摘要已同步`);
+      }
     } catch (err) {
       setEditMessage(`状态更新失败：${err instanceof Error ? err.message : String(err)}`);
     } finally { setStatusSaving(false); }
@@ -138,7 +146,7 @@ export const CaseInfoPanel: React.FC<{
               <h2 className="text-lg font-semibold text-slate-900 mt-1">{profile.caseName}</h2>
             </div>
             <div className="flex items-center gap-2">
-              <select aria-label="案件状态" value={profile.workStatus || 'active'} disabled={statusSaving} onChange={(event) => void changeStatus(event.target.value as CaseWorkStatus)} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] text-slate-700">
+              <select aria-label="案件状态" value={profile.excluded ? 'excluded' : profile.workStatus || 'active'} disabled={statusSaving} onChange={(event) => void changeStatus(event.target.value as CaseStatusChoice)} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] text-slate-700">
                 {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
               <button onClick={() => void saveProfile()} disabled={saving} className="flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:border-[#a61e3c] hover:text-[#a61e3c] disabled:opacity-50 cursor-pointer">

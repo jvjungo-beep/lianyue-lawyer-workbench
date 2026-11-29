@@ -237,7 +237,7 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
             <div className="text-xs font-medium">已归档</div><div className="mt-1 font-mono text-lg">{cases.filter((c) => c.workStatus === 'archived').length}</div>
           </button>
           <button type="button" onClick={() => showStatusCases('excluded')} aria-pressed={statusFilter === 'excluded'} className={`rounded-xl border px-4 py-3 text-left cursor-pointer ${statusFilter === 'excluded' ? 'border-rose-500 bg-rose-50 text-rose-800' : 'border-rose-200 bg-white text-rose-700 hover:border-rose-400'}`}>
-            <div className="text-xs font-medium">已排除</div><div className="mt-1 font-mono text-lg">{cases.filter((c) => c.excluded).length}</div>
+            <div className="text-xs font-medium">并非案件项目</div><div className="mt-1 font-mono text-lg">{cases.filter((c) => c.excluded).length}</div>
           </button>
         </div>
 
@@ -476,8 +476,8 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
                     <div className="flex items-center justify-end gap-1">
                       <button
                         onClick={(e) => { e.stopPropagation(); void onExcludeCase(c.id, !c.excluded); }}
-                        title={c.excluded ? '恢复为在办案件' : '一键排除误收录项目（不删除原文件）'}
-                        aria-label={c.excluded ? '恢复案件' : '一键排除'}
+                        title={c.excluded ? '恢复为案件项目' : '标记为并非案件项目（不删除原文件）'}
+                        aria-label={c.excluded ? '恢复案件' : '标记并非案件'}
                         className={`rounded px-2 py-1 text-[10px] cursor-pointer ${c.excluded ? 'text-emerald-700 hover:bg-emerald-50' : 'text-slate-400 hover:bg-white hover:text-[#a61e3c]'}`}
                       >
                         <XCircle className="h-3.5 w-3.5" />

@@ -70,6 +70,7 @@ import { scanLocalCasesWithAi } from './localCaseScanner.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import { listCaseFileTree, openCaseFileLocally } from './caseFiles.js';
 import { updateCaseWorkStatus } from './caseStatus.js';
+import { setCaseExcluded } from './caseExclusion.js';
 import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor.js';
 import { saveSuperDocFile, serveSuperDocFile } from './superdocEditor.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
@@ -187,10 +188,13 @@ export async function createApp() {
   });
 
   app.post<{ Params: { caseId: string }; Body: { excluded?: boolean } }>('/api/cases/:caseId/exclude', async (req, reply) => {
-    const excluded = Boolean(req.body?.excluded);
-    const profile = updateCaseProfile(req.params.caseId, { excluded, excludedAt: excluded ? new Date().toISOString() : undefined });
-    if (!profile) return reply.code(404).send({ error: '案件不存在' });
-    return { profile };
+    try {
+      const profile = setCaseExcluded(req.params.caseId, Boolean(req.body?.excluded));
+      return { profile };
+    } catch (error) {
+      if (error instanceof Error && error.message === '案件不存在') return reply.code(404).send({ error: error.message });
+      throw error;
+    }
   });
 
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/extract-profile', async (req, reply) => {
