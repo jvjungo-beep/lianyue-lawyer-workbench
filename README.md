@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.31`** · 累计迭代：**31 个版本**（`v0.1` → `v0.31`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.32`** · 累计迭代：**32 个版本**（`v0.1` → `v0.32`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| **v0.32（待发布）** | 2026-11-29 | 右侧预览默认收起、按需展开，办案空间约翻倍；完成运行依赖和完整编辑器体积核算 | [HANDOVER_v0.32.md](docs/handover/HANDOVER_v0.32.md) |
 | **v0.31（待发布）** | 2026-11-29 | ONLYOFFICE 完整 Word 实时编辑器、原件备份与索引回写，真实保存和工作台嵌入验收通过 | [HANDOVER_v0.31.md](docs/handover/HANDOVER_v0.31.md) |
 | **v0.30（待发布）** | 2026-11-29 | PDF 右侧画布预览、统一文件打开方式菜单、查明 AutoClaw 的 ONLYOFFICE 实现 | [HANDOVER_v0.30.md](docs/handover/HANDOVER_v0.30.md) |
 | **v0.29（待发布）** | 2026-11-29 | Word 右侧预览与 DOCX 正文编辑备份回写，误收录软排除与恢复 | [HANDOVER_v0.29.md](docs/handover/HANDOVER_v0.29.md) |
