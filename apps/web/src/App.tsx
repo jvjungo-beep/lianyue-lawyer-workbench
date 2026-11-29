@@ -19,13 +19,12 @@ import { TodayDashboard } from './components/TodayDashboard';
 import { TaskCenter } from './components/TaskCenter';
 import { DeadlinesPanel } from './components/DeadlinesPanel';
 import { CaseInfoPanel } from './components/CaseInfoPanel';
-import { ArtifactsPanel } from './components/ArtifactsPanel';
 import { CaseCommandBar } from './components/CaseCommandBar';
 import { CaseNameHeader } from './components/CaseNameHeader';
 
 export const App: React.FC = () => {
   const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks'>('today');
-  const [caseTab, setCaseTab] = useState<'assistant' | 'deadlines' | 'artifacts' | 'info'>('deadlines');
+  const [caseTab, setCaseTab] = useState<'assistant' | 'deadlines' | 'info'>('deadlines');
   const [focusDeadlineId, setFocusDeadlineId] = useState<string>();
   const [deadlineCommandRequest, setDeadlineCommandRequest] = useState<{ text: string; nonce: number }>();
   const [settings, setSettings] = useState<RuntimeSettingsPublic | null>(null);
@@ -82,7 +81,7 @@ export const App: React.FC = () => {
   const loadCaseDetail = useCallback(
     async (
       caseId: string,
-      options?: { deadlineId?: string; focusDocId?: string; focusInbox?: boolean; tab?: 'assistant' | 'deadlines' | 'artifacts' | 'info' }
+      options?: { deadlineId?: string; focusDocId?: string; focusInbox?: boolean; tab?: 'assistant' | 'deadlines' | 'info' }
     ) => {
       const [detail, chat] = await Promise.all([api.getCase(caseId), api.listMessages(caseId)]);
       setDeadlineCommandRequest(undefined);
@@ -251,15 +250,15 @@ export const App: React.FC = () => {
 
   const handleSendChat = async (text: string, referencedDocIds: string[], skillOverride?: string) => {
     if (!currentCaseId) return;
-    if (referencedDocIds.length && /(?:生成|导出|编制|制作|整理).*证据(?:目录|清单)/.test(text) && !/审查|核对|分析/.test(text)) {
-      try {
-        const result = await api.generateEvidenceList(currentCaseId,referencedDocIds);
-        setDocuments((await api.listDocuments(currentCaseId)).documents);
-        setCaseTab('artifacts'); handleJumpCitation(result.document.id,1);
-        notify('已用所选材料生成证据目录，请核对证明目的');
-      } catch(err) {notify(String(err));}
-      return;
-    }
+      if (referencedDocIds.length && /(?:生成|导出|编制|制作|整理).*证据(?:目录|清单)/.test(text) && !/审查|核对|分析/.test(text)) {
+        try {
+          const result = await api.generateEvidenceList(currentCaseId, referencedDocIds);
+          setDocuments((await api.listDocuments(currentCaseId)).documents);
+          handleJumpCitation(result.document.id, 1);
+          notify('已用所选材料生成证据目录并在右侧预览打开');
+        } catch (err) { notify(String(err)); }
+        return;
+      }
     const effectiveSkillId = skillOverride || activeSkillId;
     const optimisticUser: ChatMessageRecord = {
       id: `tmp_${Date.now()}`,
@@ -347,8 +346,6 @@ export const App: React.FC = () => {
         return;
       }
       if (route.kind === 'artifact') {
-        setCaseTab('artifacts');
-        expandSection('case-artifacts');
         if (/生成|制作|整理|编制|导出/.test(text) && /证据(清单|目录)/.test(text)) {
           const evidenceCount = documents.filter((d) => d.folderPath.startsWith('02_我方提交材料/02_我方证据材料')).length;
           if (evidenceCount === 0) {
@@ -361,8 +358,13 @@ export const App: React.FC = () => {
           setSelectedDocId(created.document.id);
           setPreviewPage(1);
           setShowPreview(true);
-          notify('证据清单已生成，请在成果页和右侧预览中审核');
+          notify('证据清单已生成并在右侧预览打开，请审核后保存');
+          return;
         }
+        setActiveSkillId('case-qa');
+        setCaseTab('assistant');
+        expandSection('case-assistant');
+        await handleSendChat(text, selectedDocId ? [selectedDocId] : [], 'case-qa');
         return;
       }
       setActiveSkillId(route.skillId || 'case-qa');
@@ -445,6 +447,20 @@ export const App: React.FC = () => {
           onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
           onOpenCreateCase={() => setCreateModalSignal((n) => n + 1)}
           onOpenLocalScan={() => setLocalScanOpen(true)}
+          onReconcileCases={async () => {
+            const res = await api.reconcileCases();
+            setCases(res.cases);
+            if (currentCaseId && res.removed.some((r) => r.id === currentCaseId)) {
+              setCurrentCaseId(null);
+              setCurrentProfile(null);
+            }
+            if (res.removed.length > 0) {
+              notify(`已清理 ${res.removed.length} 个本地目录已删除或移走的案件记录`);
+            } else {
+              notify(`已核对 ${res.checkedCount} 个本地目录，全部有效`);
+            }
+            return res;
+          }}
         />
       ) : (
         <div className="workspace-shell flex min-h-0 flex-1 overflow-hidden">
@@ -520,7 +536,6 @@ export const App: React.FC = () => {
             <div className="h-10 shrink-0 px-3 bg-white border-b border-slate-200 flex items-center gap-1" aria-label="案件工作页定位">
               {([
                 ['deadlines', '待办'],
-                ['artifacts', '成果'],
                 ['assistant', '办案记录'],
                 ['info', '案件资料']
               ] as const).map(([key, label]) => (
@@ -542,28 +557,6 @@ export const App: React.FC = () => {
               <section id="case-deadlines" className="scroll-mt-5">
                 <DeadlinesPanel key={currentCaseId} embedded focusId={focusDeadlineId} onOpenSource={handleJumpCitation} caseId={currentCaseId} onNotify={notify} commandRequest={deadlineCommandRequest} />
               </section>
-              <details id="case-artifacts" className="scroll-mt-5 border-t border-slate-200 bg-white">
-                <summary className="cursor-pointer px-5 py-4 text-[13px] font-semibold text-[#17243a]">
-                  案件成果 <span className="ml-2 text-[11px] font-normal text-slate-400">展开管理清单、底稿与文书</span>
-                </summary>
-                <div className="border-t border-slate-200">
-                  <ArtifactsPanel
-                    embedded
-                    caseId={currentCaseId}
-                    documents={documents}
-                    onSelectDoc={(docId) => {
-                      setSelectedDocId(docId);
-                      setPreviewPage(1);
-                      setShowPreview(true);
-                    }}
-                    onDocumentsChanged={async () => {
-                      const docsRes = await api.listDocuments(currentCaseId);
-                      setDocuments(docsRes.documents);
-                    }}
-                    onNotify={notify}
-                  />
-                </div>
-              </details>
               <details id="case-assistant" className="scroll-mt-5 border-t border-slate-200 bg-white">
                 <summary className="cursor-pointer px-5 py-4 text-[13px] font-semibold text-[#17243a]">
                   办案记录与 AI 协作 <span className="ml-2 text-[11px] font-normal text-slate-400">展开查看对话、材料归档与 AI 建议</span>
@@ -618,7 +611,7 @@ export const App: React.FC = () => {
                     setCurrentProfile(result.profile);
                     setCurrentRootPath(result.rootPath);
                     await refreshCasesList();
-                    notify(`案件状态已更新为${workStatus === 'active' ? '在办' : workStatus === 'pending_archive' ? '结案待归档' : '已归档'}`);
+                    notify(`案件状态已更新为${workStatus === 'preparing' ? '准备立案' : workStatus === 'active' ? '在办' : workStatus === 'pending_archive' ? '结案待归档' : '已归档'}`);
                   }}
                   onExcludedChange={async (excluded) => {
                     const result = await api.excludeCase(currentCaseId, excluded);

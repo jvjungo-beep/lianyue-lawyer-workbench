@@ -23,7 +23,6 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
   const [nextDrafts, setNextDrafts] = useState<Record<string, { eventDate: string; title: string }>>({});
   const [expandedActionId, setExpandedActionId] = useState<string | null>(null);
   const [move, setMove] = useState<{ id: string; date: string; time: string; expected: string }>();
-  const [preservation, setPreservation] = useState({ title: '保全到期', eventDate: '', propertySummary: '', preservationCourt: '' });
 
   const load = async () => {
     setLoading(true);
@@ -109,10 +108,6 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
 
   const complete = async (deadline: DeadlineRecord) => {
     const result = (resultDrafts[deadline.id] || '').trim();
-    if (!result) {
-      onNotify('办结前必须填写实际结果');
-      return;
-    }
     const nextDraft = nextDrafts[deadline.id];
     const isPreservation = /保全|续封/.test(deadline.eventType);
     try {
@@ -132,9 +127,9 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
       });
       setExpandedActionId(null);
       await load();
-      onNotify('已记录结果并办结原节点');
+      onNotify(result ? '已记录备注并办结该事项' : '事项已办结');
     } catch (err) {
-      onNotify(`回填失败：${err instanceof Error ? err.message : String(err)}`);
+      onNotify(`办结失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -150,41 +145,6 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
-
-        {!shared && (
-          <details className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 text-xs">
-            <summary className="cursor-pointer font-medium text-slate-700">登记保全到期（需对照裁定书手工录到期日）</summary>
-            <form className="mt-3 space-y-2" onSubmit={async (event) => {
-              event.preventDefault();
-              try {
-                await api.createDeadline(caseId, {
-                  eventType: '保全到期',
-                  title: preservation.title.trim(),
-                  eventDate: preservation.eventDate,
-                  propertySummary: preservation.propertySummary.trim() || undefined,
-                  preservationCourt: preservation.preservationCourt.trim() || undefined,
-                  notes: '到期日由律师依据法院文书人工登记，系统未推算法定期限。'
-                });
-                setPreservation({ title: '保全到期', eventDate: '', propertySummary: '', preservationCourt: '' });
-                await load();
-                onNotify('已登记保全到期，将按提前 30、15、7、1 天提醒');
-              } catch (err) {
-                onNotify(`保全登记失败：${err instanceof Error ? err.message : String(err)}`);
-              }
-            }}>
-              <div className="grid grid-cols-2 gap-2">
-                <input required aria-label="保全事项名称" value={preservation.title} onChange={(event) => setPreservation({ ...preservation, title: event.target.value })} placeholder="保全事项名称" className="field-control" />
-                <input required aria-label="保全到期日" type="date" value={preservation.eventDate} onChange={(event) => setPreservation({ ...preservation, eventDate: event.target.value })} className="field-control" />
-              </div>
-              <input aria-label="保全法院" value={preservation.preservationCourt} onChange={(event) => setPreservation({ ...preservation, preservationCourt: event.target.value })} placeholder="保全法院（以裁定书为准）" className="field-control w-full" />
-              <textarea aria-label="财产摘要" value={preservation.propertySummary} onChange={(event) => setPreservation({ ...preservation, propertySummary: event.target.value })} placeholder="财产摘要，例如：被申请人名下某银行账户、某处房产" rows={2} className="w-full rounded border border-slate-200 bg-white p-2 text-xs" />
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-[10px] leading-5 text-slate-500">只记录法院文书载明的实际到期日，不根据财产类型猜期限。</span>
-                <button type="submit" className="shrink-0 rounded brand-primary px-3 py-1.5 text-white cursor-pointer">确认登记</button>
-              </div>
-            </form>
-          </details>
-        )}
 
         {parsing && (
           <div className="rounded-lg border border-blue-100 bg-blue-50/70 px-4 py-2.5 text-xs text-blue-800">
@@ -246,13 +206,22 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
                     )}
                     <button
                       type="button"
+                      onClick={() => void complete(d)}
+                      title="直接办结（无需填写具体情况）"
+                      className="flex items-center gap-1 rounded brand-primary px-2.5 py-1 text-[11px] text-white cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />办结
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => {
                         setMove(undefined);
                         setExpandedActionId(isActionOpen ? null : d.id);
                       }}
-                      className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] cursor-pointer ${isActionOpen ? 'bg-[#f9edf0] text-[#9f1e3a] font-medium' : 'brand-primary text-white'}`}
+                      title="展开填写可选备注、派生下步节点或取消"
+                      className={`flex items-center gap-0.5 rounded border px-2 py-1 text-[11px] cursor-pointer ${isActionOpen ? 'border-[#e2bdc8] bg-[#f9edf0] text-[#9f1e3a]' : 'border-slate-200 text-slate-500 hover:bg-slate-50'}`}
                     >
-                      <span>办结 / 取消</span>
+                      <span>更多</span>
                       <ChevronDown className={`w-3 h-3 transition-transform ${isActionOpen ? 'rotate-180' : ''}`} />
                     </button>
                   </div>
@@ -304,7 +273,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
                   <textarea
                     value={resultDrafts[d.id] || ''}
                     onChange={(e) => setResultDrafts({ ...resultDrafts, [d.id]: e.target.value })}
-                    placeholder={/保全|续封/.test(d.eventType) ? '实际结果（必填），例如：已完成续封，新到期日以法院裁定为准' : '实际结果（必填），例如：已完成庭审，法院要求庭后补交代理意见'}
+                    placeholder="办理备注（可选，不填也可直接点上方「办结」）"
                     className="w-full p-2 rounded border border-slate-200 text-xs"
                     rows={2}
                   />
@@ -324,7 +293,6 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
                       className="p-2 rounded border border-slate-200 text-xs"
                     />
                   </div>
-                  {/保全|续封/.test(d.eventType) && <p className="text-[10px] leading-5 text-slate-400">续封完成后填写法院裁定的新到期日；系统只派生提醒节点，不自动计算期限。</p>}
                   <div className="flex justify-end gap-2">
                     <button
                       onClick={async () => {
@@ -341,7 +309,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
                       取消节点
                     </button>
                     <button onClick={() => void complete(d)} className="px-3 py-1.5 rounded brand-primary text-white text-xs flex items-center gap-1 cursor-pointer">
-                      <Check className="w-3.5 h-3.5" />回填结果并办结
+                      <Check className="w-3.5 h-3.5" />保存并办结
                     </button>
                   </div>
                 </div>
@@ -353,7 +321,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
         {!loading && deadlines.length === 0 && (
           <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-400 space-y-1.5">
             <CalendarClock className="mx-auto w-6 h-6 text-slate-300" />
-            <div>本案还没有节点。直接在页面底部说出事项和明确日期，或点击上方登记保全到期。</div>
+            <div>本案还没有节点。直接在页面底部说出事项和明确日期即可生成节点。</div>
           </div>
         )}
       </div>

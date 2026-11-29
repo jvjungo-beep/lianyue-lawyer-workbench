@@ -6,10 +6,15 @@ import { CaseCardGrid } from './CaseCardGrid';
 
 interface TodayDashboardProps {
   cases: CaseSummary[];
-  onEnterCase: (caseId: string, tab?: 'assistant' | 'deadlines' | 'artifacts' | 'info', deadlineId?: string) => void;
+  onEnterCase: (caseId: string, tab?: 'assistant' | 'deadlines' | 'info', deadlineId?: string) => void;
   onOpenIntake: () => void;
   onOpenCreateCase: () => void;
   onOpenLocalScan: () => void;
+  onReconcileCases: () => Promise<{
+    checkedCount: number;
+    removed: Array<{ id: string; name: string; rootPath: string }>;
+    unmountedSkipped: number;
+  }>;
 }
 
 export const TodayDashboard: React.FC<TodayDashboardProps> = ({
@@ -17,7 +22,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   onEnterCase,
   onOpenIntake,
   onOpenCreateCase,
-  onOpenLocalScan
+  onOpenLocalScan,
+  onReconcileCases
 }) => {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -131,7 +137,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           <DeadlineSection id="next-30-days" title="未来 30 天" subtitle="按日期排列的完整行程" items={next30Days} empty="未来 30 天暂无已确认行程" />
         </div>
 
-        <CaseCardGrid cases={cases} onEnterCase={(id) => onEnterCase(id)} onOpenCreateCase={onOpenCreateCase} onOpenLocalScan={onOpenLocalScan} />
+        <CaseCardGrid cases={cases} onEnterCase={(id) => onEnterCase(id)} onOpenCreateCase={onOpenCreateCase} onOpenLocalScan={onOpenLocalScan} onReconcileCases={onReconcileCases} />
       </div>
     </div>
   );

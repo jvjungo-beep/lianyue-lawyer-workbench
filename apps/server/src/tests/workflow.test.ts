@@ -41,23 +41,22 @@ test('deadline operation id is idempotent', () => {
   assert.equal(listDeadlines(caseId).length, 1);
 });
 
-test('result completion requires actual result and can derive next node atomically', () => {
+test('result completion works without mandatory result text and can derive next node atomically', () => {
   const current = listDeadlines(caseId)[0];
-  assert.throws(() => completeDeadlineWithNext(current.id, ''), /实际结果/);
-  const result = completeDeadlineWithNext(current.id, '庭审已完成', {
+  const result = completeDeadlineWithNext(current.id, '', {
     eventType: '其他',
     title: '提交代理词',
     eventDate: '2026-12-08'
   });
   assert.equal(result.completed.status, 'done');
-  assert.equal(result.completed.result, '庭审已完成');
   assert.equal(result.next?.eventDate, '2026-12-08');
   assert.equal(listDeadlines(caseId).length, 2);
-  const repeated = completeDeadlineWithNext(current.id, '庭审已完成', {
+  const repeated = completeDeadlineWithNext(current.id, '补充可选备注', {
     eventType: '其他',
     title: '提交代理词',
     eventDate: '2026-12-08'
   });
+  assert.equal(repeated.completed.result, '补充可选备注');
   assert.equal(repeated.next?.id, result.next?.id);
   assert.equal(listDeadlines(caseId).length, 2);
 });

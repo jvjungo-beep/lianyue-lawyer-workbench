@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { FolderPlus, ScanSearch, Search } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { ChevronDown, FolderPlus, RefreshCw, ScanSearch, Search, X } from 'lucide-react';
 import type { CaseBusinessCategory, CaseSummary, CaseWorkStatus } from '@litigation/shared';
 
 interface CaseCardGridProps {
@@ -7,38 +7,117 @@ interface CaseCardGridProps {
   onEnterCase: (caseId: string) => void;
   onOpenCreateCase: () => void;
   onOpenLocalScan: () => void;
+  onReconcileCases: () => Promise<{
+    checkedCount: number;
+    removed: Array<{ id: string; name: string; rootPath: string }>;
+    unmountedSkipped: number;
+  }>;
 }
 
 const STATUS_LABELS: Record<CaseWorkStatus | 'excluded', string> = {
   active: '在办',
+  preparing: '准备立案',
   pending_archive: '结案待归档',
   archived: '已归档',
   excluded: '并非案件项目'
 };
 
-export const CaseCardGrid: React.FC<CaseCardGridProps> = ({ cases, onEnterCase, onOpenCreateCase, onOpenLocalScan }) => {
+function splitAttorneys(raw?: string): string[] {
+  if (!raw) return [];
+  return Array.from(
+    new Set(
+      raw
+        .split(/[、,，;；/／\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  );
+}
+
+const UNASSIGNED_SENTINEL = '__UNASSIGNED__';
+
+export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
+  cases,
+  onEnterCase,
+  onOpenCreateCase,
+  onOpenLocalScan,
+  onReconcileCases
+}) => {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<CaseWorkStatus | 'excluded'>('active');
   const [category, setCategory] = useState<'all' | CaseBusinessCategory>('all');
-  const [attorney, setAttorney] = useState('all');
+  const [attorneyQuery, setAttorneyQuery] = useState('');
+  const [attorneyMenuOpen, setAttorneyMenuOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const [reconciling, setReconciling] = useState(false);
+  const [reconcileNotice, setReconcileNotice] = useState<string>('');
+  const attorneyBlurTimer = useRef<number | null>(null);
 
-  const attorneys = useMemo(
-    () => Array.from(new Set(cases.map((item) => item.attorney?.trim()).filter((name): name is string => Boolean(name)))).sort((a, b) => a.localeCompare(b, 'zh-CN')),
-    [cases]
-  );
+  const individualAttorneys = useMemo(() => {
+    const names = new Set<string>();
+    for (const item of cases) {
+      for (const name of splitAttorneys(item.attorney)) {
+        names.add(name);
+      }
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  }, [cases]);
+
+  const matchingAttorneyOptions = useMemo(() => {
+    const q = attorneyQuery.trim().toLowerCase();
+    if (!q || attorneyQuery === UNASSIGNED_SENTINEL) return individualAttorneys;
+    return individualAttorneys.filter((name) => name.toLowerCase().includes(q));
+  }, [individualAttorneys, attorneyQuery]);
+
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
+    const aq = attorneyQuery.trim().toLowerCase();
     return cases.filter((item) => {
       if (status === 'excluded' ? !item.excluded : item.excluded || (item.workStatus || 'active') !== status) return false;
       if (category !== 'all' && item.businessCategory !== category) return false;
-      if (attorney === 'unassigned' && item.attorney) return false;
-      if (attorney !== 'all' && attorney !== 'unassigned' && item.attorney !== attorney) return false;
+      const itemAttorneys = splitAttorneys(item.attorney);
+      if (attorneyQuery === UNASSIGNED_SENTINEL) {
+        if (itemAttorneys.length > 0) return false;
+      } else if (aq) {
+        if (!itemAttorneys.some((name) => name.toLowerCase().includes(aq))) return false;
+      }
       if (!query) return true;
       return [item.name, item.caseNumber, item.court, item.attorney || '', item.stage || '']
         .some((value) => value.toLowerCase().includes(query));
     });
-  }, [cases, search, status, category, attorney]);
+  }, [cases, search, status, category, attorneyQuery]);
+
+  const handleReconcile = async () => {
+    if (reconciling) return;
+    setReconciling(true);
+    setReconcileNotice('');
+    try {
+      const res = await onReconcileCases();
+      const parts = [`已核对 ${res.checkedCount} 个案件目录`];
+      if (res.removed.length > 0) {
+        parts.push(`清理了 ${res.removed.length} 个已删除或移走的失效记录`);
+      } else {
+        parts.push('全部已挂载本地目录有效');
+      }
+      if (res.unmountedSkipped > 0) {
+        parts.push(`跳过 ${res.unmountedSkipped} 个未挂载外置盘记录`);
+      }
+      setReconcileNotice(parts.join('，'));
+    } catch (err) {
+      setReconcileNotice(`核对失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setReconciling(false);
+    }
+  };
+
+  const statusBadgeClass = (item: CaseSummary) => {
+    if (item.excluded) return 'bg-slate-100 text-slate-500';
+    const ws = item.workStatus || 'active';
+    if (ws === 'archived') return 'bg-slate-100 text-slate-500';
+    if (ws === 'pending_archive') return 'bg-amber-50 text-amber-700';
+    if (ws === 'preparing') return 'bg-sky-50 text-sky-700';
+    return 'bg-emerald-50 text-emerald-700';
+  };
 
   return (
     <section id="workbench-cases" className="mt-8 scroll-mt-5">
@@ -47,22 +126,57 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({ cases, onEnterCase, 
           <h2 className="text-[15px] font-semibold text-[#17243a]">我的案件</h2>
           <p className="mt-1 text-[11px] text-slate-500">当前显示 {filtered.length} 个，点击进入案件工作页</p>
         </div>
-        <div className="relative">
-          <button onClick={() => setAddOpen((open) => !open)} aria-expanded={addOpen} className="brand-primary flex h-9 items-center gap-2 px-3.5 text-xs font-medium text-white cursor-pointer">
-            <FolderPlus className="h-4 w-4" />添加案件
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={reconciling}
+            onClick={() => void handleReconcile()}
+            title="核对本地文件夹是否被删除或移走，自动清理失效记录，也可继续扫描新目录"
+            className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 text-[#a61e3c] ${reconciling ? 'animate-spin' : ''}`} />
+            {reconciling ? '正在核对…' : '重新扫描'}
           </button>
-          {addOpen && (
-            <div className="absolute right-0 top-10 z-30 w-44 rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg">
-              <button onClick={() => { setAddOpen(false); onOpenLocalScan(); }} className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
-                <ScanSearch className="h-4 w-4 text-[#a61e3c]" />导入已有卷宗
-              </button>
-              <button onClick={() => { setAddOpen(false); onOpenCreateCase(); }} className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
-                <FolderPlus className="h-4 w-4" />空白新建案件
-              </button>
-            </div>
-          )}
+          <div className="relative">
+            <button onClick={() => setAddOpen((open) => !open)} aria-expanded={addOpen} className="brand-primary flex h-9 items-center gap-2 px-3.5 text-xs font-medium text-white cursor-pointer">
+              <FolderPlus className="h-4 w-4" />添加案件
+            </button>
+            {addOpen && (
+              <div className="absolute right-0 top-10 z-30 w-44 rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg">
+                <button onClick={() => { setAddOpen(false); onOpenLocalScan(); }} className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
+                  <ScanSearch className="h-4 w-4 text-[#a61e3c]" />导入已有卷宗
+                </button>
+                <button onClick={() => { setAddOpen(false); onOpenCreateCase(); }} className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
+                  <FolderPlus className="h-4 w-4" />空白新建案件
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
+
+      {reconcileNotice && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#dce1e8] bg-white px-3.5 py-2 text-xs text-slate-700">
+          <span>{reconcileNotice}</span>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onOpenLocalScan}
+              className="font-medium text-[#a61e3c] hover:underline cursor-pointer"
+            >
+              扫描本地新增 / 移走后的文件夹 →
+            </button>
+            <button
+              type="button"
+              onClick={() => setReconcileNotice('')}
+              aria-label="关闭扫描提示"
+              className="text-slate-400 hover:text-slate-700 cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="mt-4 flex flex-wrap items-center gap-2.5">
         <div className="relative min-w-[220px] flex-1 md:max-w-sm">
@@ -75,21 +189,101 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({ cases, onEnterCase, 
             className="field-control h-9 w-full rounded-md border border-[#dce1e8] bg-white pl-8 pr-3 text-xs text-slate-800"
           />
         </div>
-        <select aria-label="案件卡片状态筛选" value={status} onChange={(event) => setStatus(event.target.value as CaseWorkStatus | 'excluded')} className="field-control h-9 rounded-md border border-[#dce1e8] bg-white px-2.5 text-xs text-slate-700">
+        <select aria-label="案件卡片状态筛选" value={status} onChange={(event) => setStatus(event.target.value as CaseWorkStatus | 'excluded')} className="field-control h-9 rounded-md border border-[#dce1e8] bg-white pl-3 text-xs text-slate-700">
           {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
-        <select aria-label="案件卡片类型筛选" value={category} onChange={(event) => setCategory(event.target.value as 'all' | CaseBusinessCategory)} className="field-control h-9 rounded-md border border-[#dce1e8] bg-white px-2.5 text-xs text-slate-700">
+        <select aria-label="案件卡片类型筛选" value={category} onChange={(event) => setCategory(event.target.value as 'all' | CaseBusinessCategory)} className="field-control h-9 rounded-md border border-[#dce1e8] bg-white pl-3 text-xs text-slate-700">
           <option value="all">全部类型</option>
           <option value="civil">民事／行政</option>
           <option value="criminal">刑事</option>
           <option value="retainer">常年法律顾问</option>
           <option value="non_litigation">专项非诉讼案件</option>
         </select>
-        <select aria-label="案件卡片承办人筛选" value={attorney} onChange={(event) => setAttorney(event.target.value)} className="field-control h-9 rounded-md border border-[#dce1e8] bg-white px-2.5 text-xs text-slate-700">
-          <option value="all">全部承办人</option>
-          <option value="unassigned">未指定承办人</option>
-          {attorneys.map((name) => <option key={name} value={name}>{name}</option>)}
-        </select>
+        <div className="relative min-w-[168px]">
+          <input
+            aria-label="案件卡片承办人筛选"
+            value={attorneyQuery === UNASSIGNED_SENTINEL ? '未指定承办人' : attorneyQuery}
+            onFocus={() => {
+              if (attorneyBlurTimer.current) window.clearTimeout(attorneyBlurTimer.current);
+              setAttorneyMenuOpen(true);
+            }}
+            onBlur={() => {
+              attorneyBlurTimer.current = window.setTimeout(() => setAttorneyMenuOpen(false), 160);
+            }}
+            onChange={(event) => {
+              setAttorneyQuery(event.target.value);
+              setAttorneyMenuOpen(true);
+            }}
+            placeholder="承办人（输入或选择）"
+            className="field-control h-9 w-full rounded-md border border-[#dce1e8] bg-white pl-3 pr-12 text-xs text-slate-700 placeholder:text-slate-400"
+          />
+          {attorneyQuery && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setAttorneyQuery('')}
+              aria-label="清空承办人筛选"
+              className="absolute right-7 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setAttorneyMenuOpen((open) => !open)}
+            aria-label="展开承办人列表"
+            className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+          >
+            <ChevronDown className="h-3.5 w-3.5" />
+          </button>
+          {attorneyMenuOpen && (
+            <div className="absolute right-0 top-10 z-30 max-h-60 w-52 overflow-y-auto thin-scroll rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setAttorneyQuery('');
+                  setAttorneyMenuOpen(false);
+                }}
+                className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                <span>全部承办人</span>
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setAttorneyQuery(UNASSIGNED_SENTINEL);
+                  setAttorneyMenuOpen(false);
+                }}
+                className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                <span>未指定承办人</span>
+              </button>
+              {matchingAttorneyOptions.length > 0 && <div className="my-1 border-t border-slate-100" />}
+              {matchingAttorneyOptions.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setAttorneyQuery(name);
+                    setAttorneyMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs hover:bg-[#fdf4f6] cursor-pointer ${
+                    attorneyQuery === name ? 'font-medium text-[#a61e3c] bg-[#fdf4f6]' : 'text-slate-700'
+                  }`}
+                >
+                  <span>{name}</span>
+                </button>
+              ))}
+              {matchingAttorneyOptions.length === 0 && (
+                <div className="px-3 py-2 text-[11px] text-slate-400">按关键词模糊匹配承办人</div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {filtered.length ? (
@@ -111,7 +305,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({ cases, onEnterCase, 
             >
               <div className="flex items-start justify-between gap-3">
                 <h3 className="line-clamp-2 min-h-[40px] text-[14px] font-medium leading-5 text-[#17243a] group-hover:text-[#a61e3c]">{item.name}</h3>
-                <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${item.workStatus === 'archived' ? 'bg-slate-100 text-slate-500' : item.workStatus === 'pending_archive' ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${statusBadgeClass(item)}`}>
                   {STATUS_LABELS[item.excluded ? 'excluded' : item.workStatus || 'active']}
                 </span>
               </div>

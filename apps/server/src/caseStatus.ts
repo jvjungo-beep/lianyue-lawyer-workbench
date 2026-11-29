@@ -12,7 +12,7 @@ function archivedRootFor(rootPath: string): string {
 export async function updateCaseWorkStatus(caseId: string, workStatus: CaseWorkStatus): Promise<{ profile: CaseProfile; rootPath: string }> {
   const row = getCaseRow(caseId);
   if (!row) throw new Error('案件不存在');
-  if (!['active', 'pending_archive', 'archived'].includes(workStatus)) throw new Error('不支持的案件状态');
+  if (!['preparing', 'active', 'pending_archive', 'archived'].includes(workStatus)) throw new Error('不支持的案件状态');
   const currentStatus = normalizeWorkStatus(row.profile);
   if (currentStatus === workStatus) {
     const profile = updateCaseProfile(caseId, { workStatus });

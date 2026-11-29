@@ -13,6 +13,17 @@
   background: #fff;
 }
 
+.superdoc-editor-shell .word-editor-toolbar .toolbar-items-left,
+.superdoc-editor-shell .word-editor-toolbar [class*="toolbar"] {
+  flex-wrap: wrap;
+}
+
+.superdoc-editor-shell .word-editor-toolbar select,
+.superdoc-editor-shell .word-editor-toolbar [aria-label*="字体"],
+.superdoc-editor-shell .word-editor-toolbar [title*="字体"] {
+  flex-shrink: 0;
+}
+
 .superdoc-editor-shell .word-editor-toolbar button,
 .superdoc-editor-shell .word-editor-toolbar [role="button"] {
   border-radius: 4px;

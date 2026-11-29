@@ -182,20 +182,19 @@ export function rescheduleDeadline(id: string, date: string, time: string, expec
 export function setDeadlineStatus(id: string, status: DeadlineStatus, result?: string): DeadlineRecord {
   const current = getDeadline(id);
   if (!current) throw new Error('节点不存在');
-  if (status === 'done' && !(result || current.result)?.trim()) throw new Error('办结节点必须填写实际结果');
   const now = nowIso();
+  const nextResult = result !== undefined ? (result.trim() || null) : (current.result ?? null);
   getDb().prepare('UPDATE deadlines SET status = ?, result = ?, updated_at = ?, completed_at = ? WHERE id = ?')
-    .run(status, result ?? current.result ?? null, now, status === 'pending' ? null : now, id);
+    .run(status, nextResult, now, status === 'pending' ? null : now, id);
   refreshLedger();
   return getDeadline(id)!;
 }
 
 export function completeDeadlineWithNext(
   id: string,
-  result: string,
+  result = '',
   next?: Omit<DeadlineInput, 'caseId' | 'operationId'> & { operationId?: string }
 ): { completed: DeadlineRecord; next?: DeadlineRecord } {
-  if (!result.trim()) throw new Error('请填写实际结果，不能只修改节点状态');
   const current = getDeadline(id);
   if (!current) throw new Error('节点不存在');
   const db = getDb();

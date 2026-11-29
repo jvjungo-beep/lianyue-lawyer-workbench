@@ -66,6 +66,13 @@ export const api = {
 
   // Cases
   listCases: () => req<{ cases: CaseSummary[] }>('/api/cases'),
+  reconcileCases: () =>
+    req<{
+      checkedCount: number;
+      removed: Array<{ id: string; name: string; rootPath: string }>;
+      unmountedSkipped: number;
+      cases: CaseSummary[];
+    }>('/api/cases/reconcile', { method: 'POST' }),
   createCase: (payload: {
     caseName: string;
     caseNumber?: string;

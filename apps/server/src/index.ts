@@ -59,6 +59,7 @@ import {
   getUniqueFilePath,
   moveOrRenameDocument,
   openFileInLocalApp,
+  reconcileCaseFolders,
   registerExistingCaseFolder,
   resolveSafeCasePath,
   updateCaseProfile,
@@ -177,6 +178,12 @@ export async function createApp() {
     const created = createDemoConstructionCase();
     syncLedgerFiles();
     return created;
+  });
+
+  app.post('/api/cases/reconcile', async () => {
+    const result = await reconcileCaseFolders();
+    if (result.removed.length > 0) syncLedgerFiles();
+    return { ...result, cases: listCases() };
   });
 
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req, reply) => {

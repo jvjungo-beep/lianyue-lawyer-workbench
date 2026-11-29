@@ -44,7 +44,6 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
         toolbar: {
           container: toolbarRef.current,
           responsiveTo: 'container',
-          overflow: 'menu',
           fontOptions: [
             { label: '仿宋', value: '仿宋', previewFamily: 'STFangsong, FangSong, 仿宋, serif' },
             { label: 'Arial', value: 'Arial' },
@@ -53,7 +52,7 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
             { label: 'Times New Roman', value: 'Times New Roman' }
           ],
           items: {
-            left: ['undo', 'redo', 'font-family', 'font-size', 'bold', 'italic', 'underline', 'text-align', 'line-height', 'bullet-list', 'numbered-list', 'table', 'clear-formatting'],
+            left: ['font-family', 'font-size', 'bold', 'italic', 'underline', 'text-align', 'line-height', 'bullet-list', 'numbered-list', 'undo', 'redo', 'table', 'clear-formatting'],
             right: ['zoom']
           },
           strings: {

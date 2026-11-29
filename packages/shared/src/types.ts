@@ -17,7 +17,7 @@ export interface PartyInfo {
   roleLabel?: string;
 }
 
-export type CaseWorkStatus = 'active' | 'pending_archive' | 'archived';
+export type CaseWorkStatus = 'preparing' | 'active' | 'pending_archive' | 'archived';
 
 export interface CaseFileNode {
   name: string;

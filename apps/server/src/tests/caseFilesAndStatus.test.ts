@@ -7,7 +7,7 @@ import path from 'node:path';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-files-status-'));
 process.env.CASE_STORAGE_ROOT = root;
 
-const { createNewCase, closeAllCaseWatchers, assertValidTargetFolder, updateCaseProfile } = await import('../caseManager.js');
+const { createNewCase, closeAllCaseWatchers, assertValidTargetFolder, updateCaseProfile, registerExistingCaseFolder, reconcileCaseFolders } = await import('../caseManager.js');
 const { listCaseFileTree } = await import('../caseFiles.js');
 const { updateCaseWorkStatus } = await import('../caseStatus.js');
 const { getCaseRow, listCases } = await import('../db.js');
@@ -62,4 +62,49 @@ test('真实文件树、摘要同步、三态移动与恢复均保留案件身�
   assert.equal(fs.existsSync(path.join(originalRoot, '07_客户补充材料', '图片与扫描件', '未登记图片.txt')), true);
   assert.match(fs.readFileSync(path.join(originalRoot, '_案件摘要.md'), 'utf-8'), /工作状态: 在办/);
   assert.equal(getCaseRow(caseId)?.profile.caseId, caseId);
+
+  const preparing = await updateCaseWorkStatus(caseId, 'preparing');
+  assert.equal(preparing.profile.workStatus, 'preparing');
+  assert.equal(preparing.rootPath, originalRoot);
+  assert.match(fs.readFileSync(path.join(originalRoot, '_案件摘要.md'), 'utf-8'), /工作状态: 准备立案/);
+  assert.equal(listCases().find((item) => item.id === caseId)?.workStatus, 'preparing');
+});
+
+test('reconcileCaseFolders 清理已删除或移走的本地目录并保护未挂载外置盘', async () => {
+  const deletedFolder = path.join(root, 'external-to-delete');
+  fs.mkdirSync(deletedFolder, { recursive: true });
+  const registeredDeleted = registerExistingCaseFolder({
+    rootPath: deletedFolder,
+    caseName: '将被删除的错误案件',
+    businessCategory: 'civil'
+  });
+  fs.rmSync(deletedFolder, { recursive: true, force: true });
+
+  const unmountedFake = path.join('/Volumes', '__TEST_UNMOUNTED_DISK_9999__', '外置盘未挂载案件');
+  const { saveCaseRow } = await import('../db.js');
+  saveCaseRow(
+    {
+      caseId: 'case_unmounted_1',
+      caseName: '未挂载外置盘案件',
+      caseNumber: '',
+      court: '',
+      causeOfAction: '',
+      stage: '一审',
+      ourPosition: 'plaintiff',
+      ourParties: [],
+      opponentParties: [],
+      thirdParties: [],
+      templateKey: 'civil_first',
+      autoArchiveThreshold: 0.85,
+      updatedAt: new Date().toISOString()
+    },
+    unmountedFake,
+    true
+  );
+
+  const reconciled = await reconcileCaseFolders();
+  assert.ok(reconciled.removed.some((r) => r.id === registeredDeleted.profile.caseId));
+  assert.equal(reconciled.unmountedSkipped, 1);
+  assert.equal(getCaseRow(registeredDeleted.profile.caseId), null);
+  assert.ok(getCaseRow('case_unmounted_1'));
 });

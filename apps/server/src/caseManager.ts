@@ -20,6 +20,7 @@ import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { readConfirmedAttorney } from './caseAttorney.js';
 import { syncCaseProfileToSummary } from './caseSummary.js';
 import {
+  deleteCaseRow,
   deleteDocumentRow,
   getCaseRow,
   getDocument,
@@ -578,4 +579,38 @@ export function createDemoConstructionCase(): { rootPath: string; profile: CaseP
   }
 
   return created;
+}
+
+export async function reconcileCaseFolders(): Promise<{
+  checkedCount: number;
+  removed: Array<{ id: string; name: string; rootPath: string }>;
+  unmountedSkipped: number;
+}> {
+  const all = listCases();
+  const removed: Array<{ id: string; name: string; rootPath: string }> = [];
+  let unmountedSkipped = 0;
+
+  for (const item of all) {
+    const resolved = path.resolve(item.rootPath);
+    const volumeMatch = resolved.match(/^\/Volumes\/([^/]+)(?:\/|$)/);
+    if (volumeMatch && !fs.existsSync(`/Volumes/${volumeMatch[1]}`)) {
+      unmountedSkipped += 1;
+      continue;
+    }
+
+    let exists = false;
+    try {
+      exists = fs.existsSync(resolved) && fs.statSync(resolved).isDirectory();
+    } catch {
+      exists = false;
+    }
+
+    if (!exists) {
+      await closeCaseWatcher(item.id);
+      deleteCaseRow(item.id);
+      removed.push({ id: item.id, name: item.name, rootPath: item.rootPath });
+    }
+  }
+
+  return { checkedCount: all.length, removed, unmountedSkipped };
 }

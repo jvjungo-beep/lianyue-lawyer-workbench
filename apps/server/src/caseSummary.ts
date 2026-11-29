@@ -3,13 +3,19 @@ import path from 'node:path';
 import type { CaseProfile, CaseWorkStatus } from '@litigation/shared';
 
 export const WORK_STATUS_LABELS: Record<CaseWorkStatus, string> = {
+  preparing: '准备立案',
   active: '在办',
   pending_archive: '结案待归档',
   archived: '已归档'
 };
 
 export function normalizeWorkStatus(profile: Pick<CaseProfile, 'workStatus' | 'stage'>): CaseWorkStatus {
-  if (profile.workStatus === 'active' || profile.workStatus === 'pending_archive' || profile.workStatus === 'archived') {
+  if (
+    profile.workStatus === 'preparing' ||
+    profile.workStatus === 'active' ||
+    profile.workStatus === 'pending_archive' ||
+    profile.workStatus === 'archived'
+  ) {
     return profile.workStatus;
   }
   return profile.stage === '已结案' ? 'pending_archive' : 'active';
