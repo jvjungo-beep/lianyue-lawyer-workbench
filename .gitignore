@@ -26,3 +26,7 @@ design/workbench-intro-screenshots/
 # 金助理自动化：浏览器 profile 与凭据只存本机 ~/.kinglex-workbench，绝不入库
 .kinglex-profile/
 .kinglex-workbench/
+
+# Python 编译缓存
+__pycache__/
+*.pyc
