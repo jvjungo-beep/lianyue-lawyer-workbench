@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.36`** · 累计迭代：**36 个版本**（`v0.1` → `v0.36`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.37`** · 累计迭代：**37 个版本**（`v0.1` → `v0.37`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| **v0.37（待发布）** | 2026-11-29 | 右栏纯预览＋轻量编辑，取消预览视觉识读，支持 DOCX／DOC／MD／TXT 编辑备份 | [HANDOVER_v0.37.md](docs/handover/HANDOVER_v0.37.md) |
 | **v0.36（待发布）** | 2026-11-29 | 文件登记与预览加载状态、重复点击防护、按类型错误提示及隔离画布验收 | [HANDOVER_v0.36.md](docs/handover/HANDOVER_v0.36.md) |
 | **v0.35（待发布）** | 2026-11-29 | 仿宋及 eastAsia 中文字体保存；新增“并非案件项目”状态与可逆 MD 标识 | [HANDOVER_v0.35.md](docs/handover/HANDOVER_v0.35.md) |
 | **v0.34（待发布）** | 2026-11-29 | 轻量 SuperDoc 格式微调、备份回写与按需加载，替换并清理约 8.03 GB 的 ONLYOFFICE 镜像 | [HANDOVER_v0.34.md](docs/handover/HANDOVER_v0.34.md) |
