@@ -1,0 +1,131 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-ledger-'));
+const sourceRoot = path.join(testRoot, 'source');
+const targetRoot = path.join(testRoot, 'target');
+process.env.CASE_STORAGE_ROOT = sourceRoot;
+
+const { runtimeConfig } = await import('../config.js');
+const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const { closeDb, getDb, listCases } = await import('../db.js');
+const { createDeadline, listDeadlines } = await import('../workflowService.js');
+const { getLedgerStatus, initializeLedger, isLedgerInitialized, syncLedgerFiles } = await import('../ledgerService.js');
+
+after(async () => {
+  await closeAllCaseWatchers();
+  closeDb();
+  fs.rmSync(testRoot, { recursive: true, force: true });
+});
+
+function readJson(filePath: string): any {
+  return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+}
+
+test('空白数据库不误报为已有业务数据', () => {
+  getDb();
+  const status = getLedgerStatus();
+  assert.equal(status.initialized, false);
+  assert.equal(status.hasExistingData, false);
+});
+
+test('现有数据初始化生成真实索引、节点台账和摘要，重复同步不新增节点', async () => {
+  const created = createNewCase({
+    caseName: '本地台账测试案',
+    caseNumber: '（2026）测台账001号',
+    court: '测试市中级人民法院',
+    attorney: '测试律师'
+  });
+  const caseId = created.profile.caseId;
+  const preservation = createDeadline({
+    caseId,
+    eventType: '保全到期',
+    title: '银行账户查封到期',
+    eventDate: '2027-01-20',
+    propertySummary: '被申请人名下测试银行账户',
+    preservationCourt: '测试市中级人民法院',
+    operationId: 'ledger-preservation-001'
+  });
+  assert.deepEqual(preservation.remindBeforeDays, [30, 15, 7, 1]);
+
+  const initialized = await initializeLedger();
+  assert.equal(initialized.migrated, false);
+  assert.equal(initialized.caseCount, 1);
+  assert.equal(initialized.deadlineCount, 1);
+  assert.equal(isLedgerInitialized(), true);
+  for (const name of ['case-index.json', 'deadlines.json', '_工作台摘要.md']) {
+    assert.equal(fs.existsSync(path.join(sourceRoot, name)), true, `${name} 应真实生成`);
+  }
+
+  const caseIndex = readJson(path.join(sourceRoot, 'case-index.json'));
+  assert.equal(caseIndex.cases.length, 1);
+  assert.equal(caseIndex.cases[0].id, caseId);
+  assert.equal(caseIndex.cases[0].caseName, '本地台账测试案');
+  assert.equal(caseIndex.cases[0].rootPath, created.rootPath);
+
+  const deadlineLedger = readJson(path.join(sourceRoot, 'deadlines.json'));
+  assert.equal(deadlineLedger.records.length, 1);
+  assert.equal(deadlineLedger.records[0].operationId, 'ledger-preservation-001');
+  assert.deepEqual(deadlineLedger.records[0].remindBeforeDays, [30, 15, 7, 1]);
+  assert.match(fs.readFileSync(path.join(sourceRoot, '_工作台摘要.md'), 'utf-8'), /银行账户查封到期/);
+
+  await initializeLedger();
+  syncLedgerFiles();
+  assert.equal(listDeadlines(caseId).length, 1);
+  assert.equal(readJson(path.join(sourceRoot, 'deadlines.json')).records.length, 1);
+});
+
+test('换目录先备份再迁移，数据库可重开且旧台账不被后续写入', async () => {
+  await initializeLedger();
+  const oldSummary = fs.readFileSync(path.join(sourceRoot, '_工作台摘要.md'), 'utf-8');
+  const oldDeadlines = fs.readFileSync(path.join(sourceRoot, 'deadlines.json'), 'utf-8');
+  const result = await initializeLedger(targetRoot);
+
+  assert.equal(result.migrated, true);
+  assert.ok(result.backupPath);
+  assert.equal(fs.existsSync(result.backupPath!), true);
+  assert.equal(runtimeConfig.caseStorageRoot, targetRoot);
+  assert.equal(fs.existsSync(path.join(targetRoot, '.litigation-harness.db')), true);
+  assert.equal(isLedgerInitialized(targetRoot), true);
+  assert.equal(listCases()[0].name, '本地台账测试案');
+  assert.equal(listDeadlines().length, 1);
+
+  const backup = new DatabaseSync(result.backupPath!);
+  const backupCount = backup.prepare('SELECT COUNT(*) AS count FROM deadlines').get() as { count: number };
+  assert.equal(Number(backupCount.count), 1);
+  backup.close();
+
+  const targetSettings = readJson(path.join(targetRoot, '.litigation-harness-settings.json'));
+  const sourceSettings = readJson(path.join(sourceRoot, '.litigation-harness-settings.json'));
+  assert.equal(targetSettings.caseStorageRoot, targetRoot);
+  assert.equal(sourceSettings.caseStorageRoot, targetRoot);
+  assert.equal(fs.readFileSync(path.join(sourceRoot, '_工作台摘要.md'), 'utf-8'), oldSummary);
+  assert.equal(fs.readFileSync(path.join(sourceRoot, 'deadlines.json'), 'utf-8'), oldDeadlines);
+
+  createDeadline({
+    caseId: listCases()[0].id,
+    eventType: '其他',
+    title: '迁移后新节点',
+    eventDate: '2027-02-01',
+    operationId: 'ledger-after-migration-001'
+  });
+  syncLedgerFiles();
+  assert.equal(readJson(path.join(targetRoot, 'deadlines.json')).records.length, 2);
+  assert.equal(fs.readFileSync(path.join(sourceRoot, 'deadlines.json'), 'utf-8'), oldDeadlines);
+  assert.equal(fs.existsSync(path.join(targetRoot, '.litigation-harness.db')), true);
+  assert.ok(getDb().prepare('SELECT 1 AS ok').get());
+});
+
+test('已有数据库的目标目录、嵌套目录和代码仓库均拒绝迁移', async () => {
+  const occupied = path.join(testRoot, 'occupied');
+  fs.mkdirSync(occupied, { recursive: true });
+  fs.writeFileSync(path.join(occupied, '.litigation-harness.db'), 'do-not-overwrite');
+  await assert.rejects(() => initializeLedger(occupied), /不能覆盖/);
+  assert.equal(fs.readFileSync(path.join(occupied, '.litigation-harness.db'), 'utf-8'), 'do-not-overwrite');
+  await assert.rejects(() => initializeLedger(path.join(targetRoot, 'nested')), /相互嵌套/);
+  await assert.rejects(() => initializeLedger(path.resolve(process.cwd(), '../..')), /代码仓库/);
+});

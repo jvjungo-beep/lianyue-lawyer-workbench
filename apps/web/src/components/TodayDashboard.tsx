@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, CalendarClock, FileWarning, Inbox, ListTodo, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CalendarClock, FileWarning, Inbox, RefreshCw } from 'lucide-react';
 import type { CaseSummary, DashboardData } from '@litigation/shared';
 import { api } from '../api';
 
@@ -51,7 +51,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const scrollToDeadlines = () => document.getElementById('today-deadlines')?.scrollIntoView({ behavior: 'smooth' });
 
   const cards = [
-    { label: '在册案件', value: data?.totalCases ?? 0, icon: CalendarClock, action: onOpenCases },
+    { label: '全部登记', value: data?.totalCases ?? 0, icon: CalendarClock, action: onOpenCases },
     {
       label: '待确认材料',
       value: data?.pendingDocuments ?? 0,
@@ -126,7 +126,10 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${d.eventDate < (data?.today || '') ? 'bg-[#b42343]' : 'bg-[#536b8a]'}`} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-xs font-medium text-slate-800">{d.title}</div>
-                    <div className="mt-1 truncate text-[11px] text-slate-500">{caseMap.get(d.caseId) || d.caseId} · {d.eventType}{d.place ? ` · ${d.place}` : ''}</div>
+                    <div className="mt-1 truncate text-[11px] text-slate-500">
+                      {caseMap.get(d.caseId) || d.caseId} · {d.eventType}{d.place ? ` · ${d.place}` : ''}{d.preservationCourt ? ` · ${d.preservationCourt}` : ''}{d.propertySummary ? ` · ${d.propertySummary}` : ''}
+                      {d.remindBeforeDays?.length ? ` · 提前 ${d.remindBeforeDays[0]} 天提醒` : ''}
+                    </div>
                   </div>
                   <span className="shrink-0 font-mono text-[11px] text-slate-500">{d.eventDate}{d.eventTime ? ` ${d.eventTime}` : ''}</span>
                   <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
@@ -160,9 +163,6 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           </section>
         </div>
 
-        <button onClick={onOpenTasks} className="mt-4 flex w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-[#cfd5df] py-3 text-xs text-slate-500 hover:bg-white cursor-pointer">
-          <ListTodo className="h-4 w-4" />查看处理状态与结果摘要
-        </button>
       </div>
     </div>
   );

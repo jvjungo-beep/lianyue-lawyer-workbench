@@ -12,6 +12,21 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+let pendingLedgerRefresh: Promise<void> = Promise.resolve();
+
+function refreshLedger(): void {
+  pendingLedgerRefresh = pendingLedgerRefresh
+    .then(() => import('./ledgerService.js'))
+    .then(({ syncLedgerFiles }) => syncLedgerFiles())
+    .catch((error) => {
+      console.error(`[ledger] 台账刷新失败：${error instanceof Error ? error.message : String(error)}`);
+    });
+}
+
+export async function flushLedgerRefresh(): Promise<void> {
+  await pendingLedgerRefresh;
+}
+
 function localDateString(date = new Date()): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
@@ -34,6 +49,10 @@ function mapDeadline(row: Record<string, unknown>): DeadlineRecord {
     status: String(row.status) as DeadlineStatus,
     result: row.result ? String(row.result) : undefined,
     operationId: row.operation_id ? String(row.operation_id) : undefined,
+    remindBeforeDays: row.remind_before_days ? JSON.parse(String(row.remind_before_days)) as number[] : undefined,
+    propertySummary: row.property_summary ? String(row.property_summary) : undefined,
+    preservationCourt: row.preservation_court ? String(row.preservation_court) : undefined,
+    relatedDeadlineId: row.related_deadline_id ? String(row.related_deadline_id) : undefined,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     completedAt: row.completed_at ? String(row.completed_at) : undefined
@@ -85,6 +104,10 @@ export interface DeadlineInput {
   notes?: string;
   sourceDocId?: string;
   operationId?: string;
+  remindBeforeDays?: number[];
+  propertySummary?: string;
+  preservationCourt?: string;
+  relatedDeadlineId?: string;
 }
 
 function validateDeadlineInput(input: DeadlineInput): void {
@@ -93,6 +116,13 @@ function validateDeadlineInput(input: DeadlineInput): void {
   if (!input.eventType.trim()) throw new Error('节点类型不能为空');
   if (!(input.eventType === '等待回复' && input.eventDate === '') && !/^\d{4}-\d{2}-\d{2}$/.test(input.eventDate)) throw new Error('节点日期必须为 YYYY-MM-DD');
   if (input.eventTime && !/^\d{2}:\d{2}$/.test(input.eventTime)) throw new Error('节点时间必须为 HH:MM');
+}
+
+function reminderDays(input: DeadlineInput): number[] {
+  if (input.remindBeforeDays) return Array.from(new Set(input.remindBeforeDays.filter((day) => Number.isInteger(day) && day > 0 && day <= 365))).sort((a, b) => b - a);
+  if (/保全|续封/.test(input.eventType)) return [30, 15, 7, 1];
+  if (/开庭/.test(input.eventType)) return [7, 1];
+  return [];
 }
 
 export function createDeadline(input: DeadlineInput): DeadlineRecord {
@@ -106,8 +136,8 @@ export function createDeadline(input: DeadlineInput): DeadlineRecord {
   const now = nowIso();
   db.prepare(`INSERT INTO deadlines (
     id, case_id, event_type, title, event_date, event_time, place, owner, notes,
-    source_doc_id, status, operation_id, created_at, updated_at
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`)
+    source_doc_id, status, operation_id, remind_before_days, property_summary, preservation_court, related_deadline_id, created_at, updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`)
     .run(
       id,
       input.caseId,
@@ -120,9 +150,14 @@ export function createDeadline(input: DeadlineInput): DeadlineRecord {
       input.notes || null,
       input.sourceDocId || null,
       input.operationId || null,
+      JSON.stringify(reminderDays(input)),
+      input.propertySummary?.trim() || null,
+      input.preservationCourt?.trim() || null,
+      input.relatedDeadlineId || null,
       now,
       now
     );
+  refreshLedger();
   return getDeadline(id)!;
 }
 
@@ -135,6 +170,7 @@ export function rescheduleDeadline(id: string, date: string, time: string, expec
   const result = getDb().prepare("UPDATE deadlines SET event_date=?,event_time=?,notes=?,updated_at=? WHERE id=? AND updated_at=? AND status='pending'")
     .run(date,time || null,history,nowIso(),id,expected);
   if (!result.changes) throw new Error('该节点已经更新，请刷新后重新核对');
+  refreshLedger();
   return getDeadline(id)!;
 }
 
@@ -145,6 +181,7 @@ export function setDeadlineStatus(id: string, status: DeadlineStatus, result?: s
   const now = nowIso();
   getDb().prepare('UPDATE deadlines SET status = ?, result = ?, updated_at = ?, completed_at = ? WHERE id = ?')
     .run(status, result ?? current.result ?? null, now, status === 'pending' ? null : now, id);
+  refreshLedger();
   return getDeadline(id)!;
 }
 
@@ -162,8 +199,15 @@ export function completeDeadlineWithNext(
     const completed = setDeadlineStatus(id, 'done', result.trim());
     let createdNext: DeadlineRecord | undefined;
     if (next) {
+      const isPreservation = /保全|续封/.test(current.eventType) || /保全|续封/.test(next.eventType);
       createdNext = createDeadline({
         ...next,
+        ...(isPreservation ? {
+          propertySummary: next.propertySummary ?? current.propertySummary,
+          preservationCourt: next.preservationCourt ?? current.preservationCourt,
+          relatedDeadlineId: next.relatedDeadlineId || current.id,
+          remindBeforeDays: next.remindBeforeDays ?? current.remindBeforeDays ?? [30, 15, 7, 1]
+        } : {}),
         caseId: current.caseId,
         operationId: next.operationId || `derived:${id}:${next.eventDate}:${next.eventType}`
       });

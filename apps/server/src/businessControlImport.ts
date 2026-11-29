@@ -137,5 +137,6 @@ export async function importBusinessControlDeadlines(sourcePath: string, apply =
     }
     items.push({ recordId: record.id, caseName: record.case_name, eventDate: record.date, eventTime: record.time, action, reason: reason || '导入新节点', targetCaseId });
   }
+  if (apply) void import('./ledgerService.js').then(({ syncLedgerFiles }) => syncLedgerFiles());
   return { sourcePath, applied: apply, total: items.length, items };
 }

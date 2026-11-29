@@ -254,7 +254,9 @@ export function updateRuntimeSettings(patch: Partial<{
   mineruTier: RuntimeConfig['mineruTier'];
   mineruOcrMode: RuntimeConfig['mineruOcrMode'];
   agentEngine: 'dsh' | 'direct';
+  caseStorageRoot: string;
 }>): RuntimeSettingsPublic {
+  const previousStorageRoot = runtimeConfig.caseStorageRoot;
   const prevChatKey = runtimeConfig.chatApiKey;
   const prevLawFirmKey = runtimeConfig.lawFirmApiKey;
   const legacyChatKey = patch.chatApiKey ?? patch.deepseekApiKey;
@@ -306,6 +308,7 @@ export function updateRuntimeSettings(patch: Partial<{
   if (patch.mineruTier !== undefined) runtimeConfig.mineruTier = patch.mineruTier;
   if (patch.mineruOcrMode !== undefined) runtimeConfig.mineruOcrMode = patch.mineruOcrMode;
   if (patch.agentEngine !== undefined) runtimeConfig.agentEngine = patch.agentEngine;
+  if (patch.caseStorageRoot !== undefined) runtimeConfig.caseStorageRoot = patch.caseStorageRoot;
 
   ensureStorageRoot();
   const persisted = {
@@ -324,12 +327,16 @@ export function updateRuntimeSettings(patch: Partial<{
     mineruApiKey: runtimeConfig.mineruApiKey,
     mineruTier: runtimeConfig.mineruTier,
     mineruOcrMode: runtimeConfig.mineruOcrMode,
-    agentEngine: runtimeConfig.agentEngine
+    agentEngine: runtimeConfig.agentEngine,
+    caseStorageRoot: runtimeConfig.caseStorageRoot
   };
-  fs.writeFileSync(
-    path.join(runtimeConfig.caseStorageRoot, SETTINGS_FILE_NAME),
-    JSON.stringify(persisted, null, 2),
-    { mode: 0o600 }
-  );
+  for (const root of new Set([runtimeConfig.caseStorageRoot, previousStorageRoot])) {
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(
+      path.join(root, SETTINGS_FILE_NAME),
+      JSON.stringify(persisted, null, 2),
+      { mode: 0o600 }
+    );
+  }
   return getPublicSettings();
 }

@@ -25,6 +25,14 @@ import type {
   TaskRunRecord
 } from '@litigation/shared';
 
+export interface LedgerStatus {
+  initialized: boolean;
+  rootPath: string;
+  recommendedRoot: string;
+  hasExistingData: boolean;
+  files: Record<string, boolean>;
+}
+
 const BASE = '';
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -40,6 +48,13 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   // Settings & Health
+  getLedgerStatus: () => req<LedgerStatus>('/api/ledger/status'),
+  initializeLedger: (rootPath: string) =>
+    req<{ rootPath: string; migrated: boolean; backupPath?: string; caseCount: number; deadlineCount: number }>('/api/ledger/initialize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootPath })
+    }),
   getSettings: () => req<RuntimeSettingsPublic>('/api/settings'),
   updateSettings: (patch: Record<string, unknown>) =>
     req<RuntimeSettingsPublic>('/api/settings', {
@@ -348,6 +363,10 @@ export const api = {
     notes?: string;
     sourceDocId?: string;
     operationId?: string;
+    remindBeforeDays?: number[];
+    propertySummary?: string;
+    preservationCourt?: string;
+    relatedDeadlineId?: string;
   }) => req<{ deadline: DeadlineRecord }>(`/api/cases/${encodeURIComponent(caseId)}/deadlines`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -372,6 +391,10 @@ export const api = {
       place?: string;
       owner?: string;
       notes?: string;
+      remindBeforeDays?: number[];
+      propertySummary?: string;
+      preservationCourt?: string;
+      relatedDeadlineId?: string;
     };
   }) => req<{ completed: DeadlineRecord; next?: DeadlineRecord }>(`/api/deadlines/${encodeURIComponent(deadlineId)}/complete`, {
     method: 'POST',

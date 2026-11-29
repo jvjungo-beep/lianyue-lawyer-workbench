@@ -4,7 +4,6 @@ import {
   Building2,
   ExternalLink,
   FileText,
-  FileUp,
   FolderPlus,
   Inbox,
   ScanSearch,
@@ -68,18 +67,16 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
   const onlyPendingInbox = controlledOnlyPendingInbox ?? internalOnlyPendingInbox;
   const setOnlyPendingInbox = onOnlyPendingInboxChange ?? setInternalOnlyPendingInbox;
   const [dragOverCaseId, setDragOverCaseId] = useState<string | null>(null);
-  const [isIntakeDragging, setIsIntakeDragging] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<'all' | CaseBusinessCategory>('all');
   const [attorneyFilter, setAttorneyFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<CaseWorkStatus | 'excluded'>('active');
-  const [onlyWithFiles, setOnlyWithFiles] = useState(false);
-  const intakeFileInputRef = useRef<HTMLInputElement>(null);
+  const [addCaseMenuOpen, setAddCaseMenuOpen] = useState(false);
   const caseListRef = useRef<HTMLElement>(null);
 
   const attorneys = useMemo(() => Array.from(new Set(cases.map((c) => c.attorney?.trim()).filter((name): name is string => Boolean(name)))).sort((a, b) => a.localeCompare(b, 'zh-CN')), [cases]);
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const result = cases.filter((c) => {
+    return cases.filter((c) => {
       if (statusFilter === 'excluded') {
         if (!c.excluded) return false;
       } else {
@@ -87,7 +84,6 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
         if ((c.workStatus || 'active') !== statusFilter) return false;
       }
       if (onlyPendingInbox && c.inboxCount === 0) return false;
-      if (onlyWithFiles && c.fileCount === 0) return false;
       if (categoryFilter !== 'all' && c.businessCategory !== categoryFilter) return false;
       if (attorneyFilter === 'unassigned' && c.attorney) return false;
       if (attorneyFilter !== 'all' && attorneyFilter !== 'unassigned' && c.attorney !== attorneyFilter) return false;
@@ -99,29 +95,21 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
         (c.attorney || '').toLowerCase().includes(q)
       );
     });
-    return onlyWithFiles ? result.sort((a, b) => b.fileCount - a.fileCount) : result;
-  }, [cases, search, onlyPendingInbox, onlyWithFiles, categoryFilter, attorneyFilter, statusFilter]);
+  }, [cases, search, onlyPendingInbox, categoryFilter, attorneyFilter, statusFilter]);
 
   const scrollToCases = () => caseListRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const resetFilters = (status: CaseWorkStatus | 'excluded') => {
     setStatusFilter(status);
     setOnlyPendingInbox(false);
-    setOnlyWithFiles(false);
     setCategoryFilter('all');
     setAttorneyFilter('all');
   };
   const showAllCases = () => { resetFilters('active'); scrollToCases(); };
-  const showMaterialCases = () => {
-    resetFilters('active');
-    setOnlyWithFiles(true);
-    scrollToCases();
-  };
   const showReviewCases = () => {
     resetFilters('active');
     setOnlyPendingInbox(true);
     scrollToCases();
   };
-  const showStatusCases = (status: CaseWorkStatus | 'excluded') => { resetFilters(status); scrollToCases(); };
 
   const activeCases = useMemo(() => cases.filter((c) => !c.excluded && (c.workStatus || 'active') === 'active'), [cases]);
   const unarchivedCases = useMemo(() => cases.filter((c) => !c.excluded && (c.workStatus || 'active') !== 'archived'), [cases]);
@@ -162,27 +150,32 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <button
-              onClick={onOpenLocalScan}
-              className="btn-secondary flex h-9 items-center gap-2 border-[#a61e3c]/35 bg-[#fdf4f6] px-3 text-xs font-medium text-[#a61e3c] hover:bg-[#f9e5ea] cursor-pointer"
-              title="使用大模型智能穿透本地子目录，排查案件数量与四大业务类别"
-            >
-              <ScanSearch className="h-4 w-4 text-[#a61e3c]" />
-              一键扫描案件
-            </button>
-            <button
               onClick={() => onOpenGlobalIntake({ mode: 'auto' })}
               className="btn-secondary flex h-9 items-center gap-2 px-3 text-xs font-medium cursor-pointer"
             >
               <Inbox className="h-4 w-4 text-[#a61e3c]" />
               收材料
             </button>
-            <button
-              onClick={onOpenCreateCase}
-              className="brand-primary flex h-9 items-center gap-2 px-3.5 text-xs font-medium text-white cursor-pointer"
-            >
-              <FolderPlus className="h-4 w-4" />
-              新建案件
-            </button>
+            <div className="relative">
+              <button
+                onClick={() => setAddCaseMenuOpen((open) => !open)}
+                className="brand-primary flex h-9 items-center gap-2 px-3.5 text-xs font-medium text-white cursor-pointer"
+                aria-expanded={addCaseMenuOpen}
+              >
+                <FolderPlus className="h-4 w-4" />
+                添加案件
+              </button>
+              {addCaseMenuOpen && (
+                <div className="absolute right-0 top-10 z-30 w-44 rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg">
+                  <button onClick={() => { setAddCaseMenuOpen(false); onOpenLocalScan(); }} className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
+                    <ScanSearch className="h-4 w-4 text-[#a61e3c]" />导入已有卷宗
+                  </button>
+                  <button onClick={() => { setAddCaseMenuOpen(false); onOpenCreateCase(); }} className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
+                    <FolderPlus className="h-4 w-4" />空白新建案件
+                  </button>
+                </div>
+              )}
+            </div>
             {import.meta.env.DEV && (
               <button
                 onClick={onCreateDemoCase}
@@ -197,121 +190,55 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
         </section>
 
         <div className="overview-stats mt-6 flex items-center border-y border-[#e3e6eb] py-4">
-          <button type="button" onClick={showAllCases} className="overview-stat text-left cursor-pointer" title="查看全部在办案件">
+          <div className="overview-stat text-left">
             <span className="overview-stat-label block">在办案件</span>
             <span className="overview-stat-value block">{activeCases.length}</span>
-          </button>
-          <button type="button" onClick={showMaterialCases} className="overview-stat text-left cursor-pointer" title="查看已登记案卷材料的案件，按材料数排序">
+          </div>
+          <div className="overview-stat text-left">
             <span className="overview-stat-label block">案卷材料</span>
             <span className="overview-stat-value block">{totalFiles}</span>
-          </button>
+          </div>
           <button type="button" onClick={showReviewCases} className="overview-stat text-left cursor-pointer" title="查看需要人工确认归档或主体信息的材料">
             <span className="overview-stat-label block">待人工复核</span>
             <span className={`overview-stat-value block ${totalInbox > 0 ? 'text-[#a61e3c]' : ''}`}>{totalInbox}</span>
           </button>
         </div>
 
-        <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7" aria-label="按案件类型筛选">
-          {([
-            ['all', '全部在办', activeCases.length],
-            ['civil', '民事／行政', activeCases.filter((c) => c.businessCategory === 'civil').length],
-            ['criminal', '刑事', activeCases.filter((c) => c.businessCategory === 'criminal').length],
-            ['retainer', '常年法律顾问', activeCases.filter((c) => c.businessCategory === 'retainer').length],
-            ['non_litigation', '专项非诉讼案件', activeCases.filter((c) => c.businessCategory === 'non_litigation').length]
-          ] as const).map(([key, label, count]) => (
-            <button
-              type="button"
-              key={key}
-              onClick={() => { setStatusFilter('active'); setOnlyPendingInbox(false); setOnlyWithFiles(false); setCategoryFilter(key); }}
-              aria-pressed={statusFilter === 'active' && categoryFilter === key}
-              className={`rounded-xl border px-4 py-3 text-left transition-colors cursor-pointer ${statusFilter === 'active' && categoryFilter === key ? 'border-[#a61e3c] bg-[#f9edf0] text-[#8f1c36]' : 'border-[#e1e5eb] bg-white text-[#334c6d] hover:border-[#c6a0aa]'}`}
+        <div className="mt-5 flex flex-wrap items-center gap-3" aria-label="案件筛选">
+          <label className="flex items-center gap-2 text-xs text-slate-500">状态
+            <select
+              aria-label="按状态筛选"
+              value={statusFilter}
+              onChange={(event) => {
+                setStatusFilter(event.target.value as CaseWorkStatus | 'excluded');
+                setOnlyPendingInbox(false);
+              }}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
             >
-              <div className="text-xs font-medium">{label}</div>
-              <div className="mt-1 font-mono text-lg">{count}</div>
-            </button>
-          ))}
-          <button type="button" onClick={() => showStatusCases('pending_archive')} aria-pressed={statusFilter === 'pending_archive'} className={`rounded-xl border px-4 py-3 text-left cursor-pointer ${statusFilter === 'pending_archive' ? 'border-amber-500 bg-amber-50 text-amber-800' : 'border-amber-200 bg-white text-amber-700 hover:border-amber-400'}`}>
-            <div className="text-xs font-medium">结案待归档</div><div className="mt-1 font-mono text-lg">{cases.filter((c) => c.workStatus === 'pending_archive').length}</div>
-          </button>
-          <button type="button" onClick={() => showStatusCases('archived')} aria-pressed={statusFilter === 'archived'} className={`rounded-xl border px-4 py-3 text-left cursor-pointer ${statusFilter === 'archived' ? 'border-slate-600 bg-slate-100 text-slate-800' : 'border-slate-200 bg-white text-slate-600 hover:border-slate-400'}`}>
-            <div className="text-xs font-medium">已归档</div><div className="mt-1 font-mono text-lg">{cases.filter((c) => c.workStatus === 'archived').length}</div>
-          </button>
-          <button type="button" onClick={() => showStatusCases('excluded')} aria-pressed={statusFilter === 'excluded'} className={`rounded-xl border px-4 py-3 text-left cursor-pointer ${statusFilter === 'excluded' ? 'border-rose-500 bg-rose-50 text-rose-800' : 'border-rose-200 bg-white text-rose-700 hover:border-rose-400'}`}>
-            <div className="text-xs font-medium">并非案件项目</div><div className="mt-1 font-mono text-lg">{cases.filter((c) => c.excluded).length}</div>
-          </button>
+              <option value="active">在办</option>
+              <option value="pending_archive">结案待归档</option>
+              <option value="archived">已归档</option>
+              <option value="excluded">并非案件项目</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-2 text-xs text-slate-500">类型
+            <select
+              aria-label="按业务类型筛选"
+              value={categoryFilter}
+              onChange={(event) => {
+                setCategoryFilter(event.target.value as 'all' | CaseBusinessCategory);
+                setOnlyPendingInbox(false);
+              }}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+            >
+              <option value="all">全部类型</option>
+              <option value="civil">民事／行政</option>
+              <option value="criminal">刑事</option>
+              <option value="retainer">常年法律顾问</option>
+              <option value="non_litigation">专项非诉讼案件</option>
+            </select>
+          </label>
         </div>
-
-        <section
-          onDragOver={(e) => {
-            if (e.dataTransfer.types.includes('Files')) {
-              e.preventDefault();
-              setIsIntakeDragging(true);
-            }
-          }}
-          onDragLeave={(e) => {
-            if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-            setIsIntakeDragging(false);
-          }}
-          onDrop={(e) => {
-            setIsIntakeDragging(false);
-            if (e.dataTransfer.files?.length) {
-              e.preventDefault();
-              onOpenGlobalIntake({ mode: 'auto', initialFiles: Array.from(e.dataTransfer.files) });
-            }
-          }}
-          onClick={() => intakeFileInputRef.current?.click()}
-          className={`mt-5 flex min-h-[156px] cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-7 text-center transition-colors ${
-            isIntakeDragging
-              ? 'border-[#b42343] bg-[#fdf4f6]'
-              : 'border-[#cfd5df] bg-white hover:border-[#b42343]/60 hover:bg-[#fcfcfd]'
-          }`}
-        >
-          <input
-            ref={intakeFileInputRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files?.length) {
-                onOpenGlobalIntake({ mode: 'auto', initialFiles: Array.from(e.target.files) });
-                e.target.value = '';
-              }
-            }}
-          />
-          <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[#f9edf0] text-[#b42343]">
-            <FileUp className="h-5 w-5" />
-          </div>
-          <h2 className="mt-3 text-sm font-semibold text-[#17243a]">
-            拖入诉讼材料到这里，智能识别并生成归档建议
-          </h2>
-          <p className="mt-1.5 max-w-2xl text-xs leading-5 text-slate-500">
-            支持扫描件 PDF、Word、图片与微信截图；扫描版 PDF 默认由视觉模型自动解析前 2 页并给出归档建议，无需强制整份 OCR。
-          </p>
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                intakeFileInputRef.current?.click();
-              }}
-              className="brand-primary flex h-9 items-center gap-1.5 px-4 text-xs font-medium text-white cursor-pointer"
-            >
-              <FileUp className="h-3.5 w-3.5" />
-              选择文件立即识别
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenGlobalIntake({ mode: 'auto' });
-              }}
-              className="btn-secondary flex h-9 items-center gap-1.5 px-3.5 text-xs font-medium cursor-pointer"
-            >
-              <Inbox className="h-3.5 w-3.5 text-[#a61e3c]" />
-              打开收件箱
-            </button>
-          </div>
-        </section>
 
         <section ref={caseListRef} className="mt-8 scroll-mt-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -344,7 +271,7 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
                     !onlyPendingInbox ? 'bg-[#f0f2f5] font-medium text-[#17243a]' : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
-                  全部 {cases.length}
+                  在办 {activeCases.length}
                 </button>
                 <button
                   onClick={showReviewCases}

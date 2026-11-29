@@ -1,10 +1,10 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-const WORKSPACE_ROOT = path.resolve(process.cwd(), '../..');
-const storage = path.join(WORKSPACE_ROOT, '.test-tmp', 'workflow');
+const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-workflow-'));
 process.env.CASE_STORAGE_ROOT = storage;
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
@@ -23,7 +23,7 @@ const caseId = created.profile.caseId;
 
 after(async () => {
   await closeAllCaseWatchers();
-  fs.rmSync(path.join(WORKSPACE_ROOT, '.test-tmp'), { recursive: true, force: true });
+  fs.rmSync(storage, { recursive: true, force: true });
 });
 
 test('deadline operation id is idempotent', () => {
@@ -60,6 +60,29 @@ test('result completion requires actual result and can derive next node atomical
   });
   assert.equal(repeated.next?.id, result.next?.id);
   assert.equal(listDeadlines(caseId).length, 2);
+});
+
+test('preservation renewal derives linked expiry without calculating a legal deadline', () => {
+  const preservation = createDeadline({
+    caseId,
+    eventType: '保全到期',
+    title: '房产查封到期',
+    eventDate: '2027-03-01',
+    propertySummary: '测试房产一处',
+    preservationCourt: '测试法院',
+    operationId: 'preservation-original'
+  });
+  assert.deepEqual(preservation.remindBeforeDays, [30, 15, 7, 1]);
+  const result = completeDeadlineWithNext(preservation.id, '续封已完成，新到期日见法院裁定', {
+    eventType: '保全到期',
+    title: '续封后的房产查封到期',
+    eventDate: '2027-09-01'
+  });
+  assert.equal(result.next?.relatedDeadlineId, preservation.id);
+  assert.equal(result.next?.propertySummary, '测试房产一处');
+  assert.equal(result.next?.preservationCourt, '测试法院');
+  assert.deepEqual(result.next?.remindBeforeDays, [30, 15, 7, 1]);
+  assert.equal(result.next?.eventDate, '2027-09-01');
 });
 
 test('task runs retain terminal result and dashboard aggregates deadlines', () => {

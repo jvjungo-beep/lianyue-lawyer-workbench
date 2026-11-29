@@ -249,6 +249,10 @@ export interface DeadlineRecord {
   status: DeadlineStatus;
   result?: string;
   operationId?: string;
+  remindBeforeDays?: number[];
+  propertySummary?: string;
+  preservationCourt?: string;
+  relatedDeadlineId?: string;
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
@@ -292,6 +296,10 @@ export interface NaturalDeadlineDraft {
   place?: string;
   owner?: string;
   notes?: string;
+  remindBeforeDays?: number[];
+  propertySummary?: string;
+  preservationCourt?: string;
+  relatedDeadlineId?: string;
 }
 
 export interface DeadlineParseResult {

@@ -170,6 +170,12 @@ export function getDb(): DatabaseSync {
   if (!existingCaseColumns.has('business_category')) {
     db.exec('ALTER TABLE cases ADD COLUMN business_category TEXT');
   }
+  const deadlineColumns = db.prepare('PRAGMA table_info(deadlines)').all() as Array<{ name: string }>;
+  const existingDeadlineColumns = new Set(deadlineColumns.map((column) => column.name));
+  if (!existingDeadlineColumns.has('remind_before_days')) db.exec('ALTER TABLE deadlines ADD COLUMN remind_before_days TEXT');
+  if (!existingDeadlineColumns.has('property_summary')) db.exec('ALTER TABLE deadlines ADD COLUMN property_summary TEXT');
+  if (!existingDeadlineColumns.has('preservation_court')) db.exec('ALTER TABLE deadlines ADD COLUMN preservation_court TEXT');
+  if (!existingDeadlineColumns.has('related_deadline_id')) db.exec('ALTER TABLE deadlines ADD COLUMN related_deadline_id TEXT');
 
   dbInstance = db;
   return db;
@@ -660,4 +666,11 @@ export function setSkillOverride(skillId: string, enabled: boolean): void {
   db.prepare(
     'INSERT INTO skill_overrides (skill_id, enabled) VALUES (?, ?) ON CONFLICT(skill_id) DO UPDATE SET enabled=excluded.enabled'
   ).run(skillId, enabled ? 1 : 0);
+}
+
+
+export function closeDb(): void {
+  if (!dbInstance) return;
+  dbInstance.close();
+  dbInstance = null;
 }

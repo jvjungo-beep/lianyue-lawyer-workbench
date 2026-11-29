@@ -7,7 +7,8 @@ import type {
   RuntimeSettingsPublic,
   SkillInfo
 } from '@litigation/shared';
-import { api } from './api';
+import { api, type LedgerStatus } from './api';
+import { LedgerOnboarding } from './components/LedgerOnboarding';
 import { TopBar } from './components/TopBar';
 import { CasesOverview } from './components/CasesOverview';
 import { FolderTree } from './components/FolderTree';
@@ -30,6 +31,7 @@ export const App: React.FC = () => {
   const [focusDeadlineId, setFocusDeadlineId] = useState<string>();
   const [deadlineCommandRequest, setDeadlineCommandRequest] = useState<{ text: string; nonce: number }>();
   const [settings, setSettings] = useState<RuntimeSettingsPublic | null>(null);
+  const [ledgerStatus, setLedgerStatus] = useState<LedgerStatus | null>(null);
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [currentCaseId, setCurrentCaseId] = useState<string | null>(null);
   const [currentProfile, setCurrentProfile] = useState<CaseProfile | null>(null);
@@ -115,10 +117,11 @@ export const App: React.FC = () => {
 
   // Initial load: land on Overview page (so user sees all cases & global intake immediately)
   useEffect(() => {
-    Promise.all([api.getSettings(), api.listSkills(), refreshCasesList()])
-      .then(([s, sk]) => {
+    Promise.all([api.getSettings(), api.listSkills(), refreshCasesList(), api.getLedgerStatus()])
+      .then(([s, sk, , ledger]) => {
         setSettings(s);
         setSkills(sk.skills);
+        setLedgerStatus(ledger);
       })
       .catch((err) => notify(`初始化加载失败：${err instanceof Error ? err.message : String(err)}`));
   }, [refreshCasesList, notify]);
@@ -355,6 +358,24 @@ export const App: React.FC = () => {
       notify(`指令办理失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
+
+  if (!ledgerStatus) {
+    return <div className="flex min-h-[100dvh] items-center justify-center bg-[#f7f8fa] text-xs text-slate-500">正在检查本地台账…</div>;
+  }
+  if (!ledgerStatus.initialized) {
+    return (
+      <LedgerOnboarding
+        status={ledgerStatus}
+        onInitialized={async () => {
+          const [ledger, nextSettings, nextCases] = await Promise.all([api.getLedgerStatus(), api.getSettings(), refreshCasesList()]);
+          setLedgerStatus(ledger);
+          setSettings(nextSettings);
+          setCases(nextCases);
+          notify('本地台账已就绪');
+        }}
+      />
+    );
+  }
 
   return (
     <div className="app-shell flex h-[100dvh] min-h-[100dvh] flex-col overflow-hidden text-slate-900">

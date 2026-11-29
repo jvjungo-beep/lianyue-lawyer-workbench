@@ -71,6 +71,7 @@ import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import { listCaseFileTree, openCaseFileLocally } from './caseFiles.js';
 import { updateCaseWorkStatus } from './caseStatus.js';
 import { setCaseExcluded } from './caseExclusion.js';
+import { getLedgerStatus, initializeLedger, syncLedgerFiles } from './ledgerService.js';
 import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor.js';
 import { readTextContent, saveTextContent } from './textEditor.js';
 import { saveSuperDocFile, serveSuperDocFile } from './superdocEditor.js';
@@ -117,6 +118,7 @@ export async function createApp() {
   for (const c of listCases()) {
     watchCaseDirectory(c.id, c.rootPath);
   }
+  syncLedgerFiles();
 
   const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024 });
   app.addContentTypeParser('application/vnd.openxmlformats-officedocument.wordprocessingml.document', { parseAs: 'buffer' }, (_req, body, done) => {
@@ -142,6 +144,11 @@ export async function createApp() {
     model: runtimeConfig.chatModel
   }));
 
+  app.get('/api/ledger/status', async () => getLedgerStatus());
+  app.post<{ Body: { rootPath?: string } }>('/api/ledger/initialize', async (req) => {
+    return initializeLedger(req.body?.rootPath);
+  });
+
   app.get('/api/settings', async () => getPublicSettings());
 
   app.patch('/api/settings', async (req) => {
@@ -162,10 +169,15 @@ export async function createApp() {
       return reply.code(400).send({ error: '案件名称不能为空' });
     }
     const created = createNewCase(body);
+    syncLedgerFiles();
     return created;
   });
 
-  app.post('/api/cases/demo', async () => createDemoConstructionCase());
+  app.post('/api/cases/demo', async () => {
+    const created = createDemoConstructionCase();
+    syncLedgerFiles();
+    return created;
+  });
 
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req, reply) => {
     const row = getCaseRow(req.params.caseId);
@@ -181,16 +193,20 @@ export async function createApp() {
     const patch = (req.body || {}) as Partial<CaseProfile>;
     const updated = updateCaseProfile(req.params.caseId, patch);
     if (!updated) return reply.code(404).send({ error: '案件不存在' });
+    syncLedgerFiles();
     return { profile: updated };
   });
 
   app.patch<{ Params: { caseId: string }; Body: { workStatus?: CaseWorkStatus } }>('/api/cases/:caseId/status', async (req) => {
-    return updateCaseWorkStatus(req.params.caseId, req.body?.workStatus as CaseWorkStatus);
+    const updated = await updateCaseWorkStatus(req.params.caseId, req.body?.workStatus as CaseWorkStatus);
+    syncLedgerFiles();
+    return updated;
   });
 
   app.post<{ Params: { caseId: string }; Body: { excluded?: boolean } }>('/api/cases/:caseId/exclude', async (req, reply) => {
     try {
       const profile = setCaseExcluded(req.params.caseId, Boolean(req.body?.excluded));
+      syncLedgerFiles();
       return { profile };
     } catch (error) {
       if (error instanceof Error && error.message === '案件不存在') return reply.code(404).send({ error: error.message });
@@ -206,6 +222,7 @@ export async function createApp() {
   app.delete<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req) => {
     await closeCaseWatcher(req.params.caseId);
     deleteCaseRow(req.params.caseId);
+    syncLedgerFiles();
     return { ok: true };
   });
 
@@ -1105,6 +1122,7 @@ export async function createApp() {
       });
     }
 
+    syncLedgerFiles();
     return { registeredCount, skippedCount, results };
   });
 

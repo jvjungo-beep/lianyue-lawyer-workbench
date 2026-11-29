@@ -24,6 +24,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
   const [move, setMove] = useState<{id:string;date:string;time:string;expected:string}>();
   const [waiting, setWaiting] = useState(false);
   const [followDate, setFollowDate] = useState('');
+  const [preservation, setPreservation] = useState({ title: '保全到期', eventDate: '', propertySummary: '', preservationCourt: '' });
   const load = async () => {
     setLoading(true);
     try {
@@ -102,13 +103,20 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
       return;
     }
     const nextDraft = nextDrafts[deadline.id];
+    const isPreservation = /保全|续封/.test(deadline.eventType);
     try {
       await api.completeDeadline(deadline.id, {
         result,
         next: nextDraft?.eventDate ? {
-          eventType: '其他',
-          title: nextDraft.title || '后续跟进',
-          eventDate: nextDraft.eventDate
+          eventType: isPreservation ? '保全到期' : '其他',
+          title: nextDraft.title || (isPreservation ? '下一次保全到期' : '后续跟进'),
+          eventDate: nextDraft.eventDate,
+          ...(isPreservation ? {
+            propertySummary: deadline.propertySummary,
+            preservationCourt: deadline.preservationCourt,
+            relatedDeadlineId: deadline.id,
+            remindBeforeDays: [30, 15, 7, 1]
+          } : {})
         } : undefined
       });
       await load();
@@ -168,6 +176,40 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
             <button>记下</button>
           </form>
         </details>
+        {!shared && (
+          <details className="rounded border border-amber-200 bg-amber-50/40 p-3 text-xs">
+            <summary className="cursor-pointer font-medium text-slate-700">登记保全到期</summary>
+            <form className="mt-3 space-y-2" onSubmit={async (event) => {
+              event.preventDefault();
+              try {
+                await api.createDeadline(caseId, {
+                  eventType: '保全到期',
+                  title: preservation.title.trim(),
+                  eventDate: preservation.eventDate,
+                  propertySummary: preservation.propertySummary.trim() || undefined,
+                  preservationCourt: preservation.preservationCourt.trim() || undefined,
+                  notes: '到期日由律师依据法院文书人工登记，系统未推算法定期限。'
+                });
+                setPreservation({ title: '保全到期', eventDate: '', propertySummary: '', preservationCourt: '' });
+                await load();
+                onNotify('已登记保全到期，将按提前 30、15、7、1 天提醒');
+              } catch (err) {
+                onNotify(`保全登记失败：${err instanceof Error ? err.message : String(err)}`);
+              }
+            }}>
+              <div className="grid grid-cols-2 gap-2">
+                <input required aria-label="保全事项名称" value={preservation.title} onChange={(event) => setPreservation({ ...preservation, title: event.target.value })} placeholder="保全事项名称" className="field-control" />
+                <input required aria-label="保全到期日" type="date" value={preservation.eventDate} onChange={(event) => setPreservation({ ...preservation, eventDate: event.target.value })} className="field-control" />
+              </div>
+              <input aria-label="保全法院" value={preservation.preservationCourt} onChange={(event) => setPreservation({ ...preservation, preservationCourt: event.target.value })} placeholder="保全法院（以裁定书为准）" className="field-control w-full" />
+              <textarea aria-label="财产摘要" value={preservation.propertySummary} onChange={(event) => setPreservation({ ...preservation, propertySummary: event.target.value })} placeholder="财产摘要，例如：被申请人名下某银行账户、某处房产" rows={2} className="w-full rounded border border-slate-200 bg-white p-2 text-xs" />
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[10px] leading-5 text-slate-500">只记录法院文书载明的实际到期日，不根据财产类型猜期限。</span>
+                <button type="submit" className="shrink-0 rounded brand-primary px-3 py-1.5 text-white cursor-pointer">确认登记</button>
+              </div>
+            </form>
+          </details>
+        )}
         {drafts.length > 0 && (
           <section className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-3">
             <div><h3 className="text-xs font-semibold text-slate-900">请确认识别结果</h3><p className="mt-1 text-[11px] text-slate-500">不对就放弃并重新描述；只有点击确认才写入。</p></div>
@@ -192,6 +234,13 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
               <span className={`text-[11px] px-2 py-0.5 rounded ${d.status === 'pending' ? 'bg-amber-100 text-amber-800' : d.status === 'done' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>{d.status === 'pending' ? '待办' : d.status === 'done' ? '已办结' : '已取消'}</span>
             </div>
             {d.sourceDocId && <button className="text-xs underline" onClick={() => onOpenSource(d.sourceDocId!, Number(d.notes?.match(/来源第(\d+)页/)?.[1] || 1))}>查看原件</button>}
+            {(d.preservationCourt || d.propertySummary || d.remindBeforeDays?.length) && (
+              <div className="rounded bg-amber-50 px-3 py-2 text-[11px] leading-5 text-slate-600">
+                {d.preservationCourt && <div>保全法院：{d.preservationCourt}</div>}
+                {d.propertySummary && <div>财产摘要：{d.propertySummary}</div>}
+                {!!d.remindBeforeDays?.length && <div>提前提醒：{d.remindBeforeDays.join('、')} 天</div>}
+              </div>
+            )}
             {(d.notes || d.result) && <div className="text-xs text-slate-600 whitespace-pre-wrap">{d.result || d.notes}</div>}
             {d.status === 'pending' && (
               <div className="pt-3 border-t border-slate-100 space-y-2">
@@ -201,11 +250,12 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
                   <button onClick={async () => {try { await api.rescheduleDeadline(d.id,move.date,move.time,move.expected); setMove(undefined); await load(); } catch(err){onNotify(String(err));} }}>确认改期</button>
                   <button onClick={() => setMove(undefined)}>放弃</button>
                 </div> : !shared && <button className="text-xs underline" onClick={() => setMove({id:d.id,date:d.eventDate,time:d.eventTime || '',expected:d.updatedAt})}>改期</button>}
-                <textarea value={resultDrafts[d.id] || ''} onChange={(e) => setResultDrafts({ ...resultDrafts, [d.id]: e.target.value })} placeholder="实际结果（必填），例如：已完成庭审，法院要求庭后补交代理意见" className="w-full p-2 rounded border border-slate-200 text-xs" rows={2} />
+                <textarea value={resultDrafts[d.id] || ''} onChange={(e) => setResultDrafts({ ...resultDrafts, [d.id]: e.target.value })} placeholder={/保全|续封/.test(d.eventType) ? '实际结果（必填），例如：已完成续封，新到期日以法院裁定为准' : '实际结果（必填），例如：已完成庭审，法院要求庭后补交代理意见'} className="w-full p-2 rounded border border-slate-200 text-xs" rows={2} />
                 <div className="grid grid-cols-2 gap-2">
-                  <input placeholder="下一节点标题（可选）" value={nextDrafts[d.id]?.title || ''} onChange={(e) => setNextDrafts({ ...nextDrafts, [d.id]: { title: e.target.value, eventDate: nextDrafts[d.id]?.eventDate || '' } })} className="p-2 rounded border border-slate-200 text-xs" />
+                  <input aria-label="下一节点标题" placeholder={/保全|续封/.test(d.eventType) ? '下一次到期节点标题（可选）' : '下一节点标题（可选）'} value={nextDrafts[d.id]?.title || ''} onChange={(e) => setNextDrafts({ ...nextDrafts, [d.id]: { title: e.target.value, eventDate: nextDrafts[d.id]?.eventDate || '' } })} className="p-2 rounded border border-slate-200 text-xs" />
                   <input aria-label="下一节点日期" type="date" value={nextDrafts[d.id]?.eventDate || ''} onChange={(e) => setNextDrafts({ ...nextDrafts, [d.id]: { title: nextDrafts[d.id]?.title || '', eventDate: e.target.value } })} className="p-2 rounded border border-slate-200 text-xs" />
                 </div>
+                {/保全|续封/.test(d.eventType) && <p className="text-[10px] leading-5 text-slate-400">续封完成后填写法院裁定的新到期日；系统只派生提醒节点，不自动计算期限。</p>}
                 <div className="flex justify-end gap-2">
                   <button onClick={async () => { try { await api.updateDeadline(d.id, { status: 'cancelled', result: resultDrafts[d.id] || '律师确认取消' }); await load(); } catch(err) {onNotify(String(err));} }} className="px-3 py-1.5 rounded border border-slate-200 text-xs text-slate-500 cursor-pointer">取消节点</button>
                   <button onClick={() => void complete(d)} className="px-3 py-1.5 rounded brand-primary text-white text-xs flex items-center gap-1 cursor-pointer"><Check className="w-3.5 h-3.5" />回填结果并办结</button>
