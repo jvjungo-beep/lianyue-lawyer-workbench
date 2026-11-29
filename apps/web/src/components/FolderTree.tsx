@@ -194,7 +194,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
               </button>
               {node.docId && (
                 <span className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
-                  <button onClick={() => { setRenamingId(node.docId!); setRenameDraft(node.name); }} title="重命名" className="rounded p-0.5 hover:bg-black/10 cursor-pointer"><Pencil className="h-3 w-3" /></button>
+                  <button onClick={() => { setRenamingId(node.docId!); setRenameDraft(node.name); }} title="重命名" className="rounded p-0.5 hover:bg-[#f0f3f7] cursor-pointer"><Pencil className="h-3 w-3" /></button>
                   <button onClick={() => { if (confirm(`确认将「${node.name}」移至本案回收站？`)) void onDeleteDoc(node.docId!).then(refresh); }} title="移至回收站" className="rounded p-0.5 hover:bg-rose-500/20 hover:text-rose-400 cursor-pointer"><Trash2 className="h-3 w-3" /></button>
                 </span>
               )}

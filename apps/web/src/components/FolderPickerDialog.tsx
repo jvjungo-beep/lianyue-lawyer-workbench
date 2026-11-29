@@ -79,7 +79,7 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[1px]">
+    <div className="modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4">
       <div
         role="dialog"
         aria-modal="true"

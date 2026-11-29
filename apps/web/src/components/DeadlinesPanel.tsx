@@ -143,11 +143,11 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
             }}
             placeholder="例如：下周三上午九点在第二法庭开庭；12月18日前提交代理词"
             rows={2}
-            className="mt-2 w-full resize-none rounded-lg border border-slate-200 bg-stone-50 p-3 text-xs leading-6 focus:border-slate-500 focus:outline-none"
+            className="mt-2 w-full resize-none rounded-lg border border-slate-200 bg-stone-50 p-3 text-xs leading-6 focus:border-[#b42343] focus:outline-none"
           />
           <div className="mt-2 flex items-center justify-between">
             <span className="text-[10px] text-slate-400">没有明确日期时会继续追问，不会生成表格或擅自写入</span>
-            <button onClick={() => void parse()} disabled={parsing || !command.trim()} className="flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-2 text-xs text-white disabled:opacity-40 cursor-pointer">
+            <button onClick={() => void parse()} disabled={parsing || !command.trim()} className="flex items-center gap-1.5 rounded-md brand-primary px-3 py-2 text-xs text-white disabled:opacity-40 cursor-pointer">
               <ArrowUpRight className="w-3.5 h-3.5" />{parsing ? '正在理解' : '生成节点候选'}
             </button>
           </div>
@@ -178,7 +178,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
                 {draft.notes && <div className="mt-1 text-[10px] text-slate-400">{draft.notes}</div>}
                 <div className="mt-3 flex justify-end gap-2">
                   <button onClick={() => setDrafts((prev) => prev.filter((_, i) => i !== index))} className="flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-500 cursor-pointer"><X className="w-3 h-3" />放弃</button>
-                  <button onClick={() => void confirmDraft(draft)} className="flex items-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-[11px] text-white cursor-pointer"><Check className="w-3 h-3" />确认写入</button>
+                  <button onClick={() => void confirmDraft(draft)} className="flex items-center gap-1 rounded brand-primary px-3 py-1.5 text-[11px] text-white cursor-pointer"><Check className="w-3 h-3" />确认写入</button>
                 </div>
               </div>
             ))}
@@ -208,7 +208,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
                 </div>
                 <div className="flex justify-end gap-2">
                   <button onClick={async () => { try { await api.updateDeadline(d.id, { status: 'cancelled', result: resultDrafts[d.id] || '律师确认取消' }); await load(); } catch(err) {onNotify(String(err));} }} className="px-3 py-1.5 rounded border border-slate-200 text-xs text-slate-500 cursor-pointer">取消节点</button>
-                  <button onClick={() => void complete(d)} className="px-3 py-1.5 rounded bg-slate-900 text-white text-xs flex items-center gap-1 cursor-pointer"><Check className="w-3.5 h-3.5" />回填结果并办结</button>
+                  <button onClick={() => void complete(d)} className="px-3 py-1.5 rounded brand-primary text-white text-xs flex items-center gap-1 cursor-pointer"><Check className="w-3.5 h-3.5" />回填结果并办结</button>
                 </div>
               </div>
             )}

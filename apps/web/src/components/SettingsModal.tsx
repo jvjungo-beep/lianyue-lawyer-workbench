@@ -172,7 +172,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px] flex items-center justify-center z-50 p-4">
+    <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
       <form onSubmit={save} className="w-full max-w-4xl h-[82vh] rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col">
         <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between shrink-0">
           <div><h3 className="text-sm font-semibold text-slate-900">工作台设置</h3><p className="text-[11px] text-slate-500 mt-0.5">模型与隐私作为设置页的独立二级菜单</p></div>
@@ -181,9 +181,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
         <div className="flex-1 flex min-h-0">
           <aside className="w-48 shrink-0 border-r border-slate-200 bg-stone-50 p-2 space-y-1">
             {menu.map((item) => (
-              <button key={item.key} type="button" onClick={() => setSection(item.key)} className={`w-full text-left px-3 py-2.5 rounded-lg cursor-pointer ${section === item.key ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
+              <button key={item.key} type="button" onClick={() => setSection(item.key)} aria-current={section === item.key ? 'page' : undefined} className={`w-full rounded-lg border px-3 py-2.5 text-left cursor-pointer ${section === item.key ? 'border-[#e7c9d2] bg-[#f9edf0] text-[#9f1e3a]' : 'border-transparent text-slate-600 hover:bg-slate-100'}`}>
                 <div className="text-xs font-medium">{item.label}</div>
-                <div className={`text-[10px] mt-0.5 ${section === item.key ? 'text-slate-300' : 'text-slate-400'}`}>{item.hint}</div>
+                <div className={`mt-0.5 text-[10px] ${section === item.key ? 'text-[#a45b6d]' : 'text-slate-400'}`}>{item.hint}</div>
               </button>
             ))}
           </aside>
@@ -294,7 +294,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                   </section>
                 )}
                 <label className="rounded-lg border border-amber-200 bg-amber-50 p-4 flex items-start gap-3 cursor-pointer">
-                  <input type="checkbox" checked={allowCloud} onChange={(e) => setAllowCloud(e.target.checked)} className="mt-0.5 accent-slate-900" />
+                  <input type="checkbox" checked={allowCloud} onChange={(e) => setAllowCloud(e.target.checked)} className="mt-0.5 accent-[#b42343]" />
                   <span><span className="font-semibold text-slate-900">允许云端模型与远程 OCR</span><span className="block text-[11px] text-slate-600 mt-1">关闭后，云端文本、视觉和 MinerU 调用都会被服务端阻止。请同时把文本和视觉接口切换为本地或内网地址。</span></span>
                 </label>
               </>
@@ -360,7 +360,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
         </div>
         <div className="px-4 py-3 bg-stone-50 border-t border-slate-100 flex justify-end gap-2 shrink-0">
           <button type="button" onClick={onClose} className="px-4 py-1.5 rounded border border-slate-200 bg-white cursor-pointer">关闭</button>
-          <button type="submit" disabled={saving} className="px-4 py-1.5 rounded bg-slate-900 text-white cursor-pointer">{saving ? '保存中…' : '保存设置'}</button>
+          <button type="submit" disabled={saving} className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-50">{saving ? '保存中…' : '保存设置'}</button>
         </div>
       </form>
     </div>

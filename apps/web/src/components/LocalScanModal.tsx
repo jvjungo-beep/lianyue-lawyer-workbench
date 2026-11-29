@@ -359,7 +359,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[1px]">
+    <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
         role="dialog"
         aria-modal="true"
@@ -473,8 +473,8 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             <button
               type="button"
               onClick={() => void handleStartScan(false)}
-              className={`flex h-9 items-center gap-1.5 rounded-md px-4 text-xs font-medium text-white cursor-pointer ${
-                scanning ? 'bg-slate-700 hover:bg-slate-800' : 'brand-primary'
+              className={`flex h-9 items-center gap-1.5 rounded-md px-4 text-xs font-medium cursor-pointer ${
+                scanning ? 'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100' : 'brand-primary text-white'
               }`}
             >
               {scanning ? (

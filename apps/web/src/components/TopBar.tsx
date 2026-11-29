@@ -388,7 +388,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                       setCaseMenuOpen(false);
                       setCreateModalOpen(true);
                     }}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-[#13233e] px-3 py-2 text-xs font-medium text-white hover:bg-[#1b3052] cursor-pointer"
+                    className="brand-primary flex flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white cursor-pointer"
                   >
                     <FolderPlus className="w-3.5 h-3.5" />
                     新建诉讼案件
@@ -412,7 +412,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           {viewMode === 'case' && currentCase && (
             <button
               onClick={openProfileModal}
-              className="topbar-glass hidden lg:flex h-9 items-center gap-1.5 rounded-md px-3 text-xs text-slate-200 cursor-pointer"
+              className="topbar-glass hidden lg:flex h-9 items-center gap-1.5 rounded-md px-3 text-xs cursor-pointer"
             >
               <Scale className="w-3.5 h-3.5" />
               <span>案件画像</span>
@@ -421,10 +421,10 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           <button
             onClick={openSettingsModal}
-            className="topbar-glass flex h-9 items-center gap-2 rounded-md px-3 text-xs text-slate-200 cursor-pointer"
+            className="topbar-glass flex h-9 items-center gap-2 rounded-md px-3 text-xs cursor-pointer"
             title="模型、隐私、OCR 与运行设置"
           >
-            <span className={`status-dot ${settings?.hasMineruKey ? 'bg-emerald-400' : 'bg-amber-300'}`} />
+            <span className={`status-dot ${settings?.hasMineruKey ? 'bg-emerald-600' : 'bg-amber-500'}`} />
             <span className="hidden md:inline">设置</span>
             <Settings className="w-3.5 h-3.5 text-slate-400" />
           </button>
@@ -432,7 +432,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           {viewMode === 'case' && (
             <button
               onClick={onTogglePreview}
-              className="topbar-glass flex h-9 items-center gap-1.5 rounded-md px-2.5 text-xs text-slate-200 cursor-pointer"
+              className="topbar-glass flex h-9 items-center gap-1.5 rounded-md px-2.5 text-xs cursor-pointer"
               title={showPreview ? '收起预览' : '展开预览'}
             >
               {showPreview ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
@@ -472,7 +472,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="例：张三诉李四民间借贷纠纷"
-                  className="w-full px-3 py-1.5 rounded-md border border-slate-200 focus:outline-none focus:border-slate-900"
+                  className="w-full px-3 py-1.5 rounded-md border border-slate-200 focus:outline-none focus:border-[#b42343]"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -482,7 +482,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     value={newCaseNum}
                     onChange={(e) => setNewCaseNum(e.target.value)}
                     placeholder="（2026）沪0104民初..."
-                    className="w-full px-3 py-1.5 rounded-md border border-slate-200 focus:outline-none focus:border-slate-900"
+                    className="w-full px-3 py-1.5 rounded-md border border-slate-200 focus:outline-none focus:border-[#b42343]"
                   />
                 </div>
                 <div>
@@ -491,7 +491,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     value={newCourt}
                     onChange={(e) => setNewCourt(e.target.value)}
                     placeholder="上海市徐汇区人民法院"
-                    className="w-full px-3 py-1.5 rounded-md border border-slate-200 focus:outline-none focus:border-slate-900"
+                    className="w-full px-3 py-1.5 rounded-md border border-slate-200 focus:outline-none focus:border-[#b42343]"
                   />
                 </div>
               </div>
@@ -576,7 +576,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button
                 type="submit"
                 disabled={creating}
-                className="px-4 py-1.5 text-xs font-medium rounded-md bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                className="px-4 py-1.5 text-xs font-medium rounded-md brand-primary text-white disabled:opacity-50 cursor-pointer"
               >
                 {creating ? '创建中...' : '创建并初始化目录'}
               </button>
@@ -691,7 +691,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   step={0.01}
                   value={editProfile.autoArchiveThreshold ?? 0.85}
                   onChange={(e) => setEditProfile({ ...editProfile, autoArchiveThreshold: Number(e.target.value) })}
-                  className="w-full accent-slate-900"
+                  className="w-full accent-[#b42343]"
                 />
               </div>
 
@@ -709,7 +709,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button type="button" onClick={() => setProfileModalOpen(false)} className="px-3 py-1.5 text-xs rounded-md border border-slate-200 bg-white cursor-pointer">
                 取消
               </button>
-              <button type="submit" disabled={savingProfile} className="px-4 py-1.5 text-xs font-medium rounded-md bg-slate-900 text-white cursor-pointer">
+              <button type="submit" disabled={savingProfile} className="px-4 py-1.5 text-xs font-medium rounded-md brand-primary text-white cursor-pointer">
                 {savingProfile ? '保存中...' : '保存并同步磁盘'}
               </button>
             </div>

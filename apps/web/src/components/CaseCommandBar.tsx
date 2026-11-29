@@ -51,7 +51,7 @@ export const CaseCommandBar: React.FC<{
       }}
       className={`shrink-0 ${isBottom ? 'border-t' : 'border-b'} ${dragging ? 'bg-[#fdf4f6] outline-2 outline-dashed outline-[#b42343] -outline-offset-2' : 'bg-white'} border-slate-200 px-4 py-2.5`}
     >
-      <div className="flex items-end gap-2 rounded-lg border border-slate-300 bg-stone-50 px-3 py-2 focus-within:border-slate-600">
+      <div className="flex items-end gap-2 rounded-lg border border-slate-300 bg-[#fafbfc] px-3 py-2 transition-colors focus-within:border-[#b42343] focus-within:bg-white">
         {isBottom && onUploadFiles && (
           <>
             <input
@@ -94,7 +94,7 @@ export const CaseCommandBar: React.FC<{
           onClick={() => void submit()}
           disabled={!input.trim() || running}
           title="由系统自动区分节点、成果和办案任务"
-          className="flex shrink-0 items-center gap-1 rounded bg-slate-900 px-2.5 py-1.5 text-[11px] text-white disabled:opacity-40 cursor-pointer"
+          className="brand-primary flex shrink-0 items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-white disabled:opacity-40 cursor-pointer"
         >
           {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUpRight className="w-3.5 h-3.5" />}
           办理

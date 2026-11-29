@@ -372,7 +372,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               aria-label="打开方式"
               value={openAction}
               onChange={(event) => void handleOpenAction(event.target.value as 'preview' | 'editor' | 'office' | 'local' | 'folder')}
-              className="btn-navy px-2.5 py-1.5 text-[11px] font-medium cursor-pointer"
+              className="btn-secondary px-2.5 py-1.5 text-[11px] font-medium cursor-pointer"
               title="选择文件打开方式"
             >
               <option value="preview">在右侧预览区打开</option>
@@ -391,9 +391,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
           <div className="flex items-center gap-1 shrink-0">
             <button
               onClick={() => handleViewModeChange('native')}
-              className={`px-2 py-0.5 rounded border cursor-pointer ${
+              className={`shrink-0 whitespace-nowrap rounded border px-2 py-0.5 cursor-pointer ${
                 viewMode === 'native'
-                  ? 'bg-slate-900 text-white border-slate-900'
+                  ? 'border-[#e2bdc8] bg-[#f9edf0] font-medium text-[#9f1e3a]'
                   : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
               }`}
             >
@@ -401,9 +401,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             </button>
             <button
               onClick={() => handleViewModeChange('ocr')}
-              className={`px-2 py-0.5 rounded border cursor-pointer ${
+              className={`shrink-0 whitespace-nowrap rounded border px-2 py-0.5 cursor-pointer ${
                 viewMode === 'ocr'
-                  ? 'bg-slate-900 text-white border-slate-900'
+                  ? 'border-[#e2bdc8] bg-[#f9edf0] font-medium text-[#9f1e3a]'
                   : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
               }`}
             >
@@ -412,9 +412,9 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             {isDocx && (
               <button
                 onClick={() => handleViewModeChange('office')}
-                className={`px-2 py-0.5 rounded border cursor-pointer ${
+                className={`shrink-0 whitespace-nowrap rounded border px-2 py-0.5 cursor-pointer ${
                   viewMode === 'office'
-                    ? 'bg-slate-900 text-white border-slate-900'
+                    ? 'border-[#e2bdc8] bg-[#f9edf0] font-medium text-[#9f1e3a]'
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                 }`}
               >
@@ -435,7 +435,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             <span>检测到你在本地 Word/WPS 中修改并保存了此文件</span>
             <button
               onClick={() => handleForceReparse(false)}
-              className="px-2 py-0.5 rounded bg-blue-700 text-white hover:bg-blue-800 flex items-center gap-1 cursor-pointer"
+              className="flex items-center gap-1 rounded border border-blue-200 bg-white px-2 py-0.5 text-blue-800 hover:bg-blue-100 cursor-pointer"
             >
               <RefreshCw className="w-3 h-3" />
               刷新预览并更新索引
@@ -467,7 +467,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 value={wordDraft}
                 onChange={(event) => setWordDraft(event.target.value)}
                 aria-label="Word 正文编辑"
-                className="w-full rounded-md bg-stone-50 border border-slate-200 p-3 font-sans text-sm leading-6 text-slate-800 focus:border-slate-700 focus:outline-none"
+                className="w-full rounded-md bg-stone-50 border border-slate-200 p-3 font-sans text-sm leading-6 text-slate-800 focus:border-[#b42343] focus:outline-none"
               />
             )}
             <p className="text-[11px] leading-5 text-slate-500">{wordNotice}</p>
@@ -476,7 +476,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 disabled={savingWord || loadingWord}
                 onClick={handleSaveWord}
                 aria-label="保存 Word 正文"
-                className="flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                className="brand-primary flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"
               >
                 {savingWord ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                 {savingWord ? '正在保存…' : '保存 Word 并刷新预览'}
@@ -565,7 +565,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               rows={18}
               value={ocrDraft}
               onChange={(e) => setOcrDraft(e.target.value)}
-              className="w-full p-3 rounded-md bg-stone-50 border border-slate-200 font-mono text-xs text-slate-800 leading-relaxed focus:outline-none focus:border-slate-900"
+              className="w-full p-3 rounded-md bg-stone-50 border border-slate-200 font-mono text-xs text-slate-800 leading-relaxed focus:outline-none focus:border-[#b42343]"
             />
             <div className="flex items-center justify-between">
               <span className="text-[11px] text-slate-400">
@@ -574,7 +574,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
               <button
                 disabled={savingOcr}
                 onClick={handleSaveOcr}
-                className="px-3 py-1.5 text-xs font-medium rounded-md bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
+                className="brand-primary flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
                 {savingOcr ? '保存中...' : '保存校对'}

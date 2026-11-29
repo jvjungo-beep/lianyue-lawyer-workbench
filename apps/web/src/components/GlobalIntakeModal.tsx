@@ -257,8 +257,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         {/* Header */}
         <div className="modal-header flex items-center justify-between gap-3 border-b border-[#e2e7ee] px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="brand-surface flex h-10 w-10 items-center justify-center rounded-lg text-white">
-              <Inbox className="h-4 w-4 text-[#efb3c0]" />
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#ead8de] bg-[#f9edf0]">
+              <Inbox className="h-4 w-4 text-[#b42343]" />
             </div>
             <div>
               <h3 className="text-sm font-semibold text-slate-900">收件箱 · 材料识别与归档</h3>
@@ -569,7 +569,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                           onJumpToCase(r.caseId!, r.docId);
                           onClose();
                         }}
-                        className="px-2.5 py-1 rounded bg-slate-900 text-white hover:bg-slate-800 text-[11px] flex items-center gap-1 shrink-0 cursor-pointer"
+                        className="brand-primary flex shrink-0 items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
                       >
                         <span>进入查看</span>
                         <ArrowRight className="w-3 h-3" />

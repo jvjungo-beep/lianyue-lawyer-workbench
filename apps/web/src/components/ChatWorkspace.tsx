@@ -213,7 +213,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           <button
             disabled={uploading}
             onClick={() => fileInputRef.current?.click()}
-            className="btn-navy rounded-md px-3.5 py-2 text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+            className="brand-primary px-3.5 py-2 text-[11px] font-medium text-white disabled:opacity-50 cursor-pointer"
           >
             选择文件归档
           </button>
@@ -224,8 +224,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         {messages.length === 0 && !isStreaming && (
           <div className="mx-auto mt-8 max-w-xl rounded-xl border border-[#dfe4eb] bg-white p-6 shadow-[0_5px_20px_rgba(19,35,62,0.04)]">
             <div className="flex items-start gap-4">
-              <div className="brand-surface flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-white">
-                <Sparkles className="h-5 w-5 text-[#e5a1ae]" />
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-[#ead8de] bg-[#f9edf0]">
+                <Sparkles className="h-5 w-5 text-[#b42343]" />
               </div>
               <div>
                 <h2 className="text-[15px] font-semibold text-[#17243a]">开始办理当前诉讼案件</h2>
@@ -257,9 +257,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           if (msg.role === 'user') {
             return (
               <div key={msg.id} className="flex justify-end">
-                <div className="brand-surface max-w-[85%] rounded-xl rounded-tr-sm px-4 py-3 text-xs leading-relaxed text-white shadow-[0_5px_16px_rgba(19,35,62,0.12)]">
+                <div className="max-w-[85%] rounded-xl rounded-tr-sm border border-[#ead8de] bg-[#f9edf0] px-4 py-3 text-xs leading-relaxed text-[#64283a] shadow-[0_2px_8px_rgba(102,42,59,0.05)]">
                   {msg.skillId && msg.skillId !== 'case-qa' && (
-                    <span className="mr-2 inline-block rounded-sm bg-white/10 px-1.5 py-0.5 text-[10px] text-[#efb3c0]">
+                    <span className="mr-2 inline-block rounded-sm border border-[#e7c9d2] bg-white/70 px-1.5 py-0.5 text-[10px] text-[#9f1e3a]">
                       {skills.find((s) => s.id === msg.skillId)?.displayName || msg.skillId}
                     </span>
                   )}
@@ -361,7 +361,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                 className={`flex shrink-0 items-center gap-1 rounded-md px-3 py-2 text-xs font-medium cursor-pointer ${
                                   p.status === 'confirmed'
                                     ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                                    : 'btn-navy'
+                                    : 'brand-primary text-white'
                                 }`}
                               >
                                 <Check className="h-3.5 w-3.5" />
@@ -469,8 +469,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   if (action.id === 'doc-deep-read') attachCurrentDoc();
                   setInput(action.prompt);
                 }}
+                aria-pressed={active}
                 className={`shrink-0 rounded-md border px-2.5 py-1.5 text-[11px] cursor-pointer ${
-                  active ? 'border-[#172a47] bg-[#172a47] text-white' : 'border-[#dfe4eb] bg-white text-[#52647c] hover:bg-[#f0f3f7]'
+                  active ? 'border-[#e2bdc8] bg-[#f9edf0] font-medium text-[#9f1e3a]' : 'border-[#dfe4eb] bg-white text-[#52647c] hover:border-[#cbd3de] hover:bg-[#f0f3f7]'
                 }`}
               >
                 {action.label}

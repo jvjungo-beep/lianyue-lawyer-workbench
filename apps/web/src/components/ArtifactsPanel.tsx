@@ -54,7 +54,7 @@ export const ArtifactsPanel: React.FC<ArtifactsPanelProps> = ({
             onClick={() => void generateEvidenceList()}
             disabled={creating || evidenceCount === 0}
             title={evidenceCount === 0 ? '请先在我方证据材料目录中加入至少一份材料' : `将根据 ${evidenceCount} 份我方证据生成待审核清单`}
-            className="flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-2 text-xs text-white disabled:opacity-50 cursor-pointer"
+            className="brand-primary flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"
           >
             {creating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FilePlus2 className="w-3.5 h-3.5" />}
             生成证据清单

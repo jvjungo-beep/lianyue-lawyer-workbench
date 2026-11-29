@@ -530,7 +530,7 @@ export const App: React.FC = () => {
                 <button
                   key={key}
                   onClick={() => setCaseTab(key)}
-                  className={`px-3 py-1.5 rounded text-xs cursor-pointer ${caseTab === key ? 'bg-[#f9edf0] font-medium text-[#9f1e3a]' : 'text-slate-500 hover:bg-slate-50'}`}
+                  className={`shrink-0 whitespace-nowrap rounded px-3 py-1.5 text-xs cursor-pointer ${caseTab === key ? 'bg-[#f9edf0] font-medium text-[#9f1e3a]' : 'text-slate-500 hover:bg-slate-50'}`}
                 >
                   {label}
                 </button>
@@ -657,7 +657,7 @@ export const App: React.FC = () => {
 
       {/* Toast Notification */}
       {toast && (
-        <div className="brand-surface fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-white/10 px-4 py-2.5 text-xs text-white shadow-[0_12px_35px_rgba(7,17,32,0.25)]" role="status">
+        <div className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-[#e7c9d2] bg-[#fffafb] px-4 py-2.5 text-xs font-medium text-[#84203a] shadow-[0_10px_30px_rgba(70,36,48,0.12)]" role="status">
           {toast}
         </div>
       )}
