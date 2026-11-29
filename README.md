@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.30`** · 累计迭代：**30 个版本**（`v0.1` → `v0.30`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.31`** · 累计迭代：**31 个版本**（`v0.1` → `v0.31`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| **v0.31（待发布）** | 2026-11-29 | ONLYOFFICE 完整 Word 实时编辑器、原件备份与索引回写，真实保存和工作台嵌入验收通过 | [HANDOVER_v0.31.md](docs/handover/HANDOVER_v0.31.md) |
 | **v0.30（待发布）** | 2026-11-29 | PDF 右侧画布预览、统一文件打开方式菜单、查明 AutoClaw 的 ONLYOFFICE 实现 | [HANDOVER_v0.30.md](docs/handover/HANDOVER_v0.30.md) |
 | **v0.29（待发布）** | 2026-11-29 | Word 右侧预览与 DOCX 正文编辑备份回写，误收录软排除与恢复 | [HANDOVER_v0.29.md](docs/handover/HANDOVER_v0.29.md) |
 | **v0.28（待发布）** | 2026-11-28 | 真实文件管理器、概况编辑同步摘要、三态与归档目录移动、三行输入及＋图片上传 | [HANDOVER_v0.28.md](docs/handover/HANDOVER_v0.28.md) |
@@ -49,6 +50,7 @@
 - **模型与隐私二级设置**：支持 DeepSeek 云端、OpenAI 兼容本地模型及后续千问兼容接口；关闭云端许可后，服务端同时阻止云端文本、视觉与 MinerU。
 - **节点与任务闭环**：节点新增、结果必填回填、取消、下一节点事务派生；AI 运行保存实际模型、状态、输入与结果摘要。
 - **单案工作区**：概况、办案、节点、成果四个页签；原始 Skill 与模型运行时术语不进入普通办案界面，保留目录树、原件预览、OCR 校对和证据角标联动。
+- **完整 Word 实时编辑**：本地 ONLYOFFICE 编辑器直接修改 DOCX，保存前自动备份，回写原件并同步页码与正文索引；旧格式通过转换副本编辑，不静默覆盖原文件。
 - **精简收件流程**：一级导航仅保留今日、案件、收件箱；材料统一先识别、再由律师确认，无需选择自动／手动模式或 OCR 通道。
 - **案件成果管理**：集中预览和本地打开清单、底稿与 Word 文书；无我方证据时不生成空清单。
 - **自然语言事务办理**：单案统一指令入口自动区分节点、成果与办案；新增节点先生成候选，律师确认后才写入，不再要求填写表格。
@@ -59,6 +61,7 @@
 ### 生产单端口启动（推荐）
 
 ```bash
+pnpm onlyoffice:start  # 需要完整 Word 编辑时启动，首次运行请保持 Docker 已启动
 pnpm build
 pnpm start
 # 浏览器打开 http://127.0.0.1:3090

@@ -6,6 +6,10 @@
 
 ---
 
+## v0.31（2026-11-29，待发布）
+
+接入完整 Word 实时编辑器：本机部署 ONLYOFFICE Document Server 8.0.1，右侧可直接使用完整工具栏编辑 DOCX；新增 JWT 配置、版本化 documentKey、文件读取与保存回调，保存前自动备份、回写 DOCX 并刷新真实页码与正文索引。常用「编辑 Word」直达完整编辑器，切回预览自动刷新。全仓构建、64/64 测试、合成 DOCX 修改保存及工作台嵌入全链路实测通过。详见 [v0.31 交接文档](docs/handover/HANDOVER_v0.31.md)。
+
 ## v0.30（2026-11-29，待发布）
 
 PDF 与文件打开方式改进：未登记 PDF、图片和常见文本文件统一先进入右侧预览，不再默认调用系统阅读器；新增右侧预览／编辑 Word／默认应用／所在文件夹菜单。只读分析 AutoClaw 应用包，确认完整编辑器为 ONLYOFFICE Document Server（documentKey、文件 URL 与保存回调），当前机器尚未具备该服务，未宣称接入。全仓构建、63/63 测试及 PDF 画布验收通过。详见 [v0.30 交接文档](docs/handover/HANDOVER_v0.30.md)。
