@@ -17,3 +17,8 @@ build/
 .e2e-runtime/
 .dsh-runtime/
 .agents/
+
+# 阶段性设计产物截图（不入库）
+design/exports/
+design/tech-architecture-screenshots/
+design/workbench-intro-screenshots/
