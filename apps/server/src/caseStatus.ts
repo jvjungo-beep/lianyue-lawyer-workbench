@@ -1,65 +1,18 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import type { CaseProfile, CaseWorkStatus } from '@litigation/shared';
-import { getCaseRow, saveCaseRow, updateCaseRootPath } from './db.js';
-import { closeCaseWatcher, updateCaseProfile, watchCaseDirectory, writeCaseProfileFile } from './caseManager.js';
-import { normalizeWorkStatus, syncCaseProfileToSummary } from './caseSummary.js';
+import { getCaseRow } from './db.js';
+import { updateCaseProfile } from './caseManager.js';
 
-function archivedRootFor(rootPath: string): string {
-  return path.join(path.dirname(rootPath), '已归档', path.basename(rootPath));
-}
+// 案件工作状态只是一个「标签」：切换状态时仅写入数据库与根目录描述文件
+// （_案件摘要.md 的「工作状态/是否结案」字段、01_基础信息与代理手续/case_profile.json），
+// 严禁移动或重命名真实案卷目录——目录位置变化会破坏坚果云等同步工具（用户红线）。
+const VALID_WORK_STATUSES: readonly CaseWorkStatus[] = ['preparing', 'active', 'pending_archive', 'archived'];
 
-export async function updateCaseWorkStatus(caseId: string, workStatus: CaseWorkStatus): Promise<{ profile: CaseProfile; rootPath: string }> {
+export function updateCaseWorkStatus(caseId: string, workStatus: CaseWorkStatus): { profile: CaseProfile; rootPath: string } {
   const row = getCaseRow(caseId);
   if (!row) throw new Error('案件不存在');
-  if (!['preparing', 'active', 'pending_archive', 'archived'].includes(workStatus)) throw new Error('不支持的案件状态');
-  const currentStatus = normalizeWorkStatus(row.profile);
-  if (currentStatus === workStatus) {
-    const profile = updateCaseProfile(caseId, { workStatus });
-    if (!profile) throw new Error('案件不存在');
-    return { profile, rootPath: row.rootPath };
-  }
-
-  let targetRoot = row.rootPath;
-  let workingRootPath = row.profile.workingRootPath || '';
-  if (workStatus === 'archived') {
-    targetRoot = archivedRootFor(row.rootPath);
-    workingRootPath = row.rootPath;
-  } else if (currentStatus === 'archived') {
-    targetRoot = row.profile.workingRootPath || path.join(path.dirname(path.dirname(row.rootPath)), path.basename(row.rootPath));
-    workingRootPath = '';
-  }
-
-  const updated: CaseProfile = {
-    ...row.profile,
-    workStatus,
-    workingRootPath: workingRootPath || undefined,
-    updatedAt: new Date().toISOString()
-  };
-  const mustMove = path.resolve(targetRoot) !== path.resolve(row.rootPath);
-  let moved = false;
-  await closeCaseWatcher(caseId);
-  try {
-    if (mustMove) {
-      if (fs.existsSync(targetRoot)) throw new Error(`归档目标已存在，未覆盖：${targetRoot}`);
-      fs.mkdirSync(path.dirname(targetRoot), { recursive: true });
-      fs.renameSync(row.rootPath, targetRoot);
-      moved = true;
-    }
-    if (fs.existsSync(path.join(targetRoot, '01_基础信息与代理手续'))) {
-      writeCaseProfileFile(targetRoot, updated);
-    }
-    syncCaseProfileToSummary(targetRoot, updated);
-    updateCaseRootPath(caseId, targetRoot);
-    saveCaseRow(updated, targetRoot, false);
-    watchCaseDirectory(caseId, targetRoot);
-    return { profile: updated, rootPath: targetRoot };
-  } catch (error) {
-    if (moved && fs.existsSync(targetRoot) && !fs.existsSync(row.rootPath)) {
-      try { fs.renameSync(targetRoot, row.rootPath); } catch { /* Report the original failure; never delete either directory. */ }
-    }
-    updateCaseRootPath(caseId, row.rootPath);
-    watchCaseDirectory(caseId, row.rootPath);
-    throw error;
-  }
+  if (!VALID_WORK_STATUSES.includes(workStatus)) throw new Error('不支持的案件状态');
+  // workingRootPath 是旧版「归档挪目录」遗留字段，绑定的是被移动后的旧位置，一律清除。
+  const profile = updateCaseProfile(caseId, { workStatus, workingRootPath: undefined });
+  if (!profile) throw new Error('案件不存在');
+  return { profile, rootPath: row.rootPath };
 }
