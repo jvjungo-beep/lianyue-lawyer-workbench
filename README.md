@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.41`** · 累计迭代：**41 个版本**（`v0.1` → `v0.41`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.42`** · 累计迭代：**42 个版本**（`v0.1` → `v0.42`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| **v0.42（待发布）** | 2026-11-29 | Word 快速预览兼容与懒加载、编辑器纸张工具栏美化，保留备份写回 | [HANDOVER_v0.42.md](docs/handover/HANDOVER_v0.42.md) |
 | **v0.41（待发布）** | 2026-11-29 | 工作台与自适应案件卡片、单案同页、PDF 连续滚动、真实名称编辑及收件交互收敛 | [HANDOVER_v0.41.md](docs/handover/HANDOVER_v0.41.md) |
 | **v0.40（待发布）** | 2026-11-29 | 修复预览重复启动后端导致的端口冲突，7100 与正式 3090 服务共存 | [HANDOVER_v0.40.md](docs/handover/HANDOVER_v0.40.md) |
 | **v0.39（待发布）** | 2026-11-29 | 本地台账初始化与安全迁移、案件索引与摘要、保全提醒和续封派生、今日与案件总览减法 | [HANDOVER_v0.39.md](docs/handover/HANDOVER_v0.39.md) |
@@ -61,7 +62,7 @@
 - **模型与隐私二级设置**：支持 DeepSeek 云端、OpenAI 兼容本地模型及后续千问兼容接口；关闭云端许可后，服务端同时阻止云端文本、视觉与 MinerU。
 - **节点与任务闭环**：节点新增、结果必填回填、取消、下一节点事务派生；AI 运行保存实际模型、状态、输入与结果摘要。
 - **单案统一工作页**：待办、成果、办案记录和案件资料同页定位，真实名称可直接编辑；左侧真实目录、右侧原件预览与证据角标联动。
-- **轻量 Word 格式微调**：浏览器内 SuperDoc 按需加载，支持常用文字和段落格式调整，保存前自动备份并同步索引；复杂排版转到 WPS／Word，旧格式通过转换副本编辑。
+- **Word 快速预览与轻量编辑**：docx-preview 按需加载，支持 ZIP 校验、异常嵌套 run 展平、分页和图片内联；SuperDoc 支持常用格式微调、仿宋、保存前备份及索引同步，复杂排版转到 WPS／Word。
 - **精简收件流程**：仅保留“收材料”入口，材料统一先识别、再由律师确认；支持 Esc 与空白遮罩关闭，关闭不清空暂存材料。
 - **案件成果管理**：集中预览和本地打开清单、底稿与 Word 文书；无我方证据时不生成空清单。
 - **自然语言事务办理**：单案统一指令入口自动区分节点、成果与办案；新增节点先生成候选，律师确认后才写入，不再要求填写表格。
