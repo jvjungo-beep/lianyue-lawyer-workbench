@@ -108,25 +108,31 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
 
   return (
     <div className="superdoc-editor-shell flex h-full min-h-0 flex-col bg-white">
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-        <span className="text-slate-500">{dirty ? '有未保存修改' : '轻量格式微调 · 复杂排版请用 WPS／Word'}</span>
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#e5e7eb] bg-white px-3 py-2 text-xs">
+        <div className="min-w-0">
+          <div className="truncate font-medium text-[#17243a]" title={doc.fileName}>{doc.fileName}</div>
+          <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-500">
+            <span className={`h-1.5 w-1.5 rounded-full ${dirty ? 'bg-amber-500' : 'bg-emerald-500'}`} />
+            {dirty ? '有未保存修改' : '轻量格式微调 · 复杂排版请用 WPS／Word'}
+          </div>
+        </div>
         <button
           type="button"
           aria-label="保存轻量编辑"
           disabled={!ready || saving || !dirty}
           onClick={() => void handleSave()}
-          className="flex shrink-0 items-center gap-1.5 rounded bg-slate-900 px-3 py-1.5 text-white hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+          className="word-save-button flex shrink-0 items-center gap-1.5 rounded px-3 py-1.5 cursor-pointer disabled:cursor-default"
         >
           {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
           {saving ? '正在保存…' : '保存修改'}
         </button>
       </div>
       {error && <div className="shrink-0 border-b border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{error}</div>}
-      <div ref={toolbarRef} className="shrink-0 border-b border-slate-200 bg-white" />
-      <div className="relative min-h-0 flex-1">
+      <div ref={toolbarRef} className="word-editor-toolbar shrink-0 border-b border-[#e5e7eb]" />
+      <div className="relative min-h-0 flex-1 bg-[#f6f7f9]">
         <div ref={hostRef} className="h-full min-h-0 w-full" />
         {!ready && !error && (
-          <div className="absolute inset-0 flex items-center justify-center gap-2 bg-white text-xs text-slate-500">
+          <div className="absolute inset-0 flex items-center justify-center gap-2 bg-[#f6f7f9] text-xs text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin" />正在加载轻量 Word 编辑器…
           </div>
         )}

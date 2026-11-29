@@ -6,11 +6,13 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "test": "tsx --test src/*.test.ts",
     "preview": "vite preview --port 5173"
   },
   "dependencies": {
     "@litigation/shared": "workspace:*",
     "docx-preview": "^0.3.3",
+    "jszip": "^3.10.1",
     "lucide-react": "^0.511.0",
     "marked": "^15.0.11",
     "pdfjs-dist": "^5.2.133",
@@ -24,6 +26,7 @@
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.4.1",
     "tailwindcss": "^4.1.5",
+    "tsx": "^4.19.3",
     "typescript": "^5.8.0",
     "vite": "^6.3.4"
   }

@@ -11,11 +11,11 @@ import {
   ZoomIn,
   ZoomOut
 } from 'lucide-react';
-import { renderAsync } from 'docx-preview';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { CaseDocument, DocumentPage } from '@litigation/shared';
 import { api } from '../api';
+import { isInvalidDocxBlobError, normalizeDocxNestedPageBreakRuns, readBlobPrefix, bytesToHex, validateDocxPreviewBlob } from '../docxPreview';
 import { PdfContinuousViewer } from './PdfContinuousViewer';
 
 const SuperDocEditor = React.lazy(() => import('./SuperDocEditor'));
@@ -133,45 +133,60 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     return () => { cancelled = true; };
   }, [doc?.id, isDocx, isText, viewMode]);
 
-  // Render DOCX with docx-preview
+  // Render DOCX with lazy docx-preview, ZIP validation and nested-run normalization
   useEffect(() => {
     if (!doc || !isDocx || viewMode !== 'native') {
       setDocxRendering(false);
       return;
     }
+    const container = docxContainerRef.current;
+    if (!container) return;
     let cancelled = false;
     setRenderError(null);
     setDocxRendering(true);
+    container.replaceChildren();
+    let sourceBlob: Blob | null = null;
 
-    const url = api.documentDocxPreviewUrl(doc.id);
-    fetch(url)
-      .then((r) => {
-        if (!r.ok) throw new Error('无法加载 Word 预览内容');
-        return r.arrayBuffer();
-      })
-      .then(async (buf) => {
-        if (cancelled || !docxContainerRef.current) return;
-        docxContainerRef.current.innerHTML = '';
-        await renderAsync(buf, docxContainerRef.current, undefined, {
+    void (async () => {
+      try {
+        const [response, { renderAsync }] = await Promise.all([
+          fetch(api.documentDocxPreviewUrl(doc.id)),
+          import('docx-preview')
+        ]);
+        if (!response.ok) throw new Error('无法加载 Word 预览内容');
+        sourceBlob = await response.blob();
+        await validateDocxPreviewBlob(sourceBlob);
+        const renderBlob = await normalizeDocxNestedPageBreakRuns(sourceBlob);
+        if (cancelled) return;
+        await renderAsync(renderBlob, container, undefined, {
+          className: 'docx-preview-document',
           inWrapper: true,
           ignoreWidth: false,
           ignoreHeight: false,
-          breakPages: true
+          breakPages: true,
+          useBase64URL: true
         });
+        if (!cancelled) setDocxRenderVersion((version) => version + 1);
+      } catch (error) {
         if (!cancelled) {
-          setDocxRenderVersion((v) => v + 1);
-          setDocxRendering(false);
+          const prefix = sourceBlob ? await readBlobPrefix(sourceBlob, 8).catch(() => new Uint8Array()) : new Uint8Array();
+          console.warn('[docx-preview] render failed', {
+            size: sourceBlob?.size || 0,
+            prefixHex: bytesToHex(prefix),
+            error: error instanceof Error ? error.message : String(error)
+          });
+          setRenderError(isInvalidDocxBlobError(error)
+            ? '文档格式无效或文件尚未写入完成，请重试或改用 WPS／Word 打开。'
+            : '当前文档暂不支持快速预览，请改用轻量编辑或 WPS／Word 打开。');
         }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setRenderError(err instanceof Error ? err.message : String(err));
-          setDocxRendering(false);
-        }
-      });
+      } finally {
+        if (!cancelled) setDocxRendering(false);
+      }
+    })();
 
     return () => {
       cancelled = true;
+      container.replaceChildren();
     };
   }, [doc?.id, doc?.updatedAt, isDocx, viewMode]);
 
@@ -399,7 +414,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       </div>
 
       {/* Preview Body */}
-      <div ref={previewBodyRef} className={`flex-1 min-h-0 ${viewMode === 'office' ? 'overflow-hidden bg-white' : 'overflow-auto thin-scroll bg-[#edf0f4] p-4'}`}>
+      <div ref={previewBodyRef} className={`flex-1 min-h-0 ${viewMode === 'office' ? 'overflow-hidden bg-white' : 'overflow-auto thin-scroll bg-[#edf0f4] p-4'} ${isDocx && viewMode === 'native' ? 'word-preview-body' : ''}`}>
         {viewMode === 'office' ? (
           <React.Suspense fallback={<div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />正在加载轻量编辑器…</div>}>
             <SuperDocEditor doc={doc} onSaved={onReparseDone} onNotify={onNotify} />
@@ -451,7 +466,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             {isDocx && (
               <div
                 ref={docxContainerRef}
-                className={`min-h-[300px] ${flashActive ? 'cite-highlight-flash rounded-lg' : ''}`}
+                className={`word-preview-host min-h-[300px] ${flashActive ? 'cite-highlight-flash rounded-lg' : ''}`}
               />
             )}
 

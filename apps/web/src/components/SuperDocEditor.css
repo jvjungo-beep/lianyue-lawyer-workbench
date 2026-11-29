@@ -1,15 +1,79 @@
-/* SuperDoc's flex layer otherwise keeps growing with the page's intrinsic width. */
+/* A restrained document workspace: quiet chrome, centered paper, no decorative cards. */
+.superdoc-editor-shell {
+  --word-canvas: #f6f7f9;
+  --word-paper-border: #e3e6ea;
+  --word-chrome-text: #4b5563;
+  color: var(--word-chrome-text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.superdoc-editor-shell .word-editor-toolbar {
+  min-height: 42px;
+  padding: 4px 8px;
+  background: #fff;
+}
+
+.superdoc-editor-shell .word-editor-toolbar button,
+.superdoc-editor-shell .word-editor-toolbar [role="button"] {
+  border-radius: 4px;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.superdoc-editor-shell .word-editor-toolbar button:hover,
+.superdoc-editor-shell .word-editor-toolbar [role="button"]:hover {
+  background: #f2f3f5;
+}
+
 .superdoc-editor-shell .superdoc__layers {
   min-width: 0;
   overflow: hidden;
+  background: var(--word-canvas);
 }
 
 .superdoc-editor-shell .superdoc__document {
   width: 100%;
   min-width: 0;
+  background: var(--word-canvas) !important;
 }
 
 .superdoc-editor-shell .superdoc__sub-document {
   min-width: 0;
   max-width: 100%;
+  background: transparent !important;
+}
+
+.superdoc-editor-shell .superdoc__page,
+.superdoc-editor-shell .superdoc__page > div {
+  box-shadow: none !important;
+}
+
+.superdoc-editor-shell .superdoc__page {
+  border: 1px solid var(--word-paper-border) !important;
+}
+
+.superdoc-editor-shell .superdoc__ruler {
+  color: #8a929d;
+  background: #fafafa;
+}
+
+.superdoc-editor-shell .superdoc__statusbar {
+  border-top: 1px solid #e5e7eb;
+  background: #fff;
+}
+
+.superdoc-editor-shell .word-save-button {
+  border: 1px solid #a61e3c;
+  background: #a61e3c;
+  color: #fff;
+  box-shadow: none;
+}
+
+.superdoc-editor-shell .word-save-button:hover:not(:disabled) {
+  background: #8e1833;
+}
+
+.superdoc-editor-shell .word-save-button:disabled {
+  border-color: #d8dce2;
+  background: #eef0f3;
+  color: #9299a3;
 }

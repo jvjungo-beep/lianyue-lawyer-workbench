@@ -333,17 +333,30 @@ button:disabled {
   background: #96a3b6;
 }
 
-/* docx-preview overrides so rendered Word pages sit cleanly in the preview pane */
-.docx-wrapper {
-  background: transparent !important;
-  padding: 12px 0 !important;
+/* docx-preview: quiet white workspace, centered paper and an 18px page rhythm. */
+.word-preview-body {
+  padding: 22px !important;
+  background: #fff !important;
 }
 
-.docx-wrapper > section.docx {
+.word-preview-host {
+  min-height: 100%;
+}
+
+.word-preview-host .docx-preview-document-wrapper,
+.word-preview-host .docx-wrapper {
+  background: transparent !important;
+  padding: 0 !important;
+}
+
+.word-preview-host .docx-preview-document-wrapper > section.docx-preview-document,
+.word-preview-host .docx-wrapper > section,
+.word-preview-host section.docx-preview-document,
+.word-preview-host .docx {
   max-width: 100% !important;
-  margin-bottom: 16px !important;
-  border: 1px solid #dfe4eb !important;
-  box-shadow: 0 8px 24px rgba(19, 35, 62, 0.08) !important;
+  margin: 0 auto 18px !important;
+  border: 0 !important;
+  box-shadow: none !important;
 }
 
 @keyframes citeFlash {
