@@ -59,6 +59,7 @@ export function syncCaseProfileToSummary(rootPath: string, profile: CaseProfile)
     阶段: profile.stage,
     承办律师: profile.attorney || '',
     工作状态: WORK_STATUS_LABELS[workStatus],
-    是否结案: workStatus === 'archived' ? 'true' : 'false'
+    是否结案: workStatus === 'archived' ? 'true' : 'false',
+    是否排除: profile.excluded ? 'true' : 'false'
   });
 }

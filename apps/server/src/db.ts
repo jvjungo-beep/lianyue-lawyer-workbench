@@ -205,6 +205,11 @@ function parseWorkStatus(profileJson: unknown): ReturnType<typeof normalizeWorkS
   return 'active';
 }
 
+function parseExcluded(profileJson: unknown): boolean {
+  if (typeof profileJson !== 'string' || !profileJson) return false;
+  try { return Boolean((JSON.parse(profileJson) as CaseProfile).excluded); } catch { return false; }
+}
+
 export function listCases(): CaseSummary[] {
   const db = getDb();
   const rows = db
@@ -226,6 +231,7 @@ export function listCases(): CaseSummary[] {
     businessCategory: parseBusinessCategory(r.business_category, r.profile_json),
     attorney: attorneyFromProfileJson(r.profile_json, String(r.root_path)),
     workStatus: parseWorkStatus(r.profile_json),
+    excluded: parseExcluded(r.profile_json),
     templateKey: String(r.template_key || 'civil_first') as LitigationTemplateKey,
     rootPath: String(r.root_path),
     fileCount: Number(r.file_count || 0),

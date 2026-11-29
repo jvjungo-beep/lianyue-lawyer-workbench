@@ -453,6 +453,11 @@ export const App: React.FC = () => {
             await refreshCasesList();
             notify('已移除案件记录');
           }}
+          onExcludeCase={async (id, excluded) => {
+            await api.excludeCase(id, excluded);
+            await refreshCasesList();
+            notify(excluded ? '已排除误收录项目，原文件未删除，可在「已排除」中恢复' : '已恢复为在办案件');
+          }}
         />
       ) : (
         <div className="workspace-shell flex min-h-0 flex-1 overflow-hidden">
@@ -496,6 +501,19 @@ export const App: React.FC = () => {
               if (selectedDocId === docId) setSelectedDocId(docsRes.documents[0]?.id || null);
               refreshCasesList();
               notify('已移至本案回收站');
+            }}
+            onRegisterFile={async (relPath) => {
+              try {
+                const result = await api.registerCaseFile(currentCaseId, relPath);
+                const docsRes = await api.listDocuments(currentCaseId);
+                setDocuments(docsRes.documents);
+                setSelectedDocId(result.document.id);
+                setPreviewPage(1);
+                setShowPreview(true);
+                notify(`已将「${result.document.fileName}」载入右侧预览`);
+              } catch (err) {
+                notify(`Word 预览加载失败：${err instanceof Error ? err.message : String(err)}`);
+              }
             }}
             onRevealCaseFolder={() => api.revealCaseFolder(currentCaseId).catch((err) => notify(`打开案件文件夹失败：${err instanceof Error ? err.message : String(err)}`))}
           />

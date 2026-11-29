@@ -395,10 +395,11 @@ export async function parseDocumentFile(params: {
   cacheDir: string;
   forceMineru?: boolean;
   maxVisionPages?: number;
+  preferRawText?: boolean;
   visionRecognizer?: (imageBuffer: Buffer, mimeType: string, fileName: string) => Promise<{ text: string; visualNotes: string }>;
   onProgress?: (msg: string) => void;
 }): Promise<ParsedDocumentResult> {
-  const { absPath, fileName, mimeType, cacheDir, forceMineru, maxVisionPages = 2, visionRecognizer, onProgress } = params;
+  const { absPath, fileName, mimeType, cacheDir, forceMineru, maxVisionPages = 2, preferRawText = false, visionRecognizer, onProgress } = params;
   const ext = params.ext.toLowerCase();
   const buffer = fs.readFileSync(absPath);
 
@@ -419,7 +420,7 @@ export async function parseDocumentFile(params: {
       onProgress?.('正在提取 Word 文本结构并建立固定版式页码...');
     }
     const res = await mammoth.extractRawText({ buffer: fs.readFileSync(wordPath) });
-    const physicalPages = await tryReadWordPhysicalPages(wordPath, cacheDir);
+    const physicalPages = preferRawText ? null : await tryReadWordPhysicalPages(wordPath, cacheDir);
     if (physicalPages) {
       return {
         pages: physicalPages,

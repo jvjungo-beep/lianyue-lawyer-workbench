@@ -39,6 +39,8 @@ export interface CaseProfile {
   ourPosition: PartyPosition;
   businessCategory?: CaseBusinessCategory;
   attorney?: string;
+  excluded?: boolean;
+  excludedAt?: string;
   workStatus?: CaseWorkStatus;
   workingRootPath?: string;
   ourParties: PartyInfo[];
@@ -58,6 +60,8 @@ export interface CaseSummary {
   ourPosition: PartyPosition;
   businessCategory?: CaseBusinessCategory;
   attorney?: string;
+  excluded?: boolean;
+  excludedAt?: string;
   workStatus?: CaseWorkStatus;
   templateKey: LitigationTemplateKey;
   rootPath: string;

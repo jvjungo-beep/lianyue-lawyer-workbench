@@ -39,7 +39,11 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   onReparseDone,
   onNotify
 }) => {
-  const [viewMode, setViewMode] = useState<'native' | 'ocr'>('native');
+  const [viewMode, setViewMode] = useState<'native' | 'ocr' | 'word'>('native');
+  const [wordDraft, setWordDraft] = useState('');
+  const [wordNotice, setWordNotice] = useState('');
+  const [loadingWord, setLoadingWord] = useState(false);
+  const [savingWord, setSavingWord] = useState(false);
   const [pages, setPages] = useState<DocumentPage[]>([]);
   const [loadingPages, setLoadingPages] = useState(false);
   const [ocrDraft, setOcrDraft] = useState('');
@@ -98,6 +102,32 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       cancelled = true;
     };
   }, [doc?.id, doc?.updatedAt]);
+
+  useEffect(() => {
+    setViewMode('native');
+    setWordDraft('');
+    setWordNotice('');
+  }, [doc?.id]);
+
+  useEffect(() => {
+    if (!doc || !isDocx || viewMode !== 'word') return;
+    let cancelled = false;
+    setLoadingWord(true);
+    setRenderError(null);
+    api.getWordContent(doc.id)
+      .then((result) => {
+        if (cancelled) return;
+        setWordDraft(result.text);
+        setWordNotice(result.formatNotice);
+      })
+      .catch((err) => {
+        if (!cancelled) setRenderError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingWord(false);
+      });
+    return () => { cancelled = true; };
+  }, [doc?.id, isDocx, viewMode]);
 
   // Sync OCR editor draft when page changes
   useEffect(() => {
@@ -242,6 +272,22 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     }
   };
 
+  const handleSaveWord = async () => {
+    if (!doc) return;
+    setSavingWord(true);
+    try {
+      const result = await api.saveWordContent(doc.id, wordDraft);
+      setPages(result.pages);
+      setWordNotice(result.formatNotice);
+      onReparseDone(result.document);
+      onNotify('Word 正文已保存，原件已自动备份，右侧预览与检索索引已刷新');
+    } catch (err) {
+      onNotify(`Word 保存失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSavingWord(false);
+    }
+  };
+
   const handleForceReparse = async (forceMineru: boolean) => {
     if (!doc) return;
     setReparsing(true);
@@ -329,6 +375,18 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             >
               OCR / 索引文本
             </button>
+            {isDocx && (
+              <button
+                onClick={() => setViewMode('word')}
+                className={`px-2 py-0.5 rounded border cursor-pointer ${
+                  viewMode === 'word'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                编辑 Word
+              </button>
+            )}
           </div>
         </div>
 
@@ -354,7 +412,38 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
       {/* Preview Body */}
       <div className="flex-1 overflow-auto thin-scroll bg-[#edf0f4] p-4">
-        {viewMode === 'native' ? (
+        {viewMode === 'word' ? (
+          <div className="max-w-3xl mx-auto rounded-lg bg-white border border-slate-200 p-4 space-y-3 shadow-xs">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-800">编辑 Word 正文</span>
+              <span className="text-[11px] text-slate-400">保存前自动备份原件</span>
+            </div>
+            {renderError && <div className="rounded bg-rose-50 border border-rose-200 p-3 text-xs text-rose-700">{renderError}</div>}
+            {loadingWord ? (
+              <div className="flex items-center justify-center gap-2 py-16 text-xs text-slate-500"><Loader2 className="w-4 h-4 animate-spin" />正在读取 Word 正文…</div>
+            ) : (
+              <textarea
+                rows={22}
+                value={wordDraft}
+                onChange={(event) => setWordDraft(event.target.value)}
+                aria-label="Word 正文编辑"
+                className="w-full rounded-md bg-stone-50 border border-slate-200 p-3 font-sans text-sm leading-6 text-slate-800 focus:border-slate-700 focus:outline-none"
+              />
+            )}
+            <p className="text-[11px] leading-5 text-slate-500">{wordNotice}</p>
+            <div className="flex justify-end">
+              <button
+                disabled={savingWord || loadingWord}
+                onClick={handleSaveWord}
+                aria-label="保存 Word 正文"
+                className="flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+              >
+                {savingWord ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                {savingWord ? '正在保存…' : '保存 Word 并刷新预览'}
+              </button>
+            </div>
+          </div>
+        ) : viewMode === 'native' ? (
           <>
             {renderError && (
               <div className="mb-3 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">

@@ -11,6 +11,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  XCircle,
   AlertTriangle,
   FolderOpen
 } from 'lucide-react';
@@ -29,6 +30,7 @@ interface CasesOverviewProps {
   onOpenGlobalIntake: (preset?: { mode: 'auto' | 'manual'; manualCaseId?: string; initialFiles?: File[] }) => void;
   onRevealCaseFolder: (caseId: string) => void;
   onDeleteCase: (caseId: string) => Promise<void>;
+  onExcludeCase: (caseId: string, excluded: boolean) => Promise<void>;
 }
 
 const POSITION_LABELS: Record<PartyPosition, string> = {
@@ -58,7 +60,8 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
   onCreateDemoCase,
   onOpenGlobalIntake,
   onRevealCaseFolder,
-  onDeleteCase
+  onDeleteCase,
+  onExcludeCase
 }) => {
   const [search, setSearch] = useState('');
   const [internalOnlyPendingInbox, setInternalOnlyPendingInbox] = useState(false);
@@ -68,7 +71,7 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
   const [isIntakeDragging, setIsIntakeDragging] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<'all' | CaseBusinessCategory>('all');
   const [attorneyFilter, setAttorneyFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<CaseWorkStatus>('active');
+  const [statusFilter, setStatusFilter] = useState<CaseWorkStatus | 'excluded'>('active');
   const [onlyWithFiles, setOnlyWithFiles] = useState(false);
   const intakeFileInputRef = useRef<HTMLInputElement>(null);
   const caseListRef = useRef<HTMLElement>(null);
@@ -77,7 +80,12 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const result = cases.filter((c) => {
-      if ((c.workStatus || 'active') !== statusFilter) return false;
+      if (statusFilter === 'excluded') {
+        if (!c.excluded) return false;
+      } else {
+        if (c.excluded) return false;
+        if ((c.workStatus || 'active') !== statusFilter) return false;
+      }
       if (onlyPendingInbox && c.inboxCount === 0) return false;
       if (onlyWithFiles && c.fileCount === 0) return false;
       if (categoryFilter !== 'all' && c.businessCategory !== categoryFilter) return false;
@@ -95,7 +103,7 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
   }, [cases, search, onlyPendingInbox, onlyWithFiles, categoryFilter, attorneyFilter, statusFilter]);
 
   const scrollToCases = () => caseListRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  const resetFilters = (status: CaseWorkStatus) => {
+  const resetFilters = (status: CaseWorkStatus | 'excluded') => {
     setStatusFilter(status);
     setOnlyPendingInbox(false);
     setOnlyWithFiles(false);
@@ -113,10 +121,10 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
     setOnlyPendingInbox(true);
     scrollToCases();
   };
-  const showStatusCases = (status: CaseWorkStatus) => { resetFilters(status); scrollToCases(); };
+  const showStatusCases = (status: CaseWorkStatus | 'excluded') => { resetFilters(status); scrollToCases(); };
 
-  const activeCases = useMemo(() => cases.filter((c) => (c.workStatus || 'active') === 'active'), [cases]);
-  const unarchivedCases = useMemo(() => cases.filter((c) => (c.workStatus || 'active') !== 'archived'), [cases]);
+  const activeCases = useMemo(() => cases.filter((c) => !c.excluded && (c.workStatus || 'active') === 'active'), [cases]);
+  const unarchivedCases = useMemo(() => cases.filter((c) => !c.excluded && (c.workStatus || 'active') !== 'archived'), [cases]);
   const totalFiles = useMemo(() => unarchivedCases.reduce((s, c) => s + c.fileCount, 0), [unarchivedCases]);
   const totalInbox = useMemo(() => unarchivedCases.reduce((s, c) => s + c.inboxCount, 0), [unarchivedCases]);
   const pendingCases = unarchivedCases.filter((c) => c.inboxCount > 0).length;
@@ -227,6 +235,9 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
           </button>
           <button type="button" onClick={() => showStatusCases('archived')} aria-pressed={statusFilter === 'archived'} className={`rounded-xl border px-4 py-3 text-left cursor-pointer ${statusFilter === 'archived' ? 'border-slate-600 bg-slate-100 text-slate-800' : 'border-slate-200 bg-white text-slate-600 hover:border-slate-400'}`}>
             <div className="text-xs font-medium">已归档</div><div className="mt-1 font-mono text-lg">{cases.filter((c) => c.workStatus === 'archived').length}</div>
+          </button>
+          <button type="button" onClick={() => showStatusCases('excluded')} aria-pressed={statusFilter === 'excluded'} className={`rounded-xl border px-4 py-3 text-left cursor-pointer ${statusFilter === 'excluded' ? 'border-rose-500 bg-rose-50 text-rose-800' : 'border-rose-200 bg-white text-rose-700 hover:border-rose-400'}`}>
+            <div className="text-xs font-medium">已排除</div><div className="mt-1 font-mono text-lg">{cases.filter((c) => c.excluded).length}</div>
           </button>
         </div>
 
@@ -463,6 +474,14 @@ export const CasesOverview: React.FC<CasesOverviewProps> = ({
                       )}
                     </span>
                     <div className="flex items-center justify-end gap-1">
+                      <button
+                        onClick={(e) => { e.stopPropagation(); void onExcludeCase(c.id, !c.excluded); }}
+                        title={c.excluded ? '恢复为在办案件' : '一键排除误收录项目（不删除原文件）'}
+                        aria-label={c.excluded ? '恢复案件' : '一键排除'}
+                        className={`rounded px-2 py-1 text-[10px] cursor-pointer ${c.excluded ? 'text-emerald-700 hover:bg-emerald-50' : 'text-slate-400 hover:bg-white hover:text-[#a61e3c]'}`}
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                      </button>
                       <button
                         onClick={(e) => {
                           e.stopPropagation();

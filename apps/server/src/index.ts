@@ -70,6 +70,7 @@ import { scanLocalCasesWithAi } from './localCaseScanner.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import { listCaseFileTree, openCaseFileLocally } from './caseFiles.js';
 import { updateCaseWorkStatus } from './caseStatus.js';
+import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
 import { analyzeIntakeFiles, clearIntakeItems, commitIntakeAssignments, discardIntakeItem, type IntakeCommitAssignment } from './intakeEngine.js';
 import { testMineruConnection } from './mineruClient.js';
@@ -181,6 +182,13 @@ export async function createApp() {
     return updateCaseWorkStatus(req.params.caseId, req.body?.workStatus as CaseWorkStatus);
   });
 
+  app.post<{ Params: { caseId: string }; Body: { excluded?: boolean } }>('/api/cases/:caseId/exclude', async (req, reply) => {
+    const excluded = Boolean(req.body?.excluded);
+    const profile = updateCaseProfile(req.params.caseId, { excluded, excludedAt: excluded ? new Date().toISOString() : undefined });
+    if (!profile) return reply.code(404).send({ error: '案件不存在' });
+    return { profile };
+  });
+
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/extract-profile', async (req, reply) => {
     if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
     return extractCaseProfileFromMaterials(req.params.caseId);
@@ -202,6 +210,12 @@ export async function createApp() {
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/files', async (req, reply) => {
     if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
     return { files: listCaseFileTree(req.params.caseId) };
+  });
+
+  app.post<{ Params: { caseId: string }; Body: { relPath?: string } }>('/api/cases/:caseId/register-file', async (req, reply) => {
+    const relPath = String(req.body?.relPath || '').trim();
+    if (!relPath) return reply.code(400).send({ error: '缺少文件相对路径' });
+    return registerCaseFile(req.params.caseId, relPath);
   });
 
   app.post<{ Params: { caseId: string }; Body: { relPath?: string; reveal?: boolean } }>('/api/cases/:caseId/open-file', async (req, reply) => {
@@ -635,6 +649,15 @@ export async function createApp() {
     }
     reply.header('Content-Type', MIME_BY_EXT['.docx']);
     return reply.send(fs.createReadStream(previewPath));
+  });
+
+  app.get<{ Params: { docId: string } }>('/api/documents/:docId/word-content', async (req) => {
+    return readWordContent(req.params.docId);
+  });
+
+  app.put<{ Params: { docId: string }; Body: { text?: string } }>('/api/documents/:docId/word-content', async (req, reply) => {
+    if (typeof req.body?.text !== 'string') return reply.code(400).send({ error: '缺少 Word 正文' });
+    return saveWordContent(req.params.docId, req.body.text);
   });
 
   // Export 《证据清单》 .docx

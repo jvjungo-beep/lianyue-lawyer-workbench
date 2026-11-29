@@ -27,6 +27,7 @@ interface FolderTreeProps {
   onDropExternalFilesToFolder: (files: File[], targetFolderPath: string) => Promise<void>;
   onRenameDoc: (docId: string, newName: string) => Promise<void>;
   onDeleteDoc: (docId: string) => Promise<void>;
+  onRegisterFile: (relPath: string) => Promise<void>;
   onRevealCaseFolder: () => void;
 }
 
@@ -50,6 +51,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   onDropExternalFilesToFolder,
   onRenameDoc,
   onDeleteDoc,
+  onRegisterFile,
   onRevealCaseFolder
 }) => {
   const [search, setSearch] = useState('');
@@ -175,9 +177,13 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
           ) : (
             <>
               <button
-                onClick={() => node.docId ? onSelectDoc(node.docId) : void openLocal(node.relPath)}
+                onClick={() => node.docId
+                  ? onSelectDoc(node.docId)
+                  : ['.docx', '.doc', '.wps', '.rtf'].includes(node.ext || '')
+                    ? void onRegisterFile(node.relPath)
+                    : void openLocal(node.relPath)}
                 className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
-                title={`${node.relPath}${node.docId ? '' : '（未登记索引，点击本地打开）'}`}
+                title={`${node.relPath}${node.docId ? '' : ['.docx', '.doc', '.wps', '.rtf'].includes(node.ext || '') ? '（Word 点击右侧预览）' : '（未登记索引，点击本地打开）'}`}
               >
                 {fileIcon(node, isActive)}
                 <span className="truncate text-[11px]">{node.name}</span>

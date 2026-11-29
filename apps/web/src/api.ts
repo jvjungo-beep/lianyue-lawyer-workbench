@@ -85,12 +85,24 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ workStatus })
     }),
+  excludeCase: (caseId: string, excluded: boolean) =>
+    req<{ profile: CaseProfile }>(`/api/cases/${encodeURIComponent(caseId)}/exclude`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ excluded })
+    }),
   deleteCase: (caseId: string) =>
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' }),
   revealCaseFolder: (caseId: string) =>
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}/reveal`, { method: 'POST' }),
   listCaseFiles: (caseId: string) =>
     req<{ files: CaseFileNode[] }>(`/api/cases/${encodeURIComponent(caseId)}/files`),
+  registerCaseFile: (caseId: string, relPath: string) =>
+    req<{ document: CaseDocument; pages: DocumentPage[] }>(`/api/cases/${encodeURIComponent(caseId)}/register-file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ relPath })
+    }),
   openCaseFile: (caseId: string, relPath: string, reveal = false) =>
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}/open-file`, {
       method: 'POST',
@@ -111,6 +123,14 @@ export const api = {
   listDocuments: (caseId: string) => req<{ documents: CaseDocument[] }>(`/api/cases/${encodeURIComponent(caseId)}/documents`),
   getDocumentPages: (docId: string) =>
     req<{ document: CaseDocument; pages: DocumentPage[] }>(`/api/documents/${encodeURIComponent(docId)}/pages`),
+  getWordContent: (docId: string) =>
+    req<{ text: string; formatNotice: string }>(`/api/documents/${encodeURIComponent(docId)}/word-content`),
+  saveWordContent: (docId: string, text: string) =>
+    req<{ document: CaseDocument; pages: DocumentPage[]; backupPath: string; formatNotice: string }>(`/api/documents/${encodeURIComponent(docId)}/word-content`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text })
+    }),
   updatePageOcr: (docId: string, pageNumber: number, text: string) =>
     req<{ ok: boolean }>(`/api/documents/${encodeURIComponent(docId)}/pages/${pageNumber}`, {
       method: 'PATCH',
