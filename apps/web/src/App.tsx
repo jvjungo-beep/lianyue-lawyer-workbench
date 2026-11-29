@@ -42,7 +42,7 @@ export const App: React.FC = () => {
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [previewPage, setPreviewPage] = useState<number>(1);
   const [highlightToken, setHighlightToken] = useState<number>(0);
-  const [showPreview, setShowPreview] = useState<boolean>(true);
+  const [showPreview, setShowPreview] = useState<boolean>(false);
   const [modifiedDocId, setModifiedDocId] = useState<string | null>(null);
 
   const [createModalSignal, setCreateModalSignal] = useState(0);
@@ -108,6 +108,7 @@ export const App: React.FC = () => {
         );
       }
       setPreviewPage(1);
+      setShowPreview(Boolean(inboxDoc || (options?.focusDocId && detail.documents.some((doc) => doc.id === options.focusDocId))));
     },
     []
   );

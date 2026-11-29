@@ -68,6 +68,9 @@ test('未登记 PDF 可解析并进入右侧预览', async () => {
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const page = pdf.addPage([420, 600]);
   page.drawText('PDF_PREVIEW_TEST_UNIQUE_CONTENT', { x: 35, y: 500, size: 12, font });
+  // Keep the fixture above the native-text threshold so this local parsing test
+  // never depends on a cloud vision model's nondeterministic Markdown escaping.
+  page.drawText('Native PDF text layer verification prevents this fixture from being treated as a scan.', { x: 35, y: 470, size: 10, font });
   const dir = path.join(created.rootPath, '07_客户补充材料');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, '测试预览.pdf'), await pdf.save());
