@@ -142,7 +142,7 @@ try {
   })()`)
   fs.writeFileSync(path.join(OUT, 'form-fields.json'), JSON.stringify(formDump, null, 2), 'utf-8');
   log(`表单字段 ${formDump.fields.length} 项 + 按钮 ${formDump.buttons.length} 个 → form-fields.json`);
-  
+
   const mainLog = (await evalJs(`(() => { const w = window; return w.__apiLog ? w.__apiLog.slice() : []; })()`) || []) as Array<{ url: string; body: string | null }>;
   let frameLog: Array<{ url: string; body: string | null }> = [];
   try {
