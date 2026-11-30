@@ -27,8 +27,9 @@ export const CaseInfoPanel: React.FC<{
   onProfileUpdated: (profile: CaseProfile) => void;
   onStatusChange: (status: CaseWorkStatus) => Promise<void>;
   onExcludedChange: (excluded: boolean) => Promise<void>;
+  onOpenFiling: () => void;
   embedded?: boolean;
-}> = ({ profile, rootPath, documentCount, onProfileUpdated, onStatusChange, onExcludedChange, embedded = false }) => {
+}> = ({ profile, rootPath, documentCount, onProfileUpdated, onStatusChange, onExcludedChange, onOpenFiling, embedded = false }) => {
   const [items, setItems] = useState<DeadlineRecord[]>([]);
   const [copied, setCopied] = useState('');
   const [error, setError] = useState(false);
@@ -150,6 +151,7 @@ export const CaseInfoPanel: React.FC<{
               <h2 className="text-lg font-semibold text-slate-900 mt-1">{profile.caseName}</h2>
             </div>
             <div className="flex items-center gap-2">
+              <button onClick={onOpenFiling} className="rounded-md border border-[#e7c9d2] bg-white px-3 py-1.5 text-[11px] font-medium text-[#a61e3c] hover:bg-[#fdf5f7] cursor-pointer">金助理立案 / 继续办理</button>
               <select aria-label="案件状态" value={profile.excluded ? 'excluded' : profile.workStatus || 'active'} disabled={statusSaving} onChange={(event) => void changeStatus(event.target.value as CaseStatusChoice)} className="select-control rounded-md border border-slate-300 bg-white pl-2.5 py-1.5 text-[11px] text-slate-700">
                 {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>

@@ -548,10 +548,28 @@ export interface KinglexGateItem {
 
 export interface KinglexPrepareRequest {
   caseId: string;
-  /** 覆盖准备单自动映射的字段（均为可选） */
+  /** 已结构化校验的完整人工填报内容，预览和批准使用同一来源。 */
+  draft?: import('./kinglexFiling.js').FilingDraft;
+  /** 仅供旧版服务端单元测试，生产接口不接收任意覆盖对象。 */
   overrides?: Record<string, unknown>;
-  /** 人工声明：群体性案件等，由承办人在前端明确确认 */
-  declarations?: Array<{ id: string; confirmed: boolean; note?: string }>;
+}
+
+export type KinglexFilingStep = 'save_case' | 'submit_case' | 'verify';
+export type KinglexWorkflowStatus = 'pending' | 'approved' | 'returned' | 'rejected' | 'withdrawn' | 'other_confirmed';
+
+export interface KinglexFilingProgress {
+  caseId: string;
+  status: string;
+  fingerprint: string;
+  nextStep: KinglexFilingStep | null;
+  inFlight: KinglexFilingStep | null;
+  ids: { project?: string; workflow?: string };
+  workflowStatus: string | null;
+  finalFormChecked: boolean;
+  route: { status?: string; summary?: string; source?: string } | null;
+  notice: string;
+  preparation?: Record<string, unknown>;
+  draft?: import('./kinglexFiling.js').FilingDraft;
 }
 
 export interface KinglexPrepareResult {
@@ -564,14 +582,25 @@ export interface KinglexPrepareResult {
 }
 
 export interface KinglexRecordRequest {
-  runDir: string;
-  step: 'save_case' | 'submit_case' | 'verify';
+  caseId: string;
+  step: KinglexFilingStep;
   id: string;
   status: string;
   relatedId?: string;
-  version?: string;
-  source?: string;
   evidence?: string;
+}
+
+export interface KinglexDuplicateRecord {
+  caseId: string;
+  caseName: string;
+  caseStatus?: number;
+}
+
+export interface KinglexConflictResult {
+  ok: boolean;
+  resultText?: string;
+  message?: string;
+  checkedParties: string[];
 }
 
 export interface KinglexSessionStatus {

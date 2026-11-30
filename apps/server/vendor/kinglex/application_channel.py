@@ -285,6 +285,9 @@ def approve(s,fingerprint):
 
 
 def confirm_route(s,summary,source,fingerprint):
+    # 相同审批链的重复确认是幂等补记，不改变已经核对的依据。
+    if s.get("route",{}).get("status")=="confirmed" and s["route"].get("summary")==summary and s["route"].get("source")==source and fingerprint==s["fingerprint"]:
+        return
     if s["status"] != "authorized" or s["in_flight"] or next_step(s) not in ("submit_case","submit_stamp"):
         raise ValueError("仅在正式提交前、无未决写入时核对审批链")
     if not text(summary) or source not in SOURCES or fingerprint != s["fingerprint"]:
@@ -295,6 +298,9 @@ def confirm_route(s,summary,source,fingerprint):
 
 
 def confirm_final_form(s,source,evidence,fingerprint):
+    # 同一指纹、同一真实依据的确认可以安全重试；任何变更都必须重新核验。
+    if s.get("final_form") and s["final_form"].get("fingerprint")==fingerprint and s["final_form"].get("evidence")==evidence and s["final_form"].get("source")==source:
+        return
     # Agent records an observed normal-form review; user must confirm any new personal attestations.
     if (s["request"].get("kind") != "case_filing" or s["status"] != "authorized"
             or s["in_flight"] or next_step(s) != "submit_case"):
@@ -307,6 +313,9 @@ def confirm_final_form(s,source,evidence,fingerprint):
 
 
 def begin(s,step):
+    # begin 是线上动作之前的本地未决标记；相同步骤可安全重复读取。
+    if s["in_flight"] == step and step != "verify":
+        return
     if s["status"]!="authorized" or s["in_flight"] or next_step(s)!=step or step=="verify":
         raise ValueError("不满足下一步骤条件/已有未决写入；必须回查，禁止重复提交")
     ensure_unchanged(s)
@@ -343,6 +352,12 @@ def record(s,step,source,record_id,status,related_id,evidence,version=""):
     else:
         if s["status"]!="authorized" or s["in_flight"]!=step or next_step(s)!=step:
             raise ValueError("没有该步骤的待核实操作，不可伪造、重复或跳步登记")
+        if step=="submit_case":
+            final_form=s.get("final_form")
+            if not isinstance(final_form,dict) or final_form.get("fingerprint")!=s["fingerprint"]:
+                raise ValueError("补录提交回执前，须保留同一申请的最终表单核验")
+            if s["route"].get("status")!="confirmed":
+                raise ValueError("补录提交回执前，须保留同一申请的审批链核验")
         if step=="save_case" and status=="saved":
             s["ids"]["project"]=record_id
         elif step=="upload_document" and status=="uploaded":

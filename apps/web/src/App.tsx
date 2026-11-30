@@ -47,6 +47,8 @@ export const App: React.FC = () => {
 
   const [createModalSignal, setCreateModalSignal] = useState(0);
   const [intakeWizardOpen, setIntakeWizardOpen] = useState(false);
+  const [intakeCaseId, setIntakeCaseId] = useState<string | null>(null);
+  const [intakeWizardSession, setIntakeWizardSession] = useState(0);
   const [settingsModalSignal, setSettingsModalSignal] = useState(0);
   const [localScanOpen, setLocalScanOpen] = useState(false);
   const [intakeOpen, setIntakeOpen] = useState(false);
@@ -447,7 +449,7 @@ export const App: React.FC = () => {
           cases={cases}
           onEnterCase={(id, tab, deadlineId) => loadCaseDetail(id, { tab, deadlineId })}
           onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
-          onOpenCreateCase={() => setIntakeWizardOpen(true)}
+          onOpenCreateCase={() => { setIntakeCaseId(null); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
           onOpenLocalScan={() => setLocalScanOpen(true)}
           onReconcileCases={async () => {
             const res = await api.reconcileCases();
@@ -619,6 +621,7 @@ export const App: React.FC = () => {
                     await refreshCasesList();
                     notify(`案件状态已更新为${workStatus === 'preparing' ? '准备立案' : workStatus === 'active' ? '在办' : workStatus === 'pending_archive' ? '结案待归档' : '已归档'}，目录位置保持不变`);
                   }}
+                  onOpenFiling={() => { setIntakeCaseId(currentCaseId); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
                   onExcludedChange={async (excluded) => {
                     const result = await api.excludeCase(currentCaseId, excluded);
                     setCurrentProfile(result.profile);
@@ -665,7 +668,9 @@ export const App: React.FC = () => {
 
       {/* 三步立案向导：建立案件 → 生成委托手续 → 金助理立案 */}
       <CaseIntakeWizard
+        key={intakeWizardSession}
         open={intakeWizardOpen}
+        caseId={intakeCaseId}
         defaultStorageRoot={settings?.caseStorageRoot}
         onClose={() => setIntakeWizardOpen(false)}
         onCaseCreated={async (id) => {

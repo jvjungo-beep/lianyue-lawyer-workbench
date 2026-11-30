@@ -16,6 +16,8 @@ import {
   type CaseProfile,
   type CaseWorkStatus,
   type ChatMessageRecord,
+  type FilingDraft,
+  type KinglexFilingStep,
   type LitigationTemplateKey
 } from '@litigation/shared';
 import {
@@ -89,25 +91,24 @@ import { generateRetainerDocuments } from './retainerService.js';
 import {
   approveFiling,
   beginStep,
-  buildPreparation,
   confirmFinalForm,
   confirmRoute,
-  filingStatus,
+  latestFiling,
   prepareFiling,
+  reconcileAbsent,
   recordStep
 } from './kinglexService.js';
 import {
   closeSession,
-  cdpEndpoint,
   getSessionStatus,
   hasCredentials,
+  openFilingForm,
   openSession,
-  readHookLog,
   runConflictCheck,
   runDuplicateCheck,
-  saveCredentials,
-  startHookCapture
+  saveCredentials
 } from './kinglexBrowser.js';
+import { registerLocalApiGuard } from './localApiGuard.js';
 import {
   completeDeadlineWithNext,
   createDeadline,
@@ -150,7 +151,17 @@ export async function createApp() {
     await closeAllCaseWatchers();
   });
 
-  await app.register(cors, { origin: true });
+  await app.register(cors, {
+    origin: (origin, callback) => {
+      if (!origin) { callback(null, true); return; }
+      try {
+        const hostname = new URL(origin).hostname;
+        callback(null, ['127.0.0.1', 'localhost', '::1'].includes(hostname));
+      } catch { callback(null, false); }
+    },
+    allowedHeaders: ['Content-Type', 'X-Litigation-Workbench']
+  });
+  registerLocalApiGuard(app);
   await app.register(multipart, {
     limits: {
       fileSize: 80 * 1024 * 1024,
@@ -249,52 +260,45 @@ export async function createApp() {
     return generateRetainerDocuments({ ...(req.body || {}), caseId: req.params.caseId } as Parameters<typeof generateRetainerDocuments>[0]);
   });
 
-  // ─── 金助理立案（准备单 / 台账 / 会话）─────────────────
-  app.post<{ Body: { caseId?: string; overrides?: Record<string, unknown> } }>('/api/kinglex/filing/preparation-preview', async (req) => {
+  // ─── 金助理立案：同一案件恢复、结构化准备单与线上操作台账 ───────────
+  app.post<{ Body: { caseId?: string; draft?: FilingDraft } }>('/api/kinglex/filing/prepare', async (req) => {
+    if (!req.body?.caseId || !req.body.draft) throw new Error('缺少案件或结构化立案内容');
+    return prepareFiling({ caseId: req.body.caseId, draft: req.body.draft });
+  });
+  app.get<{ Querystring: { caseId?: string } }>('/api/kinglex/filing/latest', async (req) => {
+    if (!req.query.caseId) throw new Error('缺少 caseId');
+    return latestFiling(req.query.caseId);
+  });
+  app.post<{ Body: { caseId?: string } }>('/api/kinglex/filing/open-form', async (req) => {
     if (!req.body?.caseId) throw new Error('缺少 caseId');
-    return { preparation: buildPreparation(req.body.caseId, { caseId: req.body.caseId, overrides: req.body.overrides }) };
+    return openFilingForm(req.body.caseId);
   });
-  app.post<{ Body: { caseId?: string; overrides?: Record<string, unknown>; declarations?: Array<{ id: string; confirmed: boolean; note?: string }> } }>('/api/kinglex/filing/prepare', async (req) => {
+  app.post<{ Body: { caseId?: string; fingerprint?: string } }>('/api/kinglex/filing/approve', async (req) => {
+    if (!req.body?.caseId || !req.body.fingerprint) throw new Error('缺少案件或指纹');
+    return approveFiling(req.body.caseId, req.body.fingerprint);
+  });
+  app.post<{ Body: { caseId?: string; evidence?: string } }>('/api/kinglex/filing/confirm-final-form', async (req) => {
     if (!req.body?.caseId) throw new Error('缺少 caseId');
-    return prepareFiling({ caseId: req.body.caseId, overrides: req.body.overrides, declarations: req.body.declarations });
+    return confirmFinalForm(req.body.caseId, req.body.evidence || '');
   });
-  app.post<{ Body: { runDir?: string; fingerprint?: string } }>('/api/kinglex/filing/approve', async (req) => {
-    if (!req.body?.runDir || !req.body?.fingerprint) throw new Error('缺少 runDir 或 fingerprint');
-    const state = await approveFiling(req.body.runDir, req.body.fingerprint);
-    return { ok: true, status: state.status, nextStep: state.next_step };
+  app.post<{ Body: { caseId?: string; summary?: string } }>('/api/kinglex/filing/confirm-route', async (req) => {
+    if (!req.body?.caseId) throw new Error('缺少 caseId');
+    return confirmRoute(req.body.caseId, req.body.summary || '');
   });
-  app.post<{ Body: { runDir?: string; fingerprint?: string; evidence?: string } }>('/api/kinglex/filing/confirm-final-form', async (req) => {
-    if (!req.body?.runDir || !req.body?.fingerprint) throw new Error('缺少 runDir 或 fingerprint');
-    const state = await confirmFinalForm(req.body.runDir, req.body.fingerprint, req.body.evidence || '');
-    return { ok: true, finalFormChecked: state.final_form_checked };
+  app.post<{ Body: { caseId?: string; step?: KinglexFilingStep } }>('/api/kinglex/filing/begin', async (req) => {
+    if (!req.body?.caseId || !req.body.step) throw new Error('缺少案件或步骤');
+    return beginStep(req.body.caseId, req.body.step);
   });
-  app.post<{ Body: { runDir?: string; fingerprint?: string; summary?: string } }>('/api/kinglex/filing/confirm-route', async (req) => {
-    if (!req.body?.runDir || !req.body?.fingerprint) throw new Error('缺少 runDir 或 fingerprint');
-    const state = await confirmRoute(req.body.runDir, req.body.fingerprint, req.body.summary || '');
-    return { ok: true, route: state.route };
+  app.post<{ Body: { caseId?: string; evidence?: string } }>('/api/kinglex/filing/reconcile-absent', async (req) => {
+    if (!req.body?.caseId) throw new Error('缺少 caseId');
+    return reconcileAbsent(req.body.caseId, req.body.evidence || '');
   });
-  app.post<{ Body: { runDir?: string; step?: string } }>('/api/kinglex/filing/begin', async (req) => {
-    if (!req.body?.runDir || !req.body?.step) throw new Error('缺少 runDir 或 step');
-    const state = await beginStep(req.body.runDir, req.body.step);
-    return { ok: true, inFlight: state.in_flight };
-  });
-  app.post<{ Body: { runDir?: string; step?: 'save_case' | 'submit_case' | 'verify'; id?: string; status?: string; relatedId?: string; version?: string; source?: string; evidence?: string } }>('/api/kinglex/filing/record', async (req) => {
-    if (!req.body.runDir || !req.body.step || !req.body.id || !req.body.status) throw new Error('缺少 runDir/step/id/status');
-    const state = await recordStep({
-      runDir: req.body.runDir,
-      step: req.body.step,
-      id: req.body.id,
-      status: req.body.status,
-      relatedId: req.body.relatedId,
-      version: req.body.version,
-      source: req.body.source,
-      evidence: req.body.evidence
+  app.post<{ Body: { caseId?: string; step?: KinglexFilingStep; id?: string; status?: string; relatedId?: string; evidence?: string } }>('/api/kinglex/filing/record', async (req) => {
+    if (!req.body?.caseId || !req.body.step || !req.body.id || !req.body.status) throw new Error('缺少案件、步骤、编号或状态');
+    return recordStep({
+      caseId: req.body.caseId, step: req.body.step, id: req.body.id,
+      status: req.body.status, relatedId: req.body.relatedId, evidence: req.body.evidence
     });
-    return { ok: true, status: state.status, nextStep: state.next_step };
-  });
-  app.get<{ Querystring: { runDir?: string } }>('/api/kinglex/filing/status', async (req) => {
-    if (!req.query.runDir) throw new Error('缺少 runDir');
-    return filingStatus(req.query.runDir);
   });
   app.post('/api/kinglex/session/open', async () => openSession());
   app.get('/api/kinglex/session/status', async () => getSessionStatus());
@@ -304,17 +308,15 @@ export async function createApp() {
     const password = String(req.body?.password || '');
     if (!account || !password) throw new Error('账号与密码不能为空');
     await saveCredentials(account, password);
-    return { ok: true, message: '凭据已保存到本机私有目录（0600，不入仓库与日志），会话失效后将自动重登' };
+    return { ok: true, message: '凭据已保存到本机私有目录（0600），自动登录前校验 HTTPS 官方站点' };
   });
-  app.get('/api/kinglex/session/cdp', async () => ({ endpoint: cdpEndpoint(), credentialsStored: hasCredentials(), note: '外部自动化脚本通过 connectOverCDP 复用同一长驻浏览器' }));
+  app.get('/api/kinglex/session/credentials-status', async () => ({ credentialsStored: hasCredentials() }));
   app.post<{ Body: { parties?: string[] } }>('/api/kinglex/session/conflict-check', async (req) => {
     return runConflictCheck(Array.isArray(req.body?.parties) ? req.body.parties : []);
   });
   app.post<{ Body: { caseName?: string } }>('/api/kinglex/session/duplicate-check', async (req) => {
     return runDuplicateCheck(String(req.body?.caseName || ''));
   });
-  app.post('/api/kinglex/session/capture-start', async () => startHookCapture());
-  app.get('/api/kinglex/session/capture-read', async () => readHookLog());
 
   app.post<{ Params: { caseId: string }; Body: { excluded?: boolean } }>('/api/cases/:caseId/exclude', async (req, reply) => {
     try {
