@@ -292,6 +292,10 @@ export interface CaseLogEntry {
   date: string;
   content: string;
   source: 'manual' | 'daily';
+  /** 登记时的律师名册 ID；历史数据允许未署名。 */
+  authorId: string | null;
+  /** 登记时的姓名快照，不随后续名册改名或删除而变化。 */
+  authorName: string | null;
   createdAt: string;
 }
 
@@ -308,8 +312,17 @@ export interface DailyCaseLogBatch {
   date: string;
   text: string;
   mode: 'model' | 'manual';
+  authorId: string | null;
+  authorName: string | null;
   items: DailyCaseLogItem[];
   createdAt: string;
+}
+
+export interface CaseWorkLogExportResult {
+  wordDocument: CaseDocument;
+  timelineDocument: CaseDocument | null;
+  entryCount: number;
+  warning: string | null;
 }
 
 export type TaskRunStatus = 'queued' | 'running' | 'waiting_approval' | 'done' | 'failed' | 'cancelled';

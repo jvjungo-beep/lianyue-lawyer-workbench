@@ -105,6 +105,35 @@ test('单案日志按案件和日期筛选，重试幂等，目录清理和重�
   assert.equal(requests.length, 0);
 });
 
+function seedLawyer(id: string, name: string): void {
+  const now = new Date().toISOString();
+  getDb().prepare(`INSERT INTO lawyers (id, name, phone, title, is_default, sort_order, created_at, updated_at)
+    VALUES (?, ?, '', '律师', 0, 0, ?, ?)`).run(id, name, now, now);
+}
+
+test('手工与跨案日志保存作者快照，待分配后归入仍保留原作者', async () => {
+  seedCase('case-a', '云帆设备买卖争议');
+  seedLawyer('lawyer-a', '张律师');
+  const input = { date, content: '核对付款时间。', operationId: 'signed-manual', authorId: 'lawyer-a' };
+  const saved = addCaseLog('case-a', input);
+  assert.equal(saved.authorId, 'lawyer-a');
+  assert.equal(saved.authorName, '张律师');
+  assert.throws(() => addCaseLog('case-a', { ...input, operationId: 'unknown-author', authorId: 'missing' }), /署名律师不在名册中/);
+
+  getDb().prepare('UPDATE lawyers SET name = ? WHERE id = ?').run('张律师（新）', 'lawyer-a');
+  assert.equal(listCaseLogs('case-a')[0].authorName, '张律师');
+
+  respond = () => completion([{ content: '整理同事交接材料。', reference: null }]);
+  const batch = await recordDailyCaseLog({ date, text: '整理同事交接材料。', operationId: 'signed-daily', authorId: 'lawyer-a' });
+  assert.equal(batch.authorName, '张律师（新）');
+  assert.equal(batch.items[0].status, 'pending');
+  getDb().prepare('DELETE FROM lawyers WHERE id = ?').run('lawyer-a');
+  const assigned = assignDailyCaseLog({ batchId: batch.id, itemId: batch.items[0].id, caseId: 'case-a' });
+  assert.equal(assigned.items[0].log?.authorId, 'lawyer-a');
+  assert.equal(assigned.items[0].log?.authorName, '张律师（新）');
+  assert.equal(assigned.items[0].log?.source, 'daily');
+});
+
 test('专用技能只收到日志原文，案号、全名和双方匹配均在本地写入', async () => {
   seedCase('case-a', '云帆设备买卖争议', '（2026）测0105民初62号');
   seedCase('case-b', '远山专项顾问项目');

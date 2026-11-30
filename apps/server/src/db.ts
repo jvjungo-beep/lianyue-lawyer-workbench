@@ -215,6 +215,8 @@ export function getDb(): DatabaseSync {
       log_date TEXT NOT NULL,
       original_text TEXT NOT NULL,
       mode TEXT NOT NULL CHECK (mode IN ('model', 'manual')),
+      author_id TEXT,
+      author_name TEXT,
       created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS daily_case_log_items (
@@ -234,6 +236,8 @@ export function getDb(): DatabaseSync {
       source TEXT NOT NULL CHECK (source IN ('manual', 'daily')),
       operation_id TEXT UNIQUE,
       daily_item_id TEXT UNIQUE REFERENCES daily_case_log_items(id),
+      author_id TEXT,
+      author_name TEXT,
       created_at TEXT NOT NULL,
       CHECK ((source = 'manual' AND operation_id IS NOT NULL AND daily_item_id IS NULL)
           OR (source = 'daily' AND operation_id IS NULL AND daily_item_id IS NOT NULL))
@@ -241,6 +245,16 @@ export function getDb(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_case_logs_case_date ON case_logs(case_id, log_date DESC, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_case_logs_date ON case_logs(log_date DESC, created_at DESC);
   `);
+
+  for (const [table, column] of [
+    ['daily_case_log_batches', 'author_id'],
+    ['daily_case_log_batches', 'author_name'],
+    ['case_logs', 'author_id'],
+    ['case_logs', 'author_name']
+  ] as const) {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!columns.some((item) => item.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+  }
 
   dbInstance = db;
   return db;

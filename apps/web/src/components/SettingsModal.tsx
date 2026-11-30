@@ -10,8 +10,9 @@ import {
 import { api } from '../api';
 import { LawyerRosterPanel } from './LawyerRosterPanel';
 import { WechatAssistantCard } from './WechatAssistantCard';
+import { WorkAuthorSettings } from './WorkAuthorSettings';
 
-type SettingsSection = 'models' | 'runtime' | 'retainer';
+type SettingsSection = 'models' | 'runtime' | 'retainer' | 'author';
 
 interface SettingsModalProps {
   open: boolean;
@@ -155,6 +156,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
   };
 
   const menu = [
+    { key: 'author', label: '我的署名', hint: '工作日志登记身份' },
     { key: 'models', label: '模型与密钥', hint: 'API Key、模型与隐私' },
     { key: 'retainer', label: '委托手续档案', hint: '律师名册与常用信息' },
     { key: 'runtime', label: '本机环境', hint: '存储、微信助理与后台记录' }
@@ -352,6 +354,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                   </div>
                 </details>
               </>
+            )}
+
+            {section === 'author' && (
+              <WorkAuthorSettings onNotify={onNotify} />
             )}
 
             {section === 'retainer' && (

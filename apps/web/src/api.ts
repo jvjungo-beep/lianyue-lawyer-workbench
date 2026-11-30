@@ -548,12 +548,12 @@ export const api = {
 
   listCaseLogs: (caseId: string) =>
     req<{ logs: CaseLogEntry[] }>(`/api/cases/${encodeURIComponent(caseId)}/logs`),
-  addCaseLog: (caseId: string, entry: { date: string; content: string; operationId: string }) =>
+  addCaseLog: (caseId: string, entry: { date: string; content: string; operationId: string; authorId: string }) =>
     req<CaseLogEntry>(`/api/cases/${encodeURIComponent(caseId)}/logs`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry)
     }),
   getDailyCaseLogs: () => req<{ logs: CaseLogEntry[]; pending: DailyCaseLogBatch[] }>('/api/case-logs/daily'),
-  recordDailyCaseLog: (entry: { date: string; text: string; operationId: string }) =>
+  recordDailyCaseLog: (entry: { date: string; text: string; operationId: string; authorId: string }) =>
     req<DailyCaseLogBatch>('/api/case-logs/daily', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry)
     }),

@@ -3,6 +3,7 @@ import { BookOpen } from 'lucide-react';
 import { localDateString, type CaseLogEntry, type CaseSummary, type DailyCaseLogBatch } from '@litigation/shared';
 import { api } from '../api';
 import { SearchableCaseSelect } from './SearchableCaseSelect';
+import { useWorkAuthor } from '../workAuthor';
 
 interface DailyCaseLogProps {
   cases: CaseSummary[];
@@ -10,6 +11,7 @@ interface DailyCaseLogProps {
 }
 
 export function DailyCaseLog({ cases, onOpenCase }: DailyCaseLogProps) {
+  const author = useWorkAuthor();
   const [text, setText] = useState('');
   const [logs, setLogs] = useState<CaseLogEntry[]>([]);
   const [pending, setPending] = useState<DailyCaseLogBatch[]>([]);
@@ -17,7 +19,7 @@ export function DailyCaseLog({ cases, onOpenCase }: DailyCaseLogProps) {
   const [working, setWorking] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const submission = useRef<{ date: string; text: string; operationId: string } | null>(null);
+  const submission = useRef<{ date: string; text: string; operationId: string; authorId: string } | null>(null);
   const activeCases = cases.filter((entry) => !entry.excluded);
   const activeCaseIds = new Set(activeCases.map((entry) => entry.id));
 
@@ -43,9 +45,10 @@ export function DailyCaseLog({ cases, onOpenCase }: DailyCaseLogProps) {
   async function record(event: React.FormEvent) {
     event.preventDefault();
     const content = text.trim();
-    if (!content || working) return;
+    if (!content || working || !author) return;
     const previous = submission.current;
-    const entry = previous?.text === content ? previous : { text: content, date: localDateString(), operationId: crypto.randomUUID() };
+    const entry = previous?.text === content && previous.authorId === author.id
+      ? previous : { text: content, date: localDateString(), operationId: crypto.randomUUID(), authorId: author.id };
     submission.current = entry;
     setWorking(true);
     setError('');
@@ -86,7 +89,9 @@ export function DailyCaseLog({ cases, onOpenCase }: DailyCaseLogProps) {
       <form onSubmit={(event) => void record(event)} className="mt-3 space-y-2">
         <textarea aria-label="今天做了什么" value={text} disabled={working} onChange={(event) => setText(event.target.value)} rows={3} maxLength={20000} placeholder="今天做了什么？一段话可以记录多个案件，写上案名、案号或双方当事人更容易归类。" className="field-control w-full px-3 py-2 text-xs" />
         <div className="flex flex-wrap items-center gap-3">
-          <button type="submit" disabled={working || !text.trim()} className="brand-primary cursor-pointer px-3 py-1.5 text-xs text-white disabled:opacity-50">{working ? '处理中…' : '识别并记录'}</button>
+          <button type="submit" disabled={working || !text.trim() || !author} className="brand-primary cursor-pointer px-3 py-1.5 text-xs text-white disabled:opacity-50">{working ? '处理中…' : '识别并记录'}</button>
+          <span className="text-[11px] text-slate-500">记录人：<strong className={`font-medium ${author ? 'text-slate-800' : 'text-amber-700'}`}>{author?.name || '未设置'}</strong></span>
+          {!author && <span className="text-[11px] text-amber-700">请先在「设置 → 我的署名」中选择</span>}
           {message && <p role="status" className="text-xs text-slate-600">{message}</p>}
         </div>
         {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}
@@ -114,6 +119,7 @@ export function DailyCaseLog({ cases, onOpenCase }: DailyCaseLogProps) {
               <li key={entry.id} className="py-2">
                 {activeCaseIds.has(entry.caseId) ? <button type="button" onClick={() => onOpenCase(entry.caseId)} className="cursor-pointer font-medium text-[#9f1e3a] hover:underline">{entry.caseName}</button> : <span className="font-medium text-slate-600">{entry.caseName}</span>}
                 <p className="mt-1 whitespace-pre-wrap break-words text-slate-700">{entry.content}</p>
+                <p className="mt-1 text-[11px] text-slate-400">{entry.authorName || '未署名'}</p>
               </li>
             ))}
           </ul>

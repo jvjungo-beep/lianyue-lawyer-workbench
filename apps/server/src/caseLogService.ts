@@ -6,7 +6,8 @@ import { createModelClient, getModelRequestDefaults, resolveChatModel } from './
 import { getDailyCaseLogSkill } from './skillLoader.js';
 
 type Candidate = DailyCaseLogItem['candidates'][number];
-type DailyInput = { date: string; text: string; operationId: string };
+type DailyInput = { date: string; text: string; operationId: string; authorId?: string | null };
+type LogAuthor = { id: string; name: string };
 
 interface CaseRow {
   id: string;
@@ -29,6 +30,8 @@ interface LogRow {
   log_date: string;
   content: string;
   source: CaseLogEntry['source'];
+  author_id: string | null;
+  author_name: string | null;
   created_at: string;
 }
 
@@ -37,6 +40,8 @@ interface BatchRow {
   log_date: string;
   original_text: string;
   mode: DailyCaseLogBatch['mode'];
+  author_id: string | null;
+  author_name: string | null;
   created_at: string;
 }
 
@@ -84,6 +89,14 @@ function requireId(value: string): void {
   }
 }
 
+function resolveAuthor(db: DatabaseSync, authorId?: string | null): LogAuthor | null {
+  if (authorId === undefined || authorId === null) return null;
+  requireId(authorId);
+  const author = db.prepare('SELECT id, name FROM lawyers WHERE id = ?').get(authorId) as LogAuthor | undefined;
+  if (!author) throw new CaseLogError('署名律师不在名册中，请先在「设置 → 我的署名」中重新选择');
+  return author;
+}
+
 function writeTransaction<T>(db: DatabaseSync, write: () => T): T {
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -124,6 +137,8 @@ function toLog(row: LogRow): CaseLogEntry {
     date: row.log_date,
     content: row.content,
     source: row.source,
+    authorId: row.author_id ?? null,
+    authorName: row.author_name ?? null,
     createdAt: row.created_at
   };
 }
@@ -147,18 +162,19 @@ export function listCaseLogs(caseId?: string, date?: string): CaseLogEntry[] {
   return rows.map(toLog);
 }
 
-export function addCaseLog(caseId: string, input: { date: string; content: string; operationId: string }): CaseLogEntry {
+export function addCaseLog(caseId: string, input: { date: string; content: string; operationId: string; authorId?: string | null }): CaseLogEntry {
   if (!input || typeof input !== 'object') throw new CaseLogError('请提供日志内容');
-  const { date, content, operationId } = input;
+  const { date, content, operationId, authorId } = input;
   requireId(caseId);
   requireId(operationId);
   requireDate(date);
   requireText(content);
   const db = getDb();
   return writeTransaction(db, () => {
+    const author = resolveAuthor(db, authorId);
     const existing = db.prepare('SELECT * FROM case_logs WHERE operation_id = ?').get(operationId) as LogRow | undefined;
     if (existing) {
-      if (existing.case_id !== caseId || existing.log_date !== date || existing.content !== content) {
+      if (existing.case_id !== caseId || existing.log_date !== date || existing.content !== content || existing.author_id !== (author?.id ?? null)) {
         throw new CaseLogError('该操作标识已用于另一条日志', 409);
       }
       return toLog(existing);
@@ -166,9 +182,9 @@ export function addCaseLog(caseId: string, input: { date: string; content: strin
     const target = requireRegisteredCase(db, caseId);
     const id = randomUUID();
     const createdAt = new Date().toISOString();
-    db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, operation_id, created_at)
-      VALUES (?, ?, ?, ?, ?, 'manual', ?, ?)`).run(id, caseId, target.caseName, date, content, operationId, createdAt);
-    return { id, caseId, caseName: target.caseName, date, content, source: 'manual', createdAt };
+    db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, operation_id, author_id, author_name, created_at)
+      VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?)`).run(id, caseId, target.caseName, date, content, operationId, author?.id ?? null, author?.name ?? null, createdAt);
+    return { id, caseId, caseName: target.caseName, date, content, source: 'manual', authorId: author?.id ?? null, authorName: author?.name ?? null, createdAt };
   });
 }
 
@@ -182,6 +198,8 @@ function toBatch(db: DatabaseSync, row: BatchRow): DailyCaseLogBatch {
     date: row.log_date,
     text: row.original_text,
     mode: row.mode,
+    authorId: row.author_id ?? null,
+    authorName: row.author_name ?? null,
     createdAt: row.created_at,
     items: items.map((item): DailyCaseLogItem => {
       const candidates = JSON.parse(item.candidates_json) as Candidate[];
@@ -200,6 +218,8 @@ function toBatch(db: DatabaseSync, row: BatchRow): DailyCaseLogBatch {
           date: row.log_date,
           content: item.content,
           source: 'daily',
+          authorId: row.author_id ?? null,
+          authorName: row.author_name ?? null,
           createdAt: item.log_created_at
         }
       };
@@ -217,10 +237,12 @@ export function listPendingDailyCaseLogs(): DailyCaseLogBatch[] {
   return rows.map((row) => toBatch(db, row));
 }
 
-function findExistingBatch(db: DatabaseSync, { date, text, operationId }: DailyInput): DailyCaseLogBatch | undefined {
+function findExistingBatch(db: DatabaseSync, { date, text, operationId, authorId }: DailyInput): DailyCaseLogBatch | undefined {
   const row = db.prepare('SELECT * FROM daily_case_log_batches WHERE operation_id = ?').get(operationId) as BatchRow | undefined;
   if (!row) return;
-  if (row.log_date !== date || row.original_text !== text) throw new CaseLogError('该操作标识已用于另一份日志', 409);
+  if (row.log_date !== date || row.original_text !== text || row.author_id !== (authorId ?? null)) {
+    throw new CaseLogError('该操作标识已用于另一份日志', 409);
+  }
   return toBatch(db, row);
 }
 
@@ -370,9 +392,9 @@ async function splitWithModel(text: string): Promise<Fragment[] | null> {
   }
 }
 
-function insertDailyLog(db: DatabaseSync, itemId: string, target: Candidate, date: string, content: string, createdAt: string): void {
-  db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, daily_item_id, created_at)
-    VALUES (?, ?, ?, ?, ?, 'daily', ?, ?)`).run(randomUUID(), target.caseId, target.caseName, date, content, itemId, createdAt);
+function insertDailyLog(db: DatabaseSync, itemId: string, target: Candidate, date: string, content: string, createdAt: string, author: LogAuthor | null): void {
+  db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, daily_item_id, author_id, author_name, created_at)
+    VALUES (?, ?, ?, ?, ?, 'daily', ?, ?, ?, ?)`).run(randomUUID(), target.caseId, target.caseName, date, content, itemId, author?.id ?? null, author?.name ?? null, createdAt);
 }
 
 async function createDailyBatch(db: DatabaseSync, input: DailyInput): Promise<DailyCaseLogBatch> {
@@ -383,22 +405,25 @@ async function createDailyBatch(db: DatabaseSync, input: DailyInput): Promise<Da
     const existing = findExistingBatch(db, input);
     if (existing) return existing;
     const cases = loadCaseIdentities(db);
+    const author = resolveAuthor(db, input.authorId);
     const batch: BatchRow = {
       id: randomUUID(),
       log_date: input.date,
       original_text: input.text,
       mode: split ? 'model' : 'manual',
+      author_id: author?.id ?? null,
+      author_name: author?.name ?? null,
       created_at: new Date().toISOString()
     };
-    db.prepare(`INSERT INTO daily_case_log_batches (id, operation_id, log_date, original_text, mode, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)`).run(batch.id, input.operationId, batch.log_date, batch.original_text, batch.mode, batch.created_at);
+    db.prepare(`INSERT INTO daily_case_log_batches (id, operation_id, log_date, original_text, mode, author_id, author_name, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(batch.id, input.operationId, batch.log_date, batch.original_text, batch.mode, batch.author_id, batch.author_name, batch.created_at);
     const insertItem = db.prepare(`INSERT INTO daily_case_log_items (id, batch_id, position, content, candidates_json)
       VALUES (?, ?, ?, ?, ?)`);
     for (const [position, fragment] of fragments.entries()) {
       const itemId = randomUUID();
       const { candidates, target } = matchFragment(fragment, cases);
       insertItem.run(itemId, batch.id, position, fragment.content, JSON.stringify(candidates));
-      if (target) insertDailyLog(db, itemId, target, batch.log_date, fragment.content, batch.created_at);
+      if (target) insertDailyLog(db, itemId, target, batch.log_date, fragment.content, batch.created_at, author);
     }
     return toBatch(db, batch);
   });
@@ -406,17 +431,20 @@ async function createDailyBatch(db: DatabaseSync, input: DailyInput): Promise<Da
 
 export async function recordDailyCaseLog(input: DailyInput): Promise<DailyCaseLogBatch> {
   if (!input || typeof input !== 'object') throw new CaseLogError('请提供日志内容');
-  const { date, text, operationId } = input;
+  const { date, text, operationId, authorId } = input;
   requireDate(date);
   requireText(text);
   requireId(operationId);
   const db = getDb();
-  const validated = { date, text, operationId };
+  resolveAuthor(db, authorId);
+  const validated = { date, text, operationId, authorId: authorId ?? null };
   const existing = findExistingBatch(db, validated);
   if (existing) return existing;
   const pending = pendingBatches.get(operationId);
   if (pending?.db === db) {
-    if (pending.input.date !== date || pending.input.text !== text) throw new CaseLogError('该操作标识已用于另一份日志', 409);
+    if (pending.input.date !== date || pending.input.text !== text || pending.input.authorId !== (authorId ?? null)) {
+      throw new CaseLogError('该操作标识已用于另一份日志', 409);
+    }
     return pending.result;
   }
   const result = createDailyBatch(db, validated);
@@ -444,7 +472,7 @@ export function assignDailyCaseLog(input: { batchId: string; itemId: string; cas
       if (existing.case_id !== caseId) throw new CaseLogError('该事项已记录到另一案件', 409);
     } else {
       const target = requireRegisteredCase(db, caseId);
-      insertDailyLog(db, itemId, target, batch.log_date, item.content, new Date().toISOString());
+      insertDailyLog(db, itemId, target, batch.log_date, item.content, new Date().toISOString(), batch.author_id && batch.author_name ? { id: batch.author_id, name: batch.author_name } : null);
     }
     return toBatch(db, batch);
   });
