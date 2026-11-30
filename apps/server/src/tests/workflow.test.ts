@@ -118,17 +118,24 @@ test('preservation renewal derives linked expiry without calculating a legal dea
   assert.equal(result.next?.eventDate, '2027-09-01');
 });
 
-test('dashboard rejects empty-date deadlines, keeps overdue work visible, and limits upcoming items to 30 days', () => {
+test('dashboard keeps overdue work separate and shows upcoming hearings beyond 30 days', () => {
   assert.throws(
     () => createDeadline({ caseId, eventType: '等待回复', title: '等待法院回复', eventDate: '', operationId: 'dashboard-unscheduled' }),
     /YYYY-MM-DD/
   );
-  createDeadline({ caseId, eventType: '其他', title: '超过三十天的远期事项', eventDate: '2027-12-31', operationId: 'dashboard-far-future' });
-  createDeadline({ caseId, eventType: '其他', title: '历史遗留事项', eventDate: '2020-01-01', operationId: 'dashboard-overdue' });
+  const { today } = getDashboardData();
+  const hearingDate = new Date(`${today}T00:00:00Z`);
+  hearingDate.setUTCDate(hearingDate.getUTCDate() + 60);
+  const hearing = createDeadline({ caseId, eventType: '开庭', title: '两个月后开庭', eventDate: hearingDate.toISOString().slice(0, 10) });
+  const todayItem = createDeadline({ caseId, eventType: '其他', title: '今天核对卷宗', eventDate: today });
+  const overdue = createDeadline({ caseId, eventType: '其他', title: '历史遗留事项', eventDate: '2020-01-01' });
   const dashboard = getDashboardData();
   assert.equal(dashboard.unscheduledItems.length, 0);
-  assert.ok(dashboard.overdueItems.some((item) => item.title === '历史遗留事项'));
-  assert.equal(dashboard.upcomingDeadlines.some((item) => item.title === '超过三十天的远期事项'), false);
+  assert.ok(dashboard.overdueItems.some((item) => item.id === overdue.id));
+  assert.deepEqual(
+    dashboard.upcomingDeadlines.filter((item) => [todayItem.id, hearing.id].includes(item.id)).map((item) => item.id),
+    [todayItem.id, hearing.id]
+  );
   assert.equal(dashboard.upcomingDeadlines.every((item) => item.eventDate >= dashboard.today), true);
 });
 

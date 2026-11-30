@@ -53,7 +53,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
 
   const today = data?.today || '';
   const todayItems = (data?.upcomingDeadlines || []).filter((item) => item.eventDate === today);
-  const next30Days = (data?.upcomingDeadlines || []).filter((item) => item.eventDate > today);
+  const futureItems = (data?.upcomingDeadlines || []).filter((item) => item.eventDate > today);
   const backlog = data?.overdueItems || [];
   const hearingsByDate = new Map<string, DeadlineRecord[]>();
   for (const item of data?.hearingSchedule || []) {
@@ -109,7 +109,6 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         <div className="flex items-start justify-between gap-6">
           <div>
             <h1 className="text-[24px] font-semibold tracking-[-0.025em] text-[#17243a]">工作台</h1>
-            <p className="mt-1.5 text-xs text-slate-500">先清理遗留，再核对今天和未来 30 天；下方直接进入具体案件。</p>
           </div>
           <div className="flex items-center gap-2">
             {onOpenIncrementalScan && incrementalCandidateCount > 0 && (
@@ -172,11 +171,11 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         </div>
         <div className="mt-4">
           <DeadlineSection
-            id="next-30-days"
-            title="未来 30 天"
-            subtitle="按日期排列的完整行程"
-            items={next30Days}
-            empty="未来 30 天暂无已确认行程"
+            id="future-deadlines"
+            title="未来事项"
+            subtitle="按日期和时间排列"
+            items={futureItems}
+            empty="暂无已登记的未来事项"
             headerAction={
               <button
                 type="button"

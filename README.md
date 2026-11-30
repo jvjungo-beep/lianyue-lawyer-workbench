@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.51`** · 累计迭代：**51 个版本**（`v0.1` → `v0.51`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.52`** · 累计迭代：**52 个版本**（`v0.1` → `v0.52`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.52` | 2026-11-30 | 首页展示全部已登记的未来事项，方便提前准备远期庭审。 | [HANDOVER_v0.52.md](docs/handover/HANDOVER_v0.52.md) |
 | `v0.51` | 2026-11-30 | 庭前准备 Skill，支持争议焦点、证据定位和补证底稿。完成工作流审查和隔离性能基线。 | [HANDOVER_v0.51.md](docs/handover/HANDOVER_v0.51.md) |
 | `v0.50` | 2026-11-30 | 待办删除修复、按文件夹勾选 PDF 转 MD、案件详情与办案日志、首页自然语言归档 | [HANDOVER_v0.50.md](docs/handover/HANDOVER_v0.50.md) |
 | `v0.49` | 2026-11-30 | 待办可修改／二次确认删除，重复表格导入按同案同庭期去重且同步保留人工改动；添加案件退出清空候选、指定目录可选自动增量检查、文件夹按创建时间最新在前；96+7 测试及连续两轮隔离 GUI 验收通过 | [HANDOVER_v0.49.md](docs/handover/HANDOVER_v0.49.md) |
@@ -62,7 +63,7 @@
 
 ## 当前核心能力
 
-- **统一工作台**：分组展示遗留未处理、今天要办、完整未来 30 天和自适应案件卡片；保留待确认材料、同日庭期冲突与后台任务入口。
+- **统一工作台**：分组展示遗留未处理、今天要办和所有未来事项。未来事项按日期和时间排列，可直接进入对应案件的待办。还提供案件列表、待确认材料、同日庭期提醒和后台任务入口。
 - **本地统一台账**：首次使用选择台账目录，生成案件索引、节点 JSON 与工作台摘要；保全支持到期提醒、续封回填和关联下一节点，不自动猜法定期限。
 - **真实本地文件夹 + SQLite 影子索引**：若挂载了 `/Volumes/external 4t` 则默认存于 `/Volumes/external 4t/自研harness/<案件目录>`，未挂载外置盘时自动存于本机 `~/LitigationHarnessData/<案件目录>`（可通过 `CASE_STORAGE_ROOT` 覆盖），关掉软件也可用访达查看。
 - **可信材料定位**：PDF 使用真实物理页并支持上下连续滚动、懒渲染与页码跳转；扫描 PDF 由 MinerU 逐页 OCR，Word 优先通过本地 LibreOffice 固定版式取得页码，TXT／MD 使用真实行号。

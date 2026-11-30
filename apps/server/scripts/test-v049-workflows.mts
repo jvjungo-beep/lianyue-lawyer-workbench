@@ -299,7 +299,28 @@ try {
   await daily.getByText('今日已记录（4）').click();
   await capture(page, 'v050-daily-assignment');
 
-  console.log(JSON.stringify({ ok: true, port, screenshots: screenshots.length, output, tests: ['候选关闭清空', '增量候选入口', '待办修改删除', '文件夹最新在前', '案件详情和办案日志', '文件夹 OCR 勾选', '首页日志自动归档及歧义确认'] }, null, 2));
+  // 8) 两个月后的已登记庭期应出现在首页，点击直接定位到案内对应待办。
+  const dashboardResponse = await page.request.get(`${baseUrl}/api/dashboard`);
+  assert.equal(dashboardResponse.ok(), true, await dashboardResponse.text());
+  const { today } = await dashboardResponse.json() as { today: string };
+  const futureDate = new Date(`${today}T00:00:00Z`);
+  futureDate.setUTCDate(futureDate.getUTCDate() + 60);
+  const farHearing = await page.request.post(`${baseUrl}/api/cases/${firstCase.profile.caseId}/deadlines`, {
+    headers: apiHeaders,
+    data: { eventType: '开庭', title: '两个月后开庭', eventDate: futureDate.toISOString().slice(0, 10), eventTime: '09:30' }
+  });
+  assert.equal(farHearing.ok(), true, await farHearing.text());
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const future = page.locator('#future-deadlines');
+  await future.getByRole('heading', { name: '未来事项' }).waitFor();
+  const farHearingRow = future.getByRole('button', { name: /两个月后开庭/ });
+  await farHearingRow.waitFor();
+  assert.equal(await page.locator('#today-deadlines').getByText('两个月后开庭').count(), 0);
+  await capture(page, 'future-hearing');
+  await farHearingRow.click();
+  await page.locator('#case-deadlines').getByText('两个月后开庭', { exact: true }).waitFor();
+
+  console.log(JSON.stringify({ ok: true, port, screenshots: screenshots.length, output, tests: ['候选关闭清空', '增量候选入口', '待办修改删除', '文件夹最新在前', '案件详情和办案日志', '文件夹 OCR 勾选', '首页日志自动归档及歧义确认', '首页显示远期庭审并定位案内待办'] }, null, 2));
 } finally {
   model.close();
   await browser?.close().catch(() => {});
