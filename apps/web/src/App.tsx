@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CaseDocument,
   CaseProfile,
@@ -24,6 +24,12 @@ import { CaseInfoPanel } from './components/CaseInfoPanel';
 import { CaseLogPanel } from './components/CaseLogPanel';
 import { CaseCommandBar } from './components/CaseCommandBar';
 import { CaseNameHeader } from './components/CaseNameHeader';
+import {
+  resolveDroppedFileRefs,
+  sameExternalRef,
+  formatExternalRefs,
+  type ExternalFileRef
+} from './externalFileRefs';
 
 export const App: React.FC = () => {
   const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks'>('today');
@@ -69,6 +75,28 @@ export const App: React.FC = () => {
   const [streamingStatus, setStreamingStatus] = useState<string>('');
   const [streamingTools, setStreamingTools] = useState<Array<{ name: string; status: string; summary?: string }>>([]);
   const [toast, setToast] = useState<string | null>(null);
+
+  // Files dropped into the dialog are references only: they never touch the
+  // case folder, the parser or the ledger until the lawyer sends a command.
+  const [externalRefs, setExternalRefs] = useState<ExternalFileRef[]>([]);
+  const externalRefsRef = useRef<ExternalFileRef[]>([]);
+  const setExternalRefsSynced = (next: ExternalFileRef[]) => {
+    externalRefsRef.current = next;
+    setExternalRefs(next);
+  };
+  const addExternalRefs = (files: File[], transfer: DataTransfer) => {
+    const incoming = resolveDroppedFileRefs(files, transfer);
+    if (!incoming.length) return;
+    const merged = [
+      ...externalRefsRef.current,
+      ...incoming.filter((ref) => !externalRefsRef.current.some((existing) => sameExternalRef(existing, ref)))
+    ];
+    setExternalRefsSynced(merged);
+    notify(`已引用 ${incoming.length} 个外部文件（未加入案卷、未解析）`);
+  };
+  const removeExternalRef = (id: string) => {
+    setExternalRefsSynced(externalRefsRef.current.filter((ref) => ref.id !== id));
+  };
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -270,8 +298,33 @@ export const App: React.FC = () => {
     }
   };
 
+  // Full rollback of an ingest batch: move the copied files to the on-disk
+  // trash, drop the ledger rows and mark the confirmation card as removed.
+  const handleRemoveIngestedDocuments = async (docIds: string[], messageId: string) => {
+    if (!currentCaseId || docIds.length === 0) return;
+    try {
+      await api.dismissIngestedDocuments(currentCaseId, { docIds, messageId });
+      const [docsRes, msgRes] = await Promise.all([
+        api.listDocuments(currentCaseId),
+        api.listMessages(currentCaseId),
+        refreshCasesList()
+      ]);
+      setDocuments(docsRes.documents);
+      setMessages(msgRes.messages);
+      if (selectedDocId && docIds.includes(selectedDocId)) {
+        setSelectedDocId(null);
+        setShowPreview(false);
+      }
+      notify(`已撤销 ${docIds.length} 份材料的收录，文件已移入本机回收站（可恢复）`);
+    } catch (err) {
+      notify(`撤销收录失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const handleSendChat = async (text: string, referencedDocIds: string[], skillOverride?: string) => {
     if (!currentCaseId) return;
+    const externalReferences = formatExternalRefs(externalRefsRef.current);
+    setExternalRefsSynced([]);
       if (referencedDocIds.length && /(?:生成|导出|编制|制作|整理).*证据(?:目录|清单)/.test(text) && !/审查|核对|分析/.test(text)) {
         try {
           const result = await api.generateEvidenceList(currentCaseId, referencedDocIds);
@@ -298,7 +351,7 @@ export const App: React.FC = () => {
 
     await api.streamChat(
       currentCaseId,
-      { message: text, skillId: effectiveSkillId, referencedDocIds },
+      { message: text, skillId: effectiveSkillId, referencedDocIds, externalReferences },
       {
         onStatus: (s) => setStreamingStatus(s),
         onTool: (t) =>
@@ -400,6 +453,8 @@ export const App: React.FC = () => {
       await handleSendChat(text, refs, route.skillId);
     } catch (err) {
       notify(`指令办理失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setExternalRefsSynced([]);
     }
   };
 
@@ -643,6 +698,10 @@ export const App: React.FC = () => {
                       setSkills(res.skills);
                     }}
                     onUploadFiles={handleUploadFiles}
+                    onReferenceFiles={addExternalRefs}
+                    onRemoveIngestedDocuments={handleRemoveIngestedDocuments}
+                    externalRefs={externalRefs}
+                    onRemoveExternalRef={removeExternalRef}
                     onConfirmProposal={handleConfirmProposal}
                     onRevertBatch={handleRevertBatch}
                     onSendChat={handleSendChat}
@@ -660,6 +719,9 @@ export const App: React.FC = () => {
               placement="bottom"
               selectedDoc={selectedDoc}
               onUploadFiles={async (files) => handleUploadFiles(files, { autoApply: true, forceMineru: false })}
+              externalRefs={externalRefs}
+              onReferenceFiles={addExternalRefs}
+              onRemoveExternalRef={removeExternalRef}
             />
           </div>
 

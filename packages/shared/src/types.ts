@@ -129,7 +129,7 @@ export interface ArchiveProposalItem {
   reason: string;
   autoApplied: boolean;
   needsReview: boolean;
-  status: 'pending' | 'confirmed' | 'reverted' | 'duplicate' | 'error';
+  status: 'pending' | 'confirmed' | 'reverted' | 'duplicate' | 'error' | 'removed';
   duplicateOfDocId?: string;
   errorMessage?: string;
 }

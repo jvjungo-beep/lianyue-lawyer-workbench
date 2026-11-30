@@ -199,7 +199,8 @@ export async function closeAllDshHarnesses(): Promise<void> {
 function buildCaseContextPreamble(
   profile: CaseProfile,
   skillId?: string,
-  referencedDocIds?: string[]
+  referencedDocIds?: string[],
+  externalReferences?: string[]
 ): { systemInstruction: string; userContextPrefix: string } {
   const skill = skillId ? getSkillWithBody(skillId) : null;
   const docs = listDocuments(profile.caseId);
@@ -234,6 +235,16 @@ function buildCaseContextPreamble(
       chunks.push(`- 文档 docId="${doc.id}", 文件名="${doc.fileName}", 目录="${doc.folderPath}", 共${doc.pageCount}页:\n${excerpt}`);
     }
     refSection = chunks.join('\n');
+  }
+
+  if (externalReferences && externalReferences.length > 0) {
+    const lines = externalReferences.slice(0, 10).map((ref) => `- ${ref}`);
+    refSection += [
+      '',
+      '【律师引用的外部文件（仅引用，不在案卷内）】',
+      ...lines,
+      '说明：这些文件只是律师拖入对话框的引用，系统没有复制、解析、OCR 或登记它们，也不属于本案材料。不要自行读取、收录、归档、改名或改写这些文件；除非律师在本次指令中明确提出具体处理要求，否则只按本次指令回答，必要时提醒律师先确认是否要收录。'
+    ].join('\n');
   }
 
   const skillSection = skill
@@ -477,9 +488,10 @@ async function runDirectDeepSeekLoop(params: {
   userMessage: string;
   skillId?: string;
   referencedDocIds?: string[];
+  externalReferences?: string[];
   callbacks: AgentStreamCallbacks;
 }): Promise<AgentTurnResult> {
-  const { caseId, profile, rootPath, userMessage, skillId, referencedDocIds, callbacks } = params;
+  const { caseId, profile, rootPath, userMessage, skillId, referencedDocIds, externalReferences, callbacks } = params;
   const chatModel = resolveChatModel();
   if (!chatModel.apiKey && !chatModel.isLocal) {
     throw new Error(`未配置${chatModel.label} API Key，请在设置的「模型与隐私」中配置`);
@@ -489,7 +501,8 @@ async function runDirectDeepSeekLoop(params: {
   const { systemInstruction, userContextPrefix } = buildCaseContextPreamble(
     profile,
     skillId,
-    referencedDocIds
+    referencedDocIds,
+    externalReferences
   );
 
   const hearingPreparation = skillId === 'hearing-preparation';
@@ -668,6 +681,7 @@ export async function runAgentTurn(params: {
   userMessage: string;
   skillId?: string;
   referencedDocIds?: string[];
+  externalReferences?: string[];
   callbacks: AgentStreamCallbacks;
 }): Promise<AgentTurnResult> {
   const caseRow = getCaseRow(params.caseId);
@@ -687,7 +701,8 @@ export async function runAgentTurn(params: {
       const { systemInstruction, userContextPrefix } = buildCaseContextPreamble(
         profile,
         params.skillId,
-        params.referencedDocIds
+        params.referencedDocIds,
+        params.externalReferences
       );
 
       const fullPrompt = [
@@ -775,6 +790,7 @@ export async function runAgentTurn(params: {
     userMessage: params.userMessage,
     skillId: params.skillId,
     referencedDocIds: params.referencedDocIds,
+    externalReferences: params.externalReferences,
     callbacks: params.callbacks
   });
 }

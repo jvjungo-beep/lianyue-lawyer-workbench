@@ -776,6 +776,46 @@ export async function createApp() {
     return { ok: true, revertedCount };
   });
 
+  // Full rollback of an ingest batch: move the copied files to the on-disk
+  // trash, drop their ledger rows/pages and mark the card as removed.
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/archive/dismiss', async (req, reply) => {
+    const caseId = req.params.caseId;
+    const body = (req.body || {}) as { docIds?: string[]; messageId?: string };
+    const docIds = Array.from(new Set((body.docIds || []).filter(Boolean)));
+    if (docIds.length === 0) return reply.code(400).send({ error: '没有需要撤销的材料' });
+
+    const targetMsg = body.messageId
+      ? listChatMessages(caseId).find((m) => m.id === body.messageId)
+      : undefined;
+    const proposals = targetMsg?.metadata?.type === 'archive_batch'
+      ? targetMsg.metadata.proposals || []
+      : [];
+    // Never allow deleting an arbitrary document: it must belong to this case
+    // and to this very confirmation card.
+    const allowedDocIds = new Set(proposals.map((p) => p.docId));
+
+    const actuallyRemoved = new Set<string>();
+    for (const docId of docIds) {
+      const doc = getDocument(docId);
+      if (!doc || doc.caseId !== caseId || !allowedDocIds.has(docId)) continue;
+      deleteDocument(docId);
+      actuallyRemoved.add(docId);
+    }
+
+    if (targetMsg?.metadata?.proposals && actuallyRemoved.size > 0) {
+      updateChatMessageMetadata(targetMsg.id, {
+        ...targetMsg.metadata,
+        proposals: targetMsg.metadata.proposals.map((p) =>
+          actuallyRemoved.has(p.docId)
+            ? { ...p, status: 'removed' as const, needsReview: false }
+            : p
+        )
+      });
+    }
+
+    return { ok: true, removedCount: actuallyRemoved.size };
+  });
+
   // Single Document Operations & Preview
   app.get<{ Params: { docId: string }; Querystring: { startPage?: string; endPage?: string } }>(
     '/api/documents/:docId/pages',
@@ -1052,6 +1092,7 @@ export async function createApp() {
       message?: string;
       skillId?: string;
       referencedDocIds?: string[];
+      externalReferences?: string[];
     };
     const userText = (body.message || '').trim();
     if (!userText) return reply.code(400).send({ error: '消息不能为空' });
@@ -1096,6 +1137,7 @@ export async function createApp() {
         userMessage: userText,
         skillId: body.skillId,
         referencedDocIds: body.referencedDocIds,
+        externalReferences: body.externalReferences,
         callbacks: {
           onStatus: (message) => sendSse('status', { message }),
           onTool: (tool) => sendSse('tool', tool),

@@ -22,6 +22,12 @@ const SuperDocEditor = React.lazy(() => import('./SuperDocEditor'));
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
+// Scanned PDFs often store the black text layer as 1-bit CCITTFax/JBIG2 image
+// masks. pdfjs decodes those through wasm; without this URL the decoder fails
+// to initialize, every text mask is silently skipped and only the colour stamp
+// layer is drawn — i.e. "all the text disappeared".
+const PDF_WASM_URL = '/pdfjs/wasm/';
+
 interface PreviewPaneProps {
   doc: CaseDocument | null;
   targetPage: number;
@@ -209,7 +215,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     let cancelled = false;
     setRenderError(null);
     setPdfRendering(true);
-    const loadingTask = pdfjsLib.getDocument(api.documentRawUrl(doc.id));
+    const loadingTask = pdfjsLib.getDocument({
+      url: api.documentRawUrl(doc.id),
+      wasmUrl: PDF_WASM_URL
+    });
     loadingTask.promise
       .then((pdf) => {
         if (cancelled) {

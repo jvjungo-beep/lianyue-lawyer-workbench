@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
-import { ArrowUpRight, AtSign, Loader2, Plus, X } from 'lucide-react';
+import { ArrowUpRight, AtSign, FileText, Loader2, Plus, X } from 'lucide-react';
 import type { CaseDocument } from '@litigation/shared';
+import type { ExternalFileRef } from '../externalFileRefs';
 
 const QUICK_COMMANDS = [
   {
@@ -31,7 +32,18 @@ export const CaseCommandBar: React.FC<{
   placement?: 'top' | 'bottom';
   selectedDoc?: CaseDocument | null;
   onUploadFiles?: (files: File[]) => Promise<void>;
-}> = ({ onCommand, placement = 'top', selectedDoc, onUploadFiles }) => {
+  externalRefs?: ExternalFileRef[];
+  onReferenceFiles?: (files: File[], transfer: DataTransfer) => void;
+  onRemoveExternalRef?: (id: string) => void;
+}> = ({
+  onCommand,
+  placement = 'top',
+  selectedDoc,
+  onUploadFiles,
+  externalRefs = [],
+  onReferenceFiles,
+  onRemoveExternalRef
+}) => {
   const [input, setInput] = useState('');
   const [running, setRunning] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -63,7 +75,7 @@ export const CaseCommandBar: React.FC<{
   return (
     <div
       onDragOver={(event) => {
-        if (!isBottom || !onUploadFiles) return;
+        if (!isBottom || !onReferenceFiles) return;
         if (event.dataTransfer.types.includes('Files')) {
           event.preventDefault();
           setDragging(true);
@@ -74,10 +86,12 @@ export const CaseCommandBar: React.FC<{
         setDragging(false);
       }}
       onDrop={(event) => {
-        if (!isBottom || !onUploadFiles) return;
+        // Dropping a file into the command box only references it. It is never
+        // uploaded, copied into the case folder, parsed or indexed here.
+        if (!isBottom || !onReferenceFiles) return;
         event.preventDefault();
         setDragging(false);
-        void upload(Array.from(event.dataTransfer.files));
+        onReferenceFiles(Array.from(event.dataTransfer.files), event.dataTransfer);
       }}
       className={`shrink-0 ${isBottom ? 'border-t' : 'border-b'} ${dragging ? 'bg-[#fdf4f6] outline-2 outline-dashed outline-[#b42343] -outline-offset-2' : 'bg-white'} border-slate-200 px-4 py-2.5`}
     >
@@ -120,6 +134,29 @@ export const CaseCommandBar: React.FC<{
           )}
         </div>
       )}
+      {isBottom && externalRefs.length > 0 && (
+        <div className="mb-2 flex flex-wrap items-center gap-1.5" aria-label="引用的外部文件">
+          <span className="shrink-0 text-[10px] font-medium text-[#9f1e3a]">仅引用 · 未加入案卷 · 未解析</span>
+          {externalRefs.map((ref) => (
+            <span
+              key={ref.id}
+              title={ref.path ? `引用路径：${ref.path}` : '浏览器未提供本地路径，可在输入框粘贴完整路径'}
+              className="inline-flex max-w-[320px] items-center gap-1 rounded border border-[#d5e0ee] bg-[#f2f6fc] px-2 py-1 text-[10px] text-[#365778]"
+            >
+              <FileText className="h-3 w-3 shrink-0" />
+              <span className="truncate">{ref.name}</span>
+              <button
+                type="button"
+                onClick={() => onRemoveExternalRef?.(ref.id)}
+                title="移除此引用"
+                className="shrink-0 text-slate-400 hover:text-[#a61e3c] cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <div className="flex items-end gap-2 rounded-lg border border-slate-300 bg-[#fafbfc] px-3 py-2 transition-colors focus-within:border-[#b42343] focus-within:bg-white">
         {isBottom && onUploadFiles && (
           <>
@@ -137,8 +174,8 @@ export const CaseCommandBar: React.FC<{
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={uploading}
-              aria-label="上传文件到当前案件"
-              title="选择文件或图片上传，也可以直接拖入此区域"
+              aria-label="选择文件收录进当前案件"
+              title="选择文件收录进案卷（会解析并登记）；拖入文件只引用路径"
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:border-[#a61e3c] hover:text-[#a61e3c] disabled:opacity-50 cursor-pointer"
             >
               {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
@@ -157,7 +194,7 @@ export const CaseCommandBar: React.FC<{
             }
           }}
           aria-label="直接说出要办理的事项"
-          placeholder={isBottom ? '直接说：下周三上午九点开庭 / 生成证据目录 / 这份材料哪里有问题（Shift+Enter 换行，也可拖入文件）' : '直接说：下周三上午九点开庭 / 生成证据目录 / 这份材料哪里有问题'}
+          placeholder={isBottom ? '直接说：下周三上午九点开庭 / 生成证据目录 / 这份材料哪里有问题（Shift+Enter 换行）' : '直接说：下周三上午九点开庭 / 生成证据目录 / 这份材料哪里有问题'}
           className="min-w-0 flex-1 resize-none bg-transparent py-1 text-xs leading-5 text-slate-800 outline-none placeholder:text-slate-400"
         />
         <button
@@ -170,7 +207,7 @@ export const CaseCommandBar: React.FC<{
           办理
         </button>
       </div>
-      {isBottom && onUploadFiles && <p className="mt-1.5 text-[10px] text-slate-400">{uploading ? '正在上传并解析材料…' : dragging ? '松开即可上传文件或图片' : '＋选择材料，或将文件、图片拖入此区域'}</p>}
+      {isBottom && <p className="mt-1.5 text-[10px] text-slate-400">{uploading ? '正在上传并解析材料…' : dragging ? '松开仅引用文件路径，不会解析或加入案卷' : '拖入文件仅引用路径；要收录进案卷请点 ＋ 或「收材料」'}</p>}
     </div>
   );
 };

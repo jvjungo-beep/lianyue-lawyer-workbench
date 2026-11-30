@@ -447,6 +447,12 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ batchId, messageId })
     }),
+  dismissIngestedDocuments: (caseId: string, payload: { docIds: string[]; messageId: string }) =>
+    req<{ ok: boolean; removedCount: number }>(`/api/cases/${encodeURIComponent(caseId)}/archive/dismiss`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
   generateEvidenceList: (caseId: string, documentIds?: string[]) => req<{ document: CaseDocument }>(`/api/cases/${encodeURIComponent(caseId)}/export/evidence-list`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -468,7 +474,7 @@ export const api = {
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}/messages`, { method: 'DELETE' }),
   streamChat: async (
     caseId: string,
-    payload: { message: string; skillId?: string; referencedDocIds?: string[] },
+    payload: { message: string; skillId?: string; referencedDocIds?: string[]; externalReferences?: string[] },
     handlers: {
       onDelta?: (delta: string) => void;
       onTool?: (event: { name: string; status: string; summary?: string }) => void;

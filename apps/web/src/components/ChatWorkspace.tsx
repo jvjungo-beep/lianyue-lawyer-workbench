@@ -21,6 +21,7 @@ import {
   type LitigationTemplateKey,
   type SkillInfo
 } from '@litigation/shared';
+import type { ExternalFileRef } from '../externalFileRefs';
 
 interface ChatWorkspaceProps {
   caseId: string;
@@ -39,6 +40,10 @@ interface ChatWorkspaceProps {
   onChangeSkill: (skillId: string) => void;
   onToggleSkill: (skillId: string, enabled: boolean) => Promise<void>;
   onUploadFiles: (files: File[], opts: { autoApply: boolean; forceMineru: boolean }) => Promise<void>;
+  onReferenceFiles: (files: File[], transfer: DataTransfer) => void;
+  onRemoveIngestedDocuments: (docIds: string[], messageId: string) => Promise<void>;
+  externalRefs: ExternalFileRef[];
+  onRemoveExternalRef: (id: string) => void;
   onConfirmProposal: (messageId: string, docId: string, targetFolderPath: string, newFileName: string) => Promise<void>;
   onRevertBatch: (batchId: string, messageId: string) => Promise<void>;
   onSendChat: (message: string, referencedDocIds: string[]) => Promise<void>;
@@ -102,6 +107,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onChangeSkill,
   onToggleSkill,
   onUploadFiles,
+  onReferenceFiles,
+  onRemoveIngestedDocuments,
+  externalRefs,
+  onRemoveExternalRef,
   onConfirmProposal,
   onRevertBatch,
   onSendChat,
@@ -130,8 +139,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     container.scrollTo({ top: container.scrollHeight, behavior: reducedMotion ? 'auto' : 'smooth' });
   }, [messages.length, streamingText, uploading]);
 
-  const handleDropFiles = async (fileList: FileList | null) => {
+  // A file dropped anywhere in the conversation area is only a reference.
+  // Nothing is uploaded, parsed or written into the case folder here.
+  const handleReferenceFiles = (fileList: FileList | null, transfer: DataTransfer) => {
     setIsDraggingOver(false);
+    if (!fileList || fileList.length === 0) return;
+    onReferenceFiles(Array.from(fileList), transfer);
+  };
+
+  // Explicit "select files to ingest" action — the lawyer has asked for it.
+  const handleExplicitUpload = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     await onUploadFiles(Array.from(fileList), { autoApply: true, forceMineru: false });
   };
@@ -173,7 +190,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       onDrop={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
-          handleDropFiles(e.dataTransfer.files);
+          handleReferenceFiles(e.dataTransfer.files, e.dataTransfer);
         }
       }}
     >
@@ -182,8 +199,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[#f9edf0] text-[#b42343]">
             <FileUp className="h-7 w-7" />
           </div>
-          <div className="text-sm font-semibold text-[#17243a]">松手即可解析并智能归档诉讼材料</div>
-          <div className="text-xs text-slate-500">支持 Word、扫描件 PDF 与微信截图</div>
+          <div className="text-sm font-semibold text-[#17243a]">松手仅引用文件路径，不会解析或加入案卷</div>
+          <div className="text-xs text-slate-500">需要收录并解析时，请点「选择文件收录进案卷」或「收材料」</div>
         </div>
       )}
 
@@ -194,10 +211,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           </div>
           <div className="min-w-0">
             <div className="truncate text-xs font-medium text-[#253a59]">
-              {uploading ? uploadStatusText || '正在解析与智能归档…' : '拖入诉讼材料，自动 OCR 解析并归档'}
+              {uploading ? uploadStatusText || '正在解析与智能归档…' : '拖入文件仅引用路径，不会自动收录或解析'}
             </div>
             <div className="mt-1 text-[10px] text-slate-500">
-              自动选择阅读方式（扫描 PDF 默认视觉识读前 2 页）；归属不清或内容未读完整时，先由你确认
+              收录并解析请点「选择文件收录进案卷」或「收材料」；收录后可在本卡片撤销
             </div>
           </div>
         </div>
@@ -208,7 +225,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             multiple
             className="hidden"
             onChange={(e) => {
-              handleDropFiles(e.target.files);
+              void handleExplicitUpload(e.target.files);
               e.target.value = '';
             }}
           />
@@ -229,7 +246,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             onClick={() => fileInputRef.current?.click()}
             className="brand-primary px-3.5 py-2 text-[11px] font-medium text-white disabled:opacity-50 cursor-pointer"
           >
-            选择文件归档
+            选择文件收录进案卷
           </button>
         </div>
       </div>
@@ -286,7 +303,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           if (msg.metadata?.type === 'archive_batch' && msg.metadata.proposals) {
             const batchId = msg.metadata.batchId || '';
             const proposals = msg.metadata.proposals;
-            const hasAutoApplied = proposals.some((p) => p.autoApplied && p.status !== 'reverted');
+            const hasAutoApplied = proposals.some((p) => p.autoApplied && p.status !== 'reverted' && p.status !== 'removed');
+            const removableDocIds = proposals
+              .filter((p) => p.docId && !['duplicate', 'error', 'removed'].includes(p.status))
+              .map((p) => p.docId);
+            const removeIngested = async (docIds: string[]) => {
+              if (docIds.length === 0) return;
+              if (!confirm('确定撤销本次收录？这些文件会从案卷移入本机回收站（.litigation_index/trash，可恢复），并清除本次解析索引。')) return;
+              await onRemoveIngestedDocuments(docIds, msg.id);
+            };
 
             return (
               <div key={msg.id} className="space-y-3 rounded-xl border border-[#d7dde7] bg-white p-4 text-xs shadow-[0_4px_18px_rgba(19,35,62,0.04)]">
@@ -297,15 +322,27 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     </span>
                     <span>{msg.content}</span>
                   </div>
-                  {hasAutoApplied && batchId && (
-                    <button
-                      onClick={() => onRevertBatch(batchId, msg.id)}
-                      className="btn-secondary flex items-center gap-1 px-2 py-1.5 text-[10px] cursor-pointer"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      撤销自动归档
-                    </button>
-                  )}
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {hasAutoApplied && batchId && (
+                      <button
+                        onClick={() => onRevertBatch(batchId, msg.id)}
+                        className="btn-secondary flex items-center gap-1 px-2 py-1.5 text-[10px] cursor-pointer"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        撤销自动归档
+                      </button>
+                    )}
+                    {removableDocIds.length > 0 && (
+                      <button
+                        onClick={() => void removeIngested(removableDocIds)}
+                        title="撤销本次收录：文件移入本机回收站并清除解析索引"
+                        className="flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1.5 text-[10px] font-medium text-rose-700 hover:bg-rose-100 cursor-pointer"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        撤销本次收录
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="space-y-2.5">
@@ -327,15 +364,27 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                               <span className="rounded-sm bg-slate-200 px-1.5 py-0.5 text-[10px] text-slate-700">重复跳过</span>
                             ) : p.status === 'error' ? (
                               <span className="rounded-sm bg-rose-100 px-1.5 py-0.5 text-[10px] text-rose-700">解析失败</span>
+                            ) : p.status === 'removed' ? (
+                              <span className="rounded-sm bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">已撤销收录</span>
                             ) : (
                               <span className={`rounded-sm px-1.5 py-0.5 text-[10px] ${p.needsReview ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
                                 {p.needsReview ? '需要确认' : p.status === 'confirmed' ? '已确认归档' : '可确认归档'}
                               </span>
                             )}
+                            {p.docId && !['duplicate', 'error', 'removed'].includes(p.status) && (
+                              <button
+                                onClick={() => void removeIngested([p.docId])}
+                                title="撤销这一份的收录：移入本机回收站并清除解析索引"
+                                className="flex items-center gap-0.5 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-500 hover:border-rose-200 hover:text-rose-700 cursor-pointer"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                移除
+                              </button>
+                            )}
                           </div>
                         </div>
 
-                        {p.status !== 'duplicate' && (
+                        {p.status !== 'duplicate' && p.status !== 'error' && p.status !== 'removed' && (
                           <>
                             <div className="flex items-center gap-2">
                               <span className="shrink-0 text-slate-400">规范名</span>
@@ -504,6 +553,28 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   <button
                     onClick={() => setReferencedDocs((prev) => prev.filter((x) => x.id !== rd.id))}
                     className="hover:text-[#a61e3c] cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {externalRefs.length > 0 && (
+            <div className="mb-2 flex flex-wrap items-center gap-1.5" aria-label="引用的外部文件">
+              <span className="text-[10px] font-medium text-[#9f1e3a]">仅引用 · 未加入案卷 · 未解析</span>
+              {externalRefs.map((ref) => (
+                <span
+                  key={ref.id}
+                  title={ref.path ? `引用路径：${ref.path}` : '浏览器未提供本地路径'}
+                  className="inline-flex items-center gap-1 rounded-sm border border-[#d5e0ee] bg-[#f2f6fc] px-2 py-1 text-[10px] text-[#365778]"
+                >
+                  @{ref.name}
+                  <button
+                    onClick={() => onRemoveExternalRef(ref.id)}
+                    className="hover:text-[#a61e3c] cursor-pointer"
+                    title="移除此引用"
                   >
                     <X className="h-3 w-3" />
                   </button>
