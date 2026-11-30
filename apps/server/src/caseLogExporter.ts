@@ -30,8 +30,9 @@ export const WORK_LOG_EXPORT_FOLDER = '05_办案工作底稿/02_客户工作日�
 const TABLE_WIDTH = 9638;
 const DATE_WIDTH = 2200;
 const CONTENT_WIDTH = TABLE_WIDTH - DATE_WIDTH;
-const BODY_FONT = 'PingFang SC';
-const TITLE_FONT = 'Songti SC';
+const BODY_FONT = { ascii: 'Arial Unicode MS', hAnsi: 'Arial Unicode MS', eastAsia: 'Arial Unicode MS', hint: 'eastAsia' };
+const TITLE_FONT = { ascii: 'Arial Unicode MS', hAnsi: 'Arial Unicode MS', eastAsia: 'Arial Unicode MS', hint: 'eastAsia' };
+const RUN_LANGUAGE = { value: 'zh-CN', eastAsia: 'zh-CN' };
 
 interface ClientWorkLogEntry {
   workDate: string;
@@ -60,7 +61,7 @@ function chineseDate(value: string): string {
 function textParagraphs(content: string, after = 120): Paragraph[] {
   return content.split(/\r\n|\r|\n/).map((line) => new Paragraph({
     spacing: { after, line: 320 },
-    children: [new TextRun({ text: line || ' ', font: BODY_FONT, size: 21 })]
+    children: [new TextRun({ language: RUN_LANGUAGE, text: line || ' ', font: BODY_FONT, size: 21 })]
   }));
 }
 
@@ -89,7 +90,7 @@ export async function buildWorkLogDocx(caseName: string, entries: ClientWorkLogE
     children: [new Paragraph({
       alignment: AlignmentType.CENTER,
       spacing: { after: 0 },
-      children: [new TextRun({ text, bold: true, font: TITLE_FONT, size: 21 })]
+      children: [new TextRun({ language: RUN_LANGUAGE, text, bold: true, font: TITLE_FONT, size: 21 })]
     })]
   });
   const header = new TableRow({
@@ -108,7 +109,7 @@ export async function buildWorkLogDocx(caseName: string, entries: ClientWorkLogE
         children: [new Paragraph({
           alignment: AlignmentType.CENTER,
           spacing: { after: 0 },
-          children: [new TextRun({ text: chineseDate(date), font: BODY_FONT, size: 21 })]
+          children: [new TextRun({ language: RUN_LANGUAGE, text: chineseDate(date), font: BODY_FONT, size: 21 })]
         })]
       }),
       new TableCell({
@@ -136,12 +137,12 @@ export async function buildWorkLogDocx(caseName: string, entries: ClientWorkLogE
       children: [
         new Paragraph({
           heading: 'Title',
-          children: [new TextRun({ text: '案件工作日志', bold: true, font: TITLE_FONT, size: 36 })]
+          children: [new TextRun({ language: RUN_LANGUAGE, text: '案件工作日志', bold: true, font: TITLE_FONT, size: 36 })]
         }),
         new Paragraph({
           alignment: AlignmentType.CENTER,
           spacing: { after: 260 },
-          children: [new TextRun({ text: `案件：${caseName}`, color: '6B7280', font: BODY_FONT, size: 21 })]
+          children: [new TextRun({ language: RUN_LANGUAGE, text: `案件：${caseName}`, color: '6B7280', font: BODY_FONT, size: 21 })]
         }),
         new Table({
           columnWidths: [DATE_WIDTH, CONTENT_WIDTH],
