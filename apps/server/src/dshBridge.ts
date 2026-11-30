@@ -38,6 +38,9 @@ interface CachedHarnessEntry {
 }
 
 const harnessPool = new Map<string, CachedHarnessEntry>();
+const HEARING_PREPARATION_TOOLS = new Set([
+  'get_case_profile', 'list_case_tree', 'search_case_evidence', 'read_document_pages'
+]);
 
 function resolveDshBin(): string {
   const localBin = path.join(WORKSPACE_ROOT, 'apps/server/node_modules/.bin/dsh');
@@ -179,7 +182,7 @@ function buildCaseContextPreamble(
     const chunks: string[] = ['\n【律师本次 @ 指定参考的材料】'];
     for (const docId of referencedDocIds.slice(0, 5)) {
       const doc = getDocument(docId);
-      if (!doc) continue;
+      if (!doc || doc.caseId !== profile.caseId) continue;
       const pages = getDocumentPages(docId);
       const excerpt = pages
         .slice(0, 4)
@@ -420,7 +423,10 @@ async function runDirectDeepSeekLoop(params: {
     referencedDocIds
   );
 
-  const tools = getDirectLegalTools();
+  const hearingPreparation = skillId === 'hearing-preparation';
+  const tools = getDirectLegalTools().filter((tool) =>
+    !hearingPreparation || HEARING_PREPARATION_TOOLS.has(tool.function.name)
+  );
   const historyMessages = buildDirectConversationHistory(listChatMessages(caseId), userMessage);
 
   const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
@@ -487,6 +493,9 @@ async function runDirectDeepSeekLoop(params: {
       let toolResultObj: unknown;
       let summary = '';
       try {
+        if (hearingPreparation && !HEARING_PREPARATION_TOOLS.has(tc.name)) {
+          throw new Error('庭前准备仅提供案卷读取工具');
+        }
         const parsedArgs = tc.args ? JSON.parse(tc.args) : {};
         if (tc.name === 'get_case_profile') {
           const latest = getCaseRow(caseId);
@@ -515,7 +524,8 @@ async function runDirectDeepSeekLoop(params: {
           summary = `检索“${parsedArgs.query}”命中 ${hits.length} 处`;
         } else if (tc.name === 'read_document_pages') {
           const doc = getDocument(String(parsedArgs.docId));
-          const allPages = getDocumentPages(String(parsedArgs.docId));
+          if (!doc || doc.caseId !== caseId) throw new Error('当前案件内未找到该材料');
+          const allPages = getDocumentPages(doc.id);
           const start = Number(parsedArgs.startPage || 1);
           const end = Number(parsedArgs.endPage || allPages.length || 1);
           const sliced = allPages.filter((p) => p.pageNumber >= start && p.pageNumber <= end);
@@ -599,7 +609,8 @@ export async function runAgentTurn(params: {
 
   const { profile, rootPath } = caseRow;
 
-  if (canUseDshRuntime()) {
+  // The SDK has no per-turn tool allowlist. Hearing preparation needs case-scoped read access only.
+  if (params.skillId !== 'hearing-preparation' && canUseDshRuntime()) {
     try {
       params.callbacks.onStatus?.('正在连接 办案引擎 诉讼内核...');
       const harness = await getOrCreateDshHarness(params.caseId, rootPath);

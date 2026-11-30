@@ -20,6 +20,21 @@ test('routes ordinary case work to the assistant with a business capability', ()
   assert.equal(routeCaseCommand('本案已付金额是多少').skillId, 'case-qa');
 });
 
+test('routes hearing preparation with dates to the assistant and leaves scheduling in the deadline workflow', () => {
+  for (const command of [
+    '帮我准备下周三上午九点开庭，列出争议焦点和补证清单',
+    '明天下午开庭，帮我准备一下',
+    '按这份答辩状拟一份发问提纲',
+    '按庭前底稿补三个给委托人的问题'
+  ]) {
+    const route = routeCaseCommand(command);
+    assert.equal(route.kind, 'assistant');
+    assert.equal(route.skillId, 'hearing-preparation');
+  }
+  assert.equal(routeCaseCommand('登记明天上午九点开庭').kind, 'deadline');
+  assert.equal(routeCaseCommand('庭期改到下周三，庭前准备后面再做').kind, 'deadline');
+});
+
 test('parses absolute dates and afternoon time without model access', () => {
   const drafts = parseDeadlineByRules('2026年12月18日下午3点在第二法庭开庭', new Date('2026-11-28T08:00:00'));
   assert.equal(drafts.length, 1);

@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.50`** · 累计迭代：**50 个版本**（`v0.1` → `v0.50`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.51`** · 累计迭代：**51 个版本**（`v0.1` → `v0.51`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.51` | 2026-11-30 | 庭前准备 Skill，支持争议焦点、证据定位和补证底稿。完成工作流审查和隔离性能基线。 | [HANDOVER_v0.51.md](docs/handover/HANDOVER_v0.51.md) |
 | `v0.50` | 2026-11-30 | 待办删除修复、按文件夹勾选 PDF 转 MD、案件详情与办案日志、首页自然语言归档 | [HANDOVER_v0.50.md](docs/handover/HANDOVER_v0.50.md) |
 | `v0.49` | 2026-11-30 | 待办可修改／二次确认删除，重复表格导入按同案同庭期去重且同步保留人工改动；添加案件退出清空候选、指定目录可选自动增量检查、文件夹按创建时间最新在前；96+7 测试及连续两轮隔离 GUI 验收通过 | [HANDOVER_v0.49.md](docs/handover/HANDOVER_v0.49.md) |
 | `v0.48` | 2026-11-30 | 金助理立案稳定性修复：结构化准备单、精确金额、断点恢复、唯一私有台账、关联回执及未执行恢复；92+7 测试、八类隔离场景通过，虚构测试项目真实保存并提交立案申请，独立回查为审批中 | [HANDOVER_v0.48.md](docs/handover/HANDOVER_v0.48.md) |
@@ -73,6 +74,7 @@
 - **Word 快速预览与轻量编辑**：docx-preview 按需加载，支持 ZIP 校验、异常嵌套 run 展平、分页和图片内联。SuperDoc 支持常用格式微调、仿宋、保存前备份及索引同步，复杂排版可用 WPS／Word。
 - **精简收件流程**：通过「收材料」识别来件，由律师确认分发。可按 Esc 或点击遮罩关闭并保留暂存材料。
 - **自然语言事务办理**：从单案输入框新增待办、生成证据目录或办理案卷任务。新增节点先生成候选，经律师确认后写入。
+- **庭前准备**：在单案输入「帮我准备下次开庭，列出争议焦点和补证清单」，可查看带证据定位的庭前底稿。 [庭前准备 Skill](skills/hearing-preparation/SKILL.md)
 - **收件箱效率**：支持一键清空暂存材料；指定案件时可按名称、案号或法院关键词搜索。
 
 ## 快速启动

@@ -21,6 +21,12 @@ export function routeCaseCommand(input: string): CaseCommandRoute {
   if (/(开庭|庭期|这场庭|节点|期限)/.test(text) && /改期|改到|改至|顺延|取消/.test(text)) {
     return {kind:'deadline',reason:'定位原节点办理变更'};
   }
+  if (
+    !hasCreateOrManageDeadlineIntent
+    && /庭前(?:准备|提纲|发问|补证|(?:工作)?底稿)|开庭准备|备庭|争议焦点|待证事实|发问提纲|补证清单|准备.{0,20}(?:开庭|庭审)|(?:开庭|庭审).{0,12}准备/.test(text)
+  ) {
+    return { kind: 'assistant', skillId: 'hearing-preparation', reason: '正在整理庭前准备底稿' };
+  }
   if (hasArtifactActionIntent && !/(对方|被告|原告|审查|核对|漏洞|瑕疵|分析|质证)/.test(text)) {
     return { kind: 'artifact', skillId: 'evidence-list', reason: '识别为案件成果或证据清单任务' };
   }

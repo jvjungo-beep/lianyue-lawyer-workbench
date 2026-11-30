@@ -1,14 +1,17 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
+import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
 
-const WORKSPACE_ROOT = path.resolve(process.cwd(), '../..');
-const storage = path.join(WORKSPACE_ROOT, '.test-tmp', 'dsh-bridge');
+const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-test-'));
 process.env.CASE_STORAGE_ROOT = storage;
 
 const { runtimeConfig } = await import('../config.js');
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const { closeDb, saveDocumentPages, upsertDocument } = await import('../db.js');
 const { buildDirectConversationHistory, getDirectLegalTools, runAgentTurn } = await import('../dshBridge.js');
 
 const created = createNewCase({ caseName: '对话边界测试案件', caseNumber: '（2026）测002号' });
@@ -16,7 +19,8 @@ const caseId = created.profile.caseId;
 
 after(async () => {
   await closeAllCaseWatchers();
-  fs.rmSync(path.join(WORKSPACE_ROOT, '.test-tmp'), { recursive: true, force: true });
+  closeDb();
+  fs.rmSync(storage, { recursive: true, force: true });
 });
 
 test('buildDirectConversationHistory keeps multi-turn context, trims duplicate current turn, summarizes archive batches, and caps long history', () => {
@@ -94,6 +98,60 @@ test('getDirectLegalTools exposes all 7 legal tools including get_case_profile',
   assert.ok(names.includes('classify_and_move_file'));
   assert.ok(names.includes('update_case_profile'));
   assert.ok(names.includes('generate_evidence_list_docx'));
+});
+
+test('hearing preparation loads its skill and reads actual evidence with a read-only tool set', async () => {
+  const docId = 'doc_synthetic_receipt';
+  const fileName = '签收单.txt';
+  const evidence = '签收记录：已收货 20 件。签字待核对。';
+  const now = new Date().toISOString();
+  upsertDocument({
+    id: docId, caseId, folderPath: '', fileName, originalFileName: fileName, relPath: fileName,
+    ext: '.txt', mimeType: 'text/plain', sizeBytes: Buffer.byteLength(evidence), sha256: 'synthetic-receipt',
+    pageCount: 1, parseStatus: 'ready', isArchived: false, needsReview: false, createdAt: now, updatedAt: now
+  });
+  saveDocumentPages(caseId, docId, [{ pageNumber: 1, text: evidence, locatorType: 'line_range', startLine: 1, endLine: 1 }]);
+
+  const requests: Array<{ messages: ChatCompletionMessageParam[]; tools: ChatCompletionTool[] }> = [];
+  const draft = `签收单载明 20 件 [[ref:${docId}#page=1|签收单·行1-1]]。签字和验收状态待核。`;
+  const model = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body));
+    const delta = requests.length === 1
+      ? { tool_calls: [{ index: 0, id: 'call_receipt', type: 'function', function: {
+          name: 'read_document_pages', arguments: JSON.stringify({ docId, startPage: 1, endPage: 1 })
+        } }] }
+      : { content: draft };
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.end(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`);
+  });
+  await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve));
+  const address = model.address();
+  assert.ok(address && typeof address === 'object');
+  const snapshot = { ...runtimeConfig };
+  try {
+    Object.assign(runtimeConfig, {
+      allowCloudModels: true, agentEngine: 'dsh', chatProvider: 'deepseek',
+      chatBaseUrl: `http://127.0.0.1:${address.port}/v1`, chatApiKey: 'synthetic-key'
+    });
+    const result = await runAgentTurn({
+      caseId, skillId: 'hearing-preparation',
+      userMessage: '明天开庭，按签收单核对交付争议和证据缺口', callbacks: {}
+    });
+    assert.equal(result.engineUsed, 'direct');
+    assert.equal(result.finalText, draft);
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[0].tools.map((tool) => tool.function.name), [
+      'get_case_profile', 'list_case_tree', 'search_case_evidence', 'read_document_pages'
+    ]);
+    assert.match(String(requests[0].messages[0].content), /庭前准备[\s\S]*争议与证据/);
+    const readResult = requests[1].messages.find((message) => message.role === 'tool');
+    assert.equal(JSON.parse(String(readResult?.content)).pages[0].text, evidence);
+  } finally {
+    Object.assign(runtimeConfig, snapshot);
+    await new Promise<void>((resolve) => model.close(() => resolve()));
+  }
 });
 
 test('runAgentTurn rejects immediately when cloud models are disabled even on dsh+deepseek', async () => {
