@@ -8,7 +8,7 @@ const FIELD_LABELS: Record<string, string> = {
 };
 type CaseStatusChoice = CaseWorkStatus | 'excluded';
 const STATUS_LABELS: Record<CaseStatusChoice, string> = { active: '在办', preparing: '准备立案', pending_archive: '结案待归档', archived: '已归档', excluded: '并非案件项目' };
-const INPUT_CLASS = 'field-control mt-1 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 focus:border-slate-400 focus:outline-none';
+const INPUT_CLASS = 'field-control mt-1 w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-[13px] text-slate-800 focus:border-slate-400 focus:outline-none';
 
 function partyText(profile: CaseProfile, key: 'ourParties' | 'opponentParties'): string {
   return profile[key].map((party) => party.name).join('、');
@@ -16,6 +16,21 @@ function partyText(profile: CaseProfile, key: 'ourParties' | 'opponentParties'):
 function parseParties(value: string, current: PartyInfo[]): PartyInfo[] {
   return value.split('、').map((name) => name.trim()).filter(Boolean)
     .map((name) => current.find((party) => party.name === name) || { name, aliases: [] });
+}
+function makeDraft(profile: CaseProfile) {
+  return {
+    caseName: profile.caseName,
+    caseNumber: profile.caseNumber,
+    court: profile.court,
+    closedDate: profile.closedDate || '',
+    causeOfAction: profile.causeOfAction,
+    stage: profile.stage,
+    attorney: profile.attorney || '',
+    ourPosition: profile.ourPosition || 'plaintiff',
+    ourParties: partyText(profile, 'ourParties'),
+    opponentParties: partyText(profile, 'opponentParties'),
+    notes: profile.notes || ''
+  };
 }
 
 export const CaseInfoPanel: React.FC<{
@@ -35,36 +50,21 @@ export const CaseInfoPanel: React.FC<{
   const [extractionMessage, setExtractionMessage] = useState('');
   const [saving, setSaving] = useState(false);
   const [statusSaving, setStatusSaving] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [editMessage, setEditMessage] = useState('');
-  const [draft, setDraft] = useState({
-    caseNumber: profile.caseNumber, court: profile.court, closedDate: profile.closedDate || '',
-    causeOfAction: profile.causeOfAction, stage: profile.stage, attorney: profile.attorney || '',
-    ourPosition: profile.ourPosition || 'plaintiff', ourParties: partyText(profile, 'ourParties'),
-    opponentParties: partyText(profile, 'opponentParties'), notes: profile.notes || ''
-  });
+  const [draft, setDraft] = useState(() => makeDraft(profile));
   const activeCaseId = useRef(profile.caseId);
   activeCaseId.current = profile.caseId;
 
   useEffect(() => {
-    setDraft({
-      caseNumber: profile.caseNumber,
-      court: profile.court,
-      closedDate: profile.closedDate || '',
-      causeOfAction: profile.causeOfAction,
-      stage: profile.stage,
-      attorney: profile.attorney || '',
-      ourPosition: profile.ourPosition || 'plaintiff',
-      ourParties: partyText(profile, 'ourParties'),
-      opponentParties: partyText(profile, 'opponentParties'),
-      notes: profile.notes || ''
-    });
+    setDraft(makeDraft(profile));
     setEditMessage('');
   }, [profile.caseId, profile.updatedAt]);
 
   useEffect(() => {
     let active = true;
     setCopied(''); setItems([]); setError(false);
-    api.listDeadlines(profile.caseId).then((r) => { if (active) setItems(r.deadlines); }).catch(() => { if (active) setError(true); });
+    api.listDeadlines(profile.caseId).then((result) => { if (active) setItems(result.deadlines); }).catch(() => { if (active) setError(true); });
     return () => { active = false; };
   }, [profile.caseId]);
 
@@ -87,9 +87,14 @@ export const CaseInfoPanel: React.FC<{
   }, [extracting, onProfileUpdated, profile.caseId]);
 
   const saveProfile = async () => {
+    if (!draft.caseName.trim()) {
+      setEditMessage('案件名称不能为空');
+      return;
+    }
     setSaving(true); setEditMessage('');
     try {
       const result = await api.updateCaseProfile(profile.caseId, {
+        caseName: draft.caseName.trim(),
         caseNumber: draft.caseNumber.trim(), court: draft.court.trim(), causeOfAction: draft.causeOfAction.trim(),
         stage: draft.stage.trim() || profile.stage, attorney: draft.attorney.trim(),
         ourPosition: draft.ourPosition,
@@ -99,11 +104,13 @@ export const CaseInfoPanel: React.FC<{
         notes: draft.notes
       });
       onProfileUpdated(result.profile);
-      setEditMessage('已保存，并同步到案件目录的 _案件摘要.md');
+      setEditing(false);
+      setEditMessage('已保存，并同步到案件目录的 _案件摘要.md；原文件夹名称保持不变');
     } catch (err) {
       setEditMessage(`保存失败：${err instanceof Error ? err.message : String(err)}`);
     } finally { setSaving(false); }
   };
+
   const changeStatus = async (choice: CaseStatusChoice) => {
     setStatusSaving(true); setEditMessage('');
     try {
@@ -120,73 +127,111 @@ export const CaseInfoPanel: React.FC<{
     } finally { setStatusSaving(false); }
   };
 
-  const last = items.filter((d) => d.status === 'done').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-  const next = items.find((d) => d.status === 'pending' && d.eventDate);
+  const last = items.filter((deadline) => deadline.status === 'done').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+  const next = items.find((deadline) => deadline.status === 'pending' && deadline.eventDate);
+
   return (
-    <main className={embedded ? 'bg-stone-50 px-5 pb-4 pt-3' : 'flex-1 min-w-[380px] overflow-y-auto thin-scroll bg-stone-50 p-5'}>
-      <div className="max-w-3xl mx-auto space-y-4">
-        <section className="rounded-xl bg-white border border-slate-200 p-5">
-          <div className="flex flex-wrap items-start gap-3">
-            <div className="flex items-center gap-2">
-              <button onClick={onOpenFiling} className="rounded-md border border-[#e7c9d2] bg-white px-3 py-1.5 text-[11px] font-medium text-[#a61e3c] hover:bg-[#fdf5f7] cursor-pointer">金助理立案 / 继续办理</button>
+    <main className={embedded ? 'bg-[#f7f8fa] px-5 py-5' : 'flex-1 min-w-[380px] overflow-y-auto thin-scroll bg-[#f7f8fa] p-5'}>
+      <div className="mx-auto max-w-3xl space-y-4">
+        <section className="rounded-lg border border-slate-200 bg-white p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-[#17243a]">基本资料</h2>
+              <p className="mt-1 text-xs text-slate-400">默认查看；需要修改时再进入编辑</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" onClick={onOpenFiling} className="rounded-md border border-[#e7c9d2] bg-white px-3 py-2 text-xs font-medium text-[#a61e3c] hover:bg-[#fdf5f7] cursor-pointer">金助理立案 / 继续办理</button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (editing) {
+                    setDraft(makeDraft(profile));
+                    setEditMessage('');
+                    setEditing(false);
+                  } else {
+                    setEditing(true);
+                  }
+                }}
+                className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:border-[#a61e3c] hover:text-[#a61e3c] cursor-pointer"
+              >
+                {editing ? '取消编辑' : '编辑资料'}
+              </button>
             </div>
           </div>
-          <dl className="mt-4 grid grid-cols-2 gap-x-5 gap-y-3 text-xs">
+
+          <dl className="mt-5 grid grid-cols-1 gap-x-6 gap-y-4 text-[13px] sm:grid-cols-2">
             {[
               ['委托人', partyText(profile, 'ourParties')],
               ['对方当事人', partyText(profile, 'opponentParties')],
+              ['案号', profile.caseNumber],
+              ['案由', profile.causeOfAction],
               ['办理机关', profile.court],
-              ['结案时间', profile.closedDate]
+              ['承办人', profile.attorney || ''],
+              ['阶段', profile.stage],
+              ['结案时间', profile.closedDate || ''],
+              ['已入库材料', `${documentCount} 份`]
             ].map(([label, value]) => (
               <div key={label}>
-                <dt className="text-slate-500">{label}</dt>
+                <dt className="text-xs text-slate-400">{label}</dt>
                 <dd className="mt-1 whitespace-pre-wrap break-words font-medium text-slate-800">{value || '未填写'}</dd>
               </div>
             ))}
           </dl>
-          <details className="mt-4 border-t border-slate-100 pt-3">
-            <summary className="cursor-pointer text-xs font-medium text-slate-600">编辑案件资料与状态</summary>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <select aria-label="案件状态" value={profile.excluded ? 'excluded' : profile.workStatus || 'active'} disabled={statusSaving} onChange={(event) => void changeStatus(event.target.value as CaseStatusChoice)} className="select-control rounded-md border border-slate-300 bg-white pl-2.5 py-1.5 text-[11px] text-slate-700">
-                {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-              <button onClick={() => void saveProfile()} disabled={saving} className="flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:border-[#a61e3c] hover:text-[#a61e3c] disabled:opacity-50 cursor-pointer">
-                {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}保存并同步摘要
-              </button>
-              <button onClick={() => void runExtraction()} disabled={extracting} className="flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:border-[#a61e3c] hover:text-[#a61e3c] disabled:opacity-50 cursor-pointer">
-                {extracting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}{extracting ? '正在提取' : '从案卷更新概况'}
-              </button>
+
+          {editing && (
+            <div className="mt-6 border-t border-slate-100 pt-5">
+              <div className="flex flex-wrap items-center gap-2">
+                <select aria-label="案件状态" value={profile.excluded ? 'excluded' : profile.workStatus || 'active'} disabled={statusSaving} onChange={(event) => void changeStatus(event.target.value as CaseStatusChoice)} className="select-control rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-700">
+                  {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+                <button type="button" onClick={() => void saveProfile()} disabled={saving} className="brand-primary flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white disabled:opacity-50 cursor-pointer">
+                  {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}保存并同步摘要
+                </button>
+                <button type="button" onClick={() => void runExtraction()} disabled={extracting} className="flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:border-[#a61e3c] hover:text-[#a61e3c] disabled:opacity-50 cursor-pointer">
+                  {extracting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}{extracting ? '正在提取' : '从案卷更新概况'}
+                </button>
+              </div>
+
+              <div className="mt-5 grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">
+                <label className="sm:col-span-2"><span className="text-slate-500">案件真实名称</span><input aria-label="案件真实名称" className={INPUT_CLASS} value={draft.caseName} onChange={(event) => setDraft({ ...draft, caseName: event.target.value })} /></label>
+                <label><span className="text-slate-500">案号</span><input aria-label="案号" className={INPUT_CLASS} value={draft.caseNumber} onChange={(event) => setDraft({ ...draft, caseNumber: event.target.value })} placeholder="未填写" /></label>
+                <label><span className="text-slate-500">办理机关</span><input aria-label="办理机关" className={INPUT_CLASS} value={draft.court} onChange={(event) => setDraft({ ...draft, court: event.target.value })} placeholder="未填写" /></label>
+                <label><span className="text-slate-500">结案时间</span><input aria-label="结案时间" type="date" className={INPUT_CLASS} value={draft.closedDate} onChange={(event) => setDraft({ ...draft, closedDate: event.target.value })} /></label>
+                <label><span className="text-slate-500">案由</span><input aria-label="案由" className={INPUT_CLASS} value={draft.causeOfAction} onChange={(event) => setDraft({ ...draft, causeOfAction: event.target.value })} placeholder="未填写" /></label>
+                <label><span className="text-slate-500">阶段</span><input aria-label="阶段" className={INPUT_CLASS} value={draft.stage} onChange={(event) => setDraft({ ...draft, stage: event.target.value })} /></label>
+                <label><span className="text-slate-500">我方诉讼地位</span><select aria-label="我方诉讼地位" className={INPUT_CLASS} value={draft.ourPosition} onChange={(event) => setDraft({ ...draft, ourPosition: event.target.value as PartyPosition })}><option value="plaintiff">原告</option><option value="defendant">被告</option><option value="appellant">上诉人</option><option value="appellee">被上诉人</option><option value="third_party">第三人</option></select></label>
+                <label><span className="text-slate-500">承办人</span><input aria-label="承办人" className={INPUT_CLASS} value={draft.attorney} onChange={(event) => setDraft({ ...draft, attorney: event.target.value })} placeholder="未指定" /></label>
+              </div>
+              <div className="mt-4 space-y-3 text-xs">
+                <label className="block"><span className="text-slate-500">委托人（多人用顿号分隔）</span><input aria-label="委托人" className={INPUT_CLASS} value={draft.ourParties} onChange={(event) => setDraft({ ...draft, ourParties: event.target.value })} placeholder="未填写" /></label>
+                <label className="block"><span className="text-slate-500">对方当事人（多人用顿号分隔）</span><input aria-label="对方当事人" className={INPUT_CLASS} value={draft.opponentParties} onChange={(event) => setDraft({ ...draft, opponentParties: event.target.value })} placeholder="未填写" /></label>
+                <label className="block"><span className="text-slate-500">办案备注</span><textarea aria-label="办案备注" rows={3} className={INPUT_CLASS} value={draft.notes} onChange={(event) => setDraft({ ...draft, notes: event.target.value })} placeholder="补充核心案情、诉请要点或特别提示" /></label>
+                <div><span className="text-slate-500">本地案卷</span><div className="mt-1 break-all font-mono text-xs leading-5 text-slate-500">{rootPath}</div></div>
+              </div>
             </div>
-            {(editMessage || extractionMessage) && <div className="mt-3 space-y-1 rounded-md bg-stone-50 px-3 py-2 text-[11px] leading-5 text-slate-500">{editMessage && <p>{editMessage}</p>}{extractionMessage && <p>{extractionMessage}</p>}</div>}
-            <div className="grid grid-cols-2 gap-4 mt-5 text-xs">
-              <label><span className="text-slate-400">案号</span><input aria-label="案号" className={INPUT_CLASS} value={draft.caseNumber} onChange={(e) => setDraft({ ...draft, caseNumber: e.target.value })} placeholder="未填写" /></label>
-              <label><span className="text-slate-400">办理机关</span><input aria-label="办理机关" className={INPUT_CLASS} value={draft.court} onChange={(e) => setDraft({ ...draft, court: e.target.value })} placeholder="未填写" /></label>
-              <label><span className="text-slate-400">结案时间</span><input aria-label="结案时间" type="date" className={INPUT_CLASS} value={draft.closedDate} onChange={(e) => setDraft({ ...draft, closedDate: e.target.value })} /></label>
-              <label><span className="text-slate-400">案由</span><input aria-label="案由" className={INPUT_CLASS} value={draft.causeOfAction} onChange={(e) => setDraft({ ...draft, causeOfAction: e.target.value })} placeholder="未填写" /></label>
-              <label><span className="text-slate-400">阶段</span><input aria-label="阶段" className={INPUT_CLASS} value={draft.stage} onChange={(e) => setDraft({ ...draft, stage: e.target.value })} /></label>
-              <label><span className="text-slate-400">我方诉讼地位</span><select aria-label="我方诉讼地位" className={INPUT_CLASS} value={draft.ourPosition} onChange={(e) => setDraft({ ...draft, ourPosition: e.target.value as PartyPosition })}><option value="plaintiff">原告</option><option value="defendant">被告</option><option value="appellant">上诉人</option><option value="appellee">被上诉人</option><option value="third_party">第三人</option></select></label>
-              <label><span className="text-slate-400">承办人</span><input aria-label="承办人" className={INPUT_CLASS} value={draft.attorney} onChange={(e) => setDraft({ ...draft, attorney: e.target.value })} placeholder="未指定" /></label>
-              <label><span className="text-slate-400">材料数量</span><div className="mt-1 px-2 py-1.5 text-slate-800">{documentCount} 份已入库</div></label>
+          )}
+
+          {(editMessage || extractionMessage) && (
+            <div className="mt-4 space-y-1 rounded-md bg-stone-50 px-3 py-2 text-xs leading-5 text-slate-500">
+              {editMessage && <p role="status">{editMessage}</p>}
+              {extractionMessage && <p>{extractionMessage}</p>}
             </div>
-            <div className="mt-4 space-y-3 text-xs">
-            <label className="block"><span className="text-slate-400">委托人（多人用顿号分隔）</span><input aria-label="委托人" className={INPUT_CLASS} value={draft.ourParties} onChange={(e) => setDraft({ ...draft, ourParties: e.target.value })} placeholder="未填写" /></label>
-            <label className="block"><span className="text-slate-400">对方当事人（多人用顿号分隔）</span><input aria-label="对方当事人" className={INPUT_CLASS} value={draft.opponentParties} onChange={(e) => setDraft({ ...draft, opponentParties: e.target.value })} placeholder="未填写" /></label>
-            <label className="block"><span className="text-slate-400">办案备注</span><textarea aria-label="办案备注" rows={2} className={INPUT_CLASS} value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} placeholder="补充核心案情、诉请要点或特别提示" /></label>
-            <div><span className="text-slate-400">本地案卷</span><div className="mt-1 font-mono text-slate-600 break-all">{rootPath}</div></div>
+          )}
+        </section>
+
+        <section className="rounded-lg border border-slate-200 bg-white p-5 text-[13px] text-slate-700">
+          <h2 className="text-sm font-semibold text-[#17243a]">办案进展</h2>
+          {error ? <p className="mt-3 text-slate-500">节点读取失败，请在待办页刷新</p> : (
+            <div className="mt-3 space-y-2 leading-6">
+              <p><span className="text-slate-400">上次办结</span> · {last ? (last.result || `${last.title}（已办结）`) : '尚无已办结记录'}</p>
+              <p><span className="text-slate-400">待办节点</span> · {next ? `${next.eventDate} ${next.title}` : '暂无'}</p>
+              {last && <button type="button" className="text-xs font-medium text-[#9f1e3a] hover:underline cursor-pointer" onClick={async () => {
+                const content = [profile.caseName + '办理进展', last.result || `${last.title}（已完成）`, next && `下一步：${next.eventDate} ${next.title}`].filter(Boolean).join('\n');
+                try { await navigator.clipboard.writeText(content); setCopied('已复制'); } catch { setCopied(content); }
+              }}>复制客户进展说明</button>}
+              {copied && <p className="select-all whitespace-pre-line text-xs text-slate-500">{copied}</p>}
             </div>
-              <section className="rounded-xl border bg-white p-5 text-sm space-y-2">
-                <h2 className="font-semibold">办案进展</h2>
-                {error ? <p>节点读取失败，请在待办区刷新</p> : <>
-                  <p>上次办结 · {last ? (last.result || `${last.title}（已办结）`) : '尚无已办结记录'}</p>
-                  <p>待办节点 · {next ? next.eventDate + ' ' + next.title : '暂无'}</p>
-                  {last && <button className="text-xs underline" onClick={async () => {
-                    const content = [profile.caseName + '办理进展', last.result || `${last.title}（已完成）`, next && '下一步：' + next.eventDate + ' ' + next.title].filter(Boolean).join('\n');
-                    try { await navigator.clipboard.writeText(content); setCopied('已复制'); } catch { setCopied(content); }
-                  }}>复制客户进展说明</button>}
-                  {copied && <p className="select-all whitespace-pre-line text-xs">{copied}</p>}
-                </>}
-              </section>
-          </details>
+          )}
         </section>
       </div>
     </main>

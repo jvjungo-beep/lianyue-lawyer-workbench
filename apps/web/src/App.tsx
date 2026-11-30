@@ -24,6 +24,7 @@ import { CaseInfoPanel } from './components/CaseInfoPanel';
 import { CaseLogPanel } from './components/CaseLogPanel';
 import { CaseCommandBar } from './components/CaseCommandBar';
 import { CaseNameHeader } from './components/CaseNameHeader';
+import { CASE_WORKSPACE_TABS, DEFAULT_CASE_TAB, type CaseWorkspaceTab } from './caseWorkspace';
 import {
   resolveDroppedFileRefs,
   sameExternalRef,
@@ -33,7 +34,7 @@ import {
 
 export const App: React.FC = () => {
   const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks'>('today');
-  const [caseTab, setCaseTab] = useState<'assistant' | 'deadlines' | 'info' | 'logs'>('info');
+  const [caseTab, setCaseTab] = useState<CaseWorkspaceTab>(DEFAULT_CASE_TAB);
   const [focusDeadlineId, setFocusDeadlineId] = useState<string>();
   const [deadlineCommandRequest, setDeadlineCommandRequest] = useState<{ text: string; nonce: number }>();
   const [settings, setSettings] = useState<RuntimeSettingsPublic | null>(null);
@@ -117,10 +118,12 @@ export const App: React.FC = () => {
   const loadCaseDetail = useCallback(
     async (
       caseId: string,
-      options?: { deadlineId?: string; focusDocId?: string; focusInbox?: boolean; tab?: 'assistant' | 'deadlines' | 'info' | 'logs' }
+      options?: { deadlineId?: string; focusDocId?: string; focusInbox?: boolean; tab?: CaseWorkspaceTab }
     ) => {
       const [detail, chat] = await Promise.all([api.getCase(caseId), api.listMessages(caseId)]);
       setDeadlineCommandRequest(undefined);
+      externalRefsRef.current = [];
+      setExternalRefs([]);
       setFocusDeadlineId(options?.deadlineId);
       setCurrentCaseId(caseId);
       setCurrentProfile(detail.profile);
@@ -129,7 +132,7 @@ export const App: React.FC = () => {
       setMessages(chat.messages);
       setModifiedDocId(null);
       setViewMode('case');
-      setCaseTab(options?.tab || (options?.focusDocId || options?.focusInbox ? 'assistant' : 'info'));
+      setCaseTab(options?.tab || DEFAULT_CASE_TAB);
       const inboxDoc = options?.focusInbox
         ? detail.documents.find((doc) => doc.folderPath.startsWith('06_') || doc.needsReview)
         : undefined;
@@ -147,16 +150,6 @@ export const App: React.FC = () => {
     },
     []
   );
-
-  useEffect(() => {
-    if (viewMode !== 'case' || !currentCaseId) return;
-    const timer = window.setTimeout(() => {
-      const section = document.getElementById(`case-${caseTab}`);
-      if (section instanceof HTMLDetailsElement) section.open = true;
-      section?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 80);
-    return () => window.clearTimeout(timer);
-  }, [caseTab, currentCaseId, viewMode]);
 
   // Initial load: land on Overview page (so user sees all cases & global intake immediately)
   useEffect(() => {
@@ -406,18 +399,12 @@ export const App: React.FC = () => {
 
   const handleCaseCommand = async (text: string, options?: { referencedDocIds?: string[] }) => {
     if (!currentCaseId) return;
-    const expandSection = (id: string) => {
-      const el = document.getElementById(id);
-      if (el instanceof HTMLDetailsElement) el.open = true;
-      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    };
     try {
       const route = await api.routeCaseCommand(currentCaseId, text);
       notify(route.reason);
       if (route.kind === 'deadline') {
         setCaseTab('deadlines');
         setDeadlineCommandRequest({ text, nonce: Date.now() });
-        expandSection('case-deadlines');
         return;
       }
       if (route.kind === 'artifact') {
@@ -438,13 +425,11 @@ export const App: React.FC = () => {
         }
         setActiveSkillId('case-qa');
         setCaseTab('assistant');
-        expandSection('case-assistant');
         await handleSendChat(text, selectedDocId ? [selectedDocId] : [], 'case-qa');
         return;
       }
       setActiveSkillId(route.skillId || 'case-qa');
       setCaseTab('assistant');
-      expandSection('case-assistant');
       const refs = options?.referencedDocIds?.length
         ? options.referencedDocIds
         : route.skillId === 'doc-deep-read' && selectedDocId
@@ -607,39 +592,91 @@ export const App: React.FC = () => {
             }
           />
 
-          <div className="flex-1 flex flex-col min-w-0 min-h-0">
-            <CaseNameHeader
-              profile={currentProfile}
-              onUpdated={(profile) => {
-                setCurrentProfile(profile);
-                refreshCasesList().catch(() => {});
-              }}
-              onNotify={notify}
-            />
-            <div className="h-10 shrink-0 px-3 bg-white border-b border-slate-200 flex items-center gap-1" aria-label="案件工作页定位">
-              {([
-                ['info', '案件详情'],
-                ['logs', '办案日志'],
-                ['deadlines', '待办'],
-                ['assistant', 'AI 协作']
-              ] as const).map(([key, label]) => (
+          <div className="flex min-w-0 min-h-0 flex-1 flex-col bg-white">
+            <CaseNameHeader profile={currentProfile} />
+            <div className="flex h-12 shrink-0 items-stretch gap-1 border-b border-slate-200 bg-white px-4" role="tablist" aria-label="案件工作区">
+              {CASE_WORKSPACE_TABS.map(({ id, label }) => (
                 <button
-                  key={key}
-                  onClick={() => {
-                    setCaseTab(key);
-                    const section = document.getElementById(`case-${key}`);
-                    if (section instanceof HTMLDetailsElement) section.open = true;
-                    section?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                  }}
-                  className={`shrink-0 whitespace-nowrap rounded px-3 py-1.5 text-xs cursor-pointer ${caseTab === key ? 'bg-[#f9edf0] font-medium text-[#9f1e3a]' : 'text-slate-500 hover:bg-slate-50'}`}
+                  key={id}
+                  id={`case-tab-${id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={caseTab === id}
+                  aria-controls={`case-panel-${id}`}
+                  onClick={() => setCaseTab(id)}
+                  className={`relative shrink-0 whitespace-nowrap border-b-2 px-4 text-[13px] cursor-pointer ${
+                    caseTab === id
+                      ? 'border-[#a61e3c] font-semibold text-[#9f1e3a]'
+                      : 'border-transparent text-slate-500 hover:bg-slate-50 hover:text-slate-800'
+                  }`}
                 >
                   {label}
                 </button>
               ))}
             </div>
-            <div className="flex-1 min-h-0 overflow-y-auto thin-scroll">
-              <details key={`info-${currentCaseId}`} open id="case-info" className="scroll-mt-5 bg-white">
-                <summary className="cursor-pointer px-5 py-3 text-[13px] font-semibold text-[#17243a]">案件详情</summary>
+
+            <div className="min-h-0 flex-1 overflow-hidden">
+              <section
+                id="case-panel-assistant"
+                role="tabpanel"
+                aria-labelledby="case-tab-assistant"
+                className={caseTab === 'assistant' ? 'flex h-full min-h-0 flex-col' : 'hidden'}
+              >
+                <ChatWorkspace
+                  templateKey={currentProfile.templateKey}
+                  messages={messages}
+                  skills={skills}
+                  uploading={uploading}
+                  uploadStatusText={uploadStatusText}
+                  streamingText={streamingText}
+                  streamingStatus={streamingStatus}
+                  streamingTools={streamingTools}
+                  isStreaming={isStreaming}
+                  onReferenceFiles={addExternalRefs}
+                  onRemoveIngestedDocuments={handleRemoveIngestedDocuments}
+                  onConfirmProposal={handleConfirmProposal}
+                  onRevertBatch={handleRevertBatch}
+                  onJumpCitation={handleJumpCitation}
+                />
+                <CaseCommandBar
+                  caseId={currentCaseId}
+                  onCommand={handleCaseCommand}
+                  selectedDoc={selectedDoc}
+                  externalRefs={externalRefs}
+                  onReferenceFiles={addExternalRefs}
+                  onRemoveExternalRef={removeExternalRef}
+                  messageCount={messages.length}
+                  onClearChat={async () => {
+                    await api.clearMessages(currentCaseId);
+                    setMessages([]);
+                  }}
+                />
+              </section>
+
+              <section
+                id="case-panel-deadlines"
+                role="tabpanel"
+                aria-labelledby="case-tab-deadlines"
+                className={caseTab === 'deadlines' ? 'h-full overflow-y-auto thin-scroll bg-[#f7f8fa]' : 'hidden'}
+              >
+                <DeadlinesPanel key={currentCaseId} embedded focusId={focusDeadlineId} onOpenSource={handleJumpCitation} caseId={currentCaseId} onNotify={notify} commandRequest={deadlineCommandRequest} />
+              </section>
+
+              <section
+                id="case-panel-logs"
+                role="tabpanel"
+                aria-labelledby="case-tab-logs"
+                className={caseTab === 'logs' ? 'h-full overflow-y-auto thin-scroll bg-[#f7f8fa] py-5' : 'hidden'}
+              >
+                <CaseLogPanel key={currentCaseId} caseId={currentCaseId} />
+              </section>
+
+              <section
+                id="case-panel-info"
+                role="tabpanel"
+                aria-labelledby="case-tab-info"
+                className={caseTab === 'info' ? 'h-full overflow-y-auto thin-scroll bg-[#f7f8fa]' : 'hidden'}
+              >
                 <CaseInfoPanel
                   key={currentCaseId}
                   embedded
@@ -665,64 +702,8 @@ export const App: React.FC = () => {
                     notify(excluded ? '已生成 _并非案件项目.md，资料包未删除' : '已恢复为案件项目并移除标识文件');
                   }}
                 />
-              </details>
-              <details key={currentCaseId} id="case-logs" className="scroll-mt-5 border-y border-slate-200 bg-white">
-                <summary className="cursor-pointer px-5 py-4 text-[13px] font-semibold text-[#17243a]">办案日志</summary>
-                <CaseLogPanel caseId={currentCaseId} />
-              </details>
-              <section id="case-deadlines" className="scroll-mt-5">
-                <DeadlinesPanel key={currentCaseId} embedded focusId={focusDeadlineId} onOpenSource={handleJumpCitation} caseId={currentCaseId} onNotify={notify} commandRequest={deadlineCommandRequest} />
               </section>
-              <details id="case-assistant" className="scroll-mt-5 border-t border-slate-200 bg-white">
-                <summary className="cursor-pointer px-5 py-4 text-[13px] font-semibold text-[#17243a]">
-                  AI 协作 <span className="ml-2 text-[11px] font-normal text-slate-400">展开查看对话、材料归档与 AI 建议</span>
-                </summary>
-                <div className="flex h-[560px] min-h-[380px] border-t border-slate-200">
-                  <ChatWorkspace
-                    caseId={currentCaseId}
-                    templateKey={currentProfile.templateKey}
-                    messages={messages}
-                    skills={skills}
-                    activeSkillId={activeSkillId}
-                    selectedDoc={selectedDoc}
-                    uploading={uploading}
-                    uploadStatusText={uploadStatusText}
-                    streamingText={streamingText}
-                    streamingStatus={streamingStatus}
-                    streamingTools={streamingTools}
-                    isStreaming={isStreaming}
-                    hideComposer
-                    onChangeSkill={(id) => setActiveSkillId(id)}
-                    onToggleSkill={async (id, enabled) => {
-                      const res = await api.toggleSkill(id, enabled);
-                      setSkills(res.skills);
-                    }}
-                    onUploadFiles={handleUploadFiles}
-                    onReferenceFiles={addExternalRefs}
-                    onRemoveIngestedDocuments={handleRemoveIngestedDocuments}
-                    externalRefs={externalRefs}
-                    onRemoveExternalRef={removeExternalRef}
-                    onConfirmProposal={handleConfirmProposal}
-                    onRevertBatch={handleRevertBatch}
-                    onSendChat={handleSendChat}
-                    onClearChat={async () => {
-                      await api.clearMessages(currentCaseId);
-                      setMessages([]);
-                    }}
-                    onJumpCitation={handleJumpCitation}
-                  />
-                </div>
-              </details>
             </div>
-            <CaseCommandBar
-              onCommand={handleCaseCommand}
-              placement="bottom"
-              selectedDoc={selectedDoc}
-              onUploadFiles={async (files) => handleUploadFiles(files, { autoApply: true, forceMineru: false })}
-              externalRefs={externalRefs}
-              onReferenceFiles={addExternalRefs}
-              onRemoveExternalRef={removeExternalRef}
-            />
           </div>
 
           {showPreview && (

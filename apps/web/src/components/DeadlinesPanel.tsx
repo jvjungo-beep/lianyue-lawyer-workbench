@@ -159,7 +159,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">节点台账</h2>
-            <p className="text-[11px] text-slate-500 mt-0.5">在页面底部统一输入框直接说出事项与明确日期，即可在此确认写入</p>
+            <p className="text-xs text-slate-500 mt-0.5">到「办案」页说出事项与明确日期，即可回到这里确认写入</p>
           </div>
           <button onClick={() => void load()} title="刷新节点" className="p-2 rounded border border-slate-200 bg-white cursor-pointer">
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -358,7 +358,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
         {!loading && !refreshError && deadlines.length === 0 && (
           <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-400 space-y-1.5">
             <CalendarClock className="mx-auto w-6 h-6 text-slate-300" />
-            <div>本案还没有节点。直接在页面底部说出事项和明确日期即可生成节点。</div>
+            <div>本案还没有节点。可到「办案」页说出事项和明确日期，再生成节点候选。</div>
           </div>
         )}
       </div>
