@@ -124,3 +124,21 @@ jobs:
               gh release create "$tag" --title "$title" --notes "$notes"
             fi
           done
+
+      # 一次性撤回：v0.54 标签删除后同步移除其残留的公开 Release。
+      # 仅当标签确实不存在时才执行，失败不阻断其它版本的发布。
+      - name: Delete withdrawn v0.54 release (tag already removed)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify refs/tags/v0.54 >/dev/null 2>&1; then
+            echo "v0.54 tag still exists; keep the release"
+            exit 0
+          fi
+          if gh release view v0.54 >/dev/null 2>&1; then
+            echo "Deleting withdrawn v0.54 release..."
+            gh release delete v0.54 --yes >/dev/null 2>&1 || echo "Warning: could not delete v0.54 release"
+          else
+            echo "No v0.54 release to delete"
+          fi
