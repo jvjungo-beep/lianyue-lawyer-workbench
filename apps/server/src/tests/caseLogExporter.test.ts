@@ -8,7 +8,7 @@ import { strFromU8, unzipSync } from 'fflate';
 const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-work-log-export-'));
 process.env.CASE_STORAGE_ROOT = storage;
 const { runtimeConfig } = await import('../config.js');
-const { closeDb, saveCaseRow } = await import('../db.js');
+const { closeDb, getDb, saveCaseRow } = await import('../db.js');
 const { addCaseLog } = await import('../caseLogService.js');
 const { buildWorkLogDocx, exportCaseWorkLogs, WORK_LOG_EXPORT_FOLDER } = await import('../caseLogExporter.js');
 
@@ -43,8 +43,8 @@ function seedCase(id = 'case-a'): string {
   return rootPath;
 }
 
-function addLog(operationId: string, date: string, content: string): void {
-  addCaseLog('case-a', { date, content, operationId });
+function addLog(operationId: string, date: string, content: string, authorId?: string): void {
+  addCaseLog('case-a', { date, content, operationId, authorId });
 }
 
 function documentXml(buffer: Buffer): { document: string; allText: string } {
@@ -68,13 +68,19 @@ test('客户 Word 只含日期和全文，同日合并、时间正序且不带�
   assert.match(document, /w:tblHeader/);
   assert.match(document, /w:gridCol w:w="2200"/);
   assert.match(document, /w:gridCol w:w="7438"/);
+  assert.match(document, /w:hint="eastAsia"/);
 });
 
 test('一键导出登记 Word 和 JPG，作者不进入客户文件且部分失败如实返回', async () => {
   const rootPath = seedCase();
-  addLog('later', '2026-11-30', '整理庭审提纲。');
-  addLog('first-a', '2026-11-20', '接待委托人并核对交易经过。');
-  addLog('first-b', '2026-11-20', '补充证据清单。');
+  const now = new Date().toISOString();
+  for (const [id, name] of [['lawyer-a', '张律师'], ['lawyer-b', '李律师']] as const) {
+    getDb().prepare(`INSERT INTO lawyers (id, name, phone, title, is_default, sort_order, created_at, updated_at)
+      VALUES (?, ?, '', '律师', 0, 0, ?, ?)`).run(id, name, now, now);
+  }
+  addLog('later', '2026-11-30', '整理庭审提纲。', 'lawyer-a');
+  addLog('first-a', '2026-11-20', '接待委托人并核对交易经过。', 'lawyer-a');
+  addLog('first-b', '2026-11-20', '补充证据清单。', 'lawyer-b');
   const result = await exportCaseWorkLogs({
     caseId: 'case-a',
     caseName: '虚构买卖合同纠纷',
@@ -91,6 +97,7 @@ test('一键导出登记 Word 和 JPG，作者不进入客户文件且部分失�
   assert.ok(!allText.includes('authorId'));
   assert.ok(!allText.includes('authorName'));
   assert.ok(!allText.includes('张律师'));
+  assert.ok(!allText.includes('李律师'));
   assert.ok(fs.existsSync(path.join(rootPath, result.timelineDocument!.relPath)));
 
   const failed = await exportCaseWorkLogs({

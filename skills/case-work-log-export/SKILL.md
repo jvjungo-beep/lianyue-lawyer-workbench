@@ -12,7 +12,9 @@ placeholder: 导出本案工作日志，生成客户版 Word 和 JPG 时间轴..
 
 ## 调用方式
 
-在当前案件 ID 已明确时运行：
+在工作台 Agent 已挂载法律 MCP 时，直接调用 `export_case_work_logs`；`caseId` 缺省使用当前案件。不得让模型自行编写工作事实或另外生成一份不同版式的文档。
+
+作为本机命令行备用方式，在当前案件 ID 已明确时运行：
 
 ```bash
 node skills/case-work-log-export/scripts/export-work-logs.mjs <caseId>

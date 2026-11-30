@@ -10,6 +10,7 @@ async function callLocalApi(path: string, init?: RequestInit): Promise<unknown> 
     ...init,
     headers: {
       'Content-Type': 'application/json',
+      'X-Litigation-Workbench': '1',
       ...(init?.headers || {})
     }
   });
@@ -166,6 +167,24 @@ server.tool(
     const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/export/evidence-list`, {
       method: 'POST',
       body: JSON.stringify({ title, entries })
+    });
+    return {
+      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
+    };
+  }
+);
+
+server.tool(
+  'export_case_work_logs',
+  '将当前案件已经保存的业务工作日志导出为客户版 Word 两列表格和带连越标识的 JPG 时间轴；不包含作者、OCR、AI 或文件操作记录',
+  {
+    caseId: z.string().optional().describe('案件ID，默认使用当前打开的案件')
+  },
+  async ({ caseId }) => {
+    const cid = resolveCaseId(caseId);
+    const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/logs/export`, {
+      method: 'POST',
+      body: JSON.stringify({})
     });
     return {
       content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]

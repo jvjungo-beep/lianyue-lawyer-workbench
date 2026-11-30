@@ -30,8 +30,8 @@ export const WORK_LOG_EXPORT_FOLDER = '05_办案工作底稿/02_客户工作日�
 const TABLE_WIDTH = 9638;
 const DATE_WIDTH = 2200;
 const CONTENT_WIDTH = TABLE_WIDTH - DATE_WIDTH;
-const BODY_FONT = { ascii: 'Arial Unicode MS', hAnsi: 'Arial Unicode MS', eastAsia: 'Arial Unicode MS', hint: 'eastAsia' };
-const TITLE_FONT = { ascii: 'Arial Unicode MS', hAnsi: 'Arial Unicode MS', eastAsia: 'Arial Unicode MS', hint: 'eastAsia' };
+const BODY_FONT = { ascii: 'SimSun', hAnsi: 'SimSun', eastAsia: 'SimSun', hint: 'eastAsia' };
+const TITLE_FONT = { ascii: 'SimHei', hAnsi: 'SimHei', eastAsia: 'SimHei', hint: 'eastAsia' };
 const RUN_LANGUAGE = { value: 'zh-CN', eastAsia: 'zh-CN' };
 
 interface ClientWorkLogEntry {

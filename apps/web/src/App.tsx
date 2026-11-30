@@ -400,6 +400,17 @@ export const App: React.FC = () => {
   const handleCaseCommand = async (text: string, options?: { referencedDocIds?: string[] }) => {
     if (!currentCaseId) return;
     try {
+      if (/导出|生成|制作/.test(text) && /工作日志|办案日志|工作时间轴/.test(text)) {
+        const result = await api.exportCaseWorkLogs(currentCaseId);
+        const docsRes = await api.listDocuments(currentCaseId);
+        setDocuments(docsRes.documents);
+        setCaseTab('logs');
+        setSelectedDocId(result.wordDocument.id);
+        setPreviewPage(1);
+        setShowPreview(true);
+        notify(result.warning || `已导出 ${result.entryCount} 条工作记录，Word 和 JPG 已保存到本案「客户工作日志」目录`);
+        return;
+      }
       const route = await api.routeCaseCommand(currentCaseId, text);
       notify(route.reason);
       if (route.kind === 'deadline') {
