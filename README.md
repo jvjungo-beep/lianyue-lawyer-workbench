@@ -4,11 +4,12 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.47`**（本地已提交，远端同步待发布）· 累计迭代：**47 个版本**（`v0.1` → `v0.47`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前版本：**`v0.48`**（正式 3090 已部署；公开推送前完成历史匿名化）· 累计迭代：**48 个版本**（`v0.1` → `v0.48`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
-| `v0.47` | 2026-11-29 | 三步立案向导：勾选律师一键生成委托手续（职务模板扩展+归档进骨架01_委托合同与授权委托书+位置可选）、金助理一键立案（准备单+台账闸门+真实冲突检索/查重+托管浏览器自动登录CDP复用）；既有案件只读联调（已脱敏）；84+3测试 | [HANDOVER_v0.47.md](docs/handover/HANDOVER_v0.47.md) |
+| `v0.48` | 2026-11-30 | 金助理立案稳定性修复：结构化准备单、精确金额、断点恢复、唯一私有台账、关联回执及未执行恢复；92+7 测试、八类隔离场景通过，虚构测试项目真实保存并提交立案申请，独立回查为审批中 | [HANDOVER_v0.48.md](docs/handover/HANDOVER_v0.48.md) |
+| `v0.47` | 2026-11-29 | 三步立案向导：勾选律师一键生成委托手续（职务模板扩展+归档进骨架01_委托合同与授权委托书+位置可选）、金助理立案准备单（本地台账+真实冲突检索/查重+托管浏览器自动登录CDP复用）；既有案件只读联调至草稿，未正式提交新案；84+3测试 | [HANDOVER_v0.47.md](docs/handover/HANDOVER_v0.47.md) |
 | `v0.46` | 2026-11-29 | 根治状态切换物理挪动案卷目录（坚果云红线）：状态纯标签化（数据库+描述文件），全仓穷举核查无同类行为；942案盘点无一被挪 | [HANDOVER_v0.46.md](docs/handover/HANDOVER_v0.46.md) |
 | [**v0.45**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.45) | 2026-11-29 | 根治FD过载`spawn EBADF`修复访达打开、免填办结重启生效、左栏PDF增量MinerU转MD含日志、总控Excel/JSON开庭与保全排期同步 | [HANDOVER_v0.45.md](docs/handover/HANDOVER_v0.45.md) |
 | [**v0.44**](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases/tag/v0.44) | 2026-11-29 | 7项Bug修复：首页重扫清理失效目录、修复下拉与单人承办人输入筛选、新增准备立案、免填办结、Word字体置左、去保全框与成果栏 | [HANDOVER_v0.44.md](docs/handover/HANDOVER_v0.44.md) |
