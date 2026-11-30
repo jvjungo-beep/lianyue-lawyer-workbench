@@ -230,11 +230,15 @@ export async function createApp() {
   app.get('/api/wechat/status', async () => getWechatStatus());
   app.get('/api/wechat/qrcode.png', async (_req, reply) => {
     const status = getWechatStatus();
-    if (!status.qrcode) {
+    // 官方协议：qrcode 只是 get_qrcode_status 的轮询 token，展示给用户扫的是
+    // qrcode_img_content（微信 liteapp 链接）。把 token 画成码只会扫出一串字符。
+    const content = status.qrcodeImgContent || status.qrcode;
+    if (!content) {
       reply.code(404).send({ error: '当前没有待扫描的二维码' });
       return;
     }
-    const buffer = await QRCode.toBuffer(status.qrcode, { width: 240, margin: 1 });
+    const buffer = await QRCode.toBuffer(content, { width: 240, margin: 1 });
+    reply.header('Cache-Control', 'no-store, no-cache, must-revalidate');
     reply.type('image/png').send(buffer);
   });
   app.post('/api/wechat/qrcode', async () => requestWechatBind());

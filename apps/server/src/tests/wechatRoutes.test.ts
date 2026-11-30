@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import QRCode from 'qrcode';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,7 @@ process.env.WECHAT_CHANNEL_DATA_ROOT = path.join(root, 'private');
 
 const { createApp } = await import('../index.js');
 const { closeAllCaseWatchers } = await import('../caseManager.js');
+const { readState, writeState } = await import('../wechatChannel/store.js');
 const app = await createApp();
 
 after(async () => {
@@ -65,6 +67,33 @@ test('解绑与验证码端点可用，且解绑不会丢失配置', async () =>
 test('无待扫描二维码时 qrcode.png 返回 404，不生成空图片', async () => {
   const res = await app.inject({ method: 'GET', url: '/api/wechat/qrcode.png' });
   assert.equal(res.statusCode, 404);
+});
+
+test('qrcode.png 用 qrcodeImgContent（liteapp 链接）生成，而不是轮询 token', async () => {
+  const state = readState();
+  state.pendingQrcode = {
+    qrcode: 'poll-token-abc123',
+    qrcodeImgContent: 'https://liteapp.weixin.qq.com/q/TEST?qrcode=poll-token-abc123&bot_type=3',
+    expiresAt: Date.now() + 60_000
+  };
+  writeState(state);
+
+  const res = await app.inject({ method: 'GET', url: '/api/wechat/qrcode.png' });
+  assert.equal(res.statusCode, 200);
+  assert.match(String(res.headers['content-type']), /image\/png/);
+  assert.equal(String(res.headers['cache-control']), 'no-store, no-cache, must-revalidate');
+
+  const expected = await QRCode.toBuffer(state.pendingQrcode.qrcodeImgContent, {
+    width: 240,
+    margin: 1
+  });
+  const wrong = await QRCode.toBuffer(state.pendingQrcode.qrcode, { width: 240, margin: 1 });
+  assert.deepEqual(res.rawPayload, expected);
+  assert.notDeepEqual(res.rawPayload, wrong);
+
+  const cleaned = readState();
+  cleaned.pendingQrcode = null;
+  writeState(cleaned);
 });
 
 test('POST /api/wechat/test 未绑定时给出明确提示', async () => {

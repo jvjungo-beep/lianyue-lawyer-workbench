@@ -199,7 +199,7 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
       {showQrcode && (
         <div className="flex flex-wrap items-start gap-4 rounded-md border border-slate-200 bg-white p-3">
           <img
-            src={`/api/wechat/qrcode.png?v=${status?.qrcodeExpiresAt || 0}`}
+            src={`/api/wechat/qrcode.png?v=${status?.qrcodeExpiresAt || 0}&src=imgcontent`}
             alt="微信助理绑定二维码"
             className="h-40 w-40 rounded border border-slate-200 bg-white"
           />

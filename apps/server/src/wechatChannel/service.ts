@@ -94,6 +94,20 @@ export function startWechatChannel(): void {
   if (!state.credentials) {
     stateKind = 'unbound';
     detail = '尚未绑定微信';
+    // 进程重启后二维码仍在，但扫码轮询是内存态：恢复轮询，否则用户扫了也不会完成绑定。
+    const pending = state.pendingQrcode;
+    if (pending && pending.expiresAt > Date.now()) {
+      stateKind = 'qr_pending';
+      detail = '等待微信扫码（已恢复扫码轮询）';
+      bindAbort?.abort();
+      const controller = new AbortController();
+      bindAbort = controller;
+      void bindLoop(controller.signal);
+    } else if (pending) {
+      const next = readState();
+      next.pendingQrcode = null;
+      writeState(next);
+    }
     return;
   }
   startLoop();
@@ -243,9 +257,8 @@ export async function requestWechatBind(): Promise<{ ok: boolean; message: strin
   const state = readState();
   if (!state.config.enabled) return { ok: false, message: '请先在卡片里启用「微信助理」开关' };
   if (state.credentials) return { ok: false, message: '已绑定，如需更换请先解绑' };
-  if (state.pendingQrcode && state.pendingQrcode.expiresAt > Date.now()) {
-    return { ok: true, message: '已有二维码，请用手机微信扫一扫并确认授权' };
-  }
+  // 每次点击都取新码：旧的 pending 可能是按旧逻辑（轮询 token）画出来的，
+  // 重新取码才能确保前端拿到用 qrcodeImgContent 生成的二维码。
   try {
     const qr = await requestQrCode();
     const next = readState();
