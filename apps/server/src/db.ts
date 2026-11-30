@@ -206,6 +206,42 @@ export function getDb(): DatabaseSync {
     );
   `);
 
+  // Case registrations can be removed by directory reconciliation. Preserve the
+  // log's original case ID and display name independently of that registration.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS daily_case_log_batches (
+      id TEXT PRIMARY KEY,
+      operation_id TEXT NOT NULL UNIQUE,
+      log_date TEXT NOT NULL,
+      original_text TEXT NOT NULL,
+      mode TEXT NOT NULL CHECK (mode IN ('model', 'manual')),
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS daily_case_log_items (
+      id TEXT PRIMARY KEY,
+      batch_id TEXT NOT NULL REFERENCES daily_case_log_batches(id),
+      position INTEGER NOT NULL,
+      content TEXT NOT NULL,
+      candidates_json TEXT NOT NULL,
+      UNIQUE (batch_id, position)
+    );
+    CREATE TABLE IF NOT EXISTS case_logs (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL,
+      case_name TEXT NOT NULL,
+      log_date TEXT NOT NULL,
+      content TEXT NOT NULL,
+      source TEXT NOT NULL CHECK (source IN ('manual', 'daily')),
+      operation_id TEXT UNIQUE,
+      daily_item_id TEXT UNIQUE REFERENCES daily_case_log_items(id),
+      created_at TEXT NOT NULL,
+      CHECK ((source = 'manual' AND operation_id IS NOT NULL AND daily_item_id IS NULL)
+          OR (source = 'daily' AND operation_id IS NULL AND daily_item_id IS NOT NULL))
+    );
+    CREATE INDEX IF NOT EXISTS idx_case_logs_case_date ON case_logs(case_id, log_date DESC, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_case_logs_date ON case_logs(log_date DESC, created_at DESC);
+  `);
+
   dbInstance = db;
   return db;
 }

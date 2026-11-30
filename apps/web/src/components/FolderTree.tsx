@@ -82,18 +82,12 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   const [creatingUnder, setCreatingUnder] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingBusy, setCreatingBusy] = useState(false);
-  const [ocrOpen, setOcrOpen] = useState(false);
-  const [ocrPendingCount, setOcrPendingCount] = useState<number>(0);
+  const [folderSelection, setFolderSelection] = useState<{ caseId: string; relPath: string } | null>(null);
+  const [ocrScope, setOcrScope] = useState<{ caseId: string; relPath: string } | null>(null);
   const [error, setError] = useState('');
-
-  const refreshOcrCount = useCallback(async () => {
-    try {
-      const ocr = await api.getCaseOcrStatus(caseId);
-      setOcrPendingCount(ocr.pendingCount);
-    } catch {
-      setOcrPendingCount(0);
-    }
-  }, [caseId]);
+  const selectedFolder = folderSelection?.caseId === caseId ? folderSelection.relPath : null;
+  const activeOcrFolder = ocrScope?.caseId === caseId ? ocrScope.relPath : null;
+  const canOpenOcr = selectedFolder && selectedFolder.split('/')[0].toLowerCase() !== 'ocr_markdown';
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -106,13 +100,17 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         result.files.forEach((node) => next.add(node.relPath));
         return next;
       });
-      void refreshOcrCount();
     } catch (err) {
       setError(`真实目录读取失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setLoading(false);
     }
-  }, [caseId, refreshOcrCount]);
+  }, [caseId]);
+
+  useEffect(() => {
+    setFolderSelection(null);
+    setOcrScope(null);
+  }, [caseId, rootPath]);
 
   useEffect(() => {
     setCreatingUnder(null);
@@ -201,7 +199,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   const renderNodes = (nodes: CaseFileNode[], depth = 0): React.ReactNode => nodes.map((node) => {
     const isOpen = Boolean(search.trim()) || expanded.has(node.relPath);
     const isDirectory = node.kind === 'directory';
-    const isActive = Boolean(node.docId && node.docId === selectedDocId);
+    const isActive = isDirectory ? node.relPath === selectedFolder : !selectedFolder && Boolean(node.docId && node.docId === selectedDocId);
     const isInbox = node.relPath.startsWith(INBOX_FOLDER_PATH);
     return (
       <div key={node.relPath}>
@@ -229,8 +227,25 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         >
           {isDirectory ? (
             <>
-              <button onClick={() => toggle(node.relPath)} className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer" title={`${node.relPath}（可拖入文件）`}>
-                {isOpen ? <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" /> : <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" />}
+              <button
+                type="button"
+                onClick={() => toggle(node.relPath)}
+                aria-expanded={isOpen}
+                aria-label={`${isOpen ? '折叠' : '展开'} ${node.name}`}
+                className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-white cursor-pointer"
+              >
+                {isOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFolderSelection({ caseId, relPath: node.relPath });
+                  if (!isOpen) toggle(node.relPath);
+                }}
+                aria-pressed={isActive}
+                className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
+                title={`${node.relPath}（可拖入文件）`}
+              >
                 {isOpen ? <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#8795a8]" /> : <Folder className="h-3.5 w-3.5 shrink-0 text-[#8795a8]" />}
                 <span className="truncate text-[11px] font-medium">{node.name}</span>
                 {dragOverFolder === node.relPath && <span className="ml-auto shrink-0 rounded-sm bg-[#b42343] px-1.5 py-0.5 text-[9px] text-white">松手存入</span>}
@@ -266,11 +281,12 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
             <>
               <button
                 disabled={Boolean(registeringPath)}
-                onClick={() => node.docId
-                  ? onSelectDoc(node.docId)
-                  : PREVIEWABLE_EXTENSIONS.has(node.ext || '')
-                    ? void registerAndPreview(node.relPath)
-                    : void openLocal(node.relPath)}
+                onClick={() => {
+                  setFolderSelection(null);
+                  if (node.docId) onSelectDoc(node.docId);
+                  else if (PREVIEWABLE_EXTENSIONS.has(node.ext || '')) void registerAndPreview(node.relPath);
+                  else void openLocal(node.relPath);
+                }}
                 className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer disabled:cursor-wait disabled:opacity-60"
                 title={registeringPath === node.relPath ? '正在生成预览，请稍候' : `${node.relPath}${node.docId ? '' : PREVIEWABLE_EXTENSIONS.has(node.ext || '') ? '（点击右侧预览）' : '（点击本地打开）'}`}
               >
@@ -334,18 +350,17 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         </div>
         <div className="mt-2 flex items-center justify-between gap-2">
           <div className="font-mono text-[10px] text-slate-400">共 {totalRealFiles} 份文件</div>
-          <button
-            type="button"
-            onClick={() => setOcrOpen(true)}
-            className="flex items-center gap-1 rounded-md border border-[#e3cad2] bg-[#fff8fa] px-2 py-1 text-[10px] font-medium text-[#9f1e3a] hover:bg-[#f9edf0] cursor-pointer"
-            title="调用 MinerU 远程 OCR 将本案 PDF 增量转为 Markdown（结果存放在 OCR_Markdown 子目录并记录日志）"
-          >
-            <Sparkles className="h-3 w-3" />
-            <span>PDF转MD</span>
-            {ocrPendingCount > 0 && (
-              <span className="rounded-full bg-[#a61e3c] px-1.5 py-0.2 text-[9px] text-white">{ocrPendingCount}</span>
-            )}
-          </button>
+          {canOpenOcr && (
+            <button
+              type="button"
+              onClick={() => setOcrScope({ caseId, relPath: selectedFolder })}
+              className="flex items-center gap-1 rounded-md border border-[#e3cad2] bg-[#fff8fa] px-2 py-1 text-[10px] font-medium text-[#9f1e3a] hover:bg-[#f9edf0] cursor-pointer"
+              title={`选择「${selectedFolder}」及子文件夹中要转换的 PDF`}
+            >
+              <Sparkles className="h-3 w-3" />
+              <span>PDF转MD</span>
+            </button>
+          )}
         </div>
         <div className="relative mt-3">
           <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8391a7]" />
@@ -386,13 +401,16 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         <HardDrive className="h-3 w-3 shrink-0 text-[#8795a8]" />
         <span className="truncate font-mono" title={rootPath}>{rootPath.split('/').slice(-2).join('/')}</span>
       </div>
-      <CaseOcrModal
-        open={ocrOpen}
-        caseId={caseId}
-        onClose={() => setOcrOpen(false)}
-        onCompleted={() => refresh()}
-        onOpenLogPreview={(logRelPath) => registerAndPreview(logRelPath)}
-      />
+      {activeOcrFolder && (
+        <CaseOcrModal
+          key={`${caseId}/${activeOcrFolder}`}
+          caseId={caseId}
+          folderRelPath={activeOcrFolder}
+          onClose={() => setOcrScope(null)}
+          onCompleted={refresh}
+          onOpenLogPreview={(logRelPath) => registerAndPreview(logRelPath)}
+        />
+      )}
     </aside>
   );
 };

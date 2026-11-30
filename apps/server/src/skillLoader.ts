@@ -60,11 +60,11 @@ function scanSkillDir(dirPath: string, source: 'builtin' | 'local'): Array<Skill
 // Local skills are inventory, not default lawyer-facing capabilities. Enable them only
 // through a future reviewed capability-mapping flow, never by scanning a directory name.
 const DEFAULT_ENABLED_LOCAL_LEGAL_SKILLS = new Set<string>();
+const BUILTIN_SKILLS_DIR = path.join(WORKSPACE_ROOT, 'skills');
 
 export function loadAllSkills(): Array<SkillInfo & { body: string }> {
   const overrides = getSkillOverrides();
-  const builtinDir = path.join(WORKSPACE_ROOT, 'skills');
-  const builtin = scanSkillDir(builtinDir, 'builtin');
+  const builtin = scanSkillDir(BUILTIN_SKILLS_DIR, 'builtin');
 
   const seenLocal = new Set<string>();
   const localSkills: Array<SkillInfo & { body: string }> = [];
@@ -93,10 +93,22 @@ export function loadAllSkills(): Array<SkillInfo & { body: string }> {
   return [...builtin, ...localSkills];
 }
 
+const DAILY_CASE_LOG_SKILL_ID = 'daily-case-log';
+
 export function listPublicSkills(): SkillInfo[] {
-  return loadAllSkills().map(({ body: _b, ...info }) => info);
+  return loadAllSkills()
+    .filter((skill) => skill.id !== DAILY_CASE_LOG_SKILL_ID)
+    .map(({ body: _b, ...info }) => info);
 }
 
 export function getSkillWithBody(skillId: string): (SkillInfo & { body: string }) | null {
+  if (skillId === DAILY_CASE_LOG_SKILL_ID) return null;
   return loadAllSkills().find((s) => s.id === skillId || s.name === skillId) || null;
+}
+
+export function getDailyCaseLogSkill(): (SkillInfo & { body: string }) | null {
+  const sourcePath = path.join(BUILTIN_SKILLS_DIR, DAILY_CASE_LOG_SKILL_ID, 'SKILL.md');
+  const skill = scanSkillDir(BUILTIN_SKILLS_DIR, 'builtin')
+    .find((candidate) => candidate.id === DAILY_CASE_LOG_SKILL_ID && candidate.sourcePath === sourcePath);
+  return skill ? { ...skill, enabled: getSkillOverrides()[skill.id] ?? skill.enabled } : null;
 }

@@ -5,7 +5,7 @@ import type { CaseSummary } from '@litigation/shared';
 interface SearchableCaseSelectProps {
   cases: CaseSummary[];
   value: string;
-  createValue: string;
+  createValue?: string;
   onChange: (value: string) => void;
 }
 
@@ -14,7 +14,7 @@ export const SearchableCaseSelect: React.FC<SearchableCaseSelectProps> = ({ case
   const [query, setQuery] = useState('');
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const selected = cases.find((c) => c.id === value);
-  const isCreateSelected = value === createValue;
+  const isCreateSelected = Boolean(createValue && value === createValue);
   const displayLabel = selected
     ? `${selected.name}${selected.caseNumber ? ` ${selected.caseNumber}` : ''}`
     : isCreateSelected
@@ -84,15 +84,17 @@ export const SearchableCaseSelect: React.FC<SearchableCaseSelectProps> = ({ case
               <div className="mt-0.5 truncate text-[10px] text-slate-400">{c.caseNumber || '暂无案号'}{c.court ? ` · ${c.court}` : ''}</div>
             </button>
           ))}
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => choose(createValue)}
-            className="flex w-full items-center gap-1.5 border-t border-slate-100 px-3 py-2 text-left text-xs text-blue-700 hover:bg-blue-50"
-          >
-            <FolderPlus className="w-3.5 h-3.5" />以此材料新建案件
-          </button>
-          {filtered.length === 0 && <div className="px-3 py-3 text-[11px] text-slate-400">没有匹配案件；可以新建，或换关键词继续搜索。</div>}
+          {createValue && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => choose(createValue)}
+              className="flex w-full items-center gap-1.5 border-t border-slate-100 px-3 py-2 text-left text-xs text-blue-700 hover:bg-blue-50"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />以此材料新建案件
+            </button>
+          )}
+          {filtered.length === 0 && <div className="px-3 py-3 text-[11px] text-slate-400">没有匹配案件，请换关键词搜索。</div>}
         </div>
       )}
     </div>

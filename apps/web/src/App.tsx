@@ -21,12 +21,13 @@ import { CaseIntakeWizard } from './components/CaseIntakeWizard';
 import { TaskCenter } from './components/TaskCenter';
 import { DeadlinesPanel } from './components/DeadlinesPanel';
 import { CaseInfoPanel } from './components/CaseInfoPanel';
+import { CaseLogPanel } from './components/CaseLogPanel';
 import { CaseCommandBar } from './components/CaseCommandBar';
 import { CaseNameHeader } from './components/CaseNameHeader';
 
 export const App: React.FC = () => {
   const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks'>('today');
-  const [caseTab, setCaseTab] = useState<'assistant' | 'deadlines' | 'info'>('deadlines');
+  const [caseTab, setCaseTab] = useState<'assistant' | 'deadlines' | 'info' | 'logs'>('info');
   const [focusDeadlineId, setFocusDeadlineId] = useState<string>();
   const [deadlineCommandRequest, setDeadlineCommandRequest] = useState<{ text: string; nonce: number }>();
   const [settings, setSettings] = useState<RuntimeSettingsPublic | null>(null);
@@ -88,7 +89,7 @@ export const App: React.FC = () => {
   const loadCaseDetail = useCallback(
     async (
       caseId: string,
-      options?: { deadlineId?: string; focusDocId?: string; focusInbox?: boolean; tab?: 'assistant' | 'deadlines' | 'info' }
+      options?: { deadlineId?: string; focusDocId?: string; focusInbox?: boolean; tab?: 'assistant' | 'deadlines' | 'info' | 'logs' }
     ) => {
       const [detail, chat] = await Promise.all([api.getCase(caseId), api.listMessages(caseId)]);
       setDeadlineCommandRequest(undefined);
@@ -100,7 +101,7 @@ export const App: React.FC = () => {
       setMessages(chat.messages);
       setModifiedDocId(null);
       setViewMode('case');
-      setCaseTab(options?.tab || (options?.focusDocId || options?.focusInbox ? 'assistant' : 'deadlines'));
+      setCaseTab(options?.tab || (options?.focusDocId || options?.focusInbox ? 'assistant' : 'info'));
       const inboxDoc = options?.focusInbox
         ? detail.documents.find((doc) => doc.folderPath.startsWith('06_') || doc.needsReview)
         : undefined;
@@ -562,9 +563,10 @@ export const App: React.FC = () => {
             />
             <div className="h-10 shrink-0 px-3 bg-white border-b border-slate-200 flex items-center gap-1" aria-label="案件工作页定位">
               {([
+                ['info', '案件详情'],
+                ['logs', '办案日志'],
                 ['deadlines', '待办'],
-                ['assistant', '办案记录'],
-                ['info', '案件资料']
+                ['assistant', 'AI 协作']
               ] as const).map(([key, label]) => (
                 <button
                   key={key}
@@ -581,12 +583,44 @@ export const App: React.FC = () => {
               ))}
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto thin-scroll">
+              <details key={`info-${currentCaseId}`} open id="case-info" className="scroll-mt-5 bg-white">
+                <summary className="cursor-pointer px-5 py-3 text-[13px] font-semibold text-[#17243a]">案件详情</summary>
+                <CaseInfoPanel
+                  key={currentCaseId}
+                  embedded
+                  profile={currentProfile}
+                  rootPath={currentRootPath}
+                  documentCount={documents.length}
+                  onProfileUpdated={(profile) => {
+                    setCurrentProfile(profile);
+                    refreshCasesList().catch(() => {});
+                  }}
+                  onStatusChange={async (workStatus) => {
+                    const result = await api.updateCaseWorkStatus(currentCaseId, workStatus);
+                    setCurrentProfile(result.profile);
+                    setCurrentRootPath(result.rootPath);
+                    await refreshCasesList();
+                    notify(`案件状态已更新为${workStatus === 'preparing' ? '准备立案' : workStatus === 'active' ? '在办' : workStatus === 'pending_archive' ? '结案待归档' : '已归档'}，目录位置保持不变`);
+                  }}
+                  onOpenFiling={() => { setIntakeCaseId(currentCaseId); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
+                  onExcludedChange={async (excluded) => {
+                    const result = await api.excludeCase(currentCaseId, excluded);
+                    setCurrentProfile(result.profile);
+                    await refreshCasesList();
+                    notify(excluded ? '已生成 _并非案件项目.md，资料包未删除' : '已恢复为案件项目并移除标识文件');
+                  }}
+                />
+              </details>
+              <details key={currentCaseId} id="case-logs" className="scroll-mt-5 border-y border-slate-200 bg-white">
+                <summary className="cursor-pointer px-5 py-4 text-[13px] font-semibold text-[#17243a]">办案日志</summary>
+                <CaseLogPanel caseId={currentCaseId} />
+              </details>
               <section id="case-deadlines" className="scroll-mt-5">
                 <DeadlinesPanel key={currentCaseId} embedded focusId={focusDeadlineId} onOpenSource={handleJumpCitation} caseId={currentCaseId} onNotify={notify} commandRequest={deadlineCommandRequest} />
               </section>
               <details id="case-assistant" className="scroll-mt-5 border-t border-slate-200 bg-white">
                 <summary className="cursor-pointer px-5 py-4 text-[13px] font-semibold text-[#17243a]">
-                  办案记录与 AI 协作 <span className="ml-2 text-[11px] font-normal text-slate-400">展开查看对话、材料归档与 AI 建议</span>
+                  AI 协作 <span className="ml-2 text-[11px] font-normal text-slate-400">展开查看对话、材料归档与 AI 建议</span>
                 </summary>
                 <div className="flex h-[560px] min-h-[380px] border-t border-slate-200">
                   <ChatWorkspace
@@ -619,35 +653,6 @@ export const App: React.FC = () => {
                     onJumpCitation={handleJumpCitation}
                   />
                 </div>
-              </details>
-              <details id="case-info" className="scroll-mt-5 border-t border-slate-200 bg-white">
-                <summary className="cursor-pointer px-5 py-4 text-[13px] font-semibold text-[#17243a]">
-                  案件资料、状态与进展 <span className="ml-2 text-[11px] font-normal text-slate-400">案号、法院、当事人、阶段与办理结果</span>
-                </summary>
-                <CaseInfoPanel
-                  embedded
-                  profile={currentProfile}
-                  rootPath={currentRootPath}
-                  documentCount={documents.length}
-                  onProfileUpdated={(profile) => {
-                    setCurrentProfile(profile);
-                    refreshCasesList().catch(() => {});
-                  }}
-                  onStatusChange={async (workStatus) => {
-                    const result = await api.updateCaseWorkStatus(currentCaseId, workStatus);
-                    setCurrentProfile(result.profile);
-                    setCurrentRootPath(result.rootPath);
-                    await refreshCasesList();
-                    notify(`案件状态已更新为${workStatus === 'preparing' ? '准备立案' : workStatus === 'active' ? '在办' : workStatus === 'pending_archive' ? '结案待归档' : '已归档'}，目录位置保持不变`);
-                  }}
-                  onOpenFiling={() => { setIntakeCaseId(currentCaseId); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
-                  onExcludedChange={async (excluded) => {
-                    const result = await api.excludeCase(currentCaseId, excluded);
-                    setCurrentProfile(result.profile);
-                    await refreshCasesList();
-                    notify(excluded ? '已生成 _并非案件项目.md，资料包未删除' : '已恢复为案件项目并移除标识文件');
-                  }}
-                />
               </details>
             </div>
             <CaseCommandBar

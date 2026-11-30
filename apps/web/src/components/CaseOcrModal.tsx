@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, FileText, FolderOpen, Loader2, Play, RefreshCw, Sparkles, X, XCircle } from 'lucide-react';
 import type { CaseOcrStatusSummary } from '@litigation/shared';
 import { api } from '../api';
 
 interface CaseOcrModalProps {
-  open: boolean;
   caseId: string;
+  folderRelPath: string;
   onClose: () => void;
   onCompleted: () => Promise<void> | void;
   onOpenLogPreview?: (logRelPath: string) => Promise<void> | void;
@@ -20,74 +20,95 @@ function formatTime(iso?: string): string {
 }
 
 export const CaseOcrModal: React.FC<CaseOcrModalProps> = ({
-  open,
   caseId,
+  folderRelPath,
   onClose,
   onCompleted,
   onOpenLogPreview
 }) => {
   const [summary, setSummary] = useState<CaseOcrStatusSummary | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [retryFailed, setRetryFailed] = useState(false);
   const [statusText, setStatusText] = useState('');
   const [progressDetail, setProgressDetail] = useState('');
   const [error, setError] = useState('');
+  const statusRequest = useRef(0);
+  const runInFlight = useRef(false);
 
   const loadStatus = useCallback(async () => {
+    const request = ++statusRequest.current;
     setLoading(true);
     setError('');
     try {
-      const next = await api.getCaseOcrStatus(caseId);
+      const next = await api.getCaseOcrStatus(caseId, folderRelPath);
+      if (request !== statusRequest.current) return;
       setSummary(next);
+      const pendingPaths = new Set(next.entries.filter((entry) => entry.status !== 'done').map((entry) => entry.sourceRelPath));
+      setSelected((previous) => new Set([...previous].filter((relPath) => pendingPaths.has(relPath))));
     } catch (err) {
+      if (request !== statusRequest.current) return;
+      setSummary(null);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (request === statusRequest.current) setLoading(false);
     }
-  }, [caseId]);
+  }, [caseId, folderRelPath]);
 
   useEffect(() => {
-    if (!open) return;
-    setStatusText('');
-    setProgressDetail('');
     void loadStatus();
-  }, [open, loadStatus]);
+    return () => { statusRequest.current += 1; };
+  }, [loadStatus]);
 
-  if (!open) return null;
+  const pendingEntries = (summary?.entries || []).filter((entry) => entry.status !== 'done');
+  const doneEntries = (summary?.entries || []).filter((entry) => entry.status === 'done');
+  const selectableEntries = pendingEntries.filter((entry) => entry.status !== 'failed' || retryFailed);
+  const selectedPaths = selectableEntries.filter((entry) => selected.has(entry.sourceRelPath)).map((entry) => entry.sourceRelPath);
+  const allSelected = selectableEntries.length > 0 && selectedPaths.length === selectableEntries.length;
+  const canRun = Boolean(summary?.hasMineruKey && summary.allowCloudModels && !summary.running && !loading && !running && selectedPaths.length);
 
   const handleRun = async () => {
-    if (running) return;
+    if (!canRun || runInFlight.current) return;
+    runInFlight.current = true;
+    const request = statusRequest.current;
+    let finished = false;
     setRunning(true);
     setError('');
-    setStatusText('正在对比已有识别记录与新增 PDF…');
+    setStatusText('正在核对已勾选的 PDF…');
     setProgressDetail('');
-    await api.streamCaseIncrementalOcr(caseId, {
-      onStatus: (d) => setStatusText(d.message),
-      onFileStart: (d) => setStatusText(`正在转换 (${d.index}/${d.total})：${d.sourceRelPath}`),
-      onFileProgress: (d) => setProgressDetail(d.message),
-      onFileDone: () => {
-        void loadStatus();
-      },
-      onFileError: (d) => {
-        setProgressDetail(`${d.sourceRelPath} 失败：${d.error}`);
-      },
-      onDone: async (d) => {
-        setSummary(d.summary);
-        setStatusText(d.message);
-        setProgressDetail('');
-        setRunning(false);
-        await onCompleted();
-      },
-      onError: (errMsg) => {
-        setError(errMsg);
-        setRunning(false);
+    try {
+      await api.streamCaseIncrementalOcr(caseId, { folderRelPath, selectedPaths, retryFailed }, {
+        onStatus: (data) => setStatusText(data.message),
+        onFileStart: () => setProgressDetail(''),
+        onFileProgress: (data) => setProgressDetail(data.message),
+        onFileError: (data) => setProgressDetail(`${data.sourceRelPath} 失败：${data.error}`),
+        onDone: (data) => {
+          finished = true;
+          setSummary(data.summary);
+          setSelected(new Set());
+          setStatusText(data.message);
+          setProgressDetail('');
+        },
+        onError: (message) => {
+          finished = true;
+          setError(message);
+          setStatusText('');
+        }
+      });
+      if (request !== statusRequest.current) return;
+      if (!finished) throw new Error('转换连接已断开，请刷新查看转换结果');
+      await onCompleted();
+    } catch (err) {
+      if (request === statusRequest.current) {
+        setError(err instanceof Error ? err.message : String(err));
+        setStatusText('');
       }
-    });
-    setRunning(false);
+    } finally {
+      runInFlight.current = false;
+      if (request === statusRequest.current) setRunning(false);
+    }
   };
-
-  const pendingEntries = (summary?.entries || []).filter((e) => e.status !== 'done');
-  const doneEntries = (summary?.entries || []).filter((e) => e.status === 'done');
 
   const batchBadge = (kind: string) => {
     if (kind === 'initial') return '初次识别';
@@ -97,38 +118,43 @@ export const CaseOcrModal: React.FC<CaseOcrModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]">
-      <div className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-          <div>
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-[#17243a]">
+      <div role="dialog" aria-modal="true" aria-labelledby="case-ocr-title" className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
+          <div className="min-w-0">
+            <h2 id="case-ocr-title" className="flex items-center gap-2 text-sm font-semibold text-[#17243a]">
               <Sparkles className="h-4 w-4 text-[#a61e3c]" />
-              本案 PDF 增量转 Markdown（MinerU OCR）
+              PDF 转 Markdown（MinerU OCR）
             </h2>
-            <p className="mt-0.5 text-[11px] text-slate-500">
-              输出统一存放在独立子文件夹 <code className="rounded bg-slate-100 px-1 py-0.5">{summary?.outputDirRelPath || 'OCR_Markdown'}/</code>，自动对比增量并维护识别日志，不重复生成 MD。
-            </p>
+            <p className="mt-1 break-all text-[11px] text-slate-600">范围为「{folderRelPath}」及其子文件夹</p>
           </div>
-          <button type="button" onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer">
+          <button type="button" onClick={onClose} aria-label="关闭转换窗口" className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer">
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto thin-scroll p-5 space-y-4">
           {error && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
+            <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
               {error}
             </div>
           )}
 
-          {summary && !summary.hasMineruKey && (
+          {summary && (!summary.allowCloudModels || !summary.hasMineruKey) && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
-              尚未检测到 MinerU / 个人 Key，请先在右上角「设置」填写 Key 后再执行远程 OCR。
+              {!summary.allowCloudModels
+                ? '隐私模式已禁止云端处理。'
+                : '请先在右上角「设置」填写个人 Key 或 MinerU OCR Key。'}
+            </div>
+          )}
+          {summary?.running && !running && (
+            <div role="status" className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+              本案已有转换任务正在运行，完成后可点击「刷新对比」。
             </div>
           )}
 
           <div className="grid grid-cols-3 gap-3">
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
-              <div className="text-[11px] text-slate-500">本案 PDF 总数</div>
+              <div className="text-[11px] text-slate-500">范围内 PDF</div>
               <div className="mt-1 text-lg font-semibold text-[#17243a]">{summary?.totalPdfs ?? (loading ? '…' : 0)}</div>
             </div>
             <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5">
@@ -142,7 +168,7 @@ export const CaseOcrModal: React.FC<CaseOcrModalProps> = ({
           </div>
 
           {(running || statusText) && (
-            <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-900 space-y-1">
+            <div role="status" className="rounded-lg border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-900 space-y-1">
               <div className="flex items-center gap-2 font-medium">
                 {running && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#a61e3c]" />}
                 <span>{statusText}</span>
@@ -165,24 +191,60 @@ export const CaseOcrModal: React.FC<CaseOcrModalProps> = ({
                 <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />刷新对比
               </button>
             </div>
-            {pendingEntries.length === 0 ? (
+            {loading && !summary && <p role="status" className="text-xs text-slate-500">正在读取所选文件夹…</p>}
+            {summary && pendingEntries.length === 0 && (
               <div className="rounded-lg border border-slate-200 bg-slate-50/50 px-3.5 py-3 text-xs text-slate-500">
-                {summary?.totalPdfs ? '全部 PDF 均已转换为 Markdown，新增 PDF 后再次打开此处即可自动识别增量。' : '当前案件目录下暂未发现 PDF 文件。'}
+                {summary.totalPdfs ? '范围内的 PDF 均已转换。' : '所选文件夹及其子文件夹中暂无 PDF。'}
               </div>
-            ) : (
-              <div className="max-h-44 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
-                {pendingEntries.map((item) => (
-                  <div key={item.sourceRelPath} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium text-slate-800">{item.sourceRelPath}</div>
-                      <div className="truncate text-[10px] text-slate-400">将输出至：{item.outputRelPath}</div>
-                    </div>
-                    <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${item.status === 'failed' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800'}`}>
-                      {item.status === 'failed' ? '失败待重试' : batchBadge(item.batchKind)}
-                    </span>
-                  </div>
-                ))}
-              </div>
+            )}
+            {pendingEntries.length > 0 && (
+              <>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] text-slate-700">
+                  <button
+                    type="button"
+                    disabled={loading || running || selectableEntries.length === 0}
+                    onClick={() => setSelected(allSelected ? new Set() : new Set(selectableEntries.map((entry) => entry.sourceRelPath)))}
+                    className="font-medium text-[#a61e3c] hover:underline cursor-pointer disabled:opacity-45"
+                  >
+                    {allSelected ? '取消全选' : '全选待转换 PDF'}
+                  </button>
+                  {summary && summary.failedCount > 0 && (
+                    <label className="flex items-center gap-1.5">
+                      <input type="checkbox" className="accent-[#a61e3c]" checked={retryFailed} disabled={loading || running} onChange={(event) => setRetryFailed(event.target.checked)} />
+                      允许重试失败文件
+                    </label>
+                  )}
+                </div>
+                <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+                  {pendingEntries.map((item) => (
+                    <label key={item.sourceRelPath} className="flex items-center gap-3 px-3 py-2 text-xs">
+                      <input
+                        type="checkbox"
+                        className="shrink-0 accent-[#a61e3c]"
+                        aria-label={item.sourceRelPath}
+                        checked={selected.has(item.sourceRelPath) && (item.status !== 'failed' || retryFailed)}
+                        disabled={loading || running || (item.status === 'failed' && !retryFailed)}
+                        onChange={(event) => {
+                          const { checked } = event.target;
+                          setSelected((previous) => {
+                            const next = new Set(previous);
+                            if (checked) next.add(item.sourceRelPath);
+                            else next.delete(item.sourceRelPath);
+                            return next;
+                          });
+                        }}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span title={item.sourceRelPath} className="block truncate font-medium text-slate-800">{item.sourceRelPath}</span>
+                        {item.error && <span className="block break-words text-[10px] text-slate-500">{item.error}</span>}
+                      </span>
+                      <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${item.status === 'failed' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800'}`}>
+                        {item.status === 'failed' ? '失败待重试' : item.status === 'pending_missing_output' ? 'MD 缺失' : batchBadge(item.batchKind)}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </>
             )}
           </section>
 
@@ -210,8 +272,8 @@ export const CaseOcrModal: React.FC<CaseOcrModalProps> = ({
 
           <section className="space-y-2">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-semibold text-[#17243a]">OCR 识别批次日志</h3>
-              {summary && (summary.doneCount > 0 || summary.runs.length > 0) && onOpenLogPreview && (
+              <h3 className="text-xs font-semibold text-[#17243a]">范围内的转换记录</h3>
+              {!running && summary && (summary.doneCount > 0 || summary.runs.length > 0) && onOpenLogPreview && (
                 <button
                   type="button"
                   onClick={() => {
@@ -220,20 +282,20 @@ export const CaseOcrModal: React.FC<CaseOcrModalProps> = ({
                   }}
                   className="flex items-center gap-1 text-[11px] font-medium text-[#a61e3c] hover:underline cursor-pointer"
                 >
-                  <FileText className="h-3 w-3" />在右侧打开 _OCR识别日志.md
+                  <FileText className="h-3 w-3" />在右侧打开案件 OCR 日志
                 </button>
               )}
             </div>
             {!summary?.runs.length ? (
               <div className="rounded-lg border border-slate-200 bg-slate-50/50 px-3.5 py-3 text-xs text-slate-500">
-                暂无历史 OCR 批次记录；首次运行后将在 <code className="rounded bg-white px-1">{summary?.logRelPath || 'OCR_Markdown/_OCR识别日志.md'}</code> 自动保存日志。
+暂无此范围的批次记录。
               </div>
             ) : (
               <div className="max-h-36 overflow-y-auto space-y-2">
                 {summary.runs.map((run) => (
                   <div key={run.runId} className="rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2 text-[11px] text-slate-700">
                     <div className="flex items-center justify-between gap-2 font-medium">
-                      <span>{run.mode === 'initial' ? '初次全量识别' : '增量识别'} · {formatTime(run.finishedAt)}</span>
+                      <span>{run.mode === 'initial' ? '初次识别' : '增量识别'} · {formatTime(run.finishedAt)}</span>
                       <span className="text-[10px] text-slate-500">
                         成功 {run.convertedCount} / 跳过 {run.skippedCount}{run.failedCount ? ` / 失败 ${run.failedCount}` : ''}
                       </span>
@@ -271,16 +333,12 @@ export const CaseOcrModal: React.FC<CaseOcrModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={running || loading || pendingEntries.length === 0}
+              disabled={!canRun}
               onClick={() => void handleRun()}
-              className="brand-primary flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-45"
+              className="brand-primary flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer disabled:cursor-not-allowed disabled:opacity-45"
             >
               {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-              {running
-                ? '正在调用 MinerU 转换…'
-                : pendingEntries.length > 0
-                  ? `开始增量转 MD（${pendingEntries.length} 份）`
-                  : '暂无新增 PDF'}
+              {running ? '正在转换…' : `转换选中 PDF（${selectedPaths.length} 份）`}
             </button>
           </div>
         </div>

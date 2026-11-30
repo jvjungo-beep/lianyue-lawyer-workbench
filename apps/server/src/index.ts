@@ -10,6 +10,7 @@ import {
   CASE_BUSINESS_CATEGORY_LABELS,
   INBOX_FOLDER_PATH,
   LITIGATION_TEMPLATES,
+  localDateString,
   type ArchiveProposalItem,
   type CaseBusinessCategory,
   type CaseDocument,
@@ -86,6 +87,7 @@ import {
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import { createCaseSubfolder, listCaseFileTree, openCaseFileLocally } from './caseFiles.js';
 import { getCaseOcrStatus, runCaseIncrementalOcr } from './caseOcrService.js';
+import { addCaseLog, assignDailyCaseLog, CaseLogError, listCaseLogs, listPendingDailyCaseLogs, recordDailyCaseLog } from './caseLogService.js';
 import { updateCaseWorkStatus } from './caseStatus.js';
 import { setCaseExcluded } from './caseExclusion.js';
 import { getLedgerStatus, initializeLedger, syncLedgerFiles } from './ledgerService.js';
@@ -251,6 +253,13 @@ export async function createApp() {
 
   app.patch<{ Params: { caseId: string } }>('/api/cases/:caseId/profile', async (req, reply) => {
     const patch = (req.body || {}) as Partial<CaseProfile>;
+    if (patch.closedDate !== undefined && patch.closedDate !== '') {
+      const date = typeof patch.closedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(patch.closedDate)
+        ? new Date(`${patch.closedDate}T00:00:00Z`) : null;
+      if (!date || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== patch.closedDate) {
+        return reply.code(400).send({ error: '请填写有效的结案日期' });
+      }
+    }
     const updated = updateCaseProfile(req.params.caseId, patch);
     if (!updated) return reply.code(404).send({ error: '案件不存在' });
     syncLedgerFiles();
@@ -409,18 +418,28 @@ export async function createApp() {
   });
 
   // Incremental PDF -> Markdown via Pro 4000 MinerU OCR (strictly queued & logged)
-  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/ocr/status', async (req, reply) => {
+  app.get<{ Params: { caseId: string }; Querystring: { folderRelPath?: string } }>('/api/cases/:caseId/ocr/status', async (req, reply) => {
+    const { folderRelPath } = req.query;
+    if (typeof folderRelPath !== 'string' || !folderRelPath.trim()) {
+      return reply.code(400).send({ error: '请先选择要识别的文件夹' });
+    }
     try {
-      return getCaseOcrStatus(req.params.caseId);
+      return getCaseOcrStatus(req.params.caseId, folderRelPath);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return reply.code(msg === '案件不存在' ? 404 : 400).send({ error: msg });
     }
   });
 
-  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/ocr/run', async (req, reply) => {
-    const row = getCaseRow(req.params.caseId);
-    if (!row) return reply.code(404).send({ error: '案件不存在' });
+  app.post<{ Params: { caseId: string }; Body: { folderRelPath?: string; selectedPaths?: string[]; retryFailed?: boolean } }>('/api/cases/:caseId/ocr/run', async (req, reply) => {
+    const { folderRelPath, selectedPaths, retryFailed } = req.body || {};
+    if (typeof folderRelPath !== 'string' || !folderRelPath.trim()) {
+      return reply.code(400).send({ error: '请先选择要识别的文件夹' });
+    }
+    if (!Array.isArray(selectedPaths) || !selectedPaths.length || selectedPaths.some(item => typeof item !== 'string' || !item.trim())) {
+      return reply.code(400).send({ error: '请至少勾选一份 PDF' });
+    }
+    if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
 
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -435,6 +454,7 @@ export async function createApp() {
 
     try {
       await runCaseIncrementalOcr(req.params.caseId, {
+        folderRelPath, selectedPaths, retryFailed: retryFailed === true,
         onStatus: (d) => sendSse('status', d),
         onFileStart: (d) => sendSse('file_start', d),
         onFileProgress: (d) => sendSse('file_progress', d),
@@ -1108,6 +1128,27 @@ export async function createApp() {
       reply.raw.end();
     }
   });
+
+  async function writeCaseLogs<T>(reply: FastifyReply, action: () => T | Promise<T>) {
+    try {
+      return await action();
+    } catch (error) {
+      if (error instanceof CaseLogError) return reply.code(error.statusCode).send({ error: error.message });
+      throw error;
+    }
+  }
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/logs', async (req) => ({
+    logs: listCaseLogs(req.params.caseId)
+  }));
+  app.post<{ Params: { caseId: string }; Body: Parameters<typeof addCaseLog>[1] }>('/api/cases/:caseId/logs', async (req, reply) =>
+    writeCaseLogs(reply, () => addCaseLog(req.params.caseId, req.body)));
+  app.get('/api/case-logs/daily', async () => ({
+    logs: listCaseLogs(undefined, localDateString()), pending: listPendingDailyCaseLogs()
+  }));
+  app.post<{ Body: Parameters<typeof recordDailyCaseLog>[0] }>('/api/case-logs/daily', async (req, reply) =>
+    writeCaseLogs(reply, () => recordDailyCaseLog(req.body)));
+  app.post<{ Body: Parameters<typeof assignDailyCaseLog>[0] }>('/api/case-logs/daily/assign', async (req, reply) =>
+    writeCaseLogs(reply, () => assignDailyCaseLog(req.body)));
 
   // Matter workflow: deadlines, result closure, task runs and the global decision dashboard.
   app.get('/api/dashboard', async (req) => {

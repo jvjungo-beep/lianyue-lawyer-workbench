@@ -42,6 +42,7 @@ export interface CaseProfile {
   excluded?: boolean;
   excludedAt?: string;
   workStatus?: CaseWorkStatus;
+  closedDate?: string;
   workingRootPath?: string;
   ourParties: PartyInfo[];
   opponentParties: PartyInfo[];
@@ -282,6 +283,33 @@ export interface DeadlineDeleteResult {
   deletedIds?: string[];
 }
 
+export interface CaseLogEntry {
+  id: string;
+  caseId: string;
+  caseName: string;
+  date: string;
+  content: string;
+  source: 'manual' | 'daily';
+  createdAt: string;
+}
+
+export interface DailyCaseLogItem {
+  id: string;
+  content: string;
+  status: 'logged' | 'pending';
+  candidates: Array<{ caseId: string; caseName: string; caseNumber: string }>;
+  log?: CaseLogEntry;
+}
+
+export interface DailyCaseLogBatch {
+  id: string;
+  date: string;
+  text: string;
+  mode: 'model' | 'manual';
+  items: DailyCaseLogItem[];
+  createdAt: string;
+}
+
 export type TaskRunStatus = 'queued' | 'running' | 'waiting_approval' | 'done' | 'failed' | 'cancelled';
 
 export interface TaskRunRecord {
@@ -445,6 +473,7 @@ export interface CaseOcrFileEntry {
 
 export interface CaseOcrRunRecord {
   runId: string;
+  folderRelPath?: string;
   startedAt: string;
   finishedAt: string;
   mode: 'initial' | 'incremental';
@@ -459,6 +488,7 @@ export interface CaseOcrRunRecord {
 export interface CaseOcrStatusSummary {
   caseId: string;
   caseName: string;
+  folderRelPath: string;
   outputDirRelPath: string;
   logRelPath: string;
   running: boolean;

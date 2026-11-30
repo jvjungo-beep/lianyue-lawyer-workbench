@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer } from 'node:http';
+import { PDFDocument } from 'pdf-lib';
 import { chromium } from '../node_modules/playwright-core/index.mjs';
 
 const workspace = path.resolve(process.cwd(), '../..');
@@ -15,6 +17,33 @@ const serverEntry = path.join(workspace, 'apps/server/dist/index.js');
 const screenshots: string[] = [];
 let server: ChildProcess | null = null;
 let browser: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | null = null;
+const firstLog = '甲乙模拟买卖合同案今天已和委托人确认补证。';
+const secondLog = '丙丁模拟劳动案今天已核对仲裁材料。';
+const unresolved = '今天还给一位客户回了电话。';
+const dailyText = [firstLog, secondLog, unresolved].join('\n');
+let modelCalls = 0;
+let modelInput = '';
+let skillLoaded = false;
+const model = createServer(async (req, res) => {
+  if (req.url !== '/v1/chat/completions' || req.method !== 'POST') {
+    res.writeHead(404).end();
+    return;
+  }
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  const data = JSON.parse(body) as { messages: Array<{ role: string; content: string }> };
+  modelCalls += 1;
+  modelInput = data.messages.find((message) => message.role === 'user')?.content || '';
+  skillLoaded = data.messages.some((message) => message.role === 'system' && message.content.includes('归属依据'));
+  const items = [
+    { content: `${firstLog}\n`, reference: '甲乙模拟买卖合同案' },
+    { content: `${secondLog}\n`, reference: '丙丁模拟劳动案' },
+    { content: unresolved, reference: null }
+  ];
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items }) }, finish_reason: 'stop' }] }));
+});
+
 const apiHeaders = { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' };
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -52,6 +81,14 @@ async function capture(page: import('playwright-core').Page, name: string) {
 }
 
 try {
+  await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve));
+  const modelAddress = model.address();
+  assert.ok(modelAddress && typeof modelAddress === 'object');
+  const modelBase = `http://127.0.0.1:${modelAddress.port}`;
+  fs.writeFileSync(path.join(storage, '.litigation-harness-settings.json'), JSON.stringify({
+    chatProvider: 'openai-compatible', chatBaseUrl: `${modelBase}/v1`, chatModel: 'isolated-test', chatApiKey: '',
+    allowCloudModels: true, mineruApiKey: 'isolated-test', mineruBaseUrl: modelBase, mineruMcpUrl: `${modelBase}/ocr`
+  }), { mode: 0o600 });
   server = spawn(process.execPath, [serverEntry], {
     cwd: workspace,
     env: { ...process.env, PORT: String(port), CASE_STORAGE_ROOT: storage, KINGLEX_DATA_ROOT: path.join(storage, 'kinglex'), NODE_ENV: 'test' },
@@ -172,8 +209,99 @@ try {
   assert.ok(folderNames.indexOf('最新添加目录') < folderNames.indexOf('较早添加目录'));
   await capture(page, 'folder-picker-sorted');
 
-  console.log(JSON.stringify({ ok: true, port, screenshots: screenshots.length, output, tests: ['候选关闭清空', '增量候选入口', '待办修改删除', '文件夹最新在前'] }, null, 2));
+  // 5) 单案先显示四项详情，日志可展开、保存并刷新回读。
+  const firstCaseRes = await page.request.post(`${baseUrl}/api/cases`, {
+    headers: apiHeaders,
+    data: { caseName: '甲乙模拟买卖合同案', court: '模拟仲裁委员会', ourParties: [{ name: '测试委托甲', aliases: ['测试甲'] }], opponentParties: [{ name: '测试对方乙', aliases: [] }] }
+  });
+  assert.equal(firstCaseRes.ok(), true, await firstCaseRes.text());
+  const firstCase = await firstCaseRes.json() as { profile: { caseId: string }; rootPath: string };
+  const secondCaseRes = await page.request.post(`${baseUrl}/api/cases`, { headers: apiHeaders, data: { caseName: '丙丁模拟劳动案' } });
+  assert.equal(secondCaseRes.ok(), true, await secondCaseRes.text());
+  const secondCase = await secondCaseRes.json() as { profile: { caseId: string } };
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const pdfBytes = await pdf.save();
+  const selectedFolder = '选择此目录';
+  const otherFolder = '选择此目录-旁支';
+  for (const folder of [selectedFolder, otherFolder]) fs.mkdirSync(path.join(firstCase.rootPath, folder));
+  for (const rel of [`${selectedFolder}/本次识别.pdf`, `${selectedFolder}/本次不识别.pdf`, `${otherFolder}/范围外.pdf`]) {
+    fs.writeFileSync(path.join(firstCase.rootPath, rel), pdfBytes);
+  }
+  const profileUrl = `${baseUrl}/api/cases/${firstCase.profile.caseId}/profile`;
+  const invalidDate = await page.request.patch(profileUrl, { headers: apiHeaders, data: { closedDate: '2026-02-30' } });
+  assert.equal(invalidDate.status(), 400);
+  await page.goto(baseUrl);
+  const ocrRequests: string[] = [];
+  page.on('request', (request) => { if (request.url().includes('/ocr/status')) ocrRequests.push(request.url()); });
+  await page.getByRole('button', { name: '进入案件 甲乙模拟买卖合同案' }).click();
+  const details = page.locator('#case-info');
+  assert.ok(await details.evaluate((node) => (node as HTMLDetailsElement).open));
+  for (const label of ['测试委托甲', '测试对方乙', '模拟仲裁委员会', '结案时间', '未填写']) await details.getByText(label, { exact: true }).first().waitFor();
+  await details.getByText('编辑案件资料与状态').click();
+  await page.getByLabel('结案时间', { exact: true }).fill('2026-11-29');
+  await page.getByRole('button', { name: '保存并同步摘要' }).click();
+  await details.getByText('2026-11-29', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'PDF转MD', exact: true }).count(), 0);
+  assert.equal(ocrRequests.length, 0);
+  const caseLogs = page.locator('#case-logs');
+  assert.equal(await caseLogs.evaluate((node) => (node as HTMLDetailsElement).open), false);
+  await page.getByRole('button', { name: '办案日志', exact: true }).click();
+  await caseLogs.getByLabel('办案记录内容').fill('在单案记录了证据整理。');
+  await caseLogs.getByRole('button', { name: '保存办案日志' }).click();
+  await caseLogs.getByText('在单案记录了证据整理。', { exact: true }).waitFor();
+  await capture(page, 'v050-case-detail-and-logs');
+
+  // 6) 选目录后才出现 OCR 入口，选择框仅出现目录内文件，运行请求带明确选择。
+  await page.getByRole('button', { name: selectedFolder, exact: true }).click();
+  await page.getByRole('button', { name: 'PDF转MD', exact: true }).click();
+  const ocr = page.getByRole('dialog', { name: /PDF 转 Markdown/ });
+  const chosen = `${selectedFolder}/本次识别.pdf`;
+  await ocr.getByRole('checkbox', { name: chosen, exact: true }).waitFor();
+  assert.equal(await ocr.getByText('范围外.pdf', { exact: false }).count(), 0);
+  assert.equal(await ocr.getByRole('button', { name: '转换选中 PDF（0 份）' }).isDisabled(), true);
+  let runRequest: unknown;
+  await page.route('**/api/cases/*/ocr/run', async (route) => {
+    runRequest = route.request().postDataJSON();
+    const response = await page.request.get(`${baseUrl}/api/cases/${firstCase.profile.caseId}/ocr/status?folderRelPath=${encodeURIComponent(selectedFolder)}`, { headers: apiHeaders });
+    const summary = await response.json();
+    await route.fulfill({ status: 200, contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify({ summary, run: null, message: '隔离测试已收到 OCR 选择' })}\n\n` });
+  });
+  await ocr.getByRole('checkbox', { name: chosen, exact: true }).check();
+  await capture(page, 'v050-ocr-selection');
+  await ocr.getByRole('button', { name: '转换选中 PDF（1 份）' }).click();
+  await ocr.getByText('隔离测试已收到 OCR 选择').waitFor();
+  assert.deepEqual(runRequest, { folderRelPath: selectedFolder, selectedPaths: [chosen], retryFailed: false });
+  assert.ok(ocrRequests.every((url) => new URL(url).searchParams.get('folderRelPath') === selectedFolder));
+
+  // 7) 首页通过实际后端加载独立 skill，模拟模型拆出两案，歧义记录刷新后可选案。
+  await page.goto(baseUrl);
+  const daily = page.getByRole('region', { name: '记录日志' });
+  await daily.getByLabel('今天做了什么').fill(dailyText);
+  await daily.getByRole('button', { name: '识别并记录' }).click();
+  await daily.getByText('已归档 2 条，1 条需选择案件').waitFor();
+  assert.equal(modelCalls, 1);
+  assert.equal(modelInput, dailyText);
+  assert.equal(skillLoaded, true);
+  await page.reload();
+  await daily.getByText('这条记录归到哪个案件？').waitFor();
+  await daily.getByRole('combobox').fill('丙丁模拟劳动案');
+  await daily.getByRole('button', { name: '丙丁模拟劳动案' }).click();
+  await daily.getByRole('button', { name: '归入此案' }).click();
+  await daily.getByText('已归入所选案件。').waitFor();
+  const readLog = async (caseId: string) => {
+    const response = await page.request.get(`${baseUrl}/api/cases/${caseId}/logs`, { headers: apiHeaders });
+    assert.equal(response.ok(), true, await response.text());
+    return (await response.json() as { logs: Array<{ content: string }> }).logs.map((entry) => entry.content.trim());
+  };
+  assert.deepEqual(new Set(await readLog(firstCase.profile.caseId)), new Set([firstLog, '在单案记录了证据整理。']));
+  assert.deepEqual(new Set(await readLog(secondCase.profile.caseId)), new Set([secondLog, unresolved]));
+  await daily.getByText('今日已记录（4）').click();
+  await capture(page, 'v050-daily-assignment');
+
+  console.log(JSON.stringify({ ok: true, port, screenshots: screenshots.length, output, tests: ['候选关闭清空', '增量候选入口', '待办修改删除', '文件夹最新在前', '案件详情和办案日志', '文件夹 OCR 勾选', '首页日志自动归档及歧义确认'] }, null, 2));
 } finally {
+  model.close();
   await browser?.close().catch(() => {});
   if (server && !server.killed) {
     server.kill('SIGTERM');

@@ -61,6 +61,7 @@ export function syncCaseProfileToSummary(rootPath: string, profile: CaseProfile)
     案件名称: profile.caseName,
     案号: profile.caseNumber,
     办案机关: profile.court,
+    ...(profile.closedDate !== undefined ? { 结案日期: profile.closedDate } : {}),
     案由: profile.causeOfAction,
     阶段: profile.stage,
     承办律师: profile.attorney || '',

@@ -5,6 +5,8 @@ import type {
   CaseBusinessCategory,
   CaseDocument,
   CaseFileNode,
+  CaseLogEntry,
+  DailyCaseLogBatch,
   CaseOcrBatchKind,
   CaseOcrFileEntry,
   CaseOcrRunRecord,
@@ -228,10 +230,11 @@ export const api = {
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' }),
   revealCaseFolder: (caseId: string) =>
     req<{ ok: boolean; path?: string }>(`/api/cases/${encodeURIComponent(caseId)}/reveal`, { method: 'POST' }),
-  getCaseOcrStatus: (caseId: string) =>
-    req<CaseOcrStatusSummary>(`/api/cases/${encodeURIComponent(caseId)}/ocr/status`),
+  getCaseOcrStatus: (caseId: string, folderRelPath: string) =>
+    req<CaseOcrStatusSummary>(`/api/cases/${encodeURIComponent(caseId)}/ocr/status?${new URLSearchParams({ folderRelPath })}`),
   streamCaseIncrementalOcr: async (
     caseId: string,
+    selection: { folderRelPath: string; selectedPaths: string[]; retryFailed?: boolean },
     handlers: {
       onStatus?: (data: { message: string; totalPending?: number; skippedCount?: number; currentIndex?: number }) => void;
       onFileStart?: (data: { sourceRelPath: string; outputRelPath: string; batchKind: CaseOcrBatchKind; index: number; total: number }) => void;
@@ -243,7 +246,9 @@ export const api = {
     }
   ) => {
     const res = await fetch(`/api/cases/${encodeURIComponent(caseId)}/ocr/run`, {
-      method: 'POST'
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
+      body: JSON.stringify(selection)
     });
     if (!res.ok || !res.body) {
       const txt = await res.text().catch(() => '');
@@ -513,6 +518,22 @@ export const api = {
       }
     }
   },
+
+  listCaseLogs: (caseId: string) =>
+    req<{ logs: CaseLogEntry[] }>(`/api/cases/${encodeURIComponent(caseId)}/logs`),
+  addCaseLog: (caseId: string, entry: { date: string; content: string; operationId: string }) =>
+    req<CaseLogEntry>(`/api/cases/${encodeURIComponent(caseId)}/logs`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry)
+    }),
+  getDailyCaseLogs: () => req<{ logs: CaseLogEntry[]; pending: DailyCaseLogBatch[] }>('/api/case-logs/daily'),
+  recordDailyCaseLog: (entry: { date: string; text: string; operationId: string }) =>
+    req<DailyCaseLogBatch>('/api/case-logs/daily', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry)
+    }),
+  assignDailyCaseLog: (entry: { batchId: string; itemId: string; caseId: string }) =>
+    req<DailyCaseLogBatch>('/api/case-logs/daily/assign', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry)
+    }),
 
   // Global dashboard, matter deadlines and persisted task runs.
   getDashboard: () => req<DashboardData>('/api/dashboard'),

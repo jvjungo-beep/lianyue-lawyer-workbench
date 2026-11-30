@@ -8,7 +8,7 @@ import type {
   CaseOcrStatusSummary
 } from '@litigation/shared';
 import { getCaseRow } from './db.js';
-import { caseEvents, resolveSafeCasePath } from './caseManager.js';
+import { caseEvents } from './caseManager.js';
 import { getEffectiveMineruApiKey, runtimeConfig } from './config.js';
 import { parsePdfWithMineru } from './mineruClient.js';
 
@@ -55,6 +55,12 @@ export interface CaseOcrStreamHandlers {
   onError?: (error: string) => void;
 }
 
+export interface CaseOcrRunOptions extends CaseOcrStreamHandlers {
+  folderRelPath: string;
+  selectedPaths: string[];
+  retryFailed?: boolean;
+}
+
 const activeCaseOcrRuns = new Set<string>();
 
 function computeBufferSha256(buf: Buffer): string {
@@ -68,64 +74,122 @@ function formatLocalTimestamp(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-export function toOutputMdRelPath(sourceRelPath: string): string {
-  const clean = sourceRelPath.replace(/\\/g, '/').replace(/^\/+/, '');
-  const withoutExt = clean.replace(/\.pdf$/i, '');
-  return `${OCR_OUTPUT_DIR}/${withoutExt}.md`;
+function isInFolder(relPath: string, folderRelPath: string): boolean {
+  // The separator makes A and A-备份 separate scopes.
+  return relPath.startsWith(`${folderRelPath}/`);
+}
+
+function validateSourcePath(relPath: unknown): string {
+  if (typeof relPath !== 'string' || !relPath || /[\\\0]/.test(relPath) || /^[a-z]:/i.test(relPath)) {
+    throw new Error('请选择案卷内的具体文件夹或 PDF 文件');
+  }
+  const segments = relPath.split('/');
+  if (segments.some((segment) => !segment || segment.startsWith('.')) ||
+      segments[0].toLowerCase() === OCR_OUTPUT_DIR.toLowerCase()) {
+    throw new Error('不能选择根目录、隐藏目录或 OCR 输出目录中的路径');
+  }
+  return relPath;
+}
+
+function resolveCaseRoot(rootPath: string): string {
+  const stat = fs.lstatSync(rootPath, { throwIfNoEntry: false });
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) {
+    throw new Error(`案件目录不存在、未挂载或不是普通文件夹：${rootPath}`);
+  }
+  return fs.realpathSync.native(rootPath);
+}
+
+function inspectCasePath(
+  rootPath: string,
+  relPath: string,
+  kind: 'directory' | 'file',
+  missing: 'reject' | 'allow' | 'createParents' = 'reject'
+): { absPath: string; stat: fs.Stats } | null {
+  if (resolveCaseRoot(rootPath) !== rootPath) throw new Error('案件目录已变化，请重新打开案件');
+  const segments = relPath.split('/');
+  let absPath = rootPath;
+  for (const [index, segment] of segments.entries()) {
+    const isLeaf = index === segments.length - 1;
+    absPath = path.join(absPath, segment);
+    let stat = fs.lstatSync(absPath, { throwIfNoEntry: false });
+    if (!stat && missing !== 'reject') {
+      const parent = path.dirname(absPath);
+      if (fs.realpathSync.native(parent) !== parent) throw new Error(`路径名称必须与实际目录一致：${relPath}`);
+      if (missing !== 'createParents' || isLeaf) return null;
+      fs.mkdirSync(absPath);
+      stat = fs.lstatSync(absPath);
+    }
+    const expectDirectory = !isLeaf || kind === 'directory';
+    if (!stat || stat.isSymbolicLink() || (expectDirectory ? !stat.isDirectory() : !stat.isFile())) {
+      throw new Error(`路径不存在、类型不符或包含符号链接：${relPath}`);
+    }
+    if (isLeaf) {
+      if (fs.realpathSync.native(absPath) !== absPath) throw new Error(`路径名称必须与实际目录一致：${relPath}`);
+      return { absPath, stat };
+    }
+  }
+  return null;
+}
+
+function readCaseFile(rootPath: string, relPath: string): { buffer: Buffer; stat: fs.Stats } {
+  const current = inspectCasePath(rootPath, relPath, 'file')!;
+  const fd = fs.openSync(current.absPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    const checked = inspectCasePath(rootPath, relPath, 'file')!.stat;
+    if (!stat.isFile() || stat.dev !== checked.dev || stat.ino !== checked.ino) {
+      throw new Error(`文件已变化，请刷新后重试：${relPath}`);
+    }
+    return { buffer: fs.readFileSync(fd), stat };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function toOutputMdRelPath(sourceRelPath: string): string {
+  return `${OCR_OUTPUT_DIR}/${sourceRelPath.replace(/\.pdf$/i, '')}.md`;
 }
 
 interface ScannedPdfFile {
   sourceRelPath: string;
   outputRelPath: string;
-  absPath: string;
   sizeBytes: number;
   mtimeMs: number;
 }
 
-export function scanCasePdfFiles(rootPath: string): ScannedPdfFile[] {
+function scanCasePdfFiles(rootPath: string, folderRelPath: string): ScannedPdfFile[] {
   const found: ScannedPdfFile[] = [];
-  const walk = (absDir: string, relDir: string, depth: number) => {
-    if (depth > 12) return;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(absDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
+  const walk = (relDir: string) => {
+    const directory = inspectCasePath(rootPath, relDir, 'directory')!;
+    const entries = fs.readdirSync(directory.absPath, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
-      if (depth === 0 && entry.isDirectory() && entry.name === OCR_OUTPUT_DIR) continue;
-      const childAbs = path.join(absDir, entry.name);
-      const childRel = relDir ? `${relDir}/${entry.name}` : entry.name;
+      if (entry.name.startsWith('.') || entry.name.includes('\\') || entry.isSymbolicLink()) continue;
+      const childRel = `${relDir}/${entry.name}`;
       if (entry.isDirectory()) {
-        walk(childAbs, childRel, depth + 1);
+        walk(childRel);
       } else if (entry.isFile() && /\.pdf$/i.test(entry.name)) {
-        try {
-          const stat = fs.statSync(childAbs);
-          found.push({
-            sourceRelPath: childRel,
-            outputRelPath: toOutputMdRelPath(childRel),
-            absPath: childAbs,
-            sizeBytes: stat.size,
-            mtimeMs: Math.round(stat.mtimeMs)
-          });
-        } catch {
-          // ignore transient unreadable files
-        }
+        const pdf = inspectCasePath(rootPath, childRel, 'file', 'allow');
+        if (!pdf) continue;
+        found.push({
+          sourceRelPath: childRel,
+          outputRelPath: toOutputMdRelPath(childRel),
+          sizeBytes: pdf.stat.size,
+          mtimeMs: Math.round(pdf.stat.mtimeMs)
+        });
       }
     }
   };
-  walk(rootPath, '', 0);
+  walk(folderRelPath);
   return found;
 }
 
 function readManifest(rootPath: string, caseId: string): StoredManifest {
-  const manifestAbs = path.join(rootPath, OCR_MANIFEST_REL);
-  if (fs.existsSync(manifestAbs)) {
+  if (inspectCasePath(rootPath, OCR_MANIFEST_REL, 'file', 'allow')) {
+    const { buffer } = readCaseFile(rootPath, OCR_MANIFEST_REL);
     try {
-      const parsed = JSON.parse(fs.readFileSync(manifestAbs, 'utf-8')) as Partial<StoredManifest>;
-      if (Array.isArray(parsed.entries)) {
+      const parsed = JSON.parse(buffer.toString('utf-8')) as Partial<StoredManifest> | null;
+      if (Array.isArray(parsed?.entries)) {
         return {
           schemaVersion: 1,
           caseId,
@@ -149,11 +213,41 @@ function readManifest(rootPath: string, caseId: string): StoredManifest {
   };
 }
 
-function atomicWrite(filePath: string, content: string): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, content, 'utf-8');
-  fs.renameSync(tmp, filePath);
+function atomicWrite(rootPath: string, relPath: string, content: string): void {
+  inspectCasePath(rootPath, relPath, 'file', 'createParents');
+  const filePath = path.join(rootPath, relPath);
+  const tmpRelPath = `${path.posix.dirname(relPath)}/.ocr-${crypto.randomUUID()}.tmp`;
+  const tmpPath = path.join(rootPath, tmpRelPath);
+  const fd = fs.openSync(tmpPath, 'wx');
+  let written = false;
+  try {
+    const temporaryFile = fs.fstatSync(fd);
+    const checkTemporaryFile = () => {
+      const current = inspectCasePath(rootPath, tmpRelPath, 'file')!.stat;
+      if (current.dev !== temporaryFile.dev || current.ino !== temporaryFile.ino) {
+        throw new Error(`临时输出路径已变化：${relPath}`);
+      }
+    };
+    try {
+      checkTemporaryFile();
+      fs.writeFileSync(fd, content, 'utf-8');
+      inspectCasePath(rootPath, relPath, 'file', 'allow');
+      checkTemporaryFile();
+      fs.renameSync(tmpPath, filePath);
+      written = true;
+    } finally {
+      if (!written) {
+        try {
+          checkTemporaryFile();
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // The path may have changed, so leave it untouched if it cannot be verified.
+        }
+      }
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function batchKindLabel(kind: CaseOcrBatchKind): string {
@@ -179,7 +273,7 @@ export function renderOcrLogMarkdown(caseName: string, manifest: StoredManifest)
   const lines: string[] = [
     `# ${caseName} · PDF OCR 识别日志`,
     '',
-    `> 本目录（\`${OCR_OUTPUT_DIR}/\`）存放通过 Pro 4000 MinerU 远程 OCR 转换得到的 Markdown 文本。再次执行转换时，系统会对比文件指纹与输出记录，**仅对新增或变更的 PDF 执行增量识别，不生成重复 MD 文件**。`,
+    `> 本目录（\`${OCR_OUTPUT_DIR}/\`）存放通过 Pro 4000 MinerU 远程 OCR 转换得到的 Markdown 文本。每次转换前会核对指纹与输出记录，识别所选文件夹中已勾选且仍待处理的 PDF。`,
     '',
     `- 案件名称：${caseName}`,
     `- 最近更新时间：${formatLocalTimestamp(manifest.updatedAt)}`,
@@ -194,9 +288,10 @@ export function renderOcrLogMarkdown(caseName: string, manifest: StoredManifest)
   } else {
     const orderedRuns = [...manifest.runs].reverse();
     for (const run of orderedRuns) {
-      const modeLabel = run.mode === 'initial' ? '初次全量 OCR' : '增量 OCR';
+      const modeLabel = run.mode === 'initial' ? '初次 OCR' : '增量 OCR';
+      const folderLabel = run.folderRelPath ? `｜${run.folderRelPath}` : '';
       lines.push(
-        `### ${formatLocalTimestamp(run.finishedAt)}｜${modeLabel}（新发现 ${run.detectedNewCount} 份，本次成功 ${run.convertedCount} 份，跳过已有 ${run.skippedCount} 份，失败 ${run.failedCount} 份）`,
+        `### ${formatLocalTimestamp(run.finishedAt)}｜${modeLabel}${folderLabel}（新发现 ${run.detectedNewCount} 份，本次成功 ${run.convertedCount} 份，跳过 ${run.skippedCount} 份，失败 ${run.failedCount} 份）`,
         ''
       );
       if (run.convertedFiles.length > 0) {
@@ -238,18 +333,26 @@ export function renderOcrLogMarkdown(caseName: string, manifest: StoredManifest)
   return lines.join('\n');
 }
 
+function inspectOutputRecords(rootPath: string): void {
+  inspectCasePath(rootPath, OCR_MANIFEST_REL, 'file', 'allow');
+  inspectCasePath(rootPath, OCR_LOG_REL, 'file', 'allow');
+}
+
 function persistManifestAndLog(rootPath: string, caseName: string, manifest: StoredManifest): void {
+  inspectOutputRecords(rootPath);
   manifest.updatedAt = new Date().toISOString();
-  atomicWrite(path.join(rootPath, OCR_MANIFEST_REL), `${JSON.stringify(manifest, null, 2)}\n`);
-  atomicWrite(path.join(rootPath, OCR_LOG_REL), renderOcrLogMarkdown(caseName, manifest));
+  atomicWrite(rootPath, OCR_MANIFEST_REL, `${JSON.stringify(manifest, null, 2)}\n`);
+  atomicWrite(rootPath, OCR_LOG_REL, renderOcrLogMarkdown(caseName, manifest));
 }
 
 function buildStatusSummary(
   caseId: string,
   caseName: string,
-  manifest: StoredManifest
+  folderRelPath: string,
+  manifest: StoredManifest,
+  running: boolean
 ): CaseOcrStatusSummary {
-  const activeEntries = manifest.entries.filter((e) => !e.removedFromSource);
+  const activeEntries = manifest.entries.filter((e) => !e.removedFromSource && isInFolder(e.sourceRelPath, folderRelPath));
   const doneCount = activeEntries.filter((e) => e.status === 'done').length;
   const failedCount = activeEntries.filter((e) => e.status === 'failed').length;
   const pendingCount = activeEntries.filter((e) => e.status !== 'done').length;
@@ -257,9 +360,10 @@ function buildStatusSummary(
   return {
     caseId,
     caseName,
+    folderRelPath,
     outputDirRelPath: OCR_OUTPUT_DIR,
     logRelPath: OCR_LOG_REL,
-    running: activeCaseOcrRuns.has(caseId),
+    running,
     totalPdfs: activeEntries.length,
     doneCount,
     pendingCount,
@@ -267,16 +371,18 @@ function buildStatusSummary(
     hasMineruKey: Boolean(getEffectiveMineruApiKey()),
     allowCloudModels: runtimeConfig.allowCloudModels,
     entries: activeEntries.sort((a, b) => a.sourceRelPath.localeCompare(b.sourceRelPath, 'zh-CN')),
-    runs: [...manifest.runs].reverse()
+    runs: manifest.runs.filter((run) => run.folderRelPath &&
+      (run.folderRelPath === folderRelPath || isInFolder(run.folderRelPath, folderRelPath))).reverse()
   };
 }
 
 function computeReconciledEntries(
   rootPath: string,
+  folderRelPath: string,
   manifest: StoredManifest,
+  scanned: ScannedPdfFile[],
   nowIso: string
 ): CaseOcrFileEntry[] {
-  const scanned = scanCasePdfFiles(rootPath);
   const existingMap = new Map(manifest.entries.map((e) => [e.sourceRelPath, e]));
   const hasPriorRuns = manifest.runs.length > 0 || manifest.entries.some((e) => e.status === 'done');
   const nextEntries: CaseOcrFileEntry[] = [];
@@ -288,9 +394,7 @@ function computeReconciledEntries(
     const sha256 =
       prev && prev.sizeBytes === file.sizeBytes && prev.mtimeMs === file.mtimeMs && prev.sha256
         ? prev.sha256
-        : computeBufferSha256(fs.readFileSync(file.absPath));
-    const outputAbs = resolveSafeCasePath(rootPath, file.outputRelPath);
-    const outputExists = fs.existsSync(outputAbs) && fs.statSync(outputAbs).isFile();
+        : computeBufferSha256(readCaseFile(rootPath, file.sourceRelPath).buffer);
 
     if (!prev) {
       nextEntries.push({
@@ -306,9 +410,11 @@ function computeReconciledEntries(
       continue;
     }
 
-    if (prev.status === 'done' && prev.sha256 === sha256) {
+    if ((prev.status === 'done' || prev.status === 'pending_missing_output') && prev.sha256 === sha256) {
+      const outputExists = Boolean(inspectCasePath(rootPath, file.outputRelPath, 'file', 'allow'));
       nextEntries.push({
         ...prev,
+        outputRelPath: file.outputRelPath,
         sizeBytes: file.sizeBytes,
         mtimeMs: file.mtimeMs,
         removedFromSource: false,
@@ -319,51 +425,52 @@ function computeReconciledEntries(
     }
 
     if (prev.sha256 !== sha256) {
+      const wasConverted = Boolean(prev.lastOcrAt) || prev.status === 'done';
       nextEntries.push({
         ...prev,
+        outputRelPath: file.outputRelPath,
         sha256,
         sizeBytes: file.sizeBytes,
         mtimeMs: file.mtimeMs,
         removedFromSource: false,
-        batchKind: prev.status === 'done' ? 'updated' : prev.batchKind,
-        status: prev.status === 'done' ? 'pending_updated' : 'pending_new',
+        batchKind: wasConverted ? 'updated' : prev.batchKind,
+        status: wasConverted ? 'pending_updated' : 'pending_new',
         error: undefined
       });
       continue;
     }
 
-    // Previously failed with unchanged sha256
     nextEntries.push({
       ...prev,
+      outputRelPath: file.outputRelPath,
       sizeBytes: file.sizeBytes,
       mtimeMs: file.mtimeMs,
-      removedFromSource: false,
-      status: prev.status
+      removedFromSource: false
     });
   }
 
   for (const prev of manifest.entries) {
-    if (!seenPaths.has(prev.sourceRelPath) && prev.status === 'done') {
-      nextEntries.push({
-        ...prev,
-        removedFromSource: true
-      });
+    if (!isInFolder(prev.sourceRelPath, folderRelPath)) {
+      nextEntries.push(prev);
+    } else if (!seenPaths.has(prev.sourceRelPath) && (prev.status === 'done' || prev.lastOcrAt)) {
+      nextEntries.push({ ...prev, removedFromSource: true });
     }
   }
 
   return nextEntries;
 }
 
-export function getCaseOcrStatus(caseId: string, deps?: CaseOcrDeps): CaseOcrStatusSummary {
+export function getCaseOcrStatus(caseId: string, folderRelPath: string, deps?: CaseOcrDeps): CaseOcrStatusSummary {
   const row = getCaseRow(caseId);
   if (!row) throw new Error('案件不存在');
-  if (!fs.existsSync(row.rootPath)) {
-    throw new Error(`案件目录不存在或未挂载：${row.rootPath}`);
-  }
+  validateSourcePath(folderRelPath);
+  const rootPath = resolveCaseRoot(row.rootPath);
+  const scanned = scanCasePdfFiles(rootPath, folderRelPath);
+  inspectOutputRecords(rootPath);
   const nowIso = (deps?.now?.() ?? new Date()).toISOString();
-  const manifest = readManifest(row.rootPath, caseId);
-  manifest.entries = computeReconciledEntries(row.rootPath, manifest, nowIso);
-  return buildStatusSummary(caseId, row.profile.caseName, manifest);
+  const manifest = readManifest(rootPath, caseId);
+  manifest.entries = computeReconciledEntries(rootPath, folderRelPath, manifest, scanned, nowIso);
+  return buildStatusSummary(caseId, row.profile.caseName, folderRelPath, manifest, activeCaseOcrRuns.has(rootPath));
 }
 
 function buildMarkdownDocument(entry: CaseOcrFileEntry, pageCount: number, markdownBody: string, finishedAt: string): string {
@@ -378,56 +485,69 @@ function buildMarkdownDocument(entry: CaseOcrFileEntry, pageCount: number, markd
 
 export async function runCaseIncrementalOcr(
   caseId: string,
-  handlers: CaseOcrStreamHandlers = {},
+  options: CaseOcrRunOptions,
   deps?: CaseOcrDeps
 ): Promise<{ summary: CaseOcrStatusSummary; run: CaseOcrRunRecord | null; message: string }> {
   const row = getCaseRow(caseId);
   if (!row) throw new Error('案件不存在');
-  if (!fs.existsSync(row.rootPath)) {
-    throw new Error(`案件目录不存在或未挂载：${row.rootPath}`);
+  const folderRelPath = validateSourcePath(options?.folderRelPath);
+  if (!Array.isArray(options.selectedPaths) || options.selectedPaths.length === 0) {
+    throw new Error('请至少勾选一份待转换 PDF');
   }
-  if (activeCaseOcrRuns.has(caseId)) {
+  const selectedPaths = new Set(options.selectedPaths.map((value) => {
+    const relPath = validateSourcePath(value);
+    if (!isInFolder(relPath, folderRelPath) || !/\.pdf$/i.test(relPath)) {
+      throw new Error(`勾选项不是所选文件夹内的 PDF：${relPath}`);
+    }
+    return relPath;
+  }));
+  const rootPath = resolveCaseRoot(row.rootPath);
+  if (activeCaseOcrRuns.has(rootPath)) {
     throw new Error('当前案件正在执行 PDF OCR 转换，请等待本轮完成');
   }
 
-  const parsePdf = deps?.parsePdf ?? parsePdfWithMineru;
-  if (!deps?.parsePdf) {
-    if (!runtimeConfig.allowCloudModels) {
-      throw new Error('隐私模式已禁止云端处理，不能调用远程 MinerU OCR');
-    }
-    if (!getEffectiveMineruApiKey()) {
-      throw new Error('尚未配置个人 Key 或 MinerU OCR Key，请先在右上角「设置」填写');
-    }
-  }
-
-  activeCaseOcrRuns.add(caseId);
+  activeCaseOcrRuns.add(rootPath);
   try {
     const getNow = () => (deps?.now?.() ?? new Date()).toISOString();
     const startedAt = getNow();
-    const manifest = readManifest(row.rootPath, caseId);
+    const scanned = scanCasePdfFiles(rootPath, folderRelPath);
+    const scannedPaths = new Set(scanned.map((file) => file.sourceRelPath));
+    for (const relPath of selectedPaths) {
+      if (!scannedPaths.has(relPath)) throw new Error(`所选 PDF 已变化或不可用，请刷新后重试：${relPath}`);
+    }
+    inspectOutputRecords(rootPath);
+    const manifest = readManifest(rootPath, caseId);
     const hadAnyCompleted = manifest.runs.some((r) => r.convertedCount > 0) || manifest.entries.some((e) => e.status === 'done');
-    manifest.entries = computeReconciledEntries(row.rootPath, manifest, startedAt);
+    manifest.entries = computeReconciledEntries(rootPath, folderRelPath, manifest, scanned, startedAt);
 
-    const activeEntries = manifest.entries.filter((e) => !e.removedFromSource);
-    const pendingEntries = activeEntries.filter((e) => e.status !== 'done');
-    const skippedCount = activeEntries.length - pendingEntries.length;
+    const pendingEntries = manifest.entries.filter((entry) => selectedPaths.has(entry.sourceRelPath) &&
+      entry.status !== 'done' && (entry.status !== 'failed' || options.retryFailed === true));
+    const skippedCount = selectedPaths.size - pendingEntries.length;
 
     if (pendingEntries.length === 0) {
-      if (fs.existsSync(path.join(row.rootPath, OCR_OUTPUT_DIR))) {
-        persistManifestAndLog(row.rootPath, row.profile.caseName, manifest);
+      if (inspectCasePath(rootPath, OCR_OUTPUT_DIR, 'directory', 'allow')) {
+        persistManifestAndLog(rootPath, row.profile.caseName, manifest);
       }
-      const message =
-        activeEntries.length === 0
-          ? '本案目录下暂未发现 PDF 文件'
-          : `全部 ${activeEntries.length} 份 PDF 均已转换完成，本次无需重复 OCR`;
-      const summary = buildStatusSummary(caseId, row.profile.caseName, manifest);
-      handlers.onDone?.({ summary, run: null, message });
+      const message = '勾选的 PDF 均已完成或未开启失败项重试';
+      const summary = buildStatusSummary(caseId, row.profile.caseName, folderRelPath, manifest, false);
+      options.onDone?.({ summary, run: null, message });
       return { summary, run: null, message };
     }
 
-    fs.mkdirSync(path.join(row.rootPath, OCR_OUTPUT_DIR), { recursive: true });
-    handlers.onStatus?.({
-      message: `已识别到 ${pendingEntries.length} 份待转换 PDF（跳过已完成 ${skippedCount} 份），准备调用 MinerU 串行识别…`,
+    const parsePdf = deps?.parsePdf ?? parsePdfWithMineru;
+    if (!deps?.parsePdf) {
+      if (!runtimeConfig.allowCloudModels) {
+        throw new Error('隐私模式已禁止云端处理，不能调用远程 MinerU OCR');
+      }
+      if (!getEffectiveMineruApiKey()) {
+        throw new Error('尚未配置个人 Key 或 MinerU OCR Key，请先在右上角「设置」填写');
+      }
+    }
+    for (const entry of pendingEntries) {
+      inspectCasePath(rootPath, entry.outputRelPath, 'file', 'allow');
+    }
+    options.onStatus?.({
+      message: `本次将转换已勾选的 ${pendingEntries.length} 份 PDF，跳过 ${skippedCount} 份`,
       totalPending: pendingEntries.length,
       skippedCount
     });
@@ -438,14 +558,14 @@ export async function runCaseIncrementalOcr(
 
     for (let i = 0; i < pendingEntries.length; i++) {
       const entry = pendingEntries[i];
-      handlers.onFileStart?.({
+      options.onFileStart?.({
         sourceRelPath: entry.sourceRelPath,
         outputRelPath: entry.outputRelPath,
         batchKind: entry.batchKind,
         index: i + 1,
         total: pendingEntries.length
       });
-      handlers.onStatus?.({
+      options.onStatus?.({
         message: `正在转换 (${i + 1}/${pendingEntries.length})：${entry.sourceRelPath}`,
         totalPending: pendingEntries.length,
         skippedCount,
@@ -453,42 +573,51 @@ export async function runCaseIncrementalOcr(
       });
 
       try {
-        const pdfAbs = resolveSafeCasePath(row.rootPath, entry.sourceRelPath);
-        const pdfBuffer = fs.readFileSync(pdfAbs);
+        inspectOutputRecords(rootPath);
+        inspectCasePath(rootPath, entry.outputRelPath, 'file', 'allow');
+        const { buffer: pdfBuffer, stat: original } = readCaseFile(rootPath, entry.sourceRelPath);
+        if (computeBufferSha256(pdfBuffer) !== entry.sha256) {
+          throw new Error('PDF 内容已变化，请刷新后重试');
+        }
         const result = await parsePdf(pdfBuffer, path.basename(entry.sourceRelPath), (msg) => {
-          handlers.onFileProgress?.({ sourceRelPath: entry.sourceRelPath, message: msg });
+          options.onFileProgress?.({ sourceRelPath: entry.sourceRelPath, message: msg });
         });
+        const current = inspectCasePath(rootPath, entry.sourceRelPath, 'file')!.stat;
+        if (current.dev !== original.dev || current.ino !== original.ino ||
+            current.size !== original.size || current.mtimeMs !== original.mtimeMs || current.ctimeMs !== original.ctimeMs) {
+          throw new Error('PDF 在转换期间已变化，请刷新后重试');
+        }
         const finishedAt = getNow();
-        const outAbs = resolveSafeCasePath(row.rootPath, entry.outputRelPath);
-        atomicWrite(outAbs, buildMarkdownDocument(entry, result.pageCount, result.markdown, finishedAt));
+        inspectOutputRecords(rootPath);
+        atomicWrite(rootPath, entry.outputRelPath, buildMarkdownDocument(entry, result.pageCount, result.markdown, finishedAt));
 
         entry.status = 'done';
         entry.lastOcrAt = finishedAt;
         entry.pageCount = result.pageCount;
         entry.error = undefined;
-        convertedFiles.push(entry.sourceRelPath);
-
-        persistManifestAndLog(row.rootPath, row.profile.caseName, manifest);
-        caseEvents.emit('case_update', { caseId, type: 'doc_created', fileName: path.basename(entry.outputRelPath) });
-        handlers.onFileDone?.({ entry: { ...entry }, index: i + 1, total: pendingEntries.length });
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         entry.status = 'failed';
         entry.error = errMsg;
         failedFiles.push({ sourceRelPath: entry.sourceRelPath, error: errMsg });
-
-        persistManifestAndLog(row.rootPath, row.profile.caseName, manifest);
-        handlers.onFileError?.({
+        persistManifestAndLog(rootPath, row.profile.caseName, manifest);
+        options.onFileError?.({
           sourceRelPath: entry.sourceRelPath,
           error: errMsg,
           index: i + 1,
           total: pendingEntries.length
         });
+        continue;
       }
+      convertedFiles.push(entry.sourceRelPath);
+      persistManifestAndLog(rootPath, row.profile.caseName, manifest);
+      caseEvents.emit('case_update', { caseId, type: 'doc_created', fileName: path.basename(entry.outputRelPath) });
+      options.onFileDone?.({ entry: { ...entry }, index: i + 1, total: pendingEntries.length });
     }
 
     const run: CaseOcrRunRecord = {
       runId: `ocr_${crypto.randomUUID().slice(0, 8)}`,
+      folderRelPath,
       startedAt,
       finishedAt: getNow(),
       mode: hadAnyCompleted ? 'incremental' : 'initial',
@@ -500,17 +629,14 @@ export async function runCaseIncrementalOcr(
       failedFiles
     };
     manifest.runs.push(run);
-    persistManifestAndLog(row.rootPath, row.profile.caseName, manifest);
+    persistManifestAndLog(rootPath, row.profile.caseName, manifest);
     caseEvents.emit('case_update', { caseId, type: 'doc_created' });
 
-    const summary = buildStatusSummary(caseId, row.profile.caseName, manifest);
-    const message =
-      failedFiles.length > 0
-        ? `本次转换完成：成功 ${convertedFiles.length} 份，失败 ${failedFiles.length} 份，跳过已有 ${skippedCount} 份`
-        : `转换完成：新增/更新 ${convertedFiles.length} 份 PDF 为 Markdown，跳过已有 ${skippedCount} 份，日志已写入 ${OCR_LOG_REL}`;
-    handlers.onDone?.({ summary, run, message });
+    const summary = buildStatusSummary(caseId, row.profile.caseName, folderRelPath, manifest, false);
+    const message = `转换完成，成功 ${convertedFiles.length} 份，失败 ${failedFiles.length} 份，跳过 ${skippedCount} 份`;
+    options.onDone?.({ summary, run, message });
     return { summary, run, message };
   } finally {
-    activeCaseOcrRuns.delete(caseId);
+    activeCaseOcrRuns.delete(rootPath);
   }
 }

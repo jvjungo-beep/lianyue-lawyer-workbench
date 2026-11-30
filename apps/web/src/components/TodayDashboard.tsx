@@ -4,10 +4,11 @@ import type { CaseSummary, DashboardData, DeadlineRecord } from '@litigation/sha
 import { api } from '../api';
 import { BusinessControlSyncModal } from './BusinessControlSyncModal';
 import { CaseCardGrid } from './CaseCardGrid';
+import { DailyCaseLog } from './DailyCaseLog';
 
 interface TodayDashboardProps {
   cases: CaseSummary[];
-  onEnterCase: (caseId: string, tab?: 'assistant' | 'deadlines' | 'info', deadlineId?: string) => void;
+  onEnterCase: (caseId: string, tab?: 'assistant' | 'deadlines' | 'info' | 'logs', deadlineId?: string) => void;
   onOpenIntake: () => void;
   onOpenCreateCase: () => void;
   onOpenLocalScan: () => void;
@@ -197,6 +198,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           />
         </div>
 
+        <div className="my-5"><DailyCaseLog cases={cases} onOpenCase={(caseId) => onEnterCase(caseId, 'logs')} /></div>
         <CaseCardGrid cases={cases} onEnterCase={(id) => onEnterCase(id)} onOpenCreateCase={onOpenCreateCase} onOpenLocalScan={onOpenLocalScan} onReconcileCases={onReconcileCases} />
       </div>
 
