@@ -110,6 +110,8 @@ export function startWechatChannel(): void {
     }
     return;
   }
+  stateKind = 'bound';
+  detail = '已绑定，正在连接消息服务';
   startLoop();
 }
 
@@ -210,6 +212,21 @@ async function handleIncoming(
     writeState(next);
     resultText = '已取消本次归档。';
   } else {
+    // 自然语言会走 Agent 查证，可能耗时较久：先回一条受理提示，避免微信端以为没反应。
+    if (!trimmed.startsWith('/')) {
+      try {
+        await sendText({
+          baseUrl: creds.baseUrl,
+          botToken: creds.botToken,
+          to: from,
+          text: '已收到，正在处理，稍后回你结果…',
+          contextToken,
+          maxLength: 200
+        });
+      } catch {
+        // 受理提示失败不影响主流程
+      }
+    }
     try {
       const result = await handleWechatCommand(text, {
         confirmArchive: state.config.confirmArchive

@@ -158,10 +158,57 @@ test('配置与解绑：状态机不触发真实网络', () => {
   assert.equal(getWechatStatus().enabled, false);
 });
 
-test('指令白名单：help 与未识别指令不触碰案卷数据', async () => {
+test('快捷指令与自然语言兜底：未知斜杠给提示，无案件的自然语言不猜案件', async () => {
   const help = await handleWechatCommand('/help', { confirmArchive: true });
   assert.match(help.text, /\/归档/);
   assert.match(help.text, /\/起草/);
-  const unknown = await handleWechatCommand('随便说点什么', { confirmArchive: true });
-  assert.match(unknown.text, /\/help/);
+  assert.match(help.text, /直接说话/);
+
+  const badSlash = await handleWechatCommand('/不存在的指令', { confirmArchive: true });
+  assert.match(badSlash.text, /未识别的快捷指令/);
+
+  let stubCalled = false;
+  const unknown = await handleWechatCommand('随便说点什么', {
+    confirmArchive: true,
+    runAgent: async () => {
+      stubCalled = true;
+      return '不该被调用';
+    }
+  });
+  assert.match(unknown.text, /没能确定/);
+  assert.equal(stubCalled, false);
+});
+
+test('自然语言定位到唯一案件后交给 Agent 回答', async () => {
+  const cases = [
+    { id: 'case-1', name: '张谢欢与李某房屋买卖合同纠纷', caseNumber: '（2026）粤01民初1号' },
+    { id: 'case-2', name: '王某劳动争议纠纷', caseNumber: '（2026）粤01民初2号' }
+  ];
+  const captured: Array<{ caseId: string; text: string; skillId?: string }> = [];
+  const result = await handleWechatCommand('能不能帮我看一下张谢欢案件今天发生了什么事？', {
+    confirmArchive: true,
+    cases,
+    runAgent: async (params) => {
+      captured.push(params);
+      return '张谢欢案今日无新节点。';
+    }
+  });
+  assert.equal(result.text, '张谢欢案今日无新节点。');
+  assert.equal(result.caseId, 'case-1');
+  assert.equal(captured[0]?.caseId, 'case-1');
+  assert.match(String(captured[0]?.text), /张谢欢/);
+});
+
+test('自然语言命中多个案件时要求补充案号，不自动挑一个', async () => {
+  const cases = [
+    { id: 'case-1', name: '张某与李某合同纠纷' },
+    { id: 'case-2', name: '张某与王某合同纠纷' }
+  ];
+  const result = await handleWechatCommand('张某案件今天有什么进展', {
+    confirmArchive: true,
+    cases,
+    runAgent: async () => '不该被调用'
+  });
+  assert.match(result.text, /多个案件/);
+  assert.match(result.text, /请补充案号/);
 });
