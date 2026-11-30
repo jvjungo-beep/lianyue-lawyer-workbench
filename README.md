@@ -4,12 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.54`** · 累计迭代：**54 个版本**（`v0.1` → `v0.54`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.53`** · 累计迭代：**53 个版本**（`v0.1` → `v0.53`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
-| `v0.54` | 2026-11-30 | 拖入对话框只引用外部文件路径（不再复制进案卷、不再自动 OCR/解析）；归档卡新增始终可见的「撤销本次收录」与完整可恢复回滚；修复扫描 PDF 预览只剩红章、正文文字全丢（pdfjs wasm 解码器未配置）；118+15 测试、全量构建与独立浏览器 E2E 验收通过 | [HANDOVER_v0.54.md](docs/handover/HANDOVER_v0.54.md) |
-| `v0.53` | 2026-11-30 | P0 修复：本地/内网模型经 litigation-local 路由统一接入 dsh 内核（自动压缩与会话持久化按真实 256k 窗口生效）；修复重启后 dsh 会话静默丢失与工具轨迹丢失；115+7 测试与真实 Qwen 冒烟通过 | [HANDOVER_v0.53.md](docs/handover/HANDOVER_v0.53.md) |
+| `v0.53` | 2026-11-30 | P0 修复：本地/内网模型经 litigation-local 路由统一接入 dsh 内核（自动压缩与会话持久化按真实 256k 窗口生效）；修复重启后 dsh 会话静默丢失与工具轨迹丢失；同版并入拖入对话框仅引用外部文件（不复制／不解析／不入库）、归档卡撤销收录与完整可恢复回滚、补齐 pdfjs wasm 解码器修复扫描 PDF 预览文字层丢失；118+15 测试、全量构建与独立浏览器 E2E 验收通过 | [HANDOVER_v0.53.md](docs/handover/HANDOVER_v0.53.md) |
 | `v0.52` | 2026-11-30 | 首页展示全部已登记的未来事项，方便提前准备远期庭审。 | [HANDOVER_v0.52.md](docs/handover/HANDOVER_v0.52.md) |
 | `v0.51` | 2026-11-30 | 庭前准备 Skill，支持争议焦点、证据定位和补证底稿。完成工作流审查和隔离性能基线。 | [HANDOVER_v0.51.md](docs/handover/HANDOVER_v0.51.md) |
 | `v0.50` | 2026-11-30 | 待办删除修复、按文件夹勾选 PDF 转 MD、案件详情与办案日志、首页自然语言归档 | [HANDOVER_v0.50.md](docs/handover/HANDOVER_v0.50.md) |
