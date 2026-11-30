@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.54`** · 累计迭代：**54 个版本**（`v0.1` → `v0.54`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.55`** · 累计迭代：**55 个版本**（`v0.1` → `v0.55`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.55` | 2026-11-30 | 新增微信助理：微信 ClawBot / iLink 出站长轮询内嵌服务端，设置页「本机环境」扫码绑定卡片，自包含指令白名单（查询／链接归档／起草受理）与摘要回执；130+17 测试、全量构建及 3090 端点自检通过，真机扫码待验证 | [HANDOVER_v0.55.md](docs/handover/HANDOVER_v0.55.md) |
 | `v0.54` | 2026-11-30 | 单案工作区默认「办案」，办案／待办／日志／案件资料改为真实互斥页签；移除主功能折叠与重复入口，统一快捷工作、收材料／仅引用语义，精简消息、归档卡和资料编辑；118+17 测试、全量构建及实际页面只读验收通过 | [HANDOVER_v0.54.md](docs/handover/HANDOVER_v0.54.md) |
 | `v0.53` | 2026-11-30 | P0 修复：本地/内网模型经 litigation-local 路由统一接入 dsh 内核（自动压缩与会话持久化按真实 256k 窗口生效）；修复重启后 dsh 会话静默丢失与工具轨迹丢失；同版并入拖入对话框仅引用外部文件（不复制／不解析／不入库）、归档卡撤销收录与完整可恢复回滚、补齐 pdfjs wasm 解码器修复扫描 PDF 预览文字层丢失；118+15 测试、全量构建与独立浏览器 E2E 验收通过 | [HANDOVER_v0.53.md](docs/handover/HANDOVER_v0.53.md) |
 | `v0.52` | 2026-11-30 | 首页展示全部已登记的未来事项，方便提前准备远期庭审。 | [HANDOVER_v0.52.md](docs/handover/HANDOVER_v0.52.md) |
