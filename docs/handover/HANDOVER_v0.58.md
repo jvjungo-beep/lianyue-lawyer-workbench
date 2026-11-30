@@ -1,0 +1,91 @@
+# v0.58 交接文档：工作日志本机署名与客户版 Word／JPG 导出
+
+日期 2026-12-01。基于 v0.57（提交 `ec79fb5`，标签 `v0.57`）。
+
+## 背景与设计
+
+本轮把案件工作日志从“只保存记录”补齐为“明确登记人、可向客户交付”的闭环，同时坚持两条边界：
+
+1. 工作台只记录律师主动登记的人工业务工作，不收集 OCR、AI、上传或系统运行过程。
+2. 客户文件不显示律师姓名；`authorId / authorName` 仅用于内部登记和作者快照，不进入客户 Word、JPG 或文件属性。
+
+同仓库还发布了《刑事阅卷功能详细实施规格》v2.0，但**刑事阅卷功能尚未实施**，本轮没有新增刑事阅卷按钮、接口或成果生成能力。
+
+## 主要改动
+
+### 1. 本机署名与作者快照
+
+- 设置页新增「我的工作署名」，从既有律师名册中选择，不需要账号、密码或权限系统。
+- 当前选择仅保存于浏览器 `localStorage`，不写入坚果云总控或案卷同步目录。
+- 手工日志与首页日志登记时提交 `authorId`；服务端校验律师必须仍在名册中。
+- 数据库保存 `authorId + authorName` 快照；以后律师改名、删除或跨案待分配日志归案，均不改变登记时作者。
+- 历史日志允许无作者；作者失效时要求重新选择，不静默冒用其他律师。
+
+### 2. 客户版 Word 与 JPG
+
+- 单案「日志」页新增「导出工作日志」，仅导出当前案件已保存的人工业务日志。
+- Word 使用两列表格「时间／工作内容」，按工作日期正序，同日合并，保留全文和换行，不显示作者。
+- Word 中文正文使用 PingFang SC、标题使用 Songti SC，西文使用 Times New Roman；文档日期使用本机日历日，避免 UTC 偏移。
+- JPG 由 MQC 专用时间轴渲染器确定性绘制，使用原文短摘要、连越标识，不调用模型改写。
+- 两份成果保存到 `05_办案工作底稿/02_客户工作日志`，唯一文件名防覆盖，登记后可在工作台打开。
+- JPG 失败但 Word 已成功时返回 `warning` 并保留 Word，不伪报两份都成功；空日志不创建目录或成果。
+
+### 3. 接口与技能
+
+- 新增 `POST /api/cases/:caseId/logs/export`，返回 `CaseWorkLogExportResult`。
+- 本机／跨站保护扩展到该导出路径，与既有日志接口一致。
+- 新增 `case-work-log-export` skill 和本机调用脚本；脚本只调用工作台本机 API，不直接读写数据库。
+- `MQC_WORK_LOG_RENDERER` 可指定 MQC 渲染脚本；默认使用本机 `~/.agents/skills/mqc-litigation-visual-redraw/scripts/render_work_log_timeline.py`。
+- JPG 渲染需要本机 `python3 + Pillow`；Word 使用项目现有 `docx` 依赖。
+
+### 4. 刑事阅卷设计文档（未实施）
+
+`docs/CRIMINAL_REVIEW_SPEC.md` v2.0 已明确：左栏勾选一个／多个文件夹、父子目录半选、范围 chips、本次范围快照、运行锁定、切案隔离、OCR 单独确认和四份纯 MD 成果。该文档只是后续实施依据，**不代表上述 UI 或阅卷能力已上线**。
+
+## 文件清单
+
+| 文件 | 改动 |
+| --- | --- |
+| `apps/web/src/workAuthor.ts` | 本机署名读写、校验与跨组件变更通知 |
+| `apps/web/src/components/WorkAuthorSettings.tsx` | 设置页从名册选择／清除本机署名 |
+| `apps/web/src/components/SettingsModal.tsx` | 接入署名设置卡片 |
+| `apps/server/src/caseLogService.ts` | 作者校验、日志与待分配批次作者快照 |
+| `apps/server/src/db.ts` | 日志作者字段与兼容迁移 |
+| `apps/web/src/components/DailyCaseLog.tsx` | 首页登记携带本机署名 |
+| `apps/server/src/caseLogExporter.ts` | Word／JPG 生成、唯一命名、登记、部分失败提示 |
+| `apps/server/src/index.ts` | 新增日志导出端点与文档刷新事件 |
+| `apps/server/src/localApiGuard.ts` | 导出端点纳入本机来源保护 |
+| `apps/web/src/components/CaseLogPanel.tsx` | 导出按钮、结果提示、Word／JPG 打开入口 |
+| `apps/web/src/App.tsx` / `api.ts` | 导出状态、文档刷新与右栏预览连接 |
+| `packages/shared/src/types.ts` | 作者快照和导出结果类型 |
+| `skills/case-work-log-export/**` | 技能说明、调用脚本、版式契约、依赖与连越标识 |
+| `docs/CRIMINAL_REVIEW_SPEC.md` | 刑事阅卷详细 UI spec v2.0，仅文档 |
+
+## 验证记录
+
+- `npx pnpm test`：服务端 **137/137**、Web **18/18** 全部通过。
+- `npx pnpm build`：shared、legal-mcp、server、web 全量生产构建通过；仅保留既有大 chunk 警告。
+- 导出测试覆盖：Word 是有效 DOCX、同日合并、时间正序、全文保留、无作者字段；Word／JPG 登记、空日志拒绝、JPG 部分失败如实返回。
+- 署名测试覆盖：本机值校验、手工与跨案日志作者快照、待分配后作者保留。
+- 最终 macOS 中文字体与本机日期修正后，重新执行完整测试和构建均通过。
+- `git diff --check` 通过；发布前检查无 API Key、案卷、数据库或运行时文件入库。
+
+## 未测项与边界
+
+1. 本轮未点击正式 3090 的实际「导出工作日志」按钮做浏览器端到端验收；前端由类型构建和既有组件测试覆盖。
+2. 自动化测试中的 JPG renderer 使用合成 stub；本机真实 MQC 脚本与 Pillow 的实际出图尚未在本轮复测。若环境缺失，功能会明确返回“Word 已生成、JPG 未生成”的 warning。
+3. 未向真实案件写入或导出客户日志，验证均使用隔离临时目录与虚构记录。
+4. 刑事阅卷仍只有 spec；不得根据本版发布记录声称该功能已经可用。
+
+## 后续建议
+
+1. 用虚拟案件在 3090 完成一次“选择署名 → 保存日志 → 导出 → 打开 Word／JPG”的实际 GUI 验收。
+2. 用本机真实 MQC renderer 生成一张虚拟时间轴，检查中文字体、Logo、长文本和同日多条记录。
+3. 刑事阅卷须待用户确认 spec 后另行实施，且首版只生成 MD，不增加 Word 导出。
+
+## 本地提交
+
+- `6c22aab v0.58 feat: 增加本机署名并保留工作日志作者快照`
+- `8a3c2e9 v0.58 feat: 增加客户工作日志Word与JPG导出`
+- `50d06c8 v0.58 fix: 优化客户日志中文字体与本地日期`
+- 本交接与发布记录另作 `v0.58 docs` 提交，并据此创建 annotated tag `v0.58`。

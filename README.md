@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.57`** · 累计迭代：**57 个版本**（`v0.1` → `v0.57`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.58`** · 累计迭代：**58 个版本**（`v0.1` → `v0.58`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.58` | 2026-12-01 | 工作日志本机署名与作者快照；一键导出客户版 Word 两列表格和 MQC JPG 时间轴，不含内部过程或律师姓名；137+18 测试、全量构建通过。刑事阅卷仅发布详细 UI spec，功能未实施 | [HANDOVER_v0.58.md](docs/handover/HANDOVER_v0.58.md) |
 | `v0.57` | 2026-12-01 | 关掉手机 VPN 后扫码绑定成功、消息往返全链路实机打通；新增自然语言询问（定位案件后复用 dsh Agent 回答，不设默认案件）、受理提示与重启状态修正；133+17 测试、全量构建通过 | [HANDOVER_v0.57.md](docs/handover/HANDOVER_v0.57.md) |
 | `v0.56` | 2026-12-01 | 修复微信助理扫码：改用官方 `qrcode_img_content`（微信 liteapp 链接）生成二维码，补齐重启后扫码轮询恢复与禁缓存；131+17 测试、全量构建及 3090 实证通过，真机绑定待复测 | [HANDOVER_v0.56.md](docs/handover/HANDOVER_v0.56.md) |
 | `v0.55` | 2026-11-30 | 新增微信助理：微信 ClawBot / iLink 出站长轮询内嵌服务端，设置页「本机环境」扫码绑定卡片，自包含指令白名单（查询／链接归档／起草受理）与摘要回执；130+17 测试、全量构建及 3090 端点自检通过，真机扫码待验证 | [HANDOVER_v0.55.md](docs/handover/HANDOVER_v0.55.md) |
