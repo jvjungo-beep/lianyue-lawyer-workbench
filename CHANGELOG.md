@@ -11,7 +11,7 @@
 - **本机署名**：设置页从既有律师名册选择「我的工作署名」，不需要账号或密码；选择仅保存于本浏览器，不同步到坚果云。手工日志与首页日志保存 `authorId + authorName` 快照，名册改名、删除和跨案分配均不改写登记时作者。
 - **客户 Word**：单案「日志」页一键导出两列表格，按工作日期正序、同日合并、保留全文；客户文件不显示律师姓名或内部字段。补齐 macOS 中文正文字体、标题字体和本机日期。
 - **JPG 时间轴**：复用 MQC 专用渲染器，使用原文短摘要和连越标识，不经过模型改写；Word／JPG 唯一命名并登记到本案「客户工作日志」目录。JPG 失败时保留 Word 并明确 warning，空日志不导出。
-- **接口与技能**：新增 `POST /api/cases/:caseId/logs/export` 和 `case-work-log-export` skill；导出端点纳入本机来源保护，JPG 渲染需要本机 Python 3 + Pillow。
+- **接口与技能**：新增 `POST /api/cases/:caseId/logs/export` 和 `case-work-log-export` skill；单案对话框支持自然语言直接导出，法律 MCP 新增 `export_case_work_logs`；导出端点纳入本机来源保护，JPG 渲染需要本机 Python 3 + Pillow。
 - **验证**：服务端 **137/137**、Web **18/18** 测试与全量生产构建通过；未做实机 GUI 导出和真实 MQC 出图复测。 [v0.58 交接文档](docs/handover/HANDOVER_v0.58.md)
 - **同仓库文档**：《刑事阅卷功能详细实施规格》v2.0 已发布，明确左栏多选目录、父子半选、范围快照和四份纯 MD；**刑事阅卷功能尚未实施**。
 

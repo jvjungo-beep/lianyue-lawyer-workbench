@@ -25,7 +25,7 @@
 
 - 单案「日志」页新增「导出工作日志」，仅导出当前案件已保存的人工业务日志。
 - Word 使用两列表格「时间／工作内容」，按工作日期正序，同日合并，保留全文和换行，不显示作者。
-- Word 统一使用 Arial Unicode MS 字体并标注中文语言，减少 macOS／Word 中文回退导致的乱码或方框；文档日期使用本机日历日，避免 UTC 偏移。
+- Word 设置中文正文／标题字体、`eastAsia` 和 `zh-CN` 语言标记，减少 macOS／Word 中文回退导致的乱码或方框；文档日期使用本机日历日，避免 UTC 偏移。
 - JPG 由 MQC 专用时间轴渲染器确定性绘制，使用原文短摘要、连越标识，不调用模型改写。
 - 两份成果保存到 `05_办案工作底稿/02_客户工作日志`，唯一文件名防覆盖，登记后可在工作台打开。
 - JPG 失败但 Word 已成功时返回 `warning` 并保留 Word，不伪报两份都成功；空日志不创建目录或成果。
@@ -33,6 +33,8 @@
 ### 3. 接口与技能
 
 - 新增 `POST /api/cases/:caseId/logs/export`，返回 `CaseWorkLogExportResult`。
+- 单案对话框可识别“导出工作日志／生成工作时间轴”等自然语言，直接调用同一导出服务并打开成果。
+- 法律 MCP 新增 `export_case_work_logs`，缺省使用当前案件；本机 API 请求携带工作台来源标识。
 - 本机／跨站保护扩展到该导出路径，与既有日志接口一致。
 - 新增 `case-work-log-export` skill 和本机调用脚本；脚本只调用工作台本机 API，不直接读写数据库。
 - `MQC_WORK_LOG_RENDERER` 可指定 MQC 渲染脚本；默认使用本机 `~/.agents/skills/mqc-litigation-visual-redraw/scripts/render_work_log_timeline.py`。
@@ -55,6 +57,7 @@
 | `apps/server/src/caseLogExporter.ts` | Word／JPG 生成、唯一命名、登记、部分失败提示 |
 | `apps/server/src/index.ts` | 新增日志导出端点与文档刷新事件 |
 | `apps/server/src/localApiGuard.ts` | 导出端点纳入本机来源保护 |
+| `packages/legal-mcp/src/index.ts` | 新增 `export_case_work_logs`，复用本机导出端点 |
 | `apps/web/src/components/CaseLogPanel.tsx` | 导出按钮、结果提示、Word／JPG 打开入口 |
 | `apps/web/src/App.tsx` / `api.ts` | 导出状态、文档刷新与右栏预览连接 |
 | `packages/shared/src/types.ts` | 作者快照和导出结果类型 |
@@ -65,7 +68,7 @@
 
 - `npx pnpm test`：服务端 **137/137**、Web **18/18** 全部通过。
 - `npx pnpm build`：shared、legal-mcp、server、web 全量生产构建通过；仅保留既有大 chunk 警告。
-- 导出测试覆盖：Word 是有效 DOCX、同日合并、时间正序、全文保留、无作者字段；Word／JPG 登记、空日志拒绝、JPG 部分失败如实返回。
+- 导出测试覆盖：Word 是有效 DOCX、同日合并、时间正序、全文保留、双律师作者及作者字段均不进入客户文件；Word／JPG 登记、空日志拒绝、JPG 部分失败如实返回。
 - 署名测试覆盖：本机值校验、手工与跨案日志作者快照、待分配后作者保留。
 - 最终 macOS 中文字体与本机日期修正后，重新执行完整测试和构建均通过。
 - `git diff --check` 通过；发布前检查无 API Key、案卷、数据库或运行时文件入库。
@@ -89,4 +92,5 @@
 - `8a3c2e9 v0.58 feat: 增加客户工作日志Word与JPG导出`
 - `50d06c8 v0.58 fix: 优化客户日志中文字体与本地日期`
 - `95e03fa v0.58 fix: 统一客户日志Word兼容字体`
+- `4046c6a v0.58 feat: 接通自然语言与MCP工作日志导出`
 - 本交接与发布记录另作 `v0.58 docs` 提交，并据此创建 annotated tag `v0.58`。
