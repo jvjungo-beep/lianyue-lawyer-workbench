@@ -668,7 +668,20 @@ export const App: React.FC = () => {
                 aria-labelledby="case-tab-logs"
                 className={caseTab === 'logs' ? 'h-full overflow-y-auto thin-scroll bg-[#f7f8fa] py-5' : 'hidden'}
               >
-                <CaseLogPanel key={currentCaseId} caseId={currentCaseId} />
+                <CaseLogPanel
+                  key={currentCaseId}
+                  caseId={currentCaseId}
+                  visible={caseTab === 'logs'}
+                  onDocumentsChanged={async () => {
+                    const docsRes = await api.listDocuments(currentCaseId);
+                    setDocuments(docsRes.documents);
+                  }}
+                  onPreviewDocument={(docId) => {
+                    setSelectedDocId(docId);
+                    setPreviewPage(1);
+                    setShowPreview(true);
+                  }}
+                />
               </section>
 
               <section

@@ -1,0 +1,280 @@
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import {
+  AlignmentType,
+  BorderStyle,
+  Document,
+  Packer,
+  Paragraph,
+  ShadingType,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  VerticalAlign,
+  WidthType
+} from 'docx';
+import type { CaseDocument, CaseLogEntry, CaseWorkLogExportResult } from '@litigation/shared';
+import { CaseLogError, listCaseLogs } from './caseLogService.js';
+import { computeSha256, getUniqueFilePath, resolveSafeCasePath } from './caseManager.js';
+import { saveDocumentPages, upsertDocument } from './db.js';
+import { WORKSPACE_ROOT } from './config.js';
+
+const execFileAsync = promisify(execFile);
+export const WORK_LOG_EXPORT_FOLDER = '05_办案工作底稿/02_客户工作日志';
+const TABLE_WIDTH = 9638;
+const DATE_WIDTH = 2200;
+const CONTENT_WIDTH = TABLE_WIDTH - DATE_WIDTH;
+
+interface ClientWorkLogEntry {
+  workDate: string;
+  content: string;
+}
+
+interface TimelineRenderInput {
+  caseName: string;
+  entries: ClientWorkLogEntry[];
+  outputPath: string;
+}
+
+type TimelineRenderer = (input: TimelineRenderInput) => Promise<void>;
+
+function toClientEntries(logs: CaseLogEntry[]): ClientWorkLogEntry[] {
+  return [...logs]
+    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+    .map((entry) => ({ workDate: entry.date, content: entry.content }));
+}
+
+function chineseDate(value: string): string {
+  const [year, month, day] = value.split('-');
+  return `${year}年${Number(month)}月${Number(day)}日`;
+}
+
+function textParagraphs(content: string, after = 120): Paragraph[] {
+  return content.split(/\r\n|\r|\n/).map((line) => new Paragraph({
+    spacing: { after, line: 320 },
+    children: [new TextRun({ text: line || ' ', font: 'SimSun', size: 21 })]
+  }));
+}
+
+function cellMargins() {
+  return { top: 120, bottom: 120, left: 140, right: 140 };
+}
+
+function cellBorders() {
+  const border = { style: BorderStyle.SINGLE, size: 4, color: 'D1D5DB' };
+  return { top: border, bottom: border, left: border, right: border };
+}
+
+export async function buildWorkLogDocx(caseName: string, entries: ClientWorkLogEntry[]): Promise<Buffer> {
+  const grouped = new Map<string, string[]>();
+  for (const entry of [...entries].sort((a, b) => a.workDate.localeCompare(b.workDate))) {
+    const contents = grouped.get(entry.workDate) || [];
+    contents.push(entry.content);
+    grouped.set(entry.workDate, contents);
+  }
+  const headerCell = (text: string, width: number) => new TableCell({
+    width: { size: width, type: WidthType.DXA },
+    borders: cellBorders(),
+    margins: cellMargins(),
+    shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'F3F4F6' },
+    verticalAlign: VerticalAlign.CENTER,
+    children: [new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { after: 0 },
+      children: [new TextRun({ text, bold: true, font: 'SimHei', size: 21 })]
+    })]
+  });
+  const header = new TableRow({
+    tableHeader: true,
+    cantSplit: true,
+    children: [headerCell('时间', DATE_WIDTH), headerCell('工作内容', CONTENT_WIDTH)]
+  });
+  const rows = [...grouped.entries()].map(([date, contents]) => new TableRow({
+    cantSplit: contents.join('\n').length <= 2000,
+    children: [
+      new TableCell({
+        width: { size: DATE_WIDTH, type: WidthType.DXA },
+        borders: cellBorders(),
+        margins: cellMargins(),
+        verticalAlign: VerticalAlign.CENTER,
+        children: [new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { after: 0 },
+          children: [new TextRun({ text: chineseDate(date), font: 'SimSun', size: 21 })]
+        })]
+      }),
+      new TableCell({
+        width: { size: CONTENT_WIDTH, type: WidthType.DXA },
+        borders: cellBorders(),
+        margins: cellMargins(),
+        verticalAlign: VerticalAlign.TOP,
+        children: contents.flatMap((content) => textParagraphs(content))
+      })
+    ]
+  }));
+  const doc = new Document({
+    creator: '广东连越律师事务所',
+    lastModifiedBy: '广东连越律师事务所',
+    title: `${caseName}工作日志`,
+    description: '客户版案件工作日志',
+    styles: {
+      default: {
+        document: { run: { font: 'SimSun', size: 21 }, paragraph: { spacing: { after: 120, line: 320 } } },
+        title: { run: { font: 'SimHei', size: 36, bold: true }, paragraph: { alignment: AlignmentType.CENTER, spacing: { after: 200 } } }
+      }
+    },
+    sections: [{
+      properties: { page: { margin: { top: 1134, right: 1134, bottom: 1134, left: 1134 } } },
+      children: [
+        new Paragraph({
+          heading: 'Title',
+          children: [new TextRun({ text: '案件工作日志', bold: true, font: 'SimHei', size: 36 })]
+        }),
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { after: 260 },
+          children: [new TextRun({ text: `案件：${caseName}`, color: '6B7280', font: 'SimSun', size: 21 })]
+        }),
+        new Table({
+          columnWidths: [DATE_WIDTH, CONTENT_WIDTH],
+          width: { size: TABLE_WIDTH, type: WidthType.DXA },
+          rows: [header, ...rows]
+        })
+      ]
+    }]
+  });
+  return Packer.toBuffer(doc);
+}
+
+function defaultTimelineRendererPath(): string {
+  const configured = process.env.MQC_WORK_LOG_RENDERER?.trim();
+  if (configured) return path.resolve(configured.replace(/^~(?=$|\/)/, os.homedir()));
+  return path.join(os.homedir(), '.agents', 'skills', 'mqc-litigation-visual-redraw', 'scripts', 'render_work_log_timeline.py');
+}
+
+async function renderTimeline(input: TimelineRenderInput): Promise<void> {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'case-work-log-timeline-'));
+  try {
+    const inputPath = path.join(tempDir, 'work-log.json');
+    fs.writeFileSync(inputPath, JSON.stringify({ caseName: input.caseName, entries: input.entries }), { mode: 0o600 });
+    const logoPath = path.join(WORKSPACE_ROOT, 'skills', 'case-work-log-export', 'assets', 'lianyue-law-firm-logo.png');
+    await execFileAsync('python3', [
+      '-I', '-B', defaultTimelineRendererPath(), inputPath, input.outputPath, '--logo', logoPath
+    ], { timeout: 120_000, maxBuffer: 1024 * 1024 });
+    const data = fs.readFileSync(input.outputPath);
+    if (data.length < 4 || data[0] !== 0xff || data[1] !== 0xd8 || data.at(-2) !== 0xff || data.at(-1) !== 0xd9) {
+      throw new Error('MQC 未输出有效的 JPEG 文件');
+    }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+function timestamp(now: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+}
+
+function safeName(value: string): string {
+  return value.replace(/[\\/:*?"<>|]/g, '_').trim().slice(0, 60) || '案件';
+}
+
+function registerExportDocument(params: {
+  caseId: string;
+  folderPath: string;
+  fileName: string;
+  buffer: Buffer;
+  docType: string;
+  summary: string;
+  plainText?: string;
+}): CaseDocument {
+  const { caseId, folderPath, fileName, buffer, docType, summary, plainText } = params;
+  const ext = path.extname(fileName).toLowerCase();
+  const now = new Date().toISOString();
+  const record: CaseDocument = {
+    id: `doc_${crypto.randomUUID().slice(0, 8)}`,
+    caseId,
+    folderPath,
+    fileName,
+    originalFileName: fileName,
+    relPath: path.posix.join(folderPath, fileName),
+    ext,
+    mimeType: ext === '.docx' ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : 'image/jpeg',
+    sizeBytes: buffer.length,
+    sha256: computeSha256(buffer),
+    pageCount: 1,
+    parseStatus: 'ready',
+    parseMethod: ext === '.docx' ? 'native_docx' : 'manual',
+    docType,
+    partyRole: 'ours',
+    docDate: now.slice(0, 10).replaceAll('-', ''),
+    summary,
+    visualNotes: '客户版工作日志，仅包含律师主动登记的业务工作，不含内部技术过程',
+    confidence: 1,
+    archiveReason: '由客户工作日志导出 Skill 生成',
+    isArchived: true,
+    needsReview: false,
+    createdAt: now,
+    updatedAt: now
+  };
+  upsertDocument(record);
+  if (plainText) saveDocumentPages(caseId, record.id, [{ pageNumber: 1, text: plainText }]);
+  return record;
+}
+
+export async function exportCaseWorkLogs(params: {
+  caseId: string;
+  caseName: string;
+  rootPath: string;
+  now?: Date;
+  timelineRenderer?: TimelineRenderer;
+}): Promise<CaseWorkLogExportResult> {
+  const { caseId, caseName, rootPath } = params;
+  const logs = listCaseLogs(caseId);
+  if (!logs.length) throw new CaseLogError('本案暂无工作日志，请先保存后再导出');
+  const entries = toClientEntries(logs);
+  const targetDir = resolveSafeCasePath(rootPath, WORK_LOG_EXPORT_FOLDER);
+  fs.mkdirSync(targetDir, { recursive: true });
+  const stem = `${timestamp(params.now || new Date())}_${safeName(caseName)}`;
+
+  const wordBuffer = await buildWorkLogDocx(caseName, entries);
+  const wordPath = getUniqueFilePath(targetDir, `${stem}_工作日志.docx`);
+  fs.writeFileSync(wordPath.absPath, wordBuffer);
+  const wordDocument = registerExportDocument({
+    caseId,
+    folderPath: WORK_LOG_EXPORT_FOLDER,
+    fileName: wordPath.fileName,
+    buffer: wordBuffer,
+    docType: '客户工作日志',
+    summary: `包含 ${entries.length} 条业务工作记录的客户版 Word 表格`,
+    plainText: [`${caseName}工作日志`, ...entries.map((entry) => `${entry.workDate} | ${entry.content}`)].join('\n')
+  });
+
+  let timelineDocument: CaseDocument | null = null;
+  let warning: string | null = null;
+  const timelinePath = getUniqueFilePath(targetDir, `${stem}_工作时间轴.jpg`);
+  try {
+    await (params.timelineRenderer || renderTimeline)({ caseName, entries, outputPath: timelinePath.absPath });
+    const timelineBuffer = fs.readFileSync(timelinePath.absPath);
+    if (timelineBuffer[0] !== 0xff || timelineBuffer[1] !== 0xd8) throw new Error('时间轴不是有效的 JPEG 文件');
+    timelineDocument = registerExportDocument({
+      caseId,
+      folderPath: WORK_LOG_EXPORT_FOLDER,
+      fileName: timelinePath.fileName,
+      buffer: timelineBuffer,
+      docType: '客户工作时间轴',
+      summary: `包含 ${entries.length} 条业务工作记录摘要的 JPG 时间轴`
+    });
+  } catch (error) {
+    fs.rmSync(timelinePath.absPath, { force: true });
+    const detail = error instanceof Error ? error.message : String(error);
+    warning = `Word 已生成；JPG 时间轴未生成：${detail}`;
+  }
+
+  return { wordDocument, timelineDocument, entryCount: entries.length, warning };
+}

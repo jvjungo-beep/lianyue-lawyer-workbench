@@ -13,6 +13,7 @@ import type {
   CaseOcrStatusSummary,
   CaseProfile,
   CaseWorkStatus,
+  CaseWorkLogExportResult,
   CaseCommandRoute,
   CaseSummary,
   ChatMessageRecord,
@@ -552,6 +553,8 @@ export const api = {
     req<CaseLogEntry>(`/api/cases/${encodeURIComponent(caseId)}/logs`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry)
     }),
+  exportCaseWorkLogs: (caseId: string) =>
+    req<CaseWorkLogExportResult>(`/api/cases/${encodeURIComponent(caseId)}/logs/export`, { method: 'POST' }),
   getDailyCaseLogs: () => req<{ logs: CaseLogEntry[]; pending: DailyCaseLogBatch[] }>('/api/case-logs/daily'),
   recordDailyCaseLog: (entry: { date: string; text: string; operationId: string; authorId: string }) =>
     req<DailyCaseLogBatch>('/api/case-logs/daily', {

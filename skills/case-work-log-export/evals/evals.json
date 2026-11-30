@@ -1,0 +1,17 @@
+{
+  "skill_name": "case-work-log-export",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "把本案已经保存的工作日志导出给客户，生成 Word 表格和一张 JPG 时间轴。",
+      "expected_output": "调用当前案件的 logs/export 接口，返回同一快照生成的 DOCX 与 JPG，不显示律师。",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "这份客户工作日志里不要放 OCR、AI 对话或上传记录，只保留我主动写的业务工作。",
+      "expected_output": "仅使用 case_logs 中已保存的业务正文，不收集内部操作，不调用模型补写。",
+      "files": []
+    }
+  ]
+}

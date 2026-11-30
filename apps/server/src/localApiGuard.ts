@@ -4,7 +4,7 @@ export function registerLocalApiGuard(app: FastifyInstance): void {
   app.addHook('onRequest', async (req, reply) => {
     const requestPath = req.url.split('?')[0];
     const kinglex = requestPath.startsWith('/api/kinglex/');
-    const caseLogs = requestPath.startsWith('/api/case-logs/') || /^\/api\/cases\/[^/]+\/logs$/.test(requestPath);
+    const caseLogs = requestPath.startsWith('/api/case-logs/') || /^\/api\/cases\/[^/]+\/logs(?:\/export)?$/.test(requestPath);
     if (!kinglex && !caseLogs) return;
     const origin = req.headers.origin;
     if (origin) {

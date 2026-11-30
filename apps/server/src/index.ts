@@ -89,6 +89,7 @@ import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import { createCaseSubfolder, listCaseFileTree, openCaseFileLocally } from './caseFiles.js';
 import { getCaseOcrStatus, runCaseIncrementalOcr } from './caseOcrService.js';
 import { addCaseLog, assignDailyCaseLog, CaseLogError, listCaseLogs, listPendingDailyCaseLogs, recordDailyCaseLog } from './caseLogService.js';
+import { exportCaseWorkLogs } from './caseLogExporter.js';
 import { updateCaseWorkStatus } from './caseStatus.js';
 import { setCaseExcluded } from './caseExclusion.js';
 import { getLedgerStatus, initializeLedger, syncLedgerFiles } from './ledgerService.js';
@@ -1222,6 +1223,21 @@ export async function createApp() {
   }));
   app.post<{ Params: { caseId: string }; Body: Parameters<typeof addCaseLog>[1] }>('/api/cases/:caseId/logs', async (req, reply) =>
     writeCaseLogs(reply, () => addCaseLog(req.params.caseId, req.body)));
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/logs/export', async (req, reply) => {
+    const caseRow = getCaseRow(req.params.caseId);
+    if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
+    return writeCaseLogs(reply, async () => {
+      const result = await exportCaseWorkLogs({
+        caseId: req.params.caseId,
+        caseName: caseRow.profile.caseName,
+        rootPath: caseRow.rootPath
+      });
+      for (const document of [result.wordDocument, result.timelineDocument]) {
+        if (document) caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: document.id });
+      }
+      return result;
+    });
+  });
   app.get('/api/case-logs/daily', async () => ({
     logs: listCaseLogs(undefined, localDateString()), pending: listPendingDailyCaseLogs()
   }));

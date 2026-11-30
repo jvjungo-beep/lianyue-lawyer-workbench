@@ -1,28 +1,42 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { localDateString, type CaseLogEntry } from '@litigation/shared';
+import { Download, FileImage, FileText, Loader2 } from 'lucide-react';
+import { localDateString, type CaseLogEntry, type CaseWorkLogExportResult } from '@litigation/shared';
 import { api } from '../api';
 import { useWorkAuthor } from '../workAuthor';
 
-export function CaseLogPanel({ caseId }: { caseId: string }) {
+interface CaseLogPanelProps {
+  caseId: string;
+  visible: boolean;
+  onDocumentsChanged: () => Promise<void>;
+  onPreviewDocument: (docId: string) => void;
+}
+
+export function CaseLogPanel({ caseId, visible, onDocumentsChanged, onPreviewDocument }: CaseLogPanelProps) {
   const author = useWorkAuthor();
   const [logs, setLogs] = useState<CaseLogEntry[]>([]);
   const [date, setDate] = useState(() => localDateString());
   const [content, setContent] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportResult, setExportResult] = useState<CaseWorkLogExportResult | null>(null);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   const submission = useRef<{ date: string; content: string; operationId: string; authorId: string } | null>(null);
 
   useEffect(() => {
+    if (!visible) return;
     let active = true;
+    setLoading(true);
     api.listCaseLogs(caseId).then(({ logs: records }) => {
-      if (active) setLogs((current) => [...current, ...records.filter((record) => !current.some((item) => item.id === record.id))]);
+      if (active) setLogs(records);
     }).catch((err: Error) => {
       if (active) setError(`日志读取失败：${err.message}`);
-    }).finally(() => { if (active) setLoading(false); });
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
     return () => { active = false; };
-  }, [caseId]);
+  }, [caseId, visible]);
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -40,6 +54,7 @@ export function CaseLogPanel({ caseId }: { caseId: string }) {
       setLogs((current) => [record, ...current.filter((item) => item.id !== record.id)]);
       setContent('');
       setSaved(true);
+      setExportResult(null);
       submission.current = null;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -48,8 +63,36 @@ export function CaseLogPanel({ caseId }: { caseId: string }) {
     }
   }
 
+  async function exportLogs() {
+    if (!logs.length || exporting) return;
+    setExporting(true);
+    setError('');
+    setSaved(false);
+    try {
+      const result = await api.exportCaseWorkLogs(caseId);
+      await onDocumentsChanged();
+      setExportResult(result);
+      onPreviewDocument(result.wordDocument.id);
+    } catch (err) {
+      setError(`导出失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <div className="mx-auto max-w-3xl space-y-4 px-5 pb-5 text-xs text-slate-700">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900">办案工作日志</h3>
+          <p className="mt-0.5 text-[11px] text-slate-400">客户导出仅包含以下业务记录，不包含 OCR、AI 或文件操作过程。</p>
+        </div>
+        <button type="button" disabled={!logs.length || exporting} onClick={() => void exportLogs()} className="btn-secondary flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50">
+          {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+          {exporting ? '正在导出…' : '导出工作日志'}
+        </button>
+      </div>
+
       <form onSubmit={(event) => void save(event)} className="space-y-2">
         <div className="flex flex-wrap items-center gap-4">
           <label className="flex items-center gap-2">办理日期
@@ -63,6 +106,19 @@ export function CaseLogPanel({ caseId }: { caseId: string }) {
         {saved && <span role="status" className="ml-2 text-emerald-700">已保存</span>}
         {error && <p role="alert" className="text-rose-700">{error}</p>}
       </form>
+
+      {exportResult && (
+        <section className={`rounded-md border p-3 ${exportResult.warning ? 'border-amber-200 bg-amber-50' : 'border-emerald-200 bg-emerald-50/60'}`}>
+          <p className={exportResult.warning ? 'text-amber-800' : 'text-emerald-800'}>
+            {exportResult.warning || `已导出 ${exportResult.entryCount} 条工作记录，Word 和 JPG 已保存到本案「客户工作日志」目录。`}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button type="button" onClick={() => onPreviewDocument(exportResult.wordDocument.id)} className="btn-secondary flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"><FileText className="h-3.5 w-3.5" />打开 Word</button>
+            {exportResult.timelineDocument && <button type="button" onClick={() => onPreviewDocument(exportResult.timelineDocument!.id)} className="btn-secondary flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"><FileImage className="h-3.5 w-3.5" />打开 JPG</button>}
+          </div>
+        </section>
+      )}
+
       <div className="divide-y divide-slate-100 border-t border-slate-100">
         {loading ? <p className="py-3 text-slate-500">正在读取办案日志…</p> : !logs.length && <p className="py-3 text-slate-500">本案暂无办案日志</p>}
         {[...logs].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)).map((entry) => (
