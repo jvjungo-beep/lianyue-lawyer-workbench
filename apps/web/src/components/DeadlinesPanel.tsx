@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { CalendarClock, Check, ChevronDown, RefreshCw, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { CalendarClock, Check, ChevronDown, Pencil, RefreshCw, X } from 'lucide-react';
 import type { DeadlineRecord, NaturalDeadlineDraft } from '@litigation/shared';
 import { api } from '../api';
+import { DeadlineEditorModal } from './DeadlineEditorModal';
 
 interface DeadlinesPanelProps {
   focusId?: string;
@@ -16,6 +17,8 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
   const [deadlines, setDeadlines] = useState<DeadlineRecord[]>([]);
   const [shared, setShared] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [refreshError, setRefreshError] = useState<string>();
+  const latestLoad = useRef(0);
   const [command, setCommand] = useState('');
   const [parsing, setParsing] = useState(false);
   const [drafts, setDrafts] = useState<NaturalDeadlineDraft[]>([]);
@@ -24,24 +27,36 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
   const [expandedActionId, setExpandedActionId] = useState<string | null>(null);
   const [completingId, setCompletingId] = useState<string | null>(null);
   const [move, setMove] = useState<{ id: string; date: string; time: string; expected: string }>();
+  const [editing, setEditing] = useState<DeadlineRecord | null>(null);
 
   const load = async () => {
+    const request = ++latestLoad.current;
     setLoading(true);
+    setRefreshError(undefined);
     try {
       const res = await api.listDeadlines(caseId);
+      if (request !== latestLoad.current) return;
       setDeadlines(res.deadlines);
       setShared(!!res.shared);
     } catch (err) {
-      onNotify(`节点读取失败：${err instanceof Error ? err.message : String(err)}`);
+      if (request === latestLoad.current) setRefreshError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (request === latestLoad.current) setLoading(false);
     }
   };
+  const closeAndRefresh = () => {
+    setEditing(null);
+    void load();
+  };
   useEffect(() => {
+    setDeadlines([]);
+    setShared(false);
+    setEditing(null);
     setDrafts([]);
     setExpandedActionId(null);
     setMove(undefined);
     void load();
+    return () => { latestLoad.current += 1; };
   }, [caseId]);
 
   useEffect(() => {
@@ -151,6 +166,12 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
           </button>
         </div>
 
+        {refreshError && (
+          <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+            待办清单刷新失败，{refreshError}。<button type="button" onClick={() => void load()} className="ml-2 cursor-pointer underline">重新刷新</button>
+          </div>
+        )}
+
         {parsing && (
           <div className="rounded-lg border border-blue-100 bg-blue-50/70 px-4 py-2.5 text-xs text-blue-800">
             正在识别节点事项与日期…
@@ -195,8 +216,10 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
                     {!!d.remindBeforeDays?.length && <span className="text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded">提前 {d.remindBeforeDays.join('、')} 天</span>}
                   </div>
                 </div>
-                {d.status === 'pending' && (
-                  <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button type="button" onClick={() => { setEditing(d); setMove(undefined); setExpandedActionId(null); }} title="修改或删除待办" aria-label={`修改 ${d.title}`} className="rounded border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 cursor-pointer"><Pencil className="h-3 w-3" /></button>
+                  {d.status === 'pending' && (
+                    <>
                     {!shared && (
                       <button
                         type="button"
@@ -230,9 +253,12 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
                       <span>更多</span>
                       <ChevronDown className={`w-3 h-3 transition-transform ${isActionOpen ? 'rotate-180' : ''}`} />
                     </button>
-                  </div>
-                )}
+                    </>
+                  )}
+                </div>
               </div>
+
+              {d.locallyEdited && <div className="text-[10px] text-amber-700">已人工修改；{d.sourceKind === 'shared' ? '仅覆盖工作台本地视图' : '同步时保留此修改'}</div>}
 
               {d.sourceDocId && (
                 <div>
@@ -329,13 +355,31 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
           );
         })}
 
-        {!loading && deadlines.length === 0 && (
+        {!loading && !refreshError && deadlines.length === 0 && (
           <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-400 space-y-1.5">
             <CalendarClock className="mx-auto w-6 h-6 text-slate-300" />
             <div>本案还没有节点。直接在页面底部说出事项和明确日期即可生成节点。</div>
           </div>
         )}
       </div>
+      {editing && (
+        <DeadlineEditorModal
+          deadline={editing}
+          onClose={() => setEditing(null)}
+          onSaved={saved => {
+            setDeadlines(previous => previous.map(item => item.id === saved.id ? saved : item)
+              .sort((a, b) => a.eventDate.localeCompare(b.eventDate) || (a.eventTime || '').localeCompare(b.eventTime || '')));
+            closeAndRefresh();
+          }}
+          onDeleted={result => {
+            const deletedIds = new Set(result.deletedIds ?? [result.id]);
+            setDeadlines(previous => previous.filter(item => !deletedIds.has(item.id)));
+            closeAndRefresh();
+          }}
+          onRefresh={closeAndRefresh}
+          onNotify={onNotify}
+        />
+      )}
     </main>
   );
 };

@@ -12,7 +12,10 @@ import type {
 import { getCaseRow, getDb, listCases } from './db.js';
 import { registerExistingCaseFolder } from './caseManager.js';
 import { runtimeConfig } from './config.js';
-import { createDeadline, flushLedgerRefresh, listDeadlines } from './workflowService.js';
+import {
+  advanceDeadlineImport, createDeadline, findImportedDeadline, findMatchingHearing, flushLedgerRefresh,
+  isHearingRescheduled, linkDeadlineImport, nextDeadlineVersion
+} from './workflowService.js';
 import { normalizeCaseNumber } from './intakeEngine.js';
 
 interface ExternalDeadline {
@@ -36,6 +39,7 @@ interface ExternalDeadline {
 
 interface ParsedSourceRecord {
   recordKey: string;
+  legacyRecordKey?: string;
   recordId: number | string;
   sourceKind: 'json' | 'table';
   caseno: string;
@@ -413,8 +417,10 @@ function parseTableSheets(
           `来源：${sourceBase}（${sheet.name} 第${rowIdx + 1}行）`
         ].filter(Boolean);
         const identity = normalizeCaseNumber(caseno) || stableHash(`${caseName}|${place}`);
+        const hearingKey = `table:${identity}:hearing:${eventDate}:${eventTime || ''}`;
         results.push({
-          recordKey: `table:${identity}:hearing:${eventDate}:${eventTime || ''}`,
+          recordKey: eventTime ? hearingKey : `${hearingKey}${stableHash(`${fileName}|${sheet.name}|${rowIdx + 1}`)}`,
+          legacyRecordKey: eventTime ? undefined : hearingKey,
           recordId: `${sheet.name}#${rowIdx + 1}`,
           sourceKind: 'table',
           caseno,
@@ -850,9 +856,7 @@ export async function importBusinessControlDeadlines(
     }
 
     const targetCaseName = getCaseRow(targetCaseId)?.profile.caseName || record.caseName;
-    const operation = buildOperationId(record);
-    const existing = listDeadlines(targetCaseId);
-    const imported = existing.find((item) => item.operationId === operation);
+    let operation = buildOperationId(record);
     const next = {
       caseId: targetCaseId,
       eventType: record.eventType,
@@ -863,9 +867,42 @@ export async function importBusinessControlDeadlines(
       notes: record.notes,
       preservationCourt: record.preservationCourt,
       propertySummary: record.propertySummary,
-      remindBeforeDays: record.remindBeforeDays,
-      operationId: operation
+      remindBeforeDays: record.remindBeforeDays
     };
+
+    let match = findImportedDeadline(operation, targetCaseId);
+    if (!match && record.legacyRecordKey) {
+      const legacyOperation = `business-control:${record.legacyRecordKey}`;
+      const legacy = findImportedDeadline(legacyOperation, targetCaseId);
+      const sourceLocator = record.notes?.split('\n').at(-1);
+      if (sourceLocator && legacy?.deadline.notes?.split('\n').includes(sourceLocator)) {
+        match = legacy;
+        operation = legacyOperation;
+      }
+    }
+    // A reschedule can outlive a local edit/deletion. Keep the original source link
+    // and give the changed slot a stable identity of its own. A secondary source
+    // also cannot move the row owned by another source.
+    if (match && (match.deleted || match.deadline.locallyEdited || match.deadline.operationId !== operation) &&
+      isHearingRescheduled(match.sourceEventKey, next)) {
+      operation = `${operation}:hearing:${next.eventDate}:${next.eventTime || ''}`;
+      match = findImportedDeadline(operation, targetCaseId);
+    }
+    const imported = match?.deadline;
+    const equivalent = findMatchingHearing(next);
+    const preserved = (match?.deleted || imported?.locallyEdited || (imported && imported.operationId !== operation)) ? match
+      : !imported || (equivalent?.deleted && equivalent.deadline.id !== imported.id) ? equivalent : null;
+    if (preserved) {
+      if (apply && !match) linkDeadlineImport(operation, preserved.deadline.id, next);
+      items.push({
+        recordKey: record.recordKey, recordId: record.recordId, caseName: record.caseName, caseno: record.caseno || undefined,
+        eventType: record.eventType, title: record.title, eventDate: record.eventDate, eventTime: record.eventTime, place: record.place,
+        preservationCourt: record.preservationCourt, propertySummary: record.propertySummary,
+        action: 'existing', reason: preserved.deleted || preserved.deadline.locallyEdited
+          ? '已保留律师本地修改或删除，不被总控同步覆盖' : '相同节点已存在，未重复导入', targetCaseId, targetCaseName
+      });
+      continue;
+    }
 
     if (imported) {
       if (
@@ -908,10 +945,11 @@ export async function importBusinessControlDeadlines(
               next.notes || null,
               next.preservationCourt || null,
               next.propertySummary || null,
-              new Date().toISOString(),
+              nextDeadlineVersion(imported.updatedAt),
               imported.id,
               operation
             );
+          advanceDeadlineImport(operation, imported, next);
         }
         items.push({
           recordKey: record.recordKey,
@@ -934,29 +972,8 @@ export async function importBusinessControlDeadlines(
       continue;
     }
 
-    if (existing.some((item) => sameNode(item, next))) {
-      items.push({
-        recordKey: record.recordKey,
-        recordId: record.recordId,
-        caseName: record.caseName,
-        caseno: record.caseno || undefined,
-        eventType: record.eventType,
-        title: record.title,
-        eventDate: record.eventDate,
-        eventTime: record.eventTime,
-        place: record.place,
-        preservationCourt: record.preservationCourt,
-        propertySummary: record.propertySummary,
-        action: 'existing',
-        reason: '相同节点已存在，未重复导入',
-        targetCaseId,
-        targetCaseName
-      });
-      continue;
-    }
-
     if (apply) {
-      const created = createDeadline(next);
+      const created = createDeadline({ ...next, operationId: operation });
       if (record.addedAt) {
         getDb().prepare('UPDATE deadlines SET created_at=? WHERE id=?').run(sourceTimestamp(record.addedAt), created.id);
       }

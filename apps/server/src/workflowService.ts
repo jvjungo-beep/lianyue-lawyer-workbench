@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type {
   DashboardData,
+  DeadlineDeleteResult,
+  DeadlineEditInput,
   DeadlineRecord,
   DeadlineStatus,
   TaskRunRecord,
@@ -10,6 +12,10 @@ import { getCaseRow, getDb, listCases, listDocuments } from './db.js';
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+export function nextDeadlineVersion(previous: string): string {
+  return new Date(Math.max(Date.now(), (Date.parse(previous) || 0) + 1)).toISOString();
 }
 
 let pendingLedgerRefresh: Promise<void> = Promise.resolve();
@@ -58,6 +64,8 @@ function mapDeadline(row: Record<string, unknown>): DeadlineRecord {
     propertySummary: row.property_summary ? String(row.property_summary) : undefined,
     preservationCourt: row.preservation_court ? String(row.preservation_court) : undefined,
     relatedDeadlineId: row.related_deadline_id ? String(row.related_deadline_id) : undefined,
+    locallyEdited: Boolean(row.locally_edited),
+    sourceKind: row.operation_id ? 'imported' : 'local',
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     completedAt: row.completed_at ? String(row.completed_at) : undefined
@@ -82,7 +90,7 @@ function mapTask(row: Record<string, unknown>): TaskRunRecord {
 }
 
 export function listDeadlines(caseId?: string, includeClosed = true): DeadlineRecord[] {
-  const where: string[] = [];
+  const where: string[] = ['deleted_at IS NULL'];
   const params: string[] = [];
   if (caseId) {
     where.push('case_id = ?');
@@ -90,11 +98,11 @@ export function listDeadlines(caseId?: string, includeClosed = true): DeadlineRe
   }
   if (!includeClosed) where.push("status = 'pending'");
   const sql = `SELECT * FROM deadlines ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY event_date ASC, COALESCE(event_time, '') ASC, created_at ASC`;
-  return (getDb().prepare(sql).all(...params) as Array<Record<string, unknown>>).map(mapDeadline);
+  return deduplicateDeadlines((getDb().prepare(sql).all(...params) as Array<Record<string, unknown>>).map(mapDeadline));
 }
 
-export function getDeadline(id: string): DeadlineRecord | null {
-  const row = getDb().prepare('SELECT * FROM deadlines WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+export function getDeadline(id: string, includeDeleted = false): DeadlineRecord | null {
+  const row = getDb().prepare(`SELECT * FROM deadlines WHERE id = ?${includeDeleted ? '' : ' AND deleted_at IS NULL'}`).get(id) as Record<string, unknown> | undefined;
   return row ? mapDeadline(row) : null;
 }
 
@@ -119,23 +127,122 @@ function validateDeadlineInput(input: DeadlineInput): void {
   if (!getCaseRow(input.caseId)) throw new Error('案件不存在');
   if (!input.title.trim()) throw new Error('节点标题不能为空');
   if (!input.eventType.trim()) throw new Error('节点类型不能为空');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.eventDate)) throw new Error('节点日期必须为 YYYY-MM-DD');
-  if (input.eventTime && !/^\d{2}:\d{2}$/.test(input.eventTime)) throw new Error('节点时间必须为 HH:MM');
+  if (!validEventDate(input.eventDate)) throw new Error('节点日期必须为有效的 YYYY-MM-DD');
+  if (input.eventTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(input.eventTime)) throw new Error('节点时间必须为 HH:MM');
 }
 
-function reminderDays(input: DeadlineInput): number[] {
+function reminderDays(input: Pick<DeadlineInput, 'eventType' | 'remindBeforeDays'>): number[] {
   if (input.remindBeforeDays) return Array.from(new Set(input.remindBeforeDays.filter((day) => Number.isInteger(day) && day > 0 && day <= 365))).sort((a, b) => b - a);
   if (/保全|续封/.test(input.eventType)) return [30, 15, 7, 1];
   if (/开庭/.test(input.eventType)) return [7, 1];
   return [];
 }
 
+function fail(message: string, statusCode = 400): never {
+  throw Object.assign(new Error(message), { statusCode });
+}
+
+function validEventDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+type DeadlineSlot = Pick<DeadlineRecord, 'caseId' | 'eventType' | 'eventDate' | 'eventTime'>;
+
+function normalizedEventType(value: string): string {
+  return value.replace(/[\s·]/g, '');
+}
+
+function validEventTime(value?: string | null): boolean {
+  return !!value && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
+function deadlineEventKey(input: DeadlineSlot): string {
+  return [input.caseId, normalizedEventType(input.eventType), input.eventDate, input.eventTime || ''].map(encodeURIComponent).join('|');
+}
+
+function hearingEventKey(input: DeadlineSlot): string | undefined {
+  if (normalizedEventType(input.eventType) === '开庭' && validEventDate(input.eventDate) && validEventTime(input.eventTime)) {
+    return deadlineEventKey(input);
+  }
+}
+
+export function isHearingRescheduled(sourceEventKey: string, next: DeadlineSlot): boolean {
+  const [, type, date, time] = sourceEventKey.split('|').map(decodeURIComponent);
+  return type === '开庭' && normalizedEventType(next.eventType) === '开庭' && validEventDate(next.eventDate) &&
+    (date !== next.eventDate || (validEventTime(time) && validEventTime(next.eventTime) && time !== next.eventTime));
+}
+
+function eventSnapshot(input: DeadlineSlot): string {
+  return JSON.stringify({ eventKey: deadlineEventKey(input) });
+}
+
+function originalEventKey(row: Record<string, unknown>, deadline: DeadlineRecord): string {
+  if (typeof row.source_snapshot_json === 'string') {
+    try {
+      const snapshot = JSON.parse(row.source_snapshot_json) as { eventKey?: string } | null;
+      if (typeof snapshot?.eventKey === 'string') return snapshot.eventKey;
+    } catch { /* use the current fields if the snapshot is unreadable */ }
+  }
+  return deadlineEventKey(deadline);
+}
+
+export function findImportedDeadline(operationId: string, caseId: string) {
+  const row = getDb().prepare(`SELECT d.*, a.event_key AS import_event_key FROM deadlines d
+    LEFT JOIN deadline_import_aliases a ON a.deadline_id=d.id AND a.operation_id=?
+    WHERE d.case_id=? AND (d.operation_id=? OR a.operation_id IS NOT NULL) LIMIT 1`)
+    .get(operationId, caseId, operationId) as Record<string, unknown> | undefined;
+  if (!row) return null;
+  const deadline = mapDeadline(row);
+  return { deadline, deleted: !!row.deleted_at,
+    sourceEventKey: typeof row.import_event_key === 'string' ? row.import_event_key : originalEventKey(row, deadline) };
+}
+
+export function findMatchingHearing(input: DeadlineSlot) {
+  const key = hearingEventKey(input);
+  if (!key) return null;
+  const rows = getDb().prepare(`WITH candidates AS (
+    SELECT d.*, (locally_edited=1 AND (source_snapshot_json=? OR EXISTS (
+      SELECT 1 FROM deadline_import_aliases a WHERE a.deadline_id=d.id AND a.event_key=?))) AS matches_source
+    FROM deadlines d WHERE case_id=?
+  ) SELECT * FROM candidates WHERE (event_date=? AND event_time=?) OR matches_source
+    ORDER BY (deleted_at IS NOT NULL) DESC, locally_edited DESC, updated_at DESC, id`)
+    .all(eventSnapshot(input), key, input.caseId, input.eventDate, input.eventTime!) as Array<Record<string, unknown>>;
+  for (const row of rows) {
+    const deadline = mapDeadline(row);
+    if (hearingEventKey(deadline) === key || row.matches_source) {
+      return { deadline, deleted: !!row.deleted_at };
+    }
+  }
+  return null;
+}
+
+export function linkDeadlineImport(operationId: string, deadlineId: string, source: DeadlineSlot): void {
+  getDb().prepare('INSERT OR IGNORE INTO deadline_import_aliases(operation_id,deadline_id,event_key) VALUES (?,?,?)')
+    .run(operationId, deadlineId, deadlineEventKey(source));
+}
+
 export function createDeadline(input: DeadlineInput): DeadlineRecord {
   validateDeadlineInput(input);
   const db = getDb();
   if (input.operationId) {
-    const existing = db.prepare('SELECT * FROM deadlines WHERE operation_id = ?').get(input.operationId) as Record<string, unknown> | undefined;
-    if (existing) return mapDeadline(existing);
+    const imported = findImportedDeadline(input.operationId, input.caseId);
+    if (imported) {
+      if (imported.deleted) fail('这条待办已由律师删除，后续同步不会重新加入', 409);
+      linkDeadlineImport(input.operationId, imported.deadline.id, input);
+      return imported.deadline;
+    }
+    if (db.prepare(`SELECT 1 FROM deadlines WHERE operation_id=? UNION ALL
+      SELECT 1 FROM deadline_import_aliases WHERE operation_id=?`).get(input.operationId, input.operationId)) {
+      fail('该来源已关联其他案件，请核对目标案件', 409);
+    }
+  }
+  const equivalent = findMatchingHearing(input);
+  if (equivalent) {
+    if (equivalent.deleted) fail('这条待办已由律师删除，后续同步不会重新加入', 409);
+    if (input.operationId) linkDeadlineImport(input.operationId, equivalent.deadline.id, input);
+    return equivalent.deadline;
   }
   const id = `dl_${crypto.randomUUID().slice(0, 10)}`;
   const now = nowIso();
@@ -143,27 +250,90 @@ export function createDeadline(input: DeadlineInput): DeadlineRecord {
     id, case_id, event_type, title, event_date, event_time, place, owner, notes,
     source_doc_id, status, operation_id, remind_before_days, property_summary, preservation_court, related_deadline_id, created_at, updated_at
   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`)
-    .run(
-      id,
-      input.caseId,
-      input.eventType.trim(),
-      input.title.trim(),
-      input.eventDate,
-      input.eventTime || null,
-      input.place || null,
-      input.owner || null,
-      input.notes || null,
-      input.sourceDocId || null,
-      input.operationId || null,
-      JSON.stringify(reminderDays(input)),
-      input.propertySummary?.trim() || null,
-      input.preservationCourt?.trim() || null,
-      input.relatedDeadlineId || null,
-      now,
-      now
-    );
+    .run(id, input.caseId, input.eventType.trim(), input.title.trim(), input.eventDate, input.eventTime || null,
+      input.place || null, input.owner || null, input.notes || null, input.sourceDocId || null, input.operationId || null,
+      JSON.stringify(reminderDays(input)), input.propertySummary?.trim() || null, input.preservationCourt?.trim() || null,
+      input.relatedDeadlineId || null, now, now);
+  if (input.operationId) linkDeadlineImport(input.operationId, id, input);
   refreshLedger();
   return getDeadline(id)!;
+}
+
+export function advanceDeadlineImport(operationId: string, deadline: DeadlineRecord, source: DeadlineSlot): void {
+  getDb().prepare(`INSERT INTO deadline_import_aliases(operation_id,deadline_id,event_key) VALUES (?,?,?)
+    ON CONFLICT(operation_id) DO UPDATE SET event_key=excluded.event_key WHERE deadline_id=excluded.deadline_id`)
+    .run(operationId, deadline.id, deadlineEventKey(source));
+}
+
+export function editDeadline(id: string, patch: DeadlineEditInput): DeadlineRecord {
+  const current = getDeadline(id);
+  if (!current) fail('该待办不存在或已删除，请刷新后重试', 404);
+  if (!patch.expectedUpdatedAt || patch.expectedUpdatedAt !== current.updatedAt) {
+    fail('该待办已在其他页面修改，请刷新后重新核对', 409);
+  }
+  const allowed = new Set(['title', 'eventType', 'eventDate', 'eventTime', 'place', 'owner', 'notes', 'remindBeforeDays', 'propertySummary', 'preservationCourt', 'expectedUpdatedAt']);
+  for (const key of Object.keys(patch)) {
+    if (!allowed.has(key)) fail(`不允许修改字段：${key}`);
+  }
+  const next = {
+    title: patch.title ?? current.title,
+    eventType: patch.eventType ?? current.eventType,
+    eventDate: patch.eventDate ?? current.eventDate,
+    eventTime: patch.eventTime !== undefined ? patch.eventTime : current.eventTime,
+    place: patch.place !== undefined ? patch.place : current.place,
+    owner: patch.owner !== undefined ? patch.owner : current.owner,
+    notes: patch.notes !== undefined ? patch.notes : current.notes,
+    remindBeforeDays: patch.remindBeforeDays ?? current.remindBeforeDays,
+    propertySummary: patch.propertySummary !== undefined ? patch.propertySummary : current.propertySummary,
+    preservationCourt: patch.preservationCourt !== undefined ? patch.preservationCourt : current.preservationCourt
+  };
+  if (!next.title.trim() || !next.eventType.trim()) fail('待办名称和类型不能为空');
+  if (!validEventDate(next.eventDate)) fail('日期必须为有效的 YYYY-MM-DD');
+  if (next.eventTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(next.eventTime)) fail('时间必须为 HH:MM');
+  const reminders = reminderDays({ ...current, ...next });
+  const changed = getDb().prepare(`UPDATE deadlines SET title=?, event_type=?, event_date=?, event_time=?, place=?, owner=?, notes=?,
+    remind_before_days=?, property_summary=?, preservation_court=?, locally_edited=1, updated_at=?,
+    source_snapshot_json=COALESCE(source_snapshot_json,?) WHERE id=? AND updated_at=? AND deleted_at IS NULL`)
+    .run(next.title.trim(), next.eventType.trim(), next.eventDate, next.eventTime || null, next.place?.trim() || null,
+      next.owner?.trim() || null, next.notes?.trim() || null, JSON.stringify(reminders), next.propertySummary?.trim() || null,
+      next.preservationCourt?.trim() || null, nextDeadlineVersion(current.updatedAt), eventSnapshot(current), id, current.updatedAt);
+  if (!changed.changes) fail('该待办已被修改，请刷新后重试', 409);
+  refreshLedger();
+  return getDeadline(id)!;
+}
+
+export function deleteDeadline(id: string, expectedUpdatedAt: string): DeadlineDeleteResult {
+  const current = getDeadline(id);
+  if (!current) fail('该待办不存在或已删除，请刷新后重试', 404);
+  if (expectedUpdatedAt !== current.updatedAt) fail('该待办已在其他页面修改，请刷新后重试', 409);
+  const db = getDb();
+  const deletedIds = [id];
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const remove = db.prepare(`UPDATE deadlines SET deleted_at=?, locally_edited=1, updated_at=?,
+      source_snapshot_json=COALESCE(source_snapshot_json,?) WHERE id=? AND updated_at=? AND deleted_at IS NULL`);
+    const now = nextDeadlineVersion(current.updatedAt);
+    if (!remove.run(now, now, eventSnapshot(current), id, expectedUpdatedAt).changes) {
+      fail('该待办已被修改，请刷新后重试', 409);
+    }
+    const key = hearingEventKey(current);
+    if (key) {
+      const rows = db.prepare(`SELECT * FROM deadlines WHERE case_id=? AND event_date=? AND event_time=? AND deleted_at IS NULL`)
+        .all(current.caseId, current.eventDate, current.eventTime!) as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        const candidate = mapDeadline(row);
+        if (hearingEventKey(candidate) !== key) continue;
+        const version = nextDeadlineVersion(candidate.updatedAt);
+        if (remove.run(now, version, eventSnapshot(candidate), candidate.id, candidate.updatedAt).changes) deletedIds.push(candidate.id);
+      }
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  refreshLedger();
+  return { id, caseId: current.caseId, deleted: true, deletedIds };
 }
 
 export function rescheduleDeadline(id: string, date: string, time: string, expected: string) {
@@ -172,8 +342,9 @@ export function rescheduleDeadline(id: string, date: string, time: string, expec
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
       new Date(date).toISOString().slice(0, 10) !== date || (time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))) throw new Error('请核对新日期和时间');
   const history = [current.notes, `改期：${current.eventDate} ${current.eventTime || ''} → ${date} ${time}`].filter(Boolean).join('\n');
-  const result = getDb().prepare("UPDATE deadlines SET event_date=?,event_time=?,notes=?,updated_at=? WHERE id=? AND updated_at=? AND status='pending'")
-    .run(date,time || null,history,nowIso(),id,expected);
+  const result = getDb().prepare(`UPDATE deadlines SET event_date=?,event_time=?,notes=?,locally_edited=1,updated_at=?,
+    source_snapshot_json=COALESCE(source_snapshot_json,?) WHERE id=? AND updated_at=? AND status='pending' AND deleted_at IS NULL`)
+    .run(date, time || null, history, nextDeadlineVersion(current.updatedAt), eventSnapshot(current), id, expected);
   if (!result.changes) throw new Error('该节点已经更新，请刷新后重新核对');
   refreshLedger();
   return getDeadline(id)!;
@@ -182,7 +353,7 @@ export function rescheduleDeadline(id: string, date: string, time: string, expec
 export function setDeadlineStatus(id: string, status: DeadlineStatus, result?: string): DeadlineRecord {
   const current = getDeadline(id);
   if (!current) throw new Error('节点不存在');
-  const now = nowIso();
+  const now = nextDeadlineVersion(current.updatedAt);
   const nextResult = result !== undefined ? (result.trim() || null) : (current.result ?? null);
   getDb().prepare('UPDATE deadlines SET status = ?, result = ?, updated_at = ?, completed_at = ? WHERE id = ?')
     .run(status, nextResult, now, status === 'pending' ? null : now, id);
@@ -267,9 +438,22 @@ export function finishTaskRun(
     );
 }
 
+export function deduplicateDeadlines(items: DeadlineRecord[]): DeadlineRecord[] {
+  const unique = new Map<string, DeadlineRecord>();
+  for (const item of items) {
+    const key = hearingEventKey(item) ?? `id:${item.id}`;
+    const previous = unique.get(key);
+    if (!previous || (item.locallyEdited && !previous.locallyEdited) ||
+      (Boolean(item.locallyEdited) === Boolean(previous.locallyEdited) && previous.updatedAt < item.updatedAt)) {
+      unique.set(key, item);
+    }
+  }
+  return Array.from(unique.values());
+}
+
 export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
   const today = localDateString();
-  const allDeadlines = [...listDeadlines(undefined, false), ...shared.filter(d=>d.status==='pending')].sort((a,b)=>a.eventDate.localeCompare(b.eventDate) || (a.eventTime || '').localeCompare(b.eventTime || ''));
+  const allDeadlines = deduplicateDeadlines([...listDeadlines(undefined, false), ...shared.filter(d=>d.status==='pending')]).sort((a,b)=>a.eventDate.localeCompare(b.eventDate) || (a.eventTime || '').localeCompare(b.eventTime || ''));
   const overdueItems = allDeadlines.filter((d) => d.eventDate && d.eventDate < today);
   const unscheduledItems: DeadlineRecord[] = [];
   const next30Days = addLocalDays(today, 30);

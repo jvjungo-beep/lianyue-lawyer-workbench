@@ -187,6 +187,24 @@ export function getDb(): DatabaseSync {
   if (!existingDeadlineColumns.has('property_summary')) db.exec('ALTER TABLE deadlines ADD COLUMN property_summary TEXT');
   if (!existingDeadlineColumns.has('preservation_court')) db.exec('ALTER TABLE deadlines ADD COLUMN preservation_court TEXT');
   if (!existingDeadlineColumns.has('related_deadline_id')) db.exec('ALTER TABLE deadlines ADD COLUMN related_deadline_id TEXT');
+  if (!existingDeadlineColumns.has('deleted_at')) db.exec('ALTER TABLE deadlines ADD COLUMN deleted_at TEXT');
+  if (!existingDeadlineColumns.has('locally_edited')) db.exec('ALTER TABLE deadlines ADD COLUMN locally_edited INTEGER NOT NULL DEFAULT 0');
+  if (!existingDeadlineColumns.has('source_snapshot_json')) db.exec('ALTER TABLE deadlines ADD COLUMN source_snapshot_json TEXT');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS deadline_import_aliases (
+      operation_id TEXT PRIMARY KEY,
+      deadline_id TEXT NOT NULL REFERENCES deadlines(id) ON DELETE CASCADE,
+      event_key TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_deadline_alias_target ON deadline_import_aliases(deadline_id);
+    CREATE TABLE IF NOT EXISTS deadline_local_overrides (
+      deadline_id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+      patch_json TEXT NOT NULL DEFAULT '{}',
+      deleted_at TEXT,
+      updated_at TEXT NOT NULL
+    );
+  `);
 
   dbInstance = db;
   return db;

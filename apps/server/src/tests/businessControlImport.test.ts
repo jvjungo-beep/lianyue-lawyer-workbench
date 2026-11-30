@@ -10,7 +10,7 @@ process.env.CASE_STORAGE_ROOT = root;
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
 const { importBusinessControlDeadlines } = await import('../businessControlImport.js');
-const { listDeadlines } = await import('../workflowService.js');
+const { createDeadline, deleteDeadline, editDeadline, findImportedDeadline, listDeadlines, rescheduleDeadline } = await import('../workflowService.js');
 
 after(async () => {
   await closeAllCaseWatchers();
@@ -56,6 +56,66 @@ test('目录优先于重复案号，dry-run 不写入且重复同步不重复建
   const second = await importBusinessControlDeadlines(source, true);
   assert.equal(second.items[0].action, 'existing');
   assert.equal(listDeadlines(target.profile.caseId).length, 1);
+});
+
+test('重复表格来源、人工修改与删除后再次同步均不制造重复开庭冲突', async () => {
+  const target = createNewCase({ caseName: '重复导入核对案', caseNumber: '（2026）测888号' });
+  const tableA = writeRecords([hearing(target.rootPath, { id: 91, case_id: 'table-source-a', place: '甲法院 第一庭' })]);
+  const first = await importBusinessControlDeadlines(tableA, true);
+  assert.equal(first.items[0].action, 'created');
+  assert.equal(listDeadlines(target.profile.caseId).length, 1);
+
+  // 同一开庭从另一份表格导入：编号不同、地点写法略异，仍按同案同类型同日期同时间合并。
+  writeRecords([hearing(target.rootPath, { id: 92, case_id: 'table-source-b', place: '甲法院第一庭' })]);
+  const duplicate = await importBusinessControlDeadlines(tableA, true);
+  assert.equal(duplicate.items[0].action, 'existing');
+  assert.equal(listDeadlines(target.profile.caseId).length, 1);
+
+  const deadline = listDeadlines(target.profile.caseId)[0];
+  editDeadline(deadline.id, { expectedUpdatedAt: deadline.updatedAt, title: '律师核对后的开庭' });
+  writeRecords([hearing(target.rootPath, { id: 91, case_id: 'table-source-a', place: '甲法院 第一庭', notes: '总控备注变化' })]);
+  const preserved = await importBusinessControlDeadlines(tableA, true);
+  assert.equal(preserved.items[0].action, 'existing');
+  assert.match(preserved.items[0].reason || '', /本地修改/);
+  assert.equal(listDeadlines(target.profile.caseId)[0].title, '律师核对后的开庭');
+
+  const edited = listDeadlines(target.profile.caseId)[0];
+  deleteDeadline(edited.id, edited.updatedAt);
+  writeRecords([hearing(target.rootPath, { id: 91, case_id: 'table-source-a', place: '甲法院 第一庭' })]);
+  const afterDelete = await importBusinessControlDeadlines(tableA, true);
+  assert.equal(afterDelete.items[0].action, 'existing');
+  assert.match(afterDelete.items[0].reason || '', /删除/);
+  assert.equal(listDeadlines(target.profile.caseId).length, 0);
+
+  writeRecords([hearing(target.rootPath, { id: 93, case_id: 'table-source-c' })]);
+  assert.equal((await importBusinessControlDeadlines(tableA, false)).items[0].action, 'existing');
+  assert.equal(findImportedDeadline('business-control:table-source-c:93', target.profile.caseId), null);
+  assert.equal((await importBusinessControlDeadlines(tableA, true)).items[0].action, 'existing');
+  assert.equal(findImportedDeadline('business-control:table-source-c:93', target.profile.caseId)?.deleted, true);
+  assert.equal(listDeadlines(target.profile.caseId).length, 0);
+
+  // The secondary source changes to a different time. Repeated imports keep exactly one new slot.
+  writeRecords([hearing(target.rootPath, { id: 93, case_id: 'table-source-c', time: '15:00' })]);
+  assert.equal((await importBusinessControlDeadlines(tableA, true)).items[0].action, 'created');
+  assert.equal((await importBusinessControlDeadlines(tableA, true)).items[0].action, 'existing');
+  assert.deepEqual(listDeadlines(target.profile.caseId).map(item => item.eventTime), ['15:00']);
+});
+
+test('律师手动改期后新来源识别原庭期，同日其他来源事项分别保留', async () => {
+  const target = createNewCase({ caseName: '人工改期与独立事项测试' });
+  const caseId = target.profile.caseId;
+  const original = createDeadline({ caseId, eventType: '开庭', title: '手动登记', eventDate: '2026-12-09', eventTime: '10:30' });
+  rescheduleDeadline(original.id, '2026-12-10', '11:00', original.updatedAt);
+  const source = writeRecords([
+    hearing(target.rootPath, { id: 41, case_id: 'manual-original' }),
+    hearing(target.rootPath, { id: 42, case_id: 'manual-original', event: '保全到期', time: '', property_summary: '房产' }),
+    hearing(target.rootPath, { id: 43, case_id: 'manual-original', event: '保全到期', time: '', property_summary: '银行账户' })
+  ]);
+  const result = await importBusinessControlDeadlines(source, true);
+  assert.deepEqual(result.items.map(item => item.action), ['existing', 'created', 'created']);
+  const records = listDeadlines(caseId);
+  assert.equal(records.find(item => item.id === original.id)?.eventDate, '2026-12-10');
+  assert.deepEqual(new Set(records.filter(item => item.eventType === '保全到期').map(item => item.propertySummary)), new Set(['房产', '银行账户']));
 });
 
 test('唯一案号可匹配既有案件并按总控更新时间', async () => {

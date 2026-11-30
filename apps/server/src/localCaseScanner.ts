@@ -136,7 +136,10 @@ export interface ScanLocalCasesOptions {
   /** 内部/测试注入：覆盖全盘起始根列表 */
   fullDiskRoots?: string[];
   /** 额外追加的扫描文件夹（如与不同律师协作的多个坚果云同步目录），先于全盘根扫描 */
+  /** 额外追加的扫描文件夹（如与不同律师协作的多个坚果云同步目录），先于全盘根扫描 */
   extraRoots?: string[];
+  /** 增量检查：只把这些目录本身作为首批候选，不重复盘点未变化的兄弟目录 */
+  seedPaths?: string[];
 }
 
 function isTechnicalIgnoredDir(name: string): boolean {
@@ -729,10 +732,22 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
     } catch {
       rootReal = rootAbsPath;
     }
-    let queue: DirSnapshot[] = collectChildSnapshots(rootReal, rootReal, 1, undefined, {
-      fullDisk,
-      realVisited
-    });
+    let queue: DirSnapshot[];
+    if (options.seedPaths?.length) {
+      queue = options.seedPaths.flatMap(seed => {
+        try {
+          if (!fs.statSync(seed).isDirectory()) return [];
+          const relative = path.relative(rootReal, seed);
+          if (relative.startsWith('..') || path.isAbsolute(relative)) return [];
+          const depth = Math.max(1, relative.split(path.sep).filter(Boolean).length);
+          if (depth > maxDepth) return [];
+          const snapshot = buildDirSnapshot(seed, rootReal, depth);
+          return snapshot ? [snapshot] : [];
+        } catch { return []; }
+      });
+    } else {
+      queue = collectChildSnapshots(rootReal, rootReal, 1, undefined, { fullDisk, realVisited });
+    }
     if (queue.length === 0) {
       const rootSnap = buildDirSnapshot(rootReal, rootReal, 1);
       if (rootSnap && rootSnap.approxFileCount > 0) {

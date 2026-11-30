@@ -2,17 +2,28 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { FolderPickerEntry } from '@litigation/shared';
 
 export async function browseFolders(directory?: string) {
   const current = directory || os.homedir();
   if (!path.isAbsolute(current)) throw new Error('请选择绝对路径');
   const resolved = await fs.realpath(current);
   const entries = await fs.readdir(resolved, { withFileTypes: true });
-  const folders = entries.filter(e => e.isDirectory() && !e.name.startsWith('.') && !e.name.endsWith('.app'))
-    .map(e => ({ name: e.name, path: path.join(resolved, e.name) }))
-    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  const folders = await Promise.all(entries
+    .filter(e => e.isDirectory() && !e.name.startsWith('.') && !e.name.endsWith('.app'))
+    .map(async (entry): Promise<FolderPickerEntry | null> => {
+      const folderPath = path.join(resolved, entry.name);
+      try {
+        const stat = await fs.stat(folderPath);
+        return { name: entry.name, path: folderPath, addedAt: stat.birthtime.toISOString(), timeSource: 'birthtime' };
+      } catch {
+        return { name: entry.name, path: folderPath, addedAt: null, timeSource: 'unknown' };
+      }
+    }));
+  const visibleFolders = folders.filter((folder): folder is FolderPickerEntry => folder !== null)
+    .sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || '') || a.name.localeCompare(b.name, 'zh-CN'));
   const parent = path.dirname(resolved);
-  return { current: resolved, parent: parent === resolved ? null : parent, folders };
+  return { current: resolved, parent: parent === resolved ? null : parent, folders: visibleFolders };
 }
 
 export function validateFolderName(rawName: string): string {

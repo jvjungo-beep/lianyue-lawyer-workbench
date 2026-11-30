@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { FastifyRequest } from 'fastify';
-import type { DeadlineRecord } from '@litigation/shared';
+import type { DeadlineDeleteResult, DeadlineEditInput, DeadlineRecord } from '@litigation/shared';
 import {getCaseRow, getDb} from './db.js';
-import {listDeadlines, type DeadlineInput} from './workflowService.js';
+import { listDeadlines, nextDeadlineVersion, type DeadlineInput } from './workflowService.js';
 
 type Binding = {case_id:string; external_id:string};
 type ExternalNode = {id:number;case_id:string;event:string;date:string;time?:string;place?:string;notes?:string;source?:string;status:DeadlineRecord['status'];result?:string;added_at?:string;updated_at?:string};
@@ -12,26 +13,43 @@ export function bindings(): Binding[] {
   return getDb().prepare('SELECT case_id,external_id FROM ledger_bindings').all() as unknown as Binding[];
 }
 
-async function dashboard<T>(req: FastifyRequest, endpoint: string, method='GET', body?: object): Promise<T> {
+type DashboardRequest = { endpoint: 'data'; method: 'GET' } |
+  { endpoint: 'node' | 'result'; method: 'POST' | 'PUT'; body: object };
+
+async function dashboard<T>(req: FastifyRequest, request: DashboardRequest): Promise<T> {
   const origin = req.headers.origin;
-  if (!['localhost','127.0.0.1'].includes(req.hostname) ||
-      (origin && new URL(origin).host !== req.headers.host) || req.headers['sec-fetch-site'] === 'cross-site') {
-    throw new Error('请在本机工作台办理共享节点');
+  let sameOrigin = !origin;
+  if (origin) {
+    try {
+      const url = new URL(origin);
+      sameOrigin = ['http:', 'https:'].includes(url.protocol) && url.host === req.headers.host;
+    } catch { /* reject invalid origins */ }
+  }
+  if (!['localhost', '127.0.0.1'].includes(req.hostname) || !sameOrigin || req.headers['sec-fetch-site'] === 'cross-site') {
+    sharedFailure('请在本机工作台办理共享节点', 403);
   }
   const cookie = req.headers.cookie?.split(';').map(s => s.trim()).find(s => /^dash_session=[\w.-]+$/.test(s));
-  if (!cookie) throw new Error('请先在同一浏览器登录本机案件总控（127.0.0.1:8788），并用 127.0.0.1 打开工作台');
-  const response = await fetch('http://127.0.0.1:8788/api/'+endpoint, {
-    method, headers: {'Cookie':cookie,'Content-Type':'application/json'}, body:body && JSON.stringify(body),
-    redirect:'error',signal:AbortSignal.timeout(20000)
-  }).catch(() => {throw new Error('无法连接本机案件总控，请检查服务后重试');});
-  if (!response.ok) throw new Error(response.status===401 ? '案件总控登录已过期' : response.status===403 ? '当前总控账号没有该节点操作权限' : '案件总控拒绝本次操作，请在总控核对');
+  if (!cookie) sharedFailure('请先在同一浏览器登录本机案件总控（127.0.0.1:8788），并用 127.0.0.1 打开工作台', 401);
+  const response = await fetch(`http://127.0.0.1:8788/api/${request.endpoint}`, {
+    method: request.method,
+    headers: request.method === 'GET' ? { Cookie: cookie } : { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: 'body' in request ? JSON.stringify(request.body) : undefined,
+    redirect: 'error', signal: AbortSignal.timeout(20000)
+  }).catch(() => sharedFailure('无法连接本机案件总控，请检查服务后重试', 502));
+  if (response.status === 401) sharedFailure('案件总控登录已过期', 401);
+  if (response.status === 403) sharedFailure('当前总控账号没有该节点操作权限', 403);
+  if (!response.ok) sharedFailure('案件总控拒绝本次操作，请在总控核对', 502);
   return response.json() as Promise<T>;
+}
+
+function readDashboard(req: FastifyRequest): Promise<Snapshot> {
+  return dashboard(req, { endpoint: 'data', method: 'GET' });
 }
 
 export async function bindLedger(req: FastifyRequest, caseId: string) {
   const row = getCaseRow(caseId);
   if (!row) throw new Error('案件不存在');
-  const data = await dashboard<Snapshot>(req,'data');
+  const data = await readDashboard(req);
   const matches = data.cases.filter(c => path.resolve(c.path) === path.resolve(row.rootPath));
   const found = matches[0];
   if (matches.length!==1 || !found.exists || found.identity_conflicts?.length ||
@@ -44,17 +62,96 @@ export async function bindLedger(req: FastifyRequest, caseId: string) {
 
 function mapNode(b: Binding, n: ExternalNode): DeadlineRecord {
   return {id:'shared-'+n.id,caseId:b.case_id,eventType:n.event,title:n.notes?.split('\n')[0] || n.event,eventDate:n.date,
-    eventTime:n.time,place:n.place,notes:n.notes,status:n.status,result:n.result,createdAt:n.added_at || '',updatedAt:n.updated_at || n.added_at || '',
-    sourceDocId:n.source?.startsWith('harness-doc:') ? n.source.slice(12) : undefined};
+    eventTime:n.time,place:n.place,notes:n.notes,status:n.status,result:n.result,createdAt:n.added_at || '',
+    updatedAt:n.updated_at || `${n.added_at || ''}|${createHash('sha256').update(JSON.stringify(n)).digest('hex').slice(0, 16)}`,
+    sourceDocId:n.source?.startsWith('harness-doc:') ? n.source.slice(12) : undefined,sourceKind:'shared'};
 }
 
-export async function sharedNodes(req:FastifyRequest, selected=bindings()) {
+type Override = { deadline_id: string; case_id: string; patch_json: string; deleted_at: string | null; updated_at: string };
+type NodePatch = Omit<DeadlineEditInput, 'expectedUpdatedAt'>;
+const editableFields = ['title', 'eventType', 'eventDate', 'eventTime', 'place', 'owner', 'notes', 'remindBeforeDays', 'propertySummary', 'preservationCourt'] as const;
+
+function readPatch(override?: Override): NodePatch {
+  if (!override) return {};
+  try { return JSON.parse(override.patch_json) as NodePatch || {}; } catch { return {}; }
+}
+
+function applyOverride(node: DeadlineRecord, override?: Override): DeadlineRecord | undefined {
+  if (!override || override.case_id !== node.caseId) return node;
+  if (override.deleted_at) return undefined;
+  const patch = readPatch(override);
+  const edited = { ...node, locallyEdited: true, updatedAt: `${override.updated_at}|${node.updatedAt}` };
+  for (const key of editableFields) {
+    if (patch[key] !== undefined) Object.assign(edited, { [key]: patch[key] ?? undefined });
+  }
+  return edited;
+}
+
+function sharedFailure(message: string, statusCode = 400): never {
+  throw Object.assign(new Error(message), { statusCode });
+}
+
+async function readBoundNodes(req: FastifyRequest, selected: Binding[]): Promise<DeadlineRecord[]> {
   if (!selected.length) return [];
-  const data = await dashboard<Snapshot>(req,'data');
-  return data.nodes.flatMap(n => {
-    const b=selected.find(b => b.external_id===n.case_id);
-    return b ? [mapNode(b,n)] : [];
+  const data = await readDashboard(req);
+  return data.nodes.flatMap(node => {
+    const binding = selected.find(item => item.external_id === node.case_id);
+    return binding ? [mapNode(binding, node)] : [];
   });
+}
+
+export async function sharedNodes(req: FastifyRequest, selected = bindings()) {
+  const nodes = await readBoundNodes(req, selected);
+  if (!nodes.length) return [];
+  const rows = getDb().prepare('SELECT * FROM deadline_local_overrides').all() as unknown as Override[];
+  const overrides = new Map(rows.map(row => [row.deadline_id, row]));
+  return nodes.map(node => applyOverride(node, overrides.get(node.id))).filter(node => node !== undefined);
+}
+
+function currentOverride(node: DeadlineRecord, expectedUpdatedAt: string): Override | undefined {
+  const override = getDb().prepare('SELECT * FROM deadline_local_overrides WHERE deadline_id=? AND case_id=?')
+    .get(node.id, node.caseId) as Override | undefined;
+  const current = applyOverride(node, override);
+  if (!current) sharedFailure('该共享待办不存在或已隐藏，请刷新后重试', 404);
+  if (current.updatedAt !== expectedUpdatedAt) sharedFailure('该待办已变更，请刷新后重试', 409);
+  return override;
+}
+
+export async function editSharedDeadline(req: FastifyRequest, id: string, patch: DeadlineEditInput): Promise<DeadlineRecord> {
+  const { expectedUpdatedAt, ...next } = patch ?? {};
+  if (typeof expectedUpdatedAt !== 'string') sharedFailure('缺少待办版本，请刷新后重试');
+  for (const key of Object.keys(next)) {
+    if (!editableFields.some(field => field === key)) sharedFailure(`不允许修改字段：${key}`);
+  }
+  if (next.title !== undefined && (typeof next.title !== 'string' || !next.title.trim())) sharedFailure('待办名称不能为空');
+  if (next.eventType !== undefined && (typeof next.eventType !== 'string' || !next.eventType.trim())) sharedFailure('待办类型不能为空');
+  if (next.eventDate !== undefined) {
+    const parsed = new Date(`${next.eventDate}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(next.eventDate) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== next.eventDate) {
+      sharedFailure('日期必须为有效的 YYYY-MM-DD');
+    }
+  }
+  if (next.eventTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(next.eventTime)) sharedFailure('时间必须为 HH:MM');
+  const node = (await readBoundNodes(req, bindings())).find(item => item.id === id);
+  if (!node) sharedFailure('该共享待办不存在或已隐藏，请刷新后重试', 404);
+  const override = currentOverride(node, expectedUpdatedAt);
+  const now = nextDeadlineVersion(override?.updated_at || node.updatedAt);
+  const patchJson = JSON.stringify({ ...readPatch(override), ...next });
+  getDb().prepare(`INSERT INTO deadline_local_overrides(deadline_id,case_id,patch_json,deleted_at,updated_at) VALUES (?,?,?,NULL,?)
+    ON CONFLICT(deadline_id) DO UPDATE SET case_id=excluded.case_id,patch_json=excluded.patch_json,deleted_at=NULL,updated_at=excluded.updated_at`)
+    .run(id, node.caseId, patchJson, now);
+  return applyOverride(node, { deadline_id: id, case_id: node.caseId, patch_json: patchJson, deleted_at: null, updated_at: now })!;
+}
+
+export async function deleteSharedDeadline(req: FastifyRequest, id: string, expectedUpdatedAt: string): Promise<DeadlineDeleteResult> {
+  const node = (await readBoundNodes(req, bindings())).find(item => item.id === id);
+  if (!node) sharedFailure('该共享待办不存在或已隐藏，请刷新后重试', 404);
+  const override = currentOverride(node, expectedUpdatedAt);
+  const now = nextDeadlineVersion(override?.updated_at || node.updatedAt);
+  getDb().prepare(`INSERT INTO deadline_local_overrides(deadline_id,case_id,patch_json,deleted_at,updated_at) VALUES (?,?,'{}',?,?)
+    ON CONFLICT(deadline_id) DO UPDATE SET case_id=excluded.case_id,deleted_at=excluded.deleted_at,updated_at=excluded.updated_at`)
+    .run(id, node.caseId, now, now);
+  return { id, caseId: node.caseId, deleted: true };
 }
 
 export async function addSharedNode(req:FastifyRequest,b:Binding,input:DeadlineInput) {
@@ -63,14 +160,14 @@ export async function addSharedNode(req:FastifyRequest,b:Binding,input:DeadlineI
   const payload={case_id:b.external_id,event:input.eventType==='等待回复'?'其他':input.eventType,date:input.eventDate,
     time:input.eventTime,place:input.place,notes:[input.title,input.notes].filter(Boolean).join('\n'),source:input.sourceDocId?'harness-doc:'+input.sourceDocId:'harness',
     operation_id:input.operationId};
-  const result=await dashboard<{record:ExternalNode}>(req,'node','POST',payload);
+  const result=await dashboard<{record:ExternalNode}>(req, { endpoint: 'node', method: 'POST', body: payload });
   return mapNode(b,result.record);
 }
 
 export async function changeSharedNode(req:FastifyRequest,id:string,endpoint:'result'|'node',body:object) {
   const record=(await sharedNodes(req)).find(n=>n.id===id);
   if (!record) throw new Error('该节点未绑定本工作台');
-  await dashboard(req,endpoint,'PUT',{...body,id:Number(id.slice(7))});
+  await dashboard(req, { endpoint, method: 'PUT', body: { ...body, id: Number(id.slice(7)) } });
   const updated = (await sharedNodes(req)).find(n => n.id===id);
   if (!updated) throw new Error('节点已处理，刷新共享台账时未找到原记录');
   return updated;

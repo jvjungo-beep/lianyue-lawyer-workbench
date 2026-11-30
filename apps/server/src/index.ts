@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import Fastify from 'fastify';
+import Fastify, { type FastifyReply } from 'fastify';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
@@ -16,6 +16,8 @@ import {
   type CaseProfile,
   type CaseWorkStatus,
   type ChatMessageRecord,
+  type DeadlineEditInput,
+  type IncrementalScanConfig,
   type FilingDraft,
   type KinglexFilingStep,
   type LitigationTemplateKey
@@ -67,10 +69,20 @@ import {
   updateCaseProfile,
   watchCaseDirectory
 } from './caseManager.js';
-import {bindings, bindLedger, sharedNodes, addSharedNode, changeSharedNode} from './sharedLedger.js';
+import {bindings, bindLedger, sharedNodes, addSharedNode, changeSharedNode, editSharedDeadline, deleteSharedDeadline} from './sharedLedger.js';
 import { discoverBusinessControlSources, importBusinessControlDeadlines } from './businessControlImport.js';
 import { browseFolders, createSubfolder, pickFolderNative } from './folderPicker.js';
 import { scanLocalCasesWithAi } from './localCaseScanner.js';
+import {
+  getIncrementalScanStatus,
+  updateIncrementalScanConfig,
+  checkIncrementalScan,
+  listIncrementalScanCandidates,
+  ignoreIncrementalScanCandidates,
+  markIncrementalCandidatesRegistered,
+  startIncrementalCaseScanner,
+  stopIncrementalCaseScanner
+} from './incrementalCaseScanner.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import { createCaseSubfolder, listCaseFileTree, openCaseFileLocally } from './caseFiles.js';
 import { getCaseOcrStatus, runCaseIncrementalOcr } from './caseOcrService.js';
@@ -112,6 +124,8 @@ import { registerLocalApiGuard } from './localApiGuard.js';
 import {
   completeDeadlineWithNext,
   createDeadline,
+  editDeadline,
+  deleteDeadline,
   createTaskRun,
   finishTaskRun,
   getDashboardData,
@@ -148,6 +162,7 @@ export async function createApp() {
     done(null, body);
   });
   app.addHook('onClose', async () => {
+    await stopIncrementalCaseScanner();
     await closeAllCaseWatchers();
   });
 
@@ -179,7 +194,12 @@ export async function createApp() {
 
   app.get('/api/ledger/status', async () => getLedgerStatus());
   app.post<{ Body: { rootPath?: string } }>('/api/ledger/initialize', async (req) => {
-    return initializeLedger(req.body?.rootPath);
+    await stopIncrementalCaseScanner();
+    try {
+      return await initializeLedger(req.body?.rootPath);
+    } finally {
+      startIncrementalCaseScanner();
+    }
   });
 
   app.get('/api/settings', async () => getPublicSettings());
@@ -1192,6 +1212,29 @@ export async function createApp() {
     return { deadline };
   });
 
+  const runDeadlineMutation = async (reply: FastifyReply, action: () => unknown) => {
+    try { return await action(); }
+    catch (err) {
+      const error = err as Error & { statusCode?: number };
+      return reply.code(error.statusCode || 400).send({
+        error: error.message,
+        ...(error.statusCode === 404 ? { code: 'DEADLINE_NOT_FOUND' } : {})
+      });
+    }
+  };
+
+  app.patch<{ Params: { deadlineId: string }; Body: DeadlineEditInput }>('/api/deadlines/:deadlineId/details', async (req, reply) => {
+    return runDeadlineMutation(reply, async () => ({ deadline: req.params.deadlineId.startsWith('shared-')
+      ? await editSharedDeadline(req, req.params.deadlineId, req.body)
+      : editDeadline(req.params.deadlineId, req.body) }));
+  });
+
+  app.delete<{ Params: { deadlineId: string }; Body: { expectedUpdatedAt: string } }>('/api/deadlines/:deadlineId', async (req, reply) => {
+    return runDeadlineMutation(reply, async () => req.params.deadlineId.startsWith('shared-')
+      ? deleteSharedDeadline(req, req.params.deadlineId, req.body?.expectedUpdatedAt)
+      : deleteDeadline(req.params.deadlineId, req.body?.expectedUpdatedAt));
+  });
+
   app.post<{ Params: { deadlineId: string } }>('/api/deadlines/:deadlineId/complete', async (req) => {
     const body = (req.body || {}) as { result?: string; next?: Omit<DeadlineInput, 'caseId'> };
     const noteText = typeof body.result === 'string' ? body.result : '';
@@ -1271,6 +1314,29 @@ export async function createApp() {
       return reply.code(500).send({ error: `打开访达目录选择器失败：${result.error}` });
     }
     return { path: result.path, cancelled: result.cancelled };
+  });
+
+  app.get('/api/scan/incremental/status', async (req, reply) => {
+    if (!isLocalFolderRequest(req)) return reply.code(403).send({ error: '请从本机工作台管理扫描目录' });
+    return getIncrementalScanStatus();
+  });
+  app.patch('/api/scan/incremental/config', async (req, reply) => {
+    if (!isLocalFolderRequest(req)) return reply.code(403).send({ error: '请从本机工作台管理扫描目录' });
+    try { return updateIncrementalScanConfig((req.body || {}) as Partial<IncrementalScanConfig>); }
+    catch (err) { return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) }); }
+  });
+  app.post('/api/scan/incremental/check', async (req, reply) => {
+    if (!isLocalFolderRequest(req)) return reply.code(403).send({ error: '请从本机工作台启动扫描' });
+    try { return checkIncrementalScan(); }
+    catch (err) { return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) }); }
+  });
+  app.get('/api/scan/incremental/candidates', async (req, reply) => {
+    if (!isLocalFolderRequest(req)) return reply.code(403).send({ error: '请从本机工作台查看扫描候选' });
+    return listIncrementalScanCandidates();
+  });
+  app.post('/api/scan/incremental/ignore', async (req, reply) => {
+    if (!isLocalFolderRequest(req)) return reply.code(403).send({ error: '请从本机工作台管理扫描候选' });
+    return ignoreIncrementalScanCandidates(Array.isArray((req.body as { ids?: unknown })?.ids) ? (req.body as { ids: string[] }).ids : []);
   });
 
   app.post('/api/scan/local-cases', async (req, reply) => {
@@ -1392,12 +1458,15 @@ export async function createApp() {
       });
     }
 
+    await markIncrementalCandidatesRegistered(results.map(result => result.absPath));
     syncLedgerFiles();
     return { registeredCount, skippedCount, results };
   });
 
   // Serve built web frontend if present (single-port production mode)
-  const webDist = path.join(WORKSPACE_ROOT, 'apps/web/dist');
+  const webDist = process.env.WORKBENCH_WEB_DIST
+    ? path.resolve(process.env.WORKBENCH_WEB_DIST)
+    : path.join(WORKSPACE_ROOT, 'apps/web/dist');
   if (fs.existsSync(webDist)) {
     await app.register(fastifyStatic, {
       root: webDist,
@@ -1421,6 +1490,7 @@ export async function createApp() {
     });
   }
 
+  startIncrementalCaseScanner();
   return app;
 }
 

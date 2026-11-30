@@ -19,6 +19,8 @@ import {
   type CaseBusinessCategory,
   type LocalScanCounts,
   type LocalScanSummary,
+  type IncrementalScanConfig,
+  type IncrementalScanStatus,
   type ScannedCaseItem
 } from '@litigation/shared';
 import { api } from '../api';
@@ -30,6 +32,7 @@ interface LocalScanModalProps {
   onClose: () => void;
   onRegistered: (count: number) => Promise<void>;
   onNotify: (msg: string) => void;
+  initialMode?: 'manual' | 'incremental';
 }
 
 const CATEGORY_BADGE_STYLES: Record<CaseBusinessCategory, string> = {
@@ -52,7 +55,8 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   defaultRootPath,
   onClose,
   onRegistered,
-  onNotify
+  onNotify,
+  initialMode = 'manual'
 }) => {
   const [rootPath, setRootPath] = useState(defaultRootPath);
   const [maxDepth, setMaxDepth] = useState(5);
@@ -73,6 +77,29 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   const [keyword, setKeyword] = useState('');
 
   const abortRef = useRef<AbortController | null>(null);
+  const sessionRef = useRef(0);
+  const [scanStatus, setScanStatus] = useState<IncrementalScanStatus | null>(null);
+  const [scanConfig, setScanConfig] = useState<IncrementalScanConfig>({ enabled: false, roots: [], intervalMinutes: 5, maxDepth: 3, maxDirsPerRun: 100 });
+  const [savingScanConfig, setSavingScanConfig] = useState(false);
+
+  const refreshIncremental = async (session = sessionRef.current) => {
+    try {
+      const status = await api.getIncrementalScanStatus();
+      if (session !== sessionRef.current) return;
+      setScanStatus(status);
+      setScanConfig(status.config);
+      if (initialMode === 'incremental') {
+        const result = await api.listIncrementalScanCandidates();
+        if (session !== sessionRef.current) return;
+        setItems(result.items);
+        setCounts(recomputeCounts(result.items));
+        setSelectedIds(Object.fromEntries(result.items.map(item => [item.id, !item.alreadyRegisteredCaseId])));
+        setStatusMessage(result.items.length ? `发现 ${result.items.length} 个新增或变化的未登记目录，请核对后选择登记` : '当前没有待确认的新增案件');
+      }
+    } catch (err) {
+      if (session === sessionRef.current) setErrorMessage(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   useEffect(() => {
     if (open && !rootPath && defaultRootPath) {
@@ -81,12 +108,19 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   }, [open, defaultRootPath, rootPath]);
 
   useEffect(() => {
-    if (!open && abortRef.current) {
-      abortRef.current.abort();
+    if (!open) return;
+    const session = ++sessionRef.current;
+    setItems([]); setCounts(EMPTY_COUNTS); setSummary(null); setSelectedIds({});
+    setCategoryFilter('all'); setKeyword(''); setErrorMessage(''); setStatusMessage('');
+    void refreshIncremental(session);
+    const poll = initialMode === 'incremental' ? window.setInterval(() => void refreshIncremental(session), 3000) : undefined;
+    return () => {
+      window.clearInterval(poll);
+      abortRef.current?.abort();
       abortRef.current = null;
-      setScanning(false);
-    }
-  }, [open]);
+      sessionRef.current += 1;
+    };
+  }, [open, initialMode]);
 
   const recomputeCounts = (list: ScannedCaseItem[]): LocalScanCounts => {
     const next: LocalScanCounts = { total: list.length, civil: 0, criminal: 0, retainer: 0, non_litigation: 0 };
@@ -97,7 +131,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   };
 
   // 内置目录选择窗口：single=选一个作为扫描根目录，multi=勾选多个追加到全盘扫描
-  const [pickerMode, setPickerMode] = useState<'single' | 'multi' | null>(null);
+  const [pickerMode, setPickerMode] = useState<'single' | 'multi' | 'monitor' | null>(null);
   // 随全盘扫描一并排查的追加文件夹（如与不同律师协作的多个坚果云同步目录）
   const [extraRoots, setExtraRoots] = useState<string[]>([]);
 
@@ -111,6 +145,9 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
         setRootPath(paths[0]);
         setErrorMessage('');
       }
+    } else if (pickerMode === 'monitor') {
+      setScanConfig(previous => ({ ...previous, roots: Array.from(new Set([...previous.roots, ...paths])) }));
+      setErrorMessage('');
     } else {
       setExtraRoots((prev) => Array.from(new Set([...prev, ...paths])));
       setErrorMessage('');
@@ -134,6 +171,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     }
 
     const controller = new AbortController();
+    const session = ++sessionRef.current;
     abortRef.current = controller;
     setScanning(true);
     setErrorMessage('');
@@ -141,6 +179,8 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     setItems([]);
     setCounts(EMPTY_COUNTS);
     setSelectedIds({});
+    setCategoryFilter('all');
+    setKeyword('');
     setInspectedDirs(0);
     setLlmRounds(0);
     setStatusMessage(fullDisk ? '正在启动全盘 AI 排查（所有用户目录与外挂磁盘）...' : '正在启动 AI 本地目录盘点...');
@@ -150,11 +190,13 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
         { rootPath: fullDisk ? undefined : target, maxDepth, fullDisk, extraRoots: fullDisk ? extraRoots : undefined },
         {
           onStatus: (ev) => {
+            if (session !== sessionRef.current) return;
             if (ev.message) setStatusMessage(ev.message);
             if (ev.modelLabel) setModelLabel(ev.modelLabel);
             if (typeof ev.inspectedDirs === 'number') setInspectedDirs(ev.inspectedDirs);
           },
           onBatchResult: (ev) => {
+            if (session !== sessionRef.current) return;
             setInspectedDirs(ev.inspectedDirs);
             setLlmRounds(ev.llmRounds);
             setItems((prev) => {
@@ -175,6 +217,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             });
           },
           onDone: (finalSummary) => {
+            if (session !== sessionRef.current) return;
             setSummary(finalSummary);
             setModelLabel(finalSummary.modelLabel);
             setInspectedDirs(finalSummary.inspectedDirCount);
@@ -195,6 +238,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             );
           },
           onError: (msg) => {
+            if (session !== sessionRef.current) return;
             setErrorMessage(msg);
             setStatusMessage('');
           }
@@ -202,14 +246,45 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
         controller.signal
       );
     } catch (err) {
+      if (session !== sessionRef.current) return;
       if ((err as Error)?.name !== 'AbortError') {
         const msg = err instanceof Error ? err.message : String(err);
         setErrorMessage(msg);
       }
     } finally {
-      abortRef.current = null;
-      setScanning(false);
+      if (session === sessionRef.current) {
+        abortRef.current = null;
+        setScanning(false);
+      }
     }
+  };
+
+  const saveIncrementalConfig = async (checkNow = false) => {
+    setSavingScanConfig(true);
+    try {
+      const status = await api.updateIncrementalScanConfig(scanConfig);
+      setScanStatus(status);
+      setScanConfig(status.config);
+      if (checkNow && status.config.enabled) {
+        const runningStatus = await api.checkIncrementalScan();
+        setScanStatus(runningStatus);
+        onNotify('已开始检查；首次会建立目录基线，随后自动发现新增案件');
+      } else {
+        onNotify(status.config.enabled ? `已开启自动检查，每 ${status.config.intervalMinutes} 分钟检查一次` : '已关闭自动检查');
+      }
+    } catch (err) { onNotify(`扫描设置保存失败：${err instanceof Error ? err.message : String(err)}`); }
+    finally { setSavingScanConfig(false); }
+  };
+
+  const ignoreSelected = async () => {
+    const ids = Object.keys(selectedIds).filter(id => selectedIds[id]);
+    if (!ids.length) return;
+    try {
+      const status = await api.ignoreIncrementalScanCandidates(ids);
+      setScanStatus(status);
+      await refreshIncremental();
+      onNotify('已忽略勾选的候选；目录再次变化时会重新提醒');
+    } catch (err) { onNotify(`忽略失败：${err instanceof Error ? err.message : String(err)}`); }
   };
 
   const handleCategoryChange = (id: string, nextCategory: CaseBusinessCategory) => {
@@ -265,6 +340,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
       return;
     }
     setRegistering(true);
+    const session = sessionRef.current;
     try {
       const res = await api.registerScannedCases(
         selectedToRegister.map((c) => ({
@@ -278,6 +354,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
           closed: c.closed
         }))
       );
+      if (session !== sessionRef.current) return;
       const registeredMap = new Map(res.results.map((r) => [r.absPath, r.caseId]));
       setItems((prev) =>
         prev.map((item) =>
@@ -294,11 +371,13 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
         return next;
       });
       await onRegistered(res.registeredCount);
+      if (session === sessionRef.current && initialMode === 'incremental') await refreshIncremental(session);
       onNotify(`已将 ${res.registeredCount} 个案件登记至工作台（仅建立索引，未改动磁盘原目录）`);
     } catch (err) {
+      if (session !== sessionRef.current) return;
       onNotify(`登记失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      setRegistering(false);
+      if (session === sessionRef.current) setRegistering(false);
     }
   };
 
@@ -373,7 +452,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
               <ScanSearch className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-[#17243a]">AI 一键扫描本地案件</h2>
+              <h2 className="text-base font-semibold text-[#17243a]">{initialMode === 'incremental' ? '新增案件检查' : 'AI 一键扫描本地案件'}</h2>
               <p className="text-[11px] text-slate-500">
                 由 Qwen / 当前对话模型自主理解目录层级与文档特征，穿透识别独立子项目并区分四大业务类别（全过程严格只读）
               </p>
@@ -387,6 +466,35 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
           >
             <X className="h-4 w-4" />
           </button>
+        </div>
+
+        {/* Incremental monitoring: persisted, opt-in, and never registers cases automatically. */}
+        <div className="border-b border-[#e5e8ed] bg-white px-6 py-3.5">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            <label className="flex items-center gap-2 font-medium text-slate-700">
+              <input type="checkbox" checked={scanConfig.enabled} onChange={event => setScanConfig({ ...scanConfig, enabled: event.target.checked })} className="rounded border-slate-300 text-[#a61e3c]" />
+              自动检查指定目录的新增案件
+            </label>
+            <span className="text-[11px] text-slate-400">默认关闭；只读检查，发现候选后仍需人工勾选登记</span>
+            <div className="ml-auto flex items-center gap-2">
+              <select aria-label="自动检查间隔" value={scanConfig.intervalMinutes} onChange={event => setScanConfig({ ...scanConfig, intervalMinutes: Number(event.target.value) })} className="h-8 rounded border border-slate-200 bg-white px-2 text-xs">
+                {[1, 5, 15, 30, 60].map(minutes => <option key={minutes} value={minutes}>每 {minutes} 分钟</option>)}
+              </select>
+              <button type="button" disabled={savingScanConfig} onClick={() => void saveIncrementalConfig(false)} className="btn-secondary h-8 px-3 text-xs cursor-pointer disabled:opacity-50">保存设置</button>
+              <button type="button" disabled={savingScanConfig || !scanConfig.enabled || !scanConfig.roots.length} onClick={() => void saveIncrementalConfig(true)} className="brand-primary h-8 px-3 text-xs text-white cursor-pointer disabled:opacity-45">立即检查</button>
+            </div>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <button type="button" onClick={() => setPickerMode('monitor')} className="btn-secondary h-7 px-2.5 text-[11px] cursor-pointer"><Plus className="mr-1 inline h-3 w-3" />添加监控目录</button>
+            {scanConfig.roots.length === 0 && <span className="text-[11px] text-slate-400">尚未设置监控目录</span>}
+            {scanConfig.roots.map(root => (
+              <span key={root} className="flex max-w-sm items-center gap-1 rounded border border-slate-200 bg-slate-50 py-0.5 pl-2 pr-1 font-mono text-[10px] text-slate-600" title={root}>
+                <span className="truncate">{root}</span>
+                <button type="button" aria-label={`移除监控目录 ${root}`} onClick={() => setScanConfig({ ...scanConfig, roots: scanConfig.roots.filter(item => item !== root) })} className="rounded p-0.5 text-slate-400 hover:bg-slate-100 cursor-pointer"><X className="h-3 w-3" /></button>
+              </span>
+            ))}
+            {scanStatus?.lastError && <span className="text-[11px] text-rose-700">检查失败：{scanStatus.lastError}</span>}
+          </div>
         </div>
 
         {/* Config Bar */}
@@ -681,6 +789,9 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             登记仅在本地工作台建立案件索引并绑定原目录，不会创建、移动或重命名您的原有磁盘文件。
           </span>
           <div className="flex items-center gap-2">
+            {initialMode === 'incremental' && (
+              <button type="button" disabled={!Object.values(selectedIds).some(Boolean)} onClick={() => void ignoreSelected()} className="btn-secondary h-9 px-3 text-xs cursor-pointer disabled:opacity-45">忽略勾选候选</button>
+            )}
             <button
               type="button"
               onClick={handleExportReport}
@@ -705,9 +816,9 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
 
       <FolderPickerDialog
         open={pickerMode !== null}
-        mode={pickerMode === 'multi' ? 'multi' : 'single'}
+        mode={pickerMode === 'multi' || pickerMode === 'monitor' ? 'multi' : 'single'}
         initialPath={rootPath.trim() || defaultRootPath}
-        preselected={extraRoots}
+        preselected={pickerMode === 'monitor' ? scanConfig.roots : extraRoots}
         onConfirm={handlePickerConfirm}
         onClose={() => setPickerMode(null)}
       />

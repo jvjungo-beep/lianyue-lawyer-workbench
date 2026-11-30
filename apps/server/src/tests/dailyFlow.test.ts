@@ -18,10 +18,14 @@ after(async()=>{await app.close();await closeAllCaseWatchers();fs.rmSync(root,{r
 
 test('目录选择与新建接口支持中文目录、防穿越及跨站拦截',async()=>{
   const folder=path.join(root,'模拟 案件');
+  fs.mkdirSync(path.join(root,'较早目录'));
+  await new Promise(resolve=>setTimeout(resolve,30));
   fs.mkdirSync(folder); fs.writeFileSync(path.join(root,'sample.txt'),'x');
   const browse=(directory:string)=>app.inject({method:'POST',url:'/api/scan/folders',headers:{host:'127.0.0.1:3090'},payload:{directory}});
   const result=await browse(root);assert.equal(result.statusCode,200);
-  assert.deepEqual(result.json().folders,[{name:'模拟 案件',path:fs.realpathSync(folder)}]);
+  assert.deepEqual(result.json().folders.map((item:{name:string})=>item.name),['模拟 案件','较早目录']);
+  assert.equal(result.json().folders[0].timeSource,'birthtime');
+  assert.ok(result.json().folders[0].addedAt);
   assert.equal((await browse(folder)).json().folders.length,0);
   assert.equal((await browse(path.join(root,'missing'))).statusCode,400);
 
@@ -87,4 +91,72 @@ test('总控绑定使用唯一卷宗目录，共享回填走当前账号且不�
   const {listDeadlines}=await import('../workflowService.js');
   assert.equal(listDeadlines(profile.caseId).length,0);assert.equal(fake.status,'done');
   assert.notEqual((await app.inject(url+'/deadlines')).statusCode,200);
+});
+
+test('待办删除接口区分过期版本和记录不存在，成功返回已删除 ID', async () => {
+  const { profile } = createNewCase({ caseName: '本地删除接口测试' });
+  const { createDeadline, editDeadline } = await import('../workflowService.js');
+  const first = createDeadline({ caseId: profile.caseId, eventType: '其他', title: '测试待办', eventDate: '2099-12-09' });
+  const edited = editDeadline(first.id, { expectedUpdatedAt: first.updatedAt, title: '修改后的测试待办' });
+  const remove = (expectedUpdatedAt: string) => app.inject({
+    method: 'DELETE', url: `/api/deadlines/${first.id}`, payload: { expectedUpdatedAt }
+  });
+
+  const stale = await remove(first.updatedAt);
+  assert.equal(stale.statusCode, 409);
+  assert.match(stale.json().error, /刷新/);
+  const deleted = await remove(edited.updatedAt);
+  assert.equal(deleted.statusCode, 200);
+  assert.deepEqual(deleted.json().deletedIds, [first.id]);
+  const missing = await remove(edited.updatedAt);
+  assert.equal(missing.statusCode, 404);
+  assert.equal(missing.json().code, 'DEADLINE_NOT_FOUND');
+  assert.deepEqual((await app.inject(`/api/cases/${profile.caseId}/deadlines`)).json().deadlines, []);
+});
+
+test('共享待办详情与删除只读取经鉴权上游，本地覆盖可清空字段并检测上游版本变化', async t => {
+  const { profile, rootPath } = createNewCase({ caseName: '共享编辑删除接口测试' });
+  const headers = { host: '127.0.0.1:5173', origin: 'http://127.0.0.1:5173', cookie: 'other=x; dash_session=fixture', 'sec-fetch-site': 'same-origin' };
+  const node = { id: 17, case_id: 'shared-test', event: '开庭', date: '2099-12-09', status: 'pending', notes: '原共享备注', updated_at: '2026-12-01T10:00:00.000Z' };
+  const upstream = t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    assert.equal(url, 'http://127.0.0.1:8788/api/data');
+    assert.equal(options.method, 'GET');
+    assert.equal(options.body, undefined);
+    assert.deepEqual(options.headers, { Cookie: 'dash_session=fixture' });
+    return Response.json({ cases: [{ case_id: node.case_id, path: rootPath, exists: true }], nodes: [node] });
+  });
+  const caseUrl = `/api/cases/${profile.caseId}`;
+  const deadlineUrl = '/api/deadlines/shared-17';
+  assert.equal((await app.inject({ method: 'POST', url: `${caseUrl}/bind-ledger`, headers })).statusCode, 200);
+  const list = async () => (await app.inject({ url: `${caseUrl}/deadlines`, headers })).json().deadlines;
+  const edit = (expectedUpdatedAt: string, changes: object) => app.inject({
+    method: 'PATCH', url: `${deadlineUrl}/details`, headers, payload: { expectedUpdatedAt, ...changes }
+  });
+  const remove = (expectedUpdatedAt: string, requestHeaders = headers) => app.inject({
+    method: 'DELETE', url: deadlineUrl, headers: requestHeaders, payload: { expectedUpdatedAt }
+  });
+
+  const [before] = await list();
+  const edited = await edit(before.updatedAt, { title: '工作台显示名称', notes: null });
+  assert.equal(edited.statusCode, 200);
+  assert.equal(edited.json().deadline.notes, undefined);
+  const [current] = await list();
+  assert.equal(current.title, '工作台显示名称');
+  assert.equal(current.notes, undefined);
+  assert.equal(current.updatedAt, edited.json().deadline.updatedAt);
+  assert.equal((await remove(before.updatedAt)).statusCode, 409);
+  node.updated_at = '2026-12-02T10:00:00.000Z';
+  assert.equal((await remove(current.updatedAt)).statusCode, 409);
+
+  const calls = upstream.mock.callCount();
+  assert.equal((await remove(current.updatedAt, { ...headers, cookie: '' })).statusCode, 401);
+  assert.equal((await remove(current.updatedAt, { ...headers, origin: 'https://other.invalid' })).statusCode, 403);
+  assert.equal((await remove(current.updatedAt, { ...headers, host: '127.0.0.1:3090' })).statusCode, 403);
+  assert.equal(upstream.mock.callCount(), calls);
+
+  const [latest] = await list();
+  assert.equal((await remove(latest.updatedAt)).statusCode, 200);
+  assert.deepEqual(await list(), []);
+  assert.equal(node.notes, '原共享备注');
+  assert.equal(node.status, 'pending');
 });

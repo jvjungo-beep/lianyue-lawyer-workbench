@@ -11,6 +11,8 @@ const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js'
 const {
   completeDeadlineWithNext,
   createDeadline,
+  deleteDeadline,
+  editDeadline,
   createTaskRun,
   finishTaskRun,
   getDashboardData,
@@ -39,6 +41,38 @@ test('deadline operation id is idempotent', () => {
   const second = createDeadline(input);
   assert.equal(first.id, second.id);
   assert.equal(listDeadlines(caseId).length, 1);
+});
+
+test('待办可修改、版本冲突拦截，删除后同庭期重复副本不再显示', () => {
+  const input = { caseId, eventType: '开庭', title: '重复导入开庭', eventDate: '2026-12-10', eventTime: '14:00', operationId: 'edit-delete-a' };
+  const first = createDeadline(input);
+  const duplicate = createDeadline({ ...input, operationId: 'edit-delete-b', place: '另一来源写法' });
+  assert.equal(duplicate.id, first.id);
+  assert.equal(getDashboardData().hearingSchedule?.filter(item => item.caseId === caseId && item.eventDate === '2026-12-10').length, 1);
+  const edited = editDeadline(first.id, { expectedUpdatedAt: first.updatedAt, title: '律师修改后的开庭', place: '人工修正地点' });
+  assert.equal(edited.locallyEdited, true);
+  assert.equal(edited.title, '律师修改后的开庭');
+  assert.throws(() => editDeadline(first.id, { expectedUpdatedAt: first.updatedAt, title: '过期修改' }), /其他页面修改/);
+  assert.throws(() => editDeadline(first.id, { expectedUpdatedAt: edited.updatedAt, eventDate: '2026-02-30' }), /有效/);
+  assert.throws(() => editDeadline(first.id, { expectedUpdatedAt: edited.updatedAt, caseId: 'other' } as never), /不允许修改字段/);
+  assert.deepEqual(deleteDeadline(first.id, edited.updatedAt), { id: first.id, caseId, deleted: true, deletedIds: [first.id] });
+  assert.equal(listDeadlines(caseId).some(item => item.id === first.id), false);
+  assert.throws(() => createDeadline(input), /已经删除|已由律师删除/);
+});
+
+test('同日其他事项及时间待核的开庭独立保存和删除', () => {
+  const separateCaseId = createNewCase({ caseName: '同日独立节点测试案' }).profile.caseId;
+  const input = { caseId: separateCaseId, eventDate: '2020-12-10' };
+  const first = createDeadline({ ...input, eventType: '其他', title: '提交证据' });
+  const second = createDeadline({ ...input, eventType: '其他', title: '联系当事人' });
+  const hearingA = createDeadline({ ...input, eventType: '开庭', title: '时间待核一' });
+  const hearingB = createDeadline({ ...input, eventType: '开庭', title: '时间待核二' });
+
+  assert.equal(listDeadlines(separateCaseId).length, 4);
+  assert.equal(getDashboardData().overdueItems.filter(item => item.caseId === separateCaseId).length, 4);
+  assert.deepEqual(deleteDeadline(first.id, first.updatedAt).deletedIds, [first.id]);
+  assert.deepEqual(deleteDeadline(hearingA.id, hearingA.updatedAt).deletedIds, [hearingA.id]);
+  assert.deepEqual(new Set(listDeadlines(separateCaseId).map(item => item.id)), new Set([second.id, hearingB.id]));
 });
 
 test('result completion works without mandatory result text and can derive next node atomically', () => {

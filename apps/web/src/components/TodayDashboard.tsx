@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, CalendarClock, FileSpreadsheet, FileWarning, Inbox, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CalendarClock, FileSpreadsheet, FileWarning, Inbox, RefreshCw, ScanSearch } from 'lucide-react';
 import type { CaseSummary, DashboardData, DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
 import { BusinessControlSyncModal } from './BusinessControlSyncModal';
@@ -11,6 +11,8 @@ interface TodayDashboardProps {
   onOpenIntake: () => void;
   onOpenCreateCase: () => void;
   onOpenLocalScan: () => void;
+  incrementalCandidateCount?: number;
+  onOpenIncrementalScan?: () => void;
   onReconcileCases: () => Promise<{
     checkedCount: number;
     removed: Array<{ id: string; name: string; rootPath: string }>;
@@ -24,6 +26,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   onOpenIntake,
   onOpenCreateCase,
   onOpenLocalScan,
+  incrementalCandidateCount = 0,
+  onOpenIncrementalScan,
   onReconcileCases
 }) => {
   const [data, setData] = useState<DashboardData | null>(null);
@@ -107,6 +111,11 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             <p className="mt-1.5 text-xs text-slate-500">先清理遗留，再核对今天和未来 30 天；下方直接进入具体案件。</p>
           </div>
           <div className="flex items-center gap-2">
+            {onOpenIncrementalScan && incrementalCandidateCount > 0 && (
+              <button type="button" onClick={onOpenIncrementalScan} className="brand-primary flex h-9 items-center gap-1.5 px-3 text-xs text-white cursor-pointer">
+                <ScanSearch className="h-3.5 w-3.5" />发现 {incrementalCandidateCount} 个新增案件
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSyncOpen(true)}

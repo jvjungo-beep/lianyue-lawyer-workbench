@@ -5,6 +5,7 @@ import type {
   CaseSummary,
   ChatMessageRecord,
   RuntimeSettingsPublic,
+  IncrementalScanStatus,
   SkillInfo
 } from '@litigation/shared';
 import { api, type LedgerStatus } from './api';
@@ -51,6 +52,8 @@ export const App: React.FC = () => {
   const [intakeWizardSession, setIntakeWizardSession] = useState(0);
   const [settingsModalSignal, setSettingsModalSignal] = useState(0);
   const [localScanOpen, setLocalScanOpen] = useState(false);
+  const [localScanMode, setLocalScanMode] = useState<'manual' | 'incremental'>('manual');
+  const [incrementalStatus, setIncrementalStatus] = useState<IncrementalScanStatus | null>(null);
   const [intakeOpen, setIntakeOpen] = useState(false);
   const [intakePreset, setIntakePreset] = useState<{
     mode: 'auto' | 'manual';
@@ -136,6 +139,20 @@ export const App: React.FC = () => {
       })
       .catch((err) => notify(`初始化加载失败：${err instanceof Error ? err.message : String(err)}`));
   }, [refreshCasesList, notify]);
+
+  // Poll lightweight scan metadata only; no directory traversal or model calls from the browser.
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const status = await api.getIncrementalScanStatus();
+        if (active) setIncrementalStatus(status);
+      } catch { /* server may be restarting; retain the last known status */ }
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 15000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
 
   // Subscribe to real-time SSE events for the active case
   useEffect(() => {
@@ -450,7 +467,9 @@ export const App: React.FC = () => {
           onEnterCase={(id, tab, deadlineId) => loadCaseDetail(id, { tab, deadlineId })}
           onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
           onOpenCreateCase={() => { setIntakeCaseId(null); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
-          onOpenLocalScan={() => setLocalScanOpen(true)}
+          onOpenLocalScan={() => { setLocalScanMode('manual'); setLocalScanOpen(true); }}
+          incrementalCandidateCount={incrementalStatus?.pendingCount || 0}
+          onOpenIncrementalScan={() => { setLocalScanMode('incremental'); setLocalScanOpen(true); }}
           onReconcileCases={async () => {
             const res = await api.reconcileCases();
             setCases(res.cases);
@@ -656,15 +675,20 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <LocalScanModal
-        open={localScanOpen}
-        defaultRootPath={settings?.caseStorageRoot || ''}
-        onClose={() => setLocalScanOpen(false)}
-        onRegistered={async () => {
-          await refreshCasesList();
-        }}
-        onNotify={notify}
-      />
+      {localScanOpen && (
+        <LocalScanModal
+          open={localScanOpen}
+          initialMode={localScanMode}
+          defaultRootPath={settings?.caseStorageRoot || ''}
+          onClose={() => setLocalScanOpen(false)}
+          onRegistered={async () => {
+            await refreshCasesList();
+            const status = await api.getIncrementalScanStatus().catch(() => null);
+            if (status) setIncrementalStatus(status);
+          }}
+          onNotify={notify}
+        />
+      )}
 
       {/* 三步立案向导：建立案件 → 生成委托手续 → 金助理立案 */}
       <CaseIntakeWizard

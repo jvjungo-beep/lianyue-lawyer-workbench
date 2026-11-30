@@ -17,9 +17,15 @@ import type {
   DashboardData,
   DeadlineRecord,
   DeadlineParseResult,
+  DeadlineEditInput,
+  DeadlineDeleteResult,
   DocumentPage,
   KinglexConflictResult,
   FilingDraft,
+  FolderPickerEntry,
+  IncrementalScanConfig,
+  IncrementalScanCandidate,
+  IncrementalScanStatus,
   IntakeStagedItem,
   KinglexDuplicateRecord,
   KinglexFilingProgress,
@@ -53,6 +59,13 @@ export interface LedgerStatus {
 
 const BASE = '';
 
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number, public readonly code?: string) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${url}`, {
     ...init,
@@ -61,8 +74,13 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
     let message = txt;
-    try { const body = JSON.parse(txt); message = body.message || body.error || txt; } catch { /* plain-text response */ }
-    throw new Error(message || `HTTP ${res.status}`);
+    let code: string | undefined;
+    try {
+      const body = JSON.parse(txt);
+      message = body.message || body.error || txt;
+      code = typeof body.code === 'string' ? body.code : undefined;
+    } catch { /* plain-text response */ }
+    throw new ApiError(message || `HTTP ${res.status}`, res.status, code);
   }
   return res.json() as Promise<T>;
 }
@@ -538,6 +556,18 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     }),
+  editDeadline: (deadlineId: string, payload: DeadlineEditInput) =>
+    req<{ deadline: DeadlineRecord }>(`/api/deadlines/${encodeURIComponent(deadlineId)}/details`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+  deleteDeadline: (deadlineId: string, payload: { expectedUpdatedAt: string }) =>
+    req<DeadlineDeleteResult>(`/api/deadlines/${encodeURIComponent(deadlineId)}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
   completeDeadline: (deadlineId: string, payload: {
     result?: string;
     next?: {
@@ -575,8 +605,18 @@ export const api = {
   listTasks: (caseId?: string) => req<{ tasks: TaskRunRecord[] }>(`/api/tasks${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`),
 
   // AI Local Case Scanner (pure AI hierarchy & 4-category recognition)
+  getIncrementalScanStatus: () => req<IncrementalScanStatus>('/api/scan/incremental/status'),
+  updateIncrementalScanConfig: (patch: Partial<IncrementalScanConfig>) =>
+    req<IncrementalScanStatus>('/api/scan/incremental/config', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch)
+    }),
+  checkIncrementalScan: () => req<IncrementalScanStatus>('/api/scan/incremental/check', { method: 'POST' }),
+  listIncrementalScanCandidates: () => req<{ items: IncrementalScanCandidate[] }>('/api/scan/incremental/candidates'),
+  ignoreIncrementalScanCandidates: (ids: string[]) => req<IncrementalScanStatus>('/api/scan/incremental/ignore', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids })
+  }),
   browseFolders: (directory?: string) =>
-    req<{current: string; parent: string | null; folders: Array<{name: string; path: string}>}>('/api/scan/folders', {
+    req<{current: string; parent: string | null; folders: FolderPickerEntry[]}>('/api/scan/folders', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({directory})
     }),
   createLocalFolder: (directory: string, name: string) =>

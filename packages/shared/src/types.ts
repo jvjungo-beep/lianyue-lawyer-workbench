@@ -254,9 +254,32 @@ export interface DeadlineRecord {
   propertySummary?: string;
   preservationCourt?: string;
   relatedDeadlineId?: string;
+  locallyEdited?: boolean;
+  sourceKind?: 'local' | 'imported' | 'shared';
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
+}
+
+export interface DeadlineEditInput {
+  expectedUpdatedAt: string;
+  title?: string;
+  eventType?: string;
+  eventDate?: string;
+  eventTime?: string | null;
+  place?: string | null;
+  owner?: string | null;
+  notes?: string | null;
+  remindBeforeDays?: number[];
+  propertySummary?: string | null;
+  preservationCourt?: string | null;
+}
+
+export interface DeadlineDeleteResult {
+  id: string;
+  caseId: string;
+  deleted: true;
+  deletedIds?: string[];
 }
 
 export type TaskRunStatus = 'queued' | 'running' | 'waiting_approval' | 'done' | 'failed' | 'cancelled';
@@ -336,6 +359,37 @@ export interface ScannedCaseItem {
   alreadyRegisteredCaseId?: string | null;
   /** 目录名含"结案"（未/待结案除外）时自动归类为已结案 */
   closed?: boolean;
+}
+
+export interface IncrementalScanConfig {
+  enabled: boolean;
+  roots: string[];
+  intervalMinutes: number;
+  maxDepth: number;
+  maxDirsPerRun: number;
+}
+
+export interface IncrementalScanCandidate extends ScannedCaseItem {
+  sourceRootPath: string;
+  discoveredAt: string;
+  updatedAt: string;
+}
+
+export interface IncrementalScanStatus {
+  config: IncrementalScanConfig;
+  running: boolean;
+  pendingCount: number;
+  lastStartedAt: string | null;
+  lastFinishedAt: string | null;
+  nextCheckAt: string | null;
+  lastError: string | null;
+}
+
+export interface FolderPickerEntry {
+  name: string;
+  path: string;
+  addedAt: string | null;
+  timeSource: 'date_added' | 'birthtime' | 'unknown';
 }
 
 export interface LocalScanCounts {

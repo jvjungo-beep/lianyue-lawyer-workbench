@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowUp, Check, CheckSquare, ChevronRight, FolderOpen, FolderPlus, Loader2, Square, X } from 'lucide-react';
 import { api } from '../api';
+import type { FolderPickerEntry } from '@litigation/shared';
 
 interface FolderPickerDialogProps {
   open: boolean;
@@ -20,7 +21,7 @@ interface FolderPickerDialogProps {
 interface BrowseResult {
   current: string;
   parent: string | null;
-  folders: Array<{ name: string; path: string }>;
+  folders: FolderPickerEntry[];
 }
 
 export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
@@ -119,8 +120,8 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
   const resolvedSubtitle =
     subtitle ||
     (mode === 'single'
-      ? '点文件夹名进入，勾选后确定；也可直接选用当前目录或新建文件夹'
-      : '可跨目录浏览，勾选的文件夹会保留在右侧列表中');
+      ? '点文件夹名进入，勾选后确定；最新添加／创建的文件夹排在前面'
+      : '可跨目录浏览，勾选的文件夹会保留在右侧列表中；最新添加／创建的文件夹排在前面');
   const resolvedFooterHint =
     footerHint ||
     (mode === 'single' ? '选中的文件夹将作为本次操作的目标目录' : '确定后全部加入追加列表');
@@ -265,7 +266,10 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
                     className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-slate-700"
                     title={`进入 ${folder.path}`}
                   >
-                    <span className="truncate">{folder.name}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{folder.name}</span>
+                      {folder.addedAt && <span className="block text-[10px] text-slate-400">{folder.timeSource === 'birthtime' ? '创建于' : '添加于'} {new Date(folder.addedAt).toLocaleDateString('zh-CN')}</span>}
+                    </span>
                     <ChevronRight className="h-3 w-3 shrink-0 text-slate-300 group-hover:text-slate-500" />
                   </button>
                 </div>
