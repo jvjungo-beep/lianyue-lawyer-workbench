@@ -6,6 +6,13 @@
 
 ---
 
+## v0.53（2026-11-30）— 本地模型统一接入 dsh 内核（P0 修复）
+
+- 律所内网/外网 Qwen 与 OpenAI 兼容本地模型经 `litigation-local` 路由统一接入 DeepSeek Harness 内核，自动压缩、会话持久化与工具调度对全部模型生效；设置页新增「上下文窗口」字段（默认 262144），内核按真实窗口计算压缩阈值。
+- 修复服务重启后 dsh 会话静默丢失：捕获 `already exists` 后自动 `session/resume` 接管历史会话，跨重启记忆首次真正生效。
+- 修复 dsh 路径工具轨迹丢失：兼容 pi-ai 事件形状（`tool/call` 与嵌套 `toolCallId`），工具 running/done 完整呈现。
+- 服务端 115 项、Web 7 项测试通过；真实律所 Qwen 冒烟（隔离环境）确认 `engineUsed: dsh`、工具真实执行、零回退。 [v0.53 交接文档](docs/handover/HANDOVER_v0.53.md)
+
 ## v0.52（2026-11-30）— 首页展示所有未来事项
 
 - 首页按日期和时间展示所有已登记、尚未办结的未来事项，方便提前准备远期庭审。 [v0.52 交接文档](docs/handover/HANDOVER_v0.52.md)

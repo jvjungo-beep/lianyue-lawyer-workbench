@@ -173,6 +173,8 @@ export interface RuntimeSettingsPublic {
   chatProvider: ModelProviderKind;
   chatModel: string;
   chatBaseUrl: string;
+  /** 对话模型上下文窗口（tokens），dsh 内核据此计算自动压缩阈值。 */
+  chatContextWindow: number;
   hasChatKey: boolean;
   visionProvider: ModelProviderKind;
   visionModel: string;

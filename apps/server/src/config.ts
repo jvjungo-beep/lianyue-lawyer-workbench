@@ -22,6 +22,8 @@ export interface RuntimeConfig {
   chatApiKey: string;
   chatBaseUrl: string;
   chatModel: string;
+  /** 对话模型的上下文窗口（tokens），用于 dsh 内核按真实窗口计算自动压缩阈值。 */
+  chatContextWindow: number;
   visionProvider: ModelProviderKind;
   visionApiKey: string;
   visionBaseUrl: string;
@@ -152,12 +154,22 @@ const initialVisionConnection = resolveInitialModelConnection({
 });
 const initialLawFirmKey = overrides.lawFirmApiKey ?? process.env.LAW_FIRM_QWEN_API_KEY ?? '';
 
+function normalizeContextWindow(value: unknown): number | undefined {
+  const n = Math.floor(Number(value));
+  return Number.isFinite(n) && n >= 8192 ? n : undefined;
+}
+const initialChatContextWindow =
+  normalizeContextWindow(overrides.chatContextWindow) ??
+  normalizeContextWindow(process.env.CHAT_CONTEXT_WINDOW) ??
+  262144;
+
 export const runtimeConfig: RuntimeConfig = {
   port: Number(process.env.PORT || 3090),
   chatProvider: initialChatProvider,
   chatApiKey: initialChatKey,
   chatBaseUrl: initialChatConnection.baseUrl.replace(/\/+$/, ''),
   chatModel: initialChatConnection.model,
+  chatContextWindow: initialChatContextWindow,
   visionProvider: initialVisionProvider,
   visionApiKey: overrides.visionApiKey ?? initialChatKey,
   visionBaseUrl: initialVisionConnection.baseUrl.replace(/\/+$/, ''),
@@ -209,6 +221,7 @@ export function getPublicSettings(): RuntimeSettingsPublic {
     chatProvider: runtimeConfig.chatProvider,
     chatModel: runtimeConfig.chatModel,
     chatBaseUrl: runtimeConfig.chatBaseUrl,
+    chatContextWindow: runtimeConfig.chatContextWindow,
     hasChatKey: isLawFirmModelProvider(runtimeConfig.chatProvider)
       ? Boolean(runtimeConfig.lawFirmApiKey)
       : Boolean(runtimeConfig.chatApiKey),
@@ -239,6 +252,7 @@ export function updateRuntimeSettings(patch: Partial<{
   chatApiKey: string;
   chatBaseUrl: string;
   chatModel: string;
+  chatContextWindow: number;
   visionProvider: ModelProviderKind;
   visionApiKey: string;
   visionBaseUrl: string;
@@ -284,6 +298,11 @@ export function updateRuntimeSettings(patch: Partial<{
     runtimeConfig.chatModel = legacyChatModel.trim();
     runtimeConfig.deepseekModel = runtimeConfig.chatModel;
   }
+  if (patch.chatContextWindow !== undefined) {
+    const normalized = normalizeContextWindow(patch.chatContextWindow);
+    if (!normalized) throw new Error('上下文窗口必须是不小于 8192 的整数（tokens）');
+    runtimeConfig.chatContextWindow = normalized;
+  }
   if (patch.visionProvider !== undefined) runtimeConfig.visionProvider = patch.visionProvider;
   if (patch.visionApiKey !== undefined && patch.visionApiKey.trim()) runtimeConfig.visionApiKey = patch.visionApiKey.trim();
   if (patch.visionBaseUrl !== undefined && patch.visionBaseUrl.trim()) {
@@ -316,6 +335,7 @@ export function updateRuntimeSettings(patch: Partial<{
     chatApiKey: runtimeConfig.chatApiKey,
     chatBaseUrl: runtimeConfig.chatBaseUrl,
     chatModel: runtimeConfig.chatModel,
+    chatContextWindow: runtimeConfig.chatContextWindow,
     visionProvider: runtimeConfig.visionProvider,
     visionApiKey: runtimeConfig.visionApiKey,
     visionBaseUrl: runtimeConfig.visionBaseUrl,

@@ -27,6 +27,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
   const [chatProvider, setChatProvider] = useState<ModelProviderKind>('deepseek');
   const [chatModel, setChatModel] = useState('');
   const [chatBaseUrl, setChatBaseUrl] = useState('');
+  const [chatContextWindow, setChatContextWindow] = useState('262144');
   const [chatKey, setChatKey] = useState('');
   const [visionProvider, setVisionProvider] = useState<ModelProviderKind>('deepseek');
   const [visionModel, setVisionModel] = useState('');
@@ -46,6 +47,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     setChatProvider(settings?.chatProvider || 'law-firm-extranet');
     setChatModel(settings?.chatModel || 'qwen3.8-flash');
     setChatBaseUrl(settings?.chatBaseUrl || 'https://47.107.140.75:9443/v1');
+    setChatContextWindow(String(settings?.chatContextWindow || 262144));
     setVisionProvider(settings?.visionProvider || 'law-firm-extranet');
     setVisionModel(settings?.visionModel || 'qwen3.8-flash');
     setVisionBaseUrl(settings?.visionBaseUrl || 'https://47.107.140.75:9443/v1');
@@ -67,6 +69,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     if (preset) {
       setChatModel(preset.model);
       setChatBaseUrl(preset.openAIBaseUrl);
+      setChatContextWindow(String(preset.contextWindowTokens));
       return;
     }
     if (provider === 'deepseek') {
@@ -107,6 +110,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
         chatProvider,
         chatModel,
         chatBaseUrl,
+        chatContextWindow: Math.floor(Number(chatContextWindow)) || undefined,
         chatApiKey: chatKey || undefined,
         visionProvider,
         visionModel,
@@ -265,11 +269,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                 </section>
 
                 <section className="rounded-lg border border-slate-200 p-4 space-y-3">
-                  <div><h4 className="font-semibold text-slate-900">文本与推理模型</h4><p className="text-[11px] text-slate-500 mt-1">用于案卷分析、归档分类和工具调用。选择非 DeepSeek 提供商时使用通用运行时。</p></div>
+                  <div><h4 className="font-semibold text-slate-900">文本与推理模型</h4><p className="text-[11px] text-slate-500 mt-1">用于案卷分析、归档分类和工具调用。所有提供商统一由 DeepSeek Harness 内核调度；上下文窗口用于内核按真实容量自动压缩早期对话。</p></div>
                   <div className="grid grid-cols-2 gap-3">
                     <label>提供商<select value={chatProvider} onChange={(e) => selectChatProvider(e.target.value as ModelProviderKind)} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white"><option value="deepseek">DeepSeek 云端</option><option value="openai-compatible">OpenAI 兼容／本地模型</option>{LAW_FIRM_MODEL_PRESETS.map((preset) => <option key={preset.provider} value={preset.provider}>{preset.label}</option>)}</select></label>
                     <label>模型名称<input value={chatModel} onChange={(e) => setChatModel(e.target.value)} className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
-                    <label className="col-span-2">OpenAI 接口地址<input value={chatBaseUrl} onChange={(e) => setChatBaseUrl(e.target.value)} placeholder="http://127.0.0.1:11434/v1" className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
+                    <label>上下文窗口（tokens）<input value={chatContextWindow} onChange={(e) => setChatContextWindow(e.target.value)} inputMode="numeric" placeholder="262144" className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
+                    <label>OpenAI 接口地址<input value={chatBaseUrl} onChange={(e) => setChatBaseUrl(e.target.value)} placeholder="http://127.0.0.1:11434/v1" className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
                   </div>
                 </section>
                 <section className="rounded-lg border border-slate-200 p-4 space-y-3">

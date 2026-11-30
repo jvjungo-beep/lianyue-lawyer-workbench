@@ -12,7 +12,7 @@ process.env.CASE_STORAGE_ROOT = storage;
 const { runtimeConfig } = await import('../config.js');
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
 const { closeDb, saveDocumentPages, upsertDocument } = await import('../db.js');
-const { buildDirectConversationHistory, getDirectLegalTools, runAgentTurn } = await import('../dshBridge.js');
+const { buildDirectConversationHistory, buildLegalPatchYaml, getDirectLegalTools, runAgentTurn } = await import('../dshBridge.js');
 
 const created = createNewCase({ caseName: '对话边界测试案件', caseNumber: '（2026）测002号' });
 const caseId = created.profile.caseId;
@@ -152,6 +152,38 @@ test('hearing preparation loads its skill and reads actual evidence with a read-
     Object.assign(runtimeConfig, snapshot);
     await new Promise<void>((resolve) => model.close(() => resolve()));
   }
+});
+
+test('buildLegalPatchYaml 为本地模型声明 litigation-local 路由与真实上下文窗口，DeepSeek 官方不声明', () => {
+  const localYaml = buildLegalPatchYaml(caseId, {
+    provider: 'litigation-local',
+    model: 'qwen3.8-flash',
+    maxTokens: 16384,
+    localRoute: {
+      baseURL: 'http://192.168.8.77:8000/v1',
+      apiKeyEnv: 'LITIGATION_LOCAL_MODEL_API_KEY',
+      contextWindow: 262144,
+      maxTokens: 16384
+    }
+  });
+  assert.match(localYaml, /- id: llm-pi-ai/);
+  assert.match(localYaml, /litigation-local:/);
+  assert.match(localYaml, /baseURL: "http:\/\/192\.168\.8\.77:8000\/v1"/);
+  assert.match(localYaml, /api: openai-completions/);
+  assert.match(localYaml, /apiKeyEnv: "LITIGATION_LOCAL_MODEL_API_KEY"/);
+  assert.match(localYaml, /contextWindow: 262144/);
+  assert.match(localYaml, /maxTokens: 16384/);
+  // MCP 注入与人设补丁不受本地路由影响
+  assert.match(localYaml, /litigation-legal-mcp/);
+  assert.match(localYaml, /system-prompt/);
+
+  const deepseekYaml = buildLegalPatchYaml(caseId, {
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    maxTokens: 8192
+  });
+  assert.doesNotMatch(deepseekYaml, /llm-pi-ai/);
+  assert.match(deepseekYaml, /litigation-legal-mcp/);
 });
 
 test('runAgentTurn rejects immediately when cloud models are disabled even on dsh+deepseek', async () => {

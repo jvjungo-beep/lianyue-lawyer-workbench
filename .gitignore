@@ -30,3 +30,6 @@ design/workbench-intro-screenshots/
 # Python 编译缓存
 __pycache__/
 *.pyc
+
+# ZCode 本地工具配置
+.zcode/

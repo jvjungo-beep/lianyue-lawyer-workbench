@@ -10,7 +10,16 @@ import {
   resolveInitialModelConnection,
   runtimeConfig
 } from '../config.js';
-import { canUseDshRuntime, getModelRequestDefaults, isLocalEndpoint, resolveChatModel, type ResolvedModelConfig } from '../modelProvider.js';
+import {
+  canUseDshRuntime,
+  DSH_LOCAL_KEY_ENV,
+  DSH_LOCAL_PROVIDER_ROUTE,
+  getModelRequestDefaults,
+  isLocalEndpoint,
+  resolveChatModel,
+  resolveDshRoutePlan,
+  type ResolvedModelConfig
+} from '../modelProvider.js';
 
 function modelConfig(provider: ResolvedModelConfig['provider']): ResolvedModelConfig {
   return {
@@ -79,7 +88,7 @@ test('本地与 RFC1918 内网地址识别正确', () => {
   }
 });
 
-test('关闭云端模型许可后同时禁用 DSH 并拦截云端接口，本地与内网地址放行', () => {
+test('关闭云端模型许可后拦截云端接口，本地与内网地址放行', () => {
   const snapshot = {
     allowCloudModels: runtimeConfig.allowCloudModels,
     agentEngine: runtimeConfig.agentEngine,
@@ -92,8 +101,10 @@ test('关闭云端模型许可后同时禁用 DSH 并拦截云端接口，本地
     runtimeConfig.agentEngine = 'dsh';
     runtimeConfig.chatProvider = 'deepseek';
     runtimeConfig.chatBaseUrl = 'https://api.deepseek.com';
-    assert.equal(canUseDshRuntime(), false);
+    // 引擎开关只决定用不用 dsh 内核；隐私红线由 resolveChatModel 在启动内核前拦截
+    assert.equal(canUseDshRuntime(), true);
     assert.throws(() => resolveChatModel(), /隐私模式/);
+    assert.throws(() => resolveDshRoutePlan(), /隐私模式/);
 
     runtimeConfig.chatProvider = 'law-firm-extranet';
     runtimeConfig.chatBaseUrl = 'https://47.107.140.75:9443/v1';
@@ -107,12 +118,71 @@ test('关闭云端模型许可后同时禁用 DSH 并拦截云端接口，本地
     runtimeConfig.chatProvider = 'openai-compatible';
     runtimeConfig.chatBaseUrl = 'http://127.0.0.1:11434/v1';
     assert.equal(resolveChatModel().isLocal, true);
+
+    runtimeConfig.agentEngine = 'direct';
+    assert.equal(canUseDshRuntime(), false);
   } finally {
     runtimeConfig.allowCloudModels = snapshot.allowCloudModels;
     runtimeConfig.agentEngine = snapshot.agentEngine;
     runtimeConfig.chatProvider = snapshot.chatProvider;
     runtimeConfig.chatBaseUrl = snapshot.chatBaseUrl;
     runtimeConfig.chatModel = snapshot.chatModel;
+  }
+});
+
+test('本地与内网模型映射为 dsh 的 litigation-local 路由并声明真实上下文窗口', () => {
+  const snapshot = {
+    allowCloudModels: runtimeConfig.allowCloudModels,
+    agentEngine: runtimeConfig.agentEngine,
+    chatProvider: runtimeConfig.chatProvider,
+    chatBaseUrl: runtimeConfig.chatBaseUrl,
+    chatModel: runtimeConfig.chatModel,
+    chatContextWindow: runtimeConfig.chatContextWindow
+  };
+  try {
+    runtimeConfig.allowCloudModels = true;
+    runtimeConfig.agentEngine = 'dsh';
+
+    runtimeConfig.chatProvider = 'deepseek';
+    runtimeConfig.chatBaseUrl = 'https://api.deepseek.com';
+    runtimeConfig.chatModel = 'deepseek-flash';
+    assert.deepEqual(resolveDshRoutePlan(), {
+      provider: 'deepseek-official',
+      model: 'deepseek-flash',
+      maxTokens: 8192
+    });
+
+    runtimeConfig.chatProvider = 'law-firm-intranet';
+    runtimeConfig.chatBaseUrl = 'http://192.168.8.77:8000/v1';
+    runtimeConfig.chatModel = 'qwen3.8-flash';
+    runtimeConfig.chatContextWindow = 262144;
+    assert.deepEqual(resolveDshRoutePlan(), {
+      provider: DSH_LOCAL_PROVIDER_ROUTE,
+      model: 'qwen3.8-flash',
+      maxTokens: 16384,
+      localRoute: {
+        baseURL: 'http://192.168.8.77:8000/v1',
+        apiKeyEnv: DSH_LOCAL_KEY_ENV,
+        contextWindow: 262144,
+        maxTokens: 16384
+      }
+    });
+
+    runtimeConfig.chatProvider = 'openai-compatible';
+    runtimeConfig.chatBaseUrl = 'http://127.0.0.1:11434/v1';
+    runtimeConfig.chatModel = 'qwen3:32b';
+    runtimeConfig.chatContextWindow = 131072;
+    const plan = resolveDshRoutePlan();
+    assert.equal(plan.provider, DSH_LOCAL_PROVIDER_ROUTE);
+    assert.equal(plan.maxTokens, 8192);
+    assert.equal(plan.localRoute?.contextWindow, 131072);
+  } finally {
+    runtimeConfig.allowCloudModels = snapshot.allowCloudModels;
+    runtimeConfig.agentEngine = snapshot.agentEngine;
+    runtimeConfig.chatProvider = snapshot.chatProvider;
+    runtimeConfig.chatBaseUrl = snapshot.chatBaseUrl;
+    runtimeConfig.chatModel = snapshot.chatModel;
+    runtimeConfig.chatContextWindow = snapshot.chatContextWindow;
   }
 });
 
