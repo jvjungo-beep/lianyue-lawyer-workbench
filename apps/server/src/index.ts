@@ -21,7 +21,8 @@ import {
   type IncrementalScanConfig,
   type FilingDraft,
   type KinglexFilingStep,
-  type LitigationTemplateKey
+  type LitigationTemplateKey,
+  type WechatChannelConfig
 } from '@litigation/shared';
 import {
   ensureStorageRoot,
@@ -99,6 +100,17 @@ import { analyzeIntakeFiles, clearIntakeItems, commitIntakeAssignments, discardI
 import { testMineruConnection } from './mineruClient.js';
 import { listPublicSkills } from './skillLoader.js';
 import { closeAllDshHarnesses, runAgentTurn } from './dshBridge.js';
+import QRCode from 'qrcode';
+import {
+  getWechatStatus,
+  requestWechatBind,
+  startWechatChannel,
+  stopWechatChannel,
+  submitWechatVerifyCode,
+  testWechat,
+  unbindWechat,
+  updateWechatConfig
+} from './wechatChannel/service.js';
 import { generateEvidenceListDocx, type EvidenceListEntry } from './docxExporter.js';
 import { createLawyer, deleteLawyer, listLawyers, updateLawyer } from './lawyerService.js';
 import { generateRetainerDocuments } from './retainerService.js';
@@ -166,6 +178,7 @@ export async function createApp() {
   app.addHook('onClose', async () => {
     await stopIncrementalCaseScanner();
     await closeAllCaseWatchers();
+    stopWechatChannel();
   });
 
   await app.register(cors, {
@@ -212,6 +225,27 @@ export async function createApp() {
   });
 
   app.post('/api/settings/test-mineru', async () => testMineruConnection());
+
+  // 微信助理（微信 ClawBot / iLink 出站长轮询）。二维码图片同源生成，内容不出本机。
+  app.get('/api/wechat/status', async () => getWechatStatus());
+  app.get('/api/wechat/qrcode.png', async (_req, reply) => {
+    const status = getWechatStatus();
+    if (!status.qrcode) {
+      reply.code(404).send({ error: '当前没有待扫描的二维码' });
+      return;
+    }
+    const buffer = await QRCode.toBuffer(status.qrcode, { width: 240, margin: 1 });
+    reply.type('image/png').send(buffer);
+  });
+  app.post('/api/wechat/qrcode', async () => requestWechatBind());
+  app.post('/api/wechat/unbind', async () => unbindWechat());
+  app.patch<{ Body: Partial<WechatChannelConfig> }>('/api/wechat/config', async (req) =>
+    updateWechatConfig(req.body || {})
+  );
+  app.post<{ Body: { code?: string } }>('/api/wechat/verify-code', async (req) =>
+    submitWechatVerifyCode(req.body?.code || '')
+  );
+  app.post('/api/wechat/test', async () => testWechat());
 
   app.get('/api/templates', async () => ({ templates: LITIGATION_TEMPLATES }));
 
@@ -1574,6 +1608,7 @@ export async function createApp() {
   }
 
   startIncrementalCaseScanner();
+  startWechatChannel();
   return app;
 }
 

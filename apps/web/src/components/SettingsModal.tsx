@@ -9,6 +9,7 @@ import {
 } from '@litigation/shared';
 import { api } from '../api';
 import { LawyerRosterPanel } from './LawyerRosterPanel';
+import { WechatAssistantCard } from './WechatAssistantCard';
 
 type SettingsSection = 'models' | 'runtime' | 'retainer';
 
@@ -156,7 +157,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
   const menu = [
     { key: 'models', label: '模型与密钥', hint: 'API Key、模型与隐私' },
     { key: 'retainer', label: '委托手续档案', hint: '律师名册与常用信息' },
-    { key: 'runtime', label: '本机环境', hint: '存储、组件与后台记录' }
+    { key: 'runtime', label: '本机环境', hint: '存储、微信助理与后台记录' }
   ] as const;
   const showLawFirmSettings = isLawFirmModelProvider(chatProvider) || isLawFirmModelProvider(visionProvider);
   const primaryKeyConfigured = showLawFirmSettings
@@ -359,6 +360,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
 
             {section === 'runtime' && (
               <>
+                <WechatAssistantCard onNotify={onNotify} />
                 <section className="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-2 text-[11px] text-slate-600">
                   <h4 className="font-semibold text-slate-900 text-xs">本机存储与办公组件</h4>
                   <div>案卷存储：<span className="font-mono text-slate-800">{settings?.caseStorageRoot}</span></div>

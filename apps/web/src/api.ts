@@ -45,6 +45,8 @@ import type {
   RetainerGenerateRequest,
   RetainerGenerateResult,
   RuntimeSettingsPublic,
+  WechatChannelConfig,
+  WechatChannelStatus,
   ScannedCaseItem,
   SkillInfo,
   SuggestedNewCaseInfo,
@@ -104,6 +106,25 @@ export const api = {
       body: JSON.stringify(patch)
     }),
   testMineru: () => req<{ ok: boolean; tools?: string[]; message: string }>('/api/settings/test-mineru', { method: 'POST' }),
+
+  // 微信助理（设置 → 本机环境 → 微信助理卡片）
+  wechatStatus: () => req<WechatChannelStatus>('/api/wechat/status'),
+  wechatRequestQrcode: () =>
+    req<{ ok: boolean; message: string }>('/api/wechat/qrcode', { method: 'POST' }),
+  wechatUnbind: () => req<WechatChannelStatus>('/api/wechat/unbind', { method: 'POST' }),
+  wechatUpdateConfig: (patch: Partial<WechatChannelConfig>) =>
+    req<WechatChannelStatus>('/api/wechat/config', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    }),
+  wechatVerifyCode: (code: string) =>
+    req<WechatChannelStatus>('/api/wechat/verify-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code })
+    }),
+  wechatTest: () => req<{ ok: boolean; message: string }>('/api/wechat/test', { method: 'POST' }),
 
   // Cases
   listCases: () => req<{ cases: CaseSummary[] }>('/api/cases'),

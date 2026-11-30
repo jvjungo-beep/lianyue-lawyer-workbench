@@ -1,0 +1,118 @@
+/**
+ * 微信助理的本机私有状态。刻意不复用 .litigation-harness-settings.json：
+ * 后者会被写进新旧两个 caseStorageRoot（含案卷同步目录），而扫码换来的
+ * bot_token 是可刷新的运行态凭据，不应随案卷同步、解绑也不该删两处。
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export interface WechatChannelConfig {
+  enabled: boolean;
+  resultDetail: 'summary' | 'full';
+  confirmArchive: boolean;
+}
+
+export interface WechatCredentials {
+  botToken: string;
+  ilinkBotId: string;
+  baseUrl: string;
+  ilinkUserId: string;
+  boundAt: string;
+}
+
+export interface WechatRecentResult {
+  id: string;
+  at: string;
+  command: string;
+  summary: string;
+  taskId?: string;
+  caseId?: string;
+}
+
+export interface PendingQrcode {
+  qrcode: string;
+  qrcodeImgContent: string;
+  expiresAt: number;
+}
+
+export interface PendingArchive {
+  fileName: string;
+  filePath: string;
+  url: string;
+}
+
+export interface WechatChannelState {
+  config: WechatChannelConfig;
+  credentials: WechatCredentials | null;
+  syncBuf: string;
+  recentResults: WechatRecentResult[];
+  pendingQrcode: PendingQrcode | null;
+  pendingArchive: PendingArchive | null;
+  verifyCode: string | null;
+  lastFromUserId: string | null;
+}
+
+export const DEFAULT_WECHAT_CONFIG: WechatChannelConfig = {
+  enabled: false,
+  resultDetail: 'summary',
+  confirmArchive: true
+};
+
+export function wechatDataRoot(): string {
+  const override = process.env.WECHAT_CHANNEL_DATA_ROOT?.trim();
+  return override
+    ? path.resolve(override.replace(/^~/, os.homedir()))
+    : path.join(os.homedir(), '.litigation-harness');
+}
+
+export function wechatInboxDir(): string {
+  return path.join(wechatDataRoot(), 'wechat-inbox');
+}
+
+function stateFile(): string {
+  return path.join(wechatDataRoot(), 'wechat-channel.json');
+}
+
+export function readState(): WechatChannelState {
+  const fallback: WechatChannelState = {
+    config: { ...DEFAULT_WECHAT_CONFIG },
+    credentials: null,
+    syncBuf: '',
+    recentResults: [],
+    pendingQrcode: null,
+    pendingArchive: null,
+    verifyCode: null,
+    lastFromUserId: null
+  };
+  try {
+    const raw = JSON.parse(fs.readFileSync(stateFile(), 'utf8')) as Partial<WechatChannelConfig> &
+      Partial<WechatChannelState>;
+    return {
+      config: { ...DEFAULT_WECHAT_CONFIG, ...(raw.config || {}) },
+      credentials: raw.credentials || null,
+      syncBuf: typeof raw.syncBuf === 'string' ? raw.syncBuf : '',
+      recentResults: Array.isArray(raw.recentResults) ? raw.recentResults.slice(-20) : [],
+      pendingQrcode: raw.pendingQrcode || null,
+      pendingArchive: raw.pendingArchive || null,
+      verifyCode: typeof raw.verifyCode === 'string' ? raw.verifyCode : null,
+      lastFromUserId: raw.lastFromUserId || null
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function writeState(state: WechatChannelState): void {
+  const root = wechatDataRoot();
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const target = stateFile();
+  const tmp = `${target}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, target);
+  try {
+    fs.chmodSync(target, 0o600);
+  } catch {
+    // 某些文件系统不支持 chmod，忽略
+  }
+}

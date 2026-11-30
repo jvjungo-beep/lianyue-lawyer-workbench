@@ -697,3 +697,49 @@ export interface KinglexSessionStatus {
   homeUrl?: string;
   message?: string;
 }
+
+/** 微信助理（微信 ClawBot / iLink 长轮询）通道状态与配置。 */
+export type WechatChannelStateKind =
+  | 'disabled'
+  | 'unbound'
+  | 'qr_pending'
+  | 'qr_expired'
+  | 'bound'
+  | 'online'
+  | 'offline'
+  | 'cooling'
+  | 'error';
+
+export interface WechatChannelConfig {
+  enabled: boolean;
+  /** 结果回传粒度：摘要（默认）或较完整文本。 */
+  resultDetail: 'summary' | 'full';
+  /** 链接归档是否需要回复「确认」才放入待归档区。 */
+  confirmArchive: boolean;
+}
+
+export interface WechatRecentResult {
+  id: string;
+  at: string;
+  command: string;
+  summary: string;
+  taskId?: string;
+  caseId?: string;
+}
+
+export interface WechatChannelStatus {
+  enabled: boolean;
+  state: WechatChannelStateKind;
+  detail: string;
+  bound: boolean;
+  boundAt?: string;
+  lastHeartbeatAt?: string;
+  lastError?: string;
+  qrcode?: string;
+  qrcodeImgContent?: string;
+  qrcodeExpiresAt?: number;
+  needsVerifyCode: boolean;
+  prerequisites: string[];
+  recentResults: WechatRecentResult[];
+  config: WechatChannelConfig;
+}

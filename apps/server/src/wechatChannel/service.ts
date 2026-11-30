@@ -1,0 +1,434 @@
+/**
+ * 微信助理服务端：绑定状态机 + iLink 出站长轮询 + 指令适配。
+ * 内嵌在 Fastify 进程内，由 createApp() 启动、onClose 停止；不监听任何端口。
+ */
+import crypto from 'node:crypto';
+import type {
+  WechatChannelConfig,
+  WechatChannelStateKind,
+  WechatChannelStatus,
+  WechatRecentResult
+} from '@litigation/shared';
+import {
+  DEFAULT_ILINK_BASE_URL,
+  extractMessageText,
+  getUpdates,
+  pollQrcodeStatus,
+  requestQrCode,
+  sendText
+} from './ilinkClient.js';
+import { readState, writeState, type WechatCredentials } from './store.js';
+import { confirmArchive, discardArchive, handleWechatCommand } from './commandAdapter.js';
+
+let loopAbort: AbortController | null = null;
+let bindAbort: AbortController | null = null;
+let loopRunning = false;
+let stateKind: WechatChannelStateKind = 'disabled';
+let detail = '未启用';
+let lastHeartbeatAt: string | undefined;
+let lastError: string | undefined;
+let needsVerifyCode = false;
+
+const PREREQUISITES = [
+  '手机微信 ≥ 8.0.70',
+  '微信「我 → 设置 → 插件」中可见 ClawBot（灰度资格）',
+  '工作台保持运行（关闭工作台即离线）'
+];
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+  });
+}
+
+export function getWechatStatus(): WechatChannelStatus {
+  const state = readState();
+  const pending = state.pendingQrcode;
+  return {
+    enabled: state.config.enabled,
+    state: stateKind,
+    detail,
+    bound: Boolean(state.credentials),
+    boundAt: state.credentials?.boundAt,
+    lastHeartbeatAt,
+    lastError,
+    qrcode: pending?.qrcode,
+    qrcodeImgContent: pending?.qrcodeImgContent,
+    qrcodeExpiresAt: pending?.expiresAt,
+    needsVerifyCode,
+    prerequisites: PREREQUISITES,
+    recentResults: state.recentResults.slice().reverse(),
+    config: state.config
+  };
+}
+
+function startLoop(): void {
+  if (loopRunning) return;
+  const state = readState();
+  if (!state.config.enabled || !state.credentials) return;
+  const controller = new AbortController();
+  loopAbort = controller;
+  loopRunning = true;
+  void messageLoop(controller.signal);
+}
+
+export function startWechatChannel(): void {
+  const state = readState();
+  if (!state.config.enabled) {
+    stateKind = 'disabled';
+    detail = '未启用';
+    return;
+  }
+  if (!state.credentials) {
+    stateKind = 'unbound';
+    detail = '尚未绑定微信';
+    return;
+  }
+  startLoop();
+}
+
+export function stopWechatChannel(): void {
+  loopAbort?.abort();
+  bindAbort?.abort();
+  loopAbort = null;
+  bindAbort = null;
+  loopRunning = false;
+}
+
+async function messageLoop(signal: AbortSignal): Promise<void> {
+  let failures = 0;
+  while (!signal.aborted) {
+    try {
+      const state = readState();
+      if (!state.config.enabled || !state.credentials) {
+        stateKind = 'unbound';
+        detail = '尚未绑定微信';
+        break;
+      }
+      const creds = state.credentials;
+      const result = await getUpdates({
+        baseUrl: creds.baseUrl,
+        botToken: creds.botToken,
+        buf: state.syncBuf,
+        timeoutMs: 40_000
+      });
+      if (signal.aborted) break;
+      lastHeartbeatAt = new Date().toISOString();
+      failures = 0;
+
+      if (result.errcode === -14 || result.ret === -14) {
+        stateKind = 'cooling';
+        detail = '微信端会话冷却中（约 1 小时），稍后自动恢复';
+        await sleep(60_000, signal);
+        continue;
+      }
+      if (result.ret !== 0) {
+        stateKind = 'offline';
+        detail = `iLink 返回 ret=${result.ret} ${result.errmsg || ''}`;
+        await sleep(5_000, signal);
+        continue;
+      }
+
+      stateKind = 'online';
+      detail = '长轮询在线';
+      if (result.getUpdatesBuf) {
+        const latest = readState();
+        latest.syncBuf = result.getUpdatesBuf;
+        writeState(latest);
+      }
+      for (const message of result.msgs) {
+        if (signal.aborted) break;
+        if (message.message_type === 2) continue;
+        const text = extractMessageText(message);
+        const from = message.from_user_id || '';
+        if (!text || !from) continue;
+        await handleIncoming(text, from, message.context_token, creds);
+      }
+    } catch (err) {
+      if (signal.aborted) break;
+      failures += 1;
+      lastError = err instanceof Error ? err.message : String(err);
+      stateKind = 'offline';
+      detail = `连接中断，正在第 ${failures} 次退避重连`;
+      await sleep(Math.min(30_000, 1000 * 2 ** Math.min(failures, 5)), signal);
+    }
+  }
+  loopRunning = false;
+}
+
+async function handleIncoming(
+  text: string,
+  from: string,
+  contextToken: string | undefined,
+  creds: WechatCredentials
+): Promise<void> {
+  const state = readState();
+  state.lastFromUserId = from;
+  writeState(state);
+
+  const trimmed = text.trim();
+  const pendingArchive = state.pendingArchive;
+  let resultText: string;
+  let taskId: string | undefined;
+  let caseId: string | undefined;
+
+  if (pendingArchive && /^(确认|确认归档|好|是|ok)$/i.test(trimmed)) {
+    resultText = confirmArchive(pendingArchive).text;
+    const next = readState();
+    next.pendingArchive = null;
+    writeState(next);
+  } else if (pendingArchive && /^(取消|不要|算了|否)$/.test(trimmed)) {
+    discardArchive(pendingArchive);
+    const next = readState();
+    next.pendingArchive = null;
+    writeState(next);
+    resultText = '已取消本次归档。';
+  } else {
+    try {
+      const result = await handleWechatCommand(text, {
+        confirmArchive: state.config.confirmArchive
+      });
+      resultText = result.text;
+      taskId = result.taskId;
+      caseId = result.caseId;
+      if (result.pendingArchive) {
+        const next = readState();
+        next.pendingArchive = result.pendingArchive;
+        writeState(next);
+      }
+    } catch (err) {
+      resultText = `指令处理失败：${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  const next = readState();
+  const entry: WechatRecentResult = {
+    id: crypto.randomUUID().slice(0, 8),
+    at: new Date().toISOString(),
+    command: text.slice(0, 120),
+    summary: resultText.slice(0, 600),
+    taskId,
+    caseId
+  };
+  next.recentResults = [...next.recentResults, entry].slice(-20);
+  writeState(next);
+
+  try {
+    await sendText({
+      baseUrl: creds.baseUrl,
+      botToken: creds.botToken,
+      to: from,
+      text: resultText,
+      contextToken,
+      maxLength: next.config.resultDetail === 'full' ? 3000 : 1200
+    });
+  } catch (err) {
+    lastError = err instanceof Error ? err.message : String(err);
+  }
+}
+
+export async function requestWechatBind(): Promise<{ ok: boolean; message: string }> {
+  const state = readState();
+  if (!state.config.enabled) return { ok: false, message: '请先在卡片里启用「微信助理」开关' };
+  if (state.credentials) return { ok: false, message: '已绑定，如需更换请先解绑' };
+  if (state.pendingQrcode && state.pendingQrcode.expiresAt > Date.now()) {
+    return { ok: true, message: '已有二维码，请用手机微信扫一扫并确认授权' };
+  }
+  try {
+    const qr = await requestQrCode();
+    const next = readState();
+    next.pendingQrcode = {
+      qrcode: qr.qrcode,
+      qrcodeImgContent: qr.qrcodeImgContent,
+      expiresAt: Date.now() + 5 * 60_000
+    };
+    next.verifyCode = null;
+    writeState(next);
+    needsVerifyCode = false;
+    stateKind = 'qr_pending';
+    detail = '等待微信扫码';
+    bindAbort?.abort();
+    const controller = new AbortController();
+    bindAbort = controller;
+    void bindLoop(controller.signal);
+    return { ok: true, message: '二维码已生成，请用手机微信扫一扫并确认授权' };
+  } catch (err) {
+    lastError = err instanceof Error ? err.message : String(err);
+    stateKind = 'error';
+    detail = `取码失败：${lastError}`;
+    return { ok: false, message: detail };
+  }
+}
+
+async function bindLoop(signal: AbortSignal): Promise<void> {
+  let refresh = 0;
+  let redirectBase: string | undefined;
+  while (!signal.aborted && refresh <= 3) {
+    const state = readState();
+    const pending = state.pendingQrcode;
+    if (!pending) return;
+    try {
+      const verifyCode = state.verifyCode || undefined;
+      const result = await pollQrcodeStatus(pending.qrcode, {
+        baseUrl: redirectBase,
+        verifyCode,
+        timeoutMs: 40_000
+      });
+      if (signal.aborted) return;
+      if (verifyCode) {
+        const next = readState();
+        next.verifyCode = null;
+        writeState(next);
+        needsVerifyCode = false;
+      }
+
+      if (result.status === 'confirmed' && result.botToken) {
+        const next = readState();
+        next.credentials = {
+          botToken: result.botToken,
+          ilinkBotId: result.ilinkBotId || '',
+          baseUrl: result.baseUrl || DEFAULT_ILINK_BASE_URL,
+          ilinkUserId: result.ilinkUserId || '',
+          boundAt: new Date().toISOString()
+        };
+        next.pendingQrcode = null;
+        next.syncBuf = '';
+        next.verifyCode = null;
+        writeState(next);
+        needsVerifyCode = false;
+        stateKind = 'bound';
+        detail = '绑定成功，正在启动消息服务';
+        startLoop();
+        return;
+      }
+
+      if (result.status === 'expired' || result.status === 'verify_code_blocked') {
+        refresh += 1;
+        if (refresh > 3) {
+          const next = readState();
+          next.pendingQrcode = null;
+          writeState(next);
+          stateKind = 'qr_expired';
+          detail = '二维码多次过期，请重新点击「扫码绑定」';
+          return;
+        }
+        const qr = await requestQrCode();
+        const next = readState();
+        next.pendingQrcode = {
+          qrcode: qr.qrcode,
+          qrcodeImgContent: qr.qrcodeImgContent,
+          expiresAt: Date.now() + 5 * 60_000
+        };
+        writeState(next);
+        continue;
+      }
+
+      if (result.status.includes('need_verifycode')) {
+        needsVerifyCode = true;
+        stateKind = 'qr_pending';
+        detail = '微信要求输入手机上显示的数字，请在卡片里填写';
+        continue;
+      }
+      if (result.status === 'scaned_but_redirect' && result.redirectHost) {
+        redirectBase = `https://${result.redirectHost}`;
+        continue;
+      }
+      if (result.status === 'scaned') {
+        stateKind = 'qr_pending';
+        detail = '已扫码，等待微信确认';
+      } else if (result.status === 'wait') {
+        stateKind = 'qr_pending';
+        detail = '等待微信扫码';
+      } else {
+        stateKind = 'qr_pending';
+        detail = `扫码状态：${result.status}`;
+      }
+    } catch (err) {
+      if (signal.aborted) return;
+      lastError = err instanceof Error ? err.message : String(err);
+      await sleep(2_000, signal);
+    }
+  }
+}
+
+export function submitWechatVerifyCode(code: string): WechatChannelStatus {
+  const next = readState();
+  next.verifyCode = /^\d{1,8}$/.test(code.trim()) ? code.trim() : null;
+  writeState(next);
+  return getWechatStatus();
+}
+
+export function unbindWechat(): WechatChannelStatus {
+  stopWechatChannel();
+  const next = readState();
+  next.credentials = null;
+  next.syncBuf = '';
+  next.pendingQrcode = null;
+  next.pendingArchive = null;
+  next.verifyCode = null;
+  next.lastFromUserId = null;
+  writeState(next);
+  needsVerifyCode = false;
+  lastError = undefined;
+  lastHeartbeatAt = undefined;
+  stateKind = next.config.enabled ? 'unbound' : 'disabled';
+  detail = '已解绑';
+  return getWechatStatus();
+}
+
+export function updateWechatConfig(patch: Partial<WechatChannelConfig>): WechatChannelStatus {
+  const next = readState();
+  if (typeof patch.enabled === 'boolean') next.config.enabled = patch.enabled;
+  if (patch.resultDetail === 'summary' || patch.resultDetail === 'full') {
+    next.config.resultDetail = patch.resultDetail;
+  }
+  if (typeof patch.confirmArchive === 'boolean') next.config.confirmArchive = patch.confirmArchive;
+  writeState(next);
+
+  if (!next.config.enabled) {
+    stopWechatChannel();
+    stateKind = 'disabled';
+    detail = '未启用';
+  } else if (next.credentials) {
+    startLoop();
+    stateKind = loopRunning ? 'online' : 'bound';
+    detail = '已启用';
+  } else {
+    stateKind = 'unbound';
+    detail = '尚未绑定微信';
+  }
+  return getWechatStatus();
+}
+
+export async function testWechat(): Promise<{ ok: boolean; message: string }> {
+  const state = readState();
+  if (!state.config.enabled || !state.credentials) {
+    return { ok: false, message: '请先启用并完成扫码绑定' };
+  }
+  if (!state.lastFromUserId) {
+    return { ok: false, message: '尚未收到过微信消息，请先在微信里给助理发一条 /help' };
+  }
+  try {
+    await sendText({
+      baseUrl: state.credentials.baseUrl,
+      botToken: state.credentials.botToken,
+      to: state.lastFromUserId,
+      text: '微信助理连通性测试：这条消息来自本机工作台。'
+    });
+    return { ok: true, message: '已向最近一次会话发送测试消息' };
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
+  }
+}
