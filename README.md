@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.59`** · 累计迭代：**59 个版本**（`v0.1` → `v0.59`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.60`** · 累计迭代：**60 个版本**（`v0.1` → `v0.60`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.60` | 2026-12-01 | 单案「这不是案件」移出平台：只删登记与索引，物理文件夹零改动不写标记；排除清单防重扫收回、设置页可恢复；替换旧并非案件项目；146 测试与 3090 冒烟通过 | [HANDOVER_v0.60.md](docs/handover/HANDOVER_v0.60.md) |
 | `v0.59` | 2026-12-01 | 修复选中案件文件夹却扫描不出来：扫描根目录本身参与 AI 判定（容器误判保护、根案件去重、relPath 兜底）；真实目录样例仲裁案端到端识别为仲裁案；140 项测试通过 | [HANDOVER_v0.59.md](docs/handover/HANDOVER_v0.59.md) |
 | `v0.58` | 2026-12-01 | 工作日志本机署名与作者快照；一键或自然语言导出客户版 Word 两列表格和 MQC JPG 时间轴，支持 MCP 调用，不含内部过程或律师姓名；137+18 测试、全量构建、真实 MQC 与隔离 GUI 导出验收通过。刑事阅卷仅发布详细 UI spec，功能未实施 | [HANDOVER_v0.58.md](docs/handover/HANDOVER_v0.58.md) |
 | `v0.57` | 2026-12-01 | 关掉手机 VPN 后扫码绑定成功、消息往返全链路实机打通；新增自然语言询问（定位案件后复用 dsh Agent 回答，不设默认案件）、受理提示与重启状态修正；133+17 测试、全量构建通过 | [HANDOVER_v0.57.md](docs/handover/HANDOVER_v0.57.md) |
