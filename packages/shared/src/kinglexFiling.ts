@@ -1,10 +1,15 @@
 export type FilingCaseCategory = 'civil' | 'criminal' | 'retainer' | 'non_litigation';
 export type FilingPublicInterestKind = '' | 'non_public' | 'without_subsidy' | 'with_subsidy';
 export type FilingProxyPermission = '' | 'general' | 'special';
+/** 法援可以是明确是/否；disabled_verified 仅表示已凭真实页面依据确认当前禁用，不表示“非法援”。 */
+export type FilingLegalAid = boolean | 'disabled_verified';
 
 export interface FilingParty {
   name: string;
   aliases: string[];
+  /** 官方当事人档案逐人唯一匹配后回读的 ID 与证据；不得按名称猜测。 */
+  officialId?: string;
+  matchEvidence?: string;
 }
 
 export interface FilingApprover {
@@ -69,7 +74,7 @@ export interface FilingDraft {
     /** 供既有台账兼容；真实三态以 publicInterestKind 为准。 */
     publicInterest: boolean;
     publicInterestKind: FilingPublicInterestKind;
-    legalAid: boolean;
+    legalAid: FilingLegalAid;
     legalAidDisabledEvidence: string;
   };
   approver: FilingApprover;
@@ -115,7 +120,7 @@ export interface FilingOverridesInput {
   foreign: boolean;
   publicInterest: boolean;
   publicInterestKind?: FilingPublicInterestKind;
-  legalAid: boolean;
+  legalAid: FilingLegalAid;
   legalAidDisabledEvidence: string;
   approver?: FilingApprover;
   clients: FilingParty[];
@@ -211,12 +216,20 @@ export interface ResolvedFilingFee extends FilingFeeText {
 export function resolveFilingFee(input: ResolveFilingFeeInput): ResolvedFilingFee {
   const feeAmountCents = input.feeMode === 'fixed' ? parseMoneyToCents(input.feeAmount) : null;
   const upfrontFeeCents = input.feeMode === 'risk' ? parseMoneyToCents(input.upfrontFee) : null;
-  const riskPercent = input.feeMode === 'risk' && input.riskRate.trim()
-    ? Number(input.riskRate.replace('%', '').trim())
-    : null;
-  if (input.feeMode === 'risk' && riskPercent !== null && (!Number.isFinite(riskPercent) || riskPercent <= 0 || riskPercent > 100)) {
-    throw new FilingInputError('风险比例应为大于 0 且不超过 100 的数字');
+  let riskPercent: number | null = null;
+  if (input.feeMode === 'risk' && input.riskRate.trim()) {
+    const riskRate = input.riskRate.trim();
+    // 只接受完整十进制文本，最多两位小数；Number() 会误收科学计数、十六进制和混合内容。
+    if (!/^\d+(?:\.\d{1,2})?[%％]?$/.test(riskRate)) {
+      throw new FilingInputError('风险比例应为大于 0 且不超过 100 的十进制数字，最多两位小数，可带百分号');
+    }
+    riskPercent = Number(riskRate.replace(/[%％]/, ''));
+    if (!Number.isFinite(riskPercent) || riskPercent <= 0 || riskPercent > 100) {
+      throw new FilingInputError('风险比例应为大于 0 且不超过 100 的数字');
+    }
   }
+  if (feeAmountCents !== null && feeAmountCents <= 0) throw new FilingInputError('固定收费金额必须大于 0');
+  if (upfrontFeeCents !== null && upfrontFeeCents <= 0) throw new FilingInputError('风险前期金额必须大于 0');
   return {
     feeAmountCents, upfrontFeeCents, riskPercent,
     ...filingFeeText(input.feeMode, feeAmountCents, upfrontFeeCents, riskPercent)
@@ -230,10 +243,23 @@ function normalizedApprover(value: FilingApprover | undefined): FilingApprover {
   return result;
 }
 
+function normalizedLegalAid(value: FilingLegalAid, disabledEvidence: string): { value: FilingLegalAid; disabledEvidence: string } {
+  if (value !== true && value !== false && value !== 'disabled_verified') {
+    throw new FilingInputError('是否法援必须是明确布尔值或 disabled_verified');
+  }
+  const evidence = disabledEvidence.trim();
+  if (value === 'disabled_verified' && !evidence) {
+    throw new FilingInputError('法援标记为 disabled_verified 时必须填写真实页面禁用依据');
+  }
+  // 旧调用仍可用 false + 依据；只有明确传入 disabled_verified 且证据齐全时才产生新三态值。
+  return { value, disabledEvidence: value === true ? '' : evidence };
+}
+
 export function makeFilingDraft(input: FilingOverridesInput): FilingDraft {
   const subjectAmountCents = parseMoneyToCents(input.subjectAmount);
   if (input.subjectAmount.trim() && subjectAmountCents === null) throw new FilingInputError('标的额不能为空值以外的无效内容');
   const fee = resolveFilingFee(input);
+  const legalAid = normalizedLegalAid(input.legalAid, input.legalAidDisabledEvidence);
   const proxyPermission = input.proxyPermission || '';
   if (!['', 'general', 'special'].includes(proxyPermission)) throw new FilingInputError('代理权限不受支持');
   const publicInterestKind = input.publicInterestKind ?? (input.publicInterest ? '' : 'non_public');
@@ -262,8 +288,8 @@ export function makeFilingDraft(input: FilingOverridesInput): FilingDraft {
     planDifferenceReason: input.feeMode === 'risk' ? '' : input.planDifferenceReason.trim(),
     caseFlags: {
       foreign: input.foreign, publicInterest, publicInterestKind,
-      legalAid: input.legalAid,
-      legalAidDisabledEvidence: input.legalAid ? '' : input.legalAidDisabledEvidence.trim()
+      legalAid: legalAid.value,
+      legalAidDisabledEvidence: legalAid.disabledEvidence
     },
     approver: normalizedApprover(input.approver),
     clients: input.clients,

@@ -91,8 +91,9 @@ def validate(req):
             if not isinstance(group, list):
                 continue
             for p in group:
-                ok = isinstance(p, dict) and text(p.get("name")) and p.get("match_status") in PARTY_MATCH and text(p.get("reference"))
-                need(ok, f"{role}仍未唯一匹配或正式新增后核对")
+                ok = (isinstance(p, dict) and text(p.get("name")) and text(p.get("official_id"))
+                      and p.get("match_status") in PARTY_MATCH and text(p.get("reference")))
+                need(ok, f"{role}仍未逐人唯一匹配并回读官方 ID，或正式新增后核对")
                 if isinstance(p, dict) and text(p.get("name")):
                     parties.append(p["name"].strip())
         if isinstance(opponents,list) and not opponents:

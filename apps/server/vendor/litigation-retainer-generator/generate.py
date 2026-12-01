@@ -244,7 +244,8 @@ def parse_money(text: str) -> Decimal:
         raise ValidationError("律师费金额不能为空")
     raw = str(text).strip()
     normalized = re.sub(r"[人民币￥¥\s,，]", "", raw)
-    match = re.search(r"(\d+(?:\.\d+)?)\s*([万萬亿億]?)", normalized)
+    # 必须完整匹配，不能用 re.search 把 1e5、0x10 或混合文本截成另一个金额。
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)([万萬亿億]?)(?:元)?", normalized)
     if match:
         try:
             value = Decimal(match.group(1))
@@ -255,10 +256,12 @@ def parse_money(text: str) -> Decimal:
         elif match.group(2) in {"亿", "億"}:
             value *= Decimal("100000000")
     else:
-        chinese = re.sub(
-            r"[^零〇○一壹二贰貳两兩三叁參四肆五伍六陆陸七柒八捌九玖十拾百佰千仟万萬亿億]",
-            "", normalized,
-        )
+        chinese = normalized[:-1] if normalized.endswith("元") else normalized
+        if not re.fullmatch(
+            r"[零〇○一壹二贰貳两兩三叁參四肆五伍六陆陸七柒八捌九玖十拾百佰千仟万萬亿億]+",
+            chinese,
+        ):
+            raise ValidationError(f"无法完整识别金额：{text}")
         value = Decimal(_parse_chinese_integer(chinese))
     value = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     if value <= 0:
@@ -382,12 +385,16 @@ def parse_fee(fee_desc: str, fee_type: str, upfront_override=None, risk_rate_ove
     if normalized_type == "semi_risk":
         rate_source = risk_rate_override
         if rate_source is None:
-            match = re.search(r"(\d+(?:\.\d+)?)\s*%", fee_desc or "")
-            rate_source = match.group(1) if match else None
+            matches = re.findall(r"(?<![\dA-Za-z.])((?:\d+)(?:\.\d{1,2})?)\s*[%％]", fee_desc or "")
+            rate_source = matches[0] if len(matches) == 1 else None
         if rate_source is None:
             raise ValidationError("半风险收费缺少风险比例，请使用如“3%”或 --risk-rate 明确填写")
+        rate_text_source = str(rate_source).strip()
+        rate_match = re.fullmatch(r"(\d+(?:\.\d{1,2})?)\s*[%％]?", rate_text_source)
+        if not rate_match:
+            raise ValidationError("风险比例必须是完整十进制数字，最多两位小数，可带百分号")
         try:
-            rate = Decimal(str(rate_source).replace("%", "")).quantize(Decimal("0.01")).normalize()
+            rate = Decimal(rate_match.group(1)).normalize()
         except InvalidOperation as exc:
             raise ValidationError("风险比例格式不正确") from exc
         if rate <= 0 or rate > 100:
@@ -685,6 +692,12 @@ def _verify_output(files: dict, params: dict) -> list:
 
 def _validate_params(params: dict):
     case_type = params.get("case_type", "civil")
+    for index in (1, 2):
+        key = f"lawyer_{index}_title"
+        title = str(params.get(key) or "律师").strip()
+        if title not in {"律师", "实习律师"}:
+            raise ValidationError(f"律师{index}职务只能是律师或实习律师")
+        params[key] = title
     if case_type == "legal_counsel":
         required = [
             "plaintiff", "fee_info", "party_type", "fee_type",
@@ -693,6 +706,8 @@ def _validate_params(params: dict):
         missing = [key for key in required if not params.get(key)]
         if missing:
             raise ValidationError(f"缺少必要参数：{', '.join(missing)}")
+        if _is_placeholder(params["counsel_term"]):
+            raise ValidationError("常年法律顾问期限必须明确，不能使用占位内容或默认壹年")
         if params["party_type"] != "organization":
             raise ValidationError("常年法律顾问仅支持公司或其他组织客户")
         if str(params["fee_type"]).replace("semi-risk", "semi_risk") != "fixed":
@@ -710,6 +725,22 @@ def _validate_params(params: dict):
         raise ValidationError(f"缺少必要参数：{', '.join(missing)}")
     if case_type not in {"civil", "criminal"}:
         raise ValidationError("案件类型只能是 civil、criminal 或 legal_counsel")
+    if case_type == "criminal":
+        if _is_placeholder(params["defendant"]):
+            raise ValidationError("刑事犯罪嫌疑人/被告人必须填写真实姓名")
+        if str(params["defendant"]).strip() == str(params["plaintiff"]).strip():
+            raise ValidationError("刑事犯罪嫌疑人/被告人不能默认等同于委托人")
+        crime = str(params["crime"]).strip()
+        if _is_placeholder(crime):
+            raise ValidationError("涉嫌罪名必须填写具体真实罪名")
+        crime_core = crime[:-1] if crime.endswith("罪") else crime
+        if not crime_core or crime_core in {"案件", "罪名", "涉嫌罪名", "刑事", "刑事案件", "涉嫌"}:
+            raise ValidationError("涉嫌罪名必须是具体真实罪名，不能生成“案件罪”")
+    else:
+        if _is_placeholder(params["defendant"]) or str(params["defendant"]).strip() in {"对方当事人", "对方"}:
+            raise ValidationError("对方当事人必须填写真实名称")
+        if _is_placeholder(params["cause"]) or str(params["cause"]).strip() in {"案由", "民事案件"}:
+            raise ValidationError("民事案由必须填写真实案由")
     params["party_type"] = choose_party_type(params["plaintiff"], params.get("party_type"))
     fee_type = str(params["fee_type"]).replace("semi-risk", "semi_risk")
     if fee_type not in {"fixed", "semi_risk"}:
@@ -773,7 +804,11 @@ def _pending_items(params: dict) -> list:
             if _is_placeholder(params.get("legal_rep_position")):
                 items.append("补充法定代表人职务后再签署法定代表人身份证明")
     for index in (1, 2):
-        if _is_placeholder(params.get(f"lawyer_{index}_name")):
+        name_missing = _is_placeholder(params.get(f"lawyer_{index}_name"))
+        # 第二名律师是可选项：只有实际填写了律师2，才提示补其姓名/电话。
+        if index == 2 and name_missing:
+            continue
+        if name_missing:
             items.append(f"补充律师{index}姓名后再出具正式签署版")
         if params["case_type"] != "legal_counsel" and _is_placeholder(params.get(f"lawyer_{index}_phone")):
             items.append(f"补充律师{index}电话后再出具正式签署版")
@@ -941,7 +976,7 @@ def parse_intake_file(path) -> dict:
         common.update({
             "client": client,
             "plaintiff": client,
-            "defendant": defendant or client,
+            "defendant": _pick_intake(pairs, "当事人姓名", "对方或当事人"),
             "crime": _pick_intake(pairs, "涉嫌罪名", "案由或罪名"),
             "detention": _pick_intake(pairs, "监管场所") or "______看守所",
             "client_id_no": _pick_intake(pairs, "委托人身份证号码", "委托人身份证号", "身份证号码", "身份证号") or "______",
@@ -999,7 +1034,7 @@ def _params_from_intake(intake: dict, output_base, options=None) -> tuple:
         params.update({
             "client": intake.get("client"),
             "plaintiff": intake.get("plaintiff") or intake.get("client"),
-            "defendant": intake.get("defendant") or intake.get("client"),
+            "defendant": intake.get("defendant"),
             "crime": intake.get("crime"),
             "detention": intake.get("detention") or "______看守所",
             "client_id_no": getattr(options, "client_id_no", None) or intake.get("client_id_no") or "______",
@@ -1172,7 +1207,7 @@ def _collect_interactive(options):
     case_type = choose_case_type("", options.case_type or selected)
     if case_type == "criminal":
         client = input("委托人名称（签字方）：").strip()
-        defendant = input("当事人姓名（回车=与委托人相同）：").strip() or client
+        defendant = input("当事人姓名（不得默认等同于委托人）：").strip()
         crime = input("涉嫌罪名：").strip()
         fee_desc = input("律师费：").strip()
         stage = input("代理阶段（回车=侦查、审查起诉、一审、二审）：").strip() or "、".join(CRIMINAL_STAGES[:4])
@@ -1334,7 +1369,7 @@ def _run_with_options(options) -> dict:
         "lawyer_2_title": (getattr(options, "lawyer_2_title", None) or "律师").strip(),
     }
     if case_type == "criminal":
-        params.update({"client": client, "plaintiff": client, "defendant": defendant or client, "crime": crime, "detention": detention})
+        params.update({"client": client, "plaintiff": client, "defendant": defendant, "crime": crime, "detention": detention})
         params.update({
             "client_id_no": options.client_id_no or "______",
             "client_phone": options.client_phone or "______",

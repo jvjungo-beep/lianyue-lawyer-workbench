@@ -131,6 +131,22 @@ class MoneyParsingTests(unittest.TestCase):
         with self.assertRaises(g.ValidationError):
             g.parse_fee("仅按回款20%风险", "semi_risk")
 
+    def test_money_requires_complete_parse_and_positive_amount(self):
+        for text in ["1e5", "0x10", "5万元律师费", "abc五万元", "0元"]:
+            with self.subTest(text=text):
+                with self.assertRaises(g.ValidationError):
+                    g.parse_money(text)
+
+    def test_risk_rate_is_strict_decimal_with_at_most_two_places(self):
+        for rate in ["1e1", "0x10", "5%风险", "1.234", "NaN", "Infinity", "0", "100.01"]:
+            with self.subTest(rate=rate):
+                with self.assertRaises(g.ValidationError):
+                    g.parse_fee("前期2万元加回款5%", "semi_risk", risk_rate_override=rate)
+        info = g.parse_fee("前期2万元加回款12.34%", "semi_risk", risk_rate_override="12.34%")
+        self.assertEqual(info["risk_rate_value"], "12.34")
+        with self.assertRaises(g.ValidationError):
+            g.parse_fee("前期2万元加回款1e1%", "semi_risk")
+
 
 class ClassificationTests(unittest.TestCase):
     def test_common_fraud_offenses_are_criminal(self):
@@ -343,6 +359,19 @@ class GenerationIntegrationTests(unittest.TestCase):
             self.assertFalse(result["success"])
             self.assertEqual(result["files"], {})
 
+    def test_fake_criminal_facts_and_invalid_lawyer_titles_are_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            for params in [
+                criminal_params(defendant="张父", output_base=td),
+                criminal_params(crime="案件", output_base=td),
+                criminal_params(crime="案件罪", output_base=td),
+                civil_params(lawyer_1_title="合伙人", output_base=td),
+            ]:
+                with self.subTest(params=params):
+                    result = g.generate_documents(params)
+                    self.assertFalse(result["success"])
+                    self.assertEqual(result["files"], {})
+
     def test_expected_count_and_unique_case_directory(self):
         with tempfile.TemporaryDirectory() as td:
             params = civil_params(output_base=td)
@@ -476,7 +505,7 @@ class GenerationIntegrationTests(unittest.TestCase):
             self.assertIsNone(result["delivery_checklist"])
             self.assertNotIn("00委托材料交付清单.docx", result["manifest"])
 
-    def test_pending_items_surface_blank_attorney_fields(self):
+    def test_pending_items_do_not_require_optional_second_lawyer(self):
         with tempfile.TemporaryDirectory() as td:
             params = civil_params(
                 party_type="organization",
@@ -497,10 +526,15 @@ class GenerationIntegrationTests(unittest.TestCase):
             joined = "\n".join(result["pending_items"])
             self.assertIn("律师1姓名", joined)
             self.assertIn("律师1电话", joined)
-            self.assertIn("律师2姓名", joined)
-            self.assertIn("律师2电话", joined)
+            self.assertNotIn("律师2", joined, "未选择第二名律师时不应产生律师2待办")
             self.assertIn("补充管辖法院", joined)
             self.assertIn("法定代表人", joined)
+
+            single = g.generate_documents(civil_params(
+                lawyer_1_name="王律师", lawyer_1_phone="13800000001", output_base=td,
+            ))
+            self.assertTrue(single["success"], single["errors"])
+            self.assertNotIn("律师", "\n".join(single["pending_items"]))
 
     def test_criminal_authorization_fills_client_identity_phone_and_relationship(self):
         with tempfile.TemporaryDirectory() as td:

@@ -42,11 +42,16 @@ after(async () => {
 
 const TEST_APPROVER = { name: '叶慧如', role: '风控专员', empId: 'SYNTHETIC-EMP-001' };
 
+type TestParty = FilingDraft['clients'][number] & { officialId: string; matchEvidence: string };
+function matchedParty(name: string, officialId: string): TestParty {
+  return { name, aliases: [], officialId, matchEvidence: `合成逐人唯一检索并回读 ${officialId}` };
+}
+
 function completeDraft(category: 'civil' | 'criminal' | 'retainer' | 'non_litigation'): FilingDraft {
   return {
     ...defaultFilingDraft(category), applicant: '合成承办', leadLawyer: '合成律师', team: '合成团队', acceptDate: '2026-11-30',
     categoryPath: ['民事', '合同纠纷', '服务合同纠纷'], scopeStages: ['一审'],
-    clients: [{ name: '合成甲', aliases: [] }], opponents: category === 'civil' ? [{ name: '合成乙', aliases: [] }] : [],
+    clients: [matchedParty('合成甲', 'SYNTHETIC-CLIENT-A')], opponents: category === 'civil' ? [matchedParty('合成乙', 'SYNTHETIC-OPPONENT-B')] : [],
     noOpponentReason: category === 'civil' ? '' : '合成非对抗事项无对方当事人',
     clientMatch: 'matched', clientReference: '合成档案核对', businessSupervisor: '合成主管', sourceOriginator: '合成开拓人',
     allocationReview: '合成无另行分配', subjectAmountCents: 12000055, feeMode: 'fixed', feeAmountCents: 8000000, feeTerms: '固定收费：80000元',
@@ -122,7 +127,7 @@ test('一键生成委托手续：落批次子目录、登记索引、绝不移�
   const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'retainer-target-'));
   const result2 = await generateRetainerDocuments({
     caseId,
-    lawyerIds: [],
+    lawyerIds: [lawyer.id],
     caseType: 'civil',
     partyType: 'individual',
     feeType: 'fixed',
@@ -174,7 +179,7 @@ test('结构化立案准备单、唯一台账、断点恢复与补录回执（�
   const draft: FilingDraft = {
     ...defaultFilingDraft('civil'), applicant: '合成承办', leadLawyer: '赵主办', team: '合成团队', acceptDate: '2026-11-30',
     categoryPath: ['民事', '合同纠纷', '服务合同纠纷'], scopeStages: ['一审'],
-    clients: [{ name: '合成甲公司', aliases: [] }], opponents: [{ name: '合成乙公司', aliases: [] }],
+    clients: [matchedParty('合成甲公司', 'SYNTHETIC-CLIENT-COMPANY')], opponents: [matchedParty('合成乙公司', 'SYNTHETIC-OPPONENT-COMPANY')],
     clientMatch: 'matched', clientReference: '合成客户档案已核对', businessSupervisor: '合成主管', sourceOriginator: '合成开拓人',
     allocationReview: '已核对无另行分配', subjectAmountCents: 12000055, feeMode: 'fixed', feeAmountCents: 8000000, feeTerms: '固定收费：80000元',
     paymentMethod: 'one_time', feePlans: [{ category: '委托合同款', name: '律师费', amountCents: 8000000, expectedDate: '', condition: '合成约定' }],
@@ -190,6 +195,13 @@ test('结构化立案准备单、唯一台账、断点恢复与补录回执（�
   assert.equal((finalPrep.preparation?.fee as { amount: number }).amount, 80000);
   assert.equal(finalPrep.preparation?.subject_amount, 120000.55);
   assert.equal((finalPrep.preparation?.other_roles as { business_supervisor: string }).business_supervisor, '合成主管');
+  const preparedClients = finalPrep.preparation?.clients as Array<{ official_id: string; match_status: string; reference: string }>;
+  const preparedOpponents = finalPrep.preparation?.opponents as Array<{ official_id: string; match_status: string; reference: string }>;
+  assert.equal(preparedClients[0].official_id, 'SYNTHETIC-CLIENT-COMPANY');
+  assert.equal(preparedClients[0].reference, '合成逐人唯一检索并回读 SYNTHETIC-CLIENT-COMPANY');
+  assert.equal(preparedOpponents[0].reference, '合成逐人唯一检索并回读 SYNTHETIC-OPPONENT-COMPANY');
+  assert.equal(new Set([preparedClients[0].reference, preparedOpponents[0].reference]).size, 2, '不能把全局 clientReference 复制为所有人的证明');
+  assert.ok(preparedClients.every((party) => party.match_status === 'matched'));
   assert.equal(fs.statSync(finalPrep.runDir!).mode & 0o777, 0o700);
   assert.equal(fs.statSync(path.join(finalPrep.runDir!, 'draft.json')).mode & 0o777, 0o600);
   assert.equal(fs.existsSync(path.join(finalPrep.runDir!, 'application.json')), false, '临时输入不应额外留存');
@@ -221,6 +233,10 @@ test('结构化立案准备单、唯一台账、断点恢复与补录回执（�
   const verified = await recordStep({ caseId, step: 'verify', id: 'TEST_FLOW_001', status: 'pending', relatedId: 'TEST_PROJECT_001', evidence: '合成独立回查' });
   assert.equal(verified.status, 'verified');
   assert.equal(verified.nextStep, null);
+  const verifiedPointer = JSON.parse(fs.readFileSync(path.join(kinglexRoot, 'cases', `${caseId}.json`), 'utf-8')) as { runDir: string };
+  const verifiedState = fs.readFileSync(path.join(verifiedPointer.runDir, 'state.json'), 'utf-8');
+  await assert.rejects(() => prepareFiling({ caseId, draft: { ...draft, team: '不得重置团队' } }), /禁止重新准备/);
+  assert.equal(fs.readFileSync(path.join(verifiedPointer.runDir, 'state.json'), 'utf-8'), verifiedState, '已回查申请重新 prepare 时原 state 必须逐字不变');
   deleteLawyer(lawyer.id);
 });
 
@@ -296,4 +312,64 @@ test('明确未执行证明可恢复同一申请，且必须重新核对最终�
   const recorded = await recordStep({ caseId, step: 'submit_case', id: 'TEST-RECONCILE-W', status: 'pending', relatedId: 'TEST-RECONCILE-P', evidence: '合成恢复后提交回执' });
   assert.equal(recorded.ids.workflow, 'TEST-RECONCILE-W');
   assert.equal(recorded.nextStep, 'verify');
+});
+
+test('仅保存项目后也冻结 prepare，原项目编号、state 和运行目录均不变', async () => {
+  const created = createNewCase({ caseName: '合成保存后冻结案', causeOfAction: '服务合同纠纷', ourParties: [{ name: '合成甲', aliases: [] }], opponentParties: [{ name: '合成乙', aliases: [] }] });
+  const caseId = created.profile.caseId;
+  const draft = completeDraft('civil');
+  const prepared = await prepareFiling({ caseId, draft });
+  await approveFiling(caseId, prepared.fingerprint!);
+  await beginStep(caseId, 'save_case');
+  await recordStep({ caseId, step: 'save_case', id: 'TEST-FROZEN-PROJECT', status: 'saved', relatedId: 'TEST-FROZEN-PROJECT', evidence: '合成仅保存项目回执' });
+  const before = await latestFiling(caseId);
+  assert.equal(before?.nextStep, 'submit_case');
+  assert.equal(before?.ids.project, 'TEST-FROZEN-PROJECT');
+  assert.equal(before?.ids.workflow, undefined);
+  assert.equal(before?.finalFormChecked, false);
+  const pointerPath = path.join(kinglexRoot, 'cases', `${caseId}.json`);
+  const pointer = fs.readFileSync(pointerPath, 'utf-8');
+  const runDir = (JSON.parse(pointer) as { runDir: string }).runDir;
+  const state = fs.readFileSync(path.join(runDir, 'state.json'), 'utf-8');
+  const runDirectories = fs.readdirSync(path.dirname(runDir)).sort();
+  await assert.rejects(() => prepareFiling({ caseId, draft: { ...draft, team: '不得重新准备' } }), /已有项目编号.*禁止重新准备/);
+  assert.equal(fs.readFileSync(pointerPath, 'utf-8'), pointer);
+  assert.equal(fs.readFileSync(path.join(runDir, 'state.json'), 'utf-8'), state);
+  assert.deepEqual(fs.readdirSync(path.dirname(runDir)).sort(), runDirectories);
+  const after = await latestFiling(caseId);
+  assert.equal(after?.fingerprint, before?.fingerprint);
+  assert.equal(after?.nextStep, 'submit_case');
+  assert.equal(after?.ids.project, 'TEST-FROZEN-PROJECT');
+});
+
+test('当事人匹配证明逐人生成，缺任一官方 ID 时不会把全局状态复制给所有人', async () => {
+  const created = createNewCase({ caseName: '合成逐人证明案', causeOfAction: '服务合同纠纷', ourParties: [{ name: '合成甲', aliases: [] }], opponentParties: [{ name: '合成乙', aliases: [] }] });
+  const draft = completeDraft('civil');
+  draft.clientReference = '这段全局文字不得成为逐人证明';
+  draft.opponents = [{ name: '合成乙', aliases: [] }];
+  const result = await prepareFiling({ caseId: created.profile.caseId, draft });
+  const clients = result.preparation?.clients as Array<{ official_id: string; match_status: string; reference: string }>;
+  const opponents = result.preparation?.opponents as Array<{ official_id: string; match_status: string; reference: string }>;
+  assert.equal(clients[0].match_status, 'matched');
+  assert.equal(clients[0].reference, '合成逐人唯一检索并回读 SYNTHETIC-CLIENT-A');
+  assert.equal(opponents[0].match_status, '');
+  assert.equal(opponents[0].official_id, '');
+  assert.equal(opponents[0].reference, '');
+  assert.ok(result.gates.some((gate) => gate.label.includes('对方') && gate.label.includes('官方 ID')));
+  assert.ok(!clients[0].reference.includes(draft.clientReference));
+});
+
+test('法援禁用是独立事实状态，不等同非法援；无真实禁用依据不能通过验证', async () => {
+  const created = createNewCase({ caseName: '合成法援状态案', causeOfAction: '服务合同纠纷', ourParties: [{ name: '合成甲', aliases: [] }], opponentParties: [{ name: '合成乙', aliases: [] }] });
+  const caseId = created.profile.caseId;
+  const base = completeDraft('civil');
+  const ordinary = await prepareFiling({ caseId, draft: { ...base, caseFlags: { ...base.caseFlags, legalAid: false, legalAidDisabledEvidence: '仅保留说明但未声明禁用' } } });
+  assert.equal((ordinary.preparation?.case_flags as { legal_aid: unknown }).legal_aid, false, 'false 不因存在说明文字被自动变成禁用');
+  const disabled = { ...base, caseFlags: { ...base.caseFlags, legalAid: 'disabled_verified' as unknown as FilingDraft['caseFlags']['legalAid'], legalAidDisabledEvidence: '合成官方页面提示：当前公益类型下法援控件禁用' } };
+  const verified = await prepareFiling({ caseId, draft: disabled });
+  assert.equal((verified.preparation?.case_flags as { legal_aid: unknown }).legal_aid, 'disabled_verified');
+  assert.deepEqual(verified.gates, []);
+  const withoutEvidence = await prepareFiling({ caseId, draft: { ...disabled, caseFlags: { ...disabled.caseFlags, legalAidDisabledEvidence: '' } } });
+  assert.ok(withoutEvidence.gates.some((gate) => gate.label.includes('法援')));
+  assert.throws(() => parseFilingDraft({ ...base, caseFlags: { ...base.caseFlags, legalAid: '否' } }), /是否法援/);
 });

@@ -1,0 +1,4 @@
+interface:
+  display_name: "诉讼委托材料生成器"
+  short_description: "按已核实案件要素生成民事、刑事及常年法律顾问签约文书"
+  default_prompt: "使用 $litigation-retainer-generator 完成事实核验、签约文书生成、内容校验与待补事项披露的闭环；缺失事实和费用不得猜测。"

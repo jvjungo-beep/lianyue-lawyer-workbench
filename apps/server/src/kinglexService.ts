@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
+  FilingParty,
   FilingDraft,
   FilingApprover,
   FilingFeePlan,
@@ -98,14 +99,24 @@ function cents(value: unknown, label: string): number | null {
   return value as number;
 }
 
-function partyList(value: unknown): Array<{ name: string; aliases: string[] }> {
+type FilingPartyWithEvidence = FilingParty & { officialId?: string; matchEvidence?: string };
+
+function partyList(value: unknown): FilingPartyWithEvidence[] {
   if (!Array.isArray(value) || value.length > 100) throw new Error('当事人必须是长度适当的列表');
   return value.map((party) => {
     if (!party || typeof party !== 'object') throw new Error('当事人格式不正确');
-    const item = party as { name?: unknown; aliases?: unknown };
+    const item = party as { name?: unknown; aliases?: unknown; officialId?: unknown; matchEvidence?: unknown };
     const name = text(item.name);
+    const officialId = text(item.officialId);
+    const matchEvidence = text(item.matchEvidence);
     if (!name || name.length > 500) throw new Error('当事人名称不能为空且不得超过 500 字');
-    return { name, aliases: Array.isArray(item.aliases) ? item.aliases.map(text).filter(Boolean).slice(0, 50) : [] };
+    if (officialId.length > 500 || matchEvidence.length > 2000) throw new Error('当事人官方编号或匹配依据长度不正确');
+    return {
+      name,
+      aliases: Array.isArray(item.aliases) ? item.aliases.map(text).filter(Boolean).slice(0, 50) : [],
+      officialId,
+      matchEvidence
+    };
   });
 }
 
@@ -139,7 +150,8 @@ export function parseFilingDraft(raw: unknown): FilingDraft {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('请提供完整的结构化立案内容');
   const d = raw as Record<string, unknown>;
   const flags = (d.caseFlags && typeof d.caseFlags === 'object' ? d.caseFlags : {}) as Record<string, unknown>;
-  for (const key of ['foreign', 'publicInterest', 'legalAid']) if (typeof flags[key] !== 'boolean') throw new Error('案件事实标记必须明确为是或否');
+  for (const key of ['foreign', 'publicInterest']) if (typeof flags[key] !== 'boolean') throw new Error('案件事实标记必须明确为是或否');
+  if (typeof flags.legalAid !== 'boolean' && flags.legalAid !== 'disabled_verified') throw new Error('是否法援必须是布尔值或有依据的 disabled_verified 状态');
   const conflict = (d.conflict && typeof d.conflict === 'object' ? d.conflict : {}) as Record<string, unknown>;
   const duplicate = (d.duplicate && typeof d.duplicate === 'object' ? d.duplicate : {}) as Record<string, unknown>;
   const group = (d.groupCase && typeof d.groupCase === 'object' ? d.groupCase : {}) as Record<string, unknown>;
@@ -175,7 +187,7 @@ export function parseFilingDraft(raw: unknown): FilingDraft {
       foreign: flags.foreign as boolean,
       publicInterest: interestKind ? interestKind !== 'non_public' : flags.publicInterest as boolean,
       publicInterestKind: interestKind,
-      legalAid: flags.legalAid as boolean,
+      legalAid: flags.legalAid as FilingDraft['caseFlags']['legalAid'],
       legalAidDisabledEvidence: text(flags.legalAidDisabledEvidence)
     },
     approver: approver(d.approver),
@@ -189,11 +201,19 @@ export function parseFilingDraft(raw: unknown): FilingDraft {
 }
 
 function fromDraft(draft: FilingDraft, preparation: Record<string, unknown>): Record<string, unknown> {
-  const matchStatus = draft.clientMatch;
-  const matched = matchStatus !== '';
-  const parties = (list: FilingDraft['clients']) => list.map((party) => ({
-    name: party.name, match_status: matchStatus, reference: matched ? draft.clientReference : ''
-  }));
+  const parties = (list: FilingDraft['clients']) => list.map((party) => {
+    const observed = party as FilingPartyWithEvidence;
+    const officialId = text(observed.officialId);
+    const matchEvidence = text(observed.matchEvidence);
+    const hasOfficialReadback = Boolean(officialId && matchEvidence);
+    return {
+      name: party.name,
+      official_id: officialId,
+      match_status: hasOfficialReadback && draft.clientMatch ? draft.clientMatch : '',
+      reference: hasOfficialReadback ? matchEvidence : ''
+    };
+  });
+  const legalAid = draft.caseFlags.legalAid as boolean | 'disabled_verified';
   return {
     ...preparation,
     applicant: draft.applicant, lead_lawyer: draft.leadLawyer, team: draft.team, accept_date: draft.acceptDate,
@@ -205,7 +225,7 @@ function fromDraft(draft: FilingDraft, preparation: Record<string, unknown>): Re
     clients: parties(draft.clients), opponents: parties(draft.opponents), no_opponent_reason: draft.noOpponentReason,
     case_flags: {
       foreign: draft.caseFlags.foreign, public_interest: draft.caseFlags.publicInterest, public_interest_kind: draft.caseFlags.publicInterestKind,
-      legal_aid: !draft.caseFlags.legalAid && draft.caseFlags.legalAidDisabledEvidence ? 'disabled_verified' : draft.caseFlags.legalAid,
+      legal_aid: legalAid,
       legal_aid_disabled_evidence: draft.caseFlags.legalAidDisabledEvidence
     },
     fee: {
@@ -315,11 +335,18 @@ function gatesFromLedger(state: LedgerState): KinglexGateItem[] {
   return state.issues.map((issue, index) => ({ id: `issue_${index}`, label: issue, status: 'pending' }));
 }
 
+function assertPreparationReplaceable(latest: KinglexFilingProgress | null): void {
+  if (latest?.inFlight) throw new Error('已有线上写入待回执核对，请先续办或回查，不能重新生成申请');
+  if (latest && (latest.ids.project || latest.ids.workflow || latest.route?.status === 'confirmed' || latest.finalFormChecked || latest.nextStep === 'verify' || latest.status === 'verified')) {
+    throw new Error('本案已有项目编号、流程编号、审批链或最终表单核对进度；禁止重新准备并重置项目编号、审批链或最终表单。如需修改，请保持原 state 不变并走人工核对流程');
+  }
+}
+
 export async function prepareFiling(request: KinglexPrepareRequest): Promise<KinglexPrepareResult> {
   const row = getCaseRow(request.caseId);
   if (!row) throw new Error('案件不存在');
   const latest = await latestFiling(request.caseId);
-  if (latest?.inFlight) throw new Error('已有线上写入待回执核对，请先续办或回查，不能重新生成申请');
+  assertPreparationReplaceable(latest);
   const preparation = buildPreparation(request.caseId, request);
   const root = kinglexStorageRoot();
   const caseRoot = path.join(root, 'runs', request.caseId);
@@ -338,6 +365,12 @@ export async function prepareFiling(request: KinglexPrepareRequest): Promise<Kin
   }
   const state = await channelDisplay(runDir);
   if (!state.fingerprint) throw new Error('台账未返回申请指纹，停止办理');
+  try {
+    assertPreparationReplaceable(await latestFiling(request.caseId));
+  } catch (error) {
+    await fs.promises.rm(runDir, { recursive: true, force: true });
+    throw error;
+  }
   writeCurrentRun(request.caseId, runDir);
   await fs.promises.unlink(inputPath);
   return { ok: true, runDir, fingerprint: state.fingerprint, preparation, gates: gatesFromLedger(state) };

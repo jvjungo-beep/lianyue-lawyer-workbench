@@ -10,7 +10,7 @@ process.env.KINGLEX_DATA_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-k
 process.env.KINGLEX_ACCOUNT = '';
 process.env.KINGLEX_PASSWORD = '';
 const { createApp } = await import('../index.js');
-const { assertTrustedKinglexUrl, sessionIdentity, installPageDialogGuard, takePageDialogMessage, uniqueApproverMatch, observedRouteSummary } = await import('../kinglexBrowser.js');
+const { assertTrustedKinglexUrl, sessionIdentity, installPageDialogGuard, takePageDialogMessage, uniqueApproverMatch, observedRouteSummary, filingFormAction, summarizeObservedParties, factualAllocationReview, legalAidBrowserAction, uniqueCurrentAccountCandidateIndex } = await import('../kinglexBrowser.js');
 const { closeAllCaseWatchers } = await import('../caseManager.js');
 
 test('金助理敏感接口要求工作台标识和本机来源，捕获接口默认关闭', async () => {
@@ -60,9 +60,68 @@ test('默认审批人必须姓名+角色唯一匹配，审批链摘要只能由�
   assert.throws(() => uniqueApproverMatch([], expected), /唯一匹配数为 0/);
   assert.throws(() => uniqueApproverMatch([{ ...actual, role: '律师' }], expected), /唯一匹配数为 0/);
   assert.throws(() => uniqueApproverMatch([{ ...actual }, { ...actual }], expected), /唯一匹配数为 2/);
+  assert.throws(() => uniqueApproverMatch([actual, { ...actual, role: '律师', empId: 'OTHER-ROLE' }], expected), /同名不同角色/);
+  assert.throws(() => uniqueApproverMatch([{ ...actual, empId: '' }], expected), /empId/);
+  assert.throws(() => uniqueApproverMatch([actual, { ...actual, empId: '' }], expected), /唯一匹配数为 2/);
   assert.equal(observedRouteSummary('立案申请流程', '叶慧如 合成主管', actual), `审批流程：立案申请流程；审批人：叶慧如 合成主管；默认审批人已核对：叶慧如（风控专员，empId=${actual.empId}）`);
-  assert.throws(() => observedRouteSummary('立案申请流程', '叶慧如 +2', actual), /展开完整审批链/);
+  assert.throws(() => observedRouteSummary('立案申请流程', '叶慧如+2', actual), /展开完整审批链/);
   assert.throws(() => observedRouteSummary('立案申请流程', '合成主管', actual), /未显示/);
+  assert.throws(() => observedRouteSummary('立案申请流程', '叶慧如甲 合成主管', actual), /未显示/, '不能用任意文本包含推定审批人姓名');
+});
+
+test('已保存项目即使非民事或续提也优先进入审批观察，未保存项目才走新表单', () => {
+  const saved = { ids: { project: 'SYNTHETIC-PROJECT' }, nextStep: 'submit_case' as const };
+  assert.equal(filingFormAction(saved), 'observe_saved_approval');
+  assert.equal(filingFormAction({ ...saved, ids: { project: 'RESUME-PROJECT' } }), 'observe_saved_approval');
+  assert.equal(filingFormAction({ ids: {}, nextStep: 'submit_case' }), 'new_form');
+});
+
+test('observedParties 逐人判断全部匹配，无对方必须保留原因', () => {
+  const client = { role: 'client' as const, name: '合成甲', officialId: 'CLIENT-1', matchEvidence: '唯一结果并回读 CLIENT-1' };
+  const opponent = { role: 'opponent' as const, name: '合成乙', officialId: 'OPPONENT-1', matchEvidence: '唯一结果并回读 OPPONENT-1' };
+  const matched = summarizeObservedParties([client, opponent], '');
+  assert.equal(matched.allMatched, true);
+  assert.equal(matched.clientMatch, 'matched');
+  assert.notEqual(matched.parties[0].matchEvidence, matched.parties[1].matchEvidence);
+  const multiple = summarizeObservedParties([client, { ...opponent, officialId: '', matchEvidence: '精确同名结果为 2 项，未选择' }], '');
+  assert.equal(multiple.allMatched, false);
+  assert.equal(multiple.clientMatch, '');
+  assert.equal(summarizeObservedParties([client], '').allMatched, false);
+  assert.equal(summarizeObservedParties([client], '合成非对抗事项无对方').allMatched, true);
+});
+
+test('合办人员存在时分配复核留待人工，无合办只生成真实回读事实', () => {
+  const defaults = {
+    team: { teamId: 'TEAM-1', teamName: '合成账号', displayLabel: '合成账号律师团队' },
+    businessSupervisor: { empId: 'EMP-1', name: '合成账号' },
+    leadLawyer: { empId: 'EMP-1', name: '合成账号' }
+  };
+  const source = { empId: 'EMP-1', name: '合成账号' };
+  const clue = { empId: 'EMP-1', name: '合成账号' };
+  assert.equal(factualAllocationReview(defaults, source, clue, true), undefined);
+  const review = factualAllocationReview(defaults, source, clue, false);
+  assert.match(review || '', /teamId=TEAM-1/);
+  assert.match(review || '', /案源开拓人=合成账号/);
+  assert.match(review || '', /未自动填写或推定分配比例/);
+  assert.doesNotMatch(review || '', /合办人员=合成账号/, '绝不把本人默认成 undertakeLawyer 合办');
+});
+
+test('当前账号人员必须 empId 唯一且姓名精确，重复或缺 ID 不默认本人', () => {
+  const me = { empId: 'EMP-ME', name: '合成账号' };
+  assert.equal(uniqueCurrentAccountCandidateIndex([{ empId: 'EMP-OTHER', name: '合成账号' }, me], me.name, me.empId), 1);
+  assert.throws(() => uniqueCurrentAccountCandidateIndex([me, me], me.name, me.empId), /唯一匹配数为 2/);
+  assert.throws(() => uniqueCurrentAccountCandidateIndex([{ empId: '', name: me.name }], me.name, me.empId), /唯一匹配数为 0/);
+  assert.throws(() => uniqueCurrentAccountCandidateIndex([{ empId: me.empId, name: '合成他人' }], me.name, me.empId), /未默认本人/);
+});
+
+test('法援控件禁用只记录真实依据，绝不自动选择“否”', () => {
+  assert.deepEqual(legalAidBrowserAction('disabled_verified', '合成官方禁用提示', true), { action: 'record_disabled' });
+  assert.deepEqual(legalAidBrowserAction(false, '旧草稿的真实禁用依据', true), { action: 'record_disabled' });
+  assert.throws(() => legalAidBrowserAction(false, '', true), /不能默认选择“否”/);
+  assert.throws(() => legalAidBrowserAction(true, '合成依据', true), /禁用不等于非法援/);
+  assert.deepEqual(legalAidBrowserAction(false, '', false), { action: 'select', value: false });
+  assert.deepEqual(legalAidBrowserAction(true, '', false), { action: 'select', value: true });
+  assert.throws(() => legalAidBrowserAction('disabled_verified', '合成依据', false), /不自动改为“否”/);
 });
 
 test.after(async () => {

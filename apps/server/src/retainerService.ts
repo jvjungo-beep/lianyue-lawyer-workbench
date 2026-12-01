@@ -5,9 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CaseDocument, RetainerGenerateRequest, RetainerGenerateResult, RetainerGeneratedFile } from '@litigation/shared';
-import { INBOX_FOLDER_PATH } from '@litigation/shared';
-import { getCaseRow } from './db.js';
-import { upsertDocument } from './db.js';
+import { INBOX_FOLDER_PATH, parseMoneyToCents, resolveFilingFee } from '@litigation/shared';
+import { deleteDocumentRow, getCaseRow, upsertDocument } from './db.js';
 import { caseEvents } from './caseManager.js';
 import { resolveLawyersByIds } from './lawyerService.js';
 
@@ -15,6 +14,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GENERATE_SCRIPT = path.join(__dirname, '..', 'vendor', 'litigation-retainer-generator', 'generate.py');
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+/** types.ts 由主接线维护；这里先接收新增结构化固定金额，旧调用仍可只传 feeDesc。 */
+export interface RetainerGenerationRequest extends RetainerGenerateRequest {
+  /** 固定收费的结构化金额（元）；半风险收费不得传此字段。 */
+  feeAmount?: string;
+}
 
 interface GenerateJsonResult {
   success: boolean;
@@ -25,6 +30,8 @@ interface GenerateJsonResult {
   pending_items?: string[];
   errors?: string[];
 }
+
+type ResolvedRetainerFee = ReturnType<typeof resolveFilingFee>;
 
 function runGenerate(args: string[], cwd: string, timeoutMs = 180000): Promise<GenerateJsonResult> {
   return new Promise((resolve, reject) => {
@@ -65,44 +72,159 @@ function runGenerate(args: string[], cwd: string, timeoutMs = 180000): Promise<G
   });
 }
 
-function registerGeneratedDocs(caseId: string, caseRoot: string, targetDirAbs: string, targetRelDir: string, result: GenerateJsonResult): RetainerGeneratedFile[] {
-  const registered: RetainerGeneratedFile[] = [];
-  for (const [fileName, absPath] of Object.entries(result.files || {})) {
-    const finalAbs = uniqueTargetFile(targetDirAbs, fileName);
-    fs.copyFileSync(absPath, finalAbs);
-    const finalName = path.basename(finalAbs);
-    const stat = fs.statSync(finalAbs);
-    const sha256 = crypto.createHash('sha256').update(fs.readFileSync(finalAbs)).digest('hex');
-    const meta = result.manifest?.[fileName];
-    const relPath = targetRelDir ? `${targetRelDir}/${finalName}` : '';
-    if (relPath) {
-      const doc: CaseDocument = {
-        id: `doc_${crypto.randomUUID().slice(0, 8)}`,
-        caseId,
-        folderPath: targetRelDir,
-        fileName: finalName,
-        originalFileName: fileName,
-        relPath,
-        ext: path.extname(finalName).toLowerCase(),
-        mimeType: DOCX_MIME,
-        sizeBytes: stat.size,
-        sha256,
-        pageCount: 0,
-        parseStatus: 'ready',
-        parseMethod: 'manual',
-        docType: meta?.role || '委托手续',
-        partyRole: 'ours',
-        isArchived: targetRelDir !== INBOX_FOLDER_PATH,
-        needsReview: false,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      };
-      upsertDocument(doc);
-      caseEvents.emit('case_update', { caseId, type: 'doc_moved', docId: doc.id });
-    }
-    registered.push({ fileName: finalName, kind: meta?.kind || 'other', role: meta?.role || '委托手续', relPath });
+function optionalText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function requiredText(value: unknown, label: string): string {
+  const text = optionalText(value);
+  if (!text || text.includes('______') || ['待填', '待补充', '待核实'].includes(text)) {
+    throw new Error(`${label}不能为空或使用占位内容，必须依据真实案件事实填写`);
   }
-  return registered;
+  return text;
+}
+
+function assertRiskFeeDescMatches(feeDesc: string, fee: ResolvedRetainerFee): void {
+  if (!feeDesc || feeDesc === fee.feeDesc) return;
+  // 兼容旧描述“前期3万元加回款5%”，但金额与比例必须和结构化字段完全一致。
+  const normalized = feeDesc.replace(/\s+/g, '').replaceAll('％', '%');
+  const match = normalized.match(/^前期(.+?)(?:(?:，|,|、|；|;|\+|＋)(?:按)?|加)(?:执行)?回款(\d+(?:\.\d{1,2})?)%$/);
+  if (!match) throw new Error('费用描述与结构化半风险收费不一致，请核对前期金额与执行回款比例');
+  const described = resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee: match[1], riskRate: match[2] });
+  if (described.upfrontFeeCents !== fee.upfrontFeeCents || described.riskPercent !== fee.riskPercent) {
+    throw new Error('费用描述与结构化前期金额或风险比例矛盾');
+  }
+}
+
+function resolveRetainerFee(request: RetainerGenerationRequest): ResolvedRetainerFee {
+  const feeType = request.feeType || 'fixed';
+  if (feeType !== 'fixed' && feeType !== 'semi-risk') throw new Error('收费类型只能是 fixed 或 semi-risk');
+  const feeAmount = optionalText(request.feeAmount);
+  const upfrontFee = optionalText(request.upfrontFee);
+  const riskRate = optionalText(request.riskRate);
+  const feeDesc = optionalText(request.feeDesc);
+
+  if (feeType === 'semi-risk') {
+    if (request.caseType === 'criminal') throw new Error('刑事案件不能风险收费，请改用固定收费');
+    if (request.caseType !== 'civil') throw new Error('常年法律顾问合同仅支持固定收费');
+    if (feeAmount) throw new Error('半风险收费与固定收费金额互斥，请改填前期金额和风险比例');
+    if (!upfrontFee || !riskRate) throw new Error('半风险收费必须填写结构化前期金额与风险比例，不能从费用描述猜回');
+    const fee = resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee, riskRate });
+    if (fee.upfrontFeeCents === null || fee.riskPercent === null) {
+      throw new Error('半风险收费必须填写结构化前期金额与风险比例');
+    }
+    assertRiskFeeDescMatches(feeDesc, fee);
+    return fee;
+  }
+
+  if (upfrontFee || riskRate) throw new Error('固定收费与半风险前期金额、风险比例互斥，请清空风险字段');
+  // 仅为旧固定收费调用兼容：未传 feeAmount 时从 feeDesc 解析；半风险绝不走此分支。
+  const structuredAmount = feeAmount || feeDesc;
+  if (!structuredAmount) throw new Error('固定律师费金额不能为空');
+  const fee = resolveFilingFee({ feeMode: 'fixed', feeAmount: structuredAmount, upfrontFee: '', riskRate: '' });
+  if (fee.feeAmountCents === null) throw new Error('固定律师费金额不能为空');
+  if (feeAmount && feeDesc) {
+    const describedAmount = parseMoneyToCents(feeDesc);
+    if (describedAmount === null || describedAmount !== fee.feeAmountCents) {
+      throw new Error('费用描述与结构化固定收费金额矛盾');
+    }
+  }
+  return fee;
+}
+
+function uniqueTargetFile(dirAbs: string, fileName: string, sourceAbs: string): string {
+  // existsSync + 普通复制存在竞态；COPYFILE_EXCL 让同名占位本身成为原子操作。
+  if (!fileName || path.basename(fileName) !== fileName || fileName === '.' || fileName === '..') {
+    throw new Error(`生成器返回了非法文件名：${fileName}`);
+  }
+  const ext = path.extname(fileName);
+  const base = path.basename(fileName, ext);
+  for (let index = 1; index < 100; index++) {
+    const candidateName = index === 1 ? fileName : `${base}（${index}）${ext}`;
+    const candidate = path.join(dirAbs, candidateName);
+    try {
+      fs.copyFileSync(sourceAbs, candidate, fs.constants.COPYFILE_EXCL);
+      return candidate;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw error;
+    }
+  }
+  throw new Error(`同名文件过多，无法自动命名：${fileName}`);
+}
+
+function registerGeneratedDocs(
+  caseId: string,
+  targetDirAbs: string,
+  targetRelDir: string,
+  targetInsideCase: boolean,
+  result: GenerateJsonResult
+): RetainerGeneratedFile[] {
+  const registered: RetainerGeneratedFile[] = [];
+  const newFiles: string[] = [];
+  const newDocIds: string[] = [];
+  const newDocs: CaseDocument[] = [];
+  try {
+    const entries = Object.entries(result.files || {});
+    if (!entries.length) throw new Error('生成器未返回任何文件');
+    for (const [fileName, absPath] of entries) {
+      const finalAbs = uniqueTargetFile(targetDirAbs, fileName, absPath);
+      newFiles.push(finalAbs);
+      const finalName = path.basename(finalAbs);
+      const stat = fs.statSync(finalAbs);
+      const sha256 = crypto.createHash('sha256').update(fs.readFileSync(finalAbs)).digest('hex');
+      const meta = result.manifest?.[fileName];
+      // 选择案件根目录时 targetRelDir===''，仍是案内文件，relPath 应仅为文件名。
+      const relPath = targetInsideCase ? (targetRelDir ? `${targetRelDir}/${finalName}` : finalName) : '';
+      if (targetInsideCase) {
+        const doc: CaseDocument = {
+          id: `doc_${crypto.randomUUID().slice(0, 8)}`,
+          caseId,
+          folderPath: targetRelDir,
+          fileName: finalName,
+          originalFileName: fileName,
+          relPath,
+          ext: path.extname(finalName).toLowerCase(),
+          mimeType: DOCX_MIME,
+          sizeBytes: stat.size,
+          sha256,
+          pageCount: 0,
+          parseStatus: 'ready',
+          parseMethod: 'manual',
+          docType: meta?.role || '委托手续',
+          partyRole: 'ours',
+          isArchived: targetRelDir !== INBOX_FOLDER_PATH,
+          needsReview: false,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+        // 先记录本批 ID，即使 upsert 部分执行后抛错也会尝试清理。
+        newDocIds.push(doc.id);
+        upsertDocument(doc);
+        newDocs.push(doc);
+      }
+      registered.push({ fileName: finalName, kind: meta?.kind || 'other', role: meta?.role || '委托手续', relPath });
+    }
+    for (const doc of newDocs) caseEvents.emit('case_update', { caseId, type: 'doc_moved', docId: doc.id });
+    return registered;
+  } catch (error) {
+    const rollbackErrors: string[] = [];
+    for (const docId of [...newDocIds].reverse()) {
+      try { deleteDocumentRow(docId); } catch (rollbackError) {
+        rollbackErrors.push(`索引 ${docId}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
+      }
+    }
+    for (const file of [...newFiles].reverse()) {
+      try { fs.rmSync(file, { force: true }); } catch (rollbackError) {
+        rollbackErrors.push(`文件 ${file}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
+      }
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    if (rollbackErrors.length) {
+      throw new Error(`委托手续保存失败，且以下项目未能回滚：${rollbackErrors.join('；')}。原始错误：${message}`);
+    }
+    throw new Error(`委托手续保存失败，本批新增文件与索引已回滚：${message}`);
+  }
 }
 
 function sanitizeSegment(value: string, fallback: string): string {
@@ -110,36 +232,49 @@ function sanitizeSegment(value: string, fallback: string): string {
   return clean || fallback;
 }
 
-function uniqueTargetFile(dirAbs: string, fileName: string): string {
-  // 同名文件自动加（2）（3）后缀，绝不覆盖旧文件
-  if (!fs.existsSync(path.join(dirAbs, fileName))) return path.join(dirAbs, fileName);
-  const ext = path.extname(fileName);
-  const base = path.basename(fileName, ext);
-  for (let i = 2; i < 100; i++) {
-    const candidate = path.join(dirAbs, `${base}（${i}）${ext}`);
-    if (!fs.existsSync(candidate)) return candidate;
-  }
-  throw new Error(`同名文件过多，无法自动命名：${fileName}`);
-}
-
-export async function generateRetainerDocuments(request: RetainerGenerateRequest): Promise<RetainerGenerateResult> {
+export async function generateRetainerDocuments(request: RetainerGenerationRequest): Promise<RetainerGenerateResult> {
   const row = getCaseRow(request.caseId);
   if (!row) throw new Error('案件不存在');
   if (!fs.existsSync(GENERATE_SCRIPT)) throw new Error('委托手续生成器缺失（vendor/litigation-retainer-generator）');
+  if (!['civil', 'criminal', 'legal_counsel'].includes(request.caseType)) throw new Error('案件类型不受支持');
   const lawyers = resolveLawyersByIds(request.lawyerIds || []);
-  if (!lawyers.length) throw new Error('请先在设置→委托手续档案中添加律师，或勾选至少一名律师');
-  if (!request.plaintiff?.trim()) throw new Error('委托方不能为空');
-  if (!request.feeDesc?.trim()) throw new Error('律师费不能为空');
-  if (!request.stage?.trim()) throw new Error('代理阶段不能为空');
-  if (request.caseType === 'criminal' && request.feeType === 'semi-risk') {
-    throw new Error('刑事案件不能风险收费，请改用固定收费');
-  }
-  if (request.caseType === 'legal_counsel' && (!request.counselStartDate || !request.counselEndDate || !request.counselTerm)) {
-    throw new Error('常年法律顾问必须填写顾问服务起止日期与顾问期限');
+  if (!lawyers.length) throw new Error('请明确勾选 1 至 2 名律师；系统不会回退到名册第一人');
+  for (const lawyer of lawyers) if (!lawyer.name.trim()) throw new Error('名册律师姓名不能为空');
+
+  const plaintiff = requiredText(request.plaintiff, '委托方');
+  const stage = requiredText(request.stage, '代理阶段');
+  let partyType: 'individual' | 'organization' | undefined;
+  let defendant = '';
+  let crime = '';
+  let cause = '';
+  if (request.caseType === 'civil') {
+    if (request.partyType !== 'individual' && request.partyType !== 'organization') {
+      throw new Error('民事委托方主体类型必须明确选择 individual 或 organization');
+    }
+    partyType = request.partyType;
+    defendant = requiredText(request.defendant, '对方当事人');
+    if (defendant === '对方当事人' || defendant === '对方') throw new Error('对方当事人必须填写真实名称，不能使用占位文字');
+    cause = requiredText(request.cause, '民事案由');
+    if (cause === '案由' || cause === '民事案件') throw new Error('民事案由必须填写真实案由，不能使用占位文字');
+  } else if (request.caseType === 'criminal') {
+    defendant = requiredText(request.defendant, '犯罪嫌疑人/被告人');
+    if (defendant === plaintiff) throw new Error('刑事犯罪嫌疑人/被告人不能默认等同于委托人，请依据事实分别填写');
+    crime = requiredText(request.crime, '涉嫌罪名');
+    const crimeWithoutSuffix = crime.endsWith('罪') ? crime.slice(0, -1) : crime;
+    if (!crimeWithoutSuffix || ['案件', '罪名', '涉嫌罪名', '刑事', '刑事案件', '涉嫌'].includes(crimeWithoutSuffix)) {
+      throw new Error('涉嫌罪名必须填写具体真实罪名，不能生成“案件罪”等虚假事实');
+    }
   }
 
-  // 归档位置：默认本案骨架中的「01_基础信息与代理手续/01_委托合同与授权委托书」（该子目录的既有职责就是
-  // 委托代理合同、授权委托书、律所公函）；用户可自选任意文件夹（跟不同律师合作的坚果云同步文件夹等）
+  const counselStartDate = optionalText(request.counselStartDate);
+  const counselEndDate = optionalText(request.counselEndDate);
+  const counselTerm = optionalText(request.counselTerm);
+  if (request.caseType === 'legal_counsel' && (!counselStartDate || !counselEndDate || !counselTerm || counselTerm.includes('______') || ['待填', '待补充', '待核实'].includes(counselTerm))) {
+    throw new Error('常年法律顾问必须明确填写顾问服务起止日期与真实顾问期限，系统不默认壹年');
+  }
+  const fee = resolveRetainerFee(request);
+
+  // 归档位置：默认本案骨架中的「01_基础信息与代理手续/01_委托合同与授权委托书」；案外目录不登记索引。
   const defaultDir = path.join(row.rootPath, '01_基础信息与代理手续', '01_委托合同与授权委托书');
   let targetDirAbs = defaultDir;
   let targetInsideCase = true;
@@ -151,20 +286,16 @@ export async function generateRetainerDocuments(request: RetainerGenerateRequest
     }
     targetDirAbs = resolved;
     const rel = path.relative(path.resolve(row.rootPath), resolved);
-    targetInsideCase = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    targetInsideCase = rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`));
     targetRelDir = targetInsideCase ? rel.split(path.sep).join('/') : '';
   }
   fs.mkdirSync(targetDirAbs, { recursive: true });
 
   const args: string[] = ['--case-type', request.caseType];
   if (request.caseType === 'civil') {
-    args.push('--party-type', request.partyType === 'organization' ? 'organization' : 'individual');
+    args.push('--party-type', partyType!, '--fee-type', request.feeType === 'semi-risk' ? 'semi-risk' : 'fixed');
     if (request.feeType === 'semi-risk') {
-      args.push('--fee-type', 'semi-risk');
-      if (!request.upfrontFee?.trim() || !request.riskRate?.trim()) {
-        throw new Error('半风险收费必须填写前期金额与风险比例');
-      }
-      args.push('--upfront-fee', sanitizeSegment(request.upfrontFee, '前期费用'), '--risk-rate', sanitizeSegment(request.riskRate, '5%'));
+      args.push('--upfront-fee', fee.upfrontFee, '--risk-rate', fee.riskRate);
     }
   }
   if (lawyers[0]) {
@@ -176,29 +307,29 @@ export async function generateRetainerDocuments(request: RetainerGenerateRequest
     args.push('--lawyer-2-title', lawyers[1].title);
   }
   if (request.caseType === 'legal_counsel') {
-    args.push('--counsel-start-date', sanitizeSegment(request.counselStartDate!, ''));
-    args.push('--counsel-end-date', sanitizeSegment(request.counselEndDate!, ''));
-    args.push('--counsel-term', sanitizeSegment(request.counselTerm!, '壹年'));
-    args.push(sanitizeSegment(request.plaintiff, '委托方'), sanitizeSegment(request.feeDesc, '顾问费'));
+    args.push('--counsel-start-date', sanitizeSegment(counselStartDate, ''));
+    args.push('--counsel-end-date', sanitizeSegment(counselEndDate, ''));
+    args.push('--counsel-term', sanitizeSegment(counselTerm, ''));
+    args.push(sanitizeSegment(plaintiff, '委托方'), fee.feeDesc);
   } else if (request.caseType === 'criminal') {
     if (request.clientIdNo) args.push('--client-id-no', sanitizeSegment(request.clientIdNo, ''));
     if (request.clientPhone) args.push('--client-phone', sanitizeSegment(request.clientPhone, ''));
     if (request.clientRelationship) args.push('--client-relationship', sanitizeSegment(request.clientRelationship, ''));
     args.push(
-      sanitizeSegment(request.plaintiff, '委托人'),
-      sanitizeSegment(request.defendant || request.plaintiff, '当事人'),
-      sanitizeSegment(request.crime || '案件', '案件'),
-      sanitizeSegment(request.feeDesc, '律师费'),
-      sanitizeSegment(request.stage, '一审'),
+      sanitizeSegment(plaintiff, '委托人'),
+      sanitizeSegment(defendant, ''),
+      sanitizeSegment(crime, ''),
+      fee.feeDesc,
+      sanitizeSegment(stage, ''),
       sanitizeSegment(request.detention || '______看守所', '______看守所')
     );
   } else {
     args.push(
-      sanitizeSegment(request.plaintiff, '委托方'),
-      sanitizeSegment(request.defendant || '对方当事人', '对方当事人'),
-      sanitizeSegment(request.cause || '合同纠纷', '案由'),
-      sanitizeSegment(request.feeDesc, '律师费'),
-      sanitizeSegment(request.stage, '一审'),
+      sanitizeSegment(plaintiff, '委托方'),
+      sanitizeSegment(defendant, ''),
+      sanitizeSegment(cause, ''),
+      fee.feeDesc,
+      sanitizeSegment(stage, ''),
       sanitizeSegment(request.court || '______人民法院', '______人民法院'),
       sanitizeSegment(request.legalRep || '______', '______'),
       sanitizeSegment(request.legalRepPosition || '______', '______')
@@ -217,10 +348,10 @@ export async function generateRetainerDocuments(request: RetainerGenerateRequest
         errors: result.errors?.length ? result.errors : ['生成失败：请检查参数与模板']
       };
     }
-    const files = registerGeneratedDocs(request.caseId, row.rootPath, targetDirAbs, targetRelDir, result);
+    const files = registerGeneratedDocs(request.caseId, targetDirAbs, targetRelDir, targetInsideCase, result);
     return {
       success: true,
-      batchDirRelPath: targetRelDir || targetDirAbs,
+      batchDirRelPath: targetInsideCase ? targetRelDir : targetDirAbs,
       files,
       pendingItems: result.pending_items || [],
       errors: []

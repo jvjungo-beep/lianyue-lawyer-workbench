@@ -13,12 +13,17 @@ interface LawyerRow {
   updated_at: string;
 }
 
+function validatedTitle(title: unknown, context = '律师'): LawyerTitle {
+  if (title === '律师' || title === '实习律师') return title;
+  throw new Error(`${context}职务非法：${String(title ?? '') || '空'}；职务只能是律师或实习律师`);
+}
+
 function mapRow(row: LawyerRow): LawyerProfile {
   return {
     id: row.id,
     name: row.name,
     phone: row.phone || '',
-    title: row.title === '实习律师' ? '实习律师' : '律师',
+    title: validatedTitle(row.title, `律师“${row.name}”`),
     isDefault: row.is_default === 1,
     sortOrder: row.sort_order || 0,
     createdAt: row.created_at,
@@ -33,7 +38,7 @@ export function listLawyers(): LawyerProfile[] {
 }
 
 function normalizeTitle(title: unknown): LawyerTitle {
-  return title === '实习律师' ? '实习律师' : '律师';
+  return title === undefined ? '律师' : validatedTitle(title);
 }
 
 function sanitizePhone(phone: unknown): string {
@@ -82,18 +87,23 @@ export function deleteLawyer(id: string): void {
   if (result.changes === 0) throw new Error('律师不存在');
 }
 
-/** 按勾选 id 顺序解析律师1/律师2（生成委托手续用） */
-export function resolveLawyersByIds(ids: string[]): Array<{ name: string; phone: string; title: string }> {
-  const all = listLawyers();
-  const picked: Array<{ name: string; phone: string; title: string }> = [];
-  for (const id of ids.slice(0, 2)) {
-    const found = all.find((l) => l.id === id);
-    if (!found) throw new Error(`勾选的律师不在名册中：${id}`);
-    picked.push({ name: found.name, phone: found.phone, title: found.title });
+/** 按勾选 id 顺序解析律师1/律师2（生成委托手续用）；不回退默认律师，不静默截断或接受重复选择。 */
+export function resolveLawyersByIds(ids: string[]): Array<{ name: string; phone: string; title: LawyerTitle }> {
+  if (!Array.isArray(ids)) throw new Error('律师选择必须是 ID 列表');
+  const uniqueIds: string[] = [];
+  for (const rawId of ids) {
+    if (typeof rawId !== 'string' || !rawId.trim()) throw new Error('律师 ID 不能为空且必须是字符串');
+    const id = rawId.trim();
+    if (!uniqueIds.includes(id)) uniqueIds.push(id);
   }
-  if (!picked.length) {
-    const fallback = all.find((l) => l.isDefault) || all[0];
-    if (fallback) picked.push({ name: fallback.name, phone: fallback.phone, title: fallback.title });
-  }
-  return picked;
+  if (uniqueIds.length > 2) throw new Error('委托手续最多选择两名律师');
+  if (!uniqueIds.length) return [];
+
+  const db = getDb();
+  return uniqueIds.map((id) => {
+    const row = db.prepare('SELECT * FROM lawyers WHERE id = ?').get(id) as LawyerRow | undefined;
+    if (!row) throw new Error(`勾选的律师不在名册中：${id}`);
+    const found = mapRow(row);
+    return { name: found.name, phone: found.phone, title: found.title };
+  });
 }

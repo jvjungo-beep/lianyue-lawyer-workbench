@@ -583,12 +583,14 @@ export interface RetainerGenerateRequest {
   lawyerIds: string[];
   /**
    * 生成件的保存文件夹（绝对路径）：
-   * 缺省平铺写入本案 01_基础信息与代理手续；可自选任意文件夹（如与不同律师合作的坚果云同步文件夹）。
+   * 缺省平铺写入本案 01_基础信息与代理手续/01_委托合同与授权委托书；可自选任意文件夹（如与不同律师合作的坚果云同步文件夹）。
    */
   targetDir?: string;
   caseType: RetainerCaseType;
   partyType?: 'individual' | 'organization';
   feeType?: 'fixed' | 'semi-risk';
+  /** 固定收费的结构化金额文本；服务端按分核验，与 feeDesc 不得矛盾。半风险不得传此字段。 */
+  feeAmount?: string;
   upfrontFee?: string;
   riskRate?: string;
   /** 委托方：民事甲方 / 刑事签约委托人 / 常法甲方 */
@@ -613,21 +615,19 @@ export interface RetainerGenerateRequest {
   counselStartDate?: string;
   counselEndDate?: string;
   counselTerm?: string;
-  /** 显式覆盖律师职务（缺省用名册中的职务） */
-  lawyerTitles?: string[];
 }
 
 export interface RetainerGeneratedFile {
   fileName: string;
   kind: string;
   role: string;
-  /** 案卷根目录下的相对路径 */
+  /** 案卷根目录下的相对路径；案卷外保存时不登记索引，值为空。 */
   relPath: string;
 }
 
 export interface RetainerGenerateResult {
   success: boolean;
-  /** 案卷根目录下的批次子目录相对路径 */
+  /** 实际保存目录：案内为根目录相对路径；选择案件根目录时为空；案外为绝对路径。 */
   batchDirRelPath: string;
   files: RetainerGeneratedFile[];
   pendingItems: string[];

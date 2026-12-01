@@ -1051,6 +1051,22 @@ export const App: React.FC = () => {
           await refreshCasesList();
           await loadCaseDetail(id);
         }}
+        onPreviewGenerated={async (id, result) => {
+          setIntakeWizardOpen(false);
+          await loadCaseDetail(id);
+          const docsRes = await api.listDocuments(id);
+          setDocuments(docsRes.documents);
+          const first = result.files.find((file) => file.relPath);
+          const doc = first ? docsRes.documents.find((item) => item.relPath === first.relPath) : undefined;
+          if (doc) {
+            setSelectedDocId(doc.id);
+            setPreviewPage(1);
+            setShowPreview(true);
+            notify(`已在右侧打开首份委托手续；共生成 ${result.files.length} 份`);
+          } else {
+            notify(`委托手续已保存到 ${result.batchDirRelPath || '所选目录'}；案卷外文件请在保存位置打开`);
+          }
+        }}
         onNotify={notify}
       />
 

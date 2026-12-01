@@ -1,0 +1,263 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import mammoth from 'mammoth';
+import { makeFilingDraft, resolveFilingFee } from '@litigation/shared';
+import type { RetainerGenerationRequest } from '../retainerService.js';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-retainer-v070-'));
+process.env.CASE_STORAGE_ROOT = root;
+process.env.KINGLEX_DATA_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-retainer-v070-private-'));
+
+const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const { createLawyer, resolveLawyersByIds } = await import('../lawyerService.js');
+const { generateRetainerDocuments } = await import('../retainerService.js');
+const { getDb, listDocuments } = await import('../db.js');
+
+const lawyerA = createLawyer({ name: '合成甲律师', phone: '13800000101', title: '律师', isDefault: true });
+const lawyerB = createLawyer({ name: '合成乙实习', phone: '13800000102', title: '实习律师' });
+const lawyerC = createLawyer({ name: '合成丙律师', phone: '13800000103', title: '律师' });
+let caseSequence = 0;
+const temporaryDirs: string[] = [];
+
+function newCase(category: 'civil' | 'criminal' | 'retainer' = 'civil') {
+  caseSequence += 1;
+  return createNewCase({
+    caseName: `合成v070委托文书${caseSequence}`,
+    businessCategory: category,
+    causeOfAction: category === 'criminal' ? '盗窃罪' : '买卖合同纠纷',
+    stage: '一审',
+    ourParties: [{ name: '合成委托方', aliases: [] }],
+    opponentParties: category === 'civil' ? [{ name: '合成相对方', aliases: [] }] : []
+  });
+}
+
+function civilRequest(caseId: string): RetainerGenerationRequest {
+  return {
+    caseId,
+    lawyerIds: [lawyerA.id],
+    caseType: 'civil',
+    partyType: 'individual',
+    feeType: 'fixed',
+    feeAmount: '80000',
+    upfrontFee: '',
+    riskRate: '',
+    plaintiff: '合成甲',
+    defendant: '合成乙',
+    cause: '买卖合同纠纷',
+    feeDesc: '80000元',
+    stage: '一审',
+    court: '合成市合成区人民法院'
+  };
+}
+
+after(async () => {
+  await closeAllCaseWatchers();
+  fs.rmSync(root, { recursive: true, force: true });
+  if (process.env.KINGLEX_DATA_ROOT) fs.rmSync(process.env.KINGLEX_DATA_ROOT, { recursive: true, force: true });
+  for (const dir of temporaryDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function filingInput() {
+  return {
+    applicant: '合成承办', leadLawyer: '合成承办', category: 'civil' as const, caseTitle: '合成案', causeOfAction: '买卖合同纠纷',
+    stage: '一审', position: 'plaintiff' as const, attorney: '合成承办', team: '', acceptDate: '', categoryPath: '', scopeStages: '一审',
+    businessSupervisor: '', sourceOriginator: '', allocationReview: '', proxyPermission: 'general' as const,
+    subjectAmount: '0', subjectAmountReason: '', feeMode: 'fixed' as const, feeAmount: '1', upfrontFee: '', riskRate: '',
+    paymentMethod: 'one_time' as const, receivableCondition: '', feePlans: [], planDifferenceReason: '', foreign: false,
+    publicInterest: false, publicInterestKind: 'non_public' as const, legalAid: false as boolean | 'disabled_verified', legalAidDisabledEvidence: '',
+    clients: [{ name: '合成甲', aliases: [], officialId: 'SYNTHETIC-OFFICIAL-1', matchEvidence: '合成官方逐人回读' }],
+    opponents: [{ name: '合成乙', aliases: [] }], noOpponentReason: '', clientMatch: '' as const, clientReference: '',
+    conflictCleared: false, conflictEvidence: '', duplicateOutcome: 'unchecked' as const, duplicateEvidence: '', existingProjectId: '',
+    groupConfirmed: false, formReviewed: false, reviewer: '', localDate: '', testNote: '仅合成测试'
+  };
+}
+
+test('共享费用校验：律师费必须大于零、标的额可为零、风险比例严格十进制', () => {
+  assert.equal(resolveFilingFee({ feeMode: 'fixed', feeAmount: '0.01', upfrontFee: '', riskRate: '' }).feeAmountCents, 1);
+  assert.throws(() => resolveFilingFee({ feeMode: 'fixed', feeAmount: '0', upfrontFee: '', riskRate: '' }), /必须大于 0/);
+  assert.throws(() => resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee: '0', riskRate: '5' }), /必须大于 0/);
+  for (const riskRate of ['1e1', '0x10', '5%风险', '1.234', 'NaN', 'Infinity', '5  %']) {
+    assert.throws(
+      () => resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee: '30000', riskRate }),
+      /风险比例/,
+      riskRate
+    );
+  }
+  assert.equal(resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee: '30000', riskRate: '12.34%' }).riskPercent, 12.34);
+  assert.equal(resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee: '30000', riskRate: '100' }).riskPercent, 100);
+  assert.equal(makeFilingDraft(filingInput()).subjectAmountCents, 0, '不得把律师费正数规则误用到标的额');
+});
+
+test('共享法援三态须有真实禁用依据，旧布尔输入兼容，当事人官方匹配字段不丢失', () => {
+  assert.throws(
+    () => makeFilingDraft({ ...filingInput(), legalAid: 'disabled_verified', legalAidDisabledEvidence: '' }),
+    /真实页面禁用依据/
+  );
+  const disabled = makeFilingDraft({ ...filingInput(), legalAid: 'disabled_verified', legalAidDisabledEvidence: '合成页面 aria-disabled=true' });
+  assert.equal(disabled.caseFlags.legalAid, 'disabled_verified');
+  assert.equal(disabled.clients[0].officialId, 'SYNTHETIC-OFFICIAL-1');
+  assert.equal(disabled.clients[0].matchEvidence, '合成官方逐人回读');
+  const legacy = makeFilingDraft({ ...filingInput(), legalAid: false, legalAidDisabledEvidence: '合成旧调用依据' });
+  assert.equal(legacy.caseFlags.legalAid, false, '旧 false + 依据保持原运行时形状，不在共享层擅自改事实');
+  assert.equal(legacy.caseFlags.legalAidDisabledEvidence, '合成旧调用依据');
+});
+
+test('律师解析：空 IDs 不回退，去重保序，超过两名/不存在/非法职务均明确报错', async () => {
+  assert.deepEqual(resolveLawyersByIds([]), []);
+  assert.deepEqual(resolveLawyersByIds([lawyerA.id, lawyerA.id, lawyerB.id]).map((lawyer) => lawyer.name), ['合成甲律师', '合成乙实习']);
+  assert.throws(() => resolveLawyersByIds([lawyerA.id, lawyerB.id, lawyerC.id]), /最多选择两名/);
+  assert.throws(() => resolveLawyersByIds(['lawyer_synthetic_missing']), /不在名册中/);
+  assert.throws(() => createLawyer({ name: '合成非法职务', title: '合伙人' }), /职务只能是律师或实习律师/);
+
+  getDb().prepare('UPDATE lawyers SET title = ? WHERE id = ?').run('合伙人', lawyerC.id);
+  assert.throws(() => resolveLawyersByIds([lawyerC.id]), /职务非法/);
+  getDb().prepare('UPDATE lawyers SET title = ? WHERE id = ?').run('律师', lawyerC.id);
+
+  const created = newCase();
+  await assert.rejects(() => generateRetainerDocuments({ ...civilRequest(created.profile.caseId), lawyerIds: [] }), /不会回退到名册第一人/);
+});
+
+test('服务端拒绝虚构事实：刑事当事人/罪名、民事对方/案由/主体类型及常法期限均不可默认', async () => {
+  const created = newCase();
+  const base = civilRequest(created.profile.caseId);
+  await assert.rejects(() => generateRetainerDocuments({ ...base, cause: '' }), /民事案由/);
+  await assert.rejects(() => generateRetainerDocuments({ ...base, defendant: '' }), /对方当事人/);
+  await assert.rejects(() => generateRetainerDocuments({ ...base, defendant: '对方当事人' }), /真实名称/);
+  await assert.rejects(() => generateRetainerDocuments({ ...base, partyType: undefined }), /主体类型必须明确/);
+
+  const criminal: RetainerGenerationRequest = {
+    ...base, caseType: 'criminal', partyType: undefined, plaintiff: '合成委托人家属', defendant: '合成嫌疑人',
+    cause: undefined, crime: '盗窃', feeAmount: '50000', feeDesc: '50000元', stage: '侦查、一审'
+  };
+  await assert.rejects(() => generateRetainerDocuments({ ...criminal, defendant: '' }), /犯罪嫌疑人/);
+  await assert.rejects(() => generateRetainerDocuments({ ...criminal, defendant: criminal.plaintiff }), /不能默认等同于委托人/);
+  for (const crime of ['', '案件', '案件罪', '罪名']) {
+    await assert.rejects(() => generateRetainerDocuments({ ...criminal, crime }), /罪名/);
+  }
+
+  const counsel: RetainerGenerationRequest = {
+    ...base, caseType: 'legal_counsel', partyType: undefined, plaintiff: '合成顾问有限公司', defendant: undefined, cause: undefined,
+    counselStartDate: '2026-01-01', counselEndDate: '2026-06-30', counselTerm: ''
+  };
+  await assert.rejects(() => generateRetainerDocuments(counsel), /不默认壹年/);
+  assert.equal(listDocuments(created.profile.caseId).length, 0, '所有校验失败均不得产生索引');
+});
+
+test('六分支真实生成：民事个人/组织 × 固定/半风险、刑事、常法；单律师不要求律师2', async () => {
+  const branches: Array<{ request: RetainerGenerationRequest; count: number; category: 'civil' | 'criminal' | 'retainer'; term?: string }> = [
+    { category: 'civil', count: 4, request: civilRequest('') },
+    { category: 'civil', count: 4, request: { ...civilRequest(''), feeType: 'semi-risk', feeAmount: undefined, upfrontFee: '30000', riskRate: '12.50%', feeDesc: '前期30000元，按执行回款12.50%' } },
+    { category: 'civil', count: 5, request: { ...civilRequest(''), partyType: 'organization', plaintiff: '合成甲科技有限公司', feeAmount: '80000', feeDesc: '8万元', legalRep: '合成法定代表人', legalRepPosition: '执行董事' } },
+    { category: 'civil', count: 5, request: { ...civilRequest(''), partyType: 'organization', plaintiff: '合成甲科技有限公司', feeType: 'semi-risk', feeAmount: undefined, upfrontFee: '3万元', riskRate: '5%', feeDesc: '前期3万元加回款5%', legalRep: '合成法定代表人', legalRepPosition: '执行董事' } },
+    { category: 'criminal', count: 4, request: { ...civilRequest(''), caseType: 'criminal', partyType: undefined, plaintiff: '合成委托人家属', defendant: '合成嫌疑人', cause: undefined, crime: '盗窃', feeAmount: '50000', feeDesc: '50000元', detention: '合成看守所', clientRelationship: '父子' } },
+    { category: 'retainer', count: 1, request: { ...civilRequest(''), caseType: 'legal_counsel', partyType: undefined, plaintiff: '合成顾问有限公司', defendant: undefined, cause: undefined, counselStartDate: '2026-01-01', counselEndDate: '2026-06-30', counselTerm: '六个月' }, term: '六个月' }
+  ];
+
+  for (const branch of branches) {
+    const created = newCase(branch.category);
+    const result = await generateRetainerDocuments({ ...branch.request, caseId: created.profile.caseId });
+    assert.equal(result.success, true, `${branch.category}：${result.errors.join('；')}`);
+    assert.equal(result.files.length, branch.count);
+    assert.equal(listDocuments(created.profile.caseId).length, branch.count);
+    assert.doesNotMatch(result.pendingItems.join('\n'), /律师2/, '一名合法律师不应无条件要求第二名律师');
+    const contract = result.files.find((file) => file.kind.includes('contract'));
+    assert.ok(contract, '每个分支都有合同');
+    const text = (await mammoth.extractRawText({ path: path.join(created.rootPath, contract.relPath) })).value;
+    assert.ok(text.includes(branch.request.plaintiff), '合同必须使用真实委托方');
+    if (branch.request.caseType === 'criminal') {
+      assert.ok(text.includes('合成嫌疑人'));
+      assert.ok(text.includes('盗窃罪'));
+      assert.ok(!text.includes('案件罪'));
+    }
+    if (branch.term) assert.ok(text.includes(branch.term), '常法期限必须使用明确输入而非默认壹年');
+    if (branch.request.feeType === 'semi-risk') {
+      const expectedRate = branch.request.riskRate === '12.50%' ? '12.5%' : '5%';
+      assert.ok(text.includes(expectedRate), '风险比例应来自结构化字段');
+    }
+  }
+});
+
+test('费用描述与结构化金额/比例矛盾、字段混传、零金额与旧风险猜值均被拒绝', async () => {
+  const created = newCase();
+  const base = civilRequest(created.profile.caseId);
+  await assert.rejects(() => generateRetainerDocuments({ ...base, feeDesc: '90000元' }), /费用描述.*矛盾/);
+  await assert.rejects(() => generateRetainerDocuments({ ...base, upfrontFee: '1' }), /互斥/);
+  await assert.rejects(() => generateRetainerDocuments({ ...base, feeAmount: '0', feeDesc: '0元' }), /必须大于 0/);
+
+  const risk: RetainerGenerationRequest = {
+    ...base, feeType: 'semi-risk', feeAmount: undefined, upfrontFee: '30000', riskRate: '5%', feeDesc: ''
+  };
+  await assert.rejects(() => generateRetainerDocuments({ ...risk, feeAmount: '80000' }), /互斥/);
+  await assert.rejects(
+    () => generateRetainerDocuments({ ...risk, upfrontFee: '', feeDesc: '前期3万元加回款5%' }),
+    /不能从费用描述猜回/
+  );
+  for (const riskRate of ['1e1', '0x10', '5%风险', '1.234', '0', '100.01']) {
+    await assert.rejects(() => generateRetainerDocuments({ ...risk, riskRate }), /风险比例/);
+  }
+  await assert.rejects(
+    () => generateRetainerDocuments({ ...risk, feeDesc: '前期4万元加回款5%' }),
+    /费用描述/
+  );
+
+  // 旧固定调用仅传 feeDesc 仍兼容；新 feeAmount 与 feeDesc 同义不同写法也兼容。
+  const legacy = newCase();
+  const oldFixed = await generateRetainerDocuments({ ...civilRequest(legacy.profile.caseId), feeAmount: undefined, feeDesc: '8万元' });
+  assert.equal(oldFixed.success, true, oldFixed.errors.join('；'));
+});
+
+test('案件根目录按案内登记 relPath=文件名，案外目录仍不登记', async () => {
+  const rootCase = newCase();
+  const rootResult = await generateRetainerDocuments({ ...civilRequest(rootCase.profile.caseId), targetDir: rootCase.rootPath });
+  assert.equal(rootResult.success, true, rootResult.errors.join('；'));
+  assert.equal(rootResult.batchDirRelPath, '');
+  assert.equal(rootResult.files.length, 4);
+  assert.ok(rootResult.files.every((file) => file.relPath === file.fileName && !file.relPath.includes('/')));
+  assert.deepEqual(listDocuments(rootCase.profile.caseId).map((doc) => doc.relPath).sort(), rootResult.files.map((file) => file.fileName).sort());
+
+  const outsideCase = newCase();
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'retainer-v070-outside-'));
+  temporaryDirs.push(outsideDir);
+  const outsideResult = await generateRetainerDocuments({ ...civilRequest(outsideCase.profile.caseId), targetDir: outsideDir });
+  assert.equal(outsideResult.success, true, outsideResult.errors.join('；'));
+  assert.equal(outsideResult.batchDirRelPath, outsideDir);
+  assert.ok(outsideResult.files.every((file) => file.relPath === ''));
+  assert.equal(listDocuments(outsideCase.profile.caseId).length, 0);
+  assert.ok(outsideResult.files.every((file) => fs.existsSync(path.join(outsideDir, file.fileName))));
+});
+
+test('重复与并发生成使用排他复制和同名后缀，不覆盖且索引完整', async () => {
+  const created = newCase();
+  const request = civilRequest(created.profile.caseId);
+  const first = await generateRetainerDocuments(request);
+  const second = await generateRetainerDocuments(request);
+  const [third, fourth] = await Promise.all([generateRetainerDocuments(request), generateRetainerDocuments(request)]);
+  for (const result of [first, second, third, fourth]) assert.equal(result.success, true, result.errors.join('；'));
+  const results = [first, second, third, fourth].flatMap((result) => result.files);
+  assert.equal(results.length, 16);
+  assert.equal(new Set(results.map((file) => file.fileName)).size, 16);
+  assert.ok(results.some((file) => file.fileName.includes('（2）')));
+  assert.ok(results.some((file) => file.fileName.includes('（4）')));
+  assert.equal(listDocuments(created.profile.caseId).length, 16);
+  for (const file of results) assert.ok(fs.existsSync(path.join(created.rootPath, file.relPath)), file.relPath);
+});
+
+test('中途复制失败会回滚本批已复制文件和已登记索引，不伪报成功', async (t) => {
+  const created = newCase();
+  const originalCopy = fs.copyFileSync.bind(fs);
+  let copies = 0;
+  t.mock.method(fs, 'copyFileSync', (source: fs.PathLike, destination: fs.PathLike, mode?: number) => {
+    copies += 1;
+    if (copies === 2) throw Object.assign(new Error('合成第二次复制失败'), { code: 'EIO' });
+    originalCopy(source, destination, mode);
+  });
+
+  await assert.rejects(() => generateRetainerDocuments(civilRequest(created.profile.caseId)), /本批新增文件与索引已回滚/);
+  assert.equal(copies, 2);
+  assert.equal(listDocuments(created.profile.caseId).length, 0);
+  const target = path.join(created.rootPath, '01_基础信息与代理手续', '01_委托合同与授权委托书');
+  assert.deepEqual(fs.readdirSync(target).filter((name) => name.endsWith('.docx')), []);
+});

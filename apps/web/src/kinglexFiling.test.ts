@@ -4,10 +4,18 @@ import {
   DEFAULT_FILING_APPROVER, FILING_PROXY_TRIAL_OPTIONS, FILING_PUBLIC_INTEREST_OPTIONS,
   defaultFilingDraft, localDateString, makeFilingDraft, parseMoneyToCents, resolveFilingFee
 } from '@litigation/shared';
+import type { LawyerProfile } from '@litigation/shared';
 import {
   KINGLEX_CATEGORY_OPTIONS, categoryOptionsFor, makeFixedFeePlan, moneyFromCents,
   uniqueCategoryPathForCause, workflowStatusFromPage
 } from './kinglexFiling';
+import {
+  attachPartyMatches, buildConflictEvidence, buildDuplicateEvidence, buildFinalFormSummary,
+  confirmedSaveTarget, currentGenerationResult, defaultRetainerTargetDir, generatedDirectory,
+  generatedFilePath, generationInputFingerprint, intakeCaseError, intakeDocumentError, intakeFeeError,
+  legalAidEvidenceFromOpenForm, observedPartyDefaults, resolveSelectedLawyerIds, restorePartyMatches,
+  type IntakeObservedParties
+} from './intake';
 
 function syntheticInput() {
   return {
@@ -104,4 +112,116 @@ test('真实类别、审级、公益三态与默认审批人均有结构化来�
   assert.equal(publicInterest.caseFlags.publicInterestKind, 'with_subsidy');
   assert.deepEqual(defaultFilingDraft('civil').approver, { ...DEFAULT_FILING_APPROVER });
   assert.deepEqual(defaultFilingDraft('civil').scopeStages, [], '无当前阶段时不擅自默认审级');
+});
+
+function testLawyer(id: string, name: string, isDefault = false): LawyerProfile {
+  return {
+    id, name, isDefault, phone: '10000000000', title: '律师', sortOrder: 0,
+    createdAt: '2026-12-01', updatedAt: '2026-12-01'
+  };
+}
+
+test('利冲与查重依据只生成真实对象、日期和实际返回条数，不自动生成人工结论', () => {
+  const conflict = buildConflictEvidence({
+    checkedParties: ['合成甲', '合成乙'], resultText: '合成页面结果原文'
+  }, '2026-12-01');
+  assert.match(conflict, /实际回读 2 人/);
+  assert.match(conflict, /合成甲、合成乙/);
+  assert.match(conflict, /2026-12-01/);
+  assert.match(conflict, /合成页面结果原文/);
+  assert.equal(buildConflictEvidence({ checkedParties: [] }, '2026-12-01'), '');
+
+  const empty = buildDuplicateEvidence({ caseName: '合成案', total: 0, records: [] }, '2026-12-01');
+  assert.match(empty, /实际返回记录：0 条/);
+  assert.match(empty, /是否重复由承办律师另行勾选结论/);
+  assert.doesNotMatch(empty, /确认不是重复项目/);
+  const records = [{ caseId: 'P-1', caseName: '候选一' }, { caseId: 'P-2', caseName: '候选二' }];
+  const duplicate = buildDuplicateEvidence({ caseName: '合成案', total: 5, records }, '2026-12-01');
+  assert.match(duplicate, /实际返回记录：2 条；接口报告总数：5 条/);
+  assert.match(duplicate, /候选二（P-2）/);
+});
+
+test('保存位置一次确认使用预填本案目录，文书输入、律师或目录变化均作废旧结果', () => {
+  const defaultDir = defaultRetainerTargetDir('/临时仓/合成案/');
+  assert.equal(defaultDir, '/临时仓/合成案/01_基础信息与代理手续/01_委托合同与授权委托书');
+  assert.equal(confirmedSaveTarget('/临时仓/合成案', ''), defaultDir);
+  assert.equal(confirmedSaveTarget('/临时仓/合成案', ' /其他目录 '), '/其他目录');
+  assert.throws(() => confirmedSaveTarget('', ''), /本案目录/);
+
+  const result = {
+    success: true, batchDirRelPath: '01_基础信息与代理手续/01_委托合同与授权委托书',
+    files: [{ fileName: '委托书.docx', kind: 'docx', role: '授权', relPath: '01_基础信息与代理手续/01_委托合同与授权委托书/委托书.docx' }],
+    pendingItems: ['法定代表人待补'], errors: []
+  };
+  assert.equal(generatedDirectory('/临时仓/合成案', result), `${defaultDir}`);
+  assert.equal(generatedFilePath('/临时仓/合成案', result, result.files[0]), `${defaultDir}/委托书.docx`);
+  const external = { ...result, batchDirRelPath: '/外置合成目录', files: [{ ...result.files[0], relPath: '' }] };
+  assert.equal(generatedFilePath('/临时仓/合成案', external, external.files[0]), '/外置合成目录/委托书.docx');
+
+  const base = { client: '甲', lawyerIds: ['L1'], targetDir: defaultDir, feeAmount: '80000' };
+  const fingerprint = generationInputFingerprint(base);
+  assert.equal(currentGenerationResult('当前结果', fingerprint, generationInputFingerprint({ ...base })), '当前结果');
+  for (const changed of [{ ...base, client: '乙' }, { ...base, lawyerIds: ['L2'] }, { ...base, targetDir: '/其他目录' }]) {
+    assert.equal(currentGenerationResult('过期结果', fingerprint, generationInputFingerprint(changed)), null);
+  }
+});
+
+test('名册恢复只接受唯一精确姓名，必填和费用由 UI 纯函数先行阻断', () => {
+  const lawyers = [testLawyer('L1', '合成律师', true), testLawyer('L2', '重名'), testLawyer('L3', '重名')];
+  assert.deepEqual(resolveSelectedLawyerIds('合成律师', lawyers), ['L1']);
+  assert.deepEqual(resolveSelectedLawyerIds('重名', lawyers), ['L1'], '重名不猜，回落默认');
+  assert.deepEqual(resolveSelectedLawyerIds('', lawyers), ['L1']);
+
+  assert.match(intakeCaseError({ caseName: '合成案', category: 'civil', causeOfAction: '', stage: '一审', opponentNames: '乙' }), /案由/);
+  assert.match(intakeCaseError({ caseName: '合成案', category: 'criminal', causeOfAction: '诈骗罪', stage: '侦查', opponentNames: '' }), /被告人/);
+  assert.match(intakeCaseError({ caseName: '合成案', category: 'civil', causeOfAction: '服务合同纠纷', stage: '', opponentNames: '乙' }), /不再默认一审/);
+  const documentBase = {
+    clientNames: '甲', opponentNames: '乙', causeOfAction: '服务合同纠纷', stage: '一审',
+    lawyerCount: 1, counselStart: '', counselEnd: '', counselTerm: ''
+  };
+  assert.match(intakeDocumentError({ ...documentBase, category: 'civil', partyType: '' }), /主体类型/);
+  assert.equal(intakeDocumentError({ ...documentBase, category: 'civil', partyType: 'individual' }), '');
+  assert.match(intakeDocumentError({ ...documentBase, category: 'retainer', partyType: '' }), /起止日期和顾问期限/);
+  assert.equal(intakeFeeError({ feeMode: 'fixed', feeAmount: '80000', upfrontFee: '', riskRate: '' }), '');
+  assert.match(intakeFeeError({ feeMode: 'fixed', feeAmount: '0', upfrontFee: '', riskRate: '' }), /大于 0/);
+  assert.match(intakeFeeError({ feeMode: 'risk', feeAmount: '', upfrontFee: '', riskRate: '5' }), /前期金额/);
+});
+
+const observedParties: IntakeObservedParties = {
+  allMatched: true, clientMatch: '', clientReference: '官方客户档案 C-1',
+  allocationReview: '无另行分配', sourceOriginator: '真实回读开拓人',
+  parties: [
+    { role: 'client', name: '合成甲', officialId: 'C-1', matchEvidence: '官方唯一精确匹配' },
+    { role: 'opponent', name: '合成乙', officialId: 'O-1', matchEvidence: '官方对方档案回读' }
+  ]
+};
+
+test('open-form 逐人回读写入并恢复草稿，最终摘要缺任一真实回读都阻断', () => {
+  const defaults = observedPartyDefaults(observedParties);
+  assert.equal(defaults.clientMatch, 'matched');
+  assert.equal(defaults.allocationReview, '无另行分配');
+  assert.equal(defaults.sourceOriginator, '真实回读开拓人');
+  assert.equal(observedPartyDefaults({ ...observedParties, allMatched: false }).clientMatch, '');
+  assert.equal(observedPartyDefaults({ ...observedParties, allocationReview: '合办人员：合成丙' }).allocationReview, '');
+
+  const attached = attachPartyMatches([{ name: '合成甲', aliases: [] }], [{ name: '合成乙', aliases: [] }], observedParties.parties);
+  assert.equal(attached.clients[0].officialId, 'C-1');
+  assert.equal(attached.opponents[0].matchEvidence, '官方对方档案回读');
+  const draft = makeFilingDraft({ ...syntheticInput(), clients: attached.clients, opponents: attached.opponents });
+  assert.deepEqual(restorePartyMatches(draft), observedParties.parties);
+
+  const facts = { message: '真实表单原文', routeSummary: '审批链：合成审批人', observedParties };
+  const summary = buildFinalFormSummary(facts);
+  assert.match(summary, /真实表单原文/);
+  assert.match(summary, /C-1/);
+  assert.match(summary, /审批链：合成审批人/);
+  assert.equal(buildFinalFormSummary({ ...facts, routeSummary: '' }), '');
+  assert.equal(buildFinalFormSummary({ ...facts, observedParties: { ...observedParties, allMatched: false } }), '');
+  assert.equal(buildFinalFormSummary({ ...facts, message: '' }), '');
+});
+
+test('法援禁用依据只能来自真实提示，禁用不映射成非法援', () => {
+  const evidence = legalAidEvidenceFromOpenForm({ message: '官方提示：请先选择公益项目', disabledFields: ['是否法援'] });
+  assert.match(evidence, /官方提示：请先选择公益项目/);
+  assert.equal(legalAidEvidenceFromOpenForm({ message: '普通表单说明', disabledFields: [] }), '');
 });

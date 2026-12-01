@@ -8,6 +8,7 @@ import { confirmRoute, KINGLEX_ORIGIN, latestFiling } from './kinglexService.js'
 type PlaywrightCore = typeof import('playwright-core');
 type Page = import('playwright-core').Page;
 type FrameLocator = import('playwright-core').FrameLocator;
+type Locator = import('playwright-core').Locator;
 type BrowserContext = import('playwright-core').BrowserContext;
 let playwrightModule: PlaywrightCore | null = null;
 
@@ -30,9 +31,10 @@ interface SessionHolder {
   operation: Promise<unknown>;
   connectedBrowser: import('playwright-core').Browser | null;
   dialogMessage: string;
+  currentEmpId: string;
 }
 
-const session: SessionHolder = { context: null, page: null, launching: null, operation: Promise.resolve(), connectedBrowser: null, dialogMessage: '' };
+const session: SessionHolder = { context: null, page: null, launching: null, operation: Promise.resolve(), connectedBrowser: null, dialogMessage: '', currentEmpId: '' };
 const guardedPages = new WeakSet<Page>();
 
 /** 同一 Chrome 被多个 CDP 客户端连接时，提示框可能被另一方先行关闭；不能让竞态拖垮工作台。 */
@@ -96,9 +98,10 @@ export function sessionIdentity(data: { user?: { empName?: string; company?: { c
 async function checkLogin(page: Page): Promise<KinglexSessionStatus> {
   await trustedPage(page);
   const userData = await inPageFetch(page, '/v3/api/account/getUserData', {});
-  if (userData.code !== 0) return { browserOpen: true, loggedIn: false, homeUrl: page.url(), message: '登录态无效，请重新登录' };
+  if (userData.code !== 0) { session.currentEmpId = ''; return { browserOpen: true, loggedIn: false, homeUrl: page.url(), message: '登录态无效，请重新登录' }; }
   const { empName, companyName } = sessionIdentity(userData.data as Parameters<typeof sessionIdentity>[0]);
-  if (companyName !== LAW_FIRM_NAME) return { browserOpen: true, loggedIn: false, homeUrl: page.url(), message: '当前登录机构与律师事务所不一致，已禁止写入' };
+  if (companyName !== LAW_FIRM_NAME) { session.currentEmpId = ''; return { browserOpen: true, loggedIn: false, homeUrl: page.url(), message: '当前登录机构与律师事务所不一致，已禁止写入' }; }
+  session.currentEmpId = String((userData.data as { user?: { empId?: unknown } } | undefined)?.user?.empId || '').trim();
   return { browserOpen: true, loggedIn: true, empName, companyName, homeUrl: page.url() };
 }
 
@@ -224,7 +227,7 @@ export async function closeSession(): Promise<void> {
   } else if (session.context) {
     await session.context.close().catch(() => undefined);
   }
-  session.context = null; session.page = null; session.connectedBrowser = null;
+  session.context = null; session.page = null; session.connectedBrowser = null; session.currentEmpId = '';
 }
 
 async function serialized<T>(action: (page: Page) => Promise<T>): Promise<T> {
@@ -318,6 +321,17 @@ async function selectYesNo(frame: FrameLocator, label: string, value: boolean, f
   await selectCaseOption(frame, label, value ? '是' : falseLabel, fieldName);
 }
 
+export type LegalAidBrowserAction = { action: 'record_disabled' } | { action: 'select'; value: boolean };
+
+export function legalAidBrowserAction(value: boolean | 'disabled_verified', disabledEvidence: string, pageDisabled: boolean): LegalAidBrowserAction {
+  if (pageDisabled) {
+    if (value === true || !disabledEvidence.trim()) throw new Error('法援当前禁用，请先在准备单记录真实页面依据；禁用不等于非法援，不能默认选择“否”');
+    return { action: 'record_disabled' };
+  }
+  if (value === 'disabled_verified') throw new Error('准备单记录法援禁用，但当前页面并未确认禁用；请人工重新核对，不自动改为“否”');
+  return { action: 'select', value };
+}
+
 async function selectProxySide(frame: FrameLocator, position: unknown): Promise<void> {
   const label = String(position || '');
   const input = frame.locator('input[name="proxyType"]');
@@ -345,16 +359,101 @@ async function hiddenValue(frame: FrameLocator, name: string): Promise<string> {
   return (await input.inputValue()).trim();
 }
 
-async function readSinglePerson(frame: FrameLocator, triggerId: string, idName: string, textName: string, empName: string): Promise<{ empId: string; name: string }> {
+async function readSinglePerson(frame: FrameLocator, triggerId: string, idName: string, textName: string, empName: string, expectedEmpId?: string): Promise<{ empId: string; name: string }> {
   const empId = await hiddenValue(frame, idName);
   const name = await hiddenValue(frame, textName);
-  if (!empId || name !== empName) throw new Error(`“${textName}”未由团队选择自动回读为当前账号，已停止，不默认其他人员`);
+  if (!empId || name !== empName || (expectedEmpId && empId !== expectedEmpId)) throw new Error(`“${textName}”未由团队选择自动回读为当前账号，已停止，不默认其他人员`);
   const selected = frame.locator(`#${triggerId} .lawyer_empName_selected_input`).filter({ visible: true });
   const selectedText = await selected.count() === 1 ? (await selected.innerText()).replace(/\s+/g, '').replace(/[x×]$/i, '') : '';
   if (await selected.count() !== 1 || await selected.getAttribute('data-value') !== empId || selectedText !== empName) {
     throw new Error(`“${textName}”的可见选择与隐藏 empId 不一致`);
   }
   return { empId, name };
+}
+
+interface CurrentAccountPersonSpec {
+  triggerId: string;
+  idName: string;
+  textName: string;
+  label: string;
+}
+
+async function closeCurrentPersonPopup(frame: FrameLocator): Promise<void> {
+  const search = frame.locator('input[placeholder="请输入律师姓名搜索"]').filter({ visible: true });
+  if (await search.count() === 0) return;
+  if (await search.count() !== 1) throw new Error('人员搜索弹层不唯一，请人工关闭，未继续填写');
+  const popup = search.locator('xpath=ancestor::div[contains(@class,"widget_select_warp_module_")][1]');
+  const directClose = frame.locator('div.widget_select_warp_head_btn').filter({ visible: true });
+  // 2026-12-01 实测：按“关闭”文本可能点中外层容器；人员选中后关闭按钮也可能晚一拍出现。
+  await frame.locator('div.widget_select_warp_head_btn').first().waitFor({ state: 'visible', timeout: 3000 }).catch(() => undefined);
+  const close = await directClose.count() === 1 ? directClose : popup.getByText(/^(取消|关闭)$/).filter({ visible: true });
+  if (await close.count() !== 1) throw new Error('人员弹层没有唯一取消/关闭入口，请人工关闭');
+  await close.click();
+  // 仅对无业务副作用的关闭控件补一次 DOM click；官方页面偶发不响应首次点击。
+  await search.waitFor({ state: 'hidden', timeout: 800 }).catch(() => undefined);
+  if (await search.isVisible()) {
+    const currentClose = frame.locator('div.widget_select_warp_head_btn').filter({ visible: true });
+    if (await currentClose.count() === 1) await currentClose.evaluate((element) => {
+      if (element instanceof HTMLElement) element.click();
+      else element.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+  }
+  await search.waitFor({ state: 'hidden', timeout: 5000 });
+}
+
+export function uniqueCurrentAccountCandidateIndex(candidates: Array<{ empId: string; name: string }>, empName: string, currentEmpId: string): number {
+  const idMatches = candidates.flatMap((candidate, index) => candidate.empId === currentEmpId ? [{ candidate, index }] : []);
+  if (idMatches.length !== 1 || idMatches[0].candidate.name !== empName) {
+    throw new Error(`当前账号人员唯一匹配数为 ${idMatches.length}，未默认本人`);
+  }
+  return idMatches[0].index;
+}
+
+/** 当前账号人员唯一选择/回读；已有他人时不覆盖，同名或同 ID 多项时不猜。 */
+async function selectCurrentAccountPerson(frame: FrameLocator, spec: CurrentAccountPersonSpec, empName: string, currentEmpId: string): Promise<{ empId: string; name: string }> {
+  const unresolved = { empId: '', name: '' };
+  if (!empName || !currentEmpId) throw new Error(`${spec.label}需要当前账号姓名和 empId 的唯一会话回读，不能默认本人`);
+  const existingId = await hiddenValue(frame, spec.idName);
+  const existingName = await hiddenValue(frame, spec.textName);
+  if (existingId || existingName) {
+    if (existingId !== currentEmpId || existingName !== empName) throw new Error(`${spec.label}已有其他人员或回读不一致，未覆盖，请人工核对`);
+    return readSinglePerson(frame, spec.triggerId, spec.idName, spec.textName, empName, currentEmpId);
+  }
+  const trigger = frame.locator(`#${spec.triggerId}`).filter({ visible: true });
+  if (await trigger.count() !== 1) return unresolved;
+  try { await trigger.click(); } catch { return unresolved; }
+  const search = frame.locator('input[placeholder="请输入律师姓名搜索"]').filter({ visible: true });
+  try { await search.waitFor({ state: 'visible', timeout: 10000 }); } catch { return unresolved; }
+  if (await search.count() !== 1) return unresolved;
+  try {
+    if (await search.getAttribute('readonly') !== null) await search.click();
+    await search.fill(empName);
+  } catch { return unresolved; }
+  const resultScope = search.locator('xpath=ancestor::div[contains(@class,"widget_select_warp_module_search_div")][1]');
+  const results = resultScope.locator('li[data-id]').filter({ visible: true });
+  try { await results.first().waitFor({ state: 'visible', timeout: 10000 }); } catch { return unresolved; }
+  const candidates: Array<{ empId: string; name: string }> = await results.evaluateAll((elements, expectedName) =>
+    elements.map((element) => ({
+      empId: (element.getAttribute('data-id') || '').trim(),
+      name: Array.from(element.querySelectorAll('*')).some((child) => (child.textContent || '').trim() === expectedName) ? expectedName : ''
+    })), empName);
+  let matchedIndex: number;
+  try { matchedIndex = uniqueCurrentAccountCandidateIndex(candidates, empName, currentEmpId); }
+  catch { return unresolved; }
+  await results.nth(matchedIndex).click();
+  const selected = await readSinglePerson(frame, spec.triggerId, spec.idName, spec.textName, empName, currentEmpId);
+  await closeCurrentPersonPopup(frame);
+  return selected;
+}
+
+async function hasUndertakeLawyers(frame: FrameLocator): Promise<boolean> {
+  const selected = frame.locator('#undertakeLawyer_div .lawyer_empName_selected_input').filter({ visible: true });
+  if (await selected.count() > 0) return true;
+  const fields = frame.locator('input[name="undertakeLawyer"], input[name="undertakeLawyerEmpId"], input[name="undertakeLawyerEmpIds"], input[name="undertakeLawyerIds"]');
+  for (let index = 0; index < await fields.count(); index++) {
+    if ((await fields.nth(index).inputValue()).trim()) return true;
+  }
+  return false;
 }
 
 async function selectCurrentAccountTeam(frame: FrameLocator, empName: string, draft: FilingDraft): Promise<KinglexObservedDefaults> {
@@ -385,8 +484,8 @@ async function selectCurrentAccountTeam(frame: FrameLocator, empName: string, dr
     if (!managerEmpId || !expectedTeamId || teamId !== expectedTeamId) throw new Error('团队选择后 teamId/管理人 empId 回读不一致');
   }
   if (!teamId || teamName !== empName) throw new Error('已有团队与当前账号不一致或缺少 teamId，未覆盖，请人工核对');
-  const businessSupervisor = await readSinglePerson(frame, 'chargeRersonEmpid_div', 'chargeRersonEmpid', 'chargeRerson', empName);
-  const leadLawyer = await readSinglePerson(frame, 'undertaHostkeEmpId_div', 'undertaHostkeEmpId', 'undertaHostkeEmpName', empName);
+  const businessSupervisor = await readSinglePerson(frame, 'chargeRersonEmpid_div', 'chargeRersonEmpid', 'chargeRerson', empName, session.currentEmpId || undefined);
+  const leadLawyer = await readSinglePerson(frame, 'undertaHostkeEmpId_div', 'undertaHostkeEmpId', 'undertaHostkeEmpName', empName, session.currentEmpId || undefined);
   if (businessSupervisor.empId !== leadLawyer.empId || (managerEmpId && managerEmpId !== businessSupervisor.empId)) {
     throw new Error('团队管理人、业务主管与主办律师的 empId 不一致，停止后续操作');
   }
@@ -394,6 +493,47 @@ async function selectCurrentAccountTeam(frame: FrameLocator, empName: string, dr
     if (before && before !== actual) throw new Error(`准备单${label}“${before}”与真实页面回读“${actual}”不一致，未覆盖`);
   }
   return { team: { teamId, teamName, displayLabel: `${empName}律师团队` }, businessSupervisor, leadLawyer };
+}
+
+interface ObservedFilingRoles {
+  sourceOriginator: { empId: string; name: string };
+  gainClue: { empId: string; name: string };
+  hasCoCounsel: boolean;
+  unresolvedRoles: string[];
+  allocationReview?: string;
+}
+
+export function factualAllocationReview(defaults: KinglexObservedDefaults, sourceOriginator: { empId: string; name: string }, gainClue: { empId: string; name: string }, hasCoCounsel: boolean): string | undefined {
+  if (hasCoCounsel) return undefined;
+  return [
+    `官方表单事实回读：团队=${defaults.team.displayLabel}(teamId=${defaults.team.teamId})`,
+    `业务主管=${defaults.businessSupervisor.name}(empId=${defaults.businessSupervisor.empId})`,
+    `主办律师=${defaults.leadLawyer.name}(empId=${defaults.leadLawyer.empId})`,
+    `案源开拓人=${sourceOriginator.name}(empId=${sourceOriginator.empId})`,
+    `线索获取人=${gainClue.name}(empId=${gainClue.empId})`,
+    '未见已选合办人员；未自动填写或推定分配比例'
+  ].join('；');
+}
+
+async function observeCurrentAccountFilingRoles(frame: FrameLocator, empName: string, draft: FilingDraft, defaults: KinglexObservedDefaults): Promise<ObservedFilingRoles> {
+  const sourceOriginator = await selectCurrentAccountPerson(frame, {
+    triggerId: 'sourceEmpId_div', idName: 'sourceEmpId', textName: 'sourceEmpName', label: '案源开拓人'
+  }, empName, session.currentEmpId);
+  const gainClue = await selectCurrentAccountPerson(frame, {
+    triggerId: 'gainClueEmpId_div', idName: 'gainClueEmpId', textName: 'gainClueEmpName', label: '线索获取人'
+  }, empName, session.currentEmpId);
+  const unresolvedRoles: string[] = [];
+  if (!sourceOriginator.empId) unresolvedRoles.push('案源开拓人');
+  if (!gainClue.empId) unresolvedRoles.push('线索获取人');
+  if (draft.sourceOriginator && sourceOriginator.empId && draft.sourceOriginator !== sourceOriginator.name) {
+    throw new Error(`准备单案源开拓人“${draft.sourceOriginator}”与当前账号唯一回读“${sourceOriginator.name}”不一致，未覆盖`);
+  }
+  // undertakeLawyer 只观察是否已有合办；绝不打开选择器或把当前账号填成合办人员。
+  const hasCoCounsel = await hasUndertakeLawyers(frame);
+  const allocationReview = sourceOriginator.empId && gainClue.empId
+    ? factualAllocationReview(defaults, sourceOriginator, gainClue, hasCoCounsel)
+    : undefined;
+  return { sourceOriginator, gainClue, hasCoCounsel, unresolvedRoles, allocationReview };
 }
 
 async function selectRiskFee(frame: FrameLocator, draft: FilingDraft): Promise<void> {
@@ -421,24 +561,48 @@ async function selectRiskFee(frame: FrameLocator, draft: FilingDraft): Promise<v
 }
 
 export function uniqueApproverMatch<T extends FilingApprover>(candidates: T[], expected: FilingApprover): T {
-  const matches = candidates.filter((candidate) => candidate.name === expected.name && candidate.role === expected.role && candidate.empId.trim());
-  if (matches.length !== 1) throw new Error(`审批人“${expected.name}（${expected.role}）”的唯一匹配数为 ${matches.length}；已停止后续线上动作`);
-  return matches[0];
+  const roleMatches = candidates.filter((candidate) => candidate.name === expected.name && candidate.role === expected.role);
+  if (roleMatches.length !== 1) throw new Error(`审批人“${expected.name}（${expected.role}）”的唯一匹配数为 ${roleMatches.length}；已停止后续线上动作`);
+  const sameName = candidates.filter((candidate) => candidate.name === expected.name);
+  if (sameName.length !== 1) throw new Error(`审批人“${expected.name}”存在同名不同角色或重复候选，已停止后续线上动作`);
+  if (!roleMatches[0].empId.trim()) throw new Error(`审批人“${expected.name}（${expected.role}）”未回读 empId；已停止后续线上动作`);
+  return roleMatches[0];
+}
+
+function exactDelimitedTextIncludes(content: string, expected: string): boolean {
+  const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[\\s,，、;；→=>])${escaped}(?=$|[\\s,，、;；→=>（(【\\[])`).test(content);
 }
 
 export function observedRouteSummary(flow: string, approvalText: string, approver: FilingApprover): string {
   const normalizedFlow = flow.replace(/\s+/g, ' ').trim();
   const normalizedApprovers = approvalText.replace(/\s+/g, ' ').trim();
   if (!normalizedFlow || !normalizedApprovers || !approver.empId) throw new Error('真实审批流程、审批人和 empId 均须回读');
-  if (/(^|\s)\+\d+($|\s)/.test(normalizedApprovers)) throw new Error('审批人仍有“+N”折叠项，请展开完整审批链后再试');
-  if (!normalizedApprovers.includes(approver.name)) throw new Error('真实审批链未显示已回读的默认审批人');
+  if (/[+＋]\s*\d+/.test(normalizedApprovers)) throw new Error('审批人仍有“+N”折叠项，请展开完整审批链后再试');
+  if (!exactDelimitedTextIncludes(normalizedApprovers, approver.name)) throw new Error('真实审批链未显示独立姓名项形式的默认审批人');
   return `审批流程：${normalizedFlow}；审批人：${normalizedApprovers}；默认审批人已核对：${approver.name}（${approver.role}，empId=${approver.empId}）`;
 }
 
-async function confirmObservedApprovalRoute(currentPage: Page, progress: KinglexFilingProgress): Promise<{ routeSummary: string; approver: FilingApprover }> {
-  const projectId = progress.ids.project || '';
+export interface ApprovalRouteDependencies {
+  readLatest: (caseId: string) => Promise<KinglexFilingProgress | null>;
+  writeConfirmedRoute: (caseId: string, summary: string, approver: FilingApprover) => Promise<unknown>;
+}
+
+const defaultApprovalRouteDependencies: ApprovalRouteDependencies = {
+  readLatest: latestFiling,
+  writeConfirmedRoute: async (caseId, summary, approver) => confirmRoute(caseId, summary, approver)
+};
+
+async function assertApprovalFingerprint(progress: KinglexFilingProgress, dependencies: ApprovalRouteDependencies): Promise<void> {
+  const latest = await dependencies.readLatest(progress.caseId);
+  if (!latest || latest.fingerprint !== progress.fingerprint || latest.ids.project !== progress.ids.project || latest.nextStep !== 'submit_case') {
+    throw new Error('准备单指纹或项目状态已变化，已停止把旧审批页面写入新准备单');
+  }
+}
+
+async function approvalPage(currentPage: Page, projectId: string): Promise<Page> {
   if (!projectId) throw new Error('缺少已保存项目编号，不能核对审批链');
-  const pages = (session.context?.pages() || [currentPage]).filter((page) => {
+  const pages = (currentPage.context()?.pages() || session.context?.pages() || [currentPage]).filter((page) => {
     try {
       assertTrustedKinglexUrl(page.url());
       const url = new URL(page.url());
@@ -446,45 +610,144 @@ async function confirmObservedApprovalRoute(currentPage: Page, progress: Kinglex
     } catch { return false; }
   });
   if (pages.length !== 1) throw new Error('请在托管浏览器打开且仅打开本案的申请立案页面；未导航或新建其他项目');
-  const page = pages[0];
-  await trustedPage(page);
+  await trustedPage(pages[0]);
+  return pages[0];
+}
+
+interface ApprovalPageParts {
+  flowInput: Locator;
+  approvalRow: Locator;
+  options: Locator;
+}
+
+async function approvalPageParts(page: Page, requireVisibleOptions = true): Promise<ApprovalPageParts> {
   const flowInput = page.locator('input[placeholder="选择相关流程"]').filter({ visible: true });
   const approvalLabel = page.getByText('审批人', { exact: true }).filter({ visible: true });
   if (await flowInput.count() !== 1 || await approvalLabel.count() !== 1) throw new Error('当前页面未显示唯一的审批流程与审批人，已停止');
   const approvalRow = approvalLabel.locator('xpath=ancestor::div[contains(@class,"k-apply-cell")][1]');
   if (await approvalRow.count() !== 1 || await approvalRow.locator('.approval-tags').filter({ visible: true }).count() !== 1) throw new Error('审批人区域不唯一，已停止');
-  const options = page.locator('li[data-id], li[data-emp-id], li[data-empid], [role="option"][data-id], [role="option"][data-emp-id]').filter({ visible: true });
-  const candidates: Array<FilingApprover & { index: number }> = [];
+  const linkedTrigger = approvalRow.locator('[role="combobox"][aria-controls][aria-expanded], button[aria-controls][aria-expanded], input[aria-controls][aria-expanded]').filter({ visible: true });
+  if (await linkedTrigger.count() === 1) {
+    const controls = (await linkedTrigger.getAttribute('aria-controls') || '').trim();
+    if (!/^[A-Za-z][A-Za-z0-9_.:-]*$/.test(controls)) throw new Error('审批人选择器关联ID不明确，请人工展开并核对');
+    const linked = page.locator(`[id="${controls}"]`).filter({ visible: true });
+    if (await linked.count() === 1) return { flowInput, approvalRow, options: linked };
+    if (!requireVisibleOptions) return { flowInput, approvalRow, options: linked };
+  }
+  const localOptions = approvalRow.locator('[data-approval-options], .approval-options, .approver-options').filter({ visible: true });
+  if (await localOptions.count() === 1) return { flowInput, approvalRow, options: localOptions };
+  throw new Error('请在当前申请页人工展开默认审批人选择器；未识别到可安全自动展开且唯一关联的审批控件');
+}
+
+/** 只在 ARIA 明确关联唯一候选容器时自动展开；其余情况交给人工，不点击全页猜测按钮。 */
+async function expandApprovalOptionsSafely(page: Page): Promise<void> {
+  try {
+    await approvalPageParts(page);
+    return;
+  } catch {
+    const approvalLabel = page.getByText('审批人', { exact: true }).filter({ visible: true });
+    if (await approvalLabel.count() !== 1) throw new Error('当前页面未显示唯一审批人区域，请人工核对');
+    const approvalRow = approvalLabel.locator('xpath=ancestor::div[contains(@class,"k-apply-cell")][1]');
+    const trigger = approvalRow.locator('[role="combobox"][aria-controls][aria-expanded], button[aria-controls][aria-expanded], input[aria-controls][aria-expanded]').filter({ visible: true });
+    if (await trigger.count() !== 1) throw new Error('请人工展开默认审批人选择器；没有可安全自动展开的唯一审批控件');
+    if (await trigger.getAttribute('aria-disabled') === 'true' || await trigger.isDisabled()) throw new Error('默认审批人选择器当前禁用，请人工核对');
+    if (await trigger.getAttribute('aria-expanded') !== 'false') throw new Error('默认审批人选择器展开状态不明确，请人工展开');
+    await trigger.click();
+    if (await trigger.getAttribute('aria-expanded') !== 'true') throw new Error('审批人选择器点击后未确认展开，请人工处理');
+    await approvalPageParts(page);
+  }
+}
+
+async function structuredCandidateText(option: Locator, attributes: string[], childSelector: string): Promise<string> {
+  for (const attribute of attributes) {
+    const value = (await option.getAttribute(attribute) || '').trim();
+    if (value) return value;
+  }
+  const child = option.locator(childSelector).filter({ visible: true });
+  if (await child.count() === 1) return (await child.innerText()).replace(/\s+/g, ' ').trim();
+  return '';
+}
+
+interface ApprovalCandidateWithIndex extends FilingApprover { index: number }
+export interface ObservedApprovalRoute {
+  flow: string;
+  approvalText: string;
+  approver: FilingApprover;
+  candidateIndex: number;
+  candidates: ApprovalCandidateWithIndex[];
+}
+interface ApprovalObservation extends ObservedApprovalRoute {
+  parts: ApprovalPageParts;
+}
+
+async function readApprovalObservation(page: Page, expected: FilingApprover): Promise<ApprovalObservation> {
+  const parts = await approvalPageParts(page);
+  const options = parts.options.locator('li[data-id], li[data-emp-id], li[data-empid], [role="option"][data-id], [role="option"][data-emp-id], [role="option"][data-empid]').filter({ visible: true });
+  const candidates: ApprovalCandidateWithIndex[] = [];
   for (let index = 0; index < await options.count(); index++) {
     const option = options.nth(index);
-    const content = (await option.innerText()).replace(/\s+/g, ' ').trim();
-    const name = (await option.getAttribute('data-name') || await option.getAttribute('data-empname') || '').trim() || (content.includes(progress.draft!.approver.name) ? progress.draft!.approver.name : '');
-    const role = (await option.getAttribute('data-role') || await option.getAttribute('data-role-name') || '').trim() || (content.includes(progress.draft!.approver.role) ? progress.draft!.approver.role : '');
+    // 姓名和角色只接受明确 data 属性或专属子元素；绝不用“整段文本包含”推定。
+    const name = await structuredCandidateText(option, ['data-approver-name', 'data-name', 'data-empname', 'data-emp-name'], '[data-approver-name], [data-emp-name], .approver-name');
+    const role = await structuredCandidateText(option, ['data-approver-role', 'data-role', 'data-role-name'], '[data-approver-role], [data-role-name], .approver-role');
     const empId = (await option.getAttribute('data-emp-id') || await option.getAttribute('data-empid') || await option.getAttribute('data-id') || '').trim();
-    if (name && role && empId) candidates.push({ name, role, empId, index });
+    candidates.push({ name, role, empId, index });
   }
-  let matched: FilingApprover & { index: number };
-  try { matched = uniqueApproverMatch(candidates, progress.draft!.approver); }
-  catch { throw new Error(`请在当前申请页展开审批人选择器，并确保“${progress.draft!.approver.name}（${progress.draft!.approver.role}）”只有一项；未执行提交`); }
-  await options.nth(matched.index).click();
-  const hidden = approvalRow.locator('input[type="hidden"]');
+  const matched = uniqueApproverMatch(candidates, expected);
+  const approvalText = (await parts.approvalRow.locator('.approval-tags').filter({ visible: true }).innerText()).replace(/\s+/g, ' ').trim();
+  if (/[+＋]\s*\d+/.test(approvalText)) throw new Error('审批链仍有“+N”折叠项，请人工展开完整审批链后再观察');
+  const flow = (await parts.flowInput.inputValue()).replace(/\s+/g, ' ').trim();
+  if (!flow) throw new Error('真实审批流程为空，已停止');
+  return {
+    flow, approvalText, candidates, candidateIndex: matched.index,
+    approver: { name: matched.name, role: matched.role, empId: matched.empId }, parts
+  };
+}
+
+/** 纯观察：不展开、不点击候选人、不写本地台账。开始与结束均校验准备单指纹。 */
+async function observeApprovalRouteInternal(currentPage: Page, progress: KinglexFilingProgress, dependencies: ApprovalRouteDependencies): Promise<ApprovalObservation> {
+  await assertApprovalFingerprint(progress, dependencies);
+  const page = await approvalPage(currentPage, progress.ids.project || '');
+  const observed = await readApprovalObservation(page, progress.draft!.approver);
+  await assertApprovalFingerprint(progress, dependencies);
+  return observed;
+}
+
+export async function observeApprovalRoute(currentPage: Page, progress: KinglexFilingProgress, dependencies: ApprovalRouteDependencies = defaultApprovalRouteDependencies): Promise<ObservedApprovalRoute> {
+  const { parts: _parts, ...observed } = await observeApprovalRouteInternal(currentPage, progress, dependencies);
+  return observed;
+}
+
+/** 选择并确认才会点击候选人、回读 empId 并写台账；confirm 前再次校验同一指纹。 */
+export async function selectAndConfirmApprovalRoute(currentPage: Page, progress: KinglexFilingProgress, dependencies: ApprovalRouteDependencies = defaultApprovalRouteDependencies): Promise<{ routeSummary: string; approver: FilingApprover }> {
+  await assertApprovalFingerprint(progress, dependencies);
+  const page = await approvalPage(currentPage, progress.ids.project || '');
+  await expandApprovalOptionsSafely(page);
+  const observed = await observeApprovalRouteInternal(currentPage, progress, dependencies);
+  await assertApprovalFingerprint(progress, dependencies);
+  const current = await readApprovalObservation(page, progress.draft!.approver);
+  if (JSON.stringify(current.candidates) !== JSON.stringify(observed.candidates) || current.candidateIndex !== observed.candidateIndex) {
+    throw new Error('审批候选在观察后发生变化，未点击或登记，请重新观察');
+  }
+  await current.parts.options.locator('li[data-id], li[data-emp-id], li[data-empid], [role="option"][data-id], [role="option"][data-emp-id], [role="option"][data-empid]').filter({ visible: true }).nth(observed.candidateIndex).click();
+  const hidden = current.parts.approvalRow.locator('input[type="hidden"]');
   let hiddenReadback = false;
   for (let index = 0; index < await hidden.count(); index++) {
     const value = (await hidden.nth(index).inputValue()).trim();
-    if (value.split(/[,，;；]/).map((item) => item.trim()).includes(matched.empId)) hiddenReadback = true;
+    if (value.split(/[,，;；]/).map((item) => item.trim()).includes(observed.approver.empId)) hiddenReadback = true;
   }
-  const selectedTags = approvalRow.locator('[data-id], [data-emp-id], [data-empid], [data-value]').filter({ visible: true });
+  const selectedTags = current.parts.approvalRow.locator('.approval-tags [data-id], .approval-tags [data-emp-id], .approval-tags [data-empid], .approval-tags [data-value]').filter({ visible: true });
   let tagReadback = false;
   for (let index = 0; index < await selectedTags.count(); index++) {
     const tag = selectedTags.nth(index);
     const id = (await tag.getAttribute('data-emp-id') || await tag.getAttribute('data-empid') || await tag.getAttribute('data-id') || await tag.getAttribute('data-value') || '').trim();
-    if (id === matched.empId && (await tag.innerText()).includes(matched.name)) tagReadback = true;
+    const tagName = await structuredCandidateText(tag, ['data-approver-name', 'data-name', 'data-empname'], '[data-approver-name], [data-emp-name], .approver-name');
+    if (id === observed.approver.empId && tagName === observed.approver.name) tagReadback = true;
   }
-  if (!hiddenReadback && !tagReadback) throw new Error('审批人点击后未从隐藏字段或已选标签回读 empId，已停止后续线上动作');
-  const approver = { name: matched.name, role: matched.role, empId: matched.empId };
-  const routeSummary = observedRouteSummary(await flowInput.inputValue(), await approvalRow.locator('.approval-tags').filter({ visible: true }).innerText(), approver);
-  await confirmRoute(progress.caseId, routeSummary, approver);
-  return { routeSummary, approver };
+  if (!hiddenReadback && !tagReadback) throw new Error('审批人点击后未从隐藏字段或结构化已选标签回读 empId，已停止后续线上动作');
+  const routeSummary = observedRouteSummary(await current.parts.flowInput.inputValue(), await current.parts.approvalRow.locator('.approval-tags').filter({ visible: true }).innerText(), observed.approver);
+  await assertApprovalFingerprint(progress, dependencies);
+  await dependencies.writeConfirmedRoute(progress.caseId, routeSummary, observed.approver);
+  return { routeSummary, approver: observed.approver };
 }
 
 async function closePartyPopups(frame: FrameLocator): Promise<void> {
@@ -497,13 +760,181 @@ async function closePartyPopups(frame: FrameLocator): Promise<void> {
   }
 }
 
+interface PartySelection {
+  names: string[];
+  ids: string[];
+}
+
+function splitPartyValues(value: string): string[] {
+  return value.split(/[,，;；、]/).map((item) => item.trim()).filter(Boolean);
+}
+
+async function readPartySelection(frame: FrameLocator, nameField: string, idField: string): Promise<PartySelection> {
+  const names = splitPartyValues(await frame.locator(`input[name="${nameField}"]`).inputValue());
+  const ids = splitPartyValues(await frame.locator(`input[name="${idField}"]`).inputValue());
+  if (new Set(names).size !== names.length) throw new Error(`${nameField} 存在重复姓名，无法逐人对应官方 ID`);
+  if (names.length !== ids.length) {
+    if (!names.length && !ids.length) return { names, ids };
+    throw new Error(`${nameField} 与 ${idField} 数量不一致，不能猜测当事人和官方 ID 的对应关系`);
+  }
+  return { names, ids };
+}
+
+function assertExpectedExistingParties(selection: PartySelection, expectedNames: string[], label: string): void {
+  if (new Set(expectedNames).size !== expectedNames.length) throw new Error(`准备单${label}存在重复姓名，不能自动区分同名人员`);
+  const unexpected = selection.names.filter((name) => !expectedNames.includes(name));
+  if (unexpected.length) throw new Error(`官方表单已有不同的${label}“${unexpected.join('、')}”，未覆盖或自动新增`);
+}
+
+async function closeMatchedPartyPopup(frame: FrameLocator, closeClass: string): Promise<void> {
+  const close = frame.locator(`i.${closeClass}`).filter({ visible: true });
+  if (await close.count() !== 1) throw new Error('当事人检索完成后没有唯一关闭入口，请人工关闭弹层');
+  await close.click();
+}
+
+interface PartyDomSpec {
+  role: 'client' | 'opponent';
+  label: string;
+  triggerSelector: string;
+  queryName: string;
+  searchName: string;
+  closeClass: string;
+  nameField: string;
+  idField: string;
+}
+
+async function matchOneOfficialParty(page: Page, frame: FrameLocator, spec: PartyDomSpec, name: string, before: PartySelection): Promise<KinglexObservedParty> {
+  const trigger = frame.locator(spec.triggerSelector).filter({ visible: true });
+  if (await trigger.count() !== 1) throw new Error(`${spec.label}“${name}”的官方检索入口不唯一`);
+  await trigger.click();
+  const query = frame.locator(`input[name="${spec.queryName}"]`).filter({ visible: true });
+  await query.waitFor({ state: 'visible', timeout: 10000 });
+  if (await query.count() !== 1) throw new Error(`${spec.label}“${name}”的检索框不唯一`);
+  await query.fill(name);
+  const search = frame.locator(`input[name="${spec.searchName}"]`).filter({ visible: true });
+  if (await search.count() !== 1) throw new Error(`${spec.label}“${name}”的检索按钮不唯一`);
+  // 只观察本次真实点击的响应以确定结果已加载；不保存、不重放请求体，也不读取 Cookie。
+  const responsePromise = page.waitForResponse((response) => {
+    if (response.request().method() !== 'POST') return false;
+    let body = response.request().postData() || '';
+    try { body = decodeURIComponent(body.replace(/\+/g, ' ')); } catch { /* 保留编码用于精确匹配 */ }
+    return body.includes(name);
+  }, { timeout: 20000 });
+  await search.click();
+  const response = await responsePromise;
+  if (!response.ok()) throw new Error(`${spec.label}“${name}”官方检索失败，未选择或新增`);
+  const popup = query.locator('xpath=ancestor::div[contains(@class,"tanchukuang")][1]');
+  if (await popup.count() !== 1) throw new Error(`${spec.label}“${name}”的结果弹层不唯一`);
+  const items = popup.locator('ul li, [role="option"]').filter({ visible: true });
+  const matches: number[] = [];
+  for (let index = 0; index < await items.count(); index++) {
+    const item = items.nth(index);
+    if (await item.locator('input, textarea').filter({ visible: true }).count() > 0) continue;
+    const exactName = item.getByText(name, { exact: true }).filter({ visible: true });
+    if (await exactName.count() === 1) matches.push(index);
+  }
+  if (matches.length !== 1) {
+    await closeMatchedPartyPopup(frame, spec.closeClass);
+    return {
+      role: spec.role, name, officialId: '',
+      matchEvidence: `官方可见表单逐人检索的精确同名结果为 ${matches.length} 项；未选择，未自动新增`
+    };
+  }
+  const item = items.nth(matches[0]);
+  const candidateId = (await item.getAttribute('data-client-id') || await item.getAttribute('data-party-id') || await item.getAttribute('data-id') || await item.getAttribute('data-value') || '').trim();
+  const existingIndex = before.names.indexOf(name);
+  if (existingIndex >= 0) {
+    const officialId = before.ids[existingIndex] || '';
+    if (!officialId || (candidateId && candidateId !== officialId)) throw new Error(`${spec.label}“${name}”已选官方 ID 与唯一检索结果不一致，未覆盖`);
+    await closeMatchedPartyPopup(frame, spec.closeClass);
+    return {
+      role: spec.role, name, officialId,
+      matchEvidence: `官方可见表单已有该人，且逐人检索精确同名结果唯一；${spec.idField} 回读官方 ID 与候选一致；姓名=${name}；officialId=${officialId}`
+    };
+  }
+  await item.click();
+  let after: PartySelection | null = null;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      const current = await readPartySelection(frame, spec.nameField, spec.idField);
+      if (current.names.includes(name)) { after = current; break; }
+    } catch { /* 等页面完成同一次选择的名称/ID 联动回读 */ }
+    await page.waitForTimeout(100);
+  }
+  if (!after) throw new Error(`${spec.label}“${name}”点击后名称与官方 ID 未完成一致回读，未重复点击`);
+  const afterIndexes = after.names.flatMap((currentName, index) => currentName === name ? [index] : []);
+  if (afterIndexes.length !== 1) throw new Error(`${spec.label}“${name}”点击后的已选姓名不唯一`);
+  const officialId = after.ids[afterIndexes[0]] || '';
+  if (!officialId || (candidateId && candidateId !== officialId)) throw new Error(`${spec.label}“${name}”点击后官方 ID 回读缺失或与候选不一致`);
+  assertExpectedExistingParties(after, [...before.names, name], spec.label);
+  await closeMatchedPartyPopup(frame, spec.closeClass);
+  return {
+    role: spec.role, name, officialId,
+    matchEvidence: `官方可见表单逐人检索精确同名唯一结果，点击后由 ${spec.idField} 按已选姓名顺序回读官方 ID；姓名=${name}；officialId=${officialId}`
+  };
+}
+
+export function summarizeObservedParties(parties: KinglexObservedParty[], noOpponentReason: string): KinglexObservedParties {
+  const opponentOk = parties.some((party) => party.role === 'opponent') || Boolean(noOpponentReason.trim());
+  const allMatched = opponentOk && parties.length > 0 && parties.every((party) => Boolean(party.officialId.trim() && party.matchEvidence.trim()));
+  return {
+    allMatched,
+    clientMatch: allMatched ? 'matched' : '',
+    clientReference: parties.map((party) => `${party.role === 'client' ? '委托人' : '对方'}：${party.name}；officialId=${party.officialId || '未回读'}；${party.matchEvidence}`).join('\n'),
+    parties
+  };
+}
+
+export async function observeOfficialParties(page: Page, frame: FrameLocator, draft: FilingDraft): Promise<KinglexObservedParties> {
+  const specs: Array<{ spec: PartyDomSpec; list: FilingDraft['clients'] }> = [
+    { spec: { role: 'client', label: '委托人', triggerSelector: '#client1', queryName: 'clinet_querytext', searchName: 'clinet_searchBut', closeClass: 'clinet_tanchukuang_i', nameField: 'clientName', idField: 'clientId' }, list: draft.clients },
+    { spec: { role: 'opponent', label: '对方当事人', triggerSelector: '#opponent', queryName: 'opponent_querytext', searchName: 'opponent_searchBut', closeClass: 'opponent_tanchukuang_i', nameField: 'opponentName', idField: 'opponentId' }, list: draft.opponents }
+  ];
+  const observed: KinglexObservedParty[] = [];
+  for (const { spec, list } of specs) {
+    const selection = await readPartySelection(frame, spec.nameField, spec.idField);
+    assertExpectedExistingParties(selection, list.map((party) => party.name), spec.label);
+    let current = selection;
+    for (const party of list) {
+      const result = await matchOneOfficialParty(page, frame, spec, party.name, current);
+      observed.push(result);
+      if (result.officialId) current = await readPartySelection(frame, spec.nameField, spec.idField);
+    }
+  }
+  return summarizeObservedParties(observed, draft.noOpponentReason);
+}
+
+export interface KinglexObservedParty {
+  role: 'client' | 'opponent';
+  name: string;
+  officialId: string;
+  matchEvidence: string;
+}
+
+export interface KinglexObservedParties {
+  allMatched: boolean;
+  clientMatch: 'matched' | '';
+  /** 仅作界面汇总展示；台账必须逐人使用 parties[].matchEvidence，不得把本字段复制给所有人。 */
+  clientReference: string;
+  allocationReview?: string;
+  sourceOriginator?: string;
+  /** 未能唯一默认本人、已保留人工选择的人员项。 */
+  unresolvedRoles?: string[];
+  parties: KinglexObservedParty[];
+}
+
 export interface OpenFilingFormResult {
   fingerprint: string;
   message: string;
   disabledFields: string[];
   observedDefaults?: KinglexObservedDefaults;
+  observedParties?: KinglexObservedParties;
   routeSummary?: string;
   approver?: FilingApprover;
+}
+
+export function filingFormAction(progress: Pick<KinglexFilingProgress, 'ids' | 'nextStep'>): 'observe_saved_approval' | 'new_form' {
+  return progress.ids.project && progress.nextStep === 'submit_case' ? 'observe_saved_approval' : 'new_form';
 }
 
 /**
@@ -514,18 +945,19 @@ export async function openFilingForm(caseId: string): Promise<OpenFilingFormResu
   return serialized(async (page) => {
     const progress = await latestFiling(caseId);
     if (!progress?.draft || !['draft', 'ready', 'authorized'].includes(progress.status)) throw new Error('请先保存完整准备单；已提交案件请先回查');
+    if (progress.nextStep === 'verify' || progress.status === 'verified') throw new Error('申请已提交，请先独立回查；不能重新打开新案表单');
     if (progress.inFlight && progress.inFlight !== 'save_case') throw new Error('当前已有提交待回执，不能重新打开新案表单');
     const draft = progress.draft;
     const preparation = progress.preparation || {};
-    if (preparation.case_type !== '民事' || draft.duplicate.outcome === 'resume_existing_draft') {
-      throw new Error('当前自动填表仅支持新建民事合同案件；续提或其他类型请在托管浏览器中按准备单人工办理');
-    }
-    if (progress.nextStep === 'submit_case') {
-      const observed = await confirmObservedApprovalRoute(page, progress);
+    if (filingFormAction(progress) === 'observe_saved_approval') {
+      const observed = await selectAndConfirmApprovalRoute(page, progress);
       return {
         fingerprint: progress.fingerprint, disabledFields: [], ...observed,
         message: `已从当前申请页回读审批流程、完整审批人和默认审批人 empId，并登记同一指纹的审批链；本操作没有点击申请立案。`
       };
+    }
+    if (preparation.case_type !== '民事' || draft.duplicate.outcome === 'resume_existing_draft') {
+      throw new Error('当前自动填表仅支持新建民事合同案件；续提或其他类型请在托管浏览器中按准备单人工办理');
     }
     let frame = await currentCaseFrame(page);
     if (frame && await frame.locator('[name="case_submit"]').filter({ visible: true }).count() === 1) {
@@ -639,20 +1071,29 @@ export async function openFilingForm(caseId: string): Promise<OpenFilingFormResu
     if (!publicInterest) throw new Error('公益项目必须按真实三态重新确认，旧草稿缺少补贴类型时不会猜测');
     await selectCaseOption(frame, '是否公益', publicInterest.label, 'charity', publicInterest.pageValue);
     const disabledFields: string[] = [];
+    const legalAidValue = draft.caseFlags.legalAid as boolean | 'disabled_verified';
     const legalAid = frame.getByRole('button', { name: '是否法援', exact: true }).filter({ visible: true });
-    if (await legalAid.count() === 1 && await legalAid.getAttribute('aria-disabled') === 'true') {
-      if (draft.caseFlags.legalAid || !draft.caseFlags.legalAidDisabledEvidence) throw new Error('法援当前禁用，请先在准备单记录页面依据，不能默认选择“否”');
+    const pageLegalAidDisabled = await legalAid.count() === 1 && await legalAid.getAttribute('aria-disabled') === 'true';
+    const legalAidAction = legalAidBrowserAction(legalAidValue, draft.caseFlags.legalAidDisabledEvidence, pageLegalAidDisabled);
+    if (legalAidAction.action === 'record_disabled') {
+      // disabled_verified（或旧草稿的 false+真实禁用依据）只记录观察，绝不自动点“否”。
       disabledFields.push('是否法援');
-    } else await selectYesNo(frame, '是否法援', draft.caseFlags.legalAid);
+    } else await selectYesNo(frame, '是否法援', legalAidAction.value);
     const identity = await checkLogin(page);
     const observedDefaults = await selectCurrentAccountTeam(frame, identity.empName || '', draft);
+    const observedRoles = await observeCurrentAccountFilingRoles(frame, identity.empName || '', draft, observedDefaults);
+    const observedParties = await observeOfficialParties(page, frame, draft);
+    if (observedRoles.sourceOriginator.empId) observedParties.sourceOriginator = observedRoles.sourceOriginator.name;
+    if (observedRoles.unresolvedRoles.length) observedParties.unresolvedRoles = observedRoles.unresolvedRoles;
+    if (observedRoles.allocationReview) observedParties.allocationReview = observedRoles.allocationReview;
     const dialogMessage = takePageDialogMessage();
     if (dialogMessage) throw new Error(`金助理提示：${dialogMessage}`);
     return {
       fingerprint: progress.fingerprint,
       disabledFields,
       observedDefaults,
-      message: `已按准备单核对并填写案由、日期、收费、标的额、审级及事实标记；团队“${observedDefaults.team.displayLabel}”、业务主管和主办律师均已按当前账号回读隐藏 ID。请继续在可见弹层选择当事人；案源、线索与合办人员保留人工选择。本操作没有点击保存项目或申请立案。${disabledFields.length ? `禁用项：${disabledFields.join('、')}。` : ''}`
+      observedParties,
+      message: `已按准备单核对并填写案由、日期、收费、标的额、审级及事实标记；团队“${observedDefaults.team.displayLabel}”、业务主管和主办律师均已按当前账号回读隐藏 ID。当事人${observedParties.allMatched ? '已逐人唯一检索并回读官方 ID' : '仍有未唯一匹配项，未自动新增，请人工处理'}；${observedRoles.unresolvedRoles.length ? `${observedRoles.unresolvedRoles.join('、')}未唯一默认，已保留人工选择` : '案源开拓人与线索获取人按当前账号唯一回读'}，合办人员${observedRoles.hasCoCounsel ? '已有选择，分配复核保留人工' : '未选择，未默认本人'}。本操作没有点击保存项目或申请立案。${disabledFields.length ? `禁用项：${disabledFields.join('、')}。` : ''}`
     };
   });
 }
