@@ -1,11 +1,12 @@
 /**
- * 直接翻案卷目录找文件：台账 documents 表没登记的文件也能被检索到。
- * 严格只读——不创建、不移动、不改写任何案卷文件（坚果云红线）。
+ * 直接在案卷文件夹里遍历找可能包含有效信息的文件。
+ * 不查 documents / document_pages，也不依赖台账案件清单——只从文件系统定位目录。
+ * 严格只读：不创建、不移动、不改写任何案卷文件（坚果云红线）。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import mammoth from 'mammoth';
-import { listCases } from '../db.js';
+import { runtimeConfig } from '../config.js';
 
 export interface DiskHit {
   caseId: string;
@@ -16,10 +17,13 @@ export interface DiskHit {
 }
 
 const MAX_DEPTH = 6;
-const MAX_WALK_FILES = 300;
-const MAX_READ_FILES = 12;
-const MAX_HITS = 20;
-const TEXT_EXT = new Set(['.docx', '.txt', '.md']);
+const MAX_WALK_FILES = 400;
+const MAX_READ_FILES = 20;
+const MAX_HITS = 24;
+const READ_EXT = new Set(['.docx', '.txt', '.md']);
+const USEFUL_NAME =
+  /起诉状|身份证|身份|人口|户籍|主体|委托|授权|申请书|证据|合同|协议|清单|登记表|信息|材料|函|判决书|裁定书/;
+const HIGH_VALUE_NAME = /起诉状|身份证|身份信息|人口信息|户籍|主体材料/;
 const ID_REGEX = /\d{17}[\dXx]|\d{15}/g;
 
 interface CaseRoot {
@@ -28,20 +32,46 @@ interface CaseRoot {
   rootPath: string;
 }
 
-/** 用检索词按案件名/案号/目录名挑出可能相关的案件目录，最多 3 个，不做全盘扫描。 */
+/**
+ * 从存储根及其上两级目录里，用检索词匹配子目录名找相关案卷文件夹。
+ * 完全走文件系统，不读数据库。
+ */
 function candidateRoots(terms: string[]): CaseRoot[] {
-  const scored = listCases()
-    .filter((c) => !c.excluded && c.rootPath)
-    .map((c) => {
-      const haystack = `${c.name} ${c.caseNumber || ''} ${c.rootPath}`;
+  const root = runtimeConfig.caseStorageRoot;
+  const bases = [root, path.dirname(root), path.dirname(path.dirname(root))];
+  // 定位文件夹只用 ≥3 字的长词：短前缀「黄伟」会误命中「黄伟康」这类同姓目录。
+  const dirTerms = terms.filter((term) => term.length >= 3);
+  const searchTerms = dirTerms.length ? dirTerms : terms;
+  const seen = new Set<string>();
+  const scored: Array<CaseRoot & { score: number }> = [];
+  for (const base of bases) {
+    if (!base || !fs.existsSync(base)) continue;
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(base, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
       let score = 0;
-      for (const term of terms) if (haystack.includes(term)) score += term.length;
-      return { caseId: c.id, caseName: c.name, rootPath: c.rootPath, score };
-    })
-    .filter((entry) => entry.score > 0)
+      for (const term of searchTerms) if (entry.name.includes(term)) score += term.length;
+      if (score <= 0) continue;
+      const rootPath = path.join(base, entry.name);
+      if (seen.has(rootPath)) continue;
+      seen.add(rootPath);
+      scored.push({
+        caseId: `disk:${entry.name}`,
+        caseName: entry.name,
+        rootPath,
+        score
+      });
+    }
+  }
+  return scored
     .sort((a, b) => b.score - a.score)
-    .slice(0, 3);
-  return scored.map(({ caseId, caseName, rootPath }) => ({ caseId, caseName, rootPath }));
+    .slice(0, 4)
+    .map(({ caseId, caseName, rootPath }) => ({ caseId, caseName, rootPath }));
 }
 
 function walk(root: string, depth: number, out: string[], budget: { count: number }): void {
@@ -65,22 +95,26 @@ function walk(root: string, depth: number, out: string[], budget: { count: numbe
   }
 }
 
-function rankFiles(files: string[], terms: string[]): Array<{ path: string; score: number }> {
+function scoreFile(filePath: string, terms: string[]): number {
+  const name = path.basename(filePath);
+  let score = 0;
+  for (const term of terms) {
+    if (name.includes(term)) score += term.length + 6;
+    else if (filePath.includes(term)) score += term.length;
+  }
+  if (HIGH_VALUE_NAME.test(name)) score += 16;
+  else if (USEFUL_NAME.test(name)) score += 6;
+  return score;
+}
+
+/** 所有文本类文件都纳入候选（按相关度排序），不预设「必须文件名命中」。 */
+function pickFiles(files: string[], terms: string[]): string[] {
   return files
-    .map((filePath) => {
-      const name = path.basename(filePath);
-      let score = 0;
-      for (const term of terms) {
-        if (name.includes(term)) score += term.length + 2;
-        else if (filePath.includes(term)) score += term.length;
-      }
-      if (/起诉状|身份证|主体材料|人口信息|身份信息/.test(filePath)) score += 8;
-      if (!TEXT_EXT.has(path.extname(filePath).toLowerCase())) score = 0;
-      return { path: filePath, score };
-    })
-    .filter((entry) => entry.score > 0)
+    .filter((filePath) => READ_EXT.has(path.extname(filePath).toLowerCase()))
+    .map((filePath) => ({ filePath, score: scoreFile(filePath, terms) }))
     .sort((a, b) => b.score - a.score)
-    .slice(0, MAX_READ_FILES);
+    .slice(0, MAX_READ_FILES)
+    .map((entry) => entry.filePath);
 }
 
 async function readText(filePath: string): Promise<string> {
@@ -89,14 +123,12 @@ async function readText(filePath: string): Promise<string> {
     const result = await mammoth.extractRawText({ path: filePath });
     return result.value || '';
   }
-  if (ext === '.txt' || ext === '.md') return fs.readFileSync(filePath, 'utf8');
-  return '';
+  return fs.readFileSync(filePath, 'utf8');
 }
 
 function snippets(text: string, terms: string[]): string[] {
   const out: string[] = [];
-  const ids = [...new Set(text.match(ID_REGEX) || [])];
-  for (const id of ids.slice(0, 3)) {
+  for (const id of [...new Set(text.match(ID_REGEX) || [])].slice(0, 3)) {
     const idx = text.indexOf(id);
     out.push(text.slice(Math.max(0, idx - 90), idx + 90).replace(/\s+/g, ' '));
   }
@@ -109,16 +141,17 @@ function snippets(text: string, terms: string[]): string[] {
 }
 
 export async function searchOnDisk(terms: string[]): Promise<DiskHit[]> {
-  const roots = candidateRoots(terms);
   const hits: DiskHit[] = [];
-  for (const root of roots) {
+  for (const root of candidateRoots(terms)) {
     if (!fs.existsSync(root.rootPath)) continue;
     const files: string[] = [];
     walk(root.rootPath, 0, files, { count: 0 });
-    for (const ranked of rankFiles(files, terms)) {
+    let perRoot = 0;
+    for (const filePath of pickFiles(files, terms)) {
+      if (perRoot >= 12 || hits.length >= MAX_HITS) break;
       let text = '';
       try {
-        text = await readText(ranked.path);
+        text = await readText(filePath);
       } catch {
         continue;
       }
@@ -127,13 +160,13 @@ export async function searchOnDisk(terms: string[]): Promise<DiskHit[]> {
         hits.push({
           caseId: root.caseId,
           caseName: root.caseName,
-          relPath: path.relative(root.rootPath, ranked.path),
+          relPath: path.relative(root.rootPath, filePath),
           snippet: snippet.slice(0, 400),
-          score: ranked.score
+          score: scoreFile(filePath, terms)
         });
-        if (hits.length >= MAX_HITS) break;
+        perRoot += 1;
+        if (perRoot >= 12 || hits.length >= MAX_HITS) break;
       }
-      if (hits.length >= MAX_HITS) break;
     }
     if (hits.length >= MAX_HITS) break;
   }

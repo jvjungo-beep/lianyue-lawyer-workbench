@@ -288,6 +288,6 @@ test('台账没登记时也能翻案卷目录原件，把身份证号上下文�
   });
   assert.match(result.text, /440301199001011234/);
   assert.match(materials, /民事起诉状/);
-  assert.match(materials, /案卷目录原件/);
+  assert.match(materials, /文件夹：/);
   assert.doesNotMatch(result.text, /请补充案号|多个案件|没能确定/);
 });
