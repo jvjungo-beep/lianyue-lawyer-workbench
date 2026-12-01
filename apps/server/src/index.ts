@@ -92,7 +92,14 @@ import { addCaseLog, assignDailyCaseLog, CaseLogError, listCaseLogs, listPending
 import { exportCaseWorkLogs } from './caseLogExporter.js';
 import { updateCaseWorkStatus } from './caseStatus.js';
 import { setCaseExcluded } from './caseExclusion.js';
-import { dismissCase, listCaseDismissals, removeDismissal, restoreDismissal } from './caseDismissalService.js';
+import {
+  auditSuspectCases,
+  bulkDismissCases,
+  dismissCase,
+  listCaseDismissals,
+  removeDismissal,
+  restoreDismissal
+} from './caseDismissalService.js';
 import { getLedgerStatus, initializeLedger, syncLedgerFiles } from './ledgerService.js';
 import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor.js';
 import { readTextContent, saveTextContent } from './textEditor.js';
@@ -426,6 +433,15 @@ export async function createApp() {
     if (!req.body?.id) return reply.code(400).send({ error: '缺少排除记录 id' });
     try {
       return restoreDismissal(req.body.id);
+    } catch (error) {
+      return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+  // 疑似误扫批量核查：只读审计 + 批量移出（与单案同一套「只删登记、物理文件夹零改动」逻辑）
+  app.get('/api/case-audit/suspects', async () => auditSuspectCases());
+  app.post<{ Body: { caseIds?: string[] } }>('/api/case-audit/bulk-dismiss', async (req, reply) => {
+    try {
+      return await bulkDismissCases(Array.isArray(req.body?.caseIds) ? req.body.caseIds : []);
     } catch (error) {
       return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
     }

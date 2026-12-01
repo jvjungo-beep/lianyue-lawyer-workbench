@@ -7,6 +7,7 @@ interface CaseCardGridProps {
   onEnterCase: (caseId: string) => void;
   onOpenCreateCase: () => void;
   onOpenLocalScan: () => void;
+  onOpenSuspectAudit: () => void;
   onReconcileCases: () => Promise<{
     checkedCount: number;
     removed: Array<{ id: string; name: string; rootPath: string }>;
@@ -40,6 +41,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   onEnterCase,
   onOpenCreateCase,
   onOpenLocalScan,
+  onOpenSuspectAudit,
   onReconcileCases
 }) => {
   const [search, setSearch] = useState('');
@@ -134,6 +136,15 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
           >
             <RefreshCw className={`h-3.5 w-3.5 text-[#a61e3c] ${reconciling ? 'animate-spin' : ''}`} />
             {reconciling ? '正在核对…' : '重新扫描'}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSuspectAudit}
+            title="把疑似误扫的登记（嵌套在别的案件内、路径含不纳入看板/已结案）勾选后批量移出平台，不碰电脑上的文件"
+            className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer"
+          >
+            <ScanSearch className="h-3.5 w-3.5 text-[#a61e3c]" />
+            批量核查
           </button>
           <div className="relative">
             <button onClick={() => setAddOpen((open) => !open)} aria-expanded={addOpen} className="brand-primary flex h-9 items-center gap-2 px-3.5 text-xs font-medium text-white cursor-pointer">

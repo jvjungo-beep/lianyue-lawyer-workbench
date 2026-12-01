@@ -772,3 +772,34 @@ export interface CaseDismissal {
   dismissedAt: string;
   source: 'manual' | 'bulk';
 }
+
+// ─── 疑似误扫批量核查（嵌套/不纳入看板/已结案） ───────────────
+
+export type SuspectCaseGroup = 'nested' | 'not_in_board' | 'closed';
+
+export interface SuspectCaseItem {
+  caseId: string;
+  name: string;
+  rootPath: string;
+  fileCount: number;
+  workStatus?: CaseWorkStatus;
+  businessCategory?: CaseBusinessCategory;
+  /** 命中的分组（可能同时命中多个） */
+  groups: SuspectCaseGroup[];
+  /** 若嵌套在另一已登记案件内，给出父案件名称 */
+  nestedParentName?: string;
+  nestedParentPath?: string;
+}
+
+export interface SuspectCaseAudit {
+  total: number;
+  groups: Record<SuspectCaseGroup, number>;
+  items: SuspectCaseItem[];
+}
+
+export interface BulkDismissResult {
+  ok: boolean;
+  dismissed: Array<{ caseId: string; caseName: string; rootPath: string; documentCount: number }>;
+  skipped: Array<{ caseId: string; reason: string }>;
+  physicalFilesUntouched: true;
+}

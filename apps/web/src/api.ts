@@ -2,6 +2,7 @@ import type {
   ArchiveProposalItem,
   BusinessControlSourceInfo,
   BusinessControlSyncResult,
+  BulkDismissResult,
   CaseBusinessCategory,
   CaseDismissal,
   CaseDocument,
@@ -47,6 +48,7 @@ import type {
   RetainerGenerateRequest,
   RetainerGenerateResult,
   RuntimeSettingsPublic,
+  SuspectCaseAudit,
   WechatChannelConfig,
   WechatChannelStatus,
   ScannedCaseItem,
@@ -272,6 +274,13 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id })
+    }),
+  auditSuspectCases: () => req<SuspectCaseAudit>('/api/case-audit/suspects'),
+  bulkDismissCases: (caseIds: string[]) =>
+    req<BulkDismissResult>('/api/case-audit/bulk-dismiss', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ caseIds })
     }),
   revealCaseFolder: (caseId: string) =>
     req<{ ok: boolean; path?: string }>(`/api/cases/${encodeURIComponent(caseId)}/reveal`, { method: 'POST' }),

@@ -169,3 +169,68 @@ test('解除排除（不登记）：仅删除排除记录', async () => {
   assert.equal(listCaseDismissals().some((d) => d.id === record.id), false);
   assert.equal(listCases().some((c) => path.resolve(c.rootPath) === path.resolve(dir)), false, '解除排除不应登记案件');
 });
+
+test('疑似误扫审计：正确识别嵌套、不纳入看板、已结案三组且可重复归属', async () => {
+  const { registerExistingCaseFolder } = await import('../caseManager.js');
+  const { auditSuspectCases } = await import('../caseDismissalService.js');
+
+  const groupRoot = path.join(root, 'audit-fixtures');
+  const parentDir = path.join(groupRoot, '父案件');
+  const childDir = path.join(parentDir, '参考文件夹');
+  fs.mkdirSync(childDir, { recursive: true });
+  const parent = registerExistingCaseFolder({ rootPath: parentDir, caseName: '审计父案件', businessCategory: 'civil' });
+  const child = registerExistingCaseFolder({ rootPath: childDir, caseName: '审计子文件夹', businessCategory: 'civil' });
+
+  const boardDir = path.join(groupRoot, '不纳入看板', '看板外案件');
+  fs.mkdirSync(boardDir, { recursive: true });
+  const board = registerExistingCaseFolder({ rootPath: boardDir, caseName: '看板外案件', businessCategory: 'civil' });
+
+  const closedDir = path.join(groupRoot, '已结案', '结案案件');
+  fs.mkdirSync(closedDir, { recursive: true });
+  const closed = registerExistingCaseFolder({ rootPath: closedDir, caseName: '结案案件', businessCategory: 'civil' });
+
+  const audit = auditSuspectCases();
+  const childItem = audit.items.find((item) => item.caseId === child.profile.caseId);
+  assert.ok(childItem, '嵌套子目录应出现在审计清单');
+  assert.ok(childItem!.groups.includes('nested'));
+  assert.equal(childItem!.nestedParentName, '审计父案件');
+
+  const parentItem = audit.items.find((item) => item.caseId === parent.profile.caseId);
+  assert.equal(parentItem, undefined, '父案件本身不应因嵌套被标记');
+
+  const boardItem = audit.items.find((item) => item.caseId === board.profile.caseId);
+  assert.ok(boardItem?.groups.includes('not_in_board'));
+
+  const closedItem = audit.items.find((item) => item.caseId === closed.profile.caseId);
+  assert.ok(closedItem?.groups.includes('closed'));
+
+  assert.ok(audit.groups.nested >= 1);
+  assert.ok(audit.groups.not_in_board >= 1);
+  assert.ok(audit.groups.closed >= 1);
+});
+
+test('批量移出：删除登记与索引、跳过已不存在项、物理文件夹零改动、来源记为 bulk', async () => {
+  const { bulkDismissCases } = await import('../caseDismissalService.js');
+  const first = seedCaseWithDocument('批量移出甲');
+  const second = seedCaseWithDocument('批量移出乙');
+  const beforeFirst = fs.readdirSync(first.rootPath, { recursive: true }).map(String).sort();
+  const beforeSecond = fs.readdirSync(second.rootPath, { recursive: true }).map(String).sort();
+
+  const result = await bulkDismissCases([first.caseId, second.caseId, 'case_missing']);
+  assert.equal(result.ok, true);
+  assert.equal(result.dismissed.length, 2);
+  assert.equal(result.skipped.length, 1);
+  assert.equal(result.skipped[0].caseId, 'case_missing');
+  assert.equal(result.physicalFilesUntouched, true);
+
+  assert.equal(getCaseRow(first.caseId), null);
+  assert.equal(getCaseRow(second.caseId), null);
+
+  const dismissals = listCaseDismissals().filter((d) => d.rootPath === path.resolve(first.rootPath) || d.rootPath === path.resolve(second.rootPath));
+  assert.equal(dismissals.length, 2);
+  assert.ok(dismissals.every((d) => d.source === 'bulk'));
+
+  assert.deepEqual(fs.readdirSync(first.rootPath, { recursive: true }).map(String).sort(), beforeFirst);
+  assert.deepEqual(fs.readdirSync(second.rootPath, { recursive: true }).map(String).sort(), beforeSecond);
+  assert.equal(fs.existsSync(path.join(first.rootPath, '_并非案件项目.md')), false);
+});

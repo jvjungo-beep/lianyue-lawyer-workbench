@@ -18,6 +18,7 @@ import { GlobalIntakeModal } from './components/GlobalIntakeModal';
 import { LocalScanModal } from './components/LocalScanModal';
 import { TodayDashboard } from './components/TodayDashboard';
 import { CaseIntakeWizard } from './components/CaseIntakeWizard';
+import { SuspectDismissModal } from './components/SuspectDismissModal';
 import { TaskCenter } from './components/TaskCenter';
 import { DeadlinesPanel } from './components/DeadlinesPanel';
 import { CaseInfoPanel } from './components/CaseInfoPanel';
@@ -56,6 +57,7 @@ export const App: React.FC = () => {
 
   const [createModalSignal, setCreateModalSignal] = useState(0);
   const [intakeWizardOpen, setIntakeWizardOpen] = useState(false);
+  const [suspectAuditOpen, setSuspectAuditOpen] = useState(false);
   const [intakeCaseId, setIntakeCaseId] = useState<string | null>(null);
   const [intakeWizardSession, setIntakeWizardSession] = useState(0);
   const [settingsModalSignal, setSettingsModalSignal] = useState(0);
@@ -520,6 +522,7 @@ export const App: React.FC = () => {
           onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
           onOpenCreateCase={() => { setIntakeCaseId(null); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
           onOpenLocalScan={() => { setLocalScanMode('manual'); setLocalScanOpen(true); }}
+          onOpenSuspectAudit={() => setSuspectAuditOpen(true)}
           incrementalCandidateCount={incrementalStatus?.pendingCount || 0}
           onOpenIncrementalScan={() => { setLocalScanMode('incremental'); setLocalScanOpen(true); }}
           onReconcileCases={async () => {
@@ -763,6 +766,14 @@ export const App: React.FC = () => {
           onNotify={notify}
         />
       )}
+
+      {/* 疑似误扫批量核查：勾选批量移出平台，物理文件夹零改动 */}
+      <SuspectDismissModal
+        open={suspectAuditOpen}
+        onClose={() => setSuspectAuditOpen(false)}
+        onDismissed={async () => { await refreshCasesList(); }}
+        onNotify={notify}
+      />
 
       {/* 三步立案向导：建立案件 → 生成委托手续 → 金助理立案 */}
       <CaseIntakeWizard

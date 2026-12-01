@@ -1,0 +1,222 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Loader2, ScanSearch, ShieldCheck, X } from 'lucide-react';
+import type { SuspectCaseAudit, SuspectCaseGroup, SuspectCaseItem } from '@litigation/shared';
+import { api } from '../api';
+
+interface SuspectDismissModalProps {
+  open: boolean;
+  onClose: () => void;
+  onDismissed: (count: number) => void | Promise<void>;
+  onNotify: (message: string) => void;
+}
+
+const GROUP_META: Array<{ key: SuspectCaseGroup | 'all'; label: string; hint: string }> = [
+  { key: 'all', label: '全部', hint: '命中任一规则' },
+  { key: 'nested', label: '嵌套在案件内', hint: '目录位于另一已登记案件之下' },
+  { key: 'not_in_board', label: '不纳入看板', hint: '路径含「不纳入看板」' },
+  { key: 'closed', label: '已结案', hint: '路径含「已结案」，需人工确认' }
+];
+
+const GROUP_BADGES: Record<SuspectCaseGroup, { label: string; cls: string }> = {
+  nested: { label: '嵌套', cls: 'bg-amber-50 text-amber-700' },
+  not_in_board: { label: '不纳入看板', cls: 'bg-slate-100 text-slate-600' },
+  closed: { label: '已结案', cls: 'bg-sky-50 text-sky-700' }
+};
+
+/** 疑似误扫批量核查：勾选 → 预览确认 → 批量移出平台（物理文件夹零改动） */
+export const SuspectDismissModal: React.FC<SuspectDismissModalProps> = ({ open, onClose, onDismissed, onNotify }) => {
+  const [audit, setAudit] = useState<SuspectCaseAudit | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [group, setGroup] = useState<SuspectCaseGroup | 'all'>('all');
+  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [step, setStep] = useState<'select' | 'confirm' | 'done'>('select');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ dismissed: number; skipped: number } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setAudit(null);
+    setSelected({});
+    setGroup('all');
+    setStep('select');
+    setResult(null);
+    setLoading(true);
+    api.auditSuspectCases()
+      .then(setAudit)
+      .catch((err) => onNotify(`读取疑似误扫清单失败：${err instanceof Error ? err.message : String(err)}`))
+      .finally(() => setLoading(false));
+    // 仅在打开时加载一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const itemsInGroup = useMemo<SuspectCaseItem[]>(() => {
+    if (!audit) return [];
+    if (group === 'all') return audit.items;
+    return audit.items.filter((item) => item.groups.includes(group));
+  }, [audit, group]);
+
+  const selectedIds = useMemo(() => Object.entries(selected).filter(([, v]) => v).map(([k]) => k), [selected]);
+  const selectedInGroup = itemsInGroup.filter((item) => selected[item.caseId]).length;
+
+  const toggle = (caseId: string) => setSelected((prev) => ({ ...prev, [caseId]: !prev[caseId] }));
+  const toggleGroup = () => {
+    const allChecked = itemsInGroup.length > 0 && itemsInGroup.every((item) => selected[item.caseId]);
+    setSelected((prev) => {
+      const next = { ...prev };
+      for (const item of itemsInGroup) next[item.caseId] = !allChecked;
+      return next;
+    });
+  };
+
+  const confirmDismiss = async () => {
+    if (!selectedIds.length) return;
+    setBusy(true);
+    try {
+      const res = await api.bulkDismissCases(selectedIds);
+      setResult({ dismissed: res.dismissed.length, skipped: res.skipped.length });
+      setStep('done');
+      onNotify(`已移出 ${res.dismissed.length} 个疑似误扫目录：平台登记已清理，电脑上的文件夹与文件未做任何改动`);
+      await onDismissed(res.dismissed.length);
+    } catch (err) {
+      onNotify(`批量移出失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally { setBusy(false); }
+  };
+
+  if (!open) return null;
+
+  return (
+    <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="flex h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3">
+          <div>
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><ScanSearch className="h-4 w-4 text-[#a61e3c]" />疑似误扫批量核查</h3>
+            <p className="mt-0.5 text-[11px] text-slate-500">勾选后批量移出平台；只删平台登记与索引，电脑上的文件夹与文件不会被动</p>
+          </div>
+          <button type="button" onClick={onClose} className="cursor-pointer p-1 text-slate-400 hover:text-slate-700"><X className="h-4 w-4" /></button>
+        </div>
+
+        {step === 'select' && (
+          <>
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-100 bg-slate-50/60 px-4 py-2">
+              {GROUP_META.map((meta) => {
+                const count = meta.key === 'all' ? audit?.total ?? 0 : audit?.groups[meta.key] ?? 0;
+                return (
+                  <button
+                    key={meta.key}
+                    type="button"
+                    onClick={() => setGroup(meta.key)}
+                    title={meta.hint}
+                    className={`rounded-full px-3 py-1 text-[11px] font-medium cursor-pointer ${group === meta.key ? 'bg-[#a61e3c] text-white' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}`}
+                  >
+                    {meta.label} {count}
+                  </button>
+                );
+              })}
+              <span className="ml-auto text-[11px] text-slate-400">已选 {selectedIds.length} 件</span>
+            </div>
+
+            <div className="thin-scroll flex-1 overflow-y-auto px-4 py-3">
+              {loading ? (
+                <div className="flex items-center gap-2 py-10 text-xs text-slate-400"><Loader2 className="h-4 w-4 animate-spin" />正在只读分析台账…</div>
+              ) : itemsInGroup.length === 0 ? (
+                <div className="py-16 text-center text-xs text-slate-400">该分组没有疑似误扫的登记</div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label className="flex items-center gap-2 rounded-md bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={itemsInGroup.length > 0 && itemsInGroup.every((item) => selected[item.caseId])}
+                      onChange={toggleGroup}
+                    />
+                    全选当前分组（{itemsInGroup.length} 件，已选 {selectedInGroup} 件）
+                  </label>
+                  {itemsInGroup.map((item) => (
+                    <label key={item.caseId} className={`flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 ${selected[item.caseId] ? 'border-[#e7c9d2] bg-[#fdf5f7]' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
+                      <input type="checkbox" className="mt-0.5" checked={Boolean(selected[item.caseId])} onChange={() => toggle(item.caseId)} />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-medium text-slate-800">{item.name}</span>
+                          {item.groups.map((g) => (
+                            <span key={g} className={`rounded px-1.5 py-0.5 text-[10px] ${GROUP_BADGES[g].cls}`}>{GROUP_BADGES[g].label}</span>
+                          ))}
+                          <span className="text-[10px] text-slate-400">{item.fileCount} 份材料</span>
+                        </span>
+                        <span className="mt-0.5 block break-all font-mono text-[10px] leading-4 text-slate-400">{item.rootPath}</span>
+                        {item.nestedParentName && (
+                          <span className="mt-0.5 block text-[10px] text-amber-600">位于「{item.nestedParentName}」目录内</span>
+                        )}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center justify-between border-t border-slate-100 px-4 py-3">
+              <span className="text-[11px] text-slate-400">提示：「嵌套」分组命中率最高，建议先处理；「已结案」请先确认是否仍需要保留在平台。</span>
+              <div className="space-x-2">
+                <button type="button" onClick={onClose} className="cursor-pointer rounded-md border border-slate-200 bg-white px-3 py-1.5 text-[11px] text-slate-600 hover:bg-slate-50">取消</button>
+                <button
+                  type="button"
+                  disabled={!selectedIds.length}
+                  onClick={() => setStep('confirm')}
+                  className="rounded-md bg-[#9f1e3a] px-3 py-1.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-45"
+                >
+                  预览并移出所选（{selectedIds.length}）
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        {step === 'confirm' && (
+          <>
+            <div className="thin-scroll flex-1 overflow-y-auto px-5 py-4 text-xs">
+              <div className="flex items-start gap-2 rounded-lg border border-[#e3bac4] bg-[#fdf5f7] p-3">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#9f1e3a]" />
+                <div className="leading-6 text-slate-700">
+                  <p className="font-medium text-[#9f1e3a]">将把以下 {selectedIds.length} 个目录从平台移出</p>
+                  <p>删除：平台登记、材料索引、待办/开庭节点、办案日志、办案会话、台账索引条目。</p>
+                  <p className="font-medium text-emerald-700">完全不动：电脑上的文件夹与其中所有文件（不删除、不移动、不写入标记）。</p>
+                  <p className="text-slate-500">这些目录会进入「已排除目录」，以后扫描不再收回平台；如需撤销，可在设置中恢复登记。</p>
+                </div>
+              </div>
+              <div className="mt-3 space-y-1">
+                {audit?.items
+                  .filter((item) => selected[item.caseId])
+                  .map((item) => (
+                    <div key={item.caseId} className="rounded border border-slate-200 px-3 py-1.5">
+                      <div className="text-[11px] font-medium text-slate-800">{item.name}</div>
+                      <div className="break-all font-mono text-[10px] text-slate-400">{item.rootPath}</div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-slate-100 px-4 py-3">
+              <button type="button" onClick={() => setStep('select')} disabled={busy} className="cursor-pointer rounded-md border border-slate-200 bg-white px-3 py-1.5 text-[11px] text-slate-600 hover:bg-slate-50 disabled:opacity-50">返回重选</button>
+              <button type="button" onClick={() => void confirmDismiss()} disabled={busy} className="rounded-md bg-[#9f1e3a] px-3 py-1.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-50">
+                {busy ? '正在移出…' : `确认移出 ${selectedIds.length} 个目录`}
+              </button>
+            </div>
+          </>
+        )}
+
+        {step === 'done' && (
+          <>
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-center">
+              <ShieldCheck className="h-10 w-10 text-emerald-500" />
+              <p className="text-sm font-semibold text-slate-800">已移出 {result?.dismissed ?? 0} 个目录</p>
+              <p className="max-w-md text-xs leading-6 text-slate-500">
+                平台登记与索引已清理，电脑上的文件夹与文件未做任何改动。这些目录已进入「已排除目录」，扫描不会再收回平台。
+                {result && result.skipped > 0 && `（${result.skipped} 个因已不存在被跳过）`}
+              </p>
+            </div>
+            <div className="flex shrink-0 justify-center border-t border-slate-100 px-4 py-3">
+              <button type="button" onClick={onClose} className="rounded-md border border-slate-200 bg-white px-4 py-1.5 text-[11px] text-slate-600 hover:bg-slate-50 cursor-pointer">完成</button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
