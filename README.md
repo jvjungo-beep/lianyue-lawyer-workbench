@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.66`** · 累计迭代：**66 个版本**（`v0.1` → `v0.66`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.67`** · 累计迭代：**67 个版本**（`v0.1` → `v0.67`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.67` | 2026-12-01 | 微信助理改为纯文件系统检索：不查数据库、不依赖台账案件清单，直接按目录名定位案卷文件夹并只读遍历文本文件；纯磁盘端到端命中起诉状并给出身份证号；152+20 测试通过 | [HANDOVER_v0.67.md](docs/handover/HANDOVER_v0.67.md) |
 | `v0.66` | 2026-12-01 | 微信助理补上案卷目录磁盘检索：只读遍历 + `mammoth` 提取 docx 正文，台账没登记的文件也能找到；真实端到端验证命中起诉状并直接给出身份证号；152+20 测试通过 | [HANDOVER_v0.66.md](docs/handover/HANDOVER_v0.66.md) |
 | `v0.65` | 2026-12-01 | 案件总览新增四类全部登记统计与点击筛选联动；卡片压缩留白、补充类别徽标并支持桌面三/四列；151+20 测试与多宽度实际页面验收通过 | [HANDOVER_v0.65.md](docs/handover/HANDOVER_v0.65.md) |
 | `v0.64` | 2026-12-01 | 微信助理去掉「先锁定案件」门禁：自然语言直接跨案件检索材料（正文片段 + 文件名线索）并交给模型作答，不再要求补充案号/判冲突；151+20 测试与真实台账+真实模型端到端验证通过 | [HANDOVER_v0.64.md](docs/handover/HANDOVER_v0.64.md) |
