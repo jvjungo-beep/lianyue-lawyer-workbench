@@ -41,3 +41,14 @@
 ## 实机复测步骤
 
 用户已在微信里收到一条【实机验证】消息（模型基于起诉状的身份证号回答）。请再在微信里发一句自然语言问题，例如「黄伟俊案件的财产线索清单里写了哪些保全措施」，预期先收到受理提示，随后收到基于 `.doc` 材料的回答；再用 `/api/wechat/status` 的 `recentResults` 核对入站记录。
+
+## 版本与发布状态核对（并发竞态遗留）
+
+2026-12-01 只读诊断，未改写任何已推送历史：
+
+- 交接索引、CHANGELOG、README 发布记录三处版本号均为 `v0.68`→`v0.60` 严格降序，完全一致、无重复无缺失；本地 tag `v0.9`–`v0.68` 齐全（`v0.1`–`v0.8` 为历史惯例无 tag），全部 annotated，无重复指向、无孤立 Release。
+- **提交历史里 `v0.65` 的两个提交排在 `v0.64` 之前**（版本号小的反而更晚），是并行会话竞态的固化痕迹；这段已推到公开远端，重写需 force push 并协调所有协作者，**不建议改动**，仅在此备注。`HANDOVER_v0.64.md` 已有「版本竞态说明」。
+- **发布侧遗留**：`v0.63`–`v0.67` 五个 tag 已推到远端，但 GitHub Releases 最新停在 `v0.62`，`auto-release` workflow（状态 `active`）最近一次 run 也停在 `v0.62` —— 批量推 tag 未触发任何 run。workflow 本身逻辑正确且支持 `workflow_dispatch`；本机无 `gh`、无 `GH_TOKEN`/`GITHUB_TOKEN`，手动 dispatch 暂不可行。
+- **本地待推**：`v0.68` 的 2 个提交与 tag 仍在本地（`ahead 2`）。按纪律未擅自推送。
+- **本轮清理动作**：给 `auto-release.yml` 加固定 `concurrency` 组（`cancel-in-progress: false`），让批量 tag 触发的多个 run 串行排队，避免并发全量刷新 Release 互相覆盖。
+- **后续**：待用户明确指示推送 `v0.68`；单个新 tag 推送预计触发一次 workflow，全量补齐 `v0.63`–`v0.68` 的 Release；推完需核对 GitHub Releases 列表，未触发则如实报告，不谎称已补齐。
