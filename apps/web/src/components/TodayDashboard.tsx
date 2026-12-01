@@ -200,7 +200,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         </div>
 
         <div className="my-5"><DailyCaseLog cases={cases} onOpenCase={(caseId) => onEnterCase(caseId, 'logs')} /></div>
-        <CaseCardGrid cases={cases} onEnterCase={(id) => onEnterCase(id)} onOpenCreateCase={onOpenCreateCase} onOpenLocalScan={onOpenLocalScan} onOpenSuspectAudit={onOpenSuspectAudit} onReconcileCases={onReconcileCases} />
+        <CaseCardGrid cases={cases} onEnterCase={(id) => onEnterCase(id)} onOpenCreateCase={onOpenCreateCase} onOpenLocalScan={onOpenLocalScan} onOpenSuspectAudit={onOpenSuspectAudit} onOpenIncrementalScan={() => onOpenIncrementalScan?.()} onReconcileCases={onReconcileCases} />
       </div>
 
       <BusinessControlSyncModal

@@ -8,6 +8,7 @@ interface CaseCardGridProps {
   onOpenCreateCase: () => void;
   onOpenLocalScan: () => void;
   onOpenSuspectAudit: () => void;
+  onOpenIncrementalScan: () => void;
   onReconcileCases: () => Promise<{
     checkedCount: number;
     removed: Array<{ id: string; name: string; rootPath: string }>;
@@ -42,6 +43,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   onOpenCreateCase,
   onOpenLocalScan,
   onOpenSuspectAudit,
+  onOpenIncrementalScan,
   onReconcileCases
 }) => {
   const [search, setSearch] = useState('');
@@ -131,11 +133,20 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
             type="button"
             disabled={reconciling}
             onClick={() => void handleReconcile()}
-            title="核对本地文件夹是否被删除或移走，自动清理失效记录，也可继续扫描新目录"
+            title="核对已登记目录是否还存在：文件夹被删除或移走的登记会被清理（只删平台登记，不动任何文件）；外置盘未挂载时会自动跳过保护"
             className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 text-[#a61e3c] ${reconciling ? 'animate-spin' : ''}`} />
-            {reconciling ? '正在核对…' : '重新扫描'}
+            {reconciling ? '正在核对…' : '核对同步'}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenIncrementalScan}
+            title="检查已同步的目录里有没有新增的案件文件夹：设置监控目录后按间隔自动检查，也可立即检查"
+            className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer"
+          >
+            <ScanSearch className="h-3.5 w-3.5 text-[#a61e3c]" />
+            新增检查
           </button>
           <button
             type="button"
