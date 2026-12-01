@@ -7,6 +7,8 @@
     "dev": "node scripts/dev.mjs",
     "build": "pnpm --filter @litigation/shared build && pnpm --filter @litigation/legal-mcp build && pnpm --filter @litigation/server build && pnpm --filter @litigation/web build",
     "start": "pnpm --filter @litigation/server start",
-    "test": "pnpm --filter @litigation/server test && pnpm --filter @litigation/web test"
+    "test": "pnpm --filter @litigation/server test && pnpm --filter @litigation/web test",
+    "test:vendor": "python3 -B -m unittest discover -s apps/server/vendor/litigation-retainer-generator/tests -p 'test*.py' && node --test apps/server/vendor/litigation-retainer-generator/tests/test_execution_calculation.mjs",
+    "test:all": "pnpm test && pnpm test:vendor"
   }
 }
