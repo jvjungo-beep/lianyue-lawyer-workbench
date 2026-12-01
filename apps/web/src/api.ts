@@ -230,10 +230,6 @@ export const api = {
     req<KinglexFilingProgress>('/api/kinglex/filing/confirm-final-form', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ caseId, evidence })
     }),
-  kinglexConfirmRoute: (caseId: string, summary: string) =>
-    req<KinglexFilingProgress>('/api/kinglex/filing/confirm-route', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ caseId, summary })
-    }),
   kinglexBeginStep: (caseId: string, step: KinglexFilingStep) =>
     req<KinglexFilingProgress>('/api/kinglex/filing/begin', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ caseId, step })

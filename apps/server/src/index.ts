@@ -128,7 +128,6 @@ import {
   approveFiling,
   beginStep,
   confirmFinalForm,
-  confirmRoute,
   latestFiling,
   prepareFiling,
   reconcileAbsent,
@@ -388,9 +387,8 @@ export async function createApp() {
     if (!req.body?.caseId) throw new Error('缺少 caseId');
     return confirmFinalForm(req.body.caseId, req.body.evidence || '');
   });
-  app.post<{ Body: { caseId?: string; summary?: string } }>('/api/kinglex/filing/confirm-route', async (req) => {
-    if (!req.body?.caseId) throw new Error('缺少 caseId');
-    return confirmRoute(req.body.caseId, req.body.summary || '');
+  app.post<{ Body: { caseId?: string; summary?: string } }>('/api/kinglex/filing/confirm-route', async (_req, reply) => {
+    return reply.code(400).send({ error: '审批链不能手工提交；请通过 open-form 在真实申请页唯选默认审批人并回读完整审批链' });
   });
   app.post<{ Body: { caseId?: string; step?: KinglexFilingStep } }>('/api/kinglex/filing/begin', async (req) => {
     if (!req.body?.caseId || !req.body.step) throw new Error('缺少案件或步骤');
