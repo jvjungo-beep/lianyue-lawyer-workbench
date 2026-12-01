@@ -6,6 +6,12 @@
 
 ---
 
+## v0.68（2026-12-01）— 旧版 .doc 纳入磁盘检索 + 微信实机验证
+
+- 按用户要求「doc 一定要纳入」：`diskSearch` 的 `READ_EXT` 加入 `.doc`/`.wps`/`.rtf`；新增 `readLegacyWord`，优先 macOS `textutil -convert txt -stdout`，兜底 LibreOffice 转 `/tmp` 独立临时目录（用完清理，**绝不写案卷目录**）；每目录片段上限 12→18，避免前几个 docx 填满上限把 .doc 挤掉。
+- 验证：服务端 **153/153**、Web **20/20** 测试与全量构建通过；`追加财产线索清单.doc` 读出 662 字；针对性问答「财产线索清单里写了哪些保全措施」命中两个 `.doc`，模型读出保全措施、保全金额、案号并注明出处；身份证号问答仍由起诉状 docx 正确作答。
+- **实机出站**：用本机绑定凭据与最近会话 ID 调 `sendText`，把一条由模型基于起诉状生成的回答发到微信助理，发送成功；3090 重启后绑定保留。PDF 按用户要求留到以后。 [v0.68 交接文档](docs/handover/HANDOVER_v0.68.md)
+
 ## v0.67（2026-12-01）— 微信助理改为纯文件系统检索（不查数据库）
 
 - 按用户要求「不用查数据库，不可能所有信息都入库」：作答路径删掉 `searchEvidenceGlobal`／`searchDocumentsGlobal`，`diskSearch` 也不再依赖 `listCases`，改为从 `caseStorageRoot` 及其上两级目录按目录名定位案卷文件夹（纯文件系统）。
