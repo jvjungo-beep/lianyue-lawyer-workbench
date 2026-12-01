@@ -727,6 +727,136 @@ export function searchEvidence(caseId: string, query: string, limit = 12): Evide
   });
 }
 
+export interface GlobalEvidenceHit {
+  caseId: string;
+  docId: string;
+  fileName: string;
+  folderPath: string;
+  pageNumber: number;
+  snippet: string;
+  score: number;
+}
+
+/**
+ * 跨案件全文检索：不限定 caseId，供微信助理「问什么直接答什么」使用。
+ * OR 匹配任一检索词，多取一些行后在内存里按命中词权重排序，由调用方截 Top N。
+ */
+export function searchEvidenceGlobal(terms: string[], limit = 200): GlobalEvidenceHit[] {
+  const db = getDb();
+  const clean = [...new Set(terms.map((t) => t.trim()).filter((t) => t.length >= 2))].slice(0, 8);
+  if (!clean.length) return [];
+
+  const clauses = clean.map(
+    () => "(p.text LIKE ? OR d.file_name LIKE ? OR COALESCE(d.summary, '') LIKE ?)"
+  );
+  const params: Array<string | number> = [];
+  for (const term of clean) {
+    const like = `%${term}%`;
+    params.push(like, like, like);
+  }
+  params.push(limit);
+
+  const rows = db
+    .prepare(
+      `SELECT p.doc_id, p.case_id, p.page_number, p.text, d.file_name, d.folder_path
+       FROM document_pages p
+       JOIN documents d ON d.id = p.doc_id
+       WHERE ${clauses.join(' OR ')}
+       LIMIT ?`
+    )
+    .all(...params) as Array<{
+    doc_id: string;
+    case_id: string;
+    page_number: number;
+    text: string;
+    file_name: string;
+    folder_path: string;
+  }>;
+
+  return rows
+    .map((r) => {
+      const haystack = `${r.file_name} ${r.text}`;
+      let score = 0;
+      for (const term of clean) if (haystack.includes(term)) score += term.length;
+      const first = clean.find((t) => r.text.includes(t)) || clean[0];
+      const idx = r.text.indexOf(first);
+      const start = Math.max(0, idx >= 0 ? idx - 100 : 0);
+      return {
+        caseId: r.case_id,
+        docId: r.doc_id,
+        fileName: r.file_name,
+        folderPath: r.folder_path,
+        pageNumber: r.page_number,
+        snippet: r.text.slice(start, start + 320).replace(/\s+/g, ' '),
+        score
+      };
+    })
+    .sort((a, b) => b.score - a.score);
+}
+
+export interface GlobalDocumentHit {
+  caseId: string;
+  docId: string;
+  fileName: string;
+  folderPath: string;
+  parseStatus: string;
+  hasParsedPages: boolean;
+  score: number;
+}
+
+/**
+ * 跨案件按文件名/原始文件名/摘要检索文档，不要求已有解析页。
+ * 扫描件、尚未 OCR 的文件也能作为「文件线索」返回。
+ */
+export function searchDocumentsGlobal(terms: string[], limit = 40): GlobalDocumentHit[] {
+  const db = getDb();
+  const clean = [...new Set(terms.map((t) => t.trim()).filter((t) => t.length >= 2))].slice(0, 8);
+  if (!clean.length) return [];
+
+  const clauses = clean.map(
+    () => "(d.file_name LIKE ? OR d.original_file_name LIKE ? OR COALESCE(d.summary, '') LIKE ?)"
+  );
+  const params: Array<string | number> = [];
+  for (const term of clean) {
+    const like = `%${term}%`;
+    params.push(like, like, like);
+  }
+  params.push(limit);
+
+  const rows = db
+    .prepare(
+      `SELECT d.id, d.case_id, d.file_name, d.folder_path, d.parse_status,
+              EXISTS(SELECT 1 FROM document_pages p WHERE p.doc_id = d.id) AS has_pages
+       FROM documents d
+       WHERE ${clauses.join(' OR ')}
+       LIMIT ?`
+    )
+    .all(...params) as Array<{
+    id: string;
+    case_id: string;
+    file_name: string;
+    folder_path: string;
+    parse_status: string;
+    has_pages: number;
+  }>;
+
+  return rows
+    .map((r) => {
+      let score = 0;
+      for (const term of clean) if (r.file_name.includes(term)) score += term.length;
+      return {
+        caseId: r.case_id,
+        docId: r.id,
+        fileName: r.file_name,
+        folderPath: r.folder_path,
+        parseStatus: r.parse_status,
+        hasParsedPages: Boolean(r.has_pages),
+        score
+      };
+    })
+    .sort((a, b) => b.score - a.score);
+}
+
 export function listChatMessages(caseId: string): ChatMessageRecord[] {
   const db = getDb();
   const rows = db
