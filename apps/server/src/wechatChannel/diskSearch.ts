@@ -4,9 +4,14 @@
  * 严格只读：不创建、不移动、不改写任何案卷文件（坚果云红线）。
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import mammoth from 'mammoth';
 import { runtimeConfig } from '../config.js';
+
+const execFileAsync = promisify(execFile);
 
 export interface DiskHit {
   caseId: string;
@@ -20,7 +25,8 @@ const MAX_DEPTH = 6;
 const MAX_WALK_FILES = 400;
 const MAX_READ_FILES = 20;
 const MAX_HITS = 24;
-const READ_EXT = new Set(['.docx', '.txt', '.md']);
+const READ_EXT = new Set(['.docx', '.doc', '.wps', '.rtf', '.txt', '.md']);
+const LEGACY_EXT = new Set(['.doc', '.wps', '.rtf']);
 const USEFUL_NAME =
   /起诉状|身份证|身份|人口|户籍|主体|委托|授权|申请书|证据|合同|协议|清单|登记表|信息|材料|函|判决书|裁定书/;
 const HIGH_VALUE_NAME = /起诉状|身份证|身份信息|人口信息|户籍|主体材料/;
@@ -117,12 +123,46 @@ function pickFiles(files: string[], terms: string[]): string[] {
     .map((entry) => entry.filePath);
 }
 
+/** 旧版 .doc/.wps/.rtf：优先 macOS 原生 textutil，兜底 LibreOffice 转临时目录。 */
+export async function readLegacyWord(filePath: string): Promise<string> {
+  if (fs.existsSync('/usr/bin/textutil')) {
+    try {
+      const { stdout } = await execFileAsync(
+        '/usr/bin/textutil',
+        ['-convert', 'txt', '-stdout', filePath],
+        { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }
+      );
+      if (stdout && stdout.trim()) return stdout;
+    } catch {
+      // 降级到 LibreOffice
+    }
+  }
+  if (!runtimeConfig.libreOfficeBin) return '';
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-doc-'));
+  try {
+    await execFileAsync(
+      runtimeConfig.libreOfficeBin,
+      ['--headless', '--convert-to', 'txt:Text (encoded):UTF8', '--outdir', tmp, filePath],
+      { timeout: 60_000 }
+    );
+    const base = path.basename(filePath, path.extname(filePath));
+    const out = path.join(tmp, `${base}.txt`);
+    return fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : '';
+  } catch {
+    return '';
+  } finally {
+    // 临时文件只落在 /tmp，绝不写案卷目录
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 async function readText(filePath: string): Promise<string> {
   const ext = path.extname(filePath).toLowerCase();
   if (ext === '.docx') {
     const result = await mammoth.extractRawText({ path: filePath });
     return result.value || '';
   }
+  if (LEGACY_EXT.has(ext)) return readLegacyWord(filePath);
   return fs.readFileSync(filePath, 'utf8');
 }
 
@@ -148,7 +188,7 @@ export async function searchOnDisk(terms: string[]): Promise<DiskHit[]> {
     walk(root.rootPath, 0, files, { count: 0 });
     let perRoot = 0;
     for (const filePath of pickFiles(files, terms)) {
-      if (perRoot >= 12 || hits.length >= MAX_HITS) break;
+      if (perRoot >= 18 || hits.length >= MAX_HITS) break;
       let text = '';
       try {
         text = await readText(filePath);
@@ -165,7 +205,7 @@ export async function searchOnDisk(terms: string[]): Promise<DiskHit[]> {
           score: scoreFile(filePath, terms)
         });
         perRoot += 1;
-        if (perRoot >= 12 || hits.length >= MAX_HITS) break;
+        if (perRoot >= 18 || hits.length >= MAX_HITS) break;
       }
     }
     if (hits.length >= MAX_HITS) break;

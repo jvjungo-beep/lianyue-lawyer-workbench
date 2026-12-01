@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -13,6 +15,7 @@ const { requestQrCode, pollQrcodeStatus, getUpdates, sendText, extractMessageTex
 const { readState, writeState, DEFAULT_WECHAT_CONFIG } = await import('../wechatChannel/store.js');
 const { handleWechatCommand } = await import('../wechatChannel/commandAdapter.js');
 const { queryTerms } = await import('../wechatChannel/globalAnswer.js');
+const { readLegacyWord } = await import('../wechatChannel/diskSearch.js');
 const { getWechatStatus, updateWechatConfig, unbindWechat } = await import(
   '../wechatChannel/service.js'
 );
@@ -290,4 +293,20 @@ test('台账没登记时也能翻案卷目录原件，把身份证号上下文�
   assert.match(materials, /民事起诉状/);
   assert.match(materials, /文件夹：/);
   assert.doesNotMatch(result.text, /请补充案号|多个案件|没能确定/);
+});
+
+test('旧版 .doc 也能读出正文，纳入磁盘检索', async () => {
+  if (process.platform !== 'darwin' || !fs.existsSync('/usr/bin/textutil')) return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-doc-test-'));
+  try {
+    const txt = path.join(dir, 'fixture.txt');
+    const doc = path.join(dir, 'fixture.doc');
+    fs.writeFileSync(txt, '原告黄伟俊 公民身份号码 440301199001011234');
+    await promisify(execFile)('/usr/bin/textutil', ['-convert', 'doc', '-output', doc, txt]);
+    const text = await readLegacyWord(doc);
+    assert.match(text, /黄伟俊/);
+    assert.match(text, /440301199001011234/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
