@@ -197,7 +197,8 @@ test('命名模糊目录触发 inspect 只读抽样文件后再由 AI 精准分�
       })
   });
 
-  assert.equal(summary.contentSampledCount, 1);
+  // 根目录本身也作为候选参与抽样判定（保证「直接选中案件文件夹」可被识别），故抽样计数为 2
+  assert.equal(summary.contentSampledCount, 2);
   assert.equal(summary.counts.total, 1);
   assert.equal(summary.counts.non_litigation, 1);
   assert.equal(summary.cases[0].inspectedContent, true);
@@ -305,4 +306,94 @@ test('registerExistingCaseFolder 无侵入登记原目录且幂等不重复写�
   assert.equal(row?.profile.businessCategory, 'criminal');
   const listed = listCases().find((c) => c.id === first.profile.caseId);
   assert.equal(listed?.businessCategory, 'criminal');
+});
+
+test('用户直接选中单个案件文件夹时，根目录本身被识别为案件（不再只扫子目录）', async () => {
+  // 复现「样例仲裁案」：根目录直接放着仲裁材料，另有 工作区/成果 两个内部子目录
+  const tree = path.join(scanTargetRoot, 'scenario-root-case');
+  const caseDir = path.join(tree, '样例仲裁案');
+  fs.mkdirSync(path.join(caseDir, '工作区', '材料'), { recursive: true });
+  fs.mkdirSync(path.join(caseDir, '成果'), { recursive: true });
+  fs.writeFileSync(path.join(caseDir, '仲裁申请书及证据目录.pdf'), '仲裁申请书正文', 'utf-8');
+  fs.writeFileSync(path.join(caseDir, '组庭通知和仲裁员声明.pdf'), '组庭通知', 'utf-8');
+
+  const visited: string[] = [];
+  const summary = await scanLocalCasesWithAi({
+    rootPath: caseDir,
+    modelLabelOverride: 'Qwen 测试模拟器',
+    classifierOverride: async ({ snapshots }) =>
+      snapshots.map((s) => {
+        visited.push(s.relPath);
+        if (s.relPath === '.') {
+          return {
+            relPath: s.relPath,
+            decision: 'case' as const,
+            category: 'civil' as const,
+            caseName: '样例仲裁案',
+            confidence: 0.93,
+            reason: '根目录直接存放仲裁申请书与组庭通知，属独立仲裁案件'
+          };
+        }
+        return { relPath: s.relPath, decision: 'ignore' as const, reason: '案件内部归档子目录' };
+      })
+  });
+
+  assert.ok(visited.includes('.'), '扫描根目录本身必须送交 AI 判定');
+  assert.equal(summary.counts.total, 1);
+  assert.equal(summary.counts.civil, 1);
+  const found = summary.cases[0];
+  assert.equal(found.caseName, '样例仲裁案');
+  assert.equal(found.relPath, '样例仲裁案', '根目录展示名应为文件夹名，不应是 "."');
+  assert.equal(path.resolve(found.absPath), path.resolve(caseDir));
+});
+
+test('根目录容器误判保护：无直属文件且子目录过多时按容器展开，不合并成一个案件', async () => {
+  const tree = path.join(scanTargetRoot, 'scenario-root-container');
+  const container = path.join(tree, '全部案件分组');
+  for (let i = 1; i <= 10; i++) {
+    const child = path.join(container, `第${i}个独立案件`);
+    fs.mkdirSync(child, { recursive: true });
+    fs.writeFileSync(path.join(child, '起诉状.txt'), `案件${i}起诉状`, 'utf-8');
+  }
+
+  const summary = await scanLocalCasesWithAi({
+    rootPath: container,
+    modelLabelOverride: 'Qwen 测试模拟器',
+    classifierOverride: async ({ snapshots }) =>
+      snapshots.map((s) => {
+        if (s.relPath === '.') {
+          // 故意让 AI 把容器误判成单个案件，验证代码侧保护
+          return { relPath: s.relPath, decision: 'case' as const, category: 'civil' as const, caseName: '误判的容器', confidence: 0.6, reason: '模拟误判' };
+        }
+        return { relPath: s.relPath, decision: 'case' as const, category: 'civil' as const, caseName: s.name, confidence: 0.95, reason: '独立案件目录' };
+      })
+  });
+
+  assert.equal(summary.cases.some((c) => c.caseName === '误判的容器'), false, '容器不应被当作单个案件');
+  assert.equal(summary.counts.total, 10, '应展开为 10 个独立案件');
+});
+
+test('AI 未原样回传根目录 relPath 时，按文件夹名兜底匹配判定', async () => {
+  const tree = path.join(scanTargetRoot, 'scenario-root-fallback');
+  const caseDir = path.join(tree, '某某合同纠纷案');
+  fs.mkdirSync(caseDir, { recursive: true });
+  fs.writeFileSync(path.join(caseDir, '民事起诉状.txt'), '起诉状正文', 'utf-8');
+
+  const summary = await scanLocalCasesWithAi({
+    rootPath: caseDir,
+    modelLabelOverride: 'Qwen 测试模拟器',
+    classifierOverride: async ({ snapshots }) =>
+      snapshots.map((s) => ({
+        // 故意不回传 "."，而回传文件夹名
+        relPath: s.relPath === '.' ? s.name : s.relPath,
+        decision: 'case' as const,
+        category: 'civil' as const,
+        caseName: s.name,
+        confidence: 0.9,
+        reason: '根目录含起诉状'
+      }))
+  });
+
+  assert.equal(summary.counts.total, 1);
+  assert.equal(summary.cases[0].caseName, '某某合同纠纷案');
 });

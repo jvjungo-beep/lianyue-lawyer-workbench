@@ -433,6 +433,12 @@ function buildClassifierSystemPrompt(allowInspect: boolean): string {
 ${inspectDesc}
 - "ignore": 非法律业务目录（软件安装包、系统备份、空白目录、纯模板库、行政杂项、临时目录或误入的内部附件子目录）。
 
+【扫描根目录（relPath 为 "." 的快照）】
+- relPath 为 "." 表示用户本次【明确选定】的扫描根目录本身，必须单独判断，不能跳过：
+  - 它本身是独立案件（直接放着诉状/合同/仲裁材料，或内部就是 01_基础信息、证据材料等案件归档子目录）→ 判 "case"；
+  - 它是客户/年份/业务线/多案件容器 → 判 "expand"；
+  - 空白目录或纯工具目录 → 判 "ignore"。
+
 【输出严格 JSON】
 只输出合法 JSON 对象，格式如下：
 {
@@ -573,7 +579,8 @@ function toScannedCaseItem(
   return {
     id: `scan_${crypto.createHash('sha1').update(normalizedAbs).digest('hex').slice(0, 12)}`,
     absPath: normalizedAbs,
-    relPath: snap.relPath,
+    // 根目录候选的相对路径是 "."，展示时换成文件夹名，避免列表里出现孤立的小圆点
+    relPath: snap.relPath === '.' ? snap.name : snap.relPath,
     caseName: (decision.caseName || '').trim() || snap.name,
     category,
     parentProject: parentProject || undefined,
@@ -725,7 +732,8 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
     }
   };
 
-  const scanRootForCases = async (rootAbsPath: string) => {
+  const scanRootForCases = async (rootAbsPath: string, includeRootCandidate: boolean) => {
+    let rootClassifiedAsCase = false;
     let rootReal = rootAbsPath;
     try {
       rootReal = fs.realpathSync(rootAbsPath);
@@ -746,10 +754,15 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
         } catch { return []; }
       });
     } else {
+      // 用户显式选定的扫描根目录本身也必须作为候选参与判断：
+      // 否则直接选中一个案件文件夹（如「样例仲裁案」）时只会扫描其内部归档子目录，
+      // 根目录自己的诉状/合同/仲裁材料永远不会被识别，表现为"选择了文件夹却扫不出来"。
+      const rootCandidate = includeRootCandidate ? buildDirSnapshot(rootReal, rootReal, 0) : null;
       queue = collectChildSnapshots(rootReal, rootReal, 1, undefined, { fullDisk, realVisited });
+      if (rootCandidate) queue = [rootCandidate, ...queue];
     }
     if (queue.length === 0) {
-      const rootSnap = buildDirSnapshot(rootReal, rootReal, 1);
+      const rootSnap = buildDirSnapshot(rootReal, rootReal, 0);
       if (rootSnap && rootSnap.approxFileCount > 0) {
         queue = [rootSnap];
       }
@@ -826,7 +839,26 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
         const applyDecision = (snap: DirSnapshot, dec: AiDirDecision | undefined) => {
           if (!dec || dec.decision === 'ignore') return;
           if (dec.decision === 'case') {
+            // 容器误判保护：扫描根目录本身若被判为案件，但它没有直属文件且下挂很多子目录，
+            // 更可能是客户/年份分组容器——按 expand 继续下钻，避免把多个案件错误合并成一个。
+            if (snap.depth === 0 && snap.directFiles.length === 0 && snap.directSubdirs.length > 8) {
+              expandedContainers.push(snap);
+              if (snap.directSubdirs.length > 0) {
+                if (snap.depth < maxDepth) {
+                  nextQueue.push(
+                    ...collectChildSnapshots(snap.absPath, rootReal, snap.depth + 1, undefined, {
+                      fullDisk,
+                      realVisited
+                    })
+                  );
+                } else {
+                  truncated = true;
+                }
+              }
+              return;
+            }
             const item = toScannedCaseItem(snap, dec, registeredByPath);
+            if (snap.depth === 0) rootClassifiedAsCase = true;
             if (!casesMap.has(item.absPath)) {
               casesMap.set(item.absPath, item);
               newlyFound.push(item);
@@ -865,7 +897,11 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
         };
 
         for (const snap of batch) {
-          const dec = decisionByRel.get(snap.relPath);
+          // AI 偶尔不会原样回传 relPath（尤其根目录的 "."），补两级兜底匹配，避免判定丢失。
+          const dec =
+            decisionByRel.get(snap.relPath) ??
+            (batch.length === 1 ? decisions[0] : undefined) ??
+            decisions.find((d) => Boolean(d?.relPath) && path.posix.basename(d.relPath.trim()) === snap.name);
           if (dec?.decision === 'inspect') {
             needInspect.push(snap);
           } else {
@@ -925,6 +961,16 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
 
       queue = nextQueue;
     }
+
+    // 根目录本身已判定为独立案件时，其内部子目录属于案件归档组成，绝不能重复计为多个案件。
+    if (rootClassifiedAsCase) {
+      const rootKey = path.resolve(rootReal);
+      for (const abs of Array.from(casesMap.keys())) {
+        if (abs !== rootKey && abs.startsWith(`${rootKey}${path.sep}`)) {
+          casesMap.delete(abs);
+        }
+      }
+    }
   };
 
   for (let r = 0; r < roots.length; r++) {
@@ -941,7 +987,9 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
         inspectedDirs: inspectedDirCount
       });
     }
-    await scanRootForCases(roots[r]);
+    // 全盘模式下仅用户显式追加的目录（extraRoots 排在最前）参与根目录自身判定；
+    // 系统自动发现的 /Users、/Volumes 起始根只下钻，不把磁盘根本身当案件。
+    await scanRootForCases(roots[r], !fullDisk || r < extraPushed);
   }
 
   // Zero-child recheck: if AI marked a folder as "expand" (container) yet 0 descendant cases were found
