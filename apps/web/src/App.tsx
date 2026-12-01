@@ -18,6 +18,7 @@ import { PreviewPane } from './components/PreviewPane';
 import { GlobalIntakeModal } from './components/GlobalIntakeModal';
 import { LocalScanModal } from './components/LocalScanModal';
 import { TodayDashboard } from './components/TodayDashboard';
+import { TeamTodoPanel } from './components/TeamTodoPanel';
 import { CaseIntakeWizard } from './components/CaseIntakeWizard';
 import { SuspectDismissModal } from './components/SuspectDismissModal';
 import { TaskCenter } from './components/TaskCenter';
@@ -67,6 +68,8 @@ export const App: React.FC = () => {
   const [localScanMode, setLocalScanMode] = useState<'manual' | 'incremental'>('manual');
   const [incrementalStatus, setIncrementalStatus] = useState<IncrementalScanStatus | null>(null);
   const [intakeOpen, setIntakeOpen] = useState(false);
+  const [teamTodoOpen, setTeamTodoOpen] = useState(false);
+  const [teamTodoSettingsRequested, setTeamTodoSettingsRequested] = useState(false);
   const [intakePreset, setIntakePreset] = useState<{
     mode: 'auto' | 'manual';
     manualCaseId?: string;
@@ -717,6 +720,9 @@ export const App: React.FC = () => {
         showPreview={showPreview}
         createModalSignal={createModalSignal}
         openSettingsSignal={settingsModalSignal}
+        requestedSettingsSection={teamTodoSettingsRequested ? 'teamTodos' : undefined}
+        onTeamTodosChanged={() => setDashboardRefreshKey((key) => key + 1)}
+        onSettingsClosed={() => setTeamTodoSettingsRequested(false)}
         onGoOverview={() => {
           refreshCasesList().catch(() => {});
           setViewMode('today');
@@ -758,6 +764,7 @@ export const App: React.FC = () => {
           onBulkArchive={(caseIds) => api.bulkUpdateCaseStatus(caseIds)}
           onCasesChanged={refreshCasesList}
           onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
+          onOpenTeamTodos={() => setTeamTodoOpen(true)}
           onOpenCreateCase={() => { setIntakeCaseId(null); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
           onOpenLocalScan={() => { setLocalScanMode('manual'); setLocalScanOpen(true); }}
           onOpenSuspectAudit={() => setSuspectAuditOpen(true)}
@@ -1068,6 +1075,18 @@ export const App: React.FC = () => {
           }
         }}
         onNotify={notify}
+      />
+
+      <TeamTodoPanel
+        open={teamTodoOpen}
+        cases={cases}
+        onClose={() => setTeamTodoOpen(false)}
+        onOpenSettings={() => {
+          setTeamTodoOpen(false);
+          setTeamTodoSettingsRequested(true);
+          setSettingsModalSignal((value) => value + 1);
+        }}
+        onChanged={() => setDashboardRefreshKey((key) => key + 1)}
       />
 
       {/* Global Cross-Case Intake Modal */}

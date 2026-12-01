@@ -30,6 +30,22 @@ test('GET /api/wechat/status 返回默认未启用状态与前置条件', async 
   assert.ok(body.prerequisites.length >= 2);
 });
 
+test('GET /api/wechat/status 公开最近发送人，供设置页完成团队绑定', async () => {
+  const state = readState();
+  const previous = state.lastFromUserId;
+  state.lastFromUserId = 'synthetic-wechat-sender';
+  writeState(state);
+  try {
+    const res = await app.inject({ method: 'GET', url: '/api/wechat/status' });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().lastFromUserId, 'synthetic-wechat-sender');
+  } finally {
+    const restored = readState();
+    restored.lastFromUserId = previous;
+    writeState(restored);
+  }
+});
+
 test('PATCH /api/wechat/config 为局部立即生效，配置与凭证分开落盘', async () => {
   const res = await app.inject({
     method: 'PATCH',

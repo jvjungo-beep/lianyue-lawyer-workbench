@@ -1,0 +1,521 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import type {
+  TeamPerson,
+  TeamTodoConfig,
+  TeamTodoEvent,
+  TeamTodoEventType,
+  TeamTodoItem,
+  TeamTodoIssue
+} from '@litigation/shared';
+
+export const TEAM_TODO_MAX_FILE_BYTES = 1024 * 1024;
+const CONFIG_FILE_NAME = 'team-todos.json';
+const TODO_ID_PATTERN = /^todo_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EVENT_ID_PATTERN = /^event_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TODO_FILE_PATTERN = /^(todo_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/i;
+const EVENT_FILE_PATTERN = /^(event_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/i;
+const EVENT_TYPES = new Set<TeamTodoEventType>(['completed', 'reopened', 'comment', 'cancelled', 'reassigned']);
+
+export interface TeamTodoRawRecord {
+  item: TeamTodoItem;
+  events: TeamTodoEvent[];
+}
+
+export interface TeamTodoStoreSnapshot {
+  records: TeamTodoRawRecord[];
+  issues: TeamTodoIssue[];
+}
+
+export function teamTodoError(message: string, statusCode = 400): Error {
+  const error = new Error(message) as Error & { statusCode?: number };
+  error.statusCode = statusCode;
+  return error;
+}
+
+export function defaultTeamTodoConfig(): TeamTodoConfig {
+  return {
+    todoRoot: '',
+    workLogRoot: '',
+    currentOperatorPersonKey: null,
+    wechatBindings: {},
+    members: []
+  };
+}
+
+export function teamTodoPrivateRoot(): string {
+  const isolated = process.env.TEAM_TODO_DATA_ROOT?.trim();
+  return path.resolve(isolated || path.join(os.homedir(), '.litigation-harness'));
+}
+
+export function teamTodoConfigPath(): string {
+  return path.join(teamTodoPrivateRoot(), CONFIG_FILE_NAME);
+}
+
+function isNotFound(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT');
+}
+
+function lstatIfExists(target: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(target);
+  } catch (error) {
+    if (isNotFound(error)) return null;
+    throw error;
+  }
+}
+
+function assertDirectory(target: string, label: string, allowMissing = false): boolean {
+  let stat: fs.Stats | null;
+  try {
+    stat = lstatIfExists(target);
+  } catch (error) {
+    throw teamTodoError(`${label}不可访问：${target}；${error instanceof Error ? error.message : String(error)}`, 503);
+  }
+  if (!stat) {
+    if (allowMissing) return false;
+    throw teamTodoError(`${label}不存在或目录未挂载：${target}`, 503);
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw teamTodoError(`${label}必须是普通目录且不能是符号链接：${target}`, 400);
+  }
+  return true;
+}
+
+function ensurePrivateDirectory(target: string): void {
+  const stat = lstatIfExists(target);
+  if (stat) {
+    assertDirectory(target, '团队待办私有配置目录');
+    return;
+  }
+  try {
+    fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+    assertDirectory(target, '团队待办私有配置目录');
+  } catch (error) {
+    if (error && typeof error === 'object' && 'statusCode' in error) throw error;
+    throw teamTodoError(`无法创建团队待办私有配置目录：${target}`, 503);
+  }
+}
+
+function assertSafeExistingFile(target: string, label: string): fs.Stats {
+  const stat = lstatIfExists(target);
+  if (!stat) throw teamTodoError(`${label}不存在：${target}`, 404);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw teamTodoError(`${label}必须是普通文件且不能是符号链接：${target}`, 400);
+  }
+  if (stat.size > TEAM_TODO_MAX_FILE_BYTES) {
+    throw teamTodoError(`${label}超过 1 MiB，拒绝读取：${target}`, 400);
+  }
+  return stat;
+}
+
+function readJsonFile(target: string, label: string): unknown {
+  const expected = assertSafeExistingFile(target, label);
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(target, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    const actual = fs.fstatSync(fd);
+    if (!actual.isFile() || actual.dev !== expected.dev || actual.ino !== expected.ino) {
+      throw teamTodoError(`${label}在读取时发生变化，已拒绝：${target}`, 400);
+    }
+    if (actual.size > TEAM_TODO_MAX_FILE_BYTES) {
+      throw teamTodoError(`${label}超过 1 MiB，拒绝读取：${target}`, 400);
+    }
+    const buffer = Buffer.alloc(TEAM_TODO_MAX_FILE_BYTES + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const count = fs.readSync(fd, buffer, offset, buffer.length - offset, offset);
+      if (count === 0) break;
+      offset += count;
+    }
+    if (offset > TEAM_TODO_MAX_FILE_BYTES) {
+      throw teamTodoError(`${label}超过 1 MiB，拒绝读取：${target}`, 400);
+    }
+    return JSON.parse(buffer.subarray(0, offset).toString('utf8')) as unknown;
+  } catch (error) {
+    if (error && typeof error === 'object' && 'statusCode' in error) throw error;
+    if (error instanceof SyntaxError) throw teamTodoError(`${label}不是有效 JSON：${target}`, 400);
+    throw teamTodoError(`${label}读取失败：${target}；${error instanceof Error ? error.message : String(error)}`, 400);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function encodedRecord(value: unknown): Buffer {
+  const buffer = Buffer.from(`${JSON.stringify(value, null, 2)}\n`, 'utf8');
+  if (buffer.byteLength > TEAM_TODO_MAX_FILE_BYTES) {
+    throw teamTodoError('团队待办记录超过 1 MiB，拒绝写入', 400);
+  }
+  return buffer;
+}
+
+function writeTemporaryFile(target: string, data: Buffer): string {
+  const parent = path.dirname(target);
+  assertDirectory(parent, '团队待办写入目录');
+  const temporary = path.join(parent, `.${path.basename(target)}.${process.pid}.${crypto.randomUUID()}.tmp`);
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(
+      temporary,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+      0o600
+    );
+    let offset = 0;
+    while (offset < data.length) offset += fs.writeSync(fd, data, offset, data.length - offset);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    return temporary;
+  } catch (error) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* preserve original failure */ }
+    }
+    try { fs.unlinkSync(temporary); } catch { /* temporary may not have been created */ }
+    throw error;
+  }
+}
+
+function fsyncDirectory(target: string): void {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(target, fs.constants.O_RDONLY);
+    fs.fsyncSync(fd);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function atomicReplace(target: string, data: Buffer): void {
+  const existing = lstatIfExists(target);
+  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+    throw teamTodoError(`配置文件必须是普通文件且不能是符号链接：${target}`, 400);
+  }
+  const temporary = writeTemporaryFile(target, data);
+  try {
+    fs.renameSync(temporary, target);
+    fsyncDirectory(path.dirname(target));
+  } catch (error) {
+    try { fs.unlinkSync(temporary); } catch { /* already renamed */ }
+    throw error;
+  }
+}
+
+/** 原子发布且绝不覆盖：rename 没有 NOREPLACE 语义，因此不可变记录使用排他硬链接发布。 */
+function atomicPublishNew(target: string, data: Buffer): void {
+  if (lstatIfExists(target)) throw teamTodoError(`团队待办记录已存在，拒绝覆盖：${target}`, 409);
+  const temporary = writeTemporaryFile(target, data);
+  try {
+    fs.linkSync(temporary, target);
+    fs.unlinkSync(temporary);
+    fsyncDirectory(path.dirname(target));
+  } catch (error) {
+    try { fs.unlinkSync(temporary); } catch { /* already published or cleaned */ }
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST') {
+      throw teamTodoError(`团队待办记录已存在，拒绝覆盖：${target}`, 409);
+    }
+    throw error;
+  }
+}
+
+function requiredString(value: unknown, label: string, maxLength = 4000): string {
+  if (typeof value !== 'string' || !value.trim()) throw teamTodoError(`${label}不能为空`, 400);
+  const text = value.trim();
+  if (Array.from(text).length > maxLength) throw teamTodoError(`${label}超过 ${maxLength} 字`, 400);
+  return text;
+}
+
+function optionalString(value: unknown, label: string, maxLength: number): string | undefined {
+  if (value === undefined) return undefined;
+  return requiredString(value, label, maxLength);
+}
+
+function validCreatedAt(value: unknown): string {
+  const text = requiredString(value, 'createdAt', 64);
+  if (!Number.isFinite(Date.parse(text))) throw teamTodoError('createdAt 不是有效时间', 400);
+  return text;
+}
+
+function parsePerson(value: unknown): TeamPerson {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw teamTodoError('成员快照格式无效', 400);
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.available !== 'boolean') throw teamTodoError('成员 available 必须为布尔值', 400);
+  const lawyerId = optionalString(raw.lawyerId, 'lawyerId', 200);
+  return {
+    personKey: requiredString(raw.personKey, 'personKey', 200),
+    name: requiredString(raw.name, '成员姓名', 200),
+    workLogFolder: requiredString(raw.workLogFolder, '工作日志目录', 4000),
+    ...(lawyerId ? { lawyerId } : {}),
+    available: raw.available
+  };
+}
+
+function normalizeBindings(value: unknown): Record<string, string> {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw teamTodoError('wechatBindings 格式无效', 400);
+  const entries = Object.entries(value as Record<string, unknown>).map(([fromUserId, personKey]) => [
+    requiredString(fromUserId, '微信 fromUserId', 256),
+    requiredString(personKey, '微信绑定 personKey', 200)
+  ] as const);
+  return Object.fromEntries(entries);
+}
+
+export function readTeamTodoConfig(): TeamTodoConfig {
+  const target = teamTodoConfigPath();
+  if (!lstatIfExists(target)) return defaultTeamTodoConfig();
+  const raw = readJsonFile(target, '团队待办私有配置');
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw teamTodoError('团队待办私有配置格式无效', 400);
+  const record = raw as Record<string, unknown>;
+  if (record.schemaVersion !== 1) throw teamTodoError('团队待办私有配置版本不受支持', 400);
+  const members = record.members === undefined
+    ? []
+    : Array.isArray(record.members)
+      ? record.members.map(parsePerson)
+      : (() => { throw teamTodoError('成员快照必须是数组', 400); })();
+  const currentOperatorPersonKey = record.currentOperatorPersonKey === null || record.currentOperatorPersonKey === undefined
+    ? null
+    : requiredString(record.currentOperatorPersonKey, 'currentOperatorPersonKey', 200);
+  return {
+    todoRoot: record.todoRoot ? requiredString(record.todoRoot, 'todoRoot', 4000) : '',
+    workLogRoot: record.workLogRoot ? requiredString(record.workLogRoot, 'workLogRoot', 4000) : '',
+    currentOperatorPersonKey,
+    wechatBindings: normalizeBindings(record.wechatBindings),
+    members
+  };
+}
+
+export function writeTeamTodoConfig(config: TeamTodoConfig): void {
+  ensurePrivateDirectory(teamTodoPrivateRoot());
+  const target = teamTodoConfigPath();
+  const payload = encodedRecord({ schemaVersion: 1, ...config });
+  atomicReplace(target, payload);
+  const mode = fs.statSync(target).mode & 0o777;
+  if (mode !== 0o600) throw teamTodoError('团队待办私有配置权限必须为 0600', 500);
+}
+
+function issue(code: string, message: string, target?: string, todoId?: string, eventId?: string): TeamTodoIssue {
+  return { code, message, ...(target ? { path: target } : {}), ...(todoId ? { todoId } : {}), ...(eventId ? { eventId } : {}) };
+}
+
+function parseItem(raw: unknown, expectedTodoId: string): TeamTodoItem {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw teamTodoError('待办记录必须是对象', 400);
+  const value = raw as Record<string, unknown>;
+  if (value.schemaVersion !== 1) throw teamTodoError('待办记录版本不受支持', 400);
+  if (value.todoId !== expectedTodoId) throw teamTodoError('待办 ID 与文件名不一致', 400);
+  if (value.status !== 'pending' || value.active !== true) throw teamTodoError('待办创建记录必须保持初始 pending/active 状态', 400);
+  if (!Array.isArray(value.events) || value.events.length !== 0) throw teamTodoError('待办创建记录不能内嵌事件', 400);
+  if (value.source !== 'workbench' && value.source !== 'wechat') throw teamTodoError('待办来源无效', 400);
+  const caseId = optionalString(value.caseId, 'caseId', 256);
+  const caseNameSnapshot = optionalString(value.caseNameSnapshot, 'caseNameSnapshot', 512);
+  const dueAt = optionalString(value.dueAt, 'dueAt', 64);
+  return {
+    todoId: expectedTodoId,
+    content: requiredString(value.content, '待办正文', 4000),
+    recordedBy: requiredString(value.recordedBy, 'recordedBy', 200),
+    assignee: requiredString(value.assignee, 'assignee', 200),
+    status: 'pending',
+    active: true,
+    createdAt: validCreatedAt(value.createdAt),
+    events: [],
+    ...(caseId ? { caseId } : {}),
+    ...(caseNameSnapshot ? { caseNameSnapshot } : {}),
+    ...(dueAt ? { dueAt } : {}),
+    source: value.source,
+    operationId: requiredString(value.operationId, 'operationId', 200)
+  };
+}
+
+function parseEvent(raw: unknown, expectedEventId: string): TeamTodoEvent {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw teamTodoError('事件记录必须是对象', 400);
+  const value = raw as Record<string, unknown>;
+  if (value.schemaVersion !== 1) throw teamTodoError('事件记录版本不受支持', 400);
+  if (value.eventId !== expectedEventId) throw teamTodoError('事件 ID 与文件名不一致', 400);
+  if (typeof value.type !== 'string' || !EVENT_TYPES.has(value.type as TeamTodoEventType)) throw teamTodoError('事件类型无效', 400);
+  const type = value.type as TeamTodoEventType;
+  const content = optionalString(value.content, '事件内容', 4000);
+  const baseStatusEventId = optionalString(value.baseStatusEventId, 'baseStatusEventId', 200);
+  const assigneePersonKey = optionalString(value.assigneePersonKey, 'assigneePersonKey', 200);
+  if (type === 'reassigned' && !assigneePersonKey) throw teamTodoError('改派事件缺少新负责人', 400);
+  if (type === 'comment' && !content) throw teamTodoError('评论不能为空', 400);
+  if (type === 'comment' && (baseStatusEventId || assigneePersonKey)) throw teamTodoError('评论不能携带状态或负责人变更', 400);
+  return {
+    eventId: expectedEventId,
+    type,
+    operator: requiredString(value.operator, 'operator', 200),
+    ...(content ? { content } : {}),
+    createdAt: validCreatedAt(value.createdAt),
+    operationId: requiredString(value.operationId, 'operationId', 200),
+    ...(baseStatusEventId ? { baseStatusEventId } : {}),
+    ...(assigneePersonKey ? { assigneePersonKey } : {})
+  };
+}
+
+function temporaryName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return name.startsWith('.') || name.startsWith('~$') || lower.endsWith('.tmp') || lower.endsWith('.partial') || lower.endsWith('.writing');
+}
+
+function safeChild(parent: string, name: string): string {
+  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\') || name.includes('\0')) {
+    throw teamTodoError(`非法团队待办路径分量：${name}`, 400);
+  }
+  const resolvedParent = path.resolve(parent);
+  const target = path.resolve(resolvedParent, name);
+  if (path.dirname(target) !== resolvedParent) throw teamTodoError('团队待办路径越界，已拒绝', 400);
+  return target;
+}
+
+function readItemFiles(itemsDir: string, issues: TeamTodoIssue[]): Map<string, TeamTodoRawRecord> {
+  const records = new Map<string, TeamTodoRawRecord>();
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(itemsDir, { withFileTypes: true });
+  } catch (error) {
+    issues.push(issue('items_unavailable', `待办 items 目录不可访问：${error instanceof Error ? error.message : String(error)}`, itemsDir));
+    return records;
+  }
+  for (const entry of entries) {
+    if (temporaryName(entry.name)) continue;
+    const match = TODO_FILE_PATTERN.exec(entry.name);
+    const target = safeChild(itemsDir, entry.name);
+    if (!match) {
+      if (entry.name.toLowerCase().endsWith('.json')) issues.push(issue('invalid_item_filename', '忽略文件名非法的待办记录', target));
+      continue;
+    }
+    const todoId = match[1];
+    try {
+      const item = parseItem(readJsonFile(target, '待办记录'), todoId);
+      records.set(todoId, { item, events: [] });
+    } catch (error) {
+      issues.push(issue('invalid_item', error instanceof Error ? error.message : String(error), target, todoId));
+    }
+  }
+  return records;
+}
+
+function readEventFiles(eventsRoot: string, records: Map<string, TeamTodoRawRecord>, issues: TeamTodoIssue[]): void {
+  if (!lstatIfExists(eventsRoot)) return;
+  try {
+    assertDirectory(eventsRoot, '团队待办 events 目录');
+  } catch (error) {
+    issues.push(issue('events_unavailable', error instanceof Error ? error.message : String(error), eventsRoot));
+    return;
+  }
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(eventsRoot, { withFileTypes: true });
+  } catch (error) {
+    issues.push(issue('events_unavailable', `待办 events 目录不可访问：${error instanceof Error ? error.message : String(error)}`, eventsRoot));
+    return;
+  }
+  for (const entry of entries) {
+    if (temporaryName(entry.name)) continue;
+    const todoId = entry.name;
+    const eventDir = safeChild(eventsRoot, todoId);
+    if (!TODO_ID_PATTERN.test(todoId)) {
+      issues.push(issue('invalid_event_directory', '忽略非法的待办事件目录', eventDir));
+      continue;
+    }
+    const record = records.get(todoId);
+    if (!record) {
+      issues.push(issue('orphan_events', '事件目录没有对应的有效待办创建记录', eventDir, todoId));
+      continue;
+    }
+    try {
+      assertDirectory(eventDir, '待办事件目录');
+    } catch (error) {
+      issues.push(issue('invalid_event_directory', error instanceof Error ? error.message : String(error), eventDir, todoId));
+      continue;
+    }
+    let eventEntries: fs.Dirent[];
+    try {
+      eventEntries = fs.readdirSync(eventDir, { withFileTypes: true });
+    } catch (error) {
+      issues.push(issue('events_unavailable', `待办事件目录不可访问：${error instanceof Error ? error.message : String(error)}`, eventDir, todoId));
+      continue;
+    }
+    for (const eventEntry of eventEntries) {
+      if (temporaryName(eventEntry.name)) continue;
+      const target = safeChild(eventDir, eventEntry.name);
+      const match = EVENT_FILE_PATTERN.exec(eventEntry.name);
+      if (!match) {
+        if (eventEntry.name.toLowerCase().endsWith('.json')) issues.push(issue('invalid_event_filename', '忽略文件名非法的事件记录', target, todoId));
+        continue;
+      }
+      const eventId = match[1];
+      try {
+        record.events.push(parseEvent(readJsonFile(target, '待办事件'), eventId));
+      } catch (error) {
+        issues.push(issue('invalid_event', error instanceof Error ? error.message : String(error), target, todoId, eventId));
+      }
+    }
+  }
+}
+
+export function readTeamTodoStore(todoRoot: string): TeamTodoStoreSnapshot {
+  const issues: TeamTodoIssue[] = [];
+  const records = new Map<string, TeamTodoRawRecord>();
+  if (!todoRoot) return { records: [], issues };
+  const root = path.resolve(todoRoot);
+  try {
+    assertDirectory(root, '团队待办共享目录');
+  } catch (error) {
+    issues.push(issue('todo_root_unavailable', error instanceof Error ? error.message : String(error), root));
+    return { records: [], issues };
+  }
+  const itemsDir = path.join(root, 'items');
+  const eventsRoot = path.join(root, 'events');
+  if (lstatIfExists(itemsDir)) {
+    try {
+      assertDirectory(itemsDir, '团队待办 items 目录');
+      const loaded = readItemFiles(itemsDir, issues);
+      for (const [todoId, record] of loaded) records.set(todoId, record);
+    } catch (error) {
+      issues.push(issue('items_unavailable', error instanceof Error ? error.message : String(error), itemsDir));
+    }
+  }
+  readEventFiles(eventsRoot, records, issues);
+  return {
+    records: [...records.values()].sort((a, b) => a.item.createdAt.localeCompare(b.item.createdAt) || a.item.todoId.localeCompare(b.item.todoId)),
+    issues
+  };
+}
+
+export function ensureTeamTodoStoreWritable(todoRoot: string): { itemsDir: string; eventsRoot: string } {
+  if (!todoRoot) throw teamTodoError('尚未配置团队待办共享目录', 400);
+  const root = path.resolve(todoRoot);
+  assertDirectory(root, '团队待办共享目录');
+  const itemsDir = path.join(root, 'items');
+  const eventsRoot = path.join(root, 'events');
+  for (const target of [itemsDir, eventsRoot]) {
+    if (!lstatIfExists(target)) {
+      try { fs.mkdirSync(target, { mode: 0o700 }); } catch (error) {
+        if (!isNotFound(error) && !(error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST')) throw error;
+      }
+    }
+    assertDirectory(target, '团队待办存储目录');
+  }
+  return { itemsDir, eventsRoot };
+}
+
+export function createTeamTodoItemRecord(todoRoot: string, item: TeamTodoItem): void {
+  const { itemsDir } = ensureTeamTodoStoreWritable(todoRoot);
+  if (!TODO_ID_PATTERN.test(item.todoId)) throw teamTodoError('todoId 非法', 400);
+  const target = safeChild(itemsDir, `${item.todoId}.json`);
+  atomicPublishNew(target, encodedRecord({ schemaVersion: 1, ...item, events: [] }));
+}
+
+export function appendTeamTodoEventRecord(todoRoot: string, todoId: string, event: TeamTodoEvent): void {
+  const { eventsRoot } = ensureTeamTodoStoreWritable(todoRoot);
+  if (!TODO_ID_PATTERN.test(todoId) || !EVENT_ID_PATTERN.test(event.eventId)) throw teamTodoError('待办或事件 ID 非法', 400);
+  const eventDir = safeChild(eventsRoot, todoId);
+  if (!lstatIfExists(eventDir)) {
+    try { fs.mkdirSync(eventDir, { mode: 0o700 }); } catch (error) {
+      if (!(error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST')) throw error;
+    }
+  }
+  assertDirectory(eventDir, '待办事件目录');
+  const target = safeChild(eventDir, `${event.eventId}.json`);
+  atomicPublishNew(target, encodedRecord({ schemaVersion: 1, ...event }));
+}

@@ -1,0 +1,197 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, FolderOpen, Link2, Loader2, RefreshCw, Save, Users } from 'lucide-react';
+import { FolderPickerDialog } from './FolderPickerDialog';
+import { teamTodoMemberName, type TeamTodoConfig } from '../teamTodo';
+import { teamTodoApi, type TeamTodoWechatSender } from '../teamTodoApi';
+
+export interface TeamTodoSettingsProps {
+  onNotify: (message: string) => void;
+  /** 保存目录、记录人或绑定后通知外层刷新摘要。 */
+  onChanged?: () => void;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, onChanged }) => {
+  const [config, setConfig] = useState<TeamTodoConfig | null>(null);
+  const [workLogRoot, setWorkLogDirectory] = useState('');
+  const [todoRoot, setTodoDirectory] = useState('');
+  const [currentOperatorPersonKey, setCurrentPersonKey] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [picker, setPicker] = useState<'workLog' | 'todo' | null>(null);
+  const loadSequence = useRef(0);
+
+  const [bindingsFromUserId, setBindingsFromUserId] = useState('');
+  const [bindingPersonKey, setBindingPersonKey] = useState('');
+  const [bindingBusy, setBindingBusy] = useState(false);
+  const [senders, setSenders] = useState<TeamTodoWechatSender[]>([]);
+  const [sendersLoaded, setSendersLoaded] = useState(false);
+  const [sendersLoading, setSendersLoading] = useState(false);
+  const [sendersError, setSendersError] = useState('');
+
+  const applyConfig = useCallback((next: TeamTodoConfig) => {
+    setConfig(next);
+    setWorkLogDirectory(next.workLogRoot || '');
+    setTodoDirectory(next.todoRoot || '');
+    setCurrentPersonKey(next.currentOperatorPersonKey || '');
+    setBindingPersonKey((current) => current || next.currentOperatorPersonKey || next.members[0]?.personKey || '');
+  }, []);
+
+  const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
+    setLoading(true);
+    setError('');
+    try {
+      const next = await teamTodoApi.getConfig();
+      if (sequence === loadSequence.current) applyConfig(next);
+    } catch (err) {
+      if (sequence === loadSequence.current) setError(`团队待办配置读取失败：${errorText(err)}`);
+    } finally {
+      if (sequence === loadSequence.current) setLoading(false);
+    }
+  }, [applyConfig]);
+
+  useEffect(() => {
+    void load();
+    return () => { loadSequence.current += 1; };
+  }, [load]);
+
+  async function save() {
+    if (saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      const next = await teamTodoApi.updateConfig({
+        workLogRoot: workLogRoot.trim(),
+        todoRoot: todoRoot.trim(),
+        currentOperatorPersonKey: currentOperatorPersonKey || null
+      });
+      applyConfig(next);
+      onNotify('团队待办目录与当前记录人已保存到本机配置');
+      onChanged?.();
+    } catch (err) {
+      const message = `团队待办设置保存失败：${errorText(err)}`;
+      setError(message);
+      onNotify(message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function loadSenders() {
+    if (sendersLoading) return;
+    setSendersLoading(true);
+    setSendersError('');
+    try {
+      const recent = await teamTodoApi.getRecentWechatSenders();
+      setSenders(recent);
+      setSendersLoaded(true);
+      if (recent.length === 1 && !bindingsFromUserId) setBindingsFromUserId(recent[0].fromUserId);
+    } catch (err) {
+      const message = `最近微信发送人读取失败：${errorText(err)}`;
+      setSendersError(message);
+      onNotify(message);
+    } finally {
+      setSendersLoading(false);
+    }
+  }
+
+  async function bind() {
+    const fromUserId = bindingsFromUserId.trim();
+    if (!fromUserId || !bindingPersonKey || bindingBusy) return;
+    setBindingBusy(true);
+    setError('');
+    try {
+      const updated = await teamTodoApi.bindWechatUser({ fromUserId, personKey: bindingPersonKey });
+      setConfig(updated);
+      setBindingsFromUserId('');
+      onNotify(`已将微信发送人 ${fromUserId} 绑定到 ${teamTodoMemberName(config?.members || [], bindingPersonKey)}`);
+      onChanged?.();
+    } catch (err) {
+      const message = `微信发送人绑定失败：${errorText(err)}`;
+      setError(message);
+      onNotify(message);
+    } finally {
+      setBindingBusy(false);
+    }
+  }
+
+  const members = config?.members || [];
+  const bindings = Object.entries(config?.wechatBindings || {}).map(([fromUserId, personKey]) => ({ fromUserId, personKey }));
+
+  return (
+    <div className="space-y-4">
+      <section className="rounded-lg border border-slate-200 bg-white p-4">
+        <div className="flex items-start justify-between gap-3">
+          <div><h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><FolderOpen className="h-4 w-4 text-[#a61e3c]" />团队待办目录</h4><p className="mt-1 text-[11px] leading-5 text-slate-500">工作日志目录用于发现成员与记录人，待办目录用于保存团队待办。选择只暂存在表单中，点击保存后才通过本机 API 生效；不使用 localStorage 充当服务端事实源。</p></div>
+          <button type="button" onClick={() => void load()} disabled={loading || saving} className="btn-secondary flex h-8 shrink-0 items-center gap-1 px-2.5 text-xs cursor-pointer disabled:opacity-40"><RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />刷新</button>
+        </div>
+
+        {loading && !config ? <p className="mt-4 flex items-center text-xs text-slate-400"><Loader2 className="mr-2 h-4 w-4 animate-spin" />正在读取团队待办配置…</p> : (
+          <div className="mt-4 space-y-3">
+            <div className="grid gap-3 lg:grid-cols-2">
+              <div className="rounded-md border border-slate-200 p-3"><span className="text-xs font-medium text-slate-700">工作日志目录</span><p className="mt-1.5 min-h-8 break-all rounded bg-slate-50 px-2 py-1.5 font-mono text-[11px] text-slate-600">{workLogRoot || '尚未选择'}</p><button type="button" onClick={() => setPicker('workLog')} className="btn-secondary mt-2 px-3 py-1.5 text-xs cursor-pointer">选择工作日志目录</button></div>
+              <div className="rounded-md border border-slate-200 p-3"><span className="text-xs font-medium text-slate-700">团队待办目录</span><p className="mt-1.5 min-h-8 break-all rounded bg-slate-50 px-2 py-1.5 font-mono text-[11px] text-slate-600">{todoRoot || '尚未选择'}</p><button type="button" onClick={() => setPicker('todo')} className="btn-secondary mt-2 px-3 py-1.5 text-xs cursor-pointer">选择待办目录</button></div>
+            </div>
+            {(!workLogRoot || !todoRoot) && <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-800">两个目录都配置后，团队待办面板才会读取并展示真实数据；未配置时显示空态，不会创建演示待办。</p>}
+          </div>
+        )}
+      </section>
+
+      <section className="rounded-lg border border-slate-200 bg-white p-4">
+        <h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Users className="h-4 w-4 text-[#a61e3c]" />发现成员与当前记录人</h4>
+        <p className="mt-1 text-[11px] text-slate-500">成员由服务端从所选工作日志目录发现。自己记录待办时，负责人固定为这里选择的当前记录人。</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {members.map((member) => <span key={member.personKey} className={`rounded-full border px-2.5 py-1 text-[11px] ${member.personKey === currentOperatorPersonKey ? 'border-[#d9aeb9] bg-[#fdf4f6] text-[#9f1e3a]' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>{teamTodoMemberName(members, member.personKey)}<span className="ml-1 font-mono text-[9px] opacity-60">{member.personKey}</span>{member.personKey === currentOperatorPersonKey ? ' · 当前' : ''}{!member.available ? ' · 目录不可用' : ''}</span>)}
+          {!loading && members.length === 0 && <p className="text-xs text-slate-400">暂未发现成员，请先核对并保存工作日志目录。</p>}
+        </div>
+        <label className="mt-3 block max-w-md text-xs font-medium text-slate-700">当前记录人
+          <select aria-label="当前团队待办记录人" value={currentOperatorPersonKey} disabled={loading || !members.length} onChange={(event) => setCurrentPersonKey(event.target.value)} className="select-control mt-1.5 w-full px-3 py-2 text-xs font-normal"><option value="">请选择成员</option>{members.map((member) => <option key={member.personKey} value={member.personKey} disabled={!member.available}>{teamTodoMemberName(members, member.personKey)}</option>)}</select>
+        </label>
+        <div className="mt-3 flex justify-end"><button type="button" disabled={saving || loading || !config} onClick={() => void save()} className="brand-primary flex items-center gap-1.5 px-4 py-2 text-xs text-white cursor-pointer disabled:opacity-40">{saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}{saving ? '保存中…' : '保存目录与记录人'}</button></div>
+      </section>
+
+      <section className="rounded-lg border border-slate-200 bg-white p-4">
+        <h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Link2 className="h-4 w-4 text-[#a61e3c]" />微信发送人绑定</h4>
+        <p className="mt-1 text-[11px] leading-5 text-slate-500">把微信消息中的 from_user_id 绑定到成员 personKey，用于识别派活记录人。这里只处理发送人标识，不显示或保存微信凭据。</p>
+        <div className="mt-3 overflow-hidden rounded-md border border-slate-200">
+          {bindings.map((binding) => <div key={binding.fromUserId} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-2 text-xs last:border-0"><span className="font-mono text-slate-600">{binding.fromUserId}</span><span className="text-slate-800">→ {teamTodoMemberName(members, binding.personKey)}</span></div>)}
+          {bindings.length === 0 && <p className="px-3 py-4 text-center text-xs text-slate-400">暂无微信发送人绑定</p>}
+        </div>
+
+        <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-xs font-medium text-slate-700">新增或更新绑定</span><button type="button" disabled={sendersLoading} onClick={() => void loadSenders()} className="btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-40">{sendersLoading ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}读取最近发送人</button></div>
+          {sendersLoaded && <div className="mt-2 flex flex-wrap gap-1.5">{senders.map((sender) => <button type="button" key={sender.fromUserId} onClick={() => setBindingsFromUserId(sender.fromUserId)} className="rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-600 hover:border-[#d9aeb9] cursor-pointer">{sender.displayName ? `${sender.displayName} · ` : ''}{sender.fromUserId}</button>)}{senders.length === 0 && <p className="text-[11px] text-slate-500">微信状态尚未提供最近发送人，可让成员先给助理发一条消息，或手动填写 from_user_id。</p>}</div>}
+          {sendersError && <p role="alert" className="mt-2 text-[11px] text-rose-700">{sendersError}</p>}
+          <div className="mt-3 grid gap-2 lg:grid-cols-[1fr_180px_auto]">
+            <input aria-label="微信 from_user_id" value={bindingsFromUserId} onChange={(event) => setBindingsFromUserId(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void bind(); } }} placeholder="from_user_id" autoComplete="off" className="field-control min-w-0 px-3 py-2 font-mono text-xs" />
+            <select aria-label="绑定到成员" value={bindingPersonKey} onChange={(event) => setBindingPersonKey(event.target.value)} disabled={!members.length} className="select-control px-2 py-2 text-xs"><option value="">选择成员</option>{members.map((member) => <option key={member.personKey} value={member.personKey} disabled={!member.available}>{teamTodoMemberName(members, member.personKey)}</option>)}</select>
+            <button type="button" disabled={bindingBusy || !bindingsFromUserId.trim() || !bindingPersonKey} onClick={() => void bind()} className="brand-primary flex items-center justify-center gap-1 px-3 py-2 text-xs text-white cursor-pointer disabled:opacity-40">{bindingBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{bindingBusy ? '绑定中…' : '保存绑定'}</button>
+          </div>
+        </div>
+      </section>
+
+      {error && <div role="alert" className="flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 p-3 text-xs leading-5 text-rose-700"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />{error}</div>}
+
+      <FolderPickerDialog
+        open={picker !== null}
+        mode="single"
+        initialPath={picker === 'workLog' ? workLogRoot : todoRoot}
+        title={picker === 'workLog' ? '选择工作日志目录' : '选择团队待办目录'}
+        subtitle="目录仅通过本机 API 保存；确定后还需点击保存目录与记录人"
+        confirmLabel="选用此目录"
+        onClose={() => setPicker(null)}
+        onConfirm={(paths) => {
+          const selected = paths[0] || '';
+          if (picker === 'workLog') setWorkLogDirectory(selected);
+          if (picker === 'todo') setTodoDirectory(selected);
+          setPicker(null);
+        }}
+      />
+    </div>
+  );
+};

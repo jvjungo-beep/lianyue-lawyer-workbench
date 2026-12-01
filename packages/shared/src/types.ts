@@ -711,6 +711,109 @@ export interface KinglexSessionStatus {
   message?: string;
 }
 
+// ─── 团队待办：只追加共享记录与本机私有人员配置 ───────────────
+
+export type TeamTodoSource = 'workbench' | 'wechat';
+export type TeamTodoStatus = 'pending' | 'completed' | 'cancelled' | 'conflict';
+export type TeamTodoEventType = 'completed' | 'reopened' | 'comment' | 'cancelled' | 'reassigned';
+
+export interface TeamPerson {
+  /** 由规范化工作日志目录绝对路径散列生成；同名不同目录不会合并。 */
+  personKey: string;
+  name: string;
+  workLogFolder: string;
+  /** 仅在律师名册中存在唯一精确同名时关联。 */
+  lawyerId?: string;
+  /** 目录不可用时保留历史成员，但标记为不可用。 */
+  available: boolean;
+}
+
+export interface TeamTodoEvent {
+  eventId: string;
+  type: TeamTodoEventType;
+  operator: string;
+  content?: string;
+  createdAt: string;
+  operationId: string;
+  /** 状态事件所依据的上一状态事件；首个状态事件为空，评论不使用。 */
+  baseStatusEventId?: string;
+  /** type=reassigned 时的新负责人 personKey。 */
+  assigneePersonKey?: string;
+}
+
+export interface TeamTodoItem {
+  todoId: string;
+  content: string;
+  /** 记录人与当前负责人均保存 TeamPerson.personKey。 */
+  recordedBy: string;
+  assignee: string;
+  status: TeamTodoStatus;
+  active: boolean;
+  createdAt: string;
+  events: TeamTodoEvent[];
+  caseId?: string;
+  caseNameSnapshot?: string;
+  /** 仅保存调用方明确提供的日期，不由正文推断。 */
+  dueAt?: string;
+  source: TeamTodoSource;
+  operationId: string;
+}
+
+export interface TeamTodoIssue {
+  code: string;
+  message: string;
+  path?: string;
+  todoId?: string;
+  eventId?: string;
+}
+
+export interface TeamTodoConfig {
+  /** 共享的只追加待办数据目录；空字符串表示尚未配置。 */
+  todoRoot: string;
+  /** 工作日志根目录，仅读取第一层目录项。 */
+  workLogRoot: string;
+  currentOperatorPersonKey: string | null;
+  /** fromUserId -> TeamPerson.personKey，仅存本机私有配置。 */
+  wechatBindings: Record<string, string>;
+  /** 已发现成员及不可用历史成员快照，仅存本机私有配置。 */
+  members: TeamPerson[];
+}
+
+export type TeamTodoConfigPatch = Partial<Pick<TeamTodoConfig,
+  'todoRoot' | 'workLogRoot' | 'currentOperatorPersonKey' | 'wechatBindings'>>;
+
+export interface TeamTodoOverview {
+  configured: boolean;
+  members: TeamPerson[];
+  activeItems: TeamTodoItem[];
+  historyItems: TeamTodoItem[];
+  issues: TeamTodoIssue[];
+  todoRoot: string;
+  workLogRoot: string;
+  currentOperator?: TeamPerson;
+}
+
+export interface CreateTeamTodoInput {
+  content: string;
+  recordedByPersonKey: string;
+  assigneePersonKey?: string;
+  operationId: string;
+  source: TeamTodoSource;
+  dueAt?: string;
+  caseId?: string;
+  caseNameSnapshot?: string;
+}
+
+export interface AddTeamTodoEventInput {
+  type: TeamTodoEventType;
+  operatorPersonKey: string;
+  operationId: string;
+  content?: string;
+  assigneePersonKey?: string;
+  /** 并发状态事件传所见状态事件 ID；null 明确表示初始状态，undefined 表示写入时当前状态。 */
+  baseStatusEventId?: string | null;
+}
+
 /** 微信助理（微信 ClawBot / iLink 长轮询）通道状态与配置。 */
 export type WechatChannelStateKind =
   | 'disabled'
@@ -736,8 +839,10 @@ export interface WechatRecentResult {
   at: string;
   command: string;
   summary: string;
+  fromUserId?: string;
   taskId?: string;
   caseId?: string;
+  todoId?: string;
 }
 
 export interface WechatChannelStatus {
@@ -751,6 +856,8 @@ export interface WechatChannelStatus {
   qrcode?: string;
   qrcodeImgContent?: string;
   qrcodeExpiresAt?: number;
+  /** 最近一条入站消息的发送人，供本机设置页完成团队待办绑定。 */
+  lastFromUserId?: string;
   needsVerifyCode: boolean;
   prerequisites: string[];
   recentResults: WechatRecentResult[];

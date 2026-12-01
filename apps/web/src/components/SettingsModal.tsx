@@ -12,8 +12,9 @@ import { LawyerRosterPanel } from './LawyerRosterPanel';
 import { CaseDismissalPanel } from './CaseDismissalPanel';
 import { WechatAssistantCard } from './WechatAssistantCard';
 import { WorkAuthorSettings } from './WorkAuthorSettings';
+import { TeamTodoSettings } from './TeamTodoSettings';
 
-type SettingsSection = 'models' | 'runtime' | 'retainer' | 'author' | 'dismissals';
+type SettingsSection = 'models' | 'runtime' | 'retainer' | 'author' | 'dismissals' | 'teamTodos';
 
 interface SettingsModalProps {
   open: boolean;
@@ -21,10 +22,13 @@ interface SettingsModalProps {
   onClose: () => void;
   onUpdated: (settings: RuntimeSettingsPublic) => void;
   onOpenTasks?: () => void;
+  onTeamTodosChanged?: () => void;
+  /** 从团队待办空态进入时直达对应菜单；缺省保持原有模型设置首页。 */
+  requestedSection?: 'teamTodos';
   onNotify: (message: string) => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, onClose, onUpdated, onOpenTasks, onNotify }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, onClose, onUpdated, onOpenTasks, onTeamTodosChanged, requestedSection, onNotify }) => {
   const [section, setSection] = useState<SettingsSection>('models');
   const [saving, setSaving] = useState(false);
   const [chatProvider, setChatProvider] = useState<ModelProviderKind>('deepseek');
@@ -46,7 +50,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
 
   useEffect(() => {
     if (!open) return;
-    setSection('models');
+    setSection(requestedSection || 'models');
     setChatProvider(settings?.chatProvider || 'law-firm-extranet');
     setChatModel(settings?.chatModel || 'qwen3.8-flash');
     setChatBaseUrl(settings?.chatBaseUrl || 'https://47.107.140.75:9443/v1');
@@ -62,7 +66,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     setLawFirmKey('');
     setMineruKey('');
     setTestMessage(null);
-  }, [open, settings]);
+  }, [open, settings, requestedSection]);
 
   if (!open) return null;
 
@@ -158,6 +162,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
 
   const menu = [
     { key: 'author', label: '我的署名', hint: '工作日志登记身份' },
+    { key: 'teamTodos', label: '团队待办', hint: '目录、记录人与微信绑定' },
     { key: 'models', label: '模型与密钥', hint: 'API Key、模型与隐私' },
     { key: 'retainer', label: '委托手续档案', hint: '律师名册与常用信息' },
     { key: 'dismissals', label: '已排除目录', hint: '移出平台的目录与恢复' },
@@ -360,6 +365,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
 
             {section === 'author' && (
               <WorkAuthorSettings onNotify={onNotify} />
+            )}
+
+            {section === 'teamTodos' && (
+              <TeamTodoSettings onNotify={onNotify} onChanged={onTeamTodosChanged} />
             )}
 
             {section === 'retainer' && (

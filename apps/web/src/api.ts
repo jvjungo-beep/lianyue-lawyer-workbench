@@ -57,7 +57,13 @@ import type {
   ScannedCaseItem,
   SkillInfo,
   SuggestedNewCaseInfo,
-  TaskRunRecord
+  TaskRunRecord,
+  TeamTodoOverview,
+  TeamTodoConfig,
+  TeamTodoConfigPatch,
+  TeamTodoItem,
+  CreateTeamTodoInput,
+  AddTeamTodoEventInput
 } from '@litigation/shared';
 import type { BulkUpdateCaseWorkStatusResult } from './bulkCaseActions';
 
@@ -741,6 +747,34 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
+    }),
+  // Team todos: local/private configuration and append-only shared records
+  getTeamTodoOverview: () => req<TeamTodoOverview>('/api/team-todos'),
+  syncTeamTodos: () => req<TeamTodoOverview>('/api/team-todos/sync', { method: 'POST', headers: { 'X-Litigation-Workbench': '1' } }),
+  getTeamTodoConfig: () => req<TeamTodoConfig>('/api/team-todos/config'),
+  updateTeamTodoConfig: (patch: TeamTodoConfigPatch) =>
+    req<TeamTodoConfig>('/api/team-todos/config', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
+      body: JSON.stringify(patch)
+    }),
+  createTeamTodo: (input: CreateTeamTodoInput) =>
+    req<TeamTodoItem>('/api/team-todos', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
+      body: JSON.stringify(input)
+    }),
+  addTeamTodoEvent: (todoId: string, input: AddTeamTodoEventInput) =>
+    req<TeamTodoItem>(`/api/team-todos/${encodeURIComponent(todoId)}/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
+      body: JSON.stringify(input)
+    }),
+  bindWechatUser: (input: { fromUserId: string; personKey: string }) =>
+    req<TeamTodoConfig>('/api/team-todos/bindings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
+      body: JSON.stringify(input)
     }),
   listTasks: (caseId?: string) => req<{ tasks: TaskRunRecord[] }>(`/api/tasks${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`),
 

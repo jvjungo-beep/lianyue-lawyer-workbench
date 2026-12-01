@@ -1,0 +1,714 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type {
+  AddTeamTodoEventInput,
+  CreateTeamTodoInput,
+  TeamPerson,
+  TeamTodoConfig,
+  TeamTodoConfigPatch,
+  TeamTodoEvent,
+  TeamTodoEventType,
+  TeamTodoItem,
+  TeamTodoIssue,
+  TeamTodoOverview
+} from '@litigation/shared';
+import {
+  appendTeamTodoEventRecord,
+  createTeamTodoItemRecord,
+  readTeamTodoConfig,
+  readTeamTodoStore,
+  teamTodoConfigPath,
+  teamTodoError,
+  writeTeamTodoConfig,
+  type TeamTodoRawRecord,
+  type TeamTodoStoreSnapshot
+} from './teamTodoStore.js';
+
+const EVENT_TYPES = new Set<TeamTodoEventType>(['completed', 'reopened', 'comment', 'cancelled', 'reassigned']);
+const ROOT_STATUS = '__team_todo_initial_status__';
+const locks = new Map<string, Promise<void>>();
+
+async function withLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  const previous = locks.get(key) || Promise.resolve();
+  const run = previous.catch(() => undefined).then(operation);
+  const tail = run.then(() => undefined, () => undefined);
+  locks.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    if (locks.get(key) === tail) locks.delete(key);
+  }
+}
+
+function configLockKey(): string {
+  return `config:${teamTodoConfigPath()}`;
+}
+
+function storeLockKey(todoRoot: string): string {
+  return `store:${path.resolve(todoRoot || '__unconfigured__')}`;
+}
+
+function cloneConfig(config: TeamTodoConfig): TeamTodoConfig {
+  return {
+    ...config,
+    wechatBindings: { ...config.wechatBindings },
+    members: config.members.map((member) => ({ ...member }))
+  };
+}
+
+function requiredText(value: unknown, label: string, maxLength: number): string {
+  if (typeof value !== 'string' || !value.trim()) throw teamTodoError(`${label}不能为空`, 400);
+  const text = value.trim();
+  if (Array.from(text).length > maxLength) throw teamTodoError(`${label}不能超过 ${maxLength} 字`, 400);
+  return text;
+}
+
+function optionalText(value: unknown, label: string, maxLength: number): string | undefined {
+  if (value === undefined) return undefined;
+  return requiredText(value, label, maxLength);
+}
+
+function normalizeDirectory(value: unknown, label: string): string {
+  if (value === '') return '';
+  let text = requiredText(value, label, 4000);
+  if (text.includes('\0')) throw teamTodoError(`${label}包含非法空字符`, 400);
+  if (text === '~') text = os.homedir();
+  else if (text.startsWith('~/')) text = path.join(os.homedir(), text.slice(2));
+  return path.resolve(text);
+}
+
+function normalizedPersonName(name: string): string {
+  return name.trim().normalize('NFC');
+}
+
+function normalizedPersonPath(folder: string): string {
+  return path.resolve(path.normalize(folder)).normalize('NFC');
+}
+
+function personKeyForFolder(folder: string): string {
+  const digest = crypto.createHash('sha256').update(normalizedPersonPath(folder), 'utf8').digest('hex');
+  return `person_${digest.slice(0, 32)}`;
+}
+
+function ignoredWorkLogDirectory(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (!name || name.startsWith('.') || name.startsWith('~') || name.startsWith('~$')) return true;
+  if (/(?:^|[_\-\s])(?:tmp|temp)(?:$|[_\-\s])/.test(lower)) return true;
+  if (/临时|暂存|缓存|成果/.test(name)) return true;
+  return new Set([
+    '$recycle.bin', 'system volume information', '__macosx', '@eadir', 'node_modules',
+    'output', 'outputs', 'deliverables', 'deliverable', 'temp', 'tmp', 'items', 'events'
+  ]).has(lower);
+}
+
+interface DiscoveryResult {
+  members: TeamPerson[];
+  issue?: TeamTodoIssue;
+}
+
+async function rosterNameMatches(): Promise<Map<string, string | undefined> | null> {
+  const result = new Map<string, string | undefined>();
+  try {
+    const { listLawyers } = await import('./lawyerService.js');
+    for (const lawyer of listLawyers()) {
+      const name = normalizedPersonName(lawyer.name);
+      if (result.has(name)) result.set(name, undefined);
+      else result.set(name, lawyer.id);
+    }
+    return result;
+  } catch {
+    // 名册不是团队待办的必需依赖；不可用时仅保留既有 lawyerId，不新增关联。
+    return null;
+  }
+}
+
+function sameMembers(left: TeamPerson[], right: TeamPerson[]): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+async function discoverMembersInternal(): Promise<DiscoveryResult> {
+  return withLock(configLockKey(), async () => {
+    const config = readTeamTodoConfig();
+    if (!config.workLogRoot) return { members: config.members.map((member) => ({ ...member, available: false })) };
+    const root = path.resolve(config.workLogRoot);
+    let entries: fs.Dirent[];
+    try {
+      const stat = fs.lstatSync(root);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('工作日志根目录必须是普通目录且不能是符号链接');
+      entries = fs.readdirSync(root, { withFileTypes: true });
+    } catch (error) {
+      return {
+        members: config.members.map((member) => ({ ...member, available: false })),
+        issue: {
+          code: 'worklog_root_unavailable',
+          path: root,
+          message: `工作日志目录不可用，保留历史成员但不允许新操作：${error instanceof Error ? error.message : String(error)}`
+        }
+      };
+    }
+
+    const previous = new Map(config.members.map((member) => [member.personKey, member]));
+    const roster = await rosterNameMatches();
+    const discovered: TeamPerson[] = [];
+    for (const entry of entries) {
+      if (ignoredWorkLogDirectory(entry.name) || entry.isSymbolicLink()) continue;
+      const folder = path.join(root, entry.name);
+      try {
+        const stat = fs.lstatSync(folder);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      const workLogFolder = normalizedPersonPath(folder);
+      const personKey = personKeyForFolder(workLogFolder);
+      const name = normalizedPersonName(entry.name);
+      const lawyerId = roster ? roster.get(name) : previous.get(personKey)?.lawyerId;
+      discovered.push({
+        personKey,
+        name,
+        workLogFolder,
+        ...(lawyerId ? { lawyerId } : {}),
+        available: true
+      });
+    }
+    const currentKeys = new Set(discovered.map((member) => member.personKey));
+    const members = [
+      ...discovered,
+      ...config.members.filter((member) => !currentKeys.has(member.personKey)).map((member) => ({ ...member, available: false }))
+    ].sort((a, b) => Number(b.available) - Number(a.available) || a.name.localeCompare(b.name, 'zh-Hans-CN') || a.workLogFolder.localeCompare(b.workLogFolder));
+    if (!sameMembers(members, config.members)) writeTeamTodoConfig({ ...config, members });
+    return { members };
+  });
+}
+
+export async function discoverTeamMembers(): Promise<TeamPerson[]> {
+  return (await discoverMembersInternal()).members;
+}
+
+export async function getTeamTodoConfig(): Promise<TeamTodoConfig> {
+  return cloneConfig(readTeamTodoConfig());
+}
+
+function normalizeBindingRecord(value: unknown, members: TeamPerson[]): Record<string, string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw teamTodoError('wechatBindings 必须是对象', 400);
+  const available = new Map(members.filter((member) => member.available).map((member) => [member.personKey, member]));
+  const entries = Object.entries(value as Record<string, unknown>).map(([rawFromUserId, rawPersonKey]) => {
+    const fromUserId = requiredText(rawFromUserId, '微信 fromUserId', 256);
+    const personKey = requiredText(rawPersonKey, '绑定 personKey', 200);
+    if (!available.has(personKey)) throw teamTodoError(`微信绑定目标不是当前已发现成员：${personKey}`, 400);
+    return [fromUserId, personKey] as const;
+  });
+  return Object.fromEntries(entries);
+}
+
+export async function updateTeamTodoConfig(patch: TeamTodoConfigPatch): Promise<TeamTodoConfig> {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw teamTodoError('配置补丁必须是对象', 400);
+  return withLock(configLockKey(), async () => {
+    const current = readTeamTodoConfig();
+    const next: TeamTodoConfig = {
+      ...current,
+      todoRoot: patch.todoRoot === undefined ? current.todoRoot : normalizeDirectory(patch.todoRoot, 'todoRoot'),
+      workLogRoot: patch.workLogRoot === undefined ? current.workLogRoot : normalizeDirectory(patch.workLogRoot, 'workLogRoot')
+    };
+    if (patch.currentOperatorPersonKey !== undefined) {
+      if (patch.currentOperatorPersonKey === null) next.currentOperatorPersonKey = null;
+      else {
+        const personKey = requiredText(patch.currentOperatorPersonKey, 'currentOperatorPersonKey', 200);
+        if (!current.members.some((member) => member.personKey === personKey && member.available)) {
+          throw teamTodoError('当前操作人必须来自已发现且可用的团队成员', 400);
+        }
+        next.currentOperatorPersonKey = personKey;
+      }
+    }
+    if (patch.wechatBindings !== undefined) next.wechatBindings = normalizeBindingRecord(patch.wechatBindings, current.members);
+    writeTeamTodoConfig(next);
+    return cloneConfig(next);
+  });
+}
+
+export async function bindWechatUser(fromUserId: string, personKey: string): Promise<TeamTodoConfig> {
+  const normalizedFromUserId = requiredText(fromUserId, '微信 fromUserId', 256);
+  const normalizedPersonKey = requiredText(personKey, 'personKey', 200);
+  const discovery = await discoverMembersInternal();
+  const person = discovery.members.find((member) => member.personKey === normalizedPersonKey && member.available);
+  if (!person) throw teamTodoError('微信绑定目标不是当前已发现且可用的团队成员', 400);
+  return withLock(configLockKey(), async () => {
+    const config = readTeamTodoConfig();
+    const entries = Object.entries(config.wechatBindings).filter(([key]) => key !== normalizedFromUserId);
+    entries.push([normalizedFromUserId, normalizedPersonKey]);
+    writeTeamTodoConfig({ ...config, wechatBindings: Object.fromEntries(entries) });
+    return cloneConfig(readTeamTodoConfig());
+  });
+}
+
+export async function resolveWechatUser(fromUserId: string): Promise<TeamPerson | null> {
+  const normalizedFromUserId = requiredText(fromUserId, '微信 fromUserId', 256);
+  const binding = readTeamTodoConfig().wechatBindings[normalizedFromUserId];
+  if (!binding) return null;
+  const discovery = await discoverMembersInternal();
+  const person = discovery.members.find((member) => member.personKey === binding);
+  return person ? { ...person } : null;
+}
+
+function validateDueAt(value: unknown): string | undefined {
+  const dueAt = optionalText(value, 'dueAt', 64);
+  if (!dueAt) return undefined;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dueAt)) {
+    const parsed = new Date(`${dueAt}T00:00:00.000Z`);
+    if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== dueAt) {
+      throw teamTodoError('dueAt 不是真实存在的日历日期', 400);
+    }
+    return dueAt;
+  }
+  const isoDateTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+  if (!isoDateTime.test(dueAt) || !Number.isFinite(Date.parse(dueAt))) {
+    throw teamTodoError('dueAt 必须是明确的 YYYY-MM-DD 或 ISO 8601 日期时间，不按正文猜测日期', 400);
+  }
+  return dueAt;
+}
+
+interface NormalizedCreateInput {
+  content: string;
+  recordedByPersonKey: string;
+  assigneePersonKey: string;
+  operationId: string;
+  source: 'workbench' | 'wechat';
+  dueAt?: string;
+  caseId?: string;
+  caseNameSnapshot?: string;
+}
+
+function normalizeCreateInput(input: CreateTeamTodoInput | object): NormalizedCreateInput {
+  if (!input || typeof input !== 'object') throw teamTodoError('创建参数不能为空', 400);
+  const value = input as Partial<CreateTeamTodoInput>;
+  const source = value.source;
+  if (source !== 'workbench' && source !== 'wechat') throw teamTodoError('source 只能是 workbench 或 wechat', 400);
+  const recordedByPersonKey = requiredText(value.recordedByPersonKey, 'recordedByPersonKey', 200);
+  const caseId = optionalText(value.caseId, 'caseId', 256);
+  const caseNameSnapshot = optionalText(value.caseNameSnapshot, 'caseNameSnapshot', 512);
+  const dueAt = validateDueAt(value.dueAt);
+  return {
+    content: requiredText(value.content, '待办正文', 4000),
+    recordedByPersonKey,
+    assigneePersonKey: value.assigneePersonKey === undefined
+      ? recordedByPersonKey
+      : requiredText(value.assigneePersonKey, 'assigneePersonKey', 200),
+    operationId: requiredText(value.operationId, 'operationId', 200),
+    source,
+    ...(dueAt ? { dueAt } : {}),
+    ...(caseId ? { caseId } : {}),
+    ...(caseNameSnapshot ? { caseNameSnapshot } : {})
+  };
+}
+
+function createFingerprint(input: NormalizedCreateInput | TeamTodoItem): string {
+  const recordedBy = 'recordedByPersonKey' in input ? input.recordedByPersonKey : input.recordedBy;
+  const assignee = 'assigneePersonKey' in input ? input.assigneePersonKey : input.assignee;
+  return JSON.stringify({
+    content: input.content,
+    recordedBy,
+    assignee,
+    source: input.source,
+    dueAt: input.dueAt || null,
+    caseId: input.caseId || null,
+    caseNameSnapshot: input.caseNameSnapshot || null
+  });
+}
+
+function eventFingerprint(event: TeamTodoEvent): string {
+  return JSON.stringify({
+    type: event.type,
+    operator: event.operator,
+    content: event.content || null,
+    baseStatusEventId: event.baseStatusEventId || null,
+    assigneePersonKey: event.assigneePersonKey || null
+  });
+}
+
+interface MaterializedRecord {
+  item: TeamTodoItem;
+  statusEventId?: string;
+}
+
+interface MaterializedStore {
+  items: TeamTodoItem[];
+  records: Map<string, MaterializedRecord>;
+  issues: TeamTodoIssue[];
+}
+
+interface DerivedState {
+  status: TeamTodoItem['status'];
+  active: boolean;
+  assignee: string;
+}
+
+function applyStatusEvent(parent: DerivedState, event: TeamTodoEvent): DerivedState {
+  if (event.type === 'reassigned') return { ...parent, assignee: event.assigneePersonKey! };
+  if (event.type === 'completed') return { ...parent, status: 'completed', active: false };
+  if (event.type === 'cancelled') return { ...parent, status: 'cancelled', active: false };
+  if (event.type === 'reopened') return { ...parent, status: 'pending', active: true };
+  return { ...parent };
+}
+
+function stateFingerprint(state: DerivedState): string {
+  return `${state.status}|${state.active ? 1 : 0}|${state.assignee}`;
+}
+
+function reduceRecord(record: TeamTodoRawRecord, events: TeamTodoEvent[], forcedConflict = false): { result: MaterializedRecord; issues: TeamTodoIssue[] } {
+  const issues: TeamTodoIssue[] = [];
+  const sortedEvents = [...events].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.eventId.localeCompare(b.eventId));
+  const statusEvents = sortedEvents.filter((event) => event.type !== 'comment');
+  const byId = new Map<string, TeamTodoEvent>();
+  let conflict = forcedConflict;
+  for (const event of statusEvents) {
+    if (byId.has(event.eventId)) {
+      conflict = true;
+      issues.push({ code: 'duplicate_event_id', todoId: record.item.todoId, eventId: event.eventId, message: '同一事件 ID 出现不同记录，状态待核对' });
+    } else byId.set(event.eventId, event);
+  }
+  const initial: DerivedState = { status: 'pending', active: true, assignee: record.item.assignee };
+  const states = new Map<string, DerivedState>();
+  const depths = new Map<string, number>();
+  const visiting = new Set<string>();
+  const invalid = new Set<string>();
+
+  function compute(event: TeamTodoEvent): DerivedState {
+    const cached = states.get(event.eventId);
+    if (cached) return cached;
+    if (visiting.has(event.eventId)) {
+      conflict = true;
+      invalid.add(event.eventId);
+      issues.push({ code: 'invalid_event_base', todoId: record.item.todoId, eventId: event.eventId, message: '状态事件形成循环引用，状态待核对' });
+      return initial;
+    }
+    visiting.add(event.eventId);
+    let parent = initial;
+    let depth = 0;
+    if (event.baseStatusEventId) {
+      const base = byId.get(event.baseStatusEventId);
+      if (!base) {
+        conflict = true;
+        invalid.add(event.eventId);
+        issues.push({ code: 'invalid_event_base', todoId: record.item.todoId, eventId: event.eventId, message: `找不到 baseStatusEventId=${event.baseStatusEventId}，状态待核对` });
+      } else {
+        parent = compute(base);
+        depth = (depths.get(base.eventId) || 0) + 1;
+        if (invalid.has(base.eventId)) invalid.add(event.eventId);
+      }
+    }
+    const state = applyStatusEvent(parent, event);
+    states.set(event.eventId, state);
+    depths.set(event.eventId, depth);
+    visiting.delete(event.eventId);
+    return state;
+  }
+
+  const groups = new Map<string, TeamTodoEvent[]>();
+  for (const event of statusEvents) {
+    if (event.baseStatusEventId && !byId.has(event.baseStatusEventId)) {
+      compute(event);
+      continue;
+    }
+    const key = event.baseStatusEventId || ROOT_STATUS;
+    const group = groups.get(key) || [];
+    group.push(event);
+    groups.set(key, group);
+  }
+  for (const [parent, group] of groups) {
+    const effects = new Map<string, TeamTodoEvent[]>();
+    for (const event of group) {
+      const state = compute(event);
+      const fingerprint = stateFingerprint(state);
+      effects.set(fingerprint, [...(effects.get(fingerprint) || []), event]);
+    }
+    if (effects.size > 1) {
+      conflict = true;
+      issues.push({
+        code: 'state_conflict',
+        todoId: record.item.todoId,
+        message: `同一 ${parent === ROOT_STATUS ? '初始状态' : `baseStatusEventId=${parent}`} 下出现不同状态或负责人，状态待核对`
+      });
+    }
+  }
+
+  let latest: TeamTodoEvent | undefined;
+  for (const event of statusEvents) {
+    if (invalid.has(event.eventId)) continue;
+    compute(event);
+    if (!latest) latest = event;
+    else {
+      const depth = depths.get(event.eventId) || 0;
+      const latestDepth = depths.get(latest.eventId) || 0;
+      if (depth > latestDepth || (depth === latestDepth && (event.createdAt.localeCompare(latest.createdAt) || event.eventId.localeCompare(latest.eventId)) > 0)) latest = event;
+    }
+  }
+  const current = latest ? states.get(latest.eventId)! : initial;
+  const publicEvents = latest
+    ? [...sortedEvents.filter((event) => event.eventId !== latest!.eventId), latest]
+    : sortedEvents;
+  const item: TeamTodoItem = {
+    ...record.item,
+    assignee: current.assignee,
+    status: conflict ? 'conflict' : current.status,
+    active: conflict ? false : current.active,
+    events: publicEvents
+  };
+  return { result: { item, ...(latest ? { statusEventId: latest.eventId } : {}) }, issues };
+}
+
+function materializeStore(snapshot: TeamTodoStoreSnapshot): MaterializedStore {
+  const issues: TeamTodoIssue[] = [];
+  const creationGroups = new Map<string, TeamTodoRawRecord[]>();
+  for (const record of snapshot.records) {
+    const group = creationGroups.get(record.item.operationId) || [];
+    group.push(record);
+    creationGroups.set(record.item.operationId, group);
+  }
+  const candidates: Array<{ record: TeamTodoRawRecord; events: TeamTodoEvent[]; forcedConflict: boolean }> = [];
+  for (const group of creationGroups.values()) {
+    const sorted = [...group].sort((a, b) => a.item.createdAt.localeCompare(b.item.createdAt) || a.item.todoId.localeCompare(b.item.todoId));
+    const fingerprints = new Set(group.map((record) => createFingerprint(record.item)));
+    if (fingerprints.size > 1) {
+      for (const record of sorted) {
+        candidates.push({ record, events: [...record.events], forcedConflict: true });
+        issues.push({ code: 'operation_conflict', todoId: record.item.todoId, message: `创建 operationId=${record.item.operationId} 对应不同内容，状态待核对` });
+      }
+    } else {
+      const canonical = sorted[0].item;
+      candidates.push({
+        record: { item: canonical, events: [] },
+        events: sorted.flatMap((record) => record.events),
+        forcedConflict: false
+      });
+    }
+  }
+
+  for (const candidate of candidates) {
+    const byOperation = new Map<string, TeamTodoEvent[]>();
+    for (const event of candidate.events) byOperation.set(event.operationId, [...(byOperation.get(event.operationId) || []), event]);
+    const deduplicated: TeamTodoEvent[] = [];
+    for (const group of byOperation.values()) {
+      const sorted = [...group].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.eventId.localeCompare(b.eventId));
+      if (new Set(group.map(eventFingerprint)).size > 1) {
+        candidate.forcedConflict = true;
+        issues.push({ code: 'operation_conflict', todoId: candidate.record.item.todoId, message: `事件 operationId=${group[0].operationId} 对应不同内容，状态待核对` });
+        deduplicated.push(...sorted);
+      } else deduplicated.push(sorted[0]);
+    }
+    candidate.events = deduplicated;
+  }
+
+  const globalEventOperations = new Map<string, number[]>();
+  candidates.forEach((candidate, index) => {
+    for (const event of candidate.events) globalEventOperations.set(event.operationId, [...(globalEventOperations.get(event.operationId) || []), index]);
+  });
+  for (const [operationId, indexes] of globalEventOperations) {
+    if (new Set(indexes).size > 1) {
+      for (const index of new Set(indexes)) {
+        candidates[index].forcedConflict = true;
+        issues.push({ code: 'operation_conflict', todoId: candidates[index].record.item.todoId, message: `事件 operationId=${operationId} 被多个待办使用，状态待核对` });
+      }
+    }
+  }
+
+  const records = new Map<string, MaterializedRecord>();
+  for (const candidate of candidates) {
+    const reduced = reduceRecord(candidate.record, candidate.events, candidate.forcedConflict);
+    issues.push(...reduced.issues);
+    records.set(reduced.result.item.todoId, reduced.result);
+  }
+  return { items: [...records.values()].map((record) => record.item), records, issues };
+}
+
+function itemFromSnapshot(snapshot: TeamTodoStoreSnapshot, todoId: string): TeamTodoItem {
+  const materialized = materializeStore(snapshot);
+  const item = materialized.records.get(todoId)?.item || materialized.items.find((candidate) => candidate.todoId === todoId);
+  if (!item) throw teamTodoError(`待办不存在或创建记录损坏：${todoId}`, 404);
+  return item;
+}
+
+function existingCreateOperation(snapshot: TeamTodoStoreSnapshot, input: NormalizedCreateInput): string | null {
+  const matches = snapshot.records.filter((record) => record.item.operationId === input.operationId);
+  if (!matches.length) return null;
+  if (matches.some((record) => createFingerprint(record.item) !== createFingerprint(input))) {
+    throw teamTodoError(`operationId=${input.operationId} 已用于不同待办内容，不能覆盖或复用`, 409);
+  }
+  return matches.map((record) => record.item).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.todoId.localeCompare(b.todoId))[0].todoId;
+}
+
+function requireAvailablePerson(members: TeamPerson[], personKey: string, label: string): TeamPerson {
+  const person = members.find((member) => member.personKey === personKey && member.available);
+  if (!person) throw teamTodoError(`${label}必须来自已发现且可用的团队成员：${personKey}`, 400);
+  return person;
+}
+
+export async function createTeamTodo(input: CreateTeamTodoInput | object): Promise<TeamTodoItem> {
+  const normalized = normalizeCreateInput(input);
+  const initialConfig = readTeamTodoConfig();
+  return withLock(storeLockKey(initialConfig.todoRoot), async () => {
+    const config = readTeamTodoConfig();
+    const before = readTeamTodoStore(config.todoRoot);
+    const existing = existingCreateOperation(before, normalized);
+    if (existing) return itemFromSnapshot(readTeamTodoStore(config.todoRoot), existing);
+    const discovery = await discoverMembersInternal();
+    if (discovery.issue) throw teamTodoError(discovery.issue.message, 503);
+    requireAvailablePerson(discovery.members, normalized.recordedByPersonKey, '记录人');
+    requireAvailablePerson(discovery.members, normalized.assigneePersonKey, '负责人');
+    const now = new Date().toISOString();
+    const item: TeamTodoItem = {
+      todoId: `todo_${crypto.randomUUID()}`,
+      content: normalized.content,
+      recordedBy: normalized.recordedByPersonKey,
+      assignee: normalized.assigneePersonKey,
+      status: 'pending',
+      active: true,
+      createdAt: now,
+      events: [],
+      ...(normalized.caseId ? { caseId: normalized.caseId } : {}),
+      ...(normalized.caseNameSnapshot ? { caseNameSnapshot: normalized.caseNameSnapshot } : {}),
+      ...(normalized.dueAt ? { dueAt: normalized.dueAt } : {}),
+      source: normalized.source,
+      operationId: normalized.operationId
+    };
+    createTeamTodoItemRecord(config.todoRoot, item);
+    return itemFromSnapshot(readTeamTodoStore(config.todoRoot), item.todoId);
+  });
+}
+
+interface NormalizedEventInput {
+  type: TeamTodoEventType;
+  operatorPersonKey: string;
+  operationId: string;
+  content?: string;
+  assigneePersonKey?: string;
+  baseStatusEventId?: string;
+  baseProvided: boolean;
+}
+
+function normalizeEventInput(input: AddTeamTodoEventInput | object): NormalizedEventInput {
+  if (!input || typeof input !== 'object') throw teamTodoError('事件参数不能为空', 400);
+  const value = input as Partial<AddTeamTodoEventInput>;
+  const type = value.type;
+  if (!type || !EVENT_TYPES.has(type)) throw teamTodoError('事件类型无效', 400);
+  const content = optionalText(value.content, '事件内容', 4000);
+  if (type === 'comment' && !content) throw teamTodoError('评论内容不能为空', 400);
+  if (type === 'reassigned' && value.assigneePersonKey === undefined) throw teamTodoError('改派必须明确 assigneePersonKey', 400);
+  if (type !== 'reassigned' && value.assigneePersonKey !== undefined) throw teamTodoError('只有改派事件可以修改负责人', 400);
+  if (type === 'comment' && value.baseStatusEventId !== undefined) throw teamTodoError('评论不能携带 baseStatusEventId', 400);
+  const assigneePersonKey = value.assigneePersonKey === undefined ? undefined : requiredText(value.assigneePersonKey, 'assigneePersonKey', 200);
+  const baseStatusEventId = value.baseStatusEventId === undefined || value.baseStatusEventId === null
+    ? undefined
+    : requiredText(value.baseStatusEventId, 'baseStatusEventId', 200);
+  return {
+    type,
+    operatorPersonKey: requiredText(value.operatorPersonKey, 'operatorPersonKey', 200),
+    operationId: requiredText(value.operationId, 'operationId', 200),
+    ...(content ? { content } : {}),
+    ...(assigneePersonKey ? { assigneePersonKey } : {}),
+    ...(baseStatusEventId ? { baseStatusEventId } : {}),
+    baseProvided: value.baseStatusEventId !== undefined
+  };
+}
+
+function eventMatchesInput(todoId: string, event: TeamTodoEvent, input: NormalizedEventInput): boolean {
+  return event.type === input.type
+    && event.operator === input.operatorPersonKey
+    && (event.content || undefined) === input.content
+    && (event.assigneePersonKey || undefined) === input.assigneePersonKey
+    && (!input.baseProvided || (event.baseStatusEventId || undefined) === input.baseStatusEventId)
+    && Boolean(todoId);
+}
+
+function existingEventOperation(snapshot: TeamTodoStoreSnapshot, requestedTodoId: string, input: NormalizedEventInput): string | null {
+  const matches: Array<{ todoId: string; event: TeamTodoEvent }> = [];
+  for (const record of snapshot.records) {
+    for (const event of record.events) {
+      if (event.operationId !== input.operationId) continue;
+      if (record.item.todoId !== requestedTodoId || !eventMatchesInput(record.item.todoId, event, input)) {
+        throw teamTodoError(`operationId=${input.operationId} 已用于不同事件内容，不能覆盖或复用`, 409);
+      }
+      matches.push({ todoId: record.item.todoId, event });
+    }
+  }
+  if (!matches.length) return null;
+  matches.sort((a, b) => a.event.createdAt.localeCompare(b.event.createdAt) || a.event.eventId.localeCompare(b.event.eventId));
+  return matches[0].todoId;
+}
+
+export async function addTeamTodoEvent(todoId: string, input: AddTeamTodoEventInput | object): Promise<TeamTodoItem> {
+  const normalizedTodoId = requiredText(todoId, 'todoId', 200);
+  const normalized = normalizeEventInput(input);
+  const initialConfig = readTeamTodoConfig();
+  return withLock(storeLockKey(initialConfig.todoRoot), async () => {
+    const config = readTeamTodoConfig();
+    const before = readTeamTodoStore(config.todoRoot);
+    const existing = existingEventOperation(before, normalizedTodoId, normalized);
+    if (existing) return itemFromSnapshot(readTeamTodoStore(config.todoRoot), existing);
+    const raw = before.records.find((record) => record.item.todoId === normalizedTodoId);
+    if (!raw) throw teamTodoError(`待办不存在：${normalizedTodoId}`, 404);
+    const currentMaterialized = materializeStore(before).records.get(normalizedTodoId);
+    if (!currentMaterialized) throw teamTodoError(`待办不存在或无法归并：${normalizedTodoId}`, 404);
+    if (currentMaterialized.item.status === 'conflict' && normalized.type !== 'comment') {
+      throw teamTodoError('该待办存在并发状态冲突，状态待核对；只允许追加评论说明', 409);
+    }
+    const discovery = await discoverMembersInternal();
+    if (discovery.issue) throw teamTodoError(discovery.issue.message, 503);
+    requireAvailablePerson(discovery.members, normalized.operatorPersonKey, '操作人');
+    if (normalized.assigneePersonKey) requireAvailablePerson(discovery.members, normalized.assigneePersonKey, '新负责人');
+    if (normalized.baseProvided && normalized.baseStatusEventId) {
+      const base = raw.events.find((event) => event.eventId === normalized.baseStatusEventId && event.type !== 'comment');
+      if (!base) throw teamTodoError(`baseStatusEventId 不是该待办的已有状态事件：${normalized.baseStatusEventId}`, 400);
+    }
+    const event: TeamTodoEvent = {
+      eventId: `event_${crypto.randomUUID()}`,
+      type: normalized.type,
+      operator: normalized.operatorPersonKey,
+      ...(normalized.content ? { content: normalized.content } : {}),
+      createdAt: new Date().toISOString(),
+      operationId: normalized.operationId,
+      ...(normalized.type !== 'comment' && (normalized.baseProvided ? normalized.baseStatusEventId : currentMaterialized.statusEventId)
+        ? { baseStatusEventId: normalized.baseProvided ? normalized.baseStatusEventId : currentMaterialized.statusEventId }
+        : {}),
+      ...(normalized.assigneePersonKey ? { assigneePersonKey: normalized.assigneePersonKey } : {})
+    };
+    appendTeamTodoEventRecord(config.todoRoot, normalizedTodoId, event);
+    return itemFromSnapshot(readTeamTodoStore(config.todoRoot), normalizedTodoId);
+  });
+}
+
+function sortActiveItems(items: TeamTodoItem[]): TeamTodoItem[] {
+  return [...items].sort((a, b) => {
+    if (a.dueAt && b.dueAt && a.dueAt !== b.dueAt) return a.dueAt.localeCompare(b.dueAt);
+    if (a.dueAt && !b.dueAt) return -1;
+    if (!a.dueAt && b.dueAt) return 1;
+    return a.createdAt.localeCompare(b.createdAt) || a.todoId.localeCompare(b.todoId);
+  });
+}
+
+export async function getTeamTodoOverview(): Promise<TeamTodoOverview> {
+  const config = readTeamTodoConfig();
+  const discovery = await discoverMembersInternal();
+  const snapshot = config.todoRoot ? readTeamTodoStore(config.todoRoot) : { records: [], issues: [] };
+  const materialized = materializeStore(snapshot);
+  const issues = [...snapshot.issues, ...materialized.issues, ...(discovery.issue ? [discovery.issue] : [])];
+  const currentOperator = config.currentOperatorPersonKey
+    ? discovery.members.find((member) => member.personKey === config.currentOperatorPersonKey)
+    : undefined;
+  return {
+    configured: Boolean(config.todoRoot && config.workLogRoot),
+    members: discovery.members,
+    activeItems: sortActiveItems(materialized.items.filter((item) => item.active && item.status === 'pending')),
+    historyItems: [...materialized.items.filter((item) => !item.active)]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.todoId.localeCompare(b.todoId)),
+    issues,
+    todoRoot: config.todoRoot,
+    workLogRoot: config.workLogRoot,
+    ...(currentOperator ? { currentOperator: { ...currentOperator } } : {})
+  };
+}
+
+export async function syncTeamTodos(): Promise<TeamTodoOverview> {
+  return getTeamTodoOverview();
+}

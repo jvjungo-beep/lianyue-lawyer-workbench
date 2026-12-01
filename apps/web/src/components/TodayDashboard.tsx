@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, CalendarClock, FileSpreadsheet, FileWarning, Inbox, RefreshCw, ScanSearch } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CalendarClock, ClipboardList, FileSpreadsheet, FileWarning, Inbox, RefreshCw, ScanSearch } from 'lucide-react';
 import type { BulkDismissResult, CaseSummary, DashboardData, DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
 import { getOverduePendingItems, getPendingReviewCases } from '../dashboardReview';
@@ -24,6 +24,9 @@ interface TodayDashboardProps {
   onCasesChanged?: () => unknown | Promise<unknown>;
   incrementalCandidateCount?: number;
   onOpenIncrementalScan?: () => void;
+  onOpenTeamTodos?: () => void;
+  /** 例如“5 项进行中 · 1 项待核对”，由外层读取真实 overview 后提供。 */
+  teamTodoSummary?: string;
   onReconcileCases: () => Promise<{
     checkedCount: number;
     removed: Array<{ id: string; name: string; rootPath: string }>;
@@ -44,6 +47,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   onCasesChanged,
   incrementalCandidateCount = 0,
   onOpenIncrementalScan,
+  onOpenTeamTodos,
+  teamTodoSummary,
   onReconcileCases
 }) => {
   const [data, setData] = useState<DashboardData | null>(null);
@@ -135,6 +140,11 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             {onOpenIncrementalScan && incrementalCandidateCount > 0 && (
               <button type="button" onClick={onOpenIncrementalScan} className="brand-primary flex h-9 items-center gap-1.5 px-3 text-xs text-white cursor-pointer">
                 <ScanSearch className="h-3.5 w-3.5" />发现 {incrementalCandidateCount} 个新增案件
+              </button>
+            )}
+            {onOpenTeamTodos && (
+              <button type="button" onClick={onOpenTeamTodos} className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs cursor-pointer" title="打开团队待办、历史回复与人员分栏">
+                <ClipboardList className="h-3.5 w-3.5 text-[#a61e3c]" />团队待办{teamTodoSummary && <span className="rounded bg-[#f9edf0] px-1.5 py-0.5 text-[10px] text-[#9f1e3a]">{teamTodoSummary}</span>}
               </button>
             )}
             <button

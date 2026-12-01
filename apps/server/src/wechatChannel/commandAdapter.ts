@@ -19,11 +19,18 @@ import {
 import { routeCaseCommand } from '../commandRouter.js';
 import { answerGlobally, type GlobalAnswerOptions } from './globalAnswer.js';
 import { wechatInboxDir, type PendingArchive } from './store.js';
+import {
+  handleTeamTodoCommand,
+  type TeamTodoGateway,
+  type WechatMessageContext,
+  type WechatSenderContext
+} from './teamTodoIntent.js';
 
 export interface CommandResult {
   text: string;
   taskId?: string;
   caseId?: string;
+  todoId?: string;
   pendingArchive?: PendingArchive;
 }
 
@@ -36,6 +43,12 @@ export interface CaseLite {
 
 export interface WechatCommandOptions {
   confirmArchive: boolean;
+  /** 完整入站上下文，用于团队绑定、幂等与发送人审计。 */
+  sender?: WechatSenderContext;
+  message?: WechatMessageContext;
+  /** 注入团队服务与自然语言分类器（测试用）；生产不传。 */
+  teamTodoGateway?: TeamTodoGateway;
+  teamTodoClassifier?: (text: string) => Promise<unknown>;
   /** 注入全局作答（测试用）；不传则真实检索台账并调用对话模型。 */
   globalAnswer?: GlobalAnswerOptions;
   /** 注入案件列表（测试用）；不传则读本地台账。 */
@@ -49,6 +62,8 @@ const HELP_LINES = [
   '/今日 — 今日待办、逾期节点与在办案件概览',
   '/案件 <关键词> — 按案件名或案号检索',
   '/待办 <案号或案件名> — 查看该案待办节点',
+  '/团队待办 <内容> — 记录到自己的团队待办',
+  '/派活 <姓名> <内容> — 给唯一精确匹配的团队成员派活',
   '/任务 — 最近后台任务状态',
   '/归档 <链接> — 下载法院链接到本机暂存区（默认需回复「确认」）',
   '/起草 <内容> 或 /问 <内容> — 受理为工作台任务并回执',
@@ -175,6 +190,24 @@ export async function handleWechatCommand(
     const tasks = listTasks().slice(0, 8);
     if (!tasks.length) return { text: '暂无后台任务记录。' };
     return { text: tasks.map((t) => `• ${t.id} ${t.status} ${t.title}`).join('\n') };
+  }
+
+  const explicitTeamSlash = /^\/(团队待办|派活)(?:\s|$)/.test(text);
+  if (explicitTeamSlash || !text.startsWith('/')) {
+    const teamTodo = await handleTeamTodoCommand(raw, {
+      sender: options.sender,
+      message: options.message,
+      gateway: options.teamTodoGateway,
+      classifyIntent: options.teamTodoClassifier,
+      loadCases: () => allCases(options)
+    });
+    if (teamTodo.handled) {
+      return {
+        text: teamTodo.text || '团队待办处理结果不明确，请在工作台核对。',
+        todoId: teamTodo.todoId,
+        caseId: teamTodo.caseId
+      };
+    }
   }
 
   const urlMatch = text.match(/https?:\/\/\S+/);

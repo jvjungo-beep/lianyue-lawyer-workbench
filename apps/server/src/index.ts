@@ -22,7 +22,10 @@ import {
   type FilingDraft,
   type KinglexFilingStep,
   type LitigationTemplateKey,
-  type WechatChannelConfig
+  type WechatChannelConfig,
+  type CreateTeamTodoInput,
+  type AddTeamTodoEventInput,
+  type TeamTodoConfigPatch
 } from '@litigation/shared';
 import {
   ensureStorageRoot,
@@ -162,6 +165,15 @@ import {
 import { describeActualModel, resolveChatModel } from './modelProvider.js';
 import { parseDeadlineCommand, routeCaseCommand } from './commandRouter.js';
 import { extractCaseProfileFromMaterials } from './caseProfileExtractor.js';
+import {
+  addTeamTodoEvent,
+  bindWechatUser,
+  createTeamTodo,
+  getTeamTodoConfig,
+  getTeamTodoOverview,
+  syncTeamTodos,
+  updateTeamTodoConfig
+} from './teamTodoService.js';
 import {
   handleCriminalReviewCancel,
   handleCriminalReviewOcr,
@@ -1355,6 +1367,31 @@ export async function createApp() {
     writeCaseLogs(reply, () => recordDailyCaseLog(req.body)));
   app.post<{ Body: Parameters<typeof assignDailyCaseLog>[0] }>('/api/case-logs/daily/assign', async (req, reply) =>
     writeCaseLogs(reply, () => assignDailyCaseLog(req.body)));
+
+  // Team todos: local/private configuration + append-only shared item/event records
+  async function teamTodoRoute(reply: FastifyReply, action: () => unknown | Promise<unknown>) {
+    try {
+      return await action();
+    } catch (error) {
+      const typed = error as Error & { statusCode?: number };
+      const statusCode = typed.statusCode || 400;
+      return reply.code(statusCode).send({
+        error: typed.message || String(error),
+        ...(statusCode === 409 ? { code: 'TEAM_TODO_CONFLICT' } : {})
+      });
+    }
+  }
+  app.get('/api/team-todos', async (_req, reply) => teamTodoRoute(reply, getTeamTodoOverview));
+  app.post('/api/team-todos/sync', async (_req, reply) => teamTodoRoute(reply, syncTeamTodos));
+  app.get('/api/team-todos/config', async (_req, reply) => teamTodoRoute(reply, getTeamTodoConfig));
+  app.patch<{ Body: TeamTodoConfigPatch }>('/api/team-todos/config', async (req, reply) => teamTodoRoute(reply, () => updateTeamTodoConfig(req.body || {})));
+  app.post('/api/team-todos/bindings', async (req, reply) => teamTodoRoute(reply, async () => {
+    const body = (req.body || {}) as { fromUserId?: string; personKey?: string };
+    return bindWechatUser(String(body.fromUserId || ''), String(body.personKey || ''));
+  }));
+  app.post<{ Body: CreateTeamTodoInput }>('/api/team-todos', async (req, reply) => teamTodoRoute(reply, () => createTeamTodo(req.body || {})));
+  app.post<{ Params: { todoId: string }; Body: AddTeamTodoEventInput }>('/api/team-todos/:todoId/events', async (req, reply) =>
+    teamTodoRoute(reply, () => addTeamTodoEvent(req.params.todoId, req.body || {})));
 
   // Matter workflow: deadlines, result closure, task runs and the global decision dashboard.
   app.get('/api/dashboard', async (req) => {

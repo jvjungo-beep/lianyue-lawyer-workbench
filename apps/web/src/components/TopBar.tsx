@@ -29,6 +29,9 @@ interface TopBarProps {
   showPreview: boolean;
   createModalSignal: number;
   openSettingsSignal?: number;
+  requestedSettingsSection?: 'teamTodos';
+  onTeamTodosChanged?: () => void;
+  onSettingsClosed?: () => void;
   onGoOverview: () => void;
   onOpenGlobalIntake: () => void;
   onSelectCase: (caseId: string) => void;
@@ -55,6 +58,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   showPreview,
   createModalSignal,
   openSettingsSignal,
+  requestedSettingsSection,
+  onTeamTodosChanged,
+  onSettingsClosed,
   onGoOverview,
   onOpenGlobalIntake,
   onSelectCase,
@@ -448,9 +454,14 @@ export const TopBar: React.FC<TopBarProps> = ({
       <SettingsModal
         open={settingsModalOpen}
         settings={settings}
-        onClose={() => setSettingsModalOpen(false)}
+        requestedSection={requestedSettingsSection}
+        onClose={() => {
+          setSettingsModalOpen(false);
+          onSettingsClosed?.();
+        }}
         onUpdated={onSettingsUpdated}
         onOpenTasks={onOpenTasks}
+        onTeamTodosChanged={onTeamTodosChanged}
         onNotify={onNotify}
       />
 
