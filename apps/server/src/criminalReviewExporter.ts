@@ -162,6 +162,17 @@ export function loadActiveCriminalReviewRun(rootPath: string, caseId: string): C
   return run;
 }
 
+export function clearActiveCriminalReviewRun(rootPath: string, caseId: string, runId: string): void {
+  const inspected = inspectReviewCasePath(rootPath, CRIMINAL_REVIEW_ACTIVE_POINTER, 'file', 'allow');
+  if (!inspected) return;
+  const pointer = JSON.parse(readReviewCaseFile(rootPath, CRIMINAL_REVIEW_ACTIVE_POINTER).buffer.toString('utf-8')) as ActivePointer;
+  if (pointer.caseId !== caseId || pointer.runId !== runId) throw new Error('活动阅卷批次已变化，拒绝作废其他批次');
+  // Revalidate immediately before unlink; inspectReviewCasePath rejects a
+  // symlink substituted for the pointer or any of its parent directories.
+  inspectReviewCasePath(rootPath, CRIMINAL_REVIEW_ACTIVE_POINTER, 'file');
+  fs.unlinkSync(inspected.absPath);
+}
+
 export function initializeCriminalReviewRun(rootPath: string, run: CriminalReviewRunRecord): void {
   assertOutputDir(run.outputDir);
   inspectReviewCasePath(rootPath, run.outputDir, 'directory', 'createParents');
@@ -197,6 +208,7 @@ export function assertCriminalReviewSourceRefs(
 ): void {
   const allowed = options.allowedPaths || new Set(run.files.filter((file) => !options.completedOnly || file.state === 'completed').map((file) => file.path));
   for (const ref of refs) {
+    if (typeof ref.quote !== 'string' || !ref.quote.trim()) throw new Error(`出处缺少原文 quote：${ref.path}`);
     if (!allowed.has(ref.path)) throw new Error(`出处不在本批次已覆盖范围内：${ref.path}`);
     const file = run.files.find((item) => item.path === ref.path && item.included);
     if (!file || !file.sha256 || ref.sha256 !== file.sha256) throw new Error(`出处 SHA 与冻结快照不符：${ref.path}`);

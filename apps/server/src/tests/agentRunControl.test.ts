@@ -5,22 +5,34 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { DeepSeekHarness } from '@deepseek-ai/dsh-sdk-client';
+import type { CaseProfile } from '@litigation/shared';
 
 const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-run-control-'));
 process.env.CASE_STORAGE_ROOT = storage;
 
 const { runtimeConfig } = await import('../config.js');
-const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
-const { closeDb } = await import('../db.js');
+const { closeAllCaseWatchers } = await import('../caseManager.js');
+const { closeDb, saveCaseRow } = await import('../db.js');
 const {
   __getDshHarnessPoolSizeForTests,
   __setDshHarnessFactoryForTests,
   closeAllDshHarnesses,
+  closeCaseRuntime,
   runAgentTurn
 } = await import('../dshBridge.js');
 const { cancelAgentRun, getAgentRun, getAgentRunControlError } = await import('../agentRunRegistry.js');
 
-const created = createNewCase({ caseName: '取消与超时测试案件', caseNumber: '（2026）测取消号' });
+const created = (() => {
+  const rootPath = path.join(storage, 'case_agent_control_fixture');
+  fs.mkdirSync(rootPath, { recursive: true });
+  const profile: CaseProfile = {
+    caseId: 'case_agent_control_fixture', caseName: '取消与超时测试案件', caseNumber: '（2026）测取消号',
+    court: '', causeOfAction: '', stage: '一审', ourPosition: 'plaintiff', ourParties: [], opponentParties: [],
+    thirdParties: [], templateKey: 'civil_first', autoArchiveThreshold: 0.8, updatedAt: new Date().toISOString()
+  };
+  saveCaseRow(profile, rootPath, true);
+  return { rootPath, profile };
+})();
 const caseId = created.profile.caseId;
 const configSnapshot = { ...runtimeConfig };
 let directFallbackRequests = 0;
@@ -267,5 +279,120 @@ test('direct engine passes AbortSignal into the HTTP stream and stops after part
   } finally {
     hangingModel.closeAllConnections();
     await new Promise<void>((resolve) => hangingModel.close(() => resolve()));
+  }
+});
+
+test('同案 run 串行；取消排队的第二任务不会关闭第一任务的内核', async () => {
+  let resolveFirst!: (value: { finalResponse: string }) => void;
+  const firstResult = new Promise<{ finalResponse: string }>((resolve) => { resolveFirst = resolve; });
+  const state = { startCalls: 0, runCalls: 0, closeCalls: 0 };
+  const harness = {
+    start: async () => { state.startCalls += 1; },
+    run: () => {
+      state.runCalls += 1;
+      return state.runCalls === 1 ? firstResult : Promise.resolve({ finalResponse: '第二任务不应运行' });
+    },
+    close: async () => { state.closeCalls += 1; },
+    client: { request: async () => ({}) }
+  } as unknown as DeepSeekHarness;
+  __setDshHarnessFactoryForTests(() => harness);
+
+  const first = startTurn('task_serial_first', { timeoutMs: 0, idleTimeoutMs: 0, heartbeatIntervalMs: 0 });
+  const second = startTurn('task_serial_second_cancelled', { timeoutMs: 0, idleTimeoutMs: 0, heartbeatIntervalMs: 0 });
+  await waitFor(() => state.runCalls === 1, 'first run did not start');
+  cancelAgentRun('task_serial_second_cancelled', '只取消排队任务');
+  await assertControlCode(second.promise, 'AGENT_RUN_CANCELLED');
+  assert.equal(state.closeCalls, 0);
+  assert.equal(getAgentRun('task_serial_first')?.status, 'running');
+
+  resolveFirst({ finalResponse: '第一任务正常完成' });
+  const result = await first.promise;
+  assert.equal(result.finalText, '第一任务正常完成');
+  assert.equal(state.startCalls, 1);
+  assert.equal(state.runCalls, 1);
+  assert.equal(state.closeCalls, 0);
+  assert.equal(__getDshHarnessPoolSizeForTests(), 1);
+});
+
+test('同案配置变更、旧内核 close、新内核 start/run 严格串行', async () => {
+  let resolveFirst!: (value: { finalResponse: string }) => void;
+  const firstResult = new Promise<{ finalResponse: string }>((resolve) => { resolveFirst = resolve; });
+  const events: string[] = [];
+  let generation = 0;
+  __setDshHarnessFactoryForTests(() => {
+    const current = ++generation;
+    return {
+      start: async () => { events.push(`start-${current}`); },
+      run: () => {
+        events.push(`run-${current}`);
+        return current === 1 ? firstResult : Promise.resolve({ finalResponse: '新配置答案' });
+      },
+      close: async () => { events.push(`close-${current}`); },
+      client: { request: async () => ({}) }
+    } as unknown as DeepSeekHarness;
+  });
+
+  const first = startTurn('task_serial_config_old', { timeoutMs: 0, idleTimeoutMs: 0, heartbeatIntervalMs: 0 });
+  await waitFor(() => events.includes('run-1'), 'old config run did not start');
+  runtimeConfig.chatModel = 'deepseek-chat';
+  const second = startTurn('task_serial_config_new', { timeoutMs: 0, idleTimeoutMs: 0, heartbeatIntervalMs: 0 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events, ['start-1', 'run-1']);
+
+  resolveFirst({ finalResponse: '旧配置答案' });
+  assert.equal((await first.promise).finalText, '旧配置答案');
+  assert.equal((await second.promise).finalText, '新配置答案');
+  assert.deepEqual(events, ['start-1', 'run-1', 'close-1', 'start-2', 'run-2']);
+});
+
+test('closeCaseRuntime 可取消并关闭指定案件运行，不影响接口可调用性', async () => {
+  const harness = installNeverReturningHarness();
+  const turn = startTurn('task_close_case_runtime', { timeoutMs: 0, idleTimeoutMs: 0, heartbeatIntervalMs: 0 });
+  await waitFor(() => harness.runCalls === 1, 'case runtime did not start');
+  await closeCaseRuntime(caseId, '测试移出案件');
+  await assertControlCode(turn.promise, 'AGENT_RUN_CANCELLED');
+  assert.equal(harness.closeCalls, 1);
+  assert.equal(__getDshHarnessPoolSizeForTests(), 0);
+  assert.equal(getAgentRun('task_close_case_runtime')?.reason, '测试移出案件');
+});
+
+test('隐私模式下自定义 DeepSeek 地址只走精确本地路由且不注入官方/律所 Key', async () => {
+  let captured: ConstructorParameters<typeof DeepSeekHarness>[0] | undefined;
+  const harness = {
+    start: async () => {},
+    run: async () => ({ finalResponse: 'mock local answer' }),
+    close: async () => {},
+    client: { request: async () => ({}) }
+  } as unknown as DeepSeekHarness;
+  __setDshHarnessFactoryForTests((options) => {
+    captured = options;
+    return harness;
+  });
+  const previousBaseEnv = process.env.DEEPSEEK_BASE_URL;
+  process.env.DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
+  try {
+    Object.assign(runtimeConfig, {
+      allowCloudModels: false,
+      chatProvider: 'deepseek',
+      chatBaseUrl: directBaseUrl,
+      chatApiKey: 'deepseek-custom-only',
+      lawFirmApiKey: 'law-firm-must-not-leak',
+      chatModel: 'deepseek-flash'
+    });
+    const result = await startTurn('task_custom_deepseek_privacy', {
+      timeoutMs: 0, idleTimeoutMs: 0, heartbeatIntervalMs: 0
+    }).promise;
+    assert.equal(result.finalText, 'mock local answer');
+    assert.equal(captured?.provider, 'litigation-local');
+    assert.ok(captured);
+    const childEnv = captured.launch.env;
+    assert.ok(childEnv);
+    assert.equal(childEnv.DEEPSEEK_BASE_URL, undefined);
+    assert.equal(childEnv.DEEPSEEK_API_KEY, '');
+    assert.equal(childEnv.LITIGATION_LOCAL_MODEL_API_KEY, 'deepseek-custom-only');
+    assert.notEqual(childEnv.LITIGATION_LOCAL_MODEL_API_KEY, 'law-firm-must-not-leak');
+  } finally {
+    if (previousBaseEnv === undefined) delete process.env.DEEPSEEK_BASE_URL;
+    else process.env.DEEPSEEK_BASE_URL = previousBaseEnv;
   }
 });

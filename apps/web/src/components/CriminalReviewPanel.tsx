@@ -10,7 +10,7 @@ export interface CriminalReviewPanelProps {
   onRemoveFile: (path: string) => void;
   onClear: () => void;
   onStartReadable: () => Promise<void>;
-  onConfirmOcr: (paths: string[]) => Promise<void>;
+  onConfirmOcr: (paths: string[], retryFailed?: boolean) => Promise<void>;
   onCancel: () => Promise<void>;
   onResume: () => Promise<void>;
 }
@@ -30,6 +30,7 @@ export const CriminalReviewPanel: React.FC<CriminalReviewPanelProps> = ({
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [ocrSelected, setOcrSelected] = useState<Set<string>>(new Set());
+  const [retryFailed, setRetryFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const preflight = operation.preflight;
@@ -40,6 +41,7 @@ export const CriminalReviewPanel: React.FC<CriminalReviewPanelProps> = ({
 
   useEffect(() => {
     setOcrSelected(new Set());
+    setRetryFailed(false);
   }, [needsOcrSignature]);
   useEffect(() => {
     if (!selectedPaths.length) setExpanded(false);
@@ -76,6 +78,10 @@ export const CriminalReviewPanel: React.FC<CriminalReviewPanelProps> = ({
             : '刑事阅卷';
   const primaryAction = canResume ? onResume : operation.status === 'ready' ? onStartReadable : run;
   const allFailedOrOcr = Boolean(preflight && !preflight.readable.length && (preflight.needsOcr.length || preflight.failed.length || preflight.unsupported.length));
+  const selectedFailedOcr = (preflight?.needsOcr || []).filter((item) =>
+    ocrSelected.has(item.path) && /上次\s*OCR\s*失败/.test(item.reason)
+  );
+  const failedRetryRequired = selectedFailedOcr.length > 0 && !retryFailed;
   const summary = useMemo(() => preflight ? [
     `可读 ${preflight.readable.length} 份`,
     `需 OCR ${preflight.needsOcr.length} 份`,
@@ -105,7 +111,7 @@ export const CriminalReviewPanel: React.FC<CriminalReviewPanelProps> = ({
         {(running || canResume) && (
           <button
             type="button"
-            disabled={busy || operation.status === 'preflight' || operation.status === 'ocr'}
+            disabled={busy}
             onClick={() => void action(onCancel)}
             className="flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-500 hover:text-rose-700 disabled:opacity-40 cursor-pointer"
           >
@@ -182,6 +188,18 @@ export const CriminalReviewPanel: React.FC<CriminalReviewPanelProps> = ({
               ))}
             </div>
           )}
+          {selectedFailedOcr.length > 0 && (
+            <label className="mt-2 flex items-start gap-2 rounded border border-rose-200 bg-rose-50 px-2 py-2 text-rose-800">
+              <input
+                type="checkbox"
+                className="mt-0.5 accent-[#a61e3c]"
+                checked={retryFailed}
+                disabled={busy}
+                onChange={(event) => setRetryFailed(event.target.checked)}
+              />
+              <span>显式重试所选 {selectedFailedOcr.length} 份上次 OCR 失败件；不勾选则不会重试或登记为成功。</span>
+            </label>
+          )}
           <div className="mt-2 flex flex-wrap gap-2">
             {preflight.readable.length > 0 && (
               <button type="button" disabled={busy} onClick={() => void action(onStartReadable)} className="brand-primary flex items-center gap-1 px-3 py-1.5 text-white disabled:opacity-45 cursor-pointer">
@@ -191,8 +209,8 @@ export const CriminalReviewPanel: React.FC<CriminalReviewPanelProps> = ({
             {preflight.needsOcr.length > 0 && (
               <button
                 type="button"
-                disabled={busy || !ocrSelected.size}
-                onClick={() => void action(() => onConfirmOcr([...ocrSelected]))}
+                disabled={busy || !ocrSelected.size || failedRetryRequired}
+                onClick={() => void action(() => onConfirmOcr([...ocrSelected], retryFailed && selectedFailedOcr.length > 0))}
                 className="rounded border border-[#b42343] bg-white px-3 py-1.5 text-[#9f1e3a] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
               >确认 OCR 选中 {ocrSelected.size} 份</button>
             )}

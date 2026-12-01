@@ -9,16 +9,33 @@ import { after, before, test } from 'node:test';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-channel-test-'));
 process.env.WECHAT_CHANNEL_DATA_ROOT = tmpRoot;
+process.env.CASE_STORAGE_ROOT = path.join(tmpRoot, 'container', 'case-root');
+fs.mkdirSync(process.env.CASE_STORAGE_ROOT, { recursive: true });
 
 const { requestQrCode, pollQrcodeStatus, getUpdates, sendText, extractMessageText } =
   await import('../wechatChannel/ilinkClient.js');
 const { readState, writeState, DEFAULT_WECHAT_CONFIG } = await import('../wechatChannel/store.js');
-const { handleWechatCommand } = await import('../wechatChannel/commandAdapter.js');
+const { handleWechatCommand: handleCommandImpl } = await import('../wechatChannel/commandAdapter.js');
 const { queryTerms } = await import('../wechatChannel/globalAnswer.js');
-const { readLegacyWord } = await import('../wechatChannel/diskSearch.js');
+const { readLegacyWord, searchOnDisk } = await import('../wechatChannel/diskSearch.js');
 const { getWechatStatus, updateWechatConfig, unbindWechat } = await import(
   '../wechatChannel/service.js'
 );
+
+const boundGateway = {
+  resolveWechatUser: (fromUserId: string) => fromUserId === 'wx-bound' ? { personKey: 'person-bound', name: '测试成员' } : null,
+  getTeamTodoOverview: () => ({ members: [], activeItems: [], historyItems: [] }),
+  createTeamTodo: () => { throw new Error('本测试不应创建团队待办'); }
+};
+
+async function handleWechatCommand(raw: string, options: Parameters<typeof handleCommandImpl>[1]) {
+  return handleCommandImpl(raw, {
+    ...options,
+    sender: options.sender || { fromUserId: 'wx-bound' },
+    message: options.message || { text: raw, fromUserId: 'wx-bound' },
+    teamTodoGateway: options.teamTodoGateway || boundGateway
+  });
+}
 
 interface SeenRequest {
   url: string;
@@ -293,6 +310,44 @@ test('台账没登记时也能翻案卷目录原件，把身份证号上下文�
   assert.match(materials, /民事起诉状/);
   assert.match(materials, /文件夹：/);
   assert.doesNotMatch(result.text, /请补充案号|多个案件|没能确定/);
+});
+
+test('diskSearch 只扫存储根真实直接案件目录，两字姓名命中且父级祖父级同名目录不命中', async () => {
+  const root = process.env.CASE_STORAGE_ROOT!;
+  const direct = path.join(root, '甲乙案');
+  const parentCase = path.join(path.dirname(root), '甲乙父级案');
+  const grandparentCase = path.join(path.dirname(path.dirname(root)), '甲乙祖父案');
+  for (const directory of [direct, parentCase, grandparentCase]) fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(direct, '身份证.txt'), '甲乙 身份证号 SYNTHETIC-ID-CASE');
+  fs.writeFileSync(path.join(parentCase, '身份证.txt'), '父级不应读取 SYNTHETIC-ID-PARENT');
+  fs.writeFileSync(path.join(grandparentCase, '身份证.txt'), '祖父级不应读取 SYNTHETIC-ID-ANCESTOR');
+  fs.symlinkSync(parentCase, path.join(root, '甲乙链接案'), 'dir');
+  const hits = await searchOnDisk(['甲乙', '身份证号']);
+  assert.ok(hits.length > 0);
+  assert.deepEqual([...new Set(hits.map((hit) => hit.caseName))], ['甲乙案']);
+  assert.ok(hits.every((hit) => hit.snippet.includes('SYNTHETIC-ID-CASE')));
+});
+
+test('案卷目录不可用返回 degraded，不断言无材料且不调用模型', async () => {
+  const root = process.env.CASE_STORAGE_ROOT!;
+  const offline = `${root}.offline`;
+  fs.renameSync(root, offline);
+  let modelCalls = 0;
+  try {
+    const result = await handleWechatCommand('黄伟的身份证号是多少', {
+      confirmArchive: true,
+      globalAnswer: {
+        answerWithModel: async () => { modelCalls += 1; return '没有材料'; }
+      }
+    });
+    assert.equal(result.degraded, true);
+    assert.match(result.text, /degraded/);
+    assert.match(result.text, /无法核实材料/);
+    assert.doesNotMatch(result.text, /^没有材料$/);
+    assert.equal(modelCalls, 0);
+  } finally {
+    fs.renameSync(offline, root);
+  }
 });
 
 test('旧版 .doc 也能读出正文，纳入磁盘检索', async () => {

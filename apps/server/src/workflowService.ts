@@ -345,13 +345,20 @@ export function rescheduleDeadline(id: string, date: string, time: string, expec
   return getDeadline(id)!;
 }
 
-export function setDeadlineStatus(id: string, status: DeadlineStatus, result?: string): DeadlineRecord {
+export function setDeadlineStatus(id: string, status: DeadlineStatus, result: string | undefined, expectedUpdatedAt: string): DeadlineRecord {
+  if (!['pending', 'done', 'cancelled'].includes(status)) fail('不支持的节点状态', 400);
   const current = getDeadline(id);
-  if (!current) throw new Error('节点不存在');
+  if (!current) throw Object.assign(new Error('节点不存在'), { statusCode: 404 });
+  if (!expectedUpdatedAt || expectedUpdatedAt !== current.updatedAt) fail('节点版本已变更，请刷新后重试', 409);
+  if (current.status !== 'pending' && status !== 'pending' && current.status !== status) {
+    fail(`节点已${current.status === 'cancelled' ? '取消' : '办结'}，拒绝迟到的状态覆盖；如需继续请先恢复待办`, 409);
+  }
   const now = nextDeadlineVersion(current.updatedAt);
   const nextResult = result !== undefined ? (result.trim() || null) : (current.result ?? null);
-  getDb().prepare('UPDATE deadlines SET status = ?, result = ?, updated_at = ?, completed_at = ? WHERE id = ?')
-    .run(status, nextResult, now, status === 'pending' ? null : now, id);
+  const changed = getDb().prepare(`UPDATE deadlines SET status = ?, result = ?, updated_at = ?, completed_at = ?
+    WHERE id = ? AND updated_at = ?`)
+    .run(status, nextResult, now, status === 'pending' ? null : now, id, expectedUpdatedAt);
+  if (!changed.changes) fail('节点版本已变更，请刷新后重试', 409);
   refreshLedger();
   return getDeadline(id)!;
 }
@@ -359,14 +366,17 @@ export function setDeadlineStatus(id: string, status: DeadlineStatus, result?: s
 export function completeDeadlineWithNext(
   id: string,
   result = '',
-  next?: Omit<DeadlineInput, 'caseId' | 'operationId'> & { operationId?: string }
+  next?: Omit<DeadlineInput, 'caseId' | 'operationId'> & { operationId?: string },
+  expectedUpdatedAt?: string
 ): { completed: DeadlineRecord; next?: DeadlineRecord } {
   const current = getDeadline(id);
   if (!current) throw new Error('节点不存在');
+  const expected = expectedUpdatedAt || current.updatedAt;
+  if (expected !== current.updatedAt) fail('节点版本已变更，请刷新后重试', 409);
   const db = getDb();
   db.exec('BEGIN IMMEDIATE');
   try {
-    const completed = setDeadlineStatus(id, 'done', result.trim());
+    const completed = setDeadlineStatus(id, 'done', result.trim(), expected);
     let createdNext: DeadlineRecord | undefined;
     if (next) {
       const isPreservation = /保全|续封/.test(current.eventType) || /保全|续封/.test(next.eventType);
@@ -419,18 +429,32 @@ export function createTaskRun(input: {
 export function finishTaskRun(
   id: string,
   status: Extract<TaskRunStatus, 'done' | 'failed' | 'cancelled' | 'waiting_approval'>,
-  details: { outputSummary?: string; errorMessage?: string } = {}
+  details: { outputSummary?: string; errorMessage?: string; expectedUpdatedAt?: string } = {}
 ): void {
+  if (!['done', 'failed', 'cancelled', 'waiting_approval'].includes(status)) fail('不支持的任务运行时状态', 400);
+  const taskRow = getDb().prepare('SELECT * FROM task_runs WHERE id=?').get(id) as Record<string, unknown> | undefined;
+  const current = taskRow ? mapTask(taskRow) : null;
+  if (!current) fail('任务不存在', 404);
+  if (details.expectedUpdatedAt !== undefined && details.expectedUpdatedAt !== current.updatedAt) {
+    fail('任务版本已变化，拒绝迟到的完成写入', 409);
+  }
+  if (['done', 'failed', 'cancelled'].includes(current.status)) {
+    if (current.status === status) return;
+    fail(`任务已处于 ${current.status} 终态，拒绝迟到状态 ${status}`, 409);
+  }
   const now = nowIso();
-  getDb().prepare(`UPDATE task_runs SET status = ?, output_summary = ?, error_message = ?, updated_at = ?, completed_at = ? WHERE id = ?`)
+  const changed = getDb().prepare(`UPDATE task_runs SET status = ?, output_summary = ?, error_message = ?, updated_at = ?, completed_at = ?
+    WHERE id = ? AND status NOT IN ('done','failed','cancelled')${details.expectedUpdatedAt !== undefined ? ' AND updated_at = ?' : ''}`)
     .run(
       status,
       details.outputSummary || null,
       details.errorMessage || null,
       now,
       ['done', 'failed', 'cancelled'].includes(status) ? now : null,
-      id
+      id,
+      ...(details.expectedUpdatedAt !== undefined ? [details.expectedUpdatedAt] : [])
     );
+  if (!changed.changes) fail('任务已取消或结束，拒绝迟到状态覆盖', 409);
 }
 
 /**
@@ -478,7 +502,9 @@ export function deduplicateDeadlines(items: DeadlineRecord[]): DeadlineRecord[] 
 
 export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
   const today = localDateString();
-  const allDeadlines = deduplicateDeadlines([...listDeadlines(undefined, false), ...shared.filter(d=>d.status==='pending')]).sort((a,b)=>a.eventDate.localeCompare(b.eventDate) || (a.eventTime || '').localeCompare(b.eventTime || ''));
+  const boundCaseIds = new Set((getDb().prepare('SELECT case_id FROM ledger_bindings').all() as Array<{ case_id: string }>).map(item => item.case_id));
+  const localPending = listDeadlines(undefined, false).filter(item => !boundCaseIds.has(item.caseId));
+  const allDeadlines = deduplicateDeadlines([...localPending, ...shared.filter(d=>d.status==='pending')]).sort((a,b)=>a.eventDate.localeCompare(b.eventDate) || (a.eventTime || '').localeCompare(b.eventTime || ''));
   const overdueItems = allDeadlines.filter((d) => d.eventDate && d.eventDate < today);
   const unscheduledItems: DeadlineRecord[] = [];
   const upcomingDeadlines = allDeadlines.filter((d) => d.eventDate >= today);

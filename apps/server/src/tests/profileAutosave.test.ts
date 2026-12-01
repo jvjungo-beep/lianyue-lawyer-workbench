@@ -21,7 +21,7 @@ after(async () => {
 test('案件资料自动保存只接受资料字段，专用状态不能经 profile PATCH 改写', async () => {
   const { profile } = createNewCase({ caseName: '自动保存测试案' });
   const response = await app.inject({
-    method: 'PATCH',
+    method: 'PATCH', headers: { 'x-litigation-workbench': '1' },
     url: `/api/cases/${profile.caseId}/profile`,
     payload: {
       caseNumber: '（2026）自动保存测试号',
@@ -43,7 +43,7 @@ test('案件资料自动保存只接受资料字段，专用状态不能经 prof
 test('案件名称为空时自动保存被拒绝，原名称保持不变', async () => {
   const { profile } = createNewCase({ caseName: '名称保护测试案' });
   const response = await app.inject({
-    method: 'PATCH',
+    method: 'PATCH', headers: { 'x-litigation-workbench': '1' },
     url: `/api/cases/${profile.caseId}/profile`,
     payload: { caseName: '   ' }
   });

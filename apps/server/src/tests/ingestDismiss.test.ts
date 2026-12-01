@@ -100,7 +100,7 @@ test('撤销收录：文件移入本机回收站、台账与索引清除、卡�
   const res = await app.inject({
     method: 'POST',
     url: `/api/cases/${f.caseId}/archive/dismiss`,
-    headers: { host: '127.0.0.1:3090' },
+    headers: { host: '127.0.0.1:3090', 'x-litigation-workbench': '1' },
     payload: { docIds: [f.docId], messageId: f.messageId }
   });
   assert.equal(res.statusCode, 200);
@@ -138,7 +138,7 @@ test('撤销收录：不允许删除不属于本次确认卡片或其它案件�
   const res = await app.inject({
     method: 'POST',
     url: `/api/cases/${f.caseId}/archive/dismiss`,
-    headers: { host: '127.0.0.1:3090' },
+    headers: { host: '127.0.0.1:3090', 'x-litigation-workbench': '1' },
     payload: { docIds: [otherId, other.docId, f.docId], messageId: f.messageId }
   });
   assert.equal(res.statusCode, 200);
@@ -155,7 +155,7 @@ test('撤销收录：空列表返回 400', async () => {
   const res = await app.inject({
     method: 'POST',
     url: `/api/cases/${f.caseId}/archive/dismiss`,
-    headers: { host: '127.0.0.1:3090' },
+    headers: { host: '127.0.0.1:3090', 'x-litigation-workbench': '1' },
     payload: { docIds: [], messageId: f.messageId }
   });
   assert.equal(res.statusCode, 400);

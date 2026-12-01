@@ -3,6 +3,7 @@
  * 团队服务通过 gateway 隔离，测试不会触碰真实数据库、模型或网络。
  */
 import crypto from 'node:crypto';
+import { validateTeamTodoDueAt } from '../teamTodoStore.js';
 import {
   createModelClient,
   getModelRequestDefaults,
@@ -39,7 +40,7 @@ export interface TeamPersonLike {
   id?: string;
   name?: string;
   displayName?: string;
-  [key: string]: unknown;
+  available?: boolean;
 }
 
 export interface TeamTodoRecordLike {
@@ -51,8 +52,14 @@ export interface TeamTodoRecordLike {
   caseId?: string;
   case_id?: string;
   content?: string;
+  recordedByPersonKey?: string;
+  recordedBy?: string;
   assigneePersonKey?: string;
+  assignee?: string;
   assigneeName?: string;
+  dueAt?: string;
+  caseNameSnapshot?: string;
+  source?: string;
   [key: string]: unknown;
 }
 
@@ -139,22 +146,8 @@ function validDueAt(value: string, rawText: string): string {
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > 64) throw new Error('dueAt 格式无效');
   // 只接受原文明确给出的 ISO 日期/时间。相对日期不补年份、不猜时区。
-  if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(trimmed)) {
-    throw new Error('dueAt 必须是明确的 ISO 日期或时间');
-  }
-  const datePart = trimmed.slice(0, 10);
-  if (!rawText.includes(trimmed)) {
-    throw new Error('dueAt 不是原文中明确出现的日期');
-  }
-  const calendarDate = new Date(`${datePart}T00:00:00Z`);
-  if (
-    !Number.isFinite(calendarDate.getTime()) ||
-    calendarDate.toISOString().slice(0, 10) !== datePart ||
-    Number.isNaN(Date.parse(trimmed.length === 10 ? `${trimmed}T00:00:00Z` : trimmed))
-  ) {
-    throw new Error('dueAt 不是有效日期');
-  }
-  return trimmed;
+  if (!rawText.includes(trimmed)) throw new Error('dueAt 不是原文中明确出现的日期');
+  return validateTeamTodoDueAt(trimmed)!;
 }
 
 /** 严格校验模型输出；任何额外字段、伪造人名/案件/日期都会使本次候选失效。 */
@@ -173,7 +166,7 @@ export function parseTeamTodoIntent(rawJson: string, rawText: string): TeamTodoI
   if (source.kind !== 'team_todo' && source.kind !== 'question' && source.kind !== 'other') {
     throw new Error('kind 无效');
   }
-  if (typeof source.content !== 'string' || source.content.length > 4000) {
+  if (typeof source.content !== 'string' || Array.from(source.content).length > 4000) {
     throw new Error('content 必须是长度不超过 4000 的字符串');
   }
   const intent: TeamTodoIntent = {
@@ -236,6 +229,22 @@ async function defaultGateway(): Promise<TeamTodoGateway> {
   };
 }
 
+export const WECHAT_SENDER_BINDING_GUIDANCE =
+  '当前微信发送人尚未绑定团队成员，本次查询或操作已拒绝，未调用模型、台账、下载或任务。请在设置页「团队待办 → 微信发送人绑定」把 from_user_id 绑定到可用成员后重试；发送 /help 可查看指令。';
+
+export function isWechatHelpRequest(rawText: string): boolean {
+  const text = rawText.trim();
+  return !text || /^(\/help|帮助|指令|菜单)$/.test(text);
+}
+
+/** command 层的独立门禁；service 入口另有同样的检查，任何单层改动都不会绕过身份核验。 */
+export async function resolveCommandSender(options: TeamTodoCommandOptions): Promise<TeamPersonLike | null> {
+  const fromUserId = (options.message?.fromUserId || options.sender?.fromUserId || '').trim();
+  if (!fromUserId) return null;
+  const gateway = options.gateway || (await defaultGateway());
+  return gateway.resolveWechatUser(fromUserId);
+}
+
 function personKey(person: TeamPersonLike | null): string {
   if (!person) return '';
   for (const value of [person.personKey, person.key, person.id]) {
@@ -255,6 +264,17 @@ function overviewMembers(overview: unknown): TeamPersonLike[] {
   return source && Array.isArray(source.members)
     ? source.members.filter((member): member is TeamPersonLike => Boolean(asObject(member)))
     : [];
+}
+
+function overviewDegradedReason(overview: unknown): string {
+  const source = asObject(overview);
+  if (!source || !Array.isArray(source.issues)) return '';
+  const degraded = source.issues.find((issue) => {
+    const record = asObject(issue);
+    return record && typeof record.code === 'string' && ['worklog_root_unavailable', 'todo_root_unavailable', 'items_unavailable', 'events_unavailable'].includes(record.code);
+  });
+  const record = asObject(degraded);
+  return record && typeof record.message === 'string' ? record.message : degraded ? '团队目录不可用' : '';
 }
 
 function unwrapTodo(value: unknown): TeamTodoRecordLike | null {
@@ -296,17 +316,36 @@ function overviewTodos(overview: unknown): TeamTodoRecordLike[] {
   return todos;
 }
 
-function findTodo(
-  overview: unknown,
-  operationId: string,
-  expectedTodoId = ''
-): TeamTodoRecordLike | null {
-  return (
-    overviewTodos(overview).find((todo) => {
-      if (expectedTodoId && todoId(todo) === expectedTodoId) return true;
-      return Boolean(operationId) && todoOperationId(todo) === operationId;
-    }) || null
-  );
+function todosForOperation(overview: unknown, operationId: string): TeamTodoRecordLike[] {
+  if (!operationId) return [];
+  return overviewTodos(overview).filter((todo) => todoOperationId(todo) === operationId);
+}
+
+function todoText(todo: TeamTodoRecordLike, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = todo[key];
+    if (typeof value === 'string' && value) return value;
+  }
+  return undefined;
+}
+
+function sameCreateRequest(todo: TeamTodoRecordLike, input: CreateTeamTodoInput): boolean {
+  return todoOperationId(todo) === input.operationId
+    && (todo.content || '') === input.content
+    && (todoText(todo, ['recordedByPersonKey', 'recordedBy', 'recorded_by']) || '') === input.recordedByPersonKey
+    && (todoText(todo, ['assigneePersonKey', 'assignee', 'assignee_person_key']) || input.recordedByPersonKey) === (input.assigneePersonKey || input.recordedByPersonKey)
+    && (todo.dueAt || undefined) === input.dueAt
+    && (todoText(todo, ['caseId', 'case_id']) || undefined) === input.caseId
+    && (todo.caseNameSnapshot || undefined) === input.caseNameSnapshot
+    && (!todo.source || todo.source === input.source);
+}
+
+function operationConflict(todo?: TeamTodoRecordLike | null): TeamTodoCommandResult {
+  return {
+    handled: true,
+    text: '同一微信消息 operationId 已对应不同的正文、记录人、负责人、日期或案件，已按冲突处理；未复用原回执，也未重复创建。请在团队待办历史中核对。',
+    todoId: todoId(todo || null) || undefined
+  };
 }
 
 function exactUniqueCase(caseName: string, cases: TeamTodoCaseLite[]): TeamTodoCaseLite | undefined {
@@ -393,11 +432,15 @@ function successResult(
 
 async function readBack(
   gateway: TeamTodoGateway,
-  operationId: string,
+  expected: CreateTeamTodoInput,
   expectedTodoId = ''
-): Promise<TeamTodoRecordLike | null> {
+): Promise<{ todo: TeamTodoRecordLike | null; conflict: boolean; conflictTodo?: TeamTodoRecordLike }> {
   const overview = await gateway.getTeamTodoOverview();
-  return findTodo(overview, operationId, expectedTodoId);
+  const matches = todosForOperation(overview, expected.operationId);
+  const divergent = matches.find((todo) => !sameCreateRequest(todo, expected));
+  if (divergent) return { todo: null, conflict: true, conflictTodo: divergent };
+  const todo = matches.find((candidate) => expectedTodoId && todoId(candidate) === expectedTodoId) || matches[0] || null;
+  return { todo, conflict: false };
 }
 
 /**
@@ -506,28 +549,31 @@ export async function handleTeamTodoCommand(
   }
 
   const operationId = wechatTodoOperationId(rawText, options.sender, options.message);
-  const duplicate = findTodo(overview, operationId);
+  const request: CreateTeamTodoInput = {
+    content: intent.content,
+    recordedByPersonKey,
+    assigneePersonKey,
+    operationId,
+    source: 'wechat',
+    dueAt: intent.dueAt,
+    caseId: targetCase?.id,
+    caseNameSnapshot: targetCase?.name
+  };
+  const duplicates = todosForOperation(overview, operationId);
+  const divergent = duplicates.find((todo) => !sameCreateRequest(todo, request));
+  if (divergent) return operationConflict(divergent);
+  const duplicate = duplicates[0];
   if (duplicate) return successResult(intent, duplicate, targetCase?.id);
 
   let created: TeamTodoRecordLike | null;
   try {
-    created = unwrapTodo(
-      await gateway.createTeamTodo({
-        content: intent.content,
-        recordedByPersonKey,
-        assigneePersonKey,
-        operationId,
-        source: 'wechat',
-        dueAt: intent.dueAt,
-        caseId: targetCase?.id,
-        caseNameSnapshot: targetCase?.name
-      })
-    );
+    created = unwrapTodo(await gateway.createTeamTodo(request));
   } catch (err) {
-    // 写结果不明时先按 operationId 回查；找到原记录即可安全确认，不盲目重试写入。
+    // 写结果不明时按完整请求回查；字段不一致必须报冲突，不能只凭 operationId 宣称成功。
     try {
-      const existing = await readBack(gateway, operationId);
-      if (existing) return successResult(intent, existing, targetCase?.id);
+      const existing = await readBack(gateway, request);
+      if (existing.conflict) return operationConflict(existing.conflictTodo);
+      if (existing.todo) return successResult(intent, existing.todo, targetCase?.id);
     } catch {
       // 落入统一的不确定回执，不宣称已落盘。
     }
@@ -537,14 +583,15 @@ export async function handleTeamTodoCommand(
     };
   }
 
-  // teamTodoService.createTeamTodo 的成功返回本身来自落盘后的 itemFromSnapshot 读回。
-  // 只有 todoId 与 operationId 都吻合才确认；自定义 gateway 返回不完整时再做一次回查。
+  // 成功回执也必须逐项匹配完整请求；只核对 todoId/operationId 会误认其他内容。
   if (created && todoId(created) && todoOperationId(created) === operationId) {
+    if (!sameCreateRequest(created, request)) return operationConflict(created);
     return successResult(intent, created, targetCase?.id);
   }
   try {
-    const persisted = await readBack(gateway, operationId, todoId(created));
-    if (persisted) return successResult(intent, persisted, targetCase?.id);
+    const persisted = await readBack(gateway, request, todoId(created));
+    if (persisted.conflict) return operationConflict(persisted.conflictTodo);
+    if (persisted.todo) return successResult(intent, persisted.todo, targetCase?.id);
   } catch {
     // 下方统一返回未确认，不输出“已记录/已派给”。
   }

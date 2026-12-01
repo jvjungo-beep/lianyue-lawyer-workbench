@@ -6,7 +6,7 @@ export function moneyFromCents(cents: number | null): string {
 }
 
 export function makeFixedFeePlan(amountCents: number | null, condition: string): FilingFeePlan[] {
-  return [{ category: '委托合同款', name: '律师费', amountCents, expectedDate: '', condition: condition.trim() }];
+  return [{ category: '委托合同款', name: '律师费', amountCents, expectedDate: '', condition }];
 }
 
 /** 2026-12-01 在官方“创建新项目”类别步骤实际回读的 143 条路径，保留页面原有 > 分隔。 */

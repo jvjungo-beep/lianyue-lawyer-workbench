@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
@@ -101,12 +101,13 @@ export const TopBar: React.FC<TopBarProps> = ({
     setSettingsModalOpen(true);
   };
 
+  const createAttempt = useRef<{ key: string; operationId: string } | null>(null);
   const handleCreateCase = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
     setCreating(true);
     try {
-      const res = await api.createCase({
+      const payload = {
         caseName: newName.trim(),
         caseNumber: newCaseNum.trim(),
         court: newCourt.trim(),
@@ -135,7 +136,11 @@ export const TopBar: React.FC<TopBarProps> = ({
               }
             ]
           : []
-      });
+      };
+      const key = JSON.stringify(payload);
+      if (createAttempt.current?.key !== key) createAttempt.current = { key, operationId: crypto.randomUUID() };
+      const res = await api.createCase({ ...payload, operationId: createAttempt.current.operationId });
+      createAttempt.current = null;
       setCreateModalOpen(false);
       setNewName('');
       setNewCaseNum('');

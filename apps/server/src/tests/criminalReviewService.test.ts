@@ -69,8 +69,8 @@ function immediateModel(log: CriminalReviewModelRequest[] = []): CriminalReviewM
         const input = JSON.parse(request.user) as { file: { path: string }; allowedLocators: Array<Record<string, unknown>> };
         const locator = input.allowedLocators[0];
         const ref = locator.locatorType === 'line_range'
-          ? { path: input.file.path, locatorType: 'line_range', startLine: locator.startLine, endLine: locator.endLine }
-          : { path: input.file.path, locatorType: 'physical_page', pageNumber: locator.pageNumber };
+          ? { path: input.file.path, locatorType: 'line_range', startLine: locator.startLine, endLine: locator.endLine, quote: '被告人于某日到案。' }
+          : { path: input.file.path, locatorType: 'physical_page', pageNumber: locator.pageNumber, quote: '被告人于某日到案。' };
         return {
           modelLabel: '虚拟 direct 模型',
           text: JSON.stringify({

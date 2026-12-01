@@ -45,40 +45,60 @@ function sanitizePhone(phone: unknown): string {
   return String(phone || '').replace(/[^\d+\-]/g, '').slice(0, 20);
 }
 
+function withLawyerTransaction<T>(db: ReturnType<typeof getDb>, action: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  let active = true;
+  try {
+    const result = action();
+    db.exec('COMMIT');
+    active = false;
+    return result;
+  } catch (error) {
+    if (active) db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 export function createLawyer(input: { name: string; phone?: string; title?: string; isDefault?: boolean }): LawyerProfile {
   const name = String(input.name || '').trim();
   if (!name) throw new Error('律师姓名不能为空');
+  // 先完成全部校验，再在事务中切换默认并插入；失败不会把旧默认清空。
+  const title = normalizeTitle(input.title);
+  const phone = sanitizePhone(input.phone);
   const db = getDb();
   const now = new Date().toISOString();
   const id = `lawyer_${crypto.randomUUID().slice(0, 8)}`;
   const isDefault = input.isDefault ? 1 : 0;
-  if (isDefault) db.exec('UPDATE lawyers SET is_default = 0');
-  const maxOrder = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM lawyers').get() as { m: number };
-  db.prepare(
-    'INSERT INTO lawyers (id, name, phone, title, is_default, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(id, name, sanitizePhone(input.phone), normalizeTitle(input.title), isDefault, (maxOrder?.m || 0) + 1, now, now);
-  return listLawyers().find((l) => l.id === id)!;
+  withLawyerTransaction(db, () => {
+    if (isDefault) db.exec('UPDATE lawyers SET is_default = 0');
+    const maxOrder = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM lawyers').get() as { m: number };
+    db.prepare(
+      'INSERT INTO lawyers (id, name, phone, title, is_default, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(id, name, phone, title, isDefault, (maxOrder?.m || 0) + 1, now, now);
+  });
+  const row = db.prepare('SELECT * FROM lawyers WHERE id = ?').get(id) as unknown as LawyerRow;
+  return mapRow(row);
 }
 
 export function updateLawyer(id: string, patch: { name?: string; phone?: string; title?: string; isDefault?: boolean; sortOrder?: number }): LawyerProfile {
   const db = getDb();
   const existing = db.prepare('SELECT * FROM lawyers WHERE id = ?').get(id) as LawyerRow | undefined;
   if (!existing) throw new Error('律师不存在');
-  if (patch.isDefault === true) db.exec('UPDATE lawyers SET is_default = 0');
   const nextName = patch.name !== undefined ? String(patch.name).trim() : existing.name;
   if (!nextName) throw new Error('律师姓名不能为空');
-  db.prepare(
-    'UPDATE lawyers SET name = ?, phone = ?, title = ?, is_default = ?, sort_order = ?, updated_at = ? WHERE id = ?'
-  ).run(
-    nextName,
-    patch.phone !== undefined ? sanitizePhone(patch.phone) : existing.phone,
-    patch.title !== undefined ? normalizeTitle(patch.title) : existing.title,
-    patch.isDefault === undefined ? existing.is_default : (patch.isDefault ? 1 : 0),
-    patch.sortOrder !== undefined ? Math.trunc(patch.sortOrder) : existing.sort_order,
-    new Date().toISOString(),
-    id
-  );
-  return listLawyers().find((l) => l.id === id)!;
+  const nextTitle = patch.title !== undefined ? normalizeTitle(patch.title) : validatedTitle(existing.title);
+  const nextSortOrder = patch.sortOrder !== undefined ? patch.sortOrder : existing.sort_order;
+  if (!Number.isFinite(nextSortOrder) || !Number.isSafeInteger(Math.trunc(nextSortOrder))) throw new Error('律师排序必须是有效整数');
+  const nextPhone = patch.phone !== undefined ? sanitizePhone(patch.phone) : existing.phone;
+  const nextDefault = patch.isDefault === undefined ? existing.is_default : (patch.isDefault ? 1 : 0);
+  withLawyerTransaction(db, () => {
+    if (patch.isDefault === true) db.exec('UPDATE lawyers SET is_default = 0');
+    db.prepare(
+      'UPDATE lawyers SET name = ?, phone = ?, title = ?, is_default = ?, sort_order = ?, updated_at = ? WHERE id = ?'
+    ).run(nextName, nextPhone, nextTitle, nextDefault, Math.trunc(nextSortOrder), new Date().toISOString(), id);
+  });
+  const row = db.prepare('SELECT * FROM lawyers WHERE id = ?').get(id) as unknown as LawyerRow;
+  return mapRow(row);
 }
 
 export function deleteLawyer(id: string): void {

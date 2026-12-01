@@ -169,7 +169,8 @@ test('保存位置一次确认使用预填本案目录，文书输入、律师�
 test('名册恢复只接受唯一精确姓名，必填和费用由 UI 纯函数先行阻断', () => {
   const lawyers = [testLawyer('L1', '合成律师', true), testLawyer('L2', '重名'), testLawyer('L3', '重名')];
   assert.deepEqual(resolveSelectedLawyerIds('合成律师', lawyers), ['L1']);
-  assert.deepEqual(resolveSelectedLawyerIds('重名', lawyers), ['L1'], '重名不猜，回落默认');
+  assert.throws(() => resolveSelectedLawyerIds('重名', lawyers), /唯一精确匹配/);
+  assert.throws(() => resolveSelectedLawyerIds('缺失律师', lawyers), /唯一精确匹配/);
   assert.deepEqual(resolveSelectedLawyerIds('', lawyers), ['L1']);
 
   assert.match(intakeCaseError({ caseName: '合成案', category: 'civil', causeOfAction: '', stage: '一审', opponentNames: '乙' }), /案由/);
@@ -191,8 +192,8 @@ const observedParties: IntakeObservedParties = {
   allMatched: true, clientMatch: '', clientReference: '官方客户档案 C-1',
   allocationReview: '无另行分配', sourceOriginator: '真实回读开拓人',
   parties: [
-    { role: 'client', name: '合成甲', officialId: 'C-1', matchEvidence: '官方唯一精确匹配' },
-    { role: 'opponent', name: '合成乙', officialId: 'O-1', matchEvidence: '官方对方档案回读' }
+    { role: 'client', name: '合成甲', officialId: 'C-1', matchSource: '模拟官方档案', matchEvidence: '官方唯一精确匹配' },
+    { role: 'opponent', name: '合成乙', officialId: 'O-1', matchSource: '模拟官方档案', matchEvidence: '官方对方档案回读' }
   ]
 };
 
@@ -210,7 +211,15 @@ test('open-form 逐人回读写入并恢复草稿，最终摘要缺任一真实�
   const draft = makeFilingDraft({ ...syntheticInput(), clients: attached.clients, opponents: attached.opponents });
   assert.deepEqual(restorePartyMatches(draft), observedParties.parties);
 
-  const facts = { message: '真实表单原文', routeSummary: '审批链：合成审批人', observedParties };
+  const binding = { fingerprint: 'fixture-fingerprint', runId: 'fixture-run', projectId: 'fixture-project' };
+  const savedParties = observedParties.parties.map((party) => ({
+    ...party, matchEvidence: `回读 ${party.name} ${party.officialId} ${binding.fingerprint} ${binding.runId} ${binding.projectId}`
+  }));
+  const facts = {
+    message: '真实表单原文', routeSummary: '审批链：合成审批人',
+    observedParties: { ...observedParties, binding, parties: savedParties },
+    ...binding, formFacts: { casebrief: '模拟案件', acceptDate: '2026-12-01' }
+  };
   const summary = buildFinalFormSummary(facts);
   assert.match(summary, /真实表单原文/);
   assert.match(summary, /C-1/);
@@ -218,6 +227,8 @@ test('open-form 逐人回读写入并恢复草稿，最终摘要缺任一真实�
   assert.equal(buildFinalFormSummary({ ...facts, routeSummary: '' }), '');
   assert.equal(buildFinalFormSummary({ ...facts, observedParties: { ...observedParties, allMatched: false } }), '');
   assert.equal(buildFinalFormSummary({ ...facts, message: '' }), '');
+  assert.equal(buildFinalFormSummary({ ...facts, projectId: 'previous-project' }), '');
+  assert.equal(buildFinalFormSummary({ ...facts, formFacts: {} }), '');
 });
 
 test('法援禁用依据只能来自真实提示，禁用不映射成非法援', () => {

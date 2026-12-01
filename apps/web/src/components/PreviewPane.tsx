@@ -50,6 +50,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   const [viewMode, setViewMode] = useState<'native' | 'word' | 'office'>('native');
   const [openAction, setOpenAction] = useState<'preview' | 'editor' | 'office' | 'local' | 'folder'>('preview');
   const [wordDraft, setWordDraft] = useState('');
+  const [sourceSha, setSourceSha] = useState('');
   const [wordNotice, setWordNotice] = useState('');
   const [loadingWord, setLoadingWord] = useState(false);
   const [savingWord, setSavingWord] = useState(false);
@@ -115,6 +116,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     setViewMode('native');
     setOpenAction('preview');
     setWordDraft('');
+    setSourceSha('');
     setWordNotice('');
   }, [doc?.id]);
 
@@ -122,12 +124,14 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (!doc || (!isDocx && !isText) || viewMode !== 'word') return;
     let cancelled = false;
     setLoadingWord(true);
+    setSourceSha('');
     setRenderError(null);
     const request = isText ? api.getTextContent(doc.id) : api.getWordContent(doc.id);
     request
       .then((result) => {
         if (cancelled) return;
         setWordDraft(result.text);
+        setSourceSha(result.sourceSha);
         setWordNotice(result.formatNotice);
       })
       .catch((err) => {
@@ -291,18 +295,21 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   };
 
   const handleSaveWord = async () => {
-    if (!doc) return;
+    if (!doc || !sourceSha) return;
     setSavingWord(true);
     try {
       const result = isText
-        ? await api.saveTextContent(doc.id, wordDraft)
-        : await api.saveWordContent(doc.id, wordDraft);
+        ? await api.saveTextContent(doc.id, wordDraft, sourceSha)
+        : await api.saveWordContent(doc.id, wordDraft, sourceSha);
       setPages(result.pages);
+      setSourceSha(result.document.sha256);
       setWordNotice(result.formatNotice);
       onReparseDone(result.document);
       onNotify(isText ? '文本已保存，原件已自动备份，右侧预览与行号索引已刷新' : 'Word 正文已保存，原件已自动备份，右侧预览与检索索引已刷新');
     } catch (err) {
-      onNotify(`${isText ? '文本' : 'Word'}保存失败：${err instanceof Error ? err.message : String(err)}`);
+      const message = err instanceof Error ? err.message : String(err);
+      setWordNotice(`保存未写入：${message}。当前草稿仍保留，请重新读取后再决定是否保存。`);
+      onNotify(`${isText ? '文本' : 'Word'}保存失败：${message}`);
     } finally {
       setSavingWord(false);
     }
@@ -426,7 +433,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       <div ref={previewBodyRef} className={`flex-1 min-h-0 ${viewMode === 'office' ? 'overflow-hidden bg-white' : 'overflow-auto thin-scroll bg-[#edf0f4] p-4'} ${isDocx && viewMode === 'native' ? 'word-preview-body' : ''}`}>
         {viewMode === 'office' ? (
           <React.Suspense fallback={<div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />正在加载轻量编辑器…</div>}>
-            <SuperDocEditor doc={doc} onSaved={onReparseDone} onNotify={onNotify} />
+            <SuperDocEditor key={doc.id} doc={doc} onSaved={onReparseDone} onNotify={onNotify} />
           </React.Suspense>
         ) : viewMode === 'word' ? (
           <div className="max-w-3xl mx-auto rounded-lg bg-white border border-slate-200 p-4 space-y-3 shadow-xs">
@@ -449,7 +456,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             <p className="text-[11px] leading-5 text-slate-500">{wordNotice}</p>
             <div className="flex justify-end">
               <button
-                disabled={savingWord || loadingWord}
+                disabled={savingWord || loadingWord || !sourceSha}
                 onClick={handleSaveWord}
                 aria-label={isText ? '保存纯文本' : '保存 Word 正文'}
                 className="brand-primary flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"

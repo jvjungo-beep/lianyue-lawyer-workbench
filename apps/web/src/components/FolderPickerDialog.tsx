@@ -196,17 +196,24 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
             </button>
           </div>
           {creatingOpen && (
-            <form onSubmit={handleCreateFolder} className="flex items-center gap-2 rounded-md border border-[#e7c9d2] bg-white px-2.5 py-1.5">
+            <div className="flex items-center gap-2 rounded-md border border-[#e7c9d2] bg-white px-2.5 py-1.5">
               <input
                 autoFocus
                 value={newFolderName}
                 onChange={(e) => setNewFolderName(e.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    void handleCreateFolder();
+                  }
+                }}
                 placeholder="输入新文件夹名称，例如：2026诉讼案卷"
                 aria-label="新文件夹名称"
                 className="min-w-0 flex-1 bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
               />
               <button
-                type="submit"
+                type="button"
+                onClick={() => void handleCreateFolder()}
                 disabled={creatingBusy || !newFolderName.trim()}
                 className="brand-primary flex h-6 items-center gap-1 px-2.5 text-[11px] font-medium text-white disabled:opacity-45 cursor-pointer"
               >
@@ -223,7 +230,7 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
               >
                 取消
               </button>
-            </form>
+            </div>
           )}
         </div>
 

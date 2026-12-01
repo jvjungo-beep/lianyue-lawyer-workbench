@@ -20,6 +20,7 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState('');
+  const sourceShaRef = useRef('');
 
   useEffect(() => {
     if (!hostRef.current || !toolbarRef.current) return;
@@ -27,78 +28,89 @@ export const SuperDocEditor: React.FC<SuperDocEditorProps> = ({ doc, onSaved, on
     setReady(false);
     setDirty(false);
     setError('');
-    const instance = new SuperDoc({
-      selector: hostRef.current,
-      document: api.superdocFileUrl(doc.id),
-      title: doc.fileName,
-      documentMode: 'editing',
-      role: 'editor',
-      user: { id: 'local-lawyer', name: '承办律师', email: null },
-      contained: true,
-      disablePiniaDevtools: true,
-      telemetry: { enabled: false },
-      fonts: {
-        map: { '仿宋': 'STFangsong', 'FangSong': 'STFangsong' }
-      },
-      ui: {
-        toolbar: {
-          container: toolbarRef.current,
-          responsiveTo: 'container',
-          fontOptions: [
-            { label: '仿宋', value: '仿宋', previewFamily: 'STFangsong, FangSong, 仿宋, serif' },
-            { label: 'Arial', value: 'Arial' },
-            { label: 'Courier New', value: 'Courier New' },
-            { label: 'PingFang SC', value: 'PingFang SC' },
-            { label: 'Times New Roman', value: 'Times New Roman' }
-          ],
-          items: {
-            left: ['font-family', 'font-size', 'bold', 'italic', 'underline', 'text-align', 'line-height', 'bullet-list', 'numbered-list', 'undo', 'redo', 'table', 'clear-formatting'],
-            right: ['zoom']
-          },
-          strings: {
-            undo: '撤销', redo: '重做', 'font-family': '字体', 'font-size': '字号', bold: '加粗', italic: '斜体', underline: '下划线',
-            'text-align': '对齐方式', 'line-height': '行距', 'bullet-list': '项目符号', 'numbered-list': '编号', table: '表格',
-            'clear-formatting': '清除格式', zoom: '缩放'
-          }
+    const controller = new AbortController();
+    sourceShaRef.current = '';
+    void api.loadSuperDocFile(doc.id, doc.fileName, controller.signal).then(({ file, sourceSha }) => {
+      if (cancelled || !hostRef.current || !toolbarRef.current) return;
+      sourceShaRef.current = sourceSha;
+      instanceRef.current = new SuperDoc({
+        selector: hostRef.current,
+        document: file,
+        title: doc.fileName,
+        documentMode: 'editing',
+        role: 'editor',
+        user: { id: 'local-lawyer', name: '承办律师', email: null },
+        contained: true,
+        disablePiniaDevtools: true,
+        telemetry: { enabled: false },
+        fonts: {
+          map: { '仿宋': 'STFangsong', 'FangSong': 'STFangsong' }
         },
-        comments: false,
-        ruler: true
-      },
-      onReady: ({ superdoc }) => {
-        if (cancelled) return;
-        instanceRef.current = superdoc;
-        superdoc.setZoom(70);
-        setReady(true);
-      },
-      onEditorUpdate: () => {
-        if (!cancelled) setDirty(true);
-      },
-      onContentError: () => {
-        if (!cancelled) setError('文档读取失败，请改用右侧预览或 WPS／Word 打开');
-      }
+        ui: {
+          toolbar: {
+            container: toolbarRef.current,
+            responsiveTo: 'container',
+            fontOptions: [
+              { label: '仿宋', value: '仿宋', previewFamily: 'STFangsong, FangSong, 仿宋, serif' },
+              { label: 'Arial', value: 'Arial' },
+              { label: 'Courier New', value: 'Courier New' },
+              { label: 'PingFang SC', value: 'PingFang SC' },
+              { label: 'Times New Roman', value: 'Times New Roman' }
+            ],
+            items: {
+              left: ['font-family', 'font-size', 'bold', 'italic', 'underline', 'text-align', 'line-height', 'bullet-list', 'numbered-list', 'undo', 'redo', 'table', 'clear-formatting'],
+              right: ['zoom']
+            },
+            strings: {
+              undo: '撤销', redo: '重做', 'font-family': '字体', 'font-size': '字号', bold: '加粗', italic: '斜体', underline: '下划线',
+              'text-align': '对齐方式', 'line-height': '行距', 'bullet-list': '项目符号', 'numbered-list': '编号', table: '表格',
+              'clear-formatting': '清除格式', zoom: '缩放'
+            }
+          },
+          comments: false,
+          ruler: true
+        },
+        onReady: ({ superdoc }) => {
+          if (cancelled) return;
+          instanceRef.current = superdoc;
+          superdoc.setZoom(70);
+          setReady(true);
+        },
+        onEditorUpdate: () => {
+          if (!cancelled) setDirty(true);
+        },
+        onContentError: () => {
+          if (!cancelled) setError('文档读取失败，请改用右侧预览或 WPS／Word 打开');
+        }
+      });
+    }).catch((error: unknown) => {
+      if (!cancelled) setError(error instanceof Error ? error.message : String(error));
     });
-    instanceRef.current = instance;
     return () => {
       cancelled = true;
-      instance.destroy();
+      controller.abort();
+      instanceRef.current?.destroy();
       instanceRef.current = null;
     };
-  }, [doc.id]);
+  }, [doc.id, doc.fileName]);
 
   const handleSave = async () => {
     const instance = instanceRef.current;
-    if (!instance || !ready || saving) return;
+    const expectedSha = sourceShaRef.current;
+    if (!instance || !ready || saving || !expectedSha) return;
     setSaving(true);
     setError('');
     try {
       const blob = await instance.export({ triggerDownload: false, exportedName: doc.fileName.replace(/\.docx$/i, '') });
-      const result = await api.saveSuperDocFile(doc.id, blob);
+      const result = await api.saveSuperDocFile(doc.id, blob, expectedSha);
+      sourceShaRef.current = result.document.sha256;
       onSaved(result.document);
       setDirty(false);
       onNotify('格式微调已保存，原件已自动备份，预览与索引已同步');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setError(message);
+      if (message.includes('修改') || message.includes('409')) setError(`保存冲突：${message}。未覆盖原件，请重新加载文档。`);
       onNotify(`轻量编辑保存失败：${message}`);
     } finally {
       setSaving(false);

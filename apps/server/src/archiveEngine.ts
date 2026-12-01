@@ -9,7 +9,8 @@ import {
   type DocumentPage
 } from '@litigation/shared';
 import { createModelClient, getModelRequestDefaults, resolveChatModel } from './modelProvider.js';
-import { moveOrRenameDocument, sanitizeSegment } from './caseManager.js';
+import { sanitizeSegment } from './caseManager.js';
+import { moveCaseDocumentSafely } from './caseFiles.js';
 import { recordArchiveAction, upsertDocument } from './db.js';
 
 interface LlmClassificationResult {
@@ -174,7 +175,7 @@ ${folderCatalogText}
   if (!readingIncomplete && ((autoApply && !needsReview) || hasForcedFolder)) {
     const prevFolder = doc.folderPath;
     const prevName = doc.fileName;
-    const moved = moveOrRenameDocument(doc.id, targetFolder, suggestedFileName, {
+    const moved = moveCaseDocumentSafely(doc.id, targetFolder, suggestedFileName, {
       docType: llmRes.doc_type,
       partyRole: llmRes.party_role,
       docDate: llmRes.doc_date,

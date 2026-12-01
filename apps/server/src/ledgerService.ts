@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { closeAllCaseWatchers } from './caseManager.js';
 import { closeDb, getDb, listCases } from './db.js';
-import { runtimeConfig, updateRuntimeSettings, WORKSPACE_ROOT } from './config.js';
+import { prepareStorageRootMigrationLock, runtimeConfig, updateRuntimeSettings, WORKSPACE_ROOT } from './config.js';
 import { flushLedgerRefresh, getDashboardData, listDeadlines } from './workflowService.js';
 
 const REQUIRED_FILES = ['case-index.json', 'deadlines.json', '_工作台摘要.md'];
@@ -120,28 +121,50 @@ function validateMigrationRoot(target: string): string {
   return resolved;
 }
 
-export async function initializeLedger(requestedRoot?: string): Promise<{ rootPath: string; migrated: boolean; backupPath?: string; caseCount: number; deadlineCount: number }> {
+let ledgerOperationTail: Promise<void> = Promise.resolve();
+
+export function initializeLedger(requestedRoot?: string): Promise<{ rootPath: string; migrated: boolean; backupPath?: string; caseCount: number; deadlineCount: number }> {
+  // Serialize the complete backup/close/copy/reopen sequence within this process.
+  // COPYFILE_EXCL plus the storage-root lock covers competing processes.
+  const operation = ledgerOperationTail.then(() => initializeLedgerSerialized(requestedRoot));
+  ledgerOperationTail = operation.then(() => undefined, () => undefined);
+  return operation;
+}
+
+async function initializeLedgerSerialized(requestedRoot?: string): Promise<{ rootPath: string; migrated: boolean; backupPath?: string; caseCount: number; deadlineCount: number }> {
   await flushLedgerRefresh();
   const current = path.resolve(runtimeConfig.caseStorageRoot);
   const target = validateMigrationRoot(requestedRoot || current);
   let migrated = false;
   let backupPath: string | undefined;
   if (target !== current) {
-    const logDir = path.join(current, '_同步记录');
-    fs.mkdirSync(logDir, { recursive: true });
-    backupPath = path.join(logDir, `migration-${Date.now()}-backup.db`);
-    getDb().prepare('VACUUM INTO ?').run(backupPath);
-    await closeAllCaseWatchers();
-    closeDb();
+    const releaseTargetLock = prepareStorageRootMigrationLock(target);
+    let migrationFailed = true;
     try {
-      fs.copyFileSync(backupPath, path.join(target, '.litigation-harness.db'));
-      updateRuntimeSettings({ caseStorageRoot: target });
-      getDb();
-      migrated = true;
-    } catch (error) {
-      updateRuntimeSettings({ caseStorageRoot: current });
-      getDb();
-      throw error;
+      const logDir = path.join(current, '_同步记录');
+      fs.mkdirSync(logDir, { recursive: true });
+      backupPath = path.join(logDir, `migration-${Date.now()}-${randomUUID()}-backup.db`);
+      getDb().prepare('VACUUM INTO ?').run(backupPath);
+      await closeAllCaseWatchers();
+      closeDb();
+      let copiedByThisMigration = false;
+      try {
+        // A database appearing after validateMigrationRoot is a hard failure,
+        // never an overwrite opportunity.
+        fs.copyFileSync(backupPath, path.join(target, '.litigation-harness.db'), fs.constants.COPYFILE_EXCL);
+        copiedByThisMigration = true;
+        updateRuntimeSettings({ caseStorageRoot: target });
+        getDb();
+        migrated = true;
+      } catch (error) {
+        updateRuntimeSettings({ caseStorageRoot: current });
+        getDb();
+        if (copiedByThisMigration) fs.rmSync(path.join(target, '.litigation-harness.db'), { force: true });
+        throw error;
+      }
+      migrationFailed = false;
+    } finally {
+      if (migrationFailed) releaseTargetLock();
     }
   }
   if (!fs.existsSync(path.join(target, 'case-index.json'))) {

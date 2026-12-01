@@ -10,7 +10,7 @@ import type {
   CaseBusinessCategory
 } from '@litigation/shared';
 import { getCaseRow, getDb, listCases } from './db.js';
-import { registerExistingCaseFolder } from './caseManager.js';
+import { registerExistingCaseFolder, watchCaseDirectory } from './caseManager.js';
 import { runtimeConfig } from './config.js';
 import {
   advanceDeadlineImport, createDeadline, findImportedDeadline, findMatchingHearing, flushLedgerRefresh,
@@ -61,10 +61,17 @@ interface ParsedSourceRecord {
   skipReason?: string;
 }
 
+export interface BusinessControlImportResult extends BusinessControlSyncResult {
+  sourceSha256: string;
+  previewFingerprint: string;
+}
+
 export interface BusinessControlImportOptions {
   apply?: boolean;
   caseOverrides?: Record<string, string>;
   includePast?: boolean;
+  /** preview 返回的绑定指纹；apply 时源/路径/映射/选项任一变化均拒绝。 */
+  previewFingerprint?: string;
 }
 
 const SKIP_SHEET_RE = /^(已开庭|已结案|说明|归档|历史)/;
@@ -79,7 +86,7 @@ function stableHash(input: string): string {
   return crypto.createHash('sha1').update(input).digest('hex').slice(0, 12);
 }
 
-function copySourceReadOnly(sourcePath: string): { tempDir: string; copyPath: string } {
+function copySourceReadOnly(sourcePath: string): { tempDir: string; copyPath: string; absSource: string; sourceSha256: string } {
   const absSource = path.resolve(sourcePath);
   if (!fs.existsSync(absSource) || !fs.statSync(absSource).isFile()) {
     throw new Error(`总控源文件不存在：${absSource}`);
@@ -87,7 +94,35 @@ function copySourceReadOnly(sourcePath: string): { tempDir: string; copyPath: st
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'litigation-sync-'));
   const copyPath = path.join(tempDir, path.basename(absSource));
   fs.copyFileSync(absSource, copyPath);
-  return { tempDir, copyPath };
+  const sourceSha256 = crypto.createHash('sha256').update(fs.readFileSync(copyPath)).digest('hex');
+  return { tempDir, copyPath, absSource, sourceSha256 };
+}
+
+function normalizeCaseOverrides(input: Record<string, string> | undefined): Record<string, string> {
+  const normalized: Record<string, string> = {};
+  for (const [rawKey, rawValue] of Object.entries(input || {})) {
+    if (typeof rawKey !== 'string' || typeof rawValue !== 'string') throw new Error('案件映射格式无效');
+    const key = rawKey.trim();
+    const value = rawValue.trim();
+    if (!key || !value) continue;
+    if (normalized[key] && normalized[key] !== value) throw new Error(`案件映射键重复且内容冲突：${key}`);
+    normalized[key] = value;
+  }
+  return Object.fromEntries(Object.entries(normalized).sort(([left], [right]) => left.localeCompare(right)));
+}
+
+function buildPreviewFingerprint(sourcePath: string, sourceSha256: string, overrides: Record<string, string>, includePast: boolean): string {
+  return crypto.createHash('sha256').update(JSON.stringify({
+    version: 1,
+    sourcePath: path.resolve(sourcePath),
+    sourceSha256,
+    caseOverrides: overrides,
+    includePast
+  })).digest('hex');
+}
+
+function stalePreviewError(): never {
+  throw Object.assign(new Error('总控源文件、路径、案件映射或同步选项已变化，请重新预演核对'), { statusCode: 409 });
 }
 
 function backupDatabaseBeforeApply(): string {
@@ -138,9 +173,18 @@ function extractExplicitRangeEndDate(raw: string): string | null {
 }
 
 function normalizeTimeToken(raw: string): string | undefined {
-  const m = raw.trim().match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
-  if (!m) return undefined;
-  return `${m[1].padStart(2, '0')}:${m[2]}`;
+  const trimmed = raw.trim();
+  const m = trimmed.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+  if (m) return `${m[1].padStart(2, '0')}:${m[2]}`;
+  // Excel stores a time of day as a fraction of one day (0.375 = 09:00).
+  if (/^(?:0|0?\.\d+)$/.test(trimmed)) {
+    const fraction = Number(trimmed);
+    if (Number.isFinite(fraction) && fraction >= 0 && fraction < 1) {
+      const minutes = Math.round(fraction * 24 * 60) % (24 * 60);
+      return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+    }
+  }
+  return undefined;
 }
 
 function decodeXmlEntities(text: string): string {
@@ -417,10 +461,15 @@ function parseTableSheets(
           `来源：${sourceBase}（${sheet.name} 第${rowIdx + 1}行）`
         ].filter(Boolean);
         const identity = normalizeCaseNumber(caseno) || stableHash(`${caseName}|${place}`);
-        const hearingKey = `table:${identity}:hearing:${eventDate}:${eventTime || ''}`;
+        const hearingBase = `table:${identity}:hearing:${eventDate}:`;
+        const sourceLocatorHash = stableHash(`${fileName}|${sheet.name}|${rowIdx + 1}`);
+        const legacyNoTimeRecordKey = `${hearingBase}${sourceLocatorHash}`;
+        const hearingKey = `${hearingBase}${eventTime || ''}`;
         results.push({
-          recordKey: eventTime ? hearingKey : `${hearingKey}${stableHash(`${fileName}|${sheet.name}|${rowIdx + 1}`)}`,
-          legacyRecordKey: eventTime ? undefined : hearingKey,
+          recordKey: eventTime ? hearingKey : legacyNoTimeRecordKey,
+          // A timed correction must find rows saved by the old no-time parser;
+          // an actually timeless row still supports the older unsuffixed key.
+          legacyRecordKey: eventTime ? legacyNoTimeRecordKey : hearingBase,
           recordId: `${sheet.name}#${rowIdx + 1}`,
           sourceKind: 'table',
           caseno,
@@ -597,11 +646,23 @@ function courtFromPlace(place?: string): string {
   return (place || '').split(/\s+/)[0] || '';
 }
 
-function buildOperationId(record: ParsedSourceRecord): string {
+function buildLegacyOperationId(record: ParsedSourceRecord): string {
   if (record.sourceKind === 'json' && record.externalCaseId) {
     return `business-control:${record.externalCaseId}:${record.recordId}`;
   }
   return `business-control:${record.recordKey}`;
+}
+
+function buildOperationId(record: ParsedSourceRecord): string {
+  const legacy = buildLegacyOperationId(record);
+  if (!/保全|续封/.test(record.eventType)) return legacy;
+  const propertyIdentity = JSON.stringify({
+    propertySummary: (record.propertySummary || '').trim(),
+    preservationCourt: (record.preservationCourt || '').trim(),
+    sourceLabel: (record.sourceLabel || '').trim(),
+    sourceContent: (record.notes || '').trim()
+  });
+  return `${legacy}:preservation:${stableHash(propertyIdentity)}`;
 }
 
 export function discoverBusinessControlSources(): BusinessControlSourceInfo[] {
@@ -668,15 +729,20 @@ export function discoverBusinessControlSources(): BusinessControlSourceInfo[] {
 export async function importBusinessControlDeadlines(
   sourcePath: string,
   applyOrOptions: boolean | BusinessControlImportOptions = false
-): Promise<BusinessControlSyncResult> {
+): Promise<BusinessControlImportResult> {
   const options: BusinessControlImportOptions =
     typeof applyOrOptions === 'boolean' ? { apply: applyOrOptions } : applyOrOptions;
   const apply = Boolean(options.apply);
-  const caseOverrides = options.caseOverrides || {};
+  const caseOverrides = normalizeCaseOverrides(options.caseOverrides);
   const includePast = Boolean(options.includePast);
   const today = localToday();
 
-  const { tempDir, copyPath } = copySourceReadOnly(sourcePath);
+  const { tempDir, copyPath, absSource, sourceSha256 } = copySourceReadOnly(sourcePath);
+  const previewFingerprint = buildPreviewFingerprint(absSource, sourceSha256, caseOverrides, includePast);
+  if (apply && options.previewFingerprint !== undefined && options.previewFingerprint !== previewFingerprint) {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    stalePreviewError();
+  }
   let records: ParsedSourceRecord[];
   try {
     const ext = path.extname(copyPath).toLowerCase();
@@ -701,6 +767,8 @@ export async function importBusinessControlDeadlines(
   const backupPath = apply ? backupDatabaseBeforeApply() : undefined;
 
   const items: BusinessControlImportItem[] = [];
+  const postCommitWatchers: Array<{ caseId: string; rootPath: string }> = [];
+  const processRecords = () => {
   for (const record of records) {
     if (record.skipReason) {
       items.push({
@@ -828,8 +896,9 @@ export async function importBusinessControlDeadlines(
           court: courtFromPlace(record.place),
           stage: '诉讼/仲裁',
           notes: `业务总控同步登记｜记录 #${record.recordId}`
-        });
+        }, { watch: false });
         targetCaseId = registered.profile.caseId;
+        if (!registered.existed) postCommitWatchers.push({ caseId: registered.profile.caseId, rootPath: registered.rootPath });
         action = 'register-and-create';
         reason = '登记现有卷宗并导入节点';
       } else {
@@ -855,6 +924,18 @@ export async function importBusinessControlDeadlines(
       }
     }
 
+    const sharedBinding = getDb().prepare('SELECT external_id FROM ledger_bindings WHERE case_id=?').get(targetCaseId) as { external_id: string } | undefined;
+    if (sharedBinding) {
+      items.push({
+        recordKey: record.recordKey, recordId: record.recordId, caseName: record.caseName, caseno: record.caseno || undefined,
+        eventType: record.eventType, title: record.title, eventDate: record.eventDate, eventTime: record.eventTime, place: record.place,
+        preservationCourt: record.preservationCourt, propertySummary: record.propertySummary,
+        action: 'skipped', reason: '案件已绑定共享总控，禁止文件导入写入本地节点；请在共享总控中办理',
+        targetCaseId, targetCaseName: getCaseRow(targetCaseId)?.profile.caseName || record.caseName
+      });
+      continue;
+    }
+
     const targetCaseName = getCaseRow(targetCaseId)?.profile.caseName || record.caseName;
     let operation = buildOperationId(record);
     const next = {
@@ -867,10 +948,21 @@ export async function importBusinessControlDeadlines(
       notes: record.notes,
       preservationCourt: record.preservationCourt,
       propertySummary: record.propertySummary,
-      remindBeforeDays: record.remindBeforeDays
+      remindBeforeDays: record.remindBeforeDays || (/保全|续封/.test(record.eventType)
+        ? [30, 15, 7, 1]
+        : /开庭/.test(record.eventType) ? [7, 1] : [])
     };
 
     let match = findImportedDeadline(operation, targetCaseId);
+    if (!match && /保全|续封/.test(record.eventType)) {
+      const legacyOperation = buildLegacyOperationId(record);
+      const legacy = findImportedDeadline(legacyOperation, targetCaseId);
+      if (legacy && (legacy.deadline.propertySummary || '') === (next.propertySummary || '') &&
+          (legacy.deadline.preservationCourt || '') === (next.preservationCourt || '')) {
+        match = legacy;
+        operation = legacyOperation;
+      }
+    }
     if (!match && record.legacyRecordKey) {
       const legacyOperation = `business-control:${record.legacyRecordKey}`;
       const legacy = findImportedDeadline(legacyOperation, targetCaseId);
@@ -909,7 +1001,8 @@ export async function importBusinessControlDeadlines(
         sameNode(imported, next) &&
         (imported.notes || '') === (next.notes || '') &&
         (imported.preservationCourt || '') === (next.preservationCourt || '') &&
-        (imported.propertySummary || '') === (next.propertySummary || '')
+        (imported.propertySummary || '') === (next.propertySummary || '') &&
+        JSON.stringify(imported.remindBeforeDays || []) === JSON.stringify(next.remindBeforeDays || [])
       ) {
         items.push({
           recordKey: record.recordKey,
@@ -933,7 +1026,7 @@ export async function importBusinessControlDeadlines(
           getDb()
             .prepare(
               `UPDATE deadlines
-               SET event_type=?, title=?, event_date=?, event_time=?, place=?, notes=?, preservation_court=?, property_summary=?, updated_at=?
+               SET event_type=?, title=?, event_date=?, event_time=?, place=?, notes=?, preservation_court=?, property_summary=?, remind_before_days=?, updated_at=?
                WHERE id=? AND operation_id=?`
             )
             .run(
@@ -945,6 +1038,7 @@ export async function importBusinessControlDeadlines(
               next.notes || null,
               next.preservationCourt || null,
               next.propertySummary || null,
+              JSON.stringify(next.remindBeforeDays || []),
               nextDeadlineVersion(imported.updatedAt),
               imported.id,
               operation
@@ -996,14 +1090,30 @@ export async function importBusinessControlDeadlines(
       targetCaseName
     });
   }
+  };
 
   if (apply) {
+    const db = getDb();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      processRecords();
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    for (const item of postCommitWatchers) watchCaseDirectory(item.caseId, item.rootPath);
+    await flushLedgerRefresh();
     const { syncLedgerFiles } = await import('./ledgerService.js');
     syncLedgerFiles();
+  } else {
+    processRecords();
   }
 
   return {
-    sourcePath,
+    sourcePath: absSource,
+    sourceSha256,
+    previewFingerprint,
     applied: apply,
     backupPath,
     total: items.length,

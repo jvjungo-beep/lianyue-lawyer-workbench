@@ -84,6 +84,63 @@ export class ApiError extends Error {
   }
 }
 
+export interface CaseActivationToken {
+  caseId: string;
+  epoch: number;
+}
+
+export class StaleCaseResponseError extends Error {
+  constructor() {
+    super('旧案件响应已过期：当前案件已切换，结果不得写入新案件');
+    this.name = 'StaleCaseResponseError';
+  }
+}
+
+/** One activation epoch shared by every case-scoped async operation. */
+export class CaseActivationEpoch {
+  private epoch = 0;
+  private activeCaseId: string | null = null;
+
+  get currentCaseId(): string | null { return this.activeCaseId; }
+
+  activate(caseId: string): CaseActivationToken {
+    this.activeCaseId = caseId;
+    return { caseId, epoch: ++this.epoch };
+  }
+
+  current(): CaseActivationToken | null {
+    return this.activeCaseId ? { caseId: this.activeCaseId, epoch: this.epoch } : null;
+  }
+
+  invalidate(): void {
+    this.activeCaseId = null;
+    this.epoch += 1;
+  }
+
+  isCurrent(token: CaseActivationToken): boolean {
+    return token.epoch === this.epoch && token.caseId === this.activeCaseId;
+  }
+
+  async guard<T>(token: CaseActivationToken, response: Promise<T>): Promise<T> {
+    const value = await response;
+    if (!this.isCurrent(token)) throw new StaleCaseResponseError();
+    return value;
+  }
+}
+
+export function selectCurrentCaseDocument(
+  documents: CaseDocument[],
+  selectedDocId: string | null,
+  currentCaseId: string | null
+): CaseDocument | null {
+  if (!selectedDocId || !currentCaseId) return null;
+  return documents.find((doc) => doc.id === selectedDocId && doc.caseId === currentCaseId) || null;
+}
+
+export const CHAT_CANCEL_REQUEST_FAILED = 'chat-cancel-request-failed';
+export const CHAT_CASE_ACTIVATION_ABORT = 'chat-case-activation';
+export const CHAT_CANCEL_CONFIRMED = 'chat-cancel-confirmed';
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${url}`, {
     ...init,
@@ -150,6 +207,7 @@ export const api = {
       cases: CaseSummary[];
     }>('/api/cases/reconcile', { method: 'POST' }),
   createCase: (payload: {
+    operationId: string;
     caseName: string;
     caseNumber?: string;
     court?: string;
@@ -236,9 +294,9 @@ export const api = {
     req<KinglexFilingProgress>('/api/kinglex/filing/confirm-final-form', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ caseId, evidence })
     }),
-  kinglexBeginStep: (caseId: string, step: KinglexFilingStep) =>
+  kinglexBeginStep: (payload: { caseId: string; step: Exclude<KinglexFilingStep, 'verify'>; fingerprint: string; runId: string }) =>
     req<KinglexFilingProgress>('/api/kinglex/filing/begin', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ caseId, step })
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
     }),
   kinglexReconcileAbsent: (caseId: string, evidence: string) =>
     req<KinglexFilingProgress>('/api/kinglex/filing/reconcile-absent', {
@@ -356,8 +414,14 @@ export const api = {
       }
     }
   },
-  listCaseFiles: (caseId: string) =>
-    req<{ files: CaseFileNode[] }>(`/api/cases/${encodeURIComponent(caseId)}/files`),
+  listCaseFiles: async (caseId: string) => {
+    const result = await req<{ files: CaseFileNode[]; truncated?: boolean; error?: string }>(`/api/cases/${encodeURIComponent(caseId)}/files`);
+    if (result.truncated || result.error || !Array.isArray(result.files)) {
+      const detail = result.error ? `（${result.error}）` : '';
+      throw new ApiError(`文件树响应不完整${detail}，未更新当前目录与选择`, 409, 'CASE_FILE_TREE_INCOMPLETE');
+    }
+    return { files: result.files };
+  },
   registerCaseFile: (caseId: string, relPath: string) =>
     req<{ document: CaseDocument; pages: DocumentPage[] }>(`/api/cases/${encodeURIComponent(caseId)}/register-file`, {
       method: 'POST',
@@ -385,27 +449,37 @@ export const api = {
   getDocumentPages: (docId: string) =>
     req<{ document: CaseDocument; pages: DocumentPage[] }>(`/api/documents/${encodeURIComponent(docId)}/pages`),
   getWordContent: (docId: string) =>
-    req<{ text: string; formatNotice: string }>(`/api/documents/${encodeURIComponent(docId)}/word-content`),
-  superdocFileUrl: (docId: string) => `/api/documents/${encodeURIComponent(docId)}/superdoc-file`,
-  saveSuperDocFile: (docId: string, file: Blob) =>
+    req<{ text: string; formatNotice: string; sourceSha: string }>(`/api/documents/${encodeURIComponent(docId)}/word-content`),
+  loadSuperDocFile: async (docId: string, fileName: string, signal: AbortSignal) => {
+    const res = await fetch(`${BASE}/api/documents/${encodeURIComponent(docId)}/superdoc-file`, { signal });
+    if (!res.ok) throw new Error(`读取 Word 文件失败（${res.status}）`);
+    const sourceSha = res.headers.get('X-Source-Sha');
+    if (!sourceSha) throw new Error('Word 文件缺少版本信息，请重新打开');
+    const blob = await res.blob();
+    return { file: new File([blob], fileName, { type: blob.type }), sourceSha };
+  },
+  saveSuperDocFile: (docId: string, file: Blob, expectedSha: string) =>
     req<{ document: CaseDocument; pages: DocumentPage[]; backupPath: string }>(`/api/documents/${encodeURIComponent(docId)}/superdoc-file`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+      headers: {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'X-Source-Sha': expectedSha
+      },
       body: file
     }),
-  saveWordContent: (docId: string, text: string) =>
+  saveWordContent: (docId: string, text: string, expectedSha: string) =>
     req<{ document: CaseDocument; pages: DocumentPage[]; backupPath: string; formatNotice: string }>(`/api/documents/${encodeURIComponent(docId)}/word-content`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text })
+      body: JSON.stringify({ text, expectedSha })
     }),
   getTextContent: (docId: string) =>
-    req<{ text: string; formatNotice: string }>(`/api/documents/${encodeURIComponent(docId)}/text-content`),
-  saveTextContent: (docId: string, text: string) =>
+    req<{ text: string; formatNotice: string; sourceSha: string }>(`/api/documents/${encodeURIComponent(docId)}/text-content`),
+  saveTextContent: (docId: string, text: string, expectedSha: string) =>
     req<{ document: CaseDocument; pages: DocumentPage[]; backupPath: string; formatNotice: string }>(`/api/documents/${encodeURIComponent(docId)}/text-content`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text })
+      body: JSON.stringify({ text, expectedSha })
     }),
   moveDocument: (docId: string, payload: { targetFolderPath: string; newFileName?: string; needsReview?: boolean }) =>
     req<{ document: CaseDocument }>(`/api/documents/${encodeURIComponent(docId)}/move`, {
@@ -551,9 +625,13 @@ export const api = {
     req<CriminalReviewStatusResult>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/resume`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runId })
     }),
-  runCriminalReviewOcr: (caseId: string, sourceRelativePaths: string[], ocrPaths: string[]) =>
+  abandonCriminalReview: (caseId: string, runId?: string) =>
+    req<CriminalReviewStatusResult>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/abandon`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runId })
+    }),
+  runCriminalReviewOcr: (caseId: string, sourceRelativePaths: string[], ocrPaths: string[], retryFailed = false) =>
     req<CriminalReviewOcrResult>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/ocr`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceRelativePaths, ocrPaths })
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceRelativePaths, ocrPaths, retryFailed })
     }),
 
   // Chat
@@ -584,7 +662,7 @@ export const api = {
     try {
       const res = await fetch(`/api/cases/${encodeURIComponent(caseId)}/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
         body: JSON.stringify(payload),
         signal
       });
@@ -594,12 +672,14 @@ export const api = {
       const decoder = new TextDecoder();
       let buffer = '';
       while (true) {
+        if (signal?.aborted) break;
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const parts = buffer.split('\n\n');
         buffer = parts.pop() || '';
         for (const part of parts) {
+          if (signal?.aborted) break;
           const lines = part.split('\n');
           let eventName = 'message';
           let dataStr = '';
@@ -631,9 +711,10 @@ export const api = {
           }
         }
       }
-      if (!terminal) throw new Error('处理连接已中断，未收到完成结果；请刷新后核对任务状态，不要重复提交');
+      if (!terminal && !signal?.aborted) throw new Error('处理连接已中断，未收到完成结果；请刷新后核对任务状态，不要重复提交');
     } catch (error) {
       if (signal?.aborted) {
+        if (signal.reason === CHAT_CANCEL_REQUEST_FAILED || signal.reason === CHAT_CASE_ACTIVATION_ABORT) return;
         handlers.onCancelled?.('已停止本次处理');
         return;
       }
@@ -696,7 +777,7 @@ export const api = {
   bindLedger: (id:string) => req<{ok:boolean}>(`/api/cases/${encodeURIComponent(id)}/bind-ledger`,{method:'POST'}),
   rescheduleDeadline: (id:string,date:string,time:string,expected:string) =>
     req<{deadline:DeadlineRecord}>(`/api/deadlines/${encodeURIComponent(id)}/reschedule`, {method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify({date,time,expected})}),
-  updateDeadline: (deadlineId: string, payload: { status: 'pending' | 'done' | 'cancelled'; result?: string }) =>
+  updateDeadline: (deadlineId: string, payload: { status: 'pending' | 'done' | 'cancelled'; result?: string; expectedUpdatedAt: string }) =>
     req<{ deadline: DeadlineRecord }>(`/api/deadlines/${encodeURIComponent(deadlineId)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -715,6 +796,7 @@ export const api = {
       body: JSON.stringify(payload)
     }),
   completeDeadline: (deadlineId: string, payload: {
+    expectedUpdatedAt: string;
     result?: string;
     next?: {
       eventType: string;
@@ -742,7 +824,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     }),
-  applyBusinessControlSync: (payload: { sourcePath: string; caseOverrides?: Record<string, string>; includePast?: boolean }) =>
+  applyBusinessControlSync: (payload: { sourcePath: string; previewFingerprint: string; caseOverrides?: Record<string, string>; includePast?: boolean }) =>
     req<BusinessControlSyncResult>('/api/sync/business-control/apply', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -843,49 +925,71 @@ export const api = {
         llmRounds: number;
       }) => void;
       onDone?: (summary: LocalScanSummary) => void;
-      onError?: (err: string) => void;
+      onError?: (err: string, meta?: { incomplete?: boolean }) => void;
     },
     signal?: AbortSignal
   ) => {
-    const res = await fetch('/api/scan/local-cases', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal
-    });
-    if (!res.ok || !res.body) {
-      handlers.onError?.(await res.text());
-      return;
-    }
+    let terminal = false;
+    let errorReported = false;
+    const reportError = (message: string, meta?: { incomplete?: boolean }) => {
+      if (errorReported) return;
+      errorReported = true;
+      handlers.onError?.(message, meta);
+    };
+    try {
+      const res = await fetch('/api/scan/local-cases', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
+        body: JSON.stringify(payload),
+        signal
+      });
+      if (!res.ok || !res.body) {
+        reportError((await res.text()) || `扫描请求失败（${res.status}）`);
+        return;
+      }
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split('\n\n');
-      buffer = parts.pop() || '';
-      for (const part of parts) {
-        const lines = part.split('\n');
-        let eventName = 'message';
-        let dataStr = '';
-        for (const line of lines) {
-          if (line.startsWith('event:')) eventName = line.slice(6).trim();
-          else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
-        }
-        if (!dataStr) continue;
-        try {
-          const parsed = JSON.parse(dataStr);
-          if (eventName === 'status') handlers.onStatus?.(parsed);
-          else if (eventName === 'batch_result') handlers.onBatchResult?.(parsed);
-          else if (eventName === 'done') handlers.onDone?.(parsed.summary);
-          else if (eventName === 'error') handlers.onError?.(parsed.message || parsed.error || '扫描失败');
-        } catch {
-          // ignore partial json
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        if (signal?.aborted) break;
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split('\n\n');
+        buffer = parts.pop() || '';
+        for (const part of parts) {
+          if (signal?.aborted || terminal) break;
+          const lines = part.split('\n');
+          let eventName = 'message';
+          let dataStr = '';
+          for (const line of lines) {
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+          }
+          if (!dataStr) continue;
+          try {
+            const parsed = JSON.parse(dataStr);
+            if (eventName === 'status') handlers.onStatus?.(parsed);
+            else if (eventName === 'batch_result') handlers.onBatchResult?.(parsed);
+            else if (eventName === 'done') {
+              terminal = true;
+              handlers.onDone?.(parsed.summary);
+            } else if (eventName === 'error') {
+              terminal = true;
+              reportError(parsed.message || parsed.error || '扫描失败');
+            }
+          } catch {
+            // An incomplete frame without a terminal event is rejected at EOF.
+          }
         }
       }
+      if (!terminal && !signal?.aborted) {
+        reportError('扫描结果不完整：连接已结束但未收到 done/error 终态；现有候选不得直接登记，请重新扫描', { incomplete: true });
+      }
+    } catch (error) {
+      if (signal?.aborted) return;
+      reportError(error instanceof Error ? error.message : String(error));
     }
   }
 };

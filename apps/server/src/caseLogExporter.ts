@@ -22,7 +22,7 @@ import { localDateString } from '@litigation/shared';
 import type { CaseDocument, CaseLogEntry, CaseWorkLogExportResult } from '@litigation/shared';
 import { CaseLogError, listCaseLogs } from './caseLogService.js';
 import { computeSha256, getUniqueFilePath, resolveSafeCasePath } from './caseManager.js';
-import { saveDocumentPages, upsertDocument } from './db.js';
+import { deleteDocumentRow, saveDocumentPages, upsertDocument } from './db.js';
 import { WORKSPACE_ROOT } from './config.js';
 
 const execFileAsync = promisify(execFile);
@@ -226,9 +226,14 @@ function registerExportDocument(params: {
     createdAt: now,
     updatedAt: now
   };
-  upsertDocument(record);
-  if (plainText) saveDocumentPages(caseId, record.id, [{ pageNumber: 1, text: plainText }]);
-  return record;
+  try {
+    upsertDocument(record);
+    if (plainText) saveDocumentPages(caseId, record.id, [{ pageNumber: 1, text: plainText }]);
+    return record;
+  } catch (error) {
+    deleteDocumentRow(record.id);
+    throw error;
+  }
 }
 
 export async function exportCaseWorkLogs(params: {
@@ -248,16 +253,22 @@ export async function exportCaseWorkLogs(params: {
 
   const wordBuffer = await buildWorkLogDocx(caseName, entries);
   const wordPath = getUniqueFilePath(targetDir, `${stem}_工作日志.docx`);
-  fs.writeFileSync(wordPath.absPath, wordBuffer);
-  const wordDocument = registerExportDocument({
-    caseId,
-    folderPath: WORK_LOG_EXPORT_FOLDER,
-    fileName: wordPath.fileName,
-    buffer: wordBuffer,
-    docType: '客户工作日志',
-    summary: `包含 ${entries.length} 条业务工作记录的客户版 Word 表格`,
-    plainText: [`${caseName}工作日志`, ...entries.map((entry) => `${entry.workDate} | ${entry.content}`)].join('\n')
-  });
+  let wordDocument: CaseDocument;
+  try {
+    fs.writeFileSync(wordPath.absPath, wordBuffer);
+    wordDocument = registerExportDocument({
+      caseId,
+      folderPath: WORK_LOG_EXPORT_FOLDER,
+      fileName: wordPath.fileName,
+      buffer: wordBuffer,
+      docType: '客户工作日志',
+      summary: `包含 ${entries.length} 条业务工作记录的客户版 Word 表格`,
+      plainText: [`${caseName}工作日志`, ...entries.map((entry) => `${entry.workDate} | ${entry.content}`)].join('\n')
+    });
+  } catch (error) {
+    fs.rmSync(wordPath.absPath, { force: true });
+    throw error;
+  }
 
   let timelineDocument: CaseDocument | null = null;
   let warning: string | null = null;
@@ -275,6 +286,8 @@ export async function exportCaseWorkLogs(params: {
       summary: `包含 ${entries.length} 条业务工作记录摘要的 JPG 时间轴`
     });
   } catch (error) {
+    if (timelineDocument) deleteDocumentRow(timelineDocument.id);
+    timelineDocument = null;
     fs.rmSync(timelinePath.absPath, { force: true });
     const detail = error instanceof Error ? error.message : String(error);
     warning = `Word 已生成；JPG 时间轴未生成：${detail}`;

@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
 import { getLawFirmModelPreset, isLawFirmModelProvider, type ModelProviderKind } from '@litigation/shared';
-import { runtimeConfig } from './config.js';
+import { getEffectiveChatApiKey, runtimeConfig } from './config.js';
+import { isLoopbackHostname } from './localApiGuard.js';
 
 export type ModelChannel = 'chat' | 'vision';
 
@@ -17,7 +18,7 @@ export interface ResolvedModelConfig {
 export function isLocalEndpoint(baseUrl: string): boolean {
   try {
     const hostname = new URL(baseUrl).hostname;
-    if (['127.0.0.1', 'localhost', '::1', '0.0.0.0'].includes(hostname)) return true;
+    if (isLoopbackHostname(hostname) || hostname === '0.0.0.0') return true;
     if (/^10\./.test(hostname) || /^192\.168\./.test(hostname)) return true;
     const private172 = hostname.match(/^172\.(\d{1,3})\./);
     return Boolean(private172 && Number(private172[1]) >= 16 && Number(private172[1]) <= 31);
@@ -46,7 +47,7 @@ export function resolveChatModel(): ResolvedModelConfig {
     provider,
     model: runtimeConfig.chatModel,
     baseUrl: runtimeConfig.chatBaseUrl,
-    apiKey: isLawFirmModelProvider(provider) ? runtimeConfig.lawFirmApiKey : runtimeConfig.chatApiKey,
+    apiKey: getEffectiveChatApiKey({ ...runtimeConfig, chatProvider: provider }),
     isLocal: isLocalEndpoint(runtimeConfig.chatBaseUrl),
     label: providerLabel(provider, 'chat')
   };
@@ -129,9 +130,29 @@ export interface DshRoutePlan {
  * 统一注册为 litigation-local 路由，并向内核声明真实 contextWindow，
  * 使自动压缩（compaction）按真实窗口计算阈值。
  */
+export function isOfficialDeepSeekBaseUrl(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl);
+    const normalizedPath = url.pathname.replace(/\/+$/, '');
+    return url.protocol === 'https:' &&
+      url.hostname === 'api.deepseek.com' &&
+      !url.port &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      (normalizedPath === '' || normalizedPath === '/v1');
+  } catch {
+    return false;
+  }
+}
+
 export function resolveDshRoutePlan(): DshRoutePlan {
   const chat = resolveChatModel();
-  if (chat.provider === 'deepseek') {
+  // The built-in adapter is exclusively for the exact official DeepSeek origin.
+  // A custom address (including a DeepSeek-labelled local proxy) must retain its
+  // exact URL through pi-ai instead of silently sending data to the cloud.
+  if (chat.provider === 'deepseek' && isOfficialDeepSeekBaseUrl(chat.baseUrl)) {
     return { provider: 'deepseek-official', model: chat.model, maxTokens: 8192 };
   }
   const preset = getLawFirmModelPreset(chat.provider);

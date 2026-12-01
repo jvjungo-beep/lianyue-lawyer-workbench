@@ -21,6 +21,7 @@ import {
 } from './db.js';
 import { closeCaseWatcher, registerExistingCaseFolder } from './caseManager.js';
 import { syncLedgerFiles } from './ledgerService.js';
+import { closeCaseRuntime } from './dshBridge.js';
 
 export interface DismissCaseResult {
   ok: boolean;
@@ -30,13 +31,15 @@ export interface DismissCaseResult {
   rootPath: string;
   /** 一并清理的材料索引条数 */
   documentCount: number;
+  /** 办案日志不级联删除，查询时标记为原案件已移出的保留历史。 */
+  caseLogsRetained: true;
   /** 明确告知：物理文件夹与其中文件未被任何改动 */
   physicalFilesUntouched: true;
 }
 
 /**
  * 人工确认「这不是案件」：把该目录从平台移出。
- * - 仅删除平台登记（案件行、材料索引、待办/日志/会话均随外键级联清理）
+ * - 仅删除平台登记（案件行、材料索引、待办/会话随外键清理；办案日志独立保留并标记历史）
  * - 写入排除清单，后续扫描不会再把同一目录收回平台
  * - 物理文件夹与其中文件绝不删除、不移动、不写入任何标记文件
  */
@@ -46,6 +49,9 @@ export async function dismissCase(caseId: string, source: 'manual' | 'bulk' = 'm
   const rootPath = path.resolve(row.rootPath);
   const docs = listDocuments(caseId);
   const db = getDb();
+  // Stop active work before taking the write lock. A runtime teardown failure
+  // aborts before any case/index deletion; never hold the DB lock while waiting.
+  await closeCaseRuntime(caseId);
 
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -63,7 +69,10 @@ export async function dismissCase(caseId: string, source: 'manual' | 'bulk' = 'm
     throw error;
   }
 
-  await closeCaseWatcher(caseId);
+  try { await closeCaseWatcher(caseId); }
+  catch (error) {
+    console.warn(`[watch] 案件 ${caseId} 已移出平台，但监听关闭失败（不掩盖已提交结果）：${error instanceof Error ? error.message : String(error)}`);
+  }
   syncLedgerFiles();
 
   return {
@@ -72,6 +81,7 @@ export async function dismissCase(caseId: string, source: 'manual' | 'bulk' = 'm
     caseName: row.profile.caseName,
     rootPath,
     documentCount: docs.length,
+    caseLogsRetained: true,
     physicalFilesUntouched: true
   };
 }
@@ -203,6 +213,7 @@ export async function bulkDismissCases(caseIds: string[]): Promise<BulkDismissRe
   }
 
   const db = getDb();
+  for (const row of rows) await closeCaseRuntime(row.caseId);
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const row of rows) {
@@ -222,7 +233,10 @@ export async function bulkDismissCases(caseIds: string[]): Promise<BulkDismissRe
   }
 
   for (const row of rows) {
-    await closeCaseWatcher(row.caseId);
+    try { await closeCaseWatcher(row.caseId); }
+    catch (error) {
+      console.warn(`[watch] 案件 ${row.caseId} 已批量移出，监听关闭失败（不掩盖删除结果）：${error instanceof Error ? error.message : String(error)}`);
+    }
     dismissed.push({
       caseId: row.caseId,
       caseName: row.profile.caseName,

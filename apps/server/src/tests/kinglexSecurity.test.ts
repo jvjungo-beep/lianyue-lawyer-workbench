@@ -22,7 +22,7 @@ test('金助理敏感接口要求工作台标识和本机来源，捕获接口�
     assert.equal(foreign.statusCode, 403);
     const capture = await app.inject({ method: 'POST', url: '/api/kinglex/session/capture-start', headers: { 'x-litigation-workbench': '1' } });
     assert.equal(capture.statusCode, 404);
-    const local = await app.inject({ method: 'POST', url: '/api/kinglex/filing/prepare', headers: { 'x-litigation-workbench': '1', origin: 'http://127.0.0.1:5173' }, payload: { caseId: 'case_12345678' } });
+    const local = await app.inject({ method: 'POST', url: '/api/kinglex/filing/prepare', headers: { 'x-litigation-workbench': '1', origin: 'http://127.0.0.1:5173', host: '127.0.0.1:5173' }, payload: { caseId: 'case_12345678' } });
     assert.notEqual(local.statusCode, 403, '通过来源校验的请求才能进入业务参数验证');
   } finally { await app.close(); }
 });
@@ -77,8 +77,8 @@ test('已保存项目即使非民事或续提也优先进入审批观察，未�
 });
 
 test('observedParties 逐人判断全部匹配，无对方必须保留原因', () => {
-  const client = { role: 'client' as const, name: '合成甲', officialId: 'CLIENT-1', matchEvidence: '唯一结果并回读 CLIENT-1' };
-  const opponent = { role: 'opponent' as const, name: '合成乙', officialId: 'OPPONENT-1', matchEvidence: '唯一结果并回读 OPPONENT-1' };
+  const client = { role: 'client' as const, name: '合成甲', officialId: 'CLIENT-1', matchSource: '模拟官方检索', matchEvidence: '唯一结果并回读 CLIENT-1' };
+  const opponent = { role: 'opponent' as const, name: '合成乙', officialId: 'OPPONENT-1', matchSource: '模拟官方检索', matchEvidence: '唯一结果并回读 OPPONENT-1' };
   const matched = summarizeObservedParties([client, opponent], '');
   assert.equal(matched.allMatched, true);
   assert.equal(matched.clientMatch, 'matched');

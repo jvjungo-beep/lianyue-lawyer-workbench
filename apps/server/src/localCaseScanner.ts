@@ -12,6 +12,7 @@ import type {
   ScannedCaseItem
 } from '@litigation/shared';
 import { getCaseDismissalPaths, listCases } from './db.js';
+import { casePathAliases } from './caseManager.js';
 import {
   createModelClient,
   describeActualModel,
@@ -527,6 +528,34 @@ async function runDefaultAiBatch(params: {
   throw new Error(`AI 目录分析失败：${lastError?.message || '未知错误'}`);
 }
 
+function validateBatchDecisionCoverage(
+  batch: DirSnapshot[],
+  decisions: AiDirDecision[],
+  allowInspect: boolean
+): Map<string, AiDirDecision> {
+  const expected = new Set(batch.map(item => item.relPath));
+  const seen = new Set<string>();
+  const duplicate: string[] = [];
+  const unknown: string[] = [];
+  const byRel = new Map<string, AiDirDecision>();
+  for (const decision of decisions) {
+    const relPath = typeof decision?.relPath === 'string' ? decision.relPath : '';
+    if (!expected.has(relPath)) unknown.push(relPath || '（空 relPath）');
+    if (seen.has(relPath)) duplicate.push(relPath || '（空 relPath）');
+    seen.add(relPath);
+    if (!decision || !['case', 'expand', 'inspect', 'ignore'].includes(decision.decision) ||
+        (!allowInspect && decision.decision === 'inspect')) {
+      throw new Error(`模型返回了无效的目录判定（${relPath || '未知目录'}），本批结果已拒绝`);
+    }
+    byRel.set(relPath, decision);
+  }
+  const missing = [...expected].filter(relPath => !seen.has(relPath));
+  if (decisions.length !== batch.length || missing.length || duplicate.length || unknown.length) {
+    throw new Error(`模型扫描响应必须完整唯一覆盖本批 relPath：缺失[${missing.join('、')}]，重复[${duplicate.join('、')}]，额外[${unknown.join('、')}]`);
+  }
+  return byRel;
+}
+
 function normalizeCategory(cat: unknown): CaseBusinessCategory {
   if (typeof cat === 'string' && VALID_CATEGORIES.has(cat as CaseBusinessCategory)) {
     return cat as CaseBusinessCategory;
@@ -549,8 +578,11 @@ function buildCounts(cases: ScannedCaseItem[]): LocalScanCounts {
 }
 
 export function isClosedCaseName(relPath: string): boolean {
-  // 任一路径段含"结案"即视为已结案归档；"未结案/待结案"除外
-  return relPath.split('/').some((seg) => /(?<![未待])结案/.test(seg));
+  // Remove explicitly negated mentions before looking for an affirmative one.
+  // This handles phrases such as “并非已结案/不能认定为已结案”，while still
+  // allowing a later affirmative clause in the same path segment.
+  const negated = /(?:尚未|并未|仍未|未|待|并非|不是|不代表|不等于|不能认定为?|不可认定为?|避免|防止|不予|不宜)[^，。；;、/\\]{0,10}?结案/g;
+  return relPath.split('/').some((seg) => /结案/.test(seg.replace(negated, '')));
 }
 
 function toScannedCaseItem(
@@ -594,7 +626,7 @@ function toScannedCaseItem(
     sampleFiles: sampleFiles.slice(0, 6),
     inspectedContent: Boolean(snap.inspectedContent),
     needsReview: Boolean(decision.needsReview || (decision.confidence !== undefined && decision.confidence < 0.72)),
-    alreadyRegisteredCaseId: registeredByPath.get(normalizedAbs) || null,
+    alreadyRegisteredCaseId: casePathAliases(normalizedAbs).map(alias => registeredByPath.get(alias)).find(Boolean) || null,
     closed: isClosedCaseName(snap.relPath)
   };
 }
@@ -677,7 +709,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
   const registeredByPath = new Map<string, string>();
   try {
     for (const c of listCases()) {
-      registeredByPath.set(path.resolve(c.rootPath), c.id);
+      for (const alias of casePathAliases(c.rootPath)) registeredByPath.set(alias, c.id);
     }
   } catch {
     // Allow isolated scanner invocations before DB initialization if needed.
@@ -862,10 +894,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
           allowInspect: true,
           signal: options.signal
         });
-        const decisionByRel = new Map<string, AiDirDecision>();
-        for (const d of decisions) {
-          if (d && d.relPath) decisionByRel.set(d.relPath, d);
-        }
+        const decisionByRel = validateBatchDecisionCoverage(batch, decisions, true);
 
         const needInspect: DirSnapshot[] = [];
         const newlyFound: ScannedCaseItem[] = [];
@@ -930,11 +959,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
         };
 
         for (const snap of batch) {
-          // AI 偶尔不会原样回传 relPath（尤其根目录的 "."），补两级兜底匹配，避免判定丢失。
-          const dec =
-            decisionByRel.get(snap.relPath) ??
-            (batch.length === 1 ? decisions[0] : undefined) ??
-            decisions.find((d) => Boolean(d?.relPath) && path.posix.basename(d.relPath.trim()) === snap.name);
+          const dec = decisionByRel.get(snap.relPath);
           if (dec?.decision === 'inspect') {
             needInspect.push(snap);
           } else {
@@ -966,16 +991,9 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
             allowInspect: false,
             signal: options.signal
           });
-          const refinedByRel = new Map<string, AiDirDecision>();
-          for (const d of refined) {
-            if (d && d.relPath) refinedByRel.set(d.relPath, d);
-          }
+          const refinedByRel = validateBatchDecisionCoverage(needInspect, refined, false);
           for (const snap of needInspect) {
             const d = refinedByRel.get(snap.relPath);
-            if (d && d.decision === 'inspect') {
-              // Defensive guard if model still returns inspect despite allowInspect=false
-              continue;
-            }
             applyDecision(snap, d);
           }
         }
@@ -1062,7 +1080,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
         allowInspect: false,
         signal: options.signal
       });
-      const byRel = new Map(decisions.map((d) => [d.relPath, d]));
+      const byRel = validateBatchDecisionCoverage(batch, decisions, false);
       const newlyFound: ScannedCaseItem[] = [];
       for (const snap of batch) {
         const d = byRel.get(snap.relPath);

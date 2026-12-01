@@ -48,7 +48,8 @@ export interface WechatChannelState {
   syncBuf: string;
   recentResults: WechatRecentResult[];
   pendingQrcode: PendingQrcode | null;
-  pendingArchive: PendingArchive | null;
+  /** 每个微信发送人独立的待确认归档，确认/取消绝不能读取其他发送人的槽位。 */
+  pendingArchives: Record<string, PendingArchive>;
   verifyCode: string | null;
   lastFromUserId: string | null;
 }
@@ -80,21 +81,29 @@ export function readState(): WechatChannelState {
     credentials: null,
     syncBuf: '',
     recentResults: [],
-    pendingQrcode: null,
-    pendingArchive: null,
-    verifyCode: null,
+      pendingQrcode: null,
+      pendingArchives: {},
+      verifyCode: null,
     lastFromUserId: null
   };
   try {
     const raw = JSON.parse(fs.readFileSync(stateFile(), 'utf8')) as Partial<WechatChannelConfig> &
       Partial<WechatChannelState>;
+    const pendingArchives = raw.pendingArchives && typeof raw.pendingArchives === 'object' && !Array.isArray(raw.pendingArchives)
+      ? Object.fromEntries(Object.entries(raw.pendingArchives)) as Record<string, PendingArchive>
+      : {};
+    const legacyPending = (raw as unknown as { pendingArchive?: PendingArchive | null }).pendingArchive;
+    const legacyOwner = typeof raw.lastFromUserId === 'string' ? raw.lastFromUserId : '';
+    const migratedPending = legacyPending && legacyOwner
+      ? Object.fromEntries([...Object.entries(pendingArchives), [legacyOwner, legacyPending]])
+      : pendingArchives;
     return {
       config: { ...DEFAULT_WECHAT_CONFIG, ...(raw.config || {}) },
       credentials: raw.credentials || null,
       syncBuf: typeof raw.syncBuf === 'string' ? raw.syncBuf : '',
       recentResults: Array.isArray(raw.recentResults) ? raw.recentResults.slice(-20) : [],
       pendingQrcode: raw.pendingQrcode || null,
-      pendingArchive: raw.pendingArchive || null,
+      pendingArchives: migratedPending,
       verifyCode: typeof raw.verifyCode === 'string' ? raw.verifyCode : null,
       lastFromUserId: raw.lastFromUserId || null
     };

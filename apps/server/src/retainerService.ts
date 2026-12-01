@@ -274,22 +274,27 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   }
   const fee = resolveRetainerFee(request);
 
-  // 归档位置：默认本案骨架中的「01_基础信息与代理手续/01_委托合同与授权委托书」；案外目录不登记索引。
-  const defaultDir = path.join(row.rootPath, '01_基础信息与代理手续', '01_委托合同与授权委托书');
-  let targetDirAbs = defaultDir;
-  let targetInsideCase = true;
-  let targetRelDir = '01_基础信息与代理手续/01_委托合同与授权委托书';
+  // 归档位置必须按 realpath 判定，不能让用户选择的案内 symlink 跳到案外后仍登记假 relPath。
+  const caseRootReal = fs.realpathSync(row.rootPath);
+  const defaultDir = path.join(caseRootReal, '01_基础信息与代理手续', '01_委托合同与授权委托书');
+  let requestedDirAbs = defaultDir;
   if (request.targetDir?.trim()) {
-    const resolved = path.resolve(request.targetDir.trim());
-    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
-      throw new Error(`保存位置不存在或不可访问：${resolved}`);
+    requestedDirAbs = path.resolve(request.targetDir.trim());
+    if (!fs.existsSync(requestedDirAbs) || !fs.statSync(requestedDirAbs).isDirectory()) {
+      throw new Error(`保存位置不存在或不可访问：${requestedDirAbs}`);
     }
-    targetDirAbs = resolved;
-    const rel = path.relative(path.resolve(row.rootPath), resolved);
-    targetInsideCase = rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`));
-    targetRelDir = targetInsideCase ? rel.split(path.sep).join('/') : '';
+    if (fs.lstatSync(requestedDirAbs).isSymbolicLink()) throw new Error('保存位置不能是符号链接，请选择解析后的真实目录');
   }
-  fs.mkdirSync(targetDirAbs, { recursive: true });
+  const lexicalRel = path.relative(path.resolve(row.rootPath), requestedDirAbs);
+  const lexicalInside = lexicalRel === '' || (!path.isAbsolute(lexicalRel) && lexicalRel !== '..' && !lexicalRel.startsWith(`..${path.sep}`));
+  fs.mkdirSync(requestedDirAbs, { recursive: true });
+  const targetDirAbs = fs.realpathSync(requestedDirAbs);
+  if (!fs.statSync(targetDirAbs).isDirectory()) throw new Error('保存位置不是有效目录');
+  const rel = path.relative(caseRootReal, targetDirAbs);
+  const realInside = rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`));
+  if (lexicalInside && !realInside) throw new Error('保存位置通过符号链接跳到案外，已拒绝写入和索引登记');
+  const targetInsideCase = realInside;
+  const targetRelDir = targetInsideCase ? rel.split(path.sep).join('/') : '';
 
   const args: string[] = ['--case-type', request.caseType];
   if (request.caseType === 'civil') {

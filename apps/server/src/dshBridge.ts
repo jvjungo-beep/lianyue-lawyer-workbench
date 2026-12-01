@@ -23,13 +23,15 @@ import {
   listDocuments,
   searchEvidence
 } from './db.js';
-import { moveOrRenameDocument, updateCaseProfile } from './caseManager.js';
+import { updateCaseProfile } from './caseManager.js';
+import { moveCaseDocumentSafely } from './caseFiles.js';
 import { generateEvidenceListDocx } from './docxExporter.js';
 import { getSkillWithBody } from './skillLoader.js';
 import {
   abortAgentRun,
   agentRunControlErrorFromSignal,
   AgentRunControlError,
+  cancelAgentRunsForCase,
   closeAllAgentRuns,
   finishAgentRun,
   getAgentRun,
@@ -76,6 +78,7 @@ interface CachedHarnessEntry {
 
 const harnessPool = new Map<string, CachedHarnessEntry>();
 const harnessClosePromises = new WeakMap<DeepSeekHarness, Promise<void>>();
+const caseRuntimeTails = new Map<string, Promise<void>>();
 
 type DshHarnessFactory = (options: ConstructorParameters<typeof DeepSeekHarness>[0]) => DeepSeekHarness;
 let dshHarnessFactory: DshHarnessFactory = (options) => new DeepSeekHarness(options);
@@ -229,6 +232,31 @@ async function sleepWithAgentSignal(ms: number, signal: AbortSignal): Promise<vo
   });
 }
 
+async function withCaseDshRuntimeLock<T>(
+  caseId: string,
+  signal: AbortSignal | undefined,
+  operation: () => Promise<T>
+): Promise<T> {
+  const previous = caseRuntimeTails.get(caseId) || Promise.resolve();
+  let release!: () => void;
+  const ownedTurn = new Promise<void>((resolve) => { release = resolve; });
+  const tail = previous.then(() => ownedTurn);
+  caseRuntimeTails.set(caseId, tail);
+  try {
+    // A queued task has not acquired or registered cleanup for the shared
+    // harness. Cancelling it here therefore cannot close the previous run.
+    if (signal) await waitWithAgentSignal(previous, signal);
+    else await previous;
+    if (signal) throwIfAgentRunAborted(signal);
+    return await operation();
+  } finally {
+    release();
+    void tail.then(() => {
+      if (caseRuntimeTails.get(caseId) === tail) caseRuntimeTails.delete(caseId);
+    });
+  }
+}
+
 function normalizeGuardMs(value: number | undefined, fallback: number, label: string): number {
   const resolved = value === undefined ? fallback : value;
   if (!Number.isFinite(resolved) || resolved < 0) throw new Error(`${label} 必须是大于等于 0 的有限毫秒数；0 表示关闭`);
@@ -243,7 +271,7 @@ async function getOrCreateDshHarness(
   startupSettleMs: number
 ): Promise<DeepSeekHarness> {
   throwIfAgentRunAborted(signal);
-  const apiKey = plan.localRoute ? getEffectiveChatApiKey() : runtimeConfig.deepseekApiKey;
+  const apiKey = getEffectiveChatApiKey();
   const routeKey = dshRouteKey(plan, apiKey);
   const existing = harnessPool.get(caseId);
   if (existing && existing.routeKey === routeKey) {
@@ -262,7 +290,7 @@ async function getOrCreateDshHarness(
   const childEnv: NodeJS.ProcessEnv = {
     ...process.env,
     DSH_HOME: dshHome,
-    DEEPSEEK_API_KEY: runtimeConfig.deepseekApiKey
+    DEEPSEEK_API_KEY: plan.localRoute ? '' : apiKey
   };
   // Official DeepSeek API inside dsh uses native deepseek-messages endpoints; do not override with OpenAI baseURL
   delete childEnv.DEEPSEEK_BASE_URL;
@@ -299,10 +327,19 @@ async function getOrCreateDshHarness(
   }
 }
 
+export async function closeCaseRuntime(caseId: string, reason = '案件已删除或移出，正在关闭办案引擎'): Promise<void> {
+  if (!caseId.trim()) throw new Error('caseId 不能为空');
+  cancelAgentRunsForCase(caseId, reason);
+  await withCaseDshRuntimeLock(caseId, undefined, async () => {
+    const current = harnessPool.get(caseId);
+    if (current) await closeDshHarness(caseId, current.harness);
+  });
+}
+
 export async function closeAllDshHarnesses(): Promise<void> {
   await closeAllAgentRuns();
-  const closes = Array.from(harnessPool.values()).map((entry) => closeDshHarness(entry.caseId, entry.harness));
-  await Promise.all(closes);
+  const caseIds = new Set([...harnessPool.keys(), ...caseRuntimeTails.keys()]);
+  await Promise.all(Array.from(caseIds, (caseId) => closeCaseRuntime(caseId, '服务关闭，任务已中断')));
 }
 
 function buildCaseContextPreamble(
@@ -630,6 +667,7 @@ async function runDirectDeepSeekLoop(params: {
 
   const toolTrace: Array<{ name: string; status: string; summary?: string }> = [];
   let finalText = '';
+  let completed = false;
 
   for (let step = 0; step < 8; step++) {
     throwIfAgentRunAborted(signal);
@@ -670,9 +708,14 @@ async function runDirectDeepSeekLoop(params: {
 
     if (toolCallsMap.size === 0) {
       finalText += roundText;
+      if (!roundText.trim()) throw new Error('直连模型返回空最终答案，本次处理失败');
+      completed = true;
       break;
     }
 
+    // Tool rounds may contain user-visible interim narration. It has already
+    // been streamed, so retain it verbatim for the persisted assistant message.
+    finalText += roundText;
     const toolCalls = Array.from(toolCallsMap.values());
     messages.push({
       role: 'assistant',
@@ -735,8 +778,10 @@ async function runDirectDeepSeekLoop(params: {
           };
           summary = `读取 ${doc?.fileName || parsedArgs.docId}（${sliced.length} 页）`;
         } else if (tc.name === 'classify_and_move_file') {
-          const moved = moveOrRenameDocument(
-            String(parsedArgs.docId),
+          const document = getDocument(String(parsedArgs.docId));
+          if (!document || document.caseId !== caseId) throw new Error('只能归档当前案件内的材料');
+          const moved = moveCaseDocumentSafely(
+            document.id,
             String(parsedArgs.targetFolderPath),
             parsedArgs.newFileName ? String(parsedArgs.newFileName) : undefined,
             { archiveReason: parsedArgs.reason ? String(parsedArgs.reason) : undefined }
@@ -783,6 +828,10 @@ async function runDirectDeepSeekLoop(params: {
         content: JSON.stringify(toolResultObj)
       });
     }
+  }
+
+  if (!completed) {
+    throw new Error('直连模型连续 8 轮仅请求工具调用，未给出最终答案，本次处理失败');
   }
 
   return {
@@ -886,10 +935,14 @@ export async function runAgentTurn(params: {
 
     // The SDK has no per-turn tool allowlist. Hearing preparation needs case-scoped read access only.
     if (params.skillId !== 'hearing-preparation' && canUseDshRuntime()) {
+      return withCaseDshRuntimeLock(params.caseId, signal, async () => {
       let harness: DeepSeekHarness;
+      let dshModelLabel = '';
       try {
         callbacks.onStatus?.('正在连接 办案引擎 诉讼内核...');
         const routePlan = resolveDshRoutePlan();
+        const chatAtStart = resolveChatModel();
+        dshModelLabel = `DeepSeek Harness / ${chatAtStart.model} / ${chatAtStart.isLocal ? '本地或内网' : '云端'}`;
         const startupSettleMs = normalizeGuardMs(params.dshStartupSettleMs, 900, 'dshStartupSettleMs');
         harness = await getOrCreateDshHarness(params.caseId, rootPath, routePlan, signal, startupSettleMs);
       } catch (startupError) {
@@ -932,7 +985,7 @@ export async function runAgentTurn(params: {
         const toolTrace: Array<{ name: string; status: string; summary?: string }> = [];
         // pi-ai 路由的 tool/result 只有 toolCallId，需要按 callId 回填工具名
         const callNames = new Map<string, string>();
-        let streamedChars = 0;
+        let streamedText = '';
 
         callbacks.onStatus?.('办案引擎 正在调度法律 MCP 工具与推演...');
         const sessionId = `litigation-${params.caseId}`;
@@ -941,7 +994,7 @@ export async function runAgentTurn(params: {
           markActivity();
           const parsed = extractTextDeltaFromDshNotification(notification);
           if (parsed.delta) {
-            streamedChars += parsed.delta.length;
+            streamedText += parsed.delta;
             callbacks.onDelta?.(parsed.delta);
           }
           if (parsed.tools) {
@@ -980,15 +1033,16 @@ export async function runAgentTurn(params: {
 
         throwIfAgentRunAborted(signal);
         const finalText = result.finalResponse || '';
-        if (!finalText) throw new Error('dsh returned empty finalResponse');
-        if (streamedChars === 0) callbacks.onDelta?.(finalText);
+        if (!finalText.trim()) throw new Error('dsh returned empty finalResponse');
+        if (!streamedText) callbacks.onDelta?.(finalText);
 
-        const chatModel = resolveChatModel();
         return {
-          finalText,
+          // When deltas were shown, persist exactly that visible text rather
+          // than a potentially different SDK summary/finalResponse string.
+          finalText: streamedText || finalText,
           toolTrace,
           engineUsed: 'dsh',
-          modelLabel: `DeepSeek Harness / ${chatModel.model} / ${chatModel.isLocal ? '本地或内网' : '云端'}`
+          modelLabel: dshModelLabel
         };
       } catch (dshError) {
         // Once run() has started there is deliberately no direct fallback:
@@ -999,6 +1053,7 @@ export async function runAgentTurn(params: {
       } finally {
         removeCleanup();
       }
+      });
     }
 
     return runDirectDeepSeekLoop({

@@ -37,8 +37,12 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
     setConfig(next);
     setWorkLogDirectory(next.workLogRoot || '');
     setTodoDirectory(next.todoRoot || '');
-    setCurrentPersonKey(next.currentOperatorPersonKey || '');
-    setBindingPersonKey((current) => current || next.currentOperatorPersonKey || next.members[0]?.personKey || '');
+    const availableCurrent = next.members.find((member) => member.personKey === next.currentOperatorPersonKey && member.available);
+    setCurrentPersonKey(availableCurrent?.personKey || '');
+    setBindingPersonKey((current) => {
+      if (next.members.some((member) => member.personKey === current && member.available)) return current;
+      return availableCurrent?.personKey || next.members.find((member) => member.available)?.personKey || '';
+    });
   }, []);
 
   const load = useCallback(async () => {
@@ -71,7 +75,10 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
         currentOperatorPersonKey: currentOperatorPersonKey || null
       });
       applyConfig(next);
-      onNotify('团队待办目录与当前记录人已保存到本机配置');
+      const availableCount = next.members.filter((member) => member.available).length;
+      onNotify(next.currentOperatorPersonKey
+        ? `团队待办设置已保存，并发现 ${availableCount} 名可用成员`
+        : `目录已保存并发现 ${availableCount} 名可用成员；请在当前页面选择记录人后再次保存`);
       onChanged?.();
     } catch (err) {
       const message = `团队待办设置保存失败：${errorText(err)}`;
@@ -187,7 +194,13 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
         onClose={() => setPicker(null)}
         onConfirm={(paths) => {
           const selected = paths[0] || '';
-          if (picker === 'workLog') setWorkLogDirectory(selected);
+          if (picker === 'workLog') {
+            if (selected !== workLogRoot) {
+              setCurrentPersonKey('');
+              setBindingPersonKey('');
+            }
+            setWorkLogDirectory(selected);
+          }
           if (picker === 'todo') setTodoDirectory(selected);
           setPicker(null);
         }}

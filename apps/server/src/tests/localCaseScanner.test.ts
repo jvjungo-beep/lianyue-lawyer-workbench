@@ -373,27 +373,28 @@ test('根目录容器误判保护：无直属文件且子目录过多时按容�
   assert.equal(summary.counts.total, 10, '应展开为 10 个独立案件');
 });
 
-test('AI 未原样回传根目录 relPath 时，按文件夹名兜底匹配判定', async () => {
-  const tree = path.join(scanTargetRoot, 'scenario-root-fallback');
-  const caseDir = path.join(tree, '某某合同纠纷案');
+test('模型响应必须完整唯一覆盖本批 relPath，缺失、重复、错位均拒绝且不再文件名兜底', async () => {
+  const tree = path.join(scanTargetRoot, 'scenario-strict-response');
+  const caseDir = path.join(tree, '严格响应合同纠纷案');
   fs.mkdirSync(caseDir, { recursive: true });
-  fs.writeFileSync(path.join(caseDir, '民事起诉状.txt'), '起诉状正文', 'utf-8');
-
-  const summary = await scanLocalCasesWithAi({
+  fs.writeFileSync(path.join(caseDir, '民事起诉状.txt'), '虚构起诉状正文', 'utf-8');
+  const valid = { relPath: '.', decision: 'case' as const, category: 'civil' as const, caseName: '严格响应合同纠纷案', confidence: 0.9, reason: '虚构测试' };
+  const invalidResponses: AiDirDecision[][] = [
+    [],
+    [valid, valid],
+    [{ ...valid, relPath: '严格响应合同纠纷案' }],
+    [{ ...valid, relPath: '.' }, { ...valid, relPath: '额外目录' }]
+  ];
+  for (const response of invalidResponses) {
+    await assert.rejects(
+      scanLocalCasesWithAi({ rootPath: caseDir, modelLabelOverride: '纯本地虚构分类器', classifierOverride: async () => response }),
+      /完整唯一覆盖|relPath/
+    );
+  }
+  const accepted = await scanLocalCasesWithAi({
     rootPath: caseDir,
-    modelLabelOverride: 'Qwen 测试模拟器',
-    classifierOverride: async ({ snapshots }) =>
-      snapshots.map((s) => ({
-        // 故意不回传 "."，而回传文件夹名
-        relPath: s.relPath === '.' ? s.name : s.relPath,
-        decision: 'case' as const,
-        category: 'civil' as const,
-        caseName: s.name,
-        confidence: 0.9,
-        reason: '根目录含起诉状'
-      }))
+    modelLabelOverride: '纯本地虚构分类器',
+    classifierOverride: async () => [valid]
   });
-
-  assert.equal(summary.counts.total, 1);
-  assert.equal(summary.cases[0].caseName, '某某合同纠纷案');
+  assert.equal(accepted.counts.total, 1);
 });

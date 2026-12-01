@@ -50,6 +50,12 @@ const EMPTY_COUNTS: LocalScanCounts = {
   non_litigation: 0
 };
 
+export function scanRegistrationBlockReason(input: { registrationBlocked: boolean; selectedCount: number }): string {
+  if (input.registrationBlocked) return '扫描结果不完整或已停止，必须收到 done 终态后才能登记；请重新扫描';
+  if (!input.selectedCount) return '请先勾选尚未登记的案件';
+  return '';
+}
+
 export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   open,
   defaultRootPath,
@@ -62,6 +68,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   const [maxDepth, setMaxDepth] = useState(5);
   const [scanning, setScanning] = useState(false);
   const [registering, setRegistering] = useState(false);
+  const [registrationBlocked, setRegistrationBlocked] = useState(false);
 
   const [statusMessage, setStatusMessage] = useState('');
   const [modelLabel, setModelLabel] = useState('');
@@ -94,6 +101,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
         setItems(result.items);
         setCounts(recomputeCounts(result.items));
         setSelectedIds(Object.fromEntries(result.items.map(item => [item.id, !item.alreadyRegisteredCaseId])));
+        setRegistrationBlocked(false);
         setStatusMessage(result.items.length ? `发现 ${result.items.length} 个新增或变化的未登记目录，请核对后选择登记` : '当前没有待确认的新增案件');
       }
     } catch (err) {
@@ -112,6 +120,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     const session = ++sessionRef.current;
     setItems([]); setCounts(EMPTY_COUNTS); setSummary(null); setSelectedIds({});
     setCategoryFilter('all'); setKeyword(''); setErrorMessage(''); setStatusMessage('');
+    setRegistrationBlocked(false);
     void refreshIncremental(session);
     const poll = initialMode === 'incremental' ? window.setInterval(() => void refreshIncremental(session), 3000) : undefined;
     return () => {
@@ -160,7 +169,8 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
       abortRef.current?.abort();
       abortRef.current = null;
       setScanning(false);
-      setStatusMessage('已停止本次 AI 扫描（下方保留已识别出的案件）');
+      setRegistrationBlocked(true);
+      setStatusMessage('已停止本次 AI 扫描：结果不完整，仅保留供核对，禁止直接登记');
       return;
     }
 
@@ -174,6 +184,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     const session = ++sessionRef.current;
     abortRef.current = controller;
     setScanning(true);
+    setRegistrationBlocked(true);
     setErrorMessage('');
     setSummary(null);
     setItems([]);
@@ -219,6 +230,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
           onDone: (finalSummary) => {
             if (session !== sessionRef.current) return;
             setSummary(finalSummary);
+            setRegistrationBlocked(false);
             setModelLabel(finalSummary.modelLabel);
             setInspectedDirs(finalSummary.inspectedDirCount);
             setLlmRounds(finalSummary.llmRoundCount);
@@ -239,6 +251,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
           },
           onError: (msg) => {
             if (session !== sessionRef.current) return;
+            setRegistrationBlocked(true);
             setErrorMessage(msg);
             setStatusMessage('');
           }
@@ -249,6 +262,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
       if (session !== sessionRef.current) return;
       if ((err as Error)?.name !== 'AbortError') {
         const msg = err instanceof Error ? err.message : String(err);
+        setRegistrationBlocked(true);
         setErrorMessage(msg);
       }
     } finally {
@@ -335,8 +349,10 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   };
 
   const handleRegisterSelected = async () => {
-    if (selectedToRegister.length === 0) {
-      onNotify('请先勾选尚未登记的案件');
+    const blockReason = scanRegistrationBlockReason({ registrationBlocked, selectedCount: selectedToRegister.length });
+    if (blockReason) {
+      onNotify(blockReason);
+      if (registrationBlocked) setErrorMessage(blockReason);
       return;
     }
     setRegistering(true);
@@ -804,7 +820,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             <button
               type="button"
               onClick={handleRegisterSelected}
-              disabled={registering || selectedToRegister.length === 0}
+              disabled={registering || Boolean(scanRegistrationBlockReason({ registrationBlocked, selectedCount: selectedToRegister.length }))}
               className="brand-primary flex h-9 items-center gap-1.5 px-4 text-xs font-medium text-white cursor-pointer disabled:opacity-45"
             >
               {registering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}

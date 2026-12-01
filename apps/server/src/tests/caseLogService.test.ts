@@ -99,7 +99,10 @@ test('单案日志按案件和日期筛选，重试幂等，目录清理和重�
   const reconciliation = await reconcileCaseFolders();
   assert.deepEqual(reconciliation.removed.map((item) => item.id), ['case-a']);
   closeDb();
-  assert.deepEqual(listCaseLogs('case-a'), [saved]);
+  const retained = listCaseLogs('case-a');
+  assert.deepEqual(retained.map(entry => Object.fromEntries(Object.entries(entry).filter(([key]) => !['historyRetained', 'caseRemoved'].includes(key)))), [saved]);
+  assert.equal((retained[0] as any).historyRetained, true);
+  assert.equal((retained[0] as any).caseRemoved, true);
   assert.deepEqual(addCaseLog('case-a', input), saved);
   assert.throws(() => addCaseLog('case-a', { ...input, operationId: 'new-after-removal' }), { statusCode: 404 });
   assert.equal(requests.length, 0);

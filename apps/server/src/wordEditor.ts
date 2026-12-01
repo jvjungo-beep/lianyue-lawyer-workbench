@@ -5,8 +5,17 @@ import mammoth from 'mammoth';
 import { Document, Packer, Paragraph, TextRun } from 'docx';
 import type { CaseDocument, DocumentPage } from '@litigation/shared';
 import { findDuplicateDocument, getCaseRow, getDocument, getDocumentPages, saveDocumentPages, upsertDocument } from './db.js';
-import { caseEvents, computeSha256, resolveSafeCasePath } from './caseManager.js';
+import { caseEvents, resolveSafeCasePath } from './caseManager.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
+import {
+  DocumentConflictError,
+  atomicWriteCaseFile,
+  inspectSafeAbsoluteCaseFile,
+  inspectSafeCasePath,
+  readSafeCaseFile,
+  requireExpectedSha,
+  withDocumentWriteLock
+} from './caseFiles.js';
 
 const WORD_EXTENSIONS = new Set(['.docx', '.doc', '.wps', '.rtf']);
 
@@ -20,11 +29,10 @@ function mimeForExtension(ext: string): string {
 export async function registerCaseFile(caseId: string, relPath: string, options: { previewOnly?: boolean } = {}): Promise<{ document: CaseDocument; pages: DocumentPage[] }> {
   const row = getCaseRow(caseId);
   if (!row) throw new Error('案件不存在');
-  const absPath = resolveSafeCasePath(row.rootPath, relPath);
-  const stat = fs.lstatSync(absPath);
-  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('目标不是普通文件');
-  const buffer = fs.readFileSync(absPath);
-  const sha256 = computeSha256(buffer);
+  const source = readSafeCaseFile(row.rootPath, relPath);
+  const absPath = source.absPath;
+  const stat = source.stat;
+  const sha256 = source.sourceSha;
   const duplicate = findDuplicateDocument(caseId, sha256);
   if (duplicate) return { document: duplicate, pages: getDocumentPages(duplicate.id) };
 
@@ -49,15 +57,20 @@ export async function registerCaseFile(caseId: string, relPath: string, options:
     updatedAt: now
   };
   upsertDocument(doc);
+  const cacheDir = path.join(row.rootPath, '.litigation_index');
+  inspectSafeCasePath(row.rootPath, '.litigation_index', 'directory', 'createParents');
   try {
     const parsed = await parseDocumentFile({
       absPath,
       fileName: doc.fileName,
       ext,
       mimeType: doc.mimeType,
-      cacheDir: path.join(row.rootPath, '.litigation_index'),
+      cacheDir,
       skipVision: options.previewOnly
     });
+    if (readSafeCaseFile(row.rootPath, relPath).sourceSha !== sha256) {
+      throw new DocumentConflictError('登记期间源文件已变化，请重新登记');
+    }
     const updated: CaseDocument = {
       ...doc,
       pageCount: parsed.pageCount,
@@ -79,74 +92,90 @@ export async function registerCaseFile(caseId: string, relPath: string, options:
   }
 }
 
-export async function readWordContent(docId: string): Promise<{ text: string; formatNotice: string }> {
+async function resolveWordPreview(docId: string): Promise<{ doc: CaseDocument; rootPath: string; sourcePath: string; cacheDir: string }> {
   const doc = getDocument(docId);
   if (!doc || !WORD_EXTENSIONS.has(doc.ext.toLowerCase())) throw new Error('当前文件不是可编辑的 Word 文档');
   const row = getCaseRow(doc.caseId);
   if (!row) throw new Error('案件不存在');
-  const absPath = resolveSafeCasePath(row.rootPath, doc.relPath);
-  const previewPath = await ensureDocxPreviewFile(absPath, doc.ext, path.join(row.rootPath, '.litigation_index'));
+  const original = inspectSafeCasePath(row.rootPath, doc.relPath, 'file')!;
+  const cacheDir = path.join(row.rootPath, '.litigation_index');
+  inspectSafeCasePath(row.rootPath, '.litigation_index', 'directory', 'createParents');
+  const previewPath = await ensureDocxPreviewFile(original.absPath, doc.ext, cacheDir);
   if (!previewPath) throw new Error('未能将文档转换为可编辑的 DOCX；请确认已安装 LibreOffice');
-  const result = await mammoth.extractRawText({ path: previewPath });
+  const preview = inspectSafeAbsoluteCaseFile(row.rootPath, previewPath);
+  return { doc, rootPath: row.rootPath, sourcePath: preview.absPath, cacheDir };
+}
+
+export async function readWordContent(docId: string): Promise<{ text: string; formatNotice: string; sourceSha: string }> {
+  const { doc, rootPath, sourcePath } = await resolveWordPreview(docId);
+  const sourceRel = path.relative(rootPath, sourcePath).split(path.sep).join('/');
+  const snapshot = readSafeCaseFile(rootPath, sourceRel);
+  const result = await mammoth.extractRawText({ buffer: snapshot.buffer });
+  const after = readSafeCaseFile(rootPath, sourceRel);
+  if (after.sourceSha !== snapshot.sourceSha) throw new DocumentConflictError('Word 在读取期间已变化，请重新打开');
   return {
     text: result.value,
+    sourceSha: snapshot.sourceSha,
     formatNotice: doc.ext.toLowerCase() === '.docx'
       ? '正文级编辑会保留文字和基本段落；复杂表格、文本框、批注及特殊排版可能简化。保存前自动备份原 DOCX。'
       : '当前为旧版格式转换副本，正文级编辑只修改转换后的 DOCX，不改旧版原件；复杂排版可能简化。'
   };
 }
 
-export async function saveWordContent(docId: string, text: string): Promise<{ document: CaseDocument; pages: DocumentPage[]; backupPath: string; formatNotice: string }> {
-  const doc = getDocument(docId);
-  if (!doc || !WORD_EXTENSIONS.has(doc.ext.toLowerCase())) throw new Error('当前文件不是可编辑的 Word 文档');
+export async function saveWordContent(
+  docId: string,
+  text: string,
+  expectedSha: string
+): Promise<{ document: CaseDocument; pages: DocumentPage[]; backupPath: string; formatNotice: string }> {
   if (text.length > 500_000) throw new Error('单次编辑正文过大，请分段保存');
-  const row = getCaseRow(doc.caseId);
-  if (!row) throw new Error('案件不存在');
-  const absPath = resolveSafeCasePath(row.rootPath, doc.relPath);
-  const cacheDir = path.join(row.rootPath, '.litigation_index');
-  const previewPath = await ensureDocxPreviewFile(absPath, doc.ext, cacheDir);
-  if (!previewPath) throw new Error('未能生成可编辑的 DOCX 文件');
+  const expected = requireExpectedSha(expectedSha);
+  return withDocumentWriteLock(docId, async () => {
+    const { doc, rootPath, sourcePath, cacheDir } = await resolveWordPreview(docId);
+    const sourceRel = path.relative(rootPath, sourcePath).split(path.sep).join('/');
+    const original = readSafeCaseFile(rootPath, sourceRel);
+    if (original.sourceSha !== expected) throw new DocumentConflictError('Word 已在别处修改，请重新读取后再保存');
+    const backupRel = `.litigation_index/word-backups/${doc.id}-${Date.now()}-${process.pid}.docx`;
+    const backupPath = path.join(rootPath, ...backupRel.split('/'));
+    atomicWriteCaseFile(rootPath, backupRel, original.buffer);
 
-  const backupDir = path.join(cacheDir, 'word-backups');
-  fs.mkdirSync(backupDir, { recursive: true });
-  const backupPath = path.join(backupDir, `${doc.id}-${Date.now()}.docx`);
-  fs.copyFileSync(previewPath, backupPath);
+    const word = new Document({
+      sections: [{
+        properties: {},
+        children: text.replace(/\r\n/g, '\n').split('\n').map((line) => new Paragraph({
+          children: line ? [new TextRun({ text: line, font: 'PingFang SC', size: 24 })] : []
+        }))
+      }]
+    });
+    const buffer = await Packer.toBuffer(word);
+    const { sourceSha } = atomicWriteCaseFile(rootPath, sourceRel, buffer, expected);
 
-  const word = new Document({
-    sections: [{
-      properties: {},
-      children: text.replace(/\r\n/g, '\n').split('\n').map((line) => new Paragraph({
-        children: line ? [new TextRun({ text: line, font: 'PingFang SC', size: 24 })] : []
-      }))
-    }]
+    inspectSafeAbsoluteCaseFile(rootPath, sourcePath);
+    const parsed = await parseDocumentFile({
+      absPath: sourcePath,
+      fileName: doc.fileName,
+      ext: '.docx',
+      mimeType: mimeForExtension('.docx'),
+      cacheDir,
+      preferRawText: true
+    });
+    if (readSafeCaseFile(rootPath, sourceRel).sourceSha !== sourceSha) {
+      throw new DocumentConflictError('保存后的索引刷新期间 Word 又发生变化，请重新读取并刷新索引');
+    }
+    const updated: CaseDocument = {
+      ...doc,
+      sizeBytes: buffer.length,
+      sha256: sourceSha,
+      pageCount: parsed.pageCount,
+      parseStatus: parsed.parseStatus || 'ready',
+      parseMethod: parsed.parseMethod,
+      parseError: parsed.parseStatus === 'failed' ? parsed.visualNotes || '材料尚未完成阅读' : undefined,
+      visualNotes: parsed.visualNotes,
+      updatedAt: new Date().toISOString()
+    };
+    upsertDocument(updated);
+    saveDocumentPages(doc.caseId, doc.id, parsed.pages);
+    caseEvents.emit('case_update', { caseId: doc.caseId, type: 'file_modified_externally', docId: doc.id, fileName: doc.fileName });
+    const { formatNotice } = await readWordContent(docId);
+    return { document: updated, pages: parsed.pages, backupPath, formatNotice };
   });
-  const buffer = await Packer.toBuffer(word);
-  const temporaryPath = path.join(cacheDir, `${doc.id}-edit-temp.docx`);
-  fs.writeFileSync(temporaryPath, buffer);
-  fs.renameSync(temporaryPath, previewPath);
-
-  const parsed = await parseDocumentFile({
-    absPath: previewPath,
-    fileName: doc.fileName,
-    ext: '.docx',
-    mimeType: mimeForExtension('.docx'),
-    cacheDir,
-    preferRawText: true
-  });
-  const updated: CaseDocument = {
-    ...doc,
-    sizeBytes: fs.statSync(previewPath).size,
-    sha256: computeSha256(fs.readFileSync(previewPath)),
-    pageCount: parsed.pageCount,
-    parseStatus: parsed.parseStatus || 'ready',
-    parseMethod: parsed.parseMethod,
-    parseError: parsed.parseStatus === 'failed' ? parsed.visualNotes || '材料尚未完成阅读' : undefined,
-    visualNotes: parsed.visualNotes,
-    updatedAt: new Date().toISOString()
-  };
-  upsertDocument(updated);
-  saveDocumentPages(doc.caseId, doc.id, parsed.pages);
-  caseEvents.emit('case_update', { caseId: doc.caseId, type: 'file_modified_externally', docId: doc.id, fileName: doc.fileName });
-  const { formatNotice } = await readWordContent(docId);
-  return { document: updated, pages: parsed.pages, backupPath, formatNotice };
 }

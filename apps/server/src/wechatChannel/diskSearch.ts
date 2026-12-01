@@ -38,65 +38,101 @@ interface CaseRoot {
   rootPath: string;
 }
 
-/**
- * 从存储根及其上两级目录里，用检索词匹配子目录名找相关案卷文件夹。
- * 完全走文件系统，不读数据库。
- */
-function candidateRoots(terms: string[]): CaseRoot[] {
-  const root = runtimeConfig.caseStorageRoot;
-  const bases = [root, path.dirname(root), path.dirname(path.dirname(root))];
-  // 定位文件夹只用 ≥3 字的长词：短前缀「黄伟」会误命中「黄伟康」这类同姓目录。
-  const dirTerms = terms.filter((term) => term.length >= 3);
-  const searchTerms = dirTerms.length ? dirTerms : terms;
-  const seen = new Set<string>();
-  const scored: Array<CaseRoot & { score: number }> = [];
-  for (const base of bases) {
-    if (!base || !fs.existsSync(base)) continue;
-    let entries: fs.Dirent[] = [];
-    try {
-      entries = fs.readdirSync(base, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-      let score = 0;
-      for (const term of searchTerms) if (entry.name.includes(term)) score += term.length;
-      if (score <= 0) continue;
-      const rootPath = path.join(base, entry.name);
-      if (seen.has(rootPath)) continue;
-      seen.add(rootPath);
-      scored.push({
-        caseId: `disk:${entry.name}`,
-        caseName: entry.name,
-        rootPath,
-        score
-      });
-    }
-  }
-  return scored
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 4)
-    .map(({ caseId, caseName, rootPath }) => ({ caseId, caseName, rootPath }));
+export interface DiskSearchResult {
+  hits: DiskHit[];
+  degraded?: string;
 }
 
-function walk(root: string, depth: number, out: string[], budget: { count: number }): void {
+function isPathDescendant(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+}
+
+function realStorageRoot(): string {
+  const configured = path.resolve(runtimeConfig.caseStorageRoot);
+  try {
+    const real = fs.realpathSync(configured);
+    if (!fs.statSync(real).isDirectory()) throw new Error('案卷存储根不是目录');
+    return real;
+  } catch (error) {
+    const failure = new Error(`案卷存储目录不可用：${error instanceof Error ? error.message : String(error)}`) as Error & { code?: string };
+    failure.code = 'case_storage_unavailable';
+    throw failure;
+  }
+}
+
+/** 只匹配 caseStorageRoot 的真实直接子目录，绝不读取父级或祖父级。 */
+function candidateRoots(terms: string[], storageRoot: string): { roots: CaseRoot[]; issues: string[] } {
+  // 两字姓名也必须参与目录召回；身份证等长词不能把它挤掉。
+  const searchTerms = terms.filter((term) => term.length >= 2);
+  const seen = new Set<string>();
+  const issues: string[] = [];
+  const scored: Array<CaseRoot & { score: number }> = [];
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(storageRoot, { withFileTypes: true });
+  } catch (error) {
+    const failure = new Error(`案卷存储目录不可读：${error instanceof Error ? error.message : String(error)}`) as Error & { code?: string };
+    failure.code = 'case_storage_unavailable';
+    throw failure;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+    let score = 0;
+    for (const term of searchTerms) if (entry.name.includes(term)) score += term.length;
+    if (score <= 0) continue;
+    try {
+      const rootPath = fs.realpathSync(path.join(storageRoot, entry.name));
+      // realpath 后仍必须恰好是存储根的直接子目录。
+      if (path.dirname(rootPath) !== storageRoot || !isPathDescendant(storageRoot, rootPath)) {
+        issues.push(`忽略越出案卷存储根的目录：${entry.name}`);
+        continue;
+      }
+      if (seen.has(rootPath)) continue;
+      seen.add(rootPath);
+      scored.push({ caseId: `disk:${entry.name}`, caseName: entry.name, rootPath, score });
+    } catch (error) {
+      issues.push(`案卷候选目录不可用：${entry.name}（${error instanceof Error ? error.message : String(error)}）`);
+    }
+  }
+  return {
+    roots: scored
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 4)
+      .map(({ caseId, caseName, rootPath }) => ({ caseId, caseName, rootPath })),
+    issues
+  };
+}
+
+function walk(root: string, depth: number, out: string[], budget: { count: number }, issues: string[]): void {
   if (depth > MAX_DEPTH || budget.count >= MAX_WALK_FILES) return;
   let entries: fs.Dirent[] = [];
   try {
     entries = fs.readdirSync(root, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    issues.push(`案卷目录不可读：${root}（${error instanceof Error ? error.message : String(error)}）`);
     return;
   }
   for (const entry of entries) {
     if (budget.count >= MAX_WALK_FILES) break;
     const full = path.join(root, entry.name);
+    let real: string;
+    try {
+      real = fs.realpathSync(full);
+      if (!isPathDescendant(root, real)) {
+        issues.push(`忽略 realpath 越界项：${full}`);
+        continue;
+      }
+    } catch (error) {
+      issues.push(`案卷子项不可用：${full}（${error instanceof Error ? error.message : String(error)}）`);
+      continue;
+    }
     if (entry.isDirectory()) {
       if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
-      walk(full, depth + 1, out, budget);
+      walk(real, depth + 1, out, budget, issues);
     } else if (entry.isFile()) {
       budget.count += 1;
-      out.push(full);
+      out.push(real);
     }
   }
 }
@@ -180,19 +216,33 @@ function snippets(text: string, terms: string[]): string[] {
   return out.slice(0, 4);
 }
 
-export async function searchOnDisk(terms: string[]): Promise<DiskHit[]> {
+export async function searchOnDiskDetailed(terms: string[]): Promise<DiskSearchResult> {
   const hits: DiskHit[] = [];
-  for (const root of candidateRoots(terms)) {
-    if (!fs.existsSync(root.rootPath)) continue;
+  const storageRoot = realStorageRoot();
+  const candidates = candidateRoots(terms, storageRoot);
+  const issues = [...candidates.issues];
+  for (const root of candidates.roots) {
+    let currentRoot: string;
+    try {
+      currentRoot = fs.realpathSync(root.rootPath);
+      if (path.dirname(currentRoot) !== storageRoot || !isPathDescendant(storageRoot, currentRoot)) {
+        issues.push(`案卷目录在读取前越出存储根：${root.caseName}`);
+        continue;
+      }
+    } catch (error) {
+      issues.push(`案卷目录不可用：${root.caseName}（${error instanceof Error ? error.message : String(error)}）`);
+      continue;
+    }
     const files: string[] = [];
-    walk(root.rootPath, 0, files, { count: 0 });
+    walk(currentRoot, 0, files, { count: 0 }, issues);
     let perRoot = 0;
     for (const filePath of pickFiles(files, terms)) {
       if (perRoot >= 18 || hits.length >= MAX_HITS) break;
       let text = '';
       try {
         text = await readText(filePath);
-      } catch {
+      } catch (error) {
+        issues.push(`案卷文件不可读：${filePath}（${error instanceof Error ? error.message : String(error)}）`);
         continue;
       }
       if (!text) continue;
@@ -200,7 +250,7 @@ export async function searchOnDisk(terms: string[]): Promise<DiskHit[]> {
         hits.push({
           caseId: root.caseId,
           caseName: root.caseName,
-          relPath: path.relative(root.rootPath, filePath),
+          relPath: path.relative(currentRoot, filePath),
           snippet: snippet.slice(0, 400),
           score: scoreFile(filePath, terms)
         });
@@ -210,5 +260,15 @@ export async function searchOnDisk(terms: string[]): Promise<DiskHit[]> {
     }
     if (hits.length >= MAX_HITS) break;
   }
-  return hits.slice(0, MAX_HITS);
+  return { hits: hits.slice(0, MAX_HITS), ...(issues.length ? { degraded: [...new Set(issues)].join('\n') } : {}) };
+}
+
+export async function searchOnDisk(terms: string[]): Promise<DiskHit[]> {
+  const result = await searchOnDiskDetailed(terms);
+  if (result.degraded) {
+    const failure = new Error(result.degraded) as Error & { code?: string };
+    failure.code = 'case_storage_degraded';
+    throw failure;
+  }
+  return result.hits;
 }

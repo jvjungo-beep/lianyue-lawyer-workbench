@@ -16,12 +16,19 @@ export const OCR_OUTPUT_DIR = 'OCR_Markdown';
 export const OCR_MANIFEST_REL = `${OCR_OUTPUT_DIR}/.ocr-manifest.json`;
 export const OCR_LOG_REL = `${OCR_OUTPUT_DIR}/_OCR识别日志.md`;
 
+type ProtectedCaseOcrFileEntry = CaseOcrFileEntry & {
+  /** SHA of the last system-written MD at outputRelPath. */
+  outputSha256?: string;
+  /** A human-edited prior output retained in place instead of being overwritten. */
+  preservedManualRelPath?: string;
+};
+
 interface StoredManifest {
   schemaVersion: 1;
   caseId: string;
   outputDir: string;
   updatedAt: string;
-  entries: CaseOcrFileEntry[];
+  entries: ProtectedCaseOcrFileEntry[];
   runs: CaseOcrRunRecord[];
 }
 
@@ -266,7 +273,7 @@ function statusLabel(entry: CaseOcrFileEntry): string {
   if (entry.removedFromSource) return '源文件已移走/删除（保留已有 MD）';
   if (entry.status === 'done') return '已完成';
   if (entry.status === 'pending_new') return '待增量识别（新文件）';
-  if (entry.status === 'pending_updated') return '待重识（PDF已变更）';
+  if (entry.status === 'pending_updated') return entry.error || '待重识（PDF已变更或输出 MD 已人工修改）';
   if (entry.status === 'pending_missing_output') return '待补生成（MD缺失）';
   return `上次失败：${entry.error || '未知错误'}`;
 }
@@ -389,10 +396,10 @@ function computeReconciledEntries(
   scanned: ScannedPdfFile[],
   nowIso: string,
   preserveUnselected = false
-): CaseOcrFileEntry[] {
+): ProtectedCaseOcrFileEntry[] {
   const existingMap = new Map(manifest.entries.map((e) => [e.sourceRelPath, e]));
   const hasPriorRuns = manifest.runs.length > 0 || manifest.entries.some((e) => e.status === 'done');
-  const nextEntries: CaseOcrFileEntry[] = [];
+  const nextEntries: ProtectedCaseOcrFileEntry[] = [];
   const seenPaths = new Set<string>();
 
   for (const file of scanned) {
@@ -417,39 +424,58 @@ function computeReconciledEntries(
       continue;
     }
 
-    if ((prev.status === 'done' || prev.status === 'pending_missing_output') && prev.sha256 === sha256) {
-      const outputExists = Boolean(inspectCasePath(rootPath, file.outputRelPath, 'file', 'allow'));
+    // outputRelPath is the current system version, not necessarily the legacy
+    // canonical path. A prior human-edited canonical file remains untouched.
+    const outputRelPath = prev.outputRelPath || file.outputRelPath;
+    const output = inspectCasePath(rootPath, outputRelPath, 'file', 'allow');
+    let outputSha256 = prev.outputSha256;
+    let outputModified = false;
+    if (output) {
+      const currentOutputSha = computeBufferSha256(readCaseFile(rootPath, outputRelPath).buffer);
+      if (!outputSha256) outputSha256 = currentOutputSha; // safe migration for old manifests
+      else outputModified = outputSha256 !== currentOutputSha;
+    }
+
+    if ((prev.status === 'done' || prev.status === 'pending_missing_output' || prev.status === 'pending_updated') && prev.sha256 === sha256) {
       nextEntries.push({
         ...prev,
-        outputRelPath: file.outputRelPath,
+        outputRelPath,
+        outputSha256,
         sizeBytes: file.sizeBytes,
         mtimeMs: file.mtimeMs,
         removedFromSource: false,
-        status: outputExists ? 'done' : 'pending_missing_output',
-        error: outputExists ? undefined : '目标 MD 文件缺失，需重新生成'
+        batchKind: outputModified ? 'updated' : prev.batchKind,
+        status: !output ? 'pending_missing_output' : outputModified ? 'pending_updated' : 'done',
+        error: !output
+          ? '目标 MD 文件缺失，需重新生成'
+          : outputModified
+            ? '输出 MD 已人工修改；再次转换将保留人工版并生成系统更新版本'
+            : undefined
       });
       continue;
     }
 
     if (prev.sha256 !== sha256) {
-      const wasConverted = Boolean(prev.lastOcrAt) || prev.status === 'done';
+      const wasConverted = Boolean(prev.lastOcrAt) || prev.status === 'done' || Boolean(outputSha256);
       nextEntries.push({
         ...prev,
-        outputRelPath: file.outputRelPath,
+        outputRelPath,
+        outputSha256,
         sha256,
         sizeBytes: file.sizeBytes,
         mtimeMs: file.mtimeMs,
         removedFromSource: false,
         batchKind: wasConverted ? 'updated' : prev.batchKind,
         status: wasConverted ? 'pending_updated' : 'pending_new',
-        error: undefined
+        error: outputModified ? 'PDF 与输出 MD 均已变化；原人工输出将保留' : undefined
       });
       continue;
     }
 
     nextEntries.push({
       ...prev,
-      outputRelPath: file.outputRelPath,
+      outputRelPath,
+      outputSha256,
       sizeBytes: file.sizeBytes,
       mtimeMs: file.mtimeMs,
       removedFromSource: false
@@ -490,6 +516,35 @@ function buildMarkdownDocument(entry: CaseOcrFileEntry, pageCount: number, markd
     trimmedBody,
     ''
   ].join('\n');
+}
+
+function nextSystemUpdatePath(rootPath: string, outputRelPath: string, nowIso: string): string {
+  const extension = path.posix.extname(outputRelPath) || '.md';
+  const stem = outputRelPath.slice(0, -extension.length);
+  const timestamp = nowIso.replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const base = `${stem}_系统更新_${timestamp}`;
+  for (let index = 0; ; index += 1) {
+    const candidate = `${base}${index ? `_${index + 1}` : ''}${extension}`;
+    if (!inspectCasePath(rootPath, candidate, 'file', 'allow')) return candidate;
+  }
+}
+
+function protectHumanModifiedOutput(rootPath: string, entry: ProtectedCaseOcrFileEntry, nowIso: string): void {
+  const current = inspectCasePath(rootPath, entry.outputRelPath, 'file', 'allow');
+  if (!current) return;
+  const currentSha = computeBufferSha256(readCaseFile(rootPath, entry.outputRelPath).buffer);
+  if (!entry.outputSha256) {
+    // Legacy manifests predate output hashes. Adopt the existing bytes as the
+    // baseline rather than falsely labelling them as a human modification.
+    entry.outputSha256 = currentSha;
+    return;
+  }
+  if (entry.outputSha256 === currentSha) return;
+  const preserved = entry.outputRelPath;
+  entry.preservedManualRelPath = preserved;
+  entry.outputRelPath = nextSystemUpdatePath(rootPath, preserved, nowIso);
+  entry.outputSha256 = undefined;
+  entry.error = `已保留人工修改版本 ${preserved}，本次写入新的系统更新版本`;
 }
 
 export async function runCaseIncrementalOcr(
@@ -555,6 +610,7 @@ export async function runCaseIncrementalOcr(
       }
     }
     for (const entry of pendingEntries) {
+      protectHumanModifiedOutput(rootPath, entry, startedAt);
       inspectCasePath(rootPath, entry.outputRelPath, 'file', 'allow');
     }
     options.onStatus?.({
@@ -600,7 +656,9 @@ export async function runCaseIncrementalOcr(
         }
         const finishedAt = getNow();
         inspectOutputRecords(rootPath);
-        atomicWrite(rootPath, entry.outputRelPath, buildMarkdownDocument(entry, result.pageCount, result.markdown, finishedAt));
+        const outputDocument = buildMarkdownDocument(entry, result.pageCount, result.markdown, finishedAt);
+        atomicWrite(rootPath, entry.outputRelPath, outputDocument);
+        entry.outputSha256 = computeBufferSha256(Buffer.from(outputDocument, 'utf-8'));
 
         entry.status = 'done';
         entry.lastOcrAt = finishedAt;

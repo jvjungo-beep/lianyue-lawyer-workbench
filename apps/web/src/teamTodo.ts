@@ -21,6 +21,8 @@ export type {
 
 export type TeamTodoDisplayStatus = 'active' | 'completed' | 'reopened' | 'cancelled' | 'conflict' | 'unknown';
 
+export const TEAM_TODO_CONTENT_MAX_LENGTH = 4000;
+
 export interface TeamTodoColumn {
   personKey: string;
   name: string;
@@ -43,8 +45,15 @@ export function teamTodoMemberName(members: TeamPerson[], personKey?: string | n
   return members.find((item) => item.personKey === personKey)?.name || personKey;
 }
 
+function compareInstants(left: string, right: string): number {
+  const leftEpoch = Date.parse(left);
+  const rightEpoch = Date.parse(right);
+  if (Number.isFinite(leftEpoch) && Number.isFinite(rightEpoch) && leftEpoch !== rightEpoch) return leftEpoch - rightEpoch;
+  return left.localeCompare(right);
+}
+
 export function getTeamTodoUpdatedAt(item: TeamTodoItem): string {
-  return item.events.reduce((latest, event) => event.createdAt > latest ? event.createdAt : latest, item.createdAt);
+  return item.events.reduce((latest, event) => compareInstants(event.createdAt, latest) > 0 ? event.createdAt : latest, item.createdAt);
 }
 
 /** 并发 base 链包含所有非 comment 事件，尤其不能漏掉 reassigned。 */
@@ -105,15 +114,19 @@ export function getTeamTodoSourceLabel(item: TeamTodoItem): string {
 }
 
 export function isTeamTodoCurrent(item: TeamTodoItem, localConflictIds?: ReadonlySet<string>): boolean {
+  // conflict 永远只留在历史；本地 409 与服务端 conflict 的当前栏行为必须一致。
+  if (hasTeamTodoConflict(item, localConflictIds)) return false;
   if (item.status === 'completed' || item.status === 'cancelled') return false;
-  if (item.status === 'conflict') return true;
-  return item.active || Boolean(localConflictIds?.has(item.todoId) && item.status === 'pending');
+  return item.active;
 }
 
 function compareActiveTodo(a: TeamTodoItem, b: TeamTodoItem): number {
-  const aDue = a.dueAt || '9999-12-31';
-  const bDue = b.dueAt || '9999-12-31';
-  return aDue.localeCompare(bDue) || a.createdAt.localeCompare(b.createdAt) || a.todoId.localeCompare(b.todoId);
+  if (a.dueAt && b.dueAt) {
+    const dueOrder = compareInstants(a.dueAt, b.dueAt);
+    if (dueOrder) return dueOrder;
+  } else if (a.dueAt) return -1;
+  else if (b.dueAt) return 1;
+  return compareInstants(a.createdAt, b.createdAt) || a.todoId.localeCompare(b.todoId);
 }
 
 /** 保留成员目录顺序，并为已不在目录中的负责人补栏，避免待办消失。 */
@@ -141,7 +154,7 @@ export function groupTeamTodosByAssignee(
 }
 
 function newestTodo(a: TeamTodoItem, b: TeamTodoItem): TeamTodoItem {
-  return getTeamTodoUpdatedAt(a) >= getTeamTodoUpdatedAt(b) ? a : b;
+  return compareInstants(getTeamTodoUpdatedAt(a), getTeamTodoUpdatedAt(b)) >= 0 ? a : b;
 }
 
 /** 历史页汇总当前与历史数据；同一事项只保留最新快照。 */
@@ -152,7 +165,7 @@ export function collectTeamTodoHistory(overview: TeamTodoOverview): TeamTodoItem
     byId.set(item.todoId, previous ? newestTodo(previous, item) : item);
   }
   return [...byId.values()].sort((a, b) =>
-    getTeamTodoUpdatedAt(b).localeCompare(getTeamTodoUpdatedAt(a)) || a.todoId.localeCompare(b.todoId)
+    compareInstants(getTeamTodoUpdatedAt(b), getTeamTodoUpdatedAt(a)) || a.todoId.localeCompare(b.todoId)
   );
 }
 
@@ -190,7 +203,7 @@ export function applyTeamTodoMutation(overview: TeamTodoOverview, updated: TeamT
   if (isTeamTodoCurrent(updated)) activeItems.push(updated);
   activeItems.sort(compareActiveTodo);
   const historyItems = [updated, ...overview.historyItems.filter((item) => item.todoId !== updated.todoId)]
-    .sort((a, b) => getTeamTodoUpdatedAt(b).localeCompare(getTeamTodoUpdatedAt(a)));
+    .sort((a, b) => compareInstants(getTeamTodoUpdatedAt(b), getTeamTodoUpdatedAt(a)));
   return { ...overview, activeItems, historyItems };
 }
 
@@ -216,7 +229,25 @@ export function reuseTeamTodoEventOperation(
   return { operationId, operations: { ...operations, [key]: operationId } };
 }
 
+export function hasTeamTodoDirectoryDegradation(overview: TeamTodoOverview): boolean {
+  return overview.issues.some((issue) => [
+    'worklog_root_unavailable', 'todo_root_unavailable', 'items_unavailable', 'events_unavailable'
+  ].includes(issue.code));
+}
+
 export type TeamTodoEventDraft = Pick<AddTeamTodoEventInput, 'type'> & Partial<Omit<AddTeamTodoEventInput, 'type' | 'operatorPersonKey' | 'operationId'>>;
+
+/** 缓存完整原事件请求；网络重试不能重新读取新 base，也不能把原动作换成“完成”。 */
+export function reuseTeamTodoEventRequest(
+  requests: Record<string, AddTeamTodoEventInput>,
+  key: string,
+  create: () => AddTeamTodoEventInput
+): { request: AddTeamTodoEventInput; requests: Record<string, AddTeamTodoEventInput> } {
+  const existing = requests[key];
+  if (existing) return { request: existing, requests };
+  const request = create();
+  return { request, requests: { ...requests, [key]: request } };
+}
 
 export function getTeamTodoEventLabel(event: TeamTodoEvent): string {
   const labels: Record<string, string> = {

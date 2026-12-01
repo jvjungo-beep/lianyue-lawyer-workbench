@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { LAW_FIRM_MODEL_PRESETS, getLawFirmModelPreset } from '@litigation/shared';
 import {
+  getEffectiveChatApiKey,
   getEffectiveMineruApiKey,
   isUnmountedMacVolume,
   resolveDefaultStorageRoot,
@@ -76,6 +77,7 @@ test('本地与 RFC1918 内网地址识别正确', () => {
   for (const url of [
     'http://127.0.0.1:8000/v1',
     'http://localhost:8000/v1',
+    'http://[::1]:8000/v1',
     'http://10.0.0.8/v1',
     'http://172.16.1.8/v1',
     'http://172.31.255.255/v1',
@@ -244,4 +246,52 @@ test('律所预设不会被 DeepSeek 环境变量拼接成错误通道，显式�
     model: 'deepseek-flash',
     baseUrl: 'https://api.deepseek.com'
   });
+});
+
+test('聊天 Key 严格属于所选 provider，MinerU 只沿用该有效 Key', () => {
+  assert.equal(getEffectiveChatApiKey({ chatProvider: 'deepseek', chatApiKey: '', lawFirmApiKey: 'law-only' }), '');
+  assert.equal(getEffectiveChatApiKey({ chatProvider: 'law-firm-extranet', chatApiKey: 'chat-only', lawFirmApiKey: '' }), '');
+  assert.equal(getEffectiveChatApiKey({ chatProvider: 'deepseek', chatApiKey: 'chat-key', lawFirmApiKey: 'law-key' }), 'chat-key');
+  assert.equal(getEffectiveChatApiKey({ chatProvider: 'law-firm-intranet', chatApiKey: 'chat-key', lawFirmApiKey: 'law-key' }), 'law-key');
+  assert.equal(getEffectiveMineruApiKey({
+    mineruApiKey: '', chatProvider: 'deepseek', chatApiKey: '', lawFirmApiKey: 'law-must-not-leak'
+  }), '');
+  assert.equal(getEffectiveMineruApiKey({
+    mineruApiKey: 'mineru-independent', chatProvider: 'law-firm-extranet', chatApiKey: 'chat', lawFirmApiKey: 'law'
+  }), 'mineru-independent');
+});
+
+test('DeepSeek 仅精确官方白名单走内置适配器，自定义地址保留精确 localRoute', () => {
+  const snapshot = { ...runtimeConfig };
+  try {
+    Object.assign(runtimeConfig, {
+      allowCloudModels: true,
+      agentEngine: 'dsh',
+      chatProvider: 'deepseek',
+      chatModel: 'deepseek-flash',
+      chatApiKey: 'chat-only',
+      lawFirmApiKey: 'law-only',
+      chatContextWindow: 131072
+    });
+    for (const official of ['https://api.deepseek.com', 'https://api.deepseek.com/', 'https://api.deepseek.com/v1/']) {
+      runtimeConfig.chatBaseUrl = official;
+      assert.equal(resolveDshRoutePlan().provider, 'deepseek-official');
+    }
+
+    for (const custom of ['http://[::1]:11434/v1', 'https://api.deepseek.com.evil.invalid/v1', 'https://api.deepseek.com/beta']) {
+      runtimeConfig.chatBaseUrl = custom;
+      const plan = resolveDshRoutePlan();
+      assert.equal(plan.provider, DSH_LOCAL_PROVIDER_ROUTE);
+      assert.equal(plan.localRoute?.baseURL, custom);
+      assert.equal(plan.localRoute?.contextWindow, 131072);
+    }
+
+    runtimeConfig.allowCloudModels = false;
+    runtimeConfig.chatBaseUrl = 'https://custom-cloud.invalid/v1';
+    assert.throws(() => resolveDshRoutePlan(), /隐私模式/);
+    runtimeConfig.chatBaseUrl = 'http://[::1]:11434/v1';
+    assert.equal(resolveDshRoutePlan().localRoute?.baseURL, 'http://[::1]:11434/v1');
+  } finally {
+    Object.assign(runtimeConfig, snapshot);
+  }
 });

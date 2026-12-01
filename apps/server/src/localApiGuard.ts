@@ -1,22 +1,35 @@
 import type { FastifyInstance } from 'fastify';
 
+export function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1';
+}
+
+export function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    return (url.protocol === 'http:' || url.protocol === 'https:') && isLoopbackHostname(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function isWorkbenchOrigin(origin: string, host: string | undefined): boolean {
+  return Boolean(host && isLoopbackOrigin(origin) && new URL(origin).host === host.toLowerCase());
+}
+
 export function registerLocalApiGuard(app: FastifyInstance): void {
   app.addHook('onRequest', async (req, reply) => {
     const requestPath = req.url.split('?')[0];
-    const kinglex = requestPath.startsWith('/api/kinglex/');
-    const caseLogs = requestPath.startsWith('/api/case-logs/') || /^\/api\/cases\/[^/]+\/logs(?:\/export)?$/.test(requestPath);
-    const teamTodos = requestPath.startsWith('/api/team-todos') && req.method !== 'GET';
-    if (!kinglex && !caseLogs && !teamTodos) return;
+    if (!(requestPath === '/api' || requestPath.startsWith('/api/'))) return;
     const origin = req.headers.origin;
-    if (origin) {
-      let hostname = '';
-      try { hostname = new URL(origin).hostname; } catch { /* reject below */ }
-      if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(hostname)) {
-        const target = kinglex ? '金助理接口' : teamTodos ? '团队待办接口' : '办案日志';
-        return reply.code(403).send({ error: `仅允许本机工作台访问${target}` });
-      }
+    if (req.headers['sec-fetch-site'] === 'cross-site' || (origin !== undefined && !isWorkbenchOrigin(origin, req.headers.host))) {
+      return reply.code(403).send({ error: '仅允许本机工作台同源访问接口' });
     }
-    // 自定义请求头迫使跨源请求先预检；非浏览器的本机运维调用仍可显式声明。
-    if (req.headers['x-litigation-workbench'] !== '1') return reply.code(403).send({ error: '缺少工作台请求标识' });
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return;
+
+    if (req.headers['x-litigation-workbench'] !== '1') {
+      return reply.code(403).send({ error: '缺少工作台请求标识' });
+    }
   });
 }

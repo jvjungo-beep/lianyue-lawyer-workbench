@@ -28,8 +28,12 @@ interface MockTodo extends TeamTodoRecordLike {
   id: string;
   operationId: string;
   content: string;
+  recordedByPersonKey?: string;
   assigneePersonKey?: string;
+  dueAt?: string;
   caseId?: string;
+  caseNameSnapshot?: string;
+  source?: string;
 }
 
 function mockGateway() {
@@ -49,8 +53,12 @@ function mockGateway() {
         id: `todo-${creates.length}`,
         operationId: input.operationId,
         content: input.content,
+        recordedByPersonKey: input.recordedByPersonKey,
         assigneePersonKey: input.assigneePersonKey,
-        caseId: input.caseId
+        dueAt: input.dueAt,
+        caseId: input.caseId,
+        caseNameSnapshot: input.caseNameSnapshot,
+        source: input.source
       };
       todos.push(todo);
       return { todo };
@@ -124,19 +132,19 @@ test('slash 待办正文含链接也不会被归档规则截获或发起网络�
   }
 });
 
-test('空待办和派活空正文只提示补内容，不解析绑定也不创建', async () => {
+test('空待办和派活空正文只提示补内容，不创建；入口只核验一次绑定', async () => {
   const mock = mockGateway();
   let resolutions = 0;
   mock.gateway.resolveWechatUser = () => {
     resolutions += 1;
-    return null;
+    return { personKey: 'person-self', name: '李四' };
   };
   for (const raw of ['/团队待办   ', '/派活 张三']) {
     const result = await handleWechatCommand(raw, commandOptions(raw, mock.gateway));
     assert.match(result.text, /补充/);
     assert.match(result.text, /未创建/);
   }
-  assert.equal(resolutions, 0);
+  assert.equal(resolutions, 2);
   assert.equal(mock.creates.length, 0);
 });
 
@@ -239,6 +247,67 @@ test('含待办/提醒的疑问句继续全局问答，普通问题甚至不调�
   assert.equal(mock.creates.length, 0);
 });
 
+test('未绑定发送人除 help 外全部被 command 门禁拒绝，模型、数据库、下载和任务零调用', async () => {
+  const mock = mockGateway();
+  mock.gateway.resolveWechatUser = () => null;
+  const calls = { model: 0, classifier: 0, overview: 0, dashboard: 0, deadlines: 0, tasks: 0, createTask: 0, finishTask: 0, download: 0 };
+  mock.gateway.getTeamTodoOverview = () => { calls.overview += 1; return { members: [], activeItems: [], historyItems: [] }; };
+  const raws = ['普通自然语言问题', '今日', '/今日', '/案件 合同', '/待办 合同', '/任务', '/归档 https://example.invalid/a', '/起草 合同 起草文书', '/团队待办 核对', '团队待办有哪些？'];
+  for (const [index, raw] of raws.entries()) {
+    const result = await handleWechatCommand(raw, {
+      confirmArchive: true,
+      sender: { fromUserId: 'wx-unbound-all' },
+      message: { text: raw, fromUserId: 'wx-unbound-all', messageId: 7000 + index },
+      teamTodoGateway: mock.gateway,
+      teamTodoClassifier: async () => { calls.classifier += 1; return { kind: 'other', content: '' }; },
+      globalAnswer: { evidence: [], answerWithModel: async () => { calls.model += 1; return '不应调用'; } },
+      cases: [{ id: 'case-a', name: '合同甲案' }, { id: 'case-b', name: '合同乙案' }],
+      dashboard: () => { calls.dashboard += 1; throw new Error('不应读今日台账'); },
+      deadlineLister: () => { calls.deadlines += 1; return []; },
+      taskLister: () => { calls.tasks += 1; return []; },
+      taskCreator: () => { calls.createTask += 1; throw new Error('不应建任务'); },
+      taskFinisher: () => { calls.finishTask += 1; },
+      downloader: async () => { calls.download += 1; throw new Error('不应下载'); }
+    });
+    assert.match(result.text, /绑定/);
+    assert.match(result.text, /拒绝/);
+  }
+  assert.deepEqual(calls, { model: 0, classifier: 0, overview: 0, dashboard: 0, deadlines: 0, tasks: 0, createTask: 0, finishTask: 0, download: 0 });
+  assert.equal(mock.creates.length, 0);
+  const help = await handleWechatCommand('/help', { confirmArchive: true, teamTodoGateway: mock.gateway });
+  assert.match(help.text, /微信助理/);
+});
+
+test('/待办 与 /起草 模糊多结果只回候选，不读首案也不创建首案任务', async () => {
+  const mock = mockGateway();
+  let deadlineReads = 0;
+  let taskCreates = 0;
+  let taskFinishes = 0;
+  const common = {
+    confirmArchive: true,
+    sender: { fromUserId: 'wx-self' },
+    teamTodoGateway: mock.gateway,
+    cases: [{ id: 'case-a', name: '甲合同纠纷案' }, { id: 'case-b', name: '乙合同纠纷案' }],
+    deadlineLister: () => { deadlineReads += 1; return []; },
+    taskCreator: () => { taskCreates += 1; throw new Error('不应创建'); },
+    taskFinisher: () => { taskFinishes += 1; }
+  };
+  const deadlines = await handleWechatCommand('/待办 合同', { ...common, message: { text: '/待办 合同', fromUserId: 'wx-self', messageId: 7101 } });
+  assert.match(deadlines.text, /甲合同纠纷案/);
+  assert.match(deadlines.text, /乙合同纠纷案/);
+  assert.match(deadlines.text, /未读取/);
+  assert.equal(deadlines.caseId, undefined);
+  const draftRaw = '/起草 合同 起草起诉状';
+  const draft = await handleWechatCommand(draftRaw, { ...common, message: { text: draftRaw, fromUserId: 'wx-self', messageId: 7102 } });
+  assert.match(draft.text, /甲合同纠纷案/);
+  assert.match(draft.text, /乙合同纠纷案/);
+  assert.match(draft.text, /未创建任务/);
+  assert.equal(draft.taskId, undefined);
+  assert.equal(deadlineReads, 0);
+  assert.equal(taskCreates, 0);
+  assert.equal(taskFinishes, 0);
+});
+
 test('未知发送人只指导绑定，不读取成员或创建', async () => {
   const mock = mockGateway();
   let overviewReads = 0;
@@ -253,7 +322,7 @@ test('未知发送人只指导绑定，不读取成员或创建', async () => {
     message: { text: raw, fromUserId: 'wx-unknown', messageId: 105 }
   });
   assert.match(result.text, /绑定/);
-  assert.match(result.text, /未创建/);
+  assert.match(result.text, /拒绝|未调用/);
   assert.equal(overviewReads, 0);
   assert.equal(mock.creates.length, 0);
 });
@@ -313,6 +382,60 @@ test('坏 JSON、空正文、编造字段和模型不可用均不创建；明确
   assert.equal(unavailable.creates.length, 1);
 });
 
+test('预查重对同 operationId 的正文、记录人、负责人、日期和案件分歧全部报冲突', async () => {
+  const divergences: Array<Partial<MockTodo>> = [
+    { content: '另一正文' },
+    { recordedByPersonKey: 'person-other' },
+    { assigneePersonKey: 'person-other' },
+    { dueAt: '2026-12-06' },
+    { caseId: 'case-other' },
+    { caseNameSnapshot: '另一案件' }
+  ];
+  for (const [index, divergence] of divergences.entries()) {
+    const mock = mockGateway();
+    const raw = '给张三派活：核对证据，2026-12-05，案件：Alpha案';
+    const options = {
+      ...commandOptions(raw, mock.gateway, 5000 + index),
+      teamTodoClassifier: async () => ({ kind: 'team_todo', content: '核对证据', assigneeName: '张三', dueAt: '2026-12-05', caseName: 'Alpha案' }),
+      cases: [{ id: 'case-a', name: 'Alpha案' }]
+    };
+    await handleWechatCommand(raw, options);
+    Object.assign(mock.todos[0], divergence);
+    const replay = await handleWechatCommand(raw, options);
+    assert.match(replay.text, /冲突/);
+    assert.doesNotMatch(replay.text, /已记录|已派给/);
+    assert.equal(mock.creates.length, 1);
+  }
+});
+
+test('创建异常后的回查同样完整比较所有字段，分歧不能伪装成功', async () => {
+  for (const divergence of [
+    { content: '另一正文' },
+    { recordedByPersonKey: 'person-other' },
+    { assigneePersonKey: 'person-other' },
+    { dueAt: '2026-12-06' },
+    { caseId: 'case-other' },
+    { caseNameSnapshot: '另一案件' }
+  ]) {
+    const mock = mockGateway();
+    mock.gateway.createTeamTodo = (input) => {
+      mock.creates.push(input);
+      mock.todos.push({
+        id: 'todo-divergent', operationId: input.operationId, content: input.content,
+        recordedByPersonKey: input.recordedByPersonKey, assigneePersonKey: input.assigneePersonKey,
+        dueAt: input.dueAt, caseId: input.caseId, caseNameSnapshot: input.caseNameSnapshot, source: input.source,
+        ...divergence
+      });
+      throw new Error('模拟写后断线');
+    };
+    const raw = '/团队待办 回查分歧';
+    const result = await handleWechatCommand(raw, commandOptions(raw, mock.gateway, 6000));
+    assert.match(result.text, /冲突/);
+    assert.doesNotMatch(result.text, /已记录/);
+    assert.equal(mock.creates.length, 1);
+  }
+});
+
 test('重复消息返回原 todo，不再次调用创建', async () => {
   const mock = mockGateway();
   const raw = '/团队待办 重复消息只记一次';
@@ -333,7 +456,12 @@ test('写入抛错但回查找到原记录时确认成功，且不盲目重试�
       id: 'todo-persisted',
       operationId: input.operationId,
       content: input.content,
-      assigneePersonKey: input.assigneePersonKey
+      recordedByPersonKey: input.recordedByPersonKey,
+      assigneePersonKey: input.assigneePersonKey,
+      dueAt: input.dueAt,
+      caseId: input.caseId,
+      caseNameSnapshot: input.caseNameSnapshot,
+      source: input.source
     });
     throw new Error('连接中断');
   };
@@ -409,11 +537,21 @@ function inbound(text: string, messageId: number, from = 'wx-service'): IlinkMes
   };
 }
 
+function unidentifiedInbound(text: string, from: string): IlinkMessage {
+  return {
+    from_user_id: from,
+    message_type: 1,
+    context_token: 'ctx-without-id',
+    item_list: [{ type: 1, text_item: { text } }]
+  };
+}
+
 test('service 传递完整 sender/message 上下文，并记录发送人、todoId 和最近发送人', async () => {
   let seenOptions: Record<string, unknown> | undefined;
   const message = inbound('/团队待办 上下文', 2001);
   const outcome = await handleWechatIncomingMessage(message, fakeCredentials, {
     sendText: async () => undefined,
+    resolveWechatUser: () => ({ personKey: 'person-service', name: '测试成员' }),
     handleCommand: async (_raw, options) => {
       seenOptions = options as unknown as Record<string, unknown>;
       return { text: '已记录团队待办', todoId: 'todo-audit' };
@@ -439,6 +577,52 @@ test('service 传递完整 sender/message 上下文，并记录发送人、todoI
   assert.equal(status.recentResults[0]?.todoId, 'todo-audit');
 });
 
+test('service 入口独立拒绝未绑定消息，help 放行且其它文本不进入 command', async () => {
+  let commands = 0;
+  let resolutions = 0;
+  const sends: string[] = [];
+  const dependencies = {
+    sendText: async (params: { text: string }) => { sends.push(params.text); },
+    resolveWechatUser: () => { resolutions += 1; return null; },
+    handleCommand: async () => { commands += 1; return { text: 'help' }; }
+  };
+  for (const [index, raw] of ['/今日', '自然语言', '/归档 https://example.invalid/a', '/起草 某案'].entries()) {
+    const outcome = await handleWechatIncomingMessage(inbound(raw, 8100 + index, 'wx-service-unbound'), fakeCredentials, dependencies);
+    assert.match(outcome?.resultText || '', /绑定/);
+  }
+  assert.equal(commands, 0);
+  assert.equal(resolutions, 4);
+  assert.equal(sends.some((text) => text.includes('正在处理')), false, '未绑定自然语言不应先发送受理提示');
+  const help = await handleWechatIncomingMessage(inbound('/help', 8110, 'wx-service-unbound'), fakeCredentials, dependencies);
+  assert.equal(help?.resultText, 'help');
+  assert.equal(commands, 1);
+  assert.equal(resolutions, 4);
+});
+
+test('pendingArchive 按 fromUserId 隔离，确认一个发送人不清除另一个发送人的归档', async () => {
+  const initial = readState();
+  initial.pendingArchives = {};
+  writeState(initial);
+  const dependencies = {
+    sendText: async () => undefined,
+    resolveWechatUser: (fromUserId: string) => ({ personKey: `person-${fromUserId}`, name: '测试成员' }),
+    handleCommand: async (raw: string) => raw.startsWith('/归档')
+      ? { text: '待确认', pendingArchive: { fileName: `${raw.slice(-1)}.txt`, filePath: path.join(tmpRoot, `incoming-${raw.slice(-1)}.txt`), url: 'https://example.invalid/mock' } }
+      : { text: '不应绕过确认' }
+  };
+  await handleWechatIncomingMessage(inbound('/归档 A', 8201, 'wx-archive-a'), fakeCredentials, dependencies);
+  await handleWechatIncomingMessage(inbound('/归档 B', 8202, 'wx-archive-b'), fakeCredentials, dependencies);
+  assert.ok(readState().pendingArchives['wx-archive-a']);
+  assert.ok(readState().pendingArchives['wx-archive-b']);
+  const confirmed = await handleWechatIncomingMessage(inbound('确认', 8203, 'wx-archive-a'), fakeCredentials, dependencies);
+  assert.match(confirmed?.resultText || '', /已放入待归档区/);
+  assert.equal(readState().pendingArchives['wx-archive-a'], undefined);
+  assert.equal(readState().pendingArchives['wx-archive-b']?.fileName, 'B.txt');
+  const cleaned = readState();
+  cleaned.pendingArchives = {};
+  writeState(cleaned);
+});
+
 test('syncBuf 整批完成后推进；回执失败重放只补发，不重复执行命令', async () => {
   const initial = readState();
   initial.syncBuf = 'cursor-old';
@@ -451,6 +635,7 @@ test('syncBuf 整批完成后推进；回执失败重放只补发，不重复执
   let failSecond = true;
   const sends: string[] = [];
   const options = {
+    resolveWechatUser: () => ({ personKey: 'person-service', name: '测试成员' }),
     handleCommand: async (raw: string) => {
       executions.push(raw);
       return { text: `结果：${raw}` };
@@ -477,12 +662,88 @@ test('syncBuf 整批完成后推进；回执失败重放只补发，不重复执
   assert.equal(sends.length, sendCount, '已成功重放应直接跳过');
 });
 
+test('无 messageId/seq/clientId/time 的同文消息用批次游标和索引区分，重放 key 稳定', async () => {
+  fs.rmSync(path.join(tmpRoot, 'wechat-processed-messages.json'), { force: true });
+  const initial = readState();
+  initial.syncBuf = 'batch-cursor-old';
+  writeState(initial);
+  const batch = {
+    msgs: [unidentifiedInbound('/help 同文', 'wx-no-id'), unidentifiedInbound('/help 同文', 'wx-no-id')],
+    getUpdatesBuf: 'batch-cursor-new'
+  };
+  const executions: string[] = [];
+  let failSecond = true;
+  const options = {
+    resolveWechatUser: () => ({ personKey: 'person-no-id', name: '测试成员' }),
+    handleCommand: async (raw: string) => { executions.push(raw); return { text: `结果:${executions.length}` }; },
+    sendText: async (params: { text: string }) => {
+      if (failSecond && params.text === '结果:2') throw new Error('模拟第二条失败');
+    }
+  };
+  await assert.rejects(processWechatUpdateBatch(batch, fakeCredentials, options), /模拟第二条失败/);
+  assert.equal(executions.length, 2, '同文同发送人的两条消息不能合并成一个 key');
+  const pending = JSON.parse(fs.readFileSync(path.join(tmpRoot, 'wechat-processed-messages.json'), 'utf8')) as { results: Record<string, { key: string }>; batchJournals: Record<string, string[]> };
+  assert.equal(Object.keys(pending.results).length, 2);
+  assert.ok(Object.keys(pending.results).every((key) => /:batch:[a-f0-9]{64}:[01]$/.test(key)));
+  assert.equal(Object.keys(pending.batchJournals).length, 1);
+  failSecond = false;
+  await processWechatUpdateBatch(batch, fakeCredentials, options);
+  assert.equal(executions.length, 2, '重放不能因 key 不稳定重新执行');
+  assert.equal(readState().syncBuf, 'batch-cursor-new');
+});
+
+test('未提交 syncBuf 的批次 journal 不被后续 500 条缓存淘汰，重放只补发', async () => {
+  fs.rmSync(path.join(tmpRoot, 'wechat-processed-messages.json'), { force: true });
+  const initial = readState();
+  initial.syncBuf = 'protected-old';
+  writeState(initial);
+  const protectedBatch = {
+    msgs: [unidentifiedInbound('/help 保护一', 'wx-protected'), unidentifiedInbound('/help 保护二', 'wx-protected')],
+    getUpdatesBuf: 'protected-new'
+  };
+  const executions: string[] = [];
+  let failProtectedSecond = true;
+  const protectedOptions = {
+    resolveWechatUser: () => ({ personKey: 'person-protected', name: '测试成员' }),
+    handleCommand: async (raw: string) => { executions.push(raw); return { text: raw === '/help 保护二' ? 'protected-second-result' : 'protected-first-result' }; },
+    sendText: async (params: { text: string }) => {
+      if (failProtectedSecond && params.text === 'protected-second-result') throw new Error('保护批次回执失败');
+    }
+  };
+  await assert.rejects(processWechatUpdateBatch(protectedBatch, fakeCredentials, protectedOptions), /保护批次回执失败/);
+  const pending = JSON.parse(fs.readFileSync(path.join(tmpRoot, 'wechat-processed-messages.json'), 'utf8')) as { results: Record<string, unknown> };
+  const protectedKeys = Object.keys(pending.results);
+  assert.equal(protectedKeys.length, 2);
+
+  await processWechatUpdateBatch(
+    { msgs: Array.from({ length: 501 }, (_, index) => inbound('/help', 30000 + index, 'wx-filler')), getUpdatesBuf: 'filler-new' },
+    fakeCredentials,
+    {
+      resolveWechatUser: () => ({ personKey: 'person-filler', name: '测试成员' }),
+      handleCommand: async () => ({ text: 'ok' }),
+      sendText: async () => undefined
+    }
+  );
+  const afterEviction = JSON.parse(fs.readFileSync(path.join(tmpRoot, 'wechat-processed-messages.json'), 'utf8')) as { results: Record<string, unknown>; batchJournals: Record<string, string[]> };
+  for (const key of protectedKeys) assert.ok(afterEviction.results[key], 'journal 记录不得随普通缓存淘汰');
+  assert.equal(Object.keys(afterEviction.batchJournals).length, 1);
+
+  failProtectedSecond = false;
+  await processWechatUpdateBatch(protectedBatch, fakeCredentials, protectedOptions);
+  assert.equal(executions.length, 2, '已处理命令不得因缓存淘汰重新执行');
+  const completed = JSON.parse(fs.readFileSync(path.join(tmpRoot, 'wechat-processed-messages.json'), 'utf8')) as { batchJournals: Record<string, string[]>; processedMessageKeys: string[]; results: Record<string, unknown> };
+  assert.equal(Object.keys(completed.batchJournals).length, 0);
+  assert.equal(completed.processedMessageKeys.length, 500);
+  assert.equal(Object.keys(completed.results).length, 500);
+});
+
 test('processedMessageKeys 持久化且有界，淘汰最旧消息', async () => {
   const messages = Array.from({ length: 501 }, (_, index) => inbound('/help', 10000 + index, 'wx-bound'));
   await processWechatUpdateBatch(
     { msgs: messages, getUpdatesBuf: 'cursor-bounded' },
     fakeCredentials,
     {
+      resolveWechatUser: () => ({ personKey: 'person-bound', name: '测试成员' }),
       handleCommand: async () => ({ text: 'ok' }),
       sendText: async () => undefined
     }

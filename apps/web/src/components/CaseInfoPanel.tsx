@@ -316,7 +316,7 @@ export const CaseInfoPanel: React.FC<{
         <section className="rounded-lg border border-[#e3bac4] bg-[#fdf5f7] p-5 text-[13px] text-slate-700">
           <h2 className="text-sm font-semibold text-[#9f1e3a]">这不是案件？</h2>
           <p className="mt-2 text-xs leading-6 text-slate-600">
-            如果本目录只是某个案件里的参考资料或子文件夹，可以把本案件从平台移出。平台只会删除本案件的登记、材料索引、待办与日志，
+            如果本目录只是某个案件里的参考资料或子文件夹，可以把本案件从平台移出。平台会清理本案件的登记、材料索引和待办，保留历史工作日志，
             <b className="text-slate-800">不会删除、移动或改写电脑上的任何文件夹与文件</b>，并会记住该目录，以后扫描不再收回平台。
           </p>
           <button type="button" onClick={() => setDismissOpen(true)} className="mt-3 rounded-md border border-[#c98899] bg-white px-3 py-2 text-xs font-medium text-[#9f1e3a] cursor-pointer hover:bg-[#f7e8eb]">这不是案件，移出平台</button>
@@ -334,7 +334,7 @@ export const CaseInfoPanel: React.FC<{
               <p><span className="text-slate-400">平台内材料索引</span> · {documentCount} 份（随登记一并清理）</p>
             </div>
             <div className="mt-3 space-y-1 text-xs leading-6">
-              <p className="text-slate-700">将删除：平台登记、材料索引、待办/开庭节点、办案日志、办案会话、台账索引条目。</p>
+              <p className="text-slate-700">将清理案件登记、材料索引、待办和开庭节点、办案会话及台账索引。历史工作日志保留。</p>
               <p className="font-medium text-emerald-700">完全不动：电脑上的文件夹与其中所有文件（不删除、不移动、不写入标记）。</p>
               <p className="text-slate-500">移出后该目录进入「已排除目录」，以后扫描不会再收回平台；可在设置中恢复。</p>
             </div>

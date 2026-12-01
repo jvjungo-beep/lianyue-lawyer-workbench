@@ -4,17 +4,30 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import type { CaseProfile } from '@litigation/shared';
 import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
 
 const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-bridge-test-'));
 process.env.CASE_STORAGE_ROOT = storage;
 
 const { runtimeConfig } = await import('../config.js');
-const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
-const { closeDb, saveDocumentPages, upsertDocument } = await import('../db.js');
+const { closeAllCaseWatchers } = await import('../caseManager.js');
+const { closeDb, saveCaseRow, saveDocumentPages, upsertDocument, getDocument } = await import('../db.js');
 const { buildDirectConversationHistory, buildLegalPatchYaml, getDirectLegalTools, runAgentTurn } = await import('../dshBridge.js');
 
-const created = createNewCase({ caseName: '对话边界测试案件', caseNumber: '（2026）测002号' });
+function seedCase(id: string, caseName: string): { rootPath: string; profile: CaseProfile } {
+  const rootPath = path.join(storage, id);
+  fs.mkdirSync(rootPath, { recursive: true });
+  const profile: CaseProfile = {
+    caseId: id, caseName, caseNumber: '（2026）测002号', court: '', causeOfAction: '',
+    stage: '一审', ourPosition: 'plaintiff', ourParties: [], opponentParties: [], thirdParties: [],
+    templateKey: 'civil_first', autoArchiveThreshold: 0.8, updatedAt: new Date().toISOString()
+  };
+  saveCaseRow(profile, rootPath, true);
+  return { rootPath, profile };
+}
+
+const created = seedCase('case_dsh_bridge_fixture', '对话边界测试案件');
 const caseId = created.profile.caseId;
 
 after(async () => {
@@ -217,4 +230,114 @@ test('runAgentTurn rejects immediately when cloud models are disabled even on ds
     runtimeConfig.chatBaseUrl = snapshot.chatBaseUrl;
     runtimeConfig.chatApiKey = snapshot.chatApiKey;
   }
+});
+
+type MockDelta = { content?: string; tool_calls?: Array<Record<string, unknown>> };
+
+async function withMockDirectModel(
+  respond: (round: number) => MockDelta,
+  assertion: (context: { deltas: string[]; run: () => Promise<unknown> }) => Promise<void>
+): Promise<void> {
+  const state = { requests: 0 };
+  const model = http.createServer(async (req, res) => {
+    for await (const _chunk of req) { /* drain mock request */ }
+    state.requests += 1;
+    const delta = respond(state.requests);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.end(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\ndata: [DONE]\n\n`);
+  });
+  await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve));
+  const address = model.address();
+  assert.ok(address && typeof address === 'object');
+  const snapshot = { ...runtimeConfig };
+  const deltas: string[] = [];
+  try {
+    Object.assign(runtimeConfig, {
+      allowCloudModels: true,
+      agentEngine: 'direct',
+      chatProvider: 'openai-compatible',
+      chatBaseUrl: `http://127.0.0.1:${address.port}/v1`,
+      chatApiKey: '',
+      lawFirmApiKey: 'must-not-be-used',
+      chatModel: 'mock-direct'
+    });
+    const run = () => runAgentTurn({
+      caseId,
+      userMessage: '执行合成直连回归',
+      timeoutMs: 0,
+      idleTimeoutMs: 0,
+      heartbeatIntervalMs: 0,
+      callbacks: { onDelta: (text) => deltas.push(text) }
+    });
+    await assertion({ deltas, run });
+  } finally {
+    Object.assign(runtimeConfig, snapshot);
+    await new Promise<void>((resolve) => model.close(() => resolve()));
+  }
+}
+
+function mockListTreeCall(round: number): MockDelta {
+  return {
+    content: `中间说明${round}\n`,
+    tool_calls: [{ index: 0, id: `call_${round}`, type: 'function', function: { name: 'list_case_tree', arguments: '{}' } }]
+  };
+}
+
+test('direct 八轮工具耗尽必须失败，不返回可持久化的成功结果', async () => {
+  let liveRequests = 0;
+  await withMockDirectModel(
+    (round) => { liveRequests = round; return mockListTreeCall(round); },
+    async ({ run, deltas }) => {
+      await assert.rejects(run, /连续 8 轮仅请求工具调用/);
+      assert.equal(liveRequests, 8);
+      assert.equal(deltas.join(''), Array.from({ length: 8 }, (_, i) => `中间说明${i + 1}\n`).join(''));
+    }
+  );
+});
+
+test('direct 第八轮正常答案成功，且中间展示文本与最终持久化文本一致', async () => {
+  let liveRequests = 0;
+  await withMockDirectModel(
+    (round) => {
+      liveRequests = round;
+      return round === 8 ? { content: '第八轮最终答案' } : mockListTreeCall(round);
+    },
+    async ({ run, deltas }) => {
+      const result = await run() as { finalText: string };
+      assert.equal(liveRequests, 8);
+      const expected = `${Array.from({ length: 7 }, (_, i) => `中间说明${i + 1}\n`).join('')}第八轮最终答案`;
+      assert.equal(result.finalText, expected);
+      assert.equal(deltas.join(''), result.finalText);
+    }
+  );
+});
+
+test('direct 空最终答案立即失败', async () => {
+  await withMockDirectModel(
+    () => ({ content: '  \n' }),
+    async ({ run }) => assert.rejects(run, /空最终答案/)
+  );
+});
+
+test('direct classify/move 拒绝操作其他案件的 docId', async () => {
+  const other = seedCase('case_direct_other_fixture', '其他案件');
+  const now = new Date().toISOString();
+  upsertDocument({
+    id: 'doc_other_case', caseId: other.profile.caseId, folderPath: '原目录', fileName: '其他案.txt',
+    originalFileName: '其他案.txt', relPath: '原目录/其他案.txt', ext: '.txt', mimeType: 'text/plain',
+    sizeBytes: 1, sha256: 'other-case-only', pageCount: 1, parseStatus: 'ready', isArchived: false,
+    needsReview: false, createdAt: now, updatedAt: now
+  });
+  await withMockDirectModel(
+    (round) => round === 1 ? {
+      tool_calls: [{ index: 0, id: 'cross_case_move', type: 'function', function: {
+        name: 'classify_and_move_file', arguments: JSON.stringify({ docId: 'doc_other_case', targetFolderPath: '05_办案工作底稿' })
+      } }]
+    } : { content: '已拒绝跨案操作' },
+    async ({ run }) => {
+      const result = await run() as { toolTrace: Array<{ summary?: string }> };
+      assert.match(result.toolTrace[0]?.summary || '', /只能归档当前案件/);
+      assert.equal(getDocument('doc_other_case')?.folderPath, '原目录');
+    }
+  );
 });

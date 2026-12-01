@@ -33,9 +33,42 @@ const WORKFLOW_STATUSES = new Set<KinglexWorkflowStatus>(['pending', 'approved',
 const CASE_TYPE_LABELS = { civil: '民事', criminal: '刑事', retainer: '法律顾问', non_litigation: '非诉' } as const;
 const POSITION_LABELS = { plaintiff: '原告', defendant: '被告', third_party: '第三人', appellant: '上诉人', appellee: '被上诉人' } as const;
 
+/** 同一案件的所有本地生命周期写入统一串行，浏览器 official I/O 仍由 kinglexBrowser 自有串行队列保护。 */
+const caseFilingLocks = new Map<string, Promise<void>>();
+async function withCaseFilingLock<T>(caseId: string, action: () => Promise<T>): Promise<T> {
+  assertCaseId(caseId);
+  const previous = caseFilingLocks.get(caseId) || Promise.resolve();
+  const run = previous.catch(() => undefined).then(action);
+  const settled = run.then(() => undefined, () => undefined);
+  caseFilingLocks.set(caseId, settled);
+  try {
+    return await run;
+  } finally {
+    if (caseFilingLocks.get(caseId) === settled) caseFilingLocks.delete(caseId);
+  }
+}
+
+export interface FilingRunIdentity {
+  fingerprint: string;
+  runId: string;
+}
+
+export interface FilingRevisionLink {
+  run_id: string;
+  project_id?: string;
+  workflow_id?: string;
+  workflow_status?: string;
+}
+
+export type KinglexFilingSnapshot = KinglexFilingProgress & FilingRunIdentity & { revisionOf?: FilingRevisionLink | null };
+export type KinglexPrepareSnapshot = KinglexPrepareResult & { runId?: string };
+export type ObservedKinglexRecordRequest = KinglexRecordRequest & FilingRunIdentity;
+
 interface LedgerState {
   status: string;
   fingerprint: string;
+  run_id?: string;
+  revision_of?: FilingRevisionLink | null;
   issues: string[];
   next_step: KinglexFilingStep | null;
   in_flight: KinglexFilingStep | null;
@@ -99,32 +132,40 @@ function cents(value: unknown, label: string): number | null {
   return value as number;
 }
 
-type FilingPartyWithEvidence = FilingParty & { officialId?: string; matchEvidence?: string };
+type FilingPartyWithEvidence = FilingParty & { officialId?: string; matchSource?: string; matchEvidence?: string };
 
 function partyList(value: unknown): FilingPartyWithEvidence[] {
   if (!Array.isArray(value) || value.length > 100) throw new Error('当事人必须是长度适当的列表');
   return value.map((party) => {
     if (!party || typeof party !== 'object') throw new Error('当事人格式不正确');
-    const item = party as { name?: unknown; aliases?: unknown; officialId?: unknown; matchEvidence?: unknown };
+    const item = party as { name?: unknown; aliases?: unknown; officialId?: unknown; matchSource?: unknown; matchEvidence?: unknown };
     const name = text(item.name);
     const officialId = text(item.officialId);
+    const matchSource = text(item.matchSource);
     const matchEvidence = text(item.matchEvidence);
     if (!name || name.length > 500) throw new Error('当事人名称不能为空且不得超过 500 字');
-    if (officialId.length > 500 || matchEvidence.length > 2000) throw new Error('当事人官方编号或匹配依据长度不正确');
+    if (officialId.length > 500 || matchSource.length > 1000 || matchEvidence.length > 2000) throw new Error('当事人官方编号、真实来源或匹配依据长度不正确');
     return {
       name,
       aliases: Array.isArray(item.aliases) ? item.aliases.map(text).filter(Boolean).slice(0, 50) : [],
       officialId,
+      matchSource,
       matchEvidence
     };
   });
+}
+
+function verbatim(value: unknown, label: string): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') throw new Error(`${label}必须是文本`);
+  return value;
 }
 
 function feePlans(value: unknown): FilingFeePlan[] {
   if (!Array.isArray(value) || value.length > 100) throw new Error('应收款计划格式不正确');
   return value.map((plan) => ({
     category: text(plan?.category), name: text(plan?.name),
-    amountCents: cents(plan?.amountCents, '应收款金额'), expectedDate: optionalDate(plan?.expectedDate), condition: text(plan?.condition)
+    amountCents: cents(plan?.amountCents, '应收款金额'), expectedDate: optionalDate(plan?.expectedDate), condition: verbatim(plan?.condition, '收款条件')
   }));
 }
 
@@ -172,6 +213,17 @@ export function parseFilingDraft(raw: unknown): FilingDraft {
   if (riskPercent !== null && (typeof riskPercent !== 'number' || !Number.isFinite(riskPercent) || riskPercent <= 0 || riskPercent > 100)) throw new Error('风险比例不在允许范围内');
   const feeAmountCents = feeMode === 'fixed' ? cents(d.feeAmountCents, '固定收费金额') : null;
   const upfrontFeeCents = feeMode === 'risk' ? cents(d.upfrontFeeCents, '风险前期金额') : null;
+  if (feeAmountCents !== null && feeAmountCents <= 0) throw new Error('固定收费金额必须大于 0');
+  if (upfrontFeeCents !== null && upfrontFeeCents <= 0) throw new Error('风险前期金额必须大于 0');
+  const parsedPlans = feeMode === 'risk' ? [] : feePlans(d.feePlans).map((plan) => ({
+    ...plan,
+    amountCents: plan.amountCents ?? (feeMode === 'fixed' && paymentMethod === 'one_time' && (d.feePlans as unknown[]).length === 1 ? feeAmountCents : null)
+  }));
+  if (feeMode === 'fixed' && paymentMethod === 'installments') {
+    parsedPlans.forEach((plan, index) => {
+      if (plan.amountCents === null || plan.amountCents <= 0) throw new Error(`第 ${index + 1} 期金额必须明确且大于 0，空白不得回填合同总额`);
+    });
+  }
   const feeText = filingFeeText(feeMode as FilingDraft['feeMode'], feeAmountCents, upfrontFeeCents, riskPercent as number | null);
   const interestKind = publicInterestKind(flags.publicInterestKind, flags.publicInterest as boolean);
   return {
@@ -181,7 +233,7 @@ export function parseFilingDraft(raw: unknown): FilingDraft {
     subjectAmountCents: cents(d.subjectAmountCents, '标的额'), subjectAmountReason: text(d.subjectAmountReason),
     feeMode: feeMode as FilingDraft['feeMode'], feeAmountCents, upfrontFeeCents, riskPercent: riskPercent as number | null,
     feeTerms: feeText.feeTerms, paymentMethod: feeMode === 'risk' ? '' : paymentMethod as FilingDraft['paymentMethod'],
-    feePlans: feeMode === 'risk' ? [] : feePlans(d.feePlans),
+    feePlans: parsedPlans,
     planDifferenceReason: feeMode === 'risk' ? '' : text(d.planDifferenceReason),
     caseFlags: {
       foreign: flags.foreign as boolean,
@@ -204,11 +256,13 @@ function fromDraft(draft: FilingDraft, preparation: Record<string, unknown>): Re
   const parties = (list: FilingDraft['clients']) => list.map((party) => {
     const observed = party as FilingPartyWithEvidence;
     const officialId = text(observed.officialId);
+    const matchSource = text(observed.matchSource);
     const matchEvidence = text(observed.matchEvidence);
-    const hasOfficialReadback = Boolean(officialId && matchEvidence);
+    const hasOfficialReadback = Boolean(officialId && matchSource && matchEvidence);
     return {
       name: party.name,
       official_id: officialId,
+      match_source: matchSource,
       match_status: hasOfficialReadback && draft.clientMatch ? draft.clientMatch : '',
       reference: hasOfficialReadback ? matchEvidence : ''
     };
@@ -268,7 +322,8 @@ export function buildPreparation(caseId: string, request: KinglexPrepareRequest)
   const template = JSON.parse(fs.readFileSync(TEMPLATE_PATH, 'utf-8')) as Record<string, unknown>;
   const category = profile.businessCategory || 'civil';
   const lawyers = listLawyers();
-  const leadLawyer = lawyers.find((lawyer) => lawyer.isDefault) || lawyers[0];
+  const explicitLead = (profile.attorney || '').trim();
+  const leadLawyer = explicitLead ? { name: explicitLead } : lawyers.find((lawyer) => lawyer.isDefault) || lawyers[0];
   const preparation: Record<string, unknown> = {
     ...template, kind: 'case_filing', organization: '广东连越（深圳）律师事务所', applicant: profile.attorney || '',
     case_title: profile.caseName, case_type: CASE_TYPE_LABELS[category], matter: profile.causeOfAction,
@@ -313,7 +368,7 @@ function writeCurrentRun(caseId: string, runDir: string): void {
   fs.renameSync(tmp, pointer);
 }
 
-export async function latestFiling(caseId: string): Promise<KinglexFilingProgress | null> {
+export async function latestFiling(caseId: string): Promise<KinglexFilingSnapshot | null> {
   if (!getCaseRow(caseId)) throw new Error('案件不存在');
   const pointer = currentRunDir(caseId);
   if (!fs.existsSync(pointer)) return null;
@@ -322,7 +377,8 @@ export async function latestFiling(caseId: string): Promise<KinglexFilingProgres
   const state = await channelDisplay(runDir);
   const stored = await readLedgerState(runDir) as LedgerState & { request?: Record<string, unknown> };
   return {
-    caseId, status: state.status, fingerprint: state.fingerprint, nextStep: state.next_step,
+    caseId, status: state.status, fingerprint: state.fingerprint, runId: stored.run_id || state.run_id || '', revisionOf: stored.revision_of || state.revision_of || null,
+    nextStep: state.next_step,
     inFlight: state.in_flight, ids: stored.ids || {},
     workflowStatus: typeof state.workflow_status === 'string' ? state.workflow_status : null,
     finalFormChecked: state.final_form_checked, route: stored.route || state.route || null, notice: state.notice,
@@ -335,18 +391,26 @@ function gatesFromLedger(state: LedgerState): KinglexGateItem[] {
   return state.issues.map((issue, index) => ({ id: `issue_${index}`, label: issue, status: 'pending' }));
 }
 
-function assertPreparationReplaceable(latest: KinglexFilingProgress | null): void {
+function canCreateRevision(latest: KinglexFilingSnapshot | null): boolean {
+  return Boolean(latest && !latest.inFlight && ['returned', 'rejected', 'withdrawn'].includes(latest.workflowStatus || '')
+    && (latest.status === 'revision_available' || latest.status === 'verified'));
+}
+
+function assertPreparationReplaceable(latest: KinglexFilingSnapshot | null): void {
   if (latest?.inFlight) throw new Error('已有线上写入待回执核对，请先续办或回查，不能重新生成申请');
-  if (latest && (latest.ids.project || latest.ids.workflow || latest.route?.status === 'confirmed' || latest.finalFormChecked || latest.nextStep === 'verify' || latest.status === 'verified')) {
-    throw new Error('本案已有项目编号、流程编号、审批链或最终表单核对进度；禁止重新准备并重置项目编号、审批链或最终表单。如需修改，请保持原 state 不变并走人工核对流程');
+  if (canCreateRevision(latest)) return;
+  if (latest && (latest.ids.project || latest.ids.workflow || latest.route?.status === 'confirmed' || latest.finalFormChecked || latest.nextStep === 'verify' || ['verified', 'monitoring', 'revision_available'].includes(latest.status))) {
+    throw new Error('本案已有项目编号、流程编号、审批链或最终表单核对进度；禁止重新准备并重置线上进度。只有已退回、已拒绝或已撤回申请可在保留旧 run 的前提下新建关联修订');
   }
 }
 
-export async function prepareFiling(request: KinglexPrepareRequest): Promise<KinglexPrepareResult> {
+async function prepareFilingLocked(request: KinglexPrepareRequest): Promise<KinglexPrepareSnapshot> {
   const row = getCaseRow(request.caseId);
   if (!row) throw new Error('案件不存在');
   const latest = await latestFiling(request.caseId);
   assertPreparationReplaceable(latest);
+  const revision = canCreateRevision(latest);
+  const previousRunDir = revision ? await requireRunDir(request.caseId) : '';
   const preparation = buildPreparation(request.caseId, request);
   const root = kinglexStorageRoot();
   const caseRoot = path.join(root, 'runs', request.caseId);
@@ -358,7 +422,9 @@ export async function prepareFiling(request: KinglexPrepareRequest): Promise<Kin
   if (request.draft) {
     await fs.promises.writeFile(path.join(runDir, 'draft.json'), JSON.stringify(parseFilingDraft(request.draft), null, 2), { encoding: 'utf-8', mode: 0o600 });
   }
-  const result = await runChannel(['prepare', inputPath, runDir]);
+  const prepareArgs = ['prepare', inputPath, runDir];
+  if (previousRunDir) prepareArgs.push('--revision-of', previousRunDir);
+  const result = await runChannel(prepareArgs);
   if (result.code !== 0) {
     const detail = (result.stderr || result.stdout).slice(0, 400);
     return { ok: false, gates: [], message: `准备单预检失败：${detail}` };
@@ -373,68 +439,97 @@ export async function prepareFiling(request: KinglexPrepareRequest): Promise<Kin
   }
   writeCurrentRun(request.caseId, runDir);
   await fs.promises.unlink(inputPath);
-  return { ok: true, runDir, fingerprint: state.fingerprint, preparation, gates: gatesFromLedger(state) };
+  return { ok: true, runDir, fingerprint: state.fingerprint, runId: state.run_id, preparation, gates: gatesFromLedger(state) };
 }
 
-export async function approveFiling(caseId: string, fingerprint: string): Promise<KinglexFilingProgress> {
-  const runDir = await requireRunDir(caseId);
-  await runChecked(['approve', runDir, '--fingerprint', fingerprint], '批准');
-  return (await latestFiling(caseId))!;
+export async function prepareFiling(request: KinglexPrepareRequest): Promise<KinglexPrepareSnapshot> {
+  return withCaseFilingLock(request.caseId, () => prepareFilingLocked(request));
 }
 
-export async function confirmFinalForm(caseId: string, evidence: string): Promise<KinglexFilingProgress> {
+export async function approveFiling(caseId: string, fingerprint: string): Promise<KinglexFilingSnapshot> {
+  return withCaseFilingLock(caseId, async () => {
+    const runDir = await requireRunDir(caseId);
+    await runChecked(['approve', runDir, '--fingerprint', fingerprint], '批准');
+    return (await latestFiling(caseId))!;
+  });
+}
+
+export async function confirmFinalForm(caseId: string, evidence: string): Promise<KinglexFilingSnapshot> {
   if (!evidence.trim()) throw new Error('必须提供真实表单核验依据');
-  const runDir = await requireRunDir(caseId);
-  await runChecked(['confirm-final-form', runDir, '--source', 'product_ui', '--evidence', evidence.slice(0, 500), '--fingerprint', await currentFingerprint(runDir)], '最终表单核验');
-  return (await latestFiling(caseId))!;
+  return withCaseFilingLock(caseId, async () => {
+    const runDir = await requireRunDir(caseId);
+    await runChecked(['confirm-final-form', runDir, '--source', 'product_ui', '--evidence', evidence.slice(0, 2000), '--fingerprint', await currentFingerprint(runDir)], '最终表单核验');
+    return (await latestFiling(caseId))!;
+  });
 }
 
-export async function confirmRoute(caseId: string, summary: string, observedApprover?: FilingApprover): Promise<KinglexFilingProgress> {
+export async function confirmRoute(caseId: string, summary: string, observedApprover?: FilingApprover): Promise<KinglexFilingSnapshot> {
   if (!summary.trim()) throw new Error('必须从真实页面回读审批链摘要');
-  const current = await latestFiling(caseId);
-  const expected = current?.draft?.approver;
-  if (!expected) throw new Error('缺少结构化默认审批人，请重新生成准备单');
-  const actual = observedApprover ? {
-    name: text(observedApprover.name), role: text(observedApprover.role), empId: text(observedApprover.empId)
-  } : null;
-  if (!actual?.empId || actual.name !== expected.name || actual.role !== expected.role) {
-    throw new Error(`必须在真实页面按“${expected.name} + ${expected.role}”唯一选择并回读 empId，不能手输审批链替代`);
+  return withCaseFilingLock(caseId, async () => {
+    const current = await latestFiling(caseId);
+    const expected = current?.draft?.approver;
+    if (!expected) throw new Error('缺少结构化默认审批人，请重新生成准备单');
+    const actual = observedApprover ? {
+      name: text(observedApprover.name), role: text(observedApprover.role), empId: text(observedApprover.empId)
+    } : null;
+    if (!actual?.empId || actual.name !== expected.name || actual.role !== expected.role) {
+      throw new Error(`必须在真实页面按“${expected.name} + ${expected.role}”唯一选择并回读 empId，不能手输审批链替代`);
+    }
+    const runDir = await requireRunDir(caseId);
+    await runChecked([
+      'confirm-route', runDir, '--source', 'product_ui', '--summary', summary.slice(0, 2000),
+      '--fingerprint', await currentFingerprint(runDir), '--approver-name', actual.name,
+      '--approver-role', actual.role, '--approver-emp-id', actual.empId
+    ], '审批链');
+    return (await latestFiling(caseId))!;
+  });
+}
+
+function assertObservedIdentity(current: KinglexFilingSnapshot | null, identity: FilingRunIdentity): asserts current is KinglexFilingSnapshot {
+  if (!current || !identity?.fingerprint || !identity.runId || current.fingerprint !== identity.fingerprint || current.runId !== identity.runId) {
+    throw new Error('刚观察的 fingerprint/runId 与当前台账不一致，已停止；请重新打开当前真实表单核对');
   }
-  const runDir = await requireRunDir(caseId);
-  await runChecked([
-    'confirm-route', runDir, '--source', 'product_ui', '--summary', summary.slice(0, 500),
-    '--fingerprint', await currentFingerprint(runDir), '--approver-name', actual.name,
-    '--approver-role', actual.role, '--approver-emp-id', actual.empId
-  ], '审批链');
-  return (await latestFiling(caseId))!;
 }
 
-export async function beginStep(caseId: string, step: KinglexFilingStep): Promise<KinglexFilingProgress> {
+export async function beginStep(caseId: string, step: KinglexFilingStep, identity: FilingRunIdentity): Promise<KinglexFilingSnapshot> {
   if (step === 'verify') throw new Error('独立回查不需要开始写入');
-  const runDir = await requireRunDir(caseId);
-  await runChecked(['begin', runDir, '--step', step], '开始步骤');
-  return (await latestFiling(caseId))!;
+  return withCaseFilingLock(caseId, async () => {
+    assertObservedIdentity(await latestFiling(caseId), identity);
+    const runDir = await requireRunDir(caseId);
+    await runChecked(['begin', runDir, '--step', step, '--fingerprint', identity.fingerprint, '--run-id', identity.runId], '开始步骤');
+    return (await latestFiling(caseId))!;
+  });
 }
 
-export async function reconcileAbsent(caseId: string, evidence: string): Promise<KinglexFilingProgress> {
+export async function reconcileAbsent(caseId: string, evidence: string): Promise<KinglexFilingSnapshot> {
   if (!evidence.trim()) throw new Error('必须提供线上明确未执行的证明');
-  const runDir = await requireRunDir(caseId);
-  const fingerprint = await currentFingerprint(runDir);
-  await runChecked(['reconcile-absent', runDir, '--source', 'product_ui', '--evidence', evidence.trim().slice(0, 500), '--fingerprint', fingerprint], '未执行回查');
-  return (await latestFiling(caseId))!;
+  return withCaseFilingLock(caseId, async () => {
+    const runDir = await requireRunDir(caseId);
+    const fingerprint = await currentFingerprint(runDir);
+    await runChecked(['reconcile-absent', runDir, '--source', 'product_ui', '--evidence', evidence.trim().slice(0, 500), '--fingerprint', fingerprint], '未执行回查');
+    return (await latestFiling(caseId))!;
+  });
 }
 
-export async function recordStep(request: KinglexRecordRequest): Promise<KinglexFilingProgress> {
+export async function recordStep(request: ObservedKinglexRecordRequest): Promise<KinglexFilingSnapshot> {
   if (!request.id.trim() || !request.evidence?.trim()) throw new Error('必须填写线上真实编号与回执/核对依据');
   if (request.step === 'save_case' && request.status !== 'saved') throw new Error('保存项目状态应为 saved');
   if (request.step !== 'save_case' && !WORKFLOW_STATUSES.has(request.status as KinglexWorkflowStatus)) throw new Error('请选择金助理显示的明确流程状态');
-  const runDir = await requireRunDir(request.caseId);
-  const args = ['record', runDir, '--step', request.step, '--source', 'product_ui', '--id', request.id.trim(), '--status', request.status, '--evidence', request.evidence.trim().slice(0, 500)];
-  const current = await latestFiling(request.caseId);
-  const relatedId = request.step === 'save_case' ? request.relatedId || '' : request.relatedId || current?.ids.project || '';
-  args.push('--related-id', relatedId);
-  await runChecked(args, '回执登记');
-  return (await latestFiling(request.caseId))!;
+  return withCaseFilingLock(request.caseId, async () => {
+    const current = await latestFiling(request.caseId);
+    assertObservedIdentity(current, request);
+    const recordId = request.id.trim();
+    const relatedId = request.step === 'save_case' ? (request.relatedId || recordId).trim() : (request.relatedId || current.ids.project || '').trim();
+    if (request.step === 'save_case' && relatedId !== recordId) throw new Error('save_case 的 relatedId 必须与项目 recordId 完全一致');
+    const runDir = await requireRunDir(request.caseId);
+    const args = [
+      'record', runDir, '--step', request.step, '--source', 'product_ui', '--id', recordId,
+      '--status', request.status, '--evidence', request.evidence!.trim().slice(0, 500),
+      '--fingerprint', request.fingerprint, '--run-id', request.runId, '--related-id', relatedId
+    ];
+    await runChecked(args, '回执登记');
+    return (await latestFiling(request.caseId))!;
+  });
 }
 
 async function currentFingerprint(runDir: string): Promise<string> {

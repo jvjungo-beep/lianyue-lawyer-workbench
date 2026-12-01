@@ -67,3 +67,31 @@ test('关闭自动检查后不会启动新的检查', () => {
   assert.equal(status.nextCheckAt, null);
   assert.throws(() => scanner.checkIncrementalScan(classifier), /开启自动检查/);
 });
+
+test('模型响应漏项时写入 lastError 且不推进本批基线，修复响应后仍能发现同一目录', async () => {
+  const isolatedRoot = path.join(root, 'strict-watched');
+  fs.mkdirSync(path.join(isolatedRoot, '既有案'), { recursive: true });
+  fs.writeFileSync(path.join(isolatedRoot, '既有案', '材料.txt'), '虚构材料');
+  scanner.updateIncrementalScanConfig({ enabled: true, roots: [isolatedRoot], intervalMinutes: 1, maxDepth: 2, maxDirsPerRun: 10 });
+  scanner.checkIncrementalScan(classifier);
+  await waitUntilIdle();
+  const stateFile = path.join(storageRoot, '.incremental-case-scan.json');
+  const before = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
+  const added = path.join(isolatedRoot, '漏项新案');
+  fs.mkdirSync(added);
+  fs.writeFileSync(path.join(added, '起诉状.txt'), '虚构起诉状');
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  scanner.checkIncrementalScan(async () => []);
+  await waitUntilIdle();
+  assert.match(scanner.getIncrementalScanStatus().lastError || '', /完整唯一覆盖|relPath/);
+  const failed = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
+  assert.equal(failed.snapshots[added], before.snapshots[added]);
+  assert.equal(scanner.listIncrementalScanCandidates().items.some(item => path.resolve(item.absPath) === path.resolve(added)), false);
+
+  scanner.checkIncrementalScan(classifier);
+  await waitUntilIdle();
+  assert.equal(scanner.getIncrementalScanStatus().lastError, null);
+  assert.equal(scanner.listIncrementalScanCandidates().items.some(item => fs.realpathSync(item.absPath) === fs.realpathSync(added)), true);
+  scanner.updateIncrementalScanConfig({ enabled: false });
+});

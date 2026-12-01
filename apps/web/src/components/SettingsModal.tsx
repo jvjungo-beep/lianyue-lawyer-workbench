@@ -109,8 +109,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     }
   };
 
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const save = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     setSaving(true);
     try {
       const updated = await api.updateSettings({
@@ -189,7 +189,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
 
   return (
     <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
-      <form onSubmit={save} className="w-full max-w-4xl h-[82vh] rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col">
+      <div className="w-full max-w-4xl h-[82vh] rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col">
         <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between shrink-0">
           <div><h3 className="text-sm font-semibold text-slate-900">工作台设置</h3><p className="text-[11px] text-slate-500 mt-0.5">模型与隐私作为设置页的独立二级菜单</p></div>
           <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"><X className="w-4 h-4" /></button>
@@ -412,9 +412,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
         </div>
         <div className="px-4 py-3 bg-stone-50 border-t border-slate-100 flex justify-end gap-2 shrink-0">
           <button type="button" onClick={onClose} className="px-4 py-1.5 rounded border border-slate-200 bg-white cursor-pointer">关闭</button>
-          <button type="submit" disabled={saving} className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-50">{saving ? '保存中…' : '保存设置'}</button>
+          <button type="button" onClick={() => void save()} disabled={saving} className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-50">{saving ? '保存中…' : '保存设置'}</button>
         </div>
-      </form>
+      </div>
     </div>
   );
 };

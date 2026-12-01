@@ -117,3 +117,17 @@ test('空日志不生成客户文件', async () => {
   await assert.rejects(exportCaseWorkLogs({ caseId: 'case-a', caseName: '虚构买卖合同纠纷', rootPath }), /本案暂无工作日志/);
   assert.equal(fs.existsSync(path.join(rootPath, WORK_LOG_EXPORT_FOLDER)), false);
 });
+
+test('导出登记失败时清理已写 Word 与时间轴，不留下无台账副本', async () => {
+  const rootPath = seedCase();
+  addLog('orphan-cleanup', '2026-11-30', '虚构导出清理日志');
+  // 模拟导出与案件移出并发：文件可以写入，但 documents 外键登记必然失败。
+  getDb().prepare('DELETE FROM cases WHERE id=?').run('case-a');
+  await assert.rejects(exportCaseWorkLogs({
+    caseId: 'case-a', caseName: '虚构买卖合同纠纷', rootPath,
+    timelineRenderer: async ({ outputPath }) => { fs.writeFileSync(outputPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9])); }
+  }));
+  const exportDir = path.join(rootPath, WORK_LOG_EXPORT_FOLDER);
+  assert.equal(fs.existsSync(exportDir) ? fs.readdirSync(exportDir).length : 0, 0);
+  assert.equal(getDb().prepare('SELECT COUNT(*) AS n FROM documents WHERE case_id=?').get('case-a')?.n, 0);
+});

@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { CaseProfile } from '@litigation/shared';
 
 const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-run-registry-'));
 process.env.CASE_STORAGE_ROOT = storage;
 
-const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
-const { closeDb } = await import('../db.js');
+const { closeAllCaseWatchers } = await import('../caseManager.js');
+const { closeDb, saveCaseRow } = await import('../db.js');
 const {
   cancelAgentRun,
   closeAllAgentRuns,
@@ -26,7 +27,17 @@ const {
   reconcileInterruptedTaskRuns
 } = await import('../workflowService.js');
 
-const created = createNewCase({ caseName: '运行注册表对账测试案件' });
+const created = (() => {
+  const rootPath = path.join(storage, 'case_agent_registry_fixture');
+  fs.mkdirSync(rootPath, { recursive: true });
+  const profile: CaseProfile = {
+    caseId: 'case_agent_registry_fixture', caseName: '运行注册表对账测试案件', caseNumber: '', court: '',
+    causeOfAction: '', stage: '一审', ourPosition: 'plaintiff', ourParties: [], opponentParties: [],
+    thirdParties: [], templateKey: 'civil_first', autoArchiveThreshold: 0.8, updatedAt: new Date().toISOString()
+  };
+  saveCaseRow(profile, rootPath, true);
+  return { rootPath, profile };
+})();
 const caseId = created.profile.caseId;
 
 after(async () => {

@@ -9,7 +9,16 @@ import type {
   IncrementalScanStatus,
   SkillInfo
 } from '@litigation/shared';
-import { api, type LedgerStatus } from './api';
+import {
+  api,
+  CaseActivationEpoch,
+  CHAT_CANCEL_CONFIRMED,
+  CHAT_CANCEL_REQUEST_FAILED,
+  CHAT_CASE_ACTIVATION_ABORT,
+  selectCurrentCaseDocument,
+  type CaseActivationToken,
+  type LedgerStatus
+} from './api';
 import { LedgerOnboarding } from './components/LedgerOnboarding';
 import { TopBar } from './components/TopBar';
 import { FolderTree } from './components/FolderTree';
@@ -88,7 +97,8 @@ export const App: React.FC = () => {
   const [streamingStartedAt, setStreamingStartedAt] = useState<number | null>(null);
   const chatRequestRef = useRef(0);
   const chatAbortRef = useRef<AbortController | null>(null);
-  const reviewRequestRef = useRef(0);
+  const activationRef = useRef(new CaseActivationEpoch());
+  const reviewActionRef = useRef(0);
   const reviewCompletedRef = useRef<string | null>(null);
   const [reviewSelectedPaths, setReviewSelectedPaths] = useState<string[]>([]);
   const [reviewOperation, setReviewOperation] = useState<CriminalReviewOperationView>({ status: 'idle' });
@@ -133,64 +143,100 @@ export const App: React.FC = () => {
     return res.cases;
   }, []);
 
+  const caseRequest = useCallback((caseId: string) => {
+    const token = activationRef.current.current();
+    if (!token || token.caseId !== caseId) return null;
+    return { token, isCurrent: () => activationRef.current.isCurrent(token) };
+  }, []);
+
+  const activateCurrentCase = useCallback((caseId: string): CaseActivationToken => {
+    const token = activationRef.current.activate(caseId);
+    chatRequestRef.current += 1;
+    chatAbortRef.current?.abort(CHAT_CASE_ACTIVATION_ABORT);
+    chatAbortRef.current = null;
+    reviewActionRef.current += 1;
+    reviewCompletedRef.current = null;
+    setCurrentCaseId(caseId);
+    setCurrentProfile(null);
+    setCurrentRootPath('');
+    setDocuments([]);
+    setMessages([]);
+    setSelectedDocId(null);
+    setShowPreview(false);
+    setModifiedDocId(null);
+    setReviewSelectedPaths([]);
+    setReviewOperation({ status: 'idle' });
+    setStreamingError(null);
+    setStreamingText('');
+    setStreamingStatus('');
+    setStreamingTools([]);
+    setStreamingCaseId(null);
+    setIsStreaming(false);
+    setActiveTaskId(null);
+    setUploading(false);
+    setUploadStatusText('');
+    externalRefsRef.current = [];
+    setExternalRefs([]);
+    return token;
+  }, []);
+
   const loadCaseDetail = useCallback(
     async (
       caseId: string,
       options?: { deadlineId?: string; focusDocId?: string; focusInbox?: boolean; tab?: CaseWorkspaceTab }
     ) => {
-      const reviewRequestId = ++reviewRequestRef.current;
-      reviewCompletedRef.current = null;
-      const [detail, chat] = await Promise.all([api.getCase(caseId), api.listMessages(caseId)]);
-      setDeadlineCommandRequest(undefined);
-      externalRefsRef.current = [];
-      setExternalRefs([]);
-      setReviewSelectedPaths([]);
-      setReviewOperation({ status: 'idle' });
-      setStreamingError(null);
-      setFocusDeadlineId(options?.deadlineId);
-      setCurrentCaseId(caseId);
-      setCurrentProfile(detail.profile);
-      setCurrentRootPath(detail.rootPath);
-      setDocuments(detail.documents);
-      setMessages(chat.messages);
-      setModifiedDocId(null);
-      setViewMode('case');
-      setCaseTab(options?.tab || DEFAULT_CASE_TAB);
-      const inboxDoc = options?.focusInbox
-        ? detail.documents.find((doc) => doc.folderPath.startsWith('06_') || doc.needsReview)
-        : undefined;
-      if (inboxDoc) {
-        setSelectedDocId(inboxDoc.id);
-      } else if (options?.focusDocId && detail.documents.some((d) => d.id === options.focusDocId)) {
-        setSelectedDocId(options.focusDocId);
-      } else {
-        setSelectedDocId((prev) =>
-          detail.documents.some((d) => d.id === prev) ? prev : detail.documents[0]?.id || null
-        );
-      }
-      setPreviewPage(1);
-      setShowPreview(Boolean(inboxDoc || (options?.focusDocId && detail.documents.some((doc) => doc.id === options.focusDocId))));
-      if (detail.profile.businessCategory === 'criminal') {
-        void api.getCriminalReviewStatus(caseId).then((result) => {
-          if (reviewRequestRef.current !== reviewRequestId) return;
-          const run = result.run;
-          if (!run) return;
-          setReviewSelectedPaths(run.scopeSnapshot.sourceRelativePaths);
-          setReviewOperation({
-            status: run.status,
-            runId: run.runId,
-            run,
-            progress: run.progress,
-            message: run.progress.action,
-            error: run.error
+      const token = activateCurrentCase(caseId);
+      const reviewAction = reviewActionRef.current;
+      const isCurrent = () => activationRef.current.isCurrent(token);
+      try {
+        const [detail, chat] = await Promise.all([api.getCase(caseId), api.listMessages(caseId)]);
+        if (!isCurrent()) return;
+        if (detail.profile.caseId !== caseId) throw new Error('案件详情响应与当前案件不一致');
+        const caseDocuments = detail.documents.filter((doc) => doc.caseId === caseId);
+        setDeadlineCommandRequest(undefined);
+        setFocusDeadlineId(options?.deadlineId);
+        setCurrentProfile(detail.profile);
+        setCurrentRootPath(detail.rootPath);
+        setDocuments(caseDocuments);
+        setMessages(chat.messages.filter((message) => message.caseId === caseId));
+        setViewMode('case');
+        setCaseTab(options?.tab || DEFAULT_CASE_TAB);
+        const inboxDoc = options?.focusInbox
+          ? caseDocuments.find((doc) => doc.folderPath.startsWith('06_') || doc.needsReview)
+          : undefined;
+        if (inboxDoc) {
+          setSelectedDocId(inboxDoc.id);
+        } else if (options?.focusDocId && caseDocuments.some((doc) => doc.id === options.focusDocId)) {
+          setSelectedDocId(options.focusDocId);
+        } else {
+          setSelectedDocId(caseDocuments[0]?.id || null);
+        }
+        setPreviewPage(1);
+        setShowPreview(Boolean(inboxDoc || (options?.focusDocId && caseDocuments.some((doc) => doc.id === options.focusDocId))));
+        if (detail.profile.businessCategory === 'criminal') {
+          void api.getCriminalReviewStatus(caseId).then((result) => {
+            if (!isCurrent() || reviewActionRef.current !== reviewAction) return;
+            const run = result.run;
+            if (!run) return;
+            setReviewSelectedPaths(run.scopeSnapshot.sourceRelativePaths);
+            setReviewOperation({
+              status: run.status,
+              runId: run.runId,
+              run,
+              progress: run.progress,
+              message: run.progress.action,
+              error: run.error
+            });
+          }).catch((error) => {
+            if (!isCurrent() || reviewActionRef.current !== reviewAction) return;
+            setReviewOperation({ status: 'failed', error: error instanceof Error ? error.message : String(error) });
           });
-        }).catch((error) => {
-          if (reviewRequestRef.current !== reviewRequestId) return;
-          setReviewOperation({ status: 'failed', error: error instanceof Error ? error.message : String(error) });
-        });
+        }
+      } catch (error) {
+        if (isCurrent()) notify(`案件加载失败：${error instanceof Error ? error.message : String(error)}`);
       }
     },
-    []
+    [activateCurrentCase, notify]
   );
 
   // Initial load: land on Overview page (so user sees all cases & global intake immediately)
@@ -221,8 +267,13 @@ export const App: React.FC = () => {
   // Subscribe to real-time SSE events for the active case
   useEffect(() => {
     if (!currentCaseId || viewMode !== 'case') return;
-    const es = new EventSource(`/api/cases/${encodeURIComponent(currentCaseId)}/events`);
+    const caseId = currentCaseId;
+    const token = activationRef.current.current();
+    if (!token || token.caseId !== caseId) return;
+    const isCurrent = () => activationRef.current.isCurrent(token);
+    const es = new EventSource(`/api/cases/${encodeURIComponent(caseId)}/events`);
     es.addEventListener('case_update', (ev) => {
+      if (!isCurrent()) return;
       try {
         const data = JSON.parse((ev as MessageEvent).data) as {
           type: string;
@@ -236,7 +287,9 @@ export const App: React.FC = () => {
           setModifiedDocId(data.docId);
           notify(`检测到本地外部修改：${data.fileName}`);
         } else if (['doc_moved', 'doc_deleted', 'doc_created', 'batch_uploaded'].includes(data.type)) {
-          api.listDocuments(currentCaseId).then((r) => setDocuments(r.documents)).catch(() => {});
+          api.listDocuments(caseId).then((r) => {
+            if (isCurrent()) setDocuments(r.documents.filter((doc) => doc.caseId === caseId));
+          }).catch(() => {});
           refreshCasesList().catch(() => {});
         }
       } catch {
@@ -247,8 +300,8 @@ export const App: React.FC = () => {
   }, [currentCaseId, viewMode, refreshCasesList, notify]);
 
   const selectedDoc = useMemo(
-    () => documents.find((d) => d.id === selectedDocId) || null,
-    [documents, selectedDocId]
+    () => selectCurrentCaseDocument(documents, selectedDocId, currentCaseId),
+    [documents, selectedDocId, currentCaseId]
   );
 
   const handleUploadFiles = async (
@@ -256,6 +309,10 @@ export const App: React.FC = () => {
     opts: { autoApply: boolean; forceMineru: boolean; targetFolderPath?: string }
   ) => {
     if (!currentCaseId) return;
+    const request = caseRequest(currentCaseId);
+    if (!request) return;
+    const caseId = currentCaseId;
+    const isCurrent = request.isCurrent;
     setUploading(true);
     setUploadStatusText(
       opts.targetFolderPath
@@ -263,14 +320,15 @@ export const App: React.FC = () => {
         : `正在接入 ${files.length} 份材料并进行解析与归档...`
     );
     try {
-      const res = await api.uploadFiles(currentCaseId, files, opts);
+      const res = await api.uploadFiles(caseId, files, opts);
       const [docsRes, msgRes] = await Promise.all([
-        api.listDocuments(currentCaseId),
-        api.listMessages(currentCaseId),
+        api.listDocuments(caseId),
+        api.listMessages(caseId),
         refreshCasesList()
       ]);
-      setDocuments(docsRes.documents);
-      setMessages(msgRes.messages);
+      if (!isCurrent()) return;
+      setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
+      setMessages(msgRes.messages.filter((message) => message.caseId === caseId));
       if (res.proposals[0]?.docId) {
         setSelectedDocId(res.proposals[0].docId);
         setPreviewPage(1);
@@ -282,10 +340,12 @@ export const App: React.FC = () => {
           : `完成 ${res.proposals.length} 份材料解析与归档`
       );
     } catch (err) {
-      notify(`上传解析失败：${err instanceof Error ? err.message : String(err)}`);
+      if (isCurrent()) notify(`上传解析失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      setUploading(false);
-      setUploadStatusText('');
+      if (isCurrent()) {
+        setUploading(false);
+        setUploadStatusText('');
+      }
     }
   };
 
@@ -296,40 +356,50 @@ export const App: React.FC = () => {
     newFileName: string
   ) => {
     if (!currentCaseId) return;
+    const request = caseRequest(currentCaseId);
+    if (!request) return;
+    const caseId = currentCaseId;
+    const isCurrent = request.isCurrent;
     try {
-      await api.confirmArchiveProposal(currentCaseId, {
+      await api.confirmArchiveProposal(caseId, {
         messageId,
         docId,
         targetFolderPath,
         newFileName
       });
       const [docsRes, msgRes] = await Promise.all([
-        api.listDocuments(currentCaseId),
-        api.listMessages(currentCaseId),
+        api.listDocuments(caseId),
+        api.listMessages(caseId),
         refreshCasesList()
       ]);
-      setDocuments(docsRes.documents);
-      setMessages(msgRes.messages);
+      if (!isCurrent()) return;
+      setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
+      setMessages(msgRes.messages.filter((message) => message.caseId === caseId));
       notify('已归档并同步写入本地案件目录');
     } catch (err) {
-      notify(`归档确认失败：${err instanceof Error ? err.message : String(err)}`);
+      if (isCurrent()) notify(`归档确认失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
   const handleRevertBatch = async (batchId: string, messageId: string) => {
     if (!currentCaseId) return;
+    const request = caseRequest(currentCaseId);
+    if (!request) return;
+    const caseId = currentCaseId;
+    const isCurrent = request.isCurrent;
     try {
-      const res = await api.revertArchiveBatch(currentCaseId, batchId, messageId);
+      const res = await api.revertArchiveBatch(caseId, batchId, messageId);
       const [docsRes, msgRes] = await Promise.all([
-        api.listDocuments(currentCaseId),
-        api.listMessages(currentCaseId),
+        api.listDocuments(caseId),
+        api.listMessages(caseId),
         refreshCasesList()
       ]);
-      setDocuments(docsRes.documents);
-      setMessages(msgRes.messages);
+      if (!isCurrent()) return;
+      setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
+      setMessages(msgRes.messages.filter((message) => message.caseId === caseId));
       notify(`已撤销 ${res.revertedCount} 份材料的自动归档并退回待确认收件箱`);
     } catch (err) {
-      notify(`撤销失败：${err instanceof Error ? err.message : String(err)}`);
+      if (isCurrent()) notify(`撤销失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -337,44 +407,53 @@ export const App: React.FC = () => {
   // trash, drop the ledger rows and mark the confirmation card as removed.
   const handleRemoveIngestedDocuments = async (docIds: string[], messageId: string) => {
     if (!currentCaseId || docIds.length === 0) return;
+    const request = caseRequest(currentCaseId);
+    if (!request) return;
+    const caseId = currentCaseId;
+    const isCurrent = request.isCurrent;
     try {
-      await api.dismissIngestedDocuments(currentCaseId, { docIds, messageId });
+      await api.dismissIngestedDocuments(caseId, { docIds, messageId });
       const [docsRes, msgRes] = await Promise.all([
-        api.listDocuments(currentCaseId),
-        api.listMessages(currentCaseId),
+        api.listDocuments(caseId),
+        api.listMessages(caseId),
         refreshCasesList()
       ]);
-      setDocuments(docsRes.documents);
-      setMessages(msgRes.messages);
+      if (!isCurrent()) return;
+      setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
+      setMessages(msgRes.messages.filter((message) => message.caseId === caseId));
       if (selectedDocId && docIds.includes(selectedDocId)) {
         setSelectedDocId(null);
         setShowPreview(false);
       }
       notify(`已撤销 ${docIds.length} 份材料的收录，文件已移入本机回收站（可恢复）`);
     } catch (err) {
-      notify(`撤销收录失败：${err instanceof Error ? err.message : String(err)}`);
+      if (isCurrent()) notify(`撤销收录失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
   const handleSendChat = async (text: string, referencedDocIds: string[], skillOverride?: string) => {
     if (!currentCaseId) return;
+    const activation = caseRequest(currentCaseId);
+    if (!activation) return;
     const caseId = currentCaseId;
     const externalReferences = formatExternalRefs(externalRefsRef.current);
     setExternalRefsSynced([]);
       if (referencedDocIds.length && /(?:生成|导出|编制|制作|整理).*证据(?:目录|清单)/.test(text) && !/审查|核对|分析/.test(text)) {
         try {
           const result = await api.generateEvidenceList(caseId, referencedDocIds);
-          setDocuments((await api.listDocuments(caseId)).documents);
+          const docs = await api.listDocuments(caseId);
+          if (!activation.isCurrent()) return;
+          setDocuments(docs.documents.filter((doc) => doc.caseId === caseId));
           handleJumpCitation(result.document.id, 1);
           notify('已用所选材料生成证据目录并在右侧预览打开');
-        } catch (err) { notify(String(err)); }
+        } catch (err) { if (activation.isCurrent()) notify(String(err)); }
         return;
       }
     const effectiveSkillId = skillOverride || activeSkillId;
     const requestId = ++chatRequestRef.current;
     const controller = new AbortController();
     chatAbortRef.current = controller;
-    const isCurrentRequest = () => chatRequestRef.current === requestId;
+    const isCurrentRequest = () => chatRequestRef.current === requestId && activation.isCurrent();
     const optimisticUser: ChatMessageRecord = {
       id: `tmp_${Date.now()}`,
       caseId,
@@ -420,8 +499,8 @@ export const App: React.FC = () => {
               refreshCasesList()
             ]);
             if (!isCurrentRequest()) return;
-            setMessages(msgRes.messages);
-            setDocuments(docsRes.documents);
+            setMessages(msgRes.messages.filter((message) => message.caseId === caseId));
+            setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
           },
           onCancelled: (message) => {
             if (isCurrentRequest()) notify(message || '已停止本次处理');

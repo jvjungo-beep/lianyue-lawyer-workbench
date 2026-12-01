@@ -23,6 +23,7 @@ import {
   deleteCaseRow,
   deleteDocumentRow,
   getCaseRow,
+  getDb,
   getDocument,
   listCases,
   listDocuments,
@@ -59,6 +60,12 @@ function loadFsevents(): FseventsApi | null {
 // kFSEventStreamEventFlag 变更类位：创建/删除/改名/内容修改/属主与扩展属性变化
 const FSE_CHANGE_FLAGS = 0x100 | 0x200 | 0x400 | 0x800 | 0x1000 | 0x4000 | 0x8000;
 const watchers = new Map<string, CaseWatcherHandle>();
+let watcherFactoryForTests: ((caseId: string, rootPath: string) => CaseWatcherHandle) | null = null;
+
+/** Test-only adapter used to exercise watcher failure compensation without real FS watchers. */
+export function __setCaseWatcherFactoryForTests(factory?: (caseId: string, rootPath: string) => CaseWatcherHandle): void {
+  watcherFactoryForTests = factory || null;
+}
 
 export function sanitizeSegment(input: string, fallback = '未命名'): string {
   const cleaned = input
@@ -95,6 +102,38 @@ export function writeCaseProfileFile(rootPath: string, profile: CaseProfile): vo
   );
 }
 
+export function casePathAliases(inputPath: string): string[] {
+  const resolved = path.resolve(inputPath);
+  const aliases = new Set<string>([resolved]);
+  try { aliases.add(fs.realpathSync(resolved)); } catch { /* 不存在或不可读时仍保留 resolve 形式 */ }
+  return [...aliases];
+}
+
+export function canonicalCasePath(inputPath: string): string {
+  const aliases = casePathAliases(inputPath);
+  return aliases[1] || aliases[0];
+}
+
+function pathsReferToSamePlace(left: string, right: string): boolean {
+  const rightAliases = new Set(casePathAliases(right));
+  return casePathAliases(left).some(alias => rightAliases.has(alias));
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right));
+    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableJson(entry)}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+function createOperationConflict(message: string): never {
+  throw Object.assign(new Error(message), { statusCode: 409 });
+}
+
 export function createNewCase(input: {
   caseName: string;
   caseNumber?: string;
@@ -112,8 +151,33 @@ export function createNewCase(input: {
   templateKey?: LitigationTemplateKey;
   autoArchiveThreshold?: number;
   notes?: string;
+  /** 客户端空白建案请求的稳定幂等键；绑定请求内容并持久化。 */
+  operationId?: string;
 }): { rootPath: string; profile: CaseProfile } {
   ensureStorageRoot();
+  const operationId = input.operationId?.trim() || '';
+  const { operationId: _ignoredOperation, ...requestContent } = input;
+  const requestHash = computeSha256(Buffer.from(stableJson(requestContent), 'utf-8'));
+  const db = getDb();
+  db.exec(`CREATE TABLE IF NOT EXISTS case_create_operations (
+    operation_id TEXT PRIMARY KEY,
+    request_hash TEXT NOT NULL,
+    case_id TEXT NOT NULL,
+    root_path TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );`);
+
+  if (operationId) {
+    const existing = db.prepare('SELECT * FROM case_create_operations WHERE operation_id=?').get(operationId) as
+      { request_hash: string; case_id: string; root_path: string } | undefined;
+    if (existing) {
+      if (existing.request_hash !== requestHash) createOperationConflict('该建案操作标识已用于不同请求，请重新核对');
+      const row = getCaseRow(existing.case_id);
+      if (!row) createOperationConflict('该建案请求对应的原案件已移出，不能静默另建案件');
+      return { rootPath: row.rootPath, profile: row.profile };
+    }
+  }
+
   const caseId = `case_${crypto.randomUUID().slice(0, 8)}`;
   const templateKey = input.templateKey || 'civil_first';
   const dirName = sanitizeSegment(
@@ -127,10 +191,6 @@ export function createNewCase(input: {
       throw new Error(`案件文件夹位置不存在或不可访问：${resolved}`);
     }
     parentResolved = resolved;
-  }
-  let rootPath = path.join(parentResolved, dirName);
-  if (fs.existsSync(rootPath)) {
-    rootPath = path.join(parentResolved, `${dirName}_${caseId.slice(-4)}`);
   }
 
   const profile: CaseProfile = {
@@ -153,12 +213,42 @@ export function createNewCase(input: {
     updatedAt: new Date().toISOString()
   };
 
-  ensureCaseFolders(rootPath, templateKey);
-  writeCaseProfileFile(rootPath, profile);
-  syncCaseProfileToSummary(rootPath, profile);
-  saveCaseRow(profile, rootPath, true);
-  watchCaseDirectory(caseId, rootPath);
+  let rootPath = '';
+  let createdDirectory = false;
+  let began = false;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    began = true;
+    // mkdir without recursive is an atomic reservation. existsSync + recursive mkdir
+    // allowed two concurrent requests to select and populate the same directory.
+    for (let attempt = 0; ; attempt += 1) {
+      const suffix = attempt === 0 ? '' : `_${caseId.slice(-4)}${attempt > 1 ? `_${attempt}` : ''}`;
+      rootPath = path.join(parentResolved, `${dirName}${suffix}`);
+      try {
+        fs.mkdirSync(rootPath);
+        createdDirectory = true;
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
+    }
 
+    ensureCaseFolders(rootPath, templateKey);
+    writeCaseProfileFile(rootPath, profile);
+    syncCaseProfileToSummary(rootPath, profile);
+    saveCaseRow(profile, rootPath, true);
+    if (operationId) {
+      db.prepare(`INSERT INTO case_create_operations(operation_id,request_hash,case_id,root_path,created_at)
+        VALUES (?,?,?,?,?)`).run(operationId, requestHash, caseId, rootPath, new Date().toISOString());
+    }
+    db.exec('COMMIT');
+    began = false;
+  } catch (error) {
+    if (began) db.exec('ROLLBACK');
+    if (createdDirectory && rootPath) fs.rmSync(rootPath, { recursive: true, force: true });
+    throw error;
+  }
+  watchCaseDirectory(caseId, rootPath);
   return { rootPath, profile };
 }
 
@@ -188,19 +278,20 @@ export function registerExistingCaseFolder(input: {
   parentProject?: string;
   notes?: string;
   stage?: string;
-}): { existed: boolean; rootPath: string; profile: CaseProfile } {
+}, options: { watch?: boolean } = {}): { existed: boolean; rootPath: string; profile: CaseProfile } {
   const normalizedRoot = path.resolve(input.rootPath);
-  if (!fs.existsSync(normalizedRoot) || !fs.statSync(normalizedRoot).isDirectory()) {
-    throw new Error(`目录不存在或不可访问：${input.rootPath}`);
-  }
+  const rootStat = fs.statSync(normalizedRoot);
+  if (!rootStat.isDirectory()) throw new Error(`目录不存在或不可访问：${input.rootPath}`);
 
-  const existingSummary = listCases().find((c) => path.resolve(c.rootPath) === normalizedRoot);
+  // Both directions matter: the database may contain the symlink while the new
+  // request uses its real target, or vice versa.
+  const existingSummary = listCases().find((c) => pathsReferToSamePlace(c.rootPath, normalizedRoot));
   if (existingSummary) {
     const existingRow = getCaseRow(existingSummary.id);
     if (existingRow) {
       return {
         existed: true,
-        rootPath: normalizedRoot,
+        rootPath: existingRow.rootPath,
         profile: existingRow.profile
       };
     }
@@ -240,7 +331,7 @@ export function registerExistingCaseFolder(input: {
 
   // Strictly non-invasive: only index in SQLite and watch existing folder; never write folders/files into user disk.
   saveCaseRow(profile, normalizedRoot, true);
-  watchCaseDirectory(caseId, normalizedRoot);
+  if (options.watch !== false) watchCaseDirectory(caseId, normalizedRoot);
   return { existed: false, rootPath: normalizedRoot, profile };
 }
 
@@ -250,6 +341,14 @@ export function resolveSafeCasePath(rootPath: string, relPath: string): string {
   if (!resolved.startsWith(normalizedRoot + path.sep) && resolved !== normalizedRoot) {
     throw new Error('Illegal path traversal detected');
   }
+  let segmentPath = normalizedRoot;
+  const segments = path.relative(normalizedRoot, resolved).split(path.sep).filter(Boolean);
+  for (const segment of ['', ...segments]) {
+    segmentPath = path.join(segmentPath, segment);
+    const stat = fs.lstatSync(segmentPath, { throwIfNoEntry: false });
+    if (!stat) break;
+    if (stat.isSymbolicLink()) throw new Error(`案件路径包含符号链接：${relPath}`);
+  }
   return resolved;
 }
 
@@ -257,13 +356,13 @@ export function assertValidTargetFolder(caseId: string, targetFolderPath: string
   const caseRow = getCaseRow(caseId);
   if (!caseRow) throw new Error(`Case ${caseId} not found`);
   const valid = new Set(getAllValidFolderPaths(caseRow.profile.templateKey).map((f) => f.path));
-  if (valid.has(targetFolderPath)) return;
   if (!targetFolderPath || path.isAbsolute(targetFolderPath) || targetFolderPath.split(/[\\/]/).includes('..')) {
     throw new Error(`目标目录不是本案内的安全目录：${targetFolderPath}`);
   }
   const targetAbs = resolveSafeCasePath(caseRow.rootPath, targetFolderPath);
-  const stat = fs.lstatSync(targetAbs);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+  const stat = fs.lstatSync(targetAbs, { throwIfNoEntry: false });
+  if (!stat && valid.has(targetFolderPath)) return;
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) {
     throw new Error(`目标目录不是本案内已存在的普通文件夹：${targetFolderPath}`);
   }
 }
@@ -297,6 +396,9 @@ export function moveOrRenameDocument(
   const targetDirAbs = resolveSafeCasePath(caseRow.rootPath, targetFolderPath);
   fs.mkdirSync(targetDirAbs, { recursive: true });
   const oldAbs = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
+  if (!fs.existsSync(oldAbs) || !fs.statSync(oldAbs).isFile()) {
+    throw Object.assign(new Error(`源文件不存在或不可读取，未改动登记：${doc.relPath}`), { statusCode: 409 });
+  }
   let desiredName = newFileName ? sanitizeSegment(newFileName, doc.fileName) : doc.fileName;
   if (doc.ext && !desiredName.toLowerCase().endsWith(doc.ext.toLowerCase())) {
     desiredName = `${desiredName}${doc.ext}`;
@@ -334,7 +436,7 @@ export function deleteDocument(docId: string): void {
   if (!caseRow) throw new Error(`Case ${doc.caseId} not found`);
   const abs = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
   if (fs.existsSync(abs)) {
-    const trashDir = path.join(caseRow.rootPath, '.litigation_index', 'trash');
+    const trashDir = resolveSafeCasePath(caseRow.rootPath, '.litigation_index/trash');
     fs.mkdirSync(trashDir, { recursive: true });
     const unique = getUniqueFilePath(trashDir, `${doc.id}_${doc.fileName}`);
     fs.renameSync(abs, unique.absPath);
@@ -382,6 +484,11 @@ export function watchCaseDirectory(caseId: string, rootPath: string): void {
     if (oldest) {
       Promise.resolve(oldest.close()).catch(() => {});
     }
+  }
+
+  if (watcherFactoryForTests) {
+    watchers.set(caseId, watcherFactoryForTests(caseId, rootPath));
+    return;
   }
 
   // 优先走 macOS 原生 fsevents：一条流递归覆盖整个案件目录，几乎不占 fd
@@ -691,30 +798,59 @@ export async function reconcileCaseFolders(): Promise<{
   unmountedSkipped: number;
 }> {
   const all = listCases();
-  const removed: Array<{ id: string; name: string; rootPath: string }> = [];
+  const removable: Array<{ id: string; name: string; rootPath: string }> = [];
   let unmountedSkipped = 0;
 
+  // Preflight the complete set before the first delete. A permission, network or
+  // disk error is not evidence that one case was removed, and a later failure
+  // must not leave an earlier half of the batch deleted.
   for (const item of all) {
     const resolved = path.resolve(item.rootPath);
     const volumeMatch = resolved.match(/^\/Volumes\/([^/]+)(?:\/|$)/);
-    if (volumeMatch && !fs.existsSync(`/Volumes/${volumeMatch[1]}`)) {
-      unmountedSkipped += 1;
-      continue;
+    if (volumeMatch) {
+      try {
+        if (!fs.statSync(`/Volumes/${volumeMatch[1]}`).isDirectory()) {
+          unmountedSkipped += 1;
+          continue;
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          unmountedSkipped += 1;
+          continue;
+        }
+        throw Object.assign(new Error(`核对同步已中止：外置盘不可访问（${item.rootPath}）`), { statusCode: 503, cause: error });
+      }
     }
 
-    let exists = false;
     try {
-      exists = fs.existsSync(resolved) && fs.statSync(resolved).isDirectory();
-    } catch {
-      exists = false;
+      if (!fs.statSync(resolved).isDirectory()) {
+        throw Object.assign(new Error(`核对同步已中止：登记路径不是可读目录（${item.rootPath}）`), { statusCode: 503 });
+      }
+      continue;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') {
+        if ((error as { statusCode?: number }).statusCode === 503) throw error;
+        throw Object.assign(new Error(`核对同步已中止：目录权限或 IO 异常（${item.rootPath}）`), { statusCode: 503, cause: error });
+      }
     }
 
-    if (!exists) {
-      await closeCaseWatcher(item.id);
-      deleteCaseRow(item.id);
-      removed.push({ id: item.id, name: item.name, rootPath: item.rootPath });
+    // ENOENT is actionable only for the case directory itself. If its parent is
+    // also missing, an entire network/synchronization root is unavailable.
+    try {
+      if (!fs.statSync(path.dirname(resolved)).isDirectory()) throw new Error('parent not directory');
+      removable.push({ id: item.id, name: item.name, rootPath: item.rootPath });
+    } catch (error) {
+      throw Object.assign(new Error(`核对同步已中止：案件父目录或整体同步根不可用（${item.rootPath}）`), { statusCode: 503, cause: error });
     }
   }
 
-  return { checkedCount: all.length, removed, unmountedSkipped };
+  for (const item of removable) {
+    deleteCaseRow(item.id);
+    try { await closeCaseWatcher(item.id); }
+    catch (error) {
+      console.warn(`[watch] 已删除登记 ${item.id} 的监听关闭失败，不掩盖核对结果：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { checkedCount: all.length, removed: removable, unmountedSkipped };
 }

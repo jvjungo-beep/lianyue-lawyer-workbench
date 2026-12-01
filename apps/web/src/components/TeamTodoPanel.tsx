@@ -27,8 +27,11 @@ import {
   getTeamTodoStatusLabel,
   getTeamTodoUpdatedAt,
   groupTeamTodosByAssignee,
-  reuseTeamTodoEventOperation,
+  hasTeamTodoConflict,
+  hasTeamTodoDirectoryDegradation,
+  reuseTeamTodoEventRequest,
   reuseTeamTodoOperation,
+  TEAM_TODO_CONTENT_MAX_LENGTH,
   teamTodoMemberName,
   type AddTeamTodoEventInput,
   type TeamTodoConfig,
@@ -105,7 +108,8 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
   const creatingRef = useRef(false);
   const formSessionRef = useRef(0);
   const operationRef = useRef<TeamTodoOperationRef | null>(null);
-  const eventOperationsRef = useRef<Record<string, string>>({});
+  const eventRequestsRef = useRef<Record<string, AddTeamTodoEventInput>>({});
+  const [failedActions, setFailedActions] = useState<Record<string, { actionKey: string; draft: TeamTodoEventDraft }>>({});
 
   const [historyQuery, setHistoryQuery] = useState('');
   const [historyPerson, setHistoryPerson] = useState('');
@@ -155,8 +159,10 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
     [history, historyQuery, historyPerson, historyStatus, members, localConflictIds]
   );
   const selectedTodo = history.find((item) => item.todoId === selectedTodoId) || null;
-  const currentRecorder = config?.currentOperatorPersonKey || '';
   const configured = Boolean(config?.workLogRoot?.trim() && config?.todoRoot?.trim());
+  const degraded = hasTeamTodoDirectoryDegradation(overview);
+  const configuredRecorder = config?.currentOperatorPersonKey || '';
+  const currentRecorder = members.some((member) => member.personKey === configuredRecorder && member.available) ? configuredRecorder : '';
 
   useEffect(() => {
     if (columns.some((column) => column.personKey === selectedPerson)) return;
@@ -227,15 +233,30 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
     }
   }
 
-  async function runEvent(todo: TeamTodoItem, input: TeamTodoEventDraft): Promise<boolean> {
-    if (!currentRecorder) {
-      setActionErrors((current) => ({ ...current, [todo.todoId]: '请先在设置中选择当前记录人。' }));
+  async function runEvent(todo: TeamTodoItem, input: TeamTodoEventDraft, retryActionKey?: string): Promise<boolean> {
+    if (hasTeamTodoConflict(todo, localConflictIds) && input.type !== 'comment') {
+      setActionErrors((current) => ({ ...current, [todo.todoId]: '该事项状态待核对，只允许回复说明；请刷新读取权威历史。' }));
+      return false;
+    }
+    if (!currentRecorder || degraded) {
+      setActionErrors((current) => ({ ...current, [todo.todoId]: degraded ? '团队目录不可用，已禁用写入。' : '请先在设置中选择当前记录人。' }));
       return false;
     }
     if (busyRef.current.has(todo.todoId)) return false;
-    const actionKey = JSON.stringify([todo.todoId, input.type, input.content || '', input.assigneePersonKey || '']);
-    const operation = reuseTeamTodoEventOperation(eventOperationsRef.current, actionKey, newOperationId);
-    eventOperationsRef.current = operation.operations;
+    const actionKey = retryActionKey || JSON.stringify([todo.todoId, input.type, input.content || '', input.assigneePersonKey || '']);
+    const reusable = reuseTeamTodoEventRequest(eventRequestsRef.current, actionKey, () => {
+      const request: AddTeamTodoEventInput = {
+        type: input.type,
+        operatorPersonKey: currentRecorder,
+        operationId: newOperationId(),
+        content: input.content,
+        assigneePersonKey: input.assigneePersonKey
+      };
+      if (input.type !== 'comment') request.baseStatusEventId = input.baseStatusEventId || getTeamTodoBaseStatusEventId(todo);
+      return request;
+    });
+    eventRequestsRef.current = reusable.requests;
+    const request = reusable.request;
     busyRef.current.add(todo.todoId);
     setBusyIds(new Set(busyRef.current));
     setActionErrors((current) => {
@@ -245,21 +266,16 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
     });
     setNotice('');
     try {
-      const request: AddTeamTodoEventInput = {
-        type: input.type,
-        operatorPersonKey: currentRecorder,
-        operationId: operation.operationId,
-        content: input.content,
-        assigneePersonKey: input.assigneePersonKey
-      };
-      if (input.type !== 'comment') {
-        request.baseStatusEventId = input.baseStatusEventId || getTeamTodoBaseStatusEventId(todo);
-      }
       const updated = await teamTodoApi.addEvent(todo.todoId, request);
       acceptUpdated(updated);
-      const remainingOperations = { ...eventOperationsRef.current };
-      delete remainingOperations[actionKey];
-      eventOperationsRef.current = remainingOperations;
+      const remainingRequests = { ...eventRequestsRef.current };
+      delete remainingRequests[actionKey];
+      eventRequestsRef.current = remainingRequests;
+      setFailedActions((current) => {
+        const next = { ...current };
+        delete next[todo.todoId];
+        return next;
+      });
       if (input.type === 'reopened') {
         setView('current');
         setSelectedPerson(updated.assignee || todo.assignee);
@@ -268,11 +284,23 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
       onChanged?.();
       return true;
     } catch (err) {
-      if (isTeamTodoConflictError(err)) {
+      const conflict = isTeamTodoConflictError(err);
+      if (conflict) {
         setLocalConflictIds((current) => new Set(current).add(todo.todoId));
+        const remainingRequests = { ...eventRequestsRef.current };
+        delete remainingRequests[actionKey];
+        eventRequestsRef.current = remainingRequests;
+        setFailedActions((current) => {
+          const next = { ...current };
+          delete next[todo.todoId];
+          return next;
+        });
+      } else {
+        setFailedActions((current) => ({ ...current, [todo.todoId]: { actionKey, draft: input } }));
       }
-      const suffix = isTeamTodoConflictError(err) ? '该项已标记为状态待核对；请刷新核对，未覆盖现有内容。' : '可核对后重试。';
+      const suffix = conflict ? '该项已标记为状态待核对；原状态操作已禁用，请刷新核对，只允许回复。' : '可使用“重试原操作”；完整请求与 base 保持不变。';
       setActionErrors((current) => ({ ...current, [todo.todoId]: `操作失败：${errorText(err)}。${suffix}` }));
+      if (conflict) void load();
       return false;
     } finally {
       busyRef.current.delete(todo.todoId);
@@ -294,7 +322,7 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
           <input
             type="checkbox"
             checked={false}
-            disabled={busy || !currentRecorder}
+            disabled={busy || !currentRecorder || degraded || conflict}
             onChange={() => void runEvent(item, { type: 'completed' })}
             aria-label={`完成待办：${item.content.slice(0, 40)}`}
             className="mt-1 h-4 w-4 shrink-0 accent-[#a61e3c] cursor-pointer disabled:cursor-wait"
@@ -317,7 +345,17 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
         {actionErrors[item.todoId] && (
           <div role="alert" className="mt-2 ml-6 rounded bg-rose-50 p-2 text-[10px] leading-4 text-rose-700">
             {actionErrors[item.todoId]}
-            <button type="button" disabled={busy || !currentRecorder} onClick={() => void runEvent(item, { type: 'completed' })} className="ml-1 font-medium underline cursor-pointer">重试完成</button>
+            {failedActions[item.todoId] && !conflict && (
+              <button
+                type="button"
+                disabled={busy || !currentRecorder || degraded}
+                onClick={() => {
+                  const failed = failedActions[item.todoId];
+                  void runEvent(item, failed.draft, failed.actionKey);
+                }}
+                className="ml-1 font-medium underline cursor-pointer"
+              >重试原操作</button>
+            )}
           </div>
         )}
       </article>
@@ -346,7 +384,7 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
             <button type="button" onClick={() => setView('current')} className={`flex items-center gap-1 rounded px-3 py-1.5 text-xs cursor-pointer ${view === 'current' ? 'bg-white font-medium text-[#9f1e3a] shadow-sm' : 'text-slate-500'}`}><ClipboardList className="h-3.5 w-3.5" />当前待办（{columns.reduce((sum, column) => sum + column.items.length, 0)}）</button>
             <button type="button" onClick={() => setView('history')} className={`flex items-center gap-1 rounded px-3 py-1.5 text-xs cursor-pointer ${view === 'history' ? 'bg-white font-medium text-[#9f1e3a] shadow-sm' : 'text-slate-500'}`}><History className="h-3.5 w-3.5" />历史与回复</button>
           </div>
-          {view === 'current' && currentRecorder && configured && (
+          {view === 'current' && currentRecorder && configured && !degraded && (
             <button type="button" onClick={() => openCreate(currentRecorder)} className="brand-primary flex h-8 items-center gap-1 px-3 text-xs text-white cursor-pointer"><Plus className="h-3.5 w-3.5" />记录自己的待办</button>
           )}
         </div>
@@ -369,7 +407,7 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
             </div>
           ) : view === 'current' ? (
             members.length === 0 && columns.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center text-center"><ClipboardList className="h-8 w-8 text-slate-300" /><p className="mt-3 text-xs text-slate-500">目录中尚未发现成员，也没有当前待办。</p>{onOpenSettings && <button type="button" onClick={openSettings} className="mt-3 text-xs text-[#9f1e3a] underline cursor-pointer">去设置核对目录</button>}</div>
+              <div className="flex h-full flex-col items-center justify-center text-center"><ClipboardList className="h-8 w-8 text-slate-300" /><p className="mt-3 text-xs text-slate-500">{degraded ? '团队目录不可用，无法核实成员与当前待办；请处理上方目录问题。' : '目录中尚未发现成员，也没有当前待办。'}</p>{onOpenSettings && <button type="button" onClick={openSettings} className="mt-3 text-xs text-[#9f1e3a] underline cursor-pointer">去设置核对目录</button>}</div>
             ) : (
               <>
                 {!currentRecorder && <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">请先在「设置 → 团队待办」选择当前记录人，再创建或派活。</div>}
@@ -383,11 +421,11 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
                     <section key={column.personKey || '__unassigned'} className={`${selectedPerson === column.personKey ? 'block' : 'hidden'} min-w-0 rounded-lg border border-slate-200 bg-slate-50 md:block md:w-72 md:shrink-0`}>
                       <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5">
                         <div className="min-w-0"><h3 className="truncate text-xs font-semibold text-slate-800">{column.name}</h3><p className="mt-0.5 text-[10px] text-slate-400">{column.items.length} 项当前待办{column.personKey === currentRecorder ? ' · 我' : ''}</p></div>
-                        <button type="button" disabled={!currentRecorder} onClick={() => openCreate(column.personKey)} className="flex shrink-0 items-center gap-1 rounded border border-[#e3cad2] bg-white px-2 py-1 text-[10px] text-[#9f1e3a] cursor-pointer disabled:opacity-40"><Plus className="h-3 w-3" />给{column.name}派活</button>
+                        <button type="button" disabled={!currentRecorder || degraded || !members.some((member) => member.personKey === column.personKey && member.available)} onClick={() => openCreate(column.personKey)} className="flex shrink-0 items-center gap-1 rounded border border-[#e3cad2] bg-white px-2 py-1 text-[10px] text-[#9f1e3a] cursor-pointer disabled:opacity-40"><Plus className="h-3 w-3" />给{column.name}派活</button>
                       </div>
                       <div className="space-y-2 p-2">
                         {column.items.map(renderCard)}
-                        {column.items.length === 0 && <p className="px-2 py-8 text-center text-[11px] text-slate-400">暂无当前待办</p>}
+                        {column.items.length === 0 && <p className="px-2 py-8 text-center text-[11px] text-slate-400">{degraded ? '目录不可用，无法核实当前待办' : '暂无当前待办'}</p>}
                       </div>
                     </section>
                   ))}
@@ -409,7 +447,7 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
                     <span className="shrink-0 font-mono text-[10px] text-slate-400">{formatTime(getTeamTodoUpdatedAt(item))}</span>
                   </button>
                 ))}
-                {filteredHistory.length === 0 && <p className="p-10 text-center text-xs text-slate-400">{history.length ? '没有符合筛选条件的记录' : '暂无团队待办历史记录'}</p>}
+                {filteredHistory.length === 0 && <p className="p-10 text-center text-xs text-slate-400">{degraded ? '团队目录不可用，无法核实历史记录' : history.length ? '没有符合筛选条件的记录' : '暂无团队待办历史记录'}</p>}
               </div>
             </div>
           )}
@@ -420,7 +458,7 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
             <form onSubmit={(event) => void createTodo(event)} className="w-full max-w-lg rounded-xl border border-slate-200 bg-white shadow-2xl">
               <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3"><div><h3 className="text-sm font-semibold text-slate-900">给{teamTodoMemberName(members, formAssignee)}派活</h3><p className="mt-0.5 text-[11px] text-slate-500">负责人已固定为当前栏；记录人：{teamTodoMemberName(members, currentRecorder)}</p></div><button type="button" disabled={creating} onClick={() => setFormAssignee(null)} aria-label="关闭派活表单" className="cursor-pointer p-1 text-slate-400 disabled:opacity-40"><X className="h-4 w-4" /></button></div>
               <div className="space-y-3 p-4">
-                <label className="block text-xs font-medium text-slate-700">待办正文<textarea autoFocus required maxLength={20000} rows={6} value={formContent} disabled={creating} onChange={(event) => setFormContent(event.target.value)} placeholder="只写清楚要做什么；负责人无需重复填写" className="field-control mt-1.5 w-full px-3 py-2 text-xs font-normal" /></label>
+                <label className="block text-xs font-medium text-slate-700">待办正文<textarea autoFocus required maxLength={TEAM_TODO_CONTENT_MAX_LENGTH} rows={6} value={formContent} disabled={creating} onChange={(event) => setFormContent(event.target.value)} placeholder="只写清楚要做什么；负责人无需重复填写" className="field-control mt-1.5 w-full px-3 py-2 text-xs font-normal" /></label>
                 <div className="grid gap-3 sm:grid-cols-2"><label className="block text-xs font-medium text-slate-700">日期（可选）<input type="date" value={formDueDate} disabled={creating} onChange={(event) => setFormDueDate(event.target.value)} className="field-control mt-1.5 w-full px-3 py-2 text-xs font-normal" /></label><label className="block text-xs font-medium text-slate-700">关联案件（可选）<select value={formCaseId} disabled={creating} onChange={(event) => setFormCaseId(event.target.value)} className="select-control mt-1.5 w-full px-3 py-2 text-xs font-normal"><option value="">不关联案件</option>{cases.map((item) => <option key={item.id} value={item.id}>{item.name}{item.caseNumber ? `（${item.caseNumber}）` : ''}</option>)}</select></label></div>
                 {createError && <p role="alert" className="rounded-md bg-rose-50 p-3 text-xs leading-5 text-rose-700">{createError}</p>}
               </div>
@@ -436,13 +474,13 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
               <div className="space-y-4 p-4">
                 <section className="rounded-lg border border-slate-200 bg-slate-50 p-4"><div className="flex items-center justify-between gap-2"><span className="rounded bg-slate-200 px-2 py-0.5 text-[10px] text-slate-700">{getTeamTodoStatusLabel(selectedTodo, localConflictIds)}</span>{busyIds.has(selectedTodo.todoId) && <Loader2 className="h-4 w-4 animate-spin text-slate-400" />}</div><p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-slate-900">{selectedTodo.content}</p><dl className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-slate-600"><div><dt className="text-slate-400">负责人</dt><dd className="mt-0.5">{teamTodoMemberName(members, selectedTodo.assignee)}</dd></div><div><dt className="text-slate-400">记录人</dt><dd className="mt-0.5">{teamTodoMemberName(members, selectedTodo.recordedBy)}</dd></div><div><dt className="text-slate-400">日期</dt><dd className="mt-0.5">{selectedTodo.dueAt || '未设置'}</dd></div><div><dt className="text-slate-400">案件</dt><dd className="mt-0.5 break-all">{selectedTodo.caseNameSnapshot || selectedTodo.caseId || '未关联'}</dd></div><div><dt className="text-slate-400">来源</dt><dd className="mt-0.5">{getTeamTodoSourceLabel(selectedTodo)}</dd></div><div><dt className="text-slate-400">最近更新</dt><dd className="mt-0.5">{formatTime(getTeamTodoUpdatedAt(selectedTodo))}</dd></div></dl></section>
                 {localConflictIds.has(selectedTodo.todoId) && <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">状态待核对：本次操作未覆盖现有内容，请刷新后依据最新时间线重试。</p>}
-                {actionErrors[selectedTodo.todoId] && <p role="alert" className="rounded-md bg-rose-50 p-3 text-xs leading-5 text-rose-700">{actionErrors[selectedTodo.todoId]}</p>}
+                {actionErrors[selectedTodo.todoId] && <div role="alert" className="rounded-md bg-rose-50 p-3 text-xs leading-5 text-rose-700"><p>{actionErrors[selectedTodo.todoId]}</p>{failedActions[selectedTodo.todoId] && !hasTeamTodoConflict(selectedTodo, localConflictIds) && <button type="button" disabled={busyIds.has(selectedTodo.todoId) || !currentRecorder || degraded} onClick={() => { const failed = failedActions[selectedTodo.todoId]; void runEvent(selectedTodo, failed.draft, failed.actionKey); }} className="mt-2 font-medium underline cursor-pointer">重试原操作</button>}</div>}
 
-                <section className="rounded-lg border border-slate-200 p-3"><h4 className="flex items-center gap-1.5 text-xs font-semibold text-slate-800"><MessageSquare className="h-3.5 w-3.5 text-[#a61e3c]" />回复</h4><textarea rows={3} value={comment} onChange={(event) => setComment(event.target.value)} placeholder="补充进展或说明；回复不会改变完成状态" className="field-control mt-2 w-full px-3 py-2 text-xs" /><div className="mt-2 flex justify-end"><button type="button" disabled={!comment.trim() || busyIds.has(selectedTodo.todoId) || !currentRecorder} onClick={() => void runEvent(selectedTodo, { type: 'comment', content: comment.trim() }).then((ok) => { if (ok) setComment(''); })} className="btn-secondary px-3 py-1.5 text-xs cursor-pointer disabled:opacity-40">提交回复</button></div></section>
+                <section className="rounded-lg border border-slate-200 p-3"><h4 className="flex items-center gap-1.5 text-xs font-semibold text-slate-800"><MessageSquare className="h-3.5 w-3.5 text-[#a61e3c]" />回复</h4><textarea rows={3} maxLength={TEAM_TODO_CONTENT_MAX_LENGTH} value={comment} onChange={(event) => setComment(event.target.value)} placeholder="补充进展或说明；回复不会改变完成状态" className="field-control mt-2 w-full px-3 py-2 text-xs" /><div className="mt-2 flex justify-end"><button type="button" disabled={!comment.trim() || busyIds.has(selectedTodo.todoId) || !currentRecorder || degraded} onClick={() => void runEvent(selectedTodo, { type: 'comment', content: comment.trim() }).then((ok) => { if (ok) setComment(''); })} className="btn-secondary px-3 py-1.5 text-xs cursor-pointer disabled:opacity-40">提交回复</button></div></section>
 
-                <section className="rounded-lg border border-slate-200 p-3"><h4 className="flex items-center gap-1.5 text-xs font-semibold text-slate-800"><ArrowRightLeft className="h-3.5 w-3.5 text-[#a61e3c]" />改派负责人</h4><div className="mt-2 flex gap-2"><select aria-label="改派负责人" value={reassignee} onChange={(event) => setReassignee(event.target.value)} className="select-control min-w-0 flex-1 px-2 py-2 text-xs">{!members.some((member) => member.personKey === reassignee) && reassignee && <option value={reassignee}>{teamTodoMemberName(members, reassignee)}</option>}{members.map((member) => <option key={member.personKey} value={member.personKey}>{teamTodoMemberName(members, member.personKey)}</option>)}</select><button type="button" disabled={!reassignee || reassignee === selectedTodo.assignee || busyIds.has(selectedTodo.todoId) || !currentRecorder} onClick={() => void runEvent(selectedTodo, { type: 'reassigned', assigneePersonKey: reassignee })} className="btn-secondary shrink-0 px-3 py-1.5 text-xs cursor-pointer disabled:opacity-40">确认改派</button></div></section>
+                <section className="rounded-lg border border-slate-200 p-3"><h4 className="flex items-center gap-1.5 text-xs font-semibold text-slate-800"><ArrowRightLeft className="h-3.5 w-3.5 text-[#a61e3c]" />改派负责人</h4><div className="mt-2 flex gap-2"><select aria-label="改派负责人" disabled={degraded || hasTeamTodoConflict(selectedTodo, localConflictIds)} value={reassignee} onChange={(event) => setReassignee(event.target.value)} className="select-control min-w-0 flex-1 px-2 py-2 text-xs">{!members.some((member) => member.personKey === reassignee) && reassignee && <option value={reassignee}>{teamTodoMemberName(members, reassignee)}</option>}{members.map((member) => <option key={member.personKey} value={member.personKey}>{teamTodoMemberName(members, member.personKey)}</option>)}</select><button type="button" disabled={!reassignee || reassignee === selectedTodo.assignee || busyIds.has(selectedTodo.todoId) || !currentRecorder || degraded || hasTeamTodoConflict(selectedTodo, localConflictIds)} onClick={() => void runEvent(selectedTodo, { type: 'reassigned', assigneePersonKey: reassignee })} className="btn-secondary shrink-0 px-3 py-1.5 text-xs cursor-pointer disabled:opacity-40">确认改派</button></div></section>
 
-                <div className="flex justify-end">{selectedTodo.status === 'completed' || selectedTodo.status === 'cancelled' ? <button type="button" disabled={busyIds.has(selectedTodo.todoId) || !currentRecorder} onClick={() => void runEvent(selectedTodo, { type: 'reopened' })} className="btn-secondary flex items-center gap-1.5 px-3 py-2 text-xs cursor-pointer disabled:opacity-40"><RotateCcw className="h-3.5 w-3.5" />恢复到当前待办</button> : <button type="button" disabled={busyIds.has(selectedTodo.todoId) || !currentRecorder} onClick={() => void runEvent(selectedTodo, { type: 'completed' })} className="brand-primary flex items-center gap-1.5 px-3 py-2 text-xs text-white cursor-pointer disabled:opacity-40"><Check className="h-3.5 w-3.5" />完成待办</button>}</div>
+                <div className="flex justify-end">{selectedTodo.status === 'completed' || selectedTodo.status === 'cancelled' ? <button type="button" disabled={busyIds.has(selectedTodo.todoId) || !currentRecorder || degraded || hasTeamTodoConflict(selectedTodo, localConflictIds)} onClick={() => void runEvent(selectedTodo, { type: 'reopened' })} className="btn-secondary flex items-center gap-1.5 px-3 py-2 text-xs cursor-pointer disabled:opacity-40"><RotateCcw className="h-3.5 w-3.5" />恢复到当前待办</button> : <button type="button" disabled={busyIds.has(selectedTodo.todoId) || !currentRecorder || degraded || hasTeamTodoConflict(selectedTodo, localConflictIds)} onClick={() => void runEvent(selectedTodo, { type: 'completed' })} className="brand-primary flex items-center gap-1.5 px-3 py-2 text-xs text-white cursor-pointer disabled:opacity-40"><Check className="h-3.5 w-3.5" />完成待办</button>}</div>
 
                 <section><h4 className="text-xs font-semibold text-slate-800">时间线</h4><div className="mt-3 space-y-0">{selectedTodo.events.map((event, index) => <div key={event.eventId || `${event.createdAt}-${index}`} className="relative border-l border-slate-200 pb-4 pl-4 last:pb-0"><span className="absolute -left-[3px] top-1 h-1.5 w-1.5 rounded-full bg-slate-400" /><div className="flex flex-wrap items-center justify-between gap-2 text-[11px]"><span className="font-medium text-slate-700">{getTeamTodoEventLabel(event)}</span><time className="font-mono text-[10px] text-slate-400">{formatTime(event.createdAt)}</time></div><p className="mt-1 text-[10px] text-slate-500">{teamTodoMemberName(members, event.operator)}{event.type === 'reassigned' && event.assigneePersonKey ? ` · 改派给 ${teamTodoMemberName(members, event.assigneePersonKey)}` : ''}</p>{event.content && <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-slate-700">{event.content}</p>}</div>)}{selectedTodo.events.length === 0 && <p className="text-xs text-slate-400">暂无事件明细；创建、回复、完成、恢复和改派记录会显示在这里。</p>}</div></section>
               </div>

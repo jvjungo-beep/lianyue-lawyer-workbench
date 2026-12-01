@@ -10,6 +10,7 @@ import type {
 import { runtimeConfig } from './config.js';
 import { listCases } from './db.js';
 import { scanLocalCasesWithAi, type AiDirClassifierFn } from './localCaseScanner.js';
+import { casePathAliases } from './caseManager.js';
 
 const DEFAULT_CONFIG: IncrementalScanConfig = { enabled: false, roots: [], intervalMinutes: 5, maxDepth: 3, maxDirsPerRun: 100 };
 const STATE_FILE = '.incremental-case-scan.json';
@@ -101,9 +102,9 @@ export function updateIncrementalScanConfig(patch: Partial<IncrementalScanConfig
 
 export function listIncrementalScanCandidates(): { items: IncrementalScanCandidate[] } {
   loadState();
-  const registered = new Set(listCases().map(item => path.resolve(item.rootPath)));
+  const registered = new Set(listCases().flatMap(item => casePathAliases(item.rootPath)));
   const items = Object.values(state.candidates)
-    .filter(entry => !registered.has(path.resolve(entry.item.absPath)) && fs.existsSync(entry.item.absPath))
+    .filter(entry => !casePathAliases(entry.item.absPath).some(alias => registered.has(alias)) && fs.existsSync(entry.item.absPath))
     .map(entry => ({ ...entry.item, alreadyRegisteredCaseId: null }))
     .sort((a, b) => b.discoveredAt.localeCompare(a.discoveredAt));
   return { items };
@@ -122,9 +123,9 @@ export function ignoreIncrementalScanCandidates(ids: string[]): IncrementalScanS
 
 export async function markIncrementalCandidatesRegistered(paths: string[]): Promise<void> {
   loadState();
-  const registered = new Set(paths.map(item => path.resolve(item)));
+  const registered = new Set(paths.flatMap(item => casePathAliases(item)));
   for (const [id, entry] of Object.entries(state.candidates)) {
-    if (registered.has(path.resolve(entry.item.absPath))) delete state.candidates[id];
+    if (casePathAliases(entry.item.absPath).some(alias => registered.has(alias))) delete state.candidates[id];
   }
   saveState();
 }
@@ -143,7 +144,7 @@ function fingerprint(directory: string): string {
 }
 
 function collectDirectories(): Array<{ absPath: string; fingerprint: string; sourceRoot: string }> {
-  const registered = new Set(listCases().map(item => path.resolve(item.rootPath)));
+  const registered = new Set(listCases().flatMap(item => casePathAliases(item.rootPath)));
   const result: Array<{ absPath: string; fingerprint: string; sourceRoot: string }> = [];
   const queue = state.config.roots.map(root => ({ absPath: fs.realpathSync(root), depth: 0, sourceRoot: root }));
   const visited = new Set<string>();
@@ -176,7 +177,7 @@ async function performCheck(classifierOverride?: AiDirClassifierFn): Promise<voi
   state.lastError = null;
   saveState();
   try {
-    const registered = new Set(listCases().map(item => path.resolve(item.rootPath)));
+    const registered = new Set(listCases().flatMap(item => casePathAliases(item.rootPath)));
     const directories = collectDirectories();
     const changed = directories.filter(entry => {
       if (registered.has(entry.absPath) || state.ignored[candidateId(entry.absPath)] === entry.fingerprint) return false;

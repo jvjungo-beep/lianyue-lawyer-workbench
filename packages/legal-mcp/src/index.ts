@@ -1,5 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 
 const API_BASE = (process.env.LITIGATION_API_BASE || 'http://127.0.0.1:3090').replace(/\/+$/, '');
@@ -21,15 +23,29 @@ async function callLocalApi(path: string, init?: RequestInit): Promise<unknown> 
   return text ? JSON.parse(text) : {};
 }
 
-const server = new McpServer({
+export const server = new McpServer({
   name: 'litigation-legal-mcp',
   version: '0.1.0'
 });
 
-function resolveCaseId(caseId?: string): string {
-  const id = (caseId || DEFAULT_CASE_ID).trim();
-  if (!id) throw new Error('缺少 caseId 参数且未设置 LITIGATION_CASE_ID');
-  return id;
+export function resolveCaseId(caseId?: string): string {
+  const fixed = DEFAULT_CASE_ID.trim();
+  if (!fixed) throw new Error('缺少固定的 LITIGATION_CASE_ID，已拒绝访问案卷');
+  if (caseId?.trim() && caseId.trim() !== fixed) {
+    throw new Error('工具只能访问启动时绑定的 LITIGATION_CASE_ID，不能切换案件');
+  }
+  return fixed;
+}
+
+async function assertDocumentInFixedCase(docId: string): Promise<string> {
+  const cid = resolveCaseId();
+  const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/documents`) as {
+    documents?: Array<{ id?: unknown; docId?: unknown }>;
+  };
+  const documents = Array.isArray(data.documents) ? data.documents : [];
+  const bound = documents.some((doc) => doc.id === docId || doc.docId === docId);
+  if (!bound) throw new Error('目标 docId 不属于固定的 LITIGATION_CASE_ID，已拒绝读取或修改');
+  return cid;
 }
 
 server.tool(
@@ -89,6 +105,7 @@ server.tool(
     endPage: z.number().int().min(1).optional().describe('结束页码（含）')
   },
   async ({ docId, startPage, endPage }) => {
+    await assertDocumentInFixedCase(docId);
     const qs = new URLSearchParams();
     if (startPage) qs.set('startPage', String(startPage));
     if (endPage) qs.set('endPage', String(endPage));
@@ -111,6 +128,7 @@ server.tool(
     reason: z.string().optional().describe('归档理由')
   },
   async ({ docId, targetFolderPath, newFileName, docType, summary, reason }) => {
+    await assertDocumentInFixedCase(docId);
     const data = await callLocalApi(`/api/documents/${encodeURIComponent(docId)}/move`, {
       method: 'POST',
       body: JSON.stringify({ targetFolderPath, newFileName, docType, summary, archiveReason: reason })
@@ -197,7 +215,12 @@ async function main() {
   await server.connect(transport);
 }
 
-main().catch((err) => {
-  console.error('[litigation-legal-mcp] fatal error:', err);
-  process.exit(1);
-});
+const isDirectExecution = Boolean(
+  process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url
+);
+if (isDirectExecution) {
+  main().catch((err) => {
+    console.error('[litigation-legal-mcp] fatal error:', err);
+    process.exit(1);
+  });
+}

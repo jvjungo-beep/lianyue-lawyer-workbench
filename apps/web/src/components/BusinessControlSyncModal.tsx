@@ -1,8 +1,11 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarClock, CheckCircle2, FileSpreadsheet, Loader2, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import type { BusinessControlSourceInfo, BusinessControlSyncResult, CaseSummary } from '@litigation/shared';
 import { api } from '../api';
 import { SearchableCaseSelect } from './SearchableCaseSelect';
+import { businessControlRequestKey, normalizeBusinessControlOverrides, shouldAcceptBusinessControlPreview } from '../businessControlPreview';
+
+type PreviewResult = BusinessControlSyncResult & { previewFingerprint?: string; sourceSha256?: string };
 
 interface BusinessControlSyncModalProps {
   open: boolean;
@@ -21,61 +24,99 @@ export const BusinessControlSyncModal: React.FC<BusinessControlSyncModalProps> =
   const [selectedPath, setSelectedPath] = useState('');
   const [includePast, setIncludePast] = useState(false);
   const [caseOverrides, setCaseOverrides] = useState<Record<string, string>>({});
-  const [preview, setPreview] = useState<BusinessControlSyncResult | null>(null);
+  const [preview, setPreview] = useState<PreviewResult | null>(null);
+  const [previewKey, setPreviewKey] = useState('');
+  const previewSequence = useRef(0);
+  const sourcesSequence = useRef(0);
   const [loadingSources, setLoadingSources] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState('');
+  const activeRequestKey = businessControlRequestKey({ sourcePath: selectedPath, caseOverrides, includePast });
+  const latestPreviewKeyRef = useRef('');
+  const selectedPathRef = useRef(selectedPath);
+  const includePastRef = useRef(includePast);
+  selectedPathRef.current = selectedPath;
+  includePastRef.current = includePast;
 
   const runPreview = useCallback(
     async (pathToUse: string, overrides: Record<string, string>, past: boolean) => {
       if (!pathToUse.trim()) return;
+      const sequence = ++previewSequence.current;
+      const request = { sourcePath: pathToUse.trim(), caseOverrides: normalizeBusinessControlOverrides(overrides), includePast: past };
+      const requestKey = businessControlRequestKey(request);
+      latestPreviewKeyRef.current = requestKey;
+      setPreview(null);
+      setPreviewKey('');
       setPreviewing(true);
       setError('');
       try {
-        const res = await api.previewBusinessControlSync({
-          sourcePath: pathToUse.trim(),
-          caseOverrides: overrides,
-          includePast: past
-        });
+        const res = await api.previewBusinessControlSync(request) as PreviewResult;
+        if (!shouldAcceptBusinessControlPreview({
+          responseSequence: sequence, activeSequence: previewSequence.current,
+          responseKey: requestKey, activeKey: latestPreviewKeyRef.current
+        })) return;
         setPreview(res);
+        setPreviewKey(requestKey);
       } catch (err) {
+        if (sequence !== previewSequence.current) return;
         setPreview(null);
+        setPreviewKey('');
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        setPreviewing(false);
+        if (sequence === previewSequence.current) setPreviewing(false);
       }
     },
     []
   );
 
   const loadSources = useCallback(async () => {
+    const sequence = ++sourcesSequence.current;
     setLoadingSources(true);
     setError('');
     try {
       const res = await api.listBusinessControlSources();
+      if (sequence !== sourcesSequence.current) return;
       setSources(res.sources);
-      if (res.sources.length > 0 && !selectedPath) {
+      if (res.sources.length > 0 && !selectedPathRef.current) {
         const firstPath = res.sources[0].path;
         setSelectedPath(firstPath);
-        await runPreview(firstPath, {}, includePast);
+        await runPreview(firstPath, {}, includePastRef.current);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (sequence === sourcesSequence.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingSources(false);
+      if (sequence === sourcesSequence.current) setLoadingSources(false);
     }
-  }, [includePast, runPreview, selectedPath]);
+  }, [runPreview]);
 
   useEffect(() => {
+    previewSequence.current += 1;
+    sourcesSequence.current += 1;
+    setPreview(null);
+    setPreviewKey('');
+    latestPreviewKeyRef.current = '';
+    setPreviewing(false);
     if (!open) return;
     setCaseOverrides({});
     void loadSources();
-  }, [open, loadSources]);
+    // 只在打开/关闭时初始化；路径和选项变化由各自处理器精确触发。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   if (!open) return null;
 
+  const invalidatePreview = () => {
+    previewSequence.current += 1;
+    setPreview(null);
+    setPreviewKey('');
+    latestPreviewKeyRef.current = '';
+    setPreviewing(false);
+  };
+
   const handleSelectSource = (nextPath: string) => {
+    sourcesSequence.current += 1;
+    setLoadingSources(false);
     setSelectedPath(nextPath);
     setCaseOverrides({});
     void runPreview(nextPath, {}, includePast);
@@ -89,15 +130,21 @@ export const BusinessControlSyncModal: React.FC<BusinessControlSyncModalProps> =
   };
 
   const handleApply = async () => {
-    if (!selectedPath.trim() || applying) return;
+    if (!selectedPath.trim() || applying || !preview) return;
+    if (!preview.previewFingerprint || previewKey !== activeRequestKey) {
+      setError('当前路径、案件映射或选项已变化，请重新预演核对后再同步');
+      return;
+    }
     setApplying(true);
     setError('');
     try {
-      const result = await api.applyBusinessControlSync({
+      const applyPayload = {
         sourcePath: selectedPath.trim(),
-        caseOverrides,
-        includePast
-      });
+        caseOverrides: normalizeBusinessControlOverrides(caseOverrides),
+        includePast,
+        previewFingerprint: preview.previewFingerprint
+      };
+      const result = await api.applyBusinessControlSync(applyPayload);
       await onSynced(
         `已完成只读备份并同步：新增 ${result.createdCount} 条、更新 ${result.updatedCount} 条、已存在跳过 ${result.existingCount} 条`
       );
@@ -189,7 +236,13 @@ export const BusinessControlSyncModal: React.FC<BusinessControlSyncModalProps> =
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <input
                 value={selectedPath}
-                onChange={(e) => setSelectedPath(e.target.value)}
+                onChange={(e) => {
+                  sourcesSequence.current += 1;
+                  setLoadingSources(false);
+                  setSelectedPath(e.target.value);
+                  setCaseOverrides({});
+                  invalidatePreview();
+                }}
                 placeholder="或粘贴本地 .xlsx / .csv / deadlines.json 排期文件完整路径"
                 className="field-control h-9 min-w-[260px] flex-1 px-3 text-xs font-mono"
               />
@@ -298,7 +351,7 @@ export const BusinessControlSyncModal: React.FC<BusinessControlSyncModalProps> =
             </button>
             <button
               type="button"
-              disabled={applying || previewing || !preview || actionableCount === 0}
+              disabled={applying || previewing || !preview || !preview.previewFingerprint || previewKey !== activeRequestKey || actionableCount === 0}
               onClick={() => void handleApply()}
               className="brand-primary flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-45"
             >

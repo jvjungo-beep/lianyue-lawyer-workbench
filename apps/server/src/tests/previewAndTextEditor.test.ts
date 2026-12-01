@@ -51,8 +51,10 @@ test('MD／TXT 编辑保留原文、自动备份并刷新真实行号', async ()
   const sourcePath = path.join(dir, '工作记录.md');
   fs.writeFileSync(sourcePath, '# 工作记录\n\n原始内容。', 'utf-8');
   const { document: doc } = await registerCaseFile(created.profile.caseId, '07_客户补充材料/工作记录.md', { previewOnly: true });
-  assert.match((await readTextContent(doc.id)).text, /原始内容/);
-  const result = await saveTextContent(doc.id, '# 工作记录\n\n修改后的内容。\n第三行。');
+  const before = await readTextContent(doc.id);
+  assert.match(before.text, /原始内容/);
+  assert.match(before.sourceSha, /^[a-f0-9]{64}$/);
+  const result = await saveTextContent(doc.id, '# 工作记录\n\n修改后的内容。\n第三行。', before.sourceSha);
   assert.equal(fs.existsSync(result.backupPath), true);
   assert.match(fs.readFileSync(sourcePath, 'utf-8'), /修改后的内容/);
   const pages = getDocumentPages(doc.id);

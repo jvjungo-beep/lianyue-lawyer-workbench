@@ -24,7 +24,10 @@ import {
 import { readState, writeState, wechatDataRoot, type WechatCredentials } from './store.js';
 import { confirmArchive, discardArchive, handleWechatCommand } from './commandAdapter.js';
 import {
+  isWechatHelpRequest,
   wechatTodoOperationId,
+  WECHAT_SENDER_BINDING_GUIDANCE,
+  type TeamPersonLike,
   type WechatMessageContext
 } from './teamTodoIntent.js';
 
@@ -83,11 +86,16 @@ interface ProcessedMessageRecord {
 interface ProcessedMessageState {
   processedMessageKeys: string[];
   results: Record<string, ProcessedMessageRecord>;
+  /** 未提交 syncBuf 的批次独立留痕；其中 key 不受 500 条普通缓存淘汰。 */
+  batchJournals: Record<string, string[]>;
 }
 
 export interface WechatIncomingDependencies {
   sendText?: typeof sendText;
   handleCommand?: typeof handleWechatCommand;
+  resolveWechatUser?: (fromUserId: string) => TeamPersonLike | null | Promise<TeamPersonLike | null>;
+  /** 批次处理器内部传入的稳定 key；单独处理消息时不传。 */
+  operationKey?: string;
 }
 
 export interface WechatBatchOptions extends WechatIncomingDependencies {
@@ -114,18 +122,27 @@ function readProcessedMessages(): ProcessedMessageState {
     const raw = JSON.parse(fs.readFileSync(processedMessageFile(), 'utf8')) as {
       processedMessageKeys?: unknown;
       results?: unknown;
+      batchJournals?: unknown;
     };
     const keys = Array.isArray(raw.processedMessageKeys)
       ? [...new Set(raw.processedMessageKeys.filter((key): key is string => typeof key === 'string'))].slice(
           -MAX_PROCESSED_MESSAGE_KEYS
         )
       : [];
+    const journalSource = raw.batchJournals && typeof raw.batchJournals === 'object' && !Array.isArray(raw.batchJournals)
+      ? raw.batchJournals as Record<string, unknown>
+      : {};
+    const batchJournals = Object.fromEntries(Object.entries(journalSource).map(([id, value]) => [
+      id,
+      Array.isArray(value) ? [...new Set(value.filter((key): key is string => typeof key === 'string'))] : []
+    ]));
+    const journalKeys = new Set(Object.values(batchJournals).flat());
     const source =
       raw.results && typeof raw.results === 'object' && !Array.isArray(raw.results)
         ? (raw.results as Record<string, unknown>)
         : {};
     const results: Record<string, ProcessedMessageRecord> = {};
-    for (const key of keys) {
+    for (const key of new Set([...keys, ...journalKeys])) {
       const value = source[key];
       if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
       const record = value as Partial<ProcessedMessageRecord>;
@@ -143,9 +160,9 @@ function readProcessedMessages(): ProcessedMessageState {
         deliveryError: typeof record.deliveryError === 'string' ? record.deliveryError : undefined
       };
     }
-    return { processedMessageKeys: keys.filter((key) => results[key]), results };
+    return { processedMessageKeys: keys.filter((key) => results[key]), results, batchJournals };
   } catch {
-    return { processedMessageKeys: [], results: {} };
+    return { processedMessageKeys: [], results: {}, batchJournals: {} };
   }
 }
 
@@ -163,15 +180,41 @@ function writeProcessedMessages(state: ProcessedMessageState): void {
   }
 }
 
+function pruneProcessedMessages(state: ProcessedMessageState): void {
+  const protectedKeys = new Set(Object.values(state.batchJournals).flat());
+  state.processedMessageKeys = [...new Set(state.processedMessageKeys)];
+  while (state.processedMessageKeys.length > MAX_PROCESSED_MESSAGE_KEYS) {
+    const expired = state.processedMessageKeys.find((key) => !protectedKeys.has(key));
+    if (!expired) break;
+    state.processedMessageKeys = state.processedMessageKeys.filter((key) => key !== expired);
+    delete state.results[expired];
+  }
+  const retained = new Set([...state.processedMessageKeys, ...protectedKeys]);
+  for (const key of Object.keys(state.results)) if (!retained.has(key)) delete state.results[key];
+}
+
 function saveProcessedMessage(record: ProcessedMessageRecord): void {
   const state = readProcessedMessages();
   state.processedMessageKeys = state.processedMessageKeys.filter((key) => key !== record.key);
   state.processedMessageKeys.push(record.key);
   state.results[record.key] = record;
-  while (state.processedMessageKeys.length > MAX_PROCESSED_MESSAGE_KEYS) {
-    const expired = state.processedMessageKeys.shift();
-    if (expired) delete state.results[expired];
-  }
+  pruneProcessedMessages(state);
+  writeProcessedMessages(state);
+}
+
+function beginProcessedBatch(journalId: string, keys: string[]): void {
+  const state = readProcessedMessages();
+  state.batchJournals = Object.fromEntries([
+    ...Object.entries(state.batchJournals).filter(([id]) => id !== journalId),
+    [journalId, [...new Set([...(state.batchJournals[journalId] || []), ...keys])]]
+  ]);
+  writeProcessedMessages(state);
+}
+
+function completeProcessedBatch(journalId: string): void {
+  const state = readProcessedMessages();
+  state.batchJournals = Object.fromEntries(Object.entries(state.batchJournals).filter(([id]) => id !== journalId));
+  pruneProcessedMessages(state);
   writeProcessedMessages(state);
 }
 
@@ -296,6 +339,11 @@ async function messageLoop(signal: AbortSignal): Promise<void> {
   loopRunning = false;
 }
 
+async function resolveSenderIdentity(fromUserId: string): Promise<TeamPersonLike | null> {
+  const service = await import('../teamTodoService.js');
+  return service.resolveWechatUser(fromUserId);
+}
+
 export async function handleWechatIncomingMessage(
   message: IlinkMessage,
   creds: WechatCredentials,
@@ -314,31 +362,43 @@ export async function handleWechatIncomingMessage(
     clientId: message.client_id,
     createTimeMs: message.create_time_ms
   };
-  const key = wechatTodoOperationId(text, { fromUserId: from }, messageContext);
+  const key = dependencies.operationKey || wechatTodoOperationId(text, { fromUserId: from }, messageContext);
   const state = readState();
   state.lastFromUserId = from;
   writeState(state);
 
   const trimmed = text.trim();
-  // 限制：既有 pendingArchive 仍是单条全局归档状态，本轮不把团队待办写入该状态；
-  // 多微信同时归档确认仍需后续按 fromUserId 拆分，不能借本轮处理缓存扩大共享范围。
-  const pendingArchive = state.pendingArchive;
+  const pendingArchive = Object.prototype.hasOwnProperty.call(state.pendingArchives, from)
+    ? state.pendingArchives[from]
+    : undefined;
   const send = dependencies.sendText || sendText;
   const handleCommand = dependencies.handleCommand || handleWechatCommand;
   let resultText: string;
   let taskId: string | undefined;
   let caseId: string | undefined;
   let todoId: string | undefined;
+  let accessDenial = '';
+  if (!isWechatHelpRequest(text)) {
+    try {
+      const resolve = dependencies.resolveWechatUser || resolveSenderIdentity;
+      const sender = await resolve(from);
+      if (!sender) accessDenial = WECHAT_SENDER_BINDING_GUIDANCE;
+    } catch (error) {
+      accessDenial = `无法核对微信绑定，本次操作已拒绝：${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
 
-  if (pendingArchive && /^(确认|确认归档|好|是|ok)$/i.test(trimmed)) {
+  if (accessDenial) {
+    resultText = accessDenial;
+  } else if (pendingArchive && /^(确认|确认归档|好|是|ok)$/i.test(trimmed)) {
     resultText = confirmArchive(pendingArchive).text;
     const next = readState();
-    next.pendingArchive = null;
+    next.pendingArchives = Object.fromEntries(Object.entries(next.pendingArchives).filter(([owner]) => owner !== from));
     writeState(next);
   } else if (pendingArchive && /^(取消|不要|算了|否)$/.test(trimmed)) {
     discardArchive(pendingArchive);
     const next = readState();
-    next.pendingArchive = null;
+    next.pendingArchives = Object.fromEntries(Object.entries(next.pendingArchives).filter(([owner]) => owner !== from));
     writeState(next);
     resultText = '已取消本次归档。';
   } else {
@@ -369,7 +429,7 @@ export async function handleWechatIncomingMessage(
       todoId = result.todoId;
       if (result.pendingArchive) {
         const next = readState();
-        next.pendingArchive = result.pendingArchive;
+        next.pendingArchives = Object.fromEntries([...Object.entries(next.pendingArchives).filter(([owner]) => owner !== from), [from, result.pendingArchive!]]);
         writeState(next);
       }
     } catch (err) {
@@ -414,13 +474,36 @@ export async function handleWechatIncomingMessage(
  * 同一批次的最终 syncBuf 只有在所有消息都逐条持久化后才推进。
  * 若进程中途崩溃，旧游标会重拉整批，processedMessageKeys 跳过已完成项。
  */
+function batchMessageKey(message: IlinkMessage, batchCursor: string, index: number): string {
+  const text = extractMessageText(message);
+  const from = message.from_user_id || '';
+  if (!text || !from) return '';
+  const context: WechatMessageContext = {
+    text,
+    fromUserId: from,
+    messageId: message.message_id,
+    seq: message.seq,
+    clientId: message.client_id,
+    createTimeMs: message.create_time_ms
+  };
+  if (context.messageId !== undefined || context.seq !== undefined || context.clientId?.trim() || context.createTimeMs !== undefined) {
+    return wechatTodoOperationId(text, { fromUserId: from }, context);
+  }
+  const cursorHash = crypto.createHash('sha256').update(batchCursor, 'utf8').digest('hex');
+  return `wechat:${from}:batch:${cursorHash}:${index}`;
+}
+
 export async function processWechatUpdateBatch(
   result: Pick<UpdatesResult, 'msgs' | 'getUpdatesBuf'>,
   creds: WechatCredentials,
   options: WechatBatchOptions = {}
 ): Promise<void> {
   const send = options.sendText || sendText;
-  for (const message of result.msgs) {
+  const batchCursor = result.getUpdatesBuf || readState().syncBuf || 'unpositioned';
+  const journalId = `batch-${crypto.createHash('sha256').update(batchCursor, 'utf8').digest('hex')}`;
+  const plannedKeys = result.msgs.map((message, index) => batchMessageKey(message, batchCursor, index));
+  beginProcessedBatch(journalId, plannedKeys.filter(Boolean));
+  for (const [index, message] of result.msgs.entries()) {
     if (options.signal?.aborted) return;
     if (message.message_type === 2) continue;
     const text = extractMessageText(message);
@@ -434,7 +517,7 @@ export async function processWechatUpdateBatch(
       clientId: message.client_id,
       createTimeMs: message.create_time_ms
     };
-    const key = wechatTodoOperationId(text, { fromUserId: from }, context);
+    const key = plannedKeys[index];
     const cached = readProcessedMessages().results[key];
     if (cached) {
       if (!cached.delivered) {
@@ -455,7 +538,9 @@ export async function processWechatUpdateBatch(
 
     const outcome = await handleWechatIncomingMessage(message, creds, {
       sendText: send,
-      handleCommand: options.handleCommand
+      handleCommand: options.handleCommand,
+      resolveWechatUser: options.resolveWechatUser,
+      operationKey: key
     });
     if (!outcome) continue;
     saveProcessedMessage({
@@ -480,6 +565,7 @@ export async function processWechatUpdateBatch(
     latest.syncBuf = result.getUpdatesBuf;
     writeState(latest);
   }
+  completeProcessedBatch(journalId);
 }
 
 export async function requestWechatBind(): Promise<{ ok: boolean; message: string }> {
@@ -618,7 +704,7 @@ export function unbindWechat(): WechatChannelStatus {
   next.credentials = null;
   next.syncBuf = '';
   next.pendingQrcode = null;
-  next.pendingArchive = null;
+  next.pendingArchives = {};
   next.verifyCode = null;
   next.lastFromUserId = null;
   writeState(next);

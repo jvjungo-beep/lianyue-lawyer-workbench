@@ -33,6 +33,7 @@ interface LogRow {
   author_id: string | null;
   author_name: string | null;
   created_at: string;
+  case_removed?: number;
 }
 
 interface BatchRow {
@@ -53,6 +54,7 @@ interface BatchItemRow {
   case_id: string | null;
   case_name: string | null;
   log_created_at: string | null;
+  case_removed?: number;
 }
 
 interface Fragment {
@@ -130,7 +132,7 @@ function requireRegisteredCase(db: DatabaseSync, caseId: string): Candidate {
 }
 
 function toLog(row: LogRow): CaseLogEntry {
-  return {
+  const log: CaseLogEntry = {
     id: row.id,
     caseId: row.case_id,
     caseName: row.case_name,
@@ -141,6 +143,10 @@ function toLog(row: LogRow): CaseLogEntry {
     authorName: row.author_name ?? null,
     createdAt: row.created_at
   };
+  if (row.case_removed) {
+    return { ...log, historyRetained: true, caseRemoved: true } as CaseLogEntry & { historyRetained: true; caseRemoved: true };
+  }
+  return log;
 }
 
 export function listCaseLogs(caseId?: string, date?: string): CaseLogEntry[] {
@@ -156,9 +162,10 @@ export function listCaseLogs(caseId?: string, date?: string): CaseLogEntry[] {
     clauses.push('log_date = ?');
     parameters.push(date);
   }
-  const rows = getDb().prepare(`SELECT * FROM case_logs
+  const rows = getDb().prepare(`SELECT l.*, CASE WHEN c.id IS NULL THEN 1 ELSE 0 END AS case_removed
+    FROM case_logs l LEFT JOIN cases c ON c.id = l.case_id
     ${clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''}
-    ORDER BY log_date DESC, created_at DESC, rowid DESC`).all(...parameters) as unknown as LogRow[];
+    ORDER BY l.log_date DESC, l.created_at DESC, l.rowid DESC`).all(...parameters) as unknown as LogRow[];
   return rows.map(toLog);
 }
 
@@ -189,9 +196,11 @@ export function addCaseLog(caseId: string, input: { date: string; content: strin
 }
 
 function toBatch(db: DatabaseSync, row: BatchRow): DailyCaseLogBatch {
-  const items = db.prepare(`SELECT i.id, i.content, i.candidates_json,
-      l.id AS log_id, l.case_id, l.case_name, l.created_at AS log_created_at
+    const items = db.prepare(`SELECT i.id, i.content, i.candidates_json,
+      l.id AS log_id, l.case_id, l.case_name, l.created_at AS log_created_at,
+      CASE WHEN l.id IS NOT NULL AND c.id IS NULL THEN 1 ELSE 0 END AS case_removed
     FROM daily_case_log_items i LEFT JOIN case_logs l ON l.daily_item_id = i.id
+    LEFT JOIN cases c ON c.id = l.case_id
     WHERE i.batch_id = ? ORDER BY i.position`).all(row.id) as unknown as BatchItemRow[];
   return {
     id: row.id,
@@ -220,7 +229,8 @@ function toBatch(db: DatabaseSync, row: BatchRow): DailyCaseLogBatch {
           source: 'daily',
           authorId: row.author_id ?? null,
           authorName: row.author_name ?? null,
-          createdAt: item.log_created_at
+          createdAt: item.log_created_at,
+          ...(item.case_removed ? { historyRetained: true, caseRemoved: true } : {})
         }
       };
     })

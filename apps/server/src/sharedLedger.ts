@@ -164,9 +164,11 @@ export async function addSharedNode(req:FastifyRequest,b:Binding,input:DeadlineI
   return mapNode(b,result.record);
 }
 
-export async function changeSharedNode(req:FastifyRequest,id:string,endpoint:'result'|'node',body:object) {
+export async function changeSharedNode(req:FastifyRequest,id:string,endpoint:'result'|'node',body:object,expectedUpdatedAt?:string) {
   const record=(await sharedNodes(req)).find(n=>n.id===id);
-  if (!record) throw new Error('该节点未绑定本工作台');
+  if (!record) sharedFailure('该节点未绑定本工作台', 404);
+  if (!expectedUpdatedAt || record.updatedAt !== expectedUpdatedAt) sharedFailure('共享节点版本已变化，请刷新后重试', 409);
+  if (endpoint === 'result' && record.status === 'cancelled') sharedFailure('共享节点已取消，拒绝迟到完成', 409);
   await dashboard(req, { endpoint, method: 'PUT', body: { ...body, id: Number(id.slice(7)) } });
   const updated = (await sharedNodes(req)).find(n => n.id===id);
   if (!updated) throw new Error('节点已处理，刷新共享台账时未找到原记录');

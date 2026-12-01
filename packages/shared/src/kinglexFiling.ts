@@ -7,8 +7,9 @@ export type FilingLegalAid = boolean | 'disabled_verified';
 export interface FilingParty {
   name: string;
   aliases: string[];
-  /** 官方当事人档案逐人唯一匹配后回读的 ID 与证据；不得按名称猜测。 */
+  /** 官方当事人档案逐人唯一匹配后回读的 ID、真实来源与逐人证据；不得按名称猜测。 */
   officialId?: string;
+  matchSource?: string;
   matchEvidence?: string;
 }
 
@@ -147,13 +148,17 @@ export class FilingInputError extends Error {
   }
 }
 
-/** 严格按十进制文本换算为分，拒绝千分位歧义和超过两位的精度。 */
+/** 严格按十进制文本换算为分；千分位只能每三位一组，拒绝任意去逗号和超过两位的精度。 */
 export function parseMoneyToCents(value: string): number | null {
-  const clean = value.replace(/[\s,，]/g, '').trim();
+  const clean = value.trim().replace(/，/g, ',');
   if (!clean) return null;
-  const match = clean.match(/^(\d+)(?:\.(\d{1,2}))?(万?元|万|元)?$/);
-  if (!match) throw new FilingInputError(`金额“${value}”无法完整识别，请使用纯数字、元或万元`);
-  const integer = BigInt(match[1]);
+  const match = clean.match(/^(\d[\d,]*)(?:\.(\d{1,2}))?(万?元|万|元)?$/);
+  if (!match) throw new FilingInputError(`金额“${value}”无法完整识别，请使用纯数字、合法千分位、元或万元`);
+  const grouped = match[1].includes(',');
+  if (grouped ? !/^\d{1,3}(?:,\d{3})+$/.test(match[1]) : !/^\d+$/.test(match[1])) {
+    throw new FilingInputError(`金额“${value}”的千分位不合法，应写成如 80,000.00`);
+  }
+  const integer = BigInt(match[1].replace(/,/g, ''));
   const fraction = BigInt((match[2] || '').padEnd(2, '0'));
   const cents = (integer * 100n + fraction) * (match[3]?.startsWith('万') ? 10000n : 1n);
   if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new FilingInputError('金额超出可处理范围');
@@ -284,7 +289,12 @@ export function makeFilingDraft(input: FilingOverridesInput): FilingDraft {
     riskPercent: fee.riskPercent,
     feeTerms: fee.feeTerms,
     paymentMethod: input.feeMode === 'fixed' ? input.paymentMethod : '',
-    feePlans: input.feeMode === 'risk' ? [] : input.feePlans.map((plan) => ({ ...plan, amountCents: plan.amountCents ?? fee.feeAmountCents })),
+    feePlans: input.feeMode === 'risk' ? [] : input.feePlans.map((plan) => ({
+      ...plan,
+      // 只有旧一次性单计划允许回填合同总额；分期空白金额必须保持 null，由各层明确阻断。
+      amountCents: plan.amountCents ?? (input.paymentMethod === 'one_time' && input.feePlans.length === 1 ? fee.feeAmountCents : null),
+      condition: plan.condition
+    })),
     planDifferenceReason: input.feeMode === 'risk' ? '' : input.planDifferenceReason.trim(),
     caseFlags: {
       foreign: input.foreign, publicInterest, publicInterestKind,

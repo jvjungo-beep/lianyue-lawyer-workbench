@@ -446,6 +446,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
     folderPath?: string;
     duplicate?: boolean;
     error?: string;
+    /** Material is already committed; hearing creation alone failed and needs follow-up. */
+    hearingError?: string;
   }>;
 }> {
   const stagingRoot = getStagingRoot();
@@ -460,6 +462,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
     folderPath?: string;
     duplicate?: boolean;
     error?: string;
+    /** Material is already committed; hearing creation alone failed and needs follow-up. */
+    hearingError?: string;
   }> = [];
 
   for (const a of assignments) {
@@ -529,18 +533,24 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       const folderPath = a.targetFolderPath || INBOX_FOLDER_PATH;
       assertValidTargetFolder(targetCaseId, folderPath);
 
-      const recordHearing = async (docId: string) => {
+      const recordHearing = async (docId: string): Promise<string | undefined> => {
         const hearing = bundle.item.hearing;
-        if (a.confirmHearing && hearing) {
+        if (!a.confirmHearing || !hearing) return undefined;
+        try {
           await writeDeadline({ ...hearing, caseId: targetCaseId!, sourceDocId: docId,
             notes: `来源${hearing.sourceLabel || `第${hearing.sourcePage}页`}：${hearing.quote}`,
             operationId: `intake-hearing:${targetCaseId}:${bundle.sha256}` });
+          return undefined;
+        } catch (error) {
+          // The file has already been committed (or deduplicated). Never turn a
+          // successful material commit into a retryable-looking total failure.
+          return `材料已入卷，但开庭节点登记失败：${error instanceof Error ? error.message : String(error)}`;
         }
       };
       // Dedup check inside target case
       const dup = findDuplicateDocument(targetCaseId, bundle.sha256);
       if (dup) {
-        await recordHearing(dup.id);
+        const hearingError = await recordHearing(dup.id);
         fs.rmSync(itemDir, { recursive: true, force: true });
         results.push({
           intakeId: a.intakeId,
@@ -550,7 +560,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
           docId: dup.id,
           fileName: dup.fileName,
           folderPath: dup.folderPath,
-          duplicate: true
+          duplicate: true,
+          hearingError
         });
         continue;
       }
@@ -608,8 +619,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       insertChatMessage(logMsg);
       caseEvents.emit('case_update', { caseId: targetCaseId, type: 'doc_created', docId });
 
-      await recordHearing(docId);
-      // Remove staged temp dir
+      const hearingError = await recordHearing(docId);
+      // Remove staged temp dir only after the material commit is known good.
       fs.rmSync(itemDir, { recursive: true, force: true });
 
       results.push({
@@ -619,7 +630,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         caseName: targetCaseName,
         docId,
         fileName: finalName,
-        folderPath
+        folderPath,
+        hearingError
       });
     } catch (err) {
       results.push({

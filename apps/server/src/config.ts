@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { z } from 'zod';
 import {
   getLawFirmModelPreset,
   isLawFirmModelProvider,
@@ -197,10 +199,11 @@ export const runtimeConfig: RuntimeConfig = {
 export function getEffectiveChatApiKey(
   cfg: Pick<RuntimeConfig, 'chatProvider' | 'chatApiKey' | 'lawFirmApiKey'> = runtimeConfig
 ): string {
-  if (isLawFirmModelProvider(cfg.chatProvider)) {
-    return cfg.lawFirmApiKey.trim() || cfg.chatApiKey.trim();
-  }
-  return cfg.chatApiKey.trim() || cfg.lawFirmApiKey.trim();
+  // Credentials are scoped to the selected provider. Falling back to another
+  // provider's key can silently authenticate against the wrong tenant/service.
+  return isLawFirmModelProvider(cfg.chatProvider)
+    ? cfg.lawFirmApiKey.trim()
+    : cfg.chatApiKey.trim();
 }
 
 export function getEffectiveMineruApiKey(
@@ -212,6 +215,233 @@ export function getEffectiveMineruApiKey(
 export function ensureStorageRoot(): void {
   fs.mkdirSync(runtimeConfig.caseStorageRoot, { recursive: true });
 }
+
+const STORAGE_LOCK_FILE_NAME = '.litigation-harness-server.lock';
+const heldStorageRootLocks = new Map<string, { lockPath: string; token: string }>();
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means the process exists but is owned by another user. Only ESRCH
+    // proves that a lock is stale; every other failure must fail closed.
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+/**
+ * Take an existence-and-PID lock for a storage root. The lock is deliberately
+ * fail-closed: malformed/symlink locks and live PIDs are never removed.
+ */
+export function acquireStorageRootLock(rootPath = runtimeConfig.caseStorageRoot): () => void {
+  const root = path.resolve(expandHome(rootPath));
+  fs.mkdirSync(root, { recursive: true });
+  if (heldStorageRootLocks.has(root)) {
+    throw new Error(`当前进程已锁定存储目录：${root}`);
+  }
+  const lockPath = path.join(root, STORAGE_LOCK_FILE_NAME);
+
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    let fd: number | undefined;
+    let createdByUs = false;
+    const token = randomUUID();
+    try {
+      fd = fs.openSync(lockPath, 'wx', 0o600);
+      createdByUs = true;
+      fs.writeFileSync(fd, `${JSON.stringify({ pid: process.pid, token, startedAt: new Date().toISOString() })}\n`, 'utf-8');
+      fs.fsyncSync(fd);
+      fs.closeSync(fd);
+      fd = undefined;
+      heldStorageRootLocks.set(root, { lockPath, token });
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        heldStorageRootLocks.delete(root);
+        try {
+          const current = JSON.parse(fs.readFileSync(lockPath, 'utf-8')) as { token?: unknown };
+          if (current.token === token) fs.rmSync(lockPath, { force: true });
+        } catch {
+          // Never remove a replaced or unreadable lock during release.
+        }
+      };
+    } catch (error) {
+      if (fd !== undefined) {
+        fs.closeSync(fd);
+        fd = undefined;
+      }
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        if (createdByUs) fs.rmSync(lockPath, { force: true });
+        throw error;
+      }
+      const stat = fs.lstatSync(lockPath);
+      if (stat.isSymbolicLink()) throw new Error(`存储目录锁不能是软链接：${lockPath}`);
+      const raw = fs.readFileSync(lockPath, 'utf-8');
+      let lockedPid = 0;
+      try {
+        const parsed = JSON.parse(raw) as { pid?: unknown };
+        lockedPid = typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed.pid : 0;
+      } catch {
+        throw new Error(`存储目录锁内容无法核验，已拒绝启动：${lockPath}`);
+      }
+      if (!lockedPid) throw new Error(`存储目录锁缺少有效 PID，已拒绝启动：${lockPath}`);
+      if (isProcessAlive(lockedPid)) {
+        throw new Error(`存储目录正由另一个工作台进程（PID ${lockedPid}）使用：${root}`);
+      }
+      // Re-read immediately before unlinking a dead owner's lock. If another
+      // process replaced it, retry the exclusive creation instead of deleting it.
+      if (fs.readFileSync(lockPath, 'utf-8') !== raw) continue;
+      fs.rmSync(lockPath);
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+  }
+  throw new Error(`存储目录锁竞争未决，已拒绝启动：${root}`);
+}
+
+/** Retain old and new roots until shutdown; a runtime migration must not unlock either root early. */
+export function prepareStorageRootMigrationLock(targetRoot: string): () => void {
+  if (heldStorageRootLocks.size === 0) return () => {};
+  const target = path.resolve(expandHome(targetRoot));
+  const current = path.resolve(runtimeConfig.caseStorageRoot);
+  if (target === current || heldStorageRootLocks.has(target)) return () => {};
+  return acquireStorageRootLock(target);
+}
+
+export function releaseAllStorageRootLocks(): void {
+  for (const [root, held] of Array.from(heldStorageRootLocks.entries())) {
+    heldStorageRootLocks.delete(root);
+    try {
+      const current = JSON.parse(fs.readFileSync(held.lockPath, 'utf-8')) as { token?: unknown };
+      if (current.token === held.token) fs.rmSync(held.lockPath, { force: true });
+    } catch {
+      // The same fail-closed release policy as the individual release closure.
+    }
+  }
+}
+
+const providerSchema = z.enum(['deepseek', 'openai-compatible', 'law-firm-intranet', 'law-firm-extranet']);
+const httpUrlSchema = z.string().trim().min(1).url().refine((value) => {
+  const protocol = new URL(value).protocol;
+  return protocol === 'http:' || protocol === 'https:';
+}, '接口地址必须使用 http 或 https');
+
+/** Runtime boundary for /api/settings: unknown fields and wrong types are rejected. */
+export const runtimeSettingsPatchSchema = z.object({
+  chatProvider: providerSchema.optional(),
+  chatApiKey: z.string().optional(),
+  chatBaseUrl: z.string().optional(),
+  chatModel: z.string().optional(),
+  chatContextWindow: z.number().finite().int().min(8192).optional(),
+  visionProvider: providerSchema.optional(),
+  visionApiKey: z.string().optional(),
+  visionBaseUrl: z.string().optional(),
+  visionModel: z.string().optional(),
+  lawFirmApiKey: z.string().optional(),
+  allowCloudModels: z.boolean().optional(),
+  deepseekApiKey: z.string().optional(),
+  deepseekBaseUrl: z.string().optional(),
+  deepseekModel: z.string().optional(),
+  mineruBaseUrl: z.string().optional(),
+  mineruMcpUrl: z.string().optional(),
+  mineruApiKey: z.string().optional(),
+  mineruTier: z.enum(['flash', 'basic', 'standard', 'advanced']).optional(),
+  mineruOcrMode: z.enum(['auto', 'txt', 'ocr']).optional(),
+  agentEngine: z.enum(['dsh', 'direct']).optional(),
+  caseStorageRoot: z.string().trim().min(1).optional()
+}).strict();
+
+const persistedRuntimeSettingsSchema = z.object({
+  chatProvider: providerSchema,
+  chatApiKey: z.string(),
+  chatBaseUrl: httpUrlSchema,
+  chatModel: z.string().trim().min(1),
+  chatContextWindow: z.number().finite().int().min(8192),
+  visionProvider: providerSchema,
+  visionApiKey: z.string(),
+  visionBaseUrl: httpUrlSchema,
+  visionModel: z.string().trim().min(1),
+  lawFirmApiKey: z.string(),
+  allowCloudModels: z.boolean(),
+  mineruBaseUrl: httpUrlSchema,
+  mineruMcpUrl: httpUrlSchema,
+  mineruApiKey: z.string(),
+  mineruTier: z.enum(['flash', 'basic', 'standard', 'advanced']),
+  mineruOcrMode: z.enum(['auto', 'txt', 'ocr']),
+  agentEngine: z.enum(['dsh', 'direct']),
+  caseStorageRoot: z.string().trim().min(1)
+}).strict();
+
+type RuntimeSettingsPatch = z.infer<typeof runtimeSettingsPatchSchema>;
+type PersistedRuntimeSettings = z.infer<typeof persistedRuntimeSettingsSchema>;
+
+function parseSettings<T>(schema: z.ZodType<T>, input: unknown): T {
+  const result = schema.safeParse(input);
+  if (!result.success) {
+    Object.assign(result.error, { statusCode: 400 });
+    throw result.error;
+  }
+  return result.data;
+}
+
+function stageAtomicSettingsWrite(filePath: string, content: string): string {
+  const temporary = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(temporary, 'wx', 0o600);
+    fs.writeFileSync(fd, content, 'utf-8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    return temporary;
+  } catch (error) {
+    if (fd !== undefined) fs.closeSync(fd);
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+function persistSettingsAtomically(roots: string[], settings: PersistedRuntimeSettings): void {
+  const content = `${JSON.stringify(settings, null, 2)}\n`;
+  const records = Array.from(new Set(roots.map((root) => path.resolve(root)))).map((root) => {
+    fs.mkdirSync(root, { recursive: true });
+    const filePath = path.join(root, SETTINGS_FILE_NAME);
+    return {
+      filePath,
+      previous: fs.existsSync(filePath) ? fs.readFileSync(filePath) : null,
+      temporary: undefined as string | undefined,
+      committed: false
+    };
+  });
+  try {
+    for (const record of records) record.temporary = stageAtomicSettingsWrite(record.filePath, content);
+    for (const record of records) {
+      fs.renameSync(record.temporary!, record.filePath);
+      record.temporary = undefined;
+      record.committed = true;
+      fs.chmodSync(record.filePath, 0o600);
+    }
+  } catch (error) {
+    // Best-effort rollback keeps two-root migrations from leaving contradictory
+    // settings on disk. Runtime memory is still untouched in every failure path.
+    for (const record of records.slice().reverse()) {
+      try {
+        if (record.temporary) fs.rmSync(record.temporary, { force: true });
+        if (!record.committed) continue;
+        if (record.previous === null) fs.rmSync(record.filePath, { force: true });
+        else {
+          const rollback = stageAtomicSettingsWrite(record.filePath, record.previous.toString('utf-8'));
+          fs.renameSync(rollback, record.filePath);
+        }
+      } catch {
+        // Preserve the original error; the next startup still validates settings.
+      }
+    }
+    throw error;
+  }
+}
+
 
 export function getPublicSettings(): RuntimeSettingsPublic {
   return {
@@ -247,116 +477,97 @@ export function getPublicSettings(): RuntimeSettingsPublic {
   };
 }
 
-export function updateRuntimeSettings(patch: Partial<{
-  chatProvider: ModelProviderKind;
-  chatApiKey: string;
-  chatBaseUrl: string;
-  chatModel: string;
-  chatContextWindow: number;
-  visionProvider: ModelProviderKind;
-  visionApiKey: string;
-  visionBaseUrl: string;
-  visionModel: string;
-  lawFirmApiKey: string;
-  allowCloudModels: boolean;
-  deepseekApiKey: string;
-  deepseekBaseUrl: string;
-  deepseekModel: string;
-  mineruBaseUrl: string;
-  mineruMcpUrl: string;
-  mineruApiKey: string;
-  mineruTier: RuntimeConfig['mineruTier'];
-  mineruOcrMode: RuntimeConfig['mineruOcrMode'];
-  agentEngine: 'dsh' | 'direct';
-  caseStorageRoot: string;
-}>): RuntimeSettingsPublic {
+export function updateRuntimeSettings(input: unknown): RuntimeSettingsPublic {
+  const patch: RuntimeSettingsPatch = parseSettings(runtimeSettingsPatchSchema, input);
   const previousStorageRoot = runtimeConfig.caseStorageRoot;
   const prevChatKey = runtimeConfig.chatApiKey;
   const prevLawFirmKey = runtimeConfig.lawFirmApiKey;
+  const candidate: RuntimeConfig = { ...runtimeConfig, localSkillDirs: [...runtimeConfig.localSkillDirs] };
   const legacyChatKey = patch.chatApiKey ?? patch.deepseekApiKey;
   const legacyChatBase = patch.chatBaseUrl ?? patch.deepseekBaseUrl;
   const legacyChatModel = patch.chatModel ?? patch.deepseekModel;
-  if (patch.chatProvider !== undefined) runtimeConfig.chatProvider = patch.chatProvider;
+
+  // Apply every field to an isolated candidate. No runtime field changes before
+  // the complete merged configuration validates and every settings file commits.
+  if (patch.chatProvider !== undefined) candidate.chatProvider = patch.chatProvider;
   if (legacyChatKey !== undefined && legacyChatKey.trim()) {
-    runtimeConfig.chatApiKey = legacyChatKey.trim();
-    runtimeConfig.deepseekApiKey = runtimeConfig.chatApiKey;
-    if (patch.visionApiKey === undefined && runtimeConfig.visionApiKey === prevChatKey) {
-      runtimeConfig.visionApiKey = runtimeConfig.chatApiKey;
+    candidate.chatApiKey = legacyChatKey.trim();
+    candidate.deepseekApiKey = candidate.chatApiKey;
+    if (patch.visionApiKey === undefined && candidate.visionApiKey === prevChatKey) {
+      candidate.visionApiKey = candidate.chatApiKey;
     }
     if (
       patch.mineruApiKey === undefined &&
-      (runtimeConfig.mineruApiKey === prevChatKey || runtimeConfig.mineruApiKey === prevLawFirmKey)
+      (candidate.mineruApiKey === prevChatKey || candidate.mineruApiKey === prevLawFirmKey)
     ) {
-      runtimeConfig.mineruApiKey = '';
+      candidate.mineruApiKey = '';
     }
   }
   if (legacyChatBase !== undefined && legacyChatBase.trim()) {
-    runtimeConfig.chatBaseUrl = legacyChatBase.trim().replace(/\/+$/, '');
-    runtimeConfig.deepseekBaseUrl = runtimeConfig.chatBaseUrl;
+    candidate.chatBaseUrl = legacyChatBase.trim().replace(/\/+$/, '');
+    candidate.deepseekBaseUrl = candidate.chatBaseUrl;
   }
   if (legacyChatModel !== undefined && legacyChatModel.trim()) {
-    runtimeConfig.chatModel = legacyChatModel.trim();
-    runtimeConfig.deepseekModel = runtimeConfig.chatModel;
+    candidate.chatModel = legacyChatModel.trim();
+    candidate.deepseekModel = candidate.chatModel;
   }
-  if (patch.chatContextWindow !== undefined) {
-    const normalized = normalizeContextWindow(patch.chatContextWindow);
-    if (!normalized) throw new Error('上下文窗口必须是不小于 8192 的整数（tokens）');
-    runtimeConfig.chatContextWindow = normalized;
-  }
-  if (patch.visionProvider !== undefined) runtimeConfig.visionProvider = patch.visionProvider;
-  if (patch.visionApiKey !== undefined && patch.visionApiKey.trim()) runtimeConfig.visionApiKey = patch.visionApiKey.trim();
+  if (patch.chatContextWindow !== undefined) candidate.chatContextWindow = patch.chatContextWindow;
+  if (patch.visionProvider !== undefined) candidate.visionProvider = patch.visionProvider;
+  if (patch.visionApiKey !== undefined && patch.visionApiKey.trim()) candidate.visionApiKey = patch.visionApiKey.trim();
   if (patch.visionBaseUrl !== undefined && patch.visionBaseUrl.trim()) {
-    runtimeConfig.visionBaseUrl = patch.visionBaseUrl.trim().replace(/\/+$/, '');
+    candidate.visionBaseUrl = patch.visionBaseUrl.trim().replace(/\/+$/, '');
   }
-  if (patch.visionModel !== undefined && patch.visionModel.trim()) runtimeConfig.visionModel = patch.visionModel.trim();
+  if (patch.visionModel !== undefined && patch.visionModel.trim()) candidate.visionModel = patch.visionModel.trim();
   if (patch.lawFirmApiKey !== undefined && patch.lawFirmApiKey.trim()) {
-    runtimeConfig.lawFirmApiKey = patch.lawFirmApiKey.trim();
+    candidate.lawFirmApiKey = patch.lawFirmApiKey.trim();
     if (
       patch.mineruApiKey === undefined &&
-      (runtimeConfig.mineruApiKey === prevLawFirmKey || runtimeConfig.mineruApiKey === prevChatKey)
+      (candidate.mineruApiKey === prevLawFirmKey || candidate.mineruApiKey === prevChatKey)
     ) {
-      runtimeConfig.mineruApiKey = '';
+      candidate.mineruApiKey = '';
     }
   }
-  if (patch.allowCloudModels !== undefined) runtimeConfig.allowCloudModels = patch.allowCloudModels;
+  if (patch.allowCloudModels !== undefined) candidate.allowCloudModels = patch.allowCloudModels;
   if (patch.mineruBaseUrl !== undefined && patch.mineruBaseUrl.trim()) {
-    runtimeConfig.mineruBaseUrl = patch.mineruBaseUrl.trim().replace(/\/+$/, '');
+    candidate.mineruBaseUrl = patch.mineruBaseUrl.trim().replace(/\/+$/, '');
   }
-  if (patch.mineruMcpUrl !== undefined && patch.mineruMcpUrl.trim()) runtimeConfig.mineruMcpUrl = patch.mineruMcpUrl.trim();
-  if (patch.mineruApiKey !== undefined) runtimeConfig.mineruApiKey = patch.mineruApiKey.trim();
-  if (patch.mineruTier !== undefined) runtimeConfig.mineruTier = patch.mineruTier;
-  if (patch.mineruOcrMode !== undefined) runtimeConfig.mineruOcrMode = patch.mineruOcrMode;
-  if (patch.agentEngine !== undefined) runtimeConfig.agentEngine = patch.agentEngine;
-  if (patch.caseStorageRoot !== undefined) runtimeConfig.caseStorageRoot = patch.caseStorageRoot;
+  if (patch.mineruMcpUrl !== undefined && patch.mineruMcpUrl.trim()) candidate.mineruMcpUrl = patch.mineruMcpUrl.trim();
+  if (patch.mineruApiKey !== undefined) candidate.mineruApiKey = patch.mineruApiKey.trim();
+  if (patch.mineruTier !== undefined) candidate.mineruTier = patch.mineruTier;
+  if (patch.mineruOcrMode !== undefined) candidate.mineruOcrMode = patch.mineruOcrMode;
+  if (patch.agentEngine !== undefined) candidate.agentEngine = patch.agentEngine;
+  if (patch.caseStorageRoot !== undefined) candidate.caseStorageRoot = path.resolve(expandHome(patch.caseStorageRoot));
 
-  ensureStorageRoot();
-  const persisted = {
-    chatProvider: runtimeConfig.chatProvider,
-    chatApiKey: runtimeConfig.chatApiKey,
-    chatBaseUrl: runtimeConfig.chatBaseUrl,
-    chatModel: runtimeConfig.chatModel,
-    chatContextWindow: runtimeConfig.chatContextWindow,
-    visionProvider: runtimeConfig.visionProvider,
-    visionApiKey: runtimeConfig.visionApiKey,
-    visionBaseUrl: runtimeConfig.visionBaseUrl,
-    visionModel: runtimeConfig.visionModel,
-    lawFirmApiKey: runtimeConfig.lawFirmApiKey,
-    allowCloudModels: runtimeConfig.allowCloudModels,
-    mineruBaseUrl: runtimeConfig.mineruBaseUrl,
-    mineruMcpUrl: runtimeConfig.mineruMcpUrl,
-    mineruApiKey: runtimeConfig.mineruApiKey,
-    mineruTier: runtimeConfig.mineruTier,
-    mineruOcrMode: runtimeConfig.mineruOcrMode,
-    agentEngine: runtimeConfig.agentEngine,
-    caseStorageRoot: runtimeConfig.caseStorageRoot
-  };
-  for (const root of new Set([runtimeConfig.caseStorageRoot, previousStorageRoot])) {
-    fs.mkdirSync(root, { recursive: true });
-    fs.writeFileSync(
-      path.join(root, SETTINGS_FILE_NAME),
-      JSON.stringify(persisted, null, 2),
-      { mode: 0o600 }
-    );
+  const persisted = parseSettings(persistedRuntimeSettingsSchema, {
+    chatProvider: candidate.chatProvider,
+    chatApiKey: candidate.chatApiKey,
+    chatBaseUrl: candidate.chatBaseUrl,
+    chatModel: candidate.chatModel,
+    chatContextWindow: candidate.chatContextWindow,
+    visionProvider: candidate.visionProvider,
+    visionApiKey: candidate.visionApiKey,
+    visionBaseUrl: candidate.visionBaseUrl,
+    visionModel: candidate.visionModel,
+    lawFirmApiKey: candidate.lawFirmApiKey,
+    allowCloudModels: candidate.allowCloudModels,
+    mineruBaseUrl: candidate.mineruBaseUrl,
+    mineruMcpUrl: candidate.mineruMcpUrl,
+    mineruApiKey: candidate.mineruApiKey,
+    mineruTier: candidate.mineruTier,
+    mineruOcrMode: candidate.mineruOcrMode,
+    agentEngine: candidate.agentEngine,
+    caseStorageRoot: candidate.caseStorageRoot
+  });
+
+  const targetChanged = candidate.caseStorageRoot !== previousStorageRoot;
+  const releaseTargetLock = targetChanged ? prepareStorageRootMigrationLock(candidate.caseStorageRoot) : () => {};
+  let targetLockRetained = false;
+  try {
+    persistSettingsAtomically([candidate.caseStorageRoot, previousStorageRoot], persisted);
+    Object.assign(runtimeConfig, candidate);
+    targetLockRetained = true;
+    return getPublicSettings();
+  } finally {
+    if (!targetLockRetained) releaseTargetLock();
   }
-  return getPublicSettings();
 }

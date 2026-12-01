@@ -237,6 +237,33 @@ function validCreatedAt(value: unknown): string {
   return text;
 }
 
+function isRealCalendarDate(year: number, month: number, day: number): boolean {
+  const probe = new Date(0);
+  probe.setUTCHours(0, 0, 0, 0);
+  probe.setUTCFullYear(year, month - 1, day);
+  return probe.getUTCFullYear() === year && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day;
+}
+
+/** 日期与日期时间都必须对应真实日历；Date.parse 单独使用会把 2 月 30 日静默归一化。 */
+export function validateTeamTodoDueAt(value: unknown): string | undefined {
+  const dueAt = optionalString(value, 'dueAt', 64);
+  if (!dueAt) return undefined;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dueAt)) {
+    const [year, month, day] = dueAt.split('-').map(Number);
+    if (!isRealCalendarDate(year, month, day)) throw teamTodoError('dueAt 不是真实存在的日历日期', 400);
+    return dueAt;
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2})$/.exec(dueAt);
+  if (!match) throw teamTodoError('dueAt 必须是明确的 YYYY-MM-DD 或 ISO 8601 日期时间，不按正文猜测日期', 400);
+  const [, y, m, d, hour, minute, second = '0', , offset] = match;
+  const validTime = Number(hour) <= 23 && Number(minute) <= 59 && Number(second) <= 59;
+  const validOffset = offset === 'Z' || (Number(offset.slice(1, 3)) <= 23 && Number(offset.slice(4, 6)) <= 59);
+  if (!isRealCalendarDate(Number(y), Number(m), Number(d)) || !validTime || !validOffset || !Number.isFinite(Date.parse(dueAt))) {
+    throw teamTodoError('dueAt 不是真实存在的日历日期时间', 400);
+  }
+  return dueAt;
+}
+
 function parsePerson(value: unknown): TeamPerson {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw teamTodoError('成员快照格式无效', 400);
   const raw = value as Record<string, unknown>;
@@ -308,7 +335,7 @@ function parseItem(raw: unknown, expectedTodoId: string): TeamTodoItem {
   if (value.source !== 'workbench' && value.source !== 'wechat') throw teamTodoError('待办来源无效', 400);
   const caseId = optionalString(value.caseId, 'caseId', 256);
   const caseNameSnapshot = optionalString(value.caseNameSnapshot, 'caseNameSnapshot', 512);
-  const dueAt = optionalString(value.dueAt, 'dueAt', 64);
+  const dueAt = validateTeamTodoDueAt(value.dueAt);
   return {
     todoId: expectedTodoId,
     content: requiredString(value.content, '待办正文', 4000),

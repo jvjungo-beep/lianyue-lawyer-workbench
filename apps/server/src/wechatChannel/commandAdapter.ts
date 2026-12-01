@@ -17,10 +17,13 @@ import {
   listTasks
 } from '../workflowService.js';
 import { routeCaseCommand } from '../commandRouter.js';
-import { answerGlobally, type GlobalAnswerOptions } from './globalAnswer.js';
+import { answerGloballyDetailed, type GlobalAnswerOptions } from './globalAnswer.js';
 import { wechatInboxDir, type PendingArchive } from './store.js';
 import {
   handleTeamTodoCommand,
+  isWechatHelpRequest,
+  resolveCommandSender,
+  WECHAT_SENDER_BINDING_GUIDANCE,
   type TeamTodoGateway,
   type WechatMessageContext,
   type WechatSenderContext
@@ -31,6 +34,7 @@ export interface CommandResult {
   taskId?: string;
   caseId?: string;
   todoId?: string;
+  degraded?: boolean;
   pendingArchive?: PendingArchive;
 }
 
@@ -53,6 +57,13 @@ export interface WechatCommandOptions {
   globalAnswer?: GlobalAnswerOptions;
   /** 注入案件列表（测试用）；不传则读本地台账。 */
   cases?: CaseLite[];
+  /** 下列窄接口只用于隔离测试；生产缺省仍走现有服务。 */
+  dashboard?: typeof getDashboardData;
+  deadlineLister?: typeof listDeadlines;
+  taskLister?: typeof listTasks;
+  taskCreator?: typeof createTaskRun;
+  taskFinisher?: typeof finishTaskRun;
+  downloader?: typeof downloadUrl;
 }
 
 const HELP_LINES = [
@@ -75,25 +86,36 @@ function allCases(options: WechatCommandOptions): CaseLite[] {
   return options.cases ?? listCases().filter((c) => !c.excluded);
 }
 
-function findCase(keyword: string, options: WechatCommandOptions): CaseLite | undefined {
+function findCaseMatches(keyword: string, options: WechatCommandOptions): CaseLite[] {
   const cases = allCases(options);
-  if (!keyword.trim()) return undefined;
+  if (!keyword.trim()) return [];
   const k = keyword.trim().toLowerCase();
-  return cases.find(
-    (c) =>
-      c.name.toLowerCase().includes(k) ||
-      (c.caseNumber || '').toLowerCase().includes(k) ||
-      c.id.toLowerCase().includes(k)
-  );
+  const values = (caseItem: CaseLite) => [caseItem.name, caseItem.caseNumber || '', caseItem.id];
+  const exact = cases.filter((caseItem) => values(caseItem).some((value) => value.trim().toLowerCase() === k));
+  if (exact.length) return exact;
+  return cases.filter((caseItem) => values(caseItem).some((value) => value.toLowerCase().includes(k)));
+}
+
+function findCasesMentionedInText(body: string, options: WechatCommandOptions): CaseLite[] {
+  const cases = allCases(options);
+  const normalized = body.trim().toLowerCase();
+  const values = (caseItem: CaseLite) => [caseItem.name, caseItem.caseNumber || '', caseItem.id].filter(Boolean);
+  const fullyMentioned = cases.filter((caseItem) => values(caseItem).some((value) => normalized.includes(value.toLowerCase())));
+  if (fullyMentioned.length) return fullyMentioned;
+  const tokens = normalized.split(/\s+/).filter((token) => token.length >= 2);
+  return cases.filter((caseItem) => values(caseItem).some((value) => {
+    const lowered = value.toLowerCase();
+    return tokens.some((token) => lowered.includes(token) || token.includes(lowered));
+  }));
 }
 
 function caseLabel(c: { name: string; caseNumber?: string }): string {
   return `${c.name}${c.caseNumber ? `（${c.caseNumber}）` : ''}`;
 }
 
-function todayOverview(): CommandResult {
+function todayOverview(options: WechatCommandOptions): CommandResult {
   try {
-    const data = getDashboardData();
+    const data = (options.dashboard || getDashboardData)();
     const lines = [
       `今日 ${data.today}`,
       `在办案件 ${data.totalCases} 件 · 待复核材料 ${data.pendingDocuments} 份 · 逾期节点 ${data.overdueDeadlines} 项`
@@ -158,9 +180,17 @@ export async function handleWechatCommand(
   options: WechatCommandOptions
 ): Promise<CommandResult> {
   const text = raw.trim();
-  if (!text || /^(\/help|帮助|指令|菜单)$/.test(text)) return { text: HELP_LINES.join('\n') };
+  if (isWechatHelpRequest(raw)) return { text: HELP_LINES.join('\n') };
 
-  if (text === '/今日' || text === '今日' || text === '/today') return todayOverview();
+  // 所有非 help 指令与自然语言都必须先绑定身份；此判断早于任何台账、模型、下载和任务调用。
+  try {
+    const sender = await resolveCommandSender({ sender: options.sender, message: options.message, gateway: options.teamTodoGateway });
+    if (!sender) return { text: WECHAT_SENDER_BINDING_GUIDANCE };
+  } catch (error) {
+    return { text: `无法核对微信绑定，本次操作已拒绝：${error instanceof Error ? error.message : String(error)}` };
+  }
+
+  if (text === '/今日' || text === '今日' || text === '/today') return todayOverview(options);
 
   if (text.startsWith('/案件')) {
     const keyword = text.replace(/^\/案件\s*/, '').trim();
@@ -176,9 +206,13 @@ export async function handleWechatCommand(
 
   if (text.startsWith('/待办')) {
     const keyword = text.replace(/^\/待办\s*/, '').trim();
-    const target = findCase(keyword, options);
+    const matches = findCaseMatches(keyword, options);
+    if (matches.length > 1) {
+      return { text: [`「${keyword}」匹配到多个案件，请改用完整案号或更精确的案件名；未读取任何案件待办。`, ...matches.slice(0, 8).map((c) => `• ${caseLabel(c)}`)].join('\n') };
+    }
+    const target = matches[0];
     if (!target) return { text: '未找到案件，请用 /待办 <案号或案件名关键词>' };
-    const list = listDeadlines(target.id).filter((d) => !d.completedAt).slice(0, 8);
+    const list = (options.deadlineLister || listDeadlines)(target.id).filter((d) => !d.completedAt).slice(0, 8);
     if (!list.length) return { text: `${caseLabel(target)} 暂无未完成节点。` };
     return {
       text: [`${caseLabel(target)} 待办：`, ...list.map((d) => `• ${d.eventDate} ${d.title}`)].join('\n'),
@@ -187,7 +221,7 @@ export async function handleWechatCommand(
   }
 
   if (text === '/任务' || text === '/tasks') {
-    const tasks = listTasks().slice(0, 8);
+    const tasks = (options.taskLister || listTasks)().slice(0, 8);
     if (!tasks.length) return { text: '暂无后台任务记录。' };
     return { text: tasks.map((t) => `• ${t.id} ${t.status} ${t.title}`).join('\n') };
   }
@@ -215,7 +249,7 @@ export async function handleWechatCommand(
     const url = urlMatch?.[0];
     if (!url) return { text: '请提供 http(s) 链接，例如 /归档 https://…' };
     try {
-      const downloaded = await downloadUrl(url);
+      const downloaded = await (options.downloader || downloadUrl)(url);
       const pending: PendingArchive = { ...downloaded, url };
       if (options.confirmArchive) {
         return {
@@ -231,16 +265,20 @@ export async function handleWechatCommand(
 
   if (text.startsWith('/起草') || text.startsWith('/问')) {
     const body = text.replace(/^\/(起草|问)\s*/, '').trim() || '（未填写内容）';
+    const matches = findCasesMentionedInText(body, options);
+    if (matches.length > 1) {
+      return { text: [`指令匹配到多个案件，请补充完整案号或更精确的案件名；未创建任务。`, ...matches.slice(0, 8).map((c) => `• ${caseLabel(c)}`)].join('\n') };
+    }
+    const target = matches[0];
     const route = routeCaseCommand(body);
-    const target = findCase(body, options);
     if (target) {
-      const task = createTaskRun({
+      const task = (options.taskCreator || createTaskRun)({
         caseId: target.id,
         title: `微信远程：${body.slice(0, 40)}`,
         skillId: route.skillId,
         inputSummary: body
       });
-      finishTaskRun(task.id, 'waiting_approval', {
+      (options.taskFinisher || finishTaskRun)(task.id, 'waiting_approval', {
         outputSummary: '微信远程受理，待工作台确认执行'
       });
       return {
@@ -262,8 +300,8 @@ export async function handleWechatCommand(
 
   // 自然语言：不锁定案件，直接跨案件检索材料并让模型作答。
   try {
-    const answer = await answerGlobally(text, options.globalAnswer || {});
-    return { text: answer || '（本次没有生成回答，请稍后重试）' };
+    const answer = await answerGloballyDetailed(text, options.globalAnswer || {});
+    return { text: answer.text || '（本次没有生成回答，请稍后重试）', degraded: answer.degraded };
   } catch (err) {
     return {
       text: `本次查询未完成：${err instanceof Error ? err.message : String(err)}。可稍后重试，或在设置页检查模型配置。`

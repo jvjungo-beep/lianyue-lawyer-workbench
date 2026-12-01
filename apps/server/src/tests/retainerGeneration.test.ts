@@ -223,7 +223,7 @@ test('案件根目录按案内登记 relPath=文件名，案外目录仍不登�
   temporaryDirs.push(outsideDir);
   const outsideResult = await generateRetainerDocuments({ ...civilRequest(outsideCase.profile.caseId), targetDir: outsideDir });
   assert.equal(outsideResult.success, true, outsideResult.errors.join('；'));
-  assert.equal(outsideResult.batchDirRelPath, outsideDir);
+  assert.equal(outsideResult.batchDirRelPath, fs.realpathSync(outsideDir));
   assert.ok(outsideResult.files.every((file) => file.relPath === ''));
   assert.equal(listDocuments(outsideCase.profile.caseId).length, 0);
   assert.ok(outsideResult.files.every((file) => fs.existsSync(path.join(outsideDir, file.fileName))));

@@ -130,6 +130,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
     setCompletingId(deadline.id);
     try {
       await api.completeDeadline(deadline.id, {
+        expectedUpdatedAt: deadline.updatedAt,
         result,
         next: nextDraft?.eventDate ? {
           eventType: isPreservation ? '保全到期' : '其他',
@@ -329,7 +330,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
                     <button
                       onClick={async () => {
                         try {
-                          await api.updateDeadline(d.id, { status: 'cancelled', result: resultDrafts[d.id] || '律师确认取消' });
+                          await api.updateDeadline(d.id, { status: 'cancelled', result: resultDrafts[d.id] || '律师确认取消', expectedUpdatedAt: d.updatedAt });
                           setExpandedActionId(null);
                           await load();
                         } catch (err) {

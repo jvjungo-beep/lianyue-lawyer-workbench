@@ -25,7 +25,9 @@ test('SuperDoc 保存先备份再回写并保留页眉、表格和正文索引',
   const initial = new Document({ sections: [{ properties: {}, children: [new Paragraph({ children: [new TextRun('初始条款')] })] }] });
   fs.writeFileSync(path.join(dir, '测试.docx'), await Packer.toBuffer(initial));
   const { document: doc } = await registerCaseFile(created.profile.caseId, '07_客户补充材料/测试.docx');
-  assert.equal((await serveSuperDocFile(doc.id)).sourcePath.endsWith('.docx'), true);
+  const served = await serveSuperDocFile(doc.id);
+  assert.equal(served.sourcePath.endsWith('.docx'), true);
+  assert.match(served.sourceSha, /^[a-f0-9]{64}$/);
 
   const edited = new Document({
     sections: [{
@@ -37,7 +39,7 @@ test('SuperDoc 保存先备份再回写并保留页眉、表格和正文索引',
       ]
     }]
   });
-  const result = await saveSuperDocFile(doc.id, await Packer.toBuffer(edited));
+  const result = await saveSuperDocFile(doc.id, await Packer.toBuffer(edited), served.sourceSha);
   assert.equal(fs.existsSync(result.backupPath), true);
   const indexedText = getDocumentPages(doc.id).map((page) => page.text).join('\n');
   assert.match(indexedText, /轻量编辑后的条款/);
@@ -56,7 +58,8 @@ test('SuperDoc 非 DOCX 内容不得覆盖原件', async () => {
   fs.writeFileSync(sourcePath, await Packer.toBuffer(initial));
   const { document: doc } = await registerCaseFile(created.profile.caseId, '07_客户补充材料/测试.docx');
   const before = fs.readFileSync(sourcePath);
-  await assert.rejects(saveSuperDocFile(doc.id, Buffer.from('not-a-docx')), /有效的 DOCX/);
+  const served = await serveSuperDocFile(doc.id);
+  await assert.rejects(saveSuperDocFile(doc.id, Buffer.from('not-a-docx'), served.sourceSha), /有效的 DOCX/);
   assert.deepEqual(fs.readFileSync(sourcePath), before);
 });
 
@@ -75,7 +78,8 @@ test('SuperDoc 保存补齐仿宋的 eastAsia 中文字体映射', async () => {
   const entries = unzipSync(await Packer.toBuffer(edited));
   const xml = strFromU8(entries['word/document.xml']).replace(/ w:eastAsia="仿宋"/g, '');
   entries['word/document.xml'] = strToU8(xml);
-  await saveSuperDocFile(doc.id, Buffer.from(zipSync(entries)));
+  const served = await serveSuperDocFile(doc.id);
+  await saveSuperDocFile(doc.id, Buffer.from(zipSync(entries)), served.sourceSha);
   const saved = strFromU8(unzipSync(fs.readFileSync(sourcePath))['word/document.xml']);
   assert.match(saved, /w:ascii="仿宋"/);
   assert.match(saved, /w:hAnsi="仿宋"/);

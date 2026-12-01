@@ -118,6 +118,7 @@ export function DailyCaseLog({ cases, onOpenCase }: DailyCaseLogProps) {
             {[...logs].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((entry) => (
               <li key={entry.id} className="py-2">
                 {activeCaseIds.has(entry.caseId) ? <button type="button" onClick={() => onOpenCase(entry.caseId)} className="cursor-pointer font-medium text-[#9f1e3a] hover:underline">{entry.caseName}</button> : <span className="font-medium text-slate-600">{entry.caseName}</span>}
+                {entry.caseRemoved && <span className="ml-2 text-slate-500">原案件已移出</span>}
                 <p className="mt-1 whitespace-pre-wrap break-words text-slate-700">{entry.content}</p>
                 <p className="mt-1 text-[11px] text-slate-400">{entry.authorName || '未署名'}</p>
               </li>

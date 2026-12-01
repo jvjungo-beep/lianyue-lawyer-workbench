@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import tempfile
+import uuid
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -92,8 +93,10 @@ def validate(req):
                 continue
             for p in group:
                 ok = (isinstance(p, dict) and text(p.get("name")) and text(p.get("official_id"))
-                      and p.get("match_status") in PARTY_MATCH and text(p.get("reference")))
-                need(ok, f"{role}仍未逐人唯一匹配并回读官方 ID，或正式新增后核对")
+                      and text(p.get("match_source")) and p.get("match_status") in PARTY_MATCH
+                      and text(p.get("reference"))
+                      and p["name"].strip() in p["reference"] and p["official_id"].strip() in p["reference"])
+                need(ok, f"{role}仍未逐人提供真实来源、官方 ID 及同时绑定该姓名和 ID 的匹配证明，或正式新增后核对")
                 if isinstance(p, dict) and text(p.get("name")):
                     parties.append(p["name"].strip())
         if isinstance(opponents,list) and not opponents:
@@ -104,9 +107,9 @@ def validate(req):
         amt, rate = number(fee.get("amount")), number(fee.get("risk_percent"))
         upfront = number(fee.get("upfront_amount"))
         if mode in ("fixed","mixed","hourly","per_item"):
-            need(amt is not None and amt >= 0, "收费金额或单价需确认")
+            need(amt is not None and amt > 0, "收费金额或单价须为大于 0 的明确金额")
         if mode == "risk":
-            need(upfront is not None and upfront >= 0, "风险收费前期金额需补录；不得从旧费用表述猜测")
+            need(upfront is not None and upfront > 0, "风险收费前期金额须大于 0；不得从旧费用表述猜测")
         if mode in ("risk","mixed"):
             need(rate is not None and 0 < rate <= 100, "风险收费比例需明确并通过现行规则核对")
         if mode in ("risk","mixed","other"):
@@ -134,25 +137,25 @@ def validate(req):
             roles = dict_at(req,"other_roles")
             need(text(roles.get("business_supervisor")) and text(roles.get("source_originator")),
                  "分别核对业务主管及案源开拓人，不能默认与主办相同")
-            if mode=="fixed":
-                need(fee.get("payment_method") in ("one_time","installments"),"定额收费须确认实际付款方式")
-                plans=fee.get("receivables")
-                need(isinstance(plans,list) and len(plans)>0,"定额收费须按委托合同核对应收款信息")
-                if isinstance(plans,list) and plans:
-                    values=[]
-                    for plan in plans:
-                        pamt=number(plan.get("amount")) if isinstance(plan,dict) else None
-                        ok=(isinstance(plan,dict) and text(plan.get("category")) and text(plan.get("name"))
-                            and pamt is not None and pamt>=0 and
-                            (valid_date(plan.get("expected_date")) or text(plan.get("condition"))))
-                        need(ok,"应收款须明确款项类别、名称、金额及约定日期或条件；按当前表单核对")
-                        if ok:values.append(pamt)
-                    if len(values)==len(plans) and amt is not None:
-                        need(sum(values,Decimal(0))==amt or text(fee.get("plan_difference_reason")),
-                             "应收计划合计与合同金额不同；须记录核实的原因，不擅自改金额")
             subject = number(req.get("subject_amount"))
             need((subject is not None and subject >= 0) or (req.get("subject_amount") is None and text(req.get("subject_amount_reason"))),
                  "民事标的额需明确，不能用合同金额替代；确无金额须注明并核对当前表单")
+        if mode=="fixed":
+            need(fee.get("payment_method") in ("one_time","installments"),"定额收费须确认实际付款方式")
+            plans=fee.get("receivables")
+            need(isinstance(plans,list) and len(plans)>0,"定额收费须按委托合同核对应收款信息")
+            if isinstance(plans,list) and plans:
+                values=[]
+                for plan in plans:
+                    pamt=number(plan.get("amount")) if isinstance(plan,dict) else None
+                    ok=(isinstance(plan,dict) and text(plan.get("category")) and text(plan.get("name"))
+                        and pamt is not None and pamt>0 and
+                        (valid_date(plan.get("expected_date")) or text(plan.get("condition"))))
+                    need(ok,"应收款须逐期明确款项类别、名称、大于 0 的金额及约定日期或条件；空白金额不得回填或只写备注")
+                    if ok:values.append(pamt)
+                if len(values)==len(plans) and amt is not None:
+                    need(sum(values,Decimal(0))==amt or text(fee.get("plan_difference_reason")),
+                         "应收计划合计与合同金额不同；须记录核实的原因，不擅自改金额")
         allocation = req.get("allocation")
         need(isinstance(allocation, list), "分配比例需为列表")
         if isinstance(allocation, list) and allocation:
@@ -247,7 +250,7 @@ def atomic_write(path, obj):
             os.unlink(tmp)
 
 
-def make_state(req):
+def make_state(req, revision_of=None):
     issues, artifact = validate(req)
     steps = []
     ids = {}
@@ -264,14 +267,27 @@ def make_state(req):
         else:
             steps.append("upload_document")
         steps += ["submit_stamp","verify"]
-    return {"schema":1,"request":req,"artifact":artifact,"fingerprint":json_hash({"request":req,"artifact":artifact}),
+    return {"schema":2,"run_id":uuid.uuid4().hex,"revision_of":revision_of,
+            "request":req,"artifact":artifact,"fingerprint":json_hash({"request":req,"artifact":artifact}),
             "issues":issues,"status":"draft" if issues else "ready","steps":steps,
             "completed":[],"in_flight":None,"ids":ids,"route":dict_at(req,"approval_route"),
             "final_form":None,"events":[]}
 
 
 def next_step(s):
-    return next((x for x in s["steps"] if x not in s["completed"]), None)
+    pending = next((x for x in s["steps"] if x not in s["completed"]), None)
+    if pending is not None:
+        return pending
+    # pending/其他已确认状态的回查只是观察事件，不是生命周期终结，允许再次只读回查。
+    if (s["request"].get("kind") == "case_filing" and "submit_case" in s["completed"]
+            and text(s["ids"].get("workflow")) and s.get("workflow_status") in ("pending","other_confirmed")):
+        return "verify"
+    return None
+
+
+def ensure_identity(s, fingerprint, run_id):
+    if not text(run_id) or run_id != s.get("run_id") or not text(fingerprint) or fingerprint != s.get("fingerprint"):
+        raise ValueError("观察指纹或 runId 与当前台账不一致；停止，重新打开当前真实表单核对")
 
 
 def ensure_unchanged(s):
@@ -332,8 +348,9 @@ def confirm_final_form(s,source,evidence,fingerprint):
     event(s,"final_form_reviewed",source=source,evidence=evidence)
 
 
-def begin(s,step):
+def begin(s,step,fingerprint,run_id):
     # begin 是线上动作之前的本地未决标记；相同步骤可安全重复读取。
+    ensure_identity(s,fingerprint,run_id)
     if s["in_flight"] == step and step != "verify":
         return
     if s["status"]!="authorized" or s["in_flight"] or next_step(s)!=step or step=="verify":
@@ -354,20 +371,28 @@ def begin(s,step):
     event(s,"action_start_checkpoint",step=step)
 
 
-def record(s,step,source,record_id,status,related_id,evidence,version=""):
+def record(s,step,source,record_id,status,related_id,evidence,version="",fingerprint="",run_id=""):
+    ensure_identity(s,fingerprint,run_id)
     if source not in SOURCES or not text(record_id) or not text(evidence):
         raise ValueError("必须记录正式来源、真实编号与回执/核对依据")
     if step=="verify":
-        if s["in_flight"] or next_step(s)!="verify" or status not in STATUS:
+        submit_step = "submit_case" if s["request"]["kind"]=="case_filing" else "submit_stamp"
+        workflow_key = "workflow" if s["request"]["kind"]=="case_filing" else "document"
+        if s["in_flight"] or submit_step not in s["completed"] or not text(s["ids"].get(workflow_key)) or status not in STATUS:
             raise ValueError("仅能在提交已记录后独立回查，状态须明确")
-        if record_id!=s["ids"].get("workflow"):
+        if record_id!=s["ids"].get(workflow_key):
             raise ValueError("回查流程编号与提交回执不一致")
         expected=s["ids"].get("project" if s["request"]["kind"]=="case_filing" else "document")
         if related_id!=expected:
             raise ValueError("回查项目/文档编号与申请不一致")
         if s["request"]["kind"]=="stamp_request" and version!=s["ids"].get("document_version"):
             raise ValueError("回查文档版本与申请不一致")
-        s["status"]="verified"
+        if status in ("returned","rejected","withdrawn"):
+            s["status"]="revision_available"
+        elif status in ("pending","other_confirmed"):
+            s["status"]="monitoring"
+        else:
+            s["status"]="verified"
         s["workflow_status"]=status
     else:
         if s["status"]!="authorized" or s["in_flight"]!=step or next_step(s)!=step:
@@ -379,6 +404,8 @@ def record(s,step,source,record_id,status,related_id,evidence,version=""):
             if s["route"].get("status")!="confirmed":
                 raise ValueError("补录提交回执前，须保留同一申请的审批链核验")
         if step=="save_case" and status=="saved":
+            if related_id != record_id:
+                raise ValueError("save_case 的 related_id 必须与项目 record_id 完全一致")
             s["ids"]["project"]=record_id
         elif step=="upload_document" and status=="uploaded":
             if related_id!=s["request"]["source"]["id"] or not text(version):
@@ -396,8 +423,9 @@ def record(s,step,source,record_id,status,related_id,evidence,version=""):
         else:
             raise ValueError("回执状态不适用于该步骤")
         s["in_flight"]=None
-    s["completed"].append(step)
-    event(s,"observed_receipt",step=step,source=source,record_id=record_id,status=status,related_id=related_id,evidence=evidence,version=version)
+    if step not in s["completed"]:
+        s["completed"].append(step)
+    event(s,"observed_receipt",step=step,source=source,record_id=record_id,status=status,related_id=related_id,evidence=evidence,version=version,fingerprint=fingerprint,run_id=run_id)
 
 
 def reconcile_absent(s,source,evidence,fingerprint):
@@ -412,7 +440,8 @@ def reconcile_absent(s,source,evidence,fingerprint):
 
 
 def display(s):
-    return {"status":s["status"],"fingerprint":s["fingerprint"],"issues":s["issues"],"next_step":next_step(s),
+    return {"status":s["status"],"fingerprint":s["fingerprint"],"run_id":s.get("run_id"),"revision_of":s.get("revision_of"),
+            "issues":s["issues"],"next_step":next_step(s),
             "in_flight":s["in_flight"],"workflow_status":s.get("workflow_status"),
             "final_form_checked":bool(s.get("final_form")),"network_access":False,
             "notice":"本地记录不证明线上状态；须依据真实界面/获授权 API 回执核对。未决操作不可重复。"}
@@ -421,10 +450,11 @@ def display(s):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     sub=p.add_subparsers(dest="cmd",required=True)
-    prepare=sub.add_parser("prepare"); prepare.add_argument("input"); prepare.add_argument("run_dir")
+    prepare=sub.add_parser("prepare"); prepare.add_argument("input"); prepare.add_argument("run_dir"); prepare.add_argument("--revision-of")
     for name in ("status","approve","confirm-route","confirm-final-form","begin","record","reconcile-absent"):
         a=sub.add_parser(name); a.add_argument("run_dir")
-        if name in ("approve","confirm-route","confirm-final-form","reconcile-absent"): a.add_argument("--fingerprint",required=True)
+        if name in ("approve","confirm-route","confirm-final-form","begin","record","reconcile-absent"): a.add_argument("--fingerprint",required=True)
+        if name in ("begin","record"): a.add_argument("--run-id",required=True)
         if name=="confirm-route":
             a.add_argument("--summary",required=True)
             a.add_argument("--approver-name",default="")
@@ -449,15 +479,25 @@ def main():
             if a.cmd=="prepare":
                 if state_path.exists() and load(state_path)["status"] not in ("draft","ready"):
                     raise ValueError("已确认/执行的申请不可覆盖；先核查状态")
-                s=make_state(load(a.input))
+                revision_of = None
+                if a.revision_of:
+                    previous = load(Path(a.revision_of).expanduser()/"state.json")
+                    if (previous.get("request",{}).get("kind") != "case_filing"
+                            or previous.get("workflow_status") not in ("returned","rejected","withdrawn")):
+                        raise ValueError("只有已退回、已拒绝或已撤回的申请可以新建关联修订")
+                    revision_of = {"run_id":previous.get("run_id"),"project_id":previous.get("ids",{}).get("project"),
+                                   "workflow_id":previous.get("ids",{}).get("workflow"),"workflow_status":previous.get("workflow_status")}
+                    if not text(revision_of["run_id"]):
+                        raise ValueError("旧台账缺少 runId，不能建立可验证的关联修订")
+                s=make_state(load(a.input),revision_of)
                 atomic_write(folder/"preview.json",{"request":s["request"],"document_identity":s["artifact"],"fingerprint":s["fingerprint"],"issues":s["issues"]})
             else:
                 s=load(state_path)
                 if a.cmd=="approve": approve(s,a.fingerprint)
                 elif a.cmd=="confirm-route": confirm_route(s,a.summary,a.source,a.fingerprint,a.approver_name,a.approver_role,a.approver_emp_id)
                 elif a.cmd=="confirm-final-form": confirm_final_form(s,a.source,a.evidence,a.fingerprint)
-                elif a.cmd=="begin": begin(s,a.step)
-                elif a.cmd=="record": record(s,a.step,a.source,a.id,a.status,a.related_id,a.evidence,a.version)
+                elif a.cmd=="begin": begin(s,a.step,a.fingerprint,a.run_id)
+                elif a.cmd=="record": record(s,a.step,a.source,a.id,a.status,a.related_id,a.evidence,a.version,a.fingerprint,a.run_id)
                 elif a.cmd=="reconcile-absent": reconcile_absent(s,a.source,a.evidence,a.fingerprint)
             if a.cmd!="status": atomic_write(state_path,s)
             print(json.dumps(display(s),ensure_ascii=False,indent=2))

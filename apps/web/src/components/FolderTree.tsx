@@ -48,6 +48,18 @@ interface FolderTreeProps {
   reviewSelectionLocked?: boolean;
 }
 
+export function reduceCaseFileTreeRefresh(
+  previous: { files: CaseFileNode[]; selectedPaths: string[] },
+  result: { ok: true; files: CaseFileNode[] } | { ok: false; error: string }
+): { files: CaseFileNode[]; selectedPaths: string[]; error: string } {
+  if (!result.ok) return { ...previous, error: result.error };
+  return {
+    files: result.files,
+    selectedPaths: retainValidCriminalReviewSelection(previous.selectedPaths, result.files),
+    error: ''
+  };
+}
+
 function filterFileTree(nodes: CaseFileNode[], query: string): CaseFileNode[] {
   const q = query.trim().toLowerCase();
   if (!q) return nodes;
@@ -87,7 +99,13 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   reviewSelectionLocked = false
 }) => {
   const [search, setSearch] = useState('');
-  const [files, setFiles] = useState<CaseFileNode[]>([]);
+  const [fileState, setFileState] = useState<{ caseId: string; files: CaseFileNode[] }>({ caseId, files: [] });
+  const files = fileState.caseId === caseId ? fileState.files : [];
+  const fileStateRef = useRef(fileState);
+  fileStateRef.current = fileState;
+  const refreshRequestRef = useRef(0);
+  const caseIdRef = useRef(caseId);
+  caseIdRef.current = caseId;
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -113,16 +131,23 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   reviewLockedRef.current = reviewSelectionLocked;
 
   const refresh = useCallback(async () => {
+    const requestId = ++refreshRequestRef.current;
+    const requestCaseId = caseId;
     setLoading(true);
     setError('');
     try {
-      const result = await api.listCaseFiles(caseId);
-      setFiles(result.files);
+      const result = await api.listCaseFiles(requestCaseId);
+      if (requestId !== refreshRequestRef.current || requestCaseId !== caseIdRef.current) return;
+      const previousFiles = fileStateRef.current.caseId === requestCaseId ? fileStateRef.current.files : [];
+      const reduced = reduceCaseFileTreeRefresh(
+        { files: previousFiles, selectedPaths: reviewSelectionRef.current },
+        { ok: true, files: result.files }
+      );
+      setFileState({ caseId: requestCaseId, files: reduced.files });
       if (reviewEnabledRef.current && !reviewLockedRef.current && reviewChangeRef.current) {
-        const retained = retainValidCriminalReviewSelection(reviewSelectionRef.current, result.files);
-        if (!sameCriminalReviewSelection(retained, reviewSelectionRef.current)) {
-          const removed = reviewSelectionRef.current.filter((path) => !retained.includes(path));
-          reviewChangeRef.current(retained);
+        if (!sameCriminalReviewSelection(reduced.selectedPaths, reviewSelectionRef.current)) {
+          const removed = reviewSelectionRef.current.filter((path) => !reduced.selectedPaths.includes(path));
+          reviewChangeRef.current(reduced.selectedPaths);
           setError(`${removed.map((path) => `「${path}」`).join('、')}已不存在或不可选，已从本次阅卷范围移除。`);
         }
       }
@@ -132,9 +157,17 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         return next;
       });
     } catch (err) {
-      setError(`真实目录读取失败：${err instanceof Error ? err.message : String(err)}`);
+      if (requestId !== refreshRequestRef.current || requestCaseId !== caseIdRef.current) return;
+      const previousFiles = fileStateRef.current.caseId === requestCaseId ? fileStateRef.current.files : [];
+      const reduced = reduceCaseFileTreeRefresh(
+        { files: previousFiles, selectedPaths: reviewSelectionRef.current },
+        { ok: false, error: err instanceof Error ? err.message : String(err) }
+      );
+      // Deliberately do not setFileState or reviewChangeRef on failure.
+      if (reduced.files !== previousFiles || reduced.selectedPaths !== reviewSelectionRef.current) return;
+      setError(`真实目录读取失败：${reduced.error}；已保留读取前目录与阅卷选择`);
     } finally {
-      setLoading(false);
+      if (requestId === refreshRequestRef.current) setLoading(false);
     }
   }, [caseId]);
 

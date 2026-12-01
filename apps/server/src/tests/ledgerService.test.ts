@@ -4,15 +4,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { PathLike } from 'node:fs';
+import type { CaseProfile } from '@litigation/shared';
 
 const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-ledger-'));
 const sourceRoot = path.join(testRoot, 'source');
 const targetRoot = path.join(testRoot, 'target');
 process.env.CASE_STORAGE_ROOT = sourceRoot;
 
-const { runtimeConfig } = await import('../config.js');
-const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
-const { closeDb, getDb, listCases } = await import('../db.js');
+const { runtimeConfig, WORKSPACE_ROOT } = await import('../config.js');
+const { closeAllCaseWatchers } = await import('../caseManager.js');
+const { closeDb, getDb, listCases, saveCaseRow } = await import('../db.js');
 const { createDeadline, listDeadlines } = await import('../workflowService.js');
 const { getLedgerStatus, initializeLedger, isLedgerInitialized, syncLedgerFiles } = await import('../ledgerService.js');
 
@@ -34,12 +36,16 @@ test('空白数据库不误报为已有业务数据', () => {
 });
 
 test('现有数据初始化生成真实索引、节点台账和摘要，重复同步不新增节点', async () => {
-  const created = createNewCase({
-    caseName: '本地台账测试案',
-    caseNumber: '（2026）测台账001号',
-    court: '测试市中级人民法院',
-    attorney: '测试律师'
-  });
+  const rootPath = path.join(sourceRoot, 'case_ledger_fixture');
+  fs.mkdirSync(rootPath, { recursive: true });
+  const profile: CaseProfile = {
+    caseId: 'case_ledger_fixture', caseName: '本地台账测试案', caseNumber: '（2026）测台账001号',
+    court: '测试市中级人民法院', causeOfAction: '', stage: '一审', ourPosition: 'plaintiff',
+    attorney: '测试律师', ourParties: [], opponentParties: [], thirdParties: [], templateKey: 'civil_first',
+    autoArchiveThreshold: 0.8, updatedAt: new Date().toISOString()
+  };
+  saveCaseRow(profile, rootPath, true);
+  const created = { rootPath, profile };
   const caseId = created.profile.caseId;
   const preservation = createDeadline({
     caseId,
@@ -127,5 +133,44 @@ test('已有数据库的目标目录、嵌套目录和代码仓库均拒绝迁�
   await assert.rejects(() => initializeLedger(occupied), /不能覆盖/);
   assert.equal(fs.readFileSync(path.join(occupied, '.litigation-harness.db'), 'utf-8'), 'do-not-overwrite');
   await assert.rejects(() => initializeLedger(path.join(targetRoot, 'nested')), /相互嵌套/);
-  await assert.rejects(() => initializeLedger(path.resolve(process.cwd(), '../..')), /代码仓库/);
+  await assert.rejects(() => initializeLedger(WORKSPACE_ROOT), /代码仓库/);
+});
+
+test('目标数据库在校验后竞态出现时 COPYFILE_EXCL 绝不覆盖，源运行配置保持可用', async (t) => {
+  const raceRoot = path.join(testRoot, 'race-target');
+  const current = runtimeConfig.caseStorageRoot;
+  const originalCopy = fs.copyFileSync;
+  let observedExclusiveFlag = false;
+  t.mock.method(fs, 'copyFileSync', (source: PathLike, destination: PathLike, flags?: number) => {
+    observedExclusiveFlag = Boolean((flags || 0) & fs.constants.COPYFILE_EXCL);
+    fs.writeFileSync(destination, 'database-created-by-racer', { flag: 'wx' });
+    return originalCopy(source, destination, flags);
+  });
+
+  await assert.rejects(() => initializeLedger(raceRoot), /EEXIST|already exists/);
+  assert.equal(observedExclusiveFlag, true);
+  assert.equal(fs.readFileSync(path.join(raceRoot, '.litigation-harness.db'), 'utf-8'), 'database-created-by-racer');
+  assert.equal(runtimeConfig.caseStorageRoot, current);
+  assert.ok(getDb().prepare('SELECT 1 AS ok').get());
+  await initializeLedger();
+});
+
+test('并发初始化/迁移按调用顺序互斥执行，不同时关闭或重开 SQLite', async () => {
+  const firstTarget = path.join(testRoot, 'mutex-first');
+  const secondTarget = path.join(testRoot, 'mutex-second');
+  const [first, second] = await Promise.all([
+    initializeLedger(firstTarget),
+    initializeLedger(secondTarget)
+  ]);
+  assert.equal(first.rootPath, firstTarget);
+  assert.equal(first.migrated, true);
+  assert.equal(second.rootPath, secondTarget);
+  assert.equal(second.migrated, true);
+  assert.equal(runtimeConfig.caseStorageRoot, secondTarget);
+  assert.equal(listCases().length, 1);
+  for (const target of [firstTarget, secondTarget]) {
+    const database = new DatabaseSync(path.join(target, '.litigation-harness.db'), { readOnly: true });
+    assert.ok(database.prepare('SELECT 1 AS ok').get());
+    database.close();
+  }
 });

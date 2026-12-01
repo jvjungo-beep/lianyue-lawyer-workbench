@@ -51,7 +51,7 @@ export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify
   return (
     <div className="space-y-4">
       <p className="text-[11px] leading-5 text-slate-500">
-        这些目录经你人工确认「不是案件」后已从平台移出：平台登记、材料索引、待办与日志已清理，
+        这些目录经你人工确认「不是案件」后已从平台移出：平台登记、材料索引与待办已清理，办案日志保留为历史并标识原案件已移出；
         <b>电脑上的文件夹与文件从未被删除或移动</b>。扫描会自动跳过它们。
       </p>
       <div className="flex items-center justify-between">

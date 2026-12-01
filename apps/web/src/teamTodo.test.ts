@@ -9,8 +9,11 @@ import {
   getTeamTodoDisplayStatus,
   getTeamTodoSourceLabel,
   groupTeamTodosByAssignee,
+  hasTeamTodoDirectoryDegradation,
   reuseTeamTodoEventOperation,
-  reuseTeamTodoOperation
+  reuseTeamTodoEventRequest,
+  reuseTeamTodoOperation,
+  TEAM_TODO_CONTENT_MAX_LENGTH
 } from './teamTodo';
 
 const members: TeamPerson[] = [
@@ -63,13 +66,16 @@ test('当前待办按 assignee 分栏、按日期排序，并保留已离开目�
   assert.equal(columns[2].name, 'former');
 });
 
-test('服务端冲突和本地 409 都显示状态待核对，完成项不会因本地标记回到当前栏', () => {
+test('服务端冲突和本地 409 都只留历史并显示状态待核对，不回当前栏', () => {
   const serverConflict = todo('server', { status: 'conflict', active: false });
   const localConflict = todo('local');
   const completed = todo('completed', { status: 'completed', active: false });
   assert.equal(getTeamTodoDisplayStatus(serverConflict), 'conflict');
   assert.equal(getTeamTodoDisplayStatus(localConflict, new Set(['local'])), 'conflict');
-  assert.deepEqual(groupTeamTodosByAssignee([serverConflict, localConflict, completed], members, new Set(['local', 'completed']))[0].items.map((item) => item.todoId), ['local', 'server']);
+  assert.deepEqual(groupTeamTodosByAssignee([serverConflict, localConflict, completed], members, new Set(['local', 'completed']))[0].items, []);
+  const mutated = applyTeamTodoMutation(overview([todo('server')]), serverConflict);
+  assert.equal(mutated.activeItems.length, 0);
+  assert.equal(mutated.historyItems[0].status, 'conflict');
 });
 
 test('comment 只追加回复，不改变完成状态或状态事件基线', () => {
@@ -170,4 +176,42 @@ test('同一事件动作失败重试复用 operationId，不同动作互不影�
   assert.equal(comment.operationId, 'event-2');
   assert.deepEqual(initial, {});
   assert.deepEqual(comment.operations, { 'todo-1:completed': 'event-1', 'todo-1:comment:进展': 'event-2' });
+});
+
+test('事件网络重试复用完整原请求，不改 base、不换 operationId 也不会变成完成', () => {
+  const first = reuseTeamTodoEventRequest({}, 'todo-1:reassign', () => ({
+    type: 'reassigned', operatorPersonKey: 'p1', operationId: 'original-operation',
+    assigneePersonKey: 'p2', baseStatusEventId: 'original-base'
+  }));
+  const retry = reuseTeamTodoEventRequest(first.requests, 'todo-1:reassign', () => ({
+    type: 'completed', operatorPersonKey: 'p2', operationId: 'new-operation', baseStatusEventId: 'new-base'
+  }));
+  assert.strictEqual(retry.request, first.request);
+  assert.strictEqual(retry.requests, first.requests);
+  assert.deepEqual(retry.request, {
+    type: 'reassigned', operatorPersonKey: 'p1', operationId: 'original-operation',
+    assigneePersonKey: 'p2', baseStatusEventId: 'original-base'
+  });
+});
+
+test('当前待办和历史更新时间都按 epoch 排序，带时区偏移不参与字典序误判', () => {
+  const first = todo('epoch-first', { dueAt: '2027-01-01T09:00:00+08:00' });
+  const second = todo('epoch-second', { dueAt: '2027-01-01T02:00:00Z' });
+  const columns = groupTeamTodosByAssignee([second, first], members);
+  assert.deepEqual(columns[0].items.map((item) => item.todoId), ['epoch-first', 'epoch-second']);
+
+  const newer = todo('newer', { createdAt: '2026-12-01T02:00:00Z' });
+  const older = todo('older', {
+    createdAt: '2026-12-01T01:00:00Z',
+    events: [event('offset-older', 'comment', '2026-12-01T09:30:00+08:00')]
+  });
+  assert.deepEqual(collectTeamTodoHistory(overview([], [older, newer])).map((item) => item.todoId), ['newer', 'older']);
+});
+
+test('目录 degraded 有独立标识，正文上限前后端统一为 4000', () => {
+  assert.equal(TEAM_TODO_CONTENT_MAX_LENGTH, 4000);
+  assert.equal(hasTeamTodoDirectoryDegradation(overview([])), false);
+  assert.equal(hasTeamTodoDirectoryDegradation({
+    ...overview([]), issues: [{ code: 'todo_root_unavailable', message: '模拟目录离线' }]
+  }), true);
 });

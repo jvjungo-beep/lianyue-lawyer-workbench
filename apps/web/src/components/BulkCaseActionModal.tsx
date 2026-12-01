@@ -80,7 +80,8 @@ export const BulkCaseActionModal: React.FC<{
                 ) : (
                   <>
                     <p className="font-medium text-[#9f1e3a]">只删除平台登记与索引，物理案卷完全不动。</p>
-                    <p className="text-slate-700">将删除：平台登记、材料索引、待办/开庭节点、办案日志、办案会话及台账索引条目。</p>
+                    <p className="text-slate-700">将清理：平台登记、材料索引、待办/开庭节点、办案会话及台账索引条目。</p>
+                    <p className="font-medium text-sky-700">办案日志保留为历史，并明确标识「原案件已移出平台」，不会随登记删除。</p>
                     <p className="font-medium text-emerald-700">不删除、不移动、不改写电脑上的任何目录或文件，也不写入排除标记。</p>
                     <p className="text-slate-500">移出后目录进入排除清单，扫描不会自动收回；可在设置中恢复登记，或仅解除排除。</p>
                   </>

@@ -8,7 +8,7 @@ import {
   getModelRequestDefaults,
   resolveChatModel
 } from '../modelProvider.js';
-import { searchOnDisk, type DiskHit } from './diskSearch.js';
+import { searchOnDiskDetailed, type DiskHit } from './diskSearch.js';
 
 /** 仅供测试注入的内存证据，生产路径不使用。 */
 export interface GlobalEvidenceHit {
@@ -62,17 +62,23 @@ function formatEvidence(hits: GlobalEvidenceHit[]): string {
     .join('\n\n');
 }
 
-/** 生产路径只走文件系统：遍历案卷文件夹，读到的正文片段直接作为材料。 */
-async function collectMaterials(terms: string[], injectedDisk?: DiskHit[]): Promise<string> {
-  let disk: DiskHit[] = [];
-  if (injectedDisk) disk = injectedDisk;
-  else {
-    try {
-      disk = await searchOnDisk(terms);
-    } catch {
-      // 案卷目录暂不可读时不阻断作答
-    }
+interface MaterialCollection {
+  materials: string;
+  degraded?: string;
+}
+
+/** 生产路径只走文件系统：目录故障与真实零命中必须严格区分。 */
+async function collectMaterials(terms: string[], injectedDisk?: DiskHit[]): Promise<MaterialCollection> {
+  if (injectedDisk) return { materials: formatDisk(injectedDisk) };
+  try {
+    const result = await searchOnDiskDetailed(terms);
+    return { materials: formatDisk(result.hits), ...(result.degraded ? { degraded: result.degraded } : {}) };
+  } catch (error) {
+    return { materials: '', degraded: error instanceof Error ? error.message : String(error) };
   }
+}
+
+function formatDisk(disk: DiskHit[]): string {
   const lines = disk.map(
     (hit, index) =>
       `[${index + 1}] 文件夹：${hit.caseName}\n文件：${hit.relPath}\n内容：${hit.snippet}`
@@ -80,16 +86,32 @@ async function collectMaterials(terms: string[], injectedDisk?: DiskHit[]): Prom
   return lines.length ? lines.join('\n\n') : '（未检索到相关材料片段）';
 }
 
-export async function answerGlobally(
+export interface GlobalAnswerResult {
+  text: string;
+  degraded: boolean;
+  reason?: string;
+}
+
+export async function answerGloballyDetailed(
   text: string,
   options: GlobalAnswerOptions
-): Promise<string> {
+): Promise<GlobalAnswerResult> {
   const terms = queryTerms(text);
-  const materials = options.evidence
-    ? formatEvidence(options.evidence)
-    : await collectMaterials(terms, options.diskHits);
+  let materials: string;
+  if (options.evidence) materials = formatEvidence(options.evidence);
+  else {
+    const collected = await collectMaterials(terms, options.diskHits);
+    if (collected.degraded) {
+      return {
+        text: `案卷目录暂不可用（degraded），当前无法核实材料，不能据此断言没有相关材料。请恢复目录后重试。`,
+        degraded: true,
+        reason: collected.degraded
+      };
+    }
+    materials = collected.materials;
+  }
 
-  if (options.answerWithModel) return options.answerWithModel(text, materials);
+  if (options.answerWithModel) return { text: await options.answerWithModel(text, materials), degraded: false };
 
   const model = resolveChatModel();
   if (!model.apiKey && !model.isLocal) throw new Error('未配置对话模型，无法作答');
@@ -110,5 +132,12 @@ ${materials}`
     ],
     temperature: 0
   });
-  return completion.choices[0]?.message?.content?.trim() || '（模型没有返回回答）';
+  return { text: completion.choices[0]?.message?.content?.trim() || '（模型没有返回回答）', degraded: false };
+}
+
+export async function answerGlobally(
+  text: string,
+  options: GlobalAnswerOptions
+): Promise<string> {
+  return (await answerGloballyDetailed(text, options)).text;
 }

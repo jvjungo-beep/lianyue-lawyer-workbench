@@ -48,7 +48,7 @@ test('GET /api/wechat/status 公开最近发送人，供设置页完成团队绑
 
 test('PATCH /api/wechat/config 为局部立即生效，配置与凭证分开落盘', async () => {
   const res = await app.inject({
-    method: 'PATCH',
+    method: 'PATCH', headers: { 'x-litigation-workbench': '1' },
     url: '/api/wechat/config',
     payload: { enabled: true, resultDetail: 'full' }
   });
@@ -65,15 +65,15 @@ test('PATCH /api/wechat/config 为局部立即生效，配置与凭证分开落�
   assert.equal(raw.credentials, null);
   assert.equal(raw.config.enabled, true);
 
-  await app.inject({ method: 'PATCH', url: '/api/wechat/config', payload: { enabled: false } });
+  await app.inject({ method: 'PATCH', headers: { 'x-litigation-workbench': '1' }, url: '/api/wechat/config', payload: { enabled: false } });
 });
 
 test('解绑与验证码端点可用，且解绑不会丢失配置', async () => {
-  const unbind = await app.inject({ method: 'POST', url: '/api/wechat/unbind' });
+  const unbind = await app.inject({ method: 'POST', headers: { 'x-litigation-workbench': '1' }, url: '/api/wechat/unbind' });
   assert.equal(unbind.statusCode, 200);
   assert.equal(unbind.json().bound, false);
   const verify = await app.inject({
-    method: 'POST',
+    method: 'POST', headers: { 'x-litigation-workbench': '1' },
     url: '/api/wechat/verify-code',
     payload: { code: '1234' }
   });
@@ -113,7 +113,7 @@ test('qrcode.png 用 qrcodeImgContent（liteapp 链接）生成，而不是轮�
 });
 
 test('POST /api/wechat/test 未绑定时给出明确提示', async () => {
-  const res = await app.inject({ method: 'POST', url: '/api/wechat/test' });
+  const res = await app.inject({ method: 'POST', headers: { 'x-litigation-workbench': '1' }, url: '/api/wechat/test' });
   assert.equal(res.statusCode, 200);
   assert.equal(res.json().ok, false);
   assert.match(res.json().message, /绑定/);

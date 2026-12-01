@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { FilingApprover, FilingDraft, KinglexConflictResult, KinglexDuplicateRecord, KinglexFilingProgress, KinglexSessionStatus } from '@litigation/shared';
-import { FILING_PUBLIC_INTEREST_OPTIONS } from '@litigation/shared';
-import { confirmRoute, KINGLEX_ORIGIN, latestFiling } from './kinglexService.js';
+import type { FilingApprover, FilingDraft, FilingFeePlan, KinglexConflictResult, KinglexDuplicateRecord, KinglexFilingProgress, KinglexSessionStatus } from '@litigation/shared';
+import { FILING_PUBLIC_INTEREST_OPTIONS, parseMoneyToCents } from '@litigation/shared';
+import { confirmRoute, KINGLEX_ORIGIN, latestFiling, type FilingRunIdentity, type KinglexFilingSnapshot } from './kinglexService.js';
 
 type PlaywrightCore = typeof import('playwright-core');
 type Page = import('playwright-core').Page;
@@ -456,8 +456,22 @@ async function hasUndertakeLawyers(frame: FrameLocator): Promise<boolean> {
   return false;
 }
 
+async function observeExplicitLeadTeam(frame: FrameLocator, draft: FilingDraft): Promise<KinglexObservedDefaults> {
+  const teamId = await hiddenValue(frame, 'teamId');
+  const teamName = await hiddenValue(frame, 'teamName');
+  if (!teamId || !teamName) throw new Error('明确主办律师不是当前登录账号时，请先人工选择团队与主办；当前账号仅作操作人，不自动覆盖');
+  if (!draft.businessSupervisor.trim()) throw new Error('明确主办律师不是当前登录账号时，业务主管也须明确并人工选择后回读');
+  const businessSupervisor = await readSinglePerson(frame, 'chargeRersonEmpid_div', 'chargeRersonEmpid', 'chargeRerson', draft.businessSupervisor);
+  const leadLawyer = await readSinglePerson(frame, 'undertaHostkeEmpId_div', 'undertaHostkeEmpId', 'undertaHostkeEmpName', draft.leadLawyer);
+  for (const [label, before, actual] of [['所属团队', draft.team, teamName], ['业务主管', draft.businessSupervisor, businessSupervisor.name], ['主办律师', draft.leadLawyer, leadLawyer.name]] as const) {
+    if (before && before !== actual) throw new Error(`准备单${label}“${before}”与真实页面回读“${actual}”不一致，未覆盖`);
+  }
+  return { team: { teamId, teamName, displayLabel: teamName }, businessSupervisor, leadLawyer };
+}
+
 async function selectCurrentAccountTeam(frame: FrameLocator, empName: string, draft: FilingDraft): Promise<KinglexObservedDefaults> {
   if (!empName) throw new Error('当前会话未回传账号姓名，不能默认团队或人员');
+  if (draft.leadLawyer.trim() && draft.leadLawyer.trim() !== empName) return observeExplicitLeadTeam(frame, draft);
   let teamId = await hiddenValue(frame, 'teamId');
   let teamName = await hiddenValue(frame, 'teamName');
   let managerEmpId = '';
@@ -595,7 +609,10 @@ const defaultApprovalRouteDependencies: ApprovalRouteDependencies = {
 
 async function assertApprovalFingerprint(progress: KinglexFilingProgress, dependencies: ApprovalRouteDependencies): Promise<void> {
   const latest = await dependencies.readLatest(progress.caseId);
-  if (!latest || latest.fingerprint !== progress.fingerprint || latest.ids.project !== progress.ids.project || latest.nextStep !== 'submit_case') {
+  const expectedRunId = (progress as KinglexFilingSnapshot).runId || '';
+  const latestRunId = latest ? (latest as KinglexFilingSnapshot).runId || '' : '';
+  if (!latest || latest.fingerprint !== progress.fingerprint || latest.ids.project !== progress.ids.project || latest.nextStep !== 'submit_case'
+    || (expectedRunId && latestRunId !== expectedRunId)) {
     throw new Error('准备单指纹或项目状态已变化，已停止把旧审批页面写入新准备单');
   }
 }
@@ -769,7 +786,7 @@ function splitPartyValues(value: string): string[] {
   return value.split(/[,，;；、]/).map((item) => item.trim()).filter(Boolean);
 }
 
-async function readPartySelection(frame: FrameLocator, nameField: string, idField: string): Promise<PartySelection> {
+async function readPartySelection(frame: FilingFormScope, nameField: string, idField: string): Promise<PartySelection> {
   const names = splitPartyValues(await frame.locator(`input[name="${nameField}"]`).inputValue());
   const ids = splitPartyValues(await frame.locator(`input[name="${idField}"]`).inputValue());
   if (new Set(names).size !== names.length) throw new Error(`${nameField} 存在重复姓名，无法逐人对应官方 ID`);
@@ -836,8 +853,8 @@ async function matchOneOfficialParty(page: Page, frame: FrameLocator, spec: Part
   if (matches.length !== 1) {
     await closeMatchedPartyPopup(frame, spec.closeClass);
     return {
-      role: spec.role, name, officialId: '',
-      matchEvidence: `官方可见表单逐人检索的精确同名结果为 ${matches.length} 项；未选择，未自动新增`
+      role: spec.role, name, officialId: '', matchSource: '金助理官方当事人检索弹层（只读观察）',
+      matchEvidence: `官方可见表单逐人检索“${name}”的精确同名结果为 ${matches.length} 项；未选择，未自动新增`
     };
   }
   const item = items.nth(matches[0]);
@@ -848,7 +865,7 @@ async function matchOneOfficialParty(page: Page, frame: FrameLocator, spec: Part
     if (!officialId || (candidateId && candidateId !== officialId)) throw new Error(`${spec.label}“${name}”已选官方 ID 与唯一检索结果不一致，未覆盖`);
     await closeMatchedPartyPopup(frame, spec.closeClass);
     return {
-      role: spec.role, name, officialId,
+      role: spec.role, name, officialId, matchSource: '金助理官方当事人检索弹层与已选隐藏字段（只读观察）',
       matchEvidence: `官方可见表单已有该人，且逐人检索精确同名结果唯一；${spec.idField} 回读官方 ID 与候选一致；姓名=${name}；officialId=${officialId}`
     };
   }
@@ -869,7 +886,7 @@ async function matchOneOfficialParty(page: Page, frame: FrameLocator, spec: Part
   assertExpectedExistingParties(after, [...before.names, name], spec.label);
   await closeMatchedPartyPopup(frame, spec.closeClass);
   return {
-    role: spec.role, name, officialId,
+    role: spec.role, name, officialId, matchSource: '金助理官方当事人检索弹层与已选隐藏字段（只读观察）',
     matchEvidence: `官方可见表单逐人检索精确同名唯一结果，点击后由 ${spec.idField} 按已选姓名顺序回读官方 ID；姓名=${name}；officialId=${officialId}`
   };
 }
@@ -908,7 +925,12 @@ export interface KinglexObservedParty {
   role: 'client' | 'opponent';
   name: string;
   officialId: string;
+  matchSource: string;
   matchEvidence: string;
+}
+
+export interface FilingObservationBinding extends FilingRunIdentity {
+  projectId: string;
 }
 
 export interface KinglexObservedParties {
@@ -920,11 +942,13 @@ export interface KinglexObservedParties {
   sourceOriginator?: string;
   /** 未能唯一默认本人、已保留人工选择的人员项。 */
   unresolvedRoles?: string[];
+  /** 每次打开表单重新生成；最终摘要必须核对该绑定，禁止拼接旧 draft。 */
+  binding?: FilingObservationBinding;
   parties: KinglexObservedParty[];
 }
 
-export interface OpenFilingFormResult {
-  fingerprint: string;
+export interface OpenFilingFormResult extends FilingObservationBinding {
+  formFacts: Record<string, string>;
   message: string;
   disabledFields: string[];
   observedDefaults?: KinglexObservedDefaults;
@@ -935,6 +959,187 @@ export interface OpenFilingFormResult {
 
 export function filingFormAction(progress: Pick<KinglexFilingProgress, 'ids' | 'nextStep'>): 'observe_saved_approval' | 'new_form' {
   return progress.ids.project && progress.nextStep === 'submit_case' ? 'observe_saved_approval' : 'new_form';
+}
+
+type FilingFormScope = FrameLocator | Page;
+
+function identityForProgress(progress: KinglexFilingProgress): FilingObservationBinding {
+  const runId = (progress as KinglexFilingSnapshot).runId;
+  if (!runId) throw new Error('当前台账缺少 runId，不能把旧草稿伪装成新观察；请人工核对后新建准备单');
+  return { fingerprint: progress.fingerprint, runId, projectId: progress.ids.project || '' };
+}
+
+function bindObservedParties(observed: KinglexObservedParties, binding: FilingObservationBinding): KinglexObservedParties {
+  return { ...observed, binding: { ...binding }, parties: observed.parties.map((party) => ({ ...party })) };
+}
+
+async function assertOpenFormCurrent(progress: KinglexFilingProgress, dependencies: ApprovalRouteDependencies): Promise<void> {
+  const latest = await dependencies.readLatest(progress.caseId);
+  const expected = identityForProgress(progress);
+  const actualRunId = latest ? (latest as KinglexFilingSnapshot).runId : '';
+  if (!latest || latest.fingerprint !== expected.fingerprint || actualRunId !== expected.runId
+    || (latest.ids.project || '') !== expected.projectId || latest.nextStep !== progress.nextStep) {
+    throw new Error('open-form 返回前 fingerprint/runId/projectId 或步骤已变化，本次观察作废');
+  }
+}
+
+const FORM_FACT_FIELDS = [
+  'casebrief', 'acceptDate', 'sourceDesc', 'subjectMoney', 'subjectTitle', 'contractMoney0', 'contractMoney',
+  'riskChargeRate', 'chargeRemark', 'clientName', 'clientId', 'opponentName', 'opponentId', 'teamId', 'teamName',
+  'chargeRersonEmpid', 'chargeRerson', 'undertaHostkeEmpId', 'undertaHostkeEmpName'
+] as const;
+
+async function readFilingFormFacts(scope: FilingFormScope): Promise<Record<string, string>> {
+  const facts: Record<string, string> = {};
+  for (const name of FORM_FACT_FIELDS) {
+    const field = scope.locator(`input[name="${name}"], textarea[name="${name}"]`);
+    if (await field.count() > 1) throw new Error(`真实表单字段 ${name} 不唯一，无法形成可靠回读`);
+    facts[name] = await field.count() === 1 ? await field.inputValue() : '';
+  }
+  const chargeType = scope.locator('input[name="chargeType"]:checked');
+  if (await chargeType.count() > 1) throw new Error('收费方式回读不唯一');
+  facts.chargeType = await chargeType.count() === 1 ? (await chargeType.getAttribute('value') || '') : '';
+  if (!facts.casebrief.trim() || !facts.acceptDate.trim()) throw new Error('真实表单案由或受理日期未回读，不能用旧 draft 伪造最终摘要');
+  return facts;
+}
+
+function observedMoney(value: string, label: string): number | null {
+  if (!value.trim()) return null;
+  try { return parseMoneyToCents(value); } catch { throw new Error(`${label}回读金额不是合法数字或千分位`); }
+}
+
+function assertFormFactsMatchDraft(facts: Record<string, string>, progress: KinglexFilingProgress): void {
+  const draft = progress.draft!;
+  const preparation = progress.preparation || {};
+  if (facts.casebrief !== String(preparation.matter || '') || facts.acceptDate !== draft.acceptDate) {
+    throw new Error('真实表单案由或受理日期与当前 fingerprint 对应准备单不一致');
+  }
+  if (draft.testNote && facts.sourceDesc !== draft.testNote) throw new Error('真实表单办理备注与当前准备单不一致');
+  if (draft.subjectAmountCents !== null && observedMoney(facts.subjectMoney, '标的额') !== draft.subjectAmountCents) {
+    throw new Error('真实表单标的额与当前准备单不一致或未回读');
+  }
+  if (draft.feeMode === 'fixed' && observedMoney(facts.contractMoney0, '合同金额') !== draft.feeAmountCents) {
+    throw new Error('真实表单合同金额与当前准备单不一致或未回读');
+  }
+  if (draft.feeMode === 'risk') {
+    if (observedMoney(facts.contractMoney, '风险前期金额') !== draft.upfrontFeeCents || facts.riskChargeRate !== String(draft.riskPercent)) {
+      throw new Error('真实表单风险前期金额或比例与当前准备单不一致');
+    }
+  }
+}
+
+async function readOnlySavedParties(scope: FilingFormScope, draft: FilingDraft, binding: FilingObservationBinding): Promise<KinglexObservedParties> {
+  const observed: KinglexObservedParty[] = [];
+  const specs = [
+    { role: 'client' as const, label: '委托人', nameField: 'clientName', idField: 'clientId', list: draft.clients },
+    { role: 'opponent' as const, label: '对方当事人', nameField: 'opponentName', idField: 'opponentId', list: draft.opponents }
+  ];
+  for (const spec of specs) {
+    const selection = await readPartySelection(scope, spec.nameField, spec.idField);
+    assertExpectedExistingParties(selection, spec.list.map((party) => party.name), spec.label);
+    if (selection.names.length !== spec.list.length) throw new Error(`已保存项目的${spec.label}数量与当前准备单不一致，不能用旧 draft 补造`);
+    for (const party of spec.list) {
+      const index = selection.names.indexOf(party.name);
+      const officialId = index >= 0 ? selection.ids[index] : '';
+      if (!officialId) throw new Error(`${spec.label}“${party.name}”未从已保存项目回读官方 ID`);
+      observed.push({
+        role: spec.role, name: party.name, officialId,
+        matchSource: `金助理已保存项目 ${binding.projectId} 申请表单（只读回读）`,
+        matchEvidence: `项目=${binding.projectId}；fingerprint=${binding.fingerprint}；runId=${binding.runId}；${spec.nameField}/${spec.idField} 同序逐人回读；姓名=${party.name}；officialId=${officialId}`
+      });
+    }
+  }
+  return bindObservedParties(summarizeObservedParties(observed, draft.noOpponentReason), binding);
+}
+
+async function selectedApprovalReadback(parts: ApprovalPageParts, approver: FilingApprover): Promise<void> {
+  const hidden = parts.approvalRow.locator('input[type="hidden"]');
+  let hiddenReadback = false;
+  for (let index = 0; index < await hidden.count(); index++) {
+    const value = (await hidden.nth(index).inputValue()).trim();
+    if (value.split(/[,，;；]/).map((item) => item.trim()).includes(approver.empId)) hiddenReadback = true;
+  }
+  const selectedTags = parts.approvalRow.locator('.approval-tags [data-id], .approval-tags [data-emp-id], .approval-tags [data-empid], .approval-tags [data-value]').filter({ visible: true });
+  let tagReadback = false;
+  for (let index = 0; index < await selectedTags.count(); index++) {
+    const tag = selectedTags.nth(index);
+    const id = (await tag.getAttribute('data-emp-id') || await tag.getAttribute('data-empid') || await tag.getAttribute('data-id') || await tag.getAttribute('data-value') || '').trim();
+    const tagName = await structuredCandidateText(tag, ['data-approver-name', 'data-name', 'data-empname'], '[data-approver-name], [data-emp-name], .approver-name');
+    if (id === approver.empId && tagName === approver.name) tagReadback = true;
+  }
+  if (!hiddenReadback && !tagReadback) throw new Error('默认审批人尚未在官方页面选择并回读 empId；请人工完成后重试，本流程不自动点击审批人');
+}
+
+const INSTALLMENT_FIELDS = ['moneyName', 'collectMoney', 'planCollectTime', 'collectCondition'] as const;
+
+/** 分期必须逐期真实填写并回读官方字段；控件缺失/数量不符时明确阻断自动表单转人工。 */
+export async function applyOfficialInstallmentPlans(scope: FilingFormScope, plans: FilingFeePlan[], write: boolean): Promise<Array<Record<string, string>>> {
+  if (!plans.length) throw new Error('分期应收计划为空，自动表单已阻断，请转人工');
+  const fields = Object.fromEntries(INSTALLMENT_FIELDS.map((name) => [name, scope.locator(`[name="${name}"]`)])) as Record<typeof INSTALLMENT_FIELDS[number], Locator>;
+  for (const name of INSTALLMENT_FIELDS) {
+    if (await fields[name].count() !== plans.length) {
+      throw new Error(`官方分期字段 ${name} 数量 ${await fields[name].count()} 与计划 ${plans.length} 不一致；自动表单已阻断，请转人工逐期填写并回读，不得只写备注`);
+    }
+  }
+  const readback: Array<Record<string, string>> = [];
+  for (let index = 0; index < plans.length; index++) {
+    const plan = plans[index];
+    if (!plan.category.trim() || !plan.name.trim() || plan.amountCents === null || plan.amountCents <= 0 || (!plan.expectedDate && !plan.condition.trim())) {
+      throw new Error(`第 ${index + 1} 期名称、金额、日期或条件不完整；自动表单已阻断，请转人工`);
+    }
+    const expected: Record<typeof INSTALLMENT_FIELDS[number], string> = {
+      moneyName: plan.name,
+      collectMoney: (plan.amountCents / 100).toFixed(2),
+      planCollectTime: plan.expectedDate,
+      collectCondition: plan.condition
+    };
+    if (write) {
+      for (const name of INSTALLMENT_FIELDS) {
+        await fields[name].nth(index).fill(expected[name]);
+        await fields[name].nth(index).dispatchEvent(name === 'planCollectTime' ? 'change' : 'blur');
+      }
+    }
+    const actual: Record<string, string> = {};
+    for (const name of INSTALLMENT_FIELDS) actual[name] = await fields[name].nth(index).inputValue();
+    if (actual.moneyName !== expected.moneyName || actual.planCollectTime !== expected.planCollectTime || actual.collectCondition !== expected.collectCondition
+      || observedMoney(actual.collectMoney, `第 ${index + 1} 期金额`) !== plan.amountCents) {
+      throw new Error(`第 ${index + 1} 期官方 moneyName/collectMoney/planCollectTime/collectCondition 填写或回读不一致；自动表单已阻断，请转人工`);
+    }
+    readback.push(actual);
+  }
+  return readback;
+}
+
+export async function observeSavedFilingApproval(currentPage: Page, progress: KinglexFilingProgress, dependencies: ApprovalRouteDependencies = defaultApprovalRouteDependencies): Promise<OpenFilingFormResult> {
+  if (!progress.draft || !progress.ids.project) throw new Error('缺少已保存项目或结构化准备单，不能观察审批表单');
+  const binding = identityForProgress(progress);
+  const page = await approvalPage(currentPage, binding.projectId);
+  const observedRoute = await observeApprovalRouteInternal(currentPage, progress, dependencies);
+  await selectedApprovalReadback(observedRoute.parts, observedRoute.approver);
+  const routeSummary = observedRouteSummary(observedRoute.flow, observedRoute.approvalText, observedRoute.approver);
+  const scope = (await currentCaseFrame(page)) || page;
+  const formFacts = await readFilingFormFacts(scope);
+  assertFormFactsMatchDraft(formFacts, progress);
+  if (progress.draft.paymentMethod === 'installments') await applyOfficialInstallmentPlans(scope, progress.draft.feePlans, false);
+  const observedParties = await readOnlySavedParties(scope, progress.draft, binding);
+  if (!observedParties.allMatched) throw new Error('已保存项目当事人未全部逐人回读官方 ID，最终摘要不可形成');
+  await assertOpenFormCurrent(progress, dependencies);
+  await dependencies.writeConfirmedRoute(progress.caseId, routeSummary, observedRoute.approver);
+  await assertOpenFormCurrent(progress, dependencies);
+  // 返回前再读一次页面事实与审批链，防止把观察后已变化的 DOM 当作当前事实。
+  const finalRoute = await readApprovalObservation(page, progress.draft.approver);
+  await selectedApprovalReadback(finalRoute.parts, finalRoute.approver);
+  const finalSummary = observedRouteSummary(finalRoute.flow, finalRoute.approvalText, finalRoute.approver);
+  const finalFacts = await readFilingFormFacts(scope);
+  const finalParties = await readOnlySavedParties(scope, progress.draft, binding);
+  if (finalSummary !== routeSummary || JSON.stringify(finalFacts) !== JSON.stringify(formFacts) || JSON.stringify(finalParties) !== JSON.stringify(observedParties)) {
+    throw new Error('open-form 返回前真实表单、当事人或审批链发生变化，本次观察作废');
+  }
+  return {
+    ...binding, formFacts: finalFacts, observedParties: finalParties, routeSummary: finalSummary, approver: finalRoute.approver,
+    disabledFields: [],
+    message: `已对项目 ${binding.projectId} 完成真实只读回读：fingerprint=${binding.fingerprint}、runId=${binding.runId}、逐人官方 ID、表单事实和完整审批链均已绑定；未点击保存项目或申请立案。`
+  };
 }
 
 /**
@@ -949,12 +1154,9 @@ export async function openFilingForm(caseId: string): Promise<OpenFilingFormResu
     if (progress.inFlight && progress.inFlight !== 'save_case') throw new Error('当前已有提交待回执，不能重新打开新案表单');
     const draft = progress.draft;
     const preparation = progress.preparation || {};
+    const binding = identityForProgress(progress);
     if (filingFormAction(progress) === 'observe_saved_approval') {
-      const observed = await selectAndConfirmApprovalRoute(page, progress);
-      return {
-        fingerprint: progress.fingerprint, disabledFields: [], ...observed,
-        message: `已从当前申请页回读审批流程、完整审批人和默认审批人 empId，并登记同一指纹的审批链；本操作没有点击申请立案。`
-      };
+      return observeSavedFilingApproval(page, progress);
     }
     if (preparation.case_type !== '民事' || draft.duplicate.outcome === 'resume_existing_draft') {
       throw new Error('当前自动填表仅支持新建民事合同案件；续提或其他类型请在托管浏览器中按准备单人工办理');
@@ -1037,10 +1239,11 @@ export async function openFilingForm(caseId: string): Promise<OpenFilingFormResu
         const hiddenValue = (await money.inputValue()).trim();
         if (hiddenValue && hiddenValue !== (draft.feeAmountCents / 100).toFixed(2)) throw new Error('隐藏固定收费栏与准备单金额不一致，请人工核对');
       }
+      if (draft.paymentMethod === 'installments') await applyOfficialInstallmentPlans(frame, draft.feePlans, true);
     } else {
       await selectRiskFee(frame, draft);
     }
-    await frame.locator('[name="chargeRemark"]').fill([draft.feeTerms, ...draft.feePlans.map((plan) => `${plan.name}：${plan.amountCents === null ? '待核对' : (plan.amountCents / 100).toFixed(2)}元；${plan.expectedDate || plan.condition}`)].filter(Boolean).join('\n'));
+    await frame.locator('[name="chargeRemark"]').fill([draft.feeTerms, draft.planDifferenceReason ? `应收计划差异说明：${draft.planDifferenceReason}` : ''].filter(Boolean).join('\n'));
     if (await frame.locator('#moreSelectTitle').count() === 1 && (draft.scopeStages.length || draft.proxyPermission)) {
       const stageHidden = Boolean(draft.scopeStages.length) && !(await scopeStageOption(frame, draft.scopeStages[0]).isVisible());
       const permissionHidden = Boolean(draft.proxyPermission) && await frame.locator('[name="caseProxyType"]').filter({ visible: true }).count() === 0;
@@ -1086,13 +1289,21 @@ export async function openFilingForm(caseId: string): Promise<OpenFilingFormResu
     if (observedRoles.sourceOriginator.empId) observedParties.sourceOriginator = observedRoles.sourceOriginator.name;
     if (observedRoles.unresolvedRoles.length) observedParties.unresolvedRoles = observedRoles.unresolvedRoles;
     if (observedRoles.allocationReview) observedParties.allocationReview = observedRoles.allocationReview;
+    const boundObservedParties = bindObservedParties(observedParties, binding);
+    const formFacts = await readFilingFormFacts(frame);
+    assertFormFactsMatchDraft(formFacts, progress);
+    if (draft.paymentMethod === 'installments') await applyOfficialInstallmentPlans(frame, draft.feePlans, false);
+    await assertOpenFormCurrent(progress, defaultApprovalRouteDependencies);
+    const finalFacts = await readFilingFormFacts(frame);
+    if (JSON.stringify(finalFacts) !== JSON.stringify(formFacts)) throw new Error('open-form 返回前真实表单发生变化，本次观察作废');
     const dialogMessage = takePageDialogMessage();
     if (dialogMessage) throw new Error(`金助理提示：${dialogMessage}`);
     return {
-      fingerprint: progress.fingerprint,
+      ...binding,
+      formFacts: finalFacts,
       disabledFields,
       observedDefaults,
-      observedParties,
+      observedParties: boundObservedParties,
       message: `已按准备单核对并填写案由、日期、收费、标的额、审级及事实标记；团队“${observedDefaults.team.displayLabel}”、业务主管和主办律师均已按当前账号回读隐藏 ID。当事人${observedParties.allMatched ? '已逐人唯一检索并回读官方 ID' : '仍有未唯一匹配项，未自动新增，请人工处理'}；${observedRoles.unresolvedRoles.length ? `${observedRoles.unresolvedRoles.join('、')}未唯一默认，已保留人工选择` : '案源开拓人与线索获取人按当前账号唯一回读'}，合办人员${observedRoles.hasCoCounsel ? '已有选择，分配复核保留人工' : '未选择，未默认本人'}。本操作没有点击保存项目或申请立案。${disabledFields.length ? `禁用项：${disabledFields.join('、')}。` : ''}`
     };
   });

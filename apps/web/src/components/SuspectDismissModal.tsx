@@ -176,7 +176,8 @@ export const SuspectDismissModal: React.FC<SuspectDismissModalProps> = ({ open, 
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#9f1e3a]" />
                 <div className="leading-6 text-slate-700">
                   <p className="font-medium text-[#9f1e3a]">将把以下 {selectedIds.length} 个目录从平台移出</p>
-                  <p>删除：平台登记、材料索引、待办/开庭节点、办案日志、办案会话、台账索引条目。</p>
+                  <p>清理：平台登记、材料索引、待办/开庭节点、办案会话、台账索引条目。</p>
+                  <p className="font-medium text-sky-700">办案日志保留为历史，并标识「原案件已移出平台」。</p>
                   <p className="font-medium text-emerald-700">完全不动：电脑上的文件夹与其中所有文件（不删除、不移动、不写入标记）。</p>
                   <p className="text-slate-500">这些目录会进入「已排除目录」，以后扫描不再收回平台；如需撤销，可在设置中恢复登记。</p>
                 </div>

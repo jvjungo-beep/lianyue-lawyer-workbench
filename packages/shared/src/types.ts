@@ -297,6 +297,8 @@ export interface CaseLogEntry {
   /** 登记时的姓名快照，不随后续名册改名或删除而变化。 */
   authorName: string | null;
   createdAt: string;
+  caseRemoved?: boolean;
+  historyRetained?: boolean;
 }
 
 export interface DailyCaseLogItem {

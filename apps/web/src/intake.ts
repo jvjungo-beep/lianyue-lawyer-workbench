@@ -13,7 +13,14 @@ export interface IntakePartyMatch {
   role: IntakePartyRole;
   name: string;
   officialId: string;
+  matchSource: string;
   matchEvidence: string;
+}
+
+export interface IntakeObservationBinding {
+  fingerprint: string;
+  runId: string;
+  projectId: string;
 }
 
 export interface IntakeObservedParties {
@@ -22,11 +29,13 @@ export interface IntakeObservedParties {
   clientReference: string;
   allocationReview?: string;
   sourceOriginator?: string;
+  binding?: IntakeObservationBinding;
   parties: IntakePartyMatch[];
 }
 
-export interface IntakeOpenFormFacts {
+export interface IntakeOpenFormFacts extends Partial<IntakeObservationBinding> {
   message: string;
+  formFacts?: Record<string, string>;
   disabledFields?: string[];
   routeSummary?: string;
   observedParties?: IntakeObservedParties;
@@ -95,16 +104,23 @@ export function intakeFeeError(input: {
   }
 }
 
-/** 恢复名册时只接受姓名唯一的精确匹配；没有匹配才使用默认律师。 */
+/** 恢复名册时只允许唯一精确匹配；重名、未匹配、重复或超额都报错，不回落默认、不截断。 */
 export function resolveSelectedLawyerIds(attorney: string, lawyers: LawyerProfile[]): string[] {
-  const ids: string[] = [];
-  for (const name of attorney.split(/[、,，;；\n]/).map((item) => item.trim()).filter(Boolean)) {
-    const matches = lawyers.filter((lawyer) => lawyer.name === name);
-    if (matches.length === 1 && !ids.includes(matches[0].id)) ids.push(matches[0].id);
-    if (ids.length === 2) break;
+  const names = attorney.split(/[、,，;；\n]/).map((item) => item.trim()).filter(Boolean);
+  if (!names.length) {
+    const defaults = lawyers.filter((lawyer) => lawyer.isDefault);
+    if (defaults.length > 1) throw new Error('名册存在多个默认律师，请先修正默认设置');
+    return defaults.map((lawyer) => lawyer.id);
   }
-  if (ids.length) return ids;
-  return lawyers.filter((lawyer) => lawyer.isDefault).slice(0, 1).map((lawyer) => lawyer.id);
+  if (names.length > 2) throw new Error('恢复的承办律师超过两名，请人工核对，系统不会截断');
+  const ids: string[] = [];
+  for (const name of names) {
+    const matches = lawyers.filter((lawyer) => lawyer.name === name);
+    if (matches.length !== 1) throw new Error(`承办律师“${name}”在名册中的唯一精确匹配数为 ${matches.length}，请人工核对`);
+    if (ids.includes(matches[0].id)) throw new Error(`承办律师“${name}”重复，请人工核对`);
+    ids.push(matches[0].id);
+  }
+  return ids;
 }
 
 export function defaultRetainerTargetDir(caseRoot: string): string {
@@ -209,24 +225,25 @@ export function attachPartyMatches<T extends { name: string; aliases: string[] }
   opponents: T[],
   matches: IntakePartyMatch[]
 ): {
-  clients: Array<T & { officialId?: string; matchEvidence?: string }>;
-  opponents: Array<T & { officialId?: string; matchEvidence?: string }>;
+  clients: Array<T & { officialId?: string; matchSource?: string; matchEvidence?: string }>;
+  opponents: Array<T & { officialId?: string; matchSource?: string; matchEvidence?: string }>;
 } {
-  const attach = (party: T, role: IntakePartyRole): T & { officialId?: string; matchEvidence?: string } => {
+  const attach = (party: T, role: IntakePartyRole): T & { officialId?: string; matchSource?: string; matchEvidence?: string } => {
     const found = matches.filter((match) => match.role === role && match.name === party.name);
     if (found.length !== 1) return party;
-    return { ...party, officialId: found[0].officialId, matchEvidence: found[0].matchEvidence };
+    return { ...party, officialId: found[0].officialId, matchSource: found[0].matchSource, matchEvidence: found[0].matchEvidence };
   };
   return { clients: clients.map((party) => attach(party, 'client')), opponents: opponents.map((party) => attach(party, 'opponent')) };
 }
 
-type DraftPartyWithMatch = FilingDraft['clients'][number] & { officialId?: unknown; matchEvidence?: unknown };
+type DraftPartyWithMatch = FilingDraft['clients'][number] & { officialId?: unknown; matchSource?: unknown; matchEvidence?: unknown };
 
 export function restorePartyMatches(draft: FilingDraft): IntakePartyMatch[] {
   const restore = (parties: DraftPartyWithMatch[], role: IntakePartyRole): IntakePartyMatch[] => parties.flatMap((party) => {
     const officialId = typeof party.officialId === 'string' ? party.officialId : '';
+    const matchSource = typeof party.matchSource === 'string' ? party.matchSource : '';
     const matchEvidence = typeof party.matchEvidence === 'string' ? party.matchEvidence : '';
-    return officialId || matchEvidence ? [{ role, name: party.name, officialId, matchEvidence }] : [];
+    return officialId || matchSource || matchEvidence ? [{ role, name: party.name, officialId, matchSource, matchEvidence }] : [];
   });
   return [...restore(draft.clients as DraftPartyWithMatch[], 'client'), ...restore(draft.opponents as DraftPartyWithMatch[], 'opponent')];
 }
@@ -241,15 +258,56 @@ export function legalAidEvidenceFromOpenForm(facts: {
   return `真实表单提示（只读回读）：${message}`;
 }
 
-/** 缺表单原文、全部当事人唯一匹配或审批链任一项，都不生成可提交的最终摘要。 */
+export function oneTimeConditionFromDraft(draft: FilingDraft): string {
+  return draft.paymentMethod === 'one_time' && draft.feePlans.length === 1 ? draft.feePlans[0].condition : '';
+}
+
+export function manualPartyMatchError(
+  clients: Array<{ name: string }>,
+  opponents: Array<{ name: string }>,
+  matches: IntakePartyMatch[]
+): string {
+  const groups: Array<{ role: IntakePartyRole; label: string; list: Array<{ name: string }> }> = [
+    { role: 'client', label: '委托方', list: clients }, { role: 'opponent', label: '对方', list: opponents }
+  ];
+  for (const group of groups) {
+    if (new Set(group.list.map((party) => party.name)).size !== group.list.length) return `${group.label}存在重复姓名，无法逐人绑定官方 ID，请人工核对`;
+    for (const party of group.list) {
+      const found = matches.filter((match) => match.role === group.role && match.name === party.name);
+      if (found.length !== 1) return `${group.label}“${party.name}”需要独立的真实来源、官方 ID 和匹配证明`;
+      const match = found[0];
+      if (!match.matchSource.trim() || !match.officialId.trim() || !match.matchEvidence.trim()) {
+        return `${group.label}“${party.name}”的真实来源、官方 ID、匹配证明均为必填`;
+      }
+      if (!match.matchEvidence.includes(party.name) || !match.matchEvidence.includes(match.officialId)) {
+        return `${group.label}“${party.name}”的证明必须同时写明该姓名和官方 ID，不能使用全局依据代替`;
+      }
+    }
+  }
+  return '';
+}
+
+export function manualPartyReference(matches: IntakePartyMatch[]): string {
+  return matches.map((match) => `${match.role === 'client' ? '委托方' : '对方'}${match.name}；来源=${match.matchSource.trim()}；officialId=${match.officialId.trim()}；${match.matchEvidence.trim()}`).join('\n');
+}
+
+/** 缺当前指纹/runId/projectId 绑定、真实表单事实、逐人匹配或审批链，都不生成最终摘要。 */
 export function buildFinalFormSummary(facts: IntakeOpenFormFacts): string {
   const observed = facts.observedParties;
+  const binding = observed?.binding;
   if (!facts.message.trim() || !facts.routeSummary?.trim() || !observed?.allMatched || !observed.clientReference.trim() || !observed.parties.length) return '';
-  if (observed.parties.some((party) => !party.name.trim() || !party.officialId.trim() || !party.matchEvidence.trim())) return '';
+  if (!binding?.fingerprint || !binding.runId || !binding.projectId || !facts.formFacts
+    || facts.fingerprint !== binding.fingerprint || facts.runId !== binding.runId || facts.projectId !== binding.projectId) return '';
+  if (!facts.formFacts.casebrief?.trim() || !facts.formFacts.acceptDate?.trim()) return '';
+  if (observed.parties.some((party) => !party.name.trim() || !party.officialId.trim() || !party.matchSource.trim() || !party.matchEvidence.trim()
+    || !party.matchEvidence.includes(party.name) || !party.matchEvidence.includes(party.officialId)
+    || !party.matchEvidence.includes(binding.fingerprint) || !party.matchEvidence.includes(binding.runId) || !party.matchEvidence.includes(binding.projectId))) return '';
   return [
     '最终表单真实回读摘要',
+    `绑定：fingerprint=${binding.fingerprint}；runId=${binding.runId}；projectId=${binding.projectId}`,
     `表单：${facts.message.trim()}`,
-    `当事人：全部唯一匹配；${observed.parties.map((party) => `${party.role === 'client' ? '委托方' : '对方'}${party.name}（档案 ${party.officialId}；${party.matchEvidence}）`).join('；')}`,
+    `表单事实：${JSON.stringify(facts.formFacts)}`,
+    `当事人：全部唯一匹配；${observed.parties.map((party) => `${party.role === 'client' ? '委托方' : '对方'}${party.name}（档案 ${party.officialId}；来源 ${party.matchSource}；${party.matchEvidence}）`).join('；')}`,
     `客户档案：${observed.clientReference.trim()}`,
     `审批链：${facts.routeSummary.trim()}`
   ].join('\n');
