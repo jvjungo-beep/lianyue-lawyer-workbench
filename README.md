@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.63`** · 累计迭代：**63 个版本**（`v0.1` → `v0.63`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.65`** · 累计迭代：**65 个版本**（`v0.1` → `v0.65`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.65` | 2026-12-01 | 案件总览新增四类全部登记统计与点击筛选联动；卡片压缩留白、补充类别徽标并支持桌面三/四列；151+20 测试与多宽度实际页面验收通过 | [HANDOVER_v0.65.md](docs/handover/HANDOVER_v0.65.md) |
 | `v0.63` | 2026-12-01 | 微信助理自然语言改由模型判定案件：删除规则门禁，改为用户原话宽松召回 → 对话模型判定案件 → dsh 带材料真正回答；152+18 测试与真实模型验证（黄伟俊/张谢欢均正确定位）通过 | [HANDOVER_v0.63.md](docs/handover/HANDOVER_v0.63.md) |
 | `v0.62` | 2026-12-01 | 修复新增文件夹检查无入口：案件总览常驻「新增检查」；「重新扫描」改名「核对同步」并明确只删失效登记、不动文件；构建与资源哈希核对通过 | [HANDOVER_v0.62.md](docs/handover/HANDOVER_v0.62.md) |
 | `v0.61` | 2026-12-01 | 疑似误扫批量核查：按嵌套/不纳入看板/已结案只读分组（去重 521 件），案件总览「批量核查」勾选+预览后批量移出平台，只删登记、物理文件夹零改动；148 测试通过 | [HANDOVER_v0.61.md](docs/handover/HANDOVER_v0.61.md) |
