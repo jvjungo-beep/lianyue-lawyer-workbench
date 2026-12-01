@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { ChevronDown, FolderPlus, RefreshCw, ScanSearch, Search, X } from 'lucide-react';
 import type { CaseBusinessCategory, CaseSummary, CaseWorkStatus } from '@litigation/shared';
+import { summarizeCaseCategories } from '../caseCategorySummary';
 
 interface CaseCardGridProps {
   cases: CaseSummary[];
@@ -22,6 +23,49 @@ const STATUS_LABELS: Record<CaseWorkStatus, string> = {
   pending_archive: '结案待归档',
   archived: '已归档'
 };
+
+const CATEGORY_CARDS = [
+  {
+    key: 'civil',
+    label: '民事／行政案件',
+    shortLabel: '民事／行政',
+    tileClass: 'border-sky-200 bg-sky-50/60 hover:border-sky-300 hover:bg-sky-50',
+    activeClass: 'ring-2 ring-sky-200',
+    countClass: 'text-sky-700',
+    badgeClass: 'bg-sky-50 text-sky-700'
+  },
+  {
+    key: 'criminal',
+    label: '刑事案件',
+    shortLabel: '刑事',
+    tileClass: 'border-rose-200 bg-rose-50/60 hover:border-rose-300 hover:bg-rose-50',
+    activeClass: 'ring-2 ring-rose-200',
+    countClass: 'text-rose-700',
+    badgeClass: 'bg-rose-50 text-rose-700'
+  },
+  {
+    key: 'retainer',
+    label: '常年法律顾问项目',
+    shortLabel: '常年法律顾问',
+    tileClass: 'border-emerald-200 bg-emerald-50/60 hover:border-emerald-300 hover:bg-emerald-50',
+    activeClass: 'ring-2 ring-emerald-200',
+    countClass: 'text-emerald-700',
+    badgeClass: 'bg-emerald-50 text-emerald-700'
+  },
+  {
+    key: 'non_litigation',
+    label: '非诉讼专项案件',
+    shortLabel: '非诉讼专项',
+    tileClass: 'border-amber-200 bg-amber-50/60 hover:border-amber-300 hover:bg-amber-50',
+    activeClass: 'ring-2 ring-amber-200',
+    countClass: 'text-amber-700',
+    badgeClass: 'bg-amber-50 text-amber-700'
+  }
+] as const;
+
+function getCategoryCard(category?: CaseBusinessCategory) {
+  return CATEGORY_CARDS.find((card) => card.key === category);
+}
 
 function splitAttorneys(raw?: string): string[] {
   if (!raw) return [];
@@ -71,6 +115,8 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
     if (!q || attorneyQuery === UNASSIGNED_SENTINEL) return individualAttorneys;
     return individualAttorneys.filter((name) => name.toLowerCase().includes(q));
   }, [individualAttorneys, attorneyQuery]);
+
+  const categorySummary = useMemo(() => summarizeCaseCategories(cases), [cases]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -198,7 +244,35 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
         </div>
       )}
 
-      <div className="mt-4 flex flex-wrap items-center gap-2.5">
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[11px] text-slate-500">全部登记 {categorySummary.total} 个 · 点击分类卡片可筛选</p>
+        {categorySummary.unclassified > 0 && (
+          <span className="text-[10px] text-slate-400">另有 {categorySummary.unclassified} 个未分类</span>
+        )}
+      </div>
+      <div role="group" aria-label="案件类型总览" className="mt-2 grid grid-cols-2 gap-2 lg:grid-cols-4">
+        {CATEGORY_CARDS.map((card) => {
+          const active = category === card.key;
+          return (
+            <button
+              key={card.key}
+              type="button"
+              aria-pressed={active}
+              aria-label={`${card.label} ${categorySummary.counts[card.key]} 个`}
+              title={active ? '再次点击恢复全部类型' : `仅显示${card.label}`}
+              onClick={() => setCategory((current) => current === card.key ? 'all' : card.key)}
+              className={`rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${card.tileClass} ${active ? card.activeClass : ''}`}
+            >
+              <div className="text-[11px] font-medium text-slate-600">{card.label}</div>
+              <div className={`mt-1 text-[21px] font-semibold leading-none ${card.countClass}`}>
+                {categorySummary.counts[card.key]}<span className="ml-1 text-[10px] font-normal text-slate-400">个</span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2.5">
         <div className="relative min-w-[220px] flex-1 md:max-w-sm">
           <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
@@ -307,34 +381,42 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
       </div>
 
       {filtered.length ? (
-        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-3">
-          {filtered.map((item) => (
-            <article
-              key={item.id}
-              role="button"
-              tabIndex={0}
-              aria-label={`进入案件 ${item.name}`}
-              onClick={() => onEnterCase(item.id)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault();
-                  onEnterCase(item.id);
-                }
-              }}
-              className="group min-w-0 rounded-xl border border-[#e0e4ea] bg-white p-4 text-left shadow-[0_2px_8px_rgba(25,35,50,0.025)] outline-none transition hover:-translate-y-0.5 hover:border-[#cfabb7] hover:shadow-[0_8px_20px_rgba(80,35,48,0.07)] focus:border-[#a61e3c] cursor-pointer"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <h3 className="line-clamp-2 min-h-[40px] text-[14px] font-medium leading-5 text-[#17243a] group-hover:text-[#a61e3c]">{item.name}</h3>
-                <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${statusBadgeClass(item)}`}>
-                  {STATUS_LABELS[item.workStatus || 'active']}
-                </span>
-              </div>
-              <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-100 pt-3 text-[11px] text-slate-500">
-                <span>当前阶段：<strong className="font-medium text-slate-700">{item.stage || '待确认'}</strong></span>
-                <span className="truncate text-right">承办律师：<strong className="font-medium text-slate-700">{item.attorney || '待指定'}</strong></span>
-              </div>
-            </article>
-          ))}
+        <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+          {filtered.map((item) => {
+            const categoryCard = getCategoryCard(item.businessCategory);
+            return (
+              <article
+                key={item.id}
+                role="button"
+                tabIndex={0}
+                aria-label={`进入案件 ${item.name}`}
+                onClick={() => onEnterCase(item.id)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    onEnterCase(item.id);
+                  }
+                }}
+                className="group min-w-0 rounded-lg border border-[#e0e4ea] bg-white p-3 text-left shadow-[0_2px_8px_rgba(25,35,50,0.025)] outline-none transition hover:-translate-y-0.5 hover:border-[#cfabb7] hover:shadow-[0_8px_20px_rgba(80,35,48,0.07)] focus:border-[#a61e3c] cursor-pointer"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <h3 className="line-clamp-2 min-h-[36px] text-[13px] font-medium leading-[18px] text-[#17243a] group-hover:text-[#a61e3c]">{item.name}</h3>
+                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${statusBadgeClass(item)}`}>
+                    {STATUS_LABELS[item.workStatus || 'active']}
+                  </span>
+                </div>
+                <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${categoryCard?.badgeClass || 'bg-slate-100 text-slate-500'}`}>
+                      {categoryCard?.shortLabel || '未分类'}
+                    </span>
+                    <span className="truncate">阶段：<strong className="font-medium text-slate-700">{item.stage || '待确认'}</strong></span>
+                  </div>
+                  <span className="max-w-[42%] shrink-0 truncate text-right">承办律师：<strong className="font-medium text-slate-700">{item.attorney || '待指定'}</strong></span>
+                </div>
+              </article>
+            );
+          })}
         </div>
       ) : (
         <div className="mt-4 rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-400">
