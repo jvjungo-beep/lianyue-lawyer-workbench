@@ -1,7 +1,11 @@
 /**
  * 微信指令：斜杠快捷指令 + 自然语言询问。
- * 不设默认案件：自然语言先从句子里定位案件，再交给工作台现有 Agent 回答，
- * 避免远程消息落到别的案卷；定位不到就回候选让用户补充，绝不猜测。
+ *
+ * 自然语言路径刻意不用规则「判定」案件：
+ * 1. recallCases 只做候选召回（把 742 个案件缩到 20 个），不做任何判定；
+ * 2. resolveCaseWithModel 由对话模型理解原话、从候选里选案件（或要求澄清）；
+ * 3. defaultRunAgent 把原话交给 dsh 内核，带案件材料与法律 MCP 工具真正回答。
+ * 规则只负责明确的斜杠指令和降级文案，模型全程干活。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,6 +18,11 @@ import {
   listTasks
 } from '../workflowService.js';
 import { routeCaseCommand } from '../commandRouter.js';
+import {
+  createModelClient,
+  getModelRequestDefaults,
+  resolveChatModel
+} from '../modelProvider.js';
 import { wechatInboxDir, type PendingArchive } from './store.js';
 
 export interface CommandResult {
@@ -30,17 +39,32 @@ export interface CaseLite {
   excluded?: boolean;
 }
 
+export interface CaseCandidate {
+  id: string;
+  name: string;
+  caseNumber?: string;
+}
+
+/** 模型对「用户指的是哪个案件」的判定结果。 */
+export interface CaseResolution {
+  caseId?: string;
+  scope?: 'today';
+  clarify?: string;
+}
+
 export interface WechatCommandOptions {
   confirmArchive: boolean;
   /** 注入 Agent 执行器（测试用）；不传则走工作台真实 dsh 内核。 */
   runAgent?: (params: { caseId: string; text: string; skillId?: string }) => Promise<string>;
+  /** 注入案件判定器（测试用）；不传则由对话模型判定。 */
+  resolveCase?: (text: string, candidates: CaseCandidate[]) => Promise<CaseResolution>;
   /** 注入案件列表（测试用）；不传则读本地台账。 */
   cases?: CaseLite[];
 }
 
 const HELP_LINES = [
-  '微信助理：直接说话即可，也可以发快捷指令。',
-  '直接问：「帮我看一下张谢欢案件今天有什么进展」→ 自动定位案件并让工作台 Agent 回答。',
+  '微信助理：直接说话即可，由模型理解你的问题、自己找案件和材料来回答。',
+  '直接问：「帮我看一下黄伟俊案件里他的身份证号」→ 模型定位案件并读材料作答。',
   '/help — 显示本说明',
   '/今日 — 今日待办、逾期节点与在办案件概览',
   '/案件 <关键词> — 按案件名或案号检索',
@@ -68,32 +92,111 @@ function findCase(keyword: string, options: WechatCommandOptions): CaseLite | un
   );
 }
 
+function caseLabel(c: { name: string; caseNumber?: string }): string {
+  return `${c.name}${c.caseNumber ? `（${c.caseNumber}）` : ''}`;
+}
+
 /**
- * 从自然语言中定位案件：案件全名 / 案号 / 当事人名（第一个常见分隔符前）。
- * 命中多个时返回候选，由用户明确后再问，绝不自动挑一个。
+ * 候选召回，仅此而已：只从**用户原话**里取 2~6 字的连续片段与案号样式做检索词，
+ * 去台账的案件名/案号里做包含匹配，按最长命中取 Top 20。
+ * 不再切案件名猜人名（那会漏掉名字嵌在长片段里的案件），这里**不判定**任何案件，
+ * 召回宁多勿漏，判定完全交给模型。
  */
-function findCaseInText(
-  text: string,
-  options: WechatCommandOptions
-): { unique?: CaseLite; candidates: CaseLite[] } {
+export function recallCases(text: string, options: WechatCommandOptions): CaseCandidate[] {
+  const terms = new Set<string>();
+  for (const segment of text.replace(/[^\u4e00-\u9fa5A-Za-z0-9（）()]/g, ' ').split(/\s+/)) {
+    if (!segment) continue;
+    if (/^[\u4e00-\u9fa5]+$/.test(segment)) {
+      for (let len = 2; len <= 6; len++) {
+        for (let i = 0; i + len <= segment.length; i++) terms.add(segment.slice(i, i + len));
+      }
+    } else {
+      terms.add(segment);
+    }
+  }
+  for (const match of text.matchAll(/[（(]?\d{4}[）)]?[^\s，。；]{2,24}号/g)) terms.add(match[0]);
+  const termList = [...terms];
+
   const scored: Array<{ item: CaseLite; score: number }> = [];
   for (const item of allCases(options)) {
-    const keys: string[] = [item.name, item.caseNumber || ''].filter(Boolean);
-    const head = (item.name || '').split(/[与和诉、,，（(\s]/)[0]?.trim() || '';
-    if (/^[\u4e00-\u9fa5]{2,8}$/.test(head)) keys.push(head);
+    const haystack = `${item.name} ${item.caseNumber || ''}`;
     let score = 0;
-    for (const key of keys) if (key && text.includes(key)) score = Math.max(score, key.length);
+    if (item.name && text.includes(item.name)) score = Math.max(score, item.name.length);
+    if (item.caseNumber && text.includes(item.caseNumber)) {
+      score = Math.max(score, item.caseNumber.length + 4);
+    }
+    for (const term of termList) {
+      if (term.length >= 2 && haystack.includes(term)) score = Math.max(score, term.length);
+    }
     if (score > 0) scored.push({ item, score });
   }
   scored.sort((a, b) => b.score - a.score);
-  return {
-    unique: scored.length === 1 ? scored[0].item : undefined,
-    candidates: scored.slice(0, 5).map((entry) => entry.item)
-  };
+  return scored.slice(0, 20).map(({ item }) => ({
+    id: item.id,
+    name: item.name,
+    caseNumber: item.caseNumber
+  }));
 }
 
-function caseLabel(c: { name: string; caseNumber?: string }): string {
-  return `${c.name}${c.caseNumber ? `（${c.caseNumber}）` : ''}`;
+function cleanJsonText(raw: string): string {
+  return raw.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+}
+
+/** 由对话模型判定用户指的是哪个案件（或需要澄清 / 是全局今日概览）。 */
+async function resolveCaseWithModel(
+  text: string,
+  candidates: CaseCandidate[]
+): Promise<CaseResolution> {
+  const model = resolveChatModel();
+  if (!model.apiKey && !model.isLocal) throw new Error('未配置对话模型，无法判断案件');
+  const client = createModelClient(model);
+  const list = candidates.length
+    ? candidates
+        .map((c, i) => `${i + 1}. ${c.id} | ${c.name}${c.caseNumber ? ' | ' + c.caseNumber : ''}`)
+        .join('\n')
+    : '（没有召回候选）';
+  const completion = await client.chat.completions.create({
+    ...getModelRequestDefaults(model),
+    messages: [
+      {
+        role: 'system',
+        content: `你是律师工作台的微信助理路由器。用户会用自然语言询问案件相关的事，请判断他指的是哪个案件。只输出 JSON，不要解释，格式为以下三种之一：
+{"caseId":"候选列表里的 id"} —— 能确定是某个案件
+{"scope":"today"} —— 用户问的是今日待办/开庭/全局概览，不需要具体案件
+{"clarify":"中文简短说明需要用户补充什么"} —— 候选有多个可能或描述不足
+严格要求：「黄伟俊」和「黄伟」是不同的人，必须按全名区分，不得把较短人名当成较长人名的匹配；不得编造候选列表里不存在的 id；若用户已明确排除某案件（如「不是黄伟」），必须遵守。
+候选案件列表：
+${list}`
+      },
+      { role: 'user', content: text }
+    ],
+    response_format: { type: 'json_object' },
+    temperature: 0
+  });
+  const raw = completion.choices[0]?.message?.content || '{}';
+  const parsed = JSON.parse(cleanJsonText(raw)) as CaseResolution;
+  if (parsed.caseId) parsed.caseId = String(parsed.caseId).trim();
+  return parsed;
+}
+
+function todayOverview(): CommandResult {
+  try {
+    const data = getDashboardData();
+    const lines = [
+      `今日 ${data.today}`,
+      `在办案件 ${data.totalCases} 件 · 待复核材料 ${data.pendingDocuments} 份 · 逾期节点 ${data.overdueDeadlines} 项`
+    ];
+    const upcoming = (data.upcomingDeadlines || []).slice(0, 5);
+    if (upcoming.length) {
+      lines.push('近期节点：');
+      for (const item of upcoming) lines.push(`• ${item.eventDate} ${item.title}`);
+    } else {
+      lines.push('近期无待办节点。');
+    }
+    return { text: lines.join('\n') };
+  } catch (err) {
+    return { text: `读取今日概览失败：${err instanceof Error ? err.message : String(err)}` };
+  }
 }
 
 async function defaultRunAgent(caseId: string, text: string, skillId?: string): Promise<string> {
@@ -170,25 +273,7 @@ export async function handleWechatCommand(
   const text = raw.trim();
   if (!text || /^(\/help|帮助|指令|菜单)$/.test(text)) return { text: HELP_LINES.join('\n') };
 
-  if (text === '/今日' || text === '今日' || text === '/today') {
-    try {
-      const data = getDashboardData();
-      const lines = [
-        `今日 ${data.today}`,
-        `在办案件 ${data.totalCases} 件 · 待复核材料 ${data.pendingDocuments} 份 · 逾期节点 ${data.overdueDeadlines} 项`
-      ];
-      const upcoming = (data.upcomingDeadlines || []).slice(0, 5);
-      if (upcoming.length) {
-        lines.push('近期节点：');
-        for (const item of upcoming) lines.push(`• ${item.eventDate} ${item.title}`);
-      } else {
-        lines.push('近期无待办节点。');
-      }
-      return { text: lines.join('\n') };
-    } catch (err) {
-      return { text: `读取今日概览失败：${err instanceof Error ? err.message : String(err)}` };
-    }
-  }
+  if (text === '/今日' || text === '今日' || text === '/today') return todayOverview();
 
   if (text.startsWith('/案件')) {
     const keyword = text.replace(/^\/案件\s*/, '').trim();
@@ -264,37 +349,47 @@ export async function handleWechatCommand(
     };
   }
 
-  // 斜杠开头的未知指令：给明确提示，不再冷冰冰地回「未识别」。
   if (text.startsWith('/')) {
     return {
       text: `未识别的快捷指令「${text.split(/\s+/)[0]}」。发送 /help 查看可用指令，或直接把问题用自然语言说出来。`
     };
   }
 
-  // 自然语言：先定位案件，再让工作台 Agent 真正回答（不设默认案件）。
-  const found = findCaseInText(text, options);
-  if (found.candidates.length > 1 && !found.unique) {
+  // 自然语言：召回（不判定）→ 模型判定 → dsh 带案件材料真正回答。
+  const candidates = recallCases(text, options);
+  let resolution: CaseResolution;
+  try {
+    resolution = options.resolveCase
+      ? await options.resolveCase(text, candidates)
+      : await resolveCaseWithModel(text, candidates);
+  } catch (err) {
+    const list = candidates.slice(0, 5).map((c) => `• ${caseLabel(c)}`).join('\n');
     return {
-      text: `这句话可能对应多个案件，请补充案号或当事人全名后重发：\n${found.candidates
-        .map((c) => `• ${caseLabel(c)}`)
-        .join('\n')}`
+      text: `暂时无法判断案件（${err instanceof Error ? err.message : String(err)}）。请补充案号或当事人全名后重发。\n相关案件：\n${
+        list || '（无）'
+      }`
     };
   }
-  if (!found.unique) {
-    const recent = allCases(options)
-      .slice(0, 5)
-      .map((c) => `• ${caseLabel(c)}`)
-      .join('\n');
+
+  if (resolution.scope === 'today') return todayOverview();
+  if (resolution.clarify) return { text: resolution.clarify };
+
+  // 模型可能幻觉出不存在的 id，必须校验它确实在召回候选里。
+  const target = resolution.caseId
+    ? candidates.find((c) => c.id === resolution.caseId)
+    : undefined;
+  if (!target) {
+    const list = candidates.slice(0, 5).map((c) => `• ${caseLabel(c)}`).join('\n');
     return {
-      text: `我没能确定你说的是哪个案件。请在问题里带上案号或当事人名，例如「张谢欢案件今天有什么进展」。\n最近案件：\n${
-        recent || '（暂无已登记案件）'
+      text: `我没能确定你说的是哪个案件。请补充案号或当事人全名后重发。\n相关案件：\n${
+        list || '（无）'
       }\n\n只想看今日概览可以发 /今日；完整指令发 /help。`
     };
   }
 
   const route = routeCaseCommand(text);
   const answer = options.runAgent
-    ? await options.runAgent({ caseId: found.unique.id, text, skillId: route.skillId })
-    : await defaultRunAgent(found.unique.id, text, route.skillId);
-  return { text: answer || '（本次没有生成回答，请稍后重试）', caseId: found.unique.id };
+    ? await options.runAgent({ caseId: target.id, text, skillId: route.skillId })
+    : await defaultRunAgent(target.id, text, route.skillId);
+  return { text: answer || '（本次没有生成回答，请稍后重试）', caseId: target.id };
 }

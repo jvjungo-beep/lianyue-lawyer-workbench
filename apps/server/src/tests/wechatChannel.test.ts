@@ -11,7 +11,7 @@ process.env.WECHAT_CHANNEL_DATA_ROOT = tmpRoot;
 const { requestQrCode, pollQrcodeStatus, getUpdates, sendText, extractMessageText } =
   await import('../wechatChannel/ilinkClient.js');
 const { readState, writeState, DEFAULT_WECHAT_CONFIG } = await import('../wechatChannel/store.js');
-const { handleWechatCommand } = await import('../wechatChannel/commandAdapter.js');
+const { handleWechatCommand, recallCases } = await import('../wechatChannel/commandAdapter.js');
 const { getWechatStatus, updateWechatConfig, unbindWechat } = await import(
   '../wechatChannel/service.js'
 );
@@ -158,7 +158,7 @@ test('配置与解绑：状态机不触发真实网络', () => {
   assert.equal(getWechatStatus().enabled, false);
 });
 
-test('快捷指令与自然语言兜底：未知斜杠给提示，无案件的自然语言不猜案件', async () => {
+test('快捷指令与自然语言兜底：未知斜杠给提示，模型要求澄清时不调 Agent', async () => {
   const help = await handleWechatCommand('/help', { confirmArchive: true });
   assert.match(help.text, /\/归档/);
   assert.match(help.text, /\/起草/);
@@ -170,6 +170,7 @@ test('快捷指令与自然语言兜底：未知斜杠给提示，无案件的�
   let stubCalled = false;
   const unknown = await handleWechatCommand('随便说点什么', {
     confirmArchive: true,
+    resolveCase: async () => ({ clarify: '我没能确定你说的是哪个案件，请补充案号。' }),
     runAgent: async () => {
       stubCalled = true;
       return '不该被调用';
@@ -179,15 +180,37 @@ test('快捷指令与自然语言兜底：未知斜杠给提示，无案件的�
   assert.equal(stubCalled, false);
 });
 
-test('自然语言定位到唯一案件后交给 Agent 回答', async () => {
+test('召回只做候选不判定：「黄伟俊」相关案件都进候选，由模型选', () => {
+  // 取自真实台账中含「黄伟」的五个案件
+  const cases = [
+    { id: 'case-hwk', name: '李翠连与黄伟康惠阳镇隆股权交易项目' },
+    { id: 'case-hw', name: '黄伟诉黄志辉借款合同纠纷' },
+    { id: 'case-hwj', name: '黄伟俊诉王路民间借贷纠纷' },
+    { id: 'case-hwb', name: '黄伟宝盛股权转让及项目开发合同起草' },
+    { id: 'case-hwy', name: '黄伟惠阳项目地块法律事务' }
+  ];
+  for (const text of ['黄伟俊！', '帮我找一下黄伟俊的身份证号']) {
+    const candidates = recallCases(text, { confirmArchive: true, cases });
+    assert.ok(
+      candidates.some((c) => c.id === 'case-hwj'),
+      `「${text}」应召回黄伟俊案`
+    );
+  }
+});
+
+test('模型判定唯一案件后，原话交给 Agent 真正回答', async () => {
   const cases = [
     { id: 'case-1', name: '张谢欢与李某房屋买卖合同纠纷', caseNumber: '（2026）粤01民初1号' },
-    { id: 'case-2', name: '王某劳动争议纠纷', caseNumber: '（2026）粤01民初2号' }
+    { id: 'case-2', name: '王某劳动争议纠纷' }
   ];
   const captured: Array<{ caseId: string; text: string; skillId?: string }> = [];
   const result = await handleWechatCommand('能不能帮我看一下张谢欢案件今天发生了什么事？', {
     confirmArchive: true,
     cases,
+    resolveCase: async (_text, candidates) => {
+      assert.ok(candidates.some((c) => c.id === 'case-1'));
+      return { caseId: 'case-1' };
+    },
     runAgent: async (params) => {
       captured.push(params);
       return '张谢欢案今日无新节点。';
@@ -199,16 +222,77 @@ test('自然语言定位到唯一案件后交给 Agent 回答', async () => {
   assert.match(String(captured[0]?.text), /张谢欢/);
 });
 
-test('自然语言命中多个案件时要求补充案号，不自动挑一个', async () => {
+test('模型要求澄清时不自动挑案件，也不调 Agent', async () => {
   const cases = [
     { id: 'case-1', name: '张某与李某合同纠纷' },
     { id: 'case-2', name: '张某与王某合同纠纷' }
   ];
+  let agentCalled = false;
   const result = await handleWechatCommand('张某案件今天有什么进展', {
     confirmArchive: true,
     cases,
-    runAgent: async () => '不该被调用'
+    resolveCase: async () => ({ clarify: '这句话可能对应多个案件，请补充案号或当事人全名后重发' }),
+    runAgent: async () => {
+      agentCalled = true;
+      return '不该被调用';
+    }
   });
   assert.match(result.text, /多个案件/);
-  assert.match(result.text, /请补充案号/);
+  assert.equal(agentCalled, false);
+});
+
+test('模型幻觉出候选外的 caseId 会被拦住，不落到别的案卷', async () => {
+  const cases = [{ id: 'case-hwj', name: '黄伟俊诉王路民间借贷纠纷' }];
+  let agentCalled = false;
+  const result = await handleWechatCommand('黄伟俊！', {
+    confirmArchive: true,
+    cases,
+    resolveCase: async () => ({ caseId: 'case-不存在的' }),
+    runAgent: async () => {
+      agentCalled = true;
+      return '不该被调用';
+    }
+  });
+  assert.match(result.text, /没能确定/);
+  assert.equal(agentCalled, false);
+});
+
+test('模型调用失败时降级给候选，不静默猜案件', async () => {
+  const cases = [{ id: 'case-hwj', name: '黄伟俊诉王路民间借贷纠纷' }];
+  const result = await handleWechatCommand('黄伟俊！', {
+    confirmArchive: true,
+    cases,
+    resolveCase: async () => {
+      throw new Error('模型超时');
+    },
+    runAgent: async () => '不该被调用'
+  });
+  assert.match(result.text, /暂时无法判断案件/);
+  assert.match(result.text, /模型超时/);
+  assert.match(result.text, /黄伟俊诉王路/);
+});
+
+test('当事人名在案件名中间也能被召回，完整案号同样召回', () => {
+  const cases = [
+    {
+      id: 'case-a',
+      name: '胡立泉与张谢欢、谢姣等离婚后财产纠纷一审案（（2026）粤连越深圳民字第0833号）',
+      caseNumber: '（2026）粤连越深圳民字第0833号'
+    },
+    {
+      id: 'case-b',
+      name: '胡立泉诉张谢欢离婚后财产纠纷',
+      caseNumber: '（2026）湘0103民初22274号'
+    }
+  ];
+  const byName = recallCases('能不能帮我看一下张谢欢案件今天发生了什么事？', {
+    confirmArchive: true,
+    cases
+  });
+  assert.ok(byName.some((c) => c.id === 'case-a'));
+  const byFull = recallCases(
+    '• 胡立泉与张谢欢、谢姣等离婚后财产纠纷一审案（（2026）粤连越深圳民字第0833号）',
+    { confirmArchive: true, cases }
+  );
+  assert.ok(byFull.some((c) => c.id === 'case-a'));
 });
