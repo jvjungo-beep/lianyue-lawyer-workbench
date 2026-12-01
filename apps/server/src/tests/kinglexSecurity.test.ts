@@ -10,7 +10,7 @@ process.env.KINGLEX_DATA_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-k
 process.env.KINGLEX_ACCOUNT = '';
 process.env.KINGLEX_PASSWORD = '';
 const { createApp } = await import('../index.js');
-const { assertTrustedKinglexUrl, sessionIdentity, installPageDialogGuard, takePageDialogMessage } = await import('../kinglexBrowser.js');
+const { assertTrustedKinglexUrl, sessionIdentity, installPageDialogGuard, takePageDialogMessage, uniqueApproverMatch, observedRouteSummary } = await import('../kinglexBrowser.js');
 const { closeAllCaseWatchers } = await import('../caseManager.js');
 
 test('金助理敏感接口要求工作台标识和本机来源，捕获接口默认关闭', async () => {
@@ -51,6 +51,18 @@ test('多个 CDP 客户端重复关闭同一提示时，工作台不会崩溃', 
   });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(takePageDialogMessage(), '合成校验提示');
+});
+
+test('默认审批人必须姓名+角色唯一匹配，审批链摘要只能由回读值生成', () => {
+  const expected = { name: '叶慧如', role: '风控专员', empId: '' };
+  const actual = { ...expected, empId: 'SYNTHETIC-APPROVER-1' };
+  assert.equal(uniqueApproverMatch([{ ...actual }, { name: '合成其他', role: '律师', empId: 'OTHER' }], expected).empId, actual.empId);
+  assert.throws(() => uniqueApproverMatch([], expected), /唯一匹配数为 0/);
+  assert.throws(() => uniqueApproverMatch([{ ...actual, role: '律师' }], expected), /唯一匹配数为 0/);
+  assert.throws(() => uniqueApproverMatch([{ ...actual }, { ...actual }], expected), /唯一匹配数为 2/);
+  assert.equal(observedRouteSummary('立案申请流程', '叶慧如 合成主管', actual), `审批流程：立案申请流程；审批人：叶慧如 合成主管；默认审批人已核对：叶慧如（风控专员，empId=${actual.empId}）`);
+  assert.throws(() => observedRouteSummary('立案申请流程', '叶慧如 +2', actual), /展开完整审批链/);
+  assert.throws(() => observedRouteSummary('立案申请流程', '合成主管', actual), /未显示/);
 });
 
 test.after(async () => {

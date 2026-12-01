@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, FileText, Gavel, Loader2, ShieldCheck, X } from 'lucide-react';
+import { CheckCircle2, Gavel, ShieldCheck, X } from 'lucide-react';
 import type {
   CaseBusinessCategory,
   CaseProfile,
   FilingDraft,
   FilingFeePlan,
+  FilingProxyPermission,
+  FilingPublicInterestKind,
   KinglexDuplicateRecord,
   KinglexFilingProgress,
   KinglexPrepareResult,
@@ -14,10 +16,16 @@ import type {
   PartyPosition,
   RetainerGenerateResult
 } from '@litigation/shared';
-import { localDateString, makeFilingDraft, parseMoneyToCents } from '@litigation/shared';
+import {
+  DEFAULT_FILING_APPROVER, FILING_PROXY_TRIAL_OPTIONS, FILING_PUBLIC_INTEREST_OPTIONS,
+  localDateString, makeFilingDraft, parseMoneyToCents, resolveFilingFee
+} from '@litigation/shared';
 import { api } from '../api';
 import { FolderPickerDialog } from './FolderPickerDialog';
-import { makeFixedFeePlan, moneyFromCents, receiptStatusLabel, stepTitle } from '../kinglexFiling';
+import {
+  categoryOptionsFor, makeFixedFeePlan, moneyFromCents, receiptStatusLabel, stepTitle, uniqueCategoryPathForCause
+} from '../kinglexFiling';
+import { CaseIntakeFeeFields, type CaseIntakeFeeField, type CaseIntakeFeeType } from './CaseIntakeFeeFields';
 
 interface CreatedCase { caseId: string; profile: CaseProfile; rootPath: string }
 interface WizardProps {
@@ -48,9 +56,11 @@ function initialForm() {
     caseName: '', businessCategory: 'civil' as CaseBusinessCategory, caseNumber: '', court: '', causeOfAction: '',
     stage: '一审', attorney: '', ourPosition: 'plaintiff' as PartyPosition, ourPartyName: '', oppPartyName: '',
     caseParentDir: '', saveTargetDir: '',
-    plaintiff: '', defendant: '', crime: '', feeDesc: '', feeAmount: '', feeType: 'fixed' as 'fixed' | 'semi-risk',
+    plaintiff: '', defendant: '', crime: '', feeAmount: '', feeType: 'fixed' as CaseIntakeFeeType,
     partyType: 'individual' as 'individual' | 'organization', upfrontFee: '', riskRate: '', counselStart: '', counselEnd: '', counselTerm: '壹年',
-    team: '', acceptDate: localDateString(), categoryPath: '', scopeStages: '', foreign: false, publicInterest: false, legalAid: false, legalAidEvidence: '',
+    team: '', acceptDate: localDateString(), categoryPath: '', scopeStages: ['一审'] as string[],
+    foreign: false, publicInterestKind: 'non_public' as FilingPublicInterestKind, legalAid: false, legalAidEvidence: '',
+    proxyPermission: '' as FilingProxyPermission, approver: { ...DEFAULT_FILING_APPROVER },
     businessSupervisor: '', sourceOriginator: '', allocationReview: '', subjectAmount: '', subjectAmountReason: '',
     paymentMethod: 'one_time' as 'one_time' | 'installments', receivableCondition: '按委托合同约定', receivableExpectedDate: '',
     feePlans: makeFixedFeePlan(null, '按委托合同约定'), feePlanAmounts: [''], planDifferenceReason: '', noOpponentReason: '',
@@ -85,7 +95,8 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   const [absenceEvidence, setAbsenceEvidence] = useState('');
   const [absenceConfirmed, setAbsenceConfirmed] = useState(false);
   const [finalFormEvidence, setFinalFormEvidence] = useState('');
-  const [routeSummary, setRouteSummary] = useState('');
+  const [observedRouteSummary, setObservedRouteSummary] = useState('');
+  const [observedTeamLabel, setObservedTeamLabel] = useState('');
   const [pickerMode, setPickerMode] = useState<null | 'caseDir' | 'saveDir'>(null);
   const [restoring, setRestoring] = useState(Boolean(caseId));
 
@@ -109,11 +120,16 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       oppPartyName: profile.opponentParties.map((party) => party.name).join('、'),
       plaintiff: profile.ourParties.map((party) => party.name).join('、'),
       defendant: profile.opponentParties.map((party) => party.name).join('、'),
-      team: draft.team, acceptDate: draft.acceptDate || localDateString(), categoryPath: draft.categoryPath.join('/'), scopeStages: draft.scopeStages.join('、'),
-      foreign: draft.caseFlags.foreign, publicInterest: draft.caseFlags.publicInterest, legalAid: draft.caseFlags.legalAid, legalAidEvidence: draft.caseFlags.legalAidDisabledEvidence,
+      team: draft.team, acceptDate: draft.acceptDate || localDateString(), categoryPath: draft.categoryPath.join('>'),
+      scopeStages: draft.scopeStages.length ? draft.scopeStages : (profile.stage ? [profile.stage] : []),
+      foreign: draft.caseFlags.foreign,
+      publicInterestKind: draft.caseFlags.publicInterestKind || (draft.caseFlags.publicInterest ? '' : 'non_public'),
+      legalAid: draft.caseFlags.legalAid, legalAidEvidence: draft.caseFlags.legalAidDisabledEvidence,
+      proxyPermission: draft.proxyPermission, approver: { ...draft.approver },
       businessSupervisor: draft.businessSupervisor, sourceOriginator: draft.sourceOriginator, allocationReview: draft.allocationReview,
       subjectAmount: moneyFromCents(draft.subjectAmountCents), subjectAmountReason: draft.subjectAmountReason,
-      feeType: draft.feeMode === 'risk' ? 'semi-risk' : 'fixed', feeAmount: moneyFromCents(draft.feeAmountCents), riskRate: draft.riskPercent === null ? '' : String(draft.riskPercent),
+      feeType: draft.feeMode === 'risk' ? 'semi-risk' : 'fixed', feeAmount: moneyFromCents(draft.feeAmountCents),
+      upfrontFee: moneyFromCents(draft.upfrontFeeCents), riskRate: draft.riskPercent === null ? '' : String(draft.riskPercent),
       paymentMethod: draft.paymentMethod || 'one_time', receivableExpectedDate: draft.feePlans[0]?.expectedDate || '', feePlans: draft.feePlans, feePlanAmounts: draft.feePlans.map((plan) => moneyFromCents(plan.amountCents)), planDifferenceReason: draft.planDifferenceReason,
       noOpponentReason: draft.noOpponentReason, clientMatch: draft.clientMatch, clientReference: draft.clientReference,
       conflictCleared: draft.conflict.cleared, conflictEvidence: draft.conflict.evidence,
@@ -127,7 +143,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     setStep(1); setBusy(false); setForm(initialForm()); setCreated(null); setLawyers([]); setSelectedLawyerIds([]);
     setGenResult(null); setSession(null); setPrep(null); setProgress(null); setReviewedFingerprint(''); setFormMessage(''); setConflictResult(''); setCheckedConflictParties('');
     setDupRecords([]); setDuplicateQuery(''); setRecordId(''); setRelatedProjectId(''); setRecordStatus('saved'); setRecordNote('');
-    setFinalFormEvidence(''); setRouteSummary(''); setPickerMode(null); setRestoring(false);
+    setFinalFormEvidence(''); setObservedRouteSummary(''); setObservedTeamLabel(''); setPickerMode(null); setRestoring(false);
     setAbsenceEvidence(''); setAbsenceConfirmed(false);
     if (!caseId) return;
     setRestoring(true);
@@ -137,6 +153,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
         setCreated({ caseId, profile: detail.profile, rootPath: detail.rootPath });
         const latest = await api.kinglexLatestFiling(caseId);
         setProgress(latest);
+        setObservedRouteSummary(latest?.route?.summary || '');
         if (latest?.draft) {
           applyDraft(latest.draft, detail.profile);
           const checked = (latest.preparation?.conflict as { checked_parties?: unknown } | undefined)?.checked_parties;
@@ -168,6 +185,13 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   }, [progress?.inFlight, progress?.nextStep, progress?.ids.project]);
 
   const generationCaseType = form.businessCategory === 'civil' ? 'civil' : form.businessCategory === 'criminal' ? 'criminal' : form.businessCategory === 'retainer' ? 'legal_counsel' : null;
+  const filingFeeMode = generationCaseType === 'civil' && form.feeType === 'semi-risk' ? 'risk' : 'fixed';
+
+  useEffect(() => {
+    if (!created || step !== 3 || form.categoryPath) return;
+    const path = uniqueCategoryPathForCause(created.profile.businessCategory || 'civil', created.profile.causeOfAction);
+    if (path) setField('categoryPath', path);
+  }, [created, step, form.categoryPath, setField]);
 
   const handleCreateCase = async () => {
     if (created) { setStep(2); return; }
@@ -200,10 +224,11 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   const handleGenerate = async () => {
     if (!created || busy) return;
     if (!selectedLawyerIds.length || !form.plaintiff.trim()) { onNotify('请勾选承办律师并填写委托方'); return; }
-    if (!form.feeDesc.trim()) { onNotify('请填写委托文书中的律师费表述'); return; }
     if (generationCaseType === 'legal_counsel' && (!form.counselStart || !form.counselEnd)) { onNotify('请填写顾问服务起止日期'); return; }
     setBusy(true);
     try {
+      const fee = resolveFilingFee({ feeMode: filingFeeMode, feeAmount: form.feeAmount, upfrontFee: form.upfrontFee, riskRate: form.riskRate });
+      if (!fee.feeDesc) throw new Error(filingFeeMode === 'risk' ? '半风险收费必须填写前期金额与执行回款比例' : '请填写固定收费金额');
       // 委托手续中的人工更正先回写案件资料，后续准备单与利冲检索使用同一份名单。
       const updated = await api.updateCaseProfile(created.caseId, {
         ourParties: parseParties(form.plaintiff), opponentParties: parseParties(form.defendant), attorney: form.attorney.trim()
@@ -214,9 +239,9 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       const result = await api.generateRetainerDocuments(created.caseId, {
         lawyerIds: selectedLawyerIds, targetDir: form.saveTargetDir.trim() || undefined, caseType: generationCaseType!,
         partyType: generationCaseType === 'civil' ? form.partyType : undefined, feeType: generationCaseType === 'civil' ? form.feeType : undefined,
-        upfrontFee: form.feeType === 'semi-risk' ? form.upfrontFee : undefined, riskRate: form.feeType === 'semi-risk' ? form.riskRate : undefined,
+        upfrontFee: filingFeeMode === 'risk' ? fee.upfrontFee : undefined, riskRate: filingFeeMode === 'risk' ? fee.riskRate : undefined,
         plaintiff: form.plaintiff.trim(), defendant: form.defendant.trim(), crime: form.crime.trim() || undefined,
-        cause: created.profile.causeOfAction || undefined, feeDesc: form.feeDesc.trim(), stage: created.profile.stage || '一审', court: created.profile.court || undefined,
+        cause: created.profile.causeOfAction || undefined, feeDesc: fee.feeDesc, stage: created.profile.stage || '一审', court: created.profile.court || undefined,
         counselStartDate: generationCaseType === 'legal_counsel' ? form.counselStart : undefined, counselEndDate: generationCaseType === 'legal_counsel' ? form.counselEnd : undefined,
         counselTerm: generationCaseType === 'legal_counsel' ? form.counselTerm : undefined
       });
@@ -240,34 +265,72 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     finally { setBusy(false); }
   };
 
+  const applySessionDefaults = (status: KinglexSessionStatus) => {
+    if (!status.loggedIn || !status.empName) return;
+    setForm((previous) => ({
+      ...previous,
+      team: previous.team || status.empName!,
+      businessSupervisor: previous.businessSupervisor || status.empName!
+    }));
+  };
+
+  type OpenActualFormResult = Awaited<ReturnType<typeof api.kinglexOpenFilingForm>> & {
+    observedDefaults?: {
+      team: { teamId: string; teamName: string; displayLabel: string };
+      businessSupervisor: { empId: string; name: string };
+      leadLawyer: { empId: string; name: string };
+    };
+    routeSummary?: string;
+    approver?: FilingDraft['approver'];
+  };
+
+  const applyOpenFormResult = (result: OpenActualFormResult) => {
+    if (result.observedDefaults) {
+      setObservedTeamLabel(result.observedDefaults.team.displayLabel);
+      setForm((previous) => ({
+        ...previous,
+        team: result.observedDefaults!.team.teamName,
+        businessSupervisor: result.observedDefaults!.businessSupervisor.name
+      }));
+    }
+    if (result.routeSummary) setObservedRouteSummary(result.routeSummary);
+    if (result.approver) setForm((previous) => ({ ...previous, approver: { ...result.approver! } }));
+  };
+
   const openKinglex = async () => {
     if (busy) return;
     setBusy(true);
     try {
-      const status = await api.kinglexOpenSession(); setSession(status);
+      const status = await api.kinglexOpenSession(); setSession(status); applySessionDefaults(status);
       onNotify(status.loggedIn ? `已核对金助理登录机构：${status.companyName}` : status.message || '请在托管浏览器登录');
     } catch (error) { onNotify(`打开会话失败：${error instanceof Error ? error.message : String(error)}`); }
     finally { setBusy(false); }
   };
 
-  const currentDraft = (reviewer: string): FilingDraft => {
+  const currentDraft = (reviewer: string, currentEmpName = session?.empName || ''): FilingDraft => {
     if (!created) throw new Error('请先建立或恢复案件');
     const profile = created.profile;
+    const self = currentEmpName.trim();
     return makeFilingDraft({
-      applicant: profile.attorney || session?.empName || '', leadLawyer: lawyers.find((lawyer) => lawyer.id === selectedLawyerIds[0])?.name || profile.attorney || '',
+      applicant: self || profile.attorney || '', leadLawyer: self || lawyers.find((lawyer) => lawyer.id === selectedLawyerIds[0])?.name || profile.attorney || '',
       category: form.businessCategory, caseTitle: profile.caseName, causeOfAction: profile.causeOfAction, stage: profile.stage,
-      position: profile.ourPosition, attorney: profile.attorney || '', reviewer,
-      team: form.team, acceptDate: form.acceptDate, categoryPath: form.categoryPath, scopeStages: form.scopeStages,
-      businessSupervisor: form.businessSupervisor, sourceOriginator: form.sourceOriginator, allocationReview: form.allocationReview,
+      position: profile.ourPosition, attorney: self || profile.attorney || '', reviewer,
+      team: form.team || self, acceptDate: form.acceptDate,
+      categoryPath: form.categoryPath || uniqueCategoryPathForCause(profile.businessCategory || 'civil', profile.causeOfAction),
+      scopeStages: form.scopeStages.join('、'),
+      businessSupervisor: form.businessSupervisor || self, sourceOriginator: form.sourceOriginator, allocationReview: form.allocationReview,
+      proxyPermission: form.proxyPermission, approver: form.approver,
       subjectAmount: form.subjectAmount, subjectAmountReason: form.subjectAmountReason,
-      feeMode: generationCaseType === 'civil' && form.feeType === 'semi-risk' ? 'risk' : 'fixed', feeAmount: form.feeAmount,
+      feeMode: filingFeeMode, feeAmount: form.feeAmount,
       upfrontFee: form.upfrontFee, riskRate: form.riskRate, paymentMethod: form.paymentMethod,
       receivableCondition: form.receivableCondition,
       feePlans: form.paymentMethod === 'installments' ? form.feePlans.map((plan, index) => {
         if (plan.amountCents === null && form.feePlanAmounts[index]?.trim()) throw new Error(`第 ${index + 1} 期金额无法完整识别`);
         return plan;
       }) : generationCaseType === 'civil' && form.feeType === 'semi-risk' ? [] : makeFixedFeePlan(parseMoneyToCents(form.feeAmount), form.receivableCondition).map((plan) => ({ ...plan, expectedDate: form.receivableExpectedDate })),
-      planDifferenceReason: form.planDifferenceReason, foreign: form.foreign, publicInterest: form.publicInterest, legalAid: form.legalAid, legalAidDisabledEvidence: form.legalAidEvidence,
+      planDifferenceReason: form.planDifferenceReason, foreign: form.foreign,
+      publicInterest: form.publicInterestKind ? form.publicInterestKind !== 'non_public' : false,
+      publicInterestKind: form.publicInterestKind, legalAid: form.legalAid, legalAidDisabledEvidence: form.legalAidEvidence,
       ...parties(), noOpponentReason: form.noOpponentReason, clientMatch: form.clientMatch, clientReference: form.clientReference,
       conflictCleared: form.conflictCleared, conflictEvidence: form.conflictEvidence,
       duplicateOutcome: form.duplicateOutcome, duplicateEvidence: form.duplicateEvidence, existingProjectId: form.existingProjectId,
@@ -279,8 +342,8 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     if (!created || !progress || busy) return;
     setBusy(true);
     try {
-      const result = await api.kinglexOpenFilingForm(created.caseId);
-      setReviewedFingerprint(result.fingerprint); setFormMessage(result.message);
+      const result = await api.kinglexOpenFilingForm(created.caseId) as OpenActualFormResult;
+      setReviewedFingerprint(result.fingerprint); setFormMessage(result.message); applyOpenFormResult(result);
       setSession(await api.kinglexSessionStatus());
       onNotify('真实表单已打开；本次仅填写可识别字段，尚未保存项目或申请立案');
     } catch (error) { onNotify(`打开真实表单失败：${error instanceof Error ? error.message : String(error)}`); }
@@ -292,8 +355,8 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     if (progress?.inFlight) { onNotify('有未决线上操作，请先回查，不可重新生成准备单'); return; }
     setBusy(true);
     try {
-      const liveSession = await api.kinglexSessionStatus(); setSession(liveSession);
-      const result = await api.kinglexPrepareFiling({ caseId: created.caseId, draft: currentDraft(liveSession.empName || created.profile.attorney || '') });
+      const liveSession = await api.kinglexSessionStatus(); setSession(liveSession); applySessionDefaults(liveSession);
+      const result = await api.kinglexPrepareFiling({ caseId: created.caseId, draft: currentDraft(liveSession.empName || created.profile.attorney || '', liveSession.empName || '') });
       setPrep(result);
       if (result.ok) {
         const latest = await api.kinglexLatestFiling(created.caseId); setProgress(latest);
@@ -336,7 +399,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     if (form.duplicateOutcome === 'resume_existing_draft' && !duplicateSelectionVerified) { onNotify('续提时必须选择查重返回的原项目编号'); return; }
     setBusy(true);
     try {
-      const result = await api.kinglexPrepareFiling({ caseId: created.caseId, draft: currentDraft(session?.empName || created.profile.attorney || '') });
+      const result = await api.kinglexPrepareFiling({ caseId: created.caseId, draft: currentDraft(session?.empName || created.profile.attorney || '', session?.empName || '') });
       setPrep(result);
       if (!result.ok || result.gates.length) { onNotify(result.message || `仍有 ${result.gates.length} 项待解决：${result.gates[0]?.label || ''}`); return; }
       if (created.profile.businessCategory === 'civil' && reviewedFingerprint !== result.fingerprint) {
@@ -356,17 +419,19 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     if (next !== 'save_case' && next !== 'submit_case') return;
     setBusy(true);
     try {
-      if (next === 'submit_case' && (!finalFormEvidence.trim() || !routeSummary.trim())) { onNotify('请填写最终表单核验依据和实际审批链'); return; }
+      if (next === 'submit_case' && !finalFormEvidence.trim()) { onNotify('请填写最终表单核验依据；审批链将从真实页面自动回读'); return; }
       const liveSession = await api.kinglexOpenSession();
-      setSession(liveSession);
+      setSession(liveSession); applySessionDefaults(liveSession);
       if (!liveSession.loggedIn) throw new Error('请先登录并核对律师事务所，再登记线上动作');
       if (next === 'save_case') {
-        const formResult = await api.kinglexOpenFilingForm(created.caseId);
-        setReviewedFingerprint(formResult.fingerprint); setFormMessage(formResult.message);
+        const formResult = await api.kinglexOpenFilingForm(created.caseId) as OpenActualFormResult;
+        setReviewedFingerprint(formResult.fingerprint); setFormMessage(formResult.message); applyOpenFormResult(formResult);
       }
       if (next === 'submit_case') {
+        const formResult = await api.kinglexOpenFilingForm(created.caseId) as OpenActualFormResult;
+        if (!formResult.routeSummary || !formResult.approver?.empId) throw new Error('未取得真实审批链与默认审批人 empId，已停止，不登记开始申请');
+        applyOpenFormResult(formResult);
         await api.kinglexConfirmFinalForm(created.caseId, finalFormEvidence.trim());
-        await api.kinglexConfirmRoute(created.caseId, routeSummary.trim());
       }
       const nextProgress = await api.kinglexBeginStep(created.caseId, next);
       setProgress(nextProgress); setRecordId(''); setRecordNote('');
@@ -409,6 +474,18 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     setForm((previous) => ({ ...previous, feePlans: previous.feePlans.map((plan, position) => position === index ? { ...plan, ...patch } : plan) }));
   };
 
+  const updateFeeField = (field: CaseIntakeFeeField, value: string) => {
+    if (field === 'feeType') setField('feeType', value as CaseIntakeFeeType);
+    else setField(field, value);
+  };
+
+  const toggleScopeStage = (stage: string, checked: boolean) => {
+    setForm((previous) => ({
+      ...previous,
+      scopeStages: checked ? [...new Set([...previous.scopeStages, stage])] : previous.scopeStages.filter((item) => item !== stage)
+    }));
+  };
+
   if (!open) return null;
   const activeReceiptStep = progress?.inFlight || progress?.nextStep;
   return (
@@ -431,7 +508,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
               <label className={labelCls}>案号（可后补）<input disabled={!!created} value={form.caseNumber} onChange={(event) => setField('caseNumber', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
               <label className={labelCls}>管辖法院 / 受理机关<input disabled={!!created} value={form.court} onChange={(event) => setField('court', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
               <label className={labelCls}>案由<input disabled={!!created} value={form.causeOfAction} onChange={(event) => setField('causeOfAction', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
-              <label className={labelCls}>当前阶段<input disabled={!!created} value={form.stage} onChange={(event) => setField('stage', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
+              <label className={labelCls}>当前阶段<input disabled={!!created} value={form.stage} onChange={(event) => { const stage = event.target.value; setForm((previous) => ({ ...previous, stage, scopeStages: previous.scopeStages.length === 0 || (previous.scopeStages.length === 1 && previous.scopeStages[0] === previous.stage) ? [stage] : previous.scopeStages })); }} className={`mt-1 ${inputCls}`} /></label>
               <label className={labelCls}>承办律师<input disabled={!!created} value={form.attorney} onChange={(event) => setField('attorney', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
               <label className={labelCls}>我方诉讼地位<select aria-label="我方诉讼地位" disabled={!!created} value={form.ourPosition} onChange={(event) => setField('ourPosition', event.target.value as PartyPosition)} className={`mt-1 ${inputCls}`}><option value="plaintiff">原告 / 申请人方</option><option value="defendant">被告 / 被申请人方</option><option value="third_party">第三人</option></select></label>
               <label className={labelCls}>委托方（多人用顿号分隔）<input disabled={!!created} value={form.ourPartyName} onChange={(event) => setField('ourPartyName', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
@@ -449,8 +526,8 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
               {generationCaseType === 'criminal' && <label className={labelCls}>罪名<input value={form.crime} onChange={(event) => setField('crime', event.target.value)} className={`mt-1 ${inputCls}`} /></label>}
               {generationCaseType === 'civil' && <label className={labelCls}>主体类型<select value={form.partyType} onChange={(event) => setField('partyType', event.target.value as 'individual' | 'organization')} className={`mt-1 ${inputCls}`}><option value="individual">个人</option><option value="organization">公司 / 组织</option></select></label>}
               {generationCaseType === 'legal_counsel' && <><label className={labelCls}>顾问服务开始日<input type="date" value={form.counselStart} onChange={(event) => setField('counselStart', event.target.value)} className={`mt-1 ${inputCls}`} /></label><label className={labelCls}>顾问服务结束日<input type="date" value={form.counselEnd} onChange={(event) => setField('counselEnd', event.target.value)} className={`mt-1 ${inputCls}`} /></label></>}
-              {generationCaseType && <label className={labelCls}>委托文书中的律师费表述<input value={form.feeDesc} onChange={(event) => setField('feeDesc', event.target.value)} placeholder="如：80,000.00元" className={`mt-1 ${inputCls}`} /></label>}
             </div>
+            {generationCaseType && <CaseIntakeFeeFields allowRisk={generationCaseType === 'civil'} feeType={form.feeType} feeAmount={form.feeAmount} upfrontFee={form.upfrontFee} riskRate={form.riskRate} onChange={updateFeeField} legacyMissingUpfront={progress?.draft?.feeMode === 'risk' && progress.draft.upfrontFeeCents === null} />}
             {generationCaseType && <div className="rounded-lg border border-slate-200 p-3"><div className={labelCls}>委托手续保存位置（默认写入本案委托手续目录，不移动案卷）</div><div className="mt-1.5 flex gap-2"><span className="min-w-0 flex-1 truncate rounded border bg-white px-2 py-1.5">{form.saveTargetDir || '本案 01_基础信息与代理手续/01_委托合同与授权委托书'}</span><button type="button" onClick={() => setPickerMode('saveDir')} className={buttonCls}>选择其他文件夹…</button></div><button type="button" disabled={busy} onClick={() => void handleGenerate()} className={`${primaryCls} mt-3`}>按勾选律师生成委托手续</button></div>}
             {!generationCaseType && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-700">专项非诉暂无委托手续模板，可直接进入下一步。</div>}
             {genResult && <div className={`rounded-lg border p-3 ${genResult.success ? 'border-emerald-200 bg-emerald-50' : 'border-red-200 bg-red-50'}`}>{genResult.success ? `已生成 ${genResult.files.length} 份文书` : genResult.errors.join('；')}{genResult.pendingItems.length > 0 && <div className="mt-1">签署前需补充：{genResult.pendingItems.join('；')}</div>}</div>}
@@ -460,31 +537,31 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
           {!restoring && step === 3 && created && <>
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/60 p-3"><span>金助理：{session ? (session.loggedIn ? `已登录 ${session.empName || ''} / ${session.companyName}` : session.message || '待登录') : '尚未检查'}</span><button type="button" disabled={busy} onClick={() => void openKinglex()} className={buttonCls}>打开 / 检查会话</button><button type="button" disabled={busy || !!progress?.inFlight} onClick={() => void handlePrepare()} className={primaryCls}>保存当前完整准备单</button></div>
             {progress?.inFlight && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-800"><b>已有“{stepTitle(progress.inFlight)}”操作待核对。</b>如果页面结果不明，请先在金助理按本案和项目编号回查，再补录原回执。不要重新保存或申请。<div className="mt-3 border-t border-amber-200 pt-3"><label className="block">明确未执行证明（仅在独立回查确认未执行时填写）<input aria-label="明确未执行证明" value={absenceEvidence} onChange={(event) => setAbsenceEvidence(event.target.value)} placeholder="例如：金助理明确报错且综合查询、我发起的流程均无记录" className={`mt-1 ${inputCls}`} /></label><label className="mt-2 flex items-start gap-2"><input type="checkbox" checked={absenceConfirmed} onChange={(event) => setAbsenceConfirmed(event.target.checked)} />我已独立回查，确认本次线上操作明确未执行（结果不明不得勾选）</label><button type="button" disabled={busy || !absenceConfirmed || !absenceEvidence.trim()} onClick={() => void handleReconcileAbsent()} className={`${buttonCls} mt-2`}>确认未执行并重新核验</button></div></div>}
+            <CaseIntakeFeeFields allowRisk={generationCaseType === 'civil'} feeType={form.feeType} feeAmount={form.feeAmount} upfrontFee={form.upfrontFee} riskRate={form.riskRate} onChange={updateFeeField} legacyMissingUpfront={progress?.draft?.feeMode === 'risk' && progress.draft.upfrontFeeCents === null} />
             <div className="rounded-lg border border-slate-200 p-3"><div className="font-semibold text-slate-800">准备单事实信息</div><div className="mt-2 grid grid-cols-2 gap-2">
-              <label className={labelCls}>所属团队<input value={form.team} onChange={(event) => setField('team', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
+              <label className={labelCls}>所属团队<input aria-label="所属团队" value={form.team} onChange={(event) => setField('team', event.target.value)} placeholder="打开会话后默认当前账号" className={`mt-1 ${inputCls}`} /><span className="mt-1 block font-normal text-slate-500">{observedTeamLabel ? `真实回读：${observedTeamLabel}；draft.team/teamName=${form.team}` : '团队将在官方表单按当前账号 + 律师团队类型唯选并回读'}</span></label>
               <label className={labelCls}>受理登记日期<input type="date" value={form.acceptDate} onChange={(event) => setField('acceptDate', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
-              <label className={labelCls}>类别路径（/ 分隔）<input value={form.categoryPath} onChange={(event) => setField('categoryPath', event.target.value)} placeholder="民事/合同纠纷/买卖合同纠纷" className={`mt-1 ${inputCls}`} /></label>
-              <label className={labelCls}>代理审级范围（顿号分隔）<input value={form.scopeStages} onChange={(event) => setField('scopeStages', event.target.value)} placeholder={created.profile.stage} className={`mt-1 ${inputCls}`} /></label>
+              <label className={labelCls}>类别路径（真实选项）<select aria-label="类别路径（真实选项）" value={form.categoryPath} onChange={(event) => setField('categoryPath', event.target.value)} className={`mt-1 ${inputCls}`}><option value="">请选择金助理真实类别</option>{form.categoryPath && !categoryOptionsFor(form.businessCategory).includes(form.categoryPath) && <option value={form.categoryPath}>历史草稿：{form.categoryPath}（请重新选择）</option>}{categoryOptionsFor(form.businessCategory).map((path) => <option key={path} value={path}>{path}</option>)}</select></label>
+              <label className={labelCls}>代理权限<select aria-label="代理权限" value={form.proxyPermission} onChange={(event) => setField('proxyPermission', event.target.value as FilingProxyPermission)} className={`mt-1 ${inputCls}`}><option value="">保留人工选择</option><option value="general">一般代理</option><option value="special">特别代理</option></select></label>
               <label className={labelCls}>业务主管<input value={form.businessSupervisor} onChange={(event) => setField('businessSupervisor', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
               <label className={labelCls}>案源开拓人<input value={form.sourceOriginator} onChange={(event) => setField('sourceOriginator', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
               <label className={labelCls}>标的额（元，可留空并说明）<input value={form.subjectAmount} onChange={(event) => setField('subjectAmount', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
               <label className={labelCls}>无金额原因<input value={form.subjectAmountReason} onChange={(event) => setField('subjectAmountReason', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
-              <label className={labelCls}>律师费总额（元）<input value={form.feeAmount} onChange={(event) => setField('feeAmount', event.target.value)} placeholder="如 80,000.00" className={`mt-1 ${inputCls}`} /></label>
-              {generationCaseType === 'civil' && <label className={labelCls}>收费类型<select value={form.feeType} onChange={(event) => setField('feeType', event.target.value as 'fixed' | 'semi-risk')} className={`mt-1 ${inputCls}`}><option value="fixed">固定收费</option><option value="semi-risk">半风险收费</option></select></label>}
-              {form.feeType === 'semi-risk' && generationCaseType === 'civil' && <><label className={labelCls}>风险比例<input value={form.riskRate} onChange={(event) => setField('riskRate', event.target.value)} placeholder="如 5%" className={`mt-1 ${inputCls}`} /></label><label className={labelCls}>前期费用表述<input value={form.upfrontFee} onChange={(event) => setField('upfrontFee', event.target.value)} className={`mt-1 ${inputCls}`} /></label></>}
-              <label className={labelCls}>付款方式<select aria-label="付款方式" value={form.paymentMethod} onChange={(event) => setField('paymentMethod', event.target.value as 'one_time' | 'installments')} className={`mt-1 ${inputCls}`}><option value="one_time">一次性</option><option value="installments">分期</option></select></label>
+              {filingFeeMode === 'fixed' && <><label className={labelCls}>付款方式<select aria-label="付款方式" value={form.paymentMethod} onChange={(event) => setField('paymentMethod', event.target.value as 'one_time' | 'installments')} className={`mt-1 ${inputCls}`}><option value="one_time">一次性</option><option value="installments">分期</option></select></label>
               <label className={labelCls}>一次性收款条件<input value={form.receivableCondition} onChange={(event) => setField('receivableCondition', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
-              <label className={labelCls}>预计收款日期（可留空）<input type="date" value={form.receivableExpectedDate} onChange={(event) => setField('receivableExpectedDate', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
+              <label className={labelCls}>预计收款日期（可留空）<input type="date" value={form.receivableExpectedDate} onChange={(event) => setField('receivableExpectedDate', event.target.value)} className={`mt-1 ${inputCls}`} /></label></>}
               <label className={labelCls}>人员分配核对说明<input value={form.allocationReview} onChange={(event) => setField('allocationReview', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
               {!form.oppPartyName && !form.defendant && <label className={labelCls}>无对方当事人的原因<input value={form.noOpponentReason} onChange={(event) => setField('noOpponentReason', event.target.value)} className={`mt-1 ${inputCls}`} /></label>}
             </div>
-            <div className="mt-2 flex flex-wrap gap-4 text-[11px]"><label><input type="checkbox" checked={form.foreign} onChange={(event) => setField('foreign', event.target.checked)} /> 是否涉外</label><label><input type="checkbox" checked={form.publicInterest} onChange={(event) => setField('publicInterest', event.target.checked)} /> 是否公益</label><label><input type="checkbox" checked={form.legalAid} onChange={(event) => setField('legalAid', event.target.checked)} /> 是否法援</label></div><label className={`${labelCls} mt-2 block`}>若金助理法援项被禁用，请填写页面依据<input value={form.legalAidEvidence} onChange={(event) => setField('legalAidEvidence', event.target.value)} placeholder="按真实页面提示填写；不禁用可留空" className={`mt-1 ${inputCls}`} /></label></div>
+            <fieldset className="mt-3"><legend className={labelCls}>代理审级范围（真实多选；新建默认当前阶段“{created.profile.stage || '未设置'}”）</legend><div className="mt-2 flex flex-wrap gap-x-3 gap-y-2">{FILING_PROXY_TRIAL_OPTIONS.map((option) => <label key={option.value} className="flex items-center gap-1 font-normal"><input type="checkbox" aria-label={`代理审级-${option.label}`} checked={form.scopeStages.includes(option.label)} onChange={(event) => toggleScopeStage(option.label, event.target.checked)} />{option.label}</label>)}</div>{created.profile.stage && !FILING_PROXY_TRIAL_OPTIONS.some((option) => option.label === created.profile.stage) && <div className="mt-2 text-amber-700">当前阶段不在本次真实审级选项中，请在官方表单人工核对，不会擅自映射。</div>}</fieldset>
+            <div className="mt-3 rounded bg-slate-50 p-2 text-[11px] text-slate-600">默认审批人：{form.approver.name}（{form.approver.role}）；empId：{form.approver.empId || '待真实审批页面唯选后回读'}。案源开拓、线索获取与合办人员不默认本人。</div>
+            <div className="mt-2 flex flex-wrap items-center gap-4 text-[11px]"><label><input type="checkbox" checked={form.foreign} onChange={(event) => setField('foreign', event.target.checked)} /> 是否涉外</label><label>是否公益 <select aria-label="是否公益" value={form.publicInterestKind} onChange={(event) => setField('publicInterestKind', event.target.value as FilingPublicInterestKind)} className="rounded border border-slate-300 bg-white px-2 py-1"><option value="">请选择真实三态</option>{FILING_PUBLIC_INTEREST_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label><label><input type="checkbox" checked={form.legalAid} onChange={(event) => setField('legalAid', event.target.checked)} /> 是否法援</label></div><label className={`${labelCls} mt-2 block`}>若金助理法援项被禁用，请填写页面依据<input value={form.legalAidEvidence} onChange={(event) => setField('legalAidEvidence', event.target.value)} placeholder="按真实页面提示填写；不禁用可留空" className={`mt-1 ${inputCls}`} /></label></div>
             {form.paymentMethod === 'installments' && form.feeType === 'fixed' && <div className="rounded-lg border border-slate-200 p-3"><div className="mb-2 font-medium">分期应收计划（金额单位：元）</div>{form.feePlans.map((plan, index) => <div className="mb-2 grid grid-cols-4 gap-2" key={index}><input aria-label={`第${index + 1}期金额`} value={form.feePlanAmounts[index] || ''} onChange={(event) => { const raw = event.target.value; let amountCents: number | null = null; try { amountCents = parseMoneyToCents(raw); } catch { /* 保存时提示 */ } setForm((previous) => ({ ...previous, feePlanAmounts: previous.feePlanAmounts.map((value, position) => position === index ? raw : value), feePlans: previous.feePlans.map((plan, position) => position === index ? { ...plan, amountCents } : plan) })); }} className={inputCls} /><input aria-label={`第${index + 1}期约定日期`} type="date" value={plan.expectedDate} onChange={(event) => updatePlan(index, { expectedDate: event.target.value })} className={inputCls} /><input aria-label={`第${index + 1}期付款条件`} value={plan.condition} onChange={(event) => updatePlan(index, { condition: event.target.value })} className={inputCls} /><button type="button" onClick={() => setForm((previous) => ({ ...previous, feePlans: previous.feePlans.filter((_, position) => position !== index), feePlanAmounts: previous.feePlanAmounts.filter((_, position) => position !== index) }))} className={buttonCls}>删除本期</button></div>)}<button type="button" onClick={() => setForm((previous) => ({ ...previous, feePlans: [...previous.feePlans, { category: '委托合同款', name: `第${previous.feePlans.length + 1}期律师费`, amountCents: null, expectedDate: '', condition: '' }], feePlanAmounts: [...previous.feePlanAmounts, ''] }))} className={buttonCls}>增加一期</button><input aria-label="应收计划差异说明" value={form.planDifferenceReason} onChange={(event) => setField('planDifferenceReason', event.target.value)} placeholder="各期合计与合同金额不一致时，填写核实原因" className={`mt-2 ${inputCls}`} /></div>}
             <div className="rounded-lg border border-slate-200 p-3"><div className="flex items-center gap-1.5 font-semibold"><ShieldCheck className="h-4 w-4 text-[#a61e3c]" />真实检查与人工结论</div><div className="mt-2 flex gap-2"><button type="button" disabled={busy} onClick={() => void runConflict()} className={buttonCls}>执行利益冲突检索</button><button type="button" disabled={busy} onClick={() => void runDuplicate()} className={buttonCls}>重复项目核对</button></div>{conflictResult && <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap rounded bg-slate-50 p-2 text-[10px]">{conflictResult}</pre>}<label className="mt-2 flex items-start gap-2"><input type="checkbox" checked={form.conflictCleared} onChange={(event) => setField('conflictCleared', event.target.checked)} />本人已核对本案利益冲突检索结果，确认无冲突</label><label className={`${labelCls} mt-2 block`}>利冲核对依据（必填）<input value={form.conflictEvidence} onChange={(event) => setField('conflictEvidence', event.target.value)} className={`mt-1 ${inputCls}`} /></label><div className="mt-2 text-[11px] text-slate-600">查重对象：{duplicateQuery || '尚未查询'}{dupRecords.length > 0 && <div className="mt-1 max-h-32 overflow-auto">{dupRecords.map((record) => <div key={record.caseId}>· {record.caseName}（编号 {record.caseId}，状态码 {record.caseStatus ?? '未知'}）</div>)}</div>}</div><label className={`${labelCls} mt-2 block`}>查重结论<select aria-label="查重结论" value={form.duplicateOutcome} onChange={(event) => setField('duplicateOutcome', event.target.value as FilingDraft['duplicate']['outcome'])} className={`mt-1 ${inputCls}`}><option value="unchecked">未形成结论</option><option value="checked_clear">已核对，确认不是重复项目</option><option value="resume_existing_draft">续提已选定的原有草稿</option></select></label>{form.duplicateOutcome === 'resume_existing_draft' && <label className={`${labelCls} mt-2 block`}>原项目<select value={form.existingProjectId} onChange={(event) => setField('existingProjectId', event.target.value)} className={`mt-1 ${inputCls}`}><option value="">请选择查重返回的原项目</option>{dupRecords.map((record) => <option key={record.caseId} value={record.caseId}>{record.caseName} / {record.caseId}</option>)}</select></label>}<label className={`${labelCls} mt-2 block`}>查重核对依据（必填，不自动生成“0 条”结论）<input value={form.duplicateEvidence} onChange={(event) => setField('duplicateEvidence', event.target.value)} className={`mt-1 ${inputCls}`} /></label><div className="mt-2 grid grid-cols-2 gap-2"><label className={labelCls}>客户档案核对方式<select aria-label="客户档案核对方式" value={form.clientMatch} onChange={(event) => setField('clientMatch', event.target.value as FormState['clientMatch'])} className={`mt-1 ${inputCls}`}><option value="">尚未核对</option><option value="matched">匹配既有客户档案</option><option value="created_and_verified">正式新增并核对</option></select></label><label className={labelCls}>客户档案核对依据<input value={form.clientReference} onChange={(event) => setField('clientReference', event.target.value)} className={`mt-1 ${inputCls}`} /></label></div></div>
             <div className="rounded-lg border border-slate-200 p-3"><label className="flex items-start gap-2"><input type="checkbox" checked={form.groupConfirmed} onChange={(event) => setField('groupConfirmed', event.target.checked)} />本人确认本案不属于群体性案件（属、疑似或未知须转专项审查）</label><label className="mt-2 flex items-start gap-2"><input type="checkbox" checked={form.formReviewed} onChange={(event) => setField('formReviewed', event.target.checked)} />已核对当前金助理正式表单的必填项</label><label className={`${labelCls} mt-2 block`}>测试或办理备注<input value={form.testNote} onChange={(event) => setField('testNote', event.target.value)} className={`mt-1 ${inputCls}`} /></label></div>
             {(progress?.status === 'draft' || progress?.status === 'ready' || progress?.status === 'authorized') && !progress.inFlight && <div className="rounded-lg border border-slate-200 bg-slate-50 p-3"><button type="button" disabled={busy} onClick={() => void openActualForm()} className={buttonCls}>打开真实表单核对（不保存）</button>{formMessage && <p className="mt-2 leading-5 text-slate-600">{formMessage}</p>}</div>}
             {prep?.ok && <div className="rounded-lg border border-slate-200 bg-slate-50 p-3"><div>台账待解决项</div>{prep.gates.length ? prep.gates.map((gate) => <div key={gate.id}>· {gate.label}</div>) : <div className="text-emerald-600">全部就绪，可以批准当前完整准备单。</div>}<button type="button" disabled={busy || !!progress?.inFlight} onClick={() => void handleApprove()} className={`${primaryCls} mt-3`}>核对完整内容并批准</button></div>}
-            {progress?.status === 'authorized' && <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3"><div className="font-medium text-emerald-700">已批准 · 当前环节：{stepTitle(progress.nextStep)}</div><div className="mt-1">项目编号：{progress.ids.project || '待保存后登记'}；流程编号：{progress.ids.workflow || '待申请后登记'}</div>{!progress.inFlight && progress.nextStep !== 'verify' && <>{progress.nextStep === 'submit_case' && <div className="mt-2 grid grid-cols-2 gap-2"><label>最终表单核验依据<input value={finalFormEvidence} onChange={(event) => setFinalFormEvidence(event.target.value)} className={`mt-1 ${inputCls}`} /></label><label>实际审批链摘要<input value={routeSummary} onChange={(event) => setRouteSummary(event.target.value)} className={`mt-1 ${inputCls}`} /></label></div>}<button type="button" disabled={busy} onClick={() => void startStep()} className={`${primaryCls} mt-3`}>{progress.nextStep === 'save_case' ? '开始保存项目（先写未决标记）' : '开始申请立案（先核验表单和审批链）'}</button></>}{(progress.inFlight || progress.nextStep === 'verify') && <div className="mt-3 border-t border-emerald-200 pt-3"><div>补录{stepTitle(activeReceiptStep || null)}回执；失败后可使用同一编号重试，不会再次开始线上动作。</div><div className="mt-2 grid grid-cols-2 gap-2"><label>{activeReceiptStep === 'verify' ? '流程编号' : activeReceiptStep === 'save_case' ? '项目编号' : '流程编号'}<input value={recordId} onChange={(event) => setRecordId(event.target.value)} className={`mt-1 ${inputCls}`} /></label><label>关联项目编号<input value={relatedProjectId} onChange={(event) => setRelatedProjectId(event.target.value)} className={`mt-1 ${inputCls}`} /></label><label>金助理实际状态<select value={recordStatus} onChange={(event) => setRecordStatus(event.target.value)} className={`mt-1 ${inputCls}`}>{activeReceiptStep === 'save_case' ? <option value="saved">已保存</option> : <><option value="pending">审批中</option><option value="approved">已通过</option><option value="returned">已退回</option><option value="rejected">已拒绝</option><option value="withdrawn">已撤回</option><option value="other_confirmed">其他已确认状态</option></>}</select></label><label>当前显示含义<input value={receiptStatusLabel(recordStatus)} readOnly className={`mt-1 ${inputCls}`} /></label></div><label className="mt-2 block">真实回执 / 核对依据（必填）<input value={recordNote} onChange={(event) => setRecordNote(event.target.value)} placeholder="抄写金助理页面编号、状态及核对时间" className={`mt-1 ${inputCls}`} /></label><button type="button" disabled={busy} onClick={() => void handleRecord()} className={`${primaryCls} mt-3`}>{progress.nextStep === 'verify' && !progress.inFlight ? '登记独立回查' : '补录本次线上回执'}</button></div>}</div>}
+            {progress?.status === 'authorized' && <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3"><div className="font-medium text-emerald-700">已批准 · 当前环节：{stepTitle(progress.nextStep)}</div><div className="mt-1">项目编号：{progress.ids.project || '待保存后登记'}；流程编号：{progress.ids.workflow || '待申请后登记'}</div>{!progress.inFlight && progress.nextStep !== 'verify' && <>{progress.nextStep === 'submit_case' && <div className="mt-2 grid grid-cols-2 gap-2"><label>最终表单核验依据<input aria-label="最终表单核验依据" value={finalFormEvidence} onChange={(event) => setFinalFormEvidence(event.target.value)} className={`mt-1 ${inputCls}`} /></label><div className="rounded border border-slate-200 bg-white p-2 text-[11px] text-slate-600">默认审批人：{form.approver.name}（{form.approver.role}）<br />审批链回读：{observedRouteSummary || progress.route?.summary || '开始申请前从当前真实页面自动回读；无唯一姓名+角色或 empId 时停止'}</div></div>}<button type="button" disabled={busy} onClick={() => void startStep()} className={`${primaryCls} mt-3`}>{progress.nextStep === 'save_case' ? '开始保存项目（先写未决标记）' : '开始申请立案（先核验表单和审批链）'}</button></>}{(progress.inFlight || progress.nextStep === 'verify') && <div className="mt-3 border-t border-emerald-200 pt-3"><div>补录{stepTitle(activeReceiptStep || null)}回执；失败后可使用同一编号重试，不会再次开始线上动作。</div><div className="mt-2 grid grid-cols-2 gap-2"><label>{activeReceiptStep === 'verify' ? '流程编号' : activeReceiptStep === 'save_case' ? '项目编号' : '流程编号'}<input value={recordId} onChange={(event) => setRecordId(event.target.value)} className={`mt-1 ${inputCls}`} /></label><label>关联项目编号<input value={relatedProjectId} onChange={(event) => setRelatedProjectId(event.target.value)} className={`mt-1 ${inputCls}`} /></label><label>金助理实际状态<select value={recordStatus} onChange={(event) => setRecordStatus(event.target.value)} className={`mt-1 ${inputCls}`}>{activeReceiptStep === 'save_case' ? <option value="saved">已保存</option> : <><option value="pending">审批中</option><option value="approved">已通过</option><option value="returned">已退回</option><option value="rejected">已拒绝</option><option value="withdrawn">已撤回</option><option value="other_confirmed">其他已确认状态</option></>}</select></label><label>当前显示含义<input value={receiptStatusLabel(recordStatus)} readOnly className={`mt-1 ${inputCls}`} /></label></div><label className="mt-2 block">真实回执 / 核对依据（必填）<input value={recordNote} onChange={(event) => setRecordNote(event.target.value)} placeholder="抄写金助理页面编号、状态及核对时间" className={`mt-1 ${inputCls}`} /></label><button type="button" disabled={busy} onClick={() => void handleRecord()} className={`${primaryCls} mt-3`}>{progress.nextStep === 'verify' && !progress.inFlight ? '登记独立回查' : '补录本次线上回执'}</button></div>}</div>}
             {progress?.status === 'verified' && <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-700"><CheckCircle2 className="inline h-4 w-4" /> 已完成独立回查，流程状态：{progress.workflowStatus || '未明确'}。项目 {progress.ids.project}，流程 {progress.ids.workflow}。</div>}
           </>}
         </div>

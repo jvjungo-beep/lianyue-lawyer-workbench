@@ -28,7 +28,8 @@ const {
   confirmFinalForm,
   confirmRoute,
   reconcileAbsent,
-  kinglexStorageRoot
+  kinglexStorageRoot,
+  parseFilingDraft
 } = await import('../kinglexService.js');
 const { listCaseFileTree } = await import('../caseFiles.js');
 const { listDocuments } = await import('../db.js');
@@ -39,6 +40,8 @@ after(async () => {
   fs.rmSync(kinglexRoot, { recursive: true, force: true });
 });
 
+const TEST_APPROVER = { name: '叶慧如', role: '风控专员', empId: 'SYNTHETIC-EMP-001' };
+
 function completeDraft(category: 'civil' | 'criminal' | 'retainer' | 'non_litigation'): FilingDraft {
   return {
     ...defaultFilingDraft(category), applicant: '合成承办', leadLawyer: '合成律师', team: '合成团队', acceptDate: '2026-11-30',
@@ -46,9 +49,9 @@ function completeDraft(category: 'civil' | 'criminal' | 'retainer' | 'non_litiga
     clients: [{ name: '合成甲', aliases: [] }], opponents: category === 'civil' ? [{ name: '合成乙', aliases: [] }] : [],
     noOpponentReason: category === 'civil' ? '' : '合成非对抗事项无对方当事人',
     clientMatch: 'matched', clientReference: '合成档案核对', businessSupervisor: '合成主管', sourceOriginator: '合成开拓人',
-    allocationReview: '合成无另行分配', subjectAmountCents: 12000055, feeMode: 'fixed', feeAmountCents: 8000000,
+    allocationReview: '合成无另行分配', subjectAmountCents: 12000055, feeMode: 'fixed', feeAmountCents: 8000000, feeTerms: '固定收费：80000元',
     paymentMethod: 'one_time', feePlans: [{ category: '委托合同款', name: '律师费', amountCents: 8000000, expectedDate: '', condition: '合成约定' }],
-    caseFlags: { foreign: false, publicInterest: false, legalAid: false, legalAidDisabledEvidence: '' },
+    caseFlags: { foreign: false, publicInterest: false, publicInterestKind: 'non_public', legalAid: false, legalAidDisabledEvidence: '' },
     conflict: { reviewer: '合成承办', evidence: '合成检索无冲突', checkedAt: '2026-11-30', cleared: true },
     duplicate: { outcome: 'checked_clear', evidence: '合成查重无重复', existingProjectId: '' },
     groupCase: { confirmedNotGroup: true, confirmedBy: '合成承办', confirmedAt: '2026-11-30' },
@@ -173,9 +176,9 @@ test('结构化立案准备单、唯一台账、断点恢复与补录回执（�
     categoryPath: ['民事', '合同纠纷', '服务合同纠纷'], scopeStages: ['一审'],
     clients: [{ name: '合成甲公司', aliases: [] }], opponents: [{ name: '合成乙公司', aliases: [] }],
     clientMatch: 'matched', clientReference: '合成客户档案已核对', businessSupervisor: '合成主管', sourceOriginator: '合成开拓人',
-    allocationReview: '已核对无另行分配', subjectAmountCents: 12000055, feeMode: 'fixed', feeAmountCents: 8000000,
+    allocationReview: '已核对无另行分配', subjectAmountCents: 12000055, feeMode: 'fixed', feeAmountCents: 8000000, feeTerms: '固定收费：80000元',
     paymentMethod: 'one_time', feePlans: [{ category: '委托合同款', name: '律师费', amountCents: 8000000, expectedDate: '', condition: '合成约定' }],
-    caseFlags: { foreign: false, publicInterest: false, legalAid: false, legalAidDisabledEvidence: '' },
+    caseFlags: { foreign: false, publicInterest: false, publicInterestKind: 'non_public', legalAid: false, legalAidDisabledEvidence: '' },
     conflict: { reviewer: '合成承办', evidence: '合成检索无冲突', checkedAt: '2026-11-30', cleared: true },
     duplicate: { outcome: 'checked_clear', evidence: '合成查重无重复', existingProjectId: '' },
     groupCase: { confirmedNotGroup: true, confirmedBy: '合成承办', confirmedAt: '2026-11-30' },
@@ -203,7 +206,10 @@ test('结构化立案准备单、唯一台账、断点恢复与补录回执（�
   assert.equal(saved.ids.project, 'TEST_PROJECT_001');
   await confirmFinalForm(caseId, '合成正式表单已核对');
   await confirmFinalForm(caseId, '合成正式表单已核对');
-  await confirmRoute(caseId, '合成审批链：承办人→主管→风控');
+  await assert.rejects(() => confirmRoute(caseId, '手输审批链不能替代真实选择'), /empId/);
+  await assert.rejects(() => confirmRoute(caseId, '合成审批链', { ...TEST_APPROVER, role: '律师' }), /叶慧如/);
+  const routed = await confirmRoute(caseId, '合成审批链：承办人→主管→风控', TEST_APPROVER);
+  assert.deepEqual((routed.route as { approver?: unknown } | null)?.approver, TEST_APPROVER);
   await beginStep(caseId, 'submit_case');
   await assert.rejects(() => recordStep({ caseId, step: 'submit_case', id: 'TEST_FLOW_001', status: 'pending', relatedId: 'WRONG', evidence: '合成回执' }), /关联对象/);
   assert.equal((await latestFiling(caseId))?.inFlight, 'submit_case', '错误回执不应解除未决状态');
@@ -275,7 +281,7 @@ test('明确未执行证明可恢复同一申请，且必须重新核对最终�
   await beginStep(caseId, 'save_case');
   await recordStep({ caseId, step: 'save_case', id: 'TEST-RECONCILE-P', status: 'saved', relatedId: 'TEST-RECONCILE-P', evidence: '合成保存回执' });
   await confirmFinalForm(caseId, '合成第一次最终核对');
-  await confirmRoute(caseId, '合成审批链');
+  await confirmRoute(caseId, '合成审批链', TEST_APPROVER);
   await beginStep(caseId, 'submit_case');
   await assert.rejects(() => reconcileAbsent(caseId, ''), /明确未执行/);
   assert.equal((await latestFiling(caseId))?.inFlight, 'submit_case', '没有证明时不得解除未决');
@@ -285,7 +291,7 @@ test('明确未执行证明可恢复同一申请，且必须重新核对最终�
   assert.equal(restored.nextStep, 'submit_case');
   await assert.rejects(() => beginStep(caseId, 'submit_case'), /正式立案表单|最终表单/);
   await confirmFinalForm(caseId, '合成第二次最终核对');
-  await confirmRoute(caseId, '合成审批链');
+  await confirmRoute(caseId, '合成审批链', TEST_APPROVER);
   await beginStep(caseId, 'submit_case');
   const recorded = await recordStep({ caseId, step: 'submit_case', id: 'TEST-RECONCILE-W', status: 'pending', relatedId: 'TEST-RECONCILE-P', evidence: '合成恢复后提交回执' });
   assert.equal(recorded.ids.workflow, 'TEST-RECONCILE-W');

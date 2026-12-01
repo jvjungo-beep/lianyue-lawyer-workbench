@@ -6,7 +6,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
   FilingDraft,
+  FilingApprover,
   FilingFeePlan,
+  FilingProxyPermission,
+  FilingPublicInterestKind,
   KinglexFilingProgress,
   KinglexFilingStep,
   KinglexGateItem,
@@ -16,6 +19,7 @@ import type {
   KinglexWorkflowStatus
 } from '@litigation/shared';
 import { runtimeConfig } from './config.js';
+import { DEFAULT_FILING_APPROVER, filingFeeText } from '@litigation/shared';
 import { getCaseRow } from './db.js';
 import { listLawyers } from './lawyerService.js';
 
@@ -36,7 +40,7 @@ interface LedgerState {
   in_flight: KinglexFilingStep | null;
   workflow_status: unknown;
   final_form_checked: boolean;
-  route?: { status?: string; summary?: string; source?: string } | null;
+  route?: { status?: string; summary?: string; source?: string; approver?: FilingApprover } | null;
   notice: string;
   ids?: { project?: string; workflow?: string };
 }
@@ -113,6 +117,23 @@ function feePlans(value: unknown): FilingFeePlan[] {
   }));
 }
 
+function approver(value: unknown): FilingApprover {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  const result = {
+    name: text(raw.name) || DEFAULT_FILING_APPROVER.name,
+    role: text(raw.role) || DEFAULT_FILING_APPROVER.role,
+    empId: text(raw.empId)
+  };
+  if (result.name.length > 100 || result.role.length > 100 || result.empId.length > 150) throw new Error('审批人字段长度不正确');
+  return result;
+}
+
+function publicInterestKind(value: unknown, legacyValue: boolean): FilingPublicInterestKind {
+  const kind = value === undefined ? (legacyValue ? '' : 'non_public') : text(value);
+  if (!['', 'non_public', 'without_subsidy', 'with_subsidy'].includes(kind)) throw new Error('公益项目类型不受支持');
+  return kind as FilingPublicInterestKind;
+}
+
 /** 不把浏览器 JSON 当事实直接入库；这里重新验证每个字段和业务枚举。 */
 export function parseFilingDraft(raw: unknown): FilingDraft {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('请提供完整的结构化立案内容');
@@ -127,23 +148,37 @@ export function parseFilingDraft(raw: unknown): FilingDraft {
   if (!['fixed', 'risk', 'free', 'other'].includes(String(feeMode))) throw new Error('收费方式不受支持');
   const paymentMethod = d.paymentMethod;
   if (!['', 'one_time', 'installments'].includes(String(paymentMethod))) throw new Error('付款方式不受支持');
+  const proxyPermission = text(d.proxyPermission) as FilingProxyPermission;
+  if (!['', 'general', 'special'].includes(proxyPermission)) throw new Error('代理权限不受支持');
   const outcome = duplicate.outcome;
   if (!['unchecked', 'checked_clear', 'resume_existing_draft'].includes(String(outcome))) throw new Error('查重状态不受支持');
   if (!['', 'matched', 'created_and_verified'].includes(String(d.clientMatch))) throw new Error('客户档案核对状态不受支持');
   for (const [key, value] of [['conflict', conflict.cleared], ['groupCase', group.confirmedNotGroup], ['formReview', review.reviewed]]) {
     if (typeof value !== 'boolean') throw new Error(`${key} 必须明确勾选，不能由系统代答`);
   }
-  const riskPercent = d.riskPercent;
+  const riskPercent = feeMode === 'risk' ? d.riskPercent : null;
   if (riskPercent !== null && (typeof riskPercent !== 'number' || !Number.isFinite(riskPercent) || riskPercent <= 0 || riskPercent > 100)) throw new Error('风险比例不在允许范围内');
+  const feeAmountCents = feeMode === 'fixed' ? cents(d.feeAmountCents, '固定收费金额') : null;
+  const upfrontFeeCents = feeMode === 'risk' ? cents(d.upfrontFeeCents, '风险前期金额') : null;
+  const feeText = filingFeeText(feeMode as FilingDraft['feeMode'], feeAmountCents, upfrontFeeCents, riskPercent as number | null);
+  const interestKind = publicInterestKind(flags.publicInterestKind, flags.publicInterest as boolean);
   return {
     applicant: text(d.applicant), leadLawyer: text(d.leadLawyer), team: text(d.team),
     acceptDate: optionalDate(d.acceptDate), categoryPath: stringList(d.categoryPath), scopeStages: stringList(d.scopeStages, 50),
-    businessSupervisor: text(d.businessSupervisor), sourceOriginator: text(d.sourceOriginator), allocationReview: text(d.allocationReview),
+    businessSupervisor: text(d.businessSupervisor), sourceOriginator: text(d.sourceOriginator), allocationReview: text(d.allocationReview), proxyPermission,
     subjectAmountCents: cents(d.subjectAmountCents, '标的额'), subjectAmountReason: text(d.subjectAmountReason),
-    feeMode: feeMode as FilingDraft['feeMode'], feeAmountCents: cents(d.feeAmountCents, '律师费'), riskPercent: riskPercent as number | null,
-    feeTerms: text(d.feeTerms), paymentMethod: paymentMethod as FilingDraft['paymentMethod'], feePlans: feePlans(d.feePlans),
-    planDifferenceReason: text(d.planDifferenceReason),
-    caseFlags: { foreign: flags.foreign as boolean, publicInterest: flags.publicInterest as boolean, legalAid: flags.legalAid as boolean, legalAidDisabledEvidence: text(flags.legalAidDisabledEvidence) },
+    feeMode: feeMode as FilingDraft['feeMode'], feeAmountCents, upfrontFeeCents, riskPercent: riskPercent as number | null,
+    feeTerms: feeText.feeTerms, paymentMethod: feeMode === 'risk' ? '' : paymentMethod as FilingDraft['paymentMethod'],
+    feePlans: feeMode === 'risk' ? [] : feePlans(d.feePlans),
+    planDifferenceReason: feeMode === 'risk' ? '' : text(d.planDifferenceReason),
+    caseFlags: {
+      foreign: flags.foreign as boolean,
+      publicInterest: interestKind ? interestKind !== 'non_public' : flags.publicInterest as boolean,
+      publicInterestKind: interestKind,
+      legalAid: flags.legalAid as boolean,
+      legalAidDisabledEvidence: text(flags.legalAidDisabledEvidence)
+    },
+    approver: approver(d.approver),
     clients: partyList(d.clients), opponents: partyList(d.opponents), noOpponentReason: text(d.noOpponentReason),
     clientMatch: d.clientMatch as FilingDraft['clientMatch'], clientReference: text(d.clientReference),
     conflict: { reviewer: text(conflict.reviewer), evidence: text(conflict.evidence), checkedAt: optionalDate(conflict.checkedAt), cleared: conflict.cleared as boolean },
@@ -164,16 +199,17 @@ function fromDraft(draft: FilingDraft, preparation: Record<string, unknown>): Re
     applicant: draft.applicant, lead_lawyer: draft.leadLawyer, team: draft.team, accept_date: draft.acceptDate,
     category_path: draft.categoryPath, scope_stages: draft.scopeStages,
     other_roles: { lead_acquirer: draft.applicant, business_supervisor: draft.businessSupervisor, source_originator: draft.sourceOriginator },
-    allocation_review: draft.allocationReview,
+    allocation_review: draft.allocationReview, proxy_permission: draft.proxyPermission,
+    approval_assignee: { ...draft.approver },
     subject_amount: centsToYuan(draft.subjectAmountCents), subject_amount_reason: draft.subjectAmountReason,
     clients: parties(draft.clients), opponents: parties(draft.opponents), no_opponent_reason: draft.noOpponentReason,
     case_flags: {
-      foreign: draft.caseFlags.foreign, public_interest: draft.caseFlags.publicInterest,
+      foreign: draft.caseFlags.foreign, public_interest: draft.caseFlags.publicInterest, public_interest_kind: draft.caseFlags.publicInterestKind,
       legal_aid: !draft.caseFlags.legalAid && draft.caseFlags.legalAidDisabledEvidence ? 'disabled_verified' : draft.caseFlags.legalAid,
       legal_aid_disabled_evidence: draft.caseFlags.legalAidDisabledEvidence
     },
     fee: {
-      mode: draft.feeMode, amount: centsToYuan(draft.feeAmountCents), risk_percent: draft.riskPercent, unit: '',
+      mode: draft.feeMode, amount: centsToYuan(draft.feeAmountCents), upfront_amount: centsToYuan(draft.upfrontFeeCents), risk_percent: draft.riskPercent, unit: '',
       terms: draft.feeTerms, payment_method: draft.paymentMethod,
       receivables: draft.feePlans.map((plan) => ({
         category: plan.category, name: plan.name, amount: centsToYuan(plan.amountCents), expected_date: plan.expectedDate, condition: plan.condition
@@ -220,15 +256,16 @@ export function buildPreparation(caseId: string, request: KinglexPrepareRequest)
     opponents: (profile.opponentParties || []).map((party) => ({ name: party.name, match_status: 'unresolved', reference: '' })),
     stage: profile.stage, position: POSITION_LABELS[profile.ourPosition], accept_date: '',
     engagement_basis: category === 'criminal' ? '刑事辩护委托合同' : category === 'retainer' ? '常年法律顾问服务合同' : '委托代理合同',
-    team: '', lead_lawyer: leadLawyer?.name || profile.attorney || '', other_roles: {}, allocation: [],
-    fee: { mode: '', amount: null, risk_percent: null, unit: '', terms: '', payment_method: '', receivables: [], plan_difference_reason: '' },
+    team: '', lead_lawyer: leadLawyer?.name || profile.attorney || '', other_roles: {}, allocation: [], proxy_permission: '',
+    approval_assignee: { ...DEFAULT_FILING_APPROVER },
+    fee: { mode: '', amount: null, upfront_amount: null, risk_percent: null, unit: '', terms: '', payment_method: '', receivables: [], plan_difference_reason: '' },
     subject_amount: null, subject_amount_reason: '', case_source: '',
     conflict: { status: 'unresolved', checked_parties: [], reviewer: '', evidence: '', checked_at: '' },
     duplicate: { status: 'unresolved', evidence: '', existing_project_id: '' },
     approval_route: { status: 'unresolved', summary: '', source: '' }, notes: '',
     group_case: { status: 'unresolved', confirmed_by: '', confirmed_at: '', basis: '' },
     form_review: { status: 'unresolved', source: '', checked_at: '', items: [] }, category_path: [],
-    scope_stages: profile.stage ? [profile.stage] : [], case_flags: { foreign: null, public_interest: null, legal_aid: null, legal_aid_disabled_evidence: '' },
+    scope_stages: profile.stage ? [profile.stage] : [], case_flags: { foreign: null, public_interest: null, public_interest_kind: '', legal_aid: null, legal_aid_disabled_evidence: '' },
     ...(request.overrides || {})
   };
   return request.draft ? fromDraft(parseFilingDraft(request.draft), preparation) : preparation;
@@ -268,7 +305,7 @@ export async function latestFiling(caseId: string): Promise<KinglexFilingProgres
     caseId, status: state.status, fingerprint: state.fingerprint, nextStep: state.next_step,
     inFlight: state.in_flight, ids: stored.ids || {},
     workflowStatus: typeof state.workflow_status === 'string' ? state.workflow_status : null,
-    finalFormChecked: state.final_form_checked, route: state.route || null, notice: state.notice,
+    finalFormChecked: state.final_form_checked, route: stored.route || state.route || null, notice: state.notice,
     preparation: stored.request,
     draft: fs.existsSync(path.join(runDir, 'draft.json')) ? parseFilingDraft(JSON.parse(await fs.promises.readFile(path.join(runDir, 'draft.json'), 'utf-8'))) : undefined
   };
@@ -319,10 +356,23 @@ export async function confirmFinalForm(caseId: string, evidence: string): Promis
   return (await latestFiling(caseId))!;
 }
 
-export async function confirmRoute(caseId: string, summary: string): Promise<KinglexFilingProgress> {
-  if (!summary.trim()) throw new Error('必须提供真实审批链摘要');
+export async function confirmRoute(caseId: string, summary: string, observedApprover?: FilingApprover): Promise<KinglexFilingProgress> {
+  if (!summary.trim()) throw new Error('必须从真实页面回读审批链摘要');
+  const current = await latestFiling(caseId);
+  const expected = current?.draft?.approver;
+  if (!expected) throw new Error('缺少结构化默认审批人，请重新生成准备单');
+  const actual = observedApprover ? {
+    name: text(observedApprover.name), role: text(observedApprover.role), empId: text(observedApprover.empId)
+  } : null;
+  if (!actual?.empId || actual.name !== expected.name || actual.role !== expected.role) {
+    throw new Error(`必须在真实页面按“${expected.name} + ${expected.role}”唯一选择并回读 empId，不能手输审批链替代`);
+  }
   const runDir = await requireRunDir(caseId);
-  await runChecked(['confirm-route', runDir, '--source', 'product_ui', '--summary', summary.slice(0, 500), '--fingerprint', await currentFingerprint(runDir)], '审批链');
+  await runChecked([
+    'confirm-route', runDir, '--source', 'product_ui', '--summary', summary.slice(0, 500),
+    '--fingerprint', await currentFingerprint(runDir), '--approver-name', actual.name,
+    '--approver-role', actual.role, '--approver-emp-id', actual.empId
+  ], '审批链');
   return (await latestFiling(caseId))!;
 }
 

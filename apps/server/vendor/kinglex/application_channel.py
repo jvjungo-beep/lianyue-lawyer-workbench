@@ -72,8 +72,10 @@ def validate(req):
     kind = req.get("kind")
     duplicate = dict_at(req, "duplicate")
     route = dict_at(req, "approval_route")
+    assignee = dict_at(req, "approval_assignee")
     route_ok = route.get("status") == "confirmed" and text(route.get("summary")) and route.get("source") in SOURCES
     if kind == "case_filing":
+        need(text(assignee.get("name")) and text(assignee.get("role")), "默认审批人须结构化明确姓名和角色；empId 待真实页面回读")
         for k in ("case_title", "matter", "engagement_basis", "team", "lead_lawyer"):
             need(text(req.get(k)), f"缺少 {k}")
         ct = req.get("case_type")
@@ -99,8 +101,11 @@ def validate(req):
         mode = fee.get("mode")
         need(mode in ("fixed","risk","mixed","hourly","per_item","free","other"), "收费方式需确认")
         amt, rate = number(fee.get("amount")), number(fee.get("risk_percent"))
+        upfront = number(fee.get("upfront_amount"))
         if mode in ("fixed","mixed","hourly","per_item"):
             need(amt is not None and amt >= 0, "收费金额或单价需确认")
+        if mode == "risk":
+            need(upfront is not None and upfront >= 0, "风险收费前期金额需补录；不得从旧费用表述猜测")
         if mode in ("risk","mixed"):
             need(rate is not None and 0 < rate <= 100, "风险收费比例需明确并通过现行规则核对")
         if mode in ("risk","mixed","other"):
@@ -120,6 +125,8 @@ def validate(req):
             flags = dict_at(req,"case_flags")
             need(type(flags.get("foreign")) is bool and type(flags.get("public_interest")) is bool,
                  "是否涉外、是否公益须有事实确认")
+            need(flags.get("public_interest_kind") in ("non_public","without_subsidy","with_subsidy"),
+                 "是否公益须按真实页面区分非公益、无财政补贴或有财政补贴")
             need(type(flags.get("legal_aid")) is bool or
                  (flags.get("legal_aid")=="disabled_verified" and text(flags.get("legal_aid_disabled_evidence"))),
                  "是否法援须确认；如当前表单禁用，记录真实依据")
@@ -284,16 +291,28 @@ def approve(s,fingerprint):
     event(s,"user_confirmed_preview",fingerprint=fingerprint)
 
 
-def confirm_route(s,summary,source,fingerprint):
+def confirm_route(s,summary,source,fingerprint,approver_name="",approver_role="",approver_emp_id=""):
+    is_case = s["request"].get("kind")=="case_filing"
+    expected = dict_at(s["request"],"approval_assignee")
+    observed = {"name":approver_name,"role":approver_role,"empId":approver_emp_id} if is_case else {}
     # 相同审批链的重复确认是幂等补记，不改变已经核对的依据。
-    if s.get("route",{}).get("status")=="confirmed" and s["route"].get("summary")==summary and s["route"].get("source")==source and fingerprint==s["fingerprint"]:
+    if (s.get("route",{}).get("status")=="confirmed" and s["route"].get("summary")==summary
+            and s["route"].get("source")==source and (not is_case or s["route"].get("approver")==observed)
+            and fingerprint==s["fingerprint"]):
         return
     if s["status"] != "authorized" or s["in_flight"] or next_step(s) not in ("submit_case","submit_stamp"):
         raise ValueError("仅在正式提交前、无未决写入时核对审批链")
     if not text(summary) or source not in SOURCES or fingerprint != s["fingerprint"]:
         raise ValueError("审批链须以正式界面/授权 API 核实并由用户确认原申请")
+    if is_case:
+        if (not text(expected.get("name")) or not text(expected.get("role"))
+                or approver_name!=expected.get("name") or approver_role!=expected.get("role")
+                or not text(approver_emp_id)):
+            raise ValueError("默认审批人须在真实页面按姓名+角色唯一选择并回读 empId")
     ensure_unchanged(s)
     s["route"]={"status":"confirmed","summary":summary,"source":source}
+    if is_case:
+        s["route"]["approver"]=observed
     event(s,"user_confirmed_current_route",summary=summary,source=source)
 
 
@@ -405,7 +424,11 @@ def main():
     for name in ("status","approve","confirm-route","confirm-final-form","begin","record","reconcile-absent"):
         a=sub.add_parser(name); a.add_argument("run_dir")
         if name in ("approve","confirm-route","confirm-final-form","reconcile-absent"): a.add_argument("--fingerprint",required=True)
-        if name=="confirm-route": a.add_argument("--summary",required=True)
+        if name=="confirm-route":
+            a.add_argument("--summary",required=True)
+            a.add_argument("--approver-name",default="")
+            a.add_argument("--approver-role",default="")
+            a.add_argument("--approver-emp-id",default="")
         if name in ("confirm-route","confirm-final-form","record","reconcile-absent"): a.add_argument("--source",required=True,choices=SOURCES)
         if name in ("begin","record"): a.add_argument("--step",required=True,choices=("save_case","upload_document","submit_case","submit_stamp","verify"))
         if name=="record":
@@ -430,7 +453,7 @@ def main():
             else:
                 s=load(state_path)
                 if a.cmd=="approve": approve(s,a.fingerprint)
-                elif a.cmd=="confirm-route": confirm_route(s,a.summary,a.source,a.fingerprint)
+                elif a.cmd=="confirm-route": confirm_route(s,a.summary,a.source,a.fingerprint,a.approver_name,a.approver_role,a.approver_emp_id)
                 elif a.cmd=="confirm-final-form": confirm_final_form(s,a.source,a.evidence,a.fingerprint)
                 elif a.cmd=="begin": begin(s,a.step)
                 elif a.cmd=="record": record(s,a.step,a.source,a.id,a.status,a.related_id,a.evidence,a.version)

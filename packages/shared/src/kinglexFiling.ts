@@ -1,9 +1,34 @@
 export type FilingCaseCategory = 'civil' | 'criminal' | 'retainer' | 'non_litigation';
+export type FilingPublicInterestKind = '' | 'non_public' | 'without_subsidy' | 'with_subsidy';
+export type FilingProxyPermission = '' | 'general' | 'special';
 
 export interface FilingParty {
   name: string;
   aliases: string[];
 }
+
+export interface FilingApprover {
+  name: string;
+  role: string;
+  /** 只能来自真实审批人选择后的隐藏字段回读，不允许按姓名猜 ID。 */
+  empId: string;
+}
+
+export const DEFAULT_FILING_APPROVER: Readonly<FilingApprover> = { name: '叶慧如', role: '风控专员', empId: '' };
+
+export const FILING_PUBLIC_INTEREST_OPTIONS: ReadonlyArray<{ value: Exclude<FilingPublicInterestKind, ''>; label: string; pageValue: '0' | '1' | '2' }> = [
+  { value: 'non_public', label: '非公益项目', pageValue: '0' },
+  { value: 'without_subsidy', label: '公益项目（无财政补贴）', pageValue: '1' },
+  { value: 'with_subsidy', label: '公益项目（有财政补贴）', pageValue: '2' }
+];
+
+/** 2026-12-01 在官方新建民事表单实际展开的代理审级多选项。 */
+export const FILING_PROXY_TRIAL_OPTIONS = [
+  ['1', '一审'], ['2', '二审'], ['9', '重审一审'], ['10', '重审二审'], ['8', '申诉'],
+  ['11', '申请抗诉'], ['12', '申请再审'], ['13', '提审'], ['3', '再审一审'], ['4', '再审二审'],
+  ['6', '仲裁'], ['28', '撤销仲裁'], ['5', '执行'], ['23', '执行异议'], ['24', '执行异议复议'],
+  ['29', '破产'], ['27', '保全'], ['25', '恢复执行'], ['14', '指令再审'], ['19', '调解'], ['21', '特殊程序']
+].map(([value, label]) => ({ value, label })) as Array<{ value: string; label: string }>;
 
 export interface FilingFeePlan {
   category: string;
@@ -24,16 +49,30 @@ export interface FilingDraft {
   businessSupervisor: string;
   sourceOriginator: string;
   allocationReview: string;
+  proxyPermission: FilingProxyPermission;
   subjectAmountCents: number | null;
   subjectAmountReason: string;
   feeMode: 'fixed' | 'risk' | 'free' | 'other';
+  /** 仅固定收费使用。 */
   feeAmountCents: number | null;
+  /** 仅半风险收费使用；旧风险草稿缺值时保留 null，必须补录，不能从费用表述猜回。 */
+  upfrontFeeCents: number | null;
+  /** 仅风险收费使用，含义为按执行回款的比例。 */
   riskPercent: number | null;
+  /** 系统由同一组结构化费用字段生成，不再接受独立手填表述。 */
   feeTerms: string;
   paymentMethod: 'one_time' | 'installments' | '';
   feePlans: FilingFeePlan[];
   planDifferenceReason: string;
-  caseFlags: { foreign: boolean; publicInterest: boolean; legalAid: boolean; legalAidDisabledEvidence: string };
+  caseFlags: {
+    foreign: boolean;
+    /** 供既有台账兼容；真实三态以 publicInterestKind 为准。 */
+    publicInterest: boolean;
+    publicInterestKind: FilingPublicInterestKind;
+    legalAid: boolean;
+    legalAidDisabledEvidence: string;
+  };
+  approver: FilingApprover;
   clients: FilingParty[];
   opponents: FilingParty[];
   noOpponentReason: string;
@@ -62,6 +101,7 @@ export interface FilingOverridesInput {
   businessSupervisor: string;
   sourceOriginator: string;
   allocationReview: string;
+  proxyPermission?: FilingProxyPermission;
   subjectAmount: string;
   subjectAmountReason: string;
   feeMode: FilingDraft['feeMode'];
@@ -74,8 +114,10 @@ export interface FilingOverridesInput {
   planDifferenceReason: string;
   foreign: boolean;
   publicInterest: boolean;
+  publicInterestKind?: FilingPublicInterestKind;
   legalAid: boolean;
   legalAidDisabledEvidence: string;
+  approver?: FilingApprover;
   clients: FilingParty[];
   opponents: FilingParty[];
   noOpponentReason: string;
@@ -113,6 +155,10 @@ export function parseMoneyToCents(value: string): number | null {
   return Number(cents);
 }
 
+export function formatMoneyCents(cents: number | null): string {
+  return cents === null ? '' : (cents / 100).toFixed(2).replace(/\.00$/, '');
+}
+
 export function localDateString(date = new Date()): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
@@ -121,35 +167,105 @@ export function splitList(value: string, pattern: RegExp): string[] {
   return value.split(pattern).map((item) => item.trim()).filter(Boolean);
 }
 
-export function makeFilingDraft(input: FilingOverridesInput): FilingDraft {
-  const subjectAmountCents = parseMoneyToCents(input.subjectAmount);
-  const feeAmountCents = parseMoneyToCents(input.feeAmount);
-  if (input.subjectAmount.trim() && subjectAmountCents === null) throw new FilingInputError('标的额不能为空值以外的无效内容');
-  if (input.feeAmount.trim() && feeAmountCents === null) throw new FilingInputError('律师费不能为空值以外的无效内容');
-  const riskPercent = input.riskRate.trim() ? Number(input.riskRate.replace('%', '').trim()) : null;
-  if (riskPercent !== null && (!Number.isFinite(riskPercent) || riskPercent <= 0 || riskPercent > 100)) {
+export interface FilingFeeText {
+  feeDesc: string;
+  upfrontFee: string;
+  riskRate: string;
+  feeTerms: string;
+}
+
+/** 所有费用文字都只从已按分保存的金额和数值比例生成。 */
+export function filingFeeText(
+  feeMode: FilingDraft['feeMode'],
+  feeAmountCents: number | null,
+  upfrontFeeCents: number | null,
+  riskPercent: number | null
+): FilingFeeText {
+  if (feeMode === 'fixed' && feeAmountCents !== null) {
+    const feeDesc = `${formatMoneyCents(feeAmountCents)}元`;
+    return { feeDesc, upfrontFee: '', riskRate: '', feeTerms: `固定收费：${feeDesc}` };
+  }
+  if (feeMode === 'risk' && upfrontFeeCents !== null && riskPercent !== null) {
+    const upfrontFee = `${formatMoneyCents(upfrontFeeCents)}元`;
+    const riskRate = `${riskPercent}%`;
+    const feeDesc = `前期${upfrontFee}，按执行回款${riskRate}`;
+    return { feeDesc, upfrontFee, riskRate, feeTerms: feeDesc };
+  }
+  if (feeMode === 'free') return { feeDesc: '免费', upfrontFee: '', riskRate: '', feeTerms: '免费' };
+  return { feeDesc: '', upfrontFee: '', riskRate: '', feeTerms: '' };
+}
+
+export interface ResolveFilingFeeInput {
+  feeMode: FilingDraft['feeMode'];
+  feeAmount: string;
+  upfrontFee: string;
+  riskRate: string;
+}
+
+export interface ResolvedFilingFee extends FilingFeeText {
+  feeAmountCents: number | null;
+  upfrontFeeCents: number | null;
+  riskPercent: number | null;
+}
+
+export function resolveFilingFee(input: ResolveFilingFeeInput): ResolvedFilingFee {
+  const feeAmountCents = input.feeMode === 'fixed' ? parseMoneyToCents(input.feeAmount) : null;
+  const upfrontFeeCents = input.feeMode === 'risk' ? parseMoneyToCents(input.upfrontFee) : null;
+  const riskPercent = input.feeMode === 'risk' && input.riskRate.trim()
+    ? Number(input.riskRate.replace('%', '').trim())
+    : null;
+  if (input.feeMode === 'risk' && riskPercent !== null && (!Number.isFinite(riskPercent) || riskPercent <= 0 || riskPercent > 100)) {
     throw new FilingInputError('风险比例应为大于 0 且不超过 100 的数字');
   }
+  return {
+    feeAmountCents, upfrontFeeCents, riskPercent,
+    ...filingFeeText(input.feeMode, feeAmountCents, upfrontFeeCents, riskPercent)
+  };
+}
+
+function normalizedApprover(value: FilingApprover | undefined): FilingApprover {
+  const approver = value || DEFAULT_FILING_APPROVER;
+  const result = { name: approver.name.trim(), role: approver.role.trim(), empId: approver.empId.trim() };
+  if (!result.name || !result.role) throw new FilingInputError('默认审批人必须同时明确姓名和角色');
+  return result;
+}
+
+export function makeFilingDraft(input: FilingOverridesInput): FilingDraft {
+  const subjectAmountCents = parseMoneyToCents(input.subjectAmount);
+  if (input.subjectAmount.trim() && subjectAmountCents === null) throw new FilingInputError('标的额不能为空值以外的无效内容');
+  const fee = resolveFilingFee(input);
+  const proxyPermission = input.proxyPermission || '';
+  if (!['', 'general', 'special'].includes(proxyPermission)) throw new FilingInputError('代理权限不受支持');
+  const publicInterestKind = input.publicInterestKind ?? (input.publicInterest ? '' : 'non_public');
+  if (!['', 'non_public', 'without_subsidy', 'with_subsidy'].includes(publicInterestKind)) throw new FilingInputError('公益项目类型不受支持');
+  const publicInterest = publicInterestKind ? publicInterestKind !== 'non_public' : input.publicInterest;
   return {
     applicant: input.applicant.trim() || input.attorney.trim(),
     leadLawyer: input.leadLawyer.trim() || input.attorney.trim(),
     team: input.team.trim(),
     acceptDate: input.acceptDate,
-    categoryPath: splitList(input.categoryPath, /[/／、]/),
+    categoryPath: splitList(input.categoryPath, input.categoryPath.includes('>') ? /[>＞]/ : /[/／、]/),
     scopeStages: splitList(input.scopeStages || input.stage, /[,，、]/),
     businessSupervisor: input.businessSupervisor.trim(),
     sourceOriginator: input.sourceOriginator.trim(),
     allocationReview: input.allocationReview.trim(),
+    proxyPermission,
     subjectAmountCents,
     subjectAmountReason: subjectAmountCents === null ? input.subjectAmountReason.trim() : '',
     feeMode: input.feeMode,
-    feeAmountCents,
-    riskPercent,
-    feeTerms: input.feeMode === 'risk' ? `前期${input.upfrontFee.trim()}，回款${input.riskRate.trim()}` : '',
+    feeAmountCents: fee.feeAmountCents,
+    upfrontFeeCents: fee.upfrontFeeCents,
+    riskPercent: fee.riskPercent,
+    feeTerms: fee.feeTerms,
     paymentMethod: input.feeMode === 'fixed' ? input.paymentMethod : '',
-    feePlans: input.feePlans.map((plan) => ({ ...plan, amountCents: plan.amountCents ?? parseMoneyToCents(input.feeAmount) })),
-    planDifferenceReason: input.planDifferenceReason.trim(),
-    caseFlags: { foreign: input.foreign, publicInterest: input.publicInterest, legalAid: input.legalAid, legalAidDisabledEvidence: input.legalAid ? '' : input.legalAidDisabledEvidence.trim() },
+    feePlans: input.feeMode === 'risk' ? [] : input.feePlans.map((plan) => ({ ...plan, amountCents: plan.amountCents ?? fee.feeAmountCents })),
+    planDifferenceReason: input.feeMode === 'risk' ? '' : input.planDifferenceReason.trim(),
+    caseFlags: {
+      foreign: input.foreign, publicInterest, publicInterestKind,
+      legalAid: input.legalAid,
+      legalAidDisabledEvidence: input.legalAid ? '' : input.legalAidDisabledEvidence.trim()
+    },
+    approver: normalizedApprover(input.approver),
     clients: input.clients,
     opponents: input.opponents,
     noOpponentReason: input.noOpponentReason.trim(),
@@ -180,9 +296,9 @@ export function defaultFilingDraft(category: FilingCaseCategory): FilingDraft {
   return makeFilingDraft({
     applicant: '', leadLawyer: '', category, caseTitle: '', causeOfAction: '', stage: '', position: 'plaintiff', attorney: '',
     team: '', acceptDate: '', categoryPath: '', scopeStages: '', businessSupervisor: '', sourceOriginator: '', allocationReview: '',
-    subjectAmount: '', subjectAmountReason: '', feeMode: 'fixed', feeAmount: '', upfrontFee: '', riskRate: '', paymentMethod: 'one_time',
-    receivableCondition: '', feePlans: [], planDifferenceReason: '', foreign: false, publicInterest: false, legalAid: false, legalAidDisabledEvidence: '',
-    clients: [], opponents: [], noOpponentReason: '', clientMatch: '', clientReference: '', conflictCleared: false, conflictEvidence: '',
+    proxyPermission: '', subjectAmount: '', subjectAmountReason: '', feeMode: 'fixed', feeAmount: '', upfrontFee: '', riskRate: '', paymentMethod: 'one_time',
+    receivableCondition: '', feePlans: [], planDifferenceReason: '', foreign: false, publicInterest: false, publicInterestKind: 'non_public', legalAid: false, legalAidDisabledEvidence: '',
+    approver: { ...DEFAULT_FILING_APPROVER }, clients: [], opponents: [], noOpponentReason: '', clientMatch: '', clientReference: '', conflictCleared: false, conflictEvidence: '',
     duplicateOutcome: 'unchecked', duplicateEvidence: '', existingProjectId: '', groupConfirmed: false, formReviewed: false,
     reviewer: '', localDate: '', testNote: ''
   });

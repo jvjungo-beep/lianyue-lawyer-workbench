@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { KinglexConflictResult, KinglexDuplicateRecord, KinglexSessionStatus } from '@litigation/shared';
-import { KINGLEX_ORIGIN, latestFiling } from './kinglexService.js';
+import type { FilingApprover, FilingDraft, KinglexConflictResult, KinglexDuplicateRecord, KinglexFilingProgress, KinglexSessionStatus } from '@litigation/shared';
+import { FILING_PUBLIC_INTEREST_OPTIONS } from '@litigation/shared';
+import { confirmRoute, KINGLEX_ORIGIN, latestFiling } from './kinglexService.js';
 
 type PlaywrightCore = typeof import('playwright-core');
 type Page = import('playwright-core').Page;
@@ -295,21 +296,26 @@ function scopeStageOption(frame: FrameLocator, stage: string) {
   return frame.locator('li').filter({ has: frame.locator('input[name="proxyTrial"]') }).filter({ has: frame.getByText(stage, { exact: true }) });
 }
 
-async function selectYesNo(frame: FrameLocator, label: string, value: boolean, falseLabel = '否'): Promise<void> {
+async function selectCaseOption(frame: FrameLocator, label: string, optionLabel: string, fieldName: string, expectedValue?: string): Promise<void> {
   const button = frame.getByRole('button', { name: label, exact: true }).filter({ visible: true });
   if (await button.count() !== 1) throw new Error(`未找到唯一的“${label}”选择框`);
   if (await button.getAttribute('aria-disabled') === 'true') throw new Error(`“${label}”当前禁用，请按页面提示记录依据，不擅自填值`);
   await button.click();
-  const option = button.locator('xpath=..').locator('li').filter({ hasText: value ? /^是$/ : new RegExp(`^${falseLabel}$`) }).filter({ visible: true });
-  if (await option.count() !== 1) throw new Error(`“${label}”没有唯一的“${value ? '是' : falseLabel}”选项`);
+  const option = button.locator('xpath=..').locator('li').filter({ hasText: new RegExp(`^${optionLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }).filter({ visible: true });
+  if (await option.count() !== 1) throw new Error(`“${label}”没有唯一的“${optionLabel}”选项`);
   const optionValue = await option.getAttribute('data-value');
+  if (!optionValue || (expectedValue !== undefined && optionValue !== expectedValue)) throw new Error(`“${label}”选项值与真实页面登记不一致`);
   await option.click();
-  const fieldName = { '是否涉外': 'isForeign', '是否公益': 'charity', '是否法援': 'isLegalAid' }[label];
-  if (!fieldName) throw new Error('未登记的事实字段');
   const input = frame.locator(`input[name="${fieldName}"]`);
   if (await input.count() !== 1) throw new Error(`“${label}”的核对字段不唯一`);
   const actual = await input.inputValue();
-  if (!optionValue || actual !== optionValue) throw new Error(`“${label}”点击后未核对到所选值`);
+  if (actual !== optionValue) throw new Error(`“${label}”点击后未核对到所选值`);
+}
+
+async function selectYesNo(frame: FrameLocator, label: string, value: boolean, falseLabel = '否'): Promise<void> {
+  const fieldName = { '是否涉外': 'isForeign', '是否法援': 'isLegalAid' }[label];
+  if (!fieldName) throw new Error('未登记的事实字段');
+  await selectCaseOption(frame, label, value ? '是' : falseLabel, fieldName);
 }
 
 async function selectProxySide(frame: FrameLocator, position: unknown): Promise<void> {
@@ -327,6 +333,160 @@ async function selectProxySide(frame: FrameLocator, position: unknown): Promise<
   if (!expected || await input.inputValue() !== expected) throw new Error('代理立场点击后未核对到所选值');
 }
 
+export interface KinglexObservedDefaults {
+  team: { teamId: string; teamName: string; displayLabel: string };
+  businessSupervisor: { empId: string; name: string };
+  leadLawyer: { empId: string; name: string };
+}
+
+async function hiddenValue(frame: FrameLocator, name: string): Promise<string> {
+  const input = frame.locator(`input[name="${name}"]`);
+  if (await input.count() !== 1) throw new Error(`真实表单字段 ${name} 不唯一`);
+  return (await input.inputValue()).trim();
+}
+
+async function readSinglePerson(frame: FrameLocator, triggerId: string, idName: string, textName: string, empName: string): Promise<{ empId: string; name: string }> {
+  const empId = await hiddenValue(frame, idName);
+  const name = await hiddenValue(frame, textName);
+  if (!empId || name !== empName) throw new Error(`“${textName}”未由团队选择自动回读为当前账号，已停止，不默认其他人员`);
+  const selected = frame.locator(`#${triggerId} .lawyer_empName_selected_input`).filter({ visible: true });
+  const selectedText = await selected.count() === 1 ? (await selected.innerText()).replace(/\s+/g, '').replace(/[x×]$/i, '') : '';
+  if (await selected.count() !== 1 || await selected.getAttribute('data-value') !== empId || selectedText !== empName) {
+    throw new Error(`“${textName}”的可见选择与隐藏 empId 不一致`);
+  }
+  return { empId, name };
+}
+
+async function selectCurrentAccountTeam(frame: FrameLocator, empName: string, draft: FilingDraft): Promise<KinglexObservedDefaults> {
+  if (!empName) throw new Error('当前会话未回传账号姓名，不能默认团队或人员');
+  let teamId = await hiddenValue(frame, 'teamId');
+  let teamName = await hiddenValue(frame, 'teamName');
+  let managerEmpId = '';
+  if (!teamId && !teamName) {
+    const trigger = frame.locator('#teamId_div').filter({ visible: true });
+    if (await trigger.count() !== 1) throw new Error('未找到唯一的所属团队选择器');
+    await trigger.click();
+    const candidates = frame.locator('.team_biaoqian_div_nameSelect1_gr').filter({ visible: true });
+    await candidates.first().waitFor({ state: 'visible', timeout: 10000 });
+    const matches: number[] = [];
+    for (let index = 0; index < await candidates.count(); index++) {
+      const candidate = candidates.nth(index);
+      if (await candidate.getAttribute('manageempname') === empName && await candidate.getAttribute('grade') === '2' && (await candidate.innerText()).trim() === empName) {
+        matches.push(index);
+      }
+    }
+    if (matches.length !== 1) throw new Error(`当前账号“${empName}”的律师团队选项不是唯一项，停止后续操作`);
+    const selected = candidates.nth(matches[0]);
+    managerEmpId = (await selected.getAttribute('manageempid') || '').trim();
+    const expectedTeamId = (await selected.getAttribute('name') || '').trim();
+    await selected.click();
+    teamId = await hiddenValue(frame, 'teamId');
+    teamName = await hiddenValue(frame, 'teamName');
+    if (!managerEmpId || !expectedTeamId || teamId !== expectedTeamId) throw new Error('团队选择后 teamId/管理人 empId 回读不一致');
+  }
+  if (!teamId || teamName !== empName) throw new Error('已有团队与当前账号不一致或缺少 teamId，未覆盖，请人工核对');
+  const businessSupervisor = await readSinglePerson(frame, 'chargeRersonEmpid_div', 'chargeRersonEmpid', 'chargeRerson', empName);
+  const leadLawyer = await readSinglePerson(frame, 'undertaHostkeEmpId_div', 'undertaHostkeEmpId', 'undertaHostkeEmpName', empName);
+  if (businessSupervisor.empId !== leadLawyer.empId || (managerEmpId && managerEmpId !== businessSupervisor.empId)) {
+    throw new Error('团队管理人、业务主管与主办律师的 empId 不一致，停止后续操作');
+  }
+  for (const [label, before, actual] of [['所属团队', draft.team, teamName], ['业务主管', draft.businessSupervisor, businessSupervisor.name], ['主办律师', draft.leadLawyer, leadLawyer.name]] as const) {
+    if (before && before !== actual) throw new Error(`准备单${label}“${before}”与真实页面回读“${actual}”不一致，未覆盖`);
+  }
+  return { team: { teamId, teamName, displayLabel: `${empName}律师团队` }, businessSupervisor, leadLawyer };
+}
+
+async function selectRiskFee(frame: FrameLocator, draft: FilingDraft): Promise<void> {
+  if (draft.upfrontFeeCents === null) throw new Error('旧风险草稿或当前草稿缺少前期金额，请补录，系统不会从费用表述猜测');
+  if (draft.riskPercent === null) throw new Error('风险收费必须填写执行回款比例');
+  await frame.locator('[name="chargeTypeSmall"][value="6"]').filter({ visible: true }).check();
+  const basis = frame.locator('.payment_left_lebel').filter({ has: frame.locator('[name="riskRateType"]') });
+  if (await basis.count() !== 1) throw new Error('风险比例基数容器不唯一');
+  const trigger = basis.locator('.payment_left_txt').filter({ visible: true });
+  if (await trigger.count() !== 1) throw new Error('风险比例基数选择器不唯一');
+  await trigger.click();
+  const execution = basis.locator('li[data-value="1"]').filter({ hasText: /^按执行回款$/ }).filter({ visible: true });
+  if (await execution.count() !== 1) throw new Error('“按执行回款”不是唯一真实选项');
+  await execution.click();
+  if (await hiddenValue(frame, 'riskRateType') !== '1') throw new Error('风险比例基数点击后未回读为“按执行回款”');
+  const upfront = frame.locator('input[name="contractMoney"]').filter({ visible: true });
+  const rate = frame.locator('input[name="riskChargeRate"]').filter({ visible: true });
+  if (await upfront.count() !== 1 || await rate.count() !== 1) throw new Error('半风险前期金额或比例控件不唯一');
+  await upfront.fill((draft.upfrontFeeCents / 100).toFixed(2));
+  await rate.fill(String(draft.riskPercent));
+  if (await upfront.inputValue() !== (draft.upfrontFeeCents / 100).toFixed(2) || await rate.inputValue() !== String(draft.riskPercent)) {
+    throw new Error('半风险前期金额或比例填写后回读不一致');
+  }
+  // 页面会自动出现“律师费/风险费用”应收行；本流程只填前期金额与回款比例，不编造应收日期或金额。
+}
+
+export function uniqueApproverMatch<T extends FilingApprover>(candidates: T[], expected: FilingApprover): T {
+  const matches = candidates.filter((candidate) => candidate.name === expected.name && candidate.role === expected.role && candidate.empId.trim());
+  if (matches.length !== 1) throw new Error(`审批人“${expected.name}（${expected.role}）”的唯一匹配数为 ${matches.length}；已停止后续线上动作`);
+  return matches[0];
+}
+
+export function observedRouteSummary(flow: string, approvalText: string, approver: FilingApprover): string {
+  const normalizedFlow = flow.replace(/\s+/g, ' ').trim();
+  const normalizedApprovers = approvalText.replace(/\s+/g, ' ').trim();
+  if (!normalizedFlow || !normalizedApprovers || !approver.empId) throw new Error('真实审批流程、审批人和 empId 均须回读');
+  if (/(^|\s)\+\d+($|\s)/.test(normalizedApprovers)) throw new Error('审批人仍有“+N”折叠项，请展开完整审批链后再试');
+  if (!normalizedApprovers.includes(approver.name)) throw new Error('真实审批链未显示已回读的默认审批人');
+  return `审批流程：${normalizedFlow}；审批人：${normalizedApprovers}；默认审批人已核对：${approver.name}（${approver.role}，empId=${approver.empId}）`;
+}
+
+async function confirmObservedApprovalRoute(currentPage: Page, progress: KinglexFilingProgress): Promise<{ routeSummary: string; approver: FilingApprover }> {
+  const projectId = progress.ids.project || '';
+  if (!projectId) throw new Error('缺少已保存项目编号，不能核对审批链');
+  const pages = (session.context?.pages() || [currentPage]).filter((page) => {
+    try {
+      assertTrustedKinglexUrl(page.url());
+      const url = new URL(page.url());
+      return url.pathname === '/ui/project/caseHome' && url.searchParams.get('ids') === projectId && !page.isClosed();
+    } catch { return false; }
+  });
+  if (pages.length !== 1) throw new Error('请在托管浏览器打开且仅打开本案的申请立案页面；未导航或新建其他项目');
+  const page = pages[0];
+  await trustedPage(page);
+  const flowInput = page.locator('input[placeholder="选择相关流程"]').filter({ visible: true });
+  const approvalLabel = page.getByText('审批人', { exact: true }).filter({ visible: true });
+  if (await flowInput.count() !== 1 || await approvalLabel.count() !== 1) throw new Error('当前页面未显示唯一的审批流程与审批人，已停止');
+  const approvalRow = approvalLabel.locator('xpath=ancestor::div[contains(@class,"k-apply-cell")][1]');
+  if (await approvalRow.count() !== 1 || await approvalRow.locator('.approval-tags').filter({ visible: true }).count() !== 1) throw new Error('审批人区域不唯一，已停止');
+  const options = page.locator('li[data-id], li[data-emp-id], li[data-empid], [role="option"][data-id], [role="option"][data-emp-id]').filter({ visible: true });
+  const candidates: Array<FilingApprover & { index: number }> = [];
+  for (let index = 0; index < await options.count(); index++) {
+    const option = options.nth(index);
+    const content = (await option.innerText()).replace(/\s+/g, ' ').trim();
+    const name = (await option.getAttribute('data-name') || await option.getAttribute('data-empname') || '').trim() || (content.includes(progress.draft!.approver.name) ? progress.draft!.approver.name : '');
+    const role = (await option.getAttribute('data-role') || await option.getAttribute('data-role-name') || '').trim() || (content.includes(progress.draft!.approver.role) ? progress.draft!.approver.role : '');
+    const empId = (await option.getAttribute('data-emp-id') || await option.getAttribute('data-empid') || await option.getAttribute('data-id') || '').trim();
+    if (name && role && empId) candidates.push({ name, role, empId, index });
+  }
+  let matched: FilingApprover & { index: number };
+  try { matched = uniqueApproverMatch(candidates, progress.draft!.approver); }
+  catch { throw new Error(`请在当前申请页展开审批人选择器，并确保“${progress.draft!.approver.name}（${progress.draft!.approver.role}）”只有一项；未执行提交`); }
+  await options.nth(matched.index).click();
+  const hidden = approvalRow.locator('input[type="hidden"]');
+  let hiddenReadback = false;
+  for (let index = 0; index < await hidden.count(); index++) {
+    const value = (await hidden.nth(index).inputValue()).trim();
+    if (value.split(/[,，;；]/).map((item) => item.trim()).includes(matched.empId)) hiddenReadback = true;
+  }
+  const selectedTags = approvalRow.locator('[data-id], [data-emp-id], [data-empid], [data-value]').filter({ visible: true });
+  let tagReadback = false;
+  for (let index = 0; index < await selectedTags.count(); index++) {
+    const tag = selectedTags.nth(index);
+    const id = (await tag.getAttribute('data-emp-id') || await tag.getAttribute('data-empid') || await tag.getAttribute('data-id') || await tag.getAttribute('data-value') || '').trim();
+    if (id === matched.empId && (await tag.innerText()).includes(matched.name)) tagReadback = true;
+  }
+  if (!hiddenReadback && !tagReadback) throw new Error('审批人点击后未从隐藏字段或已选标签回读 empId，已停止后续线上动作');
+  const approver = { name: matched.name, role: matched.role, empId: matched.empId };
+  const routeSummary = observedRouteSummary(await flowInput.inputValue(), await approvalRow.locator('.approval-tags').filter({ visible: true }).innerText(), approver);
+  await confirmRoute(progress.caseId, routeSummary, approver);
+  return { routeSummary, approver };
+}
+
 async function closePartyPopups(frame: FrameLocator): Promise<void> {
   for (const [queryName, closeClass] of [['clinet_querytext', 'clinet_tanchukuang_i'], ['opponent_querytext', 'opponent_tanchukuang_i']] as const) {
     const query = frame.locator(`input[name="${queryName}"]`);
@@ -337,11 +497,20 @@ async function closePartyPopups(frame: FrameLocator): Promise<void> {
   }
 }
 
+export interface OpenFilingFormResult {
+  fingerprint: string;
+  message: string;
+  disabledFields: string[];
+  observedDefaults?: KinglexObservedDefaults;
+  routeSummary?: string;
+  approver?: FilingApprover;
+}
+
 /**
  * 只打开并填写已识别的字段，不点击保存项目或申请立案。
- * 律师必须在可见弹层中选择当事人、团队、人员并核对实际审级。
+ * 团队、当前账号人员与审批链均以真实页面的可见选择和隐藏 ID 回读为准。
  */
-export async function openFilingForm(caseId: string): Promise<{ fingerprint: string; message: string; disabledFields: string[] }> {
+export async function openFilingForm(caseId: string): Promise<OpenFilingFormResult> {
   return serialized(async (page) => {
     const progress = await latestFiling(caseId);
     if (!progress?.draft || !['draft', 'ready', 'authorized'].includes(progress.status)) throw new Error('请先保存完整准备单；已提交案件请先回查');
@@ -350,6 +519,13 @@ export async function openFilingForm(caseId: string): Promise<{ fingerprint: str
     const preparation = progress.preparation || {};
     if (preparation.case_type !== '民事' || draft.duplicate.outcome === 'resume_existing_draft') {
       throw new Error('当前自动填表仅支持新建民事合同案件；续提或其他类型请在托管浏览器中按准备单人工办理');
+    }
+    if (progress.nextStep === 'submit_case') {
+      const observed = await confirmObservedApprovalRoute(page, progress);
+      return {
+        fingerprint: progress.fingerprint, disabledFields: [], ...observed,
+        message: `已从当前申请页回读审批流程、完整审批人和默认审批人 empId，并登记同一指纹的审批链；本操作没有点击申请立案。`
+      };
     }
     let frame = await currentCaseFrame(page);
     if (frame && await frame.locator('[name="case_submit"]').filter({ visible: true }).count() === 1) {
@@ -376,11 +552,25 @@ export async function openFilingForm(caseId: string): Promise<{ fingerprint: str
       if (!frame) throw new Error('新建项目表单未出现');
     }
     if (await frame.locator('[name="case_submit"]').filter({ visible: true }).count() !== 1) {
-      const categoryLabel = `民事案件>${draft.categoryPath[1] || '合同纠纷'}>${String(preparation.matter || '')}`;
-      const category = frame.locator('div.stepOne_radio').filter({ hasText: categoryLabel }).filter({ visible: true });
-      await category.waitFor({ state: 'visible', timeout: 10000 });
-      if (await category.count() !== 1) throw new Error(`当前类别中没有唯一的“${categoryLabel}”，请人工核对类别`);
+      const expectedPath = draft.categoryPath.map((part, index) => index === 0 && part === '民事' ? '民事案件' : part);
+      if (expectedPath[0] !== '民事案件' || expectedPath[1] !== '合同纠纷' || expectedPath.length < 3 || expectedPath.at(-1) !== String(preparation.matter || '')) {
+        throw new Error('类别必须从真实选项中唯一匹配当前案由，已停止');
+      }
+      const categoryLabel = expectedPath.join('>');
+      const categories = frame.locator('div.stepOne_radio').filter({ visible: true });
+      await categories.first().waitFor({ state: 'visible', timeout: 10000 });
+      const matches: number[] = [];
+      for (let index = 0; index < await categories.count(); index++) {
+        if ((await categories.nth(index).getAttribute('title'))?.trim() === categoryLabel) matches.push(index);
+      }
+      if (matches.length !== 1) throw new Error(`当前类别中没有唯一的“${categoryLabel}”，请人工核对类别`);
+      const category = categories.nth(matches[0]);
       await category.click();
+      const actualNames = (await category.locator('input[name^="usedName"]').evaluateAll((items) => items.map((item) => (item as HTMLInputElement).value.trim()).filter(Boolean)));
+      const actualIds = (await category.locator('input[name^="usedType"]').evaluateAll((items) => items.map((item) => (item as HTMLInputElement).value.trim()).filter(Boolean)));
+      if (JSON.stringify(actualNames) !== JSON.stringify(expectedPath) || actualIds.length !== expectedPath.length || actualIds.some((id) => !id)) {
+        throw new Error('类别点击后 usedName/usedType 隐藏 ID 回读不一致');
+      }
       const next = frame.locator('div.stepOne_foot_forward').filter({ visible: true });
       await next.waitFor({ state: 'visible', timeout: 10000 });
       if (await next.count() !== 1) throw new Error('未找到唯一的进入正式表单按钮');
@@ -416,13 +606,13 @@ export async function openFilingForm(caseId: string): Promise<{ fingerprint: str
         if (hiddenValue && hiddenValue !== (draft.feeAmountCents / 100).toFixed(2)) throw new Error('隐藏固定收费栏与准备单金额不一致，请人工核对');
       }
     } else {
-      const rate = frame.locator('[name="riskChargeRate"]');
-      await rate.waitFor({ state: 'visible', timeout: 10000 });
-      await rate.fill(String(draft.riskPercent ?? ''));
+      await selectRiskFee(frame, draft);
     }
     await frame.locator('[name="chargeRemark"]').fill([draft.feeTerms, ...draft.feePlans.map((plan) => `${plan.name}：${plan.amountCents === null ? '待核对' : (plan.amountCents / 100).toFixed(2)}元；${plan.expectedDate || plan.condition}`)].filter(Boolean).join('\n'));
-    if (await frame.locator('#moreSelectTitle').count() === 1 && draft.scopeStages.length) {
-      if (!(await scopeStageOption(frame, draft.scopeStages[0]).isVisible())) await frame.locator('#moreSelectTitle').click();
+    if (await frame.locator('#moreSelectTitle').count() === 1 && (draft.scopeStages.length || draft.proxyPermission)) {
+      const stageHidden = Boolean(draft.scopeStages.length) && !(await scopeStageOption(frame, draft.scopeStages[0]).isVisible());
+      const permissionHidden = Boolean(draft.proxyPermission) && await frame.locator('[name="caseProxyType"]').filter({ visible: true }).count() === 0;
+      if (stageHidden || permissionHidden) await frame.locator('#moreSelectTitle').click();
     }
     for (const stage of draft.scopeStages) {
       const option = scopeStageOption(frame, stage);
@@ -431,6 +621,13 @@ export async function openFilingForm(caseId: string): Promise<{ fingerprint: str
       if (!(await checkbox.isChecked())) await option.click();
       if (!(await checkbox.isChecked())) throw new Error(`代理审级“${stage}”点击后未确认选中`);
     }
+    if (draft.proxyPermission) {
+      const value = draft.proxyPermission === 'general' ? '0' : '1';
+      const permission = frame.locator(`[name="caseProxyType"][value="${value}"]`).filter({ visible: true });
+      if (await permission.count() !== 1) throw new Error('代理权限未找到唯一真实选项');
+      await permission.check();
+      if (!(await permission.isChecked())) throw new Error('代理权限点击后未确认选中');
+    }
     if (!draft.opponents.length) {
       const noOpponent = frame.getByLabel('确定无关联当事人', { exact: true });
       if (await noOpponent.count() !== 1) throw new Error('无对方当事人时，未找到“确定无关联当事人”选项');
@@ -438,23 +635,24 @@ export async function openFilingForm(caseId: string): Promise<{ fingerprint: str
     }
     await selectYesNo(frame, '是否涉外', draft.caseFlags.foreign);
     await selectProxySide(frame, preparation.position);
-    if (draft.caseFlags.publicInterest) {
-      const charity = frame.getByRole('button', { name: '是否公益', exact: true }).filter({ visible: true });
-      const charityText = (await charity.innerText()).replace(/\s+/g, '');
-      if (!/^公益项目（(无|有)财政补贴）$/.test(charityText)) throw new Error('公益项目须由办理人在真实表单中明确区分无财政补贴或有财政补贴');
-    } else await selectYesNo(frame, '是否公益', false, '非公益项目');
+    const publicInterest = FILING_PUBLIC_INTEREST_OPTIONS.find((option) => option.value === draft.caseFlags.publicInterestKind);
+    if (!publicInterest) throw new Error('公益项目必须按真实三态重新确认，旧草稿缺少补贴类型时不会猜测');
+    await selectCaseOption(frame, '是否公益', publicInterest.label, 'charity', publicInterest.pageValue);
     const disabledFields: string[] = [];
     const legalAid = frame.getByRole('button', { name: '是否法援', exact: true }).filter({ visible: true });
     if (await legalAid.count() === 1 && await legalAid.getAttribute('aria-disabled') === 'true') {
       if (draft.caseFlags.legalAid || !draft.caseFlags.legalAidDisabledEvidence) throw new Error('法援当前禁用，请先在准备单记录页面依据，不能默认选择“否”');
       disabledFields.push('是否法援');
     } else await selectYesNo(frame, '是否法援', draft.caseFlags.legalAid);
+    const identity = await checkLogin(page);
+    const observedDefaults = await selectCurrentAccountTeam(frame, identity.empName || '', draft);
     const dialogMessage = takePageDialogMessage();
     if (dialogMessage) throw new Error(`金助理提示：${dialogMessage}`);
     return {
       fingerprint: progress.fingerprint,
       disabledFields,
-      message: `已按准备单核对并填写案由、日期、收费、标的额、审级及事实标记。请继续在可见弹层选择当事人、团队和人员；本操作没有点击保存项目或申请立案。${disabledFields.length ? `禁用项：${disabledFields.join('、')}。` : ''}`
+      observedDefaults,
+      message: `已按准备单核对并填写案由、日期、收费、标的额、审级及事实标记；团队“${observedDefaults.team.displayLabel}”、业务主管和主办律师均已按当前账号回读隐藏 ID。请继续在可见弹层选择当事人；案源、线索与合办人员保留人工选择。本操作没有点击保存项目或申请立案。${disabledFields.length ? `禁用项：${disabledFields.join('、')}。` : ''}`
     };
   });
 }
