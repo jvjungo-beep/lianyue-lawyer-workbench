@@ -1,7 +1,9 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   CaseBusinessCategory,
+  CaseDismissal,
   CaseDocument,
   CaseProfile,
   CaseSummary,
@@ -165,6 +167,18 @@ export function getDb(): DatabaseSync {
       sort_order INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
+    );
+
+    -- 平台排除清单：人工确认「这不是案件」后仅删除平台登记，物理文件夹保持原样；
+    -- 记录在此表中用于防止后续扫描把同一目录重复收回平台。
+    CREATE TABLE IF NOT EXISTS case_dismissals (
+      id TEXT PRIMARY KEY,
+      root_path TEXT NOT NULL UNIQUE,
+      case_name TEXT NOT NULL,
+      profile_snapshot_json TEXT,
+      document_count INTEGER NOT NULL DEFAULT 0,
+      source TEXT NOT NULL DEFAULT 'manual',
+      dismissed_at TEXT NOT NULL
     );
   `);
 
@@ -393,6 +407,82 @@ export function updateCaseRootPath(caseId: string, rootPath: string): void {
 export function deleteCaseRow(caseId: string): void {
   const db = getDb();
   db.prepare('DELETE FROM cases WHERE id = ?').run(caseId);
+}
+
+interface CaseDismissalRow {
+  id: string;
+  root_path: string;
+  case_name: string;
+  profile_snapshot_json: string | null;
+  document_count: number;
+  source: string;
+  dismissed_at: string;
+}
+
+function mapDismissalRow(row: CaseDismissalRow): CaseDismissal {
+  let snapshot: CaseProfile | null = null;
+  if (row.profile_snapshot_json) {
+    try { snapshot = JSON.parse(row.profile_snapshot_json) as CaseProfile; } catch { snapshot = null; }
+  }
+  return {
+    id: row.id,
+    rootPath: row.root_path,
+    caseName: row.case_name,
+    profileSnapshot: snapshot,
+    documentCount: row.document_count || 0,
+    dismissedAt: row.dismissed_at,
+    source: row.source === 'bulk' ? 'bulk' : 'manual'
+  };
+}
+
+export function listCaseDismissals(): CaseDismissal[] {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT * FROM case_dismissals ORDER BY dismissed_at DESC')
+    .all() as unknown as CaseDismissalRow[];
+  return rows.map(mapDismissalRow);
+}
+
+export function getCaseDismissalPaths(): Set<string> {
+  const db = getDb();
+  const rows = db.prepare('SELECT root_path FROM case_dismissals').all() as Array<{ root_path: string }>;
+  return new Set(rows.map((r) => r.root_path));
+}
+
+export function upsertCaseDismissal(input: {
+  rootPath: string;
+  caseName: string;
+  profileSnapshot: CaseProfile | null;
+  documentCount: number;
+  source?: 'manual' | 'bulk';
+}): CaseDismissal {
+  const db = getDb();
+  const normalized = path.resolve(input.rootPath);
+  const existing = db.prepare('SELECT * FROM case_dismissals WHERE root_path = ?').get(normalized) as CaseDismissalRow | undefined;
+  if (existing) return mapDismissalRow(existing);
+  const id = `dismiss_${crypto.randomUUID().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO case_dismissals (id, root_path, case_name, profile_snapshot_json, document_count, source, dismissed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    normalized,
+    input.caseName,
+    input.profileSnapshot ? JSON.stringify(input.profileSnapshot) : null,
+    Math.max(0, Math.trunc(input.documentCount)),
+    input.source === 'bulk' ? 'bulk' : 'manual',
+    now
+  );
+  return mapDismissalRow(db.prepare('SELECT * FROM case_dismissals WHERE id = ?').get(id) as unknown as CaseDismissalRow);
+}
+
+export function deleteCaseDismissal(id: string): CaseDismissal | null {
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM case_dismissals WHERE id = ?').get(id) as CaseDismissalRow | undefined;
+  if (!row) return null;
+  db.prepare('DELETE FROM case_dismissals WHERE id = ?').run(id);
+  return mapDismissalRow(row);
 }
 
 function mapDocRow(r: Record<string, unknown>): CaseDocument {

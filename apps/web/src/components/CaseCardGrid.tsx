@@ -14,12 +14,11 @@ interface CaseCardGridProps {
   }>;
 }
 
-const STATUS_LABELS: Record<CaseWorkStatus | 'excluded', string> = {
+const STATUS_LABELS: Record<CaseWorkStatus, string> = {
   active: '在办',
   preparing: '准备立案',
   pending_archive: '结案待归档',
-  archived: '已归档',
-  excluded: '并非案件项目'
+  archived: '已归档'
 };
 
 function splitAttorneys(raw?: string): string[] {
@@ -44,7 +43,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   onReconcileCases
 }) => {
   const [search, setSearch] = useState('');
-  const [status, setStatus] = useState<CaseWorkStatus | 'excluded'>('active');
+  const [status, setStatus] = useState<CaseWorkStatus>('active');
   const [category, setCategory] = useState<'all' | CaseBusinessCategory>('all');
   const [attorneyQuery, setAttorneyQuery] = useState('');
   const [attorneyMenuOpen, setAttorneyMenuOpen] = useState(false);
@@ -73,7 +72,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
     const query = search.trim().toLowerCase();
     const aq = attorneyQuery.trim().toLowerCase();
     return cases.filter((item) => {
-      if (status === 'excluded' ? !item.excluded : item.excluded || (item.workStatus || 'active') !== status) return false;
+      if ((item.workStatus || 'active') !== status) return false;
       if (category !== 'all' && item.businessCategory !== category) return false;
       const itemAttorneys = splitAttorneys(item.attorney);
       if (attorneyQuery === UNASSIGNED_SENTINEL) {
@@ -111,7 +110,6 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   };
 
   const statusBadgeClass = (item: CaseSummary) => {
-    if (item.excluded) return 'bg-slate-100 text-slate-500';
     const ws = item.workStatus || 'active';
     if (ws === 'archived') return 'bg-slate-100 text-slate-500';
     if (ws === 'pending_archive') return 'bg-amber-50 text-amber-700';
@@ -189,7 +187,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
             className="field-control h-9 w-full rounded-md border border-[#dce1e8] bg-white pl-8 pr-3 text-xs text-slate-800"
           />
         </div>
-        <select aria-label="案件卡片状态筛选" value={status} onChange={(event) => setStatus(event.target.value as CaseWorkStatus | 'excluded')} className="field-control h-9 rounded-md border border-[#dce1e8] bg-white pl-3 text-xs text-slate-700">
+        <select aria-label="案件卡片状态筛选" value={status} onChange={(event) => setStatus(event.target.value as CaseWorkStatus)} className="field-control h-9 rounded-md border border-[#dce1e8] bg-white pl-3 text-xs text-slate-700">
           {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
         <select aria-label="案件卡片类型筛选" value={category} onChange={(event) => setCategory(event.target.value as 'all' | CaseBusinessCategory)} className="field-control h-9 rounded-md border border-[#dce1e8] bg-white pl-3 text-xs text-slate-700">
@@ -306,7 +304,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
               <div className="flex items-start justify-between gap-3">
                 <h3 className="line-clamp-2 min-h-[40px] text-[14px] font-medium leading-5 text-[#17243a] group-hover:text-[#a61e3c]">{item.name}</h3>
                 <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${statusBadgeClass(item)}`}>
-                  {STATUS_LABELS[item.excluded ? 'excluded' : item.workStatus || 'active']}
+                  {STATUS_LABELS[item.workStatus || 'active']}
                 </span>
               </div>
               <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-100 pt-3 text-[11px] text-slate-500">

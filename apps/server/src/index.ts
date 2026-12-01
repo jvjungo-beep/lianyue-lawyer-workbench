@@ -92,6 +92,7 @@ import { addCaseLog, assignDailyCaseLog, CaseLogError, listCaseLogs, listPending
 import { exportCaseWorkLogs } from './caseLogExporter.js';
 import { updateCaseWorkStatus } from './caseStatus.js';
 import { setCaseExcluded } from './caseExclusion.js';
+import { dismissCase, listCaseDismissals, removeDismissal, restoreDismissal } from './caseDismissalService.js';
 import { getLedgerStatus, initializeLedger, syncLedgerFiles } from './ledgerService.js';
 import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor.js';
 import { readTextContent, saveTextContent } from './textEditor.js';
@@ -407,6 +408,35 @@ export async function createApp() {
     deleteCaseRow(req.params.caseId);
     syncLedgerFiles();
     return { ok: true };
+  });
+
+  // ─── 平台排除清单：人工确认「这不是案件」，只删登记、物理文件夹零改动 ──────
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/dismiss', async (req, reply) => {
+    try {
+      return await dismissCase(req.params.caseId);
+    } catch (error) {
+      if (error instanceof Error && error.message === '案件不存在') {
+        return reply.code(404).send({ error: error.message });
+      }
+      throw error;
+    }
+  });
+  app.get('/api/case-dismissals', async () => listCaseDismissals());
+  app.post<{ Body: { id?: string } }>('/api/case-dismissals/restore', async (req, reply) => {
+    if (!req.body?.id) return reply.code(400).send({ error: '缺少排除记录 id' });
+    try {
+      return restoreDismissal(req.body.id);
+    } catch (error) {
+      return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+  app.post<{ Body: { id?: string } }>('/api/case-dismissals/remove', async (req, reply) => {
+    if (!req.body?.id) return reply.code(400).send({ error: '缺少排除记录 id' });
+    try {
+      return { ok: true, removed: removeDismissal(req.body.id) };
+    } catch (error) {
+      return reply.code(404).send({ error: error instanceof Error ? error.message : String(error) });
+    }
   });
 
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/reveal', async (req, reply) => {

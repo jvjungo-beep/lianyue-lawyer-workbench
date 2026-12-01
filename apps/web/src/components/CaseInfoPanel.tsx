@@ -6,8 +6,7 @@ import type { CaseProfile, CaseWorkStatus, DeadlineRecord, PartyInfo, PartyPosit
 const FIELD_LABELS: Record<string, string> = {
   caseNumber: '案号', court: '法院', causeOfAction: '案由', ourParties: '我方当事人', opponentParties: '对方当事人', thirdParties: '第三人'
 };
-type CaseStatusChoice = CaseWorkStatus | 'excluded';
-const STATUS_LABELS: Record<CaseStatusChoice, string> = { active: '在办', preparing: '准备立案', pending_archive: '结案待归档', archived: '已归档', excluded: '并非案件项目' };
+const STATUS_LABELS: Record<CaseWorkStatus, string> = { active: '在办', preparing: '准备立案', pending_archive: '结案待归档', archived: '已归档' };
 const INPUT_CLASS = 'field-control mt-1 w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-[13px] text-slate-800 focus:border-slate-400 focus:outline-none';
 
 function partyText(profile: CaseProfile, key: 'ourParties' | 'opponentParties'): string {
@@ -39,10 +38,11 @@ export const CaseInfoPanel: React.FC<{
   documentCount: number;
   onProfileUpdated: (profile: CaseProfile) => void;
   onStatusChange: (status: CaseWorkStatus) => Promise<void>;
-  onExcludedChange: (excluded: boolean) => Promise<void>;
+  /** 人工确认「这不是案件」：移出平台登记，物理文件夹零改动 */
+  onDismissCase: () => Promise<void>;
   onOpenFiling: () => void;
   embedded?: boolean;
-}> = ({ profile, rootPath, documentCount, onProfileUpdated, onStatusChange, onExcludedChange, onOpenFiling, embedded = false }) => {
+}> = ({ profile, rootPath, documentCount, onProfileUpdated, onStatusChange, onDismissCase, onOpenFiling, embedded = false }) => {
   const [items, setItems] = useState<DeadlineRecord[]>([]);
   const [copied, setCopied] = useState('');
   const [error, setError] = useState(false);
@@ -50,6 +50,8 @@ export const CaseInfoPanel: React.FC<{
   const [extractionMessage, setExtractionMessage] = useState('');
   const [saving, setSaving] = useState(false);
   const [statusSaving, setStatusSaving] = useState(false);
+  const [dismissOpen, setDismissOpen] = useState(false);
+  const [dismissing, setDismissing] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editMessage, setEditMessage] = useState('');
   const [draft, setDraft] = useState(() => makeDraft(profile));
@@ -111,20 +113,24 @@ export const CaseInfoPanel: React.FC<{
     } finally { setSaving(false); }
   };
 
-  const changeStatus = async (choice: CaseStatusChoice) => {
+  const changeStatus = async (choice: CaseWorkStatus) => {
     setStatusSaving(true); setEditMessage('');
     try {
-      if (choice === 'excluded') {
-        await onExcludedChange(true);
-        setEditMessage('已标记为「并非案件项目」，原目录已生成 _并非案件项目.md，材料未删除');
-      } else {
-        if (profile.excluded) await onExcludedChange(false);
-        await onStatusChange(choice);
-        setEditMessage(`状态已更新为「${STATUS_LABELS[choice]}」，摘要与索引已同步，目录位置保持不变`);
-      }
+      await onStatusChange(choice);
+      setEditMessage(`状态已更新为「${STATUS_LABELS[choice]}」，摘要与索引已同步，目录位置保持不变`);
     } catch (err) {
       setEditMessage(`状态更新失败：${err instanceof Error ? err.message : String(err)}`);
     } finally { setStatusSaving(false); }
+  };
+
+  const confirmDismiss = async () => {
+    setDismissing(true);
+    try {
+      await onDismissCase();
+      setDismissOpen(false);
+    } catch (err) {
+      setEditMessage(`移出失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally { setDismissing(false); }
   };
 
   const last = items.filter((deadline) => deadline.status === 'done').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
@@ -181,7 +187,7 @@ export const CaseInfoPanel: React.FC<{
           {editing && (
             <div className="mt-6 border-t border-slate-100 pt-5">
               <div className="flex flex-wrap items-center gap-2">
-                <select aria-label="案件状态" value={profile.excluded ? 'excluded' : profile.workStatus || 'active'} disabled={statusSaving} onChange={(event) => void changeStatus(event.target.value as CaseStatusChoice)} className="select-control rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-700">
+                <select aria-label="案件状态" value={profile.workStatus || 'active'} disabled={statusSaving} onChange={(event) => void changeStatus(event.target.value as CaseWorkStatus)} className="select-control rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-700">
                   {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </select>
                 <button type="button" onClick={() => void saveProfile()} disabled={saving} className="brand-primary flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white disabled:opacity-50 cursor-pointer">
@@ -233,7 +239,46 @@ export const CaseInfoPanel: React.FC<{
             </div>
           )}
         </section>
+
+        <section className="rounded-lg border border-[#e3bac4] bg-[#fdf5f7] p-5 text-[13px] text-slate-700">
+          <h2 className="text-sm font-semibold text-[#9f1e3a]">这不是案件？</h2>
+          <p className="mt-2 text-xs leading-6 text-slate-600">
+            如果本目录只是某个案件里的参考资料或子文件夹，可以把本案件从平台移出。平台只会删除本案件的登记、材料索引、待办与日志，
+            <b className="text-slate-800">不会删除、移动或改写电脑上的任何文件夹与文件</b>，并会记住该目录，以后扫描不再收回平台。
+          </p>
+          <button
+            type="button"
+            onClick={() => setDismissOpen(true)}
+            className="mt-3 rounded-md border border-[#c98899] bg-white px-3 py-2 text-xs font-medium text-[#9f1e3a] cursor-pointer hover:bg-[#f7e8eb]"
+          >
+            这不是案件，移出平台
+          </button>
+        </section>
       </div>
+
+      {dismissOpen && (
+        <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-2xl">
+            <h3 className="text-sm font-semibold text-[#9f1e3a]">确认「这不是案件」并移出平台</h3>
+            <div className="mt-3 space-y-2 rounded-md bg-stone-50 p-3 text-xs leading-6 text-slate-600">
+              <p><span className="text-slate-400">案件</span> · {profile.caseName}</p>
+              <p className="break-all"><span className="text-slate-400">文件夹</span> · {rootPath}</p>
+              <p><span className="text-slate-400">平台内材料索引</span> · {documentCount} 份（随登记一并清理）</p>
+            </div>
+            <div className="mt-3 space-y-1 text-xs leading-6">
+              <p className="text-slate-700">将删除：平台登记、材料索引、待办/开庭节点、办案日志、办案会话、台账索引条目。</p>
+              <p className="font-medium text-emerald-700">完全不动：电脑上的文件夹与其中所有文件（不删除、不移动、不写入标记）。</p>
+              <p className="text-slate-500">移出后该目录进入「已排除目录」，以后扫描不会再收回平台；可在设置中恢复。</p>
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setDismissOpen(false)} disabled={dismissing} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-600 cursor-pointer disabled:opacity-50">取消</button>
+              <button type="button" onClick={() => void confirmDismiss()} disabled={dismissing} className="rounded-md bg-[#9f1e3a] px-3 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-50">
+                {dismissing ? '正在移出…' : '确认移出平台'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 };

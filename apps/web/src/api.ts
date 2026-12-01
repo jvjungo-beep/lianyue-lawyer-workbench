@@ -3,6 +3,7 @@ import type {
   BusinessControlSourceInfo,
   BusinessControlSyncResult,
   CaseBusinessCategory,
+  CaseDismissal,
   CaseDocument,
   CaseFileNode,
   CaseLogEntry,
@@ -250,6 +251,28 @@ export const api = {
     }),
   deleteCase: (caseId: string) =>
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' }),
+  // 人工确认「这不是案件」：只删平台登记，物理文件夹零改动
+  dismissCase: (caseId: string) =>
+    req<{
+      ok: boolean;
+      caseId: string;
+      caseName: string;
+      rootPath: string;
+      documentCount: number;
+      physicalFilesUntouched: true;
+    }>(`/api/cases/${encodeURIComponent(caseId)}/dismiss`, { method: 'POST' }),
+  listCaseDismissals: () => req<CaseDismissal[]>('/api/case-dismissals'),
+  restoreCaseDismissal: (id: string) =>
+    req<{ ok: boolean; caseId: string; caseName: string; rootPath: string; existed: boolean }>(
+      '/api/case-dismissals/restore',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }
+    ),
+  removeCaseDismissal: (id: string) =>
+    req<{ ok: boolean; removed: CaseDismissal }>('/api/case-dismissals/remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id })
+    }),
   revealCaseFolder: (caseId: string) =>
     req<{ ok: boolean; path?: string }>(`/api/cases/${encodeURIComponent(caseId)}/reveal`, { method: 'POST' }),
   getCaseOcrStatus: (caseId: string, folderRelPath: string) =>

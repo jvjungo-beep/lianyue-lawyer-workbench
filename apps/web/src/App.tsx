@@ -719,11 +719,13 @@ export const App: React.FC = () => {
                     notify(`案件状态已更新为${workStatus === 'preparing' ? '准备立案' : workStatus === 'active' ? '在办' : workStatus === 'pending_archive' ? '结案待归档' : '已归档'}，目录位置保持不变`);
                   }}
                   onOpenFiling={() => { setIntakeCaseId(currentCaseId); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
-                  onExcludedChange={async (excluded) => {
-                    const result = await api.excludeCase(currentCaseId, excluded);
-                    setCurrentProfile(result.profile);
+                  onDismissCase={async () => {
+                    const result = await api.dismissCase(currentCaseId);
+                    notify(`已从平台移出「${result.caseName}」：清理 ${result.documentCount} 份材料索引，电脑上的文件夹与文件未做任何改动`);
+                    setCurrentProfile(null);
+                    setCurrentCaseId(null);
+                    setCurrentRootPath('');
                     await refreshCasesList();
-                    notify(excluded ? '已生成 _并非案件项目.md，资料包未删除' : '已恢复为案件项目并移除标识文件');
                   }}
                 />
               </section>

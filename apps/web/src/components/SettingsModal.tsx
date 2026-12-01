@@ -9,10 +9,11 @@ import {
 } from '@litigation/shared';
 import { api } from '../api';
 import { LawyerRosterPanel } from './LawyerRosterPanel';
+import { CaseDismissalPanel } from './CaseDismissalPanel';
 import { WechatAssistantCard } from './WechatAssistantCard';
 import { WorkAuthorSettings } from './WorkAuthorSettings';
 
-type SettingsSection = 'models' | 'runtime' | 'retainer' | 'author';
+type SettingsSection = 'models' | 'runtime' | 'retainer' | 'author' | 'dismissals';
 
 interface SettingsModalProps {
   open: boolean;
@@ -159,6 +160,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     { key: 'author', label: '我的署名', hint: '工作日志登记身份' },
     { key: 'models', label: '模型与密钥', hint: 'API Key、模型与隐私' },
     { key: 'retainer', label: '委托手续档案', hint: '律师名册与常用信息' },
+    { key: 'dismissals', label: '已排除目录', hint: '移出平台的目录与恢复' },
     { key: 'runtime', label: '本机环境', hint: '存储、微信助理与后台记录' }
   ] as const;
   const showLawFirmSettings = isLawFirmModelProvider(chatProvider) || isLawFirmModelProvider(visionProvider);
@@ -362,6 +364,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
 
             {section === 'retainer' && (
               <LawyerRosterPanel onNotify={onNotify} />
+            )}
+
+            {section === 'dismissals' && (
+              <CaseDismissalPanel onNotify={onNotify} />
             )}
 
             {section === 'runtime' && (

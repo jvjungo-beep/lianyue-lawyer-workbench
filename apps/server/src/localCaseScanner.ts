@@ -11,7 +11,7 @@ import type {
   LocalScanSummary,
   ScannedCaseItem
 } from '@litigation/shared';
-import { listCases } from './db.js';
+import { getCaseDismissalPaths, listCases } from './db.js';
 import {
   createModelClient,
   describeActualModel,
@@ -661,6 +661,19 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
     options.onProgress?.(ev);
   };
 
+  // 人工确认「这不是案件」的排除清单：扫描时既不送 AI、也不出现在结果中。
+  // 同时登记 realpath 形式，兼容 macOS /var ↔ /private/var 等软链路径。
+  const dismissedPaths = new Set<string>();
+  for (const storedPath of getCaseDismissalPaths()) {
+    dismissedPaths.add(storedPath);
+    try { dismissedPaths.add(fs.realpathSync(storedPath)); } catch { /* 目录可能已不存在 */ }
+  }
+  const isDismissedPath = (absPath: string): boolean => {
+    const resolved = path.resolve(absPath);
+    if (dismissedPaths.has(resolved)) return true;
+    try { return dismissedPaths.has(fs.realpathSync(resolved)); } catch { return false; }
+  };
+
   const registeredByPath = new Map<string, string>();
   try {
     for (const c of listCases()) {
@@ -740,10 +753,31 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
     } catch {
       rootReal = rootAbsPath;
     }
+    // 用户直接选中一个已被人工排除的目录时不做任何识别，明确提示原因
+    if (includeRootCandidate && isDismissedPath(rootReal)) {
+      emit({
+        type: 'status',
+        message: `该文件夹已在「已排除目录」中（曾人工确认不是案件），已跳过：${rootReal}`,
+        modelLabel,
+        depth: 0,
+        inspectedDirs: inspectedDirCount
+      });
+      return;
+    }
+    const collectChildren = (
+      parentAbsPath: string,
+      childDepth: number,
+      onlyNames?: string[],
+      mode?: ChildCollectMode
+    ): DirSnapshot[] =>
+      collectChildSnapshots(parentAbsPath, rootReal, childDepth, onlyNames, mode).filter(
+        (snap) => !isDismissedPath(snap.absPath)
+      );
     let queue: DirSnapshot[];
     if (options.seedPaths?.length) {
       queue = options.seedPaths.flatMap(seed => {
         try {
+          if (isDismissedPath(seed)) return [];
           if (!fs.statSync(seed).isDirectory()) return [];
           const relative = path.relative(rootReal, seed);
           if (relative.startsWith('..') || path.isAbsolute(relative)) return [];
@@ -758,7 +792,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
       // 否则直接选中一个案件文件夹（如「样例仲裁案」）时只会扫描其内部归档子目录，
       // 根目录自己的诉状/合同/仲裁材料永远不会被识别，表现为"选择了文件夹却扫不出来"。
       const rootCandidate = includeRootCandidate ? buildDirSnapshot(rootReal, rootReal, 0) : null;
-      queue = collectChildSnapshots(rootReal, rootReal, 1, undefined, { fullDisk, realVisited });
+      queue = collectChildren(rootReal, 1, undefined, { fullDisk, realVisited });
       if (rootCandidate) queue = [rootCandidate, ...queue];
     }
     if (queue.length === 0) {
@@ -794,7 +828,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
         visitedDirs.add(key);
         if (snap.depth < maxDepth) {
           nextQueue.push(
-            ...collectChildSnapshots(snap.absPath, rootReal, snap.depth, undefined, { fullDisk, realVisited })
+            ...collectChildren(snap.absPath, snap.depth, undefined, { fullDisk, realVisited })
           );
         } else {
           truncated = true;
@@ -846,7 +880,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
               if (snap.directSubdirs.length > 0) {
                 if (snap.depth < maxDepth) {
                   nextQueue.push(
-                    ...collectChildSnapshots(snap.absPath, rootReal, snap.depth + 1, undefined, {
+                    ...collectChildren(snap.absPath, snap.depth + 1, undefined, {
                       fullDisk,
                       realVisited
                     })
@@ -865,9 +899,8 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
             }
             if (dec.alsoExpandSubdirs && snap.directSubdirs.length > 0) {
               if (snap.depth < maxDepth) {
-                const children = collectChildSnapshots(
+                const children = collectChildren(
                   snap.absPath,
-                  rootReal,
                   snap.depth + 1,
                   dec.expandSubdirNames,
                   { fullDisk, realVisited }
@@ -884,7 +917,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
             if (snap.directSubdirs.length > 0) {
               if (snap.depth < maxDepth) {
                 nextQueue.push(
-                  ...collectChildSnapshots(snap.absPath, rootReal, snap.depth + 1, undefined, {
+                  ...collectChildren(snap.absPath, snap.depth + 1, undefined, {
                     fullDisk,
                     realVisited
                   })
@@ -996,6 +1029,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
   // inside it and it directly holds files, sample its contents once and let AI confirm whether itself is a case.
   const allFoundPaths = Array.from(casesMap.keys());
   const emptyExpanded = expandedContainers.filter((container) => {
+    if (isDismissedPath(container.absPath)) return false;
     if (container.approxFileCount === 0) return false;
     const prefix = container.absPath + path.sep;
     const hasDescendantCase = allFoundPaths.some((p) => p === container.absPath || p.startsWith(prefix));

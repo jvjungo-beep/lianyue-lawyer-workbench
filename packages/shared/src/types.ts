@@ -756,3 +756,19 @@ export interface WechatChannelStatus {
   recentResults: WechatRecentResult[];
   config: WechatChannelConfig;
 }
+
+// ─── 平台排除清单（人工确认「这不是案件」，仅删平台登记、不碰物理文件夹） ───────
+
+export interface CaseDismissal {
+  id: string;
+  /** 规范化绝对路径 */
+  rootPath: string;
+  /** 移出前的案件名称 */
+  caseName: string;
+  /** 移出前案件资料快照（用于恢复登记时回填） */
+  profileSnapshot: CaseProfile | null;
+  /** 平台内材料索引数量（仅记录，便于说明将清理多少条） */
+  documentCount: number;
+  dismissedAt: string;
+  source: 'manual' | 'bulk';
+}
