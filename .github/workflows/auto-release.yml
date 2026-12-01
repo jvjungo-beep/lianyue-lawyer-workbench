@@ -6,6 +6,12 @@ on:
       - 'v*'
   workflow_dispatch:
 
+# 一次 push 多个 tag 会触发多个 run；本 workflow 会遍历全部 tag 全量刷新
+# Release，并发运行会互相覆盖发布正文。固定 group 串行排队，不取消正在跑的。
+concurrency:
+  group: release-publish
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
