@@ -433,6 +433,36 @@ export function finishTaskRun(
     );
 }
 
+/**
+ * Reconcile persisted running rows with the in-memory registry after restart or
+ * stream loss. Only stale running rows are changed; active and terminal tasks
+ * are never overwritten. The returned records carry the exact persisted reason.
+ */
+export function reconcileInterruptedTaskRuns(
+  activeTaskIds: Iterable<string> = [],
+  options: { status?: 'failed' | 'cancelled'; reason?: string } = {}
+): TaskRunRecord[] {
+  const active = new Set(activeTaskIds);
+  const status = options.status || 'failed';
+  const reason = options.reason?.trim() || (
+    status === 'cancelled'
+      ? '服务重启或连接中断，任务已取消；请核对处理记录后重新发起。'
+      : '服务重启或连接中断，任务已中断；请核对处理记录后重新发起。'
+  );
+  const staleRows = (getDb().prepare(`SELECT * FROM task_runs WHERE status = 'running' ORDER BY created_at ASC`)
+    .all() as Array<Record<string, unknown>>).filter((row) => !active.has(String(row.id)));
+  const reconciled: TaskRunRecord[] = [];
+  for (const row of staleRows) {
+    const now = nowIso();
+    const changed = getDb().prepare(`UPDATE task_runs SET status = ?, error_message = ?, updated_at = ?, completed_at = ?
+      WHERE id = ? AND status = 'running'`).run(status, reason, now, now, String(row.id));
+    if (!changed.changes) continue;
+    const updated = getDb().prepare('SELECT * FROM task_runs WHERE id = ?').get(String(row.id)) as Record<string, unknown>;
+    reconciled.push(mapTask(updated));
+  }
+  return reconciled;
+}
+
 export function deduplicateDeadlines(items: DeadlineRecord[]): DeadlineRecord[] {
   const unique = new Map<string, DeadlineRecord>();
   for (const item of items) {

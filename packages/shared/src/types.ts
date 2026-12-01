@@ -377,7 +377,7 @@ export interface DeadlineParseResult {
 }
 
 export interface CaseCommandRoute {
-  kind: 'deadline' | 'artifact' | 'assistant';
+  kind: 'deadline' | 'artifact' | 'assistant' | 'criminal-review';
   skillId?: string;
   reason: string;
 }
@@ -796,6 +796,216 @@ export interface SuspectCaseAudit {
   groups: Record<SuspectCaseGroup, number>;
   items: SuspectCaseItem[];
 }
+
+// ─── 刑事阅卷：精确 PDF 文件选择、只读预检与可恢复批次 ───────
+
+export type CriminalReviewFileSelection = string[];
+
+export interface CriminalReviewScopeSnapshot {
+  caseId: string;
+  /** 仅允许本案 root 内的具体 PDF 相对路径；不代表目录递归授权。 */
+  sourceRelativePaths: string[];
+  selectedAt: string;
+  scopeHash: string;
+}
+
+export type CriminalReviewTextSource = 'native_pdf' | 'ocr_markdown';
+
+export interface CriminalReviewReadableFile {
+  path: string;
+  docId?: string;
+  sha256: string;
+  sizeBytes: number;
+  pageCount: number;
+  coverage: string;
+  textSource: CriminalReviewTextSource;
+  /** textSource=ocr_markdown 时，必须有与源 PDF 路径及 SHA 双重匹配的台账。 */
+  ocrPath?: string;
+  ocrSha256?: string;
+  textLineCount?: number;
+  textCharCount: number;
+}
+
+export interface CriminalReviewPreflightIssue {
+  path: string;
+  sha256?: string;
+  sizeBytes?: number;
+  pageCount?: number;
+  reason: string;
+}
+
+export interface CriminalReviewPreflight {
+  caseId: string;
+  checkedAt: string;
+  sourceRelativePaths: string[];
+  readable: CriminalReviewReadableFile[];
+  needsOcr: CriminalReviewPreflightIssue[];
+  unsupported: CriminalReviewPreflightIssue[];
+  failed: CriminalReviewPreflightIssue[];
+  excluded: CriminalReviewPreflightIssue[];
+  duplicateCandidates: Array<{ path: string; relatedPath: string; basis: string }>;
+}
+
+export type CriminalReviewLocatorType = 'physical_page' | 'line_range' | 'document_structure';
+
+export interface CriminalReviewSourceRef {
+  /** 原 PDF 的本案相对路径，而不是 OCR 输出 MD 路径。 */
+  path: string;
+  docId?: string;
+  sha256: string;
+  locatorType: CriminalReviewLocatorType;
+  pageNumber?: number;
+  startLine?: number;
+  endLine?: number;
+  /** OCR 文本行号必须同时披露承载它的 MD，避免冒充原卷纸张页码。 */
+  ocrPath?: string;
+  quote?: string;
+}
+
+export type CriminalReviewArtifactKind = 'summary' | 'notes' | 'evidence' | 'defense';
+
+export const CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES: Record<CriminalReviewArtifactKind, string> = {
+  summary: '阅卷摘要.md',
+  notes: '阅卷笔录.md',
+  evidence: '证据清单与质证要点.md',
+  defense: '辩护要点与量刑情节梳理.md'
+};
+
+export type CriminalReviewRunStatus =
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'cancelled'
+  | 'failed'
+  | 'interrupted';
+
+export type CriminalReviewRunFileState = 'pending' | 'reading' | 'completed' | 'failed' | 'skipped';
+
+export interface CriminalReviewRunFile {
+  path: string;
+  docId?: string;
+  sha256?: string;
+  sizeBytes?: number;
+  pageCount?: number;
+  preflightStatus: 'readable' | 'needsOcr' | 'unsupported' | 'failed' | 'excluded';
+  included: boolean;
+  state: CriminalReviewRunFileState;
+  textSource?: CriminalReviewTextSource;
+  ocrPath?: string;
+  ocrSha256?: string;
+  textLineCount?: number;
+  textCharCount?: number;
+  reason?: string;
+}
+
+export interface CriminalReviewFact {
+  text: string;
+  sourceRefs: CriminalReviewSourceRef[];
+}
+
+export interface CriminalReviewCheckpoint {
+  path: string;
+  sha256: string;
+  chunkIndex: number;
+  chunkCount: number;
+  coverage: string;
+  completedAt: string;
+  summary: string;
+  keyFacts: CriminalReviewFact[];
+  evidenceIssues: string[];
+  defenseIdeas: string[];
+  sentencingFactors: string[];
+}
+
+export interface CriminalReviewArtifactRecord {
+  kind: CriminalReviewArtifactKind;
+  relPath: string;
+  sha256: string;
+  generatedAt: string;
+}
+
+export interface CriminalReviewProgress {
+  completed: number;
+  total: number;
+  currentFile?: string;
+  currentChunk?: number;
+  chunkCount?: number;
+  action: string;
+  updatedAt: string;
+}
+
+export interface CriminalReviewRunRecord {
+  schemaVersion: 1;
+  runId: string;
+  caseId: string;
+  status: CriminalReviewRunStatus;
+  scopeSnapshot: CriminalReviewScopeSnapshot;
+  /** 启动时冻结；刷新目录或改选文件均不会改变本批次。 */
+  files: CriminalReviewRunFile[];
+  outputDir: string;
+  stage: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+  modelLabel?: string;
+  progress: CriminalReviewProgress;
+  checkpoints: CriminalReviewCheckpoint[];
+  artifacts: CriminalReviewArtifactRecord[];
+  artifactFiles: Partial<Record<CriminalReviewArtifactKind, string>>;
+  /** 系统成果和过程 MD 的逻辑名到当前系统版本路径。 */
+  generatedFilePaths: Record<string, string>;
+  /** 系统最近写入 SHA；用于识别人工修改并避免覆盖。 */
+  generatedSha256: Record<string, string>;
+  error?: string;
+}
+
+export interface CriminalReviewStatusResult {
+  caseId: string;
+  run: CriminalReviewRunRecord | null;
+}
+
+export interface CriminalReviewStartRequest {
+  sourceRelativePaths: string[];
+  /** 缺省为预检当前全部 readable；如提供，必须是 readable 的精确子集。 */
+  selectedReadablePaths?: string[];
+}
+
+export interface CriminalReviewOcrRequest {
+  sourceRelativePaths: string[];
+  /** 用户明确确认的扫描 PDF 子集，默认不能为空，也不能自动全选。 */
+  ocrPaths: string[];
+  retryFailed?: boolean;
+}
+
+export interface CriminalReviewOcrResult {
+  caseId: string;
+  groupCount: number;
+  convertedFiles: string[];
+  failedFiles: Array<{ sourceRelPath: string; error: string }>;
+  /** 每组 OCR 串行完成后重新盘点，仍不启动模型。 */
+  preflight: CriminalReviewPreflight;
+}
+
+export type CriminalReviewOperationStatus =
+  | 'idle'
+  | 'preflight'
+  | 'awaiting_ocr'
+  | 'ocr'
+  | 'ready'
+  | CriminalReviewRunStatus;
+
+export interface CriminalReviewOperationView {
+  status: CriminalReviewOperationStatus;
+  runId?: string;
+  message?: string;
+  error?: string;
+  preflight?: CriminalReviewPreflight;
+  run?: CriminalReviewRunRecord | null;
+  progress?: CriminalReviewProgress;
+}
+
+export type CriminalReviewProgressCallback = (progress: CriminalReviewProgress) => void;
+
 
 export interface BulkDismissResult {
   ok: boolean;

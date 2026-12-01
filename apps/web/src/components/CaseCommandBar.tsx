@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AtSign, FileText, Loader2, Send, Trash2, X } from 'lucide-react';
-import type { CaseDocument } from '@litigation/shared';
+import type { CaseDocument, CriminalReviewOperationView } from '@litigation/shared';
 import type { ExternalFileRef } from '../externalFileRefs';
 import { CASE_QUICK_COMMANDS } from '../caseWorkspace';
+import { CriminalReviewPanel } from './CriminalReviewPanel';
 
 export const CaseCommandBar: React.FC<{
   caseId: string;
@@ -13,6 +14,16 @@ export const CaseCommandBar: React.FC<{
   onRemoveExternalRef?: (id: string) => void;
   messageCount?: number;
   onClearChat?: () => Promise<void>;
+  criminalReviewEnabled?: boolean;
+  reviewSelectedPaths?: string[];
+  reviewOperation?: CriminalReviewOperationView;
+  onRunCriminalReview?: () => Promise<void>;
+  onRemoveReviewFile?: (path: string) => void;
+  onClearReviewFiles?: () => void;
+  onStartReadableCriminalReview?: () => Promise<void>;
+  onConfirmCriminalReviewOcr?: (paths: string[]) => Promise<void>;
+  onCancelCriminalReview?: () => Promise<void>;
+  onResumeCriminalReview?: () => Promise<void>;
 }> = ({
   caseId,
   onCommand,
@@ -21,7 +32,17 @@ export const CaseCommandBar: React.FC<{
   onReferenceFiles,
   onRemoveExternalRef,
   messageCount = 0,
-  onClearChat
+  onClearChat,
+  criminalReviewEnabled = false,
+  reviewSelectedPaths = [],
+  reviewOperation,
+  onRunCriminalReview,
+  onRemoveReviewFile,
+  onClearReviewFiles,
+  onStartReadableCriminalReview,
+  onConfirmCriminalReviewOcr,
+  onCancelCriminalReview,
+  onResumeCriminalReview
 }) => {
   const [input, setInput] = useState('');
   const [running, setRunning] = useState(false);
@@ -29,6 +50,7 @@ export const CaseCommandBar: React.FC<{
   const [dragging, setDragging] = useState(false);
   const [attachDoc, setAttachDoc] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const reviewBusy = ['preflight', 'ocr', 'running'].includes(reviewOperation?.status || 'idle');
 
   useEffect(() => {
     setInput('');
@@ -38,7 +60,7 @@ export const CaseCommandBar: React.FC<{
 
   const submit = async () => {
     const text = input.trim();
-    if (!text || running) return;
+    if (!text || running || reviewBusy) return;
     setRunning(true);
     try {
       const refs = attachDoc && selectedDoc ? [selectedDoc.id] : [];
@@ -80,13 +102,26 @@ export const CaseCommandBar: React.FC<{
       className={`shrink-0 border-t border-slate-200 px-5 py-3 ${dragging ? 'bg-[#fdf4f6] outline-2 outline-dashed outline-[#b42343] -outline-offset-2' : 'bg-white'}`}
     >
       <div className="mx-auto max-w-4xl">
+        {criminalReviewEnabled && (
+          <CriminalReviewPanel
+            selectedPaths={reviewSelectedPaths}
+            operation={reviewOperation}
+            onRun={onRunCriminalReview || (async () => {})}
+            onRemoveFile={onRemoveReviewFile || (() => {})}
+            onClear={onClearReviewFiles || (() => {})}
+            onStartReadable={onStartReadableCriminalReview || (async () => {})}
+            onConfirmOcr={onConfirmCriminalReviewOcr || (async () => {})}
+            onCancel={onCancelCriminalReview || (async () => {})}
+            onResume={onResumeCriminalReview || (async () => {})}
+          />
+        )}
         <div className="mb-2 flex flex-wrap items-center gap-1.5" aria-label="常用办案工作">
           <span className="mr-1 text-xs font-medium text-slate-400">常用工作</span>
           {CASE_QUICK_COMMANDS.map((item) => (
             <button
               key={item.id}
               type="button"
-              disabled={'requireDoc' in item && item.requireDoc && !selectedDoc}
+              disabled={reviewBusy || ('requireDoc' in item && item.requireDoc && !selectedDoc)}
               title={'requireDoc' in item && item.requireDoc && !selectedDoc ? '请先在左侧选择并预览一份材料' : '填入输入框，确认后再发送'}
               onClick={() => {
                 if ('requireDoc' in item && item.requireDoc && selectedDoc) setAttachDoc(true);
@@ -117,7 +152,7 @@ export const CaseCommandBar: React.FC<{
           {messageCount > 0 && onClearChat && (
             <button
               type="button"
-              disabled={clearing || running}
+              disabled={clearing || running || reviewBusy}
               onClick={() => void clearChat()}
               className="ml-auto flex items-center gap-1 rounded px-2 py-1.5 text-xs text-slate-400 hover:bg-[#f9edf0] hover:text-[#a61e3c] disabled:opacity-40 cursor-pointer"
             >
@@ -163,6 +198,7 @@ export const CaseCommandBar: React.FC<{
                 void submit();
               }
             }}
+            disabled={reviewBusy}
             aria-label="直接说出要办理的事项"
             placeholder="直接说要办什么；Enter 发送，Shift+Enter 换行"
             className="min-w-0 flex-1 resize-none bg-transparent py-1 text-[13px] leading-6 text-slate-800 outline-none placeholder:text-slate-400"
@@ -170,7 +206,7 @@ export const CaseCommandBar: React.FC<{
           <button
             type="button"
             onClick={() => void submit()}
-            disabled={!input.trim() || running || clearing}
+            disabled={!input.trim() || running || clearing || reviewBusy}
             className="brand-primary flex shrink-0 items-center gap-1.5 px-4 py-2 text-xs font-medium text-white disabled:opacity-40 cursor-pointer"
           >
             {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}

@@ -1,0 +1,388 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import type {
+  CriminalReviewModelGateway,
+  CriminalReviewModelRequest
+} from '../criminalReviewService.js';
+import {
+  CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES,
+  type CriminalReviewRunRecord,
+  type CriminalReviewSourceRef
+} from '@litigation/shared';
+
+const storage = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-criminal-review-')));
+process.env.CASE_STORAGE_ROOT = storage;
+
+const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const { closeDb } = await import('../db.js');
+const { runCaseIncrementalOcr, OCR_MANIFEST_REL } = await import('../caseOcrService.js');
+const { CriminalReviewService } = await import('../criminalReviewService.js');
+const {
+  CRIMINAL_REVIEW_ROOT,
+  assertCriminalReviewSourceRefs,
+  exportCriminalReviewArtifacts,
+  fallbackCriminalReviewArtifactDrafts,
+  initializeCriminalReviewRun,
+  sha256
+} = await import('../criminalReviewExporter.js');
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+after(async () => {
+  await closeAllCaseWatchers();
+  closeDb();
+  fs.rmSync(storage, { recursive: true, force: true });
+});
+
+function virtualCase(name: string, category: 'criminal' | 'civil' = 'criminal') {
+  return createNewCase({ caseName: name, businessCategory: category, stage: '审查起诉' });
+}
+
+function writePdf(rootPath: string, relPath: string, content = relPath): string {
+  const absPath = path.join(rootPath, relPath);
+  fs.mkdirSync(path.dirname(absPath), { recursive: true });
+  fs.writeFileSync(absPath, `%PDF-1.4\n% virtual ${content}\n%%EOF`);
+  return absPath;
+}
+
+function nativeParser(scans: Set<string> = new Set()) {
+  return async ({ fileName }: { absPath: string; fileName: string }) => {
+    const scanned = [...scans].some((name) => fileName === name || fileName.endsWith(name));
+    const text = scanned ? '' : `被告人于某日到案。本段为虚拟刑事案件原生文本，用于测试证据出处与阅卷检查点，不代表任何真实案件事实。${fileName}`;
+    return {
+      pages: [{ pageNumber: 1, text, locatorType: 'physical_page' as const }],
+      pageCount: 1,
+      parseMethod: 'native_pdf' as const
+    };
+  };
+}
+
+function immediateModel(log: CriminalReviewModelRequest[] = []): CriminalReviewModelGateway {
+  return {
+    async complete(request) {
+      log.push(request);
+      if (request.purpose === 'read_chunk') {
+        const input = JSON.parse(request.user) as { file: { path: string }; allowedLocators: Array<Record<string, unknown>> };
+        const locator = input.allowedLocators[0];
+        const ref = locator.locatorType === 'line_range'
+          ? { path: input.file.path, locatorType: 'line_range', startLine: locator.startLine, endLine: locator.endLine }
+          : { path: input.file.path, locatorType: 'physical_page', pageNumber: locator.pageNumber };
+        return {
+          modelLabel: '虚拟 direct 模型',
+          text: JSON.stringify({
+            summary: `已阅 ${input.file.path} 的当前片段`,
+            keyFacts: [{ text: '虚拟卷载事实：被告人于某日到案。', sourceRefs: [ref] }],
+            evidenceIssues: ['需核对原始同步录音录像。'],
+            defenseIdeas: ['候选：核实到案经过。'],
+            sentencingFactors: ['候选：到案后配合情况，待律师核验。']
+          })
+        };
+      }
+      const input = JSON.parse(request.user) as { checkpoints: Array<{ keyFacts: Array<{ sourceRefs: CriminalReviewSourceRef[] }> }> };
+      const ref = input.checkpoints[0]?.keyFacts[0]?.sourceRefs[0];
+      return {
+        modelLabel: '虚拟 direct 模型',
+        text: JSON.stringify({
+          artifacts: ['summary', 'notes', 'evidence', 'defense'].map((kind) => ({
+            kind,
+            sections: [{ heading: `虚拟${kind}章节`, paragraphs: ['仅依据已保存检查点形成的阶段性内容。'], sourceRefs: ref ? [ref] : [] }]
+          }))
+        })
+      };
+    }
+  };
+}
+
+async function waitForRun(
+  service: InstanceType<typeof CriminalReviewService>,
+  caseId: string,
+  predicate: (run: CriminalReviewRunRecord) => boolean,
+  timeoutMs = 5000
+): Promise<CriminalReviewRunRecord> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const run = service.status(caseId).run;
+    if (run && predicate(run)) return run;
+    await delay(10);
+  }
+  throw new Error(`等待阅卷状态超时：${JSON.stringify(service.status(caseId).run)}`);
+}
+
+function allFiles(rootPath: string): string[] {
+  if (!fs.existsSync(rootPath)) return [];
+  return fs.readdirSync(rootPath, { withFileTypes: true }).flatMap((entry) => {
+    const abs = path.join(rootPath, entry.name);
+    return entry.isDirectory() ? allFiles(abs) : [abs];
+  });
+}
+
+test('预检零模型零 OCR，三选二精确范围、路径/类别/符号链接严格校验', async () => {
+  const { rootPath, profile } = virtualCase('预检范围测试');
+  const readable = '卷宗/侦查卷/一.pdf';
+  const scan = '卷宗/法院卷/扫描.pdf';
+  const outside = '卷宗/侦查卷/二.pdf';
+  writePdf(rootPath, readable);
+  writePdf(rootPath, scan);
+  writePdf(rootPath, outside);
+  writePdf(rootPath, `${CRIMINAL_REVIEW_ROOT}/旧批次/旧成果.pdf`);
+  fs.symlinkSync(path.join(rootPath, readable), path.join(rootPath, '卷宗/外链.pdf'));
+
+  let modelCalls = 0;
+  let ocrCalls = 0;
+  const service = new CriminalReviewService({
+    parseNativePdf: nativeParser(new Set(['扫描.pdf'])),
+    model: { complete: async () => { modelCalls += 1; throw new Error('不应调用模型'); } },
+    runOcr: async () => { ocrCalls += 1; throw new Error('不应调用 OCR'); }
+  });
+  const preflight = await service.preflight(profile.caseId, [scan, readable, readable]);
+  assert.deepEqual(preflight.sourceRelativePaths, [readable, scan].sort((a, b) => a.localeCompare(b, 'zh-CN')));
+  assert.deepEqual(preflight.readable.map((file) => file.path), [readable]);
+  assert.deepEqual(preflight.needsOcr.map((file) => file.path), [scan]);
+  assert.equal(JSON.stringify(preflight).includes(outside), false);
+  assert.equal(modelCalls, 0);
+  assert.equal(ocrCalls, 0);
+  assert.equal(preflight.readable[0].sha256.length, 64);
+
+  const excluded = await service.preflight(profile.caseId, [`${CRIMINAL_REVIEW_ROOT}/旧批次/旧成果.pdf`]);
+  assert.equal(excluded.excluded.length, 1);
+  assert.equal(excluded.readable.length, 0);
+  for (const bad of [[], ['/etc/passwd.pdf'], ['../越界.pdf'], ['卷宗/../卷宗/侦查卷/一.pdf'], ['卷宗/侦查卷'], ['卷宗/说明.txt'], ['卷宗/外链.pdf']]) {
+    await assert.rejects(service.preflight(profile.caseId, bad));
+  }
+  await assert.rejects(service.start(profile.caseId, { sourceRelativePaths: [scan] }), /不能启动空阅卷/);
+  assert.throws(() => service.start(profile.caseId, { sourceRelativePaths: [] }));
+  assert.equal(modelCalls, 0);
+  assert.equal(ocrCalls, 0);
+
+  const civil = virtualCase('民事禁止阅卷', 'civil');
+  await assert.rejects(service.preflight(civil.profile.caseId, [readable]), /只有刑事案件/);
+});
+
+test('真实 pdfjs 原生文本预检返回物理页且无需 OCR/视觉通道', async () => {
+  const { rootPath, profile } = virtualCase('真实PDF原生预检');
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([612, 792]);
+  page.drawText('Virtual criminal review native PDF text layer with enough readable characters for preflight.', {
+    x: 30, y: 720, size: 10, font: await pdf.embedFont(StandardFonts.Helvetica), maxWidth: 550
+  });
+  const relPath = '卷宗/native.pdf';
+  const absPath = path.join(rootPath, relPath);
+  fs.mkdirSync(path.dirname(absPath), { recursive: true });
+  fs.writeFileSync(absPath, await pdf.save());
+  const service = new CriminalReviewService({
+    model: { complete: async () => { throw new Error('不应调用模型'); } },
+    runOcr: async () => { throw new Error('不应调用 OCR'); }
+  });
+  const result = await service.preflight(profile.caseId, [relPath]);
+  assert.equal(result.readable.length, 1);
+  assert.equal(result.readable[0].textSource, 'native_pdf');
+  assert.equal(result.readable[0].pageCount, 1);
+  assert.match(result.readable[0].coverage, /物理页 1-1/);
+});
+
+test('只有路径和 SHA 均匹配的台账 OCR MD 可读，不靠同名猜测', async () => {
+  const { rootPath, profile } = virtualCase('OCR关联预检测试');
+  const relPath = '卷宗/扫描.pdf';
+  writePdf(rootPath, relPath);
+  const digest = sha256(fs.readFileSync(path.join(rootPath, relPath)));
+  const outputRelPath = 'OCR_Markdown/卷宗/扫描.md';
+  const outputAbs = path.join(rootPath, outputRelPath);
+  fs.mkdirSync(path.dirname(outputAbs), { recursive: true });
+  fs.writeFileSync(outputAbs, `<!-- OCR_SOURCE: ${relPath} | SHA256: ${digest} | PAGES: 1 | OCR_AT: 虚拟 -->\n\n第一行虚拟证言\n第二行虚拟内容`);
+  const service = new CriminalReviewService({ parseNativePdf: nativeParser(new Set(['扫描.pdf'])), model: immediateModel() });
+
+  const before = await service.preflight(profile.caseId, [relPath]);
+  assert.equal(before.needsOcr.length, 1, '没有台账时，同名 MD 不足以证明关联');
+  fs.mkdirSync(path.dirname(path.join(rootPath, OCR_MANIFEST_REL)), { recursive: true });
+  fs.writeFileSync(path.join(rootPath, OCR_MANIFEST_REL), JSON.stringify({ entries: [{
+    sourceRelPath: relPath, outputRelPath, sha256: digest, status: 'done', pageCount: 1
+  }] }));
+  const after = await service.preflight(profile.caseId, [relPath]);
+  assert.equal(after.readable.length, 1);
+  assert.equal(after.readable[0].textSource, 'ocr_markdown');
+  assert.equal(after.readable[0].ocrPath, outputRelPath);
+  assert.equal(after.readable[0].textLineCount, 2);
+
+  const stored = JSON.parse(fs.readFileSync(path.join(rootPath, OCR_MANIFEST_REL), 'utf-8'));
+  stored.entries[0].sha256 = '0'.repeat(64);
+  fs.writeFileSync(path.join(rootPath, OCR_MANIFEST_REL), JSON.stringify(stored));
+  const wrongSha = await service.preflight(profile.caseId, [relPath]);
+  assert.equal(wrongSha.needsOcr.length, 1);
+});
+
+test('仅阅读可读子集时成果明确披露未读扫描件，不自动 OCR', async () => {
+  const { rootPath, profile } = virtualCase('部分阅卷披露测试');
+  const readable = '卷宗/起诉书.pdf';
+  const scan = '卷宗/扫描证言.pdf';
+  writePdf(rootPath, readable);
+  writePdf(rootPath, scan);
+  let ocrCalls = 0;
+  const service = new CriminalReviewService({
+    parseNativePdf: nativeParser(new Set(['扫描证言.pdf'])),
+    model: immediateModel(),
+    runOcr: async () => { ocrCalls += 1; throw new Error('不应自动 OCR'); }
+  });
+  await service.start(profile.caseId, { sourceRelativePaths: [readable, scan], selectedReadablePaths: [readable] });
+  const run = await waitForRun(service, profile.caseId, (candidate) => candidate.status === 'completed');
+  assert.equal(run.progress.completed, 1);
+  assert.equal(run.progress.total, 1);
+  const skipped = run.files.find((file) => file.path === scan)!;
+  assert.equal(skipped.preflightStatus, 'needsOcr');
+  assert.equal(skipped.state, 'skipped');
+  const summary = fs.readFileSync(path.join(rootPath, run.artifactFiles.summary!), 'utf-8');
+  assert.match(summary, /阶段性 \/ 部分文件阅卷成果/);
+  assert.match(summary, /扫描证言\.pdf/);
+  assert.match(summary, /实际完成：1 份/);
+  assert.equal(ocrCalls, 0);
+});
+
+test('OCR 仅处理确认子集，多目录和根目录分组串行，完成后重新预检', async () => {
+  const { rootPath, profile } = virtualCase('阅卷OCR分组测试');
+  const files = ['A/一.pdf', 'A/二.pdf', 'B/三.pdf', '根目录.pdf', 'A/未确认.pdf'];
+  const outside = 'A/范围外.pdf';
+  files.forEach((relPath) => writePdf(rootPath, relPath));
+  writePdf(rootPath, outside);
+  const confirmed = ['A/一.pdf', 'A/二.pdf', 'B/三.pdf', '根目录.pdf'];
+  const originalSha = new Map(files.map((relPath) => [relPath, sha256(fs.readFileSync(path.join(rootPath, relPath)))]));
+  const groups: Array<{ folder: string; paths: string[] }> = [];
+  let active = 0;
+  let maxActive = 0;
+  let modelCalls = 0;
+  const service = new CriminalReviewService({
+    parseNativePdf: nativeParser(new Set(files.map((file) => path.basename(file)))),
+    model: { complete: async () => { modelCalls += 1; throw new Error('OCR 阶段不应调用模型'); } },
+    runOcr: async (caseId, options) => {
+      groups.push({ folder: options.folderRelPath, paths: [...options.selectedPaths] });
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await delay(10);
+      try {
+        return await runCaseIncrementalOcr(caseId, options, {
+          parsePdf: async (_buffer, fileName) => ({ markdown: `# ${fileName}\n\n虚拟 OCR 正文，包含足够可读内容。`, pageCount: 1 })
+        });
+      } finally {
+        active -= 1;
+      }
+    }
+  });
+  const result = await service.runOcr(profile.caseId, { sourceRelativePaths: files, ocrPaths: confirmed });
+  assert.equal(result.groupCount, 3);
+  assert.equal(maxActive, 1, '目录组必须串行');
+  assert.equal(groups.find((group) => group.folder === 'A')?.paths.length, 2);
+  assert.ok(groups.some((group) => group.folder === '.'));
+  assert.equal(result.convertedFiles.length, 4);
+  assert.equal(result.failedFiles.length, 0);
+  assert.equal(result.preflight.readable.length, 4);
+  assert.equal(result.preflight.readable.every((file) => file.textSource === 'ocr_markdown'), true);
+  assert.deepEqual(result.preflight.needsOcr.map((file) => file.path), ['A/未确认.pdf']);
+  const manifest = JSON.parse(fs.readFileSync(path.join(rootPath, OCR_MANIFEST_REL), 'utf-8')) as { entries: Array<{ sourceRelPath: string }> };
+  assert.equal(manifest.entries.some((entry) => entry.sourceRelPath === outside), false, '范围外 PDF 不进入 OCR 指纹台账');
+  assert.equal(fs.existsSync(path.join(rootPath, 'OCR_Markdown/A/范围外.md')), false);
+  assert.equal(modelCalls, 0);
+  for (const relPath of files) assert.equal(sha256(fs.readFileSync(path.join(rootPath, relPath))), originalSha.get(relPath));
+  await assert.rejects(service.runOcr(profile.caseId, { sourceRelativePaths: files, ocrPaths: [] }));
+});
+
+test('重复启动不建第二批，取消与续阅保留 runId，四份 MD、快照和人工修改保护有效', async () => {
+  const { rootPath, profile } = virtualCase('阅卷运行恢复测试');
+  const sources = ['卷宗/起诉书.pdf', '卷宗/证言.pdf'];
+  sources.forEach((relPath) => writePdf(rootPath, relPath));
+  const originalSha = new Map(sources.map((relPath) => [relPath, sha256(fs.readFileSync(path.join(rootPath, relPath)))]));
+  const base = immediateModel();
+  let firstRead = true;
+  let entered!: () => void;
+  const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+  const model: CriminalReviewModelGateway = {
+    async complete(request) {
+      if (request.purpose === 'read_chunk' && firstRead) {
+        firstRead = false;
+        entered();
+        await new Promise<void>((_resolve, reject) => {
+          request.signal.addEventListener('abort', () => reject(new DOMException('虚拟取消', 'AbortError')), { once: true });
+        });
+      }
+      return base.complete(request);
+    }
+  };
+  const progressEvents: string[] = [];
+  const service = new CriminalReviewService({ parseNativePdf: nativeParser(), model });
+  const started = await service.start(profile.caseId, { sourceRelativePaths: sources }, (progress) => progressEvents.push(`${progress.completed}/${progress.total}:${progress.action}`));
+  const duplicate = await service.start(profile.caseId, { sourceRelativePaths: sources });
+  assert.equal(started.run?.runId, duplicate.run?.runId);
+  assert.equal(started.run?.scopeSnapshot.sourceRelativePaths.length, 2);
+  assert.throws(() => service.start(profile.caseId, { sourceRelativePaths: [sources[0]] }), /不同文件快照/);
+  await enteredPromise;
+  await service.cancel(profile.caseId);
+  const cancelled = await waitForRun(service, profile.caseId, (run) => run.status === 'cancelled' && run.progress.action.includes('已取消'));
+  assert.equal(cancelled.runId, started.run?.runId);
+
+  const resumed = await service.resume(profile.caseId, cancelled.runId, (progress) => progressEvents.push(`${progress.completed}/${progress.total}:${progress.action}`));
+  assert.equal(resumed.run?.runId, cancelled.runId);
+  const completed = await waitForRun(service, profile.caseId, (run) => run.status === 'completed' && run.progress.action.includes('成果生成完成'));
+  assert.equal(completed.progress.completed, 2);
+  assert.equal(completed.progress.total, 2);
+  assert.equal(completed.artifacts.length, 4);
+  assert.equal(completed.checkpoints.length, 2);
+  assert.ok(progressEvents.some((event) => event.includes('1/2')));
+  const outputDir = path.join(rootPath, completed.outputDir);
+  for (const fileName of Object.values(CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES)) {
+    assert.equal(fs.existsSync(path.join(outputDir, fileName)), true, fileName);
+    assert.match(fs.readFileSync(path.join(outputDir, fileName), 'utf-8'), /实际范围与覆盖披露/);
+  }
+  for (const fileName of ['卷宗清单.md', '_阅卷进度.md', 'scope.json', 'source-sha.json', '_run.json']) {
+    assert.equal(fs.existsSync(path.join(outputDir, fileName)), true, fileName);
+  }
+  assert.equal(allFiles(outputDir).some((file) => /\.docx$/i.test(file)), false);
+  const scopeBefore = fs.readFileSync(path.join(outputDir, 'scope.json'), 'utf-8');
+  for (const relPath of sources) assert.equal(sha256(fs.readFileSync(path.join(rootPath, relPath))), originalSha.get(relPath), '原卷只读');
+
+  const summaryPath = completed.artifactFiles.summary!;
+  const summaryAbs = path.join(rootPath, summaryPath);
+  fs.appendFileSync(summaryAbs, '\n人工批注：不得覆盖。\n');
+  const rewritten = exportCriminalReviewArtifacts(rootPath, completed, fallbackCriminalReviewArtifactDrafts(completed));
+  const newSummary = rewritten.find((artifact) => artifact.kind === 'summary')!;
+  assert.notEqual(newSummary.relPath, summaryPath);
+  assert.match(fs.readFileSync(summaryAbs, 'utf-8'), /人工批注：不得覆盖/);
+  assert.equal(fs.readFileSync(path.join(rootPath, newSummary.relPath), 'utf-8').includes('人工批注：不得覆盖'), false);
+  assert.equal(fs.readFileSync(path.join(outputDir, 'scope.json'), 'utf-8'), scopeBefore, 'scope 快照不可变');
+  for (const relPath of sources) assert.equal(sha256(fs.readFileSync(path.join(rootPath, relPath))), originalSha.get(relPath));
+
+  const goodRef = completed.checkpoints[0].keyFacts[0].sourceRefs[0];
+  assert.throws(() => assertCriminalReviewSourceRefs([{ ...goodRef, path: '卷宗/范围外.pdf' }], completed, { completedOnly: true }), /范围|快照/);
+  assert.throws(() => assertCriminalReviewSourceRefs([{ ...goodRef, pageNumber: 999 }], completed, { completedOnly: true }), /超出真实页数/);
+  assert.throws(() => assertCriminalReviewSourceRefs([{ ...goodRef, sha256: '0'.repeat(64) }], completed, { completedOnly: true }), /SHA/);
+});
+
+test('服务重启遗留 running 标 interrupted，续阅沿用原冻结批次', async () => {
+  const { rootPath, profile } = virtualCase('阅卷重启恢复测试');
+  const relPath = '卷宗/起诉书.pdf';
+  writePdf(rootPath, relPath);
+  const digest = sha256(fs.readFileSync(path.join(rootPath, relPath)));
+  const now = new Date().toISOString();
+  const run: CriminalReviewRunRecord = {
+    schemaVersion: 1,
+    runId: 'cr_restartvirtual',
+    caseId: profile.caseId,
+    status: 'running',
+    scopeSnapshot: { caseId: profile.caseId, sourceRelativePaths: [relPath], selectedAt: now, scopeHash: 'virtual-scope' },
+    files: [{ path: relPath, sha256: digest, sizeBytes: fs.statSync(path.join(rootPath, relPath)).size, pageCount: 1, preflightStatus: 'readable', included: true, state: 'pending', textSource: 'native_pdf' }],
+    outputDir: `${CRIMINAL_REVIEW_ROOT}/审查起诉/虚拟重启批次`,
+    stage: '审查起诉', createdAt: now, updatedAt: now,
+    progress: { completed: 0, total: 1, action: '遗留运行', updatedAt: now },
+    checkpoints: [], artifacts: [], artifactFiles: {}, generatedFilePaths: {}, generatedSha256: {}
+  };
+  initializeCriminalReviewRun(rootPath, run);
+  const service = new CriminalReviewService({ parseNativePdf: nativeParser(), model: immediateModel() });
+  const interrupted = service.status(profile.caseId).run!;
+  assert.equal(interrupted.status, 'interrupted');
+  const resumed = await service.resume(profile.caseId, run.runId);
+  assert.equal(resumed.run?.runId, run.runId);
+  assert.equal(resumed.run?.scopeSnapshot.scopeHash, 'virtual-scope');
+  const completed = await waitForRun(service, profile.caseId, (candidate) => candidate.status === 'completed');
+  assert.equal(completed.runId, run.runId);
+  assert.equal(completed.artifacts.length, 4);
+});

@@ -19,6 +19,9 @@ import type {
   CaseCommandRoute,
   CaseSummary,
   ChatMessageRecord,
+  CriminalReviewOcrResult,
+  CriminalReviewPreflight,
+  CriminalReviewStatusResult,
   DashboardData,
   DeadlineRecord,
   DeadlineParseResult,
@@ -56,6 +59,7 @@ import type {
   SuggestedNewCaseInfo,
   TaskRunRecord
 } from '@litigation/shared';
+import type { BulkUpdateCaseWorkStatusResult } from './bulkCaseActions';
 
 export interface LedgerStatus {
   initialized: boolean;
@@ -174,6 +178,12 @@ export const api = {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ workStatus })
+    }),
+  bulkUpdateCaseStatus: (caseIds: string[]) =>
+    req<BulkUpdateCaseWorkStatusResult>('/api/cases/bulk-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ caseIds, workStatus: 'archived' })
     }),
   // ─── 律师名册与委托手续生成 ───────────────────────────
   listLawyers: () => req<LawyerProfile[]>('/api/lawyers'),
@@ -522,6 +532,28 @@ export const api = {
       body: JSON.stringify({ enabled })
     }),
 
+  // Criminal review: exact selected PDFs, background runs and OCR confirmation
+  preflightCriminalReview: (caseId: string, sourceRelativePaths: string[]) =>
+    req<CriminalReviewPreflight>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/preflight`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceRelativePaths })
+    }),
+  startCriminalReview: (caseId: string, sourceRelativePaths: string[], selectedReadablePaths?: string[]) =>
+    req<CriminalReviewStatusResult>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/start`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceRelativePaths, selectedReadablePaths })
+    }),
+  getCriminalReviewStatus: (caseId: string) =>
+    req<CriminalReviewStatusResult>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/status`),
+  cancelCriminalReview: (caseId: string) =>
+    req<CriminalReviewStatusResult>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/cancel`, { method: 'POST' }),
+  resumeCriminalReview: (caseId: string, runId?: string) =>
+    req<CriminalReviewStatusResult>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/resume`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runId })
+    }),
+  runCriminalReviewOcr: (caseId: string, sourceRelativePaths: string[], ocrPaths: string[]) =>
+    req<CriminalReviewOcrResult>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/ocr`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceRelativePaths, ocrPaths })
+    }),
+
   // Chat
   listMessages: (caseId: string) => req<{ messages: ChatMessageRecord[] }>(`/api/cases/${encodeURIComponent(caseId)}/messages`),
   clearMessages: (caseId: string) =>
@@ -530,54 +562,83 @@ export const api = {
     caseId: string,
     payload: { message: string; skillId?: string; referencedDocIds?: string[]; externalReferences?: string[] },
     handlers: {
+      onStart?: (taskId: string) => void;
       onDelta?: (delta: string) => void;
       onTool?: (event: { name: string; status: string; summary?: string }) => void;
       onStatus?: (status: string) => void;
-      onDone?: (msg: ChatMessageRecord) => void;
+      onDone?: (msg: ChatMessageRecord) => void | Promise<void>;
+      onCancelled?: (message?: string) => void;
       onError?: (err: string) => void;
-    }
+    },
+    signal?: AbortSignal
   ) => {
-    const res = await fetch(`/api/cases/${encodeURIComponent(caseId)}/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    if (!res.ok || !res.body) {
-      handlers.onError?.(await res.text());
-      return;
-    }
+    let terminal = false;
+    let errorReported = false;
+    const reportError = (message: string) => {
+      if (errorReported) return;
+      errorReported = true;
+      handlers.onError?.(message);
+    };
+    try {
+      const res = await fetch(`/api/cases/${encodeURIComponent(caseId)}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal
+      });
+      if (!res.ok || !res.body) throw new Error(await res.text() || `请求失败（${res.status}）`);
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split('\n\n');
-      buffer = parts.pop() || '';
-      for (const part of parts) {
-        const lines = part.split('\n');
-        let eventName = 'message';
-        let dataStr = '';
-        for (const line of lines) {
-          if (line.startsWith('event:')) eventName = line.slice(6).trim();
-          else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
-        }
-        if (!dataStr) continue;
-        try {
-          const parsed = JSON.parse(dataStr);
-          if (eventName === 'delta') handlers.onDelta?.(parsed.text || '');
-          else if (eventName === 'tool') handlers.onTool?.(parsed);
-          else if (eventName === 'status') handlers.onStatus?.(parsed.message || '');
-          else if (eventName === 'done') handlers.onDone?.(parsed.message);
-          else if (eventName === 'error') handlers.onError?.(parsed.error || '未知错误');
-        } catch {
-          // ignore partial json
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split('\n\n');
+        buffer = parts.pop() || '';
+        for (const part of parts) {
+          const lines = part.split('\n');
+          let eventName = 'message';
+          let dataStr = '';
+          for (const line of lines) {
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+          }
+          if (!dataStr) continue;
+          let parsed: Record<string, unknown>;
+          try {
+            parsed = JSON.parse(dataStr) as Record<string, unknown>;
+          } catch {
+            continue;
+          }
+          if (eventName === 'start' && parsed.taskId) handlers.onStart?.(String(parsed.taskId));
+          else if (eventName === 'delta') handlers.onDelta?.(String(parsed.text || ''));
+          else if (eventName === 'tool') handlers.onTool?.(parsed as unknown as { name: string; status: string; summary?: string });
+          else if (eventName === 'status') handlers.onStatus?.(String(parsed.message || ''));
+          else if (eventName === 'heartbeat') handlers.onStatus?.(String(parsed.message || '办案引擎仍在运行，可点击停止'));
+          else if (eventName === 'done') {
+            terminal = true;
+            await handlers.onDone?.(parsed.message as ChatMessageRecord);
+          } else if (eventName === 'cancelled') {
+            terminal = true;
+            handlers.onCancelled?.(String(parsed.message || '已停止本次处理'));
+          } else if (eventName === 'error') {
+            terminal = true;
+            reportError(String(parsed.error || '未知错误'));
+          }
         }
       }
+      if (!terminal) throw new Error('处理连接已中断，未收到完成结果；请刷新后核对任务状态，不要重复提交');
+    } catch (error) {
+      if (signal?.aborted) {
+        handlers.onCancelled?.('已停止本次处理');
+        return;
+      }
+      reportError(error instanceof Error ? error.message : String(error));
     }
   },
+  cancelTask: (taskId: string) => req<{ ok: boolean; status?: string; message?: string }>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' }),
 
   listCaseLogs: (caseId: string) =>
     req<{ logs: CaseLogEntry[] }>(`/api/cases/${encodeURIComponent(caseId)}/logs`),

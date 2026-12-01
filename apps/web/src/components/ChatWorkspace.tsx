@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { marked } from 'marked';
 import {
   Check,
+  CircleX,
   FileUp,
   FolderArchive,
   Loader2,
   RotateCcw,
   Sparkles,
+  Square,
   Trash2,
   Wrench,
   X
@@ -18,6 +20,7 @@ import {
   type LitigationTemplateKey,
   type SkillInfo
 } from '@litigation/shared';
+import { resolveChatRunView } from '../chatRunStatus';
 
 interface ChatWorkspaceProps {
   templateKey: LitigationTemplateKey;
@@ -29,6 +32,9 @@ interface ChatWorkspaceProps {
   streamingStatus: string;
   streamingTools: Array<{ name: string; status: string; summary?: string }>;
   isStreaming: boolean;
+  streamingStartedAt?: number | null;
+  streamingError?: string | null;
+  onStop?: () => void | Promise<void>;
   onReferenceFiles: (files: File[], transfer: DataTransfer) => void;
   onRemoveIngestedDocuments: (docIds: string[], messageId: string) => Promise<void>;
   onConfirmProposal: (messageId: string, docId: string, targetFolderPath: string, newFileName: string) => Promise<void>;
@@ -86,6 +92,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   streamingStatus,
   streamingTools,
   isStreaming,
+  streamingStartedAt,
+  streamingError,
+  onStop,
   onReferenceFiles,
   onRemoveIngestedDocuments,
   onConfirmProposal,
@@ -96,17 +105,57 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [proposalEdits, setProposalEdits] = useState<Record<string, { folder: string; name: string }>>({});
   const [openProposalEditors, setOpenProposalEditors] = useState<Record<string, boolean>>({});
   const [processMessageId, setProcessMessageId] = useState<string | null>(null);
+  const [stopRequested, setStopRequested] = useState(false);
+  const [cancelled, setCancelled] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const wasStreamingRef = useRef(false);
+  const startedAtRef = useRef<number | null>(streamingStartedAt ?? null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const validFolders = useMemo(() => getAllValidFolderPaths(templateKey), [templateKey]);
   const processMessage = messages.find((message) => message.id === processMessageId);
+  const runView = resolveChatRunView({
+    isStreaming,
+    stopRequested,
+    cancelled,
+    error: streamingError,
+    status: streamingStatus,
+    startedAt: streamingStartedAt ?? startedAtRef.current,
+    now
+  });
+
+  useEffect(() => {
+    setNow(Date.now());
+    if (!isStreaming) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [isStreaming, streamingStartedAt]);
+
+  useEffect(() => {
+    if (isStreaming) {
+      if (!wasStreamingRef.current) {
+        startedAtRef.current = streamingStartedAt ?? Date.now();
+        setStopRequested(false);
+        setCancelled(false);
+        setStopError(null);
+      } else if (streamingStartedAt != null) {
+        startedAtRef.current = streamingStartedAt;
+      }
+    } else if (wasStreamingRef.current && stopRequested) {
+      setCancelled(true);
+      setStopRequested(false);
+    }
+    wasStreamingRef.current = isStreaming;
+    setNow(Date.now());
+  }, [isStreaming, stopRequested, streamingStartedAt]);
 
   useEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     container.scrollTo({ top: container.scrollHeight, behavior: reducedMotion ? 'auto' : 'smooth' });
-  }, [messages.length, streamingText, uploading]);
+  }, [messages.length, streamingText, uploading, isStreaming, cancelled, streamingError]);
 
   useEffect(() => {
     if (!processMessageId) return;
@@ -121,6 +170,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     proposalEdits[proposal.docId] || { folder: proposal.targetFolderPath, name: proposal.suggestedFileName };
 
   const folderLabel = (path: string) => validFolders.find((folder) => folder.path === path)?.label || path;
+
+  const handleStop = async () => {
+    if (!onStop || stopRequested) return;
+    setStopRequested(true);
+    setCancelled(false);
+    setStopError(null);
+    try {
+      await onStop();
+    } catch (error) {
+      // The parent may still be streaming, so do not falsely claim cancellation.
+      setStopRequested(false);
+      setStopError(error instanceof Error ? error.message : String(error));
+    }
+  };
 
   return (
     <main
@@ -163,7 +226,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </div>
           )}
 
-          {messages.length === 0 && !isStreaming && !uploading ? (
+          {messages.length === 0 && !runView.visible && !uploading ? (
             <div className="flex min-h-[300px] flex-col items-center justify-center text-center">
               <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-[#ead8de] bg-[#f9edf0]">
                 <Sparkles className="h-5 w-5 text-[#b42343]" />
@@ -379,13 +442,46 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 );
               })}
 
-              {isStreaming && (
-                <section className="rounded-lg border border-[#d7dde7] bg-white p-4 text-[13px] shadow-[0_2px_10px_rgba(19,35,62,0.035)]">
-                  <div className="flex items-center gap-2 text-[#42526a]">
-                    <Loader2 className="h-4 w-4 animate-spin text-[#b42343]" />
-                    <span>{streamingStatus || '正在检索案卷与推理…'}</span>
+              {runView.visible && (
+                <section
+                  data-run-phase={runView.phase}
+                  className={`rounded-lg border bg-white p-4 text-[13px] shadow-[0_2px_10px_rgba(19,35,62,0.035)] ${
+                    runView.phase === 'failed' ? 'border-rose-200' : runView.phase === 'cancelled' ? 'border-slate-300' : 'border-[#d7dde7]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 text-[#42526a]">
+                      {runView.showSpinner ? (
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#b42343]" />
+                      ) : (
+                        <CircleX className={`h-4 w-4 shrink-0 ${runView.phase === 'failed' ? 'text-rose-600' : 'text-slate-500'}`} />
+                      )}
+                      <span className={runView.phase === 'failed' ? 'font-medium text-rose-700' : ''}>{runView.statusText}</span>
+                      <span className="shrink-0 text-xs tabular-nums text-slate-400">{runView.elapsedLabel}</span>
+                    </div>
+                    {runView.showStop && (
+                      <button
+                        type="button"
+                        onClick={() => void handleStop()}
+                        disabled={!onStop || !runView.canStop}
+                        className="flex shrink-0 items-center gap-1.5 rounded-md border border-[#d8adb9] bg-white px-3 py-1.5 text-xs font-medium text-[#9f1e3a] hover:bg-[#f9edf0] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                        title={onStop ? '停止本次办案处理' : '停止入口正在连接'}
+                      >
+                        <Square className="h-3 w-3 fill-current" />
+                        {runView.phase === 'stopping' ? '停止中' : '停止'}
+                      </button>
+                    )}
                   </div>
-                  {!streamingText && (
+                  {stopError && (runView.phase === 'running' || runView.phase === 'stopping') && (
+                    <p role="alert" className="mt-2 text-xs leading-5 text-rose-700">停止请求失败：{stopError}。可重试，原任务仍在运行。</p>
+                  )}
+                  {runView.phase === 'failed' && runView.errorText && (
+                    <p role="alert" className="mt-2 text-xs leading-5 text-rose-700">{runView.errorText}</p>
+                  )}
+                  {runView.phase === 'cancelled' && (
+                    <p className="mt-2 text-xs leading-5 text-slate-500">本次处理已停止，不会继续调用模型或工具；请核对处理记录后再发起新任务。</p>
+                  )}
+                  {(runView.phase === 'running' || runView.phase === 'stopping') && !streamingText && (
                     <div className="mt-3 space-y-2">
                       <div className="skeleton h-2.5 w-3/4 rounded-full" />
                       <div className="skeleton h-2.5 w-1/2 rounded-full" />

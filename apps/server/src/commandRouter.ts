@@ -1,7 +1,7 @@
 import { createModelClient, describeActualModel, getModelRequestDefaults, resolveChatModel } from './modelProvider.js';
 import type { DeadlineInput } from './workflowService.js';
 
-export type CaseCommandKind = 'deadline' | 'artifact' | 'assistant';
+export type CaseCommandKind = 'deadline' | 'artifact' | 'assistant' | 'criminal-review';
 
 export interface CaseCommandRoute {
   kind: CaseCommandKind;
@@ -17,6 +17,14 @@ export function routeCaseCommand(input: string): CaseCommandRoute {
     || /^(查看|列出).*(节点|期限)$/.test(text);
   const hasArtifactActionIntent = /(生成|制作|导出|编制|整理|查看|打开|列出).*(证据(清单|目录)|案件成果|文书成果|已有成果)/.test(text)
     || /^(证据(清单|目录)|案件成果|文书成果|已有成果)$/.test(text);
+  const hasCriminalReviewCommand = /^(?:刑事阅卷|(?:开始|启动|进行|继续|恢复|暂停|取消)阅卷|(?:开始|启动|继续|恢复|暂停|取消)刑事阅卷|刑事阅卷(?:状态|进度|范围))$/.test(text)
+    || /^(?:开始|启动|继续|恢复|暂停|取消).{0,6}刑事阅卷$/.test(text);
+
+  // Dedicated operation commands never fall back to unrestricted whole-case QA.
+  // Analytical questions about review notes remain ordinary model conversations.
+  if (hasCriminalReviewCommand) {
+    return { kind: 'criminal-review', skillId: 'criminal-review', reason: '识别为结构化刑事阅卷批次操作' };
+  }
 
   if (/(开庭|庭期|这场庭|节点|期限)/.test(text) && /改期|改到|改至|顺延|取消/.test(text)) {
     return {kind:'deadline',reason:'定位原节点办理变更'};

@@ -4,6 +4,7 @@ import type {
   CaseProfile,
   CaseSummary,
   ChatMessageRecord,
+  CriminalReviewOperationView,
   RuntimeSettingsPublic,
   IncrementalScanStatus,
   SkillInfo
@@ -41,6 +42,7 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<RuntimeSettingsPublic | null>(null);
   const [ledgerStatus, setLedgerStatus] = useState<LedgerStatus | null>(null);
   const [cases, setCases] = useState<CaseSummary[]>([]);
+  const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
   const [currentCaseId, setCurrentCaseId] = useState<string | null>(null);
   const [currentProfile, setCurrentProfile] = useState<CaseProfile | null>(null);
   const [currentRootPath, setCurrentRootPath] = useState<string>('');
@@ -77,6 +79,16 @@ export const App: React.FC = () => {
   const [streamingText, setStreamingText] = useState<string>('');
   const [streamingStatus, setStreamingStatus] = useState<string>('');
   const [streamingTools, setStreamingTools] = useState<Array<{ name: string; status: string; summary?: string }>>([]);
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  const [streamingCaseId, setStreamingCaseId] = useState<string | null>(null);
+  const [streamingError, setStreamingError] = useState<string | null>(null);
+  const [streamingStartedAt, setStreamingStartedAt] = useState<number | null>(null);
+  const chatRequestRef = useRef(0);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const reviewRequestRef = useRef(0);
+  const reviewCompletedRef = useRef<string | null>(null);
+  const [reviewSelectedPaths, setReviewSelectedPaths] = useState<string[]>([]);
+  const [reviewOperation, setReviewOperation] = useState<CriminalReviewOperationView>({ status: 'idle' });
   const [toast, setToast] = useState<string | null>(null);
 
   // Files dropped into the dialog are references only: they never touch the
@@ -114,6 +126,7 @@ export const App: React.FC = () => {
   const refreshCasesList = useCallback(async () => {
     const res = await api.listCases();
     setCases(res.cases);
+    setDashboardRefreshKey((key) => key + 1);
     return res.cases;
   }, []);
 
@@ -122,10 +135,15 @@ export const App: React.FC = () => {
       caseId: string,
       options?: { deadlineId?: string; focusDocId?: string; focusInbox?: boolean; tab?: CaseWorkspaceTab }
     ) => {
+      const reviewRequestId = ++reviewRequestRef.current;
+      reviewCompletedRef.current = null;
       const [detail, chat] = await Promise.all([api.getCase(caseId), api.listMessages(caseId)]);
       setDeadlineCommandRequest(undefined);
       externalRefsRef.current = [];
       setExternalRefs([]);
+      setReviewSelectedPaths([]);
+      setReviewOperation({ status: 'idle' });
+      setStreamingError(null);
       setFocusDeadlineId(options?.deadlineId);
       setCurrentCaseId(caseId);
       setCurrentProfile(detail.profile);
@@ -149,6 +167,25 @@ export const App: React.FC = () => {
       }
       setPreviewPage(1);
       setShowPreview(Boolean(inboxDoc || (options?.focusDocId && detail.documents.some((doc) => doc.id === options.focusDocId))));
+      if (detail.profile.businessCategory === 'criminal') {
+        void api.getCriminalReviewStatus(caseId).then((result) => {
+          if (reviewRequestRef.current !== reviewRequestId) return;
+          const run = result.run;
+          if (!run) return;
+          setReviewSelectedPaths(run.scopeSnapshot.sourceRelativePaths);
+          setReviewOperation({
+            status: run.status,
+            runId: run.runId,
+            run,
+            progress: run.progress,
+            message: run.progress.action,
+            error: run.error
+          });
+        }).catch((error) => {
+          if (reviewRequestRef.current !== reviewRequestId) return;
+          setReviewOperation({ status: 'failed', error: error instanceof Error ? error.message : String(error) });
+        });
+      }
     },
     []
   );
@@ -318,21 +355,26 @@ export const App: React.FC = () => {
 
   const handleSendChat = async (text: string, referencedDocIds: string[], skillOverride?: string) => {
     if (!currentCaseId) return;
+    const caseId = currentCaseId;
     const externalReferences = formatExternalRefs(externalRefsRef.current);
     setExternalRefsSynced([]);
       if (referencedDocIds.length && /(?:生成|导出|编制|制作|整理).*证据(?:目录|清单)/.test(text) && !/审查|核对|分析/.test(text)) {
         try {
-          const result = await api.generateEvidenceList(currentCaseId, referencedDocIds);
-          setDocuments((await api.listDocuments(currentCaseId)).documents);
+          const result = await api.generateEvidenceList(caseId, referencedDocIds);
+          setDocuments((await api.listDocuments(caseId)).documents);
           handleJumpCitation(result.document.id, 1);
           notify('已用所选材料生成证据目录并在右侧预览打开');
         } catch (err) { notify(String(err)); }
         return;
       }
     const effectiveSkillId = skillOverride || activeSkillId;
+    const requestId = ++chatRequestRef.current;
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
+    const isCurrentRequest = () => chatRequestRef.current === requestId;
     const optimisticUser: ChatMessageRecord = {
       id: `tmp_${Date.now()}`,
-      caseId: currentCaseId,
+      caseId,
       role: 'user',
       skillId: effectiveSkillId,
       content: text,
@@ -340,48 +382,234 @@ export const App: React.FC = () => {
     };
     setMessages((prev) => [...prev, optimisticUser]);
     setIsStreaming(true);
+    setStreamingCaseId(caseId);
+    setStreamingError(null);
+    setStreamingStartedAt(Date.now());
+    setActiveTaskId(null);
     setStreamingText('');
     setStreamingStatus('正在理解任务并核对本案材料…');
     setStreamingTools([]);
 
-    await api.streamChat(
-      currentCaseId,
-      { message: text, skillId: effectiveSkillId, referencedDocIds, externalReferences },
-      {
-        onStatus: (s) => setStreamingStatus(s),
-        onTool: (t) =>
-          setStreamingTools((prev) => {
-            const idx = prev.findIndex((x) => x.name === t.name && x.status === 'running');
-            if (idx >= 0) {
-              const copy = [...prev];
-              copy[idx] = t;
-              return copy;
-            }
-            return [...prev, t];
-          }),
-        onDelta: (delta) => setStreamingText((prev) => prev + delta),
-        onDone: async () => {
-          setIsStreaming(false);
-          setStreamingText('');
-          setStreamingStatus('');
-          setStreamingTools([]);
-          const [msgRes, docsRes] = await Promise.all([
-            api.listMessages(currentCaseId),
-            api.listDocuments(currentCaseId),
-            refreshCasesList()
-          ]);
-          setMessages(msgRes.messages);
-          setDocuments(docsRes.documents);
+    try {
+      await api.streamChat(
+        caseId,
+        { message: text, skillId: effectiveSkillId, referencedDocIds, externalReferences },
+        {
+          onStart: (taskId) => { if (isCurrentRequest()) setActiveTaskId(taskId); },
+          onStatus: (s) => { if (isCurrentRequest()) setStreamingStatus(s); },
+          onTool: (t) => {
+            if (!isCurrentRequest()) return;
+            setStreamingTools((prev) => {
+              const idx = prev.findIndex((x) => x.name === t.name && x.status === 'running');
+              if (idx >= 0) {
+                const copy = [...prev];
+                copy[idx] = t;
+                return copy;
+              }
+              return [...prev, t];
+            });
+          },
+          onDelta: (delta) => { if (isCurrentRequest()) setStreamingText((prev) => prev + delta); },
+          onDone: async () => {
+            const [msgRes, docsRes] = await Promise.all([
+              api.listMessages(caseId),
+              api.listDocuments(caseId),
+              refreshCasesList()
+            ]);
+            if (!isCurrentRequest()) return;
+            setMessages(msgRes.messages);
+            setDocuments(docsRes.documents);
+          },
+          onCancelled: (message) => {
+            if (isCurrentRequest()) notify(message || '已停止本次处理');
+          },
+          onError: (err) => {
+            if (!isCurrentRequest()) return;
+            setStreamingError(err);
+            notify(`对话失败：${err}`);
+          }
         },
-        onError: (err) => {
-          setIsStreaming(false);
-          setStreamingText('');
-          setStreamingStatus('');
-          notify(`对话失败：${err}`);
-        }
+        controller.signal
+      );
+    } finally {
+      if (isCurrentRequest()) {
+        setIsStreaming(false);
+        setStreamingText('');
+        setStreamingStatus('');
+        setStreamingTools([]);
+        setActiveTaskId(null);
+        setStreamingCaseId(null);
+        setStreamingStartedAt(null);
+        chatAbortRef.current = null;
       }
-    );
+    }
   };
+
+  const handleStopChat = async () => {
+    const taskId = activeTaskId;
+    const controller = chatAbortRef.current;
+    setStreamingStatus('正在停止本次处理…');
+    try {
+      if (taskId) await api.cancelTask(taskId);
+    } catch (err) {
+      notify(`停止请求未能确认，已断开本地等待：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      controller?.abort();
+    }
+  };
+
+  const handleRunCriminalReview = async () => {
+    if (!currentCaseId) return;
+    const caseId = currentCaseId;
+    const paths = reviewSelectedPaths;
+    if (!paths.length) {
+      notify('请先在左栏逐份勾选需要阅卷的 PDF；不会读取未勾选文件');
+      return;
+    }
+    setReviewOperation({ status: 'preflight', message: '正在只读核对所选 PDF，不会调用模型或 OCR' });
+    try {
+      const preflight = await api.preflightCriminalReview(caseId, paths);
+      setReviewOperation({
+        status: preflight.needsOcr.length ? 'awaiting_ocr' : 'ready',
+        preflight,
+        message: `预检完成：可读 ${preflight.readable.length} 份，需 OCR ${preflight.needsOcr.length} 份`
+      });
+    } catch (error) {
+      setReviewOperation({ status: 'failed', error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
+  const handleStartReadableCriminalReview = async () => {
+    if (!currentCaseId) return;
+    const caseId = currentCaseId;
+    const preflight = reviewOperation.preflight;
+    const paths = preflight?.sourceRelativePaths || reviewSelectedPaths;
+    const readable = preflight?.readable.map((file) => file.path);
+    if (readable && !readable.length) {
+      setReviewOperation({ status: 'awaiting_ocr', preflight, error: '没有可直接阅读的文本 PDF，请先确认需要 OCR 的扫描件' });
+      return;
+    }
+    reviewCompletedRef.current = null;
+    setReviewOperation({ status: 'running', preflight, message: '正在冻结所选文件与 SHA 快照…' });
+    try {
+      const result = await api.startCriminalReview(caseId, paths, readable);
+      const run = result.run;
+      if (!run) throw new Error('阅卷批次未返回运行记录');
+      setReviewSelectedPaths(run.scopeSnapshot.sourceRelativePaths);
+      setReviewOperation({ status: run.status, runId: run.runId, run, preflight, progress: run.progress, message: run.progress.action });
+    } catch (error) {
+      setReviewOperation({ status: 'failed', preflight, error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
+  const handleConfirmCriminalReviewOcr = async (ocrPaths: string[]) => {
+    if (!currentCaseId || !ocrPaths.length) return;
+    const caseId = currentCaseId;
+    const paths = reviewOperation.preflight?.sourceRelativePaths || reviewSelectedPaths;
+    setReviewOperation({ status: 'ocr', preflight: reviewOperation.preflight, message: `正在串行处理已确认的 ${ocrPaths.length} 份扫描 PDF…` });
+    try {
+      const result = await api.runCriminalReviewOcr(caseId, paths, ocrPaths);
+      setReviewOperation({
+        status: result.preflight.needsOcr.length ? 'awaiting_ocr' : 'ready',
+        preflight: result.preflight,
+        message: `OCR 处理结束：成功 ${result.convertedFiles.length} 份，失败 ${result.failedFiles.length} 份；已重新预检，请核对后继续阅卷`
+      });
+      const docsRes = await api.listDocuments(caseId);
+      setDocuments(docsRes.documents);
+    } catch (error) {
+      setReviewOperation({ status: 'awaiting_ocr', preflight: reviewOperation.preflight, error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
+  const handleCancelCriminalReview = async () => {
+    if (!currentCaseId) return;
+    const caseId = currentCaseId;
+    if (!reviewOperation.runId && reviewOperation.status !== 'running') {
+      setReviewOperation({ status: 'idle' });
+      return;
+    }
+    try {
+      const result = await api.cancelCriminalReview(caseId);
+      const run = result.run;
+      setReviewOperation({ status: run?.status || 'cancelled', runId: run?.runId, run, progress: run?.progress, message: '已请求取消，正在保存最近检查点' });
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const latest = await api.getCriminalReviewStatus(caseId);
+      setReviewOperation({ status: latest.run?.status || 'cancelled', runId: latest.run?.runId, run: latest.run, progress: latest.run?.progress, message: latest.run?.progress.action, error: latest.run?.error });
+      setDocuments((await api.listDocuments(caseId)).documents);
+    } catch (error) {
+      setReviewOperation((previous) => ({ ...previous, error: error instanceof Error ? error.message : String(error) }));
+    }
+  };
+
+  const handleResumeCriminalReview = async () => {
+    if (!currentCaseId || !reviewOperation.runId) return;
+    const caseId = currentCaseId;
+    reviewCompletedRef.current = null;
+    setReviewOperation((previous) => ({ ...previous, status: 'running', message: '正在从已保存检查点续阅…', error: undefined }));
+    try {
+      const result = await api.resumeCriminalReview(caseId, reviewOperation.runId);
+      const run = result.run;
+      if (!run) throw new Error('未找到可续阅批次');
+      setReviewOperation({ status: run.status, runId: run.runId, run, progress: run.progress, message: run.progress.action });
+    } catch (error) {
+      setReviewOperation((previous) => ({ ...previous, status: 'failed', error: error instanceof Error ? error.message : String(error) }));
+    }
+  };
+
+  useEffect(() => {
+    const caseId = currentCaseId;
+    if (!caseId || reviewOperation.status !== 'running') return;
+    let disposed = false;
+    const poll = async () => {
+      try {
+        const result = await api.getCriminalReviewStatus(caseId);
+        if (disposed) return;
+        const run = result.run;
+        if (!run) {
+          setReviewOperation({ status: 'idle' });
+          return;
+        }
+        const terminal = ['completed', 'cancelled', 'failed', 'interrupted'].includes(run.status);
+        let completedDocs: CaseDocument[] | null = null;
+        let summary: CaseDocument | undefined;
+        if (terminal && run.artifacts.length && reviewCompletedRef.current !== run.runId) {
+          const summaryPath = run.artifactFiles.summary;
+          // run.status is set just before artifact registration. Wait for the summary
+          // document to become visible before stopping the polling lifecycle.
+          for (let attempt = 0; attempt < 6; attempt++) {
+            completedDocs = (await api.listDocuments(caseId)).documents;
+            summary = completedDocs.find((doc) => doc.relPath === summaryPath);
+            if (run.status !== 'completed' || summary) break;
+            await new Promise((resolve) => setTimeout(resolve, 250));
+          }
+          if (disposed) return;
+          reviewCompletedRef.current = run.runId;
+          if (completedDocs) setDocuments(completedDocs);
+          await refreshCasesList();
+          if (disposed) return;
+        }
+        setReviewOperation((previous) => ({
+          ...previous,
+          status: run.status,
+          runId: run.runId,
+          run,
+          progress: run.progress,
+          message: run.progress.action,
+          error: run.error
+        }));
+        if (summary && !disposed) {
+          setSelectedDocId(summary.id);
+          setPreviewPage(1);
+          setShowPreview(true);
+        }
+      } catch (error) {
+        if (!disposed) setReviewOperation((previous) => ({ ...previous, error: error instanceof Error ? error.message : String(error) }));
+      }
+    };
+    void poll();
+    const timer = setInterval(() => void poll(), 1000);
+    return () => { disposed = true; clearInterval(timer); };
+  }, [currentCaseId, reviewOperation.status, reviewOperation.runId, refreshCasesList]);
 
   const handleJumpCitation = (docId: string, pageNumber: number) => {
     setSelectedDocId(docId);
@@ -415,6 +643,11 @@ export const App: React.FC = () => {
       }
       const route = await api.routeCaseCommand(currentCaseId, text);
       notify(route.reason);
+      if (route.kind === 'criminal-review') {
+        setCaseTab('assistant');
+        await handleRunCriminalReview();
+        return;
+      }
       if (route.kind === 'deadline') {
         setCaseTab('deadlines');
         setDeadlineCommandRequest({ text, nonce: Date.now() });
@@ -518,7 +751,12 @@ export const App: React.FC = () => {
       ) : viewMode === 'today' || !currentCaseId || !currentProfile ? (
         <TodayDashboard
           cases={cases}
+          dashboardRefreshKey={dashboardRefreshKey}
           onEnterCase={(id, tab, deadlineId) => loadCaseDetail(id, { tab, deadlineId })}
+          onEnterPendingReviewCase={(id, docId) => loadCaseDetail(id, { tab: 'assistant', focusDocId: docId, focusInbox: !docId })}
+          onBulkDismiss={(caseIds) => api.bulkDismissCases(caseIds)}
+          onBulkArchive={(caseIds) => api.bulkUpdateCaseStatus(caseIds)}
+          onCasesChanged={refreshCasesList}
           onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
           onOpenCreateCase={() => { setIntakeCaseId(null); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
           onOpenLocalScan={() => { setLocalScanMode('manual'); setLocalScanOpen(true); }}
@@ -528,6 +766,7 @@ export const App: React.FC = () => {
           onReconcileCases={async () => {
             const res = await api.reconcileCases();
             setCases(res.cases);
+            setDashboardRefreshKey((key) => key + 1);
             if (currentCaseId && res.removed.some((r) => r.id === currentCaseId)) {
               setCurrentCaseId(null);
               setCurrentProfile(null);
@@ -548,6 +787,13 @@ export const App: React.FC = () => {
             templateKey={currentProfile.templateKey}
             documents={documents}
             selectedDocId={selectedDocId}
+            reviewSelectionEnabled={currentProfile.businessCategory === 'criminal'}
+            reviewSelectedPaths={reviewSelectedPaths}
+            onReviewSelectionChange={(paths) => {
+              setReviewSelectedPaths(paths);
+              setReviewOperation({ status: 'idle' });
+            }}
+            reviewSelectionLocked={['preflight', 'ocr', 'running'].includes(reviewOperation.status)}
             onSelectDoc={(id) => {
               setSelectedDocId(id);
               setPreviewPage(1);
@@ -645,7 +891,10 @@ export const App: React.FC = () => {
                   streamingText={streamingText}
                   streamingStatus={streamingStatus}
                   streamingTools={streamingTools}
-                  isStreaming={isStreaming}
+                  isStreaming={isStreaming && streamingCaseId === currentCaseId}
+                  onStop={handleStopChat}
+                  streamingStartedAt={streamingStartedAt}
+                  streamingError={streamingError}
                   onReferenceFiles={addExternalRefs}
                   onRemoveIngestedDocuments={handleRemoveIngestedDocuments}
                   onConfirmProposal={handleConfirmProposal}
@@ -655,6 +904,22 @@ export const App: React.FC = () => {
                 <CaseCommandBar
                   caseId={currentCaseId}
                   onCommand={handleCaseCommand}
+                  criminalReviewEnabled={currentProfile.businessCategory === 'criminal'}
+                  reviewSelectedPaths={reviewSelectedPaths}
+                  reviewOperation={reviewOperation}
+                  onRunCriminalReview={handleRunCriminalReview}
+                  onRemoveReviewFile={(path) => {
+                    setReviewSelectedPaths((paths) => paths.filter((item) => item !== path));
+                    setReviewOperation({ status: 'idle' });
+                  }}
+                  onClearReviewFiles={() => {
+                    setReviewSelectedPaths([]);
+                    setReviewOperation({ status: 'idle' });
+                  }}
+                  onStartReadableCriminalReview={handleStartReadableCriminalReview}
+                  onConfirmCriminalReviewOcr={handleConfirmCriminalReviewOcr}
+                  onCancelCriminalReview={handleCancelCriminalReview}
+                  onResumeCriminalReview={handleResumeCriminalReview}
                   selectedDoc={selectedDoc}
                   externalRefs={externalRefs}
                   onReferenceFiles={addExternalRefs}

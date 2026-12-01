@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -21,6 +21,12 @@ import {
 import { INBOX_FOLDER_PATH, type CaseDocument, type CaseFileNode, type LitigationTemplateKey } from '@litigation/shared';
 import { api } from '../api';
 import { CaseOcrModal } from './CaseOcrModal';
+import {
+  isExcludedCriminalReviewPath,
+  retainValidCriminalReviewSelection,
+  sameCriminalReviewSelection,
+  toggleCriminalReviewFile
+} from '../criminalReviewSelection';
 
 interface FolderTreeProps {
   caseId: string;
@@ -35,6 +41,11 @@ interface FolderTreeProps {
   onDeleteDoc: (docId: string) => Promise<void>;
   onRegisterFile: (relPath: string) => Promise<void>;
   onRevealCaseFolder: () => void;
+  /** Lifted to App: independent from folder highlighting and OCR scope. */
+  reviewSelectionEnabled?: boolean;
+  reviewSelectedPaths?: string[];
+  onReviewSelectionChange?: (paths: string[]) => void;
+  reviewSelectionLocked?: boolean;
 }
 
 function filterFileTree(nodes: CaseFileNode[], query: string): CaseFileNode[] {
@@ -69,7 +80,11 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   onRenameDoc,
   onDeleteDoc,
   onRegisterFile,
-  onRevealCaseFolder
+  onRevealCaseFolder,
+  reviewSelectionEnabled = false,
+  reviewSelectedPaths = [],
+  onReviewSelectionChange,
+  reviewSelectionLocked = false
 }) => {
   const [search, setSearch] = useState('');
   const [files, setFiles] = useState<CaseFileNode[]>([]);
@@ -88,6 +103,14 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   const selectedFolder = folderSelection?.caseId === caseId ? folderSelection.relPath : null;
   const activeOcrFolder = ocrScope?.caseId === caseId ? ocrScope.relPath : null;
   const canOpenOcr = selectedFolder && selectedFolder.split('/')[0].toLowerCase() !== 'ocr_markdown';
+  const reviewSelectionRef = useRef(reviewSelectedPaths);
+  const reviewChangeRef = useRef(onReviewSelectionChange);
+  const reviewEnabledRef = useRef(reviewSelectionEnabled);
+  const reviewLockedRef = useRef(reviewSelectionLocked);
+  reviewSelectionRef.current = reviewSelectedPaths;
+  reviewChangeRef.current = onReviewSelectionChange;
+  reviewEnabledRef.current = reviewSelectionEnabled;
+  reviewLockedRef.current = reviewSelectionLocked;
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -95,6 +118,14 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
     try {
       const result = await api.listCaseFiles(caseId);
       setFiles(result.files);
+      if (reviewEnabledRef.current && !reviewLockedRef.current && reviewChangeRef.current) {
+        const retained = retainValidCriminalReviewSelection(reviewSelectionRef.current, result.files);
+        if (!sameCriminalReviewSelection(retained, reviewSelectionRef.current)) {
+          const removed = reviewSelectionRef.current.filter((path) => !retained.includes(path));
+          reviewChangeRef.current(retained);
+          setError(`${removed.map((path) => `「${path}」`).join('、')}已不存在或不可选，已从本次阅卷范围移除。`);
+        }
+      }
       setExpanded((previous) => {
         const next = new Set(previous);
         result.files.forEach((node) => next.add(node.relPath));
@@ -279,6 +310,21 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
             />
           ) : (
             <>
+              {reviewSelectionEnabled && /\.pdf$/i.test(node.name) && !isExcludedCriminalReviewPath(node.relPath) && (
+                <input
+                  type="checkbox"
+                  checked={reviewSelectedPaths.includes(node.relPath)}
+                  disabled={reviewSelectionLocked}
+                  onClick={(event) => event.stopPropagation()}
+                  onChange={(event) => {
+                    event.stopPropagation();
+                    if (!reviewSelectionLocked) onReviewSelectionChange?.(toggleCriminalReviewFile(node.relPath, reviewSelectedPaths));
+                  }}
+                  aria-label={`选择刑事阅卷文件：${node.relPath}`}
+                  title={reviewSelectionLocked ? '当前阅卷批次已锁定文件快照' : `仅选择此 PDF：${node.relPath}`}
+                  className="h-3.5 w-3.5 shrink-0 accent-[#a61e3c] cursor-pointer disabled:cursor-not-allowed"
+                />
+              )}
               <button
                 disabled={Boolean(registeringPath)}
                 onClick={() => {

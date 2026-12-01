@@ -47,6 +47,24 @@ function seedCaseWithDocument(caseName: string) {
   return { caseId, rootPath: created.rootPath };
 }
 
+function snapshotDirectoryBytes(rootPath: string): Record<string, string> {
+  const snapshot: Record<string, string> = {};
+  const walk = (directory: string) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const absolute = path.join(directory, entry.name);
+      const relative = path.relative(rootPath, absolute);
+      if (entry.isDirectory()) {
+        snapshot[relative] = '<directory>';
+        walk(absolute);
+      } else if (entry.isFile()) {
+        snapshot[relative] = fs.readFileSync(absolute).toString('base64');
+      }
+    }
+  };
+  walk(rootPath);
+  return snapshot;
+}
+
 test('移出平台：只删登记与材料索引，物理文件夹与文件零改动且不写任何标记', async () => {
   const { caseId, rootPath } = seedCaseWithDocument('误扫参考资料目录');
   const beforeEntries = fs.readdirSync(rootPath, { recursive: true }).map(String).sort();
@@ -215,8 +233,10 @@ test('批量移出：删除登记与索引、跳过已不存在项、物理文�
   const second = seedCaseWithDocument('批量移出乙');
   const beforeFirst = fs.readdirSync(first.rootPath, { recursive: true }).map(String).sort();
   const beforeSecond = fs.readdirSync(second.rootPath, { recursive: true }).map(String).sort();
+  const beforeFirstBytes = snapshotDirectoryBytes(first.rootPath);
+  const beforeSecondBytes = snapshotDirectoryBytes(second.rootPath);
 
-  const result = await bulkDismissCases([first.caseId, second.caseId, 'case_missing']);
+  const result = await bulkDismissCases([first.caseId, first.caseId, second.caseId, 'case_missing', 'case_missing']);
   assert.equal(result.ok, true);
   assert.equal(result.dismissed.length, 2);
   assert.equal(result.skipped.length, 1);
@@ -232,5 +252,7 @@ test('批量移出：删除登记与索引、跳过已不存在项、物理文�
 
   assert.deepEqual(fs.readdirSync(first.rootPath, { recursive: true }).map(String).sort(), beforeFirst);
   assert.deepEqual(fs.readdirSync(second.rootPath, { recursive: true }).map(String).sort(), beforeSecond);
+  assert.deepEqual(snapshotDirectoryBytes(first.rootPath), beforeFirstBytes, '目录条目和每个文件的字节均不得改变');
+  assert.deepEqual(snapshotDirectoryBytes(second.rootPath), beforeSecondBytes, '目录条目和每个文件的字节均不得改变');
   assert.equal(fs.existsSync(path.join(first.rootPath, '_并非案件项目.md')), false);
 });

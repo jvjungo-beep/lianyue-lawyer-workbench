@@ -1,18 +1,27 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowRight, CalendarClock, FileSpreadsheet, FileWarning, Inbox, RefreshCw, ScanSearch } from 'lucide-react';
-import type { CaseSummary, DashboardData, DeadlineRecord } from '@litigation/shared';
+import type { BulkDismissResult, CaseSummary, DashboardData, DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
+import { getOverduePendingItems, getPendingReviewCases } from '../dashboardReview';
+import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
 import { BusinessControlSyncModal } from './BusinessControlSyncModal';
 import { CaseCardGrid } from './CaseCardGrid';
 import { DailyCaseLog } from './DailyCaseLog';
+import { PendingReviewModal } from './PendingReviewModal';
 
 interface TodayDashboardProps {
   cases: CaseSummary[];
   onEnterCase: (caseId: string, tab?: 'assistant' | 'deadlines' | 'info' | 'logs', deadlineId?: string) => void;
   onOpenIntake: () => void;
+  /** 案卷待复核定位：主 agent 接 focusInbox / focusDocId。 */
+  onEnterPendingReviewCase?: (caseId: string, docId?: string) => void;
+  dashboardRefreshKey?: number;
   onOpenCreateCase: () => void;
   onOpenLocalScan: () => void;
   onOpenSuspectAudit: () => void;
+  onBulkDismiss?: (caseIds: string[]) => Promise<BulkDismissResult>;
+  onBulkArchive?: (caseIds: string[]) => Promise<BulkUpdateCaseWorkStatusResult>;
+  onCasesChanged?: () => unknown | Promise<unknown>;
   incrementalCandidateCount?: number;
   onOpenIncrementalScan?: () => void;
   onReconcileCases: () => Promise<{
@@ -25,10 +34,14 @@ interface TodayDashboardProps {
 export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   cases,
   onEnterCase,
-  onOpenIntake,
+  onEnterPendingReviewCase,
+  dashboardRefreshKey = 0,
   onOpenCreateCase,
   onOpenLocalScan,
   onOpenSuspectAudit,
+  onBulkDismiss,
+  onBulkArchive,
+  onCasesChanged,
   incrementalCandidateCount = 0,
   onOpenIncrementalScan,
   onReconcileCases
@@ -38,7 +51,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [error, setError] = useState('');
   const [syncOpen, setSyncOpen] = useState(false);
   const [syncNotice, setSyncNotice] = useState('');
+  const [pendingReviewOpen, setPendingReviewOpen] = useState(false);
   const caseMap = useMemo(() => new Map(cases.map((item) => [item.id, item.name])), [cases]);
+  const pendingReviewCases = useMemo(() => getPendingReviewCases(cases), [cases]);
 
   const load = async () => {
     setLoading(true);
@@ -51,12 +66,12 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
       setLoading(false);
     }
   };
-  useEffect(() => { void load(); }, []);
+  useEffect(() => { void load(); }, [dashboardRefreshKey]);
 
   const today = data?.today || '';
-  const todayItems = (data?.upcomingDeadlines || []).filter((item) => item.eventDate === today);
-  const futureItems = (data?.upcomingDeadlines || []).filter((item) => item.eventDate > today);
-  const backlog = data?.overdueItems || [];
+  const todayItems = data ? (data.upcomingDeadlines || []).filter((item) => item.eventDate === today) : [];
+  const futureItems = data ? (data.upcomingDeadlines || []).filter((item) => item.eventDate > today) : [];
+  const backlog = getOverduePendingItems(data?.overdueItems || [], today);
   const hearingsByDate = new Map<string, DeadlineRecord[]>();
   for (const item of data?.hearingSchedule || []) {
     const list = hearingsByDate.get(item.eventDate) || [];
@@ -66,10 +81,10 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const sameDay = Array.from(hearingsByDate.values()).filter((list) => list.length > 1 && list[0].eventDate >= today);
 
   const cards = [
-    { label: '全部登记', value: data?.totalCases ?? 0, icon: CalendarClock, action: () => document.getElementById('workbench-cases')?.scrollIntoView({ behavior: 'smooth' }) },
-    { label: '待确认材料', value: data?.pendingDocuments ?? 0, icon: Inbox, action: onOpenIntake },
-    { label: '遗留未处理', value: backlog.length, icon: FileWarning, action: () => document.getElementById('backlog-deadlines')?.scrollIntoView({ behavior: 'smooth' }) },
-    { label: '同日庭期需核对', value: sameDay.length, icon: AlertTriangle, action: () => document.getElementById('same-day')?.scrollIntoView({ block: 'center' }) }
+    { label: '全部登记', value: data && !error ? data.totalCases : '—', icon: CalendarClock, action: () => document.getElementById('workbench-cases')?.scrollIntoView({ behavior: 'smooth' }) },
+    { label: '案卷待复核', value: pendingReviewCases.length, icon: Inbox, action: () => setPendingReviewOpen(true) },
+    { label: '逾期待办', value: data && !error ? backlog.length : '—', icon: FileWarning, action: () => document.getElementById('backlog-deadlines')?.scrollIntoView({ behavior: 'smooth' }) },
+    { label: '同日庭期需核对', value: data && !error ? sameDay.length : '—', icon: AlertTriangle, action: () => document.getElementById('same-day')?.scrollIntoView({ block: 'center' }) }
   ];
 
   const DeadlineSection: React.FC<{ id: string; title: string; subtitle: string; items: DeadlineRecord[]; empty: string; attention?: boolean; headerAction?: React.ReactNode; emptyAction?: React.ReactNode }> = ({ id, title, subtitle, items, empty, attention = false, headerAction, emptyAction }) => (
@@ -82,7 +97,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         </div>
       </div>
       <div className="divide-y divide-[#edf0f3]">
-        {items.map((item) => (
+        {!loading && !error && items.map((item) => (
           <button key={item.id} onClick={() => onEnterCase(item.caseId, 'deadlines', item.id)} className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#fafbfc] cursor-pointer">
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${attention ? 'bg-[#b42343]' : 'bg-[#536b8a]'}`} />
             <div className="min-w-0 flex-1">
@@ -95,12 +110,16 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
           </button>
         ))}
-        {!loading && items.length === 0 && (
+        {loading ? (
+          <div className="p-7 text-center text-xs text-slate-400">正在读取事项…</div>
+        ) : error ? (
+          <div className="p-7 text-center text-xs text-rose-600">事项读取失败，请点击右上角“刷新”重试</div>
+        ) : items.length === 0 ? (
           <div className="p-7 text-center text-xs text-slate-400">
             <div>{empty}</div>
             {emptyAction && <div className="mt-2.5">{emptyAction}</div>}
           </div>
-        )}
+        ) : null}
       </div>
     </section>
   );
@@ -154,7 +173,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         <div className="mt-6 grid grid-cols-2 border-y border-[#e3e6eb] lg:grid-cols-4" aria-live="polite">
           {cards.map((card, index) => {
             const Icon = card.icon;
-            const needsAttention = index > 0 && card.value > 0;
+            const needsAttention = index > 0 && typeof card.value === 'number' && card.value > 0;
             return (
               <button key={card.label} onClick={card.action} className={`flex items-center justify-between gap-4 px-5 py-4 text-left hover:bg-white cursor-pointer ${index > 0 ? 'border-l border-[#e3e6eb]' : ''}`}>
                 <div>
@@ -168,7 +187,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         </div>
 
         <div className="mt-6 grid grid-cols-1 gap-4 xl:grid-cols-2">
-          <DeadlineSection id="backlog-deadlines" title="遗留未处理" subtitle="已逾期未办结，办结或取消前持续提醒" items={backlog} empty="没有逾期未办的事项" attention />
+          <DeadlineSection id="backlog-deadlines" title="逾期待办" subtitle="昨天及更早且仍待办理，办结或取消前持续提醒" items={backlog} empty="没有逾期待办" attention />
           <DeadlineSection id="today-deadlines" title="今天要办" subtitle={today} items={todayItems} empty="今天没有已确认的节点，可核对未来行程" />
         </div>
         <div className="mt-4">
@@ -200,8 +219,19 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         </div>
 
         <div className="my-5"><DailyCaseLog cases={cases} onOpenCase={(caseId) => onEnterCase(caseId, 'logs')} /></div>
-        <CaseCardGrid cases={cases} onEnterCase={(id) => onEnterCase(id)} onOpenCreateCase={onOpenCreateCase} onOpenLocalScan={onOpenLocalScan} onOpenSuspectAudit={onOpenSuspectAudit} onOpenIncrementalScan={() => onOpenIncrementalScan?.()} onReconcileCases={onReconcileCases} />
+        <CaseCardGrid cases={cases} onEnterCase={(id) => onEnterCase(id)} onOpenCreateCase={onOpenCreateCase} onOpenLocalScan={onOpenLocalScan} onOpenSuspectAudit={onOpenSuspectAudit} onOpenIncrementalScan={() => onOpenIncrementalScan?.()} onReconcileCases={onReconcileCases} onBulkDismiss={onBulkDismiss} onBulkArchive={onBulkArchive} onCasesChanged={onCasesChanged} />
       </div>
+
+      <PendingReviewModal
+        open={pendingReviewOpen}
+        cases={cases}
+        onClose={() => setPendingReviewOpen(false)}
+        onEnterCase={(caseId, docId) => {
+          setPendingReviewOpen(false);
+          if (onEnterPendingReviewCase) onEnterPendingReviewCase(caseId, docId);
+          else onEnterCase(caseId, 'assistant');
+        }}
+      />
 
       <BusinessControlSyncModal
         open={syncOpen}

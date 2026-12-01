@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import OpenAI from 'openai';
 import { DeepSeekHarness, type HarnessNotification } from '@deepseek-ai/dsh-sdk-client';
 import type { CaseProfile, ChatMessageRecord } from '@litigation/shared';
@@ -25,11 +26,38 @@ import {
 import { moveOrRenameDocument, updateCaseProfile } from './caseManager.js';
 import { generateEvidenceListDocx } from './docxExporter.js';
 import { getSkillWithBody } from './skillLoader.js';
+import {
+  abortAgentRun,
+  agentRunControlErrorFromSignal,
+  AgentRunControlError,
+  closeAllAgentRuns,
+  finishAgentRun,
+  getAgentRun,
+  getAgentRunControlError,
+  heartbeatAgentRun,
+  registerAgentRun,
+  setAgentRunCleanup,
+  throwIfAgentRunAborted
+} from './agentRunRegistry.js';
+
+export const DEFAULT_AGENT_TURN_TIMEOUT_MS = 15 * 60_000;
+export const DEFAULT_AGENT_IDLE_TIMEOUT_MS = 3 * 60_000;
+export const DEFAULT_AGENT_HEARTBEAT_INTERVAL_MS = 15_000;
+
+export interface AgentRunHeartbeat {
+  taskId?: string;
+  caseId: string;
+  message: string;
+  elapsedMs: number;
+  idleMs: number;
+  timestamp: string;
+}
 
 export interface AgentStreamCallbacks {
   onStatus?: (msg: string) => void;
   onTool?: (tool: { name: string; status: string; summary?: string }) => void;
   onDelta?: (text: string) => void;
+  onHeartbeat?: (heartbeat: AgentRunHeartbeat) => void;
 }
 
 export interface AgentTurnResult {
@@ -47,6 +75,20 @@ interface CachedHarnessEntry {
 }
 
 const harnessPool = new Map<string, CachedHarnessEntry>();
+const harnessClosePromises = new WeakMap<DeepSeekHarness, Promise<void>>();
+
+type DshHarnessFactory = (options: ConstructorParameters<typeof DeepSeekHarness>[0]) => DeepSeekHarness;
+let dshHarnessFactory: DshHarnessFactory = (options) => new DeepSeekHarness(options);
+
+/** Test seam only: production keeps the real SDK factory. */
+export function __setDshHarnessFactoryForTests(factory?: DshHarnessFactory): void {
+  dshHarnessFactory = factory || ((options) => new DeepSeekHarness(options));
+}
+
+export function __getDshHarnessPoolSizeForTests(): number {
+  return harnessPool.size;
+}
+
 const HEARING_PREPARATION_TOOLS = new Set([
   'get_case_profile', 'list_case_tree', 'search_case_evidence', 'read_document_pages'
 ]);
@@ -134,11 +176,73 @@ function dshRouteKey(plan: DshRoutePlan, apiKey: string): string {
   ].join('|');
 }
 
+function removeHarnessFromPool(caseId: string, harness: DeepSeekHarness): void {
+  const current = harnessPool.get(caseId);
+  if (current?.harness === harness) harnessPool.delete(caseId);
+}
+
+/** Remove first, then close exactly once even when cancel and run failure race. */
+async function closeDshHarness(caseId: string, harness: DeepSeekHarness): Promise<void> {
+  removeHarnessFromPool(caseId, harness);
+  let closing = harnessClosePromises.get(harness);
+  if (!closing) {
+    closing = Promise.resolve()
+      .then(() => harness.close())
+      .catch((error) => {
+        console.warn(`[dshBridge] 关闭办案引擎失败：${error instanceof Error ? error.message : String(error)}`);
+      });
+    harnessClosePromises.set(harness, closing);
+  }
+  await closing;
+}
+
+async function waitWithAgentSignal<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+  throwIfAgentRunAborted(signal);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(agentRunControlErrorFromSignal(signal));
+    signal.addEventListener('abort', onAbort, { once: true });
+    operation.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
+async function sleepWithAgentSignal(ms: number, signal: AbortSignal): Promise<void> {
+  throwIfAgentRunAborted(signal);
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(agentRunControlErrorFromSignal(signal));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function normalizeGuardMs(value: number | undefined, fallback: number, label: string): number {
+  const resolved = value === undefined ? fallback : value;
+  if (!Number.isFinite(resolved) || resolved < 0) throw new Error(`${label} 必须是大于等于 0 的有限毫秒数；0 表示关闭`);
+  return Math.floor(resolved);
+}
+
 async function getOrCreateDshHarness(
   caseId: string,
   caseRootPath: string,
-  plan: DshRoutePlan
+  plan: DshRoutePlan,
+  signal: AbortSignal,
+  startupSettleMs: number
 ): Promise<DeepSeekHarness> {
+  throwIfAgentRunAborted(signal);
   const apiKey = plan.localRoute ? getEffectiveChatApiKey() : runtimeConfig.deepseekApiKey;
   const routeKey = dshRouteKey(plan, apiKey);
   const existing = harnessPool.get(caseId);
@@ -147,8 +251,7 @@ async function getOrCreateDshHarness(
   }
 
   if (existing) {
-    await existing.harness.close().catch(() => {});
-    harnessPool.delete(caseId);
+    await waitWithAgentSignal(closeDshHarness(caseId, existing.harness), signal);
   }
 
   const dshHome = path.join(runtimeConfig.caseStorageRoot, '.dsh-runtime');
@@ -168,7 +271,7 @@ async function getOrCreateDshHarness(
     childEnv[DSH_LOCAL_KEY_ENV] = apiKey || 'local-no-key';
   }
 
-  const harness = new DeepSeekHarness({
+  const harness = dshHarnessFactory({
     launch: {
       command: dshBin,
       args: ['--profile', 'sdk', '--patch', patchPath],
@@ -182,17 +285,23 @@ async function getOrCreateDshHarness(
     maxTokens: plan.maxTokens
   });
 
-  await harness.start();
-  // Brief settle window so stdio MCP client completes initial tool discovery on cold boot
-  await new Promise((r) => setTimeout(r, 900));
-
-  harnessPool.set(caseId, { harness, caseId, routeKey });
-  return harness;
+  try {
+    await waitWithAgentSignal(harness.start(), signal);
+    // Brief settle window so stdio MCP client completes initial tool discovery on cold boot.
+    if (startupSettleMs > 0) await sleepWithAgentSignal(startupSettleMs, signal);
+    throwIfAgentRunAborted(signal);
+    harnessPool.set(caseId, { harness, caseId, routeKey });
+    return harness;
+  } catch (error) {
+    await closeDshHarness(caseId, harness);
+    if (signal.aborted) throw agentRunControlErrorFromSignal(signal);
+    throw error;
+  }
 }
 
 export async function closeAllDshHarnesses(): Promise<void> {
-  const closes = Array.from(harnessPool.values()).map((e) => e.harness.close().catch(() => {}));
-  harnessPool.clear();
+  await closeAllAgentRuns();
+  const closes = Array.from(harnessPool.values()).map((entry) => closeDshHarness(entry.caseId, entry.harness));
   await Promise.all(closes);
 }
 
@@ -490,8 +599,10 @@ async function runDirectDeepSeekLoop(params: {
   referencedDocIds?: string[];
   externalReferences?: string[];
   callbacks: AgentStreamCallbacks;
+  signal: AbortSignal;
+  onActivity: () => void;
 }): Promise<AgentTurnResult> {
-  const { caseId, profile, rootPath, userMessage, skillId, referencedDocIds, externalReferences, callbacks } = params;
+  const { caseId, profile, rootPath, userMessage, skillId, referencedDocIds, externalReferences, callbacks, signal, onActivity } = params;
   const chatModel = resolveChatModel();
   if (!chatModel.apiKey && !chatModel.isLocal) {
     throw new Error(`未配置${chatModel.label} API Key，请在设置的「模型与隐私」中配置`);
@@ -521,6 +632,7 @@ async function runDirectDeepSeekLoop(params: {
   let finalText = '';
 
   for (let step = 0; step < 8; step++) {
+    throwIfAgentRunAborted(signal);
     callbacks.onStatus?.(step === 0 ? '正在分析案卷并调度法律工具...' : `正在执行第 ${step + 1} 轮证据核验与撰写...`);
 
     const stream = await client.chat.completions.create({
@@ -530,12 +642,14 @@ async function runDirectDeepSeekLoop(params: {
       tool_choice: 'auto',
       stream: true,
       temperature: 0.2
-    });
+    }, { signal });
 
     let roundText = '';
     const toolCallsMap = new Map<number, { id: string; name: string; args: string }>();
 
     for await (const chunk of stream) {
+      throwIfAgentRunAborted(signal);
+      onActivity();
       const choice = chunk.choices[0];
       if (!choice) continue;
       const delta = choice.delta;
@@ -571,6 +685,7 @@ async function runDirectDeepSeekLoop(params: {
     });
 
     for (const tc of toolCalls) {
+      throwIfAgentRunAborted(signal);
       callbacks.onTool?.({ name: tc.name, status: 'running' });
       let toolResultObj: unknown;
       let summary = '';
@@ -652,10 +767,12 @@ async function runDirectDeepSeekLoop(params: {
           summary = '未知工具';
         }
       } catch (err) {
+        if (signal.aborted || getAgentRunControlError(err)) throw err;
         toolResultObj = { error: err instanceof Error ? err.message : String(err) };
         summary = `执行失败: ${err instanceof Error ? err.message : String(err)}`;
       }
 
+      throwIfAgentRunAborted(signal);
       const traceEntry = { name: tc.name, status: 'done', summary };
       toolTrace.push(traceEntry);
       callbacks.onTool?.(traceEntry);
@@ -683,114 +800,271 @@ export async function runAgentTurn(params: {
   referencedDocIds?: string[];
   externalReferences?: string[];
   callbacks: AgentStreamCallbacks;
+  /** Persisted task_runs.id. Supplying it enables POST /api/tasks/:taskId/cancel. */
+  taskId?: string;
+  signal?: AbortSignal;
+  /** Whole-turn deadline, including startup and fallback. 0 disables it. */
+  timeoutMs?: number;
+  /** Maximum time without status, model, tool or harness activity. 0 disables it. */
+  idleTimeoutMs?: number;
+  heartbeatIntervalMs?: number;
+  /** Cold-start MCP discovery settle delay; defaults to 900ms and can be zero in isolated tests. */
+  dshStartupSettleMs?: number;
 }): Promise<AgentTurnResult> {
-  const caseRow = getCaseRow(params.caseId);
-  if (!caseRow) throw new Error(`Case ${params.caseId} not found`);
-
-  // Enforce model configuration & cloud privacy boundaries before starting any runtime.
-  resolveChatModel();
-
-  const { profile, rootPath } = caseRow;
-
-  // The SDK has no per-turn tool allowlist. Hearing preparation needs case-scoped read access only.
-  if (params.skillId !== 'hearing-preparation' && canUseDshRuntime()) {
-    try {
-      params.callbacks.onStatus?.('正在连接 办案引擎 诉讼内核...');
-      const routePlan = resolveDshRoutePlan();
-      const harness = await getOrCreateDshHarness(params.caseId, rootPath, routePlan);
-      const { systemInstruction, userContextPrefix } = buildCaseContextPreamble(
-        profile,
-        params.skillId,
-        params.referencedDocIds,
-        params.externalReferences
-      );
-
-      const fullPrompt = [
-        systemInstruction,
-        userContextPrefix,
-        `【律师提问/指令】\n${params.userMessage}`
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-
-      const toolTrace: Array<{ name: string; status: string; summary?: string }> = [];
-      // pi-ai 路由的 tool/result 只有 toolCallId，需要按 callId 回填工具名
-      const callNames = new Map<string, string>();
-      let streamedChars = 0;
-
-      params.callbacks.onStatus?.('办案引擎 正在调度法律 MCP 工具与推演...');
-      const sessionId = `litigation-${params.caseId}`;
-      const onNotification = (notification: HarnessNotification) => {
-        const parsed = extractTextDeltaFromDshNotification(notification);
-        if (parsed.delta) {
-          streamedChars += parsed.delta.length;
-          params.callbacks.onDelta?.(parsed.delta);
-        }
-        if (parsed.tools) {
-          for (const t of parsed.tools) {
-            if (t.callId && t.name && t.status === 'running') callNames.set(t.callId, t.name);
-            if (t.status === 'done' && !t.name && t.callId) {
-              t.name = callNames.get(t.callId) || '';
-            }
-            if (!t.name) continue;
-            const last = toolTrace[toolTrace.length - 1];
-            if (last && last.name === t.name && last.status === t.status) continue;
-            const entry = { name: t.name, status: t.status, summary: t.summary };
-            toolTrace.push(entry);
-            params.callbacks.onTool?.(entry);
-          }
-        }
-      };
-
-      let result;
-      try {
-        result = await harness.run(fullPrompt, { sessionId, onNotification });
-      } catch (runErr) {
-        const runMsg = runErr instanceof Error ? runErr.message : String(runErr);
-        // 服务重启后 dsh 会把磁盘上持久化的同名会话重新载入内存，直接 prompt 会报
-        // "already exists"；先通过 session/resume 接管历史会话再重试一次。
-        if (!runMsg.includes('already exists')) throw runErr;
-        params.callbacks.onStatus?.('正在恢复本案历史会话...');
-        await harness.client.request('session/resume', { sessionId });
-        result = await harness.run(fullPrompt, { sessionId, onNotification });
-      }
-
-      const finalText = result.finalResponse || '';
-      if (!finalText) {
-        throw new Error('dsh returned empty finalResponse');
-      }
-      if (streamedChars === 0 && finalText) {
-        params.callbacks.onDelta?.(finalText);
-      }
-
-      const chatModel = resolveChatModel();
-      return {
-        finalText,
-        toolTrace,
-        engineUsed: 'dsh',
-        modelLabel: `DeepSeek Harness / ${chatModel.model} / ${chatModel.isLocal ? '本地或内网' : '云端'}`
-      };
-    } catch (dshErr) {
-      const msg = dshErr instanceof Error ? dshErr.message : String(dshErr);
-      console.warn('[dshBridge] DeepSeek Harness turn fell back to direct DeepSeek-Flash loop:', msg);
-      // Clean failed instance from pool so next attempt can retry cleanly
-      const broken = harnessPool.get(params.caseId);
-      if (broken) {
-        await broken.harness.close().catch(() => {});
-        harnessPool.delete(params.caseId);
-      }
-      params.callbacks.onStatus?.('主处理通道未完成，正在尝试备用通道；如仍失败，可在处理记录中查看原因…');
-    }
-  }
-
-  return runDirectDeepSeekLoop({
+  const registryTaskId = params.taskId || `turn_${randomUUID()}`;
+  const registered = registerAgentRun({
+    taskId: registryTaskId,
     caseId: params.caseId,
-    profile,
-    rootPath,
-    userMessage: params.userMessage,
-    skillId: params.skillId,
-    referencedDocIds: params.referencedDocIds,
-    externalReferences: params.externalReferences,
-    callbacks: params.callbacks
+    signal: params.signal,
+    currentStatus: '正在准备办案引擎…'
   });
+  const signal = registered.signal;
+  const startedAt = Date.now();
+  let lastActivityAt = startedAt;
+  let currentStatus = '正在准备办案引擎…';
+  let totalTimer: NodeJS.Timeout | undefined;
+  let idleTimer: NodeJS.Timeout | undefined;
+  let heartbeatTimer: NodeJS.Timeout | undefined;
+
+  const markActivity = (status?: string) => {
+    if (signal.aborted) return;
+    lastActivityAt = Date.now();
+    if (status !== undefined) currentStatus = status;
+    heartbeatAgentRun(registryTaskId, currentStatus);
+  };
+  const callbacks: AgentStreamCallbacks = {
+    onStatus: (message) => {
+      throwIfAgentRunAborted(signal);
+      markActivity(message);
+      params.callbacks.onStatus?.(message);
+    },
+    onTool: (tool) => {
+      throwIfAgentRunAborted(signal);
+      markActivity();
+      params.callbacks.onTool?.(tool);
+    },
+    onDelta: (text) => {
+      throwIfAgentRunAborted(signal);
+      markActivity();
+      params.callbacks.onDelta?.(text);
+    }
+  };
+  const clearGuards = () => {
+    if (totalTimer) clearTimeout(totalTimer);
+    if (idleTimer) clearInterval(idleTimer);
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+  };
+  const emitHeartbeat = () => {
+    const record = getAgentRun(registryTaskId);
+    const message = record?.status === 'cancelling'
+      ? record.reason || '正在停止本次处理…'
+      : currentStatus || '办案引擎仍在运行，可点击停止';
+    try {
+      params.callbacks.onHeartbeat?.({
+        taskId: params.taskId,
+        caseId: params.caseId,
+        message,
+        elapsedMs: Date.now() - startedAt,
+        idleMs: Date.now() - lastActivityAt,
+        timestamp: new Date().toISOString()
+      });
+    } catch {
+      abortAgentRun(registryTaskId, {
+        error: new AgentRunControlError('AGENT_RUN_DISCONNECTED', '客户端连接中断，任务已取消')
+      });
+    }
+  };
+
+  const execute = async (): Promise<AgentTurnResult> => {
+    const caseRow = getCaseRow(params.caseId);
+    if (!caseRow) throw new Error(`Case ${params.caseId} not found`);
+
+    // Enforce model configuration & cloud privacy boundaries before starting any runtime.
+    resolveChatModel();
+    throwIfAgentRunAborted(signal);
+    const { profile, rootPath } = caseRow;
+
+    // The SDK has no per-turn tool allowlist. Hearing preparation needs case-scoped read access only.
+    if (params.skillId !== 'hearing-preparation' && canUseDshRuntime()) {
+      let harness: DeepSeekHarness;
+      try {
+        callbacks.onStatus?.('正在连接 办案引擎 诉讼内核...');
+        const routePlan = resolveDshRoutePlan();
+        const startupSettleMs = normalizeGuardMs(params.dshStartupSettleMs, 900, 'dshStartupSettleMs');
+        harness = await getOrCreateDshHarness(params.caseId, rootPath, routePlan, signal, startupSettleMs);
+      } catch (startupError) {
+        if (signal.aborted) throw agentRunControlErrorFromSignal(signal);
+        const message = startupError instanceof Error ? startupError.message : String(startupError);
+        console.warn('[dshBridge] 办案引擎启动前失败，回退直连通道：', message);
+        callbacks.onStatus?.('主处理通道启动失败，正在尝试备用通道；如仍失败，可在处理记录中查看原因…');
+        return runDirectDeepSeekLoop({
+          caseId: params.caseId,
+          profile,
+          rootPath,
+          userMessage: params.userMessage,
+          skillId: params.skillId,
+          referencedDocIds: params.referencedDocIds,
+          externalReferences: params.externalReferences,
+          callbacks,
+          signal,
+          onActivity: () => markActivity()
+        });
+      }
+
+      const removeCleanup = setAgentRunCleanup(registryTaskId, () => closeDshHarness(params.caseId, harness));
+      try {
+        throwIfAgentRunAborted(signal);
+        const { systemInstruction, userContextPrefix } = buildCaseContextPreamble(
+          profile,
+          params.skillId,
+          params.referencedDocIds,
+          params.externalReferences
+        );
+
+        const fullPrompt = [
+          systemInstruction,
+          userContextPrefix,
+          `【律师提问/指令】\n${params.userMessage}`
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        const toolTrace: Array<{ name: string; status: string; summary?: string }> = [];
+        // pi-ai 路由的 tool/result 只有 toolCallId，需要按 callId 回填工具名
+        const callNames = new Map<string, string>();
+        let streamedChars = 0;
+
+        callbacks.onStatus?.('办案引擎 正在调度法律 MCP 工具与推演...');
+        const sessionId = `litigation-${params.caseId}`;
+        const onNotification = (notification: HarnessNotification) => {
+          if (signal.aborted) return;
+          markActivity();
+          const parsed = extractTextDeltaFromDshNotification(notification);
+          if (parsed.delta) {
+            streamedChars += parsed.delta.length;
+            callbacks.onDelta?.(parsed.delta);
+          }
+          if (parsed.tools) {
+            for (const t of parsed.tools) {
+              throwIfAgentRunAborted(signal);
+              if (t.callId && t.name && t.status === 'running') callNames.set(t.callId, t.name);
+              if (t.status === 'done' && !t.name && t.callId) {
+                t.name = callNames.get(t.callId) || '';
+              }
+              if (!t.name) continue;
+              const last = toolTrace[toolTrace.length - 1];
+              if (last && last.name === t.name && last.status === t.status) continue;
+              const entry = { name: t.name, status: t.status, summary: t.summary };
+              toolTrace.push(entry);
+              callbacks.onTool?.(entry);
+            }
+          }
+        };
+
+        let result;
+        try {
+          // SDK has no per-turn cancel: race the turn with abort and close the
+          // whole runtime from the registry cleanup above.
+          result = await waitWithAgentSignal(harness.run(fullPrompt, { sessionId, onNotification }), signal);
+        } catch (runError) {
+          if (signal.aborted) throw agentRunControlErrorFromSignal(signal);
+          const runMessage = runError instanceof Error ? runError.message : String(runError);
+          // 服务重启后 dsh 会把磁盘上持久化的同名会话重新载入内存，直接 prompt 会报
+          // "already exists"；先通过 session/resume 接管历史会话再重试一次。
+          if (!runMessage.includes('already exists')) throw runError;
+          callbacks.onStatus?.('正在恢复本案历史会话...');
+          await waitWithAgentSignal(harness.client.request('session/resume', { sessionId }), signal);
+          throwIfAgentRunAborted(signal);
+          result = await waitWithAgentSignal(harness.run(fullPrompt, { sessionId, onNotification }), signal);
+        }
+
+        throwIfAgentRunAborted(signal);
+        const finalText = result.finalResponse || '';
+        if (!finalText) throw new Error('dsh returned empty finalResponse');
+        if (streamedChars === 0) callbacks.onDelta?.(finalText);
+
+        const chatModel = resolveChatModel();
+        return {
+          finalText,
+          toolTrace,
+          engineUsed: 'dsh',
+          modelLabel: `DeepSeek Harness / ${chatModel.model} / ${chatModel.isLocal ? '本地或内网' : '云端'}`
+        };
+      } catch (dshError) {
+        // Once run() has started there is deliberately no direct fallback:
+        // otherwise the cancelled dsh turn and direct turn can execute tools in parallel.
+        await closeDshHarness(params.caseId, harness);
+        if (signal.aborted) throw agentRunControlErrorFromSignal(signal);
+        throw dshError;
+      } finally {
+        removeCleanup();
+      }
+    }
+
+    return runDirectDeepSeekLoop({
+      caseId: params.caseId,
+      profile,
+      rootPath,
+      userMessage: params.userMessage,
+      skillId: params.skillId,
+      referencedDocIds: params.referencedDocIds,
+      externalReferences: params.externalReferences,
+      callbacks,
+      signal,
+      onActivity: () => markActivity()
+    });
+  };
+
+  try {
+    const timeoutMs = normalizeGuardMs(params.timeoutMs, DEFAULT_AGENT_TURN_TIMEOUT_MS, 'timeoutMs');
+    const idleTimeoutMs = normalizeGuardMs(params.idleTimeoutMs, DEFAULT_AGENT_IDLE_TIMEOUT_MS, 'idleTimeoutMs');
+    const heartbeatIntervalMs = normalizeGuardMs(
+      params.heartbeatIntervalMs,
+      DEFAULT_AGENT_HEARTBEAT_INTERVAL_MS,
+      'heartbeatIntervalMs'
+    );
+    if (timeoutMs > 0) {
+      totalTimer = setTimeout(() => {
+        abortAgentRun(registryTaskId, {
+          error: new AgentRunControlError('AGENT_RUN_TIMEOUT', `任务超过 ${Math.ceil(timeoutMs / 1000)} 秒总时限，已中断`)
+        });
+      }, timeoutMs);
+      totalTimer.unref();
+    }
+    if (idleTimeoutMs > 0) {
+      idleTimer = setInterval(() => {
+        const idleMs = Date.now() - lastActivityAt;
+        if (idleMs < idleTimeoutMs) return;
+        abortAgentRun(registryTaskId, {
+          error: new AgentRunControlError(
+            'AGENT_RUN_IDLE_TIMEOUT',
+            `任务连续 ${Math.ceil(idleMs / 1000)} 秒没有响应，已中断`
+          )
+        });
+      }, Math.max(5, Math.min(1000, Math.ceil(idleTimeoutMs / 2))));
+      idleTimer.unref();
+    }
+    if (heartbeatIntervalMs > 0) {
+      heartbeatTimer = setInterval(emitHeartbeat, heartbeatIntervalMs);
+      heartbeatTimer.unref();
+    }
+
+    throwIfAgentRunAborted(signal);
+    const result = await execute();
+    throwIfAgentRunAborted(signal);
+    const completion = finishAgentRun(registryTaskId, 'done');
+    if (completion.record?.status !== 'done') throw agentRunControlErrorFromSignal(signal);
+    return result;
+  } catch (error) {
+    const controlled = signal.aborted ? agentRunControlErrorFromSignal(signal) : getAgentRunControlError(error);
+    const finalError = controlled || error;
+    const reason = finalError instanceof Error ? finalError.message : String(finalError);
+    finishAgentRun(registryTaskId, controlled?.terminalStatus || 'failed', { error: finalError, reason });
+    if (controlled) {
+      try { params.callbacks.onStatus?.(controlled.message); } catch { /* terminal error remains authoritative */ }
+    }
+    throw finalError;
+  } finally {
+    clearGuards();
+  }
 }

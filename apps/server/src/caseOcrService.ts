@@ -59,6 +59,10 @@ export interface CaseOcrRunOptions extends CaseOcrStreamHandlers {
   folderRelPath: string;
   selectedPaths: string[];
   retryFailed?: boolean;
+  /** Internal criminal-review adapter only: permits an exact root-level PDF group. */
+  allowRootFolder?: boolean;
+  /** Internal exact-file adapter: do not hash or mark unselected PDFs as removed. */
+  restrictToSelectedPaths?: boolean;
 }
 
 const activeCaseOcrRuns = new Set<string>();
@@ -75,7 +79,9 @@ function formatLocalTimestamp(iso: string): string {
 }
 
 function isInFolder(relPath: string, folderRelPath: string): boolean {
-  // The separator makes A and A-备份 separate scopes.
+  // The separator makes A and A-备份 separate scopes. Empty is an internal,
+  // opt-in whole-root adapter used only for exact root-level criminal-review PDFs.
+  if (!folderRelPath) return true;
   return relPath.startsWith(`${folderRelPath}/`);
 }
 
@@ -165,7 +171,7 @@ function scanCasePdfFiles(rootPath: string, folderRelPath: string): ScannedPdfFi
     entries.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
     for (const entry of entries) {
       if (entry.name.startsWith('.') || entry.name.includes('\\') || entry.isSymbolicLink()) continue;
-      const childRel = `${relDir}/${entry.name}`;
+      const childRel = relDir ? `${relDir}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         walk(childRel);
       } else if (entry.isFile() && /\.pdf$/i.test(entry.name)) {
@@ -381,7 +387,8 @@ function computeReconciledEntries(
   folderRelPath: string,
   manifest: StoredManifest,
   scanned: ScannedPdfFile[],
-  nowIso: string
+  nowIso: string,
+  preserveUnselected = false
 ): CaseOcrFileEntry[] {
   const existingMap = new Map(manifest.entries.map((e) => [e.sourceRelPath, e]));
   const hasPriorRuns = manifest.runs.length > 0 || manifest.entries.some((e) => e.status === 'done');
@@ -450,7 +457,9 @@ function computeReconciledEntries(
   }
 
   for (const prev of manifest.entries) {
-    if (!isInFolder(prev.sourceRelPath, folderRelPath)) {
+    if (preserveUnselected && !seenPaths.has(prev.sourceRelPath)) {
+      nextEntries.push(prev);
+    } else if (!isInFolder(prev.sourceRelPath, folderRelPath)) {
       nextEntries.push(prev);
     } else if (!seenPaths.has(prev.sourceRelPath) && (prev.status === 'done' || prev.lastOcrAt)) {
       nextEntries.push({ ...prev, removedFromSource: true });
@@ -490,7 +499,8 @@ export async function runCaseIncrementalOcr(
 ): Promise<{ summary: CaseOcrStatusSummary; run: CaseOcrRunRecord | null; message: string }> {
   const row = getCaseRow(caseId);
   if (!row) throw new Error('案件不存在');
-  const folderRelPath = validateSourcePath(options?.folderRelPath);
+  const allowRootFolder = options?.allowRootFolder === true && options?.folderRelPath === '.';
+  const folderRelPath = allowRootFolder ? '' : validateSourcePath(options?.folderRelPath);
   if (!Array.isArray(options.selectedPaths) || options.selectedPaths.length === 0) {
     throw new Error('请至少勾选一份待转换 PDF');
   }
@@ -510,7 +520,8 @@ export async function runCaseIncrementalOcr(
   try {
     const getNow = () => (deps?.now?.() ?? new Date()).toISOString();
     const startedAt = getNow();
-    const scanned = scanCasePdfFiles(rootPath, folderRelPath);
+    const scannedAll = scanCasePdfFiles(rootPath, folderRelPath);
+    const scanned = options.restrictToSelectedPaths ? scannedAll.filter((file) => selectedPaths.has(file.sourceRelPath)) : scannedAll;
     const scannedPaths = new Set(scanned.map((file) => file.sourceRelPath));
     for (const relPath of selectedPaths) {
       if (!scannedPaths.has(relPath)) throw new Error(`所选 PDF 已变化或不可用，请刷新后重试：${relPath}`);
@@ -518,7 +529,7 @@ export async function runCaseIncrementalOcr(
     inspectOutputRecords(rootPath);
     const manifest = readManifest(rootPath, caseId);
     const hadAnyCompleted = manifest.runs.some((r) => r.convertedCount > 0) || manifest.entries.some((e) => e.status === 'done');
-    manifest.entries = computeReconciledEntries(rootPath, folderRelPath, manifest, scanned, startedAt);
+    manifest.entries = computeReconciledEntries(rootPath, folderRelPath, manifest, scanned, startedAt, options.restrictToSelectedPaths === true);
 
     const pendingEntries = manifest.entries.filter((entry) => selectedPaths.has(entry.sourceRelPath) &&
       entry.status !== 'done' && (entry.status !== 'failed' || options.retryFailed === true));

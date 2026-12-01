@@ -1,15 +1,23 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { ChevronDown, FolderPlus, RefreshCw, ScanSearch, Search, X } from 'lucide-react';
-import type { CaseBusinessCategory, CaseSummary, CaseWorkStatus } from '@litigation/shared';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Archive, CheckSquare, ChevronDown, FolderPlus, RefreshCw, ScanSearch, Search, Square, Trash2, X } from 'lucide-react';
+import type { BulkDismissResult, CaseBusinessCategory, CaseSummary, CaseWorkStatus } from '@litigation/shared';
 import { summarizeCaseCategories } from '../caseCategorySummary';
+import { api } from '../api';
+import { pruneSelectedIds, selectFilteredIds, toggleSelectedId } from '../bulkCaseActions';
+import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
+import { BulkCaseActionModal } from './BulkCaseActionModal';
+import type { BulkCaseAction, BulkCaseActionResult } from './BulkCaseActionModal';
 
-interface CaseCardGridProps {
+export interface CaseCardGridProps {
   cases: CaseSummary[];
   onEnterCase: (caseId: string) => void;
   onOpenCreateCase: () => void;
   onOpenLocalScan: () => void;
   onOpenSuspectAudit: () => void;
   onOpenIncrementalScan: () => void;
+  onBulkDismiss?: (caseIds: string[]) => Promise<BulkDismissResult>;
+  onBulkArchive?: (caseIds: string[]) => Promise<BulkUpdateCaseWorkStatusResult>;
+  onCasesChanged?: () => unknown | Promise<unknown>;
   onReconcileCases: () => Promise<{
     checkedCount: number;
     removed: Array<{ id: string; name: string; rootPath: string }>;
@@ -88,6 +96,9 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   onOpenLocalScan,
   onOpenSuspectAudit,
   onOpenIncrementalScan,
+  onBulkDismiss,
+  onBulkArchive,
+  onCasesChanged,
   onReconcileCases
 }) => {
   const [search, setSearch] = useState('');
@@ -98,6 +109,10 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   const [addOpen, setAddOpen] = useState(false);
   const [reconciling, setReconciling] = useState(false);
   const [reconcileNotice, setReconcileNotice] = useState<string>('');
+  const [manageMode, setManageMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkAction, setBulkAction] = useState<BulkCaseAction | null>(null);
+  const [bulkActionCases, setBulkActionCases] = useState<CaseSummary[]>([]);
   const attorneyBlurTimer = useRef<number | null>(null);
 
   const individualAttorneys = useMemo(() => {
@@ -135,6 +150,63 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
         .some((value) => value.toLowerCase().includes(query));
     });
   }, [cases, search, status, category, attorneyQuery]);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setBulkAction(null);
+    setBulkActionCases([]);
+  }, [search, status, category, attorneyQuery]);
+
+  useEffect(() => {
+    const availableIds = new Set(cases.map((item) => item.id));
+    setSelectedIds((current) => {
+      const next = pruneSelectedIds(current, availableIds);
+      return next.size === current.size ? current : next;
+    });
+  }, [cases]);
+
+  const selectedCases = useMemo(() => cases.filter((item) => selectedIds.has(item.id)), [cases, selectedIds]);
+  const allFilteredSelected = filtered.length > 0 && filtered.every((item) => selectedIds.has(item.id));
+
+  const toggleCaseSelection = (caseId: string) => {
+    setSelectedIds((current) => toggleSelectedId(current, caseId));
+  };
+
+  const openBulkAction = (action: BulkCaseAction) => {
+    if (!selectedCases.length) return;
+    if (action === 'archive' && !onBulkArchive) {
+      setReconcileNotice('批量归档接口尚未接入，请由主控程序补充 onBulkArchive 后重试');
+      return;
+    }
+    setBulkActionCases(selectedCases);
+    setBulkAction(action);
+  };
+
+  const executeBulkAction = async (): Promise<BulkCaseActionResult> => {
+    const ids = bulkActionCases.map((item) => item.id);
+    if (bulkAction === 'dismiss') {
+      return onBulkDismiss ? await onBulkDismiss(ids) : await api.bulkDismissCases(ids);
+    }
+    if (bulkAction === 'archive' && onBulkArchive) return await onBulkArchive(ids);
+    throw new Error('批量操作尚未接入');
+  };
+
+  const handleBulkCompleted = async (result: BulkCaseActionResult) => {
+    const completedIds = 'updated' in result
+      ? [...result.updated.map((item) => item.caseId), ...result.skipped.map((item) => item.caseId)]
+      : [...result.dismissed.map((item) => item.caseId), ...result.skipped.map((item) => item.caseId)];
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      for (const caseId of completedIds) next.delete(caseId);
+      return next;
+    });
+    await onCasesChanged?.();
+  };
+
+  const closeBulkAction = () => {
+    setBulkAction(null);
+    setBulkActionCases([]);
+  };
 
   const handleReconcile = async () => {
     if (reconciling) return;
@@ -175,6 +247,19 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
           <p className="mt-1 text-[11px] text-slate-500">当前显示 {filtered.length} 个，点击进入案件工作页</p>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={manageMode}
+            onClick={() => {
+              setManageMode((current) => !current);
+              setSelectedIds(new Set());
+              setBulkAction(null);
+            }}
+            className={`flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-medium cursor-pointer ${manageMode ? 'border-[#d8aaba] bg-[#fdf5f7] text-[#9f1e3a]' : 'btn-secondary'}`}
+          >
+            {manageMode ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
+            {manageMode ? '退出批量管理' : '批量管理'}
+          </button>
           <button
             type="button"
             disabled={reconciling}
@@ -380,27 +465,62 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
         </div>
       </div>
 
+      {manageMode && (
+        <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-[#e3cad2] bg-[#fff8fa] px-3 py-2 text-xs text-slate-600">
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              aria-label="全选当前筛选"
+              checked={allFilteredSelected}
+              onChange={() => setSelectedIds((current) => selectFilteredIds(current, filtered.map((item) => item.id), !allFilteredSelected))}
+            />
+            全选当前筛选（{filtered.length} 件）
+          </label>
+          <span>已选 {selectedIds.size} 件</span>
+          <span className="text-[10px] text-slate-400">空格勾选；Enter 打开案件且不清空选择；点击卡片正文仍可打开案件</span>
+          {selectedIds.size > 0 && <button type="button" onClick={() => setSelectedIds(new Set())} className="ml-auto text-[#9f1e3a] hover:underline cursor-pointer">清空选择</button>}
+        </div>
+      )}
+
       {filtered.length ? (
         <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {filtered.map((item) => {
             const categoryCard = getCategoryCard(item.businessCategory);
+            const selected = selectedIds.has(item.id);
             return (
               <article
                 key={item.id}
-                role="button"
+                role={manageMode ? 'checkbox' : 'button'}
+                aria-checked={manageMode ? selected : undefined}
                 tabIndex={0}
-                aria-label={`进入案件 ${item.name}`}
+                aria-label={manageMode ? `选择案件 ${item.name}` : `进入案件 ${item.name}`}
                 onClick={() => onEnterCase(item.id)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
+                  if (manageMode && event.key === ' ') {
+                    event.preventDefault();
+                    toggleCaseSelection(item.id);
+                  } else if (event.key === 'Enter' || (!manageMode && event.key === ' ')) {
                     event.preventDefault();
                     onEnterCase(item.id);
                   }
                 }}
-                className="group min-w-0 rounded-lg border border-[#e0e4ea] bg-white p-3 text-left shadow-[0_2px_8px_rgba(25,35,50,0.025)] outline-none transition hover:-translate-y-0.5 hover:border-[#cfabb7] hover:shadow-[0_8px_20px_rgba(80,35,48,0.07)] focus:border-[#a61e3c] cursor-pointer"
+                className={`group min-w-0 rounded-lg border bg-white p-3 text-left shadow-[0_2px_8px_rgba(25,35,50,0.025)] outline-none transition hover:-translate-y-0.5 hover:border-[#cfabb7] hover:shadow-[0_8px_20px_rgba(80,35,48,0.07)] focus:border-[#a61e3c] cursor-pointer ${selected ? 'border-[#c98a9e] ring-2 ring-[#f3dce3]' : 'border-[#e0e4ea]'}`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <h3 className="line-clamp-2 min-h-[36px] text-[13px] font-medium leading-[18px] text-[#17243a] group-hover:text-[#a61e3c]">{item.name}</h3>
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
+                    {manageMode && (
+                      <input
+                        type="checkbox"
+                        aria-label={`勾选 ${item.name}`}
+                        checked={selected}
+                        onClick={(event) => event.stopPropagation()}
+                        onChange={() => toggleCaseSelection(item.id)}
+                        onKeyDown={(event) => event.stopPropagation()}
+                        className="mt-0.5 h-4 w-4 shrink-0 accent-[#a61e3c]"
+                      />
+                    )}
+                    <h3 className="line-clamp-2 min-h-[36px] text-[13px] font-medium leading-[18px] text-[#17243a] group-hover:text-[#a61e3c]">{item.name}</h3>
+                  </div>
                   <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${statusBadgeClass(item)}`}>
                     {STATUS_LABELS[item.workStatus || 'active']}
                   </span>
@@ -423,6 +543,40 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
           {cases.length ? '没有符合当前筛选条件的案件' : '还没有案件，可从“添加案件”导入已有卷宗或空白新建'}
         </div>
       )}
+
+      {manageMode && (
+        <div role="toolbar" aria-label="案件批量操作" className="fixed bottom-4 left-1/2 z-40 flex w-[calc(100%_-_2rem)] max-w-3xl -translate-x-1/2 flex-wrap items-center justify-between gap-3 rounded-xl border border-[#d8bdc6] bg-white/95 px-4 py-3 shadow-[0_8px_30px_rgba(80,35,48,0.16)] backdrop-blur">
+          <span className="text-xs text-slate-600">已选择 <strong className="text-[#9f1e3a]">{selectedIds.size}</strong> 个案件</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={selectedIds.size === 0}
+              onClick={() => openBulkAction('archive')}
+              title={onBulkArchive ? '仅将状态设为已归档，材料、节点、日志、会话与物理目录均保留' : '等待主控程序接入批量归档接口'}
+              className="flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:border-[#a61e3c] hover:text-[#a61e3c] cursor-pointer disabled:opacity-45"
+            >
+              <Archive className="h-3.5 w-3.5" />结案并归档
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.size === 0}
+              onClick={() => openBulkAction('dismiss')}
+              className="flex items-center gap-1.5 rounded-md bg-[#9f1e3a] px-3 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-45"
+            >
+              <Trash2 className="h-3.5 w-3.5" />这不是案件，移出平台
+            </button>
+          </div>
+        </div>
+      )}
+
+      <BulkCaseActionModal
+        open={bulkAction !== null}
+        action={bulkAction}
+        cases={bulkActionCases}
+        onClose={closeBulkAction}
+        onConfirm={executeBulkAction}
+        onCompleted={handleBulkCompleted}
+      />
     </section>
   );
 };

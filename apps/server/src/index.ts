@@ -90,7 +90,7 @@ import { createCaseSubfolder, listCaseFileTree, openCaseFileLocally } from './ca
 import { getCaseOcrStatus, runCaseIncrementalOcr } from './caseOcrService.js';
 import { addCaseLog, assignDailyCaseLog, CaseLogError, listCaseLogs, listPendingDailyCaseLogs, recordDailyCaseLog } from './caseLogService.js';
 import { exportCaseWorkLogs } from './caseLogExporter.js';
-import { updateCaseWorkStatus } from './caseStatus.js';
+import { bulkUpdateCaseWorkStatus, updateCaseWorkStatus } from './caseStatus.js';
 import { setCaseExcluded } from './caseExclusion.js';
 import {
   auditSuspectCases,
@@ -109,6 +109,7 @@ import { analyzeIntakeFiles, clearIntakeItems, commitIntakeAssignments, discardI
 import { testMineruConnection } from './mineruClient.js';
 import { listPublicSkills } from './skillLoader.js';
 import { closeAllDshHarnesses, runAgentTurn } from './dshBridge.js';
+import { cancelAgentRun, getAgentRunControlError, listActiveAgentRunIds } from './agentRunRegistry.js';
 import QRCode from 'qrcode';
 import {
   getWechatStatus,
@@ -154,6 +155,7 @@ import {
   getDashboardData,
   listDeadlines,
   listTasks,
+  reconcileInterruptedTaskRuns,
   rescheduleDeadline,
   setDeadlineStatus,
   type DeadlineInput
@@ -161,6 +163,14 @@ import {
 import { describeActualModel, resolveChatModel } from './modelProvider.js';
 import { parseDeadlineCommand, routeCaseCommand } from './commandRouter.js';
 import { extractCaseProfileFromMaterials } from './caseProfileExtractor.js';
+import {
+  handleCriminalReviewCancel,
+  handleCriminalReviewOcr,
+  handleCriminalReviewPreflight,
+  handleCriminalReviewResume,
+  handleCriminalReviewStart,
+  handleCriminalReviewStatus
+} from './criminalReviewService.js';
 
 const MIME_BY_EXT: Record<string, string> = {
   '.pdf': 'application/pdf',
@@ -178,6 +188,7 @@ const MIME_BY_EXT: Record<string, string> = {
 export async function createApp() {
   ensureStorageRoot();
   getDb();
+  reconcileInterruptedTaskRuns(listActiveAgentRunIds());
   syncLedgerFiles();
 
   const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024 });
@@ -185,6 +196,7 @@ export async function createApp() {
     done(null, body);
   });
   app.addHook('onClose', async () => {
+    await closeAllDshHarnesses();
     await stopIncrementalCaseScanner();
     await closeAllCaseWatchers();
     stopWechatChannel();
@@ -298,8 +310,20 @@ export async function createApp() {
     };
   });
 
+  const PROFILE_PATCH_FIELDS = [
+    'caseName', 'caseNumber', 'court', 'causeOfAction', 'stage', 'ourPosition',
+    'businessCategory', 'attorney', 'closedDate', 'ourParties', 'opponentParties',
+    'thirdParties', 'templateKey', 'autoArchiveThreshold', 'notes'
+  ] as const satisfies ReadonlyArray<keyof CaseProfile>;
+
   app.patch<{ Params: { caseId: string } }>('/api/cases/:caseId/profile', async (req, reply) => {
-    const patch = (req.body || {}) as Partial<CaseProfile>;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const patch = Object.fromEntries(
+      PROFILE_PATCH_FIELDS.filter((field) => body[field] !== undefined).map((field) => [field, body[field]])
+    ) as Partial<CaseProfile>;
+    if (patch.caseName !== undefined && !String(patch.caseName).trim()) {
+      return reply.code(400).send({ error: '案件名称不能为空' });
+    }
     if (patch.closedDate !== undefined && patch.closedDate !== '') {
       const date = typeof patch.closedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(patch.closedDate)
         ? new Date(`${patch.closedDate}T00:00:00Z`) : null;
@@ -317,6 +341,13 @@ export async function createApp() {
     const updated = updateCaseWorkStatus(req.params.caseId, req.body?.workStatus as CaseWorkStatus);
     syncLedgerFiles();
     return updated;
+  });
+  app.post<{ Body: { caseIds?: string[]; workStatus?: 'archived' } }>('/api/cases/bulk-status', async (req, reply) => {
+    try {
+      return bulkUpdateCaseWorkStatus(Array.isArray(req.body?.caseIds) ? req.body.caseIds : [], req.body?.workStatus || 'archived');
+    } catch (error) {
+      return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
+    }
   });
 
   // ─── 律师名册与委托手续生成 ───────────────────────────
@@ -1158,6 +1189,14 @@ export async function createApp() {
     return { skills: listPublicSkills() };
   });
 
+  // 刑事阅卷：精确 PDF 快照、只读预检、后台批次与续阅
+  app.post('/api/cases/:caseId/criminal-review/preflight', handleCriminalReviewPreflight);
+  app.post('/api/cases/:caseId/criminal-review/start', handleCriminalReviewStart);
+  app.get('/api/cases/:caseId/criminal-review/status', handleCriminalReviewStatus);
+  app.post('/api/cases/:caseId/criminal-review/cancel', handleCriminalReviewCancel);
+  app.post('/api/cases/:caseId/criminal-review/resume', handleCriminalReviewResume);
+  app.post('/api/cases/:caseId/criminal-review/ocr', handleCriminalReviewOcr);
+
   // Chat Messages & Streaming Agent Turn (DeepSeek Harness + Legal MCP)
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/messages', async (req) => ({
     messages: listChatMessages(req.params.caseId)
@@ -1166,6 +1205,16 @@ export async function createApp() {
   app.delete<{ Params: { caseId: string } }>('/api/cases/:caseId/messages', async (req) => {
     clearChatMessages(req.params.caseId);
     return { ok: true };
+  });
+
+  app.post<{ Params: { taskId: string } }>('/api/tasks/:taskId/cancel', async (req, reply) => {
+    const transition = cancelAgentRun(req.params.taskId, { reason: '用户停止本次处理' });
+    if (!transition.record) return reply.code(404).send({ error: '任务不存在或尚未开始运行' });
+    return {
+      ok: true,
+      status: transition.record.status,
+      message: transition.alreadyTerminal ? '任务已经结束' : '已请求停止，正在关闭办案引擎'
+    };
   });
 
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/chat', async (req, reply) => {
@@ -1198,6 +1247,7 @@ export async function createApp() {
       Connection: 'keep-alive'
     });
     const sendSse = (event: string, data: unknown) => {
+      if (reply.raw.writableEnded || reply.raw.destroyed) return;
       reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
     let actualModelLabel = '未识别模型';
@@ -1215,16 +1265,26 @@ export async function createApp() {
       inputSummary: userText.slice(0, 500),
       modelLabel: actualModelLabel
     });
+    const disconnectController = new AbortController();
+    reply.raw.once('close', () => {
+      if (reply.raw.writableEnded) return;
+      disconnectController.abort();
+      cancelAgentRun(taskRun.id, { reason: '处理连接已断开', code: 'AGENT_RUN_DISCONNECTED' });
+    });
+    sendSse('start', { taskId: taskRun.id, caseId });
 
     try {
       const result = await runAgentTurn({
+        taskId: taskRun.id,
         caseId,
+        signal: disconnectController.signal,
         userMessage: userText,
         skillId: body.skillId,
         referencedDocIds: body.referencedDocIds,
         externalReferences: body.externalReferences,
         callbacks: {
           onStatus: (message) => sendSse('status', { message }),
+          onHeartbeat: (heartbeat) => sendSse('heartbeat', heartbeat),
           onTool: (tool) => sendSse('tool', tool),
           onDelta: (text) => sendSse('delta', { text })
         }
@@ -1248,9 +1308,15 @@ export async function createApp() {
       finishTaskRun(taskRun.id, 'done', { outputSummary: assistantMsg.content.slice(0, 1000) });
       sendSse('done', { message: assistantMsg, taskId: taskRun.id });
     } catch (err) {
+      const controlError = getAgentRunControlError(err);
       const errorMessage = err instanceof Error ? err.message : String(err);
-      finishTaskRun(taskRun.id, 'failed', { errorMessage });
-      sendSse('error', { error: errorMessage, taskId: taskRun.id });
+      if (controlError?.terminalStatus === 'cancelled') {
+        finishTaskRun(taskRun.id, 'cancelled', { errorMessage });
+        sendSse('cancelled', { taskId: taskRun.id, message: errorMessage || '已停止本次处理' });
+      } else {
+        finishTaskRun(taskRun.id, 'failed', { errorMessage });
+        sendSse('error', { error: errorMessage, taskId: taskRun.id });
+      }
     } finally {
       reply.raw.end();
     }
@@ -1681,7 +1747,6 @@ export async function createApp() {
 async function startServer() {
   const app = await createApp();
   const shutdown = async () => {
-    await closeAllDshHarnesses();
     await app.close();
     process.exit(0);
   };
