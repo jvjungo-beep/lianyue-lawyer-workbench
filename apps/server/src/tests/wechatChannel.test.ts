@@ -265,3 +265,29 @@ test('模型调用失败时回友好错误，不给候选列表也不静默猜�
   assert.match(result.text, /模型超时/);
   assert.doesNotMatch(result.text, /请补充案号|多个案件/);
 });
+
+test('台账没登记时也能翻案卷目录原件，把身份证号上下文交给模型', async () => {
+  let materials = '';
+  const result = await handleWechatCommand('黄伟俊的身份证号是多少', {
+    confirmArchive: true,
+    globalAnswer: {
+      diskHits: [
+        {
+          caseId: 'case-hwj',
+          caseName: '黄伟俊诉王路民间借贷纠纷',
+          relPath: '其他材料/word版/【3份】民事起诉状（黄伟俊vs王路）.docx',
+          snippet: '原告：黄伟俊，公民身份号码 440301199001011234，住址…',
+          score: 12
+        }
+      ],
+      answerWithModel: async (_question, m) => {
+        materials = m;
+        return '440301199001011234（出处：民事起诉状）';
+      }
+    }
+  });
+  assert.match(result.text, /440301199001011234/);
+  assert.match(materials, /民事起诉状/);
+  assert.match(materials, /案卷目录原件/);
+  assert.doesNotMatch(result.text, /请补充案号|多个案件|没能确定/);
+});

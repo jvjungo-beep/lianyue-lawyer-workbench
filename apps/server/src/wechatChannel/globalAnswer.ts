@@ -8,6 +8,7 @@ import {
   searchEvidenceGlobal,
   type GlobalEvidenceHit
 } from '../db.js';
+import { searchOnDisk, type DiskHit } from './diskSearch.js';
 import {
   createModelClient,
   getModelRequestDefaults,
@@ -19,6 +20,8 @@ export interface GlobalAnswerOptions {
   answerWithModel?: (question: string, materials: string) => Promise<string>;
   /** 注入检索片段（测试用）；不传则检索本地台账。 */
   evidence?: GlobalEvidenceHit[];
+  /** 注入磁盘命中（测试用）；不传则真实只读遍历案卷目录。 */
+  diskHits?: DiskHit[];
 }
 
 /** 从用户原话中切出检索词（只用于查材料，不用于判定案件）。 */
@@ -63,11 +66,17 @@ function formatEvidence(hits: GlobalEvidenceHit[]): string {
     .join('\n\n');
 }
 
-/** 真实路径：解析正文片段 + 文件名线索（扫描件没解析正文也能被找到）。 */
-function collectMaterials(terms: string[]): string {
+/** 真实路径：台账正文片段 + 文件名线索 + 案卷目录磁盘原件（只读）。 */
+async function collectMaterials(terms: string[], injectedDisk?: DiskHit[]): Promise<string> {
   const caseNames = caseNameMap();
-  const pages = searchEvidenceGlobal(terms, 200).slice(0, 10);
-  const docs = searchDocumentsGlobal(terms, 40).slice(0, 8);
+  let pages: GlobalEvidenceHit[] = [];
+  let docs: ReturnType<typeof searchDocumentsGlobal> = [];
+  try {
+    pages = searchEvidenceGlobal(terms, 200).slice(0, 10);
+    docs = searchDocumentsGlobal(terms, 40).slice(0, 8);
+  } catch {
+    // 台账暂不可用时仍可用磁盘检索
+  }
   const lines: string[] = [];
   for (const hit of pages) {
     const caseName = caseNames.get(hit.caseId) || hit.caseId;
@@ -86,6 +95,20 @@ function collectMaterials(terms: string[]): string {
       }`
     );
   }
+  let disk: DiskHit[] = [];
+  if (injectedDisk) disk = injectedDisk;
+  else {
+    try {
+      disk = await searchOnDisk(terms);
+    } catch {
+      // 案卷目录暂不可读时不阻断作答
+    }
+  }
+  for (const hit of disk) {
+    lines.push(
+      `[${lines.length + 1}] 案件：${hit.caseName}\n文件：${hit.relPath}（案卷目录原件）\n内容：${hit.snippet}`
+    );
+  }
   return lines.length ? lines.join('\n\n') : '（未检索到相关材料片段）';
 }
 
@@ -94,7 +117,9 @@ export async function answerGlobally(
   options: GlobalAnswerOptions
 ): Promise<string> {
   const terms = queryTerms(text);
-  const materials = options.evidence ? formatEvidence(options.evidence) : collectMaterials(terms);
+  const materials = options.evidence
+    ? formatEvidence(options.evidence)
+    : await collectMaterials(terms, options.diskHits);
 
   if (options.answerWithModel) return options.answerWithModel(text, materials);
 
