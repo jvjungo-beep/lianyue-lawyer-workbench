@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.69`** · 累计迭代：**69 个版本**（`v0.1` → `v0.69`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.70`** · 累计迭代：**70 个版本**（`v0.1` → `v0.70`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.70` | 2026-12-01 | 委托手续与金助理核心复审：统一事实源、严格费用/文书校验、原子复制与失败回滚、生成后预览；准备单自动核对和逐人官方匹配，保存后冻结，审批观察/登记分离；203+46 测试、Python 107/107、GUI/QuickLook/官方不保存 smoke 通过 | [HANDOVER_v0.70.md](docs/handover/HANDOVER_v0.70.md) |
 | `v0.69` | 2026-12-01 | 刑事阅卷正式上线：精确 PDF 多选、预检/OCR 确认、取消续阅与四份 MD；办案引擎停止/超时/断流终态；金助理真实选项、风险前期金额和默认叶慧如审批人；首页待复核、资料自动保存与通用批量管理；179+41 测试、四包构建与隔离 E2E 通过 | [HANDOVER_v0.69.md](docs/handover/HANDOVER_v0.69.md) |
 | `v0.68` | 2026-12-01 | 旧版 `.doc` 纳入磁盘检索（textutil / LibreOffice 转临时目录，绝不写案卷）；针对性问答命中 doc 并读出保全措施与金额；153+20 测试通过；实机出站把模型基于起诉状的回答发到微信成功；PDF 留到以后 | [HANDOVER_v0.68.md](docs/handover/HANDOVER_v0.68.md) |
 | `v0.67` | 2026-12-01 | 微信助理改为纯文件系统检索：不查数据库、不依赖台账案件清单，直接按目录名定位案卷文件夹并只读遍历文本文件；纯磁盘端到端命中起诉状并给出身份证号；152+20 测试通过 | [HANDOVER_v0.67.md](docs/handover/HANDOVER_v0.67.md) |
