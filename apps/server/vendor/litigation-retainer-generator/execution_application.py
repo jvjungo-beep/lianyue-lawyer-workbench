@@ -8,11 +8,14 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 from lxml import etree
 
 ROOT=Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+ sys.path.insert(0,str(ROOT))
 TEMPLATE=ROOT/'assets/execution/强制执行申请书_空表.docx'
 NS={'w':'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
 W='{'+NS['w']+'}'

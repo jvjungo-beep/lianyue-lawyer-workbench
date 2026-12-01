@@ -20,6 +20,8 @@ from docx import Document
 
 
 SKILL_ROOT = Path(__file__).resolve().parent
+if str(SKILL_ROOT) not in sys.path:
+    sys.path.insert(0, str(SKILL_ROOT))
 TEMPLATE_DIR = SKILL_ROOT / "assets" / "templates"
 CURRENT_YEAR = str(datetime.now().year)
 
