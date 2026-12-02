@@ -1,6 +1,6 @@
 /**
  * 微信下载法院文书的后台处理：
- * 正文（本地文字层 / 扫描件才走远程 MinerU）→ 结构化抽取 → 案号唯一关联案件
+ * 正文（本地文字层 / 扫描件才走远程 MinerU）→ 结构化抽取 → 案号或唯一当事人关联案件
  * → 仅在「文书明示日期 + 唯一案件」时落待办 → 一条纯文本回执发回微信。
  *
  * 红线：保全到期日只取文书明示值，缺失绝不按 1 年/2 年/3 年推算；案件歧义不猜。
@@ -63,7 +63,10 @@ export interface DocumentIntakeParams {
   send?: typeof sendText;
   sourceUrl?: string;
   /** 测试注入 */
-  extractText?: (absPath: string, fileName: string) => Promise<{ text: string; usedOcr: boolean }>;
+  extractText?: (
+    absPath: string,
+    fileName: string
+  ) => Promise<{ text: string; usedOcr: boolean; error?: string }>;
   extractStructure?: (text: string) => Promise<DocumentStructure | null>;
   cases?: Array<{ id: string; name: string; caseNumber?: string }>;
   createDeadlineFn?: typeof createDeadline;
@@ -88,12 +91,13 @@ function copyToTemp(filePath: string, fileName: string): string {
 async function extractFileText(
   absPath: string,
   fileName: string
-): Promise<{ text: string; usedOcr: boolean }> {
+): Promise<{ text: string; usedOcr: boolean; error?: string }> {
   const ext = path.extname(fileName).toLowerCase();
   if (ext === '.txt' || ext === '.md') return { text: fs.readFileSync(absPath, 'utf8'), usedOcr: false };
 
   const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-intake-'));
   let localText = '';
+  let localError = '';
   try {
     const parsed = await parseDocumentFile({
       absPath,
@@ -105,8 +109,8 @@ async function extractFileText(
       preferRawText: true
     });
     localText = (parsed.pages || []).map((page) => page.text || '').join('\n').trim();
-  } catch {
-    // 本地解析失败再尝试 OCR
+  } catch (err) {
+    localError = err instanceof Error ? err.message : String(err);
   } finally {
     fs.rmSync(cacheDir, { recursive: true, force: true });
   }
@@ -117,15 +121,24 @@ async function extractFileText(
     !runtimeConfig.allowCloudModels ||
     !getEffectiveMineruApiKey().trim()
   ) {
-    return { text: '', usedOcr: false };
+    return {
+      text: '',
+      usedOcr: false,
+      error: localError ? `本地解析失败：${localError}` : undefined
+    };
   }
   try {
     const buffer = fs.readFileSync(absPath);
     const result = await parsePdfWithMineru(buffer, fileName);
     const text = (result.markdown || (result.pages || []).map((page) => page.text).join('\n') || '').trim();
-    return { text, usedOcr: Boolean(text) };
-  } catch {
-    return { text: '', usedOcr: false };
+    return {
+      text,
+      usedOcr: Boolean(text),
+      error: text ? undefined : '远程 OCR 完成，但未返回可用正文'
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { text: '', usedOcr: false, error: `远程 OCR 失败：${message}` };
   }
 }
 
@@ -208,27 +221,43 @@ export function verifyExplicitDate(
     `${year}.${month}.${day}`,
     `${year}年${month}月${day}日`
   ];
-  return variants.some((variant) => text.includes(variant)) ? normalized : null;
+  // PDF 文字层常把「2025 年 12 月 16 日」拆开；只忽略排版空白，仍要求日期真实出现。
+  const compactText = text.replace(/\s+/g, '');
+  return variants.some((variant) => compactText.includes(variant.replace(/\s+/g, '')))
+    ? normalized
+    : null;
 }
 
 function matchUniqueCase(
   caseNumber: string | null,
+  parties: string[],
   cases: Array<{ id: string; name: string; caseNumber?: string }>
 ): { unique?: { id: string; name: string; caseNumber?: string }; reason: string } {
-  if (!caseNumber) return { reason: 'no_case_number' };
-  const normalized = normalizeCaseNumber(caseNumber);
-  if (normalized.length < 6) return { reason: 'case_number_too_short' };
-  const hits = cases.filter(
-    (item) => item.caseNumber && normalizeCaseNumber(item.caseNumber) === normalized
+  if (caseNumber) {
+    const normalized = normalizeCaseNumber(caseNumber);
+    if (normalized.length >= 6) {
+      const hits = cases.filter(
+        (item) => item.caseNumber && normalizeCaseNumber(item.caseNumber) === normalized
+      );
+      if (hits.length === 1) return { unique: hits[0], reason: 'unique' };
+      if (hits.length > 1) return { reason: 'ambiguous' };
+    }
+  }
+  // 台账案号常为空：退到「最长当事人名在案件名中唯一命中」，多命中仍不猜。
+  const names = [...new Set((parties || []).map((p) => p.trim()).filter((p) => p.length >= 2))].sort(
+    (a, b) => b.length - a.length
   );
-  if (hits.length === 1) return { unique: hits[0], reason: 'unique' };
-  return { reason: hits.length === 0 ? 'no_match' : 'ambiguous' };
+  const longest = names[0];
+  if (!longest) return { reason: caseNumber ? 'no_match' : 'no_case_number' };
+  const hits = cases.filter((item) => item.name.includes(longest));
+  if (hits.length === 1) return { unique: hits[0], reason: 'party_unique' };
+  return { reason: hits.length ? 'ambiguous' : 'no_match' };
 }
 
 function caseReasonLabel(reason: string): string {
-  if (reason === 'ambiguous') return '案号匹配到多个案件，待律师指定';
-  if (reason === 'no_match') return '台账中未找到该案号，待律师指定案件';
-  return '文书未写出完整案号，待律师核对';
+  if (reason === 'ambiguous') return '案号或当事人匹配到多个案件，待律师指定';
+  if (reason === 'no_match') return '台账中未找到该案号或唯一当事人对应案件，待律师指定案件';
+  return '文书未写出完整案号或可识别当事人，待律师核对';
 }
 
 interface TodoOutcome {
@@ -251,6 +280,9 @@ async function writeTodos(
 
   if (isPreservation && !expiryDate) {
     outcome.pendingNotes.push('文书未写明保全到期日（系统不推算），保全到期待办待律师确认');
+  }
+  if (isHearing && !hearingDate) {
+    outcome.pendingNotes.push('文书未写明庭期或庭期未通过正文校验，开庭待办待律师确认');
   }
   if (!matched.unique) {
     outcome.pendingNotes.push(`${caseReasonLabel(matched.reason)}，待办未自动登记`);
@@ -336,16 +368,32 @@ function buildReply(
 }
 
 function persistAnalysis(fileName: string, summary: string, analysis: DocumentAnalysis): void {
-  const state = readState();
-  state.downloadedFiles = state.downloadedFiles.map((item) =>
-    item.fileName === fileName ? { ...item, summary, documentAnalysis: analysis } : item
-  );
-  for (const [owner, pending] of Object.entries(state.pendingArchives)) {
-    if (pending.fileName === fileName) {
-      state.pendingArchives[owner] = { ...pending, summary, documentAnalysis: analysis };
+  try {
+    const state = readState();
+    state.downloadedFiles = state.downloadedFiles.map((item) =>
+      item.fileName === fileName ? { ...item, summary, documentAnalysis: analysis } : item
+    );
+    for (const [owner, pending] of Object.entries(state.pendingArchives)) {
+      if (pending.fileName === fileName) {
+        state.pendingArchives[owner] = { ...pending, summary, documentAnalysis: analysis };
+      }
     }
+    writeState(state);
+  } catch {
+    // 状态回写失败不影响微信回执
   }
-  writeState(state);
+}
+
+/** 失败也要留痕：否则工作台卡片看不到原因，排查时只能空等。 */
+function persistFailure(params: DocumentIntakeParams, usedOcr: boolean, note: string): void {
+  persistAnalysis(params.fileName, '', {
+    docType: '识别未完成',
+    usedOcr,
+    expirySource: 'none',
+    todoIds: [],
+    pendingNotes: [note],
+    relationAnalysis: ''
+  });
 }
 
 async function safeSend(
@@ -371,17 +419,21 @@ export async function runDocumentIntake(
 ): Promise<{ ok: boolean; text: string; analysis?: DocumentAnalysis }> {
   const send = params.send || sendText;
   let tempPath = '';
+  let usedOcr = false;
   try {
     tempPath = copyToTemp(params.filePath, params.fileName);
     const extraction = params.extractText
       ? await params.extractText(tempPath, params.fileName)
       : await extractFileText(tempPath, params.fileName);
+    usedOcr = extraction.usedOcr;
     const text = (extraction.text || '').trim();
     if (!text) {
+      const note = extraction.error || '本地文字层为空，远程 OCR 不可用或未返回结果';
       const reply =
-        `【${params.fileName}】未能提取正文（本地文字层为空，远程 OCR 也不可用或未返回结果）。` +
+        `【${params.fileName}】${note}。` +
         `请在「微信助理」卡片打开原件，或在工作台收录后人工核对。`;
       await safeSend(send, params, reply);
+      persistFailure(params, usedOcr, note);
       return { ok: false, text: reply };
     }
 
@@ -391,11 +443,12 @@ export async function runDocumentIntake(
     if (!structure) {
       const reply = `【${params.fileName}】已读取正文，但结构化识别未完成；文件已保留，可在工作台打开或另存到案卷。`;
       await safeSend(send, params, reply);
+      persistFailure(params, usedOcr, '结构化识别未完成（模型未返回可用 JSON）');
       return { ok: false, text: reply };
     }
 
     const cases = params.cases || listCases().filter((item) => !item.excluded);
-    const matched = matchUniqueCase(structure.caseNumber, cases);
+    const matched = matchUniqueCase(structure.caseNumber, structure.parties, cases);
     const hearingDate = verifyExplicitDate(structure.hearing.date, text);
     const expiryDate = verifyExplicitDate(structure.preservation.explicitExpiryDate, text);
     const outcome = await writeTodos(params, structure, matched, hearingDate, expiryDate);
@@ -421,8 +474,10 @@ export async function runDocumentIntake(
     persistAnalysis(params.fileName, structure.summary, analysis);
     return { ok: true, text: reply, analysis };
   } catch (err) {
-    const reply = `【${params.fileName}】自动识别未完成：${err instanceof Error ? err.message : String(err)}。文件已保留，可在工作台打开或另存到案卷。`;
+    const message = err instanceof Error ? err.message : String(err);
+    const reply = `【${params.fileName}】自动识别未完成：${message}。文件已保留，可在工作台打开或另存到案卷。`;
     await safeSend(send, params, reply);
+    persistFailure(params, usedOcr, `自动识别未完成：${message}`);
     return { ok: false, text: reply };
   } finally {
     if (tempPath) fs.rmSync(tempPath, { force: true });

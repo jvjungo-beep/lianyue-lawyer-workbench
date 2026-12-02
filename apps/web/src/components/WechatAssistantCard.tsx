@@ -375,6 +375,11 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
                   {item.documentAnalysis.pendingNotes.length
                     ? ` · 待确认 ${item.documentAnalysis.pendingNotes.length} 项`
                     : ''}
+                  {item.documentAnalysis.pendingNotes.length > 0 && (
+                    <div className="mt-1 whitespace-pre-wrap text-amber-700">
+                      {item.documentAnalysis.pendingNotes.join('\n')}
+                    </div>
+                  )}
                 </div>
               )}
               {item.savedPath && (

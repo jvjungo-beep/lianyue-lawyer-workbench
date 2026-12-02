@@ -47,22 +47,29 @@ function structure(patch: Partial<DocumentStructure>): DocumentStructure {
 async function intake(options: {
   text: string;
   usedOcr?: boolean;
-  doc: DocumentStructure;
+  extractionError?: string;
+  fileName?: string;
+  doc: DocumentStructure | null;
   cases?: Array<{ id: string; name: string; caseNumber?: string }>;
   sent: string[];
   calls: Array<Record<string, unknown>>;
 }) {
   const filePath = path.join(tmpRoot, 'document.pdf');
+  const fileName = options.fileName || 'document.pdf';
   fs.writeFileSync(filePath, '%PDF-1.7');
   return runDocumentIntake({
     filePath,
-    fileName: 'document.pdf',
+    fileName,
     from: 'wx-document-test',
     creds,
     sourceUrl: 'https://example.invalid/doc.pdf',
-    extractText: async () => ({ text: options.text, usedOcr: options.usedOcr ?? false }),
+    extractText: async () => ({
+      text: options.text,
+      usedOcr: options.usedOcr ?? false,
+      error: options.extractionError
+    }),
     extractStructure: async () => options.doc,
-    cases: options.cases || caseRows,
+    cases: options.cases ?? caseRows,
     createDeadlineFn: ((input: Record<string, unknown>) => {
       options.calls.push(input);
       return { id: `todo_${options.calls.length}` } as never;
@@ -78,6 +85,10 @@ after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
 test('明示到期日校验：正文出现才接受，缺失/推算一律拒绝', () => {
   assert.equal(verifyExplicitDate('2027-06-30', '保全期限至 2027年6月30日'), '2027-06-30');
   assert.equal(verifyExplicitDate('2027-06-30', '保全期限至 2027/6/30'), '2027-06-30');
+  assert.equal(
+    verifyExplicitDate('2025-12-16', '应到时间 2025 年 12 月 16 日 14 时 30 分'),
+    '2025-12-16'
+  );
   assert.equal(verifyExplicitDate('2027-06-30', '查封之日起三年，未写明到期日'), null);
   assert.equal(verifyExplicitDate(null, '保全期限至 2027-06-30'), null);
   assert.equal(verifyExplicitDate('三年', '保全期限三年'), null);
@@ -103,6 +114,24 @@ test('开庭传票：明示庭期 + 唯一案件 → 自动登记开庭待办', 
   assert.equal(calls[0].eventTime, '09:30');
   assert.match(sent[0], /已自动登记待办/);
   assert.match(sent[0], /开庭 2026-12-20/);
+});
+
+test('开庭传票庭期缺失或未通过正文校验 → 明确待确认，不静默跳过', async () => {
+  const sent: string[] = [];
+  const calls: Array<Record<string, unknown>> = [];
+  const result = await intake({
+    text: `开庭传票 案号${CASE_NUMBER} 开庭时间另行通知`,
+    doc: structure({
+      docType: '开庭传票',
+      hearing: { date: '2026-12-20', time: null, place: null }
+    }),
+    sent,
+    calls
+  });
+  assert.equal(result.ok, true);
+  assert.equal(calls.length, 0);
+  assert.match(sent[0], /庭期未通过正文校验/);
+  assert.equal(result.analysis?.pendingNotes.length, 1);
 });
 
 test('保全结果告知书：文书明示到期日 → 自动登记保全到期待办', async () => {
@@ -159,6 +188,32 @@ test('保全文书未写明到期日（只有「三年」）→ 不落待办、�
   assert.match(sent[0], /未写明保全到期日/);
   assert.match(sent[0], /待律师确认/);
   assert.equal(result.analysis?.expirySource, 'missing');
+});
+
+test('台账案号为空：最长当事人名唯一命中案件名 → 自动关联并登记开庭待办', async () => {
+  const sent: string[] = [];
+  const calls: Array<Record<string, unknown>> = [];
+  const result = await intake({
+    text: '开庭传票 案号（2025）粤0307民初50070号 定于 2026-12-20 14:30 开庭',
+    doc: structure({
+      docType: '开庭传票',
+      caseNumber: '（2025）粤0307民初50070号',
+      parties: ['黄伟俊', '王路'],
+      hearing: { date: '2026-12-20', time: '14:30', place: '第二十七审判庭' }
+    }),
+    cases: [
+      { id: 'case-huang', name: '黄伟俊诉王路民间借贷纠纷' },
+      { id: 'case-other', name: '黄伟康诉某公司劳动争议' }
+    ],
+    sent,
+    calls
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.analysis?.matchedCaseId, 'case-huang');
+  assert.equal(result.analysis?.matchedCaseName, '黄伟俊诉王路民间借贷纠纷');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].caseId, 'case-huang');
+  assert.match(sent[0], /黄伟俊诉王路民间借贷纠纷/);
 });
 
 test('案号匹配到多个案件 → 不猜，待办不自动登记', async () => {
@@ -220,4 +275,38 @@ test('扫描件走远程 OCR 时标注来源，且识别结果写入状态', asy
   assert.equal(persisted?.documentAnalysis?.docType, '财产保全结果告知书');
   assert.equal(persisted?.documentAnalysis?.usedOcr, true);
   assert.equal(persisted?.documentAnalysis?.todoIds.length, 1);
+});
+
+test('OCR 失败：原始错误写入微信回执和工作台状态，不再空等', async () => {
+  const sent: string[] = [];
+  const calls: Array<Record<string, unknown>> = [];
+  const fileName = 'ocr-failure.pdf';
+  const state = readState();
+  state.downloadedFiles = [
+    {
+      id: 'file-ocr-failure',
+      fileName,
+      filePath: path.join(tmpRoot, fileName),
+      size: 10,
+      downloadedAt: new Date().toISOString(),
+      sourceUrl: ''
+    }
+  ];
+  writeState(state);
+
+  const result = await intake({
+    text: '',
+    fileName,
+    extractionError: '远程 OCR 失败：upstream_invalid_api_key',
+    doc: structure({}),
+    sent,
+    calls
+  });
+  assert.equal(result.ok, false);
+  assert.match(sent[0], /upstream_invalid_api_key/);
+  const persisted = readState().downloadedFiles.find((item) => item.id === 'file-ocr-failure');
+  assert.equal(persisted?.documentAnalysis?.docType, '识别未完成');
+  assert.deepEqual(persisted?.documentAnalysis?.todoIds, []);
+  assert.match(persisted?.documentAnalysis?.pendingNotes[0] || '', /upstream_invalid_api_key/);
+  assert.equal(calls.length, 0);
 });
