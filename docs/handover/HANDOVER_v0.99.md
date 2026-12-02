@@ -46,7 +46,9 @@
 - 新增「未委托事项不归入案件且计入团队待办，重试幂等并与归入案件互斥」：覆盖未配置待办报错、未选记录人报错、成功落库+待办生成、重试幂等、双向互斥 409/400、重开库保留。
 - 存量迁移演练：对真实库（坚果云 `⭐️案件平台日志文件/.litigation-harness.db`，2 条 case_logs、case_id NOT NULL）先 `VACUUM INTO` 一致性复制，再跑新迁移：2 行全保留、`case_id` 变为可空、两个索引重建、NULL 写入成功；旧 v0.92 服务端读写可空表结构不受影响，可回退。
 - 构建产物确认包含新 UI 文案与 v0.98 分类统计修复。
-- 3090 上线与浏览器实测结果见本节末尾更新（部署后补记）。
+- 3090 上线：从 annotated tag `v0.99`（提交 `d8f9bca`）创建独立 worktree `/Users/jujun/Projects/harness-release-v0.99`，离线复用 pnpm store 安装并四包构建；停掉 v0.92 旧进程后以相同方式（干净环境、cwd=发布目录）启动，存储根仍由 `~/LitigationHarnessData/.litigation-harness-settings.json` 的 `caseStorageRoot` 指向坚果云台账目录，配置无漂移。真实库启动时自动完成 `case_logs` 重建迁移（2 行保留、case_id 可空、索引齐全），API 返回 609 案件。旧发布目录 `harness-release-v0.92` 保留作回退。
+- 3090 浏览器实测（Playwright + 本机 Chrome，只读）：点选「民事／行政案件」前后四类数字保持 **419 / 14 / 42 / 109**，当前筛选 419 个，再次点击恢复；提示文案为新版。
+- 未委托全流程验收在一次性隔离实例（3091、全新存储与团队待办目录，已清理）完成：记录无案件匹配文本 → 待处理卡片勾选「未委托事项」→ 案件选择器替换为说明、按钮变「记入待办」→ 提交后提示「已记为未委托事项，并计入团队待办。」；API 复核日志 `caseId=null / caseName=未委托事项 / 署名居君`，团队待办 activeItems 出现同文待办（recordedBy=assignee=当前记录人，operationId=`daily-log-<itemId>`），待处理区清空。真实 3090 未写入任何测试数据。
 
 ## 六、边界与注意
 
