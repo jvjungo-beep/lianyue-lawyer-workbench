@@ -13,7 +13,6 @@ interface FolderPickerDialogProps {
   subtitle?: string;
   footerHint?: string;
   confirmLabel?: string;
-  allowCreateFolder?: boolean;
   onConfirm: (paths: string[]) => void;
   onClose: () => void;
 }
@@ -33,7 +32,6 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
   subtitle,
   footerHint,
   confirmLabel,
-  allowCreateFolder = true,
   onConfirm,
   onClose
 }) => {
@@ -59,7 +57,7 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
 
   useEffect(() => {
     if (open) {
-      setSelected(preselected || []);
+      setSelected(mode === 'multi' ? preselected || [] : []);
       setBrowse(null);
       setCreatingOpen(false);
       setNewFolderName('');
@@ -74,15 +72,11 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
   const isSelected = (p: string) => selected.includes(p);
 
   const toggle = (p: string) => {
-    if (mode === 'single') {
-      setSelected([p]);
-      return;
-    }
     setSelected((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]));
   };
 
   const addCurrent = () => {
-    if (!browse) return;
+    if (!browse || mode !== 'multi' || selected.includes(browse.current)) return;
     toggle(browse.current);
   };
 
@@ -95,10 +89,10 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
       const res = await api.createLocalFolder(browse.current, newFolderName.trim());
       setNewFolderName('');
       setCreatingOpen(false);
-      await loadDir(browse.current);
       if (mode === 'single') {
-        setSelected([res.folder.path]);
+        await loadDir(res.folder.path);
       } else {
+        await loadDir(browse.current);
         setSelected((prev) => (prev.includes(res.folder.path) ? prev : [...prev, res.folder.path]));
       }
     } catch (err) {
@@ -109,22 +103,23 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
   };
 
   const handleConfirm = () => {
+    if (loading || creatingBusy || error) return;
     if (mode === 'single') {
-      if (selected.length === 1) onConfirm(selected);
+      if (browse) onConfirm([browse.current]);
       return;
     }
-    onConfirm(selected);
+    if (selected.length > 0) onConfirm(selected);
   };
 
   const resolvedTitle = title || (mode === 'single' ? '选择文件夹' : '勾选多个文件夹');
   const resolvedSubtitle =
     subtitle ||
     (mode === 'single'
-      ? '点文件夹名进入，勾选后确定；最新添加／创建的文件夹排在前面'
+      ? '点文件夹名进入；当前显示的目录就是待选目录'
       : '可跨目录浏览，勾选的文件夹会保留在右侧列表中；最新添加／创建的文件夹排在前面');
   const resolvedFooterHint =
     footerHint ||
-    (mode === 'single' ? '选中的文件夹将作为本次操作的目标目录' : '确定后全部加入追加列表');
+    (mode === 'single' ? '将选定当前显示的目录' : '确定后全部加入追加列表');
 
   return (
     <div className="modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4">
@@ -170,37 +165,40 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
             <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-slate-600" title={browse?.current}>
               {browse?.current || initialPath || '…'}
             </span>
-            {allowCreateFolder && (
-              <button
-                type="button"
-                disabled={!browse || loading}
-                onClick={() => {
-                  setCreatingOpen((v) => !v);
-                  setError('');
-                }}
-                className="btn-secondary flex h-7 shrink-0 items-center gap-1 px-2 text-[11px] cursor-pointer disabled:opacity-40"
-                title="在当前目录下新建子文件夹"
-              >
-                <FolderPlus className="h-3 w-3 text-[#a61e3c]" />
-                新建文件夹
-              </button>
-            )}
             <button
               type="button"
-              disabled={!browse || loading}
-              onClick={addCurrent}
-              className="btn-secondary h-7 shrink-0 px-2 text-[11px] cursor-pointer disabled:opacity-40"
-              title="把当前所在目录加入选择"
+              disabled={!browse || loading || creatingBusy}
+              onClick={() => {
+                setCreatingOpen((v) => !v);
+                setError('');
+              }}
+              className="btn-secondary flex h-7 shrink-0 items-center gap-1 px-2 text-[11px] cursor-pointer disabled:opacity-40"
+              title="在当前目录下新建子文件夹"
             >
-              {mode === 'single' ? '选用当前目录' : '勾选当前目录'}
+              <FolderPlus className="h-3 w-3 text-[#a61e3c]" />
+              新建子文件夹
             </button>
+            {mode === 'multi' && (
+              <button
+                type="button"
+                disabled={!browse || loading || selected.includes(browse.current)}
+                onClick={addCurrent}
+                className="btn-secondary h-7 shrink-0 px-2 text-[11px] cursor-pointer disabled:opacity-40"
+                title="把当前所在目录加入右侧已选清单"
+              >
+                {browse && selected.includes(browse.current) ? '当前目录已加入' : '加入当前目录'}
+              </button>
+            )}
           </div>
           {creatingOpen && (
             <div className="flex items-center gap-2 rounded-md border border-[#e7c9d2] bg-white px-2.5 py-1.5">
               <input
                 autoFocus
                 value={newFolderName}
-                onChange={(e) => setNewFolderName(e.target.value)}
+                onChange={(e) => {
+                  setNewFolderName(e.target.value);
+                  setError('');
+                }}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') {
                     event.preventDefault();
@@ -225,6 +223,7 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
                 onClick={() => {
                   setCreatingOpen(false);
                   setNewFolderName('');
+                  setError('');
                 }}
                 className="btn-secondary h-6 px-2 text-[11px] cursor-pointer"
               >
@@ -255,18 +254,20 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
                     isSelected(folder.path) ? 'bg-[#fdf4f6]' : ''
                   }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => toggle(folder.path)}
-                    aria-label={isSelected(folder.path) ? `取消勾选 ${folder.name}` : `勾选 ${folder.name}`}
-                    className="shrink-0 cursor-pointer text-[#a61e3c]"
-                  >
-                    {isSelected(folder.path) ? (
-                      <CheckSquare className="h-4 w-4" />
-                    ) : (
-                      <Square className="h-4 w-4 text-slate-300" />
-                    )}
-                  </button>
+                  {mode === 'multi' && (
+                    <button
+                      type="button"
+                      onClick={() => toggle(folder.path)}
+                      aria-label={isSelected(folder.path) ? `取消勾选 ${folder.name}` : `勾选 ${folder.name}`}
+                      className="shrink-0 cursor-pointer text-[#a61e3c]"
+                    >
+                      {isSelected(folder.path) ? (
+                        <CheckSquare className="h-4 w-4" />
+                      ) : (
+                        <Square className="h-4 w-4 text-slate-300" />
+                      )}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void loadDir(folder.path)}
@@ -321,11 +322,11 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
             </button>
             <button
               type="button"
-              disabled={mode === 'single' ? selected.length !== 1 : selected.length === 0}
+              disabled={!browse || loading || creatingBusy || Boolean(error) || (mode === 'multi' && selected.length === 0)}
               onClick={handleConfirm}
               className="brand-primary h-8 px-4 text-xs font-medium text-white cursor-pointer disabled:opacity-45"
             >
-              {confirmLabel || (mode === 'single' ? '确定' : `确定（已勾选 ${selected.length} 个）`)}
+              {confirmLabel || (mode === 'single' ? '选定此文件夹' : `确定（已勾选 ${selected.length} 个）`)}
             </button>
           </div>
         </div>

@@ -69,11 +69,9 @@ export const LedgerOnboarding: React.FC<LedgerOnboardingProps> = ({ status, onIn
         open={pickerOpen}
         mode="single"
         initialPath={rootPath}
-        preselected={[rootPath]}
         title="选择或新建本地台账目录"
-        subtitle="可浏览目标位置，也可点击「新建文件夹」建立专用台账目录"
-        footerHint="选中的文件夹将作为本地台账与索引根目录"
-        allowCreateFolder
+        subtitle="可浏览目标位置，也可点击「新建子文件夹」建立专用台账目录"
+        footerHint="当前显示的文件夹将作为本地台账与索引根目录"
         onClose={() => setPickerOpen(false)}
         onConfirm={(paths) => {
           if (paths[0]) setRootPath(paths[0]);

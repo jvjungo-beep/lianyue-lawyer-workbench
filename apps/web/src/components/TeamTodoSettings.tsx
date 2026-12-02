@@ -190,7 +190,7 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
         initialPath={picker === 'workLog' ? workLogRoot : todoRoot}
         title={picker === 'workLog' ? '选择工作日志目录' : '选择团队待办目录'}
         subtitle="目录仅通过本机 API 保存；确定后还需点击保存目录与记录人"
-        confirmLabel="选用此目录"
+        confirmLabel="选定此文件夹"
         onClose={() => setPicker(null)}
         onConfirm={(paths) => {
           const selected = paths[0] || '';

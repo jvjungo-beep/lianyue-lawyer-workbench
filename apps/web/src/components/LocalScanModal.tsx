@@ -834,7 +834,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
         open={pickerMode !== null}
         mode={pickerMode === 'multi' || pickerMode === 'monitor' ? 'multi' : 'single'}
         initialPath={rootPath.trim() || defaultRootPath}
-        preselected={pickerMode === 'monitor' ? scanConfig.roots : extraRoots}
+        preselected={pickerMode === 'monitor' ? scanConfig.roots : pickerMode === 'multi' ? extraRoots : undefined}
         onConfirm={handlePickerConfirm}
         onClose={() => setPickerMode(null)}
       />
