@@ -18,7 +18,7 @@ import {
 } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { readConfirmedAttorney } from './caseAttorney.js';
-import { syncCaseProfileToSummary } from './caseSummary.js';
+import { isClosedCaseName, syncCaseProfileToSummary } from './caseSummary.js';
 import {
   deleteCaseRow,
   deleteDocumentRow,
@@ -233,6 +233,9 @@ export function createNewCase(input: {
       }
     }
 
+    if (input.stage === '已结案' || isClosedCaseName(rootPath)) {
+      profile.workStatus = 'pending_archive';
+    }
     ensureCaseFolders(rootPath, templateKey);
     writeCaseProfileFile(rootPath, profile);
     syncCaseProfileToSummary(rootPath, profile);

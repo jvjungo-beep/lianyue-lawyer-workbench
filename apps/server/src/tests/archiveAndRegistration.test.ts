@@ -12,6 +12,7 @@ const { createApp } = await import('../index.js');
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
 const {
   getDb,
+  getCaseRow,
   getDocument,
   insertChatMessage,
   listChatMessages,
@@ -170,4 +171,20 @@ test('扫描批量登记返回逐件成功/失败结果，坏目录不会制造�
   assert.equal(response.json().results.length, 2);
   assert.ok(response.json().results[1].error);
   assert.equal(getDb().prepare("SELECT COUNT(*) AS n FROM cases WHERE name='虚构批量坏案件'").get()?.n, 0);
+});
+
+test('扫描登记由服务端按完整路径补判已结案，不依赖浏览器提交 closed', async () => {
+  const closedCase = path.join(root, '服务端已结案目录', '子目录中的虚构案件');
+  fs.mkdirSync(closedCase, { recursive: true });
+  const response = await app.inject({
+    method: 'POST', headers: { host: '127.0.0.1:3090', 'x-litigation-workbench': '1' }, url: '/api/scan/register',
+    payload: { items: [{ absPath: closedCase, caseName: '服务端路径补判结案案', category: 'civil' }] }
+  });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json().registeredCount, 1);
+  const caseId = response.json().results[0].caseId as string;
+  const row = getCaseRow(caseId);
+  assert.equal(row?.profile.stage, '已结案');
+  assert.equal(row?.profile.workStatus, 'pending_archive');
+  assert.equal(row?.rootPath, closedCase);
 });

@@ -19,6 +19,7 @@ import {
   type RuntimeSettingsPublic
 } from '@litigation/shared';
 import { api } from '../api';
+import { getMainCaseListEligibleCases } from '../mainCaseList';
 import { SettingsModal } from './SettingsModal';
 
 interface TopBarProps {
@@ -73,6 +74,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [caseMenuOpen, setCaseMenuOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const switchableCases = getMainCaseListEligibleCases(cases);
 
   useEffect(() => {
     if (createModalSignal > 0) setCreateModalOpen(true);
@@ -235,7 +237,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   </button>
                 </div>
                 <div className="max-h-72 overflow-y-auto thin-scroll border-y border-slate-100 py-1">
-                  {cases.map((c) => (
+                  {switchableCases.map((c) => (
                     <button
                       key={c.id}
                       onClick={() => {
@@ -259,7 +261,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                       )}
                     </button>
                   ))}
-                  {cases.length === 0 && (
+                  {switchableCases.length === 0 && (
                     <div className="px-4 py-8 text-center text-xs text-slate-400">暂无案卷，请新建或导入示例</div>
                   )}
                 </div>

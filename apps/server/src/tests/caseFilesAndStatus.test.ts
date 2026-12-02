@@ -87,6 +87,44 @@ test('真实文件树、摘要同步与四态状态标签：切换状态绝不�
   assert.equal(listCases().find((item) => item.id === caseId)?.workStatus, 'preparing');
 });
 
+test('已结案目录为存量案件提供默认状态，人工改回在办优先且始终不移动材料', async () => {
+  const caseRoot = path.join(root, '存量已结案', '甲诉乙虚构纠纷');
+  fs.mkdirSync(caseRoot, { recursive: true });
+  const material = path.join(caseRoot, '原始材料.txt');
+  fs.writeFileSync(material, '不得改变的案卷正文', 'utf-8');
+
+  // 不传“已结案”阶段，模拟早期已登记且未人工干预的案件记录。
+  const registered = registerExistingCaseFolder({
+    rootPath: caseRoot,
+    caseName: '存量目录默认结案案',
+    businessCategory: 'civil'
+  });
+  const caseId = registered.profile.caseId;
+  assert.equal(getCaseRow(caseId)?.profile.workStatus, 'pending_archive');
+  assert.equal(listCases().find((item) => item.id === caseId)?.workStatus, 'pending_archive');
+
+  const restored = updateCaseWorkStatus(caseId, 'active');
+  assert.equal(restored.profile.workStatus, 'active');
+  assert.equal(restored.profile.workStatusManuallySet, true);
+  assert.equal(getCaseRow(caseId)?.profile.workStatus, 'active');
+  assert.equal(listCases().find((item) => item.id === caseId)?.workStatus, 'active');
+
+  const archived = updateCaseWorkStatus(caseId, 'archived');
+  assert.equal(archived.profile.workStatus, 'archived');
+  assert.equal(archived.rootPath, caseRoot);
+  assert.equal(getCaseRow(caseId)?.profile.workStatus, 'archived');
+  assert.equal(fs.readFileSync(material, 'utf-8'), '不得改变的案卷正文');
+  assert.equal(fs.existsSync(path.join(path.dirname(caseRoot), '已归档')), false);
+});
+
+test('空白建案位于已结案目录时同样默认结案待归档', () => {
+  const parentDir = path.join(root, '新建案件已结案目录');
+  fs.mkdirSync(parentDir, { recursive: true });
+  const created = createNewCase({ caseName: '已结案目录中的新建案', parentDir });
+  assert.equal(created.profile.workStatus, 'pending_archive');
+  assert.equal(getCaseRow(created.profile.caseId)?.profile.workStatus, 'pending_archive');
+});
+
 test('reconcileCaseFolders 清理已删除或移走的本地目录并保护未挂载外置盘', async () => {
   const deletedFolder = path.join(root, 'external-to-delete');
   fs.mkdirSync(deletedFolder, { recursive: true });

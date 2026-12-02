@@ -14,7 +14,7 @@ export function updateCaseWorkStatus(caseId: string, workStatus: CaseWorkStatus)
   if (!row) throw new Error('案件不存在');
   if (!VALID_WORK_STATUSES.includes(workStatus)) throw new Error('不支持的案件状态');
   // workingRootPath 是旧版「归档挪目录」遗留字段，绑定的是被移动后的旧位置，一律清除。
-  const profile = updateCaseProfile(caseId, { workStatus, workingRootPath: undefined });
+  const profile = updateCaseProfile(caseId, { workStatus, workStatusManuallySet: true, workingRootPath: undefined });
   if (!profile) throw new Error('案件不存在');
   return { profile, rootPath: row.rootPath };
 }

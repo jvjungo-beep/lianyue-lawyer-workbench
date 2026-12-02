@@ -13,6 +13,9 @@ import type {
 } from '@litigation/shared';
 import { getCaseDismissalPaths, listCases } from './db.js';
 import { casePathAliases } from './caseManager.js';
+import { isClosedCaseName } from './caseSummary.js';
+
+export { isClosedCaseName } from './caseSummary.js';
 import {
   createModelClient,
   describeActualModel,
@@ -577,14 +580,6 @@ function buildCounts(cases: ScannedCaseItem[]): LocalScanCounts {
   return counts;
 }
 
-export function isClosedCaseName(relPath: string): boolean {
-  // Remove explicitly negated mentions before looking for an affirmative one.
-  // This handles phrases such as “并非已结案/不能认定为已结案”，while still
-  // allowing a later affirmative clause in the same path segment.
-  const negated = /(?:尚未|并未|仍未|未|待|并非|不是|不代表|不等于|不能认定为?|不可认定为?|避免|防止|不予|不宜)[^，。；;、/\\]{0,10}?结案/g;
-  return relPath.split('/').some((seg) => /结案/.test(seg.replace(negated, '')));
-}
-
 function toScannedCaseItem(
   snap: DirSnapshot,
   decision: AiDirDecision,
@@ -627,7 +622,7 @@ function toScannedCaseItem(
     inspectedContent: Boolean(snap.inspectedContent),
     needsReview: Boolean(decision.needsReview || (decision.confidence !== undefined && decision.confidence < 0.72)),
     alreadyRegisteredCaseId: casePathAliases(normalizedAbs).map(alias => registeredByPath.get(alias)).find(Boolean) || null,
-    closed: isClosedCaseName(snap.relPath)
+    closed: isClosedCaseName(snap.relPath) || isClosedCaseName(snap.absPath)
   };
 }
 

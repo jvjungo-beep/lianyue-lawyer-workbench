@@ -15,7 +15,7 @@ import type {
 import { INBOX_FOLDER_PATH } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { attorneyFromProfileJson, readConfirmedAttorney } from './caseAttorney.js';
-import { normalizeWorkStatus } from './caseSummary.js';
+import { normalizeWorkStatus, resolveWorkStatusForPath } from './caseSummary.js';
 
 let dbInstance: DatabaseSync | null = null;
 
@@ -297,11 +297,15 @@ function parseBusinessCategory(raw: unknown, profileJson?: unknown): CaseBusines
   return undefined;
 }
 
-function parseWorkStatus(profileJson: unknown): ReturnType<typeof normalizeWorkStatus> {
+function parseWorkStatus(profileJson: unknown, rootPath: string): ReturnType<typeof normalizeWorkStatus> {
   if (typeof profileJson === 'string' && profileJson) {
-    try { return normalizeWorkStatus(JSON.parse(profileJson) as CaseProfile); } catch { return 'active'; }
+    try {
+      return resolveWorkStatusForPath(JSON.parse(profileJson) as CaseProfile, rootPath);
+    } catch {
+      return resolveWorkStatusForPath({ stage: '' }, rootPath);
+    }
   }
-  return 'active';
+  return resolveWorkStatusForPath({ stage: '' }, rootPath);
 }
 
 function parseExcluded(profileJson: unknown): boolean {
@@ -330,7 +334,7 @@ export function listCases(): CaseSummary[] {
     ourPosition: String(r.our_position || 'plaintiff') as PartyPosition,
     businessCategory: parseBusinessCategory(r.business_category, r.profile_json),
     attorney: attorneyFromProfileJson(r.profile_json, String(r.root_path)),
-    workStatus: parseWorkStatus(r.profile_json),
+    workStatus: parseWorkStatus(r.profile_json, String(r.root_path)),
     excluded: parseExcluded(r.profile_json),
     templateKey: String(r.template_key || 'civil_first') as LitigationTemplateKey,
     rootPath: String(r.root_path),
@@ -348,7 +352,7 @@ export function getCaseRow(caseId: string): { rootPath: string; profile: CasePro
     | undefined;
   if (!row) return null;
   const profile = JSON.parse(row.profile_json) as CaseProfile;
-  profile.workStatus = normalizeWorkStatus(profile);
+  profile.workStatus = resolveWorkStatusForPath(profile, row.root_path);
   if (!profile.attorney?.trim()) profile.attorney = readConfirmedAttorney(row.root_path);
   return {
     rootPath: row.root_path,

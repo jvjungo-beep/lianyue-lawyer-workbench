@@ -77,7 +77,7 @@ import {
 import {bindings, bindLedger, sharedNodes, addSharedNode, changeSharedNode, editSharedDeadline, deleteSharedDeadline} from './sharedLedger.js';
 import { discoverBusinessControlSources, importBusinessControlDeadlines } from './businessControlImport.js';
 import { browseFolders, createSubfolder, pickFolderNative } from './folderPicker.js';
-import { scanLocalCasesWithAi } from './localCaseScanner.js';
+import { isClosedCaseName, scanLocalCasesWithAi } from './localCaseScanner.js';
 import {
   getIncrementalScanStatus,
   updateIncrementalScanConfig,
@@ -1830,6 +1830,7 @@ export async function createApp() {
             item.category && Object.prototype.hasOwnProperty.call(CASE_BUSINESS_CATEGORY_LABELS, item.category)
               ? item.category
               : 'civil';
+          const closed = item.closed === true || isClosedCaseName(path.resolve(String(item.absPath || '')));
           const res = registerExistingCaseFolder({
             rootPath: item.absPath,
             caseName: item.caseName,
@@ -1837,8 +1838,8 @@ export async function createApp() {
             caseNumber: item.caseNumber,
             court: item.court,
             parentProject: item.parentProject,
-            stage: item.closed ? '已结案' : undefined,
-            notes: [item.reason ? `AI 扫描识别：${item.reason}` : '', item.closed ? '来源目录名含"结案"，自动归类为已结案' : '']
+            stage: closed ? '已结案' : undefined,
+            notes: [item.reason ? `AI 扫描识别：${item.reason}` : '', closed ? '来源目录名含"结案"，自动归类为已结案' : '']
               .filter(Boolean).join(' | ')
           }, { watch: false });
           if (res.existed) skippedCount += 1;

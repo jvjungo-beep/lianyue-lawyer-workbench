@@ -42,6 +42,8 @@ export interface CaseProfile {
   excluded?: boolean;
   excludedAt?: string;
   workStatus?: CaseWorkStatus;
+  /** 律师明确修改过工作状态后，目录命名只作为默认规则，不再覆盖人工选择。 */
+  workStatusManuallySet?: boolean;
   closedDate?: string;
   workingRootPath?: string;
   ourParties: PartyInfo[];

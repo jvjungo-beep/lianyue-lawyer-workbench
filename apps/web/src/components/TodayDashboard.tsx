@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowRight, CalendarClock, ClipboardList, FileSpreadshee
 import type { BulkDismissResult, CaseSummary, DashboardData, DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
 import { getOverduePendingItems, getPendingReviewCases } from '../dashboardReview';
+import { filterMainCaseListByStatus } from '../mainCaseList';
 import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
 import { BusinessControlSyncModal } from './BusinessControlSyncModal';
 import { CaseCardGrid } from './CaseCardGrid';
@@ -59,6 +60,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [pendingReviewOpen, setPendingReviewOpen] = useState(false);
   const caseMap = useMemo(() => new Map(cases.map((item) => [item.id, item.name])), [cases]);
   const pendingReviewCases = useMemo(() => getPendingReviewCases(cases), [cases]);
+  const activeCaseCount = useMemo(() => filterMainCaseListByStatus(cases, 'active').length, [cases]);
 
   const load = async () => {
     setLoading(true);
@@ -86,7 +88,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const sameDay = Array.from(hearingsByDate.values()).filter((list) => list.length > 1 && list[0].eventDate >= today);
 
   const cards = [
-    { label: '全部登记', value: data && !error ? data.totalCases : '—', icon: CalendarClock, action: () => document.getElementById('workbench-cases')?.scrollIntoView({ behavior: 'smooth' }) },
+    { label: '在办案件', value: activeCaseCount, icon: CalendarClock, action: () => document.getElementById('workbench-cases')?.scrollIntoView({ behavior: 'smooth' }) },
     { label: '案卷待复核', value: pendingReviewCases.length, icon: Inbox, action: () => setPendingReviewOpen(true) },
     { label: '逾期待办', value: data && !error ? backlog.length : '—', icon: FileWarning, action: () => document.getElementById('backlog-deadlines')?.scrollIntoView({ behavior: 'smooth' }) },
     { label: '同日庭期需核对', value: data && !error ? sameDay.length : '—', icon: AlertTriangle, action: () => document.getElementById('same-day')?.scrollIntoView({ block: 'center' }) }

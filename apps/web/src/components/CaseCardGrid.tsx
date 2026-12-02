@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, CheckSquare, ChevronDown, FolderPlus, RefreshCw, ScanSearch, Search, Square, Trash2, X } from 'lucide-react';
 import type { BulkDismissResult, CaseBusinessCategory, CaseSummary, CaseWorkStatus } from '@litigation/shared';
 import { summarizeCaseCategories } from '../caseCategorySummary';
+import { filterMainCaseListByStatus, getMainCaseListEligibleCases } from '../mainCaseList';
+import type { MainCaseListStatus } from '../mainCaseList';
 import { api } from '../api';
 import { pruneSelectedIds, selectFilteredIds, toggleSelectedId } from '../bulkCaseActions';
 import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
@@ -31,6 +33,8 @@ const STATUS_LABELS: Record<CaseWorkStatus, string> = {
   pending_archive: '结案待归档',
   archived: '已归档'
 };
+
+const STATUS_FILTER_VALUES: MainCaseListStatus[] = ['active', 'preparing', 'pending_archive'];
 
 const CATEGORY_CARDS = [
   {
@@ -102,7 +106,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   onReconcileCases
 }) => {
   const [search, setSearch] = useState('');
-  const [status, setStatus] = useState<CaseWorkStatus>('active');
+  const [status, setStatus] = useState<MainCaseListStatus>('active');
   const [category, setCategory] = useState<'all' | CaseBusinessCategory>('all');
   const [attorneyQuery, setAttorneyQuery] = useState('');
   const [attorneyMenuOpen, setAttorneyMenuOpen] = useState(false);
@@ -115,15 +119,17 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   const [bulkActionCases, setBulkActionCases] = useState<CaseSummary[]>([]);
   const attorneyBlurTimer = useRef<number | null>(null);
 
+  const listableCases = useMemo(() => getMainCaseListEligibleCases(cases), [cases]);
+
   const individualAttorneys = useMemo(() => {
     const names = new Set<string>();
-    for (const item of cases) {
+    for (const item of listableCases) {
       for (const name of splitAttorneys(item.attorney)) {
         names.add(name);
       }
     }
     return Array.from(names).sort((a, b) => a.localeCompare(b, 'zh-CN'));
-  }, [cases]);
+  }, [listableCases]);
 
   const matchingAttorneyOptions = useMemo(() => {
     const q = attorneyQuery.trim().toLowerCase();
@@ -131,13 +137,15 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
     return individualAttorneys.filter((name) => name.toLowerCase().includes(q));
   }, [individualAttorneys, attorneyQuery]);
 
-  const categorySummary = useMemo(() => summarizeCaseCategories(cases), [cases]);
+  const categorySummary = useMemo(
+    () => summarizeCaseCategories(filterMainCaseListByStatus(cases, 'active')),
+    [cases]
+  );
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     const aq = attorneyQuery.trim().toLowerCase();
-    return cases.filter((item) => {
-      if ((item.workStatus || 'active') !== status) return false;
+    return filterMainCaseListByStatus(cases, status).filter((item) => {
       if (category !== 'all' && item.businessCategory !== category) return false;
       const itemAttorneys = splitAttorneys(item.attorney);
       if (attorneyQuery === UNASSIGNED_SENTINEL) {
@@ -158,14 +166,14 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   }, [search, status, category, attorneyQuery]);
 
   useEffect(() => {
-    const availableIds = new Set(cases.map((item) => item.id));
+    const availableIds = new Set(listableCases.map((item) => item.id));
     setSelectedIds((current) => {
       const next = pruneSelectedIds(current, availableIds);
       return next.size === current.size ? current : next;
     });
-  }, [cases]);
+  }, [listableCases]);
 
-  const selectedCases = useMemo(() => cases.filter((item) => selectedIds.has(item.id)), [cases, selectedIds]);
+  const selectedCases = useMemo(() => listableCases.filter((item) => selectedIds.has(item.id)), [listableCases, selectedIds]);
   const allFilteredSelected = filtered.length > 0 && filtered.every((item) => selectedIds.has(item.id));
 
   const toggleCaseSelection = (caseId: string) => {
@@ -330,7 +338,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
       )}
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[11px] text-slate-500">全部登记 {categorySummary.total} 个 · 点击分类卡片可筛选</p>
+        <p className="text-[11px] text-slate-500">在办案件 {categorySummary.total} 个 · 分类数字仅统计在办，点击卡片可筛选</p>
         {categorySummary.unclassified > 0 && (
           <span className="text-[10px] text-slate-400">另有 {categorySummary.unclassified} 个未分类</span>
         )}
@@ -368,8 +376,8 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
             className="field-control h-9 w-full rounded-md border border-[#dce1e8] bg-white pl-8 pr-3 text-xs text-slate-800"
           />
         </div>
-        <select aria-label="案件卡片状态筛选" value={status} onChange={(event) => setStatus(event.target.value as CaseWorkStatus)} className="field-control h-9 rounded-md border border-[#dce1e8] bg-white pl-3 text-xs text-slate-700">
-          {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        <select aria-label="案件卡片状态筛选" value={status} onChange={(event) => setStatus(event.target.value as MainCaseListStatus)} className="field-control h-9 rounded-md border border-[#dce1e8] bg-white pl-3 text-xs text-slate-700">
+          {STATUS_FILTER_VALUES.map((value) => <option key={value} value={value}>{STATUS_LABELS[value]}</option>)}
         </select>
         <select aria-label="案件卡片类型筛选" value={category} onChange={(event) => setCategory(event.target.value as 'all' | CaseBusinessCategory)} className="field-control h-9 rounded-md border border-[#dce1e8] bg-white pl-3 text-xs text-slate-700">
           <option value="all">全部类型</option>
@@ -540,7 +548,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
         </div>
       ) : (
         <div className="mt-4 rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-400">
-          {cases.length ? '没有符合当前筛选条件的案件' : '还没有案件，可从“添加案件”导入已有卷宗或空白新建'}
+          {listableCases.length ? '没有符合当前筛选条件的案件' : '还没有可显示的案件，可从“添加案件”导入已有卷宗或空白新建'}
         </div>
       )}
 

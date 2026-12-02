@@ -21,6 +21,23 @@ export function normalizeWorkStatus(profile: Pick<CaseProfile, 'workStatus' | 's
   return profile.stage === '已结案' ? 'pending_archive' : 'active';
 }
 
+export function isClosedCaseName(casePath: string): boolean {
+  // 先剔除明确否定的表述，再检查任一路径段；同时兼容 POSIX 与 Windows 路径。
+  const negated = /(?:尚未|并未|仍未|未|待|并非|不是|不代表|不等于|不能认定为?|不可认定为?|避免|防止|不予|不宜)[^，。；;、/\\]{0,10}?结案/g;
+  return casePath.split(/[\\/]/).some((segment) => /结案/.test(segment.replace(negated, '')));
+}
+
+export function resolveWorkStatusForPath(
+  profile: Pick<CaseProfile, 'workStatus' | 'stage' | 'workStatusManuallySet'>,
+  rootPath: string
+): CaseWorkStatus {
+  const current = normalizeWorkStatus(profile);
+  if (current !== 'archived' && !profile.workStatusManuallySet && isClosedCaseName(rootPath)) {
+    return 'pending_archive';
+  }
+  return current;
+}
+
 function cleanValue(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').trim();
 }

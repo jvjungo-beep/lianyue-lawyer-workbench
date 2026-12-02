@@ -103,7 +103,9 @@ test('追加文件夹可与指定目录合并扫描，自动去重并忽略失�
 test('目录名含结案自动归类：已结案/结案归档命中，未结案与待结案排除', async () => {
   assert.equal(isClosedCaseName('2024年结案归档/某买卖合同纠纷'), true);
   assert.equal(isClosedCaseName('某案（已结案）'), true);
+  assert.equal(isClosedCaseName('C:\\案卷\\2025已结案\\某案'), true);
   assert.equal(isClosedCaseName('未结案/某借贷纠纷'), false);
+  assert.equal(isClosedCaseName('C:\\案卷\\尚未结案\\某案'), false);
   assert.equal(isClosedCaseName('待结案案件'), false);
   assert.equal(isClosedCaseName('某劳动争议'), false);
 
@@ -118,6 +120,26 @@ test('目录名含结案自动归类：已结案/结案归档命中，未结案�
   const open = summary.cases.filter((c) => !c.closed).map((c) => c.caseName);
   assert.deepEqual(closed, ['甲诉乙货款纠纷']);
   assert.deepEqual(open, ['丙诉丁股权纠纷']);
+});
+
+test('直接扫描已结案根目录或其后代时，完整路径仍继承默认结案状态', async () => {
+  const directRoot = path.join(testRoot, 'direct-closed', '乙诉丙合同纠纷（已结案）');
+  fs.mkdirSync(directRoot, { recursive: true });
+  const directSummary = await scanLocalCasesWithAi({ rootPath: directRoot, classifierOverride: fakeClassifier });
+  assert.equal(directSummary.cases.length, 1);
+  assert.equal(directSummary.cases[0].closed, true);
+
+  const childRoot = path.join(testRoot, 'direct-closed-parent', '2025年已结案', '甲诉乙借款纠纷');
+  fs.mkdirSync(childRoot, { recursive: true });
+  const childSummary = await scanLocalCasesWithAi({ rootPath: childRoot, classifierOverride: fakeClassifier });
+  assert.equal(childSummary.cases.length, 1);
+  assert.equal(childSummary.cases[0].closed, true);
+
+  const nestedRoot = path.join(testRoot, 'nested-closed-parent', '历史已结案', '分组');
+  fs.mkdirSync(path.join(nestedRoot, '第二层', '丙诉丁租赁纠纷'), { recursive: true });
+  const nestedSummary = await scanLocalCasesWithAi({ rootPath: nestedRoot, classifierOverride: fakeClassifier });
+  const nestedCase = nestedSummary.cases.find((item) => item.caseName === '丙诉丁租赁纠纷');
+  assert.equal(nestedCase?.closed, true);
 });
 
 test('普通目录扫描不受影响：隐藏目录与软链仍被跳过', async () => {
