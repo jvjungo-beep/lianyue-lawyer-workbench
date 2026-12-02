@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.86`** · 累计迭代：**86 个版本**（`v0.1` → `v0.86`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.87`** · 累计迭代：**87 个版本**（`v0.1` → `v0.87`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.87` | 2026-12-02 | “我的案件”四个分类数字与当前筛选总数直接跟随最终可见清单，随状态、搜索、承办人和分类实时联动；默认在办与最终归档隐藏不变。570 项测试、四包构建与隔离浏览器验收通过 | [HANDOVER_v0.87.md](docs/handover/HANDOVER_v0.87.md) |
 | `v0.86` | 2026-12-02 | 主界面默认清单、顶部数字和分类卡统一仅算在办；最终归档从清单与快速切换隐藏但保留档案；已结案目录按完整路径覆盖存量、新建和直接扫描后代，人工改态优先。569 项测试、四包构建与隔离浏览器验收通过 | [HANDOVER_v0.86.md](docs/handover/HANDOVER_v0.86.md) |
 | `v0.85` | 2026-12-02 | 收件箱新增保全到期提醒：明示到期日规则提取（不推算），勾选或精准自动归档时幂等登记待办（30/15/7/1 天提醒），重复拖入可补登记；修复"保全文书入卷却无待办"缺口。563 项测试、四包构建通过 | [HANDOVER_v0.85.md](docs/handover/HANDOVER_v0.85.md) |
 | `v0.84` | 2026-12-02 | 收件箱交互整改：短信卡片与输入框常驻实边框（修复 0 宽边框）；文件陆续入队、点按钮整批统一分析，支持追加/移出/失败退回。552 项测试、四包构建通过 | [HANDOVER_v0.84.md](docs/handover/HANDOVER_v0.84.md) |
