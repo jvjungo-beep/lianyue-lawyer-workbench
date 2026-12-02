@@ -69,8 +69,8 @@ function mockGateway() {
 }
 
 function mockDshAgentRunner(raw: string, gateway: TeamTodoGateway) {
-  return async ({ testOptions }: { testOptions: WechatCommandOptions }) => {
-    const options = testOptions;
+  return async ({ testOptions }: { testOptions?: WechatCommandOptions }) => {
+    const options = testOptions!;
     const teamResult = await handleTeamTodoCommand(raw, {
       sender: options.sender,
       message: options.message,
