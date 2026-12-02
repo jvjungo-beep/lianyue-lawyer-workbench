@@ -24,6 +24,8 @@ export interface CaseCardGridProps {
   onEnterCase: (caseId: string) => void;
   onOpenCreateCase: () => void;
   onOpenLocalScan: () => void;
+  /** 手动勾选文件夹直接登记，跳过 AI 扫描。 */
+  onOpenManualRegister?: () => void;
   onOpenSuspectAudit: () => void;
   onOpenIncrementalScan: () => void;
   onBulkDismiss?: (caseIds: string[]) => Promise<BulkDismissResult>;
@@ -93,6 +95,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   onEnterCase,
   onOpenCreateCase,
   onOpenLocalScan,
+  onOpenManualRegister,
   onOpenSuspectAudit,
   onOpenIncrementalScan,
   onBulkDismiss,
@@ -293,6 +296,11 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
                 <button onClick={() => { setAddOpen(false); onOpenLocalScan(); }} className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
                   <ScanSearch className="h-4 w-4 text-[#a61e3c]" />导入已有卷宗
                 </button>
+                {onOpenManualRegister && (
+                  <button onClick={() => { setAddOpen(false); onOpenManualRegister(); }} className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
+                    <CheckSquare className="h-4 w-4 text-[#a61e3c]" />勾选文件夹直接登记
+                  </button>
+                )}
                 <button onClick={() => { setAddOpen(false); onOpenCreateCase(); }} className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
                   <FolderPlus className="h-4 w-4" />空白新建案件
                 </button>

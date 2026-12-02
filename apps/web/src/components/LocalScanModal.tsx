@@ -52,7 +52,9 @@ const EMPTY_COUNTS: LocalScanCounts = {
 };
 
 export function scanRegistrationBlockReason(input: { registrationBlocked: boolean; selectedCount: number }): string {
-  if (input.registrationBlocked) return '扫描结果不完整或已停止，必须收到 done 终态后才能登记；请重新扫描';
+  if (input.registrationBlocked) {
+    return '扫描结果不完整或已停止，不能直接登记；请重新扫描，或改用「添加案件 → 勾选文件夹直接登记」跳过 AI';
+  }
   if (!input.selectedCount) return '请先勾选尚未登记的案件';
   return '';
 }
@@ -903,10 +905,13 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
               type="button"
               onClick={handleRegisterSelected}
               disabled={registering || Boolean(scanRegistrationBlockReason({ registrationBlocked, selectedCount: selectedToRegister.length }))}
+              title={scanRegistrationBlockReason({ registrationBlocked, selectedCount: selectedToRegister.length }) || '将勾选的案件登记到工作台'}
               className="brand-primary flex h-9 items-center gap-1.5 px-4 text-xs font-medium text-white cursor-pointer disabled:opacity-45"
             >
               {registering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-              将勾选的 {selectedToRegister.length} 个案件登记到工作台
+              {registrationBlocked
+                ? '扫描结果不完整，不能直接登记'
+                : `将勾选的 ${selectedToRegister.length} 个案件登记到工作台`}
             </button>
           </div>
         </div>
