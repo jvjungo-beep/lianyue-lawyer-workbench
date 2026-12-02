@@ -70,6 +70,7 @@ export const App: React.FC = () => {
   const [createModalSignal, setCreateModalSignal] = useState(0);
   const [intakeWizardOpen, setIntakeWizardOpen] = useState(false);
   const [suspectAuditOpen, setSuspectAuditOpen] = useState(false);
+  const [letterAuthority, setLetterAuthority] = useState<string | undefined>();
   const [intakeCaseId, setIntakeCaseId] = useState<string | null>(null);
   const [intakeWizardSession, setIntakeWizardSession] = useState(0);
   const [settingsModalSignal, setSettingsModalSignal] = useState(0);
@@ -844,7 +845,7 @@ export const App: React.FC = () => {
           onCasesChanged={refreshCasesList}
           onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
           onOpenTeamTodos={() => setTeamTodoOpen(true)}
-          onOpenCreateCase={() => { setIntakeCaseId(null); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
+          onOpenCreateCase={() => { setLetterAuthority(undefined); setIntakeCaseId(null); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
           onOpenLocalScan={() => { setLocalScanMode('manual'); setLocalScanOpen(true); }}
           onOpenSuspectAudit={() => setSuspectAuditOpen(true)}
           incrementalCandidateCount={incrementalStatus?.pendingCount || 0}
@@ -1074,7 +1075,13 @@ export const App: React.FC = () => {
                     await refreshCasesList();
                     notify(`案件状态已更新为${workStatus === 'preparing' ? '准备立案' : workStatus === 'active' ? '在办' : workStatus === 'pending_archive' ? '结案待归档' : '已归档'}，目录位置保持不变`);
                   }}
-                  onOpenFiling={() => { setIntakeCaseId(currentCaseId); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
+                  onOpenFiling={() => { setLetterAuthority(undefined); setIntakeCaseId(currentCaseId); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
+                  onGenerateLetter={(authority) => {
+                    setLetterAuthority(authority);
+                    setIntakeCaseId(currentCaseId);
+                    setIntakeWizardSession((value) => value + 1);
+                    setIntakeWizardOpen(true);
+                  }}
                   onDismissCase={async () => {
                     const result = await api.dismissCase(currentCaseId);
                     notify(`已从平台移出「${result.caseName}」：清理 ${result.documentCount} 份材料索引，电脑上的文件夹与文件未做任何改动`);
@@ -1133,6 +1140,7 @@ export const App: React.FC = () => {
         key={intakeWizardSession}
         open={intakeWizardOpen}
         caseId={intakeCaseId}
+        letterAuthority={letterAuthority}
         defaultStorageRoot={settings?.caseStorageRoot}
         onClose={() => setIntakeWizardOpen(false)}
         onCaseCreated={async (id) => {

@@ -350,6 +350,28 @@ class TemplateSafetyTests(unittest.TestCase):
 
 
 class GenerationIntegrationTests(unittest.TestCase):
+    def test_personal_checklists_request_both_sides_of_client_identity_card(self):
+        for profile in ("个人-固定", "个人-半风险", "刑事"):
+            template = next(item for item in g.ensure_templates(profile) if "材料清单" in item.name)
+            doc = g.Document(template)
+            self.assertIn("委托人身份证正反面复印件", g._document_text(doc))
+
+    def test_standalone_letters_use_a_single_underline_and_confirmed_authority(self):
+        for fee_type in ("fixed", "semi_risk"):
+            for party_type in ("individual", "organization"):
+                with tempfile.TemporaryDirectory() as td:
+                    inputs = civil_params(
+                        output_base=td, party_type=party_type, fee_type=fee_type,
+                        fee_info={}, court="仿真仲裁委员会：",
+                    )
+                    result = g.generate_documents(inputs, document_kinds=["law_firm_letter"])
+                    self.assertTrue(result["success"], result["errors"])
+                    doc = g.Document(next(iter(result["files"].values())))
+                    heading = next(para for para in doc.paragraphs if "仿真仲裁委员会" in para.text)
+                    self.assertEqual(heading.text, "仿真仲裁委员会：")
+                    self.assertEqual([run.text for run in heading.runs if run.underline], ["仿真仲裁委员会"])
+                    self.assertIn("贵委受理", g._document_text(doc))
+
     def test_template_year_is_variable_for_all_six_profiles(self):
         for profile in g.TEMPLATE_MANIFEST:
             for template in g.ensure_templates(profile):
@@ -615,7 +637,7 @@ class GenerationIntegrationTests(unittest.TestCase):
             self.assertIn("律师1姓名", joined)
             self.assertIn("律师1电话", joined)
             self.assertNotIn("律师2", joined, "未选择第二名律师时不应产生律师2待办")
-            self.assertIn("补充管辖法院", joined)
+            self.assertIn("补充办案机关", joined)
             self.assertIn("法定代表人", joined)
 
             single = g.generate_documents(civil_params(

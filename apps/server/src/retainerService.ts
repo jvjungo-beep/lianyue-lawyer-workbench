@@ -300,7 +300,13 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   if (request.caseType === 'legal_counsel' && (!counselStartDate || !counselEndDate || !counselTerm || counselTerm.includes('______') || ['待填', '待补充', '待核实'].includes(counselTerm))) {
     throw new RetainerInputError('常年法律顾问必须明确填写顾问服务起止日期与真实顾问期限，系统不默认壹年');
   }
-  const fee = resolveRetainerFee(request);
+  const letterOnly = request.caseType === 'civil' && request.documentKinds?.length &&
+    request.documentKinds.every((kind) => kind === 'law_firm_letter');
+  const hasFee = [request.feeDesc, request.feeAmount, request.upfrontFee, request.riskRate].some(optionalText);
+  const court = optionalText(request.court ?? row.profile.court).replace(/[：:]+$/, '').trim();
+  const withoutFee = letterOnly && !hasFee;
+  if (withoutFee) requiredText(court, '办案机关');
+  const fee = withoutFee ? undefined : resolveRetainerFee(request);
 
   // 归档位置必须按 realpath 判定，不能让用户选择的案内 symlink 跳到案外后仍登记假 relPath。
   const caseRootReal = fs.realpathSync(row.rootPath);
@@ -334,21 +340,21 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   let values: string[];
   if (request.caseType === 'legal_counsel') {
     args.push(`--counsel-start-date=${counselStartDate}`, `--counsel-end-date=${counselEndDate}`, `--counsel-term=${counselTerm}`);
-    values = [plaintiff, fee.feeDesc];
+    values = [plaintiff, fee!.feeDesc];
   } else if (request.caseType === 'criminal') {
     args.push(
       `--client-id-no=${optionalText(request.clientIdNo)}`,
       `--client-phone=${optionalText(request.clientPhone)}`,
       `--client-relationship=${optionalText(request.clientRelationship)}`
     );
-    values = [plaintiff, defendant, crime, fee.feeDesc, stage, optionalText(request.detention)];
+    values = [plaintiff, defendant, crime, fee!.feeDesc, stage, optionalText(request.detention)];
   } else {
     args.push(`--party-type=${partyType}`, `--fee-type=${request.feeType || 'fixed'}`);
-    if (request.feeType === 'semi-risk') {
+    if (request.feeType === 'semi-risk' && fee) {
       args.push(`--upfront-fee=${fee.upfrontFee}`, `--risk-rate=${fee.riskRate}`);
     }
     values = [
-      plaintiff, defendant, cause, fee.feeDesc, stage, optionalText(request.court),
+      plaintiff, defendant, cause, fee?.feeDesc ?? '', stage, court,
       optionalText(request.legalRep), optionalText(request.legalRepPosition)
     ];
   }

@@ -301,3 +301,19 @@ test('按种类生成单份 Word，保留正文字符与日期，返回下载入
   );
   assert.equal(listDocuments(created.profile.caseId).length, 1);
 });
+
+test('案件资料的办案机关用于单份所函，费用可省略', async () => {
+  const created = createNewCase({ caseName: '仿真所函案', court: '仿真区人民法院' });
+  const base = civilRequest(created.profile.caseId);
+  const result = await generateRetainerDocuments({
+    ...base, court: undefined, feeDesc: '', feeAmount: undefined, documentKinds: ['law_firm_letter']
+  });
+  assert.deepEqual(result.files.map(({ kind }) => kind), ['law_firm_letter']);
+  const { value } = await mammoth.extractRawText({ path: path.join(created.rootPath, result.files[0].relPath) });
+  assert.match(value, /仿真区人民法院：/);
+  assert.match(value, /贵院受理/);
+  assert.deepEqual(result.pendingItems, []);
+  await assert.rejects(() => generateRetainerDocuments({
+    ...base, court: '', feeDesc: '', feeAmount: undefined, documentKinds: ['law_firm_letter']
+  }), /办案机关/);
+});

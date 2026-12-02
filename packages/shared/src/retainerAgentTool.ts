@@ -24,7 +24,7 @@ export const RETAINER_AGENT_TOOL_PARAMETERS = {
     feeAmount: { type: 'string', description: '固定金额，元' },
     upfrontFee: { type: 'string', description: '民事半风险前期金额，元' },
     riskRate: { type: 'string', description: '民事半风险后期比例，例如 5%' },
-    court: { type: 'string', description: '法院名称，用于民事所函' },
+    court: { type: 'string', description: '办案机关全称，用于民事所函抬头；省略时使用案件资料已登记的机关' },
     legalRep: { type: 'string', description: '民事组织法定代表人姓名' },
     legalRepPosition: { type: 'string', description: '民事组织法定代表人职务' },
     detention: { type: 'string', description: '刑事监管场所，用于会见信' },

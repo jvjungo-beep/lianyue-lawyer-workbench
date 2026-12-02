@@ -28,8 +28,9 @@ export const CaseInfoPanel: React.FC<{
   /** 人工确认「这不是案件」：移出平台登记，物理文件夹零改动 */
   onDismissCase: () => Promise<void>;
   onOpenFiling: () => void;
+  onGenerateLetter: (authority: string) => void;
   embedded?: boolean;
-}> = ({ profile, rootPath, documentCount, onProfileUpdated, onStatusChange, onDismissCase, onOpenFiling, embedded = false }) => {
+}> = ({ profile, rootPath, documentCount, onProfileUpdated, onStatusChange, onDismissCase, onOpenFiling, onGenerateLetter, embedded = false }) => {
   const [items, setItems] = useState<DeadlineRecord[]>([]);
   const [copied, setCopied] = useState('');
   const [error, setError] = useState(false);
@@ -279,7 +280,11 @@ export const CaseInfoPanel: React.FC<{
           <div className="mt-3 grid grid-cols-1 gap-4 border-t border-slate-100 pt-5 text-xs sm:grid-cols-2">
             <label className="sm:col-span-2"><span className="text-slate-500">案件真实名称</span><input aria-label="案件真实名称" className={INPUT_CLASS} {...textProps('caseName')} /></label>
             <label><span className="text-slate-500">案号</span><input aria-label="案号" className={INPUT_CLASS} {...textProps('caseNumber')} placeholder="未填写" /></label>
-            <label><span className="text-slate-500">办理机关</span><input aria-label="办理机关" className={INPUT_CLASS} {...textProps('court')} placeholder="未填写" /></label>
+            <div>
+              <label><span className="text-slate-500">办案机关</span><input aria-label="办案机关" className={INPUT_CLASS} {...textProps('court')} placeholder="填写法院或其他办案机关全称" /></label>
+              {(!profile.businessCategory || profile.businessCategory === 'civil') &&
+                <button type="button" onClick={() => onGenerateLetter(draft.court.trim())} className="mt-2 text-xs font-medium text-[#a61e3c] underline underline-offset-2">生成律师事务所函</button>}
+            </div>
             <label><span className="text-slate-500">结案时间</span><input aria-label="结案时间" type="date" className={INPUT_CLASS} value={draft.closedDate} onChange={(event) => updateField('closedDate', event.target.value, true)} /></label>
             <label><span className="text-slate-500">案由</span><input aria-label="案由" className={INPUT_CLASS} {...textProps('causeOfAction')} placeholder="未填写" /></label>
             <label><span className="text-slate-500">阶段</span><input aria-label="阶段" className={INPUT_CLASS} {...textProps('stage')} /></label>

@@ -611,6 +611,16 @@ def _build_replacements(params: dict) -> dict:
     case_description = f"{defendant} {cause_without_dispute}"
     stages = _normalize_stages(params["stage"])
     first_stage = (stages[0] if stages else "______") + "阶段"
+    authority = str(params.get("court") or "").strip()
+    # 使用 Word 字符下划线，留白用不换行空格，避免与文字下划线叠加。
+    if _is_placeholder(authority):
+        heading, authority_reference = "\u00a0" * 12, "贵机关办理的"
+    else:
+        heading = authority.rstrip("：:").rstrip()
+        authority_reference = (
+            "贵院受理的" if heading.endswith("法院") else
+            "贵委受理的" if heading.endswith("仲裁委员会") else "贵机关办理的"
+        )
     return {
         **attorney_replacements,
         "{{PLAINTIFF}}": plaintiff,
@@ -619,12 +629,13 @@ def _build_replacements(params: dict) -> dict:
         "{{STAGE}}": params["stage"],
         "{{YEAR}}": CURRENT_YEAR,
         "{{LETTER_DATE}}": f"{datetime.now().year}年{datetime.now().month}月{datetime.now().day}日",
-        "{{COURT}}": params.get("court") or "______人民法院",
+        "{{COURT}}": heading,
+        "{{AUTHORITY_REFERENCE}}": authority_reference,
         "{{LEGAL_REP}}": params.get("legal_rep") or "______",
         "{{LEGAL_REP_POSITION}}": params.get("legal_rep_position") or "______",
-        "{{UPFRONT_FEE}}": fee["upfront"],
-        "{{UPFRONT_FEE_SHORT}}": fee["upfront_short"].lstrip("¥￥"),
-        "{{RISK_RATE}}": fee["risk_rate"],
+        "{{UPFRONT_FEE}}": fee.get("upfront", ""),
+        "{{UPFRONT_FEE_SHORT}}": fee.get("upfront_short", "").lstrip("¥￥"),
+        "{{RISK_RATE}}": fee.get("risk_rate", ""),
         "{{DEFENDANT_CAUSE}}": case_description,
         "{{CASE_FULL}}": f"{plaintiff}与{case_description}",
         "{{CASE_LABEL}}": _case_label(plaintiff, defendant, cause),
@@ -762,7 +773,7 @@ def _verify_output(files: dict, params: dict, expected_names=None) -> list:
     return errors
 
 
-def _validate_params(params: dict):
+def _validate_params(params: dict, *, letter_only=False):
     case_type = params.get("case_type", "civil")
     if _is_placeholder(params.get("plaintiff")):
         raise ValidationError("委托方必须填写真实名称")
@@ -794,7 +805,11 @@ def _validate_params(params: dict):
         if "______" in params["fee_info"].get("upfront", ""):
             raise ValidationError("年度顾问费金额未通过校验")
         return
-    required = ["plaintiff", "stage", "fee_info", "party_type", "fee_type"]
+    if letter_only and not params.get("fee_info") and _is_placeholder(str(params.get("court") or "").strip().rstrip("：:")):
+        raise ValidationError("生成所函请填写办案机关全称")
+    required = ["plaintiff", "stage", "party_type", "fee_type"]
+    if not letter_only:
+        required.append("fee_info")
     required += ["defendant", "crime"] if case_type == "criminal" else ["defendant", "cause"]
     missing = [key for key in required if not params.get(key)]
     if missing:
@@ -890,7 +905,7 @@ def _pending_items(params: dict, kinds) -> list:
             items.append("补充委托人与在押人员关系后再签署刑事授权委托书")
     elif params["case_type"] == "civil":
         if "law_firm_letter" in kinds and _is_placeholder(params.get("court")):
-            items.append("补充管辖法院后再出具律师事务所函正式签署版")
+            items.append("补充办案机关后再出具律师事务所函正式签署版")
         if "legal_rep_certificate" in kinds:
             if _is_placeholder(params.get("legal_rep")):
                 items.append("补充法定代表人姓名后再签署法定代表人身份证明")
@@ -1158,7 +1173,8 @@ def generate_documents(params: dict, create_case: bool = False, overwrite: bool 
     working = dict(params)
     output_dir = None
     try:
-        _validate_params(working)
+        letter_only = working.get("case_type") == "civil" and document_kinds and set(document_kinds) == {"law_firm_letter"}
+        _validate_params(working, letter_only=bool(letter_only))
         profile = _profile_for(working["case_type"], working["party_type"], working["fee_type"])
         templates = ensure_templates(profile)
         if document_kinds is not None:
@@ -1370,8 +1386,9 @@ def _run_prepared_generation(params: dict, create_case: bool, options) -> dict:
             print(f"案件类型：{'刑事辩护' if case_type == 'criminal' else '民商事诉讼'}")
             print(f"主体类型：{'组织' if party_type == 'organization' else '个人'}")
             print(f"收费方式：{'半风险' if fee_type == 'semi_risk' else '固定'}")
-            print(f"前期金额：{fee_info['upfront']}")
-        if case_type != "legal_counsel" and fee_type == "semi_risk":
+            if fee_info:
+                print(f"前期金额：{fee_info['upfront']}")
+        if case_type != "legal_counsel" and fee_info and fee_type == "semi_risk":
             print(f"风险比例：{fee_info['risk_rate']}")
 
     result = generate_documents(
@@ -1465,7 +1482,10 @@ def _run_with_options(options) -> dict:
         party_type = choose_party_type(plaintiff, options.party_type)
         fee_type = (options.fee_type or detect_fee_type(fee_desc)).replace("semi-risk", "semi_risk")
 
-    fee_info = parse_fee(fee_desc, fee_type, options.upfront_fee, options.risk_rate)
+    letter_only = case_type == "civil" and set(options.document_kind or ()) == {"law_firm_letter"}
+    fee_info = {} if letter_only and not any((fee_desc, options.upfront_fee, options.risk_rate)) else parse_fee(
+        fee_desc, fee_type, options.upfront_fee, options.risk_rate
+    )
     params = {
         "case_type": case_type,
         "fee_desc": fee_desc,
