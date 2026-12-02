@@ -16,7 +16,7 @@ process.env.CASE_STORAGE_ROOT = storageRoot;
 const { registerExistingCaseFolder, closeAllCaseWatchers } = await import('../caseManager.js');
 const { listCases, getCaseRow } = await import('../db.js');
 const { runtimeConfig } = await import('../config.js');
-const { scanLocalCasesWithAi } = await import('../localCaseScanner.js');
+const { scanLocalCasesWithAi, isContractReviewMatter } = await import('../localCaseScanner.js');
 
 after(async () => {
   await closeAllCaseWatchers();
@@ -165,6 +165,80 @@ test('AI 递归识别多层目录、独立子项目、四大业务类别，并�
   assert.equal(subCivil.isIndependentSubproject, true);
   assert.equal(subCivil.parentProject, '星辰科技集团');
   assert.equal(subCivil.fileCount, 2);
+});
+
+test('合同审查/审核/审阅与协议审查一律归入常年顾问，不得计入非诉专项', async () => {
+  const caseDir = path.join(scanTargetRoot, 'scenario-contract-review', '岩羊工贸采购及销售合同审查');
+  fs.mkdirSync(caseDir, { recursive: true });
+  fs.writeFileSync(path.join(caseDir, '合同审核意见.txt'), '合同审核意见正文', 'utf-8');
+
+  const summary = await scanLocalCasesWithAi({
+    rootPath: caseDir,
+    modelLabelOverride: 'Qwen 测试模拟器',
+    classifierOverride: async ({ snapshots }) =>
+      snapshots.map((s) => ({
+        relPath: s.relPath,
+        decision: 'case' as const,
+        category: 'non_litigation' as const,
+        caseName: '岩羊工贸采购及销售合同审查',
+        confidence: 0.93,
+        reason: '含采购订单、销售合同及复函，属合同审查非诉专项'
+      }))
+  });
+
+  assert.equal(summary.counts.total, 1);
+  assert.equal(summary.counts.retainer, 1);
+  assert.equal(summary.counts.non_litigation, 0);
+  assert.equal(summary.cases[0].category, 'retainer');
+  assert.match(summary.cases[0].reason, /归类规则：合同审查不计入非诉专项/);
+});
+
+test('合同审查归类规则识别常见表述，且不误伤合同起草与尽调专项', () => {
+  for (const text of [
+    '岩羊工贸采购及销售合同审查',
+    '杨雄鹏框架性销售服务合同审核',
+    '安徽康富公司合同审阅及归档专项',
+    '赵磊合伙人投资合作协议审查',
+    '图样公司话费充值渠道协议审核',
+    '骏山生物合同修订（20210410）',
+    '合同修改意见',
+    '审查合同',
+    '审合同'
+  ]) {
+    assert.equal(isContractReviewMatter([text]), true, text);
+  }
+  for (const text of [
+    '分享投资保密协议及样本保真机合同起草',
+    '广东经纬中和抗体软件开发服务合同起草',
+    'B轮融资并购尽调专项',
+    '港丰集团合同风控培训专项',
+    '凤天大厦装修改造工程合同专项'
+  ]) {
+    assert.equal(isContractReviewMatter([text]), false, text);
+  }
+});
+
+test('尽调目录内出现合同审查文件时，仅按案件名/目录名判定，不改判尽调专项', async () => {
+  const caseDir = path.join(scanTargetRoot, 'scenario-dd-contract-file', 'B轮融资并购尽调专项');
+  fs.mkdirSync(caseDir, { recursive: true });
+  fs.writeFileSync(path.join(caseDir, '合同审查清单.txt'), '尽调清单中的合同审查项', 'utf-8');
+
+  const summary = await scanLocalCasesWithAi({
+    rootPath: caseDir,
+    modelLabelOverride: 'Qwen 测试模拟器',
+    classifierOverride: async ({ snapshots }) =>
+      snapshots.map((s) => ({
+        relPath: s.relPath,
+        decision: 'case' as const,
+        category: 'non_litigation' as const,
+        caseName: 'B轮融资并购尽调专项',
+        confidence: 0.93,
+        reason: '投融资法律尽职调查非诉专项'
+      }))
+  });
+
+  assert.equal(summary.cases[0].category, 'non_litigation');
+  assert.equal(summary.counts.non_litigation, 1);
 });
 
 test('命名模糊目录触发 inspect 只读抽样文件后再由 AI 精准分类', async () => {

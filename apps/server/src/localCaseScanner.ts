@@ -428,8 +428,14 @@ function buildClassifierSystemPrompt(allowInspect: boolean): string {
 【四大业务分类枚举（category 字段严格限定为以下 4 选 1）】
 - "civil"（民事案件）：民商事诉讼、仲裁、强制执行、劳动仲裁、家事继承、建工/买卖/借款合同、知识产权民事、公司股权纠纷、破产债权申报等诉讼或仲裁案件。
 - "criminal"（刑事案件）：刑事辩护、刑事控告、取保候审、批捕/审查起诉、刑事申诉、涉及具体罪名（诈骗、职务侵占、非吸、走私、帮信等）的刑事案件。
-- "retainer"（常年顾问案件）：常年法律顾问、年度/月度法顾服务、常年客户日常咨询与合同审核归档总包。
-- "non_litigation"（专项非诉讼法律服务案件）：尽职调查、投融资、并购重组、股权激励、常顾之外的单项合规专项、IPO/发债、破产管理人/清算专项、单项法律意见书等非诉讼专项。
+- "retainer"（常年顾问案件）：常年法律顾问、年度/月度法顾服务、常年客户日常咨询与合同审核归档总包；合同审查、合同审核、合同审阅、合同修订/修改、协议审查/审核/审阅（包括单独立项、名称中带"专项"的合同审查项目）一律归入本类。
+- "non_litigation"（专项非诉讼法律服务案件）：尽职调查、投融资、并购重组、股权激励、常顾之外的单项合规专项、IPO/发债、破产管理人/清算专项、单项法律意见书等非诉讼专项；**不含任何合同审查/审核/审阅/修订事项**。
+
+【合同审查归类硬性规则（优先于其他分类描述）】
+1. 只要目录被判定为独立案件/独立法律服务项目，且其事项本质是合同审查、合同审核、合同审阅、合同修订/修改或协议审查（包括单份合同、批量合同、框架协议、合同修改意见，以及名称中带"专项"的合同审查），category 必须填 "retainer"，严禁填 "non_litigation"。
+2. 合同审查只是外层案件/项目的组成部分（例如诉讼案件里的合同审查意见、常年顾问项目里的日常合同审核归档），仍按外层案件/项目整体判定，不得拆成新的独立案件。
+3. 只有当材料明确显示合同争议已进入诉讼、仲裁或执行程序时，才按争议程序归入 "civil"。
+4. "non_litigation" 仅用于真正的专项非诉项目：尽职调查、投融资、并购重组、股权激励、IPO/发债、破产管理人/清算、单项法律意见书、合规专项等。
 
 【decision 枚举】
 - "case": 该目录本身就是一个独立案件 / 独立法律服务项目。
@@ -566,6 +572,25 @@ function normalizeCategory(cat: unknown): CaseBusinessCategory {
   return 'civil';
 }
 
+/**
+ * 律师业务分类硬规则：合同审查/合同审核/合同审阅/协议审查属于日常法律顾问服务，
+ * 即使模型误判为专项非诉，也必须归入常年顾问，不得计入非诉专项。
+ */
+const CONTRACT_REVIEW_TEXT_PATTERN =
+  /(?:合同|协议)[^，,。；;、\s]{0,8}(?:审查|审核|审阅|修订)|(?:审查|审核|审阅|修订)[^，,。；;、\s]{0,8}(?:合同|协议)|(?:合同|协议)修改|审合同/;
+
+export function isContractReviewMatter(texts: readonly string[]): boolean {
+  return CONTRACT_REVIEW_TEXT_PATTERN.test(texts.filter(Boolean).join('\n'));
+}
+
+export function applyBusinessCategoryRules(
+  category: CaseBusinessCategory,
+  texts: readonly string[]
+): CaseBusinessCategory {
+  if (category === 'non_litigation' && isContractReviewMatter(texts)) return 'retainer';
+  return category;
+}
+
 function buildCounts(cases: ScannedCaseItem[]): LocalScanCounts {
   const counts: LocalScanCounts = {
     total: cases.length,
@@ -586,7 +611,6 @@ function toScannedCaseItem(
   registeredByPath: Map<string, string>
 ): ScannedCaseItem {
   const normalizedAbs = path.resolve(snap.absPath);
-  const category = normalizeCategory(decision.category);
   const sampleFiles = [...snap.directFiles];
   if (sampleFiles.length < 4) {
     for (const np of snap.nestedPreview) {
@@ -596,6 +620,13 @@ function toScannedCaseItem(
       }
     }
   }
+  const caseName = (decision.caseName || '').trim() || snap.name;
+  const rawCategory = normalizeCategory(decision.category);
+  const category = applyBusinessCategoryRules(rawCategory, [caseName, snap.name]);
+  const baseReason = (decision.reason || '').trim() || 'AI 基于目录结构与文档特征识别';
+  const reason = category === rawCategory
+    ? baseReason
+    : `${baseReason}（归类规则：合同审查不计入非诉专项，已归入常年顾问）`;
   const parentProject =
     (decision.parentProject || '').trim() || (snap.depth >= 2 && snap.parentRelPath ? snap.parentRelPath : '');
   const isIndependentSubproject =
@@ -608,14 +639,14 @@ function toScannedCaseItem(
     absPath: normalizedAbs,
     // 根目录候选的相对路径是 "."，展示时换成文件夹名，避免列表里出现孤立的小圆点
     relPath: snap.relPath === '.' ? snap.name : snap.relPath,
-    caseName: (decision.caseName || '').trim() || snap.name,
+    caseName,
     category,
     parentProject: parentProject || undefined,
     isIndependentSubproject,
     caseNumber: (decision.caseNumber || '').trim() || undefined,
     court: (decision.court || '').trim() || undefined,
     confidence: typeof decision.confidence === 'number' ? Math.max(0, Math.min(1, decision.confidence)) : 0.85,
-    reason: (decision.reason || '').trim() || 'AI 基于目录结构与文档特征识别',
+    reason,
     fileCount: snap.approxFileCount,
     subdirCount: snap.directSubdirs.length,
     sampleFiles: sampleFiles.slice(0, 6),
