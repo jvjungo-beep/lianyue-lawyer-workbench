@@ -8,6 +8,7 @@ import type { CaseProfile } from '@litigation/shared';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-cnindex-'));
 process.env.CASE_STORAGE_ROOT = root;
 process.env.DEEPSEEK_API_KEY = '';
+process.env.LAW_FIRM_QWEN_API_KEY = '';
 
 const {
   caseNamePartyTokens,
