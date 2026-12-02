@@ -298,6 +298,10 @@ export const api = {
     req<KinglexFilingProgress>('/api/kinglex/filing/begin', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
     }),
+  kinglexExecuteFiling: (payload: { caseId: string; step: Exclude<KinglexFilingStep, 'verify'>; fingerprint: string; runId: string }) =>
+    req<KinglexFilingProgress>('/api/kinglex/filing/execute', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+    }),
   kinglexReconcileAbsent: (caseId: string, evidence: string) =>
     req<KinglexFilingProgress>('/api/kinglex/filing/reconcile-absent', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ caseId, evidence })

@@ -242,7 +242,7 @@ export async function closeSession(): Promise<void> {
   session.context = null; session.page = null; session.connectedBrowser = null; session.currentEmpId = '';
 }
 
-async function serialized<T>(action: (page: Page) => Promise<T>): Promise<T> {
+export async function serialized<T>(action: (page: Page) => Promise<T>): Promise<T> {
   const result = session.operation.then(async () => {
     session.dialogMessage = '';
     const opened = await openSession();

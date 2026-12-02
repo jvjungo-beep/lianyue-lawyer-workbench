@@ -23,6 +23,7 @@ import { runtimeConfig } from './config.js';
 import { DEFAULT_FILING_APPROVER, filingFeeText } from '@litigation/shared';
 import { getCaseRow } from './db.js';
 import { listLawyers } from './lawyerService.js';
+import { executeOfficialFilingApi } from './kinglexApiWorkflow.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CHANNEL_SCRIPT = path.join(__dirname, '..', 'vendor', 'kinglex', 'application_channel.py');
@@ -508,6 +509,35 @@ export async function reconcileAbsent(caseId: string, evidence: string): Promise
     const fingerprint = await currentFingerprint(runDir);
     await runChecked(['reconcile-absent', runDir, '--source', 'product_ui', '--evidence', evidence.trim().slice(0, 500), '--fingerprint', fingerprint], '未执行回查');
     return (await latestFiling(caseId))!;
+  });
+}
+
+/** 工作台一次调用：begin → 官方同源 API 线上动作 → 自动 record；失败保留未决状态。 */
+export async function executeFilingStep(
+  caseId: string,
+  step: Exclude<KinglexFilingStep, 'verify'>,
+  identity: FilingRunIdentity
+): Promise<KinglexFilingSnapshot> {
+  const current = await latestFiling(caseId);
+  assertObservedIdentity(current, identity);
+  if (current.status !== 'authorized' || current.inFlight || current.nextStep !== step) {
+    throw new Error('当前进度不允许自动执行该线上动作；请先核对准备单或回查未决步骤');
+  }
+  if (step === 'submit_case' && (!current.finalFormChecked || current.route?.status !== 'confirmed')) {
+    throw new Error('申请立案前必须完成真实最终表单与审批链回读确认');
+  }
+  const marker = String(current.draft?.testNote || current.preparation?.notes || '').trim();
+  if (!marker) throw new Error('准备单缺少本次测试或办理标记，无法独立回查回执');
+  const projectId = current.ids.project || '';
+  await beginStep(caseId, step, identity);
+  const outcome = await executeOfficialFilingApi({ caseId, step, marker, projectId });
+  if (!outcome.ok || !outcome.id) {
+    throw new Error('线上动作未取得回执，已保留未决状态；请先独立回查，不要重复提交');
+  }
+  return recordStep({
+    caseId, step, id: outcome.id, status: outcome.status,
+    relatedId: step === 'save_case' ? outcome.id : projectId,
+    evidence: outcome.evidence, fingerprint: identity.fingerprint, runId: identity.runId
   });
 }
 

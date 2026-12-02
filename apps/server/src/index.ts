@@ -130,6 +130,7 @@ import { generateRetainerDocuments } from './retainerService.js';
 import {
   approveFiling,
   beginStep,
+  executeFilingStep,
   confirmFinalForm,
   latestFiling,
   prepareFiling,
@@ -407,8 +408,13 @@ export async function createApp() {
     return reply.code(400).send({ error: '审批链不能手工提交；请通过 open-form 在真实申请页唯选默认审批人并回读完整审批链' });
   });
   app.post<{ Body: { caseId?: string; step?: KinglexFilingStep; fingerprint?: string; runId?: string } }>('/api/kinglex/filing/begin', async (req) => {
-    if (!req.body?.caseId || !req.body.step || !req.body.fingerprint || !req.body.runId) throw new Error('缺少案件、步骤或刚观察的 fingerprint/runId');
+    if (!req.body?.caseId || !req.body?.step || !req.body?.fingerprint || !req.body?.runId) throw new Error('缺少案件、步骤或刚观察的 fingerprint/runId');
     return beginStep(req.body.caseId, req.body.step, { fingerprint: req.body.fingerprint, runId: req.body.runId });
+  });
+  app.post<{ Body: { caseId?: string; step?: KinglexFilingStep; fingerprint?: string; runId?: string } }>('/api/kinglex/filing/execute', async (req) => {
+    if (!req.body?.caseId || !req.body?.step || !req.body?.fingerprint || !req.body?.runId) throw new Error('缺少案件、步骤或刚观察的 fingerprint/runId');
+    if (req.body.step === 'verify') throw new Error('独立回查不需要自动写入');
+    return executeFilingStep(req.body.caseId, req.body.step, { fingerprint: req.body.fingerprint, runId: req.body.runId });
   });
   app.post<{ Body: { caseId?: string; evidence?: string } }>('/api/kinglex/filing/reconcile-absent', async (req) => {
     if (!req.body?.caseId) throw new Error('缺少 caseId');

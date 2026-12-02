@@ -47,6 +47,8 @@ test('金助理敏感接口要求工作台标识和本机来源，捕获接口�
     assert.equal(capture.statusCode, 404);
     const local = await app.inject({ method: 'POST', url: '/api/kinglex/filing/prepare', headers: { 'x-litigation-workbench': '1', origin: 'http://127.0.0.1:5173', host: '127.0.0.1:5173' }, payload: { caseId: 'case_12345678' } });
     assert.notEqual(local.statusCode, 403, '通过来源校验的请求才能进入业务参数验证');
+    const autoExecute = await app.inject({ method: 'POST', url: '/api/kinglex/filing/execute', headers: { 'x-litigation-workbench': '1', origin: 'http://127.0.0.1:5173', host: '127.0.0.1:5173' }, payload: { caseId: 'case_12345678', step: 'verify', fingerprint: 'x', runId: 'y' } });
+    assert.notEqual(autoExecute.statusCode, 200, '独立回查不能走自动写入通道');
   } finally { await app.close(); }
 });
 
