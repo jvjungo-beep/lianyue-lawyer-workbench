@@ -5,10 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CaseDocument, RetainerGenerateRequest, RetainerGenerateResult, RetainerGeneratedFile } from '@litigation/shared';
-import { INBOX_FOLDER_PATH, parseMoneyToCents, resolveFilingFee } from '@litigation/shared';
+import { INBOX_FOLDER_PATH, RETAINER_DOCUMENT_KINDS, parseMoneyToCents, resolveFilingFee } from '@litigation/shared';
 import { deleteDocumentRow, getCaseRow, upsertDocument } from './db.js';
 import { caseEvents } from './caseManager.js';
-import { resolveLawyersByIds } from './lawyerService.js';
+import { listLawyers, resolveLawyersByIds } from './lawyerService.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GENERATE_SCRIPT = path.join(__dirname, '..', 'vendor', 'litigation-retainer-generator', 'generate.py');
@@ -37,6 +37,7 @@ interface GenerateJsonResult {
   manifest?: Record<string, { kind: string; role: string; path: string }>;
   pending_items?: string[];
   errors?: string[];
+  error_kind?: 'input' | 'system';
 }
 
 type ResolvedRetainerFee = ReturnType<typeof resolveFilingFee>;
@@ -44,7 +45,7 @@ type ResolvedRetainerFee = ReturnType<typeof resolveFilingFee>;
 function runGenerate(args: string[], cwd: string, timeoutMs = 180000): Promise<GenerateJsonResult> {
   return new Promise((resolve, reject) => {
     const resultFile = path.join(cwd, 'result.json');
-    const child = spawn('python3', [GENERATE_SCRIPT, ...args, '--quiet', '--result-file', resultFile], {
+    const child = spawn('python3', [GENERATE_SCRIPT, '--quiet', '--result-file', resultFile, ...args], {
       cwd,
       env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
     });
@@ -184,6 +185,7 @@ function registerGeneratedDocs(
       const meta = result.manifest?.[fileName];
       // 选择案件根目录时 targetRelDir===''，仍是案内文件，relPath 应仅为文件名。
       const relPath = targetInsideCase ? (targetRelDir ? `${targetRelDir}/${finalName}` : finalName) : '';
+      let downloadUrl: string | undefined;
       if (targetInsideCase) {
         const doc: CaseDocument = {
           id: `doc_${crypto.randomUUID().slice(0, 8)}`,
@@ -210,8 +212,9 @@ function registerGeneratedDocs(
         newDocIds.push(doc.id);
         upsertDocument(doc);
         newDocs.push(doc);
+        downloadUrl = `/api/documents/${encodeURIComponent(doc.id)}/raw?download=1`;
       }
-      registered.push({ fileName: finalName, kind: meta?.kind || 'other', role: meta?.role || '委托手续', relPath });
+      registered.push({ fileName: finalName, kind: meta?.kind || 'other', role: meta?.role || '委托手续', relPath, downloadUrl });
     }
     for (const doc of newDocs) caseEvents.emit('case_update', { caseId, type: 'doc_moved', docId: doc.id });
     return registered;
@@ -235,16 +238,21 @@ function registerGeneratedDocs(
   }
 }
 
-function sanitizeSegment(value: string, fallback: string): string {
-  const clean = value.replace(/[\r\n\\/:*?"<>|]/g, ' ').trim();
-  return clean || fallback;
-}
-
 export async function generateRetainerDocuments(request: RetainerGenerationRequest): Promise<RetainerGenerateResult> {
   const row = getCaseRow(request.caseId);
   if (!row) throw new RetainerInputError('案件不存在');
   if (!fs.existsSync(GENERATE_SCRIPT)) throw new Error('委托手续生成器缺失（vendor/litigation-retainer-generator）');
   if (!['civil', 'criminal', 'legal_counsel'].includes(request.caseType)) throw new RetainerInputError('案件类型不受支持');
+  if (request.documentKinds !== undefined && (
+    !Array.isArray(request.documentKinds) || !request.documentKinds.length ||
+    request.documentKinds.some((kind) => !RETAINER_DOCUMENT_KINDS.includes(kind))
+  )) throw new RetainerInputError('请指定当前分支支持的文书种类');
+  if (request.targetDir !== undefined && typeof request.targetDir !== 'string') {
+    throw new RetainerInputError('保存位置必须是目录路径');
+  }
+  if (!Array.isArray(request.lawyerIds) || request.lawyerIds.some((id) => typeof id !== 'string')) {
+    throw new RetainerInputError('请明确勾选 1 至 2 名律师');
+  }
   let lawyers: ReturnType<typeof resolveLawyersByIds>;
   try {
     lawyers = resolveLawyersByIds(request.lawyerIds || []);
@@ -255,7 +263,7 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   for (const lawyer of lawyers) if (!lawyer.name.trim()) throw new RetainerInputError('名册律师姓名不能为空');
 
   const plaintiff = requiredText(request.plaintiff, '委托方');
-  const stage = requiredText(request.stage, '代理阶段');
+  const stage = request.caseType === 'legal_counsel' ? '' : requiredText(request.stage, '代理阶段');
   let partyType: 'individual' | 'organization' | undefined;
   let defendant = '';
   let crime = '';
@@ -272,13 +280,17 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   } else if (request.caseType === 'criminal') {
     defendant = requiredText(request.defendant, '犯罪嫌疑人/被告人');
     // 防止把委托人默认照搬成被告人造假；本人委托是真实常见场景，凭明确的“本人”关系放行。
-    if (defendant === plaintiff && optionalText(request.clientRelationship) !== '本人') {
+    const relationship = optionalText(request.clientRelationship);
+    if (relationship === '本人' && defendant !== plaintiff) {
+      throw new RetainerInputError('本人委托要求委托人与犯罪嫌疑人/被告人为同一人');
+    }
+    if (defendant === plaintiff && relationship !== '本人') {
       throw new RetainerInputError('刑事犯罪嫌疑人/被告人不能默认等同于委托人，请依据事实分别填写；如确为本人委托，请将「与被告人关系」明确填写为“本人”');
     }
     crime = requiredText(request.crime, '涉嫌罪名');
     const crimeWithoutSuffix = crime.endsWith('罪') ? crime.slice(0, -1) : crime;
     if (!crimeWithoutSuffix || ['案件', '罪名', '涉嫌罪名', '刑事', '刑事案件', '涉嫌'].includes(crimeWithoutSuffix)) {
-      throw new Error('涉嫌罪名必须填写具体真实罪名，不能生成“案件罪”等虚假事实');
+      throw new RetainerInputError('涉嫌罪名必须填写具体真实罪名，不能生成“案件罪”等虚假事实');
     }
   }
 
@@ -312,62 +324,44 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   const targetInsideCase = realInside;
   const targetRelDir = targetInsideCase ? rel.split(path.sep).join('/') : '';
 
-  const args: string[] = ['--case-type', request.caseType];
-  if (request.caseType === 'civil') {
-    args.push('--party-type', partyType!, '--fee-type', request.feeType === 'semi-risk' ? 'semi-risk' : 'fixed');
-    if (request.feeType === 'semi-risk') {
-      args.push('--upfront-fee', fee.upfrontFee, '--risk-rate', fee.riskRate);
-    }
-  }
-  if (lawyers[0]) {
-    args.push('--lawyer-1-name', sanitizeSegment(lawyers[0].name, '律师1'), '--lawyer-1-phone', lawyers[0].phone);
-    args.push('--lawyer-1-title', lawyers[0].title);
-  }
-  if (lawyers[1]) {
-    args.push('--lawyer-2-name', sanitizeSegment(lawyers[1].name, '律师2'), '--lawyer-2-phone', lawyers[1].phone);
-    args.push('--lawyer-2-title', lawyers[1].title);
-  }
+  const args = [`--case-type=${request.caseType}`];
+  for (const kind of new Set(request.documentKinds)) args.push(`--document-kind=${kind}`);
+  lawyers.forEach((lawyer, index) => {
+    const flag = `--lawyer-${index + 1}`;
+    args.push(`${flag}-name=${lawyer.name.trim()}`, `${flag}-phone=${lawyer.phone}`, `${flag}-title=${lawyer.title}`);
+  });
+  // 下列字段写入正文；路径清理由生成器单独对输出目录名处理。
+  let values: string[];
   if (request.caseType === 'legal_counsel') {
-    args.push('--counsel-start-date', sanitizeSegment(counselStartDate, ''));
-    args.push('--counsel-end-date', sanitizeSegment(counselEndDate, ''));
-    args.push('--counsel-term', sanitizeSegment(counselTerm, ''));
-    args.push(sanitizeSegment(plaintiff, '委托方'), fee.feeDesc);
+    args.push(`--counsel-start-date=${counselStartDate}`, `--counsel-end-date=${counselEndDate}`, `--counsel-term=${counselTerm}`);
+    values = [plaintiff, fee.feeDesc];
   } else if (request.caseType === 'criminal') {
-    if (request.clientIdNo) args.push('--client-id-no', sanitizeSegment(request.clientIdNo, ''));
-    if (request.clientPhone) args.push('--client-phone', sanitizeSegment(request.clientPhone, ''));
-    if (request.clientRelationship) args.push('--client-relationship', sanitizeSegment(request.clientRelationship, ''));
     args.push(
-      sanitizeSegment(plaintiff, '委托人'),
-      sanitizeSegment(defendant, ''),
-      sanitizeSegment(crime, ''),
-      fee.feeDesc,
-      sanitizeSegment(stage, ''),
-      sanitizeSegment(request.detention || '______看守所', '______看守所')
+      `--client-id-no=${optionalText(request.clientIdNo)}`,
+      `--client-phone=${optionalText(request.clientPhone)}`,
+      `--client-relationship=${optionalText(request.clientRelationship)}`
     );
+    values = [plaintiff, defendant, crime, fee.feeDesc, stage, optionalText(request.detention)];
   } else {
-    args.push(
-      sanitizeSegment(plaintiff, '委托方'),
-      sanitizeSegment(defendant, ''),
-      sanitizeSegment(cause, ''),
-      fee.feeDesc,
-      sanitizeSegment(stage, ''),
-      sanitizeSegment(request.court || '______人民法院', '______人民法院'),
-      sanitizeSegment(request.legalRep || '______', '______'),
-      sanitizeSegment(request.legalRepPosition || '______', '______')
-    );
+    args.push(`--party-type=${partyType}`, `--fee-type=${request.feeType || 'fixed'}`);
+    if (request.feeType === 'semi-risk') {
+      args.push(`--upfront-fee=${fee.upfrontFee}`, `--risk-rate=${fee.riskRate}`);
+    }
+    values = [
+      plaintiff, defendant, cause, fee.feeDesc, stage, optionalText(request.court),
+      optionalText(request.legalRep), optionalText(request.legalRepPosition)
+    ];
   }
+  if ([...args, ...values].some((arg) => arg.includes('\0'))) throw new RetainerInputError('文书字段包含无效字符');
+  args.push('--', ...values);
 
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'retainer-gen-'));
   try {
     const result = await runGenerate(args, workDir);
     if (!result.success) {
-      return {
-        success: false,
-        batchDirRelPath: '',
-        files: [],
-        pendingItems: result.pending_items || [],
-        errors: result.errors?.length ? result.errors : ['生成失败：请检查参数与模板']
-      };
+      const message = result.errors?.join('；') || '委托手续生成失败';
+      if (result.error_kind === 'input') throw new RetainerInputError(message);
+      throw new Error(message);
     }
     const files = registerGeneratedDocs(request.caseId, targetDirAbs, targetRelDir, targetInsideCase, result);
     return {
@@ -380,4 +374,28 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }
+}
+
+/** Agent 只使用当前案件、名册中精确唯一的姓名和默认案内目录。 */
+export async function generateAgentRetainerDocuments(
+  caseId: string,
+  request: Omit<RetainerGenerateRequest, 'caseId' | 'lawyerIds' | 'targetDir' | 'feeDesc' | 'stage'> & {
+    lawyerNames: string[]; feeDesc?: string; stage?: string;
+  }
+): Promise<RetainerGenerateResult> {
+  const lawyerNames = request?.lawyerNames;
+  if (!Array.isArray(lawyerNames) || lawyerNames.length < 1 || lawyerNames.length > 2 ||
+    lawyerNames.some((name) => typeof name !== 'string' || !name.trim()) ||
+    new Set(lawyerNames.map((name) => name.trim())).size !== lawyerNames.length) {
+    throw new RetainerInputError('请明确提供一至两名不同的名册律师姓名');
+  }
+  const roster = listLawyers();
+  const lawyerIds = lawyerNames.map((name) => {
+    const matches = roster.filter((lawyer) => lawyer.name === name.trim());
+    if (matches.length !== 1) throw new RetainerInputError(`名册无法唯一匹配“${name}”，请核对后重试`);
+    return matches[0].id;
+  });
+  return generateRetainerDocuments({
+    ...request, caseId, lawyerIds, targetDir: undefined, feeDesc: request.feeDesc ?? '', stage: request.stage ?? ''
+  });
 }

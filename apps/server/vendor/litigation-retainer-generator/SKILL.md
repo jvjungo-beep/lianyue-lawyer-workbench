@@ -59,7 +59,8 @@ python3 "$SKILL_DIR/generate.py" \
 - 律师：`--lawyer` 是律师1姓名兼容别名；正式字段为 `--lawyer-1-name`、`--lawyer-1-phone`、`--lawyer-1-title`、`--lawyer-2-name`、`--lawyer-2-phone`、`--lawyer-2-title`。
 - 刑事补充：`--client-id-no`、`--client-phone`、`--client-relationship`。
 - 常法：`--counsel-start-date`、`--counsel-end-date`、`--counsel-term`。
-- 调用集成：`--quiet` 抑制横幅但保留 JSON 标记，`--result-file` 同步写入完整结果。
+- 按种类交付：`--document-kind civil_authorization` 只生成个人民事授权委托书，`--document-kind meeting_letter` 只生成会见信。可重复指定多个 `--document-kind`。需要整套时省略。按种类生成会检查所选分支是否支持该种类，并只报告所选文书的待补项。
+- 调用集成：`--quiet` 抑制横幅但保留 JSON 标记，`--result-file` 同步写入完整结果。交付时根据 `manifest` 核对所选种类，向用户提供实际生成的 `.docx` 文件链接或附件。
 
 要素式强制执行申请书是独立子流程：先生成律师核对稿，不推算生效日期、履行情况或执行期间。字段、确认门禁和命令详见 `references/execution-application.md`。入口示例：
 

@@ -356,28 +356,45 @@ def _decimal_to_chinese(value: Decimal) -> str:
     return result
 
 
-def _extract_upfront_amount(fee_desc: str):
-    without_rates = re.sub(r"\d+(?:\.\d+)?\s*%", "", fee_desc or "")
-    pattern = (
-        r"(?:人民币|￥|¥)?\s*(?:\d[\d,，]*(?:\.\d+)?\s*(?:万|萬|亿|億)?\s*元?|"
-        r"[零〇○一壹二贰貳两兩三叁參四肆五伍六陆陸七柒八捌九玖十拾百佰千仟万萬亿億]+\s*元?)"
-    )
-    for candidate in re.findall(pattern, without_rates):
-        if re.search(r"[元万萬亿億￥¥]", candidate):
-            return candidate.strip()
-    return None
+_RISK_FEE_DESCRIPTION = re.compile(
+    r"前期(.+?)(?:[，,、；;+＋](?:按)?|加)(?:(?:执行)?回款)?(\d+(?:\.\d{1,2})?)%(?:风险)?"
+)
+
+
+def _parse_risk_rate(value) -> Decimal:
+    match = re.fullmatch(r"(\d+(?:\.\d{1,2})?)\s*[%％]?", str(value or "").strip())
+    if not match:
+        raise ValidationError("风险比例必须是完整十进制数字，最多两位小数，可带百分号")
+    rate = Decimal(match.group(1)).normalize()
+    if rate <= 0 or rate > 100:
+        raise ValidationError("风险比例必须大于0且不超过100%")
+    return rate
 
 
 def parse_fee(fee_desc: str, fee_type: str, upfront_override=None, risk_rate_override=None) -> dict:
     normalized_type = (fee_type or "").replace("semi-risk", "semi_risk")
-    if normalized_type not in {"fixed", "semi_risk"}:
+    description = str(fee_desc or "").strip()
+    if normalized_type == "fixed":
+        if risk_rate_override:
+            raise ValidationError("固定收费不能填写风险比例")
+        amount = parse_money(upfront_override or description)
+        if upfront_override and description and parse_money(description) != amount:
+            raise ValidationError("费用描述与固定收费金额矛盾")
+    elif normalized_type == "semi_risk":
+        normalized = re.sub(r"\s+", "", description).replace("％", "%")
+        matched = _RISK_FEE_DESCRIPTION.fullmatch(normalized) if normalized else None
+        if normalized and not matched:
+            raise ValidationError("半风险费用描述须明确前期金额和回款比例，如“前期3万元加回款5%”")
+        described_amount = parse_money(matched.group(1)) if matched else None
+        described_rate = _parse_risk_rate(matched.group(2)) if matched else None
+        amount = parse_money(upfront_override) if upfront_override is not None else described_amount
+        rate = _parse_risk_rate(risk_rate_override) if risk_rate_override is not None else described_rate
+        if amount is None or rate is None:
+            raise ValidationError("半风险收费必须明确填写前期金额和风险比例")
+        if matched and (amount != described_amount or rate != described_rate):
+            raise ValidationError("费用描述与结构化前期金额或风险比例矛盾")
+    else:
         raise ValidationError("收费类型只能是 fixed 或 semi-risk")
-    amount_source = upfront_override or _extract_upfront_amount(fee_desc)
-    if not amount_source:
-        if normalized_type == "semi_risk" and re.search(r"\d+(?:\.\d+)?\s*%", fee_desc or ""):
-            raise ValidationError("当前半风险模板包含前期费用条款，请同时提供前期律师费金额")
-        raise ValidationError("未识别到律师费金额，请使用如“5万元”或 --upfront-fee 明确填写")
-    amount = parse_money(amount_source)
     result = {
         "upfront": format_rmb_upper(amount),
         "upfront_short": _format_short_money(amount),
@@ -385,22 +402,6 @@ def parse_fee(fee_desc: str, fee_type: str, upfront_override=None, risk_rate_ove
         "upfront_value": str(amount),
     }
     if normalized_type == "semi_risk":
-        rate_source = risk_rate_override
-        if rate_source is None:
-            matches = re.findall(r"(?<![\dA-Za-z.])((?:\d+)(?:\.\d{1,2})?)\s*[%％]", fee_desc or "")
-            rate_source = matches[0] if len(matches) == 1 else None
-        if rate_source is None:
-            raise ValidationError("半风险收费缺少风险比例，请使用如“3%”或 --risk-rate 明确填写")
-        rate_text_source = str(rate_source).strip()
-        rate_match = re.fullmatch(r"(\d+(?:\.\d{1,2})?)\s*[%％]?", rate_text_source)
-        if not rate_match:
-            raise ValidationError("风险比例必须是完整十进制数字，最多两位小数，可带百分号")
-        try:
-            rate = Decimal(rate_match.group(1)).normalize()
-        except InvalidOperation as exc:
-            raise ValidationError("风险比例格式不正确") from exc
-        if rate <= 0 or rate > 100:
-            raise ValidationError("风险比例必须大于0且不超过100%")
         rate_text = format(rate, "f")
         result["risk_rate"] = f"百分之{_decimal_to_chinese(rate)}（{rate_text}%）"
         result["risk_rate_value"] = rate_text
@@ -411,7 +412,8 @@ def sanitize_path_component(value: str, max_length: int = 100) -> str:
     text = re.sub(r"[\x00-\x1f<>:\"/\\|?*]", " ", str(value or ""))
     text = text.replace("..", " ")
     text = re.sub(r"\s+", " ", text).strip(" .")
-    return (text or "未命名案件")[:max_length].rstrip(" .")
+    # 为数字后缀留余量，兼容以 UTF-8 字节限制文件名的文件系统。
+    return (text or "未命名案件")[:max_length].encode("utf-8")[:230].decode("utf-8", errors="ignore").rstrip(" .")
 
 
 def select_output_directory(output_base, directory_name: str, overwrite: bool = False) -> Path:
@@ -507,7 +509,10 @@ def ensure_templates(profile: str = None):
 
 
 def _normalize_stages(stage_text: str):
-    return [part.strip().replace("阶段", "") for part in re.split(r"[、,，;；]+", stage_text or "") if part.strip()]
+    return [
+        part.strip().removesuffix("阶段").replace("申请再审", "再审")
+        for part in re.split(r"[、,，;；]+", stage_text or "") if part.strip()
+    ]
 
 
 def _case_label(plaintiff: str, defendant: str, cause: str) -> str:
@@ -527,14 +532,17 @@ def _build_replacements(params: dict) -> dict:
         "{{LAWYER_1_TITLE}}": params.get("lawyer_1_title") or "律师",
         "{{LAWYER_2_TITLE}}": params.get("lawyer_2_title") or "律师",
     }
+    team = "、".join(
+        name + attorney_replacements[f"{{{{LAWYER_{index}_TITLE}}}}"]
+        for index in (1, 2)
+        if (name := attorney_replacements[f"{{{{LAWYER_{index}_NAME}}}}"])
+    )
+    attorney_replacements["{{LAWYER_TEAM}}"] = team or "______"
     if params["case_type"] == "legal_counsel":
-        lawyer_1 = params.get("lawyer_1_name") or ""
-        lawyer_2 = params.get("lawyer_2_name") or ""
         return {
             **attorney_replacements,
             "{{CLIENT_NAME}}": params["plaintiff"],
-            "{{LAWYER_1_NAME}}": lawyer_1,
-            "{{LAWYER_2_NAME}}": f"、{lawyer_2}" if lawyer_1 and lawyer_2 else lawyer_2,
+            "{{YEAR}}": CURRENT_YEAR,
             "{{COUNSEL_START_DATE}}": params["counsel_start_date"],
             "{{COUNSEL_END_DATE}}": params["counsel_end_date"],
             "{{COUNSEL_TERM}}": params["counsel_term"],
@@ -546,18 +554,20 @@ def _build_replacements(params: dict) -> dict:
         defendant = params["defendant"]
         crime = params["crime"] if params["crime"].endswith("罪") else params["crime"] + "罪"
         stages = _normalize_stages(params["stage"])
-        stage_circle = {"侦查": "①", "审查起诉": "②", "一审": "③", "二审": "④", "申诉": "⑤", "再审": "⑤"}
+        stage_circle = {"侦查": "①", "审查起诉": "②", "一审": "③", "二审": "④", "申诉": "⑤", "再审": "⑥"}
         stage_description = {
             "侦查": "侦查阶段", "审查起诉": "审查起诉阶段", "一审": "一审",
             "二审": "二审", "申诉": "申诉", "再审": "再审",
         }
-        last_stage = stages[-1] if stages else "______"
+        last_stage = stages[-1]
+        relationship = _normalize_relationship(params.get("client_relationship"))
+        relationship_clause = "" if relationship == "本人" else f"委托人 {client} 与在押人员 {defendant} 是{relationship}关系，"
         return {
             **attorney_replacements,
             "{{CLIENT}}": client,
             "{{CLIENT_ID_NO}}": params.get("client_id_no") or "______",
             "{{CLIENT_PHONE}}": params.get("client_phone") or "______",
-            "{{CLIENT_RELATIONSHIP}}": _normalize_relationship(params.get("client_relationship")),
+            "{{CLIENT_RELATIONSHIP_CLAUSE}}": relationship_clause,
             "{{DEFENDANT}}": defendant,
             "{{CRIME}}": crime,
             "{{STAGE}}": "".join(stage_circle.get(stage, stage) for stage in stages),
@@ -652,8 +662,11 @@ def _fill_template(template_path, output_path, replacements, strip_lawyer_2=Fals
             continue
         if strip_lawyer_2:
             text = _strip_lawyer_2_slots(text)
-        for placeholder, value in replacements.items():
-            text = text.replace(placeholder, escape(str(value)))
+        text = re.sub(
+            r"\{\{[A-Z_0-9]+\}\}",
+            lambda match: escape(str(replacements[match[0]])) if match[0] in replacements else match[0],
+            text,
+        )
         contents[name] = text.encode("utf-8")
     with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, data in contents.items():
@@ -697,10 +710,10 @@ def _document_text(document: Document) -> str:
     return "\n".join(parts)
 
 
-def _verify_output(files: dict, params: dict) -> list:
+def _verify_output(files: dict, params: dict, expected_names=None) -> list:
     errors = []
     profile = _profile_for(params["case_type"], params["party_type"], params["fee_type"])
-    expected = set(_output_names_for_profile(profile))
+    expected = set(_output_names_for_profile(profile) if expected_names is None else expected_names)
     actual = set(files)
     if expected != actual:
         errors.append(
@@ -716,7 +729,7 @@ def _verify_output(files: dict, params: dict) -> list:
         except Exception as exc:
             errors.append(f"{name}: 无法打开（{exc}）")
             continue
-        placeholders = sorted(set(re.findall(r"\{\{[A-Z_]+\}\}", text)))
+        placeholders = sorted(set(re.findall(r"\{\{[A-Z_0-9]+\}\}", text)))
         if placeholders:
             errors.append(f"{name}: 残留占位符 {placeholders}")
         if "合同" in name and params["plaintiff"] not in text:
@@ -763,11 +776,17 @@ def _validate_params(params: dict):
     if case_type not in {"civil", "criminal"}:
         raise ValidationError("案件类型只能是 civil、criminal 或 legal_counsel")
     if case_type == "criminal":
+        stages = _normalize_stages(params["stage"])
+        if not stages or any(stage not in CRIMINAL_STAGES for stage in stages):
+            raise ValidationError("刑事代理阶段须明确填写侦查、审查起诉、一审、二审、申诉或再审，可用顿号分隔")
+        relationship = str(params.get("client_relationship") or "").strip()
+        if relationship == "本人" and str(params["defendant"]).strip() != str(params["plaintiff"]).strip():
+            raise ValidationError("本人委托要求委托人与犯罪嫌疑人/被告人为同一人")
         if _is_placeholder(params["defendant"]):
             raise ValidationError("刑事犯罪嫌疑人/被告人必须填写真实姓名")
         if str(params["defendant"]).strip() == str(params["plaintiff"]).strip():
             # 防止默认照搬委托人造假；本人委托凭明确的“本人”关系放行
-            if str(params.get("client_relationship") or "").strip() != "本人":
+            if relationship != "本人":
                 raise ValidationError(
                     "刑事犯罪嫌疑人/被告人不能默认等同于委托人；"
                     "如确为本人委托，请将与被告人关系填写为“本人”"
@@ -787,6 +806,8 @@ def _validate_params(params: dict):
     fee_type = str(params["fee_type"]).replace("semi-risk", "semi_risk")
     if fee_type not in {"fixed", "semi_risk"}:
         raise ValidationError("收费类型只能是 fixed 或 semi-risk")
+    if case_type == "criminal" and fee_type != "fixed":
+        raise ValidationError("刑事案件不能风险收费，请改用固定收费")
     params["fee_type"] = fee_type
     if "______" in params["fee_info"].get("upfront", ""):
         raise ValidationError("律师费金额未通过校验")
@@ -826,25 +847,28 @@ def _format_counsel_date(value: datetime) -> str:
     return f"{value.year}年{value.month}月{value.day}日"
 
 
-def _pending_items(params: dict) -> list:
+def _pending_items(params: dict, kinds) -> list:
     items = []
     if params["case_type"] == "criminal":
-        if _is_placeholder(params.get("detention")):
+        if "meeting_letter" in kinds and _is_placeholder(params.get("detention")):
             items.append("补充监管场所后再出具会见信正式签署版")
-        if _is_placeholder(params.get("client_id_no")):
+        if "criminal_authorization" in kinds and _is_placeholder(params.get("client_id_no")):
             items.append("补充委托人身份证号码后再签署刑事授权委托书")
-        if _is_placeholder(params.get("client_phone")):
+        if "criminal_authorization" in kinds and _is_placeholder(params.get("client_phone")):
             items.append("补充委托人联系电话后再签署刑事授权委托书")
-        if _is_placeholder(params.get("client_relationship")):
+        if "criminal_authorization" in kinds and _is_placeholder(params.get("client_relationship")):
             items.append("补充委托人与在押人员关系后再签署刑事授权委托书")
     elif params["case_type"] == "civil":
-        if _is_placeholder(params.get("court")):
+        if "law_firm_letter" in kinds and _is_placeholder(params.get("court")):
             items.append("补充管辖法院后再出具律师事务所函正式签署版")
-        if params["party_type"] == "organization":
+        if "legal_rep_certificate" in kinds:
             if _is_placeholder(params.get("legal_rep")):
                 items.append("补充法定代表人姓名后再签署法定代表人身份证明")
             if _is_placeholder(params.get("legal_rep_position")):
                 items.append("补充法定代表人职务后再签署法定代表人身份证明")
+    if not set(kinds).difference({"client_checklist", "client_checklist_org", "client_checklist_criminal", "legal_rep_certificate"}):
+        return items
+    contact_kinds = {"civil_authorization", "civil_authorization_org", "criminal_authorization", "law_firm_letter", "meeting_letter"}
     for index in (1, 2):
         name_missing = _is_placeholder(params.get(f"lawyer_{index}_name"))
         # 第二名律师是可选项：只有实际填写了律师2，才提示补其姓名/电话。
@@ -852,12 +876,12 @@ def _pending_items(params: dict) -> list:
             continue
         if name_missing:
             items.append(f"补充律师{index}姓名后再出具正式签署版")
-        if params["case_type"] != "legal_counsel" and _is_placeholder(params.get(f"lawyer_{index}_phone")):
+        if contact_kinds.intersection(kinds) and _is_placeholder(params.get(f"lawyer_{index}_phone")):
             items.append(f"补充律师{index}电话后再出具正式签署版")
     return items
 
 
-def _failure_result(errors, output_dir=None):
+def _failure_result(errors, output_dir=None, *, input_error=False):
     return {
         "success": False,
         "version": RESULT_VERSION,
@@ -868,6 +892,7 @@ def _failure_result(errors, output_dir=None):
         "case_dir": None,
         "pending_items": [],
         "errors": [str(error) for error in errors],
+        "error_kind": "input" if input_error else "system",
     }
 
 
@@ -1099,13 +1124,21 @@ def _params_from_intake(intake: dict, output_base, options=None) -> tuple:
     return params, bool(intake.get("case_folder"))
 
 
-def generate_documents(params: dict, create_case: bool = False, overwrite: bool = False) -> dict:
+def generate_documents(params: dict, create_case: bool = False, overwrite: bool = False, *, document_kinds=None) -> dict:
     working = dict(params)
     output_dir = None
     try:
         _validate_params(working)
         profile = _profile_for(working["case_type"], working["party_type"], working["fee_type"])
         templates = ensure_templates(profile)
+        if document_kinds is not None:
+            available = set(TEMPLATE_KIND_MANIFEST[profile])
+            if not document_kinds or not set(document_kinds).issubset(available):
+                raise ValidationError(f"当前分支可生成的文书种类：{'、'.join(TEMPLATE_KIND_MANIFEST[profile])}")
+            if overwrite:
+                raise ValidationError("按种类生成时不能使用 --overwrite")
+            templates = [template for template in templates if _kind_for_template(profile, template.name) in document_kinds]
+        expected_names = [_output_name_for_template(profile, template.name) for template in templates]
         replacements = _build_replacements(working)
         if working["case_type"] == "criminal":
             crime = working["crime"] if working["crime"].endswith("罪") else working["crime"] + "罪"
@@ -1131,7 +1164,7 @@ def generate_documents(params: dict, create_case: bool = False, overwrite: bool 
                 )
                 staged_files[output_name] = str(destination)
                 staged_file_kinds[output_name] = _kind_for_template(profile, template.name)
-            errors = _verify_output(staged_files, working)
+            errors = _verify_output(staged_files, working, expected_names)
             if errors:
                 return _failure_result(errors, output_dir)
             output_dir.mkdir(parents=True, exist_ok=True)
@@ -1147,7 +1180,7 @@ def generate_documents(params: dict, create_case: bool = False, overwrite: bool 
                 shutil.move(staged, destination)
                 files[name] = str(destination)
                 file_kinds[name] = staged_file_kinds[name]
-            pending_items = _pending_items(working)
+            pending_items = _pending_items(working, set(file_kinds.values()))
 
         case_dir = None
         if create_case:
@@ -1164,7 +1197,7 @@ def generate_documents(params: dict, create_case: bool = False, overwrite: bool 
             "errors": [],
         }
     except (ValidationError, TemplateError, OSError, zipfile.BadZipFile) as exc:
-        return _failure_result([exc], output_dir)
+        return _failure_result([exc], output_dir, input_error=isinstance(exc, ValidationError))
 
 
 def create_case_folder(params, output_base, files, overwrite: bool = False):
@@ -1228,6 +1261,7 @@ def _parse_cli(argv=None):
     parser.add_argument("--counsel-start-date", help="常年法律顾问服务开始日，如 2026-08-03")
     parser.add_argument("--counsel-end-date", help="常年法律顾问服务结束日，如 2027-08-02")
     parser.add_argument("--counsel-term", help="常年法律顾问服务期限文字，如 壹年")
+    parser.add_argument("--document-kind", action="append", help="只生成指定 manifest 种类，可重复传入；省略则生成整套")
     parser.add_argument("--result-file", help="把 JSON 结果写入此路径（自动创建父目录）；与 --quiet 配合便于 agent 解析")
     parser.add_argument("--quiet", action="store_true", help="抑制人类可读横幅与成功路径输出；errors 仍写入 stderr")
     parser.add_argument("values", nargs="*", help="兼容原有五至八个位置参数")
@@ -1311,7 +1345,10 @@ def _run_prepared_generation(params: dict, create_case: bool, options) -> dict:
         if case_type != "legal_counsel" and fee_type == "semi_risk":
             print(f"风险比例：{fee_info['risk_rate']}")
 
-    result = generate_documents(params, create_case=create_case, overwrite=options.overwrite)
+    result = generate_documents(
+        params, create_case=create_case, overwrite=options.overwrite,
+        document_kinds=getattr(options, "document_kind", None),
+    )
     if not options.quiet:
         if result["success"]:
             print(f"输出目录：{result['output_dir']}")
@@ -1351,7 +1388,9 @@ def _run_with_options(options) -> dict:
         if not (options.counsel_start_date and options.counsel_end_date and options.counsel_term):
             raise ValidationError("常年法律顾问模式必须填写 --counsel-start-date、--counsel-end-date 和 --counsel-term")
         plaintiff, fee_desc = values
-        fee_info = parse_fee(fee_desc, "fixed")
+        if options.fee_type not in (None, "fixed") or options.risk_rate:
+            raise ValidationError("常年法律顾问合同仅支持固定年度顾问费")
+        fee_info = parse_fee(fee_desc, "fixed", options.upfront_fee)
         params = {
             "case_type": "legal_counsel",
             "plaintiff": plaintiff,
@@ -1430,20 +1469,17 @@ def _run_with_options(options) -> dict:
 
 def main(argv=None):
     values = list(sys.argv[1:] if argv is None else argv)
-    if "--execution" in values:
+    option_values = values[:values.index("--")] if "--" in values else values
+    if "--execution" in option_values:
         from execution_application import main as execution_main
         values.remove("--execution")
         return execution_main(values)
-    try:
-        options = _parse_cli(argv)
-    except SystemExit:
-        # argparse 在 --help / 解析错误时调用 sys.exit；用一次空 parse 拿到 options 供 emit 使用
-        options = _parse_cli([])
+    options = _parse_cli(argv)
     try:
         return _run_with_options(options)
     except (ValidationError, TemplateError, OSError, zipfile.BadZipFile) as exc:
         print(f"生成失败：{exc}", file=sys.stderr)
-        result = _failure_result([exc])
+        result = _failure_result([exc], input_error=isinstance(exc, ValidationError))
         _emit_result(result, options)
         return result
 

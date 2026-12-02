@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import OpenAI from 'openai';
 import { DeepSeekHarness, type HarnessNotification } from '@deepseek-ai/dsh-sdk-client';
 import type { CaseProfile, ChatMessageRecord } from '@litigation/shared';
+import { RETAINER_AGENT_TOOL_DESCRIPTION, RETAINER_AGENT_TOOL_NAME, RETAINER_AGENT_TOOL_PARAMETERS } from '@litigation/shared';
 import { getEffectiveChatApiKey, runtimeConfig, WORKSPACE_ROOT } from './config.js';
 import {
   canUseDshRuntime,
@@ -26,6 +27,7 @@ import {
 import { updateCaseProfile } from './caseManager.js';
 import { moveCaseDocumentSafely } from './caseFiles.js';
 import { generateEvidenceListDocx } from './docxExporter.js';
+import { generateAgentRetainerDocuments } from './retainerService.js';
 import { getSkillWithBody } from './skillLoader.js';
 import {
   abortAgentRun,
@@ -429,7 +431,10 @@ function buildCaseContextPreamble(
     : '';
 
   return {
-    systemInstruction: `${caseOverview}\n${skillSection}`,
+    systemInstruction: [
+      caseOverview, skillSection,
+      '用户要求生成委托手续 Word 时，调用 generate_retainer_docx（在 dsh 中为同名法律 MCP 工具）。缺少必填事实或律师姓名时先核对；只交付用户指定的文书种类。成功后使用工具给出的 downloadUrl 输出 Markdown 下载链接，逐项说明待补信息。'
+    ].join('\n'),
     userContextPrefix: `${skill ? `[已启用技能: ${skill.displayName}]\n` : ''}${refSection}`
   };
 }
@@ -629,6 +634,14 @@ export function getDirectLegalTools(): OpenAI.Chat.Completions.ChatCompletionToo
     {
       type: 'function',
       function: {
+        name: RETAINER_AGENT_TOOL_NAME,
+        description: RETAINER_AGENT_TOOL_DESCRIPTION,
+        parameters: RETAINER_AGENT_TOOL_PARAMETERS
+      }
+    },
+    {
+      type: 'function',
+      function: {
         name: 'generate_evidence_list_docx',
         description: '生成国内法院标准《证据清单》Word（.docx）并保存至 05_办案工作底稿/01_证据目录与清单',
         parameters: {
@@ -657,7 +670,7 @@ export function getDirectLegalTools(): OpenAI.Chat.Completions.ChatCompletionToo
   ];
 }
 
-// Direct tool-calling loop with the exact same 7 legal tools (used for non-DeepSeek providers or as automatic resilience fallback)
+// Direct tool-calling loop used when the configured model runs without dsh.
 async function runDirectDeepSeekLoop(params: {
   caseId: string;
   profile: CaseProfile;
@@ -823,6 +836,10 @@ async function runDirectDeepSeekLoop(params: {
           const updated = updateCaseProfile(caseId, parsedArgs);
           toolResultObj = { ok: true, profile: updated };
           summary = '已更新案件画像';
+        } else if (tc.name === RETAINER_AGENT_TOOL_NAME) {
+          const result = await generateAgentRetainerDocuments(caseId, parsedArgs as Parameters<typeof generateAgentRetainerDocuments>[1]);
+          toolResultObj = result;
+          summary = `已生成 ${result.files.length} 份委托手续 Word`;
         } else if (tc.name === 'generate_evidence_list_docx') {
           const created = await generateEvidenceListDocx({
             caseId,

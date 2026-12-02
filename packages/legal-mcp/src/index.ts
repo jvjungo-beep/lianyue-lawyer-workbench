@@ -3,6 +3,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
+import { RETAINER_AGENT_TOOL_DESCRIPTION, RETAINER_AGENT_TOOL_NAME, RETAINER_AGENT_TOOL_PARAMETERS } from '@litigation/shared';
 
 const API_BASE = (process.env.LITIGATION_API_BASE || 'http://127.0.0.1:3090').replace(/\/+$/, '');
 const DEFAULT_CASE_ID = process.env.LITIGATION_CASE_ID || '';
@@ -207,6 +208,35 @@ server.tool(
     return {
       content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
     };
+  }
+);
+
+function enumSchema(values: string[]) {
+  return z.enum([values[0], ...values.slice(1)]);
+}
+
+const retainerFields = Object.fromEntries(Object.entries(RETAINER_AGENT_TOOL_PARAMETERS.properties).map(([key, field]) => {
+  let schema: z.ZodTypeAny;
+  if ('items' in field) {
+    const itemSchema = 'enum' in field.items ? enumSchema(field.items.enum) : z.string();
+    const list = z.array(itemSchema).min(field.minItems);
+    schema = 'maxItems' in field ? list.max(field.maxItems) : list;
+  } else {
+    schema = 'enum' in field ? enumSchema(field.enum) : z.string();
+  }
+  schema = schema.describe(field.description);
+  return [key, RETAINER_AGENT_TOOL_PARAMETERS.required.includes(key) ? schema : schema.optional()];
+}));
+
+server.registerTool(
+  RETAINER_AGENT_TOOL_NAME,
+  { description: RETAINER_AGENT_TOOL_DESCRIPTION, inputSchema: retainerFields },
+  async (request) => {
+    const cid = resolveCaseId();
+    const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/retainer/generate-for-agent`, {
+      method: 'POST', body: JSON.stringify(request)
+    });
+    return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
   }
 );
 

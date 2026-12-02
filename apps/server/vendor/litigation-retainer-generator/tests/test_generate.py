@@ -147,6 +147,13 @@ class MoneyParsingTests(unittest.TestCase):
         with self.assertRaises(g.ValidationError):
             g.parse_fee("前期2万元加回款1e1%", "semi_risk")
 
+    def test_amount_and_risk_description_cannot_hide_conflicting_values(self):
+        for description in ["-1000元", "1000元或2000元"]:
+            with self.subTest(description=description), self.assertRaises(g.ValidationError):
+                g.parse_fee(description, "fixed")
+        with self.assertRaisesRegex(g.ValidationError, "矛盾"):
+            g.parse_fee("前期3万元加回款5%", "semi_risk", "12000", "7.25")
+
 
 class ClassificationTests(unittest.TestCase):
     def test_common_fraud_offenses_are_criminal(self):
@@ -193,8 +200,7 @@ class TemplateSafetyTests(unittest.TestCase):
             text = archive.read("word/document.xml").decode("utf-8")
         for placeholder in [
             "{{CLIENT_NAME}}",
-            "{{LAWYER_1_NAME}}",
-            "{{LAWYER_2_NAME}}",
+            "{{LAWYER_TEAM}}",
             "{{COUNSEL_START_DATE}}",
             "{{COUNSEL_END_DATE}}",
             "{{COUNSEL_TERM}}",
@@ -332,6 +338,37 @@ class TemplateSafetyTests(unittest.TestCase):
 
 
 class GenerationIntegrationTests(unittest.TestCase):
+    def test_template_year_is_variable_for_all_six_profiles(self):
+        for profile in g.TEMPLATE_MANIFEST:
+            for template in g.ensure_templates(profile):
+                text = g._document_text(g.Document(template))
+                self.assertNotIn("2026", text, template)
+                if "清单" not in template.name and "身份证明" not in template.name:
+                    self.assertIn("{{YEAR}}", text, template)
+
+    def test_selected_civil_authorization_keeps_the_signer_and_neutral_case_caption(self):
+        with tempfile.TemporaryDirectory() as td:
+            params = civil_params(output_base=td)
+            result = g.generate_documents(params, document_kinds=["civil_authorization"])
+            self.assertTrue(result["success"], result["errors"])
+            self.assertEqual(len(result["files"]), 1)
+            self.assertFalse(any("法院" in item for item in result["pending_items"]))
+            text = g._document_text(g.Document(next(iter(result["files"].values()))))
+            self.assertIn(params["plaintiff"], text)
+            self.assertIn("签字：", text)
+            self.assertIn("我方与", text)
+            self.assertNotIn("我方诉", text)
+
+    def test_dual_counsel_titles_are_in_the_civil_contract(self):
+        with tempfile.TemporaryDirectory() as td:
+            params = civil_params(
+                output_base=td, lawyer_1_name="仿真顾一", lawyer_2_name="仿真顾二", lawyer_2_title="实习律师",
+            )
+            result = g.generate_documents(params, document_kinds=["civil_contract"])
+            self.assertTrue(result["success"], result["errors"])
+            text = g._document_text(g.Document(next(iter(result["files"].values()))))
+            self.assertIn("仿真顾一律师、仿真顾二实习律师", text)
+
     def test_legal_counsel_generation_replaces_declared_slots(self):
         with tempfile.TemporaryDirectory() as td:
             result = g.generate_documents(legal_counsel_params(output_base=td))

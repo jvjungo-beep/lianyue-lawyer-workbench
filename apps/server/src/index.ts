@@ -136,7 +136,7 @@ import {
 } from './wechatChannel/fileDelivery.js';
 import { generateEvidenceListDocx, type EvidenceListEntry } from './docxExporter.js';
 import { createLawyer, deleteLawyer, listLawyers, updateLawyer } from './lawyerService.js';
-import { generateRetainerDocuments, RetainerInputError } from './retainerService.js';
+import { generateAgentRetainerDocuments, generateRetainerDocuments, RetainerInputError } from './retainerService.js';
 import {
   approveFiling,
   beginStep,
@@ -491,6 +491,17 @@ export async function createApp() {
       return await generateRetainerDocuments({ ...(req.body || {}), caseId: req.params.caseId } as Parameters<typeof generateRetainerDocuments>[0]);
     } catch (error) {
       // 输入校验错误返回 400，生成器/磁盘等系统错误仍按 500 抛出
+      if (error instanceof RetainerInputError || error instanceof FilingInputError) {
+        return reply.code(400).send({ message: error.message });
+      }
+      throw error;
+    }
+  });
+
+  app.post<{ Params: { caseId: string }; Body: Parameters<typeof generateAgentRetainerDocuments>[1] }>('/api/cases/:caseId/retainer/generate-for-agent', async (req, reply) => {
+    try {
+      return await generateAgentRetainerDocuments(req.params.caseId, req.body);
+    } catch (error) {
       if (error instanceof RetainerInputError || error instanceof FilingInputError) {
         return reply.code(400).send({ message: error.message });
       }
@@ -1182,7 +1193,7 @@ export async function createApp() {
     }
   });
 
-  app.get<{ Params: { docId: string } }>('/api/documents/:docId/raw', async (req, reply) => {
+  app.get<{ Params: { docId: string }; Querystring: { download?: string } }>('/api/documents/:docId/raw', async (req, reply) => {
     const doc = getDocument(req.params.docId);
     if (!doc) return reply.code(404).send({ error: '文档不存在' });
     const caseRow = getCaseRow(doc.caseId);
@@ -1192,7 +1203,7 @@ export async function createApp() {
 
     const mime = MIME_BY_EXT[doc.ext.toLowerCase()] || doc.mimeType || 'application/octet-stream';
     reply.header('Content-Type', mime);
-    reply.header('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(doc.fileName)}`);
+    reply.header('Content-Disposition', `${req.query.download === '1' ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(doc.fileName)}`);
     return reply.send(fs.createReadStream(absPath));
   });
 

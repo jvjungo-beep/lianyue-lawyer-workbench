@@ -26,6 +26,10 @@ export function routeCaseCommand(input: string): CaseCommandRoute {
     return { kind: 'criminal-review', skillId: 'criminal-review', reason: '识别为结构化刑事阅卷批次操作' };
   }
 
+  if (/(生成|制作|出具|导出).{0,30}(委托手续|委托代理合同|辩护委托合同|授权委托书|会见信|法定代表人身份证明|律师事务所函|法律顾问合同|法律顾问服务合同)/.test(text)) {
+    return { kind: 'assistant', reason: '识别为生成委托手续文书' };
+  }
+
   if (/(开庭|庭期|这场庭|节点|期限)/.test(text) && /改期|改到|改至|顺延|取消/.test(text)) {
     return {kind:'deadline',reason:'定位原节点办理变更'};
   }

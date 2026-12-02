@@ -280,3 +280,23 @@ test('中途复制失败会回滚本批已复制文件和已登记索引，不�
   const target = path.join(created.rootPath, '01_基础信息与代理手续', '01_委托合同与授权委托书');
   assert.deepEqual(fs.readdirSync(target).filter((name) => name.endsWith('.docx')), []);
 });
+
+test('按种类生成单份 Word，保留正文字符与日期，返回下载入口和本文件的待补项', async () => {
+  const created = newCase('retainer');
+  const result = await generateRetainerDocuments({
+    ...civilRequest(created.profile.caseId), caseType: 'legal_counsel', plaintiff: 'A&B/仿真顾问有限公司', stage: '',
+    counselStartDate: '2027/01/01', counselEndDate: '2027/06/30', counselTerm: '六个月',
+    documentKinds: ['legal_counsel_contract']
+  });
+  assert.deepEqual(result.files.map(({ kind }) => kind), ['legal_counsel_contract']);
+  const [file] = result.files;
+  assert.match(file.downloadUrl || '', /^\/api\/documents\/doc_\w+\/raw\?download=1$/);
+  const { value } = await mammoth.extractRawText({ path: path.join(created.rootPath, file.relPath) });
+  assert.match(value, /A&B\/仿真顾问有限公司/);
+  assert.match(value, /2027年1月1日起至2027年6月30日止/);
+  await assert.rejects(
+    () => generateRetainerDocuments({ ...civilRequest(created.profile.caseId), documentKinds: ['meeting_letter'] }),
+    (error) => error instanceof RetainerInputError && /文书种类/.test(error.message)
+  );
+  assert.equal(listDocuments(created.profile.caseId).length, 1);
+});

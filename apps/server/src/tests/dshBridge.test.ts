@@ -101,9 +101,9 @@ test('buildDirectConversationHistory keeps multi-turn context, trims duplicate c
   assert.ok(history[2].content.includes('20260101_合同.pdf'));
 });
 
-test('getDirectLegalTools exposes all 7 legal tools including get_case_profile', () => {
+test('getDirectLegalTools exposes 8 legal tools including selected retainer DOCX generation', () => {
   const names = getDirectLegalTools().map((t) => t.function.name);
-  assert.equal(names.length, 7);
+  assert.equal(names.length, 8);
   assert.ok(names.includes('get_case_profile'));
   assert.ok(names.includes('list_case_tree'));
   assert.ok(names.includes('search_case_evidence'));
@@ -111,6 +111,7 @@ test('getDirectLegalTools exposes all 7 legal tools including get_case_profile',
   assert.ok(names.includes('classify_and_move_file'));
   assert.ok(names.includes('update_case_profile'));
   assert.ok(names.includes('generate_evidence_list_docx'));
+  assert.ok(names.includes('generate_retainer_docx'));
 });
 
 test('hearing preparation loads its skill and reads actual evidence with a read-only tool set', async () => {

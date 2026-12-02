@@ -724,6 +724,15 @@ export interface LawyerProfile {
 
 export type RetainerCaseType = 'civil' | 'criminal' | 'legal_counsel';
 
+export const RETAINER_DOCUMENT_KINDS = [
+  'civil_contract', 'civil_authorization', 'client_checklist', 'law_firm_letter',
+  'civil_contract_org', 'civil_authorization_org', 'legal_rep_certificate', 'client_checklist_org',
+  'criminal_contract', 'criminal_authorization', 'client_checklist_criminal', 'meeting_letter',
+  'legal_counsel_contract'
+] as const;
+
+export type RetainerDocumentKind = typeof RETAINER_DOCUMENT_KINDS[number];
+
 export interface RetainerGenerateRequest {
   caseId: string;
   /** 勾选律师（顺序即律师1、律师2，最多两名） */
@@ -734,6 +743,8 @@ export interface RetainerGenerateRequest {
    */
   targetDir?: string;
   caseType: RetainerCaseType;
+  /** 指定要生成的文书种类；省略时生成整套。 */
+  documentKinds?: RetainerDocumentKind[];
   partyType?: 'individual' | 'organization';
   feeType?: 'fixed' | 'semi-risk';
   /** 固定收费的结构化金额文本；服务端按分核验，与 feeDesc 不得矛盾。半风险不得传此字段。 */
@@ -765,6 +776,8 @@ export interface RetainerGenerateRequest {
 }
 
 export interface RetainerGeneratedFile {
+  /** 案内生成件的下载链接。案外生成件直接从保存目录取得。 */
+  downloadUrl?: string;
   fileName: string;
   kind: string;
   role: string;
