@@ -6,6 +6,7 @@ import {
   FolderPlus,
   Inbox,
   Loader2,
+  MessageSquareText,
   Send,
   Sparkles,
   Target,
@@ -464,9 +465,39 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 px-5 py-2">
-          <textarea aria-label="法院短信" placeholder="粘贴法院短信或送达链接：自动下载文书，案号精准匹配才自动归档，否则单独问你" value={sms} onChange={e => setSms(e.target.value)} rows={1} className="field-control flex-1 text-xs"/>
-          <button className="btn-secondary text-xs" disabled={analyzing || !sms.trim()} onClick={() => void handleSmsIntake()}>识别短信</button>
+        {/* Court SMS / delivery-link entry: a first-class, visible action card */}
+        <div className="mx-5 mt-4 rounded-xl border border-[#ead8de] bg-[#fdf7f8] p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#ead8de] bg-white">
+              <MessageSquareText className="h-4 w-4 text-[#b42343]" />
+            </div>
+            <span className="text-xs font-semibold text-slate-900">法院短信 / 送达链接</span>
+            <span className="px-1.5 py-0.5 rounded bg-[#f3e2e7] text-[#b42343] text-[11px] font-medium">自动下载文书</span>
+            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-medium">案号精准匹配自动归档</span>
+          </div>
+          <p className="text-[11px] leading-relaxed text-slate-500">
+            粘贴法院短信或送达链接，自动下载文书并分析。只有案号与已有案件唯一精确匹配时才自动归档；匹配不上会逐条单独向你确认，绝不猜。
+          </p>
+          <textarea
+            aria-label="法院短信"
+            placeholder="例如：【xx人民法院】…您有（2025）粤0307民初50070号案件文书送达，请点击链接查收：https://zxfw.court.gov.cn/…"
+            value={sms}
+            onChange={(e) => setSms(e.target.value)}
+            rows={2}
+            className="field-control w-full text-xs leading-relaxed"
+          />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-slate-400">支持全国法院统一送达平台（zxfw.court.gov.cn）；其他平台会给出人工下载指引</span>
+            <button
+              type="button"
+              className="brand-primary flex shrink-0 items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white disabled:opacity-45 cursor-pointer"
+              disabled={analyzing || !sms.trim()}
+              onClick={() => void handleSmsIntake()}
+            >
+              {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MessageSquareText className="h-3.5 w-3.5" />}
+              下载文书并识别归档
+            </button>
+          </div>
         </div>
         <div className="px-5 py-3 bg-stone-50 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="text-slate-600">系统先识别案号与当事人；你可以在确认清单中改选案件、目录和文件名。</span>
