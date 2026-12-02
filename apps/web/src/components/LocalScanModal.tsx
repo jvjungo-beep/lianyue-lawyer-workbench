@@ -261,7 +261,9 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
               return next;
             });
             setStatusMessage(
-              `AI 扫描完成：共排查 ${finalSummary.inspectedDirCount} 个目录，识别出 ${finalSummary.counts.total} 个独立案件/项目（耗时 ${(finalSummary.durationMs / 1000).toFixed(1)} 秒）`
+              `AI 扫描完成：共排查 ${finalSummary.inspectedDirCount} 个目录，识别出 ${finalSummary.counts.total} 个独立案件/项目` +
+              `${finalSummary.skippedContractReviewCount ? `；已跳过 ${finalSummary.skippedContractReviewCount} 个合同审查/修改子项` : ''}` +
+              `（耗时 ${(finalSummary.durationMs / 1000).toFixed(1)} 秒）`
             );
           },
           onError: (msg) => {

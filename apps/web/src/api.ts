@@ -17,6 +17,8 @@ import type {
   CaseWorkStatus,
   CaseWorkLogExportResult,
   CaseCommandRoute,
+  ContractReviewCandidate,
+  ContractReviewCleanupResult,
   CaseSummary,
   ChatMessageRecord,
   CriminalReviewOcrResult,
@@ -236,6 +238,14 @@ export const api = {
     }),
   rebuildCaseMetadata: (payload: { dryRun?: boolean; roots?: string[] } = {}) =>
     req<PortableMetadataRebuildResult>('/api/cases/metadata/rebuild', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+  listContractReviewCandidates: () =>
+    req<{ items: ContractReviewCandidate[] }>('/api/cases/contract-review/candidates'),
+  cleanupContractReviewCases: (payload: { dryRun?: boolean } = {}) =>
+    req<ContractReviewCleanupResult>('/api/cases/contract-review/cleanup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)

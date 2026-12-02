@@ -89,6 +89,23 @@ export interface PortableMetadataRebuildResult {
   roots: string[];
 }
 
+export interface ContractReviewCandidate {
+  caseId: string;
+  caseName: string;
+  rootPath: string;
+  businessCategory?: CaseBusinessCategory;
+  workStatus?: CaseWorkStatus;
+}
+
+export interface ContractReviewCleanupResult {
+  ok: true;
+  dryRun: boolean;
+  total: number;
+  candidates: ContractReviewCandidate[];
+  dismissed: Array<{ caseId: string; caseName: string; rootPath: string }>;
+  failed: Array<{ caseId: string; caseName: string; error: string }>;
+}
+
 export interface NutstoreSyncRoot {
   path: string;
   name: string;
@@ -576,6 +593,7 @@ export interface LocalScanSummary {
   inspectedDirCount: number;
   llmRoundCount: number;
   contentSampledCount: number;
+  skippedContractReviewCount: number;
   truncated: boolean;
   counts: LocalScanCounts;
   cases: ScannedCaseItem[];

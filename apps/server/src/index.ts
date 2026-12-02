@@ -97,6 +97,7 @@ import { bulkUpdateCaseWorkStatus, updateCaseWorkStatus } from './caseStatus.js'
 import { setCaseExcluded } from './caseExclusion.js';
 import { exportPortableMetadata, rebuildPortableMetadata } from './portableIndexService.js';
 import { discoverNutstoreSyncRoots } from './nutstoreRoots.js';
+import { cleanupStandaloneContractReviewCases, listStandaloneContractReviewCases } from './contractReviewCleanup.js';
 import {
   auditSuspectCases,
   bulkDismissCases,
@@ -409,6 +410,15 @@ export async function createApp() {
     ]));
     const status = updateIncrementalScanConfig({ ...current.config, roots });
     return { ...status, added: roots.length - current.config.roots.length, discovery };
+  });
+
+  app.get('/api/cases/contract-review/candidates', async () => ({
+    items: listStandaloneContractReviewCases()
+  }));
+
+  app.post('/api/cases/contract-review/cleanup', async (req) => {
+    const body = (req.body || {}) as { dryRun?: boolean };
+    return cleanupStandaloneContractReviewCases({ dryRun: body.dryRun === true });
   });
 
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req, reply) => {

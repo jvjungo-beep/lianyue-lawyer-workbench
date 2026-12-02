@@ -16,7 +16,7 @@ process.env.CASE_STORAGE_ROOT = storageRoot;
 const { registerExistingCaseFolder, closeAllCaseWatchers } = await import('../caseManager.js');
 const { listCases, getCaseRow } = await import('../db.js');
 const { runtimeConfig } = await import('../config.js');
-const { scanLocalCasesWithAi, isContractReviewMatter } = await import('../localCaseScanner.js');
+const { scanLocalCasesWithAi, isContractReviewMatter, isStandaloneContractReviewMatter } = await import('../localCaseScanner.js');
 
 after(async () => {
   await closeAllCaseWatchers();
@@ -167,7 +167,7 @@ test('AI 递归识别多层目录、独立子项目、四大业务类别，并�
   assert.equal(subCivil.fileCount, 2);
 });
 
-test('合同审查/审核/审阅与协议审查一律归入常年顾问，不得计入非诉专项', async () => {
+test('合同审查/审核/审阅与协议审查不再作为独立案件登记', async () => {
   const caseDir = path.join(scanTargetRoot, 'scenario-contract-review', '岩羊工贸采购及销售合同审查');
   fs.mkdirSync(caseDir, { recursive: true });
   fs.writeFileSync(path.join(caseDir, '合同审核意见.txt'), '合同审核意见正文', 'utf-8');
@@ -186,11 +186,82 @@ test('合同审查/审核/审阅与协议审查一律归入常年顾问，不得
       }))
   });
 
+  assert.equal(summary.counts.total, 0);
+  assert.equal(summary.skippedContractReviewCount, 1);
+  assert.equal(summary.cases.length, 0);
+});
+
+test('常年顾问容器内的合同审查仍按容器整体保留，不拆成独立案件', async () => {
+  const caseDir = path.join(scanTargetRoot, 'scenario-retainer-container', '某公司常年法律顾问（含日常合同审查）');
+  fs.mkdirSync(caseDir, { recursive: true });
+  fs.writeFileSync(path.join(caseDir, '合同审核台账.txt'), '日常合同审核记录', 'utf-8');
+
+  const summary = await scanLocalCasesWithAi({
+    rootPath: caseDir,
+    modelLabelOverride: 'Qwen 测试模拟器',
+    classifierOverride: async ({ snapshots }) =>
+      snapshots.map((s) => ({
+        relPath: s.relPath,
+        decision: 'case' as const,
+        category: 'non_litigation' as const,
+        caseName: '某公司常年法律顾问（含日常合同审查）',
+        confidence: 0.93,
+        reason: '常年法律顾问项目，含日常合同审核'
+      }))
+  });
+
   assert.equal(summary.counts.total, 1);
   assert.equal(summary.counts.retainer, 1);
-  assert.equal(summary.counts.non_litigation, 0);
+  assert.equal(summary.skippedContractReviewCount, 0);
   assert.equal(summary.cases[0].category, 'retainer');
   assert.match(summary.cases[0].reason, /归类规则：合同审查不计入非诉专项/);
+});
+
+test('合同纠纷诉讼案件不受合同审查规则影响', async () => {
+  const caseDir = path.join(scanTargetRoot, 'scenario-contract-dispute', '甲公司与乙公司买卖合同纠纷');
+  fs.mkdirSync(caseDir, { recursive: true });
+  fs.writeFileSync(path.join(caseDir, '起诉状.txt'), '买卖合同纠纷起诉状', 'utf-8');
+
+  const summary = await scanLocalCasesWithAi({
+    rootPath: caseDir,
+    modelLabelOverride: 'Qwen 测试模拟器',
+    classifierOverride: async ({ snapshots }) =>
+      snapshots.map((s) => ({
+        relPath: s.relPath,
+        decision: 'case' as const,
+        category: 'civil' as const,
+        caseName: '甲公司与乙公司买卖合同纠纷',
+        confidence: 0.93,
+        reason: '买卖合同纠纷诉讼'
+      }))
+  });
+
+  assert.equal(summary.counts.total, 1);
+  assert.equal(summary.counts.civil, 1);
+  assert.equal(summary.skippedContractReviewCount, 0);
+});
+
+test('独立合同审查判定：审查/修改跳过，诉讼/纠纷与常年顾问容器保留', () => {
+  for (const text of [
+    '岩羊工贸采购及销售合同审查',
+    '安徽康富公司合同审阅及归档专项',
+    '峻山抗原合同修订（20210506）',
+    '杨利群合同审核事务',
+    '合同修改意见'
+  ]) {
+    assert.equal(isStandaloneContractReviewMatter([text]), true, text);
+  }
+  for (const text of [
+    '甲公司与乙公司买卖合同纠纷',
+    '某公司常年法律顾问（含日常合同审查）',
+    '某公司常年顾问项目',
+    '张前进个人合同审核常顾服务',
+    '祥祺酒店2023年度常顾事务（KTV承包合同审核）',
+    '分享投资保密协议及样本保真机合同起草',
+    'B轮融资并购尽调专项'
+  ]) {
+    assert.equal(isStandaloneContractReviewMatter([text]), false, text);
+  }
 });
 
 test('合同审查归类规则识别常见表述，且不误伤合同起草与尽调专项', () => {
@@ -202,6 +273,7 @@ test('合同审查归类规则识别常见表述，且不误伤合同起草与�
     '图样公司话费充值渠道协议审核',
     '骏山生物合同修订（20210410）',
     '合同修改意见',
+    '修改合同',
     '审查合同',
     '审合同'
   ]) {

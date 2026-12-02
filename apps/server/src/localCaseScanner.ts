@@ -428,14 +428,15 @@ function buildClassifierSystemPrompt(allowInspect: boolean): string {
 【四大业务分类枚举（category 字段严格限定为以下 4 选 1）】
 - "civil"（民事案件）：民商事诉讼、仲裁、强制执行、劳动仲裁、家事继承、建工/买卖/借款合同、知识产权民事、公司股权纠纷、破产债权申报等诉讼或仲裁案件。
 - "criminal"（刑事案件）：刑事辩护、刑事控告、取保候审、批捕/审查起诉、刑事申诉、涉及具体罪名（诈骗、职务侵占、非吸、走私、帮信等）的刑事案件。
-- "retainer"（常年顾问案件）：常年法律顾问、年度/月度法顾服务、常年客户日常咨询与合同审核归档总包；合同审查、合同审核、合同审阅、合同修订/修改、协议审查/审核/审阅（包括单独立项、名称中带"专项"的合同审查项目）一律归入本类。
+- "retainer"（常年顾问案件）：常年法律顾问、年度/月度法顾服务、常年客户日常咨询与合同审核归档总包；合同审查/审核/审阅/修订/修改本身不是独立案件，应归入其上级常年顾问或项目容器；只有目录整体就是常年顾问总包时才判 "case" 并归入本类。
 - "non_litigation"（专项非诉讼法律服务案件）：尽职调查、投融资、并购重组、股权激励、常顾之外的单项合规专项、IPO/发债、破产管理人/清算专项、单项法律意见书等非诉讼专项；**不含任何合同审查/审核/审阅/修订事项**。
 
-【合同审查归类硬性规则（优先于其他分类描述）】
-1. 只要目录被判定为独立案件/独立法律服务项目，且其事项本质是合同审查、合同审核、合同审阅、合同修订/修改或协议审查（包括单份合同、批量合同、框架协议、合同修改意见，以及名称中带"专项"的合同审查），category 必须填 "retainer"，严禁填 "non_litigation"。
-2. 合同审查只是外层案件/项目的组成部分（例如诉讼案件里的合同审查意见、常年顾问项目里的日常合同审核归档），仍按外层案件/项目整体判定，不得拆成新的独立案件。
-3. 只有当材料明确显示合同争议已进入诉讼、仲裁或执行程序时，才按争议程序归入 "civil"。
-4. "non_litigation" 仅用于真正的专项非诉项目：尽职调查、投融资、并购重组、股权激励、IPO/发债、破产管理人/清算、单项法律意见书、合规专项等。
+【合同审查不单独成案硬性规则（优先于其他分类描述）】
+1. 合同审查、合同审核、合同审阅、合同修订/修改、协议审查/审核/审阅事项一律不是独立案件，不得判为 "case"；单份合同、批量合同、框架协议、合同修改意见、名称带"专项"的合同审查项目同样适用。
+2. 它们通常是常年法律顾问的日常服务，或某个项目/诉讼案件下的子项：应由上级常年顾问/项目容器整体作为 "case"，合同审查子目录返回 "ignore" 或由外层 "expand" 覆盖。
+3. 只有目录整体就是常年法律顾问总包/项目容器（例如"XX公司常年法律顾问项目"）时，才按容器整体判 "case" 并归入 "retainer"；不要因为容器内包含合同审查就拆出独立案件。
+4. 只有材料明确显示合同争议已进入诉讼、仲裁或执行程序时，才按争议程序归入 "civil"；合同纠纷案件本身不受本规则影响。
+5. "non_litigation" 仅用于真正的专项非诉项目：尽职调查、投融资、并购重组、股权激励、IPO/发债、破产管理人/清算、单项法律意见书、合规专项等。
 
 【decision 枚举】
 - "case": 该目录本身就是一个独立案件 / 独立法律服务项目。
@@ -577,7 +578,7 @@ function normalizeCategory(cat: unknown): CaseBusinessCategory {
  * 即使模型误判为专项非诉，也必须归入常年顾问，不得计入非诉专项。
  */
 const CONTRACT_REVIEW_TEXT_PATTERN =
-  /(?:合同|协议)[^，,。；;、\s]{0,8}(?:审查|审核|审阅|修订)|(?:审查|审核|审阅|修订)[^，,。；;、\s]{0,8}(?:合同|协议)|(?:合同|协议)修改|审合同/;
+  /(?:合同|协议)[^，,。；;、\s]{0,8}(?:审查|审核|审阅|修订|修改)|(?:审查|审核|审阅|修订)[^，,。；;、\s]{0,8}(?:合同|协议)|修改(?:合同|协议)|审合同/;
 
 export function isContractReviewMatter(texts: readonly string[]): boolean {
   return CONTRACT_REVIEW_TEXT_PATTERN.test(texts.filter(Boolean).join('\n'));
@@ -589,6 +590,25 @@ export function applyBusinessCategoryRules(
 ): CaseBusinessCategory {
   if (category === 'non_litigation' && isContractReviewMatter(texts)) return 'retainer';
   return category;
+}
+
+/**
+ * 合同审查/修改事项不得作为独立案件：
+ * - 已进入诉讼/仲裁/执行的合同纠纷仍按案件处理；
+ * - 目录整体是常年法律顾问/顾问项目容器时保留（它才是应跟进的案件）；
+ * - 其余"XX合同审查/审核/审阅/修订/修改"目录一律不作为独立案件登记。
+ */
+const CONTRACT_DISPUTE_PATTERN =
+  /(诉讼|仲裁|纠纷|执行|起诉|应诉|判决|裁定|调解|案号|民初|民终|执保|执恢|刑初|行初)/;
+const BROAD_RETAINER_CONTAINER_PATTERN =
+  /(常年法律顾问|常年顾问|法律顾问服务|常法服务|常顾事务|年度常顾|常顾服务|常顾项目|顾问项目)/;
+
+export function isStandaloneContractReviewMatter(texts: readonly string[]): boolean {
+  const text = texts.filter(Boolean).join('\n');
+  if (!isContractReviewMatter([text])) return false;
+  if (CONTRACT_DISPUTE_PATTERN.test(text)) return false;
+  if (BROAD_RETAINER_CONTAINER_PATTERN.test(text)) return false;
+  return true;
 }
 
 function buildCounts(cases: ScannedCaseItem[]): LocalScanCounts {
@@ -795,6 +815,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
   let inspectedDirCount = 0;
   let llmRoundCount = 0;
   let contentSampledCount = 0;
+  let skippedContractReviewCount = 0;
   let truncated = false;
 
   const checkAborted = () => {
@@ -928,6 +949,12 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
         const applyDecision = (snap: DirSnapshot, dec: AiDirDecision | undefined) => {
           if (!dec || dec.decision === 'ignore') return;
           if (dec.decision === 'case') {
+            const candidateName = (dec.caseName || '').trim() || snap.name;
+            if (isStandaloneContractReviewMatter([candidateName, snap.name])) {
+              // 合同审查/修改不是独立案件；由上级常年顾问/项目容器负责跟进。
+              skippedContractReviewCount += 1;
+              return;
+            }
             // 容器误判保护：扫描根目录本身若被判为案件，但它没有直属文件且下挂很多子目录，
             // 更可能是客户/年份分组容器——按 expand 继续下钻，避免把多个案件错误合并成一个。
             if (snap.depth === 0 && snap.directFiles.length === 0 && snap.directSubdirs.length > 8) {
@@ -1111,6 +1138,11 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
       for (const snap of batch) {
         const d = byRel.get(snap.relPath);
         if (d?.decision === 'case') {
+          const candidateName = (d.caseName || '').trim() || snap.name;
+          if (isStandaloneContractReviewMatter([candidateName, snap.name])) {
+            skippedContractReviewCount += 1;
+            continue;
+          }
           const item = toScannedCaseItem(snap, d, registeredByPath);
           if (!casesMap.has(item.absPath)) {
             casesMap.set(item.absPath, item);
@@ -1139,6 +1171,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
     inspectedDirCount,
     llmRoundCount,
     contentSampledCount,
+    skippedContractReviewCount,
     truncated,
     counts: buildCounts(finalCases),
     cases: finalCases
