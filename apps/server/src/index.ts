@@ -108,7 +108,7 @@ import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor
 import { readTextContent, saveTextContent } from './textEditor.js';
 import { saveSuperDocFile, serveSuperDocFile } from './superdocEditor.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
-import { analyzeIntakeFiles, clearIntakeItems, commitIntakeAssignments, discardIntakeItem, type IntakeCommitAssignment } from './intakeEngine.js';
+import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntakeAssignments, discardIntakeItem, type IntakeCommitAssignment } from './intakeEngine.js';
 import { testMineruConnection } from './mineruClient.js';
 import { listPublicSkills } from './skillLoader.js';
 import { closeAllDshHarnesses, closeCaseRuntime, runAgentTurn } from './dshBridge.js';
@@ -1254,6 +1254,18 @@ export async function createApp() {
       const match = bindings().find(b=>b.case_id===input.caseId);
       if (match) await addSharedNode(req,match,input);
       else createDeadline(input);
+    });
+  });
+
+  app.post('/api/intake/guidance', async (req, reply) => {
+    const body = (req.body || {}) as { message?: string; history?: unknown; intakeIds?: unknown };
+    if (!body.message || !String(body.message).trim()) {
+      return reply.code(400).send({ error: '请输入对收件箱 AI 的指导内容' });
+    }
+    return applyIntakeGuidance({
+      message: String(body.message),
+      history: Array.isArray(body.history) ? body.history : [],
+      intakeIds: Array.isArray(body.intakeIds) ? body.intakeIds.map(String) : []
     });
   });
 

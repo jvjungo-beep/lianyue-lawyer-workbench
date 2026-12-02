@@ -10,6 +10,9 @@ import {
   type CaseProfile,
   type ChatMessageRecord,
   type DocumentPage,
+  type IntakeGuidanceRequest,
+  type IntakeGuidanceResponse,
+  type IntakeGuidanceUpdate,
   type IntakeStagedItem,
   type SuggestedNewCaseInfo
 } from '@litigation/shared';
@@ -66,6 +69,20 @@ function buildExcerpt(pages: DocumentPage[], maxChars = 5500): string {
   if (pages.length <= 3) return head.slice(0, maxChars);
   const tail = `[末页 第${pages[pages.length - 1].pageNumber}页]\n${pages[pages.length - 1].text}`;
   return `${head.slice(0, Math.floor(maxChars * 0.72))}\n\n...\n\n${tail.slice(0, Math.floor(maxChars * 0.25))}`;
+}
+
+function buildExistingCasesCatalog(allCaseProfiles: Array<{ profile: CaseProfile; rootPath: string }>): string {
+  if (allCaseProfiles.length === 0) return '（当前系统尚无已有案件）';
+  return allCaseProfiles
+    .map(
+      (c) =>
+        `- caseId="${c.profile.caseId}" | 案名="${c.profile.caseName}" | 案号="${c.profile.caseNumber || '无'}" | 法院="${c.profile.court || '无'}" | 我方(${c.profile.ourPosition})=[${c.profile.ourParties
+          .map((p) => `${p.name}(${p.aliases.join('/')})`)
+          .join('、')}] | 对方=[${c.profile.opponentParties
+          .map((p) => `${p.name}(${p.aliases.join('/')})`)
+          .join('、')}]`
+    )
+    .join('\n');
 }
 
 export function deterministicPreMatch(
@@ -227,19 +244,7 @@ export async function analyzeIntakeFiles(params: {
       if (chatModel.apiKey || chatModel.isLocal) {
         const client = createModelClient(chatModel);
 
-        const existingCasesCatalog =
-          allCaseProfiles.length > 0
-            ? allCaseProfiles
-                .map(
-                  (c) =>
-                    `- caseId="${c.profile.caseId}" | 案名="${c.profile.caseName}" | 案号="${c.profile.caseNumber || '无'}" | 法院="${c.profile.court || '无'}" | 我方(${c.profile.ourPosition})=[${c.profile.ourParties
-                      .map((p) => `${p.name}(${p.aliases.join('/')})`)
-                      .join('、')}] | 对方=[${c.profile.opponentParties
-                      .map((p) => `${p.name}(${p.aliases.join('/')})`)
-                      .join('、')}]`
-                )
-                .join('\n')
-            : '（当前系统尚无已有案件）';
+        const existingCasesCatalog = buildExistingCasesCatalog(allCaseProfiles);
 
         const folderCatalog = validFolders.map((f) => `- "${f.path}"（${f.description}）`).join('\n');
 
@@ -662,4 +667,292 @@ export function clearIntakeItems(): { cleared: number } {
     cleared += 1;
   }
   return { cleared };
+}
+
+// ---------------------------------------------------------------------------
+// Conversational guidance: the lawyer steers staged suggestions via chat.
+// The model proposes structured updates; validation and application live here,
+// so hallucinated intakeIds / caseIds / folders are rejected, never applied.
+// Guidance only edits suggestions inside the staging area — committing to real
+// case folders still requires the lawyer's explicit per-item confirmation.
+// ---------------------------------------------------------------------------
+
+const GUIDANCE_HISTORY_LIMIT = 10;
+const GUIDANCE_ITEM_LIMIT = 40;
+const GUIDANCE_EXCERPT_CHARS = 1000;
+
+interface LoadedStagedBundle {
+  intakeId: string;
+  itemDir: string;
+  bundle: StagedBundleOnDisk;
+}
+
+function loadStagedBundles(intakeIds: string[]): LoadedStagedBundle[] {
+  const stagingRoot = getStagingRoot();
+  const loaded: LoadedStagedBundle[] = [];
+  const seen = new Set<string>();
+  for (const rawId of intakeIds) {
+    const intakeId = path.basename(String(rawId || ''));
+    if (!intakeId || seen.has(intakeId)) continue;
+    seen.add(intakeId);
+    const itemDir = path.resolve(stagingRoot, intakeId);
+    if (!itemDir.startsWith(stagingRoot + path.sep)) continue;
+    const bundlePath = path.join(itemDir, 'bundle.json');
+    if (!fs.existsSync(bundlePath)) continue;
+    try {
+      const bundle = JSON.parse(fs.readFileSync(bundlePath, 'utf-8')) as StagedBundleOnDisk;
+      loaded.push({ intakeId, itemDir, bundle });
+    } catch {
+      // Skip unreadable bundles instead of failing the whole guidance turn.
+    }
+  }
+  return loaded;
+}
+
+export function applyIntakeGuidanceUpdates(
+  updates: IntakeGuidanceUpdate[],
+  intakeIds: string[]
+): {
+  items: IntakeStagedItem[];
+  applied: Array<{ intakeId: string; summary: string }>;
+  rejected: Array<{ intakeId: string; reason: string }>;
+} {
+  const loaded = loadStagedBundles(intakeIds);
+  const byId = new Map(loaded.map((entry) => [entry.intakeId, entry]));
+  const validFolderSet = new Set(getAllValidFolderPaths('civil_first').map((f) => f.path));
+  const applied: Array<{ intakeId: string; summary: string }> = [];
+  const rejected: Array<{ intakeId: string; reason: string }> = [];
+  const seenUpdate = new Set<string>();
+
+  for (const update of updates) {
+    const intakeId = typeof update.intakeId === 'string' ? path.basename(update.intakeId) : '';
+    const entry = intakeId ? byId.get(intakeId) : undefined;
+    if (!entry) {
+      rejected.push({ intakeId: String(update.intakeId || ''), reason: '暂存材料不存在或已处理，已忽略该变更' });
+      continue;
+    }
+    if (seenUpdate.has(intakeId)) {
+      rejected.push({ intakeId, reason: '同一份材料出现多条变更，仅生效第一条' });
+      continue;
+    }
+    seenUpdate.add(intakeId);
+
+    const item = entry.bundle.item;
+
+    // Validate the whole update before mutating anything: one illegal field
+    // rejects the entire proposal for this item, never a partial application.
+    let nextCaseId: string | null | undefined;
+    let nextCaseName: string | null = null;
+    if (update.matchedCaseId !== undefined) {
+      if (update.matchedCaseId === null || update.matchedCaseId === '') {
+        nextCaseId = null;
+      } else {
+        const row = getCaseRow(String(update.matchedCaseId));
+        if (!row) {
+          rejected.push({ intakeId, reason: `目标案件 ${update.matchedCaseId} 不存在，已拒绝改判` });
+          continue;
+        }
+        nextCaseId = row.profile.caseId;
+        nextCaseName = row.profile.caseName;
+      }
+    }
+    if (update.targetFolderPath !== undefined && !validFolderSet.has(update.targetFolderPath)) {
+      rejected.push({ intakeId, reason: `目录「${update.targetFolderPath}」不在合法目录清单内` });
+      continue;
+    }
+    let nextNewCase: SuggestedNewCaseInfo | undefined;
+    if (update.suggestedNewCase !== undefined) {
+      const nc = update.suggestedNewCase;
+      if (!nc || typeof nc.caseName !== 'string' || !nc.caseName.trim()) {
+        rejected.push({ intakeId, reason: '新建案件建议缺少案件名称，已忽略' });
+        continue;
+      }
+      nextNewCase = {
+        caseName: nc.caseName.trim(),
+        caseNumber: String(nc.caseNumber || ''),
+        court: String(nc.court || ''),
+        causeOfAction: String(nc.causeOfAction || ''),
+        ourPosition: nc.ourPosition || 'plaintiff',
+        ourParties: Array.isArray(nc.ourParties) ? nc.ourParties : [],
+        opponentParties: Array.isArray(nc.opponentParties) ? nc.opponentParties : []
+      };
+    }
+
+    const hasChange =
+      nextCaseId !== undefined ||
+      update.targetFolderPath !== undefined ||
+      Boolean(update.suggestedBaseName?.trim()) ||
+      Boolean(update.matchReason?.trim()) ||
+      nextNewCase !== undefined;
+    if (!hasChange) {
+      rejected.push({ intakeId, reason: '未包含可执行的变更内容' });
+      continue;
+    }
+
+    const changes: string[] = [];
+    if (nextCaseId !== undefined) {
+      item.matchedCaseId = nextCaseId;
+      item.matchedCaseName = nextCaseId ? nextCaseName : null;
+      item.matchMethod = nextCaseId ? 'llm' : 'none';
+      item.matchConfidence = nextCaseId ? 0.9 : 0;
+      item.matchReason = update.matchReason?.trim() || '按律师对话指导调整关联案件';
+      if (nextCaseId) item.suggestedNewCase = undefined;
+      changes.push(nextCaseId ? `改判至「${nextCaseName}」` : '解除与已有案件的匹配');
+    } else if (update.matchReason?.trim()) {
+      item.matchReason = update.matchReason.trim();
+    }
+    if (nextNewCase) {
+      item.suggestedNewCase = nextNewCase;
+      changes.push(`新建案件建议：「${nextNewCase.caseName}」`);
+    }
+    if (update.targetFolderPath !== undefined) {
+      item.targetFolderPath = update.targetFolderPath;
+      changes.push(`目录改为 ${update.targetFolderPath}`);
+    }
+    if (update.suggestedBaseName?.trim()) {
+      const base = sanitizeSegment(
+        update.suggestedBaseName.trim(),
+        path.basename(item.suggestedFileName, item.ext)
+      );
+      item.suggestedFileName = `${base}${item.ext}`;
+      changes.push(`文件名改为 ${item.suggestedFileName}`);
+    }
+
+    entry.bundle.item = item;
+    fs.writeFileSync(path.join(entry.itemDir, 'bundle.json'), JSON.stringify(entry.bundle, null, 2), 'utf-8');
+    applied.push({ intakeId, summary: changes.join('；') });
+  }
+
+  return { items: loaded.map((entry) => entry.bundle.item), applied, rejected };
+}
+
+export async function applyIntakeGuidance(params: IntakeGuidanceRequest): Promise<IntakeGuidanceResponse> {
+  const message = String(params.message || '').trim().slice(0, 2000);
+  const intakeIds = Array.isArray(params.intakeIds) ? params.intakeIds.map(String).slice(0, 200) : [];
+  const loaded = loadStagedBundles(intakeIds);
+  const passthrough = (reply: string): IntakeGuidanceResponse => ({
+    reply,
+    items: loaded.map((entry) => entry.bundle.item),
+    applied: [],
+    rejected: []
+  });
+
+  if (!message) return passthrough('请告诉我要如何调整当前的归档建议。');
+  if (loaded.length === 0) {
+    return passthrough('当前收件箱没有可指导的暂存材料，请先拖入文件或粘贴法院短信完成识别。');
+  }
+
+  const chatModel = resolveChatModel();
+  if (!chatModel.apiKey && !chatModel.isLocal) {
+    return passthrough('当前未配置可用的对话模型，无法理解你的指示。你仍可在上方清单中手动调整案件、目录与文件名。');
+  }
+
+  const allCaseProfiles: Array<{ profile: CaseProfile; rootPath: string }> = [];
+  for (const cs of listCases()) {
+    const row = getCaseRow(cs.id);
+    if (row) allCaseProfiles.push(row);
+  }
+  const existingCasesCatalog = buildExistingCasesCatalog(allCaseProfiles);
+  const folderCatalog = getAllValidFolderPaths('civil_first')
+    .map((f) => `- "${f.path}"（${f.description}）`)
+    .join('\n');
+  const itemsCatalog = loaded
+    .slice(0, GUIDANCE_ITEM_LIMIT)
+    .map((entry) => {
+      const it = entry.bundle.item;
+      const excerpt = buildExcerpt(entry.bundle.pages, GUIDANCE_EXCERPT_CHARS);
+      return (
+        `- intakeId="${it.intakeId}" | 原文件名="${it.originalFileName}" | 类型="${it.docType}" | 案号="${it.extractedCaseNumber || '无'}"` +
+        ` | 法院="${it.extractedCourt || '无'}" | 当事人=[${it.extractedParties.join('、')}]` +
+        ` | 当前匹配=${it.matchedCaseId ? `${it.matchedCaseId}（${it.matchedCaseName}）` : '未匹配'}` +
+        ` | 当前目录="${it.targetFolderPath}" | 文件名建议="${it.suggestedFileName}"\n` +
+        `  摘要：${it.summary || '无'}\n  正文节选：${excerpt || '(无正文，请依据文件名与已有信息判断)'}`
+      );
+    })
+    .join('\n');
+
+  const promptSystem = `你是诉讼律师工作台「收件箱」的智能分拣助手。律师会通过多轮对话指导你调整【待确认材料】的归档建议，或询问建议理由。
+
+你的职责：
+1. 用简短中文回复律师（reply）。
+2. 需要调整建议时输出 updates；纯答疑时 updates 必须是空数组。
+3. 可执行的变更：改判或解除关联案件（matched_case_id）、修改目标子目录（target_folder_path）、修改规范文件名（suggested_base_name，不含扩展名）、修正匹配理由（match_reason）、给出或修正新建案件建议（suggested_new_case）。
+
+【当前待确认材料】
+${itemsCatalog}
+
+【系统中已有案件清单】
+${existingCasesCatalog}
+
+【合法子目录列表（target_folder_path 必须严格从中选取）】
+${folderCatalog}
+
+硬性规则：
+- matched_case_id 只能取自已有案件清单的 caseId，或 null（表示不归属任何已有案件；若明显是新案件，应同时给出 suggested_new_case）。严禁编造案件 ID。
+- 律师指出匹配错误时，先核对材料正文中的案号与当事人，再按律师指示修正。
+- 你只调整「建议」，最终归档由律师点击确认；回复中不得声称已经完成归档或新建案件。
+- 开庭登记由律师手动勾选，不要代劳，也不要在回复中承诺已登记。
+
+严格输出合法 JSON：
+{
+  "reply": "给律师的简短中文回复，说明调整了哪份材料的什么建议，或回答问题",
+  "updates": [
+    {
+      "intake_id": "待变更材料的 intakeId",
+      "matched_case_id": "caseId 或 null（可选）",
+      "target_folder_path": "（可选）",
+      "suggested_base_name": "（可选，不含扩展名）",
+      "match_reason": "（可选）",
+      "suggested_new_case": { "caseName": "...", "caseNumber": "", "court": "", "causeOfAction": "", "ourPosition": "plaintiff", "ourParties": [{"name": "...", "aliases": []}], "opponentParties": [{"name": "...", "aliases": []}] }
+    }
+  ]
+}
+没有变更时 updates 输出 []。`;
+
+  const history = (Array.isArray(params.history) ? params.history : [])
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+    .slice(-GUIDANCE_HISTORY_LIMIT)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 800) }));
+
+  const client = createModelClient(chatModel);
+  const completion = await client.chat.completions.create({
+    ...getModelRequestDefaults(chatModel),
+    messages: [{ role: 'system', content: promptSystem }, ...history, { role: 'user', content: message }],
+    response_format: { type: 'json_object' },
+    temperature: 0.1
+  });
+
+  const rawJson = completion.choices[0]?.message?.content || '{}';
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(rawJson) as Record<string, unknown>;
+  } catch {
+    return passthrough('模型返回内容无法解析，请换一种说法再试一次，或在清单中手动调整。');
+  }
+
+  const rawUpdates = Array.isArray(parsed.updates) ? parsed.updates : [];
+  const updates: IntakeGuidanceUpdate[] = rawUpdates
+    .filter((u): u is Record<string, unknown> => Boolean(u) && typeof u === 'object')
+    .map((u) => {
+      const out: IntakeGuidanceUpdate = { intakeId: String(u.intake_id ?? '') };
+      if ('matched_case_id' in u) {
+        out.matchedCaseId = u.matched_case_id === null ? null : String(u.matched_case_id);
+      }
+      if (typeof u.target_folder_path === 'string') out.targetFolderPath = u.target_folder_path;
+      if (typeof u.suggested_base_name === 'string') out.suggestedBaseName = u.suggested_base_name;
+      if (typeof u.match_reason === 'string') out.matchReason = u.match_reason;
+      if (u.suggested_new_case && typeof u.suggested_new_case === 'object') {
+        out.suggestedNewCase = u.suggested_new_case as SuggestedNewCaseInfo;
+      }
+      return out;
+    });
+
+  const { items, applied, rejected } = applyIntakeGuidanceUpdates(updates, intakeIds);
+  const reply =
+    typeof parsed.reply === 'string' && parsed.reply.trim()
+      ? parsed.reply.trim()
+      : applied.length > 0
+        ? '已按你的指示调整归档建议，请在清单中核对后逐条确认。'
+        : '已收到。';
+  return { reply, items, applied, rejected };
 }

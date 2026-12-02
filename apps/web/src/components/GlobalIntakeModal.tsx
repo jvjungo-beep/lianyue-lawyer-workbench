@@ -6,6 +6,7 @@ import {
   FolderPlus,
   Inbox,
   Loader2,
+  Send,
   Sparkles,
   Target,
   Trash2,
@@ -59,6 +60,14 @@ interface ItemOverride {
   newCourt: string;
 }
 
+interface IntakeChatEntry {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  applied?: Array<{ intakeId: string; summary: string }>;
+  rejected?: Array<{ intakeId: string; reason: string }>;
+}
+
 export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   open,
   cases,
@@ -107,6 +116,10 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   >(null);
 
   const [sms, setSms] = useState('');
+  const [chatMessages, setChatMessages] = useState<IntakeChatEntry[]>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+  const chatListRef = useRef<HTMLDivElement>(null);
   const [caseFoldersCache, setCaseFoldersCache] = useState<Record<string, string[]>>({});
   const [creatingFolderForItem, setCreatingFolderForItem] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState('');
@@ -155,12 +168,17 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     handleAnalyzeFiles(initialFiles, initialMode, initialManualCaseId || cases[0]?.id || '');
   }, [open, initialFiles]);
 
+  useEffect(() => {
+    chatListRef.current?.scrollTo({ top: chatListRef.current.scrollHeight });
+  }, [chatMessages, chatBusy]);
+
   if (!open) return null;
 
-  const initOverridesForItems = (items: IntakeStagedItem[]) => {
+  const initOverridesForItems = (items: IntakeStagedItem[], preserveUserFields = false) => {
     setOverrides((prev) => {
       const next = { ...prev };
       for (const it of items) {
+        const old = preserveUserFields ? next[it.intakeId] : undefined;
         const defaultNewName =
           it.suggestedNewCase?.caseName ||
           (it.extractedParties.length >= 2
@@ -168,12 +186,21 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
             : it.extractedCaseNumber || it.docType || '新诉讼案件');
 
         next[it.intakeId] = {
-          caseSelection: it.matchedCaseId ? it.matchedCaseId : '',
+          caseSelection: it.matchedCaseId
+            ? it.matchedCaseId
+            : preserveUserFields && it.suggestedNewCase
+              ? CREATE_NEW_SENTINEL
+              : '',
           targetFolderPath: it.targetFolderPath,
           fileName: it.suggestedFileName,
           newCaseName: defaultNewName,
           newCaseNumber: it.suggestedNewCase?.caseNumber || it.extractedCaseNumber || '',
-          newCourt: it.suggestedNewCase?.court || it.extractedCourt || ''
+          newCourt: it.suggestedNewCase?.court || it.extractedCourt || '',
+          // The lawyer's own confirmations (hearing, position, party roles) survive AI adjustments.
+          confirmHearing: old?.confirmHearing,
+          position: old?.position,
+          ourPartyNames: old?.ourPartyNames,
+          opponentNames: old?.opponentNames
         };
       }
       return next;
@@ -210,6 +237,54 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     }
   };
 
+  const handleSendGuidance = async () => {
+    const text = chatInput.trim();
+    if (!text || chatBusy || stagedItems.length === 0) return;
+    const history = chatMessages.slice(-10).map((m) => ({ role: m.role, content: m.content }));
+    setChatMessages((prev) => [...prev, { id: crypto.randomUUID(), role: 'user', content: text }]);
+    setChatInput('');
+    setChatBusy(true);
+    try {
+      const res = await api.guideIntake({
+        message: text,
+        history,
+        intakeIds: stagedItems.map((it) => it.intakeId)
+      });
+      setStagedItems((prev) =>
+        prev.map((it) => res.items.find((next) => next.intakeId === it.intakeId) || it)
+      );
+      const changedIds = new Set(res.applied.map((a) => a.intakeId));
+      const changedItems = res.items.filter((it) => changedIds.has(it.intakeId));
+      if (changedItems.length > 0) {
+        initOverridesForItems(changedItems, true);
+        for (const it of changedItems) {
+          if (it.matchedCaseId) void ensureCaseFoldersLoaded(it.matchedCaseId);
+        }
+      }
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          role: 'assistant',
+          content: res.reply,
+          applied: res.applied,
+          rejected: res.rejected
+        }
+      ]);
+    } catch (err) {
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          role: 'assistant',
+          content: `指导失败：${err instanceof Error ? err.message : String(err)}`
+        }
+      ]);
+    } finally {
+      setChatBusy(false);
+    }
+  };
+
   const handleRemoveStaged = async (intakeId: string) => {
     setStagedItems((prev) => prev.filter((x) => x.intakeId !== intakeId));
     api.discardIntake(intakeId).catch(() => {});
@@ -223,6 +298,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       setStagedItems([]);
       setOverrides({});
       setCommitSummary(null);
+      setChatMessages([]);
       onNotify(res.cleared > 0 ? `已清空 ${res.cleared} 份暂存材料` : '收件箱已清空');
     } catch (err) {
       onNotify(`清空失败：${err instanceof Error ? err.message : String(err)}`);
@@ -685,6 +761,86 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Conversational guidance: steer the inbox AI, never auto-commits */}
+          {stagedItems.length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-white shadow-2xs">
+              <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-3.5 py-2.5">
+                <Sparkles className="h-3.5 w-3.5 text-[#b42343]" />
+                <span className="text-xs font-semibold text-slate-800">对话指导 AI 分拣</span>
+                <span className="text-[11px] text-slate-400">
+                  建议有误直接告诉它，例如「这份属于张三案，不是李四案」
+                </span>
+              </div>
+              {(chatMessages.length > 0 || chatBusy) && (
+                <div ref={chatListRef} className="max-h-60 space-y-2.5 overflow-y-auto thin-scroll px-3.5 py-3">
+                  {chatMessages.map((m) => (
+                    <div key={m.id} className={m.role === 'user' ? 'flex justify-end' : 'flex justify-start'}>
+                      <div
+                        className={`max-w-[85%] rounded-lg px-3 py-2 text-xs ${
+                          m.role === 'user'
+                            ? 'bg-[#b42343] text-white'
+                            : 'bg-stone-50 border border-slate-200/80 text-slate-800'
+                        }`}
+                      >
+                        <div className="whitespace-pre-wrap break-words">{m.content}</div>
+                        {m.applied && m.applied.length > 0 && (
+                          <ul className="mt-1.5 space-y-0.5 border-t border-emerald-100 pt-1.5 text-[11px] text-emerald-800">
+                            {m.applied.map((a) => (
+                              <li key={a.intakeId}>
+                                已调整「{stagedItems.find((it) => it.intakeId === a.intakeId)?.originalFileName || a.intakeId}
+                                」：{a.summary}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {m.rejected && m.rejected.length > 0 && (
+                          <ul className="mt-1.5 space-y-0.5 border-t border-amber-100 pt-1.5 text-[11px] text-amber-800">
+                            {m.rejected.map((r, idx) => (
+                              <li key={`${r.intakeId}-${idx}`}>
+                                未执行（{r.intakeId || '未知材料'}）：{r.reason}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {chatBusy && (
+                    <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                      <Loader2 className="h-3 w-3 animate-spin" /> 正在理解你的指示并调整建议...
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="flex items-end gap-2 px-3.5 py-2.5">
+                <textarea
+                  aria-label="指导收件箱 AI"
+                  rows={1}
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSendGuidance();
+                    }
+                  }}
+                  placeholder="输入对 AI 的指示，Enter 发送，Shift+Enter 换行；最终归档仍需你逐条确认"
+                  className="field-control flex-1 text-xs"
+                  disabled={chatBusy}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSendGuidance()}
+                  disabled={chatBusy || !chatInput.trim()}
+                  className="brand-primary flex shrink-0 items-center gap-1 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-45 cursor-pointer"
+                >
+                  {chatBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                  发送
+                </button>
+              </div>
             </div>
           )}
 

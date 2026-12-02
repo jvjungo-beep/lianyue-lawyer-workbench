@@ -237,6 +237,38 @@ export interface IntakeStagedItem {
 }
 
 
+export interface IntakeChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+/** Structured suggestion adjustments returned by the inbox guidance model. */
+export interface IntakeGuidanceUpdate {
+  intakeId: string;
+  /** Existing caseId, or null to detach the material from any existing case. */
+  matchedCaseId?: string | null;
+  targetFolderPath?: string;
+  suggestedBaseName?: string;
+  matchReason?: string;
+  suggestedNewCase?: SuggestedNewCaseInfo;
+}
+
+export interface IntakeGuidanceRequest {
+  message: string;
+  history: IntakeChatMessage[];
+  intakeIds: string[];
+}
+
+export interface IntakeGuidanceResponse {
+  reply: string;
+  /** Latest staged items for the requested intakeIds (unchanged ones included). */
+  items: IntakeStagedItem[];
+  applied: Array<{ intakeId: string; summary: string }>;
+  /** Model proposals that failed validation (unknown ids, illegal folders...). */
+  rejected: Array<{ intakeId: string; reason: string }>;
+}
+
+
 export type DeadlineStatus = 'pending' | 'done' | 'cancelled';
 
 export interface DeadlineRecord {

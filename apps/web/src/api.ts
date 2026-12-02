@@ -35,6 +35,8 @@ import type {
   IncrementalScanCandidate,
   IncrementalScanStatus,
   IntakeStagedItem,
+  IntakeGuidanceRequest,
+  IntakeGuidanceResponse,
   KinglexDuplicateRecord,
   KinglexFilingProgress,
   KinglexFilingStep,
@@ -585,6 +587,12 @@ export const api = {
   discardIntake: (intakeId: string) =>
     req<{ ok: boolean }>(`/api/intake/${encodeURIComponent(intakeId)}`, { method: 'DELETE' }),
   clearIntake: () => req<{ cleared: number }>('/api/intake', { method: 'DELETE' }),
+  guideIntake: (payload: IntakeGuidanceRequest) =>
+    req<IntakeGuidanceResponse>('/api/intake/guidance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
   confirmArchiveProposal: (
     caseId: string,
     payload: {
