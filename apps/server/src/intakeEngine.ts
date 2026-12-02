@@ -38,6 +38,14 @@ import {
 } from './db.js';
 import { parseDocumentFile } from './docParser.js';
 import { downloadZxfwDocuments, extractDeliveryLink, type SmsDownloadedFile } from './smsDelivery.js';
+import {
+  caseNamePartyTokens,
+  extractNormalizedCaseNumbers,
+  normalizeCaseNumber,
+  verifyCaseNumbersOnDisk
+} from './caseNumberIndex.js';
+
+export { normalizeCaseNumber };
 
 interface StagedBundleOnDisk {
   item: IntakeStagedItem;
@@ -52,14 +60,6 @@ function getStagingRoot(): string {
   const dir = path.join(runtimeConfig.caseStorageRoot, '.intake_staging');
   fs.mkdirSync(dir, { recursive: true });
   return dir;
-}
-
-export function normalizeCaseNumber(raw: string): string {
-  return raw
-    .replace(/[（(\[【]/g, '(')
-    .replace(/[）)\]】]/g, ')')
-    .replace(/\s+/g, '')
-    .toLowerCase();
 }
 
 function buildExcerpt(pages: DocumentPage[], maxChars = 5500): string {
@@ -85,6 +85,30 @@ function buildExistingCasesCatalog(allCaseProfiles: Array<{ profile: CaseProfile
           .join('、')}]`
     )
     .join('\n');
+}
+
+function recallCandidateCases(
+  fullText: string,
+  allCaseProfiles: Array<{ profile: CaseProfile; rootPath: string }>
+): Array<{ profile: CaseProfile; rootPath: string }> {
+  // Loose recall only: tokens from registered parties plus names parsed from
+  // the case title / folder name. Precision comes from case-number verification.
+  const scored = allCaseProfiles
+    .map((c) => {
+      const partyTokens = [...c.profile.ourParties, ...c.profile.opponentParties].flatMap((p) => [
+        p.name,
+        ...p.aliases
+      ]);
+      const tokens = [...partyTokens, ...caseNamePartyTokens(c.profile.caseName, c.rootPath)].filter(
+        (s) => s.trim().length >= 2
+      );
+      const hits = tokens.filter((t) => fullText.includes(t)).length;
+      return { candidate: c, hits };
+    })
+    .filter((x) => x.hits > 0);
+  // Strongest recall first, so the 5-candidate verification cap keeps the best.
+  scored.sort((a, b) => b.hits - a.hits);
+  return scored.map((x) => x.candidate);
 }
 
 export function deterministicPreMatch(
@@ -197,7 +221,7 @@ export async function analyzeIntakeFiles(params: {
       const fullText = parsed.pages.map((p) => p.text).join('\n\n');
       const excerpt = buildExcerpt(parsed.pages);
 
-      const preMatch =
+      let preMatch =
         mode === 'manual' && manualCaseId
           ? (() => {
               const target = allCaseProfiles.find((c) => c.profile.caseId === manualCaseId);
@@ -212,6 +236,31 @@ export async function analyzeIntakeFiles(params: {
                 : null;
             })()
           : deterministicPreMatch(fullText, allCaseProfiles);
+
+      // Disk-only matters (empty profile case number / parties, unregistered
+      // files) need case-number verification against their own folder contents.
+      // A single verified matter upgrades the pre-match to an exact case-number
+      // hit; anything ambiguous keeps the original (fails-closed) pre-match.
+      if (mode !== 'manual' && preMatch?.method !== 'case_number') {
+        const docNumbers = extractNormalizedCaseNumbers(fullText);
+        if (docNumbers.length > 0) {
+          const candidates = recallCandidateCases(fullText, allCaseProfiles);
+          if (candidates.length > 0) {
+            const verified = await verifyCaseNumbersOnDisk({ fullText, candidates });
+            if (verified) {
+              preMatch = {
+                caseId: verified.caseId,
+                caseName: verified.caseName,
+                confidence: 0.97,
+                method: 'case_number',
+                reason: `案号 ${verified.caseNumber} 与该案卷宗内${
+                  verified.evidenceFile ? `《${verified.evidenceFile}》` : '已有文书'
+                }正文一致（案件资料未登记案号，已按卷内文书核验）`
+              };
+            }
+          }
+        }
+      }
 
       let extracted: {
         extractedCaseNumber: string;
