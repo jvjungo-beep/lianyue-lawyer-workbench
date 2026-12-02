@@ -37,6 +37,7 @@ import {
   upsertDocument
 } from './db.js';
 import { parseDocumentFile } from './docParser.js';
+import { extractPreservationExpiries } from './preservationCandidate.js';
 import { downloadZxfwDocuments, extractDeliveryLink, type SmsDownloadedFile } from './smsDelivery.js';
 import {
   caseNamePartyTokens,
@@ -420,6 +421,7 @@ ${folderCatalog}
         ext,
         sizeBytes: file.buffer.length,
         hearing: extractHearing(parsed.pages),
+        preservationExpiries: extractPreservationExpiries(parsed.pages),
         pageCount: parsed.pageCount,
         parseMethod: parsed.parseMethod,
         parseStatus: parsed.parseStatus || 'ready',
@@ -484,6 +486,8 @@ ${folderCatalog}
 
 export interface IntakeCommitAssignment {
   confirmHearing?: boolean;
+  /** Also register the document's explicit preservation expiry dates as todos. */
+  confirmPreservation?: boolean;
   intakeId: string;
   caseId?: string;
   createNewCase?: SuggestedNewCaseInfo;
@@ -504,6 +508,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
     error?: string;
     /** Material is already committed; hearing creation alone failed and needs follow-up. */
     hearingError?: string;
+    /** Material committed; preservation reminder creation failed and needs follow-up. */
+    preservationError?: string;
   }>;
 }> {
   const stagingRoot = getStagingRoot();
@@ -520,6 +526,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
     error?: string;
     /** Material is already committed; hearing creation alone failed and needs follow-up. */
     hearingError?: string;
+    /** Material committed; preservation reminder creation failed and needs follow-up. */
+    preservationError?: string;
   }> = [];
 
   for (const a of assignments) {
@@ -603,10 +611,41 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
           return `材料已入卷，但开庭节点登记失败：${error instanceof Error ? error.message : String(error)}`;
         }
       };
+      const recordPreservation = async (docId: string): Promise<string | undefined> => {
+        const expiries = bundle.item.preservationExpiries || [];
+        if (!a.confirmPreservation || expiries.length === 0) return undefined;
+        const errors: string[] = [];
+        const seenDates = new Set<string>();
+        for (const exp of expiries) {
+          // One reminder per distinct expiry date per document (idempotent).
+          if (seenDates.has(exp.eventDate)) continue;
+          seenDates.add(exp.eventDate);
+          try {
+            await writeDeadline({
+              caseId: targetCaseId!,
+              eventType: '保全到期',
+              title: `保全到期${exp.propertySummary ? `（${exp.propertySummary}）` : ''}`,
+              eventDate: exp.eventDate,
+              sourceDocId: docId,
+              notes: `来源${exp.sourceLabel || `第${exp.sourcePage}页`}：${exp.quote}`,
+              propertySummary: exp.propertySummary,
+              preservationCourt: exp.preservationCourt,
+              operationId: `intake-preservation:${targetCaseId}:${bundle.sha256}:${exp.eventDate}`
+            });
+          } catch (error) {
+            // Never turn a successful material commit into a total failure.
+            errors.push(`${exp.eventDate} 保全提醒登记失败：${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        return errors.length > 0 ? errors.join('；') : undefined;
+      };
       // Dedup check inside target case
       const dup = findDuplicateDocument(targetCaseId, bundle.sha256);
       if (dup) {
         const hearingError = await recordHearing(dup.id);
+        // Re-dropping an already-archived notice is the supported way to add
+        // preservation reminders after the fact (idempotent operationIds).
+        const preservationError = await recordPreservation(dup.id);
         fs.rmSync(itemDir, { recursive: true, force: true });
         results.push({
           intakeId: a.intakeId,
@@ -617,7 +656,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
           fileName: dup.fileName,
           folderPath: dup.folderPath,
           duplicate: true,
-          hearingError
+          hearingError,
+          preservationError
         });
         continue;
       }
@@ -676,6 +716,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       caseEvents.emit('case_update', { caseId: targetCaseId, type: 'doc_created', docId });
 
       const hearingError = await recordHearing(docId);
+      const preservationError = await recordPreservation(docId);
       // Remove staged temp dir only after the material commit is known good.
       fs.rmSync(itemDir, { recursive: true, force: true });
 
@@ -687,7 +728,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         docId,
         fileName: finalName,
         folderPath,
-        hearingError
+        hearingError,
+        preservationError
       });
     } catch (err) {
       results.push({
@@ -1116,7 +1158,9 @@ export async function processSmsIntake(text: string): Promise<SmsIntakeResponse>
         fileName: item.suggestedFileName,
         // Hearings carry an explicit date printed on the document; the commit
         // path registers them with an idempotent operationId.
-        confirmHearing: Boolean(item.hearing)
+        confirmHearing: Boolean(item.hearing),
+        // Same explicit-date-only rule for preservation expiries.
+        confirmPreservation: Boolean(item.preservationExpiries?.length)
       });
       autoItems.set(item.intakeId, item);
     } else {

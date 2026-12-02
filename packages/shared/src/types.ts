@@ -205,8 +205,20 @@ export interface SuggestedNewCaseInfo {
   opponentParties: PartyInfo[];
 }
 
+/** Explicit preservation expiry printed on a court notice (never computed). */
+export interface PreservationExpiryDraft {
+  eventDate: string;
+  quote: string;
+  sourcePage: number;
+  sourceLabel?: string;
+  propertySummary?: string;
+  preservationCourt?: string;
+}
+
 export interface IntakeStagedItem {
   hearing?: NaturalDeadlineDraft & {sourcePage: number; sourceLabel?: string; quote: string};
+  /** All explicit 查封/冻结到期日 found on the document, for optional reminders. */
+  preservationExpiries?: PreservationExpiryDraft[];
   intakeId: string;
   originalFileName: string;
   ext: string;
@@ -284,6 +296,7 @@ export interface SmsIntakeResponse {
     duplicate?: boolean;
     error?: string;
     hearingError?: string;
+    preservationError?: string;
   }>;
   /** Per-material questions and download notices surfaced in the inbox chat. */
   notices: string[];

@@ -50,6 +50,7 @@ function collectFolderPaths(nodes: CaseFileNode[]): string[] {
 
 interface ItemOverride {
   confirmHearing?: boolean;
+  confirmPreservation?: boolean;
   ourPartyNames?: string;
   opponentNames?: string;
   position?: SuggestedNewCaseInfo['ourPosition'];
@@ -116,6 +117,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       folderPath?: string;
       duplicate?: boolean;
       error?: string;
+      hearingError?: string;
+      preservationError?: string;
     }> | null
   >(null);
 
@@ -203,6 +206,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           newCourt: it.suggestedNewCase?.court || it.extractedCourt || '',
           // The lawyer's own confirmations (hearing, position, party roles) survive AI adjustments.
           confirmHearing: old?.confirmHearing,
+          confirmPreservation: old?.confirmPreservation,
           position: old?.position,
           ourPartyNames: old?.ourPartyNames,
           opponentNames: old?.opponentNames
@@ -402,6 +406,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         return {
           intakeId: it.intakeId,
           confirmHearing: !!ov?.confirmHearing,
+          confirmPreservation: !!ov?.confirmPreservation,
           createNewCase,
           targetFolderPath: ov?.targetFolderPath || it.targetFolderPath,
           fileName: ov?.fileName || it.suggestedFileName
@@ -410,6 +415,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       return {
         intakeId: it.intakeId,
           confirmHearing: !!ov?.confirmHearing,
+          confirmPreservation: !!ov?.confirmPreservation,
         caseId: selection,
         targetFolderPath: ov?.targetFolderPath || it.targetFolderPath,
         fileName: ov?.fileName || it.suggestedFileName
@@ -691,6 +697,18 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                         <input type="checkbox" checked={!!ov?.confirmHearing} onChange={e => setOverrides(prev => ({...prev, [it.intakeId]: {...ov, confirmHearing: e.target.checked}}))}/>
                         同时登记开庭 {it.hearing.eventDate} {it.hearing.eventTime} · {it.hearing.sourceLabel || `第${it.hearing.sourcePage}页`}：{it.hearing.quote}
                       </label>}
+                      {it.preservationExpiries && it.preservationExpiries.length > 0 && (
+                        <label className="block rounded bg-amber-50 p-2 space-y-1">
+                          <span>
+                            <input type="checkbox" checked={!!ov?.confirmPreservation} onChange={e => setOverrides(prev => ({...prev, [it.intakeId]: {...ov, confirmPreservation: e.target.checked}}))}/>
+                            同时登记保全到期提醒（到期前 30/15/7/1 天提醒）：
+                            {Array.from(new Set(it.preservationExpiries.map((p) => p.eventDate))).join('、')}
+                          </span>
+                          <span className="block text-[11px] text-slate-500" title={it.preservationExpiries[0].quote}>
+                            文书明示到期日，系统不推算 · {it.preservationExpiries[0].sourceLabel || `第${it.preservationExpiries[0].sourcePage}页`}
+                          </span>
+                        </label>
+                      )}
                       <button disabled={committing} onClick={() => void commitItem(it.intakeId)} className="btn-secondary px-3 py-1">确认本件{ov?.confirmHearing ? '并登记庭期' : '归档'}</button>
                     </>}
                     {it.status === 'error' ? (
@@ -1017,6 +1035,11 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                           <span className="text-blue-800 font-medium">{r.caseName}</span>
                           <span className="text-slate-400 ml-1.5">({r.folderPath})</span>
                           {r.duplicate && <span className="ml-1.5 text-amber-700">[内容重复已跳过]</span>}
+                          {(r.hearingError || r.preservationError) && (
+                            <span className="block text-amber-700 text-[11px] mt-0.5">
+                              {[r.hearingError, r.preservationError].filter(Boolean).join('；')}
+                            </span>
+                          )}
                         </>
                       ) : (
                         <span className="text-rose-700">失败：{r.error}</span>
