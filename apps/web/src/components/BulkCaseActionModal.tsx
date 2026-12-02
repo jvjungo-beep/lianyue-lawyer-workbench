@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Archive, CheckCircle2, Loader2, ShieldCheck, X, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, ShieldCheck, X, XCircle } from 'lucide-react';
 import type { BulkDismissResult, CaseSummary } from '@litigation/shared';
 import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
 
-export type BulkCaseAction = 'dismiss' | 'archive';
+export type BulkCaseAction = 'dismiss' | 'close';
 export type BulkCaseActionResult = BulkDismissResult | BulkUpdateCaseWorkStatusResult;
 
-function isArchiveResult(result: BulkCaseActionResult): result is BulkUpdateCaseWorkStatusResult {
+function isCloseResult(result: BulkCaseActionResult): result is BulkUpdateCaseWorkStatusResult {
   return 'updated' in result;
 }
 
@@ -30,7 +30,7 @@ export const BulkCaseActionModal: React.FC<{
   }, [open, action]);
 
   if (!open || !action) return null;
-  const archive = action === 'archive';
+  const close = action === 'close';
 
   const confirm = async () => {
     if (busy) return;
@@ -47,8 +47,8 @@ export const BulkCaseActionModal: React.FC<{
     }
   };
 
-  const resultRows = result && isArchiveResult(result) ? [
-    ...result.updated.map((item) => ({ ...item, state: 'updated' as const, message: '已设为已归档' })),
+  const resultRows = result && isCloseResult(result) ? [
+    ...result.updated.map((item) => ({ ...item, state: 'updated' as const, message: '已标记结案，待另行归档' })),
     ...result.skipped.map((item) => ({ ...item, caseName: cases.find((c) => c.id === item.caseId)?.name || item.caseId, rootPath: '', state: 'skipped' as const, message: item.reason })),
     ...result.failed.map((item) => ({ ...item, caseName: item.caseName || cases.find((c) => c.id === item.caseId)?.name || item.caseId, rootPath: '', state: 'failed' as const, message: item.error }))
   ] : [];
@@ -59,8 +59,8 @@ export const BulkCaseActionModal: React.FC<{
         <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3">
           <div>
             <h2 id="bulk-case-action-title" className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              {archive ? <Archive className="h-4 w-4 text-[#a61e3c]" /> : <AlertTriangle className="h-4 w-4 text-[#a61e3c]" />}
-              {archive ? '确认结案并归档' : '确认「这不是案件」并移出平台'}
+              {close ? <CheckCircle2 className="h-4 w-4 text-[#a61e3c]" /> : <AlertTriangle className="h-4 w-4 text-[#a61e3c]" />}
+              {close ? '确认结案处理' : '确认「这不是案件」并移出平台'}
             </h2>
             <p className="mt-0.5 text-[11px] text-slate-500">已选择 {cases.length} 个案件，请逐项核对</p>
           </div>
@@ -70,12 +70,12 @@ export const BulkCaseActionModal: React.FC<{
         {!result ? (
           <>
             <div className="thin-scroll flex-1 overflow-y-auto px-4 py-4">
-              <div className={`rounded-lg border p-3 text-xs leading-6 ${archive ? 'border-slate-200 bg-slate-50' : 'border-[#e3bac4] bg-[#fdf5f7]'}`}>
-                {archive ? (
+              <div className={`rounded-lg border p-3 text-xs leading-6 ${close ? 'border-slate-200 bg-slate-50' : 'border-[#e3bac4] bg-[#fdf5f7]'}`}>
+                {close ? (
                   <>
-                    <p className="font-medium text-slate-800">仅把所选案件的工作状态设为「已归档」。</p>
-                    <p className="text-slate-600">不会自动填写结案日期，不会办结或删除待办节点，也不会移动、重命名或改写案卷材料。</p>
-                    <p className="text-emerald-700">登记材料、节点、日志和会话均保留；需要撤销时可将状态改回在办。</p>
+                    <p className="font-medium text-slate-800">仅在案件文件夹的 case_profile.json 中标记「结案待归档」。</p>
+                    <p className="text-slate-600">不写 SQLite、案件摘要或台账；不整理、合并或移动 PDF，不生成归档材料，也不提交律所。</p>
+                    <p className="text-emerald-700">结案后仍可通过「结案待归档」筛选找到并打开；节点、日志、会话和全部案卷材料均保留。</p>
                   </>
                 ) : (
                   <>
@@ -104,7 +104,7 @@ export const BulkCaseActionModal: React.FC<{
               <button type="button" disabled={busy} onClick={onClose} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-600 cursor-pointer disabled:opacity-50">取消</button>
               <button type="button" disabled={busy || cases.length === 0} onClick={() => void confirm()} className="flex items-center gap-1.5 rounded-md bg-[#9f1e3a] px-3 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-50">
                 {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {busy ? '正在处理…' : archive ? `确认归档 ${cases.length} 个案件` : `确认移出 ${cases.length} 个案件`}
+                {busy ? '正在处理…' : close ? `确认结案 ${cases.length} 个案件` : `确认移出 ${cases.length} 个案件`}
               </button>
             </div>
           </>
@@ -113,7 +113,7 @@ export const BulkCaseActionModal: React.FC<{
             <div className="thin-scroll flex-1 overflow-y-auto px-4 py-4">
               <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs leading-6 text-emerald-800">
                 <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
-                {isArchiveResult(result) ? (
+                {isCloseResult(result) ? (
                   <div>
                     <p className="font-medium">处理完成：成功 {result.updated.length}，跳过 {result.skipped.length}，失败 {result.failed.length}</p>
                     <p>物理目录未移动；失败项保留原状态，可重新勾选后重试。</p>
@@ -126,7 +126,7 @@ export const BulkCaseActionModal: React.FC<{
                 )}
               </div>
 
-              {isArchiveResult(result) ? (
+              {isCloseResult(result) ? (
                 <div className="mt-3 space-y-1.5">
                   {resultRows.map((row) => (
                     <div key={`${row.state}-${row.caseId}`} className="flex items-start gap-2 rounded-md border border-slate-200 px-3 py-2">

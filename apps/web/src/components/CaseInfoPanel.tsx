@@ -15,7 +15,7 @@ import type { CaseProfileDraft, ProfileEditableField } from '../caseProfileAutoS
 const FIELD_LABELS: Record<string, string> = {
   caseNumber: '案号', court: '法院', causeOfAction: '案由', ourParties: '我方当事人', opponentParties: '对方当事人', thirdParties: '第三人'
 };
-const STATUS_LABELS: Record<CaseWorkStatus, string> = { active: '在办', preparing: '准备立案', pending_archive: '结案待归档', archived: '已归档' };
+const STATUS_LABELS: Record<Exclude<CaseWorkStatus, 'archived'>, string> = { active: '在办', preparing: '准备立案', pending_archive: '结案待归档' };
 const INPUT_CLASS = 'field-control mt-1 w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-[13px] text-slate-800 focus:border-slate-400 focus:outline-none';
 type SaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 
@@ -213,11 +213,13 @@ export const CaseInfoPanel: React.FC<{
     }
   }, [extracting, profile.caseId]);
 
-  const changeStatus = async (choice: CaseWorkStatus) => {
+  const changeStatus = async (choice: Exclude<CaseWorkStatus, 'archived'>) => {
     setStatusSaving(true); setEditMessage('');
     try {
       await onStatusChange(choice);
-      setEditMessage(`状态已更新为「${STATUS_LABELS[choice]}」，摘要与索引已同步，目录位置保持不变`);
+      setEditMessage(choice === 'pending_archive'
+        ? '状态已更新为「结案待归档」，仅案件文件夹 JSON 已标记，目录位置保持不变'
+        : `状态已更新为「${STATUS_LABELS[choice]}」，摘要与索引已同步，目录位置保持不变`);
     } catch (err) {
       setEditMessage(`状态更新失败：${err instanceof Error ? err.message : String(err)}`);
     } finally { setStatusSaving(false); }
@@ -251,7 +253,7 @@ export const CaseInfoPanel: React.FC<{
               <p className="mt-1 text-xs text-slate-400">字段始终可编辑；文本失焦保存，备注输入停止 800ms 后保存</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <select aria-label="案件状态" value={profile.workStatus || 'active'} disabled={statusSaving} onChange={(event) => void changeStatus(event.target.value as CaseWorkStatus)} className="select-control rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-700">
+              <select aria-label="案件状态" value={profile.workStatus || 'active'} disabled={statusSaving} onChange={(event) => void changeStatus(event.target.value as Exclude<CaseWorkStatus, 'archived'>)} className="select-control rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-700">
                 {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
               <button type="button" onClick={onOpenFiling} className="rounded-md border border-[#e7c9d2] bg-white px-3 py-2 text-xs font-medium text-[#a61e3c] hover:bg-[#fdf5f7] cursor-pointer">金助理立案 / 继续办理</button>

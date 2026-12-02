@@ -21,7 +21,7 @@ interface TodayDashboardProps {
   onOpenLocalScan: () => void;
   onOpenSuspectAudit: () => void;
   onBulkDismiss?: (caseIds: string[]) => Promise<BulkDismissResult>;
-  onBulkArchive?: (caseIds: string[]) => Promise<BulkUpdateCaseWorkStatusResult>;
+  onBulkClose?: (caseIds: string[]) => Promise<BulkUpdateCaseWorkStatusResult>;
   onCasesChanged?: () => unknown | Promise<unknown>;
   incrementalCandidateCount?: number;
   onOpenIncrementalScan?: () => void;
@@ -44,7 +44,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   onOpenLocalScan,
   onOpenSuspectAudit,
   onBulkDismiss,
-  onBulkArchive,
+  onBulkClose,
   onCasesChanged,
   incrementalCandidateCount = 0,
   onOpenIncrementalScan,
@@ -231,7 +231,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         </div>
 
         <div className="my-5"><DailyCaseLog cases={cases} onOpenCase={(caseId) => onEnterCase(caseId, 'logs')} /></div>
-        <CaseCardGrid cases={cases} onEnterCase={(id) => onEnterCase(id)} onOpenCreateCase={onOpenCreateCase} onOpenLocalScan={onOpenLocalScan} onOpenSuspectAudit={onOpenSuspectAudit} onOpenIncrementalScan={() => onOpenIncrementalScan?.()} onReconcileCases={onReconcileCases} onBulkDismiss={onBulkDismiss} onBulkArchive={onBulkArchive} onCasesChanged={onCasesChanged} />
+        <CaseCardGrid cases={cases} onEnterCase={(id) => onEnterCase(id)} onOpenCreateCase={onOpenCreateCase} onOpenLocalScan={onOpenLocalScan} onOpenSuspectAudit={onOpenSuspectAudit} onOpenIncrementalScan={() => onOpenIncrementalScan?.()} onReconcileCases={onReconcileCases} onBulkDismiss={onBulkDismiss} onBulkClose={onBulkClose} onCasesChanged={onCasesChanged} />
       </div>
 
       <PendingReviewModal

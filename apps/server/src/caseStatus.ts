@@ -1,18 +1,28 @@
 import type { CaseProfile, CaseWorkStatus } from '@litigation/shared';
 import { getCaseRow } from './db.js';
-import { updateCaseProfile } from './caseManager.js';
-import { syncLedgerFiles } from './ledgerService.js';
+import { updateCaseProfile, writeCaseProfileFile } from './caseManager.js';
 
-// 案件工作状态只是一个「标签」：切换状态时仅写入数据库与根目录描述文件
-// （_案件摘要.md 的「工作状态/是否结案」字段、01_基础信息与代理手续/case_profile.json），
-// 严禁移动或重命名真实案卷目录——目录位置变化会破坏坚果云等同步工具（用户红线）。
-const VALID_WORK_STATUSES: readonly CaseWorkStatus[] = ['preparing', 'active', 'pending_archive', 'archived'];
+// 结案与归档是两个独立动作。真实归档尚未上线，结案仅写案件文件夹中的
+// case_profile.json；严禁移动目录、整理 PDF 或把结案当作已归档。
+const VALID_WORK_STATUSES: readonly CaseWorkStatus[] = ['preparing', 'active', 'pending_archive'];
 const BULK_STATUS_LIMIT = 1000;
 
 export function updateCaseWorkStatus(caseId: string, workStatus: CaseWorkStatus): { profile: CaseProfile; rootPath: string } {
   const row = getCaseRow(caseId);
   if (!row) throw new Error('案件不存在');
+  if (workStatus === 'archived') throw new Error('归档功能尚未上线，请先只做结案处理');
   if (!VALID_WORK_STATUSES.includes(workStatus)) throw new Error('不支持的案件状态');
+  if (workStatus === 'pending_archive') {
+    const profile: CaseProfile = {
+      ...row.profile,
+      workStatus,
+      workStatusManuallySet: true,
+      workingRootPath: undefined,
+      updatedAt: new Date().toISOString()
+    };
+    writeCaseProfileFile(row.rootPath, profile);
+    return { profile, rootPath: row.rootPath };
+  }
   // workingRootPath 是旧版「归档挪目录」遗留字段，绑定的是被移动后的旧位置，一律清除。
   const profile = updateCaseProfile(caseId, { workStatus, workStatusManuallySet: true, workingRootPath: undefined });
   if (!profile) throw new Error('案件不存在');
@@ -21,26 +31,26 @@ export function updateCaseWorkStatus(caseId: string, workStatus: CaseWorkStatus)
 
 export interface BulkUpdateCaseWorkStatusResult {
   ok: true;
-  workStatus: 'archived';
+  workStatus: 'pending_archive';
   updated: Array<{ caseId: string; caseName: string; rootPath: string; profile: CaseProfile }>;
   skipped: Array<{ caseId: string; reason: string }>;
   failed: Array<{ caseId: string; caseName?: string; error: string }>;
 }
 
 /**
- * 通用批量「结案并归档」：只复用单案状态标签写入，不填结案日期、不办结节点、
- * 不删除日志/会话/材料，也绝不移动目录。单案失败不影响其他案件，最后只同步一次台账。
+ * 批量结案：只写各案件文件夹的 case_profile.json，不填结案日期、不办结节点、
+ * 不删除日志/会话/材料、不写 SQLite/案件摘要/台账，也绝不整理或移动 PDF。
  */
 export function bulkUpdateCaseWorkStatus(
   caseIds: string[],
-  workStatus: 'archived'
+  workStatus: 'pending_archive'
 ): BulkUpdateCaseWorkStatusResult {
   const uniqueIds = Array.from(new Set((caseIds || [])
     .filter((caseId): caseId is string => typeof caseId === 'string' && Boolean(caseId.trim()))
     .map((caseId) => caseId.trim())));
-  if (!uniqueIds.length) throw new Error('没有要归档的案件');
-  if (uniqueIds.length > BULK_STATUS_LIMIT) throw new Error(`单次最多归档 ${BULK_STATUS_LIMIT} 个案件`);
-  if (workStatus !== 'archived') throw new Error('批量状态操作仅支持归档');
+  if (!uniqueIds.length) throw new Error('没有要结案处理的案件');
+  if (uniqueIds.length > BULK_STATUS_LIMIT) throw new Error(`单次最多结案处理 ${BULK_STATUS_LIMIT} 个案件`);
+  if (workStatus !== 'pending_archive') throw new Error('批量状态操作仅支持结案处理');
 
   const result: BulkUpdateCaseWorkStatusResult = {
     ok: true,
@@ -73,7 +83,5 @@ export function bulkUpdateCaseWorkStatus(
     }
   }
 
-  // 单案 updateCaseWorkStatus 不同步台账；无论部分失败或全部跳过，本批量入口至多统一同步这一次。
-  syncLedgerFiles();
   return result;
 }

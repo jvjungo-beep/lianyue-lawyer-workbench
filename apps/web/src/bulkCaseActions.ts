@@ -2,7 +2,7 @@ import type { CaseWorkStatus } from '@litigation/shared';
 
 export interface BulkUpdateCaseWorkStatusResult {
   ok: true;
-  workStatus: Extract<CaseWorkStatus, 'archived'>;
+  workStatus: Extract<CaseWorkStatus, 'pending_archive'>;
   updated: Array<{ caseId: string; caseName: string; rootPath: string }>;
   skipped: Array<{ caseId: string; reason: string }>;
   failed: Array<{ caseId: string; caseName?: string; error: string }>;

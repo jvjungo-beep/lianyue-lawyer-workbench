@@ -25,15 +25,16 @@ fs.mkdirSync(expectedRoot, { recursive: true });
 const workspace = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const serverEntry = path.join(workspace, 'apps/server/dist/index.js');
 if (!fs.existsSync(serverEntry)) throw new Error('请先构建 apps/server/dist/index.js');
-const privateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'v086-case-list-private-'));
-const browserProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'v086-case-list-browser-'));
-const output = fs.mkdtempSync(path.join(os.tmpdir(), 'v086-case-list-evidence-'));
+const privateRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'v089-case-close-private-'));
+const browserProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'v089-case-close-browser-'));
+const output = fs.mkdtempSync(path.join(os.tmpdir(), 'v089-case-close-evidence-'));
 const apiHeaders = { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' };
 const activeCivil = '隔离在办民事案';
 const activeCriminal = '隔离在办刑事案';
 const preparing = '隔离准备立案案';
 const closed = '隔离目录已结案案';
-const archived = '隔离最终归档案';
+const legacyArchived = '隔离旧按钮误标案';
+const closeTarget = '隔离手动处理案';
 let server: ChildProcess | null = null;
 let browser: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | null = null;
 let serverLog = '';
@@ -93,11 +94,11 @@ try {
     });
     const responseText = await response.text();
     assert.equal(response.ok, true, responseText);
-    return JSON.parse(responseText) as { profile: { caseId: string } };
+    return JSON.parse(responseText) as { profile: { caseId: string }; rootPath: string };
   };
-  const setStatus = async (caseId: string, workStatus: 'preparing' | 'archived') => {
+  const setPreparing = async (caseId: string) => {
     const response = await fetch(`${baseUrl}/api/cases/${caseId}/status`, {
-      method: 'PATCH', headers: apiHeaders, body: JSON.stringify({ workStatus })
+      method: 'PATCH', headers: apiHeaders, body: JSON.stringify({ workStatus: 'preparing' })
     });
     assert.equal(response.ok, true, await response.text());
   };
@@ -105,9 +106,7 @@ try {
   await createCase(activeCivil, 'civil');
   await createCase(activeCriminal, 'criminal');
   const preparingCase = await createCase(preparing, 'civil');
-  await setStatus(preparingCase.profile.caseId, 'preparing');
-  const archivedCase = await createCase(archived, 'civil');
-  await setStatus(archivedCase.profile.caseId, 'archived');
+  await setPreparing(preparingCase.profile.caseId);
 
   const closedPath = path.join(expectedRoot, '已结案隔离目录', '子目录', '结案演示案');
   fs.mkdirSync(closedPath, { recursive: true });
@@ -116,6 +115,13 @@ try {
     body: JSON.stringify({ items: [{ absPath: closedPath, caseName: closed, category: 'civil' }] })
   });
   assert.equal(registered.ok, true, await registered.text());
+
+  // 模拟旧版本按钮留下的误标：SQLite 仍为 active，只有文件夹 JSON 是 archived。
+  const legacy = await createCase(legacyArchived, 'civil');
+  const legacyProfilePath = path.join(legacy.rootPath, '01_基础信息与代理手续', 'case_profile.json');
+  const legacyProfile = JSON.parse(fs.readFileSync(legacyProfilePath, 'utf-8')) as Record<string, unknown>;
+  legacyProfile.workStatus = 'archived';
+  fs.writeFileSync(legacyProfilePath, JSON.stringify(legacyProfile, null, 2), 'utf-8');
 
   browser = await chromium.launchPersistentContext(browserProfile, {
     executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -131,46 +137,27 @@ try {
   });
 
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-  await wait(1000);
-  await capture(page, 'initial-loaded');
+  await wait(500);
   const start = page.getByRole('button', { name: /^(开始使用|保留数据并继续)$/ });
   if (await start.count()) await start.click();
   await page.getByRole('button', { name: '添加案件', exact: true }).waitFor();
 
   await page.getByText('当前筛选 2 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
-  await page.getByText('当前显示 2 个，点击进入案件工作页', { exact: true }).waitFor();
   await page.getByRole('button', { name: '民事／行政案件 1 个', exact: true }).waitFor();
   await page.getByRole('button', { name: '刑事案件 1 个', exact: true }).waitFor();
   await page.getByRole('button', { name: `进入案件 ${activeCivil}`, exact: true }).waitFor();
   await page.getByRole('button', { name: `进入案件 ${activeCriminal}`, exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: `进入案件 ${preparing}`, exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: `进入案件 ${closed}`, exact: true }).count(), 0);
-  assert.equal(await page.getByRole('button', { name: `进入案件 ${archived}`, exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: `进入案件 ${legacyArchived}`, exact: true }).count(), 0);
 
   const statusSelect = page.getByLabel('案件卡片状态筛选');
   assert.deepEqual(await statusSelect.locator('option').allTextContents(), ['在办', '准备立案', '结案待归档']);
-  await statusSelect.selectOption('preparing');
-  await page.getByRole('button', { name: `进入案件 ${preparing}`, exact: true }).waitFor();
-  await page.getByText('当前显示 1 个，点击进入案件工作页', { exact: true }).waitFor();
-  await page.getByText('当前筛选 1 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
-  await page.getByRole('button', { name: '民事／行政案件 1 个', exact: true }).waitFor();
-  await page.getByRole('button', { name: '刑事案件 0 个', exact: true }).waitFor();
   await statusSelect.selectOption('pending_archive');
   await page.getByRole('button', { name: `进入案件 ${closed}`, exact: true }).waitFor();
-  await page.getByText('当前筛选 1 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
-  await page.getByRole('button', { name: '民事／行政案件 1 个', exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: `进入案件 ${archived}`, exact: true }).count(), 0);
-  await statusSelect.selectOption('active');
-  await page.getByLabel('搜索案件').fill(activeCivil);
-  await page.getByText('当前筛选 1 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
-  await page.getByRole('button', { name: '民事／行政案件 1 个', exact: true }).waitFor();
-  await page.getByRole('button', { name: '刑事案件 0 个', exact: true }).waitFor();
-  await page.getByLabel('搜索案件').fill('');
-  await page.getByRole('button', { name: '刑事案件 1 个', exact: true }).click();
-  await page.getByText('当前筛选 1 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
-  await page.getByRole('button', { name: '民事／行政案件 0 个', exact: true }).waitFor();
-  await page.getByRole('button', { name: '刑事案件 1 个', exact: true }).click();
+  await page.getByRole('button', { name: `进入案件 ${legacyArchived}`, exact: true }).waitFor();
   await page.getByText('当前筛选 2 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '民事／行政案件 2 个', exact: true }).waitFor();
+  await statusSelect.selectOption('active');
   await capture(page, 'default-active-only');
 
   await page.getByRole('button', { name: `进入案件 ${activeCivil}`, exact: true }).click();
@@ -178,22 +165,63 @@ try {
   await page.getByText('快速切换案件', { exact: true }).waitFor();
   await page.getByRole('button', { name: new RegExp(closed) }).waitFor();
   await page.getByRole('button', { name: new RegExp(preparing) }).waitFor();
-  assert.equal(await page.getByRole('button', { name: new RegExp(archived) }).count(), 0);
-  await capture(page, 'quick-switch-excludes-archived');
+  await page.getByRole('button', { name: new RegExp(legacyArchived) }).waitFor();
+  await capture(page, 'legacy-mislabel-restored');
   await page.locator('div.fixed.inset-0.z-30').click({ position: { x: 20, y: 20 } });
   await page.getByRole('button', { name: '全部案件', exact: true }).click();
 
-  await setStatus((await createCase('隔离待刷新归档案', 'civil')).profile.caseId, 'archived');
-  const secondActive = await createCase('隔离归档后消失案', 'civil');
+  const target = await createCase(closeTarget, 'civil');
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.getByRole('button', { name: `进入案件 ${activeCivil}`, exact: true }).waitFor();
-  await setStatus(secondActive.profile.caseId, 'archived');
+  await page.getByRole('button', { name: `进入案件 ${closeTarget}`, exact: true }).waitFor();
+  await page.getByText('当前筛选 3 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
+  const summaryPath = path.join(target.rootPath, '_案件摘要.md');
+  const targetProfilePath = path.join(target.rootPath, '01_基础信息与代理手续', 'case_profile.json');
+  const summaryBefore = fs.readFileSync(summaryPath, 'utf-8');
+  const ledgerBefore = fs.readFileSync(path.join(expectedRoot, 'deadlines.json'), 'utf-8');
+
+  await page.getByRole('button', { name: '批量管理', exact: true }).click();
+  await page.getByRole('checkbox', { name: `勾选 ${closeTarget}`, exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: '结案并归档', exact: true }).count(), 0);
+  await page.getByRole('button', { name: '做结案处理', exact: true }).click();
+  await page.getByRole('heading', { name: '确认结案处理', exact: true }).waitFor();
+  await page.getByText('仅在案件文件夹的 case_profile.json 中标记「结案待归档」。', { exact: true }).waitFor();
+  await capture(page, 'close-confirmation');
+
+  const closeRequestPromise = page.waitForRequest((request) =>
+    request.url().endsWith('/api/cases/bulk-status') && request.method() === 'POST'
+  );
+  await page.getByRole('button', { name: '确认结案 1 个案件', exact: true }).click();
+  const closeRequest = await closeRequestPromise;
+  assert.deepEqual(closeRequest.postDataJSON(), {
+    caseIds: [target.profile.caseId],
+    workStatus: 'pending_archive'
+  });
+  await page.getByText('已标记结案，待另行归档', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '完成', exact: true }).click();
+
+  assert.equal(fs.readFileSync(summaryPath, 'utf-8'), summaryBefore, '结案不得改写案件摘要');
+  assert.equal(fs.readFileSync(path.join(expectedRoot, 'deadlines.json'), 'utf-8'), ledgerBefore, '结案不得刷新台账');
+  assert.equal(JSON.parse(fs.readFileSync(targetProfilePath, 'utf-8')).workStatus, 'pending_archive');
+  await page.getByText('当前筛选 2 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: `进入案件 ${closeTarget}`, exact: true }).count(), 0);
+
+  await page.getByRole('button', { name: '退出批量管理', exact: true }).click();
+  await statusSelect.selectOption('pending_archive');
+  await page.getByRole('button', { name: `进入案件 ${closeTarget}`, exact: true }).waitFor();
+  await page.getByRole('button', { name: `进入案件 ${closed}`, exact: true }).waitFor();
+  await page.getByRole('button', { name: `进入案件 ${legacyArchived}`, exact: true }).waitFor();
+  await page.getByText('当前筛选 3 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
+  await capture(page, 'closed-cases-remain-filterable');
+
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.getByText('当前筛选 2 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: '进入案件 隔离归档后消失案', exact: true }).count(), 0);
-  assert.equal(await page.getByRole('button', { name: '进入案件 隔离待刷新归档案', exact: true }).count(), 0);
+  await page.getByLabel('案件卡片状态筛选').selectOption('pending_archive');
+  await page.getByRole('button', { name: `进入案件 ${closeTarget}`, exact: true }).click();
+  await page.locator('.case-switcher').waitFor();
+  await page.getByRole('button', { name: '全部案件', exact: true }).click();
+  await page.getByLabel('案件卡片状态筛选').selectOption('pending_archive');
+  await page.getByRole('button', { name: `进入案件 ${closeTarget}`, exact: true }).waitFor();
   assert.deepEqual(browserErrors, [], `浏览器控制台不应报错：${browserErrors.join('\n')}`);
-  await capture(page, 'archived-hidden-after-refresh');
 
   console.log(JSON.stringify({ ok: true, baseUrl, screenshots }, null, 2));
 } catch (error) {

@@ -260,11 +260,11 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ workStatus })
     }),
-  bulkUpdateCaseStatus: (caseIds: string[]) =>
+  bulkCloseCases: (caseIds: string[]) =>
     req<BulkUpdateCaseWorkStatusResult>('/api/cases/bulk-status', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ caseIds, workStatus: 'archived' })
+      body: JSON.stringify({ caseIds, workStatus: 'pending_archive' })
     }),
   // ─── 律师名册与委托手续生成 ───────────────────────────
   listLawyers: () => req<LawyerProfile[]>('/api/lawyers'),

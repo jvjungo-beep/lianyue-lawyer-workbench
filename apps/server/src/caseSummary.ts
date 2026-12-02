@@ -38,6 +38,35 @@ export function resolveWorkStatusForPath(
   return current;
 }
 
+/** 文件夹中的结案标记优先于 SQLite 镜像；文件缺失或损坏时安全回退。 */
+export function resolveStoredWorkStatus(
+  profile: Pick<CaseProfile, 'workStatus' | 'stage' | 'workStatusManuallySet'>,
+  rootPath: string
+): CaseWorkStatus {
+  let merged = profile;
+  try {
+    const profilePath = path.join(rootPath, '01_基础信息与代理手续', 'case_profile.json');
+    const disk = JSON.parse(fs.readFileSync(profilePath, 'utf-8')) as Partial<CaseProfile>;
+    if (disk && typeof disk === 'object') {
+      const diskStatus = ['preparing', 'active', 'pending_archive', 'archived'].includes(disk.workStatus || '')
+        ? disk.workStatus
+        : undefined;
+      merged = {
+        ...profile,
+        ...(diskStatus ? { workStatus: diskStatus } : {}),
+        ...(typeof disk.workStatusManuallySet === 'boolean'
+          ? { workStatusManuallySet: disk.workStatusManuallySet }
+          : {})
+      };
+    }
+  } catch {
+    // 旧案卷可能没有状态文件；坏 JSON 也不得让整个案件清单失败。
+  }
+  const resolved = resolveWorkStatusForPath(merged, rootPath);
+  // 真实归档从未上线，现存 archived 只能是旧按钮留下的误标，只读恢复为待归档。
+  return resolved === 'archived' ? 'pending_archive' : resolved;
+}
+
 function cleanValue(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').trim();
 }
@@ -83,7 +112,7 @@ export function syncCaseProfileToSummary(rootPath: string, profile: CaseProfile)
     阶段: profile.stage,
     承办律师: profile.attorney || '',
     工作状态: WORK_STATUS_LABELS[workStatus],
-    是否结案: workStatus === 'archived' ? 'true' : 'false',
+    是否结案: workStatus === 'pending_archive' || workStatus === 'archived' ? 'true' : 'false',
     是否排除: profile.excluded ? 'true' : 'false'
   });
 }

@@ -399,12 +399,12 @@ export async function createApp() {
 
   app.patch<{ Params: { caseId: string }; Body: { workStatus?: CaseWorkStatus } }>('/api/cases/:caseId/status', async (req) => {
     const updated = updateCaseWorkStatus(req.params.caseId, req.body?.workStatus as CaseWorkStatus);
-    syncLedgerFiles();
+    if (updated.profile.workStatus !== 'pending_archive') syncLedgerFiles();
     return updated;
   });
-  app.post<{ Body: { caseIds?: string[]; workStatus?: 'archived' } }>('/api/cases/bulk-status', async (req, reply) => {
+  app.post<{ Body: { caseIds?: string[]; workStatus?: 'pending_archive' } }>('/api/cases/bulk-status', async (req, reply) => {
     try {
-      return bulkUpdateCaseWorkStatus(Array.isArray(req.body?.caseIds) ? req.body.caseIds : [], req.body?.workStatus || 'archived');
+      return bulkUpdateCaseWorkStatus(Array.isArray(req.body?.caseIds) ? req.body.caseIds : [], req.body?.workStatus || 'pending_archive');
     } catch (error) {
       return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
     }

@@ -840,7 +840,7 @@ export const App: React.FC = () => {
           onEnterCase={(id, tab, deadlineId) => loadCaseDetail(id, { tab, deadlineId })}
           onEnterPendingReviewCase={(id, docId) => loadCaseDetail(id, { tab: 'assistant', focusDocId: docId, focusInbox: !docId })}
           onBulkDismiss={(caseIds) => api.bulkDismissCases(caseIds)}
-          onBulkArchive={(caseIds) => api.bulkUpdateCaseStatus(caseIds)}
+          onBulkClose={(caseIds) => api.bulkCloseCases(caseIds)}
           onCasesChanged={refreshCasesList}
           onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
           onOpenTeamTodos={() => setTeamTodoOpen(true)}

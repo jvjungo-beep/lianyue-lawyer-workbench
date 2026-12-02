@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, CheckSquare, ChevronDown, FolderPlus, RefreshCw, ScanSearch, Search, Square, Trash2, X } from 'lucide-react';
+import { CheckCircle2, CheckSquare, ChevronDown, FolderPlus, RefreshCw, ScanSearch, Search, Square, Trash2, X } from 'lucide-react';
 import type { BulkDismissResult, CaseBusinessCategory, CaseSummary, CaseWorkStatus } from '@litigation/shared';
 import { summarizeCaseCategories } from '../caseCategorySummary';
 import { filterMainCaseListByStatus, getMainCaseListEligibleCases } from '../mainCaseList';
@@ -18,7 +18,7 @@ export interface CaseCardGridProps {
   onOpenSuspectAudit: () => void;
   onOpenIncrementalScan: () => void;
   onBulkDismiss?: (caseIds: string[]) => Promise<BulkDismissResult>;
-  onBulkArchive?: (caseIds: string[]) => Promise<BulkUpdateCaseWorkStatusResult>;
+  onBulkClose?: (caseIds: string[]) => Promise<BulkUpdateCaseWorkStatusResult>;
   onCasesChanged?: () => unknown | Promise<unknown>;
   onReconcileCases: () => Promise<{
     checkedCount: number;
@@ -101,7 +101,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   onOpenSuspectAudit,
   onOpenIncrementalScan,
   onBulkDismiss,
-  onBulkArchive,
+  onBulkClose,
   onCasesChanged,
   onReconcileCases
 }) => {
@@ -179,8 +179,8 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
 
   const openBulkAction = (action: BulkCaseAction) => {
     if (!selectedCases.length) return;
-    if (action === 'archive' && !onBulkArchive) {
-      setReconcileNotice('批量归档接口尚未接入，请由主控程序补充 onBulkArchive 后重试');
+    if (action === 'close' && !onBulkClose) {
+      setReconcileNotice('批量结案接口尚未接入，请由主控程序补充 onBulkClose 后重试');
       return;
     }
     setBulkActionCases(selectedCases);
@@ -192,7 +192,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
     if (bulkAction === 'dismiss') {
       return onBulkDismiss ? await onBulkDismiss(ids) : await api.bulkDismissCases(ids);
     }
-    if (bulkAction === 'archive' && onBulkArchive) return await onBulkArchive(ids);
+    if (bulkAction === 'close' && onBulkClose) return await onBulkClose(ids);
     throw new Error('批量操作尚未接入');
   };
 
@@ -556,11 +556,11 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
             <button
               type="button"
               disabled={selectedIds.size === 0}
-              onClick={() => openBulkAction('archive')}
-              title={onBulkArchive ? '仅将状态设为已归档，材料、节点、日志、会话与物理目录均保留' : '等待主控程序接入批量归档接口'}
+              onClick={() => openBulkAction('close')}
+              title={onBulkClose ? '仅在案件文件夹 JSON 中标记结案待归档，不处理 PDF、不提交律所' : '等待主控程序接入批量结案接口'}
               className="flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:border-[#a61e3c] hover:text-[#a61e3c] cursor-pointer disabled:opacity-45"
             >
-              <Archive className="h-3.5 w-3.5" />结案并归档
+              <CheckCircle2 className="h-3.5 w-3.5" />做结案处理
             </button>
             <button
               type="button"

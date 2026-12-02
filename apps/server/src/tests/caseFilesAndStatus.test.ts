@@ -21,15 +21,15 @@ const {
 } = await import('../caseManager.js');
 const { listCaseFileTree } = await import('../caseFiles.js');
 const { updateCaseWorkStatus } = await import('../caseStatus.js');
-const { getCaseRow, listCases } = await import('../db.js');
+const { getCaseRow, getDb, listCases } = await import('../db.js');
 
 after(async () => {
   await closeAllCaseWatchers();
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('真实文件树、摘要同步与四态状态标签：切换状态绝不移动案卷目录', async () => {
-  const created = createNewCase({ caseName: '真实目录与归档测试案', attorney: '张律师' });
+test('结案只写文件夹 JSON，列表可读且后续保存不覆盖；归档入口尚未开放', () => {
+  const created = createNewCase({ caseName: '真实目录与状态测试案', attorney: '张律师' });
   const caseId = created.profile.caseId;
   const originalRoot = created.rootPath;
   const customDir = path.join(originalRoot, '07_客户补充材料', '图片与扫描件');
@@ -49,41 +49,42 @@ test('真实文件树、摘要同步与四态状态标签：切换状态绝不�
   assert.equal(renamed?.caseName, '人工确认的真实案件名称');
   assert.equal(getCaseRow(caseId)?.rootPath, originalRoot);
   assert.equal(listCases().find((item) => item.id === caseId)?.name, '人工确认的真实案件名称');
-  assert.equal(listCases().find((item) => item.id === caseId)?.stage, '一审');
-  assert.match(fs.readFileSync(path.join(originalRoot, '_案件摘要.md'), 'utf-8'), /人工确认的真实案件名称/);
-  assert.match(fs.readFileSync(path.join(originalRoot, '01_基础信息与代理手续', 'case_profile.json'), 'utf-8'), /人工确认的真实案件名称/);
+  const profilePath = path.join(originalRoot, '01_基础信息与代理手续', 'case_profile.json');
+  const summaryPath = path.join(originalRoot, '_案件摘要.md');
+  assert.match(fs.readFileSync(summaryPath, 'utf-8'), /人工确认的真实案件名称/);
+  assert.match(fs.readFileSync(profilePath, 'utf-8'), /人工确认的真实案件名称/);
 
-  const pending = await updateCaseWorkStatus(caseId, 'pending_archive');
+  const rawProfileBefore = (getDb().prepare('SELECT profile_json FROM cases WHERE id=?').get(caseId) as { profile_json: string }).profile_json;
+  const summaryBefore = fs.readFileSync(summaryPath, 'utf-8');
+  const pending = updateCaseWorkStatus(caseId, 'pending_archive');
+  assert.equal(pending.profile.workStatus, 'pending_archive');
+  assert.equal(pending.profile.workStatusManuallySet, true);
   assert.equal(pending.rootPath, originalRoot);
-  assert.equal(fs.existsSync(originalRoot), true);
-  assert.match(fs.readFileSync(path.join(originalRoot, '_案件摘要.md'), 'utf-8'), /工作状态: 结案待归档/);
-  assert.match(fs.readFileSync(path.join(originalRoot, '_案件摘要.md'), 'utf-8'), /承办律师: 张律师/);
-
-  const archived = await updateCaseWorkStatus(caseId, 'archived');
-  assert.equal(archived.profile.workStatus, 'archived');
-  // 用户红线：切换状态只改标签与根目录描述文件，绝不移动案卷目录位置（保护坚果云同步）
-  assert.equal(archived.rootPath, originalRoot);
-  assert.equal(fs.existsSync(originalRoot), true);
+  assert.equal((getDb().prepare('SELECT profile_json FROM cases WHERE id=?').get(caseId) as { profile_json: string }).profile_json, rawProfileBefore, '结案不得改写 SQLite');
+  assert.equal(fs.readFileSync(summaryPath, 'utf-8'), summaryBefore, '结案不得改写案件摘要');
+  assert.equal(JSON.parse(fs.readFileSync(profilePath, 'utf-8')).workStatus, 'pending_archive');
+  assert.equal(getCaseRow(caseId)?.profile.workStatus, 'pending_archive');
+  assert.equal(listCases().find((item) => item.id === caseId)?.workStatus, 'pending_archive');
   assert.equal(fs.existsSync(path.join(path.dirname(originalRoot), '已归档')), false);
-  assert.equal(fs.existsSync(path.join(originalRoot, '07_客户补充材料', '图片与扫描件', '未登记图片.txt')), true);
-  assert.match(fs.readFileSync(path.join(originalRoot, '_案件摘要.md'), 'utf-8'), /是否结案: true/);
-  assert.match(fs.readFileSync(path.join(originalRoot, '_案件摘要.md'), 'utf-8'), /工作状态: 已归档/);
-  assert.match(fs.readFileSync(path.join(originalRoot, '01_基础信息与代理手续', 'case_profile.json'), 'utf-8'), /"workStatus": "archived"/);
-  assert.equal(getCaseRow(caseId)?.rootPath, originalRoot);
-  assert.equal(listCases().find((item) => item.id === caseId)?.workStatus, 'archived');
-  assert.equal(getCaseRow(caseId)?.profile.workingRootPath, undefined);
+  assert.equal(fs.existsSync(path.join(customDir, '未登记图片.txt')), true);
 
-  const restored = await updateCaseWorkStatus(caseId, 'active');
+  const updatedAfterClose = updateCaseProfile(caseId, { notes: '结案后补充资料，状态不得回退' });
+  assert.equal(updatedAfterClose?.workStatus, 'pending_archive');
+  assert.match(fs.readFileSync(summaryPath, 'utf-8'), /工作状态: 结案待归档/);
+  assert.match(fs.readFileSync(summaryPath, 'utf-8'), /是否结案: true/);
+  assert.throws(() => updateCaseWorkStatus(caseId, 'archived'), /归档功能尚未上线/);
+  assert.equal(getCaseRow(caseId)?.profile.workStatus, 'pending_archive');
+
+  const restored = updateCaseWorkStatus(caseId, 'active');
   assert.equal(restored.rootPath, originalRoot);
-  assert.equal(fs.existsSync(path.join(originalRoot, '07_客户补充材料', '图片与扫描件', '未登记图片.txt')), true);
-  assert.match(fs.readFileSync(path.join(originalRoot, '_案件摘要.md'), 'utf-8'), /工作状态: 在办/);
-  assert.match(fs.readFileSync(path.join(originalRoot, '_案件摘要.md'), 'utf-8'), /是否结案: false/);
+  assert.match(fs.readFileSync(summaryPath, 'utf-8'), /工作状态: 在办/);
+  assert.match(fs.readFileSync(summaryPath, 'utf-8'), /是否结案: false/);
   assert.equal(getCaseRow(caseId)?.profile.caseId, caseId);
 
-  const preparing = await updateCaseWorkStatus(caseId, 'preparing');
+  const preparing = updateCaseWorkStatus(caseId, 'preparing');
   assert.equal(preparing.profile.workStatus, 'preparing');
   assert.equal(preparing.rootPath, originalRoot);
-  assert.match(fs.readFileSync(path.join(originalRoot, '_案件摘要.md'), 'utf-8'), /工作状态: 准备立案/);
+  assert.match(fs.readFileSync(summaryPath, 'utf-8'), /工作状态: 准备立案/);
   assert.equal(listCases().find((item) => item.id === caseId)?.workStatus, 'preparing');
 });
 
@@ -109,12 +110,28 @@ test('已结案目录为存量案件提供默认状态，人工改回在办优�
   assert.equal(getCaseRow(caseId)?.profile.workStatus, 'active');
   assert.equal(listCases().find((item) => item.id === caseId)?.workStatus, 'active');
 
-  const archived = updateCaseWorkStatus(caseId, 'archived');
-  assert.equal(archived.profile.workStatus, 'archived');
-  assert.equal(archived.rootPath, caseRoot);
-  assert.equal(getCaseRow(caseId)?.profile.workStatus, 'archived');
+  assert.throws(() => updateCaseWorkStatus(caseId, 'archived'), /归档功能尚未上线/);
+  assert.equal(getCaseRow(caseId)?.profile.workStatus, 'active');
   assert.equal(fs.readFileSync(material, 'utf-8'), '不得改变的案卷正文');
   assert.equal(fs.existsSync(path.join(path.dirname(caseRoot), '已归档')), false);
+});
+
+test('旧归档误标只读恢复为结案待归档，坏文件回退 SQLite 且不自动改写', () => {
+  const created = createNewCase({ caseName: '旧按钮误标恢复案' });
+  const caseId = created.profile.caseId;
+  const profilePath = path.join(created.rootPath, '01_基础信息与代理手续', 'case_profile.json');
+  const disk = JSON.parse(fs.readFileSync(profilePath, 'utf-8')) as Record<string, unknown>;
+  disk.workStatus = 'archived';
+  fs.writeFileSync(profilePath, JSON.stringify(disk, null, 2), 'utf-8');
+  const legacyRaw = fs.readFileSync(profilePath, 'utf-8');
+
+  assert.equal(getCaseRow(caseId)?.profile.workStatus, 'pending_archive');
+  assert.equal(listCases().find((item) => item.id === caseId)?.workStatus, 'pending_archive');
+  assert.equal(fs.readFileSync(profilePath, 'utf-8'), legacyRaw, '读取兼容不得自动改写文件');
+
+  fs.writeFileSync(profilePath, '{broken-json', 'utf-8');
+  assert.equal(getCaseRow(caseId)?.profile.workStatus, 'active', '坏文件应回退 SQLite 原状态');
+  assert.equal(listCases().find((item) => item.id === caseId)?.workStatus, 'active');
 });
 
 test('空白建案位于已结案目录时同样默认结案待归档', () => {

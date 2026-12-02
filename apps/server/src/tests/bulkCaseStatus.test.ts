@@ -48,7 +48,7 @@ function snapshotExceptGenerated(rootPath: string): Record<string, string> {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const absolute = path.join(directory, entry.name);
       const relative = path.relative(rootPath, absolute);
-      if (relative === '_案件摘要.md' || relative === path.join('01_基础信息与代理手续', 'case_profile.json')) continue;
+      if (relative === path.join('01_基础信息与代理手续', 'case_profile.json')) continue;
       if (entry.isDirectory()) {
         snapshot[relative] = '<directory>';
         walk(absolute);
@@ -71,9 +71,9 @@ function ledgerRevision(): number {
   return Number(JSON.parse(fs.readFileSync(path.join(root, 'deadlines.json'), 'utf-8')).revision || 0);
 }
 
-test('批量归档去重并跳过缺失：保留材料/节点/日志/会话，不编造日期，物理材料逐字节不变且台账只同步一次', () => {
-  const first = createNewCase({ caseName: '批量归档甲' });
-  const second = createNewCase({ caseName: '批量归档乙' });
+test('批量结案去重并跳过缺失：保留材料/节点/日志/会话，不编造日期，物理材料逐字节不变且台账不变', () => {
+  const first = createNewCase({ caseName: '批量处理甲' });
+  const second = createNewCase({ caseName: '批量处理乙' });
   const firstId = first.profile.caseId;
   const secondId = second.profile.caseId;
   const material = seedRelatedRecords(firstId, first.profile.caseName, first.rootPath);
@@ -81,35 +81,44 @@ test('批量归档去重并跳过缺失：保留材料/节点/日志/会话，�
   const secondBefore = snapshotExceptGenerated(second.rootPath);
   const originalRoots = [first.rootPath, second.rootPath];
   initializeLedgerRevision(20);
+  const db = getDb();
+  const rawProfileBefore = new Map([firstId, secondId].map((caseId) => [
+    caseId,
+    (db.prepare('SELECT profile_json FROM cases WHERE id=?').get(caseId) as { profile_json: string }).profile_json
+  ]));
 
-  const result = bulkUpdateCaseWorkStatus([firstId, firstId, secondId, 'case_missing', 'case_missing'], 'archived');
+  const result = bulkUpdateCaseWorkStatus([firstId, firstId, secondId, 'case_missing', 'case_missing'], 'pending_archive');
   assert.equal(result.ok, true);
-  assert.equal(result.workStatus, 'archived');
+  assert.equal(result.workStatus, 'pending_archive');
   assert.deepEqual(result.updated.map((item) => item.caseId).sort(), [firstId, secondId].sort());
   assert.deepEqual(result.skipped, [{ caseId: 'case_missing', reason: '案件不存在（可能已移出）' }]);
   assert.deepEqual(result.failed, []);
-  assert.equal(ledgerRevision(), 21, '整个批次只能 syncLedgerFiles 一次');
+  assert.equal(ledgerRevision(), 20, '结案仅写案件 JSON，不得刷新台账');
 
   for (const [index, caseId] of [firstId, secondId].entries()) {
     const row = getCaseRow(caseId);
-    assert.equal(row?.profile.workStatus, 'archived');
-    assert.equal(row?.profile.closedDate, undefined, '归档不得编造结案日期');
+    assert.equal(row?.profile.workStatus, 'pending_archive');
+    assert.equal(
+      (db.prepare('SELECT profile_json FROM cases WHERE id=?').get(caseId) as { profile_json: string }).profile_json,
+      rawProfileBefore.get(caseId),
+      'SQLite 原始画像不得被结案动作改写'
+    );
+    assert.equal(row?.profile.closedDate, undefined, '结案不得编造结案日期');
     assert.equal(row?.rootPath, originalRoots[index], '不得移动目录');
   }
   assert.equal(listDocuments(firstId).length, 1, '登记材料不得删除');
   assert.equal(listDocuments(firstId)[0].needsReview, true, '待复核标记不得改变');
   assert.equal(fs.readFileSync(material).toString('base64'), Buffer.from([0, 1, 2, 255, 72, 73]).toString('base64'));
-  assert.deepEqual(snapshotExceptGenerated(first.rootPath), firstBefore, '除状态摘要/资料 JSON 外不得改写任何物理文件');
+  assert.deepEqual(snapshotExceptGenerated(first.rootPath), firstBefore, '除 case_profile.json 外，摘要、材料和其他文件均不得变化');
   assert.deepEqual(snapshotExceptGenerated(second.rootPath), secondBefore);
 
-  const db = getDb();
   assert.equal((db.prepare('SELECT COUNT(*) AS count FROM deadlines WHERE case_id=? AND status=\'pending\'').get(firstId) as { count: number }).count, 1);
   assert.equal((db.prepare('SELECT completed_at FROM deadlines WHERE case_id=?').get(firstId) as { completed_at: string | null }).completed_at, null, '不得办结待办或编造完成日期');
   assert.equal((db.prepare('SELECT COUNT(*) AS count FROM chat_messages WHERE case_id=?').get(firstId) as { count: number }).count, 1, '会话不得删除');
   assert.equal((db.prepare('SELECT COUNT(*) AS count FROM case_logs WHERE case_id=?').get(firstId) as { count: number }).count, 1, '日志不得删除');
 });
 
-test('批量归档单案写入失败归入 failed，其他案件继续，失败案数据库状态不变且仍只同步一次', () => {
+test('批量结案单案写入失败归入 failed，其他案件继续，失败案数据库状态不变且台账仍不变', () => {
   const good = createNewCase({ caseName: '部分失败正常案' });
   const bad = createNewCase({ caseName: '部分失败故障案' });
   const profileJson = path.join(bad.rootPath, '01_基础信息与代理手续', 'case_profile.json');
@@ -117,21 +126,31 @@ test('批量归档单案写入失败归入 failed，其他案件继续，失败�
   fs.mkdirSync(profileJson, { recursive: true });
   initializeLedgerRevision(40);
 
-  const result = bulkUpdateCaseWorkStatus([good.profile.caseId, bad.profile.caseId], 'archived');
+  const result = bulkUpdateCaseWorkStatus([good.profile.caseId, bad.profile.caseId], 'pending_archive');
   assert.deepEqual(result.updated.map((item) => item.caseId), [good.profile.caseId]);
   assert.equal(result.failed.length, 1);
   assert.equal(result.failed[0].caseId, bad.profile.caseId);
   assert.equal(result.failed[0].caseName, '部分失败故障案');
   assert.ok(result.failed[0].error);
-  assert.equal(getCaseRow(good.profile.caseId)?.profile.workStatus, 'archived');
+  assert.equal(getCaseRow(good.profile.caseId)?.profile.workStatus, 'pending_archive');
   assert.equal(getCaseRow(bad.profile.caseId)?.profile.workStatus, 'active', '失败案不得假装归档成功');
-  assert.equal(ledgerRevision(), 41);
+  assert.equal(ledgerRevision(), 40, '部分失败也不得触台账写入');
 });
 
-test('批量归档拒绝空集合和超过上限的输入，不产生隐式操作', () => {
-  assert.throws(() => bulkUpdateCaseWorkStatus([], 'archived'), /没有要归档的案件/);
+test('批量结案拒绝空集合和超过上限的输入，不产生隐式操作', () => {
+  assert.throws(() => bulkUpdateCaseWorkStatus([], 'pending_archive'), /没有要结案处理的案件/);
   assert.throws(
-    () => bulkUpdateCaseWorkStatus(Array.from({ length: 1001 }, (_, index) => `case_${index}`), 'archived'),
-    /单次最多归档 1000 个案件/
+    () => bulkUpdateCaseWorkStatus(Array.from({ length: 1001 }, (_, index) => `case_${index}`), 'pending_archive'),
+    /单次最多结案处理 1000 个案件/
   );
+
+  const created = createNewCase({ caseName: '拒绝旧归档请求案' });
+  const profilePath = path.join(created.rootPath, '01_基础信息与代理手续', 'case_profile.json');
+  const before = fs.readFileSync(profilePath, 'utf-8');
+  assert.throws(
+    () => bulkUpdateCaseWorkStatus([created.profile.caseId], 'archived' as 'pending_archive'),
+    /批量状态操作仅支持结案处理/
+  );
+  assert.equal(fs.readFileSync(profilePath, 'utf-8'), before);
+  assert.equal(getCaseRow(created.profile.caseId)?.profile.workStatus, 'active');
 });
