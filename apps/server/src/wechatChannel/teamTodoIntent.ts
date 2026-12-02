@@ -3,6 +3,7 @@
  * 团队服务通过 gateway 隔离，测试不会触碰真实数据库、模型或网络。
  */
 import crypto from 'node:crypto';
+import { WECHAT_UNBOUND_PERSON_KEY } from '@litigation/shared';
 import { validateTeamTodoDueAt } from '../teamTodoStore.js';
 import {
   createModelClient,
@@ -229,20 +230,9 @@ async function defaultGateway(): Promise<TeamTodoGateway> {
   };
 }
 
-export const WECHAT_SENDER_BINDING_GUIDANCE =
-  '当前微信发送人尚未绑定团队成员，本次查询或操作已拒绝，未调用模型、台账、下载或任务。请在设置页「团队待办 → 微信发送人绑定」把 from_user_id 绑定到可用成员后重试；发送 /help 可查看指令。';
-
 export function isWechatHelpRequest(rawText: string): boolean {
   const text = rawText.trim();
   return !text || /^(\/help|帮助|指令|菜单)$/.test(text);
-}
-
-/** command 层的独立门禁；service 入口另有同样的检查，任何单层改动都不会绕过身份核验。 */
-export async function resolveCommandSender(options: TeamTodoCommandOptions): Promise<TeamPersonLike | null> {
-  const fromUserId = (options.message?.fromUserId || options.sender?.fromUserId || '').trim();
-  if (!fromUserId) return null;
-  const gateway = options.gateway || (await defaultGateway());
-  return gateway.resolveWechatUser(fromUserId);
 }
 
 function personKey(person: TeamPersonLike | null): string {
@@ -266,15 +256,9 @@ function overviewMembers(overview: unknown): TeamPersonLike[] {
     : [];
 }
 
-function overviewDegradedReason(overview: unknown): string {
-  const source = asObject(overview);
-  if (!source || !Array.isArray(source.issues)) return '';
-  const degraded = source.issues.find((issue) => {
-    const record = asObject(issue);
-    return record && typeof record.code === 'string' && ['worklog_root_unavailable', 'todo_root_unavailable', 'items_unavailable', 'events_unavailable'].includes(record.code);
-  });
-  const record = asObject(degraded);
-  return record && typeof record.message === 'string' ? record.message : degraded ? '团队目录不可用' : '';
+function overviewCurrentOperator(overview: unknown): TeamPersonLike | null {
+  const operator = asObject(asObject(overview)?.currentOperator);
+  return operator as TeamPersonLike | null;
 }
 
 function unwrapTodo(value: unknown): TeamTodoRecordLike | null {
@@ -488,24 +472,6 @@ export async function handleTeamTodoCommand(
     };
   }
 
-  const fromUserId = options.message?.fromUserId || options.sender?.fromUserId || '';
-  let recorder: TeamPersonLike | null;
-  try {
-    recorder = fromUserId.trim() ? await gateway.resolveWechatUser(fromUserId) : null;
-  } catch (err) {
-    return {
-      handled: true,
-      text: `无法核对微信绑定，未创建待办：${err instanceof Error ? err.message : String(err)}`
-    };
-  }
-  const recordedByPersonKey = personKey(recorder);
-  if (!recorder || !recordedByPersonKey) {
-    return {
-      handled: true,
-      text: '请先在设置页把当前微信账号绑定到团队成员，再创建团队待办。本次未创建。'
-    };
-  }
-
   let overview: unknown;
   try {
     overview = await gateway.getTeamTodoOverview();
@@ -515,6 +481,27 @@ export async function handleTeamTodoCommand(
       text: `读取团队成员失败，未创建待办：${err instanceof Error ? err.message : String(err)}`
     };
   }
+
+  const fromUserId = options.message?.fromUserId || options.sender?.fromUserId || '';
+  const availablePersonKeys = new Set(
+    overviewMembers(overview)
+      .filter((member) => member.available !== false)
+      .map((member) => personKey(member))
+      .filter(Boolean)
+  );
+  let recorder: TeamPersonLike | null = null;
+  if (fromUserId.trim()) {
+    try {
+      const bound = await gateway.resolveWechatUser(fromUserId);
+      // 绑定只是可选署名；失效、不在当前成员目录或查询失败都自动回退。
+      if (bound && bound.available !== false && availablePersonKeys.has(personKey(bound))) recorder = bound;
+    } catch {
+      recorder = null;
+    }
+  }
+  const currentOperator = overviewCurrentOperator(overview);
+  const currentOperatorKey = currentOperator?.available !== false ? personKey(currentOperator) : '';
+  const recordedByPersonKey = personKey(recorder) || currentOperatorKey || WECHAT_UNBOUND_PERSON_KEY;
 
   let assigneePersonKey = recordedByPersonKey;
   if (intent.assigneeName !== undefined) {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { WECHAT_UNBOUND_PERSON_KEY } from '@litigation/shared';
 import type { AddTeamTodoEventInput, CreateTeamTodoInput, TeamPerson, TeamTodoItem } from '@litigation/shared';
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-team-todos-'));
@@ -23,6 +24,7 @@ const {
   updateTeamTodoConfig
 } = await import('../teamTodoService.js');
 const { appendTeamTodoEventRecord, createTeamTodoItemRecord } = await import('../teamTodoStore.js');
+const { handleWechatCommand } = await import('../wechatChannel/commandAdapter.js');
 
 interface Fixture {
   root: string;
@@ -180,6 +182,42 @@ test('创建缺省派给记录人，不编造案件或日期，并发与跨设�
   const overview = await syncTeamTodos();
   assert.equal(overview.activeItems.length, 3);
   assert.ok(fs.readdirSync(path.join(fixture.todoRoot, 'items')).filter((name) => name.endsWith('.json')).length >= 3);
+});
+
+test('微信未绑定身份可独立落待办，不伪造目录成员；工作台仍禁止该身份', async () => {
+  const input: CreateTeamTodoInput = {
+    content: '未绑定微信发送人的合成待办',
+    recordedByPersonKey: WECHAT_UNBOUND_PERSON_KEY,
+    assigneePersonKey: WECHAT_UNBOUND_PERSON_KEY,
+    operationId: 'wechat-unbound-create',
+    source: 'wechat'
+  };
+  const created = await createTeamTodo(input);
+  assert.equal(created.recordedBy, WECHAT_UNBOUND_PERSON_KEY);
+  assert.equal(created.assignee, WECHAT_UNBOUND_PERSON_KEY);
+  assert.equal((await getTeamTodoConfig()).members.some((member) => member.personKey === WECHAT_UNBOUND_PERSON_KEY), false);
+  await rejectsStatus(createTeamTodo({ ...input, operationId: 'workbench-cannot-use-wechat-fallback', source: 'workbench' }), 400);
+
+  fs.renameSync(fixture.workLogRoot, `${fixture.workLogRoot}.offline`);
+  const offlineCreated = await createTeamTodo({ ...input, content: '成员目录不可用也不受绑定限制', operationId: 'wechat-unbound-offline-worklog' });
+  assert.equal(offlineCreated.content, '成员目录不可用也不受绑定限制');
+});
+
+test('真实微信 command 与默认团队服务贯通：无绑定也落盘并可读回', async () => {
+  await updateTeamTodoConfig({ currentOperatorPersonKey: null });
+  const raw = '/团队待办 真实默认服务未绑定回归';
+  const result = await handleWechatCommand(raw, {
+    confirmArchive: true,
+    sender: { fromUserId: 'wx-really-unbound' },
+    message: { text: raw, fromUserId: 'wx-really-unbound', messageId: 8801 }
+  });
+  assert.match(result.text, /已记录团队待办/);
+  assert.ok(result.todoId);
+  const overview = await getTeamTodoOverview();
+  const saved = overview.activeItems.find((item) => item.todoId === result.todoId);
+  assert.equal(saved?.recordedBy, WECHAT_UNBOUND_PERSON_KEY);
+  assert.equal(saved?.assignee, WECHAT_UNBOUND_PERSON_KEY);
+  assert.equal(saved?.content, '真实默认服务未绑定回归');
 });
 
 test('两模拟设备完成派活、办结、回复、恢复、改派和取消，回复不改状态', async () => {

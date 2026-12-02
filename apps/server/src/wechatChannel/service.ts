@@ -33,9 +33,7 @@ import { confirmArchive, discardArchive, handleWechatCommand } from './commandAd
 import { runDocumentIntake } from './documentIntake.js';
 import { reconcileWechatFiles } from './fileDelivery.js';
 import {
-  isWechatHelpRequest,
   wechatTodoOperationId,
-  WECHAT_SENDER_BINDING_GUIDANCE,
   type TeamPersonLike,
   type WechatMessageContext
 } from './teamTodoIntent.js';
@@ -102,6 +100,7 @@ interface ProcessedMessageState {
 export interface WechatIncomingDependencies {
   sendText?: typeof sendText;
   handleCommand?: typeof handleWechatCommand;
+  /** 兼容既有调用方；消息入口不再把该字段用于访问控制。 */
   resolveWechatUser?: (fromUserId: string) => TeamPersonLike | null | Promise<TeamPersonLike | null>;
   /** 批次处理器内部传入的稳定 key；单独处理消息时不传。 */
   operationKey?: string;
@@ -383,11 +382,6 @@ async function messageLoop(signal: AbortSignal): Promise<void> {
   loopRunning = false;
 }
 
-async function resolveSenderIdentity(fromUserId: string): Promise<TeamPersonLike | null> {
-  const service = await import('../teamTodoService.js');
-  return service.resolveWechatUser(fromUserId);
-}
-
 export async function handleWechatIncomingMessage(
   message: IlinkMessage,
   creds: WechatCredentials,
@@ -421,20 +415,8 @@ export async function handleWechatIncomingMessage(
   let taskId: string | undefined;
   let caseId: string | undefined;
   let todoId: string | undefined;
-  let accessDenial = '';
-  if (!isWechatHelpRequest(text)) {
-    try {
-      const resolve = dependencies.resolveWechatUser || resolveSenderIdentity;
-      const sender = await resolve(from);
-      if (!sender) accessDenial = WECHAT_SENDER_BINDING_GUIDANCE;
-    } catch (error) {
-      accessDenial = `无法核对微信绑定，本次操作已拒绝：${error instanceof Error ? error.message : String(error)}`;
-    }
-  }
 
-  if (accessDenial) {
-    resultText = accessDenial;
-  } else if (pendingArchive && /^(确认|确认归档|好|是|ok)$/i.test(trimmed)) {
+  if (pendingArchive && /^(确认|确认归档|好|是|ok)$/i.test(trimmed)) {
     const confirmed = confirmArchive(pendingArchive);
     resultText = confirmed.text;
     const next = readState();

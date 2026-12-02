@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { WECHAT_UNBOUND_PERSON_KEY, WECHAT_UNBOUND_PERSON_NAME } from '@litigation/shared';
 import type { TeamPerson, TeamTodoEvent, TeamTodoEventType, TeamTodoItem, TeamTodoOverview } from '@litigation/shared';
 import {
   applyTeamTodoMutation,
@@ -13,7 +14,8 @@ import {
   reuseTeamTodoEventOperation,
   reuseTeamTodoEventRequest,
   reuseTeamTodoOperation,
-  TEAM_TODO_CONTENT_MAX_LENGTH
+  TEAM_TODO_CONTENT_MAX_LENGTH,
+  teamTodoMemberName
 } from './teamTodo';
 
 const members: TeamPerson[] = [
@@ -64,6 +66,19 @@ test('当前待办按 assignee 分栏、按日期排序，并保留已离开目�
   assert.deepEqual(columns[0].items.map((item) => item.todoId), ['first', 'later']);
   assert.equal(columns[1].items.length, 0);
   assert.equal(columns[2].name, 'former');
+});
+
+test('未绑定微信待办有独立可读分栏，不要求伪造团队成员', () => {
+  const columns = groupTeamTodosByAssignee([
+    todo('wechat-unbound', {
+      recordedBy: WECHAT_UNBOUND_PERSON_KEY,
+      assignee: WECHAT_UNBOUND_PERSON_KEY,
+      source: 'wechat'
+    })
+  ], members);
+  assert.equal(columns.at(-1)?.personKey, WECHAT_UNBOUND_PERSON_KEY);
+  assert.equal(columns.at(-1)?.name, WECHAT_UNBOUND_PERSON_NAME);
+  assert.equal(teamTodoMemberName(members, WECHAT_UNBOUND_PERSON_KEY), '微信发送人');
 });
 
 test('服务端冲突和本地 409 都只留历史并显示状态待核对，不回当前栏', () => {

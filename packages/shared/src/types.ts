@@ -785,6 +785,9 @@ export interface KinglexSessionStatus {
 // ─── 团队待办：只追加共享记录与本机私有人员配置 ───────────────
 
 export type TeamTodoSource = 'workbench' | 'wechat';
+/** 未做可选署名绑定时使用的微信待办身份，不参与成员目录发现。 */
+export const WECHAT_UNBOUND_PERSON_KEY = 'wechat_unbound';
+export const WECHAT_UNBOUND_PERSON_NAME = '微信发送人';
 export type TeamTodoStatus = 'pending' | 'completed' | 'cancelled' | 'conflict';
 export type TeamTodoEventType = 'completed' | 'reopened' | 'comment' | 'cancelled' | 'reassigned';
 

@@ -1,3 +1,4 @@
+import { WECHAT_UNBOUND_PERSON_KEY, WECHAT_UNBOUND_PERSON_NAME } from '@litigation/shared';
 import type {
   AddTeamTodoEventInput,
   TeamPerson,
@@ -42,6 +43,7 @@ export interface TeamTodoOperationRef {
 
 export function teamTodoMemberName(members: TeamPerson[], personKey?: string | null): string {
   if (!personKey) return '未指定';
+  if (personKey === WECHAT_UNBOUND_PERSON_KEY) return WECHAT_UNBOUND_PERSON_NAME;
   return members.find((item) => item.personKey === personKey)?.name || personKey;
 }
 

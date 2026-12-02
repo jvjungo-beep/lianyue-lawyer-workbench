@@ -163,8 +163,8 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
       </section>
 
       <section className="rounded-lg border border-slate-200 bg-white p-4">
-        <h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Link2 className="h-4 w-4 text-[#a61e3c]" />微信发送人绑定</h4>
-        <p className="mt-1 text-[11px] leading-5 text-slate-500">把微信消息中的 from_user_id 绑定到成员 personKey，用于识别派活记录人。这里只处理发送人标识，不显示或保存微信凭据。</p>
+        <h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Link2 className="h-4 w-4 text-[#a61e3c]" />微信署名绑定（可选）</h4>
+        <p className="mt-1 text-[11px] leading-5 text-slate-500">仅在需要把微信待办记到指定成员名下时，才可将 from_user_id 绑定到成员 personKey。不绑定不影响微信问答、查询、下载、任务或创建待办；未绑定待办优先沿用当前记录人，否则归入“微信发送人”栏。这里不显示或保存微信凭据。</p>
         <div className="mt-3 overflow-hidden rounded-md border border-slate-200">
           {bindings.map((binding) => <div key={binding.fromUserId} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-2 text-xs last:border-0"><span className="font-mono text-slate-600">{binding.fromUserId}</span><span className="text-slate-800">→ {teamTodoMemberName(members, binding.personKey)}</span></div>)}
           {bindings.length === 0 && <p className="px-3 py-4 text-center text-xs text-slate-400">暂无微信发送人绑定</p>}

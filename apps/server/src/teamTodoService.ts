@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { WECHAT_UNBOUND_PERSON_KEY } from '@litigation/shared';
 import type {
   AddTeamTodoEventInput,
   CreateTeamTodoInput,
@@ -586,10 +587,15 @@ export async function createTeamTodo(input: CreateTeamTodoInput | object): Promi
     assertTeamTodoStoreWritable(config.todoRoot, before);
     const existing = existingCreateOperation(before, normalized);
     if (existing) return itemFromSnapshot(readTeamTodoStore(config.todoRoot), existing);
-    const discovery = await discoverMembersInternal();
-    if (discovery.issue) throw teamTodoError(discovery.issue.message, 503);
-    requireAvailablePerson(discovery.members, normalized.recordedByPersonKey, '记录人');
-    requireAvailablePerson(discovery.members, normalized.assigneePersonKey, '负责人');
+    const unboundRecorder = normalized.source === 'wechat' && normalized.recordedByPersonKey === WECHAT_UNBOUND_PERSON_KEY;
+    const unboundAssignee = normalized.source === 'wechat' && normalized.assigneePersonKey === WECHAT_UNBOUND_PERSON_KEY;
+    // 微信未绑定身份只作为独立的“微信发送人”记录，不伪造目录成员，也不影响工作台校验。
+    if (!unboundRecorder || !unboundAssignee) {
+      const discovery = await discoverMembersInternal();
+      if (discovery.issue) throw teamTodoError(discovery.issue.message, 503);
+      if (!unboundRecorder) requireAvailablePerson(discovery.members, normalized.recordedByPersonKey, '记录人');
+      if (!unboundAssignee) requireAvailablePerson(discovery.members, normalized.assigneePersonKey, '负责人');
+    }
     const now = new Date().toISOString();
     const item: TeamTodoItem = {
       todoId: `todo_${crypto.randomUUID()}`,

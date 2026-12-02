@@ -132,7 +132,7 @@ test('slash 待办正文含链接也不会被归档规则截获或发起网络�
   }
 });
 
-test('空待办和派活空正文只提示补内容，不创建；入口只核验一次绑定', async () => {
+test('空待办和派活空正文只提示补内容，不创建，也不读取身份绑定', async () => {
   const mock = mockGateway();
   let resolutions = 0;
   mock.gateway.resolveWechatUser = () => {
@@ -144,7 +144,7 @@ test('空待办和派活空正文只提示补内容，不创建；入口只核�
     assert.match(result.text, /补充/);
     assert.match(result.text, /未创建/);
   }
-  assert.equal(resolutions, 2);
+  assert.equal(resolutions, 0);
   assert.equal(mock.creates.length, 0);
 });
 
@@ -247,35 +247,98 @@ test('含待办/提醒的疑问句继续全局问答，普通问题甚至不调�
   assert.equal(mock.creates.length, 0);
 });
 
-test('未绑定发送人除 help 外全部被 command 门禁拒绝，模型、数据库、下载和任务零调用', async () => {
+test('未绑定发送人的问答、查询、下载和任务均不再被 command 门禁拒绝', async () => {
   const mock = mockGateway();
-  mock.gateway.resolveWechatUser = () => null;
-  const calls = { model: 0, classifier: 0, overview: 0, dashboard: 0, deadlines: 0, tasks: 0, createTask: 0, finishTask: 0, download: 0 };
-  mock.gateway.getTeamTodoOverview = () => { calls.overview += 1; return { members: [], activeItems: [], historyItems: [] }; };
-  const raws = ['普通自然语言问题', '今日', '/今日', '/案件 合同', '/待办 合同', '/任务', '/归档 https://example.invalid/a', '/起草 合同 起草文书', '/团队待办 核对', '团队待办有哪些？'];
-  for (const [index, raw] of raws.entries()) {
-    const result = await handleWechatCommand(raw, {
-      confirmArchive: true,
-      sender: { fromUserId: 'wx-unbound-all' },
-      message: { text: raw, fromUserId: 'wx-unbound-all', messageId: 7000 + index },
-      teamTodoGateway: mock.gateway,
-      teamTodoClassifier: async () => { calls.classifier += 1; return { kind: 'other', content: '' }; },
-      globalAnswer: { evidence: [], answerWithModel: async () => { calls.model += 1; return '不应调用'; } },
-      cases: [{ id: 'case-a', name: '合同甲案' }, { id: 'case-b', name: '合同乙案' }],
-      dashboard: () => { calls.dashboard += 1; throw new Error('不应读今日台账'); },
-      deadlineLister: () => { calls.deadlines += 1; return []; },
-      taskLister: () => { calls.tasks += 1; return []; },
-      taskCreator: () => { calls.createTask += 1; throw new Error('不应建任务'); },
-      taskFinisher: () => { calls.finishTask += 1; },
-      downloader: async () => { calls.download += 1; throw new Error('不应下载'); }
-    });
-    assert.match(result.text, /绑定/);
-    assert.match(result.text, /拒绝/);
-  }
-  assert.deepEqual(calls, { model: 0, classifier: 0, overview: 0, dashboard: 0, deadlines: 0, tasks: 0, createTask: 0, finishTask: 0, download: 0 });
+  let resolutions = 0;
+  mock.gateway.resolveWechatUser = () => { resolutions += 1; return null; };
+  const cases = [{ id: 'case-a', name: '合同甲案' }, { id: 'case-b', name: '合同乙案' }];
+  const optionsFor = (raw: string, messageId: number) => ({
+    ...commandOptions(raw, mock.gateway, messageId),
+    sender: { fromUserId: 'wx-unbound-all' },
+    message: { text: raw, fromUserId: 'wx-unbound-all', messageId },
+    cases
+  });
+
+  const plain = await handleWechatCommand('普通自然语言问题', {
+    ...optionsFor('普通自然语言问题', 7000),
+    globalAnswer: { evidence: [], answerWithModel: async () => '未绑定也能正常回答' }
+  });
+  assert.equal(plain.text, '未绑定也能正常回答');
+
+  const teamQuestionRaw = '团队待办有哪些？';
+  const teamQuestion = await handleWechatCommand(teamQuestionRaw, {
+    ...optionsFor(teamQuestionRaw, 7001),
+    teamTodoClassifier: async () => ({ kind: 'question', content: teamQuestionRaw }),
+    globalAnswer: { evidence: [], answerWithModel: async () => '当前有 2 项团队待办' }
+  });
+  assert.equal(teamQuestion.text, '当前有 2 项团队待办');
   assert.equal(mock.creates.length, 0);
-  const help = await handleWechatCommand('/help', { confirmArchive: true, teamTodoGateway: mock.gateway });
-  assert.match(help.text, /微信助理/);
+
+  let dashboardReads = 0;
+  const today = await handleWechatCommand('/今日', {
+    ...optionsFor('/今日', 7002),
+    dashboard: () => {
+      dashboardReads += 1;
+      return {
+        today: '2026-12-02', totalCases: 2, pendingDocuments: 0, overdueDeadlines: 0,
+        conflictDays: 0, upcomingDeadlines: [], overdueItems: [], unscheduledItems: [], recentTasks: []
+      };
+    }
+  });
+  assert.match(today.text, /在办案件 2 件/);
+  assert.equal(dashboardReads, 1);
+
+  const caseResult = await handleWechatCommand('/案件 合同', optionsFor('/案件 合同', 7003));
+  assert.match(caseResult.text, /合同甲案/);
+  assert.match(caseResult.text, /合同乙案/);
+
+  let deadlineReads = 0;
+  const deadlines = await handleWechatCommand('/待办 合同甲案', {
+    ...optionsFor('/待办 合同甲案', 7004),
+    deadlineLister: () => { deadlineReads += 1; return []; }
+  });
+  assert.match(deadlines.text, /暂无未完成节点/);
+  assert.equal(deadlineReads, 1);
+
+  let taskReads = 0;
+  const tasks = await handleWechatCommand('/任务', {
+    ...optionsFor('/任务', 7005),
+    taskLister: () => { taskReads += 1; return []; }
+  });
+  assert.match(tasks.text, /暂无后台任务/);
+  assert.equal(taskReads, 1);
+
+  let downloads = 0;
+  const archive = await handleWechatCommand('/归档 https://example.invalid/a', {
+    ...optionsFor('/归档 https://example.invalid/a', 7006),
+    downloader: async () => {
+      downloads += 1;
+      return { fileName: 'unbound.pdf', filePath: path.join(tmpRoot, 'unbound.pdf'), size: 4 };
+    }
+  });
+  assert.match(archive.text, /已下载 unbound.pdf/);
+  assert.equal(archive.pendingArchive?.fileName, 'unbound.pdf');
+  assert.equal(downloads, 1);
+
+  let taskCreates = 0;
+  let taskFinishes = 0;
+  const draftRaw = '/起草 合同甲案 起草文书';
+  const draft = await handleWechatCommand(draftRaw, {
+    ...optionsFor(draftRaw, 7007),
+    taskCreator: (input) => {
+      taskCreates += 1;
+      return {
+        id: 'task-unbound', caseId: input.caseId, title: input.title, skillId: input.skillId,
+        status: 'queued', inputSummary: input.inputSummary,
+        createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z'
+      };
+    },
+    taskFinisher: () => { taskFinishes += 1; }
+  });
+  assert.equal(draft.taskId, 'task-unbound');
+  assert.equal(taskCreates, 1);
+  assert.equal(taskFinishes, 1);
+  assert.equal(resolutions, 0, '非团队待办指令不应读取微信身份绑定');
 });
 
 test('/待办 与 /起草 模糊多结果只回候选，不读首案也不创建首案任务', async () => {
@@ -308,23 +371,48 @@ test('/待办 与 /起草 模糊多结果只回候选，不读首案也不创建
   assert.equal(taskFinishes, 0);
 });
 
-test('未知发送人只指导绑定，不读取成员或创建', async () => {
+test('未绑定发送人可直接创建团队待办，绑定查询失败也自动回退', async () => {
+  for (const resolveWechatUser of [() => null, () => { throw new Error('绑定配置不可用'); }]) {
+    const mock = mockGateway();
+    mock.gateway.resolveWechatUser = resolveWechatUser;
+    let overviewReads = 0;
+    mock.gateway.getTeamTodoOverview = () => {
+      overviewReads += 1;
+      return { members: mock.members, activeItems: mock.todos, historyItems: [] };
+    };
+    const raw = '/团队待办 核对材料';
+    const result = await handleWechatCommand(raw, {
+      ...commandOptions(raw, mock.gateway),
+      sender: { fromUserId: 'wx-unknown' },
+      message: { text: raw, fromUserId: 'wx-unknown', messageId: 105 }
+    });
+    assert.match(result.text, /已记录团队待办/);
+    assert.doesNotMatch(result.text, /尚未绑定|操作已拒绝/);
+    assert.equal(overviewReads, 1);
+    assert.equal(mock.creates.length, 1);
+    assert.equal(mock.creates[0].recordedByPersonKey, 'wechat_unbound');
+    assert.equal(mock.creates[0].assigneePersonKey, 'wechat_unbound');
+  }
+});
+
+test('未绑定发送人优先沿用工作台当前记录人，不强制另做微信绑定', async () => {
   const mock = mockGateway();
-  let overviewReads = 0;
-  mock.gateway.getTeamTodoOverview = () => {
-    overviewReads += 1;
-    return { members: mock.members, activeItems: mock.todos, historyItems: [] };
-  };
-  const raw = '/团队待办 核对材料';
+  mock.gateway.resolveWechatUser = () => null;
+  mock.gateway.getTeamTodoOverview = () => ({
+    members: mock.members,
+    currentOperator: { personKey: 'person-self', name: '李四', available: true },
+    activeItems: mock.todos,
+    historyItems: []
+  });
+  const raw = '/团队待办 沿用当前记录人';
   const result = await handleWechatCommand(raw, {
     ...commandOptions(raw, mock.gateway),
-    sender: { fromUserId: 'wx-unknown' },
-    message: { text: raw, fromUserId: 'wx-unknown', messageId: 105 }
+    sender: { fromUserId: 'wx-unknown-current' },
+    message: { text: raw, fromUserId: 'wx-unknown-current', messageId: 106 }
   });
-  assert.match(result.text, /绑定/);
-  assert.match(result.text, /拒绝|未调用/);
-  assert.equal(overviewReads, 0);
-  assert.equal(mock.creates.length, 0);
+  assert.match(result.text, /已记录团队待办/);
+  assert.equal(mock.creates[0].recordedByPersonKey, 'person-self');
+  assert.equal(mock.creates[0].assigneePersonKey, 'person-self');
 });
 
 test('派活无匹配或同名多匹配都明确提示且不创建', async () => {
@@ -577,26 +665,27 @@ test('service 传递完整 sender/message 上下文，并记录发送人、todoI
   assert.equal(status.recentResults[0]?.todoId, 'todo-audit');
 });
 
-test('service 入口独立拒绝未绑定消息，help 放行且其它文本不进入 command', async () => {
+test('service 入口不再核验发送人绑定，所有文本都进入 command', async () => {
   let commands = 0;
   let resolutions = 0;
   const sends: string[] = [];
   const dependencies = {
     sendText: async (params: { text: string }) => { sends.push(params.text); },
-    resolveWechatUser: () => { resolutions += 1; return null; },
-    handleCommand: async () => { commands += 1; return { text: 'help' }; }
+    resolveWechatUser: () => { resolutions += 1; throw new Error('入口不得读取绑定'); },
+    handleCommand: async (raw: string) => { commands += 1; return { text: `已处理：${raw}` }; }
   };
   for (const [index, raw] of ['/今日', '自然语言', '/归档 https://example.invalid/a', '/起草 某案'].entries()) {
     const outcome = await handleWechatIncomingMessage(inbound(raw, 8100 + index, 'wx-service-unbound'), fakeCredentials, dependencies);
-    assert.match(outcome?.resultText || '', /绑定/);
+    assert.equal(outcome?.resultText, `已处理：${raw}`);
+    assert.doesNotMatch(outcome?.resultText || '', /尚未绑定|操作已拒绝/);
   }
-  assert.equal(commands, 0);
-  assert.equal(resolutions, 4);
-  assert.equal(sends.some((text) => text.includes('正在处理')), false, '未绑定自然语言不应先发送受理提示');
+  assert.equal(commands, 4);
+  assert.equal(resolutions, 0);
+  assert.equal(sends.some((text) => text.includes('正在处理')), true, '未绑定自然语言也正常发送受理提示');
   const help = await handleWechatIncomingMessage(inbound('/help', 8110, 'wx-service-unbound'), fakeCredentials, dependencies);
-  assert.equal(help?.resultText, 'help');
-  assert.equal(commands, 1);
-  assert.equal(resolutions, 4);
+  assert.equal(help?.resultText, '已处理：/help');
+  assert.equal(commands, 5);
+  assert.equal(resolutions, 0);
 });
 
 test('pendingArchive 按 fromUserId 隔离，确认一个发送人不清除另一个发送人的归档', async () => {

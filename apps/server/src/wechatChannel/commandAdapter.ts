@@ -23,8 +23,6 @@ import { wechatInboxDir, type PendingArchive } from './store.js';
 import {
   handleTeamTodoCommand,
   isWechatHelpRequest,
-  resolveCommandSender,
-  WECHAT_SENDER_BINDING_GUIDANCE,
   type TeamTodoGateway,
   type WechatMessageContext,
   type WechatSenderContext
@@ -78,8 +76,8 @@ const HELP_LINES = [
   '/今日 — 今日待办、逾期节点与在办案件概览',
   '/案件 <关键词> — 按案件名或案号检索',
   '/待办 <案号或案件名> — 查看该案待办节点',
-  '/团队待办 <内容> — 记录到自己的团队待办',
-  '/派活 <姓名> <内容> — 给唯一精确匹配的团队成员派活',
+  '/团队待办 <内容> — 记录团队待办（无需绑定微信身份）',
+  '/派活 <姓名> <内容> — 给唯一精确匹配的团队成员派活（无需绑定）',
   '/任务 — 最近后台任务状态',
   '/归档 <链接> — 下载法院链接到本机暂存区（默认需回复「确认」）',
   '/起草 <内容> 或 /问 <内容> — 受理为工作台任务并回执',
@@ -245,13 +243,7 @@ export async function handleWechatCommand(
   const text = raw.trim();
   if (isWechatHelpRequest(raw)) return { text: HELP_LINES.join('\n') };
 
-  // 所有非 help 指令与自然语言都必须先绑定身份；此判断早于任何台账、模型、下载和任务调用。
-  try {
-    const sender = await resolveCommandSender({ sender: options.sender, message: options.message, gateway: options.teamTodoGateway });
-    if (!sender) return { text: WECHAT_SENDER_BINDING_GUIDANCE };
-  } catch (error) {
-    return { text: `无法核对微信绑定，本次操作已拒绝：${error instanceof Error ? error.message : String(error)}` };
-  }
+  // 微信身份绑定只用于团队待办的可选署名，不是任何查询或操作的前置条件。
 
   if (text === '/今日' || text === '今日' || text === '/today') return todayOverview(options);
 
