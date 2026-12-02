@@ -25,7 +25,8 @@ import {
   type WechatChannelConfig,
   type CreateTeamTodoInput,
   type AddTeamTodoEventInput,
-  type TeamTodoConfigPatch
+  type TeamTodoConfigPatch,
+  FilingInputError
 } from '@litigation/shared';
 import {
   acquireStorageRootLock,
@@ -135,7 +136,7 @@ import {
 } from './wechatChannel/fileDelivery.js';
 import { generateEvidenceListDocx, type EvidenceListEntry } from './docxExporter.js';
 import { createLawyer, deleteLawyer, listLawyers, updateLawyer } from './lawyerService.js';
-import { generateRetainerDocuments } from './retainerService.js';
+import { generateRetainerDocuments, RetainerInputError } from './retainerService.js';
 import {
   approveFiling,
   beginStep,
@@ -485,8 +486,16 @@ export async function createApp() {
     return { ok: true };
   });
 
-  app.post<{ Params: { caseId: string }; Body: Record<string, unknown> }>('/api/cases/:caseId/retainer/generate', async (req) => {
-    return generateRetainerDocuments({ ...(req.body || {}), caseId: req.params.caseId } as Parameters<typeof generateRetainerDocuments>[0]);
+  app.post<{ Params: { caseId: string }; Body: Record<string, unknown> }>('/api/cases/:caseId/retainer/generate', async (req, reply) => {
+    try {
+      return await generateRetainerDocuments({ ...(req.body || {}), caseId: req.params.caseId } as Parameters<typeof generateRetainerDocuments>[0]);
+    } catch (error) {
+      // 输入校验错误返回 400，生成器/磁盘等系统错误仍按 500 抛出
+      if (error instanceof RetainerInputError || error instanceof FilingInputError) {
+        return reply.code(400).send({ message: error.message });
+      }
+      throw error;
+    }
   });
 
   // ─── 金助理立案：同一案件恢复、结构化准备单与线上操作台账 ───────────

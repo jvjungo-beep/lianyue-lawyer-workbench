@@ -607,7 +607,40 @@ def _normalize_relationship(value) -> str:
     return text[:-2] if text.endswith("关系") else text
 
 
-def _fill_template(template_path, output_path, replacements):
+_LAWYER_2_PARAGRAPH_RE = re.compile(r"<(?:\w+:)?p\b.*?</(?:\w+:)?p>", re.S)
+_TEXT_NODE_RE = re.compile(r"(<(?:\w+:)?t\b[^>]*>)[^<]*(</(?:\w+:)?t>)")
+_LAWYER_2_COMMA_SLOT_RUNS_RE = re.compile(
+    r"<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:t[^>]*>、</w:t>(?:(?!</w:r>).)*?</w:r>"
+    r"<w:r\b[^>]*>(?:(?!</w:r>).)*?<w:t[^>]*>\{\{LAWYER_2_NAME\}\}\{\{LAWYER_2_TITLE\}\}\s*</w:t>(?:(?!</w:r>).)*?</w:r>",
+    re.S,
+)
+
+
+def _blank_text_nodes(block: str) -> str:
+    return _TEXT_NODE_RE.sub(r"\1\2", block)
+
+
+def _strip_lawyer_2_slots(xml: str) -> str:
+    """未勾选律师2时清理模板中的律师2槽位，避免残留“、律师”“，电话：”等空槽。
+
+    只清空文字节点、不删除任何元素，保证 docx_nontext_fingerprint 与模板一致。
+    """
+    def _blank_lawyer_2_paragraph(match):
+        block = match.group(0)
+        if "{{LAWYER_2" in block and "{{LAWYER_1" not in block:
+            return _blank_text_nodes(block)
+        return block
+
+    xml = _LAWYER_2_PARAGRAPH_RE.sub(_blank_lawyer_2_paragraph, xml)
+    # 与律师1同段、位于同一文字节点内的复合槽位
+    xml = xml.replace("；{{LAWYER_2_NAME}}，电话{{LAWYER_2_PHONE}}", "")
+    xml = xml.replace("、{{LAWYER_2_NAME}}{{LAWYER_2_TITLE}}", "")
+    # 跨文字节点槽位（个人律所函指派句）：顿号节点 + 律师2槽位节点一并清空
+    xml = _LAWYER_2_COMMA_SLOT_RUNS_RE.sub(lambda match: _blank_text_nodes(match.group(0)), xml)
+    return xml
+
+
+def _fill_template(template_path, output_path, replacements, strip_lawyer_2=False):
     with zipfile.ZipFile(template_path, "r") as archive:
         contents = {name: archive.read(name) for name in archive.namelist()}
     for name, data in list(contents.items()):
@@ -617,6 +650,8 @@ def _fill_template(template_path, output_path, replacements):
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             continue
+        if strip_lawyer_2:
+            text = _strip_lawyer_2_slots(text)
         for placeholder, value in replacements.items():
             text = text.replace(placeholder, escape(str(value)))
         contents[name] = text.encode("utf-8")
@@ -731,7 +766,12 @@ def _validate_params(params: dict):
         if _is_placeholder(params["defendant"]):
             raise ValidationError("刑事犯罪嫌疑人/被告人必须填写真实姓名")
         if str(params["defendant"]).strip() == str(params["plaintiff"]).strip():
-            raise ValidationError("刑事犯罪嫌疑人/被告人不能默认等同于委托人")
+            # 防止默认照搬委托人造假；本人委托凭明确的“本人”关系放行
+            if str(params.get("client_relationship") or "").strip() != "本人":
+                raise ValidationError(
+                    "刑事犯罪嫌疑人/被告人不能默认等同于委托人；"
+                    "如确为本人委托，请将与被告人关系填写为“本人”"
+                )
         crime = str(params["crime"]).strip()
         if _is_placeholder(crime):
             raise ValidationError("涉嫌罪名必须填写具体真实罪名")
@@ -1085,7 +1125,10 @@ def generate_documents(params: dict, create_case: bool = False, overwrite: bool 
             for template in templates:
                 output_name = _output_name_for_template(profile, template.name)
                 destination = staging / output_name
-                _fill_template(template, destination, replacements)
+                _fill_template(
+                    template, destination, replacements,
+                    strip_lawyer_2=not str(working.get("lawyer_2_name") or "").strip(),
+                )
                 staged_files[output_name] = str(destination)
                 staged_file_kinds[output_name] = _kind_for_template(profile, template.name)
             errors = _verify_output(staged_files, working)

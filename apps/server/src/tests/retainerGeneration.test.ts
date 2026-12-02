@@ -13,7 +13,7 @@ process.env.KINGLEX_DATA_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-r
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
 const { createLawyer, resolveLawyersByIds } = await import('../lawyerService.js');
-const { generateRetainerDocuments } = await import('../retainerService.js');
+const { generateRetainerDocuments, RetainerInputError } = await import('../retainerService.js');
 const { getDb, listDocuments } = await import('../db.js');
 
 const lawyerA = createLawyer({ name: '合成甲律师', phone: '13800000101', title: '律师', isDefault: true });
@@ -144,6 +144,25 @@ test('服务端拒绝虚构事实：刑事当事人/罪名、民事对方/案由
   };
   await assert.rejects(() => generateRetainerDocuments(counsel), /不默认壹年/);
   assert.equal(listDocuments(created.profile.caseId).length, 0, '所有校验失败均不得产生索引');
+});
+
+test('刑事本人委托：凭明确“本人”关系放行，关系不明时以输入错误拒绝', async () => {
+  const created = newCase();
+  const self: RetainerGenerationRequest = {
+    ...civilRequest(created.profile.caseId), caseType: 'criminal', partyType: undefined,
+    plaintiff: '合成嫌疑人', defendant: '合成嫌疑人', cause: undefined, crime: '诈骗',
+    feeAmount: '50000', feeDesc: '50000元', stage: '侦查', clientRelationship: '本人'
+  };
+  const generated = await generateRetainerDocuments(self);
+  assert.equal(generated.success, true, JSON.stringify(generated.errors));
+  assert.ok(generated.files.length > 0);
+
+  const error = await generateRetainerDocuments({ ...self, clientRelationship: '父子' }).then(
+    () => null,
+    (caught) => caught
+  );
+  assert.ok(error instanceof RetainerInputError, '同名且无本人关系必须归为输入校验错误（HTTP 400）');
+  assert.match((error as Error).message, /如确为本人委托/);
 });
 
 test('六分支真实生成：民事个人/组织 × 固定/半风险、刑事、常法；单律师不要求律师2', async () => {

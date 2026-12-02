@@ -505,6 +505,45 @@ class GenerationIntegrationTests(unittest.TestCase):
             self.assertIsNone(result["delivery_checklist"])
             self.assertNotIn("00委托材料交付清单.docx", result["manifest"])
 
+    def test_criminal_self_retention_requires_explicit_relationship(self):
+        with tempfile.TemporaryDirectory() as td:
+            result = g.generate_documents(criminal_params(
+                output_base=td, plaintiff="张某", client="张某", defendant="张某",
+            ))
+            self.assertFalse(result["success"])
+            self.assertTrue(any("本人" in error for error in result["errors"]), result["errors"])
+        with tempfile.TemporaryDirectory() as td:
+            result = g.generate_documents(criminal_params(
+                output_base=td, plaintiff="张某", client="张某", defendant="张某",
+                client_relationship="本人",
+            ))
+            self.assertTrue(result["success"], result["errors"])
+            contract = g._document_text(g.Document(result["files"]["01刑事辩护委托合同.docx"]))
+            self.assertIn("张某", contract)
+
+    def test_single_lawyer_outputs_have_no_dangling_lawyer_2_slots(self):
+        single = {"lawyer_1_name": "王五", "lawyer_1_phone": "13800000001",
+                  "lawyer_1_title": "律师", "lawyer_2_name": "", "lawyer_2_phone": ""}
+        with tempfile.TemporaryDirectory() as td:
+            result = g.generate_documents(civil_params(output_base=td, **single))
+            self.assertTrue(result["success"], result["errors"])
+            letter = g._document_text(g.Document(result["files"]["04律师事务所函.docx"]))
+            self.assertIn("王五律师", letter)
+            self.assertNotIn("、律师", letter, letter)
+            self.assertEqual(letter.count("，电话"), 1, letter)
+            poa = g._document_text(g.Document(result["files"]["02民事授权委托书.docx"]))
+            self.assertEqual(poa.count("受委托人：姓"), 1, poa)
+        with tempfile.TemporaryDirectory() as td:
+            result = g.generate_documents(criminal_params(output_base=td, **single))
+            self.assertTrue(result["success"], result["errors"])
+            meeting = g._document_text(g.Document(result["files"]["04会见信.docx"]))
+            self.assertIn("王五律师", meeting)
+            self.assertNotIn("、律师", meeting, meeting)
+            self.assertEqual(meeting.count("，电话"), 1, meeting)
+            poa = g._document_text(g.Document(result["files"]["02刑事授权委托书.docx"]))
+            self.assertEqual(poa.count("联系方式（电话）"), 1, poa)
+            self.assertIn("王五律师联系方式（电话）： 13800000001", poa.replace("  ", " ").replace(" ", " "), poa)
+
     def test_pending_items_do_not_require_optional_second_lawyer(self):
         with tempfile.TemporaryDirectory() as td:
             params = civil_params(

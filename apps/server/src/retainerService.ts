@@ -15,6 +15,14 @@ const GENERATE_SCRIPT = path.join(__dirname, '..', 'vendor', 'litigation-retaine
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
+/** 用户输入校验错误：路由层据此返回 400，与生成器/磁盘等系统错误（500）区分。 */
+export class RetainerInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RetainerInputError';
+  }
+}
+
 /** types.ts 由主接线维护；这里先接收新增结构化固定金额，旧调用仍可只传 feeDesc。 */
 export interface RetainerGenerationRequest extends RetainerGenerateRequest {
   /** 固定收费的结构化金额（元）；半风险收费不得传此字段。 */
@@ -79,7 +87,7 @@ function optionalText(value: unknown): string {
 function requiredText(value: unknown, label: string): string {
   const text = optionalText(value);
   if (!text || text.includes('______') || ['待填', '待补充', '待核实'].includes(text)) {
-    throw new Error(`${label}不能为空或使用占位内容，必须依据真实案件事实填写`);
+    throw new RetainerInputError(`${label}不能为空或使用占位内容，必须依据真实案件事实填写`);
   }
   return text;
 }
@@ -89,44 +97,44 @@ function assertRiskFeeDescMatches(feeDesc: string, fee: ResolvedRetainerFee): vo
   // 兼容旧描述“前期3万元加回款5%”，但金额与比例必须和结构化字段完全一致。
   const normalized = feeDesc.replace(/\s+/g, '').replaceAll('％', '%');
   const match = normalized.match(/^前期(.+?)(?:(?:，|,|、|；|;|\+|＋)(?:按)?|加)(?:执行)?回款(\d+(?:\.\d{1,2})?)%$/);
-  if (!match) throw new Error('费用描述与结构化半风险收费不一致，请核对前期金额与执行回款比例');
+  if (!match) throw new RetainerInputError('费用描述与结构化半风险收费不一致，请核对前期金额与执行回款比例');
   const described = resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee: match[1], riskRate: match[2] });
   if (described.upfrontFeeCents !== fee.upfrontFeeCents || described.riskPercent !== fee.riskPercent) {
-    throw new Error('费用描述与结构化前期金额或风险比例矛盾');
+    throw new RetainerInputError('费用描述与结构化前期金额或风险比例矛盾');
   }
 }
 
 function resolveRetainerFee(request: RetainerGenerationRequest): ResolvedRetainerFee {
   const feeType = request.feeType || 'fixed';
-  if (feeType !== 'fixed' && feeType !== 'semi-risk') throw new Error('收费类型只能是 fixed 或 semi-risk');
+  if (feeType !== 'fixed' && feeType !== 'semi-risk') throw new RetainerInputError('收费类型只能是 fixed 或 semi-risk');
   const feeAmount = optionalText(request.feeAmount);
   const upfrontFee = optionalText(request.upfrontFee);
   const riskRate = optionalText(request.riskRate);
   const feeDesc = optionalText(request.feeDesc);
 
   if (feeType === 'semi-risk') {
-    if (request.caseType === 'criminal') throw new Error('刑事案件不能风险收费，请改用固定收费');
-    if (request.caseType !== 'civil') throw new Error('常年法律顾问合同仅支持固定收费');
-    if (feeAmount) throw new Error('半风险收费与固定收费金额互斥，请改填前期金额和风险比例');
-    if (!upfrontFee || !riskRate) throw new Error('半风险收费必须填写结构化前期金额与风险比例，不能从费用描述猜回');
+    if (request.caseType === 'criminal') throw new RetainerInputError('刑事案件不能风险收费，请改用固定收费');
+    if (request.caseType !== 'civil') throw new RetainerInputError('常年法律顾问合同仅支持固定收费');
+    if (feeAmount) throw new RetainerInputError('半风险收费与固定收费金额互斥，请改填前期金额和风险比例');
+    if (!upfrontFee || !riskRate) throw new RetainerInputError('半风险收费必须填写结构化前期金额与风险比例，不能从费用描述猜回');
     const fee = resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee, riskRate });
     if (fee.upfrontFeeCents === null || fee.riskPercent === null) {
-      throw new Error('半风险收费必须填写结构化前期金额与风险比例');
+      throw new RetainerInputError('半风险收费必须填写结构化前期金额与风险比例');
     }
     assertRiskFeeDescMatches(feeDesc, fee);
     return fee;
   }
 
-  if (upfrontFee || riskRate) throw new Error('固定收费与半风险前期金额、风险比例互斥，请清空风险字段');
+  if (upfrontFee || riskRate) throw new RetainerInputError('固定收费与半风险前期金额、风险比例互斥，请清空风险字段');
   // 仅为旧固定收费调用兼容：未传 feeAmount 时从 feeDesc 解析；半风险绝不走此分支。
   const structuredAmount = feeAmount || feeDesc;
-  if (!structuredAmount) throw new Error('固定律师费金额不能为空');
+  if (!structuredAmount) throw new RetainerInputError('固定律师费金额不能为空');
   const fee = resolveFilingFee({ feeMode: 'fixed', feeAmount: structuredAmount, upfrontFee: '', riskRate: '' });
-  if (fee.feeAmountCents === null) throw new Error('固定律师费金额不能为空');
+  if (fee.feeAmountCents === null) throw new RetainerInputError('固定律师费金额不能为空');
   if (feeAmount && feeDesc) {
     const describedAmount = parseMoneyToCents(feeDesc);
     if (describedAmount === null || describedAmount !== fee.feeAmountCents) {
-      throw new Error('费用描述与结构化固定收费金额矛盾');
+      throw new RetainerInputError('费用描述与结构化固定收费金额矛盾');
     }
   }
   return fee;
@@ -234,12 +242,17 @@ function sanitizeSegment(value: string, fallback: string): string {
 
 export async function generateRetainerDocuments(request: RetainerGenerationRequest): Promise<RetainerGenerateResult> {
   const row = getCaseRow(request.caseId);
-  if (!row) throw new Error('案件不存在');
+  if (!row) throw new RetainerInputError('案件不存在');
   if (!fs.existsSync(GENERATE_SCRIPT)) throw new Error('委托手续生成器缺失（vendor/litigation-retainer-generator）');
-  if (!['civil', 'criminal', 'legal_counsel'].includes(request.caseType)) throw new Error('案件类型不受支持');
-  const lawyers = resolveLawyersByIds(request.lawyerIds || []);
-  if (!lawyers.length) throw new Error('请明确勾选 1 至 2 名律师；系统不会回退到名册第一人');
-  for (const lawyer of lawyers) if (!lawyer.name.trim()) throw new Error('名册律师姓名不能为空');
+  if (!['civil', 'criminal', 'legal_counsel'].includes(request.caseType)) throw new RetainerInputError('案件类型不受支持');
+  let lawyers: ReturnType<typeof resolveLawyersByIds>;
+  try {
+    lawyers = resolveLawyersByIds(request.lawyerIds || []);
+  } catch (error) {
+    throw new RetainerInputError(error instanceof Error ? error.message : String(error));
+  }
+  if (!lawyers.length) throw new RetainerInputError('请明确勾选 1 至 2 名律师；系统不会回退到名册第一人');
+  for (const lawyer of lawyers) if (!lawyer.name.trim()) throw new RetainerInputError('名册律师姓名不能为空');
 
   const plaintiff = requiredText(request.plaintiff, '委托方');
   const stage = requiredText(request.stage, '代理阶段');
@@ -249,16 +262,19 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   let cause = '';
   if (request.caseType === 'civil') {
     if (request.partyType !== 'individual' && request.partyType !== 'organization') {
-      throw new Error('民事委托方主体类型必须明确选择 individual 或 organization');
+      throw new RetainerInputError('民事委托方主体类型必须明确选择 individual 或 organization');
     }
     partyType = request.partyType;
     defendant = requiredText(request.defendant, '对方当事人');
-    if (defendant === '对方当事人' || defendant === '对方') throw new Error('对方当事人必须填写真实名称，不能使用占位文字');
+    if (defendant === '对方当事人' || defendant === '对方') throw new RetainerInputError('对方当事人必须填写真实名称，不能使用占位文字');
     cause = requiredText(request.cause, '民事案由');
-    if (cause === '案由' || cause === '民事案件') throw new Error('民事案由必须填写真实案由，不能使用占位文字');
+    if (cause === '案由' || cause === '民事案件') throw new RetainerInputError('民事案由必须填写真实案由，不能使用占位文字');
   } else if (request.caseType === 'criminal') {
     defendant = requiredText(request.defendant, '犯罪嫌疑人/被告人');
-    if (defendant === plaintiff) throw new Error('刑事犯罪嫌疑人/被告人不能默认等同于委托人，请依据事实分别填写');
+    // 防止把委托人默认照搬成被告人造假；本人委托是真实常见场景，凭明确的“本人”关系放行。
+    if (defendant === plaintiff && optionalText(request.clientRelationship) !== '本人') {
+      throw new RetainerInputError('刑事犯罪嫌疑人/被告人不能默认等同于委托人，请依据事实分别填写；如确为本人委托，请将「与被告人关系」明确填写为“本人”');
+    }
     crime = requiredText(request.crime, '涉嫌罪名');
     const crimeWithoutSuffix = crime.endsWith('罪') ? crime.slice(0, -1) : crime;
     if (!crimeWithoutSuffix || ['案件', '罪名', '涉嫌罪名', '刑事', '刑事案件', '涉嫌'].includes(crimeWithoutSuffix)) {
@@ -270,7 +286,7 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   const counselEndDate = optionalText(request.counselEndDate);
   const counselTerm = optionalText(request.counselTerm);
   if (request.caseType === 'legal_counsel' && (!counselStartDate || !counselEndDate || !counselTerm || counselTerm.includes('______') || ['待填', '待补充', '待核实'].includes(counselTerm))) {
-    throw new Error('常年法律顾问必须明确填写顾问服务起止日期与真实顾问期限，系统不默认壹年');
+    throw new RetainerInputError('常年法律顾问必须明确填写顾问服务起止日期与真实顾问期限，系统不默认壹年');
   }
   const fee = resolveRetainerFee(request);
 
@@ -281,18 +297,18 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   if (request.targetDir?.trim()) {
     requestedDirAbs = path.resolve(request.targetDir.trim());
     if (!fs.existsSync(requestedDirAbs) || !fs.statSync(requestedDirAbs).isDirectory()) {
-      throw new Error(`保存位置不存在或不可访问：${requestedDirAbs}`);
+      throw new RetainerInputError(`保存位置不存在或不可访问：${requestedDirAbs}`);
     }
-    if (fs.lstatSync(requestedDirAbs).isSymbolicLink()) throw new Error('保存位置不能是符号链接，请选择解析后的真实目录');
+    if (fs.lstatSync(requestedDirAbs).isSymbolicLink()) throw new RetainerInputError('保存位置不能是符号链接，请选择解析后的真实目录');
   }
   const lexicalRel = path.relative(path.resolve(row.rootPath), requestedDirAbs);
   const lexicalInside = lexicalRel === '' || (!path.isAbsolute(lexicalRel) && lexicalRel !== '..' && !lexicalRel.startsWith(`..${path.sep}`));
   fs.mkdirSync(requestedDirAbs, { recursive: true });
   const targetDirAbs = fs.realpathSync(requestedDirAbs);
-  if (!fs.statSync(targetDirAbs).isDirectory()) throw new Error('保存位置不是有效目录');
+  if (!fs.statSync(targetDirAbs).isDirectory()) throw new RetainerInputError('保存位置不是有效目录');
   const rel = path.relative(caseRootReal, targetDirAbs);
   const realInside = rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`));
-  if (lexicalInside && !realInside) throw new Error('保存位置通过符号链接跳到案外，已拒绝写入和索引登记');
+  if (lexicalInside && !realInside) throw new RetainerInputError('保存位置通过符号链接跳到案外，已拒绝写入和索引登记');
   const targetInsideCase = realInside;
   const targetRelDir = targetInsideCase ? rel.split(path.sep).join('/') : '';
 
