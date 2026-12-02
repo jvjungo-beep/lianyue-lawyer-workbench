@@ -422,7 +422,8 @@ export interface DeadlineDeleteResult {
 
 export interface CaseLogEntry {
   id: string;
-  caseId: string;
+  /** 未委托事项不归入任何案件，此时为 null，caseName 固定为「未委托事项」。 */
+  caseId: string | null;
   caseName: string;
   date: string;
   content: string;
@@ -443,6 +444,9 @@ export interface DailyCaseLogItem {
   candidates: Array<{ caseId: string; caseName: string; caseNumber: string }>;
   log?: CaseLogEntry;
 }
+
+/** 未委托事项日志的固定展示名；此类日志 caseId 为 null，并同步计入团队待办。 */
+export const UNENGAGED_CASE_NAME = '未委托事项';
 
 export interface DailyCaseLogBatch {
   id: string;

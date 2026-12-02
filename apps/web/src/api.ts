@@ -796,7 +796,7 @@ export const api = {
     req<DailyCaseLogBatch>('/api/case-logs/daily', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry)
     }),
-  assignDailyCaseLog: (entry: { batchId: string; itemId: string; caseId: string }) =>
+  assignDailyCaseLog: (entry: { batchId: string; itemId: string; caseId?: string; unengaged?: boolean }) =>
     req<DailyCaseLogBatch>('/api/case-logs/daily/assign', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry)
     }),

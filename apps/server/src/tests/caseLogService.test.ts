@@ -13,6 +13,7 @@ const { closeDb, getDb, saveCaseRow, setSkillOverride } = await import('../db.js
 const { reconcileCaseFolders } = await import('../caseManager.js');
 const { getDailyCaseLogSkill, getSkillWithBody, listPublicSkills } = await import('../skillLoader.js');
 const { addCaseLog, assignDailyCaseLog, listCaseLogs, listPendingDailyCaseLogs, recordDailyCaseLog } = await import('../caseLogService.js');
+const { getTeamTodoOverview, updateTeamTodoConfig } = await import('../teamTodoService.js');
 
 const date = '2026-11-30';
 type Fragment = { content: string; reference: string | null };
@@ -131,7 +132,7 @@ test('手工与跨案日志保存作者快照，待分配后归入仍保留原�
   assert.equal(batch.authorName, '张律师（新）');
   assert.equal(batch.items[0].status, 'pending');
   getDb().prepare('DELETE FROM lawyers WHERE id = ?').run('lawyer-a');
-  const assigned = assignDailyCaseLog({ batchId: batch.id, itemId: batch.items[0].id, caseId: 'case-a' });
+  const assigned = await assignDailyCaseLog({ batchId: batch.id, itemId: batch.items[0].id, caseId: 'case-a' });
   assert.equal(assigned.items[0].log?.authorId, 'lawyer-a');
   assert.equal(assigned.items[0].log?.authorName, '张律师（新）');
   assert.equal(assigned.items[0].log?.source, 'daily');
@@ -292,11 +293,11 @@ test('同一批次并发重试只调用一次，待确认持久保存且不能�
   const selection = { batchId: original.id, itemId: original.items[0].id, caseId: 'case-a' };
   closeDb();
   assert.ok(listPendingDailyCaseLogs().some((item) => item.id === original.id));
-  assert.throws(() => assignDailyCaseLog({ ...selection, batchId: other.id }), { statusCode: 404 });
-  assert.throws(() => assignDailyCaseLog({ ...selection, caseId: 'excluded' }), { statusCode: 404 });
-  const assigned = assignDailyCaseLog(selection);
-  assert.deepEqual(assignDailyCaseLog(selection), assigned);
-  assert.throws(() => assignDailyCaseLog({ ...selection, caseId: 'case-b' }), { statusCode: 409 });
+  await assert.rejects(assignDailyCaseLog({ ...selection, batchId: other.id }), { statusCode: 404 });
+  await assert.rejects(assignDailyCaseLog({ ...selection, caseId: 'excluded' }), { statusCode: 404 });
+  const assigned = await assignDailyCaseLog(selection);
+  assert.deepEqual(await assignDailyCaseLog(selection), assigned);
+  await assert.rejects(assignDailyCaseLog({ ...selection, caseId: 'case-b' }), { statusCode: 409 });
   assert.equal(assigned.items[0].log?.caseId, 'case-a');
   assert.equal(assigned.items[0].log?.date, date);
   assert.deepEqual(listCaseLogs('case-a'), [assigned.items[0].log]);
@@ -329,4 +330,68 @@ test('批次写入中断时回滚原文、分项和已写日志，原操作可�
   const retried = await recordDailyCaseLog(input);
   assert.deepEqual(retried.items.map((item) => item.log?.caseId), ['case-a', 'case-b']);
   assert.equal(listCaseLogs().length, 2);
+});
+
+test('未委托事项不归入案件且计入团队待办，重试幂等并与归入案件互斥', async () => {
+  process.env.TEAM_TODO_DATA_ROOT = fs.mkdtempSync(path.join(storage, 'team-todo-private-'));
+  const todoRoot = fs.mkdtempSync(path.join(storage, 'todo-root-'));
+  const workLogRoot = fs.mkdtempSync(path.join(storage, 'worklog-root-'));
+  fs.mkdirSync(path.join(workLogRoot, '居君'));
+  seedCase('case-a', '云帆设备买卖争议');
+
+  respond = () => completion([{ content: '潜在客户顾问洽谈，待报价。', reference: null }]);
+  const batch = await recordDailyCaseLog({ date, text: '潜在客户顾问洽谈，待报价。', operationId: 'unengaged-daily' });
+  const itemId = batch.items[0].id;
+  assert.equal(batch.items[0].status, 'pending');
+
+  // 团队待办未就绪时不能静默降级为普通日志，必须明确报错让用户先配置
+  await assert.rejects(assignDailyCaseLog({ batchId: batch.id, itemId, unengaged: true }), /团队待办/);
+  await updateTeamTodoConfig({ todoRoot, workLogRoot });
+  await assert.rejects(assignDailyCaseLog({ batchId: batch.id, itemId, unengaged: true }), /当前记录人/);
+  assert.equal(listCaseLogs(undefined, date).length, 0);
+  assert.equal((await getTeamTodoOverview()).activeItems.length, 0);
+
+  const discovered = await updateTeamTodoConfig({});
+  const operator = discovered.members.find((member) => member.name === '居君');
+  assert.ok(operator);
+  await updateTeamTodoConfig({ currentOperatorPersonKey: operator.personKey });
+
+  const assigned = await assignDailyCaseLog({ batchId: batch.id, itemId, unengaged: true });
+  assert.equal(assigned.items[0].status, 'logged');
+  assert.equal(assigned.items[0].log?.caseId, null);
+  assert.equal(assigned.items[0].log?.caseName, '未委托事项');
+  assert.equal(assigned.items[0].log?.content, '潜在客户顾问洽谈，待报价。');
+  assert.equal(assigned.items[0].log?.caseRemoved, undefined);
+  assert.deepEqual(listCaseLogs(undefined, date).map((entry) => entry.caseId), [null]);
+  assert.deepEqual(listPendingDailyCaseLogs(), []);
+
+  const overview = await getTeamTodoOverview();
+  assert.equal(overview.activeItems.length, 1);
+  assert.equal(overview.activeItems[0].content, '潜在客户顾问洽谈，待报价。');
+  assert.equal(overview.activeItems[0].caseId, undefined);
+  assert.equal(overview.activeItems[0].recordedBy, operator.personKey);
+  assert.equal(overview.activeItems[0].assignee, operator.personKey);
+  assert.equal(overview.activeItems[0].operationId, `daily-log-${itemId}`);
+
+  // 重试幂等：日志与待办都不重复
+  assert.deepEqual(await assignDailyCaseLog({ batchId: batch.id, itemId, unengaged: true }), assigned);
+  assert.equal((await getTeamTodoOverview()).activeItems.length, 1);
+
+  // 与归入案件互斥：两个方向都必须 409/400，不能覆盖既有归属
+  await assert.rejects(assignDailyCaseLog({ batchId: batch.id, itemId, caseId: 'case-a' }), { statusCode: 409 });
+  await assert.rejects(assignDailyCaseLog({ batchId: batch.id, itemId, caseId: 'case-a', unengaged: true }), { statusCode: 400 });
+
+  respond = () => completion([{ content: '另一潜在客户尽调沟通。', reference: null }]);
+  const caseFirst = await recordDailyCaseLog({ date, text: '另一潜在客户尽调沟通。', operationId: 'case-first-daily' });
+  const caseFirstItemId = caseFirst.items[0].id;
+  await assignDailyCaseLog({ batchId: caseFirst.id, itemId: caseFirstItemId, caseId: 'case-a' });
+  await assert.rejects(assignDailyCaseLog({ batchId: caseFirst.id, itemId: caseFirstItemId, unengaged: true }), { statusCode: 409 });
+  assert.equal((await getTeamTodoOverview()).activeItems.length, 1);
+
+  // 重开数据库后未委托日志仍保留，团队待办文件也可独立读回
+  closeDb();
+  const retained = listCaseLogs(undefined, date);
+  assert.equal(retained.length, 2);
+  assert.equal(retained.find((entry) => entry.caseId === null)?.caseName, '未委托事项');
+  assert.equal((await getTeamTodoOverview()).activeItems.length, 1);
 });

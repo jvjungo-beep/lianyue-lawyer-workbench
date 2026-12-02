@@ -252,7 +252,7 @@ export function getDb(): DatabaseSync {
     );
     CREATE TABLE IF NOT EXISTS case_logs (
       id TEXT PRIMARY KEY,
-      case_id TEXT NOT NULL,
+      case_id TEXT,
       case_name TEXT NOT NULL,
       log_date TEXT NOT NULL,
       content TEXT NOT NULL,
@@ -277,6 +277,44 @@ export function getDb(): DatabaseSync {
   ] as const) {
     const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
     if (!columns.some((item) => item.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+  }
+
+  // v0.99：未委托事项日志不归入案件，case_id 允许 NULL。存量库的 case_logs
+  // 仍是 NOT NULL 定义，SQLite 不能原地放宽约束，只能整表重建；必须放在
+  // 上面的补列循环之后，保证旧库缺 author 列时也能完成重建。
+  const caseIdInfo = (db.prepare(`PRAGMA table_info(case_logs)`).all() as Array<{ name: string; notnull: number }>)
+    .find((column) => column.name === 'case_id');
+  if (caseIdInfo && caseIdInfo.notnull) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`
+        CREATE TABLE case_logs_nullable_next (
+          id TEXT PRIMARY KEY,
+          case_id TEXT,
+          case_name TEXT NOT NULL,
+          log_date TEXT NOT NULL,
+          content TEXT NOT NULL,
+          source TEXT NOT NULL CHECK (source IN ('manual', 'daily')),
+          operation_id TEXT UNIQUE,
+          daily_item_id TEXT UNIQUE REFERENCES daily_case_log_items(id),
+          author_id TEXT,
+          author_name TEXT,
+          created_at TEXT NOT NULL,
+          CHECK ((source = 'manual' AND operation_id IS NOT NULL AND daily_item_id IS NULL)
+              OR (source = 'daily' AND operation_id IS NULL AND daily_item_id IS NOT NULL))
+        );
+        INSERT INTO case_logs_nullable_next (id, case_id, case_name, log_date, content, source, operation_id, daily_item_id, author_id, author_name, created_at)
+          SELECT id, case_id, case_name, log_date, content, source, operation_id, daily_item_id, author_id, author_name, created_at FROM case_logs;
+        DROP TABLE case_logs;
+        ALTER TABLE case_logs_nullable_next RENAME TO case_logs;
+        CREATE INDEX IF NOT EXISTS idx_case_logs_case_date ON case_logs(case_id, log_date DESC, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_case_logs_date ON case_logs(log_date DESC, created_at DESC);
+      `);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   dbInstance = db;

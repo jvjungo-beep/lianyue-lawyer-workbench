@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { UNENGAGED_CASE_NAME } from '@litigation/shared';
 import type { CaseLogEntry, CaseProfile, DailyCaseLogBatch, DailyCaseLogItem } from '@litigation/shared';
 import { getDb } from './db.js';
 import { createModelClient, getModelRequestDefaults, resolveChatModel } from './modelProvider.js';
 import { getDailyCaseLogSkill } from './skillLoader.js';
+import { createTeamTodo, getTeamTodoConfig } from './teamTodoService.js';
 
 type Candidate = DailyCaseLogItem['candidates'][number];
 type DailyInput = { date: string; text: string; operationId: string; authorId?: string | null };
@@ -25,7 +27,7 @@ interface CaseIdentity extends Candidate {
 
 interface LogRow {
   id: string;
-  case_id: string;
+  case_id: string | null;
   case_name: string;
   log_date: string;
   content: string;
@@ -63,7 +65,7 @@ interface Fragment {
 }
 
 export class CaseLogError extends Error {
-  constructor(message: string, readonly statusCode: 400 | 404 | 409 = 400) {
+  constructor(message: string, readonly statusCode: 400 | 404 | 409 | 503 = 400) {
     super(message);
   }
 }
@@ -162,7 +164,7 @@ export function listCaseLogs(caseId?: string, date?: string): CaseLogEntry[] {
     clauses.push('log_date = ?');
     parameters.push(date);
   }
-  const rows = getDb().prepare(`SELECT l.*, CASE WHEN c.id IS NULL THEN 1 ELSE 0 END AS case_removed
+  const rows = getDb().prepare(`SELECT l.*, CASE WHEN l.case_id IS NOT NULL AND c.id IS NULL THEN 1 ELSE 0 END AS case_removed
     FROM case_logs l LEFT JOIN cases c ON c.id = l.case_id
     ${clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''}
     ORDER BY l.log_date DESC, l.created_at DESC, l.rowid DESC`).all(...parameters) as unknown as LogRow[];
@@ -198,7 +200,7 @@ export function addCaseLog(caseId: string, input: { date: string; content: strin
 function toBatch(db: DatabaseSync, row: BatchRow): DailyCaseLogBatch {
     const items = db.prepare(`SELECT i.id, i.content, i.candidates_json,
       l.id AS log_id, l.case_id, l.case_name, l.created_at AS log_created_at,
-      CASE WHEN l.id IS NOT NULL AND c.id IS NULL THEN 1 ELSE 0 END AS case_removed
+      CASE WHEN l.id IS NOT NULL AND l.case_id IS NOT NULL AND c.id IS NULL THEN 1 ELSE 0 END AS case_removed
     FROM daily_case_log_items i LEFT JOIN case_logs l ON l.daily_item_id = i.id
     LEFT JOIN cases c ON c.id = l.case_id
     WHERE i.batch_id = ? ORDER BY i.position`).all(row.id) as unknown as BatchItemRow[];
@@ -212,7 +214,8 @@ function toBatch(db: DatabaseSync, row: BatchRow): DailyCaseLogBatch {
     createdAt: row.created_at,
     items: items.map((item): DailyCaseLogItem => {
       const candidates = JSON.parse(item.candidates_json) as Candidate[];
-      if (!item.log_id || item.case_id === null || item.case_name === null || !item.log_created_at) {
+      // 未委托事项日志的 case_id 为 NULL，判断是否已记录只能看 log_id。
+      if (!item.log_id || item.case_name === null || !item.log_created_at) {
         return { id: item.id, content: item.content, status: 'pending', candidates };
       }
       return {
@@ -402,9 +405,9 @@ async function splitWithModel(text: string): Promise<Fragment[] | null> {
   }
 }
 
-function insertDailyLog(db: DatabaseSync, itemId: string, target: Candidate, date: string, content: string, createdAt: string, author: LogAuthor | null): void {
+function insertDailyLog(db: DatabaseSync, itemId: string, target: Candidate | null, date: string, content: string, createdAt: string, author: LogAuthor | null): void {
   db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, daily_item_id, author_id, author_name, created_at)
-    VALUES (?, ?, ?, ?, ?, 'daily', ?, ?, ?, ?)`).run(randomUUID(), target.caseId, target.caseName, date, content, itemId, author?.id ?? null, author?.name ?? null, createdAt);
+    VALUES (?, ?, ?, ?, ?, 'daily', ?, ?, ?, ?)`).run(randomUUID(), target?.caseId ?? null, target?.caseName ?? UNENGAGED_CASE_NAME, date, content, itemId, author?.id ?? null, author?.name ?? null, createdAt);
 }
 
 async function createDailyBatch(db: DatabaseSync, input: DailyInput): Promise<DailyCaseLogBatch> {
@@ -466,23 +469,96 @@ export async function recordDailyCaseLog(input: DailyInput): Promise<DailyCaseLo
   }
 }
 
-export function assignDailyCaseLog(input: { batchId: string; itemId: string; caseId: string }): DailyCaseLogBatch {
+export async function assignDailyCaseLog(input: { batchId: string; itemId: string; caseId?: string; unengaged?: boolean }): Promise<DailyCaseLogBatch> {
   if (!input || typeof input !== 'object') throw new CaseLogError('请选择需要归入案件的日志');
-  const { batchId, itemId, caseId } = input;
+  const { batchId, itemId, caseId, unengaged } = input;
   requireId(batchId);
   requireId(itemId);
+  if (unengaged === true) {
+    if (caseId !== undefined) throw new CaseLogError('未委托事项不归入案件，不能再指定案件');
+    return assignUnengagedDailyCaseLog(batchId, itemId);
+  }
+  if (caseId === undefined) throw new CaseLogError('请选择要归入的案件，或勾选未委托');
   requireId(caseId);
   const db = getDb();
   return writeTransaction(db, () => {
     const batch = db.prepare('SELECT * FROM daily_case_log_batches WHERE id = ?').get(batchId) as BatchRow | undefined;
     const item = db.prepare('SELECT content FROM daily_case_log_items WHERE batch_id = ? AND id = ?').get(batchId, itemId) as { content: string } | undefined;
     if (!batch || !item) throw new CaseLogError('未找到该批次中的日志事项', 404);
-    const existing = db.prepare('SELECT case_id FROM case_logs WHERE daily_item_id = ?').get(itemId) as { case_id: string } | undefined;
+    const existing = db.prepare('SELECT case_id FROM case_logs WHERE daily_item_id = ?').get(itemId) as { case_id: string | null } | undefined;
     if (existing) {
+      if (existing.case_id === null) throw new CaseLogError('该事项已记为未委托事项并计入团队待办，不能再归入案件', 409);
       if (existing.case_id !== caseId) throw new CaseLogError('该事项已记录到另一案件', 409);
     } else {
       const target = requireRegisteredCase(db, caseId);
       insertDailyLog(db, itemId, target, batch.log_date, item.content, new Date().toISOString(), batch.author_id && batch.author_name ? { id: batch.author_id, name: batch.author_name } : null);
+    }
+    return toBatch(db, batch);
+  });
+}
+
+const TEAM_TODO_CONTENT_MAX_LENGTH = 4000;
+const pendingUnengagedAssignments = new Map<string, Promise<DailyCaseLogBatch>>();
+
+/** 未委托事项的待办记录人与负责人都沿用团队待办的当前记录人，与工作台署名名册互不混用。 */
+async function requireTeamTodoOperator(): Promise<string> {
+  const config = await getTeamTodoConfig();
+  if (!config.todoRoot || !config.workLogRoot) {
+    throw new CaseLogError('未委托事项需要计入团队待办，请先在「团队待办 → 待办设置」中配置共享目录', 400);
+  }
+  if (!config.currentOperatorPersonKey) {
+    throw new CaseLogError('未委托事项需要计入团队待办，请先在「团队待办 → 待办设置」中选择当前记录人', 400);
+  }
+  return config.currentOperatorPersonKey;
+}
+
+async function createUnengagedTeamTodo(itemId: string, content: string, operatorPersonKey: string): Promise<void> {
+  try {
+    await createTeamTodo({
+      content: Array.from(content.trim()).slice(0, TEAM_TODO_CONTENT_MAX_LENGTH).join(''),
+      recordedByPersonKey: operatorPersonKey,
+      assigneePersonKey: operatorPersonKey,
+      operationId: `daily-log-${itemId}`,
+      source: 'workbench'
+    });
+  } catch (error) {
+    const typed = error as Error & { statusCode?: number };
+    const statusCode = typed.statusCode === 404 || typed.statusCode === 409 || typed.statusCode === 503 ? typed.statusCode : 400;
+    throw new CaseLogError(`未委托事项计入团队待办失败：${typed.message || String(error)}`, statusCode);
+  }
+}
+
+function assignUnengagedDailyCaseLog(batchId: string, itemId: string): Promise<DailyCaseLogBatch> {
+  const pending = pendingUnengagedAssignments.get(itemId);
+  if (pending) return pending;
+  const result = doAssignUnengagedDailyCaseLog(batchId, itemId);
+  pendingUnengagedAssignments.set(itemId, result);
+  return result.finally(() => {
+    if (pendingUnengagedAssignments.get(itemId) === result) pendingUnengagedAssignments.delete(itemId);
+  });
+}
+
+async function doAssignUnengagedDailyCaseLog(batchId: string, itemId: string): Promise<DailyCaseLogBatch> {
+  const db = getDb();
+  const batch = db.prepare('SELECT * FROM daily_case_log_batches WHERE id = ?').get(batchId) as BatchRow | undefined;
+  const item = db.prepare('SELECT content FROM daily_case_log_items WHERE batch_id = ? AND id = ?').get(batchId, itemId) as { content: string } | undefined;
+  if (!batch || !item) throw new CaseLogError('未找到该批次中的日志事项', 404);
+  const existing = db.prepare('SELECT case_id FROM case_logs WHERE daily_item_id = ?').get(itemId) as { case_id: string | null } | undefined;
+  if (existing) {
+    if (existing.case_id !== null) throw new CaseLogError('该事项已记录到案件，不能再记为未委托', 409);
+    return toBatch(db, batch);
+  }
+  // 先建团队待办再写日志：待办按 operationId 幂等，若日志写入失败，重试会复用
+  // 同一条待办；反过来先写日志就无法在待办失败时向用户报错重试。
+  const operator = await requireTeamTodoOperator();
+  await createUnengagedTeamTodo(itemId, item.content, operator);
+  if (getDb() !== db) throw new CaseLogError('台账存储已切换，请重试', 409);
+  return writeTransaction(db, () => {
+    const raced = db.prepare('SELECT case_id FROM case_logs WHERE daily_item_id = ?').get(itemId) as { case_id: string | null } | undefined;
+    if (raced) {
+      if (raced.case_id !== null) throw new CaseLogError('该事项已记录到案件，不能再记为未委托', 409);
+    } else {
+      insertDailyLog(db, itemId, null, batch.log_date, item.content, new Date().toISOString(), batch.author_id && batch.author_name ? { id: batch.author_id, name: batch.author_name } : null);
     }
     return toBatch(db, batch);
   });

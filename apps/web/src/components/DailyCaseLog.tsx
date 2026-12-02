@@ -16,6 +16,7 @@ export function DailyCaseLog({ cases, onOpenCase }: DailyCaseLogProps) {
   const [logs, setLogs] = useState<CaseLogEntry[]>([]);
   const [pending, setPending] = useState<DailyCaseLogBatch[]>([]);
   const [chosenCases, setChosenCases] = useState<Record<string, string>>({});
+  const [unengagedItems, setUnengagedItems] = useState<Record<string, boolean>>({});
   const [working, setWorking] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -58,7 +59,7 @@ export function DailyCaseLog({ cases, onOpenCase }: DailyCaseLogProps) {
       applyBatch(batch);
       const saved = batch.items.filter((item) => item.status === 'logged').length;
       const waiting = batch.items.length - saved;
-      setMessage(batch.mode === 'manual' ? '已保留原文，请选择要归入的案件。' : [saved && `已归档 ${saved} 条`, waiting && `${waiting} 条需选择案件`].filter(Boolean).join('，'));
+      setMessage(batch.mode === 'manual' ? '已保留原文，请选择要归入的案件，或勾选未委托记入团队待办。' : [saved && `已归档 ${saved} 条`, waiting && `${waiting} 条需选择案件或勾选未委托`].filter(Boolean).join('，'));
       setText('');
       submission.current = null;
     } catch (err) {
@@ -69,13 +70,14 @@ export function DailyCaseLog({ cases, onOpenCase }: DailyCaseLogProps) {
   }
 
   async function assign(batchId: string, itemId: string) {
+    const unengaged = unengagedItems[itemId] === true;
     const caseId = chosenCases[itemId];
-    if (!caseId || working) return;
+    if ((!unengaged && !caseId) || working) return;
     setWorking(true);
     setError('');
     try {
-      applyBatch(await api.assignDailyCaseLog({ batchId, itemId, caseId }));
-      setMessage('已归入所选案件。');
+      applyBatch(await api.assignDailyCaseLog(unengaged ? { batchId, itemId, unengaged: true } : { batchId, itemId, caseId }));
+      setMessage(unengaged ? '已记为未委托事项，并计入团队待办。' : '已归入所选案件。');
     } catch (err) {
       setError(`归档失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -104,9 +106,28 @@ export function DailyCaseLog({ cases, onOpenCase }: DailyCaseLogProps) {
             <h3 className="font-medium text-slate-800">这条记录归到哪个案件？</h3>
             <p className="mt-1 whitespace-pre-wrap break-words text-slate-700">{item.content}</p>
             {suggested.size > 0 && <p className="mt-1 text-slate-500">候选案件：{item.candidates.map((candidate) => candidate.caseName).join('、')}</p>}
+            <label className="mt-2 flex w-fit items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                aria-label={`未委托事项：${item.content.slice(0, 30)}`}
+                checked={unengagedItems[item.id] === true}
+                disabled={working}
+                onChange={(event) => setUnengagedItems((current) => ({ ...current, [item.id]: event.target.checked }))}
+              />
+              未委托事项（不归入案件，记入团队待办）
+            </label>
             <div className="mt-2 flex items-start gap-2">
-              <div className="min-w-0 flex-1"><SearchableCaseSelect cases={ordered} value={chosenCases[item.id] || ''} onChange={(value) => setChosenCases((current) => ({ ...current, [item.id]: value }))} /></div>
-              <button type="button" disabled={working || !chosenCases[item.id]} onClick={() => void assign(batch.id, item.id)} className="btn-secondary shrink-0 cursor-pointer px-3 py-2 disabled:opacity-50">归入此案</button>
+              {unengagedItems[item.id] === true
+                ? <p className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-500">不归入案件；保存后出现在团队待办面板你的分栏，可办结、可改派。</p>
+                : <div className="min-w-0 flex-1"><SearchableCaseSelect cases={ordered} value={chosenCases[item.id] || ''} onChange={(value) => setChosenCases((current) => ({ ...current, [item.id]: value }))} /></div>}
+              <button
+                type="button"
+                disabled={working || (unengagedItems[item.id] !== true && !chosenCases[item.id])}
+                onClick={() => void assign(batch.id, item.id)}
+                className="btn-secondary shrink-0 cursor-pointer px-3 py-2 disabled:opacity-50"
+              >
+                {unengagedItems[item.id] === true ? '记入待办' : '归入此案'}
+              </button>
             </div>
           </div>
         );
@@ -117,7 +138,7 @@ export function DailyCaseLog({ cases, onOpenCase }: DailyCaseLogProps) {
           <ul className="mt-1 divide-y divide-slate-100">
             {[...logs].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((entry) => (
               <li key={entry.id} className="py-2">
-                {activeCaseIds.has(entry.caseId) ? <button type="button" onClick={() => onOpenCase(entry.caseId)} className="cursor-pointer font-medium text-[#9f1e3a] hover:underline">{entry.caseName}</button> : <span className="font-medium text-slate-600">{entry.caseName}</span>}
+                {entry.caseId && activeCaseIds.has(entry.caseId) ? <button type="button" onClick={() => onOpenCase(entry.caseId as string)} className="cursor-pointer font-medium text-[#9f1e3a] hover:underline">{entry.caseName}</button> : <span className="font-medium text-slate-600">{entry.caseName}</span>}
                 {entry.caseRemoved && <span className="ml-2 text-slate-500">原案件已移出</span>}
                 <p className="mt-1 whitespace-pre-wrap break-words text-slate-700">{entry.content}</p>
                 <p className="mt-1 text-[11px] text-slate-400">{entry.authorName || '未署名'}</p>
