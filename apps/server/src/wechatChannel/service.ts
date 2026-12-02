@@ -29,7 +29,7 @@ import {
   type WechatChannelState,
   type WechatCredentials
 } from './store.js';
-import { confirmArchive, discardArchive, handleWechatCommand } from './commandAdapter.js';
+import { confirmArchive, confirmArchiveBatch, discardArchive, handleWechatCommand } from './commandAdapter.js';
 import { runDocumentIntake } from './documentIntake.js';
 import { reconcileWechatFiles } from './fileDelivery.js';
 import {
@@ -409,6 +409,9 @@ export async function handleWechatIncomingMessage(
   const pendingArchive = Object.prototype.hasOwnProperty.call(state.pendingArchives, from)
     ? state.pendingArchives[from]
     : undefined;
+  const pendingArchiveBatch = Object.prototype.hasOwnProperty.call(state.pendingArchiveBatches, from)
+    ? state.pendingArchiveBatches[from]
+    : undefined;
   const send = dependencies.sendText || sendText;
   const handleCommand = dependencies.handleCommand || handleWechatCommand;
   let resultText: string;
@@ -416,13 +419,37 @@ export async function handleWechatIncomingMessage(
   let caseId: string | undefined;
   let todoId: string | undefined;
 
-  if (pendingArchive && /^(确认|确认归档|好|是|ok)$/i.test(trimmed)) {
-    const confirmed = confirmArchive(pendingArchive);
-    resultText = confirmed.text;
+  if (pendingArchiveBatch?.length && /^(确认|确认归档|好|是|ok)$/i.test(trimmed)) {
+    try {
+      const confirmed = confirmArchiveBatch(pendingArchiveBatch);
+      resultText = [
+        `已保留 ${confirmed.length} 份法院 PDF：`,
+        ...confirmed.map((item) => `• ${item.file.fileName}（${(item.file.size / 1024).toFixed(0)} KB）`)
+      ].join('\n');
+      const next = readState();
+      next.pendingArchiveBatches = Object.fromEntries(Object.entries(next.pendingArchiveBatches).filter(([owner]) => owner !== from));
+      for (const item of confirmed) appendDownloadedFile(next, item.file, from);
+      writeState(next);
+    } catch (err) {
+      resultText = `确认保留失败：${err instanceof Error ? err.message : String(err)}`;
+    }
+  } else if (pendingArchiveBatch?.length && /^(取消|不要|算了|否)$/.test(trimmed)) {
+    for (const pending of pendingArchiveBatch) discardArchive(pending);
     const next = readState();
-    next.pendingArchives = Object.fromEntries(Object.entries(next.pendingArchives).filter(([owner]) => owner !== from));
-    appendDownloadedFile(next, confirmed.file, from);
+    next.pendingArchiveBatches = Object.fromEntries(Object.entries(next.pendingArchiveBatches).filter(([owner]) => owner !== from));
     writeState(next);
+    resultText = `已取消本次 ${pendingArchiveBatch.length} 份法院文书的归档。`;
+  } else if (pendingArchive && /^(确认|确认归档|好|是|ok)$/i.test(trimmed)) {
+    try {
+      const confirmed = confirmArchive(pendingArchive);
+      resultText = confirmed.text;
+      const next = readState();
+      next.pendingArchives = Object.fromEntries(Object.entries(next.pendingArchives).filter(([owner]) => owner !== from));
+      appendDownloadedFile(next, confirmed.file, from);
+      writeState(next);
+    } catch (err) {
+      resultText = `确认保留失败：${err instanceof Error ? err.message : String(err)}`;
+    }
   } else if (pendingArchive && /^(取消|不要|算了|否)$/.test(trimmed)) {
     discardArchive(pendingArchive);
     const next = readState();
@@ -455,29 +482,46 @@ export async function handleWechatIncomingMessage(
       taskId = result.taskId;
       caseId = result.caseId;
       todoId = result.todoId;
-      if (result.pendingArchive || result.downloadedFile) {
+      if (result.pendingArchive || result.pendingArchiveBatch?.length || result.downloadedFile || result.downloadedFiles?.length) {
         const next = readState();
         if (result.pendingArchive) {
-          next.pendingArchives = Object.fromEntries([...Object.entries(next.pendingArchives).filter(([owner]) => owner !== from), [from, result.pendingArchive!]]);
+          next.pendingArchiveBatches = Object.fromEntries(Object.entries(next.pendingArchiveBatches).filter(([owner]) => owner !== from));
+          next.pendingArchives = Object.fromEntries([...Object.entries(next.pendingArchives).filter(([owner]) => owner !== from), [from, result.pendingArchive]]);
         }
-        if (result.downloadedFile) {
-          appendDownloadedFile(next, result.downloadedFile, from);
+        if (result.pendingArchiveBatch?.length) {
+          next.pendingArchives = Object.fromEntries(Object.entries(next.pendingArchives).filter(([owner]) => owner !== from));
+          next.pendingArchiveBatches = Object.fromEntries([
+            ...Object.entries(next.pendingArchiveBatches).filter(([owner]) => owner !== from),
+            [from, result.pendingArchiveBatch]
+          ]);
         }
+        if (result.downloadedFile) appendDownloadedFile(next, result.downloadedFile, from);
+        for (const file of result.downloadedFiles || []) appendDownloadedFile(next, file, from);
         writeState(next);
       }
-      if (result.deferredIntake) {
-        // 后台识别（扫描件可能走远程 MinerU，最长数分钟），不阻塞微信长轮询；完成后单独发文本回执。
-        const deferred = result.deferredIntake;
-        void runDocumentIntake({
-          filePath: deferred.filePath,
-          fileName: deferred.fileName,
-          sourceUrl: deferred.url,
-          from,
-          creds,
-          send
-        }).catch((err) => {
-          lastError = `后台文书识别失败：${err instanceof Error ? err.message : String(err)}`;
-        });
+      const deferredIntakes = result.deferredIntakes?.length
+        ? result.deferredIntakes
+        : result.deferredIntake
+          ? [result.deferredIntake]
+          : [];
+      if (deferredIntakes.length) {
+        // 多份法院文书按顺序识别，避免并发回写覆盖状态；扫描件仍复用 MinerU 串行队列。
+        void (async () => {
+          for (const deferred of deferredIntakes) {
+            try {
+              await runDocumentIntake({
+                filePath: deferred.filePath,
+                fileName: deferred.fileName,
+                sourceUrl: deferred.url,
+                from,
+                creds,
+                send
+              });
+            } catch (err) {
+              lastError = `后台文书识别失败：${err instanceof Error ? err.message : String(err)}`;
+            }
+          }
+        })();
       }
     } catch (err) {
       resultText = `指令处理失败：${err instanceof Error ? err.message : String(err)}`;
@@ -752,6 +796,7 @@ export function unbindWechat(): WechatChannelStatus {
   next.syncBuf = '';
   next.pendingQrcode = null;
   next.pendingArchives = {};
+  next.pendingArchiveBatches = {};
   next.verifyCode = null;
   next.lastFromUserId = null;
   writeState(next);

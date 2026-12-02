@@ -73,6 +73,8 @@ export interface WechatChannelState {
   pendingQrcode: PendingQrcode | null;
   /** 每个微信发送人独立的待确认归档，确认/取消绝不能读取其他发送人的槽位。 */
   pendingArchives: Record<string, PendingArchive>;
+  /** 法院短信一次可能含多份 PDF；整批确认/取消，不能只保留第一份。 */
+  pendingArchiveBatches: Record<string, PendingArchive[]>;
   /** 最近确认保留的下载文件，最多 20 条。 */
   downloadedFiles: WechatDownloadedFile[];
   verifyCode: string | null;
@@ -108,6 +110,7 @@ export function readState(): WechatChannelState {
     recentResults: [],
       pendingQrcode: null,
       pendingArchives: {},
+      pendingArchiveBatches: {},
       downloadedFiles: [],
       verifyCode: null,
     lastFromUserId: null
@@ -117,6 +120,12 @@ export function readState(): WechatChannelState {
       Partial<WechatChannelState>;
     const pendingArchives = raw.pendingArchives && typeof raw.pendingArchives === 'object' && !Array.isArray(raw.pendingArchives)
       ? Object.fromEntries(Object.entries(raw.pendingArchives)) as Record<string, PendingArchive>
+      : {};
+    const pendingArchiveBatches = raw.pendingArchiveBatches && typeof raw.pendingArchiveBatches === 'object' && !Array.isArray(raw.pendingArchiveBatches)
+      ? Object.fromEntries(
+          Object.entries(raw.pendingArchiveBatches)
+            .filter((entry): entry is [string, PendingArchive[]] => Array.isArray(entry[1]))
+        ) as Record<string, PendingArchive[]>
       : {};
     const legacyPending = (raw as unknown as { pendingArchive?: PendingArchive | null }).pendingArchive;
     const legacyOwner = typeof raw.lastFromUserId === 'string' ? raw.lastFromUserId : '';
@@ -130,6 +139,7 @@ export function readState(): WechatChannelState {
       recentResults: Array.isArray(raw.recentResults) ? raw.recentResults.slice(-20) : [],
       pendingQrcode: raw.pendingQrcode || null,
       pendingArchives: migratedPending,
+      pendingArchiveBatches,
       downloadedFiles: Array.isArray(raw.downloadedFiles) ? raw.downloadedFiles.slice(-20) : [],
       verifyCode: typeof raw.verifyCode === 'string' ? raw.verifyCode : null,
       lastFromUserId: raw.lastFromUserId || null

@@ -18,6 +18,12 @@ import {
   listTasks
 } from '../workflowService.js';
 import { routeCaseCommand } from '../commandRouter.js';
+import {
+  downloadZxfwDocuments,
+  extractDeliveryLink,
+  type SmsDeliveryLink,
+  type SmsDownloadedFile
+} from '../smsDelivery.js';
 import { answerGloballyDetailed, type GlobalAnswerOptions } from './globalAnswer.js';
 import { wechatInboxDir, type PendingArchive } from './store.js';
 import {
@@ -35,10 +41,20 @@ export interface CommandResult {
   todoId?: string;
   degraded?: boolean;
   pendingArchive?: PendingArchive;
+  /** 法院短信的一批 PDF，由 service 整批确认、登记与清理。 */
+  pendingArchiveBatch?: PendingArchive[];
   /** 下载并已确认保留的文件，由 service 登记到 downloadedFiles。 */
   downloadedFile?: ConfirmedFile;
+  downloadedFiles?: ConfirmedFile[];
   /** 需要后台异步识别的文件（本地文字层为空时可能走远程 MinerU，耗时可达数分钟，不阻塞微信长轮询）。 */
-  deferredIntake?: { filePath: string; fileName: string; url: string };
+  deferredIntake?: DeferredIntake;
+  deferredIntakes?: DeferredIntake[];
+}
+
+export interface DeferredIntake {
+  filePath: string;
+  fileName: string;
+  url: string;
 }
 
 export interface CaseLite {
@@ -67,6 +83,7 @@ export interface WechatCommandOptions {
   taskCreator?: typeof createTaskRun;
   taskFinisher?: typeof finishTaskRun;
   downloader?: typeof downloadUrl;
+  courtDownloader?: typeof downloadZxfwDocuments;
 }
 
 const HELP_LINES = [
@@ -167,6 +184,12 @@ function fileExtension(buffer: Buffer, contentType: string, rawName: string): st
   return 'bin';
 }
 
+function isHtmlDocument(buffer: Buffer, contentType = ''): boolean {
+  if (contentType.toLowerCase().includes('text/html')) return true;
+  const prefix = buffer.subarray(0, 512).toString('utf8').trimStart().toLowerCase();
+  return prefix.startsWith('<!doctype html') || prefix.startsWith('<html');
+}
+
 async function downloadUrl(url: string): Promise<{ fileName: string; filePath: string; size: number }> {
   let parsed: URL;
   try {
@@ -183,6 +206,9 @@ async function downloadUrl(url: string): Promise<{ fileName: string; filePath: s
   const buffer = Buffer.from(await response.arrayBuffer());
   if (buffer.byteLength > 20 * 1024 * 1024) throw new Error('文件超过 20MiB，未下载');
   if (buffer.byteLength === 0) throw new Error('下载内容为空');
+  if (isHtmlDocument(buffer, contentType)) {
+    throw new Error('下载结果是 HTML 网页，不是可归档文件，已停止保存，未生成 .bin 附件');
+  }
   const rawName = decodeURIComponent(path.basename(parsed.pathname)) || `download-${Date.now()}`;
   const ext = fileExtension(buffer, contentType, rawName);
   const stem = rawName.toLowerCase().endsWith(`.${ext}`)
@@ -194,6 +220,73 @@ async function downloadUrl(url: string): Promise<{ fileName: string; filePath: s
   const filePath = path.join(dir, `${Date.now()}-${fileName}`);
   fs.writeFileSync(filePath, buffer, { mode: 0o600 });
   return { fileName, filePath, size: buffer.byteLength };
+}
+
+interface SavedCourtDocument {
+  fileName: string;
+  filePath: string;
+  size: number;
+}
+
+function saveCourtDocuments(files: SmsDownloadedFile[]): SavedCourtDocument[] {
+  for (const file of files) {
+    if (!file.filename.toLowerCase().endsWith('.pdf') || file.buffer.subarray(0, 5).toString('latin1') !== '%PDF-') {
+      throw new Error('法院专用通道返回了非 PDF 内容，已停止保存');
+    }
+  }
+  const dir = path.join(wechatInboxDir(), 'incoming');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stamp = Date.now();
+  const usedNames = new Set<string>();
+  return files.map((file, index) => {
+    const rawBase = path.basename(file.filename).replace(/\.pdf$/i, '');
+    const base = rawBase.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 110) || `法院文书_${index + 1}`;
+    let fileName = `${base}.pdf`;
+    for (let suffix = 2; usedNames.has(fileName); suffix += 1) fileName = `${base}（${suffix}）.pdf`;
+    usedNames.add(fileName);
+    const filePath = path.join(dir, `${stamp}-${index + 1}-${fileName}`);
+    fs.writeFileSync(filePath, file.buffer, { mode: 0o600 });
+    return { fileName, filePath, size: file.buffer.byteLength };
+  });
+}
+
+async function handleCourtDelivery(
+  link: Extract<SmsDeliveryLink, { kind: 'zxfw' }>,
+  options: WechatCommandOptions
+): Promise<CommandResult> {
+  try {
+    const downloaded = await (options.courtDownloader || downloadZxfwDocuments)(link);
+    if (!downloaded.files.length) {
+      const reasons = downloaded.failures.length ? `：${downloaded.failures.join('；')}` : '';
+      return { text: `未能下载到有效法院 PDF${reasons}。未把平台网页保存为附件，也未生成 .bin 文件。` };
+    }
+    const saved = saveCourtDocuments(downloaded.files);
+    const failures = downloaded.failures.length ? `\n\n部分文书未下载：${downloaded.failures.join('；')}` : '';
+    const filesText = saved.map((file) => `• ${file.fileName}（${(file.size / 1024).toFixed(0)} KB）`).join('\n');
+    const prefix = `已通过法院送达专用通道下载 ${saved.length} 份 PDF：\n${filesText}${failures}`;
+    const hint = '\n\n正在识别文件内容、关联案件并核对可登记的待办，稍后单独把结果发给你。';
+    if (options.confirmArchive) {
+      return {
+        text: `${prefix}${hint}\n\n回复「确认」保留全部 ${saved.length} 份 PDF，之后可在工作台「微信助理」卡片打开或另存到案卷；回复「取消」丢弃整批文件。`,
+        pendingArchiveBatch: saved.map((file) => ({ ...file, url: link.url })),
+        deferredIntakes: saved.map((file) => ({ filePath: file.filePath, fileName: file.fileName, url: link.url }))
+      };
+    }
+    const confirmed = confirmArchiveBatch(saved.map((file) => ({ ...file, url: link.url })));
+    return {
+      text: `${prefix}\n\n已保留全部 ${saved.length} 份 PDF。${hint}`,
+      downloadedFiles: confirmed.map((item) => item.file),
+      deferredIntakes: confirmed.map((item) => ({
+        filePath: item.file.filePath,
+        fileName: item.file.fileName,
+        url: link.url
+      }))
+    };
+  } catch (err) {
+    return {
+      text: `法院文书下载失败：${err instanceof Error ? err.message : String(err)}。未把平台网页保存为附件，也未生成 .bin 文件。`
+    };
+  }
 }
 
 export interface ConfirmedFile {
@@ -209,7 +302,16 @@ function summaryBlock(summary?: string): string {
   return summary ? `\n\n【文件内容摘要】\n${summary}` : '';
 }
 
+function assertConfirmableArchive(pending: PendingArchive): void {
+  if (!fs.existsSync(pending.filePath)) return;
+  const source = fs.readFileSync(pending.filePath);
+  if (isHtmlDocument(source)) {
+    throw new Error('暂存内容是 HTML 网页，不是可归档文件，不能确认保留；请重新发送原始法院短信或链接');
+  }
+}
+
 export function confirmArchive(pending: PendingArchive): { text: string; file: ConfirmedFile } {
+  assertConfirmableArchive(pending);
   const dir = path.join(wechatInboxDir(), 'confirmed');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const target = path.join(dir, path.basename(pending.filePath));
@@ -226,6 +328,12 @@ export function confirmArchive(pending: PendingArchive): { text: string; file: C
       documentAnalysis: pending.documentAnalysis
     }
   };
+}
+
+/** 先核验整批再移动任何文件，避免前几个已确认、后面才发现 HTML 的半批状态。 */
+export function confirmArchiveBatch(pending: PendingArchive[]): Array<{ text: string; file: ConfirmedFile }> {
+  for (const item of pending) assertConfirmableArchive(item);
+  return pending.map((item) => confirmArchive(item));
 }
 
 export function discardArchive(pending: PendingArchive): void {
@@ -300,6 +408,9 @@ export async function handleWechatCommand(
   }
 
   const urlMatch = text.match(/https?:\/\/\S+/);
+  const deliveryLink = urlMatch ? extractDeliveryLink(text) : null;
+  if (deliveryLink?.kind === 'zxfw') return handleCourtDelivery(deliveryLink, options);
+
   if (text.startsWith('/归档') || urlMatch) {
     const url = urlMatch?.[0];
     if (!url) return { text: '请提供 http(s) 链接，例如 /归档 https://…' };

@@ -378,6 +378,11 @@ function persistAnalysis(fileName: string, summary: string, analysis: DocumentAn
         state.pendingArchives[owner] = { ...pending, summary, documentAnalysis: analysis };
       }
     }
+    for (const [owner, batch] of Object.entries(state.pendingArchiveBatches)) {
+      state.pendingArchiveBatches[owner] = batch.map((pending) =>
+        pending.fileName === fileName ? { ...pending, summary, documentAnalysis: analysis } : pending
+      );
+    }
     writeState(state);
   } catch {
     // 状态回写失败不影响微信回执
