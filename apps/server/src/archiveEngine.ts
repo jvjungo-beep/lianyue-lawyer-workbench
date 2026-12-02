@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   getAllValidFolderPaths,
   INBOX_FOLDER_PATH,
+  recommendArchiveFolder,
   type ArchiveProposalItem,
   type CaseDocument,
   type CaseProfile,
@@ -10,7 +11,7 @@ import {
 } from '@litigation/shared';
 import { createModelClient, getModelRequestDefaults, resolveChatModel } from './modelProvider.js';
 import { sanitizeSegment } from './caseManager.js';
-import { moveCaseDocumentSafely } from './caseFiles.js';
+import { listCaseDirectories, moveCaseDocumentSafely } from './caseFiles.js';
 import { recordArchiveAction, upsertDocument } from './db.js';
 
 interface LlmClassificationResult {
@@ -157,6 +158,16 @@ ${folderCatalogText}
 
   if (needsReview) {
     targetFolder = INBOX_FOLDER_PATH;
+  } else if (!hasForcedFolder) {
+    // 模型给的是标准目录；本案若已有自定义目录（如「法院文件」），落到真实目录，
+    // 法院文书缺目录时建议新建「法院文件」，不能沿用 04_ 标准路径硬造目录。
+    const suggestion = recommendArchiveFolder({
+      targetFolderPath: targetFolder,
+      docType: llmRes.doc_type,
+      fileName: doc.originalFileName,
+      realDirs: listCaseDirectories(doc.caseId)
+    });
+    targetFolder = suggestion.folderPath;
   }
 
   const cleanBase = sanitizeSegment(
@@ -220,9 +231,7 @@ ${folderCatalogText}
     currentFolderPath,
     targetFolderPath: hasForcedFolder
       ? (forcedTargetFolderPath as string)
-      : validPathSet.has(llmRes.target_folder)
-        ? llmRes.target_folder
-        : INBOX_FOLDER_PATH,
+      : targetFolder,
     docType: llmRes.doc_type || '未分类',
     partyRole: llmRes.party_role || 'unknown',
     docDate: llmRes.doc_date || '',

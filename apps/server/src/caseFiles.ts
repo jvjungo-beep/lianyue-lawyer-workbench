@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { INBOX_FOLDER_PATH, type CaseDocument, type CaseFileNode } from '@litigation/shared';
+import { DEFAULT_COURT_FOLDER, INBOX_FOLDER_PATH, type CaseDocument, type CaseFileNode } from '@litigation/shared';
 import { getCaseRow, getDocument, listDocuments, upsertDocument } from './db.js';
 import {
   assertValidTargetFolder,
@@ -239,6 +239,24 @@ export function listCaseFileTree(caseId: string): CaseFileNode[] {
   return readDirectory(row.rootPath, '', 0);
 }
 
+/** 只读列出案件内真实目录，供归档目录推荐使用；目录树不完整时返回空数组。 */
+export function listCaseDirectories(caseId: string): string[] {
+  try {
+    const dirs: string[] = [];
+    const walk = (nodes: CaseFileNode[]): void => {
+      for (const node of nodes) {
+        if (node.kind !== 'directory') continue;
+        dirs.push(node.relPath);
+        if (node.children?.length) walk(node.children);
+      }
+    };
+    walk(listCaseFileTree(caseId));
+    return dirs;
+  } catch {
+    return [];
+  }
+}
+
 export async function openCaseFileLocally(caseId: string, relPath: string, reveal = false): Promise<void> {
   const row = getCaseRow(caseId);
   if (!row) throw new Error('案件不存在');
@@ -283,6 +301,11 @@ export function moveCaseDocumentSafely(
   const caseRow = getCaseRow(doc.caseId);
   if (!caseRow) throw new Error(`Case ${doc.caseId} not found`);
   readSafeCaseFile(caseRow.rootPath, doc.relPath);
+  // 默认法院文书目录允许在归档时自动创建，其余目录必须已存在。
+  const targetAbs = resolveSafeCasePath(caseRow.rootPath, targetFolderPath);
+  if (!fs.lstatSync(targetAbs, { throwIfNoEntry: false }) && targetFolderPath === DEFAULT_COURT_FOLDER) {
+    fs.mkdirSync(targetAbs);
+  }
   inspectSafeCasePath(caseRow.rootPath, targetFolderPath, 'directory');
   assertValidTargetFolder(doc.caseId, targetFolderPath);
   inspectSafeCasePath(caseRow.rootPath, targetFolderPath, 'directory');

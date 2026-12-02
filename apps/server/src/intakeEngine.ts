@@ -4,8 +4,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  DEFAULT_COURT_FOLDER,
   getAllValidFolderPaths,
   INBOX_FOLDER_PATH,
+  recommendArchiveFolder,
   type CaseDocument,
   type CaseProfile,
   type ChatMessageRecord,
@@ -37,6 +39,7 @@ import {
   upsertDocument
 } from './db.js';
 import { parseDocumentFile } from './docParser.js';
+import { listCaseDirectories } from './caseFiles.js';
 import { extractPreservationExpiries } from './preservationCandidate.js';
 import { downloadZxfwDocuments, extractDeliveryLink, type SmsDownloadedFile } from './smsDelivery.js';
 import {
@@ -774,6 +777,31 @@ const GUIDANCE_HISTORY_LIMIT = 10;
 const GUIDANCE_ITEM_LIMIT = 40;
 const GUIDANCE_EXCERPT_CHARS = 1000;
 
+/** 对话指导可写入：标准目录、本案真实目录，或确认归档时会自动创建的「法院文件」。 */
+function isAllowedGuidanceFolder(
+  item: IntakeStagedItem,
+  candidate: string,
+  validFolderSet: Set<string>
+): boolean {
+  if (validFolderSet.has(candidate)) return true;
+  if (!candidate || path.isAbsolute(candidate)) return false;
+  const segments = candidate.replace(/\\/g, '/').split('/');
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..' || segment.startsWith('.'))) {
+    return false;
+  }
+  if (candidate === DEFAULT_COURT_FOLDER) return true;
+  if (!item.matchedCaseId) return false;
+  const row = getCaseRow(item.matchedCaseId);
+  if (!row) return false;
+  try {
+    const abs = resolveSafeCasePath(row.rootPath, candidate);
+    const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
+    return Boolean(stat?.isDirectory() && !stat.isSymbolicLink());
+  } catch {
+    return false;
+  }
+}
+
 interface LoadedStagedBundle {
   intakeId: string;
   itemDir: string;
@@ -849,8 +877,8 @@ export function applyIntakeGuidanceUpdates(
         nextCaseName = row.profile.caseName;
       }
     }
-    if (update.targetFolderPath !== undefined && !validFolderSet.has(update.targetFolderPath)) {
-      rejected.push({ intakeId, reason: `目录「${update.targetFolderPath}」不在合法目录清单内` });
+    if (update.targetFolderPath !== undefined && !isAllowedGuidanceFolder(item, update.targetFolderPath, validFolderSet)) {
+      rejected.push({ intakeId, reason: `目录「${update.targetFolderPath}」不是本案真实目录，也不在合法目录清单内` });
       continue;
     }
     let nextNewCase: SuggestedNewCaseInfo | undefined;
@@ -949,6 +977,22 @@ export async function applyIntakeGuidance(params: IntakeGuidanceRequest): Promis
   const folderCatalog = getAllValidFolderPaths('civil_first')
     .map((f) => `- "${f.path}"（${f.description}）`)
     .join('\n');
+  const caseDirsCatalog = (() => {
+    const seen = new Set<string>();
+    const lines: string[] = [];
+    for (const entry of loaded) {
+      const it = entry.bundle.item;
+      if (!it.matchedCaseId || seen.has(it.matchedCaseId)) continue;
+      seen.add(it.matchedCaseId);
+      const dirs = listCaseDirectories(it.matchedCaseId);
+      lines.push(
+        dirs.length
+          ? `- ${it.matchedCaseId}（${it.matchedCaseName || '未命名案件'}）：${dirs.slice(0, 40).map((dir) => `「${dir}」`).join('、')}`
+          : `- ${it.matchedCaseId}（${it.matchedCaseName || '未命名案件'}）：暂无真实子目录`
+      );
+    }
+    return lines.length > 0 ? lines.join('\n') : '（当前材料尚未关联案件）';
+  })();
   const itemsCatalog = loaded
     .slice(0, GUIDANCE_ITEM_LIMIT)
     .map((entry) => {
@@ -977,11 +1021,15 @@ ${itemsCatalog}
 【系统中已有案件清单】
 ${existingCasesCatalog}
 
-【合法子目录列表（target_folder_path 必须严格从中选取）】
+【合法子目录列表（target_folder_path 优先从中选取）】
 ${folderCatalog}
+
+【各案已有真实子目录（本案存在时优先使用，可直接填写）】
+${caseDirsCatalog}
 
 硬性规则：
 - matched_case_id 只能取自已有案件清单的 caseId，或 null（表示不归属任何已有案件；若明显是新案件，应同时给出 suggested_new_case）。严禁编造案件 ID。
+- target_folder_path 只能填写上述标准目录、该材料关联案件的真实子目录，或「法院文件」；不得编造其他目录。
 - 律师指出匹配错误时，先核对材料正文中的案号与当事人，再按律师指示修正。
 - 你只调整「建议」，最终归档由律师点击确认；回复中不得声称已经完成归档或新建案件。
 - 开庭登记由律师手动勾选，不要代劳，也不要在回复中承诺已登记。
@@ -1149,12 +1197,24 @@ export async function processSmsIntake(text: string): Promise<SmsIntakeResponse>
   const pending: IntakeStagedItem[] = [];
   const autoAssignments: IntakeCommitAssignment[] = [];
   const autoItems = new Map<string, IntakeStagedItem>();
+  const caseDirsCache = new Map<string, string[]>();
   for (const item of items) {
     if (item.status === 'staged' && item.matchMethod === 'case_number' && item.matchedCaseId) {
+      let realDirs = caseDirsCache.get(item.matchedCaseId);
+      if (!realDirs) {
+        realDirs = listCaseDirectories(item.matchedCaseId);
+        caseDirsCache.set(item.matchedCaseId, realDirs);
+      }
+      const suggestion = recommendArchiveFolder({
+        targetFolderPath: item.targetFolderPath,
+        docType: item.docType,
+        fileName: item.originalFileName,
+        realDirs
+      });
       autoAssignments.push({
         intakeId: item.intakeId,
         caseId: item.matchedCaseId,
-        targetFolderPath: item.targetFolderPath,
+        targetFolderPath: suggestion.folderPath,
         fileName: item.suggestedFileName,
         // Hearings carry an explicit date printed on the document; the commit
         // path registers them with an idempotent operationId.

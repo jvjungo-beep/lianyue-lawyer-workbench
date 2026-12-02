@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import chokidar, { type FSWatcher } from 'chokidar';
 import {
+  DEFAULT_COURT_FOLDER,
   getAllValidFolderPaths,
   INBOX_FOLDER_PATH,
   LITIGATION_TEMPLATES,
@@ -439,7 +440,8 @@ export function assertValidTargetFolder(caseId: string, targetFolderPath: string
   }
   const targetAbs = resolveSafeCasePath(caseRow.rootPath, targetFolderPath);
   const stat = fs.lstatSync(targetAbs, { throwIfNoEntry: false });
-  if (!stat && valid.has(targetFolderPath)) return;
+  // 模板目录与默认「法院文件」允许在确认归档时创建；其余目录必须真实存在。
+  if (!stat && (valid.has(targetFolderPath) || targetFolderPath === DEFAULT_COURT_FOLDER)) return;
   if (!stat?.isDirectory() || stat.isSymbolicLink()) {
     throw new Error(`目标目录不是本案内已存在的普通文件夹：${targetFolderPath}`);
   }

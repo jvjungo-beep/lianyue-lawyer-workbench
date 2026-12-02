@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import {
   getAllValidFolderPaths,
+  recommendArchiveFolder,
+  type ArchiveFolderSuggestion,
   type CaseFileNode,
   type CaseSummary,
   type IntakeStagedItem,
@@ -60,6 +62,11 @@ interface ItemOverride {
   newCaseName: string;
   newCaseNumber: string;
   newCourt: string;
+  /** 模型最初给出的标准目录，用于案件切换/真实目录加载后重新推荐。 */
+  suggestedFolderPath: string;
+  folderDocType: string;
+  folderOriginalFileName: string;
+  folderSuggestion?: ArchiveFolderSuggestion;
 }
 
 interface IntakeChatEntry {
@@ -135,26 +142,46 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const validFolders = useMemo(() => getAllValidFolderPaths('civil_first'), []);
   const processedInitialFilesRef = useRef<File[] | undefined>(undefined);
 
+  const applyCaseFolderSuggestions = (caseId: string, dirs: string[]) => {
+    setOverrides((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const [id, ov] of Object.entries(next)) {
+        if (ov.caseSelection !== caseId) continue;
+        const suggestion = recommendArchiveFolder({
+          targetFolderPath: ov.suggestedFolderPath || ov.targetFolderPath,
+          docType: ov.folderDocType,
+          fileName: ov.folderOriginalFileName,
+          realDirs: dirs
+        });
+        // 当前选择已真实存在（或已采用推荐的新建目录）时保留；否则落到推荐目录。
+        const shouldReplace =
+          !dirs.includes(ov.targetFolderPath) && ov.targetFolderPath !== suggestion.folderPath;
+        if (shouldReplace || ov.folderSuggestion?.folderPath !== suggestion.folderPath) {
+          next[id] = {
+            ...ov,
+            folderSuggestion: suggestion,
+            targetFolderPath: shouldReplace ? suggestion.folderPath : ov.targetFolderPath
+          };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  };
+
   const ensureCaseFoldersLoaded = async (caseId: string) => {
-    if (!caseId || caseId === CREATE_NEW_SENTINEL || caseFoldersCache[caseId]) return;
+    if (!caseId || caseId === CREATE_NEW_SENTINEL) return;
+    const cached = caseFoldersCache[caseId];
+    if (cached) {
+      applyCaseFolderSuggestions(caseId, cached);
+      return;
+    }
     try {
       const res = await api.listCaseFiles(caseId);
       const dirs = collectFolderPaths(res.files);
       setCaseFoldersCache((prev) => ({ ...prev, [caseId]: dirs }));
-      setOverrides((prev) => {
-        const next = { ...prev };
-        let changed = false;
-        for (const [id, ov] of Object.entries(next)) {
-          if (ov.caseSelection === caseId && dirs.length > 0 && !dirs.includes(ov.targetFolderPath)) {
-            const templatePaths = new Set(validFolders.map((vf) => vf.path));
-            if (templatePaths.has(ov.targetFolderPath)) {
-              next[id] = { ...ov, targetFolderPath: dirs[0] };
-              changed = true;
-            }
-          }
-        }
-        return changed ? next : prev;
-      });
+      applyCaseFolderSuggestions(caseId, dirs);
     } catch {
       // Fallback gracefully to template folders if real directory listing fails.
     }
@@ -204,6 +231,10 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           newCaseName: defaultNewName,
           newCaseNumber: it.suggestedNewCase?.caseNumber || it.extractedCaseNumber || '',
           newCourt: it.suggestedNewCase?.court || it.extractedCourt || '',
+          suggestedFolderPath: it.targetFolderPath,
+          folderDocType: it.docType || '',
+          folderOriginalFileName: it.originalFileName,
+          folderSuggestion: old?.suggestedFolderPath === it.targetFolderPath ? old.folderSuggestion : undefined,
           // The lawyer's own confirmations (hearing, position, party roles) survive AI adjustments.
           confirmHearing: old?.confirmHearing,
           confirmPreservation: old?.confirmPreservation,
@@ -727,7 +758,16 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                               onChange={(caseSelection) => {
                                 setOverrides((prev) => ({
                                   ...prev,
-                                  [it.intakeId]: { ...ov, caseSelection }
+                                  [it.intakeId]: {
+                                    ...ov,
+                                    caseSelection,
+                                    // 换案后先回到模型原始建议，再按目标案件真实目录重新推荐。
+                                    targetFolderPath: it.targetFolderPath,
+                                    suggestedFolderPath: it.targetFolderPath,
+                                    folderDocType: it.docType || '',
+                                    folderOriginalFileName: it.originalFileName,
+                                    folderSuggestion: undefined
+                                  }
                                 }));
                                 if (caseSelection && caseSelection !== CREATE_NEW_SENTINEL) {
                                   void ensureCaseFoldersLoaded(caseSelection);
@@ -776,7 +816,14 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                               onChange={(e) =>
                                 setOverrides((prev) => ({
                                   ...prev,
-                                  [it.intakeId]: { ...ov, targetFolderPath: e.target.value }
+                                  [it.intakeId]: {
+                                    ...ov,
+                                    targetFolderPath: e.target.value,
+                                    folderSuggestion:
+                                      ov?.folderSuggestion?.folderPath === e.target.value
+                                        ? ov.folderSuggestion
+                                        : undefined
+                                  }
                                 }))
                               }
                               className="w-full px-2.5 py-1.5 rounded-md bg-white border border-slate-300 text-xs text-slate-900"
@@ -786,13 +833,33 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                                   ov?.caseSelection && ov.caseSelection !== CREATE_NEW_SENTINEL
                                     ? caseFoldersCache[ov.caseSelection] || []
                                     : [];
+                                const selectedValue = ov?.targetFolderPath || it.targetFolderPath;
+                                const suggestion = ov?.folderSuggestion;
                                 const templateOnly = validFolders.filter((vf) => !realDirs.includes(vf.path));
+                                const shownPaths = new Set([
+                                  ...realDirs,
+                                  ...templateOnly.map((vf) => vf.path)
+                                ]);
+                                const newSuggestion =
+                                  suggestion &&
+                                  suggestion.kind === 'new' &&
+                                  !shownPaths.has(suggestion.folderPath)
+                                    ? suggestion
+                                    : null;
                                 if (realDirs.length === 0) {
-                                  return validFolders.map((vf) => (
-                                    <option key={vf.path} value={vf.path}>
-                                      {vf.label}
-                                    </option>
-                                  ));
+                                  return (
+                                    <>
+                                      {validFolders.map((vf) => (
+                                        <option key={vf.path} value={vf.path}>
+                                          {vf.label}
+                                        </option>
+                                      ))}
+                                      {selectedValue &&
+                                        !validFolders.some((vf) => vf.path === selectedValue) && (
+                                          <option value={selectedValue}>{selectedValue}（当前选择）</option>
+                                        )}
+                                    </>
+                                  );
                                 }
                                 return (
                                   <>
@@ -803,6 +870,13 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                                         </option>
                                       ))}
                                     </optgroup>
+                                    {newSuggestion && (
+                                      <optgroup label="按文书类型推荐">
+                                        <option value={newSuggestion.folderPath}>
+                                          {newSuggestion.folderPath}（建议新建）
+                                        </option>
+                                      </optgroup>
+                                    )}
                                     <optgroup label="标准目录（不存在时将新建）">
                                       {templateOnly.map((vf) => (
                                         <option key={vf.path} value={vf.path}>
@@ -810,10 +884,20 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                                         </option>
                                       ))}
                                     </optgroup>
+                                    {selectedValue &&
+                                      !shownPaths.has(selectedValue) &&
+                                      selectedValue !== newSuggestion?.folderPath && (
+                                        <option value={selectedValue}>{selectedValue}（当前选择）</option>
+                                      )}
                                   </>
                                 );
                               })()}
                             </select>
+                            {ov?.folderSuggestion?.kind === 'new' && (
+                              <p className="mt-1 text-[11px] text-slate-500">
+                                {ov.folderSuggestion.reason}；确认归档时自动创建
+                              </p>
+                            )}
                             {creatingFolderForItem === it.intakeId && ov?.caseSelection && ov.caseSelection !== CREATE_NEW_SENTINEL && (
                               <div className="mt-1.5 flex items-center gap-1.5">
                                 <input
@@ -837,7 +921,11 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                                       setCaseFoldersCache((prev) => ({ ...prev, [caseId]: collectFolderPaths(res.files) }));
                                       setOverrides((prev) => ({
                                         ...prev,
-                                        [it.intakeId]: { ...ov, targetFolderPath: created.folder.relPath }
+                                        [it.intakeId]: {
+                                          ...ov,
+                                          targetFolderPath: created.folder.relPath,
+                                          folderSuggestion: undefined
+                                        }
                                       }));
                                       setCreatingFolderForItem(null);
                                       setNewFolderName('');
