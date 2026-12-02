@@ -37,6 +37,7 @@ import type {
   IntakeStagedItem,
   IntakeGuidanceRequest,
   IntakeGuidanceResponse,
+  SmsIntakeResponse,
   KinglexDuplicateRecord,
   KinglexFilingProgress,
   KinglexFilingStep,
@@ -592,6 +593,12 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
+    }),
+  processSmsIntake: (text: string) =>
+    req<SmsIntakeResponse>('/api/intake/sms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text })
     }),
   confirmArchiveProposal: (
     caseId: string,

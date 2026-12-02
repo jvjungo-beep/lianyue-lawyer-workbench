@@ -108,7 +108,7 @@ import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor
 import { readTextContent, saveTextContent } from './textEditor.js';
 import { saveSuperDocFile, serveSuperDocFile } from './superdocEditor.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
-import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntakeAssignments, discardIntakeItem, type IntakeCommitAssignment } from './intakeEngine.js';
+import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntakeAssignments, discardIntakeItem, processSmsIntake, type IntakeCommitAssignment } from './intakeEngine.js';
 import { testMineruConnection } from './mineruClient.js';
 import { listPublicSkills } from './skillLoader.js';
 import { closeAllDshHarnesses, closeCaseRuntime, runAgentTurn } from './dshBridge.js';
@@ -1267,6 +1267,14 @@ export async function createApp() {
       history: Array.isArray(body.history) ? body.history : [],
       intakeIds: Array.isArray(body.intakeIds) ? body.intakeIds.map(String) : []
     });
+  });
+
+  app.post('/api/intake/sms', async (req, reply) => {
+    const body = (req.body || {}) as { text?: string };
+    if (!body.text || !String(body.text).trim()) {
+      return reply.code(400).send({ error: '请粘贴法院短信或送达链接' });
+    }
+    return processSmsIntake(String(body.text));
   });
 
   app.delete('/api/intake', async () => clearIntakeItems());

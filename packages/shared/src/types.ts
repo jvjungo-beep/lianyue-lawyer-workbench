@@ -269,6 +269,28 @@ export interface IntakeGuidanceResponse {
 }
 
 
+export interface SmsIntakeResponse {
+  /** Items still requiring the lawyer's confirmation (no exact case-number hit). */
+  items: IntakeStagedItem[];
+  /** Auto-committed materials: unique exact case-number match only. */
+  autoResults: Array<{
+    intakeId: string;
+    ok: boolean;
+    caseId?: string;
+    caseName?: string;
+    docId?: string;
+    fileName?: string;
+    folderPath?: string;
+    duplicate?: boolean;
+    error?: string;
+    hearingError?: string;
+  }>;
+  /** Per-material questions and download notices surfaced in the inbox chat. */
+  notices: string[];
+  downloaded: number;
+}
+
+
 export type DeadlineStatus = 'pending' | 'done' | 'cancelled';
 
 export interface DeadlineRecord {

@@ -14,6 +14,7 @@ import {
   type IntakeGuidanceResponse,
   type IntakeGuidanceUpdate,
   type IntakeStagedItem,
+  type SmsIntakeResponse,
   type SuggestedNewCaseInfo
 } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
@@ -36,6 +37,7 @@ import {
   upsertDocument
 } from './db.js';
 import { parseDocumentFile } from './docParser.js';
+import { downloadZxfwDocuments, extractDeliveryLink, type SmsDownloadedFile } from './smsDelivery.js';
 
 interface StagedBundleOnDisk {
   item: IntakeStagedItem;
@@ -955,4 +957,145 @@ ${folderCatalog}
         ? '已按你的指示调整归档建议，请在清单中核对后逐条确认。'
         : '已收到。';
   return { reply, items, applied, rejected };
+}
+
+// ---------------------------------------------------------------------------
+// Court SMS automation: paste SMS / delivery link -> download documents ->
+// analyze -> auto-commit ONLY on a unique exact case-number full-text hit
+// (matchMethod === 'case_number', confidence 0.99, set by deterministicPreMatch,
+// which already fails closed on shared or missing case numbers).
+// Everything else stays staged and the lawyer is asked individually via notices.
+// ---------------------------------------------------------------------------
+
+type IntakeCommitResults = Awaited<ReturnType<typeof commitIntakeAssignments>>['results'];
+
+function buildCaseConfirmationQuestion(
+  item: IntakeStagedItem,
+  allCaseProfiles: Array<{ profile: CaseProfile; rootPath: string }>
+): string {
+  const name = item.originalFileName;
+  const num = item.extractedCaseNumber?.trim();
+  const tail = '你可以在下方清单中改选案件，或直接在对话里告诉我怎么处理。';
+  if (!num) {
+    return item.matchedCaseId
+      ? `《${name}》未提取到案号，仅按当事人疑似匹配「${item.matchedCaseName}」。按你设定的规则，非案号精准匹配一律不自动归档——请确认是否归入该案，或告诉我正确的案件。`
+      : `《${name}》未提取到案号，无法自动定位案件。请告诉我它属于哪个案件，或是否按新案件处理。${tail}`;
+  }
+  const norm = normalizeCaseNumber(num);
+  const hits = allCaseProfiles.filter((c) => {
+    const cn = c.profile.caseNumber?.trim();
+    return Boolean(cn && normalizeCaseNumber(cn) === norm);
+  });
+  if (hits.length > 1) {
+    return `《${name}》案号 ${num} 同时命中 ${hits.length} 个已有案件（${hits
+      .map((h) => h.profile.caseName)
+      .join('、')}），无法唯一确定。请明确告诉我应归入哪一个案件。`;
+  }
+  if (hits.length === 0) {
+    return `《${name}》案号 ${num} 在系统已有案件中查无此案。若这是新案件，请告诉我「这是新案件」；若应归入已有案件，请直接指定案件。${tail}`;
+  }
+  // A registered case carries this number yet the full-text exact match did not
+  // fire (e.g. the model rewrote the number): still never auto-commit.
+  return `《${name}》案号 ${num} 未通过正文精确核验（当前匹配方式：${item.matchMethod}），已保留待确认。请核对案号后指定案件。${tail}`;
+}
+
+export async function processSmsIntake(text: string): Promise<SmsIntakeResponse> {
+  const message = String(text || '').trim();
+  if (!message) {
+    return { items: [], autoResults: [], notices: ['请先粘贴法院短信或送达链接。'], downloaded: 0 };
+  }
+
+  const asTextMaterial = async (): Promise<IntakeStagedItem[]> =>
+    analyzeIntakeFiles({
+      files: [{ filename: '法院短信.txt', mimetype: 'text/plain', buffer: Buffer.from(message, 'utf-8') }],
+      mode: 'auto'
+    });
+
+  const link = extractDeliveryLink(message);
+  if (!link) {
+    return { items: await asTextMaterial(), autoResults: [], notices: [], downloaded: 0 };
+  }
+  if (link.kind !== 'zxfw') {
+    const hostLabel = 'host' in link && link.host ? `（${link.host}）` : '';
+    return {
+      items: await asTextMaterial(),
+      autoResults: [],
+      notices: [
+        `短信中的送达链接${hostLabel}暂不支持自动下载：${link.reason}。请手动打开链接下载文书后拖入本收件箱，我会继续识别、分析并按案号精准归档。原链接：${link.url}`
+      ],
+      downloaded: 0
+    };
+  }
+
+  const notices: string[] = [];
+  let files: SmsDownloadedFile[] = [];
+  try {
+    const dl = await downloadZxfwDocuments(link);
+    files = dl.files;
+    notices.push(...dl.failures.map((f) => `${f}。如需该文书，请手动下载后拖入收件箱`));
+  } catch (err) {
+    return {
+      items: await asTextMaterial(),
+      autoResults: [],
+      notices: [
+        `自动下载法院文书失败：${err instanceof Error ? err.message : String(err)}。请手动打开链接下载后拖入收件箱：${link.url}`
+      ],
+      downloaded: 0
+    };
+  }
+  if (files.length === 0) {
+    notices.push(`未能自动下载到任何文书，请手动打开链接下载后拖入收件箱：${link.url}`);
+    return { items: await asTextMaterial(), autoResults: [], notices, downloaded: 0 };
+  }
+
+  const items = await analyzeIntakeFiles({ files, mode: 'auto' });
+  const allCaseProfiles: Array<{ profile: CaseProfile; rootPath: string }> = [];
+  for (const cs of listCases()) {
+    const row = getCaseRow(cs.id);
+    if (row) allCaseProfiles.push(row);
+  }
+
+  const pending: IntakeStagedItem[] = [];
+  const autoAssignments: IntakeCommitAssignment[] = [];
+  const autoItems = new Map<string, IntakeStagedItem>();
+  for (const item of items) {
+    if (item.status === 'staged' && item.matchMethod === 'case_number' && item.matchedCaseId) {
+      autoAssignments.push({
+        intakeId: item.intakeId,
+        caseId: item.matchedCaseId,
+        targetFolderPath: item.targetFolderPath,
+        fileName: item.suggestedFileName,
+        // Hearings carry an explicit date printed on the document; the commit
+        // path registers them with an idempotent operationId.
+        confirmHearing: Boolean(item.hearing)
+      });
+      autoItems.set(item.intakeId, item);
+    } else {
+      pending.push(item);
+      notices.push(
+        item.status === 'staged'
+          ? buildCaseConfirmationQuestion(item, allCaseProfiles)
+          : `《${item.originalFileName}》解析失败：${item.errorMessage || item.summary}。可重新拖入原件重试。`
+      );
+    }
+  }
+
+  let autoResults: IntakeCommitResults = [];
+  if (autoAssignments.length > 0) {
+    const committed = await commitIntakeAssignments(autoAssignments);
+    autoResults = committed.results;
+    for (const r of autoResults.filter((x) => !x.ok)) {
+      const item = autoItems.get(r.intakeId);
+      if (item) pending.push(item);
+      notices.push(
+        `《${item?.originalFileName || r.intakeId}》案号已精准匹配，但自动归档失败：${r.error || '未知原因'}。材料已保留在待确认清单，请手动确认。`
+      );
+    }
+  }
+
+  const okCount = autoResults.filter((r) => r.ok).length;
+  notices.unshift(
+    `已自动下载 ${files.length} 份法院文书：${okCount} 份案号精准匹配并已自动归档；${pending.length} 份需要您人工处理（见下方清单与逐条提问）。`
+  );
+  return { items: pending, autoResults, notices, downloaded: files.length };
 }

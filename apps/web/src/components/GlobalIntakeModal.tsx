@@ -285,6 +285,46 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     }
   };
 
+  const handleSmsIntake = async () => {
+    const text = sms.trim();
+    if (!text || analyzing) return;
+    setAnalyzing(true);
+    setCommitSummary(null);
+    try {
+      const res = await api.processSmsIntake(text);
+      if (res.items.length > 0) {
+        setStagedItems((prev) => [...prev, ...res.items]);
+        initOverridesForItems(res.items);
+        for (const it of res.items) {
+          if (it.matchedCaseId) void ensureCaseFoldersLoaded(it.matchedCaseId);
+        }
+      }
+      if (res.autoResults.length > 0) {
+        setCommitSummary(res.autoResults);
+        const affectedIds = Array.from(
+          new Set(res.autoResults.filter((r) => r.ok && r.caseId).map((r) => r.caseId as string))
+        );
+        if (affectedIds.length > 0) await onCommitted(affectedIds);
+      }
+      // Download outcomes and per-material questions land in the chat thread.
+      if (res.notices.length > 0) {
+        setChatMessages((prev) => [
+          ...prev,
+          ...res.notices.map((content) => ({ id: crypto.randomUUID(), role: 'assistant' as const, content }))
+        ]);
+      }
+      onNotify(
+        res.downloaded > 0
+          ? `已下载 ${res.downloaded} 份法院文书：自动归档 ${res.autoResults.filter((r) => r.ok).length} 份，待确认 ${res.items.length} 份`
+          : '短信识别完成'
+      );
+    } catch (err) {
+      onNotify(`短信处理失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
   const handleRemoveStaged = async (intakeId: string) => {
     setStagedItems((prev) => prev.filter((x) => x.intakeId !== intakeId));
     api.discardIntake(intakeId).catch(() => {});
@@ -425,8 +465,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         </div>
 
         <div className="flex items-center gap-2 px-5 py-2">
-          <textarea aria-label="法院短信" placeholder="粘贴法院短信，也可在下方拖入文件" value={sms} onChange={e => setSms(e.target.value)} rows={1} className="field-control flex-1 text-xs"/>
-          <button className="btn-secondary text-xs" disabled={analyzing || !sms.trim()} onClick={() => void handleAnalyzeFiles([new File([sms.trim()], '法院短信.txt', {type:'text/plain'})])}>识别短信</button>
+          <textarea aria-label="法院短信" placeholder="粘贴法院短信或送达链接：自动下载文书，案号精准匹配才自动归档，否则单独问你" value={sms} onChange={e => setSms(e.target.value)} rows={1} className="field-control flex-1 text-xs"/>
+          <button className="btn-secondary text-xs" disabled={analyzing || !sms.trim()} onClick={() => void handleSmsIntake()}>识别短信</button>
         </div>
         <div className="px-5 py-3 bg-stone-50 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="text-slate-600">系统先识别案号与当事人；你可以在确认清单中改选案件、目录和文件名。</span>
@@ -764,8 +804,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
             </div>
           )}
 
-          {/* Conversational guidance: steer the inbox AI, never auto-commits */}
-          {stagedItems.length > 0 && (
+          {/* Conversational guidance: steer the inbox AI; SMS notices land here too */}
+          {(stagedItems.length > 0 || chatMessages.length > 0) && (
             <div className="rounded-xl border border-slate-200 bg-white shadow-2xs">
               <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-3.5 py-2.5">
                 <Sparkles className="h-3.5 w-3.5 text-[#b42343]" />
@@ -827,14 +867,18 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                       void handleSendGuidance();
                     }
                   }}
-                  placeholder="输入对 AI 的指示，Enter 发送，Shift+Enter 换行；最终归档仍需你逐条确认"
+                  placeholder={
+                    stagedItems.length > 0
+                      ? '输入对 AI 的指示，Enter 发送，Shift+Enter 换行；最终归档仍需你逐条确认'
+                      : '先拖入材料或识别短信，即可对话指导 AI 分拣'
+                  }
                   className="field-control flex-1 text-xs"
-                  disabled={chatBusy}
+                  disabled={chatBusy || stagedItems.length === 0}
                 />
                 <button
                   type="button"
                   onClick={() => void handleSendGuidance()}
-                  disabled={chatBusy || !chatInput.trim()}
+                  disabled={chatBusy || !chatInput.trim() || stagedItems.length === 0}
                   className="brand-primary flex shrink-0 items-center gap-1 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-45 cursor-pointer"
                 >
                   {chatBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
