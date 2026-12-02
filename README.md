@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.110`** · 累计迭代：**110 个版本**（`v0.1` → `v0.110`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.111`** · 累计迭代：**111 个版本**（`v0.1` → `v0.111`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.111` | 2026-12-03 | 移出平台改为写入跨机可同步排除标记（`_案件元数据.json` excluded + `_并非案件项目.md`），另一台电脑扫描/手动登记均跳过；恢复自动清标记；已登记案件收到标记后从主清单隐藏。历史排除清单可一键补写，真实库 18 条成功、2 条目录缺失。服务端 435/435、Web 80/80、四包构建通过；3090 已自动重启 | [HANDOVER_v0.111.md](docs/handover/HANDOVER_v0.111.md) |
 | `v0.110` | 2026-12-03 | 收件箱浅粉色移至真正的短信输入框，外层恢复中性卡片；统一全项目共享文本框/下拉的常驻边框和聚焦态，覆盖 31 个漏边框实例，保留组合输入单边框；后续 UI 仅做桌面端，不考虑手机竖屏 | [HANDOVER_v0.110.md](docs/handover/HANDOVER_v0.110.md) |
 | `v0.109` | 2026-12-03 | 法院短信结果拆分“归档/添加待办”：未立项只创建独立待办，原件留收件箱暂存，不建案件不复制文件；首页未来事项新增未立项待办区块，可完成；正式归档后自动完成同收件项待办。服务端 434/434、Web 79/79、四包构建与 Playwright 首页验收通过；3090 已自动重启 | [HANDOVER_v0.109.md](docs/handover/HANDOVER_v0.109.md) |
 | `v0.108` | 2026-12-03 | 添加案件新增“勾选文件夹直接登记”：多选坚果云/本机目录 → 确认页 → 直接登记，不跑 AI；支持批次类型与逐个移除。AI 扫描报错时按钮改为明确文案并提示改用手动入口。Web 79/79、构建与 Playwright 实测通过；3090 已自动重启 | [HANDOVER_v0.108.md](docs/handover/HANDOVER_v0.108.md) |

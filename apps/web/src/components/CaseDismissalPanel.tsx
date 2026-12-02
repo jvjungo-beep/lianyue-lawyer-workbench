@@ -12,6 +12,7 @@ export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify
   const [items, setItems] = useState<CaseDismissal[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [syncingMarkers, setSyncingMarkers] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -37,6 +38,29 @@ export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify
     } finally { setBusyId(null); }
   };
 
+  const syncPortableMarkers = async () => {
+    setSyncingMarkers(true);
+    try {
+      const dryRun = await api.writePortableDismissalMarkers({ dryRun: true });
+      if (!dryRun.wouldWrite) {
+        onNotify(`没有需要补写的排除标记${dryRun.skipped.length ? `（${dryRun.skipped.length} 个已存在或不可访问）` : ''}`);
+        return;
+      }
+      if (!window.confirm(
+        `将为 ${dryRun.wouldWrite} 个已排除目录写入跨机同步标记：\n` +
+        '仅在案卷根目录写入 _案件元数据.json 的 excluded 与 _并非案件项目.md；\n' +
+        '不删除、不移动任何材料原件。继续？'
+      )) return;
+      const result = await api.writePortableDismissalMarkers({ dryRun: false });
+      onNotify(`已为 ${result.written} 个目录写入跨机排除标记${result.errors.length ? `；失败 ${result.errors.length} 个` : ''}`);
+      await refresh();
+    } catch (err) {
+      onNotify(`写入跨机排除标记失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSyncingMarkers(false);
+    }
+  };
+
   const release = async (item: CaseDismissal) => {
     setBusyId(item.id);
     try {
@@ -52,13 +76,24 @@ export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify
     <div className="space-y-4">
       <p className="text-[11px] leading-5 text-slate-500">
         这些目录经你人工确认「不是案件」后已从平台移出：平台登记、材料索引与待办已清理，办案日志保留为历史并标识原案件已移出；
-        <b>电脑上的文件夹与文件从未被删除或移动</b>。扫描会自动跳过它们。
+        材料原件不删除、不移动。新移出的目录会自动写跨机排除标记；历史排除记录可点「写入跨机标记」补写，另一台电脑扫描时也会跳过。
       </p>
       <div className="flex items-center justify-between">
         <span className="text-[11px] text-slate-500">共 {items.length} 个目录</span>
-        <button type="button" onClick={() => void refresh()} disabled={loading} className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-[11px] text-slate-600 cursor-pointer hover:bg-slate-50 disabled:opacity-50">
-          {loading ? '刷新中…' : '刷新'}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void syncPortableMarkers()}
+            disabled={loading || syncingMarkers || items.length === 0}
+            className="rounded-md border border-[#e7c9d2] bg-white px-3 py-1.5 text-[11px] font-medium text-[#a61e3c] cursor-pointer hover:bg-[#fdf5f7] disabled:opacity-50"
+            title="把本机已排除目录写入案卷内的 _案件元数据.json excluded 与 _并非案件项目.md，供另一台电脑扫描时跳过"
+          >
+            {syncingMarkers ? '写入中…' : '写入跨机标记'}
+          </button>
+          <button type="button" onClick={() => void refresh()} disabled={loading} className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-[11px] text-slate-600 cursor-pointer hover:bg-slate-50 disabled:opacity-50">
+            {loading ? '刷新中…' : '刷新'}
+          </button>
+        </div>
       </div>
 
       {loading && items.length === 0 ? (

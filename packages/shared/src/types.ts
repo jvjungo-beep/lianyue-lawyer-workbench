@@ -1094,6 +1094,16 @@ export interface WechatChannelStatus {
 
 // ─── 平台排除清单（人工确认「这不是案件」，仅删平台登记、不碰物理文件夹） ───────
 
+export interface CaseDismissalMarkerBackfillResult {
+  ok: true;
+  dryRun: boolean;
+  total: number;
+  wouldWrite: number;
+  written: number;
+  skipped: Array<{ caseName: string; rootPath: string; reason: string }>;
+  errors: Array<{ caseName: string; rootPath: string; error: string }>;
+}
+
 export interface CaseDismissal {
   id: string;
   /** 规范化绝对路径 */

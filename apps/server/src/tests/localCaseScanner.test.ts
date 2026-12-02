@@ -241,6 +241,33 @@ test('合同纠纷诉讼案件不受合同审查规则影响', async () => {
   assert.equal(summary.skippedContractReviewCount, 0);
 });
 
+test('带跨机排除标记的目录扫描与手动登记都跳过', async () => {
+  const caseDir = path.join(scanTargetRoot, 'scenario-portable-excluded', '已确认不是案件目录');
+  fs.mkdirSync(caseDir, { recursive: true });
+  fs.writeFileSync(path.join(caseDir, '_并非案件项目.md'), '---\n标识类型: 并非案件项目\n---\n', 'utf-8');
+
+  const summary = await scanLocalCasesWithAi({
+    rootPath: caseDir,
+    modelLabelOverride: 'Qwen 测试模拟器',
+    classifierOverride: async ({ snapshots }) =>
+      snapshots.map((s) => ({
+        relPath: s.relPath,
+        decision: 'case' as const,
+        category: 'civil' as const,
+        caseName: '已确认不是案件目录',
+        confidence: 0.95,
+        reason: '模型误判为案件'
+      }))
+  });
+  assert.equal(summary.counts.total, 0, '带排除标记的目录不得进入候选');
+
+  assert.throws(() => registerExistingCaseFolder({
+    rootPath: caseDir,
+    caseName: '已确认不是案件目录',
+    businessCategory: 'civil'
+  }), /并非案件项目|跳过登记/);
+});
+
 test('独立合同审查判定：审查/修改跳过，诉讼/纠纷与常年顾问容器保留', () => {
   for (const text of [
     '岩羊工贸采购及销售合同审查',

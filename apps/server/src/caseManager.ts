@@ -27,6 +27,7 @@ import {
 } from './caseIdentity.js';
 import {
   isPortableCaseId,
+  isPortableExcluded,
   legacyProfilePath,
   mergePortableProfile,
   portableIdFromProfile,
@@ -325,6 +326,9 @@ export function registerExistingCaseFolder(input: {
   const normalizedRoot = path.resolve(input.rootPath);
   const rootStat = fs.statSync(normalizedRoot);
   if (!rootStat.isDirectory()) throw new Error(`目录不存在或不可访问：${input.rootPath}`);
+  if (isPortableExcluded(normalizedRoot)) {
+    throw new Error('该文件夹已在案卷内标记为“并非案件项目”，已跳过登记；如要恢复，请先移除该标记');
+  }
 
   const disk = readPortableCaseMetadata(normalizedRoot);
   const diskPortableId = portableIdFromProfile(disk?.profile);

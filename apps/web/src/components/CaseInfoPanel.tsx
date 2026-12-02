@@ -324,7 +324,7 @@ export const CaseInfoPanel: React.FC<{
           <h2 className="text-sm font-semibold text-[#9f1e3a]">这不是案件？</h2>
           <p className="mt-2 text-xs leading-6 text-slate-600">
             如果本目录只是某个案件里的参考资料或子文件夹，可以把本案件从平台移出。平台会清理本案件的登记、材料索引和待办，保留历史工作日志，
-            <b className="text-slate-800">不会删除、移动或改写电脑上的任何文件夹与文件</b>，并会记住该目录，以后扫描不再收回平台。
+            案卷材料原件<b className="text-slate-800">不删除、不移动</b>；会在案卷根目录写入可跨机同步的排除标记，另一台电脑扫描时也会跳过。
           </p>
           <button type="button" onClick={() => setDismissOpen(true)} className="mt-3 rounded-md border border-[#c98899] bg-white px-3 py-2 text-xs font-medium text-[#9f1e3a] cursor-pointer hover:bg-[#f7e8eb]">这不是案件，移出平台</button>
         </section>
@@ -342,8 +342,8 @@ export const CaseInfoPanel: React.FC<{
             </div>
             <div className="mt-3 space-y-1 text-xs leading-6">
               <p className="text-slate-700">将清理案件登记、材料索引、待办和开庭节点、办案会话及台账索引。历史工作日志保留。</p>
-              <p className="font-medium text-emerald-700">完全不动：电脑上的文件夹与其中所有文件（不删除、不移动、不写入标记）。</p>
-              <p className="text-slate-500">移出后该目录进入「已排除目录」，以后扫描不会再收回平台；可在设置中恢复。</p>
+              <p className="font-medium text-emerald-700">材料原件不删除、不移动；仅在案卷根目录写入可跨机同步的排除标记（_案件元数据.json 的 excluded 与 _并非案件项目.md）。</p>
+              <p className="text-slate-500">移出后该目录进入「已排除目录」，本机和同步坚果云的另一台电脑扫描时都会跳过；可在设置中恢复。</p>
             </div>
             <div className="mt-4 flex justify-end gap-2">
               <button type="button" onClick={() => setDismissOpen(false)} disabled={dismissing} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-600 cursor-pointer disabled:opacity-50">取消</button>

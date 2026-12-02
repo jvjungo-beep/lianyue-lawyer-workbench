@@ -13,6 +13,7 @@ import type {
 } from '@litigation/shared';
 import { getCaseDismissalPaths, listCases } from './db.js';
 import { casePathAliases } from './caseManager.js';
+import { isPortableExcluded } from './casePortableMetadata.js';
 import { isClosedCaseName } from './caseSummary.js';
 
 export { isClosedCaseName } from './caseSummary.js';
@@ -949,6 +950,8 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
         const applyDecision = (snap: DirSnapshot, dec: AiDirDecision | undefined) => {
           if (!dec || dec.decision === 'ignore') return;
           if (dec.decision === 'case') {
+            // 另一台电脑标记“并非案件项目/移出平台”后，本机扫描不再收回。
+            if (isPortableExcluded(snap.absPath)) return;
             const candidateName = (dec.caseName || '').trim() || snap.name;
             if (isStandaloneContractReviewMatter([candidateName, snap.name])) {
               // 合同审查/修改不是独立案件；由上级常年顾问/项目容器负责跟进。
@@ -1138,6 +1141,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
       for (const snap of batch) {
         const d = byRel.get(snap.relPath);
         if (d?.decision === 'case') {
+          if (isPortableExcluded(snap.absPath)) continue;
           const candidateName = (d.caseName || '').trim() || snap.name;
           if (isStandaloneContractReviewMatter([candidateName, snap.name])) {
             skippedContractReviewCount += 1;

@@ -65,9 +65,8 @@ function snapshotDirectoryBytes(rootPath: string): Record<string, string> {
   return snapshot;
 }
 
-test('移出平台：只删登记与材料索引，物理文件夹与文件零改动且不写任何标记', async () => {
+test('移出平台：只删登记与材料索引，材料原件不变并写入跨机排除标记', async () => {
   const { caseId, rootPath } = seedCaseWithDocument('误扫参考资料目录');
-  const beforeEntries = fs.readdirSync(rootPath, { recursive: true }).map(String).sort();
   const beforeFileContent = fs.readFileSync(path.join(rootPath, '01_基础信息与代理手续', '起诉状.txt'), 'utf-8');
 
   const result = await dismissCase(caseId);
@@ -79,11 +78,11 @@ test('移出平台：只删登记与材料索引，物理文件夹与文件零�
   assert.equal(getCaseRow(caseId), null);
   assert.equal(listCases().some((c) => c.id === caseId), false);
 
-  // 物理目录与文件完全不变，且未写入任何标记文件
-  const afterEntries = fs.readdirSync(rootPath, { recursive: true }).map(String).sort();
-  assert.deepEqual(afterEntries, beforeEntries, '物理目录条目不得有任何变化');
+  // 材料原件不变；新增跨机排除标记
   assert.equal(fs.readFileSync(path.join(rootPath, '01_基础信息与代理手续', '起诉状.txt'), 'utf-8'), beforeFileContent);
-  assert.equal(fs.existsSync(path.join(rootPath, '_并非案件项目.md')), false, '不得写入任何标记文件');
+  assert.equal(fs.existsSync(path.join(rootPath, '_并非案件项目.md')), true, '必须写入跨机排除标记');
+  const portable = JSON.parse(fs.readFileSync(path.join(rootPath, '_案件元数据.json'), 'utf-8')) as { excluded?: boolean };
+  assert.equal(portable.excluded, true, '可移植元数据必须标记 excluded');
 
   // 进入排除清单
   const dismissals = listCaseDismissals();
@@ -96,9 +95,10 @@ test('移出平台：只删登记与材料索引，物理文件夹与文件零�
 test('重复移出幂等：排除清单不产生重复记录', async () => {
   const { caseId, rootPath } = seedCaseWithDocument('重复移出测试案');
   await dismissCase(caseId);
-  // 模拟同一路径再次登记后又移出
-  const { registerExistingCaseFolder } = await import('../caseManager.js');
-  registerExistingCaseFolder({ rootPath, caseName: '重复移出测试案', businessCategory: 'civil' });
+  // 恢复登记会清除跨机标记；再次移出应复用同一条排除记录。
+  const firstRecord = listCaseDismissals().find((d) => d.rootPath === path.resolve(rootPath));
+  assert.ok(firstRecord);
+  restoreDismissal(firstRecord!.id);
   const row = listCases().find((c) => path.resolve(c.rootPath) === path.resolve(rootPath));
   assert.ok(row);
   await dismissCase(row!.id);
@@ -176,6 +176,9 @@ test('恢复登记：按快照回填案件资料并移除排除记录', async ()
   assert.ok(row, '恢复后应重新出现在平台');
   assert.equal(row?.profile.caseName, '恢复登记测试案');
   assert.equal(listCaseDismissals().some((d) => d.id === record!.id), false, '恢复后应移除排除记录');
+  assert.equal(fs.existsSync(path.join(rootPath, '_并非案件项目.md')), false, '恢复后应移除跨机排除标记');
+  const portable = JSON.parse(fs.readFileSync(path.join(rootPath, '_案件元数据.json'), 'utf-8')) as { excluded?: boolean };
+  assert.equal(Boolean(portable.excluded), false, '恢复后可移植元数据不得再标记 excluded');
 });
 
 test('解除排除（不登记）：仅删除排除记录', async () => {
@@ -227,14 +230,12 @@ test('疑似误扫审计：正确识别嵌套、不纳入看板、已结案三�
   assert.ok(audit.groups.closed >= 1);
 });
 
-test('批量移出：删除登记与索引、跳过已不存在项、物理文件夹零改动、来源记为 bulk', async () => {
+test('批量移出：删除登记与索引、跳过已不存在项、写入跨机排除标记、来源记为 bulk', async () => {
   const { bulkDismissCases } = await import('../caseDismissalService.js');
   const first = seedCaseWithDocument('批量移出甲');
   const second = seedCaseWithDocument('批量移出乙');
-  const beforeFirst = fs.readdirSync(first.rootPath, { recursive: true }).map(String).sort();
-  const beforeSecond = fs.readdirSync(second.rootPath, { recursive: true }).map(String).sort();
-  const beforeFirstBytes = snapshotDirectoryBytes(first.rootPath);
-  const beforeSecondBytes = snapshotDirectoryBytes(second.rootPath);
+  const firstMaterial = path.join(first.rootPath, '01_基础信息与代理手续', '起诉状.txt');
+  const firstBytes = fs.readFileSync(firstMaterial, 'utf-8');
 
   const result = await bulkDismissCases([first.caseId, first.caseId, second.caseId, 'case_missing', 'case_missing']);
   assert.equal(result.ok, true);
@@ -250,9 +251,10 @@ test('批量移出：删除登记与索引、跳过已不存在项、物理文�
   assert.equal(dismissals.length, 2);
   assert.ok(dismissals.every((d) => d.source === 'bulk'));
 
-  assert.deepEqual(fs.readdirSync(first.rootPath, { recursive: true }).map(String).sort(), beforeFirst);
-  assert.deepEqual(fs.readdirSync(second.rootPath, { recursive: true }).map(String).sort(), beforeSecond);
-  assert.deepEqual(snapshotDirectoryBytes(first.rootPath), beforeFirstBytes, '目录条目和每个文件的字节均不得改变');
-  assert.deepEqual(snapshotDirectoryBytes(second.rootPath), beforeSecondBytes, '目录条目和每个文件的字节均不得改变');
-  assert.equal(fs.existsSync(path.join(first.rootPath, '_并非案件项目.md')), false);
+  assert.equal(fs.readFileSync(firstMaterial, 'utf-8'), firstBytes, '材料原件不得改变');
+  for (const root of [first.rootPath, second.rootPath]) {
+    assert.equal(fs.existsSync(path.join(root, '_并非案件项目.md')), true);
+    const portable = JSON.parse(fs.readFileSync(path.join(root, '_案件元数据.json'), 'utf-8')) as { excluded?: boolean };
+    assert.equal(portable.excluded, true);
+  }
 });

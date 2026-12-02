@@ -101,6 +101,7 @@ import { discoverNutstoreSyncRoots } from './nutstoreRoots.js';
 import { cleanupStandaloneContractReviewCases, listStandaloneContractReviewCases } from './contractReviewCleanup.js';
 import {
   auditSuspectCases,
+  backfillPortableDismissalMarkers,
   bulkDismissCases,
   dismissCase,
   listCaseDismissals,
@@ -609,6 +610,8 @@ export async function createApp() {
     }
   });
   app.get('/api/case-dismissals', async () => listCaseDismissals());
+  app.post<{ Body: { dryRun?: boolean } }>('/api/case-dismissals/write-portable-markers', async (req) =>
+    backfillPortableDismissalMarkers({ dryRun: req.body?.dryRun === true }));
   app.post<{ Body: { id?: string } }>('/api/case-dismissals/restore', async (req, reply) => {
     if (!req.body?.id) return reply.code(400).send({ error: '缺少排除记录 id' });
     try {

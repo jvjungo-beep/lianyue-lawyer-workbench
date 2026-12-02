@@ -5,6 +5,7 @@ import type {
   BulkDismissResult,
   CaseBusinessCategory,
   CaseDismissal,
+  CaseDismissalMarkerBackfillResult,
   CaseDocument,
   CaseFileNode,
   CaseLogEntry,
@@ -383,6 +384,12 @@ export const api = {
       physicalFilesUntouched: true;
     }>(`/api/cases/${encodeURIComponent(caseId)}/dismiss`, { method: 'POST' }),
   listCaseDismissals: () => req<CaseDismissal[]>('/api/case-dismissals'),
+  writePortableDismissalMarkers: (payload: { dryRun?: boolean } = {}) =>
+    req<CaseDismissalMarkerBackfillResult>('/api/case-dismissals/write-portable-markers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
   restoreCaseDismissal: (id: string) =>
     req<{ ok: boolean; caseId: string; caseName: string; rootPath: string; existed: boolean }>(
       '/api/case-dismissals/restore',

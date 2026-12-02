@@ -11,6 +11,7 @@ import { runtimeConfig } from './config.js';
 import { listCases } from './db.js';
 import { scanLocalCasesWithAi, type AiDirClassifierFn } from './localCaseScanner.js';
 import { casePathAliases } from './caseManager.js';
+import { isPortableExcluded } from './casePortableMetadata.js';
 
 const DEFAULT_CONFIG: IncrementalScanConfig = { enabled: false, roots: [], intervalMinutes: 5, maxDepth: 3, maxDirsPerRun: 100 };
 const STATE_FILE = '.incremental-case-scan.json';
@@ -104,7 +105,9 @@ export function listIncrementalScanCandidates(): { items: IncrementalScanCandida
   loadState();
   const registered = new Set(listCases().flatMap(item => casePathAliases(item.rootPath)));
   const items = Object.values(state.candidates)
-    .filter(entry => !casePathAliases(entry.item.absPath).some(alias => registered.has(alias)) && fs.existsSync(entry.item.absPath))
+    .filter(entry => !casePathAliases(entry.item.absPath).some(alias => registered.has(alias))
+      && fs.existsSync(entry.item.absPath)
+      && !isPortableExcluded(entry.item.absPath))
     .map(entry => ({ ...entry.item, alreadyRegisteredCaseId: null }))
     .sort((a, b) => b.discoveredAt.localeCompare(a.discoveredAt));
   return { items };

@@ -19,7 +19,15 @@ import {
   listDocuments,
   upsertCaseDismissal
 } from './db.js';
-import { closeCaseWatcher, registerExistingCaseFolder } from './caseManager.js';
+import { closeCaseWatcher, persistCaseProfile, registerExistingCaseFolder } from './caseManager.js';
+import { getPortableId } from './caseIdentity.js';
+import {
+  isPortableExcluded,
+  mergePortableProfile,
+  readPortableCaseMetadata,
+  removeNotACaseMarker,
+  writeNotACaseMarker
+} from './casePortableMetadata.js';
 import { syncLedgerFiles } from './ledgerService.js';
 import { closeCaseRuntime } from './dshBridge.js';
 
@@ -41,7 +49,8 @@ export interface DismissCaseResult {
  * 人工确认「这不是案件」：把该目录从平台移出。
  * - 仅删除平台登记（案件行、材料索引、待办/会话随外键清理；办案日志独立保留并标记历史）
  * - 写入排除清单，后续扫描不会再把同一目录收回平台
- * - 物理文件夹与其中文件绝不删除、不移动、不写入任何标记文件
+ * - 在案卷根目录写入可跨机同步的「并非案件项目」标记（_案件元数据.json excluded + _并非案件项目.md），
+ *   另一台电脑扫描时据此跳过；绝不删除、移动或改写案卷材料原件
  */
 export async function dismissCase(caseId: string, source: 'manual' | 'bulk' = 'manual'): Promise<DismissCaseResult> {
   const row = getCaseRow(caseId);
@@ -52,6 +61,25 @@ export async function dismissCase(caseId: string, source: 'manual' | 'bulk' = 'm
   // Stop active work before taking the write lock. A runtime teardown failure
   // aborts before any case/index deletion; never hold the DB lock while waiting.
   await closeCaseRuntime(caseId);
+
+  const disk = readPortableCaseMetadata(rootPath);
+  const portableId = getPortableId(caseId) || disk?.profile.caseId || row.profile.caseId;
+  const markedAt = new Date().toISOString();
+  const portableProfile: CaseProfile = {
+    ...mergePortableProfile(row.profile, disk?.profile),
+    caseId: portableId,
+    excluded: true,
+    excludedAt: markedAt,
+    updatedAt: markedAt
+  };
+  try {
+    // Fail closed: if the portable marker cannot be written, do not remove the
+    // local registration, otherwise the other machine would happily re-add it.
+    persistCaseProfile(rootPath, portableProfile);
+    writeNotACaseMarker(rootPath, portableProfile, markedAt);
+  } catch (error) {
+    throw new Error(`无法写入跨机排除标记，已取消移出：${error instanceof Error ? error.message : String(error)}`);
+  }
 
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -94,6 +122,76 @@ export interface RestoreDismissalResult {
   existed: boolean;
 }
 
+export interface PortableMarkerBackfillResult {
+  ok: true;
+  dryRun: boolean;
+  total: number;
+  wouldWrite: number;
+  written: number;
+  skipped: Array<{ caseName: string; rootPath: string; reason: string }>;
+  errors: Array<{ caseName: string; rootPath: string; error: string }>;
+}
+
+/**
+ * 把本机已有排除清单补写成案卷内可跨机同步的标记。
+ * 仅写 _案件元数据.json 的 excluded 与 _并非案件项目.md；不删除、不移动材料。
+ */
+export function backfillPortableDismissalMarkers(
+  options: { dryRun?: boolean } = {}
+): PortableMarkerBackfillResult {
+  const dryRun = options.dryRun === true;
+  const records = listCaseDismissals();
+  const result: PortableMarkerBackfillResult = {
+    ok: true,
+    dryRun,
+    total: records.length,
+    wouldWrite: 0,
+    written: 0,
+    skipped: [],
+    errors: []
+  };
+  for (const record of records) {
+    const rootPath = path.resolve(record.rootPath);
+    if (!fs.existsSync(rootPath) || !fs.statSync(rootPath).isDirectory()) {
+      result.skipped.push({ caseName: record.caseName, rootPath, reason: '目录不存在或不可访问' });
+      continue;
+    }
+    if (isPortableExcluded(rootPath)) {
+      result.skipped.push({ caseName: record.caseName, rootPath, reason: '案卷内已有排除标记' });
+      continue;
+    }
+    const snapshot = record.profileSnapshot;
+    if (!snapshot) {
+      result.skipped.push({ caseName: record.caseName, rootPath, reason: '缺少案件资料快照，无法生成标记' });
+      continue;
+    }
+    const disk = readPortableCaseMetadata(rootPath);
+    const portableId = disk?.profile.caseId || snapshot.caseId;
+    const markedAt = record.dismissedAt || new Date().toISOString();
+    const profile: CaseProfile = {
+      ...mergePortableProfile(snapshot, disk?.profile),
+      caseId: portableId,
+      excluded: true,
+      excludedAt: markedAt,
+      updatedAt: new Date().toISOString()
+    };
+    result.wouldWrite += 1;
+    if (dryRun) continue;
+    try {
+      persistCaseProfile(rootPath, profile);
+      writeNotACaseMarker(rootPath, profile, markedAt);
+      result.written += 1;
+    } catch (error) {
+      result.errors.push({
+        caseName: record.caseName,
+        rootPath,
+        error: error instanceof Error ? error.message : String(error)
+      });
+    }
+  }
+  return result;
+}
+
 /** 从排除清单恢复：按磁盘目录重新以无侵入方式登记，并回填移出前的案件资料快照 */
 export function restoreDismissal(dismissalId: string): RestoreDismissalResult {
   const record = listCaseDismissals().find((d) => d.id === dismissalId);
@@ -102,6 +200,19 @@ export function restoreDismissal(dismissalId: string): RestoreDismissalResult {
     throw new Error(`原文件夹已不存在或不可访问：${record.rootPath}`);
   }
   const snapshot = record.profileSnapshot;
+  // 先清掉跨机排除标记，否则登记逻辑会认为该目录仍被排除。
+  const disk = readPortableCaseMetadata(record.rootPath);
+  if (snapshot) {
+    const portableId = disk?.profile.caseId || snapshot.caseId;
+    persistCaseProfile(record.rootPath, {
+      ...mergePortableProfile(snapshot, disk?.profile),
+      caseId: portableId,
+      excluded: false,
+      excludedAt: undefined,
+      updatedAt: new Date().toISOString()
+    });
+  }
+  removeNotACaseMarker(record.rootPath);
   const registered = registerExistingCaseFolder({
     rootPath: record.rootPath,
     caseName: snapshot?.caseName?.trim() || record.caseName,
@@ -214,6 +325,25 @@ export async function bulkDismissCases(caseIds: string[]): Promise<BulkDismissRe
   }
 
   const db = getDb();
+  // 先为每个目录写跨机排除标记；任一失败则整批不删除登记，避免另一台电脑重新收回。
+  for (const row of rows) {
+    const disk = readPortableCaseMetadata(row.rootPath);
+    const portableId = getPortableId(row.caseId) || disk?.profile.caseId || row.profile.caseId;
+    const markedAt = new Date().toISOString();
+    const portableProfile: CaseProfile = {
+      ...mergePortableProfile(row.profile, disk?.profile),
+      caseId: portableId,
+      excluded: true,
+      excludedAt: markedAt,
+      updatedAt: markedAt
+    };
+    try {
+      persistCaseProfile(row.rootPath, portableProfile);
+      writeNotACaseMarker(row.rootPath, portableProfile, markedAt);
+    } catch (error) {
+      throw new Error(`无法为「${row.profile.caseName}」写入跨机排除标记，整批已取消：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   for (const row of rows) await closeCaseRuntime(row.caseId);
   db.exec('BEGIN IMMEDIATE');
   try {

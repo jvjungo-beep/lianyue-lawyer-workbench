@@ -81,6 +81,19 @@ test('分类卡数字忽略当前选中的分类：点民事后刑事/常顾/非
   assert.deepEqual(byAttorney.counts, { civil: 1, criminal: 0, retainer: 1, non_litigation: 0 });
 });
 
+test('跨机排除标记 excluded=true 的案件从主清单与分类统计中隐藏', () => {
+  const cases = [
+    { id: 'normal', workStatus: 'active', businessCategory: 'civil', excluded: false },
+    { id: 'excluded', workStatus: 'active', businessCategory: 'criminal', excluded: true }
+  ] as unknown as CaseSummary[];
+  assert.deepEqual(getMainCaseListEligibleCases(cases).map((item) => item.id), ['normal']);
+  assert.deepEqual(filterMainCaseListByStatus(cases, 'active').map((item) => item.id), ['normal']);
+  assert.deepEqual(
+    summarizeCaseCategories(filterMainCaseListForCategoryCounts(cases, { status: 'active' })).counts,
+    { civil: 1, criminal: 0, retainer: 0, non_litigation: 0 }
+  );
+});
+
 test('准备立案与结案待归档仅可按需筛选，最终归档从所有主界面入口排除', () => {
   assert.deepEqual(
     getMainCaseListEligibleCases(mixedCases).map((item) => item.id),

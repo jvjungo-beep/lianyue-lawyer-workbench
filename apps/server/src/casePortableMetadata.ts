@@ -209,3 +209,24 @@ export function hasNotACaseMarker(rootPath: string): boolean {
     return false;
   }
 }
+
+/** 跨机排除：元数据 excluded=true 或案卷根目录存在「并非案件项目」标记。 */
+export function isPortableExcluded(rootPath: string): boolean {
+  const disk = readPortableCaseMetadata(rootPath);
+  if (disk?.profile.excluded === true) return true;
+  return hasNotACaseMarker(rootPath);
+}
+
+export function notACaseMarkerContent(profile: CaseProfile, markedAt: string): string {
+  return `---\n标识类型: 并非案件项目\n原案件ID: ${profile.caseId}\n原案件名称: ${profile.caseName.replace(/[\r\n]+/g, ' ')}\n标记时间: ${markedAt}\n原工作状态: ${profile.workStatus || 'active'}\n---\n\n# 并非案件项目\n\n本目录经律师人工确认属于资料包或其他非案件材料集合，不作为独立案件项目统计。\n\n- 本标识由连越律师工作台生成。\n- 原目录及其中材料未被移动或删除。\n- 如需恢复，请在工作台的「并非案件项目」分类中点击恢复；恢复后本标识文件将被移除。\n`;
+}
+
+export function writeNotACaseMarker(rootPath: string, profile: CaseProfile, markedAt: string): string {
+  const filePath = path.join(rootPath, NOT_A_CASE_MARKER);
+  atomicWriteText(filePath, notACaseMarkerContent(profile, markedAt));
+  return filePath;
+}
+
+export function removeNotACaseMarker(rootPath: string): void {
+  fs.rmSync(path.join(rootPath, NOT_A_CASE_MARKER), { force: true });
+}

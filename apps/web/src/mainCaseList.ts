@@ -3,15 +3,15 @@ import { matchesCaseListFilters } from './caseListFilters';
 
 export type MainCaseListStatus = Exclude<CaseWorkStatus, 'archived'>;
 
-type CaseStatusCarrier = Pick<CaseSummary, 'workStatus'>;
+type CaseStatusCarrier = Pick<CaseSummary, 'workStatus' | 'excluded'>;
 
 export function effectiveCaseWorkStatus(item: CaseStatusCarrier): CaseWorkStatus {
   return item.workStatus || 'active';
 }
 
-/** 最终归档只保留底层档案，不进入主界面的案件清单、统计或快速切换入口。 */
+/** 最终归档与跨机排除标记只保留底层档案，不进入主界面清单、统计或快速切换。 */
 export function getMainCaseListEligibleCases<T extends CaseStatusCarrier>(cases: readonly T[]): T[] {
-  return cases.filter((item) => effectiveCaseWorkStatus(item) !== 'archived');
+  return cases.filter((item) => !item.excluded && effectiveCaseWorkStatus(item) !== 'archived');
 }
 
 export function filterMainCaseListByStatus<T extends CaseStatusCarrier>(
@@ -19,6 +19,7 @@ export function filterMainCaseListByStatus<T extends CaseStatusCarrier>(
   status: MainCaseListStatus = 'active'
 ): T[] {
   return cases.filter((item) => {
+    if (item.excluded) return false;
     const workStatus = effectiveCaseWorkStatus(item);
     return workStatus !== 'archived' && workStatus === status;
   });
