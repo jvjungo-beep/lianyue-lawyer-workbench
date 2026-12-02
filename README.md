@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.80`** · 累计迭代：**80 个版本**（`v0.1` → `v0.80`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.81`** · 累计迭代：**81 个版本**（`v0.1` → `v0.81`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.81` | 2026-12-02 | 收件箱法院短信自动化：送达链接自动下载 zxfw 法院文书，仅案号唯一精确命中才自动归档，其余逐条单独提问；540 项测试、四包构建通过；真实送达链接待实机验收 | [HANDOVER_v0.81.md](docs/handover/HANDOVER_v0.81.md) |
 | `v0.80` | 2026-12-02 | 微信法院文书：扫描件 MinerU 兜底 OCR、案号唯一关联、仅在文书明示日期时自动记开庭/保全到期待办（缺失不推算）；后台异步文本回执；508 项测试与四包构建通过 | [HANDOVER_v0.80.md](docs/handover/HANDOVER_v0.80.md) |
 | `v0.79` | 2026-12-02 | 收件箱新增「对话指导 AI 分拣」聊天窗口：自然语言纠正归档建议，模型回复 + 结构化动作经服务端校验后应用到暂存清单；只改建议不动案卷，归档与开庭确认保持人工。519 项测试、四包构建通过；真实模型多轮对话待实机验收 | [HANDOVER_v0.79.md](docs/handover/HANDOVER_v0.79.md) |
 | `v0.77` | 2026-12-02 | 金助理 API 立案通道实机跑通保存项目：官方同源端点、必填字段补齐、真实项目编号与独立回查。502 项测试、四包构建通过；申请提交仍待合同文档与新版审批链适配 | [HANDOVER_v0.77.md](docs/handover/HANDOVER_v0.77.md) |
