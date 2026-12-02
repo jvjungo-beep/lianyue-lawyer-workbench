@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, RefreshCw, Send, Smartphone, Unlink } from 'lucide-react';
-import type { WechatChannelConfig, WechatChannelStatus } from '@litigation/shared';
+import type { CaseSummary, WechatChannelConfig, WechatChannelStatus } from '@litigation/shared';
 import { api } from '../api';
 
 interface WechatAssistantCardProps {
@@ -30,6 +30,8 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
   const [busy, setBusy] = useState(false);
   const [verifyCode, setVerifyCode] = useState('');
   const [testMessage, setTestMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [cases, setCases] = useState<CaseSummary[]>([]);
+  const [saveCaseId, setSaveCaseId] = useState('');
 
   const refresh = useCallback(async () => {
     try {
@@ -52,6 +54,39 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
       window.clearInterval(timer);
     };
   }, [refresh]);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const result = await api.listCases();
+        if (active) setCases(result.cases || []);
+      } catch {
+        // 案件列表不可用时保留空列表，不影响其它功能
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const saveFile = async (id: string) => {
+    if (!saveCaseId) return;
+    setBusy(true);
+    try {
+      const result = await api.wechatSaveFile(id, saveCaseId);
+      onNotify(
+        result.warning
+          ? `已放入收件箱：${result.relPath}；${result.warning}`
+          : `已另存到案卷：${result.relPath}`
+      );
+      await refresh();
+    } catch (err) {
+      onNotify(`另存失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const patchConfig = async (patch: Partial<WechatChannelConfig>) => {
     setBusy(true);
@@ -281,6 +316,63 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
           <span>链接归档前需回复「确认」</span>
         </label>
       </div>
+
+      <details className="rounded-md border border-slate-200 bg-white p-3 text-[11px]">
+        <summary className="cursor-pointer font-medium text-slate-800">
+          最近下载文件（{(status?.downloadedFiles || []).length}）
+        </summary>
+        <div className="mt-2 space-y-2">
+          <label className="block text-slate-600">
+            另存目标案件
+            <select
+              value={saveCaseId}
+              onChange={(e) => setSaveCaseId(e.target.value)}
+              className="mt-1 w-full p-1.5 rounded border border-slate-200 bg-white text-xs"
+            >
+              <option value="">选择案件…</option>
+              {cases.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}{item.caseNumber ? `（${item.caseNumber}）` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+          {(status?.downloadedFiles || []).length === 0 && (
+            <div className="text-slate-400">暂无下载文件</div>
+          )}
+          {(status?.downloadedFiles || []).map((item) => (
+            <div key={item.id} className="rounded border border-slate-200 bg-stone-50 p-2 space-y-1">
+              <div className="flex items-start justify-between gap-2">
+                <span className="font-medium text-slate-800 break-all">{item.fileName}</span>
+                <span className="shrink-0 text-slate-500">
+                  {Math.max(1, Math.round(item.size / 1024))} KB · {formatTime(item.downloadedAt)}
+                </span>
+              </div>
+              {item.savedPath && (
+                <div className="text-emerald-700 break-all">已另存：{item.savedPath}</div>
+              )}
+              <div className="flex items-center gap-2 pt-1">
+                <a
+                  href={`/api/wechat/files/${encodeURIComponent(item.id)}/preview`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-2 py-1 rounded border border-slate-300 bg-white cursor-pointer hover:bg-slate-50"
+                >
+                  打开
+                </a>
+                <button
+                  type="button"
+                  disabled={busy || !saveCaseId}
+                  onClick={() => void saveFile(item.id)}
+                  className="px-2 py-1 rounded border border-[#e3bac4] bg-white text-[#9f1e3a] cursor-pointer disabled:opacity-50"
+                >
+                  另存到案卷
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </details>
 
       <details className="rounded-md border border-slate-200 bg-white p-3 text-[11px]">
         <summary className="cursor-pointer font-medium text-slate-800">最近远程结果（工作台内查看，替代跨设备深链）</summary>

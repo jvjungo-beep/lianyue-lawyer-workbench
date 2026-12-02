@@ -196,6 +196,15 @@ export const api = {
       body: JSON.stringify({ code })
     }),
   wechatTest: () => req<{ ok: boolean; message: string }>('/api/wechat/test', { method: 'POST' }),
+  wechatSaveFile: (id: string, caseId: string) =>
+    req<{ caseId: string; relPath: string; docId?: string; warning?: string }>(
+      `/api/wechat/files/${encodeURIComponent(id)}/save`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ caseId })
+      }
+    ),
 
   // Cases
   listCases: () => req<{ cases: CaseSummary[] }>('/api/cases'),
