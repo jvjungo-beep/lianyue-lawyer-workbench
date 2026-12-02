@@ -367,6 +367,16 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
                   <div className="mt-1 whitespace-pre-wrap break-all">{item.summary}</div>
                 </details>
               )}
+              {item.documentAnalysis && (
+                <div className="text-slate-600 break-all">
+                  识别：{item.documentAnalysis.docType}
+                  {item.documentAnalysis.usedOcr ? ' · 远程 OCR' : ''} · {item.documentAnalysis.matchedCaseName || '案件待确认'} · 已登记待办{' '}
+                  {item.documentAnalysis.todoIds.length} 条
+                  {item.documentAnalysis.pendingNotes.length
+                    ? ` · 待确认 ${item.documentAnalysis.pendingNotes.length} 项`
+                    : ''}
+                </div>
+              )}
               {item.savedPath && (
                 <div className="text-emerald-700 break-all">已另存：{item.savedPath}</div>
               )}
