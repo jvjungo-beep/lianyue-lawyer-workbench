@@ -6,6 +6,12 @@
 
 ---
 
+## v0.75（2026-12-02）— 微信下载文件交付链路修复
+
+- 修复发票下载链接「下载成功却看不到/拿不到」：下载按文件魔数（`%PDF-` 等）与 `Content-Type` 补正确扩展名；确认后登记到 `downloadedFiles`，服务启动时补登记历史无扩展名文件（本次那张电子发票已补为 `1796172466349-exportDzfpwjEwm.pdf`）。
+- 新增 `GET /api/wechat/files/:id/preview`（暂存区白名单内联预览）与 `POST /api/wechat/files/:id/save`（复制到案件 `06_待确认收件箱/待人工复核归档` 并 `registerCaseFile` 登记台账，源文件保留、绝不改动已有案卷文件）；前端卡片新增「最近下载文件」可打开与另存到案卷。
+- 验证：`npx pnpm test:all` 312 服务端 + 73 Web + 3 法律 MCP + 108 Python + 1 执行金额表全通过；四包构建通过；预览 200/PDF、参数校验 400、隔离目录另存成功（文件一致、登记 1 条）均已自检。**真实微信重发验证与把文件发回微信窗口（需 iLink 媒体发送）留待后续。** [v0.75 交接文档](docs/handover/HANDOVER_v0.75.md)
+
 ## v0.74（2026-12-02）— 金助理工作台 API 一键执行
 
 - 新增 `POST /api/kinglex/filing/execute`：一次调用完成 `begin`、官方页面内同源 API 提交、回执自动登记；结果不明保留未决状态并回查。

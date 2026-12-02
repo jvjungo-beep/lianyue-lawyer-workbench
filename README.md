@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.74`** · 累计迭代：**74 个版本**（`v0.1` → `v0.74`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.75`** · 累计迭代：**75 个版本**（`v0.1` → `v0.75`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.75` | 2026-12-02 | 微信下载文件交付修复：补扩展名、确认后登记、卡片可打开与另存到案卷；497 项测试与四包构建通过 |
 | `v0.74` | 2026-12-02 | 金助理保存项目与申请立案改为工作台一次 API 调用：页面内同源契约重放、自动回执与独立回查；不再逐项代点浏览器。494 项测试、四包构建通过 | [HANDOVER_v0.74.md](docs/handover/HANDOVER_v0.74.md) |
 | `v0.73` | 2026-12-02 | 金助理凭据、浏览器资料和台账隔离。488 项测试、四包构建及隔离浏览器实测通过 | [HANDOVER_v0.73.md](docs/handover/HANDOVER_v0.73.md) |
 | `v0.72` | 2026-12-02 | 全功能回归修复。加强案件与文件隔离、台账和总控一致性、委托手续恢复、团队待办与微信身份校验。487 项测试和四包构建通过 | [HANDOVER_v0.72.md](docs/handover/HANDOVER_v0.72.md) |
