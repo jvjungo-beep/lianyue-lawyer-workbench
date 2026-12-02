@@ -16,7 +16,7 @@ const { requestQrCode, pollQrcodeStatus, getUpdates, sendText, extractMessageTex
   await import('../wechatChannel/ilinkClient.js');
 const { readState, writeState, DEFAULT_WECHAT_CONFIG } = await import('../wechatChannel/store.js');
 const { handleWechatCommand: handleCommandImpl } = await import('../wechatChannel/commandAdapter.js');
-const { queryTerms } = await import('../wechatChannel/globalAnswer.js');
+const { queryTerms, answerGloballyDetailed } = await import('../wechatChannel/globalAnswer.js');
 const { readLegacyWord, searchOnDisk } = await import('../wechatChannel/diskSearch.js');
 const { getWechatStatus, updateWechatConfig, unbindWechat } = await import(
   '../wechatChannel/service.js'
@@ -31,6 +31,16 @@ const boundGateway = {
 async function handleWechatCommand(raw: string, options: Parameters<typeof handleCommandImpl>[1]) {
   return handleCommandImpl(raw, {
     ...options,
+    agentRunner: options.agentRunner || (async ({ testOptions }) => {
+      const answer = await answerGloballyDetailed(raw, testOptions?.globalAnswer || {});
+      return {
+        finalText: answer.text,
+        degraded: answer.degraded,
+        toolTrace: [],
+        engineUsed: 'dsh' as const,
+        modelLabel: 'mock-dsh'
+      };
+    }),
     sender: options.sender || { fromUserId: 'wx-bound' },
     message: options.message || { text: raw, fromUserId: 'wx-bound' },
     teamTodoGateway: options.teamTodoGateway || boundGateway

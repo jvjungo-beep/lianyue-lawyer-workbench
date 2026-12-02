@@ -18,17 +18,19 @@ import {
   listTasks
 } from '../workflowService.js';
 import { routeCaseCommand } from '../commandRouter.js';
+import { runWechatAgent } from './agentRuntime.js';
 import {
   downloadZxfwDocuments,
   extractDeliveryLink,
   type SmsDeliveryLink,
   type SmsDownloadedFile
 } from '../smsDelivery.js';
-import { answerGloballyDetailed, type GlobalAnswerOptions } from './globalAnswer.js';
+import type { GlobalAnswerOptions } from './globalAnswer.js';
 import { wechatInboxDir, type PendingArchive } from './store.js';
 import {
   handleTeamTodoCommand,
   isWechatHelpRequest,
+  wechatTodoOperationId,
   type TeamTodoGateway,
   type WechatMessageContext,
   type WechatSenderContext
@@ -84,6 +86,8 @@ export interface WechatCommandOptions {
   taskFinisher?: typeof finishTaskRun;
   downloader?: typeof downloadUrl;
   courtDownloader?: typeof downloadZxfwDocuments;
+  /** 测试注入；生产始终进入发送人级 dsh/direct 模型主控。 */
+  agentRunner?: typeof runWechatAgent;
 }
 
 const HELP_LINES = [
@@ -290,7 +294,6 @@ export async function handleCourtDelivery(
 }
 
 export interface ConfirmedFile {
-  fileId?: string;
   fileName: string;
   filePath: string;
   size: number;
@@ -321,7 +324,6 @@ export function confirmArchive(pending: PendingArchive): { text: string; file: C
   return {
     text: `已保留 ${pending.fileName}（${(size / 1024).toFixed(0)} KB）。可在工作台「微信助理」卡片打开，或另存到案卷。${summaryBlock(pending.summary)}`,
     file: {
-      fileId: pending.fileId,
       fileName: pending.fileName,
       filePath: target,
       size,
@@ -392,7 +394,7 @@ export async function handleWechatCommand(
   }
 
   const explicitTeamSlash = /^\/(团队待办|派活)(?:\s|$)/.test(text);
-  if (explicitTeamSlash || !text.startsWith('/')) {
+  if (explicitTeamSlash) {
     const teamTodo = await handleTeamTodoCommand(raw, {
       sender: options.sender,
       message: options.message,
@@ -406,6 +408,29 @@ export async function handleWechatCommand(
         todoId: teamTodo.todoId,
         caseId: teamTodo.caseId
       };
+    }
+  }
+
+  if (!text.startsWith('/')) {
+    try {
+      const result = await (options.agentRunner || runWechatAgent)({
+        context: {
+          rawText: raw,
+          fromUserId: options.message?.fromUserId || options.sender?.fromUserId || 'unknown',
+          operationId: wechatTodoOperationId(raw, options.sender, options.message),
+          confirmArchive: options.confirmArchive
+        },
+        testOptions: options
+      });
+      return {
+        text: result.finalText || '（本次没有生成回答，请稍后重试）',
+        caseId: result.caseId,
+        todoId: result.todoId,
+        taskId: result.taskId,
+        degraded: (result as typeof result & { degraded?: boolean }).degraded
+      };
+    } catch (err) {
+      return { text: `本次查询未完成：${err instanceof Error ? err.message : String(err)}` };
     }
   }
 
@@ -474,13 +499,5 @@ export async function handleWechatCommand(
     };
   }
 
-  // 自然语言：不锁定案件，直接跨案件检索材料并让模型作答。
-  try {
-    const answer = await answerGloballyDetailed(text, options.globalAnswer || {});
-    return { text: answer.text || '（本次没有生成回答，请稍后重试）', degraded: answer.degraded };
-  } catch (err) {
-    return {
-      text: `本次查询未完成：${err instanceof Error ? err.message : String(err)}。可稍后重试，或在设置页检查模型配置。`
-    };
-  }
+  return { text: '本次处理未完成：未能进入微信 dsh 主通道。' };
 }

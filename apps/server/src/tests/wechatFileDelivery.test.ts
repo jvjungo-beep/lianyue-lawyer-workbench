@@ -59,7 +59,7 @@ test('下载链接无扩展名时按 PDF 魔数补 .pdf', async () => {
 
 test('全国法院短信走专用 PDF 通道，多份文书整批暂存且不调用通用网页下载', async () => {
   const url = 'https://zxfw.court.gov.cn/zxfw/#/pagesAjkj/app/wssd/index?qdbh=Q1&sdbh=S1&sdsin=K1';
-  const result = await handleWechatCommand(`【测试法院】请查收送达文书：${url}`, {
+  const result = await handleWechatCommand(`/归档 ${url}`, {
     confirmArchive: true,
     courtDownloader: async (link) => {
       assert.deepEqual({ qdbh: link.qdbh, sdbh: link.sdbh, sdsin: link.sdsin }, { qdbh: 'Q1', sdbh: 'S1', sdsin: 'K1' });

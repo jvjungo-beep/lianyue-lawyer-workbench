@@ -8,7 +8,7 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-team-todo-test-'))
 process.env.WECHAT_CHANNEL_DATA_ROOT = tmpRoot;
 
 const { handleWechatCommand } = await import('../wechatChannel/commandAdapter.js');
-const { wechatTodoOperationId } = await import('../wechatChannel/teamTodoIntent.js');
+const { handleTeamTodoCommand, wechatTodoOperationId } = await import('../wechatChannel/teamTodoIntent.js');
 const { readState, writeState } = await import('../wechatChannel/store.js');
 const {
   getWechatStatus,
@@ -17,6 +17,7 @@ const {
 } = await import('../wechatChannel/service.js');
 
 import type { IlinkMessage } from '../wechatChannel/ilinkClient.js';
+import type { WechatCommandOptions } from '../wechatChannel/commandAdapter.js';
 import type {
   CreateTeamTodoInput,
   TeamPersonLike,
@@ -67,9 +68,37 @@ function mockGateway() {
   return { gateway, members, todos, creates };
 }
 
+function mockDshAgentRunner(raw: string, gateway: TeamTodoGateway) {
+  return async ({ testOptions }: { testOptions: WechatCommandOptions }) => {
+    const options = testOptions;
+    const teamResult = await handleTeamTodoCommand(raw, {
+      sender: options.sender,
+      message: options.message,
+      gateway,
+      classifyIntent: options.teamTodoClassifier,
+      loadCases: () => options.cases || []
+    });
+    if (teamResult.handled) {
+      return {
+        finalText: teamResult.text || '',
+        caseId: teamResult.caseId,
+        todoId: teamResult.todoId,
+        toolTrace: [],
+        engineUsed: 'dsh' as const,
+        modelLabel: 'mock-dsh'
+      };
+    }
+    const answer = options.globalAnswer?.answerWithModel
+      ? await options.globalAnswer.answerWithModel(raw, JSON.stringify(options.globalAnswer.evidence || options.globalAnswer.diskHits || []))
+      : '普通问答结果';
+    return { finalText: answer, toolTrace: [], engineUsed: 'dsh' as const, modelLabel: 'mock-dsh' };
+  };
+}
+
 function commandOptions(raw: string, gateway: TeamTodoGateway, messageId = 100) {
   return {
     confirmArchive: true,
+    agentRunner: mockDshAgentRunner(raw, gateway),
     sender: { fromUserId: 'wx-self' },
     message: { text: raw, fromUserId: 'wx-self', messageId },
     teamTodoGateway: gateway,
