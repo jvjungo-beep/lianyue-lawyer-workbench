@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.88`** · 累计迭代：**88 个版本**（`v0.1` → `v0.88`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.89`** · 累计迭代：**89 个版本**（`v0.1` → `v0.89`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.89` | 2026-12-02 | 结案仅写案件文件夹 JSON，不写 SQLite/摘要/台账、不处理 PDF；结案后仍可按待归档筛选并打开，旧归档误标只读恢复，归档上线前拒绝新 archived。575 项测试、四包构建与隔离点击验收通过 | [HANDOVER_v0.89.md](docs/handover/HANDOVER_v0.89.md) |
 | `v0.88` | 2026-12-02 | 取消微信发送人强制绑定的三层门禁，未绑定也可问答、查询、下载、建任务和创建团队待办；绑定仅作可选署名，未绑定待办沿用当前记录人或进入“微信发送人”栏。575 项测试、四包构建与真实默认团队服务落盘读回验证通过 | [HANDOVER_v0.88.md](docs/handover/HANDOVER_v0.88.md) |
 | `v0.87` | 2026-12-02 | “我的案件”四个分类数字与当前筛选总数直接跟随最终可见清单，随状态、搜索、承办人和分类实时联动；默认在办与最终归档隐藏不变。570 项测试、四包构建与隔离浏览器验收通过 | [HANDOVER_v0.87.md](docs/handover/HANDOVER_v0.87.md) |
 | `v0.86` | 2026-12-02 | 主界面默认清单、顶部数字和分类卡统一仅算在办；最终归档从清单与快速切换隐藏但保留档案；已结案目录按完整路径覆盖存量、新建和直接扫描后代，人工改态优先。569 项测试、四包构建与隔离浏览器验收通过 | [HANDOVER_v0.86.md](docs/handover/HANDOVER_v0.86.md) |
