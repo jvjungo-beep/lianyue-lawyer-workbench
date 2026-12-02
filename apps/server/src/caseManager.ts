@@ -26,6 +26,7 @@ import {
   getPortableId
 } from './caseIdentity.js';
 import {
+  clearPortableExclusion,
   isPortableCaseId,
   isPortableExcluded,
   legacyProfilePath,
@@ -37,11 +38,13 @@ import {
   writePortableCaseMetadata
 } from './casePortableMetadata.js';
 import {
+  deleteCaseDismissal,
   deleteCaseRow,
   deleteDocumentRow,
   getCaseRow,
   getDb,
   getDocument,
+  listCaseDismissals,
   listCases,
   listDocuments,
   saveCaseRow,
@@ -322,12 +325,31 @@ export function registerExistingCaseFolder(input: {
   stage?: string;
   /** 恢复排除清单时可复用旧 caseId；无磁盘元数据时才生效。 */
   preferredCaseId?: string;
-}, options: { watch?: boolean } = {}): { existed: boolean; rootPath: string; profile: CaseProfile } {
+  /** 手动勾选登记：优先级高于历史排除标记，清除标记后照常登记。 */
+  manualOverride?: boolean;
+}, options: { watch?: boolean } = {}): {
+  existed: boolean;
+  rootPath: string;
+  profile: CaseProfile;
+  overrodeExclusion?: boolean;
+} {
   const normalizedRoot = path.resolve(input.rootPath);
   const rootStat = fs.statSync(normalizedRoot);
   if (!rootStat.isDirectory()) throw new Error(`目录不存在或不可访问：${input.rootPath}`);
-  if (isPortableExcluded(normalizedRoot)) {
-    throw new Error('该文件夹已在案卷内标记为“并非案件项目”，已跳过登记；如要恢复，请先移除该标记');
+
+  let overrodeExclusion = false;
+  if (input.manualOverride) {
+    if (isPortableExcluded(normalizedRoot)) {
+      clearPortableExclusion(normalizedRoot);
+      overrodeExclusion = true;
+    }
+    const dismissal = listCaseDismissals().find((item) => pathsReferToSamePlace(item.rootPath, normalizedRoot));
+    if (dismissal) {
+      deleteCaseDismissal(dismissal.id);
+      overrodeExclusion = true;
+    }
+  } else if (isPortableExcluded(normalizedRoot)) {
+    throw new Error('该文件夹已在案卷内标记为“并非案件项目”，已跳过登记；如要恢复，请用「添加案件 → 勾选文件夹直接登记」手动覆盖，或先移除该标记');
   }
 
   const disk = readPortableCaseMetadata(normalizedRoot);
@@ -347,8 +369,12 @@ export function registerExistingCaseFolder(input: {
       }
       const profile = mergePortableProfile(bound.profile, disk?.profile);
       profile.caseId = bound.caseId;
-      if (disk?.profile) saveCaseRow(profile, rootPath, false);
-      return { existed: true, rootPath, profile };
+      if (overrodeExclusion) {
+        profile.excluded = false;
+        profile.excludedAt = undefined;
+      }
+      if (disk?.profile || overrodeExclusion) saveCaseRow(profile, rootPath, false);
+      return { existed: true, rootPath, profile, overrodeExclusion };
     }
   }
 
@@ -360,9 +386,13 @@ export function registerExistingCaseFolder(input: {
       ensureCaseIdentityBinding(existingSummary.id, diskPortableId);
       const profile = mergePortableProfile(existingRow.profile, disk?.profile);
       profile.caseId = existingSummary.id;
-      if (disk?.profile) saveCaseRow(profile, existingRow.rootPath, false);
+      if (overrodeExclusion) {
+        profile.excluded = false;
+        profile.excludedAt = undefined;
+      }
+      if (disk?.profile || overrodeExclusion) saveCaseRow(profile, existingRow.rootPath, false);
       if (options.watch !== false) watchCaseDirectory(existingSummary.id, existingRow.rootPath);
-      return { existed: true, rootPath: existingRow.rootPath, profile };
+      return { existed: true, rootPath: existingRow.rootPath, profile, overrodeExclusion };
     }
   }
 
@@ -402,6 +432,10 @@ export function registerExistingCaseFolder(input: {
   };
   const profile = mergePortableProfile(defaults, disk?.profile);
   profile.caseId = caseId;
+  if (overrodeExclusion) {
+    profile.excluded = false;
+    profile.excludedAt = undefined;
+  }
 
   saveCaseRow(profile, normalizedRoot, true);
   ensureCaseIdentityBinding(caseId, diskPortableId || caseId);
@@ -415,7 +449,7 @@ export function registerExistingCaseFolder(input: {
     }
   }
   if (options.watch !== false) watchCaseDirectory(caseId, normalizedRoot);
-  return { existed: false, rootPath: normalizedRoot, profile };
+  return { existed: false, rootPath: normalizedRoot, profile, overrodeExclusion };
 }
 
 export function resolveSafeCasePath(rootPath: string, relPath: string): string {

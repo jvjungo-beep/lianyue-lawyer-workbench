@@ -5,6 +5,8 @@ export interface ManualRegistrationItem {
   caseName: string;
   category: CaseBusinessCategory;
   reason: string;
+  /** 手动勾选登记优先于历史排除标记。 */
+  manualOverride: true;
 }
 
 /** 手动勾选文件夹直接登记：案件名默认取文件夹名，不调用 AI 分类。 */
@@ -28,6 +30,7 @@ export function buildManualRegistrationItems(
     absPath,
     caseName: manualCaseNameFromPath(absPath),
     category,
-    reason: '手动勾选文件夹直接登记（跳过 AI 扫描）'
+    reason: '手动勾选文件夹直接登记（跳过 AI 扫描）',
+    manualOverride: true
   }));
 }

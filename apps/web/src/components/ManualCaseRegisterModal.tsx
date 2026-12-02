@@ -55,8 +55,10 @@ export const ManualCaseRegisterModal: React.FC<ManualCaseRegisterModalProps> = (
     try {
       const result = await api.registerScannedCases(buildManualRegistrationItems(selectedPaths, category));
       await onRegistered(result.registeredCount);
+      const overridden = result.results.filter((item) => item.overrodeExclusion).length;
       onNotify(
         `已直接登记 ${result.registeredCount} 个案件` +
+        `${overridden ? `；${overridden} 个已覆盖原排除标记` : ''}` +
         `${result.skippedCount ? `；${result.skippedCount} 个已登记或不可用，已跳过` : ''}`
       );
       onClose();

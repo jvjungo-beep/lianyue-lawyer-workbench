@@ -7,7 +7,7 @@ import path from 'node:path';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-dismiss-'));
 process.env.CASE_STORAGE_ROOT = root;
 
-const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const { createNewCase, closeAllCaseWatchers, registerExistingCaseFolder } = await import('../caseManager.js');
 const { getCaseRow, listCases, listCaseDismissals, upsertDocument } = await import('../db.js');
 const { dismissCase, restoreDismissal, removeDismissal } = await import('../caseDismissalService.js');
 const { scanLocalCasesWithAi } = await import('../localCaseScanner.js');
@@ -179,6 +179,26 @@ test('恢复登记：按快照回填案件资料并移除排除记录', async ()
   assert.equal(fs.existsSync(path.join(rootPath, '_并非案件项目.md')), false, '恢复后应移除跨机排除标记');
   const portable = JSON.parse(fs.readFileSync(path.join(rootPath, '_案件元数据.json'), 'utf-8')) as { excluded?: boolean };
   assert.equal(Boolean(portable.excluded), false, '恢复后可移植元数据不得再标记 excluded');
+});
+
+test('手动勾选登记优先于历史排除标记：清除标记并重新登记', async () => {
+  const { caseId, rootPath } = seedCaseWithDocument('手动覆盖排除测试案');
+  await dismissCase(caseId);
+  assert.equal(fs.existsSync(path.join(rootPath, '_并非案件项目.md')), true);
+
+  const registered = registerExistingCaseFolder({
+    rootPath,
+    caseName: '手动覆盖排除测试案',
+    businessCategory: 'civil',
+    manualOverride: true
+  });
+  assert.equal(registered.existed, false);
+  assert.equal(registered.overrodeExclusion, true);
+  assert.ok(getCaseRow(registered.profile.caseId));
+  assert.equal(fs.existsSync(path.join(rootPath, '_并非案件项目.md')), false, '手动登记必须清除排除标记');
+  const portable = JSON.parse(fs.readFileSync(path.join(rootPath, '_案件元数据.json'), 'utf-8')) as { excluded?: boolean };
+  assert.equal(Boolean(portable.excluded), false);
+  assert.equal(listCaseDismissals().some((item) => item.rootPath === path.resolve(rootPath)), false);
 });
 
 test('解除排除（不登记）：仅删除排除记录', async () => {

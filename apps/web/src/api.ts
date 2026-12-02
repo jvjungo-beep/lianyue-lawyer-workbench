@@ -981,12 +981,13 @@ export const api = {
       parentProject?: string;
       reason?: string;
       closed?: boolean;
+      manualOverride?: boolean;
     }>
   ) =>
     req<{
       registeredCount: number;
       skippedCount: number;
-      results: Array<{ absPath: string; caseId: string; caseName: string; existed: boolean }>;
+      results: Array<{ absPath: string; caseId: string; caseName: string; existed: boolean; overrodeExclusion?: boolean }>;
     }>('/api/scan/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

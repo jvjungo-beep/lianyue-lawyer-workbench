@@ -1910,6 +1910,8 @@ export async function createApp() {
         parentProject?: string;
         reason?: string;
         closed?: boolean;
+        /** 手动勾选登记：覆盖历史排除标记。 */
+        manualOverride?: boolean;
       }>;
     };
     const items = Array.isArray(body.items) ? body.items : [];
@@ -1920,7 +1922,7 @@ export async function createApp() {
     let registeredCount = 0;
     let skippedCount = 0;
     let failedCount = 0;
-    const results: Array<{ absPath: string; caseId: string; caseName: string; existed: boolean; status: 'registered' | 'existing' | 'failed'; error?: string }> = [];
+    const results: Array<{ absPath: string; caseId: string; caseName: string; existed: boolean; status: 'registered' | 'existing' | 'failed'; error?: string; overrodeExclusion?: boolean }> = [];
     const postCommitWatchers: Array<{ caseId: string; rootPath: string }> = [];
     const db = getDb();
     db.exec('BEGIN IMMEDIATE');
@@ -1940,8 +1942,9 @@ export async function createApp() {
             court: item.court,
             parentProject: item.parentProject,
             stage: closed ? '已结案' : undefined,
-            notes: [item.reason ? `AI 扫描识别：${item.reason}` : '', closed ? '来源目录名含"结案"，自动归类为已结案' : '']
-              .filter(Boolean).join(' | ')
+            notes: [item.reason ? `${item.manualOverride ? '手动勾选登记' : 'AI 扫描识别'}：${item.reason}` : '', closed ? '来源目录名含"结案"，自动归类为已结案' : '']
+              .filter(Boolean).join(' | '),
+            manualOverride: item.manualOverride === true
           }, { watch: false });
           if (res.existed) skippedCount += 1;
           else {
@@ -1949,7 +1952,8 @@ export async function createApp() {
             postCommitWatchers.push({ caseId: res.profile.caseId, rootPath: res.rootPath });
           }
           results.push({ absPath: res.rootPath, caseId: res.profile.caseId, caseName: res.profile.caseName,
-            existed: res.existed, status: res.existed ? 'existing' : 'registered' });
+            existed: res.existed, status: res.existed ? 'existing' : 'registered',
+            overrodeExclusion: res.overrodeExclusion === true });
         } catch (error) {
           failedCount += 1;
           results.push({ absPath: path.resolve(String(item.absPath || '')), caseId: '', caseName: String(item.caseName || ''),

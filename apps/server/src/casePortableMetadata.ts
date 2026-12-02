@@ -230,3 +230,28 @@ export function writeNotACaseMarker(rootPath: string, profile: CaseProfile, mark
 export function removeNotACaseMarker(rootPath: string): void {
   fs.rmSync(path.join(rootPath, NOT_A_CASE_MARKER), { force: true });
 }
+
+/**
+ * 手动登记优先级高于历史排除标记：清除案卷内 excluded 与人工标记，
+ * 保留其他案件资料。返回是否实际清除了内容。
+ */
+export function clearPortableExclusion(rootPath: string): boolean {
+  const hadMarker = hasNotACaseMarker(rootPath);
+  removeNotACaseMarker(rootPath);
+  let cleared = hadMarker;
+  for (const filePath of [portableMetadataPath(rootPath), legacyProfilePath(rootPath)]) {
+    const raw = readJsonObject(filePath);
+    if (!raw) continue;
+    const hadExcluded = raw.excluded === true || raw.excludedAt !== undefined;
+    if (!hadExcluded) continue;
+    const next: Record<string, unknown> = {
+      ...raw,
+      excluded: false,
+      updatedAt: new Date().toISOString()
+    };
+    delete next.excludedAt;
+    atomicWriteText(filePath, `${JSON.stringify(next, null, 2)}\n`);
+    cleared = true;
+  }
+  return cleared;
+}

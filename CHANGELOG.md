@@ -6,6 +6,13 @@
 
 ---
 
+## v0.112（2026-12-03）— 手动勾选登记优先于历史排除标记
+
+- 手动勾选登记现在会覆盖旧排除标记：清除 `_并非案件项目.md`、把 `_案件元数据.json`/旧 profile 的 `excluded` 改为 false、删除本机同路径 `case_dismissals` 记录，然后正常登记，并提示「已覆盖原排除标记」。
+- AI 扫描/增量检查仍自动跳过带标记目录；只有人工明确勾选登记才会覆盖，避免无人确认时重新收回。
+- `registerExistingCaseFolder` 新增 `manualOverride`，`/api/scan/register` 透传并在结果返回 `overrodeExclusion`；手动登记 item 固定带该标志。
+- 验证：服务端 436/436、Web 80/80、四包构建通过；回归覆盖“标记目录默认拒绝、manualOverride 登记成功且标记清除”。3090 已自动重启。详见 [v0.112 交接文档](docs/handover/HANDOVER_v0.112.md)。
+
 ## v0.111（2026-12-03）— 移出平台写入跨机可同步排除标记
 
 - 根因：此前「不是案件，移出平台」只写本机 SQLite `case_dismissals`，案卷文件夹没有任何标记；另一台电脑扫描同一坚果云目录时看不到排除信号，会重新登记。
