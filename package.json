@@ -9,7 +9,7 @@
     "start": "pnpm --filter @litigation/server start",
     "test": "pnpm --filter @litigation/server test && pnpm --filter @litigation/web test",
     "test:vendor": "python3 -B -m unittest discover -s apps/server/vendor/litigation-retainer-generator/tests -p 'test*.py' && node --test apps/server/vendor/litigation-retainer-generator/tests/test_execution_calculation.mjs",
-    "test:mcp": "pnpm --filter @litigation/server exec tsx --test ../../packages/legal-mcp/src/index.test.ts",
+    "test:mcp": "pnpm --filter @litigation/server exec tsx --test ../../packages/legal-mcp/src/*.test.ts",
     "test:all": "pnpm test && pnpm test:mcp && pnpm test:vendor"
   }
 }

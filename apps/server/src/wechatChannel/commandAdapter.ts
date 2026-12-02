@@ -250,7 +250,7 @@ function saveCourtDocuments(files: SmsDownloadedFile[]): SavedCourtDocument[] {
   });
 }
 
-async function handleCourtDelivery(
+export async function handleCourtDelivery(
   link: Extract<SmsDeliveryLink, { kind: 'zxfw' }>,
   options: WechatCommandOptions
 ): Promise<CommandResult> {
@@ -290,6 +290,7 @@ async function handleCourtDelivery(
 }
 
 export interface ConfirmedFile {
+  fileId?: string;
   fileName: string;
   filePath: string;
   size: number;
@@ -320,6 +321,7 @@ export function confirmArchive(pending: PendingArchive): { text: string; file: C
   return {
     text: `已保留 ${pending.fileName}（${(size / 1024).toFixed(0)} KB）。可在工作台「微信助理」卡片打开，或另存到案卷。${summaryBlock(pending.summary)}`,
     file: {
+      fileId: pending.fileId,
       fileName: pending.fileName,
       filePath: target,
       size,

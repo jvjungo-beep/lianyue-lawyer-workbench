@@ -230,6 +230,7 @@ function completeProcessedBatch(journalId: string): void {
 function appendDownloadedFile(
   state: WechatChannelState,
   file: {
+    fileId?: string;
     fileName: string;
     filePath: string;
     size: number;
@@ -243,6 +244,7 @@ function appendDownloadedFile(
     ...state.downloadedFiles,
     {
       id: crypto.randomUUID().slice(0, 8),
+      fileId: file.fileId,
       fileName: file.fileName,
       filePath: file.filePath,
       size: file.size,

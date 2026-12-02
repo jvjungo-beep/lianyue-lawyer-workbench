@@ -98,6 +98,8 @@ export interface TeamTodoCommandOptions {
   classifyIntent?: (text: string) => Promise<unknown>;
   /** 延迟加载案件，普通问答不会读取案件台账。 */
   loadCases?: () => TeamTodoCaseLite[];
+  /** dsh 已完成工具选择时直接传入结构化意图；仍走原文与字段校验，不再二次分类。 */
+  preclassifiedIntent?: TeamTodoIntent;
 }
 
 export interface TeamTodoCommandResult {
@@ -436,11 +438,20 @@ export async function handleTeamTodoCommand(
   options: TeamTodoCommandOptions
 ): Promise<TeamTodoCommandResult> {
   const text = rawText.trim();
-  const slashIntent = parseSlashIntent(text);
-  if (!slashIntent && !isTeamTodoCandidate(text)) return { handled: false };
+  const slashIntent = options.preclassifiedIntent ? null : parseSlashIntent(text);
+  if (!options.preclassifiedIntent && !slashIntent && !isTeamTodoCandidate(text)) return { handled: false };
 
   let intent: TeamTodoIntent;
-  if (slashIntent) {
+  if (options.preclassifiedIntent) {
+    try {
+      intent = parseTeamTodoIntent(JSON.stringify(options.preclassifiedIntent), rawText);
+    } catch (err) {
+      return {
+        handled: true,
+        text: `待办字段未通过原文校验，未创建。${err instanceof Error ? err.message : String(err)}`
+      };
+    }
+  } else if (slashIntent) {
     intent = slashIntent;
   } else {
     try {

@@ -38,6 +38,8 @@ export interface PendingQrcode {
 }
 
 export interface PendingArchive {
+  /** dsh 工具使用的稳定句柄；真实路径只保留在服务端。 */
+  fileId?: string;
   fileName: string;
   filePath: string;
   url: string;
@@ -51,6 +53,8 @@ export interface PendingArchive {
 /** 微信下载并确认保留的文件，供工作台卡片打开或另存到案卷。 */
 export interface WechatDownloadedFile {
   id: string;
+  /** 与 dsh 工具共享的稳定文件句柄。 */
+  fileId?: string;
   fileName: string;
   filePath: string;
   size: number;
@@ -77,6 +81,9 @@ export interface WechatChannelState {
   pendingArchiveBatches: Record<string, PendingArchive[]>;
   /** 最近确认保留的下载文件，最多 20 条。 */
   downloadedFiles: WechatDownloadedFile[];
+  /** dsh 工具文件句柄与工具级幂等结果；不包含微信凭据。 */
+  agentFiles: Record<string, PendingArchive>;
+  agentOperations: Record<string, { toolName: string; argsHash: string; result: unknown; createdAt: string }>;
   verifyCode: string | null;
   lastFromUserId: string | null;
 }
@@ -112,6 +119,8 @@ export function readState(): WechatChannelState {
       pendingArchives: {},
       pendingArchiveBatches: {},
       downloadedFiles: [],
+      agentFiles: {},
+      agentOperations: {},
       verifyCode: null,
     lastFromUserId: null
   };
@@ -141,6 +150,8 @@ export function readState(): WechatChannelState {
       pendingArchives: migratedPending,
       pendingArchiveBatches,
       downloadedFiles: Array.isArray(raw.downloadedFiles) ? raw.downloadedFiles.slice(-20) : [],
+      agentFiles: raw.agentFiles && typeof raw.agentFiles === 'object' && !Array.isArray(raw.agentFiles) ? raw.agentFiles : {},
+      agentOperations: raw.agentOperations && typeof raw.agentOperations === 'object' && !Array.isArray(raw.agentOperations) ? raw.agentOperations : {},
       verifyCode: typeof raw.verifyCode === 'string' ? raw.verifyCode : null,
       lastFromUserId: raw.lastFromUserId || null
     };

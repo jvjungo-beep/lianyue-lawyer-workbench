@@ -130,6 +130,7 @@ import {
   sendFileSummaryToWechat,
   type SaveWechatFileResult
 } from './wechatChannel/fileDelivery.js';
+import { executeWechatAgentToolWithToken } from './wechatChannel/agentTools.js';
 import { generateEvidenceListDocx, type EvidenceListEntry } from './docxExporter.js';
 import { createLawyer, deleteLawyer, listLawyers, updateLawyer } from './lawyerService.js';
 import { generateRetainerDocuments } from './retainerService.js';
@@ -293,6 +294,18 @@ export async function createApp() {
     submitWechatVerifyCode(req.body?.code || '')
   );
   app.post('/api/wechat/test', async () => testWechat());
+  app.post<{ Params: { toolName: string }; Body: { token?: string; args?: unknown } }>(
+    '/api/wechat/agent/tools/:toolName',
+    async (req, reply) => {
+      try {
+        const token = typeof req.body?.token === 'string' ? req.body.token : '';
+        if (!token) return reply.code(403).send({ ok: false, error: '缺少微信 dsh 工具上下文' });
+        return await executeWechatAgentToolWithToken(token, req.params.toolName, req.body?.args ?? {});
+      } catch (error) {
+        return reply.code(400).send({ ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  );
   // 微信下载文件：同源内联预览 + 另存到案件收件箱并登记台账。
   app.get<{ Params: { id: string } }>('/api/wechat/files/:id/preview', async (req, reply) => {
     try {
