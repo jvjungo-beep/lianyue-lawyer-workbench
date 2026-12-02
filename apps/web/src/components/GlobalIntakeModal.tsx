@@ -101,6 +101,9 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const [clearing, setClearing] = useState(false);
 
   const [stagedItems, setStagedItems] = useState<IntakeStagedItem[]>([]);
+  // Files are collected first and analyzed as one batch on an explicit click:
+  // lawyers typically drop several same-matter files in succession.
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [overrides, setOverrides] = useState<Record<string, ItemOverride>>({});
   const [commitSummary, setCommitSummary] = useState<
     Array<{
@@ -161,12 +164,13 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     setCommitSummary(null);
   }, [open, initialMode, initialManualCaseId]);
 
-  // If opened via dropping files onto overview banner / case card, auto-analyze them right away
+  // If opened via dropping files onto overview banner / case card, queue them
+  // for review instead of auto-analyzing — the lawyer decides when to start.
   useEffect(() => {
     if (!open || !initialFiles || initialFiles.length === 0) return;
     if (processedInitialFilesRef.current === initialFiles) return;
     processedInitialFilesRef.current = initialFiles;
-    handleAnalyzeFiles(initialFiles, initialMode, initialManualCaseId || cases[0]?.id || '');
+    setPendingFiles((prev) => [...prev, ...Array.from(initialFiles)]);
   }, [open, initialFiles]);
 
   useEffect(() => {
@@ -232,10 +236,28 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         if (it.matchedCaseId) void ensureCaseFoldersLoaded(it.matchedCaseId);
       }
     } catch (err) {
+      // Transport-level failure: return the batch to the pending queue so the
+      // lawyer can retry without re-dropping the files.
+      setPendingFiles((prev) => [...files, ...prev]);
       onNotify(`解析识别失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setAnalyzing(false);
     }
+  };
+
+  const queueFiles = (files: File[]) => {
+    if (files.length > 0) setPendingFiles((prev) => [...prev, ...files]);
+  };
+
+  const handleStartAnalyze = () => {
+    if (pendingFiles.length === 0 || analyzing) return;
+    if (mode === 'manual' && !manualCaseId) {
+      onNotify('请先在下拉框中选择要关联的目标案件');
+      return;
+    }
+    const batch = pendingFiles;
+    setPendingFiles([]);
+    void handleAnalyzeFiles(batch);
   };
 
   const handleSendGuidance = async () => {
@@ -340,6 +362,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       setOverrides({});
       setCommitSummary(null);
       setChatMessages([]);
+      setPendingFiles([]);
       onNotify(res.cleared > 0 ? `已清空 ${res.cleared} 份暂存材料` : '收件箱已清空');
     } catch (err) {
       onNotify(`清空失败：${err instanceof Error ? err.message : String(err)}`);
@@ -466,7 +489,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         </div>
 
         {/* Court SMS / delivery-link entry: a first-class, visible action card */}
-        <div className="mx-5 mt-4 rounded-xl border border-[#ead8de] bg-[#fdf7f8] p-3.5 space-y-2.5">
+        <div className="mx-5 mt-4 rounded-xl border-2 border-[#d7b4be] bg-[#f9edf0] p-3.5 space-y-2.5 shadow-sm">
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#ead8de] bg-white">
               <MessageSquareText className="h-4 w-4 text-[#b42343]" />
@@ -484,7 +507,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
             value={sms}
             onChange={(e) => setSms(e.target.value)}
             rows={2}
-            className="field-control w-full text-xs leading-relaxed"
+            className="field-control w-full rounded-lg border border-[#cfa9b5] bg-white px-3 py-2 text-xs leading-relaxed"
           />
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] text-slate-400">支持全国法院统一送达平台（zxfw.court.gov.cn）；其他平台会给出人工下载指引</span>
@@ -506,7 +529,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto thin-scroll p-5 space-y-4">
-          {/* Drop Area */}
+          {/* Drop Area: collect files first, analyze as one batch on click */}
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -517,10 +540,10 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
               e.preventDefault();
               setIsDragging(false);
               if (e.dataTransfer.files?.length) {
-                handleAnalyzeFiles(Array.from(e.dataTransfer.files));
+                queueFiles(Array.from(e.dataTransfer.files));
               }
             }}
-            onClick={() => !analyzing && fileInputRef.current?.click()}
+            onClick={() => fileInputRef.current?.click()}
             className={`rounded-xl border-2 border-dashed p-6 text-center transition-colors cursor-pointer ${
               isDragging
                 ? 'border-blue-600 bg-blue-50'
@@ -534,7 +557,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
               className="hidden"
               onChange={(e) => {
                 if (e.target.files?.length) {
-                  handleAnalyzeFiles(Array.from(e.target.files));
+                  queueFiles(Array.from(e.target.files));
                   e.target.value = '';
                 }
               }}
@@ -545,20 +568,74 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                 <div className="text-xs font-medium text-slate-800">
                   正在解析文档并比对全部案件的案号、法院与当事人信息...
                 </div>
-                <div className="text-[11px] text-slate-500">扫描件 PDF 默认由视觉模型自动解析前 2 页并给出归档建议，无需强制 OCR</div>
+                <div className="text-[11px] text-slate-500">分析期间仍可继续拖入新文件，收齐后统一点击分析</div>
               </div>
             ) : (
               <div className="flex flex-col items-center gap-1.5">
                 <FileUp className="w-7 h-7 text-slate-500" />
                 <div className="text-xs font-semibold text-slate-800">
-                  将不同案件的传票、诉状、证据 PDF / Word / 截图直接拖入此处，或点击选择文件
+                  将传票、诉状、证据 PDF / Word / 截图拖入此处，或点击选择文件
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  先读取并生成确认清单，再写入对应案件目录
+                  可陆续拖入多份（同案材料建议一批），收齐后点下方「开始分析」统一识别
                 </div>
               </div>
             )}
           </div>
+
+          {/* Pending queue: files wait here until the lawyer starts the batch */}
+          {pendingFiles.length > 0 && (
+            <div className="rounded-xl border-2 border-blue-300 bg-blue-50/70 p-3.5 space-y-2.5 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-blue-900">
+                  已收集 {pendingFiles.length} 份材料，待统一分析
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPendingFiles([])}
+                  disabled={analyzing}
+                  className="text-[11px] text-slate-500 hover:text-rose-600 cursor-pointer disabled:opacity-40"
+                >
+                  清空待分析
+                </button>
+              </div>
+              <ul className="space-y-1 text-xs">
+                {pendingFiles.map((f, idx) => (
+                  <li
+                    key={`${f.name}-${f.lastModified}-${idx}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-blue-100 bg-white px-2.5 py-1.5"
+                  >
+                    <span className="min-w-0 truncate text-slate-800">
+                      {f.name}
+                      <span className="ml-1.5 text-[11px] text-slate-400">
+                        {f.size >= 1024 * 1024 ? `${(f.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(f.size / 1024))} KB`}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      title="移出待分析"
+                      onClick={() => setPendingFiles((prev) => prev.filter((_, i) => i !== idx))}
+                      className="p-0.5 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">可继续拖入追加；点击后整批一次分析</span>
+                <button
+                  type="button"
+                  onClick={handleStartAnalyze}
+                  disabled={analyzing}
+                  className="brand-primary flex shrink-0 items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white disabled:opacity-45 cursor-pointer"
+                >
+                  {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                  开始分析 {pendingFiles.length} 份材料
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Staged Review List */}
           {stagedItems.length > 0 && (
@@ -903,7 +980,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                       ? '输入对 AI 的指示，Enter 发送，Shift+Enter 换行；最终归档仍需你逐条确认'
                       : '先拖入材料或识别短信，即可对话指导 AI 分拣'
                   }
-                  className="field-control flex-1 text-xs"
+                  className="field-control flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                   disabled={chatBusy || stagedItems.length === 0}
                 />
                 <button
