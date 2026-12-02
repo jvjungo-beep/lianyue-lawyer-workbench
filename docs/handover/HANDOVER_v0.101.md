@@ -40,7 +40,8 @@
 - 新增回归测试通过；dailyFlow + commandRouter 16/16。
 - 全量服务端 **426/426**、Web **78/78**、四包构建通过。
 - 补登记后 `/api/dashboard` upcomingDeadlines 已含该庭期。
-- 3090 部署与浏览器验证结果见本节末尾补记。
+- 3090 上线：从 annotated tag `v0.101`（提交 `96751a1`）创建 worktree `/Users/jujun/Projects/harness-release-v0.101`，安装构建后替换 v0.100 进程；存储根配置无漂移，部署产物确认含两处修复，`/api/dashboard` 未来事项可见 12-23 开庭。`harness-release-v0.100` 保留作回退。
+- 浏览器实测（Playwright + 本机 Chrome，隔离实例同版本构建）：完整复现用户场景——暂存材料→发指导→移除全部暂存项（stagedItems=0、对话消息保留）→ 输入框 `disabled=false`、点击聚焦（activeElement 即输入框）、可输入、发送后收到服务端兜底回复「当前收件箱没有可指导的暂存材料…」。注意验证时的一个坑：无链接短信文本会被 `processSmsIntake` 当作文字材料暂存（`asTextMaterial`），不能用它构造"空暂存"场景。
 
 ## 五、边界
 
