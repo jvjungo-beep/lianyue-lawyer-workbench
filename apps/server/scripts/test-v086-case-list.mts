@@ -137,7 +137,7 @@ try {
   if (await start.count()) await start.click();
   await page.getByRole('button', { name: '添加案件', exact: true }).waitFor();
 
-  await page.getByText('在办案件 2 个 · 分类数字仅统计在办，点击卡片可筛选', { exact: true }).waitFor();
+  await page.getByText('当前筛选 2 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
   await page.getByText('当前显示 2 个，点击进入案件工作页', { exact: true }).waitFor();
   await page.getByRole('button', { name: '民事／行政案件 1 个', exact: true }).waitFor();
   await page.getByRole('button', { name: '刑事案件 1 个', exact: true }).waitFor();
@@ -152,11 +152,25 @@ try {
   await statusSelect.selectOption('preparing');
   await page.getByRole('button', { name: `进入案件 ${preparing}`, exact: true }).waitFor();
   await page.getByText('当前显示 1 个，点击进入案件工作页', { exact: true }).waitFor();
-  await page.getByText('在办案件 2 个 · 分类数字仅统计在办，点击卡片可筛选', { exact: true }).waitFor();
+  await page.getByText('当前筛选 1 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '民事／行政案件 1 个', exact: true }).waitFor();
+  await page.getByRole('button', { name: '刑事案件 0 个', exact: true }).waitFor();
   await statusSelect.selectOption('pending_archive');
   await page.getByRole('button', { name: `进入案件 ${closed}`, exact: true }).waitFor();
+  await page.getByText('当前筛选 1 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '民事／行政案件 1 个', exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: `进入案件 ${archived}`, exact: true }).count(), 0);
   await statusSelect.selectOption('active');
+  await page.getByLabel('搜索案件').fill(activeCivil);
+  await page.getByText('当前筛选 1 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '民事／行政案件 1 个', exact: true }).waitFor();
+  await page.getByRole('button', { name: '刑事案件 0 个', exact: true }).waitFor();
+  await page.getByLabel('搜索案件').fill('');
+  await page.getByRole('button', { name: '刑事案件 1 个', exact: true }).click();
+  await page.getByText('当前筛选 1 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '民事／行政案件 0 个', exact: true }).waitFor();
+  await page.getByRole('button', { name: '刑事案件 1 个', exact: true }).click();
+  await page.getByText('当前筛选 2 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
   await capture(page, 'default-active-only');
 
   await page.getByRole('button', { name: `进入案件 ${activeCivil}`, exact: true }).click();
@@ -175,7 +189,7 @@ try {
   await page.getByRole('button', { name: `进入案件 ${activeCivil}`, exact: true }).waitFor();
   await setStatus(secondActive.profile.caseId, 'archived');
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.getByText('在办案件 2 个 · 分类数字仅统计在办，点击卡片可筛选', { exact: true }).waitFor();
+  await page.getByText('当前筛选 2 个 · 分类数字随全部筛选条件实时更新', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: '进入案件 隔离归档后消失案', exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: '进入案件 隔离待刷新归档案', exact: true }).count(), 0);
   assert.deepEqual(browserErrors, [], `浏览器控制台不应报错：${browserErrors.join('\n')}`);

@@ -30,6 +30,22 @@ test('主清单默认只取在办，缺省状态按在办，分类数字使用�
   assert.equal(summary.unclassified, 0);
 });
 
+test('分类数字跟随当前状态筛选结果，而非固定沿用默认在办统计', () => {
+  const preparingSummary = summarizeCaseCategories(filterMainCaseListByStatus(mixedCases, 'preparing'));
+  assert.equal(preparingSummary.total, 1);
+  assert.deepEqual(preparingSummary.counts, {
+    civil: 0,
+    criminal: 0,
+    retainer: 1,
+    non_litigation: 0
+  });
+
+  const closedSummary = summarizeCaseCategories(filterMainCaseListByStatus(mixedCases, 'pending_archive'));
+  assert.equal(closedSummary.total, 1);
+  assert.equal(closedSummary.counts.civil, 1);
+  assert.equal(closedSummary.counts.criminal, 0);
+});
+
 test('准备立案与结案待归档仅可按需筛选，最终归档从所有主界面入口排除', () => {
   assert.deepEqual(
     getMainCaseListEligibleCases(mixedCases).map((item) => item.id),

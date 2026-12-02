@@ -137,11 +137,6 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
     return individualAttorneys.filter((name) => name.toLowerCase().includes(q));
   }, [individualAttorneys, attorneyQuery]);
 
-  const categorySummary = useMemo(
-    () => summarizeCaseCategories(filterMainCaseListByStatus(cases, 'active')),
-    [cases]
-  );
-
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     const aq = attorneyQuery.trim().toLowerCase();
@@ -158,6 +153,8 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
         .some((value) => value.toLowerCase().includes(query));
     });
   }, [cases, search, status, category, attorneyQuery]);
+
+  const categorySummary = useMemo(() => summarizeCaseCategories(filtered), [filtered]);
 
   useEffect(() => {
     setSelectedIds(new Set());
@@ -338,7 +335,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
       )}
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[11px] text-slate-500">在办案件 {categorySummary.total} 个 · 分类数字仅统计在办，点击卡片可筛选</p>
+        <p className="text-[11px] text-slate-500">当前筛选 {categorySummary.total} 个 · 分类数字随全部筛选条件实时更新</p>
         {categorySummary.unclassified > 0 && (
           <span className="text-[10px] text-slate-400">另有 {categorySummary.unclassified} 个未分类</span>
         )}
