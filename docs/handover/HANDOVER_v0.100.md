@@ -29,7 +29,8 @@
 
 - 新增回归测试「读取配置即重新发现成员：工作日志目录新建文件夹后刷新可见，无需先保存」；teamTodo 17 项 + caseLogService 10 项全绿。
 - 全量服务端 **425/425**、Web **78/78**、四包构建通过。
-- 真实 3090 验证：修复前 `GET /api/team-todos/config` 不含「居君」、`POST /api/team-todos/sync` 后含「居君」，复现并确认了根因；部署后验证结果见本节末尾补记。
+- 真实 3090 验证：修复前 `GET /api/team-todos/config` 不含「居君」、`POST /api/team-todos/sync` 后含「居君」，复现并确认了根因。
+- 3090 上线：从 annotated tag `v0.100`（提交 `b20622e`）创建 worktree `/Users/jujun/Projects/harness-release-v0.100`，安装构建后替换 v0.99 进程；存储根配置无漂移，`GET /api/team-todos/config` 返回含「居君」的实时成员列表，部署产物确认含修复。`harness-release-v0.99` 保留作回退。
 
 ## 五、边界
 
