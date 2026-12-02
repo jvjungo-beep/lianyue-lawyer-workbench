@@ -43,8 +43,7 @@ test('下载链接无扩展名时按 PDF 魔数补 .pdf', async () => {
       resolveWechatUser: () => ({ personKey: 'person-file-test', name: '测试成员' }),
       getTeamTodoOverview: async () => ({}),
       createTeamTodo: async () => ({})
-    },
-    summarizer: async () => '发票号码：MOCK'
+    }
   });
   assert.match(result.text, /已下载 exportDzfpwjEwm\.pdf/);
   assert.equal(result.pendingArchive?.fileName, 'exportDzfpwjEwm.pdf');

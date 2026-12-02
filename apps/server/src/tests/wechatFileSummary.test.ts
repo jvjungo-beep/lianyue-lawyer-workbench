@@ -43,7 +43,7 @@ test('正文为空时返回空字符串，不阻断下载', async () => {
   assert.equal(summary, '');
 });
 
-test('下载回执附带摘要，并把摘要存入待确认归档', async () => {
+test('下载后返回后台识别任务，不阻塞微信长轮询', async () => {
   const filePath = path.join(tmpRoot, 'invoice.pdf');
   fs.writeFileSync(filePath, PDF);
   const result = await handleWechatCommand('/归档 https://example.invalid/f.pdf', {
@@ -54,12 +54,12 @@ test('下载回执附带摘要，并把摘要存入待确认归档', async () =>
       getTeamTodoOverview: async () => ({}),
       createTeamTodo: async () => ({})
     },
-    downloader: async () => ({ fileName: 'invoice.pdf', filePath, size: PDF.length }),
-    summarizer: async () => '发票号码：TEST123\n价税合计：￥318191.00'
+    downloader: async () => ({ fileName: 'invoice.pdf', filePath, size: PDF.length })
   });
-  assert.match(result.text, /【文件内容摘要】/);
-  assert.match(result.text, /TEST123/);
-  assert.equal(result.pendingArchive?.summary, '发票号码：TEST123\n价税合计：￥318191.00');
+  assert.ok(result.deferredIntake);
+  assert.equal(result.deferredIntake?.fileName, 'invoice.pdf');
+  assert.equal(result.deferredIntake?.filePath, filePath);
+  assert.match(result.text, /正在识别文件内容/);
 });
 
 test('确认回执与登记文件都保留摘要', () => {

@@ -879,6 +879,22 @@ export interface WechatRecentResult {
   todoId?: string;
 }
 
+/** 微信下载的法院文书识别结果（服务端后台任务产出）。 */
+export interface DocumentAnalysis {
+  docType: string;
+  usedOcr: boolean;
+  caseNumber?: string;
+  matchedCaseId?: string;
+  matchedCaseName?: string;
+  /** 文书明示的保全到期日；缺失时为空。 */
+  expiryDate?: string;
+  /** explicit=文书明示 / missing=保全文书未写明 / none=非保全文书 */
+  expirySource: 'explicit' | 'missing' | 'none';
+  todoIds: string[];
+  pendingNotes: string[];
+  relationAnalysis: string;
+}
+
 /** 微信助理下载并确认保留的文件，可在工作台打开或另存到案卷。 */
 export interface WechatDownloadedFile {
   id: string;
@@ -889,6 +905,8 @@ export interface WechatDownloadedFile {
   fromUserId?: string;
   /** 文件正文信息提取后的摘要（已通过微信文本回执发送）。 */
   summary?: string;
+  /** 法院文书识别与待办登记结果。 */
+  documentAnalysis?: DocumentAnalysis;
   savedCaseId?: string;
   savedPath?: string;
 }

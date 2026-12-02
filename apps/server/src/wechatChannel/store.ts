@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { DocumentAnalysis } from '@litigation/shared';
 
 export interface WechatChannelConfig {
   enabled: boolean;
@@ -43,6 +44,8 @@ export interface PendingArchive {
   size?: number;
   /** 下载时提取好的文件摘要，确认时复用，避免重复解析与重复调用模型。 */
   summary?: string;
+  /** 后台识别出的法院文书结果（待确认归档也要带上）。 */
+  documentAnalysis?: DocumentAnalysis;
 }
 
 /** 微信下载并确认保留的文件，供工作台卡片打开或另存到案卷。 */
@@ -56,6 +59,8 @@ export interface WechatDownloadedFile {
   fromUserId?: string;
   /** 本地解析 + 模型提取出的摘要，已随微信回执发给用户。 */
   summary?: string;
+  /** 法院文书识别与待办登记结果。 */
+  documentAnalysis?: DocumentAnalysis;
   savedCaseId?: string;
   savedPath?: string;
 }

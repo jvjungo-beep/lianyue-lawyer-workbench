@@ -14,6 +14,7 @@ import {
 import { getCaseRow } from '../db.js';
 import { registerCaseFile } from '../wordEditor.js';
 import { sendText } from './ilinkClient.js';
+import { runDocumentIntake } from './documentIntake.js';
 import { buildFileSummary } from './fileSummary.js';
 import {
   readState,
@@ -145,7 +146,20 @@ export async function sendFileSummaryToWechat(
   if (!to) return { ok: false, message: '还没有收到过微信消息，无法回发摘要' };
 
   const summary = await buildFileSummary(absPath, file.fileName);
-  if (!summary) return { ok: false, message: '未能从该文件中提取正文' };
+  if (!summary) {
+    // 本地文字层为空（扫描件）：转后台远程 MinerU 兜底 + 文书识别，完成后单独发文本，不阻塞请求。
+    void runDocumentIntake({
+      filePath: absPath,
+      fileName: file.fileName,
+      sourceUrl: file.sourceUrl,
+      from: to,
+      creds: state.credentials,
+      send: sendText
+    }).catch(() => {
+      // runDocumentIntake 内部已兜底并发说明回执
+    });
+    return { ok: true, message: '该文件没有本地文字层，已提交远程 OCR 与文书识别，结果稍后发到微信' };
+  }
 
   const next = readState();
   next.downloadedFiles = next.downloadedFiles.map((item) =>

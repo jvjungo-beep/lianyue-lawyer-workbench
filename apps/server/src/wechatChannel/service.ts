@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  DocumentAnalysis,
   WechatChannelConfig,
   WechatChannelStateKind,
   WechatChannelStatus,
@@ -29,6 +30,7 @@ import {
   type WechatCredentials
 } from './store.js';
 import { confirmArchive, discardArchive, handleWechatCommand } from './commandAdapter.js';
+import { runDocumentIntake } from './documentIntake.js';
 import { reconcileWechatFiles } from './fileDelivery.js';
 import {
   isWechatHelpRequest,
@@ -228,7 +230,14 @@ function completeProcessedBatch(journalId: string): void {
 /** 下载确认后登记到私有状态，前端只拿到不含绝对路径的投影。 */
 function appendDownloadedFile(
   state: WechatChannelState,
-  file: { fileName: string; filePath: string; size: number; url: string; summary?: string },
+  file: {
+    fileName: string;
+    filePath: string;
+    size: number;
+    url: string;
+    summary?: string;
+    documentAnalysis?: DocumentAnalysis;
+  },
   from: string
 ): void {
   state.downloadedFiles = [
@@ -241,7 +250,8 @@ function appendDownloadedFile(
       downloadedAt: new Date().toISOString(),
       sourceUrl: file.url,
       fromUserId: from,
-      summary: file.summary || undefined
+      summary: file.summary || undefined,
+      documentAnalysis: file.documentAnalysis
     }
   ].slice(-20);
 }
@@ -472,6 +482,20 @@ export async function handleWechatIncomingMessage(
           appendDownloadedFile(next, result.downloadedFile, from);
         }
         writeState(next);
+      }
+      if (result.deferredIntake) {
+        // 后台识别（扫描件可能走远程 MinerU，最长数分钟），不阻塞微信长轮询；完成后单独发文本回执。
+        const deferred = result.deferredIntake;
+        void runDocumentIntake({
+          filePath: deferred.filePath,
+          fileName: deferred.fileName,
+          sourceUrl: deferred.url,
+          from,
+          creds,
+          send
+        }).catch((err) => {
+          lastError = `后台文书识别失败：${err instanceof Error ? err.message : String(err)}`;
+        });
       }
     } catch (err) {
       resultText = `指令处理失败：${err instanceof Error ? err.message : String(err)}`;
