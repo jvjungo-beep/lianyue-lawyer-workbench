@@ -57,7 +57,7 @@ test('native PDF parser retains physical page numbers', async () => {
     assert.ok(parsed.pages[0].text.includes('FIRST_PAGE_UNIQUE'));
     assert.ok(parsed.pages[1].text.includes('SECOND_PAGE_UNIQUE'));
   } finally {
-    fs.rmSync(path.join(WORKSPACE_ROOT, '.test-tmp'), { recursive: true, force: true });
+    fs.rmSync(testDir, { recursive: true, force: true });
   }
 });
 
