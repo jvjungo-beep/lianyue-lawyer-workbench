@@ -363,8 +363,8 @@ test('registerExistingCaseFolder 无侵入登记原目录且幂等不重复写�
   assert.equal(first.existed, false);
   assert.equal(first.profile.businessCategory, 'criminal');
 
-  const afterEntries = fs.readdirSync(rawCaseDir);
-  assert.deepEqual(afterEntries, beforeEntries);
+  const afterEntries = fs.readdirSync(rawCaseDir).sort();
+  assert.deepEqual(afterEntries, [...beforeEntries, '_案件元数据.json'].sort());
   assert.equal(fs.existsSync(path.join(rawCaseDir, '01_基础信息与代理手续')), false);
   assert.equal(fs.readFileSync(originalFile, 'utf-8'), '原始辩护词正文');
 

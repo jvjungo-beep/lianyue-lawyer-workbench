@@ -118,7 +118,7 @@ function collectDiskCandidates(rootPath: string): Array<{ name: string; absPath:
       const absPath = path.join(directory, entry.name);
       if (entry.isDirectory()) {
         walk(absPath, depth + 1);
-      } else if (entry.isFile() && !['case_profile.json', '_案件摘要.md'].includes(entry.name) && SUPPORTED_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+      } else if (entry.isFile() && !['case_profile.json', '_案件摘要.md', '_案件元数据.json'].includes(entry.name) && SUPPORTED_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
         try {
           const stat = fs.statSync(absPath);
           if (stat.size > 0 && stat.size <= MAX_FILE_BYTES) {

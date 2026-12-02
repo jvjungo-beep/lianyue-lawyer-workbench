@@ -10,6 +10,7 @@ import {
 import { api } from '../api';
 import { LawyerRosterPanel } from './LawyerRosterPanel';
 import { CaseDismissalPanel } from './CaseDismissalPanel';
+import { CrossMachineSyncCard } from './CrossMachineSyncCard';
 import { WechatAssistantCard } from './WechatAssistantCard';
 import { WorkAuthorSettings } from './WorkAuthorSettings';
 import { TeamTodoSettings } from './TeamTodoSettings';
@@ -382,6 +383,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
             {section === 'runtime' && (
               <>
                 <WechatAssistantCard onNotify={onNotify} />
+                <CrossMachineSyncCard onNotify={onNotify} />
                 <section className="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-2 text-[11px] text-slate-600">
                   <h4 className="font-semibold text-slate-900 text-xs">本机存储与办公组件</h4>
                   <div>案卷存储：<span className="font-mono text-slate-800">{settings?.caseStorageRoot}</span></div>

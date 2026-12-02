@@ -119,17 +119,27 @@ test('已结案目录为存量案件提供默认状态，人工改回在办优�
 test('旧归档误标只读恢复为结案待归档，坏文件回退 SQLite 且不自动改写', () => {
   const created = createNewCase({ caseName: '旧按钮误标恢复案' });
   const caseId = created.profile.caseId;
-  const profilePath = path.join(created.rootPath, '01_基础信息与代理手续', 'case_profile.json');
-  const disk = JSON.parse(fs.readFileSync(profilePath, 'utf-8')) as Record<string, unknown>;
-  disk.workStatus = 'archived';
-  fs.writeFileSync(profilePath, JSON.stringify(disk, null, 2), 'utf-8');
-  const legacyRaw = fs.readFileSync(profilePath, 'utf-8');
+  const portablePath = path.join(created.rootPath, '_案件元数据.json');
+  const legacyPath = path.join(created.rootPath, '01_基础信息与代理手续', 'case_profile.json');
+  const portable = JSON.parse(fs.readFileSync(portablePath, 'utf-8')) as Record<string, unknown>;
+  portable.workStatus = 'archived';
+  fs.writeFileSync(portablePath, JSON.stringify(portable, null, 2), 'utf-8');
+  const portableRaw = fs.readFileSync(portablePath, 'utf-8');
 
   assert.equal(getCaseRow(caseId)?.profile.workStatus, 'pending_archive');
   assert.equal(listCases().find((item) => item.id === caseId)?.workStatus, 'pending_archive');
-  assert.equal(fs.readFileSync(profilePath, 'utf-8'), legacyRaw, '读取兼容不得自动改写文件');
+  assert.equal(fs.readFileSync(portablePath, 'utf-8'), portableRaw, '读取兼容不得自动改写文件');
 
-  fs.writeFileSync(profilePath, '{broken-json', 'utf-8');
+  // 旧版 case_profile.json 只在可移植元数据缺失时作为兜底。
+  fs.rmSync(portablePath);
+  const legacy = JSON.parse(fs.readFileSync(legacyPath, 'utf-8')) as Record<string, unknown>;
+  legacy.workStatus = 'archived';
+  fs.writeFileSync(legacyPath, JSON.stringify(legacy, null, 2), 'utf-8');
+  const legacyRaw = fs.readFileSync(legacyPath, 'utf-8');
+  assert.equal(getCaseRow(caseId)?.profile.workStatus, 'pending_archive');
+  assert.equal(fs.readFileSync(legacyPath, 'utf-8'), legacyRaw, '读取兼容不得自动改写旧文件');
+
+  fs.writeFileSync(legacyPath, '{broken-json', 'utf-8');
   assert.equal(getCaseRow(caseId)?.profile.workStatus, 'active', '坏文件应回退 SQLite 原状态');
   assert.equal(listCases().find((item) => item.id === caseId)?.workStatus, 'active');
 });
@@ -142,18 +152,39 @@ test('空白建案位于已结案目录时同样默认结案待归档', () => {
   assert.equal(getCaseRow(created.profile.caseId)?.profile.workStatus, 'pending_archive');
 });
 
-test('reconcileCaseFolders 清理已删除或移走的本地目录并保护未挂载外置盘', async () => {
+test('reconcileCaseFolders 保留已绑定但路径暂不可用的案卷，清理未绑定失效登记并保护未挂载外置盘', async () => {
   const deletedFolder = path.join(root, 'external-to-delete');
   fs.mkdirSync(deletedFolder, { recursive: true });
   const registeredDeleted = registerExistingCaseFolder({
     rootPath: deletedFolder,
-    caseName: '将被删除的错误案件',
+    caseName: '将被保留的可移植案件',
     businessCategory: 'civil'
   });
   fs.rmSync(deletedFolder, { recursive: true, force: true });
 
-  const unmountedFake = path.join('/Volumes', '__TEST_UNMOUNTED_DISK_9999__', '外置盘未挂载案件');
   const { saveCaseRow } = await import('../db.js');
+  const unboundId = 'case_1a2b3c4d';
+  saveCaseRow(
+    {
+      caseId: unboundId,
+      caseName: '未绑定且目录已失效的案件',
+      caseNumber: '',
+      court: '',
+      causeOfAction: '',
+      stage: '一审',
+      ourPosition: 'plaintiff',
+      ourParties: [],
+      opponentParties: [],
+      thirdParties: [],
+      templateKey: 'civil_first',
+      autoArchiveThreshold: 0.85,
+      updatedAt: new Date().toISOString()
+    },
+    path.join(root, 'external-to-delete-unbound'),
+    true
+  );
+
+  const unmountedFake = path.join('/Volumes', '__TEST_UNMOUNTED_DISK_9999__', '外置盘未挂载案件');
   saveCaseRow(
     {
       caseId: 'case_unmounted_1',
@@ -175,9 +206,11 @@ test('reconcileCaseFolders 清理已删除或移走的本地目录并保护未�
   );
 
   const reconciled = await reconcileCaseFolders();
-  assert.ok(reconciled.removed.some((r) => r.id === registeredDeleted.profile.caseId));
+  assert.ok(reconciled.preservedWithoutPath.some((r) => r.id === registeredDeleted.profile.caseId));
+  assert.ok(reconciled.removed.some((r) => r.id === unboundId));
   assert.equal(reconciled.unmountedSkipped, 1);
-  assert.equal(getCaseRow(registeredDeleted.profile.caseId), null);
+  assert.ok(getCaseRow(registeredDeleted.profile.caseId), '已绑定案件不得因路径暂不可用被删除');
+  assert.equal(getCaseRow(unboundId), null);
   assert.ok(getCaseRow('case_unmounted_1'));
 
   await assert.rejects(

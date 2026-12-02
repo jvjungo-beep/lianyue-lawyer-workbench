@@ -1,6 +1,8 @@
 import type { CaseProfile, CaseWorkStatus } from '@litigation/shared';
 import { getCaseRow } from './db.js';
-import { updateCaseProfile, writeCaseProfileFile } from './caseManager.js';
+import { ensureCaseIdentityBinding } from './caseIdentity.js';
+import { mergePortableProfile, portableIdFromProfile, readPortableCaseMetadata } from './casePortableMetadata.js';
+import { persistCaseProfile, updateCaseProfile } from './caseManager.js';
 
 // 结案与归档是两个独立动作。真实归档尚未上线，结案仅写案件文件夹中的
 // case_profile.json；严禁移动目录、整理 PDF 或把结案当作已归档。
@@ -13,14 +15,19 @@ export function updateCaseWorkStatus(caseId: string, workStatus: CaseWorkStatus)
   if (workStatus === 'archived') throw new Error('归档功能尚未上线，请先只做结案处理');
   if (!VALID_WORK_STATUSES.includes(workStatus)) throw new Error('不支持的案件状态');
   if (workStatus === 'pending_archive') {
+    const disk = readPortableCaseMetadata(row.rootPath);
+    const portableId = ensureCaseIdentityBinding(caseId, portableIdFromProfile(disk?.profile));
+    const merged = mergePortableProfile(row.profile, disk?.profile);
     const profile: CaseProfile = {
-      ...row.profile,
+      ...merged,
+      caseId,
       workStatus,
       workStatusManuallySet: true,
       workingRootPath: undefined,
       updatedAt: new Date().toISOString()
     };
-    writeCaseProfileFile(row.rootPath, profile);
+    // 只写案卷 JSON，不写 SQLite/摘要/台账（v0.89 语义保持不变）。
+    persistCaseProfile(row.rootPath, { ...profile, caseId: portableId });
     return { profile, rootPath: row.rootPath };
   }
   // workingRootPath 是旧版「归档挪目录」遗留字段，绑定的是被移动后的旧位置，一律清除。

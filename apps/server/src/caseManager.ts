@@ -20,6 +20,21 @@ import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { readConfirmedAttorney } from './caseAttorney.js';
 import { isClosedCaseName, syncCaseProfileToSummary } from './caseSummary.js';
 import {
+  ensureCaseIdentityBinding,
+  findCaseByPortableId,
+  getPortableId
+} from './caseIdentity.js';
+import {
+  isPortableCaseId,
+  legacyProfilePath,
+  mergePortableProfile,
+  portableIdFromProfile,
+  portableMetadataPath,
+  readPortableCaseMetadata,
+  writeLegacyCaseProfileFile,
+  writePortableCaseMetadata
+} from './casePortableMetadata.js';
+import {
   deleteCaseRow,
   deleteDocumentRow,
   getCaseRow,
@@ -29,6 +44,7 @@ import {
   listDocuments,
   saveCaseRow,
   saveDocumentPages,
+  updateCaseRootPath,
   upsertDocument
 } from './db.js';
 
@@ -92,14 +108,31 @@ export function ensureCaseFolders(rootPath: string, templateKey: LitigationTempl
   }
 }
 
+function assertExistingCaseRoot(rootPath: string): void {
+  if (!fs.existsSync(rootPath) || !fs.statSync(rootPath).isDirectory()) {
+    throw new Error(`案卷目录不存在或不可访问，拒绝写入案件资料：${rootPath}`);
+  }
+}
+
+/** 新建案件时同时写旧 01_.../case_profile.json 与可跨机同步的 _案件元数据.json。 */
 export function writeCaseProfileFile(rootPath: string, profile: CaseProfile): void {
-  const profileDir = path.join(rootPath, '01_基础信息与代理手续');
-  fs.mkdirSync(profileDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(profileDir, 'case_profile.json'),
-    JSON.stringify(profile, null, 2),
-    'utf-8'
-  );
+  assertExistingCaseRoot(rootPath);
+  writeLegacyCaseProfileFile(rootPath, profile);
+  writePortableCaseMetadata(rootPath, profile);
+}
+
+/**
+ * 更新案件资料时只写根目录可移植元数据；旧 case_profile.json 仅在原本存在时同步写，
+ * 避免为扫描登记的案卷凭空创建 01_基础信息与代理手续 目录。
+ */
+export function persistCaseProfile(rootPath: string, profile: CaseProfile): void {
+  assertExistingCaseRoot(rootPath);
+  // 先写旧文件：旧文件不可写时（例如被替换成目录）不得先改新元数据，
+  // 否则一次失败操作会在可移植文件里留下“已结案”的假状态。
+  if (fs.existsSync(legacyProfilePath(rootPath))) {
+    writeLegacyCaseProfileFile(rootPath, profile);
+  }
+  writePortableCaseMetadata(rootPath, profile);
 }
 
 export function casePathAliases(inputPath: string): string[] {
@@ -240,6 +273,7 @@ export function createNewCase(input: {
     writeCaseProfileFile(rootPath, profile);
     syncCaseProfileToSummary(rootPath, profile);
     saveCaseRow(profile, rootPath, true);
+    ensureCaseIdentityBinding(caseId, caseId);
     if (operationId) {
       db.prepare(`INSERT INTO case_create_operations(operation_id,request_hash,case_id,root_path,created_at)
         VALUES (?,?,?,?,?)`).run(operationId, requestHash, caseId, rootPath, new Date().toISOString());
@@ -258,15 +292,18 @@ export function createNewCase(input: {
 export function updateCaseProfile(caseId: string, patch: Partial<CaseProfile>): CaseProfile | null {
   const existing = getCaseRow(caseId);
   if (!existing) return null;
+  const disk = readPortableCaseMetadata(existing.rootPath);
+  const portableId = ensureCaseIdentityBinding(caseId, portableIdFromProfile(disk?.profile));
+  // Read-merge-write: keep fields written by the other machine instead of
+  // replacing the whole file with this machine's older SQLite snapshot.
+  const merged = mergePortableProfile(existing.profile, disk?.profile);
   const updated: CaseProfile = {
-    ...existing.profile,
+    ...merged,
     ...patch,
     caseId,
     updatedAt: new Date().toISOString()
   };
-  if (fs.existsSync(path.join(existing.rootPath, '01_基础信息与代理手续'))) {
-    writeCaseProfileFile(existing.rootPath, updated);
-  }
+  persistCaseProfile(existing.rootPath, { ...updated, caseId: portableId });
   syncCaseProfileToSummary(existing.rootPath, updated);
   saveCaseRow(updated, existing.rootPath, false);
   return updated;
@@ -281,26 +318,53 @@ export function registerExistingCaseFolder(input: {
   parentProject?: string;
   notes?: string;
   stage?: string;
+  /** 恢复排除清单时可复用旧 caseId；无磁盘元数据时才生效。 */
+  preferredCaseId?: string;
 }, options: { watch?: boolean } = {}): { existed: boolean; rootPath: string; profile: CaseProfile } {
   const normalizedRoot = path.resolve(input.rootPath);
   const rootStat = fs.statSync(normalizedRoot);
   if (!rootStat.isDirectory()) throw new Error(`目录不存在或不可访问：${input.rootPath}`);
 
-  // Both directions matter: the database may contain the symlink while the new
-  // request uses its real target, or vice versa.
+  const disk = readPortableCaseMetadata(normalizedRoot);
+  const diskPortableId = portableIdFromProfile(disk?.profile);
+
+  // 1) 先按可移植身份找：换挂载路径后仍能认回同一案卷。
+  if (diskPortableId) {
+    const bound = findCaseByPortableId(diskPortableId);
+    if (bound) {
+      let rootPath = bound.rootPath;
+      if (!pathsReferToSamePlace(rootPath, normalizedRoot)) {
+        updateCaseRootPath(bound.caseId, normalizedRoot);
+        rootPath = normalizedRoot;
+        resetCaseWatcher(bound.caseId, normalizedRoot);
+      } else if (options.watch !== false) {
+        watchCaseDirectory(bound.caseId, rootPath);
+      }
+      const profile = mergePortableProfile(bound.profile, disk?.profile);
+      profile.caseId = bound.caseId;
+      if (disk?.profile) saveCaseRow(profile, rootPath, false);
+      return { existed: true, rootPath, profile };
+    }
+  }
+
+  // 2) 再按同机路径/软链别名查重（兼容没有元数据的存量案卷）。
   const existingSummary = listCases().find((c) => pathsReferToSamePlace(c.rootPath, normalizedRoot));
   if (existingSummary) {
     const existingRow = getCaseRow(existingSummary.id);
     if (existingRow) {
-      return {
-        existed: true,
-        rootPath: existingRow.rootPath,
-        profile: existingRow.profile
-      };
+      ensureCaseIdentityBinding(existingSummary.id, diskPortableId);
+      const profile = mergePortableProfile(existingRow.profile, disk?.profile);
+      profile.caseId = existingSummary.id;
+      if (disk?.profile) saveCaseRow(profile, existingRow.rootPath, false);
+      if (options.watch !== false) watchCaseDirectory(existingSummary.id, existingRow.rootPath);
+      return { existed: true, rootPath: existingRow.rootPath, profile };
     }
   }
 
-  const caseId = `case_${crypto.randomUUID().slice(0, 8)}`;
+  // 3) 新登记：优先采用磁盘身份；恢复排除时可复用 preferredCaseId。
+  const preferred = diskPortableId
+    || (isPortableCaseId(input.preferredCaseId) && !getCaseRow(input.preferredCaseId) ? input.preferredCaseId : null);
+  const caseId = preferred || `case_${crypto.randomUUID().slice(0, 8)}`;
   const stageByCategory: Record<CaseBusinessCategory, string> = {
     civil: '诉讼/仲裁',
     criminal: '刑事程序',
@@ -312,7 +376,7 @@ export function registerExistingCaseFolder(input: {
     input.notes?.trim() || ''
   ].filter(Boolean);
 
-  const profile: CaseProfile = {
+  const defaults: CaseProfile = {
     caseId,
     caseName: input.caseName.trim() || path.basename(normalizedRoot),
     caseNumber: (input.caseNumber || '').trim(),
@@ -331,9 +395,20 @@ export function registerExistingCaseFolder(input: {
     notes: noteParts.join(' | '),
     updatedAt: new Date().toISOString()
   };
+  const profile = mergePortableProfile(defaults, disk?.profile);
+  profile.caseId = caseId;
 
-  // Strictly non-invasive: only index in SQLite and watch existing folder; never write folders/files into user disk.
   saveCaseRow(profile, normalizedRoot, true);
+  ensureCaseIdentityBinding(caseId, diskPortableId || caseId);
+  // 新案卷没有元数据时写一份，另一台电脑扫描时才能复用同一身份；
+  // 已有但损坏的文件不在这里覆盖，交给导出/重建报告处理。
+  const metadataExists = fs.existsSync(portableMetadataPath(normalizedRoot));
+  if (!metadataExists || (disk && !diskPortableId)) {
+    try { writePortableCaseMetadata(normalizedRoot, { ...profile, caseId: getPortableId(caseId) || caseId }); }
+    catch (error) {
+      console.warn(`[case] 案卷元数据写入失败（登记已成功）：${normalizedRoot} ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   if (options.watch !== false) watchCaseDirectory(caseId, normalizedRoot);
   return { existed: false, rootPath: normalizedRoot, profile };
 }
@@ -535,6 +610,21 @@ export function watchCaseDirectory(caseId: string, rootPath: string): void {
   });
 
   watchers.set(caseId, watcher);
+}
+
+/** 路径重定位后重建监听：关闭捕获旧路径的 watcher，再按新路径挂载。 */
+function resetCaseWatcher(caseId: string, rootPath: string): void {
+  const active = watchers.get(caseId);
+  if (active) {
+    watchers.delete(caseId);
+    Promise.resolve(active.close()).catch(() => {});
+  }
+  watchCaseDirectory(caseId, rootPath);
+}
+
+export async function refreshCaseWatcher(caseId: string, rootPath: string): Promise<void> {
+  await closeCaseWatcher(caseId);
+  watchCaseDirectory(caseId, rootPath);
 }
 
 export async function closeCaseWatcher(caseId: string): Promise<void> {
@@ -798,10 +888,12 @@ export function createDemoConstructionCase(): { rootPath: string; profile: CaseP
 export async function reconcileCaseFolders(): Promise<{
   checkedCount: number;
   removed: Array<{ id: string; name: string; rootPath: string }>;
+  preservedWithoutPath: Array<{ id: string; name: string; rootPath: string; portableId: string }>;
   unmountedSkipped: number;
 }> {
   const all = listCases();
   const removable: Array<{ id: string; name: string; rootPath: string }> = [];
+  const preservedWithoutPath: Array<{ id: string; name: string; rootPath: string; portableId: string }> = [];
   let unmountedSkipped = 0;
 
   // Preflight the complete set before the first delete. A permission, network or
@@ -842,6 +934,13 @@ export async function reconcileCaseFolders(): Promise<{
     // also missing, an entire network/synchronization root is unavailable.
     try {
       if (!fs.statSync(path.dirname(resolved)).isDirectory()) throw new Error('parent not directory');
+      // 已绑定可移植身份的案卷：路径暂时不可用可能只是另一台电脑的挂载点
+      // 不同或坚果云尚未同步。保留登记，等“从案卷重建索引”重定位，绝不自动删除。
+      const portableId = getPortableId(item.id);
+      if (portableId) {
+        preservedWithoutPath.push({ id: item.id, name: item.name, rootPath: item.rootPath, portableId });
+        continue;
+      }
       removable.push({ id: item.id, name: item.name, rootPath: item.rootPath });
     } catch (error) {
       throw Object.assign(new Error(`核对同步已中止：案件父目录或整体同步根不可用（${item.rootPath}）`), { statusCode: 503, cause: error });
@@ -855,5 +954,5 @@ export async function reconcileCaseFolders(): Promise<{
       console.warn(`[watch] 已删除登记 ${item.id} 的监听关闭失败，不掩盖核对结果：${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  return { checkedCount: all.length, removed: removable, unmountedSkipped };
+  return { checkedCount: all.length, removed: removable, preservedWithoutPath, unmountedSkipped };
 }

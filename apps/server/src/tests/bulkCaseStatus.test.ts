@@ -49,6 +49,7 @@ function snapshotExceptGenerated(rootPath: string): Record<string, string> {
       const absolute = path.join(directory, entry.name);
       const relative = path.relative(rootPath, absolute);
       if (relative === path.join('01_基础信息与代理手续', 'case_profile.json')) continue;
+      if (relative === '_案件元数据.json') continue;
       if (entry.isDirectory()) {
         snapshot[relative] = '<directory>';
         walk(absolute);

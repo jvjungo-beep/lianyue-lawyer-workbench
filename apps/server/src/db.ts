@@ -15,7 +15,7 @@ import type {
 import { INBOX_FOLDER_PATH } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { attorneyFromProfileJson, readConfirmedAttorney } from './caseAttorney.js';
-import { normalizeWorkStatus, resolveStoredWorkStatus } from './caseSummary.js';
+import { normalizeWorkStatus, resolveStoredCaseProfile } from './caseSummary.js';
 
 let dbInstance: DatabaseSync | null = null;
 
@@ -47,6 +47,15 @@ export function getDb(): DatabaseSync {
       case_id TEXT PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
       external_id TEXT NOT NULL UNIQUE
     );
+
+    CREATE TABLE IF NOT EXISTS case_identity_bindings (
+      local_case_id TEXT PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
+      portable_id TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_case_identity_portable ON case_identity_bindings(portable_id);
 
     CREATE TABLE IF NOT EXISTS documents (
       id TEXT PRIMARY KEY,
@@ -297,21 +306,56 @@ function parseBusinessCategory(raw: unknown, profileJson?: unknown): CaseBusines
   return undefined;
 }
 
-function parseWorkStatus(profileJson: unknown, rootPath: string): ReturnType<typeof normalizeWorkStatus> {
-  if (typeof profileJson === 'string' && profileJson) {
-    try {
-      return resolveStoredWorkStatus(JSON.parse(profileJson) as CaseProfile, rootPath);
-    } catch {
-      return resolveStoredWorkStatus({ stage: '' }, rootPath);
-    }
-  }
-  return resolveStoredWorkStatus({ stage: '' }, rootPath);
+function normalizeProfileObject(caseId: string, parsed: Partial<CaseProfile> | null | undefined): CaseProfile {
+  const value = parsed && typeof parsed === 'object' ? parsed : {};
+  return {
+    caseId,
+    caseName: typeof value.caseName === 'string' ? value.caseName : '',
+    caseNumber: typeof value.caseNumber === 'string' ? value.caseNumber : '',
+    court: typeof value.court === 'string' ? value.court : '',
+    causeOfAction: typeof value.causeOfAction === 'string' ? value.causeOfAction : '',
+    stage: typeof value.stage === 'string' && value.stage ? value.stage : '一审',
+    ourPosition: PARTY_POSITIONS.includes(value.ourPosition as PartyPosition)
+      ? value.ourPosition as PartyPosition
+      : 'plaintiff',
+    businessCategory: value.businessCategory,
+    attorney: typeof value.attorney === 'string' ? value.attorney : undefined,
+    excluded: typeof value.excluded === 'boolean' ? value.excluded : undefined,
+    excludedAt: typeof value.excludedAt === 'string' ? value.excludedAt : undefined,
+    workStatus: value.workStatus,
+    workStatusManuallySet: typeof value.workStatusManuallySet === 'boolean' ? value.workStatusManuallySet : undefined,
+    closedDate: typeof value.closedDate === 'string' ? value.closedDate : undefined,
+    workingRootPath: typeof value.workingRootPath === 'string' ? value.workingRootPath : undefined,
+    ourParties: Array.isArray(value.ourParties) ? value.ourParties : [],
+    opponentParties: Array.isArray(value.opponentParties) ? value.opponentParties : [],
+    thirdParties: Array.isArray(value.thirdParties) ? value.thirdParties : [],
+    templateKey: (value.templateKey || 'civil_first') as LitigationTemplateKey,
+    autoArchiveThreshold: typeof value.autoArchiveThreshold === 'number' ? value.autoArchiveThreshold : 0.85,
+    notes: typeof value.notes === 'string' ? value.notes : '',
+    updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : ''
+  };
 }
 
-function parseExcluded(profileJson: unknown): boolean {
-  if (typeof profileJson !== 'string' || !profileJson) return false;
-  try { return Boolean((JSON.parse(profileJson) as CaseProfile).excluded); } catch { return false; }
+function profileFromRow(r: Record<string, unknown>): CaseProfile {
+  let parsed: Partial<CaseProfile> | null = null;
+  if (typeof r.profile_json === 'string' && r.profile_json) {
+    try { parsed = JSON.parse(r.profile_json) as Partial<CaseProfile>; } catch { parsed = null; }
+  }
+  const profile = normalizeProfileObject(String(r.id), parsed);
+  // Columns are the last-resort mirror for rows written before profile_json
+  // contained a field; disk metadata still takes precedence in the resolver.
+  if (!profile.caseName && typeof r.name === 'string') profile.caseName = r.name;
+  if (!profile.caseNumber && typeof r.case_number === 'string') profile.caseNumber = r.case_number;
+  if (!profile.court && typeof r.court === 'string') profile.court = r.court;
+  if (!profile.causeOfAction && typeof r.cause_of_action === 'string') profile.causeOfAction = r.cause_of_action;
+  if (!profile.stage && typeof r.stage === 'string') profile.stage = r.stage;
+  if (!profile.ourPosition && typeof r.our_position === 'string') profile.ourPosition = r.our_position as PartyPosition;
+  if (!profile.businessCategory) profile.businessCategory = parseBusinessCategory(r.business_category, r.profile_json);
+  if (!profile.templateKey && typeof r.template_key === 'string') profile.templateKey = r.template_key as LitigationTemplateKey;
+  return profile;
 }
+
+const PARTY_POSITIONS: readonly PartyPosition[] = ['plaintiff', 'defendant', 'third_party', 'appellant', 'appellee'];
 
 export function listCases(): CaseSummary[] {
   const db = getDb();
@@ -325,24 +369,28 @@ export function listCases(): CaseSummary[] {
     )
     .all(INBOX_FOLDER_PATH) as Array<Record<string, unknown>>;
 
-  return rows.map((r) => ({
-    id: String(r.id),
-    name: String(r.name),
-    caseNumber: String(r.case_number || ''),
-    court: String(r.court || ''),
-    stage: String(r.stage || '一审'),
-    ourPosition: String(r.our_position || 'plaintiff') as PartyPosition,
-    businessCategory: parseBusinessCategory(r.business_category, r.profile_json),
-    attorney: attorneyFromProfileJson(r.profile_json, String(r.root_path)),
-    workStatus: parseWorkStatus(r.profile_json, String(r.root_path)),
-    excluded: parseExcluded(r.profile_json),
-    templateKey: String(r.template_key || 'civil_first') as LitigationTemplateKey,
-    rootPath: String(r.root_path),
-    fileCount: Number(r.file_count || 0),
-    inboxCount: Number(r.inbox_count || 0),
-    createdAt: String(r.created_at),
-    updatedAt: String(r.updated_at)
-  }));
+  return rows.map((r) => {
+    const base = profileFromRow(r);
+    const profile = resolveStoredCaseProfile(base, String(r.root_path));
+    return {
+      id: base.caseId,
+      name: profile.caseName || String(r.name || ''),
+      caseNumber: profile.caseNumber || '',
+      court: profile.court || '',
+      stage: profile.stage || '一审',
+      ourPosition: profile.ourPosition,
+      businessCategory: profile.businessCategory || parseBusinessCategory(r.business_category, r.profile_json),
+      attorney: profile.attorney?.trim() || attorneyFromProfileJson(r.profile_json, String(r.root_path)),
+      workStatus: profile.workStatus || normalizeWorkStatus(profile),
+      excluded: Boolean(profile.excluded),
+      templateKey: profile.templateKey,
+      rootPath: String(r.root_path),
+      fileCount: Number(r.file_count || 0),
+      inboxCount: Number(r.inbox_count || 0),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at)
+    };
+  });
 }
 
 export function getCaseRow(caseId: string): { rootPath: string; profile: CaseProfile } | null {
@@ -351,8 +399,8 @@ export function getCaseRow(caseId: string): { rootPath: string; profile: CasePro
     | { root_path: string; profile_json: string }
     | undefined;
   if (!row) return null;
-  const profile = JSON.parse(row.profile_json) as CaseProfile;
-  profile.workStatus = resolveStoredWorkStatus(profile, row.root_path);
+  const base = profileFromRow({ id: caseId, root_path: row.root_path, profile_json: row.profile_json });
+  const profile = resolveStoredCaseProfile(base, row.root_path);
   if (!profile.attorney?.trim()) profile.attorney = readConfirmedAttorney(row.root_path);
   return {
     rootPath: row.root_path,

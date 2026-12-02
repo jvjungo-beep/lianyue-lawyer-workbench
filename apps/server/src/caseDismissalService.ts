@@ -109,7 +109,8 @@ export function restoreDismissal(dismissalId: string): RestoreDismissalResult {
     caseNumber: snapshot?.caseNumber || '',
     court: snapshot?.court || '',
     notes: snapshot?.notes,
-    stage: snapshot?.stage
+    stage: snapshot?.stage,
+    preferredCaseId: snapshot?.caseId
   });
   deleteCaseDismissal(dismissalId);
   syncLedgerFiles();

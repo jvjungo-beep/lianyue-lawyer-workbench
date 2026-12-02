@@ -55,6 +55,39 @@ export interface CaseProfile {
   updatedAt: string;
 }
 
+export interface CaseMetadataIssue {
+  caseId?: string;
+  rootPath?: string;
+  message: string;
+}
+
+export interface PortableMetadataExportResult {
+  ok: true;
+  dryRun: boolean;
+  checked: number;
+  written: number;
+  skippedNewer: number;
+  skippedMissing: number;
+  conflicts: CaseMetadataIssue[];
+  errors: CaseMetadataIssue[];
+  samples: string[];
+}
+
+export interface PortableMetadataRebuildResult {
+  ok: true;
+  dryRun: boolean;
+  casesChecked: number;
+  metadataFiles: number;
+  bound: number;
+  created: number;
+  pathUpdated: number;
+  skipped: number;
+  conflicts: CaseMetadataIssue[];
+  errors: CaseMetadataIssue[];
+  samples: string[];
+  roots: string[];
+}
+
 export interface CaseSummary {
   id: string;
   name: string;

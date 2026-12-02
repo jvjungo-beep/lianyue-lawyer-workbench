@@ -1,6 +1,8 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { CaseProfile, CaseWorkStatus } from '@litigation/shared';
+import { hasNotACaseMarker, mergePortableProfile, readPortableCaseMetadata } from './casePortableMetadata.js';
 
 export const WORK_STATUS_LABELS: Record<CaseWorkStatus, string> = {
   preparing: '准备立案',
@@ -38,32 +40,41 @@ export function resolveWorkStatusForPath(
   return current;
 }
 
-/** 文件夹中的结案标记优先于 SQLite 镜像；文件缺失或损坏时安全回退。 */
+/**
+ * 案卷内可移植元数据/旧 case_profile.json 优先于 SQLite 镜像。
+ * 同时合并状态、分类、承办人、排除等字段，作为跨机同步的唯一事实入口。
+ */
+export function resolveStoredCaseProfile(profile: CaseProfile, rootPath: string): CaseProfile {
+  const disk = readPortableCaseMetadata(rootPath);
+  const merged = mergePortableProfile(profile, disk?.profile);
+  // 旧案卷可能只有 _并非案件项目.md，没有元数据 JSON。
+  if (!disk && hasNotACaseMarker(rootPath)) merged.excluded = true;
+  const resolved = resolveWorkStatusForPath(merged, rootPath);
+  // 真实归档从未上线，现存 archived 只能是旧按钮留下的误标，只读恢复为待归档。
+  merged.workStatus = resolved === 'archived' ? 'pending_archive' : resolved;
+  return merged;
+}
+
+/** 兼容旧调用：只返回状态，但读取的仍是同一份可移植元数据。 */
 export function resolveStoredWorkStatus(
   profile: Pick<CaseProfile, 'workStatus' | 'stage' | 'workStatusManuallySet'>,
   rootPath: string
 ): CaseWorkStatus {
-  let merged = profile;
-  try {
-    const profilePath = path.join(rootPath, '01_基础信息与代理手续', 'case_profile.json');
-    const disk = JSON.parse(fs.readFileSync(profilePath, 'utf-8')) as Partial<CaseProfile>;
-    if (disk && typeof disk === 'object') {
-      const diskStatus = ['preparing', 'active', 'pending_archive', 'archived'].includes(disk.workStatus || '')
-        ? disk.workStatus
-        : undefined;
-      merged = {
-        ...profile,
-        ...(diskStatus ? { workStatus: diskStatus } : {}),
-        ...(typeof disk.workStatusManuallySet === 'boolean'
-          ? { workStatusManuallySet: disk.workStatusManuallySet }
-          : {})
-      };
-    }
-  } catch {
-    // 旧案卷可能没有状态文件；坏 JSON 也不得让整个案件清单失败。
+  let merged = { ...profile };
+  const disk = readPortableCaseMetadata(rootPath);
+  if (disk?.profile) {
+    const diskStatus = ['preparing', 'active', 'pending_archive', 'archived'].includes(disk.profile.workStatus || '')
+      ? disk.profile.workStatus
+      : undefined;
+    merged = {
+      ...merged,
+      ...(diskStatus ? { workStatus: diskStatus } : {}),
+      ...(typeof disk.profile.workStatusManuallySet === 'boolean'
+        ? { workStatusManuallySet: disk.profile.workStatusManuallySet }
+        : {})
+    };
   }
   const resolved = resolveWorkStatusForPath(merged, rootPath);
-  // 真实归档从未上线，现存 archived 只能是旧按钮留下的误标，只读恢复为待归档。
   return resolved === 'archived' ? 'pending_archive' : resolved;
 }
 
@@ -96,9 +107,13 @@ export function writeCaseSummaryFields(rootPath: string, fields: Record<string, 
     if (!written.has(key)) lines.push(`${key}: ${value}`);
   }
   const output = `---\n${lines.join('\n')}\n---\n${remainingBody}`;
-  const temporaryPath = path.join(rootPath, '.case-summary-tmp');
-  fs.writeFileSync(temporaryPath, output, 'utf-8');
-  fs.renameSync(temporaryPath, summaryPath);
+  const temporaryPath = path.join(rootPath, `.case-summary-${process.pid}-${crypto.randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(temporaryPath, output, 'utf-8');
+    fs.renameSync(temporaryPath, summaryPath);
+  } finally {
+    fs.rmSync(temporaryPath, { force: true });
+  }
 }
 
 export function syncCaseProfileToSummary(rootPath: string, profile: CaseProfile): void {

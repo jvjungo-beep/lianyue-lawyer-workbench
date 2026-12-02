@@ -857,7 +857,9 @@ export const App: React.FC = () => {
               setCurrentCaseId(null);
               setCurrentProfile(null);
             }
-            if (res.removed.length > 0) {
+            if (res.preservedWithoutPath?.length) {
+              notify(`已核对 ${res.checkedCount} 个目录；${res.preservedWithoutPath.length} 个案件路径暂不可用，已保留登记，请用设置 → 跨机同步 → 重建索引重定位`);
+            } else if (res.removed.length > 0) {
               notify(`已清理 ${res.removed.length} 个本地目录已删除或移走的案件记录`);
             } else {
               notify(`已核对 ${res.checkedCount} 个本地目录，全部有效`);

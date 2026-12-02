@@ -51,6 +51,8 @@ import type {
   LocalScanSummary,
   PartyInfo,
   PartyPosition,
+  PortableMetadataExportResult,
+  PortableMetadataRebuildResult,
   RetainerGenerateRequest,
   RetainerGenerateResult,
   RuntimeSettingsPublic,
@@ -220,9 +222,22 @@ export const api = {
     req<{
       checkedCount: number;
       removed: Array<{ id: string; name: string; rootPath: string }>;
+      preservedWithoutPath: Array<{ id: string; name: string; rootPath: string; portableId: string }>;
       unmountedSkipped: number;
       cases: CaseSummary[];
     }>('/api/cases/reconcile', { method: 'POST' }),
+  exportCaseMetadata: (payload: { dryRun?: boolean; caseIds?: string[] } = {}) =>
+    req<PortableMetadataExportResult>('/api/cases/metadata/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+  rebuildCaseMetadata: (payload: { dryRun?: boolean; roots?: string[] } = {}) =>
+    req<PortableMetadataRebuildResult>('/api/cases/metadata/rebuild', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
   createCase: (payload: {
     operationId: string;
     caseName: string;

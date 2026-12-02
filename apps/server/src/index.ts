@@ -95,6 +95,7 @@ import { addCaseLog, assignDailyCaseLog, CaseLogError, listCaseLogs, listPending
 import { exportCaseWorkLogs } from './caseLogExporter.js';
 import { bulkUpdateCaseWorkStatus, updateCaseWorkStatus } from './caseStatus.js';
 import { setCaseExcluded } from './caseExclusion.js';
+import { exportPortableMetadata, rebuildPortableMetadata } from './portableIndexService.js';
 import {
   auditSuspectCases,
   bulkDismissCases,
@@ -357,6 +358,29 @@ export async function createApp() {
     const result = await reconcileCaseFolders();
     if (result.removed.length > 0) syncLedgerFiles();
     return { ...result, cases: listCases() };
+  });
+
+  // 跨机同步：元数据随案卷文件夹走，索引/数据库仍在本机重建。
+  app.post('/api/cases/metadata/export', async (req) => {
+    const body = (req.body || {}) as { dryRun?: boolean; caseIds?: unknown };
+    const caseIds = Array.isArray(body.caseIds)
+      ? body.caseIds.map((value) => String(value)).filter(Boolean)
+      : undefined;
+    return exportPortableMetadata({ dryRun: body.dryRun === true, caseIds });
+  });
+
+  app.post('/api/cases/metadata/rebuild', async (req) => {
+    const body = (req.body || {}) as { dryRun?: boolean; roots?: unknown };
+    const explicitRoots = Array.isArray(body.roots)
+      ? body.roots.map((value) => String(value)).filter(Boolean)
+      : [];
+    const configuredRoots = getIncrementalScanStatus().config.roots;
+    const result = rebuildPortableMetadata({
+      dryRun: body.dryRun === true,
+      roots: explicitRoots.length ? explicitRoots : configuredRoots
+    });
+    if (!result.dryRun && (result.created > 0 || result.pathUpdated > 0)) syncLedgerFiles();
+    return result;
   });
 
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req, reply) => {
