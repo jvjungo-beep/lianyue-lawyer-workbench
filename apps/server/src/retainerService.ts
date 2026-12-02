@@ -96,8 +96,8 @@ function requiredText(value: unknown, label: string): string {
 function assertRiskFeeDescMatches(feeDesc: string, fee: ResolvedRetainerFee): void {
   if (!feeDesc || feeDesc === fee.feeDesc) return;
   // 兼容旧描述“前期3万元加回款5%”，但金额与比例必须和结构化字段完全一致。
-  const normalized = feeDesc.replace(/\s+/g, '').replaceAll('％', '%');
-  const match = normalized.match(/^前期(.+?)(?:(?:，|,|、|；|;|\+|＋)(?:按)?|加)(?:执行)?回款(\d+(?:\.\d{1,2})?)%$/);
+  const normalized = feeDesc.replaceAll('％', '%');
+  const match = normalized.match(/^前期\s*(.+?)\s*(?:[，,、；;+＋]\s*(?:按\s*)?|加\s*)(?:执行)?回款\s*(\d+(?:\.\d{1,2})?)\s*%$/);
   if (!match) throw new RetainerInputError('费用描述与结构化半风险收费不一致，请核对前期金额与执行回款比例');
   const described = resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee: match[1], riskRate: match[2] });
   if (described.upfrontFeeCents !== fee.upfrontFeeCents || described.riskPercent !== fee.riskPercent) {

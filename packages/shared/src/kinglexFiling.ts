@@ -166,7 +166,10 @@ export function parseMoneyToCents(value: string): number | null {
 }
 
 export function formatMoneyCents(cents: number | null): string {
-  return cents === null ? '' : (cents / 100).toFixed(2).replace(/\.00$/, '');
+  if (cents === null) return '';
+  const remainder = Math.abs(cents % 100);
+  const yuan = `${cents < 0 ? '-' : ''}${Math.floor(Math.abs(cents) / 100)}`;
+  return remainder ? `${yuan}.${String(remainder).padStart(2, '0')}` : yuan;
 }
 
 export function localDateString(date = new Date()): string {

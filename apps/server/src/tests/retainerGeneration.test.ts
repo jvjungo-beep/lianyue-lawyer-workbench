@@ -77,6 +77,7 @@ function filingInput() {
 
 test('共享费用校验：律师费必须大于零、标的额可为零、风险比例严格十进制', () => {
   assert.equal(resolveFilingFee({ feeMode: 'fixed', feeAmount: '0.01', upfrontFee: '', riskRate: '' }).feeAmountCents, 1);
+  assert.equal(resolveFilingFee({ feeMode: 'fixed', feeAmount: '90071992547409.87', upfrontFee: '', riskRate: '' }).feeDesc, '90071992547409.87元');
   assert.throws(() => resolveFilingFee({ feeMode: 'fixed', feeAmount: '0', upfrontFee: '', riskRate: '' }), /必须大于 0/);
   assert.throws(() => resolveFilingFee({ feeMode: 'risk', feeAmount: '', upfrontFee: '0', riskRate: '5' }), /必须大于 0/);
   for (const riskRate of ['1e1', '0x10', '5%风险', '1.234', 'NaN', 'Infinity', '5  %']) {

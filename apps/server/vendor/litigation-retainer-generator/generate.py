@@ -241,31 +241,42 @@ def _parse_chinese_integer(text: str) -> int:
     return total + section + number
 
 
+def _normalize_chinese_money(text: str) -> str:
+    digits = "零一二三四五六七八九"
+    units = dict(zip("拾佰仟萬億", "十百千万亿"))
+    return "".join(digits[_CN_DIGITS[char]] if char in _CN_DIGITS else units.get(char, char) for char in text)
+
+
 def parse_money(text: str) -> Decimal:
     if text is None or not str(text).strip():
         raise ValidationError("律师费金额不能为空")
-    raw = str(text).strip()
-    normalized = re.sub(r"[人民币￥¥\s,，]", "", raw)
-    # 必须完整匹配，不能用 re.search 把 1e5、0x10 或混合文本截成另一个金额。
-    match = re.fullmatch(r"(\d+(?:\.\d+)?)([万萬亿億]?)(?:元)?", normalized)
+    normalized = re.sub(r"^(?:人民币\s*)?[￥¥]?\s*", "", str(text).strip()).replace("，", ",")
+    match = re.fullmatch(r"([0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(\.[0-9]{1,2})?\s*([万萬亿億]?)\s*(?:元)?", normalized)
+    maximum = Decimal("90071992547409.91")
     if match:
-        try:
-            value = Decimal(match.group(1))
-        except InvalidOperation as exc:
-            raise ValidationError(f"无法识别金额：{text}") from exc
-        if match.group(2) in {"万", "萬"}:
-            value *= Decimal("10000")
-        elif match.group(2) in {"亿", "億"}:
-            value *= Decimal("100000000")
+        integer, fraction, unit = match.groups()
+        digits = integer.replace(",", "").lstrip("0") or "0"
+        if len(digits) > 14:
+            raise ValidationError("律师费金额超出可处理范围")
+        value = Decimal(digits + (fraction or ""))
+        if unit in {"万", "萬"}:
+            value *= 10000
+        elif unit in {"亿", "億"}:
+            value *= 100000000
     else:
-        chinese = normalized[:-1] if normalized.endswith("元") else normalized
+        chinese = (normalized[:-1] if normalized.endswith("元") else normalized).strip()
         if not re.fullmatch(
             r"[零〇○一壹二贰貳两兩三叁參四肆五伍六陆陸七柒八捌九玖十拾百佰千仟万萬亿億]+",
             chinese,
         ):
-            raise ValidationError(f"无法完整识别金额：{text}")
+            raise ValidationError(f"无法完整识别金额：{text}，请核对千分位和小数位")
         value = Decimal(_parse_chinese_integer(chinese))
-    value = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        canonical = _normalize_chinese_money(_int_to_chinese_upper(int(value))) if 0 < value <= maximum else ""
+        if canonical and _normalize_chinese_money(chinese) not in {canonical, canonical.removeprefix("一") if canonical.startswith("一十") else canonical}:
+            raise ValidationError(f"中文律师费金额写法含糊：{text}，请填写完整金额或使用阿拉伯数字")
+    if value > maximum:
+        raise ValidationError("律师费金额超出可处理范围")
+    value = value.quantize(Decimal("0.01"))
     if value <= 0:
         raise ValidationError("律师费金额必须大于0")
     return value
@@ -357,7 +368,7 @@ def _decimal_to_chinese(value: Decimal) -> str:
 
 
 _RISK_FEE_DESCRIPTION = re.compile(
-    r"前期(.+?)(?:[，,、；;+＋](?:按)?|加)(?:(?:执行)?回款)?(\d+(?:\.\d{1,2})?)%(?:风险)?"
+    r"前期\s*(.+?)\s*(?:[，,、；;+＋]\s*(?:按\s*)?|加\s*)(?:(?:执行)?回款\s*)?([0-9]+(?:\.[0-9]{1,2})?)\s*[%％](?:风险)?"
 )
 
 
@@ -381,9 +392,8 @@ def parse_fee(fee_desc: str, fee_type: str, upfront_override=None, risk_rate_ove
         if upfront_override and description and parse_money(description) != amount:
             raise ValidationError("费用描述与固定收费金额矛盾")
     elif normalized_type == "semi_risk":
-        normalized = re.sub(r"\s+", "", description).replace("％", "%")
-        matched = _RISK_FEE_DESCRIPTION.fullmatch(normalized) if normalized else None
-        if normalized and not matched:
+        matched = _RISK_FEE_DESCRIPTION.fullmatch(description) if description else None
+        if description and not matched:
             raise ValidationError("半风险费用描述须明确前期金额和回款比例，如“前期3万元加回款5%”")
         described_amount = parse_money(matched.group(1)) if matched else None
         described_rate = _parse_risk_rate(matched.group(2)) if matched else None
@@ -419,14 +429,26 @@ def sanitize_path_component(value: str, max_length: int = 100) -> str:
 def select_output_directory(output_base, directory_name: str, overwrite: bool = False) -> Path:
     base = Path(output_base).expanduser().resolve()
     target = base / sanitize_path_component(directory_name)
-    if overwrite or not target.exists():
+    if overwrite or not (target.exists() or target.is_symlink()):
         return target
     index = 2
     while True:
         candidate = base / f"{target.name}（{index}）"
-        if not candidate.exists():
+        if not (candidate.exists() or candidate.is_symlink()):
             return candidate
         index += 1
+
+
+def _reserve_output_directory(output_base, directory_name: str, overwrite: bool) -> Path:
+    while True:
+        target = select_output_directory(output_base, directory_name, overwrite=overwrite)
+        try:
+            target.mkdir(exist_ok=overwrite)
+            return target
+        except FileExistsError:
+            if overwrite:
+                raise
+
 
 
 def _profile_for(case_type: str, party_type: str, fee_type: str) -> str:
@@ -742,6 +764,10 @@ def _verify_output(files: dict, params: dict, expected_names=None) -> list:
 
 def _validate_params(params: dict):
     case_type = params.get("case_type", "civil")
+    if _is_placeholder(params.get("plaintiff")):
+        raise ValidationError("委托方必须填写真实名称")
+    if case_type != "legal_counsel" and (_is_placeholder(params.get("stage")) or not _normalize_stages(params["stage"])):
+        raise ValidationError("代理阶段必须明确填写")
     for index in (1, 2):
         key = f"lawyer_{index}_title"
         title = str(params.get(key) or "律师").strip()
@@ -779,6 +805,9 @@ def _validate_params(params: dict):
         stages = _normalize_stages(params["stage"])
         if not stages or any(stage not in CRIMINAL_STAGES for stage in stages):
             raise ValidationError("刑事代理阶段须明确填写侦查、审查起诉、一审、二审、申诉或再审，可用顿号分隔")
+        stage_order = [CRIMINAL_STAGES.index(stage) for stage in stages]
+        if any(current >= following for current, following in zip(stage_order, stage_order[1:])):
+            raise ValidationError("刑事代理阶段须按先后顺序填写，同一阶段只能填写一次")
         relationship = str(params.get("client_relationship") or "").strip()
         if relationship == "本人" and str(params["defendant"]).strip() != str(params["plaintiff"]).strip():
             raise ValidationError("本人委托要求委托人与犯罪嫌疑人/被告人为同一人")
@@ -816,7 +845,8 @@ def _validate_params(params: dict):
 
 
 def _is_placeholder(value) -> bool:
-    return value is None or not str(value).strip() or "______" in str(value)
+    text = str(value or "").strip()
+    return not text or text in {"待填", "待补充", "待核实"} or "______" in text
 
 
 def _parse_counsel_date(value) -> datetime:
@@ -1149,7 +1179,6 @@ def generate_documents(params: dict, create_case: bool = False, overwrite: bool 
             directory_name = f"委托材料【{working['plaintiff']}vs{working['defendant']} {working['cause']}】"
         output_base = Path(working.get("output_base", os.getcwd())).expanduser().resolve()
         output_base.mkdir(parents=True, exist_ok=True)
-        output_dir = select_output_directory(output_base, directory_name, overwrite=overwrite)
 
         with tempfile.TemporaryDirectory(prefix=".retainer-generation-", dir=output_base) as temp_dir:
             staging = Path(temp_dir)
@@ -1167,7 +1196,7 @@ def generate_documents(params: dict, create_case: bool = False, overwrite: bool 
             errors = _verify_output(staged_files, working, expected_names)
             if errors:
                 return _failure_result(errors, output_dir)
-            output_dir.mkdir(parents=True, exist_ok=True)
+            output_dir = _reserve_output_directory(output_base, directory_name, overwrite)
             if overwrite:
                 for name in _generated_names():
                     candidate = output_dir / name
@@ -1225,7 +1254,7 @@ def create_case_folder(params, output_base, files, overwrite: bool = False):
             "04二审/我方证据", "04二审/对方文件", "04二审/对方证据", "04二审/庭审准备",
             "04二审/法院文书", "05执行/执行申请", "05执行/财产线索", "05执行/法院文书", "06法律研究",
         ]
-    case_dir = select_output_directory(output_base, case_name, overwrite=overwrite)
+    case_dir = _reserve_output_directory(output_base, case_name, overwrite)
     for subdirectory in subdirectories:
         (case_dir / subdirectory).mkdir(parents=True, exist_ok=True)
     if overwrite:

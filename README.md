@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.103`** · 累计迭代：**103 个版本**（`v0.1` → `v0.103`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.104`** · 累计迭代：**104 个版本**（`v0.1` → `v0.104`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.104` | 2026-12-03 | 修复委托手续 CLI 并发覆盖、金额误读、刑事授权阶段倒序以及必填事实占位 | [HANDOVER_v0.104.md](docs/handover/HANDOVER_v0.104.md) |
 | `v0.103` | 2026-12-03 | 委托手续支持 Agent 定向生成及 Word 下载，修复双律师漏名、个人授权书误写起诉方、刑事授权和阶段、收费冲突与会见信分页 | [HANDOVER_v0.103.md](docs/handover/HANDOVER_v0.103.md) |
 | `v0.102` | 2026-12-02 | 委托手续生成实测与三处修复：刑事本人委托凭明确「本人」关系放行（关系不明仍拒绝并指引）；单律师时清理律师2空槽（指派句「、律师」、函件行尾、空白第二受委托人块），非文字指纹不变量保持；输入校验错误改返 400。Python 110/110、服务端 427/427、Web 78/78 与隔离实测通过 | [HANDOVER_v0.102.md](docs/handover/HANDOVER_v0.102.md) |
 | `v0.101` | 2026-12-02 | 修复传票庭期未自动登记与收件箱对话输入框锁死：庭期抽取支持广东高院传票「应到时间」版式并容忍 PDF 空白日期，手动确认归档默认勾选登记开庭/保全（可取消），对话输入框不再因空清单禁用；已归档的梁建忠案 12-23 法庭调查按幂等口径补登入首页未来事项 | [HANDOVER_v0.101.md](docs/handover/HANDOVER_v0.101.md) |

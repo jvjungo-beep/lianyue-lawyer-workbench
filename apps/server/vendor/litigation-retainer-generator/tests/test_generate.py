@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import copy
 from datetime import date
 import importlib.util
@@ -153,6 +154,17 @@ class MoneyParsingTests(unittest.TestCase):
                 g.parse_fee(description, "fixed")
         with self.assertRaisesRegex(g.ValidationError, "矛盾"):
             g.parse_fee("前期3万元加回款5%", "semi_risk", "12000", "7.25")
+
+    def test_fee_does_not_join_digits_round_or_accept_ambiguous_chinese(self):
+        for value in ["1,2元", "4 5元", "100.001元", "一二元", "零百元", "一万二元", "9" * 45 + "元"]:
+            with self.subTest(value=value), self.assertRaises(g.ValidationError):
+                g.parse_money(value)
+        self.assertEqual(g.parse_money("人民币 12，345.67 元"), Decimal("12345.67"))
+        self.assertEqual(g.parse_money("一万零二元"), Decimal("10002.00"))
+        self.assertEqual(g.parse_money("90071992547409.91元"), Decimal("90071992547409.91"))
+        self.assertEqual(g.parse_fee("前期 12,345.67 元，按 执行回款 7.25％", "semi_risk")["risk_rate_value"], "7.25")
+        with self.assertRaises(g.ValidationError):
+            g.parse_fee("前期4 5元加回款5%", "semi_risk")
 
 
 class ClassificationTests(unittest.TestCase):
@@ -823,6 +835,53 @@ class GenerationIntegrationTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
+    def test_parallel_cli_keeps_each_requested_word_and_case_folder_separate(self):
+        with tempfile.TemporaryDirectory() as td:
+            def run(amount):
+                cli = [
+                    sys.executable, str(ROOT / "generate.py"),
+                    "--quiet", "--case-folder", "--case-type", "civil", "--party-type", "individual",
+                    "--document-kind", "civil_contract", "仿真委托方", "仿真相对方", "服务合同纠纷",
+                    f"{amount}元", "一审",
+                ]
+                result = subprocess.run(cli, cwd=td, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout.split("---RESULT_JSON---")[-1])
+
+            amounts = list(range(23000, 23012))
+            with ThreadPoolExecutor(max_workers=len(amounts)) as executor:
+                results = list(executor.map(run, amounts))
+            for key in ("output_dir", "case_dir"):
+                self.assertEqual(len({result[key] for result in results}), len(amounts))
+            for amount, result in zip(amounts, results):
+                self.assertEqual(len(result["files"]), 1)
+                name, file = next(iter(result["files"].items()))
+                self.assertIn(f"{amount:,}", g._document_text(g.Document(file)))
+                self.assertEqual(Path(file).read_bytes(), (Path(result["case_dir"]) / "01委托手续" / name).read_bytes())
+
+    def test_cli_requires_confirmed_client_and_stage_for_a_single_word(self):
+        with tempfile.TemporaryDirectory() as td:
+            for client, stage in (("______", "一审"), ("仿真甲", "待核实")):
+                cli = [
+                    sys.executable, str(ROOT / "generate.py"),
+                    "--quiet", "--case-type", "civil", "--document-kind", "civil_contract",
+                    client, "仿真乙", "服务合同纠纷", "12000元", stage,
+                ]
+                process = subprocess.run(cli, cwd=td, capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(process.returncode, 0)
+                result = json.loads(process.stdout.split("---RESULT_JSON---")[-1])
+                self.assertEqual(result.get("error_kind"), "input")
+                self.assertEqual(result["files"], {})
+            self.assertEqual(list(Path(td).iterdir()), [])
+
+    def test_criminal_out_of_order_or_duplicate_stages_do_not_create_documents(self):
+        with tempfile.TemporaryDirectory() as td:
+            for stage in ("二审、一审", "一审、一审阶段", "再审、申请再审"):
+                result = g.generate_documents(criminal_params(output_base=td, stage=stage), document_kinds=["criminal_authorization"])
+                self.assertEqual(result.get("error_kind"), "input", result)
+                self.assertRegex(result["errors"][0], "先后顺序")
+            self.assertEqual(list(Path(td).iterdir()), [])
+
     def test_legal_counsel_cli_generates_contract(self):
         with tempfile.TemporaryDirectory() as td:
             result_file = Path(td) / "result.json"
