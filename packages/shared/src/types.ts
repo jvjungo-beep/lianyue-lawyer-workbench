@@ -483,6 +483,36 @@ export interface TaskRunRecord {
   completedAt?: string;
 }
 
+export type StandaloneTodoStatus = 'pending' | 'done' | 'cancelled';
+
+/** 未内部立项的独立待办：不挂案件，用于法院短信先下载、后续再走委托手续。 */
+export interface StandaloneTodoRecord {
+  id: string;
+  title: string;
+  eventDate: string;
+  eventTime?: string;
+  place?: string;
+  notes?: string;
+  status: StandaloneTodoStatus;
+  source: 'manual' | 'intake';
+  sourceIntakeId?: string;
+  operationId?: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
+export interface StandaloneTodoInput {
+  title: string;
+  eventDate: string;
+  eventTime?: string;
+  place?: string;
+  notes?: string;
+  source?: 'manual' | 'intake';
+  sourceIntakeId?: string;
+  operationId?: string;
+}
+
 export interface DashboardData {
   sharedWarning?: string;
   hearingSchedule?: DeadlineRecord[];
@@ -494,6 +524,7 @@ export interface DashboardData {
   upcomingDeadlines: DeadlineRecord[];
   overdueItems: DeadlineRecord[];
   unscheduledItems: DeadlineRecord[];
+  standaloneTodos: StandaloneTodoRecord[];
   recentTasks: TaskRunRecord[];
 }
 

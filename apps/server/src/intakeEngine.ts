@@ -41,6 +41,7 @@ import {
 import { parseDocumentFile } from './docParser.js';
 import { listCaseDirectories } from './caseFiles.js';
 import { extractPreservationExpiries } from './preservationCandidate.js';
+import { createStandaloneTodo, completeStandaloneTodosBySourceIntakeId } from './standaloneTodoService.js';
 import { downloadZxfwDocuments, extractDeliveryLink, type SmsDownloadedFile } from './smsDelivery.js';
 import {
   caseNamePartyTokens,
@@ -650,6 +651,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         // preservation reminders after the fact (idempotent operationIds).
         const preservationError = await recordPreservation(dup.id);
         fs.rmSync(itemDir, { recursive: true, force: true });
+        completeStandaloneTodosBySourceIntakeId(a.intakeId);
         results.push({
           intakeId: a.intakeId,
           ok: true,
@@ -722,6 +724,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       const preservationError = await recordPreservation(docId);
       // Remove staged temp dir only after the material commit is known good.
       fs.rmSync(itemDir, { recursive: true, force: true });
+      completeStandaloneTodosBySourceIntakeId(a.intakeId);
 
       results.push({
         intakeId: a.intakeId,
@@ -1251,4 +1254,62 @@ export async function processSmsIntake(text: string): Promise<SmsIntakeResponse>
     `已自动下载 ${files.length} 份法院文书：${okCount} 份案号精准匹配并已自动归档；${pending.length} 份需要您人工处理（见下方清单与逐条提问）。`
   );
   return { items: pending, autoResults, notices, downloaded: files.length };
+}
+
+/**
+ * 未立项暂存：只把文书中明示的开庭/保全日期登记为“未立项待办”，
+ * 不复制文件到任何案件目录，原始 PDF 继续留在收件箱暂存目录。
+ */
+export function commitIntakeTodoOnly(intakeId: string): {
+  ok: true;
+  intakeId: string;
+  todos: ReturnType<typeof createStandaloneTodo>[];
+} {
+  const stagingRoot = getStagingRoot();
+  const itemDir = path.resolve(stagingRoot, path.basename(intakeId));
+  const bundlePath = path.join(itemDir, 'bundle.json');
+  if (!itemDir.startsWith(stagingRoot + path.sep) || !fs.existsSync(bundlePath)) {
+    throw new Error('暂存文件已过期或已被处理');
+  }
+  const bundle = JSON.parse(fs.readFileSync(bundlePath, 'utf-8')) as StagedBundleOnDisk;
+  const todos: Array<ReturnType<typeof createStandaloneTodo>> = [];
+  const sourceNote = `材料：${bundle.item.originalFileName}（暂存于收件箱，尚未归档）`;
+
+  const hearing = bundle.item.hearing;
+  if (hearing) {
+    todos.push(createStandaloneTodo({
+      title: hearing.title || hearing.eventType || '开庭',
+      eventDate: hearing.eventDate,
+      eventTime: hearing.eventTime,
+      place: hearing.place,
+      notes: `来源${hearing.sourceLabel || `第${hearing.sourcePage}页`}：${hearing.quote}；${sourceNote}`,
+      source: 'intake',
+      sourceIntakeId: intakeId,
+      operationId: `intake-standalone:${intakeId}:${bundle.sha256}:hearing:${hearing.eventDate}:${hearing.eventTime || ''}`
+    }));
+  }
+
+  const seenDates = new Set<string>();
+  for (const expiry of bundle.item.preservationExpiries || []) {
+    if (seenDates.has(expiry.eventDate)) continue;
+    seenDates.add(expiry.eventDate);
+    todos.push(createStandaloneTodo({
+      title: `保全到期${expiry.propertySummary ? `（${expiry.propertySummary}）` : ''}`,
+      eventDate: expiry.eventDate,
+      notes: `来源${expiry.sourceLabel || `第${expiry.sourcePage}页`}：${expiry.quote}；${sourceNote}`,
+      source: 'intake',
+      sourceIntakeId: intakeId,
+      operationId: `intake-standalone:${intakeId}:${bundle.sha256}:preservation:${expiry.eventDate}`
+    }));
+  }
+
+  if (!todos.length) {
+    throw new Error('文书未识别到明确开庭或保全日期，无法添加待办；请选择案件归档或人工登记');
+  }
+  return { ok: true, intakeId, todos };
+}
+
+/** 材料正式归档后，结束同一收件项产生的未立项待办，避免重复提醒。 */
+export function settleStandaloneTodosAfterArchive(intakeId: string): number {
+  return completeStandaloneTodosBySourceIntakeId(intakeId);
 }

@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.108`** · 累计迭代：**108 个版本**（`v0.1` → `v0.108`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.109`** · 累计迭代：**109 个版本**（`v0.1` → `v0.109`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.109` | 2026-12-03 | 法院短信结果拆分“归档/添加待办”：未立项只创建独立待办，原件留收件箱暂存，不建案件不复制文件；首页未来事项新增未立项待办区块，可完成；正式归档后自动完成同收件项待办。服务端 434/434、Web 79/79、四包构建与 Playwright 首页验收通过；3090 已自动重启 | [HANDOVER_v0.109.md](docs/handover/HANDOVER_v0.109.md) |
 | `v0.108` | 2026-12-03 | 添加案件新增“勾选文件夹直接登记”：多选坚果云/本机目录 → 确认页 → 直接登记，不跑 AI；支持批次类型与逐个移除。AI 扫描报错时按钮改为明确文案并提示改用手动入口。Web 79/79、构建与 Playwright 实测通过；3090 已自动重启 | [HANDOVER_v0.108.md](docs/handover/HANDOVER_v0.108.md) |
 | `v0.107` | 2026-12-03 | 个人委托清单补身份证正反面复印件；修复所函抬头，案件资料录入办案机关后可直接生成单份 Word | [HANDOVER_v0.107.md](docs/handover/HANDOVER_v0.107.md) |
 | `v0.106` | 2026-12-03 | 文件夹选择器新增“快速进入”：自动列出 23 个坚果云同步根 + 本机案卷根，点击直接跳转；确认路径写入“最近使用”，建案向导记住上次案件父目录；所有共享选择器入口同时生效。Web 78/78、构建与 Playwright 实测通过；3090 已自动重启 | [HANDOVER_v0.106.md](docs/handover/HANDOVER_v0.106.md) |

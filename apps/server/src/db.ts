@@ -214,6 +214,22 @@ export function getDb(): DatabaseSync {
   if (!existingDeadlineColumns.has('locally_edited')) db.exec('ALTER TABLE deadlines ADD COLUMN locally_edited INTEGER NOT NULL DEFAULT 0');
   if (!existingDeadlineColumns.has('source_snapshot_json')) db.exec('ALTER TABLE deadlines ADD COLUMN source_snapshot_json TEXT');
   db.exec(`
+    CREATE TABLE IF NOT EXISTS standalone_todos (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      event_date TEXT NOT NULL,
+      event_time TEXT,
+      place TEXT,
+      notes TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      source TEXT NOT NULL DEFAULT 'manual',
+      source_intake_id TEXT,
+      operation_id TEXT UNIQUE,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      completed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_standalone_todos_status_date ON standalone_todos(status, event_date, event_time);
     CREATE TABLE IF NOT EXISTS deadline_import_aliases (
       operation_id TEXT PRIMARY KEY,
       deadline_id TEXT NOT NULL REFERENCES deadlines(id) ON DELETE CASCADE,

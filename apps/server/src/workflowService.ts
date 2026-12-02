@@ -9,6 +9,7 @@ import type {
   TaskRunStatus
 } from '@litigation/shared';
 import { getCaseRow, getDb, listCases, listDocuments } from './db.js';
+import { listStandaloneTodos } from './standaloneTodoService.js';
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -522,6 +523,7 @@ export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
     upcomingDeadlines,
     overdueItems,
     unscheduledItems,
+    standaloneTodos: listStandaloneTodos('pending'),
     hearingSchedule: allDeadlines.filter(d=>d.eventDate >= today && (d.eventType.includes('开庭') || d.title.includes('开庭'))),
     recentTasks: listTasks(undefined, 12)
   };

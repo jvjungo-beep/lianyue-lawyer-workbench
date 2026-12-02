@@ -40,6 +40,7 @@ import type {
   IntakeGuidanceRequest,
   IntakeGuidanceResponse,
   SmsIntakeResponse,
+  StandaloneTodoRecord,
   KinglexDuplicateRecord,
   KinglexFilingProgress,
   KinglexFilingStep,
@@ -627,6 +628,14 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text })
     }),
+  addIntakeTodo: (intakeId: string) =>
+    req<{ ok: true; intakeId: string; todos: StandaloneTodoRecord[] }>(
+      `/api/intake/${encodeURIComponent(intakeId)}/todo`,
+      { method: 'POST' }
+    ),
+  listStandaloneTodos: () => req<{ items: StandaloneTodoRecord[] }>('/api/standalone-todos'),
+  completeStandaloneTodo: (id: string) =>
+    req<{ todo: StandaloneTodoRecord }>(`/api/standalone-todos/${encodeURIComponent(id)}/complete`, { method: 'POST' }),
   confirmArchiveProposal: (
     caseId: string,
     payload: {

@@ -77,6 +77,15 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   };
   useEffect(() => { void load(); }, [dashboardRefreshKey]);
 
+  const completeStandaloneTodo = async (id: string) => {
+    try {
+      await api.completeStandaloneTodo(id);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const today = data?.today || '';
   const todayItems = data ? (data.upcomingDeadlines || []).filter((item) => item.eventDate === today) : [];
   const futureItems = data ? (data.upcomingDeadlines || []).filter((item) => item.eventDate > today) : [];
@@ -231,6 +240,40 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             }
           />
         </div>
+
+        {(data?.standaloneTodos?.length || 0) > 0 && (
+          <div className="mt-4">
+            <section id="standalone-todos" className="scroll-mt-5 overflow-hidden rounded-lg border border-[#e3d2b8] bg-white">
+              <div className="flex items-center justify-between gap-3 border-b border-[#f0e8da] px-4 py-3">
+                <h2 className="text-[13px] font-semibold text-[#17243a]">未立项待办</h2>
+                <span className="text-[10px] text-slate-400">尚未内部立案；法院文书原件仍暂存在收件箱</span>
+              </div>
+              <div className="divide-y divide-[#f0e8da]">
+                {data!.standaloneTodos.map((todo) => (
+                  <div key={todo.id} className="flex items-center gap-3 px-4 py-3.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                        <span className="text-xs font-medium text-slate-800">{todo.title}</span>
+                        <span className="text-[11px] text-slate-500">{todo.eventDate}{todo.eventTime ? ` ${todo.eventTime}` : ''}</span>
+                        {todo.place && <span className="text-[11px] text-slate-500">· {todo.place}</span>}
+                      </div>
+                      {todo.notes && (
+                        <div className="mt-0.5 truncate text-[11px] text-slate-500" title={todo.notes}>{todo.notes}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void completeStandaloneTodo(todo.id)}
+                      className="shrink-0 rounded border border-[#d9c7a8] bg-[#fffaf1] px-2.5 py-1 text-[11px] font-medium text-[#8a5a16] hover:bg-[#fdf1df] cursor-pointer"
+                    >
+                      完成
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+        )}
 
         <div className="my-5"><DailyCaseLog cases={cases} onOpenCase={(caseId) => onEnterCase(caseId, 'logs')} /></div>
         <CaseCardGrid cases={cases} onEnterCase={(id) => onEnterCase(id)} onOpenCreateCase={onOpenCreateCase} onOpenLocalScan={onOpenLocalScan} onOpenManualRegister={onOpenManualRegister} onOpenSuspectAudit={onOpenSuspectAudit} onOpenIncrementalScan={() => onOpenIncrementalScan?.()} onReconcileCases={onReconcileCases} onBulkDismiss={onBulkDismiss} onBulkClose={onBulkClose} onCasesChanged={onCasesChanged} />

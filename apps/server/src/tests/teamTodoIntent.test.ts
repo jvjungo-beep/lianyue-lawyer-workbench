@@ -310,7 +310,7 @@ test('未绑定发送人的问答、查询、下载和任务均不再被 command
       dashboardReads += 1;
       return {
         today: '2026-12-02', totalCases: 2, pendingDocuments: 0, overdueDeadlines: 0,
-        conflictDays: 0, upcomingDeadlines: [], overdueItems: [], unscheduledItems: [], recentTasks: []
+        conflictDays: 0, upcomingDeadlines: [], overdueItems: [], unscheduledItems: [], standaloneTodos: [], recentTasks: []
       };
     }
   });

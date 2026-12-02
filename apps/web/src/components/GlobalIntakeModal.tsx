@@ -51,6 +51,12 @@ function collectFolderPaths(nodes: CaseFileNode[]): string[] {
 }
 
 interface ItemOverride {
+  /** 归档：把原件复制到案件目录并登记材料。 */
+  archive?: boolean;
+  /** 添加待办：未立项时也可只登记“未立项待办”，原件留在收件箱暂存。 */
+  addTodo?: boolean;
+  /** 未立项待办已创建，避免重复点击。 */
+  todoAdded?: boolean;
   confirmHearing?: boolean;
   confirmPreservation?: boolean;
   ourPartyNames?: string;
@@ -236,7 +242,11 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           folderOriginalFileName: it.originalFileName,
           folderSuggestion: old?.suggestedFolderPath === it.targetFolderPath ? old.folderSuggestion : undefined,
           // The lawyer's own confirmations (hearing, position, party roles) survive AI adjustments.
-          // 文书明示开庭/保全日期时默认勾选登记（与案号精准自动归档口径一致），律师可手动取消。
+          // 已匹配案件默认归档；未匹配默认不归档，但文书有明确日期时默认添加待办。
+          archive: old?.archive ?? Boolean(it.matchedCaseId),
+          addTodo: old?.addTodo ?? Boolean(it.hearing || it.preservationExpiries?.length),
+          todoAdded: old?.todoAdded,
+          // 保留旧字段给既有提交路径；实际是否登记由 addTodo 控制。
           confirmHearing: old?.confirmHearing ?? Boolean(it.hearing),
           confirmPreservation: old?.confirmPreservation ?? Boolean(it.preservationExpiries?.length),
           position: old?.position,
@@ -412,50 +422,86 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     if (validStaged.length === 0) return;
     const getSelection = (it: IntakeStagedItem) =>
       overrides[it.intakeId] !== undefined ? overrides[it.intakeId].caseSelection : it.matchedCaseId || '';
-    const unassigned = validStaged.filter((it) => !getSelection(it));
-    if (unassigned.length > 0) {
-      onNotify(`还有 ${unassigned.length} 份材料未明确选择案件，系统不会默认放入任何案件`);
+    const actionOf = (it: IntakeStagedItem) => {
+      const ov = overrides[it.intakeId];
+      return {
+        ov,
+        archive: ov?.archive ?? Boolean(it.matchedCaseId),
+        addTodo: ov?.addTodo ?? Boolean(it.hearing || it.preservationExpiries?.length)
+      };
+    };
+
+    if (validStaged.some((it) => {
+      const action = actionOf(it);
+      return !action.archive && !action.addTodo;
+    })) {
+      onNotify('请至少勾选「归档」或「添加待办」');
       return;
     }
 
-    if (validStaged.some(it => getSelection(it) === CREATE_NEW_SENTINEL && !overrides[it.intakeId]?.position)) {
-      onNotify('请先确认新案的我方诉讼地位'); return;
+    const toArchive = validStaged.filter((it) => actionOf(it).archive);
+    const unassigned = toArchive.filter((it) => !getSelection(it));
+    if (unassigned.length > 0) {
+      onNotify(`还有 ${unassigned.length} 份材料未明确选择案件；如暂不归档，请取消「归档」并只勾选「添加待办」`);
+      return;
     }
-    const assignments = validStaged.map((it) => {
-      const ov = overrides[it.intakeId];
-      const selection = getSelection(it);
-      if (selection === CREATE_NEW_SENTINEL) {
-        const createNewCase: SuggestedNewCaseInfo = {
-          caseName: ov?.newCaseName?.trim() || it.suggestedNewCase?.caseName || '新建诉讼案件',
-          caseNumber: ov?.newCaseNumber?.trim() || it.extractedCaseNumber || '',
-          court: ov?.newCourt?.trim() || it.extractedCourt || '',
-          causeOfAction: it.suggestedNewCase?.causeOfAction || it.extractedCauseOfAction || '',
-          ourPosition: ov.position!,
-          ourParties: (ov.ourPartyNames || '').split('、').map(s=>s.trim()).filter(Boolean).map(name=>({name,aliases:[]})),
-          opponentParties: (ov.opponentNames || '').split('、').map(s=>s.trim()).filter(Boolean).map(name=>({name,aliases:[]}))
-
-        };
-        return {
-          intakeId: it.intakeId,
-          confirmHearing: !!ov?.confirmHearing,
-          confirmPreservation: !!ov?.confirmPreservation,
-          createNewCase,
-          targetFolderPath: ov?.targetFolderPath || it.targetFolderPath,
-          fileName: ov?.fileName || it.suggestedFileName
-        };
-      }
-      return {
-        intakeId: it.intakeId,
-          confirmHearing: !!ov?.confirmHearing,
-          confirmPreservation: !!ov?.confirmPreservation,
-        caseId: selection,
-        targetFolderPath: ov?.targetFolderPath || it.targetFolderPath,
-        fileName: ov?.fileName || it.suggestedFileName
-      };
-    });
+    if (toArchive.some(it => getSelection(it) === CREATE_NEW_SENTINEL && !overrides[it.intakeId]?.position)) {
+      onNotify('请先确认新案的我方诉讼地位');
+      return;
+    }
 
     setCommitting(true);
     try {
+      // 未立项路径：只创建“未立项待办”，不复制原件、不删除收件箱暂存。
+      const todoOnly = validStaged.filter((it) => !actionOf(it).archive && actionOf(it).addTodo);
+      for (const it of todoOnly) {
+        const result = await api.addIntakeTodo(it.intakeId);
+        setOverrides((prev) => ({
+          ...prev,
+          [it.intakeId]: { ...(prev[it.intakeId] || {}), todoAdded: true }
+        }));
+        const first = result.todos[0];
+        onNotify(
+          `已添加未立项待办${first ? `：${first.eventDate}${first.eventTime ? ` ${first.eventTime}` : ''} ${first.title}` : ''}；原件仍暂存在收件箱`
+        );
+      }
+      if (todoOnly.length > 0) await onCommitted([]);
+
+      if (toArchive.length === 0) return;
+
+      const assignments = toArchive.map((it) => {
+        const action = actionOf(it);
+        const ov = action.ov;
+        const selection = getSelection(it);
+        if (selection === CREATE_NEW_SENTINEL) {
+          const createNewCase: SuggestedNewCaseInfo = {
+            caseName: ov?.newCaseName?.trim() || it.suggestedNewCase?.caseName || '新建诉讼案件',
+            caseNumber: ov?.newCaseNumber?.trim() || it.extractedCaseNumber || '',
+            court: ov?.newCourt?.trim() || it.extractedCourt || '',
+            causeOfAction: it.suggestedNewCase?.causeOfAction || it.extractedCauseOfAction || '',
+            ourPosition: ov.position!,
+            ourParties: (ov.ourPartyNames || '').split('、').map(s => s.trim()).filter(Boolean).map(name => ({ name, aliases: [] })),
+            opponentParties: (ov.opponentNames || '').split('、').map(s => s.trim()).filter(Boolean).map(name => ({ name, aliases: [] }))
+          };
+          return {
+            intakeId: it.intakeId,
+            confirmHearing: action.addTodo && Boolean(it.hearing),
+            confirmPreservation: action.addTodo && Boolean(it.preservationExpiries?.length),
+            createNewCase,
+            targetFolderPath: ov?.targetFolderPath || it.targetFolderPath,
+            fileName: ov?.fileName || it.suggestedFileName
+          };
+        }
+        return {
+          intakeId: it.intakeId,
+          confirmHearing: action.addTodo && Boolean(it.hearing),
+          confirmPreservation: action.addTodo && Boolean(it.preservationExpiries?.length),
+          caseId: selection,
+          targetFolderPath: ov?.targetFolderPath || it.targetFolderPath,
+          fileName: ov?.fileName || it.suggestedFileName
+        };
+      });
+
       const res = await api.commitIntake(assignments);
       setCommitSummary(res.results);
       const completedIds = new Set(res.results.filter((r) => r.ok).map((r) => r.intakeId));
@@ -526,8 +572,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           </div>
         </div>
 
-        {/* Court SMS / delivery-link entry: a first-class, visible action card */}
-        <div className="mx-5 mt-4 rounded-xl border-2 border-[#d7b4be] bg-[#f9edf0] p-3.5 space-y-2.5 shadow-sm">
+        {/* Court SMS / delivery-link entry: emphasize the editable field, not its container */}
+        <div className="mx-5 mt-4 space-y-2.5 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#ead8de] bg-white">
               <MessageSquareText className="h-4 w-4 text-[#b42343]" />
@@ -536,16 +582,17 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
             <span className="px-1.5 py-0.5 rounded bg-[#f3e2e7] text-[#b42343] text-[11px] font-medium">自动下载文书</span>
             <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-medium">案号精准匹配自动归档</span>
           </div>
-          <p className="text-[11px] leading-relaxed text-slate-500">
-            粘贴法院短信或送达链接，自动下载文书并分析。只有案号与已有案件唯一精确匹配时才自动归档；匹配不上会逐条单独向你确认，绝不猜。
-          </p>
+          <label htmlFor="court-sms-input" className="block text-[11px] leading-relaxed text-slate-500">
+            请在下方输入框粘贴法院短信或送达链接，自动下载文书并分析。只有案号与已有案件唯一精确匹配时才自动归档；匹配不上会逐条单独向你确认，绝不猜。
+          </label>
           <textarea
+            id="court-sms-input"
             aria-label="法院短信"
             placeholder="例如：【xx人民法院】…您有（2025）粤0307民初50070号案件文书送达，请点击链接查收：https://zxfw.court.gov.cn/…"
             value={sms}
             onChange={(e) => setSms(e.target.value)}
             rows={2}
-            className="field-control w-full rounded-lg border border-[#cfa9b5] bg-white px-3 py-2 text-xs leading-relaxed"
+            className="field-control w-full rounded-lg border border-[#8996a8] bg-[#f9edf0] px-3 py-2 text-xs leading-relaxed text-slate-800 placeholder:text-slate-500"
           />
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] text-slate-400">支持全国法院统一送达平台（zxfw.court.gov.cn）；其他平台会给出人工下载指引</span>
@@ -687,6 +734,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
               {stagedItems.map((it) => {
                 const ov = overrides[it.intakeId];
                 const isNewCase = ov?.caseSelection === CREATE_NEW_SENTINEL;
+                const archiveChecked = ov?.archive ?? Boolean(it.matchedCaseId);
+                const addTodoChecked = ov?.addTodo ?? Boolean(it.hearing || it.preservationExpiries?.length);
                 return (
                   <div
                     key={it.intakeId}
@@ -721,33 +770,83 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                     </div>
 
                     {it.status === 'staged' && <>
-                      {isNewCase && <label>确认我方身份 <select value={ov?.position || ''} onChange={e => setOverrides(prev => ({...prev, [it.intakeId]: {...ov, position: e.target.value as ItemOverride['position']}}))}>
-                        <option value="">请选择</option><option value="plaintiff">原告</option><option value="defendant">被告</option><option value="third_party">第三人</option><option value="appellant">上诉人</option><option value="appellee">被上诉人</option>
-                      </select></label>}
-                      {isNewCase && <div className="flex gap-2"><input className="field-control" aria-label="我方当事人" placeholder="我方当事人（可后补）" value={ov.ourPartyNames || ''} onChange={e=>setOverrides(prev=>({...prev,[it.intakeId]:{...ov,ourPartyNames:e.target.value}}))}/><input className="field-control" aria-label="对方当事人" placeholder="对方当事人（可后补）" value={ov.opponentNames || ''} onChange={e=>setOverrides(prev=>({...prev,[it.intakeId]:{...ov,opponentNames:e.target.value}}))}/></div>}
-                      {it.hearing && <label className="block rounded bg-blue-50 p-2">
-                        <input type="checkbox" checked={!!ov?.confirmHearing} onChange={e => setOverrides(prev => ({...prev, [it.intakeId]: {...ov, confirmHearing: e.target.checked}}))}/>
-                        同时登记开庭 {it.hearing.eventDate} {it.hearing.eventTime} · {it.hearing.sourceLabel || `第${it.hearing.sourcePage}页`}：{it.hearing.quote}
-                      </label>}
-                      {it.preservationExpiries && it.preservationExpiries.length > 0 && (
-                        <label className="block rounded bg-amber-50 p-2 space-y-1">
-                          <span>
-                            <input type="checkbox" checked={!!ov?.confirmPreservation} onChange={e => setOverrides(prev => ({...prev, [it.intakeId]: {...ov, confirmPreservation: e.target.checked}}))}/>
-                            同时登记保全到期提醒（到期前 30/15/7/1 天提醒）：
-                            {Array.from(new Set(it.preservationExpiries.map((p) => p.eventDate))).join('、')}
-                          </span>
-                          <span className="block text-[11px] text-slate-500" title={it.preservationExpiries[0].quote}>
-                            文书明示到期日，系统不推算 · {it.preservationExpiries[0].sourceLabel || `第${it.preservationExpiries[0].sourcePage}页`}
-                          </span>
+                      <div className="flex flex-wrap items-center gap-4 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                        <label className="flex items-center gap-1.5 font-medium text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={archiveChecked}
+                            onChange={(event) => setOverrides((prev) => ({
+                              ...prev,
+                              [it.intakeId]: { ...ov, archive: event.target.checked }
+                            }))}
+                          />
+                          归档
+                        </label>
+                        <label className="flex items-center gap-1.5 font-medium text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={addTodoChecked}
+                            onChange={(event) => setOverrides((prev) => ({
+                              ...prev,
+                              [it.intakeId]: { ...ov, addTodo: event.target.checked, todoAdded: false }
+                            }))}
+                          />
+                          添加待办
+                        </label>
+                        {!archiveChecked && (
+                          <span className="text-[11px] text-amber-700">原件暂存在收件箱，不复制到案件目录</span>
+                        )}
+                      </div>
+
+                      {archiveChecked && isNewCase && (
+                        <label className="block text-xs font-medium text-slate-600">
+                          确认我方身份
+                          <select
+                            className="select-control mt-1 w-full max-w-xs px-2.5 py-1.5 text-xs font-normal"
+                            value={ov?.position || ''}
+                            onChange={e => setOverrides(prev => ({...prev, [it.intakeId]: {...ov, position: e.target.value as ItemOverride['position']}}))}
+                          >
+                            <option value="">请选择</option><option value="plaintiff">原告</option><option value="defendant">被告</option><option value="third_party">第三人</option><option value="appellant">上诉人</option><option value="appellee">被上诉人</option>
+                          </select>
                         </label>
                       )}
-                      <button disabled={committing} onClick={() => void commitItem(it.intakeId)} className="btn-secondary px-3 py-1">确认本件{ov?.confirmHearing ? '并登记庭期' : '归档'}</button>
+                      {archiveChecked && isNewCase && (
+                        <div className="flex gap-2">
+                          <input className="field-control min-w-0 flex-1 px-2.5 py-1.5 text-xs" aria-label="我方当事人" placeholder="我方当事人（可后补）" value={ov.ourPartyNames || ''} onChange={e=>setOverrides(prev=>({...prev,[it.intakeId]:{...ov,ourPartyNames:e.target.value}}))}/>
+                          <input className="field-control min-w-0 flex-1 px-2.5 py-1.5 text-xs" aria-label="对方当事人" placeholder="对方当事人（可后补）" value={ov.opponentNames || ''} onChange={e=>setOverrides(prev=>({...prev,[it.intakeId]:{...ov,opponentNames:e.target.value}}))}/>
+                        </div>
+                      )}
+                      {addTodoChecked && it.hearing && (
+                        <div className="rounded bg-blue-50 p-2 text-[11px] text-slate-700">
+                          将添加待办：{it.hearing.eventDate} {it.hearing.eventTime} · {it.hearing.sourceLabel || `第${it.hearing.sourcePage}页`}：{it.hearing.quote}
+                        </div>
+                      )}
+                      {addTodoChecked && it.preservationExpiries && it.preservationExpiries.length > 0 && (
+                        <div className="rounded bg-amber-50 p-2 text-[11px] text-slate-700">
+                          将添加保全到期待办（到期前 30/15/7/1 天提醒）：
+                          {Array.from(new Set(it.preservationExpiries.map((p) => p.eventDate))).join('、')}
+                          <span className="block text-slate-500" title={it.preservationExpiries[0].quote}>
+                            文书明示到期日，系统不推算 · {it.preservationExpiries[0].sourceLabel || `第${it.preservationExpiries[0].sourcePage}页`}
+                          </span>
+                        </div>
+                      )}
+                      <button
+                        disabled={committing || (!archiveChecked && addTodoChecked && Boolean(ov?.todoAdded))}
+                        onClick={() => void commitItem(it.intakeId)}
+                        className="btn-secondary px-3 py-1"
+                      >
+                        {archiveChecked
+                          ? (addTodoChecked ? '归档并添加待办' : '确认归档')
+                          : addTodoChecked
+                            ? (ov?.todoAdded ? '已添加未立项待办' : '暂存并添加待办')
+                            : '请选择归档或添加待办'}
+                      </button>
                     </>}
                     {it.status === 'error' ? (
                       <div className="p-2 rounded bg-rose-50 text-rose-700 text-[11px]">
                         解析出错：{it.errorMessage}
                       </div>
-                    ) : (
+                    ) : archiveChecked ? (
                       <div className="p-2.5 rounded-lg bg-stone-50 border border-slate-200/80 space-y-2">
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                           <div>
@@ -1011,6 +1110,10 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                             className="flex-1 px-2 py-1 rounded bg-white border border-slate-200 text-xs text-slate-900"
                           />
                         </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+                        未勾选「归档」：本次不会把原件复制到任何案件目录；PDF 仍保留在收件箱暂存，之后可随时回来归档。
                       </div>
                     )}
                   </div>

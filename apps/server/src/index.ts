@@ -112,7 +112,8 @@ import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor
 import { readTextContent, saveTextContent } from './textEditor.js';
 import { saveSuperDocFile, serveSuperDocFile } from './superdocEditor.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
-import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntakeAssignments, discardIntakeItem, processSmsIntake, type IntakeCommitAssignment } from './intakeEngine.js';
+import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntakeAssignments, commitIntakeTodoOnly, discardIntakeItem, processSmsIntake, type IntakeCommitAssignment } from './intakeEngine.js';
+import { completeStandaloneTodo, createStandaloneTodo, listStandaloneTodos } from './standaloneTodoService.js';
 import { testMineruConnection } from './mineruClient.js';
 import { listPublicSkills } from './skillLoader.js';
 import { closeAllDshHarnesses, closeCaseRuntime, runAgentTurn } from './dshBridge.js';
@@ -1358,6 +1359,21 @@ export async function createApp() {
     }
     return processSmsIntake(String(body.text));
   });
+
+  // 未内部立项：文书可只登记“未立项待办”，原件继续留在收件箱暂存。
+  app.post<{ Params: { intakeId: string } }>('/api/intake/:intakeId/todo', async (req) =>
+    commitIntakeTodoOnly(req.params.intakeId));
+
+  app.get('/api/standalone-todos', async () => ({ items: listStandaloneTodos('pending') }));
+
+  app.post('/api/standalone-todos', async (req) => {
+    const body = (req.body || {}) as Parameters<typeof createStandaloneTodo>[0];
+    return { todo: createStandaloneTodo(body) };
+  });
+
+  app.post<{ Params: { id: string } }>('/api/standalone-todos/:id/complete', async (req) => ({
+    todo: completeStandaloneTodo(req.params.id)
+  }));
 
   app.delete('/api/intake', async () => clearIntakeItems());
 
