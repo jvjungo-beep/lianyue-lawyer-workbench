@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { FilingApprover, FilingDraft, FilingFeePlan, KinglexConflictResult, KinglexDuplicateRecord, KinglexFilingProgress, KinglexSessionStatus } from '@litigation/shared';
 import { FILING_PUBLIC_INTEREST_OPTIONS, parseMoneyToCents } from '@litigation/shared';
-import { confirmRoute, KINGLEX_ORIGIN, latestFiling, type FilingRunIdentity, type KinglexFilingSnapshot } from './kinglexService.js';
+import { confirmRoute, KINGLEX_ORIGIN, kinglexStorageRoot, latestFiling, type FilingRunIdentity, type KinglexFilingSnapshot } from './kinglexService.js';
 
 type PlaywrightCore = typeof import('playwright-core');
 type Page = import('playwright-core').Page;
@@ -54,8 +54,16 @@ export function takePageDialogMessage(): string {
 }
 const LAW_FIRM_NAME = '广东连越（深圳）律师事务所';
 
+function hasIsolatedDataRoot(): boolean {
+  return Boolean(process.env.KINGLEX_DATA_ROOT?.trim());
+}
+
+function browserDataRoot(): string {
+  return hasIsolatedDataRoot() ? kinglexStorageRoot() : path.join(os.homedir(), '.kinglex-workbench');
+}
+
 export function profileDir(): string {
-  return path.join(os.homedir(), '.kinglex-workbench', 'profile');
+  return path.join(browserDataRoot(), 'profile');
 }
 
 /** 凭据只能填进这个固定的、HTTPS 的官方站点，不能跟随任意重定向。 */
@@ -106,14 +114,16 @@ async function checkLogin(page: Page): Promise<KinglexSessionStatus> {
 }
 
 function credentialsFile(): string {
-  return path.join(os.homedir(), '.kinglex-workbench', 'credentials.json');
+  return path.join(browserDataRoot(), 'credentials.json');
 }
 
 function readCredentials(): { account: string; password: string } | null {
   try {
-    const account = process.env.KINGLEX_ACCOUNT;
-    const password = process.env.KINGLEX_PASSWORD;
-    if (account && password) return { account, password };
+    if (!hasIsolatedDataRoot()) {
+      const account = process.env.KINGLEX_ACCOUNT;
+      const password = process.env.KINGLEX_PASSWORD;
+      if (account && password) return { account, password };
+    }
     const raw = JSON.parse(fs.readFileSync(credentialsFile(), 'utf-8')) as { account?: string; password?: string };
     return raw.account && raw.password ? { account: raw.account, password: raw.password } : null;
   } catch { return null; }
@@ -158,7 +168,8 @@ async function autoLogin(page: Page): Promise<boolean> {
   return (await inPageFetch(page, '/v3/api/account/getUserData', {})).code === 0;
 }
 
-export function cdpEndpoint(): string {
+export function cdpEndpoint(): string | null {
+  if (hasIsolatedDataRoot()) return null;
   const port = Number(process.env.KINGLEX_CDP_PORT || 9223);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('CDP 端口无效');
   return `http://127.0.0.1:${port}`;
@@ -178,10 +189,11 @@ export async function openSession(): Promise<KinglexSessionStatus> {
   if (session.launching) return session.launching;
   session.launching = (async () => {
     const playwright = await loadPlaywright();
-    if (!session.context) {
+    const endpoint = cdpEndpoint();
+    if (!session.context && endpoint) {
       try {
-        // 复用用户或工作台已启动的同一实例，不创建第二份浏览器 Profile。
-        session.connectedBrowser = await playwright.chromium.connectOverCDP(cdpEndpoint(), { timeout: 2500 });
+        // 正式环境复用已启动的托管浏览器。隔离环境使用自己的浏览器资料。
+        session.connectedBrowser = await playwright.chromium.connectOverCDP(endpoint, { timeout: 2500 });
         session.context = session.connectedBrowser.contexts()[0] || null;
       } catch { session.connectedBrowser = null; }
     }
@@ -192,7 +204,7 @@ export async function openSession(): Promise<KinglexSessionStatus> {
         // 如本机代理导致证书链异常，须由用户显式配置，不在代码中默认关闭验证。
         ignoreHTTPSErrors: process.env.KINGLEX_ALLOW_UNTRUSTED_CERT === '1',
         viewport: { width: 1440, height: 900 },
-        args: [`--remote-debugging-port=${new URL(cdpEndpoint()).port}`, '--remote-debugging-address=127.0.0.1']
+        args: endpoint ? [`--remote-debugging-port=${new URL(endpoint).port}`, '--remote-debugging-address=127.0.0.1'] : []
       });
     }
     session.context.on('close', () => { session.context = null; session.page = null; });

@@ -1,5 +1,6 @@
 /**
  * v0.70 官方表单不保存 smoke：固定→半风险连续两次，虚构当事人不得乱选或新增。
+ * 从交互终端运行，在当次启动的隔离浏览器内登录获准测试的金助理账号。
  * 禁止 approve/begin/record/confirm-route，不读取 Cookie，不运行 live-save/live-submit。
  */
 import assert from 'node:assert/strict';
@@ -7,6 +8,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline/promises';
+
+if (!process.stdin.isTTY) throw new Error('请从交互终端运行，在隔离浏览器中登录金助理');
 
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kg-v070-no-save-')));
 process.env.CASE_STORAGE_ROOT = root;
@@ -15,7 +19,7 @@ process.env.KINGLEX_DATA_ROOT = path.join(root, 'private-kinglex');
 const { DEFAULT_FILING_APPROVER, defaultFilingDraft } = await import('@litigation/shared');
 const { createNewCase, closeAllCaseWatchers } = await import('../src/caseManager.js');
 const { prepareFiling, latestFiling } = await import('../src/kinglexService.js');
-const { openFilingForm, closeSession } = await import('../src/kinglexBrowser.js');
+const { openFilingForm, openSession, getSessionStatus, closeSession } = await import('../src/kinglexBrowser.js');
 
 const marker = `V070-NO-SAVE-${crypto.randomUUID()}`;
 const created = createNewCase({
@@ -49,6 +53,17 @@ function draft() {
 }
 
 try {
+  const session = await openSession();
+  if (!session.loggedIn) {
+    const terminal = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      await terminal.question('请在刚打开的隔离浏览器中登录获准测试的金助理账号，完成后按回车。\n');
+    } finally {
+      terminal.close();
+    }
+    const status = await getSessionStatus();
+    assert.equal(status.loggedIn, true, status.message || '隔离浏览器尚未完成金助理登录');
+  }
   for (const round of ['fixed', 'semi-risk'] as const) {
     const next = draft();
     if (round === 'semi-risk') {

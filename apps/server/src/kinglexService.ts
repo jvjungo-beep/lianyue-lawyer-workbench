@@ -348,7 +348,7 @@ export function buildPreparation(caseId: string, request: KinglexPrepareRequest)
 
 export function kinglexStorageRoot(): string {
   // 独立于案件目录与同步盘；可在隔离测试或迁移时明确指定本机路径。
-  return path.resolve(process.env.KINGLEX_DATA_ROOT || path.join(os.homedir(), '.kinglex-workbench', 'filings'));
+  return path.resolve(process.env.KINGLEX_DATA_ROOT?.trim() || path.join(os.homedir(), '.kinglex-workbench', 'filings'));
 }
 
 function assertCaseId(caseId: string): void {

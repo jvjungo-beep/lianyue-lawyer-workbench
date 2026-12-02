@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.72`** · 累计迭代：**72 个版本**（`v0.1` → `v0.72`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.73`** · 累计迭代：**73 个版本**（`v0.1` → `v0.73`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.73` | 2026-12-02 | 金助理凭据、浏览器资料和台账隔离。488 项测试、四包构建及隔离浏览器实测通过 | [HANDOVER_v0.73.md](docs/handover/HANDOVER_v0.73.md) |
 | `v0.72` | 2026-12-02 | 全功能回归修复。加强案件与文件隔离、台账和总控一致性、委托手续恢复、团队待办与微信身份校验。487 项测试和四包构建通过 | [HANDOVER_v0.72.md](docs/handover/HANDOVER_v0.72.md) |
 | `v0.71` | 2026-12-01 | 坚果云团队待办：目录发现成员、人员分栏派活、办结/历史回复/恢复/改派、不可变事件与冲突归并；微信身份绑定和幂等回执；232+55 测试与真实后端隔离 GUI 通过，真实坚果云/微信未调用 | [HANDOVER_v0.71.md](docs/handover/HANDOVER_v0.71.md) |
 | `v0.70` | 2026-12-01 | 委托手续与金助理核心复审：统一事实源、严格费用/文书校验、原子复制与失败回滚、生成后预览；准备单自动核对和逐人官方匹配，保存后冻结，审批观察/登记分离；203+46 测试、Python 107/107、GUI/QuickLook/官方不保存 smoke 通过 | [HANDOVER_v0.70.md](docs/handover/HANDOVER_v0.70.md) |

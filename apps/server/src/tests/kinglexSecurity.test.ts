@@ -12,6 +12,29 @@ process.env.KINGLEX_PASSWORD = '';
 const { createApp } = await import('../index.js');
 const { assertTrustedKinglexUrl, sessionIdentity, installPageDialogGuard, takePageDialogMessage, uniqueApproverMatch, observedRouteSummary, filingFormAction, summarizeObservedParties, factualAllocationReview, legalAidBrowserAction, uniqueCurrentAccountCandidateIndex } = await import('../kinglexBrowser.js');
 const { closeAllCaseWatchers } = await import('../caseManager.js');
+const { cdpEndpoint, hasCredentials, profileDir, saveCredentials } = await import('../kinglexBrowser.js');
+
+test('隔离目录独立保存金助理凭据和浏览器资料，且不连接正式浏览器', async () => {
+  const privateRoot = process.env.KINGLEX_DATA_ROOT!;
+  const previousAccount = process.env.KINGLEX_ACCOUNT!;
+  const previousPassword = process.env.KINGLEX_PASSWORD!;
+  const credentialsPath = path.join(privateRoot, 'credentials.json');
+  try {
+    process.env.KINGLEX_ACCOUNT = 'fixture-global-account';
+    process.env.KINGLEX_PASSWORD = 'fixture-global-password';
+    assert.equal(hasCredentials(), false);
+    assert.equal(profileDir(), path.join(privateRoot, 'profile'));
+    assert.equal(cdpEndpoint(), null);
+    await saveCredentials('fixture-isolated-account', 'fixture-isolated-password');
+    assert.equal(hasCredentials(), true);
+    assert.equal(fs.statSync(credentialsPath).mode & 0o777, 0o600);
+    assert.equal(JSON.parse(fs.readFileSync(credentialsPath, 'utf-8')).account, 'fixture-isolated-account');
+  } finally {
+    process.env.KINGLEX_ACCOUNT = previousAccount;
+    process.env.KINGLEX_PASSWORD = previousPassword;
+    fs.rmSync(credentialsPath, { force: true });
+  }
+});
 
 test('金助理敏感接口要求工作台标识和本机来源，捕获接口默认关闭', async () => {
   const app = await createApp();
