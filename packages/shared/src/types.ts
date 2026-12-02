@@ -847,6 +847,18 @@ export interface WechatRecentResult {
   todoId?: string;
 }
 
+/** 微信助理下载并确认保留的文件，可在工作台打开或另存到案卷。 */
+export interface WechatDownloadedFile {
+  id: string;
+  fileName: string;
+  size: number;
+  downloadedAt: string;
+  sourceUrl: string;
+  fromUserId?: string;
+  savedCaseId?: string;
+  savedPath?: string;
+}
+
 export interface WechatChannelStatus {
   enabled: boolean;
   state: WechatChannelStateKind;
@@ -863,6 +875,8 @@ export interface WechatChannelStatus {
   needsVerifyCode: boolean;
   prerequisites: string[];
   recentResults: WechatRecentResult[];
+  /** 最近确认保留的下载文件（不含本机绝对路径，前端通过接口访问）。 */
+  downloadedFiles: WechatDownloadedFile[];
   config: WechatChannelConfig;
 }
 

@@ -36,6 +36,8 @@ export interface CommandResult {
   todoId?: string;
   degraded?: boolean;
   pendingArchive?: PendingArchive;
+  /** 下载并已确认保留的文件，由 service 登记到 downloadedFiles。 */
+  downloadedFile?: ConfirmedFile;
 }
 
 export interface CaseLite {
@@ -133,6 +135,37 @@ function todayOverview(options: WechatCommandOptions): CommandResult {
   }
 }
 
+const KNOWN_EXTENSIONS = [
+  'pdf', 'ofd', 'doc', 'docx', 'xls', 'xlsx', 'jpg', 'jpeg', 'png', 'zip', 'xml', 'txt'
+];
+
+/** 税务/法院下载接口常返回无扩展名的路径，按魔数与 Content-Type 补正确后缀。 */
+function fileExtension(buffer: Buffer, contentType: string, rawName: string): string {
+  const lower = rawName.toLowerCase();
+  for (const ext of KNOWN_EXTENSIONS) {
+    if (lower.endsWith(`.${ext}`)) return ext;
+  }
+  const head = buffer.subarray(0, 8);
+  if (head.subarray(0, 5).toString('latin1') === '%PDF-') return 'pdf';
+  if (head[0] === 0xd0 && head[1] === 0xcf) return 'doc';
+  if (head[0] === 0x89 && head[1] === 0x50) return 'png';
+  if (head[0] === 0xff && head[1] === 0xd8) return 'jpg';
+  const ct = contentType.toLowerCase();
+  if (ct.includes('pdf')) return 'pdf';
+  if (ct.includes('ofd')) return 'ofd';
+  if (ct.includes('wordprocessingml')) return 'docx';
+  if (ct.includes('msword')) return 'doc';
+  if (ct.includes('spreadsheetml')) return 'xlsx';
+  if (ct.includes('ms-excel')) return 'xls';
+  if (ct.includes('png')) return 'png';
+  if (ct.includes('jpeg')) return 'jpg';
+  if (ct.includes('zip')) return 'zip';
+  if (ct.includes('xml')) return 'xml';
+  // 电子发票 OFD 是 zip 容器；文件名带 .docx 的情况上面已覆盖
+  if (head[0] === 0x50 && head[1] === 0x4b) return 'ofd';
+  return 'bin';
+}
+
 async function downloadUrl(url: string): Promise<{ fileName: string; filePath: string; size: number }> {
   let parsed: URL;
   try {
@@ -145,11 +178,16 @@ async function downloadUrl(url: string): Promise<{ fileName: string; filePath: s
   }
   const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
   if (!response.ok) throw new Error(`下载失败 HTTP ${response.status}`);
+  const contentType = response.headers.get('content-type') || '';
   const buffer = Buffer.from(await response.arrayBuffer());
   if (buffer.byteLength > 20 * 1024 * 1024) throw new Error('文件超过 20MiB，未下载');
   if (buffer.byteLength === 0) throw new Error('下载内容为空');
   const rawName = decodeURIComponent(path.basename(parsed.pathname)) || `download-${Date.now()}`;
-  const fileName = rawName.replace(/[^\w\u4e00-\u9fa5.\-]/g, '_').slice(0, 120);
+  const ext = fileExtension(buffer, contentType, rawName);
+  const stem = rawName.toLowerCase().endsWith(`.${ext}`)
+    ? rawName.slice(0, -(ext.length + 1))
+    : rawName;
+  const fileName = `${stem.replace(/[^\w\u4e00-\u9fa5.\-]/g, '_').slice(0, 110)}.${ext}`;
   const dir = path.join(wechatInboxDir(), 'incoming');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const filePath = path.join(dir, `${Date.now()}-${fileName}`);
@@ -157,13 +195,22 @@ async function downloadUrl(url: string): Promise<{ fileName: string; filePath: s
   return { fileName, filePath, size: buffer.byteLength };
 }
 
-export function confirmArchive(pending: PendingArchive): { text: string } {
+export interface ConfirmedFile {
+  fileName: string;
+  filePath: string;
+  size: number;
+  url: string;
+}
+
+export function confirmArchive(pending: PendingArchive): { text: string; file: ConfirmedFile } {
   const dir = path.join(wechatInboxDir(), 'confirmed');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const target = path.join(dir, path.basename(pending.filePath));
   if (fs.existsSync(pending.filePath)) fs.renameSync(pending.filePath, target);
+  const size = pending.size ?? (fs.existsSync(target) ? fs.statSync(target).size : 0);
   return {
-    text: `已放入待归档区：${pending.fileName}\n回工作台「微信助理」卡片查看，或在收件箱完成正式归档。`
+    text: `已保留 ${pending.fileName}（${(size / 1024).toFixed(0)} KB）。可在工作台「微信助理」卡片打开，或另存到案卷。`,
+    file: { fileName: pending.fileName, filePath: target, size, url: pending.url }
   };
 }
 
@@ -253,11 +300,12 @@ export async function handleWechatCommand(
       const pending: PendingArchive = { ...downloaded, url };
       if (options.confirmArchive) {
         return {
-          text: `已下载 ${downloaded.fileName}（${(downloaded.size / 1024).toFixed(0)} KB）到本机暂存区。\n回复「确认」放入待归档区，回复「取消」丢弃。`,
+          text: `已下载 ${downloaded.fileName}（${(downloaded.size / 1024).toFixed(0)} KB）。\n回复「确认」保留，之后可在工作台「微信助理」卡片打开或另存到案卷；回复「取消」丢弃。`,
           pendingArchive: pending
         };
       }
-      return { text: confirmArchive(pending).text };
+      const confirmed = confirmArchive(pending);
+      return { text: confirmed.text, downloadedFile: confirmed.file };
     } catch (err) {
       return { text: `归档下载失败：${err instanceof Error ? err.message : String(err)}` };
     }

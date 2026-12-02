@@ -1,0 +1,166 @@
+/**
+ * 微信下载文件的交付：预览、另存到案卷收件箱，以及历史文件的补登记。
+ * 只读微信私有暂存区；写入案卷时复用项目既有安全守卫与登记函数，
+ * 绝不 rename/删除已有案卷文件（坚果云红线）。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { INBOX_FOLDER_PATH } from '@litigation/shared';
+import {
+  assertValidTargetFolder,
+  getUniqueFilePath,
+  resolveSafeCasePath
+} from '../caseManager.js';
+import { getCaseRow } from '../db.js';
+import { registerCaseFile } from '../wordEditor.js';
+import {
+  readState,
+  writeState,
+  wechatInboxDir,
+  type WechatDownloadedFile
+} from './store.js';
+
+const KNOWN_EXTENSIONS = [
+  '.pdf', '.ofd', '.doc', '.docx', '.xls', '.xlsx', '.jpg', '.jpeg', '.png', '.zip', '.xml', '.txt'
+];
+
+function extensionFor(buffer: Buffer): string {
+  if (buffer.subarray(0, 5).toString('latin1') === '%PDF-') return '.pdf';
+  if (buffer[0] === 0xd0 && buffer[1] === 0xcf) return '.doc';
+  if (buffer[0] === 0x50 && buffer[1] === 0x4b) return '.ofd';
+  if (buffer[0] === 0x89 && buffer[1] === 0x50) return '.png';
+  if (buffer[0] === 0xff && buffer[1] === 0xd8) return '.jpg';
+  return '.bin';
+}
+
+function mimeFor(fileName: string, buffer: Buffer): string {
+  const ext = path.extname(fileName).toLowerCase();
+  if (ext === '.pdf' || buffer.subarray(0, 5).toString('latin1') === '%PDF-') return 'application/pdf';
+  if (ext === '.png') return 'image/png';
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.txt') return 'text/plain; charset=utf-8';
+  return 'application/octet-stream';
+}
+
+/**
+ * 历史遗留：早期下载的文件没有扩展名、也没有登记到 downloadedFiles。
+ * 服务启动时补一次扩展名并补登记，之后不再重复扫描。
+ */
+let reconciled = false;
+export function reconcileWechatFiles(): void {
+  if (reconciled) return;
+  reconciled = true;
+  try {
+    const state = readState();
+    const known = new Set(state.downloadedFiles.map((f) => path.resolve(f.filePath)));
+    let changed = false;
+    for (const sub of ['confirmed', 'incoming']) {
+      const dir = path.join(wechatInboxDir(), sub);
+      if (!fs.existsSync(dir)) continue;
+      for (const name of fs.readdirSync(dir)) {
+        const abs = path.join(dir, name);
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(abs);
+        } catch {
+          continue;
+        }
+        if (!stat.isFile() || known.has(path.resolve(abs))) continue;
+        const buffer = fs.readFileSync(abs);
+        const hasExt = KNOWN_EXTENSIONS.some((ext) => name.toLowerCase().endsWith(ext));
+        let finalAbs = abs;
+        let fileName = name;
+        if (!hasExt) {
+          fileName = `${name}${extensionFor(buffer)}`;
+          finalAbs = path.join(dir, fileName);
+          if (!fs.existsSync(finalAbs)) fs.renameSync(abs, finalAbs);
+        }
+        state.downloadedFiles.push({
+          id: `legacy_${Buffer.from(finalAbs).toString('hex').slice(-8)}`,
+          fileName,
+          filePath: finalAbs,
+          size: stat.size,
+          downloadedAt: stat.mtime.toISOString(),
+          sourceUrl: '',
+          fromUserId: state.lastFromUserId || undefined
+        });
+        changed = true;
+      }
+    }
+    if (changed) {
+      state.downloadedFiles = state.downloadedFiles.slice(-20);
+      writeState(state);
+    }
+  } catch {
+    // 暂存区不可读时不阻断服务启动
+  }
+}
+
+function findFile(id: string): WechatDownloadedFile | undefined {
+  return readState().downloadedFiles.find((file) => file.id === id);
+}
+
+/** 只允许访问微信暂存区内的文件，避免把任意绝对路径暴露出去。 */
+export function resolveWechatFile(id: string): { file: WechatDownloadedFile; absPath: string } {
+  const file = findFile(id);
+  if (!file) throw new Error('文件不存在或已被清理');
+  const root = path.resolve(wechatInboxDir());
+  const absPath = path.resolve(file.filePath);
+  if (absPath !== root && !absPath.startsWith(root + path.sep)) {
+    throw new Error('文件路径不在微信暂存区内');
+  }
+  if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+    throw new Error('文件已不存在');
+  }
+  return { file, absPath };
+}
+
+export function previewWechatFile(id: string): {
+  buffer: Buffer;
+  fileName: string;
+  mimeType: string;
+} {
+  const { file, absPath } = resolveWechatFile(id);
+  const buffer = fs.readFileSync(absPath);
+  return { buffer, fileName: file.fileName, mimeType: mimeFor(file.fileName, buffer) };
+}
+
+export interface SaveWechatFileResult {
+  caseId: string;
+  relPath: string;
+  docId?: string;
+  warning?: string;
+}
+
+/** 把已确认保留的文件复制进指定案件的收件箱并登记台账，源文件保留。 */
+export async function saveWechatFileToCase(
+  id: string,
+  caseId: string
+): Promise<SaveWechatFileResult> {
+  const { file, absPath } = resolveWechatFile(id);
+  const row = getCaseRow(caseId);
+  if (!row) throw new Error('案件不存在');
+  assertValidTargetFolder(caseId, INBOX_FOLDER_PATH);
+  const inboxAbs = resolveSafeCasePath(row.rootPath, INBOX_FOLDER_PATH);
+  fs.mkdirSync(inboxAbs, { recursive: true });
+  const { absPath: target, fileName: savedName } = getUniqueFilePath(inboxAbs, file.fileName);
+  fs.copyFileSync(absPath, target);
+  const relPath = path.posix.join(INBOX_FOLDER_PATH, savedName);
+
+  let docId: string | undefined;
+  let warning: string | undefined;
+  try {
+    const { document } = await registerCaseFile(caseId, relPath, { previewOnly: true });
+    docId = document.id;
+  } catch (err) {
+    // 文件已复制进收件箱并登记（parseStatus 为 failed），不把另存判为失败。
+    warning = `文件已放入收件箱，但解析未完成：${err instanceof Error ? err.message : String(err)}`;
+  }
+
+  const state = readState();
+  state.downloadedFiles = state.downloadedFiles.map((item) =>
+    item.id === id ? { ...item, savedCaseId: caseId, savedPath: relPath } : item
+  );
+  writeState(state);
+  return { caseId, relPath, docId, warning };
+}

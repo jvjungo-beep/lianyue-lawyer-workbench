@@ -615,7 +615,7 @@ test('pendingArchive 按 fromUserId 隔离，确认一个发送人不清除另�
   assert.ok(readState().pendingArchives['wx-archive-a']);
   assert.ok(readState().pendingArchives['wx-archive-b']);
   const confirmed = await handleWechatIncomingMessage(inbound('确认', 8203, 'wx-archive-a'), fakeCredentials, dependencies);
-  assert.match(confirmed?.resultText || '', /已放入待归档区/);
+  assert.match(confirmed?.resultText || '', /已保留/);
   assert.equal(readState().pendingArchives['wx-archive-a'], undefined);
   assert.equal(readState().pendingArchives['wx-archive-b']?.fileName, 'B.txt');
   const cleaned = readState();

@@ -124,6 +124,11 @@ import {
   unbindWechat,
   updateWechatConfig
 } from './wechatChannel/service.js';
+import {
+  previewWechatFile,
+  saveWechatFileToCase,
+  type SaveWechatFileResult
+} from './wechatChannel/fileDelivery.js';
 import { generateEvidenceListDocx, type EvidenceListEntry } from './docxExporter.js';
 import { createLawyer, deleteLawyer, listLawyers, updateLawyer } from './lawyerService.js';
 import { generateRetainerDocuments } from './retainerService.js';
@@ -287,6 +292,33 @@ export async function createApp() {
     submitWechatVerifyCode(req.body?.code || '')
   );
   app.post('/api/wechat/test', async () => testWechat());
+  // 微信下载文件：同源内联预览 + 另存到案件收件箱并登记台账。
+  app.get<{ Params: { id: string } }>('/api/wechat/files/:id/preview', async (req, reply) => {
+    try {
+      const { buffer, fileName, mimeType } = previewWechatFile(req.params.id);
+      reply.header('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+      reply.header('Cache-Control', 'no-store');
+      return reply.type(mimeType).send(buffer);
+    } catch (err) {
+      return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  app.post<{ Params: { id: string }; Body: { caseId?: string } }>(
+    '/api/wechat/files/:id/save',
+    async (req, reply): Promise<SaveWechatFileResult | { error: string }> => {
+      const caseId = req.body?.caseId?.trim();
+      if (!caseId) {
+        reply.code(400);
+        return { error: '请选择要归档的案件' };
+      }
+      try {
+        return await saveWechatFileToCase(req.params.id, caseId);
+      } catch (err) {
+        reply.code(400);
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
 
   app.get('/api/templates', async () => ({ templates: LITIGATION_TEMPLATES }));
 

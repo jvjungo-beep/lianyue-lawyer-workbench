@@ -40,6 +40,20 @@ export interface PendingArchive {
   fileName: string;
   filePath: string;
   url: string;
+  size?: number;
+}
+
+/** 微信下载并确认保留的文件，供工作台卡片打开或另存到案卷。 */
+export interface WechatDownloadedFile {
+  id: string;
+  fileName: string;
+  filePath: string;
+  size: number;
+  downloadedAt: string;
+  sourceUrl: string;
+  fromUserId?: string;
+  savedCaseId?: string;
+  savedPath?: string;
 }
 
 export interface WechatChannelState {
@@ -50,6 +64,8 @@ export interface WechatChannelState {
   pendingQrcode: PendingQrcode | null;
   /** 每个微信发送人独立的待确认归档，确认/取消绝不能读取其他发送人的槽位。 */
   pendingArchives: Record<string, PendingArchive>;
+  /** 最近确认保留的下载文件，最多 20 条。 */
+  downloadedFiles: WechatDownloadedFile[];
   verifyCode: string | null;
   lastFromUserId: string | null;
 }
@@ -83,6 +99,7 @@ export function readState(): WechatChannelState {
     recentResults: [],
       pendingQrcode: null,
       pendingArchives: {},
+      downloadedFiles: [],
       verifyCode: null,
     lastFromUserId: null
   };
@@ -104,6 +121,7 @@ export function readState(): WechatChannelState {
       recentResults: Array.isArray(raw.recentResults) ? raw.recentResults.slice(-20) : [],
       pendingQrcode: raw.pendingQrcode || null,
       pendingArchives: migratedPending,
+      downloadedFiles: Array.isArray(raw.downloadedFiles) ? raw.downloadedFiles.slice(-20) : [],
       verifyCode: typeof raw.verifyCode === 'string' ? raw.verifyCode : null,
       lastFromUserId: raw.lastFromUserId || null
     };

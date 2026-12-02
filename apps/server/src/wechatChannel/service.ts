@@ -21,8 +21,15 @@ import {
   type IlinkMessage,
   type UpdatesResult
 } from './ilinkClient.js';
-import { readState, writeState, wechatDataRoot, type WechatCredentials } from './store.js';
+import {
+  readState,
+  writeState,
+  wechatDataRoot,
+  type WechatChannelState,
+  type WechatCredentials
+} from './store.js';
 import { confirmArchive, discardArchive, handleWechatCommand } from './commandAdapter.js';
+import { reconcileWechatFiles } from './fileDelivery.js';
 import {
   isWechatHelpRequest,
   wechatTodoOperationId,
@@ -218,6 +225,26 @@ function completeProcessedBatch(journalId: string): void {
   writeProcessedMessages(state);
 }
 
+/** 下载确认后登记到私有状态，前端只拿到不含绝对路径的投影。 */
+function appendDownloadedFile(
+  state: WechatChannelState,
+  file: { fileName: string; filePath: string; size: number; url: string },
+  from: string
+): void {
+  state.downloadedFiles = [
+    ...state.downloadedFiles,
+    {
+      id: crypto.randomUUID().slice(0, 8),
+      fileName: file.fileName,
+      filePath: file.filePath,
+      size: file.size,
+      downloadedAt: new Date().toISOString(),
+      sourceUrl: file.url,
+      fromUserId: from
+    }
+  ].slice(-20);
+}
+
 export function getWechatStatus(): WechatChannelStatus {
   const state = readState();
   const pending = state.pendingQrcode;
@@ -236,6 +263,10 @@ export function getWechatStatus(): WechatChannelStatus {
     needsVerifyCode,
     prerequisites: PREREQUISITES,
     recentResults: state.recentResults.slice().reverse(),
+    downloadedFiles: state.downloadedFiles
+      .slice()
+      .reverse()
+      .map(({ filePath: _filePath, ...rest }) => rest),
     config: state.config
   };
   return status;
@@ -252,6 +283,8 @@ function startLoop(): void {
 }
 
 export function startWechatChannel(): void {
+  // 历史下载文件补扩展名并补登记，只在启动时跑一次。
+  reconcileWechatFiles();
   const state = readState();
   if (!state.config.enabled) {
     stateKind = 'disabled';
@@ -391,9 +424,11 @@ export async function handleWechatIncomingMessage(
   if (accessDenial) {
     resultText = accessDenial;
   } else if (pendingArchive && /^(确认|确认归档|好|是|ok)$/i.test(trimmed)) {
-    resultText = confirmArchive(pendingArchive).text;
+    const confirmed = confirmArchive(pendingArchive);
+    resultText = confirmed.text;
     const next = readState();
     next.pendingArchives = Object.fromEntries(Object.entries(next.pendingArchives).filter(([owner]) => owner !== from));
+    appendDownloadedFile(next, confirmed.file, from);
     writeState(next);
   } else if (pendingArchive && /^(取消|不要|算了|否)$/.test(trimmed)) {
     discardArchive(pendingArchive);
@@ -427,9 +462,14 @@ export async function handleWechatIncomingMessage(
       taskId = result.taskId;
       caseId = result.caseId;
       todoId = result.todoId;
-      if (result.pendingArchive) {
+      if (result.pendingArchive || result.downloadedFile) {
         const next = readState();
-        next.pendingArchives = Object.fromEntries([...Object.entries(next.pendingArchives).filter(([owner]) => owner !== from), [from, result.pendingArchive!]]);
+        if (result.pendingArchive) {
+          next.pendingArchives = Object.fromEntries([...Object.entries(next.pendingArchives).filter(([owner]) => owner !== from), [from, result.pendingArchive!]]);
+        }
+        if (result.downloadedFile) {
+          appendDownloadedFile(next, result.downloadedFile, from);
+        }
         writeState(next);
       }
     } catch (err) {
