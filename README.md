@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.104`** · 累计迭代：**104 个版本**（`v0.1` → `v0.104`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.105`** · 累计迭代：**105 个版本**（`v0.1` → `v0.105`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.105` | 2026-12-03 | 修复法院短信「法庭调查」通知不生成开庭事项：新增法庭调查/庭前会议/听证/庭询关键词与 PDF 换行两段式抽取；本次 case_8046cd62 的 2026-12-22 09:30 法庭调查已补登记并在 dashboard/3090 可见。服务端 429/429、构建通过；运行中 3090 需重启后新短信生效 | [HANDOVER_v0.105.md](docs/handover/HANDOVER_v0.105.md) |
 | `v0.104` | 2026-12-03 | 修复委托手续 CLI 并发覆盖、金额误读、刑事授权阶段倒序以及必填事实占位 | [HANDOVER_v0.104.md](docs/handover/HANDOVER_v0.104.md) |
 | `v0.103` | 2026-12-03 | 委托手续支持 Agent 定向生成及 Word 下载，修复双律师漏名、个人授权书误写起诉方、刑事授权和阶段、收费冲突与会见信分页 | [HANDOVER_v0.103.md](docs/handover/HANDOVER_v0.103.md) |
 | `v0.102` | 2026-12-02 | 委托手续生成实测与三处修复：刑事本人委托凭明确「本人」关系放行（关系不明仍拒绝并指引）；单律师时清理律师2空槽（指派句「、律师」、函件行尾、空白第二受委托人块），非文字指纹不变量保持；输入校验错误改返 400。Python 110/110、服务端 427/427、Web 78/78 与隔离实测通过 | [HANDOVER_v0.102.md](docs/handover/HANDOVER_v0.102.md) |

@@ -87,6 +87,20 @@ test('广东高院传票版式：应到时间关键词与 PDF 排版空白日期
   assert.equal(extractHearing([{pageNumber:1,text:'本传票于 2026 年 12 月 2 日 发出。'}]),undefined);
 });
 
+test('法庭调查通知：关键词与 PDF 换行拆分仍能抽出开庭日期',()=>{
+  const notice='本院受理上诉人深圳市宇桓基础工程有限公司与被上诉人东莞华湖房地产开发有限公司一案。\n法庭调查定\n于 2026 年 12 月 22 日 09:30 在广东省东莞市中级人民法院第六法庭进\n行，请当事人持本人有效身份证件按时到庭。';
+  const hearing=extractHearing([{pageNumber:1,text:notice}]);
+  assert.equal(hearing?.eventDate,'2026-12-22');
+  assert.equal(hearing?.eventTime,'09:30');
+  assert.equal(hearing?.eventType,'开庭');
+  assert.equal(hearing?.title,'法庭调查');
+  assert.match(hearing?.quote || '', /法庭调查定.*2026 年 12 月 22 日/);
+  assert.match(hearing?.place || '', /第六法庭/);
+  // 无日期的程序说明、改期通知不得登记
+  assert.equal(extractHearing([{pageNumber:1,text:'各位当事人在法庭调查前，可将上诉状、答辩状等材料提交本院。'}]),undefined);
+  assert.equal(extractHearing([{pageNumber:1,text:'法庭调查定于 2026 年 12 月 22 日 09:30 改期举行。'}]),undefined);
+});
+
 test('总控绑定使用唯一卷宗目录，共享回填走当前账号且不复制到本地',async t=>{
   const {profile,rootPath}=createNewCase({caseName:'模拟共享案'});
   const headers={host:'127.0.0.1:3090','x-litigation-workbench':'1',cookie:'dash_session=fixture'};
