@@ -115,6 +115,18 @@ test('人员发现只看第一层普通目录，同名不同路径不合并，�
   assert.equal((await getTeamTodoConfig()).members.length, 3);
 });
 
+test('读取配置即重新发现成员：工作日志目录新建文件夹后刷新可见，无需先保存', async () => {
+  const before = await getTeamTodoConfig();
+  assert.ok(!before.members.some((member) => member.name === '王律师'));
+  fs.mkdirSync(path.join(fixture.workLogRoot, '王律师'));
+  const refreshed = await getTeamTodoConfig();
+  const wang = refreshed.members.find((member) => member.name === '王律师');
+  assert.ok(wang?.available);
+  // 发现结果已写回私有配置，与保存目录触发的发现一致
+  const persisted = JSON.parse(fs.readFileSync(path.join(fixture.deviceA, 'team-todos.json'), 'utf-8')) as { members: TeamPerson[] };
+  assert.ok(persisted.members.some((member) => member.name === '王律师' && member.available));
+});
+
 test('创建缺省派给记录人，不编造案件或日期，并发与跨设备重试幂等且冲突明确', async () => {
   const input: CreateTeamTodoInput = {
     content: '  核对合成材料并回复。  ',

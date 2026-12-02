@@ -135,7 +135,7 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
       <section className="rounded-lg border border-slate-200 bg-white p-4">
         <div className="flex items-start justify-between gap-3">
           <div><h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><FolderOpen className="h-4 w-4 text-[#a61e3c]" />团队待办目录</h4><p className="mt-1 text-[11px] leading-5 text-slate-500">工作日志目录用于发现成员与记录人，待办目录用于保存团队待办。选择只暂存在表单中，点击保存后才通过本机 API 生效；不使用 localStorage 充当服务端事实源。</p></div>
-          <button type="button" onClick={() => void load()} disabled={loading || saving} className="btn-secondary flex h-8 shrink-0 items-center gap-1 px-2.5 text-xs cursor-pointer disabled:opacity-40"><RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />刷新</button>
+          <button type="button" title="重新读取配置并重新发现工作日志目录中的成员" onClick={() => void load()} disabled={loading || saving} className="btn-secondary flex h-8 shrink-0 items-center gap-1 px-2.5 text-xs cursor-pointer disabled:opacity-40"><RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />刷新</button>
         </div>
 
         {loading && !config ? <p className="mt-4 flex items-center text-xs text-slate-400"><Loader2 className="mr-2 h-4 w-4 animate-spin" />正在读取团队待办配置…</p> : (

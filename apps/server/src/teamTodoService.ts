@@ -195,6 +195,9 @@ export async function discoverTeamMembers(): Promise<TeamPerson[]> {
 }
 
 export async function getTeamTodoConfig(): Promise<TeamTodoConfig> {
+  // 读取配置即完成一次成员发现：设置页「刷新」只调本接口，若不重新发现，
+  // 工作日志目录里新建的成员文件夹要等下次保存或打开待办面板才可见。
+  await discoverMembersInternal();
   return cloneConfig(readTeamTodoConfig());
 }
 
