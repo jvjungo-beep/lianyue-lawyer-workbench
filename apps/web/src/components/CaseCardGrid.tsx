@@ -2,7 +2,16 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, CheckSquare, ChevronDown, FolderPlus, RefreshCw, ScanSearch, Search, Square, Trash2, X } from 'lucide-react';
 import type { BulkDismissResult, CaseBusinessCategory, CaseSummary, CaseWorkStatus } from '@litigation/shared';
 import { summarizeCaseCategories } from '../caseCategorySummary';
-import { filterMainCaseListByStatus, getMainCaseListEligibleCases } from '../mainCaseList';
+import {
+  UNASSIGNED_ATTORNEY as UNASSIGNED_SENTINEL,
+  matchesCaseListFilters,
+  splitAttorneys
+} from '../caseListFilters';
+import {
+  filterMainCaseListByStatus,
+  filterMainCaseListForCategoryCounts,
+  getMainCaseListEligibleCases
+} from '../mainCaseList';
 import type { MainCaseListStatus } from '../mainCaseList';
 import { api } from '../api';
 import { pruneSelectedIds, selectFilteredIds, toggleSelectedId } from '../bulkCaseActions';
@@ -79,20 +88,6 @@ function getCategoryCard(category?: CaseBusinessCategory) {
   return CATEGORY_CARDS.find((card) => card.key === category);
 }
 
-function splitAttorneys(raw?: string): string[] {
-  if (!raw) return [];
-  return Array.from(
-    new Set(
-      raw
-        .split(/[、,，;；/／\s]+/)
-        .map((s) => s.trim())
-        .filter(Boolean)
-    )
-  );
-}
-
-const UNASSIGNED_SENTINEL = '__UNASSIGNED__';
-
 export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   cases,
   onEnterCase,
@@ -138,23 +133,19 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   }, [individualAttorneys, attorneyQuery]);
 
   const filtered = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    const aq = attorneyQuery.trim().toLowerCase();
     return filterMainCaseListByStatus(cases, status).filter((item) => {
       if (category !== 'all' && item.businessCategory !== category) return false;
-      const itemAttorneys = splitAttorneys(item.attorney);
-      if (attorneyQuery === UNASSIGNED_SENTINEL) {
-        if (itemAttorneys.length > 0) return false;
-      } else if (aq) {
-        if (!itemAttorneys.some((name) => name.toLowerCase().includes(aq))) return false;
-      }
-      if (!query) return true;
-      return [item.name, item.caseNumber, item.court, item.attorney || '', item.stage || '']
-        .some((value) => value.toLowerCase().includes(query));
+      return matchesCaseListFilters(item, search, attorneyQuery);
     });
   }, [cases, search, status, category, attorneyQuery]);
 
-  const categorySummary = useMemo(() => summarizeCaseCategories(filtered), [filtered]);
+  // 分类卡数字只跟状态/搜索/承办人走，不跟当前选中的分类走：
+  // 否则点“民事”后刑事/常顾/非诉会显示 0，无法再切换。
+  const categoryCountCases = useMemo(
+    () => filterMainCaseListForCategoryCounts(cases, { status, search, attorneyQuery }),
+    [cases, search, status, attorneyQuery]
+  );
+  const categorySummary = useMemo(() => summarizeCaseCategories(categoryCountCases), [categoryCountCases]);
 
   useEffect(() => {
     setSelectedIds(new Set());
@@ -335,7 +326,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
       )}
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[11px] text-slate-500">当前筛选 {categorySummary.total} 个 · 分类数字随全部筛选条件实时更新</p>
+        <p className="text-[11px] text-slate-500">当前筛选 {filtered.length} 个 · 分类数字随状态、搜索、承办人筛选实时更新</p>
         {categorySummary.unclassified > 0 && (
           <span className="text-[10px] text-slate-400">另有 {categorySummary.unclassified} 个未分类</span>
         )}
