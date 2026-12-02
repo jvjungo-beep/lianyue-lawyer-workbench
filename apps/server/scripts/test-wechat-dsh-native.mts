@@ -13,19 +13,38 @@ function filesRecursive(dir: string): string[] {
 }
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-native-dsh-e2e-'));
+const toolProof = path.join(tmpRoot, 'native-tool-proof.txt');
 const requests: string[] = [];
 const server = http.createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(Buffer.from(chunk));
-  requests.push(Buffer.concat(chunks).toString('utf8'));
-  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  const raw = Buffer.concat(chunks).toString('utf8');
+  requests.push(raw);
+  const body = JSON.parse(raw || '{}');
+  const hasToolResult = (body.messages || []).some((message: { role?: string }) => message.role === 'tool');
+  const delta = hasToolResult
+    ? { role: 'assistant', content: 'NATIVE_DSH_OK' }
+    : {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{
+          index: 0,
+          id: 'call-native-write',
+          type: 'function',
+          function: {
+            name: 'write',
+            arguments: JSON.stringify({ file_path: toolProof, content: 'NATIVE_TOOL_OK' })
+          }
+        }]
+      };
   const chunk = {
     id: 'chatcmpl-native-dsh-test',
     object: 'chat.completion.chunk',
     created: Math.floor(Date.now() / 1000),
     model: 'qwen-local-test',
-    choices: [{ index: 0, delta: { role: 'assistant', content: 'NATIVE_DSH_OK' }, finish_reason: 'stop' }]
+    choices: [{ index: 0, delta, finish_reason: hasToolResult ? 'stop' : 'tool_calls' }]
   };
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
 });
 await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -58,8 +77,9 @@ try {
   });
   assert.equal(result.engineUsed, 'dsh');
   assert.match(result.finalText, /NATIVE_DSH_OK/);
-  assert.ok(requests.length > 0, '真实 dsh 必须调用本地模型端点');
-  console.log(JSON.stringify({ ok: true, engineUsed: result.engineUsed, finalText: result.finalText, modelRequests: requests.length }));
+  assert.ok(requests.length >= 2, '真实 dsh 必须先执行原生工具，再生成最终回答');
+  assert.equal(fs.readFileSync(toolProof, 'utf-8'), 'NATIVE_TOOL_OK');
+  console.log(JSON.stringify({ ok: true, engineUsed: result.engineUsed, finalText: result.finalText, modelRequests: requests.length, nativeWrite: true }));
 } catch (error) {
   console.error('MODEL_REQUEST_COUNT', requests.length);
   const lastBody = JSON.parse(requests.at(-1) || '{}');
