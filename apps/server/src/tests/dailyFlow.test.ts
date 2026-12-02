@@ -75,6 +75,18 @@ test('短信逐件归档到真实子目录、重复投递、原节点改期、�
   assert.equal(extractHearing([{pageNumber:1,text:'原定2026年12月9日开庭，另行通知。'}]),undefined);
 });
 
+test('广东高院传票版式：应到时间关键词与 PDF 排版空白日期均可抽出开庭',()=>{
+  const summons='广东省高级人民法院\n传 票\n案 号 （2026）粤民终 83 号\n案 由 股权转让纠纷\n被传唤人 深圳市恒丰润房地产开发有限公司\n传唤事由 法庭调查\n应到时间 2026 年 12 月 23 日 14:30\n应到处所 第九法庭\n注意事项\n1. 被传唤人必须准时到达应到处所。';
+  const hearing=extractHearing([{pageNumber:1,text:summons}]);
+  assert.equal(hearing?.eventDate,'2026-12-23');
+  assert.equal(hearing?.eventTime,'14:30');
+  assert.equal(hearing?.eventType,'开庭');
+  assert.equal(hearing?.quote,'应到时间 2026 年 12 月 23 日 14:30');
+  // 无关键词的单纯日期、被排除词命中的句子仍不登记
+  assert.equal(extractHearing([{pageNumber:1,text:'应到时间 2026 年 12 月 23 日 14:30 改期举行。'}]),undefined);
+  assert.equal(extractHearing([{pageNumber:1,text:'本传票于 2026 年 12 月 2 日 发出。'}]),undefined);
+});
+
 test('总控绑定使用唯一卷宗目录，共享回填走当前账号且不复制到本地',async t=>{
   const {profile,rootPath}=createNewCase({caseName:'模拟共享案'});
   const headers={host:'127.0.0.1:3090','x-litigation-workbench':'1',cookie:'dash_session=fixture'};

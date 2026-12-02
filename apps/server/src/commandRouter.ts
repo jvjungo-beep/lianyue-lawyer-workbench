@@ -162,11 +162,12 @@ export function parseDeadlineByRules(input: string, now = new Date()): DeadlineD
   const text = input.trim();
   if (!text) return [];
   let eventDate = '';
-  const absolute = text.match(/(20\d{2})[-年/.](\d{1,2})[-月/.](\d{1,2})日?/);
+  // PDF 排版常在数字与年月日之间留空白（如「2026 年 12 月 23 日」），日期匹配必须容忍。
+  const absolute = text.match(/(20\d{2})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})\s*日?/);
   if (absolute) {
     eventDate = resolveCalendarDate(Number(absolute[1]), Number(absolute[2]), Number(absolute[3])) || '';
   } else {
-    const monthDay = text.match(/(?<!\d)(\d{1,2})月(\d{1,2})日?/);
+    const monthDay = text.match(/(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*日?/);
     if (monthDay) {
       const m = Number(monthDay[1]);
       const d = Number(monthDay[2]);

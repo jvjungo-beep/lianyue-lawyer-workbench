@@ -236,8 +236,9 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           folderOriginalFileName: it.originalFileName,
           folderSuggestion: old?.suggestedFolderPath === it.targetFolderPath ? old.folderSuggestion : undefined,
           // The lawyer's own confirmations (hearing, position, party roles) survive AI adjustments.
-          confirmHearing: old?.confirmHearing,
-          confirmPreservation: old?.confirmPreservation,
+          // 文书明示开庭/保全日期时默认勾选登记（与案号精准自动归档口径一致），律师可手动取消。
+          confirmHearing: old?.confirmHearing ?? Boolean(it.hearing),
+          confirmPreservation: old?.confirmPreservation ?? Boolean(it.preservationExpiries?.length),
           position: old?.position,
           ourPartyNames: old?.ourPartyNames,
           opponentNames: old?.opponentNames
@@ -297,7 +298,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
 
   const handleSendGuidance = async () => {
     const text = chatInput.trim();
-    if (!text || chatBusy || stagedItems.length === 0) return;
+    if (!text || chatBusy) return;
     const history = chatMessages.slice(-10).map((m) => ({ role: m.role, content: m.content }));
     setChatMessages((prev) => [...prev, { id: crypto.randomUUID(), role: 'user', content: text }]);
     setChatInput('');
@@ -1084,15 +1085,15 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                   placeholder={
                     stagedItems.length > 0
                       ? '输入对 AI 的指示，Enter 发送，Shift+Enter 换行；最终归档仍需你逐条确认'
-                      : '先拖入材料或识别短信，即可对话指导 AI 分拣'
+                      : '可直接提问；拖入材料或识别短信后，还能对话指导 AI 分拣'
                   }
                   className="field-control flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                  disabled={chatBusy || stagedItems.length === 0}
+                  disabled={chatBusy}
                 />
                 <button
                   type="button"
                   onClick={() => void handleSendGuidance()}
-                  disabled={chatBusy || !chatInput.trim() || stagedItems.length === 0}
+                  disabled={chatBusy || !chatInput.trim()}
                   className="brand-primary flex shrink-0 items-center gap-1 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-45 cursor-pointer"
                 >
                   {chatBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
