@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowUp, Check, CheckSquare, ChevronRight, FolderOpen, FolderPlus, Loader2, Square, X } from 'lucide-react';
+import { ArrowUp, Check, CheckSquare, ChevronRight, Cloud, Clock3, FolderOpen, FolderPlus, Loader2, Square, X } from 'lucide-react';
 import { api } from '../api';
-import type { FolderPickerEntry } from '@litigation/shared';
+import type { FolderPickerEntry, NutstoreSyncRoot } from '@litigation/shared';
 
 interface FolderPickerDialogProps {
   open: boolean;
@@ -42,6 +42,26 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
   const [creatingOpen, setCreatingOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingBusy, setCreatingBusy] = useState(false);
+  const [quickRoots, setQuickRoots] = useState<NutstoreSyncRoot[]>([]);
+  const [quickLoading, setQuickLoading] = useState(false);
+  const [recentPaths, setRecentPaths] = useState<string[]>([]);
+
+  const RECENT_KEY = 'litigation.folderPicker.recent';
+  const readRecent = (): string[] => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]') as unknown;
+      return Array.isArray(parsed)
+        ? parsed.filter((item): item is string => typeof item === 'string').slice(0, 10)
+        : [];
+    } catch {
+      return [];
+    }
+  };
+  const rememberPaths = (paths: string[]) => {
+    const next = Array.from(new Set([...paths.filter(Boolean), ...recentPaths])).slice(0, 10);
+    setRecentPaths(next);
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify(next)); } catch { /* 本机浏览器禁用存储时忽略 */ }
+  };
 
   const loadDir = async (dir?: string) => {
     setLoading(true);
@@ -56,13 +76,26 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
   };
 
   useEffect(() => {
-    if (open) {
-      setSelected(mode === 'multi' ? preselected || [] : []);
-      setBrowse(null);
-      setCreatingOpen(false);
-      setNewFolderName('');
-      void loadDir(initialPath || undefined);
-    }
+    if (!open) return;
+    let cancelled = false;
+    setSelected(mode === 'multi' ? preselected || [] : []);
+    setBrowse(null);
+    setCreatingOpen(false);
+    setNewFolderName('');
+    setRecentPaths(readRecent());
+    setQuickLoading(true);
+    api.getNutstoreRoots()
+      .then((result) => {
+        if (!cancelled) setQuickRoots(result.roots.filter((root) => root.available));
+      })
+      .catch(() => {
+        if (!cancelled) setQuickRoots([]);
+      })
+      .finally(() => {
+        if (!cancelled) setQuickLoading(false);
+      });
+    void loadDir(initialPath || undefined);
+    return () => { cancelled = true; };
     // 仅在打开时初始化一次；浏览过程由按钮驱动
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -105,10 +138,16 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
   const handleConfirm = () => {
     if (loading || creatingBusy || error) return;
     if (mode === 'single') {
-      if (browse) onConfirm([browse.current]);
+      if (browse) {
+        rememberPaths([browse.current]);
+        onConfirm([browse.current]);
+      }
       return;
     }
-    if (selected.length > 0) onConfirm(selected);
+    if (selected.length > 0) {
+      rememberPaths(selected);
+      onConfirm(selected);
+    }
   };
 
   const resolvedTitle = title || (mode === 'single' ? '选择文件夹' : '勾选多个文件夹');
@@ -120,6 +159,9 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
   const resolvedFooterHint =
     footerHint ||
     (mode === 'single' ? '将选定当前显示的目录' : '确定后全部加入追加列表');
+  const nutstoreRoots = quickRoots.filter((root) => root.kind === 'nutstore');
+  const storageRoots = quickRoots.filter((root) => root.kind === 'storage');
+  const recentOnly = recentPaths.filter((item) => !quickRoots.some((root) => root.path === item));
 
   return (
     <div className="modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4">
@@ -127,7 +169,7 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={resolvedTitle}
-        className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl"
+        className="flex max-h-[85vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#e5e8ed] px-5 py-3.5">
@@ -235,6 +277,79 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
 
         {/* Body */}
         <div className="flex min-h-[280px] flex-1">
+          <div className="flex w-52 shrink-0 flex-col border-r border-[#e5e8ed] bg-[#fafbfc]">
+            <div className="border-b border-[#e5e8ed] px-3 py-2 text-[11px] font-medium text-slate-500">快速进入</div>
+            <div className="flex-1 space-y-3 overflow-y-auto px-2 py-2 thin-scroll">
+              {quickLoading && (
+                <div className="flex items-center gap-1.5 px-2 py-2 text-[11px] text-slate-400">
+                  <Loader2 className="h-3 w-3 animate-spin" /> 正在识别坚果云目录…
+                </div>
+              )}
+              {!quickLoading && nutstoreRoots.length === 0 && (
+                <div className="px-2 py-1 text-[10px] leading-4 text-slate-400">未识别到坚果云同步文件夹；仍可手动浏览。</div>
+              )}
+              {nutstoreRoots.length > 0 && (
+                <div>
+                  <div className="flex items-center gap-1 px-2 pb-1 text-[10px] font-medium tracking-[0.08em] text-slate-400">
+                    <Cloud className="h-3 w-3" /> 坚果云同步
+                  </div>
+                  {nutstoreRoots.map((root) => (
+                    <button
+                      key={root.path}
+                      type="button"
+                      onClick={() => void loadDir(root.path)}
+                      title={root.path}
+                      className={`flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-[11px] hover:bg-white ${
+                        browse?.current === root.path ? 'bg-white font-medium text-[#a61e3c]' : 'text-slate-700'
+                      }`}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{root.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {storageRoots.length > 0 && (
+                <div>
+                  <div className="flex items-center gap-1 px-2 pb-1 text-[10px] font-medium tracking-[0.08em] text-slate-400">
+                    <FolderOpen className="h-3 w-3" /> 本机
+                  </div>
+                  {storageRoots.map((root) => (
+                    <button
+                      key={root.path}
+                      type="button"
+                      onClick={() => void loadDir(root.path)}
+                      title={root.path}
+                      className={`flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-[11px] hover:bg-white ${
+                        browse?.current === root.path ? 'bg-white font-medium text-[#a61e3c]' : 'text-slate-700'
+                      }`}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{root.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {recentOnly.length > 0 && (
+                <div>
+                  <div className="flex items-center gap-1 px-2 pb-1 text-[10px] font-medium tracking-[0.08em] text-slate-400">
+                    <Clock3 className="h-3 w-3" /> 最近使用
+                  </div>
+                  {recentOnly.slice(0, 8).map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => void loadDir(item)}
+                      title={item}
+                      className={`flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-[11px] hover:bg-white ${
+                        browse?.current === item ? 'bg-white font-medium text-[#a61e3c]' : 'text-slate-600'
+                      }`}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{item.split('/').filter(Boolean).slice(-1)[0] || item}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
           <div className="flex-1 overflow-y-auto px-2 py-2 thin-scroll">
             {loading && (
               <div className="flex h-full items-center justify-center text-slate-400">

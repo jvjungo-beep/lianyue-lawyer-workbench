@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.105`** · 累计迭代：**105 个版本**（`v0.1` → `v0.105`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.106`** · 累计迭代：**106 个版本**（`v0.1` → `v0.106`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.106` | 2026-12-03 | 文件夹选择器新增“快速进入”：自动列出 23 个坚果云同步根 + 本机案卷根，点击直接跳转；确认路径写入“最近使用”，建案向导记住上次案件父目录；所有共享选择器入口同时生效。Web 78/78、构建与 Playwright 实测通过；3090 已自动重启 | [HANDOVER_v0.106.md](docs/handover/HANDOVER_v0.106.md) |
 | `v0.105` | 2026-12-03 | 修复法院短信「法庭调查」通知不生成开庭事项：新增法庭调查/庭前会议/听证/庭询关键词与 PDF 换行两段式抽取；本次 case_8046cd62 的 2026-12-22 09:30 法庭调查已补登记并在 dashboard/3090 可见。服务端 429/429、构建通过；运行中 3090 需重启后新短信生效 | [HANDOVER_v0.105.md](docs/handover/HANDOVER_v0.105.md) |
 | `v0.104` | 2026-12-03 | 修复委托手续 CLI 并发覆盖、金额误读、刑事授权阶段倒序以及必填事实占位 | [HANDOVER_v0.104.md](docs/handover/HANDOVER_v0.104.md) |
 | `v0.103` | 2026-12-03 | 委托手续支持 Agent 定向生成及 Word 下载，修复双律师漏名、个人授权书误写起诉方、刑事授权和阶段、收费冲突与会见信分页 | [HANDOVER_v0.103.md](docs/handover/HANDOVER_v0.103.md) |

@@ -61,11 +61,23 @@ function parseParties(value: string) {
   return parseIntakePartyNames(value).map((name) => ({ name, aliases: [] }));
 }
 
+const CASE_PARENT_DIR_KEY = 'litigation.caseParentDir';
+
+function rememberedCaseParentDir(): string {
+  try { return localStorage.getItem(CASE_PARENT_DIR_KEY) || ''; } catch { return ''; }
+}
+
+function rememberCaseParentDir(dir: string): void {
+  try {
+    if (dir.trim()) localStorage.setItem(CASE_PARENT_DIR_KEY, dir.trim());
+  } catch { /* 浏览器禁用本地存储时忽略 */ }
+}
+
 function initialForm() {
   return {
     caseName: '', businessCategory: 'civil' as CaseBusinessCategory, caseNumber: '', court: '', causeOfAction: '',
     stage: '', attorney: '', ourPosition: 'plaintiff' as PartyPosition, ourPartyName: '', oppPartyName: '',
-    caseParentDir: '', saveTargetDir: '',
+    caseParentDir: rememberedCaseParentDir(), saveTargetDir: '',
     feeAmount: '', feeType: 'fixed' as CaseIntakeFeeType,
     partyType: '' as IntakePartyType, upfrontFee: '', riskRate: '', counselStart: '', counselEnd: '', counselTerm: '',
     legalRep: '', legalRepPosition: '', clientIdNo: '', clientPhone: '', clientRelationship: '', detention: '',
@@ -276,6 +288,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       if (createAttempt.current?.key !== key) createAttempt.current = { key, operationId: crypto.randomUUID() };
       const result = await api.createCase({ ...payload, operationId: createAttempt.current.operationId });
       createAttempt.current = null;
+      rememberCaseParentDir(form.caseParentDir);
       const next = { caseId: result.profile.caseId, profile: result.profile, rootPath: result.rootPath };
       setCreated(next);
       setForm((previous) => ({ ...previous, saveTargetDir: defaultRetainerTargetDir(result.rootPath) }));
@@ -814,7 +827,15 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
         </div>
         <div className="flex shrink-0 items-center justify-between border-t border-slate-100 px-4 py-3 text-[11px] text-slate-500"><span>关闭后从案件资料继续办理；线上结果不明时先回查，不重复提交。</span><div className="space-x-2">{step > 1 && <button type="button" onClick={() => setStep(step - 1)} className={buttonCls}>上一步</button>}<button type="button" onClick={onClose} className={buttonCls}>关闭</button></div></div>
       </div>
-      <FolderPickerDialog open={pickerMode !== null} mode="single" initialPath={pickerMode === 'caseDir' ? form.caseParentDir || defaultStorageRoot || '' : form.saveTargetDir || (created ? `${created.rootPath}/01_基础信息与代理手续/01_委托合同与授权委托书` : defaultStorageRoot || '')} title={pickerMode === 'saveDir' ? '选择委托手续保存文件夹' : '选择案件文件夹位置'} confirmLabel="选定为保存位置" onConfirm={(paths) => { if (pickerMode === 'caseDir') setField('caseParentDir', paths[0] || ''); if (pickerMode === 'saveDir') setField('saveTargetDir', paths[0] || ''); setPickerMode(null); }} onClose={() => setPickerMode(null)} />
+      <FolderPickerDialog open={pickerMode !== null} mode="single" initialPath={pickerMode === 'caseDir' ? form.caseParentDir || defaultStorageRoot || '' : form.saveTargetDir || (created ? `${created.rootPath}/01_基础信息与代理手续/01_委托合同与授权委托书` : defaultStorageRoot || '')} title={pickerMode === 'saveDir' ? '选择委托手续保存文件夹' : '选择案件文件夹位置'} confirmLabel="选定为保存位置" onConfirm={(paths) => {
+        if (pickerMode === 'caseDir') {
+          const dir = paths[0] || '';
+          setField('caseParentDir', dir);
+          rememberCaseParentDir(dir);
+        }
+        if (pickerMode === 'saveDir') setField('saveTargetDir', paths[0] || '');
+        setPickerMode(null);
+      }} onClose={() => setPickerMode(null)} />
     </div>
   );
 };
