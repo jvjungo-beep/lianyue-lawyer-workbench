@@ -3,7 +3,7 @@
 本项目是面向国内诉讼律师的定制智能体工作台（自研三栏 Web 前端 + DeepSeek Harness `dsh` 内核 + 独立法律 MCP + Pro 4000 MinerU 4.2.3 远程 OCR）。
 
 ## 接手必读
-1. **先读最新交接文档**：打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引，并完整阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.94.md](docs/handover/HANDOVER_v0.94.md)）。
+1. **先读最新交接文档**：打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引，并完整阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.95.md](docs/handover/HANDOVER_v0.95.md)）。
 2. **数据与安全红线**：
    - 案件文件真实存放在 `CASE_STORAGE_ROOT`（未指定时：若外置硬盘 `/Volumes/external 4t` 已挂载则用 `/Volumes/external 4t/自研harness`，否则自动回退至 `~/LitigationHarnessData`；不要把业务案卷写进代码仓库目录）。
    - 严禁将 `.env` 中的任何 API Key（DeepSeek / Qwen / MinerU）提交到文档、代码或日志中。
@@ -15,6 +15,7 @@
    - Word 微调使用浏览器内 SuperDoc，必须保持 `telemetry: { enabled: false }`；不得恢复外部 ONLYOFFICE 服务或默认遥测。AGPL／商业许可边界见最新交接。
    - 右栏仅限原件预览与 DOCX／DOC／MD／TXT 轻量编辑，登记时必须 `previewOnly: true`，不得为预览调用视觉模型或 OCR，不得恢复 OCR／索引文本入口。
    - 合同审查、合同审核、合同审阅、合同修订/修改及协议审查一律属于常年顾问（`retainer`），严禁计入非诉专项（`non_litigation`）；即使单独立项或名称带“专项”也不改变。实现与存量校正见 v0.93 交接。
+   - 收件箱归档目录推荐必须以文书类型为准：法院文书优先本案真实「法院文件」及「法院程序文件／court-docs」等相似目录，均无时新建顶层「法院文件」，严禁用 `dirs[0]` 或任意真实目录兜底；非法院文书按类型匹配，模棱两可回退标准目录。实现见 `packages/shared/src/archiveFolderSuggestion.ts` 与 v0.95 交接。
    - 业务总控同步只读复制件，先 dry-run 再备份数据库；按唯一目录／案号匹配，使用 `business-control:` operationId 去重，禁止改写总控源文件或重复建案。
    - 本地台账的 JSON／MD 由系统生成，不作为独立可编辑事实源；迁移前必须用 `VACUUM INTO` 备份并等待刷新完成，禁止覆盖目标已有数据库或推算法定保全期限。
    - 金助理写操作只在官方站点的托管浏览器内进行；线上动作前先登记 `begin`，结果不明必须先回查，只有回执或明确未执行证明才能解除未决，禁止盲目重试、导出 Cookie 外调或构造请求体重放。工作台的 API 一键执行只允许在官方页面会话内按已学习的同源契约重放官方表单序列化请求，不得跨浏览器或凭空拼业务字段。

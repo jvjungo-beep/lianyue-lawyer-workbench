@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.94`** · 累计迭代：**94 个版本**（`v0.1` → `v0.94`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.95`** · 累计迭代：**95 个版本**（`v0.1` → `v0.95`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.95` | 2026-12-02 | 修复收件箱法院文书默认推荐到「答辩意见」：根因是真实目录加载后取 `dirs[0]`；新增共享目录推荐，法院文书优先真实「法院文件」、其次「法院程序文件/court-docs」等相似目录，均无则新建「法院文件」；确认归档、短信自动归档、案卷内自动归档与对话指导统一复用。416 项服务端、77 项 Web、3 项 MCP 与四包构建通过 | [HANDOVER_v0.95.md](docs/handover/HANDOVER_v0.95.md) |
 | `v0.94` | 2026-12-02 | 案卷根目录新增 `_案件元数据.json` 与 `case_identity_bindings`，跨电脑（同一坚果云、不同挂载路径）复用同一案件身份，状态/分类/承办人/排除磁盘优先；设置页新增导出元数据与从案卷重建索引（dry-run/执行）；不同步数据库、索引和扫描状态。416 项服务端、77 项 Web、3 项 MCP 与四包构建通过 | [HANDOVER_v0.94.md](docs/handover/HANDOVER_v0.94.md) |
 | `v0.93` | 2026-12-02 | 合同审查/审核/审阅/修订一律不计入非诉专项，扫描提示词新增硬规则并加确定性兜底；存量 12 件合同审查案件由非诉专项校正为常年顾问（97→85、36→48），数据库已备份。397 项服务端测试、77 项 Web、3 项 MCP 与四包构建通过 | [HANDOVER_v0.93.md](docs/handover/HANDOVER_v0.93.md) |
 | `v0.92` | 2026-12-02 | 微信自然语言切换为 dsh 原生全权限主控：发送人级持久会话、全电脑工作区、原生工具与 skill 自动发现，不再维护自然语言正则路由、自研白名单或 direct 备用脚本。583 项测试、四包构建及真实 dsh 原生 write 验收通过 | [HANDOVER_v0.92.md](docs/handover/HANDOVER_v0.92.md) |
