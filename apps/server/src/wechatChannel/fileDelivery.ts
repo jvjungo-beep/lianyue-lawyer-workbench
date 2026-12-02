@@ -13,6 +13,8 @@ import {
 } from '../caseManager.js';
 import { getCaseRow } from '../db.js';
 import { registerCaseFile } from '../wordEditor.js';
+import { sendText } from './ilinkClient.js';
+import { buildFileSummary } from './fileSummary.js';
 import {
   readState,
   writeState,
@@ -130,6 +132,43 @@ export interface SaveWechatFileResult {
   relPath: string;
   docId?: string;
   warning?: string;
+}
+
+/** 对已下载文件重新提取摘要并作为普通文本发回微信（不依赖 iLink 媒体发送）。 */
+export async function sendFileSummaryToWechat(
+  id: string
+): Promise<{ ok: boolean; message: string; summary?: string }> {
+  const { file, absPath } = resolveWechatFile(id);
+  const state = readState();
+  if (!state.credentials) return { ok: false, message: '微信助理尚未绑定' };
+  const to = state.lastFromUserId;
+  if (!to) return { ok: false, message: '还没有收到过微信消息，无法回发摘要' };
+
+  const summary = await buildFileSummary(absPath, file.fileName);
+  if (!summary) return { ok: false, message: '未能从该文件中提取正文' };
+
+  const next = readState();
+  next.downloadedFiles = next.downloadedFiles.map((item) =>
+    item.id === id ? { ...item, summary } : item
+  );
+  writeState(next);
+
+  try {
+    await sendText({
+      baseUrl: state.credentials.baseUrl,
+      botToken: state.credentials.botToken,
+      to,
+      text: `【${file.fileName} 内容摘要】\n${summary}`,
+      maxLength: 1200
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      message: `摘要已生成并保存，但发送失败：${err instanceof Error ? err.message : String(err)}`,
+      summary
+    };
+  }
+  return { ok: true, message: '摘要已发到微信', summary };
 }
 
 /** 把已确认保留的文件复制进指定案件的收件箱并登记台账，源文件保留。 */

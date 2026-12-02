@@ -127,6 +127,7 @@ import {
 import {
   previewWechatFile,
   saveWechatFileToCase,
+  sendFileSummaryToWechat,
   type SaveWechatFileResult
 } from './wechatChannel/fileDelivery.js';
 import { generateEvidenceListDocx, type EvidenceListEntry } from './docxExporter.js';
@@ -303,6 +304,17 @@ export async function createApp() {
       return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
     }
   });
+  app.post<{ Params: { id: string } }>(
+    '/api/wechat/files/:id/summary',
+    async (req, reply): Promise<{ ok: boolean; message: string; summary?: string }> => {
+      try {
+        return await sendFileSummaryToWechat(req.params.id);
+      } catch (err) {
+        reply.code(400);
+        return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
   app.post<{ Params: { id: string }; Body: { caseId?: string } }>(
     '/api/wechat/files/:id/save',
     async (req, reply): Promise<SaveWechatFileResult | { error: string }> => {

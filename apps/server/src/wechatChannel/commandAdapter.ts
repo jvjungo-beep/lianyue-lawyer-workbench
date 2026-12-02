@@ -18,6 +18,7 @@ import {
 } from '../workflowService.js';
 import { routeCaseCommand } from '../commandRouter.js';
 import { answerGloballyDetailed, type GlobalAnswerOptions } from './globalAnswer.js';
+import { buildFileSummary } from './fileSummary.js';
 import { wechatInboxDir, type PendingArchive } from './store.js';
 import {
   handleTeamTodoCommand,
@@ -59,6 +60,8 @@ export interface WechatCommandOptions {
   globalAnswer?: GlobalAnswerOptions;
   /** 注入案件列表（测试用）；不传则读本地台账。 */
   cases?: CaseLite[];
+  /** 注入文件摘要器（测试用）；不传则本地解析正文 + 模型提取。 */
+  summarizer?: (absPath: string, fileName: string) => Promise<string>;
   /** 下列窄接口只用于隔离测试；生产缺省仍走现有服务。 */
   dashboard?: typeof getDashboardData;
   deadlineLister?: typeof listDeadlines;
@@ -200,6 +203,11 @@ export interface ConfirmedFile {
   filePath: string;
   size: number;
   url: string;
+  summary?: string;
+}
+
+function summaryBlock(summary?: string): string {
+  return summary ? `\n\n【文件内容摘要】\n${summary}` : '';
 }
 
 export function confirmArchive(pending: PendingArchive): { text: string; file: ConfirmedFile } {
@@ -209,8 +217,8 @@ export function confirmArchive(pending: PendingArchive): { text: string; file: C
   if (fs.existsSync(pending.filePath)) fs.renameSync(pending.filePath, target);
   const size = pending.size ?? (fs.existsSync(target) ? fs.statSync(target).size : 0);
   return {
-    text: `已保留 ${pending.fileName}（${(size / 1024).toFixed(0)} KB）。可在工作台「微信助理」卡片打开，或另存到案卷。`,
-    file: { fileName: pending.fileName, filePath: target, size, url: pending.url }
+    text: `已保留 ${pending.fileName}（${(size / 1024).toFixed(0)} KB）。可在工作台「微信助理」卡片打开，或另存到案卷。${summaryBlock(pending.summary)}`,
+    file: { fileName: pending.fileName, filePath: target, size, url: pending.url, summary: pending.summary }
   };
 }
 
@@ -297,10 +305,18 @@ export async function handleWechatCommand(
     if (!url) return { text: '请提供 http(s) 链接，例如 /归档 https://…' };
     try {
       const downloaded = await (options.downloader || downloadUrl)(url);
-      const pending: PendingArchive = { ...downloaded, url };
+      // 文件已经在本机，用文本回执把内容摘要发回微信，绕开 iLink 没有媒体发送的限制。
+      let summary = '';
+      try {
+        const summarizer = options.summarizer || buildFileSummary;
+        summary = await summarizer(downloaded.filePath, downloaded.fileName);
+      } catch {
+        // 摘要失败不阻断下载与归档
+      }
+      const pending: PendingArchive = { ...downloaded, url, summary };
       if (options.confirmArchive) {
         return {
-          text: `已下载 ${downloaded.fileName}（${(downloaded.size / 1024).toFixed(0)} KB）。\n回复「确认」保留，之后可在工作台「微信助理」卡片打开或另存到案卷；回复「取消」丢弃。`,
+          text: `已下载 ${downloaded.fileName}（${(downloaded.size / 1024).toFixed(0)} KB）。${summaryBlock(summary)}\n\n回复「确认」保留，之后可在工作台「微信助理」卡片打开或另存到案卷；回复「取消」丢弃。`,
           pendingArchive: pending
         };
       }

@@ -228,7 +228,7 @@ function completeProcessedBatch(journalId: string): void {
 /** 下载确认后登记到私有状态，前端只拿到不含绝对路径的投影。 */
 function appendDownloadedFile(
   state: WechatChannelState,
-  file: { fileName: string; filePath: string; size: number; url: string },
+  file: { fileName: string; filePath: string; size: number; url: string; summary?: string },
   from: string
 ): void {
   state.downloadedFiles = [
@@ -240,7 +240,8 @@ function appendDownloadedFile(
       size: file.size,
       downloadedAt: new Date().toISOString(),
       sourceUrl: file.url,
-      fromUserId: from
+      fromUserId: from,
+      summary: file.summary || undefined
     }
   ].slice(-20);
 }

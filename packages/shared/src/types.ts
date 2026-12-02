@@ -855,6 +855,8 @@ export interface WechatDownloadedFile {
   downloadedAt: string;
   sourceUrl: string;
   fromUserId?: string;
+  /** 文件正文信息提取后的摘要（已通过微信文本回执发送）。 */
+  summary?: string;
   savedCaseId?: string;
   savedPath?: string;
 }

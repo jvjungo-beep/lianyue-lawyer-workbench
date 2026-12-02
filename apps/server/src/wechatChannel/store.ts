@@ -41,6 +41,8 @@ export interface PendingArchive {
   filePath: string;
   url: string;
   size?: number;
+  /** 下载时提取好的文件摘要，确认时复用，避免重复解析与重复调用模型。 */
+  summary?: string;
 }
 
 /** 微信下载并确认保留的文件，供工作台卡片打开或另存到案卷。 */
@@ -52,6 +54,8 @@ export interface WechatDownloadedFile {
   downloadedAt: string;
   sourceUrl: string;
   fromUserId?: string;
+  /** 本地解析 + 模型提取出的摘要，已随微信回执发给用户。 */
+  summary?: string;
   savedCaseId?: string;
   savedPath?: string;
 }
