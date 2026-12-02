@@ -68,6 +68,7 @@ export interface PortableMetadataExportResult {
   written: number;
   skippedNewer: number;
   skippedMissing: number;
+  missing: CaseMetadataIssue[];
   conflicts: CaseMetadataIssue[];
   errors: CaseMetadataIssue[];
   samples: string[];
@@ -86,6 +87,21 @@ export interface PortableMetadataRebuildResult {
   errors: CaseMetadataIssue[];
   samples: string[];
   roots: string[];
+}
+
+export interface NutstoreSyncRoot {
+  path: string;
+  name: string;
+  kind: 'nutstore' | 'storage';
+  available: boolean;
+}
+
+export interface NutstoreRootDiscovery {
+  ok: true;
+  source: 'nutstore-db' | 'fallback';
+  dbPath?: string;
+  roots: NutstoreSyncRoot[];
+  warnings: string[];
 }
 
 export interface CaseSummary {
@@ -530,6 +546,11 @@ export interface IncrementalScanStatus {
   lastFinishedAt: string | null;
   nextCheckAt: string | null;
   lastError: string | null;
+}
+
+export interface ApplyNutstoreRootsResult extends IncrementalScanStatus {
+  added: number;
+  discovery: NutstoreRootDiscovery;
 }
 
 export interface FolderPickerEntry {

@@ -165,6 +165,19 @@ test('导出 dryRun 不写身份绑定，执行时才补绑定', async () => {
   assert.equal(fs.existsSync(portableMetadataPath(manualRoot)), true);
 });
 
+test('导出报告明确列出本机不可访问的案卷目录', async () => {
+  const machineG = path.join(base, 'machine-g');
+  await switchMachine(machineG);
+  const missingId = 'case_d00d0002';
+  saveCaseRow(localProfile(missingId, '目录缺失案'), path.join(machineG, '不存在', '目录缺失案'), true);
+
+  const result = exportPortableMetadata({ dryRun: true, caseIds: [missingId] });
+  assert.equal(result.skippedMissing, 1);
+  assert.equal(result.missing.length, 1);
+  assert.equal(result.missing[0].caseId, missingId);
+  assert.match(result.missing[0].message, /不存在|未挂载/);
+});
+
 test('重建索引可从案卷元数据登记缺失案件，并拒绝同一 portableId 出现在两个目录', async () => {
   const machineE = path.join(base, 'machine-e');
   await switchMachine(machineE);

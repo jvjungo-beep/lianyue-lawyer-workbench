@@ -53,6 +53,7 @@ export function exportPortableMetadata(options: ExportPortableMetadataOptions = 
     written: 0,
     skippedNewer: 0,
     skippedMissing: 0,
+    missing: [],
     conflicts: [],
     errors: [],
     samples: []
@@ -69,10 +70,12 @@ export function exportPortableMetadata(options: ExportPortableMetadataOptions = 
     let stat: fs.Stats;
     try { stat = fs.statSync(rootPath); } catch {
       result.skippedMissing += 1;
+      result.missing.push({ caseId: id, rootPath, message: '案卷目录不存在或未挂载' });
       continue;
     }
     if (!stat.isDirectory()) {
       result.skippedMissing += 1;
+      result.missing.push({ caseId: id, rootPath, message: '登记路径不是目录' });
       continue;
     }
 
@@ -265,7 +268,7 @@ export function rebuildPortableMetadata(options: RebuildPortableMetadataOptions 
   result.roots = roots;
   if (roots.length) {
     const maxDepth = Math.max(1, Math.min(12, Math.floor(Number(options.maxDepth ?? 8) || 8)));
-    const maxDirs = Math.max(1, Math.min(20000, Math.floor(Number(options.maxDirs ?? 5000) || 5000)));
+    const maxDirs = Math.max(1, Math.min(20000, Math.floor(Number(options.maxDirs ?? 20000) || 20000)));
     const discovered = discoverMetadataFiles(roots, maxDepth, maxDirs);
     if (discovered.truncated) {
       result.errors.push({ message: `重建扫描达到 ${maxDirs} 个目录上限，部分案卷未检查` });

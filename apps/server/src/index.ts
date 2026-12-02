@@ -96,6 +96,7 @@ import { exportCaseWorkLogs } from './caseLogExporter.js';
 import { bulkUpdateCaseWorkStatus, updateCaseWorkStatus } from './caseStatus.js';
 import { setCaseExcluded } from './caseExclusion.js';
 import { exportPortableMetadata, rebuildPortableMetadata } from './portableIndexService.js';
+import { discoverNutstoreSyncRoots } from './nutstoreRoots.js';
 import {
   auditSuspectCases,
   bulkDismissCases,
@@ -375,12 +376,39 @@ export async function createApp() {
       ? body.roots.map((value) => String(value)).filter(Boolean)
       : [];
     const configuredRoots = getIncrementalScanStatus().config.roots;
+    // 未显式指定时自动识别坚果云同步目录：同一账号下可能有二十多个
+    // 分散在外置盘/用户目录的同步根，逐个人工添加既慢又容易漏。
+    const discoveredRoots = discoverNutstoreSyncRoots({ storageRoot: runtimeConfig.caseStorageRoot })
+      .roots.filter((root) => root.available)
+      .map((root) => root.path);
+    const roots = explicitRoots.length
+      ? explicitRoots
+      : Array.from(new Set([...configuredRoots, ...discoveredRoots]));
     const result = rebuildPortableMetadata({
       dryRun: body.dryRun === true,
-      roots: explicitRoots.length ? explicitRoots : configuredRoots
+      roots
     });
     if (!result.dryRun && (result.created > 0 || result.pathUpdated > 0)) syncLedgerFiles();
     return result;
+  });
+
+  app.get('/api/scan/nutstore-roots', async () => discoverNutstoreSyncRoots({
+    storageRoot: runtimeConfig.caseStorageRoot,
+    forceRefresh: true
+  }));
+
+  app.post('/api/scan/nutstore-roots/apply', async () => {
+    const discovery = discoverNutstoreSyncRoots({
+      storageRoot: runtimeConfig.caseStorageRoot,
+      forceRefresh: true
+    });
+    const current = getIncrementalScanStatus();
+    const roots = Array.from(new Set([
+      ...current.config.roots,
+      ...discovery.roots.filter((root) => root.available).map((root) => root.path)
+    ]));
+    const status = updateIncrementalScanConfig({ ...current.config, roots });
+    return { ...status, added: roots.length - current.config.roots.length, discovery };
   });
 
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req, reply) => {

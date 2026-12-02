@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Cloud,
   Download,
   ExternalLink,
   FolderOpen,
@@ -88,6 +89,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   const [scanStatus, setScanStatus] = useState<IncrementalScanStatus | null>(null);
   const [scanConfig, setScanConfig] = useState<IncrementalScanConfig>({ enabled: false, roots: [], intervalMinutes: 5, maxDepth: 3, maxDirsPerRun: 100 });
   const [savingScanConfig, setSavingScanConfig] = useState(false);
+  const [discoveringRoots, setDiscoveringRoots] = useState(false);
 
   const refreshIncremental = async (session = sessionRef.current) => {
     try {
@@ -164,7 +166,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     setPickerMode(null);
   };
 
-  const handleStartScan = async (fullDisk = false) => {
+  const handleStartScan = async (fullDisk = false, rootsOverride?: string[]) => {
     if (scanning) {
       abortRef.current?.abort();
       abortRef.current = null;
@@ -174,8 +176,10 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
       return;
     }
 
-    const target = fullDisk ? '本机全盘' : rootPath.trim() || defaultRootPath;
-    if (!fullDisk && !target) {
+    const providedRoots = (rootsOverride || []).map((item) => item.trim()).filter(Boolean);
+    const effectiveFullDisk = fullDisk && providedRoots.length === 0;
+    const target = effectiveFullDisk ? '本机全盘' : providedRoots[0] || rootPath.trim() || defaultRootPath;
+    if (!effectiveFullDisk && !target) {
       setErrorMessage('请先填写或选择需要排查的本地案件总文件夹');
       return;
     }
@@ -194,11 +198,22 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     setKeyword('');
     setInspectedDirs(0);
     setLlmRounds(0);
-    setStatusMessage(fullDisk ? '正在启动全盘 AI 排查（所有用户目录与外挂磁盘）...' : '正在启动 AI 本地目录盘点...');
+    setStatusMessage(
+      effectiveFullDisk
+        ? '正在启动全盘 AI 排查（所有用户目录与外挂磁盘）...'
+        : providedRoots.length > 1
+          ? `正在启动 ${providedRoots.length} 个坚果云同步目录的 AI 排查...`
+          : '正在启动 AI 本地目录盘点...'
+    );
 
     try {
       await api.streamLocalCaseScan(
-        { rootPath: fullDisk ? undefined : target, maxDepth, fullDisk, extraRoots: fullDisk ? extraRoots : undefined },
+        {
+          rootPath: effectiveFullDisk ? undefined : target,
+          maxDepth,
+          fullDisk: effectiveFullDisk,
+          extraRoots: providedRoots.length ? providedRoots.slice(1) : (effectiveFullDisk ? extraRoots : undefined)
+        },
         {
           onStatus: (ev) => {
             if (session !== sessionRef.current) return;
@@ -288,6 +303,51 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
       }
     } catch (err) { onNotify(`扫描设置保存失败：${err instanceof Error ? err.message : String(err)}`); }
     finally { setSavingScanConfig(false); }
+  };
+
+  const applyNutstoreRootsOnly = async () => {
+    setDiscoveringRoots(true);
+    try {
+      const result = await api.applyNutstoreRoots();
+      setScanStatus(result);
+      setScanConfig(result.config);
+      const available = result.discovery.roots.filter((root) => root.available);
+      setStatusMessage(
+        `已识别 ${available.length} 个可用坚果云/本机目录，新增 ${result.added} 个监控根；` +
+        '可勾选自动检查或点“立即检查”'
+      );
+      setErrorMessage(result.discovery.warnings.join('；'));
+      onNotify(`已识别并加入 ${result.added} 个坚果云同步目录`);
+    } catch (err) {
+      setErrorMessage(`识别坚果云目录失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDiscoveringRoots(false);
+    }
+  };
+
+  const scanAllNutstoreRoots = async () => {
+    setDiscoveringRoots(true);
+    try {
+      const result = await api.applyNutstoreRoots();
+      setScanStatus(result);
+      setScanConfig(result.config);
+      const roots = result.discovery.roots.filter((root) => root.available).map((root) => root.path);
+      if (!roots.length) {
+        setErrorMessage('未发现可用的坚果云同步目录，请确认坚果云客户端已登录并完成同步');
+        return;
+      }
+      if (!window.confirm(
+        `将用 AI 扫描 ${roots.length} 个坚果云同步目录（含本机案卷根），可能耗时较长并产生模型调用。\n` +
+        '扫描只读，识别结果仍需你勾选后登记。继续？'
+      )) return;
+      setExtraRoots(roots);
+      setErrorMessage('');
+      await handleStartScan(false, roots);
+    } catch (err) {
+      setErrorMessage(`坚果云一键扫描失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDiscoveringRoots(false);
+    }
   };
 
   const ignoreSelected = async () => {
@@ -502,6 +562,16 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             <button type="button" onClick={() => setPickerMode('monitor')} className="btn-secondary h-7 px-2.5 text-[11px] cursor-pointer"><Plus className="mr-1 inline h-3 w-3" />添加监控目录</button>
+            <button
+              type="button"
+              onClick={() => void applyNutstoreRootsOnly()}
+              disabled={discoveringRoots}
+              title="读取坚果云客户端的同步范围，自动加入所有同步文件夹；非坚果云律师的本机案卷根目录也会加入"
+              className="btn-secondary h-7 px-2.5 text-[11px] cursor-pointer disabled:opacity-50"
+            >
+              {discoveringRoots ? <Loader2 className="mr-1 inline h-3 w-3 animate-spin" /> : <Cloud className="mr-1 inline h-3 w-3" />}
+              识别坚果云目录
+            </button>
             {scanConfig.roots.length === 0 && <span className="text-[11px] text-slate-400">尚未设置监控目录</span>}
             {scanConfig.roots.map(root => (
               <span key={root} className="flex max-w-sm items-center gap-1 rounded border border-slate-200 bg-slate-50 py-0.5 pl-2 pr-1 font-mono text-[10px] text-slate-600" title={root}>
@@ -545,6 +615,16 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             >
               <HardDrive className="h-3.5 w-3.5" />
               全盘扫描
+            </button>
+            <button
+              type="button"
+              onClick={() => void scanAllNutstoreRoots()}
+              disabled={scanning || discoveringRoots}
+              title="自动识别坚果云所有同步文件夹（含非坚果云的本机案卷根），只扫描这些目录，不遍历全盘"
+              className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
+            >
+              {discoveringRoots ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Cloud className="h-3.5 w-3.5" />}
+              一键扫描坚果云
             </button>
             <button
               type="button"

@@ -94,6 +94,15 @@ export const CrossMachineSyncCard: React.FC<CrossMachineSyncCardProps> = ({ onNo
               检查 {exportResult.checked} 个；{exportResult.dryRun ? '将写入' : '已写入'} {exportResult.written} 个；
               较新跳过 {exportResult.skippedNewer}；目录缺失 {exportResult.skippedMissing}
             </div>
+            {exportResult.missing.slice(0, 5).map((issue, index) => (
+              <div key={`${issue.caseId || issue.rootPath || 'missing'}-${index}`} className="flex items-start gap-1.5 text-amber-700">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span className="break-all">未找到：{issueText(issue)}</span>
+              </div>
+            ))}
+            {exportResult.missing.length > 5 && (
+              <div className="text-slate-500">另有 {exportResult.missing.length - 5} 个案卷目录当前不可访问。</div>
+            )}
             {exportIssues.slice(0, 5).map((issue, index) => (
               <div key={`${issue.caseId || issue.rootPath || 'issue'}-${index}`} className="flex items-start gap-1.5 text-rose-700">
                 <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -109,7 +118,9 @@ export const CrossMachineSyncCard: React.FC<CrossMachineSyncCardProps> = ({ onNo
         <div className="flex items-center justify-between gap-3">
           <div>
             <div className="font-medium text-slate-900">第二步：从案卷重建本机索引</div>
-            <div className="text-slate-500 mt-0.5">在另一台电脑执行；读取已配置的监控根目录，不走 AI 分类。</div>
+            <div className="text-slate-500 mt-0.5">
+              在另一台电脑执行；自动识别坚果云全部同步目录（无需逐个添加），只读元数据，不走 AI 分类。
+            </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <button type="button" className="btn-secondary px-3 py-1.5 text-xs cursor-pointer" disabled={Boolean(busy)}
@@ -129,10 +140,11 @@ export const CrossMachineSyncCard: React.FC<CrossMachineSyncCardProps> = ({ onNo
             <div className="flex items-center gap-1.5 text-slate-700">
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
               检查 {rebuildResult.casesChecked} 个已登记案件、{rebuildResult.metadataFiles} 份元数据；
-              {rebuildResult.dryRun ? '预计' : '已'}新建 {rebuildResult.created}、绑定 {rebuildResult.bound}、重定位 {rebuildResult.pathUpdated}
+              {rebuildResult.dryRun ? '预计' : '已'}新建 {rebuildResult.created}、绑定 {rebuildResult.bound}、重定位 {rebuildResult.pathUpdated}；
+              使用 {rebuildResult.roots.length} 个根目录
             </div>
             {rebuildResult.roots.length === 0 && (
-              <div className="text-amber-700">尚未配置监控根目录：本次只处理已登记案件；请先在「新增检查」里添加坚果云根目录。</div>
+              <div className="text-amber-700">未识别到可用根目录：本次只处理已登记案件；请确认坚果云客户端已登录，或在「新增检查」里手动添加监控根。</div>
             )}
             {rebuildIssues.slice(0, 5).map((issue, index) => (
               <div key={`${issue.caseId || issue.rootPath || 'issue'}-${index}`} className="flex items-start gap-1.5 text-rose-700">

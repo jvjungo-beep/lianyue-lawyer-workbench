@@ -51,6 +51,8 @@ import type {
   LocalScanSummary,
   PartyInfo,
   PartyPosition,
+  ApplyNutstoreRootsResult,
+  NutstoreRootDiscovery,
   PortableMetadataExportResult,
   PortableMetadataRebuildResult,
   RetainerGenerateRequest,
@@ -909,6 +911,8 @@ export const api = {
   listTasks: (caseId?: string) => req<{ tasks: TaskRunRecord[] }>(`/api/tasks${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`),
 
   // AI Local Case Scanner (pure AI hierarchy & 4-category recognition)
+  getNutstoreRoots: () => req<NutstoreRootDiscovery>('/api/scan/nutstore-roots'),
+  applyNutstoreRoots: () => req<ApplyNutstoreRootsResult>('/api/scan/nutstore-roots/apply', { method: 'POST' }),
   getIncrementalScanStatus: () => req<IncrementalScanStatus>('/api/scan/incremental/status'),
   updateIncrementalScanConfig: (patch: Partial<IncrementalScanConfig>) =>
     req<IncrementalScanStatus>('/api/scan/incremental/config', {
