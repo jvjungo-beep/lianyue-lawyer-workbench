@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.76`** · 累计迭代：**76 个版本**（`v0.1` → `v0.76`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.77`** · 累计迭代：**77 个版本**（`v0.1` → `v0.77`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.77` | 2026-12-02 | 金助理 API 立案通道实机跑通保存项目：官方同源端点、必填字段补齐、真实项目编号与独立回查。502 项测试、四包构建通过；申请提交仍待合同文档与新版审批链适配 | [HANDOVER_v0.77.md](docs/handover/HANDOVER_v0.77.md) |
 | `v0.76` | 2026-12-02 | 微信下载文件支持信息提取与摘要回执：本地解析 + 模型抽关键字段，纯文本发回微信；隐私模式自动降级；实机对历史发票提取并发送成功 |
 | `v0.75` | 2026-12-02 | 微信下载文件交付修复：补扩展名、确认后登记、卡片可打开与另存到案卷；497 项测试与四包构建通过 |
 | `v0.74` | 2026-12-02 | 金助理保存项目与申请立案改为工作台一次 API 调用：页面内同源契约重放、自动回执与独立回查；不再逐项代点浏览器。494 项测试、四包构建通过 | [HANDOVER_v0.74.md](docs/handover/HANDOVER_v0.74.md) |

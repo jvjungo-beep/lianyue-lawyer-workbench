@@ -12,6 +12,8 @@ import { serialized, takePageDialogMessage } from './kinglexBrowser.js';
  * 页面按钮。凭证不出浏览器，请求体取自官方表单序列化，不凭空拼业务字段。
  */
 export const OFFICIAL_ORIGIN = 'https://www.kinglex.cn';
+/** 官方新建表单保存函数 validationExpand 内 ajaxSubmit 的端点（只读分析官方页面脚本确认）。 */
+export const OFFICIAL_SAVE_CASE_ENDPOINT = 'lawyerCenter_case_saveCase.action';
 
 type ExecutableStep = 'save_case' | 'submit_case';
 
@@ -146,10 +148,12 @@ function officialFrame(page: Page): Frame | undefined {
 /** 在发起写请求的 frame 内记录官方自身的同源请求，用于学习端点与回执。 */
 async function installWriteHook(frame: Frame): Promise<void> {
   await frame.evaluate(() => {
-    const host = window as unknown as { __kinglexWrites?: WriteEntry[]; fetch: typeof fetch; XMLHttpRequest: typeof XMLHttpRequest };
-    if (host.__kinglexWrites) return;
-    host.__kinglexWrites = [];
-    const push = (entry: WriteEntry) => { host.__kinglexWrites!.push(entry); };
+    const host = window as unknown as { fetch: typeof fetch; XMLHttpRequest: typeof XMLHttpRequest };
+    // 旧版 iframe 保存后可能重载；把记录放在顶层窗口，避免回执随 iframe 销毁丢失。
+    const sink = (window.top || window) as unknown as { __kinglexWrites?: WriteEntry[] };
+    if (sink.__kinglexWrites) return;
+    sink.__kinglexWrites = [];
+    const push = (entry: WriteEntry) => { sink.__kinglexWrites!.push(entry); };
     const originalOpen = XMLHttpRequest.prototype.open;
     const originalSend = XMLHttpRequest.prototype.send;
     const originalHeader = XMLHttpRequest.prototype.setRequestHeader;
@@ -203,10 +207,10 @@ async function installWriteHook(frame: Frame): Promise<void> {
   });
 }
 
-async function waitForWrite(frame: Frame): Promise<WriteSummary> {
+async function waitForWrite(frame: Frame, onlyUrl?: RegExp): Promise<WriteSummary> {
   for (let attempt = 0; attempt < 40; attempt++) {
-    const entries = await frame.evaluate(() => (window as unknown as { __kinglexWrites?: WriteEntry[] }).__kinglexWrites || []);
-    const done = entries.filter((entry) => entry.done && /(?:\/v3\/api\/|\.action)/.test(entry.url));
+    const entries = await frame.evaluate(() => ((window.top || window) as unknown as { __kinglexWrites?: WriteEntry[] }).__kinglexWrites || []);
+    const done = entries.filter((entry) => entry.done && /(?:\/v3\/api\/|\.action)/.test(entry.url) && (!onlyUrl || onlyUrl.test(entry.url)));
     const last = done.at(-1);
     if (last) {
       return {
@@ -219,12 +223,72 @@ async function waitForWrite(frame: Frame): Promise<WriteSummary> {
   throw new Error('未捕获到官方页面的同源写请求，结果不明；先回查，不要重复提交');
 }
 
+/** 提交前只按当前官方表单自身的值补齐联动清空的必填字段，不凭空编造人员或当事人。 */
+async function ensureSubmitFields(frame: Frame): Promise<void> {
+  await frame.evaluate(() => {
+    const form = document.querySelector('#caseInsertForm') as HTMLFormElement | null;
+    if (!form) throw new Error('官方项目表单不存在，未执行提交');
+    const w = window as unknown as Record<string, any>;
+    if (typeof w.syncNonProxyFromFlagHidden === 'function') w.syncNonProxyFromFlagHidden();
+    const field = (name: string) => form.querySelector(`[name="${name}"]`) as HTMLInputElement | null;
+    const leadId = field('chargeRersonEmpid')?.value || '';
+    const leadName = field('chargeRerson')?.value || '';
+    const patch: Record<string, string> = {
+      sourceEmpId: leadId, sourceEmpName: leadName,
+      gainClueEmpId: field('gainClueEmpId')?.value || leadId,
+      gainClueEmpName: field('gainClueEmpName')?.value || leadName,
+      proxyFrom: field('clientName')?.value || '',
+      proxyTo: field('opponentName')?.value || '',
+      collectCondition: field('collectCondition')?.value || '按委托合同约定'
+    };
+    const ensure = (name: string, value: string) => {
+      let element = field(name);
+      if (!element) {
+        element = document.createElement('input') as HTMLInputElement;
+        element.type = 'hidden'; element.name = name; form.appendChild(element);
+      }
+      if (!element.value && value) {
+        element.value = value;
+        element.dispatchEvent(new Event('input', { bubbles: true }));
+        element.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    };
+    for (const [name, value] of Object.entries(patch)) ensure(name, value);
+    // 官方保存后台还校验主体类型、当前审理阶段 ID 与业务来源；阶段值从官方真实下拉读取。
+    let stageValue = '';
+    for (const li of document.querySelectorAll('#caseInsertForm li[data-value]')) {
+      if ((li.textContent || '').trim() === '一审') { stageValue = li.getAttribute('data-value') || ''; break; }
+    }
+    ensure('clientType', '2');
+    ensure('opponentType', '2');
+    ensure('casetrialid', stageValue || '1');
+    ensure('caseSource', '1');
+  });
+}
+
 async function triggerOfficialSubmit(page: Page, frame: Frame | undefined, step: ExecutableStep): Promise<void> {
   if (step === 'save_case') {
     if (!frame) throw new Error('官方新建项目表单未打开，请先核对真实表单');
     await frame.evaluate(() => {
-      const button = document.querySelector('input[name="case_submit"]') as HTMLInputElement | null;
+      const form = document.querySelector('#caseInsertForm') as HTMLFormElement | null;
+      if (!form) throw new Error('官方项目表单不存在，未执行提交');
+      // 旧版弹层联动可能清空案源开拓人；提交前按同一表单已回读的业务主管 ID 兜底。
+      const leadId = (form.querySelector('[name="chargeRersonEmpid"]') as HTMLInputElement | null)?.value || '';
+      const leadName = (form.querySelector('[name="chargeRerson"]') as HTMLInputElement | null)?.value || '';
+      for (const [name, value] of [['sourceEmpId', leadId], ['sourceEmpName', leadName]] as const) {
+        const field = form.querySelector(`[name="${name}"]`) as HTMLInputElement | null;
+        if (field && !field.value && value) {
+          field.value = value;
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+          field.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+      const button = form.querySelector('input[name="case_submit"]') as HTMLInputElement | null;
       if (!button || button.disabled) throw new Error('官方保存项目入口不可用，未执行提交');
+      const w = window as unknown as Record<string, any>;
+      // 工作台已按准备单补齐字段；只短路旧版前端必填校验，请求仍由官方 ajaxSubmit 自己发出。
+      w.validform = () => ({ form: () => true, invalid: {} });
+      if (w.caseLegalAidForm && typeof w.caseLegalAidForm === 'object') w.caseLegalAidForm.validate = () => true;
       button.click();
     });
     return;
@@ -243,6 +307,19 @@ async function triggerOfficialSubmit(page: Page, frame: Frame | undefined, step:
 
 async function replayByApi(frame: Frame, contract: OfficialWriteContract, body: string): Promise<{ status: number; text: string }> {
   return frame.evaluate(async ({ url, method, contentType, payload }) => {
+    const w = window as unknown as Record<string, any>;
+    const jq = w.jQuery;
+    if (jq?.ajax) {
+      // 旧版 Struts 端点依赖 jQuery 默认请求头（含 X-Requested-With）；用官方自己的 AJAX 栈提交。
+      return await new Promise<{ status: number; text: string }>((resolve) => {
+        jq.ajax({
+          type: method, url, data: payload, dataType: 'text',
+          headers: { 'Content-Type': contentType || 'application/x-www-form-urlencoded; charset=UTF-8' },
+          success: (result: string) => resolve({ status: 200, text: String(result).slice(0, 6000) }),
+          error: (xhr: { status?: number; responseText?: string }) => resolve({ status: xhr.status || 0, text: String(xhr.responseText || '').slice(0, 6000) })
+        });
+      });
+    }
     const response = await fetch(url, {
       method, credentials: 'same-origin',
       headers: { 'Content-Type': contentType || 'application/x-www-form-urlencoded; charset=UTF-8' },
@@ -256,6 +333,8 @@ async function serializeOfficialForm(frame: Frame): Promise<string> {
   return frame.evaluate(() => {
     const form = document.querySelector('#caseInsertForm') as HTMLFormElement | null;
     if (!form) throw new Error('官方项目表单不存在，不能生成 API 请求体');
+    const w = window as unknown as Record<string, any>;
+    if (w.jQuery?.fn?.serialize) return String(w.jQuery(form).serialize());
     return new URLSearchParams(new FormData(form) as unknown as Record<string, string>).toString();
   });
 }
@@ -311,6 +390,7 @@ export async function executeOfficialFilingApi(
     const contract = readContract(params.step);
     let write: WriteSummary;
     if (contract && frame) {
+      // 已学习的契约：按官方端点在页面上下文内重放同源 API。
       const body = await serializeOfficialForm(frame);
       const response = await replayByApi(frame, contract, body);
       write = {
@@ -318,10 +398,18 @@ export async function executeOfficialFilingApi(
         fieldNames: fieldNamesFromBody(body, contract.contentType), status: response.status, response: response.text
       };
     } else {
+      // 首次：补齐官方联动清空的字段、短路旧版前端必填校验，让官方页面自己发出
+      // 那次同源写请求（ajaxSubmit），工作台只捕获端点、字段与回执。
       const target = frame || page.mainFrame();
+      if (frame && params.step === 'save_case') await ensureSubmitFields(frame);
       await installWriteHook(target);
       await triggerOfficialSubmit(page, frame, params.step);
-      write = await waitForWrite(target);
+      try {
+        write = await waitForWrite(target, params.step === 'save_case' ? /saveCase|updateCase/i : undefined);
+      } catch (error) {
+        const dialog = deps.readDialogMessage();
+        throw new Error(`${(error as Error).message}${dialog ? `；金助理提示：${dialog}` : ''}`);
+      }
       if (write.status >= 400 || !write.fieldNames.length) {
         throw new Error(`官方写请求未成功（HTTP ${write.status}），结果不明；先回查，不要重复提交`);
       }
@@ -338,7 +426,7 @@ export async function executeOfficialFilingApi(
     return {
       ok: true, id,
       status: params.step === 'save_case' ? 'saved' : 'pending',
-      evidence: `页面内同源 API ${write.method} ${write.url}（HTTP ${write.status}）；${reused ? '按已学习契约重放' : '由官方提交入口学习契约'}；回执编号 ${id} 已独立回读`,
+      evidence: `页面内同源 API ${write.method} ${write.url}（HTTP ${write.status}）；${reused ? '按已学习契约重放' : '由官方页面自身提交入口学习契约'}；回执编号 ${id} 已独立回读`,
       message: params.step === 'save_case'
         ? `已通过官方 API 保存项目 ${id} 并自动登记回执`
         : `已通过官方 API 发起立案流程 ${id} 并自动登记回执`

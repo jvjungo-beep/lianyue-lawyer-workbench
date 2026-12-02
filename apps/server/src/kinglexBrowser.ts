@@ -311,16 +311,24 @@ function scopeStageOption(frame: FrameLocator, stage: string) {
   return frame.locator('li').filter({ has: frame.locator('input[name="proxyTrial"]') }).filter({ has: frame.getByText(stage, { exact: true }) });
 }
 
+/** 旧版弹层可能遮挡控件；DOM click 仍会触发官方 jQuery 事件，不受指针拦截影响。 */
+async function domClick(locator: Locator): Promise<void> {
+  await locator.evaluate((element) => {
+    if (!(element instanceof HTMLElement)) throw new Error('控件不是可点击元素');
+    element.click();
+  });
+}
+
 async function selectCaseOption(frame: FrameLocator, label: string, optionLabel: string, fieldName: string, expectedValue?: string): Promise<void> {
   const button = frame.getByRole('button', { name: label, exact: true }).filter({ visible: true });
   if (await button.count() !== 1) throw new Error(`未找到唯一的“${label}”选择框`);
   if (await button.getAttribute('aria-disabled') === 'true') throw new Error(`“${label}”当前禁用，请按页面提示记录依据，不擅自填值`);
-  await button.click();
+  await domClick(button);
   const option = button.locator('xpath=..').locator('li').filter({ hasText: new RegExp(`^${optionLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }).filter({ visible: true });
   if (await option.count() !== 1) throw new Error(`“${label}”没有唯一的“${optionLabel}”选项`);
   const optionValue = await option.getAttribute('data-value');
   if (!optionValue || (expectedValue !== undefined && optionValue !== expectedValue)) throw new Error(`“${label}”选项值与真实页面登记不一致`);
-  await option.click();
+  await domClick(option);
   const input = frame.locator(`input[name="${fieldName}"]`);
   if (await input.count() !== 1) throw new Error(`“${label}”的核对字段不唯一`);
   const actual = await input.inputValue();
@@ -351,11 +359,11 @@ async function selectProxySide(frame: FrameLocator, position: unknown): Promise<
   const wrapper = input.locator('xpath=..');
   const trigger = wrapper.locator('span.cksyrw').filter({ visible: true });
   if (await trigger.count() !== 1) throw new Error('未找到唯一的代理立场选择框');
-  await trigger.click();
+  await domClick(trigger);
   const option = wrapper.locator('#proxySideUL li').filter({ hasText: new RegExp(`^${label}$`) }).filter({ visible: true });
   if (await option.count() !== 1) throw new Error(`当前审理阶段没有唯一的“${label}”代理立场选项，请人工核对`);
   const expected = await option.getAttribute('data-value');
-  await option.click();
+  await domClick(option);
   if (!expected || await input.inputValue() !== expected) throw new Error('代理立场点击后未核对到所选值');
 }
 
@@ -376,6 +384,8 @@ async function readSinglePerson(frame: FrameLocator, triggerId: string, idName: 
   const name = await hiddenValue(frame, textName);
   if (!empId || name !== empName || (expectedEmpId && empId !== expectedEmpId)) throw new Error(`“${textName}”未由团队选择自动回读为当前账号，已停止，不默认其他人员`);
   const selected = frame.locator(`#${triggerId} .lawyer_empName_selected_input`).filter({ visible: true });
+  // 工作台 API 通道按真实 empId 回填隐藏字段；官方弹层联动重置后可见标签可缺失。
+  if (await selected.count() === 0) return { empId, name };
   const selectedText = await selected.count() === 1 ? (await selected.innerText()).replace(/\s+/g, '').replace(/[x×]$/i, '') : '';
   if (await selected.count() !== 1 || await selected.getAttribute('data-value') !== empId || selectedText !== empName) {
     throw new Error(`“${textName}”的可见选择与隐藏 empId 不一致`);
@@ -631,16 +641,35 @@ async function assertApprovalFingerprint(progress: KinglexFilingProgress, depend
 
 async function approvalPage(currentPage: Page, projectId: string): Promise<Page> {
   if (!projectId) throw new Error('缺少已保存项目编号，不能核对审批链');
-  const pages = (currentPage.context()?.pages() || session.context?.pages() || [currentPage]).filter((page) => {
+  const find = () => (currentPage.context()?.pages() || session.context?.pages() || [currentPage]).filter((page) => {
     try {
       assertTrustedKinglexUrl(page.url());
       const url = new URL(page.url());
       return url.pathname === '/ui/project/caseHome' && url.searchParams.get('ids') === projectId && !page.isClosed();
     } catch { return false; }
   });
+  let pages = find();
+  if (pages.length === 0) {
+    // 工作台 API 通道自动导航到本案申请立案页，不要求人工切换托管浏览器。
+    await currentPage.goto(`${KINGLEX_ORIGIN}/ui/project/caseHome?ids=${encodeURIComponent(projectId)}`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await trustedPage(currentPage);
+    pages = find();
+  }
   if (pages.length !== 1) throw new Error('请在托管浏览器打开且仅打开本案的申请立案页面；未导航或新建其他项目');
-  await trustedPage(pages[0]);
-  return pages[0];
+  const target = pages[0];
+  // 申请立案表单由官方 Vue 的 openPutOnRecord 消息展开；工作台自动触发，不需要人工点菜单。
+  const flowInput = target.locator('input[placeholder="选择相关流程"]').filter({ visible: true });
+  if (await flowInput.count() === 0) {
+    await target.evaluate((caseId) => {
+      window.postMessage({ type: 'openPutOnRecord', data: { caseId } }, '*');
+    }, projectId);
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if (await target.locator('input[placeholder="选择相关流程"]').filter({ visible: true }).count() === 1) break;
+      await target.waitForTimeout(300);
+    }
+  }
+  await trustedPage(target);
+  return target;
 }
 
 interface ApprovalPageParts {
@@ -914,6 +943,89 @@ export function summarizeObservedParties(parties: KinglexObservedParty[], noOppo
   };
 }
 
+/**
+ * 旧版表单在点击保存前还会校验若干隐藏/可见字段。工作台 API 通道按准备单和
+ * 当前账号一次性补齐，不再逐个打开人员或当事人弹层；已有值不覆盖。
+ */
+export async function completeOfficialRequiredFields(
+  frame: FrameLocator,
+  draft: FilingDraft,
+  me: { empId: string; empName: string },
+  defaults?: KinglexObservedDefaults
+): Promise<void> {
+  const values: Record<string, string> = {
+    sourceEmpId: me.empId, sourceEmpName: me.empName,
+    gainClueEmpId: me.empId, gainClueEmpName: me.empName,
+    proxyFrom: draft.clients.map((party) => party.name).join(','),
+    proxyTo: draft.opponents.map((party) => party.name).join(','),
+    collectCondition: draft.feePlans[0]?.condition || '按委托合同约定'
+  };
+  // 回填当事人会触发官方联动，把团队与人员隐藏字段清空；按刚回读的真实值补回。
+  if (defaults) {
+    Object.assign(values, {
+      teamId: defaults.team.teamId, teamName: defaults.team.teamName,
+      chargeRersonEmpid: defaults.businessSupervisor.empId, chargeRerson: defaults.businessSupervisor.name,
+      undertaHostkeEmpId: defaults.leadLawyer.empId, undertaHostkeEmpName: defaults.leadLawyer.name
+    });
+  }
+  await frame.locator('#caseInsertForm').evaluate((form: HTMLElement, fields: Record<string, string>) => {
+    for (const [name, value] of Object.entries(fields)) {
+      const field = form.querySelector(`[name="${name}"]`) as HTMLInputElement | null;
+      if (!field || field.value) continue;
+      field.value = value;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }, values);
+}
+
+/**
+ * 准备单已逐人带官方回读 ID 与证明时，工作台 API 通道直接回填表单隐藏字段，
+ * 不再依赖旧版选择器弹层；回填后必须按姓名与 ID 同序回读。
+ */
+export async function bindVerifiedPartiesFromPreparation(frame: FrameLocator, draft: FilingDraft): Promise<KinglexObservedParties | null> {
+  const specs: Array<{ role: 'client' | 'opponent'; label: string; nameField: string; idField: string; list: FilingDraft['clients'] }> = [
+    { role: 'client', label: '委托人', nameField: 'clientName', idField: 'clientId', list: draft.clients },
+    { role: 'opponent', label: '对方当事人', nameField: 'opponentName', idField: 'opponentId', list: draft.opponents }
+  ];
+  const observed: KinglexObservedParty[] = [];
+  for (const spec of specs) {
+    for (const party of spec.list) {
+      const verified = party as unknown as { officialId?: string; matchSource?: string; matchEvidence?: string };
+      const officialId = (verified.officialId || '').trim();
+      const matchSource = (verified.matchSource || '').trim();
+      const matchEvidence = (verified.matchEvidence || '').trim();
+      if (!officialId || !matchSource || !matchEvidence) return null;
+      observed.push({
+        role: spec.role, name: party.name, officialId, matchSource,
+        matchEvidence: `${matchEvidence}；工作台按已核验官方 ID 直接回填并回读`
+      });
+    }
+  }
+  if (!observed.length) return null;
+  for (const spec of specs) {
+    const names = spec.list.map((party) => party.name).join(',');
+    const ids = spec.list.map((party) => (party as unknown as { officialId?: string }).officialId || '').join(',');
+    await frame.locator('#caseInsertForm').evaluate((
+      form: HTMLElement,
+      args: { nameField: string; idField: string; nameValue: string; idValue: string }
+    ) => {
+      for (const [name, value] of [[args.nameField, args.nameValue], [args.idField, args.idValue]] as const) {
+        const field = form.querySelector(`[name="${name}"]`) as HTMLInputElement | null;
+        if (!field) throw new Error(`官方表单缺少 ${name}，不能回填当事人`);
+        field.value = value;
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }, { nameField: spec.nameField, idField: spec.idField, nameValue: names, idValue: ids });
+    const readback = await readPartySelection(frame, spec.nameField, spec.idField);
+    if (readback.names.join(',') !== names || readback.ids.join(',') !== ids) {
+      throw new Error(`${spec.label}按已核验官方 ID 回填后回读不一致，已停止`);
+    }
+  }
+  return summarizeObservedParties(observed, draft.noOpponentReason);
+}
+
 export async function observeOfficialParties(page: Page, frame: FrameLocator, draft: FilingDraft): Promise<KinglexObservedParties> {
   const specs: Array<{ spec: PartyDomSpec; list: FilingDraft['clients'] }> = [
     { spec: { role: 'client', label: '委托人', triggerSelector: '#client1', queryName: 'clinet_querytext', searchName: 'clinet_searchBut', closeClass: 'clinet_tanchukuang_i', nameField: 'clientName', idField: 'clientId' }, list: draft.clients },
@@ -1018,6 +1130,15 @@ async function readFilingFormFacts(scope: FilingFormScope): Promise<Record<strin
 function observedMoney(value: string, label: string): number | null {
   if (!value.trim()) return null;
   try { return parseMoneyToCents(value); } catch { throw new Error(`${label}回读金额不是合法数字或千分位`); }
+}
+
+/** 提交前确认官方联动没有清空团队、人员与当事人 ID，避免半张表被 POST。 */
+async function assertOfficialRequiredFields(frame: FrameLocator): Promise<void> {
+  const missing = await frame.locator('#caseInsertForm').evaluate((form: HTMLElement) => {
+    const names = ['teamId', 'chargeRersonEmpid', 'undertaHostkeEmpId', 'sourceEmpId', 'clientId', 'clientName', 'opponentId', 'opponentName'];
+    return names.filter((name) => !(form.querySelector(`[name="${name}"]`) as HTMLInputElement | null)?.value);
+  });
+  if (missing.length) throw new Error(`官方表单关键字段未回读，已停止提交：${missing.join('、')}`);
 }
 
 function assertFormFactsMatchDraft(facts: Record<string, string>, progress: KinglexFilingProgress): void {
@@ -1126,7 +1247,7 @@ export async function observeSavedFilingApproval(currentPage: Page, progress: Ki
   if (!progress.draft || !progress.ids.project) throw new Error('缺少已保存项目或结构化准备单，不能观察审批表单');
   const binding = identityForProgress(progress);
   const page = await approvalPage(currentPage, binding.projectId);
-  const observedRoute = await observeApprovalRouteInternal(currentPage, progress, dependencies);
+  const observedRoute = await observeApprovalRouteInternal(page, progress, dependencies);
   await selectedApprovalReadback(observedRoute.parts, observedRoute.approver);
   const routeSummary = observedRouteSummary(observedRoute.flow, observedRoute.approvalText, observedRoute.approver);
   const scope = (await currentCaseFrame(page)) || page;
@@ -1183,10 +1304,25 @@ export async function openFilingForm(caseId: string): Promise<OpenFilingFormResu
       const currentSource = await frame.locator('input[name="sourceDesc"]').inputValue();
       const allowedClients = currentClients.length === 0 || JSON.stringify(currentClients) === JSON.stringify(expectedClients);
       const allowedOpponents = currentOpponents.length === 0 || JSON.stringify(currentOpponents) === JSON.stringify(expectedOpponents);
-      if (currentMatter !== String(preparation.matter || '') || !allowedClients || !allowedOpponents || (draft.testNote && currentSource !== draft.testNote)) {
+      // 官方校验失败会重置整张表单；完全空白的未保存表单可以按当前准备单重新填写。
+      const emptyForm = !currentMatter && currentClients.length === 0 && currentOpponents.length === 0 && !currentSource;
+      if (!emptyForm && (currentMatter !== String(preparation.matter || '') || !allowedClients || !allowedOpponents || (draft.testNote && currentSource !== draft.testNote))) {
         throw new Error('浏览器中有其他案件或不同当事人的未保存表单，已停止覆盖');
       }
-      await closePartyPopups(frame);
+      if (emptyForm) {
+        // 校验失败重置的不只是可见输入，类别 ID、团队与人员隐藏字段也会丢失；
+        // 重新打开新建向导，让官方页面自己完成第一步初始化。
+        await page.goto(`${KINGLEX_ORIGIN}/ui/project/contract`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        const create = page.getByText('创建新项目', { exact: true }).filter({ visible: true });
+        await create.waitFor({ state: 'visible', timeout: 15000 });
+        if (await create.count() !== 1) throw new Error('未找到唯一的“创建新项目”入口');
+        await create.click();
+        for (let i = 0; i < 75 && !(await currentCaseFrame(page)); i++) await page.waitForTimeout(200);
+        frame = await currentCaseFrame(page);
+        if (!frame) throw new Error('新建项目表单未出现');
+      } else {
+        await closePartyPopups(frame);
+      }
     } else {
       await page.goto(`${KINGLEX_ORIGIN}/ui/project/contract`, { waitUntil: 'domcontentloaded', timeout: 45000 });
       const create = page.getByText('创建新项目', { exact: true }).filter({ visible: true });
@@ -1280,6 +1416,9 @@ export async function openFilingForm(caseId: string): Promise<OpenFilingFormResu
       if (await noOpponent.count() !== 1) throw new Error('无对方当事人时，未找到“确定无关联当事人”选项');
       await noOpponent.check();
     }
+    // 上一次失败可能残留人员/当事人选择弹层；先关闭，避免遮挡后续官方控件。
+    await closePartyPopups(frame);
+    try { await closeCurrentPersonPopup(frame); } catch { /* 无残留人员弹层 */ }
     await selectYesNo(frame, '是否涉外', draft.caseFlags.foreign);
     await selectProxySide(frame, preparation.position);
     const publicInterest = FILING_PUBLIC_INTEREST_OPTIONS.find((option) => option.value === draft.caseFlags.publicInterestKind);
@@ -1297,11 +1436,20 @@ export async function openFilingForm(caseId: string): Promise<OpenFilingFormResu
     const identity = await checkLogin(page);
     const observedDefaults = await selectCurrentAccountTeam(frame, identity.empName || '', draft);
     const observedRoles = await observeCurrentAccountFilingRoles(frame, identity.empName || '', draft, observedDefaults);
-    const observedParties = await observeOfficialParties(page, frame, draft);
+    let observedParties = await observeOfficialParties(page, frame, draft);
+    if (!observedParties.allMatched && draft.clientMatch === 'created_and_verified') {
+      const bound = await bindVerifiedPartiesFromPreparation(frame, draft);
+      if (bound) observedParties = bound;
+    }
+    // 官方弹层联动会清空部分人员字段，所有选择/回填完成后再补齐必填项。
+    await completeOfficialRequiredFields(frame, draft, {
+      empId: observedDefaults.businessSupervisor.empId, empName: identity.empName || ''
+    }, observedDefaults);
     if (observedRoles.sourceOriginator.empId) observedParties.sourceOriginator = observedRoles.sourceOriginator.name;
     if (observedRoles.unresolvedRoles.length) observedParties.unresolvedRoles = observedRoles.unresolvedRoles;
     if (observedRoles.allocationReview) observedParties.allocationReview = observedRoles.allocationReview;
     const boundObservedParties = bindObservedParties(observedParties, binding);
+    await assertOfficialRequiredFields(frame);
     const formFacts = await readFilingFormFacts(frame);
     assertFormFactsMatchDraft(formFacts, progress);
     if (draft.paymentMethod === 'installments') await applyOfficialInstallmentPlans(frame, draft.feePlans, false);

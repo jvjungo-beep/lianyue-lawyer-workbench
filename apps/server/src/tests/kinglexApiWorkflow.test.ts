@@ -18,7 +18,7 @@ const PROJECT_ID = '9000000000000000001';
 
 function writeEntry(overrides: Record<string, unknown> = {}) {
   return {
-    url: 'https://www.kinglex.cn/lawyerCenter_case_centerNew.action',
+    url: 'https://www.kinglex.cn/lawyerCenter_case_saveCase.action',
     method: 'POST', contentType: 'application/x-www-form-urlencoded; charset=UTF-8',
     body: 'clientName=synthetic&casebrief=synthetic&acceptDate=2026-12-02',
     status: 200, response: `{"success":true,"caseId":"${PROJECT_ID}"}`, done: true,
@@ -81,7 +81,7 @@ test('流程回查必须唯一命中同一测试标记或项目', () => {
 
 test('首次执行由官方同源写请求学习契约，自动取得项目编号且不落业务值', async () => {
   fs.rmSync(CONTRACT_FILE, { force: true });
-  const mock = mockDeps({ frameResponses: [undefined, undefined, [writeEntry()], true] });
+  const mock = mockDeps({ frameResponses: [undefined, undefined, undefined, [writeEntry()], true] });
   const outcome = await executeOfficialFilingApi(
     { caseId: 'case_12345678', step: 'save_case', marker: '测试批次 A', projectId: '' }, mock.deps
   );
@@ -90,7 +90,7 @@ test('首次执行由官方同源写请求学习契约，自动取得项目编�
   assert.equal(outcome.status, 'saved');
   assert.match(outcome.evidence, /页面内同源 API/);
   const contract = JSON.parse(fs.readFileSync(CONTRACT_FILE, 'utf-8')) as { steps: Record<string, { url: string; fieldNames: string[] }> };
-  assert.equal(contract.steps.save_case.url, 'https://www.kinglex.cn/lawyerCenter_case_centerNew.action');
+  assert.equal(contract.steps.save_case.url, 'https://www.kinglex.cn/lawyerCenter_case_saveCase.action');
   assert.deepEqual(contract.steps.save_case.fieldNames, ['acceptDate', 'casebrief', 'clientName']);
   assert.doesNotMatch(fs.readFileSync(CONTRACT_FILE, 'utf-8'), /synthetic|9000000000000000001/);
   assert.equal(fs.statSync(CONTRACT_FILE).mode & 0o777, 0o600);
@@ -114,13 +114,13 @@ test('非官方来源、失败请求和缺失回执都阻断自动登记', async
     /只能在金助理官方站点/
   );
   fs.rmSync(CONTRACT_FILE, { force: true });
-  const failed = mockDeps({ frameResponses: [undefined, undefined, [writeEntry({ status: 500 })], true] });
+  const failed = mockDeps({ frameResponses: [undefined, undefined, undefined, [writeEntry({ status: 500 })], true] });
   await assert.rejects(
     () => executeOfficialFilingApi({ caseId: 'case_12345678', step: 'save_case', marker: 'A', projectId: '' }, failed.deps),
     /结果不明|未成功/
   );
   fs.rmSync(CONTRACT_FILE, { force: true });
-  const missing = mockDeps({ frameResponses: [undefined, undefined, [writeEntry({ response: '{"success":false}' })], true] });
+  const missing = mockDeps({ frameResponses: [undefined, undefined, undefined, [writeEntry({ response: '{"success":false}' })], true] });
   await assert.rejects(
     () => executeOfficialFilingApi({ caseId: 'case_12345678', step: 'save_case', marker: 'A', projectId: '' }, missing.deps),
     /未取得官方回执编号/
