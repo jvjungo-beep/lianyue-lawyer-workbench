@@ -88,6 +88,19 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
     }
   };
 
+  const sendSummary = async (id: string) => {
+    setBusy(true);
+    try {
+      const result = await api.wechatSendFileSummary(id);
+      onNotify(result.message);
+      await refresh();
+    } catch (err) {
+      onNotify(`摘要发送失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const patchConfig = async (patch: Partial<WechatChannelConfig>) => {
     setBusy(true);
     try {
@@ -348,6 +361,12 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
                   {Math.max(1, Math.round(item.size / 1024))} KB · {formatTime(item.downloadedAt)}
                 </span>
               </div>
+              {item.summary && (
+                <details className="text-slate-600">
+                  <summary className="cursor-pointer">文件内容摘要</summary>
+                  <div className="mt-1 whitespace-pre-wrap break-all">{item.summary}</div>
+                </details>
+              )}
               {item.savedPath && (
                 <div className="text-emerald-700 break-all">已另存：{item.savedPath}</div>
               )}
@@ -360,6 +379,14 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
                 >
                   打开
                 </a>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void sendSummary(item.id)}
+                  className="px-2 py-1 rounded border border-slate-300 bg-white cursor-pointer hover:bg-slate-50 disabled:opacity-50"
+                >
+                  发摘要到微信
+                </button>
                 <button
                   type="button"
                   disabled={busy || !saveCaseId}
