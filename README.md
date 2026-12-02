@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.82`** · 累计迭代：**82 个版本**（`v0.1` → `v0.82`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.83`** · 累计迭代：**83 个版本**（`v0.1` → `v0.83`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.83` | 2026-12-02 | 微信法院文书：空案号唯一当事人兜底关联（不放宽短信自动归档）、PDF 排版空白日期校验、庭期待确认提示；OCR 失败真实原因写入回执与卡片。552 项测试、四包构建、3090 状态接口验证通过；上游 MinerU 鉴权/超时仍待部署侧处理 | [HANDOVER_v0.83.md](docs/handover/HANDOVER_v0.83.md) |
 | `v0.82` | 2026-12-02 | 修复纯磁盘案卷案号匹配失灵（黄伟俊传票）：案名当事人召回 + 卷内正文案号核验，唯一命中才精准匹配，实机只读核验 474ms 命中；收件箱短信入口卡片化醒目改造。552 项测试、四包构建通过 | [HANDOVER_v0.82.md](docs/handover/HANDOVER_v0.82.md) |
 | `v0.81` | 2026-12-02 | 收件箱法院短信自动化：送达链接自动下载 zxfw 法院文书，仅案号唯一精确命中才自动归档，其余逐条单独提问；540 项测试、四包构建通过；真实送达链接待实机验收 | [HANDOVER_v0.81.md](docs/handover/HANDOVER_v0.81.md) |
 | `v0.80` | 2026-12-02 | 微信法院文书：扫描件 MinerU 兜底 OCR、案号唯一关联、仅在文书明示日期时自动记开庭/保全到期待办（缺失不推算）；后台异步文本回执；508 项测试与四包构建通过 | [HANDOVER_v0.80.md](docs/handover/HANDOVER_v0.80.md) |
