@@ -79,6 +79,7 @@
   - `POST /api/scan/nutstore-roots/apply` 后 23 个根，`⭐️团队日志` 仍不在监控列表；
   - 排除清单保留 `⭐️团队日志`（0 个案件），可恢复。
 - 3090 已重启，健康检查与新首页资源一致。
+- 本机（jujun 的 MacBook）部署补记（2026-12-03）：从 annotated tag `v0.115`（提交 `5447a65`）创建 worktree `/Users/jujun/Projects/harness-release-v0.115`，安装构建后替换 v0.102 进程；存储根配置无漂移，609 案件与 12-23 开庭待办完好，3090 服务的首页资源与 v0.115 构建哈希一致（`index-BvEvoByz.js`），bundle 含「同步管理」入口。`harness-release-v0.102` 保留作回退。
 
 ## 五、遗留与边界
 
