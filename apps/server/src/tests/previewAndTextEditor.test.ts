@@ -85,3 +85,15 @@ test('两份内容相同的材料分别预览和保存，只修改实际打开�
   assert.equal(refreshed.document.id, second.document.id);
   assert.match(refreshed.pages[0].text, /在本地修改副本/);
 });
+
+test('案卷根目录中的 TXT 可保存并生成原件备份', async () => {
+  const { rootPath, profile } = createNewCase({ caseName: '根目录编辑测试案' });
+  const relPath = '工作记录.txt';
+  const sourcePath = path.join(rootPath, relPath);
+  fs.writeFileSync(sourcePath, '原始工作记录');
+  const { document } = await registerCaseFile(profile.caseId, relPath, { previewOnly: true });
+  const { sourceSha } = await readTextContent(document.id);
+  const result = await saveTextContent(document.id, '更新后的工作记录', sourceSha);
+  assert.equal(fs.readFileSync(sourcePath, 'utf-8'), '更新后的工作记录');
+  assert.equal(fs.readFileSync(result.backupPath, 'utf-8'), '原始工作记录');
+});

@@ -153,9 +153,10 @@ export function atomicWriteCaseFile(
   validateRelativePath(relPath, false);
   inspectSafeCasePath(rootPath, relPath, 'file', expectedSha ? 'reject' : 'allow');
   if (expectedSha) assertExpectedSha(rootPath, relPath, expectedSha);
-  const parentRel = path.posix.dirname(relPath);
+  const parent = path.posix.dirname(relPath);
+  const parentRel = parent === '.' ? '' : parent;
   inspectSafeCasePath(rootPath, parentRel, 'directory', 'createParents');
-  const tempRel = `${parentRel}/.case-write-${crypto.randomUUID()}.tmp`;
+  const tempRel = path.posix.join(parentRel, `.case-write-${crypto.randomUUID()}.tmp`);
   const tempAbs = path.join(rootPath, ...tempRel.split('/'));
   const targetAbs = path.join(rootPath, ...relPath.split('/'));
   const fd = fs.openSync(tempAbs, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
