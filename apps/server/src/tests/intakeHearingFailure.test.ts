@@ -7,17 +7,16 @@ import path from 'node:path';
 const storage = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-intake-hearing-')));
 process.env.CASE_STORAGE_ROOT = storage;
 const { createNewCase, closeAllCaseWatchers, computeSha256 } = await import('../caseManager.js');
-const { commitIntakeAssignments } = await import('../intakeEngine.js');
-const { getDocument } = await import('../db.js');
+const { commitIntakeAssignments, commitIntakeTodoOnly } = await import('../intakeEngine.js');
+const { listStandaloneTodos } = await import('../standaloneTodoService.js');
+const { getDocument, listCases } = await import('../db.js');
 
 after(async () => {
   await closeAllCaseWatchers();
   fs.rmSync(storage, { recursive: true, force: true });
 });
 
-test('收材料已提交后 hearing 写入失败仍返回 ok=true+hearingError，不把已入卷材料伪装为失败', async () => {
-  const { rootPath, profile } = createNewCase({ caseName: '虚拟收材料hearing补偿' });
-  const intakeId = 'intake_virtual_hearing_failure';
+function stageHearing(intakeId: string) {
   const itemDir = path.join(storage, '.intake_staging', intakeId);
   fs.mkdirSync(itemDir, { recursive: true });
   const rawFileName = '虚拟传票.txt';
@@ -34,13 +33,21 @@ test('收材料已提交后 hearing 写入失败仍返回 ok=true+hearingError�
       pageCount: 1, parseStatus: 'ready', parseMethod: 'plain_text',
       extractedCaseNumber: '', extractedCourt: '虚拟法院', extractedParties: [], extractedCauseOfAction: '',
       docType: '开庭传票', docDate: '', summary: '虚拟传票', suggestedFileName: '虚拟传票.txt',
-      matchedCaseId: profile.caseId, matchedCaseName: profile.caseName, matchConfidence: 1,
+      matchedCaseId: undefined, matchedCaseName: undefined, matchConfidence: 1,
       matchReason: '虚拟测试', matchMethod: 'manual', targetFolderPath: folderPath, status: 'staged',
       hearing: { eventType: '开庭', title: '开庭', eventDate: '2030-01-02', eventTime: '09:30', sourcePage: 1, sourceLabel: '第1页', quote: raw.toString() }
     }
   };
   fs.writeFileSync(path.join(itemDir, 'bundle.json'), JSON.stringify(bundle));
 
+  return { itemDir, folderPath };
+}
+
+test('收材料已提交后 hearing 写入失败仍返回 ok=true+hearingError，不把已入卷材料伪装为失败', async () => {
+  const { rootPath, profile } = createNewCase({ caseName: '虚拟收材料hearing补偿' });
+  const intakeId = 'intake_virtual_hearing_failure';
+  const { itemDir, folderPath } = stageHearing(intakeId);
+  const [reminder] = commitIntakeTodoOnly(intakeId).todos;
   const result = await commitIntakeAssignments([{ intakeId, caseId: profile.caseId, targetFolderPath: folderPath, confirmHearing: true }], async () => {
     throw new Error('mock hearing database failure');
   });
@@ -51,6 +58,61 @@ test('收材料已提交后 hearing 写入失败仍返回 ok=true+hearingError�
   assert.ok(committed.docId);
   assert.match(committed.hearingError || '', /mock hearing database failure/);
   assert.ok(getDocument(committed.docId!));
+  assert.ok(listStandaloneTodos().some((item) => item.id === reminder.id), '节点登记失败时保留原提醒');
   assert.equal(fs.existsSync(path.join(rootPath, folderPath, '虚拟传票.txt')), true);
   assert.equal(fs.existsSync(itemDir), false, '提交成功后清理暂存，避免用户重试造成重复材料');
+});
+
+test('暂存原件指纹不符时拒绝归档，并避免创建空案卷', async () => {
+  const intakeId = 'intake_changed_before_create';
+  const itemDir = path.join(storage, '.intake_staging', intakeId);
+  fs.mkdirSync(itemDir, { recursive: true });
+  fs.writeFileSync(path.join(itemDir, '材料.txt'), '已经变化的仿真材料');
+  fs.writeFileSync(path.join(itemDir, 'bundle.json'), JSON.stringify({
+    rawFileName: '材料.txt', sha256: computeSha256(Buffer.from('原始仿真材料')),
+    item: { originalFileName: '材料.txt', ext: '.txt' }
+  }));
+  const before = listCases().length;
+  const { results } = await commitIntakeAssignments([{ intakeId, targetFolderPath: '06_待确认收件箱/待人工复核归档', createNewCase: {
+    caseName: '不应创建的空案件', caseNumber: '', court: '', causeOfAction: '', ourPosition: 'plaintiff', ourParties: [], opponentParties: []
+  } }]);
+  assert.match(results[0].error || '', /指纹已变化/);
+  assert.equal(listCases().length, before);
+  assert.ok(fs.existsSync(itemDir));
+});
+
+test('同一暂存项并发只能入卷一次，案件庭期写入后才办结原提醒', async () => {
+  const first = createNewCase({ caseName: '仿真入卷第一个案件' });
+  const second = createNewCase({ caseName: '仿真入卷第二个案件' });
+  const intakeId = 'intake_concurrent_assignment';
+  const { folderPath } = stageHearing(intakeId);
+  const [reminder] = commitIntakeTodoOnly(intakeId).todos;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const inProgress = commitIntakeAssignments(
+    [{ intakeId, caseId: first.profile.caseId, targetFolderPath: folderPath, confirmHearing: true }],
+    () => pending
+  );
+  try {
+    const competing = await commitIntakeAssignments([{ intakeId, caseId: second.profile.caseId, targetFolderPath: folderPath }]);
+    assert.equal(competing.results[0].ok, false);
+    assert.match(competing.results[0].error || '', /正在归档/);
+    assert.ok(listStandaloneTodos().some((item) => item.id === reminder.id));
+  } finally {
+    release();
+    const { results } = await inProgress;
+    assert.equal(results[0].ok, true);
+  }
+  assert.ok(!listStandaloneTodos().some((item) => item.id === reminder.id));
+  assert.equal(fs.existsSync(path.join(second.rootPath, folderPath, '虚拟传票.txt')), false);
+});
+
+test('用户只归档材料时，已有未立项庭期仍保留', async () => {
+  const { profile } = createNewCase({ caseName: '仿真只归档材料' });
+  const intakeId = 'intake_archive_without_hearing';
+  const { folderPath } = stageHearing(intakeId);
+  const [reminder] = commitIntakeTodoOnly(intakeId).todos;
+  const { results } = await commitIntakeAssignments([{ intakeId, caseId: profile.caseId, targetFolderPath: folderPath }]);
+  assert.equal(results[0].ok, true);
+  assert.ok(listStandaloneTodos().some((item) => item.id === reminder.id));
 });

@@ -41,7 +41,7 @@ import {
 import { parseDocumentFile } from './docParser.js';
 import { listCaseDirectories } from './caseFiles.js';
 import { extractPreservationExpiries } from './preservationCandidate.js';
-import { createStandaloneTodo, completeStandaloneTodosBySourceIntakeId } from './standaloneTodoService.js';
+import { createStandaloneTodo, completeStandaloneTodoByOperationId, completeStandaloneTodosBySourceIntakeId } from './standaloneTodoService.js';
 import { downloadZxfwDocuments, extractDeliveryLink, type SmsDownloadedFile } from './smsDelivery.js';
 import {
   caseNamePartyTokens,
@@ -499,6 +499,15 @@ export interface IntakeCommitAssignment {
   fileName?: string;
 }
 
+const intakeCommitsInProgress = new Set<string>();
+
+function standaloneIntakeOperationId(
+  intakeId: string, sha256: string, type: 'hearing' | 'preservation', date: string, time = ''
+): string {
+  const dateTime = type === 'hearing' ? `${date}:${time}` : date;
+  return `intake-standalone:${intakeId}:${sha256}:${type}:${dateTime}`;
+}
+
 export async function commitIntakeAssignments(assignments: IntakeCommitAssignment[], writeDeadline: (input:DeadlineInput) => unknown = createDeadline): Promise<{
   results: Array<{
     intakeId: string;
@@ -535,18 +544,34 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
   }> = [];
 
   for (const a of assignments) {
-    const itemDir = path.join(stagingRoot, a.intakeId);
+    const intakeId = a.intakeId;
+    if (typeof intakeId !== 'string' || !intakeId || path.basename(intakeId) !== intakeId || intakeId === '.' || intakeId === '..') {
+      results.push({ intakeId, ok: false, error: '无效的暂存项编号' });
+      continue;
+    }
+    if (intakeCommitsInProgress.has(intakeId)) {
+      results.push({ intakeId, ok: false, error: '该暂存项正在归档，请等待当前操作完成' });
+      continue;
+    }
+    const itemDir = path.join(stagingRoot, intakeId);
     const bundlePath = path.join(itemDir, 'bundle.json');
     if (!fs.existsSync(bundlePath)) {
-      results.push({ intakeId: a.intakeId, ok: false, error: '暂存文件已过期或已被处理' });
+      results.push({ intakeId, ok: false, error: '暂存文件已过期或已被处理' });
       continue;
     }
 
+    intakeCommitsInProgress.add(intakeId);
     try {
       const bundle = JSON.parse(fs.readFileSync(bundlePath, 'utf-8')) as StagedBundleOnDisk;
       const rawSrc = path.join(itemDir, bundle.rawFileName);
       if (!fs.existsSync(rawSrc)) {
         results.push({ intakeId: a.intakeId, ok: false, error: '暂存原始文件缺失' });
+        continue;
+      }
+
+      const actualSha = computeSha256(fs.readFileSync(rawSrc));
+      if (actualSha !== bundle.sha256) {
+        results.push({ intakeId: a.intakeId, ok: false, error: '暂存原件指纹已变化，本次建议单失效，请重新解析' });
         continue;
       }
 
@@ -593,11 +618,6 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         continue;
       }
 
-      const actualSha = computeSha256(fs.readFileSync(rawSrc));
-      if (actualSha !== bundle.sha256) {
-        results.push({ intakeId: a.intakeId, ok: false, error: '暂存原件指纹已变化，本次建议单失效，请重新解析' });
-        continue;
-      }
       const folderPath = a.targetFolderPath || INBOX_FOLDER_PATH;
       assertValidTargetFolder(targetCaseId, folderPath);
 
@@ -608,6 +628,9 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
           await writeDeadline({ ...hearing, caseId: targetCaseId!, sourceDocId: docId,
             notes: `来源${hearing.sourceLabel || `第${hearing.sourcePage}页`}：${hearing.quote}`,
             operationId: `intake-hearing:${targetCaseId}:${bundle.sha256}` });
+          completeStandaloneTodoByOperationId(
+            standaloneIntakeOperationId(intakeId, bundle.sha256, 'hearing', hearing.eventDate, hearing.eventTime)
+          );
           return undefined;
         } catch (error) {
           // The file has already been committed (or deduplicated). Never turn a
@@ -636,6 +659,9 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
               preservationCourt: exp.preservationCourt,
               operationId: `intake-preservation:${targetCaseId}:${bundle.sha256}:${exp.eventDate}`
             });
+            completeStandaloneTodoByOperationId(
+              standaloneIntakeOperationId(intakeId, bundle.sha256, 'preservation', exp.eventDate)
+            );
           } catch (error) {
             // Never turn a successful material commit into a total failure.
             errors.push(`${exp.eventDate} 保全提醒登记失败：${error instanceof Error ? error.message : String(error)}`);
@@ -651,7 +677,6 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         // preservation reminders after the fact (idempotent operationIds).
         const preservationError = await recordPreservation(dup.id);
         fs.rmSync(itemDir, { recursive: true, force: true });
-        completeStandaloneTodosBySourceIntakeId(a.intakeId);
         results.push({
           intakeId: a.intakeId,
           ok: true,
@@ -724,7 +749,6 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       const preservationError = await recordPreservation(docId);
       // Remove staged temp dir only after the material commit is known good.
       fs.rmSync(itemDir, { recursive: true, force: true });
-      completeStandaloneTodosBySourceIntakeId(a.intakeId);
 
       results.push({
         intakeId: a.intakeId,
@@ -743,6 +767,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         ok: false,
         error: err instanceof Error ? err.message : String(err)
       });
+    } finally {
+      intakeCommitsInProgress.delete(intakeId);
     }
   }
 
@@ -1266,7 +1292,9 @@ export function commitIntakeTodoOnly(intakeId: string): {
   todos: ReturnType<typeof createStandaloneTodo>[];
 } {
   const stagingRoot = getStagingRoot();
-  const itemDir = path.resolve(stagingRoot, path.basename(intakeId));
+  const stagingId = path.basename(intakeId);
+  if (intakeCommitsInProgress.has(stagingId)) throw new Error('该暂存项正在归档，请等待当前操作完成');
+  const itemDir = path.resolve(stagingRoot, stagingId);
   const bundlePath = path.join(itemDir, 'bundle.json');
   if (!itemDir.startsWith(stagingRoot + path.sep) || !fs.existsSync(bundlePath)) {
     throw new Error('暂存文件已过期或已被处理');
@@ -1285,7 +1313,7 @@ export function commitIntakeTodoOnly(intakeId: string): {
       notes: `来源${hearing.sourceLabel || `第${hearing.sourcePage}页`}：${hearing.quote}；${sourceNote}`,
       source: 'intake',
       sourceIntakeId: intakeId,
-      operationId: `intake-standalone:${intakeId}:${bundle.sha256}:hearing:${hearing.eventDate}:${hearing.eventTime || ''}`
+      operationId: standaloneIntakeOperationId(intakeId, bundle.sha256, 'hearing', hearing.eventDate, hearing.eventTime)
     }));
   }
 
@@ -1299,7 +1327,7 @@ export function commitIntakeTodoOnly(intakeId: string): {
       notes: `来源${expiry.sourceLabel || `第${expiry.sourcePage}页`}：${expiry.quote}；${sourceNote}`,
       source: 'intake',
       sourceIntakeId: intakeId,
-      operationId: `intake-standalone:${intakeId}:${bundle.sha256}:preservation:${expiry.eventDate}`
+      operationId: standaloneIntakeOperationId(intakeId, bundle.sha256, 'preservation', expiry.eventDate)
     }));
   }
 

@@ -409,7 +409,8 @@ function moveStandaloneTodosToCase(
         operationId: `${item.standaloneSourceId}:process:case`
       });
     } catch {
-      // 处理待办失败不影响材料归档
+      // 材料已归档，保留原处理待办直至转换成功。
+      return;
     }
     completeStandalone(item.standaloneSourceId);
   } catch {

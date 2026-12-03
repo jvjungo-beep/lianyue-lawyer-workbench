@@ -103,6 +103,14 @@ export function completeStandaloneTodo(id: string): StandaloneTodoRecord {
   return mapRow({ ...existing, status: 'done', completed_at: now, updated_at: now });
 }
 
+/** 对应的案件节点已写入后，结束这条收件提醒。 */
+export function completeStandaloneTodoByOperationId(operationId: string): void {
+  const now = nowIso();
+  getDb().prepare(
+    "UPDATE standalone_todos SET status='done', completed_at=?, updated_at=? WHERE operation_id=? AND source='intake' AND status='pending'"
+  ).run(now, now, operationId);
+}
+
 /** 材料正式归档后，结束同一收件项产生的未立项待办，避免重复提醒。 */
 export function completeStandaloneTodosBySourceIntakeId(intakeId: string): number {
   if (!intakeId) return 0;

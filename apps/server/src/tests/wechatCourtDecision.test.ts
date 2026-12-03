@@ -469,3 +469,23 @@ test('真实落盘：归档到案件指定目录、暂存到设置目录并更�
     path.join(tmpRoot, 'cases', '.intake_staging', '暂未归档')
   );
 });
+
+test('微信材料归档成功但处理节点写入失败时保留原待办', async () => {
+  resetPending();
+  appendCourtIntakeBatch('sender_failed_todo', batch('failed_todo_batch', [
+    readyItem({ id: 'pending', standaloneSourceId: 'wechat-intake:failed', hearing: undefined })
+  ], { targetCaseId: 'case-1', targetCaseName: '仿真案件' }));
+  let completed = 0;
+  const result = await handlePendingCourtIntakeReply({
+    text: '归档',
+    from: 'sender_failed_todo',
+    deps: {
+      archiveFile: (async () => ({ caseId: 'case-1', relPath: '法院文件/传票.pdf' })) as never,
+      createDeadlineFn: (() => { throw new Error('仿真处理节点写入失败'); }) as never,
+      completeStandaloneFn: () => { completed++; return 1; }
+    }
+  });
+  assert.equal(result.handled, true);
+  assert.equal(completed, 0);
+  assert.equal(listPendingCourtIntakes('sender_failed_todo').length, 0);
+});
