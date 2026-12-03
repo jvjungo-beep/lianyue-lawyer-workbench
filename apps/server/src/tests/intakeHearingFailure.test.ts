@@ -7,7 +7,7 @@ import path from 'node:path';
 const storage = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-intake-hearing-')));
 process.env.CASE_STORAGE_ROOT = storage;
 const { createNewCase, closeAllCaseWatchers, computeSha256 } = await import('../caseManager.js');
-const { analyzeIntakeFiles, commitIntakeAssignments, commitIntakeTodoOnly } = await import('../intakeEngine.js');
+const { analyzeIntakeFiles, commitIntakeAssignments, commitIntakeTodoOnly, listStagedIntakeItems } = await import('../intakeEngine.js');
 const { classifyAndArchiveDocument } = await import('../archiveEngine.js');
 const { runtimeConfig } = await import('../config.js');
 const { listStandaloneTodos } = await import('../standaloneTodoService.js');
@@ -222,4 +222,25 @@ test('分类服务拒绝请求时，案内上传仍保留已解析的材料供�
   assert.equal(proposal.needsReview, true);
   assert.equal(proposal.targetFolderPath, folderPath);
   assert.equal(getDocument(doc.id)?.parseStatus, 'ready');
+});
+
+test('恢复待处理清单时列出原件完整的暂存项，跳过损坏或已归档的暂存项', async () => {
+  const retainedId = 'intake_retained_after_reload';
+  const missingId = 'intake_missing_raw_after_reload';
+  const committedId = 'intake_committed_before_reload';
+  const invalidId = 'intake_invalid_manifest_after_reload';
+  stageHearing(retainedId);
+  const missing = stageHearing(missingId);
+  fs.unlinkSync(path.join(missing.itemDir, '虚拟传票.txt'));
+  const invalid = stageHearing(invalidId);
+  fs.writeFileSync(path.join(invalid.itemDir, 'bundle.json'), 'null');
+  const committed = stageHearing(committedId);
+  const { profile } = createNewCase({ caseName: '仿真刷新后收件' });
+  const { results } = await commitIntakeAssignments([{
+    intakeId: committedId, caseId: profile.caseId, targetFolderPath: committed.folderPath
+  }]);
+  assert.equal(results[0].ok, true);
+  const ids = new Set(listStagedIntakeItems().map((item) => item.intakeId));
+  assert.ok(ids.has(retainedId));
+  assert.ok(!ids.has(missingId) && !ids.has(committedId) && !ids.has(invalidId));
 });

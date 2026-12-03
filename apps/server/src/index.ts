@@ -120,7 +120,7 @@ import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor
 import { readTextContent, saveTextContent } from './textEditor.js';
 import { saveSuperDocFile, serveSuperDocFile } from './superdocEditor.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
-import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntakeAssignments, commitIntakeTodoOnly, discardIntakeItem, processSmsIntake, type IntakeCommitAssignment } from './intakeEngine.js';
+import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntakeAssignments, commitIntakeTodoOnly, discardIntakeItem, listStagedIntakeItems, processSmsIntake, type IntakeCommitAssignment } from './intakeEngine.js';
 import { completeStandaloneTodo, createStandaloneTodo, listStandaloneTodos } from './standaloneTodoService.js';
 import { testMineruConnection } from './mineruClient.js';
 import { listPublicSkills } from './skillLoader.js';
@@ -1354,6 +1354,20 @@ export async function createApp() {
   });
 
   // Global Cross-Case Intake: Upload -> Parse -> Match Case Number & Parties -> Commit to Target Cases
+  app.get('/api/intake/staged', async () => {
+    const items = listStagedIntakeItems();
+    const ids = new Set(items.map((item) => item.intakeId));
+    const todoAddedIds = new Set<string>();
+    if (ids.size > 0) {
+      for (const todo of listStandaloneTodos('all')) {
+        if (todo.source === 'intake' && todo.sourceIntakeId && ids.has(todo.sourceIntakeId)) {
+          todoAddedIds.add(todo.sourceIntakeId);
+        }
+      }
+    }
+    return { items, todoAddedIds: [...todoAddedIds] };
+  });
+
   app.post('/api/intake/analyze', async (req, reply) => {
     const uploadedFiles: Array<{ filename: string; mimetype: string; buffer: Buffer }> = [];
     let mode: 'auto' | 'manual' = 'auto';

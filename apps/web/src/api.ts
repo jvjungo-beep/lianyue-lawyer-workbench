@@ -615,12 +615,16 @@ export const api = {
         folderPath?: string;
         duplicate?: boolean;
         error?: string;
+        hearingError?: string;
+        preservationError?: string;
       }>;
     }>('/api/intake/commit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ assignments })
     }),
+  listStagedIntake: (signal?: AbortSignal) =>
+    req<{ items: IntakeStagedItem[]; todoAddedIds: string[] }>('/api/intake/staged', { signal }),
   discardIntake: (intakeId: string) =>
     req<{ ok: boolean }>(`/api/intake/${encodeURIComponent(intakeId)}`, { method: 'DELETE' }),
   clearIntake: () => req<{ cleared: number }>('/api/intake', { method: 'DELETE' }),

@@ -13,7 +13,7 @@ import { PendingReviewModal } from './PendingReviewModal';
 interface TodayDashboardProps {
   cases: CaseSummary[];
   onEnterCase: (caseId: string, tab?: 'assistant' | 'deadlines' | 'info' | 'logs', deadlineId?: string) => void;
-  onOpenIntake: () => void;
+  onOpenIntakeItem: (intakeId: string) => void;
   /** 案卷待复核定位：主 agent 接 focusInbox / focusDocId。 */
   onEnterPendingReviewCase?: (caseId: string, docId?: string) => void;
   dashboardRefreshKey?: number;
@@ -40,6 +40,7 @@ interface TodayDashboardProps {
 export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   cases,
   onEnterCase,
+  onOpenIntakeItem,
   onEnterPendingReviewCase,
   dashboardRefreshKey = 0,
   onOpenCreateCase,
@@ -258,7 +259,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             <section id="standalone-todos" className="scroll-mt-5 overflow-hidden rounded-lg border border-[#e3d2b8] bg-white">
               <div className="flex items-center justify-between gap-3 border-b border-[#f0e8da] px-4 py-3">
                 <h2 className="text-[13px] font-semibold text-[#17243a]">未立项待办</h2>
-                <span className="text-[10px] text-slate-400">尚未内部立案；法院文书原件仍暂存在收件箱</span>
+                <span className="text-[10px] text-slate-400">尚未关联到正式案件</span>
               </div>
               <div className="divide-y divide-[#f0e8da]">
                 {data!.standaloneTodos.map((todo) => (
@@ -273,6 +274,11 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                         <div className="mt-0.5 truncate text-[11px] text-slate-500" title={todo.notes}>{todo.notes}</div>
                       )}
                     </div>
+                    {todo.source === 'intake' && todo.sourceIntakeId && <button
+                      type="button"
+                      onClick={() => onOpenIntakeItem(todo.sourceIntakeId!)}
+                      className="btn-secondary shrink-0 px-2.5 py-1 text-[11px]"
+                    >继续归档</button>}
                     <button
                       type="button"
                       onClick={() => void completeStandaloneTodo(todo.id)}

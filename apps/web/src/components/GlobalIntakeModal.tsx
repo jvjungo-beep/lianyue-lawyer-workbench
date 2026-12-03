@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -23,6 +23,7 @@ import {
   type SuggestedNewCaseInfo
 } from '@litigation/shared';
 import { api } from '../api';
+import { getMainCaseListEligibleCases } from '../mainCaseList';
 import { SearchableCaseSelect } from './SearchableCaseSelect';
 
 interface GlobalIntakeModalProps {
@@ -31,6 +32,7 @@ interface GlobalIntakeModalProps {
   initialMode?: 'auto' | 'manual';
   initialManualCaseId?: string;
   initialFiles?: File[];
+  focusIntakeId?: string;
   onClose: () => void;
   onCommitted: (affectedCaseIds: string[]) => Promise<void>;
   onJumpToCase: (caseId: string, docId?: string) => void;
@@ -38,6 +40,7 @@ interface GlobalIntakeModalProps {
 }
 
 const CREATE_NEW_SENTINEL = '__CREATE_NEW_CASE__';
+type IntakeResult = Awaited<ReturnType<typeof api.commitIntake>>['results'][number];
 
 function collectFolderPaths(nodes: CaseFileNode[]): string[] {
   const dirs: string[] = [];
@@ -57,8 +60,6 @@ interface ItemOverride {
   addTodo?: boolean;
   /** 未立项待办已创建，避免重复点击。 */
   todoAdded?: boolean;
-  confirmHearing?: boolean;
-  confirmPreservation?: boolean;
   ourPartyNames?: string;
   opponentNames?: string;
   position?: SuggestedNewCaseInfo['ourPosition'];
@@ -85,15 +86,17 @@ interface IntakeChatEntry {
 
 export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   open,
-  cases,
+  cases: allCases,
   initialMode = 'auto',
   initialManualCaseId = '',
   initialFiles,
+  focusIntakeId,
   onClose,
   onCommitted,
   onJumpToCase,
   onNotify
 }) => {
+  const cases = useMemo(() => getMainCaseListEligibleCases(allCases), [allCases]);
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -107,33 +110,24 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   }, [open, onClose]);
 
   const [mode, setMode] = useState<'auto' | 'manual'>(initialMode);
-  const [manualCaseId, setManualCaseId] = useState<string>(initialManualCaseId || cases[0]?.id || '');
+  const [manualCaseId, setManualCaseId] = useState(initialManualCaseId);
   const [forceMineru, setForceMineru] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState('');
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
+  const [batchIds, setBatchIds] = useState<string[]>([]);
 
   const [stagedItems, setStagedItems] = useState<IntakeStagedItem[]>([]);
   // Files are collected first and analyzed as one batch on an explicit click:
   // lawyers typically drop several same-matter files in succession.
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [overrides, setOverrides] = useState<Record<string, ItemOverride>>({});
-  const [commitSummary, setCommitSummary] = useState<
-    Array<{
-      intakeId: string;
-      ok: boolean;
-      caseId?: string;
-      caseName?: string;
-      docId?: string;
-      fileName?: string;
-      folderPath?: string;
-      duplicate?: boolean;
-      error?: string;
-      hearingError?: string;
-      preservationError?: string;
-    }> | null
-  >(null);
+  const [commitSummary, setCommitSummary] = useState<IntakeResult[] | null>(null);
 
   const [sms, setSms] = useState('');
   const [chatMessages, setChatMessages] = useState<IntakeChatEntry[]>([]);
@@ -147,6 +141,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const validFolders = useMemo(() => getAllValidFolderPaths('civil_first'), []);
   const processedInitialFilesRef = useRef<File[] | undefined>(undefined);
+  const folderRequests = useRef(new Set<string>());
+  const busy = restoring || analyzing || committing || clearing;
 
   const applyCaseFolderSuggestions = (caseId: string, dirs: string[]) => {
     setOverrides((prev) => {
@@ -183,6 +179,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       applyCaseFolderSuggestions(caseId, cached);
       return;
     }
+    if (folderRequests.current.has(caseId)) return;
+    folderRequests.current.add(caseId);
     try {
       const res = await api.listCaseFiles(caseId);
       const dirs = collectFolderPaths(res.files);
@@ -190,14 +188,16 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       applyCaseFolderSuggestions(caseId, dirs);
     } catch {
       // Fallback gracefully to template folders if real directory listing fails.
+    } finally {
+      folderRequests.current.delete(caseId);
     }
   };
 
   useEffect(() => {
     if (!open) return;
     setMode(initialMode);
-    setManualCaseId(initialManualCaseId || cases[0]?.id || '');
-    setCommitSummary(null);
+    setManualCaseId(initialManualCaseId);
+    setConfirmClear(false);
   }, [open, initialMode, initialManualCaseId]);
 
   // If opened via dropping files onto overview banner / case card, queue them
@@ -213,12 +213,14 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     chatListRef.current?.scrollTo({ top: chatListRef.current.scrollHeight });
   }, [chatMessages, chatBusy]);
 
-  if (!open) return null;
-
-  const initOverridesForItems = (items: IntakeStagedItem[], preserveUserFields = false) => {
+  const initOverridesForItems = useCallback((items: IntakeStagedItem[], preserveUserFields = false, restoredTodoIds?: Set<string>) => {
     setOverrides((prev) => {
       const next = { ...prev };
       for (const it of items) {
+        if (restoredTodoIds && next[it.intakeId]) {
+          next[it.intakeId] = { ...next[it.intakeId], todoAdded: restoredTodoIds.has(it.intakeId) };
+          continue;
+        }
         const old = preserveUserFields ? next[it.intakeId] : undefined;
         const defaultNewName =
           it.suggestedNewCase?.caseName ||
@@ -245,10 +247,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           // 已匹配案件默认归档；未匹配默认不归档，但文书有明确日期时默认添加待办。
           archive: old?.archive ?? Boolean(it.matchedCaseId),
           addTodo: old?.addTodo ?? Boolean(it.hearing || it.preservationExpiries?.length),
-          todoAdded: old?.todoAdded,
-          // 保留旧字段给既有提交路径；实际是否登记由 addTodo 控制。
-          confirmHearing: old?.confirmHearing ?? Boolean(it.hearing),
-          confirmPreservation: old?.confirmPreservation ?? Boolean(it.preservationExpiries?.length),
+          todoAdded: restoredTodoIds?.has(it.intakeId) ?? old?.todoAdded,
           position: old?.position,
           ourPartyNames: old?.ourPartyNames,
           opponentNames: old?.opponentNames
@@ -256,7 +255,35 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       }
       return next;
     });
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!open || analyzing || committing || clearing) return;
+    const controller = new AbortController();
+    setRestoring(true);
+    setRestoreError('');
+    void api.listStagedIntake(controller.signal).then(async (res) => {
+      if (controller.signal.aborted) return;
+      initOverridesForItems(res.items, false, new Set(res.todoAddedIds));
+      setStagedItems((prev) => [...res.items, ...prev.filter((item) => item.status === 'error')]);
+      const caseIds = new Set(res.items.flatMap((item) => item.matchedCaseId ? [item.matchedCaseId] : []));
+      await Promise.all([...caseIds].map(ensureCaseFoldersLoaded));
+    }).catch((error) => {
+      if (!controller.signal.aborted) setRestoreError(error instanceof Error ? error.message : String(error));
+    }).finally(() => {
+      if (!controller.signal.aborted) setRestoring(false);
+    });
+    return () => controller.abort();
+  }, [open, restoreAttempt, initOverridesForItems]);
+
+  const focusedItem = stagedItems.find((item) => item.intakeId === focusIntakeId);
+  useEffect(() => {
+    if (open && !restoring && focusedItem) {
+      document.getElementById(`staged-${focusedItem.intakeId}`)?.focus();
+    }
+  }, [open, restoring, focusedItem]);
+
+  if (!open) return null;
 
   const handleAnalyzeFiles = async (
     files: File[],
@@ -278,9 +305,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       });
       setStagedItems((prev) => [...prev, ...res.items]);
       initOverridesForItems(res.items);
-      for (const it of res.items) {
-        if (it.matchedCaseId) void ensureCaseFoldersLoaded(it.matchedCaseId);
-      }
+      const caseIds = new Set(res.items.flatMap((item) => item.matchedCaseId ? [item.matchedCaseId] : []));
+      await Promise.all([...caseIds].map(ensureCaseFoldersLoaded));
     } catch (err) {
       // Transport-level failure: return the batch to the pending queue so the
       // lawyer can retry without re-dropping the files.
@@ -296,7 +322,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   };
 
   const handleStartAnalyze = () => {
-    if (pendingFiles.length === 0 || analyzing) return;
+    if (pendingFiles.length === 0 || busy) return;
     if (mode === 'manual' && !manualCaseId) {
       onNotify('请先在下拉框中选择要关联的目标案件');
       return;
@@ -308,7 +334,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
 
   const handleSendGuidance = async () => {
     const text = chatInput.trim();
-    if (!text || chatBusy) return;
+    if (!text || chatBusy || busy) return;
     const history = chatMessages.slice(-10).map((m) => ({ role: m.role, content: m.content }));
     setChatMessages((prev) => [...prev, { id: crypto.randomUUID(), role: 'user', content: text }]);
     setChatInput('');
@@ -356,7 +382,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
 
   const handleSmsIntake = async () => {
     const text = sms.trim();
-    if (!text || analyzing) return;
+    if (!text || busy) return;
     setAnalyzing(true);
     setCommitSummary(null);
     try {
@@ -395,17 +421,24 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   };
 
   const handleRemoveStaged = async (intakeId: string) => {
-    setStagedItems((prev) => prev.filter((x) => x.intakeId !== intakeId));
-    api.discardIntake(intakeId).catch(() => {});
+    try {
+      await api.discardIntake(intakeId);
+      setStagedItems((prev) => prev.filter((x) => x.intakeId !== intakeId));
+      setBatchIds((prev) => prev.filter((id) => id !== intakeId));
+    } catch (error) {
+      onNotify(`移除失败：${error instanceof Error ? error.message : String(error)}`);
+    }
   };
 
   const handleClearAll = async () => {
-    if (!confirm('确认清空收件箱中的全部暂存材料和处理结果？不会删除已归档的案件文件。')) return;
+    if (busy) return;
+    setConfirmClear(false);
     setClearing(true);
     try {
       const res = await api.clearIntake();
       setStagedItems([]);
       setOverrides({});
+      setBatchIds([]);
       setCommitSummary(null);
       setChatMessages([]);
       setPendingFiles([]);
@@ -417,8 +450,20 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     }
   };
 
-  const commitItem = async (selectedId: string) => {
-    const validStaged = stagedItems.filter((it) => it.intakeId === selectedId && it.status === 'staged');
+  const batchEligibleIds = new Set(stagedItems.filter((item) => {
+    const override = overrides[item.intakeId];
+    return item.status === 'staged' && override?.archive &&
+      cases.some((entry) => entry.id === override.caseSelection);
+  }).map((item) => item.intakeId));
+  const selectedBatchIds = batchIds.filter((id) => batchEligibleIds.has(id));
+  const exactBatchIds = stagedItems
+    .filter((item) => (item.matchMethod === 'case_number' || item.matchMethod === 'manual') &&
+      overrides[item.intakeId]?.caseSelection === item.matchedCaseId && batchEligibleIds.has(item.intakeId))
+    .map((item) => item.intakeId);
+  const commitItems = async (selectedIds: string[]) => {
+    if (busy) return;
+    const selection = new Set(selectedIds);
+    const validStaged = stagedItems.filter((it) => selection.has(it.intakeId) && it.status === 'staged');
     if (validStaged.length === 0) return;
     const getSelection = (it: IntakeStagedItem) =>
       overrides[it.intakeId] !== undefined ? overrides[it.intakeId].caseSelection : it.matchedCaseId || '';
@@ -440,7 +485,10 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     }
 
     const toArchive = validStaged.filter((it) => actionOf(it).archive);
-    const unassigned = toArchive.filter((it) => !getSelection(it));
+    const unassigned = toArchive.filter((it) => {
+      const target = getSelection(it);
+      return target !== CREATE_NEW_SENTINEL && !cases.some((entry) => entry.id === target);
+    });
     if (unassigned.length > 0) {
       onNotify(`还有 ${unassigned.length} 份材料未明确选择案件；如暂不归档，请取消「归档」并只勾选「添加待办」`);
       return;
@@ -503,14 +551,19 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       });
 
       const res = await api.commitIntake(assignments);
-      setCommitSummary(res.results);
+      setCommitSummary((prev) => {
+        const updated = new Set(res.results.map((item) => item.intakeId));
+        return [...(prev || []).filter((item) => !updated.has(item.intakeId)), ...res.results];
+      });
       const completedIds = new Set(res.results.filter((r) => r.ok).map((r) => r.intakeId));
       setStagedItems((prev) => prev.filter((item) => !completedIds.has(item.intakeId)));
+      setBatchIds((prev) => prev.filter((id) => !completedIds.has(id)));
       const affectedIds = Array.from(
         new Set(res.results.filter((r) => r.ok && r.caseId).map((r) => r.caseId as string))
       );
-      await onCommitted(affectedIds);
-      onNotify(`已完成 ${res.results.filter((r) => r.ok).length} 份材料的跨案分发归档`);
+      const failed = res.results.length - completedIds.size;
+      onNotify(failed ? `已归档 ${completedIds.size} 份，${failed} 份需重试，失败材料仍保留` : `已归档 ${completedIds.size} 份材料`);
+      if (affectedIds.length) await onCommitted(affectedIds).catch(() => onNotify('归档结果已保存，工作台刷新失败，请稍后刷新'));
     } catch (err) {
       onNotify(`提交归档失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -555,12 +608,12 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => void handleClearAll()}
-              disabled={clearing}
+              onClick={() => setConfirmClear(true)}
+              disabled={busy || (!stagedItems.length && !pendingFiles.length && !commitSummary)}
               className="flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40 cursor-pointer"
             >
               {clearing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
-              一键清空
+              清空收件箱
             </button>
             <button
               onClick={onClose}
@@ -571,6 +624,14 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
             </button>
           </div>
         </div>
+
+        {confirmClear && <div role="alert" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-5 py-2 text-xs text-rose-900">
+          <span>清空所有待分析和暂存材料？已归档的原件和已登记的待办会保留。</span>
+          <div className="flex gap-2">
+            <button type="button" className="btn-secondary px-2 py-1" onClick={() => setConfirmClear(false)}>取消</button>
+            <button type="button" className="rounded bg-rose-700 px-2 py-1 text-white disabled:opacity-45" disabled={busy} onClick={() => void handleClearAll()}>确认清空</button>
+          </div>
+        </div>}
 
         {/* Court SMS / delivery-link entry: emphasize the editable field, not its container */}
         <div className="mx-5 mt-4 space-y-2.5 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
@@ -599,7 +660,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
             <button
               type="button"
               className="brand-primary flex shrink-0 items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white disabled:opacity-45 cursor-pointer"
-              disabled={analyzing || !sms.trim()}
+              disabled={busy || !sms.trim()}
               onClick={() => void handleSmsIntake()}
             >
               {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MessageSquareText className="h-3.5 w-3.5" />}
@@ -678,7 +739,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setPendingFiles([])}
-                  disabled={analyzing}
+                  disabled={busy}
                   className="text-[11px] text-slate-500 hover:text-rose-600 cursor-pointer disabled:opacity-40"
                 >
                   清空待分析
@@ -707,12 +768,16 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                   </li>
                 ))}
               </ul>
+              {mode === 'manual' && <div className="max-w-md">
+                <span className="mb-1 block text-xs font-medium text-slate-700">这批材料关联到</span>
+                <SearchableCaseSelect cases={cases} value={manualCaseId} onChange={setManualCaseId} />
+              </div>}
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] text-slate-500">可继续拖入追加；点击后整批一次分析</span>
                 <button
                   type="button"
                   onClick={handleStartAnalyze}
-                  disabled={analyzing}
+                  disabled={busy || (mode === 'manual' && !manualCaseId)}
                   className="brand-primary flex shrink-0 items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white disabled:opacity-45 cursor-pointer"
                 >
                   {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
@@ -722,24 +787,91 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
             </div>
           )}
 
+          {restoring && <p role="status" className="text-xs text-slate-600">正在读取暂存材料…</p>}
+          {focusIntakeId && !restoring && !restoreError && !focusedItem && (
+            <p role="status" className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">这条待办关联的材料已不在暂存清单，可查看其余待处理材料。</p>
+          )}
+          {restoreError && <div role="alert" className="flex items-center justify-between gap-3 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-800">
+            <span>暂存材料读取失败：{restoreError}</span>
+            <button type="button" className="btn-secondary shrink-0" onClick={() => setRestoreAttempt((value) => value + 1)}>重试读取</button>
+          </div>}
+          {/* Commit Result Summary */}
+          {commitSummary && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-2.5 text-xs">
+              <div className="font-semibold text-emerald-900 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                <span>归档结果 · 成功 {commitSummary.filter((item) => item.ok).length} 份，失败 {commitSummary.filter((item) => !item.ok).length} 份</span>
+              </div>
+              <div className="space-y-1.5">
+                {commitSummary.map((r) => (
+                  <div
+                    key={r.intakeId}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-emerald-100"
+                  >
+                    <div className="min-w-0">
+                      {r.ok ? (
+                        <>
+                          <span className="font-medium text-slate-900">{r.fileName}</span>
+                          <span className="text-slate-500 mx-1.5">→</span>
+                          <span className="text-blue-800 font-medium">{r.caseName}</span>
+                          <span className="text-slate-400 ml-1.5">({r.folderPath})</span>
+                          {r.duplicate && <span className="ml-1.5 text-amber-700">[内容重复已跳过]</span>}
+                          {(r.hearingError || r.preservationError) && (
+                            <span className="block text-amber-700 text-[11px] mt-0.5">
+                              {[r.hearingError, r.preservationError].filter(Boolean).join('；')}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-rose-700">{stagedItems.find((item) => item.intakeId === r.intakeId)?.originalFileName || '材料'}归档失败：{r.error}</span>
+                      )}
+                    </div>
+                    {r.ok && r.caseId && (
+                      <button
+                        onClick={() => {
+                          onJumpToCase(r.caseId!, r.docId);
+                          onClose();
+                        }}
+                        className="brand-primary flex shrink-0 items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
+                      >
+                        <span>进入查看</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Staged Review List */}
           {stagedItems.length > 0 && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-slate-800">
-                  待确认分发清单（共 {stagedItems.length} 份，可逐条修改关联案件、目标目录与命名）
+                  待处理材料（{stagedItems.length} 份）
                 </span>
+                {batchEligibleIds.size > 1 && <div className="flex flex-wrap gap-2">
+                  {exactBatchIds.length > 1 && <button type="button" disabled={busy} className="btn-secondary px-2 py-1"
+                    onClick={() => setBatchIds((prev) => [...new Set([...prev, ...exactBatchIds])])}>选中明确关联的 {exactBatchIds.length} 份</button>}
+                  <button type="button" disabled={busy || !selectedBatchIds.length} className="brand-primary px-2 py-1 text-white disabled:opacity-45"
+                    onClick={() => void commitItems(selectedBatchIds)}>归档所选 {selectedBatchIds.length} 份</button>
+                </div>}
               </div>
 
               {stagedItems.map((it) => {
                 const ov = overrides[it.intakeId];
                 const isNewCase = ov?.caseSelection === CREATE_NEW_SENTINEL;
+                const hasTargetCase = isNewCase || cases.some((entry) => entry.id === ov?.caseSelection);
                 const archiveChecked = ov?.archive ?? Boolean(it.matchedCaseId);
-                const addTodoChecked = ov?.addTodo ?? Boolean(it.hearing || it.preservationExpiries?.length);
+                const hasTodo = Boolean(it.hearing || it.preservationExpiries?.length);
+                const addTodoChecked = ov?.addTodo ?? hasTodo;
                 return (
                   <div
                     key={it.intakeId}
-                    className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5 text-xs shadow-2xs"
+                    id={`staged-${it.intakeId}`}
+                    tabIndex={it.intakeId === focusIntakeId ? -1 : undefined}
+                    className={`rounded-xl border bg-white p-3.5 space-y-2.5 text-xs shadow-2xs ${it.intakeId === focusIntakeId ? 'border-[#b42343]' : 'border-slate-200'}`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 space-y-1">
@@ -749,6 +881,13 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                             {it.docType}
                           </span>
                           {matchBadge(it)}
+                          {batchEligibleIds.size > 1 && batchEligibleIds.has(it.intakeId) && <label className="flex items-center gap-1 text-slate-600">
+                            <input type="checkbox" aria-label={`批量选中 ${it.originalFileName}`} disabled={busy}
+                              checked={selectedBatchIds.includes(it.intakeId)}
+                              onChange={(event) => setBatchIds((prev) => event.target.checked
+                                ? [...prev, it.intakeId] : prev.filter((id) => id !== it.intakeId))} />
+                            批量选中
+                          </label>}
                         </div>
                         <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-3 gap-y-0.5">
                           {it.extractedCaseNumber && <span>案号：<strong className="text-slate-700 font-mono">{it.extractedCaseNumber}</strong></span>}
@@ -763,6 +902,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                       <button
                         onClick={() => handleRemoveStaged(it.intakeId)}
                         title="移除此条"
+                        disabled={busy}
                         className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -782,7 +922,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                           />
                           归档
                         </label>
-                        <label className="flex items-center gap-1.5 font-medium text-slate-700">
+                        {hasTodo && <label className="flex items-center gap-1.5 font-medium text-slate-700">
                           <input
                             type="checkbox"
                             checked={addTodoChecked}
@@ -792,7 +932,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                             }))}
                           />
                           添加待办
-                        </label>
+                        </label>}
                         {!archiveChecked && (
                           <span className="text-[11px] text-amber-700">原件暂存在收件箱，不复制到案件目录</span>
                         )}
@@ -831,8 +971,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                         </div>
                       )}
                       <button
-                        disabled={committing || (!archiveChecked && addTodoChecked && Boolean(ov?.todoAdded))}
-                        onClick={() => void commitItem(it.intakeId)}
+                        disabled={busy || (archiveChecked ? !hasTargetCase : (!addTodoChecked || Boolean(ov?.todoAdded)))}
+                        onClick={() => void commitItems([it.intakeId])}
                         className="btn-secondary px-3 py-1"
                       >
                         {archiveChecked
@@ -856,6 +996,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                               value={ov?.caseSelection ?? ''}
                               createValue={CREATE_NEW_SENTINEL}
                               onChange={(caseSelection) => {
+                                setBatchIds((prev) => prev.filter((id) => id !== it.intakeId));
                                 setOverrides((prev) => ({
                                   ...prev,
                                   [it.intakeId]: {
@@ -874,23 +1015,9 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                                 }
                               }}
                             />
-                            {!ov?.caseSelection && (
+                            {!hasTargetCase && (
                               <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-700">
                                 <span>未确认案件：请选择已有案件或明确新建，避免跨案误归档</span>
-                                {(it.suggestedNewCase || it.extractedCaseNumber || it.extractedParties.length > 0) && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setOverrides((prev) => ({
-                                        ...prev,
-                                        [it.intakeId]: { ...ov, caseSelection: CREATE_NEW_SENTINEL }
-                                      }))
-                                    }
-                                    className="font-medium text-blue-700 hover:underline cursor-pointer"
-                                  >
-                                    按此材料新建案件
-                                  </button>
-                                )}
                               </div>
                             )}
                           </div>
@@ -1196,7 +1323,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleSendGuidance()}
-                  disabled={chatBusy || !chatInput.trim()}
+                  disabled={busy || chatBusy || !chatInput.trim()}
                   className="brand-primary flex shrink-0 items-center gap-1 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-45 cursor-pointer"
                 >
                   {chatBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
@@ -1206,54 +1333,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
             </div>
           )}
 
-          {/* Commit Result Summary */}
-          {commitSummary && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-2.5 text-xs">
-              <div className="font-semibold text-emerald-900 flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>分发归档完成</span>
-              </div>
-              <div className="space-y-1.5">
-                {commitSummary.map((r) => (
-                  <div
-                    key={r.intakeId}
-                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-emerald-100"
-                  >
-                    <div className="min-w-0">
-                      {r.ok ? (
-                        <>
-                          <span className="font-medium text-slate-900">{r.fileName}</span>
-                          <span className="text-slate-500 mx-1.5">→</span>
-                          <span className="text-blue-800 font-medium">{r.caseName}</span>
-                          <span className="text-slate-400 ml-1.5">({r.folderPath})</span>
-                          {r.duplicate && <span className="ml-1.5 text-amber-700">[内容重复已跳过]</span>}
-                          {(r.hearingError || r.preservationError) && (
-                            <span className="block text-amber-700 text-[11px] mt-0.5">
-                              {[r.hearingError, r.preservationError].filter(Boolean).join('；')}
-                            </span>
-                          )}
-                        </>
-                      ) : (
-                        <span className="text-rose-700">失败：{r.error}</span>
-                      )}
-                    </div>
-                    {r.ok && r.caseId && (
-                      <button
-                        onClick={() => {
-                          onJumpToCase(r.caseId!, r.docId);
-                          onClose();
-                        }}
-                        className="brand-primary flex shrink-0 items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
-                      >
-                        <span>进入查看</span>
-                        <ArrowRight className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+
         </div>
 
         {/* Footer */}

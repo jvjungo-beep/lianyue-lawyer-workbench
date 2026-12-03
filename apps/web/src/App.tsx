@@ -55,6 +55,7 @@ export const App: React.FC = () => {
   const [ledgerStatus, setLedgerStatus] = useState<LedgerStatus | null>(null);
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
+  const [caseDeadlineRefreshKey, setCaseDeadlineRefreshKey] = useState(0);
   const [currentCaseId, setCurrentCaseId] = useState<string | null>(null);
   const [currentProfile, setCurrentProfile] = useState<CaseProfile | null>(null);
   const [currentRootPath, setCurrentRootPath] = useState<string>('');
@@ -88,6 +89,7 @@ export const App: React.FC = () => {
     mode: 'auto' | 'manual';
     manualCaseId?: string;
     initialFiles?: File[];
+    focusIntakeId?: string;
   }>({ mode: 'auto' });
 
   const [uploading, setUploading] = useState<boolean>(false);
@@ -277,6 +279,7 @@ export const App: React.FC = () => {
     if (!token || token.caseId !== caseId) return;
     const isCurrent = () => activationRef.current.isCurrent(token);
     const es = new EventSource(`/api/cases/${encodeURIComponent(caseId)}/events`);
+    let materialRefresh: ReturnType<typeof setTimeout> | undefined;
     es.addEventListener('case_update', (ev) => {
       if (!isCurrent()) return;
       try {
@@ -292,16 +295,24 @@ export const App: React.FC = () => {
           setModifiedDocId(data.docId);
           notify(`检测到本地外部修改：${data.fileName}`);
         } else if (['doc_moved', 'doc_deleted', 'doc_created', 'batch_uploaded'].includes(data.type)) {
-          api.listDocuments(caseId).then((r) => {
-            if (isCurrent()) setDocuments(r.documents.filter((doc) => doc.caseId === caseId));
-          }).catch(() => {});
-          refreshCasesList().catch(() => {});
+          if (materialRefresh !== undefined) return;
+          materialRefresh = setTimeout(() => {
+            materialRefresh = undefined;
+            if (!isCurrent()) return;
+            api.listDocuments(caseId).then((r) => {
+              if (isCurrent()) setDocuments(r.documents.filter((doc) => doc.caseId === caseId));
+            }).catch(() => {});
+            refreshCasesList().catch(() => {});
+          }, 120);
         }
       } catch {
         // ignore
       }
     });
-    return () => es.close();
+    return () => {
+      clearTimeout(materialRefresh);
+      es.close();
+    };
   }, [currentCaseId, viewMode, refreshCasesList, notify]);
 
   const selectedDoc = useMemo(
@@ -709,6 +720,7 @@ export const App: React.FC = () => {
     mode: 'auto' | 'manual';
     manualCaseId?: string;
     initialFiles?: File[];
+    focusIntakeId?: string;
   }) => {
     setIntakePreset(preset || { mode: 'auto' });
     setIntakeOpen(true);
@@ -847,7 +859,7 @@ export const App: React.FC = () => {
           onBulkDismiss={(caseIds) => api.bulkDismissCases(caseIds)}
           onBulkClose={(caseIds) => api.bulkCloseCases(caseIds)}
           onCasesChanged={refreshCasesList}
-          onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
+          onOpenIntakeItem={(focusIntakeId) => openGlobalIntake({ mode: 'auto', focusIntakeId })}
           onOpenTeamTodos={() => setTeamTodoOpen(true)}
           onOpenSyncManager={() => setSyncManagerOpen(true)}
           onOpenCreateCase={() => { setLetterAuthority(undefined); setIntakeCaseId(null); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
@@ -1033,7 +1045,7 @@ export const App: React.FC = () => {
                 aria-labelledby="case-tab-deadlines"
                 className={caseTab === 'deadlines' ? 'h-full overflow-y-auto thin-scroll bg-[#f7f8fa]' : 'hidden'}
               >
-                <DeadlinesPanel key={currentCaseId} embedded focusId={focusDeadlineId} onOpenSource={handleJumpCitation} caseId={currentCaseId} onNotify={notify} commandRequest={deadlineCommandRequest} />
+                <DeadlinesPanel key={currentCaseId} embedded focusId={focusDeadlineId} refreshKey={caseDeadlineRefreshKey} onOpenSource={handleJumpCitation} caseId={currentCaseId} onNotify={notify} commandRequest={deadlineCommandRequest} />
               </section>
 
               <section
@@ -1212,12 +1224,22 @@ export const App: React.FC = () => {
         initialMode={intakePreset.mode}
         initialManualCaseId={intakePreset.manualCaseId}
         initialFiles={intakePreset.initialFiles}
+        focusIntakeId={intakePreset.focusIntakeId}
         onClose={() => setIntakeOpen(false)}
         onCommitted={async (affectedCaseIds) => {
-          await refreshCasesList();
-          if (currentCaseId && affectedCaseIds.includes(currentCaseId)) {
-            await loadCaseDetail(currentCaseId);
-          }
+          const request = currentCaseId && affectedCaseIds.includes(currentCaseId) ? caseRequest(currentCaseId) : null;
+          const refreshCurrent = async () => {
+            if (!request || !currentCaseId) return;
+            const [updatedDocs, chat] = await Promise.all([api.listDocuments(currentCaseId), api.listMessages(currentCaseId)]);
+            if (!request.isCurrent()) return;
+            setDocuments(updatedDocs.documents.filter((doc) => doc.caseId === currentCaseId));
+            setMessages((previous) => {
+              const shown = new Set(previous.map((item) => item.id));
+              return [...previous, ...chat.messages.filter((item) => item.caseId === currentCaseId && !shown.has(item.id))];
+            });
+            setCaseDeadlineRefreshKey((value) => value + 1);
+          };
+          await Promise.all([refreshCasesList(), refreshCurrent()]);
         }}
         onJumpToCase={(caseId, docId) => loadCaseDetail(caseId, { focusDocId: docId })}
         onNotify={notify}

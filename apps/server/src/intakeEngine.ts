@@ -860,15 +860,29 @@ function loadStagedBundles(intakeIds: string[]): LoadedStagedBundle[] {
     const itemDir = path.resolve(stagingRoot, intakeId);
     if (!itemDir.startsWith(stagingRoot + path.sep)) continue;
     const bundlePath = path.join(itemDir, 'bundle.json');
-    if (!fs.existsSync(bundlePath)) continue;
     try {
+      if (!fs.lstatSync(itemDir, { throwIfNoEntry: false })?.isDirectory() ||
+          !fs.lstatSync(bundlePath, { throwIfNoEntry: false })?.isFile()) continue;
       const bundle = JSON.parse(fs.readFileSync(bundlePath, 'utf-8')) as StagedBundleOnDisk;
+      if (!bundle || typeof bundle !== 'object') continue;
       loaded.push({ intakeId, itemDir, bundle });
     } catch {
       // Skip unreadable bundles instead of failing the whole guidance turn.
     }
   }
   return loaded;
+}
+
+export function listStagedIntakeItems(): IntakeStagedItem[] {
+  const stagingRoot = getStagingRoot();
+  const ids = fs.readdirSync(stagingRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith('intake_'))
+    .map((entry) => entry.name);
+  return loadStagedBundles(ids).filter(({ intakeId, itemDir, bundle }) =>
+    bundle.item?.intakeId === intakeId && bundle.item.status === 'staged' &&
+    typeof bundle.rawFileName === 'string' && path.basename(bundle.rawFileName) === bundle.rawFileName &&
+    fs.lstatSync(path.join(itemDir, bundle.rawFileName), { throwIfNoEntry: false })?.isFile()
+  ).map(({ bundle }) => bundle.item);
 }
 
 export function applyIntakeGuidanceUpdates(

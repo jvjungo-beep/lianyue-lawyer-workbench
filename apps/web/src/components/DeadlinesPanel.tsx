@@ -11,9 +11,10 @@ interface DeadlinesPanelProps {
   onNotify: (message: string) => void;
   commandRequest?: { text: string; nonce: number };
   embedded?: boolean;
+  refreshKey?: number;
 }
 
-export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify, commandRequest, focusId, onOpenSource, embedded = false }) => {
+export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify, commandRequest, focusId, onOpenSource, embedded = false, refreshKey }) => {
   const [deadlines, setDeadlines] = useState<DeadlineRecord[]>([]);
   const [shared, setShared] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -55,9 +56,12 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
     setDrafts([]);
     setExpandedActionId(null);
     setMove(undefined);
+  }, [caseId]);
+
+  useEffect(() => {
     void load();
     return () => { latestLoad.current += 1; };
-  }, [caseId]);
+  }, [caseId, refreshKey]);
 
   useEffect(() => {
     if (focusId && deadlines.length) {
