@@ -16,6 +16,7 @@ import { casePathAliases } from './caseManager.js';
 import { isUnarchivedFolderPath } from './config.js';
 import { isPortableExcluded } from './casePortableMetadata.js';
 import { isClosedCaseName } from './caseSummary.js';
+import { isScanRootExcluded } from './excludedSyncRoots.js';
 
 export { isClosedCaseName } from './caseSummary.js';
 import {
@@ -750,8 +751,11 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
   }
   const isDismissedPath = (absPath: string): boolean => {
     const resolved = path.resolve(absPath);
-    if (dismissedPaths.has(resolved)) return true;
-    try { return dismissedPaths.has(fs.realpathSync(resolved)); } catch { return false; }
+    if (dismissedPaths.has(resolved) || isScanRootExcluded(resolved)) return true;
+    try {
+      const real = fs.realpathSync(resolved);
+      return dismissedPaths.has(real) || (real !== resolved && isScanRootExcluded(real));
+    } catch { return false; }
   };
 
   const registeredByPath = new Map<string, string>();
@@ -778,7 +782,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
     } catch {
       return;
     }
-    if (!st.isDirectory() || seenRoots.has(real)) return;
+    if (!st.isDirectory() || seenRoots.has(real) || isScanRootExcluded(candidate) || isScanRootExcluded(real)) return;
     seenRoots.add(real);
     roots.push(real);
   };
@@ -838,7 +842,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
     if (includeRootCandidate && isDismissedPath(rootReal)) {
       emit({
         type: 'status',
-        message: `该文件夹已在「已排除目录」中（曾人工确认不是案件），已跳过：${rootReal}`,
+        message: `该文件夹已在「已排除目录」中（案件或同步文件夹已排除），已跳过：${rootReal}`,
         modelLabel,
         depth: 0,
         inspectedDirs: inspectedDirCount
@@ -876,7 +880,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
       queue = collectChildren(rootReal, 1, undefined, { fullDisk, realVisited });
       if (rootCandidate) queue = [rootCandidate, ...queue];
     }
-    if (queue.length === 0) {
+    if (queue.length === 0 && !options.seedPaths?.length && !isDismissedPath(rootReal)) {
       const rootSnap = buildDirSnapshot(rootReal, rootReal, 0);
       if (rootSnap && rootSnap.approxFileCount > 0) {
         queue = [rootSnap];

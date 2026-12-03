@@ -34,7 +34,7 @@ after(async () => {
 
 test('指定目录自动检查建立基线、仅提示新增案件且可忽略', async () => {
   assert.equal(scanner.getIncrementalScanStatus().config.enabled, false);
-  const configured = scanner.updateIncrementalScanConfig({ enabled: true, roots: [watchedRoot], intervalMinutes: 1, maxDepth: 2, maxDirsPerRun: 10 });
+  const configured = scanner.updateIncrementalScanConfig({ enabled: true, roots: [' ', watchedRoot], intervalMinutes: 1, maxDepth: 2, maxDirsPerRun: 10 });
   assert.equal(configured.config.enabled, true);
   assert.equal(configured.config.roots.length, 1);
   scanner.checkIncrementalScan(classifier);
@@ -94,4 +94,63 @@ test('模型响应漏项时写入 lastError 且不推进本批基线，修复响
   assert.equal(scanner.getIncrementalScanStatus().lastError, null);
   assert.equal(scanner.listIncrementalScanCandidates().items.some(item => fs.realpathSync(item.absPath) === fs.realpathSync(added)), true);
   scanner.updateIncrementalScanConfig({ enabled: false });
+});
+
+test('监控根离线时其他目录继续扫描，排除的嵌套目录从不送分类', async () => {
+  const { excludeSyncRoot } = await import('../excludedSyncRoots.js');
+  const parent = path.join(root, '父监控根');
+  const offline = path.join(root, '稍后离线根');
+  const excluded = path.join(parent, '排除子树');
+  fs.mkdirSync(excluded, { recursive: true });
+  fs.mkdirSync(offline, { recursive: true });
+  try {
+    scanner.updateIncrementalScanConfig({ enabled: true, roots: [parent, offline] });
+    scanner.checkIncrementalScan(classifier);
+    await waitUntilIdle();
+    excludeSyncRoot(excluded);
+    fs.rmdirSync(offline);
+
+    for (const folder of [path.join(parent, '正常待登记'), path.join(excluded, '不应分类')]) {
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, '案情.txt'), '虚构案情');
+    }
+    const submitted: string[] = [];
+    scanner.checkIncrementalScan(async (input) => {
+      submitted.push(...input.snapshots.map((snapshot) => snapshot.name));
+      return classifier(input);
+    });
+    await waitUntilIdle();
+    assert.ok(submitted.includes('正常待登记'));
+    assert.ok(!submitted.some((name) => name === '排除子树' || name === '不应分类'));
+    assert.match(scanner.getIncrementalScanStatus().lastError || '', /稍后离线根/);
+    assert.ok(scanner.listIncrementalScanCandidates().items.some((item) => item.caseName === '正常待登记'));
+    assert.doesNotThrow(() => scanner.updateIncrementalScanConfig({ intervalMinutes: 3 }));
+  } finally {
+    scanner.updateIncrementalScanConfig({ enabled: false, roots: [] });
+  }
+});
+
+test('添加监控根时原有根的改动不会让新增根的旧案件变成新候选', async () => {
+  const existing = path.join(root, '原有监控根');
+  const added = path.join(root, '新增监控根');
+  fs.mkdirSync(existing);
+  fs.mkdirSync(path.join(added, '新增监控根的旧案件'), { recursive: true });
+  fs.writeFileSync(path.join(added, '新增监控根的旧案件', '起诉状.txt'), '虚构案情');
+  try {
+    scanner.updateIncrementalScanConfig({ enabled: true, roots: [existing] });
+    scanner.checkIncrementalScan(classifier);
+    await waitUntilIdle();
+    fs.mkdirSync(path.join(existing, '原有监控根的新案件'));
+    fs.writeFileSync(path.join(existing, '原有监控根的新案件', '起诉状.txt'), '虚构案情');
+    scanner.updateIncrementalScanConfig({ enabled: true, roots: [existing, added] });
+    scanner.checkIncrementalScan(classifier);
+    await waitUntilIdle();
+    scanner.checkIncrementalScan(classifier);
+    await waitUntilIdle();
+    const cases = scanner.listIncrementalScanCandidates().items.map((item) => item.caseName);
+    assert.ok(cases.includes('原有监控根的新案件'));
+    assert.ok(!cases.includes('新增监控根的旧案件'));
+  } finally {
+    scanner.updateIncrementalScanConfig({ enabled: false, roots: [] });
+  }
 });

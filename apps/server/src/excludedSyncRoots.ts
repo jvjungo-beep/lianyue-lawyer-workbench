@@ -18,7 +18,7 @@ interface LocalExclusionsFile {
   roots: ExcludedSyncRoot[];
 }
 
-let cache: { at: number; value: ExcludedSyncRoot[] } | null = null;
+let cache: { at: number; value: ExcludedSyncRoot[]; matchingPaths: string[] } | null = null;
 
 export function syncRootExclusionMarkerPath(rootPath: string): string {
   return path.join(rootPath, SYNC_ROOT_EXCLUSION_MARKER);
@@ -80,7 +80,7 @@ export function isPathInside(rootPath: string, candidate: string): boolean {
   const root = path.resolve(rootPath);
   const target = path.resolve(candidate);
   const relative = path.relative(root, target);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 /**
@@ -116,17 +116,28 @@ export function listExcludedSyncRoots(): ExcludedSyncRoot[] {
   }
 
   const value = Array.from(byPath.values()).sort((left, right) => left.path.localeCompare(right.path, 'zh-CN'));
-  cache = { at: Date.now(), value };
+  const matchingPaths = new Set(value.map((item) => item.path));
+  for (const item of value) {
+    try { matchingPaths.add(fs.realpathSync(item.path)); } catch { /* Keep the saved path while a disk is offline. */ }
+  }
+  cache = { at: Date.now(), value, matchingPaths: [...matchingPaths] };
   return value;
 }
 
 export function isCaseUnderExcludedSyncRoot(caseRootPath: string): boolean {
-  return listExcludedSyncRoots().some((root) => isPathInside(root.path, caseRootPath));
+  listExcludedSyncRoots();
+  const roots = cache?.matchingPaths || [];
+  if (roots.some(root => isPathInside(root, caseRootPath))) return true;
+  if (!roots.length) return false;
+  try {
+    const real = fs.realpathSync(caseRootPath);
+    return real !== path.resolve(caseRootPath) && roots.some(root => isPathInside(root, real));
+  } catch {
+    return false;
+  }
 }
 
-export function isScanRootExcluded(rootPath: string): boolean {
-  return listExcludedSyncRoots().some((root) => isPathInside(root.path, rootPath));
-}
+export const isScanRootExcluded = isCaseUnderExcludedSyncRoot;
 
 export function excludeSyncRoot(rootPath: string, note?: string): ExcludedSyncRoot {
   const resolved = path.resolve(rootPath);

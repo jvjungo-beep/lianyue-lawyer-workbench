@@ -66,12 +66,16 @@ function saveState(): void {
 
 function normalizeConfig(patch: Partial<IncrementalScanConfig>): IncrementalScanConfig {
   const roots = (Array.isArray(patch.roots)
-    ? Array.from(new Set(patch.roots.map(raw => path.resolve(String(raw).trim())).filter(Boolean)))
+    ? Array.from(new Set(patch.roots
+      .filter(raw => typeof raw === 'string' && raw.trim())
+      .map(raw => path.resolve(raw.trim()))))
     : state.config.roots)
     // 已排除的同步根不能因旧配置或“识别坚果云目录”重新回到监控范围。
     .filter(root => !isScanRootExcluded(root));
   for (const root of roots) {
-    if (!path.isAbsolute(root) || !fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    // 已监控的盘符可能暂时离线；仍允许保存间隔、排除别的根等配置。
+    if (state.config.roots.includes(root)) continue;
+    if (!fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
       throw new Error(`监控目录不存在或不可访问：${root}`);
     }
   }
@@ -88,7 +92,7 @@ export function getIncrementalScanStatus(): IncrementalScanStatus {
   loadState();
   return {
     config: { ...state.config, roots: [...state.config.roots] }, running: Boolean(running),
-    pendingCount: Object.keys(state.candidates).length,
+    pendingCount: Object.keys(state.candidates).length ? listIncrementalScanCandidates().items.length : 0,
     lastStartedAt: state.lastStartedAt, lastFinishedAt: state.lastFinishedAt,
     nextCheckAt,
     lastError: state.lastError
@@ -108,7 +112,8 @@ export function listIncrementalScanCandidates(): { items: IncrementalScanCandida
   loadState();
   const registered = new Set(listCases().flatMap(item => casePathAliases(item.rootPath)));
   const items = Object.values(state.candidates)
-    .filter(entry => !casePathAliases(entry.item.absPath).some(alias => registered.has(alias))
+    .filter(entry => state.config.roots.some(root => root === entry.item.sourceRootPath)
+      && !casePathAliases(entry.item.absPath).some(alias => registered.has(alias))
       && fs.existsSync(entry.item.absPath)
       && !isPortableExcluded(entry.item.absPath)
       && !isCaseUnderExcludedSyncRoot(entry.item.absPath)
@@ -151,25 +156,43 @@ function fingerprint(directory: string): string {
   return [stat.mtimeMs, stat.size, ...children].join('|');
 }
 
-function collectDirectories(): Array<{ absPath: string; fingerprint: string; sourceRoot: string }> {
+function collectDirectories() {
   const registered = new Set(listCases().flatMap(item => casePathAliases(item.rootPath)));
-  const result: Array<{ absPath: string; fingerprint: string; sourceRoot: string }> = [];
-  const queue = state.config.roots
-    .filter(root => !isScanRootExcluded(root))
-    .map(root => ({ absPath: fs.realpathSync(root), depth: 0, sourceRoot: root }));
+  const directories: Array<{ absPath: string; fingerprint: string; sourceRoot: string }> = [];
+  const checkedRoots = new Set<string>();
+  const unavailableRoots = new Set<string>();
+  const queue: Array<{ absPath: string; depth: number; sourceRoot: string }> = [];
+  for (const root of state.config.roots) {
+    if (isScanRootExcluded(root)) continue;
+    try {
+      const real = fs.realpathSync(root);
+      if (!isScanRootExcluded(real)) queue.push({ absPath: real, depth: 0, sourceRoot: root });
+    } catch {
+      unavailableRoots.add(root);
+    }
+  }
   const visited = new Set<string>();
-  while (queue.length && result.length < MAX_METADATA_DIRS) {
+  while (queue.length && directories.length < MAX_METADATA_DIRS) {
     const current = queue.shift()!;
-    if (isUnarchivedFolderPath(current.absPath)) continue;
+    if (isUnarchivedFolderPath(current.absPath) || isScanRootExcluded(current.absPath)) continue;
     if (visited.has(current.absPath)) continue;
     visited.add(current.absPath);
     let entries: fs.Dirent[];
-    try { entries = fs.readdirSync(current.absPath, { withFileTypes: true }); } catch { continue; }
+    try { entries = fs.readdirSync(current.absPath, { withFileTypes: true }); }
+    catch {
+      if (current.depth === 0) unavailableRoots.add(current.sourceRoot);
+      continue;
+    }
+    if (current.depth === 0) checkedRoots.add(current.sourceRoot);
     const visible = entries.filter(entry => !entry.name.startsWith('.') && !entry.name.endsWith('.app') && entry.name !== 'node_modules');
     const directFiles = visible.some(entry => entry.isFile());
     // 监控根通常只是案件容器；它有直接文件或没有子目录时才可能本身是案件。
     const includeRoot = current.depth > 0 || directFiles || !visible.some(entry => entry.isDirectory());
-    if (includeRoot) result.push({ absPath: current.absPath, fingerprint: fingerprint(current.absPath), sourceRoot: current.sourceRoot });
+    if (includeRoot) {
+      try {
+        directories.push({ absPath: current.absPath, fingerprint: fingerprint(current.absPath), sourceRoot: current.sourceRoot });
+      } catch { /* Directory was moved or made unavailable during enumeration. */ }
+    }
     if (registered.has(current.absPath) || current.depth >= state.config.maxDepth) continue;
     for (const entry of visible) {
       if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
@@ -178,7 +201,7 @@ function collectDirectories(): Array<{ absPath: string; fingerprint: string; sou
       queue.push({ absPath: child, depth: current.depth + 1, sourceRoot: current.sourceRoot });
     }
   }
-  return result;
+  return { directories, checkedRoots, unavailableRoots };
 }
 
 async function performCheck(classifierOverride?: AiDirClassifierFn): Promise<void> {
@@ -191,11 +214,12 @@ async function performCheck(classifierOverride?: AiDirClassifierFn): Promise<voi
   saveState();
   try {
     const registered = new Set(listCases().flatMap(item => casePathAliases(item.rootPath)));
-    const directories = collectDirectories();
+    const { directories, checkedRoots, unavailableRoots } = collectDirectories();
+    const initialized = new Set(state.initializedRoots);
+    if (unavailableRoots.size) state.lastError = `监控目录暂不可访问：${[...unavailableRoots].join('、')}`;
     const changed = directories.filter(entry => {
-      if (registered.has(entry.absPath) || state.ignored[candidateId(entry.absPath)] === entry.fingerprint) return false;
+      if (!initialized.has(entry.sourceRoot) || registered.has(entry.absPath) || state.ignored[candidateId(entry.absPath)] === entry.fingerprint) return false;
       const previous = state.snapshots[entry.absPath];
-      if (previous === undefined) return state.initializedRoots.includes(entry.sourceRoot);
       return previous !== entry.fingerprint;
     }).slice(0, state.config.maxDirsPerRun);
 
@@ -205,6 +229,7 @@ async function performCheck(classifierOverride?: AiDirClassifierFn): Promise<voi
       if (sourceRoot) groups.set(sourceRoot, [...(groups.get(sourceRoot) || []), entry]);
     }
     for (const [sourceRoot, group] of groups) {
+      if (!state.config.roots.includes(sourceRoot) || isScanRootExcluded(sourceRoot)) continue;
       const summary = await scanLocalCasesWithAi({
         rootPath: sourceRoot, maxDepth: state.config.maxDepth, maxDirs: Math.max(20, group.length),
         seedPaths: group.map(entry => entry.absPath), signal: currentController.signal, classifierOverride
@@ -212,7 +237,7 @@ async function performCheck(classifierOverride?: AiDirClassifierFn): Promise<voi
       const candidatesByPath = new Map(summary.cases.map(item => [path.resolve(item.absPath), item]));
       for (const entry of group) {
         const item = candidatesByPath.get(path.resolve(entry.absPath));
-        if (!item || registered.has(path.resolve(item.absPath))) continue;
+        if (!item || registered.has(path.resolve(item.absPath)) || isScanRootExcluded(item.absPath)) continue;
         const id = candidateId(item.absPath);
         state.candidates[id] = {
           fingerprint: entry.fingerprint,
@@ -221,13 +246,14 @@ async function performCheck(classifierOverride?: AiDirClassifierFn): Promise<voi
         delete state.ignored[id];
       }
     }
+    const inspected = new Set(changed.map(item => item.absPath));
     for (const entry of directories) {
-      // Uninspected overflow remains different next run; inspected directories advance the baseline.
-      if (!changed.length || changed.some(item => item.absPath === entry.absPath) || registered.has(entry.absPath)) {
+      // 新监控根独立建立基线；老根本次未检查的变化留给下轮。
+      if (!initialized.has(entry.sourceRoot) || inspected.has(entry.absPath) || registered.has(entry.absPath)) {
         state.snapshots[entry.absPath] = entry.fingerprint;
       }
     }
-    state.initializedRoots = [...state.config.roots];
+    state.initializedRoots = state.config.roots.filter(root => initialized.has(root) || checkedRoots.has(root));
   } catch (error) {
     if ((error as Error)?.name !== 'AbortError') state.lastError = error instanceof Error ? error.message : String(error);
   } finally {
@@ -269,4 +295,8 @@ export async function stopIncrementalCaseScanner(): Promise<void> {
   nextCheckAt = null;
   controller?.abort();
   await running?.catch(() => undefined);
+  // 运行中的检查在 finally 会重新安排定时器。关闭后也要清掉这一次。
+  if (timer) clearTimeout(timer);
+  timer = null;
+  nextCheckAt = null;
 }
