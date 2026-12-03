@@ -58,8 +58,8 @@ const labelCls = 'text-[11px] font-medium text-slate-600';
 const buttonCls = 'rounded-md border border-[#e7c9d2] bg-white px-3 py-1.5 text-[11px] font-medium text-[#a61e3c] cursor-pointer hover:bg-[#fdf5f7] disabled:cursor-not-allowed disabled:opacity-50';
 const primaryCls = 'brand-primary rounded-md px-4 py-2 text-xs font-medium text-white cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
 
-function parseParties(value: string) {
-  return parseIntakePartyNames(value).map((name) => ({ name, aliases: [] }));
+function parseParties(value: string, current: CaseProfile['ourParties'] = []) {
+  return parseIntakePartyNames(value).map((name) => current.find((party) => party.name === name) ?? { name, aliases: [] });
 }
 
 const CASE_PARENT_DIR_KEY = 'litigation.caseParentDir';
@@ -317,7 +317,8 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     if (!created) throw new Error('请先建立案件');
     const attorney = (attorneyOverride ?? form.attorney).trim();
     const updated = await api.updateCaseProfile(created.caseId, {
-      ourParties: parseParties(form.ourPartyName), opponentParties: parseParties(form.oppPartyName), attorney, court: form.court.trim()
+      ourParties: parseParties(form.ourPartyName, created.profile.ourParties),
+      opponentParties: parseParties(form.oppPartyName, created.profile.opponentParties), attorney, court: form.court.trim()
     });
     const next = { ...created, profile: updated.profile };
     setCreated(next);
