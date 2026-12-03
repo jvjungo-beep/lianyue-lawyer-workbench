@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
@@ -19,6 +19,7 @@ import {
   type RuntimeSettingsPublic
 } from '@litigation/shared';
 import { api } from '../api';
+import { matchesCaseSearch } from '../caseListFilters';
 import { getMainCaseListEligibleCases } from '../mainCaseList';
 import { SettingsModal } from './SettingsModal';
 
@@ -72,9 +73,17 @@ export const TopBar: React.FC<TopBarProps> = ({
   onNotify
 }) => {
   const [caseMenuOpen, setCaseMenuOpen] = useState(false);
+  const [caseQuery, setCaseQuery] = useState('');
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
-  const switchableCases = getMainCaseListEligibleCases(cases);
+  const switchableCases = useMemo(
+    () => getMainCaseListEligibleCases(cases).filter((item) => matchesCaseSearch(item, caseQuery)),
+    [cases, caseQuery]
+  );
+  const switchCase = (caseId: string) => {
+    setCaseMenuOpen(false);
+    if (currentCase?.caseId !== caseId) onSelectCase(caseId);
+  };
 
   useEffect(() => {
     if (createModalSignal > 0) setCreateModalOpen(true);
@@ -204,7 +213,8 @@ export const TopBar: React.FC<TopBarProps> = ({
               </button>
               <span className="text-slate-300">/</span>
               <button
-                onClick={() => setCaseMenuOpen((o) => !o)}
+                onClick={() => { setCaseQuery(''); setCaseMenuOpen((o) => !o); }}
+                aria-expanded={caseMenuOpen}
                 className="case-switcher flex min-w-0 max-w-[330px] items-center gap-2 rounded-md border border-transparent px-2 py-2 cursor-pointer"
               >
                 <span className="case-name truncate text-[13px] font-medium">
@@ -236,14 +246,26 @@ export const TopBar: React.FC<TopBarProps> = ({
                     查看全部
                   </button>
                 </div>
+                <div className="px-3 pb-2">
+                  <input
+                    autoFocus
+                    aria-label="快速搜索案件"
+                    placeholder="输入案件名称、案号或法院"
+                    value={caseQuery}
+                    onChange={(event) => setCaseQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing) return;
+                      if (event.key === 'Escape') setCaseMenuOpen(false);
+                      if (event.key === 'Enter' && switchableCases.length === 1) switchCase(switchableCases[0].id);
+                    }}
+                    className="field-control w-full px-2.5 py-2 text-xs"
+                  />
+                </div>
                 <div className="max-h-72 overflow-y-auto thin-scroll border-y border-slate-100 py-1">
                   {switchableCases.map((c) => (
                     <button
                       key={c.id}
-                      onClick={() => {
-                        onSelectCase(c.id);
-                        setCaseMenuOpen(false);
-                      }}
+                      onClick={() => switchCase(c.id)}
                       className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 cursor-pointer ${
                         currentCase?.caseId === c.id ? 'bg-[#f2f5fa]' : ''
                       }`}
@@ -262,7 +284,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     </button>
                   ))}
                   {switchableCases.length === 0 && (
-                    <div className="px-4 py-8 text-center text-xs text-slate-400">暂无案卷，请新建或导入示例</div>
+                    <div className="px-4 py-8 text-center text-xs text-slate-400">{caseQuery.trim() ? '没有匹配案件，请换关键词' : '暂无案卷，请新建或导入示例'}</div>
                   )}
                 </div>
                 <div className="flex items-center gap-2 px-3 pt-2">
@@ -274,7 +296,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     className="brand-primary flex flex-1 items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white cursor-pointer"
                   >
                     <FolderPlus className="w-3.5 h-3.5" />
-                    新建诉讼案件
+                    快速建案
                   </button>
                   {import.meta.env.DEV && (
                     <button
@@ -332,7 +354,10 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="w-full max-w-lg modal-panel overflow-hidden rounded-xl bg-white"
           >
             <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">新建诉讼案件（自动初始化本地 6 大标准目录）</h3>
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">快速建案</h3>
+                <p className="mt-1 text-xs text-slate-500">先登记基本资料，委托手续可在案件资料中办理。</p>
+              </div>
               <button type="button" onClick={() => setCreateModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>

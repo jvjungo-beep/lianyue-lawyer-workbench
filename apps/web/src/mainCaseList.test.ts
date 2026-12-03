@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { CaseSummary } from '@litigation/shared';
+import { matchesCaseSearch } from './caseListFilters';
 import { summarizeCaseCategories } from './caseCategorySummary';
 import {
   filterMainCaseListByStatus,
@@ -102,4 +103,12 @@ test('准备立案与结案待归档仅可按需筛选，最终归档从所有�
   assert.deepEqual(filterMainCaseListByStatus(mixedCases, 'preparing').map((item) => item.id), ['preparing']);
   assert.deepEqual(filterMainCaseListByStatus(mixedCases, 'pending_archive').map((item) => item.id), ['closed']);
   assert.deepEqual(filterMainCaseListByStatus(mixedCases, 'archived' as MainCaseListStatus), []);
+});
+
+test('案件搜索兼容案号格式，支持跨案名、法院和阶段的组合关键词', () => {
+  const entry = { name: '甲公司买卖纠纷', caseNumber: '（2026）粤0307民初888号', court: '龙岗法院', stage: '一审' };
+  assert.equal(matchesCaseSearch(entry, '【２０２６】粤0307 民初888号'), true);
+  assert.equal(matchesCaseSearch(entry, '买卖 龙岗 一审'), true);
+  assert.equal(matchesCaseSearch(entry, '买卖 福田'), false);
+  assert.equal(matchesCaseSearch(entry, '(2026)粤0307民初889号'), false);
 });
