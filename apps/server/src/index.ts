@@ -98,6 +98,13 @@ import { bulkUpdateCaseWorkStatus, updateCaseWorkStatus } from './caseStatus.js'
 import { setCaseExcluded } from './caseExclusion.js';
 import { exportPortableMetadata, rebuildPortableMetadata } from './portableIndexService.js';
 import { discoverNutstoreSyncRoots } from './nutstoreRoots.js';
+import {
+  excludeSyncRoot,
+  isCaseUnderExcludedSyncRoot,
+  isPathInside,
+  listExcludedSyncRoots,
+  restoreSyncRoot
+} from './excludedSyncRoots.js';
 import { cleanupStandaloneContractReviewCases, listStandaloneContractReviewCases } from './contractReviewCleanup.js';
 import {
   auditSuspectCases,
@@ -341,7 +348,9 @@ export async function createApp() {
   app.get('/api/templates', async () => ({ templates: LITIGATION_TEMPLATES }));
 
   // Cases CRUD
-  app.get('/api/cases', async () => ({ cases: listCases() }));
+  app.get('/api/cases', async () => ({
+    cases: listCases().filter((item) => !isCaseUnderExcludedSyncRoot(item.rootPath))
+  }));
 
   app.post('/api/cases', async (req, reply) => {
     const body = (req.body || {}) as Parameters<typeof createNewCase>[0];
@@ -413,6 +422,45 @@ export async function createApp() {
     ]));
     const status = updateIncrementalScanConfig({ ...current.config, roots });
     return { ...status, added: roots.length - current.config.roots.length, discovery };
+  });
+
+  const excludedSyncRootInfos = () => {
+    const cases = listCases();
+    return listExcludedSyncRoots().map((root) => {
+      let available = false;
+      try { available = fs.statSync(root.path).isDirectory(); } catch { /* missing */ }
+      return {
+        ...root,
+        caseCount: cases.filter((item) => isPathInside(root.path, item.rootPath)).length,
+        available
+      };
+    });
+  };
+
+  app.get('/api/scan/excluded-sync-roots', async () => ({ items: excludedSyncRootInfos() }));
+
+  app.post('/api/scan/sync-roots/exclude', async (req, reply) => {
+    const body = (req.body || {}) as { rootPath?: unknown; excluded?: unknown };
+    const rawRootPath = String(body.rootPath || '').trim();
+    if (!rawRootPath) return reply.code(400).send({ error: '缺少同步文件夹路径' });
+    const rootPath = path.resolve(rawRootPath);
+    const current = getIncrementalScanStatus();
+    const affectedCases = listCases().filter((item) => isPathInside(rootPath, item.rootPath)).length;
+    const excluded = body.excluded !== false;
+
+    if (excluded) {
+      excludeSyncRoot(rootPath);
+      const roots = current.config.roots.filter((item) => path.resolve(item) !== rootPath);
+      const status = updateIncrementalScanConfig({ ...current.config, roots });
+      return { ...status, ok: true, excluded: true, rootPath, affectedCases, excludedRoots: excludedSyncRootInfos() };
+    }
+
+    restoreSyncRoot(rootPath);
+    const roots = current.config.roots.some((item) => path.resolve(item) === rootPath) || !fs.existsSync(rootPath)
+      ? current.config.roots
+      : [...current.config.roots, rootPath];
+    const status = updateIncrementalScanConfig({ ...current.config, roots });
+    return { ...status, ok: true, excluded: false, rootPath, affectedCases, excludedRoots: excludedSyncRootInfos() };
   });
 
   app.get('/api/cases/contract-review/candidates', async () => ({

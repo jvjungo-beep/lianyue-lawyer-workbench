@@ -20,11 +20,13 @@ import {
   type CaseBusinessCategory,
   type LocalScanCounts,
   type LocalScanSummary,
+  type ExcludedSyncRootInfo,
   type IncrementalScanConfig,
   type IncrementalScanStatus,
   type ScannedCaseItem
 } from '@litigation/shared';
 import { api } from '../api';
+import { syncRootExclusionApi } from '../syncRootExclusionApi';
 import { FolderPickerDialog } from './FolderPickerDialog';
 
 interface LocalScanModalProps {
@@ -32,6 +34,7 @@ interface LocalScanModalProps {
   defaultRootPath: string;
   onClose: () => void;
   onRegistered: (count: number) => Promise<void>;
+  onCasesChanged?: () => Promise<void> | void;
   onNotify: (msg: string) => void;
   initialMode?: 'manual' | 'incremental';
 }
@@ -64,6 +67,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   defaultRootPath,
   onClose,
   onRegistered,
+  onCasesChanged,
   onNotify,
   initialMode = 'manual'
 }) => {
@@ -92,6 +96,8 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   const [scanConfig, setScanConfig] = useState<IncrementalScanConfig>({ enabled: false, roots: [], intervalMinutes: 5, maxDepth: 3, maxDirsPerRun: 100 });
   const [savingScanConfig, setSavingScanConfig] = useState(false);
   const [discoveringRoots, setDiscoveringRoots] = useState(false);
+  const [excludedRoots, setExcludedRoots] = useState<ExcludedSyncRootInfo[]>([]);
+  const [excludingRoot, setExcludingRoot] = useState<string | null>(null);
 
   const refreshIncremental = async (session = sessionRef.current) => {
     try {
@@ -125,6 +131,10 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     setItems([]); setCounts(EMPTY_COUNTS); setSummary(null); setSelectedIds({});
     setCategoryFilter('all'); setKeyword(''); setErrorMessage(''); setStatusMessage('');
     setRegistrationBlocked(false);
+    setExcludedRoots([]);
+    void syncRootExclusionApi.list()
+      .then((result) => { if (session === sessionRef.current) setExcludedRoots(result.items); })
+      .catch(() => { /* 排除清单不可读时不阻断扫描 */ });
     void refreshIncremental(session);
     const poll = initialMode === 'incremental' ? window.setInterval(() => void refreshIncremental(session), 3000) : undefined;
     return () => {
@@ -307,6 +317,29 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
       }
     } catch (err) { onNotify(`扫描设置保存失败：${err instanceof Error ? err.message : String(err)}`); }
     finally { setSavingScanConfig(false); }
+  };
+
+  const setSyncRootExcluded = async (rootPath: string, rootName: string, excluded: boolean) => {
+    if (excluded && !window.confirm(
+      `排除同步文件夹「${rootName}」？\n` +
+      '该文件夹及其所有子文件夹中已登记的案件将从案件看板隐藏（保留登记，可恢复）；\n' +
+      '同时停止从该文件夹扫描，并随坚果云同步到另一台电脑。'
+    )) return;
+    setExcludingRoot(rootPath);
+    try {
+      const result = await syncRootExclusionApi.setExcluded(rootPath, excluded);
+      setScanStatus(result);
+      setScanConfig(result.config);
+      setExcludedRoots(result.excludedRoots);
+      await onCasesChanged?.();
+      onNotify(excluded
+        ? `已排除「${rootName}」，隐藏其下 ${result.affectedCases} 个已登记案件`
+        : `已恢复「${rootName}」，其下案件重新显示`);
+    } catch (err) {
+      onNotify(`${excluded ? '排除' : '恢复'}同步文件夹失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setExcludingRoot(null);
+    }
   };
 
   const applyNutstoreRootsOnly = async () => {
@@ -580,11 +613,43 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             {scanConfig.roots.map(root => (
               <span key={root} className="flex max-w-sm items-center gap-1 rounded border border-slate-200 bg-slate-50 py-0.5 pl-2 pr-1 font-mono text-[10px] text-slate-600" title={root}>
                 <span className="truncate">{root}</span>
-                <button type="button" aria-label={`移除监控目录 ${root}`} onClick={() => setScanConfig({ ...scanConfig, roots: scanConfig.roots.filter(item => item !== root) })} className="rounded p-0.5 text-slate-400 hover:bg-slate-100 cursor-pointer"><X className="h-3 w-3" /></button>
+                <button
+                  type="button"
+                  aria-label={`排除同步文件夹 ${root}`}
+                  title="排除此同步文件夹，并隐藏其下全部已登记案件"
+                  disabled={excludingRoot === root}
+                  onClick={() => void setSyncRootExcluded(root, root.split('/').filter(Boolean).slice(-1)[0] || root, true)}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
+                >
+                  {excludingRoot === root ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}
+                </button>
               </span>
             ))}
             {scanStatus?.lastError && <span className="text-[11px] text-rose-700">检查失败：{scanStatus.lastError}</span>}
           </div>
+          {excludedRoots.length > 0 && (
+            <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900">
+              <div className="font-medium">
+                已排除的同步文件夹（共隐藏 {excludedRoots.reduce((sum, item) => sum + item.caseCount, 0)} 个案件，登记保留）
+              </div>
+              <div className="mt-1 space-y-1">
+                {excludedRoots.map((item) => (
+                  <div key={item.path} className="flex items-center gap-2" title={item.path}>
+                    <span className="min-w-0 flex-1 truncate font-mono text-[10px]">{item.path}</span>
+                    <span className="shrink-0 text-[10px] text-amber-700">隐藏 {item.caseCount} 个</span>
+                    <button
+                      type="button"
+                      disabled={excludingRoot === item.path}
+                      onClick={() => void setSyncRootExcluded(item.path, item.path.split('/').filter(Boolean).slice(-1)[0] || item.path, false)}
+                      className="shrink-0 rounded border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-medium text-amber-800 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                    >
+                      {excludingRoot === item.path ? '恢复中…' : '恢复显示'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Config Bar */}

@@ -1126,6 +1126,7 @@ export const App: React.FC = () => {
             const status = await api.getIncrementalScanStatus().catch(() => null);
             if (status) setIncrementalStatus(status);
           }}
+          onCasesChanged={async () => { await refreshCasesList(); }}
           onNotify={notify}
         />
       )}

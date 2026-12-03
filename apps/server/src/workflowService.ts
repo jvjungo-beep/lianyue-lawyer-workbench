@@ -10,6 +10,7 @@ import type {
 } from '@litigation/shared';
 import { getCaseRow, getDb, listCases, listDocuments } from './db.js';
 import { listStandaloneTodos } from './standaloneTodoService.js';
+import { isCaseUnderExcludedSyncRoot } from './excludedSyncRoots.js';
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -503,9 +504,16 @@ export function deduplicateDeadlines(items: DeadlineRecord[]): DeadlineRecord[] 
 
 export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
   const today = localDateString();
+  const allCases = listCases();
+  const hiddenCaseIds = new Set(
+    allCases.filter((item) => isCaseUnderExcludedSyncRoot(item.rootPath)).map((item) => item.id)
+  );
+  const visibleCases = allCases.filter((item) => !hiddenCaseIds.has(item.id));
   const boundCaseIds = new Set((getDb().prepare('SELECT case_id FROM ledger_bindings').all() as Array<{ case_id: string }>).map(item => item.case_id));
   const localPending = listDeadlines(undefined, false).filter(item => !boundCaseIds.has(item.caseId));
-  const allDeadlines = deduplicateDeadlines([...localPending, ...shared.filter(d=>d.status==='pending')]).sort((a,b)=>a.eventDate.localeCompare(b.eventDate) || (a.eventTime || '').localeCompare(b.eventTime || ''));
+  const allDeadlines = deduplicateDeadlines([...localPending, ...shared.filter(d=>d.status==='pending')])
+    .filter((item) => !hiddenCaseIds.has(item.caseId))
+    .sort((a,b)=>a.eventDate.localeCompare(b.eventDate) || (a.eventTime || '').localeCompare(b.eventTime || ''));
   const overdueItems = allDeadlines.filter((d) => d.eventDate && d.eventDate < today);
   const unscheduledItems: DeadlineRecord[] = [];
   const upcomingDeadlines = allDeadlines.filter((d) => d.eventDate >= today);
@@ -513,10 +521,10 @@ export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
   for (const d of allDeadlines.filter((item) => item.eventType.includes('开庭') || item.title.includes('开庭'))) {
     hearingDays.set(d.eventDate, (hearingDays.get(d.eventDate) || 0) + 1);
   }
-  const pendingDocuments = listCases().reduce((sum, c) => sum + c.inboxCount, 0);
+  const pendingDocuments = visibleCases.reduce((sum, c) => sum + c.inboxCount, 0);
   return {
     today,
-    totalCases: listCases().length,
+    totalCases: visibleCases.length,
     pendingDocuments,
     overdueDeadlines: overdueItems.length,
     conflictDays: Array.from(hearingDays.values()).filter((count) => count > 1).length,
@@ -525,6 +533,6 @@ export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
     unscheduledItems,
     standaloneTodos: listStandaloneTodos('pending'),
     hearingSchedule: allDeadlines.filter(d=>d.eventDate >= today && (d.eventType.includes('开庭') || d.title.includes('开庭'))),
-    recentTasks: listTasks(undefined, 12)
+    recentTasks: listTasks(undefined, 12).filter((task) => !hiddenCaseIds.has(task.caseId))
   };
 }

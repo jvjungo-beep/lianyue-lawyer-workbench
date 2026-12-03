@@ -605,6 +605,22 @@ export interface ApplyNutstoreRootsResult extends IncrementalScanStatus {
   discovery: NutstoreRootDiscovery;
 }
 
+export interface ExcludedSyncRootInfo {
+  path: string;
+  excludedAt: string;
+  source: 'local' | 'nutstore';
+  caseCount: number;
+  available: boolean;
+}
+
+export interface SyncRootExclusionResult extends IncrementalScanStatus {
+  ok: true;
+  excluded: boolean;
+  rootPath: string;
+  affectedCases: number;
+  excludedRoots: ExcludedSyncRootInfo[];
+}
+
 export interface FolderPickerEntry {
   name: string;
   path: string;
