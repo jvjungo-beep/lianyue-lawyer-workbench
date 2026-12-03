@@ -4,10 +4,12 @@ import {
   LAW_FIRM_MODEL_PRESETS,
   getLawFirmModelPreset,
   isLawFirmModelProvider,
+  type CourtIntakeSettings,
   type ModelProviderKind,
   type RuntimeSettingsPublic
 } from '@litigation/shared';
 import { api } from '../api';
+import { FolderPickerDialog } from './FolderPickerDialog';
 import { LawyerRosterPanel } from './LawyerRosterPanel';
 import { CaseDismissalPanel } from './CaseDismissalPanel';
 import { ContractReviewCleanupCard } from './ContractReviewCleanupCard';
@@ -20,9 +22,9 @@ type SettingsSection = 'models' | 'runtime' | 'retainer' | 'author' | 'dismissal
 
 interface SettingsModalProps {
   open: boolean;
-  settings: RuntimeSettingsPublic | null;
+  settings: (RuntimeSettingsPublic & Partial<CourtIntakeSettings>) | null;
   onClose: () => void;
-  onUpdated: (settings: RuntimeSettingsPublic) => void;
+  onUpdated: (settings: RuntimeSettingsPublic & CourtIntakeSettings) => void;
   onOpenTasks?: () => void;
   onTeamTodosChanged?: () => void;
   /** 从团队待办空态进入时直达对应菜单；缺省保持原有模型设置首页。 */
@@ -47,6 +49,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
   const [agentEngine, setAgentEngine] = useState<'dsh' | 'direct'>('dsh');
   const [mineruKey, setMineruKey] = useState('');
   const [mineruTier, setMineruTier] = useState('standard');
+  const [unarchivedFolder, setUnarchivedFolder] = useState('');
+  const [stagingPickerOpen, setStagingPickerOpen] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testMessage, setTestMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -63,6 +67,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     setAllowCloud(settings?.allowCloudModels ?? true);
     setAgentEngine(settings?.agentEngine || 'dsh');
     setMineruTier(settings?.mineruTier || 'standard');
+    setUnarchivedFolder(settings?.unarchivedFolderPath || '');
     setChatKey('');
     setVisionKey('');
     setLawFirmKey('');
@@ -129,7 +134,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
         allowCloudModels: allowCloud,
         agentEngine,
         mineruTier,
-        mineruApiKey: mineruKey || undefined
+        mineruApiKey: mineruKey || undefined,
+        unarchivedFolderPath: unarchivedFolder.trim()
       });
       onUpdated(updated);
       setChatKey('');
@@ -386,9 +392,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                 <WechatAssistantCard onNotify={onNotify} />
                 <CrossMachineSyncCard onNotify={onNotify} />
                 <ContractReviewCleanupCard onNotify={onNotify} />
-                <section className="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-2 text-[11px] text-slate-600">
+                <section className="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-3 text-[11px] text-slate-600">
                   <h4 className="font-semibold text-slate-900 text-xs">本机存储与办公组件</h4>
                   <div>案卷存储：<span className="font-mono text-slate-800">{settings?.caseStorageRoot}</span></div>
+                  <div>
+                    <label className="block font-medium text-slate-700" htmlFor="unarchived-folder">暂未归档暂存目录</label>
+                    <div className="mt-1.5 flex gap-2">
+                      <input
+                        id="unarchived-folder"
+                        value={unarchivedFolder}
+                        onChange={(event) => setUnarchivedFolder(event.target.value)}
+                        placeholder={settings?.unarchivedFolderPath || '留空使用默认：案卷根目录/.intake_staging/暂未归档'}
+                        className="field-control min-w-0 flex-1 px-2.5 py-1.5 font-mono text-[11px]"
+                      />
+                      <button type="button" onClick={() => setStagingPickerOpen(true)} className="btn-secondary shrink-0 px-3 text-xs cursor-pointer">选择目录</button>
+                    </div>
+                    <p className="mt-1.5 text-[11px] leading-5 text-slate-400">
+                      法院短信下载的文书在确认归档前暂存在这里。留空使用默认隐藏目录；该目录会自动排除在案件扫描之外。
+                    </p>
+                  </div>
                   <div>WPS Office：{settings?.hasWpsOffice ? '已就绪' : '未检测到'}</div>
                   <div>LibreOffice：{settings?.hasLibreOffice ? '已就绪，可建立 Word 固定版式页码' : '未检测到；Word 将使用结构定位'}</div>
                 </section>
@@ -419,6 +441,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
           <button type="button" onClick={() => void save()} disabled={saving} className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-50">{saving ? '保存中…' : '保存设置'}</button>
         </div>
       </div>
+      <FolderPickerDialog
+        open={stagingPickerOpen}
+        mode="single"
+        initialPath={unarchivedFolder || settings?.unarchivedFolderPath || settings?.caseStorageRoot || ''}
+        title="选择或新建「暂未归档」暂存目录"
+        subtitle="法院文书在确认归档前暂存于此；该目录会自动排除在案件扫描之外"
+        footerHint="当前显示的文件夹将作为法院文书暂存目录"
+        onClose={() => setStagingPickerOpen(false)}
+        onConfirm={(paths) => {
+          if (paths[0]) setUnarchivedFolder(paths[0]);
+          setStagingPickerOpen(false);
+        }}
+      />
     </div>
   );
 };

@@ -31,13 +31,14 @@ function structure(patch: Partial<DocumentStructure>): DocumentStructure {
     caseNumber: CASE_NUMBER,
     court: '广州市天河区人民法院',
     parties: ['张三', '李四'],
-    hearing: { date: null, time: null, place: null },
+    hearing: { date: null, time: null, place: null, quote: null },
     preservation: {
       explicitExpiryDate: null,
       propertyType: null,
       propertySummary: null,
       court: null,
-      notes: null
+      notes: null,
+      quote: null
     },
     relationAnalysis: '该文书与本案程序相关。',
     ...patch
@@ -101,7 +102,12 @@ test('开庭传票：明示庭期 + 唯一案件 → 自动登记开庭待办', 
     text: `开庭传票 案号${CASE_NUMBER} 定于 2026-12-20 09:30 在第二法庭开庭`,
     doc: structure({
       docType: '开庭传票',
-      hearing: { date: '2026-12-20', time: '09:30', place: '第二法庭' },
+      hearing: {
+        date: '2026-12-20',
+        time: '09:30',
+        place: '第二法庭',
+        quote: '定于 2026-12-20 09:30 在第二法庭开庭'
+      },
       summary: '开庭传票：2026-12-20 09:30 第二法庭'
     }),
     sent,
@@ -123,14 +129,14 @@ test('开庭传票庭期缺失或未通过正文校验 → 明确待确认，不
     text: `开庭传票 案号${CASE_NUMBER} 开庭时间另行通知`,
     doc: structure({
       docType: '开庭传票',
-      hearing: { date: '2026-12-20', time: null, place: null }
+      hearing: { date: '2026-12-20', time: null, place: null, quote: null }
     }),
     sent,
     calls
   });
   assert.equal(result.ok, true);
   assert.equal(calls.length, 0);
-  assert.match(sent[0], /庭期未通过正文校验/);
+  assert.match(sent[0], /庭期未通过原文引句校验|庭期未通过正文校验/);
   assert.equal(result.analysis?.pendingNotes.length, 1);
 });
 
@@ -146,7 +152,8 @@ test('保全结果告知书：文书明示到期日 → 自动登记保全到期
         propertyType: '银行账户',
         propertySummary: '银行账户存款',
         court: '广州市天河区人民法院',
-        notes: '冻结存款'
+        notes: '冻结存款',
+        quote: '保全期限至 2027-06-30'
       },
       summary: '财产保全结果告知书：保全期限至 2027-06-30'
     }),
@@ -176,7 +183,8 @@ test('保全文书未写明到期日（只有「三年」）→ 不落待办、�
         propertyType: '不动产',
         propertySummary: '某房产',
         court: '广州市天河区人民法院',
-        notes: '查封期限三年'
+        notes: '查封期限三年',
+        quote: '查封期限三年，未写明到期日'
       },
       summary: '查封保全通知书：不动产查封三年'
     }),
@@ -199,7 +207,12 @@ test('台账案号为空：最长当事人名唯一命中案件名 → 自动关
       docType: '开庭传票',
       caseNumber: '（2025）粤0307民初50070号',
       parties: ['黄伟俊', '王路'],
-      hearing: { date: '2026-12-20', time: '14:30', place: '第二十七审判庭' }
+      hearing: {
+        date: '2026-12-20',
+        time: '14:30',
+        place: '第二十七审判庭',
+        quote: '定于 2026-12-20 14:30 开庭'
+      }
     }),
     cases: [
       { id: 'case-huang', name: '黄伟俊诉王路民间借贷纠纷' },
@@ -223,7 +236,7 @@ test('案号匹配到多个案件 → 不猜，待办不自动登记', async () 
     text: `开庭传票 案号${CASE_NUMBER} 定于 2026-12-20 开庭`,
     doc: structure({
       docType: '开庭传票',
-      hearing: { date: '2026-12-20', time: null, place: null }
+      hearing: { date: '2026-12-20', time: null, place: null, quote: '定于 2026-12-20 开庭' }
     }),
     cases: [
       { id: 'case-1', name: '张三诉李四', caseNumber: CASE_NUMBER },
@@ -263,7 +276,8 @@ test('扫描件走远程 OCR 时标注来源，且识别结果写入状态', asy
         propertyType: '股权',
         propertySummary: '某公司股权',
         court: '法院',
-        notes: ''
+        notes: '',
+        quote: '保全期限至 2027-06-30'
       }
     }),
     sent,

@@ -7,7 +7,7 @@ import type {
   IncrementalScanStatus,
   ScannedCaseItem
 } from '@litigation/shared';
-import { runtimeConfig } from './config.js';
+import { isUnarchivedFolderPath, runtimeConfig } from './config.js';
 import { listCases } from './db.js';
 import { scanLocalCasesWithAi, type AiDirClassifierFn } from './localCaseScanner.js';
 import { casePathAliases } from './caseManager.js';
@@ -107,7 +107,8 @@ export function listIncrementalScanCandidates(): { items: IncrementalScanCandida
   const items = Object.values(state.candidates)
     .filter(entry => !casePathAliases(entry.item.absPath).some(alias => registered.has(alias))
       && fs.existsSync(entry.item.absPath)
-      && !isPortableExcluded(entry.item.absPath))
+      && !isPortableExcluded(entry.item.absPath)
+      && !isUnarchivedFolderPath(entry.item.absPath))
     .map(entry => ({ ...entry.item, alreadyRegisteredCaseId: null }))
     .sort((a, b) => b.discoveredAt.localeCompare(a.discoveredAt));
   return { items };
@@ -153,6 +154,7 @@ function collectDirectories(): Array<{ absPath: string; fingerprint: string; sou
   const visited = new Set<string>();
   while (queue.length && result.length < MAX_METADATA_DIRS) {
     const current = queue.shift()!;
+    if (isUnarchivedFolderPath(current.absPath)) continue;
     if (visited.has(current.absPath)) continue;
     visited.add(current.absPath);
     let entries: fs.Dirent[];
@@ -165,7 +167,9 @@ function collectDirectories(): Array<{ absPath: string; fingerprint: string; sou
     if (registered.has(current.absPath) || current.depth >= state.config.maxDepth) continue;
     for (const entry of visible) {
       if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-      queue.push({ absPath: path.join(current.absPath, entry.name), depth: current.depth + 1, sourceRoot: current.sourceRoot });
+      const child = path.join(current.absPath, entry.name);
+      if (isUnarchivedFolderPath(child)) continue;
+      queue.push({ absPath: child, depth: current.depth + 1, sourceRoot: current.sourceRoot });
     }
   }
   return result;

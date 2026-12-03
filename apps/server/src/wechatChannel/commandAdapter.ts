@@ -57,6 +57,10 @@ export interface DeferredIntake {
   filePath: string;
   fileName: string;
   url: string;
+  /** 同一条法院短信共用批次号；整批只询问一次归档方式。 */
+  batchId?: string;
+  /** 法院短信：整批识别完成后由 service 统一发问并进入归档决策。 */
+  trackDecision?: boolean;
 }
 
 export interface CaseLite {
@@ -267,23 +271,21 @@ export async function handleCourtDelivery(
     const saved = saveCourtDocuments(downloaded.files);
     const failures = downloaded.failures.length ? `\n\n部分文书未下载：${downloaded.failures.join('；')}` : '';
     const filesText = saved.map((file) => `• ${file.fileName}（${(file.size / 1024).toFixed(0)} KB）`).join('\n');
-    const prefix = `已通过法院送达专用通道下载 ${saved.length} 份 PDF：\n${filesText}${failures}`;
-    const hint = '\n\n正在识别文件内容、关联案件并核对可登记的待办，稍后单独把结果发给你。';
-    if (options.confirmArchive) {
-      return {
-        text: `${prefix}${hint}\n\n回复「确认」保留全部 ${saved.length} 份 PDF，之后可在工作台「微信助理」卡片打开或另存到案卷；回复「取消」丢弃整批文件。`,
-        pendingArchiveBatch: saved.map((file) => ({ ...file, url: link.url })),
-        deferredIntakes: saved.map((file) => ({ filePath: file.filePath, fileName: file.fileName, url: link.url }))
-      };
-    }
+    const prefix = `已通过法院送达专用通道自动下载并保留 ${saved.length} 份 PDF：\n${filesText}${failures}`;
+    const hint =
+      '\n\n正在识别整批文书、关联案件并登记默认待办；全部分析完成后会统一询问归档方式（同一短信只问一次）。';
+    // 法院短信按用户要求自动保留，不再先问「确认」；后续只询问整批归档到哪里。
     const confirmed = confirmArchiveBatch(saved.map((file) => ({ ...file, url: link.url })));
+    const batchId = `court_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     return {
-      text: `${prefix}\n\n已保留全部 ${saved.length} 份 PDF。${hint}`,
+      text: `${prefix}${hint}`,
       downloadedFiles: confirmed.map((item) => item.file),
       deferredIntakes: confirmed.map((item) => ({
         filePath: item.file.filePath,
         fileName: item.file.fileName,
-        url: link.url
+        url: link.url,
+        batchId,
+        trackDecision: true
       }))
     };
   } catch (err) {
@@ -411,6 +413,12 @@ export async function handleWechatCommand(
     }
   }
 
+  // 法院短信必须走确定性下载通道：即使整条短信是自然语言，也在交给模型前
+  // 先识别 zxfw 链接并自动下载、排队识别，避免模型自由发挥漏掉附件。
+  const urlMatch = text.match(/https?:\/\/\S+/);
+  const deliveryLink = urlMatch ? extractDeliveryLink(text) : null;
+  if (deliveryLink?.kind === 'zxfw') return handleCourtDelivery(deliveryLink, options);
+
   if (!text.startsWith('/')) {
     try {
       const result = await (options.agentRunner || runWechatAgent)({
@@ -433,10 +441,6 @@ export async function handleWechatCommand(
       return { text: `本次查询未完成：${err instanceof Error ? err.message : String(err)}` };
     }
   }
-
-  const urlMatch = text.match(/https?:\/\/\S+/);
-  const deliveryLink = urlMatch ? extractDeliveryLink(text) : null;
-  if (deliveryLink?.kind === 'zxfw') return handleCourtDelivery(deliveryLink, options);
 
   if (text.startsWith('/归档') || urlMatch) {
     const url = urlMatch?.[0];

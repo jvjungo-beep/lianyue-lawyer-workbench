@@ -11,6 +11,7 @@ import {
   getUniqueFilePath,
   resolveSafeCasePath
 } from '../caseManager.js';
+import { getUnarchivedFolderPath } from '../config.js';
 import { getCaseRow } from '../db.js';
 import { registerCaseFile } from '../wordEditor.js';
 import { sendText } from './ilinkClient.js';
@@ -183,6 +184,72 @@ export async function sendFileSummaryToWechat(
     };
   }
   return { ok: true, message: '摘要已发到微信', summary };
+}
+
+/** 只允许读取微信私有暂存区内的绝对路径。 */
+function resolveWechatFileByPath(filePath: string): { absPath: string; fileName: string; size: number } {
+  const root = path.resolve(wechatInboxDir());
+  const absPath = path.resolve(filePath);
+  if (absPath !== root && !absPath.startsWith(root + path.sep)) {
+    throw new Error('法院文书路径不在微信暂存区内');
+  }
+  const stat = fs.lstatSync(absPath, { throwIfNoEntry: false });
+  if (!stat || !stat.isFile()) throw new Error('法院文书已不存在或已被清理');
+  return { absPath, fileName: path.basename(absPath), size: stat.size };
+}
+
+function rememberSavedPath(filePath: string, savedCaseId: string | undefined, savedPath: string): void {
+  const state = readState();
+  const target = path.resolve(filePath);
+  state.downloadedFiles = state.downloadedFiles.map((item) =>
+    path.resolve(item.filePath) === target ? { ...item, savedCaseId, savedPath } : item
+  );
+  writeState(state);
+}
+
+/** 把法院短信 PDF 复制到指定案件的具体目录并登记，源文件保留。 */
+export async function archiveWechatFileToCaseFolder(input: {
+  filePath: string;
+  caseId: string;
+  folderPath: string;
+}): Promise<SaveWechatFileResult> {
+  const file = resolveWechatFileByPath(input.filePath);
+  const row = getCaseRow(input.caseId);
+  if (!row) throw new Error('案件不存在');
+  assertValidTargetFolder(input.caseId, input.folderPath);
+  const dirAbs = resolveSafeCasePath(row.rootPath, input.folderPath);
+  fs.mkdirSync(dirAbs, { recursive: true });
+  const { absPath: target, fileName: savedName } = getUniqueFilePath(dirAbs, file.fileName);
+  fs.copyFileSync(file.absPath, target);
+  const relPath = path.posix.join(input.folderPath.replace(/\\/g, '/'), savedName);
+
+  let docId: string | undefined;
+  let warning: string | undefined;
+  try {
+    const { document } = await registerCaseFile(input.caseId, relPath, { previewOnly: true });
+    docId = document.id;
+  } catch (err) {
+    warning = `文件已放入案件目录，但解析未完成：${err instanceof Error ? err.message : String(err)}`;
+  }
+  rememberSavedPath(file.absPath, input.caseId, relPath);
+  return { caseId: input.caseId, relPath, docId, warning };
+}
+
+/** 把法院短信 PDF 复制到设置中的「暂未归档」目录，源文件保留。 */
+export function stageWechatFileToUnarchived(input: {
+  filePath: string;
+}): { absPath: string; relPath: string } {
+  const file = resolveWechatFileByPath(input.filePath);
+  const root = getUnarchivedFolderPath();
+  const today = new Date();
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const dateFolder = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+  const dir = path.join(root, dateFolder);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const { absPath: target, fileName: savedName } = getUniqueFilePath(dir, file.fileName);
+  fs.copyFileSync(file.absPath, target);
+  rememberSavedPath(file.absPath, undefined, target);
+  return { absPath: target, relPath: path.posix.join('暂未归档', dateFolder, savedName) };
 }
 
 /** 把已确认保留的文件复制进指定案件的收件箱并登记台账，源文件保留。 */

@@ -8,6 +8,7 @@ import { z } from 'zod';
 import {
   getLawFirmModelPreset,
   isLawFirmModelProvider,
+  type CourtIntakeSettings,
   type ModelProviderKind,
   type RuntimeSettingsPublic
 } from '@litigation/shared';
@@ -42,6 +43,8 @@ export interface RuntimeConfig {
   mineruTier: 'flash' | 'basic' | 'standard' | 'advanced';
   mineruOcrMode: 'auto' | 'txt' | 'ocr';
   caseStorageRoot: string;
+  /** 法院文书确认归档前的「暂未归档」暂存目录；空字符串表示使用默认路径。 */
+  unarchivedFolderPath: string;
   localSkillDirs: string[];
   agentEngine: 'dsh' | 'direct';
   libreOfficeBin: string | null;
@@ -187,6 +190,7 @@ export const runtimeConfig: RuntimeConfig = {
   mineruTier: overrides.mineruTier ?? (process.env.MINERU_TIER as RuntimeConfig['mineruTier']) ?? 'standard',
   mineruOcrMode: overrides.mineruOcrMode ?? (process.env.MINERU_OCR_MODE as RuntimeConfig['mineruOcrMode']) ?? 'auto',
   caseStorageRoot: expandHome(overrideStorageRoot ?? defaultStorageRoot),
+  unarchivedFolderPath: typeof overrides.unarchivedFolderPath === 'string' ? overrides.unarchivedFolderPath : '',
   localSkillDirs: (
     overrides.localSkillDirs ??
     (process.env.LOCAL_SKILL_DIRS || '~/.claude/skills:~/.agents/skills').split(':').map((s) => s.trim()).filter(Boolean)
@@ -214,6 +218,28 @@ export function getEffectiveMineruApiKey(
 
 export function ensureStorageRoot(): void {
   fs.mkdirSync(runtimeConfig.caseStorageRoot, { recursive: true });
+}
+
+export const DEFAULT_UNARCHIVED_FOLDER_NAME = '暂未归档';
+
+/**
+ * 法院文书「暂未归档」目录：用户未显式选择时落在案卷根目录的隐藏暂存区，
+ * 避免被案件扫描器误识别为一个案件。
+ */
+export function getUnarchivedFolderPath(
+  configured = runtimeConfig.unarchivedFolderPath,
+  storageRoot = runtimeConfig.caseStorageRoot
+): string {
+  const value = String(configured || '').trim();
+  if (value) return path.resolve(expandHome(value));
+  return path.join(path.resolve(expandHome(storageRoot)), '.intake_staging', DEFAULT_UNARCHIVED_FOLDER_NAME);
+}
+
+/** 扫描器据此跳过用户选定的暂未归档目录，避免把暂存 PDF 误识别成案件。 */
+export function isUnarchivedFolderPath(input: string): boolean {
+  const candidate = path.resolve(expandHome(input));
+  const folder = path.resolve(getUnarchivedFolderPath());
+  return candidate === folder || candidate.startsWith(folder + path.sep);
 }
 
 const STORAGE_LOCK_FILE_NAME = '.litigation-harness-server.lock';
@@ -349,7 +375,8 @@ export const runtimeSettingsPatchSchema = z.object({
   mineruTier: z.enum(['flash', 'basic', 'standard', 'advanced']).optional(),
   mineruOcrMode: z.enum(['auto', 'txt', 'ocr']).optional(),
   agentEngine: z.enum(['dsh', 'direct']).optional(),
-  caseStorageRoot: z.string().trim().min(1).optional()
+  caseStorageRoot: z.string().trim().min(1).optional(),
+  unarchivedFolderPath: z.string().trim().max(4096).optional()
 }).strict();
 
 const persistedRuntimeSettingsSchema = z.object({
@@ -370,7 +397,8 @@ const persistedRuntimeSettingsSchema = z.object({
   mineruTier: z.enum(['flash', 'basic', 'standard', 'advanced']),
   mineruOcrMode: z.enum(['auto', 'txt', 'ocr']),
   agentEngine: z.enum(['dsh', 'direct']),
-  caseStorageRoot: z.string().trim().min(1)
+  caseStorageRoot: z.string().trim().min(1),
+  unarchivedFolderPath: z.string().max(4096)
 }).strict();
 
 type RuntimeSettingsPatch = z.infer<typeof runtimeSettingsPatchSchema>;
@@ -443,7 +471,7 @@ function persistSettingsAtomically(roots: string[], settings: PersistedRuntimeSe
 }
 
 
-export function getPublicSettings(): RuntimeSettingsPublic {
+export function getPublicSettings(): RuntimeSettingsPublic & CourtIntakeSettings {
   return {
     deepseekModel: runtimeConfig.chatModel,
     deepseekBaseUrl: runtimeConfig.chatBaseUrl,
@@ -470,6 +498,8 @@ export function getPublicSettings(): RuntimeSettingsPublic {
     hasMineruKey: Boolean(getEffectiveMineruApiKey()),
     hasSeparateMineruKey: Boolean(runtimeConfig.mineruApiKey.trim()),
     caseStorageRoot: runtimeConfig.caseStorageRoot,
+    unarchivedFolderPath: getUnarchivedFolderPath(),
+    unarchivedFolderConfigured: Boolean(runtimeConfig.unarchivedFolderPath.trim()),
     localSkillDirs: runtimeConfig.localSkillDirs,
     agentEngine: runtimeConfig.agentEngine,
     hasLibreOffice: Boolean(runtimeConfig.libreOfficeBin),
@@ -537,6 +567,16 @@ export function updateRuntimeSettings(input: unknown): RuntimeSettingsPublic {
   if (patch.mineruOcrMode !== undefined) candidate.mineruOcrMode = patch.mineruOcrMode;
   if (patch.agentEngine !== undefined) candidate.agentEngine = patch.agentEngine;
   if (patch.caseStorageRoot !== undefined) candidate.caseStorageRoot = path.resolve(expandHome(patch.caseStorageRoot));
+  if (patch.unarchivedFolderPath !== undefined) {
+    const next = patch.unarchivedFolderPath.trim()
+      ? path.resolve(expandHome(patch.unarchivedFolderPath.trim()))
+      : '';
+    const storageRoot = path.resolve(candidate.caseStorageRoot);
+    if (next && (storageRoot === next || storageRoot.startsWith(next + path.sep))) {
+      throw Object.assign(new Error('暂未归档目录不能是案卷根目录或其上级目录'), { statusCode: 400 });
+    }
+    candidate.unarchivedFolderPath = next;
+  }
 
   const persisted = parseSettings(persistedRuntimeSettingsSchema, {
     chatProvider: candidate.chatProvider,
@@ -556,7 +596,8 @@ export function updateRuntimeSettings(input: unknown): RuntimeSettingsPublic {
     mineruTier: candidate.mineruTier,
     mineruOcrMode: candidate.mineruOcrMode,
     agentEngine: candidate.agentEngine,
-    caseStorageRoot: candidate.caseStorageRoot
+    caseStorageRoot: candidate.caseStorageRoot,
+    unarchivedFolderPath: candidate.unarchivedFolderPath
   });
 
   const targetChanged = candidate.caseStorageRoot !== previousStorageRoot;

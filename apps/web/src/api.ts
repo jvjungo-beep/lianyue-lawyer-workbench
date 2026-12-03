@@ -62,6 +62,7 @@ import type {
   RetainerGenerateRequest,
   RetainerGenerateResult,
   RuntimeSettingsPublic,
+  CourtIntakeSettings,
   SuspectCaseAudit,
   WechatChannelConfig,
   WechatChannelStatus,
@@ -180,9 +181,9 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ rootPath })
     }),
-  getSettings: () => req<RuntimeSettingsPublic>('/api/settings'),
+  getSettings: () => req<RuntimeSettingsPublic & CourtIntakeSettings>('/api/settings'),
   updateSettings: (patch: Record<string, unknown>) =>
-    req<RuntimeSettingsPublic>('/api/settings', {
+    req<RuntimeSettingsPublic & CourtIntakeSettings>('/api/settings', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch)

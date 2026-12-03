@@ -326,7 +326,7 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
             onChange={(e) => void patchConfig({ confirmArchive: e.target.checked })}
             className="mt-0.5 accent-[#b42343]"
           />
-          <span>链接归档前需回复「确认」</span>
+          <span>通用链接归档前需回复「确认」；法院短信会自动保留，并在整批识别后单独询问归档方式</span>
         </label>
       </div>
 
@@ -383,7 +383,9 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
                 </div>
               )}
               {item.savedPath && (
-                <div className="text-emerald-700 break-all">已另存：{item.savedPath}</div>
+                <div className="text-emerald-700 break-all">
+                  {item.savedCaseId ? '已另存：' : '已暂存（未归档）：'}{item.savedPath}
+                </div>
               )}
               <div className="flex items-center gap-2 pt-1">
                 <a

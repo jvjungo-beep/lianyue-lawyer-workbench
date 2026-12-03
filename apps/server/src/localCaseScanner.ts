@@ -13,6 +13,7 @@ import type {
 } from '@litigation/shared';
 import { getCaseDismissalPaths, listCases } from './db.js';
 import { casePathAliases } from './caseManager.js';
+import { isUnarchivedFolderPath } from './config.js';
 import { isPortableExcluded } from './casePortableMetadata.js';
 import { isClosedCaseName } from './caseSummary.js';
 
@@ -949,6 +950,8 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
 
         const applyDecision = (snap: DirSnapshot, dec: AiDirDecision | undefined) => {
           if (!dec || dec.decision === 'ignore') return;
+          // 用户选定的「暂未归档」目录及其子目录永不参与案件识别。
+          if (isUnarchivedFolderPath(snap.absPath)) return;
           if (dec.decision === 'case') {
             // 另一台电脑标记“并非案件项目/移出平台”后，本机扫描不再收回。
             if (isPortableExcluded(snap.absPath)) return;
@@ -1141,6 +1144,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
       for (const snap of batch) {
         const d = byRel.get(snap.relPath);
         if (d?.decision === 'case') {
+          if (isUnarchivedFolderPath(snap.absPath)) continue;
           if (isPortableExcluded(snap.absPath)) continue;
           const candidateName = (d.caseName || '').trim() || snap.name;
           if (isStandaloneContractReviewMatter([candidateName, snap.name])) {

@@ -48,6 +48,57 @@ export interface PendingArchive {
   documentAnalysis?: DocumentAnalysis;
 }
 
+/** 法院短信整批归档决策中的单份文书。 */
+export interface PendingCourtIntakeItem {
+  id: string;
+  fileName: string;
+  filePath: string;
+  sourceUrl?: string;
+  /** analyzing：仍在识别；ready：可执行归档/暂存；failed：识别失败但文件仍在暂存区；done：已处理。 */
+  status: 'analyzing' | 'ready' | 'failed' | 'done';
+  docType?: string;
+  summary?: string;
+  caseNumber?: string;
+  /** 按案号精确命中的案件；仅当事人命中时表示疑似案件。 */
+  matchedCaseId?: string;
+  matchedCaseName?: string;
+  /** 案号是否由正文精确核验命中。 */
+  caseNumberExact?: boolean;
+  /** AI/规则建议的标准目录（如 04_法院程序文件/01_立案与传票通知）。 */
+  suggestedStandardFolder?: string;
+  /** 按目标案件真实目录解析后的归档目录。 */
+  suggestedFolderPath?: string;
+  todoIds: string[];
+  todoTitles: string[];
+  /** 未立项待办的来源标识；正式归档后按此完成。 */
+  standaloneSourceId?: string;
+  hearing?: {
+    date: string;
+    time?: string;
+    place?: string;
+    quote?: string;
+  } | null;
+  preservationExpiries?: Array<{
+    eventDate: string;
+    propertySummary?: string;
+    quote?: string;
+  }>;
+  error?: string;
+}
+
+/** 同一条法院短信的整批 PDF；只对整批询问一次归档方式。 */
+export interface PendingCourtIntakeBatch {
+  id: string;
+  createdAt: string;
+  status: 'analyzing' | 'awaiting_decision' | 'done';
+  sourceUrl?: string;
+  items: PendingCourtIntakeItem[];
+  question?: string;
+  /** 整批共享的目标案件：仅案号精确匹配且同案时设置。 */
+  targetCaseId?: string;
+  targetCaseName?: string;
+}
+
 /** 微信下载并确认保留的文件，供工作台卡片打开或另存到案卷。 */
 export interface WechatDownloadedFile {
   id: string;
@@ -75,6 +126,8 @@ export interface WechatChannelState {
   pendingArchives: Record<string, PendingArchive>;
   /** 法院短信一次可能含多份 PDF；整批确认/取消，不能只保留第一份。 */
   pendingArchiveBatches: Record<string, PendingArchive[]>;
+  /** 法院短信整批归档决策：每个发送人可有多批，同一短信只问一次。 */
+  pendingCourtIntakes: Record<string, PendingCourtIntakeBatch[]>;
   /** 最近确认保留的下载文件，最多 20 条。 */
   downloadedFiles: WechatDownloadedFile[];
   verifyCode: string | null;
@@ -111,6 +164,7 @@ export function readState(): WechatChannelState {
       pendingQrcode: null,
       pendingArchives: {},
       pendingArchiveBatches: {},
+      pendingCourtIntakes: {},
       downloadedFiles: [],
       verifyCode: null,
     lastFromUserId: null
@@ -132,6 +186,19 @@ export function readState(): WechatChannelState {
     const migratedPending = legacyPending && legacyOwner
       ? Object.fromEntries([...Object.entries(pendingArchives), [legacyOwner, legacyPending]])
       : pendingArchives;
+    const pendingCourtIntakes = raw.pendingCourtIntakes && typeof raw.pendingCourtIntakes === 'object' && !Array.isArray(raw.pendingCourtIntakes)
+      ? Object.fromEntries(
+          Object.entries(raw.pendingCourtIntakes)
+            .filter((entry): entry is [string, PendingCourtIntakeBatch[]] => Array.isArray(entry[1]))
+            .map(([owner, batches]) => [
+              owner,
+              batches
+                .filter((batch): batch is PendingCourtIntakeBatch =>
+                  Boolean(batch) && typeof batch === 'object' && Array.isArray((batch as PendingCourtIntakeBatch).items))
+                .slice(-10)
+            ])
+        ) as Record<string, PendingCourtIntakeBatch[]>
+      : {};
     return {
       config: { ...DEFAULT_WECHAT_CONFIG, ...(raw.config || {}) },
       credentials: raw.credentials || null,
@@ -140,6 +207,7 @@ export function readState(): WechatChannelState {
       pendingQrcode: raw.pendingQrcode || null,
       pendingArchives: migratedPending,
       pendingArchiveBatches,
+      pendingCourtIntakes,
       downloadedFiles: Array.isArray(raw.downloadedFiles) ? raw.downloadedFiles.slice(-20) : [],
       verifyCode: typeof raw.verifyCode === 'string' ? raw.verifyCode : null,
       lastFromUserId: raw.lastFromUserId || null

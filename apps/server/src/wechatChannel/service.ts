@@ -30,6 +30,12 @@ import {
   type WechatCredentials
 } from './store.js';
 import { confirmArchive, confirmArchiveBatch, discardArchive, handleWechatCommand } from './commandAdapter.js';
+import {
+  appendCourtIntakeBatch,
+  finalizeCourtIntakeBatch,
+  handlePendingCourtIntakeReply,
+  updateCourtIntakeBatchItem
+} from './courtArchive.js';
 import { runDocumentIntake } from './documentIntake.js';
 import { reconcileWechatFiles } from './fileDelivery.js';
 import {
@@ -100,6 +106,8 @@ interface ProcessedMessageState {
 export interface WechatIncomingDependencies {
   sendText?: typeof sendText;
   handleCommand?: typeof handleWechatCommand;
+  /** 测试注入；生产走真实文书识别。 */
+  runIntake?: typeof runDocumentIntake;
   /** 兼容既有调用方；消息入口不再把该字段用于访问控制。 */
   resolveWechatUser?: (fromUserId: string) => TeamPersonLike | null | Promise<TeamPersonLike | null>;
   /** 批次处理器内部传入的稳定 key；单独处理消息时不传。 */
@@ -419,7 +427,15 @@ export async function handleWechatIncomingMessage(
   let caseId: string | undefined;
   let todoId: string | undefined;
 
-  if (pendingArchiveBatch?.length && /^(确认|确认归档|好|是|ok)$/i.test(trimmed)) {
+  // 法院短信整批归档决策优先于普通指令：同一条短信只问一次，回复
+  // 「归档 / 暂未归档 / 归档到某案 / 取消」在这里统一执行。斜杠指令不拦截。
+  const courtReply = trimmed.startsWith('/')
+    ? { handled: false as const, text: undefined }
+    : await handlePendingCourtIntakeReply({ text: trimmed, from });
+
+  if (courtReply.handled) {
+    resultText = courtReply.text || '本次归档决策未产生结果，请稍后重试。';
+  } else if (pendingArchiveBatch?.length && /^(确认|确认归档|好|是|ok)$/i.test(trimmed)) {
     try {
       const confirmed = confirmArchiveBatch(pendingArchiveBatch);
       resultText = [
@@ -506,19 +522,78 @@ export async function handleWechatIncomingMessage(
           : [];
       if (deferredIntakes.length) {
         // 多份法院文书按顺序识别，避免并发回写覆盖状态；扫描件仍复用 MinerU 串行队列。
+        // 带 trackDecision 的同一批 PDF 先建立一个待决策批次，全部识别完成后只发一条汇总问题。
+        const groups = new Map<string, typeof deferredIntakes>();
+        for (const deferred of deferredIntakes) {
+          const key = deferred.trackDecision && deferred.batchId ? deferred.batchId : '';
+          const list = groups.get(key) || [];
+          list.push(deferred);
+          groups.set(key, list);
+        }
         void (async () => {
-          for (const deferred of deferredIntakes) {
-            try {
-              await runDocumentIntake({
-                filePath: deferred.filePath,
-                fileName: deferred.fileName,
-                sourceUrl: deferred.url,
-                from,
-                creds,
-                send
-              });
-            } catch (err) {
-              lastError = `后台文书识别失败：${err instanceof Error ? err.message : String(err)}`;
+          for (const [batchId, group] of groups) {
+            if (batchId) {
+              const batch = {
+                id: batchId,
+                createdAt: new Date().toISOString(),
+                status: 'analyzing' as const,
+                sourceUrl: group[0]?.url,
+                items: group.map((deferred) => ({
+                  id: `court_${crypto.randomUUID().slice(0, 8)}`,
+                  fileName: deferred.fileName,
+                  filePath: deferred.filePath,
+                  sourceUrl: deferred.url,
+                  status: 'analyzing' as const,
+                  todoIds: [],
+                  todoTitles: []
+                }))
+              };
+              appendCourtIntakeBatch(from, batch);
+            }
+            const runIntake = dependencies.runIntake || runDocumentIntake;
+            for (const deferred of group) {
+              try {
+                const result = await runIntake({
+                  filePath: deferred.filePath,
+                  fileName: deferred.fileName,
+                  sourceUrl: deferred.url,
+                  from,
+                  creds,
+                  send,
+                  batchId: deferred.batchId,
+                  trackDecision: deferred.trackDecision,
+                  ensureProcessingTodo: deferred.trackDecision
+                });
+                if (deferred.trackDecision && deferred.batchId) {
+                  if (result.tracked) {
+                    updateCourtIntakeBatchItem(from, deferred.batchId, deferred.filePath, {
+                      ...result.tracked,
+                      status: result.tracked.status === 'failed' ? 'failed' : 'ready'
+                    });
+                  } else {
+                    updateCourtIntakeBatchItem(from, deferred.batchId, deferred.filePath, {
+                      status: 'failed',
+                      error: result.text || '自动识别未完成'
+                    });
+                  }
+                }
+              } catch (err) {
+                const message = err instanceof Error ? err.message : String(err);
+                lastError = `后台文书识别失败：${message}`;
+                if (deferred.trackDecision && deferred.batchId) {
+                  updateCourtIntakeBatchItem(from, deferred.batchId, deferred.filePath, {
+                    status: 'failed',
+                    error: message
+                  });
+                }
+              }
+            }
+            if (batchId) {
+              try {
+                await finalizeCourtIntakeBatch({ from, batchId, creds, send });
+              } catch (err) {
+                lastError = `法院文书归档询问失败：${err instanceof Error ? err.message : String(err)}`;
+              }
             }
           }
         })();
@@ -630,6 +705,7 @@ export async function processWechatUpdateBatch(
     const outcome = await handleWechatIncomingMessage(message, creds, {
       sendText: send,
       handleCommand: options.handleCommand,
+      runIntake: options.runIntake,
       resolveWechatUser: options.resolveWechatUser,
       operationKey: key
     });
@@ -797,6 +873,7 @@ export function unbindWechat(): WechatChannelStatus {
   next.pendingQrcode = null;
   next.pendingArchives = {};
   next.pendingArchiveBatches = {};
+  next.pendingCourtIntakes = {};
   next.verifyCode = null;
   next.lastFromUserId = null;
   writeState(next);

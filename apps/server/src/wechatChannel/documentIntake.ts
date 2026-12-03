@@ -7,10 +7,16 @@
  * MinerU 复用 parsePdfWithMineru()（自带串行队列 / 逐页分片 / 19MiB / 隐私守卫）。
  */
 import crypto from 'node:crypto';
-import type { DocumentAnalysis } from '@litigation/shared';
+import {
+  DEFAULT_COURT_FOLDER,
+  INBOX_FOLDER_PATH,
+  recommendArchiveFolder,
+  type DocumentAnalysis
+} from '@litigation/shared';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { listCaseDirectories } from '../caseFiles.js';
 import { getEffectiveMineruApiKey, runtimeConfig } from '../config.js';
 import { listCases } from '../db.js';
 import { parseDocumentFile } from '../docParser.js';
@@ -22,6 +28,7 @@ import {
   resolveChatModel
 } from '../modelProvider.js';
 import { getSkillWithBody } from '../skillLoader.js';
+import { createStandaloneTodo } from '../standaloneTodoService.js';
 import { createDeadline } from '../workflowService.js';
 import { sendText } from './ilinkClient.js';
 import {
@@ -34,8 +41,8 @@ import {
 const SKILL_ID = 'wechat-court-document';
 const MAX_SOURCE_CHARS = 12000;
 
-const DEFAULT_SYSTEM_PROMPT = `你是律师工作台的法院文书信息提取器。只输出一个 JSON 对象：isCourtDocument, docType, summary, caseNumber, court, parties, hearing{date,time,place}, preservation{explicitExpiryDate,propertyType,propertySummary,court,notes}, relationAnalysis。
-红线：explicitExpiryDate 只填文书正文明确写出的到期日（YYYY-MM-DD）；只写「查封之日起一年/三年」等未写出具体到期日时必须填 null。绝不根据财产类型（银行账户1年/股权2年/不动产3年）推算日期，绝不根据裁定日计算。案号照抄，不补全不改写。summary 只写正文真实存在的事实。`;
+const DEFAULT_SYSTEM_PROMPT = `你是律师工作台的法院文书信息提取器。只输出一个 JSON 对象：isCourtDocument, docType, summary, caseNumber, court, parties, hearing{date,time,place,quote}, preservation{explicitExpiryDate,propertyType,propertySummary,court,notes,quote}, relationAnalysis。
+红线：hearing.date/hearing.time 和 preservation.explicitExpiryDate 只能来自文书正文明确写出的日期；没有写出具体日期时必须填 null。hearing.quote/preservation.quote 必须是正文中连续出现的原文句子（逐字照抄，不得改写），日期和时间只能从该引句读出，不得根据财产类型（银行账户1年/股权2年/不动产3年）或裁定日推算。案号照抄，不补全不改写。summary 只写正文真实存在的事实。`;
 
 export interface DocumentStructure {
   isCourtDocument: boolean;
@@ -44,15 +51,71 @@ export interface DocumentStructure {
   caseNumber: string | null;
   court: string | null;
   parties: string[];
-  hearing: { date: string | null; time: string | null; place: string | null };
+  hearing: {
+    date: string | null;
+    time: string | null;
+    place: string | null;
+    /** AI 从正文逐字摘出的开庭信息原文；用于引句校验，不参与正则解析。 */
+    quote: string | null;
+  };
   preservation: {
     explicitExpiryDate: string | null;
     propertyType: string | null;
     propertySummary: string | null;
     court: string | null;
     notes: string | null;
+    /** AI 从正文逐字摘出的保全到期日原文；用于引句校验。 */
+    quote: string | null;
   };
   relationAnalysis: string;
+}
+
+/** 整批归档决策需要的单份文书结果（不逐份发微信）。 */
+export interface TrackedIntakeResult {
+  status: 'ready' | 'failed';
+  fileName: string;
+  filePath: string;
+  docType: string;
+  summary: string;
+  caseNumber?: string;
+  matchedCaseId?: string;
+  matchedCaseName?: string;
+  caseNumberExact: boolean;
+  suggestedStandardFolder?: string;
+  suggestedFolderPath?: string;
+  todoIds: string[];
+  todoTitles: string[];
+  standaloneSourceId?: string;
+  hearing?: TrackedIntakeHearing | null;
+  preservationExpiries?: TrackedIntakePreservation[];
+  error?: string;
+}
+
+export interface TrackedIntakeHearing {
+  date: string;
+  time?: string;
+  place?: string;
+  quote?: string;
+}
+
+export interface TrackedIntakePreservation {
+  eventDate: string;
+  propertySummary?: string;
+  quote?: string;
+}
+
+/** 待办规格：未立项时先建 standalone，晚归档时据此转成案件待办。 */
+interface TodoSpec {
+  eventType: string;
+  title: string;
+  eventDate: string;
+  eventTime?: string;
+  place?: string;
+  notes?: string;
+  propertySummary?: string;
+  preservationCourt?: string;
+  operationId: string;
+  caseOperationId: string;
 }
 
 export interface DocumentIntakeParams {
@@ -62,6 +125,12 @@ export interface DocumentIntakeParams {
   creds: WechatCredentials;
   send?: typeof sendText;
   sourceUrl?: string;
+  /** 同一条法院短信的批次号；trackDecision 时由 service 统一汇总发问。 */
+  batchId?: string;
+  /** 法院短信整批追踪：不逐份发回执，返回 TrackedIntakeResult。 */
+  trackDecision?: boolean;
+  /** 每份法院文书都登记当天「处理法院文书」待办。 */
+  ensureProcessingTodo?: boolean;
   /** 测试注入 */
   extractText?: (
     absPath: string,
@@ -70,6 +139,8 @@ export interface DocumentIntakeParams {
   extractStructure?: (text: string) => Promise<DocumentStructure | null>;
   cases?: Array<{ id: string; name: string; caseNumber?: string }>;
   createDeadlineFn?: typeof createDeadline;
+  createStandaloneTodoFn?: typeof createStandaloneTodo;
+  caseDirectoriesFn?: (caseId: string) => string[];
 }
 
 function mimeForExt(ext: string): string {
@@ -155,7 +226,8 @@ function normalizeStructure(raw: Partial<DocumentStructure>): DocumentStructure 
     hearing: {
       date: typeof hearing.date === 'string' ? hearing.date : null,
       time: typeof hearing.time === 'string' ? hearing.time : null,
-      place: typeof hearing.place === 'string' ? hearing.place : null
+      place: typeof hearing.place === 'string' ? hearing.place : null,
+      quote: typeof hearing.quote === 'string' ? hearing.quote : null
     },
     preservation: {
       explicitExpiryDate:
@@ -164,7 +236,8 @@ function normalizeStructure(raw: Partial<DocumentStructure>): DocumentStructure 
       propertySummary:
         typeof preservation.propertySummary === 'string' ? preservation.propertySummary : null,
       court: typeof preservation.court === 'string' ? preservation.court : null,
-      notes: typeof preservation.notes === 'string' ? preservation.notes : null
+      notes: typeof preservation.notes === 'string' ? preservation.notes : null,
+      quote: typeof preservation.quote === 'string' ? preservation.quote : null
     },
     relationAnalysis: typeof raw.relationAnalysis === 'string' ? raw.relationAnalysis.slice(0, 400) : ''
   };
@@ -228,6 +301,166 @@ export function verifyExplicitDate(
     : null;
 }
 
+/** 去掉空白（不用正则），用于 AI 原文引句与正文的逐字比对。 */
+function compactForQuote(value: string): string {
+  let out = '';
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x3000) continue;
+    out += ch;
+  }
+  return out;
+}
+
+/** 解析 YYYY-MM-DD / YYYY/M/D / YYYY年M月D日；不用正则。 */
+function parseLooseDate(raw: string | null | undefined): { iso: string; year: number; month: number; day: number } | null {
+  if (!raw) return null;
+  let source = String(raw).trim();
+  const tAt = source.indexOf('T');
+  if (tAt > 0) source = source.slice(0, tAt);
+  const spaceAt = source.indexOf(' ');
+  if (spaceAt > 0) source = source.slice(0, spaceAt);
+  source = source.split(' ').join('');
+  const cnYear = source.indexOf('年');
+  if (cnYear > 0) {
+    const monthAt = source.indexOf('月', cnYear);
+    const dayAt = source.indexOf('日', monthAt);
+    if (monthAt > cnYear && dayAt > monthAt) {
+      const year = Number(source.slice(0, cnYear));
+      const month = Number(source.slice(cnYear + 1, monthAt));
+      const day = Number(source.slice(monthAt + 1, dayAt));
+      return buildValidatedDate(year, month, day);
+    }
+    return null;
+  }
+  const parts = source.split(source.includes('/') ? '/' : source.includes('.') ? '.' : '-');
+  if (parts.length !== 3) return null;
+  return buildValidatedDate(Number(parts[0]), Number(parts[1]), Number(parts[2]));
+}
+
+function buildValidatedDate(year: number, month: number, day: number): { iso: string; year: number; month: number; day: number } | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
+  if (year < 1900 || year > 2200 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) return null;
+  return { iso: `${year}-${pad(month)}-${pad(day)}`, year, month, day };
+}
+
+function dateVariants(date: { iso: string; year: number; month: number; day: number }): string[] {
+  return [
+    date.iso,
+    `${date.year}/${date.month}/${date.day}`,
+    `${date.year}.${date.month}.${date.day}`,
+    `${date.year}年${date.month}月${date.day}日`,
+    `${date.year}年${pad(date.month)}月${pad(date.day)}日`
+  ];
+}
+
+/**
+ * AI 引句校验：日期必须同时满足「AI 给出的日期合法」和「该日期出现在 AI
+ * 逐字摘出的原文引句中」。不解析整篇正文、不用正则抓日期，避免模型或正则
+ * 把非明示内容猜成庭期。
+ */
+export function verifyExplicitDateByQuote(
+  rawDate: string | null | undefined,
+  quote: string | null | undefined,
+  text: string
+): string | null {
+  const date = parseLooseDate(rawDate);
+  const sourceQuote = String(quote || '').trim();
+  if (!date || !sourceQuote) return null;
+  const compactText = compactForQuote(text);
+  const compactQuote = compactForQuote(sourceQuote);
+  if (!compactQuote || !compactText.includes(compactQuote)) return null;
+  return dateVariants(date).some((variant) => compactQuote.includes(compactForQuote(variant)))
+    ? date.iso
+    : null;
+}
+
+/** 开庭时间同样只从 AI 原文引句校验；支持 HH:MM 与 H时M分。 */
+export function verifyExplicitTimeByQuote(
+  rawTime: string | null | undefined,
+  quote: string | null | undefined
+): string | null {
+  const source = String(rawTime || '').trim().split('：').join(':');
+  const sourceQuote = compactForQuote(String(quote || ''));
+  if (!source || !sourceQuote) return null;
+  let hour = -1;
+  let minute = -1;
+  if (source.includes(':')) {
+    const parts = source.split(':');
+    if (parts.length !== 2) return null;
+    hour = Number(parts[0]);
+    minute = Number(parts[1]);
+  } else if (source.includes('时')) {
+    const at = source.indexOf('时');
+    hour = Number(source.slice(0, at));
+    const rest = source.slice(at + 1);
+    const minuteAt = rest.indexOf('分');
+    minute = minuteAt >= 0 ? Number(rest.slice(0, minuteAt)) : 0;
+  }
+  if (!Number.isInteger(hour) || !Number.isInteger(minute)) return null;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  const canonical = `${pad(hour)}:${pad(minute)}`;
+  const variants = [canonical, `${hour}:${minute}`, `${hour}时${minute}分`, `${pad(hour)}时${pad(minute)}分`];
+  return variants.some((variant) => sourceQuote.includes(compactForQuote(variant))) ? canonical : null;
+}
+
+function todayLocal(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+/** 按文书类型给出标准目录；真实目录落位由 recommendArchiveFolder 再校正。 */
+export function standardFolderForDocType(docType: string | null | undefined): string {
+  const value = String(docType || '');
+  if (value.includes('判决') || value.includes('裁定') || value.includes('调解') || value.includes('裁判')) {
+    return '04_法院程序文件/03_裁定书与判决书';
+  }
+  if (value.includes('送达') || value.includes('缴费') || value.includes('退费') || value.includes('回证')) {
+    return '04_法院程序文件/04_送达回证与缴费凭证';
+  }
+  if (value.includes('笔录')) {
+    return '04_法院程序文件/02_庭审笔录与谈话笔录';
+  }
+  if (
+    value.includes('传票') ||
+    value.includes('开庭') ||
+    value.includes('立案') ||
+    value.includes('受理') ||
+    value.includes('应诉') ||
+    value.includes('举证') ||
+    value.includes('告知') ||
+    value.includes('通知') ||
+    value.includes('合议庭')
+  ) {
+    return '04_法院程序文件/01_立案与传票通知';
+  }
+  return DEFAULT_COURT_FOLDER;
+}
+
+export function resolveSuggestedFolder(
+  standardFolder: string,
+  docType: string,
+  fileName: string,
+  realDirs: string[]
+): string {
+  try {
+    const suggestion = recommendArchiveFolder({
+      targetFolderPath: standardFolder,
+      docType,
+      fileName,
+      realDirs
+    });
+    // 目录读取失败/案件尚无目录时不要把法院文书退回收件箱；法院文件可在
+    // 确认归档时自动创建。
+    if (suggestion.folderPath === INBOX_FOLDER_PATH && standardFolder) return standardFolder;
+    return suggestion.folderPath;
+  } catch {
+    return standardFolder || INBOX_FOLDER_PATH;
+  }
+}
+
 function matchUniqueCase(
   caseNumber: string | null,
   parties: string[],
@@ -257,6 +490,7 @@ function matchUniqueCase(
 function caseReasonLabel(reason: string): string {
   if (reason === 'ambiguous') return '案号或当事人匹配到多个案件，待律师指定';
   if (reason === 'no_match') return '台账中未找到该案号或唯一当事人对应案件，待律师指定案件';
+  if (reason === 'party_unique') return '仅按当事人疑似匹配，案号未通过精确核验，待律师确认归档案件';
   return '文书未写出完整案号或可识别当事人，待律师核对';
 }
 
@@ -264,6 +498,9 @@ interface TodoOutcome {
   todoIds: string[];
   pendingNotes: string[];
   created: string[];
+  titles: string[];
+  standaloneSourceId?: string;
+  specs: TodoSpec[];
 }
 
 async function writeTodos(
@@ -271,51 +508,55 @@ async function writeTodos(
   structure: DocumentStructure,
   matched: ReturnType<typeof matchUniqueCase>,
   hearingDate: string | null,
+  hearingTime: string | null,
   expiryDate: string | null
 ): Promise<TodoOutcome> {
-  const outcome: TodoOutcome = { todoIds: [], pendingNotes: [], created: [] };
-  const isPreservation = /保全|查封|冻结/.test(structure.docType);
-  const isHearing = /传票|开庭/.test(structure.docType);
-  if (!isPreservation && !isHearing) return outcome;
+  const outcome: TodoOutcome = {
+    todoIds: [],
+    pendingNotes: [],
+    created: [],
+    titles: [],
+    specs: []
+  };
+  const isPreservation = structure.docType.includes('保全') || structure.docType.includes('查封') || structure.docType.includes('冻结');
+  const isHearing = structure.docType.includes('传票') || structure.docType.includes('开庭');
+  // 法院短信整批流程只有案号精确命中才把待办挂到案件；仅当事人疑似匹配
+  // 先按未立项登记，避免把开庭/保全日期写进错误案件。旧的单文件摘要流程
+  // 保持原行为（仅当事人唯一命中仍挂案件）。
+  const caseTarget = matched.unique && (matched.reason === 'unique' || !params.ensureProcessingTodo)
+    ? matched.unique
+    : null;
 
   if (isPreservation && !expiryDate) {
     outcome.pendingNotes.push('文书未写明保全到期日（系统不推算），保全到期待办待律师确认');
   }
   if (isHearing && !hearingDate) {
-    outcome.pendingNotes.push('文书未写明庭期或庭期未通过正文校验，开庭待办待律师确认');
+    outcome.pendingNotes.push('文书未写明庭期或庭期未通过原文引句校验，开庭待办待律师确认');
   }
-  if (!matched.unique) {
-    outcome.pendingNotes.push(`${caseReasonLabel(matched.reason)}，待办未自动登记`);
-    return outcome;
+  if (!caseTarget) {
+    outcome.pendingNotes.push(`${caseReasonLabel(matched.reason)}，先登记未立项待办`);
   }
 
-  const create = params.createDeadlineFn || createDeadline;
   const opBase = `wechat-intake:${crypto
     .createHash('sha256')
     .update(`${params.fileName}|${params.sourceUrl || ''}`)
     .digest('hex')
     .slice(0, 12)}`;
-  const caseId = matched.unique.id;
+  const caseLabel = caseTarget?.name || structure.caseNumber || structure.docType;
+  const standaloneSourceId = caseTarget ? undefined : opBase;
+  if (standaloneSourceId) outcome.standaloneSourceId = standaloneSourceId;
 
   if (isHearing && hearingDate) {
-    try {
-      const record = create({
-        caseId,
-        eventType: '开庭',
-        title: `开庭：${structure.caseNumber || matched.unique.name}`,
-        eventDate: hearingDate,
-        eventTime: structure.hearing.time || undefined,
-        place: structure.hearing.place || undefined,
-        notes: `微信下载文书自动登记：${params.fileName}`,
-        operationId: `${opBase}:hearing:${hearingDate}`
-      });
-      outcome.todoIds.push(record.id);
-      outcome.created.push(
-        `开庭 ${hearingDate}${structure.hearing.time ? ` ${structure.hearing.time}` : ''}${structure.hearing.place ? ` · ${structure.hearing.place}` : ''}`
-      );
-    } catch (err) {
-      outcome.pendingNotes.push(`开庭待办登记失败：${err instanceof Error ? err.message : String(err)}`);
-    }
+    outcome.specs.push({
+      eventType: '开庭',
+      title: `开庭：${caseLabel}`,
+      eventDate: hearingDate,
+      eventTime: hearingTime || undefined,
+      place: structure.hearing.place || undefined,
+      notes: `微信下载文书自动登记：${params.fileName}${structure.hearing.quote ? `；原文：${structure.hearing.quote}` : ''}`,
+      operationId: `${opBase}:hearing:${hearingDate}`,
+      caseOperationId: `${opBase}:hearing:${hearingDate}:case`
+    });
   }
 
   if (isPreservation && expiryDate) {
@@ -323,23 +564,78 @@ async function writeTodos(
       structure.caseNumber ? `案号：${structure.caseNumber}` : '',
       structure.preservation.propertySummary || structure.preservation.notes || ''
     ].filter(Boolean).join('；');
+    outcome.specs.push({
+      eventType: '保全到期',
+      title: `保全到期：${caseLabel}`,
+      eventDate: expiryDate,
+      notes: `微信下载文书自动登记：${params.fileName}；${parts}；到期日 ${expiryDate}（文书明示）${structure.preservation.quote ? `；原文：${structure.preservation.quote}` : ''}`,
+      propertySummary: structure.preservation.propertySummary || undefined,
+      preservationCourt: structure.preservation.court || structure.court || undefined,
+      operationId: `${opBase}:preservation:${expiryDate}`,
+      caseOperationId: `${opBase}:preservation:${expiryDate}:case`
+    });
+  }
+
+  if (params.ensureProcessingTodo) {
+    const today = todayLocal();
+    outcome.specs.push({
+      eventType: '法院文书',
+      title: `处理法院文书：${structure.docType}${structure.caseNumber ? `（${structure.caseNumber}）` : ''}`,
+      eventDate: today,
+      notes: `来源：微信法院短信；文件：${params.fileName}${caseTarget ? `；案件：${caseTarget.name}` : '；尚未确认归档案件'}`,
+      operationId: `${opBase}:process`,
+      caseOperationId: `${opBase}:process:case`
+    });
+  }
+
+  if (!outcome.specs.length) return outcome;
+
+  const createDeadlineFn = params.createDeadlineFn || createDeadline;
+  const createStandaloneFn = params.createStandaloneTodoFn || createStandaloneTodo;
+
+  for (const spec of outcome.specs) {
     try {
-      const record = create({
-        caseId,
-        eventType: '保全到期',
-        title: `保全到期：${structure.caseNumber || matched.unique.name}`,
-        eventDate: expiryDate,
-        notes: `微信下载文书自动登记：${params.fileName}；${parts}；到期日 ${expiryDate}（文书明示）`,
-        propertySummary: structure.preservation.propertySummary || undefined,
-        preservationCourt: structure.preservation.court || structure.court || undefined,
-        operationId: `${opBase}:preservation:${expiryDate}`
-      });
-      outcome.todoIds.push(record.id);
-      outcome.created.push(
-        `保全到期 ${expiryDate}${structure.preservation.propertySummary ? ` · ${structure.preservation.propertySummary}` : ''}`
-      );
+      if (caseTarget) {
+        const record = createDeadlineFn({
+          caseId: caseTarget.id,
+          eventType: spec.eventType,
+          title: spec.title,
+          eventDate: spec.eventDate,
+          eventTime: spec.eventTime,
+          place: spec.place,
+          notes: spec.notes,
+          propertySummary: spec.propertySummary,
+          preservationCourt: spec.preservationCourt,
+          operationId: spec.caseOperationId
+        });
+        outcome.todoIds.push(record.id);
+      } else {
+        const record = createStandaloneFn({
+          title: spec.title,
+          eventDate: spec.eventDate,
+          eventTime: spec.eventTime,
+          place: spec.place,
+          notes: spec.notes,
+          source: 'intake',
+          sourceIntakeId: standaloneSourceId,
+          operationId: spec.operationId
+        });
+        outcome.todoIds.push(record.id);
+      }
+      outcome.titles.push(spec.title);
+      if (spec.eventType === '开庭') {
+        outcome.created.push(
+          `开庭 ${spec.eventDate}${spec.eventTime ? ` ${spec.eventTime}` : ''}${spec.place ? ` · ${spec.place}` : ''}`
+        );
+      } else if (spec.eventType === '保全到期') {
+        outcome.created.push(
+          `保全到期 ${spec.eventDate}${spec.propertySummary ? ` · ${spec.propertySummary}` : ''}`
+        );
+      } else {
+        outcome.created.push(`处理法院文书（${spec.eventDate}）`);
+      }
     } catch (err) {
-      outcome.pendingNotes.push(`保全到期待办登记失败：${err instanceof Error ? err.message : String(err)}`);
+      outcome.pendingNotes.push(`${spec.eventType}待办登记失败：${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return outcome;
@@ -421,10 +717,21 @@ async function safeSend(
 
 export async function runDocumentIntake(
   params: DocumentIntakeParams
-): Promise<{ ok: boolean; text: string; analysis?: DocumentAnalysis }> {
+): Promise<{ ok: boolean; text: string; analysis?: DocumentAnalysis; tracked?: TrackedIntakeResult }> {
   const send = params.send || sendText;
   let tempPath = '';
   let usedOcr = false;
+  const failedTracked = (error: string): TrackedIntakeResult => ({
+    status: 'failed',
+    fileName: params.fileName,
+    filePath: params.filePath,
+    docType: '识别未完成',
+    summary: '',
+    caseNumberExact: false,
+    todoIds: [],
+    todoTitles: [],
+    error
+  });
   try {
     tempPath = copyToTemp(params.filePath, params.fileName);
     const extraction = params.extractText
@@ -437,9 +744,13 @@ export async function runDocumentIntake(
       const reply =
         `【${params.fileName}】${note}。` +
         `请在「微信助理」卡片打开原件，或在工作台收录后人工核对。`;
-      await safeSend(send, params, reply);
+      if (!params.trackDecision) await safeSend(send, params, reply);
       persistFailure(params, usedOcr, note);
-      return { ok: false, text: reply };
+      return {
+        ok: false,
+        text: reply,
+        tracked: params.trackDecision ? failedTracked(note) : undefined
+      };
     }
 
     const structure = params.extractStructure
@@ -447,17 +758,45 @@ export async function runDocumentIntake(
       : await extractStructure(text);
     if (!structure) {
       const reply = `【${params.fileName}】已读取正文，但结构化识别未完成；文件已保留，可在工作台打开或另存到案卷。`;
-      await safeSend(send, params, reply);
+      if (!params.trackDecision) await safeSend(send, params, reply);
       persistFailure(params, usedOcr, '结构化识别未完成（模型未返回可用 JSON）');
-      return { ok: false, text: reply };
+      return {
+        ok: false,
+        text: reply,
+        tracked: params.trackDecision ? failedTracked('结构化识别未完成（模型未返回可用 JSON）') : undefined
+      };
     }
 
     const cases = params.cases || listCases().filter((item) => !item.excluded);
     const matched = matchUniqueCase(structure.caseNumber, structure.parties, cases);
-    const hearingDate = verifyExplicitDate(structure.hearing.date, text);
-    const expiryDate = verifyExplicitDate(structure.preservation.explicitExpiryDate, text);
-    const outcome = await writeTodos(params, structure, matched, hearingDate, expiryDate);
+    const caseNumberExact = matched.reason === 'unique' && Boolean(matched.unique);
+    // 庭期/到期日只认 AI 从正文逐字摘出的引句，不再用正则扫描全文。
+    const hearingDate = verifyExplicitDateByQuote(structure.hearing.date, structure.hearing.quote, text);
+    const hearingTime = hearingDate
+      ? verifyExplicitTimeByQuote(structure.hearing.time, structure.hearing.quote)
+      : null;
+    const expiryDate = verifyExplicitDateByQuote(
+      structure.preservation.explicitExpiryDate,
+      structure.preservation.quote,
+      text
+    );
+    const outcome = await writeTodos(params, structure, matched, hearingDate, hearingTime, expiryDate);
+    const standardFolder = standardFolderForDocType(structure.docType);
+    let suggestedFolderPath: string | undefined;
+    if (matched.unique) {
+      const directories = params.caseDirectoriesFn
+        ? params.caseDirectoriesFn(matched.unique.id)
+        : listCaseDirectories(matched.unique.id);
+      suggestedFolderPath = resolveSuggestedFolder(
+        standardFolder,
+        structure.docType,
+        params.fileName,
+        directories
+      );
+    }
 
+    const isPreservationDoc =
+      structure.docType.includes('保全') || structure.docType.includes('查封') || structure.docType.includes('冻结');
     const analysis: DocumentAnalysis = {
       docType: structure.docType,
       usedOcr: extraction.usedOcr,
@@ -465,25 +804,58 @@ export async function runDocumentIntake(
       matchedCaseId: matched.unique?.id,
       matchedCaseName: matched.unique?.name,
       expiryDate: expiryDate || undefined,
-      expirySource: expiryDate
-        ? 'explicit'
-        : /保全|查封|冻结/.test(structure.docType)
-          ? 'missing'
-          : 'none',
+      expirySource: expiryDate ? 'explicit' : isPreservationDoc ? 'missing' : 'none',
       todoIds: outcome.todoIds,
       pendingNotes: outcome.pendingNotes,
       relationAnalysis: structure.relationAnalysis
     };
     const reply = buildReply(params, structure, analysis, outcome);
-    await safeSend(send, params, reply);
+    if (!params.trackDecision) await safeSend(send, params, reply);
     persistAnalysis(params.fileName, structure.summary, analysis);
-    return { ok: true, text: reply, analysis };
+    const tracked: TrackedIntakeResult | undefined = params.trackDecision
+      ? {
+          status: 'ready',
+          fileName: params.fileName,
+          filePath: params.filePath,
+          docType: structure.docType,
+          summary: structure.summary,
+          caseNumber: structure.caseNumber || undefined,
+          matchedCaseId: matched.unique?.id,
+          matchedCaseName: matched.unique?.name,
+          caseNumberExact,
+          suggestedStandardFolder: standardFolder,
+          suggestedFolderPath,
+          todoIds: outcome.todoIds,
+          todoTitles: outcome.titles,
+          standaloneSourceId: outcome.standaloneSourceId,
+          hearing: hearingDate
+            ? {
+                date: hearingDate,
+                time: hearingTime || undefined,
+                place: structure.hearing.place || undefined,
+                quote: structure.hearing.quote || undefined
+              }
+            : null,
+          preservationExpiries: expiryDate
+            ? [{
+                eventDate: expiryDate,
+                propertySummary: structure.preservation.propertySummary || undefined,
+                quote: structure.preservation.quote || undefined
+              }]
+            : []
+        }
+      : undefined;
+    return { ok: true, text: reply, analysis, tracked };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const reply = `【${params.fileName}】自动识别未完成：${message}。文件已保留，可在工作台打开或另存到案卷。`;
-    await safeSend(send, params, reply);
+    if (!params.trackDecision) await safeSend(send, params, reply);
     persistFailure(params, usedOcr, `自动识别未完成：${message}`);
-    return { ok: false, text: reply };
+    return {
+      ok: false,
+      text: reply,
+      tracked: params.trackDecision ? failedTracked(`自动识别未完成：${message}`) : undefined
+    };
   } finally {
     if (tempPath) fs.rmSync(tempPath, { force: true });
   }

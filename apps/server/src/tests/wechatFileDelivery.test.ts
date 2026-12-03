@@ -57,7 +57,7 @@ test('下载链接无扩展名时按 PDF 魔数补 .pdf', async () => {
   assert.match(result.text, /打开或另存到案卷/);
 });
 
-test('全国法院短信走专用 PDF 通道，多份文书整批暂存且不调用通用网页下载', async () => {
+test('全国法院短信走专用 PDF 通道，多份文书自动保留且不调用通用网页下载', async () => {
   const url = 'https://zxfw.court.gov.cn/zxfw/#/pagesAjkj/app/wssd/index?qdbh=Q1&sdbh=S1&sdsin=K1';
   const result = await handleWechatCommand(`/归档 ${url}`, {
     confirmArchive: true,
@@ -74,15 +74,17 @@ test('全国法院短信走专用 PDF 通道，多份文书整批暂存且不调
     downloader: async () => { throw new Error('法院短信不得走通用网页下载'); }
   });
   assert.equal(result.pendingArchive, undefined);
-  assert.equal(result.pendingArchiveBatch?.length, 2);
+  assert.equal(result.pendingArchiveBatch, undefined, '法院短信自动保留，不再要求回复确认');
+  assert.equal(result.downloadedFiles?.length, 2);
   assert.equal(result.deferredIntakes?.length, 2);
-  assert.equal(new Set(result.pendingArchiveBatch?.map((item) => item.fileName)).size, 2, '同名文书也必须分别保留');
-  assert.match(result.text, /下载 2 份 PDF/);
+  assert.equal(new Set(result.downloadedFiles?.map((item) => item.fileName)).size, 2, '同名文书也必须分别保留');
+  assert.equal(result.deferredIntakes?.every((item) => item.trackDecision && item.batchId), true);
+  assert.match(result.text, /自动下载并保留 2 份 PDF/);
   assert.match(result.text, /第三份文书/);
   assert.doesNotMatch(result.text, /zxfw\.bin/);
-  for (const pending of result.pendingArchiveBatch || []) {
-    assert.match(pending.fileName, /\.pdf$/);
-    assert.equal(fs.readFileSync(pending.filePath).subarray(0, 5).toString('latin1'), '%PDF-');
+  for (const downloaded of result.downloadedFiles || []) {
+    assert.match(downloaded.fileName, /\.pdf$/);
+    assert.equal(fs.readFileSync(downloaded.filePath).subarray(0, 5).toString('latin1'), '%PDF-');
   }
 });
 
