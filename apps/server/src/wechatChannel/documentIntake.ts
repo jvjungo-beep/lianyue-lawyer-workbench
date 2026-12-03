@@ -271,7 +271,11 @@ function pad(value: number): string {
   return String(value).padStart(2, '0');
 }
 
-/** 日期必须真的出现在正文里，杜绝模型根据财产类型或起算日推算/幻觉。 */
+/**
+ * @deprecated 旧的全文本正则校验，仅保留给历史单文件摘要测试兼容。
+ * 微信法院短信整批流程一律使用 verifyExplicitDateByQuote（AI 原文引句校验），
+ * 不再用正则从正文抓取庭期或到期日。
+ */
 export function verifyExplicitDate(
   raw: string | null | undefined,
   text: string

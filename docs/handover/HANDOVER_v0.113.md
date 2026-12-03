@@ -41,7 +41,7 @@
 ### 2. AI 抽取与待办（不用正则抓庭期）
 
 - `skills/wechat-court-document/SKILL.md` 与 `documentIntake.ts` 的抽取 JSON 增加 `hearing.quote`、`preservation.quote`：必须是正文连续原文，日期/时间只能从引句读出，不得推算。
-- `verifyExplicitDateByQuote` / `verifyExplicitTimeByQuote`：先用字符串拆分校验日期/时间格式，再检查 AI 引句确实出现在正文中、且日期/时间出现在引句里；引句不成立即视为未明示。旧 `verifyExplicitDate` 仅保留给历史单文件摘要流程与测试，新微信法院流程不再使用。
+- `verifyExplicitDateByQuote` / `verifyExplicitTimeByQuote`：先用字符串拆分校验日期/时间格式，再检查 AI 引句确实出现在正文中、且日期/时间出现在引句里；引句不成立即视为未明示。旧 `verifyExplicitDate` 已标记 deprecated，仅保留为历史单文件摘要测试兼容；所有生产流程统一使用引句校验，不用正则从正文抓取庭期或到期日。
 - `matchUniqueCase` 区分案号精确命中（`unique`）与仅当事人命中（`party_unique`）；只有案号精确命中才建议归档到案件目录，仅当事人先按未立项登记。
 - 每份文书默认生成当天「处理法院文书：文书类型（案号）」待办；有明示开庭/保全日期时另建对应待办。案号精确匹配→案件 deadline；未匹配/仅当事人→未立项待办（`standalone_todos`）。
 - 待办 operationId 基于文件名+来源 URL 哈希，重复转发同一短信幂等。
