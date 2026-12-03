@@ -102,6 +102,7 @@ import {
   excludeSyncRoot,
   isCaseUnderExcludedSyncRoot,
   isPathInside,
+  isScanRootExcluded,
   listExcludedSyncRoots,
   restoreSyncRoot
 } from './excludedSyncRoots.js';
@@ -388,11 +389,12 @@ export async function createApp() {
     const explicitRoots = Array.isArray(body.roots)
       ? body.roots.map((value) => String(value)).filter(Boolean)
       : [];
-    const configuredRoots = getIncrementalScanStatus().config.roots;
+    const configuredRoots = getIncrementalScanStatus().config.roots
+      .filter((root) => !isScanRootExcluded(root));
     // 未显式指定时自动识别坚果云同步目录：同一账号下可能有二十多个
     // 分散在外置盘/用户目录的同步根，逐个人工添加既慢又容易漏。
     const discoveredRoots = discoverNutstoreSyncRoots({ storageRoot: runtimeConfig.caseStorageRoot })
-      .roots.filter((root) => root.available)
+      .roots.filter((root) => root.available && !isScanRootExcluded(root.path))
       .map((root) => root.path);
     const roots = explicitRoots.length
       ? explicitRoots
@@ -416,12 +418,15 @@ export async function createApp() {
       forceRefresh: true
     });
     const current = getIncrementalScanStatus();
+    const usableRoots = current.config.roots.filter((root) => !isScanRootExcluded(root));
     const roots = Array.from(new Set([
-      ...current.config.roots,
-      ...discovery.roots.filter((root) => root.available).map((root) => root.path)
+      ...usableRoots,
+      ...discovery.roots
+        .filter((root) => root.available && !isScanRootExcluded(root.path))
+        .map((root) => root.path)
     ]));
     const status = updateIncrementalScanConfig({ ...current.config, roots });
-    return { ...status, added: roots.length - current.config.roots.length, discovery };
+    return { ...status, added: roots.length - usableRoots.length, discovery };
   });
 
   const excludedSyncRootInfos = () => {

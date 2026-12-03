@@ -62,6 +62,12 @@ export function scanRegistrationBlockReason(input: { registrationBlocked: boolea
   return '';
 }
 
+function isPathWithin(rootPath: string, candidate: string): boolean {
+  const root = rootPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const target = candidate.replace(/\\/g, '/').replace(/\/+$/, '');
+  return target === root || target.startsWith(`${root}/`);
+}
+
 export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   open,
   defaultRootPath,
@@ -98,6 +104,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   const [discoveringRoots, setDiscoveringRoots] = useState(false);
   const [excludedRoots, setExcludedRoots] = useState<ExcludedSyncRootInfo[]>([]);
   const [excludingRoot, setExcludingRoot] = useState<string | null>(null);
+  const [confirmingRoot, setConfirmingRoot] = useState<string | null>(null);
 
   const refreshIncremental = async (session = sessionRef.current) => {
     try {
@@ -132,6 +139,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     setCategoryFilter('all'); setKeyword(''); setErrorMessage(''); setStatusMessage('');
     setRegistrationBlocked(false);
     setExcludedRoots([]);
+    setConfirmingRoot(null);
     void syncRootExclusionApi.list()
       .then((result) => { if (session === sessionRef.current) setExcludedRoots(result.items); })
       .catch(() => { /* 排除清单不可读时不阻断扫描 */ });
@@ -169,7 +177,13 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
         setErrorMessage('');
       }
     } else if (pickerMode === 'monitor') {
-      setScanConfig(previous => ({ ...previous, roots: Array.from(new Set([...previous.roots, ...paths])) }));
+      const accepted = paths.filter(
+        (path) => !excludedRoots.some((item) => isPathWithin(item.path, path))
+      );
+      if (accepted.length < paths.length) {
+        onNotify('已跳过排除清单中的同步文件夹；请先在已排除区块恢复显示');
+      }
+      setScanConfig(previous => ({ ...previous, roots: Array.from(new Set([...previous.roots, ...accepted])) }));
       setErrorMessage('');
     } else {
       setExtraRoots((prev) => Array.from(new Set([...prev, ...paths])));
@@ -305,7 +319,10 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   const saveIncrementalConfig = async (checkNow = false) => {
     setSavingScanConfig(true);
     try {
-      const status = await api.updateIncrementalScanConfig(scanConfig);
+      const visibleRoots = scanConfig.roots.filter(
+        (root) => !excludedRoots.some((item) => isPathWithin(item.path, root))
+      );
+      const status = await api.updateIncrementalScanConfig({ ...scanConfig, roots: visibleRoots });
       setScanStatus(status);
       setScanConfig(status.config);
       if (checkNow && status.config.enabled) {
@@ -320,17 +337,13 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   };
 
   const setSyncRootExcluded = async (rootPath: string, rootName: string, excluded: boolean) => {
-    if (excluded && !window.confirm(
-      `排除同步文件夹「${rootName}」？\n` +
-      '该文件夹及其所有子文件夹中已登记的案件将从案件看板隐藏（保留登记，可恢复）；\n' +
-      '同时停止从该文件夹扫描，并随坚果云同步到另一台电脑。'
-    )) return;
     setExcludingRoot(rootPath);
     try {
       const result = await syncRootExclusionApi.setExcluded(rootPath, excluded);
       setScanStatus(result);
       setScanConfig(result.config);
       setExcludedRoots(result.excludedRoots);
+      setConfirmingRoot(null);
       await onCasesChanged?.();
       onNotify(excluded
         ? `已排除「${rootName}」，隐藏其下 ${result.affectedCases} 个已登记案件`
@@ -368,7 +381,10 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
       const result = await api.applyNutstoreRoots();
       setScanStatus(result);
       setScanConfig(result.config);
-      const roots = result.discovery.roots.filter((root) => root.available).map((root) => root.path);
+      const roots = result.discovery.roots
+        .filter((root) => root.available)
+        .map((root) => root.path)
+        .filter((path) => !excludedRoots.some((item) => isPathWithin(item.path, path)));
       if (!roots.length) {
         setErrorMessage('未发现可用的坚果云同步目录，请确认坚果云客户端已登录并完成同步');
         return;
@@ -429,6 +445,10 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   const selectedToRegister = useMemo(
     () => items.filter((item) => !item.alreadyRegisteredCaseId && selectedIds[item.id]),
     [items, selectedIds]
+  );
+
+  const visibleScanRoots = scanConfig.roots.filter(
+    (root) => !excludedRoots.some((item) => isPathWithin(item.path, root))
   );
 
   const allFilteredSelected =
@@ -594,7 +614,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
                 {[1, 5, 15, 30, 60].map(minutes => <option key={minutes} value={minutes}>每 {minutes} 分钟</option>)}
               </select>
               <button type="button" disabled={savingScanConfig} onClick={() => void saveIncrementalConfig(false)} className="btn-secondary h-8 px-3 text-xs cursor-pointer disabled:opacity-50">保存设置</button>
-              <button type="button" disabled={savingScanConfig || !scanConfig.enabled || !scanConfig.roots.length} onClick={() => void saveIncrementalConfig(true)} className="brand-primary h-8 px-3 text-xs text-white cursor-pointer disabled:opacity-45">立即检查</button>
+              <button type="button" disabled={savingScanConfig || !scanConfig.enabled || !visibleScanRoots.length} onClick={() => void saveIncrementalConfig(true)} className="brand-primary h-8 px-3 text-xs text-white cursor-pointer disabled:opacity-45">立即检查</button>
             </div>
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -609,8 +629,8 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
               {discoveringRoots ? <Loader2 className="mr-1 inline h-3 w-3 animate-spin" /> : <Cloud className="mr-1 inline h-3 w-3" />}
               识别坚果云目录
             </button>
-            {scanConfig.roots.length === 0 && <span className="text-[11px] text-slate-400">尚未设置监控目录</span>}
-            {scanConfig.roots.map(root => (
+            {visibleScanRoots.length === 0 && <span className="text-[11px] text-slate-400">尚未设置监控目录</span>}
+            {visibleScanRoots.map(root => (
               <span key={root} className="flex max-w-sm items-center gap-1 rounded border border-slate-200 bg-slate-50 py-0.5 pl-2 pr-1 font-mono text-[10px] text-slate-600" title={root}>
                 <span className="truncate">{root}</span>
                 <button
@@ -618,13 +638,35 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
                   aria-label={`排除同步文件夹 ${root}`}
                   title="排除此同步文件夹，并隐藏其下全部已登记案件"
                   disabled={excludingRoot === root}
-                  onClick={() => void setSyncRootExcluded(root, root.split('/').filter(Boolean).slice(-1)[0] || root, true)}
+                  onClick={() => setConfirmingRoot(root)}
                   className="rounded p-0.5 text-slate-400 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
                 >
                   {excludingRoot === root ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}
                 </button>
               </span>
             ))}
+            {confirmingRoot && (
+              <div className="order-last flex basis-full flex-wrap items-center gap-2 rounded border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-900">
+                <span className="min-w-0 flex-1">
+                  排除「{confirmingRoot.split('/').filter(Boolean).slice(-1)[0] || confirmingRoot}」？该文件夹及其子文件夹下已登记的案件将从看板隐藏，登记保留、可恢复。
+                </span>
+                <button
+                  type="button"
+                  disabled={excludingRoot === confirmingRoot}
+                  onClick={() => void setSyncRootExcluded(confirmingRoot, confirmingRoot.split('/').filter(Boolean).slice(-1)[0] || confirmingRoot, true)}
+                  className="shrink-0 rounded bg-rose-700 px-2.5 py-1 text-[10px] font-medium text-white hover:bg-rose-800 cursor-pointer disabled:opacity-50"
+                >
+                  {excludingRoot === confirmingRoot ? '排除中…' : '确认排除'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingRoot(null)}
+                  className="shrink-0 rounded border border-rose-200 bg-white px-2.5 py-1 text-[10px] text-rose-800 hover:bg-rose-100 cursor-pointer"
+                >
+                  取消
+                </button>
+              </div>
+            )}
             {scanStatus?.lastError && <span className="text-[11px] text-rose-700">检查失败：{scanStatus.lastError}</span>}
           </div>
           {excludedRoots.length > 0 && (
@@ -986,7 +1028,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
         open={pickerMode !== null}
         mode={pickerMode === 'multi' || pickerMode === 'monitor' ? 'multi' : 'single'}
         initialPath={rootPath.trim() || defaultRootPath}
-        preselected={pickerMode === 'monitor' ? scanConfig.roots : pickerMode === 'multi' ? extraRoots : undefined}
+        preselected={pickerMode === 'monitor' ? visibleScanRoots : pickerMode === 'multi' ? extraRoots : undefined}
         onConfirm={handlePickerConfirm}
         onClose={() => setPickerMode(null)}
       />

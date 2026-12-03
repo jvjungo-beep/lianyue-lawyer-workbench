@@ -12,6 +12,7 @@ import { listCases } from './db.js';
 import { scanLocalCasesWithAi, type AiDirClassifierFn } from './localCaseScanner.js';
 import { casePathAliases } from './caseManager.js';
 import { isPortableExcluded } from './casePortableMetadata.js';
+import { isCaseUnderExcludedSyncRoot, isScanRootExcluded } from './excludedSyncRoots.js';
 
 const DEFAULT_CONFIG: IncrementalScanConfig = { enabled: false, roots: [], intervalMinutes: 5, maxDepth: 3, maxDirsPerRun: 100 };
 const STATE_FILE = '.incremental-case-scan.json';
@@ -64,9 +65,11 @@ function saveState(): void {
 }
 
 function normalizeConfig(patch: Partial<IncrementalScanConfig>): IncrementalScanConfig {
-  const roots = Array.isArray(patch.roots)
+  const roots = (Array.isArray(patch.roots)
     ? Array.from(new Set(patch.roots.map(raw => path.resolve(String(raw).trim())).filter(Boolean)))
-    : state.config.roots;
+    : state.config.roots)
+    // 已排除的同步根不能因旧配置或“识别坚果云目录”重新回到监控范围。
+    .filter(root => !isScanRootExcluded(root));
   for (const root of roots) {
     if (!path.isAbsolute(root) || !fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
       throw new Error(`监控目录不存在或不可访问：${root}`);
@@ -108,6 +111,7 @@ export function listIncrementalScanCandidates(): { items: IncrementalScanCandida
     .filter(entry => !casePathAliases(entry.item.absPath).some(alias => registered.has(alias))
       && fs.existsSync(entry.item.absPath)
       && !isPortableExcluded(entry.item.absPath)
+      && !isCaseUnderExcludedSyncRoot(entry.item.absPath)
       && !isUnarchivedFolderPath(entry.item.absPath))
     .map(entry => ({ ...entry.item, alreadyRegisteredCaseId: null }))
     .sort((a, b) => b.discoveredAt.localeCompare(a.discoveredAt));
@@ -150,7 +154,9 @@ function fingerprint(directory: string): string {
 function collectDirectories(): Array<{ absPath: string; fingerprint: string; sourceRoot: string }> {
   const registered = new Set(listCases().flatMap(item => casePathAliases(item.rootPath)));
   const result: Array<{ absPath: string; fingerprint: string; sourceRoot: string }> = [];
-  const queue = state.config.roots.map(root => ({ absPath: fs.realpathSync(root), depth: 0, sourceRoot: root }));
+  const queue = state.config.roots
+    .filter(root => !isScanRootExcluded(root))
+    .map(root => ({ absPath: fs.realpathSync(root), depth: 0, sourceRoot: root }));
   const visited = new Set<string>();
   while (queue.length && result.length < MAX_METADATA_DIRS) {
     const current = queue.shift()!;
@@ -177,7 +183,7 @@ function collectDirectories(): Array<{ absPath: string; fingerprint: string; sou
 
 async function performCheck(classifierOverride?: AiDirClassifierFn): Promise<void> {
   loadState();
-  if (!state.config.enabled || !state.config.roots.length) return;
+  if (!state.config.enabled || !state.config.roots.some(root => !isScanRootExcluded(root))) return;
   const currentController = new AbortController();
   controller = currentController;
   state.lastStartedAt = new Date().toISOString();

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, CalendarClock, ClipboardList, FileSpreadsheet, FileWarning, Inbox, RefreshCw, ScanSearch } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CalendarClock, ClipboardList, FileSpreadsheet, FileWarning, FolderSync, Inbox, RefreshCw, ScanSearch } from 'lucide-react';
 import type { BulkDismissResult, CaseSummary, DashboardData, DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
 import { getOverduePendingItems, getPendingReviewCases } from '../dashboardReview';
@@ -27,6 +27,7 @@ interface TodayDashboardProps {
   incrementalCandidateCount?: number;
   onOpenIncrementalScan?: () => void;
   onOpenTeamTodos?: () => void;
+  onOpenSyncManager?: () => void;
   /** 例如“5 项进行中 · 1 项待核对”，由外层读取真实 overview 后提供。 */
   teamTodoSummary?: string;
   onReconcileCases: () => Promise<{
@@ -51,6 +52,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   incrementalCandidateCount = 0,
   onOpenIncrementalScan,
   onOpenTeamTodos,
+  onOpenSyncManager,
   teamTodoSummary,
   onReconcileCases
 }) => {
@@ -153,6 +155,16 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             {onOpenIncrementalScan && incrementalCandidateCount > 0 && (
               <button type="button" onClick={onOpenIncrementalScan} className="brand-primary flex h-9 items-center gap-1.5 px-3 text-xs text-white cursor-pointer">
                 <ScanSearch className="h-3.5 w-3.5" />发现 {incrementalCandidateCount} 个新增案件
+              </button>
+            )}
+            {onOpenSyncManager && (
+              <button
+                type="button"
+                onClick={onOpenSyncManager}
+                className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs cursor-pointer"
+                title="管理自动检查的同步文件夹、排除范围与恢复显示"
+              >
+                <FolderSync className="h-3.5 w-3.5 text-[#a61e3c]" />同步管理
               </button>
             )}
             {onOpenTeamTodos && (

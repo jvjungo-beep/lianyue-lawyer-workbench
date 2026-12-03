@@ -26,6 +26,7 @@ import { ChatWorkspace } from './components/ChatWorkspace';
 import { PreviewPane } from './components/PreviewPane';
 import { GlobalIntakeModal } from './components/GlobalIntakeModal';
 import { LocalScanModal } from './components/LocalScanModal';
+import { SyncManagerModal } from './components/SyncManagerModal';
 import { ManualCaseRegisterModal } from './components/ManualCaseRegisterModal';
 import { TodayDashboard } from './components/TodayDashboard';
 import { TeamTodoPanel } from './components/TeamTodoPanel';
@@ -76,6 +77,7 @@ export const App: React.FC = () => {
   const [intakeWizardSession, setIntakeWizardSession] = useState(0);
   const [settingsModalSignal, setSettingsModalSignal] = useState(0);
   const [localScanOpen, setLocalScanOpen] = useState(false);
+  const [syncManagerOpen, setSyncManagerOpen] = useState(false);
   const [localScanMode, setLocalScanMode] = useState<'manual' | 'incremental'>('manual');
   const [manualRegisterOpen, setManualRegisterOpen] = useState(false);
   const [incrementalStatus, setIncrementalStatus] = useState<IncrementalScanStatus | null>(null);
@@ -847,6 +849,7 @@ export const App: React.FC = () => {
           onCasesChanged={refreshCasesList}
           onOpenIntake={() => openGlobalIntake({ mode: 'auto' })}
           onOpenTeamTodos={() => setTeamTodoOpen(true)}
+          onOpenSyncManager={() => setSyncManagerOpen(true)}
           onOpenCreateCase={() => { setLetterAuthority(undefined); setIntakeCaseId(null); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
           onOpenLocalScan={() => { setLocalScanMode('manual'); setLocalScanOpen(true); }}
           onOpenManualRegister={() => setManualRegisterOpen(true)}
@@ -1126,6 +1129,16 @@ export const App: React.FC = () => {
             const status = await api.getIncrementalScanStatus().catch(() => null);
             if (status) setIncrementalStatus(status);
           }}
+          onCasesChanged={async () => { await refreshCasesList(); }}
+          onNotify={notify}
+        />
+      )}
+
+      {syncManagerOpen && (
+        <SyncManagerModal
+          open={syncManagerOpen}
+          defaultRootPath={settings?.caseStorageRoot || ''}
+          onClose={() => setSyncManagerOpen(false)}
           onCasesChanged={async () => { await refreshCasesList(); }}
           onNotify={notify}
         />
