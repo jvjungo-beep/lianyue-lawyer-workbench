@@ -52,28 +52,27 @@ export async function classifyAndArchiveDocument(params: {
   const validPathSet = new Set(validFolders.map((f) => f.path));
 
   const excerpt = buildExcerpt(pages);
-  let llmRes: LlmClassificationResult;
+  let llmRes: LlmClassificationResult = {
+    doc_type: '待分类材料',
+    party_role: 'unknown',
+    doc_date: '',
+    target_folder: INBOX_FOLDER_PATH,
+    suggested_base_name: path.basename(doc.originalFileName, doc.ext),
+    summary: '未配置可用模型，暂存待确认收件箱',
+    confidence: 0.2,
+    reason: '缺少可用模型，跳过自动分类'
+  };
 
-  const chatModel = resolveChatModel();
-  if (!chatModel.apiKey && !chatModel.isLocal) {
-    llmRes = {
-      doc_type: '待分类材料',
-      party_role: 'unknown',
-      doc_date: new Date().toISOString().slice(0, 10).replace(/-/g, ''),
-      target_folder: INBOX_FOLDER_PATH,
-      suggested_base_name: path.basename(doc.originalFileName, doc.ext),
-      summary: '未配置文本模型，暂存待确认收件箱',
-      confidence: 0.2,
-      reason: '缺少模型 API Key，跳过自动分类'
-    };
-  } else {
-    const client = createModelClient(chatModel);
+  try {
+    const chatModel = resolveChatModel();
+    if (chatModel.apiKey || chatModel.isLocal) {
+      const client = createModelClient(chatModel);
 
-    const folderCatalogText = validFolders
-      .map((f) => `- "${f.path}"（${f.description}）`)
-      .join('\n');
+      const folderCatalogText = validFolders
+        .map((f) => `- "${f.path}"（${f.description}）`)
+        .join('\n');
 
-    const systemPrompt = `你是服务于中国诉讼律师的资深诉讼案卷归档专家。
+      const systemPrompt = `你是服务于中国诉讼律师的资深诉讼案卷归档专家。
 请根据【案件画像】与【文件正文节选】，准确判断该文件应归入哪个诉讼标准目录，并按规范给出建议文件名。
 
 【案件画像】
@@ -114,34 +113,30 @@ ${folderCatalogText}
   "reason": "一句话说明归入该目录的判断依据"
 }`;
 
-    const completion = await client.chat.completions.create({
-      ...getModelRequestDefaults(chatModel),
-      messages: [
-        { role: 'system', content: systemPrompt },
-        {
-          role: 'user',
-          content: `原文件名：${doc.originalFileName}\n文件扩展名：${doc.ext}\n总页数：${doc.pageCount}\n解析方式：${doc.parseMethod || 'unknown'}\n既有视觉提示：${doc.visualNotes || '无'}\n\n【正文节选】\n${excerpt || '(未提取到正文，请根据文件名谨慎判断并降低置信度)'}`
-        }
-      ],
-      response_format: { type: 'json_object' },
-      temperature: 0.1
-    });
+      const completion = await client.chat.completions.create({
+        ...getModelRequestDefaults(chatModel),
+        messages: [
+          { role: 'system', content: systemPrompt },
+          {
+            role: 'user',
+            content: `原文件名：${doc.originalFileName}\n文件扩展名：${doc.ext}\n总页数：${doc.pageCount}\n解析方式：${doc.parseMethod || 'unknown'}\n既有视觉提示：${doc.visualNotes || '无'}\n\n【正文节选】\n${excerpt || '(未提取到正文，请根据文件名谨慎判断并降低置信度)'}`
+          }
+        ],
+        response_format: { type: 'json_object' },
+        temperature: 0.1
+      });
 
-    const raw = completion.choices[0]?.message?.content || '{}';
-    try {
-      llmRes = JSON.parse(raw) as LlmClassificationResult;
-    } catch {
-      llmRes = {
-        doc_type: '未识别文档',
-        party_role: 'unknown',
-        doc_date: '',
-        target_folder: INBOX_FOLDER_PATH,
-        suggested_base_name: path.basename(doc.originalFileName, doc.ext),
-        summary: '模型返回非标准 JSON，暂存收件箱',
-        confidence: 0.4,
-        reason: '分类解析异常，请人工确认目录'
-      };
+      const raw = completion.choices[0]?.message?.content || '{}';
+
+      const classification = JSON.parse(raw) as LlmClassificationResult | null;
+      if (!classification || typeof classification !== 'object' || Array.isArray(classification)) {
+        throw new Error('分类响应不是 JSON 对象');
+      }
+      llmRes = classification;
     }
+  } catch {
+    llmRes.summary = '模型分类不可用，暂存待确认收件箱';
+    llmRes.reason = '模型分类不可用，请人工确认目录';
   }
 
   // The upload route validates forced targets against the real case directory, not only the template.

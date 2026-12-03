@@ -295,15 +295,16 @@ export async function analyzeIntakeFiles(params: {
         targetFolderPath: INBOX_FOLDER_PATH
       };
 
-      const chatModel = resolveChatModel();
-      if (chatModel.apiKey || chatModel.isLocal) {
-        const client = createModelClient(chatModel);
+      try {
+        const chatModel = resolveChatModel();
+        if (chatModel.apiKey || chatModel.isLocal) {
+          const client = createModelClient(chatModel);
 
-        const existingCasesCatalog = buildExistingCasesCatalog(allCaseProfiles);
+          const existingCasesCatalog = buildExistingCasesCatalog(allCaseProfiles);
 
-        const folderCatalog = validFolders.map((f) => `- "${f.path}"（${f.description}）`).join('\n');
+          const folderCatalog = validFolders.map((f) => `- "${f.path}"（${f.description}）`).join('\n');
 
-        const promptSystem = `你是服务于中国诉讼律师的「跨案件材料智能分拣与归档专家」。
+          const promptSystem = `你是服务于中国诉讼律师的「跨案件材料智能分拣与归档专家」。
 请阅读上传材料的内容节选，完成两件事：
 1. 提取材料中的核心案件线索：案号（如（2026）沪0104民初1284号）、法院名称、涉及当事人名单、案由、文书类型、日期、核心摘要，并生成规范化文件名（不含扩展名）。
 2. 将该材料与【系统中已有案件清单】逐一比对（优先案号，其次当事人名称与别名，再次法院与案由），判断它属于哪一个案件以及该案件内的哪个标准子目录。
@@ -340,21 +341,20 @@ ${folderCatalog}
   }
 }`;
 
-        const completion = await client.chat.completions.create({
-          ...getModelRequestDefaults(chatModel),
-          messages: [
-            { role: 'system', content: promptSystem },
-            {
-              role: 'user',
-              content: `原文件名：${file.filename}\n页数：${parsed.pageCount}\n解析方式：${parsed.parseMethod}\n预匹配线索：${preMatch ? `${preMatch.caseId} (${preMatch.reason})` : '无'}\n\n【材料正文节选】\n${excerpt || '(正文为空，请根据文件名谨慎判断)'}`
-            }
-          ],
-          response_format: { type: 'json_object' },
-          temperature: 0.1
-        });
+          const completion = await client.chat.completions.create({
+            ...getModelRequestDefaults(chatModel),
+            messages: [
+              { role: 'system', content: promptSystem },
+              {
+                role: 'user',
+                content: `原文件名：${file.filename}\n页数：${parsed.pageCount}\n解析方式：${parsed.parseMethod}\n预匹配线索：${preMatch ? `${preMatch.caseId} (${preMatch.reason})` : '无'}\n\n【材料正文节选】\n${excerpt || '(正文为空，请根据文件名谨慎判断)'}`
+              }
+            ],
+            response_format: { type: 'json_object' },
+            temperature: 0.1
+          });
 
-        const rawJson = completion.choices[0]?.message?.content || '{}';
-        try {
+          const rawJson = completion.choices[0]?.message?.content || '{}';
           const j = JSON.parse(rawJson) as Record<string, unknown>;
           const llmMatchedId =
             typeof j.matched_case_id === 'string' &&
@@ -399,9 +399,9 @@ ${folderCatalog}
                 ? (j.suggested_new_case as SuggestedNewCaseInfo)
                 : undefined
           };
-        } catch {
-          // keep fallback extracted
         }
+      } catch {
+        extracted.matchReason += '；模型分类不可用，已保留本地结果';
       }
 
       const matchedProfile = extracted.matchedCaseId

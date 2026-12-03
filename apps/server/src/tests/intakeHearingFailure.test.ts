@@ -7,7 +7,9 @@ import path from 'node:path';
 const storage = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-intake-hearing-')));
 process.env.CASE_STORAGE_ROOT = storage;
 const { createNewCase, closeAllCaseWatchers, computeSha256 } = await import('../caseManager.js');
-const { commitIntakeAssignments, commitIntakeTodoOnly } = await import('../intakeEngine.js');
+const { analyzeIntakeFiles, commitIntakeAssignments, commitIntakeTodoOnly } = await import('../intakeEngine.js');
+const { classifyAndArchiveDocument } = await import('../archiveEngine.js');
+const { runtimeConfig } = await import('../config.js');
 const { listStandaloneTodos } = await import('../standaloneTodoService.js');
 const { getDb, getDocument, getDocumentPages, listCases, listDocuments, saveDocumentPages } = await import('../db.js');
 
@@ -179,4 +181,45 @@ test('替换文书页时第二页插入失败，原有页索引仍完整', async
   } finally {
     db.exec('DROP TRIGGER reject_second_page');
   }
+});
+
+test('隐私模式禁止云端分类时，跨案收件仍保留本地匹配、庭期和归档能力', async (t) => {
+  const { profile } = createNewCase({ caseName: '仿真本地解析庭期' });
+  const old = { ...runtimeConfig };
+  t.after(() => Object.assign(runtimeConfig, old));
+  Object.assign(runtimeConfig, { allowCloudModels: false, chatBaseUrl: 'https://classification.invalid/v1', chatApiKey: 'test-key' });
+  const request = t.mock.method(globalThis, 'fetch', async () => {
+    throw new Error('隐私模式不得发出请求');
+  });
+  const [item] = await analyzeIntakeFiles({
+    files: [{ filename: '传票.txt', mimetype: 'text/plain', buffer: Buffer.from('开庭传票。本院定于2030年1月2日09:30开庭。') }],
+    mode: 'manual',
+    manualCaseId: profile.caseId
+  });
+  assert.equal(item.status, 'staged');
+  assert.equal(item.parseStatus, 'ready');
+  assert.equal(item.matchedCaseId, profile.caseId);
+  assert.equal(item.hearing?.eventDate, '2030-01-02');
+  const { results } = await commitIntakeAssignments([{ intakeId: item.intakeId, caseId: profile.caseId, targetFolderPath: item.targetFolderPath }]);
+  assert.equal(results[0].ok, true);
+  assert.equal(request.mock.callCount(), 0);
+});
+
+test('分类服务拒绝请求时，案内上传仍保留已解析的材料供人工归档', async (t) => {
+  const { profile } = createNewCase({ caseName: '仿真分类服务失败' });
+  const intakeId = 'intake_offline_classification';
+  const { folderPath } = stageHearing(intakeId);
+  const { results } = await commitIntakeAssignments([{ intakeId, caseId: profile.caseId, targetFolderPath: folderPath }]);
+  const doc = getDocument(results[0].docId!)!;
+  const old = { ...runtimeConfig };
+  t.after(() => Object.assign(runtimeConfig, old));
+  Object.assign(runtimeConfig, { allowCloudModels: false, chatBaseUrl: 'http://127.0.0.1:19191/v1', chatApiKey: 'test-key' });
+  t.mock.method(globalThis, 'fetch', async () => new Response('{"error":{"message":"simulated classification unavailable"}}', {
+    status: 400, headers: { 'Content-Type': 'application/json' }
+  }));
+
+  const proposal = await classifyAndArchiveDocument({ batchId: 'batch_mock', profile, doc, pages: getDocumentPages(doc.id) });
+  assert.equal(proposal.needsReview, true);
+  assert.equal(proposal.targetFolderPath, folderPath);
+  assert.equal(getDocument(doc.id)?.parseStatus, 'ready');
 });
