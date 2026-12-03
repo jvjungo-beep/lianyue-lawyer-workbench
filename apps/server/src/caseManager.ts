@@ -485,13 +485,17 @@ export function assertValidTargetFolder(caseId: string, targetFolderPath: string
   }
 }
 
-export function getUniqueFilePath(dirAbsPath: string, desiredFileName: string): { absPath: string; fileName: string } {
+export function getUniqueFilePath(
+  dirAbsPath: string,
+  desiredFileName: string,
+  reservedNames?: ReadonlySet<string>
+): { absPath: string; fileName: string } {
   const ext = path.extname(desiredFileName);
   const base = sanitizeSegment(path.basename(desiredFileName, ext), '材料');
   let candidate = `${base}${ext}`;
   let abs = path.join(dirAbsPath, candidate);
   let counter = 2;
-  while (fs.existsSync(abs)) {
+  while (reservedNames?.has(candidate) || fs.lstatSync(abs, { throwIfNoEntry: false })) {
     candidate = `${base}_${counter}${ext}`;
     abs = path.join(dirAbsPath, candidate);
     counter += 1;

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_COURT_FOLDER, INBOX_FOLDER_PATH, type CaseDocument, type CaseFileNode } from '@litigation/shared';
-import { getCaseRow, getDocument, listDocuments, upsertDocument } from './db.js';
+import { getCaseRow, getDocument, listDocuments, listDocumentsWithSha, upsertDocument } from './db.js';
 import {
   assertValidTargetFolder,
   caseEvents,
@@ -115,6 +115,24 @@ export function readSafeCaseFile(rootPath: string, relPath: string): CaseFileSna
   } finally {
     fs.closeSync(fd);
   }
+}
+
+export function findDuplicateDocumentOnDisk(caseId: string, rootPath: string, sha256: string): CaseDocument | undefined {
+  for (const doc of listDocumentsWithSha(caseId, sha256)) {
+    try {
+      if (readSafeCaseFile(rootPath, doc.relPath).sourceSha === sha256) return doc;
+    } catch {
+      // A stale or unavailable original cannot stand in for the incoming file.
+    }
+  }
+  return undefined;
+}
+
+export function getUniqueCaseFilePath(caseId: string, rootPath: string, folderPath: string, fileName: string) {
+  const reservedNames = new Set(listDocuments(caseId)
+    .filter((doc) => doc.folderPath === folderPath)
+    .map((doc) => doc.fileName));
+  return getUniqueFilePath(resolveSafeCasePath(rootPath, folderPath), fileName, reservedNames);
 }
 
 function assertExpectedSha(rootPath: string, relPath: string, expectedSha: string): CaseFileSnapshot {

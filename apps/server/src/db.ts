@@ -637,11 +637,18 @@ export function getDocument(docId: string): CaseDocument | null {
   return row ? mapDocRow(row) : null;
 }
 
-export function findDuplicateDocument(caseId: string, sha256: string): CaseDocument | null {
+export function listDocumentsWithSha(caseId: string, sha256: string): CaseDocument[] {
   const db = getDb();
-  const row = db
-    .prepare('SELECT * FROM documents WHERE case_id = ? AND sha256 = ? LIMIT 1')
-    .get(caseId, sha256) as Record<string, unknown> | undefined;
+  const rows = db
+    .prepare('SELECT * FROM documents WHERE case_id = ? AND sha256 = ? ORDER BY updated_at DESC, id')
+    .all(caseId, sha256) as Array<Record<string, unknown>>;
+  return rows.map(mapDocRow);
+}
+
+export function getDocumentAtPath(caseId: string, relPath: string, sha256: string): CaseDocument | null {
+  const row = getDb().prepare(
+    'SELECT * FROM documents WHERE case_id = ? AND rel_path = ? ORDER BY (sha256 = ?) DESC, updated_at DESC, id LIMIT 1'
+  ).get(caseId, relPath, sha256) as Record<string, unknown> | undefined;
   return row ? mapDocRow(row) : null;
 }
 
@@ -711,24 +718,40 @@ export function deleteDocumentRow(docId: string): void {
   db.prepare('DELETE FROM documents WHERE id = ?').run(docId);
 }
 
-export function saveDocumentPages(caseId: string, docId: string, pages: DocumentPage[]): void {
+export function withDocumentTransaction<T>(write: () => T): T {
   const db = getDb();
-  db.prepare('DELETE FROM document_pages WHERE doc_id = ?').run(docId);
-  const stmt = db.prepare(
-    'INSERT INTO document_pages (doc_id, case_id, page_number, text, ocr_corrected, locator_type, start_line, end_line) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-  );
-  for (const p of pages) {
-    stmt.run(
-      docId,
-      caseId,
-      p.pageNumber,
-      p.text,
-      p.ocrCorrected ? 1 : 0,
-      p.locatorType || 'physical_page',
-      p.startLine ?? null,
-      p.endLine ?? null
-    );
+  const savepoint = `document_${crypto.randomUUID().replaceAll('-', '')}`;
+  db.exec(`SAVEPOINT ${savepoint}`);
+  try {
+    const result = write();
+    db.exec(`RELEASE ${savepoint}`);
+    return result;
+  } catch (error) {
+    db.exec(`ROLLBACK TO ${savepoint}; RELEASE ${savepoint}`);
+    throw error;
   }
+}
+
+export function saveDocumentPages(caseId: string, docId: string, pages: DocumentPage[]): void {
+  withDocumentTransaction(() => {
+    const db = getDb();
+    db.prepare('DELETE FROM document_pages WHERE doc_id = ?').run(docId);
+    const stmt = db.prepare(
+      'INSERT INTO document_pages (doc_id, case_id, page_number, text, ocr_corrected, locator_type, start_line, end_line) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    for (const p of pages) {
+      stmt.run(
+        docId,
+        caseId,
+        p.pageNumber,
+        p.text,
+        p.ocrCorrected ? 1 : 0,
+        p.locatorType || 'physical_page',
+        p.startLine ?? null,
+        p.endLine ?? null
+      );
+    }
+  });
 }
 
 export function getDocumentPages(docId: string): DocumentPage[] {

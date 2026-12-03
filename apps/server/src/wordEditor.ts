@@ -4,7 +4,7 @@ import path from 'node:path';
 import mammoth from 'mammoth';
 import { Document, Packer, Paragraph, TextRun } from 'docx';
 import type { CaseDocument, DocumentPage } from '@litigation/shared';
-import { findDuplicateDocument, getCaseRow, getDocument, getDocumentPages, saveDocumentPages, upsertDocument } from './db.js';
+import { getCaseRow, getDocument, getDocumentAtPath, getDocumentPages, saveDocumentPages, upsertDocument, withDocumentTransaction } from './db.js';
 import { caseEvents, resolveSafeCasePath } from './caseManager.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import {
@@ -33,17 +33,18 @@ export async function registerCaseFile(caseId: string, relPath: string, options:
   const absPath = source.absPath;
   const stat = source.stat;
   const sha256 = source.sourceSha;
-  const duplicate = findDuplicateDocument(caseId, sha256);
-  if (duplicate) return { document: duplicate, pages: getDocumentPages(duplicate.id) };
+  const registered = getDocumentAtPath(caseId, relPath, sha256);
+  if (registered?.sha256 === sha256) return { document: registered, pages: getDocumentPages(registered.id) };
 
   const ext = path.extname(relPath).toLowerCase();
   const now = new Date().toISOString();
   const doc: CaseDocument = {
-    id: `doc_${crypto.randomUUID().slice(0, 8)}`,
+    ...registered,
+    id: registered?.id ?? `doc_${crypto.randomUUID().slice(0, 8)}`,
     caseId,
     folderPath: path.posix.dirname(relPath.replace(/\\/g, '/')),
     fileName: path.basename(relPath),
-    originalFileName: path.basename(relPath),
+    originalFileName: registered?.originalFileName ?? path.basename(relPath),
     relPath: relPath.replace(/\\/g, '/'),
     ext,
     mimeType: mimeForExtension(ext),
@@ -51,9 +52,10 @@ export async function registerCaseFile(caseId: string, relPath: string, options:
     sha256,
     pageCount: 1,
     parseStatus: 'parsing',
-    isArchived: !relPath.startsWith('06_'),
-    needsReview: relPath.startsWith('06_'),
-    createdAt: now,
+    parseError: undefined,
+    isArchived: registered?.isArchived ?? !relPath.startsWith('06_'),
+    needsReview: registered?.needsReview ?? relPath.startsWith('06_'),
+    createdAt: registered?.createdAt ?? now,
     updatedAt: now
   };
   upsertDocument(doc);
@@ -80,8 +82,10 @@ export async function registerCaseFile(caseId: string, relPath: string, options:
       visualNotes: parsed.visualNotes,
       updatedAt: new Date().toISOString()
     };
-    upsertDocument(updated);
-    saveDocumentPages(caseId, doc.id, parsed.pages);
+    withDocumentTransaction(() => {
+      upsertDocument(updated);
+      saveDocumentPages(caseId, doc.id, parsed.pages);
+    });
     caseEvents.emit('case_update', { caseId, type: 'doc_created', docId: doc.id });
     return { document: updated, pages: parsed.pages };
   } catch (error) {

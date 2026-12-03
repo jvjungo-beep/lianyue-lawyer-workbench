@@ -26,20 +26,19 @@ import {
   caseEvents,
   computeSha256,
   createNewCase,
-  getUniqueFilePath,
   resolveSafeCasePath,
   sanitizeSegment
 } from './caseManager.js';
 import {
-  findDuplicateDocument,
   getCaseRow,
   insertChatMessage,
   listCases,
   saveDocumentPages,
-  upsertDocument
+  upsertDocument,
+  withDocumentTransaction
 } from './db.js';
 import { parseDocumentFile } from './docParser.js';
-import { listCaseDirectories } from './caseFiles.js';
+import { findDuplicateDocumentOnDisk, getUniqueCaseFilePath, listCaseDirectories } from './caseFiles.js';
 import { extractPreservationExpiries } from './preservationCandidate.js';
 import { createStandaloneTodo, completeStandaloneTodoByOperationId, completeStandaloneTodosBySourceIntakeId } from './standaloneTodoService.js';
 import { downloadZxfwDocuments, extractDeliveryLink, type SmsDownloadedFile } from './smsDelivery.js';
@@ -569,7 +568,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         continue;
       }
 
-      const actualSha = computeSha256(fs.readFileSync(rawSrc));
+      const raw = fs.readFileSync(rawSrc);
+      const actualSha = computeSha256(raw);
       if (actualSha !== bundle.sha256) {
         results.push({ intakeId: a.intakeId, ok: false, error: '暂存原件指纹已变化，本次建议单失效，请重新解析' });
         continue;
@@ -670,7 +670,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         return errors.length > 0 ? errors.join('；') : undefined;
       };
       // Dedup check inside target case
-      const dup = findDuplicateDocument(targetCaseId, bundle.sha256);
+      const dup = findDuplicateDocumentOnDisk(targetCaseId, targetRootPath, bundle.sha256);
       if (dup) {
         const hearingError = await recordHearing(dup.id);
         // Re-dropping an already-archived notice is the supported way to add
@@ -699,8 +699,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       if (bundle.item.ext && !desiredName.toLowerCase().endsWith(bundle.item.ext.toLowerCase())) {
         desiredName = `${desiredName}${bundle.item.ext}`;
       }
-      const { absPath: finalAbs, fileName: finalName } = getUniqueFilePath(targetDirAbs, desiredName);
-      fs.copyFileSync(rawSrc, finalAbs);
+      const { absPath: finalAbs, fileName: finalName } = getUniqueCaseFilePath(targetCaseId, targetRootPath, folderPath, desiredName);
 
       const now = new Date().toISOString();
       const docId = `doc_${crypto.randomUUID().slice(0, 8)}`;
@@ -729,9 +728,6 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         createdAt: now,
         updatedAt: now
       };
-      upsertDocument(doc);
-      saveDocumentPages(targetCaseId, docId, bundle.pages);
-
       // Leave an audit note inside the target case's chat history
       const logMsg: ChatMessageRecord = {
         id: `msg_${crypto.randomUUID().slice(0, 8)}`,
@@ -742,7 +738,23 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         metadata: { type: 'normal' },
         createdAt: now
       };
-      insertChatMessage(logMsg);
+      const outputFd = fs.openSync(finalAbs, 'wx', 0o600);
+      try {
+        try {
+          fs.writeFileSync(outputFd, raw);
+          fs.fsyncSync(outputFd);
+        } finally {
+          fs.closeSync(outputFd);
+        }
+        withDocumentTransaction(() => {
+          upsertDocument(doc);
+          saveDocumentPages(doc.caseId, docId, bundle.pages);
+          insertChatMessage(logMsg);
+        });
+      } catch (error) {
+        fs.rmSync(finalAbs, { force: true });
+        throw error;
+      }
       caseEvents.emit('case_update', { caseId: targetCaseId, type: 'doc_created', docId });
 
       const hearingError = await recordHearing(docId);

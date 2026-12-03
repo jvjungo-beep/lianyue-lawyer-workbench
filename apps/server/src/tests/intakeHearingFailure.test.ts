@@ -9,7 +9,7 @@ process.env.CASE_STORAGE_ROOT = storage;
 const { createNewCase, closeAllCaseWatchers, computeSha256 } = await import('../caseManager.js');
 const { commitIntakeAssignments, commitIntakeTodoOnly } = await import('../intakeEngine.js');
 const { listStandaloneTodos } = await import('../standaloneTodoService.js');
-const { getDocument, listCases } = await import('../db.js');
+const { getDb, getDocument, getDocumentPages, listCases, listDocuments, saveDocumentPages } = await import('../db.js');
 
 after(async () => {
   await closeAllCaseWatchers();
@@ -115,4 +115,68 @@ test('用户只归档材料时，已有未立项庭期仍保留', async () => {
   const { results } = await commitIntakeAssignments([{ intakeId, caseId: profile.caseId, targetFolderPath: folderPath }]);
   assert.equal(results[0].ok, true);
   assert.ok(listStandaloneTodos().some((item) => item.id === reminder.id));
+});
+
+test('归档页索引写入失败时回滚文件和登记，保留暂存原件供重试', async () => {
+  const { rootPath, profile } = createNewCase({ caseName: '仿真索引写入失败' });
+  const intakeId = 'intake_failed_index_write';
+  const { itemDir, folderPath } = stageHearing(intakeId);
+  const assignment = { intakeId, caseId: profile.caseId, targetFolderPath: folderPath };
+  const db = getDb();
+  db.exec("CREATE TEMP TRIGGER reject_test_page BEFORE INSERT ON document_pages BEGIN SELECT RAISE(ABORT, 'simulated index failure'); END");
+  try {
+    const { results } = await commitIntakeAssignments([assignment]);
+    assert.equal(results[0].ok, false);
+    assert.match(results[0].error || '', /simulated index failure/);
+    assert.deepEqual(listDocuments(profile.caseId), []);
+    assert.equal(fs.existsSync(path.join(rootPath, folderPath, '虚拟传票.txt')), false);
+    assert.ok(fs.existsSync(path.join(itemDir, '虚拟传票.txt')));
+  } finally {
+    db.exec('DROP TRIGGER reject_test_page');
+  }
+  const { results } = await commitIntakeAssignments([assignment]);
+  assert.equal(results[0].ok, true);
+  assert.equal(results[0].duplicate, undefined);
+  assert.equal(getDocumentPages(results[0].docId!).length, 1);
+});
+
+test('磁盘原件缺失或内容已变化时不能把新入卷的同哈希材料丢弃', async () => {
+  for (const change of ['missing', 'changed']) {
+    const { rootPath, profile } = createNewCase({ caseName: `仿真旧文书状态 ${change}` });
+    const oldId = `intake_dedup_${change}_old`;
+    const { folderPath } = stageHearing(oldId);
+    const old = (await commitIntakeAssignments([{ intakeId: oldId, caseId: profile.caseId, targetFolderPath: folderPath }])).results[0];
+    assert.ok(old.ok);
+    const oldFile = path.join(rootPath, folderPath, old.fileName!);
+    if (change === 'missing') fs.unlinkSync(oldFile);
+    else fs.writeFileSync(oldFile, '后续替换成不同的虚构材料');
+    const newId = `intake_dedup_${change}_new`;
+    stageHearing(newId);
+    const next = (await commitIntakeAssignments([{ intakeId: newId, caseId: profile.caseId, targetFolderPath: folderPath }])).results[0];
+    assert.ok(next.ok);
+    assert.equal(next.duplicate, undefined);
+    assert.match(fs.readFileSync(path.join(rootPath, folderPath, next.fileName!), 'utf-8'), /虚构传票内容/);
+    if (change === 'changed') assert.equal(fs.readFileSync(oldFile, 'utf-8'), '后续替换成不同的虚构材料');
+  }
+});
+
+test('替换文书页时第二页插入失败，原有页索引仍完整', async () => {
+  const { profile } = createNewCase({ caseName: '仿真替换页索引失败' });
+  const intakeId = 'intake_failed_page_replace';
+  const { folderPath } = stageHearing(intakeId);
+  const { results } = await commitIntakeAssignments([{ intakeId, caseId: profile.caseId, targetFolderPath: folderPath }]);
+  const docId = results[0].docId!;
+  const original = getDocumentPages(docId);
+  assert.equal(original.length, 1);
+  const db = getDb();
+  db.exec("CREATE TEMP TRIGGER reject_second_page BEFORE INSERT ON document_pages WHEN NEW.page_number = 2 BEGIN SELECT RAISE(ABORT, 'simulated second page failure'); END");
+  try {
+    assert.throws(() => saveDocumentPages(profile.caseId, docId, [
+      { pageNumber: 1, text: '替换首页' },
+      { pageNumber: 2, text: '替换第二页' }
+    ]), /simulated second page failure/);
+    assert.deepEqual(getDocumentPages(docId), original);
+  } finally {
+    db.exec('DROP TRIGGER reject_second_page');
+  }
 });

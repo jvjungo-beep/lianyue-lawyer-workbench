@@ -41,7 +41,6 @@ import {
 import {
   clearChatMessages,
   deleteCaseRow,
-  findDuplicateDocument,
   getArchiveBatchHistory,
   getCaseRow,
   getDb,
@@ -56,7 +55,8 @@ import {
   setSkillOverride,
   updateChatMessageMetadata,
   updateSinglePageText,
-  upsertDocument
+  upsertDocument,
+  withDocumentTransaction
 } from './db.js';
 import {
   caseEvents,
@@ -67,7 +67,6 @@ import {
   createDemoConstructionCase,
   createNewCase,
   deleteDocument,
-  getUniqueFilePath,
   openFileInLocalApp,
   reconcileCaseFolders,
   registerExistingCaseFolder,
@@ -90,7 +89,7 @@ import {
   stopIncrementalCaseScanner
 } from './incrementalCaseScanner.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
-import { createCaseSubfolder, listCaseFileTree, moveCaseDocumentSafely, openCaseFileLocally } from './caseFiles.js';
+import { createCaseSubfolder, findDuplicateDocumentOnDisk, getUniqueCaseFilePath, listCaseFileTree, moveCaseDocumentSafely, openCaseFileLocally } from './caseFiles.js';
 import { getCaseOcrStatus, runCaseIncrementalOcr } from './caseOcrService.js';
 import { addCaseLog, assignDailyCaseLog, CaseLogError, listCaseLogs, listPendingDailyCaseLogs, recordDailyCaseLog } from './caseLogService.js';
 import { exportCaseWorkLogs } from './caseLogExporter.js';
@@ -885,7 +884,7 @@ export async function createApp() {
 
     for (const file of uploadedFiles) {
       const sha256 = computeSha256(file.buffer);
-      const dup = findDuplicateDocument(caseId, sha256);
+      const dup = findDuplicateDocumentOnDisk(caseId, caseRow.rootPath, sha256);
       if (dup) {
         proposals.push({
           docId: dup.id,
@@ -908,8 +907,8 @@ export async function createApp() {
       }
 
       const ext = path.extname(file.filename).toLowerCase();
-      const { absPath, fileName: savedName } = getUniqueFilePath(inboxDirAbs, file.filename);
-      fs.writeFileSync(absPath, file.buffer);
+      const { absPath, fileName: savedName } = getUniqueCaseFilePath(caseId, caseRow.rootPath, INBOX_FOLDER_PATH, file.filename);
+      fs.writeFileSync(absPath, file.buffer, { flag: 'wx' });
 
       const now = new Date().toISOString();
       const docId = `doc_${crypto.randomUUID().slice(0, 8)}`;
@@ -963,8 +962,10 @@ export async function createApp() {
           visualNotes: parsed.visualNotes,
           updatedAt: new Date().toISOString()
         };
-        upsertDocument(parsedDoc);
-        saveDocumentPages(caseId, docId, parsed.pages);
+        withDocumentTransaction(() => {
+          upsertDocument(parsedDoc);
+          saveDocumentPages(caseId, docId, parsed.pages);
+        });
 
         const proposal = await classifyAndArchiveDocument({
           batchId,
@@ -1229,8 +1230,10 @@ export async function createApp() {
       visualNotes: parsed.visualNotes,
       updatedAt: new Date().toISOString()
     };
-    upsertDocument(updated);
-    saveDocumentPages(doc.caseId, doc.id, parsed.pages);
+    withDocumentTransaction(() => {
+      upsertDocument(updated);
+      saveDocumentPages(doc.caseId, doc.id, parsed.pages);
+    });
     return { document: updated, pages: parsed.pages };
   });
 

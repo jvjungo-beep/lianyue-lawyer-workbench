@@ -62,3 +62,26 @@ test('MD／TXT 编辑保留原文、自动备份并刷新真实行号', async ()
   assert.equal(pages.every((page) => page.locatorType === 'line_range'), true);
   assert.equal(result.document.sha256 === doc.sha256, false);
 });
+
+test('两份内容相同的材料分别预览和保存，只修改实际打开的文件', async () => {
+  const { rootPath, profile } = createNewCase({ caseName: '同内容不同路径编辑测试案' });
+  const firstPath = '07_客户补充材料/原件.txt';
+  const secondPath = '07_客户补充材料/副本.txt';
+  fs.mkdirSync(path.join(rootPath, path.dirname(firstPath)), { recursive: true });
+  for (const relPath of [firstPath, secondPath]) fs.writeFileSync(path.join(rootPath, relPath), '相同原文');
+
+  const first = await registerCaseFile(profile.caseId, firstPath, { previewOnly: true });
+  const second = await registerCaseFile(profile.caseId, secondPath, { previewOnly: true });
+  assert.notEqual(second.document.id, first.document.id);
+  assert.equal(second.document.relPath, secondPath);
+
+  const before = await readTextContent(second.document.id);
+  await saveTextContent(second.document.id, '只修改副本', before.sourceSha);
+  assert.equal(fs.readFileSync(path.join(rootPath, firstPath), 'utf-8'), '相同原文');
+  assert.equal(fs.readFileSync(path.join(rootPath, secondPath), 'utf-8'), '只修改副本');
+
+  fs.writeFileSync(path.join(rootPath, secondPath), '在本地修改副本');
+  const refreshed = await registerCaseFile(profile.caseId, secondPath, { previewOnly: true });
+  assert.equal(refreshed.document.id, second.document.id);
+  assert.match(refreshed.pages[0].text, /在本地修改副本/);
+});
