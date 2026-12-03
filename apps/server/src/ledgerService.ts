@@ -8,10 +8,14 @@ import { flushLedgerRefresh, getDashboardData, listDeadlines } from './workflowS
 
 const REQUIRED_FILES = ['case-index.json', 'deadlines.json', '_工作台摘要.md'];
 
-function atomicWrite(filePath: string, content: string): void {
-  const temporary = `${filePath}.tmp`;
-  fs.writeFileSync(temporary, content, 'utf-8');
-  fs.renameSync(temporary, filePath);
+function atomicWrite(filePath: string, content: string | Buffer): void {
+  const temporary = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporary, content, { mode: 0o600, flag: 'wx' });
+    fs.renameSync(temporary, filePath);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
 }
 
 export function isLedgerInitialized(rootPath = runtimeConfig.caseStorageRoot): boolean {
@@ -77,7 +81,10 @@ function buildSummary(): string {
 
 export function syncLedgerFiles(): void {
   if (!isLedgerInitialized()) return;
-  const root = runtimeConfig.caseStorageRoot;
+  writeLedgerFiles(runtimeConfig.caseStorageRoot);
+}
+
+function writeLedgerFiles(root: string, write = atomicWrite): void {
   const cases = listCases();
   const deadlines = listDeadlines();
   const caseIndex = {
@@ -98,14 +105,14 @@ export function syncLedgerFiles(): void {
       updatedAt: item.updatedAt
     }))
   };
-  atomicWrite(path.join(root, 'case-index.json'), `${JSON.stringify(caseIndex, null, 2)}\n`);
+  write(path.join(root, 'case-index.json'), `${JSON.stringify(caseIndex, null, 2)}\n`);
   const deadlinesPath = path.join(root, 'deadlines.json');
   let revision = 1;
   if (fs.existsSync(deadlinesPath)) {
     try { revision = Number(JSON.parse(fs.readFileSync(deadlinesPath, 'utf-8')).revision || 0) + 1; } catch { revision = 1; }
   }
-  atomicWrite(deadlinesPath, `${JSON.stringify({ schemaVersion: 2, revision, updated: new Date().toISOString(), records: deadlines }, null, 2)}\n`);
-  atomicWrite(path.join(root, '_工作台摘要.md'), buildSummary());
+  write(deadlinesPath, `${JSON.stringify({ schemaVersion: 2, revision, updated: new Date().toISOString(), records: deadlines }, null, 2)}\n`);
+  write(path.join(root, '_工作台摘要.md'), buildSummary());
 }
 
 function validateMigrationRoot(target: string): string {
@@ -135,46 +142,59 @@ async function initializeLedgerSerialized(requestedRoot?: string): Promise<{ roo
   await flushLedgerRefresh();
   const current = path.resolve(runtimeConfig.caseStorageRoot);
   const target = validateMigrationRoot(requestedRoot || current);
-  let migrated = false;
   let backupPath: string | undefined;
-  if (target !== current) {
+  if (target === current) {
+    writeLedgerFiles(current);
+  } else {
     const releaseTargetLock = prepareStorageRootMigrationLock(target);
-    let migrationFailed = true;
+    const destinationDb = path.join(target, '.litigation-harness.db');
+    const changedDerivedFiles = new Map<string, Buffer | null>();
+    let copiedDatabase = false;
+    let migrated = false;
     try {
+      // Allow pending watcher callbacks and writes to finish before the snapshot.
+      await closeAllCaseWatchers();
+      await flushLedgerRefresh();
       const logDir = path.join(current, '_同步记录');
       fs.mkdirSync(logDir, { recursive: true });
       backupPath = path.join(logDir, `migration-${Date.now()}-${randomUUID()}-backup.db`);
+      // Keep snapshot, destination preparation and cutover synchronous: no
+      // application write can interleave after VACUUM while the old DB is active.
       getDb().prepare('VACUUM INTO ?').run(backupPath);
-      await closeAllCaseWatchers();
+      fs.copyFileSync(backupPath, destinationDb, fs.constants.COPYFILE_EXCL);
+      copiedDatabase = true;
+      writeLedgerFiles(target, (filePath, content) => {
+        const existing = fs.lstatSync(filePath, { throwIfNoEntry: false });
+        if (existing && !existing.isFile()) throw new Error(`目标台账文件不是普通文件：${filePath}`);
+        const previous = existing ? fs.readFileSync(filePath) : null;
+        atomicWrite(filePath, content);
+        changedDerivedFiles.set(filePath, previous);
+      });
       closeDb();
-      let copiedByThisMigration = false;
-      try {
-        // A database appearing after validateMigrationRoot is a hard failure,
-        // never an overwrite opportunity.
-        fs.copyFileSync(backupPath, path.join(target, '.litigation-harness.db'), fs.constants.COPYFILE_EXCL);
-        copiedByThisMigration = true;
-        updateRuntimeSettings({ caseStorageRoot: target });
-        getDb();
-        migrated = true;
-      } catch (error) {
+      updateRuntimeSettings({ caseStorageRoot: target });
+      getDb();
+      migrated = true;
+    } catch (error) {
+      if (runtimeConfig.caseStorageRoot === target) {
+        closeDb();
         updateRuntimeSettings({ caseStorageRoot: current });
-        getDb();
-        if (copiedByThisMigration) fs.rmSync(path.join(target, '.litigation-harness.db'), { force: true });
-        throw error;
       }
-      migrationFailed = false;
+      getDb();
+      for (const [filePath, previous] of changedDerivedFiles) {
+        if (previous) atomicWrite(filePath, previous);
+        else fs.rmSync(filePath, { force: true });
+      }
+      if (copiedDatabase) fs.rmSync(destinationDb, { force: true });
+      throw error;
     } finally {
-      if (migrationFailed) releaseTargetLock();
+      if (!migrated) releaseTargetLock();
     }
   }
-  if (!fs.existsSync(path.join(target, 'case-index.json'))) {
-    atomicWrite(path.join(target, 'case-index.json'), `${JSON.stringify({ schemaVersion: 1, generatedAt: new Date().toISOString(), cases: [] }, null, 2)}\n`);
+  const migrated = target !== current;
+  try {
+    appendSyncLog(migrated ? 'ledger_migrated' : 'ledger_initialized', { targetRoot: target, backupPath });
+  } catch (error) {
+    console.warn(`[ledger] 台账已生效，操作日志写入失败：${error instanceof Error ? error.message : String(error)}`);
   }
-  if (!fs.existsSync(path.join(target, 'deadlines.json'))) {
-    atomicWrite(path.join(target, 'deadlines.json'), `${JSON.stringify({ schemaVersion: 2, revision: 1, updated: new Date().toISOString(), records: [] }, null, 2)}\n`);
-  }
-  if (!fs.existsSync(path.join(target, '_工作台摘要.md'))) atomicWrite(path.join(target, '_工作台摘要.md'), '# 律师工作台摘要\n');
-  syncLedgerFiles();
-  appendSyncLog(migrated ? 'ledger_migrated' : 'ledger_initialized', { targetRoot: target, backupPath });
   return { rootPath: target, migrated, backupPath, caseCount: listCases().length, deadlineCount: listDeadlines().length };
 }

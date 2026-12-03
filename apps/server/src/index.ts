@@ -276,8 +276,12 @@ export async function createApp() {
 
   app.get('/api/settings', async () => getPublicSettings());
 
-  app.patch('/api/settings', async (req) => {
+  app.patch('/api/settings', async (req, reply) => {
     const body = (req.body || {}) as Record<string, unknown>;
+    if (typeof body.caseStorageRoot === 'string' && body.caseStorageRoot.trim() &&
+        path.resolve(expandHome(body.caseStorageRoot.trim())) !== path.resolve(runtimeConfig.caseStorageRoot)) {
+      return reply.code(400).send({ error: '请通过台账初始化或迁移入口更改案卷存储根' });
+    }
     return updateRuntimeSettings(body as Parameters<typeof updateRuntimeSettings>[0]);
   });
 

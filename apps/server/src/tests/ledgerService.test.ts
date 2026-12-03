@@ -13,7 +13,7 @@ const targetRoot = path.join(testRoot, 'target');
 process.env.CASE_STORAGE_ROOT = sourceRoot;
 
 const { runtimeConfig, WORKSPACE_ROOT } = await import('../config.js');
-const { closeAllCaseWatchers } = await import('../caseManager.js');
+const { closeAllCaseWatchers, watchCaseDirectory, __setCaseWatcherFactoryForTests } = await import('../caseManager.js');
 const { closeDb, getDb, listCases, saveCaseRow } = await import('../db.js');
 const { createDeadline, listDeadlines } = await import('../workflowService.js');
 const { getLedgerStatus, initializeLedger, isLedgerInitialized, syncLedgerFiles } = await import('../ledgerService.js');
@@ -173,4 +173,51 @@ test('并发初始化/迁移按调用顺序互斥执行，不同时关闭或重�
     assert.ok(database.prepare('SELECT 1 AS ok').get());
     database.close();
   }
+});
+
+test('迁移备份包含关闭目录监听期间最后写入的待办', async () => {
+  const caseRow = listCases()[0];
+  const target = path.join(testRoot, 'migration-final-write');
+  __setCaseWatcherFactoryForTests(() => ({
+    close: async () => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      createDeadline({ caseId: caseRow.id, title: '切换前最后一笔', eventType: '其他',
+        eventDate: '2027-04-05', operationId: 'fixture-last-write-before-switch' });
+    }
+  }));
+  try {
+    watchCaseDirectory(caseRow.id, caseRow.rootPath);
+    const result = await initializeLedger(target);
+    assert.equal(result.migrated, true);
+    assert.ok(listDeadlines(caseRow.id).some(item => item.operationId === 'fixture-last-write-before-switch'));
+    assert.ok(readJson(path.join(target, 'deadlines.json')).records
+      .some((item: { operationId: string }) => item.operationId === 'fixture-last-write-before-switch'));
+    const backup = new DatabaseSync(result.backupPath!, { readOnly: true });
+    try {
+      assert.equal(backup.prepare('PRAGMA quick_check').get()?.quick_check, 'ok');
+      assert.ok(backup.prepare('SELECT 1 FROM deadlines WHERE operation_id=?').get('fixture-last-write-before-switch'));
+    } finally { backup.close(); }
+  } finally { __setCaseWatcherFactoryForTests(); }
+});
+
+test('目标台账生成失败时继续使用原库，目标库可重新迁移', async (t) => {
+  const target = path.join(testRoot, 'migration-fail-then-retry');
+  const previous = runtimeConfig.caseStorageRoot;
+  const index = path.join(target, 'case-index.json');
+  fs.mkdirSync(target, { recursive: true });
+  fs.writeFileSync(index, '{"legacy":true}\n');
+  const rename = fs.renameSync;
+  const stub = t.mock.method(fs, 'renameSync', (source: PathLike, destination: PathLike) => {
+    if (destination === path.join(target, 'deadlines.json')) throw new Error('仿真台账写盘失败');
+    return rename(source, destination);
+  });
+  try {
+    await assert.rejects(() => initializeLedger(target), /仿真台账写盘失败/);
+    assert.equal(runtimeConfig.caseStorageRoot, previous);
+    assert.equal(readJson(path.join(previous, '.litigation-harness-settings.json')).caseStorageRoot, previous);
+    assert.equal(readJson(index).legacy, true);
+    assert.equal(fs.existsSync(path.join(target, '.litigation-harness.db')), false);
+    assert.ok(listCases().length > 0);
+  } finally { stub.mock.restore(); }
+  assert.equal((await initializeLedger(target)).migrated, true);
 });
