@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.112`** · 累计迭代：**112 个版本**（`v0.1` → `v0.112`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.113`** · 累计迭代：**113 个版本**（`v0.1` → `v0.113`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.113` | 2026-12-03 | 微信法院短信自动下载并整批只问一次归档方式：案号精确匹配询问是否归档并自动登记待办；未匹配可回复「暂未归档」进入可配置暂存目录；庭期/到期日改用 AI 原文引句校验，不用正则抓取；暂未归档目录在初始设置询问、设置页可改并自动从案件扫描排除。服务端 447/447、Web 80/80、MCP 3/3、四包构建通过 | [HANDOVER_v0.113.md](docs/handover/HANDOVER_v0.113.md) |
 | `v0.112` | 2026-12-03 | 手动勾选登记优先于历史排除标记：自动清除 `_并非案件项目.md`、把 `_案件元数据.json` excluded 改为 false、删除本机同路径排除记录后正常登记，并提示「已覆盖原排除标记」；AI 扫描仍自动跳过标记目录。服务端 436/436、Web 80/80、四包构建通过 | [HANDOVER_v0.112.md](docs/handover/HANDOVER_v0.112.md) |
 | `v0.111` | 2026-12-03 | 移出平台改为写入跨机可同步排除标记（`_案件元数据.json` excluded + `_并非案件项目.md`），另一台电脑扫描/手动登记均跳过；恢复自动清标记；已登记案件收到标记后从主清单隐藏。历史排除清单可一键补写，真实库 18 条成功、2 条目录缺失。服务端 435/435、Web 80/80、四包构建通过；3090 已自动重启 | [HANDOVER_v0.111.md](docs/handover/HANDOVER_v0.111.md) |
 | `v0.110` | 2026-12-03 | 收件箱浅粉色移至真正的短信输入框，外层恢复中性卡片；统一全项目共享文本框/下拉的常驻边框和聚焦态，覆盖 31 个漏边框实例，保留组合输入单边框；后续 UI 仅做桌面端，不考虑手机竖屏 | [HANDOVER_v0.110.md](docs/handover/HANDOVER_v0.110.md) |
