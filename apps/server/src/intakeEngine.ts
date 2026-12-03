@@ -878,11 +878,36 @@ export function listStagedIntakeItems(): IntakeStagedItem[] {
   const ids = fs.readdirSync(stagingRoot, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && entry.name.startsWith('intake_'))
     .map((entry) => entry.name);
-  return loadStagedBundles(ids).filter(({ intakeId, itemDir, bundle }) =>
-    bundle.item?.intakeId === intakeId && bundle.item.status === 'staged' &&
-    typeof bundle.rawFileName === 'string' && path.basename(bundle.rawFileName) === bundle.rawFileName &&
-    fs.lstatSync(path.join(itemDir, bundle.rawFileName), { throwIfNoEntry: false })?.isFile()
-  ).map(({ bundle }) => bundle.item);
+  return loadStagedBundles(ids).filter(stagedOriginalPath).map(({ bundle }) => bundle.item);
+}
+
+function stagedOriginalPath({ intakeId, itemDir, bundle }: LoadedStagedBundle): string | undefined {
+  if (bundle.item?.intakeId !== intakeId || bundle.item.status !== 'staged' ||
+      typeof bundle.rawFileName !== 'string' || path.basename(bundle.rawFileName) !== bundle.rawFileName) return;
+  const absolute = path.join(itemDir, bundle.rawFileName);
+  return fs.lstatSync(absolute, { throwIfNoEntry: false })?.isFile() ? absolute : undefined;
+}
+
+export function openStagedIntakeOriginal(intakeId: string): { stream: fs.ReadStream; fileName: string } | undefined {
+  const [entry] = loadStagedBundles([intakeId]);
+  const absolute = entry?.intakeId === intakeId ? stagedOriginalPath(entry) : undefined;
+  if (!absolute) return;
+  let fd: number;
+  try {
+    fd = fs.openSync(absolute, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  } catch (error) {
+    if (['ENOENT', 'ELOOP'].includes((error as NodeJS.ErrnoException).code || '')) return;
+    throw error;
+  }
+  try {
+    if (fs.fstatSync(fd).isFile()) {
+      return { stream: fs.createReadStream(absolute, { fd }), fileName: entry.bundle.item.originalFileName };
+    }
+  } catch (error) {
+    fs.closeSync(fd);
+    throw error;
+  }
+  fs.closeSync(fd);
 }
 
 export function applyIntakeGuidanceUpdates(

@@ -899,14 +899,18 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                           <div className="text-[11px] text-slate-500">识读说明：{it.visualNotes}</div>
                         )}
                       </div>
-                      <button
-                        onClick={() => handleRemoveStaged(it.intakeId)}
-                        title="移除此条"
-                        disabled={busy}
-                        className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {it.status === 'staged' && <a href={`/api/intake/${encodeURIComponent(it.intakeId)}/raw`}
+                          download={it.originalFileName} className="text-[11px] font-medium text-blue-700 underline underline-offset-2">下载原件</a>}
+                        <button
+                          onClick={() => handleRemoveStaged(it.intakeId)}
+                          title="移除此条"
+                          disabled={busy}
+                          className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     {it.status === 'staged' && <>

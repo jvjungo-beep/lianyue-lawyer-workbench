@@ -120,7 +120,7 @@ import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor
 import { readTextContent, saveTextContent } from './textEditor.js';
 import { saveSuperDocFile, serveSuperDocFile } from './superdocEditor.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
-import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntakeAssignments, commitIntakeTodoOnly, discardIntakeItem, listStagedIntakeItems, processSmsIntake, type IntakeCommitAssignment } from './intakeEngine.js';
+import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntakeAssignments, commitIntakeTodoOnly, discardIntakeItem, listStagedIntakeItems, openStagedIntakeOriginal, processSmsIntake, type IntakeCommitAssignment } from './intakeEngine.js';
 import { completeStandaloneTodo, createStandaloneTodo, listStandaloneTodos } from './standaloneTodoService.js';
 import { testMineruConnection } from './mineruClient.js';
 import { listPublicSkills } from './skillLoader.js';
@@ -1366,6 +1366,17 @@ export async function createApp() {
       }
     }
     return { items, todoAddedIds: [...todoAddedIds] };
+  });
+
+  app.get<{ Params: { intakeId: string } }>('/api/intake/:intakeId/raw', async (req, reply) => {
+    const original = openStagedIntakeOriginal(req.params.intakeId);
+    if (!original) return reply.code(404).send({ error: '原件已不在收件箱' });
+    const encoded = encodeURIComponent(original.fileName).replace(/['()*]/g, (char) =>
+      `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+    return reply.type('application/octet-stream')
+      .header('Cache-Control', 'no-store')
+      .header('Content-Disposition', `attachment; filename*=UTF-8''${encoded}`)
+      .send(original.stream);
   });
 
   app.post('/api/intake/analyze', async (req, reply) => {
