@@ -76,6 +76,7 @@ export const App: React.FC = () => {
   const [letterAuthority, setLetterAuthority] = useState<string | undefined>();
   const [intakeCaseId, setIntakeCaseId] = useState<string | null>(null);
   const [intakeWizardSession, setIntakeWizardSession] = useState(0);
+  const [intakeDocumentsOnly, setIntakeDocumentsOnly] = useState(false);
   const [settingsModalSignal, setSettingsModalSignal] = useState(0);
   const [localScanOpen, setLocalScanOpen] = useState(false);
   const [syncManagerOpen, setSyncManagerOpen] = useState(false);
@@ -190,7 +191,7 @@ export const App: React.FC = () => {
   const loadCaseDetail = useCallback(
     async (
       caseId: string,
-      options?: { deadlineId?: string; focusDocId?: string; focusInbox?: boolean; tab?: CaseWorkspaceTab }
+      options?: { deadlineId?: string; focusDocId?: string; focusRelPath?: string; focusInbox?: boolean; tab?: CaseWorkspaceTab }
     ) => {
       const token = activateCurrentCase(caseId);
       const reviewAction = reviewActionRef.current;
@@ -211,15 +212,11 @@ export const App: React.FC = () => {
         const inboxDoc = options?.focusInbox
           ? caseDocuments.find((doc) => doc.folderPath.startsWith('06_') || doc.needsReview)
           : undefined;
-        if (inboxDoc) {
-          setSelectedDocId(inboxDoc.id);
-        } else if (options?.focusDocId && caseDocuments.some((doc) => doc.id === options.focusDocId)) {
-          setSelectedDocId(options.focusDocId);
-        } else {
-          setSelectedDocId(caseDocuments[0]?.id || null);
-        }
+        const focusDoc = inboxDoc || caseDocuments.find((doc) =>
+          doc.id === options?.focusDocId || doc.relPath === options?.focusRelPath);
+        setSelectedDocId(focusDoc?.id || caseDocuments[0]?.id || null);
         setPreviewPage(1);
-        setShowPreview(Boolean(inboxDoc || (options?.focusDocId && caseDocuments.some((doc) => doc.id === options.focusDocId))));
+        setShowPreview(Boolean(focusDoc));
         if (detail.profile.businessCategory === 'criminal') {
           void api.getCriminalReviewStatus(caseId).then((result) => {
             if (!isCurrent() || reviewActionRef.current !== reviewAction) return;
@@ -239,6 +236,7 @@ export const App: React.FC = () => {
             setReviewOperation({ status: 'failed', error: error instanceof Error ? error.message : String(error) });
           });
         }
+        return Boolean(focusDoc);
       } catch (error) {
         if (isCurrent()) notify(`案件加载失败：${error instanceof Error ? error.message : String(error)}`);
       }
@@ -726,6 +724,14 @@ export const App: React.FC = () => {
     setIntakeOpen(true);
   };
 
+  const openCaseIntakeWizard = (caseId: string | null, documentsOnly = false, authority?: string) => {
+    setIntakeCaseId(caseId);
+    setIntakeDocumentsOnly(documentsOnly);
+    setLetterAuthority(authority);
+    setIntakeWizardSession((value) => value + 1);
+    setIntakeWizardOpen(true);
+  };
+
   const handleCaseCommand = async (text: string, options?: { referencedDocIds?: string[] }) => {
     if (!currentCaseId) return;
     try {
@@ -862,7 +868,7 @@ export const App: React.FC = () => {
           onOpenIntakeItem={(focusIntakeId) => openGlobalIntake({ mode: 'auto', focusIntakeId })}
           onOpenTeamTodos={() => setTeamTodoOpen(true)}
           onOpenSyncManager={() => setSyncManagerOpen(true)}
-          onOpenCreateCase={() => { setLetterAuthority(undefined); setIntakeCaseId(null); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
+          onOpenCreateCase={() => openCaseIntakeWizard(null)}
           onOpenLocalScan={() => { setLocalScanMode('manual'); setLocalScanOpen(true); }}
           onOpenManualRegister={() => setManualRegisterOpen(true)}
           onOpenSuspectAudit={() => setSuspectAuditOpen(true)}
@@ -1093,13 +1099,9 @@ export const App: React.FC = () => {
                     await refreshCasesList();
                     notify(`案件状态已更新为${workStatus === 'preparing' ? '准备立案' : workStatus === 'active' ? '在办' : workStatus === 'pending_archive' ? '结案待归档' : '已归档'}，目录位置保持不变`);
                   }}
-                  onOpenFiling={() => { setLetterAuthority(undefined); setIntakeCaseId(currentCaseId); setIntakeWizardSession((value) => value + 1); setIntakeWizardOpen(true); }}
-                  onGenerateLetter={(authority) => {
-                    setLetterAuthority(authority);
-                    setIntakeCaseId(currentCaseId);
-                    setIntakeWizardSession((value) => value + 1);
-                    setIntakeWizardOpen(true);
-                  }}
+                  onOpenFiling={() => openCaseIntakeWizard(currentCaseId)}
+                  onGenerateRetainer={() => openCaseIntakeWizard(currentCaseId, true)}
+                  onGenerateLetter={(authority) => openCaseIntakeWizard(currentCaseId, true, authority)}
                   onDismissCase={async () => {
                     const result = await api.dismissCase(currentCaseId);
                     notify(`已从平台移出「${result.caseName}」：清理 ${result.documentCount} 份材料索引，电脑上的文件夹与文件未做任何改动`);
@@ -1180,6 +1182,7 @@ export const App: React.FC = () => {
         open={intakeWizardOpen}
         caseId={intakeCaseId}
         letterAuthority={letterAuthority}
+        documentsOnly={intakeDocumentsOnly}
         defaultStorageRoot={settings?.caseStorageRoot}
         onClose={() => setIntakeWizardOpen(false)}
         onCaseCreated={async (id) => {
@@ -1188,15 +1191,9 @@ export const App: React.FC = () => {
         }}
         onPreviewGenerated={async (id, result) => {
           setIntakeWizardOpen(false);
-          await loadCaseDetail(id);
-          const docsRes = await api.listDocuments(id);
-          setDocuments(docsRes.documents);
           const first = result.files.find((file) => file.relPath);
-          const doc = first ? docsRes.documents.find((item) => item.relPath === first.relPath) : undefined;
-          if (doc) {
-            setSelectedDocId(doc.id);
-            setPreviewPage(1);
-            setShowPreview(true);
+          const previewed = await loadCaseDetail(id, { focusRelPath: first?.relPath, tab: 'info' });
+          if (previewed) {
             notify(`已在右侧打开首份委托手续；共生成 ${result.files.length} 份`);
           } else {
             notify(`委托手续已保存到 ${result.batchDirRelPath || '所选目录'}；案卷外文件请在保存位置打开`);

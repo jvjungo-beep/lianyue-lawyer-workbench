@@ -46,6 +46,7 @@ interface WizardProps {
   defaultStorageRoot?: string;
   caseId?: string | null;
   letterAuthority?: string;
+  documentsOnly?: boolean;
 }
 
 const BUSINESS_OPTIONS: Array<{ value: CaseBusinessCategory; label: string }> = [
@@ -110,8 +111,9 @@ type FilingProgress = KinglexFilingProgress & {
   revisionOf?: { run_id: string; project_id?: string; workflow_id?: string; workflow_status?: string } | null;
 };
 
-export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseCreated, onNotify, onPreviewGenerated, defaultStorageRoot, caseId, letterAuthority }) => {
+export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseCreated, onNotify, onPreviewGenerated, defaultStorageRoot, caseId, letterAuthority, documentsOnly = false }) => {
   const letterOnly = letterAuthority !== undefined;
+  const localOnly = letterOnly || documentsOnly;
   const [step, setStep] = useState(1);
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState<FormState>(initialForm);
@@ -207,7 +209,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
         if (!active) return;
         setCreated({ caseId, profile: detail.profile, rootPath: detail.rootPath });
         setForm((previous) => ({ ...previous, ...intakeProfileFields(detail.profile), court: letterAuthority ?? detail.profile.court, saveTargetDir: defaultRetainerTargetDir(detail.rootPath) }));
-        if (letterOnly) { setStep(2); return; }
+        if (localOnly) { setStep(2); return; }
         const latest = await api.kinglexLatestFiling(caseId);
         if (!active) return;
         setProgress(latest);
@@ -226,7 +228,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       finally { if (active) setRestoring(false); }
     })();
     return () => { active = false; };
-  }, [open, caseId, applyDraft, onNotify, letterAuthority, letterOnly]);
+  }, [open, caseId, applyDraft, onNotify, letterAuthority, localOnly]);
 
   useEffect(() => {
     if (!open || step < 2) return;
@@ -732,10 +734,10 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="flex h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3">
-          <div><h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Gavel className="h-4 w-4 text-[#a61e3c]" />{letterOnly ? '生成律师事务所函' : '立案向导'}</h3><p className="mt-0.5 text-[11px] text-slate-500">{created ? created.profile.caseName : '建立案件 → 委托手续 → 金助理立案'}</p></div>
+          <div><h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Gavel className="h-4 w-4 text-[#a61e3c]" />{letterOnly ? '生成律师事务所函' : documentsOnly ? '生成委托手续' : '立案向导'}</h3>{(created || !localOnly) && <p className="mt-0.5 text-[11px] text-slate-500">{created ? created.profile.caseName : '建立案件 → 委托手续 → 金助理立案'}</p>}</div>
           <button type="button" aria-label="关闭立案向导" onClick={onClose} className="cursor-pointer p-1 text-slate-400 hover:text-slate-700"><X className="h-4 w-4" /></button>
         </div>
-        {!letterOnly && <div className="flex shrink-0 gap-2 border-b border-slate-100 bg-slate-50/60 px-4 py-2">
+        {!localOnly && <div className="flex shrink-0 gap-2 border-b border-slate-100 bg-slate-50/60 px-4 py-2">
           {STEPS.map((label, index) => <span key={label} className={`rounded-full px-2.5 py-1 text-[11px] ${step === index + 1 ? 'bg-[#a61e3c] text-white' : 'bg-slate-100 text-slate-500'}`}>{step > index + 1 ? '✓ ' : ''}{label}</span>)}
         </div>}
         <div className="thin-scroll flex-1 space-y-4 overflow-y-auto p-5 text-xs">
@@ -778,7 +780,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
             {activeGenResult && <div className={`rounded-lg border p-3 ${activeGenResult.success ? 'border-emerald-200 bg-emerald-50' : 'border-red-200 bg-red-50'}`}>{activeGenResult.success ? <><div>已生成 {activeGenResult.files.length} 份文书</div><div className="mt-1 break-all">完整保存目录：{generatedDirectory(created.rootPath, activeGenResult)}</div><ul className="mt-2 space-y-1">{activeGenResult.files.map((file) => <li key={`${file.relPath}-${file.fileName}`} className="break-all">{file.downloadUrl
                 ? <a href={file.downloadUrl} download className="font-medium text-emerald-900 underline underline-offset-2">{file.fileName} · 下载 Word</a>
                 : file.fileName}<span className="block text-[10px] text-slate-600">{generatedFilePath(created.rootPath, activeGenResult, file)}</span></li>)}</ul></> : activeGenResult.errors.join('；')}{activeGenResult.pendingItems.length > 0 && <div className="mt-2 rounded border border-amber-200 bg-amber-50 p-2 text-amber-800">签署前需补充（pending）：{activeGenResult.pendingItems.join('；')}</div>}{activeGenResult.success && onPreviewGenerated && <button type="button" disabled={busy} onClick={() => void onPreviewGenerated(created.caseId, activeGenResult)} className={`${primaryCls} mt-3`}>完成并预览</button>}</div>}
-            {!letterOnly && <button type="button" disabled={busy} onClick={() => void goToFiling()} className={primaryCls}>{!generationCaseType ? '跳过委托手续，进入金助理立案 →' : activeGenResult?.success ? '进入金助理立案 →' : '暂不生成，进入金助理立案 →'}</button>}
+            {!localOnly && <button type="button" disabled={busy} onClick={() => void goToFiling()} className={primaryCls}>{!generationCaseType ? '跳过委托手续，进入金助理立案 →' : activeGenResult?.success ? '进入金助理立案 →' : '暂不生成，进入金助理立案 →'}</button>}
           </>}
 
           {!restoring && step === 3 && created && <>
@@ -832,7 +834,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
             {progress?.status === 'revision_available' && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-800">当前流程已{receiptStatusLabel(progress.workflowStatus || '')}，旧 run={progress.runId} 已保留。可修改费用或事实后点击“保存当前完整准备单”新建关联修订；新准备单必须重新批准，不能复用旧审批。</div>}
           </>}
         </div>
-        <div className="flex shrink-0 items-center justify-between border-t border-slate-100 px-4 py-3 text-[11px] text-slate-500"><span>{letterOnly ? '生成后可下载 Word 或在案内预览。' : '关闭后从案件资料继续办理；线上结果不明时先回查，不重复提交。'}</span><div className="space-x-2">{!letterOnly && step > 1 && <button type="button" onClick={() => setStep(step - 1)} className={buttonCls}>上一步</button>}<button type="button" onClick={onClose} className={buttonCls}>关闭</button></div></div>
+        <div className="flex shrink-0 items-center justify-between border-t border-slate-100 px-4 py-3 text-[11px] text-slate-500"><span>{localOnly ? '生成后可下载 Word 或在案内预览。' : '关闭后从案件资料继续办理；线上结果不明时先回查，不重复提交。'}</span><div className="space-x-2">{!localOnly && step > 1 && <button type="button" onClick={() => setStep(step - 1)} className={buttonCls}>上一步</button>}<button type="button" onClick={onClose} className={buttonCls}>关闭</button></div></div>
       </div>
       <FolderPickerDialog open={pickerMode !== null} mode="single" initialPath={pickerMode === 'caseDir' ? form.caseParentDir || defaultStorageRoot || '' : form.saveTargetDir || (created ? `${created.rootPath}/01_基础信息与代理手续/01_委托合同与授权委托书` : defaultStorageRoot || '')} title={pickerMode === 'saveDir' ? '选择委托手续保存文件夹' : '选择案件文件夹位置'} confirmLabel="选定为保存位置" onConfirm={(paths) => {
         if (pickerMode === 'caseDir') {
