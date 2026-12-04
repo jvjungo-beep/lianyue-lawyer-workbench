@@ -120,8 +120,10 @@ import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor
 import { readTextContent, saveTextContent } from './textEditor.js';
 import { saveSuperDocFile, serveSuperDocFile } from './superdocEditor.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
-import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntakeAssignments, commitIntakeTodoOnly, discardIntakeItem, listStagedIntakeItems, openStagedIntakeOriginal, processSmsIntake, type IntakeCommitAssignment } from './intakeEngine.js';
-import { completeStandaloneTodo, createStandaloneTodo, listStandaloneTodos } from './standaloneTodoService.js';
+import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntakeAssignments, commitIntakeTodoOnly, discardIntakeItem, getStagedIntakeItem, listStagedIntakeItems, openStagedIntakeOriginal, processSmsIntake, type IntakeCommitAssignment } from './intakeEngine.js';
+import { completeStandaloneTodo, createStandaloneTodo, getStandaloneTodo, listStandaloneTodos } from './standaloneTodoService.js';
+import { findWechatCourtSource } from './wechatChannel/courtSources.js';
+import { archiveStandaloneWechatTodo, recommendWechatCourtArchive } from './wechatChannel/courtArchive.js';
 import { testMineruConnection } from './mineruClient.js';
 import { listPublicSkills } from './skillLoader.js';
 import { closeAllDshHarnesses, closeCaseRuntime, runAgentTurn } from './dshBridge.js';
@@ -217,6 +219,22 @@ const MIME_BY_EXT: Record<string, string> = {
   '.md': 'text/markdown; charset=utf-8',
   '.json': 'application/json; charset=utf-8'
 };
+
+function intakePreviewMime(fileName: string): string | undefined {
+  const mime = MIME_BY_EXT[path.extname(fileName).toLowerCase()];
+  return mime === 'application/pdf' || mime?.startsWith('image/') ? mime : undefined;
+}
+
+function sendIntakeOriginal(reply: FastifyReply, original: { fileName: string; stream: fs.ReadStream }, download = false) {
+  const mime = download ? undefined : intakePreviewMime(original.fileName);
+  const encoded = encodeURIComponent(original.fileName).replace(/['()*]/g, char =>
+    `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  return reply.type(mime || 'application/octet-stream')
+    .header('X-Content-Type-Options', 'nosniff')
+    .header('Cache-Control', 'no-store')
+    .header('Content-Disposition', `${mime ? 'inline' : 'attachment'}; filename*=UTF-8''${encoded}`)
+    .send(original.stream);
+}
 
 export async function createApp() {
   ensureStorageRoot();
@@ -1371,12 +1389,12 @@ export async function createApp() {
   app.get<{ Params: { intakeId: string } }>('/api/intake/:intakeId/raw', async (req, reply) => {
     const original = openStagedIntakeOriginal(req.params.intakeId);
     if (!original) return reply.code(404).send({ error: '原件已不在收件箱' });
-    const encoded = encodeURIComponent(original.fileName).replace(/['()*]/g, (char) =>
-      `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-    return reply.type('application/octet-stream')
-      .header('Cache-Control', 'no-store')
-      .header('Content-Disposition', `attachment; filename*=UTF-8''${encoded}`)
-      .send(original.stream);
+    return sendIntakeOriginal(reply, original, true);
+  });
+  app.get<{ Params: { intakeId: string } }>('/api/intake/:intakeId/preview', async (req, reply) => {
+    const original = openStagedIntakeOriginal(req.params.intakeId);
+    if (!original) return reply.code(404).send({ error: '原件已不在收件箱' });
+    return sendIntakeOriginal(reply, original);
   });
 
   app.post('/api/intake/analyze', async (req, reply) => {
@@ -1453,6 +1471,54 @@ export async function createApp() {
     commitIntakeTodoOnly(req.params.intakeId));
 
   app.get('/api/standalone-todos', async () => ({ items: listStandaloneTodos('pending') }));
+
+  app.get<{ Params: { id: string }; Querystring: { caseId?: string } }>('/api/standalone-todos/:id/document', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const todo = getStandaloneTodo(req.params.id);
+    if (!todo?.sourceIntakeId) return reply.code(404).send({ error: '这条待办没有关联原件' });
+    const staged = getStagedIntakeItem(todo.sourceIntakeId);
+    if (staged) {
+      return { kind: 'intake', fileName: staged.originalFileName, previewable: Boolean(intakePreviewMime(staged.originalFileName)),
+        docType: staged.docType, caseNumber: staged.extractedCaseNumber, summary: staged.summary };
+    }
+    const item = findWechatCourtSource(todo);
+    if (!item) return reply.code(404).send({ error: '未找到此待办关联的原件。若原件保存在其他设备，请在该设备打开或将原件重新加入收件箱。' });
+    try {
+      const archive = req.query.caseId ? recommendWechatCourtArchive(item, req.query.caseId) : undefined;
+      return { kind: 'wechat', fileName: item.fileName, previewable: Boolean(intakePreviewMime(item.fileName)),
+        docType: item.docType, caseNumber: item.caseNumber, summary: item.summary,
+        matchedCaseId: item.archivedCaseId || item.matchedCaseId, archive };
+    } catch (error) {
+      return reply.code(400).send({ error: (error as Error).message });
+    }
+  });
+  app.get<{ Params: { id: string }; Querystring: { download?: string } }>('/api/standalone-todos/:id/original', async (req, reply) => {
+    const todo = getStandaloneTodo(req.params.id);
+    if (!todo?.sourceIntakeId) return reply.code(404).send({ error: '这条待办没有关联原件' });
+    const staged = openStagedIntakeOriginal(todo.sourceIntakeId);
+    if (staged) return sendIntakeOriginal(reply, staged, req.query.download === '1');
+    const item = findWechatCourtSource(todo);
+    if (!item) return reply.code(404).send({ error: '原件已不在本机暂存区' });
+    const fd = fs.openSync(item.filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    return sendIntakeOriginal(reply, { fileName: item.fileName, stream: fs.createReadStream(item.filePath, { fd }) }, req.query.download === '1');
+  });
+  app.post<{ Params: { id: string }; Body: { caseId?: string; folderPath?: string } }>('/api/standalone-todos/:id/archive', async (req, reply) => {
+    const todo = getStandaloneTodo(req.params.id);
+    const { caseId, folderPath } = req.body || {};
+    if (!todo) return reply.code(404).send({ error: '待办不存在' });
+    if (typeof caseId !== 'string' || typeof folderPath !== 'string' || !caseId || !folderPath) {
+      return reply.code(400).send({ error: '请选择案件并确认归档目录' });
+    }
+    try {
+      return await archiveStandaloneWechatTodo(todo, caseId, folderPath, async input => {
+        const match = bindings().find(binding => binding.case_id === input.caseId);
+        if (match) await addSharedNode(req, match, input);
+        else createDeadline(input);
+      });
+    } catch (error) {
+      return reply.code(409).send({ error: (error as Error).message });
+    }
+  });
 
   app.post('/api/standalone-todos', async (req) => {
     const body = (req.body || {}) as Parameters<typeof createStandaloneTodo>[0];

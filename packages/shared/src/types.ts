@@ -513,6 +513,17 @@ export interface StandaloneTodoInput {
   operationId?: string;
 }
 
+export interface StandaloneTodoDocument {
+  kind: 'intake' | 'wechat';
+  fileName: string;
+  previewable: boolean;
+  caseNumber?: string;
+  docType?: string;
+  summary?: string;
+  matchedCaseId?: string;
+  archive?: { caseId: string; folderPath: string; reason: string };
+}
+
 export interface DashboardData {
   sharedWarning?: string;
   hearingSchedule?: DeadlineRecord[];

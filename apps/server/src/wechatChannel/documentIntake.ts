@@ -7,6 +7,7 @@
  * MinerU 复用 parsePdfWithMineru()（自带串行队列 / 逐页分片 / 19MiB / 隐私守卫）。
  */
 import crypto from 'node:crypto';
+import { rememberWechatCourtSource, wechatIntakeSourceId } from './courtSources.js';
 import {
   DEFAULT_COURT_FOLDER,
   INBOX_FOLDER_PATH,
@@ -541,11 +542,7 @@ async function writeTodos(
     outcome.pendingNotes.push(`${caseReasonLabel(matched.reason)}，先登记未立项待办`);
   }
 
-  const opBase = `wechat-intake:${crypto
-    .createHash('sha256')
-    .update(`${params.fileName}|${params.sourceUrl || ''}`)
-    .digest('hex')
-    .slice(0, 12)}`;
+  const opBase = wechatIntakeSourceId(params.fileName, params.sourceUrl);
   const caseLabel = caseTarget?.name || structure.caseNumber || structure.docType;
   const standaloneSourceId = caseTarget ? undefined : opBase;
   if (standaloneSourceId) outcome.standaloneSourceId = standaloneSourceId;
@@ -593,6 +590,18 @@ async function writeTodos(
   }
 
   if (!outcome.specs.length) return outcome;
+
+  if (standaloneSourceId) {
+    rememberWechatCourtSource({
+      id: standaloneSourceId, standaloneSourceId, filePath: params.filePath, fileName: params.fileName,
+      status: 'ready', docType: structure.docType, caseNumber: structure.caseNumber || undefined,
+      matchedCaseId: matched.unique?.id, summary: structure.summary,
+      suggestedStandardFolder: standardFolderForDocType(structure.docType), todoIds: [], todoTitles: [],
+      preservationExpiries: expiryDate ? [{
+        eventDate: expiryDate, propertySummary: structure.preservation.propertySummary || undefined
+      }] : []
+    });
+  }
 
   const createDeadlineFn = params.createDeadlineFn || createDeadline;
   const createStandaloneFn = params.createStandaloneTodoFn || createStandaloneTodo;

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowRight, CalendarClock, ClipboardList, FileSpreadsheet, FileWarning, FolderSync, Inbox, RefreshCw, ScanSearch } from 'lucide-react';
-import type { BulkDismissResult, CaseSummary, DashboardData, DeadlineRecord } from '@litigation/shared';
+import type { BulkDismissResult, CaseSummary, DashboardData, DeadlineRecord, StandaloneTodoRecord } from '@litigation/shared';
 import { api } from '../api';
 import { getOverduePendingItems, getPendingReviewCases } from '../dashboardReview';
 import { filterMainCaseListByStatus } from '../mainCaseList';
@@ -9,6 +9,7 @@ import { BusinessControlSyncModal } from './BusinessControlSyncModal';
 import { CaseCardGrid } from './CaseCardGrid';
 import { DailyCaseLog } from './DailyCaseLog';
 import { PendingReviewModal } from './PendingReviewModal';
+import { StandaloneTodoDocumentModal } from './StandaloneTodoDocumentModal';
 
 interface TodayDashboardProps {
   cases: CaseSummary[];
@@ -63,6 +64,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [syncOpen, setSyncOpen] = useState(false);
   const [syncNotice, setSyncNotice] = useState('');
   const [pendingReviewOpen, setPendingReviewOpen] = useState(false);
+  const [todoDocument, setTodoDocument] = useState<StandaloneTodoRecord>();
   const caseMap = useMemo(() => new Map(cases.map((item) => [item.id, item.name])), [cases]);
   const pendingReviewCases = useMemo(() => getPendingReviewCases(cases), [cases]);
   const activeCaseCount = useMemo(() => filterMainCaseListByStatus(cases, 'active').length, [cases]);
@@ -276,9 +278,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                     </div>
                     {todo.source === 'intake' && todo.sourceIntakeId && <button
                       type="button"
-                      onClick={() => onOpenIntakeItem(todo.sourceIntakeId!)}
+                      onClick={() => setTodoDocument(todo)}
                       className="btn-secondary shrink-0 px-2.5 py-1 text-[11px]"
-                    >继续归档</button>}
+                    >查看原件并归档</button>}
                     <button
                       type="button"
                       onClick={() => void completeStandaloneTodo(todo.id)}
@@ -296,6 +298,12 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         <div className="my-5"><DailyCaseLog cases={cases} onOpenCase={(caseId) => onEnterCase(caseId, 'logs')} /></div>
         <CaseCardGrid cases={cases} onEnterCase={(id) => onEnterCase(id)} onOpenCreateCase={onOpenCreateCase} onOpenLocalScan={onOpenLocalScan} onOpenManualRegister={onOpenManualRegister} onOpenSuspectAudit={onOpenSuspectAudit} onOpenIncrementalScan={() => onOpenIncrementalScan?.()} onReconcileCases={onReconcileCases} onBulkDismiss={onBulkDismiss} onBulkClose={onBulkClose} onCasesChanged={onCasesChanged} />
       </div>
+
+      {todoDocument && <StandaloneTodoDocumentModal key={todoDocument.id} todo={todoDocument} cases={cases}
+        onClose={() => setTodoDocument(undefined)}
+        onOpenIntakeItem={id => { setTodoDocument(undefined); onOpenIntakeItem(id); }}
+        onArchived={() => void load()}
+        onOpenCase={id => { setTodoDocument(undefined); onEnterCase(id, 'deadlines'); }} />}
 
       <PendingReviewModal
         open={pendingReviewOpen}

@@ -72,6 +72,7 @@ export interface PendingCourtIntakeItem {
   todoTitles: string[];
   /** 未立项待办的来源标识；正式归档后按此完成。 */
   standaloneSourceId?: string;
+  archivedCaseId?: string;
   hearing?: {
     date: string;
     time?: string;

@@ -277,9 +277,16 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   }, [open, restoreAttempt, initOverridesForItems]);
 
   const focusedItem = stagedItems.find((item) => item.intakeId === focusIntakeId);
+  const focusedArchiveRef = useRef<string | undefined>(undefined);
   useEffect(() => {
+    if (!open) focusedArchiveRef.current = undefined;
     if (open && !restoring && focusedItem) {
       document.getElementById(`staged-${focusedItem.intakeId}`)?.focus();
+      const id = focusedItem.intakeId;
+      if (focusedArchiveRef.current !== id) {
+        focusedArchiveRef.current = id;
+        setOverrides(previous => previous[id] ? { ...previous, [id]: { ...previous[id], archive: true } } : previous);
+      }
     }
   }, [open, restoring, focusedItem]);
 
@@ -900,6 +907,10 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                         )}
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
+                        {it.status === 'staged' && /\.(pdf|png|jpe?g|webp)$/i.test(it.originalFileName) && (
+                          <a href={`/api/intake/${encodeURIComponent(it.intakeId)}/preview`} target="_blank" rel="noreferrer"
+                            className="text-[11px] font-medium text-blue-700 underline underline-offset-2">查看原件</a>
+                        )}
                         {it.status === 'staged' && <a href={`/api/intake/${encodeURIComponent(it.intakeId)}/raw`}
                           download={it.originalFileName} className="text-[11px] font-medium text-blue-700 underline underline-offset-2">下载原件</a>}
                         <button
