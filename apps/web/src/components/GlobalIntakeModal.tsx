@@ -1319,7 +1319,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                   placeholder={
                     stagedItems.length > 0
                       ? '输入对 AI 的指示，Enter 发送，Shift+Enter 换行；最终归档仍需你逐条确认'
-                      : '可直接提问；拖入材料或识别短信后，还能对话指导 AI 分拣'
+                      : '拖入材料或识别短信后，可在此指导分拣'
                   }
                   className="field-control flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                   disabled={chatBusy}

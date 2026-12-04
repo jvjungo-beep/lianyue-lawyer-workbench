@@ -226,3 +226,19 @@ test('blank message never reaches the model', async () => {
   const res = await applyIntakeGuidance({ message: '   ', history: [], intakeIds: [] });
   assert.ok(res.reply.includes('请告诉我'));
 });
+
+test('改判案件时只认新目标案件的真实目录，拒绝旧案独有目录', () => {
+  const old = createNewCase({ caseName: '仿真原案件' });
+  const next = createNewCase({ caseName: '仿真正确案件' });
+  fs.mkdirSync(path.join(old.rootPath, '原案材料'));
+  fs.mkdirSync(path.join(next.rootPath, '法院文件新目录'));
+  const id = 'intake_reassign_folder';
+  seedStagedItem(id);
+  applyIntakeGuidanceUpdates([{ intakeId: id, matchedCaseId: old.profile.caseId, targetFolderPath: '原案材料' }], [id]);
+  const wrong = applyIntakeGuidanceUpdates([{ intakeId: id, matchedCaseId: next.profile.caseId, targetFolderPath: '原案材料' }], [id]);
+  assert.equal(wrong.applied.length, 0);
+  assert.equal(wrong.items[0].matchedCaseId, old.profile.caseId);
+  const right = applyIntakeGuidanceUpdates([{ intakeId: id, matchedCaseId: next.profile.caseId, targetFolderPath: '法院文件新目录' }], [id]);
+  assert.equal(right.applied.length, 1);
+  assert.equal(right.items[0].matchedCaseId, next.profile.caseId);
+});

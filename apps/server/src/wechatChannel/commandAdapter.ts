@@ -17,7 +17,6 @@ import {
   listDeadlines,
   listTasks
 } from '../workflowService.js';
-import { routeCaseCommand } from '../commandRouter.js';
 import { runWechatAgent } from './agentRuntime.js';
 import {
   downloadZxfwDocuments,
@@ -475,25 +474,23 @@ export async function handleWechatCommand(
       return { text: [`指令匹配到多个案件，请补充完整案号或更精确的案件名；未创建任务。`, ...matches.slice(0, 8).map((c) => `• ${caseLabel(c)}`)].join('\n') };
     }
     const target = matches[0];
-    const route = routeCaseCommand(body);
     if (target) {
       const task = (options.taskCreator || createTaskRun)({
         caseId: target.id,
         title: `微信远程：${body.slice(0, 40)}`,
-        skillId: route.skillId,
         inputSummary: body
       });
       (options.taskFinisher || finishTaskRun)(task.id, 'waiting_approval', {
         outputSummary: '微信远程受理，待工作台确认执行'
       });
       return {
-        text: `已受理：${route.reason}（${route.skillId || '通用'}）\n任务 ${task.id}，回工作台「办案」页确认生成。`,
+        text: `已受理案件指令\n任务 ${task.id}，回工作台「办案」页确认生成。`,
         taskId: task.id,
         caseId: target.id
       };
     }
     return {
-      text: `已受理：${route.reason}（${route.skillId || '通用'}）\n指令未包含可定位的案号或案件名，回工作台选择案件后执行。`
+      text: `已受理案件指令\n指令未包含可定位的案号或案件名，回工作台选择案件后执行。`
     };
   }
 

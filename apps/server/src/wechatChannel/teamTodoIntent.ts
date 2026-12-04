@@ -5,11 +5,9 @@
 import crypto from 'node:crypto';
 import { WECHAT_UNBOUND_PERSON_KEY } from '@litigation/shared';
 import { validateTeamTodoDueAt } from '../teamTodoStore.js';
-import {
-  createModelClient,
-  getModelRequestDefaults,
-  resolveChatModel
-} from '../modelProvider.js';
+import { runDshWorkflow } from '../dshBridge.js';
+import { parseDshJsonObject } from '../commandRouter.js';
+import { getBuiltinWorkflowSkill } from '../skillLoader.js';
 
 export type TeamTodoIntentKind = 'team_todo' | 'question' | 'other';
 
@@ -189,31 +187,10 @@ export function parseTeamTodoIntent(rawJson: string, rawText: string): TeamTodoI
 }
 
 export async function classifyTeamTodoIntent(text: string): Promise<TeamTodoIntent> {
-  const model = resolveChatModel();
-  if (!model.apiKey && !model.isLocal) throw new Error('未配置对话模型，无法识别团队待办意图');
-  const client = createModelClient(model);
-  const completion = await client.chat.completions.create({
-    ...getModelRequestDefaults(model),
-    messages: [
-      {
-        role: 'system',
-        content: `你是微信团队待办意图分类器。只输出一个 JSON 对象，不要 Markdown，不要解释。
-结构：{"kind":"team_todo"|"question"|"other","content":"...","assigneeName":"可选","dueAt":"可选","caseName":"可选"}。
-- 只有明确要求新建待办、派活、分派、指派、交办或设置未来提醒时，kind 才是 team_todo。
-- 查询、列举、询问状态或完成情况的句子（即使含“待办”“提醒”）都是 question；普通问答和聊天是 other。
-- team_todo 的 content 是待办事项本身，去掉“帮我设置待办”等指令外壳，但不得增加原文没有的事实。
-- assigneeName 只填原文明确要求接收任务的人名；原文提到其他人不等于派给对方。未明确时省略，不得猜测。
-- dueAt 只复制原文明确写出的 ISO 日期或日期时间（YYYY-MM-DD 或 ISO 时间）；相对日期和缺日期的表达一律省略，不得换算或编造。
-- caseName 只填原文明确出现的案件名或案号；不确定就省略。
-- 所有可选字段都只能来自用户原话。`
-      },
-      { role: 'user', content: text }
-    ],
-    temperature: 0
-  });
-  const output = completion.choices[0]?.message?.content;
-  if (!output) throw new Error('模型没有返回意图 JSON');
-  return parseTeamTodoIntent(output, text);
+  const skill = getBuiltinWorkflowSkill('wechat-team-todo');
+  if (!skill?.enabled) throw new Error('团队待办识别技能不可用');
+  const result = await runDshWorkflow(`${skill.body}\n\n【当前微信原话】\n${JSON.stringify(text)}`);
+  return parseTeamTodoIntent(JSON.stringify(parseDshJsonObject(result)), text);
 }
 
 async function loadTeamTodoService(): Promise<TeamTodoServiceModule> {

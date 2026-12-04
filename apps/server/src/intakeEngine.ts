@@ -1,3 +1,6 @@
+import { parseDshJsonObject } from './commandRouter.js';
+import { runDshWorkflow } from './dshBridge.js';
+import { getBuiltinWorkflowSkill } from './skillLoader.js';
 import { extractHearing } from './hearingCandidate.js';
 import { createDeadline, type DeadlineInput } from './workflowService.js';
 import crypto from 'node:crypto';
@@ -820,7 +823,7 @@ const GUIDANCE_EXCERPT_CHARS = 1000;
 
 /** 对话指导可写入：标准目录、本案真实目录，或确认归档时会自动创建的「法院文件」。 */
 function isAllowedGuidanceFolder(
-  item: IntakeStagedItem,
+  caseId: string | null | undefined,
   candidate: string,
   validFolderSet: Set<string>
 ): boolean {
@@ -831,8 +834,8 @@ function isAllowedGuidanceFolder(
     return false;
   }
   if (candidate === DEFAULT_COURT_FOLDER) return true;
-  if (!item.matchedCaseId) return false;
-  const row = getCaseRow(item.matchedCaseId);
+  if (!caseId) return false;
+  const row = getCaseRow(caseId);
   if (!row) return false;
   try {
     const abs = resolveSafeCasePath(row.rootPath, candidate);
@@ -957,7 +960,8 @@ export function applyIntakeGuidanceUpdates(
         nextCaseName = row.profile.caseName;
       }
     }
-    if (update.targetFolderPath !== undefined && !isAllowedGuidanceFolder(item, update.targetFolderPath, validFolderSet)) {
+    const targetCaseId = nextCaseId === undefined ? item.matchedCaseId : nextCaseId;
+    if (update.targetFolderPath !== undefined && !isAllowedGuidanceFolder(targetCaseId, update.targetFolderPath, validFolderSet)) {
       rejected.push({ intakeId, reason: `目录「${update.targetFolderPath}」不是本案真实目录，也不在合法目录清单内` });
       continue;
     }
@@ -992,11 +996,19 @@ export function applyIntakeGuidanceUpdates(
 
     const changes: string[] = [];
     if (nextCaseId !== undefined) {
+      const changedCase = item.matchedCaseId !== nextCaseId;
       item.matchedCaseId = nextCaseId;
       item.matchedCaseName = nextCaseId ? nextCaseName : null;
       item.matchMethod = nextCaseId ? 'llm' : 'none';
       item.matchConfidence = nextCaseId ? 0.9 : 0;
       item.matchReason = update.matchReason?.trim() || '按律师对话指导调整关联案件';
+      if (changedCase && update.targetFolderPath === undefined) {
+        item.targetFolderPath = recommendArchiveFolder({
+          targetFolderPath: INBOX_FOLDER_PATH,
+          docType: item.docType, fileName: item.originalFileName,
+          realDirs: nextCaseId ? listCaseDirectories(nextCaseId) : []
+        }).folderPath;
+      }
       if (nextCaseId) item.suggestedNewCase = undefined;
       changes.push(nextCaseId ? `改判至「${nextCaseName}」` : '解除与已有案件的匹配');
     } else if (update.matchReason?.trim()) {
@@ -1043,10 +1055,8 @@ export async function applyIntakeGuidance(params: IntakeGuidanceRequest): Promis
     return passthrough('当前收件箱没有可指导的暂存材料，请先拖入文件或粘贴法院短信完成识别。');
   }
 
-  const chatModel = resolveChatModel();
-  if (!chatModel.apiKey && !chatModel.isLocal) {
-    return passthrough('当前未配置可用的对话模型，无法理解你的指示。你仍可在上方清单中手动调整案件、目录与文件名。');
-  }
+  const skill = getBuiltinWorkflowSkill('intake-guidance');
+  if (!skill?.enabled) return passthrough('收件指导技能不可用，仍可在清单中手动调整建议。');
 
   const allCaseProfiles: Array<{ profile: CaseProfile; rootPath: string }> = [];
   for (const cs of listCases()) {
@@ -1088,70 +1098,26 @@ export async function applyIntakeGuidance(params: IntakeGuidanceRequest): Promis
     })
     .join('\n');
 
-  const promptSystem = `你是诉讼律师工作台「收件箱」的智能分拣助手。律师会通过多轮对话指导你调整【待确认材料】的归档建议，或询问建议理由。
-
-你的职责：
-1. 用简短中文回复律师（reply）。
-2. 需要调整建议时输出 updates；纯答疑时 updates 必须是空数组。
-3. 可执行的变更：改判或解除关联案件（matched_case_id）、修改目标子目录（target_folder_path）、修改规范文件名（suggested_base_name，不含扩展名）、修正匹配理由（match_reason）、给出或修正新建案件建议（suggested_new_case）。
-
-【当前待确认材料】
-${itemsCatalog}
-
-【系统中已有案件清单】
-${existingCasesCatalog}
-
-【合法子目录列表（target_folder_path 优先从中选取）】
-${folderCatalog}
-
-【各案已有真实子目录（本案存在时优先使用，可直接填写）】
-${caseDirsCatalog}
-
-硬性规则：
-- matched_case_id 只能取自已有案件清单的 caseId，或 null（表示不归属任何已有案件；若明显是新案件，应同时给出 suggested_new_case）。严禁编造案件 ID。
-- target_folder_path 只能填写上述标准目录、该材料关联案件的真实子目录，或「法院文件」；不得编造其他目录。
-- 律师指出匹配错误时，先核对材料正文中的案号与当事人，再按律师指示修正。
-- 你只调整「建议」，最终归档由律师点击确认；回复中不得声称已经完成归档或新建案件。
-- 开庭登记由律师手动勾选，不要代劳，也不要在回复中承诺已登记。
-
-严格输出合法 JSON：
-{
-  "reply": "给律师的简短中文回复，说明调整了哪份材料的什么建议，或回答问题",
-  "updates": [
-    {
-      "intake_id": "待变更材料的 intakeId",
-      "matched_case_id": "caseId 或 null（可选）",
-      "target_folder_path": "（可选）",
-      "suggested_base_name": "（可选，不含扩展名）",
-      "match_reason": "（可选）",
-      "suggested_new_case": { "caseName": "...", "caseNumber": "", "court": "", "causeOfAction": "", "ourPosition": "plaintiff", "ourParties": [{"name": "...", "aliases": []}], "opponentParties": [{"name": "...", "aliases": []}] }
-    }
-  ]
-}
-没有变更时 updates 输出 []。`;
-
   const history = (Array.isArray(params.history) ? params.history : [])
-    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+    .filter((entry) => entry && (entry.role === 'user' || entry.role === 'assistant') && typeof entry.content === 'string')
     .slice(-GUIDANCE_HISTORY_LIMIT)
-    .map((m) => ({ role: m.role, content: m.content.slice(0, 800) }));
-
-  const client = createModelClient(chatModel);
-  const completion = await client.chat.completions.create({
-    ...getModelRequestDefaults(chatModel),
-    messages: [{ role: 'system', content: promptSystem }, ...history, { role: 'user', content: message }],
-    response_format: { type: 'json_object' },
-    temperature: 0.1
-  });
-
-  const rawJson = completion.choices[0]?.message?.content || '{}';
+    .map(({ role, content }) => ({ role, content: content.slice(0, 800) }));
   let parsed: Record<string, unknown>;
   try {
-    parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    const prompt = [
+      skill.body,
+      `【当前待确认材料】\n${itemsCatalog}`,
+      `【已有案件清单】\n${existingCasesCatalog}`,
+      `【标准目录】\n${folderCatalog}`,
+      `【各案真实子目录】\n${caseDirsCatalog}`,
+      `【最近对话和律师当前指令】\n${JSON.stringify({ history, message })}`
+    ].join('\n\n');
+    parsed = parseDshJsonObject(await runDshWorkflow(prompt));
   } catch {
-    return passthrough('模型返回内容无法解析，请换一种说法再试一次，或在清单中手动调整。');
+    return passthrough('收件指导暂未完成，建议未变更。可重试，或在清单中手动调整。');
   }
 
-  const rawUpdates = Array.isArray(parsed.updates) ? parsed.updates : [];
+  const rawUpdates: unknown[] = Array.isArray(parsed.updates) ? parsed.updates.slice(0, GUIDANCE_ITEM_LIMIT) : [];
   const updates: IntakeGuidanceUpdate[] = rawUpdates
     .filter((u): u is Record<string, unknown> => Boolean(u) && typeof u === 'object')
     .map((u) => {
