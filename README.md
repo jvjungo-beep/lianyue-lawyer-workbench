@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.121`** · 累计迭代：**121 个版本**（`v0.1` → `v0.121`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.122`** · 累计迭代：**122 个版本**（`v0.1` → `v0.122`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.122` | 2026-12-04 | 微信案卷字段查询限于已定位案件及相关材料，支持本机 OCR | [HANDOVER_v0.122.md](docs/handover/HANDOVER_v0.122.md) |
 | `v0.121` | 2026-12-04 | 未立项待办直接预览原件和归档，主控页新增微信 Bot 沟通记录 | [HANDOVER_v0.121.md](docs/handover/HANDOVER_v0.121.md) |
 | `v0.120` | 2026-12-04 | 新增案件确认入口固定可见，保留人工勾选与分类，登记结果更新看板 | [HANDOVER_v0.120.md](docs/handover/HANDOVER_v0.120.md) |
 | `v0.119` | 2026-12-04 | AI 对话统一 dsh，内置 Skill 理解办案指令、待办和收件指导 | [HANDOVER_v0.119.md](docs/handover/HANDOVER_v0.119.md) |
