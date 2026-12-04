@@ -17,6 +17,7 @@ import { getUnarchivedFolderPath } from '../config.js';
 import { getCaseRow } from '../db.js';
 import { registerCaseFile } from '../wordEditor.js';
 import { sendText } from './ilinkClient.js';
+import { trackedWechatSend } from './conversation.js';
 import { resolvePrivateWechatOriginal } from './courtSources.js';
 import { runDocumentIntake } from './documentIntake.js';
 import { buildFileSummary } from './fileSummary.js';
@@ -172,7 +173,7 @@ export async function sendFileSummaryToWechat(
   writeState(next);
 
   try {
-    await sendText({
+    await trackedWechatSend(sendText)({
       baseUrl: state.credentials.baseUrl,
       botToken: state.credentials.botToken,
       to,

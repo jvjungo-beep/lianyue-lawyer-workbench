@@ -124,6 +124,7 @@ import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntake
 import { completeStandaloneTodo, createStandaloneTodo, getStandaloneTodo, listStandaloneTodos } from './standaloneTodoService.js';
 import { findWechatCourtSource } from './wechatChannel/courtSources.js';
 import { archiveStandaloneWechatTodo, recommendWechatCourtArchive } from './wechatChannel/courtArchive.js';
+import { listWechatConversations } from './wechatChannel/conversation.js';
 import { testMineruConnection } from './mineruClient.js';
 import { listPublicSkills } from './skillLoader.js';
 import { closeAllDshHarnesses, closeCaseRuntime, runAgentTurn } from './dshBridge.js';
@@ -306,6 +307,14 @@ export async function createApp() {
 
   // 微信助理（微信 ClawBot / iLink 出站长轮询）。二维码图片同源生成，内容不出本机。
   app.get('/api/wechat/status', async () => getWechatStatus());
+  app.get<{ Querystring: { before?: string; q?: string } }>('/api/wechat/conversations', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const before = Number(req.query.before ?? Number.MAX_SAFE_INTEGER);
+    if (!Number.isSafeInteger(before) || before < 1) return reply.code(400).send({ error: '无效的历史记录游标' });
+    const { state, detail, lastHeartbeatAt } = getWechatStatus();
+    return { ...listWechatConversations(before, String(req.query.q || '').trim().slice(0, 150)),
+      channel: { state, detail, lastHeartbeatAt } };
+  });
   app.get('/api/wechat/qrcode.png', async (_req, reply) => {
     const status = getWechatStatus();
     // 官方协议：qrcode 只是 get_qrcode_status 的轮询 token，展示给用户扫的是

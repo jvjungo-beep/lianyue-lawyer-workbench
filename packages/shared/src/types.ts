@@ -1071,6 +1071,22 @@ export interface WechatRecentResult {
   todoId?: string;
 }
 
+export interface WechatConversationEntry {
+  id: number;
+  at: string;
+  direction: 'incoming' | 'outgoing';
+  sender: string;
+  text: string;
+  status: 'received' | 'processing' | 'processed' | 'unsupported' | 'sending' | 'sent' | 'failed' | 'interrupted' | 'historical';
+  error?: string;
+}
+
+export interface WechatConversationPage {
+  entries: WechatConversationEntry[];
+  nextBefore?: number;
+  channel: Pick<WechatChannelStatus, 'state' | 'detail' | 'lastHeartbeatAt'>;
+}
+
 /** 微信下载的法院文书识别结果（服务端后台任务产出）。 */
 export interface DocumentAnalysis {
   docType: string;

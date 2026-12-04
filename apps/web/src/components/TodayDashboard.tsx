@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, CalendarClock, ClipboardList, FileSpreadsheet, FileWarning, FolderSync, Inbox, RefreshCw, ScanSearch } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CalendarClock, ClipboardList, FileSpreadsheet, FileWarning, FolderSync, Inbox, MessageCircle, RefreshCw, ScanSearch } from 'lucide-react';
 import type { BulkDismissResult, CaseSummary, DashboardData, DeadlineRecord, StandaloneTodoRecord } from '@litigation/shared';
 import { api } from '../api';
 import { getOverduePendingItems, getPendingReviewCases } from '../dashboardReview';
@@ -10,6 +10,7 @@ import { CaseCardGrid } from './CaseCardGrid';
 import { DailyCaseLog } from './DailyCaseLog';
 import { PendingReviewModal } from './PendingReviewModal';
 import { StandaloneTodoDocumentModal } from './StandaloneTodoDocumentModal';
+import { WechatConversationModal } from './WechatConversationModal';
 
 interface TodayDashboardProps {
   cases: CaseSummary[];
@@ -65,6 +66,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [syncNotice, setSyncNotice] = useState('');
   const [pendingReviewOpen, setPendingReviewOpen] = useState(false);
   const [todoDocument, setTodoDocument] = useState<StandaloneTodoRecord>();
+  const [wechatHistoryOpen, setWechatHistoryOpen] = useState(false);
   const caseMap = useMemo(() => new Map(cases.map((item) => [item.id, item.name])), [cases]);
   const pendingReviewCases = useMemo(() => getPendingReviewCases(cases), [cases]);
   const activeCaseCount = useMemo(() => filterMainCaseListByStatus(cases, 'active').length, [cases]);
@@ -154,7 +156,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           <div>
             <h1 className="text-[24px] font-semibold tracking-[-0.025em] text-[#17243a]">工作台</h1>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             {onOpenIncrementalScan && incrementalCandidateCount > 0 && (
               <button type="button" onClick={onOpenIncrementalScan} className="brand-primary flex h-9 items-center gap-1.5 px-3 text-xs text-white cursor-pointer">
                 <ScanSearch className="h-3.5 w-3.5" />发现 {incrementalCandidateCount} 个新增案件
@@ -175,6 +177,10 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 <ClipboardList className="h-3.5 w-3.5 text-[#a61e3c]" />团队待办{teamTodoSummary && <span className="rounded bg-[#f9edf0] px-1.5 py-0.5 text-[10px] text-[#9f1e3a]">{teamTodoSummary}</span>}
               </button>
             )}
+            <button type="button" onClick={() => setWechatHistoryOpen(true)}
+              className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs">
+              <MessageCircle className="h-3.5 w-3.5 text-[#a61e3c]" />微信 Bot 记录
+            </button>
             <button
               type="button"
               onClick={() => setSyncOpen(true)}
@@ -304,6 +310,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         onOpenIntakeItem={id => { setTodoDocument(undefined); onOpenIntakeItem(id); }}
         onArchived={() => void load()}
         onOpenCase={id => { setTodoDocument(undefined); onEnterCase(id, 'deadlines'); }} />}
+      {wechatHistoryOpen && <WechatConversationModal onClose={() => setWechatHistoryOpen(false)} />}
 
       <PendingReviewModal
         open={pendingReviewOpen}

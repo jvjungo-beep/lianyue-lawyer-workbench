@@ -8,6 +8,7 @@
  */
 import crypto from 'node:crypto';
 import { rememberWechatCourtSource, wechatIntakeSourceId } from './courtSources.js';
+import { trackedWechatSend } from './conversation.js';
 import {
   DEFAULT_COURT_FOLDER,
   INBOX_FOLDER_PATH,
@@ -731,7 +732,7 @@ async function safeSend(
 export async function runDocumentIntake(
   params: DocumentIntakeParams
 ): Promise<{ ok: boolean; text: string; analysis?: DocumentAnalysis; tracked?: TrackedIntakeResult }> {
-  const send = params.send || sendText;
+  const send = params.send || trackedWechatSend(sendText);
   let tempPath = '';
   let usedOcr = false;
   const failedTracked = (error: string): TrackedIntakeResult => ({

@@ -67,6 +67,7 @@ import type {
   SuspectCaseAudit,
   WechatChannelConfig,
   WechatChannelStatus,
+  WechatConversationPage,
   ScannedCaseItem,
   SkillInfo,
   SuggestedNewCaseInfo,
@@ -193,6 +194,12 @@ export const api = {
 
   // 微信助理（设置 → 本机环境 → 微信助理卡片）
   wechatStatus: () => req<WechatChannelStatus>('/api/wechat/status'),
+  wechatConversations: (options: { q?: string; before?: number; signal?: AbortSignal } = {}) => {
+    const query = new URLSearchParams();
+    if (options.q) query.set('q', options.q);
+    if (options.before) query.set('before', String(options.before));
+    return req<WechatConversationPage>(`/api/wechat/conversations?${query}`, { signal: options.signal });
+  },
   wechatRequestQrcode: () =>
     req<{ ok: boolean; message: string }>('/api/wechat/qrcode', { method: 'POST' }),
   wechatUnbind: () => req<WechatChannelStatus>('/api/wechat/unbind', { method: 'POST' }),
