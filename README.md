@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.118`** · 累计迭代：**118 个版本**（`v0.1` → `v0.118`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.119`** · 累计迭代：**119 个版本**（`v0.1` → `v0.119`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.119` | 2026-12-04 | AI 对话统一 dsh，内置 Skill 理解办案指令、待办和收件指导 | [HANDOVER_v0.119.md](docs/handover/HANDOVER_v0.119.md) |
 | `v0.118` | 2026-12-04 | 统一案件搜索与快速换案，支持暂存续办、原件下载、批量归档及既有案件直接生成委托 Word | [HANDOVER_v0.118.md](docs/handover/HANDOVER_v0.118.md) |
 | `v0.117` | 2026-12-04 | 生产标准审查，修复台账迁移、归档回滚与误去重、原件编辑和模型故障降级 | [HANDOVER_v0.117.md](docs/handover/HANDOVER_v0.117.md) |
 | `v0.116` | 2026-12-04 | 复审修复同步根离线与基线、收件校验和并发归档、转入失败后保留原待办、委托向导保留当事人别名 | [HANDOVER_v0.116.md](docs/handover/HANDOVER_v0.116.md) |
