@@ -118,6 +118,8 @@ export interface DshRoutePlan {
   /** 非 DeepSeek 官方时需要在 cordis patch 中声明的 pi-ai 路由。 */
   localRoute?: {
     baseURL: string;
+    api: 'openai-completions' | 'openai-responses';
+    input: readonly ('text' | 'image')[];
     apiKeyEnv: string;
     contextWindow: number;
     maxTokens: number;
@@ -157,12 +159,18 @@ export function resolveDshRoutePlan(): DshRoutePlan {
   }
   const preset = getLawFirmModelPreset(chat.provider);
   const maxTokens = preset?.maxOutputTokens ?? 8192;
+  // 这个网关的 Completions 会丢弃图片，Responses 已用带唯一标识的图片验收。
+  const supportsResponsesImages = preset?.provider === 'law-firm-extranet'
+    && chat.baseUrl === preset.openAIBaseUrl
+    && chat.model === preset.model;
   return {
     provider: DSH_LOCAL_PROVIDER_ROUTE,
     model: chat.model,
     maxTokens,
     localRoute: {
       baseURL: chat.baseUrl,
+      api: supportsResponsesImages ? 'openai-responses' : 'openai-completions',
+      input: supportsResponsesImages ? ['text', 'image'] : ['text'],
       apiKeyEnv: DSH_LOCAL_KEY_ENV,
       contextWindow: runtimeConfig.chatContextWindow,
       maxTokens

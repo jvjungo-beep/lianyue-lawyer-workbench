@@ -127,14 +127,14 @@ ${declaration}  config:
       ${plan.provider}:
         displayName: ${JSON.stringify('诉讼工作台本地模型')}
         baseURL: ${JSON.stringify(plan.localRoute.baseURL)}
-        api: openai-completions
+        api: ${plan.localRoute.api}
         apiKeyEnv: ${JSON.stringify(plan.localRoute.apiKeyEnv)}
         defaultContextWindow: ${plan.localRoute.contextWindow}
         models:
           - id: ${JSON.stringify(plan.model)}
             contextWindow: ${plan.localRoute.contextWindow}
             maxTokens: ${plan.localRoute.maxTokens}
-            input: [text]
+            input: [${plan.localRoute.input.join(', ')}]
 `
   return insert ? `- insert:\n${row.trimEnd().split('\n').map((line) => `    ${line}`).join('\n')}\n` : row;
 }
@@ -220,6 +220,8 @@ function dshRouteKey(plan: DshRoutePlan, apiKey: string): string {
     plan.provider,
     plan.model,
     plan.localRoute?.baseURL ?? '',
+    plan.localRoute?.api ?? '',
+    plan.localRoute?.input.join(',') ?? '',
     plan.localRoute?.contextWindow ?? 0,
     apiKey
   ].join('|');

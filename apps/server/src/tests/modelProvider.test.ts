@@ -164,6 +164,8 @@ test('本地与内网模型映射为 dsh 的 litigation-local 路由并声明真
       maxTokens: 16384,
       localRoute: {
         baseURL: 'http://192.168.8.77:8000/v1',
+        api: 'openai-completions',
+        input: ['text'],
         apiKeyEnv: DSH_LOCAL_KEY_ENV,
         contextWindow: 262144,
         maxTokens: 16384
@@ -178,6 +180,20 @@ test('本地与内网模型映射为 dsh 的 litigation-local 路由并声明真
     assert.equal(plan.provider, DSH_LOCAL_PROVIDER_ROUTE);
     assert.equal(plan.maxTokens, 8192);
     assert.equal(plan.localRoute?.contextWindow, 131072);
+
+    const external = getLawFirmModelPreset('law-firm-extranet')!;
+    runtimeConfig.chatProvider = external.provider;
+    runtimeConfig.chatModel = external.model;
+    runtimeConfig.chatBaseUrl = external.openAIBaseUrl;
+    assert.equal(resolveDshRoutePlan().localRoute?.api, 'openai-responses');
+    assert.deepEqual(resolveDshRoutePlan().localRoute?.input, ['text', 'image']);
+
+    runtimeConfig.chatModel = 'other-model';
+    assert.deepEqual(resolveDshRoutePlan().localRoute?.input, ['text']);
+    runtimeConfig.chatModel = external.model;
+    runtimeConfig.chatBaseUrl = 'http://127.0.0.1:11434/v1';
+    assert.equal(resolveDshRoutePlan().localRoute?.api, 'openai-completions');
+    assert.deepEqual(resolveDshRoutePlan().localRoute?.input, ['text']);
   } finally {
     runtimeConfig.allowCloudModels = snapshot.allowCloudModels;
     runtimeConfig.agentEngine = snapshot.agentEngine;

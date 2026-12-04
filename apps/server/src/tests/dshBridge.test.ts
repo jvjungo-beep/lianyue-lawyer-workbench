@@ -175,6 +175,8 @@ test('buildLegalPatchYaml 为本地模型声明 litigation-local 路由与真实
     maxTokens: 16384,
     localRoute: {
       baseURL: 'http://192.168.8.77:8000/v1',
+      api: 'openai-completions',
+      input: ['text'],
       apiKeyEnv: 'LITIGATION_LOCAL_MODEL_API_KEY',
       contextWindow: 262144,
       maxTokens: 16384
