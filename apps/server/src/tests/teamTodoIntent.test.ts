@@ -8,7 +8,7 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-team-todo-test-'))
 process.env.WECHAT_CHANNEL_DATA_ROOT = tmpRoot;
 
 const { handleWechatCommand } = await import('../wechatChannel/commandAdapter.js');
-const { handleTeamTodoCommand, wechatTodoOperationId } = await import('../wechatChannel/teamTodoIntent.js');
+const { handleTeamTodoCommand, parseTeamTodoIntent, wechatTodoOperationId } = await import('../wechatChannel/teamTodoIntent.js');
 const { readState, writeState } = await import('../wechatChannel/store.js');
 const {
   getWechatStatus,
@@ -873,4 +873,9 @@ test('processedMessageKeys 持久化且有界，淘汰最旧消息', async () =>
   assert.equal(saved.processedMessageKeys.includes('wechat:wx-bound:10000'), false);
   assert.equal(saved.processedMessageKeys.includes('wechat:wx-bound:10500'), true);
   assert.equal(Object.keys(saved.results).length, 500);
+});
+
+test('微信只读查询可省略任务正文，创建候选仍必须提供原文正文', () => {
+  assert.deepEqual(parseTeamTodoIntent('{"kind":"question"}', '查看团队待办'), { kind: 'question', content: '' });
+  assert.throws(() => parseTeamTodoIntent('{"kind":"team_todo"}', '给仿真成员派活'), /content/);
 });

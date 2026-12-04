@@ -165,12 +165,13 @@ export function parseTeamTodoIntent(rawJson: string, rawText: string): TeamTodoI
   if (source.kind !== 'team_todo' && source.kind !== 'question' && source.kind !== 'other') {
     throw new Error('kind 无效');
   }
-  if (typeof source.content !== 'string' || Array.from(source.content).length > 4000) {
+  const content = source.content === undefined && source.kind !== 'team_todo' ? '' : source.content;
+  if (typeof content !== 'string' || Array.from(content).length > 4000) {
     throw new Error('content 必须是长度不超过 4000 的字符串');
   }
   const intent: TeamTodoIntent = {
     kind: source.kind,
-    content: source.content.trim()
+    content: content.trim()
   };
   if (intent.kind === 'team_todo' && intent.content && !rawText.includes(intent.content)) {
     throw new Error('content 含原文没有的内容');
