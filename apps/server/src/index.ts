@@ -1493,7 +1493,9 @@ export async function createApp() {
     messages: listChatMessages(req.params.caseId)
   }));
 
-  app.delete<{ Params: { caseId: string } }>('/api/cases/:caseId/messages', async (req) => {
+  app.delete<{ Params: { caseId: string } }>('/api/cases/:caseId/messages', async (req, reply) => {
+    if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+    await closeCaseRuntime(req.params.caseId, '用户清空本案对话');
     clearChatMessages(req.params.caseId);
     return { ok: true };
   });
@@ -1565,9 +1567,12 @@ export async function createApp() {
     sendSse('start', { taskId: taskRun.id, caseId });
 
     try {
+      const address = app.server.address();
       const result = await runAgentTurn({
         taskId: taskRun.id,
         caseId,
+        requireDsh: true,
+        apiBase: typeof address === 'object' && address ? `http://127.0.0.1:${address.port}` : undefined,
         signal: disconnectController.signal,
         userMessage: userText,
         skillId: body.skillId,

@@ -46,7 +46,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
   const [visionKey, setVisionKey] = useState('');
   const [lawFirmKey, setLawFirmKey] = useState('');
   const [allowCloud, setAllowCloud] = useState(true);
-  const [agentEngine, setAgentEngine] = useState<'dsh' | 'direct'>('dsh');
   const [mineruKey, setMineruKey] = useState('');
   const [mineruTier, setMineruTier] = useState('standard');
   const [unarchivedFolder, setUnarchivedFolder] = useState('');
@@ -65,7 +64,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     setVisionModel(settings?.visionModel || 'qwen3.8-flash');
     setVisionBaseUrl(settings?.visionBaseUrl || 'https://47.107.140.75:9443/v1');
     setAllowCloud(settings?.allowCloudModels ?? true);
-    setAgentEngine(settings?.agentEngine || 'dsh');
     setMineruTier(settings?.mineruTier || 'standard');
     setUnarchivedFolder(settings?.unarchivedFolderPath || '');
     setChatKey('');
@@ -132,7 +130,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
         visionApiKey: visionKey || undefined,
         lawFirmApiKey: lawFirmKey || undefined,
         allowCloudModels: allowCloud,
-        agentEngine,
         mineruTier,
         mineruApiKey: mineruKey || undefined,
         unarchivedFolderPath: unarchivedFolder.trim()

@@ -195,7 +195,7 @@ export const runtimeConfig: RuntimeConfig = {
     overrides.localSkillDirs ??
     (process.env.LOCAL_SKILL_DIRS || '~/.claude/skills:~/.agents/skills').split(':').map((s) => s.trim()).filter(Boolean)
   ).map(expandHome),
-  agentEngine: overrides.agentEngine ?? (process.env.AGENT_ENGINE as 'dsh' | 'direct') ?? 'dsh',
+  agentEngine: 'dsh',
   libreOfficeBin: detectLibreOffice(),
   hasWpsOffice: detectWpsOffice()
 };
@@ -565,7 +565,8 @@ export function updateRuntimeSettings(input: unknown): RuntimeSettingsPublic {
   if (patch.mineruApiKey !== undefined) candidate.mineruApiKey = patch.mineruApiKey.trim();
   if (patch.mineruTier !== undefined) candidate.mineruTier = patch.mineruTier;
   if (patch.mineruOcrMode !== undefined) candidate.mineruOcrMode = patch.mineruOcrMode;
-  if (patch.agentEngine !== undefined) candidate.agentEngine = patch.agentEngine;
+  // Older clients can still send this field. Interactive conversations use dsh.
+  candidate.agentEngine = 'dsh';
   if (patch.caseStorageRoot !== undefined) candidate.caseStorageRoot = path.resolve(expandHome(patch.caseStorageRoot));
   if (patch.unarchivedFolderPath !== undefined) {
     const next = patch.unarchivedFolderPath.trim()

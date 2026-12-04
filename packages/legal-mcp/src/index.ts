@@ -117,128 +117,130 @@ server.tool(
   }
 );
 
-server.tool(
-  'classify_and_move_file',
-  '将指定案卷文件移动归档到合法的国内诉讼标准子目录，并可同时执行规范重命名与元数据更新',
-  {
-    docId: z.string().describe('目标文档 ID'),
-    targetFolderPath: z.string().describe('合法目标子目录路径，例如 02_我方提交材料/02_我方证据材料'),
-    newFileName: z.string().optional().describe('规范后的新文件名（可含或不含后缀）'),
-    docType: z.string().optional().describe('文书/证据类型'),
-    summary: z.string().optional().describe('内容摘要'),
-    reason: z.string().optional().describe('归档理由')
-  },
-  async ({ docId, targetFolderPath, newFileName, docType, summary, reason }) => {
-    await assertDocumentInFixedCase(docId);
-    const data = await callLocalApi(`/api/documents/${encodeURIComponent(docId)}/move`, {
-      method: 'POST',
-      body: JSON.stringify({ targetFolderPath, newFileName, docType, summary, archiveReason: reason })
-    });
-    return {
-      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
-    };
-  }
-);
+if (process.env.LITIGATION_MCP_READ_ONLY !== '1') {
+  server.tool(
+    'classify_and_move_file',
+    '将指定案卷文件移动归档到合法的国内诉讼标准子目录，并可同时执行规范重命名与元数据更新',
+    {
+      docId: z.string().describe('目标文档 ID'),
+      targetFolderPath: z.string().describe('合法目标子目录路径，例如 02_我方提交材料/02_我方证据材料'),
+      newFileName: z.string().optional().describe('规范后的新文件名（可含或不含后缀）'),
+      docType: z.string().optional().describe('文书/证据类型'),
+      summary: z.string().optional().describe('内容摘要'),
+      reason: z.string().optional().describe('归档理由')
+    },
+    async ({ docId, targetFolderPath, newFileName, docType, summary, reason }) => {
+      await assertDocumentInFixedCase(docId);
+      const data = await callLocalApi(`/api/documents/${encodeURIComponent(docId)}/move`, {
+        method: 'POST',
+        body: JSON.stringify({ targetFolderPath, newFileName, docType, summary, archiveReason: reason })
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
+      };
+    }
+  );
 
-server.tool(
-  'update_case_profile',
-  '更新当前案件的案件画像（例如从新上传的起诉状/传票中自动补全案号、管辖法院、我方或对方当事人名称与别名）',
-  {
-    caseId: z.string().optional(),
-    caseNumber: z.string().optional(),
-    court: z.string().optional(),
-    causeOfAction: z.string().optional(),
-    stage: z.string().optional(),
-    notes: z.string().optional()
-  },
-  async ({ caseId, ...patch }) => {
-    const cid = resolveCaseId(caseId);
-    const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/profile`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch)
-    });
-    return {
-      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
-    };
-  }
-);
+  server.tool(
+    'update_case_profile',
+    '更新当前案件的案件画像（例如从新上传的起诉状/传票中自动补全案号、管辖法院、我方或对方当事人名称与别名）',
+    {
+      caseId: z.string().optional(),
+      caseNumber: z.string().optional(),
+      court: z.string().optional(),
+      causeOfAction: z.string().optional(),
+      stage: z.string().optional(),
+      notes: z.string().optional()
+    },
+    async ({ caseId, ...patch }) => {
+      const cid = resolveCaseId(caseId);
+      const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/profile`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch)
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
+      };
+    }
+  );
 
-server.tool(
-  'generate_evidence_list_docx',
-  '按照国内法院诉讼规范生成正式排版的《证据清单》Word（.docx）文档，并自动保存至 05_办案工作底稿/01_证据目录与清单 目录',
-  {
-    caseId: z.string().optional(),
-    title: z.string().optional().describe('标题，默认“证 据 清 单”'),
-    entries: z
-      .array(
-        z.object({
-          indexLabel: z.string().describe('证据序号，如 证据1'),
-          name: z.string().describe('证据名称'),
-          sourceForm: z.string().describe('来源及形式，如 复印件（核对原件）/电子数据打印件'),
-          pageCount: z.number().int().min(1).describe('页数'),
-          purpose: z.string().describe('证明目的')
-        })
-      )
-      .describe('按举证逻辑排序后的证据条目列表')
-  },
-  async ({ caseId, title, entries }) => {
-    const cid = resolveCaseId(caseId);
-    const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/export/evidence-list`, {
-      method: 'POST',
-      body: JSON.stringify({ title, entries })
-    });
-    return {
-      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
-    };
-  }
-);
+  server.tool(
+    'generate_evidence_list_docx',
+    '按照国内法院诉讼规范生成正式排版的《证据清单》Word（.docx）文档，并自动保存至 05_办案工作底稿/01_证据目录与清单 目录',
+    {
+      caseId: z.string().optional(),
+      title: z.string().optional().describe('标题，默认“证 据 清 单”'),
+      entries: z
+        .array(
+          z.object({
+            indexLabel: z.string().describe('证据序号，如 证据1'),
+            name: z.string().describe('证据名称'),
+            sourceForm: z.string().describe('来源及形式，如 复印件（核对原件）/电子数据打印件'),
+            pageCount: z.number().int().min(1).describe('页数'),
+            purpose: z.string().describe('证明目的')
+          })
+        )
+        .describe('按举证逻辑排序后的证据条目列表')
+    },
+    async ({ caseId, title, entries }) => {
+      const cid = resolveCaseId(caseId);
+      const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/export/evidence-list`, {
+        method: 'POST',
+        body: JSON.stringify({ title, entries })
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
+      };
+    }
+  );
 
-server.tool(
-  'export_case_work_logs',
-  '将当前案件已经保存的业务工作日志导出为客户版 Word 两列表格和带连越标识的 JPG 时间轴；不包含作者、OCR、AI 或文件操作记录',
-  {
-    caseId: z.string().optional().describe('案件ID，默认使用当前打开的案件')
-  },
-  async ({ caseId }) => {
-    const cid = resolveCaseId(caseId);
-    const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/logs/export`, {
-      method: 'POST',
-      body: JSON.stringify({})
-    });
-    return {
-      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
-    };
-  }
-);
+  server.tool(
+    'export_case_work_logs',
+    '将当前案件已经保存的业务工作日志导出为客户版 Word 两列表格和带连越标识的 JPG 时间轴；不包含作者、OCR、AI 或文件操作记录',
+    {
+      caseId: z.string().optional().describe('案件ID，默认使用当前打开的案件')
+    },
+    async ({ caseId }) => {
+      const cid = resolveCaseId(caseId);
+      const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/logs/export`, {
+        method: 'POST',
+        body: JSON.stringify({})
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
+      };
+    }
+  );
 
-function enumSchema(values: string[]) {
-  return z.enum([values[0], ...values.slice(1)]);
+  function enumSchema(values: string[]) {
+    return z.enum([values[0], ...values.slice(1)]);
+  }
+
+  const retainerFields = Object.fromEntries(Object.entries(RETAINER_AGENT_TOOL_PARAMETERS.properties).map(([key, field]) => {
+    let schema: z.ZodTypeAny;
+    if ('items' in field) {
+      const itemSchema = 'enum' in field.items ? enumSchema(field.items.enum) : z.string();
+      const list = z.array(itemSchema).min(field.minItems);
+      schema = 'maxItems' in field ? list.max(field.maxItems) : list;
+    } else {
+      schema = 'enum' in field ? enumSchema(field.enum) : z.string();
+    }
+    schema = schema.describe(field.description);
+    return [key, RETAINER_AGENT_TOOL_PARAMETERS.required.includes(key) ? schema : schema.optional()];
+  }));
+
+  server.registerTool(
+    RETAINER_AGENT_TOOL_NAME,
+    { description: RETAINER_AGENT_TOOL_DESCRIPTION, inputSchema: retainerFields },
+    async (request) => {
+      const cid = resolveCaseId();
+      const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/retainer/generate-for-agent`, {
+        method: 'POST', body: JSON.stringify(request)
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+    }
+  );
 }
-
-const retainerFields = Object.fromEntries(Object.entries(RETAINER_AGENT_TOOL_PARAMETERS.properties).map(([key, field]) => {
-  let schema: z.ZodTypeAny;
-  if ('items' in field) {
-    const itemSchema = 'enum' in field.items ? enumSchema(field.items.enum) : z.string();
-    const list = z.array(itemSchema).min(field.minItems);
-    schema = 'maxItems' in field ? list.max(field.maxItems) : list;
-  } else {
-    schema = 'enum' in field ? enumSchema(field.enum) : z.string();
-  }
-  schema = schema.describe(field.description);
-  return [key, RETAINER_AGENT_TOOL_PARAMETERS.required.includes(key) ? schema : schema.optional()];
-}));
-
-server.registerTool(
-  RETAINER_AGENT_TOOL_NAME,
-  { description: RETAINER_AGENT_TOOL_DESCRIPTION, inputSchema: retainerFields },
-  async (request) => {
-    const cid = resolveCaseId();
-    const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/retainer/generate-for-agent`, {
-      method: 'POST', body: JSON.stringify(request)
-    });
-    return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
-  }
-);
 
 async function main() {
   const transport = new StdioServerTransport();

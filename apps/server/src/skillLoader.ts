@@ -93,22 +93,26 @@ export function loadAllSkills(): Array<SkillInfo & { body: string }> {
   return [...builtin, ...localSkills];
 }
 
-const DAILY_CASE_LOG_SKILL_ID = 'daily-case-log';
+const INTERNAL_SKILL_IDS = new Set(['daily-case-log', 'case-command', 'intake-guidance', 'wechat-team-todo']);
 
 export function listPublicSkills(): SkillInfo[] {
   return loadAllSkills()
-    .filter((skill) => skill.id !== DAILY_CASE_LOG_SKILL_ID)
+    .filter((skill) => !INTERNAL_SKILL_IDS.has(skill.id))
     .map(({ body: _b, ...info }) => info);
 }
 
 export function getSkillWithBody(skillId: string): (SkillInfo & { body: string }) | null {
-  if (skillId === DAILY_CASE_LOG_SKILL_ID) return null;
-  return loadAllSkills().find((s) => s.id === skillId || s.name === skillId) || null;
+  if (INTERNAL_SKILL_IDS.has(skillId)) return null;
+  return loadAllSkills().find((skill) => skill.id === skillId && skill.enabled) || null;
+}
+
+export function getBuiltinWorkflowSkill(skillId: 'daily-case-log' | 'case-command' | 'intake-guidance' | 'wechat-team-todo'): (SkillInfo & { body: string }) | null {
+  const sourcePath = path.join(BUILTIN_SKILLS_DIR, skillId, 'SKILL.md');
+  const skill = scanSkillDir(BUILTIN_SKILLS_DIR, 'builtin')
+    .find((candidate) => candidate.id === skillId && candidate.sourcePath === sourcePath);
+  return skill ? { ...skill, enabled: getSkillOverrides()[skill.id] ?? skill.enabled } : null;
 }
 
 export function getDailyCaseLogSkill(): (SkillInfo & { body: string }) | null {
-  const sourcePath = path.join(BUILTIN_SKILLS_DIR, DAILY_CASE_LOG_SKILL_ID, 'SKILL.md');
-  const skill = scanSkillDir(BUILTIN_SKILLS_DIR, 'builtin')
-    .find((candidate) => candidate.id === DAILY_CASE_LOG_SKILL_ID && candidate.sourcePath === sourcePath);
-  return skill ? { ...skill, enabled: getSkillOverrides()[skill.id] ?? skill.enabled } : null;
+  return getBuiltinWorkflowSkill('daily-case-log');
 }

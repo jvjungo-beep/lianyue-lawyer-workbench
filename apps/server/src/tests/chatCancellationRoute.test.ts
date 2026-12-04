@@ -1,7 +1,6 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { CaseProfile } from '@litigation/shared';
@@ -14,40 +13,34 @@ const { createApp } = await import('../index.js');
 const { closeAllCaseWatchers } = await import('../caseManager.js');
 const { saveCaseRow } = await import('../db.js');
 const app = await createApp();
-const sockets = new Set<import('node:net').Socket>();
-const model = http.createServer(async (req, res) => {
-  let raw = '';
-  for await (const chunk of req) raw += chunk;
-  const payload = JSON.parse(raw || '{}') as { messages?: unknown };
-  if (JSON.stringify(payload.messages || []).includes('八轮工具耗尽')) {
-    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    res.end(`data: ${JSON.stringify({ choices: [{ delta: {
-      tool_calls: [{ index: 0, id: `exhaust_${Date.now()}`, type: 'function', function: { name: 'list_case_tree', arguments: '{}' } }]
-    } }] })}\n\ndata: [DONE]\n\n`);
-    return;
-  }
-  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
-  res.write(': deliberately hanging\n\n');
+const { __setDshHarnessFactoryForTests } = await import('../dshBridge.js');
+const routes: Array<{ sessionId?: string; prompt: string }> = [];
+__setDshHarnessFactoryForTests((options) => {
+  assert.ok(options.launch?.args?.includes('sdk'));
+  return {
+    start: async () => undefined,
+    close: async () => undefined,
+    run: async (prompt: string, options: { sessionId?: string }) => {
+      routes.push({ sessionId: options.sessionId, prompt });
+      if (prompt.includes('仿真运行失败')) throw new Error('dsh 仿真运行失败');
+      if (prompt.includes('永久等待测试')) return new Promise(() => {});
+      return { finalResponse: '仿真 dsh 已完成' };
+    }
+  } as unknown as import('@deepseek-ai/dsh-sdk-client').DeepSeekHarness;
 });
-model.on('connection', (socket) => {
-  sockets.add(socket);
-  socket.on('close', () => sockets.delete(socket));
-});
-await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve));
-const modelAddress = model.address();
-if (!modelAddress || typeof modelAddress === 'string') throw new Error('mock model address unavailable');
-  await app.inject({
-    method: 'PATCH',
-    url: '/api/settings',
-    headers: { 'x-litigation-workbench': '1' },
+const settings = await app.inject({
+  method: 'PATCH',
+  url: '/api/settings',
+  headers: { 'x-litigation-workbench': '1' },
   payload: {
     chatProvider: 'openai-compatible',
-    chatBaseUrl: `http://127.0.0.1:${modelAddress.port}/v1`,
+    chatBaseUrl: 'http://127.0.0.1:9/v1',
     chatApiKey: 'mock-only',
-    chatModel: 'mock-hang',
+    chatModel: 'mock-dsh',
     agentEngine: 'direct'
   }
 });
+assert.equal(settings.json().agentEngine, 'dsh');
 await app.listen({ port: 0, host: '127.0.0.1' });
 const address = app.server.address();
 if (!address || typeof address === 'string') throw new Error('app address unavailable');
@@ -66,9 +59,8 @@ function seedChatCase(caseId: string, caseName: string): CaseProfile {
 }
 
 after(async () => {
-  for (const socket of sockets) socket.destroy();
-  await new Promise<void>((resolve) => model.close(() => resolve()));
   await app.close();
+  __setDshHarnessFactoryForTests();
   await closeAllCaseWatchers();
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -111,18 +103,18 @@ test('请求体读完不会误取消聊天；停止接口才真正终止永久�
   await reader.cancel().catch(() => undefined);
 });
 
-test('八轮工具耗尽返回 error/failed，绝不持久化“已完成处理”助手消息', async () => {
-  const profile = seedChatCase('case_chat_exhaust_fixture', '工具耗尽路由测试案');
+test('dsh 运行失败返回 error/failed，绝不回退到直连或持久化成功助手消息', async () => {
+  const profile = seedChatCase('case_chat_exhaust_fixture', 'dsh 失败测试案');
   const response = await fetch(`${base}/api/cases/${profile.caseId}/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
-    body: JSON.stringify({ message: '八轮工具耗尽不得成功', skillId: 'case-qa' })
+    body: JSON.stringify({ message: '仿真运行失败不得成功', skillId: 'case-qa' })
   });
   assert.equal(response.status, 200);
   const streamText = await response.text();
   assert.match(streamText, /event: error/);
   assert.doesNotMatch(streamText, /event: done/);
-  assert.match(streamText, /连续 8 轮仅请求工具调用/);
+  assert.match(streamText, /dsh 仿真运行失败/);
 
   const messages = (await (await fetch(`${base}/api/cases/${profile.caseId}/messages`)).json()).messages as Array<{
     role: string;
@@ -132,4 +124,21 @@ test('八轮工具耗尽返回 error/failed，绝不持久化“已完成处理�
   assert.equal(messages.some((message) => message.content.includes('已完成处理')), false);
   const tasks = (await (await fetch(`${base}/api/tasks?limit=1`)).json()).tasks as Array<{ status: string }>;
   assert.equal(tasks[0].status, 'failed');
+});
+
+test('清空对话轮换 dsh 会话，后续案件对话不再读取已清空的上下文', async () => {
+  const profile = seedChatCase('case_chat_reset_fixture', '清空案件对话测试案');
+  const prefix = '/api/cases/' + profile.caseId;
+  const headers = { 'content-type': 'application/json', 'x-litigation-workbench': '1' };
+  const chat = async (message: string) => (await fetch(base + prefix + '/chat', {
+    method: 'POST', headers, body: JSON.stringify({ message, skillId: 'case-qa' })
+  })).text();
+  assert.match(await chat('旧对话标记'), /event: done/);
+  assert.equal((await fetch(base + prefix + '/messages', {
+    method: 'DELETE', headers: { 'x-litigation-workbench': '1' }
+  })).status, 200);
+  assert.match(await chat('新对话标记'), /event: done/);
+  const [before, after] = routes.slice(-2);
+  assert.notEqual(before.sessionId, after.sessionId);
+  assert.doesNotMatch(after.prompt, /旧对话标记/);
 });

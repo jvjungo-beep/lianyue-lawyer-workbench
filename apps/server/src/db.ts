@@ -110,6 +110,10 @@ export function getDb(): DatabaseSync {
     );
 
     CREATE INDEX IF NOT EXISTS idx_chat_case ON chat_messages(case_id, created_at);
+    CREATE TABLE IF NOT EXISTS chat_session_revisions (
+      case_id TEXT PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
+      revision INTEGER NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS archive_history (
       id TEXT PRIMARY KEY,
@@ -1027,8 +1031,17 @@ export function updateChatMessageMetadata(msgId: string, metadata: ChatMessageRe
 }
 
 export function clearChatMessages(caseId: string): void {
-  const db = getDb();
-  db.prepare('DELETE FROM chat_messages WHERE case_id = ?').run(caseId);
+  withDocumentTransaction(() => {
+    const db = getDb();
+    db.prepare('DELETE FROM chat_messages WHERE case_id = ?').run(caseId);
+    db.prepare(`INSERT INTO chat_session_revisions (case_id, revision) VALUES (?, 1)
+      ON CONFLICT(case_id) DO UPDATE SET revision = revision + 1`).run(caseId);
+  });
+}
+
+export function getChatSessionRevision(caseId: string): number {
+  const row = getDb().prepare('SELECT revision FROM chat_session_revisions WHERE case_id = ?').get(caseId);
+  return Number(row?.revision || 0);
 }
 
 export function recordArchiveAction(entry: {
