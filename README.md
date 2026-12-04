@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.117`** · 累计迭代：**117 个版本**（`v0.1` → `v0.117`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.118`** · 累计迭代：**118 个版本**（`v0.1` → `v0.118`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.118` | 2026-12-04 | 统一案件搜索与快速换案，支持暂存续办、原件下载、批量归档及既有案件直接生成委托 Word | [HANDOVER_v0.118.md](docs/handover/HANDOVER_v0.118.md) |
 | `v0.117` | 2026-12-04 | 生产标准审查，修复台账迁移、归档回滚与误去重、原件编辑和模型故障降级 | [HANDOVER_v0.117.md](docs/handover/HANDOVER_v0.117.md) |
 | `v0.116` | 2026-12-04 | 复审修复同步根离线与基线、收件校验和并发归档、转入失败后保留原待办、委托向导保留当事人别名 | [HANDOVER_v0.116.md](docs/handover/HANDOVER_v0.116.md) |
 | `v0.115` | 2026-12-03 | 主界面新增“同步管理”入口，可直接管理监控根、排除与恢复；修复点 X 没反应：页面内二次确认替代原生 confirm，“识别坚果云目录”不再把已排除根加回监控，扫描器统一跳过排除根。服务端 450/450、Web 80/80、四包构建与应用内浏览器实测通过 | [HANDOVER_v0.115.md](docs/handover/HANDOVER_v0.115.md) |
