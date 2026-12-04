@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CaseDocument,
+  DeadlineParseResult,
   CaseProfile,
   CaseSummary,
   ChatMessageRecord,
@@ -50,7 +51,7 @@ export const App: React.FC = () => {
   const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks'>('today');
   const [caseTab, setCaseTab] = useState<CaseWorkspaceTab>(DEFAULT_CASE_TAB);
   const [focusDeadlineId, setFocusDeadlineId] = useState<string>();
-  const [deadlineCommandRequest, setDeadlineCommandRequest] = useState<{ text: string; nonce: number }>();
+  const [deadlineCommandRequest, setDeadlineCommandRequest] = useState<{ text: string; nonce: number; result?: DeadlineParseResult }>();
   const [settings, setSettings] = useState<RuntimeSettingsPublic | null>(null);
   const [ledgerStatus, setLedgerStatus] = useState<LedgerStatus | null>(null);
   const [cases, setCases] = useState<CaseSummary[]>([]);
@@ -452,17 +453,6 @@ export const App: React.FC = () => {
     const caseId = currentCaseId;
     const externalReferences = formatExternalRefs(externalRefsRef.current);
     setExternalRefsSynced([]);
-      if (referencedDocIds.length && /(?:生成|导出|编制|制作|整理).*证据(?:目录|清单)/.test(text) && !/审查|核对|分析/.test(text)) {
-        try {
-          const result = await api.generateEvidenceList(caseId, referencedDocIds);
-          const docs = await api.listDocuments(caseId);
-          if (!activation.isCurrent()) return;
-          setDocuments(docs.documents.filter((doc) => doc.caseId === caseId));
-          handleJumpCitation(result.document.id, 1);
-          notify('已用所选材料生成证据目录并在右侧预览打开');
-        } catch (err) { if (activation.isCurrent()) notify(String(err)); }
-        return;
-      }
     const effectiveSkillId = skillOverride || activeSkillId;
     const requestId = ++chatRequestRef.current;
     const controller = new AbortController();
@@ -734,63 +724,59 @@ export const App: React.FC = () => {
 
   const handleCaseCommand = async (text: string, options?: { referencedDocIds?: string[] }) => {
     if (!currentCaseId) return;
+    const caseId = currentCaseId;
+    const request = caseRequest(caseId);
+    if (!request) return;
     try {
-      if (/导出|生成|制作/.test(text) && /工作日志|办案日志|工作时间轴/.test(text)) {
-        const result = await api.exportCaseWorkLogs(currentCaseId);
-        const docsRes = await api.listDocuments(currentCaseId);
-        setDocuments(docsRes.documents);
-        setCaseTab('logs');
-        setSelectedDocId(result.wordDocument.id);
-        setPreviewPage(1);
-        setShowPreview(true);
-        notify(result.warning || `已导出 ${result.entryCount} 条工作记录，Word 和 JPG 已保存到本案「客户工作日志」目录`);
-        return;
-      }
-      const route = await api.routeCaseCommand(currentCaseId, text);
-      notify(route.reason);
+      const route = await api.routeCaseCommand(caseId, text);
+      if (!request.isCurrent()) return;
       if (route.kind === 'criminal-review') {
+        if (currentProfile?.businessCategory !== 'criminal') {
+          notify('请在刑事案件中使用阅卷面板');
+          return;
+        }
         setCaseTab('assistant');
-        await handleRunCriminalReview();
+        if (route.action === 'review-preflight') await handleRunCriminalReview();
+        else notify('请在刑事阅卷面板查看进度、续阅或停止');
         return;
       }
       if (route.kind === 'deadline') {
         setCaseTab('deadlines');
-        setDeadlineCommandRequest({ text, nonce: Date.now() });
+        setDeadlineCommandRequest({ text, nonce: Date.now(), result: route.deadline });
         return;
       }
-      if (route.kind === 'artifact') {
-        if (/生成|制作|整理|编制|导出/.test(text) && /证据(清单|目录)/.test(text)) {
-          const evidenceCount = documents.filter((d) => d.folderPath.startsWith('02_我方提交材料/02_我方证据材料')).length;
-          if (evidenceCount === 0) {
-            notify('本案还没有我方证据，请先收材料并完成归档');
-            return;
-          }
-          const created = await api.generateEvidenceList(currentCaseId);
-          const docsRes = await api.listDocuments(currentCaseId);
-          setDocuments(docsRes.documents);
-          setSelectedDocId(created.document.id);
-          setPreviewPage(1);
-          setShowPreview(true);
-          notify('证据清单已生成并在右侧预览打开，请审核后保存');
-          return;
-        }
-        setActiveSkillId('case-qa');
-        setCaseTab('assistant');
-        await handleSendChat(text, selectedDocId ? [selectedDocId] : [], 'case-qa');
+      if (route.action === 'work-log-export') {
+        const result = await api.exportCaseWorkLogs(caseId);
+        const docsRes = await api.listDocuments(caseId);
+        if (!request.isCurrent()) return;
+        setDocuments(docsRes.documents);
+        setCaseTab('logs');
+        handleJumpCitation(result.wordDocument.id, 1);
+        notify(result.warning || `已导出 ${result.entryCount} 条工作记录，Word 和 JPG 已保存到本案「客户工作日志」目录`);
         return;
       }
-      setActiveSkillId(route.skillId || 'case-qa');
+      if (route.action === 'evidence-list') {
+        const created = await api.generateEvidenceList(caseId, options?.referencedDocIds);
+        const docsRes = await api.listDocuments(caseId);
+        if (!request.isCurrent()) return;
+        setDocuments(docsRes.documents);
+        handleJumpCitation(created.document.id, 1);
+        notify('证据清单已生成并在右侧打开，请核对内容');
+        return;
+      }
+      const skillId = route.skillId || 'case-qa';
+      setActiveSkillId(skillId);
       setCaseTab('assistant');
       const refs = options?.referencedDocIds?.length
         ? options.referencedDocIds
-        : route.skillId === 'doc-deep-read' && selectedDocId
+        : skillId === 'doc-deep-read' && selectedDocId
           ? [selectedDocId]
           : [];
-      await handleSendChat(text, refs, route.skillId);
+      await handleSendChat(text, refs, skillId);
     } catch (err) {
-      notify(`指令办理失败：${err instanceof Error ? err.message : String(err)}`);
+      if (request.isCurrent()) notify(`指令办理失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      setExternalRefsSynced([]);
+      if (request.isCurrent()) setExternalRefsSynced([]);
     }
   };
 

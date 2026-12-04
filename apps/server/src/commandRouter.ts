@@ -1,69 +1,9 @@
-import { createModelClient, describeActualModel, getModelRequestDefaults, resolveChatModel } from './modelProvider.js';
-import type { DeadlineInput } from './workflowService.js';
-
-export type CaseCommandKind = 'deadline' | 'artifact' | 'assistant' | 'criminal-review';
-
-export interface CaseCommandRoute {
-  kind: CaseCommandKind;
-  skillId?: string;
-  reason: string;
-}
-
-export function routeCaseCommand(input: string): CaseCommandRoute {
-  const text = input.trim();
-  const hasAnalysisIntent = /(什么|哪些|哪里|怎么|如何|为何|为什么|是否|有没有|分析|审查|核对|梳理|总结|对比|漏洞|瑕疵|承认|回应|反驳|质证|责任分配|[？?]$)/.test(text);
-  const hasTimeSignal = /(20\d{2}[-年/.]\d{1,2}[-月/.]\d{1,2}|(?<!\d)\d{1,2}月\d{1,2}日?|今天|今日|明天|后天|大后天|(?:下|本|这)周[一二三四五六日天]|截止|期限|到期|日前|之前|上午|下午|中午|早上|晚上|\d{1,2}[点时:：]|[一二两三四五六七八九十]+[点时])/.test(text);
-  const hasCreateOrManageDeadlineIntent = /(新增|添加|记一下|记录|登记|提醒|安排|定于|将于|改为|改期|顺延|取消|办结|创建).*(节点|开庭|庭期|期限|举证|上诉|缴费|续封|查封|保全|会见|答辩期|履行期)/.test(text)
-    || /^(查看|列出).*(节点|期限)$/.test(text);
-  const hasArtifactActionIntent = /(生成|制作|导出|编制|整理|查看|打开|列出).*(证据(清单|目录)|案件成果|文书成果|已有成果)/.test(text)
-    || /^(证据(清单|目录)|案件成果|文书成果|已有成果)$/.test(text);
-  const hasCriminalReviewCommand = /^(?:刑事阅卷|(?:开始|启动|进行|继续|恢复|暂停|取消)阅卷|(?:开始|启动|继续|恢复|暂停|取消)刑事阅卷|刑事阅卷(?:状态|进度|范围))$/.test(text)
-    || /^(?:开始|启动|继续|恢复|暂停|取消).{0,6}刑事阅卷$/.test(text);
-
-  // Dedicated operation commands never fall back to unrestricted whole-case QA.
-  // Analytical questions about review notes remain ordinary model conversations.
-  if (hasCriminalReviewCommand) {
-    return { kind: 'criminal-review', skillId: 'criminal-review', reason: '识别为结构化刑事阅卷批次操作' };
-  }
-
-  if (/(生成|制作|出具|导出).{0,30}(委托手续|委托代理合同|辩护委托合同|授权委托书|会见信|法定代表人身份证明|律师事务所函|法律顾问合同|法律顾问服务合同)/.test(text)) {
-    return { kind: 'assistant', reason: '识别为生成委托手续文书' };
-  }
-
-  if (/(开庭|庭期|这场庭|节点|期限)/.test(text) && /改期|改到|改至|顺延|取消/.test(text)) {
-    return {kind:'deadline',reason:'定位原节点办理变更'};
-  }
-  if (
-    !hasCreateOrManageDeadlineIntent
-    && /庭前(?:准备|提纲|发问|补证|(?:工作)?底稿)|开庭准备|备庭|争议焦点|待证事实|发问提纲|补证清单|准备.{0,20}(?:开庭|庭审)|(?:开庭|庭审).{0,12}准备/.test(text)
-  ) {
-    return { kind: 'assistant', skillId: 'hearing-preparation', reason: '正在整理庭前准备底稿' };
-  }
-  if (hasArtifactActionIntent && !/(对方|被告|原告|审查|核对|漏洞|瑕疵|分析|质证)/.test(text)) {
-    return { kind: 'artifact', skillId: 'evidence-list', reason: '识别为案件成果或证据清单任务' };
-  }
-  if (
-    /(节点|开庭|庭期|期限|截止|举证|上诉|缴费|续封|查封|保全|会见|答辩期|履行期)/.test(text)
-    && (hasCreateOrManageDeadlineIntent || (hasTimeSignal && !hasAnalysisIntent))
-  ) {
-    return { kind: 'deadline', reason: '识别为时间、期限或程序节点任务' };
-  }
-  if (/精读|阅读|这份|这份材料|扫描件|截图/.test(text)) {
-    return { kind: 'assistant', skillId: 'doc-deep-read', reason: '识别为当前材料阅读任务' };
-  }
-  if (/归档|收件|整理材料|待确认/.test(text)) {
-    return { kind: 'assistant', skillId: 'case-archive', reason: '识别为案卷整理任务' };
-  }
-  return { kind: 'assistant', skillId: 'case-qa', reason: '识别为本案材料办理或问答任务' };
-}
+import type { CaseCommandRoute, DeadlineParseResult } from '@litigation/shared';
+import { runDshWorkflow } from './dshBridge.js';
+import { getBuiltinWorkflowSkill, getSkillWithBody } from './skillLoader.js';
+import { validEventDate, validEventTime, type DeadlineInput } from './workflowService.js';
 
 export type DeadlineDraft = Omit<DeadlineInput, 'caseId' | 'operationId' | 'sourceDocId'>;
-
-export interface DeadlineParseResult {
-  drafts: DeadlineDraft[];
-  parser: 'rules' | 'model';
-  modelLabel?: string;
-}
 
 function localIsoDate(date: Date): string {
   const y = date.getFullYear();
@@ -162,12 +102,14 @@ function resolveCalendarDate(year: number, month: number, day: number): string |
   return localIsoDate(candidate);
 }
 
+const ABSOLUTE_DATE = /(20\d{2})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})\s*日?/;
+
 export function parseDeadlineByRules(input: string, now = new Date()): DeadlineDraft[] {
   const text = input.trim();
   if (!text) return [];
   let eventDate = '';
   // PDF 排版常在数字与年月日之间留空白（如「2026 年 12 月 23 日」），日期匹配必须容忍。
-  const absolute = text.match(/(20\d{2})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})\s*日?/);
+  const absolute = text.match(ABSOLUTE_DATE);
   if (absolute) {
     eventDate = resolveCalendarDate(Number(absolute[1]), Number(absolute[2]), Number(absolute[3])) || '';
   } else {
@@ -213,55 +155,140 @@ export function parseDeadlineByRules(input: string, now = new Date()): DeadlineD
   }];
 }
 
-function cleanJson(raw: string): string {
-  return raw.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+const ASSISTANT_SKILLS = new Set(['case-qa', 'doc-deep-read', 'hearing-preparation', 'case-archive', 'retainer-documents']);
+const REVIEW_START = new Set(['刑事阅卷', '开始刑事阅卷', '启动刑事阅卷', '开始阅卷']);
+const REVIEW_CONTROLS = new Set(['继续阅卷', '恢复阅卷', '恢复刑事阅卷', '继续刑事阅卷', '暂停刑事阅卷', '取消刑事阅卷', '刑事阅卷进度', '刑事阅卷状态', '刑事阅卷范围']);
+const EVIDENCE_SHORTCUTS = new Set(['生成本案证据目录', '整理我方现有证据并生成证据目录']);
+
+function reviewRoute(action: 'review-preflight' | 'review-controls'): CaseCommandRoute {
+  return { kind: 'criminal-review', skillId: 'criminal-review', action, reason: '进入刑事阅卷面板' };
 }
 
-function normalizeDraft(raw: Record<string, unknown>): DeadlineDraft | null {
-  const eventDate = String(raw.eventDate || raw.event_date || '').trim();
-  const title = String(raw.title || raw.event || '').trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(eventDate) || !title) return null;
-  const eventTime = String(raw.eventTime || raw.event_time || '').trim();
-  return {
-    eventType: String(raw.eventType || raw.event_type || '其他'),
-    title: title.slice(0, 100),
-    eventDate,
-    eventTime: /^\d{2}:\d{2}$/.test(eventTime) ? eventTime : undefined,
-    place: raw.place ? String(raw.place) : undefined,
-    owner: raw.owner ? String(raw.owner) : undefined,
-    notes: raw.notes ? String(raw.notes) : undefined
-  };
+function assistantRoute(skillId: string, reason: string): CaseCommandRoute {
+  const selected = getSkillWithBody(skillId) || getSkillWithBody('case-qa');
+  return { kind: 'assistant', skillId: selected?.id, reason };
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function stringField(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function comparableText(value: string): string {
+  return value.normalize('NFKC').replace(/\s+/g, '');
+}
+
+function readCandidateSlot(raw: Record<string, unknown>, source: string, now: Date) {
+  const eventDate = stringField(raw.eventDate);
+  const eventTime = stringField(raw.eventTime);
+  const quote = stringField(raw.quote);
+  if (!validEventDate(eventDate) || (eventTime && !validEventTime(eventTime)) ||
+      !quote || !comparableText(source).includes(comparableText(quote))) return;
+  // Cross-check dates the native calendar parser understands. More expressive
+  // wording still requires an exact source quote and explicit user confirmation.
+  const normalizedQuote = quote.normalize('NFKC');
+  const [reference] = parseDeadlineByRules(normalizedQuote, now);
+  if (!reference && ABSOLUTE_DATE.test(normalizedQuote)) return;
+  if (reference && (reference.eventDate !== eventDate || reference.eventTime !== (eventTime || undefined))) return;
+  return { eventDate, eventTime: eventTime || undefined, quote };
+}
+
+function readDeadlinePlan(value: unknown, source: string, now: Date): DeadlineParseResult {
+  const raw = asRecord(value);
+  const parser = 'model' as const;
+  if (raw.intent === 'list' || raw.intent === 'cancel') return { parser, drafts: [], intent: raw.intent };
+  if (raw.intent === 'reschedule') {
+    const change = asRecord(raw.change);
+    const slot = readCandidateSlot(change, source, now);
+    const originalDate = stringField(change.originalDate);
+    if (slot && (!originalDate || validEventDate(originalDate))) {
+      return { parser, drafts: [], intent: 'reschedule', change: {
+        eventType: stringField(change.eventType) || undefined, originalDate: originalDate || undefined,
+        eventDate: slot.eventDate, eventTime: slot.eventTime
+      } };
+    }
+  }
+  if (raw.intent === 'create' && Array.isArray(raw.nodes)) {
+    const drafts = raw.nodes.slice(0, 12).flatMap((value) => {
+      const node = asRecord(value);
+      const slot = readCandidateSlot(node, source, now);
+      const title = stringField(node.title);
+      if (!slot || !title) return [];
+      return [{
+        title: title.slice(0, 100), eventType: stringField(node.eventType).slice(0, 40) || '其他',
+        eventDate: slot.eventDate, eventTime: slot.eventTime,
+        place: stringField(node.place).slice(0, 200) || undefined,
+        owner: stringField(node.owner).slice(0, 100) || undefined,
+        notes: `原话：${slot.quote}`
+      }];
+    });
+    if (drafts.length) return { parser, drafts, intent: 'create' };
+  }
+  return { parser, drafts: [], intent: 'clarify', message: '请补充明确日期，涉及改期请同时说明原节点。' };
+}
+
+export function parseDshJsonObject(text: string): Record<string, unknown> {
+  const clean = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  const value: unknown = JSON.parse(clean);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('dsh 未返回 JSON 对象');
+  return value as Record<string, unknown>;
+}
+
+async function modelCommand(text: string, now: Date, context: string): Promise<Record<string, unknown>> {
+  const skill = getBuiltinWorkflowSkill('case-command');
+  if (!skill?.enabled) throw new Error('案件指令技能不可用');
+  const prompt = [
+    skill.body,
+    `【本机日期】${localIsoDate(now)}`,
+    context,
+    `【律师当前原话】\n${JSON.stringify(text)}`
+  ].filter(Boolean).join('\n\n');
+  return parseDshJsonObject(await runDshWorkflow(prompt));
+}
+
+export async function routeCaseCommand(input: string, context = ''): Promise<CaseCommandRoute> {
+  const text = input.trim();
+  if (REVIEW_START.has(text)) return reviewRoute('review-preflight');
+  if (REVIEW_CONTROLS.has(text)) return reviewRoute('review-controls');
+  if (EVIDENCE_SHORTCUTS.has(text)) {
+    return { kind: 'artifact', skillId: 'evidence-list', action: 'evidence-list', reason: '生成本案证据目录' };
+  }
+  try {
+    const now = new Date();
+    const result = await modelCommand(text, now, context);
+    switch (result.route) {
+      case 'deadline':
+        return { kind: 'deadline', reason: '在案件待办中核对', deadline: readDeadlinePlan(result.deadline, text, now) };
+      case 'work-log-export':
+        return { kind: 'artifact', skillId: 'case-work-log-export', action: 'work-log-export', reason: '导出客户版工作日志' };
+      case 'evidence-list':
+        return { kind: 'artifact', skillId: 'evidence-list', action: 'evidence-list', reason: '生成本案证据目录' };
+      case 'review-preflight':
+      case 'review-controls':
+        return reviewRoute(result.route);
+      default:
+        if (typeof result.route === 'string' && ASSISTANT_SKILLS.has(result.route)) {
+          return assistantRoute(result.route, '交给本案助手办理');
+        }
+    }
+  } catch {
+    // No inferred write or workflow switch if routing fails. The original
+    // request can still go to the case conversation when its dsh is available.
+  }
+  return assistantRoute('case-qa', '按原话交给本案助手');
 }
 
 export async function parseDeadlineCommand(input: string): Promise<DeadlineParseResult> {
   const text = input.trim();
   if (!text) throw new Error('请直接告诉我需要办理的事项和时间');
-  const model = resolveChatModel();
-  if (model.apiKey || model.isLocal) {
-    try {
-      const client = createModelClient(model);
-      const completion = await client.chat.completions.create({
-        ...getModelRequestDefaults(model),
-        messages: [
-          {
-            role: 'system',
-            content: `你是律师工作台的节点信息提取器。今天是 ${localIsoDate(new Date())}（本地时区）。只输出 JSON：{"nodes":[{"eventType":"开庭/举证/上诉/缴费/查封续期/其他","title":"简短节点名称","eventDate":"YYYY-MM-DD","eventTime":"HH:MM或空","place":"地点或空","owner":"负责人或空","notes":"备注或空"}]}。必须根据原话计算相对日期，不得编造。缺少明确日期的节点不要输出。`
-          },
-          { role: 'user', content: text }
-        ],
-        response_format: { type: 'json_object' },
-        temperature: 0
-      });
-      const parsed = JSON.parse(cleanJson(completion.choices[0]?.message?.content || '{}')) as { nodes?: Array<Record<string, unknown>> };
-      const drafts = (parsed.nodes || []).map(normalizeDraft).filter((d): d is DeadlineDraft => Boolean(d));
-      if (drafts.length) return { drafts, parser: 'model', modelLabel: describeActualModel(model) };
-    } catch {
-      // Fall through to deterministic rules. Nothing has been persisted at this point.
-    }
+  try {
+    const now = new Date();
+    const result = await modelCommand(text, now, '这是待办台账中的自然语言输入。');
+    return readDeadlinePlan(result.deadline, text, now);
+  } catch {
+    return { parser: 'rules', drafts: [], intent: 'clarify', message: '自动识别暂不可用。可手动添加，或在原节点办理改期和取消。' };
   }
-  const drafts = parseDeadlineByRules(text);
-  if (!drafts.length) {
-    throw new Error('我没有识别到明确日期。请补充，例如“下周三上午九点在第二法庭开庭”。');
-  }
-  return { drafts, parser: 'rules' };
 }

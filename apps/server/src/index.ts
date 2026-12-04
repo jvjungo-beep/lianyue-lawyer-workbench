@@ -1735,11 +1735,13 @@ export async function createApp() {
   app.post<{Params:{caseId:string}}>('/api/cases/:caseId/bind-ledger', async req => bindLedger(req,req.params.caseId));
 
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/route-command', async (req, reply) => {
-    if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+    const row = getCaseRow(req.params.caseId);
+    if (!row) return reply.code(404).send({ error: '案件不存在' });
     const body = (req.body || {}) as { command?: string };
-    const command = String(body.command || '').trim();
+    const command = typeof body.command === 'string' ? body.command.trim() : '';
     if (!command) return reply.code(400).send({ error: '请输入需要办理的事项' });
-    return routeCaseCommand(command);
+    if (command.length > 20_000) return reply.code(400).send({ error: '指令超过长度限制，请分段发送' });
+    return routeCaseCommand(command, `【本案业务类型】${row.profile.businessCategory || '未分类'}`);
   });
 
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/deadlines/parse', async (req, reply) => {

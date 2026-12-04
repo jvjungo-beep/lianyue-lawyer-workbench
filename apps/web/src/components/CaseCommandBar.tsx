@@ -50,25 +50,30 @@ export const CaseCommandBar: React.FC<{
   const [dragging, setDragging] = useState(false);
   const [attachDoc, setAttachDoc] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const commandSequence = useRef(0);
   const reviewBusy = ['preflight', 'ocr', 'running'].includes(reviewOperation?.status || 'idle');
 
   useEffect(() => {
+    commandSequence.current += 1;
     setInput('');
     setAttachDoc(false);
+    setRunning(false);
   }, [caseId]);
   useEffect(() => setAttachDoc(false), [selectedDoc?.id]);
 
   const submit = async () => {
     const text = input.trim();
     if (!text || running || reviewBusy) return;
+    const sequence = ++commandSequence.current;
     setRunning(true);
     try {
       const refs = attachDoc && selectedDoc ? [selectedDoc.id] : [];
       await onCommand(text, refs.length ? { referencedDocIds: refs } : undefined);
+      if (sequence !== commandSequence.current) return;
       setInput('');
       setAttachDoc(false);
     } finally {
-      setRunning(false);
+      if (sequence === commandSequence.current) setRunning(false);
     }
   };
 

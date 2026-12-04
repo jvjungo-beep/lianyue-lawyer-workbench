@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CalendarClock, Check, ChevronDown, Pencil, RefreshCw, X } from 'lucide-react';
-import type { DeadlineRecord, NaturalDeadlineDraft } from '@litigation/shared';
+import type { DeadlineParseResult, DeadlineRecord, NaturalDeadlineDraft } from '@litigation/shared';
 import { api } from '../api';
 import { DeadlineEditorModal } from './DeadlineEditorModal';
 
@@ -9,7 +9,7 @@ interface DeadlinesPanelProps {
   onOpenSource: (id: string, page: number) => void;
   caseId: string;
   onNotify: (message: string) => void;
-  commandRequest?: { text: string; nonce: number };
+  commandRequest?: { text: string; nonce: number; result?: DeadlineParseResult };
   embedded?: boolean;
   refreshKey?: number;
 }
@@ -20,7 +20,9 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
   const [loading, setLoading] = useState(false);
   const [refreshError, setRefreshError] = useState<string>();
   const latestLoad = useRef(0);
-  const [command, setCommand] = useState('');
+  const [manual, setManual] = useState<{ title: string; eventType: string; eventDate: string; eventTime: string }>();
+  const [confirming, setConfirming] = useState(false);
+  const [planNotice, setPlanNotice] = useState('');
   const [parsing, setParsing] = useState(false);
   const [drafts, setDrafts] = useState<NaturalDeadlineDraft[]>([]);
   const [resultDrafts, setResultDrafts] = useState<Record<string, string>>({});
@@ -69,60 +71,66 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
     }
   }, [focusId, deadlines]);
 
-  const parse = async (text = command) => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    setCommand(trimmed);
-    if (/改期|改到|改至|顺延|取消/.test(trimmed)) {
-      setDrafts([]);
-      const current = await api.listDeadlines(caseId).catch(() => null);
-      const pending = (current?.deadlines || []).filter(d => d.status === 'pending' && (!/庭/.test(trimmed) || d.eventType === '开庭'));
-      if (current?.shared) { onNotify('共享台账的日期变更请在案件总控核对'); return; }
-      if (pending.length === 1 && !/取消/.test(trimmed)) {
-        const d = pending[0];
-        const expression = trimmed.split(/改期至|改期到|改到|改至|顺延到|顺延至|改期/).pop()?.trim();
-        const suggestion = expression ? (await api.parseDeadlineCommand(caseId, expression).catch(() => null))?.drafts[0] : undefined;
-        setMove({ id: d.id, date: suggestion?.eventDate || d.eventDate, time: suggestion?.eventTime || d.eventTime || '', expected: d.updatedAt });
-        setExpandedActionId(null);
-        document.getElementById(`node-${d.id}`)?.scrollIntoView({ block: 'center' });
-      }
-      onNotify('请在原节点核对新日期，或选择取消节点');
+  const applyPlan = async (result: DeadlineParseResult) => {
+    setDrafts(result.drafts);
+    setMove(undefined);
+    setPlanNotice(result.message || '');
+    if (result.intent === 'cancel') {
+      setPlanNotice('请在下方找到原事项，并在该事项上确认取消。');
+    }
+    if (result.intent !== 'reschedule' || !result.change) return;
+    const change = result.change;
+    const current = await api.listDeadlines(caseId);
+    setDeadlines(current.deadlines);
+    if (current.shared) { setPlanNotice('共享台账的日期变更请在案件总控核对。'); return; }
+    const pending = current.deadlines.filter((item) =>
+      item.status === 'pending' && (change.eventType || change.originalDate) &&
+      (!change.eventType || change.eventType === item.eventType) &&
+      (!change.originalDate || change.originalDate === item.eventDate));
+    if (pending.length !== 1) {
+      setPlanNotice('无法唯一定位要改期的节点，请在下方选择原事项。');
       return;
     }
-    setParsing(true);
-    try {
-      const res = await api.parseDeadlineCommand(caseId, trimmed);
-      setDrafts(res.drafts);
-      if (res.drafts.length === 0) onNotify('没有形成节点候选，请在下方补充明确日期');
-    } catch (err) {
-      setDrafts([]);
-      onNotify(err instanceof Error ? err.message : String(err));
-    } finally {
-      setParsing(false);
-    }
+    const item = pending[0];
+    setMove({ id: item.id, date: change.eventDate, time: change.eventTime || item.eventTime || '', expected: item.updatedAt });
+    setExpandedActionId(null);
+    window.requestAnimationFrame(() => document.getElementById(`node-${item.id}`)?.scrollIntoView({ block: 'center' }));
   };
 
   useEffect(() => {
     if (!commandRequest?.text.trim()) return;
-    setCommand(commandRequest.text);
-    void parse(commandRequest.text);
+    setParsing(true);
+    setPlanNotice('');
+    setDrafts([]);
+    setMove(undefined);
+    const apply = async () => {
+      try {
+        await applyPlan(commandRequest.result ?? await api.parseDeadlineCommand(caseId, commandRequest.text));
+      } catch (error) {
+        setPlanNotice(error instanceof Error ? error.message : String(error));
+      } finally {
+        setParsing(false);
+      }
+    };
+    void apply();
   }, [commandRequest?.nonce]);
 
   const confirmDraft = async (draft: NaturalDeadlineDraft) => {
+    if (confirming) return;
+    setConfirming(true);
     try {
-      if (/改期|改到|改至|顺延|取消/.test(command)) {
-        onNotify('请在原节点上选择改期或取消');
-        return;
-      }
       await api.createDeadline(caseId, {
         ...draft,
         operationId: `natural:${caseId}:${draft.eventDate}:${draft.eventType}:${draft.title}`
       });
       setDrafts((prev) => prev.filter((item) => item !== draft));
+      setManual(undefined);
       await load();
       onNotify('节点已确认写入本案台账');
     } catch (err) {
       onNotify(`写入失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setConfirming(false);
     }
   };
 
@@ -166,10 +174,31 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
             <h2 className="text-sm font-semibold text-slate-900">节点台账</h2>
             <p className="text-xs text-slate-500 mt-0.5">到「办案」页说出事项与明确日期，即可回到这里确认写入</p>
           </div>
+          <div className="flex items-center gap-2">
+          <button type="button" onClick={() => setManual({ title: '', eventType: '其他', eventDate: '', eventTime: '' })} className="btn-secondary px-3 py-1.5 text-xs">手动添加</button>
           <button onClick={() => void load()} title="刷新节点" className="p-2 rounded border border-slate-200 bg-white cursor-pointer">
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
+          </div>
         </div>
+
+        {manual && <form className="rounded-xl border border-slate-200 bg-white p-3 grid grid-cols-2 gap-3 text-xs" onSubmit={(event) => {
+          event.preventDefault();
+          void confirmDraft({ ...manual, title: manual.title.trim(), eventTime: manual.eventTime || undefined });
+        }}>
+          <label>事项名称<input required value={manual.title} onChange={(event) => setManual({ ...manual, title: event.target.value })} className="field-control mt-1 w-full" /></label>
+          <label>事项类型<select value={manual.eventType} onChange={(event) => setManual({ ...manual, eventType: event.target.value })} className="select-control mt-1 w-full">
+            {['其他', '开庭', '举证', '上诉', '缴费', '保全到期', '查封续期'].map((type) => <option key={type}>{type}</option>)}
+          </select></label>
+          <label>明确日期<input required type="date" value={manual.eventDate} onChange={(event) => setManual({ ...manual, eventDate: event.target.value })} className="field-control mt-1 w-full" /></label>
+          <label>时间<input type="time" value={manual.eventTime} onChange={(event) => setManual({ ...manual, eventTime: event.target.value })} className="field-control mt-1 w-full" /></label>
+          <div className="col-span-2 flex justify-end gap-2">
+            <button type="button" className="btn-secondary px-3 py-1" onClick={() => setManual(undefined)}>放弃</button>
+            <button type="submit" className="brand-primary px-3 py-1 text-white disabled:opacity-50" disabled={confirming || !manual.title.trim() || !manual.eventDate}>确认写入</button>
+          </div>
+        </form>}
+
+        {planNotice && <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">{planNotice}</p>}
 
         {refreshError && (
           <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
@@ -187,7 +216,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
           <section className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-3">
             <div>
               <h3 className="text-xs font-semibold text-slate-900">请确认识别结果</h3>
-              <p className="mt-1 text-[11px] text-slate-500">不对就放弃并在底部重新描述；只有点击确认才会写入台账。</p>
+              <p className="mt-1 text-[11px] text-slate-500">请核对事项和日期。点击确认才会写入台账。</p>
             </div>
             {drafts.map((draft, index) => (
               <div key={`${draft.title}-${draft.eventDate}-${index}`} className="rounded-lg border border-slate-200 bg-white p-3">
@@ -196,7 +225,7 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({ caseId, onNotify
                 {draft.notes && <div className="mt-1 text-[10px] text-slate-400">{draft.notes}</div>}
                 <div className="mt-3 flex justify-end gap-2">
                   <button onClick={() => setDrafts((prev) => prev.filter((_, i) => i !== index))} className="flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-500 cursor-pointer"><X className="w-3 h-3" />放弃</button>
-                  <button onClick={() => void confirmDraft(draft)} className="flex items-center gap-1 rounded brand-primary px-3 py-1.5 text-[11px] text-white cursor-pointer"><Check className="w-3 h-3" />确认写入</button>
+                  <button disabled={confirming} onClick={() => void confirmDraft(draft)} className="flex items-center gap-1 rounded brand-primary px-3 py-1.5 text-[11px] text-white cursor-pointer"><Check className="w-3 h-3" />确认写入</button>
                 </div>
               </div>
             ))}

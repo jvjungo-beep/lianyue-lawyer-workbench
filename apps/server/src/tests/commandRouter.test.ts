@@ -1,38 +1,79 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDeadlineByRules, routeCaseCommand } from '../commandRouter.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-test('routes evidence-list work to artifacts', () => {
-  const route = routeCaseCommand('生成本案证据目录');
-  assert.equal(route.kind, 'artifact');
-  assert.equal(route.skillId, 'evidence-list');
+const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'workbench-command-'));
+process.env.CASE_STORAGE_ROOT = storage;
+const { runtimeConfig } = await import('../config.js');
+const { __setDshHarnessFactoryForTests, closeAllDshHarnesses } = await import('../dshBridge.js');
+const { parseDeadlineByRules, routeCaseCommand } = await import('../commandRouter.js');
+
+Object.assign(runtimeConfig, { chatProvider: 'openai-compatible', chatBaseUrl: 'http://127.0.0.1:1/v1', chatModel: 'qwen-mock' });
+let next: object | Error;
+let prompt = '';
+__setDshHarnessFactoryForTests((options) => {
+  assert.ok(options.launch?.args?.includes('sdk-minimal'));
+  return {
+    start: async () => undefined,
+    close: async () => undefined,
+    run: async (input: string) => {
+      prompt = input;
+      if (next instanceof Error) throw next;
+      return { finalResponse: JSON.stringify(next) };
+    }
+  } as unknown as import('@deepseek-ai/dsh-sdk-client').DeepSeekHarness;
+});
+after(async () => {
+  await closeAllDshHarnesses();
+  __setDshHarnessFactoryForTests();
+  fs.rmSync(storage, { recursive: true, force: true });
 });
 
-test('routes time and procedural work to deadlines', () => {
-  assert.equal(routeCaseCommand('下周三上午九点开庭').kind, 'deadline');
-  assert.equal(routeCaseCommand('12月30日前提交上诉状').kind, 'deadline');
+test('明确证据目录快捷入口不调用模型', async () => {
+  assert.equal((await routeCaseCommand('生成本案证据目录')).action, 'evidence-list');
+  assert.equal(prompt, '');
 });
 
-test('routes ordinary case work to the assistant with a business capability', () => {
-  const route = routeCaseCommand('这份材料有哪些形式瑕疵');
-  assert.equal(route.kind, 'assistant');
-  assert.equal(route.skillId, 'doc-deep-read');
-  assert.equal(routeCaseCommand('本案已付金额是多少').skillId, 'case-qa');
+test('语言判断由工作台 skill 和 dsh 处理，否定导出与庭前准备均不触发写入', async () => {
+  next = { route: 'case-qa' };
+  assert.equal((await routeCaseCommand('先别生成工作日志，只告诉我里面记了什么')).kind, 'assistant');
+  assert.match(prompt, /被否定/);
+  assert.match(prompt, /先别生成工作日志/);
+  next = { route: 'hearing-preparation' };
+  assert.equal((await routeCaseCommand('明天有庭，给我拟好发问提纲')).skillId, 'hearing-preparation');
+  next = { route: 'retainer-documents' };
+  assert.equal((await routeCaseCommand('请只给我一份会见信 Word')).skillId, 'retainer-documents');
 });
 
-test('routes hearing preparation with dates to the assistant and leaves scheduling in the deadline workflow', () => {
-  for (const command of [
-    '帮我准备下周三上午九点开庭，列出争议焦点和补证清单',
-    '明天下午开庭，帮我准备一下',
-    '按这份答辩状拟一份发问提纲',
-    '按庭前底稿补三个给委托人的问题'
-  ]) {
-    const route = routeCaseCommand(command);
-    assert.equal(route.kind, 'assistant');
-    assert.equal(route.skillId, 'hearing-preparation');
-  }
-  assert.equal(routeCaseCommand('登记明天上午九点开庭').kind, 'deadline');
-  assert.equal(routeCaseCommand('庭期改到下周三，庭前准备后面再做').kind, 'deadline');
+test('同一次 dsh 分流可返回多个待办，坏日期、坏时间和无原话的候选被丢弃', async () => {
+  next = { route: 'deadline', deadline: { intent: 'create', nodes: [
+    { title: '开庭', eventType: '开庭', eventDate: '2030-04-15', eventTime: '09:30', quote: '2030年4月15日上午9点半' },
+    { title: '补证', eventType: '举证', eventDate: '2030-04-20', quote: '2030年4月20日' },
+    { title: '伪造', eventType: '其他', eventDate: '2030-02-30', quote: '2030年4月20日' },
+    { title: '伪造时间', eventType: '其他', eventDate: '2030-04-20', eventTime: '25:70', quote: '2030年4月20日' },
+    { title: '无原话', eventType: '其他', eventDate: '2030-04-20', quote: '2030年4月28日' },
+    { title: '旧新日期错位', eventType: '其他', eventDate: '2030-04-15', quote: '2030年4月20日' }
+  ] } };
+  const route = await routeCaseCommand('2030年4月15日上午9点半开庭；2030年4月20日补证，都登记');
+  assert.equal(route.kind, 'deadline');
+  assert.deepEqual(route.deadline?.drafts.map((draft) => draft.title), ['开庭','补证']);
+  next = { route: 'deadline', deadline: { intent: 'cancel' } };
+  assert.equal((await routeCaseCommand('撤消那一场庭')).deadline?.intent, 'cancel');
+  next = { route: 'deadline', deadline: { intent: 'reschedule', change: {
+    eventType: '开庭', originalDate: '2030-04-15', eventDate: '2030-04-21', eventTime: '15:00', quote: '2030年4月21日下午3点'
+  } } };
+  const move = await routeCaseCommand('原2030年4月15日的开庭挪到2030年4月21日下午3点');
+  assert.equal(move.deadline?.change?.eventDate, '2030-04-21');
+  assert.equal(move.deadline?.drafts.length, 0);
+});
+
+test('模型失败或返回未授权路由时保留原话供本案对话，绝不猜测写入动作', async () => {
+  next = { route: 'local:foreign', args: { write: true } };
+  assert.equal((await routeCaseCommand('不要记录开庭')).skillId, 'case-qa');
+  next = new Error('fixture server offline');
+  assert.equal((await routeCaseCommand('不要导出工作日志')).kind, 'assistant');
 });
 
 test('parses absolute dates and afternoon time without model access', () => {
@@ -75,18 +116,7 @@ test('parses month-day without explicit year and rolls past dates to next year',
   assert.equal(jan[0].eventTime, '10:00');
 });
 
-test('does not hijack analytical questions about hearings, evidence burden, or opponent lists', () => {
-  assert.deepEqual(
-    { kind: routeCaseCommand('开庭笔录里对方承认了什么').kind, skillId: routeCaseCommand('开庭笔录里对方承认了什么').skillId },
-    { kind: 'assistant', skillId: 'case-qa' }
-  );
-  assert.equal(routeCaseCommand('帮我分析本案的举证责任分配').kind, 'assistant');
-  assert.equal(routeCaseCommand('审查对方提交的证据目录有哪些漏洞').kind, 'assistant');
-  const readRoute = routeCaseCommand('这份开庭传票有哪些形式瑕疵');
-  assert.equal(readRoute.kind, 'assistant');
-  assert.equal(readRoute.skillId, 'doc-deep-read');
-});
 
-test('missing dates never produce a persistable candidate', () => {
+test('missing dates never produce a candidate', () => {
   assert.deepEqual(parseDeadlineByRules('记得提交代理词'), []);
 });

@@ -546,12 +546,17 @@ export interface DeadlineParseResult {
   drafts: NaturalDeadlineDraft[];
   parser: 'rules' | 'model';
   modelLabel?: string;
+  intent?: 'create' | 'reschedule' | 'cancel' | 'list' | 'clarify';
+  change?: { eventType?: string; originalDate?: string; eventDate: string; eventTime?: string };
+  message?: string;
 }
 
 export interface CaseCommandRoute {
   kind: 'deadline' | 'artifact' | 'assistant' | 'criminal-review';
   skillId?: string;
   reason: string;
+  action?: 'evidence-list' | 'work-log-export' | 'review-preflight' | 'review-controls';
+  deadline?: DeadlineParseResult;
 }
 
 export interface ScannedCaseItem {

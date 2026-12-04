@@ -139,7 +139,7 @@ function fail(message: string, statusCode = 400): never {
   throw Object.assign(new Error(message), { statusCode });
 }
 
-function validEventDate(value: string): boolean {
+export function validEventDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
@@ -151,7 +151,7 @@ function normalizedEventType(value: string): string {
   return value.replace(/[\s·]/g, '');
 }
 
-function validEventTime(value?: string | null): boolean {
+export function validEventTime(value?: string | null): boolean {
   return !!value && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 }
 
