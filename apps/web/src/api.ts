@@ -992,7 +992,17 @@ export const api = {
     req<{
       registeredCount: number;
       skippedCount: number;
-      results: Array<{ absPath: string; caseId: string; caseName: string; existed: boolean; overrodeExclusion?: boolean }>;
+      failedCount: number;
+      results: Array<{
+        absPath: string;
+        caseId: string;
+        caseName: string;
+        existed: boolean;
+        status: 'registered' | 'existing' | 'failed';
+        error?: string;
+        overrodeExclusion?: boolean;
+      }>;
+      warning?: string;
     }>('/api/scan/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
