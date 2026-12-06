@@ -6,6 +6,14 @@
 
 ---
 
+## v0.121（2026-12-06）— 全面代码审查修复、删除二次确认与稳定性加固
+
+- **删除操作全面二次确认（Double Check）**：在 `AGENTS.md`、`skills/case-command/SKILL.md` 及 `dshBridge` 系统提示中增加删除二次确认强约束；Web UI 中收件箱移除单条、文件树删除、`CaseCommandBar` 清空对话、律师名册删除与排除案卷解除统一改为页面内二次确认。
+- **收件箱、庭期/保全候选、时间与目录路由修复**：修复收件箱默认路径未穿透到文书类型/文件名、「非法院材料」子目录与「对方/我方」目录误匹配、无真实目录且从收件箱推荐时可建议新建「法院文件」；校验 `intakeId`、按匹配案件 `templateKey` 建案、补齐 `confirmHearing`/`confirmPreservation` 类型并修复短信流式 20MiB 防 OOM；排除判决/裁定/已开庭与已解除/过期保全，修复冒号/第N点时间解析与 2 月 29 日跨闰年计算。
+- **直连模型循环、MCP 与核心数据加固**：`runDirectDeepSeekLoop` 严格校验工具 JSON 与 `update_case_profile` 白名单 + 台账同步；`openedCaseSessions` 改 `WeakMap` 并按会话过滤增量；`legal-mcp` 增加 45 秒超时；内部技能禁止 API 覆盖；数据库开启 `busy_timeout=5000`、`SAVEPOINT` 事务包裹、跨机 `roleLabel` 保留与解除排除磁盘清理。
+- **OCR、编辑器、刑事阅卷、微信稳定性与前端 XSS 防护**：MinerU 网关全请求受超时配额与失败清理保护；Word/文本保存加事务保护与随机备份名；修复刑事阅卷 `completedAt` 时序与损坏运行态放弃；微信长轮询防重入/退避与启动收件状态对账；修复 Python 单测 `test_isolated_import_supports_execution_mode`；聊天区启用 `marked` 自定义转义 Renderer 防 XSS，并加固 `App.tsx`、`PreviewPane`、`SuperDocEditor`、`PdfContinuousViewer`、`GlobalIntakeModal`、`SettingsModal`、`TodayDashboard` 与 `TeamTodoPanel`。
+- **验证与服务**：四包构建通过，`pnpm test:all` 全绿（服务端 485/485、Web 84/84、MCP 3/3、Python 120/120、计算引擎 1/1）；本机 3090 服务已重建重启。详见 [v0.121 交接文档](docs/handover/HANDOVER_v0.121.md)。
+
 ## v0.120（2026-12-06）— 当前 OCR 与五处缺陷
 
 - 右栏登记、刷新预览和重新解析只读本地文字，不再调用视觉模型或远程 OCR。全文 OCR 仍从左栏「PDF转MD」、收件强制识别和微信扫描件进入。
