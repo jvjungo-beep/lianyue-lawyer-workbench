@@ -1,10 +1,10 @@
 /**
  * 微信下载法院文书的后台处理：
- * 正文（本地文字层 / 扫描件才走远程 MinerU）→ 结构化抽取 → 案号或唯一当事人关联案件
+ * 正文（本地文字层 / 扫描件才走 PRO 4000 当前 OCR）→ 结构化抽取 → 案号或唯一当事人关联案件
  * → 仅在「文书明示日期 + 唯一案件」时落待办 → 一条纯文本回执发回微信。
  *
  * 红线：保全到期日只取文书明示值，缺失绝不按 1 年/2 年/3 年推算；案件歧义不猜。
- * MinerU 复用 parsePdfWithMineru()（自带串行队列 / 逐页分片 / 19MiB / 隐私守卫）。
+ * OCR 复用 parsePdfWithMineru()（自带串行队列 / 逐页分片 / 19MiB / 隐私守卫，不指定模型）。
  */
 import crypto from 'node:crypto';
 import {
@@ -158,7 +158,7 @@ function copyToTemp(filePath: string, fileName: string): string {
   return target;
 }
 
-/** 本地文字层优先；仅扫描件（无正文）才提交远程 MinerU，不另写队列/分片。 */
+/** 本地文字层优先；仅扫描件（无正文）才提交 PRO 4000 当前 OCR，不另写队列/分片，也不指定模型。 */
 async function extractFileText(
   absPath: string,
   fileName: string

@@ -521,7 +521,7 @@ export async function parseDocumentFile(params: {
               const nativeFallback = nativePages[p - 1]?.text?.trim();
               pages.push({
                 pageNumber: p,
-                text: nativeFallback || `[扫描件第 ${p} 页：默认仅由视觉模型识读前 ${rendered.length} 页以完成归档；如需全文 OCR，可在预览区点击「MinerU OCR」]`,
+                text: nativeFallback || `[扫描件第 ${p} 页：默认仅由视觉模型识读前 ${rendered.length} 页以完成归档；如需全文 OCR，请用左栏「PDF转MD」]`,
                 locatorType: 'physical_page'
               });
             }
@@ -545,13 +545,13 @@ export async function parseDocumentFile(params: {
     }
 
     if (getEffectiveMineruApiKey() && runtimeConfig.allowCloudModels) {
-      onProgress?.(`检测到扫描版 PDF（${totalPages || '?'} 页），提交至 Pro 4000 MinerU 逐页 OCR...`);
+      onProgress?.(`检测到扫描版 PDF（${totalPages || '?'} 页），提交至 PRO 4000 当前 OCR 逐页识别...`);
       const mineruRes = await parsePdfWithMineru(buffer, fileName, onProgress);
       return {
         pages: mineruRes.pages,
         pageCount: mineruRes.pageCount,
         parseMethod: 'mineru_ocr',
-        visualNotes: `Pro 4000 MinerU 逐页 OCR（共 ${mineruRes.pageCount} 页，${mineruRes.chunks.length} 个真实页面任务）`
+        visualNotes: `PRO 4000 当前 OCR 逐页识别（共 ${mineruRes.pageCount} 页，${mineruRes.chunks.length} 个真实页面任务）`
       };
     }
 
@@ -580,14 +580,14 @@ export async function parseDocumentFile(params: {
       };
     }
     if (forceMineru && getEffectiveMineruApiKey() && ['.png', '.jpg', '.jpeg'].includes(ext)) {
-      onProgress?.('正在将图片封装为单页 PDF 并发送至 Pro 4000 MinerU OCR...');
+      onProgress?.('正在将图片封装为单页 PDF 并发送至 PRO 4000 当前 OCR...');
       const pdfBuf = await wrapImageAsPdf(buffer, ext);
       const mineruRes = await parsePdfWithMineru(pdfBuf, `${path.basename(fileName, ext)}.pdf`, onProgress);
       return {
         pages: mineruRes.pages.map((p) => ({ ...p, locatorType: 'image' as const })),
         pageCount: 1,
         parseMethod: 'mineru_ocr',
-        visualNotes: '图片已通过 Pro 4000 MinerU OCR 完成识别'
+        visualNotes: '图片已通过 PRO 4000 当前 OCR 完成识别'
       };
     }
     if (runtimeConfig.visionModel) {
@@ -602,14 +602,14 @@ export async function parseDocumentFile(params: {
         };
       } catch (visionErr) {
         if (getEffectiveMineruApiKey() && ['.png', '.jpg', '.jpeg'].includes(ext)) {
-          onProgress?.('视觉接口回退，改用 Pro 4000 MinerU OCR 解析图片...');
+          onProgress?.('视觉接口回退，改用 PRO 4000 当前 OCR 解析图片...');
           const pdfBuf = await wrapImageAsPdf(buffer, ext);
           const mineruRes = await parsePdfWithMineru(pdfBuf, `${path.basename(fileName, ext)}.pdf`, onProgress);
           return {
             pages: mineruRes.pages.map((p) => ({ ...p, locatorType: 'image' as const })),
             pageCount: 1,
             parseMethod: 'mineru_ocr',
-            visualNotes: `视觉接口回退（${visionErr instanceof Error ? visionErr.message : 'err'}），已改用 MinerU OCR`
+            visualNotes: `视觉接口回退（${visionErr instanceof Error ? visionErr.message : 'err'}），已改用 PRO 4000 当前 OCR`
           };
         }
         throw visionErr;
@@ -629,16 +629,28 @@ export async function parseDocumentFile(params: {
 export async function ensureDocxPreviewFile(absPath: string, ext: string, cacheDir: string): Promise<string | null> {
   const lower = ext.toLowerCase();
   if (lower === '.docx') return absPath;
-  if (['.doc', '.wps', '.rtf'].includes(lower) && runtimeConfig.libreOfficeBin) {
-    const { outDir, expectedPath: cached } = getWordCacheTarget(cacheDir, 'converted', absPath, 'docx');
-    if (fs.existsSync(cached)) return cached;
-    try {
-      return await convertViaLibreOffice(absPath, 'docx', outDir);
-    } catch {
-      return null;
-    }
+  if (!['.doc', '.wps', '.rtf'].includes(lower) || !runtimeConfig.libreOfficeBin) return null;
+  const fd = fs.openSync(absPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  let buffer: Buffer;
+  try {
+    if (!fs.fstatSync(fd).isFile()) return null;
+    buffer = fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
   }
-  return null;
+  const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
+  const outDir = path.join(cacheDir, 'converted', hash);
+  const base = path.basename(absPath, path.extname(absPath));
+  const expectedPath = path.join(outDir, `${base}.docx`);
+  if (fs.existsSync(expectedPath)) return expectedPath;
+  fs.mkdirSync(outDir, { recursive: true });
+  const sourceCopy = path.join(outDir, `${base}${lower}`);
+  fs.writeFileSync(sourceCopy, buffer);
+  try {
+    return await convertViaLibreOffice(sourceCopy, 'docx', outDir);
+  } catch {
+    return null;
+  }
 }
 
 export function getTempDir(): string {

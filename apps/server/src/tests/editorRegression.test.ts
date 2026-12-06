@@ -109,3 +109,17 @@ test('DOCX 正文与 SuperDoc 共用 sourceSha/expectedSha，陈旧保存不写�
   const after = await serveSuperDocFile(doc.id);
   assert.equal(after.sourceSha, result.document.sha256);
 });
+
+test('原件下载打开不跟随事后换上的符号链接', () => {
+  const { rootPath } = createNewCase({ caseName: '虚拟原件下载软链测试' });
+  const relPath = '07_客户补充材料/原件.txt';
+  const sourcePath = path.join(rootPath, relPath);
+  fs.mkdirSync(path.dirname(sourcePath), { recursive: true });
+  fs.writeFileSync(sourcePath, 'case-bytes');
+  const outside = path.join(storage, 'outside-raw.txt');
+  fs.writeFileSync(outside, 'outside-bytes');
+  fs.rmSync(sourcePath);
+  fs.symlinkSync(outside, sourcePath);
+  assert.throws(() => caseFiles.openSafeCaseReadStream(rootPath, relPath), /符号链接|普通|目录/);
+  assert.equal(fs.readFileSync(outside, 'utf-8'), 'outside-bytes');
+});

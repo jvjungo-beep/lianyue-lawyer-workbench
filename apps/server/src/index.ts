@@ -78,6 +78,7 @@ import {bindings, bindLedger, sharedNodes, addSharedNode, changeSharedNode, edit
 import { discoverBusinessControlSources, importBusinessControlDeadlines } from './businessControlImport.js';
 import { browseFolders, createSubfolder, pickFolderNative } from './folderPicker.js';
 import { isClosedCaseName, scanLocalCasesWithAi } from './localCaseScanner.js';
+import { applyBusinessCategoryRules, isStandaloneContractReviewMatter } from './businessCategoryRules.js';
 import {
   getIncrementalScanStatus,
   updateIncrementalScanConfig,
@@ -89,7 +90,7 @@ import {
   stopIncrementalCaseScanner
 } from './incrementalCaseScanner.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
-import { createCaseSubfolder, findDuplicateDocumentOnDisk, getUniqueCaseFilePath, listCaseFileTree, moveCaseDocumentSafely, openCaseFileLocally } from './caseFiles.js';
+import { createCaseSubfolder, findDuplicateDocumentOnDisk, getUniqueCaseFilePath, listCaseFileTree, moveCaseDocumentSafely, openCaseFileLocally, openSafeCaseReadStream } from './caseFiles.js';
 import { getCaseOcrStatus, runCaseIncrementalOcr } from './caseOcrService.js';
 import { addCaseLog, assignDailyCaseLog, CaseLogError, listCaseLogs, listPendingDailyCaseLogs, recordDailyCaseLog } from './caseLogService.js';
 import { exportCaseWorkLogs } from './caseLogExporter.js';
@@ -731,7 +732,7 @@ export async function createApp() {
   app.post<{ Params: { caseId: string }; Body: { relPath?: string; previewOnly?: boolean } }>('/api/cases/:caseId/register-file', async (req, reply) => {
     const relPath = String(req.body?.relPath || '').trim();
     if (!relPath) return reply.code(400).send({ error: '缺少文件相对路径' });
-    return registerCaseFile(req.params.caseId, relPath, { previewOnly: Boolean(req.body?.previewOnly) });
+    return registerCaseFile(req.params.caseId, relPath, { previewOnly: true });
   });
 
   app.post<{ Params: { caseId: string }; Body: { relPath?: string; reveal?: boolean } }>('/api/cases/:caseId/open-file', async (req, reply) => {
@@ -1209,7 +1210,6 @@ export async function createApp() {
     const caseRow = getCaseRow(doc.caseId);
     if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
 
-    const body = (req.body || {}) as { forceMineru?: boolean };
     const absPath = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
     const cacheDir = resolveSafeCasePath(caseRow.rootPath, '.litigation_index');
     const parsed = await parseDocumentFile({
@@ -1218,7 +1218,8 @@ export async function createApp() {
       ext: doc.ext,
       mimeType: doc.mimeType,
       cacheDir,
-      forceMineru: Boolean(body.forceMineru)
+      skipVision: true,
+      forceMineru: false
     });
 
     const updated: CaseDocument = {
@@ -1268,7 +1269,7 @@ export async function createApp() {
     const mime = MIME_BY_EXT[doc.ext.toLowerCase()] || doc.mimeType || 'application/octet-stream';
     reply.header('Content-Type', mime);
     reply.header('Content-Disposition', `${req.query.download === '1' ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(doc.fileName)}`);
-    return reply.send(fs.createReadStream(absPath));
+    return reply.send(openSafeCaseReadStream(caseRow.rootPath, doc.relPath));
   });
 
   app.get<{ Params: { docId: string } }>('/api/documents/:docId/docx-preview', async (req, reply) => {
@@ -1282,8 +1283,9 @@ export async function createApp() {
     if (!previewPath || !fs.existsSync(previewPath)) {
       return reply.code(404).send({ error: '无法生成 Word 预览文件' });
     }
+    const previewRel = path.relative(path.resolve(caseRow.rootPath), path.resolve(previewPath)).split(path.sep).join('/');
     reply.header('Content-Type', MIME_BY_EXT['.docx']);
-    return reply.send(fs.createReadStream(previewPath));
+    return reply.send(openSafeCaseReadStream(caseRow.rootPath, previewRel));
   });
 
   app.get<{ Params: { docId: string } }>('/api/documents/:docId/word-content', async (req) => {
@@ -2021,10 +2023,15 @@ export async function createApp() {
     try {
       for (const item of items) {
         try {
-          const cat: CaseBusinessCategory =
+          const requested: CaseBusinessCategory =
             item.category && Object.prototype.hasOwnProperty.call(CASE_BUSINESS_CATEGORY_LABELS, item.category)
               ? item.category
               : 'civil';
+          const labelTexts = [String(item.caseName || ''), path.basename(String(item.absPath || ''))];
+          if (isStandaloneContractReviewMatter(labelTexts)) {
+            throw new Error('合同审查、合同审核或协议审查不是独立案件，请归入常年顾问项目后再登记');
+          }
+          const cat = applyBusinessCategoryRules(requested, labelTexts);
           const closed = item.closed === true || isClosedCaseName(path.resolve(String(item.absPath || '')));
           const res = registerExistingCaseFolder({
             rootPath: item.absPath,

@@ -1,9 +1,20 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { PDFDocument } from 'pdf-lib';
 import { strFromU8, unzipSync } from 'fflate';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { getEffectiveMineruApiKey, runtimeConfig } from './config.js';
+
+const require = createRequire(import.meta.url);
+type DirectDispatcher = object;
+let directDispatcher: DirectDispatcher | undefined;
+try {
+  const undici = require('undici') as { Agent: new () => DirectDispatcher };
+  directDispatcher = new undici.Agent();
+} catch {
+  directDispatcher = undefined;
+}
 
 const MAX_PAGES_PER_JOB = 20;
 const MAX_BYTES_PER_JOB = 19 * 1024 * 1024; // stay safely under 20MiB limit
@@ -50,209 +61,158 @@ class SerialQueue {
 
 export const mineruQueue = new SerialQueue();
 
-function parseToolJson(result: unknown): Record<string, unknown> {
-  const res = result as {
-    content?: Array<{ type: string; text?: string }>;
-    structuredContent?: Record<string, unknown>;
-    isError?: boolean;
-  };
-  if (res?.structuredContent && typeof res.structuredContent === 'object') {
-    if (res.isError) {
-      throw new Error(JSON.stringify(res.structuredContent));
-    }
-    return res.structuredContent;
-  }
-  const textParts = (res?.content || [])
-    .filter((c) => c.type === 'text' && typeof c.text === 'string')
-    .map((c) => c.text as string)
-    .join('\n')
-    .trim();
+const DEFAULT_LAN_OCR_ENDPOINT = 'http://192.168.8.77:18021';
+const DEFAULT_PUBLIC_OCR_ENDPOINT = 'https://47.107.140.75:9443/ocr';
+const UNHEALTHY_STATUS = new Set(['down', 'unhealthy', 'error', 'fail', 'failed', 'stopped']);
 
-  if (res?.isError) {
-    throw new Error(textParts || 'MinerU MCP tool returned an error');
+export interface OcrTaskRequest {
+  output_formats: ['default'];
+  files: Array<{ file_name: string; bytes: number }>;
+}
+
+export function buildOcrTaskRequest(fileName: string, byteLength: number): OcrTaskRequest {
+  return {
+    output_formats: ['default'],
+    files: [{ file_name: fileName, bytes: byteLength }]
+  };
+}
+
+export function interpretOcrHealth(data: unknown): { ok: boolean; detail: string } {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { ok: false, detail: '健康检查响应异常' };
   }
-  if (!textParts) return {};
+  const record = data as Record<string, unknown>;
+  const status = String(record.status || '').trim();
+  if (UNHEALTHY_STATUS.has(status.toLowerCase())) {
+    return { ok: false, detail: `OCR 服务未就绪（${status}）` };
+  }
+  const positive = ['status', 'healthy', 'ok', 'model', 'engine', 'version', 'service'];
+  if (record.error && !positive.some((field) => record[field])) {
+    return { ok: false, detail: `健康检查报错：${String(record.error).slice(0, 60)}` };
+  }
+  const current = ['model', 'engine', 'version'].map((field) => record[field]).find(Boolean);
+  return { ok: true, detail: String(current || status || '通用 OCR 服务已响应') };
+}
+
+export function selectOcrEndpoints(fileText: string | null, configuredBaseUrl: string): string[] {
+  const fromFile = (fileText || '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/#.*$/, '').trim())
+    .filter((line) => /^https?:\/\//i.test(line))
+    .map(normalizeOcrEndpoint);
+  const unique = [...new Set(fromFile)];
+  if (unique.length > 0) return unique;
+  return [...new Set([
+    DEFAULT_LAN_OCR_ENDPOINT,
+    normalizeOcrEndpoint(configuredBaseUrl || DEFAULT_PUBLIC_OCR_ENDPOINT)
+  ].filter(Boolean))];
+}
+
+function normalizeOcrEndpoint(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
   try {
-    return JSON.parse(textParts) as Record<string, unknown>;
+    const url = new URL(trimmed);
+    if (url.hostname === '47.107.140.75' && (url.pathname === '/' || url.pathname === '')) {
+      url.pathname = '/ocr';
+    }
+    return url.toString().replace(/\/+$/, '');
   } catch {
-    return { raw: textParts };
+    return trimmed;
   }
 }
 
-async function withMineruMcpClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
-  const apiKey = getEffectiveMineruApiKey();
-  if (!apiKey) {
-    throw new Error('未配置个人 Key，请在设置弹窗或 .env 中填写律所个人 Key');
-  }
-
-  const transport = new StreamableHTTPClientTransport(new URL(runtimeConfig.mineruMcpUrl), {
-    requestInit: {
-      headers: {
-        Authorization: `Bearer ${apiKey}`
-      }
-    }
-  });
-  const client = new Client(
-    { name: 'litigation-harness-mineru-client', version: '0.1.0' },
-    { capabilities: {} }
-  );
-
-  await client.connect(transport);
+function readOcrEndpointsFile(): string | null {
+  const override = process.env.LIANYUE_OCR_ENDPOINTS_FILE?.trim();
+  const file = override || path.join(os.homedir(), '.config', 'lianyue-ocr', 'endpoints');
   try {
-    return await fn(client);
-  } finally {
-    await client.close().catch(() => {});
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
   }
+}
+
+export function listOcrEndpoints(): string[] {
+  return selectOcrEndpoints(readOcrEndpointsFile(), runtimeConfig.mineruBaseUrl);
+}
+
+export function getOcrGatewayApiKey(): string {
+  const fromEnv = process.env.LIANYUE_OCR_API_KEY?.trim();
+  if (fromEnv) return fromEnv;
+  const dir = process.env.LIANYUE_OCR_CONFIG_DIR?.trim() || path.join(os.homedir(), '.config', 'lianyue-ocr');
+  for (const name of ['api-key', 'mineru-key']) {
+    try {
+      const text = fs.readFileSync(path.join(dir, name), 'utf8').trim();
+      if (text) return text;
+    } catch {
+      // 下一处来源
+    }
+  }
+  return getEffectiveMineruApiKey();
+}
+
+function directFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const options = directDispatcher ? { ...init, dispatcher: directDispatcher } : init;
+  return fetch(url, options as RequestInit);
+}
+
+async function probeOcrEndpoint(endpoint: string, apiKey: string): Promise<{ ok: boolean; detail: string }> {
+  const base = endpoint.replace(/\/+$/, '');
+  const headers = { Authorization: `Bearer ${apiKey}` };
+  try {
+    const health = await directFetch(`${base}/v1/health`, { headers, signal: AbortSignal.timeout(4000) });
+    if (health.status === 401 || health.status === 403) {
+      return { ok: false, detail: `密钥被拒（HTTP ${health.status}）` };
+    }
+    if (!health.ok) return { ok: false, detail: `HTTP ${health.status}` };
+    const interpreted = interpretOcrHealth(await health.json().catch(() => null));
+    if (!interpreted.ok) return interpreted;
+    const tasks = await directFetch(`${base}/v1/tasks`, { headers, signal: AbortSignal.timeout(4000) });
+    if (tasks.status === 401 || tasks.status === 403) {
+      return { ok: false, detail: '服务在线但密钥无效' };
+    }
+    return interpreted;
+  } catch (error) {
+    const name = error instanceof Error ? error.name : 'Error';
+    return { ok: false, detail: `连接失败（${name}）` };
+  }
+}
+
+let cachedEndpoint: { endpoint: string; detail: string; until: number } | null = null;
+
+async function pickOcrEndpoint(apiKey: string): Promise<{ endpoint: string; detail: string }> {
+  if (cachedEndpoint && cachedEndpoint.until > Date.now()) return cachedEndpoint;
+  const errors: string[] = [];
+  for (const endpoint of listOcrEndpoints()) {
+    const result = await probeOcrEndpoint(endpoint, apiKey);
+    if (result.ok) {
+      cachedEndpoint = { endpoint, detail: result.detail, until: Date.now() + 60_000 };
+      return cachedEndpoint;
+    }
+    errors.push(`${endpoint}：${result.detail}`);
+  }
+  cachedEndpoint = null;
+  throw new Error(`所有 OCR 端点都不可用：${errors.join('；')}`);
 }
 
 export async function testMineruConnection(): Promise<{
   ok: boolean;
-  tools?: string[];
   message: string;
 }> {
   if (!runtimeConfig.allowCloudModels) {
-    return { ok: false, message: '隐私模式已禁止云端处理，不能连接远程 MinerU OCR' };
+    return { ok: false, message: '隐私模式已禁止云端处理，不能连接远程 OCR' };
   }
-  if (!getEffectiveMineruApiKey()) {
-    return { ok: false, message: '未配置个人 Key（可在“模型与隐私”填写律所个人 Key，或单独填写 MinerU Key）' };
+  if (!getOcrGatewayApiKey()) {
+    return { ok: false, message: '未配置 OCR 密钥（可填写律所个人 Key，或使用本机 ~/.config/lianyue-ocr 密钥）' };
   }
   try {
-    const tools = await withMineruMcpClient(async (client) => {
-      const list = await client.listTools();
-      return list.tools.map((t) => t.name);
-    });
-    return {
-      ok: true,
-      tools,
-      message: `已连接 Pro 4000 MinerU MCP（可用工具：${tools.join(', ')}）`
-    };
+    const picked = await pickOcrEndpoint(getOcrGatewayApiKey());
+    return { ok: true, message: `已连接 PRO 4000 当前 OCR（${picked.detail}）` };
   } catch (err) {
-    return {
-      ok: false,
-      message: `MinerU MCP 连接失败：${err instanceof Error ? err.message : String(err)}`
-    };
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
   }
 }
 
-async function uploadRawPdf(pdfBytes: Uint8Array, fileName: string): Promise<{
-  upload_id: string;
-  page_count?: number;
-}> {
-  const apiKey = getEffectiveMineruApiKey();
-  const encodedName = encodeURIComponent(fileName);
-  const uploadUrl = `${runtimeConfig.mineruBaseUrl}/mineru/api/uploads`;
-
-  const resp = await fetch(uploadUrl, {
-    method: 'PUT',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/pdf',
-      'Content-Length': String(pdfBytes.byteLength),
-      'X-Filename': encodedName
-    },
-    body: Buffer.from(pdfBytes)
-  });
-
-  const text = await resp.text();
-  if (!resp.ok) {
-    throw new Error(`MinerU 上传失败 (${resp.status}): ${text.slice(0, 300)}`);
-  }
-  const data = JSON.parse(text) as { upload_id: string; page_count?: number };
-  if (!data.upload_id) {
-    throw new Error(`MinerU 上传响应缺少 upload_id: ${text.slice(0, 200)}`);
-  }
-  return data;
-}
-
-async function downloadMineruAsset(assetPath: string): Promise<string> {
-  const apiKey = getEffectiveMineruApiKey();
-  const fullUrl = assetPath.startsWith('http')
-    ? assetPath
-    : `${runtimeConfig.mineruBaseUrl}${assetPath.startsWith('/') ? '' : '/'}${assetPath}`;
-
-  const resp = await fetch(fullUrl, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${apiKey}`
-    }
-  });
-  if (!resp.ok) {
-    throw new Error(`下载 MinerU Markdown 失败 (${resp.status})`);
-  }
-  return resp.text();
-}
-
-async function runSingleMineruPdfJob(
-  pdfBytes: Uint8Array,
-  fileName: string,
-  onProgress?: (msg: string) => void
-): Promise<{ jobId: string; markdown: string }> {
-  if (pdfBytes.byteLength > MAX_BYTES_PER_JOB) {
-    throw new Error(`单次分片 PDF 超过 20MiB 限制 (${(pdfBytes.byteLength / 1024 / 1024).toFixed(1)}MiB)`);
-  }
-
-  onProgress?.(`正在上传 ${fileName} 至 Pro 4000 MinerU...`);
-  const uploaded = await uploadRawPdf(pdfBytes, fileName);
-
-  return withMineruMcpClient(async (client) => {
-    onProgress?.(`已上传 (upload_id=${uploaded.upload_id})，提交 MinerU 解析任务...`);
-    const submitRaw = await client.callTool({
-      name: 'mineru_submit_parse',
-      arguments: {
-        upload_id: uploaded.upload_id,
-        tier: runtimeConfig.mineruTier,
-        ocr_mode: runtimeConfig.mineruOcrMode
-      }
-    });
-    const submitData = parseToolJson(submitRaw);
-    const jobId = String(submitData.job_id || '');
-    if (!jobId) {
-      throw new Error(`mineru_submit_parse 未返回 job_id: ${JSON.stringify(submitData)}`);
-    }
-
-    const startedAt = Date.now();
-    let state = String(submitData.state || 'queued');
-
-    while (state === 'queued' || state === 'running') {
-      if (Date.now() - startedAt > JOB_TIMEOUT_MS) {
-        await client.callTool({ name: 'mineru_cancel_job', arguments: { job_id: jobId } }).catch(() => {});
-        throw new Error(`MinerU 任务 ${jobId} 超时（>10分钟）`);
-      }
-      await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
-      const statusRaw = await client.callTool({
-        name: 'mineru_get_status',
-        arguments: { job_id: jobId }
-      });
-      const statusData = parseToolJson(statusRaw);
-      state = String(statusData.state || 'failed');
-      onProgress?.(`MinerU 任务 ${jobId.slice(0, 8)} 状态: ${state}`);
-      if (state === 'failed' || state === 'cancelled' || state === 'interrupted') {
-        const errCode = String(statusData.error_code || statusData.error || state);
-        throw new Error(`MinerU 解析失败 (${state}): ${errCode}`);
-      }
-    }
-
-    if (state !== 'succeeded') {
-      throw new Error(`MinerU 任务进入异常状态: ${state}`);
-    }
-
-    const resultRaw = await client.callTool({
-      name: 'mineru_get_result',
-      arguments: { job_id: jobId }
-    });
-    const resultData = parseToolJson(resultRaw);
-
-    let markdown = typeof resultData.markdown === 'string' ? resultData.markdown : '';
-    if (resultData.markdown_truncated && typeof resultData.markdown_path === 'string') {
-      onProgress?.(`结果较长，正在通过 HTTP 下载完整 Markdown...`);
-      markdown = await downloadMineruAsset(resultData.markdown_path);
-    } else if (!markdown && typeof resultData.markdown_path === 'string') {
-      markdown = await downloadMineruAsset(resultData.markdown_path);
-    }
-
-    return { jobId, markdown };
-  });
-}
 
 interface DirectMineruTaskFile {
   status?: string;
@@ -318,35 +278,30 @@ async function readDirectMineruJson(resp: Response, action: string): Promise<Dir
 async function runSingleMineruDirectPdfJob(
   pdfBytes: Uint8Array,
   fileName: string,
+  endpoint: string,
+  apiKey: string,
   onProgress?: (msg: string) => void
 ): Promise<{ jobId: string; markdown: string }> {
   if (pdfBytes.byteLength > MAX_BYTES_PER_JOB) {
     throw new Error(`单次分片 PDF 超过 20MiB 限制 (${(pdfBytes.byteLength / 1024 / 1024).toFixed(1)}MiB)`);
   }
-  const apiKey = getEffectiveMineruApiKey();
-  if (!apiKey) throw new Error('未配置 MINERU_API_KEY');
-  const base = mineruDirectBaseUrl();
+  const base = endpoint.replace(/\/+$/, '');
   const auth = { Authorization: `Bearer ${apiKey}` };
 
-  onProgress?.(`正在通过 MinerU 直连通道提交 ${fileName}...`);
-  const createResp = await fetch(`${base}/v1/tasks`, {
+  onProgress?.(`正在把 ${fileName} 交给 PRO 4000 当前 OCR...`);
+  const createResp = await directFetch(`${base}/v1/tasks`, {
     method: 'POST',
     headers: { ...auth, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      output_formats: ['default'],
-      tier: runtimeConfig.mineruTier,
-      ocr_mode: runtimeConfig.mineruOcrMode,
-      files: [{ file_name: fileName, bytes: pdfBytes.byteLength }]
-    })
+    body: JSON.stringify(buildOcrTaskRequest(fileName, pdfBytes.byteLength))
   });
-  const created = await readDirectMineruJson(createResp, 'MinerU 直连建任务失败');
+  const created = await readDirectMineruJson(createResp, 'OCR 建任务失败');
   const jobId = String(created.task_id || '');
   const upload = created.files?.[0]?.upload;
   if (!jobId || !upload?.url) {
-    throw new Error('MinerU 直连建任务响应缺少 task_id 或上传地址');
+    throw new Error('OCR 建任务响应缺少 task_id 或上传地址');
   }
 
-  const uploadResp = await fetch(anchorMineruDirectUrl(upload.url, base), {
+  const uploadResp = await directFetch(anchorMineruDirectUrl(upload.url, base), {
     method: 'PUT',
     headers: {
       ...auth,
@@ -357,7 +312,7 @@ async function runSingleMineruDirectPdfJob(
   });
   if (!uploadResp.ok) {
     const text = await uploadResp.text();
-    throw new Error(`MinerU 直连上传失败 (${uploadResp.status}): ${text.slice(0, 300)}`);
+    throw new Error(`OCR 上传失败 (${uploadResp.status}): ${text.slice(0, 300)}`);
   }
 
   const terminalStates = new Set(['completed', 'partial', 'failed', 'canceled', 'cancelled']);
@@ -366,59 +321,35 @@ async function runSingleMineruDirectPdfJob(
   let state = String(task.status || 'pending');
   while (!terminalStates.has(state)) {
     if (Date.now() - startedAt > JOB_TIMEOUT_MS) {
-      await fetch(`${base}/v1/tasks/${encodeURIComponent(jobId)}`, { method: 'DELETE', headers: auth }).catch(() => {});
-      throw new Error(`MinerU 直连任务 ${jobId} 超时（>10分钟）`);
+      await directFetch(`${base}/v1/tasks/${encodeURIComponent(jobId)}`, { method: 'DELETE', headers: auth }).catch(() => {});
+      throw new Error(`OCR 任务 ${jobId} 超时（>10分钟）`);
     }
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
-    const statusResp = await fetch(`${base}/v1/tasks/${encodeURIComponent(jobId)}`, { headers: auth });
-    task = await readDirectMineruJson(statusResp, 'MinerU 直连状态查询失败');
+    const statusResp = await directFetch(`${base}/v1/tasks/${encodeURIComponent(jobId)}`, { headers: auth });
+    task = await readDirectMineruJson(statusResp, 'OCR 状态查询失败');
     state = String(task.status || 'pending');
-    onProgress?.(`MinerU 直连任务 ${jobId.slice(0, 8)} 状态: ${state}`);
+    onProgress?.(`OCR 任务 ${jobId.slice(0, 8)} 状态: ${state}`);
   }
 
   const fileResult = task.files?.[0];
   if (state === 'failed' || state === 'canceled' || state === 'cancelled') {
     const detail = fileResult?.error_code || fileResult?.error || task.error_code || task.error || task.detail || state;
-    throw new Error(`MinerU 直连解析失败 (${state}): ${detail}`);
+    throw new Error(`OCR 解析失败 (${state}): ${detail}`);
   }
   if (fileResult?.status !== 'completed') {
-    throw new Error(`MinerU 直连识别未完成（${fileResult?.status || state}）`);
+    throw new Error(`OCR 识别未完成（${fileResult?.status || state}）`);
   }
   if (!fileResult.result_url) {
-    throw new Error('MinerU 直连结果缺少 result_url');
+    throw new Error('OCR 结果缺少 result_url');
   }
 
-  const resultResp = await fetch(anchorMineruDirectUrl(fileResult.result_url, base), { headers: auth });
+  const resultResp = await directFetch(anchorMineruDirectUrl(fileResult.result_url, base), { headers: auth });
   if (!resultResp.ok) {
-    throw new Error(`下载 MinerU 直连结果失败 (${resultResp.status})`);
+    throw new Error(`下载 OCR 结果失败 (${resultResp.status})`);
   }
   const markdown = extractMineruMarkdownFromZip(new Uint8Array(await resultResp.arrayBuffer()));
-  if (!markdown.trim()) throw new Error('MinerU 直连返回了空 Markdown');
+  if (!markdown.trim()) throw new Error('OCR 返回了空 Markdown');
   return { jobId, markdown };
-}
-
-async function runSingleMineruPdfJobWithFallback(
-  pdfBytes: Uint8Array,
-  fileName: string,
-  onProgress: ((msg: string) => void) | undefined,
-  directMode: boolean
-): Promise<{ jobId: string; markdown: string; direct: boolean }> {
-  if (directMode) {
-    return { ...await runSingleMineruDirectPdfJob(pdfBytes, fileName, onProgress), direct: true };
-  }
-  try {
-    return { ...await runSingleMineruPdfJob(pdfBytes, fileName, onProgress), direct: false };
-  } catch (error) {
-    const mcpMessage = error instanceof Error ? error.message : String(error);
-    if (!/upstream_invalid_api_key|invalid_token/i.test(mcpMessage)) throw error;
-    onProgress?.('MCP Worker 上游鉴权失败，切换 MinerU 直连 OCR 备用通道...');
-    try {
-      return { ...await runSingleMineruDirectPdfJob(pdfBytes, fileName, onProgress), direct: true };
-    } catch (directError) {
-      const directMessage = directError instanceof Error ? directError.message : String(directError);
-      throw new Error(`${mcpMessage}；MinerU 直连备用通道也失败：${directMessage}`);
-    }
-  }
 }
 
 async function splitPdfIntoChunks(pdfBuffer: Buffer): Promise<Array<{ startPage: number; endPage: number; bytes: Uint8Array }>> {
@@ -457,25 +388,28 @@ export async function parsePdfWithMineru(
   onProgress?: (msg: string) => void
 ): Promise<MineruParseOutput> {
   if (!runtimeConfig.allowCloudModels) {
-    throw new Error('隐私模式已禁止云端处理，不能调用远程 MinerU OCR');
+    throw new Error('隐私模式已禁止云端处理，不能调用远程 OCR');
   }
+  const apiKey = getOcrGatewayApiKey();
+  if (!apiKey) throw new Error('未配置 OCR 密钥');
   return mineruQueue.enqueue(async () => {
+    const picked = await pickOcrEndpoint(apiKey);
+    onProgress?.(`使用 PRO 4000 当前 OCR（${picked.detail}）`);
     const chunks = await splitPdfIntoChunks(pdfBuffer);
     const results: MineruChunkResult[] = [];
     const baseName = path.basename(fileName, path.extname(fileName));
-    let directMode = false;
 
     for (let i = 0; i < chunks.length; i++) {
       const ch = chunks[i];
       const chunkName = `${baseName}_p${ch.startPage}.pdf`;
-      onProgress?.(`MinerU 真实页码 OCR (${i + 1}/${chunks.length}，第 ${ch.startPage} 页)...`);
-      const { jobId, markdown, direct } = await runSingleMineruPdfJobWithFallback(
+      onProgress?.(`真实页码 OCR (${i + 1}/${chunks.length}，第 ${ch.startPage} 页)...`);
+      const { jobId, markdown } = await runSingleMineruDirectPdfJob(
         ch.bytes,
         chunkName,
-        onProgress,
-        directMode
+        picked.endpoint,
+        apiKey,
+        onProgress
       );
-      directMode = direct;
       results.push({ startPage: ch.startPage, endPage: ch.endPage, jobId, markdown });
     }
 

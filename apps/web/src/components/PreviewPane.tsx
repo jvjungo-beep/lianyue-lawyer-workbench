@@ -322,7 +322,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
       const res = await api.reparseDocument(doc.id, forceMineru);
       setPages(res.pages);
       onReparseDone(res.document);
-      onNotify(forceMineru ? '已通过 Pro 4000 MinerU 完成高精度 OCR 重解析' : '已重新提取文档索引并刷新预览');
+      onNotify(forceMineru ? '预览刷新只读取本地文字，全文 OCR 请用左栏「PDF转MD」' : '已重新提取文档索引并刷新预览');
     } catch (err) {
       onNotify(`重新解析失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {

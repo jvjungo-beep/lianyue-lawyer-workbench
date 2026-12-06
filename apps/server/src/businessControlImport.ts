@@ -642,6 +642,14 @@ function sameNode(
   );
 }
 
+function inferRegisteredCategory(caseno: string, caseName: string): CaseBusinessCategory | null {
+  const number = caseno || '';
+  if (/刑/.test(number)) return 'criminal';
+  if (/民|行/.test(number)) return 'civil';
+  if (/刑/.test(caseName) && !/民|行/.test(caseName)) return 'criminal';
+  return null;
+}
+
 function courtFromPlace(place?: string): string {
   return (place || '').split(/\s+/)[0] || '';
 }
@@ -887,11 +895,16 @@ export async function importBusinessControlDeadlines(
     }
 
     if (!targetCaseId) {
-      if (record.casePath && apply && fs.existsSync(record.casePath) && fs.statSync(record.casePath).isDirectory()) {
+      const inferredCategory = inferRegisteredCategory(record.caseno, record.caseName);
+      const casePath = record.casePath;
+      const canRegister = Boolean(
+        inferredCategory && casePath && apply && fs.existsSync(casePath) && fs.statSync(casePath).isDirectory()
+      );
+      if (canRegister && inferredCategory && casePath) {
         const registered = registerExistingCaseFolder({
-          rootPath: record.casePath,
+          rootPath: casePath,
           caseName: record.caseName,
-          businessCategory: 'civil' as CaseBusinessCategory,
+          businessCategory: inferredCategory,
           caseNumber: record.caseno,
           court: courtFromPlace(record.place),
           stage: '诉讼/仲裁',
@@ -916,9 +929,11 @@ export async function importBusinessControlDeadlines(
           propertySummary: record.propertySummary,
           action: 'skipped',
           needsCaseSelection: true,
-          reason: record.sourceKind === 'table'
-            ? '未自动匹配到唯一在册案件，可手动指定目标案件'
-            : '工作台无对应案件，源目录不可直接登记'
+          reason: record.casePath && fs.existsSync(record.casePath) && !inferredCategory
+            ? '无法从案号判断民事、行政或刑事，请先登记该卷宗并选择业务类型'
+            : record.sourceKind === 'table'
+              ? '未自动匹配到唯一在册案件，可手动指定目标案件'
+              : '工作台无对应案件，源目录不可直接登记'
         });
         continue;
       }

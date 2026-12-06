@@ -158,7 +158,7 @@ test('scanned PDF defaults to 2-page vision parsing without forcing MinerU OCR',
     assert.equal(parsed.parseStatus, 'ready');
     assert.ok(parsed.pages[0].text.includes('起诉状扫描件.pdf#P1'));
     assert.ok(parsed.pages[1].text.includes('起诉状扫描件.pdf#P2'));
-    assert.ok(parsed.pages[2].text.includes('未强制') || parsed.pages[2].text.includes('MinerU OCR'));
+    assert.ok(parsed.pages[2].text.includes('PDF转MD'));
   } finally {
     fs.rmSync(testDir, { recursive: true, force: true });
   }

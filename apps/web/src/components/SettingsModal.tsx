@@ -317,12 +317,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                 )}
                 <label className="rounded-lg border border-amber-200 bg-amber-50 p-4 flex items-start gap-3 cursor-pointer">
                   <input type="checkbox" checked={allowCloud} onChange={(e) => setAllowCloud(e.target.checked)} className="mt-0.5 accent-[#b42343]" />
-                  <span><span className="font-semibold text-slate-900">允许云端模型与远程 OCR</span><span className="block text-[11px] text-slate-600 mt-1">关闭后，云端文本、视觉和 MinerU 调用都会被服务端阻止。请同时把文本和视觉接口切换为本地或内网地址。</span></span>
+                  <span><span className="font-semibold text-slate-900">允许云端模型与远程 OCR</span><span className="block text-[11px] text-slate-600 mt-1">关闭后，云端文本、视觉和远程 OCR 调用都会被服务端阻止。请同时把文本和视觉接口切换为本地或内网地址。</span></span>
                 </label>
 
                 <details className="rounded-lg border border-slate-200 bg-stone-50 p-4 text-xs">
                   <summary className="cursor-pointer font-semibold text-slate-800">
-                    高级：独立扫描件 OCR 配置（Pro 4000 MinerU，默认自动沿用大模型 Key）
+                    高级：独立扫描件 OCR 配置（PRO 4000 当前模型，默认自动沿用大模型 Key）
                   </summary>
                   <div className="mt-3 space-y-3">
                     <p className="text-[11px] text-slate-600">仅用于需要全文高精度 OCR 时（收件归档默认已用视觉模型识读扫描件前两页）。</p>

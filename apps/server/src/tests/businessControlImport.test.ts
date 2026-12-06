@@ -9,6 +9,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-business-control-'))
 process.env.CASE_STORAGE_ROOT = root;
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const { getCaseRow } = await import('../db.js');
 const { importBusinessControlDeadlines } = await import('../businessControlImport.js');
 const { createDeadline, deleteDeadline, editDeadline, findImportedDeadline, listDeadlines, rescheduleDeadline } = await import('../workflowService.js');
 
@@ -149,6 +150,26 @@ test('未登记但真实存在的卷宗可先登记再导入，无法匹配的�
   const targetCaseId = result.items[0].targetCaseId!;
   assert.equal(listDeadlines(targetCaseId).length, 1);
   assert.equal(listDeadlines(targetCaseId)[0].operationId, 'business-control:external-case-2:2');
+});
+
+test('未登记卷宗按案号区分民事和刑事，案号无法判断时不默认民事', async () => {
+  const civilDir = path.join(root, '民事卷宗');
+  const criminalDir = path.join(root, '刑事卷宗');
+  const unknownDir = path.join(root, '未知卷宗');
+  fs.mkdirSync(civilDir);
+  fs.mkdirSync(criminalDir);
+  fs.mkdirSync(unknownDir);
+  const source = writeRecords([
+    hearing(civilDir, { id: 11, case_id: 'cat-civil', caseno: '（2026）粤0304民初1号', case_name: '民事卷宗' }),
+    hearing(criminalDir, { id: 12, case_id: 'cat-crime', caseno: '（2026）粤0304刑初2号', case_name: '刑事卷宗' }),
+    hearing(unknownDir, { id: 13, case_id: 'cat-unknown', caseno: '（2026）粤0304号', case_name: '未知卷宗' })
+  ]);
+  const result = await importBusinessControlDeadlines(source, true);
+  assert.deepEqual(result.items.map((item) => item.action), ['register-and-create', 'register-and-create', 'skipped']);
+  assert.equal(getCaseRow(result.items[0].targetCaseId!)?.profile.businessCategory, 'civil');
+  assert.equal(getCaseRow(result.items[1].targetCaseId!)?.profile.businessCategory, 'criminal');
+  assert.equal(result.items[2].needsCaseSelection, true);
+  assert.match(result.items[2].reason, /业务类型/);
 });
 
 function buildMinimalXlsx(sheets: Array<{ name: string; rows: string[][] }>): Uint8Array {

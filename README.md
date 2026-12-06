@@ -1,13 +1,14 @@
 # 连越专属律师工作台（自研 Harness）
 
-基于 **DeepSeek Harness (`dsh`) 可选内核 + 通用 OpenAI 兼容模型运行时 + 本地 MCP + Pro 4000 MinerU 4.2.3 OCR + 自研 React 工作台** 构建的本地化诉讼办案智能体。
+基于 **DeepSeek Harness (`dsh`) 可选内核 + 通用 OpenAI 兼容模型运行时 + 本地 MCP + PRO 4000 当前 OCR + 自研 React 工作台** 构建的本地化诉讼办案智能体。
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.119`** · 累计迭代：**119 个版本**（`v0.1` → `v0.119`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.120`** · 累计迭代：**120 个版本**（`v0.1` → `v0.120`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.120` | 2026-12-06 | 预览不再调用 OCR；全文识别改用 PRO 4000 当前模型。修复法院目录误配、合同审查登记、总控默认民事和原件符号链接 | [HANDOVER_v0.120.md](docs/handover/HANDOVER_v0.120.md) |
 | `v0.119` | 2026-12-04 | AI 对话统一 dsh，内置 Skill 理解办案指令、待办和收件指导 | [HANDOVER_v0.119.md](docs/handover/HANDOVER_v0.119.md) |
 | `v0.118` | 2026-12-04 | 统一案件搜索与快速换案，支持暂存续办、原件下载、批量归档及既有案件直接生成委托 Word | [HANDOVER_v0.118.md](docs/handover/HANDOVER_v0.118.md) |
 | `v0.117` | 2026-12-04 | 生产标准审查，修复台账迁移、归档回滚与误去重、原件编辑和模型故障降级 | [HANDOVER_v0.117.md](docs/handover/HANDOVER_v0.117.md) |

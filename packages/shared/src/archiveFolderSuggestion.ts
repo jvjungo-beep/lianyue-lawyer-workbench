@@ -109,11 +109,11 @@ function matchesAnyToken(segment: string, tokens: string[]): boolean {
 }
 
 function scoreCourtSegment(segment: string, tokens: string[]): number {
+  if (/非法院|不是法院/.test(segment)) return 0;
   let score = 0;
   if (segment === '法院文件') score = 100;
   else if (segment.includes('法院文件')) score = 98;
   else if (/法院(程序|文书|送达|材料|通知|卷宗|诉讼)/.test(segment)) score = 94;
-  else if (segment.includes('法院')) score = 90;
   else if (/\bcourt\b/.test(segment)) score = 88;
   else if (/(程序文件|程序文书|程序材料)/.test(segment)) score = 82;
   else if (/(诉讼文书|诉讼材料|诉讼文件|裁判文书)/.test(segment)) score = 80;
@@ -123,7 +123,7 @@ function scoreCourtSegment(segment: string, tokens: string[]): number {
   else if (/(送达|回证|缴费|诉讼费|票据|退费)/.test(segment)) score = 82;
 
   // 「答辩意见」「对方起诉材料」等是当事人材料目录，绝不能因为排序靠前被当成法院文书目录。
-  if (/(答辩|起诉|反诉|上诉状|代理词|质证|证据|委托|授权|身份|营业执照|工作底稿|底稿|草稿|时间线|聊天记录|合同|发票|银行回单|结算)/.test(segment)) {
+  if (/(答辩|起诉|反诉|上诉状|代理词|质证|证据|委托|授权|身份|营业执照|工作底稿|底稿|草稿|时间线|聊天记录|沟通|往来|合同|发票|银行回单|结算)/.test(segment)) {
     score = Math.min(score, 20);
   }
   if (score > 0 && matchesAnyToken(segment, tokens)) score += 6;

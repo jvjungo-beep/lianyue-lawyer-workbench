@@ -13,7 +13,7 @@ fs.mkdirSync(storageRoot, { recursive: true });
 fs.mkdirSync(scanTargetRoot, { recursive: true });
 process.env.CASE_STORAGE_ROOT = storageRoot;
 
-const { registerExistingCaseFolder, closeAllCaseWatchers } = await import('../caseManager.js');
+const { registerExistingCaseFolder, createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
 const { listCases, getCaseRow } = await import('../db.js');
 const { runtimeConfig } = await import('../config.js');
 const { scanLocalCasesWithAi, isContractReviewMatter, isStandaloneContractReviewMatter } = await import('../localCaseScanner.js');
@@ -266,6 +266,13 @@ test('带跨机排除标记的目录扫描与手动登记都跳过', async () =>
     caseName: '已确认不是案件目录',
     businessCategory: 'civil'
   }), /并非案件项目|跳过登记/);
+});
+
+test('建案入口把非诉合同审查改为常年顾问，已选民事的合同审核保持民事', () => {
+  const review = createNewCase({ caseName: '岩羊工贸采购及销售合同审查', businessCategory: 'non_litigation' });
+  assert.equal(review.profile.businessCategory, 'retainer');
+  const civil = createNewCase({ caseName: '星辰运输合同审核', businessCategory: 'civil' });
+  assert.equal(civil.profile.businessCategory, 'civil');
 });
 
 test('独立合同审查判定：审查/修改跳过，诉讼/纠纷与常年顾问容器保留', () => {

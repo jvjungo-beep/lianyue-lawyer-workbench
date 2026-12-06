@@ -9,8 +9,8 @@ import type {
 } from '@litigation/shared';
 import { getCaseRow } from './db.js';
 import { caseEvents } from './caseManager.js';
-import { getEffectiveMineruApiKey, runtimeConfig } from './config.js';
-import { parsePdfWithMineru } from './mineruClient.js';
+import { runtimeConfig } from './config.js';
+import { getOcrGatewayApiKey, parsePdfWithMineru } from './mineruClient.js';
 
 export const OCR_OUTPUT_DIR = 'OCR_Markdown';
 export const OCR_MANIFEST_REL = `${OCR_OUTPUT_DIR}/.ocr-manifest.json`;
@@ -286,7 +286,7 @@ export function renderOcrLogMarkdown(caseName: string, manifest: StoredManifest)
   const lines: string[] = [
     `# ${caseName} · PDF OCR 识别日志`,
     '',
-    `> 本目录（\`${OCR_OUTPUT_DIR}/\`）存放通过 Pro 4000 MinerU 远程 OCR 转换得到的 Markdown 文本。每次转换前会核对指纹与输出记录，识别所选文件夹中已勾选且仍待处理的 PDF。`,
+    `> 本目录（\`${OCR_OUTPUT_DIR}/\`）存放通过 PRO 4000 当前 OCR 转换得到的 Markdown 文本。识别时不指定模型，使用显卡上正在运行的 OCR。每次转换前会核对指纹与输出记录，识别所选文件夹中已勾选且仍待处理的 PDF。`,
     '',
     `- 案件名称：${caseName}`,
     `- 最近更新时间：${formatLocalTimestamp(manifest.updatedAt)}`,
@@ -381,7 +381,7 @@ function buildStatusSummary(
     doneCount,
     pendingCount,
     failedCount,
-    hasMineruKey: Boolean(getEffectiveMineruApiKey()),
+    hasMineruKey: Boolean(getOcrGatewayApiKey()),
     allowCloudModels: runtimeConfig.allowCloudModels,
     entries: activeEntries.sort((a, b) => a.sourceRelPath.localeCompare(b.sourceRelPath, 'zh-CN')),
     runs: manifest.runs.filter((run) => run.folderRelPath &&
@@ -603,10 +603,10 @@ export async function runCaseIncrementalOcr(
     const parsePdf = deps?.parsePdf ?? parsePdfWithMineru;
     if (!deps?.parsePdf) {
       if (!runtimeConfig.allowCloudModels) {
-        throw new Error('隐私模式已禁止云端处理，不能调用远程 MinerU OCR');
+        throw new Error('隐私模式已禁止云端处理，不能调用远程 OCR');
       }
-      if (!getEffectiveMineruApiKey()) {
-        throw new Error('尚未配置个人 Key 或 MinerU OCR Key，请先在右上角「设置」填写');
+      if (!getOcrGatewayApiKey()) {
+        throw new Error('尚未配置 OCR 密钥，请先在右上角「设置」填写，或配置本机 ~/.config/lianyue-ocr');
       }
     }
     for (const entry of pendingEntries) {

@@ -20,6 +20,7 @@ import {
 import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { readConfirmedAttorney } from './caseAttorney.js';
 import { isClosedCaseName, syncCaseProfileToSummary } from './caseSummary.js';
+import { applyBusinessCategoryRules } from './businessCategoryRules.js';
 import {
   ensureCaseIdentityBinding,
   findCaseByPortableId,
@@ -247,7 +248,7 @@ export function createNewCase(input: {
     templateKey,
     autoArchiveThreshold: input.autoArchiveThreshold ?? 0.85,
     notes: input.notes || '',
-    businessCategory: input.businessCategory || 'civil',
+    businessCategory: applyBusinessCategoryRules(input.businessCategory || 'civil', [input.caseName, input.causeOfAction || '']),
     updatedAt: new Date().toISOString()
   };
 

@@ -173,6 +173,26 @@ test('扫描批量登记返回逐件成功/失败结果，坏目录不会制造�
   assert.equal(getDb().prepare("SELECT COUNT(*) AS n FROM cases WHERE name='虚构批量坏案件'").get()?.n, 0);
 });
 
+test('扫描登记拒绝独立合同审查，并把非诉合同审查改成常年顾问', async () => {
+  const reviewDir = path.join(root, '岩羊工贸采购及销售合同审查');
+  const disputeDir = path.join(root, '买卖合同审查纠纷');
+  fs.mkdirSync(reviewDir);
+  fs.mkdirSync(disputeDir);
+  const response = await app.inject({
+    method: 'POST', headers: { host: '127.0.0.1:3090', 'x-litigation-workbench': '1' }, url: '/api/scan/register',
+    payload: { items: [
+      { absPath: reviewDir, caseName: '岩羊工贸采购及销售合同审查', category: 'non_litigation' },
+      { absPath: disputeDir, caseName: '买卖合同审查纠纷', category: 'non_litigation' }
+    ] }
+  });
+  assert.equal(response.statusCode, 200);
+  const body = response.json();
+  assert.equal(body.results[0].status, 'failed');
+  assert.match(body.results[0].error, /不是独立案件/);
+  assert.equal(body.results[1].status, 'registered');
+  assert.equal(getCaseRow(body.results[1].caseId)?.profile.businessCategory, 'retainer');
+});
+
 test('扫描登记由服务端按完整路径补判已结案，不依赖浏览器提交 closed', async () => {
   const closedCase = path.join(root, '服务端已结案目录', '子目录中的虚构案件');
   fs.mkdirSync(closedCase, { recursive: true });

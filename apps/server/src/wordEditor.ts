@@ -26,7 +26,7 @@ function mimeForExtension(ext: string): string {
   return 'application/octet-stream';
 }
 
-export async function registerCaseFile(caseId: string, relPath: string, options: { previewOnly?: boolean } = {}): Promise<{ document: CaseDocument; pages: DocumentPage[] }> {
+export async function registerCaseFile(caseId: string, relPath: string, _options: { previewOnly?: boolean } = {}): Promise<{ document: CaseDocument; pages: DocumentPage[] }> {
   const row = getCaseRow(caseId);
   if (!row) throw new Error('案件不存在');
   const source = readSafeCaseFile(row.rootPath, relPath);
@@ -68,7 +68,7 @@ export async function registerCaseFile(caseId: string, relPath: string, options:
       ext,
       mimeType: doc.mimeType,
       cacheDir,
-      skipVision: options.previewOnly
+      skipVision: true
     });
     if (readSafeCaseFile(row.rootPath, relPath).sourceSha !== sha256) {
       throw new DocumentConflictError('登记期间源文件已变化，请重新登记');

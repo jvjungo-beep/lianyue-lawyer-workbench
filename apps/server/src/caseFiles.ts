@@ -117,6 +117,29 @@ export function readSafeCaseFile(rootPath: string, relPath: string): CaseFileSna
   }
 }
 
+export function openSafeCaseReadStream(rootPath: string, relPath: string): fs.ReadStream {
+  const inspected = inspectSafeCasePath(rootPath, relPath, 'file')!;
+  let fd: number;
+  try {
+    fd = fs.openSync(inspected.absPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP' || code === 'EPERM') throw new Error(`不能通过符号链接读取案件文件：${relPath}`);
+    throw error;
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    const checked = inspectSafeCasePath(rootPath, relPath, 'file')!.stat;
+    if (!stat.isFile() || stat.dev !== checked.dev || stat.ino !== checked.ino) {
+      throw new DocumentConflictError(`文件在读取期间已变化：${relPath}`);
+    }
+    return fs.createReadStream(inspected.absPath, { fd, autoClose: true });
+  } catch (error) {
+    fs.closeSync(fd);
+    throw error;
+  }
+}
+
 export function findDuplicateDocumentOnDisk(caseId: string, rootPath: string, sha256: string): CaseDocument | undefined {
   for (const doc of listDocumentsWithSha(caseId, sha256)) {
     try {

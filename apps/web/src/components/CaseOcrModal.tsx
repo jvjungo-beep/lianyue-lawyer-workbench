@@ -123,7 +123,7 @@ export const CaseOcrModal: React.FC<CaseOcrModalProps> = ({
           <div className="min-w-0">
             <h2 id="case-ocr-title" className="flex items-center gap-2 text-sm font-semibold text-[#17243a]">
               <Sparkles className="h-4 w-4 text-[#a61e3c]" />
-              PDF 转 Markdown（MinerU OCR）
+              PDF 转 Markdown（PRO 4000 当前 OCR）
             </h2>
             <p className="mt-1 break-all text-[11px] text-slate-600">范围为「{folderRelPath}」及其子文件夹</p>
           </div>
@@ -143,7 +143,7 @@ export const CaseOcrModal: React.FC<CaseOcrModalProps> = ({
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
               {!summary.allowCloudModels
                 ? '隐私模式已禁止云端处理。'
-                : '请先在右上角「设置」填写个人 Key 或 MinerU OCR Key。'}
+                : '请先在右上角「设置」填写个人 Key，或配置本机 OCR 密钥。'}
             </div>
           )}
           {summary?.running && !running && (

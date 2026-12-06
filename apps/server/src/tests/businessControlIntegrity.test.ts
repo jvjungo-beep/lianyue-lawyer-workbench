@@ -38,8 +38,8 @@ test('总控 apply 整批事务：第二条失败同时回滚第一条、案件�
   const folder = path.join(root, '事务回滚新卷宗');
   fs.mkdirSync(folder);
   const source = sourceJson('transaction', [
-    hearing(folder, 101, { case_id: 'tx', date: '2099-12-01' }),
-    hearing(folder, 102, { case_id: 'tx', date: '2099-12-02' })
+    hearing(folder, 101, { case_id: 'tx', date: '2099-12-01', caseno: '（2099）测民初101号' }),
+    hearing(folder, 102, { case_id: 'tx', date: '2099-12-02', caseno: '（2099）测民初101号' })
   ]);
   const db = getDb();
   db.exec(`CREATE TEMP TRIGGER fixture_business_second_failure BEFORE INSERT ON deadlines

@@ -829,7 +829,7 @@ export const App: React.FC = () => {
 
       {settings && !settings.hasChatKey && !settings.hasVisionKey && !settings.hasMineruKey && (
         <div className="border-b border-amber-200 bg-amber-50 px-5 py-2 flex items-center justify-between gap-4 text-xs text-amber-950 shrink-0">
-          <span>尚未配置个人密钥：只需填写 1 个律所个人 Key，即可同时启用千问对话、图片识图与 MinerU 扫描件 OCR。</span>
+          <span>尚未配置个人密钥：只需填写 1 个律所个人 Key，即可同时启用千问对话、图片识图与 PRO 4000 扫描件 OCR。</span>
           <button
             type="button"
             onClick={() => setSettingsModalSignal((n) => n + 1)}

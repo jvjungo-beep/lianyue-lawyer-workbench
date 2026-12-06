@@ -36,6 +36,26 @@ test('法院文书识别「法院程序文件」「court-docs」等近似目录'
   assert.equal(courtDocs.folderPath, 'court-docs');
 });
 
+test('目录名仅仅含有法院，或写成非法院材料时，不能抢走法院文书', () => {
+  const loose = recommendArchiveFolder({
+    targetFolderPath: '04_法院程序文件/03_裁定书与判决书',
+    docType: '民事裁定书',
+    fileName: '裁定书.pdf',
+    realDirs: ['与法院沟通记录', '答辩意见']
+  });
+  assert.equal(loose.kind, 'new');
+  assert.equal(loose.folderPath, DEFAULT_COURT_FOLDER);
+
+  const negative = recommendArchiveFolder({
+    targetFolderPath: '04_法院程序文件/01_立案与传票通知',
+    docType: '开庭传票',
+    fileName: '传票.pdf',
+    realDirs: ['非法院材料']
+  });
+  assert.equal(negative.kind, 'new');
+  assert.equal(negative.folderPath, DEFAULT_COURT_FOLDER);
+});
+
 test('本案没有法院文书目录时，法院文书建议新建「法院文件」而不是回退到任意真实目录', () => {
   const result = recommendArchiveFolder({
     targetFolderPath: '04_法院程序文件/01_立案与传票通知',
