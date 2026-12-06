@@ -18,6 +18,7 @@ export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editTitle, setEditTitle] = useState<LawyerTitle>('律师');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -62,6 +63,7 @@ export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }
     setBusy(true);
     try {
       await api.deleteLawyer(lawyer.id);
+      setConfirmDeleteId((prev) => (prev === lawyer.id ? null : prev));
       await refresh();
       onNotify?.(`已删除 ${lawyer.name}`);
     } catch (err) {
@@ -165,8 +167,15 @@ export const LawyerRosterPanel: React.FC<LawyerRosterPanelProps> = ({ onNotify }
                       </span>
                     ) : (
                       <span className="space-x-2">
-                        <button type="button" onClick={() => { setEditingId(lawyer.id); setEditName(lawyer.name); setEditPhone(lawyer.phone); setEditTitle(lawyer.title); }} className="text-[11px] text-slate-500 hover:text-[#a61e3c] cursor-pointer">编辑</button>
-                        <button type="button" disabled={busy} onClick={() => void removeLawyer(lawyer)} className="text-[11px] text-slate-400 hover:text-red-500 cursor-pointer">删除</button>
+                        <button type="button" onClick={() => { setConfirmDeleteId(null); setEditingId(lawyer.id); setEditName(lawyer.name); setEditPhone(lawyer.phone); setEditTitle(lawyer.title); }} className="text-[11px] text-slate-500 hover:text-[#a61e3c] cursor-pointer">编辑</button>
+                        {confirmDeleteId === lawyer.id ? (
+                          <>
+                            <button type="button" disabled={busy} onClick={() => void removeLawyer(lawyer)} className="text-[11px] font-medium text-rose-700 hover:underline cursor-pointer">确认删除</button>
+                            <button type="button" disabled={busy} onClick={() => setConfirmDeleteId(null)} className="text-[11px] text-slate-400 hover:underline cursor-pointer">取消</button>
+                          </>
+                        ) : (
+                          <button type="button" disabled={busy} onClick={() => setConfirmDeleteId(lawyer.id)} className="text-[11px] text-slate-400 hover:text-red-500 cursor-pointer">删除</button>
+                        )}
                       </span>
                     )}
                   </td>

@@ -12,6 +12,7 @@ export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify
   const [items, setItems] = useState<CaseDismissal[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmReleaseId, setConfirmReleaseId] = useState<string | null>(null);
   const [syncingMarkers, setSyncingMarkers] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -65,6 +66,7 @@ export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify
     setBusyId(item.id);
     try {
       await api.removeCaseDismissal(item.id);
+      setConfirmReleaseId((prev) => (prev === item.id ? null : prev));
       onNotify(`已解除排除「${item.caseName}」：下次扫描可以重新发现该目录`);
       await refresh();
     } catch (err) {
@@ -124,15 +126,36 @@ export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify
                   >
                     <RotateCcw className="h-3 w-3" />恢复登记
                   </button>
-                  <button
-                    type="button"
-                    disabled={busyId === item.id}
-                    onClick={() => void release(item)}
-                    className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-500 cursor-pointer hover:bg-slate-50 disabled:opacity-50"
-                    title="只解除排除记录，不重新登记；下次扫描可以重新发现该目录"
-                  >
-                    <Trash2 className="h-3 w-3" />解除排除
-                  </button>
+                  {confirmReleaseId === item.id ? (
+                    <span className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busyId === item.id}
+                        onClick={() => setConfirmReleaseId(null)}
+                        className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[11px] text-slate-500 cursor-pointer hover:bg-slate-50"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === item.id}
+                        onClick={() => void release(item)}
+                        className="rounded-md bg-rose-700 px-2.5 py-1.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-50"
+                      >
+                        确认解除
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busyId === item.id}
+                      onClick={() => setConfirmReleaseId(item.id)}
+                      className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-500 cursor-pointer hover:bg-slate-50 disabled:opacity-50"
+                      title="只解除排除记录，不重新登记；下次扫描可以重新发现该目录"
+                    >
+                      <Trash2 className="h-3 w-3" />解除排除
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

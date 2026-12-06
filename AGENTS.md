@@ -3,7 +3,7 @@
 本项目是面向国内诉讼律师的定制智能体工作台（自研三栏 Web 前端 + DeepSeek Harness `dsh` 内核 + 独立法律 MCP + PRO 4000 当前 OCR）。
 
 ## 接手必读
-1. **先读最新交接文档**：打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引，并完整阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.120.md](docs/handover/HANDOVER_v0.120.md)）。
+1. **先读最新交接文档**：打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引，并完整阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.121.md](docs/handover/HANDOVER_v0.121.md)）。
 2. **数据与安全红线**：
    - 案件文件真实存放在 `CASE_STORAGE_ROOT`（未指定时：若外置硬盘 `/Volumes/external 4t` 已挂载则用 `/Volumes/external 4t/自研harness`，否则自动回退至 `~/LitigationHarnessData`；不要把业务案卷写进代码仓库目录）。
    - 严禁将 `.env` 中的任何 API Key（DeepSeek / Qwen / MinerU）提交到文档、代码或日志中。
@@ -20,6 +20,7 @@
    - 业务总控同步只读复制件，先 dry-run 再备份数据库；按唯一目录／案号匹配，使用 `business-control:` operationId 去重，禁止改写总控源文件或重复建案。未登记卷宗只有案号能判断民事/行政或刑事时才登记，不能判断时跳过并要求人工选择，禁止默认民事。
    - 本地台账的 JSON／MD 由系统生成，不作为独立可编辑事实源；迁移前必须用 `VACUUM INTO` 备份并等待刷新完成，禁止覆盖目标已有数据库或推算法定保全期限。
    - 金助理写操作只在官方站点的托管浏览器内进行；线上动作前先登记 `begin`，结果不明必须先回查，只有回执或明确未执行证明才能解除未决，禁止盲目重试、导出 Cookie 外调或构造请求体重放。工作台的 API 一键执行只允许在官方页面会话内按已学习的同源契约重放官方表单序列化请求，不得跨浏览器或凭空拼业务字段。
+   - **所有删除动作必须用户二次确认（double check）**：无论是 AI 对话工具调用还是工作台 UI（删除文件/移至回收站、移除收件箱暂存或待分析材料、移出/解除排除案件、删除待办、删除律师档案、清空对话记录等），均须先向用户明确告知删除对象并取得二次确认后方可执行；严禁未经二次确认直接删除。
 
 ## 强制交接纪律
 **每一次功能迭代或架构改动完成后，必须在 `docs/handover/` 下新增一份递增版本的交接文档（如 `HANDOVER_v0.2.md`），并同步更新 `docs/handover/README.md` 的版本索引表。** 交接文档必须写明：改动背景与思路、修改文件清单、新增/变更接口、已实测项与未测项、遗留问题及下一步建议。

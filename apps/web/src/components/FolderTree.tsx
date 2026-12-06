@@ -110,6 +110,8 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
+  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [registeringPath, setRegisteringPath] = useState<string | null>(null);
   const [creatingUnder, setCreatingUnder] = useState<string | null>(null);
@@ -213,8 +215,27 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
     const name = renameDraft.trim();
     setRenamingId(null);
     if (!name) return;
-    await onRenameDoc(docId, name);
-    await refresh();
+    setError('');
+    try {
+      await onRenameDoc(docId, name);
+      await refresh();
+    } catch (err) {
+      setError(`重命名失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  const confirmDeleteDoc = async (docId: string) => {
+    if (deletingDocId) return;
+    setDeletingDocId(docId);
+    setError('');
+    try {
+      await onDeleteDoc(docId);
+      setConfirmDeleteDocId(null);
+      await refresh();
+    } catch (err) {
+      setError(`移至回收站失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDeletingDocId(null);
+    }
   };
   const handleCreateFolder = async (event?: React.FormEvent) => {
     event?.preventDefault();
@@ -336,6 +357,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
               onChange={(event) => setRenameDraft(event.target.value)}
               onBlur={() => void commitRename(node.docId!)}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                 if (event.key === 'Enter') void commitRename(node.docId!);
                 if (event.key === 'Escape') setRenamingId(null);
               }}
@@ -374,10 +396,31 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
                 {isInbox && <AlertTriangle className="h-3 w-3 shrink-0 text-amber-500" />}
               </button>
               {node.docId && (
-                <span className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
-                  <button onClick={() => { setRenamingId(node.docId!); setRenameDraft(node.name); }} title="重命名" className="rounded p-0.5 hover:bg-[#f0f3f7] cursor-pointer"><Pencil className="h-3 w-3" /></button>
-                  <button onClick={() => { if (confirm(`确认将「${node.name}」移至本案回收站？`)) void onDeleteDoc(node.docId!).then(refresh); }} title="移至回收站" className="rounded p-0.5 hover:bg-rose-500/20 hover:text-rose-400 cursor-pointer"><Trash2 className="h-3 w-3" /></button>
-                </span>
+                confirmDeleteDocId === node.docId ? (
+                  <span className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={deletingDocId === node.docId}
+                      onClick={() => setConfirmDeleteDocId(null)}
+                      className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] text-slate-600 cursor-pointer"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingDocId === node.docId}
+                      onClick={() => void confirmDeleteDoc(node.docId!)}
+                      className="rounded bg-rose-700 px-1.5 py-0.5 text-[10px] font-medium text-white cursor-pointer disabled:opacity-50"
+                    >
+                      {deletingDocId === node.docId ? '处理中…' : '确认删除'}
+                    </button>
+                  </span>
+                ) : (
+                  <span className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+                    <button onClick={() => { setConfirmDeleteDocId(null); setRenamingId(node.docId!); setRenameDraft(node.name); }} title="重命名" className="rounded p-0.5 hover:bg-[#f0f3f7] cursor-pointer"><Pencil className="h-3 w-3" /></button>
+                    <button onClick={() => setConfirmDeleteDocId(node.docId!)} title="移至回收站" className="rounded p-0.5 hover:bg-rose-500/20 hover:text-rose-400 cursor-pointer"><Trash2 className="h-3 w-3" /></button>
+                  </span>
+                )
               )}
             </>
           )}
