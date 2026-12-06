@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -147,5 +148,6 @@ class ExecutionApplicationTests(unittest.TestCase):
   loader="import importlib.util,sys;p=sys.argv.pop(1);s=importlib.util.spec_from_file_location('isolated_generate',p);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);r=m.main(sys.argv[1:]);raise SystemExit(0 if r.get('success') else 1)"
   with tempfile.TemporaryDirectory() as td:
    p=Path(td);(p/'e.json').write_text(json.dumps(sample(),ensure_ascii=False));(p/'s.json').write_text(json.dumps(pending(),ensure_ascii=False))
-   r=subprocess.run([sys.executable,'-I','-c',loader,str(ROOT/'generate.py'),'--execution','--elements',str(p/'e.json'),'--supplement',str(p/'s.json'),'--draft','--output-dir',str(p/'out')],cwd=td,capture_output=True,text=True)
+   env={k:v for k,v in os.environ.items() if k!='PYTHONPATH'}
+   r=subprocess.run([sys.executable,'-c',loader,str(ROOT/'generate.py'),'--execution','--elements',str(p/'e.json'),'--supplement',str(p/'s.json'),'--draft','--output-dir',str(p/'out')],cwd=td,env=env,capture_output=True,text=True)
    self.assertEqual(r.returncode,0,r.stderr+r.stdout);self.assertEqual(json.loads(r.stdout.split('---RESULT_JSON---')[-1])['status'],'draft')

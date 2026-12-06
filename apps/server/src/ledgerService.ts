@@ -37,7 +37,7 @@ function appendSyncLog(action: string, details: Record<string, unknown>): void {
   const root = runtimeConfig.caseStorageRoot;
   const directory = path.join(root, '_同步记录');
   fs.mkdirSync(directory, { recursive: true });
-  const day = new Date().toISOString().slice(0, 10);
+  const day = localDate();
   fs.appendFileSync(path.join(directory, `${day}.jsonl`), `${JSON.stringify({ timestamp: new Date().toISOString(), action, ...details })}\n`, 'utf-8');
 }
 
@@ -184,7 +184,11 @@ async function initializeLedgerSerialized(requestedRoot?: string): Promise<{ roo
         if (previous) atomicWrite(filePath, previous);
         else fs.rmSync(filePath, { force: true });
       }
-      if (copiedDatabase) fs.rmSync(destinationDb, { force: true });
+      if (copiedDatabase) {
+        fs.rmSync(destinationDb, { force: true });
+        fs.rmSync(`${destinationDb}-wal`, { force: true });
+        fs.rmSync(`${destinationDb}-shm`, { force: true });
+      }
       throw error;
     } finally {
       if (!migrated) releaseTargetLock();

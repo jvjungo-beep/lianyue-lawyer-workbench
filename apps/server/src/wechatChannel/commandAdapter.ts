@@ -210,8 +210,34 @@ async function downloadUrl(url: string): Promise<{ fileName: string; filePath: s
   const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
   if (!response.ok) throw new Error(`下载失败 HTTP ${response.status}`);
   const contentType = response.headers.get('content-type') || '';
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.byteLength > 20 * 1024 * 1024) throw new Error('文件超过 20MiB，未下载');
+  const maxBytes = 20 * 1024 * 1024;
+  const declared = Number(response.headers.get('content-length') || 0);
+  if (declared > maxBytes) throw new Error('文件超过 20MiB，未下载');
+  let buffer: Buffer;
+  if (response.body) {
+    const reader = response.body.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error('文件超过 20MiB，未下载');
+        }
+        chunks.push(Buffer.from(value));
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    buffer = Buffer.concat(chunks, total);
+  } else {
+    buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.byteLength > maxBytes) throw new Error('文件超过 20MiB，未下载');
+  }
   if (buffer.byteLength === 0) throw new Error('下载内容为空');
   if (isHtmlDocument(buffer, contentType)) {
     throw new Error('下载结果是 HTML 网页，不是可归档文件，已停止保存，未生成 .bin 附件');

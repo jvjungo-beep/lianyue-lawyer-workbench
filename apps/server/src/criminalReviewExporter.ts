@@ -173,6 +173,13 @@ export function clearActiveCriminalReviewRun(rootPath: string, caseId: string, r
   fs.unlinkSync(inspected.absPath);
 }
 
+export function forceClearActiveCriminalReviewRun(rootPath: string): void {
+  const inspected = inspectReviewCasePath(rootPath, CRIMINAL_REVIEW_ACTIVE_POINTER, 'file', 'allow');
+  if (!inspected) return;
+  inspectReviewCasePath(rootPath, CRIMINAL_REVIEW_ACTIVE_POINTER, 'file');
+  fs.unlinkSync(inspected.absPath);
+}
+
 export function initializeCriminalReviewRun(rootPath: string, run: CriminalReviewRunRecord): void {
   assertOutputDir(run.outputDir);
   inspectReviewCasePath(rootPath, run.outputDir, 'directory', 'createParents');

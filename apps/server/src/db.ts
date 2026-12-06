@@ -25,6 +25,7 @@ export function getDb(): DatabaseSync {
   const dbPath = path.join(runtimeConfig.caseStorageRoot, '.litigation-harness.db');
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA foreign_keys = ON;');
 
   db.exec(`
@@ -453,15 +454,14 @@ export function listCases(): CaseSummary[] {
 
 export function getCaseRow(caseId: string): { rootPath: string; profile: CaseProfile } | null {
   const db = getDb();
-  const row = db.prepare('SELECT root_path, profile_json FROM cases WHERE id = ?').get(caseId) as
-    | { root_path: string; profile_json: string }
-    | undefined;
+  const row = db.prepare('SELECT * FROM cases WHERE id = ?').get(caseId) as Record<string, unknown> | undefined;
   if (!row) return null;
-  const base = profileFromRow({ id: caseId, root_path: row.root_path, profile_json: row.profile_json });
-  const profile = resolveStoredCaseProfile(base, row.root_path);
-  if (!profile.attorney?.trim()) profile.attorney = readConfirmedAttorney(row.root_path);
+  const rootPath = String(row.root_path);
+  const base = profileFromRow(row);
+  const profile = resolveStoredCaseProfile(base, rootPath);
+  if (!profile.attorney?.trim()) profile.attorney = readConfirmedAttorney(rootPath);
   return {
-    rootPath: row.root_path,
+    rootPath,
     profile
   };
 }
@@ -995,15 +995,21 @@ export function listChatMessages(caseId: string): ChatMessageRecord[] {
   const rows = db
     .prepare('SELECT * FROM chat_messages WHERE case_id = ? ORDER BY created_at ASC')
     .all(caseId) as Array<Record<string, unknown>>;
-  return rows.map((r) => ({
-    id: String(r.id),
-    caseId: String(r.case_id),
-    role: String(r.role) as ChatMessageRecord['role'],
-    skillId: r.skill_id ? String(r.skill_id) : undefined,
-    content: String(r.content),
-    metadata: r.metadata_json ? JSON.parse(String(r.metadata_json)) : undefined,
-    createdAt: String(r.created_at)
-  }));
+  return rows.map((r) => {
+    let metadata: ChatMessageRecord['metadata'];
+    if (r.metadata_json) {
+      try { metadata = JSON.parse(String(r.metadata_json)) as ChatMessageRecord['metadata']; } catch { metadata = undefined; }
+    }
+    return {
+      id: String(r.id),
+      caseId: String(r.case_id),
+      role: String(r.role) as ChatMessageRecord['role'],
+      skillId: r.skill_id ? String(r.skill_id) : undefined,
+      content: String(r.content),
+      metadata,
+      createdAt: String(r.created_at)
+    };
+  });
 }
 
 export function insertChatMessage(msg: ChatMessageRecord): void {

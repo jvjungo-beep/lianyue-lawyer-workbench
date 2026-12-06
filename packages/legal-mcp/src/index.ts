@@ -9,8 +9,12 @@ const API_BASE = (process.env.LITIGATION_API_BASE || 'http://127.0.0.1:3090').re
 const DEFAULT_CASE_ID = process.env.LITIGATION_CASE_ID || '';
 
 async function callLocalApi(path: string, init?: RequestInit): Promise<unknown> {
+  const signal = init?.signal
+    ? AbortSignal.any([init.signal, AbortSignal.timeout(45_000)])
+    : AbortSignal.timeout(45_000);
   const resp = await fetch(`${API_BASE}${path}`, {
     ...init,
+    signal,
     headers: {
       'Content-Type': 'application/json',
       'X-Litigation-Workbench': '1',
@@ -21,7 +25,12 @@ async function callLocalApi(path: string, init?: RequestInit): Promise<unknown> 
   if (!resp.ok) {
     throw new Error(`API ${resp.status}: ${text.slice(0, 400)}`);
   }
-  return text ? JSON.parse(text) : {};
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`API 返回非 JSON 响应: ${text.slice(0, 200)}`);
+  }
 }
 
 export const server = new McpServer({
@@ -143,7 +152,7 @@ if (process.env.LITIGATION_MCP_READ_ONLY !== '1') {
 
   server.tool(
     'update_case_profile',
-    '更新当前案件的案件画像（例如从新上传的起诉状/传票中自动补全案号、管辖法院、我方或对方当事人名称与别名）',
+    '更新当前案件的案件画像（支持补全或更新案号、管辖法院、案由、审级与备注）',
     {
       caseId: z.string().optional(),
       caseNumber: z.string().optional(),

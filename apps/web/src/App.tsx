@@ -109,6 +109,8 @@ export const App: React.FC = () => {
   const activationRef = useRef(new CaseActivationEpoch());
   const reviewActionRef = useRef(0);
   const reviewCompletedRef = useRef<string | null>(null);
+  const previewDirtyRef = useRef(false);
+  const [initError, setInitError] = useState<string | null>(null);
   const [reviewSelectedPaths, setReviewSelectedPaths] = useState<string[]>([]);
   const [reviewOperation, setReviewOperation] = useState<CriminalReviewOperationView>({ status: 'idle' });
   const [toast, setToast] = useState<string | null>(null);
@@ -137,6 +139,11 @@ export const App: React.FC = () => {
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
+  }, []);
+
+  const confirmLeaveDirtyPreview = useCallback(() => {
+    if (!previewDirtyRef.current) return true;
+    return window.confirm('右侧文档还有未保存的编辑内容，确定离开或切换文档吗？');
   }, []);
 
   useEffect(() => {
@@ -194,6 +201,8 @@ export const App: React.FC = () => {
       caseId: string,
       options?: { deadlineId?: string; focusDocId?: string; focusRelPath?: string; focusInbox?: boolean; tab?: CaseWorkspaceTab }
     ) => {
+      if (!confirmLeaveDirtyPreview()) return;
+      previewDirtyRef.current = false;
       const token = activateCurrentCase(caseId);
       const reviewAction = reviewActionRef.current;
       const isCurrent = () => activationRef.current.isCurrent(token);
@@ -242,19 +251,27 @@ export const App: React.FC = () => {
         if (isCurrent()) notify(`案件加载失败：${error instanceof Error ? error.message : String(error)}`);
       }
     },
-    [activateCurrentCase, notify]
+    [activateCurrentCase, confirmLeaveDirtyPreview, notify]
   );
+
+  const loadInitialState = useCallback(async () => {
+    setInitError(null);
+    try {
+      const [s, sk, , ledger] = await Promise.all([api.getSettings(), api.listSkills(), refreshCasesList(), api.getLedgerStatus()]);
+      setSettings(s);
+      setSkills(sk.skills);
+      setLedgerStatus(ledger);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setInitError(msg);
+      notify(`初始化加载失败：${msg}`);
+    }
+  }, [refreshCasesList, notify]);
 
   // Initial load: land on Overview page (so user sees all cases & global intake immediately)
   useEffect(() => {
-    Promise.all([api.getSettings(), api.listSkills(), refreshCasesList(), api.getLedgerStatus()])
-      .then(([s, sk, , ledger]) => {
-        setSettings(s);
-        setSkills(sk.skills);
-        setLedgerStatus(ledger);
-      })
-      .catch((err) => notify(`初始化加载失败：${err instanceof Error ? err.message : String(err)}`));
-  }, [refreshCasesList, notify]);
+    void loadInitialState();
+  }, [loadInitialState]);
 
   // Poll lightweight scan metadata only; no directory traversal or model calls from the browser.
   useEffect(() => {
@@ -535,18 +552,24 @@ export const App: React.FC = () => {
     const taskId = activeTaskId;
     const controller = chatAbortRef.current;
     setStreamingStatus('正在停止本次处理…');
+    let cancelConfirmed = !taskId;
     try {
-      if (taskId) await api.cancelTask(taskId);
+      if (taskId) {
+        await api.cancelTask(taskId);
+        cancelConfirmed = true;
+      }
     } catch (err) {
       notify(`停止请求未能确认，已断开本地等待：${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      controller?.abort();
+      controller?.abort(cancelConfirmed ? CHAT_CANCEL_CONFIRMED : CHAT_CANCEL_REQUEST_FAILED);
     }
   };
 
   const handleRunCriminalReview = async () => {
     if (!currentCaseId) return;
     const caseId = currentCaseId;
+    const req = caseRequest(caseId);
+    if (!req) return;
     const paths = reviewSelectedPaths;
     if (!paths.length) {
       notify('请先在左栏逐份勾选需要阅卷的 PDF；不会读取未勾选文件');
@@ -555,12 +578,14 @@ export const App: React.FC = () => {
     setReviewOperation({ status: 'preflight', message: '正在只读核对所选 PDF，不会调用模型或 OCR' });
     try {
       const preflight = await api.preflightCriminalReview(caseId, paths);
+      if (!req.isCurrent()) return;
       setReviewOperation({
         status: preflight.needsOcr.length ? 'awaiting_ocr' : 'ready',
         preflight,
         message: `预检完成：可读 ${preflight.readable.length} 份，需 OCR ${preflight.needsOcr.length} 份`
       });
     } catch (error) {
+      if (!req.isCurrent()) return;
       setReviewOperation({ status: 'failed', error: error instanceof Error ? error.message : String(error) });
     }
   };
@@ -568,6 +593,8 @@ export const App: React.FC = () => {
   const handleStartReadableCriminalReview = async () => {
     if (!currentCaseId) return;
     const caseId = currentCaseId;
+    const req = caseRequest(caseId);
+    if (!req) return;
     const preflight = reviewOperation.preflight;
     const paths = preflight?.sourceRelativePaths || reviewSelectedPaths;
     const readable = preflight?.readable.map((file) => file.path);
@@ -579,30 +606,37 @@ export const App: React.FC = () => {
     setReviewOperation({ status: 'running', preflight, message: '正在冻结所选文件与 SHA 快照…' });
     try {
       const result = await api.startCriminalReview(caseId, paths, readable);
+      if (!req.isCurrent()) return;
       const run = result.run;
       if (!run) throw new Error('阅卷批次未返回运行记录');
       setReviewSelectedPaths(run.scopeSnapshot.sourceRelativePaths);
       setReviewOperation({ status: run.status, runId: run.runId, run, preflight, progress: run.progress, message: run.progress.action });
     } catch (error) {
+      if (!req.isCurrent()) return;
       setReviewOperation({ status: 'failed', preflight, error: error instanceof Error ? error.message : String(error) });
     }
   };
 
-  const handleConfirmCriminalReviewOcr = async (ocrPaths: string[]) => {
+  const handleConfirmCriminalReviewOcr = async (ocrPaths: string[], retryFailed = false) => {
     if (!currentCaseId || !ocrPaths.length) return;
     const caseId = currentCaseId;
+    const req = caseRequest(caseId);
+    if (!req) return;
     const paths = reviewOperation.preflight?.sourceRelativePaths || reviewSelectedPaths;
     setReviewOperation({ status: 'ocr', preflight: reviewOperation.preflight, message: `正在串行处理已确认的 ${ocrPaths.length} 份扫描 PDF…` });
     try {
-      const result = await api.runCriminalReviewOcr(caseId, paths, ocrPaths);
+      const result = await api.runCriminalReviewOcr(caseId, paths, ocrPaths, retryFailed);
+      if (!req.isCurrent()) return;
       setReviewOperation({
         status: result.preflight.needsOcr.length ? 'awaiting_ocr' : 'ready',
         preflight: result.preflight,
         message: `OCR 处理结束：成功 ${result.convertedFiles.length} 份，失败 ${result.failedFiles.length} 份；已重新预检，请核对后继续阅卷`
       });
       const docsRes = await api.listDocuments(caseId);
-      setDocuments(docsRes.documents);
+      if (!req.isCurrent()) return;
+      setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
     } catch (error) {
+      if (!req.isCurrent()) return;
       setReviewOperation({ status: 'awaiting_ocr', preflight: reviewOperation.preflight, error: error instanceof Error ? error.message : String(error) });
     }
   };
@@ -610,19 +644,43 @@ export const App: React.FC = () => {
   const handleCancelCriminalReview = async () => {
     if (!currentCaseId) return;
     const caseId = currentCaseId;
+    const req = caseRequest(caseId);
+    if (!req) return;
     if (!reviewOperation.runId && reviewOperation.status !== 'running') {
       setReviewOperation({ status: 'idle' });
       return;
     }
     try {
       const result = await api.cancelCriminalReview(caseId);
+      if (!req.isCurrent()) return;
       const run = result.run;
       setReviewOperation({ status: run?.status || 'cancelled', runId: run?.runId, run, progress: run?.progress, message: '已请求取消，正在保存最近检查点' });
       await new Promise((resolve) => setTimeout(resolve, 1200));
+      if (!req.isCurrent()) return;
       const latest = await api.getCriminalReviewStatus(caseId);
+      if (!req.isCurrent()) return;
       setReviewOperation({ status: latest.run?.status || 'cancelled', runId: latest.run?.runId, run: latest.run, progress: latest.run?.progress, message: latest.run?.progress.action, error: latest.run?.error });
-      setDocuments((await api.listDocuments(caseId)).documents);
+      const docsRes = await api.listDocuments(caseId);
+      if (!req.isCurrent()) return;
+      setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
     } catch (error) {
+      if (!req.isCurrent()) return;
+      setReviewOperation((previous) => ({ ...previous, error: error instanceof Error ? error.message : String(error) }));
+    }
+  };
+
+  const handleAbandonCriminalReview = async () => {
+    if (!currentCaseId) return;
+    const caseId = currentCaseId;
+    const req = caseRequest(caseId);
+    if (!req) return;
+    try {
+      await api.abandonCriminalReview(caseId, reviewOperation.runId);
+      if (!req.isCurrent()) return;
+      reviewCompletedRef.current = null;
+      setReviewOperation({ status: 'idle', message: '已放弃续阅并清除未完成批次' });
+    } catch (error) {
+      if (!req.isCurrent()) return;
       setReviewOperation((previous) => ({ ...previous, error: error instanceof Error ? error.message : String(error) }));
     }
   };
@@ -630,14 +688,18 @@ export const App: React.FC = () => {
   const handleResumeCriminalReview = async () => {
     if (!currentCaseId || !reviewOperation.runId) return;
     const caseId = currentCaseId;
+    const req = caseRequest(caseId);
+    if (!req) return;
     reviewCompletedRef.current = null;
     setReviewOperation((previous) => ({ ...previous, status: 'running', message: '正在从已保存检查点续阅…', error: undefined }));
     try {
       const result = await api.resumeCriminalReview(caseId, reviewOperation.runId);
+      if (!req.isCurrent()) return;
       const run = result.run;
       if (!run) throw new Error('未找到可续阅批次');
       setReviewOperation({ status: run.status, runId: run.runId, run, progress: run.progress, message: run.progress.action });
     } catch (error) {
+      if (!req.isCurrent()) return;
       setReviewOperation((previous) => ({ ...previous, status: 'failed', error: error instanceof Error ? error.message : String(error) }));
     }
   };
@@ -645,11 +707,16 @@ export const App: React.FC = () => {
   useEffect(() => {
     const caseId = currentCaseId;
     if (!caseId || reviewOperation.status !== 'running') return;
+    const req = caseRequest(caseId);
+    if (!req) return;
     let disposed = false;
+    let inFlight = false;
     const poll = async () => {
+      if (inFlight || disposed || !req.isCurrent()) return;
+      inFlight = true;
       try {
         const result = await api.getCriminalReviewStatus(caseId);
-        if (disposed) return;
+        if (disposed || !req.isCurrent()) return;
         const run = result.run;
         if (!run) {
           setReviewOperation({ status: 'idle' });
@@ -659,20 +726,26 @@ export const App: React.FC = () => {
         let completedDocs: CaseDocument[] | null = null;
         let summary: CaseDocument | undefined;
         if (terminal && run.artifacts.length && reviewCompletedRef.current !== run.runId) {
-          const summaryPath = run.artifactFiles.summary;
-          // run.status is set just before artifact registration. Wait for the summary
-          // document to become visible before stopping the polling lifecycle.
-          for (let attempt = 0; attempt < 6; attempt++) {
-            completedDocs = (await api.listDocuments(caseId)).documents;
-            summary = completedDocs.find((doc) => doc.relPath === summaryPath);
-            if (run.status !== 'completed' || summary) break;
-            await new Promise((resolve) => setTimeout(resolve, 250));
-          }
-          if (disposed) return;
           reviewCompletedRef.current = run.runId;
-          if (completedDocs) setDocuments(completedDocs);
-          await refreshCasesList();
-          if (disposed) return;
+          const summaryPath = run.artifactFiles.summary;
+          try {
+            // run.status is set just before artifact registration. Wait for the summary
+            // document to become visible before stopping the polling lifecycle.
+            for (let attempt = 0; attempt < 6; attempt++) {
+              if (disposed || !req.isCurrent()) return;
+              completedDocs = (await api.listDocuments(caseId)).documents.filter((doc) => doc.caseId === caseId);
+              summary = completedDocs.find((doc) => doc.relPath === summaryPath);
+              if (run.status !== 'completed' || summary) break;
+              await new Promise((resolve) => setTimeout(resolve, 250));
+            }
+            if (disposed || !req.isCurrent()) return;
+            if (completedDocs) setDocuments(completedDocs);
+            await refreshCasesList();
+            if (disposed || !req.isCurrent()) return;
+          } catch (artifactErr) {
+            reviewCompletedRef.current = null;
+            throw artifactErr;
+          }
         }
         setReviewOperation((previous) => ({
           ...previous,
@@ -683,21 +756,27 @@ export const App: React.FC = () => {
           message: run.progress.action,
           error: run.error
         }));
-        if (summary && !disposed) {
+        if (summary && !disposed && req.isCurrent()) {
           setSelectedDocId(summary.id);
           setPreviewPage(1);
           setShowPreview(true);
         }
       } catch (error) {
-        if (!disposed) setReviewOperation((previous) => ({ ...previous, error: error instanceof Error ? error.message : String(error) }));
+        if (!disposed && req.isCurrent()) {
+          setReviewOperation((previous) => ({ ...previous, error: error instanceof Error ? error.message : String(error) }));
+        }
+      } finally {
+        inFlight = false;
       }
     };
     void poll();
     const timer = setInterval(() => void poll(), 1000);
     return () => { disposed = true; clearInterval(timer); };
-  }, [currentCaseId, reviewOperation.status, reviewOperation.runId, refreshCasesList]);
+  }, [currentCaseId, reviewOperation.status, reviewOperation.runId, refreshCasesList, caseRequest]);
 
   const handleJumpCitation = (docId: string, pageNumber: number) => {
+    if (selectedDocId !== docId && !confirmLeaveDirtyPreview()) return;
+    previewDirtyRef.current = false;
     setSelectedDocId(docId);
     setPreviewPage(pageNumber || 1);
     setShowPreview(true);
@@ -781,6 +860,22 @@ export const App: React.FC = () => {
   };
 
   if (!ledgerStatus) {
+    if (initError) {
+      return (
+        <div className="flex min-h-[100dvh] flex-col items-center justify-center gap-3 bg-[#f7f8fa] px-6 text-center text-xs text-slate-600">
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-rose-700">
+            初始化加载失败：{initError}
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadInitialState()}
+            className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer"
+          >
+            重新加载
+          </button>
+        </div>
+      );
+    }
     return <div className="flex min-h-[100dvh] items-center justify-center bg-[#f7f8fa] text-xs text-slate-500">正在检查本地台账…</div>;
   }
   if (!ledgerStatus.initialized) {
@@ -812,6 +907,8 @@ export const App: React.FC = () => {
         onTeamTodosChanged={() => setDashboardRefreshKey((key) => key + 1)}
         onSettingsClosed={() => setTeamTodoSettingsRequested(false)}
         onGoOverview={() => {
+          if (viewMode === 'case' && !confirmLeaveDirtyPreview()) return;
+          previewDirtyRef.current = false;
           refreshCasesList().catch(() => {});
           setViewMode('today');
         }}
@@ -822,8 +919,16 @@ export const App: React.FC = () => {
           await loadCaseDetail(id);
         }}
         onSettingsUpdated={(s) => setSettings(s)}
-        onOpenTasks={() => setViewMode('tasks')}
-        onTogglePreview={() => setShowPreview((v) => !v)}
+        onOpenTasks={() => {
+          if (viewMode === 'case' && !confirmLeaveDirtyPreview()) return;
+          previewDirtyRef.current = false;
+          setViewMode('tasks');
+        }}
+        onTogglePreview={() => {
+          if (showPreview && !confirmLeaveDirtyPreview()) return;
+          if (showPreview) previewDirtyRef.current = false;
+          setShowPreview((v) => !v);
+        }}
         onNotify={notify}
       />
 
@@ -894,14 +999,21 @@ export const App: React.FC = () => {
             }}
             reviewSelectionLocked={['preflight', 'ocr', 'running'].includes(reviewOperation.status)}
             onSelectDoc={(id) => {
+              if (selectedDocId !== id && !confirmLeaveDirtyPreview()) return;
+              previewDirtyRef.current = false;
               setSelectedDocId(id);
               setPreviewPage(1);
               setShowPreview(true);
             }}
             onMoveDoc={async (docId, targetFolder) => {
+              const caseId = currentCaseId;
+              const req = caseRequest(caseId);
+              if (!req) return;
               await api.moveDocument(docId, { targetFolderPath: targetFolder, needsReview: false });
-              const docsRes = await api.listDocuments(currentCaseId);
-              setDocuments(docsRes.documents);
+              if (!req.isCurrent()) return;
+              const docsRes = await api.listDocuments(caseId);
+              if (!req.isCurrent()) return;
+              setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
               refreshCasesList();
               notify(`已移动至 ${targetFolder}`);
             }}
@@ -913,31 +1025,48 @@ export const App: React.FC = () => {
               });
             }}
             onRenameDoc={async (docId, newName) => {
+              const caseId = currentCaseId;
+              const req = caseRequest(caseId);
+              if (!req) return;
               const doc = documents.find((d) => d.id === docId);
               if (!doc) return;
               await api.moveDocument(docId, { targetFolderPath: doc.folderPath, newFileName: newName });
-              const docsRes = await api.listDocuments(currentCaseId);
-              setDocuments(docsRes.documents);
+              if (!req.isCurrent()) return;
+              const docsRes = await api.listDocuments(caseId);
+              if (!req.isCurrent()) return;
+              setDocuments(docsRes.documents.filter((item) => item.caseId === caseId));
               notify('文件已重命名并同步磁盘');
             }}
             onDeleteDoc={async (docId) => {
+              const caseId = currentCaseId;
+              const req = caseRequest(caseId);
+              if (!req) return;
               await api.deleteDocument(docId);
-              const docsRes = await api.listDocuments(currentCaseId);
-              setDocuments(docsRes.documents);
-              if (selectedDocId === docId) setSelectedDocId(docsRes.documents[0]?.id || null);
+              if (!req.isCurrent()) return;
+              const docsRes = await api.listDocuments(caseId);
+              if (!req.isCurrent()) return;
+              const filtered = docsRes.documents.filter((item) => item.caseId === caseId);
+              setDocuments(filtered);
+              if (selectedDocId === docId) setSelectedDocId(filtered[0]?.id || null);
               refreshCasesList();
               notify('已移至本案回收站');
             }}
             onRegisterFile={async (relPath) => {
+              const caseId = currentCaseId;
+              const req = caseRequest(caseId);
+              if (!req) return;
               try {
-                const result = await api.registerCaseFile(currentCaseId, relPath);
-                const docsRes = await api.listDocuments(currentCaseId);
-                setDocuments(docsRes.documents);
+                const result = await api.registerCaseFile(caseId, relPath);
+                if (!req.isCurrent()) return;
+                const docsRes = await api.listDocuments(caseId);
+                if (!req.isCurrent()) return;
+                setDocuments(docsRes.documents.filter((item) => item.caseId === caseId));
                 setSelectedDocId(result.document.id);
                 setPreviewPage(1);
                 setShowPreview(true);
                 notify(`已将「${result.document.fileName}」载入右侧预览`);
               } catch (err) {
+                if (!req.isCurrent()) return;
                 const extension = relPath.split('.').pop()?.toLowerCase();
                 const fileType = extension === 'pdf' ? 'PDF' : ['doc', 'docx', 'wps', 'rtf'].includes(extension || '') ? 'Word' : '文件';
                 notify(`${fileType}预览加载失败：${err instanceof Error ? err.message : String(err)}`);
@@ -1018,6 +1147,7 @@ export const App: React.FC = () => {
                   onStartReadableCriminalReview={handleStartReadableCriminalReview}
                   onConfirmCriminalReviewOcr={handleConfirmCriminalReviewOcr}
                   onCancelCriminalReview={handleCancelCriminalReview}
+                  onAbandonCriminalReview={handleAbandonCriminalReview}
                   onResumeCriminalReview={handleResumeCriminalReview}
                   selectedDoc={selectedDoc}
                   externalRefs={externalRefs}
@@ -1025,7 +1155,11 @@ export const App: React.FC = () => {
                   onRemoveExternalRef={removeExternalRef}
                   messageCount={messages.length}
                   onClearChat={async () => {
-                    await api.clearMessages(currentCaseId);
+                    const caseId = currentCaseId;
+                    const req = caseRequest(caseId);
+                    if (!req) return;
+                    await api.clearMessages(caseId);
+                    if (!req.isCurrent()) return;
                     setMessages([]);
                   }}
                 />
@@ -1051,10 +1185,16 @@ export const App: React.FC = () => {
                   caseId={currentCaseId}
                   visible={caseTab === 'logs'}
                   onDocumentsChanged={async () => {
-                    const docsRes = await api.listDocuments(currentCaseId);
-                    setDocuments(docsRes.documents);
+                    const caseId = currentCaseId;
+                    const req = caseRequest(caseId);
+                    if (!req) return;
+                    const docsRes = await api.listDocuments(caseId);
+                    if (!req.isCurrent()) return;
+                    setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
                   }}
                   onPreviewDocument={(docId) => {
+                    if (selectedDocId !== docId && !confirmLeaveDirtyPreview()) return;
+                    previewDirtyRef.current = false;
                     setSelectedDocId(docId);
                     setPreviewPage(1);
                     setShowPreview(true);
@@ -1079,7 +1219,11 @@ export const App: React.FC = () => {
                     refreshCasesList().catch(() => {});
                   }}
                   onStatusChange={async (workStatus) => {
-                    const result = await api.updateCaseWorkStatus(currentCaseId, workStatus);
+                    const caseId = currentCaseId;
+                    const req = caseRequest(caseId);
+                    if (!req) return;
+                    const result = await api.updateCaseWorkStatus(caseId, workStatus);
+                    if (!req.isCurrent()) return;
                     setCurrentProfile(result.profile);
                     setCurrentRootPath(result.rootPath);
                     await refreshCasesList();
@@ -1089,7 +1233,11 @@ export const App: React.FC = () => {
                   onGenerateRetainer={() => openCaseIntakeWizard(currentCaseId, true)}
                   onGenerateLetter={(authority) => openCaseIntakeWizard(currentCaseId, true, authority)}
                   onDismissCase={async () => {
-                    const result = await api.dismissCase(currentCaseId);
+                    const caseId = currentCaseId;
+                    const req = caseRequest(caseId);
+                    if (!req) return;
+                    const result = await api.dismissCase(caseId);
+                    if (!req.isCurrent()) return;
                     notify(`已从平台移出「${result.caseName}」：清理 ${result.documentCount} 份材料索引，电脑上的文件夹与文件未做任何改动`);
                     setCurrentProfile(null);
                     setCurrentCaseId(null);
@@ -1107,7 +1255,10 @@ export const App: React.FC = () => {
               targetPage={previewPage}
               highlightToken={highlightToken}
               externalModifiedNotice={Boolean(selectedDoc && modifiedDocId === selectedDoc.id)}
-              onPageChange={(p) => setPreviewPage(p)}
+              onPageChange={setPreviewPage}
+              onDirtyChange={(dirty) => {
+                previewDirtyRef.current = dirty;
+              }}
               onReparseDone={(updatedDoc) => {
                 setDocuments((prev) => prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d)));
                 setModifiedDocId(null);

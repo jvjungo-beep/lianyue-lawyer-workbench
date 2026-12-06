@@ -40,6 +40,7 @@ import {
 } from './config.js';
 import {
   clearChatMessages,
+  closeDb,
   deleteCaseRow,
   getArchiveBatchHistory,
   getCaseRow,
@@ -117,6 +118,7 @@ import {
   restoreDismissal
 } from './caseDismissalService.js';
 import { getLedgerStatus, initializeLedger, syncLedgerFiles } from './ledgerService.js';
+import { flushLedgerRefresh } from './workflowService.js';
 import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor.js';
 import { readTextContent, saveTextContent } from './textEditor.js';
 import { saveSuperDocFile, serveSuperDocFile } from './superdocEditor.js';
@@ -124,9 +126,9 @@ import { classifyAndArchiveDocument } from './archiveEngine.js';
 import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntakeAssignments, commitIntakeTodoOnly, discardIntakeItem, listStagedIntakeItems, openStagedIntakeOriginal, processSmsIntake, type IntakeCommitAssignment } from './intakeEngine.js';
 import { completeStandaloneTodo, createStandaloneTodo, listStandaloneTodos } from './standaloneTodoService.js';
 import { testMineruConnection } from './mineruClient.js';
-import { listPublicSkills } from './skillLoader.js';
+import { isInternalSkillId, listPublicSkills } from './skillLoader.js';
 import { closeAllDshHarnesses, closeCaseRuntime, runAgentTurn } from './dshBridge.js';
-import { cancelAgentRun, getAgentRunControlError, listActiveAgentRunIds } from './agentRunRegistry.js';
+import { AgentRunControlError, cancelAgentRun, getAgentRunControlError, listActiveAgentRunIds } from './agentRunRegistry.js';
 import QRCode from 'qrcode';
 import {
   getWechatStatus,
@@ -236,6 +238,8 @@ export async function createApp() {
       await stopIncrementalCaseScanner();
       await closeAllCaseWatchers();
       stopWechatChannel();
+      await flushLedgerRefresh().catch(() => undefined);
+      closeDb();
     } finally {
       releaseAllStorageRootLocks();
     }
@@ -376,7 +380,10 @@ export async function createApp() {
   app.post('/api/cases/reconcile', async () => {
     const result = await reconcileCaseFolders();
     if (result.removed.length > 0) syncLedgerFiles();
-    return { ...result, cases: listCases() };
+    return {
+      ...result,
+      cases: listCases().filter((item) => !isCaseUnderExcludedSyncRoot(item.rootPath))
+    };
   });
 
   // 跨机同步：元数据随案卷文件夹走，索引/数据库仍在本机重建。
@@ -452,7 +459,7 @@ export async function createApp() {
     const body = (req.body || {}) as { rootPath?: unknown; excluded?: unknown };
     const rawRootPath = String(body.rootPath || '').trim();
     if (!rawRootPath) return reply.code(400).send({ error: '缺少同步文件夹路径' });
-    const rootPath = path.resolve(rawRootPath);
+    const rootPath = path.resolve(expandHome(rawRootPath));
     const current = getIncrementalScanStatus();
     const affectedCases = listCases().filter((item) => isPathInside(rootPath, item.rootPath)).length;
     const excluded = body.excluded !== false;
@@ -809,6 +816,7 @@ export async function createApp() {
       Connection: 'keep-alive'
     });
     const send = (ev: string, data: unknown) => {
+      if (reply.raw.writableEnded || reply.raw.destroyed) return;
       reply.raw.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
     };
     send('connected', { caseId: req.params.caseId });
@@ -820,10 +828,12 @@ export async function createApp() {
     };
     caseEvents.on('case_update', listener);
     const heartbeat = setInterval(() => {
+      if (reply.raw.writableEnded || reply.raw.destroyed) return;
       reply.raw.write(': keepalive\n\n');
     }, 20_000);
+    heartbeat.unref();
 
-    req.raw.on('close', () => {
+    reply.raw.on('close', () => {
       clearInterval(heartbeat);
       caseEvents.off('case_update', listener);
     });
@@ -838,7 +848,8 @@ export async function createApp() {
     '/api/cases/:caseId/search',
     async (req) => {
       const q = req.query.q || '';
-      const limit = Number(req.query.limit || 12);
+      const rawLimit = Number(req.query.limit);
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.trunc(rawLimit))) : 12;
       return { hits: searchEvidence(req.params.caseId, q, limit) };
     }
   );
@@ -1447,7 +1458,11 @@ export async function createApp() {
     if (!body.text || !String(body.text).trim()) {
       return reply.code(400).send({ error: '请粘贴法院短信或送达链接' });
     }
-    return processSmsIntake(String(body.text));
+    return processSmsIntake(String(body.text), async (input) => {
+      const match = bindings().find((b) => b.case_id === input.caseId);
+      if (match) await addSharedNode(req, match, input);
+      else createDeadline(input);
+    });
   });
 
   // 未内部立项：文书可只登记“未立项待办”，原件继续留在收件箱暂存。
@@ -1475,9 +1490,13 @@ export async function createApp() {
   // Skills management (Built-in + Local ~/.claude/skills & ~/.agents/skills)
   app.get('/api/skills', async () => ({ skills: listPublicSkills() }));
 
-  app.patch<{ Params: { skillId: string } }>('/api/skills/:skillId', async (req) => {
+  app.patch<{ Params: { skillId: string } }>('/api/skills/:skillId', async (req, reply) => {
+    const skillId = req.params.skillId;
+    if (isInternalSkillId(skillId)) {
+      return reply.code(400).send({ error: `内置流程技能 ${skillId} 不支持禁用或通过此接口修改` });
+    }
     const body = (req.body || {}) as { enabled?: boolean };
-    setSkillOverride(req.params.skillId, Boolean(body.enabled));
+    setSkillOverride(skillId, Boolean(body.enabled));
     return { skills: listPublicSkills() };
   });
 
@@ -1563,8 +1582,8 @@ export async function createApp() {
     const disconnectController = new AbortController();
     reply.raw.once('close', () => {
       if (reply.raw.writableEnded) return;
-      disconnectController.abort();
       cancelAgentRun(taskRun.id, { reason: '处理连接已断开', code: 'AGENT_RUN_DISCONNECTED' });
+      disconnectController.abort(new AgentRunControlError('AGENT_RUN_DISCONNECTED', '处理连接已断开'));
     });
     sendSse('start', { taskId: taskRun.id, caseId });
 
@@ -1609,10 +1628,10 @@ export async function createApp() {
       const controlError = getAgentRunControlError(err);
       const errorMessage = err instanceof Error ? err.message : String(err);
       if (controlError?.terminalStatus === 'cancelled') {
-        finishTaskRun(taskRun.id, 'cancelled', { errorMessage });
+        try { finishTaskRun(taskRun.id, 'cancelled', { errorMessage }); } catch { /* case may already be deleted */ }
         sendSse('cancelled', { taskId: taskRun.id, message: errorMessage || '已停止本次处理' });
       } else {
-        finishTaskRun(taskRun.id, 'failed', { errorMessage });
+        try { finishTaskRun(taskRun.id, 'failed', { errorMessage }); } catch { /* case may already be deleted */ }
         sendSse('error', { error: errorMessage, taskId: taskRun.id });
       }
     } finally {
@@ -2022,6 +2041,7 @@ export async function createApp() {
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const item of items) {
+        db.exec('SAVEPOINT scan_reg_item');
         try {
           const requested: CaseBusinessCategory =
             item.category && Object.prototype.hasOwnProperty.call(CASE_BUSINESS_CATEGORY_LABELS, item.category)
@@ -2045,6 +2065,7 @@ export async function createApp() {
               .filter(Boolean).join(' | '),
             manualOverride: item.manualOverride === true
           }, { watch: false });
+          db.exec('RELEASE SAVEPOINT scan_reg_item');
           if (res.existed) skippedCount += 1;
           else {
             registeredCount += 1;
@@ -2054,6 +2075,8 @@ export async function createApp() {
             existed: res.existed, status: res.existed ? 'existing' : 'registered',
             overrodeExclusion: res.overrodeExclusion === true });
         } catch (error) {
+          db.exec('ROLLBACK TO SAVEPOINT scan_reg_item');
+          db.exec('RELEASE SAVEPOINT scan_reg_item');
           failedCount += 1;
           results.push({ absPath: path.resolve(String(item.absPath || '')), caseId: '', caseName: String(item.caseName || ''),
             existed: false, status: 'failed', error: error instanceof Error ? error.message : String(error) });
@@ -2112,8 +2135,15 @@ async function startServer() {
   let app: Awaited<ReturnType<typeof createApp>> | undefined;
   try {
     app = await createApp();
+    let shuttingDown = false;
     const shutdown = async () => {
-      await app!.close();
+      if (shuttingDown) return;
+      shuttingDown = true;
+      try {
+        await app!.close();
+      } catch (err) {
+        console.error('[shutdown] error closing app:', err);
+      }
       process.exit(0);
     };
     process.on('SIGINT', shutdown);

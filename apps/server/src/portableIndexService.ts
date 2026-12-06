@@ -9,6 +9,7 @@ import { getCaseRow, listCases, saveCaseRow } from './db.js';
 import { casePathAliases, registerExistingCaseFolder } from './caseManager.js';
 import { ensureCaseIdentityBinding, findCaseByPortableId, getPortableId } from './caseIdentity.js';
 import {
+  isPortableExcluded,
   mergePortableProfile,
   portableIdFromProfile,
   portableMetadataFileState,
@@ -274,7 +275,9 @@ export function rebuildPortableMetadata(options: RebuildPortableMetadataOptions 
       result.errors.push({ message: `重建扫描达到 ${maxDirs} 个目录上限，部分案卷未检查` });
     }
     const seenPortableIds = new Set<string>();
+    const currentCases = listCases();
     for (const directory of discovered.directories) {
+      if (isPortableExcluded(directory)) continue;
       result.metadataFiles += 1;
       const disk = readPortableCaseMetadata(directory);
       const portableId = portableIdFromProfile(disk?.profile);
@@ -289,7 +292,7 @@ export function rebuildPortableMetadata(options: RebuildPortableMetadataOptions 
       seenPortableIds.add(portableId);
 
       const existing = findCaseByPortableId(portableId);
-      const pathAliasMatch = listCases().find((item) => samePath(item.rootPath, directory));
+      const pathAliasMatch = currentCases.find((item) => samePath(item.rootPath, directory));
       const pathChanged = Boolean(existing && !samePath(existing.rootPath, directory));
 
       if (dryRun) {

@@ -83,10 +83,10 @@ function listReadableFiles(rootPath: string): string[] {
       continue;
     }
     for (const entry of entries) {
-      if (entry.name.startsWith('.')) continue;
+      if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
       const abs = path.join(dir, entry.name);
       if (entry.isDirectory()) stack.push(abs);
-      else if (READABLE_EXT_RE.test(entry.name)) files.push(abs);
+      else if (entry.isFile() && READABLE_EXT_RE.test(entry.name)) files.push(abs);
     }
   }
   files.sort(
@@ -101,15 +101,20 @@ async function readFileCaseNumbers(absPath: string): Promise<string[]> {
     const res = await mammoth.extractRawText({ buffer: fs.readFileSync(absPath) });
     return extractNormalizedCaseNumbers(res.value || '');
   }
-  const parsed = await parseDocumentFile({
-    absPath,
-    fileName: path.basename(absPath),
-    ext,
-    mimeType: '',
-    cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'case-number-verify-')),
-    skipVision: true
-  });
-  return extractNormalizedCaseNumbers(parsed.pages.map((p) => p.text).join('\n'));
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'case-number-verify-'));
+  try {
+    const parsed = await parseDocumentFile({
+      absPath,
+      fileName: path.basename(absPath),
+      ext,
+      mimeType: '',
+      cacheDir,
+      skipVision: true
+    });
+    return extractNormalizedCaseNumbers(parsed.pages.map((p) => p.text).join('\n'));
+  } finally {
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+  }
 }
 
 async function readCaseFolderNumbers(rootPath: string): Promise<Map<string, string>> {

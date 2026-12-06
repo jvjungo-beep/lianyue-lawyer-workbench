@@ -21,8 +21,9 @@ export const CaseCommandBar: React.FC<{
   onRemoveReviewFile?: (path: string) => void;
   onClearReviewFiles?: () => void;
   onStartReadableCriminalReview?: () => Promise<void>;
-  onConfirmCriminalReviewOcr?: (paths: string[]) => Promise<void>;
+  onConfirmCriminalReviewOcr?: (paths: string[], retryFailed?: boolean) => Promise<void>;
   onCancelCriminalReview?: () => Promise<void>;
+  onAbandonCriminalReview?: () => Promise<void>;
   onResumeCriminalReview?: () => Promise<void>;
 }> = ({
   caseId,
@@ -42,11 +43,14 @@ export const CaseCommandBar: React.FC<{
   onStartReadableCriminalReview,
   onConfirmCriminalReviewOcr,
   onCancelCriminalReview,
+  onAbandonCriminalReview,
   onResumeCriminalReview
 }) => {
   const [input, setInput] = useState('');
   const [running, setRunning] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [confirmClearChat, setConfirmClearChat] = useState(false);
+  const [clearError, setClearError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [attachDoc, setAttachDoc] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -58,6 +62,8 @@ export const CaseCommandBar: React.FC<{
     setInput('');
     setAttachDoc(false);
     setRunning(false);
+    setConfirmClearChat(false);
+    setClearError('');
   }, [caseId]);
   useEffect(() => setAttachDoc(false), [selectedDoc?.id]);
 
@@ -78,9 +84,17 @@ export const CaseCommandBar: React.FC<{
   };
 
   const clearChat = async () => {
-    if (!onClearChat || clearing || !confirm('清空当前案件的对话记录？（不会删除任何案卷文件）')) return;
+    if (!onClearChat || clearing) return;
     setClearing(true);
-    try { await onClearChat(); } finally { setClearing(false); }
+    setClearError('');
+    try {
+      await onClearChat();
+      setConfirmClearChat(false);
+    } catch (err) {
+      setClearError(`清空失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setClearing(false);
+    }
   };
 
   return (
@@ -117,6 +131,7 @@ export const CaseCommandBar: React.FC<{
             onStartReadable={onStartReadableCriminalReview || (async () => {})}
             onConfirmOcr={onConfirmCriminalReviewOcr || (async () => {})}
             onCancel={onCancelCriminalReview || (async () => {})}
+            onAbandon={onAbandonCriminalReview || onCancelCriminalReview}
             onResume={onResumeCriminalReview || (async () => {})}
           />
         )}
@@ -155,17 +170,40 @@ export const CaseCommandBar: React.FC<{
             </button>
           )}
           {messageCount > 0 && onClearChat && (
-            <button
-              type="button"
-              disabled={clearing || running || reviewBusy}
-              onClick={() => void clearChat()}
-              className="ml-auto flex items-center gap-1 rounded px-2 py-1.5 text-xs text-slate-400 hover:bg-[#f9edf0] hover:text-[#a61e3c] disabled:opacity-40 cursor-pointer"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              {clearing ? '正在清空…' : '清空对话'}
-            </button>
+            confirmClearChat ? (
+              <span className="ml-auto flex items-center gap-1.5 text-xs">
+                <span className="text-rose-700">确认清空当前对话？</span>
+                <button
+                  type="button"
+                  disabled={clearing}
+                  onClick={() => setConfirmClearChat(false)}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-600 cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={clearing || running || reviewBusy}
+                  onClick={() => void clearChat()}
+                  className="rounded bg-rose-700 px-2 py-1 font-medium text-white disabled:opacity-40 cursor-pointer"
+                >
+                  {clearing ? '正在清空…' : '确认清空'}
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                disabled={clearing || running || reviewBusy}
+                onClick={() => setConfirmClearChat(true)}
+                className="ml-auto flex items-center gap-1 rounded px-2 py-1.5 text-xs text-slate-400 hover:bg-[#f9edf0] hover:text-[#a61e3c] disabled:opacity-40 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                清空对话
+              </button>
+            )
           )}
         </div>
+        {clearError && <p className="mb-2 text-xs text-rose-700">{clearError}</p>}
 
         {externalRefs.length > 0 && (
           <div className="mb-2 flex flex-wrap items-center gap-1.5" aria-label="引用的外部文件">
@@ -198,6 +236,7 @@ export const CaseCommandBar: React.FC<{
             rows={2}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault();
                 void submit();

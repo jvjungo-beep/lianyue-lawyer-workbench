@@ -911,7 +911,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
 
         llmRoundCount += 1;
         const decisions = await runClassifier({
-          rootPath: normalizedRoot,
+          rootPath: rootReal,
           snapshots: batch,
           allowInspect: true,
           signal: options.signal
@@ -1018,7 +1018,7 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
 
           llmRoundCount += 1;
           const refined = await runClassifier({
-            rootPath: normalizedRoot,
+            rootPath: rootReal,
             snapshots: needInspect,
             allowInspect: false,
             signal: options.signal
@@ -1106,39 +1106,56 @@ export async function scanLocalCasesWithAi(options: ScanLocalCasesOptions): Prom
         }
       }
       llmRoundCount += 1;
-      const decisions = await runClassifier({
-        rootPath: normalizedRoot,
-        snapshots: batch,
-        allowInspect: false,
-        signal: options.signal
-      });
-      const byRel = validateBatchDecisionCoverage(batch, decisions, false);
-      const newlyFound: ScannedCaseItem[] = [];
+      // Group or deduplicate relPath per batch to avoid collisions across multiple roots.
+      const seenRelInBatch = new Set<string>();
+      const uniqueRelBatch: DirSnapshot[] = [];
+      const overflowBatch: DirSnapshot[] = [];
       for (const snap of batch) {
-        const d = byRel.get(snap.relPath);
-        if (d?.decision === 'case') {
-          if (isUnarchivedFolderPath(snap.absPath)) continue;
-          if (isPortableExcluded(snap.absPath)) continue;
-          const candidateName = (d.caseName || '').trim() || snap.name;
-          if (isStandaloneContractReviewMatter([candidateName, snap.name])) {
-            skippedContractReviewCount += 1;
-            continue;
-          }
-          const item = toScannedCaseItem(snap, d, registeredByPath);
-          if (!casesMap.has(item.absPath)) {
-            casesMap.set(item.absPath, item);
-            newlyFound.push(item);
-          }
+        if (seenRelInBatch.has(snap.relPath)) overflowBatch.push(snap);
+        else {
+          seenRelInBatch.add(snap.relPath);
+          uniqueRelBatch.push(snap);
         }
       }
-      if (newlyFound.length > 0) {
-        emit({
-          type: 'batch_result',
-          cases: newlyFound,
-          counts: buildCounts(Array.from(casesMap.values())),
-          inspectedDirs: inspectedDirCount,
-          llmRounds: llmRoundCount
+      const runBatchAndApply = async (subBatch: DirSnapshot[]) => {
+        const decisions = await runClassifier({
+          rootPath: normalizedRoot,
+          snapshots: subBatch,
+          allowInspect: false,
+          signal: options.signal
         });
+        const byRel = validateBatchDecisionCoverage(subBatch, decisions, false);
+        const newlyFound: ScannedCaseItem[] = [];
+        for (const snap of subBatch) {
+          const d = byRel.get(snap.relPath);
+          if (d?.decision === 'case') {
+            if (isUnarchivedFolderPath(snap.absPath)) continue;
+            if (isPortableExcluded(snap.absPath)) continue;
+            const candidateName = (d.caseName || '').trim() || snap.name;
+            if (isStandaloneContractReviewMatter([candidateName, snap.name])) {
+              skippedContractReviewCount += 1;
+              continue;
+            }
+            const item = toScannedCaseItem(snap, d, registeredByPath);
+            if (!casesMap.has(item.absPath)) {
+              casesMap.set(item.absPath, item);
+              newlyFound.push(item);
+            }
+          }
+        }
+        if (newlyFound.length > 0) {
+          emit({
+            type: 'batch_result',
+            cases: newlyFound,
+            counts: buildCounts(Array.from(casesMap.values())),
+            inspectedDirs: inspectedDirCount,
+            llmRounds: llmRoundCount
+          });
+        }
+      };
+      await runBatchAndApply(uniqueRelBatch);
+      if (overflowBatch.length > 0) {
+        for (const item of overflowBatch) await runBatchAndApply([item]);
       }
     }
   }

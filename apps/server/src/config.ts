@@ -239,7 +239,8 @@ export function getUnarchivedFolderPath(
 export function isUnarchivedFolderPath(input: string): boolean {
   const candidate = path.resolve(expandHome(input));
   const folder = path.resolve(getUnarchivedFolderPath());
-  return candidate === folder || candidate.startsWith(folder + path.sep);
+  const prefix = folder.endsWith(path.sep) ? folder : `${folder}${path.sep}`;
+  return candidate === folder || candidate.startsWith(prefix);
 }
 
 const STORAGE_LOCK_FILE_NAME = '.litigation-harness-server.lock';
@@ -573,7 +574,8 @@ export function updateRuntimeSettings(input: unknown): RuntimeSettingsPublic {
       ? path.resolve(expandHome(patch.unarchivedFolderPath.trim()))
       : '';
     const storageRoot = path.resolve(candidate.caseStorageRoot);
-    if (next && (storageRoot === next || storageRoot.startsWith(next + path.sep))) {
+    const nextPrefix = next.endsWith(path.sep) ? next : `${next}${path.sep}`;
+    if (next && (storageRoot === next || storageRoot.startsWith(nextPrefix))) {
       throw Object.assign(new Error('暂未归档目录不能是案卷根目录或其上级目录'), { statusCode: 400 });
     }
     candidate.unarchivedFolderPath = next;

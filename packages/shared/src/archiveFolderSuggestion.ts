@@ -81,16 +81,22 @@ function normalizedPath(relPath: string): string {
 
 function inferIntent(targetFolderPath: string, docType = '', fileName = ''): ArchiveIntent {
   const target = String(targetFolderPath || '');
+  let matchedPrefix: ArchiveIntent | null = null;
   for (const [pattern, intent] of PREFIX_INTENTS) {
-    if (pattern.test(target)) return intent;
+    if (pattern.test(target)) {
+      matchedPrefix = intent;
+      break;
+    }
   }
+  if (matchedPrefix && matchedPrefix !== 'inbox') return matchedPrefix;
+
   const text = `${docType} ${fileName}`;
   if (COURT_DOC_PATTERN.test(text)) return 'court';
   if (/(对方|被告提交|对方证据)/.test(text)) return 'opponent';
   if (/(我方|答辩|起诉状|反诉|上诉状|代理词|质证|保全申请)/.test(text)) return 'ours';
   if (/(委托|授权|身份证明|营业执照|主体资格)/.test(text)) return 'basic';
   if (/(底稿|草稿|时间线|证据目录|争议焦点|庭审准备)/.test(text)) return 'work';
-  return 'unknown';
+  return matchedPrefix || 'unknown';
 }
 
 function targetTokens(targetFolderPath: string): string[] {
@@ -122,8 +128,8 @@ function scoreCourtSegment(segment: string, tokens: string[]): number {
   else if (/(裁定|判决|调解书|裁判)/.test(segment)) score = 84;
   else if (/(送达|回证|缴费|诉讼费|票据|退费)/.test(segment)) score = 82;
 
-  // 「答辩意见」「对方起诉材料」等是当事人材料目录，绝不能因为排序靠前被当成法院文书目录。
-  if (/(答辩|起诉|反诉|上诉状|代理词|质证|证据|委托|授权|身份|营业执照|工作底稿|底稿|草稿|时间线|聊天记录|沟通|往来|合同|发票|银行回单|结算)/.test(segment)) {
+  // 「答辩意见」「对方起诉材料」「提交法院材料」等是当事人材料目录，绝不能被当成法院文书目录。
+  if (/(对方|我方|提交|寄送|递交|答辩|起诉|反诉|上诉状|代理词|质证|证据|委托|授权|身份|营业执照|工作底稿|底稿|草稿|时间线|聊天记录|沟通|往来|合同|发票|银行回单|结算)/.test(segment)) {
     score = Math.min(score, 20);
   }
   if (score > 0 && matchesAnyToken(segment, tokens)) score += 6;
@@ -222,8 +228,23 @@ function scoreSegment(segment: string, intent: ArchiveIntent, tokens: string[]):
   }
 }
 
+function isPathDisqualifiedForIntent(segments: string[], intent: ArchiveIntent): boolean {
+  for (const segment of segments) {
+    if (intent === 'court' && /(非法院|不是法院|工作底稿|底稿|草稿|对方|我方|提交|寄送|递交|沟通|聊天记录|时间线)/.test(segment)) {
+      return true;
+    }
+    if (intent === 'ours' && /(对方|法院文件|法院程序|非我方)/.test(segment)) return true;
+    if (intent === 'opponent' && /(我方|法院文件|法院程序)/.test(segment)) return true;
+    if (intent === 'basic' && /(法院文件|法院程序|对方|我方)/.test(segment)) return true;
+    if (intent === 'work' && /(法院文件|法院程序|对方)/.test(segment)) return true;
+  }
+  return false;
+}
+
 function scoreRealDirectory(realDir: string, intent: ArchiveIntent, tokens: string[]): number {
-  return segmentsOf(realDir).reduce(
+  const segments = segmentsOf(realDir);
+  if (isPathDisqualifiedForIntent(segments, intent)) return 0;
+  return segments.reduce(
     (best, segment) => Math.max(best, scoreSegment(segment, intent, tokens)),
     0
   );
@@ -296,7 +317,7 @@ export function recommendArchiveFolder(input: ArchiveFolderSuggestionInput): Arc
   }
 
   // 3) 法院文书：本案没有专用目录时，默认新建「法院文件」。
-  if (intent === 'court' && realDirs.length > 0) {
+  if (intent === 'court' && (realDirs.length > 0 || targetFolderPath === INBOX_FOLDER_PATH)) {
     return {
       folderPath: DEFAULT_COURT_FOLDER,
       kind: 'new',

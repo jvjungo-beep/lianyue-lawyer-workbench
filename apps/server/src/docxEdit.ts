@@ -1,7 +1,8 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { CaseDocument, DocumentPage } from '@litigation/shared';
-import { getCaseRow, getDocument, saveDocumentPages, upsertDocument } from './db.js';
+import { getCaseRow, getDocument, saveDocumentPages, upsertDocument, withDocumentTransaction } from './db.js';
 import { caseEvents } from './caseManager.js';
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import { normalizeDocxEastAsianFonts } from './docxFonts.js';
@@ -57,7 +58,7 @@ export async function saveEditedDocx(
     const original = readSafeCaseFile(rootPath, sourceRel);
     if (original.sourceSha !== expected) throw new DocumentConflictError('Word 已在别处修改，请重新加载编辑器后再保存');
     const cacheDir = path.join(rootPath, '.litigation_index');
-    const backupRel = `.litigation_index/${backupFolder}/${doc.id}-${Date.now()}-${process.pid}.docx`;
+    const backupRel = `.litigation_index/${backupFolder}/${doc.id}-${Date.now()}-${process.pid}-${crypto.randomUUID().slice(0, 6)}.docx`;
     const backupPath = path.join(rootPath, ...backupRel.split('/'));
     atomicWriteCaseFile(rootPath, backupRel, original.buffer);
     const { sourceSha } = atomicWriteCaseFile(rootPath, sourceRel, normalizedBuffer, expected);
@@ -74,10 +75,11 @@ export async function saveEditedDocx(
     if (readSafeCaseFile(rootPath, sourceRel).sourceSha !== sourceSha) {
       throw new DocumentConflictError('保存后的索引刷新期间 Word 又发生变化，请重新读取并刷新索引');
     }
+    const isDirectDocx = doc.ext.toLowerCase() === '.docx';
     const updated: CaseDocument = {
       ...doc,
-      sizeBytes: normalizedBuffer.length,
-      sha256: sourceSha,
+      sizeBytes: isDirectDocx ? normalizedBuffer.length : doc.sizeBytes,
+      sha256: isDirectDocx ? sourceSha : doc.sha256,
       pageCount: parsed.pageCount,
       parseStatus: parsed.parseStatus || 'ready',
       parseMethod: parsed.parseMethod,
@@ -85,9 +87,11 @@ export async function saveEditedDocx(
       visualNotes: parsed.visualNotes,
       updatedAt: new Date().toISOString()
     };
-    upsertDocument(updated);
-    saveDocumentPages(doc.caseId, doc.id, parsed.pages);
-    caseEvents.emit('case_update', { caseId: doc.caseId, type: 'file_modified_externally', docId: doc.id, fileName: doc.fileName });
+    withDocumentTransaction(() => {
+      upsertDocument(updated);
+      saveDocumentPages(doc.caseId, doc.id, parsed.pages);
+    });
+    caseEvents.emit('case_update', { caseId: doc.caseId, type: 'doc_updated', docId: doc.id, fileName: doc.fileName });
     return { document: updated, pages: parsed.pages, backupPath };
   });
 }

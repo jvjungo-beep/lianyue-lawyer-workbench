@@ -11,6 +11,7 @@ import type {
 } from '@litigation/shared';
 import { getCaseRow, getDb, listCases } from './db.js';
 import { registerExistingCaseFolder, watchCaseDirectory } from './caseManager.js';
+import { isPortableExcluded, portableMetadataPath } from './casePortableMetadata.js';
 import { runtimeConfig } from './config.js';
 import {
   advanceDeadlineImport, createDeadline, findImportedDeadline, findMatchingHearing, flushLedgerRefresh,
@@ -776,7 +777,13 @@ export async function importBusinessControlDeadlines(
 
   const items: BusinessControlImportItem[] = [];
   const postCommitWatchers: Array<{ caseId: string; rootPath: string }> = [];
+  const writtenMetadataPaths: string[] = [];
   const processRecords = () => {
+    items.length = 0;
+    postCommitWatchers.length = 0;
+    let cases = listCases().filter((c) => !c.excluded);
+    let casesById = new Map(cases.map((c) => [c.id, c]));
+    const previewRegisteredPaths = new Set<string>();
   for (const record of records) {
     if (record.skipReason) {
       items.push({
@@ -817,13 +824,12 @@ export async function importBusinessControlDeadlines(
       continue;
     }
 
-    const cases = listCases().filter((c) => !c.excluded);
     const overrideId = caseOverrides[record.recordKey];
     let targetCaseId: string | undefined;
     let action: BusinessControlImportItem['action'] = 'created';
     let reason = '';
 
-    if (overrideId && getCaseRow(overrideId)) {
+    if (overrideId && casesById.has(overrideId)) {
       targetCaseId = overrideId;
       reason = '人工确认指定目标案件';
     } else {
@@ -897,23 +903,57 @@ export async function importBusinessControlDeadlines(
     if (!targetCaseId) {
       const inferredCategory = inferRegisteredCategory(record.caseno, record.caseName);
       const casePath = record.casePath;
+      const resolvedCasePath = casePath ? path.resolve(casePath) : '';
       const canRegister = Boolean(
-        inferredCategory && casePath && apply && fs.existsSync(casePath) && fs.statSync(casePath).isDirectory()
+        inferredCategory &&
+        casePath &&
+        fs.existsSync(casePath) &&
+        fs.statSync(casePath).isDirectory() &&
+        !isPortableExcluded(resolvedCasePath)
       );
       if (canRegister && inferredCategory && casePath) {
-        const registered = registerExistingCaseFolder({
-          rootPath: casePath,
-          caseName: record.caseName,
-          businessCategory: inferredCategory,
-          caseNumber: record.caseno,
-          court: courtFromPlace(record.place),
-          stage: '诉讼/仲裁',
-          notes: `业务总控同步登记｜记录 #${record.recordId}`
-        }, { watch: false });
-        targetCaseId = registered.profile.caseId;
-        if (!registered.existed) postCommitWatchers.push({ caseId: registered.profile.caseId, rootPath: registered.rootPath });
-        action = 'register-and-create';
-        reason = '登记现有卷宗并导入节点';
+        if (apply) {
+          const metaPath = portableMetadataPath(resolvedCasePath);
+          const hadMetaBefore = fs.existsSync(metaPath);
+          const registered = registerExistingCaseFolder({
+            rootPath: casePath,
+            caseName: record.caseName,
+            businessCategory: inferredCategory,
+            caseNumber: record.caseno,
+            court: courtFromPlace(record.place),
+            stage: '诉讼/仲裁',
+            notes: `业务总控同步登记｜记录 #${record.recordId}`
+          }, { watch: false });
+          if (!hadMetaBefore && fs.existsSync(metaPath)) writtenMetadataPaths.push(metaPath);
+          targetCaseId = registered.profile.caseId;
+          if (!registered.existed) {
+            postCommitWatchers.push({ caseId: registered.profile.caseId, rootPath: registered.rootPath });
+            cases = listCases().filter((c) => !c.excluded);
+            casesById = new Map(cases.map((c) => [c.id, c]));
+          }
+          action = 'register-and-create';
+          reason = '登记现有卷宗并导入节点';
+        } else {
+          const alreadyPreviewed = previewRegisteredPaths.has(resolvedCasePath);
+          previewRegisteredPaths.add(resolvedCasePath);
+          items.push({
+            recordKey: record.recordKey,
+            recordId: record.recordId,
+            caseName: record.caseName,
+            caseno: record.caseno || undefined,
+            eventType: record.eventType,
+            title: record.title,
+            eventDate: record.eventDate,
+            eventTime: record.eventTime,
+            place: record.place,
+            preservationCourt: record.preservationCourt,
+            propertySummary: record.propertySummary,
+            action: alreadyPreviewed ? 'created' : 'register-and-create',
+            reason: alreadyPreviewed ? '登记现有卷宗并导入节点（同批建案）' : '登记现有卷宗并导入节点',
+            targetCaseName: record.caseName
+          });
+          continue;
+        }
       } else {
         items.push({
           recordKey: record.recordKey,
@@ -1115,6 +1155,9 @@ export async function importBusinessControlDeadlines(
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
+      for (const metaPath of writtenMetadataPaths) {
+        try { fs.rmSync(metaPath, { force: true }); } catch { /* best-effort rollback */ }
+      }
       throw error;
     }
     for (const item of postCommitWatchers) watchCaseDirectory(item.caseId, item.rootPath);

@@ -4,7 +4,8 @@ import { parseDeadlineByRules } from './commandRouter.js';
 // 「法庭调查」同样是法院安排的到庭事项；PDF 常在「定」与「于」之间换行，
 // 所以先按原文本逐行找，找不到再把页面空白折叠后按句号重试。
 const HEARING_KEYWORD = /开庭|庭审时间|到庭时间|传唤时间|应到时间|应到日期|法庭调查|庭前会议|听证|庭询/;
-const HEARING_NEGATED = /取消|改期|延期|原定|另行通知/;
+const HEARING_NEGATED = /取消|改期|延期|原定|另行通知|已开庭|公开开庭审理|开庭审理了|开庭进行了审理|审理终结|开庭完毕|休庭/;
+const COMPLETED_HEARING_DOC_RE = /(?:民事|行政|刑事)?(?:判决书|裁定书|调解书|庭审笔录|询问笔录|谈话笔录)/;
 
 /** PDF 换行常把中文词拆成「进 行」「定 于」，展示前折叠中文之间的空格。 */
 function cleanCjkSpaces(value: string | undefined): string | undefined {
@@ -14,6 +15,10 @@ function cleanCjkSpaces(value: string | undefined): string | undefined {
 }
 
 function extractFromPages(pages: DocumentPage[]) {
+  const headText = pages.slice(0, 2).map((p) => p.text).join('\n');
+  const isCompletedDoc = COMPLETED_HEARING_DOC_RE.test(headText) && !/传票|开庭通知|应到时间|应到日期|传唤时间/.test(headText);
+  if (isCompletedDoc) return undefined;
+
   for (const page of pages) {
     for (const sentence of page.text.split(/[。；;\n]/)) {
       // 广东高院传票版式为「应到时间 2026 年 12 月 23 日 14:30」，关键词与日期都要兼容。

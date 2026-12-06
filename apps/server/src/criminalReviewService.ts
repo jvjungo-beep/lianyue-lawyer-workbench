@@ -35,6 +35,7 @@ import {
   clearActiveCriminalReviewRun,
   exportCriminalReviewArtifacts,
   fallbackCriminalReviewArtifactDrafts,
+  forceClearActiveCriminalReviewRun,
   initializeCriminalReviewRun,
   inspectReviewCasePath,
   loadActiveCriminalReviewRun,
@@ -219,6 +220,7 @@ const defaultModelGateway: CriminalReviewModelGateway = {
   async complete(request) {
     const model = resolveChatModel();
     const client = createModelClient(model);
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(180_000)]);
     const completion = await client.chat.completions.create({
       ...getModelRequestDefaults(model),
       messages: [
@@ -227,7 +229,7 @@ const defaultModelGateway: CriminalReviewModelGateway = {
       ],
       response_format: { type: 'json_object' },
       temperature: 0.1
-    }, { signal: request.signal });
+    }, { signal });
     const text = completion.choices[0]?.message?.content || '';
     if (!text.trim()) throw new Error('阅卷模型返回空内容');
     return { text, modelLabel: `刑事阅卷 direct / ${describeActualModel(model)}` };
@@ -891,14 +893,15 @@ export class CriminalReviewService {
       run.modelLabel = response.modelLabel;
       const failed = run.files.filter((file) => file.included && file.state === 'failed');
       run.error = failed.length ? `部分文件未读或失败：${failed.map((file) => `${file.path}（${file.reason}）`).join('；')}` : undefined;
+      const drafts = parseFinalDrafts(response.text, run);
       run.status = 'completed';
       run.completedAt = this.now().toISOString();
-      const drafts = parseFinalDrafts(response.text, run);
       exportCriminalReviewArtifacts(rootPath, run, drafts);
       (this.deps.registerArtifacts || registerMarkdownArtifacts)(run.caseId, rootPath, run);
       this.progress(run, '本冻结批次阅卷与 MD 成果生成完成');
       this.persist(run, rootPath, true);
     } catch (error) {
+      run.completedAt = undefined;
       if (isAbort(error, signal)) {
         run.status = 'cancelled';
         run.error = '用户取消；已保存检查点，可从同一文件与 SHA 快照续阅';
@@ -1017,7 +1020,14 @@ export class CriminalReviewService {
       throw new Error('请先取消本案 OCR 操作，再放弃续阅');
     }
     const { rootPath } = this.getCase(caseId);
-    const run = loadActiveCriminalReviewRun(rootPath, caseId);
+    let run: CriminalReviewRunRecord | null = null;
+    try {
+      run = loadActiveCriminalReviewRun(rootPath, caseId);
+    } catch {
+      // Corrupt .active.json or orphaned _run.json must still allow user to abandon & recover.
+      forceClearActiveCriminalReviewRun(rootPath);
+      return { caseId, run: null };
+    }
     if (!run) return { caseId, run: null };
     if (runId && run.runId !== runId) throw new Error('不能作废另一个阅卷批次');
     if (run.status === 'completed') throw new Error('已完成批次不是待续阅状态，不能按放弃续阅处理');
@@ -1104,7 +1114,8 @@ export class CriminalReviewService {
         selectedPaths,
         retryFailed: request.retryFailed === true,
         allowRootFolder: folderRelPath === '.',
-        restrictToSelectedPaths: true
+        restrictToSelectedPaths: true,
+        signal: operation.controller.signal
       });
       convertedFiles.push(...(result.run?.convertedFiles || []));
       failedFiles.push(...(result.run?.failedFiles || []));

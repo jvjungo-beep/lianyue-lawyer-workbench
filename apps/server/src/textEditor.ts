@@ -1,6 +1,7 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import type { CaseDocument, DocumentPage } from '@litigation/shared';
-import { getCaseRow, getDocument, saveDocumentPages, upsertDocument } from './db.js';
+import { getCaseRow, getDocument, saveDocumentPages, upsertDocument, withDocumentTransaction } from './db.js';
 import { caseEvents, resolveSafeCasePath } from './caseManager.js';
 import { parseDocumentFile } from './docParser.js';
 import {
@@ -43,7 +44,7 @@ export async function saveTextContent(
     if (original.sourceSha !== expected) throw new DocumentConflictError('文本已在别处修改，请重新读取后再保存');
     const cacheDir = path.join(rootPath, '.litigation_index');
     inspectSafeCasePath(rootPath, '.litigation_index', 'directory', 'createParents');
-    const backupRel = `.litigation_index/text-backups/${doc.id}-${Date.now()}-${process.pid}.txt`;
+    const backupRel = `.litigation_index/text-backups/${doc.id}-${Date.now()}-${process.pid}-${crypto.randomUUID().slice(0, 6)}.txt`;
     const backupPath = path.join(rootPath, ...backupRel.split('/'));
     atomicWriteCaseFile(rootPath, backupRel, original.buffer);
     const { sourceSha } = atomicWriteCaseFile(rootPath, doc.relPath, Buffer.from(text, 'utf-8'), expected);
@@ -71,9 +72,11 @@ export async function saveTextContent(
       visualNotes: parsed.visualNotes,
       updatedAt: new Date().toISOString()
     };
-    upsertDocument(updated);
-    saveDocumentPages(doc.caseId, doc.id, parsed.pages);
-    caseEvents.emit('case_update', { caseId: doc.caseId, type: 'file_modified_externally', docId: doc.id, fileName: doc.fileName });
+    withDocumentTransaction(() => {
+      upsertDocument(updated);
+      saveDocumentPages(doc.caseId, doc.id, parsed.pages);
+    });
+    caseEvents.emit('case_update', { caseId: doc.caseId, type: 'doc_updated', docId: doc.id, fileName: doc.fileName });
     return { document: updated, pages: parsed.pages, backupPath, formatNotice: FORMAT_NOTICE };
   });
 }

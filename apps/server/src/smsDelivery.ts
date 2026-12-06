@@ -36,31 +36,36 @@ function pickParam(url: string, key: string): string {
 }
 
 export function extractDeliveryLink(text: string): SmsDeliveryLink | null {
-  const urlMatch = text.match(/https?:\/\/[^\s<>"'（）()【】\[\]，,；;。！？]+/i);
-  if (!urlMatch) return null;
-  const url = urlMatch[0];
-  let host = '';
-  try {
-    host = new URL(url).hostname.toLowerCase();
-  } catch {
-    return { kind: 'invalid', url, host: '', reason: '链接格式无法解析' };
-  }
+  const urlMatches = Array.from(text.matchAll(/https?:\/\/[^\s<>"'（）()【】\[\]，,；;。！？]+/gi)).map((m) => m[0]);
+  if (!urlMatches.length) return null;
 
-  if (host === 'zxfw.court.gov.cn') {
-    const qdbh = pickParam(url, 'qdbh');
-    const sdbh = pickParam(url, 'sdbh');
-    const sdsin = pickParam(url, 'sdsin');
-    if (!qdbh || !sdbh || !sdsin) {
-      return { kind: 'invalid', url, host, reason: '链接缺少 qdbh/sdbh/sdsin 参数' };
+  const parseCandidate = (url: string): SmsDeliveryLink => {
+    let host = '';
+    try {
+      host = new URL(url).hostname.toLowerCase();
+    } catch {
+      return { kind: 'invalid', url, host: '', reason: '链接格式无法解析' };
     }
-    return { kind: 'zxfw', url, qdbh, sdbh, sdsin };
-  }
+    if (host === 'zxfw.court.gov.cn') {
+      const qdbh = pickParam(url, 'qdbh');
+      const sdbh = pickParam(url, 'sdbh');
+      const sdsin = pickParam(url, 'sdsin');
+      if (!qdbh || !sdbh || !sdsin) {
+        return { kind: 'invalid', url, host, reason: '链接缺少 qdbh/sdbh/sdsin 参数' };
+      }
+      return { kind: 'zxfw', url, qdbh, sdbh, sdsin };
+    }
+    const known = KNOWN_UNSUPPORTED_HOSTS.find((p) => host === p.host || host.endsWith(`.${p.host}`));
+    if (known) {
+      return { kind: 'unsupported', url, host, reason: `${known.label}需要验证码或浏览器交互` };
+    }
+    return { kind: 'unsupported', url, host, reason: '不是已识别的法院送达平台链接' };
+  };
 
-  const known = KNOWN_UNSUPPORTED_HOSTS.find((p) => host === p.host || host.endsWith(`.${p.host}`));
-  if (known) {
-    return { kind: 'unsupported', url, host, reason: `${known.label}需要验证码或浏览器交互` };
-  }
-  return { kind: 'unsupported', url, host, reason: '不是已识别的法院送达平台链接' };
+  const parsed = urlMatches.map(parseCandidate);
+  return parsed.find((p) => p.kind === 'zxfw')
+    || parsed.find((p) => p.kind === 'unsupported' && p.reason !== '不是已识别的法院送达平台链接')
+    || parsed[0];
 }
 
 interface ZxfwDocumentEntry {
@@ -74,6 +79,33 @@ export interface SmsDownloadedFile {
   filename: string;
   mimetype: string;
   buffer: Buffer;
+}
+
+async function readResponseBufferWithLimit(resp: Response, maxBytes: number): Promise<Buffer | null> {
+  const body = resp.body;
+  if (!body) {
+    const buf = Buffer.from(await resp.arrayBuffer());
+    return buf.length > maxBytes ? null : buf;
+  }
+  const reader = body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
 }
 
 export async function downloadZxfwDocuments(link: {
@@ -114,8 +146,8 @@ export async function downloadZxfwDocuments(link: {
         failures.push(`《${title}》超过 20MiB 上限，已跳过`);
         continue;
       }
-      const buffer = Buffer.from(await fileResp.arrayBuffer());
-      if (buffer.length > MAX_DOCUMENT_BYTES) {
+      const buffer = await readResponseBufferWithLimit(fileResp, MAX_DOCUMENT_BYTES);
+      if (!buffer) {
         failures.push(`《${title}》超过 20MiB 上限，已跳过`);
         continue;
       }

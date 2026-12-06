@@ -8,9 +8,9 @@ import { PDFDocument } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { getLawFirmModelPreset, isLawFirmModelProvider, type DocumentPage, type EvidenceLocatorType, type ParseMethod, type ParseStatus } from '@litigation/shared';
 import type { ResolvedModelConfig } from './modelProvider.js';
-import { getEffectiveMineruApiKey, runtimeConfig } from './config.js';
+import { runtimeConfig } from './config.js';
 import { createModelClient, describeActualModel, getModelRequestDefaults, resolveVisionModel } from './modelProvider.js';
-import { parsePdfWithMineru, wrapImageAsPdf } from './mineruClient.js';
+import { getOcrGatewayApiKey, parsePdfWithMineru, wrapImageAsPdf } from './mineruClient.js';
 
 export interface ParsedDocumentResult {
   pages: DocumentPage[];
@@ -88,30 +88,33 @@ export function splitPlainTextByLines(textInput: string, maxChars = 2200): Docum
 async function extractNativePdfPages(pdfBuffer: Buffer): Promise<{ pages: DocumentPage[]; avgCharsPerPage: number }> {
   const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(pdfBuffer), useSystemFonts: true, disableFontFace: true });
   const pdf = await loadingTask.promise;
-  const pages: DocumentPage[] = [];
-  let totalNonSpace = 0;
-  for (let p = 1; p <= pdf.numPages; p++) {
-    const page = await pdf.getPage(p);
-    const textContent = await page.getTextContent();
-    const lines: string[] = [];
-    let currentLine = '';
-    for (const item of textContent.items) {
-      if ('str' in item) {
-        currentLine += item.str;
-        if (item.hasEOL) {
-          lines.push(currentLine);
-          currentLine = '';
+  try {
+    const pages: DocumentPage[] = [];
+    let totalNonSpace = 0;
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const page = await pdf.getPage(p);
+      const textContent = await page.getTextContent();
+      const lines: string[] = [];
+      let currentLine = '';
+      for (const item of textContent.items) {
+        if ('str' in item) {
+          currentLine += item.str;
+          if (item.hasEOL) {
+            lines.push(currentLine);
+            currentLine = '';
+          }
         }
       }
+      if (currentLine) lines.push(currentLine);
+      const text = lines.join('\n').trim();
+      totalNonSpace += text.replace(/\s+/g, '').length;
+      pages.push({ pageNumber: p, text, locatorType: 'physical_page' });
     }
-    if (currentLine) lines.push(currentLine);
-    const text = lines.join('\n').trim();
-    totalNonSpace += text.replace(/\s+/g, '').length;
-    pages.push({ pageNumber: p, text, locatorType: 'physical_page' });
+    const avgCharsPerPage = pdf.numPages > 0 ? totalNonSpace / pdf.numPages : 0;
+    return { pages, avgCharsPerPage };
+  } finally {
+    await pdf.destroy().catch(() => {});
   }
-  const avgCharsPerPage = pdf.numPages > 0 ? totalNonSpace / pdf.numPages : 0;
-  await pdf.destroy().catch(() => {});
-  return { pages, avgCharsPerPage };
 }
 
 function convertViaLibreOffice(inputAbsPath: string, outFormat: 'docx' | 'pdf', outDir: string): Promise<string> {
@@ -121,11 +124,13 @@ function convertViaLibreOffice(inputAbsPath: string, outFormat: 'docx' | 'pdf', 
       return;
     }
     fs.mkdirSync(outDir, { recursive: true });
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-profile-'));
     execFile(
       runtimeConfig.libreOfficeBin,
-      ['--headless', '--convert-to', outFormat, '--outdir', outDir, inputAbsPath],
+      [`-env:UserInstallation=file://${profileDir}`, '--headless', '--convert-to', outFormat, '--outdir', outDir, inputAbsPath],
       { timeout: 60_000 },
       (err) => {
+        fs.rmSync(profileDir, { recursive: true, force: true });
         if (err) {
           reject(err);
           return;
@@ -544,7 +549,7 @@ export async function parseDocumentFile(params: {
       }
     }
 
-    if (getEffectiveMineruApiKey() && runtimeConfig.allowCloudModels) {
+    if (getOcrGatewayApiKey() && runtimeConfig.allowCloudModels) {
       onProgress?.(`检测到扫描版 PDF（${totalPages || '?'} 页），提交至 PRO 4000 当前 OCR 逐页识别...`);
       const mineruRes = await parsePdfWithMineru(buffer, fileName, onProgress);
       return {
@@ -579,7 +584,7 @@ export async function parseDocumentFile(params: {
         visualNotes: '仅本地预览，未调用视觉模型或 OCR'
       };
     }
-    if (forceMineru && getEffectiveMineruApiKey() && ['.png', '.jpg', '.jpeg'].includes(ext)) {
+    if (forceMineru && getOcrGatewayApiKey() && runtimeConfig.allowCloudModels && ['.png', '.jpg', '.jpeg'].includes(ext)) {
       onProgress?.('正在将图片封装为单页 PDF 并发送至 PRO 4000 当前 OCR...');
       const pdfBuf = await wrapImageAsPdf(buffer, ext);
       const mineruRes = await parsePdfWithMineru(pdfBuf, `${path.basename(fileName, ext)}.pdf`, onProgress);
@@ -591,9 +596,17 @@ export async function parseDocumentFile(params: {
       };
     }
     if (runtimeConfig.visionModel) {
+      const effectiveImageMime =
+        mimeType && mimeType.startsWith('image/')
+          ? mimeType
+          : ext === '.png'
+            ? 'image/png'
+            : ext === '.webp'
+              ? 'image/webp'
+              : 'image/jpeg';
       try {
         onProgress?.('正在调用已配置的 DeepSeek／千问兼容视觉通道识别图片...');
-        const vRes = await parseImageWithDeepSeekVision(buffer, mimeType || 'image/png', fileName);
+        const vRes = await parseImageWithDeepSeekVision(buffer, effectiveImageMime, fileName);
         return {
           pages: [{ pageNumber: 1, text: vRes.text, locatorType: 'image' }],
           pageCount: 1,
@@ -601,7 +614,7 @@ export async function parseDocumentFile(params: {
           visualNotes: vRes.visualNotes
         };
       } catch (visionErr) {
-        if (getEffectiveMineruApiKey() && ['.png', '.jpg', '.jpeg'].includes(ext)) {
+        if (getOcrGatewayApiKey() && runtimeConfig.allowCloudModels && ['.png', '.jpg', '.jpeg'].includes(ext)) {
           onProgress?.('视觉接口回退，改用 PRO 4000 当前 OCR 解析图片...');
           const pdfBuf = await wrapImageAsPdf(buffer, ext);
           const mineruRes = await parsePdfWithMineru(pdfBuf, `${path.basename(fileName, ext)}.pdf`, onProgress);

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -178,15 +179,22 @@ async function probeOcrEndpoint(endpoint: string, apiKey: string): Promise<{ ok:
   }
 }
 
-let cachedEndpoint: { endpoint: string; detail: string; until: number } | null = null;
+let cachedEndpoint: { keyHash: string; endpoint: string; detail: string; until: number } | null = null;
+
+function apiKeyFingerprint(apiKey: string): string {
+  return crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 16);
+}
 
 async function pickOcrEndpoint(apiKey: string): Promise<{ endpoint: string; detail: string }> {
-  if (cachedEndpoint && cachedEndpoint.until > Date.now()) return cachedEndpoint;
+  const keyHash = apiKeyFingerprint(apiKey);
+  if (cachedEndpoint && cachedEndpoint.keyHash === keyHash && cachedEndpoint.until > Date.now()) {
+    return cachedEndpoint;
+  }
   const errors: string[] = [];
   for (const endpoint of listOcrEndpoints()) {
     const result = await probeOcrEndpoint(endpoint, apiKey);
     if (result.ok) {
-      cachedEndpoint = { endpoint, detail: result.detail, until: Date.now() + 60_000 };
+      cachedEndpoint = { keyHash, endpoint, detail: result.detail, until: Date.now() + 60_000 };
       return cachedEndpoint;
     }
     errors.push(`${endpoint}：${result.detail}`);
@@ -287,69 +295,93 @@ async function runSingleMineruDirectPdfJob(
   }
   const base = endpoint.replace(/\/+$/, '');
   const auth = { Authorization: `Bearer ${apiKey}` };
-
-  onProgress?.(`正在把 ${fileName} 交给 PRO 4000 当前 OCR...`);
-  const createResp = await directFetch(`${base}/v1/tasks`, {
-    method: 'POST',
-    headers: { ...auth, 'Content-Type': 'application/json' },
-    body: JSON.stringify(buildOcrTaskRequest(fileName, pdfBytes.byteLength))
-  });
-  const created = await readDirectMineruJson(createResp, 'OCR 建任务失败');
-  const jobId = String(created.task_id || '');
-  const upload = created.files?.[0]?.upload;
-  if (!jobId || !upload?.url) {
-    throw new Error('OCR 建任务响应缺少 task_id 或上传地址');
-  }
-
-  const uploadResp = await directFetch(anchorMineruDirectUrl(upload.url, base), {
-    method: 'PUT',
-    headers: {
-      ...auth,
-      'Content-Type': 'application/octet-stream',
-      ...(upload.headers || {})
-    },
-    body: Buffer.from(pdfBytes)
-  });
-  if (!uploadResp.ok) {
-    const text = await uploadResp.text();
-    throw new Error(`OCR 上传失败 (${uploadResp.status}): ${text.slice(0, 300)}`);
-  }
-
-  const terminalStates = new Set(['completed', 'partial', 'failed', 'canceled', 'cancelled']);
   const startedAt = Date.now();
-  let task = created;
-  let state = String(task.status || 'pending');
-  while (!terminalStates.has(state)) {
-    if (Date.now() - startedAt > JOB_TIMEOUT_MS) {
-      await directFetch(`${base}/v1/tasks/${encodeURIComponent(jobId)}`, { method: 'DELETE', headers: auth }).catch(() => {});
-      throw new Error(`OCR 任务 ${jobId} 超时（>10分钟）`);
+  const remainingSignal = (capMs = 60_000) =>
+    AbortSignal.timeout(Math.max(5_000, Math.min(capMs, JOB_TIMEOUT_MS - (Date.now() - startedAt))));
+
+  let jobId = '';
+  try {
+    onProgress?.(`正在把 ${fileName} 交给 PRO 4000 当前 OCR...`);
+    const createResp = await directFetch(`${base}/v1/tasks`, {
+      method: 'POST',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildOcrTaskRequest(fileName, pdfBytes.byteLength)),
+      signal: remainingSignal(30_000)
+    });
+    const created = await readDirectMineruJson(createResp, 'OCR 建任务失败');
+    jobId = String(created.task_id || '');
+    const upload = created.files?.[0]?.upload;
+    if (!jobId || !upload?.url) {
+      throw new Error('OCR 建任务响应缺少 task_id 或上传地址');
     }
-    await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
-    const statusResp = await directFetch(`${base}/v1/tasks/${encodeURIComponent(jobId)}`, { headers: auth });
-    task = await readDirectMineruJson(statusResp, 'OCR 状态查询失败');
-    state = String(task.status || 'pending');
-    onProgress?.(`OCR 任务 ${jobId.slice(0, 8)} 状态: ${state}`);
-  }
 
-  const fileResult = task.files?.[0];
-  if (state === 'failed' || state === 'canceled' || state === 'cancelled') {
-    const detail = fileResult?.error_code || fileResult?.error || task.error_code || task.error || task.detail || state;
-    throw new Error(`OCR 解析失败 (${state}): ${detail}`);
-  }
-  if (fileResult?.status !== 'completed') {
-    throw new Error(`OCR 识别未完成（${fileResult?.status || state}）`);
-  }
-  if (!fileResult.result_url) {
-    throw new Error('OCR 结果缺少 result_url');
-  }
+    const uploadResp = await directFetch(anchorMineruDirectUrl(upload.url, base), {
+      method: 'PUT',
+      headers: {
+        ...auth,
+        'Content-Type': 'application/octet-stream',
+        ...(upload.headers || {})
+      },
+      body: Buffer.from(pdfBytes),
+      signal: remainingSignal(120_000)
+    });
+    if (!uploadResp.ok) {
+      const text = await uploadResp.text();
+      throw new Error(`OCR 上传失败 (${uploadResp.status}): ${text.slice(0, 300)}`);
+    }
 
-  const resultResp = await directFetch(anchorMineruDirectUrl(fileResult.result_url, base), { headers: auth });
-  if (!resultResp.ok) {
-    throw new Error(`下载 OCR 结果失败 (${resultResp.status})`);
+    const terminalStates = new Set(['completed', 'partial', 'failed', 'canceled', 'cancelled']);
+    let task = created;
+    let state = String(task.status || 'pending');
+    while (!terminalStates.has(state)) {
+      if (Date.now() - startedAt > JOB_TIMEOUT_MS) {
+        throw new Error(`OCR 任务 ${jobId} 超时（>10分钟）`);
+      }
+      await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+      const statusResp = await directFetch(`${base}/v1/tasks/${encodeURIComponent(jobId)}`, {
+        headers: auth,
+        signal: remainingSignal(20_000)
+      });
+      task = await readDirectMineruJson(statusResp, 'OCR 状态查询失败');
+      state = String(task.status || 'pending');
+      onProgress?.(`OCR 任务 ${jobId.slice(0, 8)} 状态: ${state}`);
+    }
+
+    const fileResult = task.files?.[0];
+    if (state === 'failed' || state === 'canceled' || state === 'cancelled') {
+      const detail = fileResult?.error_code || fileResult?.error || task.error_code || task.error || task.detail || state;
+      throw new Error(`OCR 解析失败 (${state}): ${detail}`);
+    }
+    if (fileResult?.status !== 'completed') {
+      throw new Error(`OCR 识别未完成（${fileResult?.status || state}）`);
+    }
+    if (!fileResult.result_url) {
+      throw new Error('OCR 结果缺少 result_url');
+    }
+
+    const resultResp = await directFetch(anchorMineruDirectUrl(fileResult.result_url, base), {
+      headers: auth,
+      signal: remainingSignal(120_000)
+    });
+    if (!resultResp.ok) {
+      throw new Error(`下载 OCR 结果失败 (${resultResp.status})`);
+    }
+    const markdown = extractMineruMarkdownFromZip(new Uint8Array(await resultResp.arrayBuffer()));
+    if (!markdown.trim()) throw new Error('OCR 返回了空 Markdown');
+    return { jobId, markdown };
+  } catch (err) {
+    if (jobId) {
+      await directFetch(`${base}/v1/tasks/${encodeURIComponent(jobId)}`, {
+        method: 'DELETE',
+        headers: auth,
+        signal: AbortSignal.timeout(5_000)
+      }).catch(() => {});
+    }
+    if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError' || /fetch failed|ECONN|ETIMEDOUT/i.test(err.message))) {
+      cachedEndpoint = null;
+    }
+    throw err;
   }
-  const markdown = extractMineruMarkdownFromZip(new Uint8Array(await resultResp.arrayBuffer()));
-  if (!markdown.trim()) throw new Error('OCR 返回了空 Markdown');
-  return { jobId, markdown };
 }
 
 async function splitPdfIntoChunks(pdfBuffer: Buffer): Promise<Array<{ startPage: number; endPage: number; bytes: Uint8Array }>> {

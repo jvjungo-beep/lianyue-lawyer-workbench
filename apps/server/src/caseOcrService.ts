@@ -70,6 +70,8 @@ export interface CaseOcrRunOptions extends CaseOcrStreamHandlers {
   allowRootFolder?: boolean;
   /** Internal exact-file adapter: do not hash or mark unselected PDFs as removed. */
   restrictToSelectedPaths?: boolean;
+  /** Optional cancellation signal checked between selected files. */
+  signal?: AbortSignal;
 }
 
 const activeCaseOcrRuns = new Set<string>();
@@ -213,7 +215,10 @@ function readManifest(rootPath: string, caseId: string): StoredManifest {
         };
       }
     } catch {
-      // fall through to clean manifest
+      // Preserve a corrupt manifest as backup rather than silently erasing history.
+      try {
+        atomicWrite(rootPath, `${OCR_MANIFEST_REL}.corrupt-${Date.now()}`, buffer.toString('utf-8'));
+      } catch { /* ignore backup errors */ }
     }
   }
   return {
@@ -244,6 +249,7 @@ function atomicWrite(rootPath: string, relPath: string, content: string): void {
     try {
       checkTemporaryFile();
       fs.writeFileSync(fd, content, 'utf-8');
+      fs.fsyncSync(fd);
       inspectCasePath(rootPath, relPath, 'file', 'allow');
       checkTemporaryFile();
       fs.renameSync(tmpPath, filePath);
@@ -624,6 +630,9 @@ export async function runCaseIncrementalOcr(
     const newEntriesCount = pendingEntries.filter((e) => e.status === 'pending_new').length;
 
     for (let i = 0; i < pendingEntries.length; i++) {
+      if (options.signal?.aborted) {
+        throw new DOMException('OCR 已取消', 'AbortError');
+      }
       const entry = pendingEntries[i];
       options.onFileStart?.({
         sourceRelPath: entry.sourceRelPath,
@@ -656,6 +665,8 @@ export async function runCaseIncrementalOcr(
         }
         const finishedAt = getNow();
         inspectOutputRecords(rootPath);
+        protectHumanModifiedOutput(rootPath, entry, finishedAt);
+        inspectCasePath(rootPath, entry.outputRelPath, 'file', 'allow');
         const outputDocument = buildMarkdownDocument(entry, result.pageCount, result.markdown, finishedAt);
         atomicWrite(rootPath, entry.outputRelPath, outputDocument);
         entry.outputSha256 = computeBufferSha256(Buffer.from(outputDocument, 'utf-8'));
@@ -669,7 +680,9 @@ export async function runCaseIncrementalOcr(
         entry.status = 'failed';
         entry.error = errMsg;
         failedFiles.push({ sourceRelPath: entry.sourceRelPath, error: errMsg });
-        persistManifestAndLog(rootPath, row.profile.caseName, manifest);
+        try {
+          persistManifestAndLog(rootPath, row.profile.caseName, manifest);
+        } catch { /* keep loop resilient */ }
         options.onFileError?.({
           sourceRelPath: entry.sourceRelPath,
           error: errMsg,

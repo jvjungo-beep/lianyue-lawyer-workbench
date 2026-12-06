@@ -342,30 +342,31 @@ export function moveCaseDocumentSafely(
   if (!doc) throw new Error(`Document ${docId} not found`);
   const caseRow = getCaseRow(doc.caseId);
   if (!caseRow) throw new Error(`Case ${doc.caseId} not found`);
-  readSafeCaseFile(caseRow.rootPath, doc.relPath);
-  // 默认法院文书目录允许在归档时自动创建，其余目录必须已存在。
-  const targetAbs = resolveSafeCasePath(caseRow.rootPath, targetFolderPath);
-  if (!fs.lstatSync(targetAbs, { throwIfNoEntry: false }) && targetFolderPath === DEFAULT_COURT_FOLDER) {
-    fs.mkdirSync(targetAbs);
-  }
-  inspectSafeCasePath(caseRow.rootPath, targetFolderPath, 'directory');
+  inspectSafeCasePath(caseRow.rootPath, doc.relPath, 'file');
   assertValidTargetFolder(doc.caseId, targetFolderPath);
-  inspectSafeCasePath(caseRow.rootPath, targetFolderPath, 'directory');
+  const targetAbs = resolveSafeCasePath(caseRow.rootPath, targetFolderPath);
+  if (!fs.lstatSync(targetAbs, { throwIfNoEntry: false })) {
+    inspectSafeCasePath(caseRow.rootPath, targetFolderPath, 'directory', 'createParents');
+  } else {
+    inspectSafeCasePath(caseRow.rootPath, targetFolderPath, 'directory');
+  }
   const targetDirAbs = resolveSafeCasePath(caseRow.rootPath, targetFolderPath);
   const oldAbs = resolveSafeCasePath(caseRow.rootPath, doc.relPath);
   let desiredName = newFileName ? sanitizeSegment(newFileName, doc.fileName) : doc.fileName;
   if (doc.ext && !desiredName.toLowerCase().endsWith(doc.ext.toLowerCase())) desiredName = `${desiredName}${doc.ext}`;
   let finalAbs = path.join(targetDirAbs, desiredName);
   let finalName = desiredName;
+  let didRename = false;
   if (path.resolve(finalAbs) !== path.resolve(oldAbs)) {
     const unique = getUniqueFilePath(targetDirAbs, desiredName);
     finalAbs = unique.absPath;
     finalName = unique.fileName;
     const finalRel = path.posix.join(targetFolderPath.replace(/\\/g, '/'), finalName);
     inspectSafeCasePath(caseRow.rootPath, finalRel, 'file', 'allow');
-    readSafeCaseFile(caseRow.rootPath, doc.relPath);
+    inspectSafeCasePath(caseRow.rootPath, doc.relPath, 'file');
     inspectSafeCasePath(caseRow.rootPath, targetFolderPath, 'directory');
     fs.renameSync(oldAbs, finalAbs);
+    didRename = true;
   }
   const newRelPath = path.posix.join(targetFolderPath.replace(/\\/g, '/'), finalName);
   const updated: CaseDocument = {
@@ -378,7 +379,14 @@ export function moveCaseDocumentSafely(
     needsReview: metaPatch.needsReview ?? (targetFolderPath === INBOX_FOLDER_PATH),
     updatedAt: new Date().toISOString()
   };
-  upsertDocument(updated);
+  try {
+    upsertDocument(updated);
+  } catch (err) {
+    if (didRename) {
+      try { fs.renameSync(finalAbs, oldAbs); } catch { /* best-effort rollback */ }
+    }
+    throw err;
+  }
   caseEvents.emit('case_update', { caseId: doc.caseId, type: 'doc_moved', docId: doc.id });
   return updated;
 }

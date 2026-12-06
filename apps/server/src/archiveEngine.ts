@@ -9,6 +9,7 @@ import {
   type CaseProfile,
   type DocumentPage
 } from '@litigation/shared';
+import { parseDshJsonObject } from './commandRouter.js';
 import { createModelClient, getModelRequestDefaults, resolveChatModel } from './modelProvider.js';
 import { sanitizeSegment } from './caseManager.js';
 import { listCaseDirectories, moveCaseDocumentSafely } from './caseFiles.js';
@@ -127,11 +128,7 @@ ${folderCatalogText}
       });
 
       const raw = completion.choices[0]?.message?.content || '{}';
-
-      const classification = JSON.parse(raw) as LlmClassificationResult | null;
-      if (!classification || typeof classification !== 'object' || Array.isArray(classification)) {
-        throw new Error('分类响应不是 JSON 对象');
-      }
+      const classification = parseDshJsonObject(raw) as unknown as LlmClassificationResult;
       llmRes = classification;
     }
   } catch {
@@ -165,10 +162,11 @@ ${folderCatalogText}
     targetFolder = suggestion.folderPath;
   }
 
-  const cleanBase = sanitizeSegment(
-    llmRes.suggested_base_name || path.basename(doc.originalFileName, doc.ext),
-    path.basename(doc.originalFileName, doc.ext)
-  );
+  const rawBase = (llmRes.suggested_base_name || path.basename(doc.originalFileName, doc.ext)).trim();
+  const baseWithoutExt = doc.ext && rawBase.toLowerCase().endsWith(doc.ext.toLowerCase())
+    ? rawBase.slice(0, -doc.ext.length)
+    : rawBase;
+  const cleanBase = sanitizeSegment(baseWithoutExt, path.basename(doc.originalFileName, doc.ext));
   const suggestedFileName = `${cleanBase}${doc.ext}`;
   const combinedVisualNotes = [doc.visualNotes, llmRes.visual_notes].filter(Boolean).join(' · ');
   const finalReason = hasForcedFolder

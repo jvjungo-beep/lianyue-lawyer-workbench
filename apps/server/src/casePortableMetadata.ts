@@ -156,7 +156,8 @@ export function mergePortableProfile(base: CaseProfile, disk: Partial<CaseProfil
       const aliases = Array.isArray((item as PartyInfo).aliases)
         ? (item as PartyInfo).aliases!.filter((alias): alias is string => typeof alias === 'string')
         : [];
-      list.push({ name, aliases });
+      const roleLabel = text((item as PartyInfo).roleLabel)?.trim();
+      list.push(roleLabel ? { name, aliases, roleLabel } : { name, aliases });
     }
     return list;
   };
@@ -202,9 +203,13 @@ export function mergePortableProfile(base: CaseProfile, disk: Partial<CaseProfil
   return next;
 }
 
+export function notACaseMarkerPath(rootPath: string): string {
+  return path.join(rootPath, NOT_A_CASE_MARKER);
+}
+
 export function hasNotACaseMarker(rootPath: string): boolean {
   try {
-    return fs.lstatSync(path.join(rootPath, NOT_A_CASE_MARKER)).isFile();
+    return fs.lstatSync(notACaseMarkerPath(rootPath)).isFile();
   } catch {
     return false;
   }

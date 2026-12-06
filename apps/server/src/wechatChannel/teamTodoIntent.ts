@@ -132,10 +132,11 @@ function optionalGroundedText(
   maxLength: number
 ): string | undefined {
   const value = source[key];
-  if (value === undefined) return undefined;
+  if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string') throw new Error(`${key} 必须是字符串`);
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > maxLength || !rawText.includes(trimmed)) {
+  if (!trimmed) return undefined;
+  if (trimmed.length > maxLength || !rawText.includes(trimmed)) {
     throw new Error(`${key} 不是原文中明确出现的信息`);
   }
   return trimmed;
@@ -180,9 +181,9 @@ export function parseTeamTodoIntent(rawJson: string, rawText: string): TeamTodoI
   const caseName = optionalGroundedText(source, 'caseName', rawText, 300);
   if (assigneeName) intent.assigneeName = assigneeName;
   if (caseName) intent.caseName = caseName;
-  if (source.dueAt !== undefined) {
+  if (source.dueAt !== undefined && source.dueAt !== null) {
     if (typeof source.dueAt !== 'string') throw new Error('dueAt 必须是字符串');
-    intent.dueAt = validDueAt(source.dueAt, rawText);
+    if (source.dueAt.trim()) intent.dueAt = validDueAt(source.dueAt, rawText);
   }
   return intent;
 }

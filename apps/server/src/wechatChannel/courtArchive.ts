@@ -576,3 +576,34 @@ export async function handlePendingCourtIntakeReply(params: {
 export function listPendingCourtIntakes(from: string): PendingCourtIntakeBatch[] {
   return activeBatches(from);
 }
+
+/** 服务重启后清理卡在 analyzing 状态的旧批次，避免永久拦截发送者普通消息。 */
+export function reconcileStaleCourtIntakes(): void {
+  const state = readState();
+  const entries = Object.entries(state.pendingCourtIntakes || {});
+  let changed = false;
+  const nextMap: Record<string, PendingCourtIntakeBatch[]> = {};
+  for (const [from, batches] of entries) {
+    const updated: PendingCourtIntakeBatch[] = [];
+    for (const batch of batches) {
+      if (batch.status !== 'analyzing') {
+        if (batch.status !== 'done') updated.push(batch);
+        continue;
+      }
+      changed = true;
+      const fixedItems = batch.items.map((item) =>
+        item.status === 'analyzing'
+          ? { ...item, status: 'failed' as const, error: '服务重启导致识别中断' }
+          : item
+      );
+      if (fixedItems.some((item) => item.status === 'ready')) {
+        updated.push({ ...batch, status: 'awaiting_decision', items: fixedItems });
+      }
+    }
+    if (updated.length > 0) nextMap[from] = updated.slice(-10);
+  }
+  if (changed) {
+    state.pendingCourtIntakes = nextMap;
+    writeState(state);
+  }
+}

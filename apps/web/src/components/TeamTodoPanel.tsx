@@ -117,7 +117,7 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
   const [comment, setComment] = useState('');
   const [reassignee, setReassignee] = useState('');
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (options?: { preserveConflicts?: boolean }) => {
     const sequence = ++loadSequence.current;
     setLoading(true);
     setError('');
@@ -130,7 +130,9 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
       setOverview(nextOverview);
       setConfig(nextConfig);
       setSelectedPerson((current) => current || nextConfig.currentOperatorPersonKey || nextConfig.members[0]?.personKey || nextOverview.activeItems[0]?.assignee || '');
-      setLocalConflictIds(new Set());
+      if (!options?.preserveConflicts) {
+        setLocalConflictIds(new Set());
+      }
     } catch (err) {
       if (sequence === loadSequence.current) setError(`团队待办读取失败：${errorText(err)}`);
     } finally {
@@ -300,7 +302,7 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
       }
       const suffix = conflict ? '该项已标记为状态待核对；原状态操作已禁用，请刷新核对，只允许回复。' : '可使用“重试原操作”；完整请求与 base 保持不变。';
       setActionErrors((current) => ({ ...current, [todo.todoId]: `操作失败：${errorText(err)}。${suffix}` }));
-      if (conflict) void load();
+      if (conflict) void load({ preserveConflicts: true });
       return false;
     } finally {
       busyRef.current.delete(todo.todoId);

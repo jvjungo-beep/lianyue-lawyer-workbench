@@ -602,6 +602,8 @@ export const api = {
       createNewCase?: SuggestedNewCaseInfo;
       targetFolderPath: string;
       fileName?: string;
+      confirmHearing?: boolean;
+      confirmPreservation?: boolean;
     }>
   ) =>
     req<{

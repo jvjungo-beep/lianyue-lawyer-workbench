@@ -94,8 +94,11 @@ export function sanitizeSegment(input: string, fallback = '未命名'): string {
     .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
     .replace(/\s+/g, ' ')
     .trim()
+    .replace(/^\.+/, '')
+    .trim()
     .slice(0, 110);
-  return cleaned || fallback;
+  if (!cleaned || cleaned === '.' || cleaned === '..') return fallback;
+  return cleaned;
 }
 
 export function computeSha256(buf: Buffer): string {
@@ -309,6 +312,10 @@ export function updateCaseProfile(caseId: string, patch: Partial<CaseProfile>): 
     caseId,
     updatedAt: new Date().toISOString()
   };
+  updated.businessCategory = applyBusinessCategoryRules(
+    updated.businessCategory || 'civil',
+    [updated.caseName, path.basename(existing.rootPath)]
+  );
   persistCaseProfile(existing.rootPath, { ...updated, caseId: portableId });
   syncCaseProfileToSummary(existing.rootPath, updated);
   saveCaseRow(updated, existing.rootPath, false);
@@ -339,16 +346,15 @@ export function registerExistingCaseFolder(input: {
   if (!rootStat.isDirectory()) throw new Error(`目录不存在或不可访问：${input.rootPath}`);
 
   let overrodeExclusion = false;
+  const pendingDismissal = input.manualOverride
+    ? listCaseDismissals().find((item) => pathsReferToSamePlace(item.rootPath, normalizedRoot))
+    : undefined;
   if (input.manualOverride) {
     if (isPortableExcluded(normalizedRoot)) {
       clearPortableExclusion(normalizedRoot);
       overrodeExclusion = true;
     }
-    const dismissal = listCaseDismissals().find((item) => pathsReferToSamePlace(item.rootPath, normalizedRoot));
-    if (dismissal) {
-      deleteCaseDismissal(dismissal.id);
-      overrodeExclusion = true;
-    }
+    if (pendingDismissal) overrodeExclusion = true;
   } else if (isPortableExcluded(normalizedRoot)) {
     throw new Error('该文件夹已在案卷内标记为“并非案件项目”，已跳过登记；如要恢复，请用「添加案件 → 勾选文件夹直接登记」手动覆盖，或先移除该标记');
   }
@@ -370,10 +376,15 @@ export function registerExistingCaseFolder(input: {
       }
       const profile = mergePortableProfile(bound.profile, disk?.profile);
       profile.caseId = bound.caseId;
+      profile.businessCategory = applyBusinessCategoryRules(
+        profile.businessCategory || input.businessCategory,
+        [profile.caseName, path.basename(normalizedRoot)]
+      );
       if (overrodeExclusion) {
         profile.excluded = false;
         profile.excludedAt = undefined;
       }
+      if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
       if (disk?.profile || overrodeExclusion) saveCaseRow(profile, rootPath, false);
       return { existed: true, rootPath, profile, overrodeExclusion };
     }
@@ -384,14 +395,29 @@ export function registerExistingCaseFolder(input: {
   if (existingSummary) {
     const existingRow = getCaseRow(existingSummary.id);
     if (existingRow) {
-      ensureCaseIdentityBinding(existingSummary.id, diskPortableId);
-      const profile = mergePortableProfile(existingRow.profile, disk?.profile);
-      profile.caseId = existingSummary.id;
-      if (overrodeExclusion) {
-        profile.excluded = false;
-        profile.excludedAt = undefined;
+      const db = getDb();
+      db.exec('SAVEPOINT reg_case_existing');
+      let profile: CaseProfile;
+      try {
+        ensureCaseIdentityBinding(existingSummary.id, diskPortableId);
+        profile = mergePortableProfile(existingRow.profile, disk?.profile);
+        profile.caseId = existingSummary.id;
+        profile.businessCategory = applyBusinessCategoryRules(
+          profile.businessCategory || input.businessCategory,
+          [profile.caseName, path.basename(normalizedRoot)]
+        );
+        if (overrodeExclusion) {
+          profile.excluded = false;
+          profile.excludedAt = undefined;
+        }
+        if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
+        if (disk?.profile || overrodeExclusion) saveCaseRow(profile, existingRow.rootPath, false);
+        db.exec('RELEASE SAVEPOINT reg_case_existing');
+      } catch (err) {
+        db.exec('ROLLBACK TO SAVEPOINT reg_case_existing');
+        db.exec('RELEASE SAVEPOINT reg_case_existing');
+        throw err;
       }
-      if (disk?.profile || overrodeExclusion) saveCaseRow(profile, existingRow.rootPath, false);
       if (options.watch !== false) watchCaseDirectory(existingSummary.id, existingRow.rootPath);
       return { existed: true, rootPath: existingRow.rootPath, profile, overrodeExclusion };
     }
@@ -433,13 +459,27 @@ export function registerExistingCaseFolder(input: {
   };
   const profile = mergePortableProfile(defaults, disk?.profile);
   profile.caseId = caseId;
+  profile.businessCategory = applyBusinessCategoryRules(
+    profile.businessCategory || input.businessCategory,
+    [profile.caseName, path.basename(normalizedRoot)]
+  );
   if (overrodeExclusion) {
     profile.excluded = false;
     profile.excludedAt = undefined;
   }
 
-  saveCaseRow(profile, normalizedRoot, true);
-  ensureCaseIdentityBinding(caseId, diskPortableId || caseId);
+  const db = getDb();
+  db.exec('SAVEPOINT reg_case_new');
+  try {
+    if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
+    saveCaseRow(profile, normalizedRoot, true);
+    ensureCaseIdentityBinding(caseId, diskPortableId || caseId);
+    db.exec('RELEASE SAVEPOINT reg_case_new');
+  } catch (err) {
+    db.exec('ROLLBACK TO SAVEPOINT reg_case_new');
+    db.exec('RELEASE SAVEPOINT reg_case_new');
+    throw err;
+  }
   // 新案卷没有元数据时写一份，另一台电脑扫描时才能复用同一身份；
   // 已有但损坏的文件不在这里覆盖，交给导出/重建报告处理。
   const metadataExists = fs.existsSync(portableMetadataPath(normalizedRoot));
@@ -491,8 +531,9 @@ export function getUniqueFilePath(
   desiredFileName: string,
   reservedNames?: ReadonlySet<string>
 ): { absPath: string; fileName: string } {
-  const ext = path.extname(desiredFileName);
-  const base = sanitizeSegment(path.basename(desiredFileName, ext), '材料');
+  const rawExt = path.extname(desiredFileName);
+  const ext = rawExt.replace(/[<>:"/\\|?*\x00-\x1F\s]/g, '');
+  const base = sanitizeSegment(path.basename(desiredFileName, rawExt), '材料');
   let candidate = `${base}${ext}`;
   let abs = path.join(dirAbsPath, candidate);
   let counter = 2;

@@ -3,6 +3,7 @@
  * 只读微信私有暂存区；写入案卷时复用项目既有安全守卫与登记函数，
  * 绝不 rename/删除已有案卷文件（坚果云红线）。
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { INBOX_FOLDER_PATH } from '@litigation/shared';
@@ -80,7 +81,7 @@ export function reconcileWechatFiles(): void {
           if (!fs.existsSync(finalAbs)) fs.renameSync(abs, finalAbs);
         }
         state.downloadedFiles.push({
-          id: `legacy_${Buffer.from(finalAbs).toString('hex').slice(-8)}`,
+          id: `legacy_${crypto.createHash('sha256').update(finalAbs).digest('hex').slice(0, 12)}`,
           fileName,
           filePath: finalAbs,
           size: stat.size,
@@ -220,7 +221,7 @@ export async function archiveWechatFileToCaseFolder(input: {
   const dirAbs = resolveSafeCasePath(row.rootPath, input.folderPath);
   fs.mkdirSync(dirAbs, { recursive: true });
   const { absPath: target, fileName: savedName } = getUniqueFilePath(dirAbs, file.fileName);
-  fs.copyFileSync(file.absPath, target);
+  fs.copyFileSync(file.absPath, target, fs.constants.COPYFILE_EXCL);
   const relPath = path.posix.join(input.folderPath.replace(/\\/g, '/'), savedName);
 
   let docId: string | undefined;
@@ -247,7 +248,7 @@ export function stageWechatFileToUnarchived(input: {
   const dir = path.join(root, dateFolder);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const { absPath: target, fileName: savedName } = getUniqueFilePath(dir, file.fileName);
-  fs.copyFileSync(file.absPath, target);
+  fs.copyFileSync(file.absPath, target, fs.constants.COPYFILE_EXCL);
   rememberSavedPath(file.absPath, undefined, target);
   return { absPath: target, relPath: path.posix.join('暂未归档', dateFolder, savedName) };
 }
@@ -264,7 +265,7 @@ export async function saveWechatFileToCase(
   const inboxAbs = resolveSafeCasePath(row.rootPath, INBOX_FOLDER_PATH);
   fs.mkdirSync(inboxAbs, { recursive: true });
   const { absPath: target, fileName: savedName } = getUniqueFilePath(inboxAbs, file.fileName);
-  fs.copyFileSync(absPath, target);
+  fs.copyFileSync(absPath, target, fs.constants.COPYFILE_EXCL);
   const relPath = path.posix.join(INBOX_FOLDER_PATH, savedName);
 
   let docId: string | undefined;

@@ -34,6 +34,7 @@ import {
   appendCourtIntakeBatch,
   finalizeCourtIntakeBatch,
   handlePendingCourtIntakeReply,
+  reconcileStaleCourtIntakes,
   updateCourtIntakeBatchItem
 } from './courtArchive.js';
 import { runDocumentIntake } from './documentIntake.js';
@@ -46,7 +47,8 @@ import {
 
 let loopAbort: AbortController | null = null;
 let bindAbort: AbortController | null = null;
-let loopRunning = false;
+let activeLoopId = 0;
+let nextLoopId = 0;
 let stateKind: WechatChannelStateKind = 'disabled';
 let detail = '未启用';
 let lastHeartbeatAt: string | undefined;
@@ -291,18 +293,20 @@ export function getWechatStatus(): WechatChannelStatus {
 }
 
 function startLoop(): void {
-  if (loopRunning) return;
+  if (activeLoopId !== 0) return;
   const state = readState();
   if (!state.config.enabled || !state.credentials) return;
   const controller = new AbortController();
   loopAbort = controller;
-  loopRunning = true;
-  void messageLoop(controller.signal);
+  const loopId = ++nextLoopId;
+  activeLoopId = loopId;
+  void messageLoop(controller.signal, loopId);
 }
 
 export function startWechatChannel(): void {
   // 历史下载文件补扩展名并补登记，只在启动时跑一次。
   reconcileWechatFiles();
+  reconcileStaleCourtIntakes();
   const state = readState();
   if (!state.config.enabled) {
     stateKind = 'disabled';
@@ -338,12 +342,12 @@ export function stopWechatChannel(): void {
   bindAbort?.abort();
   loopAbort = null;
   bindAbort = null;
-  loopRunning = false;
+  activeLoopId = 0;
 }
 
-async function messageLoop(signal: AbortSignal): Promise<void> {
+async function messageLoop(signal: AbortSignal, loopId: number): Promise<void> {
   let failures = 0;
-  while (!signal.aborted) {
+  while (!signal.aborted && activeLoopId === loopId) {
     try {
       const state = readState();
       if (!state.config.enabled || !state.credentials) {
@@ -356,7 +360,8 @@ async function messageLoop(signal: AbortSignal): Promise<void> {
         baseUrl: creds.baseUrl,
         botToken: creds.botToken,
         buf: state.syncBuf,
-        timeoutMs: 40_000
+        timeoutMs: 40_000,
+        signal
       });
       if (signal.aborted) break;
       lastHeartbeatAt = new Date().toISOString();
@@ -368,9 +373,10 @@ async function messageLoop(signal: AbortSignal): Promise<void> {
         continue;
       }
       if (result.ret !== 0) {
+        failures += 1;
         stateKind = 'offline';
         detail = `iLink 返回 ret=${result.ret} ${result.errmsg || ''}`;
-        await sleep(5_000, signal);
+        await sleep(Math.min(60_000, 5_000 * 2 ** Math.min(failures - 1, 3)), signal);
         continue;
       }
 
@@ -387,7 +393,7 @@ async function messageLoop(signal: AbortSignal): Promise<void> {
       await sleep(Math.min(30_000, 1000 * 2 ** Math.min(failures, 5)), signal);
     }
   }
-  loopRunning = false;
+  if (activeLoopId === loopId) activeLoopId = 0;
 }
 
 export async function handleWechatIncomingMessage(
@@ -664,8 +670,17 @@ export async function processWechatUpdateBatch(
   creds: WechatCredentials,
   options: WechatBatchOptions = {}
 ): Promise<void> {
+  const currentBuf = readState().syncBuf;
+  if (result.msgs.length === 0) {
+    if (result.getUpdatesBuf && result.getUpdatesBuf !== currentBuf) {
+      const latest = readState();
+      latest.syncBuf = result.getUpdatesBuf;
+      writeState(latest);
+    }
+    return;
+  }
   const send = options.sendText || sendText;
-  const batchCursor = result.getUpdatesBuf || readState().syncBuf || 'unpositioned';
+  const batchCursor = result.getUpdatesBuf || currentBuf || 'unpositioned';
   const journalId = `batch-${crypto.createHash('sha256').update(batchCursor, 'utf8').digest('hex')}`;
   const plannedKeys = result.msgs.map((message, index) => batchMessageKey(message, batchCursor, index));
   beginProcessedBatch(journalId, plannedKeys.filter(Boolean));
@@ -834,6 +849,7 @@ async function bindLoop(signal: AbortSignal): Promise<void> {
         needsVerifyCode = true;
         stateKind = 'qr_pending';
         detail = '微信要求输入手机上显示的数字，请在卡片里填写';
+        await sleep(2_000, signal);
         continue;
       }
       if (result.status === 'scaned_but_redirect' && result.redirectHost) {
@@ -901,7 +917,7 @@ export function updateWechatConfig(patch: Partial<WechatChannelConfig>): WechatC
     detail = '未启用';
   } else if (next.credentials) {
     startLoop();
-    stateKind = loopRunning ? 'online' : 'bound';
+    stateKind = activeLoopId !== 0 ? 'online' : 'bound';
     detail = '已启用';
   } else {
     stateKind = 'unbound';

@@ -42,6 +42,16 @@ function localDateString(date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
+function parseJsonArraySafe(raw: unknown): number[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(String(raw));
+    return Array.isArray(parsed) ? parsed.filter((n): n is number => typeof n === 'number') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function mapDeadline(row: Record<string, unknown>): DeadlineRecord {
   return {
     id: String(row.id),
@@ -57,7 +67,7 @@ function mapDeadline(row: Record<string, unknown>): DeadlineRecord {
     status: String(row.status) as DeadlineStatus,
     result: row.result ? String(row.result) : undefined,
     operationId: row.operation_id ? String(row.operation_id) : undefined,
-    remindBeforeDays: row.remind_before_days ? JSON.parse(String(row.remind_before_days)) as number[] : undefined,
+    remindBeforeDays: parseJsonArraySafe(row.remind_before_days),
     propertySummary: row.property_summary ? String(row.property_summary) : undefined,
     preservationCourt: row.preservation_court ? String(row.preservation_court) : undefined,
     relatedDeadlineId: row.related_deadline_id ? String(row.related_deadline_id) : undefined,
@@ -403,7 +413,8 @@ export function completeDeadlineWithNext(
 }
 
 export function listTasks(caseId?: string, limit = 100): TaskRunRecord[] {
-  const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+  const numeric = Number.isFinite(limit) ? limit : 100;
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(numeric)));
   const rows = caseId
     ? getDb().prepare('SELECT * FROM task_runs WHERE case_id = ? ORDER BY created_at DESC LIMIT ?').all(caseId, safeLimit)
     : getDb().prepare('SELECT * FROM task_runs ORDER BY created_at DESC LIMIT ?').all(safeLimit);
@@ -506,7 +517,7 @@ export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
   const today = localDateString();
   const allCases = listCases();
   const hiddenCaseIds = new Set(
-    allCases.filter((item) => isCaseUnderExcludedSyncRoot(item.rootPath)).map((item) => item.id)
+    allCases.filter((item) => item.excluded || isCaseUnderExcludedSyncRoot(item.rootPath)).map((item) => item.id)
   );
   const visibleCases = allCases.filter((item) => !hiddenCaseIds.has(item.id));
   const boundCaseIds = new Set((getDb().prepare('SELECT case_id FROM ledger_bindings').all() as Array<{ case_id: string }>).map(item => item.case_id));

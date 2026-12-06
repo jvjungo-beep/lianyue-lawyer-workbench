@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, KeyRound, Loader2, X } from 'lucide-react';
 import {
   LAW_FIRM_MODEL_PRESETS,
@@ -47,14 +47,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
   const [lawFirmKey, setLawFirmKey] = useState('');
   const [allowCloud, setAllowCloud] = useState(true);
   const [mineruKey, setMineruKey] = useState('');
-  const [mineruTier, setMineruTier] = useState('standard');
   const [unarchivedFolder, setUnarchivedFolder] = useState('');
   const [stagingPickerOpen, setStagingPickerOpen] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testMessage, setTestMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const wasOpenRef = useRef(false);
+  const prevRequestedSectionRef = useRef<SettingsModalProps['requestedSection']>(requestedSection);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const justOpened = !wasOpenRef.current;
+    const requestedChanged = prevRequestedSectionRef.current !== requestedSection;
+    if (!justOpened && !requestedChanged) return;
+    wasOpenRef.current = true;
+    prevRequestedSectionRef.current = requestedSection;
     setSection(requestedSection || 'models');
     setChatProvider(settings?.chatProvider || 'law-firm-extranet');
     setChatModel(settings?.chatModel || 'qwen3.8-flash');
@@ -64,7 +73,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     setVisionModel(settings?.visionModel || 'qwen3.8-flash');
     setVisionBaseUrl(settings?.visionBaseUrl || 'https://47.107.140.75:9443/v1');
     setAllowCloud(settings?.allowCloudModels ?? true);
-    setMineruTier(settings?.mineruTier || 'standard');
     setUnarchivedFolder(settings?.unarchivedFolderPath || '');
     setChatKey('');
     setVisionKey('');
@@ -130,7 +138,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
         visionApiKey: visionKey || undefined,
         lawFirmApiKey: lawFirmKey || undefined,
         allowCloudModels: allowCloud,
-        mineruTier,
         mineruApiKey: mineruKey || undefined,
         unarchivedFolderPath: unarchivedFolder.trim()
       });
@@ -346,19 +353,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                       )}
                     </div>
                     <div className="font-mono text-[11px] text-slate-500 break-all">{settings?.mineruMcpUrl}</div>
-                    <div className="grid grid-cols-3 gap-3">
-                      <label className="col-span-2">
-                        单独配置 OCR Key（可选，留空自动沿用大模型 Key）
-                        <input
-                          type="password"
-                          value={mineruKey}
-                          onChange={(e) => setMineruKey(e.target.value)}
-                          placeholder={settings?.hasSeparateMineruKey ? '已单独配置，输入新值覆盖' : '留空将自动沿用大模型 API Key'}
-                          className="mt-1 w-full p-2 rounded border border-slate-200 bg-white font-mono"
-                        />
-                      </label>
-                      <label>解析档位<select value={mineruTier} onChange={(e) => setMineruTier(e.target.value)} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white">{['flash', 'basic', 'standard', 'advanced'].map((x) => <option key={x}>{x}</option>)}</select></label>
-                    </div>
+                    <label className="block">
+                      单独配置 OCR Key（可选，留空自动沿用大模型 Key）
+                      <input
+                        type="password"
+                        value={mineruKey}
+                        onChange={(e) => setMineruKey(e.target.value)}
+                        placeholder={settings?.hasSeparateMineruKey ? '已单独配置，输入新值覆盖' : '留空将自动沿用大模型 API Key'}
+                        className="mt-1 w-full p-2 rounded border border-slate-200 bg-white font-mono"
+                      />
+                    </label>
                     <div className="flex items-center gap-3">
                       <button type="button" disabled={testing} onClick={() => void testMineru()} className="px-3 py-2 rounded border border-slate-300 bg-white font-medium flex items-center gap-1.5 cursor-pointer">{testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}测试连通性</button>
                       {testMessage && <span className={`flex items-center gap-1 text-[11px] ${testMessage.ok ? 'text-emerald-700' : 'text-rose-700'}`}>{testMessage.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}{testMessage.text}</span>}
@@ -435,7 +439,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
         </div>
         <div className="px-4 py-3 bg-stone-50 border-t border-slate-100 flex justify-end gap-2 shrink-0">
           <button type="button" onClick={onClose} className="px-4 py-1.5 rounded border border-slate-200 bg-white cursor-pointer">关闭</button>
-          <button type="button" onClick={() => void save()} disabled={saving} className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-50">{saving ? '保存中…' : '保存设置'}</button>
+          {(section === 'models' || section === 'runtime') && (
+            <button type="button" onClick={() => void save()} disabled={saving} className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-50">{saving ? '保存中…' : '保存设置'}</button>
+          )}
         </div>
       </div>
       <FolderPickerDialog

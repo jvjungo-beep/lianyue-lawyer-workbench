@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { runtimeConfig } from './config.js';
 import { discoverNutstoreSyncRoots } from './nutstoreRoots.js';
@@ -18,7 +20,7 @@ interface LocalExclusionsFile {
   roots: ExcludedSyncRoot[];
 }
 
-let cache: { at: number; value: ExcludedSyncRoot[]; matchingPaths: string[] } | null = null;
+let cache: { storageRoot: string; at: number; value: ExcludedSyncRoot[]; matchingPaths: string[] } | null = null;
 
 export function syncRootExclusionMarkerPath(rootPath: string): string {
   return path.join(rootPath, SYNC_ROOT_EXCLUSION_MARKER);
@@ -31,7 +33,7 @@ function localExclusionsPath(): string {
 function atomicWrite(filePath: string, content: string): void {
   const directory = path.dirname(filePath);
   fs.mkdirSync(directory, { recursive: true });
-  const temporary = path.join(directory, `.${path.basename(filePath)}.${process.pid}.tmp`);
+  const temporary = path.join(directory, `.${path.basename(filePath)}.${process.pid}.${crypto.randomUUID()}.tmp`);
   let fd: number | undefined;
   try {
     fd = fs.openSync(temporary, 'wx', 0o600);
@@ -88,7 +90,8 @@ export function isPathInside(rootPath: string, candidate: string): boolean {
  * 标记随坚果云同步，另一台电脑即使路径前缀不同，也能从自己的同步根发现。
  */
 export function listExcludedSyncRoots(): ExcludedSyncRoot[] {
-  if (cache && Date.now() - cache.at < CACHE_TTL_MS) return cache.value;
+  const storageRoot = path.resolve(runtimeConfig.caseStorageRoot);
+  if (cache && cache.storageRoot === storageRoot && Date.now() - cache.at < CACHE_TTL_MS) return cache.value;
   const byPath = new Map<string, ExcludedSyncRoot>();
   for (const item of readLocalExclusions()) byPath.set(path.resolve(item.path), item);
 
@@ -120,7 +123,7 @@ export function listExcludedSyncRoots(): ExcludedSyncRoot[] {
   for (const item of value) {
     try { matchingPaths.add(fs.realpathSync(item.path)); } catch { /* Keep the saved path while a disk is offline. */ }
   }
-  cache = { at: Date.now(), value, matchingPaths: [...matchingPaths] };
+  cache = { storageRoot, at: Date.now(), value, matchingPaths: [...matchingPaths] };
   return value;
 }
 
@@ -141,6 +144,12 @@ export const isScanRootExcluded = isCaseUnderExcludedSyncRoot;
 
 export function excludeSyncRoot(rootPath: string, note?: string): ExcludedSyncRoot {
   const resolved = path.resolve(rootPath);
+  const fsRoot = path.parse(resolved).root;
+  const home = path.resolve(os.homedir());
+  const storageRoot = path.resolve(runtimeConfig.caseStorageRoot);
+  if (resolved === fsRoot || resolved === home || isPathInside(resolved, storageRoot)) {
+    throw Object.assign(new Error(`不能排除系统根目录、用户主目录或案卷存储根目录：${resolved}`), { statusCode: 400 });
+  }
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
     throw new Error(`同步文件夹不存在或不可访问：${resolved}`);
   }

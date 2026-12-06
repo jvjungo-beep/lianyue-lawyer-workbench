@@ -81,13 +81,16 @@ async function jsonPost<T>(
   pathname: string,
   body: unknown,
   headers: Record<string, string>,
-  timeoutMs: number
+  timeoutMs: number,
+  externalSignal?: AbortSignal
 ): Promise<T> {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = externalSignal ? AbortSignal.any([externalSignal, timeout]) : timeout;
   const response = await fetch(`${baseUrl.replace(/\/+$/, '')}${pathname}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs)
+    signal
   });
   if (!response.ok) throw new Error(`iLink ${pathname} 返回 HTTP ${response.status}`);
   return (await response.json()) as T;
@@ -110,14 +113,16 @@ export async function requestQrCode(
 
 export async function pollQrcodeStatus(
   qrcode: string,
-  options: { baseUrl?: string; verifyCode?: string; timeoutMs?: number } = {}
+  options: { baseUrl?: string; verifyCode?: string; timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<QrStatus> {
   const url = new URL('/ilink/bot/get_qrcode_status', options.baseUrl || DEFAULT_ILINK_BASE_URL);
   url.searchParams.set('qrcode', qrcode);
   if (options.verifyCode) url.searchParams.set('verify_code', options.verifyCode);
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? 40_000);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   const response = await fetch(url, {
     headers: appHeaders(),
-    signal: AbortSignal.timeout(options.timeoutMs ?? 40_000)
+    signal
   });
   if (!response.ok) throw new Error(`iLink 二维码状态查询返回 HTTP ${response.status}`);
   const data = (await response.json()) as Record<string, unknown>;
@@ -136,13 +141,15 @@ export async function getUpdates(params: {
   botToken: string;
   buf: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<UpdatesResult> {
   const data = await jsonPost<Record<string, unknown>>(
     params.baseUrl,
     '/ilink/bot/getupdates',
     { get_updates_buf: params.buf, base_info: baseInfo() },
     botHeaders(params.botToken),
-    params.timeoutMs ?? 40_000
+    params.timeoutMs ?? 40_000,
+    params.signal
   );
   return {
     ret: Number(data.ret ?? 0),

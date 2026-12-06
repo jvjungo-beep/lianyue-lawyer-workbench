@@ -22,8 +22,11 @@ import {
 import { closeCaseWatcher, persistCaseProfile, registerExistingCaseFolder } from './caseManager.js';
 import { getPortableId } from './caseIdentity.js';
 import {
+  clearPortableExclusion,
   isPortableExcluded,
   mergePortableProfile,
+  notACaseMarkerPath,
+  portableMetadataPath,
   readPortableCaseMetadata,
   removeNotACaseMarker,
   writeNotACaseMarker
@@ -52,6 +55,28 @@ export interface DismissCaseResult {
  * - 在案卷根目录写入可跨机同步的「并非案件项目」标记（_案件元数据.json excluded + _并非案件项目.md），
  *   另一台电脑扫描时据此跳过；绝不删除、移动或改写案卷材料原件
  */
+function capturePortableRollbackState(rootPath: string): { metadataContent: Buffer | null; markerContent: Buffer | null } {
+  const metaPath = portableMetadataPath(rootPath);
+  const markerPath = notACaseMarkerPath(rootPath);
+  return {
+    metadataContent: fs.existsSync(metaPath) ? fs.readFileSync(metaPath) : null,
+    markerContent: fs.existsSync(markerPath) ? fs.readFileSync(markerPath) : null
+  };
+}
+
+function restorePortableRollbackState(rootPath: string, state: { metadataContent: Buffer | null; markerContent: Buffer | null }): void {
+  const metaPath = portableMetadataPath(rootPath);
+  const markerPath = notACaseMarkerPath(rootPath);
+  try {
+    if (state.metadataContent) fs.writeFileSync(metaPath, state.metadataContent);
+    else fs.rmSync(metaPath, { force: true });
+  } catch { /* best-effort rollback */ }
+  try {
+    if (state.markerContent) fs.writeFileSync(markerPath, state.markerContent);
+    else fs.rmSync(markerPath, { force: true });
+  } catch { /* best-effort rollback */ }
+}
+
 export async function dismissCase(caseId: string, source: 'manual' | 'bulk' = 'manual'): Promise<DismissCaseResult> {
   const row = getCaseRow(caseId);
   if (!row) throw new Error('案件不存在');
@@ -62,6 +87,7 @@ export async function dismissCase(caseId: string, source: 'manual' | 'bulk' = 'm
   // aborts before any case/index deletion; never hold the DB lock while waiting.
   await closeCaseRuntime(caseId);
 
+  const rollbackDisk = capturePortableRollbackState(rootPath);
   const disk = readPortableCaseMetadata(rootPath);
   const portableId = getPortableId(caseId) || disk?.profile.caseId || row.profile.caseId;
   const markedAt = new Date().toISOString();
@@ -78,6 +104,7 @@ export async function dismissCase(caseId: string, source: 'manual' | 'bulk' = 'm
     persistCaseProfile(rootPath, portableProfile);
     writeNotACaseMarker(rootPath, portableProfile, markedAt);
   } catch (error) {
+    restorePortableRollbackState(rootPath, rollbackDisk);
     throw new Error(`无法写入跨机排除标记，已取消移出：${error instanceof Error ? error.message : String(error)}`);
   }
 
@@ -94,6 +121,7 @@ export async function dismissCase(caseId: string, source: 'manual' | 'bulk' = 'm
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
+    restorePortableRollbackState(rootPath, rollbackDisk);
     throw error;
   }
 
@@ -211,6 +239,8 @@ export function restoreDismissal(dismissalId: string): RestoreDismissalResult {
       excludedAt: undefined,
       updatedAt: new Date().toISOString()
     });
+  } else {
+    clearPortableExclusion(record.rootPath);
   }
   removeNotACaseMarker(record.rootPath);
   const registered = registerExistingCaseFolder({
@@ -238,6 +268,9 @@ export function restoreDismissal(dismissalId: string): RestoreDismissalResult {
 export function removeDismissal(dismissalId: string): CaseDismissal {
   const removed = deleteCaseDismissal(dismissalId);
   if (!removed) throw new Error('排除记录不存在');
+  if (fs.existsSync(removed.rootPath)) {
+    try { clearPortableExclusion(removed.rootPath); } catch { /* best-effort marker cleanup */ }
+  }
   return removed;
 }
 
@@ -325,8 +358,10 @@ export async function bulkDismissCases(caseIds: string[]): Promise<BulkDismissRe
   }
 
   const db = getDb();
-  // 先为每个目录写跨机排除标记；任一失败则整批不删除登记，避免另一台电脑重新收回。
+  // 先为每个目录写跨机排除标记；任一失败则回滚已写的磁盘标记并整批取消。
+  const rollbackStates: Array<{ rootPath: string; state: { metadataContent: Buffer | null; markerContent: Buffer | null } }> = [];
   for (const row of rows) {
+    const rollbackState = capturePortableRollbackState(row.rootPath);
     const disk = readPortableCaseMetadata(row.rootPath);
     const portableId = getPortableId(row.caseId) || disk?.profile.caseId || row.profile.caseId;
     const markedAt = new Date().toISOString();
@@ -340,7 +375,10 @@ export async function bulkDismissCases(caseIds: string[]): Promise<BulkDismissRe
     try {
       persistCaseProfile(row.rootPath, portableProfile);
       writeNotACaseMarker(row.rootPath, portableProfile, markedAt);
+      rollbackStates.push({ rootPath: row.rootPath, state: rollbackState });
     } catch (error) {
+      restorePortableRollbackState(row.rootPath, rollbackState);
+      for (const prev of rollbackStates) restorePortableRollbackState(prev.rootPath, prev.state);
       throw new Error(`无法为「${row.profile.caseName}」写入跨机排除标记，整批已取消：${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -360,6 +398,7 @@ export async function bulkDismissCases(caseIds: string[]): Promise<BulkDismissRe
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
+    for (const prev of rollbackStates) restorePortableRollbackState(prev.rootPath, prev.state);
     throw error;
   }
 

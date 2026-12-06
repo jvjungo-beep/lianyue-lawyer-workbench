@@ -60,16 +60,27 @@ function parseEventTime(text: string): string {
     return hour;
   };
 
-  const arabic = text.match(/(上午|下午|中午|早上|晚上)?\s*(\d{1,2})\s*[点时:：]\s*(\d{1,2}|半)?/);
-  if (arabic) {
-    const hour = adjustHour(Number(arabic[2]), arabic[1]);
-    const minute = arabic[3] === '半' ? 30 : Number(arabic[3] || 0);
+  // Colon form requires two explicit minute digits (avoids "1: 应到时间", "编号15：...")
+  const colonMatch = text.match(/(上午|下午|中午|早上|晚上)?\s*(?<!\d)(\d{1,2})\s*[:：]\s*(\d{2})(?!\d)/);
+  if (colonMatch) {
+    const hour = adjustHour(Number(colonMatch[2]), colonMatch[1]);
+    const minute = Number(colonMatch[3]);
     if (hour <= 23 && minute <= 59) {
       return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
     }
   }
 
-  const chinese = text.match(/(上午|下午|中午|早上|晚上)?\s*([零一二两三四五六七八九十]{1,3})\s*[点时](?:(半)|([零一二三四五六七八九十]{1,3})分)?/);
+  // "点 / 时" form rejects ordinal prefixes like "第2点"
+  const dianMatch = text.match(/(?<!第)(上午|下午|中午|早上|晚上)?\s*(?<!\d)(?<!第)(\d{1,2})\s*[点时]\s*(?:(\d{1,2})(?!\d)|(半))?/);
+  if (dianMatch) {
+    const hour = adjustHour(Number(dianMatch[2]), dianMatch[1]);
+    const minute = dianMatch[4] === '半' ? 30 : Number(dianMatch[3] || 0);
+    if (hour <= 23 && minute <= 59) {
+      return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+    }
+  }
+
+  const chinese = text.match(/(?<!第)(上午|下午|中午|早上|晚上)?\s*(?<!第)([零一二两三四五六七八九十]{1,3})\s*[点时](?:(半)|([零一二三四五六七八九十]{1,3})分)?/);
   if (chinese) {
     const rawHour = parseChineseInt(chinese[2]);
     if (rawHour !== null) {
@@ -121,8 +132,14 @@ export function parseDeadlineByRules(input: string, now = new Date()): DeadlineD
       const thisYearDate = resolveCalendarDate(now.getFullYear(), m, d);
       if (thisYearDate && thisYearDate >= todayIso) {
         eventDate = thisYearDate;
-      } else if (thisYearDate) {
-        eventDate = resolveCalendarDate(now.getFullYear() + 1, m, d) || '';
+      } else {
+        for (let offset = 1; offset <= 4; offset++) {
+          const nextDate = resolveCalendarDate(now.getFullYear() + offset, m, d);
+          if (nextDate) {
+            eventDate = nextDate;
+            break;
+          }
+        }
       }
     } else if (/大后天/.test(text)) {
       eventDate = localIsoDate(addDays(now, 3));
@@ -187,11 +204,26 @@ function readCandidateSlot(raw: Record<string, unknown>, source: string, now: Da
   const quote = stringField(raw.quote);
   if (!validEventDate(eventDate) || (eventTime && !validEventTime(eventTime)) ||
       !quote || !comparableText(source).includes(comparableText(quote))) return;
-  // Cross-check dates the native calendar parser understands. More expressive
-  // wording still requires an exact source quote and explicit user confirmation.
+  // Cross-check dates the native calendar parser understands. When a quote mentions
+  // multiple absolute dates (e.g. reschedule from oldDate to newDate), verify against all of them.
   const normalizedQuote = quote.normalize('NFKC');
+  const absoluteMatches = Array.from(normalizedQuote.matchAll(new RegExp(ABSOLUTE_DATE.source, 'g')));
+  if (absoluteMatches.length > 0) {
+    const resolvedDates = absoluteMatches
+      .map((m) => resolveCalendarDate(Number(m[1]), Number(m[2]), Number(m[3])))
+      .filter((d): d is string => Boolean(d));
+    if (!resolvedDates.includes(eventDate)) return;
+    const targetMatch = absoluteMatches.find(
+      (m) => resolveCalendarDate(Number(m[1]), Number(m[2]), Number(m[3])) === eventDate
+    );
+    const tailAfterDate = targetMatch && targetMatch.index !== undefined
+      ? normalizedQuote.slice(targetMatch.index + targetMatch[0].length)
+      : normalizedQuote;
+    const parsedTime = parseEventTime(tailAfterDate) || (absoluteMatches.length === 1 ? parseEventTime(normalizedQuote) : '');
+    if (parsedTime && parsedTime !== eventTime) return;
+    return { eventDate, eventTime: eventTime || undefined, quote };
+  }
   const [reference] = parseDeadlineByRules(normalizedQuote, now);
-  if (!reference && ABSOLUTE_DATE.test(normalizedQuote)) return;
   if (reference && (reference.eventDate !== eventDate || reference.eventTime !== (eventTime || undefined))) return;
   return { eventDate, eventTime: eventTime || undefined, quote };
 }
@@ -231,8 +263,15 @@ function readDeadlinePlan(value: unknown, source: string, now: Date): DeadlinePa
 }
 
 export function parseDshJsonObject(text: string): Record<string, unknown> {
-  const clean = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-  const value: unknown = JSON.parse(clean);
+  const withoutThink = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const clean = withoutThink.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  let jsonCandidate = clean;
+  if (!clean.startsWith('{')) {
+    const start = clean.indexOf('{');
+    const end = clean.lastIndexOf('}');
+    if (start >= 0 && end > start) jsonCandidate = clean.slice(start, end + 1);
+  }
+  const value: unknown = JSON.parse(jsonCandidate);
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('dsh 未返回 JSON 对象');
   return value as Record<string, unknown>;
 }
@@ -274,7 +313,8 @@ export async function routeCaseCommand(input: string, context = ''): Promise<Cas
           return assistantRoute(result.route, '交给本案助手办理');
         }
     }
-  } catch {
+  } catch (err) {
+    console.warn('[commandRouter] routeCaseCommand fallback to case-qa:', err instanceof Error ? err.message : String(err));
     // No inferred write or workflow switch if routing fails. The original
     // request can still go to the case conversation when its dsh is available.
   }
@@ -288,7 +328,8 @@ export async function parseDeadlineCommand(input: string): Promise<DeadlineParse
     const now = new Date();
     const result = await modelCommand(text, now, '这是待办台账中的自然语言输入。');
     return readDeadlinePlan(result.deadline, text, now);
-  } catch {
-    return { parser: 'rules', drafts: [], intent: 'clarify', message: '自动识别暂不可用。可手动添加，或在原节点办理改期和取消。' };
+  } catch (err) {
+    console.warn('[commandRouter] parseDeadlineCommand unavailable:', err instanceof Error ? err.message : String(err));
+    return { parser: 'model', drafts: [], intent: 'clarify', message: '自动识别暂不可用。可手动添加，或在原节点办理改期和取消。' };
   }
 }

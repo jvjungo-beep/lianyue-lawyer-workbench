@@ -42,12 +42,20 @@ interface GenerateJsonResult {
 
 type ResolvedRetainerFee = ReturnType<typeof resolveFilingFee>;
 
+function sanitizedPythonEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { PYTHONIOENCODING: 'utf-8' };
+  for (const key of ['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'LC_CTYPE', 'USER']) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  return env;
+}
+
 function runGenerate(args: string[], cwd: string, timeoutMs = 180000): Promise<GenerateJsonResult> {
   return new Promise((resolve, reject) => {
     const resultFile = path.join(cwd, 'result.json');
     const child = spawn('python3', [GENERATE_SCRIPT, '--quiet', '--result-file', resultFile, ...args], {
       cwd,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+      env: sanitizedPythonEnv()
     });
     let stdout = '';
     let stderr = '';
@@ -321,6 +329,20 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   }
   const lexicalRel = path.relative(path.resolve(row.rootPath), requestedDirAbs);
   const lexicalInside = lexicalRel === '' || (!path.isAbsolute(lexicalRel) && lexicalRel !== '..' && !lexicalRel.startsWith(`..${path.sep}`));
+  // Validate existing ancestor path before mkdirSync so a symlink segment inside
+  // the case folder cannot cause directories to be created outside caseRootReal.
+  let probe = requestedDirAbs;
+  while (probe && !fs.existsSync(probe)) {
+    const next = path.dirname(probe);
+    if (next === probe) break;
+    probe = next;
+  }
+  if (lexicalInside && probe && fs.existsSync(probe)) {
+    const probeReal = fs.realpathSync(probe);
+    const probeRel = path.relative(caseRootReal, probeReal);
+    const probeInside = probeRel === '' || (!path.isAbsolute(probeRel) && probeRel !== '..' && !probeRel.startsWith(`..${path.sep}`));
+    if (!probeInside) throw new RetainerInputError('保存位置通过符号链接跳到案外，已拒绝写入和索引登记');
+  }
   fs.mkdirSync(requestedDirAbs, { recursive: true });
   const targetDirAbs = fs.realpathSync(requestedDirAbs);
   if (!fs.statSync(targetDirAbs).isDirectory()) throw new RetainerInputError('保存位置不是有效目录');

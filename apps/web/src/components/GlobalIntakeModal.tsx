@@ -97,18 +97,6 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   onNotify
 }) => {
   const cases = useMemo(() => getMainCaseListEligibleCases(allCases), [allCases]);
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
-
   const [mode, setMode] = useState<'auto' | 'manual'>(initialMode);
   const [manualCaseId, setManualCaseId] = useState(initialManualCaseId);
   const [forceMineru, setForceMineru] = useState(false);
@@ -117,6 +105,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const [committing, setCommitting] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmClearPending, setConfirmClearPending] = useState(false);
+  const [confirmDiscardId, setConfirmDiscardId] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [restoreError, setRestoreError] = useState('');
   const [restoreAttempt, setRestoreAttempt] = useState(0);
@@ -143,6 +133,19 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const processedInitialFilesRef = useRef<File[] | undefined>(undefined);
   const folderRequests = useRef(new Set<string>());
   const busy = restoring || analyzing || committing || clearing;
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (busy) return;
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, busy, onClose]);
 
   const applyCaseFolderSuggestions = (caseId: string, dirs: string[]) => {
     setOverrides((prev) => {
@@ -423,6 +426,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const handleRemoveStaged = async (intakeId: string) => {
     try {
       await api.discardIntake(intakeId);
+      setConfirmDiscardId((prev) => (prev === intakeId ? null : prev));
       setStagedItems((prev) => prev.filter((x) => x.intakeId !== intakeId));
       setBatchIds((prev) => prev.filter((id) => id !== intakeId));
     } catch (error) {
@@ -736,14 +740,37 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                 <span className="text-xs font-semibold text-blue-900">
                   已收集 {pendingFiles.length} 份材料，待统一分析
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setPendingFiles([])}
-                  disabled={busy}
-                  className="text-[11px] text-slate-500 hover:text-rose-600 cursor-pointer disabled:opacity-40"
-                >
-                  清空待分析
-                </button>
+                <div className="flex items-center gap-2">
+                  {confirmClearPending ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearPending(false)}
+                        disabled={busy}
+                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-600 cursor-pointer"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setPendingFiles([]); setConfirmClearPending(false); }}
+                        disabled={busy}
+                        className="rounded bg-rose-700 px-2 py-0.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-40"
+                      >
+                        确认清空
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearPending(true)}
+                      disabled={busy}
+                      className="text-[11px] text-slate-500 hover:text-rose-600 cursor-pointer disabled:opacity-40"
+                    >
+                      清空待分析
+                    </button>
+                  )}
+                </div>
               </div>
               <ul className="space-y-1 text-xs">
                 {pendingFiles.map((f, idx) => (
@@ -902,14 +929,35 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                       <div className="flex shrink-0 items-center gap-2">
                         {it.status === 'staged' && <a href={`/api/intake/${encodeURIComponent(it.intakeId)}/raw`}
                           download={it.originalFileName} className="text-[11px] font-medium text-blue-700 underline underline-offset-2">下载原件</a>}
-                        <button
-                          onClick={() => handleRemoveStaged(it.intakeId)}
-                          title="移除此条"
-                          disabled={busy}
-                          className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {confirmDiscardId === it.intakeId ? (
+                          <span className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setConfirmDiscardId(null)}
+                              className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 cursor-pointer"
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleRemoveStaged(it.intakeId)}
+                              className="rounded bg-rose-700 px-1.5 py-0.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-40"
+                            >
+                              确认移除
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => setConfirmDiscardId(it.intakeId)}
+                            title="移除此条"
+                            disabled={busy}
+                            className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -921,7 +969,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                             checked={archiveChecked}
                             onChange={(event) => setOverrides((prev) => ({
                               ...prev,
-                              [it.intakeId]: { ...ov, archive: event.target.checked }
+                              [it.intakeId]: { ...(prev[it.intakeId] || ov), archive: event.target.checked }
                             }))}
                           />
                           归档
@@ -932,7 +980,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                             checked={addTodoChecked}
                             onChange={(event) => setOverrides((prev) => ({
                               ...prev,
-                              [it.intakeId]: { ...ov, addTodo: event.target.checked, todoAdded: false }
+                              [it.intakeId]: { ...(prev[it.intakeId] || ov), addTodo: event.target.checked, todoAdded: false }
                             }))}
                           />
                           添加待办
@@ -948,7 +996,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                           <select
                             className="select-control mt-1 w-full max-w-xs px-2.5 py-1.5 text-xs font-normal"
                             value={ov?.position || ''}
-                            onChange={e => setOverrides(prev => ({...prev, [it.intakeId]: {...ov, position: e.target.value as ItemOverride['position']}}))}
+                            onChange={e => setOverrides(prev => ({...prev, [it.intakeId]: {...(prev[it.intakeId] || ov), position: e.target.value as ItemOverride['position']}}))}
                           >
                             <option value="">请选择</option><option value="plaintiff">原告</option><option value="defendant">被告</option><option value="third_party">第三人</option><option value="appellant">上诉人</option><option value="appellee">被上诉人</option>
                           </select>
@@ -956,8 +1004,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                       )}
                       {archiveChecked && isNewCase && (
                         <div className="flex gap-2">
-                          <input className="field-control min-w-0 flex-1 px-2.5 py-1.5 text-xs" aria-label="我方当事人" placeholder="我方当事人（可后补）" value={ov.ourPartyNames || ''} onChange={e=>setOverrides(prev=>({...prev,[it.intakeId]:{...ov,ourPartyNames:e.target.value}}))}/>
-                          <input className="field-control min-w-0 flex-1 px-2.5 py-1.5 text-xs" aria-label="对方当事人" placeholder="对方当事人（可后补）" value={ov.opponentNames || ''} onChange={e=>setOverrides(prev=>({...prev,[it.intakeId]:{...ov,opponentNames:e.target.value}}))}/>
+                          <input className="field-control min-w-0 flex-1 px-2.5 py-1.5 text-xs" aria-label="我方当事人" placeholder="我方当事人（可后补）" value={ov.ourPartyNames || ''} onChange={e=>setOverrides(prev=>({...prev,[it.intakeId]:{...(prev[it.intakeId] || ov),ourPartyNames:e.target.value}}))}/>
+                          <input className="field-control min-w-0 flex-1 px-2.5 py-1.5 text-xs" aria-label="对方当事人" placeholder="对方当事人（可后补）" value={ov.opponentNames || ''} onChange={e=>setOverrides(prev=>({...prev,[it.intakeId]:{...(prev[it.intakeId] || ov),opponentNames:e.target.value}}))}/>
                         </div>
                       )}
                       {addTodoChecked && it.hearing && (
@@ -1004,7 +1052,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                                 setOverrides((prev) => ({
                                   ...prev,
                                   [it.intakeId]: {
-                                    ...ov,
+                                    ...(prev[it.intakeId] || ov),
                                     caseSelection,
                                     // 换案后先回到模型原始建议，再按目标案件真实目录重新推荐。
                                     targetFolderPath: it.targetFolderPath,
@@ -1045,17 +1093,20 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                             <select
                               value={ov?.targetFolderPath || it.targetFolderPath}
                               onChange={(e) =>
-                                setOverrides((prev) => ({
-                                  ...prev,
-                                  [it.intakeId]: {
-                                    ...ov,
-                                    targetFolderPath: e.target.value,
-                                    folderSuggestion:
-                                      ov?.folderSuggestion?.folderPath === e.target.value
-                                        ? ov.folderSuggestion
-                                        : undefined
-                                  }
-                                }))
+                                setOverrides((prev) => {
+                                  const cur = prev[it.intakeId] || ov;
+                                  return {
+                                    ...prev,
+                                    [it.intakeId]: {
+                                      ...cur,
+                                      targetFolderPath: e.target.value,
+                                      folderSuggestion:
+                                        cur?.folderSuggestion?.folderPath === e.target.value
+                                          ? cur.folderSuggestion
+                                          : undefined
+                                    }
+                                  };
+                                })
                               }
                               className="w-full px-2.5 py-1.5 rounded-md bg-white border border-slate-300 text-xs text-slate-900"
                             >
@@ -1153,7 +1204,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                                       setOverrides((prev) => ({
                                         ...prev,
                                         [it.intakeId]: {
-                                          ...ov,
+                                          ...(prev[it.intakeId] || ov),
                                           targetFolderPath: created.folder.relPath,
                                           folderSuggestion: undefined
                                         }
@@ -1193,7 +1244,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                                 onChange={(e) =>
                                   setOverrides((prev) => ({
                                     ...prev,
-                                    [it.intakeId]: { ...ov, newCaseName: e.target.value }
+                                    [it.intakeId]: { ...(prev[it.intakeId] || ov), newCaseName: e.target.value }
                                   }))
                                 }
                                 className="w-full px-2 py-1 rounded bg-white border border-blue-200 text-xs"
@@ -1206,7 +1257,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                                 onChange={(e) =>
                                   setOverrides((prev) => ({
                                     ...prev,
-                                    [it.intakeId]: { ...ov, newCaseNumber: e.target.value }
+                                    [it.intakeId]: { ...(prev[it.intakeId] || ov), newCaseNumber: e.target.value }
                                   }))
                                 }
                                 className="w-full px-2 py-1 rounded bg-white border border-blue-200 text-xs font-mono"
@@ -1219,7 +1270,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                                 onChange={(e) =>
                                   setOverrides((prev) => ({
                                     ...prev,
-                                    [it.intakeId]: { ...ov, newCourt: e.target.value }
+                                    [it.intakeId]: { ...(prev[it.intakeId] || ov), newCourt: e.target.value }
                                   }))
                                 }
                                 className="w-full px-2 py-1 rounded bg-white border border-blue-200 text-xs"
@@ -1235,7 +1286,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                             onChange={(e) =>
                               setOverrides((prev) => ({
                                 ...prev,
-                                [it.intakeId]: { ...ov, fileName: e.target.value }
+                                [it.intakeId]: { ...(prev[it.intakeId] || ov), fileName: e.target.value }
                               }))
                             }
                             className="flex-1 px-2 py-1 rounded bg-white border border-slate-200 text-xs text-slate-900"
@@ -1311,6 +1362,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
                       void handleSendGuidance();

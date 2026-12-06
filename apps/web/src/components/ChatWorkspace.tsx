@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { marked } from 'marked';
 import {
   Check,
   CircleX,
@@ -21,6 +20,7 @@ import {
   type SkillInfo
 } from '@litigation/shared';
 import { resolveChatRunView } from '../chatRunStatus';
+import { renderMarkdownWithCitationsHtml } from '../chatMarkdown';
 
 interface ChatWorkspaceProps {
   templateKey: LitigationTemplateKey;
@@ -40,26 +40,6 @@ interface ChatWorkspaceProps {
   onConfirmProposal: (messageId: string, docId: string, targetFolderPath: string, newFileName: string) => Promise<void>;
   onRevertBatch: (batchId: string, messageId: string) => Promise<void>;
   onJumpCitation: (docId: string, pageNumber: number) => void;
-}
-
-const CITATION_REGEX = /\[\[ref:([^#\]]+)(?:#page=(\d+))?\|([^\]]+)\]\]/g;
-
-function escapeHtmlAttr(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-function renderMarkdownWithCitationsHtml(text: string): string {
-  const withButtons = text.replace(CITATION_REGEX, (_full, docId: string, page: string | undefined, label: string) => {
-    const safeDoc = escapeHtmlAttr(docId.trim());
-    const safePage = escapeHtmlAttr(String(Number(page || 1)));
-    const safeLabel = escapeHtmlAttr(label.trim());
-    return `<button type="button" data-cite-doc="${safeDoc}" data-cite-page="${safePage}" class="cite-pill" title="点击在右侧预览并跳转至第 ${safePage} 页">${safeLabel}</button>`;
-  });
-  return marked.parse(withButtons, { async: false, gfm: true, breaks: true }) as string;
 }
 
 const MarkdownMessage: React.FC<{

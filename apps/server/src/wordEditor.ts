@@ -138,7 +138,7 @@ export async function saveWordContent(
     const sourceRel = path.relative(rootPath, sourcePath).split(path.sep).join('/');
     const original = readSafeCaseFile(rootPath, sourceRel);
     if (original.sourceSha !== expected) throw new DocumentConflictError('Word 已在别处修改，请重新读取后再保存');
-    const backupRel = `.litigation_index/word-backups/${doc.id}-${Date.now()}-${process.pid}.docx`;
+    const backupRel = `.litigation_index/word-backups/${doc.id}-${Date.now()}-${process.pid}-${crypto.randomUUID().slice(0, 6)}.docx`;
     const backupPath = path.join(rootPath, ...backupRel.split('/'));
     atomicWriteCaseFile(rootPath, backupRel, original.buffer);
 
@@ -165,10 +165,11 @@ export async function saveWordContent(
     if (readSafeCaseFile(rootPath, sourceRel).sourceSha !== sourceSha) {
       throw new DocumentConflictError('保存后的索引刷新期间 Word 又发生变化，请重新读取并刷新索引');
     }
+    const isDirectDocx = doc.ext.toLowerCase() === '.docx';
     const updated: CaseDocument = {
       ...doc,
-      sizeBytes: buffer.length,
-      sha256: sourceSha,
+      sizeBytes: isDirectDocx ? buffer.length : doc.sizeBytes,
+      sha256: isDirectDocx ? sourceSha : doc.sha256,
       pageCount: parsed.pageCount,
       parseStatus: parsed.parseStatus || 'ready',
       parseMethod: parsed.parseMethod,
@@ -176,10 +177,14 @@ export async function saveWordContent(
       visualNotes: parsed.visualNotes,
       updatedAt: new Date().toISOString()
     };
-    upsertDocument(updated);
-    saveDocumentPages(doc.caseId, doc.id, parsed.pages);
-    caseEvents.emit('case_update', { caseId: doc.caseId, type: 'file_modified_externally', docId: doc.id, fileName: doc.fileName });
-    const { formatNotice } = await readWordContent(docId);
+    withDocumentTransaction(() => {
+      upsertDocument(updated);
+      saveDocumentPages(doc.caseId, doc.id, parsed.pages);
+    });
+    caseEvents.emit('case_update', { caseId: doc.caseId, type: 'doc_updated', docId: doc.id, fileName: doc.fileName });
+    const formatNotice = isDirectDocx
+      ? '正文级编辑会保留文字和基本段落；复杂表格、文本框、批注及特殊排版可能简化。保存前自动备份原 DOCX。'
+      : '当前为旧版格式转换副本，正文级编辑只修改转换后的 DOCX，不改旧版原件；复杂排版可能简化。';
     return { document: updated, pages: parsed.pages, backupPath, formatNotice };
   });
 }

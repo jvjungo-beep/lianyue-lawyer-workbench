@@ -213,7 +213,11 @@ function toBatch(db: DatabaseSync, row: BatchRow): DailyCaseLogBatch {
     authorName: row.author_name ?? null,
     createdAt: row.created_at,
     items: items.map((item): DailyCaseLogItem => {
-      const candidates = JSON.parse(item.candidates_json) as Candidate[];
+      let candidates: Candidate[] = [];
+      try {
+        const parsed = JSON.parse(item.candidates_json);
+        if (Array.isArray(parsed)) candidates = parsed as Candidate[];
+      } catch { /* fallback empty */ }
       // 未委托事项日志的 case_id 为 NULL，判断是否已记录只能看 log_id。
       if (!item.log_id || item.case_name === null || !item.log_created_at) {
         return { id: item.id, content: item.content, status: 'pending', candidates };

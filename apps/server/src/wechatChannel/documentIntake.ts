@@ -27,7 +27,7 @@ import {
   getModelRequestDefaults,
   resolveChatModel
 } from '../modelProvider.js';
-import { getSkillWithBody } from '../skillLoader.js';
+import { getBuiltinWorkflowSkill } from '../skillLoader.js';
 import { createStandaloneTodo } from '../standaloneTodoService.js';
 import { createDeadline } from '../workflowService.js';
 import { sendText } from './ilinkClient.js';
@@ -245,7 +245,7 @@ function normalizeStructure(raw: Partial<DocumentStructure>): DocumentStructure 
 
 /** skill 正文作为抽取模型的 system prompt；skill 缺失时用内置兜底提示。 */
 async function extractStructure(text: string): Promise<DocumentStructure | null> {
-  const skill = getSkillWithBody(SKILL_ID);
+  const skill = getBuiltinWorkflowSkill(SKILL_ID);
   const systemPrompt = skill?.body.slice(0, 6000) || DEFAULT_SYSTEM_PROMPT;
   const model = resolveChatModel();
   if (!model.apiKey && !model.isLocal) return null;
@@ -667,20 +667,28 @@ function buildReply(
   return lines.join('\n').slice(0, 1200);
 }
 
-function persistAnalysis(fileName: string, summary: string, analysis: DocumentAnalysis): void {
+function persistAnalysis(fileName: string, filePath: string, summary: string, analysis: DocumentAnalysis): void {
   try {
     const state = readState();
+    const resolvedTarget = path.resolve(filePath);
+    const hasExactPath = state.downloadedFiles.some(
+      (item) => item.filePath && path.resolve(item.filePath) === resolvedTarget
+    );
+    const matchTarget = (item: { filePath?: string; fileName: string }) => {
+      if (item.filePath && path.resolve(item.filePath) === resolvedTarget) return true;
+      return !hasExactPath && item.fileName === fileName;
+    };
     state.downloadedFiles = state.downloadedFiles.map((item) =>
-      item.fileName === fileName ? { ...item, summary, documentAnalysis: analysis } : item
+      matchTarget(item) ? { ...item, summary, documentAnalysis: analysis } : item
     );
     for (const [owner, pending] of Object.entries(state.pendingArchives)) {
-      if (pending.fileName === fileName) {
+      if (matchTarget(pending)) {
         state.pendingArchives[owner] = { ...pending, summary, documentAnalysis: analysis };
       }
     }
     for (const [owner, batch] of Object.entries(state.pendingArchiveBatches)) {
       state.pendingArchiveBatches[owner] = batch.map((pending) =>
-        pending.fileName === fileName ? { ...pending, summary, documentAnalysis: analysis } : pending
+        matchTarget(pending) ? { ...pending, summary, documentAnalysis: analysis } : pending
       );
     }
     writeState(state);
@@ -691,7 +699,7 @@ function persistAnalysis(fileName: string, summary: string, analysis: DocumentAn
 
 /** 失败也要留痕：否则工作台卡片看不到原因，排查时只能空等。 */
 function persistFailure(params: DocumentIntakeParams, usedOcr: boolean, note: string): void {
-  persistAnalysis(params.fileName, '', {
+  persistAnalysis(params.fileName, params.filePath, '', {
     docType: '识别未完成',
     usedOcr,
     expirySource: 'none',
@@ -815,7 +823,7 @@ export async function runDocumentIntake(
     };
     const reply = buildReply(params, structure, analysis, outcome);
     if (!params.trackDecision) await safeSend(send, params, reply);
-    persistAnalysis(params.fileName, structure.summary, analysis);
+    persistAnalysis(params.fileName, params.filePath, structure.summary, analysis);
     const tracked: TrackedIntakeResult | undefined = params.trackDecision
       ? {
           status: 'ready',

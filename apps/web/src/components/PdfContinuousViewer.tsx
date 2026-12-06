@@ -13,6 +13,8 @@ interface PdfPageViewProps {
 const PdfPageView: React.FC<PdfPageViewProps> = ({ pdf, pageNumber, zoom, rotation, scrollContainer, active }) => {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const renderQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const activeTaskRef = useRef<{ cancel: () => void; promise: Promise<void> } | null>(null);
   const [nearViewport, setNearViewport] = useState(false);
   const [height, setHeight] = useState(Math.round(850 * zoom));
   const [error, setError] = useState('');
@@ -34,26 +36,46 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({ pdf, pageNumber, zoom, rotati
     const canvas = canvasRef.current;
     if (!canvas) return;
     let cancelled = false;
-    let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
     setError('');
-    pdf.getPage(pageNumber)
-      .then((page) => {
+    activeTaskRef.current?.cancel?.();
+
+    const runRender = renderQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        if (cancelled) return;
+        const page = await pdf.getPage(pageNumber);
         if (cancelled) return;
         const viewport = page.getViewport({ scale: zoom * 1.2, rotation });
         setHeight(Math.ceil(viewport.height));
         canvas.width = Math.ceil(viewport.width);
         canvas.height = Math.ceil(viewport.height);
         const context = canvas.getContext('2d');
-        if (!context) return;
-        renderTask = page.render({ canvasContext: context, viewport, canvas });
-        return renderTask.promise;
+        if (!context || cancelled) return;
+        const task = page.render({ canvasContext: context, viewport, canvas });
+        activeTaskRef.current = task;
+        try {
+          await task.promise;
+        } finally {
+          if (activeTaskRef.current === task) {
+            activeTaskRef.current = null;
+          }
+        }
       })
       .catch((reason) => {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason));
+        const msg = reason instanceof Error ? reason.message : String(reason);
+        const isCancel =
+          (reason as { name?: string } | null)?.name === 'RenderingCancelledException' ||
+          msg.includes('RenderingCancelledException');
+        if (!cancelled && !isCancel) {
+          setError(msg);
+        }
       });
+
+    renderQueueRef.current = runRender;
+
     return () => {
       cancelled = true;
-      renderTask?.cancel?.();
+      activeTaskRef.current?.cancel?.();
     };
   }, [pdf, pageNumber, zoom, rotation, nearViewport]);
 
@@ -103,11 +125,13 @@ export const PdfContinuousViewer: React.FC<PdfContinuousViewerProps> = ({
 }) => {
   const currentPageRef = useRef<number | null>(null);
   const initializedRef = useRef(false);
+  const programmaticScrollUntilRef = useRef(0);
   const pageNumbers = useMemo(() => Array.from({ length: pdf.numPages }, (_, index) => index + 1), [pdf.numPages]);
 
   useEffect(() => {
     initializedRef.current = false;
     currentPageRef.current = null;
+    programmaticScrollUntilRef.current = 0;
   }, [pdf]);
 
   useEffect(() => {
@@ -117,6 +141,7 @@ export const PdfContinuousViewer: React.FC<PdfContinuousViewerProps> = ({
     if (initializedRef.current && currentPageRef.current === safePage) return;
     initializedRef.current = true;
     currentPageRef.current = safePage;
+    programmaticScrollUntilRef.current = Date.now() + 500;
     const frame = requestAnimationFrame(() => {
       container.querySelector<HTMLElement>(`[data-pdf-page="${safePage}"]`)?.scrollIntoView({
         behavior: 'smooth',
@@ -126,31 +151,41 @@ export const PdfContinuousViewer: React.FC<PdfContinuousViewerProps> = ({
     return () => cancelAnimationFrame(frame);
   }, [pdf, targetPage, highlightToken, scrollContainer]);
 
-  const handleScroll = () => {
-    const container = scrollContainer.current;
-    if (!container) return;
-    const containerTop = container.getBoundingClientRect().top;
-    let closestPage = 1;
-    let closestDistance = Number.POSITIVE_INFINITY;
-    for (const element of container.querySelectorAll<HTMLElement>('[data-pdf-page]')) {
-      const distance = Math.abs(element.getBoundingClientRect().top - containerTop - 20);
-      if (distance < closestDistance) {
-        closestDistance = distance;
-        closestPage = Number(element.dataset.pdfPage || 1);
-      }
-    }
-    if (currentPageRef.current !== closestPage) {
-      currentPageRef.current = closestPage;
-      onPageChange(closestPage);
-    }
-  };
-
   useEffect(() => {
     const container = scrollContainer.current;
     if (!container) return;
+    let scrollRafId: number | null = null;
+
+    const updateClosestPage = () => {
+      scrollRafId = null;
+      if (Date.now() < programmaticScrollUntilRef.current) return;
+      const containerTop = container.getBoundingClientRect().top;
+      let closestPage = 1;
+      let closestDistance = Number.POSITIVE_INFINITY;
+      for (const element of container.querySelectorAll<HTMLElement>('[data-pdf-page]')) {
+        const distance = Math.abs(element.getBoundingClientRect().top - containerTop - 20);
+        if (distance < closestDistance) {
+          closestDistance = distance;
+          closestPage = Number(element.dataset.pdfPage || 1);
+        }
+      }
+      if (currentPageRef.current !== closestPage) {
+        currentPageRef.current = closestPage;
+        onPageChange(closestPage);
+      }
+    };
+
+    const handleScroll = () => {
+      if (scrollRafId !== null) return;
+      scrollRafId = requestAnimationFrame(updateClosestPage);
+    };
+
     container.addEventListener('scroll', handleScroll, { passive: true });
-    handleScroll();
-    return () => container.removeEventListener('scroll', handleScroll);
+    updateClosestPage();
+    return () => {
+      container.removeEventListener('scroll', handleScroll);
+      if (scrollRafId !== null) cancelAnimationFrame(scrollRafId);
+    };
   }, [pdf, scrollContainer, onPageChange]);
 
   return (

@@ -118,6 +118,31 @@ function recallCandidateCases(
   return scored.map((x) => x.candidate);
 }
 
+function isValidIntakeId(intakeId: string): boolean {
+  return (
+    typeof intakeId === 'string' &&
+    path.basename(intakeId) === intakeId &&
+    /^intake_[a-zA-Z0-9_-]+$/.test(intakeId)
+  );
+}
+
+function writeBundleAtomically(bundlePath: string, bundle: StagedBundleOnDisk): void {
+  const tmpPath = `${bundlePath}.${crypto.randomUUID()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(bundle, null, 2), 'utf-8');
+  fs.renameSync(tmpPath, bundlePath);
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function containsExactNormalizedCaseNumber(normDoc: string, rawCaseNumber: string): boolean {
+  const normCn = normalizeCaseNumber(rawCaseNumber);
+  if (!normCn || normCn.length < 6) return false;
+  const re = new RegExp(`(?<!\\d)${escapeRegExp(normCn)}(?!\\d)`);
+  return re.test(normDoc);
+}
+
 export function deterministicPreMatch(
   fullText: string,
   allCases: Array<{ profile: CaseProfile }>
@@ -131,7 +156,7 @@ export function deterministicPreMatch(
   const normDoc = normalizeCaseNumber(fullText);
   const caseNumberHits = allCases.filter((c) => {
     const cn = c.profile.caseNumber?.trim();
-    return Boolean(cn && cn.length >= 6 && normDoc.includes(normalizeCaseNumber(cn)));
+    return Boolean(cn && containsExactNormalizedCaseNumber(normDoc, cn));
   });
   // A case number shared by multiple matters is an ambiguity, never a first-row match.
   if (caseNumberHits.length > 1) return null;
@@ -358,7 +383,7 @@ ${folderCatalog}
           });
 
           const rawJson = completion.choices[0]?.message?.content || '{}';
-          const j = JSON.parse(rawJson) as Record<string, unknown>;
+          const j = parseDshJsonObject(rawJson);
           const llmMatchedId =
             typeof j.matched_case_id === 'string' &&
             allCaseProfiles.some((c) => c.profile.caseId === j.matched_case_id)
@@ -410,8 +435,18 @@ ${folderCatalog}
       const matchedProfile = extracted.matchedCaseId
         ? allCaseProfiles.find((c) => c.profile.caseId === extracted.matchedCaseId)?.profile
         : null;
+      const caseValidFolderSet = matchedProfile
+        ? new Set(getAllValidFolderPaths(matchedProfile.templateKey).map((f) => f.path))
+        : validFolderSet;
+      if (!caseValidFolderSet.has(extracted.targetFolderPath)) {
+        extracted.targetFolderPath = INBOX_FOLDER_PATH;
+      }
 
-      const suggestedFileName = `${sanitizeSegment(extracted.suggestedBaseName, path.basename(file.filename, ext))}${ext}`;
+      const rawSuggestedBase = extracted.suggestedBaseName.trim();
+      const baseWithoutExt = ext && rawSuggestedBase.toLowerCase().endsWith(ext.toLowerCase())
+        ? rawSuggestedBase.slice(0, -ext.length)
+        : rawSuggestedBase;
+      const suggestedFileName = `${sanitizeSegment(baseWithoutExt, path.basename(file.filename, ext))}${ext}`;
       const matchMethod: IntakeStagedItem['matchMethod'] =
         mode === 'manual' && manualCaseId
           ? 'manual'
@@ -457,9 +492,10 @@ ${folderCatalog}
         sha256,
         pages: parsed.pages
       };
-      fs.writeFileSync(path.join(itemDir, 'bundle.json'), JSON.stringify(bundle, null, 2), 'utf-8');
+      writeBundleAtomically(path.join(itemDir, 'bundle.json'), bundle);
       results.push(item);
     } catch (err) {
+      fs.rmSync(itemDir, { recursive: true, force: true });
       const errMsg = err instanceof Error ? err.message : String(err);
       results.push({
         intakeId,
@@ -791,8 +827,14 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
 }
 
 export function discardIntakeItem(intakeId: string): void {
+  if (!isValidIntakeId(intakeId)) {
+    throw Object.assign(new Error('无效的暂存项编号'), { statusCode: 400 });
+  }
+  if (intakeCommitsInProgress.has(intakeId)) {
+    throw Object.assign(new Error('该暂存项正在归档，请等待当前操作完成'), { statusCode: 409 });
+  }
   const stagingRoot = getStagingRoot();
-  const itemDir = path.resolve(stagingRoot, path.basename(intakeId));
+  const itemDir = path.resolve(stagingRoot, intakeId);
   if (itemDir.startsWith(stagingRoot + path.sep) && fs.existsSync(itemDir)) {
     fs.rmSync(itemDir, { recursive: true, force: true });
   }
@@ -802,7 +844,8 @@ export function clearIntakeItems(): { cleared: number } {
   const stagingRoot = getStagingRoot();
   let cleared = 0;
   for (const entry of fs.readdirSync(stagingRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !entry.name.startsWith('intake_')) continue;
+    if (!entry.isDirectory() || !isValidIntakeId(entry.name)) continue;
+    if (intakeCommitsInProgress.has(entry.name)) continue;
     fs.rmSync(path.join(stagingRoot, entry.name), { recursive: true, force: true });
     cleared += 1;
   }
@@ -961,7 +1004,11 @@ export function applyIntakeGuidanceUpdates(
       }
     }
     const targetCaseId = nextCaseId === undefined ? item.matchedCaseId : nextCaseId;
-    if (update.targetFolderPath !== undefined && !isAllowedGuidanceFolder(targetCaseId, update.targetFolderPath, validFolderSet)) {
+    const targetCaseTemplate = targetCaseId ? getCaseRow(targetCaseId)?.profile.templateKey : undefined;
+    const caseValidFolders = targetCaseTemplate
+      ? new Set(getAllValidFolderPaths(targetCaseTemplate).map((f) => f.path))
+      : validFolderSet;
+    if (update.targetFolderPath !== undefined && !isAllowedGuidanceFolder(targetCaseId, update.targetFolderPath, caseValidFolders)) {
       rejected.push({ intakeId, reason: `目录「${update.targetFolderPath}」不是本案真实目录，也不在合法目录清单内` });
       continue;
     }
@@ -1032,7 +1079,7 @@ export function applyIntakeGuidanceUpdates(
     }
 
     entry.bundle.item = item;
-    fs.writeFileSync(path.join(entry.itemDir, 'bundle.json'), JSON.stringify(entry.bundle, null, 2), 'utf-8');
+    writeBundleAtomically(path.join(entry.itemDir, 'bundle.json'), entry.bundle);
     applied.push({ intakeId, summary: changes.join('；') });
   }
 
@@ -1184,7 +1231,10 @@ function buildCaseConfirmationQuestion(
   return `《${name}》案号 ${num} 未通过正文精确核验（当前匹配方式：${item.matchMethod}），已保留待确认。请核对案号后指定案件。${tail}`;
 }
 
-export async function processSmsIntake(text: string): Promise<SmsIntakeResponse> {
+export async function processSmsIntake(
+  text: string,
+  writeDeadline: (input: DeadlineInput) => unknown = createDeadline
+): Promise<SmsIntakeResponse> {
   const message = String(text || '').trim();
   if (!message) {
     return { items: [], autoResults: [], notices: ['请先粘贴法院短信或送达链接。'], downloaded: 0 };
@@ -1281,7 +1331,7 @@ export async function processSmsIntake(text: string): Promise<SmsIntakeResponse>
 
   let autoResults: IntakeCommitResults = [];
   if (autoAssignments.length > 0) {
-    const committed = await commitIntakeAssignments(autoAssignments);
+    const committed = await commitIntakeAssignments(autoAssignments, writeDeadline);
     autoResults = committed.results;
     for (const r of autoResults.filter((x) => !x.ok)) {
       const item = autoItems.get(r.intakeId);
@@ -1308,8 +1358,11 @@ export function commitIntakeTodoOnly(intakeId: string): {
   intakeId: string;
   todos: ReturnType<typeof createStandaloneTodo>[];
 } {
+  if (!isValidIntakeId(intakeId)) {
+    throw Object.assign(new Error('无效的暂存项编号'), { statusCode: 400 });
+  }
   const stagingRoot = getStagingRoot();
-  const stagingId = path.basename(intakeId);
+  const stagingId = intakeId;
   if (intakeCommitsInProgress.has(stagingId)) throw new Error('该暂存项正在归档，请等待当前操作完成');
   const itemDir = path.resolve(stagingRoot, stagingId);
   const bundlePath = path.join(itemDir, 'bundle.json');

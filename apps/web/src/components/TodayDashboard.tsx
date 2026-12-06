@@ -37,6 +37,71 @@ interface TodayDashboardProps {
   }>;
 }
 
+interface DeadlineSectionProps {
+  id: string;
+  title: string;
+  subtitle: string;
+  items: DeadlineRecord[];
+  empty: string;
+  attention?: boolean;
+  headerAction?: React.ReactNode;
+  emptyAction?: React.ReactNode;
+  loading: boolean;
+  error: string;
+  caseMap: Map<string, string>;
+  onEnterCase: TodayDashboardProps['onEnterCase'];
+}
+
+const DeadlineSection: React.FC<DeadlineSectionProps> = ({
+  id,
+  title,
+  subtitle,
+  items,
+  empty,
+  attention = false,
+  headerAction,
+  emptyAction,
+  loading,
+  error,
+  caseMap,
+  onEnterCase
+}) => (
+  <section id={id} className="scroll-mt-5 overflow-hidden rounded-lg border border-[#e0e4ea] bg-white">
+    <div className="flex items-center justify-between gap-3 border-b border-[#edf0f3] px-4 py-3">
+      <h2 className="text-[13px] font-semibold text-[#17243a]">{title}</h2>
+      <div className="flex items-center gap-2.5">
+        <span className="text-[10px] text-slate-400">{subtitle}</span>
+        {headerAction}
+      </div>
+    </div>
+    <div className="divide-y divide-[#edf0f3]">
+      {!loading && !error && items.map((item) => (
+        <button key={item.id} onClick={() => onEnterCase(item.caseId, 'deadlines', item.id)} className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#fafbfc] cursor-pointer">
+          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${attention ? 'bg-[#b42343]' : 'bg-[#536b8a]'}`} />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-xs font-medium text-slate-800">{item.title}</div>
+            <div className="mt-1 truncate text-[11px] text-slate-500">
+              {caseMap.get(item.caseId) || item.caseId} · {item.eventType}{item.place ? ` · ${item.place}` : ''}{item.preservationCourt ? ` · ${item.preservationCourt}` : ''}{item.propertySummary ? ` · ${item.propertySummary}` : ''}
+            </div>
+          </div>
+          <span className="shrink-0 font-mono text-[11px] text-slate-500">{item.eventDate || '日期待安排'}{item.eventTime ? ` ${item.eventTime}` : ''}</span>
+          <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
+        </button>
+      ))}
+      {loading ? (
+        <div className="p-7 text-center text-xs text-slate-400">正在读取事项…</div>
+      ) : error ? (
+        <div className="p-7 text-center text-xs text-rose-600">事项读取失败，请点击右上角“刷新”重试</div>
+      ) : items.length === 0 ? (
+        <div className="p-7 text-center text-xs text-slate-400">
+          <div>{empty}</div>
+          {emptyAction && <div className="mt-2.5">{emptyAction}</div>}
+        </div>
+      ) : null}
+    </div>
+  </section>
+);
+
 export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   cases,
   onEnterCase,
@@ -107,43 +172,6 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     { label: '逾期待办', value: data && !error ? backlog.length : '—', icon: FileWarning, action: () => document.getElementById('backlog-deadlines')?.scrollIntoView({ behavior: 'smooth' }) },
     { label: '同日庭期需核对', value: data && !error ? sameDay.length : '—', icon: AlertTriangle, action: () => document.getElementById('same-day')?.scrollIntoView({ block: 'center' }) }
   ];
-
-  const DeadlineSection: React.FC<{ id: string; title: string; subtitle: string; items: DeadlineRecord[]; empty: string; attention?: boolean; headerAction?: React.ReactNode; emptyAction?: React.ReactNode }> = ({ id, title, subtitle, items, empty, attention = false, headerAction, emptyAction }) => (
-    <section id={id} className="scroll-mt-5 overflow-hidden rounded-lg border border-[#e0e4ea] bg-white">
-      <div className="flex items-center justify-between gap-3 border-b border-[#edf0f3] px-4 py-3">
-        <h2 className="text-[13px] font-semibold text-[#17243a]">{title}</h2>
-        <div className="flex items-center gap-2.5">
-          <span className="text-[10px] text-slate-400">{subtitle}</span>
-          {headerAction}
-        </div>
-      </div>
-      <div className="divide-y divide-[#edf0f3]">
-        {!loading && !error && items.map((item) => (
-          <button key={item.id} onClick={() => onEnterCase(item.caseId, 'deadlines', item.id)} className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-[#fafbfc] cursor-pointer">
-            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${attention ? 'bg-[#b42343]' : 'bg-[#536b8a]'}`} />
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-xs font-medium text-slate-800">{item.title}</div>
-              <div className="mt-1 truncate text-[11px] text-slate-500">
-                {caseMap.get(item.caseId) || item.caseId} · {item.eventType}{item.place ? ` · ${item.place}` : ''}{item.preservationCourt ? ` · ${item.preservationCourt}` : ''}{item.propertySummary ? ` · ${item.propertySummary}` : ''}
-              </div>
-            </div>
-            <span className="shrink-0 font-mono text-[11px] text-slate-500">{item.eventDate || '日期待安排'}{item.eventTime ? ` ${item.eventTime}` : ''}</span>
-            <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
-          </button>
-        ))}
-        {loading ? (
-          <div className="p-7 text-center text-xs text-slate-400">正在读取事项…</div>
-        ) : error ? (
-          <div className="p-7 text-center text-xs text-rose-600">事项读取失败，请点击右上角“刷新”重试</div>
-        ) : items.length === 0 ? (
-          <div className="p-7 text-center text-xs text-slate-400">
-            <div>{empty}</div>
-            {emptyAction && <div className="mt-2.5">{emptyAction}</div>}
-          </div>
-        ) : null}
-      </div>
-    </section>
-  );
 
   return (
     <div className="flex-1 overflow-y-auto thin-scroll bg-[#f7f8fa]">
@@ -223,8 +251,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         </div>
 
         <div className="mt-6 grid grid-cols-1 gap-4 xl:grid-cols-2">
-          <DeadlineSection id="backlog-deadlines" title="逾期待办" subtitle="昨天及更早且仍待办理，办结或取消前持续提醒" items={backlog} empty="没有逾期待办" attention />
-          <DeadlineSection id="today-deadlines" title="今天要办" subtitle={today} items={todayItems} empty="今天没有已确认的节点，可核对未来行程" />
+          <DeadlineSection id="backlog-deadlines" title="逾期待办" subtitle="昨天及更早且仍待办理，办结或取消前持续提醒" items={backlog} empty="没有逾期待办" attention loading={loading} error={error} caseMap={caseMap} onEnterCase={onEnterCase} />
+          <DeadlineSection id="today-deadlines" title="今天要办" subtitle={today} items={todayItems} empty="今天没有已确认的节点，可核对未来行程" loading={loading} error={error} caseMap={caseMap} onEnterCase={onEnterCase} />
         </div>
         <div className="mt-4">
           <DeadlineSection
@@ -233,6 +261,10 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             subtitle="按日期和时间排列"
             items={futureItems}
             empty="暂无已登记的未来事项"
+            loading={loading}
+            error={error}
+            caseMap={caseMap}
+            onEnterCase={onEnterCase}
             headerAction={
               <button
                 type="button"

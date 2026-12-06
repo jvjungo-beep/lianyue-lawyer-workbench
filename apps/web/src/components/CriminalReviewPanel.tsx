@@ -12,6 +12,7 @@ export interface CriminalReviewPanelProps {
   onStartReadable: () => Promise<void>;
   onConfirmOcr: (paths: string[], retryFailed?: boolean) => Promise<void>;
   onCancel: () => Promise<void>;
+  onAbandon?: () => Promise<void>;
   onResume: () => Promise<void>;
 }
 
@@ -26,6 +27,7 @@ export const CriminalReviewPanel: React.FC<CriminalReviewPanelProps> = ({
   onStartReadable,
   onConfirmOcr,
   onCancel,
+  onAbandon,
   onResume
 }) => {
   const [expanded, setExpanded] = useState(false);
@@ -112,7 +114,7 @@ export const CriminalReviewPanel: React.FC<CriminalReviewPanelProps> = ({
           <button
             type="button"
             disabled={busy}
-            onClick={() => void action(onCancel)}
+            onClick={() => void action(canResume && onAbandon ? onAbandon : onCancel)}
             className="flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-500 hover:text-rose-700 disabled:opacity-40 cursor-pointer"
           >
             <Square className="h-3 w-3" />{canResume ? '放弃续阅' : '取消阅卷'}
