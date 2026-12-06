@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.124`** · 累计迭代：**124 个版本**（`v0.1` → `v0.124`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.125`** · 累计迭代：**125 个版本**（`v0.1` → `v0.125`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.125` | 2026-12-06 | 工作台新增 Qwen low/medium/high 三档设置，默认 low；直连、视觉、网页办案、工作流和微信 dsh 统一使用当前档位，切换后重建对应内核；真实 Qwen dsh low 冒烟通过 | [HANDOVER_v0.125.md](docs/handover/HANDOVER_v0.125.md) |
 | `v0.124` | 2026-12-06 | Agent 高危操作审批闸门（审批中心）：破坏性操作批准前只建单不执行、批准后按原参数执行，指纹幂等；high 必批（含 approve_）、critical 硬拒绝、常规写留痕不批；UI 人工直连不挂审批仅 agent 通道挂起；接入 5 个删除/移出端点；TopBar 审批铃铛+审批中心弹窗；微信主控 prompt 防线。471 项服务端、81 项 Web 与四包构建通过 | [HANDOVER_v0.124.md](docs/handover/HANDOVER_v0.124.md) |
 | `v0.123` | 2026-12-04 | 外网千问 dsh 路由使用 Responses，恢复原生图片输入 | [HANDOVER_v0.123.md](docs/handover/HANDOVER_v0.123.md) |
 | `v0.122` | 2026-12-04 | 微信案卷字段查询限于已定位案件及相关材料，支持本机 OCR | [HANDOVER_v0.122.md](docs/handover/HANDOVER_v0.122.md) |

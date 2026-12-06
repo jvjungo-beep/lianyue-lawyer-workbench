@@ -213,6 +213,7 @@ async function requestLawFirmVisionResponses(
     body: JSON.stringify({
       model: visionModel.model,
       max_output_tokens: preset.maxOutputTokens,
+      ...(visionModel.reasoningEffort ? { reasoning: { effort: visionModel.reasoningEffort } } : {}),
       input: [
         { role: 'system', content: [{ type: 'input_text', text: systemPrompt }] },
         {

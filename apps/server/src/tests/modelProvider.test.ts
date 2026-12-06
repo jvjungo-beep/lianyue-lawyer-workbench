@@ -44,7 +44,7 @@ test('律所内外网预设保留指定 OpenAI 与 Anthropic 地址', () => {
     anthropicBaseUrl: 'http://192.168.8.77:8000',
     contextWindowTokens: 262144,
     maxOutputTokens: 16384,
-    defaultReasoningEffort: 'medium'
+    defaultReasoningEffort: 'low'
   });
   assert.deepEqual(getLawFirmModelPreset('law-firm-extranet'), {
     provider: 'law-firm-extranet',
@@ -54,17 +54,24 @@ test('律所内外网预设保留指定 OpenAI 与 Anthropic 地址', () => {
     anthropicBaseUrl: 'https://47.107.140.75:9443',
     contextWindowTokens: 262144,
     maxOutputTokens: 16384,
-    defaultReasoningEffort: 'medium'
+    defaultReasoningEffort: 'low'
   });
 });
 
-test('律所 Qwen 请求显式携带 medium 思考与最大输出', () => {
+test('律所 Qwen 默认 low，并为 low/medium/high 请求显式携带所选思考档位与最大输出', () => {
   for (const provider of ['law-firm-intranet', 'law-firm-extranet'] as const) {
     assert.deepEqual(getModelRequestDefaults(modelConfig(provider)), {
       model: 'qwen3.8-flash',
       max_tokens: 16384,
-      reasoning_effort: 'medium'
+      reasoning_effort: 'low'
     });
+    for (const reasoningEffort of ['low', 'medium', 'high'] as const) {
+      assert.deepEqual(getModelRequestDefaults({ ...modelConfig(provider), reasoningEffort }), {
+        model: 'qwen3.8-flash',
+        max_tokens: 16384,
+        reasoning_effort: reasoningEffort
+      });
+    }
   }
 });
 
@@ -139,7 +146,8 @@ test('本地与内网模型映射为 dsh 的 litigation-local 路由并声明真
     chatProvider: runtimeConfig.chatProvider,
     chatBaseUrl: runtimeConfig.chatBaseUrl,
     chatModel: runtimeConfig.chatModel,
-    chatContextWindow: runtimeConfig.chatContextWindow
+    chatContextWindow: runtimeConfig.chatContextWindow,
+    qwenReasoningEffort: runtimeConfig.qwenReasoningEffort
   };
   try {
     runtimeConfig.allowCloudModels = true;
@@ -158,6 +166,7 @@ test('本地与内网模型映射为 dsh 的 litigation-local 路由并声明真
     runtimeConfig.chatBaseUrl = 'http://192.168.8.77:8000/v1';
     runtimeConfig.chatModel = 'qwen3.8-flash';
     runtimeConfig.chatContextWindow = 262144;
+    runtimeConfig.qwenReasoningEffort = 'medium';
     assert.deepEqual(resolveDshRoutePlan(), {
       provider: DSH_LOCAL_PROVIDER_ROUTE,
       model: 'qwen3.8-flash',
@@ -168,7 +177,8 @@ test('本地与内网模型映射为 dsh 的 litigation-local 路由并声明真
         input: ['text'],
         apiKeyEnv: DSH_LOCAL_KEY_ENV,
         contextWindow: 262144,
-        maxTokens: 16384
+        maxTokens: 16384,
+        reasoningEffort: 'medium'
       }
     });
 
@@ -201,6 +211,7 @@ test('本地与内网模型映射为 dsh 的 litigation-local 路由并声明真
     runtimeConfig.chatBaseUrl = snapshot.chatBaseUrl;
     runtimeConfig.chatModel = snapshot.chatModel;
     runtimeConfig.chatContextWindow = snapshot.chatContextWindow;
+    runtimeConfig.qwenReasoningEffort = snapshot.qwenReasoningEffort;
   }
 });
 
