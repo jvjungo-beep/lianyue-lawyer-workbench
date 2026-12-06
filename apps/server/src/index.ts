@@ -246,6 +246,12 @@ export async function createApp() {
   });
 
   registerLocalApiGuard(app);
+  app.addHook('onRequest', async (req, reply) => {
+    const requestPath = req.url.split('?', 1)[0];
+    if (!runtimeConfig.kinglexEnabled && (requestPath === '/api/kinglex' || requestPath.startsWith('/api/kinglex/'))) {
+      return reply.code(503).send({ code: 'KINGLEX_DISABLED', error: '金助理立案功能已临时停用；本地建案与委托手续不受影响' });
+    }
+  });
   await app.register(cors, {
     delegator: (req, callback) => callback(null, {
       origin: Boolean(req.headers.origin && isWorkbenchOrigin(req.headers.origin, req.headers.host)),

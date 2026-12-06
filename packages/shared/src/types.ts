@@ -259,6 +259,8 @@ export interface RuntimeSettingsPublic {
   caseStorageRoot: string;
   localSkillDirs: string[];
   agentEngine: 'dsh' | 'direct';
+  /** 仅启动环境 KINGLEX_ENABLED=1 时为 true；前端缺省也必须视为关闭。 */
+  kinglexEnabled: boolean;
   hasLibreOffice: boolean;
   hasWpsOffice: boolean;
 }

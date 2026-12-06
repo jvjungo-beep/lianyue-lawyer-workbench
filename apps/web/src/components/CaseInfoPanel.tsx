@@ -28,10 +28,11 @@ export const CaseInfoPanel: React.FC<{
   /** 人工确认「这不是案件」：移出平台登记，物理文件夹零改动 */
   onDismissCase: () => Promise<void>;
   onOpenFiling: () => void;
+  kinglexEnabled?: boolean;
   onGenerateRetainer: () => void;
   onGenerateLetter: (authority: string) => void;
   embedded?: boolean;
-}> = ({ profile, rootPath, documentCount, onProfileUpdated, onStatusChange, onDismissCase, onOpenFiling, onGenerateRetainer, onGenerateLetter, embedded = false }) => {
+}> = ({ profile, rootPath, documentCount, onProfileUpdated, onStatusChange, onDismissCase, onOpenFiling, kinglexEnabled = false, onGenerateRetainer, onGenerateLetter, embedded = false }) => {
   const [items, setItems] = useState<DeadlineRecord[]>([]);
   const [copied, setCopied] = useState('');
   const [error, setError] = useState(false);
@@ -259,7 +260,7 @@ export const CaseInfoPanel: React.FC<{
                 {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
               {profile.businessCategory !== 'non_litigation' && <button type="button" onClick={onGenerateRetainer} className="brand-primary px-3 py-2 text-xs text-white cursor-pointer">生成委托手续</button>}
-              <button type="button" onClick={onOpenFiling} className="rounded-md border border-[#e7c9d2] bg-white px-3 py-2 text-xs font-medium text-[#a61e3c] hover:bg-[#fdf5f7] cursor-pointer">金助理立案 / 继续办理</button>
+              {kinglexEnabled && <button type="button" onClick={onOpenFiling} className="rounded-md border border-[#e7c9d2] bg-white px-3 py-2 text-xs font-medium text-[#a61e3c] hover:bg-[#fdf5f7] cursor-pointer">金助理立案 / 继续办理</button>}
               <button type="button" onClick={() => void runExtraction()} disabled={extracting} className="flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:border-[#a61e3c] hover:text-[#a61e3c] disabled:opacity-50 cursor-pointer">
                 {extracting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}{extracting ? '正在提取' : '从案卷更新概况'}
               </button>

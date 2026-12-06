@@ -1230,6 +1230,7 @@ export const App: React.FC = () => {
                     notify(`案件状态已更新为${workStatus === 'preparing' ? '准备立案' : workStatus === 'active' ? '在办' : workStatus === 'pending_archive' ? '结案待归档' : '已归档'}，目录位置保持不变`);
                   }}
                   onOpenFiling={() => openCaseIntakeWizard(currentCaseId)}
+                  kinglexEnabled={settings?.kinglexEnabled === true}
                   onGenerateRetainer={() => openCaseIntakeWizard(currentCaseId, true)}
                   onGenerateLetter={(authority) => openCaseIntakeWizard(currentCaseId, true, authority)}
                   onDismissCase={async () => {
@@ -1320,6 +1321,7 @@ export const App: React.FC = () => {
         caseId={intakeCaseId}
         letterAuthority={letterAuthority}
         documentsOnly={intakeDocumentsOnly}
+        kinglexEnabled={settings?.kinglexEnabled === true}
         defaultStorageRoot={settings?.caseStorageRoot}
         onClose={() => setIntakeWizardOpen(false)}
         onCaseCreated={async (id) => {

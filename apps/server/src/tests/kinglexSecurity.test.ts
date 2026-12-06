@@ -7,6 +7,7 @@ import path from 'node:path';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-kinglex-security-'));
 process.env.CASE_STORAGE_ROOT = root;
 process.env.KINGLEX_DATA_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-kinglex-security-private-'));
+process.env.KINGLEX_ENABLED = '1';
 process.env.KINGLEX_ACCOUNT = '';
 process.env.KINGLEX_PASSWORD = '';
 const { createApp } = await import('../index.js');

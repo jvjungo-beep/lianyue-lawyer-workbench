@@ -47,6 +47,8 @@ export interface RuntimeConfig {
   unarchivedFolderPath: string;
   localSkillDirs: string[];
   agentEngine: 'dsh' | 'direct';
+  /** 金助理仅在启动环境显式开启时可用；默认冻结全部线上立案链路。 */
+  kinglexEnabled: boolean;
   libreOfficeBin: string | null;
   hasWpsOffice: boolean;
 }
@@ -196,6 +198,7 @@ export const runtimeConfig: RuntimeConfig = {
     (process.env.LOCAL_SKILL_DIRS || '~/.claude/skills:~/.agents/skills').split(':').map((s) => s.trim()).filter(Boolean)
   ).map(expandHome),
   agentEngine: 'dsh',
+  kinglexEnabled: process.env.KINGLEX_ENABLED === '1',
   libreOfficeBin: detectLibreOffice(),
   hasWpsOffice: detectWpsOffice()
 };
@@ -503,6 +506,7 @@ export function getPublicSettings(): RuntimeSettingsPublic & CourtIntakeSettings
     unarchivedFolderConfigured: Boolean(runtimeConfig.unarchivedFolderPath.trim()),
     localSkillDirs: runtimeConfig.localSkillDirs,
     agentEngine: runtimeConfig.agentEngine,
+    kinglexEnabled: runtimeConfig.kinglexEnabled,
     hasLibreOffice: Boolean(runtimeConfig.libreOfficeBin),
     hasWpsOffice: runtimeConfig.hasWpsOffice
   };
