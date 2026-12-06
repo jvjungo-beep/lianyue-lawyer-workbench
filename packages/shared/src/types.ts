@@ -1406,3 +1406,23 @@ export interface BulkDismissResult {
   skipped: Array<{ caseId: string; reason: string }>;
   physicalFilesUntouched: true;
 }
+
+// ─── Agent 高危操作审批单（服务端 agent_approvals 表形状） ───────────────
+export type AgentApprovalRisk = 'low' | 'medium' | 'high' | 'critical';
+export type AgentApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
+
+export interface AgentApprovalItem {
+  id: string;
+  fingerprint: string;
+  tool: string;
+  session_kind: 'workbench' | 'wechat' | 'mcp';
+  session_key: string;
+  args_json: string;
+  risk: AgentApprovalRisk;
+  status: AgentApprovalStatus;
+  result_json: string | null;
+  error: string | null;
+  created_at: string;
+  decided_at: string | null;
+  decided_by: string | null;
+}

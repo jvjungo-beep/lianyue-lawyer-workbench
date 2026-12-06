@@ -73,6 +73,7 @@ import type {
   SuggestedNewCaseInfo,
   TaskRunRecord,
   TeamTodoOverview,
+  AgentApprovalItem,
   TeamTodoConfig,
   TeamTodoConfigPatch,
   TeamTodoItem,
@@ -158,7 +159,9 @@ export const CHAT_CANCEL_CONFIRMED = 'chat-cancel-confirmed';
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${url}`, {
     ...init,
-    headers: { 'X-Litigation-Workbench': '1', ...(init?.headers || {}) }
+    // X-Litigation-Direct-User：本机 UI 人工直连标识，agent 通道不携带；
+    // 服务端据此区分「律师手动操作」与「agent 自主操作」，后者才过高危审批。
+    headers: { 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': '1', ...(init?.headers || {}) }
   });
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
@@ -930,6 +933,17 @@ export const api = {
   // Team todos: local/private configuration and append-only shared records
   getTeamTodoOverview: () => req<TeamTodoOverview>('/api/team-todos'),
   syncTeamTodos: () => req<TeamTodoOverview>('/api/team-todos/sync', { method: 'POST', headers: { 'X-Litigation-Workbench': '1' } }),
+  // Agent 高危操作审批中心（仅 UI 使用，不对 agent 开放）
+  listAgentApprovals: (status?: 'pending' | 'approved' | 'rejected' | 'expired') =>
+    req<{ approvals: AgentApprovalItem[]; pendingCount: number }>(`/api/agent-approvals${status ? `?status=${status}` : ''}`),
+  approveAgentApproval: (id: string, decidedBy?: string) =>
+    req<{ result: unknown }>(`/api/agent-approvals/${encodeURIComponent(id)}/approve`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decidedBy })
+    }),
+  rejectAgentApproval: (id: string, reason?: string, decidedBy?: string) =>
+    req<{ ok: boolean }>(`/api/agent-approvals/${encodeURIComponent(id)}/reject`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decidedBy, reason })
+    }),
   getTeamTodoConfig: () => req<TeamTodoConfig>('/api/team-todos/config'),
   updateTeamTodoConfig: (patch: TeamTodoConfigPatch) =>
     req<TeamTodoConfig>('/api/team-todos/config', {

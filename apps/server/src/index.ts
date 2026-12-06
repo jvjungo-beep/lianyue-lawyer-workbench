@@ -129,6 +129,16 @@ import { testMineruConnection } from './mineruClient.js';
 import { listPublicSkills } from './skillLoader.js';
 import { closeAllDshHarnesses, closeCaseRuntime, runAgentTurn } from './dshBridge.js';
 import { cancelAgentRun, getAgentRunControlError, listActiveAgentRunIds } from './agentRunRegistry.js';
+import {
+  AgentApprovalError,
+  approveAgentApproval,
+  countPendingAgentApprovals,
+  listAgentApprovals,
+  rejectAgentApproval,
+  withAgentApproval,
+  type AgentApprovalStatus
+} from './agentApprovals.js';
+import { registerAllAgentExecutors } from './agentApprovalExecutors.js';
 import QRCode from 'qrcode';
 import {
   getWechatStatus,
@@ -244,6 +254,19 @@ export async function createApp() {
   syncLedgerFiles();
 
   const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024 });
+  registerAllAgentExecutors();
+  app.setErrorHandler((error, req, reply) => {
+    if (error instanceof AgentApprovalError) {
+      const statusCode = error.code === 'APPROVAL_REQUIRED' ? 409 : 403;
+      return reply.code(statusCode).send({
+        code: error.code,
+        approvalId: error.approvalId,
+        risk: error.risk,
+        error: error.message
+      });
+    }
+    reply.send(error);
+  });
   app.addContentTypeParser('application/vnd.openxmlformats-officedocument.wordprocessingml.document', { parseAs: 'buffer' }, (_req, body, done) => {
     done(null, body);
   });
@@ -674,17 +697,26 @@ export async function createApp() {
   });
 
   app.delete<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req) => {
-    await closeCaseRuntime(req.params.caseId);
-    await closeCaseWatcher(req.params.caseId);
-    deleteCaseRow(req.params.caseId);
-    syncLedgerFiles();
+    await withAgentApproval({
+      tool: 'delete_case',
+      sessionKind: 'mcp',
+      sessionKey: req.params.caseId,
+      args: { caseId: req.params.caseId },
+      userDirect: req.headers['x-litigation-direct-user'] === '1'
+    });
     return { ok: true };
   });
 
   // ─── 平台排除清单：人工确认「这不是案件」，只删登记、物理文件夹零改动 ──────
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/dismiss', async (req, reply) => {
     try {
-      return await dismissCase(req.params.caseId);
+      return await withAgentApproval({
+        tool: 'dismiss_case',
+        sessionKind: 'mcp',
+        sessionKey: req.params.caseId,
+        args: { caseId: req.params.caseId },
+        userDirect: req.headers['x-litigation-direct-user'] === '1'
+      });
     } catch (error) {
       if (error instanceof Error && error.message === '案件不存在') {
         return reply.code(404).send({ error: error.message });
@@ -707,8 +739,14 @@ export async function createApp() {
   app.get('/api/case-audit/suspects', async () => auditSuspectCases());
   app.post<{ Body: { caseIds?: string[] } }>('/api/case-audit/bulk-dismiss', async (req, reply) => {
     try {
-      return await bulkDismissCases(Array.isArray(req.body?.caseIds) ? req.body.caseIds : []);
+      return await withAgentApproval({
+        tool: 'bulk_dismiss_cases',
+        sessionKind: 'mcp',
+        args: { caseIds: Array.isArray(req.body?.caseIds) ? req.body.caseIds : [] },
+        userDirect: req.headers['x-litigation-direct-user'] === '1'
+      });
     } catch (error) {
+      if (error instanceof AgentApprovalError) throw error;
       return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
     }
   });
@@ -1265,7 +1303,14 @@ export async function createApp() {
   });
 
   app.delete<{ Params: { docId: string } }>('/api/documents/:docId', async (req) => {
-    deleteDocument(req.params.docId);
+    const doc = getDocument(req.params.docId);
+    await withAgentApproval({
+      tool: 'delete_document',
+      sessionKind: 'mcp',
+      sessionKey: doc?.caseId || '',
+      args: { docId: req.params.docId },
+      userDirect: req.headers['x-litigation-direct-user'] === '1'
+    });
     return { ok: true };
   });
 
@@ -1532,6 +1577,22 @@ export async function createApp() {
   app.post('/api/standalone-todos', async (req) => {
     const body = (req.body || {}) as Parameters<typeof createStandaloneTodo>[0];
     return { todo: createStandaloneTodo(body) };
+  });
+
+  // ─── Agent 高危操作审批中心：列表/批准/拒绝，仅工作台 UI 使用（不注册到任何 agent 工具面）
+  app.get('/api/agent-approvals', async (req) => {
+    const status = (req.query as { status?: string }).status;
+    const allowed: AgentApprovalStatus[] = ['pending', 'approved', 'rejected', 'expired'];
+    const filter = allowed.includes(status as AgentApprovalStatus) ? (status as AgentApprovalStatus) : undefined;
+    return { approvals: listAgentApprovals(filter), pendingCount: countPendingAgentApprovals() };
+  });
+  app.post<{ Params: { id: string }; Body: { decidedBy?: string } }>('/api/agent-approvals/:id/approve', async (req) => {
+    const result = await approveAgentApproval(req.params.id, (req.body?.decidedBy || '律师').slice(0, 40));
+    return { result };
+  });
+  app.post<{ Params: { id: string }; Body: { decidedBy?: string; reason?: string } }>('/api/agent-approvals/:id/reject', async (req) => {
+    rejectAgentApproval(req.params.id, (req.body?.decidedBy || '律师').slice(0, 40), (req.body?.reason || '').slice(0, 200));
+    return { ok: true };
   });
 
   app.post<{ Params: { id: string } }>('/api/standalone-todos/:id/complete', async (req) => ({
@@ -1887,9 +1948,26 @@ export async function createApp() {
   });
 
   app.delete<{ Params: { deadlineId: string }; Body: { expectedUpdatedAt: string } }>('/api/deadlines/:deadlineId', async (req, reply) => {
-    return runDeadlineMutation(reply, async () => req.params.deadlineId.startsWith('shared-')
-      ? deleteSharedDeadline(req, req.params.deadlineId, req.body?.expectedUpdatedAt)
-      : deleteDeadline(req.params.deadlineId, req.body?.expectedUpdatedAt));
+    if (req.params.deadlineId.startsWith('shared-')) {
+      return runDeadlineMutation(reply, async () => deleteSharedDeadline(req, req.params.deadlineId, req.body?.expectedUpdatedAt));
+    }
+    // 本地节点：agent 通道先过高危审批（审批错误由全局 setErrorHandler 映射为 409/403），
+    // 其余错误沿用原 runDeadlineMutation 的状态码语义。
+    try {
+      return await withAgentApproval({
+        tool: 'delete_deadline',
+        sessionKind: 'mcp',
+        args: { deadlineId: req.params.deadlineId, expectedUpdatedAt: req.body?.expectedUpdatedAt },
+        userDirect: req.headers['x-litigation-direct-user'] === '1'
+      });
+    } catch (err) {
+      if (err instanceof AgentApprovalError) throw err;
+      const error = err as Error & { statusCode?: number };
+      return reply.code(error.statusCode || 400).send({
+        error: error.message,
+        ...(error.statusCode === 404 ? { code: 'DEADLINE_NOT_FOUND' } : {})
+      });
+    }
   });
 
   app.post<{ Params: { deadlineId: string } }>('/api/deadlines/:deadlineId/complete', async (req, reply) => {

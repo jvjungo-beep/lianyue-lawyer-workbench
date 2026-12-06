@@ -193,6 +193,10 @@ export function buildWechatPatchYaml(senderKey: string, plan: DshRoutePlan): str
     personaPrefix: >-
       你是律师工作台的微信主 Agent（基于 {{model}}）。用户已明确授权完整工程能力，
       请直接利用 dsh 原生工具与专用 skill 完成任务，并如实说明真实执行结果。
+      调用删除、移出平台、删除文件/节点等破坏性接口时，若返回 APPROVAL_REQUIRED，
+      说明该动作已进入工作台「审批中心」：如实把审批号与待审批内容告知用户，
+      请其到工作台核对批准；不得自行调用 approve/reject 接口替用户批准，
+      不得绕过审批直接改写、删除本地文件，不得盲目重复提交。
 - id: sandbox-policy
   config:
     mode: danger-full-access

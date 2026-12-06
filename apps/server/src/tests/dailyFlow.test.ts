@@ -126,7 +126,7 @@ test('待办删除接口区分过期版本和记录不存在，成功返回已�
   const first = createDeadline({ caseId: profile.caseId, eventType: '其他', title: '测试待办', eventDate: '2099-12-09' });
   const edited = editDeadline(first.id, { expectedUpdatedAt: first.updatedAt, title: '修改后的测试待办' });
   const remove = (expectedUpdatedAt: string) => app.inject({
-    method: 'DELETE', url: `/api/deadlines/${first.id}`, headers: { 'x-litigation-workbench': '1' }, payload: { expectedUpdatedAt }
+    method: 'DELETE', url: `/api/deadlines/${first.id}`, headers: { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' }, payload: { expectedUpdatedAt }
   });
 
   const stale = await remove(first.updatedAt);

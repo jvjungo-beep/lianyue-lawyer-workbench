@@ -6,6 +6,7 @@
 
 | 版本 | 日期 | 摘要 | 文档链接 |
 | :--- | :--- | :--- | :--- |
+| **v0.124** | 2026-12-06 | Agent 高危操作审批闸门（审批中心）：破坏性操作批准前只建审批单不执行、批准后按原参数执行并写回结果，指纹幂等（tool+sessionKey+规范化 args）；high 必批（含 approve_）、critical 硬拒绝、常规写 medium 留痕不批；UI 人工直连（X-Litigation-Direct-User）不挂审批、仅 agent 通道挂起；接入删除案件/移出平台/批量移出/删除文件/删除待办 5 个端点；审批 API 仅 UI；TopBar 审批铃铛+审批中心弹窗；微信主控 persona 防线。471 项服务端、81 项 Web 与四包构建通过。 | [HANDOVER_v0.124.md](HANDOVER_v0.124.md) |
 | **v0.123** | 2026-12-04 | 律所外网千问的 dsh 路由使用 Responses，并声明图片输入，恢复原生读图。 | [HANDOVER_v0.123.md](HANDOVER_v0.123.md) |
 | **v0.122** | 2026-12-04 | 微信案卷单字段查询先定位案件，再核对相关原件，支持限量本机 OCR。 | [HANDOVER_v0.122.md](HANDOVER_v0.122.md) |
 | **v0.121** | 2026-12-04 | 未立项待办直接预览原件、确认归档并转入待办，主控页新增微信 Bot 沟通记录。 | [HANDOVER_v0.121.md](HANDOVER_v0.121.md) |

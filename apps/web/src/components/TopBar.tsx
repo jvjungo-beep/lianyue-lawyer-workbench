@@ -22,6 +22,7 @@ import { api } from '../api';
 import { matchesCaseSearch } from '../caseListFilters';
 import { getMainCaseListEligibleCases } from '../mainCaseList';
 import { SettingsModal } from './SettingsModal';
+import { AgentApprovalCenter } from './AgentApprovalCenter';
 
 interface TopBarProps {
   viewMode: 'today' | 'overview' | 'case' | 'tasks';
@@ -314,6 +315,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <AgentApprovalCenter />
           <button
             onClick={openSettingsModal}
             className="topbar-glass flex h-9 items-center gap-2 rounded-md px-3 text-xs cursor-pointer"
