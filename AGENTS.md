@@ -3,12 +3,13 @@
 本项目是面向国内诉讼律师的定制智能体工作台（自研三栏 Web 前端 + DeepSeek Harness `dsh` 内核 + 独立法律 MCP + PRO 4000 当前 OCR）。
 
 ## 接手必读
-1. **先读最新交接文档**：打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引，并完整阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.121.md](docs/handover/HANDOVER_v0.121.md)）。
+1. **先读最新交接文档**：打开 [docs/handover/README.md](docs/handover/README.md) 查看版本索引，并完整阅读最新一版 `HANDOVER_v*.md`（当前最新：[HANDOVER_v0.122.md](docs/handover/HANDOVER_v0.122.md)）。
 2. **数据与安全红线**：
    - 案件文件真实存放在 `CASE_STORAGE_ROOT`（未指定时：若外置硬盘 `/Volumes/external 4t` 已挂载则用 `/Volumes/external 4t/自研harness`，否则自动回退至 `~/LitigationHarnessData`；不要把业务案卷写进代码仓库目录）。
    - 严禁将 `.env` 中的任何 API Key（DeepSeek / Qwen / MinerU）提交到文档、代码或日志中。
    - 隔离的 `dsh` 运行时目录位于 `<caseStorageRoot>/.dsh-runtime`，严禁修改用户本机 `~/.dsh` 下的个人配置。
    - 金助理凭据、浏览器 Profile 与立案准备单／回执台账只能存本机非同步私有目录（默认 `~/.kinglex-workbench/`；可用 `KINGLEX_DATA_ROOT` 隔离），严禁写入坚果云案卷目录或代码仓库。
+   - 金助理自 v0.122 起默认整体停用，所有 `/api/kinglex/*` 接口返回 503，前端只保留本地建案与委托手续；只有立案链修复并完成隔离验收后，才可显式设置 `KINGLEX_ENABLED=1` 并重启恢复。不得为运行旧测试或尝试线上提交而擅自开启，也不得删除或改写历史未决台账。
 3. **关键技术约束（详见 Handover）**：
    - 本系统仅供桌面端使用；所有 UI 设计、修改与验收均不考虑手机竖屏，不投入移动端响应式适配。
    - 启动 `dsh --profile sdk` 子进程时，Cordis Patch 新增插件必须使用 `- insert:` 语法，且子进程 `env` 中**必须删除 `DEEPSEEK_BASE_URL`**。
