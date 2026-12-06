@@ -249,6 +249,19 @@ test('案件根目录按案内登记 relPath=文件名，案外目录仍不登�
   assert.ok(outsideResult.files.every((file) => fs.existsSync(path.join(outsideDir, file.fileName))));
 });
 
+test('相对保存路径在任何目录创建或文书生成前被拒绝', async () => {
+  const created = newCase();
+  const relativeTarget = path.join('__retainer_relative_reject__', `${Date.now()}-${created.profile.caseId}`);
+  const unexpectedTarget = path.resolve(relativeTarget);
+  assert.equal(fs.existsSync(unexpectedTarget), false, '合成目标在测试前不得存在');
+  await assert.rejects(
+    () => generateRetainerDocuments({ ...civilRequest(created.profile.caseId), targetDir: relativeTarget }),
+    (error) => error instanceof RetainerInputError && /绝对目录路径/.test(error.message)
+  );
+  assert.equal(fs.existsSync(unexpectedTarget), false, '相对路径不得落入服务进程目录或仓库');
+  assert.equal(listDocuments(created.profile.caseId).length, 0);
+});
+
 test('重复与并发生成使用排他复制和同名后缀，不覆盖且索引完整', async () => {
   const created = newCase();
   const request = civilRequest(created.profile.caseId);

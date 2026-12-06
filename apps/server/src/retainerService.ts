@@ -258,6 +258,10 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   if (request.targetDir !== undefined && typeof request.targetDir !== 'string') {
     throw new RetainerInputError('保存位置必须是目录路径');
   }
+  const targetDirInput = request.targetDir?.trim() || '';
+  if (targetDirInput && !path.isAbsolute(targetDirInput)) {
+    throw new RetainerInputError('保存位置必须是绝对目录路径，不能按服务进程目录解析相对路径');
+  }
   if (!Array.isArray(request.lawyerIds) || request.lawyerIds.some((id) => typeof id !== 'string')) {
     throw new RetainerInputError('请明确勾选 1 至 2 名律师');
   }
@@ -320,8 +324,8 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   const caseRootReal = fs.realpathSync(row.rootPath);
   const defaultDir = path.join(caseRootReal, '01_基础信息与代理手续', '01_委托合同与授权委托书');
   let requestedDirAbs = defaultDir;
-  if (request.targetDir?.trim()) {
-    requestedDirAbs = path.resolve(request.targetDir.trim());
+  if (targetDirInput) {
+    requestedDirAbs = path.resolve(targetDirInput);
     if (!fs.existsSync(requestedDirAbs) || !fs.statSync(requestedDirAbs).isDirectory()) {
       throw new RetainerInputError(`保存位置不存在或不可访问：${requestedDirAbs}`);
     }
