@@ -61,6 +61,7 @@ personaPrefix 增加：破坏性接口返回 APPROVAL_REQUIRED 时如实告知�
 - 四包构建通过（shared/server/web/legal-mcp）。
 - Web 测试 **81/81** 通过。
 - 全量服务端回归 **471/471**（初跑 470/471，「待办删除接口」因闸门先于版本校验拦截且 catch 丢失 `DEADLINE_NOT_FOUND` 字段而失败，已修正并复测通过）。
+- 3090 上线：从 amended tag `v0.124`（提交 `374e260`，含测试类型修正）创建 worktree `/Users/jujun/Projects/harness-release-v0.124`，安装构建后替换 v0.119 进程；存储根配置无漂移，`GET /api/agent-approvals` 返回 pendingCount=0，首页资源与 v0.124 构建哈希一致（`index-CIVWvpyp.js`）。`harness-release-v0.119` 保留作回退。
 
 ## 五、边界与遗留（如实记录）
 
