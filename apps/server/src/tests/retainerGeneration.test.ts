@@ -13,7 +13,7 @@ process.env.KINGLEX_DATA_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-r
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
 const { createLawyer, resolveLawyersByIds } = await import('../lawyerService.js');
-const { generateRetainerDocuments, RetainerInputError } = await import('../retainerService.js');
+const { generateRetainerDocuments, generateAgentRetainerDocuments, RetainerInputError } = await import('../retainerService.js');
 const { getDb, listDocuments } = await import('../db.js');
 
 const lawyerA = createLawyer({ name: '合成甲律师', phone: '13800000101', title: '律师', isDefault: true });
@@ -166,7 +166,7 @@ test('刑事本人委托：凭明确“本人”关系放行，关系不明时�
   assert.match((error as Error).message, /如确为本人委托/);
 });
 
-test('六分支真实生成：民事个人/组织 × 固定/半风险、刑事、常法；单律师不要求律师2', async () => {
+test('六分支真实生成：民事个人/组织 × 固定/半风险、刑事、常法；逐份核对单双律师与占位符', async () => {
   const branches: Array<{ request: RetainerGenerationRequest; count: number; category: 'civil' | 'criminal' | 'retainer'; term?: string }> = [
     { category: 'civil', count: 4, request: civilRequest('') },
     { category: 'civil', count: 4, request: { ...civilRequest(''), feeType: 'semi-risk', feeAmount: undefined, upfrontFee: '30000', riskRate: '12.50%', feeDesc: '前期30000元，按执行回款12.50%' } },
@@ -177,25 +177,47 @@ test('六分支真实生成：民事个人/组织 × 固定/半风险、刑事�
   ];
 
   for (const branch of branches) {
-    const created = newCase(branch.category);
-    const result = await generateRetainerDocuments({ ...branch.request, caseId: created.profile.caseId });
-    assert.equal(result.success, true, `${branch.category}：${result.errors.join('；')}`);
-    assert.equal(result.files.length, branch.count);
-    assert.equal(listDocuments(created.profile.caseId).length, branch.count);
-    assert.doesNotMatch(result.pendingItems.join('\n'), /律师2/, '一名合法律师不应无条件要求第二名律师');
-    const contract = result.files.find((file) => file.kind.includes('contract'));
-    assert.ok(contract, '每个分支都有合同');
-    const text = (await mammoth.extractRawText({ path: path.join(created.rootPath, contract.relPath) })).value;
-    assert.ok(text.includes(branch.request.plaintiff), '合同必须使用真实委托方');
-    if (branch.request.caseType === 'criminal') {
-      assert.ok(text.includes('合成嫌疑人'));
-      assert.ok(text.includes('盗窃罪'));
-      assert.ok(!text.includes('案件罪'));
-    }
-    if (branch.term) assert.ok(text.includes(branch.term), '常法期限必须使用明确输入而非默认壹年');
-    if (branch.request.feeType === 'semi-risk') {
-      const expectedRate = branch.request.riskRate === '12.50%' ? '12.5%' : '5%';
-      assert.ok(text.includes(expectedRate), '风险比例应来自结构化字段');
+    for (const lawyerIds of [[lawyerA.id], [lawyerA.id, lawyerB.id]]) {
+      const created = newCase(branch.category);
+      const result = await generateRetainerDocuments({ ...branch.request, caseId: created.profile.caseId, lawyerIds });
+      assert.equal(result.success, true, `${branch.category}：${result.errors.join('；')}`);
+      assert.equal(result.files.length, branch.count);
+      assert.equal(listDocuments(created.profile.caseId).length, branch.count);
+      assert.doesNotMatch(result.pendingItems.join('\n'), /律师2/, '一名合法律师不应无条件要求第二名律师');
+      const contract = result.files.find((file) => file.kind.includes('contract'));
+      assert.ok(contract, '每个分支都有合同');
+      const texts = await Promise.all(result.files.map(async (file) => {
+        const text = (await mammoth.extractRawText({ path: path.join(created.rootPath, file.relPath) })).value;
+        assert.doesNotMatch(text, /\{\{[^{}]+\}\}/, `${file.fileName} 不得残留模板占位符`);
+        return text;
+      }));
+      const contractText = texts[result.files.indexOf(contract)];
+      const combined = texts.join('\n');
+      assert.ok(contractText.includes(branch.request.plaintiff), '合同必须使用真实委托方');
+      const branchLabel = `${branch.request.caseType}/${branch.request.partyType || '-'}/${branch.request.feeType || 'fixed'}/律师${lawyerIds.length}`;
+      assert.ok(combined.includes(lawyerA.name), `${branchLabel} 缺少律师1姓名`);
+      if (branch.request.caseType !== 'legal_counsel') {
+        assert.ok(combined.includes(lawyerA.phone), `${branchLabel} 缺少律师1电话`);
+      }
+      if (lawyerIds.length === 2) {
+        assert.ok(combined.includes(lawyerB.name), `${branchLabel} 缺少律师2姓名`);
+        // 常法模板仅声明 LAWYER_TEAM，不含电话槽位；其他分支必须保留电话。
+        if (branch.request.caseType !== 'legal_counsel') {
+          assert.ok(combined.includes(lawyerB.phone), `${branchLabel} 缺少律师2电话`);
+        }
+      } else {
+        assert.ok(!combined.includes(lawyerB.name), '单律师文书不得混入律师2');
+      }
+      if (branch.request.caseType === 'criminal') {
+        assert.ok(contractText.includes('合成嫌疑人'));
+        assert.ok(contractText.includes('盗窃罪'));
+        assert.ok(!contractText.includes('案件罪'));
+      }
+      if (branch.term) assert.ok(contractText.includes(branch.term), '常法期限必须使用明确输入而非默认壹年');
+      if (branch.request.feeType === 'semi-risk') {
+        const expectedRate = branch.request.riskRate === '12.50%' ? '12.5%' : '5%';
+        assert.ok(contractText.includes(expectedRate), '风险比例应来自结构化字段');
+      }
     }
   }
 });
@@ -293,6 +315,29 @@ test('中途复制失败会回滚本批已复制文件和已登记索引，不�
   assert.equal(listDocuments(created.profile.caseId).length, 0);
   const target = path.join(created.rootPath, '01_基础信息与代理手续', '01_委托合同与授权委托书');
   assert.deepEqual(fs.readdirSync(target).filter((name) => name.endsWith('.docx')), []);
+});
+
+test('多当事人名称不丢失，Agent 可按名册唯一律师生成指定单份文书', async () => {
+  const multiple = newCase();
+  const multiResult = await generateRetainerDocuments({
+    ...civilRequest(multiple.profile.caseId), plaintiff: '合成甲、合成丙', defendant: '合成乙；合成丁'
+  });
+  const multiContract = multiResult.files.find((file) => file.kind.includes('contract'));
+  assert.ok(multiContract);
+  const multiText = (await mammoth.extractRawText({ path: path.join(multiple.rootPath, multiContract.relPath) })).value;
+  for (const name of ['合成甲', '合成丙', '合成乙', '合成丁']) assert.ok(multiText.includes(name), `多人合同遗漏 ${name}`);
+
+  const agentCase = newCase();
+  const agentResult = await generateAgentRetainerDocuments(agentCase.profile.caseId, {
+    caseType: 'civil', lawyerNames: [lawyerA.name], documentKinds: ['law_firm_letter'],
+    partyType: 'individual', feeType: 'fixed', plaintiff: '合成甲', defendant: '合成乙',
+    cause: '买卖合同纠纷', stage: '一审', court: '合成市合成区人民法院'
+  });
+  assert.deepEqual(agentResult.files.map(({ kind }) => kind), ['law_firm_letter']);
+  assert.match(agentResult.files[0].downloadUrl || '', /^\/api\/documents\/doc_\w+\/raw\?download=1$/);
+  const agentText = (await mammoth.extractRawText({ path: path.join(agentCase.rootPath, agentResult.files[0].relPath) })).value;
+  assert.match(agentText, /合成市合成区人民法院：/);
+  assert.ok(agentText.includes(lawyerA.name));
 });
 
 test('按种类生成单份 Word，保留正文字符与日期，返回下载入口和本文件的待补项', async () => {
