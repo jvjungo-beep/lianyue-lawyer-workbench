@@ -123,12 +123,25 @@ import { readWordContent, registerCaseFile, saveWordContent } from './wordEditor
 import { readTextContent, saveTextContent } from './textEditor.js';
 import { saveSuperDocFile, serveSuperDocFile } from './superdocEditor.js';
 import { classifyAndArchiveDocument } from './archiveEngine.js';
-import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntakeAssignments, commitIntakeTodoOnly, discardIntakeItem, listStagedIntakeItems, openStagedIntakeOriginal, processSmsIntake, type IntakeCommitAssignment } from './intakeEngine.js';
-import { completeStandaloneTodo, createStandaloneTodo, listStandaloneTodos } from './standaloneTodoService.js';
+import { analyzeIntakeFiles, applyIntakeGuidance, clearIntakeItems, commitIntakeAssignments, commitIntakeTodoOnly, discardIntakeItem, getStagedIntakeItem, listStagedIntakeItems, openStagedIntakeOriginal, processSmsIntake, type IntakeCommitAssignment } from './intakeEngine.js';
+import { completeStandaloneTodo, createStandaloneTodo, getStandaloneTodo, listStandaloneTodos } from './standaloneTodoService.js';
+import { findWechatCourtSource } from './wechatChannel/courtSources.js';
+import { archiveStandaloneWechatTodo, recommendWechatCourtArchive } from './wechatChannel/courtArchive.js';
+import { listWechatConversations } from './wechatChannel/conversation.js';
 import { testMineruConnection } from './mineruClient.js';
 import { isInternalSkillId, listPublicSkills } from './skillLoader.js';
 import { closeAllDshHarnesses, closeCaseRuntime, runAgentTurn } from './dshBridge.js';
 import { AgentRunControlError, cancelAgentRun, getAgentRunControlError, listActiveAgentRunIds } from './agentRunRegistry.js';
+import {
+  AgentApprovalError,
+  approveAgentApproval,
+  countPendingAgentApprovals,
+  listAgentApprovals,
+  rejectAgentApproval,
+  withAgentApproval,
+  type AgentApprovalStatus
+} from './agentApprovals.js';
+import { registerAllAgentExecutors } from './agentApprovalExecutors.js';
 import QRCode from 'qrcode';
 import {
   getWechatStatus,
@@ -221,6 +234,22 @@ const MIME_BY_EXT: Record<string, string> = {
   '.json': 'application/json; charset=utf-8'
 };
 
+function intakePreviewMime(fileName: string): string | undefined {
+  const mime = MIME_BY_EXT[path.extname(fileName).toLowerCase()];
+  return mime === 'application/pdf' || mime?.startsWith('image/') ? mime : undefined;
+}
+
+function sendIntakeOriginal(reply: FastifyReply, original: { fileName: string; stream: fs.ReadStream }, download = false) {
+  const mime = download ? undefined : intakePreviewMime(original.fileName);
+  const encoded = encodeURIComponent(original.fileName).replace(/['()*]/g, char =>
+    `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  return reply.type(mime || 'application/octet-stream')
+    .header('X-Content-Type-Options', 'nosniff')
+    .header('Cache-Control', 'no-store')
+    .header('Content-Disposition', `${mime ? 'inline' : 'attachment'}; filename*=UTF-8''${encoded}`)
+    .send(original.stream);
+}
+
 export async function createApp() {
   ensureStorageRoot();
   getDb();
@@ -228,6 +257,19 @@ export async function createApp() {
   syncLedgerFiles();
 
   const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024 });
+  registerAllAgentExecutors();
+  app.setErrorHandler((error, req, reply) => {
+    if (error instanceof AgentApprovalError) {
+      const statusCode = error.code === 'APPROVAL_REQUIRED' ? 409 : 403;
+      return reply.code(statusCode).send({
+        code: error.code,
+        approvalId: error.approvalId,
+        risk: error.risk,
+        error: error.message
+      });
+    }
+    reply.send(error);
+  });
   app.addContentTypeParser('application/vnd.openxmlformats-officedocument.wordprocessingml.document', { parseAs: 'buffer' }, (_req, body, done) => {
     done(null, body);
   });
@@ -299,6 +341,14 @@ export async function createApp() {
 
   // 微信助理（微信 ClawBot / iLink 出站长轮询）。二维码图片同源生成，内容不出本机。
   app.get('/api/wechat/status', async () => getWechatStatus());
+  app.get<{ Querystring: { before?: string; q?: string } }>('/api/wechat/conversations', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const before = Number(req.query.before ?? Number.MAX_SAFE_INTEGER);
+    if (!Number.isSafeInteger(before) || before < 1) return reply.code(400).send({ error: '无效的历史记录游标' });
+    const { state, detail, lastHeartbeatAt } = getWechatStatus();
+    return { ...listWechatConversations(before, String(req.query.q || '').trim().slice(0, 150)),
+      channel: { state, detail, lastHeartbeatAt } };
+  });
   app.get('/api/wechat/qrcode.png', async (_req, reply) => {
     const status = getWechatStatus();
     // 官方协议：qrcode 只是 get_qrcode_status 的轮询 token，展示给用户扫的是
@@ -661,17 +711,26 @@ export async function createApp() {
   });
 
   app.delete<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req) => {
-    await closeCaseRuntime(req.params.caseId);
-    await closeCaseWatcher(req.params.caseId);
-    deleteCaseRow(req.params.caseId);
-    syncLedgerFiles();
+    await withAgentApproval({
+      tool: 'delete_case',
+      sessionKind: 'mcp',
+      sessionKey: req.params.caseId,
+      args: { caseId: req.params.caseId },
+      userDirect: req.headers['x-litigation-direct-user'] === '1'
+    });
     return { ok: true };
   });
 
   // ─── 平台排除清单：人工确认「这不是案件」，只删登记、物理文件夹零改动 ──────
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/dismiss', async (req, reply) => {
     try {
-      return await dismissCase(req.params.caseId);
+      return await withAgentApproval({
+        tool: 'dismiss_case',
+        sessionKind: 'mcp',
+        sessionKey: req.params.caseId,
+        args: { caseId: req.params.caseId },
+        userDirect: req.headers['x-litigation-direct-user'] === '1'
+      });
     } catch (error) {
       if (error instanceof Error && error.message === '案件不存在') {
         return reply.code(404).send({ error: error.message });
@@ -694,8 +753,14 @@ export async function createApp() {
   app.get('/api/case-audit/suspects', async () => auditSuspectCases());
   app.post<{ Body: { caseIds?: string[] } }>('/api/case-audit/bulk-dismiss', async (req, reply) => {
     try {
-      return await bulkDismissCases(Array.isArray(req.body?.caseIds) ? req.body.caseIds : []);
+      return await withAgentApproval({
+        tool: 'bulk_dismiss_cases',
+        sessionKind: 'mcp',
+        args: { caseIds: Array.isArray(req.body?.caseIds) ? req.body.caseIds : [] },
+        userDirect: req.headers['x-litigation-direct-user'] === '1'
+      });
     } catch (error) {
+      if (error instanceof AgentApprovalError) throw error;
       return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
     }
   });
@@ -1256,7 +1321,14 @@ export async function createApp() {
   });
 
   app.delete<{ Params: { docId: string } }>('/api/documents/:docId', async (req) => {
-    deleteDocument(req.params.docId);
+    const doc = getDocument(req.params.docId);
+    await withAgentApproval({
+      tool: 'delete_document',
+      sessionKind: 'mcp',
+      sessionKey: doc?.caseId || '',
+      args: { docId: req.params.docId },
+      userDirect: req.headers['x-litigation-direct-user'] === '1'
+    });
     return { ok: true };
   });
 
@@ -1390,12 +1462,12 @@ export async function createApp() {
   app.get<{ Params: { intakeId: string } }>('/api/intake/:intakeId/raw', async (req, reply) => {
     const original = openStagedIntakeOriginal(req.params.intakeId);
     if (!original) return reply.code(404).send({ error: '原件已不在收件箱' });
-    const encoded = encodeURIComponent(original.fileName).replace(/['()*]/g, (char) =>
-      `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-    return reply.type('application/octet-stream')
-      .header('Cache-Control', 'no-store')
-      .header('Content-Disposition', `attachment; filename*=UTF-8''${encoded}`)
-      .send(original.stream);
+    return sendIntakeOriginal(reply, original, true);
+  });
+  app.get<{ Params: { intakeId: string } }>('/api/intake/:intakeId/preview', async (req, reply) => {
+    const original = openStagedIntakeOriginal(req.params.intakeId);
+    if (!original) return reply.code(404).send({ error: '原件已不在收件箱' });
+    return sendIntakeOriginal(reply, original);
   });
 
   app.post('/api/intake/analyze', async (req, reply) => {
@@ -1477,9 +1549,73 @@ export async function createApp() {
 
   app.get('/api/standalone-todos', async () => ({ items: listStandaloneTodos('pending') }));
 
+  app.get<{ Params: { id: string }; Querystring: { caseId?: string } }>('/api/standalone-todos/:id/document', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const todo = getStandaloneTodo(req.params.id);
+    if (!todo?.sourceIntakeId) return reply.code(404).send({ error: '这条待办没有关联原件' });
+    const staged = getStagedIntakeItem(todo.sourceIntakeId);
+    if (staged) {
+      return { kind: 'intake', fileName: staged.originalFileName, previewable: Boolean(intakePreviewMime(staged.originalFileName)),
+        docType: staged.docType, caseNumber: staged.extractedCaseNumber, summary: staged.summary };
+    }
+    const item = findWechatCourtSource(todo);
+    if (!item) return reply.code(404).send({ error: '未找到此待办关联的原件。若原件保存在其他设备，请在该设备打开或将原件重新加入收件箱。' });
+    try {
+      const archive = req.query.caseId ? recommendWechatCourtArchive(item, req.query.caseId) : undefined;
+      return { kind: 'wechat', fileName: item.fileName, previewable: Boolean(intakePreviewMime(item.fileName)),
+        docType: item.docType, caseNumber: item.caseNumber, summary: item.summary,
+        matchedCaseId: item.archivedCaseId || item.matchedCaseId, archive };
+    } catch (error) {
+      return reply.code(400).send({ error: (error as Error).message });
+    }
+  });
+  app.get<{ Params: { id: string }; Querystring: { download?: string } }>('/api/standalone-todos/:id/original', async (req, reply) => {
+    const todo = getStandaloneTodo(req.params.id);
+    if (!todo?.sourceIntakeId) return reply.code(404).send({ error: '这条待办没有关联原件' });
+    const staged = openStagedIntakeOriginal(todo.sourceIntakeId);
+    if (staged) return sendIntakeOriginal(reply, staged, req.query.download === '1');
+    const item = findWechatCourtSource(todo);
+    if (!item) return reply.code(404).send({ error: '原件已不在本机暂存区' });
+    const fd = fs.openSync(item.filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    return sendIntakeOriginal(reply, { fileName: item.fileName, stream: fs.createReadStream(item.filePath, { fd }) }, req.query.download === '1');
+  });
+  app.post<{ Params: { id: string }; Body: { caseId?: string; folderPath?: string } }>('/api/standalone-todos/:id/archive', async (req, reply) => {
+    const todo = getStandaloneTodo(req.params.id);
+    const { caseId, folderPath } = req.body || {};
+    if (!todo) return reply.code(404).send({ error: '待办不存在' });
+    if (typeof caseId !== 'string' || typeof folderPath !== 'string' || !caseId || !folderPath) {
+      return reply.code(400).send({ error: '请选择案件并确认归档目录' });
+    }
+    try {
+      return await archiveStandaloneWechatTodo(todo, caseId, folderPath, async input => {
+        const match = bindings().find(binding => binding.case_id === input.caseId);
+        if (match) await addSharedNode(req, match, input);
+        else createDeadline(input);
+      });
+    } catch (error) {
+      return reply.code(409).send({ error: (error as Error).message });
+    }
+  });
+
   app.post('/api/standalone-todos', async (req) => {
     const body = (req.body || {}) as Parameters<typeof createStandaloneTodo>[0];
     return { todo: createStandaloneTodo(body) };
+  });
+
+  // ─── Agent 高危操作审批中心：列表/批准/拒绝，仅工作台 UI 使用（不注册到任何 agent 工具面）
+  app.get('/api/agent-approvals', async (req) => {
+    const status = (req.query as { status?: string }).status;
+    const allowed: AgentApprovalStatus[] = ['pending', 'approved', 'rejected', 'expired'];
+    const filter = allowed.includes(status as AgentApprovalStatus) ? (status as AgentApprovalStatus) : undefined;
+    return { approvals: listAgentApprovals(filter), pendingCount: countPendingAgentApprovals() };
+  });
+  app.post<{ Params: { id: string }; Body: { decidedBy?: string } }>('/api/agent-approvals/:id/approve', async (req) => {
+    const result = await approveAgentApproval(req.params.id, (req.body?.decidedBy || '律师').slice(0, 40));
+    return { result };
+  });
+  app.post<{ Params: { id: string }; Body: { decidedBy?: string; reason?: string } }>('/api/agent-approvals/:id/reject', async (req) => {
+    rejectAgentApproval(req.params.id, (req.body?.decidedBy || '律师').slice(0, 40), (req.body?.reason || '').slice(0, 200));
+    return { ok: true };
   });
 
   app.post<{ Params: { id: string } }>('/api/standalone-todos/:id/complete', async (req) => ({
@@ -1839,9 +1975,26 @@ export async function createApp() {
   });
 
   app.delete<{ Params: { deadlineId: string }; Body: { expectedUpdatedAt: string } }>('/api/deadlines/:deadlineId', async (req, reply) => {
-    return runDeadlineMutation(reply, async () => req.params.deadlineId.startsWith('shared-')
-      ? deleteSharedDeadline(req, req.params.deadlineId, req.body?.expectedUpdatedAt)
-      : deleteDeadline(req.params.deadlineId, req.body?.expectedUpdatedAt));
+    if (req.params.deadlineId.startsWith('shared-')) {
+      return runDeadlineMutation(reply, async () => deleteSharedDeadline(req, req.params.deadlineId, req.body?.expectedUpdatedAt));
+    }
+    // 本地节点：agent 通道先过高危审批（审批错误由全局 setErrorHandler 映射为 409/403），
+    // 其余错误沿用原 runDeadlineMutation 的状态码语义。
+    try {
+      return await withAgentApproval({
+        tool: 'delete_deadline',
+        sessionKind: 'mcp',
+        args: { deadlineId: req.params.deadlineId, expectedUpdatedAt: req.body?.expectedUpdatedAt },
+        userDirect: req.headers['x-litigation-direct-user'] === '1'
+      });
+    } catch (err) {
+      if (err instanceof AgentApprovalError) throw err;
+      const error = err as Error & { statusCode?: number };
+      return reply.code(error.statusCode || 400).send({
+        error: error.message,
+        ...(error.statusCode === 404 ? { code: 'DEADLINE_NOT_FOUND' } : {})
+      });
+    }
   });
 
   app.post<{ Params: { deadlineId: string } }>('/api/deadlines/:deadlineId/complete', async (req, reply) => {

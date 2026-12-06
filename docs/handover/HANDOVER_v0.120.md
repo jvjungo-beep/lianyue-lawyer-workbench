@@ -1,33 +1,22 @@
-# v0.120 当前 OCR、预览隔离与四处登记缺陷
+# v0.120 新增案件确认纳入看板
 
-日期为 2026-12-06。本轮只改代码和文档，没有重启 3090，也没有对 PRO 4000 发起真实识别任务。
+## 背景与处理
 
-## 改动
+「新增案件检查」把监控设置、扫描工具、结果列表和登记按钮放在同一弹窗内。结果列表有固定最小高度，顶部设置又会随目录数量增高，超出弹窗的部分会被裁掉。增量轮询还会重新勾选候选，覆盖用户修改的业务类别。
 
-1. 右栏登记、刷新预览和 `POST /api/documents/:docId/reparse` 固定 `skipVision`，不再因刷新预览调用视觉模型或远程 OCR。全文 OCR 仍走左栏「PDF转MD」、收件里明确要求的识别，以及微信扫描件。
-2. `parsePdfWithMineru()` 不再调用 MinerU MCP，也不再提交 `tier`、`ocr_mode`、`model` 或 `engine`。它按 `~/.config/lianyue-ocr/endpoints` 选择认证网关，没有该文件时先试局域网 `http://192.168.8.77:18021`，再试公网 `/ocr`。健康检查只判断服务是否可用，并记录当前返回的模型或引擎名称。密钥依次取 `LIANYUE_OCR_API_KEY`、`~/.config/lianyue-ocr/api-key`、旧 `mineru-key`，最后才用工作台里的个人 Key。串行队列、逐页分片和 19MiB 上限不变。
-3. 法院文书目录打分不再把任意含「法院」的文件夹当成法院目录。「与法院沟通记录」和「非法院材料」会建议新建「法院文件」。真实存在的「法院文件」「法院程序文件」「court-docs」仍优先。
-4. 新建案件时，类别为非诉且名称属于合同审查的，改为常年顾问。扫描登记遇到独立合同审查目录直接失败，并说明应归入常年顾问项目。名称里同时有诉讼、仲裁或纠纷的，仍按案件登记，非诉类别会改成常年顾问。已经明确选择民事的合同审核不会被改掉。
-5. 业务总控导入未登记卷宗时，从案号判断民事/行政或刑事后再登记。案号看不出来就跳过，并要求先登记、选择业务类型。不再一律写成民事。
-6. 原件下载和 Word 预览改为 `O_NOFOLLOW` 打开。旧版 Word 转换先读入已打开的文件描述符，再交给 LibreOffice，避免转换时重新跟着符号链接走。
+- 弹窗正文可滚动，底部常驻「确认纳入看板」。增量入口优先展示候选，检查设置与手动扫描可以展开。
+- 轮询保留人工勾选、分类及未保存的监控设置。首批候选沿用默认勾选，打开弹窗后新到的候选需要手动勾选。筛选时，底部显示当前筛选之外仍然勾选的数量。
+- 确认后展示成功、已在看板和失败的数量。登记失败的候选保留勾选并显示原因。登记成功后刷新主清单和首页候选数量，可直接返回看板。自动检查连接失败时，已取得的候选仍可登记。手动扫描结果未完成时继续禁用确认。
 
-微信自由对话的本机权限、发送人范围，以及金助理 `begin` / 执行提交流程，本轮没有改。
+## 文件与接口
 
-## 修改文件
+- `apps/web/src/components/LocalScanModal.tsx` 更新弹窗布局、候选轮询、勾选和登记反馈。
+- `apps/web/src/api.ts` 补齐现有 `POST /api/scan/register` 的前端响应类型，包含 `failedCount`、逐件 `status` 与 `error`、批次 `warning`。服务端接口和数据库结构沿用原实现。
+- `apps/server/scripts/test-scan-registration-ui.mjs` 新增 Chrome 回归，可在构建后通过 `node apps/server/scripts/test-scan-registration-ui.mjs` 执行。
 
-- OCR：`apps/server/src/mineruClient.ts`、`caseOcrService.ts`、`docParser.ts`、`skills/wechat-court-document/SKILL.md`，以及设置、转换窗口和预览上的说明文字。
-- 预览：`apps/server/src/index.ts`、`wordEditor.ts`、`apps/web/src/components/PreviewPane.tsx`。
-- 归档：`packages/shared/src/archiveFolderSuggestion.ts`。
-- 分类：`apps/server/src/businessCategoryRules.ts`、`localCaseScanner.ts`、`caseManager.ts`。
-- 总控：`apps/server/src/businessControlImport.ts`。
-- 读取：`apps/server/src/caseFiles.ts`。
+## 验收与后续
 
-## 已测与未测
-
-- 服务端、Web、共享包和法律 MCP 的类型检查通过。
-- 服务端测试 476 项、Web 测试 81 项通过。覆盖 OCR 请求体、健康检查、法院目录、合同审查登记、总控分类、事务回滚和符号链接打开。
-- 没有调用真实 OCR 网关，没有重启 3090，没有操作真实案卷、真实微信或金助理。
-
-## 使用时注意
-
-全文 OCR 现在依赖认证网关和本机 OCR 密钥。设置里的「测试 OCR」会探测当前端点并显示网关返回的模型或引擎名，但不会上传文件。3090 仍在跑旧代码，合并并重启后这些修复才会在正式服务里生效。
+- 四包构建通过。服务端 468 项、Web 81 项测试全部通过。
+- Chrome 在 1100 × 640 桌面视口使用隔离案卷和真实登记接口。展开含 40 个监控目录的设置后确认按钮仍完整可点。核验了连接错误提示、跨轮询的勾选与改分类、隐藏已选项计数、部分失败后的重试，以及关闭弹窗后无需刷新即可在看板看到新案件。
+- 本机 3090 已重启，`/api/health` 的存储根、引擎和模型与重启前一致，首页引用的 JS、CSS 已与本版构建逐字节核对。
+- 本轮使用预置扫描候选验证登记，未向真实模型发起目录检查，也未登记截图案件。后续涉及发现候选入口的改动，运行上述浏览器回归并核对看板结果。

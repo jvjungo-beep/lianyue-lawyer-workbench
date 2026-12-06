@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 
@@ -16,6 +17,7 @@ const {
   splitMarkdownIntoPages,
   splitPlainTextByLines
 } = await import('../docParser.js');
+const { runtimeConfig } = await import('../config.js');
 
 test('plain text citations use real line ranges instead of synthetic pages', () => {
   const input = Array.from({ length: 30 }, (_, i) => `第${i + 1}行：合同事实${'内容'.repeat(50)}`).join('\n');
@@ -77,6 +79,49 @@ test('Responses vision output extracts final text and ignores reasoning blocks',
   const text = extractResponsesOutputText(body);
   assert.ok(text.includes('VISION OK 4827'));
   assert.equal(text.includes('不应写入正文'), false);
+});
+
+test('律所视觉 Responses 请求携带工作台选定的思考档位', async () => {
+  const requests: Array<{ reasoning?: { effort?: string }; max_output_tokens?: number }> = [];
+  const model = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    requests.push(JSON.parse(raw));
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      output: [{ type: 'message', content: [{ type: 'output_text', text: '{"text":"合成图片文字","visualNotes":"清晰"}' }] }]
+    }));
+  });
+  await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve));
+  const address = model.address();
+  assert.ok(address && typeof address === 'object');
+  const snapshot = { ...runtimeConfig };
+  const testDir = path.join(WORKSPACE_ROOT, '.test-tmp', 'qwen-reasoning-vision');
+  fs.mkdirSync(testDir, { recursive: true });
+  const filePath = path.join(testDir, 'synthetic.png');
+  fs.writeFileSync(filePath, Buffer.from('synthetic-image-bytes'));
+  try {
+    Object.assign(runtimeConfig, {
+      allowCloudModels: true,
+      visionProvider: 'law-firm-extranet',
+      visionBaseUrl: `http://127.0.0.1:${address.port}/v1`,
+      visionModel: 'qwen3.8-flash',
+      lawFirmApiKey: 'synthetic-key',
+      qwenReasoningEffort: 'high',
+      mineruApiKey: ''
+    });
+    const parsed = await parseDocumentFile({
+      absPath: filePath, fileName: 'synthetic.png', ext: '.png', mimeType: 'image/png', cacheDir: testDir
+    });
+    assert.equal(parsed.pages[0].text, '合成图片文字');
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0].reasoning, { effort: 'high' });
+    assert.equal(requests[0].max_output_tokens, 16384);
+  } finally {
+    Object.assign(runtimeConfig, snapshot);
+    fs.rmSync(testDir, { recursive: true, force: true });
+    await new Promise<void>((resolve) => model.close(() => resolve()));
+  }
 });
 
 test('Word layout/preview cache key invalidates on content change and isolates same-named files', () => {

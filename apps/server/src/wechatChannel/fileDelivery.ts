@@ -9,13 +9,17 @@ import path from 'node:path';
 import { INBOX_FOLDER_PATH } from '@litigation/shared';
 import {
   assertValidTargetFolder,
+  computeSha256,
   getUniqueFilePath,
   resolveSafeCasePath
 } from '../caseManager.js';
+import { findDuplicateDocumentOnDisk, inspectSafeCasePath } from '../caseFiles.js';
 import { getUnarchivedFolderPath } from '../config.js';
 import { getCaseRow } from '../db.js';
 import { registerCaseFile } from '../wordEditor.js';
 import { sendText } from './ilinkClient.js';
+import { trackedWechatSend } from './conversation.js';
+import { resolvePrivateWechatOriginal } from './courtSources.js';
 import { runDocumentIntake } from './documentIntake.js';
 import { buildFileSummary } from './fileSummary.js';
 import {
@@ -170,7 +174,7 @@ export async function sendFileSummaryToWechat(
   writeState(next);
 
   try {
-    await sendText({
+    await trackedWechatSend(sendText)({
       baseUrl: state.credentials.baseUrl,
       botToken: state.credentials.botToken,
       to,
@@ -189,22 +193,21 @@ export async function sendFileSummaryToWechat(
 
 /** 只允许读取微信私有暂存区内的绝对路径。 */
 function resolveWechatFileByPath(filePath: string): { absPath: string; fileName: string; size: number } {
-  const root = path.resolve(wechatInboxDir());
-  const absPath = path.resolve(filePath);
-  if (absPath !== root && !absPath.startsWith(root + path.sep)) {
-    throw new Error('法院文书路径不在微信暂存区内');
-  }
-  const stat = fs.lstatSync(absPath, { throwIfNoEntry: false });
-  if (!stat || !stat.isFile()) throw new Error('法院文书已不存在或已被清理');
+  const absPath = resolvePrivateWechatOriginal(filePath);
+  const stat = fs.statSync(absPath);
   return { absPath, fileName: path.basename(absPath), size: stat.size };
 }
 
 function rememberSavedPath(filePath: string, savedCaseId: string | undefined, savedPath: string): void {
   const state = readState();
   const target = path.resolve(filePath);
-  state.downloadedFiles = state.downloadedFiles.map((item) =>
-    path.resolve(item.filePath) === target ? { ...item, savedCaseId, savedPath } : item
-  );
+  state.downloadedFiles = state.downloadedFiles.map((item) => {
+    const current = path.resolve(item.filePath);
+    if (current === target) return { ...item, savedCaseId, savedPath };
+    try {
+      return fs.realpathSync(current) === target ? { ...item, savedCaseId, savedPath } : item;
+    } catch { return item; }
+  });
   writeState(state);
 }
 
@@ -213,14 +216,21 @@ export async function archiveWechatFileToCaseFolder(input: {
   filePath: string;
   caseId: string;
   folderPath: string;
+  fileName?: string;
 }): Promise<SaveWechatFileResult> {
   const file = resolveWechatFileByPath(input.filePath);
   const row = getCaseRow(input.caseId);
   if (!row) throw new Error('案件不存在');
   assertValidTargetFolder(input.caseId, input.folderPath);
+  const duplicate = findDuplicateDocumentOnDisk(input.caseId, row.rootPath, computeSha256(fs.readFileSync(file.absPath)));
+  if (duplicate) {
+    rememberSavedPath(file.absPath, input.caseId, duplicate.relPath);
+    return { caseId: input.caseId, relPath: duplicate.relPath, docId: duplicate.id };
+  }
   const dirAbs = resolveSafeCasePath(row.rootPath, input.folderPath);
+  inspectSafeCasePath(row.rootPath, input.folderPath, 'directory', 'allow');
   fs.mkdirSync(dirAbs, { recursive: true });
-  const { absPath: target, fileName: savedName } = getUniqueFilePath(dirAbs, file.fileName);
+  const { absPath: target, fileName: savedName } = getUniqueFilePath(dirAbs, path.basename(input.fileName || file.fileName));
   fs.copyFileSync(file.absPath, target, fs.constants.COPYFILE_EXCL);
   const relPath = path.posix.join(input.folderPath.replace(/\\/g, '/'), savedName);
 

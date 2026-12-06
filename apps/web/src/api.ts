@@ -42,6 +42,7 @@ import type {
   IntakeGuidanceResponse,
   SmsIntakeResponse,
   StandaloneTodoRecord,
+  StandaloneTodoDocument,
   KinglexDuplicateRecord,
   KinglexFilingProgress,
   KinglexFilingStep,
@@ -66,11 +67,13 @@ import type {
   SuspectCaseAudit,
   WechatChannelConfig,
   WechatChannelStatus,
+  WechatConversationPage,
   ScannedCaseItem,
   SkillInfo,
   SuggestedNewCaseInfo,
   TaskRunRecord,
   TeamTodoOverview,
+  AgentApprovalItem,
   TeamTodoConfig,
   TeamTodoConfigPatch,
   TeamTodoItem,
@@ -156,7 +159,9 @@ export const CHAT_CANCEL_CONFIRMED = 'chat-cancel-confirmed';
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${url}`, {
     ...init,
-    headers: { 'X-Litigation-Workbench': '1', ...(init?.headers || {}) }
+    // X-Litigation-Direct-User：本机 UI 人工直连标识，agent 通道不携带；
+    // 服务端据此区分「律师手动操作」与「agent 自主操作」，后者才过高危审批。
+    headers: { 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': '1', ...(init?.headers || {}) }
   });
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
@@ -192,6 +197,12 @@ export const api = {
 
   // 微信助理（设置 → 本机环境 → 微信助理卡片）
   wechatStatus: () => req<WechatChannelStatus>('/api/wechat/status'),
+  wechatConversations: (options: { q?: string; before?: number; signal?: AbortSignal } = {}) => {
+    const query = new URLSearchParams();
+    if (options.q) query.set('q', options.q);
+    if (options.before) query.set('before', String(options.before));
+    return req<WechatConversationPage>(`/api/wechat/conversations?${query}`, { signal: options.signal });
+  },
   wechatRequestQrcode: () =>
     req<{ ok: boolean; message: string }>('/api/wechat/qrcode', { method: 'POST' }),
   wechatUnbind: () => req<WechatChannelStatus>('/api/wechat/unbind', { method: 'POST' }),
@@ -648,6 +659,14 @@ export const api = {
       { method: 'POST' }
     ),
   listStandaloneTodos: () => req<{ items: StandaloneTodoRecord[] }>('/api/standalone-todos'),
+  standaloneTodoDocument: (id: string, caseId?: string, signal?: AbortSignal) =>
+    req<StandaloneTodoDocument>(`/api/standalone-todos/${encodeURIComponent(id)}/document${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`, { signal }),
+  archiveStandaloneTodoDocument: (id: string, caseId: string, folderPath: string) =>
+    req<{ relPath: string; caseId: string; docId?: string; warning?: string }>(
+      `/api/standalone-todos/${encodeURIComponent(id)}/archive`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ caseId, folderPath })
+      }
+    ),
   completeStandaloneTodo: (id: string) =>
     req<{ todo: StandaloneTodoRecord }>(`/api/standalone-todos/${encodeURIComponent(id)}/complete`, { method: 'POST' }),
   confirmArchiveProposal: (
@@ -916,6 +935,17 @@ export const api = {
   // Team todos: local/private configuration and append-only shared records
   getTeamTodoOverview: () => req<TeamTodoOverview>('/api/team-todos'),
   syncTeamTodos: () => req<TeamTodoOverview>('/api/team-todos/sync', { method: 'POST', headers: { 'X-Litigation-Workbench': '1' } }),
+  // Agent 高危操作审批中心（仅 UI 使用，不对 agent 开放）
+  listAgentApprovals: (status?: 'pending' | 'approved' | 'rejected' | 'expired') =>
+    req<{ approvals: AgentApprovalItem[]; pendingCount: number }>(`/api/agent-approvals${status ? `?status=${status}` : ''}`),
+  approveAgentApproval: (id: string, decidedBy?: string) =>
+    req<{ result: unknown }>(`/api/agent-approvals/${encodeURIComponent(id)}/approve`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decidedBy })
+    }),
+  rejectAgentApproval: (id: string, reason?: string, decidedBy?: string) =>
+    req<{ ok: boolean }>(`/api/agent-approvals/${encodeURIComponent(id)}/reject`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decidedBy, reason })
+    }),
   getTeamTodoConfig: () => req<TeamTodoConfig>('/api/team-todos/config'),
   updateTeamTodoConfig: (patch: TeamTodoConfigPatch) =>
     req<TeamTodoConfig>('/api/team-todos/config', {
@@ -994,7 +1024,17 @@ export const api = {
     req<{
       registeredCount: number;
       skippedCount: number;
-      results: Array<{ absPath: string; caseId: string; caseName: string; existed: boolean; overrodeExclusion?: boolean }>;
+      failedCount: number;
+      results: Array<{
+        absPath: string;
+        caseId: string;
+        caseName: string;
+        existed: boolean;
+        status: 'registered' | 'existing' | 'failed';
+        error?: string;
+        overrodeExclusion?: boolean;
+      }>;
+      warning?: string;
     }>('/api/scan/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

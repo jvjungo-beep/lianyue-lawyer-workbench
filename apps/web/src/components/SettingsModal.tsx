@@ -6,6 +6,7 @@ import {
   isLawFirmModelProvider,
   type CourtIntakeSettings,
   type ModelProviderKind,
+  type QwenReasoningEffort,
   type RuntimeSettingsPublic
 } from '@litigation/shared';
 import { api } from '../api';
@@ -39,6 +40,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
   const [chatModel, setChatModel] = useState('');
   const [chatBaseUrl, setChatBaseUrl] = useState('');
   const [chatContextWindow, setChatContextWindow] = useState('262144');
+  const [qwenReasoningEffort, setQwenReasoningEffort] = useState<QwenReasoningEffort>('low');
   const [chatKey, setChatKey] = useState('');
   const [visionProvider, setVisionProvider] = useState<ModelProviderKind>('deepseek');
   const [visionModel, setVisionModel] = useState('');
@@ -69,6 +71,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     setChatModel(settings?.chatModel || 'qwen3.8-flash');
     setChatBaseUrl(settings?.chatBaseUrl || 'https://47.107.140.75:9443/v1');
     setChatContextWindow(String(settings?.chatContextWindow || 262144));
+    setQwenReasoningEffort(settings?.qwenReasoningEffort || 'low');
     setVisionProvider(settings?.visionProvider || 'law-firm-extranet');
     setVisionModel(settings?.visionModel || 'qwen3.8-flash');
     setVisionBaseUrl(settings?.visionBaseUrl || 'https://47.107.140.75:9443/v1');
@@ -131,6 +134,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
         chatModel,
         chatBaseUrl,
         chatContextWindow: Math.floor(Number(chatContextWindow)) || undefined,
+        qwenReasoningEffort,
         chatApiKey: chatKey || undefined,
         visionProvider,
         visionModel,
@@ -310,7 +314,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                 </section>
                 {showLawFirmSettings && (
                   <section className="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-3">
-                    <div><h4 className="font-semibold text-slate-900">律所模型接口参考</h4><p className="text-[11px] leading-5 text-slate-500 mt-1">支持文字、图片输入、工具调用和流式输出（上下文 262144 tokens，最大输出 16384 tokens，medium 思考等级）；不同人员请勿共享 Key。</p></div>
+                    <div><h4 className="font-semibold text-slate-900">律所 Qwen 思考与接口</h4><p className="text-[11px] leading-5 text-slate-500 mt-1">上下文 262144 tokens，最大输出 16384 tokens。思考档位同时作用于直连、视觉识别及 dsh 网页办案、工作流和微信主 Agent；不同人员请勿共享 Key。</p></div>
+                    <label className="block rounded-md border border-slate-200 bg-white p-3">
+                      <span className="font-medium text-slate-800">思考档位</span>
+                      <select aria-label="Qwen 思考档位" value={qwenReasoningEffort} onChange={(e) => setQwenReasoningEffort(e.target.value as QwenReasoningEffort)} className="mt-1.5 w-full rounded border border-slate-200 bg-white p-2 text-xs">
+                        <option value="low">低（日常事务，推荐）</option>
+                        <option value="medium">中（多步核对）</option>
+                        <option value="high">高（复杂分析，较慢）</option>
+                      </select>
+                      <span className="mt-1.5 block text-[11px] leading-5 text-slate-500">默认低档，优先保证事务处理速度；复杂任务可暂时切换到更高档位。切换后，后续 dsh 任务使用新档位。</span>
+                    </label>
                     <div className="space-y-2 text-[11px] text-slate-600">
                       {LAW_FIRM_MODEL_PRESETS.map((preset) => (
                         <div key={preset.provider} className="rounded border border-slate-200 bg-white p-2.5 space-y-1">

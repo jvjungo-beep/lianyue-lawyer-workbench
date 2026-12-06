@@ -927,6 +927,11 @@ export function listStagedIntakeItems(): IntakeStagedItem[] {
   return loadStagedBundles(ids).filter(stagedOriginalPath).map(({ bundle }) => bundle.item);
 }
 
+export function getStagedIntakeItem(intakeId: string): IntakeStagedItem | undefined {
+  const [entry] = loadStagedBundles([intakeId]);
+  return entry?.intakeId === intakeId && stagedOriginalPath(entry) ? entry.bundle.item : undefined;
+}
+
 function stagedOriginalPath({ intakeId, itemDir, bundle }: LoadedStagedBundle): string | undefined {
   if (bundle.item?.intakeId !== intakeId || bundle.item.status !== 'staged' ||
       typeof bundle.rawFileName !== 'string' || path.basename(bundle.rawFileName) !== bundle.rawFileName) return;

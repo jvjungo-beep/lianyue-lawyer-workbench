@@ -232,6 +232,7 @@ export interface ChatMessageRecord {
 }
 
 export type ModelProviderKind = 'deepseek' | 'openai-compatible' | 'law-firm-intranet' | 'law-firm-extranet';
+export type QwenReasoningEffort = 'low' | 'medium' | 'high';
 
 export interface RuntimeSettingsPublic {
   // Legacy DeepSeek fields retained for existing clients.
@@ -243,6 +244,8 @@ export interface RuntimeSettingsPublic {
   chatBaseUrl: string;
   /** 对话模型上下文窗口（tokens），dsh 内核据此计算自动压缩阈值。 */
   chatContextWindow: number;
+  /** 律所 Qwen 直连与 dsh 共用的思考档位。 */
+  qwenReasoningEffort: QwenReasoningEffort;
   hasChatKey: boolean;
   visionProvider: ModelProviderKind;
   visionModel: string;
@@ -513,6 +516,17 @@ export interface StandaloneTodoInput {
   source?: 'manual' | 'intake';
   sourceIntakeId?: string;
   operationId?: string;
+}
+
+export interface StandaloneTodoDocument {
+  kind: 'intake' | 'wechat';
+  fileName: string;
+  previewable: boolean;
+  caseNumber?: string;
+  docType?: string;
+  summary?: string;
+  matchedCaseId?: string;
+  archive?: { caseId: string; folderPath: string; reason: string };
 }
 
 export interface DashboardData {
@@ -1062,6 +1076,22 @@ export interface WechatRecentResult {
   todoId?: string;
 }
 
+export interface WechatConversationEntry {
+  id: number;
+  at: string;
+  direction: 'incoming' | 'outgoing';
+  sender: string;
+  text: string;
+  status: 'received' | 'processing' | 'processed' | 'unsupported' | 'sending' | 'sent' | 'failed' | 'interrupted' | 'historical';
+  error?: string;
+}
+
+export interface WechatConversationPage {
+  entries: WechatConversationEntry[];
+  nextBefore?: number;
+  channel: Pick<WechatChannelStatus, 'state' | 'detail' | 'lastHeartbeatAt'>;
+}
+
 /** 微信下载的法院文书识别结果（服务端后台任务产出）。 */
 export interface DocumentAnalysis {
   docType: string;
@@ -1380,4 +1410,24 @@ export interface BulkDismissResult {
   dismissed: Array<{ caseId: string; caseName: string; rootPath: string; documentCount: number }>;
   skipped: Array<{ caseId: string; reason: string }>;
   physicalFilesUntouched: true;
+}
+
+// ─── Agent 高危操作审批单（服务端 agent_approvals 表形状） ───────────────
+export type AgentApprovalRisk = 'low' | 'medium' | 'high' | 'critical';
+export type AgentApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
+
+export interface AgentApprovalItem {
+  id: string;
+  fingerprint: string;
+  tool: string;
+  session_kind: 'workbench' | 'wechat' | 'mcp';
+  session_key: string;
+  args_json: string;
+  risk: AgentApprovalRisk;
+  status: AgentApprovalStatus;
+  result_json: string | null;
+  error: string | null;
+  created_at: string;
+  decided_at: string | null;
+  decided_by: string | null;
 }

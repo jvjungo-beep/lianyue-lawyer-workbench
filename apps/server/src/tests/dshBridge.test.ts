@@ -126,7 +126,7 @@ test('hearing preparation loads its skill and reads actual evidence with a read-
   });
   saveDocumentPages(caseId, docId, [{ pageNumber: 1, text: evidence, locatorType: 'line_range', startLine: 1, endLine: 1 }]);
 
-  const requests: Array<{ messages: ChatCompletionMessageParam[]; tools: ChatCompletionTool[] }> = [];
+  const requests: Array<{ messages: ChatCompletionMessageParam[]; tools: ChatCompletionTool[]; reasoning_effort?: string; max_tokens?: number }> = [];
   const draft = `签收单载明 20 件 [[ref:${docId}#page=1|签收单·行1-1]]。签字和验收状态待核。`;
   const model = http.createServer(async (req, res) => {
     let body = '';
@@ -146,8 +146,9 @@ test('hearing preparation loads its skill and reads actual evidence with a read-
   const snapshot = { ...runtimeConfig };
   try {
     Object.assign(runtimeConfig, {
-      allowCloudModels: true, agentEngine: 'dsh', chatProvider: 'deepseek',
-      chatBaseUrl: `http://127.0.0.1:${address.port}/v1`, chatApiKey: 'synthetic-key'
+      allowCloudModels: true, agentEngine: 'dsh', chatProvider: 'law-firm-intranet',
+      chatBaseUrl: `http://127.0.0.1:${address.port}/v1`, lawFirmApiKey: 'synthetic-key',
+      chatModel: 'qwen3.8-flash', qwenReasoningEffort: 'medium'
     });
     const result = await runAgentTurn({
       caseId, skillId: 'hearing-preparation',
@@ -156,6 +157,8 @@ test('hearing preparation loads its skill and reads actual evidence with a read-
     assert.equal(result.engineUsed, 'direct');
     assert.equal(result.finalText, draft);
     assert.equal(requests.length, 2);
+    assert.equal(requests[0].reasoning_effort, 'medium');
+    assert.equal(requests[0].max_tokens, 16384);
     assert.deepEqual(requests[0].tools.map((tool) => tool.function.name), [
       'get_case_profile', 'list_case_tree', 'search_case_evidence', 'read_document_pages'
     ]);
@@ -168,18 +171,22 @@ test('hearing preparation loads its skill and reads actual evidence with a read-
   }
 });
 
-test('buildLegalPatchYaml 为本地模型声明 litigation-local 路由与真实上下文窗口，DeepSeek 官方不声明', () => {
-  const localYaml = buildLegalPatchYaml(caseId, {
+test('buildLegalPatchYaml 为 Qwen 声明思考档位、真实上下文窗口及 insert 路由，DeepSeek 官方不声明', () => {
+  const localPlan = {
     provider: 'litigation-local',
     model: 'qwen3.8-flash',
     maxTokens: 16384,
     localRoute: {
       baseURL: 'http://192.168.8.77:8000/v1',
+      api: 'openai-completions',
+      input: ['text'],
       apiKeyEnv: 'LITIGATION_LOCAL_MODEL_API_KEY',
       contextWindow: 262144,
-      maxTokens: 16384
+      maxTokens: 16384,
+      reasoningEffort: 'high'
     }
-  });
+  } as const;
+  const localYaml = buildLegalPatchYaml(caseId, localPlan);
   assert.match(localYaml, /- id: llm-pi-ai/);
   assert.match(localYaml, /litigation-local:/);
   assert.match(localYaml, /baseURL: "http:\/\/192\.168\.8\.77:8000\/v1"/);
@@ -187,6 +194,16 @@ test('buildLegalPatchYaml 为本地模型声明 litigation-local 路由与真实
   assert.match(localYaml, /apiKeyEnv: "LITIGATION_LOCAL_MODEL_API_KEY"/);
   assert.match(localYaml, /contextWindow: 262144/);
   assert.match(localYaml, /maxTokens: 16384/);
+  assert.match(localYaml, /reasoning: high/);
+  assert.match(localYaml, /reasoningEfforts:\n\s+low: low\n\s+medium: medium\n\s+high: high/);
+  assert.doesNotMatch(localYaml, /off:/);
+
+  const minimalYaml = buildLegalPatchYaml(caseId, localPlan, true);
+  assert.match(minimalYaml, /- insert:\n\s+- id: llm-pi-ai/);
+  assert.match(minimalYaml, /name: "@deepseek-ai\/dsh-llm-pi-ai"/);
+  assert.match(minimalYaml, /reasoning: high/);
+  assert.match(minimalYaml, /reasoningEfforts:\n\s+low: low\n\s+medium: medium\n\s+high: high/);
+
   // MCP 注入与人设补丁不受本地路由影响
   assert.match(localYaml, /litigation-legal-mcp/);
   assert.match(localYaml, /system-prompt/);
@@ -197,6 +214,7 @@ test('buildLegalPatchYaml 为本地模型声明 litigation-local 路由与真实
     maxTokens: 8192
   });
   assert.doesNotMatch(deepseekYaml, /llm-pi-ai/);
+  assert.doesNotMatch(deepseekYaml, /reasoningEfforts|reasoning: (?:low|medium|high)/);
   assert.match(deepseekYaml, /litigation-legal-mcp/);
 });
 

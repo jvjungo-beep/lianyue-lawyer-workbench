@@ -338,6 +338,27 @@ export function getDb(): DatabaseSync {
     }
   }
 
+  // v0.120：Agent 高危操作审批单。fingerprint 由 tool+sessionKey+args 规范化散列，
+  // 同一调用的重复发起映射到同一审批单；批准前只建单不执行，批准后才执行。
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS agent_approvals (
+      id TEXT PRIMARY KEY,
+      fingerprint TEXT NOT NULL UNIQUE,
+      tool TEXT NOT NULL,
+      session_kind TEXT NOT NULL,
+      session_key TEXT NOT NULL DEFAULT '',
+      args_json TEXT NOT NULL,
+      risk TEXT NOT NULL CHECK (risk IN ('low','medium','high','critical')),
+      status TEXT NOT NULL CHECK (status IN ('pending','approved','rejected','expired')),
+      result_json TEXT,
+      error TEXT,
+      created_at TEXT NOT NULL,
+      decided_at TEXT,
+      decided_by TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_approvals_status ON agent_approvals(status, created_at DESC);
+  `);
+
   dbInstance = db;
   return db;
 }

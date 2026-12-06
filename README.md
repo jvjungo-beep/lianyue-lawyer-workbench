@@ -4,13 +4,17 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.122`** · 累计迭代：**122 个版本**（`v0.1` → `v0.122`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.126`** · 累计迭代：**126 个版本**（`v0.1` → `v0.126`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
-| `v0.122` | 2026-12-06 | 金助理默认全链路屏蔽，保留本地建案与委托手续；修复相对保存路径，三轮内容矩阵与两轮 Chrome 共 36 份下载文书、全量测试及构建通过，3090 已重启 | [HANDOVER_v0.122.md](docs/handover/HANDOVER_v0.122.md) |
-| `v0.121` | 2026-12-06 | 全面代码审查修复：所有删除动作二次确认、直连工具与 MCP 校验、收件箱/庭期/时间/法院目录、核心事务与跨机元数据、OCR/编辑器/刑事阅卷/微信稳定性、聊天 XSS 防护与前端加固；全量测试通过并重启 3090 | [HANDOVER_v0.121.md](docs/handover/HANDOVER_v0.121.md) |
-| `v0.120` | 2026-12-06 | 预览不再调用 OCR；全文识别改用 PRO 4000 当前模型。修复法院目录误配、合同审查登记、总控默认民事和原件符号链接 | [HANDOVER_v0.120.md](docs/handover/HANDOVER_v0.120.md) |
+| `v0.126` | 2026-12-06 | 合并远端 v0.125 与当前分支审计/OCR修复；金助理默认全链路屏蔽，保留本地建案与委托手续；修复相对保存路径，三轮 Chrome 共 54 份下载文书、494+84+3+120+1 全测通过并重启 3090 | [HANDOVER_v0.126.md](docs/handover/HANDOVER_v0.126.md) |
+| `v0.125` | 2026-12-06 | 工作台新增 Qwen low/medium/high 三档设置，默认 low；直连、视觉、网页办案、工作流和微信 dsh 统一使用当前档位，切换后重建对应内核；真实 Qwen dsh low 冒烟通过 | [HANDOVER_v0.125.md](docs/handover/HANDOVER_v0.125.md) |
+| `v0.124` | 2026-12-06 | Agent 高危操作审批闸门（审批中心）：破坏性操作批准前只建单不执行、批准后按原参数执行，指纹幂等；high 必批（含 approve_）、critical 硬拒绝、常规写留痕不批；UI 人工直连不挂审批仅 agent 通道挂起；接入 5 个删除/移出端点；TopBar 审批铃铛+审批中心弹窗；微信主控 prompt 防线。471 项服务端、81 项 Web 与四包构建通过 | [HANDOVER_v0.124.md](docs/handover/HANDOVER_v0.124.md) |
+| `v0.123` | 2026-12-04 | 外网千问 dsh 路由使用 Responses，恢复原生图片输入 | [HANDOVER_v0.123.md](docs/handover/HANDOVER_v0.123.md) |
+| `v0.122` | 2026-12-04 | 微信案卷字段查询限于已定位案件及相关材料，支持本机 OCR | [HANDOVER_v0.122.md](docs/handover/HANDOVER_v0.122.md) |
+| `v0.121` | 2026-12-04 | 未立项待办直接预览原件和归档，主控页新增微信 Bot 沟通记录 | [HANDOVER_v0.121.md](docs/handover/HANDOVER_v0.121.md) |
+| `v0.120` | 2026-12-04 | 新增案件确认入口固定可见，保留人工勾选与分类，登记结果更新看板 | [HANDOVER_v0.120.md](docs/handover/HANDOVER_v0.120.md) |
 | `v0.119` | 2026-12-04 | AI 对话统一 dsh，内置 Skill 理解办案指令、待办和收件指导 | [HANDOVER_v0.119.md](docs/handover/HANDOVER_v0.119.md) |
 | `v0.118` | 2026-12-04 | 统一案件搜索与快速换案，支持暂存续办、原件下载、批量归档及既有案件直接生成委托 Word | [HANDOVER_v0.118.md](docs/handover/HANDOVER_v0.118.md) |
 | `v0.117` | 2026-12-04 | 生产标准审查，修复台账迁移、归档回滚与误去重、原件编辑和模型故障降级 | [HANDOVER_v0.117.md](docs/handover/HANDOVER_v0.117.md) |

@@ -10,6 +10,7 @@ import type {
   WechatChannelConfig,
   WechatChannelStateKind,
   WechatChannelStatus,
+  WechatConversationEntry,
   WechatRecentResult
 } from '@litigation/shared';
 import {
@@ -29,6 +30,10 @@ import {
   type WechatChannelState,
   type WechatCredentials
 } from './store.js';
+import {
+  importLegacyWechatConversations, persistWechatConversation, recoverInterruptedWechatConversations,
+  saveWechatConversation, setWechatConversationStatus, trackedWechatSend
+} from './conversation.js';
 import { confirmArchive, confirmArchiveBatch, discardArchive, handleWechatCommand } from './commandAdapter.js';
 import {
   appendCourtIntakeBatch,
@@ -308,6 +313,24 @@ export function startWechatChannel(): void {
   reconcileWechatFiles();
   reconcileStaleCourtIntakes();
   const state = readState();
+  persistWechatConversation(() => {
+    recoverInterruptedWechatConversations();
+    const results = Object.values(readProcessedMessages().results);
+    const legacy: Array<Omit<WechatConversationEntry, 'id'> & { key: string }> = results.map(result => ({
+      key: `legacy:out:${result.key}`, at: result.processedAt, direction: 'outgoing',
+      sender: result.fromUserId, text: result.resultText, status: result.delivered ? 'sent' : 'failed', error: result.deliveryError
+    }));
+    for (const entry of state.recentResults as AuditedRecentResult[]) {
+      const sender = entry.fromUserId || '历史发送人未记录';
+      legacy.push({ key: `legacy:in:${entry.id}`, at: entry.at, direction: 'incoming',
+        sender, text: entry.command, status: 'historical' });
+      const hasReply = results.some(result => result.fromUserId === sender && result.resultText.startsWith(entry.summary)
+        && Math.abs(Date.parse(entry.at) - Date.parse(result.processedAt)) < 30_000);
+      if (!hasReply) legacy.push({ key: `legacy:summary:${entry.id}`, at: entry.at, direction: 'outgoing',
+        sender, text: entry.summary, status: 'historical' });
+    }
+    importLegacyWechatConversations(legacy);
+  });
   if (!state.config.enabled) {
     stateKind = 'disabled';
     detail = '未启用';
@@ -383,6 +406,7 @@ async function messageLoop(signal: AbortSignal, loopId: number): Promise<void> {
       stateKind = 'online';
       detail = '长轮询在线';
       await processWechatUpdateBatch(result, creds, { signal });
+      lastError = undefined;
       failures = 0;
     } catch (err) {
       if (signal.aborted) break;
@@ -415,6 +439,8 @@ export async function handleWechatIncomingMessage(
     createTimeMs: message.create_time_ms
   };
   const key = dependencies.operationKey || wechatTodoOperationId(text, { fromUserId: from }, messageContext);
+  recordReceivedMessage(message, key, text);
+  persistWechatConversation(() => setWechatConversationStatus(`in:${key}`, 'processing'));
   const state = readState();
   state.lastFromUserId = from;
   writeState(state);
@@ -426,12 +452,13 @@ export async function handleWechatIncomingMessage(
   const pendingArchiveBatch = Object.prototype.hasOwnProperty.call(state.pendingArchiveBatches, from)
     ? state.pendingArchiveBatches[from]
     : undefined;
-  const send = dependencies.sendText || sendText;
+  const send = trackedWechatSend(dependencies.sendText || sendText);
   const handleCommand = dependencies.handleCommand || handleWechatCommand;
   let resultText: string;
   let taskId: string | undefined;
   let caseId: string | undefined;
   let todoId: string | undefined;
+  let processingError: string | undefined;
 
   // 法院短信整批归档决策优先于普通指令：同一条短信只问一次，回复
   // 「归档 / 暂未归档 / 归档到某案 / 取消」在这里统一执行。斜杠指令不拦截。
@@ -605,7 +632,8 @@ export async function handleWechatIncomingMessage(
         })();
       }
     } catch (err) {
-      resultText = `指令处理失败：${err instanceof Error ? err.message : String(err)}`;
+      processingError = err instanceof Error ? err.message : String(err);
+      resultText = `指令处理失败：${processingError}`;
     }
   }
 
@@ -639,7 +667,20 @@ export async function handleWechatIncomingMessage(
     deliveryError = err instanceof Error ? err.message : String(err);
     lastError = deliveryError;
   }
+  persistWechatConversation(() => setWechatConversationStatus(
+    `in:${key}`, processingError ? 'failed' : 'processed', processingError
+  ));
   return { key, fromUserId: from, resultText, taskId, caseId, todoId, delivered, deliveryError };
+}
+
+function recordReceivedMessage(message: IlinkMessage, key: string, text: string): void {
+  const date = new Date(message.create_time_ms ?? Date.now());
+  const at = Number.isFinite(date.getTime()) ? date.toISOString() : new Date().toISOString();
+  persistWechatConversation(() => saveWechatConversation({
+    key: `in:${key}`, at, direction: 'incoming', sender: message.from_user_id!,
+    text: text || '收到非文本消息，当前通道未取得可处理的正文',
+    status: text ? 'received' : 'unsupported'
+  }));
 }
 
 /**
@@ -649,7 +690,7 @@ export async function handleWechatIncomingMessage(
 function batchMessageKey(message: IlinkMessage, batchCursor: string, index: number): string {
   const text = extractMessageText(message);
   const from = message.from_user_id || '';
-  if (!text || !from) return '';
+  if (!from || message.message_type === 2) return '';
   const context: WechatMessageContext = {
     text,
     fromUserId: from,
@@ -683,6 +724,9 @@ export async function processWechatUpdateBatch(
   const batchCursor = result.getUpdatesBuf || currentBuf || 'unpositioned';
   const journalId = `batch-${crypto.createHash('sha256').update(batchCursor, 'utf8').digest('hex')}`;
   const plannedKeys = result.msgs.map((message, index) => batchMessageKey(message, batchCursor, index));
+  result.msgs.forEach((message, index) => {
+    if (plannedKeys[index]) recordReceivedMessage(message, plannedKeys[index], extractMessageText(message));
+  });
   beginProcessedBatch(journalId, plannedKeys.filter(Boolean));
   for (const [index, message] of result.msgs.entries()) {
     if (options.signal?.aborted) return;
@@ -704,7 +748,7 @@ export async function processWechatUpdateBatch(
       if (!cached.delivered) {
         const config = readState().config;
         // 只补发已保存的回执，不重新执行命令；成功后才标记 delivered。
-        await send({
+        await trackedWechatSend(send)({
           baseUrl: creds.baseUrl,
           botToken: creds.botToken,
           to: cached.fromUserId,
@@ -723,6 +767,9 @@ export async function processWechatUpdateBatch(
       runIntake: options.runIntake,
       resolveWechatUser: options.resolveWechatUser,
       operationKey: key
+    }).catch(error => {
+      persistWechatConversation(() => setWechatConversationStatus(`in:${key}`, 'failed', (error as Error).message));
+      throw error;
     });
     if (!outcome) continue;
     saveProcessedMessage({
@@ -935,7 +982,7 @@ export async function testWechat(): Promise<{ ok: boolean; message: string }> {
     return { ok: false, message: '尚未收到过微信消息，请先在微信里给助理发一条 /help' };
   }
   try {
-    await sendText({
+    await trackedWechatSend(sendText)({
       baseUrl: state.credentials.baseUrl,
       botToken: state.credentials.botToken,
       to: state.lastFromUserId,

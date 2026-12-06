@@ -1,4 +1,6 @@
-import type { ModelProviderKind } from './types.js';
+import type { ModelProviderKind, QwenReasoningEffort } from './types.js';
+
+export const QWEN_REASONING_EFFORTS = ['low', 'medium', 'high'] as const satisfies readonly QwenReasoningEffort[];
 
 export interface LawFirmModelPreset {
   provider: Extract<ModelProviderKind, 'law-firm-intranet' | 'law-firm-extranet'>;
@@ -8,7 +10,7 @@ export interface LawFirmModelPreset {
   anthropicBaseUrl: string;
   contextWindowTokens: number;
   maxOutputTokens: number;
-  defaultReasoningEffort: 'medium';
+  defaultReasoningEffort: QwenReasoningEffort;
 }
 
 export const LAW_FIRM_MODEL_PRESETS: readonly LawFirmModelPreset[] = [
@@ -20,7 +22,7 @@ export const LAW_FIRM_MODEL_PRESETS: readonly LawFirmModelPreset[] = [
     anthropicBaseUrl: 'http://192.168.8.77:8000',
     contextWindowTokens: 262144,
     maxOutputTokens: 16384,
-    defaultReasoningEffort: 'medium'
+    defaultReasoningEffort: 'low'
   },
   {
     provider: 'law-firm-extranet',
@@ -30,7 +32,7 @@ export const LAW_FIRM_MODEL_PRESETS: readonly LawFirmModelPreset[] = [
     anthropicBaseUrl: 'https://47.107.140.75:9443',
     contextWindowTokens: 262144,
     maxOutputTokens: 16384,
-    defaultReasoningEffort: 'medium'
+    defaultReasoningEffort: 'low'
   }
 ] as const;
 

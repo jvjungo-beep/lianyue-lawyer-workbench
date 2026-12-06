@@ -10,15 +10,18 @@
 import path from 'node:path';
 import { listCaseDirectories } from '../caseFiles.js';
 import { getPublicSettings } from '../config.js';
-import { listCases } from '../db.js';
+import { getCaseRow, listCases } from '../db.js';
+import { isCaseUnderExcludedSyncRoot } from '../excludedSyncRoots.js';
 import {
   createModelClient,
   getModelRequestDefaults,
   resolveChatModel
 } from '../modelProvider.js';
-import { completeStandaloneTodosBySourceIntakeId } from '../standaloneTodoService.js';
+import { completeStandaloneTodosBySourceIntakeId, listStandaloneTodos } from '../standaloneTodoService.js';
 import { createDeadline } from '../workflowService.js';
 import { sendText } from './ilinkClient.js';
+import { findWechatCourtSource, rememberWechatCourtSource } from './courtSources.js';
+import { recommendArchiveFolder, type StandaloneTodoRecord } from '@litigation/shared';
 import type { WechatCredentials } from './store.js';
 import {
   resolveSuggestedFolder,
@@ -422,6 +425,69 @@ function batchSummary(batch: PendingCourtIntakeBatch): string {
   return batch.items.map((item) => item.fileName).join('、');
 }
 
+const archivingCourtSources = new Set<string>();
+
+export function recommendWechatCourtArchive(item: PendingCourtIntakeItem, caseId: string) {
+  const row = getCaseRow(caseId);
+  if (!row || row.profile.excluded || isCaseUnderExcludedSyncRoot(row.rootPath)) throw new Error('案件不存在或已从看板移出');
+  if (item.archivedCaseId && item.archivedCaseId !== caseId) throw new Error('这份文书已入卷，请选择原归档案件继续转入待办');
+  const suggestion = recommendArchiveFolder({
+    targetFolderPath: item.suggestedStandardFolder || standardFolderForDocType(item.docType),
+    docType: item.docType || '法院文书',
+    fileName: item.fileName,
+    realDirs: listCaseDirectories(caseId)
+  });
+  return { ...suggestion, caseId };
+}
+
+export async function archiveStandaloneWechatTodo(
+  todo: StandaloneTodoRecord,
+  caseId: string,
+  confirmedFolder: string,
+  writeDeadline: (input: Parameters<typeof createDeadline>[0]) => unknown | Promise<unknown> = createDeadline
+) {
+  const item = findWechatCourtSource(todo);
+  if (!item || !item.standaloneSourceId) throw new Error('未找到可核验的微信文书原件');
+  const source = item.standaloneSourceId;
+  if (todo.status !== 'pending' || archivingCourtSources.has(source)) throw new Error('这份文书已处理或正在归档');
+  const suggestion = recommendWechatCourtArchive(item, caseId);
+  if (confirmedFolder !== suggestion.folderPath) throw new Error('归档目录建议已变化，请重新选择案件并确认');
+  archivingCourtSources.add(source);
+  try {
+    const result = await archiveWechatFileToCaseFolder({ ...item, caseId, folderPath: confirmedFolder });
+    rememberWechatCourtSource({ ...item, archivedCaseId: caseId });
+    // Remove the individual item from any pending WeChat decision after the copy.
+    const state = readState();
+    for (const [owner, batches] of Object.entries(state.pendingCourtIntakes)) {
+      state.pendingCourtIntakes[owner] = batches.map(batch => ({
+        ...batch,
+        items: batch.items.filter(entry => entry.standaloneSourceId !== source)
+      })).filter(batch => batch.items.length > 0);
+    }
+    writeState(state);
+    if (result.warning) return { ...result, warning: `${result.warning}；未立项待办仍保留` };
+    try {
+      for (const entry of listStandaloneTodos().filter(record => record.sourceIntakeId === source)) {
+        const operation = entry.operationId || '';
+        const eventType = operation.startsWith(`${source}:hearing:`) ? '开庭'
+          : operation.startsWith(`${source}:preservation:`) ? '保全到期' : '法院文书';
+        await writeDeadline({
+          caseId, eventType, title: entry.title, eventDate: entry.eventDate, eventTime: entry.eventTime,
+          place: entry.place, notes: entry.notes, sourceDocId: result.docId,
+          propertySummary: eventType === '保全到期' ? item.preservationExpiries?.find(expiry => expiry.eventDate === entry.eventDate)?.propertySummary : undefined,
+          operationId: operation ? `${operation}:case` : `${source}:${entry.id}:case`
+        });
+      }
+      completeStandaloneTodosBySourceIntakeId(source);
+    } catch (error) {
+      return { ...result, warning: `材料已归档，未立项待办仍保留：${error instanceof Error ? error.message : String(error)}` };
+    }
+    return result;
+  } finally {
+    archivingCourtSources.delete(source);
+  }
+}
+
 async function archiveBatch(
   from: string,
   batch: PendingCourtIntakeBatch,
@@ -435,15 +501,24 @@ async function archiveBatch(
   let remaining = batch.items.filter((item) => item.status !== 'done');
   for (const item of remaining) {
     if (item.status === 'analyzing') continue;
+    const source = item.standaloneSourceId;
+    if (source && archivingCourtSources.has(source)) {
+      failed.push(`${item.fileName}：工作台正在处理`);
+      continue;
+    }
+    if (source) archivingCourtSources.add(source);
     try {
       const folderPath = targetFolderFor(item, caseId, deps, caseId === batch.targetCaseId);
-      const result = await archive({ filePath: item.filePath, caseId, folderPath });
-      moveStandaloneTodosToCase(item, caseId, caseName, deps);
+      const result = await archive({ filePath: item.filePath, caseId, folderPath, fileName: item.fileName });
+      if (source && !deps.archiveFile) rememberWechatCourtSource({ ...item, archivedCaseId: caseId });
+      if (!result.warning) moveStandaloneTodosToCase(item, caseId, caseName, deps);
       done.push(`${item.fileName} → ${result.relPath}`);
       item.status = 'done';
       item.suggestedFolderPath = folderPath;
     } catch (err) {
       failed.push(`${item.fileName}：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      if (source) archivingCourtSources.delete(source);
     }
   }
   remaining = remaining.filter((item) => item.status !== 'done');

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import OpenAI from 'openai';
 import { DeepSeekHarness, type HarnessNotification } from '@deepseek-ai/dsh-sdk-client';
-import type { CaseProfile, ChatMessageRecord } from '@litigation/shared';
+import { QWEN_REASONING_EFFORTS, type CaseProfile, type ChatMessageRecord } from '@litigation/shared';
 import { RETAINER_AGENT_TOOL_DESCRIPTION, RETAINER_AGENT_TOOL_NAME, RETAINER_AGENT_TOOL_PARAMETERS } from '@litigation/shared';
 import { getEffectiveChatApiKey, runtimeConfig, WORKSPACE_ROOT } from './config.js';
 import {
@@ -79,7 +79,7 @@ export interface AgentTurnResult {
 interface CachedHarnessEntry {
   harness: DeepSeekHarness;
   caseId: string;
-  /** provider|model|baseUrl|contextWindow|key 的指纹，任一变化即重建内核子进程。 */
+  /** provider|model|baseUrl|contextWindow|reasoningEffort|key 的指纹，任一变化即重建内核子进程。 */
   routeKey: string;
 }
 
@@ -130,26 +130,33 @@ function resolveDshBin(): string {
  * 1) 把编码 Agent 人设替换为中文诉讼律师助手
  * 2) 注入诉讼法律 stdio MCP 服务
  * 3) 本地/内网模型时，向内置（休眠态）的 dsh-llm-pi-ai 适配器声明 litigation-local 路由，
- *    并显式声明 contextWindow，让内核的自动压缩按真实窗口计算阈值
+ *    并显式声明 contextWindow，让内核的自动压缩按真实窗口计算阈值；律所 Qwen 同时声明
+ *    当前 reasoning 档位与 low/medium/high 映射，确保自定义模型真正发送推理参数
  */
 function buildLocalRouteSection(plan: DshRoutePlan, insert = false): string {
   if (!plan.localRoute) return '';
   const declaration = insert ? '  name: "@deepseek-ai/dsh-llm-pi-ai"\n' : '';
+  const reasoningProfile = plan.localRoute.reasoningEffort
+    ? `        reasoning: ${plan.localRoute.reasoningEffort}\n`
+    : '';
+  const reasoningModel = plan.localRoute.reasoningEffort
+    ? `            reasoningEfforts:\n${QWEN_REASONING_EFFORTS.map((effort) => `              ${effort}: ${effort}`).join('\n')}\n`
+    : '';
   const row = `- id: llm-pi-ai
 ${declaration}  config:
     providers:
       ${plan.provider}:
         displayName: ${JSON.stringify('诉讼工作台本地模型')}
         baseURL: ${JSON.stringify(plan.localRoute.baseURL)}
-        api: openai-completions
+        api: ${plan.localRoute.api}
         apiKeyEnv: ${JSON.stringify(plan.localRoute.apiKeyEnv)}
         defaultContextWindow: ${plan.localRoute.contextWindow}
-        models:
+${reasoningProfile}        models:
           - id: ${JSON.stringify(plan.model)}
             contextWindow: ${plan.localRoute.contextWindow}
             maxTokens: ${plan.localRoute.maxTokens}
-            input: [text]
-`
+            input: [${plan.localRoute.input.join(', ')}]
+${reasoningModel}`
   return insert ? `- insert:\n${row.trimEnd().split('\n').map((line) => `    ${line}`).join('\n')}\n` : row;
 }
 
@@ -209,6 +216,10 @@ export function buildWechatPatchYaml(senderKey: string, plan: DshRoutePlan): str
       你是律师工作台的微信主 Agent（基于 {{model}}）。用户已明确授权完整工程能力，
       请直接利用 dsh 原生工具与专用 skill 完成任务，并如实说明真实执行结果。
       执行任何删除动作（包括删除文件、文件夹、案卷记录、待办、暂存材料、历史记录等）前，必须先向用户说明删除对象并等待用户明确二次确认（double check），未经确认严禁直接删除。
+      调用删除、移出平台、删除文件/节点等破坏性接口时，若返回 APPROVAL_REQUIRED，
+      说明该动作已进入工作台「审批中心」：如实把审批号与待审批内容告知用户，
+      请其到工作台核对批准；不得自行调用 approve/reject 接口替用户批准，
+      不得绕过审批直接改写、删除本地文件，不得盲目重复提交。
 - id: sandbox-policy
   config:
     mode: danger-full-access
@@ -236,7 +247,10 @@ function dshRouteKey(plan: DshRoutePlan, apiKey: string): string {
     plan.provider,
     plan.model,
     plan.localRoute?.baseURL ?? '',
+    plan.localRoute?.api ?? '',
+    plan.localRoute?.input.join(',') ?? '',
     plan.localRoute?.contextWindow ?? 0,
+    plan.localRoute?.reasoningEffort ?? '',
     apiKey
   ].join('|');
 }

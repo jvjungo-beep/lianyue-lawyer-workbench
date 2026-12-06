@@ -345,6 +345,44 @@ test('同案配置变更、旧内核 close、新内核 start/run 严格串行', 
   assert.deepEqual(events, ['start-1', 'run-1', 'close-1', 'start-2', 'run-2']);
 });
 
+test('仅 Qwen 思考档位变更也会关闭旧内核并串行启动新内核', async () => {
+  Object.assign(runtimeConfig, {
+    chatProvider: 'law-firm-intranet',
+    chatBaseUrl: directBaseUrl,
+    chatModel: 'qwen3.8-flash',
+    lawFirmApiKey: 'synthetic-qwen-key',
+    qwenReasoningEffort: 'low'
+  });
+  let resolveFirst!: (value: { finalResponse: string }) => void;
+  const firstResult = new Promise<{ finalResponse: string }>((resolve) => { resolveFirst = resolve; });
+  const events: string[] = [];
+  let generation = 0;
+  __setDshHarnessFactoryForTests(() => {
+    const current = ++generation;
+    return {
+      start: async () => { events.push(`start-${current}`); },
+      run: () => {
+        events.push(`run-${current}`);
+        return current === 1 ? firstResult : Promise.resolve({ finalResponse: '高档位答案' });
+      },
+      close: async () => { events.push(`close-${current}`); },
+      client: { request: async () => ({}) }
+    } as unknown as DeepSeekHarness;
+  });
+
+  const first = startTurn('task_qwen_reasoning_low', { timeoutMs: 0, idleTimeoutMs: 0, heartbeatIntervalMs: 0 });
+  await waitFor(() => events.includes('run-1'), 'low reasoning run did not start');
+  runtimeConfig.qwenReasoningEffort = 'high';
+  const second = startTurn('task_qwen_reasoning_high', { timeoutMs: 0, idleTimeoutMs: 0, heartbeatIntervalMs: 0 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events, ['start-1', 'run-1']);
+
+  resolveFirst({ finalResponse: '低档位答案' });
+  assert.equal((await first.promise).finalText, '低档位答案');
+  assert.equal((await second.promise).finalText, '高档位答案');
+  assert.deepEqual(events, ['start-1', 'run-1', 'close-1', 'start-2', 'run-2']);
+});
+
 test('closeCaseRuntime 可取消并关闭指定案件运行，不影响接口可调用性', async () => {
   const harness = installNeverReturningHarness();
   const turn = startTurn('task_close_case_runtime', { timeoutMs: 0, idleTimeoutMs: 0, heartbeatIntervalMs: 0 });

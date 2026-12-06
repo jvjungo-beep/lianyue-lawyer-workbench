@@ -80,7 +80,10 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   const [rootPath, setRootPath] = useState(defaultRootPath);
   const [maxDepth, setMaxDepth] = useState(5);
   const [scanning, setScanning] = useState(false);
-  const [registering, setRegistering] = useState(false);
+  const [candidateAction, setCandidateAction] = useState<'register' | 'ignore' | null>(null);
+  const [registrationFeedback, setRegistrationFeedback] = useState('');
+  const [registrationErrors, setRegistrationErrors] = useState<Record<string, string>>({});
+  const [boardRefreshed, setBoardRefreshed] = useState(false);
   const [registrationBlocked, setRegistrationBlocked] = useState(false);
 
   const [statusMessage, setStatusMessage] = useState('');
@@ -90,14 +93,18 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   const [errorMessage, setErrorMessage] = useState('');
 
   const [items, setItems] = useState<ScannedCaseItem[]>([]);
-  const [counts, setCounts] = useState<LocalScanCounts>(EMPTY_COUNTS);
   const [summary, setSummary] = useState<LocalScanSummary | null>(null);
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
+  const [categoryOverrides, setCategoryOverrides] = useState<Partial<Record<string, CaseBusinessCategory>>>({});
   const [categoryFilter, setCategoryFilter] = useState<'all' | CaseBusinessCategory>('all');
   const [keyword, setKeyword] = useState('');
 
   const abortRef = useRef<AbortController | null>(null);
   const sessionRef = useRef(0);
+  const incrementalResultsRef = useRef(initialMode === 'incremental');
+  const loadedCandidatesRef = useRef(false);
+  const loadedConfigRef = useRef(false);
+  const candidateActionRef = useRef(false);
   const [scanStatus, setScanStatus] = useState<IncrementalScanStatus | null>(null);
   const [scanConfig, setScanConfig] = useState<IncrementalScanConfig>({ enabled: false, roots: [], intervalMinutes: 5, maxDepth: 3, maxDirsPerRun: 100 });
   const [savingScanConfig, setSavingScanConfig] = useState(false);
@@ -111,15 +118,19 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
       const status = await api.getIncrementalScanStatus();
       if (session !== sessionRef.current) return;
       setScanStatus(status);
-      setScanConfig(status.config);
-      if (initialMode === 'incremental') {
+      if (!loadedConfigRef.current) {
+        loadedConfigRef.current = true;
+        setScanConfig(status.config);
+      }
+      if (incrementalResultsRef.current && !candidateActionRef.current) {
         const result = await api.listIncrementalScanCandidates();
         if (session !== sessionRef.current) return;
         setItems(result.items);
-        setCounts(recomputeCounts(result.items));
-        setSelectedIds(Object.fromEntries(result.items.map(item => [item.id, !item.alreadyRegisteredCaseId])));
-        setRegistrationBlocked(false);
-        setStatusMessage(result.items.length ? `发现 ${result.items.length} 个新增或变化的未登记目录，请核对后选择登记` : '当前没有待确认的新增案件');
+        if (!loadedCandidatesRef.current) {
+          loadedCandidatesRef.current = true;
+          setSelectedIds(Object.fromEntries(result.items.map(item => [item.id, !item.alreadyRegisteredCaseId])));
+        }
+        setStatusMessage(result.items.length ? `发现 ${result.items.length} 个待确认案件，请核对分类后确认纳入看板` : '当前没有待确认的新增案件');
       }
     } catch (err) {
       if (session === sessionRef.current) setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -135,7 +146,11 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const session = ++sessionRef.current;
-    setItems([]); setCounts(EMPTY_COUNTS); setSummary(null); setSelectedIds({});
+    incrementalResultsRef.current = initialMode === 'incremental';
+    loadedCandidatesRef.current = false;
+    loadedConfigRef.current = false;
+    candidateActionRef.current = false;
+    setItems([]); setSummary(null); setSelectedIds({}); setCategoryOverrides({});
     setCategoryFilter('all'); setKeyword(''); setErrorMessage(''); setStatusMessage('');
     setRegistrationBlocked(false);
     setExcludedRoots([]);
@@ -144,7 +159,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
       .then((result) => { if (session === sessionRef.current) setExcludedRoots(result.items); })
       .catch(() => { /* 排除清单不可读时不阻断扫描 */ });
     void refreshIncremental(session);
-    const poll = initialMode === 'incremental' ? window.setInterval(() => void refreshIncremental(session), 3000) : undefined;
+    const poll = initialMode === 'incremental' ? window.setInterval(() => void refreshIncremental(), 3000) : undefined;
     return () => {
       window.clearInterval(poll);
       abortRef.current?.abort();
@@ -193,6 +208,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   };
 
   const handleStartScan = async (fullDisk = false, rootsOverride?: string[]) => {
+    if (candidateActionRef.current) return;
     if (scanning) {
       abortRef.current?.abort();
       abortRef.current = null;
@@ -212,14 +228,18 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
 
     const controller = new AbortController();
     const session = ++sessionRef.current;
+    incrementalResultsRef.current = false;
     abortRef.current = controller;
     setScanning(true);
     setRegistrationBlocked(true);
     setErrorMessage('');
     setSummary(null);
     setItems([]);
-    setCounts(EMPTY_COUNTS);
     setSelectedIds({});
+    setCategoryOverrides({});
+    setRegistrationFeedback('');
+    setRegistrationErrors({});
+    setBoardRefreshed(false);
     setCategoryFilter('all');
     setKeyword('');
     setInspectedDirs(0);
@@ -254,9 +274,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             setItems((prev) => {
               const existing = new Set(prev.map((x) => x.absPath));
               const appended = ev.cases.filter((c) => !existing.has(c.absPath));
-              const merged = [...prev, ...appended];
-              setCounts(recomputeCounts(merged));
-              return merged;
+              return [...prev, ...appended];
             });
             setSelectedIds((prev) => {
               const next = { ...prev };
@@ -276,7 +294,6 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
             setInspectedDirs(finalSummary.inspectedDirCount);
             setLlmRounds(finalSummary.llmRoundCount);
             setItems(finalSummary.cases);
-            setCounts(finalSummary.counts);
             setSelectedIds((prev) => {
               const next: Record<string, boolean> = {};
               for (const c of finalSummary.cases) {
@@ -404,27 +421,34 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   };
 
   const ignoreSelected = async () => {
-    const ids = Object.keys(selectedIds).filter(id => selectedIds[id]);
-    if (!ids.length) return;
+    if (candidateActionRef.current || !incrementalResultsRef.current || !selectedToRegister.length) return;
+    candidateActionRef.current = true;
+    setCandidateAction('ignore');
+    const session = ++sessionRef.current;
     try {
-      const status = await api.ignoreIncrementalScanCandidates(ids);
+      const status = await api.ignoreIncrementalScanCandidates(selectedToRegister.map(item => item.id));
       setScanStatus(status);
-      await refreshIncremental();
+      const ignored = new Set(selectedToRegister.map(item => item.id));
+      setItems(prev => prev.filter(item => !ignored.has(item.id)));
+      setSelectedIds(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => !ignored.has(id))));
       onNotify('已忽略勾选的候选；目录再次变化时会重新提醒');
     } catch (err) { onNotify(`忽略失败：${err instanceof Error ? err.message : String(err)}`); }
+    finally {
+      candidateActionRef.current = false;
+      setCandidateAction(null);
+      await refreshIncremental(session);
+    }
   };
 
-  const handleCategoryChange = (id: string, nextCategory: CaseBusinessCategory) => {
-    setItems((prev) => {
-      const updated = prev.map((item) => (item.id === id ? { ...item, category: nextCategory } : item));
-      setCounts(recomputeCounts(updated));
-      return updated;
-    });
-  };
+  const reviewItems = useMemo(() => items.map(item => {
+    const category = categoryOverrides[item.id];
+    return category ? { ...item, category } : item;
+  }), [items, categoryOverrides]);
+  const counts = useMemo(() => recomputeCounts(reviewItems), [reviewItems]);
 
   const filteredItems = useMemo(() => {
     const q = keyword.trim().toLowerCase();
-    return items.filter((item) => {
+    return reviewItems.filter((item) => {
       if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
       if (!q) return true;
       return (
@@ -435,7 +459,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
         item.reason.toLowerCase().includes(q)
       );
     });
-  }, [items, categoryFilter, keyword]);
+  }, [reviewItems, categoryFilter, keyword]);
 
   const selectableItems = useMemo(
     () => filteredItems.filter((item) => !item.alreadyRegisteredCaseId),
@@ -443,9 +467,11 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   );
 
   const selectedToRegister = useMemo(
-    () => items.filter((item) => !item.alreadyRegisteredCaseId && selectedIds[item.id]),
-    [items, selectedIds]
+    () => reviewItems.filter((item) => !item.alreadyRegisteredCaseId && selectedIds[item.id]),
+    [reviewItems, selectedIds]
   );
+  const hiddenSelectedCount = selectedToRegister.length - selectableItems.filter(item => selectedIds[item.id]).length;
+  const blockReason = scanRegistrationBlockReason({ registrationBlocked, selectedCount: selectedToRegister.length });
 
   const visibleScanRoots = scanConfig.roots.filter(
     (root) => !excludedRoots.some((item) => isPathWithin(item.path, root))
@@ -466,14 +492,13 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   };
 
   const handleRegisterSelected = async () => {
-    const blockReason = scanRegistrationBlockReason({ registrationBlocked, selectedCount: selectedToRegister.length });
-    if (blockReason) {
-      onNotify(blockReason);
-      if (registrationBlocked) setErrorMessage(blockReason);
-      return;
-    }
-    setRegistering(true);
-    const session = sessionRef.current;
+    if (candidateActionRef.current || scanning || blockReason) return;
+    candidateActionRef.current = true;
+    setCandidateAction('register');
+    setRegistrationFeedback('');
+    setRegistrationErrors({});
+    setBoardRefreshed(false);
+    const session = ++sessionRef.current;
     try {
       const res = await api.registerScannedCases(
         selectedToRegister.map((c) => ({
@@ -488,36 +513,52 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
         }))
       );
       if (session !== sessionRef.current) return;
-      const registeredMap = new Map(res.results.map((r) => [r.absPath, r.caseId]));
+      const registeredMap = new Map<string, string>();
+      const errors: Record<string, string> = {};
+      res.results.forEach((result, index) => {
+        const item = selectedToRegister[index];
+        if (result.caseId) registeredMap.set(item.id, result.caseId);
+        else errors[item.id] = result.error || '登记失败';
+      });
+      setRegistrationErrors(errors);
       setItems((prev) =>
-        prev.map((item) =>
-          registeredMap.has(item.absPath)
-            ? { ...item, alreadyRegisteredCaseId: registeredMap.get(item.absPath) || item.alreadyRegisteredCaseId }
-            : item
-        )
+        prev.map(item => ({ ...item, alreadyRegisteredCaseId: registeredMap.get(item.id) ?? item.alreadyRegisteredCaseId }))
       );
       setSelectedIds((prev) => {
         const next = { ...prev };
-        for (const item of selectedToRegister) {
-          delete next[item.id];
-        }
+        for (const id of registeredMap.keys()) delete next[id];
         return next;
       });
-      await onRegistered(res.registeredCount);
-      if (session === sessionRef.current && initialMode === 'incremental') await refreshIncremental(session);
-      onNotify(`已将 ${res.registeredCount} 个案件登记至工作台（仅建立索引，未改动磁盘原目录）`);
+      const feedback = [
+        res.registeredCount ? `已纳入看板 ${res.registeredCount} 个案件` : '',
+        res.skippedCount ? `${res.skippedCount} 个案件已在看板` : '',
+        res.failedCount ? `${res.failedCount} 个登记失败，请查看对应案件并重试` : '',
+        res.warning
+      ].filter(Boolean);
+      if (registeredMap.size) {
+        try {
+          await onRegistered(res.registeredCount);
+          setBoardRefreshed(true);
+        } catch {
+          feedback.push('看板刷新失败，请重新加载页面');
+        }
+      }
+      setRegistrationFeedback(feedback.join('；'));
     } catch (err) {
       if (session !== sessionRef.current) return;
-      onNotify(`登记失败：${err instanceof Error ? err.message : String(err)}`);
+      setRegistrationFeedback(`登记请求失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      if (session === sessionRef.current) setRegistering(false);
+      if (session === sessionRef.current) {
+        candidateActionRef.current = false;
+        setCandidateAction(null);
+        if (incrementalResultsRef.current) void refreshIncremental(session);
+      }
     }
   };
 
   const handleExportReport = () => {
-    if (items.length === 0) return;
+    if (reviewItems.length === 0) return;
     const nowText = new Date().toLocaleString('zh-CN');
-    const currentCounts = recomputeCounts(items);
     const lines: string[] = [
       '# 本地案件 AI 智能盘点报告',
       '',
@@ -530,18 +571,18 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
       '',
       '| 业务类别 | 数量 |',
       '| --- | ---: |',
-      `| 案件总计 | ${currentCounts.total} |`,
-      `| 民事案件 | ${currentCounts.civil} |`,
-      `| 刑事案件 | ${currentCounts.criminal} |`,
-      `| 常年顾问案件 | ${currentCounts.retainer} |`,
-      `| 专项非诉讼法律服务案件 | ${currentCounts.non_litigation} |`,
+      `| 案件总计 | ${counts.total} |`,
+      `| 民事案件 | ${counts.civil} |`,
+      `| 刑事案件 | ${counts.criminal} |`,
+      `| 常年顾问案件 | ${counts.retainer} |`,
+      `| 专项非诉讼法律服务案件 | ${counts.non_litigation} |`,
       '',
       '## 二、案件明细清单',
       ''
     ];
 
     (['civil', 'criminal', 'retainer', 'non_litigation'] as CaseBusinessCategory[]).forEach((cat) => {
-      const group = items.filter((i) => i.category === cat);
+      const group = reviewItems.filter((i) => i.category === cat);
       lines.push(`### ${CASE_BUSINESS_CATEGORY_LABELS[cat]}（${group.length}）`, '');
       if (group.length === 0) {
         lines.push('（无）', '');
@@ -575,25 +616,26 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="AI 一键扫描本地案件"
+        aria-labelledby="local-scan-heading"
         className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-[#dce1e8] bg-white shadow-2xl"
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#e5e8ed] px-6 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-[#e5e8ed] px-6 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#f9edf0] text-[#a61e3c]">
               <ScanSearch className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-[#17243a]">{initialMode === 'incremental' ? '新增案件检查' : 'AI 一键扫描本地案件'}</h2>
+              <h2 id="local-scan-heading" className="text-base font-semibold text-[#17243a]">{initialMode === 'incremental' ? '新增案件检查' : 'AI 一键扫描本地案件'}</h2>
               <p className="text-[11px] text-slate-500">
-                由 Qwen / 当前对话模型自主理解目录层级与文档特征，穿透识别独立子项目并区分四大业务类别（全过程严格只读）
+                {initialMode === 'incremental' ? '核对候选案件与业务类别，确认后纳入看板。' : 'AI 只读扫描目录，识别案件和业务类别。'}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
+            disabled={Boolean(candidateAction)}
             className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
             aria-label="关闭"
           >
@@ -601,213 +643,224 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
           </button>
         </div>
 
-        {/* Incremental monitoring: persisted, opt-in, and never registers cases automatically. */}
-        <div className="border-b border-[#e5e8ed] bg-white px-6 py-3.5">
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
-            <label className="flex items-center gap-2 font-medium text-slate-700">
-              <input type="checkbox" checked={scanConfig.enabled} onChange={event => setScanConfig({ ...scanConfig, enabled: event.target.checked })} className="rounded border-slate-300 text-[#a61e3c]" />
-              自动检查指定目录的新增案件
-            </label>
-            <span className="text-[11px] text-slate-400">默认关闭；只读检查，发现候选后仍需人工勾选登记</span>
-            <div className="ml-auto flex items-center gap-2">
-              <select aria-label="自动检查间隔" value={scanConfig.intervalMinutes} onChange={event => setScanConfig({ ...scanConfig, intervalMinutes: Number(event.target.value) })} className="h-8 rounded border border-slate-200 bg-white px-2 text-xs">
-                {[1, 5, 15, 30, 60].map(minutes => <option key={minutes} value={minutes}>每 {minutes} 分钟</option>)}
-              </select>
-              <button type="button" disabled={savingScanConfig} onClick={() => void saveIncrementalConfig(false)} className="btn-secondary h-8 px-3 text-xs cursor-pointer disabled:opacity-50">保存设置</button>
-              <button type="button" disabled={savingScanConfig || !scanConfig.enabled || !visibleScanRoots.length} onClick={() => void saveIncrementalConfig(true)} className="brand-primary h-8 px-3 text-xs text-white cursor-pointer disabled:opacity-45">立即检查</button>
-            </div>
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <button type="button" onClick={() => setPickerMode('monitor')} className="btn-secondary h-7 px-2.5 text-[11px] cursor-pointer"><Plus className="mr-1 inline h-3 w-3" />添加监控目录</button>
-            <button
-              type="button"
-              onClick={() => void applyNutstoreRootsOnly()}
-              disabled={discoveringRoots}
-              title="读取坚果云客户端的同步范围，自动加入所有同步文件夹；非坚果云律师的本机案卷根目录也会加入"
-              className="btn-secondary h-7 px-2.5 text-[11px] cursor-pointer disabled:opacity-50"
-            >
-              {discoveringRoots ? <Loader2 className="mr-1 inline h-3 w-3 animate-spin" /> : <Cloud className="mr-1 inline h-3 w-3" />}
-              识别坚果云目录
-            </button>
-            {visibleScanRoots.length === 0 && <span className="text-[11px] text-slate-400">尚未设置监控目录</span>}
-            {visibleScanRoots.map(root => (
-              <span key={root} className="flex max-w-sm items-center gap-1 rounded border border-slate-200 bg-slate-50 py-0.5 pl-2 pr-1 font-mono text-[10px] text-slate-600" title={root}>
-                <span className="truncate">{root}</span>
-                <button
-                  type="button"
-                  aria-label={`排除同步文件夹 ${root}`}
-                  title="排除此同步文件夹，并隐藏其下全部已登记案件"
-                  disabled={excludingRoot === root}
-                  onClick={() => setConfirmingRoot(root)}
-                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
-                >
-                  {excludingRoot === root ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}
-                </button>
-              </span>
-            ))}
-            {confirmingRoot && (
-              <div className="order-last flex basis-full flex-wrap items-center gap-2 rounded border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-900">
-                <span className="min-w-0 flex-1">
-                  排除「{confirmingRoot.split('/').filter(Boolean).slice(-1)[0] || confirmingRoot}」？该文件夹及其子文件夹下已登记的案件将从看板隐藏，登记保留、可恢复。
-                </span>
-                <button
-                  type="button"
-                  disabled={excludingRoot === confirmingRoot}
-                  onClick={() => void setSyncRootExcluded(confirmingRoot, confirmingRoot.split('/').filter(Boolean).slice(-1)[0] || confirmingRoot, true)}
-                  className="shrink-0 rounded bg-rose-700 px-2.5 py-1 text-[10px] font-medium text-white hover:bg-rose-800 cursor-pointer disabled:opacity-50"
-                >
-                  {excludingRoot === confirmingRoot ? '排除中…' : '确认排除'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmingRoot(null)}
-                  className="shrink-0 rounded border border-rose-200 bg-white px-2.5 py-1 text-[10px] text-rose-800 hover:bg-rose-100 cursor-pointer"
-                >
-                  取消
-                </button>
-              </div>
+        <div className="min-h-0 flex-1 overflow-y-auto thin-scroll">
+          <details open={initialMode === 'manual'}>
+            {initialMode === 'incremental' && (
+              <summary className="cursor-pointer border-b border-[#e5e8ed] bg-slate-50 px-6 py-2.5 text-xs text-slate-700">
+                检查设置与手动扫描
+              </summary>
             )}
-            {scanStatus?.lastError && <span className="text-[11px] text-rose-700">检查失败：{scanStatus.lastError}</span>}
-          </div>
-          {excludedRoots.length > 0 && (
-            <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900">
-              <div className="font-medium">
-                已排除的同步文件夹（共隐藏 {excludedRoots.reduce((sum, item) => sum + item.caseCount, 0)} 个案件，登记保留）
+            {/* Incremental monitoring: persisted, opt-in, and never registers cases automatically. */}
+            <div className="border-b border-[#e5e8ed] bg-white px-6 py-3.5">
+              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                <label className="flex items-center gap-2 font-medium text-slate-700">
+                  <input type="checkbox" checked={scanConfig.enabled} onChange={event => setScanConfig({ ...scanConfig, enabled: event.target.checked })} className="rounded border-slate-300 text-[#a61e3c]" />
+                  自动检查指定目录的新增案件
+                </label>
+                <span className="text-[11px] text-slate-400">默认关闭；只读检查，发现候选后仍需人工勾选登记</span>
+                <div className="ml-auto flex items-center gap-2">
+                  <select aria-label="自动检查间隔" value={scanConfig.intervalMinutes} onChange={event => setScanConfig({ ...scanConfig, intervalMinutes: Number(event.target.value) })} className="h-8 rounded border border-slate-200 bg-white px-2 text-xs">
+                    {[1, 5, 15, 30, 60].map(minutes => <option key={minutes} value={minutes}>每 {minutes} 分钟</option>)}
+                  </select>
+                  <button type="button" disabled={savingScanConfig} onClick={() => void saveIncrementalConfig(false)} className="btn-secondary h-8 px-3 text-xs cursor-pointer disabled:opacity-50">保存设置</button>
+                  <button type="button" disabled={savingScanConfig || !scanConfig.enabled || !visibleScanRoots.length} onClick={() => void saveIncrementalConfig(true)} className="brand-primary h-8 px-3 text-xs text-white cursor-pointer disabled:opacity-45">立即检查</button>
+                </div>
               </div>
-              <div className="mt-1 space-y-1">
-                {excludedRoots.map((item) => (
-                  <div key={item.path} className="flex items-center gap-2" title={item.path}>
-                    <span className="min-w-0 flex-1 truncate font-mono text-[10px]">{item.path}</span>
-                    <span className="shrink-0 text-[10px] text-amber-700">隐藏 {item.caseCount} 个</span>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <button type="button" onClick={() => setPickerMode('monitor')} className="btn-secondary h-7 px-2.5 text-[11px] cursor-pointer"><Plus className="mr-1 inline h-3 w-3" />添加监控目录</button>
+                <button
+                  type="button"
+                  onClick={() => void applyNutstoreRootsOnly()}
+                  disabled={discoveringRoots}
+                  title="读取坚果云客户端的同步范围，自动加入所有同步文件夹；非坚果云律师的本机案卷根目录也会加入"
+                  className="btn-secondary h-7 px-2.5 text-[11px] cursor-pointer disabled:opacity-50"
+                >
+                  {discoveringRoots ? <Loader2 className="mr-1 inline h-3 w-3 animate-spin" /> : <Cloud className="mr-1 inline h-3 w-3" />}
+                  识别坚果云目录
+                </button>
+                {visibleScanRoots.length === 0 && <span className="text-[11px] text-slate-400">尚未设置监控目录</span>}
+                {visibleScanRoots.map(root => (
+                  <span key={root} className="flex max-w-sm items-center gap-1 rounded border border-slate-200 bg-slate-50 py-0.5 pl-2 pr-1 font-mono text-[10px] text-slate-600" title={root}>
+                    <span className="truncate">{root}</span>
                     <button
                       type="button"
-                      disabled={excludingRoot === item.path}
-                      onClick={() => void setSyncRootExcluded(item.path, item.path.split('/').filter(Boolean).slice(-1)[0] || item.path, false)}
-                      className="shrink-0 rounded border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-medium text-amber-800 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                      aria-label={`排除同步文件夹 ${root}`}
+                      title="排除此同步文件夹，并隐藏其下全部已登记案件"
+                      disabled={excludingRoot === root}
+                      onClick={() => setConfirmingRoot(root)}
+                      className="rounded p-0.5 text-slate-400 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
                     >
-                      {excludingRoot === item.path ? '恢复中…' : '恢复显示'}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Config Bar */}
-        <div className="border-b border-[#e5e8ed] bg-[#fafbfc] px-6 py-3.5">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative min-w-[280px] flex-1">
-              <FolderOpen className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                value={rootPath}
-                onChange={(e) => setRootPath(e.target.value)}
-                disabled={scanning}
-                placeholder="输入或选择本地案件总文件夹路径"
-                className="field-control h-9 w-full rounded-md border border-[#d6dce5] bg-white pl-9 pr-3 font-mono text-xs text-slate-800"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setPickerMode('single')}
-              disabled={scanning}
-              title="在工作台内浏览并选择扫描根目录，无需等待系统弹窗"
-              className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
-            >
-              <FolderTree className="h-3.5 w-3.5" />
-              选择文件夹
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleStartScan(true)}
-              disabled={scanning}
-              title="自动排查本机所有用户目录与外挂磁盘，无需选择文件夹；系统目录自动跳过"
-              className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
-            >
-              <HardDrive className="h-3.5 w-3.5" />
-              全盘扫描
-            </button>
-            <button
-              type="button"
-              onClick={() => void scanAllNutstoreRoots()}
-              disabled={scanning || discoveringRoots}
-              title="自动识别坚果云所有同步文件夹（含非坚果云的本机案卷根），只扫描这些目录，不遍历全盘"
-              className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
-            >
-              {discoveringRoots ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Cloud className="h-3.5 w-3.5" />}
-              一键扫描坚果云
-            </button>
-            <button
-              type="button"
-              onClick={() => setPickerMode('multi')}
-              disabled={scanning}
-              title="在一个窗口里勾选多个文件夹（如各位律师的坚果云同步目录），一次加入全盘扫描"
-              className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              添加文件夹
-            </button>
-            {extraRoots.length > 0 && (
-              <div className="order-last flex basis-full flex-wrap items-center gap-1.5" aria-label="追加扫描文件夹">
-                <span className="text-[11px] text-slate-400">将随全盘扫描一并排查：</span>
-                {extraRoots.map((p) => (
-                  <span
-                    key={p}
-                    className="flex max-w-md items-center gap-1 rounded border border-[#dce1e8] bg-white py-0.5 pl-2 pr-1 font-mono text-[11px] text-slate-600"
-                    title={p}
-                  >
-                    <span className="truncate">{p}</span>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveFolder(p)}
-                      disabled={scanning}
-                      aria-label={`移除 ${p}`}
-                      className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer disabled:opacity-40"
-                    >
-                      <X className="h-3 w-3" />
+                      {excludingRoot === root ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}
                     </button>
                   </span>
                 ))}
+                {confirmingRoot && (
+                  <div className="order-last flex basis-full flex-wrap items-center gap-2 rounded border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-900">
+                    <span className="min-w-0 flex-1">
+                      排除「{confirmingRoot.split('/').filter(Boolean).slice(-1)[0] || confirmingRoot}」？该文件夹及其子文件夹下已登记的案件将从看板隐藏，登记保留、可恢复。
+                    </span>
+                    <button
+                      type="button"
+                      disabled={excludingRoot === confirmingRoot}
+                      onClick={() => void setSyncRootExcluded(confirmingRoot, confirmingRoot.split('/').filter(Boolean).slice(-1)[0] || confirmingRoot, true)}
+                      className="shrink-0 rounded bg-rose-700 px-2.5 py-1 text-[10px] font-medium text-white hover:bg-rose-800 cursor-pointer disabled:opacity-50"
+                    >
+                      {excludingRoot === confirmingRoot ? '排除中…' : '确认排除'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingRoot(null)}
+                      className="shrink-0 rounded border border-rose-200 bg-white px-2.5 py-1 text-[10px] text-rose-800 hover:bg-rose-100 cursor-pointer"
+                    >
+                      取消
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-            <label className="flex items-center gap-1.5 text-xs text-slate-600">
-              <span>最大穿透层级</span>
-              <select
-                value={maxDepth}
-                disabled={scanning}
-                onChange={(e) => setMaxDepth(Number(e.target.value))}
-                className="h-9 rounded-md border border-[#d6dce5] bg-white px-2 text-xs text-slate-800"
-              >
-                {[3, 4, 5, 6, 7].map((d) => (
-                  <option key={d} value={d}>
-                    {d} 层
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              onClick={() => void handleStartScan(false)}
-              className={`flex h-9 items-center gap-1.5 rounded-md px-4 text-xs font-medium cursor-pointer ${
-                scanning ? 'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100' : 'brand-primary text-white'
-              }`}
-            >
-              {scanning ? (
-                <>
-                  <StopCircle className="h-4 w-4" />
-                  停止扫描
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-4 w-4" />
-                  一键 AI 扫描
-                </>
+              {excludedRoots.length > 0 && (
+                <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900">
+                  <div className="font-medium">
+                    已排除的同步文件夹（共隐藏 {excludedRoots.reduce((sum, item) => sum + item.caseCount, 0)} 个案件，登记保留）
+                  </div>
+                  <div className="mt-1 space-y-1">
+                    {excludedRoots.map((item) => (
+                      <div key={item.path} className="flex items-center gap-2" title={item.path}>
+                        <span className="min-w-0 flex-1 truncate font-mono text-[10px]">{item.path}</span>
+                        <span className="shrink-0 text-[10px] text-amber-700">隐藏 {item.caseCount} 个</span>
+                        <button
+                          type="button"
+                          disabled={excludingRoot === item.path}
+                          onClick={() => void setSyncRootExcluded(item.path, item.path.split('/').filter(Boolean).slice(-1)[0] || item.path, false)}
+                          className="shrink-0 rounded border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-medium text-amber-800 hover:bg-amber-100 cursor-pointer disabled:opacity-50"
+                        >
+                          {excludingRoot === item.path ? '恢复中…' : '恢复显示'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
-            </button>
-          </div>
+            </div>
 
-          {(statusMessage || errorMessage) && (
-            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            {/* Config Bar */}
+            <div className="border-b border-[#e5e8ed] bg-[#fafbfc] px-6 py-3.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="relative min-w-[280px] flex-1">
+                  <FolderOpen className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    value={rootPath}
+                    onChange={(e) => setRootPath(e.target.value)}
+                    disabled={scanning}
+                    placeholder="输入或选择本地案件总文件夹路径"
+                    className="field-control h-9 w-full rounded-md border border-[#d6dce5] bg-white pl-9 pr-3 font-mono text-xs text-slate-800"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPickerMode('single')}
+                  disabled={scanning}
+                  title="在工作台内浏览并选择扫描根目录，无需等待系统弹窗"
+                  className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
+                >
+                  <FolderTree className="h-3.5 w-3.5" />
+                  选择文件夹
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleStartScan(true)}
+                  disabled={scanning}
+                  title="自动排查本机所有用户目录与外挂磁盘，无需选择文件夹；系统目录自动跳过"
+                  className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
+                >
+                  <HardDrive className="h-3.5 w-3.5" />
+                  全盘扫描
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void scanAllNutstoreRoots()}
+                  disabled={scanning || discoveringRoots}
+                  title="自动识别坚果云所有同步文件夹（含非坚果云的本机案卷根），只扫描这些目录，不遍历全盘"
+                  className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
+                >
+                  {discoveringRoots ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Cloud className="h-3.5 w-3.5" />}
+                  一键扫描坚果云
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickerMode('multi')}
+                  disabled={scanning}
+                  title="在一个窗口里勾选多个文件夹（如各位律师的坚果云同步目录），一次加入全盘扫描"
+                  className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  添加文件夹
+                </button>
+                {extraRoots.length > 0 && (
+                  <div className="order-last flex basis-full flex-wrap items-center gap-1.5" aria-label="追加扫描文件夹">
+                    <span className="text-[11px] text-slate-400">将随全盘扫描一并排查：</span>
+                    {extraRoots.map((p) => (
+                      <span
+                        key={p}
+                        className="flex max-w-md items-center gap-1 rounded border border-[#dce1e8] bg-white py-0.5 pl-2 pr-1 font-mono text-[11px] text-slate-600"
+                        title={p}
+                      >
+                        <span className="truncate">{p}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveFolder(p)}
+                          disabled={scanning}
+                          aria-label={`移除 ${p}`}
+                          className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer disabled:opacity-40"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                  <span>最大穿透层级</span>
+                  <select
+                    value={maxDepth}
+                    disabled={scanning}
+                    onChange={(e) => setMaxDepth(Number(e.target.value))}
+                    className="h-9 rounded-md border border-[#d6dce5] bg-white px-2 text-xs text-slate-800"
+                  >
+                    {[3, 4, 5, 6, 7].map((d) => (
+                      <option key={d} value={d}>
+                        {d} 层
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void handleStartScan(false)}
+                  className={`flex h-9 items-center gap-1.5 rounded-md px-4 text-xs font-medium cursor-pointer ${
+                    scanning ? 'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100' : 'brand-primary text-white'
+                  }`}
+                >
+                  {scanning ? (
+                    <>
+                      <StopCircle className="h-4 w-4" />
+                      停止扫描
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-4 w-4" />
+                      一键 AI 扫描
+                    </>
+                  )}
+                </button>
+              </div>
+
+            </div>
+          </details>
+          {(statusMessage || errorMessage || scanStatus?.lastError) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e8ed] px-6 py-2.5 text-xs">
+              {initialMode === 'incremental' && scanStatus?.lastError && (
+                <p className="w-full text-rose-700">最近一次自动检查失败，已发现的候选仍可确认。{scanStatus.lastError}</p>
+              )}
               {errorMessage ? (
                 <span className="text-[#a61e3c] font-medium">{errorMessage}</span>
               ) : (
@@ -824,202 +877,215 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
               )}
             </div>
           )}
-        </div>
 
-        {/* Summary Cards */}
-        <div className="grid grid-cols-2 gap-2.5 border-b border-[#e5e8ed] px-6 py-3 sm:grid-cols-5">
-          {(
-            [
-              { key: 'all', label: '识别总计', count: counts.total, accent: 'text-[#17243a]' },
-              { key: 'civil', label: '民事案件', count: counts.civil, accent: 'text-sky-700' },
-              { key: 'criminal', label: '刑事案件', count: counts.criminal, accent: 'text-rose-700' },
-              { key: 'retainer', label: '常年顾问案件', count: counts.retainer, accent: 'text-emerald-700' },
-              { key: 'non_litigation', label: '专项非诉讼服务', count: counts.non_litigation, accent: 'text-amber-700' }
-            ] as const
-          ).map((card) => {
-            const active = categoryFilter === card.key;
-            return (
-              <button
-                key={card.key}
-                type="button"
-                onClick={() => setCategoryFilter(card.key)}
-                className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
-                  active
-                    ? 'border-[#a61e3c] bg-[#fdf4f6]'
-                    : 'border-[#e3e6eb] bg-white hover:border-slate-300'
-                }`}
-              >
-                <div className="text-[11px] text-slate-500">{card.label}</div>
-                <div className={`mt-0.5 text-lg font-semibold ${card.accent}`}>{card.count}</div>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Filter Bar */}
-        {items.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#edf0f3] px-6 py-2.5 text-xs">
-            <div className="flex items-center gap-3">
-              <label className="flex items-center gap-1.5 cursor-pointer text-slate-600">
-                <input
-                  type="checkbox"
-                  checked={allFilteredSelected}
-                  onChange={toggleAllFiltered}
-                  disabled={selectableItems.length === 0}
-                  className="rounded border-slate-300 text-[#a61e3c] focus:ring-[#a61e3c]"
-                />
-                <span>全选当前可登记项（{selectableItems.length}）</span>
-              </label>
-            </div>
-            <div className="relative w-64">
-              <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-              <input
-                value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
-                placeholder="筛选案名、父项目或 AI 依据"
-                className="field-control h-8 w-full rounded-md border border-[#dce1e8] bg-white pl-8 pr-2.5 text-xs text-slate-800"
-              />
-            </div>
+          {/* Summary Cards */}
+          <div className="grid grid-cols-2 gap-2.5 border-b border-[#e5e8ed] px-6 py-3 sm:grid-cols-5">
+            {(
+              [
+                { key: 'all', label: '识别总计', count: counts.total, accent: 'text-[#17243a]' },
+                { key: 'civil', label: '民事案件', count: counts.civil, accent: 'text-sky-700' },
+                { key: 'criminal', label: '刑事案件', count: counts.criminal, accent: 'text-rose-700' },
+                { key: 'retainer', label: '常年顾问案件', count: counts.retainer, accent: 'text-emerald-700' },
+                { key: 'non_litigation', label: '专项非诉讼服务', count: counts.non_litigation, accent: 'text-amber-700' }
+              ] as const
+            ).map((card) => {
+              const active = categoryFilter === card.key;
+              return (
+                <button
+                  key={card.key}
+                  type="button"
+                  onClick={() => setCategoryFilter(card.key)}
+                  className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
+                    active
+                      ? 'border-[#a61e3c] bg-[#fdf4f6]'
+                      : 'border-[#e3e6eb] bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="text-[11px] text-slate-500">{card.label}</div>
+                  <div className={`mt-0.5 text-lg font-semibold ${card.accent}`}>{card.count}</div>
+                </button>
+              );
+            })}
           </div>
-        )}
 
-        {/* Result List */}
-        <div className="min-h-[260px] flex-1 overflow-y-auto px-6 py-3 thin-scroll">
-          {filteredItems.length === 0 ? (
-            <div className="flex h-full min-h-[220px] flex-col items-center justify-center text-center text-slate-400">
-              <ScanSearch className="h-8 w-8 text-slate-300" />
-              <p className="mt-2.5 text-xs text-slate-500">
-                {scanning
-                  ? 'AI 正在分层理解目录结构与文档特征，识别出的案件会实时显示在这里...'
-                  : items.length === 0
-                  ? '选择本地总文件夹（或直接点击「全盘扫描」）后点击「一键 AI 扫描」，系统将智能穿透子目录并区分四大业务类别。'
-                  : '当前筛选条件下暂无案件记录。'}
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-[#edf0f3]">
-              {filteredItems.map((item) => {
-                const registered = Boolean(item.alreadyRegisteredCaseId);
-                return (
-                  <div key={item.id} className="flex items-start gap-3 py-3">
-                    <input
-                      type="checkbox"
-                      checked={!registered && Boolean(selectedIds[item.id])}
-                      disabled={registered}
-                      onChange={(e) =>
-                        setSelectedIds((prev) => ({ ...prev, [item.id]: e.target.checked }))
-                      }
-                      className="mt-1 rounded border-slate-300 text-[#a61e3c] focus:ring-[#a61e3c] disabled:opacity-40"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[13px] font-medium text-[#17243a]">{item.caseName}</span>
-                        {item.isIndependentSubproject && (
-                          <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-                            独立子项目
-                          </span>
-                        )}
-                        {item.inspectedContent && (
-                          <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-600">
-                            已抽样读文
-                          </span>
-                        )}
-                        {item.closed && (
-                          <span className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                            已结案
-                          </span>
-                        )}
-                        {registered && (
-                          <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] text-emerald-700">
-                            <CheckCircle2 className="h-3 w-3" />
-                            已在工作台
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
-                        <span className="font-mono text-slate-600" title={item.absPath}>
-                          {item.relPath}
-                        </span>
-                        {item.parentProject && (
-                          <span>归属上级：{item.parentProject}</span>
-                        )}
-                        <span>约 {item.fileCount} 份文件</span>
-                        {item.caseNumber && <span className="font-mono">{item.caseNumber}</span>}
-                      </div>
-
-                      <div className="mt-1 text-[11px] text-slate-600">
-                        <span className="text-slate-400">AI 判断：</span>
-                        {item.reason}
-                        <span className="ml-1.5 font-mono text-[10px] text-slate-400">
-                          ({Math.round(item.confidence * 100)}%)
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2">
-                      <select
-                        value={item.category}
-                        onChange={(e) => handleCategoryChange(item.id, e.target.value as CaseBusinessCategory)}
-                        aria-label={`修改 ${item.caseName} 业务类别`}
-                        className={`h-7 rounded border px-2 text-[11px] font-medium ${CATEGORY_BADGE_STYLES[item.category]}`}
-                      >
-                        {(Object.keys(CASE_BUSINESS_CATEGORY_LABELS) as CaseBusinessCategory[]).map((cat) => (
-                          <option key={cat} value={cat}>
-                            {CASE_BUSINESS_CATEGORY_LABELS[cat]}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          api.revealLocalPath(item.absPath).catch((err) =>
-                            onNotify(`打开目录失败：${err instanceof Error ? err.message : String(err)}`)
-                          )
-                        }
-                        title="在访达中打开"
-                        className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+          {/* Filter Bar */}
+          {items.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#edf0f3] px-6 py-2.5 text-xs">
+              <div className="flex items-center gap-3">
+                <label className="flex items-center gap-1.5 cursor-pointer text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={toggleAllFiltered}
+                    disabled={Boolean(candidateAction) || selectableItems.length === 0}
+                    className="rounded border-slate-300 text-[#a61e3c] focus:ring-[#a61e3c]"
+                  />
+                  <span>全选当前可登记项（{selectableItems.length}）</span>
+                </label>
+              </div>
+              <div className="relative w-64">
+                <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  placeholder="筛选案名、父项目或 AI 依据"
+                  className="field-control h-8 w-full rounded-md border border-[#dce1e8] bg-white pl-8 pr-2.5 text-xs text-slate-800"
+                />
+              </div>
             </div>
           )}
+
+          {/* Result List */}
+          <div className="px-6 py-3">
+            {filteredItems.length === 0 ? (
+              <div className="flex h-full min-h-[220px] flex-col items-center justify-center text-center text-slate-400">
+                <ScanSearch className="h-8 w-8 text-slate-300" />
+                <p className="mt-2.5 text-xs text-slate-500">
+                  {scanning
+                    ? 'AI 正在分层理解目录结构与文档特征，识别出的案件会实时显示在这里...'
+                    : items.length === 0
+                    ? initialMode === 'incremental' && incrementalResultsRef.current
+                      ? '可展开「检查设置与手动扫描」发起检查。'
+                      : '选择本地总文件夹后点击「一键 AI 扫描」，也可直接点击「全盘扫描」。'
+                    : '当前筛选条件下暂无案件记录。'}
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-[#edf0f3]">
+                {filteredItems.map((item) => {
+                  const registered = Boolean(item.alreadyRegisteredCaseId);
+                  return (
+                    <div key={item.id} className="flex items-start gap-3 py-3">
+                      <input
+                        type="checkbox"
+                        checked={!registered && Boolean(selectedIds[item.id])}
+                        disabled={registered || Boolean(candidateAction)}
+                        aria-label={`勾选 ${item.caseName}`}
+                        onChange={(e) =>
+                          setSelectedIds((prev) => ({ ...prev, [item.id]: e.target.checked }))
+                        }
+                        className="mt-1 rounded border-slate-300 text-[#a61e3c] focus:ring-[#a61e3c] disabled:opacity-40"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[13px] font-medium text-[#17243a]">{item.caseName}</span>
+                          {item.isIndependentSubproject && (
+                            <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                              独立子项目
+                            </span>
+                          )}
+                          {item.inspectedContent && (
+                            <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-600">
+                              已抽样读文
+                            </span>
+                          )}
+                          {item.closed && (
+                            <span className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                              已结案
+                            </span>
+                          )}
+                          {registered && (
+                            <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] text-emerald-700">
+                              <CheckCircle2 className="h-3 w-3" />
+                              已在工作台
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                          <span className="font-mono text-slate-600" title={item.absPath}>
+                            {item.relPath}
+                          </span>
+                          {item.parentProject && (
+                            <span>归属上级：{item.parentProject}</span>
+                          )}
+                          <span>约 {item.fileCount} 份文件</span>
+                          {item.caseNumber && <span className="font-mono">{item.caseNumber}</span>}
+                        </div>
+
+                        <div className="mt-1 text-[11px] text-slate-600">
+                          <span className="text-slate-400">AI 判断：</span>
+                          {item.reason}
+                          <span className="ml-1.5 font-mono text-[10px] text-slate-400">
+                            ({Math.round(item.confidence * 100)}%)
+                          </span>
+                        </div>
+                        {registrationErrors[item.id] && <p className="mt-1 text-xs text-rose-700">{registrationErrors[item.id]}</p>}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <select
+                          value={item.category}
+                          onChange={(e) => {
+                            const category = e.target.value as CaseBusinessCategory;
+                            setCategoryOverrides(prev => ({ ...prev, [item.id]: category }));
+                          }}
+                          disabled={registered || Boolean(candidateAction)}
+                          aria-label={`修改 ${item.caseName} 业务类别`}
+                          className={`h-7 rounded border px-2 text-[11px] font-medium ${CATEGORY_BADGE_STYLES[item.category]}`}
+                        >
+                          {(Object.keys(CASE_BUSINESS_CATEGORY_LABELS) as CaseBusinessCategory[]).map((cat) => (
+                            <option key={cat} value={cat}>
+                              {CASE_BUSINESS_CATEGORY_LABELS[cat]}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            api.revealLocalPath(item.absPath).catch((err) =>
+                              onNotify(`打开目录失败：${err instanceof Error ? err.message : String(err)}`)
+                            )
+                          }
+                          title="在访达中打开"
+                          className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e5e8ed] bg-[#fafbfc] px-6 py-3.5">
-          <span className="text-[11px] text-slate-500">
-            登记仅在本地工作台建立案件索引并绑定原目录，不会创建、移动或重命名您的原有磁盘文件。
-          </span>
-          <div className="flex items-center gap-2">
-            {initialMode === 'incremental' && (
-              <button type="button" disabled={!Object.values(selectedIds).some(Boolean)} onClick={() => void ignoreSelected()} className="btn-secondary h-9 px-3 text-xs cursor-pointer disabled:opacity-45">忽略勾选候选</button>
-            )}
-            <button
-              type="button"
-              onClick={handleExportReport}
-              disabled={items.length === 0}
-              className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-45"
-            >
-              <Download className="h-3.5 w-3.5" />
-              导出盘点报告 (.md)
-            </button>
-            <button
-              type="button"
-              onClick={handleRegisterSelected}
-              disabled={registering || Boolean(scanRegistrationBlockReason({ registrationBlocked, selectedCount: selectedToRegister.length }))}
-              title={scanRegistrationBlockReason({ registrationBlocked, selectedCount: selectedToRegister.length }) || '将勾选的案件登记到工作台'}
-              className="brand-primary flex h-9 items-center gap-1.5 px-4 text-xs font-medium text-white cursor-pointer disabled:opacity-45"
-            >
-              {registering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-              {registrationBlocked
-                ? '扫描结果不完整，不能直接登记'
-                : `将勾选的 ${selectedToRegister.length} 个案件登记到工作台`}
-            </button>
+        <div className="shrink-0 border-t border-[#e5e8ed] bg-[#fafbfc] px-6 py-3.5">
+          {registrationFeedback && <p role="status" className="mb-2 max-h-20 overflow-y-auto text-xs text-slate-700">{registrationFeedback}</p>}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-600">
+              {blockReason || `已勾选 ${selectedToRegister.length} 个案件${hiddenSelectedCount ? `，其中 ${hiddenSelectedCount} 个在当前筛选之外` : ''}`}
+            </p>
+            <div className="flex items-center gap-2">
+              {initialMode === 'incremental' && incrementalResultsRef.current && (
+                <button type="button" disabled={Boolean(candidateAction) || !selectedToRegister.length} onClick={() => void ignoreSelected()} className="btn-secondary h-9 px-3 text-xs cursor-pointer disabled:opacity-45">忽略勾选候选</button>
+              )}
+              {boardRefreshed && (
+                <button type="button" onClick={onClose} disabled={Boolean(candidateAction)} className="btn-secondary h-9 px-3 text-xs cursor-pointer">
+                  返回看板
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleExportReport}
+                disabled={items.length === 0}
+                className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-45"
+              >
+                <Download className="h-3.5 w-3.5" />
+                导出盘点报告 (.md)
+              </button>
+              <button
+                type="button"
+                onClick={handleRegisterSelected}
+                disabled={Boolean(candidateAction) || scanning || Boolean(blockReason)}
+                className="brand-primary flex h-9 items-center gap-1.5 px-4 text-xs font-medium text-white cursor-pointer disabled:opacity-45"
+              >
+                {candidateAction === 'register' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                {candidateAction === 'register' ? '正在纳入看板…' : '确认纳入看板'}
+              </button>
+            </div>
           </div>
         </div>
       </div>

@@ -6,6 +6,7 @@ import { after, test } from 'node:test';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-document-intake-test-'));
 process.env.WECHAT_CHANNEL_DATA_ROOT = tmpRoot;
+process.env.CASE_STORAGE_ROOT = path.join(tmpRoot, 'cases');
 
 import type { DocumentStructure } from '../wechatChannel/documentIntake.js';
 const { runDocumentIntake, verifyExplicitDate } = await import(

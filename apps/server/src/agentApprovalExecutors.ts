@@ -1,0 +1,34 @@
+import { registerAgentExecutor } from './agentApprovals.js';
+import { bulkDismissCases, dismissCase } from './caseDismissalService.js';
+import { closeCaseWatcher, deleteDocument } from './caseManager.js';
+import { deleteCaseRow } from './db.js';
+import { closeCaseRuntime } from './dshBridge.js';
+import { syncLedgerFiles } from './ledgerService.js';
+import { deleteDeadline } from './workflowService.js';
+
+/**
+ * 高危操作的真实执行器集中注册处（createApp 启动时调用一次）。
+ * 初次调用与批准执行共用同一实现；只有破坏性/对外动作需要审批，
+ * 常规归档、生成、新建、移动不进入此表（留痕不逐笔审批）。
+ */
+export function registerAllAgentExecutors(): void {
+  registerAgentExecutor('dismiss_case', (args: { caseId: string }) => dismissCase(args.caseId));
+
+  registerAgentExecutor('bulk_dismiss_cases', (args: { caseIds: string[] }) => bulkDismissCases(args.caseIds));
+
+  registerAgentExecutor('delete_case', async (args: { caseId: string }) => {
+    await closeCaseRuntime(args.caseId);
+    await closeCaseWatcher(args.caseId);
+    deleteCaseRow(args.caseId);
+    syncLedgerFiles();
+    return { ok: true };
+  });
+
+  registerAgentExecutor('delete_document', (args: { docId: string }) => {
+    deleteDocument(args.docId);
+    return { ok: true };
+  });
+
+  registerAgentExecutor('delete_deadline', (args: { deadlineId: string; expectedUpdatedAt: string }) =>
+    deleteDeadline(args.deadlineId, args.expectedUpdatedAt));
+}

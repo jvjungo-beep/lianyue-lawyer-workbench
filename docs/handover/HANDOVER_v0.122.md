@@ -1,69 +1,22 @@
-# v0.122 金助理临时屏蔽与委托手续多轮验收
+# v0.122 微信案卷字段查询提速
 
-日期为 2026-12-06。本轮按用户要求，因金助理立案链路仍存在问题，将金助理从当前工作台临时冻结；保留本地建案、委托手续生成、律师事务所函、下载和预览，并完成多轮真实 DOCX 与浏览器回归、缺陷修复、四包构建、全量测试和 3090 重启。
+## 背景与改动
 
-## 一、改动背景与思路
+- 微信查询单一案卷字段在 16:02:50 进入 dsh，16:06:26 超时退出，约 3 分 36 秒。前段定位了案卷，当前模型两次读图均返回不支持。最后一次 Bash 对同步目录执行递归遍历并逐份处理文件，约 180 秒无工具输出。微信接口随后约 0.6 秒接受了超时回执。
+- dsh 新增 `wechat-case-evidence` 技能。按当事人、案名或案号先从只读本地台账唯一定位案件，在案内优先核对已有索引及少量相关原件。重名时请用户确认，材料证据不足时返回已查范围。操作仍由 dsh 自己判断并调用其原生工具。
+- 工具只处理一个已定位案卷。最多考察 6 份原件，每份 PDF 读取前 4 页文字层。扫描材料可调用 macOS 本机 OCR，最多 3 份、每份 PDF 前 2 页。子进程共用时间预算，技能要求 Bash 为单次调用设置 20 秒上限。云端 OCR 及其队列沿用既有流程。
 
-1. **金助理默认完整关闭，而不是只隐藏提交按钮**：
-   - 现行申请链仍受新版官方审批页、合同文档上传/关联及 `submit_case` 同源契约适配未完成影响。本轮不继续尝试线上立案，不访问官方站点。
-   - 新增启动期开关 `KINGLEX_ENABLED`，仅精确等于 `1` 时启用；未设置、`0` 或其他值均默认关闭。
-   - 服务端在本机来源安全守卫之后，对整个 `/api/kinglex` / `/api/kinglex/*` 前缀统一返回 HTTP 503 和 `code=KINGLEX_DISABLED`，覆盖准备、恢复、凭据、利冲查重、官方表单、begin/execute、回查、补录及未来同前缀新增接口。
-   - 前端以 `settings?.kinglexEnabled === true` 为唯一启用判断，缺省同样视为关闭；隐藏案件资料中的金助理入口和向导第三步，恢复既有案件不再请求 `filing/latest`，自动打开会话 effect 与进入第三步函数均有硬守卫。
-2. **本地两步流程保持完整**：新建案件仍为“建立案件 → 委托手续”，保留返回上一步、防重复建案和结果失效；既有案件可直接生成委托手续或单份所函。金助理代码、共享类型、历史凭据、浏览器 Profile、准备单及未决台账均保留，不删除、不迁移、不改写状态。
-3. **委托手续先多轮复测，再修明确缺陷**：现有正常/拒绝/并发/回滚与 Python 模板测试连续运行三轮；随后扩充六分支单双律师、多当事人、Agent 指定文书和逐份正文断言，并新增独立的真实 Chrome 闭环。
-4. **修复相对保存路径边界**：此前直接 API 传相对 `targetDir` 时会按服务进程 cwd 解析，可能把业务文书误写到服务目录或仓库。现在非空相对路径在创建目录、启动生成器和登记索引前即以输入错误拒绝，要求使用绝对目录路径。
+## 文件与接口
 
-## 二、修改文件清单
+- `apps/server/src/wechatChannel/agentRuntime.ts` 给 dsh 提供技能提示及当前安装路径的核查命令，用现有的发送人会话和权限运行。
+- `skills/wechat-case-evidence/SKILL.md` 定义触发范围、证据引用、重名和缺件时的处理。
+- `scripts/wechat-case-evidence.mjs` 是只读 CLI，参数为 `--root`、`--subject`、`--term`，可选 `--case`。返回匹配状态、已查范围和原件摘录。没有新增 HTTP 接口或案卷数据字段。
+- `scripts/wechat-case-ocr.swift` 在 macOS 上通过 Vision 和 PDFKit 读取候选扫描页。在本机不具备 OCR 环境时，回复说明文字材料的核对结果。
+- `apps/server/scripts/test-wechat-case-evidence.mjs` 覆盖唯一匹配、重名、案外文件隔离和图片本机 OCR。
 
-- **运行配置与共享契约**：`apps/server/src/config.ts`、`packages/shared/src/types.ts`、`.env.example`。
-- **服务端**：`apps/server/src/index.ts`（金助理前缀熔断）、`apps/server/src/retainerService.ts`（绝对保存路径校验）。
-- **Web 前端**：`apps/web/src/App.tsx`、`apps/web/src/components/CaseInfoPanel.tsx`、`CaseIntakeWizard.tsx`、`CaseIntakeFeeFields.tsx`。
-- **回归测试**：新增 `apps/server/src/tests/kinglexDisabled.test.ts`；更新 `kinglexSecurity.test.ts`、`retainerGeneration.test.ts`。
-- **独立浏览器验收**：新增 `apps/server/scripts/test-retainer-wizard.mts`，根 `package.json` 新增 `pnpm test:retainer:e2e`；测试要求显式提供位于系统临时目录的空 `EXPECTED_CASE_ROOT`。
-- **版本文档**：本交接、`docs/handover/README.md`、`CHANGELOG.md`、根 `README.md`、`AGENTS.md`。
+## 验收与边界
 
-## 三、新增 / 变更接口与行为
-
-- `GET /api/settings` 新增 `kinglexEnabled: boolean`。该值只来自启动环境，不开放 `PATCH /api/settings` 修改，避免运行中关闭仍有未完成的浏览器写入。
-- 默认关闭时，全部金助理路由统一返回：
-  ```json
-  { "code": "KINGLEX_DISABLED", "error": "金助理立案功能已临时停用；本地建案与委托手续不受影响" }
-  ```
-  HTTP 状态为 503；缺少工作台可信来源的请求仍先返回 403。
-- `POST /api/cases/:caseId/retainer/generate` 的非空 `targetDir` 现在必须是绝对路径；相对路径按输入错误返回 400，不再落盘。
-- 新建案件向导默认只显示两个本地步骤；“生成委托手续”“生成律师事务所函”“完成并预览”及 Agent/MCP 文书工具保持可用。
-- 恢复方法：待立案链修复后，在本机私有环境设置 `KINGLEX_ENABLED=1` 并重启。恢复前若台账存在 `inFlight`，仍必须先按原项目号/流程号独立回查，禁止盲目重试；本轮未将任何未决状态擅自改成“未执行”或“已完成”。
-
-## 四、已实测项与未测项
-
-### 已实测
-
-1. **默认屏蔽回归**：`kinglexDisabled.test.ts` 对 17 个现有金助理端点及一个未来同前缀路由逐项验证均为 503；公共设置为 false；私有目录无凭据、Profile、锁或台账副作用；不可信来源仍为 403。原安全测试在显式 `KINGLEX_ENABLED=1` 下继续通过。
-2. **现有委托聚焦回归连续三轮**：每轮服务端相关测试 26/26、Python 120/120、执行计算 1/1，全部通过。
-3. **扩充文书内容矩阵连续三轮**：每轮 `retainerGeneration.test.ts` 14/14。六分支按一名/两名律师各生成一次，单矩阵共 46 份 DOCX；逐份用 Mammoth 回读，核对委托方、刑事被告人/罪名、常法期限、费用比例、律师姓名/电话及模板占位符。常法模板只声明 `LAWYER_TEAM`，无电话槽位，因此电话断言只适用于包含该槽位的其他分支。另验证多当事人姓名不丢失、Agent 按名册唯一律师生成单份所函、相对路径零落盘。
-4. **真实 Chrome 闭环连续两轮独立通过**：每轮使用全新临时案件库、独立私有目录、随机非 3090 端口，启动前核对 `health.storageRoot`。每轮下载并回读 18 份 DOCX，共 36 份：
-   - 固定个人 4 份、同输入再次生成 4 份；首批 SHA-256 不变，新批自动追加同名后缀，索引共 8 份。
-   - 单份所函 1 份，免收费并使用案件办案机关；下载字节与磁盘一致，右栏实际渲染法院抬头。
-   - 组织半风险 5 份，双律师姓名/电话、法定代表人及 5% 比例正确；既有案件再直接生成 4 份。
-   - 返回/继续不重复建案；修改费用或律师立即作废旧结果。
-   - 每轮金助理 API 请求均为 `[]`、官方站点访问为 false，私有目录保持为空。
-   - 初次脚本验收曾因测试定位符 `section.docx` 不符合当前预览 DOM 而超时；截图确认实际预览已正常渲染后，改为等待 `.word-preview-host` 中真实法院正文，随后两个独立轮次均通过。这是测试定位修正，不是产品预览缺陷。
-5. **全量测试**：`pnpm test:all` 退出码 0：服务端 **488/488**、Web **84/84**、Legal MCP **3/3**、Python **120/120**、执行计算 **1/1**。
-6. **生产构建**：`pnpm build` 四包全部通过，Vite 生产打包完成。
-7. **3090 已重建并重启**：
-   - `/api/health`：`ok=true`、`engine=dsh`、`model=qwen3.8-flash`，存储根仍为 `/Volumes/external 4t/自研harness`。
-   - 首页 HTTP 200，加载本次资源 `/assets/index-zmBu4_ZJ.js` 与 `/assets/index-BTpjG8Nl.css`。
-   - 正式 3090 `/api/settings` 返回 `kinglexEnabled=false`；`POST /api/kinglex/session/open` 实测 HTTP 503 / `KINGLEX_DISABLED`。
-
-### 未测项与边界
-
-- 本轮刻意未访问真实金助理官方站点，未执行保存项目、申请立案、清理历史测试项目或修改既有未决台账。
-- 所有生成测试均使用虚构数据和系统临时案卷；未向正式 3090 数据库或真实案卷写入测试案件/文书。
-- 未在 Microsoft Word/WPS 中逐份人工检查分页和打印版式。Mammoth 正文回读、DOCX ZIP 校验及 Chrome 右栏渲染不能替代该项验收。
-- 原 `test-filing-wizard.mts` 包含金助理第三步的历史验收，不作为本轮默认关闭后的本地文书验收入口；本轮使用新的 `test-retainer-wizard.mts`。
-
-## 五、遗留问题与下一步建议
-
-1. 金助理保持默认冻结，待新版审批链、合同上传/关联、必填控件及 `submit_case` 契约全部修复并完成官方隔离验收后，再通过 `KINGLEX_ENABLED=1` 恢复；不要仅为运行旧 E2E 而在正式工作台提前开启。
-2. 委托文书案号动态入模板、多当事人逐人结构化、混合主体类型及常法期限文字与日期语义互核仍属于后续产品契约扩展，本轮未擅自改变模板或事实结构。
-3. 后续可继续在 Microsoft Word/WPS 对六类模板做分页、签字区和打印检查；自动化回归固定使用 `pnpm test:retainer:e2e` 与 `pnpm test:all`，不得改指向真实案卷或正式 3090。
+- 四包构建、服务端 468 项和 Web 81 项测试通过。隔离测试覆盖原件文字、扫描图片和跨案歧义。只读复测同一实际案卷约 0.3 秒命中原件文字，没有输出证件号码。
+- 用虚构案件和号码调用真实 Qwen、dsh。模型执行一次 skill 和一次 Bash，从原件核对字段及来源，端到端约 7.6 秒，计时未包括微信网络投递。本轮没有重发真实查询。
+- 本机 3090 已重启，健康检查配置一致，首页资源与本版构建一致。已核对运行目录含新技能和新版微信 Agent。
+- 扫描页模糊、原件离线或附件没有进入候选范围时可能无法核实。后续用新的慢请求日志复核文件排序和工具耗时。

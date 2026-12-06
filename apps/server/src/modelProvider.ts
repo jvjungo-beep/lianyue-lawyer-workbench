@@ -1,5 +1,5 @@
 import OpenAI from 'openai';
-import { getLawFirmModelPreset, isLawFirmModelProvider, type ModelProviderKind } from '@litigation/shared';
+import { getLawFirmModelPreset, isLawFirmModelProvider, type ModelProviderKind, type QwenReasoningEffort } from '@litigation/shared';
 import { getEffectiveChatApiKey, runtimeConfig } from './config.js';
 import { isLoopbackHostname } from './localApiGuard.js';
 
@@ -13,6 +13,8 @@ export interface ResolvedModelConfig {
   apiKey: string;
   isLocal: boolean;
   label: string;
+  /** 仅律所 Qwen 预设携带工作台选定的思考档位。 */
+  reasoningEffort?: QwenReasoningEffort;
 }
 
 export function isLocalEndpoint(baseUrl: string): boolean {
@@ -49,7 +51,8 @@ export function resolveChatModel(): ResolvedModelConfig {
     baseUrl: runtimeConfig.chatBaseUrl,
     apiKey: getEffectiveChatApiKey({ ...runtimeConfig, chatProvider: provider }),
     isLocal: isLocalEndpoint(runtimeConfig.chatBaseUrl),
-    label: providerLabel(provider, 'chat')
+    label: providerLabel(provider, 'chat'),
+    ...(getLawFirmModelPreset(provider) ? { reasoningEffort: runtimeConfig.qwenReasoningEffort } : {})
   };
   assertPrivacyAllowed(config);
   return config;
@@ -66,7 +69,8 @@ export function resolveVisionModel(): ResolvedModelConfig {
       ? runtimeConfig.lawFirmApiKey
       : (runtimeConfig.visionApiKey.trim() || runtimeConfig.chatApiKey.trim()),
     isLocal: isLocalEndpoint(runtimeConfig.visionBaseUrl),
-    label: providerLabel(provider, 'vision')
+    label: providerLabel(provider, 'vision'),
+    ...(getLawFirmModelPreset(provider) ? { reasoningEffort: runtimeConfig.qwenReasoningEffort } : {})
   };
   assertPrivacyAllowed(config);
   return config;
@@ -84,13 +88,13 @@ export function createModelClient(config: ResolvedModelConfig): OpenAI {
 export function getModelRequestDefaults(config: ResolvedModelConfig): {
   model: string;
   max_tokens?: number;
-  reasoning_effort?: 'medium';
+  reasoning_effort?: QwenReasoningEffort;
 } {
   const preset = getLawFirmModelPreset(config.provider);
   return {
     model: config.model,
     ...(preset
-      ? { max_tokens: preset.maxOutputTokens, reasoning_effort: preset.defaultReasoningEffort }
+      ? { max_tokens: preset.maxOutputTokens, reasoning_effort: config.reasoningEffort ?? preset.defaultReasoningEffort }
       : {})
   };
 }
@@ -118,9 +122,13 @@ export interface DshRoutePlan {
   /** 非 DeepSeek 官方时需要在 cordis patch 中声明的 pi-ai 路由。 */
   localRoute?: {
     baseURL: string;
+    api: 'openai-completions' | 'openai-responses';
+    input: readonly ('text' | 'image')[];
     apiKeyEnv: string;
     contextWindow: number;
     maxTokens: number;
+    /** pi-ai provider 默认档位；模型同时声明 low/medium/high 映射。 */
+    reasoningEffort?: QwenReasoningEffort;
   };
 }
 
@@ -157,15 +165,22 @@ export function resolveDshRoutePlan(): DshRoutePlan {
   }
   const preset = getLawFirmModelPreset(chat.provider);
   const maxTokens = preset?.maxOutputTokens ?? 8192;
+  // 这个网关的 Completions 会丢弃图片，Responses 已用带唯一标识的图片验收。
+  const supportsResponsesImages = preset?.provider === 'law-firm-extranet'
+    && chat.baseUrl === preset.openAIBaseUrl
+    && chat.model === preset.model;
   return {
     provider: DSH_LOCAL_PROVIDER_ROUTE,
     model: chat.model,
     maxTokens,
     localRoute: {
       baseURL: chat.baseUrl,
+      api: supportsResponsesImages ? 'openai-responses' : 'openai-completions',
+      input: supportsResponsesImages ? ['text', 'image'] : ['text'],
       apiKeyEnv: DSH_LOCAL_KEY_ENV,
       contextWindow: runtimeConfig.chatContextWindow,
-      maxTokens
+      maxTokens,
+      ...(chat.reasoningEffort ? { reasoningEffort: chat.reasoningEffort } : {})
     }
   };
 }

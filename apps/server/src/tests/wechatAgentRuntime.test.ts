@@ -91,6 +91,27 @@ test('微信 patch 开放原生工具与专用 skill，不包含自研白名单�
   assert.doesNotMatch(patch, /LITIGATION_WECHAT_AGENT_TOKEN/);
 });
 
+test('微信 Qwen patch 同步当前思考档位和三档映射', () => {
+  const patch = buildWechatPatchYaml('wechat-qwen-reasoning', {
+    provider: 'litigation-local',
+    model: 'qwen3.8-flash',
+    maxTokens: 16384,
+    localRoute: {
+      baseURL: 'https://47.107.140.75:9443/v1',
+      api: 'openai-responses',
+      input: ['text', 'image'],
+      apiKeyEnv: 'LITIGATION_LOCAL_MODEL_API_KEY',
+      contextWindow: 262144,
+      maxTokens: 16384,
+      reasoningEffort: 'low'
+    }
+  });
+  assert.match(patch, /api: openai-responses/);
+  assert.match(patch, /reasoning: low/);
+  assert.match(patch, /reasoningEfforts:\n\s+low: low\n\s+medium: medium\n\s+high: high/);
+  assert.doesNotMatch(patch, /off:/);
+});
+
 test('用户消息直接进入 dsh 全权限提示，不再生成自研工具清单', () => {
   const prompt = buildWechatAgentPrompt('帮我处理法院短信');
   assert.match(prompt, /dsh 原生工具、专用 skill、持久会话和全电脑工作区/);

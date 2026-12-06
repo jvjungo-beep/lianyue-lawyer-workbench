@@ -93,6 +93,11 @@ export function listStandaloneTodos(status: StandaloneTodoStatus | 'all' = 'pend
   return (rows as Array<Record<string, unknown>>).map(mapRow);
 }
 
+export function getStandaloneTodo(id: string): StandaloneTodoRecord | undefined {
+  const row = getDb().prepare('SELECT * FROM standalone_todos WHERE id=?').get(id);
+  return row ? mapRow(row) : undefined;
+}
+
 export function completeStandaloneTodo(id: string): StandaloneTodoRecord {
   const db = getDb();
   const existing = db.prepare('SELECT * FROM standalone_todos WHERE id=?').get(id) as Record<string, unknown> | undefined;
