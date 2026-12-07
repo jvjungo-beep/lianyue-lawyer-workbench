@@ -1,11 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CASE_QUICK_COMMANDS, CASE_WORKSPACE_TABS, DEFAULT_CASE_TAB } from './caseWorkspace';
+import {
+  CASE_QUICK_COMMANDS,
+  CASE_WORKSPACE_TABS,
+  DEADLINE_DRAG_MIME,
+  DEFAULT_CASE_TAB,
+  normalizeCaseWorkspaceTab
+} from './caseWorkspace';
 
-test('单案工作区默认进入办案，四个主功能使用真实互斥页签', () => {
+test('单案工作区默认进入办案，待办与日志合为同一页签且兼容旧页签映射', () => {
   assert.equal(DEFAULT_CASE_TAB, 'assistant');
-  assert.deepEqual(CASE_WORKSPACE_TABS.map((tab) => tab.id), ['assistant', 'deadlines', 'logs', 'info']);
-  assert.equal(new Set(CASE_WORKSPACE_TABS.map((tab) => tab.id)).size, 4);
+  assert.deepEqual(CASE_WORKSPACE_TABS.map((tab) => tab.id), ['assistant', 'todos-logs', 'info']);
+  assert.equal(new Set(CASE_WORKSPACE_TABS.map((tab) => tab.id)).size, 3);
+  assert.equal(normalizeCaseWorkspaceTab('deadlines'), 'todos-logs');
+  assert.equal(normalizeCaseWorkspaceTab('logs'), 'todos-logs');
+  assert.equal(normalizeCaseWorkspaceTab('todos-logs'), 'todos-logs');
+  assert.equal(normalizeCaseWorkspaceTab('info'), 'info');
+  assert.equal(normalizeCaseWorkspaceTab('assistant'), 'assistant');
+  assert.equal(normalizeCaseWorkspaceTab(undefined), 'assistant');
+  assert.equal(DEADLINE_DRAG_MIME, 'application/x-litigation-deadline-id');
 });
 
 test('常用工作只有一套配置，读当前材料必须绑定预览文件', () => {

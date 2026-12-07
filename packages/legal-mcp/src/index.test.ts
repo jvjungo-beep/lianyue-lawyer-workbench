@@ -26,6 +26,15 @@ before(async () => {
     if (url.endsWith('/api/documents/doc_fixed/move')) return json({ ok: true });
     if (url.endsWith('/api/cases/case_fixed_test')) return json({ profile: { caseId: 'case_fixed_test' } });
     if (url.endsWith('/api/cases/case_fixed_test/profile')) return json({ profile: { caseId: 'case_fixed_test' } });
+    if (url.endsWith('/api/cases/case_fixed_test/todos-logs/snapshot')) {
+      return json({ caseId: 'case_fixed_test', deadlines: [{ id: 'dl_1' }], logs: [{ id: 'log_1' }] });
+    }
+    if (url.endsWith('/api/cases/case_fixed_test/todos-logs/batch')) {
+      return json({ ok: true, caseId: 'case_fixed_test', applied: [{ index: 0, op: 'create_deadline', id: 'dl_2', summary: 'ok' }] });
+    }
+    if (url.endsWith('/api/cases/case_fixed_test/todos-logs/delete')) {
+      return json({ code: 'APPROVAL_REQUIRED', approvalId: 'appr_123', items: [{ kind: 'deadline', id: 'dl_1', title: '开庭' }] }, 409);
+    }
     return json({ ok: true });
   };
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -54,7 +63,11 @@ test('所有 caseId 工具都锁定启动案件，显式跨案不会发送请求
     ['search_case_evidence', { caseId: 'case_other', query: '合同' }],
     ['update_case_profile', { caseId: 'case_other', court: '不应写入' }],
     ['generate_evidence_list_docx', { caseId: 'case_other', entries: [] }],
-    ['export_case_work_logs', { caseId: 'case_other' }]
+    ['export_case_work_logs', { caseId: 'case_other' }],
+    ['list_case_todos_and_logs', { caseId: 'case_other' }],
+    ['batch_manage_case_todos', { caseId: 'case_other', operations: [{ op: 'create_deadline', eventType: '开庭', title: '越权', eventDate: '2026-12-20' }] }],
+    ['batch_manage_case_logs', { caseId: 'case_other', operations: [{ op: 'create_log', date: '2026-12-20', content: '越权' }] }],
+    ['request_delete_case_todos_or_logs', { caseId: 'case_other', deadlineIds: ['dl_other'] }]
   ] as const;
   for (const [name, args] of calls) {
     const beforeCount = requests.length;
@@ -101,4 +114,36 @@ test('固定案件内的 docId 可读取和移动，并携带工作台标识', a
   assert.match(requests[1].url, /\/api\/documents\/doc_fixed\/move$/);
   assert.equal((requests[1].init?.headers as Record<string, string>)['X-Litigation-Workbench'], '1');
   assert.equal(JSON.parse(String(requests[1].init?.body)).archiveReason, 'mock');
+});
+
+test('待办与日志批量工具锁定固定案件且正确处理删除确认 409 响应', async () => {
+  requests.length = 0;
+  const snap = await client.callTool({ name: 'list_case_todos_and_logs', arguments: {} });
+  assert.notEqual((snap as { isError?: boolean }).isError, true);
+  assert.match(requests.at(-1)?.url || '', /\/api\/cases\/case_fixed_test\/todos-logs\/snapshot$/);
+
+  const todoBatch = await client.callTool({
+    name: 'batch_manage_case_todos',
+    arguments: {
+      operations: [{ op: 'create_deadline', eventType: '开庭', title: '二审开庭', eventDate: '2026-12-22' }]
+    }
+  });
+  assert.notEqual((todoBatch as { isError?: boolean }).isError, true);
+  assert.match(requests.at(-1)?.url || '', /\/api\/cases\/case_fixed_test\/todos-logs\/batch$/);
+
+  const logBatch = await client.callTool({
+    name: 'batch_manage_case_logs',
+    arguments: {
+      operations: [{ op: 'create_log', date: '2026-12-07', content: '整理全案证据' }]
+    }
+  });
+  assert.notEqual((logBatch as { isError?: boolean }).isError, true);
+
+  const delReq = await client.callTool({
+    name: 'request_delete_case_todos_or_logs',
+    arguments: { deadlineIds: ['dl_1'], reason: '律师确认移除重复项' }
+  });
+  assert.notEqual((delReq as { isError?: boolean }).isError, true);
+  assert.match(resultText(delReq), /APPROVAL_REQUIRED/);
+  assert.match(resultText(delReq), /appr_123/);
 });

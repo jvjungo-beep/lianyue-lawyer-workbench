@@ -1,0 +1,454 @@
+import test, { after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { DeepSeekHarness } from '@deepseek-ai/dsh-sdk-client';
+
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-todos-logs-'));
+process.env.CASE_STORAGE_ROOT = path.join(sandbox, 'case-storage');
+fs.mkdirSync(process.env.CASE_STORAGE_ROOT, { recursive: true });
+
+const { runtimeConfig } = await import('../config.js');
+const {
+  closeDb,
+  getDb,
+  insertChatMessage,
+  listChatMessages
+} = await import('../db.js');
+const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const { createLawyer } = await import('../lawyerService.js');
+const { createDeadline, listDeadlines } = await import('../workflowService.js');
+const { listCaseLogs } = await import('../caseLogService.js');
+const { listAgentApprovals } = await import('../agentApprovals.js');
+const {
+  __getDshHarnessPoolSizeForTests,
+  __setDshHarnessFactoryForTests,
+  buildTodosLogsPatchYaml,
+  closeCaseRuntime,
+  runAgentTurn
+} = await import('../dshBridge.js');
+const { createApp } = await import('../index.js');
+
+const app = await createApp();
+const UI_HEADERS = { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': '1' };
+const UI_NO_BODY_HEADERS = { 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': '1' };
+const AGENT_HEADERS = { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' };
+const AGENT_NO_BODY_HEADERS = { 'X-Litigation-Workbench': '1' };
+
+after(async () => {
+  __setDshHarnessFactoryForTests(undefined);
+  await app.close();
+  await closeAllCaseWatchers();
+  closeDb();
+  fs.rmSync(sandbox, { recursive: true, force: true });
+});
+
+let caseAId = '';
+let caseBId = '';
+let lawyerId = '';
+
+beforeEach(async () => {
+  __setDshHarnessFactoryForTests(undefined);
+  await closeAllCaseWatchers();
+  closeDb();
+  runtimeConfig.caseStorageRoot = fs.mkdtempSync(path.join(sandbox, 'fixture-'));
+  fs.mkdirSync(runtimeConfig.caseStorageRoot, { recursive: true });
+  getDb();
+  const lawyer = createLawyer({ name: '居君', phone: '13800000000', title: '律师', isDefault: true });
+  lawyerId = lawyer.id;
+  const caseA = createNewCase({
+    caseName: '甲方建设工程施工合同纠纷',
+    caseNumber: '（2026）粤03民初1001号',
+    court: '深圳中院',
+    causeOfAction: '建设工程施工合同纠纷',
+    stage: '一审',
+    ourPosition: 'plaintiff',
+    templateKey: 'civil_first',
+    ourParties: [{ name: '甲方建设公司', aliases: [] }],
+    opponentParties: [{ name: '乙方工程公司', aliases: [] }]
+  });
+  const caseB = createNewCase({
+    caseName: '他案买卖合同纠纷',
+    caseNumber: '（2026）粤03民初2002号',
+    court: '福田法院',
+    causeOfAction: '买卖合同纠纷',
+    stage: '一审',
+    ourPosition: 'defendant',
+    templateKey: 'civil_first',
+    ourParties: [{ name: '丙公司', aliases: [] }],
+    opponentParties: [{ name: '丁公司', aliases: [] }]
+  });
+  caseAId = caseA.profile.caseId;
+  caseBId = caseB.profile.caseId;
+});
+
+test('待办可随时转为日志：支持默认自动办结、保留原待办及已办结待办再转日志', async () => {
+  const dlPending = createDeadline({
+    caseId: caseAId,
+    eventType: '开庭',
+    title: '一审第一次庭审',
+    eventDate: '2026-12-10',
+    eventTime: '09:30',
+    place: '第三法庭',
+    notes: '携带全部原件'
+  });
+  const dlKeep = createDeadline({
+    caseId: caseAId,
+    eventType: '举证',
+    title: '提交补充证据',
+    eventDate: '2026-12-12'
+  });
+
+  // 1) 默认自动办结
+  const res1 = await app.inject({
+    method: 'POST',
+    url: `/api/cases/${caseAId}/deadlines/${dlPending.id}/to-log`,
+    headers: UI_HEADERS,
+    payload: { authorId: lawyerId, date: '2026-12-10' }
+  });
+  assert.equal(res1.statusCode, 200);
+  const body1 = res1.json();
+  assert.equal(body1.completed, true);
+  assert.equal(body1.deadline.status, 'done');
+  assert.equal(body1.log.sourceDeadlineId, dlPending.id);
+  assert.equal(body1.log.authorName, '居君');
+  assert.match(body1.log.content, /一审第一次庭审/);
+  assert.match(body1.log.content, /第三法庭/);
+
+  // 2) 关闭自动办结，保留 pending 状态
+  const res2 = await app.inject({
+    method: 'POST',
+    url: `/api/cases/${caseAId}/deadlines/${dlKeep.id}/to-log`,
+    headers: UI_HEADERS,
+    payload: { authorId: lawyerId, date: '2026-12-11', completeDeadline: false, content: '已整理部分证据清单草稿' }
+  });
+  assert.equal(res2.statusCode, 200);
+  const body2 = res2.json();
+  assert.equal(body2.completed, false);
+  assert.equal(body2.deadline.status, 'pending');
+  assert.equal(body2.log.content, '已整理部分证据清单草稿');
+
+  // 3) 已办结待办仍可再次补充转为日志
+  const res3 = await app.inject({
+    method: 'POST',
+    url: `/api/cases/${caseAId}/deadlines/${dlPending.id}/to-log`,
+    headers: UI_HEADERS,
+    payload: { authorId: lawyerId, date: '2026-12-10', content: '庭审后与承办法官沟通补交代理词' }
+  });
+  assert.equal(res3.statusCode, 200);
+  assert.equal(listCaseLogs(caseAId).length, 3);
+});
+
+test('工作日志支持原地编辑，删除遵循 UI 直连 vs Agent 二次确认审批闸门', async () => {
+  const createdRes = await app.inject({
+    method: 'POST',
+    url: `/api/cases/${caseAId}/logs`,
+    headers: UI_HEADERS,
+    payload: { date: '2026-12-07', content: '初版记录', operationId: 'op-log-1', authorId: lawyerId }
+  });
+  assert.equal(createdRes.statusCode, 200);
+  const log = createdRes.json();
+
+  // 原地编辑
+  const patchRes = await app.inject({
+    method: 'PATCH',
+    url: `/api/cases/${caseAId}/logs/${log.id}`,
+    headers: UI_HEADERS,
+    payload: { date: '2026-12-08', content: '修订后工作记录' }
+  });
+  assert.equal(patchRes.statusCode, 200);
+  assert.equal(patchRes.json().log.date, '2026-12-08');
+  assert.equal(patchRes.json().log.content, '修订后工作记录');
+
+  // Agent 通道删除：必须挂起待审批（409 APPROVAL_REQUIRED）且暂不删除
+  const agentDelRes = await app.inject({
+    method: 'DELETE',
+    url: `/api/cases/${caseAId}/logs/${log.id}`,
+    headers: AGENT_NO_BODY_HEADERS
+  });
+  assert.equal(agentDelRes.statusCode, 409);
+  const approvalId = agentDelRes.json().approvalId;
+  assert.ok(approvalId);
+  assert.equal(listCaseLogs(caseAId).length, 1);
+
+  // 批准后删除生效
+  const approveRes = await app.inject({
+    method: 'POST',
+    url: `/api/agent-approvals/${approvalId}/approve`,
+    headers: UI_HEADERS,
+    payload: { decidedBy: '居君' }
+  });
+  assert.equal(approveRes.statusCode, 200);
+  assert.equal(listCaseLogs(caseAId).length, 0);
+});
+
+test('批量事务原子执行本案多项操作，并在混入他案 ID 时整批回滚返回 403 CASE_SCOPE_VIOLATION', async () => {
+  const dlA = createDeadline({ caseId: caseAId, eventType: '开庭', title: '案A原待办', eventDate: '2026-12-15' });
+  const dlB = createDeadline({ caseId: caseBId, eventType: '开庭', title: '案B保密待办', eventDate: '2026-12-20' });
+  const logBRes = await app.inject({
+    method: 'POST',
+    url: `/api/cases/${caseBId}/logs`,
+    headers: UI_HEADERS,
+    payload: { date: '2026-12-07', content: '案B日志不应被跨案修改', operationId: 'op-b-1', authorId: lawyerId }
+  });
+  const logB = logBRes.json();
+
+  // 1) 混入他案待办 ID 的批量请求：即使前面有合法的案A操作，也必须整批回滚！
+  const badBatch = await app.inject({
+    method: 'POST',
+    url: `/api/cases/${caseAId}/todos-logs/batch`,
+    headers: UI_HEADERS,
+    payload: {
+      defaultAuthorId: lawyerId,
+      operations: [
+        { op: 'create_deadline', eventType: '缴费', title: '不应该落库的案A新待办', eventDate: '2026-12-18' },
+        { op: 'complete_deadline', deadlineId: dlB.id, result: '越权办结' }
+      ]
+    }
+  });
+  assert.equal(badBatch.statusCode, 403);
+  assert.equal(badBatch.json().code, 'CASE_SCOPE_VIOLATION');
+  assert.equal(listDeadlines(caseAId).length, 1, '事务回滚后案A不应留下新待办');
+  assert.equal(listDeadlines(caseBId)[0].status, 'pending', '案B待办必须保持原状');
+
+  // 2) 跨案转日志 / 改日志 / 删日志 / 批量删除预检均返回 403 且零审批单副作用
+  const crossToLog = await app.inject({
+    method: 'POST',
+    url: `/api/cases/${caseAId}/deadlines/${dlB.id}/to-log`,
+    headers: UI_HEADERS,
+    payload: { authorId: lawyerId }
+  });
+  assert.equal(crossToLog.statusCode, 403);
+  assert.equal(crossToLog.json().code, 'CASE_SCOPE_VIOLATION');
+
+  const crossPatchLog = await app.inject({
+    method: 'PATCH',
+    url: `/api/cases/${caseAId}/logs/${logB.id}`,
+    headers: UI_HEADERS,
+    payload: { content: '越权篡改' }
+  });
+  assert.equal(crossPatchLog.statusCode, 403);
+
+  const crossDelLog = await app.inject({
+    method: 'DELETE',
+    url: `/api/cases/${caseAId}/logs/${logB.id}`,
+    headers: AGENT_NO_BODY_HEADERS
+  });
+  assert.equal(crossDelLog.statusCode, 403);
+
+  const crossBatchDel = await app.inject({
+    method: 'POST',
+    url: `/api/cases/${caseAId}/todos-logs/delete`,
+    headers: AGENT_HEADERS,
+    payload: { deadlineIds: [dlA.id, dlB.id], logIds: [logB.id] }
+  });
+  assert.equal(crossBatchDel.statusCode, 403);
+  assert.equal(crossBatchDel.json().code, 'CASE_SCOPE_VIOLATION');
+  assert.equal(listAgentApprovals('pending').length, 0, '跨案删除拦截前不得创建任何审批单');
+
+  // 3) 合法本案混合批量操作（创建待办 + 改期 + 新增日志 + 待办转日志）
+  const goodBatch = await app.inject({
+    method: 'POST',
+    url: `/api/cases/${caseAId}/todos-logs/batch`,
+    headers: UI_HEADERS,
+    payload: {
+      defaultAuthorId: lawyerId,
+      operations: [
+        { op: 'create_deadline', eventType: '举证', title: '提交鉴定申请', eventDate: '2026-12-16' },
+        { op: 'reschedule_deadline', deadlineId: dlA.id, eventDate: '2026-12-19', eventTime: '14:30' },
+        { op: 'create_log', date: '2026-12-07', content: '与工程造价顾问核对工程量清单' },
+        { op: 'convert_deadline_to_log', deadlineId: dlA.id, date: '2026-12-07', completeDeadline: true }
+      ]
+    }
+  });
+  assert.equal(goodBatch.statusCode, 200);
+  const body = goodBatch.json();
+  assert.equal(body.applied.length, 4);
+  assert.equal(body.deadlines.length, 2);
+  assert.equal(body.logs.length, 2);
+  const refreshedDlA = body.deadlines.find((item: { id: string }) => item.id === dlA.id);
+  assert.equal(refreshedDlA.eventDate, '2026-12-19');
+  assert.equal(refreshedDlA.status, 'done');
+
+  // 4) Agent 发起本案批量删除：先挂起 409 并携带完整待删明细，批准后才删除
+  const logAId = body.logs[0].id;
+  const reqDel = await app.inject({
+    method: 'POST',
+    url: `/api/cases/${caseAId}/todos-logs/delete`,
+    headers: AGENT_HEADERS,
+    payload: { deadlineIds: [dlA.id], logIds: [logAId], reason: '测试清理已归档记录' }
+  });
+  assert.equal(reqDel.statusCode, 409);
+  const delBody = reqDel.json();
+  assert.equal(delBody.code, 'APPROVAL_REQUIRED');
+  assert.equal(delBody.items.length, 2);
+
+  const approveBatch = await app.inject({
+    method: 'POST',
+    url: `/api/agent-approvals/${delBody.approvalId}/approve`,
+    headers: UI_HEADERS,
+    payload: { decidedBy: '居君' }
+  });
+  assert.equal(approveBatch.statusCode, 200);
+  assert.equal(listDeadlines(caseAId).length, 1);
+  assert.equal(listCaseLogs(caseAId).length, 1);
+});
+
+test('todos_logs 与 assistant 对话通道完全隔离，patch 禁用本地 shell/fs 并锁死本案', async () => {
+  insertChatMessage({
+    id: 'msg_asst_1',
+    caseId: caseAId,
+    channel: 'assistant',
+    role: 'user',
+    content: '主办案对话消息',
+    createdAt: new Date().toISOString()
+  });
+  insertChatMessage({
+    id: 'msg_tl_1',
+    caseId: caseAId,
+    channel: 'todos_logs',
+    role: 'user',
+    content: '待办与日志主控对话消息',
+    createdAt: new Date().toISOString()
+  });
+
+  const asstRes = await app.inject({ method: 'GET', url: `/api/cases/${caseAId}/messages` });
+  const tlRes = await app.inject({ method: 'GET', url: `/api/cases/${caseAId}/messages?channel=todos_logs` });
+  assert.deepEqual(asstRes.json().messages.map((m: { content: string }) => m.content), ['主办案对话消息']);
+  assert.deepEqual(tlRes.json().messages.map((m: { content: string }) => m.content), ['待办与日志主控对话消息']);
+
+  // 清空 todos_logs 通道不影响 assistant 通道
+  await app.inject({
+    method: 'DELETE',
+    url: `/api/cases/${caseAId}/messages?channel=todos_logs`,
+    headers: UI_NO_BODY_HEADERS
+  });
+  assert.equal(listChatMessages(caseAId, 'todos_logs').length, 0);
+  assert.equal(listChatMessages(caseAId, 'assistant').length, 1);
+
+  const yaml = buildTodosLogsPatchYaml(caseAId, {
+    provider: 'litigation-local',
+    model: 'qwen3.8-flash',
+    maxTokens: 16384,
+    localRoute: {
+      baseURL: 'http://127.0.0.1:8000/v1',
+      api: 'openai-completions',
+      input: ['text'],
+      apiKeyEnv: 'LITIGATION_LOCAL_MODEL_API_KEY',
+      contextWindow: 262144,
+      maxTokens: 16384,
+      reasoningEffort: 'low'
+    }
+  });
+  assert.match(yaml, /- id: persistent-bash\n\s+disabled: true/);
+  assert.match(yaml, /- id: persistent-pwsh\n\s+disabled: true/);
+  assert.match(yaml, /- id: tool-fs\n\s+disabled: true/);
+  assert.match(yaml, /- id: tool-working-directory\n\s+disabled: true/);
+  assert.match(yaml, /todos-logs-sessions/);
+  assert.match(yaml, new RegExp(`LITIGATION_CASE_ID: "${caseAId}"`));
+
+  // 验证 todos_logs 独立运行时与 closeCaseRuntime 清理
+  const snapshot = { ...runtimeConfig };
+  try {
+    Object.assign(runtimeConfig, {
+      allowCloudModels: true,
+      agentEngine: 'dsh',
+      chatProvider: 'openai-compatible',
+      chatBaseUrl: 'http://127.0.0.1:8000/v1',
+      chatApiKey: 'mock-key',
+      chatModel: 'mock-model'
+    });
+    let capturedPrompt = '';
+    __setDshHarnessFactoryForTests(() => ({
+      start: async () => {},
+      run: async (prompt: string) => {
+        capturedPrompt = prompt;
+        return { finalResponse: '已核对本案待办与日志，等待下一步指示。' };
+      },
+      close: async () => {},
+      client: { request: async () => ({}) }
+    }) as unknown as DeepSeekHarness);
+
+    createDeadline({ caseId: caseAId, eventType: '开庭', title: '注入校验节点', eventDate: '2026-12-25' });
+    const turn = await runAgentTurn({
+      caseId: caseAId,
+      channel: 'todos_logs',
+      defaultAuthorId: lawyerId,
+      requireDsh: true,
+      dshStartupSettleMs: 0,
+      userMessage: '总结本案当前待办',
+      callbacks: {}
+    });
+    assert.equal(turn.engineUsed, 'dsh');
+    assert.match(capturedPrompt, /注入校验节点/);
+    assert.match(capturedPrompt, new RegExp(caseAId));
+    assert.equal(__getDshHarnessPoolSizeForTests(), 1);
+    await closeCaseRuntime(caseAId, '测试清理', { channel: 'todos_logs' });
+    assert.equal(__getDshHarnessPoolSizeForTests(), 0);
+  } finally {
+    Object.assign(runtimeConfig, snapshot);
+  }
+});
+
+test('todos_logs 对话触发删除审批后自动把 pendingApprovals 挂载到助手消息供内联二次确认', async () => {
+  const dl = createDeadline({ caseId: caseAId, eventType: '开庭', title: '待内联确认删除的待办', eventDate: '2026-12-28' });
+  const snapshot = { ...runtimeConfig };
+  try {
+    Object.assign(runtimeConfig, {
+      allowCloudModels: true,
+      agentEngine: 'dsh',
+      chatProvider: 'openai-compatible',
+      chatBaseUrl: 'http://127.0.0.1:8000/v1',
+      chatApiKey: 'mock-key',
+      chatModel: 'mock-model'
+    });
+    __setDshHarnessFactoryForTests(() => ({
+      start: async () => {},
+      run: async () => {
+        // 模拟 MCP 工具调用 /api/cases/:caseId/todos-logs/delete（无 Direct-User 头）
+        const delResp = await app.inject({
+          method: 'POST',
+          url: `/api/cases/${caseAId}/todos-logs/delete`,
+          headers: AGENT_HEADERS,
+          payload: { deadlineIds: [dl.id], reason: '用户要求删除冗余待办' }
+        });
+        const delJson = delResp.json();
+        return { finalResponse: `已为您创建删除确认单（${delJson.approvalId}），请在下方点击确认删除。` };
+      },
+      close: async () => {},
+      client: { request: async () => ({}) }
+    }) as unknown as DeepSeekHarness);
+
+    const chatRes = await app.inject({
+      method: 'POST',
+      url: `/api/cases/${caseAId}/chat`,
+      headers: UI_HEADERS,
+      payload: { message: '删掉那个开庭待办', channel: 'todos_logs', defaultAuthorId: lawyerId }
+    });
+    assert.equal(chatRes.statusCode, 200);
+    assert.match(chatRes.body, /event: done/);
+
+    const tlMsgs = listChatMessages(caseAId, 'todos_logs');
+    assert.equal(tlMsgs.length, 2);
+    const assistantMsg = tlMsgs[1];
+    assert.equal(assistantMsg.channel, 'todos_logs');
+    assert.equal(assistantMsg.metadata?.pendingApprovals?.length, 1);
+    const approval = assistantMsg.metadata!.pendingApprovals![0];
+    assert.equal(approval.items.length, 1);
+    assert.equal(approval.items[0].id, dl.id);
+    assert.equal(listDeadlines(caseAId).length, 1, '二次确认前不得删除');
+
+    const approveRes = await app.inject({
+      method: 'POST',
+      url: `/api/agent-approvals/${approval.approvalId}/approve`,
+      headers: UI_HEADERS,
+      payload: { decidedBy: '居君' }
+    });
+    assert.equal(approveRes.statusCode, 200);
+    assert.equal(listDeadlines(caseAId).length, 0);
+  } finally {
+    await closeCaseRuntime(caseAId, '测试清理', { channel: 'todos_logs' });
+    Object.assign(runtimeConfig, snapshot);
+  }
+});
