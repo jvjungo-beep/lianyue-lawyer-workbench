@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.126`** · 累计迭代：**126 个版本**（`v0.1` → `v0.126`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.127`** · 累计迭代：**127 个版本**（`v0.1` → `v0.127`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.127` | 2026-12-07 | 单案「待办与日志」合并双栏，支持模块化拖拉待办转日志、日志编辑/删除确认、顶层仅限本案最高级 AI 批量主控（含内联二次确认与跨案 403 硬拦截）及 AI 思考动画；499+84+4+120+1 全测、隔离 Chrome 验收通过并重启 3090 | [HANDOVER_v0.127.md](docs/handover/HANDOVER_v0.127.md) |
 | `v0.126` | 2026-12-06 | 合并远端 v0.125 与当前分支审计/OCR修复；金助理默认全链路屏蔽，保留本地建案与委托手续；修复相对保存路径，三轮 Chrome 共 54 份下载文书、494+84+3+120+1 全测通过并重启 3090 | [HANDOVER_v0.126.md](docs/handover/HANDOVER_v0.126.md) |
 | `v0.125` | 2026-12-06 | 工作台新增 Qwen low/medium/high 三档设置，默认 low；直连、视觉、网页办案、工作流和微信 dsh 统一使用当前档位，切换后重建对应内核；真实 Qwen dsh low 冒烟通过 | [HANDOVER_v0.125.md](docs/handover/HANDOVER_v0.125.md) |
 | `v0.124` | 2026-12-06 | Agent 高危操作审批闸门（审批中心）：破坏性操作批准前只建单不执行、批准后按原参数执行，指纹幂等；high 必批（含 approve_）、critical 硬拒绝、常规写留痕不批；UI 人工直连不挂审批仅 agent 通道挂起；接入 5 个删除/移出端点；TopBar 审批铃铛+审批中心弹窗；微信主控 prompt 防线。471 项服务端、81 项 Web 与四包构建通过 | [HANDOVER_v0.124.md](docs/handover/HANDOVER_v0.124.md) |
