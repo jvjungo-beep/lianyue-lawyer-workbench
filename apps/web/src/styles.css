@@ -492,6 +492,73 @@ select.field-control,
   background: var(--brand-red-dark);
 }
 
+@keyframes aiThinkingDotBounce {
+  0%, 80%, 100% {
+    transform: translateY(0) scale(0.85);
+    opacity: 0.45;
+  }
+  40% {
+    transform: translateY(-4px) scale(1.1);
+    opacity: 1;
+  }
+}
+
+@keyframes aiThinkingPulse {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.55;
+  }
+  70% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+@keyframes aiThinkingShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.ai-thinking-pulse-ring {
+  animation: aiThinkingPulse 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.ai-thinking-dot {
+  animation: aiThinkingDotBounce 1.15s ease-in-out infinite;
+}
+
+.ai-thinking-dot:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.ai-thinking-dot:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+.ai-thinking-shimmer-bar {
+  position: relative;
+  overflow: hidden;
+  background: #f4e1e6;
+}
+
+.ai-thinking-shimmer-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 42%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, transparent, rgba(180, 35, 67, 0.8), transparent);
+  animation: aiThinkingShimmer 1.35s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

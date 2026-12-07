@@ -34,12 +34,17 @@ import { TeamTodoPanel } from './components/TeamTodoPanel';
 import { CaseIntakeWizard } from './components/CaseIntakeWizard';
 import { SuspectDismissModal } from './components/SuspectDismissModal';
 import { TaskCenter } from './components/TaskCenter';
-import { DeadlinesPanel } from './components/DeadlinesPanel';
 import { CaseInfoPanel } from './components/CaseInfoPanel';
-import { CaseLogPanel } from './components/CaseLogPanel';
+import { CaseTodosLogsWorkspace } from './components/CaseTodosLogsWorkspace';
 import { CaseCommandBar } from './components/CaseCommandBar';
 import { CaseNameHeader } from './components/CaseNameHeader';
-import { CASE_WORKSPACE_TABS, DEFAULT_CASE_TAB, type CaseWorkspaceTab } from './caseWorkspace';
+import {
+  CASE_WORKSPACE_TABS,
+  DEFAULT_CASE_TAB,
+  normalizeCaseWorkspaceTab,
+  type CaseWorkspaceTab,
+  type LegacyCaseWorkspaceTab
+} from './caseWorkspace';
 import {
   resolveDroppedFileRefs,
   sameExternalRef,
@@ -97,6 +102,8 @@ export const App: React.FC = () => {
   const [uploading, setUploading] = useState<boolean>(false);
   const [uploadStatusText, setUploadStatusText] = useState<string>('');
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
+  const [routingCommandCaseId, setRoutingCommandCaseId] = useState<string | null>(null);
+  const [routingStartedAt, setRoutingStartedAt] = useState<number | null>(null);
   const [streamingText, setStreamingText] = useState<string>('');
   const [streamingStatus, setStreamingStatus] = useState<string>('');
   const [streamingTools, setStreamingTools] = useState<Array<{ name: string; status: string; summary?: string }>>([]);
@@ -199,7 +206,7 @@ export const App: React.FC = () => {
   const loadCaseDetail = useCallback(
     async (
       caseId: string,
-      options?: { deadlineId?: string; focusDocId?: string; focusRelPath?: string; focusInbox?: boolean; tab?: CaseWorkspaceTab }
+      options?: { deadlineId?: string; focusDocId?: string; focusRelPath?: string; focusInbox?: boolean; tab?: LegacyCaseWorkspaceTab }
     ) => {
       if (!confirmLeaveDirtyPreview()) return;
       previewDirtyRef.current = false;
@@ -218,7 +225,7 @@ export const App: React.FC = () => {
         setDocuments(caseDocuments);
         setMessages(chat.messages.filter((message) => message.caseId === caseId));
         setViewMode('case');
-        setCaseTab(options?.tab || DEFAULT_CASE_TAB);
+        setCaseTab(normalizeCaseWorkspaceTab(options?.tab));
         const inboxDoc = options?.focusInbox
           ? caseDocuments.find((doc) => doc.folderPath.startsWith('06_') || doc.needsReview)
           : undefined;
@@ -296,6 +303,7 @@ export const App: React.FC = () => {
     const isCurrent = () => activationRef.current.isCurrent(token);
     const es = new EventSource(`/api/cases/${encodeURIComponent(caseId)}/events`);
     let materialRefresh: ReturnType<typeof setTimeout> | undefined;
+    let todosLogsRefresh: ReturnType<typeof setTimeout> | undefined;
     es.addEventListener('case_update', (ev) => {
       if (!isCurrent()) return;
       try {
@@ -320,6 +328,13 @@ export const App: React.FC = () => {
             }).catch(() => {});
             refreshCasesList().catch(() => {});
           }, 120);
+        } else if (['deadline_created', 'deadline_updated', 'deadline_completed', 'log_updated', 'todos_logs_updated'].includes(data.type)) {
+          if (todosLogsRefresh !== undefined) return;
+          todosLogsRefresh = setTimeout(() => {
+            todosLogsRefresh = undefined;
+            if (!isCurrent()) return;
+            setCaseDeadlineRefreshKey((n) => n + 1);
+          }, 120);
         }
       } catch {
         // ignore
@@ -327,6 +342,7 @@ export const App: React.FC = () => {
     });
     return () => {
       clearTimeout(materialRefresh);
+      clearTimeout(todosLogsRefresh);
       es.close();
     };
   }, [currentCaseId, viewMode, refreshCasesList, notify]);
@@ -806,6 +822,8 @@ export const App: React.FC = () => {
     const caseId = currentCaseId;
     const request = caseRequest(caseId);
     if (!request) return;
+    setRoutingCommandCaseId(caseId);
+    setRoutingStartedAt(Date.now());
     try {
       const route = await api.routeCaseCommand(caseId, text);
       if (!request.isCurrent()) return;
@@ -820,7 +838,7 @@ export const App: React.FC = () => {
         return;
       }
       if (route.kind === 'deadline') {
-        setCaseTab('deadlines');
+        setCaseTab('todos-logs');
         setDeadlineCommandRequest({ text, nonce: Date.now(), result: route.deadline });
         return;
       }
@@ -829,7 +847,7 @@ export const App: React.FC = () => {
         const docsRes = await api.listDocuments(caseId);
         if (!request.isCurrent()) return;
         setDocuments(docsRes.documents);
-        setCaseTab('logs');
+        setCaseTab('todos-logs');
         handleJumpCitation(result.wordDocument.id, 1);
         notify(result.warning || `已导出 ${result.entryCount} 条工作记录，Word 和 JPG 已保存到本案「客户工作日志」目录`);
         return;
@@ -846,6 +864,8 @@ export const App: React.FC = () => {
       const skillId = route.skillId || 'case-qa';
       setActiveSkillId(skillId);
       setCaseTab('assistant');
+      setRoutingCommandCaseId(null);
+      setRoutingStartedAt(null);
       const refs = options?.referencedDocIds?.length
         ? options.referencedDocIds
         : skillId === 'doc-deep-read' && selectedDocId
@@ -855,7 +875,11 @@ export const App: React.FC = () => {
     } catch (err) {
       if (request.isCurrent()) notify(`指令办理失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      if (request.isCurrent()) setExternalRefsSynced([]);
+      if (request.isCurrent()) {
+        setRoutingCommandCaseId((prev) => (prev === caseId ? null : prev));
+        setRoutingStartedAt(null);
+        setExternalRefsSynced([]);
+      }
     }
   };
 
@@ -1116,6 +1140,9 @@ export const App: React.FC = () => {
                   skills={skills}
                   uploading={uploading}
                   uploadStatusText={uploadStatusText}
+                  isPreparing={routingCommandCaseId === currentCaseId}
+                  preparingStatus="AI 正在思考并理解您的指令…"
+                  preparingStartedAt={routingStartedAt}
                   streamingText={streamingText}
                   streamingStatus={streamingStatus}
                   streamingTools={streamingTools}
@@ -1166,24 +1193,20 @@ export const App: React.FC = () => {
               </section>
 
               <section
-                id="case-panel-deadlines"
+                id="case-panel-todos-logs"
                 role="tabpanel"
-                aria-labelledby="case-tab-deadlines"
-                className={caseTab === 'deadlines' ? 'h-full overflow-y-auto thin-scroll bg-[#f7f8fa]' : 'hidden'}
+                aria-labelledby="case-tab-todos-logs"
+                className={caseTab === 'todos-logs' ? 'h-full min-h-0 overflow-hidden' : 'hidden'}
               >
-                <DeadlinesPanel key={currentCaseId} embedded focusId={focusDeadlineId} refreshKey={caseDeadlineRefreshKey} onOpenSource={handleJumpCitation} caseId={currentCaseId} onNotify={notify} commandRequest={deadlineCommandRequest} />
-              </section>
-
-              <section
-                id="case-panel-logs"
-                role="tabpanel"
-                aria-labelledby="case-tab-logs"
-                className={caseTab === 'logs' ? 'h-full overflow-y-auto thin-scroll bg-[#f7f8fa] py-5' : 'hidden'}
-              >
-                <CaseLogPanel
+                <CaseTodosLogsWorkspace
                   key={currentCaseId}
                   caseId={currentCaseId}
-                  visible={caseTab === 'logs'}
+                  caseName={currentProfile.caseName}
+                  visible={caseTab === 'todos-logs'}
+                  focusDeadlineId={focusDeadlineId}
+                  refreshKey={caseDeadlineRefreshKey}
+                  deadlineCommandRequest={deadlineCommandRequest}
+                  onOpenSource={handleJumpCitation}
                   onDocumentsChanged={async () => {
                     const caseId = currentCaseId;
                     const req = caseRequest(caseId);
@@ -1199,6 +1222,7 @@ export const App: React.FC = () => {
                     setPreviewPage(1);
                     setShowPreview(true);
                   }}
+                  onNotify={notify}
                 />
               </section>
 

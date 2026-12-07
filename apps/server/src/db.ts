@@ -7,6 +7,7 @@ import type {
   CaseDocument,
   CaseProfile,
   CaseSummary,
+  ChatMessageChannel,
   ChatMessageRecord,
   DocumentPage,
   LitigationTemplateKey,
@@ -358,6 +359,24 @@ export function getDb(): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS idx_agent_approvals_status ON agent_approvals(status, created_at DESC);
   `);
+
+  // v0.127：支持待办转日志溯源（source_deadline_id）与案卷内双对话通道隔离（assistant / todos_logs）
+  const caseLogColumns = db.prepare('PRAGMA table_info(case_logs)').all() as Array<{ name: string }>;
+  if (!caseLogColumns.some((col) => col.name === 'source_deadline_id')) {
+    db.exec('ALTER TABLE case_logs ADD COLUMN source_deadline_id TEXT');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_case_logs_source_deadline ON case_logs(source_deadline_id)');
+
+  const chatMsgColumns = db.prepare('PRAGMA table_info(chat_messages)').all() as Array<{ name: string }>;
+  if (!chatMsgColumns.some((col) => col.name === 'channel')) {
+    db.exec("ALTER TABLE chat_messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'assistant'");
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_chat_case_channel ON chat_messages(case_id, channel, created_at)');
+
+  const chatRevColumns = db.prepare('PRAGMA table_info(chat_session_revisions)').all() as Array<{ name: string }>;
+  if (!chatRevColumns.some((col) => col.name === 'todos_logs_revision')) {
+    db.exec('ALTER TABLE chat_session_revisions ADD COLUMN todos_logs_revision INTEGER NOT NULL DEFAULT 0');
+  }
 
   dbInstance = db;
   return db;
@@ -1011,11 +1030,12 @@ export function searchDocumentsGlobal(terms: string[], limit = 40): GlobalDocume
     .sort((a, b) => b.score - a.score);
 }
 
-export function listChatMessages(caseId: string): ChatMessageRecord[] {
+export function listChatMessages(caseId: string, channel: ChatMessageChannel = 'assistant'): ChatMessageRecord[] {
   const db = getDb();
+  const normalizedChannel: ChatMessageChannel = channel === 'todos_logs' ? 'todos_logs' : 'assistant';
   const rows = db
-    .prepare('SELECT * FROM chat_messages WHERE case_id = ? ORDER BY created_at ASC')
-    .all(caseId) as Array<Record<string, unknown>>;
+    .prepare("SELECT * FROM chat_messages WHERE case_id = ? AND COALESCE(channel, 'assistant') = ? ORDER BY created_at ASC, rowid ASC")
+    .all(caseId, normalizedChannel) as Array<Record<string, unknown>>;
   return rows.map((r) => {
     let metadata: ChatMessageRecord['metadata'];
     if (r.metadata_json) {
@@ -1024,6 +1044,7 @@ export function listChatMessages(caseId: string): ChatMessageRecord[] {
     return {
       id: String(r.id),
       caseId: String(r.case_id),
+      channel: (r.channel ? String(r.channel) : 'assistant') as ChatMessageChannel,
       role: String(r.role) as ChatMessageRecord['role'],
       skillId: r.skill_id ? String(r.skill_id) : undefined,
       content: String(r.content),
@@ -1035,12 +1056,14 @@ export function listChatMessages(caseId: string): ChatMessageRecord[] {
 
 export function insertChatMessage(msg: ChatMessageRecord): void {
   const db = getDb();
+  const channel: ChatMessageChannel = msg.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
   db.prepare(
-    `INSERT INTO chat_messages (id, case_id, role, skill_id, content, metadata_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO chat_messages (id, case_id, channel, role, skill_id, content, metadata_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     msg.id,
     msg.caseId,
+    channel,
     msg.role,
     msg.skillId ?? null,
     msg.content,
@@ -1057,18 +1080,27 @@ export function updateChatMessageMetadata(msgId: string, metadata: ChatMessageRe
   );
 }
 
-export function clearChatMessages(caseId: string): void {
+export function clearChatMessages(caseId: string, channel: ChatMessageChannel = 'assistant'): void {
+  const normalizedChannel: ChatMessageChannel = channel === 'todos_logs' ? 'todos_logs' : 'assistant';
   withDocumentTransaction(() => {
     const db = getDb();
-    db.prepare('DELETE FROM chat_messages WHERE case_id = ?').run(caseId);
-    db.prepare(`INSERT INTO chat_session_revisions (case_id, revision) VALUES (?, 1)
-      ON CONFLICT(case_id) DO UPDATE SET revision = revision + 1`).run(caseId);
+    db.prepare("DELETE FROM chat_messages WHERE case_id = ? AND COALESCE(channel, 'assistant') = ?").run(caseId, normalizedChannel);
+    if (normalizedChannel === 'todos_logs') {
+      db.prepare(`INSERT INTO chat_session_revisions (case_id, revision, todos_logs_revision) VALUES (?, 0, 1)
+        ON CONFLICT(case_id) DO UPDATE SET todos_logs_revision = todos_logs_revision + 1`).run(caseId);
+    } else {
+      db.prepare(`INSERT INTO chat_session_revisions (case_id, revision, todos_logs_revision) VALUES (?, 1, 0)
+        ON CONFLICT(case_id) DO UPDATE SET revision = revision + 1`).run(caseId);
+    }
   });
 }
 
-export function getChatSessionRevision(caseId: string): number {
-  const row = getDb().prepare('SELECT revision FROM chat_session_revisions WHERE case_id = ?').get(caseId);
-  return Number(row?.revision || 0);
+export function getChatSessionRevision(caseId: string, channel: ChatMessageChannel = 'assistant'): number {
+  const row = getDb().prepare('SELECT revision, todos_logs_revision FROM chat_session_revisions WHERE case_id = ?').get(caseId) as
+    | { revision?: number; todos_logs_revision?: number }
+    | undefined;
+  if (!row) return 0;
+  return channel === 'todos_logs' ? Number(row.todos_logs_revision || 0) : Number(row.revision || 0);
 }
 
 export function recordArchiveAction(entry: {

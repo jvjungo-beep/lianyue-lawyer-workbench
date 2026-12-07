@@ -12,9 +12,11 @@ import { PendingReviewModal } from './PendingReviewModal';
 import { StandaloneTodoDocumentModal } from './StandaloneTodoDocumentModal';
 import { WechatConversationModal } from './WechatConversationModal';
 
+import type { LegacyCaseWorkspaceTab } from '../caseWorkspace';
+
 interface TodayDashboardProps {
   cases: CaseSummary[];
-  onEnterCase: (caseId: string, tab?: 'assistant' | 'deadlines' | 'info' | 'logs', deadlineId?: string) => void;
+  onEnterCase: (caseId: string, tab?: LegacyCaseWorkspaceTab, deadlineId?: string) => void;
   onOpenIntakeItem: (intakeId: string) => void;
   /** 案卷待复核定位：主 agent 接 focusInbox / focusDocId。 */
   onEnterPendingReviewCase?: (caseId: string, docId?: string) => void;

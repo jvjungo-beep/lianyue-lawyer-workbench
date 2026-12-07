@@ -214,9 +214,19 @@ export interface SkillInfo {
   placeholder?: string;
 }
 
+export type ChatMessageChannel = 'assistant' | 'todos_logs';
+
+export interface ChatPendingApprovalSummary {
+  approvalId: string;
+  tool: string;
+  summary: string;
+  items: Array<{ kind: 'deadline' | 'log'; id: string; title: string; date?: string }>;
+}
+
 export interface ChatMessageRecord {
   id: string;
   caseId: string;
+  channel?: ChatMessageChannel;
   role: 'user' | 'assistant' | 'system';
   skillId?: string;
   content: string;
@@ -227,6 +237,7 @@ export interface ChatMessageRecord {
     toolTrace?: Array<{ name: string; status: string; summary?: string }>;
     engineUsed?: 'dsh' | 'direct';
     modelLabel?: string;
+    pendingApprovals?: ChatPendingApprovalSummary[];
   };
   createdAt: string;
 }
@@ -433,6 +444,8 @@ export interface CaseLogEntry {
   date: string;
   content: string;
   source: 'manual' | 'daily';
+  /** 由哪条待办节点转化生成（如有）。 */
+  sourceDeadlineId?: string | null;
   /** 登记时的律师名册 ID；历史数据允许未署名。 */
   authorId: string | null;
   /** 登记时的姓名快照，不随后续名册改名或删除而变化。 */
@@ -1430,4 +1443,130 @@ export interface AgentApprovalItem {
   created_at: string;
   decided_at: string | null;
   decided_by: string | null;
+}
+
+// ─── 案件「待办与日志」合并工作台：转日志、编辑与本案批量事务 ─────────────
+export interface ConvertDeadlineToLogInput {
+  date?: string;
+  content?: string;
+  authorId?: string | null;
+  completeDeadline?: boolean;
+  expectedUpdatedAt?: string;
+  operationId?: string;
+}
+
+export interface ConvertDeadlineToLogResult {
+  log: CaseLogEntry;
+  deadline: DeadlineRecord;
+  completed: boolean;
+}
+
+export interface CaseLogUpdateInput {
+  date?: string;
+  content?: string;
+}
+
+export type CaseTodosLogsBatchOperation =
+  | {
+      op: 'create_deadline';
+      eventType: string;
+      title: string;
+      eventDate: string;
+      eventTime?: string;
+      place?: string;
+      owner?: string;
+      notes?: string;
+      remindBeforeDays?: number[];
+      propertySummary?: string;
+      preservationCourt?: string;
+      operationId?: string;
+    }
+  | {
+      op: 'edit_deadline';
+      deadlineId: string;
+      expectedUpdatedAt?: string;
+      title?: string;
+      eventType?: string;
+      eventDate?: string;
+      eventTime?: string | null;
+      place?: string | null;
+      owner?: string | null;
+      notes?: string | null;
+      remindBeforeDays?: number[];
+      propertySummary?: string | null;
+      preservationCourt?: string | null;
+    }
+  | {
+      op: 'reschedule_deadline';
+      deadlineId: string;
+      eventDate: string;
+      eventTime?: string;
+      expectedUpdatedAt?: string;
+    }
+  | {
+      op: 'complete_deadline';
+      deadlineId: string;
+      result?: string;
+      expectedUpdatedAt?: string;
+      next?: {
+        eventType: string;
+        title: string;
+        eventDate: string;
+        eventTime?: string;
+        place?: string;
+        owner?: string;
+        notes?: string;
+      };
+    }
+  | {
+      op: 'set_deadline_status';
+      deadlineId: string;
+      status: DeadlineStatus;
+      result?: string;
+      expectedUpdatedAt?: string;
+    }
+  | {
+      op: 'convert_deadline_to_log';
+      deadlineId: string;
+      date?: string;
+      content?: string;
+      authorId?: string | null;
+      completeDeadline?: boolean;
+      expectedUpdatedAt?: string;
+      operationId?: string;
+    }
+  | {
+      op: 'create_log';
+      date: string;
+      content: string;
+      authorId?: string | null;
+      operationId?: string;
+    }
+  | {
+      op: 'update_log';
+      logId: string;
+      date?: string;
+      content?: string;
+    }
+  | {
+      op: 'merge_logs';
+      targetLogId: string;
+      sourceLogIds: string[];
+      date?: string;
+      content: string;
+    };
+
+export interface CaseTodosLogsBatchResult {
+  ok: true;
+  caseId: string;
+  applied: Array<{ index: number; op: string; id: string; summary: string }>;
+  pendingDeleteLogIds?: string[];
+  deadlines: DeadlineRecord[];
+  logs: CaseLogEntry[];
+}
+
+export interface CaseTodosLogsDeleteInput {
+  deadlineIds?: string[];
+  logIds?: string[];
+  reason?: string;
 }

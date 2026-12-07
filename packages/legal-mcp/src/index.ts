@@ -221,6 +221,185 @@ if (process.env.LITIGATION_MCP_READ_ONLY !== '1') {
     }
   );
 
+  server.tool(
+    'list_case_todos_and_logs',
+    '获取当前案件全部待办事项与工作日志快照（严格锁定当前案件，先查后改，杜绝编造 ID）',
+    {
+      caseId: z.string().optional().describe('案件ID，默认使用当前打开的案件')
+    },
+    async ({ caseId }) => {
+      const cid = resolveCaseId(caseId);
+      const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/todos-logs/snapshot`);
+      return {
+        content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
+      };
+    }
+  );
+
+  const todoBatchOpSchema = z.discriminatedUnion('op', [
+    z.object({
+      op: z.literal('create_deadline'),
+      eventType: z.string().describe('类型：开庭/举证/上诉/缴费/保全到期/查封续期/其他'),
+      title: z.string().describe('待办事项名称'),
+      eventDate: z.string().describe('YYYY-MM-DD'),
+      eventTime: z.string().optional().describe('HH:MM'),
+      place: z.string().optional(),
+      owner: z.string().optional(),
+      notes: z.string().optional(),
+      operationId: z.string().optional()
+    }),
+    z.object({
+      op: z.literal('edit_deadline'),
+      deadlineId: z.string(),
+      expectedUpdatedAt: z.string().optional(),
+      title: z.string().optional(),
+      eventType: z.string().optional(),
+      eventDate: z.string().optional(),
+      eventTime: z.string().nullable().optional(),
+      place: z.string().nullable().optional(),
+      owner: z.string().nullable().optional(),
+      notes: z.string().nullable().optional()
+    }),
+    z.object({
+      op: z.literal('reschedule_deadline'),
+      deadlineId: z.string(),
+      eventDate: z.string(),
+      eventTime: z.string().optional(),
+      expectedUpdatedAt: z.string().optional()
+    }),
+    z.object({
+      op: z.literal('complete_deadline'),
+      deadlineId: z.string(),
+      result: z.string().optional(),
+      expectedUpdatedAt: z.string().optional(),
+      next: z
+        .object({
+          eventType: z.string(),
+          title: z.string(),
+          eventDate: z.string(),
+          eventTime: z.string().optional(),
+          place: z.string().optional(),
+          owner: z.string().optional(),
+          notes: z.string().optional()
+        })
+        .optional()
+    }),
+    z.object({
+      op: z.literal('set_deadline_status'),
+      deadlineId: z.string(),
+      status: z.enum(['pending', 'done', 'cancelled']),
+      result: z.string().optional(),
+      expectedUpdatedAt: z.string().optional()
+    }),
+    z.object({
+      op: z.literal('convert_deadline_to_log'),
+      deadlineId: z.string(),
+      date: z.string().optional().describe('日志日期 YYYY-MM-DD，默认当天'),
+      content: z.string().optional().describe('日志正文，不传则由待办自动生成干净客户可读文本'),
+      authorId: z.string().nullable().optional(),
+      completeDeadline: z.boolean().optional().describe('是否同步办结原待办，默认 true'),
+      expectedUpdatedAt: z.string().optional(),
+      operationId: z.string().optional()
+    })
+  ]);
+
+  server.tool(
+    'batch_manage_case_todos',
+    '在当前案件内原子批量处理待办事项（新增、修改、改期、办结、变更状态、待办转日志）。绝不可用于其他案件。',
+    {
+      caseId: z.string().optional().describe('案件ID，默认使用当前打开的案件'),
+      operations: z.array(todoBatchOpSchema).min(1).max(100)
+    },
+    async ({ caseId, operations }) => {
+      const cid = resolveCaseId(caseId);
+      const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/todos-logs/batch`, {
+        method: 'POST',
+        body: JSON.stringify({ operations })
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
+      };
+    }
+  );
+
+  const logBatchOpSchema = z.discriminatedUnion('op', [
+    z.object({
+      op: z.literal('create_log'),
+      date: z.string().describe('YYYY-MM-DD'),
+      content: z.string().describe('日志正文'),
+      authorId: z.string().nullable().optional(),
+      operationId: z.string().optional()
+    }),
+    z.object({
+      op: z.literal('update_log'),
+      logId: z.string(),
+      date: z.string().optional(),
+      content: z.string().optional()
+    }),
+    z.object({
+      op: z.literal('merge_logs'),
+      targetLogId: z.string(),
+      sourceLogIds: z.array(z.string()).min(1),
+      date: z.string().optional(),
+      content: z.string()
+    })
+  ]);
+
+  server.tool(
+    'batch_manage_case_logs',
+    '在当前案件内原子批量处理工作日志（批量新增、修改、合并整理正文）。合并后的冗余旧日志不会直接删除，需另行发起删除确认。',
+    {
+      caseId: z.string().optional().describe('案件ID，默认使用当前打开的案件'),
+      operations: z.array(logBatchOpSchema).min(1).max(100)
+    },
+    async ({ caseId, operations }) => {
+      const cid = resolveCaseId(caseId);
+      const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/todos-logs/batch`, {
+        method: 'POST',
+        body: JSON.stringify({ operations })
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
+      };
+    }
+  );
+
+  server.tool(
+    'request_delete_case_todos_or_logs',
+    '发起当前案件待办或工作日志的删除二次确认单（批准前不会执行删除；返回确认单编号和待删清单，由律师在界面确认）。',
+    {
+      caseId: z.string().optional().describe('案件ID，默认使用当前打开的案件'),
+      deadlineIds: z.array(z.string()).optional().describe('待删除的本案待办 ID 列表'),
+      logIds: z.array(z.string()).optional().describe('待删除的本案日志 ID 列表'),
+      reason: z.string().optional().describe('删除原因说明')
+    },
+    async ({ caseId, deadlineIds, logIds, reason }) => {
+      const cid = resolveCaseId(caseId);
+      const resp = await fetch(`${API_BASE}/api/cases/${encodeURIComponent(cid)}/todos-logs/delete`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(45_000),
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Litigation-Workbench': '1'
+        },
+        body: JSON.stringify({ deadlineIds, logIds, reason })
+      });
+      const text = await resp.text();
+      const parsed = text ? JSON.parse(text) : {};
+      if (resp.status === 409 && parsed?.code === 'APPROVAL_REQUIRED') {
+        return {
+          content: [{ type: 'text', text: JSON.stringify(parsed, null, 2) }]
+        };
+      }
+      if (!resp.ok) {
+        throw new Error(`API ${resp.status}: ${text.slice(0, 400)}`);
+      }
+      return {
+        content: [{ type: 'text', text: JSON.stringify(parsed, null, 2) }]
+      };
+    }
+  );
+
   function enumSchema(values: string[]) {
     return z.enum([values[0], ...values.slice(1)]);
   }

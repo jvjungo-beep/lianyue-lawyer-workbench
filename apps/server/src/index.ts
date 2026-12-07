@@ -14,9 +14,15 @@ import {
   type ArchiveProposalItem,
   type CaseBusinessCategory,
   type CaseDocument,
+  type CaseLogUpdateInput,
   type CaseProfile,
+  type CaseTodosLogsBatchOperation,
+  type CaseTodosLogsDeleteInput,
   type CaseWorkStatus,
+  type ChatMessageChannel,
   type ChatMessageRecord,
+  type ChatPendingApprovalSummary,
+  type ConvertDeadlineToLogInput,
   type DeadlineEditInput,
   type IncrementalScanConfig,
   type FilingDraft,
@@ -93,7 +99,22 @@ import {
 import { ensureDocxPreviewFile, parseDocumentFile } from './docParser.js';
 import { createCaseSubfolder, findDuplicateDocumentOnDisk, getUniqueCaseFilePath, listCaseFileTree, moveCaseDocumentSafely, openCaseFileLocally, openSafeCaseReadStream } from './caseFiles.js';
 import { getCaseOcrStatus, runCaseIncrementalOcr } from './caseOcrService.js';
-import { addCaseLog, assignDailyCaseLog, CaseLogError, listCaseLogs, listPendingDailyCaseLogs, recordDailyCaseLog } from './caseLogService.js';
+import {
+  addCaseLog,
+  assignDailyCaseLog,
+  CaseLogError,
+  convertDeadlineToLog,
+  getCaseLog,
+  listCaseLogs,
+  listPendingDailyCaseLogs,
+  recordDailyCaseLog,
+  updateCaseLog
+} from './caseLogService.js';
+import {
+  applyCaseTodosLogsBatch,
+  getCaseTodosAndLogsSnapshot,
+  validateAndBuildDeleteSummary
+} from './caseTodosLogsBatchService.js';
 import { exportCaseWorkLogs } from './caseLogExporter.js';
 import { bulkUpdateCaseWorkStatus, updateCaseWorkStatus } from './caseStatus.js';
 import { setCaseExcluded } from './caseExclusion.js';
@@ -136,6 +157,7 @@ import {
   AgentApprovalError,
   approveAgentApproval,
   countPendingAgentApprovals,
+  getAgentApproval,
   listAgentApprovals,
   rejectAgentApproval,
   withAgentApproval,
@@ -1610,7 +1632,11 @@ export async function createApp() {
     return { approvals: listAgentApprovals(filter), pendingCount: countPendingAgentApprovals() };
   });
   app.post<{ Params: { id: string }; Body: { decidedBy?: string } }>('/api/agent-approvals/:id/approve', async (req) => {
+    const row = getAgentApproval(req.params.id);
     const result = await approveAgentApproval(req.params.id, (req.body?.decidedBy || '律师').slice(0, 40));
+    if (row?.session_key && ['delete_case_todos_logs', 'delete_case_log', 'delete_deadline'].includes(row.tool)) {
+      caseEvents.emit('case_update', { caseId: row.session_key, type: 'todos_logs_updated' });
+    }
     return { result };
   });
   app.post<{ Params: { id: string }; Body: { decidedBy?: string; reason?: string } }>('/api/agent-approvals/:id/reject', async (req) => {
@@ -1652,14 +1678,16 @@ export async function createApp() {
   app.post('/api/cases/:caseId/criminal-review/ocr', handleCriminalReviewOcr);
 
   // Chat Messages & Streaming Agent Turn (DeepSeek Harness + Legal MCP)
-  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/messages', async (req) => ({
-    messages: listChatMessages(req.params.caseId)
-  }));
+  app.get<{ Params: { caseId: string }; Querystring: { channel?: string } }>('/api/cases/:caseId/messages', async (req) => {
+    const channel: ChatMessageChannel = req.query?.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+    return { messages: listChatMessages(req.params.caseId, channel) };
+  });
 
-  app.delete<{ Params: { caseId: string } }>('/api/cases/:caseId/messages', async (req, reply) => {
+  app.delete<{ Params: { caseId: string }; Querystring: { channel?: string } }>('/api/cases/:caseId/messages', async (req, reply) => {
     if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
-    await closeCaseRuntime(req.params.caseId, '用户清空本案对话');
-    clearChatMessages(req.params.caseId);
+    const channel: ChatMessageChannel = req.query?.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+    await closeCaseRuntime(req.params.caseId, '用户清空本案对话', { channel });
+    clearChatMessages(req.params.caseId, channel);
     return { ok: true };
   });
 
@@ -1680,22 +1708,34 @@ export async function createApp() {
 
     const body = (req.body || {}) as {
       message?: string;
+      channel?: ChatMessageChannel;
+      defaultAuthorId?: string | null;
       skillId?: string;
       referencedDocIds?: string[];
       externalReferences?: string[];
     };
     const userText = (body.message || '').trim();
     if (!userText) return reply.code(400).send({ error: '消息不能为空' });
+    const channel: ChatMessageChannel = body.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
 
     const userMsg: ChatMessageRecord = {
       id: `msg_${crypto.randomUUID().slice(0, 8)}`,
       caseId,
+      channel,
       role: 'user',
       skillId: body.skillId,
       content: userText,
       createdAt: new Date().toISOString()
     };
     insertChatMessage(userMsg);
+
+    const existingPendingIds = channel === 'todos_logs'
+      ? new Set(
+          listAgentApprovals('pending')
+            .filter((item) => item.session_key === caseId)
+            .map((item) => item.id)
+        )
+      : new Set<string>();
 
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -1727,13 +1767,15 @@ export async function createApp() {
       cancelAgentRun(taskRun.id, { reason: '处理连接已断开', code: 'AGENT_RUN_DISCONNECTED' });
       disconnectController.abort(new AgentRunControlError('AGENT_RUN_DISCONNECTED', '处理连接已断开'));
     });
-    sendSse('start', { taskId: taskRun.id, caseId });
+    sendSse('start', { taskId: taskRun.id, caseId, channel });
 
     try {
       const address = app.server.address();
       const result = await runAgentTurn({
         taskId: taskRun.id,
         caseId,
+        channel,
+        defaultAuthorId: body.defaultAuthorId ?? null,
         requireDsh: true,
         apiBase: typeof address === 'object' && address ? `http://127.0.0.1:${address.port}` : undefined,
         signal: disconnectController.signal,
@@ -1749,9 +1791,41 @@ export async function createApp() {
         }
       });
 
+      const pendingApprovals: ChatPendingApprovalSummary[] = [];
+      if (channel === 'todos_logs') {
+        const matchedApprovals = listAgentApprovals('pending').filter((item) => {
+          if (item.session_key !== caseId) return false;
+          if (!['delete_case_todos_logs', 'delete_case_log'].includes(item.tool)) return false;
+          return !existingPendingIds.has(item.id) || (result.finalText || '').includes(item.id);
+        });
+        for (const item of matchedApprovals) {
+          try {
+            const args = JSON.parse(item.args_json) as {
+              items?: ChatPendingApprovalSummary['items'];
+              reason?: string;
+            };
+            const items = Array.isArray(args.items) ? args.items : [];
+            pendingApprovals.push({
+              approvalId: item.id,
+              tool: item.tool,
+              summary: args.reason || `共 ${items.length || 1} 项待删除`,
+              items
+            });
+          } catch {
+            pendingApprovals.push({
+              approvalId: item.id,
+              tool: item.tool,
+              summary: '待确认删除本案待办或日志',
+              items: []
+            });
+          }
+        }
+      }
+
       const assistantMsg: ChatMessageRecord = {
         id: `msg_${crypto.randomUUID().slice(0, 8)}`,
         caseId,
+        channel,
         role: 'assistant',
         skillId: body.skillId,
         content: result.finalText || '（已完成处理）',
@@ -1759,7 +1833,8 @@ export async function createApp() {
           type: 'normal',
           toolTrace: result.toolTrace,
           engineUsed: result.engineUsed,
-          modelLabel: result.modelLabel
+          modelLabel: result.modelLabel,
+          ...(pendingApprovals.length ? { pendingApprovals } : {})
         },
         createdAt: new Date().toISOString()
       };
@@ -1785,7 +1860,12 @@ export async function createApp() {
     try {
       return await action();
     } catch (error) {
-      if (error instanceof CaseLogError) return reply.code(error.statusCode).send({ error: error.message });
+      if (error instanceof CaseLogError) {
+        return reply.code(error.statusCode).send({
+          error: error.message,
+          ...(error.code ? { code: error.code } : {})
+        });
+      }
       throw error;
     }
   }
@@ -1793,7 +1873,128 @@ export async function createApp() {
     logs: listCaseLogs(req.params.caseId)
   }));
   app.post<{ Params: { caseId: string }; Body: Parameters<typeof addCaseLog>[1] }>('/api/cases/:caseId/logs', async (req, reply) =>
-    writeCaseLogs(reply, () => addCaseLog(req.params.caseId, req.body)));
+    writeCaseLogs(reply, () => {
+      const log = addCaseLog(req.params.caseId, req.body);
+      caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'log_updated' });
+      return log;
+    }));
+  app.patch<{ Params: { caseId: string; logId: string }; Body: CaseLogUpdateInput }>('/api/cases/:caseId/logs/:logId', async (req, reply) =>
+    writeCaseLogs(reply, () => {
+      const log = updateCaseLog(req.params.caseId, req.params.logId, req.body);
+      caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'log_updated' });
+      return { log };
+    }));
+  app.delete<{ Params: { caseId: string; logId: string } }>('/api/cases/:caseId/logs/:logId', async (req, reply) => {
+    const existing = getCaseLog(req.params.logId);
+    if (!existing) return reply.code(404).send({ error: '未找到该工作日志' });
+    if (existing.caseId !== req.params.caseId) {
+      return reply.code(403).send({ code: 'CASE_SCOPE_VIOLATION', error: '禁止跨案删除其他案件的日志' });
+    }
+    const result = await withAgentApproval({
+      tool: 'delete_case_log',
+      sessionKind: 'mcp',
+      sessionKey: req.params.caseId,
+      args: { caseId: req.params.caseId, logId: req.params.logId },
+      userDirect: req.headers['x-litigation-direct-user'] === '1'
+    });
+    caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'log_updated' });
+    return result;
+  });
+  app.post<{ Params: { caseId: string; deadlineId: string }; Body: ConvertDeadlineToLogInput }>(
+    '/api/cases/:caseId/deadlines/:deadlineId/to-log',
+    async (req, reply) =>
+      writeCaseLogs(reply, async () => {
+        const { caseId, deadlineId } = req.params;
+        const body = (req.body || {}) as ConvertDeadlineToLogInput;
+        let sharedDeadline;
+        if (deadlineId.startsWith('shared-')) {
+          const match = bindings().filter((b) => b.case_id === caseId);
+          const nodes = match.length ? await sharedNodes(req, match) : [];
+          sharedDeadline = nodes.find((item) => item.id === deadlineId);
+          if (!sharedDeadline) throw new CaseLogError('未找到该总控待办事项', 404);
+        }
+        const result = convertDeadlineToLog(caseId, deadlineId, body, sharedDeadline);
+        if (sharedDeadline && body.completeDeadline !== false && sharedDeadline.status === 'pending') {
+          try {
+            const updatedShared = await changeSharedNode(
+              req,
+              deadlineId,
+              'result',
+              { result: result.log.content },
+              body.expectedUpdatedAt || sharedDeadline.updatedAt
+            );
+            result.deadline = updatedShared;
+            result.completed = updatedShared.status === 'done';
+          } catch {
+            // 共享总控若受权限或版本限制未能同步办结，保留已落库的本地工作日志。
+          }
+        }
+        caseEvents.emit('case_update', { caseId, type: 'todos_logs_updated' });
+        return result;
+      })
+  );
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/todos-logs/snapshot', async (req, reply) =>
+    writeCaseLogs(reply, async () => {
+      const match = bindings().filter((b) => b.case_id === req.params.caseId);
+      const shared = match.length ? await sharedNodes(req, match) : undefined;
+      return getCaseTodosAndLogsSnapshot(req.params.caseId, shared);
+    }));
+  app.post<{
+    Params: { caseId: string };
+    Body: { operations?: CaseTodosLogsBatchOperation[]; defaultAuthorId?: string | null };
+  }>('/api/cases/:caseId/todos-logs/batch', async (req, reply) =>
+    writeCaseLogs(reply, () => {
+      const result = applyCaseTodosLogsBatch(req.params.caseId, req.body?.operations || [], {
+        defaultAuthorId: req.body?.defaultAuthorId ?? null
+      });
+      caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'todos_logs_updated' });
+      return result;
+    }));
+  app.post<{ Params: { caseId: string }; Body: CaseTodosLogsDeleteInput }>(
+    '/api/cases/:caseId/todos-logs/delete',
+    async (req, reply) => {
+      let summary: ReturnType<typeof validateAndBuildDeleteSummary>;
+      try {
+        summary = validateAndBuildDeleteSummary(req.params.caseId, req.body || {});
+      } catch (error) {
+        if (error instanceof CaseLogError) {
+          return reply.code(error.statusCode).send({
+            error: error.message,
+            ...(error.code ? { code: error.code } : {})
+          });
+        }
+        throw error;
+      }
+      try {
+        const result = await withAgentApproval({
+          tool: 'delete_case_todos_logs',
+          sessionKind: 'mcp',
+          sessionKey: req.params.caseId,
+          args: {
+            caseId: req.params.caseId,
+            deadlineIds: summary.deadlineIds,
+            logIds: summary.logIds,
+            items: summary.items,
+            reason: req.body?.reason
+          },
+          userDirect: req.headers['x-litigation-direct-user'] === '1'
+        });
+        caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'todos_logs_updated' });
+        return result;
+      } catch (error) {
+        if (error instanceof AgentApprovalError && error.code === 'APPROVAL_REQUIRED') {
+          return reply.code(409).send({
+            code: error.code,
+            approvalId: error.approvalId,
+            risk: error.risk,
+            error: error.message,
+            items: summary.items
+          });
+        }
+        throw error;
+      }
+    }
+  );
   app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/logs/export', async (req, reply) => {
     const caseRow = getCaseRow(req.params.caseId);
     if (!caseRow) return reply.code(404).send({ error: '案件不存在' });

@@ -1,12 +1,19 @@
 export const CASE_WORKSPACE_TABS = [
   { id: 'assistant', label: '办案' },
-  { id: 'deadlines', label: '待办' },
-  { id: 'logs', label: '日志' },
+  { id: 'todos-logs', label: '待办与日志' },
   { id: 'info', label: '案件资料' }
 ] as const;
 
 export type CaseWorkspaceTab = (typeof CASE_WORKSPACE_TABS)[number]['id'];
+export type LegacyCaseWorkspaceTab = CaseWorkspaceTab | 'deadlines' | 'logs';
 export const DEFAULT_CASE_TAB: CaseWorkspaceTab = 'assistant';
+export const DEADLINE_DRAG_MIME = 'application/x-litigation-deadline-id';
+
+export function normalizeCaseWorkspaceTab(tab?: LegacyCaseWorkspaceTab): CaseWorkspaceTab {
+  if (tab === 'deadlines' || tab === 'logs' || tab === 'todos-logs') return 'todos-logs';
+  if (tab === 'info') return 'info';
+  return 'assistant';
+}
 
 export const CASE_QUICK_COMMANDS = [
   {

@@ -21,6 +21,7 @@ import {
 } from '@litigation/shared';
 import { resolveChatRunView } from '../chatRunStatus';
 import { renderMarkdownWithCitationsHtml } from '../chatMarkdown';
+import { AiThinkingIndicator } from './AiThinkingIndicator';
 
 interface ChatWorkspaceProps {
   templateKey: LitigationTemplateKey;
@@ -28,6 +29,9 @@ interface ChatWorkspaceProps {
   skills: SkillInfo[];
   uploading: boolean;
   uploadStatusText: string;
+  isPreparing?: boolean;
+  preparingStatus?: string;
+  preparingStartedAt?: number | null;
   streamingText: string;
   streamingStatus: string;
   streamingTools: Array<{ name: string; status: string; summary?: string }>;
@@ -68,6 +72,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   skills,
   uploading,
   uploadStatusText,
+  isPreparing = false,
+  preparingStatus = '',
+  preparingStartedAt = null,
   streamingText,
   streamingStatus,
   streamingTools,
@@ -135,7 +142,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     if (!container) return;
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     container.scrollTo({ top: container.scrollHeight, behavior: reducedMotion ? 'auto' : 'smooth' });
-  }, [messages.length, streamingText, uploading, isStreaming, cancelled, streamingError]);
+  }, [messages.length, streamingText, uploading, isStreaming, isPreparing, cancelled, streamingError]);
 
   useEffect(() => {
     if (!processMessageId) return;
@@ -206,7 +213,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </div>
           )}
 
-          {messages.length === 0 && !runView.visible && !uploading ? (
+          {messages.length === 0 && !runView.visible && !isPreparing && !uploading ? (
             <div className="flex min-h-[300px] flex-col items-center justify-center text-center">
               <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-[#ead8de] bg-[#f9edf0]">
                 <Sparkles className="h-5 w-5 text-[#b42343]" />
@@ -422,6 +429,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 );
               })}
 
+              {isPreparing && !runView.visible && (
+                <AiThinkingIndicator
+                  testId="assistant-ai-thinking"
+                  status={preparingStatus || 'AI 正在思考并理解您的指令…'}
+                  startedAt={preparingStartedAt}
+                />
+              )}
+
               {runView.visible && (
                 <section
                   data-run-phase={runView.phase}
@@ -429,29 +444,51 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     runView.phase === 'failed' ? 'border-rose-200' : runView.phase === 'cancelled' ? 'border-slate-300' : 'border-[#d7dde7]'
                   }`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex min-w-0 flex-wrap items-center gap-2 text-[#42526a]">
-                      {runView.showSpinner ? (
-                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#b42343]" />
-                      ) : (
-                        <CircleX className={`h-4 w-4 shrink-0 ${runView.phase === 'failed' ? 'text-rose-600' : 'text-slate-500'}`} />
+                  {(runView.phase === 'running' || runView.phase === 'stopping') && !streamingText ? (
+                    <AiThinkingIndicator
+                      testId="assistant-ai-thinking"
+                      status={runView.statusText}
+                      startedAt={streamingStartedAt ?? startedAtRef.current}
+                      now={now}
+                      tools={streamingTools}
+                      stopping={runView.phase === 'stopping'}
+                      canStop={runView.canStop}
+                      onStop={onStop ? handleStop : undefined}
+                    />
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2 text-[#42526a]">
+                          {runView.showSpinner ? (
+                            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#b42343]" />
+                          ) : (
+                            <CircleX className={`h-4 w-4 shrink-0 ${runView.phase === 'failed' ? 'text-rose-600' : 'text-slate-500'}`} />
+                          )}
+                          <span className={runView.phase === 'failed' ? 'font-medium text-rose-700' : ''}>{runView.statusText}</span>
+                          <span className="shrink-0 text-xs tabular-nums text-slate-400">{runView.elapsedLabel}</span>
+                        </div>
+                        {runView.showStop && (
+                          <button
+                            type="button"
+                            onClick={() => void handleStop()}
+                            disabled={!onStop || !runView.canStop}
+                            className="flex shrink-0 items-center gap-1.5 rounded-md border border-[#d8adb9] bg-white px-3 py-1.5 text-xs font-medium text-[#9f1e3a] hover:bg-[#f9edf0] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                            title={onStop ? '停止本次办案处理' : '停止入口正在连接'}
+                          >
+                            <Square className="h-3 w-3 fill-current" />
+                            {runView.phase === 'stopping' ? '停止中' : '停止'}
+                          </button>
+                        )}
+                      </div>
+                      {streamingTools.length > 0 && (
+                        <div className="mt-3 flex items-center gap-1.5 text-xs text-[#83561f]">
+                          <Wrench className="h-3.5 w-3.5" />
+                          已执行 {streamingTools.filter((tool) => tool.status !== 'running').length}/{streamingTools.length} 项
+                          <span className="truncate text-slate-500">· {streamingTools.at(-1)?.summary || streamingTools.at(-1)?.name}</span>
+                        </div>
                       )}
-                      <span className={runView.phase === 'failed' ? 'font-medium text-rose-700' : ''}>{runView.statusText}</span>
-                      <span className="shrink-0 text-xs tabular-nums text-slate-400">{runView.elapsedLabel}</span>
-                    </div>
-                    {runView.showStop && (
-                      <button
-                        type="button"
-                        onClick={() => void handleStop()}
-                        disabled={!onStop || !runView.canStop}
-                        className="flex shrink-0 items-center gap-1.5 rounded-md border border-[#d8adb9] bg-white px-3 py-1.5 text-xs font-medium text-[#9f1e3a] hover:bg-[#f9edf0] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
-                        title={onStop ? '停止本次办案处理' : '停止入口正在连接'}
-                      >
-                        <Square className="h-3 w-3 fill-current" />
-                        {runView.phase === 'stopping' ? '停止中' : '停止'}
-                      </button>
-                    )}
-                  </div>
+                    </>
+                  )}
                   {stopError && (runView.phase === 'running' || runView.phase === 'stopping') && (
                     <p role="alert" className="mt-2 text-xs leading-5 text-rose-700">停止请求失败：{stopError}。可重试，原任务仍在运行。</p>
                   )}
@@ -460,19 +497,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   )}
                   {runView.phase === 'cancelled' && (
                     <p className="mt-2 text-xs leading-5 text-slate-500">本次处理已停止，不会继续调用模型或工具；请核对处理记录后再发起新任务。</p>
-                  )}
-                  {(runView.phase === 'running' || runView.phase === 'stopping') && !streamingText && (
-                    <div className="mt-3 space-y-2">
-                      <div className="skeleton h-2.5 w-3/4 rounded-full" />
-                      <div className="skeleton h-2.5 w-1/2 rounded-full" />
-                    </div>
-                  )}
-                  {streamingTools.length > 0 && (
-                    <div className="mt-3 flex items-center gap-1.5 text-xs text-[#83561f]">
-                      <Wrench className="h-3.5 w-3.5" />
-                      已执行 {streamingTools.filter((tool) => tool.status !== 'running').length}/{streamingTools.length} 项
-                      <span className="truncate text-slate-500">· {streamingTools.at(-1)?.summary || streamingTools.at(-1)?.name}</span>
-                    </div>
                   )}
                   {streamingText && <div className="mt-3"><MarkdownMessage text={streamingText} onJumpCitation={onJumpCitation} /></div>}
                 </section>

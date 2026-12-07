@@ -66,8 +66,21 @@ export function registerAgentExecutor(tool: string, executor: Executor): void {
   executors.set(tool, executor);
 }
 
+function canonicalizeForFingerprint(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeForFingerprint);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const next = (value as Record<string, unknown>)[key];
+      if (next !== undefined) out[key] = canonicalizeForFingerprint(next);
+    }
+    return out;
+  }
+  return value;
+}
+
 function fingerprintOf(tool: string, sessionKey: string, args: unknown): string {
-  const canonical = JSON.stringify(args, Object.keys(args as object).sort());
+  const canonical = JSON.stringify(canonicalizeForFingerprint(args));
   return crypto.createHash('sha256').update(`${tool}|${sessionKey}|${canonical}`, 'utf8').digest('hex');
 }
 
@@ -147,6 +160,11 @@ export async function withAgentApproval<T>({ tool, sessionKind, sessionKey = '',
   // approved：已执行过则幂等返回结果；approved 但无结果（上次异常）则补执行。
   if (existing.result_json) return JSON.parse(existing.result_json) as T;
   return (await runAndRecord(existing.id, tool, args)) as T;
+}
+
+export function getAgentApproval(id: string): AgentApprovalRow | undefined {
+  expireStalePending();
+  return getRow(id);
 }
 
 export function listAgentApprovals(status?: AgentApprovalStatus): AgentApprovalRow[] {

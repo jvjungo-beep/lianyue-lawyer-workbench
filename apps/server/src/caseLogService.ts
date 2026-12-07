@@ -1,11 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { UNENGAGED_CASE_NAME } from '@litigation/shared';
-import type { CaseLogEntry, CaseProfile, DailyCaseLogBatch, DailyCaseLogItem } from '@litigation/shared';
+import { localDateString, UNENGAGED_CASE_NAME } from '@litigation/shared';
+import type {
+  CaseLogEntry,
+  CaseLogUpdateInput,
+  CaseProfile,
+  ConvertDeadlineToLogInput,
+  ConvertDeadlineToLogResult,
+  DailyCaseLogBatch,
+  DailyCaseLogItem,
+  DeadlineRecord
+} from '@litigation/shared';
 import { getDb } from './db.js';
 import { createModelClient, getModelRequestDefaults, resolveChatModel } from './modelProvider.js';
 import { getDailyCaseLogSkill } from './skillLoader.js';
 import { createTeamTodo, getTeamTodoConfig } from './teamTodoService.js';
+import { getDeadline, setDeadlineStatusInTx, triggerLedgerRefresh } from './workflowService.js';
 
 type Candidate = DailyCaseLogItem['candidates'][number];
 type DailyInput = { date: string; text: string; operationId: string; authorId?: string | null };
@@ -32,6 +42,7 @@ interface LogRow {
   log_date: string;
   content: string;
   source: CaseLogEntry['source'];
+  source_deadline_id?: string | null;
   author_id: string | null;
   author_name: string | null;
   created_at: string;
@@ -65,7 +76,11 @@ interface Fragment {
 }
 
 export class CaseLogError extends Error {
-  constructor(message: string, readonly statusCode: 400 | 404 | 409 | 503 = 400) {
+  constructor(
+    message: string,
+    readonly statusCode: 400 | 403 | 404 | 409 | 503 = 400,
+    readonly code?: string
+  ) {
     super(message);
   }
 }
@@ -141,6 +156,7 @@ function toLog(row: LogRow): CaseLogEntry {
     date: row.log_date,
     content: row.content,
     source: row.source,
+    ...(row.source_deadline_id ? { sourceDeadlineId: row.source_deadline_id } : {}),
     authorId: row.author_id ?? null,
     authorName: row.author_name ?? null,
     createdAt: row.created_at
@@ -149,6 +165,13 @@ function toLog(row: LogRow): CaseLogEntry {
     return { ...log, historyRetained: true, caseRemoved: true } as CaseLogEntry & { historyRetained: true; caseRemoved: true };
   }
   return log;
+}
+
+export function getCaseLog(logId: string): CaseLogEntry | null {
+  requireId(logId);
+  const row = getDb().prepare(`SELECT l.*, CASE WHEN l.case_id IS NOT NULL AND c.id IS NULL THEN 1 ELSE 0 END AS case_removed
+    FROM case_logs l LEFT JOIN cases c ON c.id = l.case_id WHERE l.id = ?`).get(logId) as LogRow | undefined;
+  return row ? toLog(row) : null;
 }
 
 export function listCaseLogs(caseId?: string, date?: string): CaseLogEntry[] {
@@ -171,30 +194,161 @@ export function listCaseLogs(caseId?: string, date?: string): CaseLogEntry[] {
   return rows.map(toLog);
 }
 
-export function addCaseLog(caseId: string, input: { date: string; content: string; operationId: string; authorId?: string | null }): CaseLogEntry {
+export function addCaseLogInTx(
+  db: DatabaseSync,
+  caseId: string,
+  input: { date: string; content: string; operationId: string; authorId?: string | null; sourceDeadlineId?: string | null }
+): CaseLogEntry {
   if (!input || typeof input !== 'object') throw new CaseLogError('请提供日志内容');
-  const { date, content, operationId, authorId } = input;
+  const { date, content, operationId, authorId, sourceDeadlineId } = input;
   requireId(caseId);
   requireId(operationId);
   requireDate(date);
   requireText(content);
-  const db = getDb();
-  return writeTransaction(db, () => {
-    const author = resolveAuthor(db, authorId);
-    const existing = db.prepare('SELECT * FROM case_logs WHERE operation_id = ?').get(operationId) as LogRow | undefined;
-    if (existing) {
-      if (existing.case_id !== caseId || existing.log_date !== date || existing.content !== content || existing.author_id !== (author?.id ?? null)) {
-        throw new CaseLogError('该操作标识已用于另一条日志', 409);
-      }
-      return toLog(existing);
+  if (sourceDeadlineId) requireId(sourceDeadlineId);
+  const author = resolveAuthor(db, authorId);
+  const existing = db.prepare('SELECT * FROM case_logs WHERE operation_id = ?').get(operationId) as LogRow | undefined;
+  if (existing) {
+    if (existing.case_id !== caseId || existing.log_date !== date || existing.content !== content || existing.author_id !== (author?.id ?? null)) {
+      throw new CaseLogError('该操作标识已用于另一条日志', 409);
     }
-    const target = requireRegisteredCase(db, caseId);
-    const id = randomUUID();
-    const createdAt = new Date().toISOString();
-    db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, operation_id, author_id, author_name, created_at)
-      VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?)`).run(id, caseId, target.caseName, date, content, operationId, author?.id ?? null, author?.name ?? null, createdAt);
-    return { id, caseId, caseName: target.caseName, date, content, source: 'manual', authorId: author?.id ?? null, authorName: author?.name ?? null, createdAt };
+    return toLog(existing);
+  }
+  const target = requireRegisteredCase(db, caseId);
+  const id = randomUUID();
+  const createdAt = new Date().toISOString();
+  db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, operation_id, source_deadline_id, author_id, author_name, created_at)
+    VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?)`)
+    .run(id, caseId, target.caseName, date, content, operationId, sourceDeadlineId ?? null, author?.id ?? null, author?.name ?? null, createdAt);
+  return {
+    id,
+    caseId,
+    caseName: target.caseName,
+    date,
+    content,
+    source: 'manual',
+    ...(sourceDeadlineId ? { sourceDeadlineId } : {}),
+    authorId: author?.id ?? null,
+    authorName: author?.name ?? null,
+    createdAt
+  };
+}
+
+export function addCaseLog(caseId: string, input: { date: string; content: string; operationId: string; authorId?: string | null }): CaseLogEntry {
+  const db = getDb();
+  return writeTransaction(db, () => addCaseLogInTx(db, caseId, input));
+}
+
+export function updateCaseLogInTx(db: DatabaseSync, caseId: string, logId: string, patch: CaseLogUpdateInput): CaseLogEntry {
+  requireId(caseId);
+  requireId(logId);
+  requireRegisteredCase(db, caseId);
+  const existing = db.prepare('SELECT * FROM case_logs WHERE id = ?').get(logId) as LogRow | undefined;
+  if (!existing) throw new CaseLogError('未找到该工作日志', 404);
+  if (existing.case_id !== caseId) {
+    throw new CaseLogError('禁止跨案修改其他案件的日志', 403, 'CASE_SCOPE_VIOLATION');
+  }
+  const nextDate = patch.date !== undefined ? patch.date : existing.log_date;
+  const nextContent = patch.content !== undefined ? patch.content : existing.content;
+  requireDate(nextDate);
+  requireText(nextContent);
+  db.prepare('UPDATE case_logs SET log_date = ?, content = ? WHERE id = ? AND case_id = ?')
+    .run(nextDate, nextContent.trim(), logId, caseId);
+  const updated = db.prepare('SELECT * FROM case_logs WHERE id = ?').get(logId) as unknown as LogRow;
+  return toLog(updated);
+}
+
+export function updateCaseLog(caseId: string, logId: string, patch: CaseLogUpdateInput): CaseLogEntry {
+  if (!patch || typeof patch !== 'object' || (patch.date === undefined && patch.content === undefined)) {
+    throw new CaseLogError('请提供需要更新的日期或正文');
+  }
+  const db = getDb();
+  return writeTransaction(db, () => updateCaseLogInTx(db, caseId, logId, patch));
+}
+
+export function deleteCaseLogInTx(db: DatabaseSync, caseId: string, logId: string): { id: string; caseId: string; deleted: true } {
+  requireId(caseId);
+  requireId(logId);
+  const existing = db.prepare('SELECT * FROM case_logs WHERE id = ?').get(logId) as LogRow | undefined;
+  if (!existing) throw new CaseLogError('未找到该工作日志', 404);
+  if (existing.case_id !== caseId) {
+    throw new CaseLogError('禁止跨案删除其他案件的日志', 403, 'CASE_SCOPE_VIOLATION');
+  }
+  db.prepare('DELETE FROM case_logs WHERE id = ? AND case_id = ?').run(logId, caseId);
+  return { id: logId, caseId, deleted: true };
+}
+
+export function deleteCaseLog(caseId: string, logId: string): { id: string; caseId: string; deleted: true } {
+  const db = getDb();
+  return writeTransaction(db, () => deleteCaseLogInTx(db, caseId, logId));
+}
+
+export function formatDeadlineAsLogContent(deadline: Pick<DeadlineRecord, 'title' | 'eventType' | 'place' | 'result' | 'notes'>): string {
+  const title = deadline.title.trim();
+  const type = deadline.eventType.trim();
+  const header = type && type !== '其他' && !title.includes(type) ? `${title}（${type}）` : title;
+  const parts = [header];
+  if (deadline.place?.trim()) parts.push(`地点：${deadline.place.trim()}`);
+  const detail = (deadline.result || deadline.notes || '').trim();
+  if (detail) parts.push(detail);
+  return parts.join('；');
+}
+
+export function convertDeadlineToLogInTx(
+  db: DatabaseSync,
+  caseId: string,
+  deadlineId: string,
+  input: ConvertDeadlineToLogInput = {},
+  sharedDeadline?: DeadlineRecord
+): ConvertDeadlineToLogResult {
+  requireId(caseId);
+  requireId(deadlineId);
+  requireRegisteredCase(db, caseId);
+
+  const target = sharedDeadline ?? getDeadline(deadlineId);
+  if (!target) throw new CaseLogError('待办事项不存在或已删除', 404);
+  if (target.caseId !== caseId) {
+    throw new CaseLogError('禁止跨案操作其他案件的待办事项', 403, 'CASE_SCOPE_VIOLATION');
+  }
+
+  const date = input.date || localDateString();
+  const content = (input.content ?? formatDeadlineAsLogContent(target)).trim();
+  const operationId = input.operationId || `deadline-to-log:${deadlineId}:${randomUUID()}`;
+
+  const log = addCaseLogInTx(db, caseId, {
+    date,
+    content,
+    operationId,
+    authorId: input.authorId ?? null,
+    sourceDeadlineId: deadlineId
   });
+
+  let updatedDeadline = target;
+  let completed = false;
+  if (!sharedDeadline && input.completeDeadline !== false && target.status === 'pending') {
+    const expected = input.expectedUpdatedAt || target.updatedAt;
+    try {
+      updatedDeadline = setDeadlineStatusInTx(deadlineId, 'done', target.result, expected);
+      completed = true;
+    } catch (error) {
+      const typed = error as Error & { statusCode?: number };
+      throw new CaseLogError(typed.message || String(error), (typed.statusCode as 400 | 404 | 409) || 409);
+    }
+  }
+
+  return { log, deadline: updatedDeadline, completed };
+}
+
+export function convertDeadlineToLog(
+  caseId: string,
+  deadlineId: string,
+  input: ConvertDeadlineToLogInput = {},
+  sharedDeadline?: DeadlineRecord
+): ConvertDeadlineToLogResult {
+  const db = getDb();
+  const result = writeTransaction(db, () => convertDeadlineToLogInTx(db, caseId, deadlineId, input, sharedDeadline));
+  if (result.completed) triggerLedgerRefresh();
+  return result;
 }
 
 function toBatch(db: DatabaseSync, row: BatchRow): DailyCaseLogBatch {

@@ -9,6 +9,10 @@ import type {
   CaseDocument,
   CaseFileNode,
   CaseLogEntry,
+  CaseLogUpdateInput,
+  CaseTodosLogsBatchOperation,
+  CaseTodosLogsBatchResult,
+  CaseTodosLogsDeleteInput,
   DailyCaseLogBatch,
   CaseOcrBatchKind,
   CaseOcrFileEntry,
@@ -21,7 +25,10 @@ import type {
   ContractReviewCandidate,
   ContractReviewCleanupResult,
   CaseSummary,
+  ChatMessageChannel,
   ChatMessageRecord,
+  ConvertDeadlineToLogInput,
+  ConvertDeadlineToLogResult,
   CriminalReviewOcrResult,
   CriminalReviewPreflight,
   CriminalReviewStatusResult,
@@ -737,12 +744,25 @@ export const api = {
     }),
 
   // Chat
-  listMessages: (caseId: string) => req<{ messages: ChatMessageRecord[] }>(`/api/cases/${encodeURIComponent(caseId)}/messages`),
-  clearMessages: (caseId: string) =>
-    req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}/messages`, { method: 'DELETE' }),
+  listMessages: (caseId: string, channel: ChatMessageChannel = 'assistant') =>
+    req<{ messages: ChatMessageRecord[] }>(
+      `/api/cases/${encodeURIComponent(caseId)}/messages${channel === 'todos_logs' ? '?channel=todos_logs' : ''}`
+    ),
+  clearMessages: (caseId: string, channel: ChatMessageChannel = 'assistant') =>
+    req<{ ok: boolean }>(
+      `/api/cases/${encodeURIComponent(caseId)}/messages${channel === 'todos_logs' ? '?channel=todos_logs' : ''}`,
+      { method: 'DELETE' }
+    ),
   streamChat: async (
     caseId: string,
-    payload: { message: string; skillId?: string; referencedDocIds?: string[]; externalReferences?: string[] },
+    payload: {
+      message: string;
+      channel?: ChatMessageChannel;
+      defaultAuthorId?: string | null;
+      skillId?: string;
+      referencedDocIds?: string[];
+      externalReferences?: string[];
+    },
     handlers: {
       onStart?: (taskId: string) => void;
       onDelta?: (delta: string) => void;
@@ -831,6 +851,31 @@ export const api = {
     req<CaseLogEntry>(`/api/cases/${encodeURIComponent(caseId)}/logs`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry)
     }),
+  updateCaseLog: (caseId: string, logId: string, patch: CaseLogUpdateInput) =>
+    req<{ log: CaseLogEntry }>(`/api/cases/${encodeURIComponent(caseId)}/logs/${encodeURIComponent(logId)}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch)
+    }),
+  deleteCaseLog: (caseId: string, logId: string) =>
+    req<{ id: string; caseId: string; deleted: true }>(`/api/cases/${encodeURIComponent(caseId)}/logs/${encodeURIComponent(logId)}`, {
+      method: 'DELETE'
+    }),
+  convertDeadlineToLog: (caseId: string, deadlineId: string, payload: ConvertDeadlineToLogInput = {}) =>
+    req<ConvertDeadlineToLogResult>(`/api/cases/${encodeURIComponent(caseId)}/deadlines/${encodeURIComponent(deadlineId)}/to-log`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+    }),
+  getTodosLogsSnapshot: (caseId: string) =>
+    req<{ caseId: string; profile: CaseProfile; deadlines: DeadlineRecord[]; logs: CaseLogEntry[] }>(
+      `/api/cases/${encodeURIComponent(caseId)}/todos-logs/snapshot`
+    ),
+  batchTodosLogs: (caseId: string, operations: CaseTodosLogsBatchOperation[], defaultAuthorId?: string | null) =>
+    req<CaseTodosLogsBatchResult>(`/api/cases/${encodeURIComponent(caseId)}/todos-logs/batch`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operations, defaultAuthorId })
+    }),
+  deleteTodosLogs: (caseId: string, payload: CaseTodosLogsDeleteInput) =>
+    req<{ ok: boolean; deletedDeadlineIds: string[]; deletedLogIds: string[] }>(
+      `/api/cases/${encodeURIComponent(caseId)}/todos-logs/delete`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }
+    ),
   exportCaseWorkLogs: (caseId: string) =>
     req<CaseWorkLogExportResult>(`/api/cases/${encodeURIComponent(caseId)}/logs/export`, { method: 'POST' }),
   getDailyCaseLogs: () => req<{ logs: CaseLogEntry[]; pending: DailyCaseLogBatch[] }>('/api/case-logs/daily'),

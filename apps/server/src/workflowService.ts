@@ -31,6 +31,10 @@ function refreshLedger(): void {
     });
 }
 
+export function triggerLedgerRefresh(): void {
+  refreshLedger();
+}
+
 export async function flushLedgerRefresh(): Promise<void> {
   await pendingLedgerRefresh;
 }
@@ -230,7 +234,7 @@ export function linkDeadlineImport(operationId: string, deadlineId: string, sour
     .run(operationId, deadlineId, deadlineEventKey(source));
 }
 
-export function createDeadline(input: DeadlineInput): DeadlineRecord {
+export function createDeadlineInTx(input: DeadlineInput): DeadlineRecord {
   validateDeadlineInput(input);
   const db = getDb();
   if (input.operationId) {
@@ -262,8 +266,13 @@ export function createDeadline(input: DeadlineInput): DeadlineRecord {
       JSON.stringify(reminderDays(input)), input.propertySummary?.trim() || null, input.preservationCourt?.trim() || null,
       input.relatedDeadlineId || null, now, now);
   if (input.operationId) linkDeadlineImport(input.operationId, id, input);
-  refreshLedger();
   return getDeadline(id)!;
+}
+
+export function createDeadline(input: DeadlineInput): DeadlineRecord {
+  const created = createDeadlineInTx(input);
+  refreshLedger();
+  return created;
 }
 
 export function advanceDeadlineImport(operationId: string, deadline: DeadlineRecord, source: DeadlineSlot): void {
@@ -272,7 +281,7 @@ export function advanceDeadlineImport(operationId: string, deadline: DeadlineRec
     .run(operationId, deadline.id, deadlineEventKey(source));
 }
 
-export function editDeadline(id: string, patch: DeadlineEditInput): DeadlineRecord {
+export function editDeadlineInTx(id: string, patch: DeadlineEditInput): DeadlineRecord {
   const current = getDeadline(id);
   if (!current) fail('该待办不存在或已删除，请刷新后重试', 404);
   if (!patch.expectedUpdatedAt || patch.expectedUpdatedAt !== current.updatedAt) {
@@ -305,8 +314,39 @@ export function editDeadline(id: string, patch: DeadlineEditInput): DeadlineReco
       next.owner?.trim() || null, next.notes?.trim() || null, JSON.stringify(reminders), next.propertySummary?.trim() || null,
       next.preservationCourt?.trim() || null, nextDeadlineVersion(current.updatedAt), eventSnapshot(current), id, current.updatedAt);
   if (!changed.changes) fail('该待办已被修改，请刷新后重试', 409);
-  refreshLedger();
   return getDeadline(id)!;
+}
+
+export function editDeadline(id: string, patch: DeadlineEditInput): DeadlineRecord {
+  const updated = editDeadlineInTx(id, patch);
+  refreshLedger();
+  return updated;
+}
+
+export function deleteDeadlineInTx(id: string, expectedUpdatedAt: string): DeadlineDeleteResult {
+  const current = getDeadline(id);
+  if (!current) fail('该待办不存在或已删除，请刷新后重试', 404);
+  if (expectedUpdatedAt !== current.updatedAt) fail('该待办已在其他页面修改，请刷新后重试', 409);
+  const db = getDb();
+  const deletedIds = [id];
+  const remove = db.prepare(`UPDATE deadlines SET deleted_at=?, locally_edited=1, updated_at=?,
+    source_snapshot_json=COALESCE(source_snapshot_json,?) WHERE id=? AND updated_at=? AND deleted_at IS NULL`);
+  const now = nextDeadlineVersion(current.updatedAt);
+  if (!remove.run(now, now, eventSnapshot(current), id, expectedUpdatedAt).changes) {
+    fail('该待办已被修改，请刷新后重试', 409);
+  }
+  const key = hearingEventKey(current);
+  if (key) {
+    const rows = db.prepare(`SELECT * FROM deadlines WHERE case_id=? AND event_date=? AND event_time=? AND deleted_at IS NULL`)
+      .all(current.caseId, current.eventDate, current.eventTime!) as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      const candidate = mapDeadline(row);
+      if (hearingEventKey(candidate) !== key) continue;
+      const version = nextDeadlineVersion(candidate.updatedAt);
+      if (remove.run(now, version, eventSnapshot(candidate), candidate.id, candidate.updatedAt).changes) deletedIds.push(candidate.id);
+    }
+  }
+  return { id, caseId: current.caseId, deleted: true, deletedIds };
 }
 
 export function deleteDeadline(id: string, expectedUpdatedAt: string): DeadlineDeleteResult {
@@ -314,36 +354,20 @@ export function deleteDeadline(id: string, expectedUpdatedAt: string): DeadlineD
   if (!current) fail('该待办不存在或已删除，请刷新后重试', 404);
   if (expectedUpdatedAt !== current.updatedAt) fail('该待办已在其他页面修改，请刷新后重试', 409);
   const db = getDb();
-  const deletedIds = [id];
+  let result: DeadlineDeleteResult;
   db.exec('BEGIN IMMEDIATE');
   try {
-    const remove = db.prepare(`UPDATE deadlines SET deleted_at=?, locally_edited=1, updated_at=?,
-      source_snapshot_json=COALESCE(source_snapshot_json,?) WHERE id=? AND updated_at=? AND deleted_at IS NULL`);
-    const now = nextDeadlineVersion(current.updatedAt);
-    if (!remove.run(now, now, eventSnapshot(current), id, expectedUpdatedAt).changes) {
-      fail('该待办已被修改，请刷新后重试', 409);
-    }
-    const key = hearingEventKey(current);
-    if (key) {
-      const rows = db.prepare(`SELECT * FROM deadlines WHERE case_id=? AND event_date=? AND event_time=? AND deleted_at IS NULL`)
-        .all(current.caseId, current.eventDate, current.eventTime!) as Array<Record<string, unknown>>;
-      for (const row of rows) {
-        const candidate = mapDeadline(row);
-        if (hearingEventKey(candidate) !== key) continue;
-        const version = nextDeadlineVersion(candidate.updatedAt);
-        if (remove.run(now, version, eventSnapshot(candidate), candidate.id, candidate.updatedAt).changes) deletedIds.push(candidate.id);
-      }
-    }
+    result = deleteDeadlineInTx(id, expectedUpdatedAt);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
   }
   refreshLedger();
-  return { id, caseId: current.caseId, deleted: true, deletedIds };
+  return result;
 }
 
-export function rescheduleDeadline(id: string, date: string, time: string, expected: string) {
+export function rescheduleDeadlineInTx(id: string, date: string, time: string, expected: string): DeadlineRecord {
   const current = getDeadline(id);
   if (!current || current.status !== 'pending') throw new Error('该节点已变更，请刷新');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
@@ -353,11 +377,16 @@ export function rescheduleDeadline(id: string, date: string, time: string, expec
     source_snapshot_json=COALESCE(source_snapshot_json,?) WHERE id=? AND updated_at=? AND status='pending' AND deleted_at IS NULL`)
     .run(date, time || null, history, nextDeadlineVersion(current.updatedAt), eventSnapshot(current), id, expected);
   if (!result.changes) throw new Error('该节点已经更新，请刷新后重新核对');
-  refreshLedger();
   return getDeadline(id)!;
 }
 
-export function setDeadlineStatus(id: string, status: DeadlineStatus, result: string | undefined, expectedUpdatedAt: string): DeadlineRecord {
+export function rescheduleDeadline(id: string, date: string, time: string, expected: string) {
+  const updated = rescheduleDeadlineInTx(id, date, time, expected);
+  refreshLedger();
+  return updated;
+}
+
+export function setDeadlineStatusInTx(id: string, status: DeadlineStatus, result: string | undefined, expectedUpdatedAt: string): DeadlineRecord {
   if (!['pending', 'done', 'cancelled'].includes(status)) fail('不支持的节点状态', 400);
   const current = getDeadline(id);
   if (!current) throw Object.assign(new Error('节点不存在'), { statusCode: 404 });
@@ -371,8 +400,42 @@ export function setDeadlineStatus(id: string, status: DeadlineStatus, result: st
     WHERE id = ? AND updated_at = ?`)
     .run(status, nextResult, now, status === 'pending' ? null : now, id, expectedUpdatedAt);
   if (!changed.changes) fail('节点版本已变更，请刷新后重试', 409);
-  refreshLedger();
   return getDeadline(id)!;
+}
+
+export function setDeadlineStatus(id: string, status: DeadlineStatus, result: string | undefined, expectedUpdatedAt: string): DeadlineRecord {
+  const updated = setDeadlineStatusInTx(id, status, result, expectedUpdatedAt);
+  refreshLedger();
+  return updated;
+}
+
+export function completeDeadlineWithNextInTx(
+  id: string,
+  result = '',
+  next?: Omit<DeadlineInput, 'caseId' | 'operationId'> & { operationId?: string },
+  expectedUpdatedAt?: string
+): { completed: DeadlineRecord; next?: DeadlineRecord } {
+  const current = getDeadline(id);
+  if (!current) throw new Error('节点不存在');
+  const expected = expectedUpdatedAt || current.updatedAt;
+  if (expected !== current.updatedAt) fail('节点版本已变更，请刷新后重试', 409);
+  const completed = setDeadlineStatusInTx(id, 'done', result.trim(), expected);
+  let createdNext: DeadlineRecord | undefined;
+  if (next) {
+    const isPreservation = /保全|续封/.test(current.eventType) || /保全|续封/.test(next.eventType);
+    createdNext = createDeadlineInTx({
+      ...next,
+      ...(isPreservation ? {
+        propertySummary: next.propertySummary ?? current.propertySummary,
+        preservationCourt: next.preservationCourt ?? current.preservationCourt,
+        relatedDeadlineId: next.relatedDeadlineId || current.id,
+        remindBeforeDays: next.remindBeforeDays ?? current.remindBeforeDays ?? [30, 15, 7, 1]
+      } : {}),
+      caseId: current.caseId,
+      operationId: next.operationId || `derived:${id}:${next.eventDate}:${next.eventType}`
+    });
+  }
+  return { completed, next: createdNext };
 }
 
 export function completeDeadlineWithNext(
@@ -386,30 +449,17 @@ export function completeDeadlineWithNext(
   const expected = expectedUpdatedAt || current.updatedAt;
   if (expected !== current.updatedAt) fail('节点版本已变更，请刷新后重试', 409);
   const db = getDb();
+  let outcome: { completed: DeadlineRecord; next?: DeadlineRecord };
   db.exec('BEGIN IMMEDIATE');
   try {
-    const completed = setDeadlineStatus(id, 'done', result.trim(), expected);
-    let createdNext: DeadlineRecord | undefined;
-    if (next) {
-      const isPreservation = /保全|续封/.test(current.eventType) || /保全|续封/.test(next.eventType);
-      createdNext = createDeadline({
-        ...next,
-        ...(isPreservation ? {
-          propertySummary: next.propertySummary ?? current.propertySummary,
-          preservationCourt: next.preservationCourt ?? current.preservationCourt,
-          relatedDeadlineId: next.relatedDeadlineId || current.id,
-          remindBeforeDays: next.remindBeforeDays ?? current.remindBeforeDays ?? [30, 15, 7, 1]
-        } : {}),
-        caseId: current.caseId,
-        operationId: next.operationId || `derived:${id}:${next.eventDate}:${next.eventType}`
-      });
-    }
+    outcome = completeDeadlineWithNextInTx(id, result, next, expected);
     db.exec('COMMIT');
-    return { completed, next: createdNext };
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
   }
+  refreshLedger();
+  return outcome;
 }
 
 export function listTasks(caseId?: string, limit = 100): TaskRunRecord[] {
