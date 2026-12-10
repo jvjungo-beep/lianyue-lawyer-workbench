@@ -33,6 +33,8 @@ interface CaseIdentity extends Candidate {
   number: string;
   ourParties: string[];
   opponentParties: string[];
+  namePairs: Array<[string, string]>;
+  nameTokens: string[];
 }
 
 interface LogRow {
@@ -405,7 +407,17 @@ export function listPendingDailyCaseLogs(): DailyCaseLogBatch[] {
       SELECT 1 FROM daily_case_log_items i LEFT JOIN case_logs l ON l.daily_item_id = i.id
       WHERE i.batch_id = b.id AND l.id IS NULL
     ) ORDER BY b.log_date DESC, b.created_at DESC, b.rowid DESC`).all() as unknown as BatchRow[];
-  return rows.map((row) => toBatch(db, row));
+  const batches = rows.map((row) => toBatch(db, row));
+  let cases: CaseIdentity[] | null = null;
+  for (const batch of batches) {
+    for (const item of batch.items) {
+      if (item.status === 'pending' && item.candidates.length === 0) {
+        cases ??= loadCaseIdentities(db);
+        item.candidates = matchFragment({ content: item.content, reference: null }, cases).candidates;
+      }
+    }
+  }
+  return batches;
 }
 
 function findExistingBatch(db: DatabaseSync, { date, text, operationId, authorId }: DailyInput): DailyCaseLogBatch | undefined {
@@ -432,18 +444,81 @@ function partyNames(parties: CaseProfile['ourParties'] | undefined): string[] {
     .filter((name) => name.length >= 2);
 }
 
+const CASE_SUFFIX_RE = /(?:民间借贷合同纠纷|民间借贷纠纷|股东损害公司利益责任纠纷|股权转让纠纷|债权人撤销权纠纷|建设工程施工合同纠纷|买卖合同纠纷|侵权责任纠纷|合同纠纷|责任纠纷|执行异议之诉|执行异议案|执行异议|劳动争议|离婚后财产纠纷|离婚纠纷|刑事控告|刑事辩护|刑事申诉|刑事报案|假冒注册商标罪|职务侵占罪|职务侵占|非法经营罪|非法经营|诈骗罪|诈骗|伪造印章|自诉案|控告案|仲裁案|案件|纠纷|争议|仲裁|诉讼|报案|控告|辩护|申诉|专项|项目|一审|二审|再审|执行|另项|案)+$/u;
+const ORG_SUFFIX_RE = /(?:有限责任公司|股份有限公司|有限公司|实业|集团|公司)$/u;
+const GENERIC_CASE_TOKENS = new Set([
+  '合同', '纠纷', '争议', '案件', '项目', '专项', '一审', '二审', '再审', '执行', '仲裁', '诉讼',
+  '刑事', '民事', '行政', '控告', '报案', '辩护', '申诉', '公司', '实业', '被告', '原告',
+  '当事人', '材料', '立案', '判决书', '已完结', '涉嫌'
+]);
+
+function cleanEntitySegment(raw: string): string {
+  let value = raw.trim().replace(/^[\s(（【:：,，、]+|[\s)）】:：,，、]+$/g, '');
+  value = value.replace(/^(?:关于|办理|处理|针对|跟进|涉及|涉嫌)+/u, '');
+  value = value.replace(/\s*涉嫌.*$/u, '').replace(CASE_SUFFIX_RE, '').trim();
+  return value;
+}
+
+function addEntityToken(tokens: Set<string>, raw: string): void {
+  const cleaned = cleanEntitySegment(raw);
+  if (cleaned.length < 2 || GENERIC_CASE_TOKENS.has(cleaned)) return;
+  tokens.add(cleaned);
+  const shortOrg = cleaned.replace(ORG_SUFFIX_RE, '').trim();
+  if (shortOrg.length >= 2 && shortOrg !== cleaned && !GENERIC_CASE_TOKENS.has(shortOrg)) {
+    tokens.add(shortOrg);
+  }
+}
+
+function extractCaseNameEntities(label: string): { namePairs: Array<[string, string]>; nameTokens: string[] } {
+  const namePairs: Array<[string, string]> = [];
+  const tokens = new Set<string>();
+  const segments = [
+    label.replace(/[（(][^()（）]*[）)]/g, ' ').trim(),
+    ...Array.from(label.matchAll(/[（(]([^()（）]+)[）)]/g), (m) => m[1].trim())
+  ].filter(Boolean);
+
+  for (const segment of segments) {
+    const pairMatch = segment.match(/^(.{2,30}?)\s*(?:vs\.?|诉|与|控告|举报|对)\s*(.{2,40})$/u);
+    if (pairMatch) {
+      const left = cleanEntitySegment(pairMatch[1]);
+      const right = cleanEntitySegment(pairMatch[2]);
+      if (left.length >= 2 && right.length >= 2 && left !== right) {
+        namePairs.push([left, right]);
+      }
+      addEntityToken(tokens, pairMatch[1]);
+      addEntityToken(tokens, pairMatch[2]);
+      continue;
+    }
+    const vsOnly = segment.match(/^vs\.?\s*(.{2,30})$/u);
+    if (vsOnly) {
+      addEntityToken(tokens, vsOnly[1]);
+      continue;
+    }
+    // 单方主体案名（如“贾永鹏伪造印章刑事控告”、“云帆设备买卖争议”）
+    const head = segment.split(/\s+(?:劳动|民间|刑事|民事|行政)/u)[0] ?? segment;
+    const stripped = head.replace(/(?:伪造印章|假冒注册商标|职务侵占|非法经营|诈骗|走私|设备买卖|货款追偿|火灾损害赔偿).*$/u, '');
+    addEntityToken(tokens, stripped || head);
+  }
+
+  return { namePairs, nameTokens: [...tokens] };
+}
+
 function loadCaseIdentities(db: DatabaseSync): CaseIdentity[] {
   const rows = db.prepare('SELECT id, name, case_number, profile_json FROM cases ORDER BY name, id').all() as unknown as CaseRow[];
   const identities: CaseIdentity[] = [];
   for (const row of rows) {
     const profile = readProfile(row);
     if (profile.excluded) continue;
+    const label = normalizeLabel(row.name);
+    const { namePairs, nameTokens } = extractCaseNameEntities(label);
     identities.push({
       ...toCandidate(row),
-      label: normalizeLabel(row.name),
+      label,
       number: normalizeNumber(row.case_number),
       ourParties: partyNames(profile.ourParties),
-      opponentParties: partyNames(profile.opponentParties)
+      opponentParties: partyNames(profile.opponentParties),
+      namePairs,
+      nameTokens
     });
   }
   return identities;
@@ -477,6 +552,23 @@ function matchingPartyPairs(text: string, matter: CaseIdentity, exact: boolean):
   return matches;
 }
 
+function scoreCandidate(labelText: string, matter: CaseIdentity, isDirect: boolean, hasExplicitPair: boolean): number {
+  if (isDirect) return 100;
+  if (hasExplicitPair) return 90;
+  for (const [left, right] of matter.namePairs) {
+    if (containsIdentifier(labelText, left) && containsIdentifier(labelText, right)) {
+      return 80;
+    }
+  }
+  let hits = 0;
+  for (const token of new Set([...matter.ourParties, ...matter.opponentParties, ...matter.nameTokens])) {
+    if (token.length >= 2 && containsIdentifier(labelText, token)) {
+      hits += 1;
+    }
+  }
+  return hits > 0 ? 40 + Math.min(hits, 5) : 0;
+}
+
 function matchFragment(fragment: Fragment, cases: CaseIdentity[]): { candidates: Candidate[]; target?: Candidate } {
   const labelText = normalizeLabel(fragment.content);
   const numberText = normalizeNumber(fragment.content);
@@ -487,13 +579,23 @@ function matchFragment(fragment: Fragment, cases: CaseIdentity[]): { candidates:
     (matter.number.length >= 3 && containsIdentifier(numberText, matter.number)) ||
     (matter.label.length >= 2 && containsIdentifier(labelText, matter.label))
   ));
+  const directSet = new Set(directMatches);
   const pairMatches = new Map<CaseIdentity, string[]>();
   for (const matter of cases) {
     const pairs = matchingPartyPairs(labelText, matter, false);
     if (pairs.length) pairMatches.set(matter, pairs);
   }
+  const scored = new Map<CaseIdentity, number>();
+  for (const matter of cases) {
+    const score = scoreCandidate(labelText, matter, directSet.has(matter), pairMatches.has(matter));
+    if (score > 0) scored.set(matter, score);
+  }
+  const orderedMatters = [...scored.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].caseName.localeCompare(b[0].caseName, 'zh-CN'))
+    .map(([matter]) => matter);
+  const candidates = orderedMatters.map(({ caseId, caseName, caseNumber }) => ({ caseId, caseName, caseNumber }));
   const matches = [...new Set([...directMatches, ...pairMatches.keys()])];
-  const candidates = matches.map(({ caseId, caseName, caseNumber }) => ({ caseId, caseName, caseNumber }));
+  const strictCandidates = matches.map(({ caseId, caseName, caseNumber }) => ({ caseId, caseName, caseNumber }));
   if (!refLabel) return { candidates };
 
   const precise = directMatches.filter((matter) => (
@@ -507,11 +609,11 @@ function matchFragment(fragment: Fragment, cases: CaseIdentity[]): { candidates:
     const targetPairs = new Set(pairMatches.get(matter));
     const matchingPairs = [...pairMatches.values()].every((pairs) => pairs.every((pair) => targetPairs.has(pair)));
     if (matchingPairs && docketNumbers.every((number) => number === matter.number)) {
-      return { candidates, target: candidates[0] };
+      return { candidates, target: strictCandidates[0] };
     }
   }
   if (matches.length === 1 && docketNumbers.every((number) => number === matches[0].number) && matchingPartyPairs(refLabel, matches[0], true).length) {
-    return { candidates, target: candidates[0] };
+    return { candidates, target: strictCandidates[0] };
   }
   return { candidates };
 }

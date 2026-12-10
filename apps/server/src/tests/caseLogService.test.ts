@@ -395,3 +395,36 @@ test('未委托事项不归入案件且计入团队待办，重试幂等并与�
   assert.equal(retained.find((entry) => entry.caseId === null)?.caseName, '未委托事项');
   assert.equal((await getTeamTodoOverview()).activeItems.length, 1);
 });
+
+test('案名提取当事人与关键词推荐候选案件，且不放宽自动归档并支持历史待选补算', async () => {
+  seedCase('case-lan', '刘瑄颖诉蓝冬卫民间借贷合同纠纷');
+  seedCase('case-jia-1', '吴晓宇诉贾永鹏民间借贷纠纷');
+  seedCase('case-jia-2', '贾永鹏诉吴晓宇民间借贷纠纷（吴晓宇被告）', '（2025）粤0309民初25184号');
+  seedCase('case-jia-3', '贾永鹏伪造印章刑事控告');
+  seedCase('case-peng', '鹏新瑞实业诉叶冰娜执行异议案');
+
+  const fragments = [
+    { content: '明天准备给蓝冬卫案件立案，', reference: null },
+    { content: '今天收到吴晓宇vs贾永鹏再审案件判决书。', reference: null },
+    { content: '今天跟鹏新瑞案件当事人开会，核对庭前材料。', reference: null }
+  ];
+  respond = () => completion(fragments);
+  const batch = await recordDailyCaseLog({
+    date,
+    text: fragments.map((item) => item.content).join(''),
+    operationId: 'name-entity-candidates'
+  });
+  assert.equal(batch.mode, 'model');
+  assert.ok(batch.items.every((item) => item.status === 'pending'));
+  assert.deepEqual(batch.items[0].candidates.map((item) => item.caseId), ['case-lan']);
+  assert.deepEqual(batch.items[1].candidates.map((item) => item.caseId), ['case-jia-2', 'case-jia-1', 'case-jia-3']);
+  assert.deepEqual(batch.items[2].candidates.map((item) => item.caseId), ['case-peng']);
+
+  // 模拟历史数据库中已存为 [] 的待选条目，读取 pending 时自动补算候选案件
+  getDb().prepare('UPDATE daily_case_log_items SET candidates_json = ? WHERE batch_id = ?').run('[]', batch.id);
+  const refreshed = listPendingDailyCaseLogs().find((entry) => entry.id === batch.id);
+  assert.ok(refreshed);
+  assert.deepEqual(refreshed.items[0].candidates.map((item) => item.caseId), ['case-lan']);
+  assert.deepEqual(refreshed.items[1].candidates.map((item) => item.caseId), ['case-jia-2', 'case-jia-1', 'case-jia-3']);
+  assert.deepEqual(refreshed.items[2].candidates.map((item) => item.caseId), ['case-peng']);
+});
