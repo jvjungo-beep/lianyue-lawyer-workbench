@@ -30,3 +30,4 @@ export const api = {
   ...retainerApi,
   ...caseAnalysisApi
 };
+export { draftingApi } from './api/drafting';

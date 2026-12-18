@@ -1,0 +1,241 @@
+.letter-work {
+  position: fixed;
+  inset: 0;
+  background: #f4f5f8;
+  color: #232d40;
+  z-index: 9000;
+  font:
+    14px/1.6 -apple-system,
+    'PingFang SC',
+    sans-serif;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  --wine: #981f3e;
+}
+.letter-work header,
+.lw-row,
+.letter-work h2,
+.letter-work button,
+.lw-upload,
+.lw-money,
+.letter-work small {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.letter-work header {
+  background: white;
+  padding: 14px 24px;
+  border-bottom: 1px solid #e0e3ea;
+  gap: 16px;
+}
+.letter-work header strong {
+  font-size: 18px;
+}
+.letter-work svg {
+  width: 16px;
+  height: 16px;
+}
+.letter-work button,
+.lw-upload {
+  border: 1px solid #dee2ea;
+  background: white;
+  padding: 8px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  justify-content: center;
+  white-space: nowrap;
+}
+.letter-work button:hover,
+.letter-work .lw-active,
+.lw-tag,
+.lw-money {
+  color: var(--wine);
+  background: #fcf1f4;
+}
+.letter-work button.lw-primary {
+  background: var(--wine);
+  color: white;
+  border-color: var(--wine);
+}
+.lw-primary:hover {
+  filter: brightness(0.9);
+}
+.letter-work button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.lw-grid {
+  border: 0;
+  display: grid;
+  grid-template-columns: minmax(212px, 23fr) minmax(320px, 31fr) minmax(420px, 46fr);
+  min-height: 0;
+  flex: 1;
+  padding: 16px;
+  gap: 14px;
+  min-width: 1000px;
+}
+.lw-grid section,
+.lw-history {
+  padding: 18px;
+  background: white;
+  border: 1px solid #e3e6ec;
+  border-radius: 13px;
+  overflow: auto;
+  min-width: 0;
+}
+.letter-work h2 {
+  font-size: 17px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+.letter-work h3 {
+  margin: 18px 0 8px;
+  font-weight: 600;
+}
+.letter-work small,
+.letter-work p {
+  font-size: 12px;
+  color: #687588;
+  line-height: 1.7;
+  margin: 8px 0;
+}
+.letter-work label {
+  font-size: 13px;
+  display: block;
+  margin: 11px 0;
+}
+.letter-work input:not([type='checkbox'], [type='file']),
+.letter-work select,
+.letter-work textarea {
+  width: 100%;
+  background: white;
+  border: 1px solid #dce1e8;
+  border-radius: 7px;
+  padding: 8px;
+  display: block;
+  margin: 4px 0 9px;
+  font-size: 14px;
+  color: #202c40;
+  outline-color: var(--wine);
+}
+.letter-work label.lw-upload {
+  display: flex;
+  min-height: 78px;
+  border: 1px dashed #bc8d9a;
+  color: var(--wine);
+  background: #fffafb;
+}
+.lw-upload input {
+  display: none;
+}
+.lw-tag {
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.lw-row {
+  flex-wrap: wrap;
+}
+.lw-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.lw-money {
+  padding: 12px;
+  border-radius: 8px;
+  justify-content: space-between;
+}
+.lw-money strong {
+  font: 600 21px Georgia;
+}
+.lw-confirm input {
+  accent-color: var(--wine);
+}
+.letter-work details {
+  padding: 10px 0;
+  border-top: 1px solid #e6e7eb;
+  overflow-wrap: anywhere;
+}
+.letter-work summary {
+  cursor: pointer;
+}
+.letter-work pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 245px;
+  overflow: auto;
+  background: #f4f6f9;
+  padding: 12px;
+  margin: 8px 0;
+  font-size: 13px;
+  line-height: 1.8;
+  font-family: inherit;
+}
+.letter-work pre.lw-diff {
+  background: #edf8f4;
+}
+.lw-grid .lw-page {
+  background: #e9ecf1;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.lw-page > .lw-row {
+  justify-content: space-between;
+}
+.lw-paper {
+  background: white;
+  padding: 6% 8% 4%;
+  box-shadow: 0 3px 14px #29324813;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 350px;
+}
+.lw-paper small {
+  color: var(--wine);
+  border-bottom: 2px solid var(--wine);
+  padding-bottom: 10px;
+}
+.lw-paper h1 {
+  font:
+    bold 26px 'Songti SC',
+    serif;
+  text-align: center;
+  margin: 12px;
+}
+.letter-work .lw-paper textarea {
+  flex: 1;
+  resize: none;
+  border: 0;
+  font:
+    17px/1.95 STFangsong,
+    FangSong,
+    'Songti SC',
+    serif;
+  outline: none;
+}
+.lw-focus section:not(.lw-page) {
+  display: none;
+}
+.lw-focus .lw-grid {
+  grid-template-columns: 1fr;
+  width: min(1050px, 100%);
+  margin: auto;
+}
+.lw-history {
+  width: min(800px, 90%);
+  margin: 20px auto;
+}
+.lw-error {
+  background: #fff1dc;
+  color: #864719;
+  padding: 8px 20px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}

@@ -1,3 +1,4 @@
+import {LetterWorkspace} from './drafting/LetterWorkspace';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -182,6 +183,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     }
   };
 
+  const [letterOpen,setLetterOpen]=useState(false);
   return (
     <>
       <header className="app-topbar h-16 shrink-0 border-b border-[#e3e6eb] bg-white px-5 flex items-center justify-between gap-5 z-20">
@@ -338,6 +340,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
 
           <button
+            onClick={() => setLetterOpen(true)} className="topbar-glass h-10 shrink-0 rounded-md px-3 text-xs font-medium cursor-pointer">律师函起草</button>
+          <button
             onClick={onOpenGlobalIntake}
             className="brand-primary flex h-10 items-center gap-2 rounded-md px-3.5 text-xs font-medium text-white cursor-pointer"
             title="拖入传票或证据，自动按案号与当事人关联案件"
@@ -347,6 +351,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         </div>
       </header>
+      {letterOpen && <LetterWorkspace current={viewMode==="case"?currentCase:null} close={()=>setLetterOpen(false)} />}
 
       {/* 新建诉讼案件弹窗 */}
       {createModalOpen && (
