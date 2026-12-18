@@ -2,6 +2,8 @@
 
 > **强制协作规则**：本项目采用增量交接制度。任何 Agent 或开发者每完成一轮有效迭代，都必须在本目录新增对应版本的 `HANDOVER_vX.Y.md`，并在下表登记，确保后续接手者无需翻看历史聊天记录即可完整理解设计思路、踩坑约束与当前状态。
 >
+> **v0.140 正式发布（2026-12-18；B 侧 v0.139 计划落地：模块 6 PRO 4000 事实梳理、模块 4 合同审查真修订痕迹/D-D4 转正、模块 5 模板留痕迁 SQLite、B1 收尾）**：[HANDOVER_v0.140.md](HANDOVER_v0.140.md)
+>
 > **v0.139 工作规划（2026-12-18，仅文档；未改生产代码）**：[HANDOVER_v0.139.md](HANDOVER_v0.139.md) · 实施计划：[B_NEXT_WORK_PLAN_v0.139.md](../architecture/B_NEXT_WORK_PLAN_v0.139.md) · 写文书项目评估：[DRAFTING_MODULE7_ZIP_EVALUATION_v0.139.md](../architecture/DRAFTING_MODULE7_ZIP_EVALUATION_v0.139.md)
 >
 > **v0.138 正式发布（2026-12-18；模块 6 画像候选 B1 落地、A-5 Windows 测试门禁清零、A-6 C1 剩余调用点收口）**：[HANDOVER_v0.138.md](HANDOVER_v0.138.md)
@@ -43,6 +45,7 @@
 
 | 版本 | 日期 | 摘要 | 文档链接 |
 | :--- | :--- | :--- | :--- |
+| **v0.140** | 2026-12-18 | 正式发布：B 端落地（服务端 599/599、Web 117/117、MCP 4/4、Python 140/140+1、四包构建）；模块 6 vendored `legal-fact-chronology` + PRO 4000 强制 OCR 入口/质量路由 + 抽取 worker + API/UI；模块 4 真实 `w:ins`/`w:del`/批注 + `0004` 临时项目/转正确认 + UI；模块 5 `0002` 模板留痕 SQLite + 旧 JSON 无损回填；B1-1 真实模型冒烟通过、macOS 渲染门禁修复 | [HANDOVER_v0.140.md](HANDOVER_v0.140.md) |
 | **v0.139** | 2026-12-18 | 工作规划/交接（仅文档）：新增 B 端下一阶段实施计划（B1 收尾、模块 6 接 PRO 4000 OCR + legal-fact-chronology、模块 4 真修订痕迹、模块 5 模板留痕迁 SQLite）与写文书项目 zip 评估；确认 D-D3/D-D4 口径；不改生产代码/DB/API。 | [HANDOVER_v0.139.md](HANDOVER_v0.139.md) |
 | **v0.138** | 2026-12-18 | 模块 6 画像候选 B1 闭环（服务层、六段管线、4 个候选路由、`CaseInfoPanel` 接线与 19 项服务端测试 + 2 项 Web 测试）；A-5 Windows 测试门禁清零（22 个测试文件 + `teamTodoStore.ts` + `caseManager.ts`，服务端 584/582/0/2）；A-6 C1 剩余 5 个调用点显式策略（新增 4 项零外呼守卫）；`pnpm build` exit 0、Web 117/117、MCP 4/4、Python 140/140，3090 已重启核验。 | [HANDOVER_v0.138.md](HANDOVER_v0.138.md) |
 | **v0.137** | 2026-12-18 | A 侧落地 B1 数据库迁移基座（`apps/server/migrations/`、`dbMigrations.ts`、`migrateCli.ts`、`0001_case_profile_candidates.sql`）、`db.ts` 保存保留 `fieldManualEdits`、`PATCH /api/cases/:caseId/profile` 六字段手填登记及 A-4/A-7 共享写域书面确认，正式解除 B 侧阻塞；561+115+4+140+1 全测通过并重启 3090 验证。 | [HANDOVER_v0.137.md](HANDOVER_v0.137.md) |

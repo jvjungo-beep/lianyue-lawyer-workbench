@@ -6,6 +6,16 @@
 
 ---
 
+## v0.140（2026-12-18）— B 侧计划落地：模块 6 事实梳理、模块 4 合同审查真修订痕迹与临时项目转正、模块 5 模板留痕迁 SQLite、B1 收尾
+
+- **B1 收尾**：新增可重复真实模型冒烟 `scripts/b1-real-profile-smoke.ts`（临时存储 + 合成材料）：真实律所外网模型抽取 2 候选，候选采纳/驳回/恢复、手填冲突 409 零写入、显式覆盖采纳、重启后手填账本与已采纳候选仍在；macOS 修复多页 PDF 渲染仅首页问题（pdf-lib 拆页 + sips），bundled Python 下渲染/委托生成测试全部通过。
+- **模块 6 事实梳理**：`skills/legal-fact-chronology/` 入库（移除 `scripts/ocr` PaddleOCR 与缓存，补 `INTEGRATION.md`/`VENDORED.md`）；`ocrQuality.ts` 质量路由（保守判定、日期碎裂识别）；`documentAccess.ts` 新增 `factExtraction` 策略与 `parseDocumentForFactExtraction()` 强制 PRO 4000；`factChronologyService.ts` 批次/OCR/ skill 适配/候选投影，`factChronologyWorker.ts` 用现有 chat provider 产出 Q/P/F/R + 覆盖账并运行 `validate_facts.py` 错误反馈重试；不自动复核/封存，不伪报 `original_checked`，`blocked` 零外呼；新增 `GET .../fact-chronology` 与 `POST .../extract` 及案件工作区「事实梳理」页签。
+- **模块 4 合同审查**：`0004_contract_review.sql` 新增 `temp_projects`/`contract_reviews`；`contractReviewService.ts` 真实调用 `contract-review-3.4.1` 并解包校验修订版同时含 `w:ins`/`w:del`/批注、清洁版与回读标记，不满足返回 422 明确失败；路由支持 multipart 上传、历史/详情/下载、临时项目查询/转正；`ContractReviewView.tsx` + TopBar 独立板块，`TempProjectConvertModal` 二次确认后仅关联已有案件或新建常年顾问容器，不自动建案，产物与记录随案导入并支持幂等重试。
+- **模块 5 模板治理**：`0002_template_governance.sql` 新增 `template_generation_records`；`templateRegistry.ts` 新写入只进 SQLite，旧 `.litigation_index/template-generations/*.json` 按 id 幂等无损回填，旧文件原样保留，SQLite 不可用时只读回退；GET 响应字段兼容。
+- **测试**：四包 `pnpm build` exit 0；服务端 **599/599**、Web **117/117**、MCP **4/4**、Python 委托生成器 **140 OK** + 执行计算 **1/1**；vendored skill **15 pass/3 skip**。真实模型合同技能冒烟产出真实修订声明的 5 项测试全过；模块 6 合成页+真实模型冒烟产出 5 事实/8 原文/4 人物/5 事件、0 errors、partial、全部 `text_read`。
+- **未测项须如实说明**：未用真实 37 页案件 PDF 在本轮重跑 PRO 4000 端到端；未在 Word/WPS 界面逐项验收修订；新 UI 未做浏览器截图级走查；vendored skill 许可待确认；D-D6/P0-5 仍待律师材料。
+- **文档与发布**：新增 [HANDOVER_v0.140.md](docs/handover/HANDOVER_v0.140.md)，同步交接索引/README/AGENTS，打 annotated tag `v0.140`；代码提交 `9d800c5`。
+
 ## v0.139（2026-12-18）— B 端下一阶段实施计划、D-D3/D-D4 口径确认与写文书项目 zip 评估（仅文档）
 
 - **B 端下一阶段实施计划**：新增 `docs/architecture/B_NEXT_WORK_PLAN_v0.139.md`（P0-A B1 收尾 / P0-B 模块 6 接 PRO 4000 OCR + legal-fact-chronology / P0-C 模块 4 合同审查真修订痕迹 / P1 模块 5 模板留痕迁 SQLite），逐项写清改哪里、怎么改、验收；不改生产代码/DB/API。
