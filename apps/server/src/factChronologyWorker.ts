@@ -593,22 +593,49 @@ export async function extractFactsForRevision(
     const state = emptyState();
     let modelFailure = '';
     let formatFailure = '';
+    const processChunk = async (chunk: Chunk, label: string, depth = 0): Promise<void> => {
+      options.onProgress?.(`正在整理内容块（${label}，第 ${attempt}/${attempts} 轮）...`);
+      const userPrompt = [
+        `【材料】${options.materialId}（有效文本摘要 ${options.effectiveTextDigest.slice(0, 16)}…）`,
+        ...(feedback ? [`【上一轮校验错误；请完整修正后重新输出本组全部对象】\n${feedback}`] : []),
+        `【本组内容块；只能引用以下 B 块】\n${chunk.text}`,
+        modelOutputSchemaPrompt()
+      ].join('\n\n');
+      const raw = await classifier([
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content: userPrompt }
+      ]);
+      let output: Record<string, unknown>;
+      try {
+        output = parseModelJson(raw);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const isFormatError = error instanceof SyntaxError || /可解析的 JSON/.test(message);
+        if (isFormatError && chunk.blocks.length > 1 && depth < 6) {
+          // 真实 37 页案卷的密集聊天/票据块曾把单组响应推到模型输出上限，导致 JSON 截断。
+          // 只重试失败的那组并二分块，不丢弃已成功整理的其它块，也不把截断输出当合法候选。
+          const middle = Math.ceil(chunk.blocks.length / 2);
+          const firstBlocks = chunk.blocks.slice(0, middle);
+          const secondBlocks = chunk.blocks.slice(middle);
+          const makeSubChunk = (blocks: FactWorkerBlock[]): Chunk => ({
+            blocks,
+            text: blocks.map((block) => `【块 ${block.block_id}｜${block.locator}】\n${block.text}`).join('\n\n')
+          });
+          options.onProgress?.(
+            `模型输出 JSON 不完整（${message.slice(0, 100)}），自动把 ${chunk.blocks.length} 个块拆为 ${firstBlocks.length}+${secondBlocks.length} 后重试...`
+          );
+          await processChunk(makeSubChunk(firstBlocks), `${label}a`, depth + 1);
+          await processChunk(makeSubChunk(secondBlocks), `${label}b`, depth + 1);
+          return;
+        }
+        throw error;
+      }
+      mergeChunk(output, chunk, options.materialId, options.effectiveTextDigest, state);
+    };
     try {
       for (let index = 0; index < chunks.length; index += 1) {
         const chunk = chunks[index];
-        options.onProgress?.(`正在整理内容块（${index + 1}/${chunks.length}，第 ${attempt}/${attempts} 轮）...`);
-        const userPrompt = [
-          `【材料】${options.materialId}（有效文本摘要 ${options.effectiveTextDigest.slice(0, 16)}…）`,
-          ...(feedback ? [`【上一轮校验错误；请完整修正后重新输出本组全部对象】\n${feedback}`] : []),
-          `【本组内容块；只能引用以下 B 块】\n${chunk.text}`,
-          modelOutputSchemaPrompt()
-        ].join('\n\n');
-        const raw = await classifier([
-          { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: userPrompt }
-        ]);
-        const output = parseModelJson(raw);
-        mergeChunk(output, chunk, options.materialId, options.effectiveTextDigest, state);
+        await processChunk(chunk, `${index + 1}/${chunks.length}`);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

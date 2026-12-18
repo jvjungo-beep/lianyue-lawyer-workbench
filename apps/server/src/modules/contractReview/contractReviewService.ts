@@ -422,9 +422,11 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
     if (!redlinePath || !cleanPath) {
       throw new ContractReviewError('合同审查技能未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
     }
-    const outputsRoot = path.resolve(projectRoot);
+    // Python 的 Path.resolve() 会展开 macOS /tmp -> /private/tmp 等符号链接；
+    // 这里用真实路径比较，避免合法的报告/修订版被误判为“逃出临时项目目录”。
+    const outputsRoot = fs.realpathSync(projectRoot);
     for (const target of [redlinePath, cleanPath]) {
-      const rel = path.relative(outputsRoot, target);
+      const rel = path.relative(outputsRoot, fs.realpathSync(target));
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
         throw new ContractReviewError('合同审查输出路径超出临时项目目录，拒绝登记', 422, 'CONTRACT_OUTPUT_ESCAPE');
       }

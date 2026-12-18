@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Document, Packer, Paragraph } from 'docx';
 import { unzipSync, strFromU8 } from 'fflate';
-import { removeTempDir } from './helpers/winCompat.js';
+import { makeDirLink, removeTempDir } from './helpers/winCompat.js';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-contract-review-')));
 process.env.CASE_STORAGE_ROOT = root;
@@ -17,6 +17,7 @@ const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js'
 const { closeDb, getDb, listCases } = await import('../db.js');
 const { listAppliedMigrations } = await import('../dbMigrations.js');
 const { ContractReviewError, submitContractReview } = await import('../modules/contractReview/contractReviewService.js');
+const { runtimeConfig } = await import('../config.js');
 
 const app = await createApp();
 const UI_HEADERS = {
@@ -265,4 +266,28 @@ test('D-D4 转正：明确确认后可新建/归入常年顾问容器，审查�
   const temp = await app.inject({ method: 'GET', url: `/api/temp-projects/${record.tempProjectId}` });
   assert.equal(temp.statusCode, 200);
   assert.equal((temp.json() as { tempProject: { status: string } }).tempProject.status, 'converted');
+});
+
+test('验收回归：CASE_STORAGE_ROOT 经符号链接/目录连接时，合法修订版输出不被误判为逃出临时项目', async () => {
+  // macOS /tmp 是 /private/tmp 的符号链接：真实 Python Path.resolve() 返回真实路径，
+  // 服务端比较必须同样规范化，否则会在真实验收的默认存储路径上错误拒绝成功产物。
+  const realStore = fs.mkdtempSync(path.join(root, 'symlink-store-real-'));
+  const linkParent = fs.mkdtempSync(path.join(root, 'symlink-store-parent-'));
+  const linkStore = path.join(linkParent, 'linked-storage');
+  makeDirLink(realStore, linkStore);
+  const previousStorageRoot = runtimeConfig.caseStorageRoot;
+  runtimeConfig.caseStorageRoot = linkStore;
+  try {
+    const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+    const review = await submitContractReview({
+      fileName: '符号链接路径合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', tempProjectName: '链接路径临时项目'
+    });
+    assert.equal(review.status, 'succeeded');
+    assert.equal(review.redlineAvailable, true);
+    assert.equal(review.cleanAvailable, true);
+    assert.equal(review.applied >= 1, true);
+    assert.ok(fs.existsSync(path.join(realStore, '.litigation_index', 'temp-projects', review.tempProjectId, 'original', '符号链接路径合同.docx')));
+  } finally {
+    runtimeConfig.caseStorageRoot = previousStorageRoot;
+  }
 });

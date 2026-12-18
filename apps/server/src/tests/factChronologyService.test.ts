@@ -206,3 +206,67 @@ test('模型被禁用时返回 blocked，零外呼且不把部分结果标为完
   assert.equal(view.batches[0].facts?.length || 0, 0);
   assert.equal(view.batches[0].chronology?.events.length || 0, 0);
 });
+
+test('真实长输出回归：单组模型 JSON 被截断时自动二分内容块重试，保留已成功块并完成候选', async () => {
+  const created = createNewCase({ caseName: '合成事实梳理长输出拆分回归案', causeOfAction: '买卖合同纠纷' });
+  const caseId = created.profile.caseId;
+  const relPath = '06_待确认收件箱/待人工复核归档/合成拆分回归输入.pdf';
+  const sourcePath = path.join(created.rootPath, ...relPath.split('/'));
+  await makePdf(sourcePath, 2);
+  const registered = await registerCaseFile(caseId, relPath, { previewOnly: true });
+  const fakeParse = async () => ({
+    pages: [
+      { pageNumber: 1, text: '补充协议\n签约日期：2024年5月21日\n甲方：合成甲有限公司\n乙方：合成乙有限公司', locatorType: 'physical_page' as const },
+      { pageNumber: 2, text: '第一条 合成乙应于2024年5月25日前向合成甲支付60000元。', locatorType: 'physical_page' as const }
+    ],
+    pageCount: 2,
+    parseMethod: 'mineru_ocr' as const,
+    parseStatus: 'ready' as const
+  });
+  let modelCalls = 0;
+  const classifier = async (messages: Array<{ role: string; content: string }>) => {
+    modelCalls += 1;
+    const prompt = messages[1].content;
+    if (modelCalls === 1) return '{"excerpts": [\n'; // 模拟输出被模型 token 上限截断的残缺 JSON
+    const blockIds = Array.from(new Set(Array.from(prompt.matchAll(/【块 (B\d{6})｜/g)).map((match) => match[1])));
+    assert.equal(blockIds.length, 1, '拆分后的每组应只包含一个内容块');
+    const blockId = blockIds[0];
+    const firstPage = prompt.includes('【块 B000001｜');
+    const party = firstPage ? '合成甲有限公司' : '合成乙有限公司';
+    const literal = firstPage ? '补充协议' : '2024年5月25日前';
+    const statement = firstPage
+      ? '《补充协议》载明甲方为合成甲有限公司。'
+      : '《补充协议》载明乙方应于2024年5月25日前支付60000元。';
+    return JSON.stringify({
+      excerpts: [{ key: 'q1', block_ids: [blockId], locator: firstPage ? 'PDF页序 P1' : 'PDF页序 P2', literal_text: literal }],
+      persons: [{
+        key: 'p1', display_name: party, person_type: 'organization',
+        name_variants: [{ value: party, source_excerpt_keys: ['q1'] }],
+        roles: [{ value: firstPage ? '甲方' : '乙方', source_excerpt_keys: ['q1'] }],
+        identity_status: 'active', pending: []
+      }],
+      facts: [{
+        key: 'f1', statement, person_keys: ['p1'], excerpt_keys: ['q1'],
+        time_text: firstPage ? '2024年5月21日' : '2024年5月25日前',
+        sort_time: firstPage ? '2024-05-21T00:00:00+08:00' : '2024-05-25T00:00:00+08:00',
+        time_precision: 'exact', evidence_form: 'documentary', content_nature: 'contractual_terms',
+        proof_scope: 'content_recorded', reading_status: 'text_read', dispute_status: 'unknown'
+      }],
+      relations: [],
+      coverage: [{ block_id: blockId, status: 'extracted', fact_keys: ['f1'], reason: '' }]
+    });
+  };
+  const result = await runFactChronologyForDocument(caseId, registered.document.id, {
+    parseDocument: fakeParse as never,
+    classifier,
+    maxAttempts: 1
+  });
+  assert.equal(result.ok, true, result.message || JSON.stringify(result.validation));
+  assert.equal(result.status, 'ready', JSON.stringify(result.validation));
+  assert.equal(modelCalls, 3, '首次残缺 JSON 后应二分两块各调用一次');
+  assert.equal(result.validation?.errors.length, 0);
+  assert.equal(result.batch?.facts?.length, 2);
+  assert.equal(result.batch?.persons?.length, 2);
+  assert.equal(result.batch?.coverage?.total, 2);
+  assert.equal(result.batch?.coverage?.resolved, 2);
+});
