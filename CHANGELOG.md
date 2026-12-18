@@ -6,6 +6,13 @@
 
 ---
 
+## v0.139（2026-12-18）— B 端下一阶段实施计划、D-D3/D-D4 口径确认与写文书项目 zip 评估（仅文档）
+
+- **B 端下一阶段实施计划**：新增 `docs/architecture/B_NEXT_WORK_PLAN_v0.139.md`（P0-A B1 收尾 / P0-B 模块 6 接 PRO 4000 OCR + legal-fact-chronology / P0-C 模块 4 合同审查真修订痕迹 / P1 模块 5 模板留痕迁 SQLite），逐项写清改哪里、怎么改、验收；不改生产代码/DB/API。
+- **口径确认**：OCR 全部复用工作台 PRO 4000（`mineruClient.parsePdfWithMineru`）；D-D3 合同审查必须真修订痕迹；D-D4 临时项目转正采用推荐规则（不自动建案，二次确认关联已有案件或新建/归入常年顾问容器）。
+- **写文书项目 zip 评估**：新增 `docs/architecture/DRAFTING_MODULE7_ZIP_EVALUATION_v0.139.md`：element-complaint-pipeline 1.12.0（67 官方模板 + 35 retainer 模板 + 6 适配器 + 门禁/回滚）值得借鉴，但强依赖外部 KAI/humanizer/element-filler 三源、无律师函模板、无 DB/API/UI 且 Windows 测试路径硬编码，不整包接入；建议模块 7 按垂直 MVP 走。
+- **文档与发布**：新增 [HANDOVER_v0.139.md](docs/handover/HANDOVER_v0.139.md)，同步索引/README/AGENTS，打 annotated tag `v0.139`。
+
 ## v0.138（2026-12-18）— 模块 6 画像候选 B1 落地、A-5 Windows 测试门禁清零、A-6 C1 剩余调用点收口
 
 - **模块 6 画像候选 B1（服务层 / 六段管线 / 候选路由 / 面板接线）**：新增 `apps/server/src/profileCandidates.ts`（候选表读写、去重 upsert、采纳事务、手填 409 保护、驳回/恢复、驳回沉淀）；`caseProfileExtractor.ts` 升级为六段管线（本地材料加载 → 关键页 → 字段切窗 → 逐份模型抽取 → 逐字引用校验 → 案号聚类/冲突），直写只保留严格门槛，其余全部落候选并附原因；`routes/caseAnalysis.ts` 新增候选列表/采纳/驳回/恢复路由并扩展 `extract-profile` 响应；`CaseInfoPanel.tsx` 最小接线 `ProfileCandidateReview` 与恢复入口；抽取链路零 OCR/视觉外呼。
