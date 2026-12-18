@@ -1,0 +1,670 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { unzipSync, strFromU8 } from 'fflate';
+import type {
+  ContractReviewConversionRequest,
+  ContractReviewConversionResponse,
+  ContractReviewMode,
+  ContractReviewRecord,
+  ContractReviewRiskSummary,
+  ContractReviewRole,
+  ContractReviewSkippedItem,
+  TempProjectConversionMode,
+  TempProjectRecord
+} from '@litigation/shared';
+import { runtimeConfig, WORKSPACE_ROOT } from '../../config.js';
+import { getCaseRow, getDb } from '../../db.js';
+import { createNewCase } from '../../caseManager.js';
+import { assertSafeLocalSqliteRoot } from '../../nutstoreGuard.js';
+import { execPythonAsync } from '../../pythonRuntime.js';
+
+export class ContractReviewError extends Error {
+  statusCode: number;
+  code: string;
+  reviewId?: string;
+  constructor(message: string, statusCode = 400, code = 'CONTRACT_REVIEW_ERROR', reviewId?: string) {
+    super(message);
+    this.name = 'ContractReviewError';
+    this.statusCode = statusCode;
+    this.code = code;
+    this.reviewId = reviewId;
+  }
+}
+
+export interface SubmitContractReviewInput {
+  fileName: string;
+  buffer: Buffer;
+  role: ContractReviewRole;
+  mode: ContractReviewMode;
+  contractType?: string;
+  tempProjectName?: string;
+  clientName?: string;
+  onProgress?: (message: string) => void;
+}
+
+const CONTRACT_SKILL_ROOT = path.join(WORKSPACE_ROOT, 'skills', 'contract-review-3.4.1');
+const ROLES: readonly ContractReviewRole[] = ['甲方', '乙方', '通用'];
+const MODES: readonly ContractReviewMode[] = ['full-fix', 'partial'];
+const SKIP_ITEM_REASON_MAX = 500;
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function sha256(data: Buffer | string): string {
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+function sha256File(filePath: string): string {
+  return sha256(fs.readFileSync(filePath));
+}
+
+function tempProjectsRoot(): string {
+  const base = path.join(runtimeConfig.caseStorageRoot, '.litigation_index', 'temp-projects');
+  assertSafeLocalSqliteRoot(base);
+  return base;
+}
+
+function safeFileComponent(name: string, fallback = '合同.docx'): string {
+  const base = path.basename(String(name || '')).replace(/[\x00-\x1f<>:"/\\|?*]/g, '_').trim();
+  return base && base !== '.' && base !== '..' ? base : fallback;
+}
+
+function safeStem(name: string): string {
+  const base = safeFileComponent(name);
+  return base.replace(/\.[^.]+$/, '').slice(0, 80) || '合同';
+}
+
+function parseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw) return fallback;
+  try { return JSON.parse(raw) as T; } catch { return fallback; }
+}
+
+function safeParseJson<T>(text: string, fallback: T): T {
+  try { return JSON.parse(text) as T; } catch { return fallback; }
+}
+
+interface ReviewRow extends Record<string, unknown> {
+  id: string;
+  temp_project_id: string;
+  case_id?: string | null;
+  role: string;
+  review_mode: string;
+  contract_type: string;
+  status: string;
+  error?: string | null;
+  original_file_name: string;
+  original_sha256: string;
+  report_path: string;
+  redline_path: string;
+  clean_path: string;
+  redline_sha256: string;
+  clean_sha256: string;
+  risks_json: string;
+  skipped_json: string;
+  report_json: string;
+  applied: number;
+  appended: number;
+  created_at: string;
+  updated_at: string;
+  temp_project_name?: string;
+  temp_project_status?: string;
+}
+
+interface TempProjectRow extends Record<string, unknown> {
+  id: string;
+  name: string;
+  client_name: string;
+  original_file_name: string;
+  original_sha256: string;
+  original_file_path: string;
+  temp_root_path: string;
+  status: string;
+  converted_case_id?: string | null;
+  converted_case_name: string;
+  conversion_mode?: string | null;
+  converted_artifacts_json: string;
+  converted_at?: string | null;
+  created_at: string;
+  updated_at: string;
+  review_count?: number;
+}
+
+function mapRiskSummaries(raw: unknown): ContractReviewRiskSummary[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => {
+    const risk = (item || {}) as Record<string, unknown>;
+    return {
+      id: String(risk.id || ''),
+      name: String(risk.category || risk.id || '未命名风险'),
+      ...(risk.category ? { category: String(risk.category) } : {}),
+      severity: ['high', 'medium', 'low'].includes(String(risk.severity)) ? String(risk.severity) : 'medium',
+      ...(typeof risk.recommendation === 'string' ? { recommendation: risk.recommendation } : {}),
+      ...(typeof risk.revised === 'string' ? { revised: risk.revised } : {}),
+      ...(Array.isArray(risk.clause) ? { clause: risk.clause.map(String) } : {})
+    };
+  });
+}
+
+function mapSkipped(raw: unknown): ContractReviewSkippedItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => {
+    const row = (item || {}) as Record<string, unknown>;
+    return {
+      ...(row.id ? { id: String(row.id) } : {}),
+      ...(row.category ? { category: String(row.category) } : {}),
+      reason: String(row.reason || '未执行（原因未载明）').slice(0, SKIP_ITEM_REASON_MAX)
+    };
+  });
+}
+
+function getReviewRow(reviewId: string): ReviewRow | null {
+  return getDb()
+    .prepare(
+      `SELECT cr.*, tp.name AS temp_project_name, tp.status AS temp_project_status
+         FROM contract_reviews cr
+         JOIN temp_projects tp ON tp.id = cr.temp_project_id
+        WHERE cr.id = ?`
+    )
+    .get(reviewId) as ReviewRow | undefined || null;
+}
+
+function mapReviewRow(row: ReviewRow): ContractReviewRecord {
+  const status = row.status === 'succeeded' ? 'succeeded' : row.status === 'failed' ? 'failed' : 'running';
+  return {
+    id: row.id,
+    tempProjectId: row.temp_project_id,
+    caseId: row.case_id || null,
+    tempProjectName: String(row.temp_project_name || ''),
+    tempProjectStatus: row.temp_project_status === 'converted' ? 'converted' : 'active',
+    originalFileName: row.original_file_name,
+    originalSha256: row.original_sha256,
+    role: ROLES.includes(row.role as ContractReviewRole) ? row.role as ContractReviewRole : '通用',
+    mode: MODES.includes(row.review_mode as ContractReviewMode) ? row.review_mode as ContractReviewMode : 'full-fix',
+    contractType: row.contract_type || '',
+    status,
+    ...(row.error ? { error: row.error } : {}),
+    risks: mapRiskSummaries(parseJson<unknown[]>(row.risks_json, [])),
+    applied: Number(row.applied || 0),
+    appended: Number(row.appended || 0),
+    skipped: mapSkipped(parseJson<unknown[]>(row.skipped_json, [])),
+    redlineAvailable: status === 'succeeded' && Boolean(row.redline_path) && fs.existsSync(row.redline_path),
+    cleanAvailable: status === 'succeeded' && Boolean(row.clean_path) && fs.existsSync(row.clean_path),
+    reportAvailable: status === 'succeeded' && Boolean(row.report_path) && fs.existsSync(row.report_path),
+    ...(row.redline_sha256 ? { redlineSha256: row.redline_sha256 } : {}),
+    ...(row.clean_sha256 ? { cleanSha256: row.clean_sha256 } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+export function getContractReview(reviewId: string): ContractReviewRecord | null {
+  const row = getReviewRow(reviewId);
+  return row ? mapReviewRow(row) : null;
+}
+
+export function listContractReviews(filters: { caseId?: string; tempProjectId?: string } = {}): ContractReviewRecord[] {
+  const where: string[] = [];
+  const params: string[] = [];
+  if (filters.caseId) { where.push('cr.case_id = ?'); params.push(filters.caseId); }
+  if (filters.tempProjectId) { where.push('cr.temp_project_id = ?'); params.push(filters.tempProjectId); }
+  const sql = `SELECT cr.*, tp.name AS temp_project_name, tp.status AS temp_project_status
+                 FROM contract_reviews cr
+                 JOIN temp_projects tp ON tp.id = cr.temp_project_id
+                ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+                ORDER BY cr.created_at DESC`;
+  return (getDb().prepare(sql).all(...params) as ReviewRow[]).map(mapReviewRow);
+}
+
+function mapTempProjectRow(row: TempProjectRow): TempProjectRecord {
+  const artifacts = parseJson<Array<{ kind: 'original' | 'redline' | 'clean' | 'report'; fileName: string; caseRelPath: string }>>(
+    row.converted_artifacts_json, []
+  );
+  return {
+    id: row.id,
+    name: row.name,
+    ...(row.client_name ? { clientName: row.client_name } : {}),
+    originalFileName: row.original_file_name,
+    originalSha256: row.original_sha256,
+    status: row.status === 'converted' ? 'converted' : 'active',
+    convertedCaseId: row.converted_case_id || null,
+    ...(row.converted_case_name ? { convertedCaseName: row.converted_case_name } : {}),
+    conversionMode: row.conversion_mode === 'link_case' || row.conversion_mode === 'new_retainer' ? row.conversion_mode : null,
+    convertedAt: row.converted_at || null,
+    convertedArtifacts: artifacts,
+    reviewCount: Number(row.review_count || 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+export function listTempProjects(): TempProjectRecord[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT tp.*, (SELECT COUNT(*) FROM contract_reviews cr WHERE cr.temp_project_id = tp.id) AS review_count
+         FROM temp_projects tp ORDER BY tp.updated_at DESC`
+    )
+    .all() as TempProjectRow[];
+  return rows.map(mapTempProjectRow);
+}
+
+export function getTempProject(tempProjectId: string): TempProjectRecord | null {
+  const row = getDb()
+    .prepare(
+      `SELECT tp.*, (SELECT COUNT(*) FROM contract_reviews cr WHERE cr.temp_project_id = tp.id) AS review_count
+         FROM temp_projects tp WHERE tp.id = ?`
+    )
+    .get(tempProjectId) as TempProjectRow | undefined;
+  return row ? mapTempProjectRow(row) : null;
+}
+
+function cleanupRunningReview(reviewId: string, errorMessage: string): void {
+  try {
+    getDb().prepare(
+      `UPDATE contract_reviews SET status = 'failed', error = ?, updated_at = ? WHERE id = ? AND status = 'running'`
+    ).run(errorMessage.slice(0, 1200), nowIso(), reviewId);
+  } catch { /* best effort */ }
+}
+
+function assertRealTrackedChanges(redlinePath: string, cleanPath: string): {
+  insertions: number;
+  deletions: number;
+  comments: number;
+} {
+  if (!fs.existsSync(redlinePath) || !fs.existsSync(cleanPath)) {
+    throw new ContractReviewError(
+      '合同审查未同时生成带修订痕迹的 DOCX 与清洁版，不能把意见表当作修订成果',
+      422,
+      'CONTRACT_REDLINE_MISSING'
+    );
+  }
+  let entries: Record<string, Uint8Array>;
+  try {
+    entries = unzipSync(new Uint8Array(fs.readFileSync(redlinePath)));
+  } catch {
+    throw new ContractReviewError('输出的修订版 DOCX 不是合法 Word 包', 422, 'CONTRACT_REDLINE_INVALID');
+  }
+  const documentXml = entries['word/document.xml'] ? strFromU8(entries['word/document.xml']) : '';
+  const commentsXml = entries['word/comments.xml'] ? strFromU8(entries['word/comments.xml']) : '';
+  const insertions = (documentXml.match(/<w:ins(?:\s|>)/g) || []).length;
+  const deletions = (documentXml.match(/<w:del(?:\s|>)/g) || []).length;
+  const comments = (commentsXml.match(/<w:comment(?:\s|>)/g) || []).length;
+  if (insertions === 0 || deletions === 0 || comments === 0) {
+    throw new ContractReviewError(
+      `D-D3 要求真实 Word 修订痕迹（w:ins=${insertions}、w:del=${deletions}、批注=${comments}）；当前结果不足，已明确失败而不是降级为清洁版/意见表`,
+      422,
+      'CONTRACT_REDLINE_MISSING'
+    );
+  }
+  let cleanEntries: Record<string, Uint8Array>;
+  try {
+    cleanEntries = unzipSync(new Uint8Array(fs.readFileSync(cleanPath)));
+  } catch {
+    throw new ContractReviewError('输出的清洁版 DOCX 不是合法 Word 包', 422, 'CONTRACT_CLEAN_INVALID');
+  }
+  const cleanDocXml = cleanEntries['word/document.xml'] ? strFromU8(cleanEntries['word/document.xml']) : '';
+  if (!cleanDocXml.trim()) {
+    throw new ContractReviewError('输出的清洁版 DOCX 缺少正文', 422, 'CONTRACT_CLEAN_INVALID');
+  }
+  return { insertions, deletions, comments };
+}
+
+/**
+ * 提交一份合同审查：原件写入临时项目私有目录，调用本地 contract-review 技能产出
+ * 真修订版/清洁版/报告。写入数据库前必须通过 D-D3 真修订痕迹校验。
+ * 本函数绝不向 cases 表写入临时项目，也不自动转正。
+ */
+export async function submitContractReview(input: SubmitContractReviewInput): Promise<ContractReviewRecord> {
+  const role = ROLES.includes(input.role) ? input.role : null;
+  if (!role) throw new ContractReviewError('审查立场必须是甲方、乙方或通用', 400, 'CONTRACT_ROLE_INVALID');
+  const mode = MODES.includes(input.mode) ? input.mode : null;
+  if (!mode) {
+    throw new ContractReviewError('必须选择能够生成真实修订痕迹的模式（full-fix 或 partial）；risk-only 不满足 D-D3', 400, 'CONTRACT_MODE_INVALID');
+  }
+  const originalName = safeFileComponent(input.fileName || '合同.docx');
+  if (path.extname(originalName).toLowerCase() !== '.docx') {
+    throw new ContractReviewError('合同审查当前仅接受 .docx 合同（旧 .doc/.wps 请先转换）', 400, 'CONTRACT_FORMAT_INVALID');
+  }
+  if (!input.buffer?.length) throw new ContractReviewError('合同文件为空', 400, 'CONTRACT_FILE_EMPTY');
+  if (input.buffer.length > 30 * 1024 * 1024) throw new ContractReviewError('合同文件超过 30MiB 限制', 400, 'CONTRACT_FILE_TOO_LARGE');
+  if (!fs.existsSync(path.join(CONTRACT_SKILL_ROOT, 'scripts', 'risk_engine.py'))) {
+    throw new ContractReviewError('未找到合同审查技能脚本，无法生成修订版', 500, 'CONTRACT_SKILL_MISSING');
+  }
+
+  const db = getDb();
+  const tempProjectId = `tproj_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const reviewId = `crev_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const now = nowIso();
+  const projectName = (input.tempProjectName || '').trim().slice(0, 160) || `${safeStem(originalName)} 合同审查（临时）`;
+  const clientName = (input.clientName || '').trim().slice(0, 160);
+  const projectRoot = path.join(tempProjectsRoot(), tempProjectId);
+  const originalDir = path.join(projectRoot, 'original');
+  fs.mkdirSync(originalDir, { recursive: true });
+  const originalPath = path.join(originalDir, originalName);
+  fs.writeFileSync(originalPath, input.buffer, { flag: 'wx' });
+  const originalSha = sha256(input.buffer);
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare(
+      `INSERT INTO temp_projects
+        (id, name, client_name, original_file_name, original_sha256, original_file_path, temp_root_path,
+         status, converted_case_id, converted_case_name, conversion_mode, converted_artifacts_json, converted_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', NULL, '', NULL, '[]', NULL, ?, ?)`
+    ).run(tempProjectId, projectName, clientName, originalName, originalSha, originalPath, projectRoot, now, now);
+    db.prepare(
+      `INSERT INTO contract_reviews
+        (id, temp_project_id, case_id, role, review_mode, contract_type, status, original_file_name, original_sha256,
+         created_at, updated_at)
+       VALUES (?, ?, NULL, ?, ?, ?, 'running', ?, ?, ?, ?)`
+    ).run(reviewId, tempProjectId, role, mode, (input.contractType || '').trim(), originalName, originalSha, now, now);
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw error;
+  }
+
+  const outputDir = path.join(projectRoot, 'reviews', reviewId);
+  fs.mkdirSync(outputDir, { recursive: true });
+  const reportPath = path.join(outputDir, '审查底稿.json');
+  const pythonArgs = [
+    '-B',
+    path.join(CONTRACT_SKILL_ROOT, 'scripts', 'risk_engine.py'),
+    '--file', originalPath,
+    '--role', role,
+    '--mode', mode,
+    '--format', 'json',
+    '--out', reportPath,
+    '--emit-docx'
+  ];
+  if ((input.contractType || '').trim()) pythonArgs.push('--type', String(input.contractType).trim());
+
+  try {
+    input.onProgress?.('正在本地调用合同审查技能并执行真实修订写回...');
+    let stdout = '';
+    try {
+      const result = await execPythonAsync(pythonArgs, {
+        cwd: CONTRACT_SKILL_ROOT,
+        timeout: 180_000,
+        maxBuffer: 32 * 1024 * 1024,
+        env: {
+          ...process.env,
+          PYTHONUTF8: '1',
+          PYTHONIOENCODING: 'utf-8',
+          PYTHONDONTWRITEBYTECODE: '1'
+        }
+      });
+      stdout = result.stdout;
+    } catch (error) {
+      const failure = error as Error & { stdout?: string | Buffer; stderr?: string | Buffer };
+      stdout = String(failure.stdout || '');
+      const detail = String(failure.stderr || '').trim() || stdout.trim() || failure.message || String(error);
+      throw new ContractReviewError(`合同审查技能执行失败：${detail.slice(-800)}`, 500, 'CONTRACT_SKILL_FAILED');
+    }
+    const stdoutResult = safeParseJson<Record<string, unknown>>(stdout.trim().split(/\r?\n/).filter(Boolean).pop() || '{}', {});
+    if (stdoutResult.success === false) {
+      throw new ContractReviewError(`合同审查技能未生成成果：${String(stdoutResult.error || '未知错误')}`, 422, 'CONTRACT_SKILL_REJECTED');
+    }
+    if (!fs.existsSync(reportPath)) {
+      throw new ContractReviewError('合同审查技能未写出审查底稿 JSON，不能把空结果当作成功', 500, 'CONTRACT_REPORT_MISSING');
+    }
+    const envelope = safeParseJson<Record<string, unknown>>(fs.readFileSync(reportPath, 'utf-8'), {});
+    if (envelope.success === false) {
+      throw new ContractReviewError(`合同审查底稿报告失败：${String(envelope.error || '未知错误')}`, 422, 'CONTRACT_SKILL_REJECTED');
+    }
+    const data = (envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope) as Record<string, unknown>;
+    const emitted = (data.emitted && typeof data.emitted === 'object' ? data.emitted : stdoutResult.emitted) as Record<string, unknown> | undefined;
+    const redline = (emitted?.redline || {}) as Record<string, unknown>;
+    const clean = (emitted?.clean || {}) as Record<string, unknown>;
+    const redlinePath = typeof redline.path === 'string' ? path.resolve(redline.path) : '';
+    const cleanPath = typeof clean.path === 'string' ? path.resolve(clean.path) : '';
+    if (!redlinePath || !cleanPath) {
+      throw new ContractReviewError('合同审查技能未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
+    }
+    const outputsRoot = path.resolve(projectRoot);
+    for (const target of [redlinePath, cleanPath]) {
+      const rel = path.relative(outputsRoot, target);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw new ContractReviewError('合同审查输出路径超出临时项目目录，拒绝登记', 422, 'CONTRACT_OUTPUT_ESCAPE');
+      }
+    }
+    const tracked = assertRealTrackedChanges(redlinePath, cleanPath);
+    if (sha256File(originalPath) !== originalSha) {
+      throw new ContractReviewError('合同审查过程中原件摘要发生变化，拒绝登记修订成果', 409, 'CONTRACT_SOURCE_CHANGED');
+    }
+    if (redline.readback_verified !== true) {
+      throw new ContractReviewError('合同审查技能未通过写回后最终可见文本回读核验', 422, 'CONTRACT_READBACK_UNVERIFIED');
+    }
+    const risks = mapRiskSummaries(data.risks);
+    const skipped = mapSkipped(redline.skipped);
+    const applied = Number(redline.applied || 0);
+    const appended = Number(redline.appended || 0);
+    const redlineSha = sha256File(redlinePath);
+    const cleanSha = sha256File(cleanPath);
+    const contractType = String(data.contract_type || input.contractType || '').trim();
+    const reportForStorage = {
+      ...data,
+      workbench: {
+        trackedChanges: tracked,
+        sourceFileSha256: originalSha,
+        redlineSha256: redlineSha,
+        cleanSha256: cleanSha
+      }
+    };
+    db.prepare(
+      `UPDATE contract_reviews SET
+         case_id = NULL, status = 'succeeded', error = NULL, contract_type = ?,
+         report_path = ?, redline_path = ?, clean_path = ?,
+         redline_sha256 = ?, clean_sha256 = ?,
+         risks_json = ?, skipped_json = ?, report_json = ?,
+         applied = ?, appended = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      contractType, reportPath, redlinePath, cleanPath, redlineSha, cleanSha,
+      JSON.stringify(risks), JSON.stringify(skipped), JSON.stringify(reportForStorage),
+      applied, appended, nowIso(), reviewId
+    );
+    const row = getReviewRow(reviewId);
+    if (!row) throw new ContractReviewError('合同审查成功后未找到登记记录', 500);
+    const record = mapReviewRow(row);
+    input.onProgress?.(`合同审查完成：已应用 ${applied} 处、追加 ${appended} 处，均带真实修订痕迹`);
+    return record;
+  } catch (error) {
+    const wrapped = error instanceof ContractReviewError
+      ? new ContractReviewError(error.message, error.statusCode, error.code, reviewId)
+      : new ContractReviewError(error instanceof Error ? error.message : String(error), 500, 'CONTRACT_REVIEW_FAILED', reviewId);
+    cleanupRunningReview(reviewId, wrapped.message);
+    throw wrapped;
+  }
+}
+
+export interface ContractReviewDownload {
+  absPath: string;
+  fileName: string;
+  mimeType: string;
+  sha256: string;
+}
+
+export function getContractReviewDownload(reviewId: string, kind: string): ContractReviewDownload {
+  const row = getReviewRow(reviewId);
+  if (!row || row.status !== 'succeeded') {
+    throw new ContractReviewError('合同审查记录不存在或尚未成功生成成果', 404, 'CONTRACT_REVIEW_NOT_FOUND');
+  }
+  const key = kind === 'clean' ? 'clean' : kind === 'report' ? 'report' : kind === 'redline' ? 'redline' : '';
+  if (!key) throw new ContractReviewError('下载类型必须是 redline、clean 或 report', 400, 'CONTRACT_DOWNLOAD_KIND_INVALID');
+  if (key === 'report') {
+    const absPath = row.report_path;
+    if (!absPath || !fs.existsSync(absPath)) throw new ContractReviewError('审查底稿文件不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
+    return { absPath, fileName: `${safeStem(row.original_file_name)}_审查底稿.json`, mimeType: 'application/json; charset=utf-8', sha256: sha256File(absPath) };
+  }
+  const absPath = key === 'redline' ? row.redline_path : row.clean_path;
+  if (!absPath || !fs.existsSync(absPath)) throw new ContractReviewError('合同审查成果文件不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
+  const suffix = key === 'redline' ? '审查修订版' : '审查清洁版';
+  return {
+    absPath,
+    fileName: `${safeStem(row.original_file_name)}_${suffix}.docx`,
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    sha256: sha256File(absPath)
+  };
+}
+
+function copyImmutable(sourcePath: string, targetPath: string): { sha256: string } {
+  if (!fs.existsSync(sourcePath)) throw new ContractReviewError(`待转交文件不存在：${path.basename(sourcePath)}`, 500, 'CONTRACT_ARTIFACT_MISSING');
+  const sourceSha = sha256File(sourcePath);
+  if (fs.existsSync(targetPath)) {
+    if (sha256File(targetPath) !== sourceSha) {
+      throw new ContractReviewError(`目标案件目录已有不同内容的同名文件，拒绝覆盖：${path.basename(targetPath)}`, 409, 'CONTRACT_CONVERT_CONFLICT');
+    }
+    return { sha256: sourceSha };
+  }
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fs.copyFileSync(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
+  if (sha256File(targetPath) !== sourceSha) throw new ContractReviewError('转交文件复制后摘要不一致', 500, 'CONTRACT_COPY_VERIFY_FAILED');
+  return { sha256: sourceSha };
+}
+
+function mapConversionArtifacts(raw: unknown): ContractReviewConversionResponse['artifacts'] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item) => {
+    const row = (item || {}) as Record<string, unknown>;
+    const kind = row.kind;
+    if ((kind !== 'original' && kind !== 'redline' && kind !== 'clean' && kind !== 'report') || typeof row.fileName !== 'string' || typeof row.caseRelPath !== 'string') {
+      return [];
+    }
+    return [{ kind, fileName: row.fileName, caseRelPath: row.caseRelPath }];
+  });
+}
+
+/**
+ * 临时项目转正（D-D4）：必须由律师显式 confirm=true 触发；服务端不自动建案。
+ * - link_case：只关联律师选定的已有案件，不新建 cases 行；
+ * - new_retainer：律师明确选择新建/归入常年顾问容器时，调用标准建案。
+ * 两种方式均把审查记录关联到案件，并把原件与审查产物复制到案内「05_办案工作底稿/04_合同审查/<临时项目ID>/」。
+ */
+export async function convertTempProject(
+  tempProjectId: string,
+  request: ContractReviewConversionRequest
+): Promise<ContractReviewConversionResponse> {
+  if (request?.confirm !== true) {
+    throw new ContractReviewError('转正必须先经律师二次确认（confirm=true）；系统不会自动建案或自动转正', 400, 'TEMP_PROJECT_CONFIRM_REQUIRED');
+  }
+  const mode = request.mode;
+  if (mode !== 'link_case' && mode !== 'new_retainer') {
+    throw new ContractReviewError('转正方式必须是关联已有案件或新建/归入常年顾问容器', 400, 'TEMP_PROJECT_MODE_INVALID');
+  }
+  const row = getDb().prepare(
+    `SELECT tp.*, (SELECT COUNT(*) FROM contract_reviews cr WHERE cr.temp_project_id = tp.id) AS review_count
+       FROM temp_projects tp WHERE tp.id = ?`
+  ).get(tempProjectId) as TempProjectRow | undefined;
+  if (!row) throw new ContractReviewError('临时项目不存在', 404, 'TEMP_PROJECT_NOT_FOUND');
+  const storedArtifacts = mapConversionArtifacts(parseJson<unknown[]>(row.converted_artifacts_json, []));
+
+  if (row.status === 'converted') {
+    const storedMode = row.conversion_mode === 'link_case' || row.conversion_mode === 'new_retainer' ? row.conversion_mode : null;
+    if (storedMode && storedMode !== mode) {
+      throw new ContractReviewError('该临时项目已按另一种方式转正，不能再次转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
+    }
+    if (mode === 'link_case' && request.caseId && request.caseId !== row.converted_case_id) {
+      throw new ContractReviewError('该临时项目已关联其他案件，不能重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
+    }
+    if (!row.converted_case_id) throw new ContractReviewError('临时项目已标记转正但缺少关联案件', 500);
+    return {
+      tempProject: mapTempProjectRow(row),
+      caseId: row.converted_case_id,
+      caseName: row.converted_case_name,
+      mode: storedMode || mode,
+      alreadyConverted: true,
+      artifacts: storedArtifacts
+    };
+  }
+
+  let targetCaseId = '';
+  let targetCaseName = '';
+  let targetRootPath = '';
+  if (mode === 'link_case') {
+    const caseId = (request.caseId || '').trim();
+    if (!caseId) throw new ContractReviewError('关联已有案件时必须选择案件', 400, 'TEMP_PROJECT_CASE_REQUIRED');
+    const target = getCaseRow(caseId);
+    if (!target) throw new ContractReviewError('所选正式案件不存在', 404, 'TEMP_PROJECT_CASE_NOT_FOUND');
+    targetCaseId = caseId;
+    targetCaseName = target.profile.caseName;
+    targetRootPath = target.rootPath;
+  } else {
+    const caseName = (request.caseName || row.name || '').trim().slice(0, 120);
+    if (!caseName) throw new ContractReviewError('新建常年顾问容器需要案件/容器名称', 400, 'TEMP_PROJECT_NAME_REQUIRED');
+    try {
+      const created = createNewCase({
+        caseName,
+        businessCategory: 'retainer',
+        causeOfAction: '常年法律顾问',
+        stage: '常年法律顾问',
+        ourParties: row.client_name ? [{ name: row.client_name, aliases: [] }] : [],
+        templateKey: 'civil_first',
+        notes: `由合同审查临时项目 ${tempProjectId} 经律师确认转正；审查记录与原件已随案带入`
+      });
+      targetCaseId = created.profile.caseId;
+      targetCaseName = created.profile.caseName;
+      targetRootPath = created.rootPath;
+    } catch (error) {
+      throw new ContractReviewError(`新建常年顾问容器失败：${error instanceof Error ? error.message : String(error)}`, 400, 'TEMP_PROJECT_CREATE_CASE_FAILED');
+    }
+  }
+
+  const caseRootAbs = path.resolve(targetRootPath);
+  const artifactDir = path.join(caseRootAbs, '05_办案工作底稿', '04_合同审查', tempProjectId);
+  fs.mkdirSync(artifactDir, { recursive: true });
+  const relDir = `05_办案工作底稿/04_合同审查/${tempProjectId}`;
+  const artifacts: ContractReviewConversionResponse['artifacts'] = [];
+  // 原件与全部成功审查产物复制进案件目录；源临时项目只读、未删除。
+  const originalName = `原件_${safeFileComponent(row.original_file_name)}`;
+  copyImmutable(row.original_file_path, path.join(artifactDir, originalName));
+  artifacts.push({ kind: 'original', fileName: originalName, caseRelPath: `${relDir}/${originalName}` });
+
+  const reviews = getDb().prepare('SELECT * FROM contract_reviews WHERE temp_project_id = ? ORDER BY created_at ASC').all(tempProjectId) as ReviewRow[];
+  for (const review of reviews) {
+    if (review.status !== 'succeeded') continue;
+    const stem = safeStem(review.original_file_name);
+    if (review.redline_path && fs.existsSync(review.redline_path)) {
+      const name = `${review.id}_${stem}_审查修订版.docx`;
+      copyImmutable(review.redline_path, path.join(artifactDir, name));
+      artifacts.push({ kind: 'redline', fileName: name, caseRelPath: `${relDir}/${name}` });
+    }
+    if (review.clean_path && fs.existsSync(review.clean_path)) {
+      const name = `${review.id}_${stem}_审查清洁版.docx`;
+      copyImmutable(review.clean_path, path.join(artifactDir, name));
+      artifacts.push({ kind: 'clean', fileName: name, caseRelPath: `${relDir}/${name}` });
+    }
+    if (review.report_path && fs.existsSync(review.report_path)) {
+      const name = `${review.id}_${stem}_审查底稿.json`;
+      copyImmutable(review.report_path, path.join(artifactDir, name));
+      artifacts.push({ kind: 'report', fileName: name, caseRelPath: `${relDir}/${name}` });
+    }
+  }
+
+  const convertedAt = nowIso();
+  const db = getDb();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare(
+      `UPDATE temp_projects SET status = 'converted', converted_case_id = ?, converted_case_name = ?,
+         conversion_mode = ?, converted_artifacts_json = ?, converted_at = ?, updated_at = ?
+       WHERE id = ? AND status = 'active'`
+    ).run(targetCaseId, targetCaseName, mode, JSON.stringify(artifacts), convertedAt, convertedAt, tempProjectId);
+    db.prepare('UPDATE contract_reviews SET case_id = ?, updated_at = ? WHERE temp_project_id = ?').run(targetCaseId, convertedAt, tempProjectId);
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw new ContractReviewError(`转正登记失败（文档已复制、可重试且不会覆盖）：${error instanceof Error ? error.message : String(error)}`, 500, 'TEMP_PROJECT_CONVERT_FAILED');
+  }
+  const updated = getTempProject(tempProjectId);
+  if (!updated) throw new ContractReviewError('转正后未找到临时项目', 500);
+  return {
+    tempProject: updated,
+    caseId: targetCaseId,
+    caseName: targetCaseName,
+    mode: mode as TempProjectConversionMode,
+    alreadyConverted: false,
+    artifacts
+  };
+}

@@ -10,8 +10,8 @@ import {
 
 test('单案工作区默认进入办案，待办与日志合为同一页签且兼容旧页签映射', () => {
   assert.equal(DEFAULT_CASE_TAB, 'assistant');
-  assert.deepEqual(CASE_WORKSPACE_TABS.map((tab) => tab.id), ['assistant', 'todos-logs', 'info']);
-  assert.equal(new Set(CASE_WORKSPACE_TABS.map((tab) => tab.id)).size, 3);
+  assert.deepEqual(CASE_WORKSPACE_TABS.map((tab) => tab.id), ['assistant', 'fact-chronology', 'todos-logs', 'info']);
+  assert.equal(new Set(CASE_WORKSPACE_TABS.map((tab) => tab.id)).size, 4);
   assert.equal(normalizeCaseWorkspaceTab('deadlines'), 'todos-logs');
   assert.equal(normalizeCaseWorkspaceTab('logs'), 'todos-logs');
   assert.equal(normalizeCaseWorkspaceTab('todos-logs'), 'todos-logs');

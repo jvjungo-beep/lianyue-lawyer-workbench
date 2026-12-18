@@ -28,6 +28,11 @@ import {
   handleCriminalReviewStart,
   handleCriminalReviewStatus
 } from '../criminalReviewService.js';
+import {
+  FactChronologyError,
+  getFactChronologyView,
+  runFactChronologyForDocument
+} from '../factChronologyService.js';
 
 /** 模块 6：案卷梳理（案卷画像抽取、PRO 4000 增量 OCR、证据清单导出与刑事阅卷）。 */
 export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
@@ -149,6 +154,44 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
       const updated = reopenProfileCandidate(req.params.caseId, req.params.id);
       if (!updated) return reply.code(404).send({ error: '候选不存在或不属于该案件' });
       return { ok: true, candidate: toProfileCandidateView(updated) };
+    }
+  );
+
+  // 模块 6：事实梳理候选（legal-fact-chronology 修订底稿；AI 整理候选，待律师复核）
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/fact-chronology', async (req, reply) => {
+    if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+    try {
+      return getFactChronologyView(req.params.caseId);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      return reply.code(500).send({ error: `读取事实梳理候选失败：${msg}` });
+    }
+  });
+
+  app.post<{ Params: { caseId: string }; Body: { documentId?: unknown } }>(
+    '/api/cases/:caseId/fact-chronology/extract',
+    async (req, reply) => {
+      if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+      const documentId = typeof req.body?.documentId === 'string' ? req.body.documentId.trim() : '';
+      if (!documentId) return reply.code(400).send({ error: '请选择已登记的 PDF 材料（documentId）' });
+      try {
+        const result = await runFactChronologyForDocument(req.params.caseId, documentId);
+        if (!result.ok) {
+          return reply.code(result.status === 'blocked' ? 503 : 422).send({
+            error: result.message || '事实梳理抽取未完成',
+            code: result.status === 'blocked' ? 'FACT_EXTRACTION_BLOCKED' : 'FACT_EXTRACTION_FAILED',
+            status: result.status,
+            validation: result.validation,
+            batch: result.batch
+          });
+        }
+        return result;
+      } catch (error) {
+        const known = error instanceof FactChronologyError;
+        const statusCode = known ? error.statusCode : 500;
+        const msg = error instanceof Error ? error.message : String(error);
+        return reply.code(statusCode).send({ error: `事实梳理失败：${msg}`, code: known ? error.code : 'FACT_CHRONOLOGY_ERROR' });
+      }
     }
   );
 

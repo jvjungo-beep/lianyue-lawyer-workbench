@@ -19,7 +19,7 @@ import { ensureDocxPreviewFile, parseDocumentFile, type ParsedDocumentResult } f
  * 红线：预览、登记、重解析只做本地解析（文本层、本地 DOCX、LibreOffice 转换），
  * 绝不调用外部 OCR（PRO 4000 / MinerU）或第三方视觉模型；OCR 只能经由显式 OCR 场景触发。
  */
-export type DocumentUse = 'preview' | 'register' | 'reparsePreview' | 'ocr';
+export type DocumentUse = 'preview' | 'register' | 'reparsePreview' | 'ocr' | 'factExtraction';
 
 export interface DocumentUsePolicy {
   allowOcr: boolean;
@@ -28,11 +28,13 @@ export interface DocumentUsePolicy {
 
 export function policyForDocumentUse(use: DocumentUse): DocumentUsePolicy {
   if (use === 'ocr') return { allowOcr: true, allowVision: true };
+  // 事实提炼只允许显式 PRO 4000 OCR，不启用第三方视觉模型兜底。
+  if (use === 'factExtraction') return { allowOcr: true, allowVision: false };
   return { allowOcr: false, allowVision: false };
 }
 
 export function isLocalOnlyDocumentUse(use: DocumentUse): boolean {
-  return use !== 'ocr';
+  return use !== 'ocr' && use !== 'factExtraction';
 }
 
 export async function parseDocumentForUse(
@@ -46,6 +48,25 @@ export async function parseDocumentForUse(
     allowVision: policy.allowVision,
     // 本地场景沿用 skipVision 的本地快速路径（PDF 只读文字层、图片返回空页），不进入任何外部调用。
     skipVision: !policy.allowOcr && !policy.allowVision
+  });
+}
+
+/**
+ * 模块 6 事实提炼专用强制 OCR 入口（用户已确认全部走工作台内置 PRO 4000）。
+ *
+ * - 仅此显式用途允许强制 OCR；preview / register / reparsePreview 的策略不变，
+ *   仍为零 OCR/视觉外呼；
+ * - 使用独立 factExtraction 策略：始终 forceMineru=true，且 allowVision=false，
+ *   避免旧文字层或第三方视觉兜底悄悄进入事实输入；
+ * - 密钥缺失、隐私模式禁止云端、超时或网关失败由 parseDocumentFile/parsePdfWithMineru 明确报错，
+ *   调用方必须检查 parseStatus，绝不把返回的占位文本当作 OCR 成功。
+ */
+export async function parseDocumentForFactExtraction(
+  params: Parameters<typeof parseDocumentFile>[0]
+): Promise<ParsedDocumentResult> {
+  return parseDocumentForUse('factExtraction', {
+    ...params,
+    forceMineru: true
   });
 }
 

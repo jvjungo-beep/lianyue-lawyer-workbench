@@ -1,0 +1,108 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { removeTempDir } from './helpers/winCompat.js';
+
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-template-sqlite-')));
+process.env.CASE_STORAGE_ROOT = root;
+process.env.KINGLEX_DATA_ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-template-sqlite-private-')));
+
+const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const { closeDb, getDb } = await import('../db.js');
+const { listAppliedMigrations } = await import('../dbMigrations.js');
+const {
+  importLegacyTemplateGenerationRecords,
+  listTemplateGenerationRecords,
+  templateGenerationRecordsDir,
+  writeTemplateGenerationRecord
+} = await import('../templateRegistry.js');
+
+after(async () => {
+  await closeAllCaseWatchers();
+  closeDb();
+  await removeTempDir(root);
+  if (process.env.KINGLEX_DATA_ROOT) await removeTempDir(process.env.KINGLEX_DATA_ROOT);
+});
+
+function legacyRecord(caseId: string) {
+  return {
+    id: 'tplgen_legacy_1',
+    caseId,
+    registryVersion: 'retainer-templates-v1',
+    templateSnapshot: [{ key: 'civil_individual_fixed_retainer', profile: '个人-固定', fileName: '委托代理合同.docx', kind: 'retainer_contract', role: '委托代理合同', version: 'v1', sha256: 'a'.repeat(64) }],
+    inputsSnapshot: { caseType: 'civil', plaintiff: '旧版合成当事人' },
+    outputFiles: [{ fileName: '委托代理合同.docx', kind: 'retainer_contract', role: '委托代理合同', relPath: '01_基础信息与代理手续/01_委托合同与授权委托书/委托代理合同.docx', sha256: 'b'.repeat(64) }],
+    batchDirRelPath: '01_基础信息与代理手续/01_委托合同与授权委托书',
+    createdAt: '2026-12-17T10:00:00.000Z'
+  };
+}
+
+test('0002 迁移建表且空库/重复执行幂等', () => {
+  const db = getDb();
+  const applied = listAppliedMigrations(db).map((item) => item.version);
+  assert.ok(applied.includes('0002'), `已应用迁移应包含 0002：${applied.join(',')}`);
+  const columns = (db.prepare('PRAGMA table_info(template_generation_records)').all() as Array<{ name: string }>).map((c) => c.name);
+  assert.deepEqual(columns, [
+    'id', 'case_id', 'registry_version', 'template_snapshot_json', 'inputs_snapshot_json',
+    'output_files_json', 'batch_dir_rel_path', 'created_at'
+  ]);
+  const indexes = (db.prepare('PRAGMA index_list(template_generation_records)').all() as Array<{ name: string }>).map((item) => item.name);
+  assert.ok(indexes.includes('idx_template_generation_case_created'));
+  assert.equal(getDb(), db, '重复获取数据库必须复用同一连接与幂等迁移结果');
+});
+
+test('旧 JSON 留痕无损回填 SQLite；新写入只进 SQLite，不覆盖旧文件', () => {
+  const created = createNewCase({ caseName: '模板留痕迁表测试案', causeOfAction: '买卖合同纠纷' });
+  const legacyDir = templateGenerationRecordsDir(created.rootPath);
+  fs.mkdirSync(legacyDir, { recursive: true });
+  const legacyFile = path.join(legacyDir, 'tplgen_legacy_1.json');
+  const original = legacyRecord(created.profile.caseId);
+  fs.writeFileSync(legacyFile, JSON.stringify(original, null, 2), 'utf-8');
+
+  const firstImport = importLegacyTemplateGenerationRecords(created.profile.caseId, created.rootPath);
+  assert.deepEqual(firstImport, { imported: 1, totalLegacy: 1 });
+  const secondImport = importLegacyTemplateGenerationRecords(created.profile.caseId, created.rootPath);
+  assert.deepEqual(secondImport, { imported: 0, totalLegacy: 1 });
+
+  const migrated = listTemplateGenerationRecords(created.profile.caseId, created.rootPath);
+  assert.equal(migrated.length, 1);
+  assert.equal(migrated[0].id, 'tplgen_legacy_1');
+  assert.deepEqual(migrated[0].inputsSnapshot, original.inputsSnapshot);
+  assert.deepEqual(migrated[0].outputFiles, original.outputFiles);
+  assert.equal(fs.readFileSync(legacyFile, 'utf-8'), JSON.stringify(original, null, 2), '旧 JSON 必须原样保留，不得删除或改写');
+
+  const written = writeTemplateGenerationRecord(created.profile.caseId, created.rootPath, {
+    registryVersion: 'retainer-templates-v1',
+    templateSnapshot: original.templateSnapshot,
+    inputsSnapshot: { caseType: 'civil', plaintiff: '新浪合成当事人' },
+    outputFiles: original.outputFiles,
+    batchDirRelPath: '01_基础信息与代理手续/01_委托合同与授权委托书',
+    createdAt: '2026-12-18T10:00:00.000Z'
+  });
+  assert.ok(written && written.id.startsWith('tplgen_'));
+  if (!written) throw new Error('新留痕未写入');
+  assert.deepEqual(fs.readdirSync(legacyDir), ['tplgen_legacy_1.json'], '新写入不得新增 JSON 文件');
+  const dbRows = getDb()
+    .prepare('SELECT id, inputs_snapshot_json FROM template_generation_records WHERE case_id = ? ORDER BY created_at ASC')
+    .all(created.profile.caseId) as Array<{ id: string; inputs_snapshot_json: string }>;
+  assert.equal(dbRows.length, 2);
+  assert.equal(dbRows[1].id, written.id);
+  assert.match(dbRows[1].inputs_snapshot_json, /新浪合成当事人/);
+
+  const listed = listTemplateGenerationRecords(created.profile.caseId, created.rootPath);
+  assert.deepEqual(listed.map((item) => item.id), [written.id, 'tplgen_legacy_1'], '按 createdAt 倒序且旧记录不丢');
+  assert.equal(fs.readFileSync(legacyFile, 'utf-8'), JSON.stringify(original, null, 2));
+});
+
+test('损坏的旧 JSON 不阻断其它记录与 SQLite 写入', () => {
+  const created = createNewCase({ caseName: '模板留痕损坏兼容案', causeOfAction: '买卖合同纠纷' });
+  const legacyDir = templateGenerationRecordsDir(created.rootPath);
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, 'tplgen_broken.json'), '{broken', 'utf-8');
+  fs.writeFileSync(path.join(legacyDir, 'tplgen_good.json'), JSON.stringify(legacyRecord(created.profile.caseId)), 'utf-8');
+  const listed = listTemplateGenerationRecords(created.profile.caseId, created.rootPath);
+  assert.deepEqual(listed.map((item) => item.id), ['tplgen_legacy_1']);
+  assert.ok(fs.existsSync(path.join(legacyDir, 'tplgen_broken.json')), '损坏旧文件保留供排查，不静默删除');
+});

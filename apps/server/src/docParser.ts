@@ -529,10 +529,29 @@ export async function renderPdfFirstPagesToPngs(
     }
 
     if (process.platform === 'darwin' && fs.existsSync('/usr/bin/sips')) {
-      const sipsOut = path.join(workDir, 'sips-1.png');
-      await runExecFile('/usr/bin/sips', ['-s', 'format', 'png', pdfAbsPath, '--out', sipsOut]);
-      if (fs.existsSync(sipsOut)) {
-        return [{ pageNumber: 1, pngBuffer: fs.readFileSync(sipsOut) }];
+      // sips 对多页 PDF 只输出首页；按页拆成单页 PDF 后再调用系统 sips，
+      // 使 macOS 未安装 poppler/PyMuPDF 时仍遵守 maxVisionPages（B1-2 macOS 门禁）。
+      const rendered: Array<{ pageNumber: number; pngBuffer: Buffer }> = [];
+      try {
+        const sourcePdf = await PDFDocument.load(fs.readFileSync(pdfAbsPath), { ignoreEncryption: true });
+        const total = Math.min(limit, sourcePdf.getPageCount());
+        for (let index = 0; index < total; index += 1) {
+          const single = await PDFDocument.create();
+          const [copied] = await single.copyPages(sourcePdf, [index]);
+          single.addPage(copied);
+          const pagePdf = path.join(workDir, `sips-page-${index + 1}.pdf`);
+          const sipsOut = path.join(workDir, `sips-${index + 1}.png`);
+          fs.writeFileSync(pagePdf, await single.save());
+          await runExecFile('/usr/bin/sips', ['-s', 'format', 'png', pagePdf, '--out', sipsOut]);
+          if (fs.existsSync(sipsOut)) {
+            rendered.push({ pageNumber: index + 1, pngBuffer: fs.readFileSync(sipsOut) });
+          }
+        }
+      } catch {
+        // 下方统一抛出可操作文案；不要伪报已渲染任何页。
+      }
+      if (rendered.length > 0) {
+        return rendered;
       }
     }
 

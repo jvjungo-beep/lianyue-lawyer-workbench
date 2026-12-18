@@ -1,0 +1,208 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import { removeTempDir } from './helpers/winCompat.js';
+
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-fact-chronology-')));
+process.env.CASE_STORAGE_ROOT = root;
+
+const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const { closeDb, listCases } = await import('../db.js');
+const { registerCaseFile } = await import('../wordEditor.js');
+const {
+  getFactChronologyView,
+  runFactChronologyForDocument
+} = await import('../factChronologyService.js');
+const {
+  LEGAL_FACT_CHRONOLOGY_ROOT
+} = await import('../factChronologyBridge.js');
+
+after(async () => {
+  await closeAllCaseWatchers();
+  closeDb();
+  await removeTempDir(root);
+});
+
+async function makePdf(filePath: string, pages = 2): Promise<Buffer> {
+  const pdf = await PDFDocument.create();
+  for (let i = 0; i < pages; i += 1) pdf.addPage([300, 400]);
+  const bytes = Buffer.from(await pdf.save());
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, bytes);
+  return bytes;
+}
+
+function buildModelOutput(blockIds: string[]) {
+  return JSON.stringify({
+    excerpts: [
+      { key: 'q1', block_ids: [blockIds[0]], locator: 'PDF页序 P1', literal_text: '补充协议' },
+      { key: 'q2', block_ids: [blockIds[1]], locator: 'PDF页序 P2', literal_text: '2024年5月25日前' }
+    ],
+    persons: [
+      {
+        key: 'p1', display_name: '合成甲', person_type: 'organization',
+        name_variants: [{ value: '合成甲', source_excerpt_keys: ['q1'] }],
+        roles: [{ value: '甲方', source_excerpt_keys: ['q1'] }],
+        identity_status: 'active', pending: []
+      },
+      {
+        key: 'p2', display_name: '合成乙', person_type: 'organization',
+        name_variants: [{ value: '合成乙', source_excerpt_keys: ['q2'] }],
+        roles: [{ value: '乙方', source_excerpt_keys: ['q2'] }],
+        identity_status: 'active', pending: []
+      }
+    ],
+    facts: [
+      {
+        key: 'f1', statement: '《补充协议》载明甲方为合成甲。', person_keys: ['p1'], excerpt_keys: ['q1'],
+        time_text: '2024年5月21日', sort_time: '2024-05-21T00:00:00+08:00', time_precision: 'exact',
+        evidence_form: 'documentary', content_nature: 'contractual_terms', proof_scope: 'content_recorded',
+        reading_status: 'text_read', dispute_status: 'unknown'
+      },
+      {
+        key: 'f2', statement: '《补充协议》载明乙方应于2024年5月25日前支付60000元。', person_keys: ['p2'], excerpt_keys: ['q2'],
+        time_text: '2024年5月25日前', sort_time: '2024-05-25T00:00:00+08:00', time_precision: 'exact',
+        evidence_form: 'documentary', content_nature: 'contractual_terms', proof_scope: 'content_recorded',
+        reading_status: 'text_read', dispute_status: 'unknown'
+      }
+    ],
+    relations: [],
+    coverage: blockIds.map((id, index) => ({
+      block_id: id, status: 'extracted', fact_keys: [`f${index + 1}`], reason: ''
+    }))
+  });
+}
+
+test('强制 PRO 4000 OCR → skill 修订 → 抽取 worker → 候选 chronology（不封存、不标已确认）', async () => {
+  const created = createNewCase({ caseName: '合成事实梳理测试案', causeOfAction: '买卖合同纠纷' });
+  const caseId = created.profile.caseId;
+  const relPath = '06_待确认收件箱/待人工复核归档/合成事实输入.pdf';
+  const sourcePath = path.join(created.rootPath, ...relPath.split('/'));
+  const sourceBytes = await makePdf(sourcePath, 2);
+  const sourceSha = crypto.createHash('sha256').update(sourceBytes).digest('hex');
+  const registered = await registerCaseFile(caseId, relPath, { previewOnly: true });
+
+  const parseCalls: Array<Record<string, unknown>> = [];
+  const fakeParse = async (params: Record<string, unknown>) => {
+    parseCalls.push(params);
+    return {
+      pages: [
+        { pageNumber: 1, text: '补充协议\n签约日期：2024年5月21日\n甲方：合成甲\n乙方：合成乙', locatorType: 'physical_page' as const },
+        { pageNumber: 2, text: '第一条 合成乙应于2024年5月25日前向合成甲支付60000元。', locatorType: 'physical_page' as const }
+      ],
+      pageCount: 2,
+      parseMethod: 'mineru_ocr' as const,
+      parseStatus: 'ready' as const,
+      visualNotes: '合成 PRO 4000 OCR（测试注入）'
+    };
+  };
+  let modelCalls = 0;
+  let sawFeedback = false;
+  const classifier = async (messages: Array<{ role: string; content: string }>) => {
+    modelCalls += 1;
+    const prompt = messages[1].content;
+    if (prompt.includes('上一轮校验错误')) sawFeedback = true;
+    if (modelCalls === 1) return '{"facts":[{"key":"f1"}],"coverage":[]}';
+    const blockIds = Array.from(new Set(prompt.match(/B\d{6}/g) || []));
+    assert.ok(blockIds.length >= 2, `块标识不足：${blockIds.join(',')}`);
+    return buildModelOutput(blockIds);
+  };
+
+  const result = await runFactChronologyForDocument(caseId, registered.document.id, {
+    parseDocument: fakeParse as never,
+    classifier,
+    maxAttempts: 2
+  });
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.status, 'ready', JSON.stringify(result.validation));
+  assert.equal(parseCalls.length, 1);
+  assert.equal(parseCalls[0].forceMineru, true, 'OCR 入口必须显式强制 PRO 4000');
+  assert.equal(parseCalls[0].allowOcr, true);
+  assert.equal(parseCalls[0].allowVision, false, '事实入口不允许第三方视觉兜底');
+  assert.equal(modelCalls, 2, '首轮产出空事实触发校验错误，应反馈后重试一次');
+  assert.equal(sawFeedback, true);
+  assert.deepEqual(result.validation?.errors, []);
+  assert.equal(result.validation?.counts?.facts, 2);
+  assert.equal(result.validation?.counts?.persons, 2);
+  assert.equal(result.validation?.counts?.excerpts, 2);
+
+  const batch = result.batch!;
+  assert.equal(batch.reviewStatus, 'pending_lawyer');
+  assert.equal(batch.confirmedExportAvailable, false, '律师确认前不提供已确认事实导出');
+  assert.equal(batch.confirmedExportAvailable, false);
+  assert.equal(batch.ocrPageCount, 2);
+  assert.equal(batch.ocrAnchorCount, 2);
+  assert.equal(batch.ocrMethod, 'mineru_ocr');
+  assert.equal(batch.persons?.length, 2);
+  assert.equal(batch.facts?.length, 2);
+  assert.equal(batch.facts?.every((fact) => fact.reading_status === 'text_read'), true);
+  assert.equal(batch.excerpts?.every((excerpt) => excerpt.verification_status === 'text_read' && excerpt.verification_ref === null), true);
+  assert.equal(batch.chronology?.events.length, 2);
+  assert.equal(batch.coverage?.total, 2);
+  assert.equal(batch.coverage?.resolved, 2);
+
+  // 本地私有目录与 skill 归档：带物理页锚点的 OCR 有效文本、合法修订目录。
+  const skillCaseDir = path.join(root, '.litigation_index', 'fact-chronology', caseId);
+  assert.ok(skillCaseDir.startsWith(path.join(root, '.litigation_index')));
+  const revisionAbs = path.join(skillCaseDir, batch.batchFolder, 'work', 'revisions', batch.revisionId);
+  for (const fileName of ['materials.json', 'blocks.jsonl', 'coverage.json', 'excerpts.jsonl', 'persons.json', 'facts.jsonl', 'relations.jsonl', 'chronology.json']) {
+    assert.ok(fs.existsSync(path.join(revisionAbs, fileName)), `候选修订缺少 ${fileName}`);
+  }
+  const materials = JSON.parse(fs.readFileSync(path.join(revisionAbs, 'materials.json'), 'utf-8')) as Array<Record<string, unknown>>;
+  assert.equal(materials[0].processing_status, 'ready');
+  assert.equal(materials[0].verification_ref, null);
+  const effectiveText = fs.readFileSync(path.join(skillCaseDir, String(materials[0].effective_text)), 'utf-8');
+  assert.ok(effectiveText.includes('<!-- ===== PDF页序 P1 ===== -->'));
+  assert.ok(effectiveText.includes('<!-- ===== PDF页序 P2 ===== -->'));
+  assert.ok(!fs.existsSync(path.join(revisionAbs, 'manifest.json')) || JSON.parse(fs.readFileSync(path.join(revisionAbs, 'manifest.json'), 'utf-8')).finalized !== true, '候选不得自动封存');
+  assert.ok(!fs.existsSync(path.join(revisionAbs, 'content_review.json')), '不得自动伪造语义复核记录');
+
+  // 原件只读、不向 cases 新增临时对象。
+  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(sourcePath)).digest('hex'), sourceSha);
+  assert.equal(listCases().filter((item) => item.id === caseId).length, 1);
+
+  // skill 自带校验可从仓库路径执行，不依赖外部 zip 临时目录。
+  assert.ok(fs.existsSync(path.join(LEGAL_FACT_CHRONOLOGY_ROOT, 'scripts', 'validate_facts.py')));
+  const view = getFactChronologyView(caseId);
+  assert.equal(view.status, 'ready');
+  assert.equal(view.batches.length, 1);
+  assert.ok(!JSON.stringify(view).includes(root), 'API 视图不得暴露本机绝对路径');
+});
+
+test('模型被禁用时返回 blocked，零外呼且不把部分结果标为完成', async () => {
+  const created = createNewCase({ caseName: '合成事实梳理阻断测试案', causeOfAction: '买卖合同纠纷' });
+  const caseId = created.profile.caseId;
+  const relPath = '06_待确认收件箱/待人工复核归档/合成阻断输入.pdf';
+  const sourcePath = path.join(created.rootPath, ...relPath.split('/'));
+  await makePdf(sourcePath, 3);
+  const registered = await registerCaseFile(caseId, relPath, { previewOnly: true });
+  let modelCalls = 0;
+  const fakeParse = async () => ({
+    pages: [
+      { pageNumber: 1, text: '补充协议', locatorType: 'physical_page' as const },
+      { pageNumber: 2, text: '第二条 履行期限', locatorType: 'physical_page' as const },
+      { pageNumber: 3, text: '第三条 争议解决', locatorType: 'physical_page' as const }
+    ],
+    pageCount: 3,
+    parseMethod: 'mineru_ocr' as const,
+    parseStatus: 'ready' as const
+  });
+  const result = await runFactChronologyForDocument(caseId, registered.document.id, {
+    parseDocument: fakeParse as never,
+    classifier: null,
+    maxAttempts: 1
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'blocked');
+  assert.match(result.message || '', /模型/);
+  assert.equal(modelCalls, 0);
+  const view = getFactChronologyView(caseId);
+  assert.equal(view.status, 'blocked');
+  assert.equal(view.batches[0].confirmedExportAvailable, false);
+  assert.equal(view.batches[0].facts?.length || 0, 0);
+  assert.equal(view.batches[0].chronology?.events.length || 0, 0);
+});

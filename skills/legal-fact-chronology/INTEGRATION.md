@@ -1,0 +1,42 @@
+# 工作台接入说明（legal-fact-chronology）
+
+本文对应 `skills/legal-fact-chronology/` 的 vendored 副本，适用于连越律师工作台 v0.140+。
+
+## 调用入口
+
+- 后端服务：`apps/server/src/factChronologyService.ts`
+  - `runFactChronologyForDocument(caseId, documentId, deps?)`：对一份已登记 PDF 执行新批次提炼。
+  - `getFactChronologyView(caseId)`：只读返回候选批次、`chronology.json`、人物/事实/原文、验证警告与门禁状态。
+- 强制 OCR：`apps/server/src/documentAccess.ts` 的 `parseDocumentForFactExtraction()`，等价于 `parseDocumentForUse('factExtraction', { forceMineru: true, allowVision: false })` → `docParser.parseDocumentFile` → `mineruClient.parsePdfWithMineru()`。
+- OCR 质量路由：`apps/server/src/ocrQuality.ts`（无网络纯函数）；规则无法确定时默认转 PRO 4000。事实提炼入口始终强制 PRO 4000，不复用旧文字层。
+- 抽取 worker：`apps/server/src/factChronologyWorker.ts`。技能自身不调用模型；worker 用工作台当前 chat provider 将 `blocks.jsonl` 转为 `excerpts.jsonl` / `persons.json` / `facts.jsonl` / `relations.jsonl` / `coverage.json`，再执行 `scripts/validate_facts.py`，错误反馈重试（默认 2 轮）。
+- HTTP：
+  - `GET /api/cases/:caseId/fact-chronology`
+  - `POST /api/cases/:caseId/fact-chronology/extract`（`{ documentId }`）
+- UI：案件工作区「事实梳理」页签（`apps/web/src/components/FactChronologyPanel.tsx`）。
+
+## 案件目录与数据边界
+
+- 所有批次与修订底稿位于：`<CASE_STORAGE_ROOT>/.litigation_index/fact-chronology/<caseId>/`（本机私有、非坚果云）。
+- 每份原件 / 每次提炼创建独立 `输入案件事实-YYYYMMDD[-NN]` 批次；批次内原件为复制件，原 PDF 只读且前后校验 SHA-256 不变。
+- 不写坚果云、不写仓库、不写真实案卷目录；OCR 文本先落技能 `artifacts/` 与修订 `materials.json`，不把内部绝对路径/密钥暴露给 API。
+- 不要求用户填写内部 schema；schema 在仓库 `schemas/fact-chronology-v1.schema.json`。
+- 技能 Python 由 `pythonRuntime.ts` 既有运行时选择机制执行，固定 `PYTHONUTF8=1`、`PYTHONDONTWRITEBYTECODE=1`，不在技能目录生成 `__pycache__`。
+
+## 数据与发布口径
+
+- 当前只产出**候选修订**（`work/revisions/rNNNNNN`），调用 `stage_runner.py render` 生成候选报告与确定性 `chronology.json`；**不自动 review、不 finalize、不写 `output/current.json`**。
+- 所有模型抽取的 Q/F 均标记 `text_read`，`verification_ref=null`；只有真实核读记录才可出现 `original_checked`，UI 显式区分两者。
+- UI 固定显示「待律师复核 / 未确认」，`confirmedExportAvailable=false`；律师确认前不提供“已确认事实”导出。
+- 不按昵称合并人物、不把聊天/收据断言升级为底层事实；真实身份不确定时保留 `candidate` + `pending`。
+- 模型不可用/隐私模式关闭/显式禁用时返回 `blocked`，零外呼，不把部分输出标为完成。
+- `validate_facts.py` exit 0 只证明结构、来源与覆盖账闭合，不证明事实已查明或已由律师复核。
+
+## 本地验证
+
+```bash
+PYTHON_BIN=<python-with-pypdf> pnpm --filter @litigation/server exec tsx --test src/tests/factChronologyService.test.ts
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s skills/legal-fact-chronology/tests -p 'test_workflow.py'
+```
+
+工作台测试用测试注入的 OCR/模型输出验证确定性管线；技能自带 3 个 PaddleOCR/可选 PyYAML 用例已显式 skip，原因见 `tests/test_workflow.py`。真实 37 页 OCR 端到端记录见 `docs/handover/HANDOVER_v0.140.md` 的“未测项/验证”说明，真实案卷数据不入库。

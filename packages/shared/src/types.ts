@@ -1666,3 +1666,193 @@ export interface CaseTodosLogsDeleteInput {
   logIds?: string[];
   reason?: string;
 }
+
+// ─── 模块 6：事实梳理（legal-fact-chronology 修订底稿与候选投影） ─────────────
+export type FactChronologyStatus = 'not_started' | 'ready' | 'partial' | 'blocked' | 'failed';
+
+export interface FactChronologyExcerpt {
+  excerpt_id: string;
+  material_id: string;
+  block_ids: string[];
+  locator: string;
+  literal_text: string;
+  carrier_digest: string;
+  verification_status: 'text_read' | 'original_checked' | 'unresolved';
+  verification_ref?: string | null;
+  fact_ids: string[];
+}
+
+export interface FactChronologyPersonSourceItem {
+  value: string;
+  source_excerpt_ids: string[];
+}
+
+export interface FactChronologyPerson {
+  person_id: string;
+  display_name: string;
+  person_type: 'natural' | 'organization' | 'unknown';
+  name_variants: FactChronologyPersonSourceItem[];
+  roles: FactChronologyPersonSourceItem[];
+  identity_status: 'active' | 'candidate' | 'unresolved' | 'retracted';
+  pending: string[];
+  revision_log: unknown[];
+}
+
+export interface FactChronologyFact {
+  fact_id: string;
+  statement: string;
+  person_ids: string[];
+  block_ids: string[];
+  time_text: string;
+  sort_time: string | null;
+  time_precision: 'exact' | 'month' | 'range' | 'relative' | 'unknown';
+  evidence_form: string;
+  content_nature: string;
+  proof_scope: string;
+  source_excerpt_ids: string[];
+  material_ids: string[];
+  reading_status: 'text_read' | 'original_checked' | 'unresolved';
+  dispute_status: 'uncontested_record' | 'contested' | 'corroborated' | 'unknown';
+  lifecycle_status: 'active' | 'retracted';
+  revision_log: unknown[];
+}
+
+export interface FactChronologyEvent {
+  event_id: string;
+  time_text: string;
+  persons: string[];
+  statement: string;
+  fact_ids: string[];
+  sources: string[];
+  batch_folder?: string | null;
+}
+
+export interface FactChronologyValidationView {
+  status: 'ready' | 'partial' | 'blocked' | 'failed' | string;
+  errors: string[];
+  warnings: string[];
+  counts: { materials?: number; blocks?: number; excerpts?: number; persons?: number; facts?: number; relations?: number };
+}
+
+export interface FactChronologyBatchView {
+  batchFolder: string;
+  batchId: string;
+  revisionId: string;
+  /** AI 整理候选状态；ready/partial 仍须律师复核，绝不等于已确认。 */
+  status: Exclude<FactChronologyStatus, 'not_started'>;
+  reviewStatus: 'pending_lawyer';
+  confirmedExportAvailable: false;
+  createdAt?: string;
+  sourceDocumentName?: string;
+  sourceSha256?: string;
+  ocrMethod?: 'mineru_ocr' | string;
+  ocrPageCount?: number;
+  ocrAnchorCount?: number;
+  textLayerVerdict?: string;
+  textLayerReasons?: string[];
+  validation?: FactChronologyValidationView;
+  chronology?: { events: FactChronologyEvent[] };
+  persons?: FactChronologyPerson[];
+  facts?: FactChronologyFact[];
+  excerpts?: FactChronologyExcerpt[];
+  coverage?: { total: number; resolved: number };
+  error?: string;
+}
+
+export interface FactChronologyResponse {
+  caseId: string;
+  status: FactChronologyStatus;
+  latestBatchFolder?: string;
+  batches: FactChronologyBatchView[];
+}
+
+// ─── 模块 4：合同审查与临时项目（临时项目严禁自动写入 cases） ────────────────
+export type ContractReviewRole = '甲方' | '乙方' | '通用';
+export type ContractReviewMode = 'full-fix' | 'partial';
+export type ContractReviewStatus = 'running' | 'succeeded' | 'failed';
+export type TempProjectStatus = 'active' | 'converted';
+export type TempProjectConversionMode = 'link_case' | 'new_retainer';
+
+export interface ContractReviewRiskSummary {
+  id: string;
+  name: string;
+  category?: string;
+  severity: 'high' | 'medium' | 'low' | string;
+  recommendation?: string;
+  revised?: string;
+  clause?: string[];
+}
+
+export interface ContractReviewSkippedItem {
+  id?: string;
+  category?: string;
+  reason: string;
+}
+
+export interface ContractReviewRecord {
+  id: string;
+  tempProjectId: string;
+  caseId?: string | null;
+  tempProjectName: string;
+  tempProjectStatus: TempProjectStatus;
+  originalFileName: string;
+  originalSha256: string;
+  role: ContractReviewRole;
+  mode: ContractReviewMode;
+  contractType: string;
+  status: ContractReviewStatus;
+  error?: string;
+  risks: ContractReviewRiskSummary[];
+  applied: number;
+  appended: number;
+  skipped: ContractReviewSkippedItem[];
+  redlineAvailable: boolean;
+  cleanAvailable: boolean;
+  reportAvailable: boolean;
+  redlineSha256?: string;
+  cleanSha256?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TempProjectRecord {
+  id: string;
+  name: string;
+  clientName?: string;
+  originalFileName: string;
+  originalSha256: string;
+  status: TempProjectStatus;
+  convertedCaseId?: string | null;
+  convertedCaseName?: string;
+  conversionMode?: TempProjectConversionMode | null;
+  convertedAt?: string | null;
+  convertedArtifacts?: Array<{ kind: 'original' | 'redline' | 'clean' | 'report'; fileName: string; caseRelPath: string }>;
+  reviewCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContractReviewListResponse {
+  reviews: ContractReviewRecord[];
+}
+
+export interface TempProjectListResponse {
+  tempProjects: TempProjectRecord[];
+}
+
+export interface ContractReviewConversionRequest {
+  mode: TempProjectConversionMode;
+  caseId?: string;
+  caseName?: string;
+  /** 必须显式 true：转正二次确认由前端收集后提交；服务端不自动建案或关联。 */
+  confirm: true;
+}
+
+export interface ContractReviewConversionResponse {
+  tempProject: TempProjectRecord;
+  caseId: string;
+  caseName: string;
+  mode: TempProjectConversionMode;
+  alreadyConverted: boolean;
+  artifacts: Array<{ kind: 'original' | 'redline' | 'clean' | 'report'; fileName: string; caseRelPath: string }>;
+}

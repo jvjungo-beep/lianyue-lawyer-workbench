@@ -1,0 +1,268 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Document, Packer, Paragraph } from 'docx';
+import { unzipSync, strFromU8 } from 'fflate';
+import { removeTempDir } from './helpers/winCompat.js';
+
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-contract-review-')));
+process.env.CASE_STORAGE_ROOT = root;
+process.env.KINGLEX_DATA_ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-contract-review-private-')));
+
+const { createApp } = await import('../index.js');
+const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const { closeDb, getDb, listCases } = await import('../db.js');
+const { listAppliedMigrations } = await import('../dbMigrations.js');
+const { ContractReviewError, submitContractReview } = await import('../modules/contractReview/contractReviewService.js');
+
+const app = await createApp();
+const UI_HEADERS = {
+  'X-Litigation-Workbench': '1',
+  'X-Litigation-Direct-User': '1'
+};
+
+after(async () => {
+  await app.close();
+  await closeAllCaseWatchers();
+  closeDb();
+  await removeTempDir(root);
+  if (process.env.KINGLEX_DATA_ROOT) await removeTempDir(process.env.KINGLEX_DATA_ROOT);
+});
+
+async function makeContract(lines: string[]): Promise<Buffer> {
+  const document = new Document({
+    sections: [{ children: lines.map((line) => new Paragraph(line)) }]
+  });
+  return Buffer.from(await Packer.toBuffer(document));
+}
+
+function multipartBody(fields: Record<string, string>, file: Buffer, fileName = 'contract.docx') {
+  const boundary = `----HarnessContractBoundary${Date.now()}`;
+  const chunks: Buffer[] = [];
+  for (const [name, value] of Object.entries(fields)) {
+    chunks.push(Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
+      'utf-8'
+    ));
+  }
+  chunks.push(Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${fileName}"\r\nContent-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\n\r\n`,
+    'utf-8'
+  ));
+  chunks.push(file);
+  chunks.push(Buffer.from(`\r\n--${boundary}--\r\n`, 'utf-8'));
+  return {
+    payload: Buffer.concat(chunks),
+    headers: { ...UI_HEADERS, 'content-type': `multipart/form-data; boundary=${boundary}` }
+  };
+}
+
+async function uploadReview(file: Buffer, fields: Record<string, string>) {
+  const multipart = multipartBody(fields, file);
+  return app.inject({ method: 'POST', url: '/api/contract-reviews', headers: multipart.headers, payload: multipart.payload });
+}
+
+function makeCase(name: string) {
+  return createNewCase({ caseName: name, causeOfAction: '买卖合同纠纷' });
+}
+
+test('0004 迁移建表：contract_reviews 与 temp_projects 幂等创建', () => {
+  const db = getDb();
+  const applied = listAppliedMigrations(db).map((item) => item.version);
+  assert.ok(applied.includes('0004'), `已应用迁移应包含 0004：${applied.join(',')}`);
+  for (const table of ['temp_projects', 'contract_reviews']) {
+    const columns = (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((item) => item.name);
+    assert.ok(columns.length > 5, `${table} 应已建表`);
+  }
+  const reviewColumns = (db.prepare('PRAGMA table_info(contract_reviews)').all() as Array<{ name: string }>).map((item) => item.name);
+  for (const required of ['temp_project_id', 'case_id', 'redline_path', 'clean_path', 'report_path', 'risks_json', 'skipped_json']) {
+    assert.ok(reviewColumns.includes(required), `contract_reviews 缺少 ${required}`);
+  }
+  assert.equal(getDb(), db);
+});
+
+test('HTTP 上传合成合同：生成真实 w:ins/w:del/批注 DOCX；不建正式案件；不能绕过 D-D3', async () => {
+  const targetCase = makeCase('已有正式案件用于后续关联');
+  const casesBefore = listCases().length;
+  const tempsBefore = (getDb().prepare('SELECT COUNT(*) AS cnt FROM temp_projects').get() as { cnt: number }).cnt;
+  const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+
+  const invalidMode = await uploadReview(contract, { role: '甲方', mode: 'risk-only', tempProjectName: '不应落库' });
+  assert.equal(invalidMode.statusCode, 400);
+  assert.match(invalidMode.json().error, /真实修订痕迹|risk-only|full-fix/);
+  assert.equal((getDb().prepare('SELECT COUNT(*) AS cnt FROM temp_projects').get() as { cnt: number }).cnt, tempsBefore, '校验失败不得生成临时项目');
+
+  const uploaded = await uploadReview(contract, { role: '甲方', mode: 'full-fix', tempProjectName: '合成服务合同审查（临时）', clientName: '合成客户' });
+  assert.equal(uploaded.statusCode, 201, uploaded.body);
+  const body = uploaded.json() as { review: Record<string, unknown> };
+  const review = body.review;
+  assert.equal(review.status, 'succeeded');
+  assert.equal(review.role, '甲方');
+  assert.equal(review.mode, 'full-fix');
+  assert.equal(review.tempProjectStatus, 'active');
+  assert.equal(review.caseId, null);
+  assert.ok(Number(review.applied) >= 1);
+  assert.ok(Array.isArray(review.risks) && (review.risks as unknown[]).length >= 1);
+  assert.equal(review.redlineAvailable, true);
+  assert.equal(review.cleanAvailable, true);
+  assert.equal(review.reportAvailable, true);
+  const reviewId = String(review.id);
+  const tempProjectId = String(review.tempProjectId);
+  assert.equal(listCases().length, casesBefore, '提交审查不得创建 cases 表记录');
+
+  // 下载并解包真实修订版：必须有 w:ins / w:del / comments.xml 批注。
+  const download = await app.inject({ method: 'GET', url: `/api/contract-reviews/${reviewId}/download?kind=redline` });
+  assert.equal(download.statusCode, 200);
+  assert.match(String(download.headers['content-disposition']), /filename\*=UTF-8''/);
+  const entries = unzipSync(new Uint8Array(download.rawPayload));
+  const documentXml = strFromU8(entries['word/document.xml']);
+  assert.match(documentXml, /<w:ins(?:\s|>)/, '修订版必须包含真实插入标记');
+  assert.match(documentXml, /<w:del(?:\s|>)/, '修订版必须包含真实删除标记');
+  assert.ok(entries['word/comments.xml'], '修订版必须包含批注部件');
+  assert.match(strFromU8(entries['word/comments.xml']), /<w:comment(?:\s|>)/);
+  assert.ok(entries['word/settings.xml'] && strFromU8(entries['word/settings.xml']).includes('trackRevisions'), '应开启修订显示设置');
+
+  const cleanDownload = await app.inject({ method: 'GET', url: `/api/contract-reviews/${reviewId}/download?kind=clean` });
+  assert.equal(cleanDownload.statusCode, 200);
+  const cleanEntries = unzipSync(new Uint8Array(cleanDownload.rawPayload));
+  assert.equal(Boolean(cleanEntries['word/comments.xml']), false, '清洁版不应保留批注');
+  assert.match(strFromU8(cleanEntries['word/document.xml']), /<w:ins(?:\s|>)/, '清洁版仍保留修订痕迹，与修订版可见文本一致');
+
+  const expectedSha = crypto.createHash('sha256').update(contract).digest('hex');
+  const reportDownload = await app.inject({ method: 'GET', url: `/api/contract-reviews/${reviewId}/download?kind=report` });
+  assert.equal(reportDownload.statusCode, 200);
+  const reportEnvelope = reportDownload.json() as Record<string, unknown>;
+  const reportData = (reportEnvelope.data && typeof reportEnvelope.data === 'object' ? reportEnvelope.data : reportEnvelope) as Record<string, unknown>;
+  assert.ok(Array.isArray(reportData.risks) && (reportData.risks as unknown[]).length >= 1, '审查底稿应含风险意见');
+  assert.equal(reportData.source_file_sha256, expectedSha, '底稿必须绑定原件 SHA-256');
+
+  // 原件只读校验：数据库登记的原件路径仍在私有临时目录，SHA 与上传内容一致。
+  const tempRow = getDb().prepare('SELECT original_file_path, original_sha256, temp_root_path FROM temp_projects WHERE id = ?').get(tempProjectId) as {
+    original_file_path: string; original_sha256: string; temp_root_path: string;
+  };
+  assert.equal(tempRow.original_sha256, expectedSha);
+  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(tempRow.original_file_path)).digest('hex'), expectedSha);
+  assert.ok(tempRow.temp_root_path.startsWith(path.join(root, '.litigation_index', 'temp-projects')));
+  assert.ok(!tempRow.temp_root_path.startsWith(targetCase.rootPath), '临时项目不得写入正式案件目录');
+
+  const listed = await app.inject({ method: 'GET', url: `/api/contract-reviews?tempProjectId=${tempProjectId}` });
+  assert.equal(listed.statusCode, 200);
+  const listedBody = listed.json() as { reviews: Array<Record<string, unknown>> };
+  assert.equal(listedBody.reviews.length, 1);
+  assert.equal(listedBody.reviews[0].id, reviewId);
+  assert.ok(!JSON.stringify(listedBody).includes(tempRow.original_file_path), '列表 DTO 不暴露内部绝对路径');
+});
+
+test('无法生成真实修订痕迹时明确失败，不把意见表/清洁版伪装成功', async () => {
+  const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+  // partial 且不圈定任何可执行修复：技能只给出意见表/无修订，服务必须拒绝而非降级。
+  const result = await submitContractReview({
+    fileName: '无修复项合同.docx', buffer: contract, role: '甲方', mode: 'partial'
+  }).then(() => null, (error) => error);
+  assert.ok(result instanceof ContractReviewError, '应返回明确的合同审查错误');
+  assert.equal(result.statusCode, 422);
+  assert.equal(result.code, 'CONTRACT_REDLINE_MISSING');
+  assert.ok(result.reviewId);
+  const failedRow = getDb().prepare('SELECT status, error FROM contract_reviews WHERE id = ?').get(result.reviewId!) as { status: string; error: string };
+  assert.equal(failedRow.status, 'failed');
+  assert.match(failedRow.error, /D-D3|真实 Word 修订痕迹/);
+});
+
+test('D-D4 转正：缺 confirm 拒绝；关联已有案件不新建案件并随案带入产物；不可重复转正到其它案件', async () => {
+  const targetCase = makeCase('转正关联目标案件');
+  const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+  const record = await submitContractReview({
+    fileName: '合成转正合同.docx', buffer: contract, role: '乙方', mode: 'full-fix', tempProjectName: '待转正临时项目', clientName: '合成客户'
+  });
+  const tempProjectId = record.tempProjectId;
+  const countBefore = listCases().length;
+
+  const refused = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({ mode: 'link_case', caseId: targetCase.profile.caseId })
+  });
+  assert.equal(refused.statusCode, 400);
+  assert.equal(refused.json().code, 'TEMP_PROJECT_CONFIRM_REQUIRED');
+  assert.equal(listCases().length, countBefore, '未确认不得建案或转正');
+
+  const converted = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({ mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true })
+  });
+  assert.equal(converted.statusCode, 200, converted.body);
+  const conversion = converted.json() as {
+    tempProject: { status: string; convertedCaseId: string; reviewCount: number };
+    caseId: string; alreadyConverted: boolean;
+    artifacts: Array<{ kind: string; fileName: string; caseRelPath: string }>;
+  };
+  assert.equal(conversion.alreadyConverted, false);
+  assert.equal(conversion.caseId, targetCase.profile.caseId);
+  assert.equal(conversion.tempProject.status, 'converted');
+  assert.equal(listCases().length, countBefore, '关联已有案件不得新增 cases 行');
+  assert.equal(conversion.artifacts.some((item) => item.kind === 'original'), true);
+  assert.equal(conversion.artifacts.some((item) => item.kind === 'redline'), true);
+  assert.equal(conversion.artifacts.some((item) => item.kind === 'clean'), true);
+  assert.equal(conversion.artifacts.some((item) => item.kind === 'report'), true);
+  for (const artifact of conversion.artifacts) {
+    assert.ok(artifact.caseRelPath.startsWith('05_办案工作底稿/04_合同审查/'), artifact.caseRelPath);
+    assert.ok(fs.existsSync(path.join(targetCase.rootPath, ...artifact.caseRelPath.split('/'))), artifact.caseRelPath);
+  }
+  const linked = getDb().prepare('SELECT case_id FROM contract_reviews WHERE id = ?').get(record.id) as { case_id: string };
+  assert.equal(linked.case_id, targetCase.profile.caseId, '审查记录必须随案件关联');
+  const byCase = await app.inject({ method: 'GET', url: `/api/contract-reviews?caseId=${targetCase.profile.caseId}` });
+  assert.equal((byCase.json() as { reviews: unknown[] }).reviews.length, 1);
+
+  const again = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({ mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true })
+  });
+  assert.equal(again.statusCode, 200);
+  assert.equal(again.json().alreadyConverted, true);
+  assert.equal(again.json().artifacts.length, conversion.artifacts.length, '幂等重试不得重复追加记录');
+
+  const otherCase = makeCase('错误转正目标案件');
+  const conflict = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({ mode: 'link_case', caseId: otherCase.profile.caseId, confirm: true })
+  });
+  assert.equal(conflict.statusCode, 409);
+});
+
+test('D-D4 转正：明确确认后可新建/归入常年顾问容器，审查记录与原件随案', async () => {
+  const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+  const record = await submitContractReview({
+    fileName: '合成常法转正合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', tempProjectName: '常法审查临时项目', clientName: '合成顾问客户'
+  });
+  const countBefore = listCases().length;
+  const converted = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({ mode: 'new_retainer', caseName: '合成客户常年法律顾问', confirm: true })
+  });
+  assert.equal(converted.statusCode, 200, converted.body);
+  const body = converted.json() as { caseId: string; caseName: string; mode: string; artifacts: Array<{ kind: string; caseRelPath: string }> };
+  assert.equal(body.mode, 'new_retainer');
+  assert.equal(body.caseName, '合成客户常年法律顾问');
+  assert.equal(listCases().length, countBefore + 1, '仅律师显式确认后新建一个常法容器');
+  const created = listCases().find((item) => item.id === body.caseId);
+  assert.ok(created);
+  assert.equal(created.businessCategory, 'retainer');
+  assert.notEqual(String(created.businessCategory), 'non_litigation');
+  assert.equal(created.ourPosition, 'plaintiff');
+  const rootPath = created.rootPath;
+  for (const artifact of body.artifacts) {
+    assert.ok(fs.existsSync(path.join(rootPath, ...artifact.caseRelPath.split('/'))), artifact.caseRelPath);
+  }
+  const linked = getDb().prepare('SELECT case_id FROM contract_reviews WHERE id = ?').get(record.id) as { case_id: string };
+  assert.equal(linked.case_id, body.caseId);
+  const temp = await app.inject({ method: 'GET', url: `/api/temp-projects/${record.tempProjectId}` });
+  assert.equal(temp.statusCode, 200);
+  assert.equal((temp.json() as { tempProject: { status: string } }).tempProject.status, 'converted');
+});

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
+  FilePenLine,
   FolderPlus,
   Inbox,
   PanelRightClose,
@@ -25,7 +26,7 @@ import { SettingsModal } from './SettingsModal';
 import { AgentApprovalCenter } from './AgentApprovalCenter';
 
 interface TopBarProps {
-  viewMode: 'today' | 'overview' | 'case' | 'tasks';
+  viewMode: 'today' | 'overview' | 'case' | 'tasks' | 'contract';
   cases: CaseSummary[];
   currentCase: CaseProfile | null;
   settings: RuntimeSettingsPublic | null;
@@ -41,6 +42,7 @@ interface TopBarProps {
   onCaseCreated: (caseId: string) => void;
   onSettingsUpdated: (settings: RuntimeSettingsPublic) => void;
   onOpenTasks?: () => void;
+  onOpenContractReview?: () => void;
   onTogglePreview: () => void;
   onNotify: (msg: string) => void;
 }
@@ -70,6 +72,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCaseCreated,
   onSettingsUpdated,
   onOpenTasks,
+  onOpenContractReview,
   onTogglePreview,
   onNotify
 }) => {
@@ -315,6 +318,19 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenContractReview}
+            className={`flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs cursor-pointer ${
+              viewMode === 'contract'
+                ? 'border-[#a61e3c]/30 bg-rose-50 font-medium text-[#9f1e3a]'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            }`}
+            title="合同审查独立板块（临时项目，不自动建案）"
+          >
+            <FilePenLine className="h-4 w-4" />
+            <span className="hidden lg:inline">合同审查</span>
+          </button>
           <AgentApprovalCenter />
           <button
             onClick={openSettingsModal}

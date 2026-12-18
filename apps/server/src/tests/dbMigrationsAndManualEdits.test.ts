@@ -141,7 +141,7 @@ test('A-1: 存量旧库支持 dry-run 零写入、迁移前 VACUUM INTO 备份�
     // 1) dry-run 必须零写入、不建表、不建备份
     const dryResult = runDbMigrations(legacyDb, { dbPath: legacyDbPath, dryRun: true, backupDir });
     assert.equal(dryResult.dryRun, true);
-    assert.deepEqual(dryResult.pending, ['0001']);
+    assert.deepEqual(dryResult.pending, ['0001', '0002', '0004']);
     assert.deepEqual(dryResult.applied, []);
     assert.equal(dryResult.backupPath, undefined);
     assert.equal(fs.existsSync(backupDir), false);
@@ -153,7 +153,7 @@ test('A-1: 存量旧库支持 dry-run 零写入、迁移前 VACUUM INTO 备份�
     // 2) 正式迁移：生成可读 VACUUM INTO 备份、建表、保留旧数据
     const applyResult = runDbMigrations(legacyDb, { dbPath: legacyDbPath, backupDir });
     assert.equal(applyResult.dryRun, false);
-    assert.deepEqual(applyResult.applied, ['0001']);
+    assert.deepEqual(applyResult.applied, ['0001', '0002', '0004']);
     assert.ok(applyResult.backupPath && fs.existsSync(applyResult.backupPath));
 
     const backupDb = new DatabaseSync(applyResult.backupPath);
@@ -173,7 +173,7 @@ test('A-1: 存量旧库支持 dry-run 零写入、迁移前 VACUUM INTO 备份�
 
     // 3) 重复执行幂等，且不再重复生成备份
     const secondResult = runDbMigrations(legacyDb, { dbPath: legacyDbPath, backupDir });
-    assert.deepEqual(secondResult.alreadyApplied, ['0001']);
+    assert.deepEqual(secondResult.alreadyApplied, ['0001', '0002', '0004']);
     assert.deepEqual(secondResult.pending, []);
     assert.deepEqual(secondResult.applied, []);
     assert.equal(secondResult.backupPath, undefined);

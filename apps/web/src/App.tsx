@@ -35,6 +35,8 @@ import { CaseIntakeWizard } from './components/CaseIntakeWizard';
 import { SuspectDismissModal } from './components/SuspectDismissModal';
 import { TaskCenter } from './components/TaskCenter';
 import { CaseInfoPanel } from './components/CaseInfoPanel';
+import { ContractReviewView } from './components/ContractReviewView';
+import { FactChronologyPanel } from './components/FactChronologyPanel';
 import { CaseTodosLogsWorkspace } from './components/CaseTodosLogsWorkspace';
 import { CaseCommandBar } from './components/CaseCommandBar';
 import { CaseNameHeader } from './components/CaseNameHeader';
@@ -53,7 +55,7 @@ import {
 } from './externalFileRefs';
 
 export const App: React.FC = () => {
-  const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks'>('today');
+  const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks' | 'contract'>('today');
   const [caseTab, setCaseTab] = useState<CaseWorkspaceTab>(DEFAULT_CASE_TAB);
   const [focusDeadlineId, setFocusDeadlineId] = useState<string>();
   const [deadlineCommandRequest, setDeadlineCommandRequest] = useState<{ text: string; nonce: number; result?: DeadlineParseResult }>();
@@ -948,6 +950,12 @@ export const App: React.FC = () => {
           previewDirtyRef.current = false;
           setViewMode('tasks');
         }}
+        onOpenContractReview={() => {
+          if (viewMode === 'case' && !confirmLeaveDirtyPreview()) return;
+          previewDirtyRef.current = false;
+          refreshCasesList().catch(() => {});
+          setViewMode('contract');
+        }}
         onTogglePreview={() => {
           if (showPreview && !confirmLeaveDirtyPreview()) return;
           if (showPreview) previewDirtyRef.current = false;
@@ -969,7 +977,14 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {viewMode === 'tasks' ? (
+      {viewMode === 'contract' ? (
+        <ContractReviewView
+          cases={cases}
+          onCasesChanged={async () => { await refreshCasesList(); }}
+          onOpenCase={(caseId) => { void loadCaseDetail(caseId); }}
+          notify={notify}
+        />
+      ) : viewMode === 'tasks' ? (
         <TaskCenter cases={cases} onEnterCase={(id) => loadCaseDetail(id, { tab: 'assistant' })} />
       ) : viewMode === 'today' || !currentCaseId || !currentProfile ? (
         <TodayDashboard
@@ -1189,6 +1204,20 @@ export const App: React.FC = () => {
                     if (!req.isCurrent()) return;
                     setMessages([]);
                   }}
+                />
+              </section>
+
+              <section
+                id="case-panel-fact-chronology"
+                role="tabpanel"
+                aria-labelledby="case-tab-fact-chronology"
+                className={caseTab === 'fact-chronology' ? 'h-full min-h-0 overflow-hidden' : 'hidden'}
+              >
+                <FactChronologyPanel
+                  key={`fact-${currentCaseId}`}
+                  caseId={currentCaseId}
+                  documents={documents}
+                  onNotify={notify}
                 />
               </section>
 
