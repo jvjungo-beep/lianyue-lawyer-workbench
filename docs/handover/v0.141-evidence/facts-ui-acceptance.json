@@ -1,0 +1,34 @@
+{
+  "startedAt": "2026-12-18T13:33:23.792Z",
+  "checks": [
+    {
+      "name": "案件工作区出现「事实梳理」页签并进入案件",
+      "ok": true
+    },
+    {
+      "name": "事实梳理页签加载真实候选：partial 与未确认状态明确可见",
+      "ok": true
+    },
+    {
+      "name": "UI真实展示 OCR 37页/37锚点、75事实/90摘录/24人物/175覆盖账/48警告",
+      "ok": true
+    },
+    {
+      "name": "UI展示来源定位（页/块/原文）与 text_read 阅读状态",
+      "ok": true
+    },
+    {
+      "name": "候选页面不存在已确认事实导出入口",
+      "ok": true
+    },
+    {
+      "name": "刷新候选后仍显示同一真实批次与 partial 状态",
+      "ok": true
+    }
+  ],
+  "readBadgeCount": 75,
+  "caseRootApi": "3191 (isolated temp storage of real 37-page acceptance)",
+  "ok": true,
+  "errors": [],
+  "finishedAt": "2026-12-18T13:33:25.727Z"
+}

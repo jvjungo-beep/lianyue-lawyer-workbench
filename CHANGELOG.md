@@ -6,6 +6,16 @@
 
 ---
 
+## v0.141（2026-12-18）— B 侧 P0/P1 全量验收、真实 37 页案卷候选、合同/UI/真机库实测与两处修复
+
+- **真实 37 页案卷（隔离临时库）**：以工作台 PRO 4000 强制 OCR（37/37 锚点、175 块）→ 真实 `law-firm-extranet/qwen3.8-flash` worker → `validate_facts.py`/`validate_report.py`；产出 **75 事实 / 90 原文 / 24 人物 / 6 关系 / 75 事件**，覆盖账 175/175，0 errors、48 warnings、partial，源 PDF SHA 不变；候选仍 `pending_lawyer`、`manifest.finalized=false`、无 content_review/output current/确认导出。质量观察：24 P 仅 14 个显示名（7 组同名跨块重复）、8 条陈述不完整，须律师复核。
+- **合同真修订与复杂格式（真实技能）**：合成复杂合同（表格/页眉页脚/粗体 run）实际产出 5 `w:ins`、1 `w:del`、5 comments、1 applied、4 appended、8 risks、3 skipped；redline/clean 最终可见文本一致、表格与页眉页脚保留、原件 SHA 不变、readback_verified；技能 WPS+redliner 29 tests OK。WPS 12.1.29182 已安装，但本机桌面会话锁定，未做 WPS 窗口逐项接受/拒绝验收，`desktop_verified=false` 如实保留。
+- **真实 Chrome headless UI 走查**：合同审查顶栏入口、失败明确显示、三件下载、D-D4 关联已有案件/新建常法容器二次确认、刷新持久化、实际文件输入上传审查；事实梳理真实候选的 partial/未确认/计数/来源定位/75 个 text_read、无已确认导出入口、刷新保持；console/pageerror=0。
+- **真机迁移/模板治理**：本机正式默认库迁移 0001/0002/0004、dry-run pending=[]；隔离真服务实际生成常法合同并查回 template record（API/SQLite/文件一致、无新 JSON）；旧 JSON 经真实 GET 自动回填且原文件未变；注册表 23 份 `verification.ok=true`。
+- **实测修复**：`contractReviewService.ts` 输出边界用 `realpathSync`（修复 macOS `/tmp` 符号链接被误判 `CONTRACT_OUTPUT_ESCAPE`）；`factChronologyWorker.ts` 对模型 JSON 截断自动二分块重试（保留已成功块，不降校验）；各新增回归测试。服务端 **601/601**、Web **117/117**、MCP **4/4**、Python **140/140+1**、`pnpm build` exit 0。
+- **P1 状态**：确认/封存/导出未实现，新增 [建议文档](docs/architecture/FACT_CONFIRMATION_AND_EXPORT_PROPOSAL_v0.141.md)（建议暂不建 0003）；D-D6 无律师样板（zip 重跑 7/9，无律师函，2 失败为 Windows 硬编码路径）；P0-5 现有 23 模板无缺口类型；legal-fact/zip 许可未发现 LICENSE，对外再分发待确认；Windows 主机与 GitHub 推送认证仍受阻（远端 main 仍 `688e352`）。
+- **文档**：新增 [HANDOVER_v0.141.md](docs/handover/HANDOVER_v0.141.md) 与 `docs/handover/v0.141-evidence/` 脱敏证据；同步索引/README/AGENTS；代码修复提交 `7cfbb56`，本地 tag `v0.141`。
+
 ## v0.140（2026-12-18）— B 侧计划落地：模块 6 事实梳理、模块 4 合同审查真修订痕迹与临时项目转正、模块 5 模板留痕迁 SQLite、B1 收尾
 
 - **B1 收尾**：新增可重复真实模型冒烟 `scripts/b1-real-profile-smoke.ts`（临时存储 + 合成材料）：真实律所外网模型抽取 2 候选，候选采纳/驳回/恢复、手填冲突 409 零写入、显式覆盖采纳、重启后手填账本与已采纳候选仍在；macOS 修复多页 PDF 渲染仅首页问题（pdf-lib 拆页 + sips），bundled Python 下渲染/委托生成测试全部通过。

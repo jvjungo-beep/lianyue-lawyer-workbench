@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.140`**（B 侧 v0.139 计划落地：模块 6 PRO 4000 事实梳理、模块 4 合同审查真修订痕迹/D-D4 转正、模块 5 模板留痕迁 SQLite、B1 收尾） · 累计迭代：**140 个版本**（`v0.1` → `v0.140`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.141`**（B 侧 P0/P1 全量验收：真实 37 页案卷候选、复杂合同真修订、Chrome UI 走查、真机迁移/模板治理与两处实测修复） · 累计迭代：**141 个版本**（`v0.1` → `v0.141`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.141` | 2026-12-18 | B 侧 P0/P1 全量验收：真实 37 页 PRO 4000+真实模型候选（75 事实/90 Q/24 P/6 R、175 覆盖账、0 errors、partial、不自动封存）；复杂合同真实 `w:ins`/`w:del`/批注+表格/页眉页脚保真；真实 Chrome headless UI 全流程走查；默认库 0001/0002/0004 与模板生成/旧 JSON 回填；修复 `/tmp` 真实路径误判、事实 worker JSON 截断（601/601、117/117、4/4、build exit 0）；WPS 桌面锁定/Windows/推送认证/律师决策项如实受阻 | [HANDOVER_v0.141.md](docs/handover/HANDOVER_v0.141.md) |
 | `v0.140` | 2026-12-18 | B 侧计划落地：模块 6 入库 `legal-fact-chronology` + PRO 4000 强制 OCR 入口/质量路由 + 抽取 worker + 事实梳理 API/页签；模块 4 真实修订痕迹 `w:ins`/`w:del`/批注 + 0004 `temp_projects`/转正确认 + 合同审查独立板块；模块 5 0002 模板留痕迁 SQLite 并回填旧 JSON；B1 真实模型冒烟通过、macOS 多页 PDF 渲染门禁修复；四包构建 + 服务端 599/599、Web 117/117、MCP 4/4、Python 140/140+1 | [HANDOVER_v0.140.md](docs/handover/HANDOVER_v0.140.md) |
 | `v0.139` | 2026-12-18 | B 端下一阶段实施计划（仅文档）：B1 收尾、模块 6 事实提炼接 PRO 4000 OCR + legal-fact-chronology、模块 4 合同审查真修订痕迹、模块 5 模板留痕迁 SQLite；确认 D-D3/D-D4 口径；评估写文书项目 zip；不改生产代码/DB/API | [HANDOVER_v0.139.md](docs/handover/HANDOVER_v0.139.md) |
 | `v0.138` | 2026-12-18 | 模块 6 画像候选 B1 完整闭环（服务层、六段抽取管线、候选路由、`CaseInfoPanel` 接线、19 项服务端 + 2 项 Web 新测试）；A-5 Windows 测试门禁清零（45 fail → 0 fail，服务端 584/582/0/2）；A-6 C1 剩余 5 个解析调用点显式策略；`pnpm build` exit 0、Web 117/117、MCP 4/4、Python 140/140；3090 重启并校验健康与首页资源 | [HANDOVER_v0.138.md](docs/handover/HANDOVER_v0.138.md) |
