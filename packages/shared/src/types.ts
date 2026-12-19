@@ -1719,6 +1719,17 @@ export interface FactChronologyFact {
   revision_log: unknown[];
 }
 
+export interface FactChronologyRelation {
+  relation_id: string;
+  relation_type: 'supports' | 'contradicts' | 'duplicates' | 'sequence';
+  from_type: string;
+  from_id: string;
+  to_type: string;
+  to_id: string;
+  basis: string;
+  review_status: 'candidate' | 'confirmed' | 'rejected' | string;
+}
+
 export interface FactChronologyEvent {
   event_id: string;
   time_text: string;
@@ -1742,8 +1753,23 @@ export interface FactChronologyBatchView {
   revisionId: string;
   /** AI 整理候选状态；ready/partial 仍须律师复核，绝不等于已确认。 */
   status: Exclude<FactChronologyStatus, 'not_started'>;
-  reviewStatus: 'pending_lawyer';
-  confirmedExportAvailable: false;
+  /** 待复核 → 已自署复核 → 已封存；仅 finalized 且封存校验一致时才可导出。 */
+  reviewStatus: 'pending_lawyer' | 'reviewed' | 'finalized';
+  confirmedExportAvailable: boolean;
+  reviewed: boolean;
+  finalized: boolean;
+  /** 当前修订全部复核绑定来源（Q/P/F/R、覆盖账、报告等）的稳定摘要。 */
+  revisionDigest: string;
+  exportAvailable: boolean;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  finalizedAt?: string;
+  finalizedRevision?: string;
+  /** 封存发布摘要（与技能 output/current.json 的 revision_digest 一致）。 */
+  publicationDigest?: string;
+  exportDigest?: string;
+  /** 已存在复核记录但其来源摘要与当前候选不一致，必须重新复核。 */
+  reviewStale?: boolean;
   createdAt?: string;
   sourceDocumentName?: string;
   sourceSha256?: string;
@@ -1757,6 +1783,7 @@ export interface FactChronologyBatchView {
   persons?: FactChronologyPerson[];
   facts?: FactChronologyFact[];
   excerpts?: FactChronologyExcerpt[];
+  relations?: FactChronologyRelation[];
   coverage?: { total: number; resolved: number };
   error?: string;
 }
@@ -1766,6 +1793,55 @@ export interface FactChronologyResponse {
   status: FactChronologyStatus;
   latestBatchFolder?: string;
   batches: FactChronologyBatchView[];
+}
+
+/** 工作台事实复核：固定确认语与逐项清单；服务端拒绝任何未全选的复核请求。 */
+export const FACT_CHRONOLOGY_REVIEW_CONFIRMATION = '已逐项复核人物、原文、事实、关系、覆盖账及两表投影';
+
+export const FACT_CHRONOLOGY_REVIEW_CHECKLIST = [
+  { key: 'person_identity', label: '人物误并与身份归属已核对' },
+  { key: 'statement_attribution', label: '陈述归属与原文主体已核对' },
+  { key: 'fact_escalation', label: '事实升级与证明范围已核对' },
+  { key: 'adverse_conflicts', label: '不利/冲突/待核事实遗漏已核对' },
+  { key: 'relations', label: '关系及当事主体指代已核对' },
+  { key: 'coverage', label: '覆盖账与来源原文已核对' },
+  { key: 'source_wording', label: '来源措辞与时间表达已核对' },
+  { key: 'legal_boundaries', label: '法律定性越界已核对' }
+] as const;
+
+export type FactChronologyChecklistKey = typeof FACT_CHRONOLOGY_REVIEW_CHECKLIST[number]['key'];
+
+export interface FactChronologyReviewRequest {
+  revisionId: string;
+  expectedRevisionDigest: string;
+  reviewer: string;
+  confirmation: string;
+  checklist: Partial<Record<FactChronologyChecklistKey, boolean>>;
+  notes?: string;
+}
+
+export interface FactChronologyReviewResult {
+  ok: true;
+  revisionId: string;
+  revisionDigest: string;
+  reviewer: string;
+  reviewedAt: string;
+  reviewed: true;
+}
+
+export interface FactChronologyFinalizeRequest {
+  revisionId: string;
+  expectedRevisionDigest: string;
+  confirm: true;
+}
+
+export interface FactChronologyFinalizeResult {
+  ok: true;
+  revisionId: string;
+  status: 'ready' | 'partial';
+  publicationDigest: string;
+  finalizedAt: string;
+  finalized: true;
 }
 
 // ─── 模块 4：合同审查与临时项目（临时项目严禁自动写入 cases） ────────────────

@@ -7,6 +7,7 @@ import type {
   FactChronologyExcerpt,
   FactChronologyFact,
   FactChronologyPerson,
+  FactChronologyRelation,
   FactChronologyResponse,
   FactChronologyValidationView
 } from '@litigation/shared';
@@ -21,6 +22,14 @@ import {
   parseSkillJsonOutput,
   runLegalFactPython
 } from './factChronologyBridge.js';
+import {
+  checkFactContentReview,
+  factContentSourceDigests,
+  factRevisionDigestFromSources,
+  readFactContentReview,
+  readFactOutputCurrent,
+  readFactPublicationManifest
+} from './factChronologyGovernance.js';
 import {
   extractFactsForRevision,
   type FactModelClassifier,
@@ -77,7 +86,7 @@ interface WorkbenchMeta {
 const FACT_LOCK_CHAIN = new Map<string, Promise<unknown>>();
 
 /** 同一案件的事实梳理操作串行执行，避免案件索引/批次元数据并发改写。 */
-async function withFactCaseLock<T>(caseId: string, task: () => Promise<T>): Promise<T> {
+export async function withFactCaseLock<T>(caseId: string, task: () => Promise<T>): Promise<T> {
   const previous = FACT_LOCK_CHAIN.get(caseId) || Promise.resolve();
   const run = previous.then(task, task);
   const settled = run.then(() => undefined, () => undefined);
@@ -451,15 +460,43 @@ function normalizeBatchView(caseDir: string, batchFolder: string): FactChronolog
   const persons = readJson<FactChronologyPerson[]>(path.join(revisionAbs, 'persons.json'), []);
   const facts = readJsonl<FactChronologyFact>(path.join(revisionAbs, 'facts.jsonl'));
   const excerpts = readJsonl<FactChronologyExcerpt>(path.join(revisionAbs, 'excerpts.jsonl'));
+  const relations = readJsonl<FactChronologyRelation>(path.join(revisionAbs, 'relations.jsonl'));
   const coverageRaw = readJson<{ entries?: unknown[]; counts?: { total?: number; resolved?: number } }>(path.join(revisionAbs, 'coverage.json'), {});
+  const sourceDigests = factContentSourceDigests(revisionAbs);
+  const revisionDigest = factRevisionDigestFromSources(sourceDigests);
+  const contentReview = readFactContentReview(revisionAbs);
+  const reviewCheck = checkFactContentReview(contentReview, sourceDigests);
+  const reviewed = reviewCheck.valid;
+  const publication = readFactPublicationManifest(revisionAbs);
+  const finalized = publication.finalized === true;
+  const outputCurrent = readFactOutputCurrent(batchDir);
+  const publicationDigest = publication.publication_digest;
+  const publicationAligned = Boolean(
+    finalized && publicationDigest && reviewed &&
+    outputCurrent?.revision_id === revisionId &&
+    outputCurrent?.revision_digest === publicationDigest
+  );
+  const exportAvailable = publicationAligned;
+  const reviewStatus: FactChronologyBatchView['reviewStatus'] = finalized ? 'finalized' : reviewed ? 'reviewed' : 'pending_lawyer';
 
   return {
     batchFolder,
     batchId: String(meta?.batchId || record.batch_id || ''),
     revisionId,
     status,
-    reviewStatus: 'pending_lawyer',
-    confirmedExportAvailable: false,
+    reviewStatus,
+    confirmedExportAvailable: exportAvailable,
+    reviewed,
+    finalized,
+    revisionDigest,
+    exportAvailable,
+    ...(contentReview?.reviewer ? { reviewedBy: String(contentReview.reviewer) } : {}),
+    ...(contentReview?.reviewed_at ? { reviewedAt: String(contentReview.reviewed_at) } : {}),
+    ...(finalized && publication.finalized_at ? { finalizedAt: String(publication.finalized_at) } : {}),
+    ...(finalized ? { finalizedRevision: revisionId } : {}),
+    ...(finalized && publicationDigest ? { publicationDigest: String(publicationDigest) } : {}),
+    ...(exportAvailable && publicationDigest ? { exportDigest: String(publicationDigest) } : {}),
+    ...(contentReview && !reviewed ? { reviewStale: true } : {}),
     createdAt: String(meta?.updatedAt || record.created_at || ''),
     sourceDocumentName: meta?.sourceDocumentName,
     sourceSha256: meta?.sourceSha256,
@@ -473,6 +510,7 @@ function normalizeBatchView(caseDir: string, batchFolder: string): FactChronolog
     persons,
     facts,
     excerpts,
+    relations,
     coverage: {
       total: Number(coverageRaw.counts?.total ?? coverageRaw.entries?.length ?? 0),
       resolved: Number(coverageRaw.counts?.resolved ?? 0)
@@ -486,8 +524,8 @@ function getCaseFactDir(caseId: string): string {
 }
 
 /**
- * 只读返回案件事实梳理候选。绝不暴露内部绝对路径/密钥；即使 validation.status=ready/partial，
- * 对外 reviewStatus 永远是 pending_lawyer，confirmedExportAvailable=false。
+ * 返回案件事实梳理候选及其复核/封存状态。绝不暴露内部绝对路径/密钥；
+ * ready/partial 仅是结构状态，只有存在真实绑定复核且封存完整时才 exportAvailable=true。
  */
 export function getFactChronologyView(caseId: string): FactChronologyResponse {
   const caseDir = getCaseFactDir(caseId);

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
+import { FACT_CHRONOLOGY_REVIEW_CHECKLIST, FACT_CHRONOLOGY_REVIEW_CONFIRMATION } from '@litigation/shared';
 import { removeTempDir } from './helpers/winCompat.js';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-fact-chronology-')));
@@ -20,6 +21,11 @@ const {
 const {
   LEGAL_FACT_CHRONOLOGY_ROOT
 } = await import('../factChronologyBridge.js');
+const {
+  reviewFactChronology,
+  finalizeFactChronology,
+  exportFactChronologyBatch
+} = await import('../factChronologyReviewService.js');
 
 after(async () => {
   await closeAllCaseWatchers();
@@ -117,7 +123,7 @@ test('强制 PRO 4000 OCR → skill 修订 → 抽取 worker → 候选 chronolo
     classifier,
     maxAttempts: 2
   });
-  assert.equal(result.ok, true, result.message);
+  assert.equal(result.ok, true, `${result.message || ''} ${JSON.stringify(result.validation || {})}`);
   assert.equal(result.status, 'ready', JSON.stringify(result.validation));
   assert.equal(parseCalls.length, 1);
   assert.equal(parseCalls[0].forceMineru, true, 'OCR 入口必须显式强制 PRO 4000');
@@ -269,4 +275,190 @@ test('真实长输出回归：单组模型 JSON 被截断时自动二分内容�
   assert.equal(result.batch?.persons?.length, 2);
   assert.equal(result.batch?.coverage?.total, 2);
   assert.equal(result.batch?.coverage?.resolved, 2);
+});
+
+async function seedGovernanceCandidate(prefix: string, firstModelOutput?: (blockIds: string[]) => string) {
+  const created = createNewCase({ caseName: `${prefix}测试案`, causeOfAction: '买卖合同纠纷' });
+  const caseId = created.profile.caseId;
+  const relPath = `06_待确认收件箱/待人工复核归档/${prefix}输入.pdf`;
+  const sourcePath = path.join(created.rootPath, ...relPath.split('/'));
+  await makePdf(sourcePath, 2);
+  const registered = await registerCaseFile(caseId, relPath, { previewOnly: true });
+  const fakeParse = async () => ({
+    pages: [
+      { pageNumber: 1, text: '补充协议\n签约日期：2024年5月21日\n甲方：合成甲\n乙方：合成乙', locatorType: 'physical_page' as const },
+      { pageNumber: 2, text: '第一条 合成乙应于2024年5月25日前向合成甲支付60000元。', locatorType: 'physical_page' as const }
+    ],
+    pageCount: 2,
+    parseMethod: 'mineru_ocr' as const,
+    parseStatus: 'ready' as const
+  });
+  let modelCalls = 0;
+  const classifier = async (messages: Array<{ role: string; content: string }>) => {
+    const blockIds = Array.from(new Set(messages[1].content.match(/B\d{6}/g) || []));
+    assert.equal(blockIds.length, 2, '治理测试夹具应始终有两块');
+    modelCalls += 1;
+    if (modelCalls === 1 && firstModelOutput) return firstModelOutput(blockIds);
+    return buildModelOutput(blockIds);
+  };
+  const result = await runFactChronologyForDocument(caseId, registered.document.id, {
+    parseDocument: fakeParse as never,
+    classifier,
+    maxAttempts: firstModelOutput ? 2 : 1
+  });
+  assert.equal(result.ok, true, `${result.message || ''} ${JSON.stringify(result.validation || {})}`);
+  return { caseId, batch: result.batch!, getModelCalls: () => modelCalls };
+}
+
+function allReviewChecklistTrue(): Record<string, boolean> {
+  return Object.fromEntries(FACT_CHRONOLOGY_REVIEW_CHECKLIST.map((item) => [item.key, true]));
+}
+
+test('候选质量门禁：虚构归属的 statement_made 触发模型格式重试，不自动补前缀伪装', async () => {
+  const { batch, getModelCalls } = await seedGovernanceCandidate('事实治理归属重试', (blockIds) => {
+    const invalid = JSON.parse(buildModelOutput(blockIds)) as { facts: Array<Record<string, unknown>> };
+    invalid.facts[0].proof_scope = 'statement_made';
+    invalid.facts[0].statement = '甲方为合成甲。';
+    return JSON.stringify(invalid);
+  });
+  assert.equal(getModelCalls(), 2, '首次缺少真实归属应被拒绝并要求重试');
+  assert.equal(batch.reviewed, false);
+  assert.equal(batch.facts?.some((fact) => fact.statement.startsWith('材料记载：')), false);
+  assert.equal(batch.facts?.[0]?.statement, '《补充协议》载明甲方为合成甲。');
+});
+
+test('单批事实治理：真实清单复核→独立二次确认封存→仅封存后导出确认版', async () => {
+  const { caseId, batch } = await seedGovernanceCandidate('事实治理成功');
+  const folder = batch.batchFolder;
+  const revisionId = batch.revisionId;
+  const digest = batch.revisionDigest;
+  const validBody = {
+    revisionId,
+    expectedRevisionDigest: digest,
+    reviewer: '合成复核律师',
+    confirmation: FACT_CHRONOLOGY_REVIEW_CONFIRMATION,
+    checklist: allReviewChecklistTrue(),
+    notes: '合成夹具：已逐项复核'
+  };
+
+  await assert.rejects(
+    () => reviewFactChronology(caseId, folder, { ...validBody, checklist: { ...allReviewChecklistTrue(), legal_boundaries: false } }),
+    (error: unknown) => error instanceof Error && 'code' in error && error.code === 'FACT_REVIEW_CHECKLIST_INCOMPLETE'
+  );
+  await assert.rejects(
+    () => reviewFactChronology(caseId, folder, { ...validBody, expectedRevisionDigest: '0'.repeat(64) }),
+    (error: unknown) => error instanceof Error && 'code' in error && error.code === 'FACT_REVISION_STALE'
+  );
+  await assert.rejects(
+    () => exportFactChronologyBatch(caseId, folder, revisionId, digest, 'json'),
+    (error: unknown) => error instanceof Error && 'code' in error && error.code === 'FACT_NOT_FINALIZED'
+  );
+  assert.equal(getFactChronologyView(caseId).batches[0].reviewed, false);
+
+  const reviewed = await reviewFactChronology(caseId, folder, validBody);
+  assert.equal(reviewed.reviewed, true);
+  assert.equal(reviewed.reviewer, '合成复核律师');
+  assert.equal(reviewed.revisionDigest, digest);
+  const afterReview = getFactChronologyView(caseId).batches[0];
+  assert.equal(afterReview.reviewStatus, 'reviewed');
+  assert.equal(afterReview.reviewed, true);
+  assert.equal(afterReview.finalized, false);
+  assert.equal(afterReview.exportAvailable, false, '只有复核、尚未封存时不得导出');
+  assert.equal(afterReview.reviewedBy, '合成复核律师');
+
+  await assert.rejects(
+    () => finalizeFactChronology(caseId, folder, { revisionId, expectedRevisionDigest: digest } as never),
+    (error: unknown) => error instanceof Error && 'code' in error && error.code === 'FACT_FINALIZE_CONFIRM_REQUIRED'
+  );
+  const finalized = await finalizeFactChronology(caseId, folder, {
+    revisionId, expectedRevisionDigest: digest, confirm: true
+  });
+  assert.equal(finalized.finalized, true);
+  assert.equal(finalized.status, 'ready');
+  assert.match(finalized.publicationDigest, /^[a-f0-9]{64}$/);
+
+  const afterFinalize = getFactChronologyView(caseId).batches[0];
+  assert.equal(afterFinalize.reviewStatus, 'finalized');
+  assert.equal(afterFinalize.finalized, true);
+  assert.equal(afterFinalize.reviewed, true);
+  assert.equal(afterFinalize.exportAvailable, true);
+  assert.equal(afterFinalize.confirmedExportAvailable, true);
+  assert.equal(afterFinalize.revisionDigest, digest);
+  assert.equal(afterFinalize.publicationDigest, finalized.publicationDigest);
+
+  const revisionAbs = path.join(root, '.litigation_index', 'fact-chronology', caseId, folder, 'work', 'revisions', revisionId);
+  assert.equal(fs.existsSync(path.join(revisionAbs, 'content_review.json')), true);
+  assert.equal(fs.existsSync(path.join(root, '.litigation_index', 'fact-chronology', caseId, folder, 'output', 'current.json')), true);
+
+  const jsonExport = await exportFactChronologyBatch(caseId, folder, revisionId, digest, 'json');
+  assert.match(jsonExport.fileName, /\.json$/);
+  assert.equal(jsonExport.revisionDigest, digest);
+  assert.equal(jsonExport.publicationDigest, finalized.publicationDigest);
+  const bundle = JSON.parse(jsonExport.content.toString('utf-8')) as Record<string, any>;
+  assert.equal(bundle.exportKind, 'fact-chronology-confirmed-batch');
+  assert.equal(bundle.revisionId, revisionId);
+  assert.equal(bundle.revisionDigest, digest);
+  assert.equal(bundle.publicationDigest, finalized.publicationDigest);
+  assert.equal(bundle.review.reviewer, '合成复核律师');
+  assert.equal(bundle.facts.length, 2);
+  assert.equal(bundle.excerpts.length, 2);
+  assert.equal(bundle.persons.length, 2);
+  assert.equal(bundle.chronology.events.length, 2);
+  assert.equal(Array.isArray(bundle.relations), true);
+  assert.equal(bundle.coverage.counts.total, 2);
+  assert.ok(Array.isArray(bundle.validation.errors) && bundle.validation.errors.length === 0);
+  assert.ok(String(bundle.report).includes('案情大事记'));
+  assert.equal(JSON.stringify(bundle).includes(root), false, '确认版导出不得含内部绝对目录');
+
+  const markdownExport = await exportFactChronologyBatch(caseId, folder, revisionId, digest, 'markdown');
+  assert.match(markdownExport.fileName, /\.md$/);
+  assert.equal(markdownExport.content.toString('utf-8'), bundle.report);
+
+  await assert.rejects(
+    () => finalizeFactChronology(caseId, folder, { revisionId, expectedRevisionDigest: digest, confirm: true }),
+    (error: unknown) => error instanceof Error && 'code' in error && error.code === 'FACT_ALREADY_FINALIZED'
+  );
+
+  const auditRaw = fs.readFileSync(
+    path.join(root, '.litigation_index', 'fact-chronology', caseId, 'workbench-audit.jsonl'),
+    'utf-8'
+  ).trim();
+  const audit = auditRaw.split(/\r?\n/).map((line) => JSON.parse(line) as Record<string, unknown>);
+  assert.ok(audit.some((row) => row.action === 'review' && row.outcome === 'success'));
+  assert.ok(audit.some((row) => row.action === 'finalize' && row.outcome === 'success'));
+  assert.ok(audit.some((row) => row.action === 'export' && row.outcome === 'success'));
+  assert.ok(audit.some((row) => row.outcome === 'failed' && row.code === 'FACT_REVISION_STALE'));
+  assert.equal(auditRaw.includes(root), false, '审计日志不得含本机绝对路径');
+});
+
+test('单批事实治理：复核后来源发生变化则摘要过期，拒绝封存且不能导出', async () => {
+  const { caseId, batch } = await seedGovernanceCandidate('事实治理摘要过期');
+  const folder = batch.batchFolder;
+  const revisionId = batch.revisionId;
+  const digest = batch.revisionDigest;
+  await reviewFactChronology(caseId, folder, {
+    revisionId,
+    expectedRevisionDigest: digest,
+    reviewer: '合成复核律师',
+    confirmation: FACT_CHRONOLOGY_REVIEW_CONFIRMATION,
+    checklist: allReviewChecklistTrue()
+  });
+  const revisionAbs = path.join(root, '.litigation_index', 'fact-chronology', caseId, folder, 'work', 'revisions', revisionId);
+  fs.appendFileSync(path.join(revisionAbs, 'facts.jsonl'), '\n', 'utf-8');
+
+  const stale = getFactChronologyView(caseId).batches[0];
+  assert.notEqual(stale.revisionDigest, digest);
+  assert.equal(stale.reviewed, false);
+  assert.equal(stale.reviewStale, true);
+  assert.equal(stale.reviewStatus, 'pending_lawyer');
+  assert.equal(stale.exportAvailable, false);
+  await assert.rejects(
+    () => finalizeFactChronology(caseId, folder, { revisionId, expectedRevisionDigest: digest, confirm: true }),
+    (error: unknown) => error instanceof Error && 'code' in error && error.code === 'FACT_REVISION_STALE'
+  );
+  await assert.rejects(
+    () => finalizeFactChronology(caseId, folder, { revisionId, expectedRevisionDigest: stale.revisionDigest, confirm: true }),
+    (error: unknown) => error instanceof Error && 'code' in error && error.code === 'FACT_NOT_REVIEWED'
+  );
+  assert.equal(getFactChronologyView(caseId).batches[0].reviewed, false);
 });

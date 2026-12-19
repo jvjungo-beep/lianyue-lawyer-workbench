@@ -3,18 +3,27 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Download,
   FileSearch,
+  LockKeyhole,
   Loader2,
   RefreshCw,
   ShieldAlert,
-  Users
+  ShieldCheck,
+  Users,
+  X
 } from 'lucide-react';
 import type {
   CaseDocument,
   FactChronologyBatchView,
+  FactChronologyChecklistKey,
   FactChronologyExcerpt,
   FactChronologyFact,
   FactChronologyResponse
+} from '@litigation/shared';
+import {
+  FACT_CHRONOLOGY_REVIEW_CHECKLIST,
+  FACT_CHRONOLOGY_REVIEW_CONFIRMATION
 } from '@litigation/shared';
 import { api } from '../api';
 
@@ -35,6 +44,17 @@ function statusClass(status: FactChronologyBatchView['status']): string {
   if (status === 'ready') return 'border-emerald-200 bg-emerald-50 text-emerald-800';
   if (status === 'partial') return 'border-amber-200 bg-amber-50 text-amber-900';
   return 'border-rose-200 bg-rose-50 text-rose-800';
+}
+
+function batchStateLabel(batch: FactChronologyBatchView): string {
+  if (batch.finalized && batch.exportAvailable) {
+    return batch.status === 'partial' ? '部分待核 · 已封存' : '结构就绪 · 已封存';
+  }
+  return statusLabel(batch.status);
+}
+
+function emptyReviewChecklist(): Record<FactChronologyChecklistKey, boolean> {
+  return Object.fromEntries(FACT_CHRONOLOGY_REVIEW_CHECKLIST.map((item) => [item.key, false])) as Record<FactChronologyChecklistKey, boolean>;
 }
 
 function personBadge(status: string): string {
@@ -62,6 +82,8 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
   const [running, setRunning] = useState(false);
   const [runMessage, setRunMessage] = useState('');
   const [error, setError] = useState('');
+  const [reviewTarget, setReviewTarget] = useState<FactChronologyBatchView | null>(null);
+  const [finalizeTarget, setFinalizeTarget] = useState<FactChronologyBatchView | null>(null);
 
   useEffect(() => {
     if (pdfDocuments.some((doc) => doc.id === selectedDocId)) return;
@@ -94,6 +116,8 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
     setRunMessage('');
     setError('');
     setRunning(false);
+    setReviewTarget(null);
+    setFinalizeTarget(null);
     void load(caseId);
   }, [caseId, load]);
 
@@ -128,6 +152,7 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
   const validation = batch?.validation;
   const warnings = validation?.warnings || [];
   const events = batch?.chronology?.events || [];
+  const relations = batch?.relations || [];
   const excerptsById = useMemo(() => {
     const map = new Map<string, FactChronologyExcerpt>();
     for (const excerpt of batch?.excerpts || []) map.set(excerpt.excerpt_id, excerpt);
@@ -139,6 +164,20 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
     return map;
   }, [batch]);
 
+  const handleReviewCompleted = async () => {
+    setReviewTarget(null);
+    await load(caseId);
+    setRunMessage('复核记录已写入：已绑定当前修订摘要。尚未封存，需另行确认封存后才能导出确认版。');
+    onNotify?.('事实复核记录已写入；请独立确认封存');
+  };
+
+  const handleFinalizeCompleted = async () => {
+    setFinalizeTarget(null);
+    await load(caseId);
+    setRunMessage('当前修订已确认封存；仅可导出与已封存修订摘要一致的确认版，partial 仍保留警告。');
+    onNotify?.('事实修订已封存，现可导出确认版');
+  };
+
   return (
     <div className="h-full overflow-y-auto thin-scroll bg-[#f7f8fa] p-5">
       <div className="mx-auto max-w-5xl space-y-4">
@@ -149,7 +188,7 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
                 <FileSearch className="h-4 w-4 text-[#a61e3c]" />
                 事实梳理（AI 整理候选）
                 <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-900">
-                  待律师复核
+                  {!batch ? '待律师复核' : batch.reviewStatus === 'finalized' ? '已封存' : batch.reviewStatus === 'reviewed' ? '已复核 · 待封存' : '待律师复核'}
                 </span>
               </div>
               <p className="mt-1 text-xs leading-5 text-slate-500">
@@ -231,10 +270,10 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900">
                     <span>{batch.sourceDocumentName || '输入 PDF'}</span>
                     <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusClass(batch.status)}`}>
-                      {statusLabel(batch.status)}
+                      {batchStateLabel(batch)}
                     </span>
                     <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-normal text-slate-600">
-                      未确认 · 不可导出已确认事实
+                      {batch.finalized && batch.exportAvailable ? '已封存 · 可导出确认版' : batch.reviewed ? '已复核 · 尚未封存 · 不可导出' : '未确认 · 不可导出已确认事实'}
                     </span>
                   </div>
                   <div className="mt-1 text-[11px] text-slate-400">
@@ -250,7 +289,7 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
                   >
                     {view.batches.map((item) => (
                       <option key={item.batchFolder} value={item.batchFolder}>
-                        {item.batchFolder} · {statusLabel(item.status)}
+                        {item.batchFolder} · {batchStateLabel(item)}
                       </option>
                     ))}
                   </select>
@@ -263,6 +302,85 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
                 <Metric label="人物（含候选）" value={batch.persons?.length ?? 0} />
                 <Metric label="覆盖账" value={`${batch.coverage?.resolved ?? 0}/${batch.coverage?.total ?? 0}`} />
                 <Metric label="门禁警告" value={warnings.length} warn={warnings.length > 0} />
+              </div>
+
+              <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px] leading-5 text-slate-600">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-medium text-slate-700">候选复核与确认封存</div>
+                    <div>当前修订 {batch.revisionId} · 复核摘要 <code>{batch.revisionDigest.slice(0, 16)}…</code></div>
+                  </div>
+                  <span className="rounded bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                    {batch.reviewStatus === 'finalized' ? '已封存' : batch.reviewStatus === 'reviewed' ? '已自署复核 · 待封存' : '待律师复核'}
+                  </span>
+                </div>
+                {batch.reviewed && (
+                  <div className="mt-1 text-slate-500">
+                    复核记录：{batch.reviewedBy || '—'} · {batch.reviewedAt || '—'}（本机自署，不是账号或执业身份认证）
+                  </div>
+                )}
+                {batch.reviewStale && (
+                  <div role="alert" className="mt-2 rounded border border-rose-300 bg-rose-50 px-2 py-1 text-rose-800">
+                    已有复核记录与当前候选来源摘要不一致或已失效，原有复核不算数，必须重新阅读并逐项复核。
+                  </div>
+                )}
+                {batch.finalized && !batch.exportAvailable && (
+                  <div role="alert" className="mt-2 rounded border border-rose-300 bg-rose-50 px-2 py-1 text-rose-800">
+                    封存回读或 output/current 一致性校验未通过，当前禁止导出。
+                  </div>
+                )}
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {!batch.finalized && (batch.status === 'ready' || batch.status === 'partial') && (
+                    <button
+                      type="button"
+                      onClick={() => setReviewTarget(batch)}
+                      disabled={running}
+                      className="rounded-md border border-[#a61e3c] bg-white px-3 py-1.5 font-medium text-[#a61e3c] hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      <ShieldCheck className="mr-1 inline h-3.5 w-3.5" />
+                      {batch.reviewed ? '重新填写复核记录…' : '复核此修订…'}
+                    </button>
+                  )}
+                  {!batch.finalized && batch.reviewed && (
+                    <button
+                      type="button"
+                      onClick={() => setFinalizeTarget(batch)}
+                      disabled={running}
+                      className="inline-flex items-center gap-1 rounded-md bg-[#a61e3c] px-3 py-1.5 font-medium text-white hover:bg-[#8e1833] disabled:opacity-50 cursor-pointer"
+                    >
+                      <LockKeyhole className="h-3.5 w-3.5" />
+                      确认封存此修订…
+                    </button>
+                  )}
+                  {batch.exportAvailable && (
+                    <>
+                      <a
+                        href={api.factChronologyExportUrl(caseId, batch.batchFolder, 'markdown', batch.revisionId, batch.revisionDigest)}
+                        download
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-3 py-1.5 font-medium text-emerald-800 hover:bg-emerald-50"
+                      >
+                        <Download className="h-3.5 w-3.5" />下载确认版 Markdown
+                      </a>
+                      <a
+                        href={api.factChronologyExportUrl(caseId, batch.batchFolder, 'json', batch.revisionId, batch.revisionDigest)}
+                        download
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-3 py-1.5 font-medium text-emerald-800 hover:bg-emerald-50"
+                      >
+                        <Download className="h-3.5 w-3.5" />下载确认版 JSON
+                      </a>
+                    </>
+                  )}
+                </div>
+                {!batch.finalized && (
+                  <div className="mt-1 text-slate-500">
+                    先由实际复核律师逐项核对并填写自署复核记录；复核与封存是两个独立动作。未封存前不提供确认版导出。
+                  </div>
+                )}
+                {batch.finalized && batch.exportAvailable && (
+                  <div className="mt-1 text-slate-500">
+                    封存发布摘要 <code>{batch.publicationDigest?.slice(0, 16)}…</code>；可导出 Markdown 大事记或含 Q/P/F/R、覆盖账、复核与校验的 JSON 结构化确认包。
+                  </div>
+                )}
               </div>
 
               {batch.error && (
@@ -284,7 +402,7 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
               )}
               <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-5 text-slate-600">
                 <strong className="font-medium text-slate-700">阅读状态口径：</strong>
-                text_read 表示仅读取 OCR 有效文本，未在原图上逐项核读；只有存在真实核读记录时才会出现 original_checked。当前候选不自动标为已核读，也不会自动封存或生成“已确认事实”导出。
+                text_read 表示仅读取 OCR 有效文本，未在原图上逐项核读；只有存在真实核读记录时才会出现 original_checked。系统不会自动复核或封存；自署复核不等同于身份认证，partial 即使封存仍保留警告。
               </div>
             </section>
 
@@ -327,6 +445,34 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
                   </table>
                 </div>
               )}
+            </section>
+
+            <section className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="mb-3 flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900">
+                <ShieldAlert className="h-4 w-4 text-slate-500" />
+                关系候选（R）
+                <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-900">待律师复核</span>
+              </div>
+              {relations.length === 0 ? (
+                <div className="text-xs text-slate-400">当前候选没有模型整理的关系条目。</div>
+              ) : (
+                <div className="space-y-2">
+                  {relations.map((relation) => (
+                    <div key={relation.relation_id} className="rounded-lg border border-slate-200 px-3 py-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[10px] text-slate-500">{relation.relation_id}</span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">{relation.relation_type}</span>
+                        <span>{relation.from_type}:{relation.from_id} → {relation.to_type}:{relation.to_id}</span>
+                        <span className="text-[10px] text-amber-800">{relation.review_status}</span>
+                      </div>
+                      <div className="mt-1 leading-5 text-slate-600">依据：{relation.basis || '待核'}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="mt-2 text-[11px] leading-5 text-slate-500">
+                关系一律为候选，不自动按同名合并人物；支持、矛盾、重复和顺序均需律师复核。
+              </div>
             </section>
 
             <section className="rounded-xl border border-slate-200 bg-white p-4">
@@ -412,6 +558,22 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
           </>
         )}
       </div>
+      {reviewTarget && (
+        <FactReviewModal
+          caseId={caseId}
+          batch={reviewTarget}
+          onClose={() => setReviewTarget(null)}
+          onCompleted={handleReviewCompleted}
+        />
+      )}
+      {finalizeTarget && (
+        <FactFinalizeModal
+          caseId={caseId}
+          batch={finalizeTarget}
+          onClose={() => setFinalizeTarget(null)}
+          onCompleted={handleFinalizeCompleted}
+        />
+      )}
     </div>
   );
 };
@@ -422,3 +584,202 @@ const Metric: React.FC<{ label: string; value: number | string; warn?: boolean }
     <div className={`mt-0.5 text-base font-semibold ${warn ? 'text-amber-900' : 'text-slate-900'}`}>{value}</div>
   </div>
 );
+
+interface FactReviewModalProps {
+  caseId: string;
+  batch: FactChronologyBatchView;
+  onClose: () => void;
+  onCompleted: () => Promise<void>;
+}
+
+const FactReviewModal: React.FC<FactReviewModalProps> = ({ caseId, batch, onClose, onCompleted }) => {
+  const [reviewer, setReviewer] = useState('');
+  const [confirmation, setConfirmation] = useState('');
+  const [notes, setNotes] = useState('');
+  const [checklist, setChecklist] = useState<Record<FactChronologyChecklistKey, boolean>>(emptyReviewChecklist);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const allChecked = FACT_CHRONOLOGY_REVIEW_CHECKLIST.every((item) => checklist[item.key]);
+  const canSubmit = Boolean(reviewer.trim()) && allChecked && confirmation.trim() === FACT_CHRONOLOGY_REVIEW_CONFIRMATION && !busy;
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!canSubmit) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api.reviewFactChronology(caseId, batch.batchFolder, {
+        revisionId: batch.revisionId,
+        expectedRevisionDigest: batch.revisionDigest,
+        reviewer: reviewer.trim(),
+        confirmation: confirmation.trim(),
+        checklist,
+        ...(notes.trim() ? { notes: notes.trim() } : {})
+      });
+      await onCompleted();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="dialog" aria-modal="true" aria-label="事实候选自署复核">
+      <form onSubmit={(event) => void submit(event)} className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl bg-white p-5 shadow-xl">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="flex items-center gap-1.5 text-base font-semibold text-slate-900"><ShieldCheck className="h-4 w-4 text-[#a61e3c]" />事实候选复核记录</h3>
+            <p className="mt-1 text-[11px] leading-5 text-slate-500">
+              本动作只写入绑定当前候选摘要的复核记录，不修改 Q/P/F/R、不封存。复核人采用本机自署，不是账号、执业身份或签章认证。
+            </p>
+          </div>
+          <button type="button" aria-label="关闭复核弹窗" onClick={onClose} disabled={busy} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50 cursor-pointer"><X className="h-4 w-4" /></button>
+        </div>
+
+        <div className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-[11px] leading-5 text-slate-600">
+          批次：{batch.batchFolder}<br />修订：{batch.revisionId} · 候选状态：{batch.status === 'partial' ? 'partial（仍保留全部待核警告）' : '结构就绪'}<br />
+          复核摘要：<code className="break-all">{batch.revisionDigest}</code>
+        </div>
+
+        <fieldset className="mt-4">
+          <legend className="text-xs font-semibold text-slate-800">逐项复核清单（每次打开均从全未勾选开始）</legend>
+          <div className="mt-2 space-y-1.5">
+            {FACT_CHRONOLOGY_REVIEW_CHECKLIST.map((item) => (
+              <label key={item.key} className="flex cursor-pointer items-start gap-2 rounded-md border border-slate-200 px-2.5 py-2 text-xs text-slate-700 hover:bg-slate-50">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={checklist[item.key]}
+                  onChange={(event) => setChecklist((current) => ({ ...current, [item.key]: event.target.checked }))}
+                  disabled={busy}
+                />
+                <span>{item.label}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="block text-xs font-medium text-slate-700">
+            实际复核人姓名（必填，本机自署）
+            <input
+              aria-label="实际复核人姓名"
+              value={reviewer}
+              onChange={(event) => setReviewer(event.target.value)}
+              maxLength={80}
+              disabled={busy}
+              autoComplete="off"
+              placeholder="请由实际复核律师本人填写"
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs font-normal focus:border-slate-500 focus:outline-none"
+            />
+          </label>
+          <label className="block text-xs font-medium text-slate-700">
+            复核备注（选填，最多 2000 字）
+            <input
+              aria-label="复核备注"
+              value={notes}
+              onChange={(event) => setNotes(event.target.value)}
+              maxLength={2000}
+              disabled={busy}
+              autoComplete="off"
+              placeholder="可记录已核实的疑点或边界"
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs font-normal focus:border-slate-500 focus:outline-none"
+            />
+          </label>
+        </div>
+
+        <label className="mt-3 block text-xs font-medium text-slate-700">
+          固定确认语（必须逐字输入）
+          <input
+            aria-label="复核固定确认语"
+            value={confirmation}
+            onChange={(event) => setConfirmation(event.target.value)}
+            maxLength={100}
+            disabled={busy}
+            autoComplete="off"
+            placeholder="请逐字输入下方确认语"
+            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs font-normal focus:border-slate-500 focus:outline-none"
+          />
+        </label>
+        <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-900">
+          确认语：<strong>{FACT_CHRONOLOGY_REVIEW_CONFIRMATION}</strong><br />
+          只有实际逐项完成上述复核的律师本人才能填写；系统不会预填、自动勾选或代替复核。
+        </div>
+
+        {error && <div role="alert" className="mt-3 rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800">{error}</div>}
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer">取消</button>
+          <button type="submit" disabled={!canSubmit} className="rounded-md bg-[#a61e3c] px-3 py-2 text-xs font-medium text-white hover:bg-[#8e1833] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer">
+            {busy ? '正在写入复核记录…' : '提交真实复核记录'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
+interface FactFinalizeModalProps {
+  caseId: string;
+  batch: FactChronologyBatchView;
+  onClose: () => void;
+  onCompleted: () => Promise<void>;
+}
+
+const FactFinalizeModal: React.FC<FactFinalizeModalProps> = ({ caseId, batch, onClose, onCompleted }) => {
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!acknowledged || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api.finalizeFactChronology(caseId, batch.batchFolder, {
+        revisionId: batch.revisionId,
+        expectedRevisionDigest: batch.revisionDigest,
+        confirm: true
+      });
+      await onCompleted();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="dialog" aria-modal="true" aria-label="事实修订封存二次确认">
+      <form onSubmit={(event) => void submit(event)} className="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="flex items-center gap-1.5 text-base font-semibold text-slate-900"><LockKeyhole className="h-4 w-4 text-[#a61e3c]" />确认封存此修订</h3>
+            <p className="mt-1 text-[11px] leading-5 text-slate-500">封存是独立于复核的第二次确认。成功后修订只读，不能补写或覆盖复核；如需修改事实，须另行生成新修订并重新复核。</p>
+          </div>
+          <button type="button" aria-label="关闭封存弹窗" onClick={onClose} disabled={busy} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50 cursor-pointer"><X className="h-4 w-4" /></button>
+        </div>
+        <div className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-[11px] leading-5 text-slate-600">
+          批次：{batch.batchFolder}<br />修订：{batch.revisionId} · 状态：{batch.status === 'partial' ? 'partial（封存后仍显示全部 warnings）' : 'ready'}<br />
+          复核人（自署）：{batch.reviewedBy || '—'} · {batch.reviewedAt || '—'}<br />
+          修订摘要：<code className="break-all">{batch.revisionDigest}</code>
+        </div>
+        {batch.status === 'partial' && (
+          <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-900">
+            当前为 partial。允许封存导出以便使用已整理内容，但不表示全部事实已核实，导出包内其余 warnings 仍保留。
+          </div>
+        )}
+        <label className="mt-4 flex cursor-pointer items-start gap-2 text-xs leading-5 text-slate-700">
+          <input className="mt-1" type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} disabled={busy} />
+          <span>我已核对以上批次、修订号、复核人与摘要，确认将此次修订封存；我知悉封存后该修订只读，导出仅代表该修订的律师自署确认记录，不代表法院认定或全部事实真实。</span>
+        </label>
+        {error && <div role="alert" className="mt-3 rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800">{error}</div>}
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer">取消</button>
+          <button type="submit" disabled={!acknowledged || busy} className="rounded-md bg-[#a61e3c] px-3 py-2 text-xs font-medium text-white hover:bg-[#8e1833] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer">
+            {busy ? '正在封存并回读校验…' : '确认封存此修订'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};

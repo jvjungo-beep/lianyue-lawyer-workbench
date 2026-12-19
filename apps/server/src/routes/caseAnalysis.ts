@@ -33,6 +33,11 @@ import {
   getFactChronologyView,
   runFactChronologyForDocument
 } from '../factChronologyService.js';
+import {
+  exportFactChronologyBatch,
+  finalizeFactChronology,
+  reviewFactChronology
+} from '../factChronologyReviewService.js';
 
 /** 模块 6：案卷梳理（案卷画像抽取、PRO 4000 增量 OCR、证据清单导出与刑事阅卷）。 */
 export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
@@ -191,6 +196,77 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
         const statusCode = known ? error.statusCode : 500;
         const msg = error instanceof Error ? error.message : String(error);
         return reply.code(statusCode).send({ error: `事实梳理失败：${msg}`, code: known ? error.code : 'FACT_CHRONOLOGY_ERROR' });
+      }
+    }
+  );
+
+  // 模块 6：单批独立语义复核（只写 content_review.json，不封存、不改 Q/P/F/R）
+  app.post<{ Params: { caseId: string; batchFolder: string }; Body: Record<string, unknown> }>(
+    '/api/cases/:caseId/fact-chronology/:batchFolder/review',
+    async (req, reply) => {
+      if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+      try {
+        return await reviewFactChronology(req.params.caseId, req.params.batchFolder, req.body || {});
+      } catch (error) {
+        const known = error instanceof FactChronologyError;
+        return reply.code(known ? error.statusCode : 500).send({
+          error: known ? error.message : `记录事实复核失败：${error instanceof Error ? error.message : String(error)}`,
+          code: known ? error.code : 'FACT_REVIEW_FAILED'
+        });
+      }
+    }
+  );
+
+  // 模块 6：独立确认封存（按当前修订摘要与真实复核记录由技能再校验）
+  app.post<{ Params: { caseId: string; batchFolder: string }; Body: Record<string, unknown> }>(
+    '/api/cases/:caseId/fact-chronology/:batchFolder/finalize',
+    async (req, reply) => {
+      if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+      try {
+        return await finalizeFactChronology(req.params.caseId, req.params.batchFolder, req.body || {});
+      } catch (error) {
+        const known = error instanceof FactChronologyError;
+        return reply.code(known ? error.statusCode : 500).send({
+          error: known ? error.message : `事实封存失败：${error instanceof Error ? error.message : String(error)}`,
+          code: known ? error.code : 'FACT_FINALIZE_FAILED'
+        });
+      }
+    }
+  );
+
+  // 模块 6：仅导出已封存且与页面修订摘要一致的确认版（JSON 结构包 / Markdown 大事记）
+  app.get<{
+    Params: { caseId: string; batchFolder: string };
+    Querystring: { format?: string; revisionId?: string; expectedRevisionDigest?: string };
+  }>(
+    '/api/cases/:caseId/fact-chronology/:batchFolder/export',
+    async (req, reply) => {
+      if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+      try {
+        const format = String(req.query?.format || 'json');
+        const payload = await exportFactChronologyBatch(
+          req.params.caseId,
+          req.params.batchFolder,
+          String(req.query?.revisionId || ''),
+          String(req.query?.expectedRevisionDigest || ''),
+          format
+        );
+        const revisionForName = String(req.query?.revisionId || '')
+        const asciiName = `fact-chronology-${/^r\d{6}$/.test(revisionForName) ? revisionForName : 'export'}.${format === 'markdown' ? 'md' : 'json'}`;
+        return reply
+          .header('Content-Type', payload.mimeType)
+          .header('Content-Disposition', `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(payload.fileName)}`)
+          .header('X-Content-Type-Options', 'nosniff')
+          .header('Cache-Control', 'no-store')
+          .header('X-Fact-Revision-Digest', payload.revisionDigest)
+          .header('X-Fact-Publication-Digest', payload.publicationDigest)
+          .send(payload.content);
+      } catch (error) {
+        const known = error instanceof FactChronologyError;
+        return reply.code(known ? error.statusCode : 500).send({
+          error: known ? error.message : `导出确认版事实失败：${error instanceof Error ? error.message : String(error)}`,
+          code: known ? error.code : 'FACT_EXPORT_FAILED'
+        });
       }
     }
   );

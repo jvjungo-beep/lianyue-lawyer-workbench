@@ -79,6 +79,13 @@ const ALLOWED_DISPUTE = new Set(['uncontested_record', 'contested', 'corroborate
 const ALLOWED_COVERAGE = new Set(['source_only', 'duplicate', 'out_of_scope', 'unreadable']);
 const ATTRIBUTION_RE = /称|主张|表示|陈述|否认|通知|承诺|确认|载明|记载|显示/;
 
+class ModelOutputFormatError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ModelOutputFormatError';
+  }
+}
+
 const SYSTEM_PROMPT = `你是律师工作台模块 6 的案卷事实整理者，唯一职责是依据给定内容块整理人物、原文摘录、原子事实、关系与覆盖账。
 必须遵守：
 1. 只使用给定内容块；不得补写没有原文的内容，不得用常识推断日期、身份、金额或关系。
@@ -214,6 +221,8 @@ function modelOutputSchemaPrompt(): string {
   "relations": [{"from_type":"fact|person","from_key":"f1","to_type":"fact|person","to_key":"f2","relation_type":"supports|contradicts|duplicates|sequence","basis":"依据摘要","review_status":"candidate"}],
   "coverage": [{"block_id":"B000001","status":"extracted|source_only|duplicate|out_of_scope|unreadable","fact_keys":["f1"],"reason":"非 extracted 时必填"}]
 }
+每个 excerpts 必须且只能包含一个 block_id，literal_text 必须逐字来自这一单块的原文；禁止跨块拼接，跨块内容拆成多条 Q/F。
+proof_scope=statement_made 必须在 statement 保留真实陈述者/归属措辞，并在 person_keys 指向该陈述者对应的 P。
 每个给定块都必须出现在 coverage；每个 excerpt/person/fact 的 key 必须使用简单唯一英文数字标识并在本块内引用一致。不要输出最终 Q/P/F/R 编号。`;
 }
 
@@ -233,7 +242,11 @@ function createDefaultClassifier(): { classifier?: FactModelClassifier; blockedM
           response_format: { type: 'json_object' },
           temperature: 0.1
         });
-        const content = completion.choices[0]?.message?.content;
+        const choice = completion.choices[0];
+        if (choice?.finish_reason === 'length') {
+          throw new ModelOutputFormatError('模型输出达到 token 上限（finish_reason=length）');
+        }
+        const content = choice?.message?.content;
         if (typeof content !== 'string' || !content.trim()) throw new Error('模型未返回抽取内容');
         return content;
       }
@@ -292,12 +305,16 @@ function mergeChunk(
     if (localExcerpts.has(local)) return;
     const blockIds = asStringArray(item.block_ids, 12).filter((id) => blockMap.has(id));
     if (!blockIds.length) return;
+    // 单条 Q 必须逐字来自同一个真实内容块。禁止先拼接跨块文本再去空白子串匹配，
+    // 否则可以把两个块的首尾拼成原文中并不存在的连续句；跨块内容应拆成多条 Q/F。
+    if (blockIds.length !== 1) return;
     const literal = asString(item.literal_text ?? item.literal, 4000);
     if (!literal) return;
-    const haystack = normalizeLiteral(blockIds.map((id) => blockMap.get(id)?.text || '').join('\n'));
+    const haystack = normalizeLiteral(blockMap.get(blockIds[0])?.text || '');
     if (!normalizeLiteral(literal) || !haystack.includes(normalizeLiteral(literal))) return;
     const id = padNumber('Q', state.excerpts.length + 1, 6);
-    const locator = asString(item.locator, 200) || blockMap.get(blockIds[0])?.locator || '定位待核';
+    // 页/块定位取自已登记内容块，而不是信任模型自由生成的 locator。
+    const locator = blockMap.get(blockIds[0])?.locator || '定位待核';
     qKeyToId.set(local, id);
     localExcerpts.set(local, { id, blockIds, locator, literal });
     state.excerpts.push({
@@ -366,20 +383,37 @@ function mergeChunk(
     if (!statementRaw || !qKeys.length) return;
     const contentNature = asString(item.content_nature, 60);
     const proofScope = asString(item.proof_scope, 60);
-    let statement = statementRaw;
-    if (proofScope === 'statement_made' && !ATTRIBUTION_RE.test(statement)) statement = `材料记载：${statement}`;
+    if (!ALLOWED_CONTENT_NATURE.has(contentNature)) {
+      throw new ModelOutputFormatError(`模型事实 content_nature 缺失或非法：${contentNature || '空'}；不得静默降级为 other`);
+    }
+    if (!ALLOWED_PROOF_SCOPE.has(proofScope)) {
+      throw new ModelOutputFormatError(`模型事实 proof_scope 缺失或非法：${proofScope || '空'}；不得静默降级为 content_recorded`);
+    }
+    const pKeys = asStringArray(item.person_keys, 40).filter((key) => pKeyToId.has(key));
+    if (proofScope === 'statement_made') {
+      // 严禁程序补“材料记载：”绕过校验。必须由模型保留真实陈述者/归属措辞，否则整组重试。
+      if (!ATTRIBUTION_RE.test(statementRaw) || !pKeys.length) {
+        throw new ModelOutputFormatError('proof_scope=statement_made 的陈述未保留真实陈述者或归属措辞；不得自动补前缀伪装归属');
+      }
+    }
+    const timePrecisionRaw = asString(item.time_precision, 40);
+    const evidenceFormRaw = asString(item.evidence_form, 40);
+    const disputeStatusRaw = asString(item.dispute_status, 40);
+    if (!ALLOWED_PRECISION.has(timePrecisionRaw)) throw new ModelOutputFormatError(`模型事实 time_precision 缺失或非法：${timePrecisionRaw || '空'}`);
+    if (!ALLOWED_EVIDENCE_FORM.has(evidenceFormRaw)) throw new ModelOutputFormatError(`模型事实 evidence_form 缺失或非法：${evidenceFormRaw || '空'}`);
+    if (!ALLOWED_DISPUTE.has(disputeStatusRaw)) throw new ModelOutputFormatError(`模型事实 dispute_status 缺失或非法：${disputeStatusRaw || '空'}`);
     localFacts.push({
       key: local,
-      statement,
+      statement: statementRaw,
       qKeys,
-      pKeys: asStringArray(item.person_keys, 40).filter((key) => pKeyToId.has(key)),
+      pKeys,
       timeText: asString(item.time_text, 300) || '时间待核',
       sortTime: normalizeSortTime(item.sort_time),
-      timePrecision: ALLOWED_PRECISION.has(asString(item.time_precision, 40)) ? asString(item.time_precision, 40) : 'unknown',
-      evidenceForm: ALLOWED_EVIDENCE_FORM.has(asString(item.evidence_form, 40)) ? asString(item.evidence_form, 40) : 'other',
-      contentNature: ALLOWED_CONTENT_NATURE.has(contentNature) ? contentNature : 'other',
-      proofScope: ALLOWED_PROOF_SCOPE.has(proofScope) ? proofScope : 'content_recorded',
-      disputeStatus: ALLOWED_DISPUTE.has(asString(item.dispute_status, 40)) ? asString(item.dispute_status, 40) : 'unknown'
+      timePrecision: timePrecisionRaw,
+      evidenceForm: evidenceFormRaw,
+      contentNature,
+      proofScope,
+      disputeStatus: disputeStatusRaw
     });
   });
 
@@ -584,7 +618,8 @@ export async function extractFactsForRevision(
   }
   const classifier = resolved.classifier;
   const attempts = Math.max(1, Math.min(4, Math.floor(options.attempts ?? 2)));
-  const chunks = buildChunks(blocks, options.maxCharsPerChunk ?? 26_000, options.maxBlocksPerChunk ?? 28);
+  // 真实 37 页案卷曾在约 2.6 万字符的密集组触及输出上限；默认降低单组输入并监听 finish_reason。
+  const chunks = buildChunks(blocks, options.maxCharsPerChunk ?? 16_000, options.maxBlocksPerChunk ?? 20);
   let lastValidation: FactWorkerValidation | undefined;
   let lastState = emptyState();
   let feedback = '';
@@ -601,33 +636,41 @@ export async function extractFactsForRevision(
         `【本组内容块；只能引用以下 B 块】\n${chunk.text}`,
         modelOutputSchemaPrompt()
       ].join('\n\n');
-      const raw = await classifier([
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: userPrompt }
-      ]);
+      const splitAndRetry = async (reason: string): Promise<boolean> => {
+        if (chunk.blocks.length <= 1 || depth >= 6) return false;
+        // 只重试失败的那组并二分块，不丢弃已成功整理的其它块，也不把截断输出当合法候选。
+        const middle = Math.ceil(chunk.blocks.length / 2);
+        const firstBlocks = chunk.blocks.slice(0, middle);
+        const secondBlocks = chunk.blocks.slice(middle);
+        const makeSubChunk = (part: FactWorkerBlock[]): Chunk => ({
+          blocks: part,
+          text: part.map((block) => `【块 ${block.block_id}｜${block.locator}】\n${block.text}`).join('\n\n')
+        });
+        options.onProgress?.(
+          `模型输出不完整（${reason.slice(0, 100)}），自动把 ${chunk.blocks.length} 个块拆为 ${firstBlocks.length}+${secondBlocks.length} 后重试...`
+        );
+        await processChunk(makeSubChunk(firstBlocks), `${label}a`, depth + 1);
+        await processChunk(makeSubChunk(secondBlocks), `${label}b`, depth + 1);
+        return true;
+      };
+      let raw: string;
+      try {
+        raw = await classifier([
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user', content: userPrompt }
+        ]);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (error instanceof ModelOutputFormatError && await splitAndRetry(message)) return;
+        throw error;
+      }
       let output: Record<string, unknown>;
       try {
         output = parseModelJson(raw);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const isFormatError = error instanceof SyntaxError || /可解析的 JSON/.test(message);
-        if (isFormatError && chunk.blocks.length > 1 && depth < 6) {
-          // 真实 37 页案卷的密集聊天/票据块曾把单组响应推到模型输出上限，导致 JSON 截断。
-          // 只重试失败的那组并二分块，不丢弃已成功整理的其它块，也不把截断输出当合法候选。
-          const middle = Math.ceil(chunk.blocks.length / 2);
-          const firstBlocks = chunk.blocks.slice(0, middle);
-          const secondBlocks = chunk.blocks.slice(middle);
-          const makeSubChunk = (blocks: FactWorkerBlock[]): Chunk => ({
-            blocks,
-            text: blocks.map((block) => `【块 ${block.block_id}｜${block.locator}】\n${block.text}`).join('\n\n')
-          });
-          options.onProgress?.(
-            `模型输出 JSON 不完整（${message.slice(0, 100)}），自动把 ${chunk.blocks.length} 个块拆为 ${firstBlocks.length}+${secondBlocks.length} 后重试...`
-          );
-          await processChunk(makeSubChunk(firstBlocks), `${label}a`, depth + 1);
-          await processChunk(makeSubChunk(secondBlocks), `${label}b`, depth + 1);
-          return;
-        }
+        if (isFormatError && await splitAndRetry(message)) return;
         throw error;
       }
       mergeChunk(output, chunk, options.materialId, options.effectiveTextDigest, state);
@@ -642,7 +685,7 @@ export async function extractFactsForRevision(
       if (/模型通道不可用|未配置.*(密钥|模型)|隐私模式已禁止云端模型/.test(message)) {
         return { status: 'blocked', errors: [], warnings: [], counts, attempts: attempt - 1, message: `${message}；未把部分结果标为完成` };
       }
-      if (error instanceof SyntaxError || /可解析的 JSON|模型未返回抽取内容/.test(message)) {
+      if (error instanceof SyntaxError || error instanceof ModelOutputFormatError || /可解析的 JSON|模型未返回抽取内容/.test(message)) {
         formatFailure = message;
       } else {
         modelFailure = message;
