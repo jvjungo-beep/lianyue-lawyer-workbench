@@ -148,6 +148,10 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
       return;
     }
     void load();
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !busyRef.current.size) void load({ preserveConflicts: true });
+    }, 15000);
+    return () => window.clearInterval(timer);
   }, [open, load]);
 
   const members = useMemo(() => config?.members || overview.members || [], [config, overview.members]);
@@ -254,7 +258,10 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
         content: input.content,
         assigneePersonKey: input.assigneePersonKey
       };
-      if (input.type !== 'comment') request.baseStatusEventId = input.baseStatusEventId || getTeamTodoBaseStatusEventId(todo);
+      if (input.type !== 'comment') {
+        request.requireCurrentBase = true;
+        request.baseStatusEventId = input.baseStatusEventId === undefined ? getTeamTodoBaseStatusEventId(todo) ?? null : input.baseStatusEventId;
+      }
       return request;
     });
     eventRequestsRef.current = reusable.requests;

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
+import { assertSafeLocalSqliteRoot, isIgnoredSyncNoiseFile, isNutstoreConflictFileName } from './nutstoreGuard.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type {
@@ -286,6 +287,10 @@ function parsePerson(value: unknown): TeamPerson {
     name: requiredString(raw.name, '成员姓名', 200),
     workLogFolder: requiredString(raw.workLogFolder, '工作日志目录', 4000),
     ...(lawyerId ? { lawyerId } : {}),
+    ...(typeof raw.memberUuid === 'string' ? {
+      memberUuid: raw.memberUuid, identityConfirmed: raw.identityConfirmed === true,
+      aliases: Array.isArray(raw.aliases) ? raw.aliases.filter(k => typeof k === 'string') : []
+    } : {}),
     available: raw.available
   };
 }
@@ -325,6 +330,7 @@ export function readTeamTodoConfig(): TeamTodoConfig {
 }
 
 export function writeTeamTodoConfig(config: TeamTodoConfig): void {
+  assertSafeLocalSqliteRoot(teamTodoPrivateRoot());
   ensurePrivateDirectory(teamTodoPrivateRoot());
   const target = teamTodoConfigPath();
   const payload = encodedRecord({ schemaVersion: 1, ...config });
@@ -364,7 +370,7 @@ function parseItem(raw: unknown, expectedTodoId: string): TeamTodoItem {
     active: true,
     createdAt: validCreatedAt(value.createdAt),
     events: [],
-    ...(caseId ? { caseId } : {}),
+    ...(value.portableCaseId ? { portableCaseId: requiredString(value.portableCaseId, 'portableCaseId', 256) } : caseId ? { caseId } : {}),
     ...(caseNameSnapshot ? { caseNameSnapshot } : {}),
     ...(dueAt ? { dueAt } : {}),
     source: value.source,
@@ -397,9 +403,9 @@ function parseEvent(raw: unknown, expectedEventId: string): TeamTodoEvent {
   };
 }
 
-function temporaryName(name: string): boolean {
-  const lower = name.toLowerCase();
-  return name.startsWith('.') || name.startsWith('~$') || lower.endsWith('.tmp') || lower.endsWith('.partial') || lower.endsWith('.writing');
+function temporaryName(name: string, issues: TeamTodoIssue[]): boolean {
+  if (isNutstoreConflictFileName(name)) issues.push(issue('sync_copy', '保留冲突副本，请核对原件：' + name));
+  return isIgnoredSyncNoiseFile(name);
 }
 
 function safeChild(parent: string, name: string): string {
@@ -422,7 +428,7 @@ function readItemFiles(itemsDir: string, issues: TeamTodoIssue[]): Map<string, T
     return records;
   }
   for (const entry of entries) {
-    if (temporaryName(entry.name)) continue;
+    if (temporaryName(entry.name, issues)) continue;
     const match = TODO_FILE_PATTERN.exec(entry.name);
     const target = safeChild(itemsDir, entry.name);
     if (!match) {
@@ -456,7 +462,7 @@ function readEventFiles(eventsRoot: string, records: Map<string, TeamTodoRawReco
     return;
   }
   for (const entry of entries) {
-    if (temporaryName(entry.name)) continue;
+    if (temporaryName(entry.name, issues)) continue;
     const todoId = entry.name;
     const eventDir = safeChild(eventsRoot, todoId);
     if (!TODO_ID_PATTERN.test(todoId)) {
@@ -482,7 +488,7 @@ function readEventFiles(eventsRoot: string, records: Map<string, TeamTodoRawReco
       continue;
     }
     for (const eventEntry of eventEntries) {
-      if (temporaryName(eventEntry.name)) continue;
+      if (temporaryName(eventEntry.name, issues)) continue;
       const target = safeChild(eventDir, eventEntry.name);
       const match = EVENT_FILE_PATTERN.exec(eventEntry.name);
       if (!match) {
@@ -499,7 +505,7 @@ function readEventFiles(eventsRoot: string, records: Map<string, TeamTodoRawReco
   }
 }
 
-export function readTeamTodoStore(todoRoot: string): TeamTodoStoreSnapshot {
+function readDiskSnapshot(todoRoot: string): TeamTodoStoreSnapshot {
   const issues: TeamTodoIssue[] = [];
   const records = new Map<string, TeamTodoRawRecord>();
   if (!todoRoot) return { records: [], issues };
@@ -564,4 +570,34 @@ export function appendTeamTodoEventRecord(todoRoot: string, todoId: string, even
   assertDirectory(eventDir, '待办事件目录');
   const target = safeChild(eventDir, `${event.eventId}.json`);
   atomicPublishNew(target, encodedRecord({ schemaVersion: 1, ...event }));
+}
+
+// 只追加目录中，已经读过的事件不应消失。保留最近完整快照，避免重新显示已办结事项。
+export function readTeamTodoStore(todoRoot: string): TeamTodoStoreSnapshot {
+  if (!todoRoot) return { records: [], issues: [] };
+  const key = crypto.createHash('sha256').update(path.resolve(todoRoot).normalize('NFC')).digest('hex');
+  const file = path.join(teamTodoPrivateRoot(), 'todo-cache-' + key + '.json');
+  const disk = readDiskSnapshot(todoRoot);
+  const previous: TeamTodoRawRecord[] = lstatIfExists(file)?.isFile()
+    ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
+  const byId = new Map(disk.records.map(r => [r.item.todoId, r]));
+  let changed = false;
+  const lost = previous.some(old => {
+    const now = byId.get(old.item.todoId);
+    if (!now) return true;
+    if (JSON.stringify(now.item) !== JSON.stringify(old.item)) changed = true;
+    const events = new Map(now.events.map(e => [e.eventId, JSON.stringify(e)]));
+    return old.events.some(e => events.get(e.eventId) !== JSON.stringify(e));
+  });
+  if (lost || (disk.records.length && !lstatIfExists(path.join(todoRoot, 'events')))) {
+    disk.issues.push(issue('events_unavailable', '待办或事件尚未同步完整，保留上次状态并暂停写入'));
+    if (previous.length) disk.records = previous;
+  } else if (changed) {
+    disk.issues.push(issue('items_unavailable', '原始待办文件已被改写，请核对冲突后再操作'));
+  } else if (disk.records.length && JSON.stringify(previous) !== JSON.stringify(disk.records)) {
+    assertSafeLocalSqliteRoot(teamTodoPrivateRoot());
+    ensurePrivateDirectory(teamTodoPrivateRoot());
+    atomicReplace(file, Buffer.from(JSON.stringify(disk.records)));
+  }
+  return disk;
 }

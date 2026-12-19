@@ -1058,8 +1058,12 @@ export type TeamTodoStatus = 'pending' | 'completed' | 'cancelled' | 'conflict';
 export type TeamTodoEventType = 'completed' | 'reopened' | 'comment' | 'cancelled' | 'reassigned';
 
 export interface TeamPerson {
-  /** 由规范化工作日志目录绝对路径散列生成；同名不同目录不会合并。 */
+  /** 跨设备成员 UUID 的紧凑形式。 */
   personKey: string;
+  memberUuid?: string;
+  identityConfirmed?: boolean;
+  /** 旧版路径编号仅在本机解析，不写入共享记录。 */
+  aliases?: string[];
   name: string;
   workLogFolder: string;
   /** 仅在律师名册中存在唯一精确同名时关联。 */
@@ -1091,6 +1095,7 @@ export interface TeamTodoItem {
   active: boolean;
   createdAt: string;
   events: TeamTodoEvent[];
+  portableCaseId?: string;
   caseId?: string;
   caseNameSnapshot?: string;
   /** 仅保存调用方明确提供的日期，不由正文推断。 */
@@ -1110,7 +1115,7 @@ export interface TeamTodoIssue {
 export interface TeamTodoConfig {
   /** 共享的只追加待办数据目录；空字符串表示尚未配置。 */
   todoRoot: string;
-  /** 工作日志根目录，仅读取第一层目录项。 */
+  /** 工作日志根目录，第一层为成员目录。 */
   workLogRoot: string;
   currentOperatorPersonKey: string | null;
   /** fromUserId -> TeamPerson.personKey，仅存本机私有配置。 */
@@ -1145,6 +1150,7 @@ export interface CreateTeamTodoInput {
 }
 
 export interface AddTeamTodoEventInput {
+  requireCurrentBase?: boolean;
   type: TeamTodoEventType;
   operatorPersonKey: string;
   operationId: string;

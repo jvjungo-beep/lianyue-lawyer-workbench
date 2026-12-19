@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import { isIgnoredSyncNoiseFile, isNutstoreConflictFileName } from './nutstoreGuard.js';
+import { memberIdentity, canonicalKey, confirmMember, migrateMembers } from './modules/teamCollab/member.js';
+import { localCase, portableCase } from './modules/teamCollab/cases.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -89,11 +92,6 @@ function normalizedPersonPath(folder: string): string {
   return path.resolve(path.normalize(folder)).normalize('NFC');
 }
 
-function personKeyForFolder(folder: string): string {
-  const digest = crypto.createHash('sha256').update(normalizedPersonPath(folder), 'utf8').digest('hex');
-  return `person_${digest.slice(0, 32)}`;
-}
-
 function ignoredWorkLogDirectory(name: string): boolean {
   const lower = name.toLowerCase();
   if (!name || name.startsWith('.') || name.startsWith('~') || name.startsWith('~$')) return true;
@@ -152,8 +150,10 @@ async function discoverMembersForConfig(config: TeamTodoConfig): Promise<Discove
   const previous = new Map(config.members.map((member) => [member.personKey, member]));
   const roster = await rosterNameMatches();
   const discovered: TeamPerson[] = [];
+  let issue: TeamTodoIssue | undefined;
   for (const entry of entries) {
-    if (ignoredWorkLogDirectory(entry.name) || entry.isSymbolicLink()) continue;
+    if (isNutstoreConflictFileName(entry.name)) issue = { code: 'worklog_root_unavailable', message: '成员目录存在冲突副本，请先核对' };
+    if (isIgnoredSyncNoiseFile(entry.name) || ignoredWorkLogDirectory(entry.name) || entry.isSymbolicLink()) continue;
     const folder = path.join(root, entry.name);
     try {
       const stat = fs.lstatSync(folder);
@@ -162,11 +162,23 @@ async function discoverMembersForConfig(config: TeamTodoConfig): Promise<Discove
       continue;
     }
     const workLogFolder = normalizedPersonPath(folder);
-    const personKey = personKeyForFolder(workLogFolder);
     const name = normalizedPersonName(entry.name);
+    let identity: ReturnType<typeof memberIdentity>;
+    try {
+      identity = memberIdentity(workLogFolder, name, config.members);
+      const duplicate = discovered.find(m => m.personKey === identity.personKey || m.name === name);
+      if (duplicate) {
+        duplicate.available = false;
+        throw new Error('有重复的身份或姓名');
+      }
+    } catch (error) {
+      issue = { code: 'worklog_root_unavailable', message: name + '：' + (error as Error).message };
+      continue;
+    }
+    const { personKey } = identity;
     const lawyerId = roster ? roster.get(name) : previous.get(personKey)?.lawyerId;
     discovered.push({
-      personKey,
+      ...identity,
       name,
       workLogFolder,
       ...(lawyerId ? { lawyerId } : {}),
@@ -176,16 +188,19 @@ async function discoverMembersForConfig(config: TeamTodoConfig): Promise<Discove
   const currentKeys = new Set(discovered.map((member) => member.personKey));
   const members = [
     ...discovered,
-    ...config.members.filter((member) => !currentKeys.has(member.personKey)).map((member) => ({ ...member, available: false }))
+    ...config.members.filter((member) => !currentKeys.has(member.personKey) && !discovered.some(m => m.aliases?.includes(member.personKey))).map((member) => ({ ...member, available: false }))
   ].sort((a, b) => Number(b.available) - Number(a.available) || a.name.localeCompare(b.name, 'zh-Hans-CN') || a.workLogFolder.localeCompare(b.workLogFolder));
-  return { members };
+  return { members, issue };
 }
 
 async function discoverMembersInternal(): Promise<DiscoveryResult> {
   return withLock(configLockKey(), async () => {
     const config = readTeamTodoConfig();
     const discovery = await discoverMembersForConfig(config);
-    if (!sameMembers(discovery.members, config.members)) writeTeamTodoConfig({ ...config, members: discovery.members });
+    if (!sameMembers(discovery.members, config.members)) {
+      migrateMembers(config, discovery.members);
+      writeTeamTodoConfig(config);
+    }
     return discovery;
   });
 }
@@ -227,7 +242,7 @@ export async function updateTeamTodoConfig(patch: TeamTodoConfigPatch): Promise<
 
     // 保存目录的同一次调用就完成成员发现，调用方无需再点一次“同步”才能选择记录人。
     const discovery = await discoverMembersForConfig(next);
-    next.members = discovery.members;
+    migrateMembers(next, discovery.members);
     if (next.currentOperatorPersonKey && !next.members.some((member) => member.personKey === next.currentOperatorPersonKey && member.available)) {
       next.currentOperatorPersonKey = null;
     }
@@ -238,7 +253,9 @@ export async function updateTeamTodoConfig(patch: TeamTodoConfigPatch): Promise<
         if (!next.members.some((member) => member.personKey === personKey && member.available)) {
           throw teamTodoError('当前操作人必须来自已发现且可用的团队成员', 400);
         }
+        if (discovery.issue) throw teamTodoError(discovery.issue.message, 503);
         next.currentOperatorPersonKey = personKey;
+        confirmMember(next.members.find(m => m.personKey === personKey)!);
       }
     }
     if (patch.wechatBindings !== undefined) next.wechatBindings = normalizeBindingRecord(patch.wechatBindings, next.members);
@@ -318,7 +335,7 @@ function createFingerprint(input: NormalizedCreateInput | TeamTodoItem): string 
     assignee,
     source: input.source,
     dueAt: input.dueAt || null,
-    caseId: input.caseId || null,
+    caseId: ('portableCaseId' in input && input.portableCaseId) || (input.caseId && portableCase(input.caseId)) || null,
     caseNameSnapshot: input.caseNameSnapshot || null
   });
 }
@@ -557,7 +574,19 @@ function itemFromSnapshot(snapshot: TeamTodoStoreSnapshot, todoId: string): Team
   const materialized = materializeStore(snapshot);
   const item = materialized.records.get(todoId)?.item || materialized.items.find((candidate) => candidate.todoId === todoId);
   if (!item) throw teamTodoError(`待办不存在或创建记录损坏：${todoId}`, 404);
-  return item;
+  return localItem(item, readTeamTodoConfig().members);
+}
+
+function localItem(item: TeamTodoItem, members: TeamPerson[]): TeamTodoItem {
+  const key = (id: string) => canonicalKey(members, id);
+  return {
+    ...item, recordedBy: key(item.recordedBy), assignee: key(item.assignee),
+    ...(item.portableCaseId ? { caseId: localCase(item.portableCaseId) } : {}),
+    events: item.events.map(event => ({
+      ...event, operator: key(event.operator),
+      ...(event.assigneePersonKey ? { assigneePersonKey: key(event.assigneePersonKey) } : {})
+    }))
+  };
 }
 
 function existingCreateOperation(snapshot: TeamTodoStoreSnapshot, input: NormalizedCreateInput): string | null {
@@ -609,14 +638,15 @@ export async function createTeamTodo(input: CreateTeamTodoInput | object): Promi
       active: true,
       createdAt: now,
       events: [],
-      ...(normalized.caseId ? { caseId: normalized.caseId } : {}),
+      ...(normalized.caseId ? { portableCaseId: portableCase(normalized.caseId) } : {}),
       ...(normalized.caseNameSnapshot ? { caseNameSnapshot: normalized.caseNameSnapshot } : {}),
       ...(normalized.dueAt ? { dueAt: normalized.dueAt } : {}),
       source: normalized.source,
       operationId: normalized.operationId
     };
     createTeamTodoItemRecord(config.todoRoot, item);
-    return itemFromSnapshot(readTeamTodoStore(config.todoRoot), item.todoId);
+    const created = itemFromSnapshot(readTeamTodoStore(config.todoRoot), item.todoId);
+    return normalized.caseId ? { ...created, caseId: normalized.caseId } : created;
   });
 }
 
@@ -701,6 +731,10 @@ export async function addTeamTodoEvent(todoId: string, input: AddTeamTodoEventIn
     if (existing) return itemFromSnapshot(readTeamTodoStore(config.todoRoot), existing);
     if (!currentMaterialized) throw teamTodoError(`待办不存在或无法归并：${normalizedTodoId}`, 404);
     const canonicalTodoId = currentMaterialized.item.todoId;
+    if ('requireCurrentBase' in input && input.requireCurrentBase && normalized.type !== 'comment' &&
+        (!normalized.baseProvided || normalized.baseStatusEventId !== currentMaterialized.statusEventId)) {
+      throw teamTodoError('负责人或状态已变化，请刷新后再确认操作', 409);
+    }
     if (currentMaterialized.item.status === 'conflict' && normalized.type !== 'comment') {
       throw teamTodoError('该待办存在并发状态冲突，状态待核对；只允许追加评论说明', 409);
     }
@@ -743,11 +777,17 @@ function sortActiveItems(items: TeamTodoItem[]): TeamTodoItem[] {
 }
 
 export async function getTeamTodoOverview(): Promise<TeamTodoOverview> {
-  const config = readTeamTodoConfig();
   const discovery = await discoverMembersInternal();
+  const config = readTeamTodoConfig();
   const snapshot = config.todoRoot ? readTeamTodoStore(config.todoRoot) : { records: [], issues: [] };
   const materialized = materializeStore(snapshot);
   const issues = [...snapshot.issues, ...materialized.issues, ...(discovery.issue ? [discovery.issue] : [])];
+  materialized.items = materialized.items.map(item => localItem(item, discovery.members));
+  for (const item of materialized.items) {
+    if (item.portableCaseId && !item.caseId) issues.push({ code: 'case_unbound', todoId: item.todoId, message: '待办关联案件尚未映射，请在对应案件的日志面板核对' });
+    if (item.assignee !== WECHAT_UNBOUND_PERSON_KEY && !discovery.members.some(m => m.personKey === item.assignee && m.available))
+      issues.push({ code: 'unknown_member', todoId: item.todoId, message: '旧待办负责人无法识别，请核对后改派' });
+  }
   const currentOperator = config.currentOperatorPersonKey
     ? discovery.members.find((member) => member.personKey === config.currentOperatorPersonKey && member.available)
     : undefined;

@@ -592,3 +592,37 @@ test('微信绑定只使用显式模拟 fromUserId，可解析到已发现成员
     : '';
   assert.doesNotMatch(sharedText, /synthetic-wechat-user/);
 });
+
+test('异构目录、NFC 与首次改派：跨设备收件、旧画面拒办、同步中断保留历史', async () => {
+  const other = path.join(fixture.root, 'windows');
+  const logs = path.join(other, 'logs');
+  const todos = path.join(other, 'todos');
+  fs.mkdirSync(path.join(fixture.workLogRoot, 'Cafe\u0301'));
+  const author = (await discoverTeamMembers()).find(m => m.name === 'Café')!;
+  const t = await createTeamTodo({ content: '异构交办', recordedByPersonKey: fixture.zhang.personKey,
+    assigneePersonKey: author.personKey, source: 'workbench', operationId: 'cross' });
+  fs.mkdirSync(path.join(logs, 'Café'), { recursive: true });
+  fs.cpSync(path.join(fixture.workLogRoot, '张律师'), path.join(logs, '张律师'), { recursive: true });
+  fs.cpSync(fixture.todoRoot, todos, { recursive: true });
+  process.env.TEAM_TODO_DATA_ROOT = path.join(other, 'private');
+  await updateTeamTodoConfig({ workLogRoot: logs, todoRoot: todos });
+  await updateTeamTodoConfig({ currentOperatorPersonKey: author.personKey });
+  const v = await getTeamTodoOverview();
+  assert.equal(v.activeItems[0].assignee, v.currentOperator?.personKey);
+  const reassigned = await addTeamTodoEvent(t.todoId, { type: 'reassigned', operationId: 'change',
+    operatorPersonKey: author.personKey, assigneePersonKey: fixture.zhang.personKey, baseStatusEventId: null });
+  await rejectsStatus(addTeamTodoEvent(t.todoId, { type: 'completed', operationId: 'stale',
+    operatorPersonKey: author.personKey, baseStatusEventId: null, requireCurrentBase: true }), 409);
+  await addTeamTodoEvent(t.todoId, { type: 'completed', operationId: 'fresh',
+    operatorPersonKey: fixture.zhang.personKey, baseStatusEventId: latestStatusEvent(reassigned), requireCurrentBase: true });
+  fs.renameSync(path.join(todos, 'events'), path.join(other, 'delayed'));
+  for (const offline of [false, true]) {
+    if (offline) fs.renameSync(todos, todos + '-offline');
+    const overview = await syncTeamTodos();
+    assert.equal(overview.historyItems[0].status, 'completed');
+    assert.equal(overview.activeItems.length, 0);
+    assert.ok(overview.issues.some(i => i.code === 'events_unavailable'));
+    await rejectsStatus(addTeamTodoEvent(t.todoId, { type: 'comment', operatorPersonKey: author.personKey,
+      operationId: 'blocked', content: '拒写' }), 503);
+  }
+});
