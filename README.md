@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.145`**（模块 7 macOS 9 组回归纳入根 `test:module7`/`test:all` 门禁；新增模块 4–7 已有 SKILL 借鉴台账；`retainer-offline` 原 ZIP 仍待路径、真实验收仍留待后补） · 累计迭代：**145 个版本**（`v0.1` → `v0.145`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.146`**（模块 6 案卷角标接入右侧原件预览：复用 `handleJumpCitation` 按物理页打开并高亮，保留未保存编辑确认；模块 7 macOS 回归已在根门禁；`retainer-offline` ZIP 与真实验收仍待后补） · 累计迭代：**146 个版本**（`v0.1` → `v0.146`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.146` | 2026-12-19 | 模块 6 候选 `source_citation` 接入既有右侧预览跳转 `handleJumpCitation`：点击「打开原件核对·Pn」定位已登记原件物理页并高亮，保留未保存预览确认；无文档/页不显示；未跑真实浏览器验收；全量611/611、117/117、4/4、140+1、module7 PASS | [HANDOVER_v0.146.md](docs/handover/HANDOVER_v0.146.md) |
 | `v0.145` | 2026-12-19 | 根 `test:module7` 并纳入 `test:all`，全量实跑追加模块 7 9/9 PASS；新增 SKILL 机制复用台账（模块 4–7 已落地/仅参考/不做/边界）；服务端 611/611、Web 117/117、MCP 4/4、Python140+1；真实来源/验收仍待，模块5 ZIP未找到 | [HANDOVER_v0.145.md](docs/handover/HANDOVER_v0.145.md) |
 | `v0.144` | 2026-12-19 | 模块 6 统一案卷引用契约：`FactSourceCitation`、物理页解析、登记文档/SHA 唯一回退、候选 UI 引用、确认版 JSON `sourceCitationContract/clickableRefs`；不写回封存真源；新增 2 单测、全量构建与服务端 611/611、Web 117/117、MCP 4/4、Python 140+1；真实材料验收仍留待后补 | [HANDOVER_v0.144.md](docs/handover/HANDOVER_v0.144.md) |
 | `v0.143` | 2026-12-19 | 模块 7 `element-complaint-pipeline 1.12.0` vendor 参考副本落库（未接入业务）：Windows 反斜杠模板载体规范化、`ELEMENT_COMPLAINT_PIPELINE_SKILLS_ROOT` 覆盖、测试去 D:/C: 硬编码、Git `-text` 保字节；bundled Python 回归 **7/9 → 9/9**、模板 check 67/67、preflight 夹具 PASS；真实三源未安装，模块 7 真实生成未验证；模块 5 `retainer-offline` ZIP 未找到待路径；全量构建与 609/609、117/117、4/4、140+1 通过 | [HANDOVER_v0.143.md](docs/handover/HANDOVER_v0.143.md) |

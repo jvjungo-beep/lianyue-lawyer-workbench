@@ -2,6 +2,8 @@
 
 > **强制协作规则**：本项目采用增量交接制度。任何 Agent 或开发者每完成一轮有效迭代，都必须在本目录新增对应版本的 `HANDOVER_vX.Y.md`，并在下表登记，确保后续接手者无需翻看历史聊天记录即可完整理解设计思路、踩坑约束与当前状态。
 >
+> **v0.146 模块 6 引用跳转（2026-12-19；`source_citation` 角标接右侧已登记原件预览并定位高亮、沿用 dirty 确认；真实浏览器走查/真实验收仍待；retainer-offline ZIP仍缺路径）**：[HANDOVER_v0.146.md](HANDOVER_v0.146.md)
+>
 > **v0.145 门禁更新（2026-12-19；模块 7 macOS 9 组回归纳入根 `test:module7`/`test:all`，新增 SKILL 机制借鉴台账；真实来源/验收与模块5 ZIP仍待）**：[HANDOVER_v0.145.md](HANDOVER_v0.145.md)
 >
 > **v0.144 模块 6 引用契约（2026-12-19；候选/确认版导出派生 case-qa 同形物理页角标、缺唯一文档或页不伪造 ref；真实验收仍待补；retainer-offline ZIP 仍未找到）**：[HANDOVER_v0.144.md](HANDOVER_v0.144.md)
@@ -55,6 +57,7 @@
 
 | 版本 | 日期 | 摘要 | 文档链接 |
 | :--- | :--- | :--- | :--- |
+| **v0.146** | 2026-12-19 | 模块 6 候选引用接右侧原件预览：`FactChronologyPanel` 派生引用按钮调用既有 `handleJumpCitation`，保持未保存编辑确认/已登记原件物理页高亮；未新增网络/OCR；全量611/611、117/117、4/4、140+1、module7 PASS；真实走查/验收仍待，模块5 ZIP仍缺 | [HANDOVER_v0.146.md](HANDOVER_v0.146.md) |
 | **v0.145** | 2026-12-19 | 根 `test:module7` 纳入 `test:all`，全量实跑服务端611/611、Web117/117、MCP4/4、Python140+1、module7 PASS；SKILL 机制复用台账落地（已做/仅参考/不做/待做）；真实三源/真实验收与模块5 retainer-offline ZIP 仍待 | [HANDOVER_v0.145.md](HANDOVER_v0.145.md) |
 | **v0.144** | 2026-12-19 | 模块 6 统一案卷来源引用：`FactSourceCitation`、物理页解析、登记文档/SHA唯一回退、候选 UI 角标、确认版导出 `sourceCitationContract`；不改封存源；定向9/9、服务端611/611、Web117/117、MCP4/4、Python140+1；模块5 ZIP仍待路径、真实验收仍留待 | [HANDOVER_v0.144.md](HANDOVER_v0.144.md) |
 | **v0.143** | 2026-12-19 | 模块 7 写文书流水线 macOS 兼容 vendor 参考包：反斜杠模板载体规范化、可配置源技能根、测试去 Windows 路径、夹具显式占位、Git `-text` 保字节；回归 7/9→9/9、67/67 carrier、应用 609/609 等全绿；未接入、真实三源未安装、许可未确认；模块 5 retainer-offline ZIP 未找到；legal-drafting 暂不引入 | [HANDOVER_v0.143.md](HANDOVER_v0.143.md) |

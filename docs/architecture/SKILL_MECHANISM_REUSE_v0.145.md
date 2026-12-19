@@ -23,7 +23,7 @@
 | 来源 | 借鉴点 | 已落地 | 未落地/边界 |
 | :--- | :--- | :--- | :--- |
 | `legal-fact-chronology` | Q/P/F/R + 覆盖账 + 摘要绑定 + `review/finalize` | 唯一候选真源；v0.142 已接单批复核/封存/导出 | 跨批归并、时间规范化、幂等/后台、真实律师复核未完成 |
-| `case-qa` / `hearing-preparation` | 可点击物理页角标 `[[ref:docId#page=n|简称·Pn]]` | v0.144：`FactSourceCitation`、候选视图显示、确认版 JSON `sourceCitationContract/clickableRefs`；缺唯一文档/页 `ref=null` | **尚未接前端点击跳转预览**，现为显示/可复制；不把 ref 当事实真实性 |
+| `case-qa` / `hearing-preparation` | 可点击物理页角标 `[[ref:docId#page=n|简称·Pn]]` | v0.144：`FactSourceCitation`、候选视图显示、确认版 JSON `sourceCitationContract/clickableRefs`；缺唯一文档/页 `ref=null`。v0.146：复用 `handleJumpCitation`，来源区按钮打开右侧原件并定位/高亮对应物理页，保留未保存编辑确认 | 真实 PDF 预览 DOM 走查未跑；不把 ref 当事实真实性 |
 | `doc-deep-read` | 精读基础要素（形成日期、主体、金额、签章/形式要件）与风险提示、逐条来源 | 复用其角标格式与“每项须能回原文”的约束；现有 P/F/R 已覆盖人物、时间、原文 | 尚未把“签章状态/形式瑕疵/补强建议”变成独立结构化字段；需扩 skill schema/验证/UI 后再做，不能用模型自由文本冒充已提取 |
 | `build-evidence-bundle` | 请求/抗辩→要件→待证事实→证据作用→材料位置的覆盖矩阵、证明对象/边界、来源缺失阻断 | 原则借鉴：确认版仅导出已封存材料，引用不能悬空；`noRefPolicy`、block/material 原链路保留 | **不自动把事实映射为诉讼主张/证明目的**；这要律师确认的 `proof_targets`/`proof_claims`，不能凭模型生成证明力结论；适配器留后续 |
 | `criminal-review` | 冻结范围、`sourceRefs`、断点/进度 | 仅方向参考 | M6 目前同步单批、无断点续跑/幂等键；未宣称复用到位 |

@@ -6,6 +6,13 @@
 
 ---
 
+## v0.146（2026-12-19）— 模块 6 案卷引用角标接入原件预览定位
+
+- **接线**：`FactChronologyPanel` 新增可选 `onJumpCitation`；有 `document_id`+物理 `page` 的派生引用显示「打开原件核对 · Pn」，`App.tsx` 传入既有 `handleJumpCitation`，复用未保存编辑确认、选中已登记原件、设置物理页并高亮。无文档/页/回调不显示按钮，不拼文件路径，不触发 OCR/视觉/网络。
+- **边界**：未修改后端/数据库；`source_citation` 仍为派生字段，不回写封存修订。没有新增真实浏览器/DOM 交互自动化测试；类型检查+全量测试通过，真实预览走查仍等待用户允许的真实验收阶段。
+- **实测**：四包 `pnpm build` exit 0；`pnpm test:all` 服务端 611/611、Web 117/117、MCP 4/4、委托器 Python 140 OK+Node 1/1、模块 7 PASS；本地 tag `v0.146`。
+- `retainer-offline` ZIP 再次检查常见位置仍未找到；模块 7 真实三源/许可/接入与真实合同/WPS/37 页验收仍未完成。
+
 ## v0.145（2026-12-19）— 模块 7 macOS 回归纳入根门禁；已有 SKILL 借鉴台账
 
 - **根测试门禁**：`package.json` 新增 `pnpm test:module7`（运行 vendored `element-complaint-pipeline` 的 9 组回归），并追加到 `pnpm test:all`；不新增依赖、不改锁文件。缺失真实 KAI/humanizer/filler 仍由明确标注的空占位夹具覆盖 runner 路径契约，不代表真实正文生成。
