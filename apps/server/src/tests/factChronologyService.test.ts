@@ -186,17 +186,20 @@ test('模型被禁用时返回 blocked，零外呼且不把部分结果标为完
   const sourcePath = path.join(created.rootPath, ...relPath.split('/'));
   await makePdf(sourcePath, 3);
   const registered = await registerCaseFile(caseId, relPath, { previewOnly: true });
-  let modelCalls = 0;
-  const fakeParse = async () => ({
-    pages: [
-      { pageNumber: 1, text: '补充协议', locatorType: 'physical_page' as const },
-      { pageNumber: 2, text: '第二条 履行期限', locatorType: 'physical_page' as const },
-      { pageNumber: 3, text: '第三条 争议解决', locatorType: 'physical_page' as const }
-    ],
-    pageCount: 3,
-    parseMethod: 'mineru_ocr' as const,
-    parseStatus: 'ready' as const
-  });
+  let parseCalls = 0;
+  const fakeParse = async () => {
+    parseCalls += 1;
+    return {
+      pages: [
+        { pageNumber: 1, text: '补充协议', locatorType: 'physical_page' as const },
+        { pageNumber: 2, text: '第二条 履行期限', locatorType: 'physical_page' as const },
+        { pageNumber: 3, text: '第三条 争议解决', locatorType: 'physical_page' as const }
+      ],
+      pageCount: 3,
+      parseMethod: 'mineru_ocr' as const,
+      parseStatus: 'ready' as const
+    };
+  };
   const result = await runFactChronologyForDocument(caseId, registered.document.id, {
     parseDocument: fakeParse as never,
     classifier: null,
@@ -205,12 +208,10 @@ test('模型被禁用时返回 blocked，零外呼且不把部分结果标为完
   assert.equal(result.ok, false);
   assert.equal(result.status, 'blocked');
   assert.match(result.message || '', /模型/);
-  assert.equal(modelCalls, 0);
+  assert.equal(parseCalls, 0, '模型前置阻断必须发生在任何 OCR 调用之前');
   const view = getFactChronologyView(caseId);
-  assert.equal(view.status, 'blocked');
-  assert.equal(view.batches[0].confirmedExportAvailable, false);
-  assert.equal(view.batches[0].facts?.length || 0, 0);
-  assert.equal(view.batches[0].chronology?.events.length || 0, 0);
+  assert.equal(view.status, 'not_started');
+  assert.equal(view.batches.length, 0, '前置阻断不得创建伪 blocked 批次或伪造候选');
 });
 
 test('真实长输出回归：单组模型 JSON 被截断时自动二分内容块重试，保留已成功块并完成候选', async () => {

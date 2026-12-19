@@ -256,6 +256,18 @@ function createDefaultClassifier(): { classifier?: FactModelClassifier; blockedM
   }
 }
 
+/**
+ * 在做任何 PRO 4000 OCR 之前先确认本次抽取是否具备可用模型通道。
+ * 显式禁用、缺少密钥或隐私模式禁止云端模型时返回 blocked 信息且不初始化外呼。
+ */
+export function resolveFactModelForRun(
+  explicit?: FactModelClassifier | null
+): { classifier?: FactModelClassifier; blockedMessage?: string } {
+  if (explicit === null) return { blockedMessage: '抽取模型已被禁用' };
+  if (explicit) return { classifier: explicit };
+  return createDefaultClassifier();
+}
+
 interface RawFact {
   key: string;
   statement: string;
@@ -600,12 +612,7 @@ export async function extractFactsForRevision(
   if (!blocks.length) {
     return { status: 'failed', errors: ['候选修订没有可读取的内容块'], warnings: [], counts, attempts: 0 };
   }
-  const explicitNull = options.classifier === null;
-  const resolved = explicitNull
-    ? { classifier: undefined as FactModelClassifier | undefined, blockedMessage: '抽取模型已被禁用' }
-    : options.classifier
-      ? { classifier: options.classifier }
-      : createDefaultClassifier();
+  const resolved = resolveFactModelForRun(options.classifier);
   if (!resolved.classifier) {
     return {
       status: 'blocked',

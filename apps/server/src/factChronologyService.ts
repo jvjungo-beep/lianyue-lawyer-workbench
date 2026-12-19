@@ -32,6 +32,7 @@ import {
 } from './factChronologyGovernance.js';
 import {
   extractFactsForRevision,
+  resolveFactModelForRun,
   type FactModelClassifier,
   type FactWorkerBlock,
   type FactWorkerValidation
@@ -241,6 +242,15 @@ export async function runFactChronologyForDocument(
     const sourceAbs = safe.absPath;
     const sourceShaBefore = sha256File(sourceAbs);
     const parseDocument = deps.parseDocument || parseDocumentForFactExtraction;
+    // 隐私/密钥前置：模型显式禁用、未配置或隐私模式禁止云端时，必须在任何 OCR 外呼之前返回 blocked。
+    const modelPreflight = resolveFactModelForRun(deps.classifier);
+    if (!modelPreflight.classifier) {
+      return {
+        ok: false,
+        status: 'blocked',
+        message: `${modelPreflight.blockedMessage || '模型通道不可用'}；未发起任何外部 OCR 或模型请求`
+      };
+    }
     const caseDir = await ensureSkillCaseDir(caseId);
     const cacheDir = path.join(factBaseDir(), '.ocr-cache', caseId);
     fs.mkdirSync(cacheDir, { recursive: true });
@@ -366,7 +376,7 @@ export async function runFactChronologyForDocument(
 
     deps.onProgress?.('PRO 4000 OCR 完成，正在抽取原文、人物、事实与覆盖账...');
     const workerResult = await extractFactsForRevision(revisionAbs, blocks, {
-      classifier: deps.classifier,
+      classifier: modelPreflight.classifier,
       attempts: deps.maxAttempts ?? 2,
       materialId,
       effectiveTextDigest: material.effective_text_digest,
