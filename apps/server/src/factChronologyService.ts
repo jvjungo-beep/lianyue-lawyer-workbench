@@ -12,7 +12,7 @@ import type {
   FactChronologyValidationView
 } from '@litigation/shared';
 import { runtimeConfig } from './config.js';
-import { getCaseRow, getDocument } from './db.js';
+import { getCaseRow, getDocument, listDocumentsWithSha } from './db.js';
 import { inspectSafeCasePath } from './caseFiles.js';
 import { parseDocumentForFactExtraction } from './documentAccess.js';
 import { assertSafeLocalSqliteRoot } from './nutstoreGuard.js';
@@ -30,6 +30,7 @@ import {
   readFactOutputCurrent,
   readFactPublicationManifest
 } from './factChronologyGovernance.js';
+import { buildFactSourceCitation } from './factSourceCitation.js';
 import {
   extractFactsForRevision,
   resolveFactModelForRun,
@@ -71,6 +72,7 @@ interface WorkbenchMeta {
   batchId: string;
   revisionId: string;
   materialId: string;
+  sourceDocumentId?: string;
   sourceDocumentName: string;
   sourceSha256: string;
   ocrMethod: string;
@@ -363,6 +365,7 @@ export async function runFactChronologyForDocument(
       batchId,
       revisionId,
       materialId,
+      sourceDocumentId: doc.id,
       sourceDocumentName: originalName,
       sourceSha256: sourceShaBefore,
       ocrMethod: 'mineru_ocr',
@@ -421,7 +424,19 @@ export async function runFactChronologyForDocument(
   });
 }
 
-function normalizeBatchView(caseDir: string, batchFolder: string): FactChronologyBatchView | null {
+function resolveCitationDocumentId(caseId: string, meta: WorkbenchMeta | null): string | undefined {
+  if (meta?.sourceDocumentId) return meta.sourceDocumentId;
+  if (!meta?.sourceSha256) return undefined;
+  try {
+    // 兼容 v0.142 旧批次没有 sourceDocumentId：只接受本案 SHA-256 唯一命中的已登记材料。
+    const matches = listDocumentsWithSha(caseId, meta.sourceSha256);
+    return matches.length === 1 ? matches[0].id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeBatchView(caseId: string, caseDir: string, batchFolder: string): FactChronologyBatchView | null {
   const batchDir = path.join(caseDir, batchFolder);
   const record = readJson<Record<string, unknown>>(path.join(batchDir, 'work', 'batch.json'), {});
   const revisionsRoot = path.join(batchDir, 'work', 'revisions');
@@ -469,7 +484,20 @@ function normalizeBatchView(caseDir: string, batchFolder: string): FactChronolog
   );
   const persons = readJson<FactChronologyPerson[]>(path.join(revisionAbs, 'persons.json'), []);
   const facts = readJsonl<FactChronologyFact>(path.join(revisionAbs, 'facts.jsonl'));
-  const excerpts = readJsonl<FactChronologyExcerpt>(path.join(revisionAbs, 'excerpts.jsonl'));
+  const storedExcerpts = readJsonl<FactChronologyExcerpt>(path.join(revisionAbs, 'excerpts.jsonl'));
+  const sourceDocumentId = resolveCitationDocumentId(caseId, meta);
+  const excerpts: FactChronologyExcerpt[] = storedExcerpts.map((excerpt) => ({
+    ...excerpt,
+    source_citation: buildFactSourceCitation({
+      documentId: sourceDocumentId,
+      documentName: meta?.sourceDocumentName,
+      materialId: excerpt.material_id,
+      locator: excerpt.locator,
+      blockIds: excerpt.block_ids,
+      quote: excerpt.literal_text,
+      verificationStatus: excerpt.verification_status
+    })
+  }));
   const relations = readJsonl<FactChronologyRelation>(path.join(revisionAbs, 'relations.jsonl'));
   const coverageRaw = readJson<{ entries?: unknown[]; counts?: { total?: number; resolved?: number } }>(path.join(revisionAbs, 'coverage.json'), {});
   const sourceDigests = factContentSourceDigests(revisionAbs);
@@ -548,7 +576,7 @@ export function getFactChronologyView(caseId: string): FactChronologyResponse {
     }
   } catch { /* no case directory yet */ }
   const batches = Array.from(folders)
-    .map((folder) => normalizeBatchView(caseDir, folder))
+    .map((folder) => normalizeBatchView(caseId, caseDir, folder))
     .filter((item): item is FactChronologyBatchView => item !== null)
     .sort((left, right) => String(right.createdAt || '').localeCompare(String(left.createdAt || '')));
   const latest = batches[0];

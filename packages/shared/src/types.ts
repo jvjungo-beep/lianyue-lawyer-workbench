@@ -1672,6 +1672,20 @@ export interface CaseTodosLogsDeleteInput {
 // ─── 模块 6：事实梳理（legal-fact-chronology 修订底稿与候选投影） ─────────────
 export type FactChronologyStatus = 'not_started' | 'ready' | 'partial' | 'blocked' | 'failed';
 
+/** 与 case-qa / hearing-preparation 的案卷点击引用对齐；ref 仅在物理页与唯一登记材料可确定时生成。 */
+export interface FactSourceCitation {
+  schema_version: 1;
+  document_id: string | null;
+  material_id: string;
+  page: number | null;
+  locator: string;
+  block_ids: string[];
+  quote: string;
+  verification_status: string;
+  label: string;
+  ref: string | null;
+}
+
 export interface FactChronologyExcerpt {
   excerpt_id: string;
   material_id: string;
@@ -1682,6 +1696,8 @@ export interface FactChronologyExcerpt {
   verification_status: 'text_read' | 'original_checked' | 'unresolved';
   verification_ref?: string | null;
   fact_ids: string[];
+  /** 视图/确认版导出的派生定位，不回写到封存修订 JSONL。 */
+  source_citation?: FactSourceCitation;
 }
 
 export interface FactChronologyPersonSourceItem {

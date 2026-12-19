@@ -308,7 +308,7 @@ async function seedGovernanceCandidate(prefix: string, firstModelOutput?: (block
     maxAttempts: firstModelOutput ? 2 : 1
   });
   assert.equal(result.ok, true, `${result.message || ''} ${JSON.stringify(result.validation || {})}`);
-  return { caseId, batch: result.batch!, getModelCalls: () => modelCalls };
+  return { caseId, documentId: registered.document.id, batch: result.batch!, getModelCalls: () => modelCalls };
 }
 
 function allReviewChecklistTrue(): Record<string, boolean> {
@@ -329,10 +329,19 @@ test('候选质量门禁：虚构归属的 statement_made 触发模型格式重�
 });
 
 test('单批事实治理：真实清单复核→独立二次确认封存→仅封存后导出确认版', async () => {
-  const { caseId, batch } = await seedGovernanceCandidate('事实治理成功');
+  const { caseId, documentId, batch } = await seedGovernanceCandidate('事实治理成功');
   const folder = batch.batchFolder;
   const revisionId = batch.revisionId;
   const digest = batch.revisionDigest;
+  assert.equal(batch.excerpts?.length, 2);
+  for (const excerpt of batch.excerpts || []) {
+    const citation = excerpt.source_citation;
+    assert.ok(citation, '候选视图应派生统一来源引用');
+    assert.equal(citation.document_id, documentId);
+    assert.ok(citation.page === 1 || citation.page === 2, '按各原块物理页生成引用');
+    assert.equal(citation.verification_status, 'text_read');
+    assert.match(citation.ref || '', new RegExp(`^\\[\\[ref:${documentId}#page=${citation.page}\\|.+\\.pdf·P${citation.page}\\]\\]$`));
+  }
   const validBody = {
     revisionId,
     expectedRevisionDigest: digest,
@@ -407,6 +416,10 @@ test('单批事实治理：真实清单复核→独立二次确认封存→仅�
   assert.equal(bundle.chronology.events.length, 2);
   assert.equal(Array.isArray(bundle.relations), true);
   assert.equal(bundle.coverage.counts.total, 2);
+  assert.equal(bundle.sourceCitationContract.totalExcerpts, 2);
+  assert.equal(bundle.sourceCitationContract.clickableRefs, 2);
+  assert.equal(bundle.excerpts[0].source_citation.document_id, documentId);
+  assert.match(bundle.excerpts[0].source_citation.ref, new RegExp(`^\\[\\[ref:${documentId}#page=1\\|`));
   assert.ok(Array.isArray(bundle.validation.errors) && bundle.validation.errors.length === 0);
   assert.ok(String(bundle.report).includes('案情大事记'));
   assert.equal(JSON.stringify(bundle).includes(root), false, '确认版导出不得含内部绝对目录');

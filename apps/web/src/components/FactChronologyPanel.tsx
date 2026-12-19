@@ -538,6 +538,9 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
                                   {' · '}{excerpt.locator} · 块 {excerpt.block_ids.join('、')}
                                   {' · '}<span className={excerpt.verification_status === 'original_checked' ? 'text-emerald-700' : 'text-slate-500'}>{excerpt.verification_status}</span>
                                   <div className="mt-0.5 text-slate-500">“{excerpt.literal_text.length > 240 ? `${excerpt.literal_text.slice(0, 240)}…` : excerpt.literal_text}”</div>
+                                  {excerpt.source_citation?.ref && (
+                                    <div className="mt-0.5 break-all text-[10px] text-slate-400">案卷引用：<code>{excerpt.source_citation.ref}</code></div>
+                                  )}
                                 </li>
                               ))}
                             </ul>

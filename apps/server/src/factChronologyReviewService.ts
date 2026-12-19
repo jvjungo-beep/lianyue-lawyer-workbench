@@ -417,6 +417,8 @@ export async function exportFactChronologyBatch(
         };
       }
 
+      const excerpts = batch.excerpts || readFactJsonl(path.join(revisionAbs, 'excerpts.jsonl'));
+      const clickableRefs = excerpts.filter((excerpt) => Boolean(excerpt.source_citation?.ref)).length;
       const bundle = {
         schemaVersion: 1,
         exportKind: 'fact-chronology-confirmed-batch',
@@ -435,8 +437,15 @@ export async function exportFactChronologyBatch(
           notes: record?.notes || '',
           scope: record?.scope || 'batch'
         },
+        sourceCitationContract: {
+          schemaVersion: 1,
+          refSyntax: '[[ref:<docId>#page=<1-based-physical-page>|<documentName>·P<page>]]',
+          totalExcerpts: excerpts.length,
+          clickableRefs,
+          noRefPolicy: '缺少唯一登记文档或物理页锚点时 ref=null；仅保留 material_id/locator/block_ids，不伪造可点击引用'
+        },
         chronology: readFactJson(path.join(revisionAbs, 'chronology.json'), null),
-        excerpts: readFactJsonl(path.join(revisionAbs, 'excerpts.jsonl')),
+        excerpts,
         persons: readFactJson(path.join(revisionAbs, 'persons.json'), []),
         facts: readFactJsonl(path.join(revisionAbs, 'facts.jsonl')),
         relations: readFactJsonl(path.join(revisionAbs, 'relations.jsonl')),
