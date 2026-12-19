@@ -4,13 +4,19 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { TeamPerson, TeamTodoConfig } from '@litigation/shared';
 import { atomicPublishImmutableFile, isNutstoreConflictFileName, normalizeSyncNameNFC } from '../../nutstoreGuard.js';
 
-const marker = '.workbench-member.json';
+// 某些同步配置会忽略点文件。本人同时发布普通文件，接收方允许只到达一份。
+const markers = ['.workbench-member.json', 'workbench-member.json'];
 const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
 export function readMemberUuid(folder: string): string | undefined {
   const dir = fs.lstatSync(folder);
   if (!dir.isDirectory() || dir.isSymbolicLink()) throw new Error('成员目录不可用');
-  const file = path.join(folder, marker);
+  const ids = new Set(markers.map(marker => readMarker(path.join(folder, marker))).filter(Boolean));
+  if (ids.size > 1) throw new Error('身份文件不一致');
+  return [...ids][0];
+}
+
+function readMarker(file: string) {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return;
   if (!stat.isFile() || stat.size > 2048) throw new Error('成员身份文件异常');
@@ -46,7 +52,10 @@ export function confirmMember(member: TeamPerson) {
   const id = readMemberUuid(member.workLogFolder);
   if (!member.memberUuid || !member.available || (id && id !== member.memberUuid) || (!id && member.identityConfirmed))
     throw new Error('请核对当前记录人的身份文件');
-  if (!id) atomicPublishImmutableFile(path.join(member.workLogFolder, marker), JSON.stringify({ memberUuid: member.memberUuid }));
+  for (const marker of markers) {
+    const file = path.join(member.workLogFolder, marker);
+    if (!readMarker(file)) atomicPublishImmutableFile(file, JSON.stringify({ memberUuid: member.memberUuid }));
+  }
   member.identityConfirmed = true;
 }
 

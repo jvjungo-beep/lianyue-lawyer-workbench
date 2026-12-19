@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
+import { localPath } from './modules/teamCollab/logFiles.js';
 import { assertSafeLocalSqliteRoot, isIgnoredSyncNoiseFile, isNutstoreConflictFileName } from './nutstoreGuard.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -323,6 +324,7 @@ export function readTeamTodoConfig(): TeamTodoConfig {
   return {
     todoRoot: record.todoRoot ? requiredString(record.todoRoot, 'todoRoot', 4000) : '',
     workLogRoot: record.workLogRoot ? requiredString(record.workLogRoot, 'workLogRoot', 4000) : '',
+    ...(Array.isArray(record.memberFolders) ? { memberFolders: record.memberFolders.map(p => requiredString(p, '成员目录', 4000)) } : {}),
     currentOperatorPersonKey,
     wechatBindings: normalizeBindings(record.wechatBindings),
     members
@@ -463,6 +465,7 @@ function readEventFiles(eventsRoot: string, records: Map<string, TeamTodoRawReco
   }
   for (const entry of entries) {
     if (temporaryName(entry.name, issues)) continue;
+    if (entry.name === 'workbench-events.json') continue;
     const todoId = entry.name;
     const eventDir = safeChild(eventsRoot, todoId);
     if (!TODO_ID_PATTERN.test(todoId)) {
@@ -548,10 +551,17 @@ export function ensureTeamTodoStoreWritable(todoRoot: string): { itemsDir: strin
     }
     assertDirectory(target, '团队待办存储目录');
   }
+  // 使尚无办结记录的 events 目录也能随首条待办到达另一端。
+  const marker = path.join(eventsRoot, 'workbench-events.json');
+  if (!lstatIfExists(marker)) {
+    try { atomicPublishNew(marker, encodedRecord({ schemaVersion: 1 })); }
+    catch (error) { if ((error as { statusCode?: number }).statusCode !== 409) throw error; }
+  }
   return { itemsDir, eventsRoot };
 }
 
 export function createTeamTodoItemRecord(todoRoot: string, item: TeamTodoItem): void {
+  if (Object.values(item).some(s => typeof s === 'string' && localPath.test(s))) throw teamTodoError('待办包含本机路径，请改用相对路径');
   const { itemsDir } = ensureTeamTodoStoreWritable(todoRoot);
   if (!TODO_ID_PATTERN.test(item.todoId)) throw teamTodoError('todoId 非法', 400);
   const target = safeChild(itemsDir, `${item.todoId}.json`);
@@ -559,6 +569,7 @@ export function createTeamTodoItemRecord(todoRoot: string, item: TeamTodoItem): 
 }
 
 export function appendTeamTodoEventRecord(todoRoot: string, todoId: string, event: TeamTodoEvent): void {
+  if (Object.values(event).some(s => typeof s === 'string' && localPath.test(s))) throw teamTodoError('待办事件包含本机路径，请改用相对路径');
   const { eventsRoot } = ensureTeamTodoStoreWritable(todoRoot);
   if (!TODO_ID_PATTERN.test(todoId) || !EVENT_ID_PATTERN.test(event.eventId)) throw teamTodoError('待办或事件 ID 非法', 400);
   const eventDir = safeChild(eventsRoot, todoId);

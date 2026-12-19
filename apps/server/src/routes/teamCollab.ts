@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import {
   localDateString,
+  type TeamLogAction,
   type CaseLogUpdateInput,
   type CaseTodosLogsBatchOperation,
   type CaseTodosLogsDeleteInput,
@@ -9,6 +10,8 @@ import {
   type AddTeamTodoEventInput,
   type TeamTodoConfigPatch
 } from '@litigation/shared';
+import { monitorTeamLogs } from '../modules/teamCollab/watch.js';
+import { teamLogs } from '../modules/teamCollab/logSync.js';
 import { getCaseRow } from '../db.js';
 import { caseEvents } from '../caseManager.js';
 import { bindings, sharedNodes, changeSharedNode } from '../sharedLedger.js';
@@ -221,6 +224,14 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
       });
     }
   }
+  monitorTeamLogs(app);
+  app.post<{ Params: { caseId: string }; Body: TeamLogAction }>('/api/cases/:caseId/team-logs', async (req, reply) => {
+    if (req.headers['x-litigation-direct-user'] !== '1') return reply.code(403).send({ error: '团队日志共享须由本机用户操作' });
+    return teamTodoRoute(reply, async () => {
+      const { logs, status, shared } = await teamLogs(req.params.caseId, req.body);
+      return { logs, status, shared: [...shared] };
+    });
+  });
   app.get('/api/team-todos', async (_req, reply) => teamTodoRoute(reply, getTeamTodoOverview));
   app.post('/api/team-todos/sync', async (_req, reply) => teamTodoRoute(reply, syncTeamTodos));
   app.get('/api/team-todos/config', async (_req, reply) => teamTodoRoute(reply, getTeamTodoConfig));

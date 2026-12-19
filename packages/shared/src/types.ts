@@ -437,6 +437,7 @@ export interface DeadlineDeleteResult {
 }
 
 export interface CaseLogEntry {
+  teamReadOnly?: boolean;
   id: string;
   /** 未委托事项不归入任何案件，此时为 null，caseName 固定为「未委托事项」。 */
   caseId: string | null;
@@ -1113,10 +1114,14 @@ export interface TeamTodoIssue {
 }
 
 export interface TeamTodoConfig {
+  /** 运行时发现的目录异常，不写入私有配置。 */
+  discoveryWarning?: string;
   /** 共享的只追加待办数据目录；空字符串表示尚未配置。 */
   todoRoot: string;
   /** 工作日志根目录，第一层为成员目录。 */
   workLogRoot: string;
+  /** 可补充独立同步到本机其他位置的成员目录，仅保存在私有设置。 */
+  memberFolders?: string[];
   currentOperatorPersonKey: string | null;
   /** fromUserId -> TeamPerson.personKey，仅存本机私有配置。 */
   wechatBindings: Record<string, string>;
@@ -1125,7 +1130,7 @@ export interface TeamTodoConfig {
 }
 
 export type TeamTodoConfigPatch = Partial<Pick<TeamTodoConfig,
-  'todoRoot' | 'workLogRoot' | 'currentOperatorPersonKey' | 'wechatBindings'>>;
+  'todoRoot' | 'workLogRoot' | 'memberFolders' | 'currentOperatorPersonKey' | 'wechatBindings'>>;
 
 export interface TeamTodoOverview {
   configured: boolean;
@@ -1671,4 +1676,24 @@ export interface CaseTodosLogsDeleteInput {
   deadlineIds?: string[];
   logIds?: string[];
   reason?: string;
+}
+
+/** 模块 3：本机案件的坚果云汇聚状态。写入共享目录不代表对方已接收。 */
+export interface TeamLogStatus {
+  enabled: boolean;
+  member?: string;
+  scope: string;
+  root: string;
+  pending: number;
+  published: number;
+  degraded: boolean;
+  issues: string[];
+  unmapped: Array<{ portableCaseId: string; name: string; number: string }>;
+  preview?: Array<{ id: string; date: string; content: string; token: string }>;
+}
+export interface TeamLogAction {
+  scope: string;
+  action: 'enable' | 'pause' | 'preview' | 'migrate' | 'link' | 'sync';
+  tokens?: string[];
+  portableCaseId?: string;
 }

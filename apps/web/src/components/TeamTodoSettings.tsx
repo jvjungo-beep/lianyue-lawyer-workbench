@@ -22,7 +22,8 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [picker, setPicker] = useState<'workLog' | 'todo' | null>(null);
+  const [folders, setFolders] = useState<string[]>([]);
+  const [picker, setPicker] = useState<'workLog' | 'todo' | 'member' | null>(null);
   const loadSequence = useRef(0);
 
   const [bindingsFromUserId, setBindingsFromUserId] = useState('');
@@ -35,6 +36,7 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
 
   const applyConfig = useCallback((next: TeamTodoConfig) => {
     setConfig(next);
+    setFolders(next.memberFolders || []);
     setWorkLogDirectory(next.workLogRoot || '');
     setTodoDirectory(next.todoRoot || '');
     const availableCurrent = next.members.find((member) => member.personKey === next.currentOperatorPersonKey && member.available);
@@ -70,7 +72,7 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
     setError('');
     try {
       const next = await teamTodoApi.updateConfig({
-        workLogRoot: workLogRoot.trim(),
+        workLogRoot: workLogRoot.trim(), memberFolders: folders,
         todoRoot: todoRoot.trim(),
         currentOperatorPersonKey: currentOperatorPersonKey || null
       });
@@ -134,7 +136,7 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
     <div className="space-y-4">
       <section className="rounded-lg border border-slate-200 bg-white p-4">
         <div className="flex items-start justify-between gap-3">
-          <div><h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><FolderOpen className="h-4 w-4 text-[#a61e3c]" />团队待办目录</h4><p className="mt-1 text-[11px] leading-5 text-slate-500">工作日志目录用于发现成员与记录人，待办目录用于保存团队待办。选择只暂存在表单中，点击保存后才通过本机 API 生效；不使用 localStorage 充当服务端事实源。</p></div>
+          <div><h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><FolderOpen className="h-4 w-4 text-[#a61e3c]" />团队待办目录</h4><p className="mt-1 text-[11px] leading-5 text-slate-500">两台电脑请选择同一组坚果云共享文件夹，各自保存本人的记录人身份。到案件的「待办与日志」开启本案同步。共享前请核对目录访问权限。</p></div>
           <button type="button" title="重新读取配置并重新发现工作日志目录中的成员" onClick={() => void load()} disabled={loading || saving} className="btn-secondary flex h-8 shrink-0 items-center gap-1 px-2.5 text-xs cursor-pointer disabled:opacity-40"><RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />刷新</button>
         </div>
 
@@ -143,6 +145,14 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
             <div className="grid gap-3 lg:grid-cols-2">
               <div className="rounded-md border border-slate-200 p-3"><span className="text-xs font-medium text-slate-700">工作日志目录</span><p className="mt-1.5 min-h-8 break-all rounded bg-slate-50 px-2 py-1.5 font-mono text-[11px] text-slate-600">{workLogRoot || '尚未选择'}</p><button type="button" onClick={() => setPicker('workLog')} className="btn-secondary mt-2 px-3 py-1.5 text-xs cursor-pointer">选择工作日志目录</button></div>
               <div className="rounded-md border border-slate-200 p-3"><span className="text-xs font-medium text-slate-700">团队待办目录</span><p className="mt-1.5 min-h-8 break-all rounded bg-slate-50 px-2 py-1.5 font-mono text-[11px] text-slate-600">{todoRoot || '尚未选择'}</p><button type="button" onClick={() => setPicker('todo')} className="btn-secondary mt-2 px-3 py-1.5 text-xs cursor-pointer">选择待办目录</button></div>
+            </div>
+            <div className="rounded-md border border-slate-200 p-3 text-xs">
+              <button type="button" onClick={() => setPicker('member')} className="btn-secondary px-3 py-1.5">添加独立成员目录</button>
+              <p className="mt-1 text-slate-500">同事单独共享了个人文件夹时，选择同步到本机的该文件夹。统一目录下的成员无需重复添加。</p>
+              {folders.map(f => <div key={f} className="mt-2 flex justify-between gap-2"><span className="break-all">{f}</span>
+                <button type="button" className="shrink-0 text-rose-800" onClick={() => {
+                  if (window.confirm('确认解除本机目录映射？只影响本机设置，保留全部文件。\n' + f)) setFolders(folders.filter(v => v !== f));
+                }}>解除映射</button></div>)}
             </div>
             {(!workLogRoot || !todoRoot) && <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-800">两个目录都配置后，团队待办面板才会读取并展示真实数据；未配置时显示空态，不会创建演示待办。</p>}
           </div>
@@ -182,21 +192,24 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
         </div>
       </section>
 
+      {config?.discoveryWarning && <p role="alert" className="text-xs text-amber-800">{config.discoveryWarning}</p>}
       {error && <div role="alert" className="flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 p-3 text-xs leading-5 text-rose-700"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />{error}</div>}
 
       <FolderPickerDialog
         open={picker !== null}
         mode="single"
         initialPath={picker === 'workLog' ? workLogRoot : todoRoot}
-        title={picker === 'workLog' ? '选择工作日志目录' : '选择团队待办目录'}
+        title={picker === 'member' ? '选择独立成员目录' : picker === 'workLog' ? '选择工作日志目录' : '选择团队待办目录'}
         subtitle="目录仅通过本机 API 保存；确定后还需点击保存目录与记录人"
         confirmLabel="选定此文件夹"
         onClose={() => setPicker(null)}
         onConfirm={(paths) => {
           const selected = paths[0] || '';
+          if (picker === 'member' && selected && !folders.includes(selected)) setFolders([...folders, selected]);
           if (picker === 'workLog') {
             if (selected !== workLogRoot) {
               setCurrentPersonKey('');
+              setFolders([]);
               setBindingPersonKey('');
             }
             setWorkLogDirectory(selected);

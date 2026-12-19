@@ -626,3 +626,19 @@ test('异构目录、NFC 与首次改派：跨设备收件、旧画面拒办、�
       operationId: 'blocked', content: '拒写' }), 503);
   }
 });
+
+test('独立成员目录绑定仅保存在本机，改名仍识别 UUID，禁止泄漏绝对路径', async () => {
+  const member = path.join(fixture.root, '独立成员');
+  fs.mkdirSync(member);
+  const config = await updateTeamTodoConfig({ memberFolders: [member] });
+  const person = config.members.find(m => m.name === '独立成员')!;
+  await updateTeamTodoConfig({ currentOperatorPersonKey: person.personKey });
+  const renamed = member + '改名';
+  fs.renameSync(member, renamed);
+  const next = await updateTeamTodoConfig({ memberFolders: [renamed] });
+  assert.equal(next.currentOperatorPersonKey, person.personKey);
+  assert.ok(!fs.readFileSync(path.join(renamed, 'workbench-member.json'), 'utf8').includes(member));
+  assert.equal(next.members.find(m => m.name === '独立成员改名')?.memberUuid, person.memberUuid);
+  await rejectsStatus(createTeamTodo({ recordedByPersonKey: person.personKey, source: 'workbench',
+    operationId: 'unsafe-path', content: '检查 C:\\Users\\test\\file.pdf' }), 400);
+});

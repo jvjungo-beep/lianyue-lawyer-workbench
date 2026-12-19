@@ -151,18 +151,25 @@ async function discoverMembersForConfig(config: TeamTodoConfig): Promise<Discove
   const roster = await rosterNameMatches();
   const discovered: TeamPerson[] = [];
   let issue: TeamTodoIssue | undefined;
+  const folders = new Set<string>();
   for (const entry of entries) {
     if (isNutstoreConflictFileName(entry.name)) issue = { code: 'worklog_root_unavailable', message: '成员目录存在冲突副本，请先核对' };
     if (isIgnoredSyncNoiseFile(entry.name) || ignoredWorkLogDirectory(entry.name) || entry.isSymbolicLink()) continue;
-    const folder = path.join(root, entry.name);
+    if (entry.isDirectory()) folders.add(normalizedPersonPath(path.join(root, entry.name)));
+  }
+  for (const extra of config.memberFolders || []) folders.add(normalizedPersonPath(extra));
+  for (const folder of folders) {
+    const folderName = path.basename(folder);
+    if (isIgnoredSyncNoiseFile(folderName) || ignoredWorkLogDirectory(folderName)) continue;
     try {
       const stat = fs.lstatSync(folder);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+      if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error();
     } catch {
+      issue = { code: 'worklog_root_unavailable', message: '成员目录不可用：' + folderName };
       continue;
     }
     const workLogFolder = normalizedPersonPath(folder);
-    const name = normalizedPersonName(entry.name);
+    const name = normalizedPersonName(folderName);
     let identity: ReturnType<typeof memberIdentity>;
     try {
       identity = memberIdentity(workLogFolder, name, config.members);
@@ -212,8 +219,10 @@ export async function discoverTeamMembers(): Promise<TeamPerson[]> {
 export async function getTeamTodoConfig(): Promise<TeamTodoConfig> {
   // 读取配置即完成一次成员发现：设置页「刷新」只调本接口，若不重新发现，
   // 工作日志目录里新建的成员文件夹要等下次保存或打开待办面板才可见。
-  await discoverMembersInternal();
-  return cloneConfig(readTeamTodoConfig());
+  const discovery = await discoverMembersInternal();
+  const config = cloneConfig(readTeamTodoConfig());
+  if (discovery.issue) config.discoveryWarning = discovery.issue.message;
+  return config;
 }
 
 function normalizeBindingRecord(value: unknown, members: TeamPerson[]): Record<string, string> {
@@ -237,6 +246,13 @@ export async function updateTeamTodoConfig(patch: TeamTodoConfigPatch): Promise<
       todoRoot: patch.todoRoot === undefined ? current.todoRoot : normalizeDirectory(patch.todoRoot, 'todoRoot'),
       workLogRoot: patch.workLogRoot === undefined ? current.workLogRoot : normalizeDirectory(patch.workLogRoot, 'workLogRoot')
     };
+    if (patch.memberFolders !== undefined) {
+      if (!Array.isArray(patch.memberFolders) || patch.memberFolders.length > 100) throw teamTodoError('请核对独立成员目录');
+      next.memberFolders = [...new Set(patch.memberFolders.map(dir => {
+        if (typeof dir !== 'string' || !path.isAbsolute(dir)) throw teamTodoError('请选择完整的本机成员目录');
+        return normalizedPersonPath(dir);
+      }))];
+    } else if (next.workLogRoot !== current.workLogRoot) next.memberFolders = [];
     const workLogRootChanged = next.workLogRoot !== current.workLogRoot;
     if (workLogRootChanged) next.currentOperatorPersonKey = null;
 

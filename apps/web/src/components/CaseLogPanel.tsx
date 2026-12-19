@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, Check, Download, FileImage, FileText, Loader2, Pencil, RefreshCw, Trash2, X } from 'lucide-react';
 import { localDateString, type CaseLogEntry, type CaseWorkLogExportResult } from '@litigation/shared';
+import { TeamLogControls } from './TeamLogControls';
 import { api } from '../api';
 import { DEADLINE_DRAG_MIME } from '../caseWorkspace';
 import { useWorkAuthor } from '../workAuthor';
@@ -35,6 +36,7 @@ export function CaseLogPanel({
   onNotify
 }: CaseLogPanelProps) {
   const author = useWorkAuthor();
+  const [team, setTeam] = useState<{ caseId: string; logs: CaseLogEntry[]; shared: string[] }>();
   const [logs, setLogs] = useState<CaseLogEntry[]>([]);
   const [date, setDate] = useState(() => localDateString());
   const [content, setContent] = useState('');
@@ -233,7 +235,7 @@ export function CaseLogPanel({
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <h3 className="text-sm font-semibold text-slate-900">办案工作日志</h3>
-              <p className="text-[11px] text-slate-400 truncate">拖入左侧待办即可生成记录；客户导出不含 AI 或文件操作过程</p>
+              <p className="text-[11px] text-slate-400 truncate">拖入待办生成记录。客户导出不含团队只读日志。</p>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <button
@@ -275,7 +277,7 @@ export function CaseLogPanel({
           <div className="flex items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">办案工作日志</h3>
-              <p className="mt-0.5 text-[11px] text-slate-400">客户导出仅包含以下业务记录，不包含 OCR、AI 或文件操作过程。</p>
+              <p className="mt-0.5 text-[11px] text-slate-400">客户导出仅含本机记录，不含团队只读日志。</p>
             </div>
             <button type="button" disabled={!logs.length || exporting} onClick={() => void exportLogs()} className="btn-secondary flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50">
               {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
@@ -283,6 +285,8 @@ export function CaseLogPanel({
             </button>
           </div>
         )}
+
+        {visible && <TeamLogControls key={caseId} caseId={caseId} author={author?.name} revision={logs} onRecords={setTeam} />}
 
         <form onSubmit={(event) => void save(event)} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
           <div className="flex flex-wrap items-center gap-3">
@@ -313,12 +317,12 @@ export function CaseLogPanel({
         )}
 
         <div className="space-y-2.5">
-          {loading ? <p className="py-3 text-slate-500">正在读取办案日志…</p> : !logs.length && (
+          {loading ? <p className="py-3 text-slate-500">正在读取办案日志…</p> : !logs.length && !(team?.caseId === caseId && team.logs.length) && (
             <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-400">
               本案暂无办案日志；可将左侧待办卡片直接拖放到这里生成，或在上方 AI 主控批量整理。
             </div>
           )}
-          {[...logs].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)).map((entry) => {
+          {[...logs, ...(team?.caseId === caseId ? team.logs : [])].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)).map((entry) => {
             const isEditing = editingId === entry.id;
             const isConfirmingDelete = confirmDeleteId === entry.id;
             return (
@@ -368,13 +372,15 @@ export function CaseLogPanel({
                       <div className="flex items-center gap-2 flex-wrap">
                         <time dateTime={entry.date} className="font-medium text-slate-600">{entry.date}</time>
                         <span className="text-slate-400">{entry.authorName || '未署名'}</span>
+                        {entry.teamReadOnly ? <span className="text-teal-700">团队 · 只读</span> :
+                          team?.caseId === caseId && team.shared.includes(entry.id) && <span className="text-teal-700">已加入同步</span>}
                         {entry.sourceDeadlineId && (
                           <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] text-blue-700">
                             源自待办
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-1">
+                      {!entry.teamReadOnly && <div className="flex items-center gap-1">
                         <button
                           type="button"
                           onClick={() => {
@@ -401,12 +407,12 @@ export function CaseLogPanel({
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
-                      </div>
+                      </div>}
                     </div>
                     <p className="mt-1.5 whitespace-pre-wrap break-words leading-relaxed text-slate-800">{entry.content}</p>
                     {isConfirmingDelete && (
                       <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px]">
-                        <span className="text-rose-800">确认删除这条工作日志？删除后不可自动恢复。</span>
+                        <span className="text-rose-800">确认删除这条工作日志？已共享的日志会追加撤回通知，原文仍保留。</span>
                         <div className="flex shrink-0 items-center gap-1.5">
                           <button
                             type="button"
