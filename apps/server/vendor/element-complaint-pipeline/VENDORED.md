@@ -1,6 +1,6 @@
 # 模块 7 vendored 参考包：element-complaint-pipeline 1.12.0（macOS 兼容工作副本）
 
-- **来源**：[写文书项目.zip](../../../../写文书项目.zip) 内的 `skill/element-complaint-pipeline/` 与 `tests/`。原包为本机工作区资产，不是本仓库自研；原归档未修改。
+- **来源**：[写文书项目.zip](../../../../../写文书项目.zip) 内的 `skill/element-complaint-pipeline/` 与 `tests/`。原包为本机工作区资产，不是本仓库自研；原归档未修改。
 - **用途**：仅为模块 7 的 macOS 兼容适配、规则/门禁借鉴和内部验收参考。**尚未接入工作台模块 7 服务/路由/UI，也未启用为 DSH 用户技能。**
 - **许可边界**：本目录没有独立 LICENSE；上游部分来自 MIT 的 `element-complaint-filler`、`humanizer`（保留原作者署名），KAI 5.9.4 内容源不在包内且有“未经授权不得修改/改编/二次分发”声明；`.docx` 官方模板与来自 `retainer-offline 3.4.2` 的模板同样需在对外再分发前确认权属。禁止把本目录直接当作可对外分发的生产技能包。
 

@@ -2,6 +2,8 @@
 
 > **强制协作规则**：本项目采用增量交接制度。任何 Agent 或开发者每完成一轮有效迭代，都必须在本目录新增对应版本的 `HANDOVER_vX.Y.md`，并在下表登记，确保后续接手者无需翻看历史聊天记录即可完整理解设计思路、踩坑约束与当前状态。
 >
+> **v0.143 兼容更新（2026-12-19；模块 7 element-complaint-pipeline 1.12.0 作为 vendor 参考副本落库并做 macOS 兼容，回归 9/9；未接入业务；模块 5 retainer-offline ZIP 未找到待路径；真实验收仍待补）**：[HANDOVER_v0.143.md](HANDOVER_v0.143.md)
+>
 > **v0.142 审计整改发布（2026-12-19；模块 4 移除无效 partial/加固转正，模块 5 完整留痕快照与失败告警，模块 6 单批自署复核/封存/确认版导出与候选质量门禁；真实合同/WPS/37 页验收按用户要求留待后补）**：[HANDOVER_v0.142.md](HANDOVER_v0.142.md)
 >
 > **v0.141 验收发布（2026-12-18；B 侧 P0/P1 全量验收：真实 37 页 PRO 4000+模型候选、复杂合同真修订、真实 Chrome UI 走查、真机迁移/模板治理；修复临时路径误判与长输出 JSON 截断；WPS 桌面/Windows/推送/律师决策项明确受阻）**：[HANDOVER_v0.141.md](HANDOVER_v0.141.md)
@@ -49,6 +51,7 @@
 
 | 版本 | 日期 | 摘要 | 文档链接 |
 | :--- | :--- | :--- | :--- |
+| **v0.143** | 2026-12-19 | 模块 7 写文书流水线 macOS 兼容 vendor 参考包：反斜杠模板载体规范化、可配置源技能根、测试去 Windows 路径、夹具显式占位、Git `-text` 保字节；回归 7/9→9/9、67/67 carrier、应用 609/609 等全绿；未接入、真实三源未安装、许可未确认；模块 5 retainer-offline ZIP 未找到；legal-drafting 暂不引入 | [HANDOVER_v0.143.md](HANDOVER_v0.143.md) |
 | **v0.142** | 2026-12-19 | 审计整改：模块 4 `partial` 写前拒绝/稳定转正 operationId/排除与条件更新/复制幂等，full-fix D-D3 保留；模块 5 v2 留痕快照、写失败显式 `traceWarning`；模块 6 单批自署复核→独立确认封存→确认版 JSON/Markdown 导出、摘要过期/完整性门禁/本机审计、Q 单块逐字/真实归属/枚举防降级/finish_reason 截断保护/小区分块/R 关系可见；真实合同、Word/WPS、真实 37 页/模型、生产库、Windows 按用户要求不执行并登记待补 | [HANDOVER_v0.142.md](HANDOVER_v0.142.md) |
 | **v0.141** | 2026-12-18 | 验收与修复发布：真实 37 页案卷 PRO 4000+真实模型候选（75 事实/90 原文/24 人物/175 覆盖账，0 errors、partial，不自动封存）；复杂合成合同真实 w:ins/w:del/批注 + 表格/页眉页脚保真；Chrome headless 全流程 UI 走查；真机库 0001/0002/0004 与模板生成/旧 JSON 回填；修复真实路径合同输出误判、事实长输出 JSON 截断（服务端 601/601、Web 117/117、MCP 4/4、构建 exit 0）；WPS 桌面锁定、Windows、推送认证、D-D6/P0-5/许可决策项如实记为受阻 | [HANDOVER_v0.141.md](HANDOVER_v0.141.md) |
 | **v0.140** | 2026-12-18 | 正式发布：B 端落地（服务端 599/599、Web 117/117、MCP 4/4、Python 140/140+1、四包构建）；模块 6 vendored `legal-fact-chronology` + PRO 4000 强制 OCR 入口/质量路由 + 抽取 worker + API/UI；模块 4 真实 `w:ins`/`w:del`/批注 + `0004` 临时项目/转正确认 + UI；模块 5 `0002` 模板留痕 SQLite + 旧 JSON 无损回填；B1-1 真实模型冒烟通过、macOS 渲染门禁修复 | [HANDOVER_v0.140.md](HANDOVER_v0.140.md) |

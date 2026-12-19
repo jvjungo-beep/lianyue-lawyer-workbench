@@ -1,5 +1,7 @@
 # 写文书项目.zip 评估与借鉴建议（2026-12-18）
 
+> **v0.143 后续状态（2026-12-19）**：用户明确模块 7 使用 `element-complaint-pipeline 1.12.0` 并要求 macOS 兼容；已作为隔离 vendor 参考副本落库 `apps/server/vendor/element-complaint-pipeline/`，修复反斜杠模板载体/Windows 测试路径/源根配置并使回归 9/9。仍未接入业务、真实三源未安装、许可仍待确认。详见 [HANDOVER_v0.143.md](../handover/HANDOVER_v0.143.md) 与 [VENDORED.md](../../apps/server/vendor/element-complaint-pipeline/VENDORED.md)。
+
 - 评估对象：`/Users/zhou/Downloads/ds workstation/lianyue workstation/写文书项目.zip`（88.6 MB；3,988 个条目，解压约 134 MB）
 - 工作副本：`skill/element-complaint-pipeline`，技能版本 **1.12.0**，项目 VERSION 1.12.0；另有 17 份 handover（001–017）、TODO（105 项已勾完）、tests、validation。
 - 临时解压位置：`/tmp/wenshu-extract`（不含 rollback-snapshots 与 tests/_work；未写入仓库）。原 zip 的 skill 部分可独立取出；很多验证/测试/快照不需要随产品带入仓库。

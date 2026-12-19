@@ -6,6 +6,15 @@
 
 ---
 
+## v0.143（2026-12-19）— 模块 7 写文书流水线 macOS 兼容参考包
+
+- **范围与决定**：不引入/暂不做 `legal-drafting` 模板；同意模块 7 借鉴写文书项目质量门禁、模块 6 复用仓内溯源/读卷技能、模块 4/5 保持现有引擎为主。本轮落地的业务资产仅为模块 7 vendor 参考副本，不等同于模块 7 已接入。
+- **vendor 落库**：`apps/server/vendor/element-complaint-pipeline/`，来源本机 `写文书项目.zip` 的 1.12.0 工作副本（67 官方模板 + 35 retainer 模板 + scripts/tests）；附 `VENDORED.md` 记录许可未确认、KAI/humanizer/filler 真实三源未安装/未带入、外部模板权属待确认、未接入 server/web。
+- **macOS 修复**：`preflight.py` 与 `restore_templates.py` 规范化 Windows 反斜杠 `templates-b64.json` 键（否则误报 67 模板缺失/还原失效）；`run_pipeline.py`/`preflight.py` 支持 `ELEMENT_COMPLAINT_PIPELINE_SKILLS_ROOT` 并保留原默认；`baseline_e2e.py`/`test_closure.py`/`test_runner_contract.py` 移除 `D:\...`/`C:\Users\...` 硬编码；新增明确标注的空源技能夹具仅测试 runner 路径契约；`.gitattributes -text` 保留上游 CRLF 证据/载体字节，Git 索引 43/43 证据 SHA 一致。
+- **实测**：bundled Python 3.12.14 的写文书项目回归 **7/9 → 9/9 PASS**（含 closure S0–S6/runner contract/35 retainer 渲染）；`restore_templates.py check` 67/67；`preflight` 夹具 pass、errors/warnings=[]。真实 KAI/humanizer/filler 生成未跑，不声称真实草稿或模块 7 UI 可用。
+- **模块 5**：未找到 `retainer-offline` ZIP（仓库/历史/Downloads/Desktop/Documents/Nutstore Skill 归集/WorkBuddy 缓存//tmp/Trash/Spotlight 均查）；`写文书项目.zip` 无嵌套 ZIP；包内 35 份衍生模板及 macOS 渲染测试通过。待用户提供真实压缩包路径。
+- **全量回归**：四包 `pnpm build` exit 0；服务端 **609/609**、Web **117/117**、MCP **4/4**、委托器 Python **140 OK** + 执行计算 Node **1/1**；未改 server/web 业务源码与锁文件。
+
 ## v0.142（2026-12-19）— 按审计顺序加固模块 4–6：移除无效 partial、补全留痕、单批事实复核/封存/导出
 
 - **模块 4 合同审查**：前端移除当前无通路的 `partial` 选项、服务端在写库前返回 400 `CONTRACT_PARTIAL_MODE_UNAVAILABLE`，保留 `full-fix` D-D3 真实修订硬门禁；转正新增确定性建案 `operationId`、已排除案件 409、最终状态条件更新/影响行数校验、`COPYFILE_EXCL` 同摘要 EEXIST 幂等、新建后失败明确可重试提示；新增 3 项回归（9/9 pass）。

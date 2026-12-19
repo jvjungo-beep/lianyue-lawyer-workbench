@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.142`**（审计整改：模块 4 移除无效 partial/加固转正，模块 5 留痕快照完整化与失败告警，模块 6 单批自署复核/封存/导出与候选质量门禁；真实桌面/真实案卷验收留待后补） · 累计迭代：**142 个版本**（`v0.1` → `v0.142`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.143`**（模块 7 `element-complaint-pipeline 1.12.0` vendor 参考副本 macOS 兼容：反斜杠模板载体、源技能根、测试路径与行尾保护，9/9 回归；`retainer-offline` 原 ZIP 未找到，待提供路径；真实验收仍留待后补） · 累计迭代：**143 个版本**（`v0.1` → `v0.143`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.143` | 2026-12-19 | 模块 7 `element-complaint-pipeline 1.12.0` vendor 参考副本落库（未接入业务）：Windows 反斜杠模板载体规范化、`ELEMENT_COMPLAINT_PIPELINE_SKILLS_ROOT` 覆盖、测试去 D:/C: 硬编码、Git `-text` 保字节；bundled Python 回归 **7/9 → 9/9**、模板 check 67/67、preflight 夹具 PASS；真实三源未安装，模块 7 真实生成未验证；模块 5 `retainer-offline` ZIP 未找到待路径；全量构建与 609/609、117/117、4/4、140+1 通过 | [HANDOVER_v0.143.md](docs/handover/HANDOVER_v0.143.md) |
 | `v0.142` | 2026-12-19 | 按审计顺序工程加固：模块 4 移除必然失败的 `partial` 入口、稳定转正建案 operationId/排除案件/条件更新/复制幂等；模块 5 v2 留痕快照补全律师/日期/费用，写失败显式 `traceWarning`；模块 6 单批自署复核→二次确认封存→确认版 JSON/Markdown 导出、摘要过期与完整性门禁、审计，Q 单块逐字/真实归属/枚举防降级/`finish_reason=length` 与更小分组，R 关系可见；四包构建、服务端 609/609、Web 117/117、MCP 4/4、Python 140+1；真实合同/WPS/37 页验收明确未执行 | [HANDOVER_v0.142.md](docs/handover/HANDOVER_v0.142.md) |
 | `v0.141` | 2026-12-18 | B 侧 P0/P1 全量验收：真实 37 页 PRO 4000+真实模型候选（75 事实/90 Q/24 P/6 R、175 覆盖账、0 errors、partial、不自动封存）；复杂合同真实 `w:ins`/`w:del`/批注+表格/页眉页脚保真；真实 Chrome headless UI 全流程走查；默认库 0001/0002/0004 与模板生成/旧 JSON 回填；修复 `/tmp` 真实路径误判、事实 worker JSON 截断（601/601、117/117、4/4、build exit 0）；WPS 桌面锁定/Windows/推送认证/律师决策项如实受阻 | [HANDOVER_v0.141.md](docs/handover/HANDOVER_v0.141.md) |
 | `v0.140` | 2026-12-18 | B 侧计划落地：模块 6 入库 `legal-fact-chronology` + PRO 4000 强制 OCR 入口/质量路由 + 抽取 worker + 事实梳理 API/页签；模块 4 真实修订痕迹 `w:ins`/`w:del`/批注 + 0004 `temp_projects`/转正确认 + 合同审查独立板块；模块 5 0002 模板留痕迁 SQLite 并回填旧 JSON；B1 真实模型冒烟通过、macOS 多页 PDF 渲染门禁修复；四包构建 + 服务端 599/599、Web 117/117、MCP 4/4、Python 140/140+1 | [HANDOVER_v0.140.md](docs/handover/HANDOVER_v0.140.md) |
