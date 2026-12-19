@@ -2,6 +2,8 @@
 
 > **强制协作规则**：本项目采用增量交接制度。任何 Agent 或开发者每完成一轮有效迭代，都必须在本目录新增对应版本的 `HANDOVER_vX.Y.md`，并在下表登记，确保后续接手者无需翻看历史聊天记录即可完整理解设计思路、踩坑约束与当前状态。
 >
+> **v0.147 B 侧外部技能评估（2026-12-19；先计划 MD 后实施；13 候选隔离许可/静态审计、模块 4 同合成合同基准、模块 5/7 模板同源：67/67 官方模板字节一致、35 retainer 无命中；无生产业务代码/模板变更；真实/WPS/37 页验收仍待；retainer-offline ZIP 仍缺）**：[HANDOVER_v0.147.md](HANDOVER_v0.147.md) · [报告](../architecture/EXTERNAL_SKILL_EVALUATION_REPORT_v0.147.md) · [计划](../architecture/B_SIDE_EXTERNAL_SKILL_EVALUATION_PLAN_v0.147.md)
+>
 > **v0.146 模块 6 引用跳转（2026-12-19；`source_citation` 角标接右侧已登记原件预览并定位高亮、沿用 dirty 确认；真实浏览器走查/真实验收仍待；retainer-offline ZIP仍缺路径）**：[HANDOVER_v0.146.md](HANDOVER_v0.146.md)
 >
 > **v0.145 门禁更新（2026-12-19；模块 7 macOS 9 组回归纳入根 `test:module7`/`test:all`，新增 SKILL 机制借鉴台账；真实来源/验收与模块5 ZIP仍待）**：[HANDOVER_v0.145.md](HANDOVER_v0.145.md)
@@ -57,6 +59,7 @@
 
 | 版本 | 日期 | 摘要 | 文档链接 |
 | :--- | :--- | :--- | :--- |
+| **v0.147** | 2026-12-19 | B 侧外部技能隔离评估：先提交评估计划；落地 `scripts/external-eval/` 自检/抓取/许可静态审计/模板同源；13 候选审计；同一合成复杂合同对照现有 `contract-review-3.4.1` 与 checklist/pro/智囊；`element-complaint-filler 1.4.4` 67/67 官方模板与仓内 vendor 字节一致、不覆盖 35 retainer；陆凌燕 MIT 系列 10 份候选模板仅登记不入表；`new-litigation-visualization` 现版 AGPL（≤2.5.0 MIT）仅选择性审计不复制；`legal-writing-deai` 60 pass/10 skip 仅作模块 7 质量门设计；无生产业务代码/依赖/迁移/模板变更；四包构建 exit 0、服务端611/611、Web117/117、MCP4/4、Python140+1、module7 PASS；真实/WPS/37 页验收仍待，retainer-offline ZIP 仍缺 | [HANDOVER_v0.147.md](HANDOVER_v0.147.md) |
 | **v0.146** | 2026-12-19 | 模块 6 候选引用接右侧原件预览：`FactChronologyPanel` 派生引用按钮调用既有 `handleJumpCitation`，保持未保存编辑确认/已登记原件物理页高亮；未新增网络/OCR；全量611/611、117/117、4/4、140+1、module7 PASS；真实走查/验收仍待，模块5 ZIP仍缺 | [HANDOVER_v0.146.md](HANDOVER_v0.146.md) |
 | **v0.145** | 2026-12-19 | 根 `test:module7` 纳入 `test:all`，全量实跑服务端611/611、Web117/117、MCP4/4、Python140+1、module7 PASS；SKILL 机制复用台账落地（已做/仅参考/不做/待做）；真实三源/真实验收与模块5 retainer-offline ZIP 仍待 | [HANDOVER_v0.145.md](HANDOVER_v0.145.md) |
 | **v0.144** | 2026-12-19 | 模块 6 统一案卷来源引用：`FactSourceCitation`、物理页解析、登记文档/SHA唯一回退、候选 UI 角标、确认版导出 `sourceCitationContract`；不改封存源；定向9/9、服务端611/611、Web117/117、MCP4/4、Python140+1；模块5 ZIP仍待路径、真实验收仍留待 | [HANDOVER_v0.144.md](HANDOVER_v0.144.md) |

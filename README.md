@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.146`**（模块 6 案卷角标接入右侧原件预览：复用 `handleJumpCitation` 按物理页打开并高亮，保留未保存编辑确认；模块 7 macOS 回归已在根门禁；`retainer-offline` ZIP 与真实验收仍待后补） · 累计迭代：**146 个版本**（`v0.1` → `v0.146`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.147`**（B 侧外部技能隔离评估：先计划 MD 后实施；13 候选许可/静态审计、同一合成合同基准、模块 5/7 模板同源（67/67 官方模板与仓内 vendor 字节一致、35 retainer 无命中）；无生产业务/模板改动，真实/WPS/37 页验收与 `retainer-offline` ZIP 仍待后补） · 累计迭代：**147 个版本**（`v0.1` → `v0.147`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.147` | 2026-12-19 | B 侧外部技能隔离评估（先计划后实施）：`scripts/external-eval/` 自检/抓取/许可静态扫描/模板同源；13 候选审计；同一合成复杂合同对照现有引擎与 checklist/pro/智囊；`element-complaint-filler 1.4.4` 67/67 官方模板与仓内 vendor 字节一致但不含 35 retainer；陆凌燕 MIT 系列 10 份候选模板仅登记不入表；`new-litigation-visualization` 现版 AGPL（≤2.5.0 MIT）仅选择性审计不复制；`legal-writing-deai` 60 pass/10 skip 仅作模块 7 质量门设计；无生产业务/依赖/迁移/模板变更；四包构建 exit 0、服务端611/611、Web117/117、MCP4/4、Python140+1、module7 PASS；真实/WPS/37 页验收与 retainer-offline ZIP 仍待 | [HANDOVER_v0.147.md](docs/handover/HANDOVER_v0.147.md) |
 | `v0.146` | 2026-12-19 | 模块 6 候选 `source_citation` 接入既有右侧预览跳转 `handleJumpCitation`：点击「打开原件核对·Pn」定位已登记原件物理页并高亮，保留未保存预览确认；无文档/页不显示；未跑真实浏览器验收；全量611/611、117/117、4/4、140+1、module7 PASS | [HANDOVER_v0.146.md](docs/handover/HANDOVER_v0.146.md) |
 | `v0.145` | 2026-12-19 | 根 `test:module7` 并纳入 `test:all`，全量实跑追加模块 7 9/9 PASS；新增 SKILL 机制复用台账（模块 4–7 已落地/仅参考/不做/边界）；服务端 611/611、Web 117/117、MCP 4/4、Python140+1；真实来源/验收仍待，模块5 ZIP未找到 | [HANDOVER_v0.145.md](docs/handover/HANDOVER_v0.145.md) |
 | `v0.144` | 2026-12-19 | 模块 6 统一案卷引用契约：`FactSourceCitation`、物理页解析、登记文档/SHA 唯一回退、候选 UI 引用、确认版 JSON `sourceCitationContract/clickableRefs`；不写回封存真源；新增 2 单测、全量构建与服务端 611/611、Web 117/117、MCP 4/4、Python 140+1；真实材料验收仍留待后补 | [HANDOVER_v0.144.md](docs/handover/HANDOVER_v0.144.md) |

@@ -6,6 +6,16 @@
 
 ---
 
+## v0.147（2026-12-19）— B 侧外部技能隔离评估：许可/同源审计与合成合同基准
+
+- **先计划后实施**：新增并先提交 [B 侧外部技能评估与许可安全复用计划](docs/architecture/B_SIDE_EXTERNAL_SKILL_EVALUATION_PLAN_v0.147.md)，随后按计划执行并把结果写入 [评估报告](docs/architecture/EXTERNAL_SKILL_EVALUATION_REPORT_v0.147.md) 与 `docs/handover/v0.147-evidence/` 5 份脱敏 JSON。
+- **评估工具**：新增 `scripts/external-eval/run_eval.py`（标准库：自检/下载清单/许可与静态扫描/模板同源，不执行候选代码）及 README；在仓库外 `/private/tmp` 固定版本/commit 审计 13 个候选，不把第三方源码/模板入库。
+- **模块 4 基准（同一合成复杂合同）**：现有 `contract-review-3.4.1` 8 风险、修订版 `5 w:ins/1 w:del/5 comments`、清洁版 `5 ins/1 del`、原件 SHA 不变、`readback_verified=true`；`contract-review-checklist`（MIT，99 tests pass）显式 sales 生成 `6 ins/2 del` 且缺 4 必备/2 red flags，自动分类误判 NDA；`contract-review-pro` 无 LICENSE 文件，缺 HanLP 时 0 条款/0 风险/0 Track Changes，不复制；`contract-master`（MIT-0 声明）自带脚本 2 个通过、格式红线因缺外部 officecli 2/5，主流程依赖 Agent/LLM 未跑，不接入。
+- **模块 5/7 同源**：公开 `element-complaint-filler` v1.4.4 的 69 份 DOCX 中 67/67 与仓内 vendor 官方 67 模板 SHA-256 完全一致，2 份额外变体、0/35 命中 retainer 模板；陆凌燕 MIT 系列 `litigation-docs-generator`/`execution-docs-generator` 10 份委托/执行候选模板含外所标识，只登记不入注册表；`law-firm-document-filler`、`client-material-incubator` 许可不开放/不明仅记录方法。
+- **模块 6/7 许可边界**：`new-litigation-visualization` 仅 v2.5.0 及以前 MIT，现版 AGPL-3.0-only，完整 clone 超时故只做 GitHub API 固定 commit/tags+7 文件选择性审计（未跑其测试、未复制）；`case-file-review` v2.26.1 声明 MIT、`case-timeline` 样例自检通过、`criminal-case-review-skill` LICENSE=MIT 均只做离线/脚本级评估；`legal-writing-deai` Apache-2.0 实测 60 passed/10 skipped，仅作为 D-D6 后模块 7 成稿质量门设计建议。
+- **未改生产业务**：无 `apps/server`/`apps/web`/`packages/shared`/`skills/`/vendor/迁移/模板注册表/`package.json`/锁文件改动，无新增依赖；真实合同/WPS/真实 37 页/生产库验收继续不执行；`retainer-offline` 原 ZIP 仍在 WPS 云盘待解锁。
+- **实测**：四包 `pnpm build` exit 0；`pnpm test:all` 服务端 **611/611**、Web **117/117**、MCP **4/4**、委托器 Python **140 OK**+Node **1/1**、模块 7 PASS；`run_eval.py selftest` PASS（Python 3.12/3.9）；本地 tag `v0.147`，推送按授权尝试并如实报告。
+
 ## v0.146（2026-12-19）— 模块 6 案卷引用角标接入原件预览定位
 
 - **接线**：`FactChronologyPanel` 新增可选 `onJumpCitation`；有 `document_id`+物理 `page` 的派生引用显示「打开原件核对 · Pn」，`App.tsx` 传入既有 `handleJumpCitation`，复用未保存编辑确认、选中已登记原件、设置物理页并高亮。无文档/页/回调不显示按钮，不拼文件路径，不触发 OCR/视觉/网络。
