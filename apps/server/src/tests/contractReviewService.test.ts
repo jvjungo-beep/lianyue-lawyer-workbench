@@ -13,7 +13,7 @@ process.env.CASE_STORAGE_ROOT = root;
 process.env.KINGLEX_DATA_ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-contract-review-private-')));
 
 const { createApp } = await import('../index.js');
-const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const { createNewCase, closeAllCaseWatchers, updateCaseProfile } = await import('../caseManager.js');
 const { closeDb, getDb, listCases } = await import('../db.js');
 const { listAppliedMigrations } = await import('../dbMigrations.js');
 const { ContractReviewError, submitContractReview } = await import('../modules/contractReview/contractReviewService.js');
@@ -157,11 +157,25 @@ test('HTTP 上传合成合同：生成真实 w:ins/w:del/批注 DOCX；不建正
   assert.ok(!JSON.stringify(listedBody).includes(tempRow.original_file_path), '列表 DTO 不暴露内部绝对路径');
 });
 
-test('无法生成真实修订痕迹时明确失败，不把意见表/清洁版伪装成功', async () => {
+test('未开放的 partial 在写库前被明确拒绝，不创建必然失败的临时项目', async () => {
   const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
-  // partial 且不圈定任何可执行修复：技能只给出意见表/无修订，服务必须拒绝而非降级。
+  const tempsBefore = (getDb().prepare('SELECT COUNT(*) AS cnt FROM temp_projects').get() as { cnt: number }).cnt;
   const result = await submitContractReview({
     fileName: '无修复项合同.docx', buffer: contract, role: '甲方', mode: 'partial'
+  }).then(() => null, (error) => error);
+  assert.ok(result instanceof ContractReviewError, '应返回明确的合同审查错误');
+  assert.equal(result.statusCode, 400);
+  assert.equal(result.code, 'CONTRACT_PARTIAL_MODE_UNAVAILABLE');
+  assert.match(result.message, /圈定|full-fix/);
+  assert.equal((getDb().prepare('SELECT COUNT(*) AS cnt FROM temp_projects').get() as { cnt: number }).cnt, tempsBefore);
+});
+
+test('full-fix 仍执行真修订硬门禁：只有人工待核项、无可写回痕迹时明确失败', async () => {
+  const contract = await makeContract([
+    '合同约定保密；有效期一年；送达地址；律师费；变更；不可抗力。甲方可随时解除合同。'
+  ]);
+  const result = await submitContractReview({
+    fileName: '仅人工待核合同.docx', buffer: contract, role: '甲方', mode: 'full-fix'
   }).then(() => null, (error) => error);
   assert.ok(result instanceof ContractReviewError, '应返回明确的合同审查错误');
   assert.equal(result.statusCode, 422);
@@ -266,6 +280,56 @@ test('D-D4 转正：明确确认后可新建/归入常年顾问容器，审查�
   const temp = await app.inject({ method: 'GET', url: `/api/temp-projects/${record.tempProjectId}` });
   assert.equal(temp.statusCode, 200);
   assert.equal((temp.json() as { tempProject: { status: string } }).tempProject.status, 'converted');
+});
+
+test('D-D4 新常法转正恢复：建案后登记未完成，同名重试复用原容器而不重复建案', async () => {
+  const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+  const record = await submitContractReview({
+    fileName: '合成恢复转正合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', tempProjectName: '恢复转正临时项目', clientName: '合成恢复客户'
+  });
+  const countBefore = listCases().length;
+  const payload = JSON.stringify({ mode: 'new_retainer', caseName: '合成恢复客户常年法律顾问', confirm: true });
+  const first = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' }, payload
+  });
+  assert.equal(first.statusCode, 200, first.body);
+  const firstBody = first.json() as { caseId: string };
+  assert.equal(listCases().length, countBefore + 1);
+
+  // 模拟“建案与复制已完成、转正登记尚未提交”的中断现场；重试必须仍落到同一容器。
+  getDb().prepare(
+    `UPDATE temp_projects SET status = 'active', converted_case_id = NULL, converted_case_name = '',
+       conversion_mode = NULL, converted_artifacts_json = '[]', converted_at = NULL WHERE id = ?`
+  ).run(record.tempProjectId);
+  getDb().prepare('UPDATE contract_reviews SET case_id = NULL WHERE temp_project_id = ?').run(record.tempProjectId);
+
+  const retry = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' }, payload
+  });
+  assert.equal(retry.statusCode, 200, retry.body);
+  const retryBody = retry.json() as { caseId: string; alreadyConverted: boolean };
+  assert.equal(retryBody.caseId, firstBody.caseId, '恢复重试必须复用已创建的常法容器');
+  assert.equal(retryBody.alreadyConverted, false);
+  assert.equal(listCases().length, countBefore + 1, '恢复重试不得重复建案');
+});
+
+test('D-D4 关联已有案件：已从工作台排除的案件不能作为转正目标', async () => {
+  const targetCase = makeCase('已排除的转正目标案件');
+  updateCaseProfile(targetCase.profile.caseId, { excluded: true });
+  const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+  const record = await submitContractReview({
+    fileName: '合成排除目标合同.docx', buffer: contract, role: '甲方', mode: 'full-fix'
+  });
+  const refused = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({ mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true })
+  });
+  assert.equal(refused.statusCode, 409);
+  assert.equal(refused.json().code, 'TEMP_PROJECT_CASE_EXCLUDED');
+  assert.equal((getDb().prepare('SELECT COUNT(*) AS cnt FROM contract_reviews WHERE temp_project_id = ? AND case_id IS NOT NULL').get(record.tempProjectId) as { cnt: number }).cnt, 0);
 });
 
 test('验收回归：CASE_STORAGE_ROOT 经符号链接/目录连接时，合法修订版输出不被误判为逃出临时项目', async () => {

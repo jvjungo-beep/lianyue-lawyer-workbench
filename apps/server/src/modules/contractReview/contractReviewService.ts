@@ -46,7 +46,13 @@ export interface SubmitContractReviewInput {
 const CONTRACT_SKILL_ROOT = path.join(WORKSPACE_ROOT, 'skills', 'contract-review-3.4.1');
 const ROLES: readonly ContractReviewRole[] = ['甲方', '乙方', '通用'];
 const MODES: readonly ContractReviewMode[] = ['full-fix', 'partial'];
+// 历史记录可能含 partial（旧版本失败记录）；只有 full-fix 是当前可提交的有通路模式。
+const SUBMITTABLE_MODES: readonly ContractReviewMode[] = ['full-fix'];
 const SKIP_ITEM_REASON_MAX = 500;
+
+function isTempProjectStateChangedError(error: unknown): boolean {
+  return error instanceof ContractReviewError && error.code === 'TEMP_PROJECT_STATE_CHANGED';
+}
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -318,9 +324,16 @@ function assertRealTrackedChanges(redlinePath: string, cleanPath: string): {
 export async function submitContractReview(input: SubmitContractReviewInput): Promise<ContractReviewRecord> {
   const role = ROLES.includes(input.role) ? input.role : null;
   if (!role) throw new ContractReviewError('审查立场必须是甲方、乙方或通用', 400, 'CONTRACT_ROLE_INVALID');
-  const mode = MODES.includes(input.mode) ? input.mode : null;
+  if (input.mode === 'partial') {
+    throw new ContractReviewError(
+      'partial 需要先圈定具体风险项；当前工作台尚未提供圈选入口，不能提交一个必然无法写回的请求。请选择 full-fix（可写回项尽量修订）。',
+      400,
+      'CONTRACT_PARTIAL_MODE_UNAVAILABLE'
+    );
+  }
+  const mode = SUBMITTABLE_MODES.includes(input.mode) ? input.mode : null;
   if (!mode) {
-    throw new ContractReviewError('必须选择能够生成真实修订痕迹的模式（full-fix 或 partial）；risk-only 不满足 D-D3', 400, 'CONTRACT_MODE_INVALID');
+    throw new ContractReviewError('当前仅支持 full-fix（可写回项尽量修订且必须生成真实修订痕迹）；risk-only 不满足 D-D3', 400, 'CONTRACT_MODE_INVALID');
   }
   const originalName = safeFileComponent(input.fileName || '合同.docx');
   if (path.extname(originalName).toLowerCase() !== '.docx') {
@@ -521,7 +534,14 @@ function copyImmutable(sourcePath: string, targetPath: string): { sha256: string
     return { sha256: sourceSha };
   }
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  fs.copyFileSync(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
+  try {
+    fs.copyFileSync(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    // 并发转正同一目标时另一请求可能刚发布相同文件；仅摘要相同才视为幂等成功。
+    if (fs.existsSync(targetPath) && sha256File(targetPath) === sourceSha) return { sha256: sourceSha };
+    throw new ContractReviewError('目标案件目录已有不同内容的同名文件，拒绝覆盖：' + path.basename(targetPath), 409, 'CONTRACT_CONVERT_CONFLICT');
+  }
   if (sha256File(targetPath) !== sourceSha) throw new ContractReviewError('转交文件复制后摘要不一致', 500, 'CONTRACT_COPY_VERIFY_FAILED');
   return { sha256: sourceSha };
 }
@@ -584,11 +604,15 @@ export async function convertTempProject(
   let targetCaseId = '';
   let targetCaseName = '';
   let targetRootPath = '';
+  let createdNewRetainer = false;
   if (mode === 'link_case') {
     const caseId = (request.caseId || '').trim();
     if (!caseId) throw new ContractReviewError('关联已有案件时必须选择案件', 400, 'TEMP_PROJECT_CASE_REQUIRED');
     const target = getCaseRow(caseId);
     if (!target) throw new ContractReviewError('所选正式案件不存在', 404, 'TEMP_PROJECT_CASE_NOT_FOUND');
+    if (target.profile.excluded) {
+      throw new ContractReviewError('所选案件已从工作台排除，不能作为合同审查转正目标；请先恢复案件或选择其他正式案件', 409, 'TEMP_PROJECT_CASE_EXCLUDED');
+    }
     targetCaseId = caseId;
     targetCaseName = target.profile.caseName;
     targetRootPath = target.rootPath;
@@ -603,70 +627,103 @@ export async function convertTempProject(
         stage: '常年法律顾问',
         ourParties: row.client_name ? [{ name: row.client_name, aliases: [] }] : [],
         templateKey: 'civil_first',
-        notes: `由合同审查临时项目 ${tempProjectId} 经律师确认转正；审查记录与原件已随案带入`
+        notes: `由合同审查临时项目 ${tempProjectId} 经律师确认转正；审查记录与原件已随案带入`,
+        // 若建案成功但后续复制/登记失败，同一临时项目的同名重试会复用原容器而不重复建案。
+        operationId: `contract-review-temp-convert:${tempProjectId}:new_retainer`
       });
       targetCaseId = created.profile.caseId;
       targetCaseName = created.profile.caseName;
       targetRootPath = created.rootPath;
+      createdNewRetainer = true;
     } catch (error) {
-      throw new ContractReviewError(`新建常年顾问容器失败：${error instanceof Error ? error.message : String(error)}`, 400, 'TEMP_PROJECT_CREATE_CASE_FAILED');
+      throw new ContractReviewError(`新建常年顾问容器失败：${error instanceof Error ? error.message : String(error)}`, 409, 'TEMP_PROJECT_CREATE_CASE_FAILED');
     }
   }
 
-  const caseRootAbs = path.resolve(targetRootPath);
-  const artifactDir = path.join(caseRootAbs, '05_办案工作底稿', '04_合同审查', tempProjectId);
-  fs.mkdirSync(artifactDir, { recursive: true });
-  const relDir = `05_办案工作底稿/04_合同审查/${tempProjectId}`;
-  const artifacts: ContractReviewConversionResponse['artifacts'] = [];
-  // 原件与全部成功审查产物复制进案件目录；源临时项目只读、未删除。
-  const originalName = `原件_${safeFileComponent(row.original_file_name)}`;
-  copyImmutable(row.original_file_path, path.join(artifactDir, originalName));
-  artifacts.push({ kind: 'original', fileName: originalName, caseRelPath: `${relDir}/${originalName}` });
-
-  const reviews = getDb().prepare('SELECT * FROM contract_reviews WHERE temp_project_id = ? ORDER BY created_at ASC').all(tempProjectId) as ReviewRow[];
-  for (const review of reviews) {
-    if (review.status !== 'succeeded') continue;
-    const stem = safeStem(review.original_file_name);
-    if (review.redline_path && fs.existsSync(review.redline_path)) {
-      const name = `${review.id}_${stem}_审查修订版.docx`;
-      copyImmutable(review.redline_path, path.join(artifactDir, name));
-      artifacts.push({ kind: 'redline', fileName: name, caseRelPath: `${relDir}/${name}` });
-    }
-    if (review.clean_path && fs.existsSync(review.clean_path)) {
-      const name = `${review.id}_${stem}_审查清洁版.docx`;
-      copyImmutable(review.clean_path, path.join(artifactDir, name));
-      artifacts.push({ kind: 'clean', fileName: name, caseRelPath: `${relDir}/${name}` });
-    }
-    if (review.report_path && fs.existsSync(review.report_path)) {
-      const name = `${review.id}_${stem}_审查底稿.json`;
-      copyImmutable(review.report_path, path.join(artifactDir, name));
-      artifacts.push({ kind: 'report', fileName: name, caseRelPath: `${relDir}/${name}` });
-    }
-  }
-
-  const convertedAt = nowIso();
-  const db = getDb();
-  db.exec('BEGIN IMMEDIATE');
   try {
-    db.prepare(
-      `UPDATE temp_projects SET status = 'converted', converted_case_id = ?, converted_case_name = ?,
-         conversion_mode = ?, converted_artifacts_json = ?, converted_at = ?, updated_at = ?
-       WHERE id = ? AND status = 'active'`
-    ).run(targetCaseId, targetCaseName, mode, JSON.stringify(artifacts), convertedAt, convertedAt, tempProjectId);
-    db.prepare('UPDATE contract_reviews SET case_id = ?, updated_at = ? WHERE temp_project_id = ?').run(targetCaseId, convertedAt, tempProjectId);
-    db.exec('COMMIT');
+    const caseRootAbs = path.resolve(targetRootPath);
+    const artifactDir = path.join(caseRootAbs, '05_办案工作底稿', '04_合同审查', tempProjectId);
+    fs.mkdirSync(artifactDir, { recursive: true });
+    const relDir = `05_办案工作底稿/04_合同审查/${tempProjectId}`;
+    const artifacts: ContractReviewConversionResponse['artifacts'] = [];
+    // 原件与全部成功审查产物复制进案件目录；源临时项目只读、未删除。
+    const originalName = `原件_${safeFileComponent(row.original_file_name)}`;
+    copyImmutable(row.original_file_path, path.join(artifactDir, originalName));
+    artifacts.push({ kind: 'original', fileName: originalName, caseRelPath: `${relDir}/${originalName}` });
+
+    const reviews = getDb().prepare('SELECT * FROM contract_reviews WHERE temp_project_id = ? ORDER BY created_at ASC').all(tempProjectId) as ReviewRow[];
+    for (const review of reviews) {
+      if (review.status !== 'succeeded') continue;
+      const stem = safeStem(review.original_file_name);
+      if (review.redline_path && fs.existsSync(review.redline_path)) {
+        const name = `${review.id}_${stem}_审查修订版.docx`;
+        copyImmutable(review.redline_path, path.join(artifactDir, name));
+        artifacts.push({ kind: 'redline', fileName: name, caseRelPath: `${relDir}/${name}` });
+      }
+      if (review.clean_path && fs.existsSync(review.clean_path)) {
+        const name = `${review.id}_${stem}_审查清洁版.docx`;
+        copyImmutable(review.clean_path, path.join(artifactDir, name));
+        artifacts.push({ kind: 'clean', fileName: name, caseRelPath: `${relDir}/${name}` });
+      }
+      if (review.report_path && fs.existsSync(review.report_path)) {
+        const name = `${review.id}_${stem}_审查底稿.json`;
+        copyImmutable(review.report_path, path.join(artifactDir, name));
+        artifacts.push({ kind: 'report', fileName: name, caseRelPath: `${relDir}/${name}` });
+      }
+    }
+
+    const convertedAt = nowIso();
+    const db = getDb();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const changed = db.prepare(
+        `UPDATE temp_projects SET status = 'converted', converted_case_id = ?, converted_case_name = ?,
+           conversion_mode = ?, converted_artifacts_json = ?, converted_at = ?, updated_at = ?
+         WHERE id = ? AND status = 'active'`
+      ).run(targetCaseId, targetCaseName, mode, JSON.stringify(artifacts), convertedAt, convertedAt, tempProjectId);
+      if (Number(changed.changes) !== 1) {
+        throw new ContractReviewError('临时项目状态已变化，不能重复转正', 409, 'TEMP_PROJECT_STATE_CHANGED');
+      }
+      db.prepare('UPDATE contract_reviews SET case_id = ?, updated_at = ? WHERE temp_project_id = ?').run(targetCaseId, convertedAt, tempProjectId);
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw error;
+    }
+
+    const updated = getTempProject(tempProjectId);
+    if (!updated) throw new ContractReviewError('转正后未找到临时项目', 404);
+    return {
+      tempProject: updated,
+      caseId: targetCaseId,
+      caseName: targetCaseName,
+      mode: mode as TempProjectConversionMode,
+      alreadyConverted: false,
+      artifacts
+    };
   } catch (error) {
-    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
-    throw new ContractReviewError(`转正登记失败（文档已复制、可重试且不会覆盖）：${error instanceof Error ? error.message : String(error)}`, 500, 'TEMP_PROJECT_CONVERT_FAILED');
+    if (isTempProjectStateChangedError(error)) {
+      const latest = getTempProject(tempProjectId);
+      if (latest?.status === 'converted' && latest.convertedCaseId) {
+        if (latest.conversionMode !== mode || (mode === 'link_case' && latest.convertedCaseId !== targetCaseId)) {
+          throw new ContractReviewError('该临时项目已按另一种方式或目标转正，不能重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
+        }
+        return {
+          tempProject: latest,
+          caseId: latest.convertedCaseId,
+          caseName: latest.convertedCaseName || targetCaseName,
+          mode: latest.conversionMode || mode,
+          alreadyConverted: true,
+          artifacts: latest.convertedArtifacts
+        };
+      }
+      throw new ContractReviewError('临时项目状态已变化，请刷新后重试', 409, 'TEMP_PROJECT_STATE_CHANGED');
+    }
+    if (error instanceof ContractReviewError && error.code === 'CONTRACT_CONVERT_CONFLICT') throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    const retryHint = createdNewRetainer
+      ? '已创建常年顾问容器但转正尚未完成；请用相同的 new_retainer 模式与容器名称重试，将复用原容器而不会重复建案。'
+      : '请修正冲突后重试，已存在的同摘要文件不会覆盖。';
+    throw new ContractReviewError(`转正失败（${detail}）。${retryHint}`, 500, 'TEMP_PROJECT_CONVERT_FAILED');
   }
-  const updated = getTempProject(tempProjectId);
-  if (!updated) throw new ContractReviewError('转正后未找到临时项目', 500);
-  return {
-    tempProject: updated,
-    caseId: targetCaseId,
-    caseName: targetCaseName,
-    mode: mode as TempProjectConversionMode,
-    alreadyConverted: false,
-    artifacts
-  };
 }

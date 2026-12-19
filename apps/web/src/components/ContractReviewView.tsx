@@ -16,7 +16,6 @@ import {
 import type {
   CaseSummary,
   ContractReviewConversionResponse,
-  ContractReviewMode,
   ContractReviewRecord,
   ContractReviewRole,
   TempProjectConversionMode
@@ -189,7 +188,6 @@ interface ContractReviewViewProps {
 export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, onCasesChanged, onOpenCase, notify }) => {
   const [file, setFile] = useState<File | null>(null);
   const [role, setRole] = useState<ContractReviewRole>('甲方');
-  const [mode, setMode] = useState<ContractReviewMode>('full-fix');
   const [contractType, setContractType] = useState('');
   const [tempProjectName, setTempProjectName] = useState('');
   const [clientName, setClientName] = useState('');
@@ -252,7 +250,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
     try {
       const result = await api.uploadContractReview(file, {
         role,
-        mode,
+        mode: 'full-fix',
         contractType: contractType.trim() || undefined,
         tempProjectName: tempProjectName.trim() || undefined,
         clientName: clientName.trim() || undefined
@@ -361,10 +359,9 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                 </div>
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">写回模式</label>
-                  <select value={mode} onChange={(event) => setMode(event.target.value as ContractReviewMode)} disabled={submitting} className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs">
-                    <option value="full-fix">full-fix（可写回项尽量修订）</option>
-                    <option value="partial">partial（仅圈内执行项写回）</option>
-                  </select>
+                  <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs leading-5 text-slate-600">
+                    full-fix：对可写回项尽量修订，其余明确列为跳过
+                  </div>
                 </div>
               </div>
               <div>
