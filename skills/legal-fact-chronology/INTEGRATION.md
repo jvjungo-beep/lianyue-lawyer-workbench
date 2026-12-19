@@ -31,6 +31,7 @@
 - 抽取成功后仍只产出**候选修订**（`work/revisions/rNNNNNN`）并 `render` 生成候选报告与 `chronology.json`；**抽取 worker 从不自动 review/finalize，不自动写 `output/current.json`**。只有律师在 UI 明确提交完整清单、自署姓名与固定确认语后才由 `reviewFactChronology` 调技能 `review` 写 `content_review.json`；再由独立的 `confirm:true` 调 `finalize` 封存。
 - 复核绑定与 skill `content_source_digests(batch)` 同组的 Q/P/F/R、覆盖账、报告等来源；视图 `revisionDigest` 是这些来源集合的稳定摘要，`reviewStale=true` 表示旧复核不再适用。封存后 `manifest.publication_digest` 与 `output/current.json` 必须一致才 `exportAvailable=true`；导出只接受当前封存修订号和摘要。
 - 确认版导出：Markdown 是封存报告原文；JSON 是确认版结构包（chronology、Q/P/F/R、coverage、validation、复核记录、报告原文），用于已确认批次消费。仍不做跨批/全案归并，不建 `case_facts`/0003 投影。
+- **统一案卷引用（v0.144）**：候选视图与确认版 JSON 的每条 excerpt 附派生 `source_citation`；当唯一登记文档可由本次 `doc.id` 或旧批次本案 SHA-256 唯一命中确定、且 locator 为 `PDF页序 Pn` 时，生成与 `case-qa`/`hearing-preparation` 同形的 `[[ref:<docId>#page=<n>|<材料名>·P<n>]]`。否则 `ref=null`，不伪造可点击定位；该对象不回写修订 JSONL，不改变 revisionDigest/封存字节。
 - 所有模型抽取的 Q/F 均标记 `text_read`，`verification_ref=null`；只有真实核读记录才可出现 `original_checked`，UI 显式区分两者。
 - UI 区分「待律师复核 / 已自署复核·待封存 / 已封存」；未复核或仅复核未封存时 `exportAvailable=false`、`confirmedExportAvailable=false`；复核人明确为本机自署，不是账号/执业身份认证。`partial` 可封存但始终保留 warnings，不显示为全部核实。
 - 不按昵称合并人物、不把聊天/收据断言升级为底层事实；真实身份不确定时保留 `candidate` + `pending`。

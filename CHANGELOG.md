@@ -6,6 +6,14 @@
 
 ---
 
+## v0.144（2026-12-19）— 模块 6 统一案卷来源引用契约
+
+- **范围**：按用户同意的第 3 项，先统一模块 6 候选与确认版导出的来源格式；不改抽取 worker、封存原字节、数据库或模块 4/5，也不执行真实验收。`retainer-offline` ZIP 仍待用户提供路径。
+- **新增契约**：`FactSourceCitation`（schema v1，document_id/material_id/page/locator/block_ids/quote/verification_status/label/ref）；`factSourceCitation.ts` 只从 `PDF页序 Pn` 解析 1-based 物理页，仅在唯一登记文档+物理页可确定时生成与 `case-qa`/`hearing-preparation` 同形的 `[[ref:<docId>#page=<n>|<材料名>·P<n>]]`，否则 `ref=null` 不伪造定位。
+- **服务/UI/导出**：新批次 meta 记 `sourceDocumentId`；旧批次按本案+SHA-256 唯一回退；视图 excerpts 派生 `source_citation` 不改磁盘；确认版 JSON 输出 enriched excerpts 与 `sourceCitationContract{totalExcerpts,clickableRefs,noRefPolicy}`；候选面板来源区显示案卷引用角标。
+- **验证**：定向 9/9；四包 `pnpm build` exit 0；服务端 **611/611**（新增 2 条纯单测）、Web **117/117**、MCP **4/4**、委托器 Python **140 OK** + Node 1/1。真实 OCR/模型/律师复核仍留待。
+- **文档**：本条目、[HANDOVER_v0.144.md](docs/handover/HANDOVER_v0.144.md)、`INTEGRATION.md`、README/AGENTS/交接索引同步；本地 annotated tag `v0.144`。
+
 ## v0.143（2026-12-19）— 模块 7 写文书流水线 macOS 兼容参考包
 
 - **范围与决定**：不引入/暂不做 `legal-drafting` 模板；同意模块 7 借鉴写文书项目质量门禁、模块 6 复用仓内溯源/读卷技能、模块 4/5 保持现有引擎为主。本轮落地的业务资产仅为模块 7 vendor 参考副本，不等同于模块 7 已接入。
