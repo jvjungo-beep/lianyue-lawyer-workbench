@@ -1,7 +1,7 @@
-# 模块 6 事实确认 / 封存 / 导出流程建议（v0.141，待拍板，未实现）
+# 模块 6 事实确认 / 封存 / 导出流程建议（v0.141 建议；v0.142 已实施单批最小版本）
 
-> **状态**：方案建议，**本轮不改生产代码、不允许自动复核**。对应 HANDOVER v0.140 遗留第 4 项及 P1-6；先明确产品口径，再决定是否进入代码实施。
-> **现状**：`factChronologyService.ts` 只产出候选修订（`batch/work/revisions/rNNNNNN/`）并调用 `render` 生成候选报告与 `chronology.json`；不调用 `review` / `finalize`，不生成 `content_review.json`，不写 `output/current.json`，UI 固定显示“待律师复核 / 未确认”，`confirmedExportAvailable=false`，没有确认版导出接口。
+> **实施状态（v0.142，2026-12-19）**：按用户“按建议顺序处理”的要求，已按本提案推荐的最小单批方案实现：不建 `0003_case_facts`；复核人本机自署（不是身份认证）；单批优先、不做全案跨批归并；确认语沿用 skill 固定文本，工作台额外要求 8 项清单全选；允许 `partial` 封存并保留全部 warnings。`review` 只写 `content_review.json`，独立 `finalize` 由技能校验后封存并生成 `output/current.json`，仅封存且摘要一致可导出确认版 JSON/Markdown。实现、接口和测试见 [HANDOVER_v0.142.md](../handover/HANDOVER_v0.142.md)。
+> **v0.141 原始状态（历史）**：`factChronologyService.ts` 当时只产出候选修订并调用 `render`，不调用 `review`/`finalize`，不生成 `content_review.json` 或 `output/current.json`，UI 固定“待律师复核/未确认”，没有确认版导出。v0.142 后该现状已改变；禁止自动复核/自动确认的红线仍然有效。
 
 ## 一、为什么不能现在自动确认
 

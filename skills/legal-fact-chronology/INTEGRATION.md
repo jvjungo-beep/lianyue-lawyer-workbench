@@ -13,6 +13,9 @@
 - HTTP：
   - `GET /api/cases/:caseId/fact-chronology`
   - `POST /api/cases/:caseId/fact-chronology/extract`（`{ documentId }`）
+  - `POST /api/cases/:caseId/fact-chronology/:batchFolder/review`（单批自署复核：清单/复核人/固定确认语/当前摘要）
+  - `POST /api/cases/:caseId/fact-chronology/:batchFolder/finalize`（独立二次确认封存）
+  - `GET /api/cases/:caseId/fact-chronology/:batchFolder/export?format=json|markdown&revisionId=&expectedRevisionDigest=`（仅封存且摘要一致）
 - UI：案件工作区「事实梳理」页签（`apps/web/src/components/FactChronologyPanel.tsx`）。
 
 ## 案件目录与数据边界
@@ -25,12 +28,15 @@
 
 ## 数据与发布口径
 
-- 当前只产出**候选修订**（`work/revisions/rNNNNNN`），调用 `stage_runner.py render` 生成候选报告与确定性 `chronology.json`；**不自动 review、不 finalize、不写 `output/current.json`**。
+- 抽取成功后仍只产出**候选修订**（`work/revisions/rNNNNNN`）并 `render` 生成候选报告与 `chronology.json`；**抽取 worker 从不自动 review/finalize，不自动写 `output/current.json`**。只有律师在 UI 明确提交完整清单、自署姓名与固定确认语后才由 `reviewFactChronology` 调技能 `review` 写 `content_review.json`；再由独立的 `confirm:true` 调 `finalize` 封存。
+- 复核绑定与 skill `content_source_digests(batch)` 同组的 Q/P/F/R、覆盖账、报告等来源；视图 `revisionDigest` 是这些来源集合的稳定摘要，`reviewStale=true` 表示旧复核不再适用。封存后 `manifest.publication_digest` 与 `output/current.json` 必须一致才 `exportAvailable=true`；导出只接受当前封存修订号和摘要。
+- 确认版导出：Markdown 是封存报告原文；JSON 是确认版结构包（chronology、Q/P/F/R、coverage、validation、复核记录、报告原文），用于已确认批次消费。仍不做跨批/全案归并，不建 `case_facts`/0003 投影。
 - 所有模型抽取的 Q/F 均标记 `text_read`，`verification_ref=null`；只有真实核读记录才可出现 `original_checked`，UI 显式区分两者。
-- UI 固定显示「待律师复核 / 未确认」，`confirmedExportAvailable=false`；律师确认前不提供“已确认事实”导出。
+- UI 区分「待律师复核 / 已自署复核·待封存 / 已封存」；未复核或仅复核未封存时 `exportAvailable=false`、`confirmedExportAvailable=false`；复核人明确为本机自署，不是账号/执业身份认证。`partial` 可封存但始终保留 warnings，不显示为全部核实。
 - 不按昵称合并人物、不把聊天/收据断言升级为底层事实；真实身份不确定时保留 `candidate` + `pending`。
 - 模型不可用/隐私模式关闭/显式禁用时返回 `blocked`，零外呼，不把部分输出标为完成。
 - `validate_facts.py` exit 0 只证明结构、来源与覆盖账闭合，不证明事实已查明或已由律师复核。
+- 本机审计 `<caseStorageRoot>/.litigation_index/fact-chronology/<caseId>/workbench-audit.jsonl` 记录 review/finalize/export 成功与失败；不写坚果云、仓库或真实案卷，不保证自署身份真实。
 
 ## 本地验证
 

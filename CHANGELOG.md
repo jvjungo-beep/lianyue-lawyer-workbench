@@ -6,6 +6,15 @@
 
 ---
 
+## v0.142（2026-12-19）— 按审计顺序加固模块 4–6：移除无效 partial、补全留痕、单批事实复核/封存/导出
+
+- **模块 4 合同审查**：前端移除当前无通路的 `partial` 选项、服务端在写库前返回 400 `CONTRACT_PARTIAL_MODE_UNAVAILABLE`，保留 `full-fix` D-D3 真实修订硬门禁；转正新增确定性建案 `operationId`、已排除案件 409、最终状态条件更新/影响行数校验、`COPYFILE_EXCL` 同摘要 EEXIST 幂等、新建后失败明确可重试提示；新增 3 项回归（9/9 pass）。
+- **模块 5 留痕治理**：`inputsSnapshot` v2 补律师 id/姓名/电话/职务、逐当事人、常法日期/期限、刑事字段与结构化费用（分/比例）；`writeTemplateGenerationRecord` 不再吞错，生成结果新增 `traceWarning` 并在向导显式告警，不伪报 `recordId`；六分支真实 skill 快照/告警测试 8/8 pass。
+- **模块 6 单批确认闭环**：新增 `factChronologyGovernance.ts`、`factChronologyReviewService.ts` 与三条路由 `review`、`finalize`、`export`（JSON 结构化包 / Markdown）。复核必须全选 8 项清单、填写实际自署复核人及固定确认语；独立 `confirm:true` 封存；`content_review.source_digests`/`revisionDigest`/manifest `publication_digest`/`output/current.json` 多处绑定，来源变化即 stale；仅封存且摘要一致可导出；本机审计 `workbench-audit.jsonl` 记录成功/失败。UI 增加复核/封存弹窗、过期与完整性提醒、导出按钮及 R 关系候选。**不建 0003；不自署为律师身份认证；允许 partial 封存但保留全部 warnings；不做跨批归并。**
+- **候选质量门禁**：Q 必须单块逐字命中、locator 取块自身；`statement_made` 不再自动加“材料记载：”伪装归属；关键枚举非法/缺失不再静默降级；默认输入 16,000 字符/20 块并检查 `finish_reason=length` 触发二分；模型显式禁用/缺密钥/隐私模式禁止云端时在 OCR 之前阻断，不建批次、不调用 OCR；关系候选 R 进入视图。
+- **验证**：四包 `pnpm build` exit 0；服务端 **609/609**、Web **117/117**、MCP **4/4**、委托器 Python **140 OK**、执行计算 Node **1/1**；新增 HTTP 集成覆盖本地 guard、二次确认、摘要过期、未封存拒绝、导出头/内容、审计。**本轮按用户指示不执行真实合同、WPS/Word 桌面、真实 37 页/模型、生产库与 Windows 验收，全部继续登记待补。**
+- **文档与版本**：新增 [HANDOVER_v0.142.md](docs/handover/HANDOVER_v0.142.md)，同步索引/README/AGENTS/模块 6 接入与提案状态；本地 tag v0.142。D-D6 模块 7 仍空骨架待律师样板。
+
 ## v0.141（2026-12-18）— B 侧 P0/P1 全量验收、真实 37 页案卷候选、合同/UI/真机库实测与两处修复
 
 - **真实 37 页案卷（隔离临时库）**：以工作台 PRO 4000 强制 OCR（37/37 锚点、175 块）→ 真实 `law-firm-extranet/qwen3.8-flash` worker → `validate_facts.py`/`validate_report.py`；产出 **75 事实 / 90 原文 / 24 人物 / 6 关系 / 75 事件**，覆盖账 175/175，0 errors、48 warnings、partial，源 PDF SHA 不变；候选仍 `pending_lawyer`、`manifest.finalized=false`、无 content_review/output current/确认导出。质量观察：24 P 仅 14 个显示名（7 组同名跨块重复）、8 条陈述不完整，须律师复核。
