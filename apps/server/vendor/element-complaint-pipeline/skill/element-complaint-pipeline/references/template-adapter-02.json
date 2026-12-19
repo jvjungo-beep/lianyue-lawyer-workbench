@@ -1,0 +1,909 @@
+{
+  "schema_version": "1.0.0",
+  "generator": "adapter_builder.py 1.0.0",
+  "generated_at": "2026-12-17",
+  "template_num": 2,
+  "case": "民间借贷纠纷民事起诉状",
+  "template_file": "assets/02-民间借贷纠纷民事起诉状.docx",
+  "sha256": "a082c286ecf2aff3f641047778d221ef1314b3a337669145dcf8f3d711a28fdb",
+  "checkbox_mechanism": "A",
+  "review_status": "reviewed",
+  "notes": "由实际模板结构生成的字段映射；当事人信息块未纳入 v1 自动字段（见 manual_blocks）。",
+  "fields": [
+    {
+      "field_id": "F001",
+      "section": "诉讼请求",
+      "item": "本金",
+      "label_text": "1. 本金",
+      "template_ref": {
+        "table": 2,
+        "row": 3,
+        "col": 1
+      },
+      "expected_before": "截至        年        月          日止，尚欠本金            元（人民币，下同；如外币\n需特别注明）",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "本金"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F002",
+      "section": "诉讼请求",
+      "item": "利息",
+      "label_text": "\n2. 利息",
+      "template_ref": {
+        "table": 2,
+        "row": 4,
+        "col": 1
+      },
+      "expected_before": "截至        年        月         日止，尚欠利息         元；\n计算方式：\n是否请求支付至实际清偿之日止：是□    否□",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "利息"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F003",
+      "section": "诉讼请求",
+      "item": "是否要求提前还款或解除合同",
+      "label_text": "3. 是否要求提前还款或 解除合同",
+      "template_ref": {
+        "table": 2,
+        "row": 5,
+        "col": 1
+      },
+      "expected_before": "是□    提前还款（加速到期）□ / 解除合同□\n否□",
+      "content_type": "checkbox",
+      "fill_action": "tick_text_all",
+      "options": [
+        "是",
+        "提前还款（加速到期）",
+        "解除合同",
+        "否"
+      ],
+      "items": [
+        "是否要求提前还款或解除合同"
+      ],
+      "notes": ""
+    },
+    {
+      "field_id": "F004",
+      "section": "诉讼请求",
+      "item": "是否主张担保权利",
+      "label_text": "4. 是否主张担保权利",
+      "template_ref": {
+        "table": 2,
+        "row": 6,
+        "col": 1
+      },
+      "expected_before": "是□    内容：\n否□",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否主张担保权利"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F005",
+      "section": "诉讼请求",
+      "item": "是否主张实现债权的费用",
+      "label_text": "5. 是否主张实现债权的 费用",
+      "template_ref": {
+        "table": 2,
+        "row": 7,
+        "col": 1
+      },
+      "expected_before": "是□    明细：\n否□",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否主张实现债权的费用"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F006",
+      "section": "诉讼请求",
+      "item": "是否主张诉讼费用",
+      "label_text": "6. 是否主张诉讼费用",
+      "template_ref": {
+        "table": 2,
+        "row": 8,
+        "col": 1
+      },
+      "expected_before": "是□ 否□",
+      "content_type": "checkbox",
+      "fill_action": "tick_text_all",
+      "options": [
+        "是",
+        "否"
+      ],
+      "items": [
+        "是否主张诉讼费用"
+      ],
+      "notes": ""
+    },
+    {
+      "field_id": "F007",
+      "section": "诉讼请求",
+      "item": "其他请求",
+      "label_text": "7. 其他请求",
+      "template_ref": {
+        "table": 2,
+        "row": 9,
+        "col": 1
+      },
+      "expected_before": "",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "其他请求"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F008",
+      "section": "诉讼请求",
+      "item": "标的总额",
+      "label_text": "8. 标的总额",
+      "template_ref": {
+        "table": 2,
+        "row": 10,
+        "col": 1
+      },
+      "expected_before": "",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "标的总额"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F009",
+      "section": "约定管辖和诉前保全",
+      "item": "有无仲裁、法院管辖约定",
+      "label_text": "1. 有无仲裁、法院管辖 约定",
+      "template_ref": {
+        "table": 2,
+        "row": 12,
+        "col": 2
+      },
+      "expected_before": "有□                合同条款及内容：\n无□",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "有无仲裁、法院管辖约定"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F010",
+      "section": "约定管辖和诉前保全",
+      "item": "是否已经诉前保全",
+      "label_text": "\n\n2. 是否已经诉前保全",
+      "template_ref": {
+        "table": 2,
+        "row": 13,
+        "col": 2
+      },
+      "expected_before": "是□    保全法院：              保全时间：\n保全案号：\n否□\n（如申请诉讼保全，请另行提交诉讼保全申请及相关材料）",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否已经诉前保全"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F011",
+      "section": "事实与理由",
+      "item": "合同签订情况（名称、编号、签订时间、地点等）",
+      "label_text": "1. 合同签订情况（名称、 编号、签订时间、地点   等）",
+      "template_ref": {
+        "table": 3,
+        "row": 2,
+        "col": 1
+      },
+      "expected_before": "",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "合同签订情况（名称、编号、签订时间、地点等）"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F012",
+      "section": "事实与理由",
+      "item": "签订主体",
+      "label_text": "2. 签订主体",
+      "template_ref": {
+        "table": 3,
+        "row": 3,
+        "col": 1
+      },
+      "expected_before": "出借人： 借款人：",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "签订主体"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F013",
+      "section": "事实与理由",
+      "item": "借款金额",
+      "label_text": "\n3. 借款金额",
+      "template_ref": {
+        "table": 3,
+        "row": 4,
+        "col": 1
+      },
+      "expected_before": "约定：\n实际提供：\n提供方式：现金□    转账□    其他：",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "借款金额"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F014",
+      "section": "事实与理由",
+      "item": "借款期限",
+      "label_text": "4. 借款期限",
+      "template_ref": {
+        "table": 3,
+        "row": 5,
+        "col": 1
+      },
+      "expected_before": "是否到期：是□    否□\n约定期限：      年         月         日起至         年        月          日止",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "借款期限"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F015",
+      "section": "事实与理由",
+      "item": "借款利率",
+      "label_text": "5. 借款利率",
+      "template_ref": {
+        "table": 3,
+        "row": 6,
+        "col": 1
+      },
+      "expected_before": "利率□    %/ 年（季 / 月）（合同条款：第    条）",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "借款利率"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F016",
+      "section": "事实与理由",
+      "item": "借款提供时间",
+      "label_text": "6. 借款提供时间",
+      "template_ref": {
+        "table": 3,
+        "row": 7,
+        "col": 1
+      },
+      "expected_before": "年        月         日，          元",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "借款提供时间"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F017",
+      "section": "事实与理由",
+      "item": "还款方式",
+      "label_text": "\n\n7. 还款方式",
+      "template_ref": {
+        "table": 3,
+        "row": 8,
+        "col": 1
+      },
+      "expected_before": "到期一次性还本付息□\n按月计息、到期一次性还本□ 按季计息、到期一次性还本□ 按年计息、到期一次性还本□ 其他：                                         ",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "还款方式"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F018",
+      "section": "事实与理由",
+      "item": "还款情况",
+      "label_text": "8. 还款情况",
+      "template_ref": {
+        "table": 3,
+        "row": 9,
+        "col": 1
+      },
+      "expected_before": "已还本金：          元\n已还利息：          元，还息至        年        月         日",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "还款情况"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F019",
+      "section": "事实与理由",
+      "item": "是否存在逾期还款",
+      "label_text": "9. 是否存在逾期还款",
+      "template_ref": {
+        "table": 3,
+        "row": 10,
+        "col": 1
+      },
+      "expected_before": "是□    逾期时间：              至今已逾期\n否□",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否存在逾期还款"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F020",
+      "section": "事实与理由",
+      "item": "是否签订物的担保（抵押、质押）合同",
+      "label_text": "10. 是否签订物的担保 （抵押、质押）合同",
+      "template_ref": {
+        "table": 3,
+        "row": 11,
+        "col": 1
+      },
+      "expected_before": "是□    签订时间：\n否□",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否签订物的担保（抵押、质押）合同"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F021",
+      "section": "事实与理由",
+      "item": "担保人、担保物",
+      "label_text": "11. 担保人、担保物",
+      "template_ref": {
+        "table": 3,
+        "row": 12,
+        "col": 1
+      },
+      "expected_before": "担保人： 担保物：",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "担保人、担保物"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F022",
+      "section": "事实与理由",
+      "item": "是否最高额担保（抵押、质押）",
+      "label_text": "\n12. 是否最高额担保（抵 押、质押）",
+      "template_ref": {
+        "table": 3,
+        "row": 13,
+        "col": 1
+      },
+      "expected_before": "是□ 否□\n担保债权的确定时间： 担保额度：",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否最高额担保（抵押、质押）"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F023",
+      "section": "事实与理由",
+      "item": "是否办理抵押、质押登记",
+      "label_text": "13. 是否办理抵押、质押 登记",
+      "template_ref": {
+        "table": 4,
+        "row": 0,
+        "col": 2
+      },
+      "expected_before": "是□    正式登记□\n预告登记□\n否□",
+      "content_type": "checkbox",
+      "fill_action": "tick_text_all",
+      "options": [
+        "是",
+        "正式登记",
+        "预告登记",
+        "否"
+      ],
+      "items": [
+        "是否办理抵押、质押登记"
+      ],
+      "notes": ""
+    },
+    {
+      "field_id": "F024",
+      "section": "事实与理由",
+      "item": "是否签订保证合同",
+      "label_text": "\n\n14. 是否签订保证合同",
+      "template_ref": {
+        "table": 4,
+        "row": 1,
+        "col": 2
+      },
+      "expected_before": "是□    签订时间：              保证人：\n主要内容：\n保证方式：一般保证□    连带责任保证□\n否□",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否签订保证合同"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F025",
+      "section": "事实与理由",
+      "item": "其他担保方式",
+      "label_text": "15. 其他担保方式",
+      "template_ref": {
+        "table": 4,
+        "row": 2,
+        "col": 2
+      },
+      "expected_before": "是□    形式：    签订时间：\n否□",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "其他担保方式"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F026",
+      "section": "事实与理由",
+      "item": "请求依据",
+      "label_text": "17. 请求依据",
+      "template_ref": {
+        "table": 4,
+        "row": 4,
+        "col": 2
+      },
+      "expected_before": "合同约定： 法律规定：",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "请求依据"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F027",
+      "section": "事实与理由",
+      "item": "证据清单（可另附页）",
+      "label_text": "18. 证据清单（可另附 页）",
+      "template_ref": {
+        "table": 4,
+        "row": 5,
+        "col": 2
+      },
+      "expected_before": "",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "证据清单（可另附页）"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F028",
+      "section": "对纠纷解决方式的意愿",
+      "item": "是否了解先行调解解决纠纷的好处",
+      "label_text": "\n\n\n\n\n\n\n\n\n是否了解先行调解解 决纠纷的好处",
+      "template_ref": {
+        "table": 4,
+        "row": 8,
+        "col": 1
+      },
+      "expected_before": "1. 立案后选择先行调解的，可以很快启动调解程序。如不同意调解，法院 将依程序开庭审理案件，但可能需要经过较长一段时间的排期等待，且审 理、执行周期相对较长。\n了解□    不了解□\n2. 选择先行调解，调解成功且自动履行的免交诉讼费用，申请司法确认的 不交纳诉讼费用，要求出具调解书的减半交纳诉讼费用。\n了解□    不了解□\n3. 首次调解不成功，但仍有继续调解意愿的，可以选择更换调解组织和调 解员再进行调解。调解无法达成一致意见的，法院将依程序排期开庭。\n了解□    不了解□\n4. 依照法律规定，调解具有保密性要求，调解过程不公开，调解协议未经 当事人同意不得公开。\n了解□    不了解□\n5. 调解达成的协议具有法律效力，可以依照法律规定申请司法确认，具有 强制执行效力。\n了解□    不了解□",
+      "content_type": "checkbox",
+      "fill_action": "tick_text_all",
+      "options": [
+        "了解",
+        "不了解"
+      ],
+      "items": [
+        "是否了解先行调解解决纠纷的好处"
+      ],
+      "notes": ""
+    },
+    {
+      "field_id": "F029",
+      "section": "对纠纷解决方式的意愿",
+      "item": "是否考虑先行调解",
+      "label_text": "\n是否考虑先行调解",
+      "template_ref": {
+        "table": 5,
+        "row": 0,
+        "col": 1
+      },
+      "expected_before": "是□ 否□\n暂不确定，想要了解更多内容□",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否考虑先行调解"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    }
+  ],
+  "coverage": [
+    {
+      "section": "诉讼请求",
+      "item": "本金",
+      "disposition": "mapped",
+      "field_ids": [
+        "F001"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "利息",
+      "disposition": "mapped",
+      "field_ids": [
+        "F002"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "是否要求提前还款或解除合同",
+      "disposition": "mapped",
+      "field_ids": [
+        "F003"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "是否主张担保权利",
+      "disposition": "mapped",
+      "field_ids": [
+        "F004"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "是否主张实现债权的费用",
+      "disposition": "mapped",
+      "field_ids": [
+        "F005"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "是否主张诉讼费用",
+      "disposition": "mapped",
+      "field_ids": [
+        "F006"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "其他请求",
+      "disposition": "mapped",
+      "field_ids": [
+        "F007"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "标的总额",
+      "disposition": "mapped",
+      "field_ids": [
+        "F008"
+      ],
+      "note": ""
+    },
+    {
+      "section": "约定管辖和诉前保全",
+      "item": "有无仲裁、法院管辖约定",
+      "disposition": "mapped",
+      "field_ids": [
+        "F009"
+      ],
+      "note": ""
+    },
+    {
+      "section": "约定管辖和诉前保全",
+      "item": "是否已经诉前保全",
+      "disposition": "mapped",
+      "field_ids": [
+        "F010"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "合同签订情况（名称、编号、签订时间、地点等）",
+      "disposition": "mapped",
+      "field_ids": [
+        "F011"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "签订主体",
+      "disposition": "mapped",
+      "field_ids": [
+        "F012"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "借款金额",
+      "disposition": "mapped",
+      "field_ids": [
+        "F013"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "借款期限",
+      "disposition": "mapped",
+      "field_ids": [
+        "F014"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "借款利率",
+      "disposition": "mapped",
+      "field_ids": [
+        "F015"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "借款提供时间",
+      "disposition": "mapped",
+      "field_ids": [
+        "F016"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "还款方式",
+      "disposition": "mapped",
+      "field_ids": [
+        "F017"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "还款情况",
+      "disposition": "mapped",
+      "field_ids": [
+        "F018"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "是否存在逾期还款",
+      "disposition": "mapped",
+      "field_ids": [
+        "F019"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "是否签订物的担保（抵押、质押）合同",
+      "disposition": "mapped",
+      "field_ids": [
+        "F020"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "担保人、担保物",
+      "disposition": "mapped",
+      "field_ids": [
+        "F021"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "是否最高额担保（抵押、质押）",
+      "disposition": "mapped",
+      "field_ids": [
+        "F022"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "是否办理抵押、质押登记",
+      "disposition": "mapped",
+      "field_ids": [
+        "F023"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "是否签订保证合同",
+      "disposition": "mapped",
+      "field_ids": [
+        "F024"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "其他担保方式",
+      "disposition": "mapped",
+      "field_ids": [
+        "F025"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "请求依据",
+      "disposition": "mapped",
+      "field_ids": [
+        "F026"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "证据清单（可另附页）",
+      "disposition": "mapped",
+      "field_ids": [
+        "F027"
+      ],
+      "note": ""
+    },
+    {
+      "section": "对纠纷解决方式的意愿",
+      "item": "是否了解先行调解解决纠纷的好处",
+      "disposition": "mapped",
+      "field_ids": [
+        "F028"
+      ],
+      "note": ""
+    },
+    {
+      "section": "对纠纷解决方式的意愿",
+      "item": "是否考虑先行调解",
+      "disposition": "mapped",
+      "field_ids": [
+        "F029"
+      ],
+      "note": ""
+    }
+  ],
+  "manual_blocks": [
+    {
+      "template_ref": {
+        "table": 0,
+        "row": 2,
+        "col": 1
+      },
+      "cell_text_head": "姓名：",
+      "note": "当事人/代理人信息块，adapter v1 不生成自动字段，按 template-map 人工填写。"
+    },
+    {
+      "template_ref": {
+        "table": 0,
+        "row": 3,
+        "col": 1
+      },
+      "cell_text_head": "名称：",
+      "note": "当事人/代理人信息块，adapter v1 不生成自动字段，按 template-map 人工填写。"
+    },
+    {
+      "template_ref": {
+        "table": 1,
+        "row": 0,
+        "col": 1
+      },
+      "cell_text_head": "有□",
+      "note": "当事人/代理人信息块，adapter v1 不生成自动字段，按 template-map 人工填写。"
+    },
+    {
+      "template_ref": {
+        "table": 1,
+        "row": 1,
+        "col": 1
+      },
+      "cell_text_head": "姓名：",
+      "note": "当事人/代理人信息块，adapter v1 不生成自动字段，按 template-map 人工填写。"
+    },
+    {
+      "template_ref": {
+        "table": 1,
+        "row": 2,
+        "col": 1
+      },
+      "cell_text_head": "名称：",
+      "note": "当事人/代理人信息块，adapter v1 不生成自动字段，按 template-map 人工填写。"
+    },
+    {
+      "template_ref": {
+        "table": 1,
+        "row": 3,
+        "col": 1
+      },
+      "cell_text_head": "姓名：",
+      "note": "当事人/代理人信息块，adapter v1 不生成自动字段，按 template-map 人工填写。"
+    },
+    {
+      "template_ref": {
+        "table": 2,
+        "row": 0,
+        "col": 1
+      },
+      "cell_text_head": "名称：",
+      "note": "当事人/代理人信息块，adapter v1 不生成自动字段，按 template-map 人工填写。"
+    }
+  ]
+}

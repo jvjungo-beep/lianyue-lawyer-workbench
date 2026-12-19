@@ -1,0 +1,39 @@
+{
+  "contract_version": "1.0.0",
+  "receipt_id": "LR-014-032",
+  "kind": "law",
+  "verified_at": "2026-12-18T00:35:09+08:00",
+  "verifier": "DSH legal-verification skill (yuandian primary via MCP; pkulaw secondary via MCP)",
+  "statute": {
+    "law_name": "最高人民法院关于人民法院办理财产保全案件若干问题的规定",
+    "article_no": "第五条",
+    "article_text": "人民法院依照 民事诉讼法 第 一百条 规定责令申请保全人提供财产保全担保的，担保数额不超过请求保全数额的百分之三十；申请保全的财产系争议标的的，担保数额不超过争议标的价值的百分之三十。 \n　　利害关系人申请诉前财产保全的，应当提供相当于请求保全数额的担保；情况特殊的，人民法院可以酌情处理。 \n　　财产保全期间，申请保全人提供的担保不足以赔偿可能给被保全人造成的损失的，人民法院可以责令其追加相应的担保；拒不追加的，可以裁定解除或者部分解除保全。",
+    "effective_status": "现行有效",
+    "effective_date": "2021-01-01",
+    "issuing_body": "最高人民法院",
+    "version_note": "最高人民法院关于人民法院办理财产保全案件若干问题的规定(2020修正)第五条；施行日期 2021-01-01"
+  },
+  "primary_source": {
+    "provider": "yuandian",
+    "tool": "yuandian_get_legal_article_detail",
+    "url": "https://ydzk.chineselaw.com/zxt/statuteDetail/detailPage/1b921d40c8843e4d706ab33e9d2c94b3?text=5",
+    "retrieved_at": "2026-12-18T00:18:30+08:00",
+    "quote": "人民法院依照 民事诉讼法 第 一百条 规定责令申请保全人提供财产保全担保的，担保数额不超过请求保全数额的百分之三十；申请保全的财产系争议标的的，担保数额不超过争议标的价值的百分之三十。 \n　　利害关系人申请诉前财产保全的，应当提供相当于请求保全数额的担保；情况特殊的，人民法院可以酌情处理。 \n　　财产保全期间，申请保全人提供的担保不足以赔偿可能给被保全人造成的损失的，人民法院可以责令其追加相应的担保；拒不追加的，可以裁定解除或者部分解除保全。"
+  },
+  "secondary_source": {
+    "provider": "pkulaw",
+    "tool": "search_law_articles",
+    "url": "https://www.pkulaw.com/chl/ebe8ef1b912df3e3bdfb.html?way=mcp#tiao_5",
+    "retrieved_at": "2026-12-18T00:18:31+08:00",
+    "quote": "第五条　人民法院依照民事诉讼法第一百条规定责令申请保全人提供财产保全担保的，担保数额不超过请求保全数额的百分之三十；申请保全的财产系争议标的的，担保数额不超过争议标的价值的百分之三十。\n利害关系人申请诉前财产保全的，应当提供相当于请求保全数额的担保；情况特殊的，人民法院可以酌情处理。\n财产保全期间，申请保全人提供的担保不足以赔偿可能给被保全人造成的损失的，人民法院可以责令其追加相应的担保；拒不追加的，可以裁定解除或者部分解除保全。"
+  },
+  "dual_source": true,
+  "fallback": {
+    "from": "pkulaw",
+    "reason": "provider_status --refresh 于 2026-12-18 检测为 points_exhausted；本次 MCP 语义检索仍返回结果，已作为第二来源复验",
+    "detected_at": "2026-12-18T00:00:00+08:00"
+  },
+  "conclusion": "现行有效",
+  "cross_check_notes": "元典与北大法宝两源条文原文一致（仅排版/全半角标点差异，已标准化比对）；两源均显示现行有效。",
+  "limitations": "仅核验法条现行文本与有效性；引文与案件请求的对应性、是否适用需承办律师结合案情判断。"
+}

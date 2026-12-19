@@ -1,0 +1,662 @@
+{
+  "schema_version": "1.0.0",
+  "generator": "adapter_builder.py 1.0.0",
+  "generated_at": "2026-12-17",
+  "template_num": 5,
+  "case": "劳动争议纠纷民事起诉状",
+  "template_file": "assets/05-劳动争议纠纷民事起诉状.docx",
+  "sha256": "d817628f304a3c8eaeaaf4efff3e44890360ce47705cde4a7d67ceb6f617eddb",
+  "checkbox_mechanism": "A",
+  "review_status": "reviewed",
+  "notes": "由实际模板结构生成的字段映射；当事人信息块未纳入 v1 自动字段（见 manual_blocks）。",
+  "fields": [
+    {
+      "field_id": "F001",
+      "section": "诉讼请求",
+      "item": "是否主张工资支付",
+      "label_text": "1. 是否主张工资支付",
+      "template_ref": {
+        "table": 1,
+        "row": 3,
+        "col": 1
+      },
+      "expected_before": "是□    否□ 明细：",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否主张工资支付"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F002",
+      "section": "诉讼请求",
+      "item": "是否主张未签订书面劳动合同双倍工资",
+      "label_text": "2. 是否主张未签订书面 劳动合同双倍工资",
+      "template_ref": {
+        "table": 1,
+        "row": 4,
+        "col": 1
+      },
+      "expected_before": "是□    否□ 明细：",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否主张未签订书面劳动合同双倍工资"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F003",
+      "section": "诉讼请求",
+      "item": "是否主张加班费",
+      "label_text": "3. 是否主张加班费",
+      "template_ref": {
+        "table": 1,
+        "row": 5,
+        "col": 1
+      },
+      "expected_before": "是□    否□ 明细：",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否主张加班费"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F004",
+      "section": "诉讼请求",
+      "item": "是否主张未休年休假工资",
+      "label_text": "4. 是否主张未休年休假 工资",
+      "template_ref": {
+        "table": 1,
+        "row": 6,
+        "col": 1
+      },
+      "expected_before": "是□    否□ 明细：",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否主张未休年休假工资"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F005",
+      "section": "诉讼请求",
+      "item": "是否主张未依法缴纳社会保险费造成的经济损失",
+      "label_text": "5. 是否主张未依法缴纳 社会保险费造成的经 济损失",
+      "template_ref": {
+        "table": 1,
+        "row": 7,
+        "col": 1
+      },
+      "expected_before": "是□    否□ 明细：",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否主张未依法缴纳社会保险费造成的经济损失"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F006",
+      "section": "诉讼请求",
+      "item": "是否主张解除劳动合同经济补偿",
+      "label_text": "6. 是否主张解除劳动合 同经济补偿",
+      "template_ref": {
+        "table": 1,
+        "row": 8,
+        "col": 1
+      },
+      "expected_before": "是□    否□ 明细：",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否主张解除劳动合同经济补偿"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F007",
+      "section": "诉讼请求",
+      "item": "是否主张违法解除劳动合同赔偿金",
+      "label_text": "7. 是否主张违法解除劳 动合同赔偿金",
+      "template_ref": {
+        "table": 1,
+        "row": 9,
+        "col": 1
+      },
+      "expected_before": "是□    否□ 明细：",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否主张违法解除劳动合同赔偿金"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F008",
+      "section": "诉讼请求",
+      "item": "是否主张诉讼费用",
+      "label_text": "8. 是否主张诉讼费用",
+      "template_ref": {
+        "table": 1,
+        "row": 10,
+        "col": 1
+      },
+      "expected_before": "是□    否□",
+      "content_type": "checkbox",
+      "fill_action": "tick_text_all",
+      "options": [
+        "是",
+        "否"
+      ],
+      "items": [
+        "是否主张诉讼费用"
+      ],
+      "notes": ""
+    },
+    {
+      "field_id": "F009",
+      "section": "诉讼请求",
+      "item": "其他诉讼请求",
+      "label_text": "9. 其他诉讼请求",
+      "template_ref": {
+        "table": 1,
+        "row": 11,
+        "col": 1
+      },
+      "expected_before": "",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "其他诉讼请求"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F010",
+      "section": "诉讼请求",
+      "item": "标的总额",
+      "label_text": "10. 标的总额",
+      "template_ref": {
+        "table": 1,
+        "row": 12,
+        "col": 1
+      },
+      "expected_before": "",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "标的总额"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F011",
+      "section": "诉前保全",
+      "item": "是否已经诉前保全",
+      "label_text": "\n\n是否已经诉前保全",
+      "template_ref": {
+        "table": 2,
+        "row": 1,
+        "col": 1
+      },
+      "expected_before": "是□    保全法院：              保全时间：\n保全案号：\n否□\n（如申请诉讼保全，请另行提交诉讼保全申请及相关材料）",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否已经诉前保全"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F012",
+      "section": "事实与理由",
+      "item": "劳动合同签订情况",
+      "label_text": "1. 劳动合同签订情况",
+      "template_ref": {
+        "table": 2,
+        "row": 4,
+        "col": 1
+      },
+      "expected_before": "（合同主体、签订时间、地点、合同名称等）\n\n",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "劳动合同签订情况"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F013",
+      "section": "事实与理由",
+      "item": "劳动合同履行情况",
+      "label_text": "\n\n2. 劳动合同履行情况",
+      "template_ref": {
+        "table": 2,
+        "row": 5,
+        "col": 1
+      },
+      "expected_before": "（入职时间、用人单位、工作岗位、工作地点、合同约定的每月工资数额及 工资构成、办理社会保险的时间及险种、劳动者实际领取的每月工资数额 及工资构成、加班工资计算基数及计算方法、原告加班时间及加班费、年 休假等）\n\n\n\n",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "劳动合同履行情况"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F014",
+      "section": "事实与理由",
+      "item": "解除或终止劳动关系情况",
+      "label_text": "3. 解除或终止劳动关系 情况",
+      "template_ref": {
+        "table": 2,
+        "row": 6,
+        "col": 1
+      },
+      "expected_before": "（解除或终止劳动关系的原因、经济补偿 / 赔偿金数额等）\n\n",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "解除或终止劳动关系情况"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F015",
+      "section": "事实与理由",
+      "item": "工伤情况",
+      "label_text": "4. 工伤情况",
+      "template_ref": {
+        "table": 2,
+        "row": 7,
+        "col": 1
+      },
+      "expected_before": "（发生工伤时间、工伤认定情况、工伤伤残等级、工伤费用等）\n\n",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "工伤情况"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F016",
+      "section": "事实与理由",
+      "item": "劳动仲裁相关情况",
+      "label_text": "5. 劳动仲裁相关情况",
+      "template_ref": {
+        "table": 2,
+        "row": 8,
+        "col": 1
+      },
+      "expected_before": "（申请劳动仲裁时间、仲裁请求、仲裁文书、仲裁结果等）\n\n",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "劳动仲裁相关情况"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F017",
+      "section": "事实与理由",
+      "item": "其他相关情况",
+      "label_text": "6. 其他相关情况",
+      "template_ref": {
+        "table": 2,
+        "row": 9,
+        "col": 1
+      },
+      "expected_before": "（如是否是农民工）\n\n",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "其他相关情况"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F018",
+      "section": "事实与理由",
+      "item": "诉请依据",
+      "label_text": "7. 诉请依据",
+      "template_ref": {
+        "table": 2,
+        "row": 10,
+        "col": 1
+      },
+      "expected_before": "（法律及司法解释的规定，要写明具体条文）\n\n",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "诉请依据"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F019",
+      "section": "事实与理由",
+      "item": "证据清单（可另附页）",
+      "label_text": "8. 证据清单（可另附页）",
+      "template_ref": {
+        "table": 2,
+        "row": 11,
+        "col": 1
+      },
+      "expected_before": "\n\n",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "证据清单（可另附页）"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    },
+    {
+      "field_id": "F020",
+      "section": "对纠纷解决方式的意愿",
+      "item": "是否了解先行调解解决纠纷的好处",
+      "label_text": "\n\n\n\n\n是否了解先行调解解 决纠纷的好处",
+      "template_ref": {
+        "table": 2,
+        "row": 14,
+        "col": 1
+      },
+      "expected_before": "1. 立案后选择先行调解的，可以很快启动调解程序。如不同意调解，法院 将依程序开庭审理案件，但可能需要经过较长一段时间的排期等待，且审 理、执行周期相对较长。\n了解□    不了解□\n2. 选择先行调解，调解成功且自动履行的免交诉讼费用，申请司法确认的 不交纳诉讼费用，要求出具调解书的减半交纳诉讼费用。\n了解□    不了解□\n3. 首次调解不成功，但仍有继续调解意愿的，可以选择更换调解组织和调 解员再进行调解。调解无法达成一致意见的，法院将依程序排期开庭。\n了解□    不了解□",
+      "content_type": "checkbox",
+      "fill_action": "tick_text_all",
+      "options": [
+        "了解",
+        "不了解"
+      ],
+      "items": [
+        "是否了解先行调解解决纠纷的好处"
+      ],
+      "notes": ""
+    },
+    {
+      "field_id": "F021",
+      "section": "对纠纷解决方式的意愿",
+      "item": "是否了解先行调解解决纠纷的好处",
+      "label_text": "\n\n是否了解先行调解解 决纠纷的好处",
+      "template_ref": {
+        "table": 2,
+        "row": 15,
+        "col": 1
+      },
+      "expected_before": "4. 依照法律规定，调解具有保密性要求，调解过程不公开，调解协议未经 当事人同意不得公开。\n了解□    不了解□\n5. 调解达成的协议具有法律效力，可以依照法律规定申请司法确认，具有 强制执行效力。\n了解□    不了解□",
+      "content_type": "checkbox",
+      "fill_action": "tick_text_all",
+      "options": [
+        "了解",
+        "不了解"
+      ],
+      "items": [
+        "是否了解先行调解解决纠纷的好处"
+      ],
+      "notes": ""
+    },
+    {
+      "field_id": "F022",
+      "section": "对纠纷解决方式的意愿",
+      "item": "是否考虑先行调解",
+      "label_text": "\n是否考虑先行调解",
+      "template_ref": {
+        "table": 2,
+        "row": 16,
+        "col": 1
+      },
+      "expected_before": "是□ 否□\n暂不确定，想要了解更多内容□",
+      "content_type": "prose",
+      "fill_action": "set_cell",
+      "options": [],
+      "items": [
+        "是否考虑先行调解"
+      ],
+      "notes": "set_cell 会用最终文本替换该值单元格；请保留单元格内要求的标签/勾选项。"
+    }
+  ],
+  "coverage": [
+    {
+      "section": "诉讼请求",
+      "item": "是否主张工资支付",
+      "disposition": "mapped",
+      "field_ids": [
+        "F001"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "是否主张未签订书面劳动合同双倍工资",
+      "disposition": "mapped",
+      "field_ids": [
+        "F002"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "是否主张加班费",
+      "disposition": "mapped",
+      "field_ids": [
+        "F003"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "是否主张未休年休假工资",
+      "disposition": "mapped",
+      "field_ids": [
+        "F004"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "是否主张未依法缴纳社会保险费造成的经济损失",
+      "disposition": "mapped",
+      "field_ids": [
+        "F005"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "是否主张解除劳动合同经济补偿",
+      "disposition": "mapped",
+      "field_ids": [
+        "F006"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "是否主张违法解除劳动合同赔偿金",
+      "disposition": "mapped",
+      "field_ids": [
+        "F007"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "是否主张诉讼费用",
+      "disposition": "mapped",
+      "field_ids": [
+        "F008"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "其他诉讼请求",
+      "disposition": "mapped",
+      "field_ids": [
+        "F009"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉讼请求",
+      "item": "标的总额",
+      "disposition": "mapped",
+      "field_ids": [
+        "F010"
+      ],
+      "note": ""
+    },
+    {
+      "section": "诉前保全",
+      "item": "是否已经诉前保全",
+      "disposition": "mapped",
+      "field_ids": [
+        "F011"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "劳动合同签订情况",
+      "disposition": "mapped",
+      "field_ids": [
+        "F012"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "劳动合同履行情况",
+      "disposition": "mapped",
+      "field_ids": [
+        "F013"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "解除或终止劳动关系情况",
+      "disposition": "mapped",
+      "field_ids": [
+        "F014"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "工伤情况",
+      "disposition": "mapped",
+      "field_ids": [
+        "F015"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "劳动仲裁相关情况",
+      "disposition": "mapped",
+      "field_ids": [
+        "F016"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "其他相关情况",
+      "disposition": "mapped",
+      "field_ids": [
+        "F017"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "诉请依据",
+      "disposition": "mapped",
+      "field_ids": [
+        "F018"
+      ],
+      "note": ""
+    },
+    {
+      "section": "事实与理由",
+      "item": "证据清单（可另附页）",
+      "disposition": "mapped",
+      "field_ids": [
+        "F019"
+      ],
+      "note": ""
+    },
+    {
+      "section": "对纠纷解决方式的意愿",
+      "item": "是否了解先行调解解决纠纷的好处",
+      "disposition": "mapped",
+      "field_ids": [
+        "F020",
+        "F021"
+      ],
+      "note": ""
+    },
+    {
+      "section": "对纠纷解决方式的意愿",
+      "item": "是否考虑先行调解",
+      "disposition": "mapped",
+      "field_ids": [
+        "F022"
+      ],
+      "note": ""
+    }
+  ],
+  "manual_blocks": [
+    {
+      "template_ref": {
+        "table": 0,
+        "row": 2,
+        "col": 1
+      },
+      "cell_text_head": "姓名：",
+      "note": "当事人/代理人信息块，adapter v1 不生成自动字段，按 template-map 人工填写。"
+    },
+    {
+      "template_ref": {
+        "table": 0,
+        "row": 3,
+        "col": 1
+      },
+      "cell_text_head": "有□",
+      "note": "当事人/代理人信息块，adapter v1 不生成自动字段，按 template-map 人工填写。"
+    },
+    {
+      "template_ref": {
+        "table": 1,
+        "row": 0,
+        "col": 1
+      },
+      "cell_text_head": "名称：",
+      "note": "当事人/代理人信息块，adapter v1 不生成自动字段，按 template-map 人工填写。"
+    }
+  ]
+}

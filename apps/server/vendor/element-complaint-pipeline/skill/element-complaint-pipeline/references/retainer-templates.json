@@ -1,0 +1,1171 @@
+{
+  "source": {
+    "skill": "litigation-retainer-generator-offline",
+    "version": "3.4.2",
+    "source_path": "D:\\workbuddy测试文件夹\\retainer-offline (2)",
+    "copied_at": "2026-12-17",
+    "note": "模板资产副本，只读来源；本地渲染由 scripts/retainer_render.py 完成，不复制原 HTML 工作台。"
+  },
+  "templates": [
+    {
+      "id": "ret-001",
+      "group": "个人委托",
+      "tag": "contract",
+      "name": "1 民事委托代理合同",
+      "file": "个人委托/1 民事委托代理合同.docx",
+      "sha256": "c7f7113021e0e355cf5f26601b35d7caf1e653f250f168b1b65924988f7876f7",
+      "placeholders": [
+        "{{DEFENDANT_CAUSE}}",
+        "{{PLAINTIFF}}",
+        "{{STAGE}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "revised",
+        "scope": "个人委托·民事委托代理合同（委托方为自然人的民事诉讼委托）",
+        "warnings": [
+          "内嵌固定律所/律师（周海沺、郭宇航）/收款账户；非该所相应团队使用前须替换并重建清单",
+          "风险代理收费须核对禁止风险代理案件范围（脚本已拦截常见禁类）"
+        ],
+        "revision": "v1.9.0 按审查意见修订：补齐条款编号（原六→八缺七），收窄利益冲突豁免条款，明确合同有效期至委托事项办理终结。"
+      }
+    },
+    {
+      "id": "ret-002",
+      "group": "个人委托",
+      "tag": "auth",
+      "name": "2 授权委托书",
+      "file": "个人委托/2 授权委托书.docx",
+      "sha256": "75b0a8411a2c598f62cfb8393b3667b864ff6570c2f9ddfa97541e3a43fac047",
+      "placeholders": [
+        "{{DEFENDANT_CAUSE}}",
+        "{{PLAINTIFF}}",
+        "{{STAGE}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "scope": "个人委托·授权委托书（委托方为原告的民事诉讼）",
+        "warnings": [
+          "内嵌固定受委托人及联系方式",
+          "代理权限为特别授权且范围较宽，签署前核对",
+          "“我方诉”表述仅适用于委托方为原告的案件"
+        ]
+      }
+    },
+    {
+      "id": "ret-003",
+      "group": "个人委托",
+      "tag": "letter",
+      "name": "3 所函",
+      "file": "个人委托/3 所函.docx",
+      "sha256": "dcced300ab7a5a21ddd3163db2797158d841dc5317f896b33809aa40101f8be2",
+      "placeholders": [
+        "{{CASE_FULL}}",
+        "{{COURT}}",
+        "{{FIRST_STAGE}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "scope": "个人委托·律师事务所函（人民法院受理的民事案件）",
+        "warnings": [
+          "内嵌固定律所/律师/联系方式/地址",
+          "仅面向人民法院；仲裁案件需改写",
+          "模板所列地址与公司所函/刑事材料清单不一致，使用前核对现行地址"
+        ]
+      }
+    },
+    {
+      "id": "ret-004",
+      "group": "个人委托",
+      "tag": "checklist",
+      "name": "⭐️当事人需提供的材料清单",
+      "file": "个人委托/⭐️当事人需提供的材料清单.docx",
+      "sha256": "d29857a8a28075fc1b3d816bfcb3e06ecee4e4f6f788cd55c7e2a626c56a0663",
+      "placeholders": [
+        "{{CASE_LABEL}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "scope": "个人委托·当事人材料清单",
+        "warnings": [
+          "内嵌固定收件人/邮寄地址（个人委托团队）；仅适用于该团队个人委托"
+        ]
+      }
+    },
+    {
+      "id": "ret-005",
+      "group": "公司委托",
+      "tag": "contract",
+      "name": "1 民事委托代理合同",
+      "file": "公司委托/1 民事委托代理合同.docx",
+      "sha256": "8ef03b84b062945a26736044e0288f84d72bdb6dd1c8cef7af7a094a368c8fd9",
+      "placeholders": [
+        "{{DEFENDANT_CAUSE}}",
+        "{{PLAINTIFF}}",
+        "{{STAGE}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "revised",
+        "scope": "公司委托·民事委托代理合同（委托方为公司/单位的民事诉讼委托）",
+        "warnings": [
+          "内嵌固定律所/律师（居君团队）/收款账户；非该所相应团队使用前须替换并重建清单",
+          "风险代理收费须核对禁止风险代理案件范围（脚本已拦截常见禁类）"
+        ],
+        "revision": "v1.9.0 按审查意见修订：补齐条款编号，收窄利益冲突豁免，明确有效期，补充风险告知条款（已修订，仍需律师确认文本）。"
+      }
+    },
+    {
+      "id": "ret-006",
+      "group": "公司委托",
+      "tag": "auth",
+      "name": "2 民事授权委托书",
+      "file": "公司委托/2 民事授权委托书.docx",
+      "sha256": "4870e3ca7010006120bb893639e98dfc267d75ef61898e1ca278c5384aef73b7",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{STAGE}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "revised",
+        "scope": "公司委托·民事授权委托书（委托方可为原告或被告）",
+        "warnings": [
+          "内嵌固定受委托人及联系方式",
+          "代理权限为特别授权，签署前核对"
+        ],
+        "revision": "v1.9.0 按审查意见修订：“代为与提出”改为“代为提出”。"
+      }
+    },
+    {
+      "id": "ret-007",
+      "group": "公司委托",
+      "tag": "legalrep",
+      "name": "3 法定代表人身份证明",
+      "file": "公司委托/3 法定代表人身份证明.docx",
+      "sha256": "d5ac9ed8279664c75ed9d9d596f740f8605760eb4220295b1426a63cf673f0e4",
+      "placeholders": [
+        "{{LEGAL_REP_POSITION}}",
+        "{{LEGAL_REP}}",
+        "{{PLAINTIFF}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "scope": "公司委托·法定代表人身份证明",
+        "warnings": [
+          "法定代表人身份证明为通用格式；单位名称/法定代表人/职务/日期须与营业执照一致并盖章"
+        ]
+      }
+    },
+    {
+      "id": "ret-008",
+      "group": "公司委托",
+      "tag": "letter",
+      "name": "4 所函",
+      "file": "公司委托/4 所函.docx",
+      "sha256": "51aa0ee8b48d623ab5b1b39f9d73b484c5ca05a63732b082da4db9239130e004",
+      "placeholders": [
+        "{{CASE_FULL}}",
+        "{{COURT}}",
+        "{{FIRST_STAGE}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "scope": "公司委托·律师事务所函（人民法院受理的民事案件）",
+        "warnings": [
+          "内嵌固定律所/律师/联系方式/地址",
+          "仅面向人民法院；仲裁案件需改写"
+        ]
+      }
+    },
+    {
+      "id": "ret-009",
+      "group": "公司委托",
+      "tag": "checklist",
+      "name": "⭐️贵公司需提供的材料清单",
+      "file": "公司委托/⭐️贵公司需提供的材料清单.docx",
+      "sha256": "7d6fa777d1e20a157007a7a4ada1e7106abdcd4358bb8b4e643573517e35cf12",
+      "placeholders": [
+        "{{CASE_LABEL}}"
+      ],
+      "review": {
+        "status": "revised",
+        "scope": "公司委托·贵公司需提供的材料清单",
+        "warnings": [
+          "内嵌固定收件人（居君）/邮寄地址（公司组：航天大厦A座2106）；仅适用于该团队公司委托"
+        ],
+        "revision": "v1.9.0 按审查意见修订：收件人/地址/电话改为公司团队（居君，航天大厦A座2106）。"
+      }
+    },
+    {
+      "id": "ret-010",
+      "group": "刑事",
+      "tag": "contract",
+      "name": "1、刑事辩护委托合同",
+      "file": "刑事/1、刑事辩护委托合同.docx",
+      "sha256": "4869a9c709380626712ee6aeb658253d4fbcb4d2c10811968bee2cd8f5df254e",
+      "placeholders": [
+        "{{CLIENT}}",
+        "{{CRIME}}",
+        "{{DEFENDANT}}",
+        "{{STAGE}}",
+        "{{UPFRONT_FEE_SHORT}}",
+        "{{UPFRONT_FEE}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "revised",
+        "scope": "刑事·刑事辩护委托合同（固定收费）",
+        "warnings": [
+          "内嵌固定律所/律师（居君团队）/收款账户",
+          "仅限固定收费；刑事模板不支持风险收费"
+        ],
+        "revision": "v1.9.0 按审查意见修订：仲裁机构改为深圳国际仲裁院；“无论以何种方式终止，都视为律师已完成委托工作”改为按实际履行情况结算。"
+      }
+    },
+    {
+      "id": "ret-011",
+      "group": "刑事",
+      "tag": "auth",
+      "name": "2、刑事授权委托书",
+      "file": "刑事/2、刑事授权委托书.docx",
+      "sha256": "1eaee999253ce775b5ba35a50b76512d9ab681bd9ba7eabb71eb0aef24eccf17",
+      "placeholders": [
+        "{{CLIENT}}",
+        "{{CRIME}}",
+        "{{DEFENDANT}}",
+        "{{STAGE_DESC}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "scope": "刑事·刑事授权委托书",
+        "warnings": [
+          "内嵌固定受委托人及联系方式",
+          "“直至…终结”的委托期限按实际阶段填写核对"
+        ]
+      }
+    },
+    {
+      "id": "ret-012",
+      "group": "刑事",
+      "tag": "checklist",
+      "name": "⭐️贵方需提供的材料清单",
+      "file": "刑事/⭐️贵方需提供的材料清单.docx",
+      "sha256": "a6716d9c37382ea2488dd2855c20994316bab7a855d6dda97b83bc8963e5e028",
+      "placeholders": [
+        "{{CASE_LABEL}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "scope": "刑事·贵方需提供的材料清单",
+        "warnings": [
+          "内嵌固定收件人（居君）与邮寄地址",
+          "户口本/结婚证等亲属关系材料仅在近亲属代为委托等情形需要，按委托主体调整"
+        ]
+      }
+    },
+    {
+      "id": "ret-013",
+      "group": "刑事",
+      "tag": "meeting_letter",
+      "name": "会见信",
+      "file": "刑事/会见信.docx",
+      "sha256": "f42f2b69c6a6a8acd1b02bddfc846e0d9d7b7653bf974133db4429f9c19a9626",
+      "placeholders": [
+        "{{CRIME}}",
+        "{{DEFENDANT}}",
+        "{{DETENTION}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "revised",
+        "scope": "刑事·律师会见在押犯罪嫌疑人、被告人专用介绍信",
+        "warnings": [
+          "内嵌固定律所/律师及联系方式",
+          "部分看守所要求统一格式会见介绍信，先向拟会见场所确认",
+          "法条引用已按2026年修正后的《律师法》更新为第三十六条（会见权条款；2026-12-18双源核验）"
+        ],
+        "revision": "v1.9.0 按审查意见修订：法条引用精简为《刑事诉讼法》第三十九条和《律师法》第三十三条；v1.10.0（2026-12-18 双源核验）因《律师法》2026修正，会见权条款已变更为第三十六条，模板引用同步更正。"
+      }
+    },
+    {
+      "id": "proc-001",
+      "group": "程序性文书",
+      "category": "A-程序启动与推进",
+      "tag": "procedural",
+      "name": "A1 财产保全申请书",
+      "file": "程序性文书/A-程序启动与推进/A1 财产保全申请书.docx",
+      "sha256": "b1d48d42807cd62f5bf3cddc87500346f11f5fe2653f38f82ec8db947807b25b",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审",
+        "stance": "委托方为申请人（原告）一方",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审；委托方为申请人（原告）一方；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "仅适用于已立案的诉讼中保全；诉前保全需改写；担保方式/请求数额须按法院要求核对",
+          "“起诉前及诉讼中均未发现…”等事实陈述须按实际改写",
+          "担保数额上限区分请求保全数额与争议标的财产价值（《财产保全案件规定》第五条），须按实际担保方式核对"
+        ],
+        "client_roles": [
+          "原告"
+        ],
+        "allowed_stages": [
+          "一审"
+        ]
+      }
+    },
+    {
+      "id": "proc-002",
+      "group": "程序性文书",
+      "category": "A-程序启动与推进",
+      "tag": "procedural",
+      "name": "A2 律师调查令申请书",
+      "file": "程序性文书/A-程序启动与推进/A2 律师调查令申请书.docx",
+      "sha256": "f98b2d4582d27fefa0b5d0314522adb663a56ba795a8292be71a1b620dd1fc76",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审/二审/执行（按受理法院阶段；再审审查除外）",
+        "stance": "律师申请；委托方按阶段为原告/上诉人/申请执行人",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审/二审/执行（按受理法院阶段；再审审查除外）；律师申请；委托方按阶段为原告/上诉人/申请执行人；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "仅广东省（粤高法〔2020〕34号）；审理阶段、举证期限届满前提出；再审审查阶段不适用；执行阶段能否申请以受理法院规定为准"
+        ],
+        "client_roles": [
+          "原告",
+          "上诉人",
+          "被上诉人",
+          "申请执行人"
+        ],
+        "allowed_stages": [
+          "一审",
+          "二审",
+          "执行"
+        ],
+        "stage_roles": {
+          "一审": [
+            "原告"
+          ],
+          "二审": [
+            "上诉人",
+            "被上诉人"
+          ],
+          "执行": [
+            "申请执行人"
+          ]
+        }
+      }
+    },
+    {
+      "id": "proc-004",
+      "group": "程序性文书",
+      "category": "A-程序启动与推进",
+      "tag": "procedural",
+      "name": "A4 证据保全申请书",
+      "file": "程序性文书/A-程序启动与推进/A4 证据保全申请书.docx",
+      "sha256": "d74529ab6318c2b93bfea30a93669ba91cc3712b2190475779565328046944eb",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审",
+        "stance": "委托方为申请人（原告）一方",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审；委托方为申请人（原告）一方；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "本模板按已立案诉中保全撰写；诉前证据保全需改写"
+        ],
+        "client_roles": [
+          "原告"
+        ],
+        "allowed_stages": [
+          "一审"
+        ]
+      }
+    },
+    {
+      "id": "proc-005",
+      "group": "程序性文书",
+      "category": "A-程序启动与推进",
+      "tag": "procedural",
+      "name": "A5 先予执行申请书",
+      "file": "程序性文书/A-程序启动与推进/A5 先予执行申请书.docx",
+      "sha256": "3baacadad919fd8b1f891292c03b4b2009fd3f8abf4eacce5951ccd35b399d22",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审",
+        "stance": "委托方为申请人（原告）一方",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审；委托方为申请人（原告）一方；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "须符合先予执行案件类型及权利义务关系明确、影响生活/生产经营、被申请人有履行能力等法定条件"
+        ],
+        "client_roles": [
+          "原告"
+        ],
+        "allowed_stages": [
+          "一审"
+        ]
+      }
+    },
+    {
+      "id": "proc-006",
+      "group": "程序性文书",
+      "category": "A-程序启动与推进",
+      "tag": "procedural",
+      "name": "A6 鉴定申请书",
+      "file": "程序性文书/A-程序启动与推进/A6 鉴定申请书.docx",
+      "sha256": "0afa0d8dfed3680f798367bdc7265385f4a2b987c4592be0c3c1366584e714a5",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{STAGE}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审",
+        "stance": "委托方为申请人（原告）一方",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审；委托方为申请人（原告）一方；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "{{STAGE}} 为多阶段时正文“目前处于…举证阶段”需按实际修改；鉴定申请须在法院指定期间提出并预交费用"
+        ],
+        "client_roles": [
+          "原告"
+        ],
+        "allowed_stages": [
+          "一审"
+        ]
+      }
+    },
+    {
+      "id": "proc-007",
+      "group": "程序性文书",
+      "category": "A-程序启动与推进",
+      "tag": "procedural",
+      "name": "A7 延期举证申请书",
+      "file": "程序性文书/A-程序启动与推进/A7 延期举证申请书.docx",
+      "sha256": "e0f2e8f14629c0a236e1593fd28a6a8658497cda219a2b572ac4441c16ab7a93",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审",
+        "stance": "委托方为申请人（原告）一方",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审；委托方为申请人（原告）一方；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "延期举证须存在客观障碍；举证期限以法院指定为准"
+        ],
+        "client_roles": [
+          "原告"
+        ],
+        "allowed_stages": [
+          "一审"
+        ]
+      }
+    },
+    {
+      "id": "proc-008",
+      "group": "程序性文书",
+      "category": "A-程序启动与推进",
+      "tag": "procedural",
+      "name": "A8 延期开庭申请书",
+      "file": "程序性文书/A-程序启动与推进/A8 延期开庭申请书.docx",
+      "sha256": "be4c35b59f32ac679ee12a7646ffc594b9c22867926b5e213cdd6ba9dd0f1eba",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审",
+        "stance": "委托方为申请人（原告）一方",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审；委托方为申请人（原告）一方；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "延期开庭事由须属于法定情形"
+        ],
+        "client_roles": [
+          "原告"
+        ],
+        "allowed_stages": [
+          "一审"
+        ]
+      }
+    },
+    {
+      "id": "proc-009",
+      "group": "程序性文书",
+      "category": "A-程序启动与推进",
+      "tag": "procedural",
+      "name": "A9 证人出庭作证申请书",
+      "file": "程序性文书/A-程序启动与推进/A9 证人出庭作证申请书.docx",
+      "sha256": "6ce811c3e8a7c4439400859479589db568e9de136277c7ba2ae0467eb386c3be",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审",
+        "stance": "委托方为申请人（原告）一方",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审；委托方为申请人（原告）一方；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "证人保证书依据为《民事诉讼证据规定》第七十一条（原引第六十八条已更正）；证人出庭申请应按举证期限及法院要求提出，保证书签署、宣读由法院安排"
+        ],
+        "client_roles": [
+          "原告"
+        ],
+        "allowed_stages": [
+          "一审"
+        ]
+      }
+    },
+    {
+      "id": "proc-010",
+      "group": "程序性文书",
+      "category": "B-诉的处分与当事人变更",
+      "tag": "procedural",
+      "name": "B1 撤回起诉申请书",
+      "file": "程序性文书/B-诉的处分与当事人变更/B1 撤回起诉申请书.docx",
+      "sha256": "730430d312bbd0b01043af08e05ed9ed396baf1db31e43cf966c749f159c8a1d",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审",
+        "stance": "委托方为原告",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审；委托方为原告；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "撤诉须经法院裁定准许；和解/调解及处理方案按实际填写"
+        ],
+        "client_roles": [
+          "原告"
+        ],
+        "allowed_stages": [
+          "一审"
+        ]
+      }
+    },
+    {
+      "id": "proc-011",
+      "group": "程序性文书",
+      "category": "B-诉的处分与当事人变更",
+      "tag": "procedural",
+      "name": "B2 撤回部分被告起诉申请书",
+      "file": "程序性文书/B-诉的处分与当事人变更/B2 撤回部分被告起诉申请书.docx",
+      "sha256": "b6ae7aad63a7cbab91b33b92f5a3db604add78b5a5872c50ccbe331e56d591c0",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审",
+        "stance": "委托方为原告",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审；委托方为原告；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "撤回部分被告起诉后其余被告继续审理；建议确认法院要求"
+        ],
+        "client_roles": [
+          "原告"
+        ],
+        "allowed_stages": [
+          "一审"
+        ]
+      }
+    },
+    {
+      "id": "proc-012",
+      "group": "程序性文书",
+      "category": "B-诉的处分与当事人变更",
+      "tag": "procedural",
+      "name": "B3 变更诉讼请求申请书",
+      "file": "程序性文书/B-诉的处分与当事人变更/B3 变更诉讼请求申请书.docx",
+      "sha256": "d3ba45440c17ce6d2c5ac31239b3c391917406dac0af9c42ceec3657e41dba84",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审",
+        "stance": "委托方为原告",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审；委托方为原告；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "已改引《民事诉讼法》第五十四条及《民事诉讼证据规定》第五十五条第四项；变更后的请求是否仍基于同一事实与法律关系、是否影响答辩/举证须按案情核对"
+        ],
+        "client_roles": [
+          "原告"
+        ],
+        "allowed_stages": [
+          "一审"
+        ]
+      }
+    },
+    {
+      "id": "proc-013",
+      "group": "程序性文书",
+      "category": "B-诉的处分与当事人变更",
+      "tag": "procedural",
+      "name": "B4 新增诉讼请求申请书",
+      "file": "程序性文书/B-诉的处分与当事人变更/B4 新增诉讼请求申请书.docx",
+      "sha256": "b18fa1edf92ba13e7ad51d325451e87e4297bad3ce386af86f45fa50f51ffa8a",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审",
+        "stance": "委托方为原告",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审；委托方为原告；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "新增诉请须在法庭辩论结束前提出并补交诉讼费；是否合并审理由法院决定"
+        ],
+        "client_roles": [
+          "原告"
+        ],
+        "allowed_stages": [
+          "一审"
+        ]
+      }
+    },
+    {
+      "id": "proc-014",
+      "group": "程序性文书",
+      "category": "B-诉的处分与当事人变更",
+      "tag": "procedural",
+      "name": "B5 撤回部分诉讼请求申请书",
+      "file": "程序性文书/B-诉的处分与当事人变更/B5 撤回部分诉讼请求申请书.docx",
+      "sha256": "630053f8d46f8d2ac4468cc0c15dfd81b62bbeb8d17191f5522fd444d2b55f1a",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审",
+        "stance": "委托方为原告",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审；委托方为原告；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "减少诉请退费依据《诉讼费用交纳办法》第21条第2项，具体以法院核定为准",
+          "撤回部分诉讼请求的定性（变更/放弃诉请或部分撤诉）及第148条适用性请按受诉法院口径核对"
+        ],
+        "client_roles": [
+          "原告"
+        ],
+        "allowed_stages": [
+          "一审"
+        ]
+      }
+    },
+    {
+      "id": "proc-015",
+      "group": "程序性文书",
+      "category": "B-诉的处分与当事人变更",
+      "tag": "procedural",
+      "name": "B6 追加被告申请书",
+      "file": "程序性文书/B-诉的处分与当事人变更/B6 追加被告申请书.docx",
+      "sha256": "683ee5b64e30329ba586c59876ca685c5be90a3bd6d72e5dc4e823a1e7016a76",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审",
+        "stance": "委托方为原告",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审；委托方为原告；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "追加被告须属于必要共同诉讼当事人；应确认拟追加被告主体信息与送达地址"
+        ],
+        "client_roles": [
+          "原告"
+        ],
+        "allowed_stages": [
+          "一审"
+        ]
+      }
+    },
+    {
+      "id": "proc-016",
+      "group": "程序性文书",
+      "category": "B-诉的处分与当事人变更",
+      "tag": "procedural",
+      "name": "B7 撤回上诉申请书",
+      "file": "程序性文书/B-诉的处分与当事人变更/B7 撤回上诉申请书.docx",
+      "sha256": "24cadbacd379c7037fa5a72d1afa3db91e94b35b2967b76fd59986b010352de4",
+      "placeholders": [
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "二审",
+        "stance": "委托方为上诉人",
+        "jurisdiction": "通用（按受理法院填写）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "二审；委托方为上诉人；通用（按受理法院填写）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "委托方须为上诉人；撤回上诉须在二审判决宣告前"
+        ],
+        "client_roles": [
+          "上诉人"
+        ],
+        "allowed_stages": [
+          "二审"
+        ]
+      }
+    },
+    {
+      "id": "proc-017",
+      "group": "程序性文书",
+      "category": "C-保全配套与执行",
+      "tag": "procedural",
+      "name": "C1 续行查封冻结申请书",
+      "file": "程序性文书/C-保全配套与执行/C1 续行查封冻结申请书.docx",
+      "sha256": "ffff8e178cee08cdf39b3982a34504f52bbd0eebf765f525064026183efe9578",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审/二审（保全续行）",
+        "stance": "委托方为保全申请人（通常为原告）",
+        "jurisdiction": "通用（案号不再固定“粤/民初”，按实际审级填写）；原模板按广东样式起草",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审/二审（保全续行）；委托方为保全申请人（通常为原审原告，二审为上诉人/被上诉人）；案号按实际审级填写",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "已补《民诉法解释》第一百五十六条（保全准用执行规定）与《财产保全案件规定》第十八条（续行申请应在保全期限届满七日前提出）；案号为通用格式，请按实际审级填写（一审民初/二审民终等）"
+        ],
+        "client_roles": [
+          "原告",
+          "上诉人",
+          "被上诉人"
+        ],
+        "allowed_stages": [
+          "一审",
+          "二审"
+        ],
+        "stage_roles": {
+          "一审": [
+            "原告"
+          ],
+          "二审": [
+            "上诉人",
+            "被上诉人"
+          ]
+        }
+      }
+    },
+    {
+      "id": "proc-018",
+      "group": "程序性文书",
+      "category": "C-保全配套与执行",
+      "tag": "procedural",
+      "name": "C2 解除保全申请书",
+      "file": "程序性文书/C-保全配套与执行/C2 解除保全申请书.docx",
+      "sha256": "75d112762ebf9bb82f733d1ff42f01ef3fb84899d67ea328228151da06e7cad1",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审/二审（保全）",
+        "stance": "委托方为保全申请一方（原告/被告均可能，首部手填）",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审/二审（保全）；委托方为保全申请一方（原告/被告均可能，首部手填）；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "解除保全事由及依据需按实际选择（被申请人提供担保/诉前保全逾期未诉/和解/诉请被驳回等）；本模板所引条文仅覆盖部分情形"
+        ],
+        "client_roles": [
+          "原告",
+          "被告",
+          "申请人",
+          "被申请人",
+          "上诉人",
+          "被上诉人"
+        ],
+        "allowed_stages": [
+          "一审",
+          "二审"
+        ],
+        "stage_roles": {
+          "一审": [
+            "原告",
+            "被告",
+            "申请人",
+            "被申请人"
+          ],
+          "二审": [
+            "上诉人",
+            "被上诉人",
+            "申请人",
+            "被申请人"
+          ]
+        }
+      }
+    },
+    {
+      "id": "proc-019",
+      "group": "程序性文书",
+      "category": "C-保全配套与执行",
+      "tag": "procedural",
+      "name": "C3 保全复议申请书",
+      "file": "程序性文书/C-保全配套与执行/C3 保全复议申请书.docx",
+      "sha256": "08fe9ffc0072814deb10a16c6e3b590556227dd1104ce7e5f1e66c11b0de5a69",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "一审/二审（保全）",
+        "stance": "委托方为保全裁定一方（首部手填）",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审/二审（保全）；委托方为保全裁定一方（首部手填）；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "复议对象须为保全裁定；复议仅一次；期限以裁定书载明为准"
+        ],
+        "client_roles": [
+          "原告",
+          "被告",
+          "申请人",
+          "被申请人",
+          "上诉人",
+          "被上诉人"
+        ],
+        "allowed_stages": [
+          "一审",
+          "二审"
+        ],
+        "stage_roles": {
+          "一审": [
+            "原告",
+            "被告",
+            "申请人",
+            "被申请人"
+          ],
+          "二审": [
+            "上诉人",
+            "被上诉人",
+            "申请人",
+            "被申请人"
+          ]
+        }
+      }
+    },
+    {
+      "id": "proc-021",
+      "group": "程序性文书",
+      "category": "C-保全配套与执行",
+      "tag": "procedural",
+      "name": "C5 追加被执行人申请书",
+      "file": "程序性文书/C-保全配套与执行/C5 追加被执行人申请书.docx",
+      "sha256": "a37b8496b0c867035ebfaf7bf515e58db6b20951dfb8e357614800c81cf0728b",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "执行",
+        "stance": "委托方为申请执行人",
+        "jurisdiction": "通用（按受理法院填写）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "执行；委托方为申请执行人；通用（按受理法院填写）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "追加被执行人依据须按《变更、追加当事人规定》具体条款填写（模板留空）；关系类型需与证据一致"
+        ],
+        "client_roles": [
+          "申请执行人"
+        ],
+        "allowed_stages": [
+          "执行"
+        ]
+      }
+    },
+    {
+      "id": "proc-023",
+      "group": "程序性文书",
+      "category": "C-保全配套与执行",
+      "tag": "procedural",
+      "name": "C7 限制消费及纳入失信名单申请书",
+      "file": "程序性文书/C-保全配套与执行/C7 限制消费及纳入失信名单申请书.docx",
+      "sha256": "b959713bb6d09ba3b598945a49dd74ecffc066b875938b6e4480601aaf111852",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "执行",
+        "stance": "委托方为申请执行人",
+        "jurisdiction": "通用（按受理法院填写）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "执行；委托方为申请执行人；通用（按受理法院填写）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "纳入失信名单须符合法定情形；应核对被执行人履行能力证据；避免重复申请"
+        ],
+        "client_roles": [
+          "申请执行人"
+        ],
+        "allowed_stages": [
+          "执行"
+        ]
+      }
+    },
+    {
+      "id": "proc-024",
+      "group": "程序性文书",
+      "category": "D-审级救济与程序障碍",
+      "tag": "procedural",
+      "name": "D1 管辖异议申请书",
+      "file": "程序性文书/D-审级救济与程序障碍/D1 管辖异议申请书.docx",
+      "sha256": "a1e09f751916cee41f6321957c2998c38b86464b6f076a9a191dcfd92c5421c5",
+      "placeholders": [
+        "{{COURT}}",
+        "{{DEFENDANT}}",
+        "{{PLAINTIFF}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "revised",
+        "stage": "一审",
+        "stance": "委托方为被告（异议人）",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "一审；委托方为被告（异议人）；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "已修订占位符方向：委托方为被告（异议人），对方为原告；须在提交答辩状期间提出"
+        ],
+        "client_roles": [
+          "被告"
+        ],
+        "allowed_stages": [
+          "一审"
+        ]
+      }
+    },
+    {
+      "id": "proc-025",
+      "group": "程序性文书",
+      "category": "D-审级救济与程序障碍",
+      "tag": "procedural",
+      "name": "D2 回避申请书",
+      "file": "程序性文书/D-审级救济与程序障碍/D2 回避申请书.docx",
+      "sha256": "bb66baf002fe6e27e651ee4b385ec9f98e79e493c34d77afe90e23dfc3984d5e",
+      "placeholders": [
+        "{{CAUSE}}",
+        "{{COURT}}",
+        "{{YEAR}}"
+      ],
+      "review": {
+        "status": "adopted",
+        "stage": "各阶段",
+        "stance": "任一当事人（首部手填）",
+        "jurisdiction": "广东省（案号模板含“粤”）",
+        "party_layout": "自然人样式：法人/非法人组织需改写当事人信息栏",
+        "scope": "各阶段；任一当事人（首部手填）；广东省（案号模板含“粤”）",
+        "warnings": [
+          "模板为程序骨架：请求事项、事实与理由、证据/附件、案号、金额等下划线待填项须由承办律师逐案填写核对；模板中的事实性断言须与实际一致",
+          "法条条号/法规名称已按 legal-verification 完成双源核验（2026-12-18，元典主源＋北大法宝复验，凭证见 references/legal-verification/014_legal_receipts）；如法规修订请重新核验",
+          "回避申请须在案件开始审理时提出，事由在审理中知悉的至法庭辩论终结前提出；首部当事人信息需手填"
+        ],
+        "client_roles": [
+          "原告",
+          "被告",
+          "第三人",
+          "上诉人",
+          "被上诉人",
+          "申请人",
+          "被申请人",
+          "申请执行人",
+          "被执行人",
+          "其他"
+        ],
+        "allowed_stages": [
+          "各阶段"
+        ]
+      }
+    }
+  ],
+  "excluded": [
+    {
+      "id": "proc-003",
+      "group": "程序性文书",
+      "category": "A-程序启动与推进",
+      "name": "A3 律师调查令使用承诺书",
+      "file": "程序性文书/A-程序启动与推进/A3 律师调查令使用承诺书.docx",
+      "sha256": "713b7bd9fc657809ff7e9db138ef50a69932d668bf49b2169354fc000296880b"
+    },
+    {
+      "id": "proc-020",
+      "group": "程序性文书",
+      "category": "C-保全配套与执行",
+      "name": "C4 强制执行申请书",
+      "file": "程序性文书/C-保全配套与执行/C4 强制执行申请书.docx",
+      "sha256": "fa00ae485f8737fd2d6aade150fbc5130e632d152e5abacfd987f0acddb68f2c"
+    },
+    {
+      "id": "proc-022",
+      "group": "程序性文书",
+      "category": "C-保全配套与执行",
+      "name": "C6 执行行为异议申请书",
+      "file": "程序性文书/C-保全配套与执行/C6 执行行为异议申请书.docx",
+      "sha256": "d88b89e07366711c620c96404c90ea5bdb506ca8e648d5cdc45137cab49b2d12"
+    }
+  ],
+  "reviewed_at": "2026-12-17",
+  "review_note": "38 份来源模板逐份内容审查后纳入 35 份（13 委托材料 + 22 程序性文书），3 份不纳入（A3/C4/C6），D1 修正当事人变量方向；v1.9.0 按审查意见修订 ret-001/005/006/009/010/013 并更新哈希与提示。详见 references/retainer-review.md；v1.10.0（014）按 legal-verification 完成程序性文书与 ret-013 的法条引用双源核验，修订 B3/C1/A9/A1/ret-013 引用与表述，并为多阶段模板增加 stage_roles 组合校验。；v1.11.0（015）retainer_render 支持 plaintiffs/defendants 多当事人首部（含 details/address/phone 与单值分隔符拆分），报告记录 party_counts。",
+  "revised_at": "2026-12-18",
+  "applicability_note": "程序性文书按 client_role（委托方诉讼地位，必填）与 procedure_stage（程序阶段，必填；可回退 stage 字段）硬校验：角色/阶段不匹配即拒绝生成；retainer 模板组不要求该二字段。 v1.10.0 起多阶段模板增加 stage_roles（阶段→允许角色），校验按阶段与角色的组合进行；程序性文书生成前仍须如实填写 client_role/procedure_stage。 v1.11.0 起程序性文书支持多委托方/多对方首部：使用 plaintiffs/defendants 数组（每项为姓名或含 name/details/address/phone 的对象），或由单值中的 、，,；; 自动拆分；报告只记录人数。",
+  "legal_verified_at": "2026-12-18",
+  "legal_verification_receipts": "references/legal-verification/014_legal_receipts/"
+}

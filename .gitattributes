@@ -1,0 +1,5 @@
+# Vendored module 7 package: keep upstream bytes exactly.
+# Its preflight manifest pins SHA-256 over CRLF text, and the 67 template
+# carrier pins MD5 over binary DOCX assets. Git EOL normalization would make a
+# fresh macOS/Linux checkout fail those integrity checks.
+apps/server/vendor/element-complaint-pipeline/** -text

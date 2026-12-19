@@ -1,0 +1,7 @@
+{
+  "parties": [
+    {"role": "原告", "kind": "natural", "name": "杨某某", "gender": "男"},
+    {"role": "被告", "kind": "natural", "name": "庞某某", "gender": "女"}
+  ],
+  "agents": [{"name": "梁杜文"}]
+}
