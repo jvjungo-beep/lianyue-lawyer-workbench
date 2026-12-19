@@ -6,6 +6,12 @@
 
 ---
 
+## v0.145（2026-12-19）— 模块 7 macOS 回归纳入根门禁；已有 SKILL 借鉴台账
+
+- **根测试门禁**：`package.json` 新增 `pnpm test:module7`（运行 vendored `element-complaint-pipeline` 的 9 组回归），并追加到 `pnpm test:all`；不新增依赖、不改锁文件。缺失真实 KAI/humanizer/filler 仍由明确标注的空占位夹具覆盖 runner 路径契约，不代表真实正文生成。
+- **文档**：新增 [SKILL 机制借鉴台账](docs/architecture/SKILL_MECHANISM_REUSE_v0.145.md)，逐项区分模块 4/5/6/7 已落代码、仅参考、明确不做；记录模块 6 的 `doc-deep-read` 字段扩展、`build-evidence-bundle` proof-target 适配与前端点击跳转尚未实现。新增 [HANDOVER_v0.145.md](docs/handover/HANDOVER_v0.145.md)。
+- **实测**：`pnpm test:module7` PASS；四包 `pnpm build` exit 0；`pnpm test:all` 服务端 611/611、Web 117/117、MCP 4/4、委托器 Python 140 OK+Node 1/1、模块 7 RESULT PASS。真实合同/WPS/真 37 页/生产库验收继续不执行。`retainer-offline` ZIP 仍未找到，待实际路径。
+
 ## v0.144（2026-12-19）— 模块 6 统一案卷来源引用契约
 
 - **范围**：按用户同意的第 3 项，先统一模块 6 候选与确认版导出的来源格式；不改抽取 worker、封存原字节、数据库或模块 4/5，也不执行真实验收。`retainer-offline` ZIP 仍待用户提供路径。

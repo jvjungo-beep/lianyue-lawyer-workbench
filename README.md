@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.144`**（模块 6 统一案卷引用：候选/确认版导出派生 `case-qa` 同形 `[[ref:docId#page=N|材料·PN]]`，缺唯一文档或物理页不伪造 ref；模块 7 macOS 兼容 vendor、待 `retainer-offline` ZIP 路径与真实验收） · 累计迭代：**144 个版本**（`v0.1` → `v0.144`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.145`**（模块 7 macOS 9 组回归纳入根 `test:module7`/`test:all` 门禁；新增模块 4–7 已有 SKILL 借鉴台账；`retainer-offline` 原 ZIP 仍待路径、真实验收仍留待后补） · 累计迭代：**145 个版本**（`v0.1` → `v0.145`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.145` | 2026-12-19 | 根 `test:module7` 并纳入 `test:all`，全量实跑追加模块 7 9/9 PASS；新增 SKILL 机制复用台账（模块 4–7 已落地/仅参考/不做/边界）；服务端 611/611、Web 117/117、MCP 4/4、Python140+1；真实来源/验收仍待，模块5 ZIP未找到 | [HANDOVER_v0.145.md](docs/handover/HANDOVER_v0.145.md) |
 | `v0.144` | 2026-12-19 | 模块 6 统一案卷引用契约：`FactSourceCitation`、物理页解析、登记文档/SHA 唯一回退、候选 UI 引用、确认版 JSON `sourceCitationContract/clickableRefs`；不写回封存真源；新增 2 单测、全量构建与服务端 611/611、Web 117/117、MCP 4/4、Python 140+1；真实材料验收仍留待后补 | [HANDOVER_v0.144.md](docs/handover/HANDOVER_v0.144.md) |
 | `v0.143` | 2026-12-19 | 模块 7 `element-complaint-pipeline 1.12.0` vendor 参考副本落库（未接入业务）：Windows 反斜杠模板载体规范化、`ELEMENT_COMPLAINT_PIPELINE_SKILLS_ROOT` 覆盖、测试去 D:/C: 硬编码、Git `-text` 保字节；bundled Python 回归 **7/9 → 9/9**、模板 check 67/67、preflight 夹具 PASS；真实三源未安装，模块 7 真实生成未验证；模块 5 `retainer-offline` ZIP 未找到待路径；全量构建与 609/609、117/117、4/4、140+1 通过 | [HANDOVER_v0.143.md](docs/handover/HANDOVER_v0.143.md) |
 | `v0.142` | 2026-12-19 | 按审计顺序工程加固：模块 4 移除必然失败的 `partial` 入口、稳定转正建案 operationId/排除案件/条件更新/复制幂等；模块 5 v2 留痕快照补全律师/日期/费用，写失败显式 `traceWarning`；模块 6 单批自署复核→二次确认封存→确认版 JSON/Markdown 导出、摘要过期与完整性门禁、审计，Q 单块逐字/真实归属/枚举防降级/`finish_reason=length` 与更小分组，R 关系可见；四包构建、服务端 609/609、Web 117/117、MCP 4/4、Python 140+1；真实合同/WPS/37 页验收明确未执行 | [HANDOVER_v0.142.md](docs/handover/HANDOVER_v0.142.md) |
