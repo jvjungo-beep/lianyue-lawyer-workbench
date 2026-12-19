@@ -1,0 +1,1684 @@
+{
+  "generatedAt": "2026-12-19",
+  "root": "<eval-root>",
+  "fixture": {
+    "path": "复杂格式合成合同.docx",
+    "sha256": "d8e6563111b2c854e26a83778e008a89cb950bba2d2852801732e98bb9f93d55",
+    "expectedSha256": "d8e6563111b2c854e26a83778e008a89cb950bba2d2852801732e98bb9f93d55"
+  },
+  "candidates": {
+    "m4-contract-master": {
+      "fileCount": 117,
+      "totalBytes": 1462296,
+      "treeSha256": "9ddc2368e6c53c4e425698227bbf44c43519db9ae57ea383bebf6e41205eefe8",
+      "extensions": {
+        ".md": 57,
+        ".py": 31,
+        ".json": 27,
+        ".jsonl": 1,
+        ".txt": 1
+      },
+      "scripts": [
+        "scripts/__init__.py",
+        "scripts/batch_import_sales.py",
+        "scripts/batch_review.py",
+        "scripts/beautify_docx.py",
+        "scripts/classify_contract.py",
+        "scripts/contract_learner.py",
+        "scripts/contract_revision.py",
+        "scripts/contract_workflow.py",
+        "scripts/export_report.py",
+        "scripts/export_report_professional.py",
+        "scripts/export_report_v2.py",
+        "scripts/feedback_loop.py",
+        "scripts/gap_analysis.py",
+        "scripts/generate_legal_rules.py",
+        "scripts/human_review.py",
+        "scripts/init_templates.py",
+        "scripts/inline_review.py",
+        "scripts/ledger_to_revision.py",
+        "scripts/library_search.py",
+        "scripts/metrics_report.py",
+        "scripts/parse_contract.py",
+        "scripts/portfolio_consistency.py",
+        "scripts/professional_review.py",
+        "scripts/protocol_gate.py",
+        "scripts/risk_review.py",
+        "scripts/tests/test_classify_equity.py",
+        "scripts/tests/test_fatian_template_source.py",
+        "scripts/tests/test_format_redline.py",
+        "scripts/track_changes_docx.py",
+        "scripts/validate_model_clauses.py",
+        "scripts/web_search.py"
+      ],
+      "tests": [
+        "scripts/tests/test_classify_equity.py",
+        "scripts/tests/test_fatian_template_source.py",
+        "scripts/tests/test_format_redline.py"
+      ],
+      "licenseFiles": [],
+      "declaredLicenseFromSkill": "MIT-0",
+      "readmeLicenseLines": [
+        "## 许可",
+        "MIT-0 · 作者：广东知恒（大连）律师事务所"
+      ],
+      "dependencies": {
+        "requirements.txt": "# contract-review skill 运行时第三方依赖\n# 标准库（os/sys/re/json/...）已覆盖，以下为必须外部安装的包。\n# 安装：pip install -r requirements.txt\npython-docx>=1.2.0\nlxml>=5.0.0"
+      },
+      "staticScan": {
+        "network_http": {
+          "totalHits": 62,
+          "filesWithHits": 7,
+          "topFiles": [
+            [
+              "scripts/web_search.py",
+              29
+            ],
+            [
+              "scripts/track_changes_docx.py",
+              13
+            ],
+            [
+              "scripts/inline_review.py",
+              11
+            ],
+            [
+              "scripts/professional_review.py",
+              5
+            ],
+            [
+              "scripts/ledger_to_revision.py",
+              2
+            ],
+            [
+              "scripts/contract_learner.py",
+              1
+            ],
+            [
+              "scripts/feedback_loop.py",
+              1
+            ]
+          ]
+        },
+        "python_network": {
+          "totalHits": 8,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "scripts/web_search.py",
+              8
+            ]
+          ]
+        },
+        "js_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "shell_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "process_exec": {
+          "totalHits": 5,
+          "filesWithHits": 4,
+          "topFiles": [
+            [
+              "scripts/tests/test_fatian_template_source.py",
+              2
+            ],
+            [
+              "scripts/batch_import_sales.py",
+              1
+            ],
+            [
+              "scripts/beautify_docx.py",
+              1
+            ],
+            [
+              "scripts/tests/test_format_redline.py",
+              1
+            ]
+          ]
+        },
+        "dynamic_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "delete_fs": {
+          "totalHits": 2,
+          "filesWithHits": 2,
+          "topFiles": [
+            [
+              "scripts/inline_review.py",
+              1
+            ],
+            [
+              "scripts/track_changes_docx.py",
+              1
+            ]
+          ]
+        },
+        "secret_env": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "telemetry": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        }
+      },
+      "codeUrlDomains": [
+        [
+          "schemas.openxmlformats.org",
+          19
+        ],
+        [
+          "www.court.gov.cn",
+          11
+        ],
+        [
+          "schemas.microsoft.com",
+          4
+        ],
+        [
+          "www.chinacourt.org",
+          4
+        ],
+        [
+          "purl.org",
+          3
+        ],
+        [
+          "weixin.sogou.com",
+          3
+        ],
+        [
+          "www.lawtime.cn",
+          2
+        ],
+        [
+          "www.w3.org",
+          2
+        ],
+        [
+          "html.duckduckgo.com",
+          1
+        ],
+        [
+          "law.wkinfo.com.cn",
+          1
+        ],
+        [
+          "wenshu.court.gov.cn",
+          1
+        ],
+        [
+          "www.baidu.com",
+          1
+        ],
+        [
+          "www.chinalawedu.com",
+          1
+        ],
+        [
+          "www.faanlaw.com",
+          1
+        ],
+        [
+          "www.fc0756.com",
+          1
+        ],
+        [
+          "www.financeleasing.org",
+          1
+        ],
+        [
+          "www.gzlawyer.org",
+          1
+        ],
+        [
+          "www.iprchn.com",
+          1
+        ],
+        [
+          "www.itslaw.com",
+          1
+        ],
+        [
+          "www.lawstar.com.cn",
+          1
+        ]
+      ],
+      "module": "M4",
+      "platform": "skillhub",
+      "source": {
+        "namespace": "@user_7df67fc2",
+        "slug": "contract-master",
+        "version": "1.6.14",
+        "zipSha256": "25139a4d50d3c95ac6c40f77f04711520064f89901b63c0f68c4494567c1bc5f",
+        "zipBytes": 537660
+      }
+    },
+    "m5-7-element-complaint-filler": {
+      "fileCount": 16,
+      "totalBytes": 4959470,
+      "treeSha256": "eac6ce38f0af35e78df51ef6cd501b4b28b3cce067ac4c6a6391dca405bd35d1",
+      "extensions": {
+        ".md": 8,
+        ".py": 5,
+        ".json": 3
+      },
+      "scripts": [
+        "scripts/build_index.py",
+        "scripts/fill_helpers.py",
+        "scripts/probe_checkboxes.py",
+        "scripts/restore_templates.py",
+        "scripts/template_library.py"
+      ],
+      "tests": [],
+      "licenseFiles": [],
+      "declaredLicenseFromSkill": "MIT",
+      "readmeLicenseLines": [],
+      "dependencies": {},
+      "staticScan": {
+        "network_http": {
+          "totalHits": 3,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "scripts/fill_helpers.py",
+              3
+            ]
+          ]
+        },
+        "python_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "js_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "shell_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "process_exec": {
+          "totalHits": 1,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "scripts/fill_helpers.py",
+              1
+            ]
+          ]
+        },
+        "dynamic_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "delete_fs": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "secret_env": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "telemetry": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        }
+      },
+      "codeUrlDomains": [
+        [
+          "schemas.openxmlformats.org",
+          3
+        ]
+      ],
+      "module": "M5/M7",
+      "platform": "skillhub",
+      "source": {
+        "namespace": "@user_b8af0005",
+        "slug": "element-complaint-filler",
+        "version": "1.4.4",
+        "zipSha256": "106f9e4033141da3ecbb8c6f6a083ee59dbfe655d4d916a05ac6d367c51aefdb",
+        "zipBytes": 3272310
+      }
+    },
+    "m5-7-litigation-docs-generator": {
+      "fileCount": 23,
+      "totalBytes": 355715,
+      "treeSha256": "e151dbe58748d302ec712823557c552eb142453f54aa3c28cdda8dc875dd883b",
+      "extensions": {
+        ".md": 14,
+        ".py": 7,
+        ".json": 2
+      },
+      "scripts": [
+        "scripts/fill_retainer_deheng.py",
+        "scripts/fill_wuxi_poa.py",
+        "scripts/fill_wuxi_population_form.py",
+        "scripts/generate_file_list.py",
+        "scripts/generate_interest_calc.py",
+        "scripts/render_docx.py",
+        "scripts/restore_templates.py"
+      ],
+      "tests": [],
+      "licenseFiles": [],
+      "declaredLicenseFromSkill": "MIT",
+      "readmeLicenseLines": [],
+      "dependencies": {},
+      "staticScan": {
+        "network_http": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "python_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "js_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "shell_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "process_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "dynamic_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "delete_fs": {
+          "totalHits": 3,
+          "filesWithHits": 3,
+          "topFiles": [
+            [
+              "scripts/fill_wuxi_poa.py",
+              1
+            ],
+            [
+              "scripts/fill_wuxi_population_form.py",
+              1
+            ],
+            [
+              "scripts/generate_file_list.py",
+              1
+            ]
+          ]
+        },
+        "secret_env": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "telemetry": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        }
+      },
+      "codeUrlDomains": [],
+      "module": "M5/M7",
+      "platform": "skillhub",
+      "source": {
+        "namespace": "@user_b8af0005",
+        "slug": "litigation-docs-generator",
+        "version": "2.8.0",
+        "zipSha256": "94313f2d46a6e004432427b319d644177edb2d34516434613aef7b81895ece9c",
+        "zipBytes": 213551
+      }
+    },
+    "m5-client-material-incubator": {
+      "fileCount": 36,
+      "totalBytes": 252225,
+      "treeSha256": "506649b9c727b2136539c753bebbe4ad387f13aba30038e9fd02f3de0721e07e",
+      "extensions": {
+        ".md": 22,
+        ".py": 9,
+        ".json": 3,
+        ".txt": 2
+      },
+      "scripts": [
+        "scripts/analyze_templates.py",
+        "scripts/build_master.py",
+        "scripts/check_pages.py",
+        "scripts/extract_case.py",
+        "scripts/generate_demo_pack.py",
+        "scripts/insert_page_break.py",
+        "scripts/install_skill.py",
+        "scripts/transcribe_audio.py"
+      ],
+      "tests": [],
+      "licenseFiles": [],
+      "declaredLicenseFromSkill": null,
+      "readmeLicenseLines": [
+        "本 Skill 的录音通道采用 **faster-whisper（OpenAI Whisper 模型的本地实现，MIT 开源协议）**：转写全程在律所自己的电脑上完成，不发起任何网络请求，录音数据**从未离开律所电脑**。普通办公笔记本（8GB 内存、无需显卡）即可运行，10 分钟录音约 30-60 秒转完。"
+      ],
+      "dependencies": {
+        "requirements.txt": "# 委托材料孵化器 · Python 依赖\n# 安装：pip install -r requirements.txt\n# 注意：faster-whisper 为录音通道可选依赖，不需要录音转写可跳过\n\npython-docx>=0.8.11\nfaster-whisper>=1.0.0  # 可选：录音通道需要，100% 本地推理\nrequests>=2.28.0"
+      },
+      "staticScan": {
+        "network_http": {
+          "totalHits": 6,
+          "filesWithHits": 2,
+          "topFiles": [
+            [
+              "scripts/transcribe_audio.py",
+              5
+            ],
+            [
+              "scripts/build_master.py",
+              1
+            ]
+          ]
+        },
+        "python_network": {
+          "totalHits": 2,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "scripts/transcribe_audio.py",
+              2
+            ]
+          ]
+        },
+        "js_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "shell_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "process_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "dynamic_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "delete_fs": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "secret_env": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "telemetry": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        }
+      },
+      "codeUrlDomains": [
+        [
+          "hf-mirror.com",
+          3
+        ],
+        [
+          "www.modelscope.cn",
+          2
+        ],
+        [
+          "schemas.openxmlformats.org",
+          1
+        ]
+      ],
+      "module": "M5",
+      "platform": "skillhub",
+      "source": {
+        "namespace": "@user_1cabf042",
+        "slug": "client-material-incubator",
+        "version": "3.3.3",
+        "zipSha256": "0478de07ab109719187f4894f7a67401064bb0f73604aa57ea9ed42c93c046ad",
+        "zipBytes": 119688
+      }
+    },
+    "m5-execution-docs-generator": {
+      "fileCount": 22,
+      "totalBytes": 329337,
+      "treeSha256": "10f2bb43758dfbad03ae98e2197a5eb4f337c3e6148d9fdce2992bcc96bdeda8",
+      "extensions": {
+        ".md": 11,
+        ".py": 8,
+        ".json": 3
+      },
+      "scripts": [
+        "scripts/create_enforcement_template.py",
+        "scripts/create_other_templates.py",
+        "scripts/create_template.py",
+        "scripts/fill_template.py",
+        "scripts/generate_execution_interest.py",
+        "scripts/generate_file_list.py",
+        "scripts/render_docx.py",
+        "scripts/restore_templates.py"
+      ],
+      "tests": [],
+      "licenseFiles": [],
+      "declaredLicenseFromSkill": "MIT",
+      "readmeLicenseLines": [],
+      "dependencies": {},
+      "staticScan": {
+        "network_http": {
+          "totalHits": 3,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "scripts/generate_execution_interest.py",
+              3
+            ]
+          ]
+        },
+        "python_network": {
+          "totalHits": 4,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "scripts/generate_execution_interest.py",
+              4
+            ]
+          ]
+        },
+        "js_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "shell_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "process_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "dynamic_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "delete_fs": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "secret_env": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "telemetry": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        }
+      },
+      "codeUrlDomains": [
+        [
+          "www.chinamoney.com.cn",
+          3
+        ]
+      ],
+      "module": "M5",
+      "platform": "skillhub",
+      "source": {
+        "namespace": "@user_b8af0005",
+        "slug": "execution-docs-generator",
+        "version": "3.6.2",
+        "zipSha256": "9aeffa272eace5ec178d8608447792758ad24df5bc90eedb66dec61c27c9af45",
+        "zipBytes": 201134
+      }
+    },
+    "m5-law-firm-document-filler": {
+      "fileCount": 7,
+      "totalBytes": 53472,
+      "treeSha256": "50d9060c266127488be20b43c032861236048e529b291390d8859982bb00081e",
+      "extensions": {
+        ".md": 5,
+        ".json": 1,
+        ".py": 1
+      },
+      "scripts": [
+        "scripts/fill_docx.py"
+      ],
+      "tests": [],
+      "licenseFiles": [],
+      "declaredLicenseFromSkill": null,
+      "readmeLicenseLines": [
+        "## 许可"
+      ],
+      "dependencies": {},
+      "staticScan": {
+        "network_http": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "python_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "js_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "shell_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "process_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "dynamic_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "delete_fs": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "secret_env": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "telemetry": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        }
+      },
+      "codeUrlDomains": [],
+      "module": "M5",
+      "platform": "skillhub",
+      "source": {
+        "namespace": "@user_e318e272",
+        "slug": "tiantailaw-firm-document-filler",
+        "version": "1.0.0",
+        "zipSha256": "cb4b925c87c2785de37b5764ba4c98c8e2ab8fb303169e950576112341cea775",
+        "zipBytes": 21645
+      }
+    },
+    "m6-case-file-review": {
+      "fileCount": 47,
+      "totalBytes": 3782007,
+      "treeSha256": "54d5d72d10ac01e5c73b964cec145727404fe23eb36621a4f750758bda7326e4",
+      "extensions": {
+        ".md": 40,
+        ".py": 5,
+        ".json": 2
+      },
+      "scripts": [
+        "scripts/check_citations.py",
+        "scripts/edit_evidence_list.py",
+        "scripts/generate_evidence_list.py",
+        "scripts/merge_cause_wiki.py",
+        "scripts/split_evidence_pdf.py"
+      ],
+      "tests": [],
+      "licenseFiles": [],
+      "declaredLicenseFromSkill": "MIT",
+      "readmeLicenseLines": [],
+      "dependencies": {},
+      "staticScan": {
+        "network_http": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "python_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "js_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "shell_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "process_exec": {
+          "totalHits": 2,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "scripts/split_evidence_pdf.py",
+              2
+            ]
+          ]
+        },
+        "dynamic_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "delete_fs": {
+          "totalHits": 1,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "scripts/merge_cause_wiki.py",
+              1
+            ]
+          ]
+        },
+        "secret_env": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "telemetry": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        }
+      },
+      "codeUrlDomains": [],
+      "module": "M6",
+      "platform": "skillhub",
+      "source": {
+        "namespace": "@user_b8af0005",
+        "slug": "case-file-review",
+        "version": "2.26.1",
+        "zipSha256": "798752abd1bca2d9084efee4a37922846a5c3e91421184e602d4ec3c869172a2",
+        "zipBytes": 868480
+      }
+    },
+    "m6-case-timeline": {
+      "fileCount": 10,
+      "totalBytes": 111368,
+      "treeSha256": "317c3d64a1c133f8f8f34af28f03f21c3255eeb7bb5c21c1d4762c74425e9c9a",
+      "extensions": {
+        ".py": 4,
+        ".json": 2,
+        ".md": 2,
+        ".txt": 2
+      },
+      "scripts": [
+        "scripts/enrich_source_preview.py",
+        "scripts/inline_source_preview.py",
+        "scripts/md_anchor.py",
+        "scripts/timeline_html.py"
+      ],
+      "tests": [],
+      "licenseFiles": [],
+      "declaredLicenseFromSkill": "MIT",
+      "readmeLicenseLines": [],
+      "dependencies": {},
+      "staticScan": {
+        "network_http": {
+          "totalHits": 2,
+          "filesWithHits": 2,
+          "topFiles": [
+            [
+              "scripts/enrich_source_preview.py",
+              1
+            ],
+            [
+              "scripts/timeline_html.py",
+              1
+            ]
+          ]
+        },
+        "python_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "js_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "shell_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "process_exec": {
+          "totalHits": 5,
+          "filesWithHits": 2,
+          "topFiles": [
+            [
+              "scripts/timeline_html.py",
+              4
+            ],
+            [
+              "scripts/enrich_source_preview.py",
+              1
+            ]
+          ]
+        },
+        "dynamic_exec": {
+          "totalHits": 1,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "scripts/enrich_source_preview.py",
+              1
+            ]
+          ]
+        },
+        "delete_fs": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "secret_env": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "telemetry": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        }
+      },
+      "codeUrlDomains": [
+        [
+          "127.0.0.1",
+          1
+        ],
+        [
+          "、mailto",
+          1
+        ]
+      ],
+      "module": "M6",
+      "platform": "skillhub",
+      "source": {
+        "namespace": "@user_b8af0005",
+        "slug": "case-timeline",
+        "version": "1.6.0",
+        "zipSha256": "bcdda2ace6098011bdea25b646239d021d72af2dcea50a7ab897e16190f1f00a",
+        "zipBytes": 51446
+      }
+    },
+    "m4-contract-review-checklist": {
+      "fileCount": 55,
+      "totalBytes": 517708,
+      "treeSha256": "006d03ebf97268f46a25f0570330d56a03c6a4291b90eab9065da00ab5a388f5",
+      "extensions": {
+        ".py": 22,
+        ".yaml": 18,
+        ".md": 8,
+        "<none>": 3,
+        ".yml": 2,
+        ".html": 1,
+        ".toml": 1
+      },
+      "scripts": [],
+      "tests": [
+        "tests/test_audit.py",
+        "tests/test_bench.py",
+        "tests/test_checklist.py",
+        "tests/test_cli.py",
+        "tests/test_docio.py",
+        "tests/test_evidence.py",
+        "tests/test_laws.py",
+        "tests/test_v03_features.py"
+      ],
+      "licenseFiles": [
+        {
+          "path": "LICENSE",
+          "bytes": 1080,
+          "sha256": "a533c9ef4c8808ea03cf84f7b9243bbe0d399a730eee34f82c34e58172d76121"
+        }
+      ],
+      "declaredLicenseFromSkill": "MIT",
+      "readmeLicenseLines": [
+        "[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)",
+        "标注 `legal_limit` 的项（竞业限制二年、租赁期限二十年）是法律上限，超出部分不发生效力；其余为惯例参照，偏离只提示复核。扫描时按最不利取值判断，属保守口径，结论须人工复核。",
+        "## 许可",
+        "MIT"
+      ],
+      "dependencies": {},
+      "staticScan": {
+        "network_http": {
+          "totalHits": 20,
+          "filesWithHits": 3,
+          "topFiles": [
+            [
+              "crc/docio.py",
+              9
+            ],
+            [
+              "tests/test_v03_features.py",
+              6
+            ],
+            [
+              "tests/test_docio.py",
+              5
+            ]
+          ]
+        },
+        "python_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "js_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "shell_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "process_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "dynamic_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "delete_fs": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "secret_env": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "telemetry": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        }
+      },
+      "codeUrlDomains": [
+        [
+          "schemas.openxmlformats.org",
+          16
+        ],
+        [
+          "www.w3.org",
+          4
+        ]
+      ],
+      "module": "M4",
+      "platform": "github",
+      "source": {
+        "repo": "liujunchao-nju/contract-review-checklist",
+        "resolvedCommit": "505955d997128ffbe75923a5b44897a5b82e8f60",
+        "commitDate": "2026-12-09T09:15:42+08:00",
+        "branch": "main"
+      }
+    },
+    "m4-contract-review-pro": {
+      "fileCount": 54,
+      "totalBytes": 686264,
+      "treeSha256": "f98a5eaa581b89a85eaa4bb493164de93bffb6fb0ba86e2db3a493dd1178ae10",
+      "extensions": {
+        ".md": 24,
+        ".py": 15,
+        ".csv": 8,
+        ".json": 3,
+        "<none>": 2,
+        ".html": 1,
+        ".js": 1
+      },
+      "scripts": [
+        "scripts/__init__.py",
+        "scripts/clause_extractor.py",
+        "scripts/clause_review.py",
+        "scripts/contract_analyzer.py",
+        "scripts/document_generator.py",
+        "scripts/docx_generator.py",
+        "scripts/generate_new_risks.py",
+        "scripts/html_report_generator.py",
+        "scripts/intelligent_scoring.py",
+        "scripts/ooxml_lite.py",
+        "scripts/review_config.py",
+        "scripts/revision_router.py",
+        "scripts/risk_assessment.py",
+        "scripts/sanguan_analysis.py"
+      ],
+      "tests": [],
+      "licenseFiles": [],
+      "declaredLicenseFromSkill": null,
+      "readmeLicenseLines": [
+        "[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)",
+        "## 许可说明",
+        "本 Skill 基于 MIT 开源协议，供法律实务工作者和 AI 系统使用。"
+      ],
+      "dependencies": {},
+      "staticScan": {
+        "network_http": {
+          "totalHits": 5,
+          "filesWithHits": 2,
+          "topFiles": [
+            [
+              "assets/chart.umd.min.js",
+              3
+            ],
+            [
+              "scripts/ooxml_lite.py",
+              2
+            ]
+          ]
+        },
+        "python_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "js_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "shell_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "process_exec": {
+          "totalHits": 1,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "scripts/docx_generator.py",
+              1
+            ]
+          ]
+        },
+        "dynamic_exec": {
+          "totalHits": 2,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "assets/chart.umd.min.js",
+              2
+            ]
+          ]
+        },
+        "delete_fs": {
+          "totalHits": 2,
+          "filesWithHits": 2,
+          "topFiles": [
+            [
+              "scripts/docx_generator.py",
+              1
+            ],
+            [
+              "scripts/ooxml_lite.py",
+              1
+            ]
+          ]
+        },
+        "secret_env": {
+          "totalHits": 2,
+          "filesWithHits": 2,
+          "topFiles": [
+            [
+              "scripts/docx_generator.py",
+              1
+            ],
+            [
+              "scripts/review_config.py",
+              1
+            ]
+          ]
+        },
+        "telemetry": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        }
+      },
+      "codeUrlDomains": [
+        [
+          "schemas.openxmlformats.org",
+          2
+        ],
+        [
+          "github.com",
+          1
+        ],
+        [
+          "www.chartjs.org",
+          1
+        ],
+        [
+          "www.jsdelivr.com",
+          1
+        ]
+      ],
+      "module": "M4",
+      "platform": "github",
+      "source": {
+        "repo": "CSlawyer1985/contract-review-pro",
+        "resolvedCommit": "74c0a615f2118837f650c9d4bdf804e0eca9f640",
+        "commitDate": "2026-08-14T10:11:03+08:00",
+        "branch": "main"
+      }
+    },
+    "m6-criminal-case-review-skill": {
+      "fileCount": 11,
+      "totalBytes": 186869,
+      "treeSha256": "ac3a5e8d7af619f557012b4768ea57836060744fadd15180375ea51f7689a99b",
+      "extensions": {
+        ".md": 5,
+        ".py": 4,
+        ".ps1": 1,
+        "<none>": 1
+      },
+      "scripts": [
+        "scripts/analysis.py",
+        "scripts/juanyi.py",
+        "scripts/ocr.ps1",
+        "scripts/qc_pages.py",
+        "scripts/video_contact_sheet.py"
+      ],
+      "tests": [],
+      "licenseFiles": [
+        {
+          "path": "LICENSE",
+          "bytes": 1081,
+          "sha256": "39f02c6822229b805d798371293a29dcbaaad43a9982e61f8e3b92e1809d5577"
+        }
+      ],
+      "declaredLicenseFromSkill": null,
+      "readmeLicenseLines": [
+        "## 许可",
+        "MIT（见 LICENSE）。"
+      ],
+      "dependencies": {},
+      "staticScan": {
+        "network_http": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "python_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "js_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "shell_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "process_exec": {
+          "totalHits": 5,
+          "filesWithHits": 2,
+          "topFiles": [
+            [
+              "scripts/video_contact_sheet.py",
+              3
+            ],
+            [
+              "scripts/juanyi.py",
+              2
+            ]
+          ]
+        },
+        "dynamic_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "delete_fs": {
+          "totalHits": 1,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "scripts/ocr.ps1",
+              1
+            ]
+          ]
+        },
+        "secret_env": {
+          "totalHits": 1,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "scripts/video_contact_sheet.py",
+              1
+            ]
+          ]
+        },
+        "telemetry": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        }
+      },
+      "codeUrlDomains": [],
+      "module": "M6",
+      "platform": "github",
+      "source": {
+        "repo": "gaochuan189/criminal-case-review-skill",
+        "resolvedCommit": "7cb4d2a456d9f8ddb3cffbdec77ffee7bcb02616",
+        "commitDate": "2026-12-12T20:40:21+08:00",
+        "branch": "main"
+      }
+    },
+    "m6-new-litigation-visualization": {
+      "fileCount": 7,
+      "totalBytes": 112106,
+      "treeSha256": "cbd62ce6a701eedae1aaa77170bde1ffe68747ccf902c4a4964dcdd61da53772",
+      "extensions": {
+        ".md": 3,
+        ".txt": 2,
+        ".json": 1,
+        "<none>": 1
+      },
+      "scripts": [],
+      "tests": [],
+      "licenseFiles": [
+        {
+          "path": "LICENSE",
+          "bytes": 34523,
+          "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+        },
+        {
+          "path": "LICENSE-v2.5.0-MIT.txt",
+          "bytes": 1081,
+          "sha256": "f66088f3de7ee14b562c56b921a0e11ee81352d4493c26967af4428c98c94fba"
+        },
+        {
+          "path": "LICENSE-v3.0.0.txt",
+          "bytes": 34523,
+          "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+        }
+      ],
+      "declaredLicenseFromSkill": null,
+      "readmeLicenseLines": [
+        "<a href=\"LICENSE\"><img src=\"https://img.shields.io/badge/license-AGPL--3.0-4A4541?style=flat-square\" alt=\"License: AGPL-3.0\"/></a>",
+        "├── assets/                      看板页面模板（单文件，不联网）与字体许可",
+        "## 许可",
+        "<sub>License</sub>",
+        "自 v3.0.0 起以 **GNU Affero 通用公共许可证第 3 版（AGPL-3.0-only）** 发布，全文见 [LICENSE](LICENSE)。",
+        "都必须以同一许可公开相应的完整源代码，并保留原作者的版权与许可声明。"
+      ],
+      "dependencies": {},
+      "staticScan": {
+        "network_http": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "python_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "js_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "shell_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "process_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "dynamic_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "delete_fs": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "secret_env": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "telemetry": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        }
+      },
+      "codeUrlDomains": [],
+      "module": "M6",
+      "platform": "github",
+      "source": {
+        "repo": "MiaoQichuan/new-litigation-visualization",
+        "resolvedCommit": "23c06cff0d57eac685976d52cfeb8e418e1634fc",
+        "commitDate": "2026-12-07T10:44:48Z",
+        "branch": "main"
+      },
+      "selectiveAudit": {
+        "partial": true,
+        "reason": "完整 git clone/codeload 在本机 GitHub 带宽下超时；仅通过 GitHub REST API 固定 main commit + tags + 许可/说明/关键 SKILL 文件，未运行仓库测试。",
+        "repo": "MiaoQichuan/new-litigation-visualization",
+        "mainCommit": "23c06cff0d57eac685976d52cfeb8e418e1634fc",
+        "mainCommitDate": "2026-12-07T10:44:48Z",
+        "licenseSpdx": "AGPL-3.0",
+        "tags": [
+          {
+            "name": "v3.1.0",
+            "commit": "16c480c3947e78ba49623423ea0486277f5fe99d"
+          },
+          {
+            "name": "v3.0.0",
+            "commit": "58f70a83350a421dc1571c357efaefb262e82c4b"
+          },
+          {
+            "name": "v2.5.0",
+            "commit": "2920e41ce2a1806d7d6698f713a36c6c5a68e537"
+          },
+          {
+            "name": "v2.4.0",
+            "commit": "ba121ca6e8d22e808905fdd9c35e2d3e9317be55"
+          },
+          {
+            "name": "v2.3.0",
+            "commit": "ba32e9e054c2cd5181cc78bd6abe09cf3d4c6352"
+          },
+          {
+            "name": "v2.2.0",
+            "commit": "e8bd0b15b36d8c05b56db7be6f6d71c213cbbe85"
+          },
+          {
+            "name": "v2.0.1",
+            "commit": "0b2c8f81f272e52e89b8e2c60d83ac1a3b1685e0"
+          },
+          {
+            "name": "v2.0.0",
+            "commit": "cadc206d1debcff94a41374c2686a44b97ae41f6"
+          },
+          {
+            "name": "v1.0.2",
+            "commit": "51b360fb531399a27746d1fff94b0fdfe87dd9c3"
+          },
+          {
+            "name": "v1.0.1",
+            "commit": "6fa7ef6327870dd5ac431456376304fc8efcac3d"
+          },
+          {
+            "name": "v1.0.0",
+            "commit": "0fcd00be7c0e7cbd0578a2f351261f81a230cc84"
+          },
+          {
+            "name": "2.1.0",
+            "commit": "17f23cf5afffa48e57fa511fc6e3ff91c06bf646"
+          }
+        ],
+        "filesFetched": [
+          {
+            "path": "plugins/mqc-nlv/skills/mqc-fact-chronology-master/SKILL.md",
+            "ref": "v3.1.0",
+            "savedAs": "SKILL-v8.md",
+            "bytes": 8513,
+            "sha256": "e18d24c20978f55acca223ba19c4e7c1ad2d7c804e4ba2ac3ee7c33910217d0a"
+          },
+          {
+            "path": "plugins/mqc-nlv/skills/mqc-fact-chronology-master/README.md",
+            "ref": "v3.1.0",
+            "savedAs": "README-v8.md",
+            "bytes": 3431,
+            "sha256": "01691009b135b361f32d1f2ea9196f4ed59fcf925ad44b9c8a00216a3582ee7c"
+          },
+          {
+            "path": "README.md",
+            "ref": "v3.1.0",
+            "savedAs": "README.md",
+            "bytes": 27116,
+            "sha256": "6313d1804301f6f7817ac734697446fde214be433cebd90df1167b7a97e3d374"
+          },
+          {
+            "path": "LICENSE",
+            "ref": "v3.1.0",
+            "savedAs": "LICENSE",
+            "bytes": 34523,
+            "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+          },
+          {
+            "path": "LICENSE",
+            "ref": "v2.5.0",
+            "savedAs": "LICENSE-v2.5.0-MIT.txt",
+            "bytes": 1081,
+            "sha256": "f66088f3de7ee14b562c56b921a0e11ee81352d4493c26967af4428c98c94fba"
+          },
+          {
+            "path": "LICENSE",
+            "ref": "v3.0.0",
+            "savedAs": "LICENSE-v3.0.0.txt",
+            "bytes": 34523,
+            "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+          }
+        ],
+        "testsRun": "not_run"
+      }
+    },
+    "m7-legal-writing-deai": {
+      "fileCount": 37,
+      "totalBytes": 906330,
+      "treeSha256": "1795e13c28d938a087871160dfdfd8294b686ae9ee4dd7e26113cf7803d59bc3",
+      "extensions": {
+        ".md": 11,
+        ".py": 10,
+        ".json": 4,
+        "<none>": 4,
+        ".html": 3,
+        ".yml": 2,
+        ".docx": 1,
+        ".toml": 1,
+        ".yaml": 1
+      },
+      "scripts": [
+        "scripts/build_web_tool.py",
+        "scripts/pack_skill.py",
+        "scripts/run_demo.py",
+        "skills/legal-writing-deai/scripts/docx_track_changes.py",
+        "skills/legal-writing-deai/scripts/export_prompts.py",
+        "skills/legal-writing-deai/scripts/verify_deai.py"
+      ],
+      "tests": [
+        "tests/test_docx_track_changes.py",
+        "tests/test_skill_and_privacy.py",
+        "tests/test_verify_deai.py",
+        "tests/test_web_tool.py"
+      ],
+      "licenseFiles": [
+        {
+          "path": "LICENSE",
+          "bytes": 11353,
+          "sha256": "3394359bb23b08ac5e71033ca349ee1f6ca789373f9bb02aaf5d14a86fd67568"
+        },
+        {
+          "path": "NOTICE",
+          "bytes": 147,
+          "sha256": "641d6af731a52b8957eeefbbf319a3cdcf36be75937d9aea19e666912f68164b"
+        }
+      ],
+      "declaredLicenseFromSkill": null,
+      "readmeLicenseLines": [
+        "[![License](https://img.shields.io/badge/license-Apache_2.0-1B3A5C)](LICENSE)",
+        "- **SkillHub（腾讯 `skillhub.cn`）**：仓库内 `SKILL.md` 严格遵循 Agent Skills 规范顶层字段，`scripts/pack_skill.py` 在打包 `legal-writing-deai-skillhub.zip` 时自动合成 SkillHub 要求的单行顶层 YAML frontmatter（含 `slug`、`displayName`、`version`、`summary`、`t",
+        "## 安全与许可",
+        "- 本项目采用 [Apache License 2.0](LICENSE) 开源，再分发请保留 [NOTICE](NOTICE) 版权署名。"
+      ],
+      "dependencies": {},
+      "staticScan": {
+        "network_http": {
+          "totalHits": 47,
+          "filesWithHits": 5,
+          "topFiles": [
+            [
+              "tests/test_docx_track_changes.py",
+              24
+            ],
+            [
+              "tests/test_web_tool.py",
+              12
+            ],
+            [
+              "skills/legal-writing-deai/scripts/docx_track_changes.py",
+              5
+            ],
+            [
+              "tests/test_verify_deai.py",
+              5
+            ],
+            [
+              "skills/legal-writing-deai/scripts/verify_deai.py",
+              1
+            ]
+          ]
+        },
+        "python_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "js_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "shell_network": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "process_exec": {
+          "totalHits": 5,
+          "filesWithHits": 3,
+          "topFiles": [
+            [
+              "scripts/run_demo.py",
+              2
+            ],
+            [
+              "tests/test_web_tool.py",
+              2
+            ],
+            [
+              "tests/test_skill_and_privacy.py",
+              1
+            ]
+          ]
+        },
+        "dynamic_exec": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        },
+        "delete_fs": {
+          "totalHits": 1,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "scripts/run_demo.py",
+              1
+            ]
+          ]
+        },
+        "secret_env": {
+          "totalHits": 5,
+          "filesWithHits": 1,
+          "topFiles": [
+            [
+              "tests/test_web_tool.py",
+              5
+            ]
+          ]
+        },
+        "telemetry": {
+          "totalHits": 0,
+          "filesWithHits": 0,
+          "topFiles": []
+        }
+      },
+      "codeUrlDomains": [
+        [
+          "schemas.openxmlformats.org",
+          44
+        ],
+        [
+          "127.0.0.1",
+          1
+        ],
+        [
+          "example.com",
+          1
+        ],
+        [
+          "www.w3.org",
+          1
+        ]
+      ],
+      "module": "M7",
+      "platform": "github",
+      "source": {
+        "repo": "qwertyzhu/legal-writing-deai",
+        "resolvedCommit": "7f9890e2b04f5123a75d4cd4dc5782f76a4750df",
+        "commitDate": "2026-12-13T18:34:17+08:00",
+        "branch": "main"
+      }
+    }
+  }
+}

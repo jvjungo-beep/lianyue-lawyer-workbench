@@ -36,6 +36,8 @@
 | `build-evidence-bundle` | 证据引用凭证、金额/日期台账、充分性由律师判断 | 作为模块 7 后续输入门禁参考；禁止把机器 gate 回执说成法律结论 |
 | `fazhi-law/legal-drafting` | 律师函/保全申请本地模板 | 用户明确先不做；未引入 |
 
+> **v0.147 外部候选评估更新（2026-12-19）**：已对 GitHub / skillhub.cn 高相关候选完成隔离许可与静态审计、模块 4 同一合成夹具基准、模块 5/7 模板同源比对；详见 [EXTERNAL_SKILL_EVALUATION_REPORT_v0.147.md](EXTERNAL_SKILL_EVALUATION_REPORT_v0.147.md) 与 `docs/handover/v0.147-evidence/`。要点：公开 `element-complaint-filler 1.4.4` 的 67 份官方模板与仓内 vendor 67 模板字节一致，但不含 35 份 retainer 衍生模板；`new-litigation-visualization` 现版 AGPL-3.0-only（仅 ≤v2.5.0 MIT）；陆凌燕 MIT 系列 10 份委托/执行配套模板含外所标识，仅登记不入注册表；**本轮未将任何外部代码/模板并入生产**。
+
 ## 后续实施顺序
 
 1. 等待 `retainer-offline` 真实 ZIP 路径；在此之前不合并模块 7 包内 35 份模板。

@@ -1,0 +1,105 @@
+{
+  "generatedAt": "2026-12-19",
+  "environment": {
+    "platform": "macOS arm64",
+    "pythonForVenv": "DeepSeek Harness bundled Python 3.12.14 (venv --system-site-packages; PyYAML/pytest installed only into <eval-root>/venv)",
+    "repoTouched": false,
+    "realSecretsUsed": false,
+    "realCaseDataUsed": false
+  },
+  "m4_contractReviewChecklist": {
+    "commit": "505955d997128ffbe75923a5b44897a5b82e8f60",
+    "command": "venv/bin/python -m pytest -q -p no:cacheprovider",
+    "exitCode": 0,
+    "passed": 99,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 0.31
+  },
+  "m7_legalWritingDeai": {
+    "commit": "7f9890e2b04f5123a75d4cd4dc5782f76a4750df",
+    "command": "venv/bin/python -m pytest -p no:cacheprovider --disable-warnings -o addopts=\"\" -q",
+    "exitCode": 0,
+    "passed": 60,
+    "skipped": 10,
+    "failed": 0,
+    "seconds": 0.79,
+    "note": "skipped 为仓库自带条件跳过；许可证为 Apache-2.0 + NOTICE，已读取 LICENSE/NOTICE，不复制代码"
+  },
+  "m4_contractMaster": {
+    "version": "1.6.14",
+    "test_classify_equity.py": {
+      "exitCode": 0,
+      "summaryLines": [
+        "结果: 全部通过"
+      ],
+      "tail": [
+        "[3] 类型表完整性",
+        "  ✓ 类型表含股权收购协议: True",
+        "",
+        "结果: 全部通过"
+      ]
+    },
+    "test_fatian_template_source.py": {
+      "exitCode": 0,
+      "summaryLines": [
+        "结果: 16 通过, 0 失败"
+      ],
+      "tail": [
+        "[6] 回归：three_way_matrix 非布尔写法仍被认可（v3.7.2）",
+        "  ✓ 2 个来源 + 矩阵写成字符串 → 不阻断矩阵项",
+        "",
+        "结果: 16 通过, 0 失败"
+      ]
+    },
+    "test_format_redline.py": {
+      "exitCode": 1,
+      "summaryLines": [
+        "结果: 2 通过, 3 失败"
+      ],
+      "tail": [
+        "  ❌ 页面宽为 A4 (w:w=11906)",
+        "  ❌ 页面高为 A4 (w:h=16838)",
+        "",
+        "结果: 2 通过, 3 失败"
+      ]
+    },
+    "note": "test_format_redline 3 项失败均因缺少外部 officecli（rc=2），不是合同判定失败；主流程未做真实模型/端到端"
+  },
+  "m4_contractReviewPro": {
+    "commit": "74c0a615f2118837f650c9d4bdf804e0eca9f640",
+    "run": "see module4-synthetic-benchmark.json → contractReviewPro；确定性脚本运行成功但 0 风险/0 条款解析/无 Track Changes；无官方测试套件",
+    "licenseFile": false
+  },
+  "m6_caseTimeline": {
+    "version": "1.6.0",
+    "command": "python -B scripts/timeline_html.py --json-file references/样例-结构示范.json --out <temp>/sample.html --strict",
+    "exitCode": 0,
+    "events": 11,
+    "htmlBytes": 12460,
+    "selfCheck": "通过：无来源缺口、无未知状态、无失效链接、日期均可解析（--stats 输出）"
+  },
+  "m6_caseFileReview": {
+    "version": "2.26.1",
+    "bundledTests": false,
+    "smoke": "scripts/check_citations.py --help 与 scripts/generate_evidence_list.py --help 均退出 0；完整 OCR→证据清单流程未运行（无真实/合成 OCR 结果目录）"
+  },
+  "m6_criminalCaseReviewSkill": {
+    "commit": "7cb4d2a456d9f8ddb3cffbdec77ffee7bcb02616",
+    "bundledTests": false,
+    "smoke": "scripts/analysis.py --help 与 scripts/qc_pages.py --help 均退出 0；完整阅卷流程未运行（需案卷 PDF/全文.md，本轮只用合成夹具，不构造假 OCR 结论）"
+  },
+  "m6_newLitigationVisualization": {
+    "commit": "23c06cff0d57eac685976d52cfeb8e418e1634fc",
+    "tags": [
+      "v3.1.0",
+      "v3.0.0",
+      "v2.5.0"
+    ],
+    "testsRun": "not_run",
+    "reason": "完整 clone/codeload 在本机 GitHub 带宽下超时；改用 GitHub REST API 固定 commit/tags 并读取 LICENSE(v3.1.0 AGPL-3.0、v3.0.0 AGPL-3.0、v2.5.0 MIT)、README 与 V8 SKILL.md；未执行仓库测试"
+  },
+  "unrelated": {
+    "note": "以上结果只说明隔离环境下的静态/确定性检查；不等同于真实合同、WPS/Word 或真实 37 页验收"
+  }
+}
