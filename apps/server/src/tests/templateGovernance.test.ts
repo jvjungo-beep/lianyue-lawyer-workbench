@@ -173,6 +173,27 @@ test('六分支真实生成：每份模板输出可回读、返回模板版本�
     assert.equal(records[0].templateSnapshot.length, branch.count);
     assert.equal(records[0].outputFiles.length, branch.count);
     assert.ok(records[0].inputsSnapshot && typeof records[0].inputsSnapshot === 'object');
+    const snapshot = records[0].inputsSnapshot as Record<string, any>;
+    assert.equal(snapshot.schemaVersion, 2, '留痕输入快照应为可追溯的 v2 结构');
+    assert.deepEqual(snapshot.lawyerIds, [lawyer.id], `${branch.profile}：快照应保留所选律师 id`);
+    assert.equal(snapshot.lawyers?.[0]?.id, lawyer.id, `${branch.profile}：快照应保留律师 id`);
+    assert.equal(snapshot.lawyers?.[0]?.name, lawyer.name, `${branch.profile}：快照应保留律师姓名`);
+    assert.equal(snapshot.lawyers?.[0]?.phone, lawyer.phone, `${branch.profile}：快照应保留律师电话`);
+    assert.equal(snapshot.lawyers?.[0]?.title, lawyer.title, `${branch.profile}：快照应保留律师职务`);
+    assert.equal(snapshot.fee?.feeMode, branch.request.feeType === 'semi-risk' ? 'risk' : 'fixed');
+    if (branch.request.feeType === 'semi-risk') {
+      assert.equal(snapshot.fee?.upfrontFeeCents, Math.round(Number(branch.request.upfrontFee) * 100), `${branch.profile}：快照应保留半风险前期金额（分）`);
+      assert.equal(snapshot.fee?.riskPercent, Number(String(branch.request.riskRate).replace('%', '')), `${branch.profile}：快照应保留风险比例`);
+      assert.equal(snapshot.fee?.feeAmountCents, null);
+    } else {
+      assert.equal(snapshot.fee?.feeAmountCents, Math.round(Number(branch.request.feeAmount) * 100), `${branch.profile}：快照应保留固定收费金额（分）`);
+      assert.equal(snapshot.fee?.riskPercent, null);
+    }
+    if (branch.profile === '常年法律顾问') {
+      assert.equal(snapshot.counselStartDate, '2026-01-01');
+      assert.equal(snapshot.counselEndDate, '2026-06-30');
+      assert.equal(snapshot.counselTerm, '六个月');
+    }
     assert.ok(records[0].outputFiles.every((file) => /^[a-f0-9]{64}$/.test(file.sha256 || '')), '留痕输出应记录文件 SHA256');
     for (const file of result.files) {
       const abs = path.join(created.rootPath, file.relPath);
@@ -182,4 +203,25 @@ test('六分支真实生成：每份模板输出可回读、返回模板版本�
       assert.ok(text.includes(branch.request.plaintiff) || text.includes(lawyer.name), `${branch.profile}/${file.fileName} 回读应有真实内容`);
     }
   }
+});
+
+test('留痕写入失败时文书仍如实返回成功，但必须带显式 traceWarning 且不伪报 recordId', async () => {
+  const { getDb } = await import('../db.js');
+  const created = newCase();
+  const db = getDb();
+  db.exec('ALTER TABLE template_generation_records RENAME TO template_generation_records_audit_fault');
+  try {
+    const result = await generateRetainerDocuments({ ...baseRequest(created.profile.caseId), caseId: created.profile.caseId });
+    assert.equal(result.success, true);
+    assert.equal(result.files.length, 4);
+    assert.equal(result.recordId, undefined, '留痕失败不得返回伪造的 recordId');
+    assert.match(result.traceWarning || '', /留痕写入失败|无留痕记录/);
+    for (const file of result.files) {
+      assert.ok(fs.existsSync(path.join(created.rootPath, file.relPath)));
+    }
+  } finally {
+    db.exec('ALTER TABLE template_generation_records_audit_fault RENAME TO template_generation_records');
+  }
+  const records = listTemplateGenerationRecords(created.profile.caseId, created.rootPath);
+  assert.equal(records.length, 0, '失败场景不应出现虚构留痕');
 });

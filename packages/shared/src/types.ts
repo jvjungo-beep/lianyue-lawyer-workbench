@@ -902,6 +902,8 @@ export interface RetainerGenerateResult {
   templateRegistryVersion?: string;
   templateSnapshot?: RetainerTemplateSnapshot[];
   recordId?: string;
+  /** 文书已生成但本地留痕写入失败时的显式告警；不得静默省略 recordId。 */
+  traceWarning?: string;
 }
 
 // ─── 程序性材料模板治理（v0.171） ───────────────────────────────

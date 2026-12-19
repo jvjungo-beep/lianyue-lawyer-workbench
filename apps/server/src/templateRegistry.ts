@@ -267,37 +267,33 @@ export function listTemplateGenerationRecords(caseId: string, caseRootPath: stri
 /**
  * 写入本地生成留痕（本机 SQLite `template_generation_records` 表）。
  * 新写入不再创建/追加 JSON 文件；旧 JSON 只读兼容并在 list 时幂等回填。
- * 写失败仍然不回滚已生成文书；返回 undefined 由调用方省略 recordId。
+ * 写失败必须抛出明确错误，由调用方决定是否保留文书并返回显式告警；
+ * 绝不能用 undefined/省略 recordId 的方式静默丢失留痕。
  */
 export function writeTemplateGenerationRecord(
   caseId: string,
   _caseRootPath: string,
   record: Omit<RetainerTemplateGenerationRecord, 'id' | 'caseId' | 'createdAt'> & { createdAt?: string }
-): RetainerTemplateGenerationRecord | undefined {
-  try {
-    const createdAt = record.createdAt || new Date().toISOString();
-    const id = `tplgen_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-    const full: RetainerTemplateGenerationRecord = { ...record, id, caseId, createdAt };
-    getDb()
-      .prepare(
-        `INSERT INTO template_generation_records (
-           id, case_id, registry_version, template_snapshot_json, inputs_snapshot_json,
-           output_files_json, batch_dir_rel_path, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        caseId,
-        String(full.registryVersion || ''),
-        JSON.stringify(full.templateSnapshot || []),
-        JSON.stringify(full.inputsSnapshot || {}),
-        JSON.stringify(full.outputFiles || []),
-        String(full.batchDirRelPath || ''),
-        createdAt
-      );
-    return full;
-  } catch {
-    // 留痕写失败不回滚已生成文书、不伪报生成失败；返回 undefined 由调用方省略 recordId。
-    return undefined;
-  }
+): RetainerTemplateGenerationRecord {
+  const createdAt = record.createdAt || new Date().toISOString();
+  const id = `tplgen_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+  const full: RetainerTemplateGenerationRecord = { ...record, id, caseId, createdAt };
+  getDb()
+    .prepare(
+      `INSERT INTO template_generation_records (
+         id, case_id, registry_version, template_snapshot_json, inputs_snapshot_json,
+         output_files_json, batch_dir_rel_path, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      id,
+      caseId,
+      String(full.registryVersion || ''),
+      JSON.stringify(full.templateSnapshot || []),
+      JSON.stringify(full.inputsSnapshot || {}),
+      JSON.stringify(full.outputFiles || []),
+      String(full.batchDirRelPath || ''),
+      createdAt
+    );
+  return full;
 }
