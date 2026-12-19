@@ -714,7 +714,7 @@ export async function convertTempProject(
           caseName: latest.convertedCaseName || targetCaseName,
           mode: latest.conversionMode || mode,
           alreadyConverted: true,
-          artifacts: latest.convertedArtifacts
+          artifacts: latest.convertedArtifacts || []
         };
       }
       throw new ContractReviewError('临时项目状态已变化，请刷新后重试', 409, 'TEMP_PROJECT_STATE_CHANGED');
