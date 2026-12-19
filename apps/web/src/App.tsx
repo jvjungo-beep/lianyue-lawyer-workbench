@@ -1218,6 +1218,7 @@ export const App: React.FC = () => {
                   caseId={currentCaseId}
                   documents={documents}
                   onNotify={notify}
+                  onJumpCitation={handleJumpCitation}
                 />
               </section>
 

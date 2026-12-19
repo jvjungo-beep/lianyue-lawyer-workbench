@@ -68,9 +68,11 @@ interface Props {
   caseId: string;
   documents: CaseDocument[];
   onNotify?: (message: string) => void;
+  /** 复用全案问答/庭前准备的案卷角标跳转：定位到已登记原件物理页。 */
+  onJumpCitation?: (docId: string, pageNumber: number) => void;
 }
 
-export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNotify }) => {
+export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNotify, onJumpCitation }) => {
   const pdfDocuments = useMemo(
     () => documents.filter((doc) => /\.pdf$/i.test(doc.fileName || doc.relPath || '')),
     [documents]
@@ -540,6 +542,16 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
                                   <div className="mt-0.5 text-slate-500">“{excerpt.literal_text.length > 240 ? `${excerpt.literal_text.slice(0, 240)}…` : excerpt.literal_text}”</div>
                                   {excerpt.source_citation?.ref && (
                                     <div className="mt-0.5 break-all text-[10px] text-slate-400">案卷引用：<code>{excerpt.source_citation.ref}</code></div>
+                                  )}
+                                  {excerpt.source_citation?.document_id && excerpt.source_citation.page && onJumpCitation && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onJumpCitation(excerpt.source_citation!.document_id!, excerpt.source_citation!.page!)}
+                                      className="mt-0.5 cursor-pointer text-[10px] font-medium text-[#a61e3c] underline underline-offset-2 hover:text-[#8e1833]"
+                                      title="在右侧打开该已登记原件并跳到对应物理页"
+                                    >
+                                      打开原件核对 · P{excerpt.source_citation.page}
+                                    </button>
                                   )}
                                 </li>
                               ))}
