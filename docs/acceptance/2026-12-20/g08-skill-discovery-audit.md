@@ -2,7 +2,7 @@
 
 > 性质：**WIP 分支上的只读核查**（静态代码/已安装 DSH 包核对 + 临时隔离目录探针）。未改产品代码、权限、配置或技能目录；未启动/触碰 3090；未触碰默认库、真实案卷或 API Key；未提交任何外部 skill。
 > 基线：`wip/b-side-v0.139-v0.147` @ `dc9a9b5`（本地 `main` = `origin/main` = `688e352`，未推送）。
-> 关联：DEC-04、X-02（微信主 Agent 的 `skills/` 可见范围）；G-08 本身不改行为，DEC-04 仍待用户拍板。
+> 关联：DEC-04、X-02（微信主 Agent 的 `skills/` 可见范围）；G-08 本身不改行为。**后续更新（2026-12-20 22:05）**：用户已拍板 DEC-04 选 B，微信白名单已落地于 WIP `93842fa`（只注入 `wechat-case-evidence`、`wechat-court-document`、`wechat-team-todo`），见 [decisions-2026-12-20.md](decisions-2026-12-20.md)。本页其余“待拍板”表述是核查当时状态。
 
 ## 1. 结论（一句话）
 

@@ -51,7 +51,7 @@
 
 ## 6. G-08 只读核查（技能发现范围）
 
-- 见 [g08-skill-discovery-audit.md](g08-skill-discovery-audit.md)：静态核对已安装 DSH `skill-filesystem` 与 `dshBridge.ts`，并用隔离临时目录跑提供方探针；结论为常规案内 Agent 的默认技能根不包含仓库 `skills/`（17 个技能），只有微信主 Agent 显式注入 `customSkillDirs`。未改代码/权限/配置，DEC-04 仍待拍板。
+- 见 [g08-skill-discovery-audit.md](g08-skill-discovery-audit.md)：静态核对已安装 DSH `skill-filesystem` 与 `dshBridge.ts`，并用隔离临时目录跑提供方探针；结论为常规案内 Agent 的默认技能根不包含仓库 `skills/`（17 个技能），只有微信主 Agent 显式注入 `customSkillDirs`。核查当时未改代码/权限/配置；DEC-04 后续已拍板选 B 并在 WIP `93842fa` 落地白名单（见第 8 节）。
 
 ## 7. P0-5 补制：《诉讼风险告知书》固定模板
 

@@ -41,6 +41,6 @@
 ## 后续实施顺序
 
 1. 等待 `retainer-offline` 真实 ZIP 路径；在此之前不合并模块 7 包内 35 份模板。
-2. 模块 6：v0.144 来源引用与 v0.146 预览跳转已接（真实浏览器走查仍待）；跨批/全案归并是否接线取决于 DEC-33（skill 已有实现，工作台尚未接线）；评估 `doc-deep-read` 的结构化扩展 schema，只有可验证字段才进 Q/P/F/R 投影；恒保 text_read 与非自动事实。
+2. 模块 6：v0.144 来源引用与 v0.146 预览跳转已接（真实浏览器走查仍待）；跨批/全案归并：DEC-33 A 已于 2026-12-20 拍板首版保持单批（skill 已有实现，工作台尚未接线，后续若要接再做）；评估 `doc-deep-read` 的结构化扩展 schema，只有可验证字段才进 Q/P/F/R 投影；恒保 text_read 与非自动事实。
 3. 模块 6→7 `build-evidence-bundle` 适配：只读已封存确认版导出 + 律师确认的 proof targets；没有确认不得自动生成 purpose/证明力。
 4. 模块 7 真实三源可用后再做真实 S0–S6 与 workbench service/API/UI。
