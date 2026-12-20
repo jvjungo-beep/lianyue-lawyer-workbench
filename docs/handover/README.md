@@ -2,7 +2,7 @@
 
 > **强制协作规则**：本项目采用增量交接制度。任何 Agent 或开发者每完成一轮有效迭代，都必须在本目录新增对应版本的 `HANDOVER_vX.Y.md`，并在下表登记，确保后续接手者无需翻看历史聊天记录即可完整理解设计思路、踩坑约束与当前状态。
 >
-> **B 侧 WIP 整合（2026-12-21，`integration/b-side-on-v0.147` @ `f3a8e06`，基于远端 v0.147 `b566914`；未验收、未发布）**：合并 B 侧 `wip/b-side-v0.139-v0.147`（`113290b`），保留模块 4/5/6/7 WIP；B 侧旧 v0.139–v0.147 交接已存档至 [b-side-wip/README.md](b-side-wip/README.md)；整合经过/冲突口径/验证见 [HANDOVER_INTEGRATION_2026-12-21.md](HANDOVER_INTEGRATION_2026-12-21.md)、[验收证据](../acceptance/2026-12-21/README.md)、[HANDOVER_WIP_2026-12-20.md](HANDOVER_WIP_2026-12-20.md) 与 [VERSION_NOTES_WIP_2026-12-20.md](VERSION_NOTES_WIP_2026-12-20.md)。本分支未合并 `main`、未推送、未打 tag；合并后 `pnpm build` exit 0、`pnpm test:all` exit 0（633/123/4/141+1/module7 PASS）。
+> **B 侧 WIP 整合（2026-12-21，`integration/b-side-on-v0.147`，合并提交 `f3a8e06`（基于远端 v0.147 `b566914`；后续文档提交见 `git log`）；未验收、未发布）**：合并 B 侧 `wip/b-side-v0.139-v0.147`（`113290b`），保留模块 4/5/6/7 WIP；B 侧旧 v0.139–v0.147 交接已存档至 [b-side-wip/README.md](b-side-wip/README.md)；整合经过/冲突口径/验证见 [HANDOVER_INTEGRATION_2026-12-21.md](HANDOVER_INTEGRATION_2026-12-21.md)、[验收证据](../acceptance/2026-12-21/README.md)、[HANDOVER_WIP_2026-12-20.md](HANDOVER_WIP_2026-12-20.md) 与 [VERSION_NOTES_WIP_2026-12-20.md](VERSION_NOTES_WIP_2026-12-20.md)。本分支未合并 `main`、未推送、未打 tag；合并后 `pnpm build` exit 0、`pnpm test:all` exit 0（633/123/4/141+1/module7 PASS）。
 >
 > **v0.147 正式发布（2026-12-20；单案工作区 V5 重构：待办独立成签、AI 副驾驶居中、可调宽记忆三栏壳与多对话线程）**：[HANDOVER_v0.147.md](HANDOVER_v0.147.md)
 >
