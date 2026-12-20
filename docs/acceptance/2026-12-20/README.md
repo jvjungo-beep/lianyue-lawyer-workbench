@@ -56,3 +56,7 @@
 ## 7. P0-5 补制：《诉讼风险告知书》固定模板
 
 - 见 [p05-litigation-risk-notice-template.md](p05-litigation-risk-notice-template.md)：用户确认最终条款/律所历史文件/签章与日期不自动填充；模板 `06诉讼风险告知书.docx` 以 `litigation_risk_notice` 加入四个民事分支（注册表 23→27 条）。WIP 代码变更，未在 WPS/Word 目视验收，未合并/未推送。
+
+## 8. 阶段 2/3 口径拍板落地（DEC-01/04/05/11/12/31/32/33/34/36）
+
+- 见 [decisions-2026-12-20.md](decisions-2026-12-20.md)：用户批准后，完成 DEC-04 微信三个专用技能白名单、DEC-31 导出 JSON/Markdown 本机自署声明、DEC-12 skipped 主区域提示/持久化断言、DEC-32 partial 封存导出保 warnings 测试、DEC-11 文案/历史模式标注，以及 DEC-01/05/33/34/36 文档口径固化。WIP 分支改动，未合并/未推送；真实微信/合同/37 页/律师验收仍未做。

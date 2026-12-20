@@ -8,6 +8,7 @@
   - `runFactChronologyForDocument(caseId, documentId, deps?)`：对一份已登记 PDF 执行新批次提炼。
   - `getFactChronologyView(caseId)`：只读返回候选批次、`chronology.json`、人物/事实/原文、验证警告与门禁状态。
 - 强制 OCR：`apps/server/src/documentAccess.ts` 的 `parseDocumentForFactExtraction()`，等价于 `parseDocumentForUse('factExtraction', { forceMineru: true, allowVision: false })` → `docParser.parseDocumentFile` → `mineruClient.parsePdfWithMineru()`。
+- **每次提炼都重新 OCR（DEC-36 A，2026-12-20 拍板）**：`runFactChronologyForDocument` 每次调用都重新走 PRO 4000 逐页 OCR，不复用旧 OCR 文本或旧文字层；`fact-chronology/.ocr-cache/<caseId>` 目录当前不用于 PDF OCR 读取/写入缓存，不要把它当作已有 OCR 缓存。成本随页数与网络变化（v0.141 真实 37 页一次全流程约 599 秒，其中 OCR 约 2.5 分钟）。
 - OCR 有效文本锚点：`apps/server/src/ocrQuality.ts` 现只保留无网络纯函数 `buildAnchoredOcrText()`，将逐页 OCR 文本拼成 skill 可识别的 `<!-- ===== PDF页序 Pn ===== -->` 锚点。原先的文字层质量判定/路由函数已移除：事实提炼入口始终强制 PRO 4000，不复用旧文字层，不存在 native/quality 切换路径（旧文字层即使可打印也不作为事实输入）。
 - 抽取 worker：`apps/server/src/factChronologyWorker.ts`。技能自身不调用模型；worker 用工作台当前 chat provider 将 `blocks.jsonl` 转为 `excerpts.jsonl` / `persons.json` / `facts.jsonl` / `relations.jsonl` / `coverage.json`，再执行 `scripts/validate_facts.py`，错误反馈重试（默认 2 轮）。
 - 工作台实际调用的 skill Python 入口只有：`case_manager.py`（`create-case`、`create-batch`）、`stage_runner.py`（`prepare`、`import-text`、`render`、`review`、`finalize`）、`validate_facts.py`。其余自带脚本（`merge_case_facts.py`、`invalidate_affected.py`、`revision_manager.py`、`run_gates.py`、`validate_report.py` 等）不在工作台服务/路由调用路径中。
@@ -31,8 +32,10 @@
 
 - 抽取成功后仍只产出**候选修订**（`work/revisions/rNNNNNN`）并 `render` 生成候选报告与 `chronology.json`；**抽取 worker 从不自动 review/finalize，不自动写 `output/current.json`**。只有律师在 UI 明确提交完整清单、自署姓名与固定确认语后才由 `reviewFactChronology` 调技能 `review` 写 `content_review.json`；再由独立的 `confirm:true` 调 `finalize` 封存。
 - 复核绑定与 skill `content_source_digests(batch)` 同组的 Q/P/F/R、覆盖账、报告等来源；视图 `revisionDigest` 是这些来源集合的稳定摘要，`reviewStale=true` 表示旧复核不再适用。封存后 `manifest.publication_digest` 与 `output/current.json` 必须一致才 `exportAvailable=true`；导出只接受当前封存修订号和摘要。
-- 确认版导出：Markdown 是封存报告原文；JSON 是确认版结构包（chronology、Q/P/F/R、coverage、validation、复核记录、报告原文），用于已确认批次消费。
-- **跨批/全案归并（未接线）**：vendored skill 已自带 `scripts/merge_case_facts.py`（prepare/render/review/finalize/split-person）与 `core/fact_runtime.py` 的 case_merge 实现及自带测试；但**工作台服务/API/UI 尚未接线**，当前只支持按批次（单批）复核/封存/导出，不得假设跨批可用。当前不建 `case_facts`/0003 投影。
+- 确认版导出：Markdown 以封存报告原文为主体；JSON 是确认版结构包（chronology、Q/P/F/R、coverage、validation、复核记录、报告原文），用于已确认批次消费。**DEC-31 A（2026-12-20）**：JSON `review` 固定带 `attestation: 'self_attested_local'` 与 `identityVerified: false`；Markdown 文件开头附加“复核声明”说明复核人为本机自署、不等同于账号/执业身份/电子签章认证（partial 时同时注明“封存不等于全部事实已核实、残余 warnings 保留”）。
+- **DEC-32 A（2026-12-20 拍板）**：`partial` 批次允许复核/封存/导出（`assertCurrentCandidate` 保持 `ready|partial`）；封存与导出全程保留 `status: 'partial'` 与 `validation.warnings`，`validation.errors` 仍为空；界面醒目显示 partial/待核提示，不把封存表述为“全部核实”。
+- **DEC-33 / DEC-34 A（2026-12-20 拍板）**：首版保持单批；跨批/全案归并 `merge_case_facts.py` 仍未接线、不提供 API/界面入口。不建 `0003_case_facts` 表/迁移，模块 7 以后只以“已封存确认版 JSON”（`exportAvailable=true`、摘要一致）作为下游契约；`0003` 编号继续保留，不挪作他用。
+- **跨批/全案归并（未接线，DEC-33 A）**：vendored skill 已自带 `scripts/merge_case_facts.py`（prepare/render/review/finalize/split-person）与 `core/fact_runtime.py` 的 case_merge 实现及自带测试；但**工作台服务/API/UI 尚未接线**，当前只支持按批次（单批）复核/封存/导出，不得假设跨批可用；多批材料需律师人工对照。按 DEC-34 A 当前不建 `case_facts`/0003 投影。
 - **统一案卷引用（v0.144）**：候选视图与确认版 JSON 的每条 excerpt 附派生 `source_citation`；当唯一登记文档可由本次 `doc.id` 或旧批次本案 SHA-256 唯一命中确定、且 locator 为 `PDF页序 Pn` 时，生成与 `case-qa`/`hearing-preparation` 同形的 `[[ref:<docId>#page=<n>|<材料名>·P<n>]]`。否则 `ref=null`，不伪造可点击定位；该对象不回写修订 JSONL，不改变 revisionDigest/封存字节。
 - 所有模型抽取的 Q/F 均标记 `text_read`，`verification_ref=null`；只有真实核读记录才可出现 `original_checked`，UI 显式区分两者。
 - UI 区分「待律师复核 / 已自署复核·待封存 / 已封存」；未复核或仅复核未封存时 `exportAvailable=false`、`confirmedExportAvailable=false`；复核人明确为本机自署，不是账号/执业身份认证。`partial` 可封存但始终保留 warnings，不显示为全部核实。
