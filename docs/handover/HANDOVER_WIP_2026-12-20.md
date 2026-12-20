@@ -1,6 +1,6 @@
 # HANDOVER WIP（2026-12-20）— B 侧 v0.139–v0.147 修复、阶段 2/3 口径落地与 P0-5 风险告知书
 
-> **性质：未验收 WIP 草稿交接，不是正式发布版本。** 当前分支 `wip/b-side-v0.139-v0.147`，代码/验证基线提交 **`30c652e`**（其后仅有本交接/版本说明纯文档提交，最新提交见 `git log`）；本地 `main` = `origin/main` = `688e352`（v0.138）。**未合并 main、未推送、未打正式 tag、未删除任何 tag/分支/数据、未重启 3090、未触碰默认库/真实案卷/API Key。**
+> **性质：未验收 WIP 草稿交接，不是正式发布版本。** 当前分支 `wip/b-side-v0.139-v0.147`，代码/验证基线提交 **`30c652e`**（其后仅有本交接/版本说明纯文档提交，最新提交见 `git log`）；本地 `main` = `688e352`（v0.138），**2026-12-20 23:1x fetch 实测远端 `origin/main` 已前进到 `b566914`（较 688e352 +24 个提交，见 §十一）**。**未合并 main、未推送、未打正式 tag、未删除任何 tag/分支/数据、未重启 3090、未触碰默认库/真实案卷/API Key。**
 > 正式版本号、草稿 tag（v0.139–v0.147）处置、合并/推送与 3090 重启，全部留待用户明确“验收通过、可以发布”后按阶段 4 执行。
 > 日期：2026-12-20（Asia/Hong_Kong，最后核对 22:4x）。本文件在 WIP 分支，供下一位接手者不依赖聊天记录即可继续。
 
@@ -28,7 +28,7 @@
 | `67a278b` | DEC-01/05/33/34/36 | 文档口径：冻结规则、VENDORED 内部使用/不分发、事实接入说明（单批/不建 0003/每次新 OCR）、落地记录 |
 | `30c652e` | 复核补丁 | README 补 DEC-05 内部使用边界；G-08/验收 README/复用台账去除滞后“待拍板”表述 |
 
-- 远端 `origin/main` = 本地 `main` = `688e352`，未改动。草稿 tag v0.139–v0.147 仅本地、未推送、未移动/删除。
+- 本地 `main` = `688e352`，未改动；**fetch 实测远端 `origin/main` = `b566914`（+24 个提交，见 §十一更正）**。本地草稿 tag v0.139–v0.147 未移动/删除；**远端已有同名 v0.139–v0.147 正式 tag，对象与本地不同（见 §十一）**。
 - 备份：现有 `未验收草稿本地备份_2026-12-20/lianyue-workbench-wip-stage1-2026-12-20.bundle`（SHA-256 `43667f89…7b4bc265c`）只到 `dc9a9b5`，**不含 `f776496`、`958e6b8` 及之后的 5 个提交**；旧 bundle 未覆盖。2026-12-20 23:05 已新生成完整 WIP bundle `lianyue-workbench-wip-full-2026-12-20.bundle`（含 `90bfdc4` 及本次备份补记的文档提交；refs/SHA-256 见工作区 `后续需办事项_2026-12-19/08_执行记录_2026-12-20.md` 第七节），旧包均未覆盖。仍需用户复制到第二存储（MAT-01 剩余）。
 
 ## 三、已完成工作与决策落地
@@ -106,7 +106,7 @@
 
 ## 七、下一步（接手顺序）
 
-1. **先核对仓库状态**：`git status -sb`、`git rev-parse HEAD main origin/main`，确认仍在 `wip/b-side-v0.139-v0.147` @ `30c652e`（或后续 WIP 提交）；确认本地 `main` = `origin/main` = `688e352`。
+1. **先核对仓库状态**：`git status -sb`、`git rev-parse HEAD main origin/main`，确认仍在 `wip/b-side-v0.139-v0.147`（代码基线 `30c652e`，最新提交见 `git log`）；本地 `main` = `688e352`。**`origin/main` 已 fetch 为 `b566914`，不再是 688e352——先读 §十一。**
 2. **不要推送/合并/打正式 tag/删 tag/分支/数据**，除非用户明确说“验收通过，可以发布”。
 3. **需要用户提供**：MAT-02/03/04 等真实材料与律师时间；MAT-01 剩余把最新 `lianyue-workbench-wip-full-2026-12-20.bundle` 复制到第二存储（无需重新生成；旧包不覆盖）。
 4. **需要用户拍板**：DEC-13/21/22/35/41/42/43 等（按 `06_待用户拍板事项与SPEC.md`）；P0-5 其他缺口是否补制（当前仍只提示）；正式版本号与草稿 tag 处置。
@@ -135,5 +135,13 @@
 
 ## 十、2026-12-20 23:05 备份补记
 
-- 为补齐此前“stage1 bundle 只到 `dc9a9b5`”的缺口，已从 WIP HEAD（`90bfdc4`）另存完整 bundle：`未验收草稿本地备份_2026-12-20/lianyue-workbench-wip-full-2026-12-20.bundle`；`git bundle verify` 通过、含 `refs/heads/wip/b-side-v0.139-v0.147` 与 `refs/heads/main`=688e352。SHA-256 与 refs 明细见工作区 `后续需办事项_2026-12-19/08_执行记录_2026-12-20.md` 第七节。
+- 为补齐此前“stage1 bundle 只到 `dc9a9b5`”的缺口，已从当时的 WIP HEAD（`173ac08`）另存完整 bundle：`未验收草稿本地备份_2026-12-20/lianyue-workbench-wip-full-2026-12-20.bundle`；`git bundle verify` 通过、含 `refs/heads/wip/b-side-v0.139-v0.147` 与 `refs/heads/main`=688e352。SHA-256 与 refs 明细见工作区 `后续需办事项_2026-12-19/08_执行记录_2026-12-20.md` 第七节。
 - 旧 bundle（初始、stage1）全部保留、未覆盖；本次只新增备份文件与更新本交接/版本说明/工作区记录，不改代码、不推送、不合并 main、不动 tag、不重启 3090。
+
+## 十一、远端实测更正（2026-12-20 23:1x）
+
+- `git ls-remote origin` 显示远端 `refs/heads/main` = `b566914cb1db25366318d1512e43d8a3a9d01680`，远端 `refs/tags/v0.147` = `ed7cffc…`（annotated tag，peeled `2a30523…`）；此前记录的 `origin/main = 688e352` 只是**未 fetch 的旧 remote-tracking 值**，不是远端实际状态。
+- 只读执行 `git fetch --no-tags origin refs/heads/main` 后：`origin/main` = `b566914`；`merge-base(HEAD, origin/main)` = `688e352`；`HEAD...origin/main` 当时（`173ac08`）= **37 / 24**。远端 24 个提交是另一条 v0.139–v0.147 正式发布链（首页 V3/V5 重构、待办聊天与上诉期提醒、微信法院文书召回等，及 PR #9 模块 7 律师函起草），**不包含在本地 WIP 分支**；本地 B 侧 WIP 也不在远端。
+- 本地 WIP 与远端两侧改动的文件有 **20 个重叠**（含 `apps/server/src/dshBridge.ts`、`packages/shared/src/types.ts`、`apps/web/src/App.tsx`、`README.md`、`docs/handover/*` 等）。阶段 4 前必须先把 WIP 与最新远端 `main` 合并/变基并逐项解决冲突、重跑全量门禁；**不能直接 fast-forward，也严禁 force push**。
+- **远端已有同名正式 tag `v0.139`–`v0.147`**，与本地草稿 tag 指向不同对象；本地同名草稿 tag 不能 `git push --tags`（会被拒绝/需 force，禁止）。验收通过后正式版本号需用户重新确定（建议新版本号 ≥ v0.148）；删除/移动本地草稿 tag 仍需用户二次确认。
+- 本轮未推送、未合并、未移动/删除任何 tag；`git fetch` 只更新本地 remote-tracking ref 与对象库，不改工作树、不改本地 `main`/WIP 分支。最新完整 bundle 与 SHA-256 见工作区 `08_执行记录_2026-12-20.md`。

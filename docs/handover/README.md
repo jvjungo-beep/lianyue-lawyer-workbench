@@ -2,7 +2,7 @@
 
 > **强制协作规则**：本项目采用增量交接制度。任何 Agent 或开发者每完成一轮有效迭代，都必须在本目录新增对应版本的 `HANDOVER_vX.Y.md`，并在下表登记，确保后续接手者无需翻看历史聊天记录即可完整理解设计思路、踩坑约束与当前状态。
 >
-> **WIP 未验收草稿交接（2026-12-20；分支 `wip/b-side-v0.139-v0.147`，代码/验证基线 `30c652e`，本交接文档为最新纯文档提交；未合并 main、未推送、未打正式 tag）**：[HANDOVER_WIP_2026-12-20.md](HANDOVER_WIP_2026-12-20.md) · [版本说明 VERSION_NOTES_WIP_2026-12-20.md](VERSION_NOTES_WIP_2026-12-20.md)
+> **WIP 未验收草稿交接（2026-12-20；分支 `wip/b-side-v0.139-v0.147`，代码/验证基线 `30c652e`，本交接文档为最新纯文档提交；未合并 main、未推送、未打正式 tag。⚠️ 23:1x fetch 实测远端 `origin/main` 已前进到 `b566914`（较本地 main 688e352 +24 提交），远端已有同名 v0.139–v0.147 tag；阶段 4 前须先处理分叉，详见交接 §十一）**：[HANDOVER_WIP_2026-12-20.md](HANDOVER_WIP_2026-12-20.md) · [版本说明 VERSION_NOTES_WIP_2026-12-20.md](VERSION_NOTES_WIP_2026-12-20.md)
 >
 > **v0.147 B 侧外部技能评估（2026-12-19；先计划 MD 后实施；13 候选隔离许可/静态审计、模块 4 同合成合同基准、模块 5/7 模板同源：67/67 官方模板字节一致、35 retainer 无命中；无生产业务代码/模板变更；真实/WPS/37 页验收仍待；retainer-offline ZIP 仍缺）**：[HANDOVER_v0.147.md](HANDOVER_v0.147.md) · [报告](../architecture/EXTERNAL_SKILL_EVALUATION_REPORT_v0.147.md) · [计划](../architecture/B_SIDE_EXTERNAL_SKILL_EVALUATION_PLAN_v0.147.md)
 >
