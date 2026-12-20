@@ -2,11 +2,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  FACT_CHRONOLOGY_REVIEW_CHECKLIST,
   FACT_CHRONOLOGY_REVIEW_CONFIRMATION,
   type FactChronologyChecklistKey
 } from '@litigation/shared';
 
-/** 与 legal-fact-chronology content_source_digests(batch) 保持同一组来源文件。 */
+/**
+ * 与 legal-fact-chronology content_source_digests(batch) 保持同一组来源文件。
+ * 两处必须一致；tests/factChronologyConstants.test.ts 会读取 Python 源码交叉校验。
+ */
 const FACTS_REVIEW_SOURCE_FILES = [
   'request.normalized.json',
   'submissions.json',
@@ -21,16 +25,9 @@ const FACTS_REVIEW_SOURCE_FILES = [
   'chronology.json'
 ] as const;
 
-export const FACT_REVIEW_CHECKLIST_KEYS: readonly FactChronologyChecklistKey[] = [
-  'person_identity',
-  'statement_attribution',
-  'fact_escalation',
-  'adverse_conflicts',
-  'relations',
-  'coverage',
-  'source_wording',
-  'legal_boundaries'
-];
+/** 由 shared 的唯一清单派生，禁止在这里另写一份 key 列表。 */
+export const FACT_REVIEW_CHECKLIST_KEYS: readonly FactChronologyChecklistKey[] =
+  FACT_CHRONOLOGY_REVIEW_CHECKLIST.map((item) => item.key);
 
 export interface FactContentReviewRecord {
   scope?: string;
