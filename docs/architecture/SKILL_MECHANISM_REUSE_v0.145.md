@@ -22,7 +22,7 @@
 
 | 来源 | 借鉴点 | 已落地 | 未落地/边界 |
 | :--- | :--- | :--- | :--- |
-| `legal-fact-chronology` | Q/P/F/R + 覆盖账 + 摘要绑定 + `review/finalize` | 唯一候选真源；v0.142 已接单批复核/封存/导出 | 跨批归并、时间规范化、幂等/后台、真实律师复核未完成 |
+| `legal-fact-chronology` | Q/P/F/R + 覆盖账 + 摘要绑定 + `review/finalize` | 唯一候选真源；v0.142 已接单批复核/封存/导出 | **跨批/全案归并：skill 已自带 `merge_case_facts.py` 与 `core/fact_runtime.py` case_merge 实现及自带测试，但工作台服务/API/UI 尚未接线**；时间规范化、幂等/后台、真实律师复核验收未完成/未做 |
 | `case-qa` / `hearing-preparation` | 可点击物理页角标 `[[ref:docId#page=n|简称·Pn]]` | v0.144：`FactSourceCitation`、候选视图显示、确认版 JSON `sourceCitationContract/clickableRefs`；缺唯一文档/页 `ref=null`。v0.146：复用 `handleJumpCitation`，来源区按钮打开右侧原件并定位/高亮对应物理页，保留未保存编辑确认 | 真实 PDF 预览 DOM 走查未跑；不把 ref 当事实真实性 |
 | `doc-deep-read` | 精读基础要素（形成日期、主体、金额、签章/形式要件）与风险提示、逐条来源 | 复用其角标格式与“每项须能回原文”的约束；现有 P/F/R 已覆盖人物、时间、原文 | 尚未把“签章状态/形式瑕疵/补强建议”变成独立结构化字段；需扩 skill schema/验证/UI 后再做，不能用模型自由文本冒充已提取 |
 | `build-evidence-bundle` | 请求/抗辩→要件→待证事实→证据作用→材料位置的覆盖矩阵、证明对象/边界、来源缺失阻断 | 原则借鉴：确认版仅导出已封存材料，引用不能悬空；`noRefPolicy`、block/material 原链路保留 | **不自动把事实映射为诉讼主张/证明目的**；这要律师确认的 `proof_targets`/`proof_claims`，不能凭模型生成证明力结论；适配器留后续 |
@@ -41,6 +41,6 @@
 ## 后续实施顺序
 
 1. 等待 `retainer-offline` 真实 ZIP 路径；在此之前不合并模块 7 包内 35 份模板。
-2. 模块 6：给 `source_citation` 接前端文档预览跳转；评估 `doc-deep-read` 的结构化扩展 schema，只有可验证字段才进 Q/P/F/R 投影；恒保 text_read 与非自动事实。
+2. 模块 6：v0.144 来源引用与 v0.146 预览跳转已接（真实浏览器走查仍待）；跨批/全案归并是否接线取决于 DEC-33（skill 已有实现，工作台尚未接线）；评估 `doc-deep-read` 的结构化扩展 schema，只有可验证字段才进 Q/P/F/R 投影；恒保 text_read 与非自动事实。
 3. 模块 6→7 `build-evidence-bundle` 适配：只读已封存确认版导出 + 律师确认的 proof targets；没有确认不得自动生成 purpose/证明力。
 4. 模块 7 真实三源可用后再做真实 S0–S6 与 workbench service/API/UI。

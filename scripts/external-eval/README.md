@@ -3,6 +3,8 @@
 配合 `docs/architecture/B_SIDE_EXTERNAL_SKILL_EVALUATION_PLAN_v0.147.md` 与
 `docs/architecture/EXTERNAL_SKILL_EVALUATION_REPORT_v0.147.md` 使用。
 
+> 适用范围（2026-12-20 澄清）：本脚本是 v0.147 一次性隔离评估的可复跑脚手架，不是产品运行时，也不在 `pnpm test:all` 门禁内（`selftest` 需手动执行）。证据是 2026-12-19 的固定版本快照，不随代码自动更新。
+
 ## 原则
 
 - 只用 Python 标准库做下载、清单、许可探测、静态扫描和模板同源比对；**不执行第三方候选代码**。
@@ -30,6 +32,12 @@ python3 scripts/external-eval/run_eval.py templates --root "$ROOT" --out "$ROOT/
 ```
 
 脚本输出不含任何真实案卷/密钥；`audit.json` 的 `root` 与夹具路径为占位符，便于脱敏入库。
+
+## 可复跑范围（请勿扩大表述）
+
+- **可由本脚本重新生成**：`fetch`（候选下载/固定版本/锁文件）、`audit`（许可/文件清单/静态扫描）、`templates`（模板同源 SHA 比对）；`selftest` 为脚本自检。对应证据：`external-skills-audit.json`、`external-skills-source-lock.json`、`module5-7-template-homology.json`。
+- **不能由本脚本一键生成**：`docs/handover/v0.147-evidence/module4-synthetic-benchmark.json`（同一合成复杂合同下的模块 4 对照基准）是人工按下方命令/隔离脚本执行后整理的**一次性快照**；`external-skills-test-runs.json` 也是人工在临时 venv 运行候选测试的记录。`run_eval.py` 没有 benchmark/test-run 子命令。
+- 上述证据不构成持续门禁；不得把“可复跑 fetch/audit/templates”表述成“整套评估/基准可一键复跑”。
 
 ## 确定性测试（脚本不自动执行，需隔离临时目录）
 
