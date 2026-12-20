@@ -45,6 +45,7 @@ FILE_KINDS = {
     "⭐贵方需提供的材料清单.docx": "client_checklist_criminal",
     "04会见信.docx": "meeting_letter",
     "01常年法律顾问服务合同.docx": "legal_counsel_contract",
+    "06诉讼风险告知书.docx": "litigation_risk_notice",
 }
 FILE_ROLES = {
     "civil_contract": "民事委托代理合同",
@@ -60,6 +61,7 @@ FILE_ROLES = {
     "client_checklist_criminal": "刑事辩护需提供的材料清单",
     "meeting_letter": "会见信",
     "legal_counsel_contract": "常年法律顾问服务合同",
+    "litigation_risk_notice": "诉讼风险告知书",
 }
 
 TEMPLATE_MANIFEST = {
@@ -68,12 +70,14 @@ TEMPLATE_MANIFEST = {
         "02民事授权委托书.docx",
         "⭐当事人需提供的材料清单.docx",
         "04律师事务所函.docx",
+        "06诉讼风险告知书.docx",
     ],
     "个人-固定": [
         "01民事委托代理合同.docx",
         "02民事授权委托书.docx",
         "⭐当事人需提供的材料清单.docx",
         "04律师事务所函.docx",
+        "06诉讼风险告知书.docx",
     ],
     "公司-半风险": [
         "01民事委托代理合同.docx",
@@ -81,6 +85,7 @@ TEMPLATE_MANIFEST = {
         "03法定代表人身份证明.docx",
         "⭐贵公司需提供的材料清单.docx",
         "05律师事务所函.docx",
+        "06诉讼风险告知书.docx",
     ],
     "公司-固定": [
         "01民事委托代理合同.docx",
@@ -88,6 +93,7 @@ TEMPLATE_MANIFEST = {
         "03法定代表人身份证明.docx",
         "⭐贵公司需提供的材料清单.docx",
         "05律师事务所函.docx",
+        "06诉讼风险告知书.docx",
     ],
     "刑事": [
         "01刑事辩护委托合同.docx",
@@ -104,12 +110,14 @@ TEMPLATE_KIND_MANIFEST = {
         "civil_authorization",
         "client_checklist",
         "law_firm_letter",
+        "litigation_risk_notice",
     ],
     "个人-固定": [
         "civil_contract",
         "civil_authorization",
         "client_checklist",
         "law_firm_letter",
+        "litigation_risk_notice",
     ],
     "公司-半风险": [
         "civil_contract_org",
@@ -117,6 +125,7 @@ TEMPLATE_KIND_MANIFEST = {
         "legal_rep_certificate",
         "client_checklist_org",
         "law_firm_letter",
+        "litigation_risk_notice",
     ],
     "公司-固定": [
         "civil_contract_org",
@@ -124,6 +133,7 @@ TEMPLATE_KIND_MANIFEST = {
         "legal_rep_certificate",
         "client_checklist_org",
         "law_firm_letter",
+        "litigation_risk_notice",
     ],
     "刑事": [
         "criminal_contract",
@@ -169,6 +179,7 @@ REQUIRED_PLACEHOLDERS = {
         "{{CLIENT_NAME}}", "{{COUNSEL_START_DATE}}", "{{COUNSEL_END_DATE}}", "{{COUNSEL_TERM}}",
         "{{COUNSEL_FEE_UPPER}}", "{{YEAR}}", "{{LAWYER_TEAM}}",
     ),
+    "litigation_risk_notice": (),
 }
 
 LEGACY_GENERATED_NAMES = {

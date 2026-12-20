@@ -809,7 +809,7 @@ export const RETAINER_DOCUMENT_KINDS = [
   'civil_contract', 'civil_authorization', 'client_checklist', 'law_firm_letter',
   'civil_contract_org', 'civil_authorization_org', 'legal_rep_certificate', 'client_checklist_org',
   'criminal_contract', 'criminal_authorization', 'client_checklist_criminal', 'meeting_letter',
-  'legal_counsel_contract'
+  'legal_counsel_contract', 'litigation_risk_notice'
 ] as const;
 
 export type RetainerDocumentKind = typeof RETAINER_DOCUMENT_KINDS[number];
