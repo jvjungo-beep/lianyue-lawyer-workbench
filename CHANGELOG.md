@@ -10,7 +10,8 @@
 
 - 在 v0.147（`b566914`）基础上并入 B 侧未验收改动：模块 4 合同审查（真修订痕迹、full-fix、临时项目转正）、模块 5 模板留痕治理与《诉讼风险告知书》、模块 6 事实梳理/OCR/复核封存导出/来源引用、模块 7 参考包与门禁、验收脚本与口径文档。
 - 原 WIP 交接：[HANDOVER_WIP_2026-12-20.md](docs/handover/HANDOVER_WIP_2026-12-20.md)、[VERSION_NOTES_WIP_2026-12-20.md](docs/handover/VERSION_NOTES_WIP_2026-12-20.md)；B 侧旧 v0.139–v0.147 交接存档：[docs/handover/b-side-wip/README.md](docs/handover/b-side-wip/README.md)。
-- 本分支未合并 `main`、未打 tag、未发布；验证与剩余待办以 WIP 交接和后续整合记录为准。
+- 整合提交 `f3a8e06`（第一父 `b566914`，第二父 `113290b`）：`pnpm build` exit 0；`pnpm test:all` exit 0（服务端 633/633、Web 123/123、MCP 4/4、Python 141 + 执行计算 1/1、module7 PASS）；隔离合成 UI 走查合同 9/9、事实 4/4。详见 [整合交接](docs/handover/HANDOVER_INTEGRATION_2026-12-21.md) 与 [验收证据](docs/acceptance/2026-12-21/README.md)。
+- 本分支未合并 `main`、未打 tag、未发布；真实合同/37 页/律师验收仍待；剩余待办以整合交接与工作区清单为准。
 
 ---
 
