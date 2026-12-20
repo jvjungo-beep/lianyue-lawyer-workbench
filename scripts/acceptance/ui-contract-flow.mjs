@@ -16,6 +16,7 @@ const OUT_DIR = path.resolve(process.env.OUT_DIR || path.join(os.tmpdir(), 'lian
 const CHROME_PATH = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const CONTRACT_FIXTURE = process.env.CONTRACT_FIXTURE ? path.resolve(process.env.CONTRACT_FIXTURE) : '';
 const LINK_CASE_ID = (process.env.LINK_CASE_ID || '').trim();
+const LEDGER_ROOT = (process.env.LEDGER_ROOT || '').trim();
 const RUN_ID = (process.env.RUN_ID || new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)).trim();
 if (!CONTRACT_FIXTURE || !fs.existsSync(CONTRACT_FIXTURE)) throw new Error('CONTRACT_FIXTURE 必须指向真实存在的 .docx 测试合同');
 if (!/\.docx$/i.test(CONTRACT_FIXTURE)) throw new Error('CONTRACT_FIXTURE 必须以 .docx 结尾');
@@ -31,6 +32,20 @@ const report = { startedAt: new Date().toISOString(), baseUrl: BASE_URL, outDir:
 const check = (name, detail = {}) => { report.checks.push({ name, ok: true, ...detail }); console.log('CHECK', name, JSON.stringify(detail)); };
 const shot = (name) => path.join(OUT_DIR, name);
 const api = (pathname) => page.request.get(`${BASE_URL}${pathname}`);
+
+// 对全新的隔离服务：如果首次启动停在“先确定本地台账目录”，且提供了 LEDGER_ROOT，则通过 API 完成该隔离目录初始化（不碰默认库）。
+if (LEDGER_ROOT) {
+  const headers = { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': '1' };
+  const statusRes = await fetch(`${BASE_URL}/api/ledger/status`);
+  if (statusRes.ok) {
+    const ledgerStatus = await statusRes.json();
+    if (!ledgerStatus.initialized) {
+      const initRes = await fetch(`${BASE_URL}/api/ledger/initialize`, { method: 'POST', headers, body: JSON.stringify({ rootPath: LEDGER_ROOT }) });
+      if (!initRes.ok) throw new Error(`初始化隔离台账目录失败（${initRes.status}）：${(await initRes.text()).slice(0, 300)}`);
+      console.log('LEDGER_INITIALIZED', LEDGER_ROOT);
+    }
+  }
+}
 
 const browser = await chromium.launch({ headless: true, executablePath: CHROME_PATH, args: ['--no-sandbox'] });
 let page;

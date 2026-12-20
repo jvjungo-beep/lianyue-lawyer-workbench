@@ -20,12 +20,26 @@ const CASE_NAME = (process.env.CASE_NAME || '').trim();
 const RUN_ID = (process.env.RUN_ID || new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)).trim();
 const SNAPSHOT_37 = process.env.EXPECT_SNAPSHOT_37 === '1';
 const JUMP_CITATION = process.env.JUMP_CITATION === '1';
+const LEDGER_ROOT = (process.env.LEDGER_ROOT || '').trim();
 if (!CASE_NAME) throw new Error('CASE_NAME 必填：隔离服务中已存在的事实梳理案件名称');
 if (!fs.existsSync(CHROME_PATH)) throw new Error(`找不到 Chrome 可执行文件：${CHROME_PATH}（可用 CHROME_PATH 指定）`);
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 const report = { startedAt: new Date().toISOString(), baseUrl: BASE_URL, caseName: CASE_NAME, snapshot37: SNAPSHOT_37, jumpCitation: JUMP_CITATION, checks: [] };
 const check = (name, detail = {}) => { report.checks.push({ name, ok: true, ...detail }); console.log('CHECK', name, JSON.stringify(detail)); };
+// 对全新的隔离服务：如果首次启动停在“先确定本地台账目录”，且提供了 LEDGER_ROOT，则通过 API 完成该隔离目录初始化（不碰默认库）。
+if (LEDGER_ROOT) {
+  const headers = { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': '1' };
+  const statusRes = await fetch(`${BASE_URL}/api/ledger/status`);
+  if (statusRes.ok) {
+    const ledgerStatus = await statusRes.json();
+    if (!ledgerStatus.initialized) {
+      const initRes = await fetch(`${BASE_URL}/api/ledger/initialize`, { method: 'POST', headers, body: JSON.stringify({ rootPath: LEDGER_ROOT }) });
+      if (!initRes.ok) throw new Error(`初始化隔离台账目录失败（${initRes.status}）：${(await initRes.text()).slice(0, 300)}`);
+      console.log('LEDGER_INITIALIZED', LEDGER_ROOT);
+    }
+  }
+}
 const browser = await chromium.launch({ headless: true, executablePath: CHROME_PATH, args: ['--no-sandbox'] });
 try {
   const page = await browser.newPage({ viewport: { width: 1500, height: 1100 } });

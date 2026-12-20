@@ -1,0 +1,74 @@
+{
+  "startedAt": "2026-12-20T08:14:38.110Z",
+  "baseUrl": "http://127.0.0.1:3199",
+  "fixture": "复杂格式合成合同.docx",
+  "linkCaseId": "case_5f122dc2",
+  "runId": "wiptest1",
+  "checks": [
+    {
+      "name": "合同审查独立板块可从顶栏进入并加载历史",
+      "ok": true
+    },
+    {
+      "name": "本次隔离库无失败历史，跳过失败横幅核验",
+      "ok": true,
+      "skipped": true
+    },
+    {
+      "name": "浏览器实际下载修订版/清洁版/审查底稿均成功",
+      "ok": true,
+      "downloads": [
+        {
+          "label": "下载带修订痕迹 DOCX",
+          "suggestedFilename": "复杂格式合成合同_审查修订版.docx",
+          "size": 41411
+        },
+        {
+          "label": "下载清洁版 DOCX",
+          "suggestedFilename": "复杂格式合成合同_审查清洁版.docx",
+          "size": 40038
+        },
+        {
+          "label": "审查底稿 JSON",
+          "suggestedFilename": "复杂格式合成合同_审查底稿.json",
+          "size": 54048
+        }
+      ]
+    },
+    {
+      "name": "转正弹窗可打开且默认提供关联已有案件",
+      "ok": true,
+      "dialogText": "临时项目转正 · 二次确认\n\n系统不会自动建案。请先选择接下来的正式归属；确认后才会把审查记录、原件与修订版/清洁版/底稿随案带入。\n\n走查预置历史-wiptest1\n合同：复杂格式合成合同.docx · 审查记录 已生成真修订痕迹\n关联已有案件（不新建案件）\n适用于这项审查已经属于某个正式诉讼案件或常年顾问案件。\n合成关联目标案件-wiptest1\n新建 / 归入常年顾问容器\n仅在你明确选择时，新建一个常年法律顾问（retainer）容器；不会计入非诉专项。\n取消\n确认转正并随案带入文件"
+    },
+    {
+      "name": "关联已有案件转正：二次确认后成功，界面显示已转正",
+      "ok": true
+    },
+    {
+      "name": "刷新页面后转正状态仍显示",
+      "ok": true
+    },
+    {
+      "name": "浏览器上传复杂合同并调用真实技能，展示风险与下载入口",
+      "ok": true
+    },
+    {
+      "name": "新建/归入常年顾问容器：确认后成功并在 UI 可打开新案件",
+      "ok": true,
+      "newCaseName": "合成客户常年法律顾问-wiptest1"
+    },
+    {
+      "name": "服务端复核：新建常法容器分类=retainer，两条转正均关联审查记录",
+      "ok": true,
+      "caseCount": 2,
+      "newCaseId": "case_4e40beee",
+      "newCaseCategory": "retainer",
+      "linkedReviewCount": 1
+    }
+  ],
+  "caseId": "case_4e40beee",
+  "errors": [],
+  "ok": true,
+  "finishedAt": "2026-12-20T08:14:42.297Z",
+  "environment": "isolated temporary CASE_STORAGE_ROOT + synthetic fixture/injected OCR+model; no real case data; not a release acceptance"
+}

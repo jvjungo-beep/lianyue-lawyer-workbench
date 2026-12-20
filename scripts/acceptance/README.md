@@ -7,6 +7,7 @@
 - Node 24（可用仓库构建同一 Node）、`playwright-core` 已是 `apps/server` 依赖（脚本按相对路径加载，无需额外安装）。
 - Chrome/Chromium 可执行文件；默认取 macOS 的 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`，可用 `CHROME_PATH` 覆盖。
 - 一个隔离服务（临时 `CASE_STORAGE_ROOT`，不要指向真实案卷/默认库），端口由你指定。
+- 如果隔离服务是全新库、首启停在「先确定本地台账目录」：设置 `LEDGER_ROOT` 为该隔离台账目录，脚本会先调用 `/api/ledger/initialize` 完成初始化（不要指到默认库）。
 - 输出目录不要放仓库内；默认写系统临时目录。
 
 ## 1. 合同审查 UI 走查：`ui-contract-flow.mjs`
@@ -21,6 +22,7 @@
 BASE_URL=http://127.0.0.1:3190 \
 LINK_CASE_ID=<已存在的正式案件 id> \
 CONTRACT_FIXTURE=/path/to/复杂格式合成合同.docx \
+LEDGER_ROOT=<隔离 CASE_STORAGE_ROOT> \
 OUT_DIR=/tmp/lianyue-ui-contract-acceptance \
 node scripts/acceptance/ui-contract-flow.mjs
 ```
@@ -36,6 +38,7 @@ node scripts/acceptance/ui-contract-flow.mjs
 ```bash
 BASE_URL=http://127.0.0.1:3190 \
 CASE_NAME='模块6真实案卷验收（临时库）' \
+LEDGER_ROOT=<隔离 CASE_STORAGE_ROOT> \
 OUT_DIR=/tmp/lianyue-ui-facts-acceptance \
 node scripts/acceptance/ui-facts-flow.mjs
 ```
