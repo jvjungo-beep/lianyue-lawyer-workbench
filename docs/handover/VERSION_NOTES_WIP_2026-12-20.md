@@ -72,7 +72,7 @@
 - 需先按交接文档设置官方 Node/pnpm/Python 环境后运行 `pnpm build`；升级测试只用隔离 `CASE_STORAGE_ROOT`，不碰默认库/真实案卷/3090。
 - 生成风险告知书：在隔离库选择民事分支（个人/公司 × 固定/半风险）整套生成，或指定 `documentKinds: ['litigation_risk_notice']`；输出 `06诉讼风险告知书.docx`，为固定条款、无需自动填充。
 - 事实确认版导出：JSON 的 `review.attestation='self_attested_local'`、`identityVerified=false`；Markdown 顶部有复核声明；partial 批次仍允许封存/导出但 warnings 保留，不能当作全部事实已核实。
-- 若后续取得正式验收：合并 WIP 到 `main` 前先备份最新 WIP bundle（当前 stage1 bundle 不含最近 7 个提交），再由用户确定正式版本号与草稿 tag 处置；不要 force push/删数据。
+- 若后续取得正式验收：合并 WIP 到 `main` 前确认最新完整 WIP bundle 已生成并复制到第二存储（2026-12-20 23:05 已新生成 `lianyue-workbench-wip-full-2026-12-20.bundle`），再由用户确定正式版本号与草稿 tag 处置；不要 force push/删数据。
 
 ## 六、已知限制与未验证项
 
@@ -80,7 +80,7 @@
 - 新增 skipped amber 提示未做浏览器级走查；风险告知书模板未在 WPS/Word 目视验收。
 - 外部素材 `legal-writing`、`retainer-offline (3)`（3.4.1 与旧记录 3.4.2 版本差）、`lawyer-archiving` 未入库/未执行，许可/审阅仍待用户/律师确认。
 - P0-5 其他缺口模板仍只保留提示；DEC-13/21/22/35/41/42/43 等后置事项未拍板；G-07 `test:module7` 去留未定。
-- 备份缺口：`未验收草稿本地备份_2026-12-20/lianyue-workbench-wip-stage1-2026-12-20.bundle` 只到 `dc9a9b5`，不含 `f776496`、`958e6b8` 与本批提交；需复制到第二存储/必要时重生成 bundle（不覆盖旧包）。
+- 备份状态：2026-12-20 23:05 已新生成完整 WIP bundle `未验收草稿本地备份_2026-12-20/lianyue-workbench-wip-full-2026-12-20.bundle`（含 `dc9a9b5` 之后的全部提交与本次 backup 文档更新；SHA-256 见工作区 `08_执行记录_2026-12-20.md` 第七节）；旧 stage1/初始包未覆盖。仍需复制到第二存储（MAT-01 剩余）。
 - 草稿 tag v0.139–v0.147 仍仅本地指向 WIP 链旧草稿提交，未推送未处理；正式版本号/Release/推送凭据待验收后。
 
 ## 七、下一步
