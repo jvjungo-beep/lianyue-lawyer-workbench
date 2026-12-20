@@ -1,0 +1,10 @@
+{
+  "parties": [
+    {"role": "原告", "kind": "natural", "name": "杨某某", "gender": "男"},
+    {"role": "被告", "kind": "natural", "name": "庞某某", "gender": "女"}
+  ],
+  "agents": [
+    {"name": "梁杜文"},
+    {"name": "模拟代理人乙", "unit": "模拟律师事务所", "position": "律师", "phone": "13000000000", "authority": "一般授权"}
+  ]
+}

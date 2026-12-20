@@ -131,7 +131,7 @@ test('一键生成委托手续：落批次子目录、登记索引、绝不移�
   // 归档进骨架既有的「01_委托合同与授权委托书」子目录，不再有嵌套「委托手续/批次」
   const RETAINER_DIR = '01_基础信息与代理手续/01_委托合同与授权委托书';
   assert.equal(result.batchDirRelPath, RETAINER_DIR, `保存位置：${result.batchDirRelPath}`);
-  assert.equal(result.files.length, 4, '个人民事固定收费应为 4 份');
+  assert.equal(result.files.length, 5, '个人民事固定收费应为 5 份（含诉讼风险告知书）');
   assert.ok(fs.existsSync(path.join(originalRoot, RETAINER_DIR, '01民事委托代理合同.docx')), '生成件应位于委托手续骨架子目录');
   assert.equal(fs.existsSync(path.join(originalRoot, '01_基础信息与代理手续', '委托手续')), false, '不允许再出现嵌套委托手续子目录');
 
@@ -141,7 +141,7 @@ test('一键生成委托手续：落批次子目录、登记索引、绝不移�
 
   // 索引登记
   const docs = listDocuments(caseId);
-  assert.equal(docs.length, 4);
+  assert.equal(docs.length, 5);
   assert.ok(docs.every((d) => d.relPath.startsWith(`${RETAINER_DIR}/`)), '登记的 relPath 应指向委托手续骨架子目录');
 
   // 自选保存位置（如其他坚果云同步文件夹）：文件落到指定文件夹，不进案卷索引
@@ -162,7 +162,7 @@ test('一键生成委托手续：落批次子目录、登记索引、绝不移�
   });
   assert.equal(result2.success, true, `自选目录生成应成功：${result2.errors.join(';')}`);
   assert.equal(fs.existsSync(path.join(outsideDir, '01民事委托代理合同.docx')), true, '生成件应落在自选文件夹');
-  assert.equal(listDocuments(caseId).length, 4, '自选文件夹（案卷外）不登记进案卷索引');
+  assert.equal(listDocuments(caseId).length, 5, '自选文件夹（案卷外）不登记进案卷索引');
   await removeTempDir(outsideDir);
 
   // 目录树可见

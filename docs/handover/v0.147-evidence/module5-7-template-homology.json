@@ -1,0 +1,1155 @@
+{
+  "generatedAt": "2026-12-19",
+  "fixture": {
+    "path": "复杂格式合成合同.docx",
+    "sha256": "d8e6563111b2c854e26a83778e008a89cb950bba2d2852801732e98bb9f93d55"
+  },
+  "vendorBaseline": {
+    "official67": {
+      "docxCount": 67,
+      "treeContains": "assets"
+    },
+    "retainer35": {
+      "docxCount": 35,
+      "treeContains": "retainer-templates"
+    },
+    "retainerGenerator23": {
+      "docxCount": 22,
+      "treeContains": "litigation-retainer-generator/assets/templates"
+    }
+  },
+  "candidates": {
+    "m5-7-element-complaint-filler": {
+      "docxCount": 69,
+      "docxSources": [
+        "references/templates-b64.json"
+      ],
+      "matchesVendorOfficial67": 67,
+      "matchesVendorRetainer35": 0,
+      "matchesVendorRetainerGenerator23": 0,
+      "unmatchedExternalDocx": [
+        "assets/建设工程-要素式起诉状.docx",
+        "assets/民间借贷-要素式起诉状.docx"
+      ],
+      "vendorOfficial67Only": [],
+      "vendorRetainer35Only": [
+        "个人委托/1 民事委托代理合同.docx",
+        "个人委托/2 授权委托书.docx",
+        "个人委托/3 所函.docx",
+        "个人委托/⭐️当事人需提供的材料清单.docx",
+        "公司委托/1 民事委托代理合同.docx",
+        "公司委托/2 民事授权委托书.docx",
+        "公司委托/3 法定代表人身份证明.docx",
+        "公司委托/4 所函.docx",
+        "公司委托/⭐️贵公司需提供的材料清单.docx",
+        "刑事/1、刑事辩护委托合同.docx",
+        "刑事/2、刑事授权委托书.docx",
+        "刑事/⭐️贵方需提供的材料清单.docx",
+        "刑事/会见信.docx",
+        "程序性文书/A-程序启动与推进/A1 财产保全申请书.docx",
+        "程序性文书/A-程序启动与推进/A2 律师调查令申请书.docx",
+        "程序性文书/A-程序启动与推进/A4 证据保全申请书.docx",
+        "程序性文书/A-程序启动与推进/A5 先予执行申请书.docx",
+        "程序性文书/A-程序启动与推进/A6 鉴定申请书.docx",
+        "程序性文书/A-程序启动与推进/A7 延期举证申请书.docx",
+        "程序性文书/A-程序启动与推进/A8 延期开庭申请书.docx",
+        "程序性文书/A-程序启动与推进/A9 证人出庭作证申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B1 撤回起诉申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B2 撤回部分被告起诉申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B3 变更诉讼请求申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B4 新增诉讼请求申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B5 撤回部分诉讼请求申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B6 追加被告申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B7 撤回上诉申请书.docx",
+        "程序性文书/C-保全配套与执行/C1 续行查封冻结申请书.docx",
+        "程序性文书/C-保全配套与执行/C2 解除保全申请书.docx",
+        "程序性文书/C-保全配套与执行/C3 保全复议申请书.docx",
+        "程序性文书/C-保全配套与执行/C5 追加被执行人申请书.docx",
+        "程序性文书/C-保全配套与执行/C7 限制消费及纳入失信名单申请书.docx",
+        "程序性文书/D-审级救济与程序障碍/D1 管辖异议申请书.docx",
+        "程序性文书/D-审级救济与程序障碍/D2 回避申请书.docx"
+      ],
+      "matchDetails": {
+        "official67": [
+          {
+            "external": "assets/24-执行复议申请书.docx",
+            "vendor": "24-执行复议申请书.docx",
+            "sha256": "42c16a69150c186c881a3e27c4bc7e6bc1fb58ce5e9856670e5f13646200b498"
+          },
+          {
+            "external": "assets/05-劳动争议纠纷民事起诉状.docx",
+            "vendor": "05-劳动争议纠纷民事起诉状.docx",
+            "sha256": "d817628f304a3c8eaeaaf4efff3e44890360ce47705cde4a7d67ceb6f617eddb"
+          },
+          {
+            "external": "assets/44-侵害外观设计专利权纠纷民事起诉状.docx",
+            "vendor": "44-侵害外观设计专利权纠纷民事起诉状.docx",
+            "sha256": "6d8ccae4d9345e50dab1e0a00e4a96ef2f99cd6d180a00095a2015f46ad2b2a3"
+          },
+          {
+            "external": "assets/13-房屋买卖合同纠纷民事起诉状.docx",
+            "vendor": "13-房屋买卖合同纠纷民事起诉状.docx",
+            "sha256": "64edd90c1a0908741e7510d209f913eef0f67a0ff97126c4c4717418ad9d5499"
+          },
+          {
+            "external": "assets/32-政府信息公开行政起诉状.docx",
+            "vendor": "32-政府信息公开行政起诉状.docx",
+            "sha256": "f07cc23bcb2cd9ab1c42f5698c180136341a28a689e3b988c044c3a66fbaac5d"
+          },
+          {
+            "external": "assets/30-国有土地上房屋征收决定行政起诉状.docx",
+            "vendor": "30-国有土地上房屋征收决定行政起诉状.docx",
+            "sha256": "55a02d31d2bacfd4c0a0a8b5a2d2bfb72c382ac65ee66039aadd844abbafb8c9"
+          },
+          {
+            "external": "assets/03-金融借款合同纠纷民事起诉状.docx",
+            "vendor": "03-金融借款合同纠纷民事起诉状.docx",
+            "sha256": "99960b5f863f4f07270c5fb862a9cc86755ea5a4130f350d330df839c0749138"
+          },
+          {
+            "external": "assets/38-侮辱案刑事（附带民事）自诉状.docx",
+            "vendor": "38-侮辱案刑事（附带民事）自诉状.docx",
+            "sha256": "afd010a1201f4719d527042eb9bf0807e3d63091aec6880ce61339111fc1fae3"
+          },
+          {
+            "external": "assets/15-建设工程施工合同纠纷民事起诉状.docx",
+            "vendor": "15-建设工程施工合同纠纷民事起诉状.docx",
+            "sha256": "f42f6912a98b4e6b843f8c074ffa14e059c2a9332cb4707496a0a3c1b24e93bb"
+          },
+          {
+            "external": "assets/39-诽谤案刑事（附带民事）自诉状.docx",
+            "vendor": "39-诽谤案刑事（附带民事）自诉状.docx",
+            "sha256": "c6c3298a385647b12b6196d0a2f68014a1b0a91735ed3b39c76061da1f54ea45"
+          },
+          {
+            "external": "assets/10-证券虚假陈述责任纠纷民事起诉状.docx",
+            "vendor": "10-证券虚假陈述责任纠纷民事起诉状.docx",
+            "sha256": "2ef15e900f153534261509124695486e0c4b2ddb8f117682018d15693d4823ac"
+          },
+          {
+            "external": "assets/22-确认优先购买权申请书.docx",
+            "vendor": "22-确认优先购买权申请书.docx",
+            "sha256": "f40f2ef1ae41a1cddeaa4204d82b8b8427f4c040249357a678e3ef719316eac0"
+          },
+          {
+            "external": "assets/21-执行担保申请书.docx",
+            "vendor": "21-执行担保申请书.docx",
+            "sha256": "0675ab7416c23fa2d894a4af5d1f976e775e082a25386bbe858e23ed1bce6f70"
+          },
+          {
+            "external": "assets/26-不予执行仲裁裁决、调解书或公证债权文书申请书.docx",
+            "vendor": "26-不予执行仲裁裁决、调解书或公证债权文书申请书.docx",
+            "sha256": "f301fa45f5cf5db7c63782baa1107be4dcbf8e6da75ce7b155d7ae0329b8b19a"
+          },
+          {
+            "external": "assets/50-侵害商业秘密纠纷民事起诉状.docx",
+            "vendor": "50-侵害商业秘密纠纷民事起诉状.docx",
+            "sha256": "efdd1eeb6ef780c3ff00cf5c2a13d293878fea3ddf98e6038b1277691398789d"
+          },
+          {
+            "external": "assets/09-财产损失保险合同纠纷民事起诉状.docx",
+            "vendor": "09-财产损失保险合同纠纷民事起诉状.docx",
+            "sha256": "71c0029cb1fa2c57427502876341bf3863067cefd47c58019609ca1567e220cc"
+          },
+          {
+            "external": "assets/08-物业服务合同纠纷民事起诉状.docx",
+            "vendor": "08-物业服务合同纠纷民事起诉状.docx",
+            "sha256": "401e1bae86be9c15a6c4a3d519a64d77185ccd23b83034d1c87689ff9c6e0be3"
+          },
+          {
+            "external": "assets/02-民间借贷纠纷民事起诉状.docx",
+            "vendor": "02-民间借贷纠纷民事起诉状.docx",
+            "sha256": "a082c286ecf2aff3f641047778d221ef1314b3a337669145dcf8f3d711a28fdb"
+          },
+          {
+            "external": "assets/64-船舶碰撞损害责任纠纷民事起诉状.docx",
+            "vendor": "64-船舶碰撞损害责任纠纷民事起诉状.docx",
+            "sha256": "453d244542ade1206a540d21933ee995491f184af806c63b23a2b2094228dde6"
+          },
+          {
+            "external": "assets/25-执行监督申请书.docx",
+            "vendor": "25-执行监督申请书.docx",
+            "sha256": "a2e54d742a864a0a89f7dabd81ae38ad92951578fe29f6be439068f86417b0a3"
+          },
+          {
+            "external": "assets/07-信用卡纠纷民事起诉状.docx",
+            "vendor": "07-信用卡纠纷民事起诉状.docx",
+            "sha256": "5d2167ad580e26d176d263e1df3e76c191cfdd32bad0879c94bedbce4a1fc865"
+          },
+          {
+            "external": "assets/47-技术合同纠纷民事起诉状.docx",
+            "vendor": "47-技术合同纠纷民事起诉状.docx",
+            "sha256": "a44bfdb3342072741299c3e46689327c2734ab61774a30c1932267975fae684a"
+          },
+          {
+            "external": "assets/62-怠于履行监管职责致伤致死赔偿国家赔偿申请书.docx",
+            "vendor": "62-怠于履行监管职责致伤致死赔偿国家赔偿申请书.docx",
+            "sha256": "3801cd145a45fe563e9a4d2b22d787cacc9c2ced513c5d298046976ad24583d9"
+          },
+          {
+            "external": "assets/12-融资租赁合同纠纷民事起诉状.docx",
+            "vendor": "12-融资租赁合同纠纷民事起诉状.docx",
+            "sha256": "f7951d83a2a28e26fe660f6b1c57ae5cfbfb3cf40c1b5ff6fb0cfcdb23f0d7b7"
+          },
+          {
+            "external": "assets/54-专利申请驳回复审行政纠纷行政起诉状.docx",
+            "vendor": "54-专利申请驳回复审行政纠纷行政起诉状.docx",
+            "sha256": "927bbf29e64ae9c462489a8d5a177700f3b704b9585ac42ed30e9f6e26eabd4a"
+          },
+          {
+            "external": "assets/42-侵害商标权纠纷民事起诉状.docx",
+            "vendor": "42-侵害商标权纠纷民事起诉状.docx",
+            "sha256": "52466c081b01f746bdd2036f9336e9f42e5740a91a2551be4e7611ba0f9a47db"
+          },
+          {
+            "external": "assets/57-环境污染民事公益诉讼民事起诉状.docx",
+            "vendor": "57-环境污染民事公益诉讼民事起诉状.docx",
+            "sha256": "ed41f94bbb27556ff8fe937d6b6997ee6198e6ae38465c7d882a22b369c66c30"
+          },
+          {
+            "external": "assets/20-参与分配申请书.docx",
+            "vendor": "20-参与分配申请书.docx",
+            "sha256": "b2554acfa063e63a3665897e693a6e5d8a8997cd9af6fcd7c9b90dd96ac19e9b"
+          },
+          {
+            "external": "assets/41-拒不执行判决、裁定案刑事（附带民事）自诉状.docx",
+            "vendor": "41-拒不执行判决、裁定案刑事（附带民事）自诉状.docx",
+            "sha256": "529e76b4d4b84333e6ebfb6cb51b8469e551c5713e11a095dbd95811fc133933"
+          },
+          {
+            "external": "assets/11-保证保险合同纠纷民事起诉状.docx",
+            "vendor": "11-保证保险合同纠纷民事起诉状.docx",
+            "sha256": "6e088007a1ec14a3a402abd8a46fe7fb07f24e13007171a2fbfa1a464a096e23"
+          },
+          {
+            "external": "assets/46-侵害著作权及邻接权纠纷民事起诉状.docx",
+            "vendor": "46-侵害著作权及邻接权纠纷民事起诉状.docx",
+            "sha256": "7d1adad5cae2b8bd789e60ab5e1cafc0225ee4f192e3a9d02ea3636bbcb36937"
+          },
+          {
+            "external": "assets/58-生态破坏民事公益诉讼民事起诉状.docx",
+            "vendor": "58-生态破坏民事公益诉讼民事起诉状.docx",
+            "sha256": "f03938985d7999b3f7f08373e6f32386e1614c09c024b53c0d4e2146e46fe333"
+          },
+          {
+            "external": "assets/55-专利无效行政纠纷行政起诉状.docx",
+            "vendor": "55-专利无效行政纠纷行政起诉状.docx",
+            "sha256": "a4eefa2c89fcbbf55700a3ef0b5d74dd8f148e0d4abee7dcff1e648043d9d71b"
+          },
+          {
+            "external": "assets/16-人身保险合同纠纷民事起诉状.docx",
+            "vendor": "16-人身保险合同纠纷民事起诉状.docx",
+            "sha256": "fd9d1e1a604cba05610d20cf0340b488d3daf611cbf18b964a098bf5e71d346b"
+          },
+          {
+            "external": "assets/48-不正当竞争纠纷民事起诉状.docx",
+            "vendor": "48-不正当竞争纠纷民事起诉状.docx",
+            "sha256": "97abd4dd1227c0dec2f4db66035ee51702127a3040112fd50c4ed01f4a67e8e3"
+          },
+          {
+            "external": "assets/45-侵害植物新品种权纠纷民事起诉状.docx",
+            "vendor": "45-侵害植物新品种权纠纷民事起诉状.docx",
+            "sha256": "f7306e5ee355c926faccaf64d9221208a1ae570b10434dd4abe7499b221a1d9a"
+          },
+          {
+            "external": "assets/18-强制执行申请书.docx",
+            "vendor": "18-强制执行申请书.docx",
+            "sha256": "9eb44baaf4e9ef41ff846c4e387ccaf427a79cd87367f3d0d958c91ea7cc86e0"
+          },
+          {
+            "external": "assets/06-机动车交通事故责任纠纷民事起诉状.docx",
+            "vendor": "06-机动车交通事故责任纠纷民事起诉状.docx",
+            "sha256": "0959c6a543253db096194dfc4916ce20086f77db11d9660c8a96c9c74358a866"
+          },
+          {
+            "external": "assets/49-垄断纠纷民事起诉状.docx",
+            "vendor": "49-垄断纠纷民事起诉状.docx",
+            "sha256": "044466b114a73272c5853a7fe5b2073081fe363559cd4ec833c8289312563efb"
+          },
+          {
+            "external": "assets/40-重婚案刑事（附带民事）自诉状.docx",
+            "vendor": "40-重婚案刑事（附带民事）自诉状.docx",
+            "sha256": "1427e6a4555cd730bebb60882f57bfdf7fba0ab76d93ddd1e6d85fecbc08ecdb"
+          },
+          {
+            "external": "assets/29-行政许可行政起诉状.docx",
+            "vendor": "29-行政许可行政起诉状.docx",
+            "sha256": "3cbd27cd92235bb3863cd8510fe8b34fdaef9f355056cd9e5599734c0f80b0da"
+          },
+          {
+            "external": "assets/01-离婚纠纷民事起诉状.docx",
+            "vendor": "01-离婚纠纷民事起诉状.docx",
+            "sha256": "a8b3066691aa491792f218433442848f0ee011de12ddb7885f9a61ef7dc2625c"
+          },
+          {
+            "external": "assets/63-错误执行赔偿国家赔偿申请书.docx",
+            "vendor": "63-错误执行赔偿国家赔偿申请书.docx",
+            "sha256": "c6e1e4d0da242ffe967bf54bb9a5938019818c73cf5e109f483729a3809d3676"
+          },
+          {
+            "external": "assets/04-买卖合同纠纷民事起诉状.docx",
+            "vendor": "04-买卖合同纠纷民事起诉状.docx",
+            "sha256": "e329fb2be581c66da8fde62d25de301ad8f9d8640ea4c776d0eeac14e1d9e930"
+          },
+          {
+            "external": "assets/53-商标无效行政纠纷行政起诉状.docx",
+            "vendor": "53-商标无效行政纠纷行政起诉状.docx",
+            "sha256": "4fca9c58c94b328408b89a254effbbba0e7faf48e8713470d26bd328e6ecf6f3"
+          },
+          {
+            "external": "assets/17-责任保险合同纠纷民事起诉状.docx",
+            "vendor": "17-责任保险合同纠纷民事起诉状.docx",
+            "sha256": "f8c87495781572c97bf79fdac0d38317112f7ac1e6c59ac38741e2880ec92e95"
+          },
+          {
+            "external": "assets/66-海上、通海水域货运代理合同纠纷民事起诉状.docx",
+            "vendor": "66-海上、通海水域货运代理合同纠纷民事起诉状.docx",
+            "sha256": "f4ddf60f102287cd3124051f272611fbb959ec90baca25159c5ae21ef280e239"
+          },
+          {
+            "external": "assets/43-侵害发明专利权纠纷民事起诉状.docx",
+            "vendor": "43-侵害发明专利权纠纷民事起诉状.docx",
+            "sha256": "49af8e181bfab63e9c1c1fc8ddadab6fe849f3db722a7602d7f4356b0db21d0c"
+          },
+          {
+            "external": "assets/33-行政复议行政起诉状.docx",
+            "vendor": "33-行政复议行政起诉状.docx",
+            "sha256": "c8c14050cb6230aac05a81f2395941beee7851c78bff83e19240029ae0c0220e"
+          },
+          {
+            "external": "assets/56-垄断纠纷行政起诉状.docx",
+            "vendor": "56-垄断纠纷行政起诉状.docx",
+            "sha256": "df05ce58c1c084eafc5c336703860037e32c0e5af8fe156b61eb7077f6958a96"
+          },
+          {
+            "external": "assets/35-行政补偿行政起诉状.docx",
+            "vendor": "35-行政补偿行政起诉状.docx",
+            "sha256": "412f6b58cfc565d24b920779ea31e05b63d3f429bed78325b4d01411c8ae3a8d"
+          },
+          {
+            "external": "assets/34-行政协议行政起诉状.docx",
+            "vendor": "34-行政协议行政起诉状.docx",
+            "sha256": "ce8932fcbef5050c56c34666493b3288fa55a6ec49a4d75f5b32f474731426a6"
+          },
+          {
+            "external": "assets/67-船员劳务合同纠纷民事起诉状.docx",
+            "vendor": "67-船员劳务合同纠纷民事起诉状.docx",
+            "sha256": "715761840b7b2baa8de83b9ac17a3f27b0fffc99454d0c8ce7e401c877737b29"
+          },
+          {
+            "external": "assets/37-不履行法定职责行政起诉状.docx",
+            "vendor": "37-不履行法定职责行政起诉状.docx",
+            "sha256": "f67d3cbb7152d9f345b458dc1cb1f754a717899d0052db9955015a7ee6c867c4"
+          },
+          {
+            "external": "assets/59-生态环境损害赔偿诉讼民事起诉状.docx",
+            "vendor": "59-生态环境损害赔偿诉讼民事起诉状.docx",
+            "sha256": "75bc28ed4a37e67f54e8316e7c370afbdfbf5c321cc7f66c0c8e7448eb66088c"
+          },
+          {
+            "external": "assets/61-刑事改判无罪赔偿国家赔偿申请书.docx",
+            "vendor": "61-刑事改判无罪赔偿国家赔偿申请书.docx",
+            "sha256": "fea02014f73b5d97da4a026faff9b0e9b0fdf2d5e79f13de219b286dd8ebdc0c"
+          },
+          {
+            "external": "assets/28-行政强制执行行政起诉状.docx",
+            "vendor": "28-行政强制执行行政起诉状.docx",
+            "sha256": "4135a51ba9dad77bf0b76c91a53c510d210452d011b13be2b810db45e696de1d"
+          },
+          {
+            "external": "assets/31-工伤保险资格或者待遇认定行政起诉状.docx",
+            "vendor": "31-工伤保险资格或者待遇认定行政起诉状.docx",
+            "sha256": "43c1fe42e49a1f0d5d978b6b36014bcd56c73dea5d80ef764a29ee0de83c9a9a"
+          },
+          {
+            "external": "assets/23-执行异议申请书.docx",
+            "vendor": "23-执行异议申请书.docx",
+            "sha256": "99a24b7006847eb043b32481b558741f5384c02b7f56d66516920e54092472b1"
+          },
+          {
+            "external": "assets/14-房屋租赁合同纠纷民事起诉状.docx",
+            "vendor": "14-房屋租赁合同纠纷民事起诉状.docx",
+            "sha256": "85c2877c1f69864fa0ccfb9c300618d521eb80468c3cc52447e493e1f9fe5314"
+          },
+          {
+            "external": "assets/19-暂时解除乘坐飞机、高铁限制措施申请书.docx",
+            "vendor": "19-暂时解除乘坐飞机、高铁限制措施申请书.docx",
+            "sha256": "aeeffd4b48bacf97f9eafb299bdc3009287ab91d2b927f261ef0ca859933acf9"
+          },
+          {
+            "external": "assets/60-违法刑事拘留赔偿国家赔偿申请书.docx",
+            "vendor": "60-违法刑事拘留赔偿国家赔偿申请书.docx",
+            "sha256": "5252debe85ec29ae8e287468b1e82517c62c6ddc000960ffd3d800fa4b86ae85"
+          },
+          {
+            "external": "assets/51-商标申请驳回复审纠纷行政起诉状.docx",
+            "vendor": "51-商标申请驳回复审纠纷行政起诉状.docx",
+            "sha256": "39fe6137846514d2ecc7d09b2fb7a49ee517479e965907ff2fcbc405208dea03"
+          },
+          {
+            "external": "assets/36-行政赔偿行政起诉状.docx",
+            "vendor": "36-行政赔偿行政起诉状.docx",
+            "sha256": "d3daab6d131573bf79297ab6af2b95acc9dee9f959624b444af1ebfa0c356412"
+          },
+          {
+            "external": "assets/27-行政处罚行政起诉状.docx",
+            "vendor": "27-行政处罚行政起诉状.docx",
+            "sha256": "befc35819ba80ea7c530b6b665b610b2f45151bcf08aeadd92ef698eea207936"
+          },
+          {
+            "external": "assets/65-海上、通海水域人身损害责任纠纷民事起诉状.docx",
+            "vendor": "65-海上、通海水域人身损害责任纠纷民事起诉状.docx",
+            "sha256": "845c9756d4b808146a5e176821adfe0b81f98bc0881118f768869402bc7e87a0"
+          },
+          {
+            "external": "assets/52-商标撤销复审行政纠纷行政起诉状.docx",
+            "vendor": "52-商标撤销复审行政纠纷行政起诉状.docx",
+            "sha256": "bf658ce68bad25ebc34e5a7fc5151eeb9e17e7101e5e8b398762d14f6eb29172"
+          }
+        ],
+        "retainer35": [],
+        "retainerGenerator": []
+      },
+      "docxFiles": [
+        [
+          "assets/01-离婚纠纷民事起诉状.docx",
+          20703
+        ],
+        [
+          "assets/02-民间借贷纠纷民事起诉状.docx",
+          24904
+        ],
+        [
+          "assets/03-金融借款合同纠纷民事起诉状.docx",
+          25328
+        ],
+        [
+          "assets/04-买卖合同纠纷民事起诉状.docx",
+          25763
+        ],
+        [
+          "assets/05-劳动争议纠纷民事起诉状.docx",
+          18853
+        ],
+        [
+          "assets/06-机动车交通事故责任纠纷民事起诉状.docx",
+          22435
+        ],
+        [
+          "assets/07-信用卡纠纷民事起诉状.docx",
+          17763
+        ],
+        [
+          "assets/08-物业服务合同纠纷民事起诉状.docx",
+          21289
+        ],
+        [
+          "assets/09-财产损失保险合同纠纷民事起诉状.docx",
+          21750
+        ],
+        [
+          "assets/10-证券虚假陈述责任纠纷民事起诉状.docx",
+          22116
+        ],
+        [
+          "assets/11-保证保险合同纠纷民事起诉状.docx",
+          22856
+        ],
+        [
+          "assets/12-融资租赁合同纠纷民事起诉状.docx",
+          26816
+        ],
+        [
+          "assets/13-房屋买卖合同纠纷民事起诉状.docx",
+          27109
+        ],
+        [
+          "assets/14-房屋租赁合同纠纷民事起诉状.docx",
+          25803
+        ],
+        [
+          "assets/15-建设工程施工合同纠纷民事起诉状.docx",
+          24738
+        ],
+        [
+          "assets/16-人身保险合同纠纷民事起诉状.docx",
+          23164
+        ],
+        [
+          "assets/17-责任保险合同纠纷民事起诉状.docx",
+          23238
+        ],
+        [
+          "assets/18-强制执行申请书.docx",
+          19939
+        ],
+        [
+          "assets/19-暂时解除乘坐飞机、高铁限制措施申请书.docx",
+          14546
+        ],
+        [
+          "assets/20-参与分配申请书.docx",
+          16661
+        ],
+        [
+          "assets/21-执行担保申请书.docx",
+          14522
+        ],
+        [
+          "assets/22-确认优先购买权申请书.docx",
+          13382
+        ],
+        [
+          "assets/23-执行异议申请书.docx",
+          19166
+        ],
+        [
+          "assets/24-执行复议申请书.docx",
+          19431
+        ],
+        [
+          "assets/25-执行监督申请书.docx",
+          19456
+        ],
+        [
+          "assets/26-不予执行仲裁裁决、调解书或公证债权文书申请书.docx",
+          19925
+        ],
+        [
+          "assets/27-行政处罚行政起诉状.docx",
+          214458
+        ],
+        [
+          "assets/28-行政强制执行行政起诉状.docx",
+          214328
+        ],
+        [
+          "assets/29-行政许可行政起诉状.docx",
+          234817
+        ],
+        [
+          "assets/30-国有土地上房屋征收决定行政起诉状.docx",
+          16162
+        ],
+        [
+          "assets/31-工伤保险资格或者待遇认定行政起诉状.docx",
+          16763
+        ],
+        [
+          "assets/32-政府信息公开行政起诉状.docx",
+          16543
+        ],
+        [
+          "assets/33-行政复议行政起诉状.docx",
+          16253
+        ],
+        [
+          "assets/34-行政协议行政起诉状.docx",
+          16769
+        ],
+        [
+          "assets/35-行政补偿行政起诉状.docx",
+          19031
+        ],
+        [
+          "assets/36-行政赔偿行政起诉状.docx",
+          16276
+        ],
+        [
+          "assets/37-不履行法定职责行政起诉状.docx",
+          16938
+        ],
+        [
+          "assets/38-侮辱案刑事（附带民事）自诉状.docx",
+          16604
+        ],
+        [
+          "assets/39-诽谤案刑事（附带民事）自诉状.docx",
+          16661
+        ],
+        [
+          "assets/40-重婚案刑事（附带民事）自诉状.docx",
+          16507
+        ],
+        [
+          "assets/41-拒不执行判决、裁定案刑事（附带民事）自诉状.docx",
+          15444
+        ],
+        [
+          "assets/42-侵害商标权纠纷民事起诉状.docx",
+          28048
+        ],
+        [
+          "assets/43-侵害发明专利权纠纷民事起诉状.docx",
+          58615
+        ],
+        [
+          "assets/44-侵害外观设计专利权纠纷民事起诉状.docx",
+          301173
+        ],
+        [
+          "assets/45-侵害植物新品种权纠纷民事起诉状.docx",
+          36379
+        ],
+        [
+          "assets/46-侵害著作权及邻接权纠纷民事起诉状.docx",
+          27125
+        ],
+        [
+          "assets/47-技术合同纠纷民事起诉状.docx",
+          24097
+        ],
+        [
+          "assets/48-不正当竞争纠纷民事起诉状.docx",
+          26593
+        ],
+        [
+          "assets/49-垄断纠纷民事起诉状.docx",
+          34229
+        ],
+        [
+          "assets/50-侵害商业秘密纠纷民事起诉状.docx",
+          28237
+        ],
+        [
+          "assets/51-商标申请驳回复审纠纷行政起诉状.docx",
+          23747
+        ],
+        [
+          "assets/52-商标撤销复审行政纠纷行政起诉状.docx",
+          27836
+        ],
+        [
+          "assets/53-商标无效行政纠纷行政起诉状.docx",
+          30054
+        ],
+        [
+          "assets/54-专利申请驳回复审行政纠纷行政起诉状.docx",
+          30996
+        ],
+        [
+          "assets/55-专利无效行政纠纷行政起诉状.docx",
+          35011
+        ],
+        [
+          "assets/56-垄断纠纷行政起诉状.docx",
+          23397
+        ],
+        [
+          "assets/57-环境污染民事公益诉讼民事起诉状.docx",
+          222850
+        ],
+        [
+          "assets/58-生态破坏民事公益诉讼民事起诉状.docx",
+          221806
+        ],
+        [
+          "assets/59-生态环境损害赔偿诉讼民事起诉状.docx",
+          223162
+        ],
+        [
+          "assets/60-违法刑事拘留赔偿国家赔偿申请书.docx",
+          16183
+        ],
+        [
+          "assets/61-刑事改判无罪赔偿国家赔偿申请书.docx",
+          16181
+        ],
+        [
+          "assets/62-怠于履行监管职责致伤致死赔偿国家赔偿申请书.docx",
+          16608
+        ],
+        [
+          "assets/63-错误执行赔偿国家赔偿申请书.docx",
+          17300
+        ],
+        [
+          "assets/64-船舶碰撞损害责任纠纷民事起诉状.docx",
+          26840
+        ],
+        [
+          "assets/65-海上、通海水域人身损害责任纠纷民事起诉状.docx",
+          19094
+        ],
+        [
+          "assets/66-海上、通海水域货运代理合同纠纷民事起诉状.docx",
+          234762
+        ],
+        [
+          "assets/67-船员劳务合同纠纷民事起诉状.docx",
+          281967
+        ],
+        [
+          "assets/建设工程-要素式起诉状.docx",
+          32781
+        ],
+        [
+          "assets/民间借贷-要素式起诉状.docx",
+          36089
+        ]
+      ]
+    },
+    "m5-7-litigation-docs-generator": {
+      "docxCount": 5,
+      "docxSources": [
+        "references/templates-b64.json"
+      ],
+      "matchesVendorOfficial67": 0,
+      "matchesVendorRetainer35": 0,
+      "matchesVendorRetainerGenerator23": 0,
+      "unmatchedExternalDocx": [
+        "assets/06-风险告知书.docx",
+        "assets/07-律师工作反馈卡.docx",
+        "assets/德恒-委托代理合同-标准模板.docx",
+        "assets/无锡-查询人口信息业务申请表-附件2.docx",
+        "assets/无锡-案件当事人授权委托书-附件1.docx"
+      ],
+      "vendorOfficial67Only": [
+        "01-离婚纠纷民事起诉状.docx",
+        "02-民间借贷纠纷民事起诉状.docx",
+        "03-金融借款合同纠纷民事起诉状.docx",
+        "04-买卖合同纠纷民事起诉状.docx",
+        "05-劳动争议纠纷民事起诉状.docx",
+        "06-机动车交通事故责任纠纷民事起诉状.docx",
+        "07-信用卡纠纷民事起诉状.docx",
+        "08-物业服务合同纠纷民事起诉状.docx",
+        "09-财产损失保险合同纠纷民事起诉状.docx",
+        "10-证券虚假陈述责任纠纷民事起诉状.docx",
+        "11-保证保险合同纠纷民事起诉状.docx",
+        "12-融资租赁合同纠纷民事起诉状.docx",
+        "13-房屋买卖合同纠纷民事起诉状.docx",
+        "14-房屋租赁合同纠纷民事起诉状.docx",
+        "15-建设工程施工合同纠纷民事起诉状.docx",
+        "16-人身保险合同纠纷民事起诉状.docx",
+        "17-责任保险合同纠纷民事起诉状.docx",
+        "18-强制执行申请书.docx",
+        "19-暂时解除乘坐飞机、高铁限制措施申请书.docx",
+        "20-参与分配申请书.docx",
+        "21-执行担保申请书.docx",
+        "22-确认优先购买权申请书.docx",
+        "23-执行异议申请书.docx",
+        "24-执行复议申请书.docx",
+        "25-执行监督申请书.docx",
+        "26-不予执行仲裁裁决、调解书或公证债权文书申请书.docx",
+        "27-行政处罚行政起诉状.docx",
+        "28-行政强制执行行政起诉状.docx",
+        "29-行政许可行政起诉状.docx",
+        "30-国有土地上房屋征收决定行政起诉状.docx",
+        "31-工伤保险资格或者待遇认定行政起诉状.docx",
+        "32-政府信息公开行政起诉状.docx",
+        "33-行政复议行政起诉状.docx",
+        "34-行政协议行政起诉状.docx",
+        "35-行政补偿行政起诉状.docx",
+        "36-行政赔偿行政起诉状.docx",
+        "37-不履行法定职责行政起诉状.docx",
+        "38-侮辱案刑事（附带民事）自诉状.docx",
+        "39-诽谤案刑事（附带民事）自诉状.docx",
+        "40-重婚案刑事（附带民事）自诉状.docx",
+        "41-拒不执行判决、裁定案刑事（附带民事）自诉状.docx",
+        "42-侵害商标权纠纷民事起诉状.docx",
+        "43-侵害发明专利权纠纷民事起诉状.docx",
+        "44-侵害外观设计专利权纠纷民事起诉状.docx",
+        "45-侵害植物新品种权纠纷民事起诉状.docx",
+        "46-侵害著作权及邻接权纠纷民事起诉状.docx",
+        "47-技术合同纠纷民事起诉状.docx",
+        "48-不正当竞争纠纷民事起诉状.docx",
+        "49-垄断纠纷民事起诉状.docx",
+        "50-侵害商业秘密纠纷民事起诉状.docx",
+        "51-商标申请驳回复审纠纷行政起诉状.docx",
+        "52-商标撤销复审行政纠纷行政起诉状.docx",
+        "53-商标无效行政纠纷行政起诉状.docx",
+        "54-专利申请驳回复审行政纠纷行政起诉状.docx",
+        "55-专利无效行政纠纷行政起诉状.docx",
+        "56-垄断纠纷行政起诉状.docx",
+        "57-环境污染民事公益诉讼民事起诉状.docx",
+        "58-生态破坏民事公益诉讼民事起诉状.docx",
+        "59-生态环境损害赔偿诉讼民事起诉状.docx",
+        "60-违法刑事拘留赔偿国家赔偿申请书.docx",
+        "61-刑事改判无罪赔偿国家赔偿申请书.docx",
+        "62-怠于履行监管职责致伤致死赔偿国家赔偿申请书.docx",
+        "63-错误执行赔偿国家赔偿申请书.docx",
+        "64-船舶碰撞损害责任纠纷民事起诉状.docx",
+        "65-海上、通海水域人身损害责任纠纷民事起诉状.docx",
+        "66-海上、通海水域货运代理合同纠纷民事起诉状.docx",
+        "67-船员劳务合同纠纷民事起诉状.docx"
+      ],
+      "vendorRetainer35Only": [
+        "个人委托/1 民事委托代理合同.docx",
+        "个人委托/2 授权委托书.docx",
+        "个人委托/3 所函.docx",
+        "个人委托/⭐️当事人需提供的材料清单.docx",
+        "公司委托/1 民事委托代理合同.docx",
+        "公司委托/2 民事授权委托书.docx",
+        "公司委托/3 法定代表人身份证明.docx",
+        "公司委托/4 所函.docx",
+        "公司委托/⭐️贵公司需提供的材料清单.docx",
+        "刑事/1、刑事辩护委托合同.docx",
+        "刑事/2、刑事授权委托书.docx",
+        "刑事/⭐️贵方需提供的材料清单.docx",
+        "刑事/会见信.docx",
+        "程序性文书/A-程序启动与推进/A1 财产保全申请书.docx",
+        "程序性文书/A-程序启动与推进/A2 律师调查令申请书.docx",
+        "程序性文书/A-程序启动与推进/A4 证据保全申请书.docx",
+        "程序性文书/A-程序启动与推进/A5 先予执行申请书.docx",
+        "程序性文书/A-程序启动与推进/A6 鉴定申请书.docx",
+        "程序性文书/A-程序启动与推进/A7 延期举证申请书.docx",
+        "程序性文书/A-程序启动与推进/A8 延期开庭申请书.docx",
+        "程序性文书/A-程序启动与推进/A9 证人出庭作证申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B1 撤回起诉申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B2 撤回部分被告起诉申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B3 变更诉讼请求申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B4 新增诉讼请求申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B5 撤回部分诉讼请求申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B6 追加被告申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B7 撤回上诉申请书.docx",
+        "程序性文书/C-保全配套与执行/C1 续行查封冻结申请书.docx",
+        "程序性文书/C-保全配套与执行/C2 解除保全申请书.docx",
+        "程序性文书/C-保全配套与执行/C3 保全复议申请书.docx",
+        "程序性文书/C-保全配套与执行/C5 追加被执行人申请书.docx",
+        "程序性文书/C-保全配套与执行/C7 限制消费及纳入失信名单申请书.docx",
+        "程序性文书/D-审级救济与程序障碍/D1 管辖异议申请书.docx",
+        "程序性文书/D-审级救济与程序障碍/D2 回避申请书.docx"
+      ],
+      "matchDetails": {
+        "official67": [],
+        "retainer35": [],
+        "retainerGenerator": []
+      },
+      "docxFiles": [
+        [
+          "assets/06-风险告知书.docx",
+          26609
+        ],
+        [
+          "assets/07-律师工作反馈卡.docx",
+          12677
+        ],
+        [
+          "assets/德恒-委托代理合同-标准模板.docx",
+          62611
+        ],
+        [
+          "assets/无锡-查询人口信息业务申请表-附件2.docx",
+          13856
+        ],
+        [
+          "assets/无锡-案件当事人授权委托书-附件1.docx",
+          38042
+        ]
+      ]
+    },
+    "m5-execution-docs-generator": {
+      "docxCount": 5,
+      "docxSources": [
+        "references/templates-b64.json"
+      ],
+      "matchesVendorOfficial67": 0,
+      "matchesVendorRetainer35": 0,
+      "matchesVendorRetainerGenerator23": 0,
+      "unmatchedExternalDocx": [
+        "assets/失信被执行人名单申请书_模板.docx",
+        "assets/强制执行申请书_模板.docx",
+        "assets/强制执行申请书_用户模板.docx",
+        "assets/授权委托书_模板.docx",
+        "assets/限制消费申请书_模板.docx"
+      ],
+      "vendorOfficial67Only": [
+        "01-离婚纠纷民事起诉状.docx",
+        "02-民间借贷纠纷民事起诉状.docx",
+        "03-金融借款合同纠纷民事起诉状.docx",
+        "04-买卖合同纠纷民事起诉状.docx",
+        "05-劳动争议纠纷民事起诉状.docx",
+        "06-机动车交通事故责任纠纷民事起诉状.docx",
+        "07-信用卡纠纷民事起诉状.docx",
+        "08-物业服务合同纠纷民事起诉状.docx",
+        "09-财产损失保险合同纠纷民事起诉状.docx",
+        "10-证券虚假陈述责任纠纷民事起诉状.docx",
+        "11-保证保险合同纠纷民事起诉状.docx",
+        "12-融资租赁合同纠纷民事起诉状.docx",
+        "13-房屋买卖合同纠纷民事起诉状.docx",
+        "14-房屋租赁合同纠纷民事起诉状.docx",
+        "15-建设工程施工合同纠纷民事起诉状.docx",
+        "16-人身保险合同纠纷民事起诉状.docx",
+        "17-责任保险合同纠纷民事起诉状.docx",
+        "18-强制执行申请书.docx",
+        "19-暂时解除乘坐飞机、高铁限制措施申请书.docx",
+        "20-参与分配申请书.docx",
+        "21-执行担保申请书.docx",
+        "22-确认优先购买权申请书.docx",
+        "23-执行异议申请书.docx",
+        "24-执行复议申请书.docx",
+        "25-执行监督申请书.docx",
+        "26-不予执行仲裁裁决、调解书或公证债权文书申请书.docx",
+        "27-行政处罚行政起诉状.docx",
+        "28-行政强制执行行政起诉状.docx",
+        "29-行政许可行政起诉状.docx",
+        "30-国有土地上房屋征收决定行政起诉状.docx",
+        "31-工伤保险资格或者待遇认定行政起诉状.docx",
+        "32-政府信息公开行政起诉状.docx",
+        "33-行政复议行政起诉状.docx",
+        "34-行政协议行政起诉状.docx",
+        "35-行政补偿行政起诉状.docx",
+        "36-行政赔偿行政起诉状.docx",
+        "37-不履行法定职责行政起诉状.docx",
+        "38-侮辱案刑事（附带民事）自诉状.docx",
+        "39-诽谤案刑事（附带民事）自诉状.docx",
+        "40-重婚案刑事（附带民事）自诉状.docx",
+        "41-拒不执行判决、裁定案刑事（附带民事）自诉状.docx",
+        "42-侵害商标权纠纷民事起诉状.docx",
+        "43-侵害发明专利权纠纷民事起诉状.docx",
+        "44-侵害外观设计专利权纠纷民事起诉状.docx",
+        "45-侵害植物新品种权纠纷民事起诉状.docx",
+        "46-侵害著作权及邻接权纠纷民事起诉状.docx",
+        "47-技术合同纠纷民事起诉状.docx",
+        "48-不正当竞争纠纷民事起诉状.docx",
+        "49-垄断纠纷民事起诉状.docx",
+        "50-侵害商业秘密纠纷民事起诉状.docx",
+        "51-商标申请驳回复审纠纷行政起诉状.docx",
+        "52-商标撤销复审行政纠纷行政起诉状.docx",
+        "53-商标无效行政纠纷行政起诉状.docx",
+        "54-专利申请驳回复审行政纠纷行政起诉状.docx",
+        "55-专利无效行政纠纷行政起诉状.docx",
+        "56-垄断纠纷行政起诉状.docx",
+        "57-环境污染民事公益诉讼民事起诉状.docx",
+        "58-生态破坏民事公益诉讼民事起诉状.docx",
+        "59-生态环境损害赔偿诉讼民事起诉状.docx",
+        "60-违法刑事拘留赔偿国家赔偿申请书.docx",
+        "61-刑事改判无罪赔偿国家赔偿申请书.docx",
+        "62-怠于履行监管职责致伤致死赔偿国家赔偿申请书.docx",
+        "63-错误执行赔偿国家赔偿申请书.docx",
+        "64-船舶碰撞损害责任纠纷民事起诉状.docx",
+        "65-海上、通海水域人身损害责任纠纷民事起诉状.docx",
+        "66-海上、通海水域货运代理合同纠纷民事起诉状.docx",
+        "67-船员劳务合同纠纷民事起诉状.docx"
+      ],
+      "vendorRetainer35Only": [
+        "个人委托/1 民事委托代理合同.docx",
+        "个人委托/2 授权委托书.docx",
+        "个人委托/3 所函.docx",
+        "个人委托/⭐️当事人需提供的材料清单.docx",
+        "公司委托/1 民事委托代理合同.docx",
+        "公司委托/2 民事授权委托书.docx",
+        "公司委托/3 法定代表人身份证明.docx",
+        "公司委托/4 所函.docx",
+        "公司委托/⭐️贵公司需提供的材料清单.docx",
+        "刑事/1、刑事辩护委托合同.docx",
+        "刑事/2、刑事授权委托书.docx",
+        "刑事/⭐️贵方需提供的材料清单.docx",
+        "刑事/会见信.docx",
+        "程序性文书/A-程序启动与推进/A1 财产保全申请书.docx",
+        "程序性文书/A-程序启动与推进/A2 律师调查令申请书.docx",
+        "程序性文书/A-程序启动与推进/A4 证据保全申请书.docx",
+        "程序性文书/A-程序启动与推进/A5 先予执行申请书.docx",
+        "程序性文书/A-程序启动与推进/A6 鉴定申请书.docx",
+        "程序性文书/A-程序启动与推进/A7 延期举证申请书.docx",
+        "程序性文书/A-程序启动与推进/A8 延期开庭申请书.docx",
+        "程序性文书/A-程序启动与推进/A9 证人出庭作证申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B1 撤回起诉申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B2 撤回部分被告起诉申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B3 变更诉讼请求申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B4 新增诉讼请求申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B5 撤回部分诉讼请求申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B6 追加被告申请书.docx",
+        "程序性文书/B-诉的处分与当事人变更/B7 撤回上诉申请书.docx",
+        "程序性文书/C-保全配套与执行/C1 续行查封冻结申请书.docx",
+        "程序性文书/C-保全配套与执行/C2 解除保全申请书.docx",
+        "程序性文书/C-保全配套与执行/C3 保全复议申请书.docx",
+        "程序性文书/C-保全配套与执行/C5 追加被执行人申请书.docx",
+        "程序性文书/C-保全配套与执行/C7 限制消费及纳入失信名单申请书.docx",
+        "程序性文书/D-审级救济与程序障碍/D1 管辖异议申请书.docx",
+        "程序性文书/D-审级救济与程序障碍/D2 回避申请书.docx"
+      ],
+      "matchDetails": {
+        "official67": [],
+        "retainer35": [],
+        "retainerGenerator": []
+      },
+      "docxFiles": [
+        [
+          "assets/失信被执行人名单申请书_模板.docx",
+          37342
+        ],
+        [
+          "assets/强制执行申请书_模板.docx",
+          37602
+        ],
+        [
+          "assets/强制执行申请书_用户模板.docx",
+          4720
+        ],
+        [
+          "assets/授权委托书_模板.docx",
+          37140
+        ],
+        [
+          "assets/限制消费申请书_模板.docx",
+          37237
+        ]
+      ]
+    }
+  },
+  "retainerLikeTemplates": [
+    {
+      "candidate": "m5-7-litigation-docs-generator",
+      "path": "assets/无锡-案件当事人授权委托书-附件1.docx",
+      "bytes": 38042,
+      "sha256": "f39ff2f08b5f3fd618d675251d103b17562e4648e2535ec90bfeca72227d31d8",
+      "source": "references/templates-b64.json",
+      "markers": {
+        "德恒": false,
+        "无锡": false,
+        "陆凌燕": false,
+        "律师事务所": true,
+        "律师执业证号": false,
+        "开户行": false,
+        "账号": false
+      },
+      "placeholderLike": true,
+      "textCharsApprox": 617
+    },
+    {
+      "candidate": "m5-7-litigation-docs-generator",
+      "path": "assets/德恒-委托代理合同-标准模板.docx",
+      "bytes": 62611,
+      "sha256": "40577294e8dc3b2463d3ffa7b6554deb97ef9018d20be357a03ccf6494cda29b",
+      "source": "references/templates-b64.json",
+      "markers": {
+        "德恒": true,
+        "无锡": true,
+        "陆凌燕": false,
+        "律师事务所": true,
+        "律师执业证号": false,
+        "开户行": false,
+        "账号": true
+      },
+      "placeholderLike": true,
+      "textCharsApprox": 3513
+    },
+    {
+      "candidate": "m5-7-litigation-docs-generator",
+      "path": "assets/06-风险告知书.docx",
+      "bytes": 26609,
+      "sha256": "5a73279724e81b1c12f5e83d52aeba9859948f1f2d12891eb67bfa3885e36969",
+      "source": "references/templates-b64.json",
+      "markers": {
+        "德恒": false,
+        "无锡": false,
+        "陆凌燕": false,
+        "律师事务所": true,
+        "律师执业证号": false,
+        "开户行": false,
+        "账号": false
+      },
+      "placeholderLike": false,
+      "textCharsApprox": 914
+    },
+    {
+      "candidate": "m5-7-litigation-docs-generator",
+      "path": "assets/07-律师工作反馈卡.docx",
+      "bytes": 12677,
+      "sha256": "f5cec2746388a3308dcc0bef8ee659667b4a08916442c6490da33627aa18e8c7",
+      "source": "references/templates-b64.json",
+      "markers": {
+        "德恒": false,
+        "无锡": true,
+        "陆凌燕": false,
+        "律师事务所": true,
+        "律师执业证号": false,
+        "开户行": false,
+        "账号": false
+      },
+      "placeholderLike": false,
+      "textCharsApprox": 340
+    },
+    {
+      "candidate": "m5-execution-docs-generator",
+      "path": "assets/强制执行申请书_模板.docx",
+      "bytes": 37602,
+      "sha256": "e41c2e5faab79240a8707350ffce7d47221d4e56e055497b2418091bd40030bc",
+      "source": "references/templates-b64.json",
+      "markers": {
+        "德恒": false,
+        "无锡": false,
+        "陆凌燕": false,
+        "律师事务所": false,
+        "律师执业证号": false,
+        "开户行": false,
+        "账号": false
+      },
+      "placeholderLike": false,
+      "textCharsApprox": 552
+    },
+    {
+      "candidate": "m5-execution-docs-generator",
+      "path": "assets/授权委托书_模板.docx",
+      "bytes": 37140,
+      "sha256": "d0a4bb5870063ca11fb08440947f249b2157c1f2fb737ddbbee64d006d1eaf96",
+      "source": "references/templates-b64.json",
+      "markers": {
+        "德恒": false,
+        "无锡": false,
+        "陆凌燕": false,
+        "律师事务所": true,
+        "律师执业证号": false,
+        "开户行": false,
+        "账号": false
+      },
+      "placeholderLike": false,
+      "textCharsApprox": 188
+    },
+    {
+      "candidate": "m5-execution-docs-generator",
+      "path": "assets/强制执行申请书_用户模板.docx",
+      "bytes": 4720,
+      "sha256": "3214d7c2c4411706c17881a4940cefa305b1371647a968144765532ee1263be9",
+      "source": "references/templates-b64.json",
+      "markers": {
+        "德恒": false,
+        "无锡": false,
+        "陆凌燕": false,
+        "律师事务所": false,
+        "律师执业证号": false,
+        "开户行": false,
+        "账号": false
+      },
+      "placeholderLike": true,
+      "textCharsApprox": 648
+    },
+    {
+      "candidate": "m5-execution-docs-generator",
+      "path": "assets/失信被执行人名单申请书_模板.docx",
+      "bytes": 37342,
+      "sha256": "d6060ac1ce73d3c5ec0f3c3a2a0ace6f7cb8e29d72cd4f92d9f49d5ef750f91a",
+      "source": "references/templates-b64.json",
+      "markers": {
+        "德恒": false,
+        "无锡": false,
+        "陆凌燕": false,
+        "律师事务所": false,
+        "律师执业证号": false,
+        "开户行": false,
+        "账号": false
+      },
+      "placeholderLike": false,
+      "textCharsApprox": 307
+    },
+    {
+      "candidate": "m5-execution-docs-generator",
+      "path": "assets/限制消费申请书_模板.docx",
+      "bytes": 37237,
+      "sha256": "cd53c8360c87db75d7d1a56ea3d37237f17a698ec3a9d2f43a968c7dea701443",
+      "source": "references/templates-b64.json",
+      "markers": {
+        "德恒": false,
+        "无锡": false,
+        "陆凌燕": false,
+        "律师事务所": false,
+        "律师执业证号": false,
+        "开户行": false,
+        "账号": false
+      },
+      "placeholderLike": false,
+      "textCharsApprox": 260
+    }
+  ]
+}

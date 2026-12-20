@@ -31,6 +31,9 @@ design/workbench-intro-screenshots/
 __pycache__/
 *.pyc
 
+# 模块 7 vendored 写文书流水线的可重复测试夹具输出（非交付物）
+apps/server/vendor/element-complaint-pipeline/tests/_work/
+
 # ZCode 本地工具配置
 .zcode/
 

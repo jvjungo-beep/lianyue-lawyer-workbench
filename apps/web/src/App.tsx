@@ -38,6 +38,8 @@ import { TaskCenter } from './components/TaskCenter';
 import { CaseInfoPanel } from './components/CaseInfoPanel';
 import { CaseTodosView } from './components/CaseTodosView';
 import { CaseLogsView } from './components/CaseLogsView';
+import { ContractReviewView } from './components/ContractReviewView';
+import { FactChronologyPanel } from './components/FactChronologyPanel';
 import { CaseCommandBar } from './components/CaseCommandBar';
 import { CaseContextBar } from './components/CaseContextBar';
 import { ChatThreadBar } from './components/ChatThreadBar';
@@ -70,6 +72,7 @@ function readPanelPrefs(): PanelPrefs {
     rightWidth: 480,
     byTab: {
       assistant: { ...DEFAULT_TAB_PANEL_LAYOUT.assistant },
+      'fact-chronology': { ...DEFAULT_TAB_PANEL_LAYOUT['fact-chronology'] },
       todos: { ...DEFAULT_TAB_PANEL_LAYOUT.todos },
       logs: { ...DEFAULT_TAB_PANEL_LAYOUT.logs },
       info: { ...DEFAULT_TAB_PANEL_LAYOUT.info }
@@ -85,6 +88,7 @@ function readPanelPrefs(): PanelPrefs {
       rightWidth: typeof parsed.rightWidth === 'number' ? Math.min(720, Math.max(320, parsed.rightWidth)) : defaults.rightWidth,
       byTab: {
         assistant: parsed.byTab?.assistant ?? defaults.byTab.assistant,
+        'fact-chronology': parsed.byTab?.['fact-chronology'] ?? defaults.byTab['fact-chronology'],
         todos: parsed.byTab?.todos ?? defaults.byTab.todos,
         logs: parsed.byTab?.logs ?? defaults.byTab.logs,
         info: parsed.byTab?.info ?? defaults.byTab.info
@@ -96,7 +100,7 @@ function readPanelPrefs(): PanelPrefs {
 }
 
 export const App: React.FC = () => {
-  const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks'>('today');
+  const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks' | 'contract'>('today');
   const [caseTab, setCaseTab] = useState<CaseWorkspaceTab>(DEFAULT_CASE_TAB);
   const [panelPrefs, setPanelPrefs] = useState<PanelPrefs>(() => readPanelPrefs());
   const [todoPendingCount, setTodoPendingCount] = useState<number>(0);
@@ -1201,6 +1205,12 @@ export const App: React.FC = () => {
           previewDirtyRef.current = false;
           setViewMode('tasks');
         }}
+        onOpenContractReview={() => {
+          if (viewMode === 'case' && !confirmLeaveDirtyPreview()) return;
+          previewDirtyRef.current = false;
+          refreshCasesList().catch(() => {});
+          setViewMode('contract');
+        }}
         onTogglePreview={() => {
           if (showPreview && !confirmLeaveDirtyPreview()) return;
           if (showPreview) previewDirtyRef.current = false;
@@ -1223,7 +1233,14 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {viewMode === 'tasks' ? (
+      {viewMode === 'contract' ? (
+        <ContractReviewView
+          cases={cases}
+          onCasesChanged={async () => { await refreshCasesList(); }}
+          onOpenCase={(caseId) => { void loadCaseDetail(caseId); }}
+          notify={notify}
+        />
+      ) : viewMode === 'tasks' ? (
         <TaskCenter cases={cases} onEnterCase={(id) => loadCaseDetail(id, { tab: 'assistant' })} />
       ) : viewMode === 'today' || !currentCaseId || !currentProfile ? (
         <TodayDashboard
@@ -1465,6 +1482,21 @@ export const App: React.FC = () => {
                   onRemoveExternalRef={removeExternalRef}
                   messageCount={messages.length}
                   onClearChat={() => handleClearThread(activeThreadId)}
+                />
+              </section>
+
+              <section
+                id="case-panel-fact-chronology"
+                role="tabpanel"
+                aria-labelledby="case-tab-fact-chronology"
+                className={caseTab === 'fact-chronology' ? 'h-full min-h-0 overflow-hidden' : 'hidden'}
+              >
+                <FactChronologyPanel
+                  key={`fact-${currentCaseId}`}
+                  caseId={currentCaseId}
+                  documents={documents}
+                  onNotify={notify}
+                  onJumpCitation={handleJumpCitation}
                 />
               </section>
 

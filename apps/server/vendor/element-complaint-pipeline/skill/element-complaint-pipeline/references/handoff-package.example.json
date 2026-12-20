@@ -1,0 +1,380 @@
+{
+  "_note": "结构示意，不是可运行案件。为节省篇幅，declared_coverage 只截取 3 项、template_map_file 指向运行期路径；实际运行必须覆盖全部官方声明要素。字段语义见 references/handoff-package.md。",
+  "schema_version": "1.2.0",
+  "package_id": "示例-民间借贷-20261217-001",
+  "created_at": "2026-12-17T10:00:00+08:00",
+  "revision": {
+    "round": "draft",
+    "round_no": 1,
+    "trigger": "首次起草",
+    "parent_package_id": null
+  },
+  "source_versions": {
+    "pipeline": "1.2.0",
+    "kai": "5.9.4",
+    "element_complaint_filler": "1.4.4",
+    "humanizer": "1.0.0"
+  },
+  "case": {
+    "name": "示例：张某诉李某民间借贷纠纷案",
+    "case_dir": "D:\\案件\\示例-民间借贷",
+    "cause_of_action": "民间借贷纠纷",
+    "document_type": "民事起诉状",
+    "role": "原告",
+    "court": "示例区人民法院",
+    "mode": "element"
+  },
+  "content_source": {
+    "kai_module": "03",
+    "kai_case_record": "D:\\案件\\示例-民间借贷\\办案记录.md",
+    "kai_draft": "D:\\案件\\示例-民间借贷\\工作底稿\\20261217_民事起诉状_示例.md",
+    "kai_artifacts": [
+      "工作底稿/要件攻防总表.md",
+      "工作底稿/案件关键事实基准表.md",
+      "工作底稿/已验证引用清单.md"
+    ],
+    "note": "KAI 为内容唯一真源；element_map 的值可回溯到 KAI 底稿。"
+  },
+  "protected_terms": [
+    "张某",
+    "李某",
+    "《借款合同》",
+    "HT-2024-001"
+  ],
+  "mode": "element",
+  "template": {
+    "num": 2,
+    "case": "民间借贷纠纷民事起诉状",
+    "file": "assets/02-民间借贷纠纷民事起诉状.docx",
+    "sha256": "a082c286ecf2aff3f641047778d221ef1314b3a337669145dcf8f3d711a28fdb",
+    "matched_by": "find_template",
+    "sections": [
+      {
+        "title": "诉讼请求",
+        "items": [
+          "本金",
+          "利息",
+          "是否要求提前还款或解除合同",
+          "是否主张担保权利",
+          "是否主张实现债权的费用",
+          "是否主张诉讼费用",
+          "其他请求",
+          "标的总额"
+        ]
+      },
+      {
+        "title": "约定管辖和诉前保全",
+        "items": [
+          "有无仲裁、法院管辖约定",
+          "是否已经诉前保全"
+        ]
+      },
+      {
+        "title": "事实与理由",
+        "items": [
+          "合同签订情况（名称、编号、签订时间、地点等）",
+          "签订主体",
+          "借款金额",
+          "借款期限",
+          "借款利率",
+          "借款提供时间",
+          "还款方式",
+          "还款情况",
+          "是否存在逾期还款",
+          "是否签订物的担保（抵押、质押）合同",
+          "担保人、担保物",
+          "是否最高额担保（抵押、质押）",
+          "是否办理抵押、质押登记",
+          "是否签订保证合同",
+          "其他担保方式",
+          "请求依据",
+          "证据清单（可另附页）"
+        ]
+      },
+      {
+        "title": "对纠纷解决方式的意愿",
+        "items": [
+          "是否了解先行调解解决纠纷的好处",
+          "是否考虑先行调解"
+        ]
+      }
+    ],
+    "template_map_file": "D:\\案件\\示例-民间借贷\\工作底稿\\要素式流水线\\template-map.json",
+    "labels_reviewed": true,
+    "declared_coverage": [
+      {
+        "section": "诉讼请求",
+        "item": "本金",
+        "disposition": "mapped",
+        "element_id": "EM-001",
+        "note": ""
+      },
+      {
+        "section": "约定管辖和诉前保全",
+        "item": "有无仲裁、法院管辖约定",
+        "disposition": "not_in_template",
+        "element_id": null,
+        "note": "示例截取：实际按模板表格坐标映射"
+      },
+      {
+        "section": "事实与理由",
+        "item": "合同签订情况（名称、编号、签订时间、地点等）",
+        "disposition": "mapped",
+        "element_id": "EM-002",
+        "note": ""
+      }
+    ]
+  },
+  "element_map": [
+    {
+      "id": "EM-001",
+      "section": "诉讼请求",
+      "item": "1. 本金",
+      "template_ref": {
+        "table": 2,
+        "row": 3,
+        "col": 1
+      },
+      "content_type": "prose",
+      "status": "filled",
+      "raw_value": "值得注意的是，被告至今尚欠原告借款本金100,000元。",
+      "value": "被告尚欠原告借款本金100,000元。",
+      "clean_id": "CL-0001",
+      "source_refs": [
+        "claims[0]",
+        "facts[2]"
+      ],
+      "evidence_refs": [
+        "证据1-1《借款合同》",
+        "证据1-2《银行转账凭证》"
+      ],
+      "fill_action": "replace_run",
+      "gap_id": null,
+      "notes": ""
+    },
+    {
+      "id": "EM-002",
+      "section": "事实与理由",
+      "item": "合同签订情况",
+      "template_ref": {
+        "table": 3,
+        "row": 2,
+        "col": 1
+      },
+      "content_type": "prose",
+      "status": "filled",
+      "raw_value": "2024年3月1日，原告与被告签订《借款合同》（编号HT-2024-001），约定借款100,000元。",
+      "value": "2024年3月1日，原告与被告签订《借款合同》（编号HT-2024-001），约定借款100,000元。",
+      "clean_id": "CL-0002",
+      "source_refs": [
+        "facts[0]"
+      ],
+      "evidence_refs": [
+        "证据1-1《借款合同》"
+      ],
+      "fill_action": "set_cell",
+      "gap_id": null,
+      "notes": "原文无 AI 痕迹，保留并确认"
+    }
+  ],
+  "gaps": [],
+  "clean_records": [
+    {
+      "id": "CL-0001",
+      "target": "element_map[EM-001].value",
+      "original": "值得注意的是，被告至今尚欠原告借款本金100,000元。",
+      "cleaned": "被告尚欠原告借款本金100,000元。",
+      "changes": [
+        {
+          "original": "值得注意的是，被告至今尚欠原告借款本金100,000元。",
+          "cleaned": "被告尚欠原告借款本金100,000元。",
+          "note": "删填充语“值得注意的是”，事实、金额、日期未变"
+        }
+      ],
+      "patterns_applied": [
+        "22"
+      ],
+      "exemptions": [],
+      "note": "",
+      "confirmed": true,
+      "confirmed_by": "user",
+      "confirmed_at": "2026-12-17T10:05:00+08:00",
+      "protected_tokens": {
+        "before": {
+          "amounts": [
+            "100,000元"
+          ],
+          "dates": []
+        },
+        "after": {
+          "amounts": [
+            "100,000元"
+          ],
+          "dates": []
+        },
+        "unchanged": true,
+        "diff": {},
+        "declared_issues": []
+      },
+      "diff": "--- 原文\n+++ 改后\n-值得注意的是，被告至今尚欠原告借款本金100,000元。\n+被告尚欠原告借款本金100,000元。"
+    },
+    {
+      "id": "CL-0002",
+      "target": "element_map[EM-002].value",
+      "original": "2024年3月1日，原告与被告签订《借款合同》（编号HT-2024-001），约定借款100,000元。",
+      "cleaned": "2024年3月1日，原告与被告签订《借款合同》（编号HT-2024-001），约定借款100,000元。",
+      "changes": [],
+      "patterns_applied": [],
+      "exemptions": [],
+      "note": "已核对，无需清理",
+      "confirmed": true,
+      "confirmed_by": "user",
+      "confirmed_at": "2026-12-17T10:06:00+08:00",
+      "protected_tokens": {
+        "before": {
+          "amounts": [
+            "100,000元"
+          ],
+          "dates": [
+            "2024年3月1日"
+          ],
+          "case_numbers": []
+        },
+        "after": {
+          "amounts": [
+            "100,000元"
+          ],
+          "dates": [
+            "2024年3月1日"
+          ],
+          "case_numbers": []
+        },
+        "unchanged": true,
+        "diff": {},
+        "declared_issues": []
+      },
+      "diff": ""
+    }
+  ],
+  "quality_gate": {
+    "status": "pass",
+    "eight_consistency": {
+      "status": "pass",
+      "items": [
+        {
+          "id": "1",
+          "name": "诉辩称与卷宗记载一致",
+          "status": "pass",
+          "note": "示例"
+        },
+        {
+          "id": "2",
+          "name": "诉讼主张与基础规范一致",
+          "status": "pass",
+          "note": "示例"
+        },
+        {
+          "id": "3",
+          "name": "诉讼证据与诉讼主张一致",
+          "status": "pass",
+          "note": "示例"
+        },
+        {
+          "id": "4",
+          "name": "诉讼争点与诉讼主张一致",
+          "status": "na",
+          "note": "起诉阶段尚未固定争点"
+        },
+        {
+          "id": "5",
+          "name": "认定事实与事实争点一致",
+          "status": "na",
+          "note": "起诉阶段无认定事实"
+        },
+        {
+          "id": "6",
+          "name": "法律理由与法律争点一致",
+          "status": "na",
+          "note": "起诉阶段无固定法律争点"
+        },
+        {
+          "id": "7",
+          "name": "主文与诉讼请求一致",
+          "status": "pass",
+          "note": "示例"
+        },
+        {
+          "id": "8",
+          "name": "引用条文与主文一致",
+          "status": "pass",
+          "note": "示例"
+        }
+      ]
+    },
+    "anti_self_admission": {
+      "status": "pass",
+      "removed": [
+        "不必要的动机陈述"
+      ],
+      "retained": [
+        "借款交付事实"
+      ],
+      "note": "示例"
+    },
+    "citation_verification": {
+      "status": "pass",
+      "citations": [
+        {
+          "id": "C1",
+          "text": "《中华人民共和国民法典》第六百七十五条",
+          "source": "元典/北大法宝核验凭证（示例）",
+          "verified": true,
+          "verified_at": "2026-12-17T09:50:00+08:00"
+        }
+      ],
+      "pending": []
+    },
+    "checked_by": "agent+lawyer",
+    "checked_at": "2026-12-17T10:02:00+08:00"
+  },
+  "fill": null,
+  "delivery": {
+    "ready": false,
+    "humanizer_gate": true,
+    "output_path": "",
+    "acknowledged_gaps": [],
+    "gaps_acknowledged": false
+  },
+  "status": "cleaned",
+  "delivery_level": "internal",
+  "evidence_ledger": {
+    "evidence_catalog": [],
+    "amount_ledger": [],
+    "amount_total": null,
+    "date_ledger": [],
+    "chronology": []
+  },
+  "legal_terms": [
+    {
+      "term": "原告",
+      "source": "KAI 要件攻防总表",
+      "scope": [],
+      "min_count": null,
+      "note": ""
+    },
+    {
+      "term": "被告",
+      "source": "KAI 要件攻防总表",
+      "scope": [],
+      "min_count": null,
+      "note": ""
+    },
+    {
+      "term": "借款本金",
+      "source": "KAI 要件攻防总表",
+      "scope": [],
+      "min_count": null,
+      "note": ""
+    }
+  ]
+}

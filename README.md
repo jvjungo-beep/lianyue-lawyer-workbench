@@ -2,6 +2,8 @@
 
 基于 **DeepSeek Harness (`dsh`) 可选内核 + 通用 OpenAI 兼容模型运行时 + 本地 MCP + PRO 4000 当前 OCR + 自研 React 工作台** 构建的本地化诉讼办案智能体。
 
+> **B 侧 WIP 整合（未发布、待验收）**：本分支 `integration/b-side-on-v0.147` 在远端 v0.147（`b566914`）基础上并入 B 侧模块 4/5/6/7 未验收改动；不属于正式发布版本，未合并 `main`、未打 tag。当前状态见 [HANDOVER_WIP_2026-12-20.md](docs/handover/HANDOVER_WIP_2026-12-20.md)，B 侧旧 v0.139–v0.147 交接存档见 [docs/handover/b-side-wip/README.md](docs/handover/b-side-wip/README.md)。
+
 ## 发布记录（Releases）
 
 当前工作区版本：**`v0.147`**（单案工作区 V5 重构：待办独立成签、AI 副驾驶居中、可调宽记忆三栏壳与多对话线程） · 累计迭代：**147 个版本**（`v0.1` → `v0.147`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
@@ -227,3 +229,4 @@ python scripts/render_case_audit_report.py ".scan-output/<案件批次>/summary.
 - MinerU MCP Worker 的上游 Key 故障仍由部署侧保留排查；客户端遇到 `upstream_invalid_api_key`／`invalid_token` 时会自动切换同网关 `/ocr` 直连 REST 备用通道，同一把个人 Key、串行队列、逐页真实页码与 10 分钟超时均不变。2026-11-28 合成 PDF 实测 `parse.ok=true`、`understoodImage=true`，识别出 `VISION OK CODE 4827`。
 - 本地 API 鉴权、CORS 收敛与渲染安全加固按业主要求留到后续专项处理。
 - 事实证据矩阵、争议焦点工作表和受控多 Agent 编排尚未完成，不属于当前已交付能力。
+- **第三方素材许可/内部使用边界（DEC-05 A，2026-12-20）**：`skills/legal-fact-chronology` 与 `apps/server/vendor/element-complaint-pipeline` 未发现独立再分发许可，目前仅限本所内部使用/参考，保留上游署名与声明，不对外分发；含上述目录的便携包、对外镜像或客户交付物不得外发，未来对外发布前须先取得作者/权利人授权或从构建物中剔除。详见各目录 `VENDORED.md` 与 [decisions-2026-12-20.md](docs/acceptance/2026-12-20/decisions-2026-12-20.md)。

@@ -1,0 +1,194 @@
+{
+  "schema_version": "1.0.0",
+  "package": "014 legal verification evidence packaged with element-complaint-pipeline",
+  "source_project_records": "validation/ (project repository only; not part of the installed skill)",
+  "packaged_at": "2026-12-18",
+  "receipt_count": 37,
+  "path_rewrites": [
+    {
+      "file": "014_legal_inventory.json",
+      "field": "receipt_dir",
+      "from": "validation/014_legal_receipts",
+      "to": "references/legal-verification/014_legal_receipts"
+    },
+    {
+      "file": "014_legal_inventory.md",
+      "from": "validation/014_legal_receipts/",
+      "to": "references/legal-verification/014_legal_receipts/"
+    }
+  ],
+  "files": [
+    {
+      "path": "014_legal_inventory.json",
+      "sha256": "6457909462a83e08f5ac87a7d90ce46cadaf88526c51259f1eb2c8e831954acb"
+    },
+    {
+      "path": "014_legal_inventory.md",
+      "sha256": "e9df1ebb01fd3e00ed05ff4ecf1321e8d2c0af1b308e8967ce4d0ca422d5756c"
+    },
+    {
+      "path": "014_legal_receipt_map.json",
+      "sha256": "3b79a7a8d0abb11175e8165d496bf23e89d516c34c82460ec3995d7583da3e28"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-001.json",
+      "sha256": "b5dd30c5b413af5d0370575881e03344e08afb3a5d109ae56b530a7f46e1ec09"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-002.json",
+      "sha256": "d8ac14f63b4140a856ed22adf39d0d1f3ed10578671ef03519c7e3b4c82d2c11"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-003.json",
+      "sha256": "17f785f115d55a7d613a515ead02f1714cc58443655bf10048e7d6c349847ba4"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-004.json",
+      "sha256": "62a82399f4c4b10c470bc92e2cc741f34eedf334aa872273790fe4f5fb80f550"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-005.json",
+      "sha256": "9f8f2f9245db2477c468e4fd463d944d1f6a55f0af95cc5859048d19921e7453"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-006.json",
+      "sha256": "acd17e470da2cdc30c62337b2f5f07431c8d6cd41de6040a4226b7c0f266154d"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-007.json",
+      "sha256": "bb461562936bad1d9b3a3b0ed20516bc8e50d3418fe26f921813136e9c4f829e"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-008.json",
+      "sha256": "9aa0312c00007af480eb3566a70e0e94dca541b38af912ccf673ed2a3a339c82"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-009.json",
+      "sha256": "22aabb566d75d55c73c9d88aeda8e5130b0d4bc9a09e302ff62c3013b200443c"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-010.json",
+      "sha256": "71341185e414d7ae2ea96a628bc77a5d0d06b22a96a0f8e4a9dc2731f0d9aa5c"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-011.json",
+      "sha256": "b8bc3b8bcd2e7af5f58e1b7cb3a27d6521aed3b4846a61042013fd2654e5f6bc"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-012.json",
+      "sha256": "c4218625f7110a44bfc25b4341d5e87b02bac682940bee0e647bb1cb06202b4c"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-013.json",
+      "sha256": "f2e37f5d9a1391778b1df82837c6af324dd40942f6223f52046fc749ae5a9689"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-014.json",
+      "sha256": "13e239e99c6eb9c4c647445e6c3a1370b63bddc67d94acb9f45b81f3b6f01e42"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-015.json",
+      "sha256": "4b1c3bef566a3c20e34639c9e461df8f4f9b4967f973363ee57c52d88bf23df4"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-016.json",
+      "sha256": "66feeefb7a1ccf4274b5fe2b93a5c802ce386829f2781fb97c5bf776351f8739"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-017.json",
+      "sha256": "ed81e4246b090bbecbe1df53bf88fc7ecbfa6b2719ab1cb98c2332c3840d496a"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-018.json",
+      "sha256": "85b6ce64857e643f508368e0a34fc0c52fffb60add821c780d220bba5c6c196b"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-019.json",
+      "sha256": "84a076b450292b4adbcd9233f5f5342870ee9f73ebe1acb452b2e998f6f76c0d"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-020.json",
+      "sha256": "3a02d1ab4867108ebe4f9ad971f2c70cbcfd355f7cd90ec9a8c5db715554b5dd"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-021.json",
+      "sha256": "e819af99ae32db234e05c82cb16147186e61fa0d35855ee6be0b9c29694a150b"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-022.json",
+      "sha256": "b754598eb82dad0a7f579860bd19c6fa553ff58af475f59c39e59415f6b89bb7"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-023.json",
+      "sha256": "7f1859fb89b535a7ea109ed792002742ad6df1fe7432afa261716943eab07fc3"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-024.json",
+      "sha256": "920a1202f540665e62dcd2c23de2d83ec0ccd1322917586d908c8a3e890651a2"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-025.json",
+      "sha256": "6b6e9cda78bf0516d2f6ac583cfb030b7ae785f3cd0163a66f17851f10071a3b"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-026.json",
+      "sha256": "05b109a95931d58fef287de0b75f91f4df4b890feaba082489f519b65c0114f8"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-027.json",
+      "sha256": "498ef7f7580dc7479af524ba7e381d22376d1afaa294ed511802b18c268ca6b2"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-028.json",
+      "sha256": "dbf5f4297090f38589deb1698535f66a1a8eae12bf71f9b78c421a1c3fa4ff88"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-029.json",
+      "sha256": "bb00a3dd42ab67ca6a3862f67f5cdefdce1e2a07d91fd87415da1c8068085313"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-030.json",
+      "sha256": "a00b50e4f28e29f52e6a58a7992464e4dad07a4623bf1356ec4e4d308a348edd"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-031.json",
+      "sha256": "1da6d36bd291e771c6cb0e8ec4d2be5563deb89bf4124e69ed87e3c6112f1a64"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-032.json",
+      "sha256": "72712addea6c8f6bd55741a34b4641e3507af69cef46de8d8e2a7dea3a5d597e"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-033.json",
+      "sha256": "f9a92c8888dccfb76155e93dd1f355246c57e1eb0b79bbb55a4b165b46d2e807"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-034.json",
+      "sha256": "0d19fb18c1efe86e4c6826f068efeaa8b2ade88c38093432062d56e08d49c1bd"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-035.json",
+      "sha256": "deb38ffae83d215ddd7a5b261eb37e5a793d29faf02b0c9be7588c03b1f6ea07"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-036.json",
+      "sha256": "c113af7f6e90a8f7f34dced2fb69fe384a514eb809f0cad5395811395354919f"
+    },
+    {
+      "path": "014_legal_receipts/LR-014-037.json",
+      "sha256": "2611b601b0adc5196465df823baa83a588cec93bf4add2db3efef35f02ecef0b"
+    },
+    {
+      "path": "014_legal_validation_manual.txt",
+      "sha256": "3fc7527f9fb057648b322b207d192303798b2028cb1a287bef2a028d7de95f67"
+    },
+    {
+      "path": "014_legal_validation_skill.txt",
+      "sha256": "01172a8a32ee86a8b3f8e24ee4fed7a58b6d05ca6baef0dc03b0e0bee551c976"
+    },
+    {
+      "path": "014_provider_status.txt",
+      "sha256": "991858cc6899f53e1f35f11fd0b2373deb61827fbd3f3faa881330b74a27ca33"
+    }
+  ]
+}

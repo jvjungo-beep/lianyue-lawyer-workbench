@@ -1,5 +1,17 @@
 import type { FastifyInstance } from 'fastify';
+import fs from 'node:fs';
 import { CONTRACT_REVIEW_MODULE } from '../modules/contractReview/index.js';
+import {
+  ContractReviewError,
+  convertTempProject,
+  getContractReview,
+  getContractReviewDownload,
+  getTempProject,
+  listContractReviews,
+  listTempProjects,
+  submitContractReview
+} from '../modules/contractReview/contractReviewService.js';
+import type { ContractReviewConversionRequest, ContractReviewMode, ContractReviewRole } from '@litigation/shared';
 
 /**
  * 模块 4：合同审查（主页面独立板块 · 方案 B）路由注册入口。
@@ -7,6 +19,113 @@ import { CONTRACT_REVIEW_MODULE } from '../modules/contractReview/index.js';
  * - 严禁向 cases 表写独立诉讼案件；
  * - 支持关联常年顾问、正式案件及未委托「临时项目（temp_projects）」。
  */
-export function registerContractReviewRoutes(_app: FastifyInstance): void {
+export function registerContractReviewRoutes(app: FastifyInstance): void {
   void CONTRACT_REVIEW_MODULE;
+
+  app.get<{ Querystring: { caseId?: string; tempProjectId?: string } }>('/api/contract-reviews', async (req) => ({
+    reviews: listContractReviews({
+      caseId: typeof req.query?.caseId === 'string' && req.query.caseId.trim() ? req.query.caseId.trim() : undefined,
+      tempProjectId: typeof req.query?.tempProjectId === 'string' && req.query.tempProjectId.trim() ? req.query.tempProjectId.trim() : undefined
+    })
+  }));
+
+  app.post('/api/contract-reviews', async (req, reply) => {
+    if (!req.isMultipart()) {
+      return reply.code(400).send({ error: '合同审查提交必须使用 multipart/form-data，并包含合同 .docx 文件', code: 'CONTRACT_FILE_REQUIRED' });
+    }
+    const fields: Record<string, string> = {};
+    let file: { fileName: string; buffer: Buffer } | null = null;
+    try {
+      for await (const part of req.parts()) {
+        if (part.type === 'file') {
+          if (part.fieldname !== 'file') {
+            part.file.resume();
+            continue;
+          }
+          if (file) {
+            part.file.resume();
+            return reply.code(400).send({ error: '一次只能提交一份合同', code: 'CONTRACT_MULTIPLE_FILES' });
+          }
+          const buffer = await part.toBuffer();
+          file = { fileName: part.filename || '合同.docx', buffer };
+        } else {
+          fields[part.fieldname] = String(part.value ?? '');
+        }
+      }
+    } catch (error) {
+      return reply.code(400).send({ error: `读取上传合同失败：${error instanceof Error ? error.message : String(error)}`, code: 'CONTRACT_UPLOAD_INVALID' });
+    }
+    if (!file) return reply.code(400).send({ error: '未收到合同 DOCX 文件', code: 'CONTRACT_FILE_REQUIRED' });
+    try {
+      const review = await submitContractReview({
+        fileName: file.fileName,
+        buffer: file.buffer,
+        role: (fields.role || '通用') as ContractReviewRole,
+        mode: (fields.mode || 'full-fix') as ContractReviewMode,
+        contractType: fields.contractType || undefined,
+        tempProjectName: fields.tempProjectName || undefined,
+        clientName: fields.clientName || undefined
+      });
+      return reply.code(201).send({ review });
+    } catch (error) {
+      if (error instanceof ContractReviewError) {
+        return reply.code(error.statusCode).send({
+          error: error.message,
+          code: error.code,
+          ...(error.reviewId ? { review: getContractReview(error.reviewId) } : {})
+        });
+      }
+      return reply.code(500).send({ error: `合同审查失败：${error instanceof Error ? error.message : String(error)}` });
+    }
+  });
+
+  app.get<{ Params: { id: string } }>('/api/contract-reviews/:id', async (req, reply) => {
+    const review = getContractReview(req.params.id);
+    if (!review) return reply.code(404).send({ error: '合同审查记录不存在' });
+    return { review, tempProject: getTempProject(review.tempProjectId) };
+  });
+
+  app.get<{ Params: { id: string }; Querystring: { kind?: string } }>('/api/contract-reviews/:id/download', async (req, reply) => {
+    try {
+      const download = getContractReviewDownload(req.params.id, String(req.query?.kind || 'redline'));
+      const asciiFallback = `contract-review-${req.params.id}.${download.mimeType.includes('json') ? 'json' : 'docx'}`;
+      return reply
+        .header('Content-Type', download.mimeType)
+        .header('Content-Disposition', `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(download.fileName)}`)
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Cache-Control', 'no-store')
+        .header('X-Contract-Artifact-Sha256', download.sha256)
+        .send(fs.readFileSync(download.absPath));
+    } catch (error) {
+      if (error instanceof ContractReviewError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      return reply.code(500).send({ error: `下载合同审查成果失败：${error instanceof Error ? error.message : String(error)}` });
+    }
+  });
+
+  app.get('/api/temp-projects', async () => ({ tempProjects: listTempProjects() }));
+
+  app.get<{ Params: { id: string } }>('/api/temp-projects/:id', async (req, reply) => {
+    const tempProject = getTempProject(req.params.id);
+    if (!tempProject) return reply.code(404).send({ error: '临时项目不存在' });
+    return { tempProject, reviews: listContractReviews({ tempProjectId: tempProject.id }) };
+  });
+
+  app.post<{ Params: { id: string }; Body: Partial<ContractReviewConversionRequest> }>(
+    '/api/temp-projects/:id/convert',
+    async (req, reply) => {
+      try {
+        const body = (req.body || {}) as Partial<ContractReviewConversionRequest>;
+        const result = await convertTempProject(req.params.id, {
+          mode: body.mode as ContractReviewConversionRequest['mode'],
+          caseId: typeof body.caseId === 'string' ? body.caseId : undefined,
+          caseName: typeof body.caseName === 'string' ? body.caseName : undefined,
+          confirm: body.confirm as true
+        });
+        return result;
+      } catch (error) {
+        if (error instanceof ContractReviewError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+        return reply.code(500).send({ error: `临时项目转正失败：${error instanceof Error ? error.message : String(error)}` });
+      }
+    }
+  );
 }

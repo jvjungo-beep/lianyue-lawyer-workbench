@@ -580,11 +580,33 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
       }
       return { ...file, sha256 };
     });
+    const selectedLawyerIds = Array.from(new Set(
+      (request.lawyerIds || []).map((id) => id.trim()).filter(Boolean)
+    ));
+    const snapshotOrgParty = parties.find((party) => party.partyType === 'organization');
     const inputsSnapshot = {
+      // v2：保存足以还原本次生成的关键输入；先前版本仅留人数与 feeDesc，无法准确追溯律师、日期和结构化收费。
+      schemaVersion: 2,
       caseType: request.caseType,
       partyType: partyType ?? null,
       feeType: request.feeType || 'fixed',
       documentKinds: request.documentKinds ?? null,
+      lawyerIds: selectedLawyerIds,
+      lawyers: lawyers.map((lawyer, index) => ({
+        id: selectedLawyerIds[index] || null,
+        name: lawyer.name,
+        phone: lawyer.phone,
+        title: lawyer.title
+      })),
+      parties: parties.map((party) => ({
+        name: party.name,
+        partyType: party.partyType,
+        idNo: party.idNo ?? null,
+        creditCode: party.creditCode ?? null,
+        legalRep: party.legalRep ?? null,
+        legalRepPosition: party.legalRepPosition ?? null,
+        relationship: party.relationship ?? null
+      })),
       plaintiff,
       defendant: defendant || null,
       cause: cause || null,
@@ -592,18 +614,42 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
       stage: stage || null,
       court: court || null,
       caseNo: caseNo || null,
+      legalRep: optionalText(request.legalRep) || snapshotOrgParty?.legalRep || null,
+      legalRepPosition: optionalText(request.legalRepPosition) || snapshotOrgParty?.legalRepPosition || null,
+      detention: optionalText(request.detention) || null,
+      clientIdNo: optionalText(request.clientIdNo) || null,
+      clientPhone: optionalText(request.clientPhone) || null,
+      clientRelationship: optionalText(request.clientRelationship) || null,
+      counselStartDate: counselStartDate || null,
+      counselEndDate: counselEndDate || null,
+      counselTerm: counselTerm || null,
+      fee: fee ? {
+        feeMode: fee.feeAmountCents !== null ? 'fixed' : 'risk',
+        feeAmountCents: fee.feeAmountCents,
+        upfrontFeeCents: fee.upfrontFeeCents,
+        riskPercent: fee.riskPercent,
+        feeDesc: fee.feeDesc
+      } : null,
       feeDesc: fee?.feeDesc ?? optionalText(request.feeDesc),
       lawyerCount: lawyers.length,
       partyCount: parties.length,
       targetDir: targetDirInput || null
     };
-    const record = writeTemplateGenerationRecord(request.caseId, row.rootPath, {
-      registryVersion: getRetainerTemplateRegistryVersion(),
-      templateSnapshot,
-      inputsSnapshot,
-      outputFiles,
-      batchDirRelPath: targetInsideCase ? targetRelDir : targetDirAbs
-    } satisfies Omit<RetainerTemplateGenerationRecord, 'id' | 'caseId' | 'createdAt'>);
+    let record: RetainerTemplateGenerationRecord | undefined;
+    let traceWarning: string | undefined;
+    try {
+      record = writeTemplateGenerationRecord(request.caseId, row.rootPath, {
+        registryVersion: getRetainerTemplateRegistryVersion(),
+        templateSnapshot,
+        inputsSnapshot,
+        outputFiles,
+        batchDirRelPath: targetInsideCase ? targetRelDir : targetDirAbs
+      } satisfies Omit<RetainerTemplateGenerationRecord, 'id' | 'caseId' | 'createdAt'>);
+    } catch (error) {
+      // 文书已经生成并登记，不能伪报生成失败或伪报已留痕；但必须把留痕失败显式告知调用方与界面。
+      const detail = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+      traceWarning = `文书已生成，但本地生成留痕写入失败，当前无留痕记录：${detail}`;
+    }
     return {
       success: true,
       batchDirRelPath: targetInsideCase ? targetRelDir : targetDirAbs,
@@ -612,7 +658,8 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
       errors: [],
       templateRegistryVersion: getRetainerTemplateRegistryVersion(),
       templateSnapshot,
-      recordId: record?.id
+      recordId: record?.id,
+      ...(traceWarning ? { traceWarning } : {})
     };
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });

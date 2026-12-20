@@ -2,6 +2,8 @@
 
 > **强制协作规则**：本项目采用增量交接制度。任何 Agent 或开发者每完成一轮有效迭代，都必须在本目录新增对应版本的 `HANDOVER_vX.Y.md`，并在下表登记，确保后续接手者无需翻看历史聊天记录即可完整理解设计思路、踩坑约束与当前状态。
 >
+> **B 侧 WIP 整合（2026-12-20，`integration/b-side-on-v0.147`，基于远端 v0.147 `b566914`；未验收、未发布）**：合并 B 侧 `wip/b-side-v0.139-v0.147`（`113290b`），保留模块 4/5/6/7 WIP；B 侧旧 v0.139–v0.147 交接已存档至 [b-side-wip/README.md](b-side-wip/README.md)，当前 WIP 总览见 [HANDOVER_WIP_2026-12-20.md](HANDOVER_WIP_2026-12-20.md) 与 [VERSION_NOTES_WIP_2026-12-20.md](VERSION_NOTES_WIP_2026-12-20.md)。本分支未合并 `main`、未推送、未打 tag。
+>
 > **v0.147 正式发布（2026-12-20；单案工作区 V5 重构：待办独立成签、AI 副驾驶居中、可调宽记忆三栏壳与多对话线程）**：[HANDOVER_v0.147.md](HANDOVER_v0.147.md)
 >
 > **v0.146 正式发布（2026-12-20；修复上诉期 6 项实测漏洞并强制确认实际收到判决书日期）**：[HANDOVER_v0.146.md](HANDOVER_v0.146.md)

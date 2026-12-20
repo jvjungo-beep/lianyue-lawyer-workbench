@@ -893,6 +893,162 @@
       "defaultOutputFileName": "01常年法律顾问服务合同.docx",
       "outputNamingRule": "同模板文件名；同名已存在时服务层追加（N）后缀，禁止覆盖",
       "defaultArchiveDir": "01_基础信息与代理手续/01_委托合同与授权委托书"
+    },
+    {
+      "key": "个人-固定/06诉讼风险告知书.docx",
+      "profile": "个人-固定",
+      "fileName": "06诉讼风险告知书.docx",
+      "relativePath": "个人-固定/06诉讼风险告知书.docx",
+      "kind": "litigation_risk_notice",
+      "role": "诉讼风险告知书",
+      "version": "v1",
+      "sha256": "73bcd82fb1a49e1a77fb281b859c2288cf435b0717b8efc35877bb94e2c0508a",
+      "byteSize": 38178,
+      "requiredSlots": [],
+      "fieldSchema": {
+        "required": [
+          "lawyerIds",
+          "caseType",
+          "plaintiff"
+        ],
+        "optional": [
+          "caseNo",
+          "defendant",
+          "cause",
+          "stage",
+          "court",
+          "parties",
+          "partyType",
+          "feeType",
+          "feeAmount",
+          "upfrontFee",
+          "riskRate",
+          "feeDesc",
+          "legalRep",
+          "legalRepPosition",
+          "targetDir"
+        ]
+      },
+      "defaultOutputFileName": "06诉讼风险告知书.docx",
+      "outputNamingRule": "同模板文件名；同名已存在时服务层追加（N）后缀，禁止覆盖",
+      "defaultArchiveDir": "01_基础信息与代理手续/01_委托合同与授权委托书"
+    },
+    {
+      "key": "个人-半风险/06诉讼风险告知书.docx",
+      "profile": "个人-半风险",
+      "fileName": "06诉讼风险告知书.docx",
+      "relativePath": "个人-半风险/06诉讼风险告知书.docx",
+      "kind": "litigation_risk_notice",
+      "role": "诉讼风险告知书",
+      "version": "v1",
+      "sha256": "73bcd82fb1a49e1a77fb281b859c2288cf435b0717b8efc35877bb94e2c0508a",
+      "byteSize": 38178,
+      "requiredSlots": [],
+      "fieldSchema": {
+        "required": [
+          "lawyerIds",
+          "caseType",
+          "plaintiff"
+        ],
+        "optional": [
+          "caseNo",
+          "defendant",
+          "cause",
+          "stage",
+          "court",
+          "parties",
+          "partyType",
+          "feeType",
+          "feeAmount",
+          "upfrontFee",
+          "riskRate",
+          "feeDesc",
+          "legalRep",
+          "legalRepPosition",
+          "targetDir"
+        ]
+      },
+      "defaultOutputFileName": "06诉讼风险告知书.docx",
+      "outputNamingRule": "同模板文件名；同名已存在时服务层追加（N）后缀，禁止覆盖",
+      "defaultArchiveDir": "01_基础信息与代理手续/01_委托合同与授权委托书"
+    },
+    {
+      "key": "公司-固定/06诉讼风险告知书.docx",
+      "profile": "公司-固定",
+      "fileName": "06诉讼风险告知书.docx",
+      "relativePath": "公司-固定/06诉讼风险告知书.docx",
+      "kind": "litigation_risk_notice",
+      "role": "诉讼风险告知书",
+      "version": "v1",
+      "sha256": "73bcd82fb1a49e1a77fb281b859c2288cf435b0717b8efc35877bb94e2c0508a",
+      "byteSize": 38178,
+      "requiredSlots": [],
+      "fieldSchema": {
+        "required": [
+          "lawyerIds",
+          "caseType",
+          "plaintiff"
+        ],
+        "optional": [
+          "caseNo",
+          "defendant",
+          "cause",
+          "stage",
+          "court",
+          "parties",
+          "partyType",
+          "feeType",
+          "feeAmount",
+          "upfrontFee",
+          "riskRate",
+          "feeDesc",
+          "legalRep",
+          "legalRepPosition",
+          "targetDir"
+        ]
+      },
+      "defaultOutputFileName": "06诉讼风险告知书.docx",
+      "outputNamingRule": "同模板文件名；同名已存在时服务层追加（N）后缀，禁止覆盖",
+      "defaultArchiveDir": "01_基础信息与代理手续/01_委托合同与授权委托书"
+    },
+    {
+      "key": "公司-半风险/06诉讼风险告知书.docx",
+      "profile": "公司-半风险",
+      "fileName": "06诉讼风险告知书.docx",
+      "relativePath": "公司-半风险/06诉讼风险告知书.docx",
+      "kind": "litigation_risk_notice",
+      "role": "诉讼风险告知书",
+      "version": "v1",
+      "sha256": "73bcd82fb1a49e1a77fb281b859c2288cf435b0717b8efc35877bb94e2c0508a",
+      "byteSize": 38178,
+      "requiredSlots": [],
+      "fieldSchema": {
+        "required": [
+          "lawyerIds",
+          "caseType",
+          "plaintiff"
+        ],
+        "optional": [
+          "caseNo",
+          "defendant",
+          "cause",
+          "stage",
+          "court",
+          "parties",
+          "partyType",
+          "feeType",
+          "feeAmount",
+          "upfrontFee",
+          "riskRate",
+          "feeDesc",
+          "legalRep",
+          "legalRepPosition",
+          "targetDir"
+        ]
+      },
+      "defaultOutputFileName": "06诉讼风险告知书.docx",
+      "outputNamingRule": "同模板文件名；同名已存在时服务层追加（N）后缀，禁止覆盖",
+      "defaultArchiveDir": "01_基础信息与代理手续/01_委托合同与授权委托书"
     }
   ]
 }

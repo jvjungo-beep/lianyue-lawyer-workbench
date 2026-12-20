@@ -1,0 +1,39 @@
+{
+  "contract_version": "1.0.0",
+  "receipt_id": "LR-014-015",
+  "kind": "law",
+  "verified_at": "2026-12-18T00:35:09+08:00",
+  "verifier": "DSH legal-verification skill (yuandian primary via MCP; pkulaw secondary via MCP)",
+  "statute": {
+    "law_name": "中华人民共和国民事诉讼法",
+    "article_no": "第一百一十一条",
+    "article_text": "当事人对保全或者先予执行的裁定不服的，可以申请复议一次。复议期间不停止裁定的执行。",
+    "effective_status": "现行有效",
+    "effective_date": "2024-01-01",
+    "issuing_body": "全国人大常委会",
+    "version_note": "中华人民共和国民事诉讼法(2023修正)第一百一十一条；施行日期 2024-01-01"
+  },
+  "primary_source": {
+    "provider": "yuandian",
+    "tool": "yuandian_get_legal_article_detail",
+    "url": "https://ydzk.chineselaw.com/zxt/statuteDetail/detailPage/f1b65a4dca3d6472206978435e2ea215?text=111",
+    "retrieved_at": "2026-12-18T00:18:16+08:00",
+    "quote": "当事人对保全或者先予执行的裁定不服的，可以申请复议一次。复议期间不停止裁定的执行。"
+  },
+  "secondary_source": {
+    "provider": "pkulaw",
+    "tool": "search_law_articles",
+    "url": "https://www.pkulaw.com/chl/55ada7bc4fc9d8ccbdfb.html?way=mcp#tiao_111",
+    "retrieved_at": "2026-12-18T00:18:17+08:00",
+    "quote": "第一百一十一条　当事人对保全或者先予执行的裁定不服的，可以申请复议一次。复议期间不停止裁定的执行。"
+  },
+  "dual_source": true,
+  "fallback": {
+    "from": "pkulaw",
+    "reason": "provider_status --refresh 于 2026-12-18 检测为 points_exhausted；本次 MCP 语义检索仍返回结果，已作为第二来源复验",
+    "detected_at": "2026-12-18T00:00:00+08:00"
+  },
+  "conclusion": "现行有效",
+  "cross_check_notes": "元典与北大法宝两源条文原文一致（仅排版/全半角标点差异，已标准化比对）；两源均显示现行有效。",
+  "limitations": "仅核验法条现行文本与有效性；引文与案件请求的对应性、是否适用需承办律师结合案情判断。"
+}

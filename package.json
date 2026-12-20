@@ -11,8 +11,9 @@
     "db:migrate:dry-run": "pnpm --filter @litigation/server db:migrate:dry-run",
     "test": "pnpm --filter @litigation/server test && pnpm --filter @litigation/web test",
     "test:vendor": "python3 -B -m unittest discover -s apps/server/vendor/litigation-retainer-generator/tests -p 'test*.py' && node --test apps/server/vendor/litigation-retainer-generator/tests/test_execution_calculation.mjs",
+    "test:module7": "python3 -B apps/server/vendor/element-complaint-pipeline/tests/run_all_tests.py",
     "test:retainer:e2e": "pnpm --filter @litigation/server exec tsx scripts/test-retainer-wizard.mts",
     "test:mcp": "pnpm --filter @litigation/server exec tsx --test ../../packages/legal-mcp/src/*.test.ts",
-    "test:all": "pnpm test && pnpm test:mcp && pnpm test:vendor"
+    "test:all": "pnpm test && pnpm test:mcp && pnpm test:vendor && pnpm test:module7"
   }
 }

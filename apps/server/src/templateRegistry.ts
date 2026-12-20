@@ -10,6 +10,7 @@ import type {
   RetainerTemplateRegistryReport,
   RetainerTemplateSnapshot
 } from '@litigation/shared';
+import { getDb } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_ROOT = path.resolve(__dirname, '..');
@@ -145,7 +146,11 @@ export function templateGenerationRecordsDir(caseRootPath: string): string {
   return path.join(caseRootPath, '.litigation_index', TEMPLATE_GENERATIONS_DIRNAME);
 }
 
-export function listTemplateGenerationRecords(caseId: string, caseRootPath: string): RetainerTemplateGenerationRecord[] {
+/**
+ * 旧版留痕只读扫描：用于无损回填 SQLite 与 SQLite 不可用时的只读兼容。
+ * 损坏的单个 JSON 不阻断其余记录；不删除、不改写旧文件。
+ */
+function readLegacyTemplateGenerationRecords(caseId: string, caseRootPath: string): RetainerTemplateGenerationRecord[] {
   const dir = templateGenerationRecordsDir(caseRootPath);
   if (!fs.existsSync(dir)) return [];
   const records: RetainerTemplateGenerationRecord[] = [];
@@ -158,30 +163,137 @@ export function listTemplateGenerationRecords(caseId: string, caseRootPath: stri
       // 损坏的留痕文件不阻断其余记录读取；不做静默删除。
     }
   }
-  return records.sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
+  return records;
+}
+
+function sortTemplateGenerationRecords(records: RetainerTemplateGenerationRecord[]): RetainerTemplateGenerationRecord[] {
+  return [...records].sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
+}
+
+function mapTemplateGenerationRow(row: Record<string, unknown>): RetainerTemplateGenerationRecord | null {
+  try {
+    const templateSnapshot = JSON.parse(String(row.template_snapshot_json || '[]'));
+    const inputsSnapshot = JSON.parse(String(row.inputs_snapshot_json || '{}'));
+    const outputFiles = JSON.parse(String(row.output_files_json || '[]'));
+    if (
+      typeof row.id !== 'string' ||
+      typeof row.case_id !== 'string' ||
+      typeof row.created_at !== 'string' ||
+      !Array.isArray(templateSnapshot) ||
+      !inputsSnapshot ||
+      typeof inputsSnapshot !== 'object' ||
+      !Array.isArray(outputFiles)
+    ) {
+      return null;
+    }
+    return {
+      id: row.id,
+      caseId: row.case_id,
+      registryVersion: String(row.registry_version || ''),
+      templateSnapshot,
+      inputsSnapshot,
+      outputFiles,
+      batchDirRelPath: String(row.batch_dir_rel_path || ''),
+      createdAt: row.created_at
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
- * 写入本地生成留痕（.litigation_index/template-generations/*.json）。
- * 注意：A 的规范化迁移基座（B1）尚未合入，本版先以案内本机 JSON 留痕并对外暴露同一套记录结构；
- * 待 B1 就绪后改为登记表，不改变接口字段。
+ * 将案卷内旧版 `template-generations/*.json` 幂等回填到 SQLite。
+ * 已存在的同 id 记录保持不动；旧 JSON 原样保留，不做删除。
+ */
+export function importLegacyTemplateGenerationRecords(
+  caseId: string,
+  caseRootPath: string
+): { imported: number; totalLegacy: number } {
+  const legacy = readLegacyTemplateGenerationRecords(caseId, caseRootPath);
+  const db = getDb();
+  const insert = db.prepare(
+    `INSERT OR IGNORE INTO template_generation_records (
+       id, case_id, registry_version, template_snapshot_json, inputs_snapshot_json,
+       output_files_json, batch_dir_rel_path, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  let imported = 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const record of legacy) {
+      const result = insert.run(
+        record.id,
+        caseId,
+        String(record.registryVersion || ''),
+        JSON.stringify(Array.isArray(record.templateSnapshot) ? record.templateSnapshot : []),
+        JSON.stringify(record.inputsSnapshot && typeof record.inputsSnapshot === 'object' ? record.inputsSnapshot : {}),
+        JSON.stringify(Array.isArray(record.outputFiles) ? record.outputFiles : []),
+        String(record.batchDirRelPath || ''),
+        String(record.createdAt || new Date().toISOString())
+      );
+      if (Number(result.changes) > 0) imported += 1;
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw error;
+  }
+  return { imported, totalLegacy: legacy.length };
+}
+
+export function listTemplateGenerationRecords(caseId: string, caseRootPath: string): RetainerTemplateGenerationRecord[] {
+  const legacy = readLegacyTemplateGenerationRecords(caseId, caseRootPath);
+  try {
+    importLegacyTemplateGenerationRecords(caseId, caseRootPath);
+    const rows = getDb()
+      .prepare(
+        `SELECT id, case_id, registry_version, template_snapshot_json, inputs_snapshot_json,
+                output_files_json, batch_dir_rel_path, created_at
+           FROM template_generation_records WHERE case_id = ? ORDER BY created_at DESC`
+      )
+      .all(caseId) as Array<Record<string, unknown>>;
+    const mapped = rows.map(mapTemplateGenerationRow).filter((item): item is RetainerTemplateGenerationRecord => item !== null);
+    // 旧 JSON 未被回填（例如读写竞态）时仍展示，不丢记录。
+    const seen = new Set(mapped.map((item) => item.id));
+    return sortTemplateGenerationRecords([
+      ...mapped,
+      ...legacy.filter((item) => !seen.has(item.id))
+    ]);
+  } catch {
+    return sortTemplateGenerationRecords(legacy);
+  }
+}
+
+/**
+ * 写入本地生成留痕（本机 SQLite `template_generation_records` 表）。
+ * 新写入不再创建/追加 JSON 文件；旧 JSON 只读兼容并在 list 时幂等回填。
+ * 写失败必须抛出明确错误，由调用方决定是否保留文书并返回显式告警；
+ * 绝不能用 undefined/省略 recordId 的方式静默丢失留痕。
  */
 export function writeTemplateGenerationRecord(
   caseId: string,
-  caseRootPath: string,
+  _caseRootPath: string,
   record: Omit<RetainerTemplateGenerationRecord, 'id' | 'caseId' | 'createdAt'> & { createdAt?: string }
-): RetainerTemplateGenerationRecord | undefined {
-  try {
-    const dir = templateGenerationRecordsDir(caseRootPath);
-    fs.mkdirSync(dir, { recursive: true });
-    const createdAt = record.createdAt || new Date().toISOString();
-    const id = `tplgen_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
-    const full: RetainerTemplateGenerationRecord = { ...record, id, caseId, createdAt };
-    const file = path.join(dir, `${id}.json`);
-    fs.writeFileSync(file, JSON.stringify(full, null, 2), { encoding: 'utf-8', flag: 'wx' });
-    return full;
-  } catch {
-    // 留痕写失败不回滚已生成文书、不伪报生成失败；返回 undefined 由调用方省略 recordId。
-    return undefined;
-  }
+): RetainerTemplateGenerationRecord {
+  const createdAt = record.createdAt || new Date().toISOString();
+  const id = `tplgen_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+  const full: RetainerTemplateGenerationRecord = { ...record, id, caseId, createdAt };
+  getDb()
+    .prepare(
+      `INSERT INTO template_generation_records (
+         id, case_id, registry_version, template_snapshot_json, inputs_snapshot_json,
+         output_files_json, batch_dir_rel_path, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      id,
+      caseId,
+      String(full.registryVersion || ''),
+      JSON.stringify(full.templateSnapshot || []),
+      JSON.stringify(full.inputsSnapshot || {}),
+      JSON.stringify(full.outputFiles || []),
+      String(full.batchDirRelPath || ''),
+      createdAt
+    );
+  return full;
 }

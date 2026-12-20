@@ -1,0 +1,76 @@
+# UI / 验收辅助脚本（scripts/acceptance）
+
+这些脚本来自 v0.141 的一次性验收（原先放在被 `.gitignore` 忽略的 `.test-tmp/`），2026-12-20 整理入库、参数化本机路径，供在**隔离服务**上复用。它们不进入 `pnpm test:all`，不是 CI 门禁；默认不会触碰默认库，但会按你给的 `BASE_URL` 操作该服务的数据，**只对隔离 `CASE_STORAGE_ROOT` 的测试服务运行**。
+
+## 环境准备
+
+- Node 24（可用仓库构建同一 Node）、`playwright-core` 已是 `apps/server` 依赖（脚本按相对路径加载，无需额外安装）。
+- Chrome/Chromium 可执行文件；默认取 macOS 的 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`，可用 `CHROME_PATH` 覆盖。
+- 一个隔离服务（临时 `CASE_STORAGE_ROOT`，不要指向真实案卷/默认库），端口由你指定。
+- 如果隔离服务是全新库、首启停在「先确定本地台账目录」：设置 `LEDGER_ROOT` 为该隔离台账目录，脚本会先调用 `/api/ledger/initialize` 完成初始化（不要指到默认库）。
+- 输出目录不要放仓库内；默认写系统临时目录。
+
+## 1. 合同审查 UI 走查：`ui-contract-flow.mjs`
+
+前置（须已准备好隔离服务）：
+
+1. 服务中存在可关联的正式案件 → 设置 `LINK_CASE_ID`；
+2. 已有一份使用 `CONTRACT_FIXTURE` 文件名的成功审查历史可点开下载（可用同一夹具通过 `POST /api/contract-reviews` 先提交一次；或先手动上传一次）。失败历史可选：有则额外核验失败横幅，无则跳过该步；
+3. 夹具为 `.docx` 测试合同（可用 `fixtures/make_complex_contract.py` 生成一个合成复杂合同；需要 python-docx）。本机 v0.141 合成夹具在 `/private/tmp/lianyue-contract-acceptance/复杂格式合成合同.docx`（SHA-256 `d8e65631…f93d55`），仅示例、不在仓库。
+
+```bash
+BASE_URL=http://127.0.0.1:3190 \
+LINK_CASE_ID=<已存在的正式案件 id> \
+CONTRACT_FIXTURE=/path/to/复杂格式合成合同.docx \
+LEDGER_ROOT=<隔离 CASE_STORAGE_ROOT> \
+OUT_DIR=/tmp/lianyue-ui-contract-acceptance \
+node scripts/acceptance/ui-contract-flow.mjs
+```
+
+可选：`OUT_DIR`（默认 `os.tmpdir()/lianyue-ui-contract-acceptance`）、`CHROME_PATH`、`RUN_ID`（缺省为时间戳；用于生成唯一的临时项目名/新常法容器名，避免重复运行重名）。
+
+核验：顶栏进入合同审查、失败横幅（若有）、真实浏览器下载 redline/clean/report、转正二次确认（关联已有案件）、刷新后状态保持、重新上传并调用技能成功、新建常年顾问容器（`businessCategory=retainer`）且两条审查记录关联、浏览器 console/pageerror 为 0。输出 `contract-ui-report.json` 与截图到 `OUT_DIR`（脱敏）。
+
+## 2. 事实梳理 UI 走查：`ui-facts-flow.mjs`
+
+前置：隔离服务中已有某案件及至少一个事实梳理批次；设置 `CASE_NAME` 为 UI 中显示的案件名（不是 id）。
+
+```bash
+BASE_URL=http://127.0.0.1:3190 \
+CASE_NAME='模块6真实案卷验收（临时库）' \
+LEDGER_ROOT=<隔离 CASE_STORAGE_ROOT> \
+OUT_DIR=/tmp/lianyue-ui-facts-acceptance \
+node scripts/acceptance/ui-facts-flow.mjs
+```
+
+可选环境：
+
+- `EXPECT_SNAPSHOT_37=1`：对 v0.141 的真实 37 页验收库做快照断言（partial、75 事实/90 摘录/24 人物/175 覆盖账/48 警告、无已确认导出按钮等）。普通合成/新数据不要设置；默认是通用检查（打开页签、面板加载、无 console error、刷新稳定）。
+- `JUMP_CITATION=1`：点击第一条「打开原件核对 · Pn」按钮，核验右侧 PreviewPane 打开并显示 `真实页码 n / …`。需要一个带 `source_citation` 且编号文档唯一命中的批次；若没有按钮会失败。
+- `CHROME_PATH`、`RUN_ID`。
+
+输出：`OUT_DIR/facts-ui-report.json` 与截图。不写数据库/不改候选/不确认或封存任何事实。
+
+## 3. 真实 37 页验收助手：`mod6-real-37-acceptance.ts`
+
+用于**真实**模块 6 验收（会调用本机已配置的 PRO 4000 与模型；仅在隔离环境/临时 `CASE_STORAGE_ROOT` 中复制 PDF，不碰默认库，不用于常规 CI）：
+
+```bash
+MOD6_ACCEPTANCE_PDF=/path/to/37页.pdf pnpm --filter @litigation/server exec tsx ../../scripts/acceptance/mod6-real-37-acceptance.ts
+```
+
+脚本创建临时 `CASE_STORAGE_ROOT` 与临时案件，复制 PDF 后走真实解析/OCR/模型/校验，并把脱敏摘要写到系统临时目录。需自行确认 PDF 可用与隐私要求；完成后临时目录按需清理（删除前确认）。
+
+## 4. 合成夹具生成：`fixtures/make_complex_contract.py`
+
+```bash
+python3 scripts/acceptance/fixtures/make_complex_contract.py /tmp/复杂格式合成合同.docx
+```
+
+需要 python-docx；生成的 DOCX 仅用于合成测试，不含真实数据。
+
+## 注意
+
+- 所有脚本里的 `BASE_URL` 指向哪个服务，就操作哪个服务的数据；**不要把 BASE_URL 指向默认 3090 生产库**。用隔离端口+隔离 `CASE_STORAGE_ROOT`。
+- 报告/截图默认写临时目录；如需入库，请只保留脱敏结果，不含真实案卷/密钥/本机绝对路径。
+- 本目录不是产品功能；不要为它们新增 production 依赖。

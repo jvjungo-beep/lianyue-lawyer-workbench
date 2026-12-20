@@ -1,0 +1,240 @@
+{
+  "generatedAt": "2026-12-19",
+  "skillhub": {
+    "m4-contract-master": {
+      "id": "m4-contract-master",
+      "module": "M4",
+      "namespace": "@user_7df67fc2",
+      "slug": "contract-master",
+      "version": "1.6.14",
+      "downloadUrl": "https://api.skillhub.tencent.com/api/v1/download?slug=contract-master&namespace=%40user_7df67fc2",
+      "zipBytes": 537660,
+      "zipSha256": "25139a4d50d3c95ac6c40f77f04711520064f89901b63c0f68c4494567c1bc5f",
+      "extracted_files": 117,
+      "meta": {
+        "ownerId": "595503",
+        "publishedAt": 1796305532964,
+        "slug": "contract-master",
+        "version": "1.6.14"
+      }
+    },
+    "m5-law-firm-document-filler": {
+      "id": "m5-law-firm-document-filler",
+      "module": "M5",
+      "namespace": "@user_e318e272",
+      "slug": "tiantailaw-firm-document-filler",
+      "version": "1.0.0",
+      "downloadUrl": "https://api.skillhub.tencent.com/api/v1/download?slug=tiantailaw-firm-document-filler&namespace=%40user_e318e272",
+      "zipBytes": 21645,
+      "zipSha256": "cb4b925c87c2785de37b5764ba4c98c8e2ab8fb303169e950576112341cea775",
+      "extracted_files": 7,
+      "meta": {
+        "ownerId": "606689",
+        "publishedAt": 1785217404929,
+        "slug": "tiantailaw-firm-document-filler",
+        "version": "1.0.0"
+      }
+    },
+    "m5-client-material-incubator": {
+      "id": "m5-client-material-incubator",
+      "module": "M5",
+      "namespace": "@user_1cabf042",
+      "slug": "client-material-incubator",
+      "version": "3.3.3",
+      "downloadUrl": "https://api.skillhub.tencent.com/api/v1/download?slug=client-material-incubator&namespace=%40user_1cabf042",
+      "zipBytes": 119688,
+      "zipSha256": "0478de07ab109719187f4894f7a67401064bb0f73604aa57ea9ed42c93c046ad",
+      "extracted_files": 36,
+      "meta": {
+        "ownerId": "716475",
+        "publishedAt": 1788167030886,
+        "slug": "client-material-incubator",
+        "version": "3.3.3"
+      }
+    },
+    "m5-7-element-complaint-filler": {
+      "id": "m5-7-element-complaint-filler",
+      "module": "M5/M7",
+      "namespace": "@user_b8af0005",
+      "slug": "element-complaint-filler",
+      "version": "1.4.4",
+      "downloadUrl": "https://api.skillhub.tencent.com/api/v1/download?slug=element-complaint-filler&namespace=%40user_b8af0005",
+      "zipBytes": 3272310,
+      "zipSha256": "106f9e4033141da3ecbb8c6f6a083ee59dbfe655d4d916a05ac6d367c51aefdb",
+      "extracted_files": 16,
+      "meta": {
+        "ownerId": "535575",
+        "publishedAt": 1790134146705,
+        "slug": "element-complaint-filler",
+        "version": "1.4.4"
+      }
+    },
+    "m5-7-litigation-docs-generator": {
+      "id": "m5-7-litigation-docs-generator",
+      "module": "M5/M7",
+      "namespace": "@user_b8af0005",
+      "slug": "litigation-docs-generator",
+      "version": "2.8.0",
+      "downloadUrl": "https://api.skillhub.tencent.com/api/v1/download?slug=litigation-docs-generator&namespace=%40user_b8af0005",
+      "zipBytes": 213551,
+      "zipSha256": "94313f2d46a6e004432427b319d644177edb2d34516434613aef7b81895ece9c",
+      "extracted_files": 23,
+      "meta": {
+        "ownerId": "535575",
+        "publishedAt": 1792064273267,
+        "slug": "litigation-docs-generator",
+        "version": "2.8.0"
+      }
+    },
+    "m5-execution-docs-generator": {
+      "id": "m5-execution-docs-generator",
+      "module": "M5",
+      "namespace": "@user_b8af0005",
+      "slug": "execution-docs-generator",
+      "version": "3.6.2",
+      "downloadUrl": "https://api.skillhub.tencent.com/api/v1/download?slug=execution-docs-generator&namespace=%40user_b8af0005",
+      "zipBytes": 201134,
+      "zipSha256": "9aeffa272eace5ec178d8608447792758ad24df5bc90eedb66dec61c27c9af45",
+      "extracted_files": 22,
+      "meta": {
+        "ownerId": "535575",
+        "publishedAt": 1791219108412,
+        "slug": "execution-docs-generator",
+        "version": "3.6.2"
+      }
+    },
+    "m6-case-file-review": {
+      "id": "m6-case-file-review",
+      "module": "M6",
+      "namespace": "@user_b8af0005",
+      "slug": "case-file-review",
+      "version": "2.26.1",
+      "downloadUrl": "https://api.skillhub.tencent.com/api/v1/download?slug=case-file-review&namespace=%40user_b8af0005",
+      "zipBytes": 868480,
+      "zipSha256": "798752abd1bca2d9084efee4a37922846a5c3e91421184e602d4ec3c869172a2",
+      "extracted_files": 47,
+      "meta": {
+        "ownerId": "535575",
+        "publishedAt": 1797093175905,
+        "slug": "case-file-review",
+        "version": "2.26.1"
+      }
+    },
+    "m6-case-timeline": {
+      "id": "m6-case-timeline",
+      "module": "M6",
+      "namespace": "@user_b8af0005",
+      "slug": "case-timeline",
+      "version": "1.6.0",
+      "downloadUrl": "https://api.skillhub.tencent.com/api/v1/download?slug=case-timeline&namespace=%40user_b8af0005",
+      "zipBytes": 51446,
+      "zipSha256": "bcdda2ace6098011bdea25b646239d021d72af2dcea50a7ab897e16190f1f00a",
+      "extracted_files": 10,
+      "meta": {
+        "ownerId": "535575",
+        "publishedAt": 1797093032365,
+        "slug": "case-timeline",
+        "version": "1.6.0"
+      }
+    }
+  },
+  "github": {
+    "m4-contract-review-pro": {
+      "id": "m4-contract-review-pro",
+      "module": "M4",
+      "repo": "CSlawyer1985/contract-review-pro",
+      "branch": "main",
+      "resolvedCommit": "74c0a615f2118837f650c9d4bdf804e0eca9f640",
+      "commitDate": "2026-08-14T10:11:03+08:00",
+      "tagsAtHead": []
+    },
+    "m4-contract-review-checklist": {
+      "id": "m4-contract-review-checklist",
+      "module": "M4",
+      "repo": "liujunchao-nju/contract-review-checklist",
+      "branch": "main",
+      "resolvedCommit": "505955d997128ffbe75923a5b44897a5b82e8f60",
+      "commitDate": "2026-12-09T09:15:42+08:00",
+      "tagsAtHead": []
+    },
+    "m6-criminal-case-review-skill": {
+      "id": "m6-criminal-case-review-skill",
+      "module": "M6",
+      "repo": "gaochuan189/criminal-case-review-skill",
+      "branch": "main",
+      "resolvedCommit": "7cb4d2a456d9f8ddb3cffbdec77ffee7bcb02616",
+      "commitDate": "2026-12-12T20:40:21+08:00",
+      "tagsAtHead": []
+    },
+    "m7-legal-writing-deai": {
+      "id": "m7-legal-writing-deai",
+      "module": "M7",
+      "repo": "qwertyzhu/legal-writing-deai",
+      "branch": "main",
+      "resolvedCommit": "7f9890e2b04f5123a75d4cd4dc5782f76a4750df",
+      "commitDate": "2026-12-13T18:34:17+08:00",
+      "tagsAtHead": [
+        "v0.3.6"
+      ]
+    },
+    "m6-new-litigation-visualization": {
+      "id": "m6-new-litigation-visualization",
+      "module": "M6",
+      "repo": "MiaoQichuan/new-litigation-visualization",
+      "branch": "main",
+      "fetchMode": "github-api-selective",
+      "selectiveReason": "完整 git clone/codeload 在本机 GitHub 带宽下超时；仅通过 GitHub REST API 固定 main commit + tags + 许可/说明/关键 SKILL 文件，未运行仓库测试。",
+      "selectiveFiles": [
+        [
+          "plugins/mqc-nlv/skills/mqc-fact-chronology-master/SKILL.md",
+          "v3.1.0",
+          "SKILL-v8.md"
+        ],
+        [
+          "plugins/mqc-nlv/skills/mqc-fact-chronology-master/README.md",
+          "v3.1.0",
+          "README-v8.md"
+        ],
+        [
+          "README.md",
+          "v3.1.0",
+          "README.md"
+        ],
+        [
+          "LICENSE",
+          "v3.1.0",
+          "LICENSE"
+        ],
+        [
+          "LICENSE",
+          "v2.5.0",
+          "LICENSE-v2.5.0-MIT.txt"
+        ],
+        [
+          "LICENSE",
+          "v3.0.0",
+          "LICENSE-v3.0.0.txt"
+        ]
+      ],
+      "resolvedCommit": "23c06cff0d57eac685976d52cfeb8e418e1634fc",
+      "commitDate": "2026-12-07T10:44:48Z",
+      "tagsAtHead": [],
+      "tags": [
+        "v3.1.0",
+        "v3.0.0",
+        "v2.5.0",
+        "v2.4.0",
+        "v2.3.0",
+        "v2.2.0",
+        "v2.0.1",
+        "v2.0.0",
+        "v1.0.2",
+        "v1.0.1",
+        "v1.0.0",
+        "2.1.0"
+      ],
+      "partial": true,
+      "selectiveMeta": "SELECTIVE-AUDIT.json"
+    }
+  }
+}

@@ -1,5 +1,81 @@
-/**
- * 模块 4：合同审查（主页面独立板块 · 方案 B）前端 API 预留入口。
- * 后续新增合同审查与临时项目（temp_projects）接口统一定义于本文件，详细边界见 docs/architecture/modules.md。
- */
-export const contractReviewApi = {};
+import type {
+  ContractReviewConversionRequest,
+  ContractReviewConversionResponse,
+  ContractReviewListResponse,
+  ContractReviewMode,
+  ContractReviewRecord,
+  ContractReviewRole,
+  TempProjectListResponse,
+  TempProjectRecord
+} from '@litigation/shared';
+import { ApiError, BASE, req } from './client';
+
+export interface ContractReviewUploadOptions {
+  role: ContractReviewRole;
+  mode: ContractReviewMode;
+  contractType?: string;
+  tempProjectName?: string;
+  clientName?: string;
+}
+
+export interface ContractReviewDetailResult {
+  review: ContractReviewRecord;
+  tempProject: TempProjectRecord | null;
+}
+
+export interface TempProjectDetailResult {
+  tempProject: TempProjectRecord;
+  reviews: ContractReviewRecord[];
+}
+
+async function uploadContractReview(file: File, options: ContractReviewUploadOptions): Promise<{ review: ContractReviewRecord }> {
+  const form = new FormData();
+  form.append('file', file, file.name);
+  form.append('role', options.role);
+  form.append('mode', options.mode);
+  if (options.contractType?.trim()) form.append('contractType', options.contractType.trim());
+  if (options.tempProjectName?.trim()) form.append('tempProjectName', options.tempProjectName.trim());
+  if (options.clientName?.trim()) form.append('clientName', options.clientName.trim());
+  const res = await fetch(`${BASE}/api/contract-reviews`, {
+    method: 'POST',
+    headers: { 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': '1' },
+    body: form
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    let message = text || `HTTP ${res.status}`;
+    let code: string | undefined;
+    let details: Record<string, unknown> = {};
+    try {
+      const body = JSON.parse(text) as Record<string, unknown>;
+      message = String(body.error || body.message || text);
+      code = typeof body.code === 'string' ? body.code : undefined;
+      details = body;
+    } catch { /* plain text */ }
+    throw new ApiError(message, res.status, code, details);
+  }
+  return res.json() as Promise<{ review: ContractReviewRecord }>;
+}
+
+/** 模块 4：合同审查与临时项目（D-D3 真修订痕迹、D-D4 二次确认转正）。 */
+export const contractReviewApi = {
+  listContractReviews: (filters: { caseId?: string; tempProjectId?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (filters.caseId) params.set('caseId', filters.caseId);
+    if (filters.tempProjectId) params.set('tempProjectId', filters.tempProjectId);
+    const query = params.toString();
+    return req<ContractReviewListResponse>(`/api/contract-reviews${query ? `?${query}` : ''}`);
+  },
+  uploadContractReview,
+  getContractReview: (id: string) => req<ContractReviewDetailResult>(`/api/contract-reviews/${encodeURIComponent(id)}`),
+  contractReviewDownloadUrl: (id: string, kind: 'redline' | 'clean' | 'report') =>
+    `${BASE}/api/contract-reviews/${encodeURIComponent(id)}/download?kind=${kind}`,
+  listTempProjects: () => req<TempProjectListResponse>('/api/temp-projects'),
+  getTempProject: (id: string) => req<TempProjectDetailResult>(`/api/temp-projects/${encodeURIComponent(id)}`),
+  convertTempProject: (id: string, payload: ContractReviewConversionRequest) =>
+    req<ContractReviewConversionResponse>(`/api/temp-projects/${encodeURIComponent(id)}/convert`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+};

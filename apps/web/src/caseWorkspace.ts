@@ -1,5 +1,6 @@
 export const CASE_WORKSPACE_TABS = [
   { id: 'assistant', label: '办案' },
+  { id: 'fact-chronology', label: '事实梳理' },
   { id: 'todos', label: '待办事项' },
   { id: 'logs', label: '办案日志' },
   { id: 'info', label: '案情资料' }
@@ -18,6 +19,7 @@ export interface TabPanelLayout {
 /** Default 3-pane visibility per tab (V5 mode-aware shell). */
 export const DEFAULT_TAB_PANEL_LAYOUT: Record<CaseWorkspaceTab, TabPanelLayout> = {
   assistant: { showTree: true, showPreview: true },
+  'fact-chronology': { showTree: true, showPreview: false },
   todos: { showTree: true, showPreview: false },
   logs: { showTree: false, showPreview: true },
   info: { showTree: true, showPreview: false }
@@ -27,6 +29,7 @@ export function normalizeCaseWorkspaceTab(tab?: LegacyCaseWorkspaceTab): CaseWor
   if (tab === 'deadlines' || tab === 'todos-logs' || tab === 'todos') return 'todos';
   if (tab === 'logs') return 'logs';
   if (tab === 'info') return 'info';
+  if (tab === 'fact-chronology') return 'fact-chronology';
   return 'assistant';
 }
 

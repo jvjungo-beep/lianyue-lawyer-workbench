@@ -242,8 +242,8 @@ class MixedSubjectTests(unittest.TestCase):
                 defendant="广州某公司", cause="买卖合同纠纷",
             ))
             self.assertTrue(result["success"], result["errors"])
-            # 含组织当事人 → 走组织分支（含法定代表人身份证明）
-            self.assertEqual(len(result["files"]), 5)
+            # 含组织当事人 → 走组织分支（含法定代表人身份证明、诉讼风险告知书）
+            self.assertEqual(len(result["files"]), 6)
             kinds = {name: entry["kind"] for name, entry in result["manifest"].items()}
             self.assertIn("legal_rep_certificate", kinds.values())
             certificate = g._document_text(g.Document(result["files"]["03法定代表人身份证明.docx"]))

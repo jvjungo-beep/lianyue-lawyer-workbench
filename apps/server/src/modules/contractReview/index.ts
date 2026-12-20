@@ -4,3 +4,5 @@
  * 详细边界见 docs/architecture/modules.md。
  */
 export const CONTRACT_REVIEW_MODULE = 'contract-review' as const;
+
+export * from './contractReviewService.js';

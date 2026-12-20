@@ -16,6 +16,7 @@ import { teamCollabApi } from './api/teamCollab';
 import { contractReviewApi } from './api/contractReview';
 import { retainerApi } from './api/retainer';
 import { caseAnalysisApi } from './api/caseAnalysis';
+import { factChronologyApi } from './api/factChronology';
 
 /**
  * 统一向后兼容导出：各业务模块 API 已按 8+1 架构拆分至 apps/web/src/api/*.ts，
@@ -28,6 +29,7 @@ export const api = {
   ...teamCollabApi,
   ...contractReviewApi,
   ...retainerApi,
-  ...caseAnalysisApi
+  ...caseAnalysisApi,
+  ...factChronologyApi
 };
 export { draftingApi } from './api/drafting';

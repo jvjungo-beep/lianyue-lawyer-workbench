@@ -1,0 +1,39 @@
+{
+  "contract_version": "1.0.0",
+  "receipt_id": "LR-014-002",
+  "kind": "law",
+  "verified_at": "2026-12-18T00:35:09+08:00",
+  "verifier": "DSH legal-verification skill (yuandian primary via MCP; pkulaw secondary via MCP)",
+  "statute": {
+    "law_name": "中华人民共和国民事诉讼法",
+    "article_no": "第四十七条",
+    "article_text": "审判人员有下列情形之一的，应当自行回避，当事人有权用口头或者书面方式申请他们回避：\n（一）是本案当事人或者当事人、诉讼代理人近亲属的；\n（二）与本案有利害关系的；\n（三）与本案当事人、诉讼代理人有其他关系，可能影响对案件公正审理的。\n审判人员接受当事人、诉讼代理人请客送礼，或者违反规定会见当事人、诉讼代理人的，当事人有权要求他们回避。\n审判人员有前款规定的行为的，应当依法追究法律责任。\n前三款规定，适用于法官助理、书记员、司法技术人员、翻译人员、鉴定人、勘验人。",
+    "effective_status": "现行有效",
+    "effective_date": "2024-01-01",
+    "issuing_body": "全国人大常委会",
+    "version_note": "中华人民共和国民事诉讼法(2023修正)第四十七条；施行日期 2024-01-01"
+  },
+  "primary_source": {
+    "provider": "yuandian",
+    "tool": "yuandian_get_legal_article_detail",
+    "url": "https://ydzk.chineselaw.com/zxt/statuteDetail/detailPage/f1b65a4dca3d6472206978435e2ea215?text=47",
+    "retrieved_at": "2026-12-18T00:18:05+08:00",
+    "quote": "审判人员有下列情形之一的，应当自行回避，当事人有权用口头或者书面方式申请他们回避：\n（一）是本案当事人或者当事人、诉讼代理人近亲属的；\n（二）与本案有利害关系的；\n（三）与本案当事人、诉讼代理人有其他关系，可能影响对案件公正审理的。\n审判人员接受当事人、诉讼代理人请客送礼，或者违反规定会见当事人、诉讼代理人的，当事人有权要求他们回避。\n审判人员有前款规定的行为的，应当依法追究法律责任。\n前三款规定，适用于法官助理、书记员、司法技术人员、翻译人员、鉴定人、勘验人。"
+  },
+  "secondary_source": {
+    "provider": "pkulaw",
+    "tool": "search_law_articles",
+    "url": "https://www.pkulaw.com/chl/55ada7bc4fc9d8ccbdfb.html?way=mcp#tiao_47",
+    "retrieved_at": "2026-12-18T00:18:05+08:00",
+    "quote": "第四十七条　审判人员有下列情形之一的，应当自行回避，当事人有权用口头或者书面方式申请他们回避：\n（一）是本案当事人或者当事人、诉讼代理人近亲属的；\n（二）与本案有利害关系的；\n（三）与本案当事人、诉讼代理人有其他关系，可能影响对案件公正审理的。\n审判人员接受当事人、诉讼代理人请客送礼，或者违反规定会见当事人、诉讼代理人的，当事人有权要求他们回避。\n审判人员有前款规定的行为的，应当依法追究法律责任。\n前三款规定，适用于法官助理、书记员、司法技术人员、翻译人员、鉴定人、勘验人。"
+  },
+  "dual_source": true,
+  "fallback": {
+    "from": "pkulaw",
+    "reason": "provider_status --refresh 于 2026-12-18 检测为 points_exhausted；本次 MCP 语义检索仍返回结果，已作为第二来源复验",
+    "detected_at": "2026-12-18T00:00:00+08:00"
+  },
+  "conclusion": "现行有效",
+  "cross_check_notes": "元典与北大法宝两源条文原文一致（仅排版/全半角标点差异，已标准化比对）；两源均显示现行有效。",
+  "limitations": "仅核验法条现行文本与有效性；引文与案件请求的对应性、是否适用需承办律师结合案情判断。"
+}

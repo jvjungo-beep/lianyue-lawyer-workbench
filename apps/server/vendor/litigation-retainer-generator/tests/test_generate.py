@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import copy
 from datetime import date
+import hashlib
 import importlib.util
 import json
 import os
@@ -228,12 +229,14 @@ class TemplateSafetyTests(unittest.TestCase):
                 "02民事授权委托书.docx",
                 "⭐当事人需提供的材料清单.docx",
                 "04律师事务所函.docx",
+                "06诉讼风险告知书.docx",
             ],
             "个人-固定": [
                 "01民事委托代理合同.docx",
                 "02民事授权委托书.docx",
                 "⭐当事人需提供的材料清单.docx",
                 "04律师事务所函.docx",
+                "06诉讼风险告知书.docx",
             ],
             "公司-半风险": [
                 "01民事委托代理合同.docx",
@@ -241,6 +244,7 @@ class TemplateSafetyTests(unittest.TestCase):
                 "03法定代表人身份证明.docx",
                 "⭐贵公司需提供的材料清单.docx",
                 "05律师事务所函.docx",
+                "06诉讼风险告知书.docx",
             ],
             "公司-固定": [
                 "01民事委托代理合同.docx",
@@ -248,6 +252,7 @@ class TemplateSafetyTests(unittest.TestCase):
                 "03法定代表人身份证明.docx",
                 "⭐贵公司需提供的材料清单.docx",
                 "05律师事务所函.docx",
+                "06诉讼风险告知书.docx",
             ],
             "刑事": [
                 "01刑事辩护委托合同.docx",
@@ -279,8 +284,8 @@ class TemplateSafetyTests(unittest.TestCase):
                 self.assertEqual(serials, expected, f"{profile}/{name}")
 
     def test_manifest_counts(self):
-        self.assertEqual(len(g.TEMPLATE_MANIFEST["个人-固定"]), 4)
-        self.assertEqual(len(g.TEMPLATE_MANIFEST["公司-固定"]), 5)
+        self.assertEqual(len(g.TEMPLATE_MANIFEST["个人-固定"]), 5)
+        self.assertEqual(len(g.TEMPLATE_MANIFEST["公司-固定"]), 6)
         self.assertEqual(len(g.TEMPLATE_MANIFEST["刑事"]), 4)
         self.assertEqual(len(g.TEMPLATE_MANIFEST["常年法律顾问"]), 1)
         for profile in ["个人-固定", "个人-半风险"]:
@@ -289,6 +294,27 @@ class TemplateSafetyTests(unittest.TestCase):
         for profile in ["公司-固定", "公司-半风险"]:
             self.assertIn("05律师事务所函.docx", g.TEMPLATE_MANIFEST[profile])
             self.assertNotIn("一审所函.docx", g.TEMPLATE_MANIFEST[profile])
+        for profile in ["个人-固定", "个人-半风险", "公司-固定", "公司-半风险"]:
+            self.assertIn("06诉讼风险告知书.docx", g.TEMPLATE_MANIFEST[profile])
+        for profile in ["刑事", "常年法律顾问"]:
+            self.assertNotIn("06诉讼风险告知书.docx", g.TEMPLATE_MANIFEST[profile])
+
+    def test_litigation_risk_notice_is_static_confirmed_text(self):
+        profiles = ["个人-固定", "个人-半风险", "公司-固定", "公司-半风险"]
+        hashes = set()
+        for profile in profiles:
+            path = g.TEMPLATE_DIR / profile / "06诉讼风险告知书.docx"
+            text = g._document_text(g.Document(path))
+            self.assertNotIn("{{", text, path)
+            self.assertIn("诉讼风险告知书", text)
+            self.assertIn("为了充分保护当事人的合法权益，使当事人悉知诉讼中存在的风险", text)
+            self.assertIn("7、诉讼时效风险。当事人应在法律规定的诉讼时效内向法院提起诉讼，逾期则其权利不受法律保护。（以下无正文）", text)
+            self.assertIn("委托人确认（签章）：", text)
+            self.assertIn("签署时间：202   年      月     日", text)
+            self.assertEqual(g._kind_for_template(profile, path.name), "litigation_risk_notice")
+            hashes.add(hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(len(hashes), 1, "四个民事分支应使用同一份固定风险告知书")
+        self.assertEqual(g.REQUIRED_PLACEHOLDERS["litigation_risk_notice"], ())
 
     def test_missing_template_fails_without_deleting_others(self):
         with tempfile.TemporaryDirectory() as td:
@@ -377,7 +403,7 @@ class GenerationIntegrationTests(unittest.TestCase):
             for template in g.ensure_templates(profile):
                 text = g._document_text(g.Document(template))
                 self.assertNotIn("2026", text, template)
-                if "清单" not in template.name and "身份证明" not in template.name:
+                if "清单" not in template.name and "身份证明" not in template.name and "诉讼风险告知书" not in template.name:
                     self.assertIn("{{YEAR}}", text, template)
 
     def test_selected_civil_authorization_keeps_the_signer_and_neutral_case_caption(self):
@@ -450,7 +476,7 @@ class GenerationIntegrationTests(unittest.TestCase):
             second = g.generate_documents(copy.deepcopy(params))
             self.assertTrue(first["success"], first["errors"])
             self.assertTrue(second["success"], second["errors"])
-            self.assertEqual(len(first["files"]), 4)
+            self.assertEqual(len(first["files"]), 5)
             self.assertNotEqual(first["output_dir"], second["output_dir"])
             self.assertIn("张三", Path(first["output_dir"]).name)
             self.assertIn("李四", Path(first["output_dir"]).name)
@@ -473,9 +499,11 @@ class GenerationIntegrationTests(unittest.TestCase):
                 "02民事授权委托书.docx",
                 "⭐当事人需提供的材料清单.docx",
                 "04律师事务所函.docx",
+                "06诉讼风险告知书.docx",
             ])
             self.assertEqual(individual["manifest"]["01民事委托代理合同.docx"]["kind"], "civil_contract")
             self.assertEqual(individual["manifest"]["02民事授权委托书.docx"]["kind"], "civil_authorization")
+            self.assertEqual(individual["manifest"]["06诉讼风险告知书.docx"]["kind"], "litigation_risk_notice")
 
             self.assertTrue(organization["success"], organization["errors"])
             self.assertEqual(list(organization["files"]), [
@@ -484,9 +512,11 @@ class GenerationIntegrationTests(unittest.TestCase):
                 "03法定代表人身份证明.docx",
                 "⭐贵公司需提供的材料清单.docx",
                 "05律师事务所函.docx",
+                "06诉讼风险告知书.docx",
             ])
             self.assertEqual(organization["manifest"]["01民事委托代理合同.docx"]["kind"], "civil_contract_org")
             self.assertEqual(organization["manifest"]["02民事授权委托书.docx"]["kind"], "civil_authorization_org")
+            self.assertEqual(organization["manifest"]["06诉讼风险告知书.docx"]["kind"], "litigation_risk_notice")
 
             self.assertTrue(criminal["success"], criminal["errors"])
             self.assertEqual(list(criminal["files"]), [
@@ -510,7 +540,7 @@ class GenerationIntegrationTests(unittest.TestCase):
             )
             result = g.generate_documents(params)
             self.assertTrue(result["success"], result["errors"])
-            self.assertEqual(len(result["files"]), 5)
+            self.assertEqual(len(result["files"]), 6)
             for path in result["files"].values():
                 self.assertTrue(zipfile.is_zipfile(path), path)
                 g.Document(path)
@@ -555,7 +585,7 @@ class GenerationIntegrationTests(unittest.TestCase):
             )
             result = g.generate_documents(params, create_case=True)
             self.assertTrue(result["success"], result["errors"])
-            self.assertEqual(len(result["files"]), 5)
+            self.assertEqual(len(result["files"]), 6)
             self.assertIsNone(result["delivery_checklist"])
             copied_names = {path.name for path in (Path(result["case_dir"]) / "01委托手续").iterdir()}
             self.assertEqual(copied_names, set(result["files"]))
@@ -1055,7 +1085,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             payload = json.loads(result_file.read_text(encoding="utf-8"))
             self.assertTrue(payload["success"], payload["errors"])
-            self.assertEqual(len(payload["files"]), 5)
+            self.assertEqual(len(payload["files"]), 6)
             self.assertIsNotNone(payload["case_dir"])
             self.assertIsNone(payload["delivery_checklist"])
             self.assertNotIn("00委托材料交付清单.docx", payload["manifest"])

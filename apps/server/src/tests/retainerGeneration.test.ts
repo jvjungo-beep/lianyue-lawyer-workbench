@@ -169,10 +169,10 @@ test('刑事本人委托：凭明确“本人”关系放行，关系不明时�
 
 test('六分支真实生成：民事个人/组织 × 固定/半风险、刑事、常法；逐份核对单双律师与占位符', async () => {
   const branches: Array<{ request: RetainerGenerationRequest; count: number; category: 'civil' | 'criminal' | 'retainer'; term?: string }> = [
-    { category: 'civil', count: 4, request: civilRequest('') },
-    { category: 'civil', count: 4, request: { ...civilRequest(''), feeType: 'semi-risk', feeAmount: undefined, upfrontFee: '30000', riskRate: '12.50%', feeDesc: '前期30000元，按执行回款12.50%' } },
-    { category: 'civil', count: 5, request: { ...civilRequest(''), partyType: 'organization', plaintiff: '合成甲科技有限公司', feeAmount: '80000', feeDesc: '8万元', legalRep: '合成法定代表人', legalRepPosition: '执行董事' } },
-    { category: 'civil', count: 5, request: { ...civilRequest(''), partyType: 'organization', plaintiff: '合成甲科技有限公司', feeType: 'semi-risk', feeAmount: undefined, upfrontFee: '3万元', riskRate: '5%', feeDesc: '前期3万元加回款5%', legalRep: '合成法定代表人', legalRepPosition: '执行董事' } },
+    { category: 'civil', count: 5, request: civilRequest('') },
+    { category: 'civil', count: 5, request: { ...civilRequest(''), feeType: 'semi-risk', feeAmount: undefined, upfrontFee: '30000', riskRate: '12.50%', feeDesc: '前期30000元，按执行回款12.50%' } },
+    { category: 'civil', count: 6, request: { ...civilRequest(''), partyType: 'organization', plaintiff: '合成甲科技有限公司', feeAmount: '80000', feeDesc: '8万元', legalRep: '合成法定代表人', legalRepPosition: '执行董事' } },
+    { category: 'civil', count: 6, request: { ...civilRequest(''), partyType: 'organization', plaintiff: '合成甲科技有限公司', feeType: 'semi-risk', feeAmount: undefined, upfrontFee: '3万元', riskRate: '5%', feeDesc: '前期3万元加回款5%', legalRep: '合成法定代表人', legalRepPosition: '执行董事' } },
     { category: 'criminal', count: 4, request: { ...civilRequest(''), caseType: 'criminal', partyType: undefined, plaintiff: '合成委托人家属', defendant: '合成嫌疑人', cause: undefined, crime: '盗窃', feeAmount: '50000', feeDesc: '50000元', detention: '合成看守所', clientRelationship: '父子' } },
     { category: 'retainer', count: 1, request: { ...civilRequest(''), caseType: 'legal_counsel', partyType: undefined, plaintiff: '合成顾问有限公司', defendant: undefined, cause: undefined, counselStartDate: '2026-01-01', counselEndDate: '2026-06-30', counselTerm: '六个月' }, term: '六个月' }
   ];
@@ -257,7 +257,7 @@ test('案件根目录按案内登记 relPath=文件名，案外目录仍不登�
   const rootResult = await generateRetainerDocuments({ ...civilRequest(rootCase.profile.caseId), targetDir: rootCase.rootPath });
   assert.equal(rootResult.success, true, rootResult.errors.join('；'));
   assert.equal(rootResult.batchDirRelPath, '');
-  assert.equal(rootResult.files.length, 4);
+  assert.equal(rootResult.files.length, 5);
   assert.ok(rootResult.files.every((file) => file.relPath === file.fileName && !file.relPath.includes('/')));
   assert.deepEqual(listDocuments(rootCase.profile.caseId).map((doc) => doc.relPath).sort(), rootResult.files.map((file) => file.fileName).sort());
 
@@ -293,11 +293,11 @@ test('重复与并发生成使用排他复制和同名后缀，不覆盖且索�
   const [third, fourth] = await Promise.all([generateRetainerDocuments(request), generateRetainerDocuments(request)]);
   for (const result of [first, second, third, fourth]) assert.equal(result.success, true, result.errors.join('；'));
   const results = [first, second, third, fourth].flatMap((result) => result.files);
-  assert.equal(results.length, 16);
-  assert.equal(new Set(results.map((file) => file.fileName)).size, 16);
+  assert.equal(results.length, 20);
+  assert.equal(new Set(results.map((file) => file.fileName)).size, 20);
   assert.ok(results.some((file) => file.fileName.includes('（2）')));
   assert.ok(results.some((file) => file.fileName.includes('（4）')));
-  assert.equal(listDocuments(created.profile.caseId).length, 16);
+  assert.equal(listDocuments(created.profile.caseId).length, 20);
   for (const file of results) assert.ok(fs.existsSync(path.join(created.rootPath, file.relPath)), file.relPath);
 });
 

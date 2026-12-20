@@ -1,0 +1,155 @@
+{
+  "acceptanceDate": "2026-12-18",
+  "dd6": {
+    "status": "BLOCKED_PENDING_LAWYER_MATERIAL",
+    "zipEvaluationStillValid": true,
+    "zipRegression": {
+      "groupsTotal": 9,
+      "groupsPass": 7,
+      "groupsFail": 2,
+      "failedGroups": [
+        "test_closure.py",
+        "test_runner_contract.py"
+      ],
+      "failCause": "测试/入口硬编码 Windows 路径 D:\\work station\\station2\\写文书项目\\...，macOS 无法打开该路径；非业务断言失败",
+      "passedGroups": [
+        "test_adapters.py",
+        "test_party_info.py",
+        "test_scenarios.py",
+        "test_retainer.py",
+        "test_evidence_gate.py",
+        "test_humanizer_lock.py",
+        "test_lint_checkbox.py"
+      ]
+    },
+    "inventory": {
+      "exists": true,
+      "fileCount": 218,
+      "lawyerLetterNamed": [],
+      "propertyPreservationTemplates": [
+        "retainer-templates/程序性文书/A-程序启动与推进/A1 财产保全申请书.docx"
+      ],
+      "proceduralTemplates": [
+        "retainer-templates/程序性文书/A-程序启动与推进/A4 证据保全申请书.docx",
+        "retainer-templates/程序性文书/A-程序启动与推进/A9 证人出庭作证申请书.docx",
+        "retainer-templates/程序性文书/A-程序启动与推进/A5 先予执行申请书.docx",
+        "retainer-templates/程序性文书/A-程序启动与推进/A2 律师调查令申请书.docx",
+        "retainer-templates/程序性文书/A-程序启动与推进/A6 鉴定申请书.docx",
+        "retainer-templates/程序性文书/A-程序启动与推进/A8 延期开庭申请书.docx",
+        "retainer-templates/程序性文书/A-程序启动与推进/A1 财产保全申请书.docx",
+        "retainer-templates/程序性文书/A-程序启动与推进/A7 延期举证申请书.docx",
+        "retainer-templates/程序性文书/B-诉的处分与当事人变更/B7 撤回上诉申请书.docx",
+        "retainer-templates/程序性文书/B-诉的处分与当事人变更/B2 撤回部分被告起诉申请书.docx",
+        "retainer-templates/程序性文书/B-诉的处分与当事人变更/B1 撤回起诉申请书.docx",
+        "retainer-templates/程序性文书/B-诉的处分与当事人变更/B4 新增诉讼请求申请书.docx",
+        "retainer-templates/程序性文书/B-诉的处分与当事人变更/B3 变更诉讼请求申请书.docx",
+        "retainer-templates/程序性文书/B-诉的处分与当事人变更/B5 撤回部分诉讼请求申请书.docx",
+        "retainer-templates/程序性文书/B-诉的处分与当事人变更/B6 追加被告申请书.docx",
+        "retainer-templates/程序性文书/D-审级救济与程序障碍/D1 管辖异议申请书.docx",
+        "retainer-templates/程序性文书/D-审级救济与程序障碍/D2 回避申请书.docx",
+        "retainer-templates/程序性文书/C-保全配套与执行/C2 解除保全申请书.docx",
+        "retainer-templates/程序性文书/C-保全配套与执行/C1 续行查封冻结申请书.docx",
+        "retainer-templates/程序性文书/C-保全配套与执行/C5 追加被执行人申请书.docx"
+      ],
+      "officialTemplatesCount": 67,
+      "retainerTemplatesCount": 35,
+      "licenseFiles": [],
+      "licenseHits": [
+        {
+          "file": "SKILL.md",
+          "hit": "未经授权不得修改"
+        }
+      ]
+    },
+    "workbenchLawyerLetterTemplate": null,
+    "workbenchModule7Route": {
+      "file": "apps/server/src/routes/drafting.ts",
+      "state": "skeleton no-op",
+      "note": "无 D-D6 律师确认样板/字段或接口；本轮未制作新模板"
+    },
+    "blockedBecause": [
+      "无律师确认的律师函/财产保全申请书等格式样板或字段清单（D-D6）",
+      "zip 中无律师函模板；仅有程序性文书候选 A1 等",
+      "zip 强依赖 KAI/humanizer/element-filler 三源，外部内容源不在仓库",
+      "模板/来源许可待确认",
+      "模块6确认版事实流程未拍板/未实现（依赖 P1-6 决策）"
+    ]
+  },
+  "p0_5_templateGaps": {
+    "status": "BLOCKED_PENDING_LAWYER_CONFIRMATION",
+    "registryVersion": "retainer-templates-v1",
+    "templateCount": 23,
+    "verificationOk": true,
+    "missingKeywordMatchesInCurrentTemplates": [],
+    "knownGapItems": [
+      "风险告知书",
+      "电子送达地址确认书",
+      "常法配套材料",
+      "公司委托补充文件",
+      "刑事被害人代理手续等（待确认清单/优先级/样板）"
+    ],
+    "doesNotImplyMissingBecauseBusinessChoice": true,
+    "note": "现有注册表 23 份模板 hash/槽位校验通过；关键词清点未发现上述缺口类型。律师确认前不擅自补制/冻结现有模板。"
+  },
+  "licensing": {
+    "legalFactChronology": {
+      "sourceZipLicenseFiles": [],
+      "sourceLicenseHits": [],
+      "embeddedLicenseFiles": [],
+      "status": "TBD_BEFORE_EXTERNAL_REDISTRIBUTION",
+      "internalUseOnlyThisRound": true,
+      "sourceProvenance": {
+        "sourceFiles": 49,
+        "repoFiles": 28,
+        "identical": 23,
+        "repoOnly": [
+          "INTEGRATION.md",
+          "VENDORED.md"
+        ],
+        "sourceOnly": [
+          "scripts/ocr/build_lexicon.py",
+          "scripts/ocr/carrier_markdown.py",
+          "scripts/ocr/check_corrections.py",
+          "scripts/ocr/consensus_fix.py",
+          "scripts/ocr/convert.py",
+          "scripts/ocr/cross_check.py",
+          "scripts/ocr/high_dpi_crop.py",
+          "scripts/ocr/layout_caller.py",
+          "scripts/ocr/lib.py",
+          "scripts/ocr/migrate_archive.py",
+          "scripts/ocr/normalize_ocr.py",
+          "scripts/ocr/optimize_file.py",
+          "scripts/ocr/page_index.py",
+          "scripts/ocr/postcheck.py",
+          "scripts/ocr/rebuild_paged.py",
+          "scripts/ocr/references/confusable_pairs.txt",
+          "scripts/ocr/references/field_names.txt",
+          "scripts/ocr/references/lexicon.tsv",
+          "scripts/ocr/references/lexicon_case_template.tsv",
+          "scripts/ocr/references/output_schema.md",
+          "scripts/ocr/requirements.txt",
+          "scripts/ocr/smoke_test.py",
+          "scripts/ocr/split_pdf.py"
+        ],
+        "modified": [
+          "SKILL.md",
+          "references/ocr-workflow.md",
+          "tests/test_workflow.py"
+        ],
+        "cachesInRepo": [],
+        "licenseFiles": []
+      }
+    },
+    "module7Zip": {
+      "licenseFiles": [],
+      "licenseHits": [
+        {
+          "file": "SKILL.md",
+          "hit": "未经授权不得修改"
+        }
+      ],
+      "status": "TBD_BEFORE_REDISTRIBUTION",
+      "note": "KAI 声明未经授权不得修改/改编/二次分发；zip 内无独立许可证文件；仅评估未引入代码/模板"
+    }
+  }
+}
