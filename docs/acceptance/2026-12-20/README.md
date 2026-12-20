@@ -48,3 +48,7 @@
 ## 5. 脱敏口径
 
 - 没有真实案卷内容、API Key、数据库/WAL 或本机个人路径进入本目录；报告中的 ID 均为临时隔离库生成的 `case_*`/`crev_*`；`outDir` 已删除。截图仅保存在系统临时目录，不作为仓库证据。
+
+## 6. G-08 只读核查（技能发现范围）
+
+- 见 [g08-skill-discovery-audit.md](g08-skill-discovery-audit.md)：静态核对已安装 DSH `skill-filesystem` 与 `dshBridge.ts`，并用隔离临时目录跑提供方探针；结论为常规案内 Agent 的默认技能根不包含仓库 `skills/`（17 个技能），只有微信主 Agent 显式注入 `customSkillDirs`。未改代码/权限/配置，DEC-04 仍待拍板。
