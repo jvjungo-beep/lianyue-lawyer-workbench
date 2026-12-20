@@ -257,7 +257,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
       });
       setSelected(result.review);
       setReviews((current) => [result.review, ...current.filter((item) => item.id !== result.review.id)]);
-      setSubmitMessage('审查完成：已生成带真实修订痕迹的 Word 与清洁版。请下载核对每一项修订和批注。');
+      setSubmitMessage('审查完成：已生成带真实修订痕迹的 Word 与清洁版。请下载核对每一项修订和批注；未执行/转人工项需律师逐条人工处理。');
       setFile(null);
       notify('合同审查完成：真实 w:ins/w:del 与批注已生成');
       void loadReviews(result.review.id);
@@ -360,7 +360,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">写回模式</label>
                   <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs leading-5 text-slate-600">
-                    full-fix：对可写回项尽量修订，其余明确列为跳过
+                    full-fix（唯一可提交模式）：对可写回项尽量自动修订；未执行/转人工项会在结果中明确列出，需律师逐条人工处理。partial 仅保留历史记录回读。
                   </div>
                 </div>
               </div>
@@ -437,7 +437,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                           {selected.status === 'succeeded' ? '已生成真修订版' : selected.status === 'failed' ? '审查失败' : '审查中'}
                         </span>
                         <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-600">
-                          {selected.role} · {selected.mode}{selected.contractType ? ` · ${selected.contractType}` : ''}
+                          {selected.role} · {selected.mode === 'partial' ? 'partial（历史模式，仅回读）' : selected.mode === 'full-fix' ? 'full-fix（唯一可提交模式）' : selected.mode}{selected.contractType ? ` · ${selected.contractType}` : ''}
                         </span>
                       </div>
                       <div className="mt-1 break-all text-[11px] text-slate-400">
@@ -487,6 +487,11 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                       <div className="mt-2 text-[11px] text-slate-400">
                         修订版 SHA-256 {selected.redlineSha256?.slice(0, 16) || '—'}… · 清洁版 SHA-256 {selected.cleanSha256?.slice(0, 16) || '—'}… · 原件未被覆盖
                       </div>
+                      {selected.skipped.length > 0 && (
+                        <div className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] leading-5 text-amber-900">
+                          有 {selected.skipped.length} 项未自动执行或转人工，需律师逐条人工处理，不代表全部修订已完成。
+                        </div>
+                      )}
 
                       <div className="mt-4">
                         <div className="mb-2 flex items-center justify-between">
@@ -516,7 +521,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
 
                       {selected.skipped.length > 0 && (
                         <details className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                          <summary className="cursor-pointer font-medium">未执行或转人工的修订项 {selected.skipped.length} 项</summary>
+                          <summary className="cursor-pointer font-medium">未执行或转人工的修订项 {selected.skipped.length} 项（需律师逐条人工处理）</summary>
                           <ul className="mt-2 list-disc space-y-1 pl-5 text-[11px] leading-5">
                             {selected.skipped.map((item, index) => (
                               <li key={`${item.id || 'skip'}-${index}`}>{item.category || item.id || '未命名项'}：{item.reason}</li>

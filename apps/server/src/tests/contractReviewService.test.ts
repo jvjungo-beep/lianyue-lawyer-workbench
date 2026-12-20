@@ -107,10 +107,13 @@ test('HTTP 上传合成合同：生成真实 w:ins/w:del/批注 DOCX；不建正
   assert.equal(review.caseId, null);
   assert.ok(Number(review.applied) >= 1);
   assert.ok(Array.isArray(review.risks) && (review.risks as unknown[]).length >= 1);
+  assert.ok(Array.isArray(review.skipped), 'full-fix 结果必须保留 skipped 列表而不是丢弃/当作已处理');
   assert.equal(review.redlineAvailable, true);
   assert.equal(review.cleanAvailable, true);
   assert.equal(review.reportAvailable, true);
   const reviewId = String(review.id);
+  const storedSkipped = getDb().prepare('SELECT skipped_json FROM contract_reviews WHERE id = ?').get(reviewId) as { skipped_json: string };
+  assert.ok(Array.isArray(JSON.parse(storedSkipped.skipped_json)), 'skipped_json 必须持久化供界面/验收展开');
   const tempProjectId = String(review.tempProjectId);
   assert.equal(listCases().length, casesBefore, '提交审查不得创建 cases 表记录');
 
