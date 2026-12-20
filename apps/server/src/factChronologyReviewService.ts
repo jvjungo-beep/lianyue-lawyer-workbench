@@ -403,8 +403,14 @@ export async function exportFactChronologyBatch(
       const suffix = `fact-chronology-${revisionId}.${format === 'json' ? 'json' : 'md'}`;
       const baseName = `事实梳理确认版_${batchFolder}_${revisionId}`;
       if (format === 'markdown') {
+        const reviewerLabel = String(record?.reviewer || '').replace(/[\r\n]+/g, ' ').trim() || '（未记录）';
+        const reviewedAtLabel = String(record?.reviewed_at || '').trim() || '（未记录）';
+        const partialNotice = manifest.status === 'partial'
+          ? '当前修订状态为 partial（部分待核），封存不等于全部事实已核实；残余 warnings 仍保留。'
+          : '';
+        const attestationHeader = `> 复核声明：本确认版为律师本机自署复核记录（复核人：${reviewerLabel}；复核时间：${reviewedAtLabel}），不等同于账号、执业身份或电子签章认证。${partialNotice}\n\n`;
         return {
-          content: Buffer.from(reportText, 'utf-8'),
+          content: Buffer.from(attestationHeader + reportText, 'utf-8'),
           fileName: `${baseName}.md`,
           mimeType: 'text/markdown; charset=utf-8',
           revisionDigest: currentDigest,
@@ -430,7 +436,9 @@ export async function exportFactChronologyBatch(
           reviewedAt: record?.reviewed_at || '',
           confirmation: record?.confirmation || '',
           notes: record?.notes || '',
-          scope: record?.scope || 'batch'
+          scope: record?.scope || 'batch',
+          attestation: 'self_attested_local',
+          identityVerified: false
         },
         sourceCitationContract: {
           schemaVersion: 1,

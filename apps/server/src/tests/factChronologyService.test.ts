@@ -410,6 +410,8 @@ test('单批事实治理：真实清单复核→独立二次确认封存→仅�
   assert.equal(bundle.revisionDigest, digest);
   assert.equal(bundle.publicationDigest, finalized.publicationDigest);
   assert.equal(bundle.review.reviewer, '合成复核律师');
+  assert.equal(bundle.review.attestation, 'self_attested_local');
+  assert.equal(bundle.review.identityVerified, false);
   assert.equal(bundle.facts.length, 2);
   assert.equal(bundle.excerpts.length, 2);
   assert.equal(bundle.persons.length, 2);
@@ -426,7 +428,9 @@ test('单批事实治理：真实清单复核→独立二次确认封存→仅�
 
   const markdownExport = await exportFactChronologyBatch(caseId, folder, revisionId, digest, 'markdown');
   assert.match(markdownExport.fileName, /\.md$/);
-  assert.equal(markdownExport.content.toString('utf-8'), bundle.report);
+  const markdownText = markdownExport.content.toString('utf-8');
+  assert.match(markdownText, /> 复核声明：本确认版为律师本机自署复核记录（复核人：合成复核律师；复核时间：.+），不等同于账号、执业身份或电子签章认证。/);
+  assert.ok(markdownText.endsWith(bundle.report), '自署声明后应保留封存报告原文');
 
   await assert.rejects(
     () => finalizeFactChronology(caseId, folder, { revisionId, expectedRevisionDigest: digest, confirm: true }),
@@ -443,6 +447,68 @@ test('单批事实治理：真实清单复核→独立二次确认封存→仅�
   assert.ok(audit.some((row) => row.action === 'export' && row.outcome === 'success'));
   assert.ok(audit.some((row) => row.outcome === 'failed' && row.code === 'FACT_REVISION_STALE'));
   assert.equal(auditRaw.includes(root), false, '审计日志不得含本机绝对路径');
+});
+
+test('partial 事实批次可复核/封存/导出，确认版 JSON 与 Markdown 保留 partial 与 warnings', async () => {
+  const { caseId, batch } = await seedGovernanceCandidate('事实治理部分待核');
+  const folder = batch.batchFolder;
+  const revisionId = batch.revisionId;
+  const revisionAbs = path.join(root, '.litigation_index', 'fact-chronology', caseId, folder, 'work', 'revisions', revisionId);
+  const excerptsPath = path.join(revisionAbs, 'excerpts.jsonl');
+  const excerpts = fs.readFileSync(excerptsPath, 'utf-8').trim().split(/\r?\n/).map((line) => JSON.parse(line) as Record<string, unknown>);
+  excerpts[0].verification_status = 'unresolved';
+  fs.writeFileSync(excerptsPath, excerpts.map((row) => JSON.stringify(row)).join('\n') + '\n', 'utf-8');
+  const metaPath = path.join(revisionAbs, 'workbench-meta.json');
+  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as Record<string, any>;
+  meta.validation = { ...(meta.validation || {}), status: 'partial', errors: [], warnings: ['Q1: 原文或原件待核'] };
+  fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
+
+  const partialView = getFactChronologyView(caseId).batches.find((item) => item.batchFolder === folder);
+  assert.ok(partialView);
+  assert.equal(partialView.status, 'partial');
+  assert.equal(partialView.reviewed, false);
+  assert.ok((partialView.validation?.warnings || []).length > 0, 'partial 候选应带待核提示');
+  const digest = partialView.revisionDigest;
+  await assert.rejects(
+    () => exportFactChronologyBatch(caseId, folder, revisionId, digest, 'json'),
+    (error: unknown) => error instanceof Error && 'code' in error && error.code === 'FACT_NOT_FINALIZED'
+  );
+
+  await reviewFactChronology(caseId, folder, {
+    revisionId,
+    expectedRevisionDigest: digest,
+    reviewer: '合成部分复核律师',
+    confirmation: FACT_CHRONOLOGY_REVIEW_CONFIRMATION,
+    checklist: allReviewChecklistTrue(),
+    notes: '已知悉 partial 待核项'
+  });
+  const finalized = await finalizeFactChronology(caseId, folder, {
+    revisionId, expectedRevisionDigest: digest, confirm: true
+  });
+  assert.equal(finalized.finalized, true);
+  assert.equal(finalized.status, 'partial', 'partial 批次封存后仍应标注 partial');
+  const afterFinalize = getFactChronologyView(caseId).batches.find((item) => item.batchFolder === folder);
+  assert.ok(afterFinalize);
+  assert.equal(afterFinalize.status, 'partial');
+  assert.equal(afterFinalize.finalized, true);
+  assert.equal(afterFinalize.exportAvailable, true);
+  assert.ok((afterFinalize.validation?.warnings || []).length > 0, '封存后不得清除 warnings');
+
+  const jsonExport = await exportFactChronologyBatch(caseId, folder, revisionId, digest, 'json');
+  const bundle = JSON.parse(jsonExport.content.toString('utf-8')) as Record<string, any>;
+  assert.equal(bundle.status, 'partial');
+  assert.deepEqual(bundle.validation.errors, []);
+  assert.ok(Array.isArray(bundle.validation.warnings) && bundle.validation.warnings.length > 0, '确认版导出不得剔除 warnings');
+  assert.equal(bundle.review.attestation, 'self_attested_local');
+  assert.equal(bundle.review.identityVerified, false);
+  assert.equal(bundle.review.reviewer, '合成部分复核律师');
+
+  const markdownExport = await exportFactChronologyBatch(caseId, folder, revisionId, digest, 'markdown');
+  const markdownText = markdownExport.content.toString('utf-8');
+  assert.match(markdownText, /当前修订状态为 partial（部分待核），封存不等于全部事实已核实；残余 warnings 仍保留。/);
+  assert.match(markdownText, /本机自署复核记录/);
+  assert.ok(markdownText.endsWith(bundle.report));
+  assert.equal(markdownText.includes(root), false);
 });
 
 test('单批事实治理：复核后来源发生变化则摘要过期，拒绝封存且不能导出', async () => {
