@@ -143,11 +143,6 @@ function lastErrorLine(text: string): string {
   return scrubLocalPaths(lines[lines.length - 1] || '');
 }
 
-function normalizeUnexpected(error: unknown, code: string, prefix: string): FactChronologyError {
-  if (error instanceof FactChronologyError) return error;
-  return new FactChronologyError(`${prefix}：${scrubLocalPaths(error instanceof Error ? error.message : String(error))}`, 500, code);
-}
-
 /**
  * 单批事实复核：必须由调用者显式提交完整逐项清单、实际复核人、固定确认语与当前修订摘要。
  * 只写内容复核记录，不改 Q/P/F/R，不封存，不导出。自署人并不等于身份认证。
