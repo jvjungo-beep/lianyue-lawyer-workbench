@@ -1,19 +1,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
+import mammoth from 'mammoth';
 import { parseTemplate, renderTemplate, installTemplate, library } from '../modules/drafting/templates.js';
+import { decodeXmlEntities } from '../modules/drafting/xmlText.js';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const key = 'word/document.xml';
-const doc = (content: string) =>
+const wordNamespace = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const doc = (content: string, parts: Record<string, string> = {}) =>
   Buffer.from(
     zipSync({
       [key]: strToU8(
-        '<w:document><w:body><w:p><w:r><w:t>' + content + '</w:t></w:r></w:p></w:body></w:document>',
+        `<w:document xmlns:w="${wordNamespace}"><w:body><w:p><w:r><w:t>` +
+          content +
+          '</w:t></w:r></w:p></w:body></w:document>',
       ),
+      ...Object.fromEntries(Object.entries(parts).map(([name, xml]) => [name, strToU8(xml)])),
     }),
   );
+const status400 = (error: unknown) => {
+  assert.equal((error as { statusCode?: number })?.statusCode, 400);
+  return true;
+};
 const sample = doc('申请人：【姓</w:t></w:r><w:r><w:t>名】，被申请人：【姓名】，日期：【　】年');
 test('recognize split Word runs, repeated names and unnamed dates independently', () => {
   const lines = parseTemplate(sample);
@@ -42,4 +52,86 @@ test('replace natural-person row with multiple verified parties, escape XML and 
   assert.match(xml, /申请人：示例自然人/);
   assert.match(xml, /内部草稿/);
   assert.throws(() => renderTemplate(doc('事实：【内容】'), [''], { '0': ['不准替换'] }));
+});
+
+test('decodes named, decimal and hexadecimal entities once across Word runs', async () => {
+  const input = doc(
+    '申请人：【&#22995;</w:t></w:r><w:r><w:t>&#x540D;】，日期：【&#12288;】，实体：&lt;&gt;&quot;&apos;&amp;#60;&#65;&#x1F600;',
+  );
+  assert.deepEqual(parseTemplate(input), ['申请人：【姓名】，日期：【　】，实体：<>"\'&#60;A😀']);
+  const out = renderTemplate(input, ['甲 & 乙', '二〇二六']);
+  const xml = strFromU8(unzipSync(out)[key]);
+  assert.match(xml, /甲 &amp; 乙/);
+  assert.match(xml, /二〇二六/);
+  assert.match(xml, /&lt;&gt;"'&amp;#60;A😀/);
+  const text = (await mammoth.extractRawText({ buffer: out })).value;
+  assert.match(text, /甲 & 乙/);
+  assert.match(text, /实体：<>"'&#60;A😀/);
+});
+
+test('rejects invalid numeric XML code points with an explicit client error', () => {
+  for (const entity of ['&#0;', '&#11;', '&#xD800;', '&#xDFFF;', '&#xFFFE;', '&#xFFFF;', '&#x110000;'])
+    assert.throws(() => parseTemplate(doc(`正文${entity}【　】`)), status400, entity);
+});
+
+test('checks every Word story part for hidden text, revisions, text boxes, altChunk, DOCTYPE and active fields', () => {
+  const stories = [
+    'word/document.xml',
+    'word/header1.xml',
+    'word/footer2.xml',
+    'word/footnotes.xml',
+    'word/endnotes.xml',
+    'word/comments.xml',
+  ];
+  const dangerous = [
+    '<w:r><w:rPr><w:vanish/></w:rPr><w:t>隐藏</w:t></w:r>',
+    '<w:r><w:rPr><w:webHidden/></w:rPr><w:t>隐藏</w:t></w:r>',
+    '<w:ins><w:r><w:t>插入修订</w:t></w:r></w:ins>',
+    '<w:del><w:r><w:delText>删除修订</w:delText></w:r></w:del>',
+    '<w:moveFrom><w:r><w:t>移动修订</w:t></w:r></w:moveFrom>',
+    '<w:pPrChange><w:pPr/></w:pPrChange>',
+    '<w:txbxContent><w:p><w:r><w:t>文本框</w:t></w:r></w:p></w:txbxContent>',
+    '<w:altChunk r:id="rId1"/>',
+    '<!DOCTYPE w:document [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>',
+    '<w:fldSimple w:instr=" DDEAUTO excel \\! /c "><w:r><w:t>域</w:t></w:r></w:fldSimple>',
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>',
+    '<w:r><w:instrText> DDE</w:instrText></w:r><w:r><w:instrText>AUTO excel \\! /c </w:instrText></w:r>',
+  ];
+  for (const story of stories) {
+    for (const fragment of dangerous) {
+      const input =
+        story === key
+          ? doc(`正文【　】</w:t></w:r>${fragment}<w:r><w:t>`)
+          : doc('正文【　】', { [story]: `<w:hdr xmlns:w="${wordNamespace}">${fragment}</w:hdr>` });
+      assert.throws(() => parseTemplate(input), status400, `${story}: ${fragment}`);
+    }
+  }
+});
+
+test('rejects visible text in non-body story parts instead of silently discarding it', () => {
+  for (const story of ['word/header1.xml', 'word/footer1.xml', 'word/footnotes.xml', 'word/endnotes.xml', 'word/comments.xml'])
+    assert.throws(
+      () => parseTemplate(doc('正文【　】', { [story]: `<w:hdr xmlns:w="${wordNamespace}"><w:p><w:r><w:t>可见附注</w:t></w:r></w:p></w:hdr>` })),
+      status400,
+      story,
+    );
+});
+
+test('rejects invalid XML 1.0 characters in template text, values and parties but accepts tabs, newlines and supplementary planes', async () => {
+  for (const invalid of ['\u0000', '\u000b', '\u001f', '\ufffe', '\uffff']) {
+    assert.throws(() => parseTemplate(doc(`正文${invalid}【　】`)), status400, 'template');
+    assert.throws(() => renderTemplate(doc('正文【　】'), [invalid]), status400, 'value');
+    assert.throws(() => renderTemplate(doc('申请人：【姓名】'), [''], { '0': [invalid] }), status400, 'party');
+  }
+  for (const invalid of ['\ud800', '\udfff']) {
+    assert.throws(() => decodeXmlEntities(`正文${invalid}`), status400, 'decoded template');
+    assert.throws(() => renderTemplate(doc('正文【　】'), [invalid]), status400, 'value');
+    assert.throws(() => renderTemplate(doc('申请人：【姓名】'), [''], { '0': [invalid] }), status400, 'party');
+  }
+  const valid = '甲\t乙\n丙\r丁😀';
+  assert.deepEqual(parseTemplate(doc(`${valid}【　】`)), [`${valid}【　】`]);
+  const out = renderTemplate(doc('正文【　】'), [valid]);
+  const xml = strFromU8(unzipSync(out)[key]);
+  assert.equal(xml.match(/<w:br\/>/g)?.length, 2);
+  assert.match((await mammoth.extractRawText({ buffer: out })).value, /甲\t乙丙丁😀/);
 });

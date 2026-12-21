@@ -173,7 +173,7 @@ test('未登记卷宗按案号区分民事和刑事，案号无法判断时不�
   assert.match(result.items[2].reason, /业务类型/);
 });
 
-function buildMinimalXlsx(sheets: Array<{ name: string; rows: string[][] }>): Uint8Array {
+function buildMinimalXlsx(sheets: Array<{ name: string; rows: string[][] }>, rawSharedStrings = false): Uint8Array {
   const strings: string[] = [];
   const strMap = new Map<string, number>();
   const getIdx = (val: string) => {
@@ -224,7 +224,7 @@ function buildMinimalXlsx(sheets: Array<{ name: string; rows: string[][] }>): Ui
     );
   });
 
-  const sstXml = strings.map((s) => `<si><t>${esc(s)}</t></si>`).join('');
+  const sstXml = strings.map((s) => `<si><t>${rawSharedStrings ? s : esc(s)}</t></si>`).join('');
   files['xl/sharedStrings.xml'] = strToU8(
     `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${strings.length}" uniqueCount="${strings.length}">${sstXml}</sst>`
   );
@@ -305,4 +305,26 @@ test('支持只读解析开庭与财产保全 Excel 表、自动备份数据库�
   });
   assert.equal(second.createdCount, 0);
   assert.equal(second.existingCount, 3);
+});
+
+test('业务总控 Excel 复用单遍 XML 解码，非法数字引用明确返回 400', async () => {
+  createNewCase({ caseName: 'XML 单遍解码目标', caseNumber: '（2026）粤0304民初6001号' });
+  const source = path.join(root, '实体引用排期.xlsx');
+  const rows = [
+    ['开庭日期', '时间', '案号', '案由', '法院'],
+    ['2099-12-08', '10:30', '（2026）粤0304民初6001号', 'A&amp;#66;&#67;&#x44;', '测试法院']
+  ];
+  fs.writeFileSync(source, buildMinimalXlsx([{ name: '待开庭', rows }], true));
+  const result = await importBusinessControlDeadlines(source, false);
+  assert.match(result.items[0].caseName, /A&#66;CD/);
+  assert.doesNotMatch(result.items[0].caseName, /ABCD/);
+
+  for (const entity of ['&#xD800;', '&#x110000;']) {
+    const invalidRows = [rows[0], [...rows[1].slice(0, 3), entity, '测试法院']];
+    fs.writeFileSync(source, buildMinimalXlsx([{ name: '待开庭', rows: invalidRows }], true));
+    await assert.rejects(importBusinessControlDeadlines(source, false), (error) => {
+      assert.equal((error as { statusCode?: number })?.statusCode, 400);
+      return true;
+    });
+  }
 });
