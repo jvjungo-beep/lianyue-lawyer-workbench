@@ -15,7 +15,7 @@
 前置（须已准备好隔离服务）：
 
 1. 服务中存在可关联的正式案件 → 设置 `LINK_CASE_ID`；
-2. 已有一份使用 `CONTRACT_FIXTURE` 文件名的成功审查历史可点开下载（可用同一夹具通过 `POST /api/contract-reviews` 先提交一次；或先手动上传一次）。失败历史可选：有则额外核验失败横幅，无则跳过该步；
+2. **至少一条“真修订版已生成 + 临时项目 · 未建案”的成功审查历史**（脚本会选它下载三件产物并执行 D-D4 转正；可用同一夹具通过 `POST /api/contract-reviews` 先提交一次，或先手动上传一次）。只复用已有隔离库时，若历史里只剩已转正记录，脚本会明确报“前置条件缺失”而不是误点第一行；此时用同一夹具再提交一条成功记录即可。失败历史可选：有则额外核验失败横幅，无则跳过该步；
 3. 夹具为 `.docx` 测试合同（可用 `fixtures/make_complex_contract.py` 生成一个合成复杂合同；需要 python-docx）。本机 v0.141 合成夹具在 `/private/tmp/lianyue-contract-acceptance/复杂格式合成合同.docx`（SHA-256 `d8e65631…f93d55`），仅示例、不在仓库。
 
 ```bash
@@ -30,6 +30,7 @@ node scripts/acceptance/ui-contract-flow.mjs
 可选：`OUT_DIR`（默认 `os.tmpdir()/lianyue-ui-contract-acceptance`）、`CHROME_PATH`、`RUN_ID`（缺省为时间戳；用于生成唯一的临时项目名/新常法容器名，避免重复运行重名）。
 
 核验：顶栏进入合同审查、失败横幅（若有）、真实浏览器下载 redline/clean/report、转正二次确认（关联已有案件）、刷新后状态保持、重新上传并调用技能成功、新建常年顾问容器（`businessCategory=retainer`）且两条审查记录关联、浏览器 console/pageerror 为 0。输出 `contract-ui-report.json` 与截图到 `OUT_DIR`（脱敏）。
+说明：下载的“清洁版”是**无批注版**，仍保留 `w:ins` / `w:del` 修订痕迹（与修订版可见文本一致），不是“已接受全部修订”的终稿；界面上已加 `title` 提示。
 
 ## 2. 事实梳理 UI 走查：`ui-facts-flow.mjs`
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -198,7 +198,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   const [error, setError] = useState('');
   const [submitMessage, setSubmitMessage] = useState('');
   const [convertTarget, setConvertTarget] = useState<ContractReviewRecord | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadReviews = useCallback(async (focusId?: string) => {
     setLoadingList(true);
@@ -221,17 +221,12 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
     void loadReviews();
   }, [loadReviews]);
 
-  const openReview = async (id: string) => {
-    setDetailLoading(true);
+  // 列表记录与详情同形，点历史记录直接用列表数据，避免切换时多一次往返和旧响应覆盖新选择。
+  const openReview = (id: string) => {
+    const found = reviews.find((item) => item.id === id);
+    if (!found) return;
     setError('');
-    try {
-      const detail = await api.getContractReview(id);
-      setSelected(detail.review);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDetailLoading(false);
-    }
+    setSelected(found);
   };
 
   const submit = async (event: React.FormEvent) => {
@@ -259,6 +254,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
       setReviews((current) => [result.review, ...current.filter((item) => item.id !== result.review.id)]);
       setSubmitMessage('审查完成：已生成带真实修订痕迹的 Word 与清洁版。请下载核对每一项修订和批注；未执行/转人工项需律师逐条人工处理。');
       setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       notify('合同审查完成：真实 w:ins/w:del 与批注已生成');
       void loadReviews(result.review.id);
     } catch (err) {
@@ -287,6 +283,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
       {review.cleanAvailable && (
         <a
           href={api.contractReviewDownloadUrl(review.id, 'clean')}
+          title="无批注版：仍保留 w:ins / w:del 修订痕迹，仅移除批注"
           className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
         >
           <Download className="h-3.5 w-3.5" />
@@ -339,6 +336,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
               <div>
                 <label className="mb-1 block font-medium text-slate-700">合同文件（.docx）*</label>
                 <input
+                  ref={fileInputRef}
                   type="file"
                   accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                   onChange={(event) => setFile(event.target.files?.[0] || null)}
@@ -346,7 +344,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                   className="block w-full cursor-pointer rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 file:mr-2 file:cursor-pointer file:rounded file:border-0 file:bg-white file:px-2 file:py-1 file:text-xs file:text-slate-700"
                 />
                 {file && <div className="mt-1 truncate text-[11px] text-slate-500">已选：{file.name}（{(file.size / 1024).toFixed(1)} KB）</div>}
-                <div className="mt-1 text-[11px] text-slate-400">仅本地处理；原件只读，输出写入本机临时项目目录，不进入同步盘。</div>
+                <div className="mt-1 text-[11px] text-slate-400">仅接受 .docx，单个文件 ≤ 30 MiB；仅本地处理，原件只读，输出写入本机临时项目目录，不进入同步盘。</div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -536,7 +534,6 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                   )}
                 </>
               )}
-              {detailLoading && <div className="mt-2 flex items-center gap-2 text-xs text-slate-400"><Loader2 className="h-3.5 w-3.5 animate-spin" />加载详情…</div>}
             </section>
 
             <section className="rounded-xl border border-slate-200 bg-white p-4">
@@ -561,7 +558,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                       {reviews.map((item) => (
                         <tr
                           key={item.id}
-                          onClick={() => void openReview(item.id)}
+                          onClick={() => openReview(item.id)}
                           className={`cursor-pointer border-b border-slate-100 align-top last:border-0 ${selected?.id === item.id ? 'bg-rose-50/50' : 'hover:bg-slate-50'}`}
                         >
                           <td className="py-2.5 pr-3">
@@ -597,11 +594,9 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           review={convertTarget}
           cases={cases}
           onClose={() => setConvertTarget(null)}
-          onConverted={async (result) => {
-            await loadReviews();
-            setSelected((current) => current ? { ...current, tempProjectStatus: 'converted', caseId: result.caseId } : current);
-            await Promise.resolve(onCasesChanged?.());
-            void loadReviews(convertTarget.id);
+          onConverted={async () => {
+            await loadReviews(convertTarget.id);
+            await Promise.resolve(onCasesChanged?.()).catch(() => {});
           }}
           notify={notify}
         />

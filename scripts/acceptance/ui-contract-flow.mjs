@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium } from '../../apps/server/node_modules/playwright-core/index.mjs';
+import { unzipSync, strFromU8 } from '../../apps/server/node_modules/fflate/esm/index.mjs';
 
 const BASE_URL = (process.env.BASE_URL || 'http://127.0.0.1:3190').replace(/\/+$/, '');
 const OUT_DIR = path.resolve(process.env.OUT_DIR || path.join(os.tmpdir(), 'lianyue-ui-contract-acceptance'));
@@ -72,9 +73,18 @@ try {
   } else {
     check('本次隔离库无失败历史，跳过失败横幅核验', { skipped: true });
   }
-  // Select latest successful record (top row).
-  const firstRow = page.locator('tbody tr').first();
-  await firstRow.click();
+  // 选择一条“成功且尚未转正”的记录用于下载和 D-D4 转正：不能盲取第一行，
+  // 复用旧隔离库时第一行可能是失败记录或已转正记录（脚本曾因此在转正按钮处超时）。
+  const successRows = page.locator('tbody tr').filter({ hasText: '真修订版已生成' });
+  const convertibleRow = successRows.filter({ hasText: '临时项目 · 未建案' }).first();
+  if (!(await convertibleRow.count())) {
+    throw new Error(
+      '前置条件缺失：隔离库中没有“真修订版已生成 / 临时项目 · 未建案”的合同审查记录；' +
+      '请先用同一 CONTRACT_FIXTURE 播种一条成功且未转正的记录（见 scripts/acceptance/README.md）'
+    );
+  }
+  const initialTempProjectName = (await convertibleRow.locator('td').first().locator('div').nth(1).innerText()).trim();
+  await convertibleRow.click();
   await page.getByRole('link', { name: '下载带修订痕迹 DOCX' }).waitFor({ timeout: 10000 });
 
   // Download all three artifacts through real browser requests.
@@ -91,6 +101,44 @@ try {
     dlChecks.push({ label, suggestedFilename: download.suggestedFilename(), size });
   }
   check('浏览器实际下载修订版/清洁版/审查底稿均成功', { downloads: dlChecks });
+
+  // 对真实下载到的 DOCX 做独立 OOXML 核验（不依赖服务端内存结果）：D-D3 痕迹/批注必须有，
+  // 原夹具若有表格/页眉/页脚，修订版不得丢失这些结构（真实 Word/WPS 目视验收仍需人工）。
+  const entryText = (entries, name) => (entries[name] ? strFromU8(entries[name]) : '');
+  const countMatches = (text, pattern) => (text.match(pattern) || []).length;
+  const originalEntries = unzipSync(new Uint8Array(fs.readFileSync(CONTRACT_FIXTURE)));
+  const redlineEntries = unzipSync(new Uint8Array(fs.readFileSync(path.join(OUT_DIR, 'downloads', 'redline.docx'))));
+  const cleanEntries = unzipSync(new Uint8Array(fs.readFileSync(path.join(OUT_DIR, 'downloads', 'clean.docx'))));
+  const redlineXml = entryText(redlineEntries, 'word/document.xml');
+  const cleanXml = entryText(cleanEntries, 'word/document.xml');
+  const originalXml = entryText(originalEntries, 'word/document.xml');
+  const redlineComments = entryText(redlineEntries, 'word/comments.xml');
+  const ins = countMatches(redlineXml, /<w:ins(?:\s|>)/g);
+  const del = countMatches(redlineXml, /<w:del(?:\s|>)/g);
+  const comments = countMatches(redlineComments, /<w:comment(?:\s|>)/g);
+  if (ins === 0 || del === 0 || comments === 0) {
+    throw new Error(`D-D3 核验失败：下载的修订版 w:ins=${ins}、w:del=${del}、批注=${comments}`);
+  }
+  if (cleanEntries['word/comments.xml']) throw new Error('清洁版不应带 comments.xml（它是无批注版，仍应保留修订痕迹）');
+  if (countMatches(cleanXml, /<w:ins(?:\s|>)/g) !== ins || countMatches(cleanXml, /<w:del(?:\s|>)/g) !== del) {
+    throw new Error('清洁版与修订版的 w:ins/w:del 数不一致，下载产物疑似不同源');
+  }
+  const originalShape = {
+    tables: countMatches(originalXml, /<w:tbl(?:\s|>)/g),
+    headers: Object.keys(originalEntries).filter((name) => /^word\/header\d+\.xml$/.test(name)).length,
+    footers: Object.keys(originalEntries).filter((name) => /^word\/footer\d+\.xml$/.test(name)).length
+  };
+  const redlineShape = {
+    tables: countMatches(redlineXml, /<w:tbl(?:\s|>)/g),
+    headers: Object.keys(redlineEntries).filter((name) => /^word\/header\d+\.xml$/.test(name)).length,
+    footers: Object.keys(redlineEntries).filter((name) => /^word\/footer\d+\.xml$/.test(name)).length
+  };
+  if (redlineShape.tables < originalShape.tables || redlineShape.headers < originalShape.headers || redlineShape.footers < originalShape.footers) {
+    throw new Error(`修订版丢失复杂格式结构：原=${JSON.stringify(originalShape)}，修订版=${JSON.stringify(redlineShape)}`);
+  }
+  check('下载 DOCX 独立解包核验：真实修订/批注存在，原表格/页眉/页脚保留', {
+    redline: { ins, del, comments, ...redlineShape }, original: originalShape
+  });
 
   // D-D4: link existing case, after explicit confirmation.
   await page.getByRole('button', { name: /转正（二次确认）/ }).click();
@@ -112,8 +160,10 @@ try {
   await page.waitForTimeout(500);
   await page.getByRole('button', { name: '合同审查', exact: true }).click();
   await page.getByRole('heading', { name: '合同审查', exact: true }).waitFor({ timeout: 10000 });
-  await page.locator('tbody tr').first().click();
-  await page.getByText('已转正', { exact: true }).first().waitFor({ timeout: 10000 });
+  const convertedRow = page.locator('tbody tr').filter({ hasText: initialTempProjectName }).first();
+  await convertedRow.waitFor({ timeout: 10000 });
+  await convertedRow.click();
+  await convertedRow.getByText('已转正', { exact: true }).waitFor({ timeout: 10000 });
   check('刷新页面后转正状态仍显示');
 
   // Upload a second complex contract through the actual file input and run the skill.
@@ -125,6 +175,9 @@ try {
   await page.getByText('审查完成：已生成带真实修订痕迹的 Word 与清洁版').waitFor({ timeout: 90000 });
   await page.getByText(TEMP_PROJECT_NAME).first().waitFor({ timeout: 10000 });
   check('浏览器上传复杂合同并调用真实技能，展示风险与下载入口');
+  const fileInputAfterSubmit = await fileInput.inputValue();
+  if (fileInputAfterSubmit) throw new Error(`上传成功后文件输入未清空：${fileInputAfterSubmit}`);
+  check('上传成功后已清空文件输入，避免重复误提交');
   await page.screenshot({ path: shot('04-contract-new-success.png'), fullPage: true });
 
   // D-D4: convert to a new retainer container only after explicit mode selection/confirmation.
@@ -154,7 +207,7 @@ try {
   const linkedTarget = casesBody.cases.find((c) => c.id === LINK_CASE_ID);
   const linkedTargetReviews = await (await api(`/api/contract-reviews?caseId=${encodeURIComponent(LINK_CASE_ID)}`)).json();
   if (!linkedTarget || !linkedTargetReviews.reviews.length) throw new Error('关联已有案件的审查记录未带上');
-  check('服务端复核：新建常法容器分类=retainer，两条转正均关联审查记录', { caseCount: casesBody.cases.length, newCaseId: created.id, newCaseCategory: created.businessCategory, linkedReviewCount: linkedTargetReviews.reviews.length });
+  check('服务端复核：新建常法容器分类=retainer，关联案件与新建容器均能查到审查记录', { caseCount: casesBody.cases.length, newCaseId: created.id, newCaseCategory: created.businessCategory, linkedReviewCount: linkedTargetReviews.reviews.length });
   report.caseId = created.id;
   report.errors = errors;
   report.ok = errors.length === 0;
