@@ -53,3 +53,41 @@ export function evidence(raw: string, src: Source[], labels: string[]) {
 export function grouped(hits: Hit[]) {
   return hits.map((h) => ({ ...h, conflict: hits.some((a) => a.index === h.index && a.value !== h.value) }));
 }
+
+export type EvidenceReviewState = {
+  /** Caller-computed identity of the actual selected material contents, not just their count. */
+  materialKey: string;
+  sources: Source[];
+  hits: Hit[];
+  picks: number[];
+  reason: string;
+};
+export type EvidenceReviewAction =
+  | { type: 'materials/changed'; materialKey: string; sources: Source[] }
+  | { type: 'extract/succeeded'; materialKey: string; hits: Hit[] }
+  | { type: 'extract/failed' }
+  | { type: 'picks/changed'; picks: number[] }
+  | { type: 'reason/succeeded'; reason: string }
+  | { type: 'reason/failed' };
+
+/** Commit only successful, still-current results; a successful empty hit list deliberately clears old hits. */
+export function evidenceReviewReducer(
+  state: EvidenceReviewState,
+  action: EvidenceReviewAction,
+): EvidenceReviewState {
+  switch (action.type) {
+    case 'materials/changed':
+      if (action.materialKey === state.materialKey) return state;
+      return { materialKey: action.materialKey, sources: action.sources, hits: [], picks: [], reason: '' };
+    case 'extract/succeeded':
+      if (action.materialKey !== state.materialKey) return state;
+      return { ...state, hits: action.hits, picks: [], reason: '' };
+    case 'picks/changed':
+      return { ...state, picks: action.picks, reason: '' };
+    case 'reason/succeeded':
+      return { ...state, reason: action.reason };
+    case 'extract/failed':
+    case 'reason/failed':
+      return state;
+  }
+}

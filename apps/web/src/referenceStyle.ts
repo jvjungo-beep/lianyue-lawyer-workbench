@@ -45,3 +45,33 @@ export function styleInstruction(mode: string, instruction: string, tags: string
   if (result.length > 2000) throw Error('修改意见较长，请缩短意见或减少参考项。');
   return result;
 }
+
+export type ReferenceStyleState = { options: string[]; selected: string[] };
+export type ReferenceStyleAction =
+  | { type: 'upload/started' }
+  | { type: 'upload/settled'; succeeded: number; options: string[] }
+  | { type: 'upload/failed' }
+  | { type: 'selection/changed'; selected: string[] }
+  | { type: 'cleared' };
+
+/** Any successful file commits the batch (including partial success); zero successes preserve the old library. */
+export function referenceStyleReducer(
+  state: ReferenceStyleState,
+  action: ReferenceStyleAction,
+): ReferenceStyleState {
+  switch (action.type) {
+    case 'upload/settled':
+      if (action.succeeded <= 0) return state;
+      return { options: [...new Set(action.options)], selected: [] };
+    case 'selection/changed':
+      return {
+        ...state,
+        selected: [...new Set(action.selected.filter((tag) => state.options.includes(tag)))],
+      };
+    case 'cleared':
+      return { options: [], selected: [] };
+    case 'upload/started':
+    case 'upload/failed':
+      return state;
+  }
+}
