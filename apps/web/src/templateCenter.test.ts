@@ -1,19 +1,70 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fieldsFor, kindOf } from './templateCenter';
+import { fieldsFor, kindOf, docTypeOf, styleKind } from './templateCenter';
+import type { Item } from './api/templateCenter';
+
+function item(docType: Item['docType'], name: string, id = 'template-a'): Item {
+  return { id, name, category: '模板分类', count: 1, docType };
+}
+
 test('separate withdrawal, counterclaim and pre-action applications', () => {
   assert.equal(kindOf('申请书（申请撤回起诉用）'), 'withdraw');
   assert.equal(kindOf('申请书（申请撤回反诉用）'), 'other');
   assert.equal(kindOf('申请书（申请诉讼财产保全用）'), 'preserve');
   assert.equal(kindOf('申请书（诉前或者仲裁前申请财产保全用）'), 'other');
 });
-test('case number and court suggestions never prefill identity or deadline', () => {
-  const f = fieldsFor(['申请人：【姓名】', '（【案号】）', '【法院全称】', '期限为【　】年'], {
-    caseNumber: '（测试）01',
-    court: '示例法院',
-  });
-  assert.deepEqual(
-    f.map((x) => x.value),
-    ['', '（测试）01', '示例法院', ''],
+test('判型只采用服务端确认的 Item.docType，不被文件名覆盖', () => {
+  assert.equal(docTypeOf(item('preserve', '任意自定义名称.docx')), 'preserve');
+  assert.equal(docTypeOf(item('withdraw', '申请书（申请诉讼财产保全用）')), 'withdraw');
+  assert.equal(docTypeOf(item('other', '申请书（申请撤回起诉用）')), 'other');
+});
+
+test('同类模板共享稳定风格库，未分类 other 必须按模板 ID 隔离', () => {
+  assert.equal(styleKind(item('preserve', '任意名称')), 'preserve');
+  assert.equal(styleKind(item('withdraw', '任意名称')), 'withdraw');
+  assert.equal(styleKind(item('other', '民事起诉状模板')), '起诉状');
+  assert.equal(styleKind(item('other', '律师函（催款）')), '律师函');
+  assert.equal(styleKind(item('other', '情况说明')), '情况说明');
+  assert.equal(styleKind(item('other', '我的独有格式', 'abc')), 'template:abc');
+  assert.equal(styleKind(item('other', '我的独有格式', 'def')), 'template:def');
+  assert.notEqual(styleKind(item('other', '未命名甲', 'a')), styleKind(item('other', '未命名乙', 'b')));
+});
+
+test('全部现有主体角色的空白字段都按角色识别，兼容两种冒号', () => {
+  const roles = ['申请人', '被申请人', '原告', '被告', '上诉人', '被上诉人', '申请执行人', '被执行人'];
+  for (const role of roles) {
+    for (const colon of ['：', ':']) {
+      const fields = fieldsFor([role + colon + '【　】']);
+      assert.equal(fields.length, 1, role + colon);
+      assert.equal(fields[0].label, role + '姓名', role + colon);
+      assert.equal(fields[0].value, '');
+    }
+  }
+});
+
+test('空白主体推断不误判签名行，并保留证件、日期、案号和法院推断', () => {
+  const fields = fieldsFor(
+    [
+      '申请人（签名或者盖章）：【　】',
+      '被申请人签名:【　】',
+      '身份证号码：【　】',
+      '【　】年【　】月【　】日',
+      '（【案号】）',
+      '【法院全称】',
+    ],
+    { caseNumber: '（2026）粤01民初1号', court: '示例法院' },
   );
+  assert.deepEqual(fields.map((field) => field.label), [
+    '待填写',
+    '待填写',
+    '身份证号码',
+    '年',
+    '月',
+    '日',
+    '案号',
+    '法院全称',
+  ]);
+  assert.deepEqual(fields.map((field) => field.value), [
+    '', '', '', '', '', '', '2026）粤01民初1号', '示例法院',
+  ]);
 });
