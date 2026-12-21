@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import mammoth from 'mammoth';
-import { parseTemplate, renderTemplate, installTemplate, library } from '../modules/drafting/templates.js';
+import { parseTemplate, renderTemplate, installTemplate, library, loadTemplate } from '../modules/drafting/templates.js';
 import { decodeXmlEntities } from '../modules/drafting/xmlText.js';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const key = 'word/document.xml';
@@ -134,4 +134,35 @@ test('rejects invalid XML 1.0 characters in template text, values and parties bu
   const xml = strFromU8(unzipSync(out)[key]);
   assert.equal(xml.match(/<w:br\/>/g)?.length, 2);
   assert.match((await mammoth.extractRawText({ buffer: out })).value, /甲\t乙丙丁😀/);
+});
+
+test('模板持久化确认后的 docType，显示名变化不改变类型', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ly7-doctype-'));
+  const installed = installTemplate(root, '申请书（申请诉讼财产保全用） - 副本 (1).docx', '示例', sample);
+  assert.equal(installed.docType, 'preserve');
+  assert.equal(library(root)[0].docType, 'preserve');
+  const file = join(root, '.letter-drafts', 'templates', installed.id + '.json');
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(saved.docType, 'preserve');
+  saved.name = '律师自定义显示名';
+  writeFileSync(file, JSON.stringify(saved));
+  assert.equal(library(root)[0].docType, 'preserve');
+});
+
+test('模板显式 docType 优先于文件名，非法值与不完整旧 JSON 均安全处理', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ly7-doctype-confirm-'));
+  const confirmed = installTemplate(root, '申请书（申请诉讼财产保全用）.docx', '示例', sample, 'other');
+  assert.equal(confirmed.docType, 'other');
+  assert.equal(library(root)[0].docType, 'other');
+  assert.throws(() => installTemplate(root, '其他.docx', '示例', doc('其他【　】'), 'Preserve' as 'other'), status400);
+
+  const file = join(root, '.letter-drafts', 'templates', confirmed.id + '.json');
+  const legacy = JSON.parse(readFileSync(file, 'utf8'));
+  legacy.name = '申请书（申请撤回起诉用）';
+  delete legacy.docType;
+  writeFileSync(file, JSON.stringify(legacy));
+  const before = readFileSync(file, 'utf8');
+  assert.equal(loadTemplate(root, confirmed.id).docType, 'withdraw');
+  assert.equal(library(root)[0].docType, 'withdraw');
+  assert.equal(readFileSync(file, 'utf8'), before, '旧 JSON 只读兼容不得自动补写');
 });
