@@ -1167,13 +1167,14 @@ export interface CreateTeamTodoInput {
 }
 
 export interface AddTeamTodoEventInput {
+  /** 非评论事件必须传 true；旧客户端省略或为 false 时服务端返回 426。 */
   requireCurrentBase?: boolean;
   type: TeamTodoEventType;
   operatorPersonKey: string;
   operationId: string;
   content?: string;
   assigneePersonKey?: string;
-  /** 并发状态事件传所见状态事件 ID；null 明确表示初始状态，undefined 表示写入时当前状态。 */
+  /** 非评论事件必须显式提供：并发状态传所见事件 ID，初始状态传 null；省略/undefined 返回 409。 */
   baseStatusEventId?: string | null;
 }
 

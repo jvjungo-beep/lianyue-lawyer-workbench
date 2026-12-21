@@ -672,7 +672,7 @@ interface NormalizedEventInput {
   operationId: string;
   content?: string;
   assigneePersonKey?: string;
-  baseStatusEventId?: string;
+  baseStatusEventId?: string | null;
   baseProvided: boolean;
 }
 
@@ -686,9 +686,15 @@ function normalizeEventInput(input: AddTeamTodoEventInput | object): NormalizedE
   if (type === 'reassigned' && value.assigneePersonKey === undefined) throw teamTodoError('改派必须明确 assigneePersonKey', 400);
   if (type !== 'reassigned' && value.assigneePersonKey !== undefined) throw teamTodoError('只有改派事件可以修改负责人', 400);
   if (type === 'comment' && value.baseStatusEventId !== undefined) throw teamTodoError('评论不能携带 baseStatusEventId', 400);
+  if (type !== 'comment' && value.requireCurrentBase !== true) {
+    throw teamTodoError('客户端版本过旧：状态操作必须要求当前 base，请刷新后重试', 426);
+  }
+  if (type !== 'comment' && value.baseStatusEventId === undefined) {
+    throw teamTodoError('状态事件必须显式携带 baseStatusEventId（初始状态为 null）', 409);
+  }
   const assigneePersonKey = value.assigneePersonKey === undefined ? undefined : requiredText(value.assigneePersonKey, 'assigneePersonKey', 200);
   const baseStatusEventId = value.baseStatusEventId === undefined || value.baseStatusEventId === null
-    ? undefined
+    ? value.baseStatusEventId === null ? null : undefined
     : requiredText(value.baseStatusEventId, 'baseStatusEventId', 200);
   return {
     type,
@@ -696,7 +702,7 @@ function normalizeEventInput(input: AddTeamTodoEventInput | object): NormalizedE
     operationId: requiredText(value.operationId, 'operationId', 200),
     ...(content ? { content } : {}),
     ...(assigneePersonKey ? { assigneePersonKey } : {}),
-    ...(baseStatusEventId ? { baseStatusEventId } : {}),
+    ...(baseStatusEventId !== undefined ? { baseStatusEventId } : {}),
     baseProvided: value.baseStatusEventId !== undefined
   };
 }
@@ -706,7 +712,7 @@ function eventMatchesInput(todoId: string, event: TeamTodoEvent, input: Normaliz
     && event.operator === input.operatorPersonKey
     && (event.content || undefined) === input.content
     && (event.assigneePersonKey || undefined) === input.assigneePersonKey
-    && (!input.baseProvided || (event.baseStatusEventId || undefined) === input.baseStatusEventId)
+    && (!input.baseProvided || (event.baseStatusEventId ?? null) === (input.baseStatusEventId ?? null))
     && Boolean(todoId);
 }
 
@@ -747,8 +753,7 @@ export async function addTeamTodoEvent(todoId: string, input: AddTeamTodoEventIn
     if (existing) return itemFromSnapshot(readTeamTodoStore(config.todoRoot), existing);
     if (!currentMaterialized) throw teamTodoError(`待办不存在或无法归并：${normalizedTodoId}`, 404);
     const canonicalTodoId = currentMaterialized.item.todoId;
-    if ('requireCurrentBase' in input && input.requireCurrentBase && normalized.type !== 'comment' &&
-        (!normalized.baseProvided || normalized.baseStatusEventId !== currentMaterialized.statusEventId)) {
+    if (normalized.type !== 'comment' && normalized.baseStatusEventId !== (currentMaterialized.statusEventId ?? null)) {
       throw teamTodoError('负责人或状态已变化，请刷新后再确认操作', 409);
     }
     if (currentMaterialized.item.status === 'conflict' && normalized.type !== 'comment') {
@@ -770,8 +775,8 @@ export async function addTeamTodoEvent(todoId: string, input: AddTeamTodoEventIn
       ...(normalized.content ? { content: normalized.content } : {}),
       createdAt: new Date().toISOString(),
       operationId: normalized.operationId,
-      ...(normalized.type !== 'comment' && (normalized.baseProvided ? normalized.baseStatusEventId : currentMaterialized.statusEventId)
-        ? { baseStatusEventId: normalized.baseProvided ? normalized.baseStatusEventId : currentMaterialized.statusEventId }
+      ...(normalized.type !== 'comment' && normalized.baseStatusEventId
+        ? { baseStatusEventId: normalized.baseStatusEventId }
         : {}),
       ...(normalized.assigneePersonKey ? { assigneePersonKey: normalized.assigneePersonKey } : {})
     };
