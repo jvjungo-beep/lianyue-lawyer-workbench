@@ -94,25 +94,61 @@ export const CHAT_CANCEL_REQUEST_FAILED = 'chat-cancel-request-failed';
 export const CHAT_CASE_ACTIVATION_ABORT = 'chat-case-activation';
 export const CHAT_CANCEL_CONFIRMED = 'chat-cancel-confirmed';
 
-export async function req<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${url}`, {
-    ...init,
-    // X-Litigation-Direct-User：本机 UI 人工直连标识，agent 通道不携带；
-    // 服务端据此区分「律师手动操作」与「agent 自主操作」，后者才过高危审批。
-    headers: { 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': '1', ...(init?.headers || {}) }
-  });
-  if (!res.ok) {
-    const txt = await res.text().catch(() => '');
-    let message = txt;
-    let code: string | undefined;
-    let details: Record<string, unknown> = {};
-    try {
-      const body = JSON.parse(txt);
-      message = body.message || body.error || txt;
-      code = typeof body.code === 'string' ? body.code : undefined;
-      details = body && typeof body === 'object' ? body as Record<string, unknown> : {};
-    } catch { /* plain-text response */ }
-    throw new ApiError(message || `HTTP ${res.status}`, res.status, code, details);
+const workbenchHeaders = (init?: RequestInit) => ({
+  'X-Litigation-Workbench': '1',
+  'X-Litigation-Direct-User': '1',
+  ...(init?.headers || {}),
+});
+
+async function request(url: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(`${BASE}${url}`, { ...init, headers: workbenchHeaders(init) });
+  } catch {
+    // Fetch rejections may contain upstream URLs, credentials or implementation details.
+    throw new ApiError('请求失败，请检查网络或服务状态。', 0, 'NETWORK_ERROR');
   }
+}
+
+async function responseError(res: Response): Promise<ApiError> {
+  let txt = '';
+  try {
+    txt = await res.text();
+  } catch {
+    return new ApiError(`HTTP ${res.status}`, res.status, 'RESPONSE_READ_FAILED');
+  }
+  let message = txt;
+  let code: string | undefined;
+  let details: Record<string, unknown> = {};
+  try {
+    const body: unknown = JSON.parse(txt);
+    if (body && typeof body === 'object' && !Array.isArray(body)) {
+      const record = body as Record<string, unknown>;
+      const bodyMessage = typeof record.message === 'string' && record.message
+        ? record.message
+        : typeof record.error === 'string' && record.error
+          ? record.error
+          : undefined;
+      message = bodyMessage || txt;
+      code = typeof record.code === 'string' ? record.code : undefined;
+      details = record;
+    }
+  } catch { /* plain-text response */ }
+  return new ApiError(message || `HTTP ${res.status}`, res.status, code, details);
+}
+
+export async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await request(url, init);
+  if (!res.ok) throw await responseError(res);
   return res.json() as Promise<T>;
+}
+
+/** Binary counterpart of req; never replaces a useful server error with a generic export message. */
+export async function reqBlob(url: string, init?: RequestInit): Promise<Blob> {
+  const res = await request(url, init);
+  if (!res.ok) throw await responseError(res);
+  try {
+    return await res.blob();
+  } catch {
+    throw new ApiError('读取下载内容失败，请重试。', res.status, 'BLOB_READ_FAILED');
+  }
 }

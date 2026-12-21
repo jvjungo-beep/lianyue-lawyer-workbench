@@ -1,7 +1,7 @@
 export type Source = { name: string; text: string; docId?: string };
 export type Hit = { index: number; value: string; quote: string; location: string; source: number };
 export function roleAt(line: string) {
-  return /^(申请人|被申请人|原告|被告|上诉人|被上诉人|申请执行人|被执行人)[：:]\s*【/.exec(line)?.[1] || '';
+  return /^(申请人|被申请人|原告|被告|上诉人|被上诉人|申请执行人|被执行人)\s*[：:]\s*【/.exec(line)?.[1] || '';
 }
 export function rank(name: string, file: string) {
   const patterns = [

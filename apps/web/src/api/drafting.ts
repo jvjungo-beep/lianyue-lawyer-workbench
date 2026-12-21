@@ -1,6 +1,6 @@
 import {styleApi} from './personalStyle';
 import { styleInstruction } from '../referenceStyle';
-import { req } from './client';
+import { req, reqBlob } from './client';
 import type { Letter } from '../drafting';
 export type Entry = { id: string; version: number; title: string; time: string };
 const base = '/api/drafting/';
@@ -45,17 +45,11 @@ export const draftingApi = {
     return post<{ text: string }>('assist', { mode, text, instruction: prompt, consent: true });
   },
   async word(body: string) {
-    const res = await fetch(base + 'export', {
+    return reqBlob(base + 'export', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Litigation-Workbench': '1',
-        'X-Litigation-Direct-User': '1',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ body }),
     });
-    if (!res.ok) throw Error('导出失败，请检查本机模板及正文长度。');
-    return res.blob();
   },
   async download(body: string) {
     const blob = await draftingApi.word(body);
