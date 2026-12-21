@@ -16,7 +16,19 @@ interface OverviewGuard {
   isCurrent(token: number): boolean;
 }
 
+interface ScheduleErrorChannels {
+  readError: string;
+  operationError: string;
+}
+
+interface ScheduleFailedEvent {
+  todo: TeamTodoItem;
+  actionKey: string;
+  draft: Pick<AddTeamTodoEventInput, 'type'> & Partial<Pick<AddTeamTodoEventInput, 'content' | 'assigneePersonKey'>>;
+}
+
 const scheduleHelpers = teamTodoHelpers as typeof teamTodoHelpers & {
+  beginTeamScheduleBackgroundRead?: <T extends ScheduleErrorChannels>(state: T) => T;
   buildTeamTodoEventRequest?: (
     todo: TeamTodoItem,
     input: Pick<AddTeamTodoEventInput, 'type'> & Partial<Pick<AddTeamTodoEventInput, 'content' | 'assigneePersonKey'>>,
@@ -62,12 +74,20 @@ function makeOverview(patch: Partial<TeamTodoOverview> = {}): TeamTodoOverview {
   };
 }
 
-function renderSchedule(initialTeamOverview: TeamTodoOverview): string {
+function renderSchedule(
+  initialTeamOverview: TeamTodoOverview,
+  options: {
+    initialErrorChannels?: ScheduleErrorChannels;
+    initialFailedEvents?: Record<string, ScheduleFailedEvent>;
+  } = {}
+): string {
   return renderToStaticMarkup(React.createElement(TeamSchedulePage, {
     cases: [],
     dashboardData: null,
     loadingDashboard: false,
     initialTeamOverview,
+    initialErrorChannels: options.initialErrorChannels,
+    initialFailedEvents: options.initialFailedEvents,
     onBack: () => {},
     onEnterCase: () => {},
     onOpenTodoDocument: () => {},
@@ -130,6 +150,36 @@ test('存在服务端或本地 conflict 时排期创建也整体锁写，不只�
   const createButton = html.match(/<button[^>]*>[\s\S]*?新增任务 \/ 派活[\s\S]*?<\/button>/)?.[0] || '';
   assert.match(createButton, /disabled=""/);
   assert.match(html, /状态待核对|冲突/);
+});
+
+test('后台轮询只清读取错误，绝不清掉操作错误或 failedEvents', () => {
+  const beginRead = scheduleHelpers.beginTeamScheduleBackgroundRead;
+  assert.equal(typeof beginRead, 'function');
+  const failedEvents = {
+    'todo-1': { todo: makeTodo(), actionKey: 'todo-1:completed', draft: { type: 'completed' } as const }
+  };
+  const before = {
+    readError: '上一轮读取失败',
+    operationError: '办结失败：网络中断',
+    failedEvents
+  };
+  const after = beginRead!(before);
+  assert.equal(after.readError, '');
+  assert.equal(after.operationError, '办结失败：网络中断');
+  assert.strictEqual(after.failedEvents, failedEvents);
+});
+
+test('轮询清空读取错误后，仅凭 failedEvents 仍显示可点击的原操作重试', () => {
+  const failedEvents = {
+    'todo-1': { todo: makeTodo(), actionKey: 'todo-1:completed', draft: { type: 'completed' } as const }
+  };
+  const html = renderSchedule(makeOverview(), {
+    initialErrorChannels: { readError: '', operationError: '' },
+    initialFailedEvents: failedEvents
+  });
+  const retry = html.match(/<button[^>]*>重试原操作：核对证据<\/button>/)?.[0] || '';
+  assert.ok(retry, 'failedEvents 不能依赖 teamError 或 operationError 非空才显示');
+  assert.doesNotMatch(retry, /disabled=""/);
 });
 
 test('mutation 使旧轮询失效，新读取仍保留独立代际', () => {
