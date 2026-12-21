@@ -31,10 +31,11 @@ import {
   groupTeamTodosByAssignee,
   hasTeamTodoConflict,
   hasTeamTodoDirectoryDegradation,
+  reuseTeamTodoCreateRequest,
   reuseTeamTodoEventRequest,
   teamTodoMemberName,
   type AddTeamTodoEventInput,
-  type CreateTeamTodoInput,
+  type TeamTodoCreateRequestRef,
   type TeamTodoEventDraft
 } from '../teamTodo';
 import { isTeamTodoConflictError } from '../teamTodoApi';
@@ -109,7 +110,8 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   }>>({});
   const overviewGuard = useRef(createTeamTodoOverviewGuard());
   const eventRequestsRef = useRef<Record<string, AddTeamTodoEventInput>>({});
-  const createRequestRef = useRef<CreateTeamTodoInput | null>(null);
+  const createRequestRef = useRef<TeamTodoCreateRequestRef | null>(null);
+  const createSessionRef = useRef(0);
 
   // Inline create modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -228,6 +230,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
 
   function openCreate(assignee: string) {
     if (!canWriteTeam) return;
+    createSessionRef.current += 1;
     createRequestRef.current = null;
     setNewAssignee(assignee);
     setTeamError('');
@@ -304,9 +307,9 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     event.preventDefault();
     const content = newContent.trim();
     if (!content || !canWriteTeam || creating) return;
-    if (!createRequestRef.current) {
+    const reusable = reuseTeamTodoCreateRequest(createRequestRef.current, createSessionRef.current, () => {
       const pickedCase = cases.find((item) => item.id === newCaseId);
-      createRequestRef.current = {
+      return {
         content,
         recordedByPersonKey: operatorKey,
         assigneePersonKey: newAssignee || operatorKey,
@@ -316,8 +319,9 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
         source: 'workbench',
         operationId: `sched-create-${crypto.randomUUID()}`
       };
-    }
-    const request = createRequestRef.current;
+    });
+    createRequestRef.current = reusable;
+    const request = reusable.request;
     overviewGuard.current.invalidateReads();
     setCreating(true);
     setTeamError('');
