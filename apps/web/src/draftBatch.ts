@@ -3,6 +3,23 @@ import { fieldsFor } from './templateCenter';
 import { roleAt } from './templateEvidence';
 export type Content = { values: string[]; parties: Record<string, string[]> };
 export type BatchDoc = Content & { item: Item; lines: string[]; checked: boolean };
+
+/** Generate independently so one template failure retains both its real cause and other successful files. */
+export async function generateBatchFiles(
+  docs: BatchDoc[],
+  word: (doc: BatchDoc) => Promise<File>,
+): Promise<(File | string)[]> {
+  const output: (File | string)[] = [];
+  for (const doc of docs) {
+    try {
+      output.push(await word(doc));
+    } catch (error) {
+      output.push('生成失败：' + (error instanceof Error ? error.message : '请检查此模板后重试'));
+    }
+  }
+  return output;
+}
+
 export function batchDoc(item: Item, lines: string[], current: Parameters<typeof fieldsFor>[1]): BatchDoc {
   return { item, lines, values: fieldsFor(lines, current).map((f) => f.value), parties: {}, checked: false };
 }

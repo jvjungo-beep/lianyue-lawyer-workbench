@@ -39,7 +39,7 @@ test('批量逐份生成保留成功文件并展示捕获到的真实 Error.mess
   const generate = (batchModel as unknown as {
     generateBatchFiles?: (
       docs: ReturnType<typeof doc>[],
-      word: (doc: ReturnType<typeof doc>) => Promise<File>,
+      word: (current: ReturnType<typeof doc>) => Promise<File>,
     ) => Promise<(File | string)[]>;
   }).generateBatchFiles;
   assert.equal(typeof generate, 'function');
@@ -56,7 +56,7 @@ test('docs revision 变化后 deferred 批量旧结果不得替换新编辑', as
   const generate = (batchModel as unknown as {
     generateBatchFiles?: (
       docs: ReturnType<typeof doc>[],
-      word: (doc: ReturnType<typeof doc>) => Promise<File>,
+      word: (current: ReturnType<typeof doc>) => Promise<File>,
     ) => Promise<(File | string)[]>;
   }).generateBatchFiles;
   assert.equal(typeof generate, 'function');

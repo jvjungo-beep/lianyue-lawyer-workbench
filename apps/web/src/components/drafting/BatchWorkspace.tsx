@@ -1,11 +1,17 @@
 import JSZip from 'jszip';
 import { archiveName } from '../../draftAudit';
 import { inspectWord } from './DraftAudit';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { templateCenter as api } from '../../api';
 import type { Item } from '../../api/templateCenter';
 import type { CaseProfile } from '@litigation/shared';
-import { batchDoc, compareDocs, share, type BatchDoc } from '../../draftBatch';
+import { batchDoc, compareDocs, generateBatchFiles, share, type BatchDoc } from '../../draftBatch';
+import {
+  LatestOperationLock,
+  RevisionOperationGuard,
+  restartRevisionOperation,
+  runRevisionOperation,
+} from '../../revision';
 import { fieldsFor } from '../../templateCenter';
 import './batch.css';
 
@@ -44,6 +50,32 @@ export function BatchWorkspace({ library, current, close, editor }: Props) {
     [pending, busy] = useState(false),
     [note, notify] = useState(''),
     [files, output] = useState<(File | string)[]>([]);
+  const inFlightRef = useRef(new LatestOperationLock());
+  const operation = useRef(new RevisionOperationGuard());
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    inFlightRef.current.invalidate();
+    operation.current = restartRevisionOperation(operation.current);
+    busy(false);
+    return () => {
+      mounted.current = false;
+      inFlightRef.current.invalidate();
+      operation.current.dispose();
+    };
+  }, []);
+  async function run(fn: () => Promise<unknown>, fallback?: string) {
+    const token = inFlightRef.current.begin();
+    if (token === null) return;
+    busy(true);
+    try {
+      await fn();
+    } catch (error) {
+      if (mounted.current) notify(fallback || (error instanceof Error ? error.message : '操作失败，请重试。'));
+    } finally {
+      if (inFlightRef.current.finish(token) && mounted.current) busy(false);
+    }
+  }
   useEffect(() => {
     if (!docs.length) return;
     function warn(e: BeforeUnloadEvent) {
@@ -61,23 +93,21 @@ export function BatchWorkspace({ library, current, close, editor }: Props) {
       .some((q) => (t.name + t.category + (t.name.includes('撤回起诉') ? '撤诉' : '')).includes(q)),
   );
   function update(next: BatchDoc[]) {
+    operation.current.invalidateContent();
     set(next);
     output([]);
     notify('');
   }
   async function start() {
-    busy(true);
     notify('');
-    try {
-      const next = await Promise.all(
-        choices.map(async (t) => batchDoc(t, (await api.read(t.id)).lines, current)),
+    await run(async () => {
+      await runRevisionOperation(
+        operation.current,
+        () => Promise.all(choices.map(async (t) => batchDoc(t, (await api.read(t.id)).lines, current))),
+        update,
+        () => notify('模板选择已变化，旧读取结果已失效，请重新开始。'),
       );
-      update(next);
-    } catch {
-      notify('模板读取失败，请检查本机模板库后重试。');
-    } finally {
-      busy(false);
-    }
+    }, '模板读取失败，请检查本机模板库后重试。');
   }
   function reuse(i: number) {
     const next = share(docs, i);
@@ -102,34 +132,39 @@ export function BatchWorkspace({ library, current, close, editor }: Props) {
   const rows = compareDocs(docs);
   const warnings = rows.filter((r) => r.warning).length;
   async function bundle() {
-    busy(true);
     notify('正在本机检查并打包…');
-    try {
-      const zip = new JSZip();
-      const notes: string[] = [];
-      for (const [i, file] of files.entries()) {
-        if (typeof file === 'string') throw Error('存在未生成文书，请先重新生成。');
-        const issues = await inspectWord(file);
-        const name = archiveName(file.name, i);
-        if (issues.length) notes.push(name + '：' + issues.join('、'));
-        zip.file(name, file);
-      }
-      if (notes.length && !confirm('排版提示（请逐份核对）\n' + notes.join('\n') + '\n继续打包内部草稿？')) {
-        notify('已取消打包。');
-        return;
-      }
-      const blob = await zip.generateAsync({ type: 'blob' });
-      const a = document.createElement('a');
-      a.download = '本案内部草稿-' + Date.now() + '.zip';
-      a.href = URL.createObjectURL(blob);
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-      notify('已请求下载 ' + files.length + ' 份内部草稿，请核对下载目录。');
-    } catch (e) {
-      notify(e instanceof Error ? e.message : '打包失败，可逐份下载。');
-    } finally {
-      busy(false);
-    }
+    await run(() =>
+      runRevisionOperation(
+        operation.current,
+        async () => {
+          const zip = new JSZip();
+          const notes: string[] = [];
+          for (const [i, file] of files.entries()) {
+            if (typeof file === 'string') throw Error('存在未生成文书，请先重新生成。');
+            const issues = await inspectWord(file);
+            const name = archiveName(file.name, i);
+            if (issues.length) notes.push(name + '：' + issues.join('、'));
+            zip.file(name, file);
+          }
+          if (notes.length && !confirm('排版提示（请逐份核对）\n' + notes.join('\n') + '\n继续打包内部草稿？'))
+            return null;
+          return { blob: await zip.generateAsync({ type: 'blob' }), count: files.length };
+        },
+        (result) => {
+          if (!result) {
+            notify('已取消打包。');
+            return;
+          }
+          const a = document.createElement('a');
+          a.download = '本案内部草稿-' + Date.now() + '.zip';
+          a.href = URL.createObjectURL(result.blob);
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+          notify('已请求下载 ' + result.count + ' 份内部草稿，请核对下载目录。');
+        },
+        () => notify('文稿或生成结果已变化，旧 ZIP 已取消，请重新打包。'),
+      ),
+    );
   }
   async function generate() {
     if (
@@ -140,25 +175,24 @@ export function BatchWorkspace({ library, current, close, editor }: Props) {
       )
     )
       return;
-    busy(true);
     notify('正在逐份生成…');
-    const out: (File | string)[] = [];
-    for (const d of docs) {
-      try {
-        out.push(await api.word(d.item, d.values, d.parties));
-      } catch {
-        out.push('生成失败，请检查此模板后重试');
-      }
-    }
-    output(out);
-    notify(
-      '成功生成 ' +
-        out.filter((f) => typeof f !== 'string').length +
-        ' / ' +
-        docs.length +
-        ' 份。可逐份下载或在全部成功后打包，离开后不保留。',
+    await run(() =>
+      runRevisionOperation(
+        operation.current,
+        () => generateBatchFiles(docs, (doc) => api.word(doc.item, doc.values, doc.parties)),
+        (out) => {
+          output(out);
+          notify(
+            '成功生成 ' +
+              out.filter((f) => typeof f !== 'string').length +
+              ' / ' +
+              docs.length +
+              ' 份。可逐份下载或在全部成功后打包，离开后不保留。',
+          );
+        },
+        () => notify('文稿内容已变化，旧生成结果已失效，请重新生成。'),
+      ),
     );
-    busy(false);
   }
   if (active >= 0)
     return (
