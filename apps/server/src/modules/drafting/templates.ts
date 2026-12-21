@@ -5,6 +5,11 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { privateDir, fail } from './index.js';
 import { atomicPublishImmutableFile } from '../../nutstoreGuard.js';
 import { assertValidXml10Text, decodeXmlEntities, encodeXmlText } from './xmlText.js';
+import {
+  inferDraftingTemplateDocType,
+  isDraftingTemplateDocType,
+  type DraftingTemplateDocType,
+} from '@litigation/shared';
 
 const key = 'word/document.xml',
   slot = /【[^【】\n]*】/g;
@@ -114,7 +119,15 @@ export function renderTemplate(data: Buffer, values: string[], parties: Record<s
   }
   return Buffer.from(zipSync(files));
 }
-type Template = { id: string; name: string; category: string; lines: string[]; contents: string };
+type Template = {
+  id: string;
+  name: string;
+  category: string;
+  lines: string[];
+  contents: string;
+  docType: DraftingTemplateDocType;
+};
+type TemplateJson = Omit<Template, 'docType'> & { docType?: unknown };
 function location(root: string, id: string) {
   if (!/^[a-f0-9]{64}$/.test(id)) fail('模板编号无效');
   return path.join(privateDir(root, 'templates'), id + '.json');
@@ -122,12 +135,19 @@ function location(root: string, id: string) {
 export function loadTemplate(root: string, id: string): Template {
   const file = location(root, id);
   if (!fs.existsSync(file) || !fs.lstatSync(file).isFile()) fail('找不到模板', 404);
-  const entry: Template = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const entry: TemplateJson = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (createHash('sha256').update(Buffer.from(entry.contents, 'base64')).digest('hex') !== id)
     fail('模板已变动');
-  return entry;
+  if (entry.docType !== undefined && !isDraftingTemplateDocType(entry.docType)) fail('模板类型无效');
+  return { ...entry, docType: entry.docType ?? inferDraftingTemplateDocType(entry.name) };
 }
-export function installTemplate(root: string, name: string, category: string, data: Buffer) {
+export function installTemplate(
+  root: string,
+  name: string,
+  category: string,
+  data: Buffer,
+  confirmedDocType?: DraftingTemplateDocType,
+) {
   if (
     !/\.docx$/i.test(name) ||
     /[\\/\x00-\x1f]/.test(name + category) ||
@@ -135,15 +155,17 @@ export function installTemplate(root: string, name: string, category: string, da
     category.length > 80
   )
     fail('模板名称或分类无效');
+  if (confirmedDocType !== undefined && !isDraftingTemplateDocType(confirmedDocType)) fail('模板类型无效');
+  const docType = confirmedDocType ?? inferDraftingTemplateDocType(name);
   const lines = parseTemplate(data);
   const id = createHash('sha256').update(data).digest('hex');
   const dest = location(root, id);
-  if (fs.existsSync(dest)) return { id, added: false };
+  if (fs.existsSync(dest)) return { id, added: false, docType: loadTemplate(root, id).docType };
   atomicPublishImmutableFile(
     dest,
-    JSON.stringify({ id, name: name.slice(0, -5), category, lines, contents: data.toString('base64') }),
+    JSON.stringify({ id, name: name.slice(0, -5), category, docType, lines, contents: data.toString('base64') }),
   );
-  return { id, added: true };
+  return { id, added: true, docType };
 }
 export function library(root: string) {
   const dir = privateDir(root, 'templates');
@@ -151,7 +173,7 @@ export function library(root: string) {
     .readdirSync(dir)
     .filter((f) => /^[a-f0-9]{64}\.json$/.test(f))
     .map((f) => {
-      const { id, name, category, lines } = loadTemplate(root, f.slice(0, -5));
-      return { id, name, category, count: lines.join('\n').match(slot)?.length || 0 };
+      const { id, name, category, docType, lines } = loadTemplate(root, f.slice(0, -5));
+      return { id, name, category, docType, count: lines.join('\n').match(slot)?.length || 0 };
     });
 }
