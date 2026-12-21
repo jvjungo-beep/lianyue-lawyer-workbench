@@ -25,6 +25,11 @@ test('共享个人风格脱敏纯函数遮盖机构、数字与标注身份并�
   assert.match(cleaned, /□/);
   assert.equal(safe('示例公司应支付123元'), false);
   assert.equal(safe('联系人：张小明'), false);
+  assert.equal(safe('当事人：张小明'), false);
+  assert.equal(safe('北京市朝阳区人民检察院'), false);
+  assert.equal(safe('张小明应当偿还借款'), false);
+  assert.equal(safe('恳请人民法院依法审查'), true);
+  assert.equal(safe('根据公司章程约定'), true);
   assert.equal(safe('用“首先、其次”递进论证'), true);
 });
 

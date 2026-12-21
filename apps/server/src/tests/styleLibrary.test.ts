@@ -67,9 +67,21 @@ test('人工确认的通用措辞和结构偏好仍可保存', () => {
   const store = styleLibrary(mkdtempSync(join(tmpdir(), 'ly-style-safe-')), randomUUID(), '函件');
   const version = store.save(0, {
     enabled: true,
-    phrases: ['在语境合适时使用“根据现有材料”', '用“首先、其次”递进论证'],
+    phrases: [
+      '在语境合适时使用“根据现有材料”',
+      '用“首先、其次”递进论证',
+      '恳请人民法院依法审查',
+      '根据公司章程约定',
+    ],
     samples: [{ topic: '合同、履行', phrases: ['用“首先、其次”递进论证'], fingerprint }],
   });
   assert.equal(version, 1);
   assert.equal(store.read(1).samples[0].topic, '合同、履行');
+});
+
+test('当事人标签、具体检察院和明显事实动作均由服务端拒绝且不发布', () => {
+  const store = styleLibrary(mkdtempSync(join(tmpdir(), 'ly-style-facts-')), randomUUID(), '申请书');
+  for (const phrase of ['当事人：张小明', '北京市朝阳区人民检察院', '张小明应当偿还借款'])
+    assert.throws(() => store.save(0, { enabled: true, phrases: [phrase], samples: [] }), status400, phrase);
+  assert.equal(store.latest(), 0);
 });
