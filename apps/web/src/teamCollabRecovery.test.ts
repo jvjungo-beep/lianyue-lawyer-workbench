@@ -45,6 +45,7 @@ const recoveryHelpers = teamTodoHelpers as typeof teamTodoHelpers & {
 };
 
 const logRecoveryHelpers = caseLogHelpers as typeof caseLogHelpers & {
+  shouldRunTeamLogBackgroundRead?: (input: { hidden: boolean; busy: boolean; preview: boolean }) => boolean;
   runTeamLogActionWithScopeRecovery?: (
     caseId: string,
     scope: string | undefined,
@@ -202,6 +203,27 @@ test('本案未开启同步也能刷新，degraded 与 issues 明确标注离线
   assert.match(degraded, /离线快照/);
   assert.match(degraded, /模拟坚果云目录离线/);
   assert.match(degraded, /禁止|禁用|暂停/);
+});
+
+test('focus 遇到历史预览时跳过刷新，预览与 tokens 勾选完整保留', () => {
+  const shouldRefresh = logRecoveryHelpers.shouldRunTeamLogBackgroundRead;
+  assert.equal(typeof shouldRefresh, 'function');
+  const selectedTokens = ['token-1', 'token-2'];
+  let preview: string[] | null = ['历史日志正文'];
+  let refreshCalls = 0;
+  const onFocus = () => {
+    if (!shouldRefresh!({ hidden: false, busy: false, preview: preview !== null })) return;
+    refreshCalls += 1;
+    selectedTokens.length = 0;
+    preview = null;
+  };
+  onFocus();
+  assert.equal(refreshCalls, 0);
+  assert.deepEqual(selectedTokens, ['token-1', 'token-2']);
+  assert.deepEqual(preview, ['历史日志正文']);
+  assert.equal(shouldRefresh!({ hidden: false, busy: false, preview: false }), true);
+  assert.equal(shouldRefresh!({ hidden: false, busy: true, preview: false }), false);
+  assert.equal(shouldRefresh!({ hidden: true, busy: false, preview: false }), false);
 });
 
 test('更换工作日志根目录解除独立成员映射前列出全部对象，取消则完整保留原选择', () => {
