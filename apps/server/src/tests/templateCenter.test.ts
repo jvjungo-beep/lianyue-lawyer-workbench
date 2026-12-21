@@ -275,3 +275,19 @@ test('完整标签扫描拒绝正文与页眉 w:t 内的 CDATA 及 XML 注释', 
   const comment = doc('正文【　】</w:t></w:r><!--<w:r><w:t>旧案秘密</w:t></w:r>--><w:r><w:t>');
   assert.throws(() => renderTemplate(comment, ['保留']), status400);
 });
+
+test('正文可见特殊元素不得绕过 line 预览并原样透传导出', () => {
+  for (const fragment of ['<w:sym w:font="Wingdings" w:char="F0FC"/>', '<w:noBreakHyphen/>', '<w:softHyphen/>']) {
+    const input = doc(`正文【　】</w:t></w:r><w:r>${fragment}</w:r><w:r><w:t>`);
+    assert.throws(() => renderTemplate(input, ['保留']), status400, fragment);
+  }
+});
+
+test('标准 XML 声明和普通 w:t 正文继续可解析并填写', () => {
+  const files = unzipSync(doc('普通文字【　】'));
+  files[key] = strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>${strFromU8(files[key])}`);
+  const input = Buffer.from(zipSync(files));
+  assert.deepEqual(parseTemplate(input), ['普通文字【　】']);
+  const xml = strFromU8(unzipSync(renderTemplate(input, ['内容']))[key]);
+  assert.match(xml, /普通文字内容/);
+});
