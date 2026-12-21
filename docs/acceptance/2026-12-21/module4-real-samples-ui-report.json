@@ -1,0 +1,973 @@
+{
+  "startedAt": "2026-12-21T05:40:17.751Z",
+  "baseUrl": "http://127.0.0.1:3215",
+  "runId": "m4real1",
+  "linkCaseId": "case_5b7e2096",
+  "newCaseName": "M4真实样本常年顾问-m4real1",
+  "sampleCount": 6,
+  "checks": [
+    {
+      "name": "首页合同审查快捷卡片可见",
+      "ok": true,
+      "text": "合同审查 拖入 .docx 合同，或点击进入：本地生成真修订版 / 清洁版 / 底稿（临时项目，不自动建案） 支持拖入 .docx 进入合同审查 →"
+    },
+    {
+      "name": "点击首页快捷卡片进入合同审查主视图",
+      "ok": true
+    },
+    {
+      "name": "顶栏合同审查主入口仍可进入",
+      "ok": true
+    },
+    {
+      "name": "首页快捷卡片拖入 .docx 可带入合同审查主视图",
+      "ok": true,
+      "sample": "S1"
+    },
+    {
+      "name": "S1 原件 SHA-256 未变且与上传记录一致",
+      "ok": true
+    },
+    {
+      "name": "S1 修订版含真实 w:ins / w:del / 批注",
+      "ok": true,
+      "ins": 5,
+      "del": 1,
+      "comments": 5
+    },
+    {
+      "name": "S1 清洁版无批注与修订残留",
+      "ok": true,
+      "residual": 0,
+      "commentsPart": false
+    },
+    {
+      "name": "S1 清洁版已关闭修订跟踪",
+      "ok": true
+    },
+    {
+      "name": "S1 修订版最终视图与清洁版可见文本一致",
+      "ok": true,
+      "equal": true,
+      "redlineChars": 1277,
+      "cleanChars": 1277
+    },
+    {
+      "name": "S1 表格/页眉/页脚结构未丢失",
+      "ok": true,
+      "original": [
+        0,
+        0,
+        0
+      ],
+      "redline": [
+        0,
+        0,
+        0
+      ],
+      "clean": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "S1 转正成功（关联已有案件）",
+      "ok": true,
+      "mode": "link_case",
+      "caseId": "case_5b7e2096",
+      "caseName": "M4真实合同样本审查案-2026-12-21",
+      "alreadyConverted": false,
+      "artifactCount": 4
+    },
+    {
+      "name": "S2 原件 SHA-256 未变且与上传记录一致",
+      "ok": true
+    },
+    {
+      "name": "S2 修订版含真实 w:ins / w:del / 批注",
+      "ok": true,
+      "ins": 5,
+      "del": 2,
+      "comments": 5
+    },
+    {
+      "name": "S2 清洁版无批注与修订残留",
+      "ok": true,
+      "residual": 0,
+      "commentsPart": false
+    },
+    {
+      "name": "S2 清洁版已关闭修订跟踪",
+      "ok": true
+    },
+    {
+      "name": "S2 修订版最终视图与清洁版可见文本一致",
+      "ok": true,
+      "equal": true,
+      "redlineChars": 2156,
+      "cleanChars": 2156
+    },
+    {
+      "name": "S2 表格/页眉/页脚结构未丢失",
+      "ok": true,
+      "original": [
+        0,
+        0,
+        0
+      ],
+      "redline": [
+        0,
+        0,
+        0
+      ],
+      "clean": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "S2 转正成功（关联已有案件）",
+      "ok": true,
+      "mode": "link_case",
+      "caseId": "case_5b7e2096",
+      "caseName": "M4真实合同样本审查案-2026-12-21",
+      "alreadyConverted": false,
+      "artifactCount": 4
+    },
+    {
+      "name": "S3 原件 SHA-256 未变且与上传记录一致",
+      "ok": true
+    },
+    {
+      "name": "S3 修订版含真实 w:ins / w:del / 批注",
+      "ok": true,
+      "ins": 4,
+      "del": 1,
+      "comments": 4
+    },
+    {
+      "name": "S3 清洁版无批注与修订残留",
+      "ok": true,
+      "residual": 0,
+      "commentsPart": false
+    },
+    {
+      "name": "S3 清洁版已关闭修订跟踪",
+      "ok": true
+    },
+    {
+      "name": "S3 修订版最终视图与清洁版可见文本一致",
+      "ok": true,
+      "equal": true,
+      "redlineChars": 1359,
+      "cleanChars": 1359
+    },
+    {
+      "name": "S3 表格/页眉/页脚结构未丢失",
+      "ok": true,
+      "original": [
+        0,
+        0,
+        0
+      ],
+      "redline": [
+        0,
+        0,
+        0
+      ],
+      "clean": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "S3 转正成功（关联已有案件）",
+      "ok": true,
+      "mode": "link_case",
+      "caseId": "case_5b7e2096",
+      "caseName": "M4真实合同样本审查案-2026-12-21",
+      "alreadyConverted": false,
+      "artifactCount": 4
+    },
+    {
+      "name": "L1 原件 SHA-256 未变且与上传记录一致",
+      "ok": true
+    },
+    {
+      "name": "L1 修订版含真实 w:ins / w:del / 批注",
+      "ok": true,
+      "ins": 5,
+      "del": 5,
+      "comments": 5
+    },
+    {
+      "name": "L1 清洁版无批注与修订残留",
+      "ok": true,
+      "residual": 0,
+      "commentsPart": false
+    },
+    {
+      "name": "L1 清洁版已关闭修订跟踪",
+      "ok": true
+    },
+    {
+      "name": "L1 修订版最终视图与清洁版可见文本一致",
+      "ok": true,
+      "equal": true,
+      "redlineChars": 23802,
+      "cleanChars": 23802
+    },
+    {
+      "name": "L1 表格/页眉/页脚结构未丢失",
+      "ok": true,
+      "original": [
+        0,
+        0,
+        0
+      ],
+      "redline": [
+        0,
+        0,
+        0
+      ],
+      "clean": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "L1 转正成功（关联已有案件）",
+      "ok": true,
+      "mode": "link_case",
+      "caseId": "case_5b7e2096",
+      "caseName": "M4真实合同样本审查案-2026-12-21",
+      "alreadyConverted": false,
+      "artifactCount": 4
+    },
+    {
+      "name": "L2 原件 SHA-256 未变且与上传记录一致",
+      "ok": true
+    },
+    {
+      "name": "L2 修订版含真实 w:ins / w:del / 批注",
+      "ok": true,
+      "ins": 3,
+      "del": 2,
+      "comments": 3
+    },
+    {
+      "name": "L2 清洁版无批注与修订残留",
+      "ok": true,
+      "residual": 0,
+      "commentsPart": false
+    },
+    {
+      "name": "L2 清洁版已关闭修订跟踪",
+      "ok": true
+    },
+    {
+      "name": "L2 修订版最终视图与清洁版可见文本一致",
+      "ok": true,
+      "equal": true,
+      "redlineChars": 17122,
+      "cleanChars": 17122
+    },
+    {
+      "name": "L2 表格/页眉/页脚结构未丢失",
+      "ok": true,
+      "original": [
+        0,
+        0,
+        0
+      ],
+      "redline": [
+        0,
+        0,
+        0
+      ],
+      "clean": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "L2 转正成功（关联已有案件）",
+      "ok": true,
+      "mode": "link_case",
+      "caseId": "case_5b7e2096",
+      "caseName": "M4真实合同样本审查案-2026-12-21",
+      "alreadyConverted": false,
+      "artifactCount": 4
+    },
+    {
+      "name": "L3 原件 SHA-256 未变且与上传记录一致",
+      "ok": true
+    },
+    {
+      "name": "L3 修订版含真实 w:ins / w:del / 批注",
+      "ok": true,
+      "ins": 3,
+      "del": 2,
+      "comments": 3
+    },
+    {
+      "name": "L3 清洁版无批注与修订残留",
+      "ok": true,
+      "residual": 0,
+      "commentsPart": false
+    },
+    {
+      "name": "L3 清洁版已关闭修订跟踪",
+      "ok": true
+    },
+    {
+      "name": "L3 修订版最终视图与清洁版可见文本一致",
+      "ok": true,
+      "equal": true,
+      "redlineChars": 17182,
+      "cleanChars": 17182
+    },
+    {
+      "name": "L3 表格/页眉/页脚结构未丢失",
+      "ok": true,
+      "original": [
+        0,
+        0,
+        0
+      ],
+      "redline": [
+        0,
+        0,
+        0
+      ],
+      "clean": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "L3 转正成功（新建常年顾问容器）",
+      "ok": true,
+      "mode": "new_retainer",
+      "caseId": "case_04e976d0",
+      "caseName": "M4真实样本常年顾问-m4real1",
+      "alreadyConverted": false,
+      "artifactCount": 4
+    },
+    {
+      "name": "服务端复核：6 条真实样本审查记录均存在",
+      "ok": true,
+      "count": 6
+    },
+    {
+      "name": "服务端复核：6 条审查均 succeeded",
+      "ok": true
+    },
+    {
+      "name": "服务端复核：6 条临时项目均已转正",
+      "ok": true
+    },
+    {
+      "name": "服务端复核：6 条均有自动替换修订（applied≥1）",
+      "ok": true,
+      "applied": [
+        2,
+        2,
+        5,
+        1,
+        2,
+        1
+      ]
+    },
+    {
+      "name": "服务端复核：隔离已有常法案件存在",
+      "ok": true,
+      "caseId": "case_5b7e2096"
+    },
+    {
+      "name": "服务端复核：新建常年顾问容器存在且 businessCategory=retainer",
+      "ok": true,
+      "caseId": "case_04e976d0",
+      "category": "retainer"
+    },
+    {
+      "name": "服务端复核：关联已有案件收到 5 条样本审查",
+      "ok": true,
+      "count": 5
+    },
+    {
+      "name": "服务端复核：新建常法容器收到第 6 条（L3）",
+      "ok": true,
+      "count": 1
+    },
+    {
+      "name": "服务端复核：转正后案卷目录存在合同审查底稿",
+      "ok": true,
+      "exists": true,
+      "tempProjectId": "tproj_3b10484da1474cbf"
+    }
+  ],
+  "samples": [
+    {
+      "id": "S1",
+      "kind": "sale",
+      "title": "买卖合同（二手物品）",
+      "file": "S1_二手物品买卖合同.docx",
+      "sourceUrl": "https://fanben.lawtime.cn/contract/75513.html",
+      "sha256": "43ec7f4d03ba5a0c92cacc30bc534112ba0eb85f8475c06d0c21e04ae88053e4",
+      "tempProjectName": "M4真实样本-S1-m4real1",
+      "httpStatus": 201,
+      "elapsedMs": 380,
+      "error": null,
+      "reviewId": "crev_02f613cfcd4c477c",
+      "tempProjectId": "tproj_9382b775a69a4c4d",
+      "status": "succeeded",
+      "applied": 1,
+      "appended": 4,
+      "skippedCount": 6,
+      "riskCount": 11,
+      "contractType": "买卖与担保类",
+      "originalShaMatch": true,
+      "downloads": [
+        {
+          "kind": "redline",
+          "suggestedFilename": "S1_二手物品买卖合同_审查修订版.docx",
+          "size": 40015,
+          "file": "S1_redline.docx"
+        },
+        {
+          "kind": "clean",
+          "suggestedFilename": "S1_二手物品买卖合同_审查清洁版.docx",
+          "size": 38452,
+          "file": "S1_clean.docx"
+        },
+        {
+          "kind": "report",
+          "suggestedFilename": "S1_二手物品买卖合同_审查底稿.json",
+          "size": 66545,
+          "file": "S1_report.json"
+        }
+      ],
+      "shapes": {
+        "original": {
+          "ins": 0,
+          "del": 0,
+          "delText": 0,
+          "comments": 0,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": false,
+          "residualRevisionTags": 0,
+          "trackRevisionsOff": false
+        },
+        "redline": {
+          "ins": 5,
+          "del": 1,
+          "delText": 1,
+          "comments": 5,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": true,
+          "residualRevisionTags": 7,
+          "trackRevisionsOff": false
+        },
+        "clean": {
+          "ins": 0,
+          "del": 0,
+          "delText": 0,
+          "comments": 0,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": false,
+          "residualRevisionTags": 0,
+          "trackRevisionsOff": true
+        }
+      },
+      "visible": {
+        "equal": true,
+        "redlineChars": 1277,
+        "cleanChars": 1277
+      },
+      "conversion": {
+        "mode": "link_case",
+        "caseId": "case_5b7e2096",
+        "caseName": "M4真实合同样本审查案-2026-12-21",
+        "alreadyConverted": false,
+        "artifactCount": 4
+      },
+      "ok": true
+    },
+    {
+      "id": "S2",
+      "kind": "sale",
+      "title": "公司办公笔记本电脑购买合同",
+      "file": "S2_笔记本电脑购买合同.docx",
+      "sourceUrl": "https://fanben.lawtime.cn/contract/286052.html",
+      "sha256": "42611c781f03614d22d5270070cf393d1900e7bd9564f317aa5aea78b59afc71",
+      "tempProjectName": "M4真实样本-S2-m4real1",
+      "httpStatus": 201,
+      "elapsedMs": 258,
+      "error": null,
+      "reviewId": "crev_b1604ccb622a469a",
+      "tempProjectId": "tproj_c88929de55d24f15",
+      "status": "succeeded",
+      "applied": 2,
+      "appended": 3,
+      "skippedCount": 5,
+      "riskCount": 9,
+      "contractType": "其他协议",
+      "originalShaMatch": true,
+      "downloads": [
+        {
+          "kind": "redline",
+          "suggestedFilename": "S2_笔记本电脑购买合同_审查修订版.docx",
+          "size": 40786,
+          "file": "S2_redline.docx"
+        },
+        {
+          "kind": "clean",
+          "suggestedFilename": "S2_笔记本电脑购买合同_审查清洁版.docx",
+          "size": 39215,
+          "file": "S2_clean.docx"
+        },
+        {
+          "kind": "report",
+          "suggestedFilename": "S2_笔记本电脑购买合同_审查底稿.json",
+          "size": 55941,
+          "file": "S2_report.json"
+        }
+      ],
+      "shapes": {
+        "original": {
+          "ins": 0,
+          "del": 0,
+          "delText": 0,
+          "comments": 0,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": false,
+          "residualRevisionTags": 0,
+          "trackRevisionsOff": false
+        },
+        "redline": {
+          "ins": 5,
+          "del": 2,
+          "delText": 2,
+          "comments": 5,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": true,
+          "residualRevisionTags": 9,
+          "trackRevisionsOff": false
+        },
+        "clean": {
+          "ins": 0,
+          "del": 0,
+          "delText": 0,
+          "comments": 0,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": false,
+          "residualRevisionTags": 0,
+          "trackRevisionsOff": true
+        }
+      },
+      "visible": {
+        "equal": true,
+        "redlineChars": 2156,
+        "cleanChars": 2156
+      },
+      "conversion": {
+        "mode": "link_case",
+        "caseId": "case_5b7e2096",
+        "caseName": "M4真实合同样本审查案-2026-12-21",
+        "alreadyConverted": false,
+        "artifactCount": 4
+      },
+      "ok": true
+    },
+    {
+      "id": "S3",
+      "kind": "sale",
+      "title": "商品贸易合同范本",
+      "file": "S3_商品贸易合同范本.docx",
+      "sourceUrl": "https://fanben.lawtime.cn/myqita/2010020243352.html",
+      "sha256": "b64764c10442fa279436cb90e0afd7291147e6373633df15661658c34821471f",
+      "tempProjectName": "M4真实样本-S3-m4real1",
+      "httpStatus": 201,
+      "elapsedMs": 261,
+      "error": null,
+      "reviewId": "crev_38f9c533f6d841dc",
+      "tempProjectId": "tproj_4872b78b22114c50",
+      "status": "succeeded",
+      "applied": 1,
+      "appended": 3,
+      "skippedCount": 3,
+      "riskCount": 7,
+      "contractType": "其他协议",
+      "originalShaMatch": true,
+      "downloads": [
+        {
+          "kind": "redline",
+          "suggestedFilename": "S3_商品贸易合同范本_审查修订版.docx",
+          "size": 39837,
+          "file": "S3_redline.docx"
+        },
+        {
+          "kind": "clean",
+          "suggestedFilename": "S3_商品贸易合同范本_审查清洁版.docx",
+          "size": 38390,
+          "file": "S3_clean.docx"
+        },
+        {
+          "kind": "report",
+          "suggestedFilename": "S3_商品贸易合同范本_审查底稿.json",
+          "size": 40633,
+          "file": "S3_report.json"
+        }
+      ],
+      "shapes": {
+        "original": {
+          "ins": 0,
+          "del": 0,
+          "delText": 0,
+          "comments": 0,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": false,
+          "residualRevisionTags": 0,
+          "trackRevisionsOff": false
+        },
+        "redline": {
+          "ins": 4,
+          "del": 1,
+          "delText": 1,
+          "comments": 4,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": true,
+          "residualRevisionTags": 6,
+          "trackRevisionsOff": false
+        },
+        "clean": {
+          "ins": 0,
+          "del": 0,
+          "delText": 0,
+          "comments": 0,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": false,
+          "residualRevisionTags": 0,
+          "trackRevisionsOff": true
+        }
+      },
+      "visible": {
+        "equal": true,
+        "redlineChars": 1359,
+        "cleanChars": 1359
+      },
+      "conversion": {
+        "mode": "link_case",
+        "caseId": "case_5b7e2096",
+        "caseName": "M4真实合同样本审查案-2026-12-21",
+        "alreadyConverted": false,
+        "artifactCount": 4
+      },
+      "ok": true
+    },
+    {
+      "id": "L1",
+      "kind": "loan",
+      "title": "兴业银行线上融资业务流动资金借款合同（兴速贷·非循环贷款）",
+      "file": "L1_兴业银行线上融资流动资金借款合同.docx",
+      "sourceUrl": "http://chongqing.pbc.gov.cn/chongqing/107662/5918831/2025120211415639818.pdf",
+      "sha256": "d17bb66ae77ac6cb240dfbb0695cf5268fc363aeedd106420ee68207212ec1c2",
+      "tempProjectName": "M4真实样本-L1-m4real1",
+      "httpStatus": 201,
+      "elapsedMs": 291,
+      "error": null,
+      "reviewId": "crev_6b9444dacc314b1b",
+      "tempProjectId": "tproj_bc385e7363444214",
+      "status": "succeeded",
+      "applied": 5,
+      "appended": 0,
+      "skippedCount": 7,
+      "riskCount": 8,
+      "contractType": "借贷与债权债务类",
+      "originalShaMatch": true,
+      "downloads": [
+        {
+          "kind": "redline",
+          "suggestedFilename": "L1_兴业银行线上融资流动资金借款合同_审查修订版.docx",
+          "size": 60353,
+          "file": "L1_redline.docx"
+        },
+        {
+          "kind": "clean",
+          "suggestedFilename": "L1_兴业银行线上融资流动资金借款合同_审查清洁版.docx",
+          "size": 58679,
+          "file": "L1_clean.docx"
+        },
+        {
+          "kind": "report",
+          "suggestedFilename": "L1_兴业银行线上融资流动资金借款合同_审查底稿.json",
+          "size": 139466,
+          "file": "L1_report.json"
+        }
+      ],
+      "shapes": {
+        "original": {
+          "ins": 0,
+          "del": 0,
+          "delText": 0,
+          "comments": 0,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": false,
+          "residualRevisionTags": 0,
+          "trackRevisionsOff": false
+        },
+        "redline": {
+          "ins": 5,
+          "del": 5,
+          "delText": 5,
+          "comments": 5,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": true,
+          "residualRevisionTags": 15,
+          "trackRevisionsOff": false
+        },
+        "clean": {
+          "ins": 0,
+          "del": 0,
+          "delText": 0,
+          "comments": 0,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": false,
+          "residualRevisionTags": 0,
+          "trackRevisionsOff": true
+        }
+      },
+      "visible": {
+        "equal": true,
+        "redlineChars": 23802,
+        "cleanChars": 23802
+      },
+      "conversion": {
+        "mode": "link_case",
+        "caseId": "case_5b7e2096",
+        "caseName": "M4真实合同样本审查案-2026-12-21",
+        "alreadyConverted": false,
+        "artifactCount": 4
+      },
+      "ok": true
+    },
+    {
+      "id": "L2",
+      "kind": "loan",
+      "title": "宁波银行最高额贷款合同（2023081版）",
+      "file": "L2_宁波银行最高额贷款合同.docx",
+      "sourceUrl": "http://hangzhou.pbc.gov.cn/hangzhou/125248/5877438/2025102316222258883.pdf",
+      "sha256": "5a66de732a09b6caaba84e8c6302d514bf2a2f2f5c8e72f8ea64a844e3f948b3",
+      "tempProjectName": "M4真实样本-L2-m4real1",
+      "httpStatus": 201,
+      "elapsedMs": 272,
+      "error": null,
+      "reviewId": "crev_638989e4ed384650",
+      "tempProjectId": "tproj_42bec488691042db",
+      "status": "succeeded",
+      "applied": 2,
+      "appended": 1,
+      "skippedCount": 6,
+      "riskCount": 8,
+      "contractType": "其他协议",
+      "originalShaMatch": true,
+      "downloads": [
+        {
+          "kind": "redline",
+          "suggestedFilename": "L2_宁波银行最高额贷款合同_审查修订版.docx",
+          "size": 54886,
+          "file": "L2_redline.docx"
+        },
+        {
+          "kind": "clean",
+          "suggestedFilename": "L2_宁波银行最高额贷款合同_审查清洁版.docx",
+          "size": 53294,
+          "file": "L2_clean.docx"
+        },
+        {
+          "kind": "report",
+          "suggestedFilename": "L2_宁波银行最高额贷款合同_审查底稿.json",
+          "size": 96743,
+          "file": "L2_report.json"
+        }
+      ],
+      "shapes": {
+        "original": {
+          "ins": 0,
+          "del": 0,
+          "delText": 0,
+          "comments": 0,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": false,
+          "residualRevisionTags": 0,
+          "trackRevisionsOff": false
+        },
+        "redline": {
+          "ins": 3,
+          "del": 2,
+          "delText": 2,
+          "comments": 3,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": true,
+          "residualRevisionTags": 7,
+          "trackRevisionsOff": false
+        },
+        "clean": {
+          "ins": 0,
+          "del": 0,
+          "delText": 0,
+          "comments": 0,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": false,
+          "residualRevisionTags": 0,
+          "trackRevisionsOff": true
+        }
+      },
+      "visible": {
+        "equal": true,
+        "redlineChars": 17122,
+        "cleanChars": 17122
+      },
+      "conversion": {
+        "mode": "link_case",
+        "caseId": "case_5b7e2096",
+        "caseName": "M4真实合同样本审查案-2026-12-21",
+        "alreadyConverted": false,
+        "artifactCount": 4
+      },
+      "ok": true
+    },
+    {
+      "id": "L3",
+      "kind": "loan",
+      "title": "中国建设银行普惠金融流动资金贷款合同（信用／保证／质押版）",
+      "file": "L3_建设银行普惠金融流动资金贷款合同.docx",
+      "sourceUrl": "https://chongqing.pbc.gov.cn/chongqing/107662/2025120916070636232/2025120915462448743.pdf",
+      "sha256": "6575f8c5e20f71e36366a677a01496e12075094911027639b32135ca32f1c4e7",
+      "tempProjectName": "M4真实样本-L3-m4real1",
+      "httpStatus": 201,
+      "elapsedMs": 276,
+      "error": null,
+      "reviewId": "crev_fdb94ddd9b524944",
+      "tempProjectId": "tproj_3b10484da1474cbf",
+      "status": "succeeded",
+      "applied": 2,
+      "appended": 1,
+      "skippedCount": 7,
+      "riskCount": 9,
+      "contractType": "其他协议",
+      "originalShaMatch": true,
+      "downloads": [
+        {
+          "kind": "redline",
+          "suggestedFilename": "L3_建设银行普惠金融流动资金贷款合同_审查修订版.docx",
+          "size": 54615,
+          "file": "L3_redline.docx"
+        },
+        {
+          "kind": "clean",
+          "suggestedFilename": "L3_建设银行普惠金融流动资金贷款合同_审查清洁版.docx",
+          "size": 52977,
+          "file": "L3_clean.docx"
+        },
+        {
+          "kind": "report",
+          "suggestedFilename": "L3_建设银行普惠金融流动资金贷款合同_审查底稿.json",
+          "size": 139157,
+          "file": "L3_report.json"
+        }
+      ],
+      "shapes": {
+        "original": {
+          "ins": 0,
+          "del": 0,
+          "delText": 0,
+          "comments": 0,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": false,
+          "residualRevisionTags": 0,
+          "trackRevisionsOff": false
+        },
+        "redline": {
+          "ins": 3,
+          "del": 2,
+          "delText": 2,
+          "comments": 3,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": true,
+          "residualRevisionTags": 7,
+          "trackRevisionsOff": false
+        },
+        "clean": {
+          "ins": 0,
+          "del": 0,
+          "delText": 0,
+          "comments": 0,
+          "tables": 0,
+          "headers": 0,
+          "footers": 0,
+          "hasCommentsPart": false,
+          "residualRevisionTags": 0,
+          "trackRevisionsOff": true
+        }
+      },
+      "visible": {
+        "equal": true,
+        "redlineChars": 17182,
+        "cleanChars": 17182
+      },
+      "conversion": {
+        "mode": "new_retainer",
+        "caseId": "case_04e976d0",
+        "caseName": "M4真实样本常年顾问-m4real1",
+        "alreadyConverted": false,
+        "artifactCount": 4
+      },
+      "ok": true
+    }
+  ],
+  "errors": [],
+  "ok": true,
+  "finishedAt": "2026-12-21T05:40:25.660Z"
+}
