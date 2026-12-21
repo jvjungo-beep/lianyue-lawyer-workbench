@@ -159,6 +159,21 @@ test('乱序修订按父事件汇聚；并发分叉保留共同版本并告警',
   assert.equal(issues.length, 1);
 });
 
+test('暂停后仍按持久 outbox 返回 shared 与计数，已共享日志仍禁止绕过暂停修改', async () => {
+  const a = await setup('pause-shared', '甲');
+  await teamLogs('pause-shared', { scope: a.scope, action: 'enable' });
+  const published = addCaseLog('pause-shared', { date, content: '暂停前已共享', operationId: 'pause-shared-published', authorId: a.authorId });
+  await refreshTeamLogs();
+  const pending = addCaseLog('pause-shared', { date, content: '暂停前待发送', operationId: 'pause-shared-pending', authorId: a.authorId });
+  const paused = await teamLogs('pause-shared', { scope: a.scope, action: 'pause' });
+  assert.deepEqual(paused.logs, []);
+  assert.ok(paused.shared.has(published.id), '暂停不得抹去已共享身份');
+  assert.ok(paused.shared.has(pending.id), '暂停不得抹去待发送身份');
+  assert.equal(paused.status.published, 1);
+  assert.equal(paused.status.pending, 1);
+  assert.throws(() => updateCaseLog('pause-shared', published.id, { content: '暂停后不得直接修改' }), { statusCode: 409 });
+});
+
 test('案件移除事务取消未发 create/update，withdraw 无 enabled 仍发且无效任务不阻塞其他案件', async () => {
   const a = await setup('lifecycle-main', '甲', 'lifecycle-public');
   await teamLogs('lifecycle-main', { scope: a.scope, action: 'enable' });
