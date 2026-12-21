@@ -13,7 +13,7 @@ const doc = (content: string, parts: Record<string, string> = {}) =>
   Buffer.from(
     zipSync({
       [key]: strToU8(
-        `<w:document xmlns:w="${wordNamespace}"><w:body><w:p><w:r><w:t>` +
+        `<w:document xmlns:w="${wordNamespace}" xmlns:x="${wordNamespace}"><w:body><w:p><w:r><w:t>` +
           content +
           '</w:t></w:r></w:p></w:body></w:document>',
       ),
@@ -82,6 +82,7 @@ test('checks every Word story part for hidden text, revisions, text boxes, altCh
     'word/footnotes.xml',
     'word/endnotes.xml',
     'word/comments.xml',
+    'word/glossary/document.xml',
   ];
   const dangerous = [
     '<w:r><w:rPr><w:vanish/></w:rPr><w:t>隐藏</w:t></w:r>',
@@ -109,7 +110,7 @@ test('checks every Word story part for hidden text, revisions, text boxes, altCh
 });
 
 test('rejects visible text in non-body story parts instead of silently discarding it', () => {
-  for (const story of ['word/header1.xml', 'word/footer1.xml', 'word/footnotes.xml', 'word/endnotes.xml', 'word/comments.xml'])
+  for (const story of ['word/header1.xml', 'word/footer1.xml', 'word/footnotes.xml', 'word/endnotes.xml', 'word/comments.xml', 'word/glossary/document.xml'])
     assert.throws(
       () => parseTemplate(doc('正文【　】', { [story]: `<w:hdr xmlns:w="${wordNamespace}"><w:p><w:r><w:t>可见附注</w:t></w:r></w:p></w:hdr>` })),
       status400,
@@ -165,4 +166,45 @@ test('模板显式 docType 优先于文件名，非法值与不完整旧 JSON �
   assert.equal(loadTemplate(root, confirmed.id).docType, 'withdraw');
   assert.equal(library(root)[0].docType, 'withdraw');
   assert.equal(readFileSync(file, 'utf8'), before, '旧 JSON 只读兼容不得自动补写');
+});
+
+test('危险元素按 local-name 拒绝命名空间别名与任意 Change 修订', () => {
+  for (const fragment of [
+    '<x:fldSimple x:instr=" DDEAUTO excel "><x:r><x:t>域</x:t></x:r></x:fldSimple>',
+    '<x:r><x:rPr><x:vanish/></x:rPr><x:t>隐藏</x:t></x:r>',
+    '<x:ins><x:r><x:t>修订</x:t></x:r></x:ins>',
+    '<w:tblGridChange/>',
+    '<x:tblPrExChange/>',
+  ]) {
+    const input = doc(`正文【　】</w:t></w:r>${fragment}<w:r><w:t>`);
+    assert.throws(() => parseTemplate(input), status400, fragment);
+  }
+});
+
+test('styles.xml 的隐藏样式及正文 rStyle 不得绕过隐藏文字拒绝', () => {
+  const input = doc('正文【　】</w:t></w:r><w:r><w:rPr><w:rStyle w:val="Hidden"/></w:rPr><w:t>旧案秘密', {
+    'word/styles.xml': `<w:styles xmlns:w="${wordNamespace}"><w:style w:type="character" w:styleId="Hidden"><w:rPr><w:vanish/></w:rPr></w:style></w:styles>`,
+  });
+  assert.throws(() => renderTemplate(input, ['保留']), status400);
+});
+
+test('非正文故事部件的连字符、软连字符和符号均按可见内容拒绝', () => {
+  for (const fragment of ['<w:noBreakHyphen/>', '<x:softHyphen/>', '<w:sym w:font="Wingdings" w:char="F0FC"/>']) {
+    for (const story of ['word/header1.xml', 'word/footer1.xml', 'word/footnotes.xml', 'word/endnotes.xml', 'word/comments.xml', 'word/glossary/document.xml'])
+      assert.throws(
+        () =>
+          parseTemplate(
+            doc('正文【　】', {
+              [story]: `<w:hdr xmlns:w="${wordNamespace}" xmlns:x="${wordNamespace}"><w:p><w:r>${fragment}</w:r></w:p></w:hdr>`,
+            }),
+          ),
+        status400,
+        `${story}: ${fragment}`,
+      );
+  }
+});
+
+test('正文 w:t 槽位旁的 x:t 旧案文字不得原样透传导出', () => {
+  const input = doc('正文【　】</w:t></w:r><x:r><x:t>旧案秘密</x:t></x:r><w:r><w:t>');
+  assert.throws(() => renderTemplate(input, ['保留']), status400);
 });
