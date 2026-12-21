@@ -16,7 +16,7 @@ const { createLawyer } = await import('../lawyerService.js');
 const { updateTeamTodoConfig, createTeamTodo, getTeamTodoOverview } = await import('../teamTodoService.js');
 const { addCaseLog, addCaseLogInTx, listCaseLogs, deleteCaseLog, updateCaseLog } = await import('../caseLogService.js');
 const { teamLogs, refreshTeamLogs } = await import('../modules/teamCollab/logSync.js');
-const { latestChanges } = await import('../modules/teamCollab/logFiles.js');
+const { latestChanges, publishChange } = await import('../modules/teamCollab/logFiles.js');
 after(async () => { closeDb(); await removeTempDir(tmp); });
 
 function select(device: string) {
@@ -259,6 +259,31 @@ test('从未发布的 create→withdraw 全链 no-op，恢复同步也不得补�
   await teamLogs('c1-no-root', { scope: a.scope, action: 'enable' });
   await refreshTeamLogs();
   assert.equal(fs.existsSync(path.join(a.root, '甲', 'logs')), false);
+});
+
+test('崩溃后 create 文件已落盘但 sent=0 时依据共享缓存修复父链并撤回', async () => {
+  const a = await setup('c1-crashed-create', '甲');
+  await teamLogs('c1-crashed-create', { scope: a.scope, action: 'enable' });
+  const entry = addCaseLog('c1-crashed-create', { date, content: '崩溃前已落盘原文', operationId: 'c1-crash-create', authorId: a.authorId });
+  const create = outbox(entry.id)[0];
+  const { getTeamTodoConfig } = await import('../teamTodoService.js');
+  const config = await getTeamTodoConfig();
+  publishChange(create.change, config.members.find(member => member.personKey === config.currentOperatorPersonKey)!);
+  assert.equal(outbox(entry.id)[0].sent, 0, '模拟文件发布后、sent=1 落库前崩溃');
+  assert.equal(fs.existsSync(path.join(a.root, '甲', 'logs', '2026-12', `${date}_log_${entry.id}.md`)), true);
+  fs.renameSync(a.root, a.root + '-offline');
+  deleteCaseLog('c1-crashed-create', entry.id);
+  await teamLogs('c1-crashed-create', { scope: a.scope, action: 'pause' });
+  fs.renameSync(a.root + '-offline', a.root);
+  await refreshTeamLogs();
+  const rows = outbox(entry.id);
+  assert.equal(rows.find(row => row.change.kind === 'create')?.sent, 1, '共享缓存确认已落盘后必须修复 sent');
+  assert.equal(rows.find(row => row.change.kind === 'withdraw')?.sent, 1);
+  assert.equal(rows.find(row => row.change.kind === 'withdraw')?.change.parent, create.op);
+  const b = await setup('c1-crash-receiver', '乙');
+  fs.cpSync(a.root, b.root, { recursive: true });
+  const received = await teamLogs('c1-crash-receiver', { scope: b.scope, action: 'enable' });
+  assert.deepEqual(received.logs, [], '已落盘原文必须被撤回而不是永久残留');
 });
 
 test('撤回父链无法确定时保持 pending 并产生 issue，不得原样外发', async () => {
