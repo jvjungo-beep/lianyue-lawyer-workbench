@@ -74,3 +74,9 @@
 - **报告**：新增“审查范围与未审项”“独立审查项（必查）”；五级文本筛查分级（重大橙/提示黄/待人工灰；未自动给出阻断红），每个发现注明不可自动写回。`review_scope.not_reviewed` 明示主体/授权、背景/实际履行、未提交附件、Word/WPS 等。
 - **验证与新证据**：`pnpm build` exit 0；`pnpm test:all` exit 0（635/124/4/141+1/module7 PASS）；技能定向 45/45（新审查 7、写回 26、WPS 12）；`test_rules` 33/34（1 既有路径断言）。隔离库 3222 新跑 6 份：`ui-contract-real-samples.mjs` 72/72、console/pageerror=0；6/6 succeeded/转正；6/6 两项清单与 `legal_consequence` 齐；6/6 成功追加均在签名/附件说明前。报告见 `docs/acceptance/2026-12-21/MODULE4_THREE_GAPS_REPORT_2026-12-21.md`，证据 `module4-three-gaps-ui-report.json`、`module4-three-gaps-manifest.json`、`module4-three-gaps-ui/`（14 张）。
 - **仍未闭**：Word/WPS 桌面（MAT-02/04）、真实已签合同、法律适用/公平性/举证需律师核验、D-D3 append-only 422、excessive_exemption 误报、4/6 判型其他协议、34 项 skipped、6 份转存件本无表格/页眉页脚、清理待确认。入口仍隐藏；无推送/合并/tag/3090 重启。
+
+## 九、补充检索：合同条款范本与写法（2026-12-21 22:xx）
+
+- 按用户要求检索公开范本/方法，形成 `docs/architecture/CONTRACT_CLAUSE_WRITING_REFERENCE_2026-12-21.md`：官方范本（总局 2025 买卖/租赁、京津冀 2024 委托、人民银行借款合同公式）、法院白皮书对主观验收标准与举证问题的批评、最高法合同编通则解释第63—65条、全国律协指引。
+- 提炼：主要义务卡（谁/做什么/触发/时间/地点方式/标准/证明/后果/对应权利）+ 合同骨架（交付验收、付款、违约公式与起止/上限、送达）+ 8 问自测 + 模块4下一轮扩展方向。
+- 仅研究文档，不改代码、评分或写回；下一轮若要落地需另行测试和验收。
