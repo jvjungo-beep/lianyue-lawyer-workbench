@@ -59,6 +59,17 @@ test('非 file 合法 URI 先掩码，URI host 或路径中的路径样文本不
   assert.equal(localPath.test('C://Users/zhang/案件.pdf'), true);
 });
 
+test('任意 POSIX 顶级目录均可中文紧邻识别，URI 掩码不得吞并后续中文路径', () => {
+  for (const unsafe of [
+    '程序位于/Applications/MyApp.app/Contents/run',
+    '系统文件/System/Library/Frameworks/run',
+    '工具/bin/tools/run',
+    '链接https://example.com，另有/tmp/案件.pdf',
+    '见https://example.com，原件位于/Users/zhang/案件.pdf'
+  ]) assert.equal(localPath.test(unsafe), true, unsafe);
+  assert.equal(localPath.test('相对目录 documents/files/a.pdf'), false);
+});
+
 test('坚果云路径检测同时支持注入同步根、Nutstore Files 段与 NFD/NFC 归一', () => {
   const rootNfc = path.join(tmpDir, '团队同步根', '业务总控').normalize('NFC');
   const childNfd = path.join(tmpDir, '团队同步根', '业务总控', '日志文件').normalize('NFD');
