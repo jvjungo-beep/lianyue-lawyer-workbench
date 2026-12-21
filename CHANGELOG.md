@@ -6,6 +6,15 @@
 
 ---
 
+## v0.148（2026-12-21）— 模块七模板中心与风格库、DOCX 及异步状态安全加固
+
+- **模块七功能合并**：接入 PR #10 的模板中心、批量导入、案件材料提取与原文核对、个人写作风格学习、一案多文书协同审校及 ZIP 导出；保留律师函三栏起草、AI 审阅修改、版本管理和 Word 排版副本。
+- **DOCX 与文种安全**：统一正文/故事部件/styles 检查，拒绝隐藏、修订、活动域、CDATA、非预期命名空间及可见特殊元素；非正文可见文字保守拒绝；XML 实体单遍解码与 XML 1.0 字符校验；多角色身份段禁止整段替换；`docType` 持久化并支持导入确认。
+- **风格与隐私**：自动候选仅保留通用措辞和结构标签，服务端校验顶层及嵌套风格内容；作者名册容错、未保存切换确认、未知模板按 ID 隔离风格库。
+- **异步与状态**：统一操作/内容/材料/风格/保存代际守卫，修复旧稿导出、旧 `finally` 解锁、旧自动保存写新 ID、旧风格理由提交等问题；失败保留旧候选与参考风格，材料和风格纳入 dirty，Word/历史覆盖层隐藏不卸载。
+- **接口与错误**：`GET/POST /api/drafting/templates` 增加 `docType`；Word API 复用全部安全校验；旧 DOC 转换失败返回 422；`reqBlob` 透传服务端错误并保留 AbortError，批量逐份显示真实原因。
+- **验证**：最终 `pnpm build && pnpm test:all` 全绿（服务端 `642/642`、Web `209/209`、MCP `4/4`、Python `140/140`、执行计算 `1/1`，共 996 项）；开发模式 StrictMode 合成浏览器验收 dirty、Word 保活、慢请求锁定/解锁及下载事件通过，DOCX XML 与内部稿标记有效；main 3090 已重启并核验健康与 `assets/index-gq0khLSC.js`。详见 [v0.148 交接](docs/handover/HANDOVER_v0.148.md)。
+
 ## v0.147（2026-12-20）— 单案工作区 V5 重构与多对话线程支持
 
 - **V5 布局重构（`App.tsx`、`TopBar.tsx`、`CaseContextBar.tsx`、`CaseTodosView.tsx`、`CaseLogsView.tsx`、`CaseInfoPanel.tsx`）**：
