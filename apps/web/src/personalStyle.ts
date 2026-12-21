@@ -49,6 +49,26 @@ export const isSafePersonalStyleText = sharedIsSafePersonalStyleText;
 export function safePersonalStyleCandidates(values: string[]) {
   return [...new Set(values.filter((value) => sharedIsSafePersonalStyleText(value)))];
 }
+export function isPersonalStyleDirty({
+  text = '',
+  savedText = '',
+  sampleCount = 0,
+  candidateCount = 0,
+  enabled = true,
+  savedEnabled = true,
+  learningDirty = false,
+}: {
+  text?: string;
+  savedText?: string;
+  sampleCount?: number;
+  candidateCount?: number;
+  enabled?: boolean;
+  savedEnabled?: boolean;
+  learningDirty?: boolean;
+}): boolean {
+  return text !== savedText || sampleCount > 0 || candidateCount > 0 || enabled !== savedEnabled || learningDirty;
+}
+
 export function features(text: string) {
   return [...new Set([...detectStyle(text), ...personalStyleWordingCandidates(text).slice(0, 15)])].slice(0, 25);
 }

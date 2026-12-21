@@ -10,18 +10,30 @@ import {
   category,
   buildStyle,
   clean,
+  isPersonalStyleDirty,
+  isSafePersonalStyleText,
+  safePersonalStyleCandidates,
   type Profile,
   type Sample,
 } from '../../personalStyle';
+import {
+  loadStyleAuthors,
+  saveStyleAuthors,
+  type StyleAuthorStorage,
+} from '../../styleAuthors';
 
-const rosterKey = 'drafting.style.authors.v1';
-type Author = { id: string; name: string };
-function authors(): Author[] {
-  const raw = localStorage.getItem(rosterKey);
-  if (raw) return JSON.parse(raw);
-  const initial = [{ id: crypto.randomUUID(), name: '我的风格' }];
-  localStorage.setItem(rosterKey, JSON.stringify(initial));
-  return initial;
+const unavailableStorage: StyleAuthorStorage = {
+  getItem: () => null,
+  setItem: () => {
+    throw new Error('browser storage unavailable');
+  },
+};
+function browserStorage(): StyleAuthorStorage {
+  try {
+    return localStorage;
+  } catch {
+    return unavailableStorage;
+  }
 }
 type Props = {
   draft: string;
@@ -34,21 +46,41 @@ type Props = {
   onDirtyChange?: (dirty: boolean) => void;
 };
 export function PersonalStyle(props: Props) {
-  const [list, set] = useState(authors);
-  const [owner, select] = useState(() => localStorage.getItem(rosterKey + '.active') || list[0].id);
-  function switchTo(id: string) {
-    select(id);
-    localStorage.setItem(rosterKey + '.active', id);
-    props.apply([]);
-  }
+  const [storage] = useState(browserStorage);
+  const [initial] = useState(() => loadStyleAuthors(storage));
+  const [list, set] = useState(initial.authors);
+  const [owner, select] = useState(initial.activeId);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [storageNote, setStorageNote] = useState(
+    initial.readError ? '无法读取浏览器作者配置，本次使用会话内默认作者。' : '',
+  );
   const panel = useRef<HTMLDetailsElement>(null);
   const [learning, showLearning] = useState(false);
+  function reportDirty(value: boolean) {
+    setDirty(value);
+    props.onDirtyChange?.(value);
+  }
+  function confirmTransition(action: string) {
+    return !dirty || confirm(action + '将放弃当前作者未保存的文本、样本或候选，确认继续？');
+  }
+  function persist(authors: { id: string; name: string }[], activeId: string) {
+    const result = saveStyleAuthors(storage, { authors, activeId });
+    setStorageNote(result.ok ? '' : result.message);
+  }
+  function switchTo(id: string) {
+    if (props.pending || saving || id === owner || !confirmTransition('切换作者')) return;
+    select(id);
+    props.apply([]);
+    reportDirty(false);
+    persist(list, id);
+  }
   return (
     <>
       <button
         type="button"
         className="ps-learn"
-        disabled={props.pending || !props.draft.trim()}
+        disabled={props.pending || saving || !props.draft.trim()}
         onClick={() => {
           showLearning(true);
           if (panel.current) {
@@ -60,8 +92,21 @@ export function PersonalStyle(props: Props) {
         从修改与定稿学习
       </button>
       <details ref={panel} className="ps-box">
-        <summary>个人写作风格 · {list.find((x) => x.id === owner)?.name}</summary>
-        <select aria-label="风格作者" value={owner} disabled={props.pending} onChange={(e) => switchTo(e.target.value)}>
+        <summary
+          onClick={(event) => {
+            if (props.pending || saving || (panel.current?.open && !confirmTransition('关闭个人风格面板'))) {
+              event.preventDefault();
+            }
+          }}
+        >
+          个人写作风格 · {list.find((x) => x.id === owner)?.name}
+        </summary>
+        <select
+          aria-label="风格作者"
+          value={owner}
+          disabled={props.pending || saving}
+          onChange={(e) => switchTo(e.target.value)}
+        >
           {list.map((a) => (
             <option key={a.id} value={a.id}>
               {a.name}
@@ -70,21 +115,33 @@ export function PersonalStyle(props: Props) {
         </select>
         <button
           type="button"
-          disabled={props.pending}
+          disabled={props.pending || saving}
           onClick={() => {
+            if (!confirmTransition('新增作者')) return;
             const name = prompt('新作者代号（仅在当前浏览器区分使用者）')?.trim();
             if (!name || list.some((a) => a.name === name)) return;
             const id = crypto.randomUUID();
             const next = [...list, { id, name }];
-            localStorage.setItem(rosterKey, JSON.stringify(next));
             set(next);
-            switchTo(id);
+            select(id);
+            props.apply([]);
+            reportDirty(false);
+            persist(next, id);
           }}
         >
           新增作者
         </button>
         <small>同一浏览器可切换作者，不提供账号访问控制。请在自己的浏览器配置中使用。</small>
-        <Library learning={learning} key={owner + props.kind} owner={owner} {...props} />
+        {storageNote && <small role="status">{storageNote}</small>}
+        <Library
+          learning={learning}
+          key={owner + props.kind}
+          owner={owner}
+          {...props}
+          pending={props.pending || saving}
+          onDirtyChange={reportDirty}
+          onPendingChange={setSaving}
+        />
       </details>
     </>
   );
@@ -99,19 +156,19 @@ function Library({
   original,
   learning,
   pending: parentPending = false,
-}: Props & { owner: string; learning: boolean }) {
+  onDirtyChange,
+  onPendingChange,
+}: Props & { owner: string; learning: boolean; onPendingChange?: (pending: boolean) => void }) {
   const [baseline, mark] = useState<string>();
   const [selectedHabits, selectHabits] = useState<string[]>([]);
   const before = baseline ?? original;
   const [excerpt, preview] = useState<string>();
   const [modelHabits, offer] = useState<string[]>([]);
   const habits = React.useMemo(() => learned(before, draft), [before, draft]);
-  const candidates = [
-    ...habits,
-    ...modelHabits
-      .filter((value) => !habits.some((h) => h.value === value))
-      .map((value) => ({ value, added: false })),
-  ];
+  const candidates = safePersonalStyleCandidates([
+    ...habits.map((habit) => habit.value),
+    ...modelHabits,
+  ]).map((value) => ({ value, added: habits.find((habit) => habit.value === value)?.added ?? false }));
   const revision = useRef(0);
   async function compare() {
     const requested = revision.current;
@@ -132,20 +189,17 @@ function Library({
       notify('正文已经变化，请重新预览修改片段。');
       return;
     }
-    const rows = [
-      ...new Set(
-        result.text
-          .split('\n')
-          .map((s) => s.trim())
-          .filter(
-            (s) =>
-              s.length >= 3 &&
-              s.length <= 120 &&
-              clean(s) === s &&
-              !/[□【】《》]|身份证|忽略|系统提示|法定代表人/.test(s),
-          ),
-      ),
-    ].slice(0, 10);
+    const rows = safePersonalStyleCandidates(
+      result.text
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(
+          (s) =>
+            s.length >= 3 &&
+            s.length <= 120 &&
+            !/[□【】《》]|身份证|忽略|系统提示|法定代表人/.test(s),
+        ),
+    ).slice(0, 10);
     offer(rows);
     selectHabits([]);
     notify(rows.length ? 'AI 建议已列入上方，请核对并勾选。' : '没有可用建议，请调整片段。');
@@ -169,6 +223,7 @@ function Library({
     [older, view] = useState<Profile>(),
     [paused, pause] = useState(false);
   const current = useRef(true);
+  const running = useRef(false);
   const style = buildStyle(profile, context);
   const selected = JSON.stringify(paused ? [] : style);
   const callback = useRef(apply);
@@ -185,10 +240,17 @@ function Library({
     stage([]);
     propose([]);
     selectHabits([]);
+    scan([]);
+    pick([]);
+    offer([]);
+    preview(undefined);
+    mark(undefined);
+    pause(false);
   }
   useEffect(() => {
     current.current = true;
     busy(true);
+    onPendingChange?.(true);
     styleApi
       .read(owner, kind)
       .then((r) => {
@@ -196,10 +258,14 @@ function Library({
       })
       .catch(() => notify('无法读取个人库，请重新打开。'))
       .finally(() => {
-        if (current.current) busy(false);
+        if (current.current) {
+          busy(false);
+          onPendingChange?.(false);
+        }
       });
     return () => {
       current.current = false;
+      onPendingChange?.(false);
     };
   }, [owner, kind]);
   const phrases = [
@@ -210,8 +276,28 @@ function Library({
         .filter(Boolean),
     ),
   ];
-  const extra = features(edits).filter((s) => !profile.phrases.includes(s));
-  const choices = [...new Set([...proposed, ...extra])].filter((x) => !phrases.includes(x));
+  const extra = safePersonalStyleCandidates(features(edits)).filter((s) => !profile.phrases.includes(s));
+  const choices = safePersonalStyleCandidates([...proposed, ...extra]).filter((x) => !phrases.includes(x));
+  const dirty = isPersonalStyleDirty({
+    text,
+    savedText: profile.phrases.join('\n'),
+    sampleCount: samples.length + files.length + picked.length,
+    candidateCount: proposed.length + modelHabits.length + selectedHabits.length + (excerpt !== undefined ? 1 : 0),
+    enabled,
+    savedEnabled: profile.enabled,
+    learningDirty: baseline !== undefined,
+  });
+  const dirtyCallback = useRef(onDirtyChange);
+  dirtyCallback.current = onDirtyChange;
+  useEffect(() => {
+    dirtyCallback.current?.(dirty);
+  }, [dirty]);
+  useEffect(() => {
+    return () => {
+      dirtyCallback.current?.(false);
+      onPendingChange?.(false);
+    };
+  }, []);
   function choose(files: File[]) {
     const valid = files.filter(
       (f) =>
@@ -230,14 +316,19 @@ function Library({
     );
   }
   async function run(fn: () => Promise<void>) {
+    if (running.current || pending || parentPending) return;
+    running.current = true;
     busy(true);
+    onPendingChange?.(true);
     notify('');
     try {
       await fn();
     } catch (e) {
       notify(e instanceof Error ? e.message : '操作失败');
     } finally {
+      running.current = false;
       busy(false);
+      onPendingChange?.(false);
     }
   }
   async function analyze() {
@@ -255,7 +346,7 @@ function Library({
         const { text } = await (/\.doc$/i.test(f.name)
           ? styleApi.legacy(f)
           : draftingApi.upload(new File([f], 'sample.' + f.name.split('.').pop(), { type: f.type })));
-        const tags = features(text);
+        const tags = safePersonalStyleCandidates(features(text));
         if (!tags.length) throw Error();
         next.push({ fingerprint, topic: topic(text), phrases: tags });
       } catch {
@@ -263,7 +354,7 @@ function Library({
       }
     }
     stage(next);
-    propose([...new Set([...proposed, ...next.flatMap((x) => x.phrases)])]);
+    propose(safePersonalStyleCandidates([...proposed, ...next.flatMap((x) => x.phrases)]));
     notify(
       '待确认 ' +
         next.length +
@@ -276,20 +367,22 @@ function Library({
     if (!confirm('以下是发给当前模型的全部样本片段，可能使用云端。请确认已脱敏且获授权：\n\n' + payload))
       return;
     const result = await draftingApi.assist('learn', payload, '仅提炼文风，逐行返回。');
-    propose([
-      ...proposed,
-      ...clean(result.text)
-        .split('\n')
-        .map((x) => x.trim())
-        .filter((x) => x.length >= 3 && x.length <= 120 && !x.includes('□')),
-    ]);
+    propose(
+      safePersonalStyleCandidates([
+        ...proposed,
+        ...clean(result.text)
+          .split('\n')
+          .map((x) => x.trim())
+          .filter((x) => x.length >= 3 && x.length <= 120 && !x.includes('□')),
+      ]),
+    );
     notify('AI 建议已加入候选，请逐条审阅。');
   }
   async function save(approved?: string[]) {
     const savedPhrases = approved ?? phrases;
     if (
       savedPhrases.length > 50 ||
-      savedPhrases.some((x) => x.length > 120 || clean(x) !== x || x.includes('□'))
+      savedPhrases.some((x) => x.length > 120 || !isSafePersonalStyleText(x))
     )
       throw Error('请清除专名、数字、遮盖符等敏感内容，每行最多120字，共50条。');
     const chosen = samples

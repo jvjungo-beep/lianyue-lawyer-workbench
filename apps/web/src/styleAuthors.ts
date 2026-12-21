@@ -5,7 +5,13 @@ export type StyleAuthorState = { authors: StyleAuthor[]; activeId: string };
 export type StyleAuthorLoadResult = StyleAuthorState & { readError: boolean };
 export type StyleAuthorSaveResult =
   | { ok: true; sessionOnly: false }
-  | { ok: false; sessionOnly: true; message: string };
+  | {
+      ok: false;
+      sessionOnly: true;
+      listPersisted: boolean;
+      activePersisted: boolean;
+      message: string;
+    };
 export interface StyleAuthorStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -82,13 +88,25 @@ export function saveStyleAuthors(
 ): StyleAuthorSaveResult {
   try {
     storage.setItem(key, JSON.stringify(state.authors));
+  } catch {
+    return {
+      ok: false,
+      sessionOnly: true,
+      listPersisted: false,
+      activePersisted: false,
+      message: '无法写入浏览器存储，本次作者及选择变更仅在本次会话有效。',
+    };
+  }
+  try {
     storage.setItem(key + '.active', state.activeId);
     return { ok: true, sessionOnly: false };
   } catch {
     return {
       ok: false,
       sessionOnly: true,
-      message: '无法写入浏览器存储，本次作者及选择变更仅在本次会话有效。',
+      listPersisted: true,
+      activePersisted: false,
+      message: '作者列表已保存；当前作者选择仅在本次会话有效。',
     };
   }
 }
