@@ -162,10 +162,11 @@ test('scope 409 只重读无 scope 的权威状态，绝不用旧 scope 重试�
 test('日志内容变化与案件已处理的 409 保留原错误，绝不补读伪装成功', async () => {
   const run = logRecoveryHelpers.runTeamLogActionWithScopeRecovery;
   assert.equal(typeof run, 'function');
-  for (const scenario of [
-    { message: '日志内容已变化，请重新预览', action: { action: 'migrate', tokens: ['token-1'] } as const },
-    { message: '该案件已处理或不在待核对列表', action: { action: 'link', portableCaseId: 'portable-1' } as const }
-  ]) {
+  const scenarios: Array<{ message: string; action: Omit<TeamLogAction, 'scope'> }> = [
+    { message: '日志内容已变化，请重新预览', action: { action: 'migrate', tokens: ['token-1'] } },
+    { message: '该案件已处理或不在待核对列表', action: { action: 'link', portableCaseId: 'portable-1' } }
+  ];
+  for (const scenario of scenarios) {
     const original = { status: 409, message: scenario.message };
     const calls: Array<TeamLogAction | undefined> = [];
     await assert.rejects(
