@@ -24,7 +24,7 @@ const {
   syncTeamTodos,
   updateTeamTodoConfig
 } = await import('../teamTodoService.js');
-const { appendTeamTodoEventRecord, createTeamTodoItemRecord } = await import('../teamTodoStore.js');
+const { appendTeamTodoEventRecord, createTeamTodoItemRecord, readTeamTodoStore } = await import('../teamTodoStore.js');
 const { handleWechatCommand } = await import('../wechatChannel/commandAdapter.js');
 
 interface Fixture {
@@ -437,6 +437,58 @@ test('损坏、超大、符号链接和半截文件隔离进 issues，不删除�
   assert.equal(overview.issues.some((item) => item.path === temporaryPath), false);
   assert.equal(fs.readFileSync(validItemPath, 'utf8'), original);
   for (const target of [corruptPath, oversizedPath, symlinkPath, temporaryPath, corruptEventPath]) assert.equal(fs.lstatSync(target).isFile() || fs.lstatSync(target).isSymbolicLink(), true);
+});
+
+test('首次无缓存遇到 invalid_event 不得保存完整快照并阻断写入', async () => {
+  const todoId = 'todo_30000000-0000-4000-8000-000000000001';
+  const item: TeamTodoItem = {
+    todoId, content: '首次读取的权威创建记录', recordedBy: fixture.zhang.personKey, assignee: fixture.zhang.personKey,
+    status: 'pending', active: true, createdAt: new Date().toISOString(), events: [], source: 'workbench', operationId: 'first-invalid-event-create'
+  };
+  createTeamTodoItemRecord(fixture.todoRoot, item);
+  appendTeamTodoEventRecord(fixture.todoRoot, todoId, {
+    eventId: 'event_30000000-0000-4000-8000-000000000002', type: 'comment', operator: fixture.zhang.personKey,
+    content: '有效评论', createdAt: new Date().toISOString(), operationId: 'first-invalid-event-valid-comment'
+  });
+  fs.writeFileSync(path.join(fixture.todoRoot, 'events', todoId, 'event_30000000-0000-4000-8000-000000000003.json'), '{broken');
+  const cacheFiles = () => fs.readdirSync(fixture.deviceA).filter(name => name.startsWith('todo-cache-'));
+  assert.deepEqual(cacheFiles(), []);
+  const snapshot = readTeamTodoStore(fixture.todoRoot);
+  assert.ok(snapshot.issues.some(issue => issue.code === 'invalid_event'));
+  assert.ok(snapshot.issues.some(issue => issue.code === 'events_unavailable'), '坏事件必须显式降级');
+  assert.deepEqual(cacheFiles(), [], '不完整事件集合不得固化为完整缓存');
+  await rejectsStatus(createTeamTodo({
+    content: '事件不完整时不得新增', recordedByPersonKey: fixture.zhang.personKey,
+    operationId: 'first-invalid-event-block-write', source: 'workbench'
+  }), 503);
+});
+
+test('已有缓存遇到 invalid_event 保留最近权威快照且不混入同批有效新事件', async () => {
+  const created = await createTeamTodo({
+    content: '已有权威快照', recordedByPersonKey: fixture.zhang.personKey,
+    operationId: 'cached-invalid-event-create', source: 'workbench'
+  });
+  await addTeamTodoEvent(created.todoId, {
+    type: 'completed', operatorPersonKey: fixture.zhang.personKey,
+    operationId: 'cached-invalid-event-complete', baseStatusEventId: null
+  });
+  const cacheFile = fs.readdirSync(fixture.deviceA).filter(name => name.startsWith('todo-cache-'))
+    .map(name => path.join(fixture.deviceA, name))[0];
+  const authoritative = fs.readFileSync(cacheFile, 'utf8');
+  appendTeamTodoEventRecord(fixture.todoRoot, created.todoId, {
+    eventId: 'event_30000000-0000-4000-8000-000000000012', type: 'comment', operator: fixture.zhang.personKey,
+    content: '与坏事件同批到达的有效评论', createdAt: new Date().toISOString(), operationId: 'cached-invalid-event-new-comment'
+  });
+  fs.writeFileSync(path.join(fixture.todoRoot, 'events', created.todoId, 'event_30000000-0000-4000-8000-000000000013.json'), '{broken');
+  const snapshot = readTeamTodoStore(fixture.todoRoot);
+  assert.ok(snapshot.issues.some(issue => issue.code === 'invalid_event'));
+  assert.ok(snapshot.issues.some(issue => issue.code === 'events_unavailable'));
+  assert.deepEqual(snapshot.records, JSON.parse(authoritative), '必须完整保留最近权威快照');
+  assert.equal(fs.readFileSync(cacheFile, 'utf8'), authoritative, '不得用缺事件的磁盘视图推进缓存');
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'comment', operatorPersonKey: fixture.zhang.personKey,
+    operationId: 'cached-invalid-event-block-write', content: '应阻断'
+  }), 503);
 });
 
 test('工作日志或共享目录未挂载均不误删配置，新写入明确拒绝，符号链接根不可用', async () => {
