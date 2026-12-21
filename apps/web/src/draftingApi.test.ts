@@ -1,6 +1,6 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { ApiError, reqBlob } from './api/client';
+import { ApiError, req, reqBlob } from './api/client';
 import { draftingApi } from './api/drafting';
 import { templateCenter, type Item } from './api/templateCenter';
 
@@ -67,6 +67,45 @@ test('reqBlob 处理纯文本、空响应和读取异常，不泄露上游原始
   assert.equal(network.status, 0);
   assert.doesNotMatch(network.message, /secret|do-not-leak|upstream/);
   assert.deepEqual(network.details, {});
+});
+
+test('req 与 reqBlob 保留 AbortError 取消语义，其他网络异常仍脱敏', async (t) => {
+  const aborted = new DOMException('用户取消', 'AbortError');
+  mockFetch(t, async () => {
+    throw aborted;
+  });
+  await assert.rejects(req('/cancel'), (error) => error === aborted);
+  await assert.rejects(reqBlob('/cancel'), (error) => error === aborted);
+
+  mockFetch(t, async () => {
+    throw new Error('socket https://secret.invalid/?token=do-not-leak');
+  });
+  const network = await apiError(req('/network'));
+  assert.equal(network.code, 'NETWORK_ERROR');
+  assert.doesNotMatch(network.message, /secret|do-not-leak|socket/);
+});
+
+test('reqBlob 在响应体读取阶段也原样抛出 AbortError', async (t) => {
+  const aborted = new DOMException('下载已取消', 'AbortError');
+  mockFetch(t, async () => {
+    const response = new Response('partial');
+    response.blob = async () => {
+      throw aborted;
+    };
+    return response;
+  });
+  await assert.rejects(reqBlob('/cancel-body'), (error) => error === aborted);
+
+  mockFetch(t, async () => {
+    const response = new Response('partial');
+    response.blob = async () => {
+      throw new Error('upstream body failure');
+    };
+    return response;
+  });
+  const error = await apiError(reqBlob('/broken-body'));
+  assert.equal(error.code, 'BLOB_READ_FAILED');
+  assert.doesNotMatch(error.message, /upstream/);
 });
 
 test('reqBlob 成功返回原始 Blob，两个 Word 下载不再压扁服务端错误', async (t) => {
