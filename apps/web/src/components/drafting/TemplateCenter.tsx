@@ -398,6 +398,13 @@ export function Fill({
     referenceOptions: referenceDirty ? ['未保存参考'] : [],
     referenceSelected: styles,
   });
+  const transientDirty = isDraftingDirty({
+    versions,
+    evidenceDirty,
+    personalStyleDirty: personalDirty,
+    referenceOptions: referenceDirty ? ['未保存参考'] : [],
+    referenceSelected: styles,
+  });
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
       if (draftingDirty) {
@@ -487,7 +494,7 @@ export function Fill({
           disabled={operationLocked || !!(batch && tip)}
           onClick={() => {
             if (batch && finish) {
-              if (versions.length && !confirm('保留当前填写返回本组？临时版本和当前选材将关闭。')) return;
+              if (transientDirty && !confirm('保留当前填写返回本组？临时版本和当前选材将关闭。')) return;
               finish({
                 ...batch,
                 values,

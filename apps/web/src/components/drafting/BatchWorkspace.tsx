@@ -5,7 +5,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { templateCenter as api } from '../../api';
 import type { Item } from '../../api/templateCenter';
 import type { CaseProfile } from '@litigation/shared';
-import { batchDoc, compareDocs, generateBatchFiles, share, type BatchDoc } from '../../draftBatch';
+import { batchDoc, compareDocs, generateBatchFiles, isBatchDraftingDirty, share, type BatchDoc } from '../../draftBatch';
 import {
   LatestOperationLock,
   RevisionOperationGuard,
@@ -76,15 +76,16 @@ export function BatchWorkspace({ library, current, close, editor }: Props) {
       if (inFlightRef.current.finish(token) && mounted.current) busy(false);
     }
   }
+  const batchDirty = isBatchDraftingDirty(docs);
   useEffect(() => {
-    if (!docs.length) return;
+    if (!batchDirty) return;
     function warn(e: BeforeUnloadEvent) {
       e.preventDefault();
       e.returnValue = '';
     }
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [docs.length]);
+  }, [batchDirty]);
   const choices = library.filter((t) => ids.includes(t.id));
   const results = library.filter((t) =>
     query
@@ -209,8 +210,7 @@ export function BatchWorkspace({ library, current, close, editor }: Props) {
         <button
           disabled={pending}
           onClick={() => {
-            if (!docs.length || confirm('退出本组后，本次填写和未下载草稿将不再保留。确认返回模板库？'))
-              close();
+            if (!batchDirty || confirm('退出本组后，本次填写和未下载草稿将不再保留。确认返回模板库？')) close();
           }}
         >
           返回模板库

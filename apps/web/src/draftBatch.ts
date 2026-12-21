@@ -1,8 +1,18 @@
 import type { Item } from './api/templateCenter';
 import { fieldsFor } from './templateCenter';
 import { roleAt } from './templateEvidence';
+import { isDraftingDirty } from './drafting';
 export type Content = { values: string[]; parties: Record<string, string[]> };
 export type BatchDoc = Content & { item: Item; lines: string[]; checked: boolean };
+
+export function isBatchDraftingDirty(docs: BatchDoc[]): boolean {
+  return isDraftingDirty({
+    values: docs.flatMap((doc) => doc.values),
+    parties: Object.assign({}, ...docs.map((doc) => doc.parties)),
+    versions: docs.filter((doc) => doc.checked),
+  });
+}
+
 
 /** Generate independently so one template failure retains both its real cause and other successful files. */
 export async function generateBatchFiles(
