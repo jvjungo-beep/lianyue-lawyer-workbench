@@ -54,3 +54,17 @@ test('模板导入路由拒绝非枚举 docType', async () => {
   const response = await post('Preserve', '非法类型【　】');
   assert.equal(response.statusCode, 400);
 });
+
+test('直接 Word API 同样拒绝多角色槽位整段 parties 替换', async () => {
+  for (const text of ['原告：【　】被告：【　】', '原告：【　】及被告：【　】']) {
+    const installed = await post('other', text);
+    assert.equal(installed.statusCode, 200);
+    const id = installed.json().id;
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/drafting/templates/${id}/word`,
+      payload: { values: ['甲', '乙'], parties: { '0': ['甲', '甲二'] } },
+    });
+    assert.equal(response.statusCode, 400, text);
+  }
+});

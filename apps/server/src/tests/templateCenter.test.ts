@@ -291,3 +291,17 @@ test('标准 XML 声明和普通 w:t 正文继续可解析并填写', () => {
   const xml = strFromU8(unzipSync(renderTemplate(input, ['内容']))[key]);
   assert.match(xml, /普通文字内容/);
 });
+
+test('多角色槽位身份段不得被 parties 整段替换而丢失其他角色', () => {
+  for (const text of ['原告：【　】被告：【　】', '原告：【　】及被告：【　】'])
+    assert.throws(() => renderTemplate(doc(text), ['甲', '乙'], { '0': ['甲', '甲二'] }), status400, text);
+});
+
+test('单一长角色前缀的完整身份段继续支持多方当事人整段替换', () => {
+  for (const role of ['申请执行人', '被申请人', '被上诉人']) {
+    const out = renderTemplate(doc(`${role}：【　】`), [''], { '0': ['甲', '乙'] });
+    const xml = strFromU8(unzipSync(out)[key]);
+    assert.match(xml, new RegExp(`${role}：甲`));
+    assert.match(xml, new RegExp(`${role}：乙`));
+  }
+});
