@@ -289,16 +289,33 @@ export function getAvailableTeamTodoOperator(overview: TeamTodoOverview | null):
     : '';
 }
 
-/** 冲突或目录 degraded 时连回复也禁止，所有团队待办入口使用同一判定。 */
-export function canWriteTeamTodoEvent(
+export function hasTeamTodoOverviewConflict(
   overview: TeamTodoOverview,
-  todo: TeamTodoItem,
+  localConflictIds?: ReadonlySet<string>
+): boolean {
+  return Boolean(localConflictIds?.size)
+    || [...overview.activeItems, ...overview.historyItems].some((item) => item.status === 'conflict');
+}
+
+export function canCreateTeamTodo(
+  overview: TeamTodoOverview,
   operatorPersonKey: string,
   localConflictIds?: ReadonlySet<string>
 ): boolean {
   return overview.configured
     && Boolean(operatorPersonKey)
     && !hasTeamTodoDirectoryDegradation(overview)
+    && !hasTeamTodoOverviewConflict(overview, localConflictIds);
+}
+
+/** 任一未决冲突或目录 degraded 均整体锁写；回复也不能绕过权威状态核对。 */
+export function canWriteTeamTodoEvent(
+  overview: TeamTodoOverview,
+  todo: TeamTodoItem,
+  operatorPersonKey: string,
+  localConflictIds?: ReadonlySet<string>
+): boolean {
+  return canCreateTeamTodo(overview, operatorPersonKey, localConflictIds)
     && !hasTeamTodoConflict(todo, localConflictIds);
 }
 

@@ -25,12 +25,14 @@ import { isHearingScheduleItem } from '../dashboardReview';
 import {
   applyTeamTodoMutation,
   buildTeamTodoEventRequest,
+  canCreateTeamTodo,
   createTeamTodoOverviewGuard,
   getAvailableTeamTodoOperator,
   getTeamTodoSourceLabel,
   groupTeamTodosByAssignee,
   hasTeamTodoConflict,
   hasTeamTodoDirectoryDegradation,
+  hasTeamTodoOverviewConflict,
   reuseTeamTodoCreateRequest,
   reuseTeamTodoEventRequest,
   teamTodoMemberName,
@@ -215,10 +217,12 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
 
   const operatorKey = getAvailableTeamTodoOperator(teamOverview);
   const degraded = teamOverview ? hasTeamTodoDirectoryDegradation(teamOverview) : false;
-  const canWriteTeam = Boolean(teamOverview?.configured && operatorKey && !degraded);
+  const conflictPending = teamOverview ? hasTeamTodoOverviewConflict(teamOverview, localConflictIds) : false;
+  const canWriteTeam = Boolean(teamOverview && canCreateTeamTodo(teamOverview, operatorKey, localConflictIds));
 
   function acceptUpdated(updated: TeamTodoItem) {
     overviewGuard.current.invalidateReads();
+    setTeamLoading(false);
     setTeamOverview((previous) => previous ? applyTeamTodoMutation(previous, updated) : previous);
     setLocalConflictIds((previous) => {
       const next = new Set(previous);
@@ -250,6 +254,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     eventRequestsRef.current = reusable.requests;
     const request = reusable.request;
     overviewGuard.current.invalidateReads();
+    setTeamLoading(false);
     setMutatingId(todo.todoId);
     setNotice('');
     setTeamError('');
@@ -323,6 +328,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     createRequestRef.current = reusable;
     const request = reusable.request;
     overviewGuard.current.invalidateReads();
+    setTeamLoading(false);
     setCreating(true);
     setTeamError('');
     try {
@@ -488,7 +494,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
               disabled={!canWriteTeam}
               onClick={() => openCreate(operatorKey)}
               className="brand-primary flex h-8 items-center gap-1.5 px-3.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-45"
-                      title={degraded ? '团队目录不可用，当前仅展示离线快照' : teamOverview?.configured ? '新增并指派团队任务' : '请先在「团队待办设置」中配置团队目录'}
+                      title={degraded ? '团队目录不可用，当前仅展示离线快照' : conflictPending ? '存在状态待核对任务，请先刷新核对' : teamOverview?.configured ? '新增并指派团队任务' : '请先在「团队待办设置」中配置团队目录'}
             >
               <Plus className="h-3.5 w-3.5" />
               新增任务 / 派活
@@ -514,6 +520,11 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                 className="mt-1 font-medium underline cursor-pointer disabled:opacity-45"
               >重试原操作：{failed.todo.content.slice(0, 30)}</button>
             ))}
+          </div>
+        )}
+        {conflictPending && (
+          <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-800">
+            存在状态待核对的团队任务，已禁用创建、办结、改派、拖拽与回复；请刷新并先核对权威时间线。
           </div>
         )}
         {Boolean(teamOverview?.issues.length) && (

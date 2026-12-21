@@ -938,10 +938,20 @@ export const App: React.FC = () => {
       api.listDeadlines(caseId).catch(() => ({ deadlines: [] })),
       readCaseLogCount(
         caseId,
-        async () => (await api.listCaseLogs(caseId)).logs,
         async () => {
-          const result = await api.teamLogs(caseId);
-          return { caseId, logs: result.logs, shared: result.shared };
+          try {
+            return (await api.listCaseLogs(caseId)).logs;
+          } catch {
+            return [];
+          }
+        },
+        async () => {
+          try {
+            const result = await api.teamLogs(caseId);
+            return { caseId, logs: result.logs, shared: result.shared };
+          } catch {
+            return { caseId, logs: [], shared: [] };
+          }
         }
       ).catch(() => 0)
     ]).then(([dlRes, combinedLogCount]) => {
