@@ -17,6 +17,9 @@ const IGNORED_EXACT_NAMES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
 const CONFLICT_COPY_RE = /(?:\(\s*[^()]*冲突副本[^()]*\)|冲突副本|conflicted copy)/iu;
 const TEMP_SUFFIX_RE = /\.(?:tmp|partial|writing|crdownload|part)$/i;
 
+/** 共享日志与待办共用的本机绝对路径检测；普通 HTTPS、相对路径和案号不属于本机路径。 */
+export const localPath = /(?:(?<![a-z])[a-z]:[\\/]|\\\\[^\\]+\\|file:\/\/|~[\\/]|(?<![a-z0-9.-])\/(?:Users|Volumes)(?:[\\/]|$)|(?:^|[\s"'（(：:])\/(?:[^/\s]+\/)+)/iu;
+
 /** 跨机路径与名称统一转 NFC，避免 macOS NFD 与 Windows NFC 哈希/比对不一致。 */
 export function normalizeSyncPathNFC(targetPath: string): string {
   return path.resolve(targetPath).normalize('NFC');

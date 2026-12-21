@@ -3,9 +3,11 @@ import path from 'node:path';
 import type { TeamPerson } from '@litigation/shared';
 import {
   atomicPublishImmutableFile, isIgnoredSyncNoiseFile, isNutstoreConflictFileName,
-  parseMarkdownFrontmatter, writeMarkdownFrontmatter
+  localPath, parseMarkdownFrontmatter, writeMarkdownFrontmatter
 } from '../../nutstoreGuard.js';
 import { readMemberUuid } from './member.js';
+
+export { localPath } from '../../nutstoreGuard.js';
 
 export interface LogChange {
   version: 1;
@@ -24,7 +26,6 @@ export interface LogChange {
 }
 
 const id = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
-export const localPath = /(?:(?<![a-z])[a-z]:[\\/]|\\\\[^\\]+\\|file:\/\/|(?:^|[\s"'（(：])\/(?:[^/\s]+\/)+)/iu;
 export function checkChange(c: LogChange, member: TeamPerson) {
   if (c.version !== 1 || c.memberUuid !== member.memberUuid ||
       ![c.operationId, c.memberUuid, c.logId].every(s => typeof s === 'string' && id.test(s)) ||

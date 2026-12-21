@@ -159,6 +159,23 @@ test('乱序修订按父事件汇聚；并发分叉保留共同版本并告警',
   assert.equal(issues.length, 1);
 });
 
+test('其他成员共享入站日志含本机路径时产生 issue 且不得展示', async () => {
+  const sender = await setup('inbound-path-sender', '乙');
+  await teamLogs('inbound-path-sender', { scope: sender.scope, action: 'enable' });
+  const entry = addCaseLog('inbound-path-sender', { date, content: '入站前安全共享正文', operationId: 'inbound-path-log', authorId: sender.authorId });
+  await refreshTeamLogs();
+  const receiver = await setup('inbound-path-receiver', '甲');
+  await teamLogs('inbound-path-receiver', { scope: receiver.scope, action: 'enable' });
+  fs.rmSync(path.join(receiver.root, '乙'), { recursive: true, force: true });
+  fs.cpSync(path.join(sender.root, '乙'), path.join(receiver.root, '乙'), { recursive: true });
+  const folder = path.join(receiver.root, '乙', 'logs', '2026-12');
+  const file = path.join(folder, fs.readdirSync(folder).find(name => name.includes(entry.id))!);
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('入站前安全共享正文', '入站紧邻/Users/zhang/案件.pdf'));
+  const received = await teamLogs('inbound-path-receiver');
+  assert.equal(received.logs.some(log => log.id.includes(entry.id)), false);
+  assert.ok(received.status.issues.some(issue => issue.includes('本机路径')));
+});
+
 test('同名律师缺少 lawyerId 时带 author_id 日志不按姓名共享，legacy 仅人工迁移', async () => {
   const a = await setup('same-name-lawyers', '同名');
   const second = createLawyer({ name: '同名', phone: '', title: '律师', isDefault: false });

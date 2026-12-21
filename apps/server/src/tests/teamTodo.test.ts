@@ -439,6 +439,35 @@ test('损坏、超大、符号链接和半截文件隔离进 issues，不删除�
   for (const target of [corruptPath, oversizedPath, symlinkPath, temporaryPath, corruptEventPath]) assert.equal(fs.lstatSync(target).isFile() || fs.lstatSync(target).isSymbolicLink(), true);
 });
 
+test('共享入站 item/event 的本机路径分别形成 issue，不按正常记录接收', async () => {
+  const badItemId = 'todo_30000000-0000-4000-8000-000000000021';
+  const badEventItemId = 'todo_30000000-0000-4000-8000-000000000022';
+  const base = {
+    content: '入站前安全正文', recordedBy: fixture.zhang.personKey, assignee: fixture.zhang.personKey,
+    status: 'pending' as const, active: true, createdAt: new Date().toISOString(), events: [], source: 'workbench' as const
+  };
+  createTeamTodoItemRecord(fixture.todoRoot, { ...base, todoId: badItemId, operationId: 'inbound-local-path-item' });
+  createTeamTodoItemRecord(fixture.todoRoot, { ...base, todoId: badEventItemId, operationId: 'inbound-local-path-event-item' });
+  const itemPath = path.join(fixture.todoRoot, 'items', badItemId + '.json');
+  const unsafeItem = JSON.parse(fs.readFileSync(itemPath, 'utf8'));
+  unsafeItem.content = '入站紧邻/Users/zhang/案件.pdf';
+  fs.writeFileSync(itemPath, JSON.stringify(unsafeItem));
+  const eventId = 'event_30000000-0000-4000-8000-000000000023';
+  appendTeamTodoEventRecord(fixture.todoRoot, badEventItemId, {
+    eventId, type: 'comment', operator: fixture.zhang.personKey, content: '入站前安全评论',
+    createdAt: new Date().toISOString(), operationId: 'inbound-local-path-event'
+  });
+  const eventPath = path.join(fixture.todoRoot, 'events', badEventItemId, eventId + '.json');
+  const unsafeEvent = JSON.parse(fs.readFileSync(eventPath, 'utf8'));
+  unsafeEvent.content = '位置:/Volumes/external 4t/案件.pdf';
+  fs.writeFileSync(eventPath, JSON.stringify(unsafeEvent));
+  const snapshot = readTeamTodoStore(fixture.todoRoot);
+  assert.ok(snapshot.issues.some(issue => issue.code === 'invalid_item' && issue.todoId === badItemId));
+  assert.ok(snapshot.issues.some(issue => issue.code === 'invalid_event' && issue.todoId === badEventItemId && issue.eventId === eventId));
+  assert.ok(!snapshot.records.some(record => record.item.todoId === badItemId));
+  assert.ok(!snapshot.records.some(record => record.events.some(event => event.eventId === eventId)));
+});
+
 test('首次无缓存遇到 invalid_event 不得保存完整快照并阻断写入', async () => {
   const todoId = 'todo_30000000-0000-4000-8000-000000000001';
   const item: TeamTodoItem = {

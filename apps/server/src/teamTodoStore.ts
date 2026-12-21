@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
-import { localPath } from './modules/teamCollab/logFiles.js';
-import { assertSafeLocalSqliteRoot, isIgnoredSyncNoiseFile, isNutstoreConflictFileName } from './nutstoreGuard.js';
+import { assertSafeLocalSqliteRoot, isIgnoredSyncNoiseFile, isNutstoreConflictFileName, localPath } from './nutstoreGuard.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type {
@@ -363,6 +362,9 @@ function parseItem(raw: unknown, expectedTodoId: string): TeamTodoItem {
   const caseId = optionalString(value.caseId, 'caseId', 256);
   const caseNameSnapshot = optionalString(value.caseNameSnapshot, 'caseNameSnapshot', 512);
   const dueAt = validateTeamTodoDueAt(value.dueAt);
+  if (Object.values(value).some(field => typeof field === 'string' && localPath.test(field))) {
+    throw teamTodoError('共享待办包含本机路径，请改用相对路径');
+  }
   return {
     todoId: expectedTodoId,
     content: requiredString(value.content, '待办正文', 4000),
@@ -393,6 +395,9 @@ function parseEvent(raw: unknown, expectedEventId: string): TeamTodoEvent {
   if (type === 'reassigned' && !assigneePersonKey) throw teamTodoError('改派事件缺少新负责人', 400);
   if (type === 'comment' && !content) throw teamTodoError('评论不能为空', 400);
   if (type === 'comment' && (baseStatusEventId || assigneePersonKey)) throw teamTodoError('评论不能携带状态或负责人变更', 400);
+  if (Object.values(value).some(field => typeof field === 'string' && localPath.test(field))) {
+    throw teamTodoError('共享待办事件包含本机路径，请改用相对路径');
+  }
   return {
     eventId: expectedEventId,
     type,
