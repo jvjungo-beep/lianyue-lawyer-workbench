@@ -1,0 +1,202 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type {
+  CaseLogEntry,
+  CreateTeamTodoInput,
+  TeamLogAction,
+  TeamLogStatus,
+  TeamTodoItem,
+  TeamTodoOverview
+} from '@litigation/shared';
+import { TeamLogControls } from './components/TeamLogControls';
+import * as caseLogHelpers from './caseLogTeam';
+import * as teamTodoHelpers from './teamTodo';
+
+interface CreateRequestRef {
+  formSession: number;
+  request: CreateTeamTodoInput;
+}
+
+interface WorkLogRootSelection {
+  workLogRoot: string;
+  memberFolders: string[];
+  currentOperatorPersonKey: string;
+}
+
+const recoveryHelpers = teamTodoHelpers as typeof teamTodoHelpers & {
+  reuseTeamTodoCreateRequest?: (
+    current: CreateRequestRef | null,
+    formSession: number,
+    create: () => CreateTeamTodoInput
+  ) => CreateRequestRef;
+  canWriteTeamTodoEvent?: (
+    overview: TeamTodoOverview,
+    todo: TeamTodoItem,
+    operatorPersonKey: string,
+    localConflictIds?: ReadonlySet<string>
+  ) => boolean;
+  resolveTeamWorkLogRootSelection?: (
+    current: WorkLogRootSelection,
+    nextRoot: string,
+    confirm: (message: string) => boolean
+  ) => WorkLogRootSelection;
+};
+
+const logRecoveryHelpers = caseLogHelpers as typeof caseLogHelpers & {
+  runTeamLogActionWithScopeRecovery?: (
+    caseId: string,
+    scope: string | undefined,
+    action: Omit<TeamLogAction, 'scope'> | undefined,
+    request: (caseId: string, action?: TeamLogAction) => Promise<{
+      logs: CaseLogEntry[];
+      shared: string[];
+      status: TeamLogStatus;
+    }>
+  ) => Promise<{ logs: CaseLogEntry[]; shared: string[]; status: TeamLogStatus }>;
+};
+
+const members = [
+  { personKey: 'p1', name: '张律师', workLogFolder: '/virtual/zhang', available: true },
+  { personKey: 'p2', name: '李律师', workLogFolder: '/virtual/li', available: true }
+];
+
+const todo: TeamTodoItem = {
+  todoId: 'todo-recovery',
+  content: '原待办正文',
+  recordedBy: 'p1',
+  assignee: 'p1',
+  status: 'pending',
+  active: true,
+  createdAt: '2026-12-21T08:00:00.000Z',
+  events: [],
+  source: 'workbench',
+  operationId: 'create-recovery'
+};
+
+const overview: TeamTodoOverview = {
+  configured: true,
+  members,
+  activeItems: [todo],
+  historyItems: [],
+  issues: [],
+  todoRoot: '/virtual/todos',
+  workLogRoot: '/virtual/logs',
+  currentOperator: members[0]
+};
+
+const teamStatus: TeamLogStatus = {
+  enabled: false,
+  member: '张律师',
+  scope: 'scope-before',
+  root: '/private/team-log-root',
+  pending: 0,
+  published: 0,
+  degraded: false,
+  issues: [],
+  unmapped: []
+};
+
+test('创建失败重试复用完整原请求，新表单会话才生成新 operationId', () => {
+  const reuse = recoveryHelpers.reuseTeamTodoCreateRequest;
+  assert.equal(typeof reuse, 'function');
+  const original: CreateTeamTodoInput = {
+    content: '第一次提交的正文',
+    recordedByPersonKey: 'p1',
+    assigneePersonKey: 'p2',
+    operationId: 'operation-original',
+    source: 'workbench'
+  };
+  const first = reuse!(null, 1, () => original);
+  const retry = reuse!(first, 1, () => ({
+    ...original,
+    content: '失败后编辑过的新正文',
+    operationId: 'operation-must-not-replace'
+  }));
+  assert.strictEqual(retry, first);
+  assert.strictEqual(retry.request, original);
+  assert.equal(retry.request.content, '第一次提交的正文');
+  assert.equal(retry.request.operationId, 'operation-original');
+  const nextSession = reuse!(retry, 2, () => ({ ...original, operationId: 'operation-next-session' }));
+  assert.equal(nextSession.request.operationId, 'operation-next-session');
+});
+
+test('冲突与 degraded 对回复、办结和改派使用同一写保护', () => {
+  const canWrite = recoveryHelpers.canWriteTeamTodoEvent;
+  assert.equal(typeof canWrite, 'function');
+  assert.equal(canWrite!(overview, todo, 'p1'), true);
+  assert.equal(canWrite!(overview, todo, 'p1', new Set([todo.todoId])), false);
+  assert.equal(canWrite!(overview, { ...todo, status: 'conflict', active: false }, 'p1'), false);
+  assert.equal(canWrite!({
+    ...overview,
+    issues: [{ code: 'worklog_root_unavailable', message: '模拟目录离线' }]
+  }, todo, 'p1'), false);
+  assert.equal(canWrite!(overview, todo, ''), false);
+});
+
+test('scope 409 只重读无 scope 的权威状态，绝不用旧 scope 重试写操作', async () => {
+  const run = logRecoveryHelpers.runTeamLogActionWithScopeRecovery;
+  assert.equal(typeof run, 'function');
+  const calls: Array<TeamLogAction | undefined> = [];
+  const recoveredStatus = { ...teamStatus, scope: 'scope-authoritative' };
+  const result = await run!('case-recovery', 'scope-before', { action: 'sync' }, async (_caseId, action) => {
+    calls.push(action);
+    if (action) throw { status: 409, message: 'scope stale' };
+    return { logs: [], shared: ['local-shared-after-pause'], status: recoveredStatus };
+  });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], { action: 'sync', scope: 'scope-before' });
+  assert.equal(calls[1], undefined);
+  assert.equal(result.status.scope, 'scope-authoritative');
+  assert.deepEqual(result.shared, ['local-shared-after-pause']);
+});
+
+test('本案未开启同步也能刷新，degraded 与 issues 明确标注离线快照', () => {
+  const enabledFalse = renderToStaticMarkup(React.createElement(TeamLogControls, {
+    caseId: 'case-recovery',
+    revision: [],
+    initialStatus: teamStatus,
+    onRecords: () => {}
+  }));
+  assert.match(enabledFalse, /立即刷新/);
+
+  const degraded = renderToStaticMarkup(React.createElement(TeamLogControls, {
+    caseId: 'case-recovery',
+    revision: [],
+    initialStatus: {
+      ...teamStatus,
+      degraded: true,
+      issues: ['模拟坚果云目录离线']
+    },
+    onRecords: () => {}
+  }));
+  assert.match(degraded, /离线快照/);
+  assert.match(degraded, /模拟坚果云目录离线/);
+  assert.match(degraded, /禁止|禁用|暂停/);
+});
+
+test('更换工作日志根目录解除独立成员映射前列出全部对象，取消则完整保留原选择', () => {
+  const resolve = recoveryHelpers.resolveTeamWorkLogRootSelection;
+  assert.equal(typeof resolve, 'function');
+  const current: WorkLogRootSelection = {
+    workLogRoot: '/virtual/old-root',
+    memberFolders: ['/virtual/independent/zhang', '/virtual/independent/li'],
+    currentOperatorPersonKey: 'p1'
+  };
+  let confirmation = '';
+  const cancelled = resolve!(current, '/virtual/new-root', (message) => {
+    confirmation = message;
+    return false;
+  });
+  assert.strictEqual(cancelled, current);
+  assert.match(confirmation, /\/virtual\/independent\/zhang/);
+  assert.match(confirmation, /\/virtual\/independent\/li/);
+  assert.match(confirmation, /解除|清除/);
+  assert.deepEqual(current.memberFolders, ['/virtual/independent/zhang', '/virtual/independent/li']);
+
+  const accepted = resolve!(current, '/virtual/new-root', () => true);
+  assert.equal(accepted.workLogRoot, '/virtual/new-root');
+  assert.deepEqual(accepted.memberFolders, []);
+  assert.equal(accepted.currentOperatorPersonKey, '');
+});
