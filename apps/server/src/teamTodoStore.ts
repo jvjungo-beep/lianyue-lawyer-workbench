@@ -589,7 +589,8 @@ export function readTeamTodoStore(todoRoot: string): TeamTodoStoreSnapshot {
   const key = crypto.createHash('sha256').update(path.resolve(todoRoot).normalize('NFC')).digest('hex');
   const file = path.join(teamTodoPrivateRoot(), 'todo-cache-' + key + '.json');
   const disk = readDiskSnapshot(todoRoot);
-  const previous: TeamTodoRawRecord[] = lstatIfExists(file)?.isFile()
+  const hasPrevious = lstatIfExists(file)?.isFile() === true;
+  const previous: TeamTodoRawRecord[] = hasPrevious
     ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
   const byId = new Map(disk.records.map(r => [r.item.todoId, r]));
   let changed = false;
@@ -600,9 +601,13 @@ export function readTeamTodoStore(todoRoot: string): TeamTodoStoreSnapshot {
     const events = new Map(now.events.map(e => [e.eventId, JSON.stringify(e)]));
     return old.events.some(e => events.get(e.eventId) !== JSON.stringify(e));
   });
-  if (lost || (disk.records.length && !lstatIfExists(path.join(todoRoot, 'events')))) {
+  const invalidEvent = disk.issues.some(item => item.code === 'invalid_event');
+  if (invalidEvent) {
+    disk.issues.push(issue('events_unavailable', '待办事件存在损坏记录，保留最近权威快照并暂停写入'));
+    if (hasPrevious) disk.records = previous;
+  } else if (lost || (disk.records.length && !lstatIfExists(path.join(todoRoot, 'events')))) {
     disk.issues.push(issue('events_unavailable', '待办或事件尚未同步完整，保留上次状态并暂停写入'));
-    if (previous.length) disk.records = previous;
+    if (hasPrevious) disk.records = previous;
   } else if (changed) {
     disk.issues.push(issue('items_unavailable', '原始待办文件已被改写，请核对冲突后再操作'));
   } else if (disk.records.length && JSON.stringify(previous) !== JSON.stringify(disk.records)) {
