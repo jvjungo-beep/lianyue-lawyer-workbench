@@ -1,5 +1,9 @@
 import { detectStyle } from './referenceStyle';
-import { cleanPersonalStyleText, personalStyleWordingCandidates } from '@litigation/shared';
+import {
+  cleanPersonalStyleText,
+  isSafePersonalStyleText as sharedIsSafePersonalStyleText,
+  personalStyleWordingCandidates,
+} from '@litigation/shared';
 export type Sample = { topic: string; phrases: string[]; fingerprint: string };
 export type Profile = { enabled: boolean; phrases: string[]; samples: Sample[] };
 export const empty = (): Profile => ({ enabled: true, phrases: [], samples: [] });
@@ -41,6 +45,10 @@ export function topic(text: string) {
   );
 }
 export const clean = cleanPersonalStyleText;
+export const isSafePersonalStyleText = sharedIsSafePersonalStyleText;
+export function safePersonalStyleCandidates(values: string[]) {
+  return [...new Set(values.filter((value) => sharedIsSafePersonalStyleText(value)))];
+}
 export function features(text: string) {
   return [...new Set([...detectStyle(text), ...personalStyleWordingCandidates(text).slice(0, 15)])].slice(0, 25);
 }

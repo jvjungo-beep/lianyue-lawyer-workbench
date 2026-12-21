@@ -79,3 +79,30 @@ export function checkDraftMark(xml: string) {
   if (!text.startsWith('内部草稿') || !text.slice(0, 40).includes('不得对外发送'))
     throw Error('请保留首行内部草稿和不得对外发送标记。');
 }
+
+export type DraftingDirtyInput = {
+  materials?: readonly { autoListed?: boolean }[];
+  referenceOptions?: readonly string[];
+  referenceSelected?: readonly string[];
+  personalStyleDirty?: boolean;
+  saved?: boolean;
+  cleared?: boolean;
+};
+
+/** Automatically listed case files are neutral; explicit save/clear establishes a clean baseline. */
+export function isDraftingDirty({
+  materials = [],
+  referenceOptions = [],
+  referenceSelected = [],
+  personalStyleDirty = false,
+  saved = false,
+  cleared = false,
+}: DraftingDirtyInput = {}): boolean {
+  if (saved || cleared) return false;
+  return (
+    personalStyleDirty ||
+    referenceOptions.length > 0 ||
+    referenceSelected.length > 0 ||
+    materials.some((material) => !material.autoListed)
+  );
+}
