@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CaseLogEntry, TeamLogStatus, TeamLogAction, TeamPerson, TeamTodoConfig } from '@litigation/shared';
 import { getDb } from '../../db.js';
@@ -27,7 +28,11 @@ function init(db: DatabaseSync) {
 const digest = (input: unknown) => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 function context(config: TeamTodoConfig) {
   const member = config.members.find(m => m.personKey === config.currentOperatorPersonKey);
-  const scope = digest([config.workLogRoot.normalize('NFC'), config.currentOperatorPersonKey, member?.workLogFolder]);
+  const memberFolders = [...new Set((config.memberFolders || [])
+    .map(folder => path.resolve(folder).normalize('NFC')))].sort();
+  const identity = [config.workLogRoot.normalize('NFC'), config.currentOperatorPersonKey, member?.workLogFolder];
+  // 无独立目录时保留既有 scope，避免升级后丢掉原缓存和发送队列。
+  const scope = digest(memberFolders.length ? [...identity, memberFolders] : identity);
   return { scope, member };
 }
 
