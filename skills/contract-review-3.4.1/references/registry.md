@@ -4,10 +4,14 @@
 
 | 强制规范 | 门禁项 | 实现脚本 | 可判定 | 回归测试 |
 |---|---|---|---|---|
+| LLM 主审：技能必须以五阶段协议引导模型自主完成读懂交易、实质审查、法律分析（约定+法定候选）、起草修订或追问、自我复核；不得以关键词命中/规则分数冒充审查 | 协议与引导 | `references/llm_review_protocol.md`、`scripts/llm_review.py prompt` | 协议/提示可检查；真实模型推理质量须另行实测 | `tests/test_llm_review.py::test_prompt_is_guided_by_protocol_and_contains_real_blocks` |
+| LLM 输出证据必须逐字、唯一且映射到真实正文块；替换目标必须是可编辑完整句段；修订不得含占位符；非法输出返回具体错误供模型修正，不静默跳过 | 校验与反馈 | `scripts/llm_review.py compile_draft` | 是 | `tests/test_llm_review.py`（证据/句段/占位符/冲突等） |
+| 仅经校验的 LLM 修订可写回；advice_only/no_change 不写回；无可执行修订或仅追加时不得强迫出现删除修订或伪造修订文件 | 写回边界 | `scripts/llm_review.py review_contract`、`scripts/docx_redliner.py` | 是 | `tests/test_llm_review.py`（替换/仅追加/仅提示） |
+| 审查底稿须区分模型意见（待律师核验）、工具核验与实际写回；模型批注不得再写“以引擎规则为底稿” | 溯源与披露 | `scripts/llm_report_writer.py`、`scripts/docx_redliner.py _comment_body` | 是（结构/文案） | `tests/test_llm_review.py::test_review_emits_real_tracked_changes_clean_copy_and_report_only_from_validated_edits` |
 | F01 原件和已有成果不得覆盖，冲突不发布 | 回归 | scripts/safe_io.py | 是 | tests/test_rules.py、tests/test_docx_redliner.py：test_F01系列 |
 | F02 编辑目标与证据分离，完整区间与指纹核对 | 回归 | scripts/revision_plan.py、scripts/docx_redliner.py | 是 | tests/test_docx_redliner.py：test_F02系列 |
 | F03 文档顺序及有效修订回读 | 回归 | scripts/document_model.py、scripts/file_parser.py | 是 | tests/test_docx_redliner.py：test_F03系列 |
-| 独立审查：权利义务、违约责任可操作性（不得由关键词命中冒充） | 回归 | scripts/clause_reviews.py、scripts/risk_engine.py、scripts/report_writer.py | 是（文本筛查；法律适用待人工） | tests/test_clause_reviews.py：7项 |
+| 规则辅助线索：权利义务、违约责任可操作性的文本启发式（仅规则筛查/辅助，不是 LLM 主审，不得由关键词命中冒充审查） | 回归 | scripts/clause_reviews.py、scripts/risk_engine.py、scripts/report_writer.py | 是（文本启发式；不评价法律适用） | tests/test_clause_reviews.py：7项 |
 | 追加条款须锚定签名/附件说明之前并把锚点写入修订计划 | 回归 | scripts/revision_plan.py `find_append_anchor`、scripts/docx_redliner.py | 是 | tests/test_docx_redliner.py：test_F03_append_anchor_*、test_F03_tampered_append_anchor_rejected |
 | F04 金额先统一单位，不跨多笔总价猜比例 | 回归 | scripts/risk_engine.py monetary_matches、penalty_metrics | 是 | tests/test_rules.py：test_F04系列 |
 | F05 不将业务比例当司法调减结论或固定修订比例 | 回归 | scripts/risk_engine.py、references/standard_clauses.json | 是 | tests/test_rules.py：test_F05_no_legal_threshold_or_fixed_rewrite |

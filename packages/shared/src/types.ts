@@ -1875,6 +1875,8 @@ export interface FactChronologyFinalizeResult {
 // ─── 模块 4：合同审查与临时项目（临时项目严禁自动写入 cases） ────────────────
 export type ContractReviewRole = '甲方' | '乙方' | '通用';
 export type ContractReviewMode = 'full-fix' | 'partial';
+/** llm = LLM 按技能主审协议自主审查/起草，脚本只做定位校验与写回；rules = 旧关键词规则筛查（辅助/兼容，不是主审）。 */
+export type ContractReviewEngine = 'llm' | 'rules';
 export type ContractReviewStatus = 'running' | 'succeeded' | 'failed';
 export type TempProjectStatus = 'active' | 'converted';
 export type TempProjectConversionMode = 'link_case' | 'new_retainer';
@@ -1883,10 +1885,15 @@ export interface ContractReviewRiskSummary {
   id: string;
   name: string;
   category?: string;
+  /** LLM 主审发现的标题（旧规则条目可能没有）。 */
+  title?: string;
   severity: 'high' | 'medium' | 'low' | string;
   recommendation?: string;
   revised?: string;
   clause?: string[];
+  /** 模型建议的处理方式：replace/append/advice_only/no_change（旧规则条目没有）。 */
+  action?: string;
+  origin?: 'llm' | 'rules' | string;
 }
 
 export interface ContractReviewSkippedItem {
@@ -1906,6 +1913,10 @@ export interface ContractReviewRecord {
   role: ContractReviewRole;
   mode: ContractReviewMode;
   contractType: string;
+  /** 审查方式；历史记录没有该字段时按 rules 兼容展示。 */
+  reviewEngine: ContractReviewEngine;
+  /** LLM 主审时写入的模型/通道标注（不含密钥）。 */
+  reviewerLabel?: string;
   status: ContractReviewStatus;
   error?: string;
   risks: ContractReviewRiskSummary[];

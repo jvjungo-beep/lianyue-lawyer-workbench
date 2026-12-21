@@ -349,7 +349,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               </span>
               <span className="min-w-0">
                 <span className="block text-[14px] font-semibold text-[#17243a]">合同审查</span>
-                <span className="mt-0.5 block text-[11.5px] text-slate-500">拖入 .docx 合同，或点击进入：本地生成真修订版 / 清洁版 / 底稿（临时项目，不自动建案）</span>
+                <span className="mt-0.5 block text-[11.5px] text-slate-500">拖入 .docx 合同，或点击进入：LLM 按主审协议审查并起草，确有可执行修订时生成真修订版 / 清洁版，否则交付审查底稿（临时项目，不自动建案）</span>
               </span>
             </button>
             <span className="flex shrink-0 items-center gap-2">

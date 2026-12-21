@@ -87,3 +87,11 @@
 - S1 原 `skipped=6` 的 6 项全部落地：3 条替换（breach_vague、unlimited_liability、payment_vague）+3 条追加（confidentiality_missing、duration_missing、assignment_restriction），叠加原 excessive_exemption 1 条替换及 A1/A3/A4/A5 4 条追加，最终测试输出 `applied=4 / appended=7 / skipped=0`，修订版 w:ins=11/w:del=4/批注=11，清洁版无修订无批注无待填空格，文本一致且所有追加在签名前。
 - 两处口径：assignment 原规则是“转让物品→合同权利义务转让”的误报，测试不覆盖买卖句，只另加转让限制；duration 填入日期后被旧规则漏报，测试脚本显式恢复并记录，提示后续应修规则而非当已满足。
 - 证据：`docs/acceptance/2026-12-21/S1_TEST_FILL_REPORT_2026-12-21.md`、`docs/acceptance/2026-12-21/s1-test-fill/`。仅本地技能/写回测试，无生产 UI 参数流程；未做 Word/WPS桌面、未推送/合并/tag/重启3090、未删临时目录。
+
+## 十一、LLM 主审主链路（2026-12-22，替代原规则主审的 WIP）
+
+- 用户指出原模块 4 过于机械化；产品原链路确实仅调用规则脚本、无模型。本轮重构为：**LLM 按技能五阶段协议自主完成读懂交易→实质审查→法律分析（约定+法定候选）→起草修订/追问→自我复核；Skill 只做 DOCX 解析、逐字/唯一/完整句段/指纹校验、计划冲突/锚点、真实修订与清洁版写回/回读、报告溯源**。详见 [CONTRACT_REVIEW_LLM_SKILL_DIVISION_2026-12-22.md](../architecture/CONTRACT_REVIEW_LLM_SKILL_DIVISION_2026-12-22.md) 与 [HANDOVER_M4_2026-12-21.md](HANDOVER_M4_2026-12-21.md) §十四。
+- 新文件：技能 `references/llm_review_protocol.md`、`scripts/llm_review.py`、`scripts/llm_report_writer.py`、`tests/test_llm_review.py`；服务端 `modules/contractReview/llmReviewer.ts`、`tests/contractReviewLlm.test.ts`。改动：技能 `SKILL.md/CHANGELOG/_meta/registry/revision_contract/report_writer/docx_redliner`；服务 `contractReviewService.ts/routes/contractReview.ts` 与旧测试显式 `rules`；共享类型、Web API/视图/首页提示。
+- 新口径：默认 `reviewEngine='llm'`；模型不可用 503 且不创建临时项目、不退回规则。模型结构化输出必须通过工具校验；错误反馈模型最多 3 次尝试，不静默 skipped；三次失败 422 并登记失败。仅通过校验的 replace/append 写回；replace 需真实 w:del/w:ins/批注，append-only 需 w:ins/批注而不强迫 w:del；advice_only/no_change/无修订是有效结论，只交底稿不伪造 DOCX。规则引擎仅显式 `rules` 兼容/辅助，界面和记录标注非主审。
+- 验证：`pnpm build` exit 0；`pnpm test:all` 服务端 **642/642**、Web **124/124**、MCP **4/4**、Python **141/141**、执行计算 **1/1**、module7 **PASS**；技能定向 **56/56**（llm 11+clause 7+docx 26+wps 12），`skill_selftest` errors=0；`test_rules` 33/34（既有 macOS 路径断言）。模型调用均为桩，真实模型质量、真实 Chrome 走查、Word/WPS 桌面、真实合同/律师复核均未做；旧 72/72、55/55 等规则路径验收数字不适用于 LLM 主审。
+- 仍为 WIP：未 push、未合并 main、未打 tag、未重启 3090、未删除临时目录；入口保持隐藏。下一步用真实模型在隔离环境实跑并评估输出/拒绝率/延迟，再更新浏览器验收脚本与证据。

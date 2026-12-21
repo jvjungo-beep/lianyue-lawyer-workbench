@@ -1,6 +1,7 @@
 import type {
   ContractReviewConversionRequest,
   ContractReviewConversionResponse,
+  ContractReviewEngine,
   ContractReviewListResponse,
   ContractReviewMode,
   ContractReviewRecord,
@@ -13,6 +14,8 @@ import { ApiError, BASE, req } from './client';
 export interface ContractReviewUploadOptions {
   role: ContractReviewRole;
   mode: ContractReviewMode;
+  /** 默认 llm：模型按技能主审协议自主审查/起草；rules 仅为旧规则筛查辅助/兼容。 */
+  reviewEngine?: ContractReviewEngine;
   contractType?: string;
   tempProjectName?: string;
   clientName?: string;
@@ -33,6 +36,7 @@ async function uploadContractReview(file: File, options: ContractReviewUploadOpt
   form.append('file', file, file.name);
   form.append('role', options.role);
   form.append('mode', options.mode);
+  form.append('reviewEngine', options.reviewEngine || 'llm');
   if (options.contractType?.trim()) form.append('contractType', options.contractType.trim());
   if (options.tempProjectName?.trim()) form.append('tempProjectName', options.tempProjectName.trim());
   if (options.clientName?.trim()) form.append('clientName', options.clientName.trim());
@@ -57,7 +61,7 @@ async function uploadContractReview(file: File, options: ContractReviewUploadOpt
   return res.json() as Promise<{ review: ContractReviewRecord }>;
 }
 
-/** 模块 4：合同审查与临时项目（D-D3 真修订痕迹、D-D4 二次确认转正）。 */
+/** 模块 4：合同审查与临时项目（LLM 主审 + 技能校验写回；D-D3 真修订痕迹、D-D4 二次确认转正）。 */
 export const contractReviewApi = {
   listContractReviews: (filters: { caseId?: string; tempProjectId?: string } = {}) => {
     const params = new URLSearchParams();

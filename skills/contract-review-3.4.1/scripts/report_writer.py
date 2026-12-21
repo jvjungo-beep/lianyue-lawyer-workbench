@@ -66,6 +66,9 @@ def _md_review_block(reviews):
 
 
 def report_lines(result):
+    if isinstance(result, dict) and result.get('review_engine') == 'llm':
+        from llm_report_writer import report_lines as llm_report_lines
+        return llm_report_lines(result)
     r=sanitize(result)
     mode=r.get('review_mode')
     if mode not in MODE:

@@ -62,7 +62,8 @@ function multipartBody(fields: Record<string, string>, file: Buffer, fileName = 
 }
 
 async function uploadReview(file: Buffer, fields: Record<string, string>) {
-  const multipart = multipartBody(fields, file);
+  // 本文件验证旧规则筛查+写回引擎的兼容路径；LLM 主审路径见 contractReviewLlm.test.ts。
+  const multipart = multipartBody({ reviewEngine: 'rules', ...fields }, file);
   return app.inject({ method: 'POST', url: '/api/contract-reviews', headers: multipart.headers, payload: multipart.payload });
 }
 
@@ -185,7 +186,7 @@ test('full-fix 仍执行真修订硬门禁：只有人工待核项、无可写�
     '合同约定保密；有效期一年；送达地址；律师费；变更；不可抗力。甲方可随时解除合同。'
   ]);
   const result = await submitContractReview({
-    fileName: '仅人工待核合同.docx', buffer: contract, role: '甲方', mode: 'full-fix'
+    fileName: '仅人工待核合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules'
   }).then(() => null, (error) => error);
   assert.ok(result instanceof ContractReviewError, '应返回明确的合同审查错误');
   assert.equal(result.statusCode, 422);
@@ -228,7 +229,7 @@ test('D-D4 守卫：只有失败审查、没有成功成果的临时项目不得
     '合同约定保密；有效期一年；送达地址；律师费；变更；不可抗力。甲方可随时解除合同。'
   ]);
   const failure = await submitContractReview({
-    fileName: '失败审查不得转正.docx', buffer: contract, role: '甲方', mode: 'full-fix', tempProjectName: '失败审查临时项目'
+    fileName: '失败审查不得转正.docx', buffer: contract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules', tempProjectName: '失败审查临时项目'
   }).then(() => null, (error) => error);
   assert.ok(failure instanceof ContractReviewError);
   assert.equal(failure.code, 'CONTRACT_REDLINE_MISSING');
@@ -261,7 +262,7 @@ test('D-D4 转正：缺 confirm 拒绝；关联已有案件不新建案件并随
   const targetCase = makeCase('转正关联目标案件');
   const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
   const record = await submitContractReview({
-    fileName: '合成转正合同.docx', buffer: contract, role: '乙方', mode: 'full-fix', tempProjectName: '待转正临时项目', clientName: '合成客户'
+    fileName: '合成转正合同.docx', buffer: contract, role: '乙方', mode: 'full-fix', reviewEngine: 'rules', tempProjectName: '待转正临时项目', clientName: '合成客户'
   });
   const tempProjectId = record.tempProjectId;
   const countBefore = listCases().length;
@@ -324,7 +325,7 @@ test('D-D4 转正：缺 confirm 拒绝；关联已有案件不新建案件并随
 test('D-D4 转正：明确确认后可新建/归入常年顾问容器，审查记录与原件随案', async () => {
   const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
   const record = await submitContractReview({
-    fileName: '合成常法转正合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', tempProjectName: '常法审查临时项目', clientName: '合成顾问客户'
+    fileName: '合成常法转正合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules', tempProjectName: '常法审查临时项目', clientName: '合成顾问客户'
   });
   const countBefore = listCases().length;
   const converted = await app.inject({
@@ -373,7 +374,7 @@ test('D-D4 转正：明确确认后可新建/归入常年顾问容器，审查�
 test('D-D4 新常法转正恢复：建案后登记未完成，同名重试复用原容器而不重复建案', async () => {
   const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
   const record = await submitContractReview({
-    fileName: '合成恢复转正合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', tempProjectName: '恢复转正临时项目', clientName: '合成恢复客户'
+    fileName: '合成恢复转正合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules', tempProjectName: '恢复转正临时项目', clientName: '合成恢复客户'
   });
   const countBefore = listCases().length;
   const payload = JSON.stringify({ mode: 'new_retainer', caseName: '合成恢复客户常年法律顾问', confirm: true });
@@ -408,7 +409,7 @@ test('D-D4 关联已有案件：已从工作台排除的案件不能作为转正
   updateCaseProfile(targetCase.profile.caseId, { excluded: true });
   const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
   const record = await submitContractReview({
-    fileName: '合成排除目标合同.docx', buffer: contract, role: '甲方', mode: 'full-fix'
+    fileName: '合成排除目标合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules'
   });
   const refused = await app.inject({
     method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
@@ -432,7 +433,7 @@ test('验收回归：CASE_STORAGE_ROOT 经符号链接/目录连接时，合法�
   try {
     const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
     const review = await submitContractReview({
-      fileName: '符号链接路径合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', tempProjectName: '链接路径临时项目'
+      fileName: '符号链接路径合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules', tempProjectName: '链接路径临时项目'
     });
     assert.equal(review.status, 'succeeded');
     assert.equal(review.redlineAvailable, true);

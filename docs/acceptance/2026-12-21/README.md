@@ -1,6 +1,7 @@
 # B 侧 WIP × 远端 v0.147 整合验收记录（2026-12-21）
 
 > 性质：**整合分支上的自动门禁 + 隔离合成 UI 走查**，不是真实验收，不构成发布验收。
+> **后续（2026-12-22 重要）**：模块 4 已改为 LLM 主审 + Skill 校验写回；本目录的 6 份公开样本 72/72、旧 UI 55/55/9-9、S1 合成写回等均是**旧规则/写回路径的历史证据**，不适用于或不得声称为 LLM 主审验收。见 [职责边界与实现](../../architecture/CONTRACT_REVIEW_LLM_SKILL_DIVISION_2026-12-22.md) 与 [新接手交接](../../handover/HANDOVER_NEXT_CHAT_M4_2026-12-22.md)。
 > 后续（2026-12-21 晚补）：真实公开合同样本 6 份实跑与首页合同审查快捷入口见 [MODULE4_REAL_SAMPLES_REPORT.md](./MODULE4_REAL_SAMPLES_REPORT.md)；当前全量测试 Web 124/124。
 > 最新（2026-12-21 17:xx）：16:29 三项阻断缺口返工及同一 6 份隔离重跑（72/72、6/6 底稿含两项独立审查与法定后果、6/6 成功追加均在签名/附件说明前）见 [MODULE4_THREE_GAPS_REPORT_2026-12-21.md](./MODULE4_THREE_GAPS_REPORT_2026-12-21.md)；仍未做 Word/WPS 与真实已签合同验收。
 > 合成参数测试（2026-12-21 23:xx）：S1 使用测试当事人/标的/价款/日期与测试修订计划，原 6 项 skipped 全部落地（3 replace + 3 append），`skipped=6→0`、清洁版无待填空格；仅本地技能写回测试，不改生产 UI/规则，不是真实交易或正式验收。见 [S1_TEST_FILL_REPORT_2026-12-21.md](./S1_TEST_FILL_REPORT_2026-12-21.md)。

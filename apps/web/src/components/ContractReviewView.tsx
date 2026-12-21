@@ -99,7 +99,7 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, cases, 
               临时项目转正 · 二次确认
             </h3>
             <p className="mt-1 text-[11px] leading-5 text-slate-500">
-              系统不会自动建案。请先选择接下来的正式归属；确认后才会把审查记录、原件与修订版/清洁版/底稿随案带入。
+              系统不会自动建案。请先选择接下来的正式归属；确认后才会把审查记录、原件与已生成的修订版/清洁版/底稿随案带入。
             </p>
           </div>
           <button type="button" onClick={onClose} disabled={busy} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer" aria-label="取消转正">
@@ -110,7 +110,7 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, cases, 
         <div className="space-y-3 px-4 py-4 text-xs">
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
             <div className="font-medium text-slate-800">{review.tempProjectName}</div>
-            <div className="mt-1 text-[11px] text-slate-500">合同：{review.originalFileName} · 审查记录 {review.status === 'succeeded' ? '已生成真修订痕迹' : review.status}</div>
+            <div className="mt-1 text-[11px] text-slate-500">合同：{review.originalFileName} · 审查记录 {review.status === 'succeeded' ? (review.reviewEngine === 'llm' ? '模型主审已出底稿' : '规则筛查已生成修订底稿') : review.status}</div>
           </div>
 
           <label className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 ${mode === 'link_case' ? 'border-[#a61e3c] bg-rose-50/50' : 'border-slate-200 bg-white'}`}>
@@ -258,16 +258,27 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
       const result = await api.uploadContractReview(file, {
         role,
         mode: 'full-fix',
+        reviewEngine: 'llm',
         contractType: contractType.trim() || undefined,
         tempProjectName: tempProjectName.trim() || undefined,
         clientName: clientName.trim() || undefined
       });
       setSelected(result.review);
       setReviews((current) => [result.review, ...current.filter((item) => item.id !== result.review.id)]);
-      setSubmitMessage('审查完成：已生成带真实修订痕迹的 Word 与清洁版。请下载核对每一项修订和批注；未执行/转人工项需律师逐条人工处理。');
+      if (result.review.reviewEngine === 'llm') {
+        if (result.review.redlineAvailable) {
+          setSubmitMessage('模型主审完成：已按通过工具校验的修订建议生成带真实修订痕迹的 Word 与清洁版。请逐项核对；模型意见、法定后果分析与候选法条均为待律师核验的草稿。');
+          notify('模型主审完成：真实修订与批注已写回并回读通过');
+        } else {
+          setSubmitMessage('模型主审完成：模型未提出通过校验的可执行修订（仅提示/追问或认为无需修改），已生成审查底稿，本次不生成修订版/清洁版。这不等于审查失败。');
+          notify('模型主审完成：已生成审查意见底稿（本次无修订文件）');
+        }
+      } else {
+        setSubmitMessage('规则筛查完成：已按旧规则路径生成带修订痕迹的 Word 与清洁版（仅辅助/兼容，不是 LLM 主审）。未执行/转人工项需逐条人工处理。');
+        notify('旧规则筛查完成：修订底稿已生成');
+      }
       setFile(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
-      notify('合同审查完成：真实 w:ins/w:del 与批注已生成');
       void loadReviews(result.review.id);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -308,7 +319,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
         >
           <Download className="h-3.5 w-3.5" />
-          审查底稿 JSON
+          {review.reviewEngine === 'llm' ? '审查底稿 JSON（模型意见 · 待核验）' : '审查底稿 JSON'}
         </a>
       )}
     </div>
@@ -324,7 +335,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
               合同审查
             </h1>
             <p className="mt-1 text-xs leading-5 text-slate-500">
-              独立审查板块（临时项目，不自动写入正式案件）。D-D3：必须生成 Word 真实修订痕迹（w:ins / w:del）与批注；只给意见表或清洁版不算完成。
+              LLM 按技能主审协议自主读懂交易、实质审查、分析约定与法定后果并起草修订或追问；脚本只校验引文/目标定位、指纹、写回与回读。D-D3：确有可执行修订时必须交付真实 Word 修订痕迹与批注；仅提示、追问或无需修改时交付审查底稿，不伪造修订。
             </p>
           </div>
           <button
@@ -370,14 +381,14 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">写回模式</label>
                   <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs leading-5 text-slate-600">
-                    full-fix（唯一可提交模式）：对可写回项尽量自动修订；未执行/转人工项会在结果中明确列出，需律师逐条人工处理。partial 仅保留历史记录回读。
+                    full-fix（唯一可提交模式）：模型对确有必要且可验证的修改提出替换/新增；仅提示、追问或无需修改也是合法审查结论，不强迫制造修订。partial 仅保留历史记录回读。
                   </div>
                 </div>
               </div>
               <div>
-                <label className="mb-1 block font-medium text-slate-700">合同类型（可选，留空由技能自动判型）</label>
+                <label className="mb-1 block font-medium text-slate-700">合同类型线索（可选；实际类型由模型读合同后判断）</label>
                 <select value={contractType} onChange={(event) => setContractType(event.target.value)} disabled={submitting} className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs">
-                  <option value="">自动判型</option>
+                  <option value="">不指定（由模型按合同内容判断）</option>
                   {['劳动用工类', '保密与竞业类', '租赁类', '买卖与担保类', '借贷与债权债务类', '合伙合作类', '委托代理类', '建设施工类', '法律服务质量类', '争议解决类', '婚姻家事类', '其他协议', '其他文书', '服务与承揽类'].map((item) => (
                     <option key={item} value={item}>{item}</option>
                   ))}
@@ -394,7 +405,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                 </div>
               </div>
               <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-900">
-                规则筛查分数不是法律结论。修订版必须能解包看到真实插入/删除标记与批注；生成不了会明确失败，不会默默给你一份意见表。
+                模型意见、法定后果分析与候选法条均待执业律师核验，不构成最终法律意见或签约许可。工具只保证引文/目标逐字定位、指纹、修订写回与回读；模型输出不合格会反馈修正或明确失败，不静默跳过、不用关键词规则冒充审查。
               </div>
               {error && (
                 <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] leading-5 text-rose-900">
@@ -414,11 +425,11 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                 className="flex w-full items-center justify-center gap-2 rounded-md bg-[#a61e3c] px-3 py-2.5 text-xs font-medium text-white hover:bg-[#8e1833] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
                 {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileCheck2 className="h-4 w-4" />}
-                {submitting ? '正在本地审查并写回真实修订…' : '开始审查并生成真修订版'}
+                {submitting ? '模型正在审查，工具校验并按需写回…' : '开始模型审查并按需生成修订版'}
               </button>
               <div className="flex items-center justify-center gap-1.5 text-[10px] text-slate-400">
                 <ShieldCheck className="h-3 w-3" />
-                合同文本仅在本机传给本地技能脚本，不由界面发往云端模型
+              合同正文仅发往工作台当前配置的文本模型通道（受隐私模式约束；本地或云端以模型设置为准），不发送给其他服务；法条与引文校验在本机完成
               </div>
             </div>
           </form>
@@ -444,7 +455,10 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                               ? 'border-rose-200 bg-rose-50 text-rose-800'
                               : 'border-amber-200 bg-amber-50 text-amber-900'
                         }`}>
-                          {selected.status === 'succeeded' ? '已生成真修订版' : selected.status === 'failed' ? '审查失败' : '审查中'}
+                          {selected.status === 'succeeded' ? (selected.reviewEngine === 'llm' ? (selected.redlineAvailable ? '模型主审完成 · 已生成真修订版' : '模型主审完成 · 仅意见底稿') : '旧规则筛查完成 · 已生成修订底稿') : selected.status === 'failed' ? '审查失败' : '审查中'}
+                        </span>
+                        <span className={`rounded-full border px-2 py-0.5 text-[10px] ${selected.reviewEngine === 'llm' ? 'border-indigo-200 bg-indigo-50 text-indigo-800' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
+                          {selected.reviewEngine === 'llm' ? `LLM 主审${selected.reviewerLabel ? ' · ' + selected.reviewerLabel : ''}` : '旧规则筛查（辅助/兼容，不是主审）'}
                         </span>
                         <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-600">
                           {selected.role} · {selected.mode === 'partial' ? 'partial（历史模式，仅回读）' : selected.mode === 'full-fix' ? 'full-fix（唯一可提交模式）' : selected.mode}{selected.contractType ? ` · ${selected.contractType}` : ''}
@@ -453,6 +467,11 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                       <div className="mt-1 break-all text-[11px] text-slate-400">
                         临时项目：{selected.tempProjectName} · 原件 SHA-256 {selected.originalSha256.slice(0, 16)}… · {fmtTime(selected.createdAt)}
                       </div>
+                      {selected.reviewEngine === 'llm' && (
+                        <div className="mt-1 text-[11px] leading-5 text-indigo-900">
+                          模型审查意见与候选法条（待律师核验） · 工具核验（引文定位/指纹/计划/写回/回读）
+                        </div>
+                      )}
                     </div>
                     {selected.tempProjectStatus === 'converted' && selected.caseId && (
                       <button
@@ -469,7 +488,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                     <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-5 text-rose-900">
                       <div className="font-medium">审查失败，未生成可交付的修订版</div>
                       <div className="mt-1 break-words">{selected.error || '未说明原因'}</div>
-                      <div className="mt-1 text-[11px] text-rose-700">失败不会被包装成“仅清洁版/意见表”交付；请修正合同格式或重新提交。</div>
+                      <div className="mt-1 text-[11px] text-rose-700">失败不会被包装成“仅清洁版/意见表”交付，也不会自动退回关键词规则冒充完成；请按错误说明修正合同格式、模型通道或重试。</div>
                     </div>
                   )}
 
@@ -489,36 +508,50 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                         )}
                       </div>
                       <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-                        <MiniStat label="已应用修订" value={selected.applied} />
-                        <MiniStat label="追加修订" value={selected.appended} />
-                        <MiniStat label="风险提示" value={selected.risks.length} />
-                        <MiniStat label="未执行/转人工" value={selected.skipped.length} warn={selected.skipped.length > 0} />
+                        <MiniStat label={selected.reviewEngine === 'llm' ? '已写回替换修订' : '已应用修订'} value={selected.applied} />
+                        <MiniStat label={selected.reviewEngine === 'llm' ? '已写回新增条款' : '追加修订'} value={selected.appended} />
+                        <MiniStat label={selected.reviewEngine === 'llm' ? '模型审查发现' : '风险提示'} value={selected.risks.length} />
+                        <MiniStat label={selected.reviewEngine === 'llm' ? '写回失败/未执行' : '未执行/转人工'} value={selected.skipped.length} warn={selected.skipped.length > 0} />
                       </div>
-                      <div className="mt-2 text-[11px] text-slate-400">
-                        修订版 SHA-256 {selected.redlineSha256?.slice(0, 16) || '—'}… · 清洁版 SHA-256 {selected.cleanSha256?.slice(0, 16) || '—'}… · 原件未被覆盖
-                      </div>
+                      {selected.redlineAvailable || selected.cleanAvailable ? (
+                        <div className="mt-2 text-[11px] text-slate-400">
+                          修订版 SHA-256 {selected.redlineSha256?.slice(0, 16) || '—'}… · 清洁版 SHA-256 {selected.cleanSha256?.slice(0, 16) || '—'}… · 原件未被覆盖
+                        </div>
+                      ) : (
+                        <div className="mt-2 text-[11px] text-slate-500">本次未生成修订版/清洁版（无可执行修订结论）；原件未被覆盖。审查底稿仍可下载。</div>
+                      )}
+                      {selected.reviewEngine === 'llm' && selected.status === 'succeeded' && !selected.redlineAvailable && (
+                        <div className="mt-2 rounded border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] leading-5 text-sky-900">
+                          模型未提出通过工具校验的可执行替换或新增条款（可能仅需提示、需补充事实追问，或认为无需修改）。这是有效审查结论，不是审查失败；请下载审查底稿查看发现、法定后果候选与待确认问题。
+                        </div>
+                      )}
                       {selected.skipped.length > 0 && (
                         <div className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] leading-5 text-amber-900">
-                          有 {selected.skipped.length} 项未自动执行或转人工，需律师逐条人工处理，不代表全部修订已完成。
+                          {selected.reviewEngine === 'llm' ? `有 ${selected.skipped.length} 项可执行修订未完成写回，需排查或人工处理；不代表审查已完成。` : `有 ${selected.skipped.length} 项未自动执行或转人工，需律师逐条人工处理，不代表全部修订已完成。`}
                         </div>
                       )}
 
                       <div className="mt-4">
                         <div className="mb-2 flex items-center justify-between">
-                          <div className="text-xs font-semibold text-slate-800">审查意见与修订建议</div>
-                          <div className="text-[11px] text-slate-400">{selected.risks.length} 项规则提示（不是法律结论）</div>
+                          <div className="text-xs font-semibold text-slate-800">{selected.reviewEngine === 'llm' ? '模型审查意见（待律师核验）' : '旧规则筛查提示（辅助，不是主审结论）'}</div>
+                          <div className="text-[11px] text-slate-400">{selected.reviewEngine === 'llm' ? `${selected.risks.length} 项发现 · 法条仅为候选线索，尚未核实` : `${selected.risks.length} 项规则提示（不是法律结论）`}</div>
                         </div>
                         {selected.risks.length === 0 ? (
-                          <div className="rounded-lg border border-dashed border-slate-200 px-3 py-5 text-center text-xs text-slate-400">技能未返回风险条目；请以 DOCX 实际修订为准。</div>
+                          <div className="rounded-lg border border-dashed border-slate-200 px-3 py-5 text-center text-xs text-slate-400">{selected.reviewEngine === 'llm' ? '模型未提出需在界面列示的问题；这不等于无风险，请以审查底稿中的未审边界与追问为准。' : '技能未返回风险条目；请以 DOCX 实际修订为准。'}</div>
                         ) : (
                           <div className="space-y-2">
                             {selected.risks.map((risk) => (
                               <div key={`${risk.id}-${risk.name}`} className="rounded-lg border border-slate-200 bg-slate-50/50 px-3 py-2.5">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${RISK_BADGE[risk.severity] || RISK_BADGE.medium}`}>
-                                    {RISK_LABEL[risk.severity] || risk.severity}风险
+                                    {RISK_LABEL[risk.severity] || risk.severity}{selected.reviewEngine === 'llm' ? '优先级' : '风险'}
                                   </span>
                                   <span className="text-xs font-medium text-slate-900">{risk.name}</span>
+                                  {selected.reviewEngine === 'llm' && risk.action && (
+                                    <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-500 ring-1 ring-slate-200">
+                                      {risk.action === 'replace' ? '拟替换条款' : risk.action === 'append' ? '拟新增条款' : risk.action === 'advice_only' ? '仅提示/待确认' : risk.action === 'no_change' ? '无需修改' : risk.action}
+                                    </span>
+                                  )}
                                   {risk.clause?.length ? <span className="text-[10px] text-slate-400">{risk.clause.join('、')}</span> : null}
                                 </div>
                                 {risk.recommendation && <div className="mt-1.5 text-[11px] leading-5 text-slate-700">{risk.recommendation}</div>}
@@ -581,7 +614,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                             <span className={`rounded-full px-2 py-0.5 text-[10px] ${
                               item.status === 'succeeded' ? 'bg-emerald-50 text-emerald-800' : item.status === 'failed' ? 'bg-rose-50 text-rose-800' : 'bg-amber-50 text-amber-900'
                             }`}>
-                              {item.status === 'succeeded' ? '真修订版已生成' : item.status === 'failed' ? '失败' : '处理中'}
+                              {item.status === 'succeeded' ? (item.reviewEngine === 'llm' ? (item.redlineAvailable ? '模型主审 · 真修订已生成' : '模型主审 · 仅意见底稿') : '旧规则筛查底稿') : item.status === 'failed' ? '失败' : '处理中'}
                             </span>
                           </td>
                           <td className="py-2.5 pr-3 text-[11px] text-slate-500">

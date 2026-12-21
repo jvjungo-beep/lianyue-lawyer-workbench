@@ -1,0 +1,319 @@
+import test, { after, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Document, Packer, Paragraph } from 'docx';
+import { unzipSync, strFromU8 } from 'fflate';
+import { removeTempDir } from './helpers/winCompat.js';
+
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-contract-review-llm-')));
+process.env.CASE_STORAGE_ROOT = root;
+process.env.KINGLEX_DATA_ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-contract-review-llm-private-')));
+
+const { createApp } = await import('../index.js');
+const { closeDb, getDb } = await import('../db.js');
+const { closeAllCaseWatchers } = await import('../caseManager.js');
+const { ContractReviewError, submitContractReview } = await import('../modules/contractReview/contractReviewService.js');
+const { __setContractReviewCompletionForTests } = await import('../modules/contractReview/llmReviewer.js');
+type ReviewChatMessage = import('../modules/contractReview/llmReviewer.js').ReviewChatMessage;
+
+const app = await createApp();
+const UI_HEADERS = { 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': '1' };
+
+after(async () => {
+  __setContractReviewCompletionForTests(undefined);
+  await app.close();
+  await closeAllCaseWatchers();
+  closeDb();
+  await removeTempDir(root);
+  if (process.env.KINGLEX_DATA_ROOT) await removeTempDir(process.env.KINGLEX_DATA_ROOT);
+});
+
+afterEach(() => { __setContractReviewCompletionForTests(undefined); });
+
+const LINES = [
+  '设备买卖合同',
+  '甲方（出卖人）：测试卖方甲',
+  '乙方（买受人）：测试买方乙',
+  '第一条 标的与价款',
+  '乙方向甲方购买TEST-MODEL-01设备一台，合同总价款为人民币12,000元。',
+  '第二条 交付',
+  '甲方应于2026年12月22日交付设备。',
+  '第三条 付款',
+  '乙方应在收货后及时付款。',
+  '第四条 违约责任',
+  '任何一方违约的，应承担违约责任。',
+  '第五条 争议解决',
+  '因本合同发生争议，由合同签订地人民法院管辖。',
+  '甲方（签字）：测试卖方甲',
+  '乙方（签字）：测试买方乙',
+  '签订日期：2026年12月22日'
+];
+const BID = (text: string) => `body/${LINES.indexOf(text)}`;
+
+async function makeContract(lines: string[] = LINES): Promise<Buffer> {
+  const document = new Document({ sections: [{ children: lines.map((line) => new Paragraph(line)) }] });
+  return Buffer.from(await Packer.toBuffer(document));
+}
+
+function baseDraft(): Record<string, unknown> {
+  return {
+    contract_understanding: {
+      contract_type: '买卖合同（二手设备买卖）',
+      type_reasoning: '一方转移设备所有权，另一方支付价款，依据权利义务关系判断为买卖合同，非凭文件名。',
+      our_role: '乙方',
+      parties: [{ name: '测试卖方甲', capacity: '出卖人/甲方' }, { name: '测试买方乙', capacity: '买受人/乙方' }],
+      subject_matter: 'TEST-MODEL-01设备一台，价款人民币12,000元。',
+      performance_structure: ['甲方交付设备', '乙方收货后付款（期限约定不明）'],
+      cross_references: ['付款条款未与验收标准衔接；违约责任未对应具体义务。'],
+      summary: '测试买方乙向测试卖方甲购买一台设备，我方为买受人。'
+    },
+    findings: [
+      { id: 'F1', category: '付款义务可操作性', severity: 'high', title: '付款时间仅写“及时”，履行期限不明确',
+        block_ids: [BID(LINES[8])], quote: LINES[8],
+        analysis: '“及时”没有可计算的起算点，乙方无法确定何时付款，甲方也可能据此主张逾期。',
+        agreed_consequence: '付款期限约定不明，需依补充协议或交易习惯确定，易生争议。',
+        statutory_analysis: '期限约定不明不等于无须付款，可能依法律关于履行期限确定和逾期责任的规则处理；待律师核验。',
+        legal_basis_candidates: ['《中华人民共和国民法典》关于履行期限及买受人付款义务的条文（具体条号待核验）'],
+        recommendation: '将付款期限写成明确的工作日及计算起点，并与交付验收衔接。', action: 'replace' },
+      { id: 'F2', category: '违约责任可操作性', severity: 'high', title: '违约责任无计算方式',
+        block_ids: [BID(LINES[10])], quote: LINES[10],
+        analysis: '仅写承担违约责任，没有违约金基数、比例、起算日与上限，无法直接计算。',
+        agreed_consequence: '难以依约主张具体违约金数额。',
+        statutory_analysis: '未约定违约金不当然等于没有责任，守约方仍可能依法主张继续履行、赔偿损失等；待律师判断。',
+        legal_basis_candidates: ['《中华人民共和国民法典》关于违约责任与损失赔偿的条文（候选，待核验）'],
+        recommendation: '分别约定甲方逾期交付和乙方逾期付款的计算方式、起算日及上限。', action: 'replace' },
+      { id: 'F3', category: '缺失条款', severity: 'medium', title: '未约定保密义务',
+        block_ids: [], quote: '',
+        analysis: '设备交易中可能交接受图纸、参数等经营信息，合同没有保密范围和期限。',
+        agreed_consequence: '不存在约定保密义务。',
+        statutory_analysis: '是否可依反不正当竞争或商业秘密规则获得保护取决于法定要件，不能以未约定否定可能的法定保护；待律师核验。',
+        legal_basis_candidates: ['《中华人民共和国反不正当竞争法》关于商业秘密的条文（候选，待核验）'],
+        recommendation: '补充保密信息范围、期限及法定例外。', action: 'append' },
+      { id: 'F4', category: '争议解决', severity: 'low', title: '合同签订地管辖可能增加异地应诉成本',
+        block_ids: [BID(LINES[12])], quote: LINES[12],
+        analysis: '签订地未必等同我方所在地，乙方作为原告时可能增加成本。',
+        agreed_consequence: '如约定有效，可能由签订地法院管辖。',
+        statutory_analysis: '协议管辖需符合法定连接点与形式要求，是否有效待律师核验。',
+        legal_basis_candidates: ['《中华人民共和国民事诉讼法》关于协议管辖的条文（候选，待核验）'],
+        recommendation: '结合谈判地位评估是否协商改为被告住所地或乙方所在地法院。', action: 'advice_only' }
+    ],
+    edits: [
+      { finding_id: 'F1', action: 'replace', block_id: BID(LINES[8]), target_quote: LINES[8],
+        revised: '乙方应于设备验收合格后3个工作日内一次性支付全部价款人民币12,000元。', reason: '把“及时”换成可计算的起算日与期限。' },
+      { finding_id: 'F2', action: 'replace', block_id: BID(LINES[10]), target_quote: LINES[10],
+        revised: '甲方逾期交付的，每逾期一日按合同总价款的0.05%向乙方支付违约金，累计不超过合同总价款的10%；乙方逾期付款的，按未付款项每日0.05%支付违约金，累计不超过未付款项的10%。',
+        reason: '把责任方式、基数、起算日与上限写清。' },
+      { finding_id: 'F3', action: 'append', revised: '双方对履约中知悉的对方商业秘密承担保密义务，保密期限至合同终止后三年。',
+        anchor_hint: '可放在争议解决条款之后', reason: '补充必要的保密安排。' }
+    ],
+    questions: [{ id: 'Q1', related_finding_ids: ['F4'], issue: '设备成色与验收标准不明确',
+      ask: '请确认设备成色、质量等级及验收检测方式。', why_it_matters: '这些事实决定质量条款与验收条款如何写具体，不能由模型虚构。' }],
+    assumptions: ['假设合同价款为含税总价。'],
+    not_reviewed: ['甲方实际履约能力与设备现状未核实。'],
+    overall_conclusion: '付款期限、违约责任和质量标准存在主要风险，建议补实付款与质量参数并与对方协商修订。'
+  };
+}
+
+function multipart(fields: Record<string, string>, file: Buffer): { payload: Buffer; headers: Record<string, string> } {
+  const boundary = `----HarnessContractLlmBoundary${Date.now()}`;
+  const chunks: Buffer[] = [];
+  for (const [name, value] of Object.entries(fields)) {
+    chunks.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`, 'utf-8'));
+  }
+  chunks.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="model-review.docx"\r\nContent-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\n\r\n`, 'utf-8'));
+  chunks.push(file);
+  chunks.push(Buffer.from(`\r\n--${boundary}--\r\n`, 'utf-8'));
+  return { payload: Buffer.concat(chunks), headers: { ...UI_HEADERS, 'content-type': `multipart/form-data; boundary=${boundary}` } };
+}
+
+const draftText = (draft: unknown) => JSON.stringify(draft);
+const tempCount = () => Number((getDb().prepare('SELECT COUNT(*) AS cnt FROM temp_projects').get() as { cnt: number }).cnt);
+
+test('LLM 主审默认路径：HTTP 上传由模型按技能协议产出结构化意见，通过校验后生成真实修订并回读', async () => {
+  const draft = baseDraft();
+  const calls: ReviewChatMessage[][] = [];
+  __setContractReviewCompletionForTests(async (messages) => { calls.push(messages.map((m) => ({ ...m }))); return '```json\n' + draftText(draft) + '\n```'; });
+  const before = tempCount();
+  const body = multipart({ role: '乙方', mode: 'full-fix', tempProjectName: 'LLM主审合成测试（临时）', clientName: '测试客户' }, await makeContract());
+  const response = await app.inject({ method: 'POST', url: '/api/contract-reviews', headers: body.headers, payload: body.payload });
+  assert.equal(response.statusCode, 201, response.body);
+  const review = response.json().review as Record<string, unknown>;
+  assert.equal(review.reviewEngine, 'llm');
+  assert.match(String(review.reviewerLabel), /测试模型桩/);
+  assert.equal(review.status, 'succeeded');
+  assert.equal(review.applied, 2);
+  assert.equal(review.appended, 1);
+  assert.equal(review.redlineAvailable, true);
+  assert.equal(review.cleanAvailable, true);
+  assert.deepEqual(review.skipped, []);
+  assert.equal(tempCount(), before + 1);
+  const risks = review.risks as Array<Record<string, unknown>>;
+  assert.equal(risks.length, 4);
+  assert.equal(risks[0].title, '付款时间仅写“及时”，履行期限不明确');
+  assert.equal(risks[0].action, 'replace');
+  assert.equal(risks[0].origin, 'llm');
+  assert.equal(risks[3].action, 'advice_only');
+  assert.equal(calls.length, 1, '合法模型输出一次通过，不需要重试');
+  assert.equal(calls[0][0].role, 'system');
+  assert.match(calls[0][0].content, /读懂交易/);
+  assert.match(calls[0][0].content, /自我复核与追问/);
+  assert.match(calls[0][1].content, /role（审查立场）：乙方/);
+  assert.ok(calls[0][1].content.includes(LINES[8]), '模型必须看到真实正文块，而不是规则命中摘要');
+
+  const reviewId = String(review.id);
+  const redlineDownload = await app.inject({ method: 'GET', url: `/api/contract-reviews/${reviewId}/download?kind=redline` });
+  assert.equal(redlineDownload.statusCode, 200);
+  const redEntries = unzipSync(new Uint8Array(redlineDownload.rawPayload));
+  const redXml = strFromU8(redEntries['word/document.xml']);
+  assert.match(redXml, /<w:ins(?:\s|>)/);
+  assert.match(redXml, /<w:del(?:\s|>)/);
+  const comments = strFromU8(redEntries['word/comments.xml']);
+  assert.equal((comments.match(/<w:comment(?:\s|>)/g) || []).length, 3);
+  assert.match(comments, /LLM审查建议/);
+  assert.match(comments, /模型审查建议稿/);
+  assert.doesNotMatch(comments, /以引擎规则为底稿/);
+  const cleanDownload = await app.inject({ method: 'GET', url: `/api/contract-reviews/${reviewId}/download?kind=clean` });
+  assert.equal(cleanDownload.statusCode, 200);
+  const cleanEntries = unzipSync(new Uint8Array(cleanDownload.rawPayload));
+  assert.equal(cleanEntries['word/comments.xml'], undefined);
+  const cleanXml = strFromU8(cleanEntries['word/document.xml']);
+  assert.doesNotMatch(cleanXml, /<w:ins(?:\s|>)|<w:del(?:\s|>)/);
+  assert.ok(cleanXml.includes('验收合格后3个工作日内一次性支付'));
+  assert.ok(cleanXml.indexOf('保密期限至合同终止后三年') < cleanXml.indexOf('甲方（签字）'), '新增条款必须在签名前');
+
+  const reportDownload = await app.inject({ method: 'GET', url: `/api/contract-reviews/${reviewId}/download?kind=report` });
+  assert.equal(reportDownload.statusCode, 200);
+  const report = reportDownload.json() as { data: Record<string, unknown> };
+  assert.equal(report.data.review_engine, 'llm');
+  assert.equal(report.data.risk_score, undefined, 'LLM 主审底稿不输出机械风险分数');
+  assert.equal((report.data.findings as unknown[]).length, 4);
+  assert.equal((report.data.questions as unknown[]).length, 1);
+  assert.equal((report.data.contract_understanding as Record<string, unknown>).contract_type, '买卖合同（二手设备买卖）');
+  assert.match(String(report.data.disclaimer), /不是已核验的法律意见/);
+});
+
+test('LLM 输出未通过证据校验时把具体错误反馈给模型并允许修正；不静默跳过', async () => {
+  const invalid = baseDraft();
+  ((invalid.findings as Array<Record<string, unknown>>)[0]).quote = '乙方应在收货后立即付款。';
+  const valid = baseDraft();
+  const calls: ReviewChatMessage[][] = [];
+  __setContractReviewCompletionForTests(async (messages) => {
+    calls.push(messages.map((m) => ({ ...m })));
+    return calls.length === 1 ? draftText(invalid) : draftText(valid);
+  });
+  const record = await submitContractReview({ fileName: 'feedback.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix' });
+  assert.equal(record.status, 'succeeded');
+  assert.equal(record.reviewEngine, 'llm');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].length, calls[0].length + 2);
+  assert.equal(calls[1][calls[0].length].role, 'assistant');
+  const feedback = calls[1][calls[0].length + 1];
+  assert.equal(feedback.role, 'user');
+  assert.match(feedback.content, /未通过合同审查技能的确定性校验/);
+  assert.match(feedback.content, /不是 block_ids 所指原文的逐字摘录/);
+  assert.equal(record.applied, 2);
+  assert.equal(record.appended, 1);
+});
+
+test('模型持续输出不可验证内容：有限重试后明确失败，不发布部分修订也不伪装成功', async () => {
+  const invalid = baseDraft();
+  ((invalid.findings as Array<Record<string, unknown>>)[0]).quote = '完全编造的引文。';
+  let calls = 0;
+  __setContractReviewCompletionForTests(async () => { calls += 1; return draftText(invalid); });
+  const before = tempCount();
+  const failure = await submitContractReview({ fileName: 'invalid.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix' }).then(() => null, (error) => error);
+  assert.ok(failure instanceof ContractReviewError);
+  assert.equal(failure.statusCode, 422);
+  assert.equal(failure.code, 'CONTRACT_LLM_OUTPUT_INVALID');
+  assert.equal(calls, 3);
+  assert.equal(tempCount(), before + 1, '登记了失败的临时审查记录供审计');
+  const row = getDb().prepare('SELECT status, error, redline_path, clean_path FROM contract_reviews WHERE id = ?').get(failure.reviewId!) as Record<string, unknown>;
+  assert.equal(row.status, 'failed');
+  assert.match(String(row.error), /仍未通过技能校验/);
+  assert.equal(row.redline_path, '');
+  assert.equal(row.clean_path, '');
+});
+
+test('仅追加条款是有效真实修订：有 w:ins 与批注即可，不强迫 w:del', async () => {
+  const draft = baseDraft();
+  draft.findings = (draft.findings as Array<Record<string, unknown>>).filter((f) => f.id === 'F3');
+  draft.edits = (draft.edits as Array<Record<string, unknown>>).filter((e) => e.finding_id === 'F3');
+  draft.questions = [];
+  __setContractReviewCompletionForTests(async () => draftText(draft));
+  const record = await submitContractReview({ fileName: 'append-only.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix' });
+  assert.equal(record.status, 'succeeded');
+  assert.equal(record.applied, 0);
+  assert.equal(record.appended, 1);
+  assert.equal(record.redlineAvailable, true);
+  assert.equal(record.cleanAvailable, true);
+  assert.deepEqual(record.skipped, []);
+  const redline = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/download?kind=redline` });
+  const entries = unzipSync(new Uint8Array(redline.rawPayload));
+  const xml = strFromU8(entries['word/document.xml']);
+  assert.match(xml, /<w:ins(?:\s|>)/);
+  assert.doesNotMatch(xml, /<w:del(?:\s|>)/);
+  assert.ok(strFromU8(entries['word/comments.xml']).includes('LLM审查建议'));
+});
+
+test('模型结论为仅提示/无需修改：成功交付审查底稿，不伪造修订版或清洁版', async () => {
+  const draft = baseDraft();
+  draft.findings = (draft.findings as Array<Record<string, unknown>>).filter((f) => f.id === 'F4');
+  draft.edits = [];
+  __setContractReviewCompletionForTests(async () => draftText(draft));
+  const record = await submitContractReview({ fileName: 'advice-only.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix', tempProjectName: '仅意见合成测试' });
+  assert.equal(record.status, 'succeeded');
+  assert.equal(record.reviewEngine, 'llm');
+  assert.equal(record.applied, 0);
+  assert.equal(record.appended, 0);
+  assert.equal(record.redlineAvailable, false);
+  assert.equal(record.cleanAvailable, false);
+  assert.equal(record.reportAvailable, true);
+  assert.deepEqual(record.skipped, []);
+  assert.equal(record.risks.length, 1);
+  assert.equal(record.risks[0].action, 'advice_only');
+  const report = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/download?kind=report` });
+  assert.equal(report.statusCode, 200);
+  const data = report.json().data as Record<string, unknown>;
+  assert.equal(data.outcome, 'no_revisions');
+  assert.equal(data.emitted, undefined);
+  const missingRedline = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/download?kind=redline` });
+  assert.equal(missingRedline.statusCode, 404);
+  const row = getDb().prepare('SELECT temp_root_path FROM temp_projects WHERE id = ?').get(record.tempProjectId) as { temp_root_path: string };
+  const docs = fs.readdirSync(path.join(row.temp_root_path, 'reviews', record.id)).filter((name) => name.endsWith('.docx'));
+  assert.deepEqual(docs, [], '无修订结论时不得生成任何 DOCX');
+});
+
+test('模型通道不可用或无效引擎：明确拒绝且不创建临时项目，不退回关键词规则宣称完成', async () => {
+  __setContractReviewCompletionForTests(null);
+  const before = tempCount();
+  const unavailable = await submitContractReview({ fileName: 'no-model.docx', buffer: await makeContract(), role: '甲方', mode: 'full-fix' }).then(() => null, (error) => error);
+  assert.ok(unavailable instanceof ContractReviewError);
+  assert.equal(unavailable.statusCode, 503);
+  assert.equal(unavailable.code, 'CONTRACT_LLM_UNAVAILABLE');
+  assert.equal(tempCount(), before);
+  __setContractReviewCompletionForTests(undefined);
+  const invalidEngine = await submitContractReview({ fileName: 'bad-engine.docx', buffer: await makeContract(), role: '甲方', mode: 'full-fix', reviewEngine: 'auto' as never }).then(() => null, (error) => error);
+  assert.ok(invalidEngine instanceof ContractReviewError);
+  assert.equal(invalidEngine.statusCode, 400);
+  assert.equal(invalidEngine.code, 'CONTRACT_REVIEW_ENGINE_INVALID');
+  assert.equal(tempCount(), before);
+});
+
+test('显式 rules 仅作为旧辅助路径仍可运行；报告与记录标注为 rules 而非 LLM', async () => {
+  const before = tempCount();
+  // 旧规则引擎的真实替换修订需要命中其规则；此处只用它覆盖兼容路径的接线与标注。
+  const legacyContract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+  const record = await submitContractReview({ fileName: 'legacy-rules.docx', buffer: legacyContract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules' });
+  assert.equal(record.status, 'succeeded');
+  assert.equal(record.reviewEngine, 'rules');
+  assert.equal(tempCount(), before + 1);
+  const report = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/download?kind=report` });
+  // 旧路径的原始规则底稿保持原格式；服务端记录/列表明确标注 reviewEngine=rules，不冒充 LLM 主审。
+  assert.equal((report.json().data as Record<string, unknown>).review_engine, undefined);
+  const listed = await app.inject({ method: 'GET', url: `/api/contract-reviews?tempProjectId=${record.tempProjectId}` });
+  assert.equal((listed.json().reviews as Array<Record<string, unknown>>)[0].reviewEngine, 'rules');
+  assert.equal(record.risks.every((risk) => risk.origin === undefined), true, '旧规则条目不会被冒充为 LLM 发现');
+});

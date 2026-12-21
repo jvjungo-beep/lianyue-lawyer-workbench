@@ -215,11 +215,18 @@ def _add_comments(doc, comments):
 def _comment_body(risk, action: str) -> str:
     cl = "、".join(risk.get("clause") or [])
     head = f"【{risk.get('category', '')}】" + (f"（参考标准条款库 {cl}）" if cl else "")
+    if risk.get('origin') == 'llm':
+        title = risk.get('title') or ''
+        if title:
+            head = f"【LLM审查建议 · {risk.get('category', '')}】{title}"
+        note = "提示：本修订是模型审查建议稿，不是已核验的法律意见；法条仅是候选线索，请执业律师结合交易背景复核后决定接受或拒绝。"
+    else:
+        note = "提示：修订以引擎规则为底稿，请结合交易背景人工复核。"
     return "\n".join([head,
                       f"处理：{action}",
                       f"建议：{risk.get('recommendation', '')}",
-                      f"依据：{risk.get('legal_basis', '')}",
-                      "提示：修订以引擎规则为底稿，请结合交易背景人工复核。"])
+                      f"依据／法律核验状态：{risk.get('legal_basis', '')}",
+                      note])
 
 
 def _existing_max_comment_id(doc):

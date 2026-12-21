@@ -5,6 +5,7 @@ import { unzipSync, strFromU8 } from 'fflate';
 import type {
   ContractReviewConversionRequest,
   ContractReviewConversionResponse,
+  ContractReviewEngine,
   ContractReviewMode,
   ContractReviewRecord,
   ContractReviewRiskSummary,
@@ -18,6 +19,12 @@ import { getCaseRow, getDb } from '../../db.js';
 import { createNewCase } from '../../caseManager.js';
 import { assertSafeLocalSqliteRoot } from '../../nutstoreGuard.js';
 import { execPythonAsync } from '../../pythonRuntime.js';
+import {
+  ContractReviewModelError,
+  resolveContractReviewCompletion,
+  runContractReviewModel,
+  type ContractReviewCompletion
+} from './llmReviewer.js';
 
 export class ContractReviewError extends Error {
   statusCode: number;
@@ -40,6 +47,8 @@ export interface SubmitContractReviewInput {
   contractType?: string;
   tempProjectName?: string;
   clientName?: string;
+  /** llm（默认）= LLM 按技能主审协议自主审查/起草，脚本只校验定位与写回；rules = 旧关键词规则筛查（仅辅助/兼容，不是主审）。 */
+  reviewEngine?: ContractReviewEngine;
   onProgress?: (message: string) => void;
 }
 
@@ -143,12 +152,15 @@ function mapRiskSummaries(raw: unknown): ContractReviewRiskSummary[] {
     const risk = (item || {}) as Record<string, unknown>;
     return {
       id: String(risk.id || ''),
-      name: String(risk.category || risk.id || '未命名风险'),
+      name: String(risk.title || risk.category || risk.id || '未命名风险'),
       ...(risk.category ? { category: String(risk.category) } : {}),
+      ...(typeof risk.title === 'string' && risk.title ? { title: risk.title } : {}),
       severity: ['high', 'medium', 'low'].includes(String(risk.severity)) ? String(risk.severity) : 'medium',
       ...(typeof risk.recommendation === 'string' ? { recommendation: risk.recommendation } : {}),
       ...(typeof risk.revised === 'string' ? { revised: risk.revised } : {}),
-      ...(Array.isArray(risk.clause) ? { clause: risk.clause.map(String) } : {})
+      ...(Array.isArray(risk.clause) ? { clause: risk.clause.map(String) } : {}),
+      ...(typeof risk.action === 'string' ? { action: risk.action } : {}),
+      ...(typeof risk.origin === 'string' ? { origin: risk.origin } : {})
     };
   });
 }
@@ -178,6 +190,10 @@ function getReviewRow(reviewId: string): ReviewRow | null {
 
 function mapReviewRow(row: ReviewRow): ContractReviewRecord {
   const status = row.status === 'succeeded' ? 'succeeded' : row.status === 'failed' ? 'failed' : 'running';
+  const reportMeta = parseJson<Record<string, unknown>>(row.report_json, {});
+  const reviewEngine: ContractReviewEngine = reportMeta.review_engine === 'llm' ? 'llm' : 'rules';
+  const reviewer = reportMeta.reviewer && typeof reportMeta.reviewer === 'object' ? reportMeta.reviewer as Record<string, unknown> : null;
+  const reviewerLabel = typeof reviewer?.label === 'string' && reviewer.label.trim() ? reviewer.label.trim() : '';
   return {
     id: row.id,
     tempProjectId: row.temp_project_id,
@@ -189,6 +205,8 @@ function mapReviewRow(row: ReviewRow): ContractReviewRecord {
     role: ROLES.includes(row.role as ContractReviewRole) ? row.role as ContractReviewRole : '通用',
     mode: MODES.includes(row.review_mode as ContractReviewMode) ? row.review_mode as ContractReviewMode : 'full-fix',
     contractType: row.contract_type || '',
+    reviewEngine,
+    ...(reviewerLabel ? { reviewerLabel } : {}),
     status,
     ...(row.error ? { error: row.error } : {}),
     risks: mapRiskSummaries(parseJson<unknown[]>(row.risks_json, [])),
@@ -285,11 +303,16 @@ export function failInterruptedContractReviews(): number {
   return Number(changed.changes || 0);
 }
 
-function assertRealTrackedChanges(redlinePath: string, cleanPath: string): {
+function assertRealTrackedChanges(
+  redlinePath: string,
+  cleanPath: string,
+  options: { requireDeletion?: boolean } = {}
+): {
   insertions: number;
   deletions: number;
   comments: number;
 } {
+  const requireDeletion = options.requireDeletion !== false;
   if (!fs.existsSync(redlinePath) || !fs.existsSync(cleanPath)) {
     throw new ContractReviewError(
       '合同审查未同时生成带修订痕迹的 DOCX 与清洁版，不能把意见表当作修订成果',
@@ -308,9 +331,12 @@ function assertRealTrackedChanges(redlinePath: string, cleanPath: string): {
   const insertions = (documentXml.match(/<w:ins(?:\s|>)/g) || []).length;
   const deletions = (documentXml.match(/<w:del(?:\s|>)/g) || []).length;
   const comments = (commentsXml.match(/<w:comment(?:\s|>)/g) || []).length;
-  if (insertions === 0 || deletions === 0 || comments === 0) {
+  // 修订版必须确有真实插入和批注。删除标记只在本次确有替换/删除型修订时要求：
+  // 仅追加条款时只有 w:ins 没有 w:del 属于真实修订，不得为了过门禁伪造删除。
+  if (insertions === 0 || (requireDeletion && deletions === 0) || comments === 0) {
+    const deletionNote = requireDeletion ? '' : '；本次为新增/插入型修订，不要求出现删除标记';
     throw new ContractReviewError(
-      `D-D3 要求真实 Word 修订痕迹（w:ins=${insertions}、w:del=${deletions}、批注=${comments}）；当前结果不足，已明确失败而不是降级为清洁版/意见表`,
+      `D-D3 要求真实 Word 修订痕迹（w:ins=${insertions}、w:del=${deletions}、批注=${comments}${deletionNote}）；当前结果不足，已明确失败而不是降级为清洁版/意见表`,
       422,
       'CONTRACT_REDLINE_MISSING'
     );
@@ -329,8 +355,10 @@ function assertRealTrackedChanges(redlinePath: string, cleanPath: string): {
 }
 
 /**
- * 提交一份合同审查：原件写入临时项目私有目录，调用本地 contract-review 技能产出
- * 真修订版/清洁版/报告。写入数据库前必须通过 D-D3 真修订痕迹校验。
+ * 提交一份合同审查：原件写入临时项目私有目录，由技能主审并产出底稿；确有可执行修订时
+ * 生成真修订版/清洁版/报告。写入数据库前必须通过 D-D3 真修订痕迹校验（无修订结论不伪造修订件）。
+ * 默认 reviewEngine='llm'：文本模型按技能《LLM 主审协议》自主读懂、审查、分析并起草；
+ * 确定性脚本只校验证据/目标定位、生成计划、写回与回读。规则引擎降为显式 'rules' 辅助/兼容路径。
  * 本函数绝不向 cases 表写入临时项目，也不自动转正。
  */
 export async function submitContractReview(input: SubmitContractReviewInput): Promise<ContractReviewRecord> {
@@ -345,7 +373,24 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
   }
   const mode = SUBMITTABLE_MODES.includes(input.mode) ? input.mode : null;
   if (!mode) {
-    throw new ContractReviewError('当前仅支持 full-fix（可写回项尽量修订且必须生成真实修订痕迹）；risk-only 不满足 D-D3', 400, 'CONTRACT_MODE_INVALID');
+    throw new ContractReviewError('当前仅支持 full-fix（可写回项尽量修订；有可执行修订时必须生成真实修订痕迹）；risk-only 不满足 D-D3', 400, 'CONTRACT_MODE_INVALID');
+  }
+  const requestedEngine = input.reviewEngine === undefined ? 'llm' : input.reviewEngine;
+  if (requestedEngine !== 'llm' && requestedEngine !== 'rules') {
+    throw new ContractReviewError("审查方式只能是 llm（模型主审，默认）或 rules（旧规则筛查，仅辅助/兼容）", 400, 'CONTRACT_REVIEW_ENGINE_INVALID');
+  }
+  const engine: ContractReviewEngine = requestedEngine;
+  let llmCompletion: ContractReviewCompletion | null = null;
+  let reviewerLabel = '';
+  if (engine === 'llm') {
+    // Model availability is checked before any temp project/review row is created.
+    // A missing model or privacy block fails explicitly; it never falls back to rules.
+    const resolved = resolveContractReviewCompletion();
+    if (!resolved.complete) {
+      throw new ContractReviewError(resolved.blockedMessage || '文本模型通道不可用，无法发起 LLM 主审', 503, 'CONTRACT_LLM_UNAVAILABLE');
+    }
+    llmCompletion = resolved.complete;
+    reviewerLabel = resolved.label;
   }
   const originalName = safeFileComponent(input.fileName || '合同.docx');
   if (path.extname(originalName).toLowerCase() !== '.docx') {
@@ -353,8 +398,9 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
   }
   if (!input.buffer?.length) throw new ContractReviewError('合同文件为空', 400, 'CONTRACT_FILE_EMPTY');
   if (input.buffer.length > 30 * 1024 * 1024) throw new ContractReviewError('合同文件超过 30MiB 限制', 400, 'CONTRACT_FILE_TOO_LARGE');
-  if (!fs.existsSync(path.join(CONTRACT_SKILL_ROOT, 'scripts', 'risk_engine.py'))) {
-    throw new ContractReviewError('未找到合同审查技能脚本，无法生成修订版', 500, 'CONTRACT_SKILL_MISSING');
+  const requiredScript = engine === 'llm' ? 'llm_review.py' : 'risk_engine.py';
+  if (!fs.existsSync(path.join(CONTRACT_SKILL_ROOT, 'scripts', requiredScript))) {
+    throw new ContractReviewError('未找到合同审查技能脚本，无法执行本次审查', 500, 'CONTRACT_SKILL_MISSING');
   }
 
   const db = getDb();
@@ -381,9 +427,9 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
     db.prepare(
       `INSERT INTO contract_reviews
         (id, temp_project_id, case_id, role, review_mode, contract_type, status, original_file_name, original_sha256,
-         created_at, updated_at)
-       VALUES (?, ?, NULL, ?, ?, ?, 'running', ?, ?, ?, ?)`
-    ).run(reviewId, tempProjectId, role, mode, (input.contractType || '').trim(), originalName, originalSha, now, now);
+         report_json, created_at, updated_at)
+       VALUES (?, ?, NULL, ?, ?, ?, 'running', ?, ?, ?, ?, ?)`
+    ).run(reviewId, tempProjectId, role, mode, (input.contractType || '').trim(), originalName, originalSha, JSON.stringify({ review_engine: engine }), now, now);
     db.exec('COMMIT');
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch { /* ignore */ }
@@ -393,43 +439,70 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
   const outputDir = path.join(projectRoot, 'reviews', reviewId);
   fs.mkdirSync(outputDir, { recursive: true });
   const reportPath = path.join(outputDir, '审查底稿.json');
-  const pythonArgs = [
-    '-B',
-    path.join(CONTRACT_SKILL_ROOT, 'scripts', 'risk_engine.py'),
-    '--file', originalPath,
-    '--role', role,
-    '--mode', mode,
-    '--format', 'json',
-    '--out', reportPath,
-    '--emit-docx'
-  ];
-  if ((input.contractType || '').trim()) pythonArgs.push('--type', String(input.contractType).trim());
+  let stdoutResult: Record<string, unknown> = {};
 
   try {
-    input.onProgress?.('正在本地调用合同审查技能并执行真实修订写回...');
-    let stdout = '';
-    try {
-      const result = await execPythonAsync(pythonArgs, {
-        cwd: CONTRACT_SKILL_ROOT,
-        timeout: 180_000,
-        maxBuffer: 32 * 1024 * 1024,
-        env: {
-          ...process.env,
-          PYTHONUTF8: '1',
-          PYTHONIOENCODING: 'utf-8',
-          PYTHONDONTWRITEBYTECODE: '1'
+    if (engine === 'llm') {
+      input.onProgress?.('正在按技能《LLM 主审协议》准备合同正文块并标注模型...');
+      try {
+        await runContractReviewModel({
+          sourcePath: originalPath,
+          draftPath: path.join(outputDir, '模型原始输出.draft.json'),
+          reportPath,
+          role,
+          mode,
+          contractType: input.contractType,
+          reviewerLabel,
+          complete: llmCompletion!,
+          onAttempt: (attempt, max) => {
+            input.onProgress?.(attempt === 1
+              ? '模型正在自主完成读懂交易、实质审查、法律分析与修订起草/追问，并通过工具校验定位与写回…'
+              : `模型输出未通过工具校验，已反馈具体错误并请模型修正（第 ${attempt}/${max} 次尝试）…`);
+          }
+        });
+      } catch (error) {
+        if (error instanceof ContractReviewModelError) {
+          throw new ContractReviewError(error.message, error.statusCode, error.code);
         }
-      });
-      stdout = result.stdout;
-    } catch (error) {
-      const failure = error as Error & { stdout?: string | Buffer; stderr?: string | Buffer };
-      stdout = String(failure.stdout || '');
-      const detail = String(failure.stderr || '').trim() || stdout.trim() || failure.message || String(error);
-      throw new ContractReviewError(`合同审查技能执行失败：${detail.slice(-800)}`, 500, 'CONTRACT_SKILL_FAILED');
-    }
-    const stdoutResult = safeParseJson<Record<string, unknown>>(stdout.trim().split(/\r?\n/).filter(Boolean).pop() || '{}', {});
-    if (stdoutResult.success === false) {
-      throw new ContractReviewError(`合同审查技能未生成成果：${String(stdoutResult.error || '未知错误')}`, 422, 'CONTRACT_SKILL_REJECTED');
+        throw error;
+      }
+    } else {
+      input.onProgress?.('正在按旧规则筛查路径生成底稿（仅辅助/兼容，不是 LLM 主审）…');
+      const pythonArgs = [
+        '-B',
+        path.join(CONTRACT_SKILL_ROOT, 'scripts', 'risk_engine.py'),
+        '--file', originalPath,
+        '--role', role,
+        '--mode', mode,
+        '--format', 'json',
+        '--out', reportPath,
+        '--emit-docx'
+      ];
+      if ((input.contractType || '').trim()) pythonArgs.push('--type', String(input.contractType).trim());
+      let stdout = '';
+      try {
+        const result = await execPythonAsync(pythonArgs, {
+          cwd: CONTRACT_SKILL_ROOT,
+          timeout: 180_000,
+          maxBuffer: 32 * 1024 * 1024,
+          env: {
+            ...process.env,
+            PYTHONUTF8: '1',
+            PYTHONIOENCODING: 'utf-8',
+            PYTHONDONTWRITEBYTECODE: '1'
+          }
+        });
+        stdout = result.stdout;
+      } catch (error) {
+        const failure = error as Error & { stdout?: string | Buffer; stderr?: string | Buffer };
+        stdout = String(failure.stdout || '');
+        const detail = String(failure.stderr || '').trim() || stdout.trim() || failure.message || String(error);
+        throw new ContractReviewError(`合同审查规则脚本执行失败：${detail.slice(-800)}`, 500, 'CONTRACT_SKILL_FAILED');
+      }
+      stdoutResult = safeParseJson<Record<string, unknown>>(stdout.trim().split(/\r?\n/).filter(Boolean).pop() || '{}', {});
+      if (stdoutResult.success === false) {
+        throw new ContractReviewError(`合同审查技能未生成成果：${String(stdoutResult.error || '未知错误')}`, 422, 'CONTRACT_SKILL_REJECTED');
+      }
     }
     if (!fs.existsSync(reportPath)) {
       throw new ContractReviewError('合同审查技能未写出审查底稿 JSON，不能把空结果当作成功', 500, 'CONTRACT_REPORT_MISSING');
@@ -442,36 +515,82 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
     const emitted = (data.emitted && typeof data.emitted === 'object' ? data.emitted : stdoutResult.emitted) as Record<string, unknown> | undefined;
     const redline = (emitted?.redline || {}) as Record<string, unknown>;
     const clean = (emitted?.clean || {}) as Record<string, unknown>;
-    const redlinePath = typeof redline.path === 'string' ? path.resolve(redline.path) : '';
-    const cleanPath = typeof clean.path === 'string' ? path.resolve(clean.path) : '';
-    if (!redlinePath || !cleanPath) {
-      throw new ContractReviewError('合同审查技能未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
-    }
-    // Python 的 Path.resolve() 会展开 macOS /tmp -> /private/tmp 等符号链接；
-    // 这里用真实路径比较，避免合法的报告/修订版被误判为“逃出临时项目目录”。
+    const redlinePath = typeof redline.path === 'string' && redline.path ? path.resolve(redline.path) : '';
+    const cleanPath = typeof clean.path === 'string' && clean.path ? path.resolve(clean.path) : '';
     const outputsRoot = fs.realpathSync(projectRoot);
-    for (const target of [redlinePath, cleanPath]) {
+    const assertInsideOutputs = (target: string) => {
+      // Python 的 Path.resolve() 会展开 macOS /tmp -> /private/tmp 等符号链接；
+      // 这里用真实路径比较，避免合法的报告/修订版被误判为“逃出临时项目目录”。
       const rel = path.relative(outputsRoot, fs.realpathSync(target));
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
         throw new ContractReviewError('合同审查输出路径超出临时项目目录，拒绝登记', 422, 'CONTRACT_OUTPUT_ESCAPE');
       }
-    }
-    const tracked = assertRealTrackedChanges(redlinePath, cleanPath);
-    if (sha256File(originalPath) !== originalSha) {
-      throw new ContractReviewError('合同审查过程中原件摘要发生变化，拒绝登记修订成果', 409, 'CONTRACT_SOURCE_CHANGED');
-    }
-    if (redline.readback_verified !== true) {
-      throw new ContractReviewError('合同审查技能未通过写回后最终可见文本回读核验', 422, 'CONTRACT_READBACK_UNVERIFIED');
+    };
+    let tracked = { insertions: 0, deletions: 0, comments: 0 };
+    let redlineSha = '';
+    let cleanSha = '';
+    let applied = 0;
+    let appended = 0;
+    let skipped: ContractReviewSkippedItem[] = [];
+    if (engine === 'llm') {
+      const outcome = String(data.outcome || '');
+      if (outcome !== 'revisions_emitted' && outcome !== 'no_revisions') {
+        throw new ContractReviewError(`LLM 审查底稿缺少有效产出状态（${outcome || '空'}），拒绝登记`, 422, 'CONTRACT_LLM_OUTCOME_INVALID');
+      }
+      const declaredRisks = Array.isArray(data.risks) ? data.risks as Array<Record<string, unknown>> : [];
+      const expectedEdits = declaredRisks.filter((risk) => risk && risk.fix_scope === 'in').length;
+      if (outcome === 'no_revisions') {
+        if (redlinePath || cleanPath) throw new ContractReviewError('LLM 底稿为无修订结论但声明了修订文件，拒绝登记', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
+        if (expectedEdits > 0 || (Array.isArray(data.edits) && data.edits.length > 0)) {
+          throw new ContractReviewError('LLM 底稿为无修订结论但包含可执行编辑，拒绝登记', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
+        }
+      } else {
+        if (!redlinePath || !cleanPath) {
+          throw new ContractReviewError('LLM 审查声称已写回修订但未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
+        }
+        for (const target of [redlinePath, cleanPath]) assertInsideOutputs(target);
+        const declaredEdits = Array.isArray(data.edits) ? data.edits as Array<Record<string, unknown>> : [];
+        const hasReplace = declaredEdits.some((edit) => edit && edit.action === 'replace');
+        tracked = assertRealTrackedChanges(redlinePath, cleanPath, { requireDeletion: hasReplace });
+        if (sha256File(originalPath) !== originalSha) {
+          throw new ContractReviewError('合同审查过程中原件摘要发生变化，拒绝登记修订成果', 409, 'CONTRACT_SOURCE_CHANGED');
+        }
+        if (redline.readback_verified !== true || clean.readback_verified !== true) {
+          throw new ContractReviewError('合同审查技能未通过写回后最终可见文本回读核验', 422, 'CONTRACT_READBACK_UNVERIFIED');
+        }
+        skipped = mapSkipped(redline.skipped);
+        applied = Number(redline.applied || 0);
+        appended = Number(redline.appended || 0);
+        if (skipped.length > 0 || applied + appended !== expectedEdits || expectedEdits === 0) {
+          const reasons = skipped.map((item) => `${item.id || ''}:${item.reason}`).join('；');
+          throw new ContractReviewError(`模型修订未完整写回（计划 ${expectedEdits} 项，实际替换 ${applied}、新增 ${appended}、未执行 ${skipped.length} 项${reasons ? '：' + reasons : ''}），拒绝按成功登记`, 422, 'CONTRACT_LLM_WRITEBACK_INCOMPLETE');
+        }
+        redlineSha = sha256File(redlinePath);
+        cleanSha = sha256File(cleanPath);
+      }
+    } else {
+      if (!redlinePath || !cleanPath) {
+        throw new ContractReviewError('合同审查技能未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
+      }
+      for (const target of [redlinePath, cleanPath]) assertInsideOutputs(target);
+      tracked = assertRealTrackedChanges(redlinePath, cleanPath);
+      if (sha256File(originalPath) !== originalSha) {
+        throw new ContractReviewError('合同审查过程中原件摘要发生变化，拒绝登记修订成果', 409, 'CONTRACT_SOURCE_CHANGED');
+      }
+      if (redline.readback_verified !== true) {
+        throw new ContractReviewError('合同审查技能未通过写回后最终可见文本回读核验', 422, 'CONTRACT_READBACK_UNVERIFIED');
+      }
+      skipped = mapSkipped(redline.skipped);
+      applied = Number(redline.applied || 0);
+      appended = Number(redline.appended || 0);
+      redlineSha = sha256File(redlinePath);
+      cleanSha = sha256File(cleanPath);
     }
     const risks = mapRiskSummaries(data.risks);
-    const skipped = mapSkipped(redline.skipped);
-    const applied = Number(redline.applied || 0);
-    const appended = Number(redline.appended || 0);
-    const redlineSha = sha256File(redlinePath);
-    const cleanSha = sha256File(cleanPath);
     const contractType = String(data.contract_type || input.contractType || '').trim();
     const reportForStorage = {
       ...data,
+      ...(engine === 'rules' ? { review_engine: 'rules' } : {}),
       workbench: {
         trackedChanges: tracked,
         sourceFileSha256: originalSha,
@@ -495,7 +614,13 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
     const row = getReviewRow(reviewId);
     if (!row) throw new ContractReviewError('合同审查成功后未找到登记记录', 500);
     const record = mapReviewRow(row);
-    input.onProgress?.(`合同审查完成：已应用 ${applied} 处、追加 ${appended} 处，均带真实修订痕迹`);
+    if (engine === 'llm') {
+      input.onProgress?.(redlinePath
+        ? `模型主审完成：已按通过工具校验的修订建议写回 ${applied} 处替换、${appended} 处新增，修订版与清洁版回读通过`
+        : '模型主审完成：模型未提出可执行修订（仅意见/追问/无需修改），已生成审查底稿，不伪造修订文件');
+    } else {
+      input.onProgress?.(`规则筛查完成：已应用 ${applied} 处、追加 ${appended} 处（旧规则路径仅辅助/兼容）`);
+    }
     return record;
   } catch (error) {
     const wrapped = error instanceof ContractReviewError
