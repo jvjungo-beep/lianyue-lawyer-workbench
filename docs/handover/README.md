@@ -8,6 +8,8 @@
 >
 > **模块 4 复核反馈（2026-12-21 16:29，同一 WIP 分支，未验收）**：用户指出「未审查权利、义务条款，违约责任条款的可操作性，而且填入内容的位置也有问题」；三项未返工，阻断验收（权利义务无独立审查项、breach_vague 因占位符 skipped 且 S2/S3 无缺失规则、docx_redliner.py:448-449 doc.add_paragraph() 无锚点全落文末）。另用户 15:40 已明确入口位置暂不显示、不是 B 侧定的。详见 [HANDOVER_M4_2026-12-21.md](HANDOVER_M4_2026-12-21.md) §九 与 [VERSION_NOTES_M4_2026-12-21.md](VERSION_NOTES_M4_2026-12-21.md)；真实样本报告/证据见 [MODULE4_REAL_SAMPLES_REPORT.md](../acceptance/2026-12-21/MODULE4_REAL_SAMPLES_REPORT.md)。
 >
+> **合同审查方法论检索纪要（2026-12-21 17:23）**：用户要求检索合同审查思路、原则、层次、标准。见 [CONTRACT_REVIEW_METHODOLOGY_2026-12-21.md](../architecture/CONTRACT_REVIEW_METHODOLOGY_2026-12-21.md)（全国律协操作指引六层、实务五标准、七步曲、民法典/司法解释/劳动合同法/内控16号指引等）。仅研究，未改代码。
+>
 > **v0.147 正式发布（2026-12-20；单案工作区 V5 重构：待办独立成签、AI 副驾驶居中、可调宽记忆三栏壳与多对话线程）**：[HANDOVER_v0.147.md](HANDOVER_v0.147.md)
 >
 > **v0.146 正式发布（2026-12-20；修复上诉期 6 项实测漏洞并强制确认实际收到判决书日期）**：[HANDOVER_v0.146.md](HANDOVER_v0.146.md)

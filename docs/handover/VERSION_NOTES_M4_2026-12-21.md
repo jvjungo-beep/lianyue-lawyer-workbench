@@ -58,3 +58,8 @@
 - 待删清单：docs/acceptance/2026-12-21/MODULE4_REAL_SAMPLES_CLEANUP.md
 - 走查脚本：scripts/acceptance/ui-contract-real-samples.mjs（入口可见版；当前隐藏入口需改读 /?view=contract）
 - 工作区交接：新对话交接_2026-12-20.md 第 20 节及 16:29 反馈补记（如已写）
+
+## 七、方法论检索（2026-12-21 17:23）
+
+- 按用户要求检索并汇总：docs/architecture/CONTRACT_REVIEW_METHODOLOGY_2026-12-21.md（全国律协操作指引、民法典/合同编通则/买卖合同/民间借贷/建工/房屋租赁司法解释、劳动合同法、内控16号指引、实务五标准与合同审核七步曲等，含来源 URL）。
+- 该文件是下一轮补“权利义务审查、违约责任可操作性、追加位置”的方法依据，未改代码；不得把清单当作已经执行。
