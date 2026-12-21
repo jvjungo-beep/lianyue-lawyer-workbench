@@ -17,3 +17,65 @@ export function revision(base: string, from: number, to: number, text: string) {
   if (!text.trim() || text === base.slice(from, to)) throw Error('没有可用的修改，请调整要求后重试。');
   return { base, from, to, text };
 }
+
+export type RevisionOperationToken = Readonly<{
+  token: number;
+  contentRevision: number;
+}>;
+
+/**
+ * Synchronous ownership for async revision requests.
+ * `canFinish` controls unlocking; `canCommit` additionally requires unchanged content.
+ */
+export class RevisionOperationGuard {
+  private active?: RevisionOperationToken;
+  private sequence = 0;
+  private revision = 0;
+  private disposed = false;
+
+  get busy(): boolean {
+    return this.active !== undefined;
+  }
+
+  get contentRevision(): number {
+    return this.revision;
+  }
+
+  begin(): RevisionOperationToken | null {
+    if (this.disposed || this.active) return null;
+    const token = Object.freeze({ token: ++this.sequence, contentRevision: this.revision });
+    this.active = token;
+    return token;
+  }
+
+  canFinish(token: RevisionOperationToken): boolean {
+    return !this.disposed && this.active === token;
+  }
+
+  canCommit(token: RevisionOperationToken): boolean {
+    return this.canFinish(token) && token.contentRevision === this.revision;
+  }
+
+  finish(token: RevisionOperationToken): boolean {
+    if (!this.canFinish(token)) return false;
+    this.active = undefined;
+    return true;
+  }
+
+  /** Content edits invalidate only result submission, not the current operation's finally. */
+  invalidateContent(): void {
+    if (!this.disposed) this.revision += 1;
+  }
+
+  /** Switching drafts releases ownership immediately without allowing an old finally to unlock a new token. */
+  invalidate(): void {
+    if (this.disposed) return;
+    this.active = undefined;
+    this.revision += 1;
+  }
+
+  dispose(): void {
+    this.invalidate();
+    this.disposed = true;
+  }
+}
