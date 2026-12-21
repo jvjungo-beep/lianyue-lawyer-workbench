@@ -158,6 +158,52 @@ test('乱序修订按父事件汇聚；并发分叉保留共同版本并告警',
   assert.equal(issues.length, 1);
 });
 
+test('双机独立成员映射进入 scope：解除后隔离旧缓存与 unseen，切回恢复各自发送队列', async () => {
+  const receiver = await setup('scope-receiver', '甲');
+  const base = await teamLogs('scope-receiver', { scope: receiver.scope, action: 'enable' });
+  const sender = await setup('scope-sender', '乙');
+  await teamLogs('scope-sender', { scope: sender.scope, action: 'enable' });
+  addCaseLog('scope-sender', { date, content: '独立成员共享日志', operationId: 'independent-member-log', authorId: sender.authorId });
+  await refreshTeamLogs();
+
+  select('scope-receiver');
+  const independent = path.join(tmp, '独立成员映射', '乙');
+  fs.mkdirSync(path.dirname(independent), { recursive: true });
+  fs.cpSync(path.join(sender.root, '乙'), independent, { recursive: true });
+  fs.rmSync(path.join(receiver.root, '乙'), { recursive: true, force: true });
+  await updateTeamTodoConfig({ memberFolders: [independent] });
+  const mappedStatus = await teamLogs('scope-receiver');
+  const mappedScope = mappedStatus.status.scope;
+  await teamLogs('scope-receiver', { scope: mappedScope, action: 'enable' });
+  const mapped = await teamLogs('scope-receiver');
+  assert.deepEqual(mapped.logs.map(log => log.content), ['独立成员共享日志']);
+
+  const mappedPending = addCaseLog('scope-receiver', {
+    date, content: '映射配置下待发送', operationId: 'mapped-scope-pending', authorId: receiver.authorId
+  });
+  assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(mappedPending.id)?.sent, 0);
+  await updateTeamTodoConfig({ memberFolders: [] });
+  const unmapped = await teamLogs('scope-receiver');
+  assert.equal(unmapped.status.scope, base.status.scope, '解除映射应精确恢复原 scope');
+  assert.notEqual(unmapped.status.scope, mappedScope, '独立成员目录必须进入 scope');
+  assert.deepEqual(unmapped.logs, [], '解除映射后不得展示旧成员缓存');
+  assert.ok(!unmapped.status.issues.some(issue => issue.includes('暂时缺失')), '旧 scope 缓存不得计 unseen');
+
+  const basePending = addCaseLog('scope-receiver', {
+    date, content: '原配置仍可发送', operationId: 'base-scope-pending', authorId: receiver.authorId
+  });
+  const flushed = await teamLogs('scope-receiver');
+  assert.equal(flushed.status.published, 1, '旧 scope 的 unseen 不得阻断当前案件 flush');
+  assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(basePending.id)?.sent, 1);
+  assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(mappedPending.id)?.sent, 0);
+
+  await updateTeamTodoConfig({ memberFolders: [independent] });
+  const restored = await teamLogs('scope-receiver');
+  assert.equal(restored.status.scope, mappedScope);
+  assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(mappedPending.id)?.sent, 1, '切回后恢复 mapped scope 队列');
+  assert.deepEqual(restored.logs.map(log => log.content), ['独立成员共享日志']);
+});
+
 test('同库切换记录人不重复展示，未署名的新增日志不自动发布，暂停不外发', async () => {
   const a = await setup('switch-user', '甲');
   await teamLogs('switch-user', { scope: a.scope, action: 'enable' });
