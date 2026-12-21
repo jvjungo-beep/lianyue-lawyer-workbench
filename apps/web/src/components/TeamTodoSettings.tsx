@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, FolderOpen, Link2, Loader2, RefreshCw, Save, Users } from 'lucide-react';
 import { FolderPickerDialog } from './FolderPickerDialog';
-import { teamTodoMemberName, type TeamTodoConfig } from '../teamTodo';
+import {
+  resolveTeamWorkLogRootSelection,
+  TEAM_TODO_SETTINGS_CHANGED_EVENT,
+  teamTodoMemberName,
+  type TeamTodoConfig
+} from '../teamTodo';
 import { teamTodoApi, type TeamTodoWechatSender } from '../teamTodoApi';
 
 export interface TeamTodoSettingsProps {
@@ -82,6 +87,7 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
         ? `团队待办设置已保存，并发现 ${availableCount} 名可用成员`
         : `目录已保存并发现 ${availableCount} 名可用成员；请在当前页面选择记录人后再次保存`);
       onChanged?.();
+      window.dispatchEvent(new Event(TEAM_TODO_SETTINGS_CHANGED_EVENT));
     } catch (err) {
       const message = `团队待办设置保存失败：${errorText(err)}`;
       setError(message);
@@ -207,12 +213,16 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
           const selected = paths[0] || '';
           if (picker === 'member' && selected && !folders.includes(selected)) setFolders([...folders, selected]);
           if (picker === 'workLog') {
-            if (selected !== workLogRoot) {
-              setCurrentPersonKey('');
-              setFolders([]);
-              setBindingPersonKey('');
+            const current = { workLogRoot, memberFolders: folders, currentOperatorPersonKey };
+            const resolved = resolveTeamWorkLogRootSelection(current, selected, (message) => window.confirm(message));
+            if (resolved === current) {
+              setPicker(null);
+              return;
             }
-            setWorkLogDirectory(selected);
+            setCurrentPersonKey(resolved.currentOperatorPersonKey);
+            setFolders(resolved.memberFolders);
+            setBindingPersonKey('');
+            setWorkLogDirectory(resolved.workLogRoot);
           }
           if (picker === 'todo') setTodoDirectory(selected);
           setPicker(null);

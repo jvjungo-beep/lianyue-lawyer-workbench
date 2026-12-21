@@ -1,4 +1,4 @@
-import type { CaseLogEntry } from '@litigation/shared';
+import type { CaseLogEntry, TeamLogAction, TeamLogStatus } from '@litigation/shared';
 
 export interface TeamLogRecords {
   caseId: string;
@@ -35,6 +35,31 @@ export function buildCaseLogView(
     teamCount: teamLogs.length,
     totalCount: timeline.length
   };
+}
+
+export interface TeamLogQueryResult {
+  logs: CaseLogEntry[];
+  shared: string[];
+  status: TeamLogStatus;
+}
+
+function isScopeConflict(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && (error as { status?: unknown }).status === 409);
+}
+
+/** scope 失效只补一次无 action/scope 的权威读取；原写操作绝不按旧 scope 自动重放。 */
+export async function runTeamLogActionWithScopeRecovery(
+  caseId: string,
+  scope: string | undefined,
+  action: Omit<TeamLogAction, 'scope'> | undefined,
+  request: (caseId: string, action?: TeamLogAction) => Promise<TeamLogQueryResult>
+): Promise<TeamLogQueryResult> {
+  try {
+    return await request(caseId, action ? { ...action, scope: scope || '' } : undefined);
+  } catch (error) {
+    if (!action || !isScopeConflict(error)) throw error;
+    return request(caseId, undefined);
+  }
 }
 
 /** 页签角标与可见时间线读取同一合并视图，禁止只按本机数组长度计数。 */
