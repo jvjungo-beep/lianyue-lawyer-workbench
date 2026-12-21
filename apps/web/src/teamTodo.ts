@@ -47,6 +47,16 @@ export interface TeamTodoCreateRequestRef {
   request: CreateTeamTodoInput;
 }
 
+export interface TeamScheduleErrorChannels {
+  readError: string;
+  operationError: string;
+}
+
+/** 后台读取只清理读取错误；其余字段（操作错误、failedEvents）原样保留。 */
+export function beginTeamScheduleBackgroundRead<T extends TeamScheduleErrorChannels>(state: T): T {
+  return { ...state, readError: '' };
+}
+
 export const TEAM_TODO_SETTINGS_CHANGED_EVENT = 'litigation:team-todo-settings-changed';
 
 export function teamTodoMemberName(members: TeamPerson[], personKey?: string | null): string {
