@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { batchDoc, compareDocs, share } from './draftBatch';
-const doc = (id: string, lines: string[]) => batchDoc({ id, name: id, category: '', count: 0 }, lines, null);
+const doc = (id: string, lines: string[]) => batchDoc({ id, name: id, category: '', count: 0, docType: 'other' }, lines, null);
 test('仅补同角色空白，已有填写、金额和重复角色不改动', () => {
   const lines = ['申请人：【姓名】', '被申请人：【姓名】', '【金额】', '【案号】'];
   const a = doc('甲', lines),
