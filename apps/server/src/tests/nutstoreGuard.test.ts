@@ -59,7 +59,26 @@ test('非 file 合法 URI 先掩码，URI host 或路径中的路径样文本不
   assert.equal(localPath.test('C://Users/zhang/案件.pdf'), true);
 });
 
-test('任意 POSIX 顶级目录均可中文紧邻识别，URI 掩码不得吞并后续中文路径', () => {
+test('URI 在引号和 Markdown 括号终止后，紧邻绝对路径仍应检出', () => {
+  for (const unsafe of [
+    'https://example.com"/Users/zhang/案件.pdf',
+    '[官网](https://example.com)/Users/zhang/案件.pdf'
+  ]) assert.equal(localPath.test(unsafe), true, unsafe);
+});
+
+test('中文首段加 ASCII 子目录按相对路径处理，可判定系统根目录仍拦截', () => {
+  for (const safe of [
+    '案件材料/docs/清单.pdf',
+    '案卷/scan/证据.pdf'
+  ]) assert.equal(localPath.test(safe), false, safe);
+  for (const unsafe of [
+    '程序位于/Applications/MyApp.app/Contents/run',
+    '系统文件/System/Library/Frameworks/run',
+    '工具/bin/tools/run'
+  ]) assert.equal(localPath.test(unsafe), true, unsafe);
+});
+
+test('可判定 POSIX 系统根目录均可中文紧邻识别，URI 掩码不得吞并后续中文路径', () => {
   for (const unsafe of [
     '程序位于/Applications/MyApp.app/Contents/run',
     '系统文件/System/Library/Frameworks/run',
