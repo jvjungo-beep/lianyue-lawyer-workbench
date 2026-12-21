@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { privateDir, fail } from './index.js';
 import { atomicPublishImmutableFile } from '../../nutstoreGuard.js';
-import { assertValidXml10Text, decodeXmlEntities, encodeXmlText } from './xmlText.js';
+import { assertValidXml10Text, decodeXmlEntities, encodeXmlText, scanXmlElementTags } from './xmlText.js';
 import {
   inferDraftingTemplateDocType,
   isDraftingTemplateDocType,
@@ -28,11 +28,40 @@ function unpack(data: Buffer) {
   });
   if (!files[key]) fail('无法读取 DOCX 正文');
   const storyPart = /^word\/(?:document|header\d*|footer\d*|footnotes|endnotes|comments\d*|glossary\/document)\.xml$/i;
-  const dangerous =
-    /<(?:[a-z_][\w.-]*:)?(?:ins|del|delText|delInstrText|moveFrom|moveTo|moveFromRangeStart|moveFromRangeEnd|moveToRangeStart|moveToRangeEnd|customXmlInsRangeStart|customXmlInsRangeEnd|customXmlDelRangeStart|customXmlDelRangeEnd|customXmlMoveFromRangeStart|customXmlMoveFromRangeEnd|customXmlMoveToRangeStart|customXmlMoveToRangeEnd|cellIns|cellDel|cellMerge|txbxContent|textbox|txbx|vanish|webHidden|specVanish|altChunk|fldSimple|fldChar|instrText)\b|<(?:[a-z_][\w.-]*:)?[a-z][\w.-]*Change\b/i;
-  // Rendering intentionally supports only the conventional w: prefix; aliases cannot bypass text inspection.
-  const unexpectedWordElement = /<(?!w:)(?:[a-z_][\w.-]*:)?(?:document|body|p|r|t|noBreakHyphen|softHyphen|sym)\b/i;
-  const visibleNonBodyElement = /<(?:[a-z_][\w.-]*:)?(?:noBreakHyphen|softHyphen|sym)\b/i;
+  const dangerous = new Set([
+    'ins',
+    'del',
+    'delText',
+    'delInstrText',
+    'moveFrom',
+    'moveTo',
+    'moveFromRangeStart',
+    'moveFromRangeEnd',
+    'moveToRangeStart',
+    'moveToRangeEnd',
+    'customXmlInsRangeStart',
+    'customXmlInsRangeEnd',
+    'customXmlDelRangeStart',
+    'customXmlDelRangeEnd',
+    'customXmlMoveFromRangeStart',
+    'customXmlMoveFromRangeEnd',
+    'customXmlMoveToRangeStart',
+    'customXmlMoveToRangeEnd',
+    'cellIns',
+    'cellDel',
+    'cellMerge',
+    'txbxContent',
+    'textbox',
+    'txbx',
+    'vanish',
+    'webHidden',
+    'specVanish',
+    'altChunk',
+    'fldSimple',
+    'fldChar',
+    'instrText',
+  ]);
+  const visibleNonBodyElement = new Set(['noBreakHyphen', 'softHyphen', 'sym']);
   for (const [name, bytes] of Object.entries(files)) {
     if (name.endsWith('.rels') && /TargetMode\s*=\s*["']External/i.test(strFromU8(bytes)))
       fail('请先移除外部链接');
@@ -40,13 +69,18 @@ function unpack(data: Buffer) {
     const partXml = strFromU8(bytes);
     if (/<!DOCTYPE/i.test(partXml)) fail('模板不得包含 DOCTYPE');
     const isStoryPart = storyPart.test(name);
-    if ((isStoryPart || /^word\/styles\.xml$/i.test(name)) && dangerous.test(partXml))
-      fail('请先清理修订、隐藏文字、文本框和活动域');
+    if (!isStoryPart && !/^word\/styles\.xml$/i.test(name)) continue;
+    for (const tag of scanXmlElementTags(partXml)) {
+      if (!/^w:[A-Za-z_][A-Za-z0-9._-]*$/.test(tag.qualifiedName))
+        fail('模板包含无法安全核对的命名空间文本或结构');
+      if (dangerous.has(tag.localName) || tag.localName.endsWith('Change'))
+        fail('请先清理修订、隐藏文字、文本框和活动域');
+      if (name !== key && visibleNonBodyElement.has(tag.localName))
+        fail('页眉、页脚、脚注、尾注和批注不得保留可见文字');
+    }
     if (!isStoryPart) continue;
-    if (unexpectedWordElement.test(partXml)) fail('模板包含无法安全核对的命名空间文本或结构');
     const text = [...partXml.matchAll(runs)].map((match) => decodeXmlEntities(match[2])).join('');
-    if (name !== key && (text.trim() || visibleNonBodyElement.test(partXml)))
-      fail('页眉、页脚、脚注、尾注和批注不得保留可见文字');
+    if (name !== key && text.trim()) fail('页眉、页脚、脚注、尾注和批注不得保留可见文字');
   }
   const xml = strFromU8(files[key]);
   return { files, xml };

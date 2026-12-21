@@ -50,3 +50,73 @@ export function encodeXmlText(text: string): string {
   assertValidXml10Text(text);
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
+
+export interface XmlElementTag {
+  qualifiedName: string;
+  localName: string;
+  closing: boolean;
+  selfClosing: boolean;
+}
+
+/** A small XML lexer for security inspection; it rejects declarations, comments, CDATA and malformed tag nesting. */
+export function scanXmlElementTags(xml: string): XmlElementTag[] {
+  const tags: XmlElementTag[] = [];
+  const openTags: string[] = [];
+  let index = 0;
+  while (index < xml.length) {
+    const start = xml.indexOf('<', index);
+    if (start < 0) break;
+    if (xml.startsWith('<!--', start)) invalidXml('模板不得包含 XML 注释');
+    if (xml.startsWith('<![CDATA[', start)) invalidXml('模板不得包含 CDATA');
+    if (xml.startsWith('<?', start)) {
+      const end = xml.indexOf('?>', start + 2);
+      if (end < 0) invalidXml('XML 处理指令未闭合');
+      const declaration = xml.slice(start + 2, end).trimStart();
+      if (!/^xml(?:\s|$)/.test(declaration)) invalidXml('模板不得包含处理指令');
+      index = end + 2;
+      continue;
+    }
+    if (xml.startsWith('<!', start)) invalidXml('模板不得包含 DOCTYPE 或其他声明');
+
+    let cursor = start + 1;
+    const closing = xml[cursor] === '/';
+    if (closing) cursor++;
+    if (/\s/.test(xml[cursor] || '')) invalidXml('XML 标签名称无效');
+    const nameStart = cursor;
+    while (cursor < xml.length && !/[\s/>]/.test(xml[cursor])) cursor++;
+    const qualifiedName = xml.slice(nameStart, cursor);
+    if (!qualifiedName) invalidXml('XML 标签名称无效');
+
+    let quote = '';
+    let end = -1;
+    for (; cursor < xml.length; cursor++) {
+      const char = xml[cursor];
+      if (quote) {
+        if (char === quote) quote = '';
+        else if (char === '<') invalidXml('XML 属性不得包含原始小于号');
+      } else if (char === '"' || char === "'") quote = char;
+      else if (char === '<') invalidXml('XML 标签未正确闭合');
+      else if (char === '>') {
+        end = cursor;
+        break;
+      }
+    }
+    if (end < 0 || quote) invalidXml('XML 标签未正确闭合');
+    const remainder = xml.slice(nameStart + qualifiedName.length, end);
+    if (closing && remainder.trim()) invalidXml('XML 结束标签不得带属性');
+    const selfClosing = !closing && /\/\s*$/.test(remainder);
+    if (closing) {
+      if (openTags.pop() !== qualifiedName) invalidXml('XML 标签不配对');
+    } else if (!selfClosing) openTags.push(qualifiedName);
+    const colon = qualifiedName.indexOf(':');
+    tags.push({
+      qualifiedName,
+      localName: colon >= 0 ? qualifiedName.slice(colon + 1) : qualifiedName,
+      closing,
+      selfClosing,
+    });
+    index = end + 1;
+  }
+  if (openTags.length) invalidXml('XML 标签不配对');
+  return tags;
+}
