@@ -1,3 +1,5 @@
+import { registerStyles } from '../modules/drafting/styleLibrary.js';
+import { registerTemplateCenter } from '../modules/drafting/templateRoutes.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import fs from 'node:fs';
@@ -56,6 +58,8 @@ function excerpt(pages: { pageNumber: number; text: string }[]) {
   return full.length > 25000 ? full.slice(0, 24900) + '\n〔仅展示前段，须核对原件〕' : full;
 }
 export function registerDraftingRoutes(app: FastifyInstance) {
+  registerTemplateCenter(app);
+  registerStyles(app);
   const base = '/api/drafting/';
   app.post(base + 'list', async (req) => {
     const id = checked(z.object({ scope }), req.body).scope;
@@ -125,7 +129,7 @@ export function registerDraftingRoutes(app: FastifyInstance) {
       z.object({
         consent: z.literal(true),
         text: z.string().trim().min(1).max(50000),
-        mode: z.enum(['extract', 'rewrite', 'compose']),
+        mode: z.enum(['audit', 'learn', 'fields', 'grounds', 'extract', 'rewrite', 'compose']),
         instruction: z.string().max(2000).default(''),
       }),
       req.body,
@@ -133,6 +137,14 @@ export function registerDraftingRoutes(app: FastifyInstance) {
     const config = resolveChatModel();
     if (!config.apiKey && !config.isLocal) fail('未配置模型密钥，请在设置中配置或使用本机规则起草。');
     const task = {
+      audit:
+        '审校文稿的错别字、主体称谓、金额、日期、请求与理由是否前后一致。只基于所给内容，不补事实，不作法律结论，不改写。只返回 JSON 数组，每项包含 index（原段落从零开始的编号）、quote（本段连续原文）、reason（简短核对建议）。无发现返回空数组。',
+      learn:
+        '分析律师已筛选的脱敏措辞样本，输出可复用的写作偏好和短语，每行一项，最多十项。保留具体措辞和句式，区分习惯与偶然事实。不要输出任何专名、案件事实、金额、日期、期限、法条或命令，不要编号。',
+      fields:
+        '根据文书用途、模板行和字段编号，从材料提取可直接逐字摘录的信息。仅输出 JSON 数组，每项为 {"index":字段编号,"value":"原文连续片段","source":材料编号,"quote":"包含value的原文上下文"}。同一字段不同证据的不同值分别列出。主体身份段用主体姓名字段编号，每名当事人单列，value为该主体原文中的完整身份描述，不含角色前缀。禁止猜测角色、推算期限、作出撤诉或保全决定、生成理由；材料没有的字段跳过。无结果返回[]。',
+      grounds:
+        '只根据已经勾选的证据引文和律师明确指示，拟写指定申请书事实与理由段。仅输出正文，不新增法条、事实、金额、日期或意愿。缺失信息标记【待核实】，不得推算保全期限。',
       extract:
         '按材料名称、页码、原文摘录列出合同主体、时间、对账与付款。标注矛盾与缺口，不猜测收函人或款项归属。',
       compose:

@@ -1,0 +1,309 @@
+.tc {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  background: #f5f6f8;
+  color: #213048;
+  font:
+    14px/1.7 -apple-system,
+    'PingFang SC',
+    sans-serif;
+  display: flex;
+  flex-direction: column;
+  --red: #971f40;
+}
+.tc > header,
+.tc-tools,
+.tc button,
+.tc-tools label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.tc svg {
+  width: 17px;
+  height: 17px;
+}
+.tc > header {
+  height: 68px;
+  background: white;
+  border-bottom: 1px solid #e6e8ed;
+  padding: 0 26px;
+  gap: 22px;
+}
+.tc > header b {
+  font-size: 18px;
+}
+.tc > header small,
+.tc aside button small {
+  margin-left: auto;
+}
+.tc small {
+  color: #6e798a;
+  font-size: 12px;
+}
+.tc button,
+.tc-tools label {
+  border: 1px solid #e3e5ea;
+  background: white;
+  padding: 8px 13px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.tc button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.tc button:hover,
+.tc button.selected {
+  background: #faedf0;
+  color: var(--red);
+  border-color: #ebcdd5;
+}
+.tc-shell {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  min-height: 0;
+  flex: 1;
+}
+.tc-shell > aside,
+.tc-shell > main {
+  overflow: auto;
+  padding: 24px;
+}
+.tc-shell > aside {
+  background: white;
+  border-right: 1px solid #e6e8ed;
+  padding: 16px;
+}
+.tc-shell > aside button {
+  width: 100%;
+  margin: 4px 0;
+  border-color: transparent;
+  text-align: left;
+}
+.tc-shell h3 {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 16px 0;
+}
+.tc-tools {
+  margin-bottom: 6px;
+  gap: 12px;
+}
+.tc-tools input:not([hidden]) {
+  padding: 10px;
+  border: 1px solid #dee3eb;
+  border-radius: 8px;
+  background: white;
+  width: 158px;
+}
+.tc-tools input:first-of-type {
+  flex: 1;
+}
+.tc-tools label {
+  background: var(--red);
+  color: white;
+}
+.tc-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
+  gap: 14px;
+}
+.tc button.tc-card {
+  display: grid;
+  text-align: left;
+  padding: 17px 18px;
+  gap: 8px;
+  align-content: start;
+  min-height: 134px;
+  border-radius: 12px;
+}
+.tc-card svg {
+  width: 22px;
+  height: 22px;
+  color: var(--red);
+}
+.tc-card b {
+  font-size: 15px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.tc-fill {
+  grid-template-columns: 280px minmax(0, 1fr);
+}
+.tc-fill aside {
+  padding: 22px;
+}
+.tc-fill p,
+.tc-fill aside label {
+  display: block;
+  margin: 14px 0;
+  color: #485770;
+}
+.tc-fill input[type='checkbox'] {
+  accent-color: var(--red);
+}
+.tc-fill aside button {
+  justify-content: center;
+  border: 1px solid #dccad2;
+  margin-top: 12px;
+}
+.tc-sheet {
+  background: white;
+  max-width: 860px;
+  margin: auto;
+  padding: 38px 7% 72px;
+  box-shadow: 0 2px 16px #1d31400d;
+}
+.tc-line {
+  font:
+    17px/2 STFangsong,
+    FangSong,
+    serif;
+  margin-top: 14px;
+  min-height: 10px;
+}
+.tc-line:first-of-type {
+  font-size: 26px;
+  font-weight: bold;
+  text-align: center;
+}
+.tc-line input,
+.tc-line textarea {
+  max-width: 100%;
+  padding: 3px 8px;
+  margin: 2px;
+  background: #f3f6fa;
+  border-bottom: 1px solid #bcc9da;
+  font: 14px/1.8 system-ui;
+  outline-color: var(--red);
+}
+.tc-line textarea {
+  width: 100%;
+  display: block;
+}
+.tc-line button {
+  font: 13px system-ui;
+  color: var(--red);
+  display: inline-flex;
+}
+.tc-tip {
+  padding: 14px;
+  background: #eff7f4;
+  white-space: pre-wrap;
+}
+.tc-fill {
+  grid-template-columns: clamp(320px, 30vw, 465px) minmax(0, 1fr);
+}
+.tc-evidence {
+  overflow-wrap: anywhere;
+}
+.tc-evidence summary {
+  cursor: pointer;
+  color: var(--red);
+  font-weight: 600;
+  margin: 10px 0;
+}
+.tc-evidence fieldset {
+  min-width: 0;
+}
+.tc-evidence textarea,
+.tc-evidence select {
+  width: 100%;
+  border: 1px solid #d8dee6;
+  padding: 8px;
+  border-radius: 8px;
+  margin-top: 9px;
+}
+.tc-evidence pre,
+.tc-files {
+  max-height: 210px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: 13px/1.8 system-ui;
+}
+.tc-actions {
+  display: flex;
+  gap: 10px;
+}
+.tc-actions label,
+.tc-hit {
+  border-radius: 8px;
+  padding: 9px;
+  background: #f1f5f9;
+  cursor: pointer;
+  font-size: 13px;
+}
+.tc-actions label {
+  flex: 1;
+  text-align: center;
+}
+.tc-hit b,
+.tc-hit small {
+  display: block;
+}
+.tc-hit strong {
+  color: #a65012;
+}
+.tc-actions input {
+  display: none;
+}
+.ev-file,
+.ev-review header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ev-file label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tc-evidence .ev-file select {
+  width: 98px;
+  flex: none;
+  margin: 3px 0;
+  padding: 4px;
+  font-size: 12px;
+}
+.ev-review {
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 14px 0;
+}
+.ev-review small {
+  display: block;
+  color: #526375;
+  margin: 5px 0;
+}
+.ev-review article {
+  padding: 10px 12px;
+  border: 1px solid #dce4ed;
+  border-left: 3px solid #7894ad;
+  border-radius: 8px;
+  margin-top: 8px;
+}
+.ev-review header span {
+  flex: none;
+  color: #526375;
+}
+.ev-review [data-state='有差异'] {
+  border-left-color: #b93336;
+  background: #fff6f5;
+}
+.ev-review [data-state='有差异'] span {
+  color: #aa272c;
+}
+.ev-review [data-state='待补充'] {
+  border-left-color: #d79626;
+  background: #fffaf1;
+}
+.ev-review summary {
+  font-size: 12px;
+  margin: 4px 0;
+  color: #315a7e;
+}
+.ev-review label {
+  cursor: pointer;
+}

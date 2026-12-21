@@ -1,4 +1,4 @@
-import {LetterWorkspace} from './drafting/LetterWorkspace';
+import {TemplateCenter} from './drafting/TemplateCenter';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -370,7 +370,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
 
           <button
-            onClick={() => setLetterOpen(true)} className="topbar-glass h-10 shrink-0 rounded-md px-3 text-xs font-medium cursor-pointer">律师函起草</button>
+            onClick={() => setLetterOpen(true)} className="topbar-glass h-10 shrink-0 rounded-md px-3 text-xs font-medium cursor-pointer">文书起草</button>
           <button
             onClick={onOpenGlobalIntake}
             className="brand-primary flex h-10 items-center gap-2 rounded-md px-3.5 text-xs font-medium text-white cursor-pointer"
@@ -381,7 +381,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         </div>
       </header>
-      {letterOpen && <LetterWorkspace current={viewMode==="case"?currentCase:null} close={()=>setLetterOpen(false)} />}
+      {letterOpen && <TemplateCenter current={viewMode==="case"?currentCase:null} close={()=>setLetterOpen(false)} />}
 
       {/* 新建诉讼案件弹窗 */}
       {createModalOpen && (

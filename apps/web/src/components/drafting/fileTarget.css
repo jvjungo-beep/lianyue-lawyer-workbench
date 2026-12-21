@@ -1,0 +1,58 @@
+:is(.tc, .letter-work) label.draft-target {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-items: center;
+  justify-content: center;
+  min-height: 66px;
+  min-width: 124px;
+  padding: 10px 12px;
+  cursor: pointer;
+  border: 1px dashed #bd8396;
+  border-radius: 10px;
+  background: #fffafb;
+  color: #8b2340;
+  transition:
+    background 0.14s,
+    border-color 0.14s,
+    box-shadow 0.14s;
+}
+.draft-target > span {
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.draft-target > span:nth-child(2) {
+  font-size: 11px;
+  color: #77646b;
+  font-weight: 400;
+}
+.draft-target > span[role='alert'] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: #a32a26;
+}
+:is(.tc, .letter-work) label.draft-target:is(:hover, .draft-over) {
+  border-color: #981f3e;
+  background: #fff0f4;
+}
+:is(.tc, .letter-work) label.draft-target.draft-over {
+  box-shadow: inset 0 0 0 2px #981f3e;
+  border-style: solid;
+}
+:is(.tc, .letter-work) label.draft-target:has(input:disabled) {
+  opacity: 0.6;
+  cursor: wait;
+}
+.tc-tools label.draft-target {
+  max-width: 225px;
+}
+.tc .draft-target input[hidden],
+.letter-work .draft-target input[hidden] {
+  display: none;
+}

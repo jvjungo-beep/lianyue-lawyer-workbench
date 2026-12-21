@@ -52,6 +52,26 @@ export const blankLetter = () => ({
   confirmed: false,
 });
 export type Letter = ReturnType<typeof blankLetter>;
+export function isBlankLetter(value: Letter): boolean {
+  const blank = blankLetter();
+  return JSON.stringify({ ...blank, ...value }) === JSON.stringify(blank);
+}
+
+export type LetterSaveSession = { id: string; version: number; last: Letter };
+
+/** The captured session is the save generation; reset never retargets an already queued write. */
+export async function saveLetterSession(
+  session: LetterSaveSession,
+  value: Letter,
+  scope: string,
+  write: (scope: string, id: string, version: number, value: Letter) => Promise<{ version: number }>,
+): Promise<void> {
+  if (session.last === value) return;
+  const response = await write(scope, session.id, session.version, value);
+  session.version = response.version;
+  session.last = value;
+}
+
 export function compose(d: Letter) {
   const amount = balance(d.total, d.paid);
   return [
@@ -78,4 +98,43 @@ export function checkDraftMark(xml: string) {
   const text = xml.replace(/<[^>]+>/g, '').replace(/\s/g, '');
   if (!text.startsWith('内部草稿') || !text.slice(0, 40).includes('不得对外发送'))
     throw Error('请保留首行内部草稿和不得对外发送标记。');
+}
+
+export type DraftingDirtyInput = {
+  materials?: readonly { autoListed?: boolean }[];
+  referenceOptions?: readonly string[];
+  referenceSelected?: readonly string[];
+  personalStyleDirty?: boolean;
+  evidenceDirty?: boolean;
+  values?: readonly string[];
+  parties?: Readonly<Record<string, readonly string[]>>;
+  versions?: readonly unknown[];
+  saved?: boolean;
+  cleared?: boolean;
+};
+
+/** Automatically listed case files are neutral; explicit save/clear establishes a clean baseline. */
+export function isDraftingDirty({
+  materials = [],
+  referenceOptions = [],
+  referenceSelected = [],
+  personalStyleDirty = false,
+  evidenceDirty = false,
+  values = [],
+  parties = {},
+  versions = [],
+  saved = false,
+  cleared = false,
+}: DraftingDirtyInput = {}): boolean {
+  if (saved || cleared) return false;
+  return (
+    personalStyleDirty ||
+    evidenceDirty ||
+    values.some((value) => value.trim().length > 0) ||
+    Object.values(parties).some((names) => names.length > 0) ||
+    versions.length > 0 ||
+    referenceOptions.length > 0 ||
+    referenceSelected.length > 0 ||
+    materials.some((material) => !material.autoListed)
+  );
 }
