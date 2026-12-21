@@ -56,6 +56,14 @@ test('同一行多个主体逐槽识别紧邻角色，不把后一个槽位误�
   ]);
 });
 
+test('无分隔或“及”连接的相邻角色也逐槽识别，并给每槽保留独立 role', () => {
+  for (const line of ['原告：【　】被告：【　】', '原告：【　】及被告：【　】']) {
+    const fields = fieldsFor([line]);
+    assert.deepEqual(fields.map((field) => field.label), ['原告姓名', '被告姓名'], line);
+    assert.deepEqual(fields.map((field) => field.role), ['原告', '被告'], line);
+  }
+});
+
 test('空白的理由、事实和说明槽位从占位符前缀保留长文本字段语义', () => {
   const fields = fieldsFor(['事实与理由：【　】', '事实：【　】', '财产线索：【　】', '申请人（签名或者盖章）：【　】']);
   assert.deepEqual(fields.map((field) => field.label), ['事实与理由', '事实', '财产线索', '待填写']);

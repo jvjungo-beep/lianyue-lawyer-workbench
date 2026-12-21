@@ -40,6 +40,26 @@ test('deferred Word 返回前正文变化时不得提交旧下载，并提示重
   assert.equal(guard.busy, false);
 });
 
+test('StrictMode effect 重放通过重建 guard 恢复可提交状态，旧 token 全部失效', () => {
+  const restart = (revisionModel as unknown as {
+    restartRevisionOperation?: (guard: RevisionOperationGuard) => RevisionOperationGuard;
+  }).restartRevisionOperation;
+  assert.equal(typeof restart, 'function');
+  let guard = new RevisionOperationGuard();
+  const first = guard.begin();
+  assert.ok(first);
+  guard = restart!(guard);
+  assert.equal(guard.canCommit(first), false);
+  const second = guard.begin();
+  assert.ok(second);
+  guard = restart!(guard);
+  assert.equal(guard.canCommit(second), false);
+  const third = guard.begin();
+  assert.ok(third);
+  assert.equal(guard.canCommit(third), true);
+  assert.equal(guard.finish(third), true);
+});
+
 test('旧请求 finally 不得结束新操作的占用状态', async () => {
   const run = (revisionModel as unknown as {
     runRevisionOperation?: <T>(

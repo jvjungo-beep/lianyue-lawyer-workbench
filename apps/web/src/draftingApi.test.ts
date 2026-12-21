@@ -108,6 +108,19 @@ test('reqBlob 在响应体读取阶段也原样抛出 AbortError', async (t) => 
   assert.doesNotMatch(error.message, /upstream/);
 });
 
+test('非 2xx 响应错误体读取阶段的 AbortError 同样原样抛出', async (t) => {
+  const aborted = new DOMException('取消读取错误', 'AbortError');
+  mockFetch(t, async () => {
+    const response = new Response(null, { status: 503 });
+    response.text = async () => {
+      throw aborted;
+    };
+    return response;
+  });
+  await assert.rejects(req('/cancel-error-body'), (error) => error === aborted);
+  await assert.rejects(reqBlob('/cancel-error-body'), (error) => error === aborted);
+});
+
 test('reqBlob 成功返回原始 Blob，两个 Word 下载不再压扁服务端错误', async (t) => {
   mockFetch(t, async (_input, init) => {
     assert.equal((init?.headers as Record<string, string>)['X-Litigation-Workbench'], '1');

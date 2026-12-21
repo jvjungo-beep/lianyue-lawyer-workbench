@@ -96,6 +96,15 @@ test('Fill SSR 对一行多个不同角色禁止整段 parties，单行同角色
   assert.match(single, /单位 \/ 多主体整段填写/);
 });
 
+test('Fill SSR 对无分隔或“及”连接的相邻多角色同样禁止整段 parties', async () => {
+  for (const line of ['原告：【　】被告：【　】', '原告：【　】及被告：【　】']) {
+    const html = await renderFill(item('other', '民事起诉状'), [line]);
+    assert.match(html, /aria-label="原告姓名 1"/);
+    assert.match(html, /aria-label="被告姓名 2"/);
+    assert.doesNotMatch(html, /单位 \/ 多主体整段填写/);
+  }
+});
+
 test('Fill 生成 pending 时锁定主体、材料、两类风格与核对框，普通字段保持禁用', async () => {
   const lines = ['原告：【　】', '事实与理由：【　】'];
   const template = item('other', '民事起诉状');
@@ -115,6 +124,13 @@ test('Fill 生成 pending 时锁定主体、材料、两类风格与核对框，
   assert.match(html, /<fieldset disabled=""/);
   assert.match(html, /<textarea[^>]*disabled=""[^>]*aria-label="事实与理由 2"/);
   assert.match(html, /<input type="checkbox"[^>]*disabled=""/);
+});
+
+test('AI 修订快捷要求在实际 Presets 组件中响应 pending 锁定', async () => {
+  const { Presets } = await import('./components/drafting/Revision');
+  const LockedPresets = Presets as React.ComponentType<{ choose: (value: string) => void; disabled?: boolean }>;
+  const html = renderToStaticMarkup(React.createElement(LockedPresets, { choose: () => {}, disabled: true }));
+  assert.equal(html.match(/<button disabled=""/g)?.length, 3);
 });
 
 test('导入文书类型控件提供自动识别与律师明确确认选项', async () => {
