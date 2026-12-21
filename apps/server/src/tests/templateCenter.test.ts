@@ -249,3 +249,29 @@ test('installTemplate 不吞掉目标已存在之外的发布错误', (t) => {
     (error) => (error as NodeJS.ErrnoException).code === 'EIO',
   );
 });
+
+test('完整标签扫描拒绝 Unicode 与大写命名空间前缀', () => {
+  const unicodePrefix = doc(
+    `正文【　】</w:t></w:r><é:fldSimple xmlns:é="${wordNamespace}"><é:r><é:t>域</é:t></é:r></é:fldSimple><w:r><w:t>`,
+  );
+  assert.throws(() => parseTemplate(unicodePrefix), status400);
+  const upperBody = doc(
+    `正文【　】</w:t></w:r><W:r xmlns:W="${wordNamespace}"><W:t>旧案秘密</W:t></W:r><w:r><w:t>`,
+  );
+  assert.throws(() => renderTemplate(upperBody, ['保留']), status400);
+  const upperHeader = doc('正文【　】', {
+    'word/header1.xml': `<w:hdr xmlns:w="${wordNamespace}" xmlns:W="${wordNamespace}"><w:p><W:r><W:t>页眉旧案</W:t></W:r></w:p></w:hdr>`,
+  });
+  assert.throws(() => parseTemplate(upperHeader), status400);
+});
+
+test('完整标签扫描拒绝正文与页眉 w:t 内的 CDATA 及 XML 注释', () => {
+  const bodyCdata = doc('正文【　】</w:t></w:r><w:r><w:t><![CDATA[旧案秘密]]></w:t></w:r><w:r><w:t>');
+  assert.throws(() => renderTemplate(bodyCdata, ['保留']), status400);
+  const headerCdata = doc('正文【　】', {
+    'word/header1.xml': `<w:hdr xmlns:w="${wordNamespace}"><w:p><w:r><w:t><![CDATA[页眉旧案]]></w:t></w:r></w:p></w:hdr>`,
+  });
+  assert.throws(() => parseTemplate(headerCdata), status400);
+  const comment = doc('正文【　】</w:t></w:r><!--<w:r><w:t>旧案秘密</w:t></w:r>--><w:r><w:t>');
+  assert.throws(() => renderTemplate(comment, ['保留']), status400);
+});
