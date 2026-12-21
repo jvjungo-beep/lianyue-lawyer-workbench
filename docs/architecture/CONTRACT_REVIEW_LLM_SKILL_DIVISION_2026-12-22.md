@@ -113,3 +113,4 @@
 - Python `test_llm_review` **16/16**：新增 `test_contract_revision_channel_rejects_internal_analysis_leak`（8 类串层文本被拒，并验证同样语言可留在内部字段/报告）与 `test_valid_clause_text_is_not_false_rejected_by_channel_gate`；原修订写回测试增强为解包校验修订版/清洁版 DOCX 正文与批注不得含民法典法条分析、A/B/C、风险分级、交易目的等内部分析，仅含规范性修订条款与最小定位批注。
 - Node `contractReviewLlm.test.ts` **7/7**（桩）：加强校验下载 DOCX 批注仅指向独立底稿、不含法条/A-B-C 或分析；清洁版/修订版正文无内部分析。
 - 整组技能定向 **61/61 OK**（llm 16 + clause 7 + docx 26 + wps 12）；`pnpm build` exit 0；`pnpm test:all` exit 0（服务端 642/642、Web 124/124、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）。仍全部模型为桩；真实模型是否遵守通道分离、门禁误杀/漏拦率、真实 Word/WPS 显示与律师验收未测。
+- 以上职责/流程/契约/门禁/API/验收/差距已汇总为模块规格草案 [MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) v0.1-draft，待用户评审。

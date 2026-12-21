@@ -2,6 +2,8 @@
 
 > **强制协作规则**：本项目采用增量交接制度。任何 Agent 或开发者每完成一轮有效迭代，都必须在本目录新增对应版本的 `HANDOVER_vX.Y.md`，并在下表登记，确保后续接手者无需翻看历史聊天记录即可完整理解设计思路、踩坑约束与当前状态。
 >
+> **模块 4 合同审查 SPEC 草案（2026-12-22，仅文档，待评审）**：[MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) v0.1-draft，系统整合模块目标/范围/角色/流程/FR/输出契约/双通道/G 系列门禁/DOCX/API/数据/NFR/验收层级与差距/待决策/里程碑/追溯矩阵。未改实现；文内 A1 自动回归为最近本地实测，真实模型/Chrome/Word/WPS/真实合同未验。
+>
 > **模块 4 输出通道分离（2026-12-22 07:xx，同一 WIP，未验收）**：按用户指出“方法论很多是内部分析报告，不能写入合同修订稿”，协议升至 `llm-review/1.2`：交易目的/模式、八轴、四模块、履约链、推理、风险分级、约定/法定后果、候选法条、A/B-C、复核、追问、下一步、修订理由只存独立内部底稿（报告/界面标注不写入合同）；只有 `edits[].revised` 的规范条款正文进入 DOCX，fallback/bottom_line 只是内部备选。新增 `_contract_text_leaks` 拦截 revised 中报告标签/Markdown/编号/分级/方法论字段/评述式论证并反馈模型；LLM 批注最小化为定位/来源/待核验（不复制分析、法条、A-B-C），清洁版纯合同文本；报告/UI 下载标签同步。技能定向 **61/61**（`test_llm_review` 16）、Node LLM 桩测试 7/7、`pnpm build` exit0、`pnpm test:all` exit0（642/124/4/141+1/module7 PASS）。仍为桩验证，未做真实模型/Chrome/Word/WPS/真实合同验收。见 [职责边界 §九](../architecture/CONTRACT_REVIEW_LLM_SKILL_DIVISION_2026-12-22.md)、[HANDOVER_M4 §十六](HANDOVER_M4_2026-12-21.md)。
 >
 > **模块 4 方法论整合（2026-12-22 01:xx，同一 WIP，未验收）**：将《合同审查_思维体系方法与实施路径.md》内化为技能 `references/review_methodology.md` 并随 `llm-review/1.1` 协议注入系统提示；输出/报告/UI 增加八轴定性、四模块合同地图、履约链、红橙黄蓝优先级、模块/问题性质/意见类型/比对视角、主/关联证据、约定+法定后果、A-B-C 方案、三视角自检、结构化下一步。门禁新增结构必填、红/橙两档方案、红+legality 候选依据、红仅 fix_before_signing、橙无红不得 sign_as_is、红/橙不得 no_change、关联引文逐字但不作编辑目标；失败继续反馈模型重答。`pnpm build` exit0、`pnpm test:all` exit0（642/124/4/141+1/module7 PASS）、技能定向 59/59。**仍为模型桩验证，未做真实模型/Chrome/Word/WPS/真实合同/律师验收。** 见 [职责边界 §八](../architecture/CONTRACT_REVIEW_LLM_SKILL_DIVISION_2026-12-22.md)、[HANDOVER_M4 §十五](HANDOVER_M4_2026-12-21.md)、[新接手交接](HANDOVER_NEXT_CHAT_M4_2026-12-22.md)。
