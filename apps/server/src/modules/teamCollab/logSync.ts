@@ -47,8 +47,8 @@ interface Row {
 }
 const selectRows = 'SELECT l.*, c.case_number FROM case_logs l JOIN cases c ON c.id=l.case_id ';
 function own(row: Row, member: TeamPerson) {
-  return member.lawyerId ? row.author_id === member.lawyerId :
-    !!row.author_name && row.author_name.trim().normalize('NFC') === member.name;
+  if (row.author_id) return Boolean(member.lawyerId) && row.author_id === member.lawyerId;
+  return !!row.author_name && row.author_name.trim().normalize('NFC') === member.name;
 }
 
 // 与单案、每日归口、待办转换和批量编辑共用调用方事务。事务内绝不发布文件。
