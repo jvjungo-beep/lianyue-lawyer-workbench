@@ -7,6 +7,8 @@
 > 隔离环境：`PORT=3215`，`CASE_STORAGE_ROOT=/private/tmp/lianyue-m4-real-accept-2026-12-21/storage`，独立台账 `/private/tmp/lianyue-m4-real-accept-2026-12-21/ledger`，`KINGLEX_DATA_ROOT=/private/tmp/lianyue-m4-real-accept-2026-12-21/private`；未触碰默认 3090、默认库、真实案卷、API Key、坚果云。隔离服务已停；15:40 后为方便用户验收，临时在 3215 重新拉起（只读查看，验收后停）。
 
 > **2026-12-21 16:29 用户复核（阻断验收）**：用户指出「未审查权利、义务条款，违约责任条款的可操作性，而且填入内容的位置也有问题」；三项尚未返工（详见 docs/handover/HANDOVER_M4_2026-12-21.md §九、VERSION_NOTES_M4_2026-12-21.md）。本报告的 6/6、55/55 只是过程验证，不是法律质量验收。
+>
+> **2026-12-21 17:xx 后续（当前状态）**：三项已在同一 WIP 分支返工并隔离重跑同一 6 份；新的 72/72 走查、逐份独立审查发现、锚点位置与证据见 [MODULE4_THREE_GAPS_REPORT_2026-12-21.md](./MODULE4_THREE_GAPS_REPORT_2026-12-21.md)。本报告的 6/6、55/55 是修复前过程记录，且入口可见版检查已作废；修复后仍然只是文本/结构/浏览器过程验证，**Word/WPS 桌面与真实已签合同仍未验收，不能称完整验收/法律质量验收**。
 
 ## 1. 样本清单表
 

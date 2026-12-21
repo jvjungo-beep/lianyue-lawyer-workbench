@@ -1,6 +1,8 @@
 # 模块 4 公开合同样本：审查思路、判断标准与逐项披露（2026-12-21）
 
 > 依据：2026-12-21 13:40 隔离库 6 份公开样本的 `审查底稿.json`（`/private/tmp/lianyue-m4-real-accept-2026-12-21/out/downloads/*_report.json`）；运行参数均为 **审查立场=甲方、mode=full-fix、depth=标准、合同类型=自动判型（4/6 判为其他协议）**。所有结论是规则文本筛查线索，不是最终法律意见；`legal_review.status` 均为 `pending_review`。
+>
+> **历史文件**：本文依据的是 13:40 修复前的旧底稿；16:29 指出的三项缺口、17:xx 返工结果与同一 6 份的新底稿/新证据见 [MODULE4_THREE_GAPS_REPORT_2026-12-21.md](./MODULE4_THREE_GAPS_REPORT_2026-12-21.md)。旧版只有 16 类关键词线索，没有本轮的 `clause_reviews` 两张独立审查清单，不能用本文的 16 类表证明义务或违约责任可操作性已经审过。
 
 ## 1. 审查思路（实际流程）
 

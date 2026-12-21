@@ -1,0 +1,457 @@
+{
+  "generatedAt": "2026-12-21T10:03:04.799Z",
+  "runId": "m4gap3",
+  "baseUrl": "http://127.0.0.1:3222",
+  "isolated": true,
+  "linkCaseId": "case_78bafb3e",
+  "newRetainerCaseId": "case_9b413958",
+  "newRetainerCaseName": "M4真实样本常年顾问-m4gap3",
+  "checksPassed": 72,
+  "errors": [],
+  "samples": [
+    {
+      "id": "S1",
+      "file": "S1_二手物品买卖合同.docx",
+      "sha256": "43ec7f4d03ba5a0c92cacc30bc534112ba0eb85f8475c06d0c21e04ae88053e4",
+      "contractType": "买卖与担保类",
+      "reviewId": "crev_73d4135ede514f36",
+      "tempProjectId": "tproj_9cb576becd634921",
+      "status": "succeeded",
+      "applied": 1,
+      "appended": 4,
+      "skippedCount": 6,
+      "riskCount": 13,
+      "independentReviews": [
+        {
+          "id": "rights_obligations",
+          "status": "issues_found",
+          "grade": "提示（黄）",
+          "checklistCount": 6,
+          "findingCount": 1
+        },
+        {
+          "id": "breach_operability",
+          "status": "issues_found",
+          "grade": "重大（橙）",
+          "checklistCount": 8,
+          "findingCount": 4
+        }
+      ],
+      "redlineShapes": {
+        "ins": 5,
+        "del": 1,
+        "comments": 5
+      },
+      "cleanShapes": {
+        "comments": 0,
+        "residualRevisionTags": 0,
+        "trackRevisionsOff": true
+      },
+      "visibleTextEqual": true,
+      "appendedPlacement": {
+        "appendEdits": 6,
+        "appended": 4,
+        "beforeSignature": true,
+        "allAppendEditsHaveAnchor": true,
+        "signatureFound": true
+      },
+      "downloads": [
+        {
+          "kind": "redline",
+          "suggestedFilename": "S1_二手物品买卖合同_审查修订版.docx",
+          "size": 40029,
+          "file": "S1_redline.docx"
+        },
+        {
+          "kind": "clean",
+          "suggestedFilename": "S1_二手物品买卖合同_审查清洁版.docx",
+          "size": 38448,
+          "file": "S1_clean.docx"
+        },
+        {
+          "kind": "report",
+          "suggestedFilename": "S1_二手物品买卖合同_审查底稿.json",
+          "size": 107479,
+          "file": "S1_report.json"
+        }
+      ],
+      "conversion": {
+        "mode": "link_case",
+        "caseId": "case_78bafb3e",
+        "caseName": "M4三项缺口复验案-2026-12-21",
+        "alreadyConverted": false,
+        "artifactCount": 4
+      }
+    },
+    {
+      "id": "S2",
+      "file": "S2_笔记本电脑购买合同.docx",
+      "sha256": "42611c781f03614d22d5270070cf393d1900e7bd9564f317aa5aea78b59afc71",
+      "contractType": "其他协议",
+      "reviewId": "crev_d125947ba7654093",
+      "tempProjectId": "tproj_14f0b310c1d04a20",
+      "status": "succeeded",
+      "applied": 2,
+      "appended": 3,
+      "skippedCount": 5,
+      "riskCount": 11,
+      "independentReviews": [
+        {
+          "id": "rights_obligations",
+          "status": "issues_found",
+          "grade": "提示（黄）",
+          "checklistCount": 6,
+          "findingCount": 2
+        },
+        {
+          "id": "breach_operability",
+          "status": "issues_found",
+          "grade": "重大（橙）",
+          "checklistCount": 8,
+          "findingCount": 5
+        }
+      ],
+      "redlineShapes": {
+        "ins": 5,
+        "del": 2,
+        "comments": 5
+      },
+      "cleanShapes": {
+        "comments": 0,
+        "residualRevisionTags": 0,
+        "trackRevisionsOff": true
+      },
+      "visibleTextEqual": true,
+      "appendedPlacement": {
+        "appendEdits": 5,
+        "appended": 3,
+        "beforeSignature": true,
+        "allAppendEditsHaveAnchor": true,
+        "signatureFound": true
+      },
+      "downloads": [
+        {
+          "kind": "redline",
+          "suggestedFilename": "S2_笔记本电脑购买合同_审查修订版.docx",
+          "size": 40801,
+          "file": "S2_redline.docx"
+        },
+        {
+          "kind": "clean",
+          "suggestedFilename": "S2_笔记本电脑购买合同_审查清洁版.docx",
+          "size": 39211,
+          "file": "S2_clean.docx"
+        },
+        {
+          "kind": "report",
+          "suggestedFilename": "S2_笔记本电脑购买合同_审查底稿.json",
+          "size": 94569,
+          "file": "S2_report.json"
+        }
+      ],
+      "conversion": {
+        "mode": "link_case",
+        "caseId": "case_78bafb3e",
+        "caseName": "M4三项缺口复验案-2026-12-21",
+        "alreadyConverted": false,
+        "artifactCount": 4
+      }
+    },
+    {
+      "id": "S3",
+      "file": "S3_商品贸易合同范本.docx",
+      "sha256": "b64764c10442fa279436cb90e0afd7291147e6373633df15661658c34821471f",
+      "contractType": "其他协议",
+      "reviewId": "crev_ee2745606e59427a",
+      "tempProjectId": "tproj_68da3480d0ea4404",
+      "status": "succeeded",
+      "applied": 1,
+      "appended": 3,
+      "skippedCount": 3,
+      "riskCount": 9,
+      "independentReviews": [
+        {
+          "id": "rights_obligations",
+          "status": "issues_found",
+          "grade": "提示（黄）",
+          "checklistCount": 6,
+          "findingCount": 2
+        },
+        {
+          "id": "breach_operability",
+          "status": "issues_found",
+          "grade": "重大（橙）",
+          "checklistCount": 8,
+          "findingCount": 5
+        }
+      ],
+      "redlineShapes": {
+        "ins": 4,
+        "del": 1,
+        "comments": 4
+      },
+      "cleanShapes": {
+        "comments": 0,
+        "residualRevisionTags": 0,
+        "trackRevisionsOff": true
+      },
+      "visibleTextEqual": true,
+      "appendedPlacement": {
+        "appendEdits": 4,
+        "appended": 3,
+        "beforeSignature": true,
+        "allAppendEditsHaveAnchor": true,
+        "signatureFound": true
+      },
+      "downloads": [
+        {
+          "kind": "redline",
+          "suggestedFilename": "S3_商品贸易合同范本_审查修订版.docx",
+          "size": 39859,
+          "file": "S3_redline.docx"
+        },
+        {
+          "kind": "clean",
+          "suggestedFilename": "S3_商品贸易合同范本_审查清洁版.docx",
+          "size": 38392,
+          "file": "S3_clean.docx"
+        },
+        {
+          "kind": "report",
+          "suggestedFilename": "S3_商品贸易合同范本_审查底稿.json",
+          "size": 80974,
+          "file": "S3_report.json"
+        }
+      ],
+      "conversion": {
+        "mode": "link_case",
+        "caseId": "case_78bafb3e",
+        "caseName": "M4三项缺口复验案-2026-12-21",
+        "alreadyConverted": false,
+        "artifactCount": 4
+      }
+    },
+    {
+      "id": "L1",
+      "file": "L1_兴业银行线上融资流动资金借款合同.docx",
+      "sha256": "d17bb66ae77ac6cb240dfbb0695cf5268fc363aeedd106420ee68207212ec1c2",
+      "contractType": "借贷与债权债务类",
+      "reviewId": "crev_c4014be14d844d5b",
+      "tempProjectId": "tproj_4f824abbd38d43f5",
+      "status": "succeeded",
+      "applied": 5,
+      "appended": 0,
+      "skippedCount": 7,
+      "riskCount": 10,
+      "independentReviews": [
+        {
+          "id": "rights_obligations",
+          "status": "issues_found",
+          "grade": "重大（橙）",
+          "checklistCount": 6,
+          "findingCount": 2
+        },
+        {
+          "id": "breach_operability",
+          "status": "issues_found",
+          "grade": "提示（黄）",
+          "checklistCount": 8,
+          "findingCount": 1
+        }
+      ],
+      "redlineShapes": {
+        "ins": 5,
+        "del": 5,
+        "comments": 5
+      },
+      "cleanShapes": {
+        "comments": 0,
+        "residualRevisionTags": 0,
+        "trackRevisionsOff": true
+      },
+      "visibleTextEqual": true,
+      "appendedPlacement": {
+        "appendEdits": 0,
+        "appended": 0,
+        "beforeSignature": true,
+        "allAppendEditsHaveAnchor": true,
+        "signatureFound": true
+      },
+      "downloads": [
+        {
+          "kind": "redline",
+          "suggestedFilename": "L1_兴业银行线上融资流动资金借款合同_审查修订版.docx",
+          "size": 60352,
+          "file": "L1_redline.docx"
+        },
+        {
+          "kind": "clean",
+          "suggestedFilename": "L1_兴业银行线上融资流动资金借款合同_审查清洁版.docx",
+          "size": 58679,
+          "file": "L1_clean.docx"
+        },
+        {
+          "kind": "report",
+          "suggestedFilename": "L1_兴业银行线上融资流动资金借款合同_审查底稿.json",
+          "size": 190928,
+          "file": "L1_report.json"
+        }
+      ],
+      "conversion": {
+        "mode": "link_case",
+        "caseId": "case_78bafb3e",
+        "caseName": "M4三项缺口复验案-2026-12-21",
+        "alreadyConverted": false,
+        "artifactCount": 4
+      }
+    },
+    {
+      "id": "L2",
+      "file": "L2_宁波银行最高额贷款合同.docx",
+      "sha256": "5a66de732a09b6caaba84e8c6302d514bf2a2f2f5c8e72f8ea64a844e3f948b3",
+      "contractType": "其他协议",
+      "reviewId": "crev_82628bddf5844a85",
+      "tempProjectId": "tproj_30919cf0ef4e4cec",
+      "status": "succeeded",
+      "applied": 2,
+      "appended": 1,
+      "skippedCount": 6,
+      "riskCount": 10,
+      "independentReviews": [
+        {
+          "id": "rights_obligations",
+          "status": "issues_found",
+          "grade": "重大（橙）",
+          "checklistCount": 6,
+          "findingCount": 2
+        },
+        {
+          "id": "breach_operability",
+          "status": "issues_found",
+          "grade": "提示（黄）",
+          "checklistCount": 8,
+          "findingCount": 2
+        }
+      ],
+      "redlineShapes": {
+        "ins": 3,
+        "del": 2,
+        "comments": 3
+      },
+      "cleanShapes": {
+        "comments": 0,
+        "residualRevisionTags": 0,
+        "trackRevisionsOff": true
+      },
+      "visibleTextEqual": true,
+      "appendedPlacement": {
+        "appendEdits": 1,
+        "appended": 1,
+        "beforeSignature": true,
+        "allAppendEditsHaveAnchor": true,
+        "signatureFound": true
+      },
+      "downloads": [
+        {
+          "kind": "redline",
+          "suggestedFilename": "L2_宁波银行最高额贷款合同_审查修订版.docx",
+          "size": 54895,
+          "file": "L2_redline.docx"
+        },
+        {
+          "kind": "clean",
+          "suggestedFilename": "L2_宁波银行最高额贷款合同_审查清洁版.docx",
+          "size": 53292,
+          "file": "L2_clean.docx"
+        },
+        {
+          "kind": "report",
+          "suggestedFilename": "L2_宁波银行最高额贷款合同_审查底稿.json",
+          "size": 150083,
+          "file": "L2_report.json"
+        }
+      ],
+      "conversion": {
+        "mode": "link_case",
+        "caseId": "case_78bafb3e",
+        "caseName": "M4三项缺口复验案-2026-12-21",
+        "alreadyConverted": false,
+        "artifactCount": 4
+      }
+    },
+    {
+      "id": "L3",
+      "file": "L3_建设银行普惠金融流动资金贷款合同.docx",
+      "sha256": "6575f8c5e20f71e36366a677a01496e12075094911027639b32135ca32f1c4e7",
+      "contractType": "其他协议",
+      "reviewId": "crev_8257bf5946344661",
+      "tempProjectId": "tproj_98f36e0fc8b74b81",
+      "status": "succeeded",
+      "applied": 2,
+      "appended": 1,
+      "skippedCount": 7,
+      "riskCount": 11,
+      "independentReviews": [
+        {
+          "id": "rights_obligations",
+          "status": "issues_found",
+          "grade": "提示（黄）",
+          "checklistCount": 6,
+          "findingCount": 2
+        },
+        {
+          "id": "breach_operability",
+          "status": "issues_found",
+          "grade": "提示（黄）",
+          "checklistCount": 8,
+          "findingCount": 1
+        }
+      ],
+      "redlineShapes": {
+        "ins": 3,
+        "del": 2,
+        "comments": 3
+      },
+      "cleanShapes": {
+        "comments": 0,
+        "residualRevisionTags": 0,
+        "trackRevisionsOff": true
+      },
+      "visibleTextEqual": true,
+      "appendedPlacement": {
+        "appendEdits": 1,
+        "appended": 1,
+        "beforeSignature": true,
+        "allAppendEditsHaveAnchor": true,
+        "signatureFound": true
+      },
+      "downloads": [
+        {
+          "kind": "redline",
+          "suggestedFilename": "L3_建设银行普惠金融流动资金贷款合同_审查修订版.docx",
+          "size": 54626,
+          "file": "L3_redline.docx"
+        },
+        {
+          "kind": "clean",
+          "suggestedFilename": "L3_建设银行普惠金融流动资金贷款合同_审查清洁版.docx",
+          "size": 52975,
+          "file": "L3_clean.docx"
+        },
+        {
+          "kind": "report",
+          "suggestedFilename": "L3_建设银行普惠金融流动资金贷款合同_审查底稿.json",
+          "size": 186161,
+          "file": "L3_report.json"
+        }
+      ],
+      "conversion": {
+        "mode": "new_retainer",
+        "caseId": "case_9b413958",
+        "caseName": "M4真实样本常年顾问-m4gap3",
+        "alreadyConverted": false,
+        "artifactCount": 4
+      }
+    }
+  ]
+}

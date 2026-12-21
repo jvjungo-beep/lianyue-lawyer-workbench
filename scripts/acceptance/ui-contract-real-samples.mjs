@@ -1,7 +1,7 @@
 // 模块 4 真实公开合同样本 UI 走查（仅隔离库；默认会操作 BASE_URL 指向的服务）。
 //
 // 目标：6 份公开合同样本逐份真实上传 → 生成真修订版/清洁版/底稿 → 下载核验 → 转正；
-// 同时验证首页合同审查快捷卡片与顶栏主入口。
+// 当前用户要求合同审查入口暂不显示，因此通过首页提示和隐藏验收直链 /?view=contract 进入。
 //
 // 必需环境变量：BASE_URL、SAMPLES_DIR、SAMPLES_METADATA、LINK_CASE_ID、OUT_DIR
 // 可选：LEDGER_ROOT、RUN_ID、CHROME_PATH、PYTHON_BIN
@@ -99,6 +99,41 @@ function visibleTextEqual(redlinePath, cleanPath) {
   return JSON.parse(r.stdout.trim().split('\n').pop());
 }
 
+function appendAnchorAudit(cleanPath, reportPayload) {
+  const data = reportPayload.data || reportPayload;
+  const emitted = data.emitted || {};
+  const redline = emitted.redline || {};
+  const entries = Array.isArray(redline.plan?.entries) ? redline.plan.entries : [];
+  const skippedIds = new Set((Array.isArray(redline.skipped) ? redline.skipped : []).map((x) => x.id));
+  const appendEdits = entries.flatMap((e) => (Array.isArray(e.edits) ? e.edits : [])
+    .filter((edit) => edit.action === 'append')
+    .map((edit) => ({ riskId: e.risk_id, anchor: edit.anchor || null, skipped: skippedIds.has(e.risk_id), revised: e.revised || '' })));
+  const successful = appendEdits.filter((e) => !e.skipped);
+  const sigPattern = '^(?:\\s*)(?:甲方|乙方|卖方|买方|借款人|贷款人|出租人|承租人|委托人|受托人|发包人|承包人)(?:\\s*[（(][^：:\\n]{0,30}[）)])?\\s*[:：]|^(?:\\s*)[（(]?\\s*以下[^\\n]{0,30}(?:签约|签署|签字|签章|盖章)|^(?:\\s*)[（(]?\\s*以上[^\\n]{0,40}(?:标准条款|合同正文)';
+  const code = [
+    'import sys, json, re',
+    'sys.path.insert(0, ' + JSON.stringify(path.join(REPO_ROOT, 'skills', 'contract-review-3.4.1', 'scripts')) + ')',
+    'from file_parser import parse_any_file',
+    'text = parse_any_file(sys.argv[1])',
+    'lines = text.splitlines()',
+    'sig_re = re.compile(' + JSON.stringify(sigPattern) + ')',
+    'sig = next((i for i, line in enumerate(lines) if sig_re.search(line)), None)',
+    'sig_off = sum(len(line) + 1 for line in lines[:sig]) if sig is not None else len(text)',
+    'revised = json.loads(sys.argv[2])',
+    'positions = [text.find(item) for item in revised]',
+    'print(json.dumps({"signatureFound": sig is not None, "signatureLine": sig + 1 if sig is not None else None, "appended": len(revised), "positions": positions, "beforeSignature": all(0 <= p < sig_off for p in positions)}, ensure_ascii=False))'
+  ].join('\n');
+  const r = spawnSync(PYTHON_BIN, ['-c', code, cleanPath, JSON.stringify(successful.map((e) => e.revised))], { encoding: 'utf8', timeout: 120000 });
+  if (r.status !== 0) throw new Error('appendAnchorAudit failed: ' + (r.stderr || '').slice(-500));
+  const placement = JSON.parse(r.stdout.trim().split('\n').pop());
+  return {
+    ...placement,
+    appendEdits: appendEdits.length,
+    allAppendEditsHaveAnchor: appendEdits.length === 0 || appendEdits.every((e) => e.anchor && ['before_text', 'document_end'].includes(e.anchor.kind)),
+    anchors: appendEdits.map((e) => ({ riskId: e.riskId, skipped: e.skipped, kind: e.anchor?.kind || null }))
+  };
+}
+
 async function ledgerReady() {
   if (!LEDGER_ROOT) return;
   const status = await (await fetch(BASE_URL + '/api/ledger/status')).json();
@@ -139,31 +174,20 @@ try {
   await page.goto(BASE_URL + '/', { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(600);
 
-  // 1) 基线（docs/architecture/modules.md 模块 4 方案 B）：首页快捷拖入卡片 + 顶栏独立主视图。
-  const quick = page.getByTestId('contract-review-quick-entry');
-  await quick.waitFor({ timeout: 15000 });
-  const quickText = (await quick.innerText()).replace(/\s+/g, ' ').trim();
-  assertCheck(quickText.includes('合同审查') && quickText.includes('.docx'), '首页合同审查快捷卡片可见', { text: quickText.slice(0, 200) });
-  await page.screenshot({ path: path.join(OUT_DIR, 'screenshots', '01-home-contract-quick-entry.png'), fullPage: true });
+  // 1) 当前用户 15:40 纠正：入口位置暂不显示；首页仅留提示，走隐藏验收直链。
+  const hint = page.getByTestId('contract-review-entry-hint');
+  await hint.waitFor({ timeout: 15000 });
+  const hintText = (await hint.innerText()).replace(/\s+/g, ' ').trim();
+  const quickCount = await page.getByTestId('contract-review-quick-entry').count();
+  const topButtonCount = await page.getByRole('button', { name: '合同审查', exact: true }).count();
+  assertCheck(hintText.includes('入口位置待统一确认'), '首页只显示合同审查入口待定提示', { text: hintText.slice(0, 200) });
+  assertCheck(quickCount === 0 && topButtonCount === 0, '首页快捷卡片与顶栏合同审查按钮均不显示', { quickCount, topButtonCount });
+  await page.screenshot({ path: path.join(OUT_DIR, 'screenshots', '01-home-entry-hidden-hint.png'), fullPage: true });
 
-  await page.getByRole('button', { name: '从首页快捷入口进入合同审查' }).click();
+  await page.goto(BASE_URL + '/?view=contract', { waitUntil: 'domcontentloaded' });
   await page.getByRole('heading', { name: '合同审查', exact: true }).waitFor({ timeout: 15000 });
-  check('点击首页快捷卡片进入合同审查主视图');
-  await page.screenshot({ path: path.join(OUT_DIR, 'screenshots', '02-contract-review-from-quick-entry.png'), fullPage: true });
-
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(500);
-  await page.getByRole('button', { name: '合同审查', exact: true }).click();
-  await page.getByRole('heading', { name: '合同审查', exact: true }).waitFor({ timeout: 15000 });
-  check('顶栏合同审查主入口仍可进入');
-
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(500);
-  await dropSampleFile(page, samples[0].path);
-  await page.getByRole('heading', { name: '合同审查', exact: true }).waitFor({ timeout: 15000 });
-  await page.getByText('已选：' + samples[0].file).waitFor({ timeout: 10000 });
-  check('首页快捷卡片拖入 .docx 可带入合同审查主视图', { sample: samples[0].id });
-  await page.screenshot({ path: path.join(OUT_DIR, 'screenshots', '03-dropped-first-sample.png'), fullPage: true });
+  check('隐藏验收直链 /?view=contract 可进入合同审查主视图');
+  await page.screenshot({ path: path.join(OUT_DIR, 'screenshots', '02-contract-review-direct-link.png'), fullPage: true });
 
   for (let index = 0; index < samples.length; index += 1) {
     const s = samples[index];
@@ -171,10 +195,8 @@ try {
     const record = { id: s.id, kind: s.kind, title: s.title, file: s.file, sourceUrl: s.sourceUrl, sha256: s.sha256, tempProjectName: tempName };
     report.samples.push(record);
 
-    if (index > 0) {
-      const fileInput = page.locator('input[type=file]');
-      await fileInput.setInputFiles(s.path);
-    }
+    const fileInput = page.locator('input[type=file]');
+    await fileInput.setInputFiles(s.path);
     await page.getByPlaceholder('例：某某采购合同审查').fill(tempName);
     await page.getByPlaceholder('未委托客户也可留空').fill('M4公开样本客户-' + RUN_ID);
 
@@ -208,9 +230,13 @@ try {
     record.riskCount = Array.isArray(review.risks) ? review.risks.length : 0;
     record.contractType = review.contractType;
     record.originalShaMatch = review.originalSha256 === s.sha256;
+    record.independentReviewIds = (review.risks || []).filter((x) => ['rights_obligations', 'breach_operability'].includes(x.id)).map((x) => x.id);
 
     await page.getByText('审查完成：已生成带真实修订痕迹').waitFor({ timeout: 15000 });
     await page.getByRole('link', { name: '下载带修订痕迹 DOCX' }).waitFor({ timeout: 15000 });
+    const rightsVisible = await page.getByText('权利义务独立审查', { exact: false }).first().isVisible().catch(() => false);
+    const breachVisible = await page.getByText('违约责任可操作性独立审查', { exact: false }).first().isVisible().catch(() => false);
+    assertCheck(rightsVisible && breachVisible, s.id + ' 审查页面显示两项独立审查结论', { rightsVisible, breachVisible });
     await page.screenshot({ path: path.join(OUT_DIR, 'screenshots', s.id + '-review-success.png'), fullPage: true });
 
     record.downloads = [];
@@ -230,6 +256,15 @@ try {
     const shapeClean = docxShape(cleanPath);
     record.shapes = { original: shapeOriginal, redline: shapeRedline, clean: shapeClean };
     record.visible = visibleTextEqual(redlinePath, cleanPath);
+    const reportPayload = JSON.parse(fs.readFileSync(path.join(OUT_DIR, 'downloads', s.id + '_report.json'), 'utf8'));
+    const reportData = reportPayload.data || reportPayload;
+    const independentReviews = Array.isArray(reportData.clause_reviews) ? reportData.clause_reviews : [];
+    record.independentReviews = independentReviews.map((rv) => ({
+      id: rv.id, status: rv.status, grade: rv.grade,
+      checklistCount: Array.isArray(rv.checklist) ? rv.checklist.length : 0,
+      findingCount: Array.isArray(rv.findings) ? rv.findings.length : 0
+    }));
+    record.appendAnchorAudit = appendAnchorAudit(cleanPath, reportPayload);
 
     assertCheck(record.originalShaMatch, s.id + ' 原件 SHA-256 未变且与上传记录一致');
     assertCheck(shapeRedline.ins >= 1 && shapeRedline.del >= 1 && shapeRedline.comments >= 1,
@@ -238,6 +273,13 @@ try {
       s.id + ' 清洁版无批注与修订残留', { residual: shapeClean.residualRevisionTags, commentsPart: shapeClean.hasCommentsPart });
     assertCheck(shapeClean.trackRevisionsOff, s.id + ' 清洁版已关闭修订跟踪');
     assertCheck(record.visible.equal, s.id + ' 修订版最终视图与清洁版可见文本一致', record.visible);
+    assertCheck(independentReviews.length === 2
+      && independentReviews.every((rv) => rv.id && Array.isArray(rv.checklist) && rv.checklist.length >= 6 && rv.checklist.some((c) => c.id === 'legal_consequence') && rv.checklist.some((c) => c.id === 'amount_formula' || c.id === 'reciprocity')),
+      s.id + ' 底稿含权利义务、违约责任可操作性两项独立审查清单及法定后果', record.independentReviews);
+    assertCheck(record.appendAnchorAudit.allAppendEditsHaveAnchor
+      && record.appendAnchorAudit.signatureFound
+      && record.appendAnchorAudit.beforeSignature,
+      s.id + ' 追加编辑均带锚点，且已成功追加的条款位于签名/附件说明之前', record.appendAnchorAudit);
     assertCheck(shapeRedline.tables === shapeOriginal.tables && shapeRedline.headers === shapeOriginal.headers && shapeRedline.footers === shapeOriginal.footers
       && shapeClean.tables === shapeOriginal.tables && shapeClean.headers === shapeOriginal.headers && shapeClean.footers === shapeOriginal.footers,
       s.id + ' 表格/页眉/页脚结构未丢失', { original: [shapeOriginal.tables, shapeOriginal.headers, shapeOriginal.footers], redline: [shapeRedline.tables, shapeRedline.headers, shapeRedline.footers], clean: [shapeClean.tables, shapeClean.headers, shapeClean.footers] });

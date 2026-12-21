@@ -46,9 +46,9 @@ PYTHON_BIN=<带 python-docx 的 python> \
 node scripts/acceptance/ui-contract-real-samples.mjs
 ```
 
-核验：首页合同审查快捷卡片可见/可点/可拖入 .docx；逐份 6 个样本通过真实文件输入提交（第 1 份来自卡片拖入），等 POST 201，真实浏览器下载修订版/清洁版/底稿，独立解包 `w:ins`/`w:del`/批注/清洁版无残留/可见文本一致，逐份转正（前 5 份 link_case，末份 new_retainer 并核验 retainer），服务端真相复核，console+pageerror 数为 0。输出 `OUT_DIR/contract-real-samples-report.json` 与截图。**只用隔离服务**，不要指向默认 3090。
+核验：首页只显示“入口位置待统一确认”的不可点击提示、快捷卡片与顶栏合同审查按钮均不显示；通过隐藏验收直链 `/?view=contract` 进入。逐份 6 个样本通过真实文件输入提交，等 POST 201，真实浏览器下载修订版/清洁版/底稿，独立解包 `w:ins`/`w:del`/批注/清洁版无残留/可见文本一致；底稿含 `clause_reviews` 两项独立审查（含法定后果）且追加 edit 均有锚点、成功追加的条款位于签名/附件说明之前；逐份转正（前 5 份 link_case，末份 new_retainer 并核验 retainer），服务端真相复核，console+pageerror 数为 0。输出 `OUT_DIR/contract-real-samples-report.json` 与截图。**只用隔离服务**，不要指向默认 3090。
 
-> 注意（2026-12-21 15:40 用户纠正）：用户明确合同审查入口位置暂不确定、暂不显示。该脚本的 4 项「首页快捷入口可见/点击/顶栏/拖入」检查属于入口仍显示的旧状态证据；当前版本入口已隐藏（仅留提示），6 份记录可用隐藏验收直链 `/?view=contract` 查看。当前状态见 `docs/acceptance/2026-12-21/MODULE4_REAL_SAMPLES_REPORT.md` §3。
+> 注意（2026-12-21 15:40 用户纠正）：用户明确合同审查入口位置暂不确定、暂不显示。脚本已按当前状态改为核验“首页只留提示、入口计数为 0、隐藏验收直链可用”；旧的入口可见版 55 项证据仅保留作历史记录，不再是当前状态。
 
 ## 2. 事实梳理 UI 走查：`ui-facts-flow.mjs`
 

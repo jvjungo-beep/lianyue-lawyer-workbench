@@ -10,6 +10,8 @@
 >
 > **合同审查方法论检索纪要（2026-12-21 17:23）**：用户要求检索合同审查思路、原则、层次、标准。见 [CONTRACT_REVIEW_METHODOLOGY_2026-12-21.md](../architecture/CONTRACT_REVIEW_METHODOLOGY_2026-12-21.md)（全国律协操作指引六层、实务五标准、七步曲、民法典/司法解释/劳动合同法/内控16号指引等）。仅研究，未改代码。
 >
+> **模块 4 三项阻断缺口返工（2026-12-21 17:xx，同一 WIP 分支，未验收）**：16:29 的“权利义务无独立审查、违约责任可操作性未系统审查、追加条款落文末”已返工：新增 `clause_reviews.py` 两张必查清单（含**法定后果**，不把未约定等同无责任）、报告单列未审项；append 带锚点并锚到签名/附件说明前，支持同段内嵌签名拆分。`pnpm build` exit 0、`pnpm test:all` exit 0（635/124/4/141+1/module7 PASS）；技能定向 45/45；隔离库 3222 重跑同一 6 份，72/72、console/pageerror=0，6/6 底稿含两项清单、6/6 成功追加均签名前。见 [MODULE4_THREE_GAPS_REPORT_2026-12-21.md](../acceptance/2026-12-21/MODULE4_THREE_GAPS_REPORT_2026-12-21.md)；仍未做 Word/WPS 桌面与真实已签合同验收，不能称完整验收。
+>
 > **v0.147 正式发布（2026-12-20；单案工作区 V5 重构：待办独立成签、AI 副驾驶居中、可调宽记忆三栏壳与多对话线程）**：[HANDOVER_v0.147.md](HANDOVER_v0.147.md)
 >
 > **v0.146 正式发布（2026-12-20；修复上诉期 6 项实测漏洞并强制确认实际收到判决书日期）**：[HANDOVER_v0.146.md](HANDOVER_v0.146.md)
@@ -67,7 +69,7 @@
 
 | 版本 | 日期 | 摘要 | 文档链接 |
 | :--- | :--- | :--- | :--- |
-| **WIP-M4** | 2026-12-21 | 模块 4 合同审查 WIP 加固（清洁版接受全部修订、真实公开样本 6 份实跑、入口按用户令隐藏、审查依据披露）；用户 16:29 复核指出权利义务/违约责任可操作性/追加位置三项缺口，未返工，不验收。 | [HANDOVER_M4_2026-12-21.md](HANDOVER_M4_2026-12-21.md)、[VERSION_NOTES_M4_2026-12-21.md](VERSION_NOTES_M4_2026-12-21.md) |
+| **WIP-M4** | 2026-12-21 | 模块 4 合同审查 WIP 加固（清洁版接受全部修订、真实公开样本 6 份实跑、入口按用户令隐藏、审查依据披露）；16:29 三项缺口随后返工（权利义务/违约责任可操作性独立清单含法定后果、追加签名前锚点）并隔离重跑 72/72；仍未验收。 | [HANDOVER_M4_2026-12-21.md](HANDOVER_M4_2026-12-21.md)、[VERSION_NOTES_M4_2026-12-21.md](VERSION_NOTES_M4_2026-12-21.md) |
 | **v0.138** | 2026-12-18 | 模块 6 画像候选 B1 闭环（服务层、六段管线、4 个候选路由、`CaseInfoPanel` 接线与 19 项服务端测试 + 2 项 Web 测试）；A-5 Windows 测试门禁清零（22 个测试文件 + `teamTodoStore.ts` + `caseManager.ts`，服务端 584/582/0/2）；A-6 C1 剩余 5 个调用点显式策略（新增 4 项零外呼守卫）；`pnpm build` exit 0、Web 117/117、MCP 4/4、Python 140/140，3090 已重启核验。 | [HANDOVER_v0.138.md](HANDOVER_v0.138.md) |
 | **v0.137** | 2026-12-18 | A 侧落地 B1 数据库迁移基座（`apps/server/migrations/`、`dbMigrations.ts`、`migrateCli.ts`、`0001_case_profile_candidates.sql`）、`db.ts` 保存保留 `fieldManualEdits`、`PATCH /api/cases/:caseId/profile` 六字段手填登记及 A-4/A-7 共享写域书面确认，正式解除 B 侧阻塞；561+115+4+140+1 全测通过并重启 3090 验证。 | [HANDOVER_v0.137.md](HANDOVER_v0.137.md) |
 | **v0.136** | 2026-12-18 | 工作交接（非发布；仅文档）：B 侧开发暂停等待 A；新增 B1 接口契约与候选表 DDL 草案、待拍板决策简报、A 侧待实现清单、版本说明书；同步远端 `main`（基线 `672b908`）；无代码变更、未打 tag。 | [HANDOVER_v0.136.md](HANDOVER_v0.136.md) |
