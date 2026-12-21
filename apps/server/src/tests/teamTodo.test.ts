@@ -708,6 +708,44 @@ test('异构目录、NFC 与首次改派：跨设备收件、旧画面拒办、�
   }
 });
 
+test('非评论状态事件强制显式当前 base：旧客户端 426、缺字段 409、初始 null 与改派过期可区分', async () => {
+  const created = await createTeamTodo({
+    content: '服务端 base 写保护', recordedByPersonKey: fixture.zhang.personKey,
+    operationId: 'required-current-base-create', source: 'workbench'
+  });
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'completed', operatorPersonKey: fixture.zhang.personKey,
+    operationId: 'required-current-base-old-client', baseStatusEventId: null
+  }), 426);
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'completed', operatorPersonKey: fixture.zhang.personKey,
+    operationId: 'required-current-base-missing', requireCurrentBase: true
+  }), 409);
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'completed', operatorPersonKey: fixture.zhang.personKey,
+    operationId: 'required-current-base-undefined', requireCurrentBase: true, baseStatusEventId: undefined
+  }), 409);
+  const initial = await addTeamTodoEvent(created.todoId, {
+    type: 'reassigned', operatorPersonKey: fixture.zhang.personKey, assigneePersonKey: fixture.li.personKey,
+    operationId: 'required-current-base-initial', requireCurrentBase: true, baseStatusEventId: null
+  });
+  const initialBase = latestStatusEvent(initial)!;
+  const reassigned = await addTeamTodoEvent(created.todoId, {
+    type: 'reassigned', operatorPersonKey: fixture.li.personKey, assigneePersonKey: fixture.zhang.personKey,
+    operationId: 'required-current-base-reassign', requireCurrentBase: true, baseStatusEventId: initialBase
+  });
+  assert.equal(reassigned.assignee, fixture.zhang.personKey);
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'completed', operatorPersonKey: fixture.zhang.personKey,
+    operationId: 'required-current-base-stale-complete', requireCurrentBase: true, baseStatusEventId: initialBase
+  }), 409);
+  const commented = await addTeamTodoEvent(created.todoId, {
+    type: 'comment', operatorPersonKey: fixture.zhang.personKey,
+    operationId: 'required-current-base-comment', content: '评论不要求 base'
+  });
+  assert.equal(commented.events.at(-1)?.type, 'comment');
+});
+
 test('独立成员目录绑定仅保存在本机，改名仍识别 UUID，禁止泄漏绝对路径', async () => {
   const member = path.join(fixture.root, '独立成员');
   fs.mkdirSync(member);
