@@ -60,6 +60,24 @@ test('deferred 保存途中 reset 后旧正文只写原 ID，旧响应不更新�
   assert.deepEqual(currentSession, { id: '新稿-ID', version: 0, last: blankLetter() });
 });
 
+test('独立新稿仅与完整 blankLetter 相同才 clean，其他表单字段非空均为 dirty', () => {
+  const blank = (draftingModel as unknown as { isBlankLetter?: (value: Letter) => boolean }).isBlankLetter;
+  assert.equal(typeof blank, 'function');
+  assert.equal(blank!(blankLetter()), true);
+  const changes: Partial<Letter>[] = [
+    { recipient: '收函人' },
+    { facts: '已填写事实' },
+    { total: '100' },
+    { paid: '0' },
+    { term: '五个工作日' },
+    { lawyer: '名册律师' },
+    { firm: '律所' },
+    { date: '2026年12月21日' },
+    { confirmed: true },
+  ];
+  for (const patch of changes) assert.equal(blank!({ ...blankLetter(), ...patch }), false, JSON.stringify(patch));
+});
+
 test('compose/rewrite/extract 在正文或材料 revision 变化后均不得写回慢响应', async () => {
   for (const mode of ['compose', 'rewrite', 'extract'] as const) {
     const guard = new RevisionOperationGuard();
