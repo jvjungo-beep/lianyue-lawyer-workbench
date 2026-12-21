@@ -449,6 +449,7 @@ export interface DeadlineDeleteResult {
 }
 
 export interface CaseLogEntry {
+  teamReadOnly?: boolean;
   id: string;
   /** 未委托事项不归入任何案件，此时为 null，caseName 固定为「未委托事项」。 */
   caseId: string | null;
@@ -1070,8 +1071,12 @@ export type TeamTodoStatus = 'pending' | 'completed' | 'cancelled' | 'conflict';
 export type TeamTodoEventType = 'completed' | 'reopened' | 'comment' | 'cancelled' | 'reassigned';
 
 export interface TeamPerson {
-  /** 由规范化工作日志目录绝对路径散列生成；同名不同目录不会合并。 */
+  /** 跨设备成员 UUID 的紧凑形式。 */
   personKey: string;
+  memberUuid?: string;
+  identityConfirmed?: boolean;
+  /** 旧版路径编号仅在本机解析，不写入共享记录。 */
+  aliases?: string[];
   name: string;
   workLogFolder: string;
   /** 仅在律师名册中存在唯一精确同名时关联。 */
@@ -1103,6 +1108,7 @@ export interface TeamTodoItem {
   active: boolean;
   createdAt: string;
   events: TeamTodoEvent[];
+  portableCaseId?: string;
   caseId?: string;
   caseNameSnapshot?: string;
   /** 仅保存调用方明确提供的日期，不由正文推断。 */
@@ -1120,10 +1126,14 @@ export interface TeamTodoIssue {
 }
 
 export interface TeamTodoConfig {
+  /** 运行时发现的目录异常，不写入私有配置。 */
+  discoveryWarning?: string;
   /** 共享的只追加待办数据目录；空字符串表示尚未配置。 */
   todoRoot: string;
-  /** 工作日志根目录，仅读取第一层目录项。 */
+  /** 工作日志根目录，第一层为成员目录。 */
   workLogRoot: string;
+  /** 可补充独立同步到本机其他位置的成员目录，仅保存在私有设置。 */
+  memberFolders?: string[];
   currentOperatorPersonKey: string | null;
   /** fromUserId -> TeamPerson.personKey，仅存本机私有配置。 */
   wechatBindings: Record<string, string>;
@@ -1132,7 +1142,7 @@ export interface TeamTodoConfig {
 }
 
 export type TeamTodoConfigPatch = Partial<Pick<TeamTodoConfig,
-  'todoRoot' | 'workLogRoot' | 'currentOperatorPersonKey' | 'wechatBindings'>>;
+  'todoRoot' | 'workLogRoot' | 'memberFolders' | 'currentOperatorPersonKey' | 'wechatBindings'>>;
 
 export interface TeamTodoOverview {
   configured: boolean;
@@ -1157,12 +1167,14 @@ export interface CreateTeamTodoInput {
 }
 
 export interface AddTeamTodoEventInput {
+  /** 非评论事件必须传 true；旧客户端省略或为 false 时服务端返回 426。 */
+  requireCurrentBase?: boolean;
   type: TeamTodoEventType;
   operatorPersonKey: string;
   operationId: string;
   content?: string;
   assigneePersonKey?: string;
-  /** 并发状态事件传所见状态事件 ID；null 明确表示初始状态，undefined 表示写入时当前状态。 */
+  /** 非评论事件必须显式提供：并发状态传所见事件 ID，初始状态传 null；省略/undefined 返回 409。 */
   baseStatusEventId?: string | null;
 }
 
@@ -1677,4 +1689,24 @@ export interface CaseTodosLogsDeleteInput {
   deadlineIds?: string[];
   logIds?: string[];
   reason?: string;
+}
+
+/** 模块 3：本机案件的坚果云汇聚状态。写入共享目录不代表对方已接收。 */
+export interface TeamLogStatus {
+  enabled: boolean;
+  member?: string;
+  scope: string;
+  root: string;
+  pending: number;
+  published: number;
+  degraded: boolean;
+  issues: string[];
+  unmapped: Array<{ portableCaseId: string; name: string; number: string }>;
+  preview?: Array<{ id: string; date: string; content: string; token: string }>;
+}
+export interface TeamLogAction {
+  scope: string;
+  action: 'enable' | 'pause' | 'preview' | 'migrate' | 'link' | 'sync';
+  tokens?: string[];
+  portableCaseId?: string;
 }

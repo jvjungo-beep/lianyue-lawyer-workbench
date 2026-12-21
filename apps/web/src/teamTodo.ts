@@ -1,6 +1,7 @@
 import { WECHAT_UNBOUND_PERSON_KEY, WECHAT_UNBOUND_PERSON_NAME } from '@litigation/shared';
 import type {
   AddTeamTodoEventInput,
+  CreateTeamTodoInput,
   TeamPerson,
   TeamTodoEvent,
   TeamTodoItem,
@@ -40,6 +41,23 @@ export interface TeamTodoOperationRef {
   formSession: number;
   operationId: string;
 }
+
+export interface TeamTodoCreateRequestRef {
+  formSession: number;
+  request: CreateTeamTodoInput;
+}
+
+export interface TeamScheduleErrorChannels {
+  readError: string;
+  operationError: string;
+}
+
+/** 后台读取只清理读取错误；其余字段（操作错误、failedEvents）原样保留。 */
+export function beginTeamScheduleBackgroundRead<T extends TeamScheduleErrorChannels>(state: T): T {
+  return { ...state, readError: '' };
+}
+
+export const TEAM_TODO_SETTINGS_CHANGED_EVENT = 'litigation:team-todo-settings-changed';
 
 export function teamTodoMemberName(members: TeamPerson[], personKey?: string | null): string {
   if (!personKey) return '未指定';
@@ -219,6 +237,16 @@ export function reuseTeamTodoOperation(
   return { formSession, operationId: generate() };
 }
 
+/** 创建失败重试不得读取已编辑的新表单内容；同一表单会话始终复用完整请求。 */
+export function reuseTeamTodoCreateRequest(
+  current: TeamTodoCreateRequestRef | null,
+  formSession: number,
+  create: () => CreateTeamTodoInput
+): TeamTodoCreateRequestRef {
+  if (current?.formSession === formSession) return current;
+  return { formSession, request: create() };
+}
+
 /** 同一动作失败重试复用 operationId；成功后清除，下一次主动操作会生成新值。 */
 export function reuseTeamTodoEventOperation(
   operations: Record<string, string>,
@@ -238,6 +266,109 @@ export function hasTeamTodoDirectoryDegradation(overview: TeamTodoOverview): boo
 }
 
 export type TeamTodoEventDraft = Pick<AddTeamTodoEventInput, 'type'> & Partial<Omit<AddTeamTodoEventInput, 'type' | 'operatorPersonKey' | 'operationId'>>;
+
+/** 排期与待办面板共用同一事件请求契约，避免初始 base 被省略或误用当前最新值。 */
+export function buildTeamTodoEventRequest(
+  todo: TeamTodoItem,
+  input: TeamTodoEventDraft,
+  operatorPersonKey: string,
+  operationId: string
+): AddTeamTodoEventInput {
+  const request: AddTeamTodoEventInput = {
+    type: input.type,
+    operatorPersonKey,
+    operationId,
+    content: input.content,
+    assigneePersonKey: input.assigneePersonKey
+  };
+  if (input.type !== 'comment') {
+    request.requireCurrentBase = true;
+    request.baseStatusEventId = input.baseStatusEventId === undefined
+      ? getTeamTodoBaseStatusEventId(todo) ?? null
+      : input.baseStatusEventId;
+  }
+  return request;
+}
+
+/** currentOperator 必须同时由服务端明确指定，且仍存在于可用成员目录中。 */
+export function getAvailableTeamTodoOperator(overview: TeamTodoOverview | null): string {
+  const current = overview?.currentOperator;
+  if (!current?.available || !current.personKey) return '';
+  return overview?.members.some((member) => member.personKey === current.personKey && member.available)
+    ? current.personKey
+    : '';
+}
+
+export function hasTeamTodoOverviewConflict(
+  overview: TeamTodoOverview,
+  localConflictIds?: ReadonlySet<string>
+): boolean {
+  return Boolean(localConflictIds?.size)
+    || [...overview.activeItems, ...overview.historyItems].some((item) => item.status === 'conflict');
+}
+
+export function canCreateTeamTodo(
+  overview: TeamTodoOverview,
+  operatorPersonKey: string,
+  localConflictIds?: ReadonlySet<string>
+): boolean {
+  return overview.configured
+    && Boolean(operatorPersonKey)
+    && !hasTeamTodoDirectoryDegradation(overview)
+    && !hasTeamTodoOverviewConflict(overview, localConflictIds);
+}
+
+/** 任一未决冲突或目录 degraded 均整体锁写；回复也不能绕过权威状态核对。 */
+export function canWriteTeamTodoEvent(
+  overview: TeamTodoOverview,
+  todo: TeamTodoItem,
+  operatorPersonKey: string,
+  localConflictIds?: ReadonlySet<string>
+): boolean {
+  return canCreateTeamTodo(overview, operatorPersonKey, localConflictIds)
+    && !hasTeamTodoConflict(todo, localConflictIds);
+}
+
+export interface TeamWorkLogRootSelection {
+  workLogRoot: string;
+  memberFolders: string[];
+  currentOperatorPersonKey: string;
+}
+
+/** 更换根目录会解除独立目录映射；确认框逐项列出对象，取消返回原对象引用。 */
+export function resolveTeamWorkLogRootSelection(
+  current: TeamWorkLogRootSelection,
+  nextRoot: string,
+  confirm: (message: string) => boolean
+): TeamWorkLogRootSelection {
+  if (nextRoot === current.workLogRoot) return current;
+  if (current.memberFolders.length > 0) {
+    const message = [
+      '更换工作日志根目录将解除以下独立成员目录映射：',
+      ...current.memberFolders.map((folder) => `· ${folder}`),
+      '只解除本机映射，不删除任何文件。确认继续更换根目录吗？'
+    ].join('\n');
+    if (!confirm(message)) return current;
+  }
+  return { workLogRoot: nextRoot, memberFolders: [], currentOperatorPersonKey: '' };
+}
+
+/** 创建和事件写入都会推进代际，使此前启动的轮询/刷新无法再覆盖 mutation 快照。 */
+export function createTeamTodoOverviewGuard() {
+  let generation = 0;
+  return {
+    beginRead(): number {
+      generation += 1;
+      return generation;
+    },
+    invalidateReads(): void {
+      generation += 1;
+    },
+    isCurrent(token: number): boolean {
+      return token === generation;
+    }
+  };
+}
 
 /** 缓存完整原事件请求；网络重试不能重新读取新 base，也不能把原动作换成“完成”。 */
 export function reuseTeamTodoEventRequest(

@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { WECHAT_UNBOUND_PERSON_KEY } from '@litigation/shared';
-import type { AddTeamTodoEventInput, CreateTeamTodoInput, TeamPerson, TeamTodoItem } from '@litigation/shared';
+import type { AddTeamTodoEventInput, CreateTeamTodoInput, TeamPerson, TeamTodoEvent, TeamTodoItem } from '@litigation/shared';
 import { assertPrivateFile, makeDirLink, makeFileLink, removeTempDir } from './helpers/winCompat.js';
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-team-todos-'));
@@ -24,7 +25,7 @@ const {
   syncTeamTodos,
   updateTeamTodoConfig
 } = await import('../teamTodoService.js');
-const { appendTeamTodoEventRecord, createTeamTodoItemRecord } = await import('../teamTodoStore.js');
+const { appendTeamTodoEventRecord, createTeamTodoItemRecord, readTeamTodoStore } = await import('../teamTodoStore.js');
 const { handleWechatCommand } = await import('../wechatChannel/commandAdapter.js');
 
 interface Fixture {
@@ -53,6 +54,18 @@ async function rejectsStatus(promise: Promise<unknown>, statusCode: number): Pro
 
 function latestStatusEvent(item: TeamTodoItem): string | undefined {
   return item.events.filter((event) => event.type !== 'comment').at(-1)?.eventId;
+}
+
+/** 模拟另一台设备基于旧快照发布的不可变事件，不经过本机当前 base 写保护。 */
+function appendConcurrentEvent(
+  todoId: string,
+  input: Omit<TeamTodoEvent, 'eventId' | 'createdAt' | 'baseStatusEventId'> & { baseStatusEventId?: string | null }
+): void {
+  const { baseStatusEventId, ...rest } = input;
+  appendTeamTodoEventRecord(fixture.todoRoot, todoId, {
+    ...rest, eventId: `event_${randomUUID()}`, createdAt: new Date().toISOString(),
+    ...(baseStatusEventId ? { baseStatusEventId } : {})
+  });
 }
 
 beforeEach(async () => {
@@ -244,7 +257,7 @@ test('两模拟设备完成派活、办结、回复、恢复、改派和取消�
   await useDevice('B');
   assert.equal((await getTeamTodoOverview()).activeItems[0].todoId, created.todoId);
   const completed = await addTeamTodoEvent(created.todoId, {
-    type: 'completed', operatorPersonKey: fixture.li.personKey, operationId: 'workflow-complete', content: '已办理', baseStatusEventId: null
+    type: 'completed', operatorPersonKey: fixture.li.personKey, operationId: 'workflow-complete', content: '已办理', requireCurrentBase: true, baseStatusEventId: null
   });
   assert.equal(completed.status, 'completed');
   assert.equal(completed.active, false);
@@ -260,18 +273,18 @@ test('两模拟设备完成派活、办结、回复、恢复、改派和取消�
   await useDevice('A');
   assert.equal((await getTeamTodoOverview()).historyItems[0].status, 'completed');
   const reopened = await addTeamTodoEvent(created.todoId, {
-    type: 'reopened', operatorPersonKey: fixture.zhang.personKey, operationId: 'workflow-reopen', baseStatusEventId: completedEventId
+    type: 'reopened', operatorPersonKey: fixture.zhang.personKey, operationId: 'workflow-reopen', requireCurrentBase: true, baseStatusEventId: completedEventId
   });
   assert.equal(reopened.status, 'pending');
   assert.equal(reopened.active, true);
   const reassigned = await addTeamTodoEvent(created.todoId, {
     type: 'reassigned', operatorPersonKey: fixture.zhang.personKey, operationId: 'workflow-reassign', assigneePersonKey: fixture.zhang.personKey,
-    baseStatusEventId: latestStatusEvent(reopened)
+    requireCurrentBase: true, baseStatusEventId: latestStatusEvent(reopened)
   });
   assert.equal(reassigned.assignee, fixture.zhang.personKey);
   assert.equal(reassigned.active, true);
   const cancelled = await addTeamTodoEvent(created.todoId, {
-    type: 'cancelled', operatorPersonKey: fixture.zhang.personKey, operationId: 'workflow-cancel', baseStatusEventId: latestStatusEvent(reassigned)
+    type: 'cancelled', operatorPersonKey: fixture.zhang.personKey, operationId: 'workflow-cancel', requireCurrentBase: true, baseStatusEventId: latestStatusEvent(reassigned)
   });
   assert.equal(cancelled.status, 'cancelled');
   assert.equal(cancelled.active, false);
@@ -287,11 +300,11 @@ test('同 parent 的不同状态和不同负责人均标 conflict，只有评论
     content: '合成状态冲突任务', recordedByPersonKey: fixture.zhang.personKey, operationId: 'conflict-status-create', source: 'workbench'
   });
   await addTeamTodoEvent(statusTodo.todoId, {
-    type: 'completed', operatorPersonKey: fixture.zhang.personKey, operationId: 'conflict-complete', baseStatusEventId: null
+    type: 'completed', operatorPersonKey: fixture.zhang.personKey, operationId: 'conflict-complete', requireCurrentBase: true, baseStatusEventId: null
   });
   await useDevice('B');
-  await addTeamTodoEvent(statusTodo.todoId, {
-    type: 'cancelled', operatorPersonKey: fixture.li.personKey, operationId: 'conflict-cancel', baseStatusEventId: null
+  appendConcurrentEvent(statusTodo.todoId, {
+    type: 'cancelled', operator: fixture.li.personKey, operationId: 'conflict-cancel', baseStatusEventId: null
   });
   const conflicted = (await getTeamTodoOverview()).historyItems.find((item) => item.todoId === statusTodo.todoId)!;
   assert.equal(conflicted.status, 'conflict');
@@ -304,7 +317,7 @@ test('同 parent 的不同状态和不同负责人均标 conflict，只有评论
   });
   assert.equal(withComment.status, 'conflict');
   await rejectsStatus(addTeamTodoEvent(statusTodo.todoId, {
-    type: 'reopened', operatorPersonKey: fixture.zhang.personKey, operationId: 'conflict-reopen', baseStatusEventId: null
+    type: 'reopened', operatorPersonKey: fixture.zhang.personKey, operationId: 'conflict-reopen', requireCurrentBase: true, baseStatusEventId: null
   }), 409);
 
   await useDevice('A');
@@ -312,11 +325,12 @@ test('同 parent 的不同状态和不同负责人均标 conflict，只有评论
     content: '合成负责人冲突任务', recordedByPersonKey: fixture.zhang.personKey, operationId: 'conflict-assignment-create', source: 'workbench'
   });
   const base: AddTeamTodoEventInput = {
-    type: 'reassigned', operatorPersonKey: fixture.zhang.personKey, operationId: 'conflict-assign-li', assigneePersonKey: fixture.li.personKey, baseStatusEventId: null
+    type: 'reassigned', operatorPersonKey: fixture.zhang.personKey, operationId: 'conflict-assign-li', assigneePersonKey: fixture.li.personKey, requireCurrentBase: true, baseStatusEventId: null
   };
   await addTeamTodoEvent(assignmentTodo.todoId, base);
-  await addTeamTodoEvent(assignmentTodo.todoId, {
-    ...base, operationId: 'conflict-assign-zhang', assigneePersonKey: fixture.zhang.personKey
+  appendConcurrentEvent(assignmentTodo.todoId, {
+    type: 'reassigned', operator: fixture.zhang.personKey, operationId: 'conflict-assign-zhang',
+    assigneePersonKey: fixture.zhang.personKey, baseStatusEventId: null
   });
   const assignmentOverview = await getTeamTodoOverview();
   assert.equal(assignmentOverview.historyItems.find((item) => item.todoId === assignmentTodo.todoId)?.status, 'conflict');
@@ -325,8 +339,8 @@ test('同 parent 的不同状态和不同负责人均标 conflict，只有评论
   const sameEffect = await createTeamTodo({
     content: '同状态可安全去重的合成任务', recordedByPersonKey: fixture.zhang.personKey, operationId: 'same-effect-create', source: 'workbench'
   });
-  await addTeamTodoEvent(sameEffect.todoId, { type: 'completed', operatorPersonKey: fixture.zhang.personKey, operationId: 'same-effect-a', baseStatusEventId: null });
-  await addTeamTodoEvent(sameEffect.todoId, { type: 'completed', operatorPersonKey: fixture.zhang.personKey, operationId: 'same-effect-b', baseStatusEventId: null });
+  await addTeamTodoEvent(sameEffect.todoId, { type: 'completed', operatorPersonKey: fixture.zhang.personKey, operationId: 'same-effect-a', requireCurrentBase: true, baseStatusEventId: null });
+  appendConcurrentEvent(sameEffect.todoId, { type: 'completed', operator: fixture.zhang.personKey, operationId: 'same-effect-b', baseStatusEventId: null });
   assert.equal((await getTeamTodoOverview()).historyItems.find((item) => item.todoId === sameEffect.todoId)?.status, 'completed');
 });
 
@@ -344,14 +358,14 @@ test('事件重试返回原待办，不同内容复用 operationId 明确冲突�
   await rejectsStatus(addTeamTodoEvent(created.todoId, { ...comment, content: '不同回复' }), 409);
 
   const complete: AddTeamTodoEventInput = {
-    type: 'completed', operatorPersonKey: fixture.zhang.personKey, operationId: 'event-retry-complete', baseStatusEventId: null
+    type: 'completed', operatorPersonKey: fixture.zhang.personKey, operationId: 'event-retry-complete', requireCurrentBase: true, baseStatusEventId: null
   };
   const completed = await addTeamTodoEvent(created.todoId, complete);
   assert.deepEqual(await addTeamTodoEvent(created.todoId, complete), completed);
   assert.equal(completed.events.filter((event) => event.type === 'completed').length, 1);
   await rejectsStatus(addTeamTodoEvent(created.todoId, {
-    type: 'reopened', operatorPersonKey: fixture.zhang.personKey, operationId: 'bad-base', baseStatusEventId: 'event_does-not-exist'
-  }), 400);
+    type: 'reopened', operatorPersonKey: fixture.zhang.personKey, operationId: 'bad-base', requireCurrentBase: true, baseStatusEventId: 'event_does-not-exist'
+  }), 409);
   await rejectsStatus(addTeamTodoEvent(created.todoId, {
     type: 'comment', operatorPersonKey: 'person_unknown', operationId: 'bad-operator', content: '无效操作人'
   }), 400);
@@ -362,18 +376,20 @@ test('同 parent 同效果事件的后续分歧也必须进入冲突历史', asy
     content: '同效果分支后继续分叉', recordedByPersonKey: fixture.zhang.personKey, operationId: 'same-effect-descendant-create', source: 'workbench'
   });
   await addTeamTodoEvent(created.todoId, {
-    type: 'completed', operatorPersonKey: fixture.zhang.personKey, operationId: 'same-effect-parent-a', baseStatusEventId: null
+    type: 'completed', operatorPersonKey: fixture.zhang.personKey, operationId: 'same-effect-parent-a', requireCurrentBase: true, baseStatusEventId: null
   });
-  const sameEffect = await addTeamTodoEvent(created.todoId, {
-    type: 'completed', operatorPersonKey: fixture.zhang.personKey, operationId: 'same-effect-parent-b', baseStatusEventId: null
+  appendConcurrentEvent(created.todoId, {
+    type: 'completed', operator: fixture.zhang.personKey, operationId: 'same-effect-parent-b', baseStatusEventId: null
   });
+  const sameEffect = (await getTeamTodoOverview()).historyItems.find(item => item.todoId === created.todoId)!;
   assert.equal(sameEffect.status, 'completed');
-  const [parentA, parentB] = sameEffect.events.filter((event) => event.type === 'completed');
-  await addTeamTodoEvent(created.todoId, {
-    type: 'reopened', operatorPersonKey: fixture.zhang.personKey, operationId: 'same-effect-child-reopen', baseStatusEventId: parentA.eventId
+  const parentA = sameEffect.events.find(event => event.operationId === 'same-effect-parent-a')!;
+  const parentB = sameEffect.events.find(event => event.operationId === 'same-effect-parent-b')!;
+  appendConcurrentEvent(created.todoId, {
+    type: 'reopened', operator: fixture.zhang.personKey, operationId: 'same-effect-child-reopen', baseStatusEventId: parentA.eventId
   });
-  await addTeamTodoEvent(created.todoId, {
-    type: 'cancelled', operatorPersonKey: fixture.zhang.personKey, operationId: 'same-effect-child-cancel', baseStatusEventId: parentB.eventId
+  appendConcurrentEvent(created.todoId, {
+    type: 'cancelled', operator: fixture.zhang.personKey, operationId: 'same-effect-child-cancel', baseStatusEventId: parentB.eventId
   });
   const overview = await getTeamTodoOverview();
   assert.equal(overview.activeItems.some((item) => item.todoId === created.todoId), false);
@@ -394,7 +410,7 @@ test('同 operationId 的重复创建归并后，别名可重试且 base 在合�
   fs.writeFileSync(path.join(fixture.todoRoot, 'items', `${aliasId}.json`), JSON.stringify(aliasRecord));
 
   const complete: AddTeamTodoEventInput = {
-    type: 'completed', operatorPersonKey: fixture.zhang.personKey, operationId: 'canonical-alias-complete', baseStatusEventId: null
+    type: 'completed', operatorPersonKey: fixture.zhang.personKey, operationId: 'canonical-alias-complete', requireCurrentBase: true, baseStatusEventId: null
   };
   const completed = await addTeamTodoEvent(canonical.todoId, complete);
   const viaAliasRetry = await addTeamTodoEvent(aliasId, complete);
@@ -403,7 +419,7 @@ test('同 operationId 的重复创建归并后，别名可重试且 base 在合�
 
   const completedEventId = latestStatusEvent(completed)!;
   const reopened = await addTeamTodoEvent(aliasId, {
-    type: 'reopened', operatorPersonKey: fixture.zhang.personKey, operationId: 'canonical-alias-reopen', baseStatusEventId: completedEventId
+    type: 'reopened', operatorPersonKey: fixture.zhang.personKey, operationId: 'canonical-alias-reopen', requireCurrentBase: true, baseStatusEventId: completedEventId
   });
   assert.equal(reopened.todoId, completed.todoId);
   assert.equal(reopened.status, 'pending');
@@ -437,6 +453,87 @@ test('损坏、超大、符号链接和半截文件隔离进 issues，不删除�
   assert.equal(overview.issues.some((item) => item.path === temporaryPath), false);
   assert.equal(fs.readFileSync(validItemPath, 'utf8'), original);
   for (const target of [corruptPath, oversizedPath, symlinkPath, temporaryPath, corruptEventPath]) assert.equal(fs.lstatSync(target).isFile() || fs.lstatSync(target).isSymbolicLink(), true);
+});
+
+test('共享入站 item/event 的本机路径分别形成 issue，不按正常记录接收', async () => {
+  const badItemId = 'todo_30000000-0000-4000-8000-000000000021';
+  const badEventItemId = 'todo_30000000-0000-4000-8000-000000000022';
+  const base = {
+    content: '入站前安全正文', recordedBy: fixture.zhang.personKey, assignee: fixture.zhang.personKey,
+    status: 'pending' as const, active: true, createdAt: new Date().toISOString(), events: [], source: 'workbench' as const
+  };
+  createTeamTodoItemRecord(fixture.todoRoot, { ...base, todoId: badItemId, operationId: 'inbound-local-path-item' });
+  createTeamTodoItemRecord(fixture.todoRoot, { ...base, todoId: badEventItemId, operationId: 'inbound-local-path-event-item' });
+  const itemPath = path.join(fixture.todoRoot, 'items', badItemId + '.json');
+  const unsafeItem = JSON.parse(fs.readFileSync(itemPath, 'utf8'));
+  unsafeItem.content = '入站紧邻/Users/zhang/案件.pdf';
+  fs.writeFileSync(itemPath, JSON.stringify(unsafeItem));
+  const eventId = 'event_30000000-0000-4000-8000-000000000023';
+  appendTeamTodoEventRecord(fixture.todoRoot, badEventItemId, {
+    eventId, type: 'comment', operator: fixture.zhang.personKey, content: '入站前安全评论',
+    createdAt: new Date().toISOString(), operationId: 'inbound-local-path-event'
+  });
+  const eventPath = path.join(fixture.todoRoot, 'events', badEventItemId, eventId + '.json');
+  const unsafeEvent = JSON.parse(fs.readFileSync(eventPath, 'utf8'));
+  unsafeEvent.content = '位置:/Volumes/external 4t/案件.pdf';
+  fs.writeFileSync(eventPath, JSON.stringify(unsafeEvent));
+  const snapshot = readTeamTodoStore(fixture.todoRoot);
+  assert.ok(snapshot.issues.some(issue => issue.code === 'invalid_item' && issue.todoId === badItemId));
+  assert.ok(snapshot.issues.some(issue => issue.code === 'invalid_event' && issue.todoId === badEventItemId && issue.eventId === eventId));
+  assert.ok(!snapshot.records.some(record => record.item.todoId === badItemId));
+  assert.ok(!snapshot.records.some(record => record.events.some(event => event.eventId === eventId)));
+});
+
+test('首次无缓存遇到 invalid_event 不得保存完整快照并阻断写入', async () => {
+  const todoId = 'todo_30000000-0000-4000-8000-000000000001';
+  const item: TeamTodoItem = {
+    todoId, content: '首次读取的权威创建记录', recordedBy: fixture.zhang.personKey, assignee: fixture.zhang.personKey,
+    status: 'pending', active: true, createdAt: new Date().toISOString(), events: [], source: 'workbench', operationId: 'first-invalid-event-create'
+  };
+  createTeamTodoItemRecord(fixture.todoRoot, item);
+  appendTeamTodoEventRecord(fixture.todoRoot, todoId, {
+    eventId: 'event_30000000-0000-4000-8000-000000000002', type: 'comment', operator: fixture.zhang.personKey,
+    content: '有效评论', createdAt: new Date().toISOString(), operationId: 'first-invalid-event-valid-comment'
+  });
+  fs.writeFileSync(path.join(fixture.todoRoot, 'events', todoId, 'event_30000000-0000-4000-8000-000000000003.json'), '{broken');
+  const cacheFiles = () => fs.readdirSync(fixture.deviceA).filter(name => name.startsWith('todo-cache-'));
+  assert.deepEqual(cacheFiles(), []);
+  const snapshot = readTeamTodoStore(fixture.todoRoot);
+  assert.ok(snapshot.issues.some(issue => issue.code === 'invalid_event'));
+  assert.ok(snapshot.issues.some(issue => issue.code === 'events_unavailable'), '坏事件必须显式降级');
+  assert.deepEqual(cacheFiles(), [], '不完整事件集合不得固化为完整缓存');
+  await rejectsStatus(createTeamTodo({
+    content: '事件不完整时不得新增', recordedByPersonKey: fixture.zhang.personKey,
+    operationId: 'first-invalid-event-block-write', source: 'workbench'
+  }), 503);
+});
+
+test('已有缓存遇到 invalid_event 保留最近权威快照且不混入同批有效新事件', async () => {
+  const created = await createTeamTodo({
+    content: '已有权威快照', recordedByPersonKey: fixture.zhang.personKey,
+    operationId: 'cached-invalid-event-create', source: 'workbench'
+  });
+  await addTeamTodoEvent(created.todoId, {
+    type: 'completed', operatorPersonKey: fixture.zhang.personKey,
+    operationId: 'cached-invalid-event-complete', requireCurrentBase: true, baseStatusEventId: null
+  });
+  const cacheFile = fs.readdirSync(fixture.deviceA).filter(name => name.startsWith('todo-cache-'))
+    .map(name => path.join(fixture.deviceA, name))[0];
+  const authoritative = fs.readFileSync(cacheFile, 'utf8');
+  appendTeamTodoEventRecord(fixture.todoRoot, created.todoId, {
+    eventId: 'event_30000000-0000-4000-8000-000000000012', type: 'comment', operator: fixture.zhang.personKey,
+    content: '与坏事件同批到达的有效评论', createdAt: new Date().toISOString(), operationId: 'cached-invalid-event-new-comment'
+  });
+  fs.writeFileSync(path.join(fixture.todoRoot, 'events', created.todoId, 'event_30000000-0000-4000-8000-000000000013.json'), '{broken');
+  const snapshot = readTeamTodoStore(fixture.todoRoot);
+  assert.ok(snapshot.issues.some(issue => issue.code === 'invalid_event'));
+  assert.ok(snapshot.issues.some(issue => issue.code === 'events_unavailable'));
+  assert.deepEqual(snapshot.records, JSON.parse(authoritative), '必须完整保留最近权威快照');
+  assert.equal(fs.readFileSync(cacheFile, 'utf8'), authoritative, '不得用缺事件的磁盘视图推进缓存');
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'comment', operatorPersonKey: fixture.zhang.personKey,
+    operationId: 'cached-invalid-event-block-write', content: '应阻断'
+  }), 503);
 });
 
 test('工作日志或共享目录未挂载均不误删配置，新写入明确拒绝，符号链接根不可用', async () => {
@@ -591,4 +688,92 @@ test('微信绑定只使用显式模拟 fromUserId，可解析到已发现成员
     ? fs.readdirSync(path.join(fixture.todoRoot, 'items')).map((name) => fs.readFileSync(path.join(fixture.todoRoot, 'items', name), 'utf8')).join('\n')
     : '';
   assert.doesNotMatch(sharedText, /synthetic-wechat-user/);
+});
+
+test('异构目录、NFC 与首次改派：跨设备收件、旧画面拒办、同步中断保留历史', async () => {
+  const other = path.join(fixture.root, 'windows');
+  const logs = path.join(other, 'logs');
+  const todos = path.join(other, 'todos');
+  fs.mkdirSync(path.join(fixture.workLogRoot, 'Cafe\u0301'));
+  const author = (await discoverTeamMembers()).find(m => m.name === 'Café')!;
+  const t = await createTeamTodo({ content: '异构交办', recordedByPersonKey: fixture.zhang.personKey,
+    assigneePersonKey: author.personKey, source: 'workbench', operationId: 'cross' });
+  fs.mkdirSync(path.join(logs, 'Café'), { recursive: true });
+  fs.cpSync(path.join(fixture.workLogRoot, '张律师'), path.join(logs, '张律师'), { recursive: true });
+  fs.cpSync(fixture.todoRoot, todos, { recursive: true });
+  process.env.TEAM_TODO_DATA_ROOT = path.join(other, 'private');
+  await updateTeamTodoConfig({ workLogRoot: logs, todoRoot: todos });
+  await updateTeamTodoConfig({ currentOperatorPersonKey: author.personKey });
+  const v = await getTeamTodoOverview();
+  assert.equal(v.activeItems[0].assignee, v.currentOperator?.personKey);
+  const reassigned = await addTeamTodoEvent(t.todoId, { type: 'reassigned', operationId: 'change',
+    operatorPersonKey: author.personKey, assigneePersonKey: fixture.zhang.personKey, requireCurrentBase: true, baseStatusEventId: null });
+  await rejectsStatus(addTeamTodoEvent(t.todoId, { type: 'completed', operationId: 'stale',
+    operatorPersonKey: author.personKey, requireCurrentBase: true, baseStatusEventId: null }), 409);
+  await addTeamTodoEvent(t.todoId, { type: 'completed', operationId: 'fresh',
+    operatorPersonKey: fixture.zhang.personKey, requireCurrentBase: true, baseStatusEventId: latestStatusEvent(reassigned) });
+  fs.renameSync(path.join(todos, 'events'), path.join(other, 'delayed'));
+  for (const offline of [false, true]) {
+    if (offline) fs.renameSync(todos, todos + '-offline');
+    const overview = await syncTeamTodos();
+    assert.equal(overview.historyItems[0].status, 'completed');
+    assert.equal(overview.activeItems.length, 0);
+    assert.ok(overview.issues.some(i => i.code === 'events_unavailable'));
+    await rejectsStatus(addTeamTodoEvent(t.todoId, { type: 'comment', operatorPersonKey: author.personKey,
+      operationId: 'blocked', content: '拒写' }), 503);
+  }
+});
+
+test('非评论状态事件强制显式当前 base：旧客户端 426、缺字段 409、初始 null 与改派过期可区分', async () => {
+  const created = await createTeamTodo({
+    content: '服务端 base 写保护', recordedByPersonKey: fixture.zhang.personKey,
+    operationId: 'required-current-base-create', source: 'workbench'
+  });
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'completed', operatorPersonKey: fixture.zhang.personKey,
+    operationId: 'required-current-base-old-client', baseStatusEventId: null
+  }), 426);
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'completed', operatorPersonKey: fixture.zhang.personKey,
+    operationId: 'required-current-base-missing', requireCurrentBase: true
+  }), 409);
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'completed', operatorPersonKey: fixture.zhang.personKey,
+    operationId: 'required-current-base-undefined', requireCurrentBase: true, baseStatusEventId: undefined
+  }), 409);
+  const initial = await addTeamTodoEvent(created.todoId, {
+    type: 'reassigned', operatorPersonKey: fixture.zhang.personKey, assigneePersonKey: fixture.li.personKey,
+    operationId: 'required-current-base-initial', requireCurrentBase: true, baseStatusEventId: null
+  });
+  const initialBase = latestStatusEvent(initial)!;
+  const reassigned = await addTeamTodoEvent(created.todoId, {
+    type: 'reassigned', operatorPersonKey: fixture.li.personKey, assigneePersonKey: fixture.zhang.personKey,
+    operationId: 'required-current-base-reassign', requireCurrentBase: true, baseStatusEventId: initialBase
+  });
+  assert.equal(reassigned.assignee, fixture.zhang.personKey);
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'completed', operatorPersonKey: fixture.zhang.personKey,
+    operationId: 'required-current-base-stale-complete', requireCurrentBase: true, baseStatusEventId: initialBase
+  }), 409);
+  const commented = await addTeamTodoEvent(created.todoId, {
+    type: 'comment', operatorPersonKey: fixture.zhang.personKey,
+    operationId: 'required-current-base-comment', content: '评论不要求 base'
+  });
+  assert.ok(commented.events.some(event => event.type === 'comment' && event.content === '评论不要求 base'));
+});
+
+test('独立成员目录绑定仅保存在本机，改名仍识别 UUID，禁止泄漏绝对路径', async () => {
+  const member = path.join(fixture.root, '独立成员');
+  fs.mkdirSync(member);
+  const config = await updateTeamTodoConfig({ memberFolders: [member] });
+  const person = config.members.find(m => m.name === '独立成员')!;
+  await updateTeamTodoConfig({ currentOperatorPersonKey: person.personKey });
+  const renamed = member + '改名';
+  fs.renameSync(member, renamed);
+  const next = await updateTeamTodoConfig({ memberFolders: [renamed] });
+  assert.equal(next.currentOperatorPersonKey, person.personKey);
+  assert.ok(!fs.readFileSync(path.join(renamed, 'workbench-member.json'), 'utf8').includes(member));
+  assert.equal(next.members.find(m => m.name === '独立成员改名')?.memberUuid, person.memberUuid);
+  await rejectsStatus(createTeamTodo({ recordedByPersonKey: person.personKey, source: 'workbench',
+    operationId: 'unsafe-path', content: '检查 C:\\Users\\test\\file.pdf' }), 400);
 });

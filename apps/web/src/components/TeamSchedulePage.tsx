@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Calendar,
@@ -24,14 +24,34 @@ import { api } from '../api';
 import { isHearingScheduleItem } from '../dashboardReview';
 import {
   applyTeamTodoMutation,
-  getTeamTodoBaseStatusEventId,
+  beginTeamScheduleBackgroundRead,
+  buildTeamTodoEventRequest,
+  canCreateTeamTodo,
+  createTeamTodoOverviewGuard,
+  getAvailableTeamTodoOperator,
   getTeamTodoSourceLabel,
   groupTeamTodosByAssignee,
-  teamTodoMemberName
+  hasTeamTodoConflict,
+  hasTeamTodoDirectoryDegradation,
+  hasTeamTodoOverviewConflict,
+  reuseTeamTodoCreateRequest,
+  reuseTeamTodoEventRequest,
+  teamTodoMemberName,
+  type AddTeamTodoEventInput,
+  type TeamScheduleErrorChannels,
+  type TeamTodoCreateRequestRef,
+  type TeamTodoEventDraft
 } from '../teamTodo';
+import { isTeamTodoConflictError } from '../teamTodoApi';
 
 type ScheduleViewMode = 'people' | 'week' | 'month';
 type ScheduleTypeFilter = 'all' | 'hearing_preservation' | 'team';
+
+export interface TeamScheduleFailedEvent {
+  todo: TeamTodoItem;
+  actionKey: string;
+  draft: TeamTodoEventDraft;
+}
 
 interface TeamSchedulePageProps {
   cases: CaseSummary[];
@@ -43,6 +63,10 @@ interface TeamSchedulePageProps {
   onOpenSyncModal: () => void;
   onOpenTeamTodosModal: () => void;
   onRefreshDashboard: () => Promise<void>;
+  /** SSR/测试可注入权威快照；浏览器挂载后仍重新读取。 */
+  initialTeamOverview?: TeamTodoOverview;
+  initialErrorChannels?: TeamScheduleErrorChannels;
+  initialFailedEvents?: Record<string, TeamScheduleFailedEvent>;
 }
 
 function pad2(n: number): string {
@@ -75,20 +99,35 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   onOpenTodoDocument,
   onOpenSyncModal,
   onOpenTeamTodosModal,
-  onRefreshDashboard
+  onRefreshDashboard,
+  initialTeamOverview,
+  initialErrorChannels,
+  initialFailedEvents
 }) => {
   const [viewMode, setViewMode] = useState<ScheduleViewMode>('people');
   const [typeFilter, setTypeFilter] = useState<ScheduleTypeFilter>('all');
   const [showEmptyLanes, setShowEmptyLanes] = useState(false);
   const [weekAnchor, setWeekAnchor] = useState<Date>(() => new Date());
   const [monthAnchor, setMonthAnchor] = useState<Date>(() => new Date());
-  const [teamOverview, setTeamOverview] = useState<TeamTodoOverview | null>(null);
-  const [teamLoading, setTeamLoading] = useState(true);
-  const [teamError, setTeamError] = useState('');
+  const [teamOverview, setTeamOverview] = useState<TeamTodoOverview | null>(initialTeamOverview ?? null);
+  const [teamLoading, setTeamLoading] = useState(!initialTeamOverview);
+  const [errorChannels, setErrorChannels] = useState<TeamScheduleErrorChannels>(
+    initialErrorChannels ?? { readError: '', operationError: '' }
+  );
+  const teamError = errorChannels.readError;
+  const operationError = errorChannels.operationError;
+  const setReadError = (value: string) => setErrorChannels((current) => ({ ...current, readError: value }));
+  const setOperationError = (value: string) => setErrorChannels((current) => ({ ...current, operationError: value }));
   const [draggingTodoId, setDraggingTodoId] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const [mutatingId, setMutatingId] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
+  const [localConflictIds, setLocalConflictIds] = useState<Set<string>>(new Set());
+  const [failedEvents, setFailedEvents] = useState<Record<string, TeamScheduleFailedEvent>>(initialFailedEvents ?? {});
+  const overviewGuard = useRef(createTeamTodoOverviewGuard());
+  const eventRequestsRef = useRef<Record<string, AddTeamTodoEventInput>>({});
+  const createRequestRef = useRef<TeamTodoCreateRequestRef | null>(null);
+  const createSessionRef = useRef(0);
 
   // Inline create modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -101,21 +140,33 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   const caseMap = useMemo(() => new Map(cases.map((item) => [item.id, item.name])), [cases]);
   const today = dashboardData?.today || toIsoDate(new Date());
 
-  const loadTeamOverview = useCallback(async () => {
+  const loadTeamOverview = useCallback(async (options?: { preserveConflicts?: boolean }) => {
+    const token = overviewGuard.current.beginRead();
     setTeamLoading(true);
-    setTeamError('');
+    setErrorChannels((current) => beginTeamScheduleBackgroundRead(current));
     try {
       const overview = await api.getTeamTodoOverview();
+      if (!overviewGuard.current.isCurrent(token)) return;
       setTeamOverview(overview);
+      if (!options?.preserveConflicts) setLocalConflictIds(new Set());
     } catch (err) {
-      setTeamError(err instanceof Error ? err.message : String(err));
+      if (overviewGuard.current.isCurrent(token)) {
+        setReadError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setTeamLoading(false);
+      if (overviewGuard.current.isCurrent(token)) setTeamLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void loadTeamOverview();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadTeamOverview({ preserveConflicts: true });
+    }, 15000);
+    return () => {
+      window.clearInterval(timer);
+      overviewGuard.current.invalidateReads();
+    };
   }, [loadTeamOverview]);
 
   const refreshAll = async () => {
@@ -178,61 +229,106 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     };
   }, [teamOverview, showEmptyLanes, typeFilter, allDeadlines]);
 
-  const operatorKey = teamOverview?.currentOperator?.personKey || teamOverview?.members[0]?.personKey || '';
+  const operatorKey = getAvailableTeamTodoOperator(teamOverview);
+  const degraded = teamOverview ? hasTeamTodoDirectoryDegradation(teamOverview) : false;
+  const conflictPending = teamOverview ? hasTeamTodoOverviewConflict(teamOverview, localConflictIds) : false;
+  const canWriteTeam = Boolean(teamOverview && canCreateTeamTodo(teamOverview, operatorKey, localConflictIds));
 
-  const handleReassignTodo = async (todo: TeamTodoItem, targetAssigneeKey: string) => {
-    if (!operatorKey || todo.assignee === targetAssigneeKey || mutatingId) return;
+  function acceptUpdated(updated: TeamTodoItem) {
+    overviewGuard.current.invalidateReads();
+    setTeamLoading(false);
+    setTeamOverview((previous) => previous ? applyTeamTodoMutation(previous, updated) : previous);
+    setLocalConflictIds((previous) => {
+      const next = new Set(previous);
+      if (updated.status === 'conflict') next.add(updated.todoId);
+      else next.delete(updated.todoId);
+      return next;
+    });
+  }
+
+  function openCreate(assignee: string) {
+    if (!canWriteTeam) return;
+    createSessionRef.current += 1;
+    createRequestRef.current = null;
+    setNewAssignee(assignee);
+    setOperationError('');
+    setCreateOpen(true);
+  }
+
+  async function runEvent(todo: TeamTodoItem, input: TeamTodoEventDraft, retryActionKey?: string): Promise<boolean> {
+    const conflict = hasTeamTodoConflict(todo, localConflictIds);
+    if (!canWriteTeam || conflict || mutatingId) {
+      if (conflict) setOperationError('该任务状态待核对，已禁用办结、改派、拖拽与回复，请刷新读取权威记录。');
+      return false;
+    }
+    const actionKey = retryActionKey || JSON.stringify([todo.todoId, input.type, input.content || '', input.assigneePersonKey || '']);
+    const reusable = reuseTeamTodoEventRequest(eventRequestsRef.current, actionKey, () =>
+      buildTeamTodoEventRequest(todo, input, operatorKey, `sched-${input.type}-${todo.todoId}-${crypto.randomUUID()}`)
+    );
+    eventRequestsRef.current = reusable.requests;
+    const request = reusable.request;
+    overviewGuard.current.invalidateReads();
+    setTeamLoading(false);
     setMutatingId(todo.todoId);
     setNotice('');
+    setOperationError('');
     try {
-      const updated = await api.addTeamTodoEvent(todo.todoId, {
-        type: 'reassigned',
-        operatorPersonKey: operatorKey,
-        assigneePersonKey: targetAssigneeKey,
-        baseStatusEventId: getTeamTodoBaseStatusEventId(todo),
-        operationId: `sched-reassign-${todo.todoId}-${crypto.randomUUID().slice(0, 8)}`
+      const updated = await api.addTeamTodoEvent(todo.todoId, request);
+      acceptUpdated(updated);
+      const remaining = { ...eventRequestsRef.current };
+      delete remaining[actionKey];
+      eventRequestsRef.current = remaining;
+      setFailedEvents((previous) => {
+        const next = { ...previous };
+        delete next[todo.todoId];
+        return next;
       });
-      setTeamOverview((prev) => (prev ? applyTeamTodoMutation(prev, updated) : prev));
-      const targetName = teamTodoMemberName(teamOverview?.members || [], targetAssigneeKey);
-      setNotice(`已将任务指派给「${targetName}」`);
+      setNotice(input.type === 'reassigned'
+        ? `已将任务指派给「${teamTodoMemberName(teamOverview?.members || [], input.assigneePersonKey)}」`
+        : '已办结该团队任务');
+      return true;
     } catch (err) {
-      setTeamError(`改派失败：${err instanceof Error ? err.message : String(err)}`);
+      const isConflict = isTeamTodoConflictError(err);
+      if (isConflict) {
+        setLocalConflictIds((previous) => new Set(previous).add(todo.todoId));
+        const remaining = { ...eventRequestsRef.current };
+        delete remaining[actionKey];
+        eventRequestsRef.current = remaining;
+        setFailedEvents((previous) => {
+          const next = { ...previous };
+          delete next[todo.todoId];
+          return next;
+        });
+        await loadTeamOverview();
+        setOperationError('任务已在其他成员处变更，已刷新权威概览；请依据最新状态重新操作。');
+      } else {
+        setFailedEvents((previous) => ({ ...previous, [todo.todoId]: { todo, actionKey, draft: input } }));
+        setOperationError(`${input.type === 'reassigned' ? '改派' : '办结'}失败：${err instanceof Error ? err.message : String(err)}；重试将复用完整原请求与防重复标识。`);
+      }
+      return false;
     } finally {
       setMutatingId(null);
       setDraggingTodoId(null);
       setDragOverKey(null);
     }
+  }
+
+  const handleReassignTodo = async (todo: TeamTodoItem, targetAssigneeKey: string) => {
+    if (todo.assignee === targetAssigneeKey) return;
+    await runEvent(todo, { type: 'reassigned', assigneePersonKey: targetAssigneeKey });
   };
 
   const handleCompleteTodo = async (todo: TeamTodoItem) => {
-    if (!operatorKey || mutatingId) return;
-    setMutatingId(todo.todoId);
-    setNotice('');
-    try {
-      const updated = await api.addTeamTodoEvent(todo.todoId, {
-        type: 'completed',
-        operatorPersonKey: operatorKey,
-        baseStatusEventId: getTeamTodoBaseStatusEventId(todo),
-        operationId: `sched-done-${todo.todoId}-${crypto.randomUUID().slice(0, 8)}`
-      });
-      setTeamOverview((prev) => (prev ? applyTeamTodoMutation(prev, updated) : prev));
-      setNotice('已办结该团队任务');
-    } catch (err) {
-      setTeamError(`办结失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setMutatingId(null);
-    }
+    await runEvent(todo, { type: 'completed' });
   };
 
   const handleCreateTodo = async (event: React.FormEvent) => {
     event.preventDefault();
     const content = newContent.trim();
-    if (!content || !operatorKey || creating) return;
-    setCreating(true);
-    setTeamError('');
-    try {
+    if (!content || !canWriteTeam || creating) return;
+    const reusable = reuseTeamTodoCreateRequest(createRequestRef.current, createSessionRef.current, () => {
       const pickedCase = cases.find((item) => item.id === newCaseId);
-      const created = await api.createTeamTodo({
+      return {
         content,
         recordedByPersonKey: operatorKey,
         assigneePersonKey: newAssignee || operatorKey,
@@ -241,15 +337,31 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
         caseNameSnapshot: pickedCase?.name,
         source: 'workbench',
         operationId: `sched-create-${crypto.randomUUID()}`
-      });
-      setTeamOverview((prev) => (prev ? applyTeamTodoMutation(prev, created) : prev));
+      };
+    });
+    createRequestRef.current = reusable;
+    const request = reusable.request;
+    overviewGuard.current.invalidateReads();
+    setTeamLoading(false);
+    setCreating(true);
+    setOperationError('');
+    try {
+      const created = await api.createTeamTodo(request);
+      acceptUpdated(created);
+      createRequestRef.current = null;
       setCreateOpen(false);
       setNewContent('');
       setNewDueAt('');
       setNewCaseId('');
       setNotice('已创建并指派团队任务');
     } catch (err) {
-      setTeamError(`创建任务失败：${err instanceof Error ? err.message : String(err)}`);
+      if (isTeamTodoConflictError(err)) {
+        createRequestRef.current = null;
+        await loadTeamOverview();
+        setOperationError('创建时检测到并发变化，已刷新权威概览；请核对后重新创建。');
+      } else {
+        setOperationError(`创建任务失败：${err instanceof Error ? err.message : String(err)}；重试将复用完整原请求与防重复标识。`);
+      }
     } finally {
       setCreating(false);
     }
@@ -393,13 +505,10 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
             </button>
             <button
               type="button"
-              disabled={!teamOverview?.configured || !operatorKey}
-              onClick={() => {
-                setNewAssignee(operatorKey);
-                setCreateOpen(true);
-              }}
+              disabled={!canWriteTeam}
+              onClick={() => openCreate(operatorKey)}
               className="brand-primary flex h-8 items-center gap-1.5 px-3.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-45"
-              title={teamOverview?.configured ? '新增并指派团队任务' : '请先在「团队待办设置」中配置团队目录'}
+                      title={degraded ? '团队目录不可用，当前仅展示离线快照' : conflictPending ? '存在状态待核对任务，请先刷新核对' : teamOverview?.configured ? '新增并指派团队任务' : '请先在「团队待办设置」中配置团队目录'}
             >
               <Plus className="h-3.5 w-3.5" />
               新增任务 / 派活
@@ -414,7 +523,34 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
           </div>
         )}
         {teamError && (
-          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700">{teamError}</div>
+          <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700">
+            {teamError}
+          </div>
+        )}
+        {(operationError || Object.keys(failedEvents).length > 0) && (
+          <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700">
+            {operationError && <p>{operationError}</p>}
+            {Object.entries(failedEvents).map(([todoId, failed]) => (
+              <button
+                key={todoId}
+                type="button"
+                disabled={!canWriteTeam || mutatingId === todoId || hasTeamTodoConflict(failed.todo, localConflictIds)}
+                onClick={() => void runEvent(failed.todo, failed.draft, failed.actionKey)}
+                className="mt-1 font-medium underline cursor-pointer disabled:opacity-45"
+              >重试原操作：{failed.todo.content.slice(0, 30)}</button>
+            ))}
+          </div>
+        )}
+        {conflictPending && (
+          <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-800">
+            存在状态待核对的团队任务，已禁用创建、办结、改派、拖拽与回复；请刷新并先核对权威时间线。
+          </div>
+        )}
+        {Boolean(teamOverview?.issues.length) && (
+          <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-800">
+            <strong>{degraded ? '团队目录不可用，当前仅展示最近一次离线快照，已禁用全部写入。' : '团队记录存在待核对问题，请先刷新确认。'}</strong>
+            {teamOverview?.issues.map((issue, index) => <p key={`${issue.code}-${issue.todoId || index}`} className="mt-1">{issue.message}</p>)}
+          </div>
         )}
 
         {/* 近期关键庭期 / 保全横条 */}
@@ -511,7 +647,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                       {typeFilter !== 'hearing_preservation' && col.items.map((todo) => (
                         <article
                           key={todo.todoId}
-                          draggable={Boolean(operatorKey)}
+                          draggable={canWriteTeam && !hasTeamTodoConflict(todo, localConflictIds)}
                           onDragStart={(e) => {
                             e.dataTransfer.setData('text/team-todo-id', todo.todoId);
                             setDraggingTodoId(todo.todoId);
@@ -539,7 +675,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                             )}
                             <button
                               type="button"
-                              disabled={mutatingId === todo.todoId || !operatorKey}
+                              disabled={mutatingId === todo.todoId || !canWriteTeam || hasTeamTodoConflict(todo, localConflictIds)}
                               onClick={() => void handleCompleteTodo(todo)}
                               className="inline-flex items-center gap-1 font-medium text-[#9f1e3a] hover:underline cursor-pointer disabled:opacity-45"
                             >
@@ -569,13 +705,10 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                         </button>
                       ))}
 
-                      {operatorKey && (
+                      {canWriteTeam && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setNewAssignee(col.personKey);
-                            setCreateOpen(true);
-                          }}
+                          onClick={() => openCreate(col.personKey)}
                           className="w-full rounded-lg border border-dashed border-slate-300 py-2 text-center text-xs text-slate-500 hover:border-[#b42343] hover:text-[#9f1e3a] cursor-pointer"
                         >
                           + 给 {col.name} 新增任务
@@ -845,8 +978,8 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
             </label>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setCreateOpen(false)} className="btn-secondary px-3.5 py-1.5 text-xs cursor-pointer">取消</button>
-              <button type="submit" disabled={creating || !newContent.trim()} className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-50">
-                {creating ? '保存中…' : '确认派发'}
+              <button type="submit" disabled={creating || !newContent.trim() || !canWriteTeam} className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-50">
+                {creating ? '保存中…' : createRequestRef.current ? '重试原请求' : '确认派发'}
               </button>
             </div>
           </form>

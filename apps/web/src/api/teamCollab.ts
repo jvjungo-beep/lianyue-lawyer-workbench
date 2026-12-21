@@ -1,5 +1,5 @@
 import type {
-  CaseLogEntry,
+  CaseLogEntry, TeamLogAction, TeamLogStatus,
   CaseLogUpdateInput,
   CaseTodosLogsBatchOperation,
   CaseTodosLogsBatchResult,
@@ -21,6 +21,10 @@ import { req } from './client';
 
 /** 模块 3：团队办案日志与多用户任务管理（单案日志、待办转日志、双栏批量事务、每日日志与团队待办）。 */
 export const teamCollabApi = {
+  teamLogs: (caseId: string, action?: TeamLogAction) =>
+    req<{ logs: CaseLogEntry[]; status: TeamLogStatus; shared: string[] }>(`/api/cases/${encodeURIComponent(caseId)}/team-logs`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action ?? null)
+    }),
   listCaseLogs: (caseId: string) =>
     req<{ logs: CaseLogEntry[] }>(`/api/cases/${encodeURIComponent(caseId)}/logs`),
   addCaseLog: (caseId: string, entry: { date: string; content: string; operationId: string; authorId: string }) =>

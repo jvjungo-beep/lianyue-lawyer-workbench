@@ -21,6 +21,7 @@ import {
   type CaseActivationToken,
   type LedgerStatus
 } from './api';
+import { readCaseLogCount } from './caseLogTeam';
 import { LedgerOnboarding } from './components/LedgerOnboarding';
 import { TopBar } from './components/TopBar';
 import { FolderTree } from './components/FolderTree';
@@ -932,13 +933,31 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!currentCaseId || viewMode !== 'case') return;
     let active = true;
+    const caseId = currentCaseId;
     Promise.all([
-      api.listDeadlines(currentCaseId).catch(() => ({ deadlines: [] })),
-      api.listCaseLogs(currentCaseId).catch(() => ({ logs: [] }))
-    ]).then(([dlRes, logRes]) => {
+      api.listDeadlines(caseId).catch(() => ({ deadlines: [] })),
+      readCaseLogCount(
+        caseId,
+        async () => {
+          try {
+            return (await api.listCaseLogs(caseId)).logs;
+          } catch {
+            return [];
+          }
+        },
+        async () => {
+          try {
+            const result = await api.teamLogs(caseId);
+            return { caseId, logs: result.logs, shared: result.shared };
+          } catch {
+            return { caseId, logs: [], shared: [] };
+          }
+        }
+      ).catch(() => 0)
+    ]).then(([dlRes, combinedLogCount]) => {
       if (!active) return;
       setTodoPendingCount(dlRes.deadlines.filter((d) => d.status === 'pending').length);
-      setLogCount(logRes.logs.length);
+      setLogCount(combinedLogCount);
     });
     return () => { active = false; };
   }, [currentCaseId, viewMode, caseDeadlineRefreshKey]);
@@ -1515,6 +1534,7 @@ export const App: React.FC = () => {
                     setShowPreviewSynced(true);
                   }}
                   onDataChanged={() => setCaseDeadlineRefreshKey((k) => k + 1)}
+                  onLogsLoaded={(_logs, view) => setLogCount(view.totalCount)}
                   onNotify={notify}
                 />
               </section>
