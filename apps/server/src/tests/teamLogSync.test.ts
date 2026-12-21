@@ -194,7 +194,7 @@ test('案件移除事务取消未发 create/update，withdraw 无 enabled 仍发
   const pendingCreate = addCaseLog('lifecycle-main', { date, content: '尚未发布即移除', operationId: 'lifecycle-pending-create', authorId: a.authorId });
   updateCaseLog('lifecycle-main', updated.id, { content: '尚未发布的修订' });
   deleteCaseLog('lifecycle-main', withdrawn.id);
-  const templatePayload = JSON.parse(String(getDb().prepare('SELECT payload FROM team_log_outbox WHERE log_id=?').get(withdrawn.id)?.payload));
+  const templatePayload = JSON.parse(String(getDb().prepare('SELECT payload FROM team_log_outbox WHERE log_id=? ORDER BY rowid DESC LIMIT 1').get(withdrawn.id)?.payload));
   const invalidOperationId = randomUUID();
   getDb().prepare('INSERT INTO team_log_outbox(op,scope,case_id,log_id,payload) VALUES(?,?,?,?,?)').run(
     invalidOperationId, a.scope, 'lifecycle-other', randomUUID(), JSON.stringify({
@@ -207,19 +207,20 @@ test('案件移除事务取消未发 create/update，withdraw 无 enabled 仍发
   const { dismissCase } = await import('../caseDismissalService.js');
   await dismissCase('lifecycle-main');
 
-  const cancelled = getDb().prepare('SELECT log_id,sent FROM team_log_outbox WHERE log_id IN (?,?) ORDER BY log_id')
-    .all(pendingCreate.id, updated.id);
+  const cancelled = (getDb().prepare('SELECT log_id,payload,sent,blocked_reason FROM team_log_outbox WHERE log_id IN (?,?) ORDER BY rowid')
+    .all(pendingCreate.id, updated.id) as Array<{ log_id: string; payload: string; sent: number; blocked_reason: string | null }>)
+    .filter(row => row.log_id === pendingCreate.id || JSON.parse(row.payload).kind === 'update');
   assert.equal(getDb().prepare('SELECT enabled FROM team_log_settings WHERE scope=? AND case_id=?').get(a.scope, 'lifecycle-main')?.enabled, 0);
+  assert.equal(cancelled.length, 2);
   assert.ok(cancelled.every(row => row.sent === 2), 'pending create/update 必须取消而不是物理删除');
-  const cancellationReasons = getDb().prepare('SELECT blocked_reason FROM team_log_outbox WHERE log_id IN (?,?)').all(pendingCreate.id, updated.id);
-  assert.ok(cancellationReasons.every(row => typeof row.blocked_reason === 'string' && row.blocked_reason.length > 0), '取消原因必须可审计');
-  assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(withdrawn.id)?.sent, 0);
+  assert.ok(cancelled.every(row => typeof row.blocked_reason === 'string' && row.blocked_reason.length > 0), '取消原因必须可审计');
+  assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE log_id=? ORDER BY rowid DESC LIMIT 1').get(withdrawn.id)?.sent, 0);
   assert.equal(getDb().prepare('SELECT 1 FROM case_identity_bindings WHERE local_case_id=?').get('lifecycle-main'), undefined);
   fs.renameSync(a.root + '-offline', a.root);
 
   assert.equal(await refreshTeamLogs(), true, '只有 pending withdraw 时也必须刷新并保持监听');
-  const withdrawPayload = JSON.parse(String(getDb().prepare('SELECT payload FROM team_log_outbox WHERE log_id=?').get(withdrawn.id)?.payload));
-  assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(withdrawn.id)?.sent, 1);
+  const withdrawPayload = JSON.parse(String(getDb().prepare('SELECT payload FROM team_log_outbox WHERE log_id=? ORDER BY rowid DESC LIMIT 1').get(withdrawn.id)?.payload));
+  assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE log_id=? ORDER BY rowid DESC LIMIT 1').get(withdrawn.id)?.sent, 1);
   assert.equal(fs.existsSync(path.join(a.root, '甲', 'events', withdrawn.id, withdrawPayload.operationId + '.json')), true);
   assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(otherPending.id)?.sent, 0, 'pause 的其他案件不应误发');
 
@@ -248,7 +249,7 @@ test('案件删除回滚时同步设置和 outbox 取消状态一并回滚', asy
   assert.ok(db.prepare('SELECT local_case_id FROM case_identity_bindings WHERE local_case_id=?').get('lifecycle-rollback'));
   assert.equal(db.prepare('SELECT enabled FROM team_log_settings WHERE scope=? AND case_id=?').get(a.scope, 'lifecycle-rollback')?.enabled, 1);
   assert.equal(db.prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(pending.id)?.sent, 0);
-  assert.equal(db.prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(withdrawn.id)?.sent, 0);
+  assert.equal(db.prepare('SELECT sent FROM team_log_outbox WHERE log_id=? ORDER BY rowid DESC LIMIT 1').get(withdrawn.id)?.sent, 0);
 });
 
 test('双机独立成员映射进入 scope：解除后隔离旧缓存与 unseen，切回恢复各自发送队列', async () => {

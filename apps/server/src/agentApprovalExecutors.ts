@@ -3,7 +3,8 @@ import { bulkDismissCases, dismissCase } from './caseDismissalService.js';
 import { cancelDailyCaseLogItem, deleteCaseLog } from './caseLogService.js';
 import { executeDeleteCaseTodosLogs } from './caseTodosLogsBatchService.js';
 import { closeCaseWatcher, deleteDocument } from './caseManager.js';
-import { deleteCaseRow } from './db.js';
+import { deleteCaseRow, getDb } from './db.js';
+import { prepareTeamLogsForCaseRemoval } from './modules/teamCollab/teamLogLifecycle.js';
 import { closeCaseRuntime } from './dshBridge.js';
 import { syncLedgerFiles } from './ledgerService.js';
 import { deleteDeadline } from './workflowService.js';
@@ -21,7 +22,16 @@ export function registerAllAgentExecutors(): void {
   registerAgentExecutor('delete_case', async (args: { caseId: string }) => {
     await closeCaseRuntime(args.caseId);
     await closeCaseWatcher(args.caseId);
-    deleteCaseRow(args.caseId);
+    const db = getDb();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      prepareTeamLogsForCaseRemoval(db, args.caseId);
+      deleteCaseRow(args.caseId);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
     syncLedgerFiles();
     return { ok: true };
   });

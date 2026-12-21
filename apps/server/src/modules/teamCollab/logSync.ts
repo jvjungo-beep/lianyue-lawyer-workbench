@@ -9,6 +9,7 @@ import { getTeamTodoConfig } from '../../teamTodoService.js';
 import { confirmMember } from './member.js';
 import { localCase, portableCase, linkCase } from './cases.js';
 import { checkChange, latestChanges, publishChange, scanMember, type LogChange } from './logFiles.js';
+import { ensureTeamLogLifecycleSchema } from './teamLogLifecycle.js';
 
 function init(db: DatabaseSync) {
   db.exec(`
@@ -24,6 +25,7 @@ function init(db: DatabaseSync) {
       scope TEXT NOT NULL, op TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope,op)
     );
   `);
+  ensureTeamLogLifecycleSchema(db);
 }
 const digest = (input: unknown) => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 function context(config: TeamTodoConfig) {
@@ -106,13 +108,28 @@ function mergeFiles(db: DatabaseSync, config: TeamTodoConfig, scope: string, iss
 }
 
 function flush(db: DatabaseSync, scope: string, member: TeamPerson) {
-  const pending = db.prepare(`SELECT o.* FROM team_log_outbox o JOIN team_log_settings s
-    ON o.scope=s.scope AND o.case_id=s.case_id WHERE o.scope=? AND s.enabled=1 AND sent=0 ORDER BY o.rowid`).all(scope);
+  const pending = db.prepare('SELECT * FROM team_log_outbox WHERE scope=? AND sent=0 ORDER BY rowid').all(scope);
   for (const job of pending) {
-    const c = JSON.parse(String(job.payload)) as LogChange;
-    if (portableCase(String(job.case_id)) !== c.portableCaseId) throw new Error('案件绑定发生变化，请核对后再共享');
+    let c: LogChange;
+    try {
+      c = JSON.parse(String(job.payload)) as LogChange;
+      if (c.kind !== 'withdraw' && !enabled(db, scope, String(job.case_id))) continue;
+      checkChange(c, member);
+      if (c.kind !== 'withdraw') {
+        const registered = db.prepare('SELECT 1 FROM cases WHERE id=?').get(job.case_id);
+        const binding = db.prepare('SELECT portable_id FROM case_identity_bindings WHERE local_case_id=?').get(job.case_id);
+        if (!registered) throw new Error('案件已不存在，取消尚未发布的日志');
+        if (binding?.portable_id !== c.portableCaseId) throw new Error('案件绑定不存在或已变化，取消尚未发布的日志');
+      }
+    } catch (error) {
+      // 数据或绑定无效是永久错误：逐条隔离并保留下一条案件任务，不能拖死整个 scope。
+      db.prepare('UPDATE team_log_outbox SET sent=2, blocked_reason=?, blocked_at=? WHERE op=? AND sent=0')
+        .run(error instanceof Error ? error.message : String(error), new Date().toISOString(), job.op);
+      continue;
+    }
+    // 目录离线、身份文件暂不可用或原子发布冲突仍按瞬时故障上抛，保留 sent=0 等待重试。
     publishChange(c, member);
-    db.prepare('UPDATE team_log_outbox SET sent=1 WHERE op=?').run(c.operationId);
+    db.prepare('UPDATE team_log_outbox SET sent=1, blocked_reason=NULL, blocked_at=NULL WHERE op=?').run(c.operationId);
   }
 }
 
@@ -161,6 +178,18 @@ export async function teamLogs(caseId: string, action?: TeamLogAction) {
   };
   const logs: CaseLogEntry[] = [];
   const shared = new Set<string>();
+  const readOutboxStatus = () => {
+    shared.clear();
+    status.pending = 0;
+    status.published = 0;
+    const jobs = db.prepare('SELECT log_id,sent FROM team_log_outbox WHERE scope=? AND case_id=?').all(scope, caseId);
+    for (const job of jobs) {
+      shared.add(String(job.log_id));
+      if (Number(job.sent) === 0) status.pending++;
+      else if (Number(job.sent) === 1) status.published++;
+    }
+  };
+  readOutboxStatus();
   if (!active || !member) return { logs, status, shared };
   if (action?.action === 'preview' || action?.action === 'migrate') {
     const list = preview(db, caseId, scope, member);
@@ -200,12 +229,7 @@ export async function teamLogs(caseId: string, action?: TeamLogAction) {
   status.unmapped = [...unknown.values()];
   status.issues = issues;
   status.degraded = issues.length > 0;
-  const jobs = db.prepare('SELECT log_id,sent FROM team_log_outbox WHERE scope=? AND case_id=?').all(scope, caseId);
-  for (const job of jobs) {
-    shared.add(String(job.log_id));
-    if (!job.sent) status.pending++;
-    else status.published++;
-  }
+  readOutboxStatus();
   const localIds = new Set(db.prepare('SELECT id FROM case_logs WHERE case_id=?').all(caseId).map(r => r.id));
   for (const c of changes) {
     if (resolve(c.portableCaseId) !== caseId || localIds.has(c.logId) ||
@@ -221,8 +245,14 @@ export async function teamLogs(caseId: string, action?: TeamLogAction) {
 export async function refreshTeamLogs() {
   const db = getDb();
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_log_settings'").get()) return;
+  init(db);
   const scope = context(readTeamTodoConfig()).scope;
-  if (!db.prepare('SELECT 1 FROM team_log_settings WHERE scope=? AND enabled=1').get(scope)) return;
+  const hasEnabled = db.prepare('SELECT 1 FROM team_log_settings WHERE scope=? AND enabled=1').get(scope);
+  const pending = db.prepare('SELECT payload FROM team_log_outbox WHERE scope=? AND sent=0').all(scope);
+  const hasPendingWithdraw = pending.some(job => {
+    try { return JSON.parse(String(job.payload)).kind === 'withdraw'; } catch { return false; }
+  });
+  if (!hasEnabled && !hasPendingWithdraw) return;
   const config = await getTeamTodoConfig();
   if (getDb() === db && context(config).scope === scope) {
     gather(db, config);
