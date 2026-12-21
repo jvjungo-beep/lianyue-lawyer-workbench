@@ -19,7 +19,7 @@ function StatefulDraft() {
 test('Word/历史覆盖层只隐藏而不卸载有状态草稿子树', async () => {
   const revision = await import('./components/drafting/Revision');
   const Visibility = (revision as unknown as {
-    DraftingVisibility?: React.ComponentType<{ hidden: boolean; children: React.ReactElement }>;
+    DraftingVisibility?: React.ComponentType<{ hidden: boolean; children?: React.ReactElement }>;
   }).DraftingVisibility;
   assert.equal(typeof Visibility, 'function');
   const html = renderToStaticMarkup(

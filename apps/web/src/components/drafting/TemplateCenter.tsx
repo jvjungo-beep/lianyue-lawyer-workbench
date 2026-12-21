@@ -2,7 +2,7 @@ import { DraftAudit } from './DraftAudit';
 import { paragraphs } from '../../draftAudit';
 import { BatchWorkspace } from './BatchWorkspace';
 import type { BatchDoc } from '../../draftBatch';
-import { Compare, Presets } from './Revision';
+import { Compare, DraftingVisibility, Presets } from './Revision';
 import { RevisionOperationGuard, restartRevisionOperation, revision, runRevisionOperation } from '../../revision';
 import { applySuggestion, isDraftingDirty, type Suggestion } from '../../drafting';
 import { FileTarget, guardFileDrop } from './FileTarget';
@@ -481,15 +481,14 @@ export function Fill({
     }
   }
   let cursor = 0;
-  if (word)
-    return (
-      <React.Suspense fallback={<p>加载排版…</p>}>
-        <WordCopy file={word} close={() => show(undefined)} />
-      </React.Suspense>
-    );
   return (
     <>
-      <header>
+      {word && (
+        <React.Suspense fallback={<p>加载排版…</p>}>
+          <WordCopy file={word} close={() => show(undefined)} />
+        </React.Suspense>
+      )}
+      <header hidden={!!word} style={{ display: word ? 'none' : undefined }}>
         <button
           disabled={operationLocked || !!(batch && tip)}
           onClick={() => {
@@ -517,7 +516,8 @@ export function Fill({
         <b>{caption(item)}</b>
         <small>内部草稿 · 尚余 {missing} 项 · 不自动保存</small>
       </header>
-      <div className={'tc-shell tc-fill rev-shell' + (focus ? ' rev-focus' : '')}>
+      <DraftingVisibility hidden={!!word}>
+        <div className={'tc-shell tc-fill rev-shell' + (focus ? ' rev-focus' : '')}>
         <aside>
           <h3>材料与参考</h3>
           <PersonalStyle
@@ -813,7 +813,8 @@ export function Fill({
             下载内部草稿
           </button>
         </aside>
-      </div>
+        </div>
+      </DraftingVisibility>
     </>
   );
 }

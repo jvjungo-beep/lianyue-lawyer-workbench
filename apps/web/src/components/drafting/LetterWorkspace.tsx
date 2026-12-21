@@ -1,5 +1,5 @@
 import { DraftAudit } from './DraftAudit';
-import { Compare, Presets } from './Revision';
+import { Compare, DraftingVisibility, Presets } from './Revision';
 import { FileTarget, guardFileDrop } from './FileTarget';
 import { PersonalStyle } from './PersonalStyle';
 import { ReferenceStyle } from './ReferenceStyle';
@@ -293,15 +293,17 @@ function Editor({
       previewVersion({ ...v, id: key, version: n });
     });
   }
-  if (word)
-    return (
-      <React.Suspense fallback={<div className="letter-work">准备 Word 编辑器…</div>}>
-        <WordCopy file={word} close={() => setWord(undefined)} />
-      </React.Suspense>
-    );
   return (
-    <div
-      className={'letter-work' + (focus ? ' lw-focus' : '')}
+    <>
+      {word && (
+        <React.Suspense fallback={<div className="letter-work">准备 Word 编辑器…</div>}>
+          <WordCopy file={word} close={() => setWord(undefined)} />
+        </React.Suspense>
+      )}
+      <div
+        className={'letter-work' + (focus ? ' lw-focus' : '')}
+        hidden={!!word}
+        style={{ display: word ? 'none' : undefined }}
       role="dialog"
       onDragOver={guardFileDrop}
       onDrop={guardFileDrop}
@@ -343,7 +345,7 @@ function Editor({
           <button onClick={() => error('')}>关闭提示</button>
         </div>
       )}
-      {history ? (
+      <DraftingVisibility hidden={!history}>
         <div className="lw-history">
           <button onClick={() => showHistory(false)}>返回起草</button>
           <h2>本事项草稿与版本</h2>
@@ -381,7 +383,8 @@ function Editor({
             </>
           )}
         </div>
-      ) : (
+      </DraftingVisibility>
+      <DraftingVisibility hidden={history}>
         <fieldset disabled={!!busy} className="lw-grid">
           <section>
             <h2>
@@ -752,8 +755,9 @@ function Editor({
             )}
           </section>
         </fieldset>
-      )}
-    </div>
+      </DraftingVisibility>
+      </div>
+    </>
   );
 }
 
