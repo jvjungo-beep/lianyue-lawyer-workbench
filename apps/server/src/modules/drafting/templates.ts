@@ -4,48 +4,43 @@ import { createHash } from 'node:crypto';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { privateDir, fail } from './index.js';
 import { atomicPublishImmutableFile } from '../../nutstoreGuard.js';
+import { assertValidXml10Text, decodeXmlEntities, encodeXmlText } from './xmlText.js';
 
 const key = 'word/document.xml',
   slot = /【[^【】\n]*】/g;
 const paragraphs = /<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
 const runs = /(<w:t(?:\s[^>]*?)?>)([^<]*)(<\/w:t>)/g;
-function decode(s: string) {
-  return s
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
-}
-function encode(s: string) {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
 function unpack(data: Buffer) {
   if (data.length > 8 * 1024 * 1024) fail('模板超过 8 MiB');
   let size = 0;
   const files = unzipSync(data, {
     filter: (f) => {
       size += f.originalSize;
-      if (
-        size > 32 * 1024 * 1024 ||
-        /(?:^|\/)\.\.\/|vbaProject|embeddings\/|activeX|comments\d*\.xml/i.test(f.name)
-      )
+      if (size > 32 * 1024 * 1024 || /(?:^|\/)\.\.\/|vbaProject|embeddings\/|activeX/i.test(f.name))
         fail('模板含不支持的对象或尺寸过大');
       return true;
     },
   });
   if (!files[key]) fail('无法读取 DOCX 正文');
+  const storyPart = /^word\/(?:document|header\d*|footer\d*|footnotes|endnotes|comments\d*|glossary\/document)\.xml$/i;
+  const dangerous =
+    /<w:(?:ins|del|delText|delInstrText|moveFrom|moveTo|moveFromRangeStart|moveFromRangeEnd|moveToRangeStart|moveToRangeEnd|customXmlInsRangeStart|customXmlInsRangeEnd|customXmlDelRangeStart|customXmlDelRangeEnd|customXmlMoveFromRangeStart|customXmlMoveFromRangeEnd|customXmlMoveToRangeStart|customXmlMoveToRangeEnd|cellIns|cellDel|cellMerge|numberingChange|[a-z]+PrChange|txbxContent|vanish|webHidden|specVanish|altChunk|fldSimple|fldChar|instrText)\b|<(?:v:textbox|wps:txbx)\b/i;
   for (const [name, bytes] of Object.entries(files)) {
     if (name.endsWith('.rels') && /TargetMode\s*=\s*["']External/i.test(strFromU8(bytes)))
       fail('请先移除外部链接');
+    if (!name.toLowerCase().endsWith('.xml')) continue;
+    const partXml = strFromU8(bytes);
+    if (/<!DOCTYPE/i.test(partXml)) fail('模板不得包含 DOCTYPE');
+    if (!storyPart.test(name)) continue;
+    if (dangerous.test(partXml)) fail('请先清理修订、隐藏文字、文本框和活动域');
+    const text = [...partXml.matchAll(runs)].map((match) => decodeXmlEntities(match[2])).join('');
+    if (name !== key && text.trim()) fail('页眉、页脚、脚注、尾注和批注不得保留可见文字');
   }
   const xml = strFromU8(files[key]);
-  if (/<w:(?:ins|del|txbxContent|vanish|altChunk)\b|<!DOCTYPE/.test(xml))
-    fail('请先清理修订、隐藏文字和文本框');
   return { files, xml };
 }
 function line(p: string) {
-  return [...p.matchAll(runs)].map((m) => decode(m[2])).join('');
+  return [...p.matchAll(runs)].map((m) => decodeXmlEntities(m[2])).join('');
 }
 export function parseTemplate(data: Buffer) {
   const { xml } = unpack(data);
@@ -56,6 +51,9 @@ export function parseTemplate(data: Buffer) {
   return lines;
 }
 export function renderTemplate(data: Buffer, values: string[], parties: Record<string, string[]> = {}) {
+  for (const value of values) assertValidXml10Text(value, '填写内容含 XML 1.0 不允许的字符');
+  for (const names of Object.values(parties))
+    for (const name of names) assertValidXml10Text(name, '当事人内容含 XML 1.0 不允许的字符');
   const { files, xml } = unpack(data);
   let index = 0,
     row = -1,
@@ -81,14 +79,14 @@ export function renderTemplate(data: Buffer, values: string[], parties: Record<s
       used++;
       const style = p.match(/<w:pPr>[\s\S]*?<\/w:pPr>/)?.[0] || '';
       return names
-        .map((n) => '<w:p>' + style + '<w:r><w:t>' + role + '：' + encode(n.trim()) + '</w:t></w:r></w:p>')
+        .map((n) => '<w:p>' + style + '<w:r><w:t>' + role + '：' + encodeXmlText(n.trim()) + '</w:t></w:r></w:p>')
         .join('');
     }
     if (!matches.length) return p;
     // Replace from the end of each Word run to keep original offsets stable.
     let offset = 0;
     return p.replace(runs, (_, open, raw, close) => {
-      let s = decode(raw);
+      let s = decodeXmlEntities(raw);
       const end = offset + s.length;
       for (const m of [...matches].reverse()) {
         if (m.end <= offset || m.start >= end) continue;
@@ -98,7 +96,7 @@ export function renderTemplate(data: Buffer, values: string[], parties: Record<s
           s.slice(m.end - offset);
       }
       offset = end;
-      return open + encode(s).replace(/\r?\n/g, '</w:t><w:br/><w:t>') + close;
+      return open + encodeXmlText(s).replace(/\r\n|\r|\n/g, '</w:t><w:br/><w:t>') + close;
     });
   });
   if (used !== Object.keys(parties).length || !index || index !== values.length || !body.includes('<w:body>'))
