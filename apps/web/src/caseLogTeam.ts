@@ -43,6 +43,14 @@ export interface TeamLogQueryResult {
   status: TeamLogStatus;
 }
 
+export function shouldRunTeamLogBackgroundRead(input: {
+  hidden: boolean;
+  busy: boolean;
+  preview: boolean;
+}): boolean {
+  return !input.hidden && !input.busy && !input.preview;
+}
+
 export interface TeamLogRunResult extends TeamLogQueryResult {
   /** true 表示原 action 未执行，仅完成了无 action 的权威读取。 */
   scopeRecovered: boolean;

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { CaseLogEntry, TeamLogAction, TeamLogStatus } from '@litigation/shared';
 import { api } from '../api';
-import { runTeamLogActionWithScopeRecovery } from '../caseLogTeam';
+import { runTeamLogActionWithScopeRecovery, shouldRunTeamLogBackgroundRead } from '../caseLogTeam';
 import { TEAM_TODO_SETTINGS_CHANGED_EVENT } from '../teamTodo';
 
 interface Props {
@@ -52,17 +52,29 @@ export function TeamLogControls({ caseId, author, revision, onRecords, initialSt
     return () => { seq.current++; };
   }, [caseId, revision]);
   useEffect(() => {
-    const refresh = () => { if (!document.hidden && !busy) void run(); };
+    const refresh = () => {
+      if (shouldRunTeamLogBackgroundRead({
+        hidden: document.hidden,
+        busy,
+        preview: Boolean(state?.preview)
+      })) void run();
+    };
     window.addEventListener('focus', refresh);
     window.addEventListener(TEAM_TODO_SETTINGS_CHANGED_EVENT, refresh);
     return () => {
       window.removeEventListener('focus', refresh);
       window.removeEventListener(TEAM_TODO_SETTINGS_CHANGED_EVENT, refresh);
     };
-  }, [caseId, busy]);
+  }, [caseId, busy, state?.preview]);
   useEffect(() => {
-    if (!state || state.preview || busy) return;
-    const timer = window.setInterval(() => { if (!document.hidden) void run(); }, 15000);
+    if (!state) return;
+    const timer = window.setInterval(() => {
+      if (shouldRunTeamLogBackgroundRead({
+        hidden: document.hidden,
+        busy,
+        preview: Boolean(state.preview)
+      })) void run();
+    }, 15000);
     return () => window.clearInterval(timer);
   }, [state, busy]);
 
