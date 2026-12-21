@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { MIME_BY_EXT, intakePreviewMime, sendIntakeOriginal } from './shared.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -48,10 +48,12 @@ import {
   type IntakeCommitAssignment
 } from '../intakeEngine.js';
 import {
+  cancelStandaloneTodo,
   completeStandaloneTodo,
   createStandaloneTodo,
   getStandaloneTodo,
-  listStandaloneTodos
+  listStandaloneTodos,
+  rescheduleStandaloneTodo
 } from '../standaloneTodoService.js';
 import { findWechatCourtSource } from '../wechatChannel/courtSources.js';
 import { archiveStandaloneWechatTodo, recommendWechatCourtArchive } from '../wechatChannel/courtArchive.js';
@@ -72,6 +74,7 @@ import {
   type SaveWechatFileResult
 } from '../wechatChannel/fileDelivery.js';
 import { createDeadline } from '../workflowService.js';
+import { AgentApprovalError, withAgentApproval } from '../agentApprovals.js';
 
 /** 模块 1：信息和材料入口（微信通道、单案上传与归档确认、跨案收件暂存、法院短信、未立项待办）。 */
 export function registerIntakeRoutes(app: FastifyInstance): void {
@@ -633,9 +636,46 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
   });
 
 
-  app.post<{ Params: { id: string } }>('/api/standalone-todos/:id/complete', async (req) => ({
-    todo: completeStandaloneTodo(req.params.id)
-  }));
+  const runStandaloneMutation = async (reply: FastifyReply, action: () => unknown) => {
+    try {
+      return await action();
+    } catch (error) {
+      const typed = error as Error & { statusCode?: number };
+      return reply.code(typed.statusCode || 400).send({ error: typed.message });
+    }
+  };
+
+  app.post<{ Params: { id: string }; Body: { expectedUpdatedAt?: string } }>(
+    '/api/standalone-todos/:id/complete',
+    async (req, reply) => runStandaloneMutation(reply, () => ({
+      todo: completeStandaloneTodo(req.params.id, req.body?.expectedUpdatedAt || '')
+    }))
+  );
+
+  app.patch<{ Params: { id: string }; Body: { eventDate?: string; expectedUpdatedAt?: string } }>(
+    '/api/standalone-todos/:id',
+    async (req, reply) => runStandaloneMutation(reply, () => ({
+      todo: rescheduleStandaloneTodo(req.params.id, req.body?.eventDate || '', req.body?.expectedUpdatedAt || '')
+    }))
+  );
+
+  app.delete<{ Params: { id: string }; Body: { expectedUpdatedAt?: string } }>(
+    '/api/standalone-todos/:id',
+    async (req, reply) => {
+      try {
+        return await withAgentApproval({
+          tool: 'delete_standalone_todo',
+          sessionKind: 'mcp',
+          args: { id: req.params.id, expectedUpdatedAt: req.body?.expectedUpdatedAt || '' },
+          userDirect: req.headers['x-litigation-direct-user'] === '1'
+        });
+      } catch (error) {
+        if (error instanceof AgentApprovalError) throw error;
+        const typed = error as Error & { statusCode?: number };
+        return reply.code(typed.statusCode || 400).send({ error: typed.message });
+      }
+    }
+  );
 
   app.delete('/api/intake', async () => clearIntakeItems());
 

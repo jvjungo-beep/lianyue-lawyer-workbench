@@ -8,6 +8,7 @@ import { prepareTeamLogsForCaseRemoval } from './modules/teamCollab/teamLogLifec
 import { closeCaseRuntime } from './dshBridge.js';
 import { syncLedgerFiles } from './ledgerService.js';
 import { deleteDeadline } from './workflowService.js';
+import { cancelStandaloneTodo } from './standaloneTodoService.js';
 
 /**
  * 高危操作的真实执行器集中注册处（createApp 启动时调用一次）。
@@ -43,6 +44,10 @@ export function registerAllAgentExecutors(): void {
 
   registerAgentExecutor('delete_deadline', (args: { deadlineId: string; expectedUpdatedAt: string }) =>
     deleteDeadline(args.deadlineId, args.expectedUpdatedAt));
+
+  registerAgentExecutor('delete_standalone_todo', (args: { id: string; expectedUpdatedAt: string }) => ({
+    todo: cancelStandaloneTodo(args.id, args.expectedUpdatedAt)
+  }));
 
   registerAgentExecutor('delete_case_log', (args: { caseId: string; logId: string }) =>
     deleteCaseLog(args.caseId, args.logId));

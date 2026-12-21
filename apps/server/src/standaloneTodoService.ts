@@ -14,6 +14,22 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+function nextVersion(previous: string): string {
+  return new Date(Math.max(Date.now(), (Date.parse(previous) || 0) + 1)).toISOString();
+}
+
+function fail(message: string, statusCode: number): never {
+  throw Object.assign(new Error(message), { statusCode });
+}
+
+function currentForMutation(id: string, expectedUpdatedAt: string): Record<string, unknown> {
+  if (!expectedUpdatedAt) fail('缺少待办版本 expectedUpdatedAt，请刷新后重试', 400);
+  const existing = getDb().prepare('SELECT * FROM standalone_todos WHERE id=?').get(id) as Record<string, unknown> | undefined;
+  if (!existing) fail('待办不存在或已删除，请刷新后重试', 404);
+  if (String(existing.updated_at) !== expectedUpdatedAt) fail('待办已在其他页面修改，请刷新后重试', 409);
+  return existing;
+}
+
 function mapRow(row: Record<string, unknown>): StandaloneTodoRecord {
   return {
     id: String(row.id),
@@ -98,14 +114,43 @@ export function getStandaloneTodo(id: string): StandaloneTodoRecord | undefined 
   return row ? mapRow(row) : undefined;
 }
 
-export function completeStandaloneTodo(id: string): StandaloneTodoRecord {
-  const db = getDb();
-  const existing = db.prepare('SELECT * FROM standalone_todos WHERE id=?').get(id) as Record<string, unknown> | undefined;
-  if (!existing) throw new Error('待办不存在');
+export function completeStandaloneTodo(id: string, expectedUpdatedAt: string): StandaloneTodoRecord {
+  const existing = currentForMutation(id, expectedUpdatedAt);
   if (String(existing.status) === 'done') return mapRow(existing);
-  const now = nowIso();
-  db.prepare("UPDATE standalone_todos SET status='done', completed_at=?, updated_at=? WHERE id=?").run(now, now, id);
-  return mapRow({ ...existing, status: 'done', completed_at: now, updated_at: now });
+  if (String(existing.status) !== 'pending') fail('待办已取消，拒绝迟到的完成请求', 409);
+  const now = nextVersion(String(existing.updated_at));
+  const changed = getDb().prepare(
+    "UPDATE standalone_todos SET status='done', completed_at=?, updated_at=? WHERE id=? AND updated_at=? AND status='pending'"
+  ).run(now, now, id, expectedUpdatedAt);
+  if (!changed.changes) fail('待办已在其他页面修改，请刷新后重试', 409);
+  return getStandaloneTodo(id)!;
+}
+
+export function rescheduleStandaloneTodo(id: string, eventDate: string, expectedUpdatedAt: string): StandaloneTodoRecord {
+  if (!validEventDate(eventDate)) fail('待办日期必须为有效的 YYYY-MM-DD', 400);
+  const existing = currentForMutation(id, expectedUpdatedAt);
+  if (String(existing.status) !== 'pending') fail('只有待处理事项可以延期，请刷新后重试', 409);
+  const previousDate = String(existing.event_date);
+  const notes = [existing.notes ? String(existing.notes) : '', `改期：${previousDate} → ${eventDate}`].filter(Boolean).join('\n');
+  const now = nextVersion(String(existing.updated_at));
+  const changed = getDb().prepare(
+    "UPDATE standalone_todos SET event_date=?, notes=?, updated_at=? WHERE id=? AND updated_at=? AND status='pending'"
+  ).run(eventDate, notes, now, id, expectedUpdatedAt);
+  if (!changed.changes) fail('待办已在其他页面修改，请刷新后重试', 409);
+  return getStandaloneTodo(id)!;
+}
+
+/** 界面删除仅取消提醒；保留墓碑和 operationId，防止同一来源重复导入后复活。 */
+export function cancelStandaloneTodo(id: string, expectedUpdatedAt: string): StandaloneTodoRecord {
+  const existing = currentForMutation(id, expectedUpdatedAt);
+  if (String(existing.status) === 'cancelled') return mapRow(existing);
+  if (String(existing.status) !== 'pending') fail('已办结事项不能删除，请刷新后核对', 409);
+  const now = nextVersion(String(existing.updated_at));
+  const changed = getDb().prepare(
+    "UPDATE standalone_todos SET status='cancelled', completed_at=NULL, updated_at=? WHERE id=? AND updated_at=? AND status='pending'"
+  ).run(now, id, expectedUpdatedAt);
+  if (!changed.changes) fail('待办已在其他页面修改，请刷新后重试', 409);
+  return getStandaloneTodo(id)!;
 }
 
 /** 对应的案件节点已写入后，结束这条收件提醒。 */
