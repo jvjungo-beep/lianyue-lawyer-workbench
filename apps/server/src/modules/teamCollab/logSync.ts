@@ -113,6 +113,17 @@ interface ParentResolution {
   unknown?: string;
 }
 
+function cachedPublication(db: DatabaseSync, scope: string, operationId: string, expected: LogChange): 'confirmed' | 'missing' | 'unknown' {
+  const row = db.prepare('SELECT payload FROM team_log_cache WHERE scope=? AND op=?').get(scope, operationId);
+  if (!row) return 'missing';
+  try {
+    const cached = JSON.parse(String(row.payload)) as LogChange;
+    return digest(cached) === digest(expected) ? 'confirmed' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 function resolvePublishedParent(db: DatabaseSync, scope: string, logId: string, change: LogChange): ParentResolution {
   const skipped: ParentResolution['skipped'] = [];
   const visited = new Set<string>([change.operationId]);
@@ -125,14 +136,24 @@ function resolvePublishedParent(db: DatabaseSync, scope: string, logId: string, 
     const sent = Number(row.sent);
     if (sent === 1) return { ancestor: { op: parent }, skipped };
     if (sent !== 0 && sent !== 2) return { skipped, unknown: `父链状态 ${String(row.sent)} 无法识别` };
-    skipped.push({ op: parent, sent });
+    let ancestor: LogChange;
     try {
-      const ancestor = JSON.parse(String(row.payload)) as LogChange;
+      ancestor = JSON.parse(String(row.payload)) as LogChange;
       if (ancestor.operationId !== parent) return { skipped, unknown: '父链操作标识不一致' };
-      parent = ancestor.parent;
     } catch {
       return { skipped, unknown: '父链记录损坏' };
     }
+    const published = cachedPublication(db, scope, parent, ancestor);
+    if (published === 'unknown') return { skipped, unknown: '共享缓存中的父链内容不一致或损坏' };
+    if (published === 'confirmed') {
+      const blockedAt = new Date().toISOString();
+      db.prepare(`UPDATE team_log_outbox SET sent=1,
+        blocked_reason=COALESCE(blocked_reason, ?), blocked_at=COALESCE(blocked_at, ?) WHERE op=?`)
+        .run('共享缓存已确认文件落盘，修复发送状态', blockedAt, parent);
+      return { ancestor: { op: parent }, skipped };
+    }
+    skipped.push({ op: parent, sent });
+    parent = ancestor.parent;
   }
   return { skipped };
 }
