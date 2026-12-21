@@ -52,6 +52,21 @@ export const blankLetter = () => ({
   confirmed: false,
 });
 export type Letter = ReturnType<typeof blankLetter>;
+export type LetterSaveSession = { id: string; version: number; last: Letter };
+
+/** The captured session is the save generation; reset never retargets an already queued write. */
+export async function saveLetterSession(
+  session: LetterSaveSession,
+  value: Letter,
+  scope: string,
+  write: (scope: string, id: string, version: number, value: Letter) => Promise<{ version: number }>,
+): Promise<void> {
+  if (session.last === value) return;
+  const response = await write(scope, session.id, session.version, value);
+  session.version = response.version;
+  session.last = value;
+}
+
 export function compose(d: Letter) {
   const amount = balance(d.total, d.paid);
   return [

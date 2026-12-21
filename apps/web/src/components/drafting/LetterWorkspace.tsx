@@ -26,7 +26,9 @@ import {
   mergeLines,
   reviewIssues,
   isDraftingDirty,
+  saveLetterSession,
   type Letter,
+  type LetterSaveSession,
   type Suggestion,
 } from '../../drafting';
 import {
@@ -72,10 +74,8 @@ function Editor({
   const [referenceDirty, setReferenceDirty] = useState(false);
   const [personalDirty, setPersonalDirty] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
-  const id = useRef<string>(crypto.randomUUID()),
-    version = useRef(0),
-    last = useRef(d),
-    queue = useRef(Promise.resolve()),
+  const saveSession = useRef<LetterSaveSession>({ id: crypto.randomUUID(), version: 0, last: d });
+  const queue = useRef(Promise.resolve()),
     latest = useRef(d);
   const inFlightRef = useRef(new LatestOperationLock());
   const aiOperation = useRef(new RevisionOperationGuard());
@@ -102,7 +102,7 @@ function Editor({
     personalStyleDirty: personalDirty,
   });
   const draftDirty = isDraftingDirty({
-    values: d === last.current ? [] : ['待保存草稿'],
+    values: d === saveSession.current.last ? [] : ['待保存草稿'],
     referenceOptions: referenceDirty ? ['未保存参考'] : [],
     referenceSelected: styles,
     personalStyleDirty: personalDirty,
@@ -149,18 +149,19 @@ function Editor({
   }
   function save() {
     const value = latest.current;
+    const session = saveSession.current;
+    const draftScope = scope;
     const task = queue.current.then(async () => {
-      if (last.current === value) return;
-      const response = await service.save(scope, id.current, version.current, value);
-      version.current = response.version;
-      last.current = value;
-      if (latest.current === value) status('已保存 · V' + version.current);
+      await saveLetterSession(session, value, draftScope, service.save);
+      if (saveSession.current === session && latest.current === value) status('已保存 · V' + session.version);
     });
-    queue.current = task.catch(() => status('未保存，请保留当前页面'));
+    queue.current = task.catch(() => {
+      if (saveSession.current === session) status('未保存，请保留当前页面');
+    });
     return task;
   }
   useEffect(() => {
-    if (d === last.current) return;
+    if (d === saveSession.current.last) return;
     const t = setTimeout(() => save().catch((e) => error(errorText(e))), 1200);
     return () => clearTimeout(t);
   }, [d]);
@@ -197,14 +198,15 @@ function Editor({
     setPersonalDirty(false);
     setRefId((x) => x + 1);
     setStyles([]);
-    id.current = existing?.id || crypto.randomUUID();
-    version.current = existing?.version || 0;
     const next = { ...blankLetter(), ...value };
     latest.current = next;
-    last.current = existing ? next : blankLetter();
+    saveSession.current = {
+      id: existing?.id || crypto.randomUUID(),
+      version: existing?.version || 0,
+      last: existing || (!next.body && !next.sender && !next.sources.length) ? next : blankLetter(),
+    };
     set(next);
     remember(next.body);
-    if (!existing && !next.body && !next.sender && !next.sources.length) last.current = next;
     status(existing ? '已打开 · V' + existing.version : '新草稿');
     setAnalysis('');
     verify(false);
