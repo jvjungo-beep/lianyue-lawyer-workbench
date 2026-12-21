@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.149`**（模块 3 团队日志与多用户任务整合 V5，撤回父链、案件移除、路径身份与并发写保护修复） · 累计迭代：**149 个版本**（`v0.1` → `v0.149`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.150`**（第一批 UI 逻辑整改：对话线程隔离、流式生命周期、真实取消语义与归档消息归属） · 累计迭代：**150 个版本**（`v0.1` → `v0.150`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.150` | 2026-12-21 | 第一批 UI 逻辑整改：统一线程选择代际、权威消息回读与活动线程原子同步；加固流式期间 CRUD、切页签恢复和取消终态语义；主动归档按线程归属并由服务端拒绝跨案写入；`675+245+4+140+1` 全测通过，隔离聊天生命周期浏览器回归通过 | [HANDOVER_v0.150.md](docs/handover/HANDOVER_v0.150.md) |
 | `v0.149` | 2026-12-21 | 模块 3 团队日志与多用户任务整合 V5（可折叠协作、团队只读、合并角标、客户导出隔离）；修复 scope/cache/outbox、撤回父链与崩溃恢复、案件移除、路径与同名身份、排期当前 base 和轮询重试；`672+229+4+140+1` 全测通过，隔离浏览器验证团队只读、暂停共享、无记录人写保护和离线降级，3090 重启核验完成 | [HANDOVER_v0.149.md](docs/handover/HANDOVER_v0.149.md) |
 | `v0.148` | 2026-12-21 | 合并模块七模板中心、个人写作风格、一案多文书与智能审校；加固 DOCX 全故事部件/XML 校验、持久化 `docType`、多角色身份段、风格脱敏与作者存储；统一异步生成、材料/风格 dirty、Word/历史保活及保存代际；`642+209+4+140+1` 全测通过，StrictMode 合成浏览器验收与 3090 重启核验完成 | [HANDOVER_v0.148.md](docs/handover/HANDOVER_v0.148.md) |
 | `v0.147` | 2026-12-20 | 单案工作区 V5 重构（44px 紧凑上下文条、默认 `办案` 移除待办并拆为 `办案/待办事项/办案日志/案情资料` 四独立页签、AI 副驾驶固定居中 C 位、可调宽并按页签记忆的三栏壳、`TopBar` 增一级导航）；新增单案多对话线程（`chat_threads` + `thread_id` 物理隔离 `dsh` 会话、无损 `+ 新对话` / `历史 ▾` / `⋯` 二次确认菜单）；`600+118+4+140+1` 全测通过并重启 3090 实测 4 页签 Playwright 截图零报错 | [HANDOVER_v0.147.md](docs/handover/HANDOVER_v0.147.md) |
