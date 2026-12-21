@@ -104,13 +104,15 @@ export type EvidenceReviewState = {
   picks: number[];
   reason: string;
   picksRevision: number;
+  styleKey?: string;
 };
 export type EvidenceReviewAction =
   | { type: 'materials/changed'; materialKey: string; sources: Source[] }
   | { type: 'extract/succeeded'; materialKey: string; hits: Hit[] }
   | { type: 'extract/failed' }
   | { type: 'picks/changed'; picks: number[] }
-  | { type: 'reason/succeeded'; materialKey: string; picksRevision: number; reason: string }
+  | { type: 'styles/changed'; styleKey: string }
+  | { type: 'reason/succeeded'; materialKey: string; picksRevision: number; styleKey?: string; reason: string }
   | { type: 'reason/failed' };
 
 /** Commit only successful, still-current results; a successful empty hit list deliberately clears old hits. */
@@ -122,6 +124,7 @@ export function evidenceReviewReducer(
     case 'materials/changed':
       if (action.materialKey === state.materialKey) return state;
       return {
+        ...state,
         materialKey: action.materialKey,
         sources: action.sources,
         hits: [],
@@ -134,8 +137,16 @@ export function evidenceReviewReducer(
       return { ...state, hits: action.hits, picks: [], reason: '', picksRevision: (state.picksRevision ?? 0) + 1 };
     case 'picks/changed':
       return { ...state, picks: action.picks, reason: '', picksRevision: (state.picksRevision ?? 0) + 1 };
+    case 'styles/changed':
+      if (action.styleKey === (state.styleKey ?? '')) return state;
+      return { ...state, styleKey: action.styleKey, reason: '', picksRevision: (state.picksRevision ?? 0) + 1 };
     case 'reason/succeeded':
-      if (action.materialKey !== state.materialKey || action.picksRevision !== state.picksRevision) return state;
+      if (
+        action.materialKey !== state.materialKey ||
+        action.picksRevision !== state.picksRevision ||
+        (action.styleKey ?? '') !== (state.styleKey ?? '')
+      )
+        return state;
       return { ...state, reason: action.reason };
     case 'extract/failed':
     case 'reason/failed':

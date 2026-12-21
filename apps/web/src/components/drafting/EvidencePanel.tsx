@@ -55,6 +55,7 @@ export function EvidencePanel({
     [pending, busy] = useState(false),
     [instruction, request] = useState(''),
     [reasonIndex, choose] = useState(fields.findIndex((f) => /理由|事实经过/.test(f.label)));
+  const styleKey = JSON.stringify(styles);
   const [review, dispatch] = useReducer(evidenceReviewReducer, {
     materialKey: evidenceMaterialKey([]),
     sources: [],
@@ -62,8 +63,12 @@ export function EvidencePanel({
     picks: [],
     reason: '',
     picksRevision: 0,
+    styleKey,
   });
   const { sources, hits, picks, reason } = review;
+  useEffect(() => {
+    dispatch({ type: 'styles/changed', styleKey });
+  }, [styleKey]);
   const locked = pending || parentPending;
   const labels = [...fields.map((f) => f.label), '事实摘录（仅作起草依据）'];
   const role = (i: number) => fields[i]?.role || '';
@@ -287,6 +292,7 @@ export function EvidencePanel({
     if (!confirm('将本次指示、已选风格说明及勾选的引文发送至配置的模型，请确认授权。')) return;
     const requestMaterialKey = review.materialKey;
     const requestRevision = review.picksRevision;
+    const requestStyleKey = styleKey;
     run(async () => {
       const r = await draftingApi.assist(
         'grounds',
@@ -298,6 +304,7 @@ export function EvidencePanel({
         type: 'reason/succeeded',
         materialKey: requestMaterialKey,
         picksRevision: requestRevision,
+        styleKey: requestStyleKey,
         reason: r.text,
       });
     }, () => dispatch({ type: 'reason/failed' }));
