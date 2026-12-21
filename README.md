@@ -2,7 +2,7 @@
 
 基于 **DeepSeek Harness (`dsh`) 可选内核 + 通用 OpenAI 兼容模型运行时 + 本地 MCP + PRO 4000 当前 OCR + 自研 React 工作台** 构建的本地化诉讼办案智能体。
 
-> **B 侧 WIP 整合（未发布、待验收）**：本分支 `integration/b-side-on-v0.147`（合并提交 `f3a8e06`，后续文档提交见 `git log`）在远端 v0.147（`b566914`）基础上并入 B 侧模块 4/5/6/7 未验收改动；不属于正式发布版本，未合并 `main`、未打 tag。整合后 `pnpm build` exit 0、`pnpm test:all` exit 0（633/123/4/141+1/module7 PASS），另做隔离合成 UI 走查（合同 9/9、事实 4/4）。整合记录见 [HANDOVER_INTEGRATION_2026-12-21.md](docs/handover/HANDOVER_INTEGRATION_2026-12-21.md)，原 [HANDOVER_WIP_2026-12-20.md](docs/handover/HANDOVER_WIP_2026-12-20.md)，B 侧旧 v0.139–v0.147 交接存档见 [docs/handover/b-side-wip/README.md](docs/handover/b-side-wip/README.md)。
+> **B 侧 WIP 整合（未发布、待验收）**：本分支 `integration/b-side-on-v0.147`（合并提交 `f3a8e06`，后续文档提交见 `git log`）在远端 v0.147（`b566914`）基础上并入 B 侧模块 4/5/6/7 未验收改动；不属于正式发布版本，未合并 `main`、未打 tag。整合后 `pnpm build` exit 0、`pnpm test:all` exit 0；2026-12-21 模块 4 加固后为 **635/123/4/141+1/module7 PASS**，隔离 UI 走查（模块 4 合同 11/11、模块 6 事实 4/4）。整合记录见 [HANDOVER_INTEGRATION_2026-12-21.md](docs/handover/HANDOVER_INTEGRATION_2026-12-21.md)，模块 4 加固见 [HANDOVER_M4_2026-12-21.md](docs/handover/HANDOVER_M4_2026-12-21.md)，原 [HANDOVER_WIP_2026-12-20.md](docs/handover/HANDOVER_WIP_2026-12-20.md)，B 侧旧 v0.139–v0.147 交接存档见 [docs/handover/b-side-wip/README.md](docs/handover/b-side-wip/README.md)。
 
 ## 发布记录（Releases）
 
