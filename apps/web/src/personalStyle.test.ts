@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { features, buildStyle, clean, category } from './personalStyle';
+import { features, buildStyle, clean, category, isSafePersonalStyleText, safePersonalStyleCandidates } from './personalStyle';
 test('no identifying digits in proposed phrases, disabled profile stays empty', () => {
   const t = '根据委托人提供的证据材料及陈述，事实如下。示例公司应当支付938432元。';
   assert.ok(features(t).some((s) => s.includes('根据委托人')));
@@ -52,4 +52,11 @@ test('候选饱和时为行文结构标签保留名额', () => {
   const result = features(`首先说明。其次说明。${wording.join('。')}`);
   assert.ok(result.includes('用“首先、其次”递进论证'));
   assert.ok(result.filter((value) => value.startsWith('在语境合适时使用')).length <= 15);
+});
+test('候选和保存前共用 shared 安全校验，拒绝未脱敏的事实主张', () => {
+  const fact = '张小明应当偿还借款';
+  const generic = '在语境合适时使用“综上所述”';
+  assert.equal(isSafePersonalStyleText(fact), false);
+  assert.equal(isSafePersonalStyleText(generic), true);
+  assert.deepEqual(safePersonalStyleCandidates([generic, fact, generic]), [generic]);
 });
