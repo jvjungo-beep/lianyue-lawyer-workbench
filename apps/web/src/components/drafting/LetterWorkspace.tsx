@@ -25,9 +25,16 @@ import {
   protectedAfterEdit,
   mergeLines,
   reviewIssues,
+  isDraftingDirty,
   type Letter,
   type Suggestion,
 } from '../../drafting';
+import {
+  LatestOperationLock,
+  RevisionOperationGuard,
+  restartRevisionOperation,
+  runRevisionOperation,
+} from '../../revision';
 import './letter.css';
 
 type Props = { current: CaseProfile | null; close: () => void };
@@ -62,12 +69,17 @@ function Editor({
   const [styles, setStyles] = useState<string[]>([]);
   const [original, remember] = useState('');
   const [personal, setPersonal] = useState<string[]>([]);
+  const [referenceDirty, setReferenceDirty] = useState(false);
+  const [personalDirty, setPersonalDirty] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const id = useRef<string>(crypto.randomUUID()),
     version = useRef(0),
     last = useRef(d),
     queue = useRef(Promise.resolve()),
     latest = useRef(d);
+  const inFlightRef = useRef(new LatestOperationLock());
+  const aiOperation = useRef(new RevisionOperationGuard());
+  const mounted = useRef(true);
   const amount = balance(d.total, d.paid);
   const ready = !!(
     d.sender.trim() &&
@@ -84,25 +96,48 @@ function Editor({
     d.confirmed
   );
   const issues = reviewIssues(d.body, d.sender, d.recipient, amount || '', d.term);
+  const unsaveableDirty = isDraftingDirty({
+    referenceOptions: referenceDirty ? ['未保存参考'] : [],
+    referenceSelected: styles,
+    personalStyleDirty: personalDirty,
+  });
+  const draftDirty = isDraftingDirty({
+    values: d === last.current ? [] : ['待保存草稿'],
+    referenceOptions: referenceDirty ? ['未保存参考'] : [],
+    referenceSelected: styles,
+    personalStyleDirty: personalDirty,
+  });
   async function refresh() {
     setMeta(await service.list(scope));
   }
   useEffect(() => {
+    mounted.current = true;
+    inFlightRef.current.invalidate();
+    aiOperation.current = restartRevisionOperation(aiOperation.current);
+    loading('');
     refresh().catch((e) => error(errorText(e)));
     api
       .listLawyers()
       .then(setLawyers)
       .catch((e) => error(errorText(e)));
+    return () => {
+      mounted.current = false;
+      inFlightRef.current.invalidate();
+      aiOperation.current.dispose();
+    };
+  }, []);
+  useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
-      if (latest.current !== last.current) {
+      if (draftDirty) {
         e.preventDefault();
         e.returnValue = '';
       }
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, []);
+  }, [draftDirty]);
   function change(patch: Partial<Letter>) {
+    aiOperation.current.invalidateContent();
     const next = { ...latest.current, ...patch };
     if (!('confirmed' in patch) && !('body' in patch)) next.confirmed = false;
     latest.current = next;
@@ -130,25 +165,36 @@ function Editor({
     return () => clearTimeout(t);
   }, [d]);
   async function run(label: string, fn: () => Promise<void>) {
-    if (busy) return;
+    const token = inFlightRef.current.begin();
+    if (token === null) return;
     error('');
     loading(label);
     try {
       await fn();
     } catch (e) {
-      error(errorText(e));
+      if (mounted.current) error(errorText(e));
     } finally {
-      loading('');
+      if (inFlightRef.current.finish(token) && mounted.current) loading('');
     }
   }
   function leave(fn: () => void) {
     run('保存中', async () => {
       await save();
+      if (
+        unsaveableDirty &&
+        !confirm('正文和材料已按现有队列保存。参考模板选择及个人风格未保存工作不会随草稿保存，确认放弃并继续？')
+      )
+        return;
       fn();
     });
   }
   function reset(value: Letter, existing?: { id: string; version: number }) {
+    inFlightRef.current.invalidate();
+    aiOperation.current = restartRevisionOperation(aiOperation.current);
+    loading('');
     setPersonal([]);
+    setReferenceDirty(false);
+    setPersonalDirty(false);
     setRefId((x) => x + 1);
     setStyles([]);
     id.current = existing?.id || crypto.randomUUID();
@@ -205,23 +251,28 @@ function Editor({
     )
       return;
     run('模型处理中', async () => {
-      const r = await service.assist(mode, text, mode === 'rewrite' ? question : '', [
-        ...styles,
-        ...personal,
-      ]);
-      if (mode === 'extract') {
-        setAnalysis(r.text);
-        return;
-      }
-      if (mode === 'compose') {
-        remember(r.text);
-        change({ body: r.text, protectedLines: [] });
-        showReview(true);
-        return;
-      }
-      const next = range ? r.text : mergeLines(d.body, r.text, d.protectedLines);
-      if (!next.trim() || next === text) throw Error('无可应用的改动。手改段落请使用选段反馈。');
-      propose({ base: d.body, from, to, text: next });
+      await runRevisionOperation(
+        aiOperation.current,
+        () => service.assist(mode, text, mode === 'rewrite' ? question : '', [...styles, ...personal]),
+        (r) => {
+          if (mode === 'extract') {
+            setAnalysis(r.text);
+            return;
+          }
+          if (mode === 'compose') {
+            remember(r.text);
+            change({ body: r.text, protectedLines: [] });
+            showReview(true);
+            return;
+          }
+          const next = range ? r.text : mergeLines(d.body, r.text, d.protectedLines);
+          if (!next.trim() || next === text) throw Error('无可应用的改动。手改段落请使用选段反馈。');
+          propose({ base: d.body, from, to, text: next });
+        },
+        () => {
+          if (mounted.current) error('正文、材料或起草信息已变化，旧 AI 结果已失效，请重新生成。');
+        },
+      );
     });
   }
   function field(
@@ -320,9 +371,9 @@ function Editor({
                 {preview.data.body || preview.data.facts || preview.data.recipient || '仅保存了表单资料'}
               </pre>
               <div className="lw-row">
-                <button onClick={() => reset({ ...preview.data, confirmed: false })}>恢复为独立新稿</button>
+                  <button onClick={() => leave(() => reset({ ...preview.data, confirmed: false }))}>恢复为独立新稿</button>
                 {meta?.items.find((a) => a.id === preview.id)?.version === preview.version && (
-                  <button className="lw-primary" onClick={() => reset(preview.data, preview)}>
+                  <button className="lw-primary" onClick={() => leave(() => reset(preview.data, preview))}>
                     继续编辑此稿
                   </button>
                 )}
@@ -356,12 +407,20 @@ function Editor({
               original={original}
               context={d.facts + ' ' + d.body}
               edits={d.protectedLines.join('\n')}
-              apply={setPersonal}
+              apply={(next) => {
+                aiOperation.current.invalidateContent();
+                setPersonal(next);
+              }}
+              pending={!!busy}
+              onDirtyChange={setPersonalDirty}
             />
             <ReferenceStyle
               key={refId}
               selected={styles}
+              disabled={!!busy}
+              onDirtyChange={setReferenceDirty}
               onChange={(tags) => {
+                aiOperation.current.invalidateContent();
                 setStyles(tags);
                 propose(undefined);
               }}
@@ -616,6 +675,7 @@ function Editor({
                 )}
                 <Presets
                   choose={(v) => {
+                    aiOperation.current.invalidateContent();
                     ask(v);
                     propose(undefined);
                   }}
@@ -624,6 +684,7 @@ function Editor({
                   rows={4}
                   value={question}
                   onChange={(e) => {
+                    aiOperation.current.invalidateContent();
                     ask(e.target.value);
                     propose(undefined);
                   }}

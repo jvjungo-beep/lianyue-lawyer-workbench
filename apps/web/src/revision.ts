@@ -18,6 +18,32 @@ export function revision(base: string, from: number, to: number, text: string) {
   return { base, from, to, text };
 }
 
+export class LatestOperationLock {
+  private sequence = 0;
+  private active: number | null = null;
+
+  get busy(): boolean {
+    return this.active !== null;
+  }
+
+  begin(): number | null {
+    if (this.active !== null) return null;
+    this.active = ++this.sequence;
+    return this.active;
+  }
+
+  finish(token: number): boolean {
+    if (this.active !== token) return false;
+    this.active = null;
+    return true;
+  }
+
+  invalidate(): void {
+    this.sequence++;
+    this.active = null;
+  }
+}
+
 export type RevisionOperationToken = Readonly<{
   token: number;
   contentRevision: number;
