@@ -156,3 +156,17 @@ test('单案上传按请求 threadId 写入归档卡片，并拒绝跨案线程'
   assert.equal(crossRes.statusCode, 400);
   assert.equal(listChatMessages(caseB.profile.caseId, 'assistant').length, 0);
 });
+
+test('聊天接口拒绝跨案 threadId，且不得先写入用户消息', async () => {
+  const caseA = createNewCase({ caseName: '聊天归属案A' });
+  const caseB = createNewCase({ caseName: '聊天归属案B' });
+  const thread = createChatThread(caseA.profile.caseId, 'assistant');
+  const response = await app.inject({
+    method: 'POST',
+    url: `/api/cases/${caseB.profile.caseId}/chat`,
+    headers: { ...UI_HEADERS },
+    payload: { message: '不得越案', threadId: thread.id, skillId: 'case-qa' }
+  });
+  assert.equal(response.statusCode, 400);
+  assert.equal(listChatMessages(caseB.profile.caseId, 'assistant').length, 0);
+});

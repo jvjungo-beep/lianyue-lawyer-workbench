@@ -116,6 +116,8 @@ export const App: React.FC = () => {
   const [documents, setDocuments] = useState<CaseDocument[]>([]);
   const [chatThreads, setChatThreads] = useState<ChatThreadRecord[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string>('default');
+  const activeThreadRef = useRef(activeThreadId);
+  activeThreadRef.current = activeThreadId;
   const [previousThread, setPreviousThread] = useState<{ id: string; title: string; rounds: number } | null>(null);
   const [composerPrefill, setComposerPrefill] = useState<{ text: string; nonce: number }>();
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
@@ -648,7 +650,7 @@ export const App: React.FC = () => {
   const handleSendChat = async (text: string, referencedDocIds: string[], skillOverride?: string, threadId?: string) => {
     if (threadSwitchingRef.current) await threadSwitchingRef.current;
     if (!currentCaseId || isStreaming || threadMutationRef.current) return;
-    const activation = threadRequest(currentCaseId, threadId || activeThreadId);
+    const activation = threadRequest(currentCaseId, threadId || activeThreadRef.current);
     if (!activation) return;
     const caseId = currentCaseId;
     const externalReferences = formatExternalRefs(externalRefsRef.current);
@@ -1153,7 +1155,7 @@ export const App: React.FC = () => {
     if (threadSwitchingRef.current) await threadSwitchingRef.current;
     if (!currentCaseId || isStreaming || threadMutationRef.current) return;
     const caseId = currentCaseId;
-    const commandThreadId = activeThreadId;
+    const commandThreadId = activeThreadRef.current;
     const request = caseRequest(caseId);
     if (!request) return;
     setRoutingCommandCaseId(caseId);

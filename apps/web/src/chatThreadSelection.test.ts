@@ -39,6 +39,16 @@ test('切案或失效后，旧线程 token 不得再提交', () => {
   assert.equal(epoch.isCurrent(token), false);
 });
 
+test('current 不得把旧线程盖上新选择 epoch，旧归档回调必须失效', () => {
+  const epoch = new ThreadSelectionEpoch();
+  epoch.select('case_A', 'thread_A');
+  const oldRequest = epoch.current('case_A', 'thread_A');
+  assert.equal(epoch.isCurrent(oldRequest), true);
+  epoch.select('case_A', 'thread_B');
+  const staleRequest = epoch.current('case_A', 'thread_A');
+  assert.equal(epoch.isCurrent(staleRequest), false);
+});
+
 test('消息只保留当前 case/channel/thread，存量空 channel/threadId 仅归 default', () => {
   const items = [
     message('legacy', 'case_A', undefined),

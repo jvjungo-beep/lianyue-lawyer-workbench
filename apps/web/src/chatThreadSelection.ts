@@ -34,21 +34,31 @@ export function filterThreadMessages(
 /** Monotonic selection intent; comparing only threadId would accept stale ABA responses. */
 export class ThreadSelectionEpoch {
   private sequence = 0;
+  private active?: { caseId: string; threadId: string; channel: ChatMessageChannel };
 
   select(caseId: string, threadId: string, channel: ChatMessageChannel = 'assistant'): ThreadSelectionToken {
-    return { caseId, threadId: normalizeThreadId(threadId), channel, epoch: ++this.sequence };
+    const normalized = normalizeThreadId(threadId);
+    this.active = { caseId, threadId: normalized, channel };
+    return { caseId, threadId: normalized, channel, epoch: ++this.sequence };
   }
 
   current(caseId: string, threadId: string, channel: ChatMessageChannel = 'assistant'): ThreadSelectionToken {
-    return { caseId, threadId: normalizeThreadId(threadId), channel, epoch: this.sequence };
+    const normalized = normalizeThreadId(threadId);
+    const mismatched = this.active && (
+      this.active.caseId !== caseId || this.active.threadId !== normalized || this.active.channel !== channel
+    );
+    return { caseId, threadId: normalized, channel, epoch: mismatched ? -1 : this.sequence };
   }
 
   isCurrent(token: ThreadSelectionToken): boolean {
-    return token.epoch === this.sequence;
+    if (token.epoch !== this.sequence) return false;
+    if (!this.active) return true;
+    return this.active.caseId === token.caseId && this.active.threadId === token.threadId && this.active.channel === token.channel;
   }
 
   invalidate(): void {
     this.sequence += 1;
+    this.active = undefined;
   }
 }
 

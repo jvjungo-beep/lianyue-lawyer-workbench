@@ -68,7 +68,7 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
     try {
       const [logsRes, msgRes] = await Promise.all([
         api.listCaseLogs(caseId),
-        api.listMessages(caseId, 'todos_logs')
+        api.listMessages(caseId, 'todos_logs', 'default')
       ]);
       if (activeCaseRef.current !== caseId || readToken !== metaReadSeqRef.current) return;
       const set = new Set<string>();
@@ -154,7 +154,7 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
     try {
       await api.streamChat(
         targetCaseId,
-        { message: text, channel: 'todos_logs', defaultAuthorId: author?.id ?? null },
+        { message: text, channel: 'todos_logs', threadId: 'default', defaultAuthorId: author?.id ?? null },
         {
           onStart: (taskId) => { if (isCurrent()) setActiveTaskId(taskId); },
           onStatus: (status) => { if (isCurrent()) setStreamingStatus(status); },
@@ -191,10 +191,11 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
 
   const handleStop = async () => {
     if (!isStreaming || stopRequested) return;
+    const controller = abortRef.current;
     setStopRequested(true);
     try {
       await requestChatCancellation(activeTaskId, api.cancelTask);
-      abortRef.current?.abort();
+      controller?.abort();
     } catch (error) {
       setStopRequested(false);
       onNotify(`停止未被确认：${error instanceof Error ? error.message : String(error)}。可重试或到任务记录核对`);

@@ -20,6 +20,7 @@ import {
   clearChatMessages,
   createChatThread,
   deleteChatThread,
+  canUseChatThread,
   getCaseRow,
   getDocument,
   getDocumentPages,
@@ -491,7 +492,10 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const userText = (body.message || '').trim();
     if (!userText) return reply.code(400).send({ error: '消息不能为空' });
     const channel: ChatMessageChannel = body.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
-    const threadId = body.threadId?.trim() || undefined;
+    const threadId = body.threadId?.trim() || 'default';
+    if (!canUseChatThread(caseId, channel, threadId)) {
+      return reply.code(400).send({ error: '对话线程不存在、已删除或不属于当前案件/频道' });
+    }
 
     const userMsg: ChatMessageRecord = {
       id: `msg_${crypto.randomUUID().slice(0, 8)}`,

@@ -63,6 +63,11 @@ async function openHistoryAndSelect(page: Page, title: string, threadId: string)
   await responsePromise;
 }
 
+async function clickHistoryAndSelect(page: Page, title: string): Promise<void> {
+  await page.getByRole('button', { name: /历史 \(\d+\)/ }).click();
+  await page.getByRole('button', { name: new RegExp(`^${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) }).click();
+}
+
 async function run(): Promise<void> {
   server = spawn(process.execPath, [serverEntry], {
     cwd: workspace,
@@ -93,6 +98,14 @@ async function run(): Promise<void> {
   });
   const page = browser.pages()[0] || await browser.newPage();
   const pageErrors: string[] = [];
+  let lastChatThreadId = '';
+  page.on('request', (request) => {
+    if (!request.url().endsWith('/chat')) return;
+    try {
+      const payload = request.postDataJSON() as { threadId?: string };
+      lastChatThreadId = payload.threadId || 'default';
+    } catch { /* ignore non-JSON requests */ }
+  });
   page.on('pageerror', (error) => pageErrors.push(error.message));
   page.setDefaultTimeout(15000);
 
@@ -201,6 +214,31 @@ async function run(): Promise<void> {
   await page.getByRole('button', { name: '停止', exact: true }).click();
   await page.getByText('已取消', { exact: true }).waitFor();
 
+  // 已完成的终态任务不得被改报为“已取消”。
+  await page.route(`**/api/cases/${caseId}/chat`, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    await route.continue();
+  });
+  await streamInput.fill('终态停止测试');
+  const terminalResponse = page.waitForResponse((response) => response.url().endsWith('/chat'), { timeout: 15000 });
+  await streamInput.press('Enter');
+  await terminalResponse;
+  await page.getByRole('button', { name: '停止', exact: true }).waitFor();
+  await page.unroute('**/api/tasks/task_*/cancel');
+  await page.route('**/api/tasks/task_*/cancel', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, status: 'done', message: '任务已经结束' }) });
+  });
+  await page.getByRole('button', { name: '停止', exact: true }).click();
+  try {
+    await page.getByText(/任务已经结束，不得将其改报为本次取消成功/).waitFor();
+  } catch (error) {
+    console.error('终态停止页面：\n' + (await page.locator('body').innerText()).slice(0, 12000));
+    throw error;
+  }
+  assert.equal(await page.getByText('已取消', { exact: true }).count(), 0);
+  await page.unroute(`**/api/cases/${caseId}/chat`);
+  await registerChatMock();
+
   // 普通历史加载逆序：A 慢、B 快，最终只能显示 B。
   await page.route(`**/api/cases/${caseId}/messages?*`, async (route) => {
     const url = new URL(route.request().url());
@@ -208,11 +246,14 @@ async function run(): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, threadId === threadA ? 350 : threadId === threadB ? 20 : 0));
     await route.continue();
   });
-  await openHistoryAndSelect(page, '线程 A', threadA);
-  await openHistoryAndSelect(page, '线程 B', threadB);
+  await clickHistoryAndSelect(page, '线程 A');
+  await clickHistoryAndSelect(page, '线程 B');
   await page.getByText('B 的用户消息', { exact: false }).waitFor();
   await page.waitForTimeout(500);
   assert.equal(await page.getByText('A 的用户消息', { exact: false }).count(), 0);
+
+  await sendAssistant('B 最新线程请求校验', 'B 最新线程请求校验');
+  assert.equal(lastChatThreadId, threadB);
 
   // 全局收件提交后，当前线程仍只显示自己的消息，不并入另一线程。
   const stagedItem = {

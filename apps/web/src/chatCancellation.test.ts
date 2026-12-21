@@ -29,3 +29,10 @@ test('取消接口失败必须原样抛出，调用方保留流式状态并可�
   await requestChatCancellation('task_A', cancel);
   assert.equal(attempts, 2);
 });
+
+test('终态任务不得被前端误报为刚取消成功', async () => {
+  await assert.rejects(
+    requestChatCancellation('task_done', async () => ({ ok: true, status: 'done', message: '任务已经结束' })),
+    /已经结束|不得.*取消/
+  );
+});
