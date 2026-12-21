@@ -30,6 +30,8 @@ type Props = {
   context: string;
   edits: string;
   apply: (styles: string[]) => void;
+  pending?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
 };
 export function PersonalStyle(props: Props) {
   const [list, set] = useState(authors);
@@ -46,7 +48,7 @@ export function PersonalStyle(props: Props) {
       <button
         type="button"
         className="ps-learn"
-        disabled={!props.draft.trim()}
+        disabled={props.pending || !props.draft.trim()}
         onClick={() => {
           showLearning(true);
           if (panel.current) {
@@ -59,7 +61,7 @@ export function PersonalStyle(props: Props) {
       </button>
       <details ref={panel} className="ps-box">
         <summary>个人写作风格 · {list.find((x) => x.id === owner)?.name}</summary>
-        <select aria-label="风格作者" value={owner} onChange={(e) => switchTo(e.target.value)}>
+        <select aria-label="风格作者" value={owner} disabled={props.pending} onChange={(e) => switchTo(e.target.value)}>
           {list.map((a) => (
             <option key={a.id} value={a.id}>
               {a.name}
@@ -68,6 +70,7 @@ export function PersonalStyle(props: Props) {
         </select>
         <button
           type="button"
+          disabled={props.pending}
           onClick={() => {
             const name = prompt('新作者代号（仅在当前浏览器区分使用者）')?.trim();
             if (!name || list.some((a) => a.name === name)) return;
@@ -95,6 +98,7 @@ function Library({
   draft,
   original,
   learning,
+  pending: parentPending = false,
 }: Props & { owner: string; learning: boolean }) {
   const [baseline, mark] = useState<string>();
   const [selectedHabits, selectHabits] = useState<string[]>([]);
@@ -308,7 +312,7 @@ function Library({
     notify('已保存 V' + r.latest + '。仅保存经确认的措辞、偏好和范本特征。');
   }
   return (
-    <fieldset disabled={pending}>
+    <fieldset disabled={pending || parentPending}>
       <b>
         {kind} · V{version} · {profile.samples.length} 份范本
       </b>

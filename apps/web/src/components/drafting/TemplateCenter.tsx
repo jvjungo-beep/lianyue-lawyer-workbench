@@ -3,8 +3,8 @@ import { paragraphs } from '../../draftAudit';
 import { BatchWorkspace } from './BatchWorkspace';
 import type { BatchDoc } from '../../draftBatch';
 import { Compare, Presets } from './Revision';
-import { revision } from '../../revision';
-import { applySuggestion, type Suggestion } from '../../drafting';
+import { RevisionOperationGuard, revision, runRevisionOperation } from '../../revision';
+import { applySuggestion, isDraftingDirty, type Suggestion } from '../../drafting';
 import { FileTarget, guardFileDrop } from './FileTarget';
 import { PersonalStyle } from './PersonalStyle';
 import { ReferenceStyle } from './ReferenceStyle';
@@ -291,15 +291,20 @@ export function Fill({
   memory,
   batch,
   finish,
+  pending: parentPending = false,
 }: Props & {
   batch?: BatchDoc;
   finish?: (doc: BatchDoc) => void;
   memory: Memory;
   item: Item;
   lines: string[];
+  pending?: boolean;
 }) {
   const [styles, setStyles] = useState<string[]>([]);
   const [personal, setPersonal] = useState<string[]>([]);
+  const [evidenceDirty, setEvidenceDirty] = useState(false);
+  const [referenceDirty, setReferenceDirty] = useState(false);
+  const [personalDirty, setPersonalDirty] = useState(false);
   const fields = fieldsFor(lines, current);
   const [values, set] = useState(() => batch?.values ?? fields.map((f) => f.value)),
     [ok, confirmScope] = useState(batch?.checked ?? false),
@@ -307,6 +312,7 @@ export function Fill({
     [word, show] = useState<File>(),
     [pending, busy] = useState(false),
     [tip, suggest] = useState<Suggestion & { index: number }>();
+  const locked = pending || parentPending;
   const prose = (v: string[]) =>
     v.filter((_, i) => /理由|事实|依据|经过|事项|说明/.test(fields[i].label)).join('\n');
   const [original, remember] = useState('');
@@ -318,14 +324,21 @@ export function Fill({
   >([]);
   const sheet = React.useRef<HTMLDivElement>(null);
   const panel = React.useRef<HTMLElement>(null);
+  const operation = React.useRef(new RevisionOperationGuard());
+  const mounted = React.useRef(true);
+  useEffect(() => {
+    return () => {
+      mounted.current = false;
+      operation.current.dispose();
+    };
+  }, []);
   function snapshot(label: string) {
     saveVersions((prev) =>
       [{ values, parties, label: label + ' · ' + new Date().toLocaleTimeString() }, ...prev].slice(0, 20),
     );
   }
-  const epoch = React.useRef(0);
-  function clearReview() {
-    epoch.current++;
+  function clearReview(invalidateContent = true) {
+    if (invalidateContent) operation.current.invalidateContent();
     aim(undefined);
     suggest(undefined);
     error('');
@@ -335,7 +348,7 @@ export function Fill({
     const from = a === b ? 0 : a,
       to = a === b ? values[i].length : b;
     if (!values[i].slice(from, to).trim()) return;
-    clearReview();
+    clearReview(false);
     ask('');
     aim({ index: i, from, to, base: values[i] });
     expand(false);
@@ -371,63 +384,88 @@ export function Fill({
     confirmScope(false);
     clearReview();
   };
+  const draftingDirty = isDraftingDirty({
+    values,
+    parties,
+    versions,
+    evidenceDirty,
+    personalStyleDirty: personalDirty,
+    referenceOptions: referenceDirty ? ['未保存参考'] : [],
+    referenceSelected: styles,
+  });
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
-      if (values.some(Boolean) || Object.keys(parties).length || versions.length) {
+      if (draftingDirty) {
         e.preventDefault();
         e.returnValue = '';
       }
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [values, parties, versions]);
+  }, [draftingDirty]);
+  async function perform<T>(request: () => Promise<T>, commit: (value: T) => void, staleMessage: string) {
+    if (operation.current.busy || parentPending) return;
+    busy(true);
+    try {
+      await runRevisionOperation(operation.current, request, commit, () => {
+        if (mounted.current) error(staleMessage);
+      });
+    } finally {
+      if (mounted.current) busy(operation.current.busy);
+    }
+  }
   async function assist() {
     if (!target) return;
     const { base, from, to, index } = target;
     if (!confirm('将右栏所示原文、修改要求及已选风格发送至配置的模型，可能使用云端。确认已获授权？')) return;
-    const request = epoch.current;
-    busy(true);
     error('');
     suggest(undefined);
     try {
-      const r = await draftingApi.assist(
-        'rewrite',
-        base.slice(from, to),
-        '只返回修订后的文字，保留事实、金额和日期，不得新增法律依据。' + instruction,
-        [...styles, ...personal],
+      await perform(
+        () =>
+          draftingApi.assist(
+            'rewrite',
+            base.slice(from, to),
+            '只返回修订后的文字，保留事实、金额和日期，不得新增法律依据。' + instruction,
+            [...styles, ...personal],
+          ),
+        (r) => {
+          panel.current?.scrollTo(0, 0);
+          suggest({ ...revision(base, from, to, r.text), index });
+        },
+        '正文或选材已变化，旧修订建议已失效，请重新生成。',
       );
-      if (request !== epoch.current) return;
-      panel.current?.scrollTo(0, 0);
-      suggest({ ...revision(base, from, to, r.text), index });
     } catch (e) {
-      error(message(e));
-    } finally {
-      busy(false);
+      if (mounted.current) error(message(e));
     }
   }
   async function generate(edit: boolean) {
-    busy(true);
     error('');
+    if (
+      Object.values(parties)
+        .flat()
+        .some((n) => !n.trim())
+    ) {
+      error('请补齐新增的主体信息。');
+      return;
+    }
     try {
-      if (
-        Object.values(parties)
-          .flat()
-          .some((n) => !n.trim())
-      )
-        throw Error('请补齐新增的主体信息。');
-      const file = await api.word(item, values, parties);
-      if (edit) show(file);
-      else {
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(file);
-        link.download = file.name;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-      }
+      await perform(
+        () => api.word(item, values, parties),
+        (file) => {
+          if (edit) show(file);
+          else {
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(file);
+            link.download = file.name;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+          }
+        },
+        '填写内容已变化，旧 Word 结果不得排版或下载，请重新生成。',
+      );
     } catch (e) {
-      error(message(e));
-    } finally {
-      busy(false);
+      if (mounted.current) error(message(e));
     }
   }
   let cursor = 0;
@@ -441,7 +479,7 @@ export function Fill({
     <>
       <header>
         <button
-          disabled={pending || !!(batch && tip)}
+          disabled={locked || !!(batch && tip)}
           onClick={() => {
             if (batch && finish) {
               if (versions.length && !confirm('保留当前填写返回本组？临时版本和当前选材将关闭。')) return;
@@ -457,10 +495,7 @@ export function Fill({
               });
               return;
             }
-            if (
-              (!values.some(Boolean) && !Object.keys(parties).length && !versions.length) ||
-              confirm('返回后本次填写和临时版本不会保留，请先下载需要的草稿。确认返回？')
-            )
+            if (!draftingDirty || confirm('返回后本次填写、选材和临时版本不会保留，请先下载或保存需要的草稿。确认返回？'))
               close();
           }}
         >
@@ -479,11 +514,19 @@ export function Fill({
             original={original}
             context={item.name + ' ' + values.join(' ')}
             edits={values.filter((_, i) => /理由|事实/.test(fields[i].label)).join('\n')}
-            apply={setPersonal}
+            apply={(next) => {
+              operation.current.invalidateContent();
+              setPersonal(next);
+            }}
+            pending={locked}
+            onDirtyChange={setPersonalDirty}
           />
           <ReferenceStyle
             selected={styles}
+            disabled={locked}
+            onDirtyChange={setReferenceDirty}
             onChange={(tags) => {
+              operation.current.invalidateContent();
               setStyles(tags);
               suggest(undefined);
             }}
@@ -491,6 +534,8 @@ export function Fill({
           <EvidencePanel
             key={JSON.stringify([item.id, current?.caseId])}
             styles={[...styles, ...personal]}
+            pending={locked}
+            onDirtyChange={setEvidenceDirty}
             {...{
               name: item.name,
               scope: current?.caseId || '',
@@ -526,6 +571,7 @@ export function Fill({
                           : '个人或其他主体（请核对类型和身份）'}
                         <textarea
                           rows={2}
+                          disabled={locked}
                           maxLength={1500}
                           placeholder="填写本主体完整身份信息，不含角色前缀"
                           value={n}
@@ -537,6 +583,7 @@ export function Fill({
                           }
                         />
                         <button
+                          disabled={locked}
                           onClick={() => {
                             if (
                               confirm('移出本稿中的' + role + (j + 1) + '？') &&
@@ -552,7 +599,7 @@ export function Fill({
                         </button>
                       </div>
                     ))}
-                    <button onClick={() => identities(row, [...wholeParties, ''])}>＋ 增加{role}</button>
+                    <button disabled={locked} onClick={() => identities(row, [...wholeParties, ''])}>＋ 增加{role}</button>
                   </div>
                 );
               }
@@ -561,6 +608,7 @@ export function Fill({
                   {role && canUseWholePartyLine(line) && (
                     <div>
                       <button
+                        disabled={locked}
                         onClick={() => {
                           let i = fields.findIndex((f) => f.row === row);
                           const existing = fields.some((f, k) => f.row === row && values[k]);
@@ -583,7 +631,7 @@ export function Fill({
                       f = fields[i],
                       long = /理由|事实|依据|经过|事项|财产|说明/.test(f.label);
                     const props = {
-                      disabled: pending,
+                      disabled: locked,
                       'aria-label': f.label + ' ' + (i + 1),
                       placeholder: f.label,
                       value: values[i],
@@ -594,7 +642,7 @@ export function Fill({
                       <div key={i}>
                         <textarea rows={3} {...props} />
                         <button
-                          disabled={!values[i].trim() || pending}
+                          disabled={!values[i].trim() || locked}
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={(e) =>
                             selectText(i, e.currentTarget.previousElementSibling as HTMLTextAreaElement)
@@ -636,7 +684,7 @@ export function Fill({
                 <div className="rev-actions">
                   <button
                     className="selected"
-                    disabled={pending || values[tip.index] !== tip.base}
+                    disabled={locked || values[tip.index] !== tip.base}
                     onClick={() => {
                       if (!original.trim()) remember(prose(values));
                       snapshot('接受修订前');
@@ -645,7 +693,7 @@ export function Fill({
                   >
                     接受修改
                   </button>
-                  <button onClick={clearReview}>拒绝</button>
+                  <button onClick={() => clearReview()}>拒绝</button>
                 </div>
               )}
               <Presets choose={ask} />
@@ -657,11 +705,11 @@ export function Fill({
                 value={instruction}
                 onChange={(e) => ask(e.target.value)}
               />
-              <button disabled={pending} className="selected" onClick={assist}>
-                {pending ? '处理中…' : tip ? '重新生成' : '获取修改建议'}
+              <button disabled={locked} className="selected" onClick={assist}>
+                {locked ? '处理中…' : tip ? '重新生成' : '获取修改建议'}
               </button>
               {!tip && (
-                <button disabled={pending} onClick={clearReview}>
+                <button disabled={locked} onClick={() => clearReview()}>
                   取消选段
                 </button>
               )}
@@ -672,7 +720,7 @@ export function Fill({
           {err && <p role="alert">{err}</p>}
           <DraftAudit
             lines={paragraphs(lines, values, parties)}
-            disabled={pending || !!tip}
+            disabled={locked || !!tip}
             layoutLocked={required && !ok}
             word={() => api.word(item, values, parties)}
             locate={({ index }) => {
@@ -686,13 +734,13 @@ export function Fill({
           <details className="rev-history" open={versions.length > 0}>
             <summary>本次版本 · {versions.length}</summary>
             <small>仅保留最近 20 份填写内容，退出后清空。恢复前自动留版。</small>
-            <button disabled={pending} onClick={() => snapshot('手动留版')}>
+            <button disabled={locked} onClick={() => snapshot('手动留版')}>
               保存当前版本
             </button>
             {versions.map((v, k) => (
               <button
                 key={k}
-                disabled={pending}
+                disabled={locked}
                 onClick={() => {
                   if (confirm('恢复这份填写内容？当前填写会留版，待审建议将关闭。')) {
                     snapshot('恢复前');
@@ -716,7 +764,7 @@ export function Fill({
           )}
           {(required || batch) && (
             <label>
-              <input type="checkbox" checked={ok} onChange={(e) => confirmScope(e.target.checked)} />{' '}
+              <input type="checkbox" checked={ok} disabled={locked} onChange={(e) => confirmScope(e.target.checked)} />{' '}
               {kind === 'withdraw'
                 ? '已核对委托人撤诉意愿、授权和范围'
                 : kind === 'preserve'
@@ -737,7 +785,7 @@ export function Fill({
           >
             Word 排版
           </button>
-          <button disabled={pending || !!tip || (required && !ok)} onClick={() => generate(false)}>
+          <button disabled={locked || !!tip || (required && !ok)} onClick={() => generate(false)}>
             <Download />
             下载内部草稿
           </button>

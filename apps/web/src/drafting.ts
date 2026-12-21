@@ -85,6 +85,10 @@ export type DraftingDirtyInput = {
   referenceOptions?: readonly string[];
   referenceSelected?: readonly string[];
   personalStyleDirty?: boolean;
+  evidenceDirty?: boolean;
+  values?: readonly string[];
+  parties?: Readonly<Record<string, readonly string[]>>;
+  versions?: readonly unknown[];
   saved?: boolean;
   cleared?: boolean;
 };
@@ -95,12 +99,20 @@ export function isDraftingDirty({
   referenceOptions = [],
   referenceSelected = [],
   personalStyleDirty = false,
+  evidenceDirty = false,
+  values = [],
+  parties = {},
+  versions = [],
   saved = false,
   cleared = false,
 }: DraftingDirtyInput = {}): boolean {
   if (saved || cleared) return false;
   return (
     personalStyleDirty ||
+    evidenceDirty ||
+    values.some((value) => value.trim().length > 0) ||
+    Object.values(parties).some((names) => names.length > 0) ||
+    versions.length > 0 ||
     referenceOptions.length > 0 ||
     referenceSelected.length > 0 ||
     materials.some((material) => !material.autoListed)

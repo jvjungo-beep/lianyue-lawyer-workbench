@@ -19,8 +19,21 @@ type Props = {
   parties: Record<string, string[]>;
   memory: Memory;
   apply: (values: string[], parties: Record<string, string[]>) => void;
+  pending?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
 };
-export function EvidencePanel({ styles, name, scope, lines, fields, values, parties, memory, apply }: Props) {
+export function EvidencePanel({
+  styles,
+  name,
+  scope,
+  lines,
+  fields,
+  values,
+  parties,
+  memory,
+  apply,
+  pending: parentPending = false,
+}: Props) {
   const [ready, reviewed] = useState(false),
     [kind, filterKind] = useState(''),
     [errors, failedFiles] = useState<string[]>([]),
@@ -34,6 +47,7 @@ export function EvidencePanel({ styles, name, scope, lines, fields, values, part
     [reason, show] = useState(''),
     [instruction, request] = useState(''),
     [reasonIndex, choose] = useState(fields.findIndex((f) => /理由|事实经过/.test(f.label)));
+  const locked = pending || parentPending;
   const labels = [...fields.map((f) => f.label), '事实摘录（仅作起草依据）'];
   const role = (i: number) => (fields[i] ? roleAt(lines[fields[i].row]) : '');
   const identity = (i: number) =>
@@ -96,6 +110,7 @@ export function EvidencePanel({ styles, name, scope, lines, fields, values, part
     );
   }
   async function run(fn: () => Promise<void>) {
+    if (locked) return;
     busy(true);
     notify('');
     try {
@@ -244,7 +259,7 @@ export function EvidencePanel({ styles, name, scope, lines, fields, values, part
   return (
     <details className="tc-evidence" open>
       <summary>从材料智能填写</summary>
-      <fieldset disabled={pending}>
+      <fieldset disabled={locked}>
         <div className="tc-actions">
           <label>
             选择文件夹
@@ -417,7 +432,7 @@ export function EvidencePanel({ styles, name, scope, lines, fields, values, part
           </>
         )}
       </fieldset>
-      <p role="status">{pending ? '处理中…' : note}</p>
+      <p role="status">{locked ? '处理中…' : note}</p>
     </details>
   );
 }

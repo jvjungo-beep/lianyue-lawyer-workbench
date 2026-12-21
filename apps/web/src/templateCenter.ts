@@ -29,15 +29,18 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
       const after = line.slice(m.index! + m[0].length);
       const before = line.slice(0, m.index);
       const role = roleBefore(line, m.index);
+      const proseHint = /(事实与理由|事实|理由|依据|经过|请求事项|事项|财产线索|财产|说明)[：:]\s*$/.exec(before)?.[1];
       const hint =
         label ||
         (/身份证号码[：:]$/.test(before)
           ? '身份证号码'
           : /^[年月日]/.test(after)
             ? after[0]
-            : role
-              ? role + '姓名'
-              : '待填写');
+            : proseHint
+              ? proseHint
+              : role
+                ? role + '姓名'
+                : '待填写');
       let value = label === '法院全称' ? profile?.court : label === '案号' ? profile?.caseNumber : '';
       if (label === '案号' && before.endsWith('（') && after.startsWith('）'))
         value = value?.replace(/^（(.+)）$/, '$1');

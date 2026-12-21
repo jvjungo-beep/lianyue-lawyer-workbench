@@ -73,9 +73,32 @@ export class RevisionOperationGuard {
     this.active = undefined;
     this.revision += 1;
   }
-
   dispose(): void {
     this.invalidate();
     this.disposed = true;
+  }
+}
+
+export type RevisionOperationResult = 'committed' | 'stale' | 'busy';
+
+/** Run one guarded request; errors propagate to the caller after releasing only its own token. */
+export async function runRevisionOperation<T>(
+  guard: RevisionOperationGuard,
+  request: () => Promise<T>,
+  commit: (value: T) => void,
+  stale: () => void,
+): Promise<RevisionOperationResult> {
+  const token = guard.begin();
+  if (!token) return 'busy';
+  try {
+    const value = await request();
+    if (!guard.canCommit(token)) {
+      stale();
+      return 'stale';
+    }
+    commit(value);
+    return 'committed';
+  } finally {
+    guard.finish(token);
   }
 }

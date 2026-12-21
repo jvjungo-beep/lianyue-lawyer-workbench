@@ -8,9 +8,12 @@ import './reference.css';
 export function ReferenceStyle({
   selected,
   onChange,
+  disabled = false,
 }: {
   selected: string[];
   onChange: (tags: string[]) => void;
+  disabled?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [options, setOptions] = useState<string[]>(selected),
     [message, setMessage] = useState(''),
@@ -23,7 +26,7 @@ export function ReferenceStyle({
     };
   }, []);
   async function read(files: File[]) {
-    if (!files.length) return;
+    if (!files.length || disabled || busy) return;
     if (files.length > 5) {
       setMessage('每次最多 5 份，当前选项未改变。');
       return;
@@ -56,7 +59,7 @@ export function ReferenceStyle({
   }
   return (
     <div className="ref-style">
-      <FileTarget className="ref-control" title="上传参考模板" disabled={busy} onFiles={read}>
+      <FileTarget className="ref-control" title="上传参考模板" disabled={disabled || busy} onFiles={read}>
         <BookOpen size={16} />
         {busy ? '本机分析中…' : '上传参考模板'}
       </FileTarget>
@@ -71,6 +74,7 @@ export function ReferenceStyle({
             <label key={tag}>
               <input
                 type="checkbox"
+                disabled={disabled || busy}
                 checked={selected.includes(tag)}
                 onChange={() =>
                   onChange(selected.includes(tag) ? selected.filter((x) => x !== tag) : [...selected, tag])
@@ -81,7 +85,7 @@ export function ReferenceStyle({
           ))}
           <small>只随本次请求发送选中的风格说明，不发送范本原文或文件名。关闭文稿后不保留。</small>
           {selected.length > 0 && (
-            <button type="button" onClick={() => onChange([])}>
+            <button type="button" disabled={disabled || busy} onClick={() => onChange([])}>
               停用参考
             </button>
           )}
