@@ -18,12 +18,16 @@ import {
 } from '../config.js';
 import {
   clearChatMessages,
+  createChatThread,
+  deleteChatThread,
   getCaseRow,
   getDocument,
   getDocumentPages,
   insertChatMessage,
   listChatMessages,
+  listChatThreads,
   listDocuments,
+  renameChatThread,
   saveDocumentPages,
   searchEvidence,
   setSkillOverride,
@@ -407,17 +411,56 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   });
 
 
-  // Chat Messages & Streaming Agent Turn (DeepSeek Harness + Legal MCP)
-  app.get<{ Params: { caseId: string }; Querystring: { channel?: string } }>('/api/cases/:caseId/messages', async (req) => {
-    const channel: ChatMessageChannel = req.query?.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
-    return { messages: listChatMessages(req.params.caseId, channel) };
-  });
-
-  app.delete<{ Params: { caseId: string }; Querystring: { channel?: string } }>('/api/cases/:caseId/messages', async (req, reply) => {
+  // Chat Threads & Messages & Streaming Agent Turn (DeepSeek Harness + Legal MCP)
+  app.get<{ Params: { caseId: string }; Querystring: { channel?: string } }>('/api/cases/:caseId/chat/threads', async (req, reply) => {
     if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
     const channel: ChatMessageChannel = req.query?.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+    return { threads: listChatThreads(req.params.caseId, channel) };
+  });
+
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/chat/threads', async (req, reply) => {
+    if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+    const body = (req.body || {}) as { channel?: ChatMessageChannel; title?: string };
+    const channel: ChatMessageChannel = body.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+    const thread = createChatThread(req.params.caseId, channel, body.title);
+    return { thread };
+  });
+
+  app.patch<{ Params: { caseId: string; threadId: string } }>('/api/cases/:caseId/chat/threads/:threadId', async (req, reply) => {
+    if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+    const body = (req.body || {}) as { channel?: ChatMessageChannel; title?: string };
+    const channel: ChatMessageChannel = body.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+    const title = (body.title || '').trim();
+    if (!title) return reply.code(400).send({ error: '对话标题不能为空' });
+    const updated = renameChatThread(req.params.caseId, channel, req.params.threadId, title);
+    if (!updated) return reply.code(404).send({ error: '对话不存在或不属于当前案件' });
+    return { thread: updated };
+  });
+
+  app.delete<{ Params: { caseId: string; threadId: string }; Querystring: { channel?: string } }>(
+    '/api/cases/:caseId/chat/threads/:threadId',
+    async (req, reply) => {
+      if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+      const channel: ChatMessageChannel = req.query?.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+      await closeCaseRuntime(req.params.caseId, '用户删除本案对话线程', { channel });
+      const ok = deleteChatThread(req.params.caseId, channel, req.params.threadId);
+      if (!ok) return reply.code(404).send({ error: '对话不存在或不属于当前案件' });
+      return { ok: true };
+    }
+  );
+
+  app.get<{ Params: { caseId: string }; Querystring: { channel?: string; threadId?: string } }>('/api/cases/:caseId/messages', async (req) => {
+    const channel: ChatMessageChannel = req.query?.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+    const threadId = req.query?.threadId?.trim() || undefined;
+    return { messages: listChatMessages(req.params.caseId, channel, threadId) };
+  });
+
+  app.delete<{ Params: { caseId: string }; Querystring: { channel?: string; threadId?: string } }>('/api/cases/:caseId/messages', async (req, reply) => {
+    if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
+    const channel: ChatMessageChannel = req.query?.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+    const threadId = req.query?.threadId?.trim() || undefined;
     await closeCaseRuntime(req.params.caseId, '用户清空本案对话', { channel });
-    clearChatMessages(req.params.caseId, channel);
+    clearChatMessages(req.params.caseId, channel, threadId);
     return { ok: true };
   });
 
@@ -439,6 +482,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const body = (req.body || {}) as {
       message?: string;
       channel?: ChatMessageChannel;
+      threadId?: string;
       defaultAuthorId?: string | null;
       skillId?: string;
       referencedDocIds?: string[];
@@ -447,11 +491,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const userText = (body.message || '').trim();
     if (!userText) return reply.code(400).send({ error: '消息不能为空' });
     const channel: ChatMessageChannel = body.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+    const threadId = body.threadId?.trim() || undefined;
 
     const userMsg: ChatMessageRecord = {
       id: `msg_${crypto.randomUUID().slice(0, 8)}`,
       caseId,
       channel,
+      ...(threadId && threadId !== 'default' ? { threadId } : {}),
       role: 'user',
       skillId: body.skillId,
       content: userText,
@@ -505,6 +551,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
         taskId: taskRun.id,
         caseId,
         channel,
+        threadId,
         defaultAuthorId: body.defaultAuthorId ?? null,
         requireDsh: true,
         apiBase: typeof address === 'object' && address ? `http://127.0.0.1:${address.port}` : undefined,
@@ -556,6 +603,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
         id: `msg_${crypto.randomUUID().slice(0, 8)}`,
         caseId,
         channel,
+        ...(threadId && threadId !== 'default' ? { threadId } : {}),
         role: 'assistant',
         skillId: body.skillId,
         content: result.finalText || '（已完成处理）',

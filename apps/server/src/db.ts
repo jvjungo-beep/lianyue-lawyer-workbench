@@ -10,6 +10,7 @@ import type {
   CaseSummary,
   ChatMessageChannel,
   ChatMessageRecord,
+  ChatThreadRecord,
   DocumentPage,
   LitigationTemplateKey,
   PartyPosition
@@ -380,6 +381,26 @@ export function getDb(): DatabaseSync {
   if (!chatRevColumns.some((col) => col.name === 'todos_logs_revision')) {
     db.exec('ALTER TABLE chat_session_revisions ADD COLUMN todos_logs_revision INTEGER NOT NULL DEFAULT 0');
   }
+
+  // v0.147（V5）：支持单案多对话线程（chat_threads + chat_messages.thread_id，向后兼容 NULL/'default'）
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS chat_threads (
+      id TEXT NOT NULL,
+      case_id TEXT NOT NULL,
+      channel TEXT NOT NULL DEFAULT 'assistant',
+      title TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (id, case_id, channel),
+      FOREIGN KEY(case_id) REFERENCES cases(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_threads_case_channel ON chat_threads(case_id, channel, updated_at DESC);
+  `);
+  const chatMsgColumnsAfter = db.prepare('PRAGMA table_info(chat_messages)').all() as Array<{ name: string }>;
+  if (!chatMsgColumnsAfter.some((col) => col.name === 'thread_id')) {
+    db.exec('ALTER TABLE chat_messages ADD COLUMN thread_id TEXT');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_chat_case_channel_thread ON chat_messages(case_id, channel, thread_id, created_at)');
 
   // v0.137（B1）：执行编号 SQL 增量迁移（空库自动建表，已有库有待迁移项时先 VACUUM INTO 备份）
   try {
@@ -1068,21 +1089,207 @@ export function searchDocumentsGlobal(terms: string[], limit = 40): GlobalDocume
     .sort((a, b) => b.score - a.score);
 }
 
-export function listChatMessages(caseId: string, channel: ChatMessageChannel = 'assistant'): ChatMessageRecord[] {
+function normalizeChatThreadKey(threadId?: string | null): string {
+  const trimmed = (threadId || '').trim();
+  return !trimmed || trimmed === 'default' ? 'default' : trimmed;
+}
+
+function autoThreadTitleFromText(text: string): string {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '新对话';
+  return cleaned.length > 22 ? `${cleaned.slice(0, 22)}…` : cleaned;
+}
+
+export function listChatThreads(caseId: string, channel: ChatMessageChannel = 'assistant'): ChatThreadRecord[] {
   const db = getDb();
   const normalizedChannel: ChatMessageChannel = channel === 'todos_logs' ? 'todos_logs' : 'assistant';
-  const rows = db
-    .prepare("SELECT * FROM chat_messages WHERE case_id = ? AND COALESCE(channel, 'assistant') = ? ORDER BY created_at ASC, rowid ASC")
-    .all(caseId, normalizedChannel) as Array<Record<string, unknown>>;
+  const rows = db.prepare(
+    `SELECT id, case_id, channel, title, created_at, updated_at
+     FROM chat_threads
+     WHERE case_id = ? AND channel = ?
+     ORDER BY updated_at DESC, rowid DESC`
+  ).all(caseId, normalizedChannel) as Array<Record<string, unknown>>;
+
+  const statsRows = db.prepare(
+    `SELECT COALESCE(NULLIF(thread_id, ''), 'default') AS thread_key,
+            COUNT(*) AS cnt,
+            MIN(created_at) AS first_at,
+            MAX(created_at) AS last_at
+     FROM chat_messages
+     WHERE case_id = ? AND COALESCE(channel, 'assistant') = ?
+     GROUP BY thread_key`
+  ).all(caseId, normalizedChannel) as Array<Record<string, unknown>>;
+  const stats = new Map<string, { cnt: number; firstAt: string | null; lastAt: string | null }>();
+  for (const row of statsRows) {
+    stats.set(String(row.thread_key), {
+      cnt: Number(row.cnt || 0),
+      firstAt: row.first_at ? String(row.first_at) : null,
+      lastAt: row.last_at ? String(row.last_at) : null
+    });
+  }
+
+  const byId = new Map<string, ChatThreadRecord>();
+  for (const r of rows) {
+    const id = String(r.id);
+    const stat = stats.get(id);
+    byId.set(id, {
+      id,
+      caseId: String(r.case_id),
+      channel: String(r.channel) as ChatMessageChannel,
+      title: String(r.title),
+      messageCount: stat?.cnt ?? 0,
+      lastMessageAt: stat?.lastAt ?? null,
+      createdAt: String(r.created_at),
+      updatedAt: stat?.lastAt && stat.lastAt > String(r.updated_at) ? stat.lastAt : String(r.updated_at)
+    });
+  }
+
+  const legacyStat = stats.get('default');
+  if (legacyStat && legacyStat.cnt > 0 && !byId.has('default')) {
+    const firstUser = db.prepare(
+      `SELECT content FROM chat_messages
+       WHERE case_id = ? AND COALESCE(channel, 'assistant') = ?
+         AND COALESCE(NULLIF(thread_id, ''), 'default') = 'default' AND role = 'user'
+       ORDER BY created_at ASC, rowid ASC LIMIT 1`
+    ).get(caseId, normalizedChannel) as { content?: string } | undefined;
+    const nowFallback = legacyStat.lastAt || legacyStat.firstAt || new Date().toISOString();
+    byId.set('default', {
+      id: 'default',
+      caseId,
+      channel: normalizedChannel,
+      title: firstUser?.content ? autoThreadTitleFromText(firstUser.content) : '历史对话',
+      messageCount: legacyStat.cnt,
+      lastMessageAt: legacyStat.lastAt,
+      createdAt: legacyStat.firstAt || nowFallback,
+      updatedAt: nowFallback
+    });
+  }
+
+  return Array.from(byId.values()).sort((a, b) =>
+    (b.lastMessageAt || b.updatedAt).localeCompare(a.lastMessageAt || a.updatedAt)
+  );
+}
+
+export function createChatThread(
+  caseId: string,
+  channel: ChatMessageChannel = 'assistant',
+  title = '新对话'
+): ChatThreadRecord {
+  const db = getDb();
+  const normalizedChannel: ChatMessageChannel = channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+  const now = new Date().toISOString();
+  const id = `thr_${crypto.randomUUID().slice(0, 10)}`;
+  const cleanTitle = (title || '').trim().slice(0, 60) || '新对话';
+  db.prepare(
+    `INSERT INTO chat_threads (id, case_id, channel, title, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(id, caseId, normalizedChannel, cleanTitle, now, now);
+  return {
+    id,
+    caseId,
+    channel: normalizedChannel,
+    title: cleanTitle,
+    messageCount: 0,
+    lastMessageAt: null,
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+export function renameChatThread(
+  caseId: string,
+  channel: ChatMessageChannel,
+  threadId: string,
+  title: string
+): ChatThreadRecord | null {
+  const db = getDb();
+  const normalizedChannel: ChatMessageChannel = channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+  const key = normalizeChatThreadKey(threadId);
+  const cleanTitle = (title || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  if (!cleanTitle) return null;
+  const now = new Date().toISOString();
+  const existing = db.prepare(
+    'SELECT id FROM chat_threads WHERE id = ? AND case_id = ? AND channel = ?'
+  ).get(key, caseId, normalizedChannel) as { id?: string } | undefined;
+  if (!existing) {
+    if (key !== 'default') return null;
+    const hasLegacy = db.prepare(
+      `SELECT 1 FROM chat_messages
+       WHERE case_id = ? AND COALESCE(channel, 'assistant') = ?
+         AND COALESCE(NULLIF(thread_id, ''), 'default') = 'default' LIMIT 1`
+    ).get(caseId, normalizedChannel);
+    if (!hasLegacy) return null;
+    db.prepare(
+      `INSERT INTO chat_threads (id, case_id, channel, title, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run('default', caseId, normalizedChannel, cleanTitle, now, now);
+  } else {
+    db.prepare(
+      'UPDATE chat_threads SET title = ?, updated_at = ? WHERE id = ? AND case_id = ? AND channel = ?'
+    ).run(cleanTitle, now, key, caseId, normalizedChannel);
+  }
+  return listChatThreads(caseId, normalizedChannel).find((t) => t.id === key) || null;
+}
+
+export function deleteChatThread(
+  caseId: string,
+  channel: ChatMessageChannel,
+  threadId: string
+): boolean {
+  const normalizedChannel: ChatMessageChannel = channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+  const key = normalizeChatThreadKey(threadId);
+  return withDocumentTransaction(() => {
+    const db = getDb();
+    const deletedMessages = db.prepare(
+      `DELETE FROM chat_messages
+       WHERE case_id = ? AND COALESCE(channel, 'assistant') = ?
+         AND COALESCE(NULLIF(thread_id, ''), 'default') = ?`
+    ).run(caseId, normalizedChannel, key);
+    const deletedThread = db.prepare(
+      'DELETE FROM chat_threads WHERE id = ? AND case_id = ? AND channel = ?'
+    ).run(key, caseId, normalizedChannel);
+    if (deletedMessages.changes === 0 && deletedThread.changes === 0) return false;
+    if (normalizedChannel === 'todos_logs') {
+      db.prepare(`INSERT INTO chat_session_revisions (case_id, revision, todos_logs_revision) VALUES (?, 0, 1)
+        ON CONFLICT(case_id) DO UPDATE SET todos_logs_revision = todos_logs_revision + 1`).run(caseId);
+    } else {
+      db.prepare(`INSERT INTO chat_session_revisions (case_id, revision, todos_logs_revision) VALUES (?, 1, 0)
+        ON CONFLICT(case_id) DO UPDATE SET revision = revision + 1`).run(caseId);
+    }
+    return true;
+  });
+}
+
+export function listChatMessages(
+  caseId: string,
+  channel: ChatMessageChannel = 'assistant',
+  threadId?: string
+): ChatMessageRecord[] {
+  const db = getDb();
+  const normalizedChannel: ChatMessageChannel = channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+  const rows = (
+    threadId === undefined
+      ? db.prepare(
+          "SELECT * FROM chat_messages WHERE case_id = ? AND COALESCE(channel, 'assistant') = ? ORDER BY created_at ASC, rowid ASC"
+        ).all(caseId, normalizedChannel)
+      : db.prepare(
+          `SELECT * FROM chat_messages
+           WHERE case_id = ? AND COALESCE(channel, 'assistant') = ?
+             AND COALESCE(NULLIF(thread_id, ''), 'default') = ?
+           ORDER BY created_at ASC, rowid ASC`
+        ).all(caseId, normalizedChannel, normalizeChatThreadKey(threadId))
+  ) as Array<Record<string, unknown>>;
   return rows.map((r) => {
     let metadata: ChatMessageRecord['metadata'];
     if (r.metadata_json) {
       try { metadata = JSON.parse(String(r.metadata_json)) as ChatMessageRecord['metadata']; } catch { metadata = undefined; }
     }
+    const rawThread = r.thread_id ? String(r.thread_id) : undefined;
     return {
       id: String(r.id),
       caseId: String(r.case_id),
       channel: (r.channel ? String(r.channel) : 'assistant') as ChatMessageChannel,
+      ...(rawThread ? { threadId: rawThread } : {}),
       role: String(r.role) as ChatMessageRecord['role'],
       skillId: r.skill_id ? String(r.skill_id) : undefined,
       content: String(r.content),
@@ -1095,19 +1302,33 @@ export function listChatMessages(caseId: string, channel: ChatMessageChannel = '
 export function insertChatMessage(msg: ChatMessageRecord): void {
   const db = getDb();
   const channel: ChatMessageChannel = msg.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
+  const threadKey = normalizeChatThreadKey(msg.threadId);
+  const storedThreadId = threadKey === 'default' ? null : threadKey;
   db.prepare(
-    `INSERT INTO chat_messages (id, case_id, channel, role, skill_id, content, metadata_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO chat_messages (id, case_id, channel, thread_id, role, skill_id, content, metadata_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     msg.id,
     msg.caseId,
     channel,
+    storedThreadId,
     msg.role,
     msg.skillId ?? null,
     msg.content,
     msg.metadata ? JSON.stringify(msg.metadata) : null,
     msg.createdAt
   );
+  const threadRow = db.prepare(
+    'SELECT title FROM chat_threads WHERE id = ? AND case_id = ? AND channel = ?'
+  ).get(threadKey, msg.caseId, channel) as { title?: string } | undefined;
+  if (threadRow) {
+    const nextTitle = msg.role === 'user' && (!threadRow.title || threadRow.title === '新对话')
+      ? autoThreadTitleFromText(msg.content)
+      : threadRow.title || '新对话';
+    db.prepare(
+      'UPDATE chat_threads SET title = ?, updated_at = ? WHERE id = ? AND case_id = ? AND channel = ?'
+    ).run(nextTitle, msg.createdAt, threadKey, msg.caseId, channel);
+  }
 }
 
 export function updateChatMessageMetadata(msgId: string, metadata: ChatMessageRecord['metadata']): void {
@@ -1118,11 +1339,23 @@ export function updateChatMessageMetadata(msgId: string, metadata: ChatMessageRe
   );
 }
 
-export function clearChatMessages(caseId: string, channel: ChatMessageChannel = 'assistant'): void {
+export function clearChatMessages(
+  caseId: string,
+  channel: ChatMessageChannel = 'assistant',
+  threadId?: string
+): void {
   const normalizedChannel: ChatMessageChannel = channel === 'todos_logs' ? 'todos_logs' : 'assistant';
   withDocumentTransaction(() => {
     const db = getDb();
-    db.prepare("DELETE FROM chat_messages WHERE case_id = ? AND COALESCE(channel, 'assistant') = ?").run(caseId, normalizedChannel);
+    if (threadId !== undefined) {
+      db.prepare(
+        `DELETE FROM chat_messages
+         WHERE case_id = ? AND COALESCE(channel, 'assistant') = ?
+           AND COALESCE(NULLIF(thread_id, ''), 'default') = ?`
+      ).run(caseId, normalizedChannel, normalizeChatThreadKey(threadId));
+    } else {
+      db.prepare("DELETE FROM chat_messages WHERE case_id = ? AND COALESCE(channel, 'assistant') = ?").run(caseId, normalizedChannel);
+    }
     if (normalizedChannel === 'todos_logs') {
       db.prepare(`INSERT INTO chat_session_revisions (case_id, revision, todos_logs_revision) VALUES (?, 0, 1)
         ON CONFLICT(case_id) DO UPDATE SET todos_logs_revision = todos_logs_revision + 1`).run(caseId);

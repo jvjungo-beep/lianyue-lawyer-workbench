@@ -223,10 +223,22 @@ export interface ChatPendingApprovalSummary {
   items: Array<{ kind: 'deadline' | 'log'; id: string; title: string; date?: string }>;
 }
 
+export interface ChatThreadRecord {
+  id: string;
+  caseId: string;
+  channel: ChatMessageChannel;
+  title: string;
+  messageCount: number;
+  lastMessageAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ChatMessageRecord {
   id: string;
   caseId: string;
   channel?: ChatMessageChannel;
+  threadId?: string;
   role: 'user' | 'assistant' | 'system';
   skillId?: string;
   content: string;

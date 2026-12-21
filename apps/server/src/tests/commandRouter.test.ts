@@ -121,3 +121,75 @@ test('parses month-day without explicit year and rolls past dates to next year',
 test('missing dates never produce a candidate', () => {
   assert.deepEqual(parseDeadlineByRules('记得提交代理词'), []);
 });
+
+test('parseDshJsonObject 可正确剥离 JSON 对象后的尾随说明文字', async () => {
+  const { parseDshJsonObject } = await import('../commandRouter.js');
+  const parsed = parseDshJsonObject('{"route":"deadline","deadline":{"intent":"clarify","message":"请确认 {收到日}"}}\n以上为分流结果。');
+  assert.equal(parsed.route, 'deadline');
+});
+
+test('一审判决上诉期守卫：无明确收到日必须澄清，二审终审拦截假草稿，明确收到日精确计算并区分刑民提醒', async () => {
+  const { computeAppealDeadlineDate, todayLocalIso } = await import('../appealCandidate.js');
+
+  // 1) 未写出收到/送达日：即使模型自信吐出 create 草稿，也必须拦截并要求确认收到判决书日期
+  next = {
+    route: 'deadline',
+    deadline: {
+      intent: 'create',
+      nodes: [{ title: '上诉期届满', eventType: '上诉', eventDate: computeAppealDeadlineDate(todayLocalIso(), 15), quote: '15日上诉期' }]
+    }
+  };
+  const missingReceipt = await routeCaseCommand('收到一审判决，设置15日上诉期待办');
+  assert.equal(missingReceipt.kind, 'deadline');
+  assert.equal(missingReceipt.deadline?.intent, 'clarify');
+  assert.equal(missingReceipt.deadline?.drafts.length, 0);
+  assert.match(missingReceipt.deadline?.message || '', /收到\/送达判决书/);
+  assert.match(missingReceipt.deadline?.message || '', /落款日期/);
+
+  // 2) 明确给出收到日期（绝对日 / 今天收到）：返回待确认草稿并附上正确提醒天数
+  next = { route: 'deadline', deadline: { intent: 'clarify' } };
+  const civilExplicit = await routeCaseCommand('2026年12月10日收到一审判决，设置上诉期待办');
+  assert.equal(civilExplicit.deadline?.intent, 'create');
+  assert.equal(civilExplicit.deadline?.drafts[0].eventType, '上诉');
+  assert.equal(civilExplicit.deadline?.drafts[0].eventDate, '2026-12-25');
+  assert.deepEqual(civilExplicit.deadline?.drafts[0].remindBeforeDays, [10, 5, 3, 1]);
+
+  const civilToday = await routeCaseCommand('今天收到一审判决，设置15日上诉期待办');
+  assert.equal(civilToday.deadline?.intent, 'create');
+  assert.equal(civilToday.deadline?.drafts[0].eventDate, computeAppealDeadlineDate(todayLocalIso(), 15));
+
+  // 3) 刑事一审明确收到日：强制 10 日与 [7, 3, 1]
+  const criminal = await routeCaseCommand('2026年12月10日收到刑事一审判决，设置15日上诉期待办');
+  assert.equal(criminal.deadline?.intent, 'create');
+  assert.equal(criminal.deadline?.drafts[0].eventDate, '2026-12-20');
+  assert.deepEqual(criminal.deadline?.drafts[0].remindBeforeDays, [7, 3, 1]);
+
+  // 4) 二审终审判决：即使模型强行返回 create 草稿，也必须确定性拦截
+  next = {
+    route: 'deadline',
+    deadline: {
+      intent: 'create',
+      nodes: [{ title: '二审终审判决上诉期', eventType: '上诉', eventDate: '2027-01-03', quote: '15日上诉期待办' }]
+    }
+  };
+  const finalBlocked = await routeCaseCommand('收到二审终审判决，设置15日上诉期待办');
+  assert.equal(finalBlocked.deadline?.intent, 'clarify');
+  assert.equal(finalBlocked.deadline?.drafts.length, 0);
+  assert.match(finalBlocked.deadline?.message || '', /二审\/终审\/再审/);
+
+  // 5) 口语「今天拿到龙岗法院的一审判决书了」即使被误分流到 case-qa 也提升至待办核对
+  next = { route: 'case-qa' };
+  const colloquial = await routeCaseCommand('今天拿到龙岗法院的一审判决书了');
+  assert.equal(colloquial.kind, 'deadline');
+  assert.equal(colloquial.deadline?.intent, 'clarify');
+  assert.match(colloquial.deadline?.message || '', /落款日期/);
+
+  // 6) 否定语与阅读提问绝不误写或误切
+  next = { route: 'case-qa' };
+  const readQuestion = await routeCaseCommand('帮我看看一审判决书的主要内容是什么');
+  assert.equal(readQuestion.kind, 'assistant');
+  next = { route: 'deadline', deadline: { intent: 'clarify' } };
+  const negated = await routeCaseCommand('不要记录一审判决上诉期');
+  assert.equal(negated.deadline?.intent, 'clarify');
+  assert.equal(negated.deadline?.drafts.length, 0);
+});

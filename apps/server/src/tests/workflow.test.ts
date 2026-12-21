@@ -151,3 +151,38 @@ test('task runs retain terminal result and dashboard aggregates deadlines', () =
   assert.ok(dashboard.totalCases >= 1);
   assert.ok(dashboard.upcomingDeadlines.length >= 0);
 });
+
+test('两份同案传票待办不误判为庭审冲突；不同案同日开庭仍计入冲突', () => {
+  const conflictCaseA = createNewCase({ caseName: '同案双传票测试案A', caseNumber: '（2026）粤民终83号' }).profile.caseId;
+  const conflictCaseB = createNewCase({ caseName: '同日别案测试案B', caseNumber: '（2026）粤03民初999号' }).profile.caseId;
+  const { today } = getDashboardData();
+  const baseDate = new Date(`${today}T00:00:00Z`);
+  baseDate.setUTCDate(baseDate.getUTCDate() + 40);
+  const hearingDay = baseDate.toISOString().slice(0, 10);
+  const realConflictDate = new Date(`${today}T00:00:00Z`);
+  realConflictDate.setUTCDate(realConflictDate.getUTCDate() + 41);
+  const realConflictDay = realConflictDate.toISOString().slice(0, 10);
+
+  const baselineConflictDays = getDashboardData().conflictDays;
+
+  // 两份「处理法院文书：开庭传票」不应进入庭审排期，也不应算作庭审冲突
+  createDeadline({ caseId: conflictCaseA, eventType: '法院文书', title: '处理法院文书：开庭传票', eventDate: hearingDay, operationId: 'doc-summons-1' });
+  createDeadline({ caseId: conflictCaseA, eventType: '法院文书', title: '处理法院文书：开庭传票', eventDate: hearingDay, operationId: 'doc-summons-2' });
+  const afterDocs = getDashboardData();
+  assert.equal(afterDocs.hearingSchedule?.filter((item) => item.caseId === conflictCaseA && item.eventDate === hearingDay).length, 0);
+  assert.equal(afterDocs.conflictDays, baselineConflictDays);
+
+  // 同案同日同时间的两份开庭节点（如两位受托人各收一张传票）不计为冲突
+  const sameHearingA = createDeadline({ caseId: conflictCaseA, eventType: '开庭', title: '开庭：梁建忠', eventDate: hearingDay, eventTime: '14:30', place: '第九法庭' });
+  const sameHearingB = createDeadline({ caseId: conflictCaseA, eventType: '开庭', title: '开庭：恒丰润', eventDate: hearingDay, eventTime: '14:30', place: '第九法庭' });
+  assert.equal(sameHearingB.id, sameHearingA.id);
+  const afterSameHearing = getDashboardData();
+  assert.equal(afterSameHearing.conflictDays, baselineConflictDays);
+
+  // 不同案件同日开庭（含法庭调查）仍应正确计入冲突
+  createDeadline({ caseId: conflictCaseA, eventType: '法庭调查', title: '法庭调查', eventDate: realConflictDay, eventTime: '10:00' });
+  createDeadline({ caseId: conflictCaseB, eventType: '开庭', title: '一审开庭', eventDate: realConflictDay, eventTime: '10:00' });
+  const afterRealConflict = getDashboardData();
+  assert.equal(afterRealConflict.conflictDays, baselineConflictDays + 1);
+  assert.equal(afterRealConflict.hearingSchedule?.filter((item) => item.eventDate === realConflictDay).length, 2);
+});

@@ -4,10 +4,20 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.138`**（模块 6 画像候选 B1 落地、A-5 Windows 测试门禁清零、A-6 C1 剩余调用点收口） · 累计迭代：**138 个版本**（`v0.1` → `v0.138`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.148`**（模块七模板中心与风格库全量接入，DOCX 安全、稳定文种、异步生成与状态保活修复） · 累计迭代：**148 个版本**（`v0.1` → `v0.148`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.148` | 2026-12-21 | 合并模块七模板中心、个人写作风格、一案多文书与智能审校；加固 DOCX 全故事部件/XML 校验、持久化 `docType`、多角色身份段、风格脱敏与作者存储；统一异步生成、材料/风格 dirty、Word/历史保活及保存代际；`642+209+4+140+1` 全测通过，StrictMode 合成浏览器验收与 3090 重启核验完成 | [HANDOVER_v0.148.md](docs/handover/HANDOVER_v0.148.md) |
+| `v0.147` | 2026-12-20 | 单案工作区 V5 重构（44px 紧凑上下文条、默认 `办案` 移除待办并拆为 `办案/待办事项/办案日志/案情资料` 四独立页签、AI 副驾驶固定居中 C 位、可调宽并按页签记忆的三栏壳、`TopBar` 增一级导航）；新增单案多对话线程（`chat_threads` + `thread_id` 物理隔离 `dsh` 会话、无损 `+ 新对话` / `历史 ▾` / `⋯` 二次确认菜单）；`600+118+4+140+1` 全测通过并重启 3090 实测 4 页签 Playwright 截图零报错 | [HANDOVER_v0.147.md](docs/handover/HANDOVER_v0.147.md) |
+| `v0.146` | 2026-12-20 | 修复 v0.145 实测暴露的 `粤03民终` 漏拦、「收到起诉状」错算送达日、LLM 终审绕过、刑事提醒天数与 JSON 尾随报错，强制确认实际收到判决书日期（勿填落款日期）并新增确认计算器，补齐 `.field-control` 内边距与去双层红框；`598+118+4+140+1`、真实模型矩阵与三栏 Playwright 截图验收通过 | [HANDOVER_v0.146.md](docs/handover/HANDOVER_v0.146.md) |
+| `v0.145` | 2026-12-19 | 修复单案聊天新增待办静默无反馈（补齐切换提示、自动滚顶与 `clarify` 自动展开表单），并全链路新增一审判决法定上诉期提醒（民事/行政 +15 日、刑事 +10 日、排除二审/终审，保全到期仍严禁推算）；`597+118+4+140+1` 通过并重启 3090 实测路由接口返回 `2027-01-03` | [HANDOVER_v0.145.md](docs/handover/HANDOVER_v0.145.md) |
+| `v0.144` | 2026-12-19 | 移除首页「记录工作日志」输入框聚焦时的双层红色边框，保留柔和浅色边框与白底过渡；Web 构建与 118/118 通过，Playwright 聚焦截图核验通过 | [HANDOVER_v0.144.md](docs/handover/HANDOVER_v0.144.md) |
+| `v0.143` | 2026-12-19 | 优化首页「记录工作日志」Hero 卡片垂直空间分配，编辑框随卡片等高自适应舒展，彻底消除无日志时的中部空白带；Web 构建与 118/118 通过，`1440×900` / `1280×800` 截图核验通过 | [HANDOVER_v0.143.md](docs/handover/HANDOVER_v0.143.md) |
+| `v0.142` | 2026-12-19 | 工作台首页 V3 重构：保留原版连越律所 Logo，「记录工作日志」置顶为主视觉焦点，「日程与待办」收窄为右侧常驻栏，案件分类数量内嵌至四色标题胶囊并改疏朗 3 列网格；新增独立「日程与团队任务排期」页（人员泳道/本周时间轴/月历视图，下沉导入总控排期，支持拖拽改派与空列自动折叠）；Web 118/118 通过、3090 双页 Playwright 截图验收零报错 | [HANDOVER_v0.142.md](docs/handover/HANDOVER_v0.142.md) |
+| `v0.141` | 2026-12-19 | 修复同案两位受托人各收一张传票时被误判为「庭审冲突」：`workflowService.ts` 与首页 `dashboardReview.ts` / `TodayDashboard.tsx` 排除「处理法院文书：开庭传票」类文书办理待办并按「同案 + 同一开庭时间」折叠场次；`workflow.test.js` 8/8、Web 118/118 通过并重启 3090 核验 `conflictDays: 0` | [HANDOVER_v0.141.md](docs/handover/HANDOVER_v0.141.md) |
+| `v0.140` | 2026-12-19 | 修复三栏展开时单案「待办与日志」双栏中待办卡片被右侧按钮挤成竖排与按钮溢出的问题（紧凑双栏改为上下两行 + 按钮自动换行），同步修复日志输入框 placeholder 顶部裁切；Web 构建与 117/117 测试通过并重启 3090 | [HANDOVER_v0.140.md](docs/handover/HANDOVER_v0.140.md) |
+| `v0.139` | 2026-12-19 | 模块 1 微信法院文书归档闭环升级：新增 `courtCaseMatcher.ts` 整批联合多维案件召回（当事人全称/企业字号简称 + 案由 + 目录 + 卷内只读案号核验）并输出编号候选建议；支持回复编号、直接回复案件名及「放到这个项目」指代消解；向微信 `dsh` 主 Agent 注入待归档上下文防止误判；同批传票案号归一化与待办幂等去重；589+117+4+140+1 全测通过并重启 3090 | [HANDOVER_v0.139.md](docs/handover/HANDOVER_v0.139.md) |
 | `v0.138` | 2026-12-18 | 模块 6 画像候选 B1 完整闭环（服务层、六段抽取管线、候选路由、`CaseInfoPanel` 接线、19 项服务端 + 2 项 Web 新测试）；A-5 Windows 测试门禁清零（45 fail → 0 fail，服务端 584/582/0/2）；A-6 C1 剩余 5 个解析调用点显式策略；`pnpm build` exit 0、Web 117/117、MCP 4/4、Python 140/140；3090 重启并校验健康与首页资源 | [HANDOVER_v0.138.md](docs/handover/HANDOVER_v0.138.md) |
 | `v0.137` | 2026-12-18 | A 侧完成 A-1～A-4 解除 B 侧阻塞：落地 B1 编号 SQL 迁移基座（`dbMigrations.ts`、`migrateCli.ts`、`0001_case_profile_candidates.sql`）、`db.ts` 保存保留 `fieldManualEdits`、`PATCH profile` 登记六字段手填变更并书面确认共享写域；561+115+4+140+1 全测通过并重启 3090 | [HANDOVER_v0.137.md](docs/handover/HANDOVER_v0.137.md) |
 | `v0.136` | 2026-12-18 | 工作交接（非发布；仅文档）：B 侧开发暂停等待 A；新增 B1 接口契约与候选表 DDL 草案、待拍板决策简报、A 侧待实现清单、版本说明书；同步远端 `main`；无代码变更、未打 tag | [HANDOVER_v0.136.md](docs/handover/HANDOVER_v0.136.md) |

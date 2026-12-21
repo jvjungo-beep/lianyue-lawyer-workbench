@@ -1192,6 +1192,7 @@ async function runDirectDeepSeekLoop(params: {
 export async function runAgentTurn(params: {
   caseId: string;
   channel?: ChatMessageChannel;
+  threadId?: string;
   defaultAuthorId?: string | null;
   userMessage: string;
   skillId?: string;
@@ -1358,9 +1359,12 @@ export async function runAgentTurn(params: {
 
         callbacks.onStatus?.(isTodosLogs ? 'AI 主控正在分析本案待办与日志并调度事务...' : '办案引擎 正在调度法律 MCP 工具与推演...');
         const revision = getChatSessionRevision(params.caseId, channel);
-        const sessionId = `litigation-${runtimeKey}${revision ? `-${revision}` : ''}`;
+        const normalizedThread = params.threadId && params.threadId !== 'default'
+          ? params.threadId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)
+          : '';
+        const sessionId = `litigation-${runtimeKey}${normalizedThread ? `-t-${normalizedThread}` : ''}${revision ? `-${revision}` : ''}`;
         const history = hasOpenedCaseSession(harness, sessionId) ? [] : buildDirectConversationHistory(
-          listChatMessages(params.caseId, channel), params.userMessage, 8
+          listChatMessages(params.caseId, channel, params.threadId), params.userMessage, 8
         );
         const initialPrompt = history.length
           ? `【工作台历史对话，仅供承接语境】\n${JSON.stringify(history)}\n\n${fullPrompt}`

@@ -1,16 +1,31 @@
 export const CASE_WORKSPACE_TABS = [
   { id: 'assistant', label: '办案' },
-  { id: 'todos-logs', label: '待办与日志' },
-  { id: 'info', label: '案件资料' }
+  { id: 'todos', label: '待办事项' },
+  { id: 'logs', label: '办案日志' },
+  { id: 'info', label: '案情资料' }
 ] as const;
 
 export type CaseWorkspaceTab = (typeof CASE_WORKSPACE_TABS)[number]['id'];
-export type LegacyCaseWorkspaceTab = CaseWorkspaceTab | 'deadlines' | 'logs';
+export type LegacyCaseWorkspaceTab = CaseWorkspaceTab | 'deadlines' | 'todos-logs';
 export const DEFAULT_CASE_TAB: CaseWorkspaceTab = 'assistant';
 export const DEADLINE_DRAG_MIME = 'application/x-litigation-deadline-id';
 
+export interface TabPanelLayout {
+  showTree: boolean;
+  showPreview: boolean;
+}
+
+/** Default 3-pane visibility per tab (V5 mode-aware shell). */
+export const DEFAULT_TAB_PANEL_LAYOUT: Record<CaseWorkspaceTab, TabPanelLayout> = {
+  assistant: { showTree: true, showPreview: true },
+  todos: { showTree: true, showPreview: false },
+  logs: { showTree: false, showPreview: true },
+  info: { showTree: true, showPreview: false }
+};
+
 export function normalizeCaseWorkspaceTab(tab?: LegacyCaseWorkspaceTab): CaseWorkspaceTab {
-  if (tab === 'deadlines' || tab === 'logs' || tab === 'todos-logs') return 'todos-logs';
+  if (tab === 'deadlines' || tab === 'todos-logs' || tab === 'todos') return 'todos';
+  if (tab === 'logs') return 'logs';
   if (tab === 'info') return 'info';
   return 'assistant';
 }

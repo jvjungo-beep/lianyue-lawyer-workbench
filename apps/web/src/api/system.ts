@@ -3,6 +3,7 @@ import type {
   CaseFileNode,
   ChatMessageChannel,
   ChatMessageRecord,
+  ChatThreadRecord,
   DocumentPage,
   RuntimeSettingsPublic,
   CourtIntakeSettings,
@@ -125,20 +126,55 @@ export const systemApi = {
     }),
 
   // Chat
-  listMessages: (caseId: string, channel: ChatMessageChannel = 'assistant') =>
-    req<{ messages: ChatMessageRecord[] }>(
-      `/api/cases/${encodeURIComponent(caseId)}/messages${channel === 'todos_logs' ? '?channel=todos_logs' : ''}`
+  listChatThreads: (caseId: string, channel: ChatMessageChannel = 'assistant') =>
+    req<{ threads: ChatThreadRecord[] }>(
+      `/api/cases/${encodeURIComponent(caseId)}/chat/threads${channel === 'todos_logs' ? '?channel=todos_logs' : ''}`
     ),
-  clearMessages: (caseId: string, channel: ChatMessageChannel = 'assistant') =>
+  createChatThread: (caseId: string, payload: { channel?: ChatMessageChannel; title?: string } = {}) =>
+    req<{ thread: ChatThreadRecord }>(`/api/cases/${encodeURIComponent(caseId)}/chat/threads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+  renameChatThread: (caseId: string, threadId: string, payload: { channel?: ChatMessageChannel; title: string }) =>
+    req<{ thread: ChatThreadRecord }>(
+      `/api/cases/${encodeURIComponent(caseId)}/chat/threads/${encodeURIComponent(threadId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }
+    ),
+  deleteChatThread: (caseId: string, threadId: string, channel: ChatMessageChannel = 'assistant') =>
     req<{ ok: boolean }>(
-      `/api/cases/${encodeURIComponent(caseId)}/messages${channel === 'todos_logs' ? '?channel=todos_logs' : ''}`,
+      `/api/cases/${encodeURIComponent(caseId)}/chat/threads/${encodeURIComponent(threadId)}${channel === 'todos_logs' ? '?channel=todos_logs' : ''}`,
       { method: 'DELETE' }
     ),
+  listMessages: (caseId: string, channel: ChatMessageChannel = 'assistant', threadId?: string) => {
+    const params = new URLSearchParams();
+    if (channel === 'todos_logs') params.set('channel', 'todos_logs');
+    if (threadId) params.set('threadId', threadId);
+    const qs = params.toString();
+    return req<{ messages: ChatMessageRecord[] }>(
+      `/api/cases/${encodeURIComponent(caseId)}/messages${qs ? `?${qs}` : ''}`
+    );
+  },
+  clearMessages: (caseId: string, channel: ChatMessageChannel = 'assistant', threadId?: string) => {
+    const params = new URLSearchParams();
+    if (channel === 'todos_logs') params.set('channel', 'todos_logs');
+    if (threadId) params.set('threadId', threadId);
+    const qs = params.toString();
+    return req<{ ok: boolean }>(
+      `/api/cases/${encodeURIComponent(caseId)}/messages${qs ? `?${qs}` : ''}`,
+      { method: 'DELETE' }
+    );
+  },
   streamChat: async (
     caseId: string,
     payload: {
       message: string;
       channel?: ChatMessageChannel;
+      threadId?: string;
       defaultAuthorId?: string | null;
       skillId?: string;
       referencedDocIds?: string[];

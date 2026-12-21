@@ -62,6 +62,11 @@ button:disabled {
   outline-offset: 2px;
 }
 
+.hero-log-textarea:focus,
+.hero-log-textarea:focus-visible {
+  outline: none !important;
+}
+
 ::selection {
   color: #6f1830;
   background: #f3d6de;
@@ -192,6 +197,7 @@ button:disabled {
     border: 1px solid var(--field-border);
     border-radius: 7px;
     background-color: var(--surface);
+    padding: 0.375rem 0.625rem;
   }
 }
 
@@ -216,6 +222,11 @@ select.field-control,
 .select-control:focus {
   border-color: rgba(180, 35, 67, 0.58);
   box-shadow: 0 0 0 3px rgba(180, 35, 67, 0.07);
+}
+
+.field-control:focus-visible,
+.select-control:focus-visible {
+  outline: none !important;
 }
 
 .workspace-shell {

@@ -12,6 +12,7 @@ import { listCaseDirectories } from '../caseFiles.js';
 import { getPublicSettings } from '../config.js';
 import { getCaseRow, listCases } from '../db.js';
 import { isCaseUnderExcludedSyncRoot } from '../excludedSyncRoots.js';
+import { normalizeCaseNumber } from '../intakeEngine.js';
 import {
   createModelClient,
   getModelRequestDefaults,
@@ -20,6 +21,7 @@ import {
 import { completeStandaloneTodosBySourceIntakeId, listStandaloneTodos } from '../standaloneTodoService.js';
 import { createDeadline } from '../workflowService.js';
 import { sendText } from './ilinkClient.js';
+import { recallCasesForCourtBatch } from './courtCaseMatcher.js';
 import { findWechatCourtSource, rememberWechatCourtSource } from './courtSources.js';
 import { recommendArchiveFolder, type StandaloneTodoRecord } from '@litigation/shared';
 import type { WechatCredentials } from './store.js';
@@ -34,6 +36,8 @@ import {
 import {
   readState,
   writeState,
+  type LastFocusedWechatCase,
+  type PendingCourtCandidateCase,
   type PendingCourtIntakeBatch,
   type PendingCourtIntakeItem
 } from './store.js';
@@ -148,10 +152,36 @@ export async function finalizeCourtIntakeBatch(params: {
   const exactCaseIds = unique(
     ready.filter((item) => item.caseNumberExact && item.matchedCaseId).map((item) => item.matchedCaseId as string)
   );
-  const targetCaseId = exactCaseIds.length === 1 ? exactCaseIds[0] : undefined;
-  const targetCaseName = targetCaseId
+  let targetCaseId = exactCaseIds.length === 1 ? exactCaseIds[0] : undefined;
+  let targetCaseName = targetCaseId
     ? ready.find((item) => item.matchedCaseId === targetCaseId)?.matchedCaseName
     : undefined;
+  let diskVerifiedEvidence: string | undefined;
+  let candidateCases: PendingCourtCandidateCase[] = [];
+
+  // 未精确命中案号时，合并整批文书的案号、当事人（含公司字号简称）、案由与法院做多维召回与卷内案号核验。
+  if (exactCaseIds.length === 0 && ready.length > 0) {
+    const recall = await recallCasesForCourtBatch(
+      {
+        caseNumbers: ready.map((item) => item.caseNumber || '').filter(Boolean),
+        parties: ready.flatMap((item) => item.parties || []),
+        causeOfAction: ready.map((item) => item.causeOfAction || '').filter(Boolean),
+        courts: ready.map((item) => item.court || '').filter(Boolean),
+        summaries: ready.map((item) => item.summary || '').filter(Boolean)
+      },
+      {
+        cases: deps.cases,
+        verifyOnDisk: !deps.cases
+      }
+    );
+    if (recall.exactCase) {
+      targetCaseId = recall.exactCase.id;
+      targetCaseName = recall.exactCase.name;
+      diskVerifiedEvidence = recall.exactCase.evidenceFile;
+    } else if (recall.candidates.length > 0) {
+      candidateCases = recall.candidates;
+    }
+  }
   const suspected = ready.find((item) => item.matchedCaseId && !item.caseNumberExact);
 
   // 同一条短信只对应一个案件：整批共享目标案件；若出现多个不同案号则
@@ -181,13 +211,28 @@ export async function finalizeCourtIntakeBatch(params: {
   if (exactCaseIds.length > 1) {
     lines.push('', '【关联案件】同一短信识别出多个不同案号，暂不能自动确定案件，请直接告诉我应归入哪个案件。');
   } else if (targetCaseId) {
-    lines.push('', `【关联案件】${targetCaseName || '已匹配案件'}（案号精确匹配）`);
+    const matchTag = diskVerifiedEvidence
+      ? `卷内文书案号精确匹配：${diskVerifiedEvidence}`
+      : '案号精确匹配';
+    lines.push('', `【关联案件】${targetCaseName || '已匹配案件'}（${matchTag}）`);
     if (suggestedFolders.length) {
       lines.push(`【建议归档】${suggestedFolders.join('；')}`);
     }
     lines.push(
       '',
       `【是否归档】是否把本批文书归档到「${targetCaseName || '该案'}」？回复「归档」确认整批归档；回复「暂未归档」整批放入暂存目录。`
+    );
+  } else if (candidateCases.length > 0) {
+    lines.push(
+      '',
+      '【关联案件】未匹配到案件号，按当事人/案由检索到以下候选案件：',
+      ...candidateCases.map(
+        (candidate, idx) =>
+          `${idx + 1}. ${candidate.caseName}${candidate.caseNumber ? `（${candidate.caseNumber}）` : ''}${
+            candidate.reasons.length ? ` — ${candidate.reasons.join('；')}` : ''
+          }`
+      ),
+      '请回复编号（如「1」）、完整案件名或案号确认归档，或回复「暂未归档」整批放入暂存目录。'
     );
   } else if (suspected) {
     lines.push(
@@ -203,6 +248,11 @@ export async function finalizeCourtIntakeBatch(params: {
     );
   }
   if (todoTitles.length) lines.push('', `【已登记待办】${todoTitles.join('；')}`);
+  const unconfirmedAppeals = ready.filter((item) => item.appealDeadline && !item.appealDeadline.receiptDateConfirmed);
+  if (unconfirmedAppeals.length) {
+    const daysHint = unconfirmedAppeals.some((item) => item.appealDeadline?.isCriminal) ? '刑事 10 日 / 民事行政 15 日' : '15 日';
+    lines.push('', `【待确认送达日】检测到一审判决书，请确认您实际收到/送达判决书的日期（落款日期往往不是收到日期），确认后再按 ${daysHint} 设置上诉期届满提醒。`);
+  }
   const settings = getPublicSettings();
   if (!settings.unarchivedFolderConfigured) {
     lines.push('', `【暂存目录】尚未在初始设置中选择，当前使用默认目录：${settings.unarchivedFolderPath}`);
@@ -214,6 +264,7 @@ export async function finalizeCourtIntakeBatch(params: {
     status: 'awaiting_decision',
     targetCaseId,
     targetCaseName,
+    candidateCases: candidateCases.length ? candidateCases : undefined,
     question
   };
   saveBatches(params.from, activeBatches(params.from).map((item) => (item.id === batch.id ? updated : item)));
@@ -253,17 +304,135 @@ function caseCandidates(keyword: string, deps: CourtDecisionDeps): Array<{ id: s
   return [];
 }
 
+const FOCUSED_CASE_TTL_MS = 15 * 60 * 1000;
+
+const DEICTIC_CASE_KEYWORDS = [
+  '这个项目', '这个案件', '这个案子', '这个文件夹', '该项目', '该案', '该案件',
+  '上面那个', '刚才那个', '上面这个', '刚才这个', '那个项目', '那个案子', '那个案件', '这个'
+];
+
+/** 记录某微信发送人最近一次明确锁定的案件（用于「放到这个项目」指代消解）。 */
+export function rememberWechatFocusedCase(from: string, caseId: string, caseName: string): void {
+  if (!from || !caseId || !caseName) return;
+  const state = readState();
+  state.lastFocusedCases = {
+    ...(state.lastFocusedCases || {}),
+    [from]: { caseId, caseName, updatedAt: new Date().toISOString() }
+  };
+  writeState(state);
+}
+
+/** 读取 15 分钟内有效的最近锁定案件。 */
+export function getRecentWechatFocusedCase(
+  from: string,
+  maxAgeMs = FOCUSED_CASE_TTL_MS
+): LastFocusedWechatCase | null {
+  if (!from) return null;
+  const entry = readState().lastFocusedCases?.[from];
+  if (!entry) return null;
+  const ts = Date.parse(entry.updatedAt);
+  if (!Number.isFinite(ts) || Date.now() - ts > maxAgeMs) return null;
+  return entry;
+}
+
+/** 为微信主 Agent 生成当前待归档法院文书上下文，避免主 Agent 误判为「查字段」。 */
+export function formatPendingCourtContextForAgent(from: string): string | null {
+  if (!from) return null;
+  const batches = activeBatches(from);
+  const awaiting = [...batches].reverse().find((batch) => batch.status === 'awaiting_decision');
+  if (!awaiting) return null;
+  const files = awaiting.items.map((item) => item.fileName).join('、');
+  const caseNumbers = unique(awaiting.items.map((item) => item.caseNumber || '').filter(Boolean));
+  const parties = unique(awaiting.items.flatMap((item) => item.parties || []));
+  const lines = [
+    '【当前待归档法院文书（正在等待用户确认应归入哪个案件）】',
+    `- 文件：${files}`,
+    ...(caseNumbers.length ? [`- 文书案号：${caseNumbers.join('、')}`] : []),
+    ...(parties.length ? [`- 文书当事人：${parties.join('、')}`] : []),
+    ...(awaiting.targetCaseName ? [`- 已精确匹配案件：${awaiting.targetCaseName}`] : []),
+    ...(awaiting.candidateCases?.length
+      ? [
+          `- 已检索到的候选案件：${awaiting.candidateCases
+            .map((c, idx) => `${idx + 1}. ${c.caseName}${c.reasons.length ? `（${c.reasons.join('；')}）` : ''}`)
+            .join(' | ')}`
+        ]
+      : []),
+    '如果用户当前消息是在让你帮忙查找、确认或指定这批法院文书应归入哪个案件，请直接检索案卷并明确给出推荐的台账案件名（及 caseId），提示用户回复「放到这个项目」或「归档到<案件名>」即可归档，不要把用户的消息误判为查询单一字段。'
+  ];
+  return lines.join('\n');
+}
+
+function isDeicticCaseKeyword(keyword: string): boolean {
+  const clean = keyword.trim();
+  if (!clean) return false;
+  return DEICTIC_CASE_KEYWORDS.some((token) => clean === token || clean.startsWith(token));
+}
+
+function stripTrailingFolderWords(raw: string): string {
+  let value = raw.trim();
+  const tails = [
+    '这个文件夹里去', '这个文件夹里', '这个文件夹中', '这个文件夹',
+    '文件夹里去', '文件夹里', '文件夹中', '文件夹',
+    '这个项目里去', '这个项目里', '这个项目',
+    '项目文件夹里去', '项目文件夹里', '项目文件夹',
+    '里面去', '里去', '里面', '里', '中', '去', '吧'
+  ];
+  let changed = true;
+  while (changed && value.length > 0) {
+    changed = false;
+    for (const tail of tails) {
+      if (value.endsWith(tail) && value.length > tail.length) {
+        value = value.slice(0, -tail.length).trim();
+        changed = true;
+        break;
+      }
+    }
+  }
+  return value;
+}
+
+function parseCandidateIndex(text: string, maxCount: number): number | null {
+  if (maxCount <= 0) return null;
+  const compact = text.trim().split(' ').join('').split('\n').join('').split('\t').join('');
+  if (!compact) return null;
+  const prefixes = ['归档到第', '归档到', '归入第', '归入', '放到第', '放到', '存到第', '存到', '选第', '选', '第'];
+  let rest = compact;
+  for (const prefix of prefixes) {
+    if (rest.startsWith(prefix)) {
+      rest = rest.slice(prefix.length);
+      break;
+    }
+  }
+  for (const suffix of ['个', '号', '项', '吧']) {
+    if (rest.endsWith(suffix)) {
+      rest = rest.slice(0, -suffix.length);
+      break;
+    }
+  }
+  if (!/^\d{1,2}$/.test(rest)) return null;
+  const num = Number(rest);
+  if (!Number.isInteger(num) || num < 1 || num > maxCount) return null;
+  return num - 1;
+}
+
 function caseKeywordOf(text: string): string | undefined {
   const prefixes = ['归档到', '归入', '放到', '存入', '存到'];
   const trimmed = text.trim();
   for (const prefix of prefixes) {
-    if (!trimmed.startsWith(prefix)) continue;
-    const rest = trimmed.slice(prefix.length).trim();
+    const idx = trimmed.indexOf(prefix);
+    if (idx < 0) continue;
+    // 允许前面出现简短口语主语（如「你就放到...」「你把刚才收到的传票放到...」），但避免长篇普通提问误命中
+    if (idx > 20) continue;
+    const rest = trimmed.slice(idx + prefix.length).trim();
     if (!rest) return undefined;
     const stopAt = [rest.indexOf('，'), rest.indexOf(','), rest.indexOf('。'), rest.indexOf('；'), rest.indexOf(';')]
       .filter((index) => index >= 0)
       .sort((a, b) => a - b)[0];
-    return (stopAt === undefined ? rest : rest.slice(0, stopAt)).trim();
+    const segment = (stopAt === undefined ? rest : rest.slice(0, stopAt)).trim();
+    if (!segment) return undefined;
+    if (isDeicticCaseKeyword(segment)) return segment;
+    const cleaned = stripTrailingFolderWords(segment);
+    return cleaned || segment;
   }
   return undefined;
 }
@@ -364,11 +533,16 @@ function moveStandaloneTodosToCase(
   item: PendingCourtIntakeItem,
   caseId: string,
   caseName: string,
-  deps: CourtDecisionDeps
+  deps: CourtDecisionDeps,
+  batchId?: string
 ): void {
   if (!item.standaloneSourceId) return;
   const create = deps.createDeadlineFn || createDeadline;
   const completeStandalone = deps.completeStandaloneFn || completeStandaloneTodosBySourceIntakeId;
+  const normalizedCaseKey = item.caseNumber ? normalizeCaseNumber(item.caseNumber) : '';
+  const dedupeKey = batchId
+    ? `wechat-batch:${batchId}:${normalizedCaseKey || item.docType || '法院文书'}`
+    : item.standaloneSourceId;
   try {
     if (item.hearing?.date) {
       try {
@@ -380,7 +554,7 @@ function moveStandaloneTodosToCase(
           eventTime: item.hearing.time || undefined,
           place: item.hearing.place || undefined,
           notes: `微信法院短信归档转入：${item.fileName}${item.hearing.quote ? `；原文：${item.hearing.quote}` : ''}`,
-          operationId: `${item.standaloneSourceId}:hearing:${item.hearing.date}:case`
+          operationId: `${dedupeKey}:hearing:${item.hearing.date}:case`
         });
       } catch {
         // 材料已归档；待办转换失败不回滚文件，保留原未立项待办。
@@ -396,7 +570,21 @@ function moveStandaloneTodosToCase(
           eventDate: expiry.eventDate,
           notes: `微信法院短信归档转入：${item.fileName}${expiry.quote ? `；原文：${expiry.quote}` : ''}`,
           propertySummary: expiry.propertySummary,
-          operationId: `${item.standaloneSourceId}:preservation:${expiry.eventDate}:case`
+          operationId: `${dedupeKey}:preservation:${expiry.eventDate}:case`
+        });
+      } catch {
+        return;
+      }
+    }
+    if (item.appealDeadline?.eventDate) {
+      try {
+        create({
+          caseId,
+          eventType: '上诉',
+          title: item.appealDeadline.title || `一审判决上诉期届满：${caseName}`,
+          eventDate: item.appealDeadline.eventDate,
+          notes: `微信法院短信归档转入：${item.fileName}${item.appealDeadline.notes ? `；${item.appealDeadline.notes}` : ''}`,
+          operationId: `${dedupeKey}:appeal:${item.appealDeadline.eventDate}:${item.appealDeadline.receiptDateConfirmed ? 'due' : 'confirm'}:case`
         });
       } catch {
         return;
@@ -409,7 +597,7 @@ function moveStandaloneTodosToCase(
         title: `处理法院文书：${item.docType || '法院文书'}`,
         eventDate: todayLocal(),
         notes: `微信法院短信归档转入：${item.fileName}`,
-        operationId: `${item.standaloneSourceId}:process:case`
+        operationId: `${dedupeKey}:process:${item.docType || '法院文书'}:case`
       });
     } catch {
       // 材料已归档，保留原处理待办直至转换成功。
@@ -470,7 +658,9 @@ export async function archiveStandaloneWechatTodo(
       for (const entry of listStandaloneTodos().filter(record => record.sourceIntakeId === source)) {
         const operation = entry.operationId || '';
         const eventType = operation.startsWith(`${source}:hearing:`) ? '开庭'
-          : operation.startsWith(`${source}:preservation:`) ? '保全到期' : '法院文书';
+          : operation.startsWith(`${source}:preservation:`) ? '保全到期'
+            : (operation.startsWith(`${source}:appeal:`) || operation.includes(':appeal:')) ? '上诉'
+              : '法院文书';
         await writeDeadline({
           caseId, eventType, title: entry.title, eventDate: entry.eventDate, eventTime: entry.eventTime,
           place: entry.place, notes: entry.notes, sourceDocId: result.docId,
@@ -511,7 +701,7 @@ async function archiveBatch(
       const folderPath = targetFolderFor(item, caseId, deps, caseId === batch.targetCaseId);
       const result = await archive({ filePath: item.filePath, caseId, folderPath, fileName: item.fileName });
       if (source && !deps.archiveFile) rememberWechatCourtSource({ ...item, archivedCaseId: caseId });
-      if (!result.warning) moveStandaloneTodosToCase(item, caseId, caseName, deps);
+      if (!result.warning) moveStandaloneTodosToCase(item, caseId, caseName, deps, batch.id);
       done.push(`${item.fileName} → ${result.relPath}`);
       item.status = 'done';
       item.suggestedFolderPath = folderPath;
@@ -597,7 +787,39 @@ export async function handlePendingCourtIntakeReply(params: {
     : [...batches].reverse().find((batch) => batch.status === 'awaiting_decision');
   if (!awaiting) return { handled: false };
 
-  const intent = await classifyCourtIntent(params.text, awaiting, deps);
+  // 1) 候选编号快捷确认：回复「1」「归档到1」「选1」等直接归档到对应候选案件。
+  const candidateIdx = parseCandidateIndex(params.text, awaiting.candidateCases?.length || 0);
+  if (candidateIdx !== null && awaiting.candidateCases?.[candidateIdx]) {
+    const picked = awaiting.candidateCases[candidateIdx];
+    rememberWechatFocusedCase(params.from, picked.caseId, picked.caseName);
+    return {
+      handled: true,
+      text: (await archiveBatch(params.from, awaiting, picked.caseId, picked.caseName, deps)).text
+    };
+  }
+
+  let intent = await classifyCourtIntent(params.text, awaiting, deps);
+
+  // 2) 直接回复完整案件名/案号（未写「归档到」前缀）：若精确唯一命中台账案件，直接按指定案件归档。
+  if (!intent || intent.action === 'other') {
+    const trimmedReply = params.text.trim();
+    if (trimmedReply.length >= 4 && !trimmedReply.startsWith('/')) {
+      const directMatches = caseCandidates(trimmedReply, deps);
+      const exactNameOrNumber = directMatches.filter((item) => {
+        const key = trimmedReply.toLowerCase();
+        return (
+          item.name.trim().toLowerCase() === key ||
+          (item.caseNumber && normalizeCaseNumber(item.caseNumber) === normalizeCaseNumber(trimmedReply))
+        );
+      });
+      if (exactNameOrNumber.length === 1) {
+        intent = { action: 'assign_case', caseKeyword: exactNameOrNumber[0].name, reason: '用户直接回复了案件名' };
+      } else if (trimmedReply.length >= 6 && directMatches.length === 1) {
+        intent = { action: 'assign_case', caseKeyword: directMatches[0].name, reason: '用户直接回复了唯一匹配案件' };
+      }
+    }
+  }
+
   if (!intent || intent.action === 'other') return { handled: false };
 
   if (intent.action === 'cancel') {
@@ -614,9 +836,18 @@ export async function handlePendingCourtIntakeReply(params: {
 
   if (intent.action === 'archive') {
     if (!awaiting.targetCaseId || !awaiting.targetCaseName) {
+      const focused = getRecentWechatFocusedCase(params.from);
+      if (focused) {
+        return {
+          handled: true,
+          text: (await archiveBatch(params.from, awaiting, focused.caseId, focused.caseName, deps)).text
+        };
+      }
       return {
         handled: true,
-        text: `本批文书（${batchSummary(awaiting)}）尚未匹配到可确认的案件号。请回复「归档到<案件名或案号>」，或回复「暂未归档」放入暂存目录。`
+        text: `本批文书（${batchSummary(awaiting)}）尚未匹配到可确认的案件号。请回复${
+          awaiting.candidateCases?.length ? '候选编号（如「1」）、' : ''
+        }「归档到<案件名或案号>」，或回复「暂未归档」放入暂存目录。`
       };
     }
     return {
@@ -630,6 +861,22 @@ export async function handlePendingCourtIntakeReply(params: {
   if (!keyword) {
     return { handled: true, text: '请告诉我应归入哪个案件（案件名或案号），或回复「暂未归档」。' };
   }
+  // 3) 指代消解：「放到这个项目文件夹里去」「归档到这个案子」→ 读取最近对话锁定的案件。
+  if (isDeicticCaseKeyword(keyword)) {
+    const focused = getRecentWechatFocusedCase(params.from);
+    if (focused) {
+      return {
+        handled: true,
+        text: (await archiveBatch(params.from, awaiting, focused.caseId, focused.caseName, deps)).text
+      };
+    }
+    return {
+      handled: true,
+      text: `未识别到您指代的案件。请回复${
+        awaiting.candidateCases?.length ? '候选编号（如「1」）、' : ''
+      }完整案件名或案号，或回复「暂未归档」。`
+    };
+  }
   const matches = caseCandidates(keyword, deps);
   if (matches.length === 0) {
     return { handled: true, text: `未找到匹配「${keyword}」的案件。请改用完整案件名或案号，或回复「暂未归档」。` };
@@ -641,6 +888,7 @@ export async function handlePendingCourtIntakeReply(params: {
         ...matches.slice(0, 8).map((item) => `• ${item.name}${item.caseNumber ? `（${item.caseNumber}）` : ''}`)].join('\n')
     };
   }
+  rememberWechatFocusedCase(params.from, matches[0].id, matches[0].name);
   return {
     handled: true,
     text: (await archiveBatch(params.from, awaiting, matches[0].id, matches[0].name, deps)).text

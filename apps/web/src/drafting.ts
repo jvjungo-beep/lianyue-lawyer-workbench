@@ -1,0 +1,140 @@
+export function balance(total: string, paid: string) {
+  function cents(input: string) {
+    const m = /^(\d{1,12})(?:\.(\d{1,2}))?$/.exec(input.trim());
+    return m ? Number(m[1]) * 100 + Number((m[2] || '').padEnd(2, '0')) : NaN;
+  }
+  const n = cents(total) - cents(paid);
+  return n >= 0 ? (n / 100).toFixed(2) : null;
+}
+export type Suggestion = { base: string; from: number; to: number; text: string };
+export function applySuggestion(current: string, p: Suggestion) {
+  if (current !== p.base || p.from < 0 || p.to > current.length || p.from >= p.to)
+    throw Error('原文已变，请重新选择');
+  return current.slice(0, p.from) + p.text + current.slice(p.to);
+}
+export function reviewIssues(text: string, sender: string, recipient: string, amount: string, term: string) {
+  return [
+    [sender, '委托人'],
+    [recipient, '收函人'],
+    [amount, '金额'],
+    [term, '期限'],
+  ]
+    .filter(([v]) => !v || !text.includes(v))
+    .map(([, k]) => k);
+}
+export function protectedAfterEdit(before: string, after: string, prior: string[]) {
+  const old = before.split('\n');
+  return [
+    ...new Set(after.split('\n').filter((line, i) => line && (prior.includes(line) || old[i] !== line))),
+  ];
+}
+export function mergeLines(base: string, next: string, locked: string[]) {
+  if (!locked.length) return next;
+  const old = base.split('\n'),
+    lines = next.split('\n');
+  if (old.length !== lines.length) throw Error('建议改变了段落结构，为保护手改内容，请改用选段反馈。');
+  return old.map((line, i) => (locked.includes(line) ? line : lines[i])).join('\n');
+}
+export const blankLetter = () => ({
+  sender: '',
+  recipient: '',
+  total: '',
+  paid: '',
+  facts: '',
+  lawyer: '',
+  firm: '',
+  date: '',
+  term: '',
+  tone: '正式催告',
+  body: '',
+  sources: [] as { name: string; text: string }[],
+  protectedLines: [] as string[],
+  confirmed: false,
+});
+export type Letter = ReturnType<typeof blankLetter>;
+export function isBlankLetter(value: Letter): boolean {
+  const blank = blankLetter();
+  return JSON.stringify({ ...blank, ...value }) === JSON.stringify(blank);
+}
+
+export type LetterSaveSession = { id: string; version: number; last: Letter };
+
+/** The captured session is the save generation; reset never retargets an already queued write. */
+export async function saveLetterSession(
+  session: LetterSaveSession,
+  value: Letter,
+  scope: string,
+  write: (scope: string, id: string, version: number, value: Letter) => Promise<{ version: number }>,
+): Promise<void> {
+  if (session.last === value) return;
+  const response = await write(scope, session.id, session.version, value);
+  session.version = response.version;
+  session.last = value;
+}
+
+export function compose(d: Letter) {
+  const amount = balance(d.total, d.paid);
+  return [
+    d.recipient + '：',
+    d.firm + '接受' + d.sender + '的委托，就采购合同项下货款支付事宜，特具此函。',
+    '一、基本事实',
+    d.facts,
+    '二、法律分析',
+    '【待律师结合合同付款条件、履行情况及适用依据补充】',
+    '三、函告事项',
+    (d.tone === '温和协商' ? '为妥善解决本次款项支付事宜，烦请' : '请') +
+      '贵方于收到本函之日起' +
+      d.term +
+      '内向委托人支付剩余货款人民币' +
+      amount +
+      '元。',
+    '特此函告！',
+    d.firm,
+    '律师：' + d.lawyer,
+    d.date,
+  ].join('\n');
+}
+export function checkDraftMark(xml: string) {
+  const text = xml.replace(/<[^>]+>/g, '').replace(/\s/g, '');
+  if (!text.startsWith('内部草稿') || !text.slice(0, 40).includes('不得对外发送'))
+    throw Error('请保留首行内部草稿和不得对外发送标记。');
+}
+
+export type DraftingDirtyInput = {
+  materials?: readonly { autoListed?: boolean }[];
+  referenceOptions?: readonly string[];
+  referenceSelected?: readonly string[];
+  personalStyleDirty?: boolean;
+  evidenceDirty?: boolean;
+  values?: readonly string[];
+  parties?: Readonly<Record<string, readonly string[]>>;
+  versions?: readonly unknown[];
+  saved?: boolean;
+  cleared?: boolean;
+};
+
+/** Automatically listed case files are neutral; explicit save/clear establishes a clean baseline. */
+export function isDraftingDirty({
+  materials = [],
+  referenceOptions = [],
+  referenceSelected = [],
+  personalStyleDirty = false,
+  evidenceDirty = false,
+  values = [],
+  parties = {},
+  versions = [],
+  saved = false,
+  cleared = false,
+}: DraftingDirtyInput = {}): boolean {
+  if (saved || cleared) return false;
+  return (
+    personalStyleDirty ||
+    evidenceDirty ||
+    values.some((value) => value.trim().length > 0) ||
+    Object.values(parties).some((names) => names.length > 0) ||
+    versions.length > 0 ||
+    referenceOptions.length > 0 ||
+    referenceSelected.length > 0 ||
+    materials.some((material) => !material.autoListed)
+  );
+}

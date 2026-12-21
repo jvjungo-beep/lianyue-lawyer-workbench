@@ -5,6 +5,7 @@ import type {
   CaseProfile,
   CaseSummary,
   ChatMessageRecord,
+  ChatThreadRecord,
   CriminalReviewOperationView,
   RuntimeSettingsPublic,
   IncrementalScanStatus,
@@ -35,15 +36,18 @@ import { CaseIntakeWizard } from './components/CaseIntakeWizard';
 import { SuspectDismissModal } from './components/SuspectDismissModal';
 import { TaskCenter } from './components/TaskCenter';
 import { CaseInfoPanel } from './components/CaseInfoPanel';
-import { CaseTodosLogsWorkspace } from './components/CaseTodosLogsWorkspace';
+import { CaseTodosView } from './components/CaseTodosView';
+import { CaseLogsView } from './components/CaseLogsView';
 import { CaseCommandBar } from './components/CaseCommandBar';
-import { CaseNameHeader } from './components/CaseNameHeader';
+import { CaseContextBar } from './components/CaseContextBar';
+import { ChatThreadBar } from './components/ChatThreadBar';
 import {
-  CASE_WORKSPACE_TABS,
   DEFAULT_CASE_TAB,
+  DEFAULT_TAB_PANEL_LAYOUT,
   normalizeCaseWorkspaceTab,
   type CaseWorkspaceTab,
-  type LegacyCaseWorkspaceTab
+  type LegacyCaseWorkspaceTab,
+  type TabPanelLayout
 } from './caseWorkspace';
 import {
   resolveDroppedFileRefs,
@@ -52,9 +56,51 @@ import {
   type ExternalFileRef
 } from './externalFileRefs';
 
+const PANEL_PREFS_KEY = 'litigation.v5.panel-layout.v1';
+
+interface PanelPrefs {
+  leftWidth: number;
+  rightWidth: number;
+  byTab: Record<CaseWorkspaceTab, TabPanelLayout>;
+}
+
+function readPanelPrefs(): PanelPrefs {
+  const defaults: PanelPrefs = {
+    leftWidth: 236,
+    rightWidth: 480,
+    byTab: {
+      assistant: { ...DEFAULT_TAB_PANEL_LAYOUT.assistant },
+      todos: { ...DEFAULT_TAB_PANEL_LAYOUT.todos },
+      logs: { ...DEFAULT_TAB_PANEL_LAYOUT.logs },
+      info: { ...DEFAULT_TAB_PANEL_LAYOUT.info }
+    }
+  };
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const raw = window.localStorage.getItem(PANEL_PREFS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<PanelPrefs>;
+    return {
+      leftWidth: typeof parsed.leftWidth === 'number' ? Math.min(380, Math.max(190, parsed.leftWidth)) : defaults.leftWidth,
+      rightWidth: typeof parsed.rightWidth === 'number' ? Math.min(720, Math.max(320, parsed.rightWidth)) : defaults.rightWidth,
+      byTab: {
+        assistant: parsed.byTab?.assistant ?? defaults.byTab.assistant,
+        todos: parsed.byTab?.todos ?? defaults.byTab.todos,
+        logs: parsed.byTab?.logs ?? defaults.byTab.logs,
+        info: parsed.byTab?.info ?? defaults.byTab.info
+      }
+    };
+  } catch {
+    return defaults;
+  }
+}
+
 export const App: React.FC = () => {
   const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks'>('today');
   const [caseTab, setCaseTab] = useState<CaseWorkspaceTab>(DEFAULT_CASE_TAB);
+  const [panelPrefs, setPanelPrefs] = useState<PanelPrefs>(() => readPanelPrefs());
+  const [todoPendingCount, setTodoPendingCount] = useState<number>(0);
+  const [logCount, setLogCount] = useState<number>(0);
   const [focusDeadlineId, setFocusDeadlineId] = useState<string>();
   const [deadlineCommandRequest, setDeadlineCommandRequest] = useState<{ text: string; nonce: number; result?: DeadlineParseResult }>();
   const [settings, setSettings] = useState<RuntimeSettingsPublic | null>(null);
@@ -66,6 +112,10 @@ export const App: React.FC = () => {
   const [currentProfile, setCurrentProfile] = useState<CaseProfile | null>(null);
   const [currentRootPath, setCurrentRootPath] = useState<string>('');
   const [documents, setDocuments] = useState<CaseDocument[]>([]);
+  const [chatThreads, setChatThreads] = useState<ChatThreadRecord[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string>('default');
+  const [previousThread, setPreviousThread] = useState<{ id: string; title: string; rounds: number } | null>(null);
+  const [composerPrefill, setComposerPrefill] = useState<{ text: string; nonce: number }>();
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [activeSkillId, setActiveSkillId] = useState<string>('case-qa');
@@ -148,6 +198,74 @@ export const App: React.FC = () => {
     setToast(msg);
   }, []);
 
+  const persistPanelPrefs = useCallback((updater: (prev: PanelPrefs) => PanelPrefs) => {
+    setPanelPrefs((prev) => {
+      const next = updater(prev);
+      try {
+        window.localStorage.setItem(PANEL_PREFS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const currentTabLayout = panelPrefs.byTab[caseTab] ?? DEFAULT_TAB_PANEL_LAYOUT[caseTab];
+  const updateCurrentTabLayout = useCallback((patch: Partial<TabPanelLayout>) => {
+    persistPanelPrefs((prev) => ({
+      ...prev,
+      byTab: {
+        ...prev.byTab,
+        [caseTab]: { ...(prev.byTab[caseTab] ?? DEFAULT_TAB_PANEL_LAYOUT[caseTab]), ...patch }
+      }
+    }));
+  }, [caseTab, persistPanelPrefs]);
+
+  const setShowPreviewSynced = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    setShowPreview((prev) => {
+      const value = typeof next === 'function' ? next(prev) : next;
+      persistPanelPrefs((prefs) => ({
+        ...prefs,
+        byTab: {
+          ...prefs.byTab,
+          [caseTab]: { ...(prefs.byTab[caseTab] ?? DEFAULT_TAB_PANEL_LAYOUT[caseTab]), showPreview: value }
+        }
+      }));
+      return value;
+    });
+  }, [caseTab, persistPanelPrefs]);
+
+  const selectCaseTab = useCallback((nextTab: CaseWorkspaceTab) => {
+    setCaseTab(nextTab);
+    const saved = panelPrefs.byTab[nextTab] ?? DEFAULT_TAB_PANEL_LAYOUT[nextTab];
+    setShowPreview(saved.showPreview);
+  }, [panelPrefs.byTab]);
+
+  const startPaneResize = useCallback((side: 'left' | 'right', event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = side === 'left' ? panelPrefs.leftWidth : panelPrefs.rightWidth;
+    const onMove = (moveEvent: PointerEvent) => {
+      const delta = moveEvent.clientX - startX;
+      persistPanelPrefs((prev) => ({
+        ...prev,
+        ...(side === 'left'
+          ? { leftWidth: Math.min(380, Math.max(190, startWidth + delta)) }
+          : { rightWidth: Math.min(720, Math.max(320, startWidth - delta)) })
+      }));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }, [panelPrefs.leftWidth, panelPrefs.rightWidth, persistPanelPrefs]);
+
   const confirmLeaveDirtyPreview = useCallback(() => {
     if (!previewDirtyRef.current) return true;
     return window.confirm('右侧文档还有未保存的编辑内容，确定离开或切换文档吗？');
@@ -183,6 +301,11 @@ export const App: React.FC = () => {
     setCurrentProfile(null);
     setCurrentRootPath('');
     setDocuments([]);
+    setChatThreads([]);
+    setActiveThreadId('default');
+    setPreviousThread(null);
+    setTodoPendingCount(0);
+    setLogCount(0);
     setMessages([]);
     setSelectedDocId(null);
     setShowPreview(false);
@@ -214,18 +337,28 @@ export const App: React.FC = () => {
       const reviewAction = reviewActionRef.current;
       const isCurrent = () => activationRef.current.isCurrent(token);
       try {
-        const [detail, chat] = await Promise.all([api.getCase(caseId), api.listMessages(caseId)]);
+        const [detail, threadRes] = await Promise.all([
+          api.getCase(caseId),
+          api.listChatThreads(caseId, 'assistant').catch(() => ({ threads: [] as ChatThreadRecord[] }))
+        ]);
         if (!isCurrent()) return;
         if (detail.profile.caseId !== caseId) throw new Error('案件详情响应与当前案件不一致');
+        const initialThreadId = threadRes.threads[0]?.id || 'default';
+        const chat = await api.listMessages(caseId, 'assistant', initialThreadId);
+        if (!isCurrent()) return;
         const caseDocuments = detail.documents.filter((doc) => doc.caseId === caseId);
+        const nextTab = normalizeCaseWorkspaceTab(options?.tab);
         setDeadlineCommandRequest(undefined);
         setFocusDeadlineId(options?.deadlineId);
         setCurrentProfile(detail.profile);
         setCurrentRootPath(detail.rootPath);
         setDocuments(caseDocuments);
+        setChatThreads(threadRes.threads);
+        setActiveThreadId(initialThreadId);
+        setPreviousThread(null);
         setMessages(chat.messages.filter((message) => message.caseId === caseId));
         setViewMode('case');
-        setCaseTab(normalizeCaseWorkspaceTab(options?.tab));
+        setCaseTab(nextTab);
         const inboxDoc = options?.focusInbox
           ? caseDocuments.find((doc) => doc.folderPath.startsWith('06_') || doc.needsReview)
           : undefined;
@@ -233,7 +366,8 @@ export const App: React.FC = () => {
           doc.id === options?.focusDocId || doc.relPath === options?.focusRelPath);
         setSelectedDocId(focusDoc?.id || caseDocuments[0]?.id || null);
         setPreviewPage(1);
-        setShowPreview(Boolean(focusDoc));
+        const savedLayout = panelPrefs.byTab[nextTab] ?? DEFAULT_TAB_PANEL_LAYOUT[nextTab];
+        setShowPreview(Boolean(focusDoc) || savedLayout.showPreview);
         if (detail.profile.businessCategory === 'criminal') {
           void api.getCriminalReviewStatus(caseId).then((result) => {
             if (!isCurrent() || reviewActionRef.current !== reviewAction) return;
@@ -371,7 +505,7 @@ export const App: React.FC = () => {
       const res = await api.uploadFiles(caseId, files, opts);
       const [docsRes, msgRes] = await Promise.all([
         api.listDocuments(caseId),
-        api.listMessages(caseId),
+        api.listMessages(caseId, 'assistant', activeThreadId),
         refreshCasesList()
       ]);
       if (!isCurrent()) return;
@@ -417,7 +551,7 @@ export const App: React.FC = () => {
       });
       const [docsRes, msgRes] = await Promise.all([
         api.listDocuments(caseId),
-        api.listMessages(caseId),
+        api.listMessages(caseId, 'assistant', activeThreadId),
         refreshCasesList()
       ]);
       if (!isCurrent()) return;
@@ -439,7 +573,7 @@ export const App: React.FC = () => {
       const res = await api.revertArchiveBatch(caseId, batchId, messageId);
       const [docsRes, msgRes] = await Promise.all([
         api.listDocuments(caseId),
-        api.listMessages(caseId),
+        api.listMessages(caseId, 'assistant', activeThreadId),
         refreshCasesList()
       ]);
       if (!isCurrent()) return;
@@ -463,7 +597,7 @@ export const App: React.FC = () => {
       await api.dismissIngestedDocuments(caseId, { docIds, messageId });
       const [docsRes, msgRes] = await Promise.all([
         api.listDocuments(caseId),
-        api.listMessages(caseId),
+        api.listMessages(caseId, 'assistant', activeThreadId),
         refreshCasesList()
       ]);
       if (!isCurrent()) return;
@@ -494,12 +628,15 @@ export const App: React.FC = () => {
     const optimisticUser: ChatMessageRecord = {
       id: `tmp_${Date.now()}`,
       caseId,
+      threadId: activeThreadId,
       role: 'user',
       skillId: effectiveSkillId,
       content: text,
       createdAt: new Date().toISOString()
     };
+    const sendingThreadId = activeThreadId;
     setMessages((prev) => [...prev, optimisticUser]);
+    setPreviousThread(null);
     setIsStreaming(true);
     setStreamingCaseId(caseId);
     setStreamingError(null);
@@ -512,7 +649,7 @@ export const App: React.FC = () => {
     try {
       await api.streamChat(
         caseId,
-        { message: text, skillId: effectiveSkillId, referencedDocIds, externalReferences },
+        { message: text, threadId: sendingThreadId, skillId: effectiveSkillId, referencedDocIds, externalReferences },
         {
           onStart: (taskId) => { if (isCurrentRequest()) setActiveTaskId(taskId); },
           onStatus: (s) => { if (isCurrentRequest()) setStreamingStatus(s); },
@@ -530,14 +667,16 @@ export const App: React.FC = () => {
           },
           onDelta: (delta) => { if (isCurrentRequest()) setStreamingText((prev) => prev + delta); },
           onDone: async () => {
-            const [msgRes, docsRes] = await Promise.all([
-              api.listMessages(caseId),
+            const [msgRes, docsRes, threadRes] = await Promise.all([
+              api.listMessages(caseId, 'assistant', sendingThreadId),
               api.listDocuments(caseId),
+              api.listChatThreads(caseId, 'assistant').catch(() => ({ threads: chatThreads })),
               refreshCasesList()
             ]);
             if (!isCurrentRequest()) return;
             setMessages(msgRes.messages.filter((message) => message.caseId === caseId));
             setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
+            setChatThreads(threadRes.threads);
           },
           onCancelled: (message) => {
             if (isCurrentRequest()) notify(message || '已停止本次处理');
@@ -790,12 +929,108 @@ export const App: React.FC = () => {
     return () => { disposed = true; clearInterval(timer); };
   }, [currentCaseId, reviewOperation.status, reviewOperation.runId, refreshCasesList, caseRequest]);
 
+  useEffect(() => {
+    if (!currentCaseId || viewMode !== 'case') return;
+    let active = true;
+    Promise.all([
+      api.listDeadlines(currentCaseId).catch(() => ({ deadlines: [] })),
+      api.listCaseLogs(currentCaseId).catch(() => ({ logs: [] }))
+    ]).then(([dlRes, logRes]) => {
+      if (!active) return;
+      setTodoPendingCount(dlRes.deadlines.filter((d) => d.status === 'pending').length);
+      setLogCount(logRes.logs.length);
+    });
+    return () => { active = false; };
+  }, [currentCaseId, viewMode, caseDeadlineRefreshKey]);
+
+  const handleSelectThread = async (threadId: string) => {
+    if (!currentCaseId) return;
+    const req = caseRequest(currentCaseId);
+    if (!req) return;
+    try {
+      const res = await api.listMessages(currentCaseId, 'assistant', threadId);
+      if (!req.isCurrent()) return;
+      setActiveThreadId(threadId);
+      setPreviousThread(null);
+      setMessages(res.messages.filter((m) => m.caseId === currentCaseId));
+    } catch (err) {
+      if (req.isCurrent()) notify(`切换对话失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleNewThread = async () => {
+    if (!currentCaseId || isStreaming) return;
+    const req = caseRequest(currentCaseId);
+    if (!req) return;
+    const prevMeta = chatThreads.find((t) => t.id === activeThreadId);
+    const savedPrev = messages.length > 0
+      ? { id: activeThreadId, title: prevMeta?.title || '上一条对话', rounds: Math.ceil(messages.length / 2) }
+      : null;
+    try {
+      const { thread } = await api.createChatThread(currentCaseId, { channel: 'assistant' });
+      if (!req.isCurrent()) return;
+      setChatThreads((prev) => [thread, ...prev]);
+      setActiveThreadId(thread.id);
+      setPreviousThread(savedPrev);
+      setMessages([]);
+      setStreamingError(null);
+      notify('已开启新对话，旧对话已保存在「历史」中');
+    } catch (err) {
+      if (req.isCurrent()) notify(`新建对话失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleRenameThread = async (threadId: string, title: string) => {
+    if (!currentCaseId) return;
+    const { thread } = await api.renameChatThread(currentCaseId, threadId, { channel: 'assistant', title });
+    setChatThreads((prev) => prev.map((t) => (t.id === threadId ? thread : t)));
+    notify('已更新对话标题');
+  };
+
+  const handleClearThread = async (threadId: string) => {
+    if (!currentCaseId) return;
+    await api.clearMessages(currentCaseId, 'assistant', threadId);
+    setMessages([]);
+    const threadRes = await api.listChatThreads(currentCaseId, 'assistant').catch(() => ({ threads: chatThreads }));
+    setChatThreads(threadRes.threads);
+    notify('已清空本条对话（其他历史对话不受影响）');
+  };
+
+  const handleDeleteThread = async (threadId: string) => {
+    if (!currentCaseId) return;
+    await api.deleteChatThread(currentCaseId, threadId, 'assistant');
+    const threadRes = await api.listChatThreads(currentCaseId, 'assistant').catch(() => ({ threads: [] as ChatThreadRecord[] }));
+    setChatThreads(threadRes.threads);
+    const nextId = threadRes.threads[0]?.id || 'default';
+    setActiveThreadId(nextId);
+    setPreviousThread(null);
+    const msgRes = await api.listMessages(currentCaseId, 'assistant', nextId);
+    setMessages(msgRes.messages.filter((m) => m.caseId === currentCaseId));
+    notify('已删除该条对话');
+  };
+
+  const handleExportThread = () => {
+    const activeMeta = chatThreads.find((t) => t.id === activeThreadId);
+    const mdLines = [
+      `# ${currentProfile?.caseName || '案件'} — ${activeMeta?.title || '办案对话'}`,
+      '',
+      ...messages.flatMap((m) => [`## ${m.role === 'user' ? '律师' : 'AI 副驾驶'}`, '', m.content, ''])
+    ];
+    const blob = new Blob([mdLines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(activeMeta?.title || '办案对话').replace(/[\\/:*?"<>|]/g, '_')}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleJumpCitation = (docId: string, pageNumber: number) => {
     if (selectedDocId !== docId && !confirmLeaveDirtyPreview()) return;
     previewDirtyRef.current = false;
     setSelectedDocId(docId);
     setPreviewPage(pageNumber || 1);
-    setShowPreview(true);
+    setShowPreviewSynced(true);
     setHighlightToken((n) => n + 1);
   };
 
@@ -838,8 +1073,26 @@ export const App: React.FC = () => {
         return;
       }
       if (route.kind === 'deadline') {
-        setCaseTab('todos-logs');
+        selectCaseTab('todos');
         setDeadlineCommandRequest({ text, nonce: Date.now(), result: route.deadline });
+        const dl = route.deadline;
+        if (dl?.drafts?.length) {
+          notify(`已识别 ${dl.drafts.length} 条待办草稿，请在「待办与日志」核对并点击确认写入`);
+        } else if (dl?.intent === 'clarify') {
+          notify(
+            dl.message?.includes('二审/终审/再审')
+              ? '检测到二审/终审/再审判决，已拦截自动生成上诉期'
+              : dl.message?.includes('收到/送达判决书')
+                ? '请在「待办与日志」先确认实际收到判决书日期（勿填落款日期）'
+                : '已在「待办与日志」打开新增表单，请补充明确日期'
+          );
+        } else if (dl?.intent === 'cancel') {
+          notify('已切换到「待办与日志」，请在对应事项上确认取消');
+        } else if (dl?.intent === 'reschedule') {
+          notify('已切换到「待办与日志」，请核对改期信息');
+        } else {
+          notify('已切换到「待办与日志」');
+        }
         return;
       }
       if (route.action === 'work-log-export') {
@@ -847,7 +1100,7 @@ export const App: React.FC = () => {
         const docsRes = await api.listDocuments(caseId);
         if (!request.isCurrent()) return;
         setDocuments(docsRes.documents);
-        setCaseTab('todos-logs');
+        selectCaseTab('logs');
         handleJumpCitation(result.wordDocument.id, 1);
         notify(result.warning || `已导出 ${result.entryCount} 条工作记录，Word 和 JPG 已保存到本案「客户工作日志」目录`);
         return;
@@ -951,8 +1204,9 @@ export const App: React.FC = () => {
         onTogglePreview={() => {
           if (showPreview && !confirmLeaveDirtyPreview()) return;
           if (showPreview) previewDirtyRef.current = false;
-          setShowPreview((v) => !v);
+          setShowPreviewSynced((v) => !v);
         }}
+        hidePreviewToggle={viewMode === 'case'}
         onNotify={notify}
       />
 
@@ -1008,132 +1262,154 @@ export const App: React.FC = () => {
           }}
         />
       ) : (
-        <div className="workspace-shell flex min-h-0 flex-1 overflow-hidden">
-          <FolderTree
-            caseId={currentCaseId}
-            rootPath={currentRootPath}
-            templateKey={currentProfile.templateKey}
-            documents={documents}
-            selectedDocId={selectedDocId}
-            reviewSelectionEnabled={currentProfile.businessCategory === 'criminal'}
-            reviewSelectedPaths={reviewSelectedPaths}
-            onReviewSelectionChange={(paths) => {
-              setReviewSelectedPaths(paths);
-              setReviewOperation({ status: 'idle' });
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
+          <CaseContextBar
+            profile={currentProfile}
+            activeTab={caseTab}
+            showTree={currentTabLayout.showTree}
+            showPreview={showPreview}
+            todoPendingCount={todoPendingCount}
+            logCount={logCount}
+            onSelectTab={selectCaseTab}
+            onToggleTree={() => updateCurrentTabLayout({ showTree: !currentTabLayout.showTree })}
+            onTogglePreview={() => {
+              if (showPreview && !confirmLeaveDirtyPreview()) return;
+              if (showPreview) previewDirtyRef.current = false;
+              setShowPreviewSynced((v) => !v);
             }}
-            reviewSelectionLocked={['preflight', 'ocr', 'running'].includes(reviewOperation.status)}
-            onSelectDoc={(id) => {
-              if (selectedDocId !== id && !confirmLeaveDirtyPreview()) return;
-              previewDirtyRef.current = false;
-              setSelectedDocId(id);
-              setPreviewPage(1);
-              setShowPreview(true);
-            }}
-            onMoveDoc={async (docId, targetFolder) => {
-              const caseId = currentCaseId;
-              const req = caseRequest(caseId);
-              if (!req) return;
-              await api.moveDocument(docId, { targetFolderPath: targetFolder, needsReview: false });
-              if (!req.isCurrent()) return;
-              const docsRes = await api.listDocuments(caseId);
-              if (!req.isCurrent()) return;
-              setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
-              refreshCasesList();
-              notify(`已移动至 ${targetFolder}`);
-            }}
-            onDropExternalFilesToFolder={async (files, targetFolder) => {
-              await handleUploadFiles(files, {
-                autoApply: true,
-                forceMineru: false,
-                targetFolderPath: targetFolder
-              });
-            }}
-            onRenameDoc={async (docId, newName) => {
-              const caseId = currentCaseId;
-              const req = caseRequest(caseId);
-              if (!req) return;
-              const doc = documents.find((d) => d.id === docId);
-              if (!doc) return;
-              await api.moveDocument(docId, { targetFolderPath: doc.folderPath, newFileName: newName });
-              if (!req.isCurrent()) return;
-              const docsRes = await api.listDocuments(caseId);
-              if (!req.isCurrent()) return;
-              setDocuments(docsRes.documents.filter((item) => item.caseId === caseId));
-              notify('文件已重命名并同步磁盘');
-            }}
-            onDeleteDoc={async (docId) => {
-              const caseId = currentCaseId;
-              const req = caseRequest(caseId);
-              if (!req) return;
-              await api.deleteDocument(docId);
-              if (!req.isCurrent()) return;
-              const docsRes = await api.listDocuments(caseId);
-              if (!req.isCurrent()) return;
-              const filtered = docsRes.documents.filter((item) => item.caseId === caseId);
-              setDocuments(filtered);
-              if (selectedDocId === docId) setSelectedDocId(filtered[0]?.id || null);
-              refreshCasesList();
-              notify('已移至本案回收站');
-            }}
-            onRegisterFile={async (relPath) => {
-              const caseId = currentCaseId;
-              const req = caseRequest(caseId);
-              if (!req) return;
-              try {
-                const result = await api.registerCaseFile(caseId, relPath);
-                if (!req.isCurrent()) return;
-                const docsRes = await api.listDocuments(caseId);
-                if (!req.isCurrent()) return;
-                setDocuments(docsRes.documents.filter((item) => item.caseId === caseId));
-                setSelectedDocId(result.document.id);
-                setPreviewPage(1);
-                setShowPreview(true);
-                notify(`已将「${result.document.fileName}」载入右侧预览`);
-              } catch (err) {
-                if (!req.isCurrent()) return;
-                const extension = relPath.split('.').pop()?.toLowerCase();
-                const fileType = extension === 'pdf' ? 'PDF' : ['doc', 'docx', 'wps', 'rtf'].includes(extension || '') ? 'Word' : '文件';
-                notify(`${fileType}预览加载失败：${err instanceof Error ? err.message : String(err)}`);
-                throw err;
-              }
-            }}
-            onRevealCaseFolder={() =>
-              api.revealCaseFolder(currentCaseId)
-                .then(() => notify('已在访达中打开案件文件夹'))
-                .catch((err) => notify(`打开案件文件夹失败：${err instanceof Error ? err.message : String(err)}`))
-            }
           />
 
-          <div className="flex min-w-0 min-h-0 flex-1 flex-col bg-white">
-            <CaseNameHeader profile={currentProfile} />
-            <div className="flex h-12 shrink-0 items-stretch gap-1 border-b border-slate-200 bg-white px-4" role="tablist" aria-label="案件工作区">
-              {CASE_WORKSPACE_TABS.map(({ id, label }) => (
-                <button
-                  key={id}
-                  id={`case-tab-${id}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={caseTab === id}
-                  aria-controls={`case-panel-${id}`}
-                  onClick={() => setCaseTab(id)}
-                  className={`relative shrink-0 whitespace-nowrap border-b-2 px-4 text-[13px] cursor-pointer ${
-                    caseTab === id
-                      ? 'border-[#a61e3c] font-semibold text-[#9f1e3a]'
-                      : 'border-transparent text-slate-500 hover:bg-slate-50 hover:text-slate-800'
-                  }`}
+          <div className="workspace-shell flex min-h-0 flex-1 overflow-hidden">
+            {currentTabLayout.showTree && (
+              <>
+                <FolderTree
+                  caseId={currentCaseId}
+                  rootPath={currentRootPath}
+                  templateKey={currentProfile.templateKey}
+                  documents={documents}
+                  selectedDocId={selectedDocId}
+                  widthPx={panelPrefs.leftWidth}
+                  onCollapse={() => updateCurrentTabLayout({ showTree: false })}
+                  reviewSelectionEnabled={currentProfile.businessCategory === 'criminal'}
+                  reviewSelectedPaths={reviewSelectedPaths}
+                  onReviewSelectionChange={(paths) => {
+                    setReviewSelectedPaths(paths);
+                    setReviewOperation({ status: 'idle' });
+                  }}
+                  reviewSelectionLocked={['preflight', 'ocr', 'running'].includes(reviewOperation.status)}
+                  onSelectDoc={(id) => {
+                    if (selectedDocId !== id && !confirmLeaveDirtyPreview()) return;
+                    previewDirtyRef.current = false;
+                    setSelectedDocId(id);
+                    setPreviewPage(1);
+                    setShowPreviewSynced(true);
+                  }}
+                  onMoveDoc={async (docId, targetFolder) => {
+                    const caseId = currentCaseId;
+                    const req = caseRequest(caseId);
+                    if (!req) return;
+                    await api.moveDocument(docId, { targetFolderPath: targetFolder, needsReview: false });
+                    if (!req.isCurrent()) return;
+                    const docsRes = await api.listDocuments(caseId);
+                    if (!req.isCurrent()) return;
+                    setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
+                    refreshCasesList();
+                    notify(`已移动至 ${targetFolder}`);
+                  }}
+                  onDropExternalFilesToFolder={async (files, targetFolder) => {
+                    await handleUploadFiles(files, {
+                      autoApply: true,
+                      forceMineru: false,
+                      targetFolderPath: targetFolder
+                    });
+                  }}
+                  onRenameDoc={async (docId, newName) => {
+                    const caseId = currentCaseId;
+                    const req = caseRequest(caseId);
+                    if (!req) return;
+                    const doc = documents.find((d) => d.id === docId);
+                    if (!doc) return;
+                    await api.moveDocument(docId, { targetFolderPath: doc.folderPath, newFileName: newName });
+                    if (!req.isCurrent()) return;
+                    const docsRes = await api.listDocuments(caseId);
+                    if (!req.isCurrent()) return;
+                    setDocuments(docsRes.documents.filter((item) => item.caseId === caseId));
+                    notify('文件已重命名并同步磁盘');
+                  }}
+                  onDeleteDoc={async (docId) => {
+                    const caseId = currentCaseId;
+                    const req = caseRequest(caseId);
+                    if (!req) return;
+                    await api.deleteDocument(docId);
+                    if (!req.isCurrent()) return;
+                    const docsRes = await api.listDocuments(caseId);
+                    if (!req.isCurrent()) return;
+                    const filtered = docsRes.documents.filter((item) => item.caseId === caseId);
+                    setDocuments(filtered);
+                    if (selectedDocId === docId) setSelectedDocId(filtered[0]?.id || null);
+                    refreshCasesList();
+                    notify('已移至本案回收站');
+                  }}
+                  onRegisterFile={async (relPath) => {
+                    const caseId = currentCaseId;
+                    const req = caseRequest(caseId);
+                    if (!req) return;
+                    try {
+                      const result = await api.registerCaseFile(caseId, relPath);
+                      if (!req.isCurrent()) return;
+                      const docsRes = await api.listDocuments(caseId);
+                      if (!req.isCurrent()) return;
+                      setDocuments(docsRes.documents.filter((item) => item.caseId === caseId));
+                      setSelectedDocId(result.document.id);
+                      setPreviewPage(1);
+                      setShowPreviewSynced(true);
+                      notify(`已将「${result.document.fileName}」载入右侧预览`);
+                    } catch (err) {
+                      if (!req.isCurrent()) return;
+                      const extension = relPath.split('.').pop()?.toLowerCase();
+                      const fileType = extension === 'pdf' ? 'PDF' : ['doc', 'docx', 'wps', 'rtf'].includes(extension || '') ? 'Word' : '文件';
+                      notify(`${fileType}预览加载失败：${err instanceof Error ? err.message : String(err)}`);
+                      throw err;
+                    }
+                  }}
+                  onRevealCaseFolder={() =>
+                    api.revealCaseFolder(currentCaseId)
+                      .then(() => notify('已在访达中打开案件文件夹'))
+                      .catch((err) => notify(`打开案件文件夹失败：${err instanceof Error ? err.message : String(err)}`))
+                  }
+                />
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="调整案卷目录宽度"
+                  onPointerDown={(event) => startPaneResize('left', event)}
+                  className="flex w-1.5 shrink-0 cursor-col-resize items-center justify-center border-r border-[#e4e8ee] bg-[#f1f4f8] hover:bg-[#dfe5ee]"
                 >
-                  {label}
-                </button>
-              ))}
-            </div>
+                  <span className="h-7 w-0.5 rounded bg-slate-300" />
+                </div>
+              </>
+            )}
 
-            <div className="min-h-0 flex-1 overflow-hidden">
+            <div className="flex min-w-0 min-h-0 flex-1 flex-col bg-white overflow-hidden">
               <section
                 id="case-panel-assistant"
                 role="tabpanel"
                 aria-labelledby="case-tab-assistant"
                 className={caseTab === 'assistant' ? 'flex h-full min-h-0 flex-col' : 'hidden'}
               >
+                <ChatThreadBar
+                  title={chatThreads.find((t) => t.id === activeThreadId)?.title || (messages.length ? '办案对话' : '新对话')}
+                  threads={chatThreads}
+                  activeThreadId={activeThreadId}
+                  messageCount={messages.length}
+                  disabled={isStreaming && streamingCaseId === currentCaseId}
+                  onSelectThread={(id) => void handleSelectThread(id)}
+                  onNewThread={() => void handleNewThread()}
+                  onRenameThread={handleRenameThread}
+                  onClearThread={handleClearThread}
+                  onDeleteThread={handleDeleteThread}
+                  onExportThread={handleExportThread}
+                />
                 <ChatWorkspace
                   templateKey={currentProfile.templateKey}
                   messages={messages}
@@ -1155,10 +1431,17 @@ export const App: React.FC = () => {
                   onConfirmProposal={handleConfirmProposal}
                   onRevertBatch={handleRevertBatch}
                   onJumpCitation={handleJumpCitation}
+                  previousThread={previousThread}
+                  onSwitchThread={(id) => void handleSelectThread(id)}
+                  onStartNewThread={() => void handleNewThread()}
+                  onPrefillPrompt={(text) => setComposerPrefill({ text, nonce: Date.now() })}
+                  showLongContextHint={messages.length >= 16}
                 />
                 <CaseCommandBar
                   caseId={currentCaseId}
                   onCommand={handleCaseCommand}
+                  hideClearButton
+                  prefillRequest={composerPrefill}
                   criminalReviewEnabled={currentProfile.businessCategory === 'criminal'}
                   reviewSelectedPaths={reviewSelectedPaths}
                   reviewOperation={reviewOperation}
@@ -1181,32 +1464,41 @@ export const App: React.FC = () => {
                   onReferenceFiles={addExternalRefs}
                   onRemoveExternalRef={removeExternalRef}
                   messageCount={messages.length}
-                  onClearChat={async () => {
-                    const caseId = currentCaseId;
-                    const req = caseRequest(caseId);
-                    if (!req) return;
-                    await api.clearMessages(caseId);
-                    if (!req.isCurrent()) return;
-                    setMessages([]);
-                  }}
+                  onClearChat={() => handleClearThread(activeThreadId)}
                 />
               </section>
 
               <section
-                id="case-panel-todos-logs"
+                id="case-panel-todos"
                 role="tabpanel"
-                aria-labelledby="case-tab-todos-logs"
-                className={caseTab === 'todos-logs' ? 'h-full min-h-0 overflow-hidden' : 'hidden'}
+                aria-labelledby="case-tab-todos"
+                className={caseTab === 'todos' ? 'h-full min-h-0 overflow-hidden' : 'hidden'}
               >
-                <CaseTodosLogsWorkspace
-                  key={currentCaseId}
+                <CaseTodosView
+                  key={`todos-${currentCaseId}`}
                   caseId={currentCaseId}
                   caseName={currentProfile.caseName}
-                  visible={caseTab === 'todos-logs'}
+                  visible={caseTab === 'todos'}
                   focusDeadlineId={focusDeadlineId}
                   refreshKey={caseDeadlineRefreshKey}
                   deadlineCommandRequest={deadlineCommandRequest}
                   onOpenSource={handleJumpCitation}
+                  onDataChanged={() => setCaseDeadlineRefreshKey((k) => k + 1)}
+                  onNotify={notify}
+                />
+              </section>
+
+              <section
+                id="case-panel-logs"
+                role="tabpanel"
+                aria-labelledby="case-tab-logs"
+                className={caseTab === 'logs' ? 'h-full min-h-0 overflow-hidden' : 'hidden'}
+              >
+                <CaseLogsView
+                  key={`logs-${currentCaseId}`}
+                  caseId={currentCaseId}
+                  visible={caseTab === 'logs'}
+                  refreshKey={caseDeadlineRefreshKey}
                   onDocumentsChanged={async () => {
                     const caseId = currentCaseId;
                     const req = caseRequest(caseId);
@@ -1220,8 +1512,9 @@ export const App: React.FC = () => {
                     previewDirtyRef.current = false;
                     setSelectedDocId(docId);
                     setPreviewPage(1);
-                    setShowPreview(true);
+                    setShowPreviewSynced(true);
                   }}
+                  onDataChanged={() => setCaseDeadlineRefreshKey((k) => k + 1)}
                   onNotify={notify}
                 />
               </section>
@@ -1230,7 +1523,7 @@ export const App: React.FC = () => {
                 id="case-panel-info"
                 role="tabpanel"
                 aria-labelledby="case-tab-info"
-                className={caseTab === 'info' ? 'h-full overflow-y-auto thin-scroll bg-[#f7f8fa]' : 'hidden'}
+                className={caseTab === 'info' ? 'h-full overflow-y-auto thin-scroll bg-[#f6f7f9]' : 'hidden'}
               >
                 <CaseInfoPanel
                   key={currentCaseId}
@@ -1272,25 +1565,42 @@ export const App: React.FC = () => {
                 />
               </section>
             </div>
-          </div>
 
-          {showPreview && (
-            <PreviewPane
-              doc={selectedDoc}
-              targetPage={previewPage}
-              highlightToken={highlightToken}
-              externalModifiedNotice={Boolean(selectedDoc && modifiedDocId === selectedDoc.id)}
-              onPageChange={setPreviewPage}
-              onDirtyChange={(dirty) => {
-                previewDirtyRef.current = dirty;
-              }}
-              onReparseDone={(updatedDoc) => {
-                setDocuments((prev) => prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d)));
-                setModifiedDocId(null);
-              }}
-              onNotify={notify}
-            />
-          )}
+            {showPreview && (
+              <>
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="调整原件预览宽度"
+                  onPointerDown={(event) => startPaneResize('right', event)}
+                  className="flex w-1.5 shrink-0 cursor-col-resize items-center justify-center border-l border-[#e4e8ee] bg-[#f1f4f8] hover:bg-[#dfe5ee]"
+                >
+                  <span className="h-7 w-0.5 rounded bg-slate-300" />
+                </div>
+                <PreviewPane
+                  doc={selectedDoc}
+                  targetPage={previewPage}
+                  highlightToken={highlightToken}
+                  externalModifiedNotice={Boolean(selectedDoc && modifiedDocId === selectedDoc.id)}
+                  widthPx={panelPrefs.rightWidth}
+                  onClose={() => {
+                    if (!confirmLeaveDirtyPreview()) return;
+                    previewDirtyRef.current = false;
+                    setShowPreviewSynced(false);
+                  }}
+                  onPageChange={setPreviewPage}
+                  onDirtyChange={(dirty) => {
+                    previewDirtyRef.current = dirty;
+                  }}
+                  onReparseDone={(updatedDoc) => {
+                    setDocuments((prev) => prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d)));
+                    setModifiedDocId(null);
+                  }}
+                  onNotify={notify}
+                />
+              </>
+            )}
+          </div>
         </div>
       )}
 

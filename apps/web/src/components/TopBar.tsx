@@ -1,3 +1,4 @@
+import {TemplateCenter} from './drafting/TemplateCenter';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -42,6 +43,7 @@ interface TopBarProps {
   onSettingsUpdated: (settings: RuntimeSettingsPublic) => void;
   onOpenTasks?: () => void;
   onTogglePreview: () => void;
+  hidePreviewToggle?: boolean;
   onNotify: (msg: string) => void;
 }
 
@@ -71,6 +73,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSettingsUpdated,
   onOpenTasks,
   onTogglePreview,
+  hidePreviewToggle = false,
   onNotify
 }) => {
   const [caseMenuOpen, setCaseMenuOpen] = useState(false);
@@ -182,31 +185,60 @@ export const TopBar: React.FC<TopBarProps> = ({
     }
   };
 
+  const [letterOpen,setLetterOpen]=useState(false);
   return (
     <>
-      <header className="app-topbar h-16 shrink-0 border-b border-[#e3e6eb] bg-white px-5 flex items-center justify-between gap-5 z-20">
-        <div className="flex items-center gap-5 min-w-0 relative">
+      <header className="app-topbar h-13 shrink-0 border-b border-[#e3e6eb] bg-white px-5 flex items-center justify-between gap-5 z-20">
+        <div className="flex items-center gap-4 min-w-0 relative">
           <button
             onClick={onGoOverview}
             title="返回案件总览"
-            className="flex shrink-0 cursor-pointer items-center gap-2.5 text-left"
+            className="flex shrink-0 cursor-pointer items-center gap-2 text-left"
           >
             <img
               src="/assets/images/lianyue-mark.png"
               alt=""
               aria-hidden="true"
-              className="h-8 w-10 shrink-0 object-contain"
+              className="h-7 w-9 shrink-0 object-contain"
             />
-            <span className="text-[15px] font-semibold tracking-[0.02em] text-[#17243a]">连越专属律师工作台</span>
+            <span className="text-[14.5px] font-semibold tracking-[0.02em] text-[#17243a]">连越专属律师工作台</span>
           </button>
 
-          {viewMode === 'case' && <div className="hidden xl:block h-5 w-px bg-slate-200" />}
+          <div className="hidden lg:block h-4 w-px bg-slate-200" />
+          <nav className="hidden lg:flex items-center gap-1" aria-label="主导航">
+            <button
+              type="button"
+              onClick={onGoOverview}
+              className={`h-8 rounded-md px-2.5 text-xs font-medium cursor-pointer ${
+                viewMode === 'today' || viewMode === 'overview'
+                  ? 'bg-[#f1f5f9] font-semibold text-[#17243a]'
+                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              工作台
+            </button>
+            {onOpenTasks && (
+              <button
+                type="button"
+                onClick={onOpenTasks}
+                className={`h-8 rounded-md px-2.5 text-xs font-medium cursor-pointer ${
+                  viewMode === 'tasks'
+                    ? 'bg-[#f1f5f9] font-semibold text-[#17243a]'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                任务记录
+              </button>
+            )}
+          </nav>
+
+          {viewMode === 'case' && <div className="hidden xl:block h-4 w-px bg-slate-200" />}
 
           {viewMode === 'case' && (
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
               <button
                 onClick={onGoOverview}
-                className="topbar-glass flex h-9 items-center gap-1.5 rounded-md px-2.5 text-xs cursor-pointer"
+                className="topbar-glass flex h-8 items-center gap-1 rounded-md px-2 text-xs cursor-pointer"
                 title="返回全部诉讼案件总览页"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
@@ -326,7 +358,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Settings className="w-3.5 h-3.5 text-slate-400" />
           </button>
 
-          {viewMode === 'case' && (
+          {viewMode === 'case' && !hidePreviewToggle && (
             <button
               onClick={onTogglePreview}
               className="topbar-glass flex h-9 items-center gap-1.5 rounded-md px-2.5 text-xs cursor-pointer"
@@ -338,6 +370,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
 
           <button
+            onClick={() => setLetterOpen(true)} className="topbar-glass h-10 shrink-0 rounded-md px-3 text-xs font-medium cursor-pointer">文书起草</button>
+          <button
             onClick={onOpenGlobalIntake}
             className="brand-primary flex h-10 items-center gap-2 rounded-md px-3.5 text-xs font-medium text-white cursor-pointer"
             title="拖入传票或证据，自动按案号与当事人关联案件"
@@ -347,6 +381,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         </div>
       </header>
+      {letterOpen && <TemplateCenter current={viewMode==="case"?currentCase:null} close={()=>setLetterOpen(false)} />}
 
       {/* 新建诉讼案件弹窗 */}
       {createModalOpen && (

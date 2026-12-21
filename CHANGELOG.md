@@ -6,6 +6,82 @@
 
 ---
 
+## v0.148（2026-12-21）— 模块七模板中心与风格库、DOCX 及异步状态安全加固
+
+- **模块七功能合并**：接入 PR #10 的模板中心、批量导入、案件材料提取与原文核对、个人写作风格学习、一案多文书协同审校及 ZIP 导出；保留律师函三栏起草、AI 审阅修改、版本管理和 Word 排版副本。
+- **DOCX 与文种安全**：统一正文/故事部件/styles 检查，拒绝隐藏、修订、活动域、CDATA、非预期命名空间及可见特殊元素；非正文可见文字保守拒绝；XML 实体单遍解码与 XML 1.0 字符校验；多角色身份段禁止整段替换；`docType` 持久化并支持导入确认。
+- **风格与隐私**：自动候选仅保留通用措辞和结构标签，服务端校验顶层及嵌套风格内容；作者名册容错、未保存切换确认、未知模板按 ID 隔离风格库。
+- **异步与状态**：统一操作/内容/材料/风格/保存代际守卫，修复旧稿导出、旧 `finally` 解锁、旧自动保存写新 ID、旧风格理由提交等问题；失败保留旧候选与参考风格，材料和风格纳入 dirty，Word/历史覆盖层隐藏不卸载。
+- **接口与错误**：`GET/POST /api/drafting/templates` 增加 `docType`；Word API 复用全部安全校验；旧 DOC 转换失败返回 422；`reqBlob` 透传服务端错误并保留 AbortError，批量逐份显示真实原因。
+- **验证**：最终 `pnpm build && pnpm test:all` 全绿（服务端 `642/642`、Web `209/209`、MCP `4/4`、Python `140/140`、执行计算 `1/1`，共 996 项）；开发模式 StrictMode 合成浏览器验收 dirty、Word 保活、慢请求锁定/解锁及下载事件通过，DOCX XML 与内部稿标记有效；main 3090 已重启并核验健康与 `assets/index-gq0khLSC.js`。详见 [v0.148 交接](docs/handover/HANDOVER_v0.148.md)。
+
+## v0.147（2026-12-20）— 单案工作区 V5 重构与多对话线程支持
+
+- **V5 布局重构（`App.tsx`、`TopBar.tsx`、`CaseContextBar.tsx`、`CaseTodosView.tsx`、`CaseLogsView.tsx`、`CaseInfoPanel.tsx`）**：
+  - 44px 单行 `CaseContextBar` 取代重复案名大标题与旧 `h-12` 页签栏，拆分 4 个独立页签：`办案`（默认，不再展示待办事项）、`待办事项`、`办案日志`、`案情资料`，并常显带文字的 `目录` / `原件预览` 开关；
+  - 新增可拖拽分隔条与 `localStorage` 按页签记忆三栏开关与宽度（`FolderTree` / `PreviewPane` 支持受控宽度与一键折叠/关闭）；
+  - AI 副驾驶固定居于正中 C 位：`办案` 为「目录｜AI｜预览」，`办案日志` 为「日志时间线｜AI｜预览」；`待办事项` 与 `案情资料` 默认收起右栏预览以释放宽屏空间，100% 保留 v0.146 上诉期确认计算器与跨案硬隔离审批卡。
+- **单案多对话线程（`db.ts`、`dshBridge.ts`、`routes/system.ts`、`ChatThreadBar.tsx`、`ChatWorkspace.tsx`）**：
+  - 增量建表 `chat_threads` 与 `chat_messages.thread_id`，向后兼容存量 `NULL` 消息聚合为 `default` 历史对话；`dsh` 按 `threadId` 独立隔离 `sessionId`；
+  - AI 副驾驶头部新增无损 `+ 新对话`、`历史 (N) ▾` 下拉切换、长对话提醒条，以及收进 `⋯` 菜单且须二次确认的清空/删除。
+- **验证**：`pnpm build && pnpm test:all` 全绿（服务端 `600/600`、Web `118/118`、MCP `4/4`、Python `140/140`、执行计算 `1/1`）；二次细节打磨后 `web` 构建（`assets/index-BowdF0Gt.js`）与 `118/118` 通过，3090 重启核验 `/api/health` 与 4 页签 Playwright 只读截图零报错。详见 [v0.147 交接](docs/handover/HANDOVER_v0.147.md)。
+
+## v0.146（2026-12-20）— 修复上诉期 6 项实测漏洞并强制确认实际收到判决书日期
+
+- **法律规则与守卫加固（`appealCandidate.ts`、`commandRouter.ts`、`workflowService.ts`、`SKILL.md`）**：
+  - 案号归一化放行数字/空白法院代字（修复 `粤03民终83号` / `粤 03 民终 83 号` / `粤03民再12号` 漏拦），补充 `本院二审/二审审理/不得上诉/维持原判` 拦截；
+  - 严格限定 `extractExplicitReceiptDate` 仅绑定判决书收到/送达语境，杜绝将「收到起诉状」日期或落款/宣判日误当送达日；
+  - **强制确认收到判决书日期**：无明确收到/送达日时一律返回 `clarify`（微信/跨案投递改为生成当天 `【待确认送达日】` 提醒），严禁按落款日期或假定今天计算届满日；
+  - `commandRouter.ts` 在 `create` 分支增加确定性终审与收到日守卫，口语「今天拿到一审判决书了」提升至待办核对，`parseDshJsonObject` 改配平提取首 JSON 对象；
+  - `workflowService.ts` 区分刑事 10 日 `[7, 3, 1]`、民事/行政 15 日 `[10, 5, 3, 1]`、`待确认送达日` 为 `[]`。
+- **前端体验与样式修复（`DeadlinesPanel.tsx`、`App.tsx`、`styles.css`）**：
+  - 新增「实际收到/送达判决书日期（勿填落款日期）」确认计算器（民/行 +15、刑 +10、`今天收到`、实时计算预览），未选日期禁用 `确认写入`；上诉草稿卡增加核对提示；非 `clarify` 自动关闭旧表单并去重 toast；
+  - `.field-control` / `.select-control` 补充默认内边距 `0.375rem 0.625rem` 并消除聚焦双层红 `outline`。
+- **验证**：全量 `598+118+4+140+1` 通过，二次修复后 `server`/`web` 构建（`assets/index-DOI1sC5R.js`）与定向/Web 测试通过，3090 重启核验零解析报错；真实 `qwen3.8-flash` 探针矩阵与三栏展开 Playwright 截图（`1440×900` & `1280×800`）全部核验通过。详见 [v0.146 交接](docs/handover/HANDOVER_v0.146.md)。
+
+## v0.145（2026-12-19）— 修复单案聊天新增待办静默无反馈并新增一审判决上诉期提醒
+
+- **根因修复（消除“没有下文”）**：`apps/web/src/App.tsx` 在 `route.kind === 'deadline'` 切换页签时补全即时 toast 提示；`apps/web/src/components/DeadlinesPanel.tsx` 新增 `bodyRef` 自动平滑滚动至顶部，且在 `intent: 'clarify'` 时发 toast 并自动打开预填类型/标题的手动新增表单。
+- **一审判决法定上诉期全链路提醒**：新增 `apps/server/src/appealCandidate.ts`，民事/行政一审判决按收到/送达日 **+15 日**（刑事一审判决 **+10 日**，二审/终审/再审排除；保全到期仍严禁推算）。已接入 `skills/case-command/SKILL.md`、`commandRouter.ts`（含否定语防护）、`workflowService.ts`（`[10, 5, 3, 1]` 提前提醒）、微信文书链路（`store.ts` / `documentIntake.ts` / `courtArchive.ts`）与跨案投递 `intakeEngine.ts`。
+- **验证**：`pnpm build` exit 0（`assets/index-BdPIPLZP.js`）；服务端 597/597（全量 596/597 + 修正新测 `.intake_staging` 后 6/6）、Web 118/118、MCP 4/4、Python 140/140、执行计算表 1/1 通过；3090 已重启并实测 `POST /api/cases/case_cbf6e0d2/route-command` 返回 `eventDate: "2027-01-03"`。详见 [v0.145 交接](docs/handover/HANDOVER_v0.145.md)。
+
+## v0.144（2026-12-19）— 移除首页「记录工作日志」输入框聚焦时的双层红色边框
+
+- `apps/web/src/styles.css` 与 `apps/web/src/components/DailyCaseLog.tsx`：移除外层 `focus-within:border-[#b42343]`，并通过 `.hero-log-textarea` 消除全局 `:focus-visible` 的 `!important` 红色 `outline`，聚焦时仅保留柔和的浅色边框与白底过渡。
+- **验证**：`pnpm --filter @litigation/web build` exit 0（`assets/index-ZC09XWeI.js`），Web 118/118 pass，Playwright 实测聚焦样式与截图通过。详见 [v0.144 交接](docs/handover/HANDOVER_v0.144.md)。
+
+## v0.143（2026-12-19）— 消除首页「记录工作日志」Hero 卡片中部留白
+
+- `apps/web/src/components/DailyCaseLog.tsx`：`variant="hero"` 模式下将 `justify-between` 改为 `gap-3.5`，编辑容器与 `textarea` 改为 `flex-1` 自适应高度（`min-h-[118px]`），消除当日无日志时的中部空白带，同时在有待归口/日志时自然收紧让位。
+- **验证**：`pnpm --filter @litigation/web build` exit 0（`assets/index-ZJeF6RUf.js`），Web 118/118 pass，Playwright `1440×900` 与 `1280×800` 目视复核通过。详见 [v0.143 交接](docs/handover/HANDOVER_v0.143.md)。
+
+## v0.142（2026-12-19）— 工作台首页 V3 重构与独立「日程与团队任务排期」页
+
+- **工作台首页 V3 重构**：保留原版连越律所 Logo；将高频「记录工作日志」置顶为左上主视觉 Hero（`DailyCaseLog.tsx` 新增 `variant="hero"` 与 `⌘/Ctrl+Enter` 提交）；将原 4 块纵向待办与全宽「未来事项」收拢为右侧窄栏「日程与待办」（`近期 / 未来事项 / 未立项` Tab）；低频工具收拢至 `更多工具 ▾`。
+- **案件分类数量内嵌与疏朗卡片**：`CaseCardGrid.tsx` 在标题旁以四色语义胶囊展示各分类实时数量，低频管理入口与承办人筛选收拢至 `管理 ▾`，改为 3 列宽裕卡片网格。
+- **独立「日程与团队任务排期」页**：新增 `TeamSchedulePage.tsx`（首页右上角 `查看详情 →` 进入），下沉 `导入总控排期`，支持 `按人员排布`（含拖拽改派、办结、新增派活、同名去重与空列自动折叠）、`本周时间轴`、`月历视图` 及未来 30 天真实开庭/保全关键节点条。
+- **修正文书角标与关键节点过滤**：`TodayDashboard.tsx` 与 `TeamSchedulePage.tsx` 复用 `isHearingScheduleItem` 排除 `处理法院文书：开庭传票` 误标「开庭」。
+- **验证**：`pnpm --filter @litigation/web build` exit 0（`assets/index-2bLSWa10.js`），Web 全量 118/118 pass，真实 Playwright 双页截图核验零报错。详见 [v0.142 交接](docs/handover/HANDOVER_v0.142.md)。
+
+## v0.141（2026-12-19）— 修复同案双传票被误判为「庭审冲突」
+
+- **排除文书办理待办误判为庭审**：`apps/server/src/workflowService.ts` 新增 `isHearingScheduleItem`，排除 `eventType='法院文书'` 及标题以 `处理法院文书` 开头的收件待办，避免「处理法院文书：开庭传票」在收件当天进入 `hearingSchedule` 并触发假冲突。
+- **按同案同时间折叠庭审场次**：服务端 `workflowService.ts`（`hearingConflictSlotKey`）与前端 `apps/web/src/dashboardReview.ts` / `TodayDashboard.tsx`（`getSameDayHearingConflicts`）将同案且同一有效 `eventTime` 的多份记录折叠为同一场庭审；不同案同日（含 `法庭调查`、`开庭`）或同案不同时间仍正常提醒冲突。
+- **验证**：新增服务端与 Web 回归测试；`workflow.test.js` 8/8、Web 118/118 通过，`server`/`web` 构建 exit 0。详见 [v0.141 交接](docs/handover/HANDOVER_v0.141.md)。
+
+## v0.140（2026-12-19）— 修复单案「待办与日志」双栏窄宽度下待办卡片挤压错乱与输入框裁切
+
+- **修复待办卡片挤压竖排与按钮溢出**：`apps/web/src/components/DeadlinesPanel.tsx` 在紧凑双栏（`compactColumn`）模式下将待办卡片头部改为上下两行布局（标题与元数据占满全宽，操作按钮组置于下方自动换行），外层增加 `overflow-hidden`。
+- **修复日志输入框占位裁切**：`apps/web/src/components/CaseLogPanel.tsx` 将办案记录 `textarea` 统一为 `rows={3}` + `leading-5`，日志卡片头部补充 `flex-wrap`。
+- **验证**：`pnpm --filter @litigation/web build` exit 0（`assets/index-D9IIuA3a.js`），Web 全量 117/117 pass，重启 3090 核验通过。详见 [v0.140 交接](docs/handover/HANDOVER_v0.140.md)。
+
+## v0.139（2026-12-19）— 模块 1 微信法院文书整批多维案件召回、编号确认、上下文联动与同批待办去重
+
+- **整批多维案件召回与候选推荐**：新增 `apps/server/src/wechatChannel/courtCaseMatcher.ts`，合并同一法院短信批次内所有 PDF 的案号（去空白归一化）、当事人全称/企业核心字号简称、案由与法院，先做台账案号与卷内本地只读案号核验（零 OCR/视觉），未精确命中时按多维加权评分输出 Top 5 候选案件与命中理由。
+- **微信交互与主 Agent 上下文闭环**：`courtArchive.ts` 支持编号快捷归档（如回复「1」）、直接回复唯一案件名（免「归档到」前缀）、口语尾缀剥离，以及基于 15 分钟 `lastFocusedCases` 的指代消解（「放到这个项目文件夹里去」）；`agentRuntime.ts` 与 `service.ts` 打通待归档批次上下文注入与锁定案件回写，避免主 Agent 误判为查询单一字段。
+- **同批传票待办幂等去重**：`documentIntake.ts` 与 `courtArchive.ts` 对案号去空白归一化，并在带 `batchId` 时按批次+归一化案号生成 `operationId`，同批多份同案号传票不再重复生成 4 条待办。
+- **验证**：新增 5 项回归测试；`pnpm build` exit 0；服务端 589/589、Web 117/117、Legal MCP 4/4、Python 委托生成器 140/140 + 执行计算表 1/1 全绿。详见 [v0.139 交接](docs/handover/HANDOVER_v0.139.md)。
+
 ## v0.138（2026-12-18）— 模块 6 画像候选 B1 落地、A-5 Windows 测试门禁清零、A-6 C1 剩余调用点收口
 
 - **模块 6 画像候选 B1（服务层 / 六段管线 / 候选路由 / 面板接线）**：新增 `apps/server/src/profileCandidates.ts`（候选表读写、去重 upsert、采纳事务、手填 409 保护、驳回/恢复、驳回沉淀）；`caseProfileExtractor.ts` 升级为六段管线（本地材料加载 → 关键页 → 字段切窗 → 逐份模型抽取 → 逐字引用校验 → 案号聚类/冲突），直写只保留严格门槛，其余全部落候选并附原因；`routes/caseAnalysis.ts` 新增候选列表/采纳/驳回/恢复路由并扩展 `extract-profile` 响应；`CaseInfoPanel.tsx` 最小接线 `ProfileCandidateReview` 与恢复入口；抽取链路零 OCR/视觉外呼。

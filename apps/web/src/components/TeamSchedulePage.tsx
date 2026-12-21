@@ -1,0 +1,857 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Calendar,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  FileSpreadsheet,
+  Plus,
+  RefreshCw,
+  Settings2,
+  Users,
+  X
+} from 'lucide-react';
+import type {
+  CaseSummary,
+  DashboardData,
+  DeadlineRecord,
+  StandaloneTodoRecord,
+  TeamTodoItem,
+  TeamTodoOverview
+} from '@litigation/shared';
+import { api } from '../api';
+import { isHearingScheduleItem } from '../dashboardReview';
+import {
+  applyTeamTodoMutation,
+  getTeamTodoBaseStatusEventId,
+  getTeamTodoSourceLabel,
+  groupTeamTodosByAssignee,
+  teamTodoMemberName
+} from '../teamTodo';
+
+type ScheduleViewMode = 'people' | 'week' | 'month';
+type ScheduleTypeFilter = 'all' | 'hearing_preservation' | 'team';
+
+interface TeamSchedulePageProps {
+  cases: CaseSummary[];
+  dashboardData: DashboardData | null;
+  loadingDashboard: boolean;
+  onBack: () => void;
+  onEnterCase: (caseId: string, tab?: 'deadlines', deadlineId?: string) => void;
+  onOpenTodoDocument: (todo: StandaloneTodoRecord) => void;
+  onOpenSyncModal: () => void;
+  onOpenTeamTodosModal: () => void;
+  onRefreshDashboard: () => Promise<void>;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function toIsoDate(d: Date): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function startOfWeek(base: Date): Date {
+  const copy = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+  const day = copy.getDay(); // 0=Sun
+  const diff = day === 0 ? -6 : 1 - day;
+  copy.setDate(copy.getDate() + diff);
+  return copy;
+}
+
+function isKeyMilestone(item: DeadlineRecord): boolean {
+  if (item.eventType === '法院文书' || item.title.startsWith('处理法院文书')) return false;
+  return isHearingScheduleItem(item) || /保全|续封|查封/.test(`${item.eventType} ${item.title}`);
+}
+
+export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
+  cases,
+  dashboardData,
+  loadingDashboard,
+  onBack,
+  onEnterCase,
+  onOpenTodoDocument,
+  onOpenSyncModal,
+  onOpenTeamTodosModal,
+  onRefreshDashboard
+}) => {
+  const [viewMode, setViewMode] = useState<ScheduleViewMode>('people');
+  const [typeFilter, setTypeFilter] = useState<ScheduleTypeFilter>('all');
+  const [showEmptyLanes, setShowEmptyLanes] = useState(false);
+  const [weekAnchor, setWeekAnchor] = useState<Date>(() => new Date());
+  const [monthAnchor, setMonthAnchor] = useState<Date>(() => new Date());
+  const [teamOverview, setTeamOverview] = useState<TeamTodoOverview | null>(null);
+  const [teamLoading, setTeamLoading] = useState(true);
+  const [teamError, setTeamError] = useState('');
+  const [draggingTodoId, setDraggingTodoId] = useState<string | null>(null);
+  const [dragOverKey, setDragOverKey] = useState<string | null>(null);
+  const [mutatingId, setMutatingId] = useState<string | null>(null);
+  const [notice, setNotice] = useState('');
+
+  // Inline create modal
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newContent, setNewContent] = useState('');
+  const [newAssignee, setNewAssignee] = useState('');
+  const [newDueAt, setNewDueAt] = useState('');
+  const [newCaseId, setNewCaseId] = useState('');
+  const [creating, setCreating] = useState(false);
+
+  const caseMap = useMemo(() => new Map(cases.map((item) => [item.id, item.name])), [cases]);
+  const today = dashboardData?.today || toIsoDate(new Date());
+
+  const loadTeamOverview = useCallback(async () => {
+    setTeamLoading(true);
+    setTeamError('');
+    try {
+      const overview = await api.getTeamTodoOverview();
+      setTeamOverview(overview);
+    } catch (err) {
+      setTeamError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTeamLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTeamOverview();
+  }, [loadTeamOverview]);
+
+  const refreshAll = async () => {
+    await Promise.all([onRefreshDashboard(), loadTeamOverview()]);
+  };
+
+  const allDeadlines = useMemo(() => {
+    const overdue = dashboardData?.overdueItems || [];
+    const upcoming = dashboardData?.upcomingDeadlines || [];
+    return [...overdue, ...upcoming];
+  }, [dashboardData]);
+
+  const keyMilestones = useMemo(() => {
+    const base = new Date(`${today}T00:00:00`);
+    base.setDate(base.getDate() + 30);
+    const limit = toIsoDate(base);
+    return (dashboardData?.upcomingDeadlines || [])
+      .filter((item) => item.eventDate >= today && item.eventDate <= limit && isKeyMilestone(item))
+      .slice(0, 3);
+  }, [dashboardData, today]);
+
+  const standaloneTodos = dashboardData?.standaloneTodos || [];
+
+  const groupedTeam = useMemo(() => {
+    if (!teamOverview) return { columns: [], emptyCount: 0, unassigned: [] as TeamTodoItem[] };
+    const cols = groupTeamTodosByAssignee(teamOverview.activeItems, teamOverview.members);
+    // 按显示名去重合并（防止历史/多源目录产生同名重复列），保留有任务或主成员 key
+    const byName = new Map<string, typeof cols[number]>();
+    for (const col of cols) {
+      if (!col.personKey.trim()) continue;
+      const key = col.name.trim().toLowerCase();
+      const existing = byName.get(key);
+      if (!existing) {
+        byName.set(key, { ...col, items: [...col.items] });
+      } else {
+        const mergedIds = new Set(existing.items.map((it) => it.todoId));
+        for (const it of col.items) {
+          if (!mergedIds.has(it.todoId)) existing.items.push(it);
+        }
+        if (existing.items.length === 0 && col.items.length > 0) {
+          existing.personKey = col.personKey;
+        }
+      }
+    }
+    const deduped = Array.from(byName.values()).sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name, 'zh-CN'));
+    const hasItems = (col: typeof deduped[number]) => {
+      const hasTodo = typeFilter !== 'hearing_preservation' && col.items.length > 0;
+      const hasDeadline = typeFilter !== 'team' && allDeadlines.some((d) => d.owner && col.name.includes(d.owner));
+      return hasTodo || hasDeadline;
+    };
+    const nonEmpty = deduped.filter(hasItems);
+    const emptyCount = deduped.length - nonEmpty.length;
+    const unassigned = teamOverview.activeItems.filter((item) => !item.assignee?.trim());
+    const visibleCols = showEmptyLanes || deduped.length <= 4 ? deduped : (nonEmpty.length > 0 ? nonEmpty : deduped.slice(0, 3));
+    return {
+      columns: visibleCols,
+      allColumns: deduped,
+      emptyCount,
+      unassigned
+    };
+  }, [teamOverview, showEmptyLanes, typeFilter, allDeadlines]);
+
+  const operatorKey = teamOverview?.currentOperator?.personKey || teamOverview?.members[0]?.personKey || '';
+
+  const handleReassignTodo = async (todo: TeamTodoItem, targetAssigneeKey: string) => {
+    if (!operatorKey || todo.assignee === targetAssigneeKey || mutatingId) return;
+    setMutatingId(todo.todoId);
+    setNotice('');
+    try {
+      const updated = await api.addTeamTodoEvent(todo.todoId, {
+        type: 'reassigned',
+        operatorPersonKey: operatorKey,
+        assigneePersonKey: targetAssigneeKey,
+        baseStatusEventId: getTeamTodoBaseStatusEventId(todo),
+        operationId: `sched-reassign-${todo.todoId}-${crypto.randomUUID().slice(0, 8)}`
+      });
+      setTeamOverview((prev) => (prev ? applyTeamTodoMutation(prev, updated) : prev));
+      const targetName = teamTodoMemberName(teamOverview?.members || [], targetAssigneeKey);
+      setNotice(`已将任务指派给「${targetName}」`);
+    } catch (err) {
+      setTeamError(`改派失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setMutatingId(null);
+      setDraggingTodoId(null);
+      setDragOverKey(null);
+    }
+  };
+
+  const handleCompleteTodo = async (todo: TeamTodoItem) => {
+    if (!operatorKey || mutatingId) return;
+    setMutatingId(todo.todoId);
+    setNotice('');
+    try {
+      const updated = await api.addTeamTodoEvent(todo.todoId, {
+        type: 'completed',
+        operatorPersonKey: operatorKey,
+        baseStatusEventId: getTeamTodoBaseStatusEventId(todo),
+        operationId: `sched-done-${todo.todoId}-${crypto.randomUUID().slice(0, 8)}`
+      });
+      setTeamOverview((prev) => (prev ? applyTeamTodoMutation(prev, updated) : prev));
+      setNotice('已办结该团队任务');
+    } catch (err) {
+      setTeamError(`办结失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setMutatingId(null);
+    }
+  };
+
+  const handleCreateTodo = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const content = newContent.trim();
+    if (!content || !operatorKey || creating) return;
+    setCreating(true);
+    setTeamError('');
+    try {
+      const pickedCase = cases.find((item) => item.id === newCaseId);
+      const created = await api.createTeamTodo({
+        content,
+        recordedByPersonKey: operatorKey,
+        assigneePersonKey: newAssignee || operatorKey,
+        dueAt: newDueAt || undefined,
+        caseId: pickedCase?.id,
+        caseNameSnapshot: pickedCase?.name,
+        source: 'workbench',
+        operationId: `sched-create-${crypto.randomUUID()}`
+      });
+      setTeamOverview((prev) => (prev ? applyTeamTodoMutation(prev, created) : prev));
+      setCreateOpen(false);
+      setNewContent('');
+      setNewDueAt('');
+      setNewCaseId('');
+      setNotice('已创建并指派团队任务');
+    } catch (err) {
+      setTeamError(`创建任务失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  // Deadlines grouped by attorney (fallback when team todo root is unconfigured)
+  const deadlineLanes = useMemo(() => {
+    const map = new Map<string, DeadlineRecord[]>();
+    for (const item of allDeadlines) {
+      if (typeFilter === 'hearing_preservation' && !isKeyMilestone(item)) continue;
+      if (typeFilter === 'team') continue;
+      const lane = item.owner?.trim() || '待指派承办人';
+      const list = map.get(lane) || [];
+      list.push(item);
+      map.set(lane, list);
+    }
+    return Array.from(map.entries()).sort((a, b) => (a[0] === '待指派承办人' ? 1 : b[0] === '待指派承办人' ? -1 : b[1].length - a[1].length));
+  }, [allDeadlines, typeFilter]);
+
+  // Week timeline data
+  const weekDays = useMemo(() => {
+    const start = startOfWeek(weekAnchor);
+    const labels = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      const iso = toIsoDate(d);
+      const dayDeadlines = typeFilter === 'team'
+        ? []
+        : allDeadlines.filter((item) => item.eventDate === iso && (typeFilter === 'all' || isKeyMilestone(item)));
+      const dayTodos = typeFilter === 'hearing_preservation'
+        ? []
+        : (teamOverview?.activeItems || []).filter((item) => (item.dueAt || '').slice(0, 10) === iso);
+      return { iso, label: labels[i], day: `${d.getMonth() + 1}/${d.getDate()}`, deadlines: dayDeadlines, todos: dayTodos };
+    });
+  }, [weekAnchor, allDeadlines, teamOverview, typeFilter]);
+
+  // Month grid data
+  const monthCells = useMemo(() => {
+    const year = monthAnchor.getFullYear();
+    const month = monthAnchor.getMonth();
+    const first = new Date(year, month, 1);
+    const startOffset = first.getDay() === 0 ? 6 : first.getDay() - 1;
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const total = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+    return Array.from({ length: total }, (_, idx) => {
+      const dayNum = idx - startOffset + 1;
+      if (dayNum < 1 || dayNum > daysInMonth) return null;
+      const iso = `${year}-${pad2(month + 1)}-${pad2(dayNum)}`;
+      const dayDeadlines = typeFilter === 'team'
+        ? []
+        : allDeadlines.filter((item) => item.eventDate === iso && (typeFilter === 'all' || isKeyMilestone(item)));
+      const dayTodos = typeFilter === 'hearing_preservation'
+        ? []
+        : (teamOverview?.activeItems || []).filter((item) => (item.dueAt || '').slice(0, 10) === iso);
+      return { iso, dayNum, deadlines: dayDeadlines, todos: dayTodos };
+    });
+  }, [monthAnchor, allDeadlines, teamOverview, typeFilter]);
+
+  const weekLabel = `${weekDays[0]?.day} — ${weekDays[6]?.day}`;
+  const monthLabel = `${monthAnchor.getFullYear()}年${monthAnchor.getMonth() + 1}月`;
+
+  const avatarColor = (idx: number) => {
+    const colors = ['bg-[#17243a]', 'bg-[#0369a1]', 'bg-[#047857]', 'bg-[#6d28d9]', 'bg-[#b42343]'];
+    return colors[idx % colors.length];
+  };
+
+  return (
+    <div className="flex-1 overflow-y-auto thin-scroll bg-[#f6f7f9]">
+      <div className="mx-auto max-w-[1440px] space-y-5 px-8 py-6">
+        {/* 页面导航与低频操作下沉栏 */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={onBack}
+              className="btn-secondary flex h-8 items-center gap-1.5 px-3 text-xs cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              返回工作台
+            </button>
+            <span className="text-slate-300">/</span>
+            <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[#17243a]">日程与团队任务排期</h1>
+            <div className="ml-2 inline-flex rounded-lg bg-[#eaeef3] p-0.5 text-xs" role="tablist" aria-label="排期视图切换">
+              {([
+                ['people', '按人员排布', Users],
+                ['week', '本周时间轴', Calendar],
+                ['month', '月历视图', Calendar]
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === key}
+                  onClick={() => setViewMode(key)}
+                  className={`rounded-md px-3 py-1.5 font-medium transition cursor-pointer ${
+                    viewMode === key ? 'bg-white text-[#17243a] shadow-sm' : 'text-slate-600 hover:text-[#17243a]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="排期类型筛选"
+              value={typeFilter}
+              onChange={(event) => setTypeFilter(event.target.value as ScheduleTypeFilter)}
+              className="field-control h-8 rounded-md border border-[#dfe4eb] bg-white px-2.5 text-xs text-slate-700"
+            >
+              <option value="all">全部类型</option>
+              <option value="hearing_preservation">仅看开庭与保全</option>
+              <option value="team">仅看团队任务</option>
+            </select>
+            <button
+              type="button"
+              onClick={onOpenSyncModal}
+              className="btn-secondary flex h-8 items-center gap-1.5 px-3 text-xs cursor-pointer"
+              title="从业务总控 deadlines.json 或开庭/保全排期表格同步"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 text-[#a61e3c]" />
+              导入总控排期
+            </button>
+            <button
+              type="button"
+              onClick={onOpenTeamTodosModal}
+              className="btn-secondary flex h-8 items-center gap-1.5 px-3 text-xs cursor-pointer"
+              title="打开完整团队待办设置、历史回复与冲突核对"
+            >
+              <Settings2 className="h-3.5 w-3.5" />
+              团队待办设置
+            </button>
+            <button
+              type="button"
+              onClick={() => void refreshAll()}
+              className="btn-secondary flex h-8 items-center px-2.5 text-xs cursor-pointer"
+              title="刷新"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingDashboard || teamLoading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              disabled={!teamOverview?.configured || !operatorKey}
+              onClick={() => {
+                setNewAssignee(operatorKey);
+                setCreateOpen(true);
+              }}
+              className="brand-primary flex h-8 items-center gap-1.5 px-3.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-45"
+              title={teamOverview?.configured ? '新增并指派团队任务' : '请先在「团队待办设置」中配置团队目录'}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              新增任务 / 派活
+            </button>
+          </div>
+        </div>
+
+        {notice && (
+          <div className="flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">
+            <span>{notice}</span>
+            <button type="button" onClick={() => setNotice('')} className="hover:underline cursor-pointer">关闭</button>
+          </div>
+        )}
+        {teamError && (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700">{teamError}</div>
+        )}
+
+        {/* 近期关键庭期 / 保全横条 */}
+        <section className="flex flex-wrap items-center gap-5 rounded-xl border border-[#e6e9f0] bg-white px-5 py-3.5">
+          <div className="border-r border-[#edf0f5] pr-5">
+            <div className="text-[12.5px] font-semibold text-[#17243a]">近期关键节点</div>
+            <div className="text-[11px] text-slate-400">未来 30 天内</div>
+          </div>
+          {keyMilestones.length === 0 ? (
+            <div className="text-xs text-slate-400">未来 30 天暂无已登记的开庭或保全到期节点</div>
+          ) : (
+            <div className="grid flex-1 grid-cols-1 gap-4 md:grid-cols-3">
+              {keyMilestones.map((item) => {
+                const isPres = /保全|续封|查封/.test(`${item.eventType} ${item.title}`);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onEnterCase(item.caseId, 'deadlines', item.id)}
+                    className="flex min-w-0 items-center gap-3 text-left hover:opacity-80 cursor-pointer"
+                  >
+                    <span className={`shrink-0 rounded-lg px-2.5 py-1 text-[11.5px] font-semibold tabular-nums ${
+                      isPres ? 'bg-amber-50 text-amber-700' : 'bg-[#fdf4f6] text-[#a61e3c]'
+                    }`}>
+                      {item.eventDate.slice(5).replace('-', '/')}{item.eventTime ? ` ${item.eventTime}` : ''}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="truncate text-[12.5px] font-medium text-[#17243a]">{item.title}</div>
+                      <div className="truncate text-[11.5px] text-slate-500">
+                        {caseMap.get(item.caseId) || item.caseId}{item.place ? ` · ${item.place}` : ''}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* 主视图 1：按人员排布 */}
+        {viewMode === 'people' && (
+          <section className="space-y-3">
+            {teamOverview?.configured && (groupedTeam.columns.length > 0 || groupedTeam.unassigned.length > 0 || standaloneTodos.length > 0) ? (
+              <>
+                {groupedTeam.emptyCount > 0 && (
+                  <div className="flex items-center justify-end gap-2 text-xs text-slate-500">
+                    <span>已自动折叠 {groupedTeam.emptyCount} 个暂无任务的成员列</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowEmptyLanes((prev) => !prev)}
+                      className="font-medium text-[#9f1e3a] hover:underline cursor-pointer"
+                    >
+                      {showEmptyLanes ? '隐藏空列' : '展开全部成员'}
+                    </button>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4 items-start">
+                {groupedTeam.columns.map((col, idx) => {
+                  const isDropTarget = dragOverKey === col.personKey;
+                  const memberDeadlines = typeFilter === 'team'
+                    ? []
+                    : allDeadlines.filter((d) => d.owner && col.name.includes(d.owner));
+                  return (
+                    <div
+                      key={col.personKey}
+                      onDragOver={(e) => { e.preventDefault(); setDragOverKey(col.personKey); }}
+                      onDragLeave={() => setDragOverKey((cur) => (cur === col.personKey ? null : cur))}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const todoId = e.dataTransfer.getData('text/team-todo-id') || draggingTodoId;
+                        const found = teamOverview.activeItems.find((t) => t.todoId === todoId);
+                        if (found) void handleReassignTodo(found, col.personKey);
+                        setDragOverKey(null);
+                      }}
+                      className={`rounded-xl p-3.5 space-y-3 transition-colors ${
+                        isDropTarget ? 'bg-[#f9edf0] ring-2 ring-[#b42343]/40' : 'bg-[#eef1f5]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between px-1">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white ${avatarColor(idx)}`}>
+                            {col.name.slice(0, 1)}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate text-[13.5px] font-semibold text-[#17243a]">{col.name}</div>
+                            <div className="text-[11px] text-slate-500">团队成员</div>
+                          </div>
+                        </div>
+                        <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
+                          {col.items.length + memberDeadlines.length} 项
+                        </span>
+                      </div>
+
+                      {typeFilter !== 'hearing_preservation' && col.items.map((todo) => (
+                        <article
+                          key={todo.todoId}
+                          draggable={Boolean(operatorKey)}
+                          onDragStart={(e) => {
+                            e.dataTransfer.setData('text/team-todo-id', todo.todoId);
+                            setDraggingTodoId(todo.todoId);
+                          }}
+                          onDragEnd={() => { setDraggingTodoId(null); setDragOverKey(null); }}
+                          className="cursor-grab rounded-xl border border-[#e4e8ef] bg-white p-3.5 shadow-[0_1px_3px_rgba(23,36,58,0.03)] active:cursor-grabbing space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="rounded bg-[#f5f7fa] px-2 py-0.5 font-medium text-slate-600">
+                              {getTeamTodoSourceLabel(todo)}
+                            </span>
+                            <span className="text-slate-400 tabular-nums">{todo.dueAt ? todo.dueAt.slice(0, 10) : todo.createdAt.slice(5, 10)}</span>
+                          </div>
+                          <p className="text-[13px] font-medium leading-5 text-[#17243a]">{todo.content}</p>
+                          {todo.caseNameSnapshot && (
+                            <p className="truncate text-[11.5px] text-slate-500">{todo.caseNameSnapshot}</p>
+                          )}
+                          <div className="flex items-center justify-between border-t border-[#f2f4f8] pt-2 text-[11.5px]">
+                            {todo.caseId ? (
+                              <button type="button" onClick={() => onEnterCase(todo.caseId!, 'deadlines')} className="text-slate-500 hover:text-[#17243a] hover:underline cursor-pointer">
+                                进入案件
+                              </button>
+                            ) : (
+                              <span className="text-slate-400">可拖至其他列改派</span>
+                            )}
+                            <button
+                              type="button"
+                              disabled={mutatingId === todo.todoId || !operatorKey}
+                              onClick={() => void handleCompleteTodo(todo)}
+                              className="inline-flex items-center gap-1 font-medium text-[#9f1e3a] hover:underline cursor-pointer disabled:opacity-45"
+                            >
+                              <Check className="h-3 w-3" />办结
+                            </button>
+                          </div>
+                        </article>
+                      ))}
+
+                      {memberDeadlines.map((d) => (
+                        <button
+                          key={d.id}
+                          type="button"
+                          onClick={() => onEnterCase(d.caseId, 'deadlines', d.id)}
+                          className={`w-full rounded-xl border border-[#e4e8ef] bg-white p-3.5 text-left shadow-[0_1px_3px_rgba(23,36,58,0.03)] hover:border-[#d8aaba] cursor-pointer space-y-1.5 ${
+                            d.eventDate < today ? 'border-l-[3px] border-l-rose-600' : ''
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className={`rounded px-2 py-0.5 font-medium ${d.eventDate < today ? 'bg-rose-50 text-rose-700' : 'bg-[#f9edf0] text-[#9f1e3a]'}`}>
+                              {d.eventDate < today ? '逾期' : d.eventType}
+                            </span>
+                            <span className="text-slate-400 tabular-nums">{d.eventDate}{d.eventTime ? ` ${d.eventTime}` : ''}</span>
+                          </div>
+                          <div className="text-[13px] font-medium text-[#17243a]">{d.title}</div>
+                          <div className="truncate text-[11.5px] text-slate-500">{caseMap.get(d.caseId) || d.caseId}</div>
+                        </button>
+                      ))}
+
+                      {operatorKey && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewAssignee(col.personKey);
+                            setCreateOpen(true);
+                          }}
+                          className="w-full rounded-lg border border-dashed border-slate-300 py-2 text-center text-xs text-slate-500 hover:border-[#b42343] hover:text-[#9f1e3a] cursor-pointer"
+                        >
+                          + 给 {col.name} 新增任务
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {/* 右侧：待分配 / 未立项池 */}
+                <div className="rounded-xl border border-dashed border-[#e2cfa9] bg-[#faf6ee] p-3.5 space-y-3">
+                  <div className="flex items-center justify-between px-1">
+                    <div className="flex items-center gap-2.5">
+                      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-amber-700 text-xs font-semibold text-white">待</span>
+                      <div>
+                        <div className="text-[13.5px] font-semibold text-[#17243a]">待分配 / 未立项</div>
+                        <div className="text-[11px] text-slate-500">可拖入左侧人员列</div>
+                      </div>
+                    </div>
+                    <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
+                      {groupedTeam.unassigned.length + standaloneTodos.length} 项
+                    </span>
+                  </div>
+
+                  {standaloneTodos.map((todo) => (
+                    <article key={todo.id} className="rounded-xl border border-[#ebdcb8] bg-white p-3.5 space-y-2">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="rounded bg-amber-50 px-2 py-0.5 font-medium text-amber-800">未立项待办</span>
+                        <span className="text-slate-400 tabular-nums">{todo.eventDate}</span>
+                      </div>
+                      <p className="text-[13px] font-medium text-[#17243a]">{todo.title}</p>
+                      {todo.notes && <p className="line-clamp-2 text-[11.5px] text-slate-500">{todo.notes}</p>}
+                      <div className="flex items-center justify-end gap-3 border-t border-[#f4ebd8] pt-2 text-[11.5px]">
+                        {todo.source === 'intake' && todo.sourceIntakeId && (
+                          <button type="button" onClick={() => onOpenTodoDocument(todo)} className="font-medium text-[#9f1e3a] hover:underline cursor-pointer">
+                            查看原件并归档
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  ))}
+
+                  {groupedTeam.unassigned.map((todo) => (
+                    <article
+                      key={todo.todoId}
+                      draggable={Boolean(operatorKey)}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('text/team-todo-id', todo.todoId);
+                        setDraggingTodoId(todo.todoId);
+                      }}
+                      className="cursor-grab rounded-xl border border-[#ebdcb8] bg-white p-3.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="rounded bg-[#f5f7fa] px-2 py-0.5 text-slate-600">{getTeamTodoSourceLabel(todo)}</span>
+                        <span className="text-slate-400 tabular-nums">{todo.dueAt || todo.createdAt.slice(5, 10)}</span>
+                      </div>
+                      <p className="text-[13px] font-medium text-[#17243a]">{todo.content}</p>
+                    </article>
+                  ))}
+
+                  {standaloneTodos.length === 0 && groupedTeam.unassigned.length === 0 && (
+                    <div className="rounded-lg border border-dashed border-[#e2cfa9] bg-white/60 py-8 text-center text-xs text-slate-400">
+                      暂无待分配事项
+                    </div>
+                  )}
+                </div>
+                </div>
+              </>
+            ) : (
+              /* 未配置坚果云团队待办目录时的优雅降级：展示真实案件排期按承办人分组 + 配置引导 */
+              <div className="space-y-4">
+                {!teamLoading && !teamOverview?.configured && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
+                    <span>尚未配置「团队待办」共享目录；以下暂按案件节点的承办人展示排期。配置后可启用跨机派活、拖拽改派与团队 Append-Only 协同。</span>
+                    <button type="button" onClick={onOpenTeamTodosModal} className="btn-secondary shrink-0 px-3 py-1.5 text-xs cursor-pointer">
+                      前往配置团队待办
+                    </button>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4 items-start">
+                  {deadlineLanes.map(([owner, items], idx) => (
+                    <div key={owner} className="rounded-xl bg-[#eef1f5] p-3.5 space-y-3">
+                      <div className="flex items-center justify-between px-1">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white ${avatarColor(idx)}`}>
+                            {owner.slice(0, 1)}
+                          </span>
+                          <div className="truncate text-[13.5px] font-semibold text-[#17243a]">{owner}</div>
+                        </div>
+                        <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">{items.length} 项</span>
+                      </div>
+                      {items.map((d) => (
+                        <button
+                          key={d.id}
+                          type="button"
+                          onClick={() => onEnterCase(d.caseId, 'deadlines', d.id)}
+                          className={`w-full rounded-xl border border-[#e4e8ef] bg-white p-3.5 text-left hover:border-[#d8aaba] cursor-pointer space-y-1.5 ${
+                            d.eventDate < today ? 'border-l-[3px] border-l-rose-600' : ''
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className={`rounded px-2 py-0.5 font-medium ${d.eventDate < today ? 'bg-rose-50 text-rose-700' : 'bg-[#f9edf0] text-[#9f1e3a]'}`}>
+                              {d.eventDate < today ? '逾期' : d.eventType}
+                            </span>
+                            <span className="text-slate-400 tabular-nums">{d.eventDate}{d.eventTime ? ` ${d.eventTime}` : ''}</span>
+                          </div>
+                          <div className="text-[13px] font-medium text-[#17243a]">{d.title}</div>
+                          <div className="truncate text-[11.5px] text-slate-500">{caseMap.get(d.caseId) || d.caseId}</div>
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                  <div className="rounded-xl border border-dashed border-[#e2cfa9] bg-[#faf6ee] p-3.5 space-y-3">
+                    <div className="flex items-center justify-between px-1">
+                      <div className="text-[13.5px] font-semibold text-[#17243a]">未立项待办</div>
+                      <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">{standaloneTodos.length} 项</span>
+                    </div>
+                    {standaloneTodos.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-[#e2cfa9] bg-white/60 py-8 text-center text-xs text-slate-400">暂无未立项待办</div>
+                    ) : standaloneTodos.map((todo) => (
+                      <div key={todo.id} className="rounded-xl border border-[#ebdcb8] bg-white p-3.5 space-y-2">
+                        <div className="text-[13px] font-medium text-[#17243a]">{todo.title}</div>
+                        <div className="text-[11.5px] text-slate-400">{todo.eventDate}</div>
+                        {todo.source === 'intake' && todo.sourceIntakeId && (
+                          <button type="button" onClick={() => onOpenTodoDocument(todo)} className="text-[11.5px] font-medium text-[#9f1e3a] hover:underline cursor-pointer">
+                            查看原件并归档
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* 主视图 2：本周时间轴 */}
+        {viewMode === 'week' && (
+          <section className="space-y-3">
+            <div className="flex items-center justify-end gap-2">
+              <button type="button" onClick={() => setWeekAnchor((d) => new Date(d.getFullYear(), d.getMonth(), d.getDate() - 7))} className="btn-secondary flex h-8 items-center gap-1 px-2.5 text-xs cursor-pointer"><ChevronLeft className="h-3.5 w-3.5" />上一周</button>
+              <span className="min-w-[120px] text-center text-xs font-semibold text-[#17243a] tabular-nums">{weekLabel}</span>
+              <button type="button" onClick={() => setWeekAnchor((d) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7))} className="btn-secondary flex h-8 items-center gap-1 px-2.5 text-xs cursor-pointer">下一周<ChevronRight className="h-3.5 w-3.5" /></button>
+            </div>
+            <div className="grid grid-cols-7 gap-3">
+              {weekDays.map((day) => {
+                const isToday = day.iso === today;
+                return (
+                  <div key={day.iso} className={`min-h-[260px] rounded-xl border p-3 space-y-2 ${isToday ? 'border-[#e2bdc8] bg-[#fff9fa]' : 'border-[#e6e9f0] bg-white'}`}>
+                    <div className="flex items-center justify-between border-b border-[#edf0f5] pb-2">
+                      <span className={`text-xs font-semibold ${isToday ? 'text-[#b42343]' : 'text-[#17243a]'}`}>{day.label}</span>
+                      <span className={`text-xs tabular-nums ${isToday ? 'font-semibold text-[#b42343]' : 'text-slate-400'}`}>{day.day}</span>
+                    </div>
+                    {day.deadlines.map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => onEnterCase(d.caseId, 'deadlines', d.id)}
+                        className="w-full rounded-lg border border-[#e7c9d2] bg-[#fdf6f8] p-2 text-left text-[11.5px] hover:bg-[#f9edf0] cursor-pointer"
+                      >
+                        <div className="font-medium text-[#17243a] line-clamp-2">{d.title}</div>
+                        <div className="mt-1 truncate text-[11px] text-[#9f1e3a]">{d.eventTime || d.eventType}</div>
+                      </button>
+                    ))}
+                    {day.todos.map((t) => (
+                      <div key={t.todoId} className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-[11.5px] text-slate-700">
+                        <div className="line-clamp-2 font-medium">{t.content}</div>
+                        <div className="mt-1 text-[11px] text-slate-400">{teamTodoMemberName(teamOverview?.members || [], t.assignee)}</div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* 主视图 3：月历视图 */}
+        {viewMode === 'month' && (
+          <section className="space-y-3">
+            <div className="flex items-center justify-end gap-2">
+              <button type="button" onClick={() => setMonthAnchor((d) => new Date(d.getFullYear(), d.getMonth() - 1, 1))} className="btn-secondary flex h-8 items-center gap-1 px-2.5 text-xs cursor-pointer"><ChevronLeft className="h-3.5 w-3.5" />上月</button>
+              <span className="min-w-[100px] text-center text-xs font-semibold text-[#17243a] tabular-nums">{monthLabel}</span>
+              <button type="button" onClick={() => setMonthAnchor((d) => new Date(d.getFullYear(), d.getMonth() + 1, 1))} className="btn-secondary flex h-8 items-center gap-1 px-2.5 text-xs cursor-pointer">下月<ChevronRight className="h-3.5 w-3.5" /></button>
+            </div>
+            <div className="overflow-hidden rounded-xl border border-[#e6e9f0] bg-white">
+              <div className="grid grid-cols-7 border-b border-[#edf0f5] bg-[#fafbfc] text-center text-xs font-medium text-slate-500">
+                {['一', '二', '三', '四', '五', '六', '日'].map((w) => (
+                  <div key={w} className="py-2">周{w}</div>
+                ))}
+              </div>
+              <div className="grid grid-cols-7 divide-x divide-y divide-[#edf0f5]">
+                {monthCells.map((cell, i) => (
+                  <div key={i} className={`min-h-[100px] p-2 ${cell ? (cell.iso === today ? 'bg-[#fff9fa]' : 'bg-white') : 'bg-[#fafbfc]'}`}>
+                    {cell && (
+                      <div className="space-y-1">
+                        <div className={`text-right text-[11.5px] tabular-nums ${cell.iso === today ? 'font-bold text-[#b42343]' : 'text-slate-500'}`}>
+                          {cell.dayNum}
+                        </div>
+                        {cell.deadlines.slice(0, 2).map((d) => (
+                          <button
+                            key={d.id}
+                            type="button"
+                            onClick={() => onEnterCase(d.caseId, 'deadlines', d.id)}
+                            className="block w-full truncate rounded bg-[#f9edf0] px-1.5 py-0.5 text-left text-[10.5px] font-medium text-[#9f1e3a] hover:bg-[#f4e1e6] cursor-pointer"
+                          >
+                            {d.eventTime ? `${d.eventTime} ` : ''}{d.title}
+                          </button>
+                        ))}
+                        {cell.todos.slice(0, 1).map((t) => (
+                          <div key={t.todoId} className="truncate rounded bg-slate-100 px-1.5 py-0.5 text-[10.5px] text-slate-700">
+                            {t.content}
+                          </div>
+                        ))}
+                        {cell.deadlines.length + cell.todos.length > 3 && (
+                          <div className="text-[10px] text-slate-400">+{cell.deadlines.length + cell.todos.length - 3} 项</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
+        <p className="text-center text-[11.5px] text-slate-400">
+          支持跨列拖拽重新分配负责人，所有团队任务状态变更走 Append-Only 不可变事件流，兼容坚果云多机协同。
+        </p>
+      </div>
+
+      {/* 新增任务弹窗 */}
+      {createOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-[1px]">
+          <form onSubmit={(e) => void handleCreateTodo(e)} className="w-full max-w-md rounded-xl border border-[#dfe4eb] bg-white p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-[15px] font-semibold text-[#17243a]">新增团队任务 / 派活</h2>
+              <button type="button" onClick={() => setCreateOpen(false)} className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"><X className="h-4 w-4" /></button>
+            </div>
+            <label className="block space-y-1 text-xs text-slate-600">
+              <span>任务内容</span>
+              <textarea required rows={3} value={newContent} onChange={(e) => setNewContent(e.target.value)} placeholder="例如：整理补充证据目录并核对签收页码" className="field-control w-full px-3 py-2 text-xs" />
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block space-y-1 text-xs text-slate-600">
+                <span>负责人</span>
+                <select value={newAssignee} onChange={(e) => setNewAssignee(e.target.value)} className="field-control w-full px-2.5 py-1.5 text-xs">
+                  {(teamOverview?.members || []).map((m) => (
+                    <option key={m.personKey} value={m.personKey}>{m.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="block space-y-1 text-xs text-slate-600">
+                <span>截止日期（可选）</span>
+                <input type="date" value={newDueAt} onChange={(e) => setNewDueAt(e.target.value)} className="field-control w-full px-2.5 py-1.5 text-xs" />
+              </label>
+            </div>
+            <label className="block space-y-1 text-xs text-slate-600">
+              <span>关联案件（可选）</span>
+              <select value={newCaseId} onChange={(e) => setNewCaseId(e.target.value)} className="field-control w-full px-2.5 py-1.5 text-xs">
+                <option value="">不关联特定案件</option>
+                {cases.filter((c) => !c.excluded).map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setCreateOpen(false)} className="btn-secondary px-3.5 py-1.5 text-xs cursor-pointer">取消</button>
+              <button type="submit" disabled={creating || !newContent.trim()} className="brand-primary px-4 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-50">
+                {creating ? '保存中…' : '确认派发'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

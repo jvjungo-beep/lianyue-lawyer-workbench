@@ -39,9 +39,12 @@ import {
   appendCourtIntakeBatch,
   finalizeCourtIntakeBatch,
   handlePendingCourtIntakeReply,
+  listPendingCourtIntakes,
   reconcileStaleCourtIntakes,
+  rememberWechatFocusedCase,
   updateCourtIntakeBatchItem
 } from './courtArchive.js';
+import { listCases } from '../db.js';
 import { runDocumentIntake } from './documentIntake.js';
 import { reconcileWechatFiles } from './fileDelivery.js';
 import {
@@ -531,6 +534,24 @@ export async function handleWechatIncomingMessage(
       taskId = result.taskId;
       caseId = result.caseId;
       todoId = result.todoId;
+      // 记录主 Agent 或指令最近明确锁定的案件，便于下一轮「放到这个项目文件夹里」指代消解。
+      try {
+        const activeCases = listCases().filter((item) => !item.excluded);
+        if (result.caseId) {
+          const found = activeCases.find((item) => item.id === result.caseId);
+          if (found) rememberWechatFocusedCase(from, found.id, found.name);
+        } else if (listPendingCourtIntakes(from).some((batch) => batch.status === 'awaiting_decision') && result.text) {
+          const byId = activeCases.filter((item) => result.text.includes(item.id));
+          if (byId.length === 1) {
+            rememberWechatFocusedCase(from, byId[0].id, byId[0].name);
+          } else {
+            const byName = activeCases.filter((item) => item.name.length >= 4 && result.text.includes(item.name));
+            if (byName.length === 1) rememberWechatFocusedCase(from, byName[0].id, byName[0].name);
+          }
+        }
+      } catch {
+        // 台账读取失败不影响主消息回执
+      }
       if (result.pendingArchive || result.pendingArchiveBatch?.length || result.downloadedFile || result.downloadedFiles?.length) {
         const next = readState();
         if (result.pendingArchive) {
@@ -937,6 +958,7 @@ export function unbindWechat(): WechatChannelStatus {
   next.pendingArchives = {};
   next.pendingArchiveBatches = {};
   next.pendingCourtIntakes = {};
+  next.lastFocusedCases = {};
   next.verifyCode = null;
   next.lastFromUserId = null;
   writeState(next);

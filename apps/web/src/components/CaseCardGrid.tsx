@@ -109,6 +109,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   const [attorneyQuery, setAttorneyQuery] = useState('');
   const [attorneyMenuOpen, setAttorneyMenuOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [reconciling, setReconciling] = useState(false);
   const [reconcileNotice, setReconcileNotice] = useState<string>('');
   const [manageMode, setManageMode] = useState(false);
@@ -238,14 +239,73 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
     return 'bg-emerald-50 text-emerald-700';
   };
 
+  const totalCategoryCount = categoryCountCases.length;
+
+  const categoryDotClass = (cat?: CaseBusinessCategory) => {
+    if (cat === 'civil') return 'bg-sky-600';
+    if (cat === 'criminal') return 'bg-rose-600';
+    if (cat === 'retainer') return 'bg-emerald-600';
+    if (cat === 'non_litigation') return 'bg-amber-600';
+    return 'bg-slate-400';
+  };
+
   return (
-    <section id="workbench-cases" className="mt-8 scroll-mt-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-[15px] font-semibold text-[#17243a]">我的案件</h2>
-          <p className="mt-1 text-[11px] text-slate-500">当前显示 {filtered.length} 个，点击进入案件工作页</p>
+    <section id="workbench-cases" className="scroll-mt-5 space-y-4">
+      {/* V3 标题栏：分类数量直接写在标题旁，保留四色语义，右侧收拢低频管理入口 */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="text-[16px] font-semibold text-[#17243a]">我的案件</h2>
+          <div role="group" aria-label="案件类型总览" className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              aria-pressed={category === 'all'}
+              onClick={() => setCategory('all')}
+              className={`inline-flex h-[30px] items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium tabular-nums cursor-pointer transition-colors ${
+                category === 'all'
+                  ? 'border-[#17243a] bg-[#17243a] text-white'
+                  : 'border-[#e2e6ed] bg-white text-slate-600 hover:border-slate-300'
+              }`}
+            >
+              <span>全部</span>
+              <span className="font-bold">{totalCategoryCount}</span>
+            </button>
+            {CATEGORY_CARDS.map((card) => {
+              const active = category === card.key;
+              return (
+                <button
+                  key={card.key}
+                  type="button"
+                  aria-pressed={active}
+                  aria-label={`${card.label} ${categorySummary.counts[card.key]} 个`}
+                  title={active ? '再次点击恢复全部类型' : `仅显示${card.label}`}
+                  onClick={() => setCategory((current) => current === card.key ? 'all' : card.key)}
+                  className={`inline-flex h-[30px] items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium tabular-nums cursor-pointer transition-colors ${card.tileClass} ${card.countClass} ${active ? card.activeClass : ''}`}
+                >
+                  <span>{card.shortLabel}</span>
+                  <span className="font-bold">{categorySummary.counts[card.key]}</span>
+                </button>
+              );
+            })}
+            {categorySummary.unclassified > 0 && (
+              <span className="text-[11px] text-slate-400">未分类 {categorySummary.unclassified}</span>
+            )}
+          </div>
         </div>
-        <div className="flex items-center gap-2">
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-[210px]">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              aria-label="搜索案件"
+              placeholder="搜索案名、案号或法院…"
+              className="field-control h-8 w-full rounded-lg border border-[#dfe4eb] bg-white pl-8 pr-2.5 text-[12px] text-slate-800"
+            />
+          </div>
+          <select aria-label="案件卡片状态筛选" value={status} onChange={(event) => setStatus(event.target.value as MainCaseListStatus)} className="field-control h-8 rounded-lg border border-[#dfe4eb] bg-white pl-2.5 pr-6 text-[12px] text-slate-700">
+            {STATUS_FILTER_VALUES.map((value) => <option key={value} value={value}>{STATUS_LABELS[value]}</option>)}
+          </select>
           <button
             type="button"
             aria-pressed={manageMode}
@@ -254,54 +314,113 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
               setSelectedIds(new Set());
               setBulkAction(null);
             }}
-            className={`flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-medium cursor-pointer ${manageMode ? 'border-[#d8aaba] bg-[#fdf5f7] text-[#9f1e3a]' : 'btn-secondary'}`}
+            className={`flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[12px] font-medium cursor-pointer ${manageMode ? 'border-[#d8aaba] bg-[#fdf5f7] text-[#9f1e3a]' : 'border-[#dfe4eb] bg-white text-slate-700 hover:bg-slate-50'}`}
           >
             {manageMode ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
-            {manageMode ? '退出批量管理' : '批量管理'}
-          </button>
-          <button
-            type="button"
-            disabled={reconciling}
-            onClick={() => void handleReconcile()}
-            title="核对已登记目录是否还存在：文件夹被删除或移走的登记会被清理（只删平台登记，不动任何文件）；外置盘未挂载时会自动跳过保护"
-            className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 text-[#a61e3c] ${reconciling ? 'animate-spin' : ''}`} />
-            {reconciling ? '正在核对…' : '核对同步'}
-          </button>
-          <button
-            type="button"
-            onClick={onOpenIncrementalScan}
-            title="检查已同步的目录里有没有新增的案件文件夹：设置监控目录后按间隔自动检查，也可立即检查"
-            className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer"
-          >
-            <ScanSearch className="h-3.5 w-3.5 text-[#a61e3c]" />
-            新增检查
-          </button>
-          <button
-            type="button"
-            onClick={onOpenSuspectAudit}
-            title="把疑似误扫的登记（嵌套在别的案件内、路径含不纳入看板/已结案）勾选后批量移出平台，不碰电脑上的文件"
-            className="btn-secondary flex h-9 items-center gap-1.5 px-3 text-xs font-medium cursor-pointer"
-          >
-            <ScanSearch className="h-3.5 w-3.5 text-[#a61e3c]" />
-            批量核查
+            {manageMode ? '退出批量' : '批量'}
           </button>
           <div className="relative">
-            <button onClick={() => setAddOpen((open) => !open)} aria-expanded={addOpen} className="brand-primary flex h-9 items-center gap-2 px-3.5 text-xs font-medium text-white cursor-pointer">
-              <FolderPlus className="h-4 w-4" />添加案件
+            <button
+              type="button"
+              aria-expanded={toolsOpen}
+              onClick={() => { setToolsOpen((open) => !open); setAddOpen(false); }}
+              className="flex h-8 items-center gap-1 rounded-lg border border-[#dfe4eb] bg-white px-2.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              管理
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            </button>
+            {toolsOpen && (
+              <div className="absolute right-0 top-9 z-30 w-56 rounded-xl border border-slate-200 bg-white p-2 shadow-lg space-y-1">
+                <div className="px-2 pb-1.5 pt-0.5 border-b border-slate-100">
+                  <div className="mb-1 text-[11px] font-medium text-slate-400">按承办律师筛选</div>
+                  <div className="relative">
+                    <input
+                      aria-label="案件卡片承办人筛选"
+                      value={attorneyQuery === UNASSIGNED_SENTINEL ? '未指定承办人' : attorneyQuery}
+                      onFocus={() => {
+                        if (attorneyBlurTimer.current) window.clearTimeout(attorneyBlurTimer.current);
+                        setAttorneyMenuOpen(true);
+                      }}
+                      onBlur={() => {
+                        attorneyBlurTimer.current = window.setTimeout(() => setAttorneyMenuOpen(false), 160);
+                      }}
+                      onChange={(event) => {
+                        setAttorneyQuery(event.target.value);
+                        setAttorneyMenuOpen(true);
+                      }}
+                      placeholder="输入或选择承办人"
+                      className="field-control h-8 w-full rounded-md border border-[#dce1e8] bg-white pl-2.5 pr-7 text-xs text-slate-700 placeholder:text-slate-400"
+                    />
+                    {attorneyQuery && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => setAttorneyQuery('')}
+                        aria-label="清空承办人筛选"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                    {attorneyMenuOpen && (
+                      <div className="absolute left-0 top-9 z-40 max-h-48 w-full overflow-y-auto thin-scroll rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+                        <button type="button" onMouseDown={(e) => { e.preventDefault(); setAttorneyQuery(''); setAttorneyMenuOpen(false); }} className="flex w-full px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">全部承办人</button>
+                        <button type="button" onMouseDown={(e) => { e.preventDefault(); setAttorneyQuery(UNASSIGNED_SENTINEL); setAttorneyMenuOpen(false); }} className="flex w-full px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">未指定承办人</button>
+                        {matchingAttorneyOptions.map((name) => (
+                          <button
+                            key={name}
+                            type="button"
+                            onMouseDown={(e) => { e.preventDefault(); setAttorneyQuery(name); setAttorneyMenuOpen(false); }}
+                            className={`flex w-full px-3 py-1.5 text-left text-xs hover:bg-[#fdf4f6] cursor-pointer ${attorneyQuery === name ? 'font-medium text-[#a61e3c] bg-[#fdf4f6]' : 'text-slate-700'}`}
+                          >
+                            {name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={reconciling}
+                  onClick={() => { setToolsOpen(false); void handleReconcile(); }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 text-[#a61e3c] ${reconciling ? 'animate-spin' : ''}`} />
+                  {reconciling ? '正在核对…' : '核对同步'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setToolsOpen(false); onOpenIncrementalScan(); }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  <ScanSearch className="h-3.5 w-3.5 text-[#a61e3c]" />新增检查
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setToolsOpen(false); onOpenSuspectAudit(); }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  <ScanSearch className="h-3.5 w-3.5 text-[#a61e3c]" />批量核查（疑似非案件）
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="relative">
+            <button onClick={() => { setAddOpen((open) => !open); setToolsOpen(false); }} aria-expanded={addOpen} className="flex h-8 items-center gap-1.5 rounded-lg bg-[#17243a] px-3.5 text-[12px] font-medium text-white hover:bg-[#223452] cursor-pointer">
+              <FolderPlus className="h-3.5 w-3.5" />添加案件
             </button>
             {addOpen && (
-              <div className="absolute right-0 top-10 z-30 w-44 rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg">
-                <button onClick={() => { setAddOpen(false); onOpenLocalScan(); }} className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
+              <div className="absolute right-0 top-9 z-30 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                <button onClick={() => { setAddOpen(false); onOpenLocalScan(); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
                   <ScanSearch className="h-4 w-4 text-[#a61e3c]" />导入已有卷宗
                 </button>
                 {onOpenManualRegister && (
-                  <button onClick={() => { setAddOpen(false); onOpenManualRegister(); }} className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
+                  <button onClick={() => { setAddOpen(false); onOpenManualRegister(); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
                     <CheckSquare className="h-4 w-4 text-[#a61e3c]" />勾选文件夹直接登记
                   </button>
                 )}
-                <button onClick={() => { setAddOpen(false); onOpenCreateCase(); }} className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
+                <button onClick={() => { setAddOpen(false); onOpenCreateCase(); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer">
                   <FolderPlus className="h-4 w-4" />空白新建案件
                 </button>
               </div>
@@ -310,8 +429,15 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
         </div>
       </div>
 
+      {attorneyQuery && (
+        <div className="flex items-center gap-2 text-[11.5px] text-slate-500">
+          <span>当前筛选承办人：<strong className="font-medium text-[#17243a]">{attorneyQuery === UNASSIGNED_SENTINEL ? '未指定承办人' : attorneyQuery}</strong></span>
+          <button type="button" onClick={() => setAttorneyQuery('')} className="text-[#9f1e3a] hover:underline cursor-pointer">清除</button>
+        </div>
+      )}
+
       {reconcileNotice && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#dce1e8] bg-white px-3.5 py-2 text-xs text-slate-700">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#dce1e8] bg-white px-3.5 py-2 text-xs text-slate-700">
           <span>{reconcileNotice}</span>
           <div className="flex items-center gap-3">
             <button
@@ -333,142 +459,6 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
         </div>
       )}
 
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[11px] text-slate-500">当前筛选 {filtered.length} 个 · 分类数字随状态、搜索、承办人筛选实时更新</p>
-        {categorySummary.unclassified > 0 && (
-          <span className="text-[10px] text-slate-400">另有 {categorySummary.unclassified} 个未分类</span>
-        )}
-      </div>
-      <div role="group" aria-label="案件类型总览" className="mt-2 grid grid-cols-2 gap-2 lg:grid-cols-4">
-        {CATEGORY_CARDS.map((card) => {
-          const active = category === card.key;
-          return (
-            <button
-              key={card.key}
-              type="button"
-              aria-pressed={active}
-              aria-label={`${card.label} ${categorySummary.counts[card.key]} 个`}
-              title={active ? '再次点击恢复全部类型' : `仅显示${card.label}`}
-              onClick={() => setCategory((current) => current === card.key ? 'all' : card.key)}
-              className={`rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${card.tileClass} ${active ? card.activeClass : ''}`}
-            >
-              <div className="text-[11px] font-medium text-slate-600">{card.label}</div>
-              <div className={`mt-1 text-[21px] font-semibold leading-none ${card.countClass}`}>
-                {categorySummary.counts[card.key]}<span className="ml-1 text-[10px] font-normal text-slate-400">个</span>
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="mt-3 flex flex-wrap items-center gap-2.5">
-        <div className="relative min-w-[220px] flex-1 md:max-w-sm">
-          <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-          <input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            aria-label="搜索案件"
-            placeholder="搜索名称、案号、法院、阶段或承办人"
-            className="field-control h-9 w-full rounded-md border border-[#dce1e8] bg-white pl-8 pr-3 text-xs text-slate-800"
-          />
-        </div>
-        <select aria-label="案件卡片状态筛选" value={status} onChange={(event) => setStatus(event.target.value as MainCaseListStatus)} className="field-control h-9 rounded-md border border-[#dce1e8] bg-white pl-3 text-xs text-slate-700">
-          {STATUS_FILTER_VALUES.map((value) => <option key={value} value={value}>{STATUS_LABELS[value]}</option>)}
-        </select>
-        <select aria-label="案件卡片类型筛选" value={category} onChange={(event) => setCategory(event.target.value as 'all' | CaseBusinessCategory)} className="field-control h-9 rounded-md border border-[#dce1e8] bg-white pl-3 text-xs text-slate-700">
-          <option value="all">全部类型</option>
-          <option value="civil">民事／行政</option>
-          <option value="criminal">刑事</option>
-          <option value="retainer">常年法律顾问</option>
-          <option value="non_litigation">专项非诉讼案件</option>
-        </select>
-        <div className="relative min-w-[168px]">
-          <input
-            aria-label="案件卡片承办人筛选"
-            value={attorneyQuery === UNASSIGNED_SENTINEL ? '未指定承办人' : attorneyQuery}
-            onFocus={() => {
-              if (attorneyBlurTimer.current) window.clearTimeout(attorneyBlurTimer.current);
-              setAttorneyMenuOpen(true);
-            }}
-            onBlur={() => {
-              attorneyBlurTimer.current = window.setTimeout(() => setAttorneyMenuOpen(false), 160);
-            }}
-            onChange={(event) => {
-              setAttorneyQuery(event.target.value);
-              setAttorneyMenuOpen(true);
-            }}
-            placeholder="承办人（输入或选择）"
-            className="field-control h-9 w-full rounded-md border border-[#dce1e8] bg-white pl-3 pr-12 text-xs text-slate-700 placeholder:text-slate-400"
-          />
-          {attorneyQuery && (
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setAttorneyQuery('')}
-              aria-label="清空承办人筛选"
-              className="absolute right-7 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          )}
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setAttorneyMenuOpen((open) => !open)}
-            aria-label="展开承办人列表"
-            className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-          >
-            <ChevronDown className="h-3.5 w-3.5" />
-          </button>
-          {attorneyMenuOpen && (
-            <div className="absolute right-0 top-10 z-30 max-h-60 w-52 overflow-y-auto thin-scroll rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
-              <button
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  setAttorneyQuery('');
-                  setAttorneyMenuOpen(false);
-                }}
-                className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                <span>全部承办人</span>
-              </button>
-              <button
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  setAttorneyQuery(UNASSIGNED_SENTINEL);
-                  setAttorneyMenuOpen(false);
-                }}
-                className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                <span>未指定承办人</span>
-              </button>
-              {matchingAttorneyOptions.length > 0 && <div className="my-1 border-t border-slate-100" />}
-              {matchingAttorneyOptions.map((name) => (
-                <button
-                  key={name}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    setAttorneyQuery(name);
-                    setAttorneyMenuOpen(false);
-                  }}
-                  className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs hover:bg-[#fdf4f6] cursor-pointer ${
-                    attorneyQuery === name ? 'font-medium text-[#a61e3c] bg-[#fdf4f6]' : 'text-slate-700'
-                  }`}
-                >
-                  <span>{name}</span>
-                </button>
-              ))}
-              {matchingAttorneyOptions.length === 0 && (
-                <div className="px-3 py-2 text-[11px] text-slate-400">按关键词模糊匹配承办人</div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
       {manageMode && (
         <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-[#e3cad2] bg-[#fff8fa] px-3 py-2 text-xs text-slate-600">
           <label className="flex items-center gap-2 cursor-pointer">
@@ -487,10 +477,11 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
       )}
 
       {filtered.length ? (
-        <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {filtered.map((item) => {
             const categoryCard = getCategoryCard(item.businessCategory);
             const selected = selectedIds.has(item.id);
+            const nonActive = item.workStatus && item.workStatus !== 'active';
             return (
               <article
                 key={item.id}
@@ -508,35 +499,53 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
                     onEnterCase(item.id);
                   }
                 }}
-                className={`group min-w-0 rounded-lg border bg-white p-3 text-left shadow-[0_2px_8px_rgba(25,35,50,0.025)] outline-none transition hover:-translate-y-0.5 hover:border-[#cfabb7] hover:shadow-[0_8px_20px_rgba(80,35,48,0.07)] focus:border-[#a61e3c] cursor-pointer ${selected ? 'border-[#c98a9e] ring-2 ring-[#f3dce3]' : 'border-[#e0e4ea]'}`}
+                className={`group flex min-w-0 flex-col justify-between gap-3.5 rounded-xl border bg-white px-5 py-4 text-left shadow-[0_1px_4px_rgba(23,36,58,0.025)] outline-none transition hover:-translate-y-0.5 hover:border-[#cfabb7] hover:shadow-[0_8px_20px_rgba(80,35,48,0.06)] focus:border-[#a61e3c] cursor-pointer ${selected ? 'border-[#c98a9e] ring-2 ring-[#f3dce3]' : 'border-[#e6e9f0]'}`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 items-start gap-2">
-                    {manageMode && (
-                      <input
-                        type="checkbox"
-                        aria-label={`勾选 ${item.name}`}
-                        checked={selected}
-                        onClick={(event) => event.stopPropagation()}
-                        onChange={() => toggleCaseSelection(item.id)}
-                        onKeyDown={(event) => event.stopPropagation()}
-                        className="mt-0.5 h-4 w-4 shrink-0 accent-[#a61e3c]"
-                      />
-                    )}
-                    <h3 className="line-clamp-2 min-h-[36px] text-[13px] font-medium leading-[18px] text-[#17243a] group-hover:text-[#a61e3c]">{item.name}</h3>
+                <div>
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex min-w-0 flex-1 items-start gap-2">
+                      {manageMode && (
+                        <input
+                          type="checkbox"
+                          aria-label={`勾选 ${item.name}`}
+                          checked={selected}
+                          onClick={(event) => event.stopPropagation()}
+                          onChange={() => toggleCaseSelection(item.id)}
+                          onKeyDown={(event) => event.stopPropagation()}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-[#a61e3c]"
+                        />
+                      )}
+                      <h3 className="line-clamp-2 text-[14px] font-semibold leading-[20px] text-[#17243a] group-hover:text-[#a61e3c]">{item.name}</h3>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {item.inboxCount > 0 && (
+                        <span className="rounded-full bg-[#f9edf0] px-2 py-0.5 text-[11px] font-medium text-[#9f1e3a] tabular-nums">
+                          待核 {item.inboxCount}
+                        </span>
+                      )}
+                      {nonActive && (
+                        <span className={`rounded-full px-2 py-0.5 text-[10.5px] ${statusBadgeClass(item)}`}>
+                          {STATUS_LABELS[item.workStatus || 'active']}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${statusBadgeClass(item)}`}>
-                    {STATUS_LABELS[item.workStatus || 'active']}
-                  </span>
+                  {(item.caseNumber || item.court) && (
+                    <p className="mt-1.5 truncate text-[12px] text-slate-400 tabular-nums">
+                      {[item.caseNumber, item.court].filter(Boolean).join(' · ')}
+                    </p>
+                  )}
                 </div>
-                <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
+                <div className="flex items-center justify-between gap-2 border-t border-[#f1f4f8] pt-2.5 text-[12px] text-slate-500">
                   <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${categoryCard?.badgeClass || 'bg-slate-100 text-slate-500'}`}>
-                      {categoryCard?.shortLabel || '未分类'}
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${categoryDotClass(item.businessCategory)}`} />
+                    <span className="truncate">
+                      {categoryCard?.shortLabel || '未分类'}{item.stage ? ` · ${item.stage}` : ''}
                     </span>
-                    <span className="truncate">阶段：<strong className="font-medium text-slate-700">{item.stage || '待确认'}</strong></span>
                   </div>
-                  <span className="max-w-[42%] shrink-0 truncate text-right">承办律师：<strong className="font-medium text-slate-700">{item.attorney || '待指定'}</strong></span>
+                  <span className="max-w-[44%] shrink-0 truncate text-right font-medium text-[#17243a]">
+                    {item.attorney || '待指定'}
+                  </span>
                 </div>
               </article>
             );

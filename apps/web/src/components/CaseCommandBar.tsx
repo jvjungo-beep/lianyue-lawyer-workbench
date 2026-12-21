@@ -14,6 +14,8 @@ export const CaseCommandBar: React.FC<{
   onRemoveExternalRef?: (id: string) => void;
   messageCount?: number;
   onClearChat?: () => Promise<void>;
+  hideClearButton?: boolean;
+  prefillRequest?: { text: string; nonce: number };
   criminalReviewEnabled?: boolean;
   reviewSelectedPaths?: string[];
   reviewOperation?: CriminalReviewOperationView;
@@ -34,6 +36,8 @@ export const CaseCommandBar: React.FC<{
   onRemoveExternalRef,
   messageCount = 0,
   onClearChat,
+  hideClearButton = false,
+  prefillRequest,
   criminalReviewEnabled = false,
   reviewSelectedPaths = [],
   reviewOperation,
@@ -66,6 +70,11 @@ export const CaseCommandBar: React.FC<{
     setClearError('');
   }, [caseId]);
   useEffect(() => setAttachDoc(false), [selectedDoc?.id]);
+  useEffect(() => {
+    if (!prefillRequest?.text) return;
+    setInput(prefillRequest.text);
+    window.requestAnimationFrame(() => inputRef.current?.focus());
+  }, [prefillRequest?.nonce]);
 
   const submit = async () => {
     const text = input.trim();
@@ -169,7 +178,7 @@ export const CaseCommandBar: React.FC<{
               {attachDoc ? '已引用当前文件' : '引用当前文件'}
             </button>
           )}
-          {messageCount > 0 && onClearChat && (
+          {messageCount > 0 && onClearChat && !hideClearButton && (
             confirmClearChat ? (
               <span className="ml-auto flex items-center gap-1.5 text-xs">
                 <span className="text-rose-700">确认清空当前对话？</span>

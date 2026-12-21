@@ -142,9 +142,14 @@ function validateDeadlineInput(input: DeadlineInput): void {
   if (input.eventTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(input.eventTime)) throw new Error('节点时间必须为 HH:MM');
 }
 
-function reminderDays(input: Pick<DeadlineInput, 'eventType' | 'remindBeforeDays'>): number[] {
+function reminderDays(input: { eventType: string; remindBeforeDays?: number[]; title?: string | null; notes?: string | null }): number[] {
   if (input.remindBeforeDays) return Array.from(new Set(input.remindBeforeDays.filter((day) => Number.isInteger(day) && day > 0 && day <= 365))).sort((a, b) => b - a);
   if (/保全|续封/.test(input.eventType)) return [30, 15, 7, 1];
+  if (/上诉/.test(input.eventType)) {
+    if (input.title?.includes('待确认送达日')) return [];
+    if (/刑事/.test(`${input.title || ''} ${input.notes || ''}`)) return [7, 3, 1];
+    return [10, 5, 3, 1];
+  }
   if (/开庭/.test(input.eventType)) return [7, 1];
   return [];
 }
@@ -563,6 +568,22 @@ export function deduplicateDeadlines(items: DeadlineRecord[]): DeadlineRecord[] 
   return Array.from(unique.values());
 }
 
+export function isHearingScheduleItem(item: Pick<DeadlineRecord, 'eventType' | 'title'>): boolean {
+  const type = normalizedEventType(item.eventType || '');
+  const title = (item.title || '').trim();
+  // 「处理法院文书：开庭传票」属于收件办理待办（eventType=法院文书），并非真实庭审排期
+  if (type === '法院文书' || title.startsWith('处理法院文书')) return false;
+  if (/开庭|法庭调查|庭前会议|听证|庭询/.test(type)) return true;
+  return title.includes('开庭');
+}
+
+/** 同案同一开庭时间的多份记录（例如同案多名当事人各收一张传票）视为同一场庭审，不计为冲突。 */
+function hearingConflictSlotKey(item: Pick<DeadlineRecord, 'id' | 'caseId' | 'eventTime'>): string {
+  const time = (item.eventTime || '').trim();
+  if (validEventTime(time)) return `case:${item.caseId}|time:${time}`;
+  return `id:${item.id}`;
+}
+
 export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
   const today = localDateString();
   const allCases = listCases();
@@ -578,9 +599,12 @@ export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
   const overdueItems = allDeadlines.filter((d) => d.eventDate && d.eventDate < today);
   const unscheduledItems: DeadlineRecord[] = [];
   const upcomingDeadlines = allDeadlines.filter((d) => d.eventDate >= today);
-  const hearingDays = new Map<string, number>();
-  for (const d of allDeadlines.filter((item) => item.eventType.includes('开庭') || item.title.includes('开庭'))) {
-    hearingDays.set(d.eventDate, (hearingDays.get(d.eventDate) || 0) + 1);
+  const hearingSchedule = allDeadlines.filter((d) => d.eventDate >= today && isHearingScheduleItem(d));
+  const hearingDays = new Map<string, Set<string>>();
+  for (const d of allDeadlines.filter(isHearingScheduleItem)) {
+    const slots = hearingDays.get(d.eventDate) || new Set<string>();
+    slots.add(hearingConflictSlotKey(d));
+    hearingDays.set(d.eventDate, slots);
   }
   const pendingDocuments = visibleCases.reduce((sum, c) => sum + c.inboxCount, 0);
   return {
@@ -588,12 +612,12 @@ export function getDashboardData(shared:DeadlineRecord[] = []): DashboardData {
     totalCases: visibleCases.length,
     pendingDocuments,
     overdueDeadlines: overdueItems.length,
-    conflictDays: Array.from(hearingDays.values()).filter((count) => count > 1).length,
+    conflictDays: Array.from(hearingDays.values()).filter((slots) => slots.size > 1).length,
     upcomingDeadlines,
     overdueItems,
     unscheduledItems,
     standaloneTodos: listStandaloneTodos('pending'),
-    hearingSchedule: allDeadlines.filter(d=>d.eventDate >= today && (d.eventType.includes('开庭') || d.title.includes('开庭'))),
+    hearingSchedule,
     recentTasks: listTasks(undefined, 12).filter((task) => !hiddenCaseIds.has(task.caseId))
   };
 }

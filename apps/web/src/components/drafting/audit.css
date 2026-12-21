@@ -1,0 +1,50 @@
+.draft-audit {
+  margin: 16px 0;
+  border: 1px solid #e1d3bd;
+  background: #fffbf4;
+  border-radius: 10px;
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+.draft-audit summary {
+  color: #784523;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+}
+.draft-audit small {
+  display: block;
+  margin: 8px 0;
+}
+.draft-audit .audit-list {
+  max-height: 300px;
+  overflow: auto;
+}
+.tc .draft-audit button,
+.letter-work .draft-audit button {
+  display: block;
+  width: 100%;
+  font-size: 13px;
+  text-align: left;
+  white-space: normal;
+  line-height: 1.6;
+  margin: 6px 0;
+}
+.tc-line.audit-target {
+  outline: 2px solid #b37c38;
+  outline-offset: 5px;
+}
+.tc-fav-card {
+  position: relative;
+  display: grid;
+}
+.tc .tc-fav-card .tc-star {
+  position: absolute;
+  right: 12px;
+  top: 10px;
+  padding: 4px 8px;
+  color: #8b561d;
+  font-size: 20px;
+  background: transparent;
+  border: none;
+}

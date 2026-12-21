@@ -44,11 +44,21 @@ interface ChatWorkspaceProps {
   onConfirmProposal: (messageId: string, docId: string, targetFolderPath: string, newFileName: string) => Promise<void>;
   onRevertBatch: (batchId: string, messageId: string) => Promise<void>;
   onJumpCitation: (docId: string, pageNumber: number) => void;
+  previousThread?: { id: string; title: string; rounds: number } | null;
+  onSwitchThread?: (threadId: string) => void;
+  onStartNewThread?: () => void;
+  onPrefillPrompt?: (prompt: string) => void;
+  showLongContextHint?: boolean;
 }
 
 const MarkdownMessage: React.FC<{
   text: string;
   onJumpCitation: (docId: string, pageNumber: number) => void;
+  previousThread?: { id: string; title: string; rounds: number } | null;
+  onSwitchThread?: (threadId: string) => void;
+  onStartNewThread?: () => void;
+  onPrefillPrompt?: (prompt: string) => void;
+  showLongContextHint?: boolean;
 }> = ({ text, onJumpCitation }) => {
   const html = useMemo(() => renderMarkdownWithCitationsHtml(text), [text]);
   return (
@@ -86,7 +96,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onRemoveIngestedDocuments,
   onConfirmProposal,
   onRevertBatch,
-  onJumpCitation
+  onJumpCitation,
+  previousThread,
+  onSwitchThread,
+  onStartNewThread,
+  onPrefillPrompt,
+  showLongContextHint = false
 }) => {
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [proposalEdits, setProposalEdits] = useState<Record<string, { folder: string; name: string }>>({});
@@ -214,14 +229,53 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           )}
 
           {messages.length === 0 && !runView.visible && !isPreparing && !uploading ? (
-            <div className="flex min-h-[300px] flex-col items-center justify-center text-center">
-              <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-[#ead8de] bg-[#f9edf0]">
-                <Sparkles className="h-5 w-5 text-[#b42343]" />
+            <div className="flex min-h-[340px] flex-col items-center justify-center text-center">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#1e293b] text-white">
+                <Sparkles className="h-5 w-5" />
               </div>
-              <h2 className="mt-4 text-base font-semibold text-[#17243a]">直接说，要办什么</h2>
+              <h2 className="mt-4 text-base font-semibold text-[#17243a]">
+                {previousThread ? '已开启新对话，上下文从零开始' : '直接说，要办什么'}
+              </h2>
               <p className="mt-2 max-w-md text-[13px] leading-6 text-slate-500">
-                问材料、读文件、记节点或生成文书，都可以直接输入；也可以从下方常用工作开始。
+                {previousThread
+                  ? '不会受到上一轮长对话的干扰，仍可随时读取本案全部原件与右侧正在预览的文档。'
+                  : '问材料、读文件、记节点或生成文书，都可以直接输入；也可以从下方卡片开始。'}
               </p>
+              {previousThread && onSwitchThread && (
+                <div className="mt-3 inline-flex flex-wrap items-center gap-2 rounded-lg border border-[#dfe5ee] bg-white px-3 py-1.5 text-xs text-slate-600">
+                  <span>
+                    已自动保存上一条：<strong className="text-[#17243a]">{previousThread.title}</strong>
+                    {previousThread.rounds > 0 ? `（${previousThread.rounds} 轮）` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onSwitchThread(previousThread.id)}
+                    className="cursor-pointer font-semibold text-[#334c6d] underline underline-offset-2"
+                  >
+                    切回查看
+                  </button>
+                </div>
+              )}
+              {onPrefillPrompt && (
+                <div className="mt-5 grid w-full max-w-xl grid-cols-2 gap-2.5 text-left">
+                  {[
+                    { title: '核对证据与举证说明', desc: '围绕右侧文档提炼证明目的与页码出处', prompt: '精读当前预览的材料，提取关键内容、日期、金额、形式瑕疵和举证要点' },
+                    { title: '梳理本案事实时间轴', desc: '按日期串联关键行为与合同/转账节点', prompt: '梳理本案已有材料，按时间顺序整理关键事实时间轴并标注原件出处' },
+                    { title: '计算本金、利息与违约金', desc: '按新话题独立推演，避免旧对话口径混淆', prompt: '结合本案材料核对本金、利息或违约金的计算基数与起算日期' },
+                    { title: '生成证据目录草稿', desc: '基于已核验档案生成 Word 交付草稿', prompt: '整理我方现有证据并生成证据目录' }
+                  ].map((card) => (
+                    <button
+                      key={card.title}
+                      type="button"
+                      onClick={() => onPrefillPrompt(card.prompt)}
+                      className="cursor-pointer rounded-lg border border-[#e2e7ee] bg-white px-3.5 py-3 text-left transition-colors hover:border-[#cbd5e1] hover:bg-slate-50"
+                    >
+                      <div className="text-xs font-semibold text-[#17243a]">{card.title}</div>
+                      <div className="mt-1 text-[11px] text-slate-500">{card.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-5">
@@ -506,6 +560,21 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           <div ref={scrollEndRef} />
         </div>
       </div>
+
+      {showLongContextHint && onStartNewThread && (
+        <div className="shrink-0 border-t border-[#dbe3ee] bg-[#f4f7fb] px-5 py-2">
+          <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 text-xs text-[#334c6d]">
+            <span>当前对话较长（{Math.ceil(messages.length / 2)} 轮），切换话题建议开启新对话，避免早期细节稀释</span>
+            <button
+              type="button"
+              onClick={onStartNewThread}
+              className="shrink-0 cursor-pointer font-semibold text-[#9f1e3a] hover:underline"
+            >
+              + 新对话
+            </button>
+          </div>
+        </div>
+      )}
 
       {processMessage && (
         <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-900/20 p-5" onClick={() => setProcessMessageId(null)}>

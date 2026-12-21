@@ -1,6 +1,7 @@
 import { parseDshJsonObject } from './commandRouter.js';
 import { runDshWorkflow } from './dshBridge.js';
 import { getBuiltinWorkflowSkill } from './skillLoader.js';
+import { extractFirstInstanceAppealDeadline } from './appealCandidate.js';
 import { extractHearing } from './hearingCandidate.js';
 import { createDeadline, type DeadlineInput } from './workflowService.js';
 import crypto from 'node:crypto';
@@ -564,6 +565,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
     hearingError?: string;
     /** Material committed; preservation reminder creation failed and needs follow-up. */
     preservationError?: string;
+    /** Material committed; first-instance appeal reminder creation failed and needs follow-up. */
+    appealError?: string;
   }>;
 }> {
   const stagingRoot = getStagingRoot();
@@ -582,6 +585,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
     hearingError?: string;
     /** Material committed; preservation reminder creation failed and needs follow-up. */
     preservationError?: string;
+    /** Material committed; first-instance appeal reminder creation failed and needs follow-up. */
+    appealError?: string;
   }> = [];
 
   for (const a of assignments) {
@@ -711,6 +716,30 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         }
         return errors.length > 0 ? errors.join('；') : undefined;
       };
+      const recordAppeal = async (docId: string): Promise<string | undefined> => {
+        const fullText = bundle.pages.map((p) => p.text || '').join('\n');
+        const appeal = extractFirstInstanceAppealDeadline(fullText, {
+          docType: bundle.item.docType,
+          fileName: bundle.item.originalFileName,
+          caseLabel: targetCaseName
+        });
+        if (!appeal) return undefined;
+        try {
+          await writeDeadline({
+            caseId: targetCaseId!,
+            eventType: '上诉',
+            title: appeal.title,
+            eventDate: appeal.eventDate,
+            remindBeforeDays: appeal.remindBeforeDays,
+            sourceDocId: docId,
+            notes: appeal.notes,
+            operationId: `intake-appeal:${targetCaseId}:${bundle.sha256}:${appeal.eventDate}`
+          });
+          return undefined;
+        } catch (error) {
+          return `材料已入卷，但一审判决上诉期提醒登记失败：${error instanceof Error ? error.message : String(error)}`;
+        }
+      };
       // Dedup check inside target case
       const dup = findDuplicateDocumentOnDisk(targetCaseId, targetRootPath, bundle.sha256);
       if (dup) {
@@ -718,6 +747,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         // Re-dropping an already-archived notice is the supported way to add
         // preservation reminders after the fact (idempotent operationIds).
         const preservationError = await recordPreservation(dup.id);
+        const appealError = await recordAppeal(dup.id);
         fs.rmSync(itemDir, { recursive: true, force: true });
         results.push({
           intakeId: a.intakeId,
@@ -729,7 +759,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
           folderPath: dup.folderPath,
           duplicate: true,
           hearingError,
-          preservationError
+          preservationError,
+          appealError
         });
         continue;
       }
@@ -801,6 +832,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
 
       const hearingError = await recordHearing(docId);
       const preservationError = await recordPreservation(docId);
+      const appealError = await recordAppeal(docId);
       // Remove staged temp dir only after the material commit is known good.
       fs.rmSync(itemDir, { recursive: true, force: true });
 
@@ -813,7 +845,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         fileName: finalName,
         folderPath,
         hearingError,
-        preservationError
+        preservationError,
+        appealError
       });
     } catch (err) {
       results.push({

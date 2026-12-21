@@ -1,0 +1,98 @@
+.batch-work {
+  overflow: auto;
+  padding: 0 5% 72px;
+}
+.batch-inner {
+  max-width: 1180px;
+  margin: 0 auto;
+}
+.batch-inner h2 {
+  font: 600 20px/1.6 system-ui;
+  margin: 24px 0 10px;
+}
+.batch-inner p {
+  color: #58667a;
+  margin: 12px 0;
+}
+.batch-bar,
+.batch-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.batch-bar {
+  position: sticky;
+  top: 0;
+  background: #f5f6f8;
+  padding: 14px 0;
+  justify-content: space-between;
+}
+.batch-bar input {
+  flex: 1;
+  border: 1px solid #dbe0e7;
+  border-radius: 9px;
+  padding: 12px;
+  background: white;
+}
+.tc .batch-bar button.selected {
+  background: #93213e;
+  color: white;
+}
+.batch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+}
+.batch-grid label,
+.batch-row,
+.batch-check {
+  background: white;
+  border: 1px solid #e1e6ee;
+  padding: 16px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.batch-grid label {
+  cursor: pointer;
+}
+.batch-grid label:has(:checked) {
+  background: #fff5f7;
+  border-color: #bd7186;
+}
+.batch-grid input {
+  margin-right: 10px;
+  accent-color: #93213e;
+}
+.batch-grid small {
+  display: block;
+  margin: 6px 0 0 22px;
+}
+.batch-row,
+.batch-check {
+  margin-bottom: 10px;
+}
+.batch-row b {
+  flex: 1;
+  min-width: 180px;
+}
+.batch-check.attention {
+  border-left: 4px solid #bd622d;
+  background: #fff9ef;
+}
+.batch-check div {
+  padding-top: 6px;
+  color: #495973;
+}
+.batch-row a {
+  color: #86203c;
+  font-weight: 600;
+}
+.batch-inner p[role='status'] {
+  position: sticky;
+  bottom: 0;
+  background: #22334a;
+  color: white;
+  padding: 12px;
+  border-radius: 8px;
+}

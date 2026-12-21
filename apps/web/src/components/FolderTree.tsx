@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronsLeft,
   FileImage,
   FileText,
   Folder,
@@ -46,6 +47,8 @@ interface FolderTreeProps {
   reviewSelectedPaths?: string[];
   onReviewSelectionChange?: (paths: string[]) => void;
   reviewSelectionLocked?: boolean;
+  widthPx?: number;
+  onCollapse?: () => void;
 }
 
 export function reduceCaseFileTreeRefresh(
@@ -96,7 +99,9 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   reviewSelectionEnabled = false,
   reviewSelectedPaths = [],
   onReviewSelectionChange,
-  reviewSelectionLocked = false
+  reviewSelectionLocked = false,
+  widthPx,
+  onCollapse
 }) => {
   const [search, setSearch] = useState('');
   const [fileState, setFileState] = useState<{ caseId: string; files: CaseFileNode[] }>({ caseId, files: [] });
@@ -449,8 +454,11 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   });
 
   return (
-    <aside className="folder-sidebar flex w-[278px] shrink-0 select-none flex-col border-r border-[#d7dde7] min-h-0">
-      <div className="folder-sidebar-header shrink-0 border-b border-[#e4e7ec] px-4 py-4">
+    <aside
+      style={widthPx ? { width: `${widthPx}px` } : undefined}
+      className={`folder-sidebar flex shrink-0 select-none flex-col border-r border-[#d7dde7] min-h-0 ${widthPx ? '' : 'w-[244px]'}`}
+    >
+      <div className="folder-sidebar-header shrink-0 border-b border-[#e4e7ec] px-3.5 py-3">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[13px] font-semibold text-[#17243a]">案卷目录</span>
           <div className="flex items-center gap-1">
@@ -466,8 +474,19 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
               <FolderPlus className="h-3 w-3" />新建
             </button>
             <button onClick={onRevealCaseFolder} className="flex items-center gap-1 rounded-md border border-[#d7dde7] bg-white px-2 py-1 text-[10px] font-medium text-[#334c6d] hover:border-[#a61e3c] hover:text-[#a61e3c] cursor-pointer" title="在访达中打开当前案件文件夹">
-              <FolderOpen className="h-3 w-3" />打开文件夹
+              <FolderOpen className="h-3 w-3" />打开
             </button>
+            {onCollapse && (
+              <button
+                type="button"
+                onClick={onCollapse}
+                title="收起案卷目录"
+                aria-label="收起案卷目录"
+                className="flex items-center justify-center rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              >
+                <ChevronsLeft className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         </div>
         <div className="mt-2 flex items-center justify-between gap-2">

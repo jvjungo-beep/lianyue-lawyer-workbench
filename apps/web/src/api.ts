@@ -30,3 +30,6 @@ export const api = {
   ...retainerApi,
   ...caseAnalysisApi
 };
+export { draftingApi } from './api/drafting';
+export {templateCenter} from './api/templateCenter';
+export {styleApi} from './api/personalStyle';

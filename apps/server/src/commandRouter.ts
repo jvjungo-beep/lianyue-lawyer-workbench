@@ -1,4 +1,12 @@
 import type { CaseCommandRoute, DeadlineParseResult } from '@litigation/shared';
+import {
+  APPEAL_CONFIRM_RECEIPT_MESSAGE,
+  FINAL_JUDGMENT_NO_APPEAL_MESSAGE,
+  extractExplicitReceiptDate,
+  extractFirstInstanceAppealDeadline,
+  isFinalOrAppealJudgmentDoc,
+  isFirstInstanceJudgmentDoc
+} from './appealCandidate.js';
 import { runDshWorkflow } from './dshBridge.js';
 import { getBuiltinWorkflowSkill, getSkillWithBody } from './skillLoader.js';
 import { validEventDate, validEventTime, type DeadlineInput } from './workflowService.js';
@@ -228,6 +236,38 @@ function readCandidateSlot(raw: Record<string, unknown>, source: string, now: Da
   return { eventDate, eventTime: eventTime || undefined, quote };
 }
 
+const NEGATED_APPEAL_RE = /(?:不要|别|不用|无需|不必|先不)(?:记录|登记|设置|添加|新增|提醒|建)/;
+const APPEAL_READ_OR_QUESTION_RE = /(?:什么|哪里|为何|为什么|怎么|分析|摘要|总结|翻译|对比|检查|看看|阅读|解读|内容|说了啥|写了啥|主要讲)/;
+const APPEAL_AFFIRMATIVE_RE = /(?:拿到|收到|送达|签收|下来|出了|拿了|设置|提醒|待办|加个|登记|新增)/;
+
+function resolveAppealFallback(text: string, now: Date): DeadlineParseResult | null {
+  if (NEGATED_APPEAL_RE.test(text)) return null;
+  if (isFinalOrAppealJudgmentDoc(text) && /上诉|待办|提醒|设置|登记|新增/.test(text)) {
+    return { parser: 'model', drafts: [], intent: 'clarify', message: FINAL_JUDGMENT_NO_APPEAL_MESSAGE };
+  }
+  const appeal = extractFirstInstanceAppealDeadline(text, { now });
+  if (!appeal) return null;
+  if (!appeal.receiptDateConfirmed) {
+    return {
+      parser: 'model',
+      drafts: [],
+      intent: 'clarify',
+      message: APPEAL_CONFIRM_RECEIPT_MESSAGE
+    };
+  }
+  return {
+    parser: 'model',
+    intent: 'create',
+    drafts: [{
+      title: appeal.title,
+      eventType: appeal.eventType,
+      eventDate: appeal.eventDate,
+      remindBeforeDays: appeal.remindBeforeDays,
+      notes: `${appeal.notes}；原话：${text}`
+    }]
+  };
+}
+
 function readDeadlinePlan(value: unknown, source: string, now: Date): DeadlineParseResult {
   const raw = asRecord(value);
   const parser = 'model' as const;
@@ -257,20 +297,80 @@ function readDeadlinePlan(value: unknown, source: string, now: Date): DeadlinePa
         notes: `原话：${slot.quote}`
       }];
     });
-    if (drafts.length) return { parser, drafts, intent: 'create' };
+    if (drafts.length) {
+      const hasAppealDraft = drafts.some((d) => /上诉/.test(d.eventType) || /上诉/.test(d.title));
+      if (hasAppealDraft && isFinalOrAppealJudgmentDoc(source)) {
+        const safeDrafts = drafts.filter((d) => !/上诉/.test(d.eventType) && !/上诉/.test(d.title));
+        if (safeDrafts.length) return { parser, drafts: safeDrafts, intent: 'create' };
+        return { parser, drafts: [], intent: 'clarify', message: FINAL_JUDGMENT_NO_APPEAL_MESSAGE };
+      }
+      if (hasAppealDraft && isFirstInstanceJudgmentDoc(source)) {
+        const explicitReceipt = extractExplicitReceiptDate(source, now);
+        const appeal = extractFirstInstanceAppealDeadline(source, { now });
+        if (!explicitReceipt) {
+          // 即使模型自行按「今天」算出了草稿，未明确收到/送达判决书日期前也绝不放行
+          const safeDrafts = drafts.filter((d) => !/上诉/.test(d.eventType) && !/上诉/.test(d.title));
+          if (safeDrafts.length) return { parser, drafts: safeDrafts, intent: 'create' };
+          return { parser, drafts: [], intent: 'clarify', message: APPEAL_CONFIRM_RECEIPT_MESSAGE };
+        }
+        if (appeal && appeal.receiptDateConfirmed) {
+          const normalized = drafts.map((d) =>
+            /上诉/.test(d.eventType)
+              ? {
+                  ...d,
+                  title: d.title || appeal.title,
+                  eventDate: appeal.eventDate,
+                  remindBeforeDays: appeal.remindBeforeDays,
+                  notes: `${appeal.notes}；原话：${source}`
+                }
+              : d
+          );
+          return { parser, drafts: normalized, intent: 'create' };
+        }
+      }
+      return { parser, drafts, intent: 'create' };
+    }
   }
+  const appealFallback = resolveAppealFallback(source, now);
+  if (appealFallback) return appealFallback;
   return { parser, drafts: [], intent: 'clarify', message: '请补充明确日期，涉及改期请同时说明原节点。' };
+}
+
+function extractFirstJsonObject(text: string): string {
+  const start = text.indexOf('{');
+  if (start < 0) return text;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  const end = text.lastIndexOf('}');
+  return end > start ? text.slice(start, end + 1) : text;
 }
 
 export function parseDshJsonObject(text: string): Record<string, unknown> {
   const withoutThink = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   const clean = withoutThink.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-  let jsonCandidate = clean;
-  if (!clean.startsWith('{')) {
-    const start = clean.indexOf('{');
-    const end = clean.lastIndexOf('}');
-    if (start >= 0 && end > start) jsonCandidate = clean.slice(start, end + 1);
-  }
+  const jsonCandidate = extractFirstJsonObject(clean);
   const value: unknown = JSON.parse(jsonCandidate);
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('dsh 未返回 JSON 对象');
   return value as Record<string, unknown>;
@@ -310,6 +410,16 @@ export async function routeCaseCommand(input: string, context = ''): Promise<Cas
         return reviewRoute(result.route);
       default:
         if (typeof result.route === 'string' && ASSISTANT_SKILLS.has(result.route)) {
+          if (
+            result.route === 'case-qa' &&
+            !NEGATED_APPEAL_RE.test(text) &&
+            !APPEAL_READ_OR_QUESTION_RE.test(text) &&
+            APPEAL_AFFIRMATIVE_RE.test(text) &&
+            isFirstInstanceJudgmentDoc(text)
+          ) {
+            const appeal = resolveAppealFallback(text, now);
+            if (appeal) return { kind: 'deadline', reason: '在案件待办中核对收到日期', deadline: appeal };
+          }
           return assistantRoute(result.route, '交给本案助手办理');
         }
     }
@@ -330,6 +440,8 @@ export async function parseDeadlineCommand(input: string): Promise<DeadlineParse
     return readDeadlinePlan(result.deadline, text, now);
   } catch (err) {
     console.warn('[commandRouter] parseDeadlineCommand unavailable:', err instanceof Error ? err.message : String(err));
+    const appealFallback = resolveAppealFallback(text, new Date());
+    if (appealFallback) return appealFallback;
     return { parser: 'model', drafts: [], intent: 'clarify', message: '自动识别暂不可用。可手动添加，或在原节点办理改期和取消。' };
   }
 }

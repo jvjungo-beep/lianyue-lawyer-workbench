@@ -355,9 +355,9 @@ export const CaseInfoPanel: React.FC<{
   });
 
   return (
-    <main className={embedded ? 'bg-[#f7f8fa] px-5 py-5' : 'flex-1 min-w-[380px] overflow-y-auto thin-scroll bg-[#f7f8fa] p-5'}>
-      <div className="mx-auto max-w-3xl space-y-4">
-        <section className="rounded-lg border border-slate-200 bg-white p-5">
+    <main className={embedded ? 'bg-[#f6f7f9] px-6 py-5' : 'flex-1 min-w-[380px] overflow-y-auto thin-scroll bg-[#f6f7f9] p-5'}>
+      <div className="mx-auto grid max-w-5xl grid-cols-1 gap-4 lg:grid-cols-[1.15fr_0.85fr] lg:items-start">
+        <section className="rounded-xl border border-[#e2e7ee] bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-[#17243a]">基本资料</h2>
@@ -414,56 +414,69 @@ export const CaseInfoPanel: React.FC<{
               {extractionMessage && <p>{extractionMessage}</p>}
             </div>
           )}
-
-          {candidateGroups.length > 0 && (
-            <ProfileCandidateReview
-              groups={candidateGroups}
-              busyId={candidateBusyId}
-              errorMessage={candidateError}
-              overwritePrompt={overwritePrompt}
-              onAccept={(entryId) => void acceptCandidate(entryId, false)}
-              onReject={(entryId) => void rejectCandidate(entryId)}
-              onConfirmOverwrite={() => {
-                if (overwritePrompt) void acceptCandidate(overwritePrompt.candidateId, true);
-              }}
-              onCancelOverwrite={() => setOverwritePrompt(null)}
-            />
-          )}
-          {candidateError && candidateGroups.length === 0 && (
-            <p role="alert" className="mt-3 rounded-md bg-rose-50 px-2.5 py-2 text-[11px] leading-5 text-rose-700">{candidateError}</p>
-          )}
-          {(candidateGroups.length > 0 || candidateHistory) && (
-            <RejectedCandidatesToggle
-              key={profile.caseId}
-              caseId={profile.caseId}
-              onRestored={() => void loadPendingCandidates(profile.caseId)}
-            />
-          )}
         </section>
 
-        <section className="rounded-lg border border-slate-200 bg-white p-5 text-[13px] text-slate-700">
-          <h2 className="text-sm font-semibold text-[#17243a]">办案进展</h2>
-          {error ? <p className="mt-3 text-slate-500">节点读取失败，请在待办页刷新</p> : (
-            <div className="mt-3 space-y-2 leading-6">
-              <p><span className="text-slate-400">上次办结</span> · {last ? (last.result || `${last.title}（已办结）`) : '尚无已办结记录'}</p>
-              <p><span className="text-slate-400">待办节点</span> · {next ? `${next.eventDate} ${next.title}` : '暂无'}</p>
-              {last && <button type="button" className="text-xs font-medium text-[#9f1e3a] hover:underline cursor-pointer" onClick={async () => {
-                const content = [profile.caseName + '办理进展', last.result || `${last.title}（已办结）`, next && `下一步：${next.eventDate} ${next.title}`].filter(Boolean).join('\n');
-                try { await navigator.clipboard.writeText(content); setCopied('已复制'); } catch { setCopied(content); }
-              }}>复制客户进展说明</button>}
-              {copied && <p className="select-all whitespace-pre-line text-xs text-slate-500">{copied}</p>}
+        <div className="space-y-4">
+          <section className="rounded-xl border border-[#e2e7ee] bg-white p-5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-[#17243a]">AI 识别候选与核对</h2>
+              <span className="text-[11px] text-slate-400">确认后才写入档案</span>
             </div>
-          )}
-        </section>
+            {candidateGroups.length === 0 && !candidateError && !candidateHistory && (
+              <p className="mt-3 text-xs leading-6 text-slate-400">
+                当前没有待核对候选。点击左侧「从案卷更新概况」，AI 会提取案号、法院、当事人等线索供您逐条核对。
+              </p>
+            )}
+            {candidateGroups.length > 0 && (
+              <ProfileCandidateReview
+                groups={candidateGroups}
+                busyId={candidateBusyId}
+                errorMessage={candidateError}
+                overwritePrompt={overwritePrompt}
+                onAccept={(entryId) => void acceptCandidate(entryId, false)}
+                onReject={(entryId) => void rejectCandidate(entryId)}
+                onConfirmOverwrite={() => {
+                  if (overwritePrompt) void acceptCandidate(overwritePrompt.candidateId, true);
+                }}
+                onCancelOverwrite={() => setOverwritePrompt(null)}
+              />
+            )}
+            {candidateError && candidateGroups.length === 0 && (
+              <p role="alert" className="mt-3 rounded-md bg-rose-50 px-2.5 py-2 text-[11px] leading-5 text-rose-700">{candidateError}</p>
+            )}
+            {(candidateGroups.length > 0 || candidateHistory) && (
+              <RejectedCandidatesToggle
+                key={profile.caseId}
+                caseId={profile.caseId}
+                onRestored={() => void loadPendingCandidates(profile.caseId)}
+              />
+            )}
+          </section>
 
-        <section className="rounded-lg border border-[#e3bac4] bg-[#fdf5f7] p-5 text-[13px] text-slate-700">
-          <h2 className="text-sm font-semibold text-[#9f1e3a]">这不是案件？</h2>
-          <p className="mt-2 text-xs leading-6 text-slate-600">
-            如果本目录只是某个案件里的参考资料或子文件夹，可以把本案件从平台移出。平台会清理本案件的登记、材料索引和待办，保留历史工作日志，
-            案卷材料原件<b className="text-slate-800">不删除、不移动</b>；会在案卷根目录写入可跨机同步的排除标记，另一台电脑扫描时也会跳过。
-          </p>
-          <button type="button" onClick={() => setDismissOpen(true)} className="mt-3 rounded-md border border-[#c98899] bg-white px-3 py-2 text-xs font-medium text-[#9f1e3a] cursor-pointer hover:bg-[#f7e8eb]">这不是案件，移出平台</button>
-        </section>
+          <section className="rounded-xl border border-[#e2e7ee] bg-white p-5 text-[13px] text-slate-700">
+            <h2 className="text-sm font-semibold text-[#17243a]">办案进展</h2>
+            {error ? <p className="mt-3 text-slate-500">节点读取失败，请在待办事项页签刷新</p> : (
+              <div className="mt-3 space-y-2 leading-6">
+                <p><span className="text-slate-400">上次办结</span> · {last ? (last.result || `${last.title}（已办结）`) : '尚无已办结记录'}</p>
+                <p><span className="text-slate-400">待办节点</span> · {next ? `${next.eventDate} ${next.title}` : '暂无'}</p>
+                {last && <button type="button" className="text-xs font-medium text-[#9f1e3a] hover:underline cursor-pointer" onClick={async () => {
+                  const content = [profile.caseName + '办理进展', last.result || `${last.title}（已办结）`, next && `下一步：${next.eventDate} ${next.title}`].filter(Boolean).join('\n');
+                  try { await navigator.clipboard.writeText(content); setCopied('已复制'); } catch { setCopied(content); }
+                }}>复制客户进展说明</button>}
+                {copied && <p className="select-all whitespace-pre-line text-xs text-slate-500">{copied}</p>}
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-[#e3bac4] bg-[#fdf5f7] p-5 text-[13px] text-slate-700">
+            <h2 className="text-sm font-semibold text-[#9f1e3a]">这不是案件？</h2>
+            <p className="mt-2 text-xs leading-6 text-slate-600">
+              如果本目录只是某个案件里的参考资料或子文件夹，可以把本案件从平台移出。平台会清理本案件的登记、材料索引和待办，保留历史工作日志，
+              案卷材料原件<b className="text-slate-800">不删除、不移动</b>；会在案卷根目录写入可跨机同步的排除标记，另一台电脑扫描时也会跳过。
+            </p>
+            <button type="button" onClick={() => setDismissOpen(true)} className="mt-3 rounded-md border border-[#c98899] bg-white px-3 py-2 text-xs font-medium text-[#9f1e3a] cursor-pointer hover:bg-[#f7e8eb]">这不是案件，移出平台</button>
+          </section>
+        </div>
       </div>
 
       {dismissOpen && (

@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, Check, Download, FileImage, FileText, Loader2, Pencil, RefreshCw, Trash2, X } from 'lucide-react';
 import { localDateString, type CaseLogEntry, type CaseWorkLogExportResult } from '@litigation/shared';
-import { TeamLogControls } from './TeamLogControls';
 import { api } from '../api';
 import { DEADLINE_DRAG_MIME } from '../caseWorkspace';
 import { useWorkAuthor } from '../workAuthor';
@@ -11,6 +10,7 @@ interface CaseLogPanelProps {
   visible: boolean;
   refreshKey?: number;
   compactColumn?: boolean;
+  timelineSidebar?: boolean;
   onDocumentsChanged: () => Promise<void>;
   onPreviewDocument: (docId: string) => void;
   onDropDeadlineId?: (deadlineId: string) => Promise<void>;
@@ -26,6 +26,7 @@ export function CaseLogPanel({
   visible,
   refreshKey,
   compactColumn = false,
+  timelineSidebar = false,
   onDocumentsChanged,
   onPreviewDocument,
   onDropDeadlineId,
@@ -36,7 +37,6 @@ export function CaseLogPanel({
   onNotify
 }: CaseLogPanelProps) {
   const author = useWorkAuthor();
-  const [team, setTeam] = useState<{ caseId: string; logs: CaseLogEntry[]; shared: string[] }>();
   const [logs, setLogs] = useState<CaseLogEntry[]>([]);
   const [date, setDate] = useState(() => localDateString());
   const [content, setContent] = useState('');
@@ -48,6 +48,7 @@ export function CaseLogPanel({
   const [saved, setSaved] = useState(false);
   const [isDropActive, setIsDropActive] = useState(false);
   const [dropping, setDropping] = useState(false);
+  const [composerExpanded, setComposerExpanded] = useState(!timelineSidebar);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDate, setEditDate] = useState('');
   const [editContent, setEditContent] = useState('');
@@ -182,13 +183,17 @@ export function CaseLogPanel({
   const acceptsDeadlineDrop = (transfer: DataTransfer | null): boolean =>
     Boolean(onDropDeadlineId && transfer && transfer.types.includes(DEADLINE_DRAG_MIME));
 
-  const shellClass = compactColumn
-    ? 'relative flex h-full min-h-0 flex-col rounded-xl border border-slate-200 bg-white overflow-hidden'
-    : 'relative mx-auto max-w-3xl space-y-4 px-5 pb-5 text-xs text-slate-700';
+  const shellClass = timelineSidebar
+    ? 'relative flex h-full min-h-0 w-[390px] shrink-0 flex-col border-r border-[#e2e7ee] bg-white overflow-hidden'
+    : compactColumn
+      ? 'relative flex h-full min-h-0 flex-col rounded-xl border border-slate-200 bg-white overflow-hidden'
+      : 'relative mx-auto max-w-3xl space-y-4 px-5 pb-5 text-xs text-slate-700';
 
-  const scrollBodyClass = compactColumn
-    ? 'flex-1 min-h-0 overflow-y-auto thin-scroll p-3.5 space-y-3 text-xs text-slate-700 bg-[#fafbfc]'
-    : 'space-y-4 text-xs text-slate-700';
+  const scrollBodyClass = timelineSidebar
+    ? 'flex-1 min-h-0 overflow-y-auto thin-scroll divide-y divide-[#f0f2f6] text-xs text-slate-700 bg-white'
+    : compactColumn
+      ? 'flex-1 min-h-0 overflow-y-auto thin-scroll p-3.5 space-y-3 text-xs text-slate-700 bg-[#fafbfc]'
+      : 'space-y-4 text-xs text-slate-700';
 
   return (
     <section
@@ -230,34 +235,60 @@ export function CaseLogPanel({
         </div>
       )}
 
-      {compactColumn && (
-        <header className="shrink-0 border-b border-slate-200 bg-white px-4 py-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-slate-900">办案工作日志</h3>
-              <p className="text-[11px] text-slate-400 truncate">拖入待办生成记录。客户导出不含团队只读日志。</p>
+      {(compactColumn || timelineSidebar) && (
+        <header className={`shrink-0 border-b border-[#edf0f4] bg-white px-4 ${timelineSidebar ? 'h-11 flex items-center justify-between gap-2' : 'py-3 space-y-2'}`}>
+          <div className={timelineSidebar ? 'flex min-w-0 items-center gap-2' : 'flex items-center justify-between gap-2'}>
+            <div className={timelineSidebar ? 'flex items-center gap-2 min-w-0' : 'min-w-0'}>
+              <h3 className={`${timelineSidebar ? 'text-[13px]' : 'text-sm'} font-semibold text-slate-900 whitespace-nowrap`}>办案工作日志</h3>
+              {timelineSidebar ? (
+                <span className="rounded-full bg-[#e9edf3] px-1.5 text-[10.5px] leading-4 text-slate-600 tabular-nums">{logs.length}</span>
+              ) : (
+                <p className="text-[11px] text-slate-400 truncate">拖入左侧待办即可生成记录；客户导出不含 AI 或文件操作过程</p>
+              )}
             </div>
+            {!timelineSidebar && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!logs.length || exporting}
+                  onClick={() => void exportLogs()}
+                  className="btn-secondary flex shrink-0 items-center gap-1 px-2.5 py-1 text-xs cursor-pointer disabled:opacity-50"
+                >
+                  {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                  {exporting ? '导出中…' : '导出日志'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void load()}
+                  title="刷新日志"
+                  className="rounded border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            )}
+          </div>
+          {timelineSidebar ? (
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 disabled={!logs.length || exporting}
                 onClick={() => void exportLogs()}
-                className="btn-secondary flex shrink-0 items-center gap-1 px-2.5 py-1 text-xs cursor-pointer disabled:opacity-50"
+                className="btn-secondary flex shrink-0 items-center gap-1 px-2.5 py-1 text-[11.5px] cursor-pointer disabled:opacity-50"
               >
-                {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                {exporting ? '导出中…' : '导出日志'}
+                {exporting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                {exporting ? '导出中…' : '导出 Word'}
               </button>
               <button
                 type="button"
                 onClick={() => void load()}
                 title="刷新日志"
-                className="rounded border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-50 cursor-pointer"
+                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               </button>
             </div>
-          </div>
-          {onToggleAutoCompleteOnDrop && (
+          ) : onToggleAutoCompleteOnDrop && (
             <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -272,12 +303,60 @@ export function CaseLogPanel({
         </header>
       )}
 
+      {timelineSidebar && (
+        <div className="shrink-0 border-b border-[#edf0f4] bg-[#fafbfc] px-3.5 py-2.5 text-xs">
+          {composerExpanded ? (
+            <form onSubmit={(event) => void save(event)} className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <input aria-label="办理日期" type="date" required value={date} disabled={saving} onChange={(event) => setDate(event.target.value)} className="field-control px-2 py-1 text-xs" />
+                <span className="text-slate-500">记录人：<strong className={author ? 'font-medium text-slate-800' : 'text-amber-700'}>{author?.name || '未设置'}</strong></span>
+              </div>
+              <textarea
+                autoFocus
+                aria-label="办案记录内容"
+                rows={3}
+                required
+                maxLength={20000}
+                value={content}
+                disabled={saving}
+                onChange={(event) => setContent(event.target.value)}
+                placeholder="输入工作日志正文（导出客户版时不含 AI 或文件操作过程）…"
+                className="field-control w-full px-2.5 py-1.5 text-xs leading-5"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  {!author && <span className="text-[11px] text-amber-700">请先在设置中选署名</span>}
+                  {saved && <span role="status" className="text-[11px] text-emerald-700">已保存</span>}
+                  {error && <span role="alert" className="text-[11px] text-rose-700">{error}</span>}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button type="button" onClick={() => setComposerExpanded(false)} className="btn-secondary cursor-pointer px-2.5 py-1 text-[11px]">收起</button>
+                  <button type="submit" disabled={saving || !content.trim() || !date || !author} className="brand-primary cursor-pointer px-2.5 py-1 text-[11px] text-white disabled:opacity-50">{saving ? '保存中…' : '保存'}</button>
+                </div>
+              </div>
+            </form>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setComposerExpanded(true)}
+              className="flex h-8.5 w-full cursor-text items-center gap-2 rounded-lg border border-[#cbd5e1] bg-white px-2.5 text-left text-xs hover:border-slate-400"
+            >
+              <span className="shrink-0 border-r border-slate-200 pr-2 font-medium text-slate-600 tabular-nums">{date.slice(5)}</span>
+              <span className="min-w-0 flex-1 truncate text-slate-400">
+                记一条新日志（{author?.name || '未署名'}），点击展开…
+              </span>
+              <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">新增</span>
+            </button>
+          )}
+        </div>
+      )}
+
       <div className={scrollBodyClass}>
-        {!compactColumn && (
+        {!compactColumn && !timelineSidebar && (
           <div className="flex items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">办案工作日志</h3>
-              <p className="mt-0.5 text-[11px] text-slate-400">客户导出仅含本机记录，不含团队只读日志。</p>
+              <p className="mt-0.5 text-[11px] text-slate-400">客户导出仅包含以下业务记录，不包含 OCR、AI 或文件操作过程。</p>
             </div>
             <button type="button" disabled={!logs.length || exporting} onClick={() => void exportLogs()} className="btn-secondary flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50">
               {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
@@ -286,23 +365,23 @@ export function CaseLogPanel({
           </div>
         )}
 
-        {visible && <TeamLogControls key={caseId} caseId={caseId} author={author?.name} revision={logs} onRecords={setTeam} />}
-
-        <form onSubmit={(event) => void save(event)} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="flex items-center gap-2">办理日期
-              <input aria-label="办理日期" type="date" required value={date} disabled={saving} onChange={(event) => setDate(event.target.value)} className="field-control px-2 py-1" />
-            </label>
-            <span className="text-slate-500">记录人：<strong className={`font-medium ${author ? 'text-slate-800' : 'text-amber-700'}`}>{author?.name || '未设置'}</strong></span>
-          </div>
-          <textarea aria-label="办案记录内容" rows={compactColumn ? 2 : 3} required maxLength={20000} value={content} disabled={saving} onChange={(event) => setContent(event.target.value)} placeholder="例如：与委托人核对证据清单，补充转账凭证（或从左侧直接拖入待办）" className="field-control w-full px-3 py-2" />
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="submit" disabled={saving || !content.trim() || !date || !author} className="brand-primary cursor-pointer px-3 py-1.5 text-xs text-white disabled:opacity-50">{saving ? '正在保存…' : '保存办案日志'}</button>
-            {!author && <span className="text-amber-700">请先在「设置 → 我的署名」中选择记录人</span>}
-            {saved && <span role="status" className="text-emerald-700">已保存</span>}
-          </div>
-          {error && <p role="alert" className="text-rose-700">{error}</p>}
-        </form>
+        {!timelineSidebar && (
+          <form onSubmit={(event) => void save(event)} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2">办理日期
+                <input aria-label="办理日期" type="date" required value={date} disabled={saving} onChange={(event) => setDate(event.target.value)} className="field-control px-2 py-1" />
+              </label>
+              <span className="text-slate-500">记录人：<strong className={`font-medium ${author ? 'text-slate-800' : 'text-amber-700'}`}>{author?.name || '未设置'}</strong></span>
+            </div>
+            <textarea aria-label="办案记录内容" rows={3} required maxLength={20000} value={content} disabled={saving} onChange={(event) => setContent(event.target.value)} placeholder="例如：与委托人核对证据清单，补充转账凭证（或从左侧直接拖入待办）" className="field-control w-full px-3 py-2 leading-5" />
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="submit" disabled={saving || !content.trim() || !date || !author} className="brand-primary cursor-pointer px-3 py-1.5 text-xs text-white disabled:opacity-50">{saving ? '正在保存…' : '保存办案日志'}</button>
+              {!author && <span className="text-amber-700">请先在「设置 → 我的署名」中选择记录人</span>}
+              {saved && <span role="status" className="text-emerald-700">已保存</span>}
+            </div>
+            {error && <p role="alert" className="text-rose-700">{error}</p>}
+          </form>
+        )}
 
         {exportResult && (
           <section className={`rounded-md border p-3 ${exportResult.warning ? 'border-amber-200 bg-amber-50' : 'border-emerald-200 bg-emerald-50/60'}`}>
@@ -313,20 +392,30 @@ export function CaseLogPanel({
               <button type="button" onClick={() => onPreviewDocument(exportResult.wordDocument.id)} className="btn-secondary flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"><FileText className="h-3.5 w-3.5" />打开 Word</button>
               {exportResult.timelineDocument && <button type="button" onClick={() => onPreviewDocument(exportResult.timelineDocument!.id)} className="btn-secondary flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"><FileImage className="h-3.5 w-3.5" />打开 JPG</button>}
             </div>
-          </section>
+            {timelineSidebar && (
+        <footer className="flex h-9 shrink-0 items-center justify-between border-t border-[#edf0f4] bg-[#fafbfc] px-4 text-[11px] text-slate-400">
+          <span>客户版导出不含 AI 操作过程</span>
+          <span className="tabular-nums">共 {logs.length} 条</span>
+        </footer>
+      )}
+    </section>
         )}
 
-        <div className="space-y-2.5">
-          {loading ? <p className="py-3 text-slate-500">正在读取办案日志…</p> : !logs.length && !(team?.caseId === caseId && team.logs.length) && (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-400">
-              本案暂无办案日志；可将左侧待办卡片直接拖放到这里生成，或在上方 AI 主控批量整理。
+        <div className={timelineSidebar ? 'divide-y divide-[#f0f2f6]' : 'space-y-2.5'}>
+          {loading ? <p className="px-4 py-4 text-slate-500">正在读取办案日志…</p> : !logs.length && (
+            <div className={timelineSidebar ? 'px-4 py-10 text-center text-xs text-slate-400' : 'rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-400'}>
+              本案暂无办案日志；可点击上方输入框新增，或在待办事项中一键「转日志」。
             </div>
           )}
-          {[...logs, ...(team?.caseId === caseId ? team.logs : [])].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)).map((entry) => {
+          {[...logs].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)).map((entry) => {
             const isEditing = editingId === entry.id;
             const isConfirmingDelete = confirmDeleteId === entry.id;
             return (
-              <article key={entry.id} data-log-id={entry.id} className="rounded-xl border border-slate-200 bg-white p-3.5">
+              <article
+                key={entry.id}
+                data-log-id={entry.id}
+                className={timelineSidebar ? 'group bg-white px-4 py-3 hover:bg-[#fafbfc]' : 'rounded-xl border border-slate-200 bg-white p-3.5'}
+              >
                 {isEditing ? (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
@@ -368,19 +457,17 @@ export function CaseLogPanel({
                   </div>
                 ) : (
                   <>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 flex-wrap">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0 flex items-center gap-2 flex-wrap">
                         <time dateTime={entry.date} className="font-medium text-slate-600">{entry.date}</time>
                         <span className="text-slate-400">{entry.authorName || '未署名'}</span>
-                        {entry.teamReadOnly ? <span className="text-teal-700">团队 · 只读</span> :
-                          team?.caseId === caseId && team.shared.includes(entry.id) && <span className="text-teal-700">已加入同步</span>}
                         {entry.sourceDeadlineId && (
                           <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] text-blue-700">
                             源自待办
                           </span>
                         )}
                       </div>
-                      {!entry.teamReadOnly && <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
                           onClick={() => {
@@ -407,12 +494,12 @@ export function CaseLogPanel({
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
-                      </div>}
+                      </div>
                     </div>
                     <p className="mt-1.5 whitespace-pre-wrap break-words leading-relaxed text-slate-800">{entry.content}</p>
                     {isConfirmingDelete && (
                       <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px]">
-                        <span className="text-rose-800">确认删除这条工作日志？已共享的日志会追加撤回通知，原文仍保留。</span>
+                        <span className="text-rose-800">确认删除这条工作日志？删除后不可自动恢复。</span>
                         <div className="flex shrink-0 items-center gap-1.5">
                           <button
                             type="button"
@@ -440,6 +527,12 @@ export function CaseLogPanel({
           })}
         </div>
       </div>
+      {timelineSidebar && (
+        <footer className="flex h-9 shrink-0 items-center justify-between border-t border-[#edf0f4] bg-[#fafbfc] px-4 text-[11px] text-slate-400">
+          <span>客户版导出不含 AI 操作过程</span>
+          <span className="tabular-nums">共 {logs.length} 条</span>
+        </footer>
+      )}
     </section>
   );
 }
