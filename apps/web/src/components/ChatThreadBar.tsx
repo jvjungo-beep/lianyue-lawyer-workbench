@@ -11,6 +11,7 @@ import {
   X
 } from 'lucide-react';
 import type { ChatThreadRecord } from '@litigation/shared';
+import { resolveThreadRename } from '../chatThreadSelection';
 
 interface ChatThreadBarProps {
   title: string;
@@ -57,13 +58,23 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
-  const [confirmAction, setConfirmAction] = useState<'clear' | 'delete' | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{ kind: 'clear' | 'delete'; threadId: string } | null>(null);
+  const [operationError, setOperationError] = useState('');
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!historyOpen && !menuOpen) return;
+    if (disabled) {
+      setHistoryOpen(false);
+      setMenuOpen(false);
+      setConfirmAction(null);
+      setRenaming(false);
+      setRenamingThreadId(null);
+      return;
+    }
+    if (!historyOpen && !menuOpen && !renaming && !confirmAction) return;
     const onDocClick = (event: MouseEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) {
         setHistoryOpen(false);
@@ -77,6 +88,7 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
         setMenuOpen(false);
         setConfirmAction(null);
         setRenaming(false);
+        setRenamingThreadId(null);
       }
     };
     window.addEventListener('mousedown', onDocClick);
@@ -85,30 +97,45 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
       window.removeEventListener('mousedown', onDocClick);
       window.removeEventListener('keydown', onKey);
     };
-  }, [historyOpen, menuOpen]);
+  }, [historyOpen, menuOpen, renaming, confirmAction, disabled]);
+
+  useEffect(() => {
+    setRenaming(false);
+    setRenamingThreadId(null);
+    setConfirmAction(null);
+    setOperationError('');
+  }, [activeThreadId]);
 
   const submitRename = async (event: React.FormEvent) => {
     event.preventDefault();
-    const clean = renameDraft.trim();
-    if (!clean || busy) return;
+    if (!renamingThreadId || busy || disabled) return;
     setBusy(true);
+    setOperationError('');
     try {
-      await onRenameThread(activeThreadId, clean);
+      const target = resolveThreadRename(renamingThreadId, renameDraft);
+      await onRenameThread(target.threadId, target.title);
       setRenaming(false);
+      setRenamingThreadId(null);
       setMenuOpen(false);
+    } catch (error) {
+      setOperationError(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
   };
 
   const runConfirmed = async (kind: 'clear' | 'delete') => {
-    if (busy) return;
+    if (busy || disabled || !confirmAction) return;
+    const target = confirmAction;
     setBusy(true);
+    setOperationError('');
     try {
-      if (kind === 'clear') await onClearThread(activeThreadId);
-      else await onDeleteThread(activeThreadId);
+      if (kind === 'clear') await onClearThread(target.threadId);
+      else await onDeleteThread(target.threadId);
       setConfirmAction(null);
       setMenuOpen(false);
+    } catch (error) {
+      setOperationError(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
@@ -144,7 +171,10 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setRenaming(false)}
+              onClick={() => {
+                setRenaming(false);
+                setRenamingThreadId(null);
+              }}
               className="cursor-pointer rounded border border-slate-200 p-1 text-slate-500"
               title="取消"
             >
@@ -174,6 +204,7 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
       <div className="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
+          disabled={disabled || busy}
           onClick={() => {
             setMenuOpen(false);
             setConfirmAction(null);
@@ -192,7 +223,7 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
 
         <button
           type="button"
-          disabled={disabled}
+          disabled={disabled || busy}
           onClick={() => {
             setHistoryOpen(false);
             setMenuOpen(false);
@@ -209,6 +240,7 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
           type="button"
           aria-label="对话操作菜单"
           aria-expanded={menuOpen}
+          disabled={disabled || busy}
           onClick={() => {
             setHistoryOpen(false);
             setConfirmAction(null);
@@ -247,6 +279,7 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
                   <button
                     key={item.id}
                     type="button"
+                    disabled={disabled || busy}
                     onClick={() => {
                       onSelectThread(item.id);
                       setHistoryOpen(false);
@@ -282,7 +315,7 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
             <span>切换对话不丢失任何历史</span>
             <button
               type="button"
-              disabled={disabled}
+              disabled={disabled || busy}
               onClick={() => {
                 setHistoryOpen(false);
                 onNewThread();
@@ -303,7 +336,7 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
           {confirmAction ? (
             <div className="space-y-2 p-2 text-xs">
               <p className="font-medium text-rose-800">
-                {confirmAction === 'clear'
+                {confirmAction.kind === 'clear'
                   ? '确认清空本条对话的全部消息？其他历史对话不受影响。'
                   : '确认删除本条对话及其全部消息？删除后不可恢复。'}
               </p>
@@ -319,10 +352,10 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
                 <button
                   type="button"
                   disabled={busy || disabled}
-                  onClick={() => void runConfirmed(confirmAction)}
+                  onClick={() => void runConfirmed(confirmAction.kind)}
                   className="cursor-pointer rounded bg-rose-700 px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-40"
                 >
-                  {busy ? '处理中…' : confirmAction === 'clear' ? '确认清空' : '确认删除'}
+                  {busy ? '处理中…' : confirmAction.kind === 'clear' ? '确认清空' : '确认删除'}
                 </button>
               </div>
             </div>
@@ -330,9 +363,11 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
             <>
               <button
                 type="button"
-                disabled={disabled || messageCount === 0}
+                disabled={disabled || busy || messageCount === 0}
                 onClick={() => {
                   setRenameDraft(title);
+                  setRenamingThreadId(activeThreadId);
+                  setOperationError('');
                   setRenaming(true);
                   setMenuOpen(false);
                 }}
@@ -343,7 +378,7 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
               {onExportThread && (
                 <button
                   type="button"
-                  disabled={messageCount === 0}
+                  disabled={disabled || busy || messageCount === 0}
                   onClick={() => {
                     onExportThread();
                     setMenuOpen(false);
@@ -357,8 +392,8 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
               <div className="my-1 h-px bg-slate-100" />
               <button
                 type="button"
-                disabled={disabled || messageCount === 0}
-                onClick={() => setConfirmAction('clear')}
+                disabled={disabled || busy || messageCount === 0}
+                onClick={() => setConfirmAction({ kind: 'clear', threadId: activeThreadId })}
                 className="flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-2 text-xs text-rose-700 hover:bg-rose-50 disabled:opacity-40"
               >
                 <span className="flex items-center gap-2"><Trash2 className="h-3.5 w-3.5" />清空本条对话</span>
@@ -367,8 +402,8 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
               {threads.some((t) => t.id === activeThreadId) && (
                 <button
                   type="button"
-                  disabled={disabled}
-                  onClick={() => setConfirmAction('delete')}
+                  disabled={disabled || busy}
+                  onClick={() => setConfirmAction({ kind: 'delete', threadId: activeThreadId })}
                   className="flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-2 text-xs text-rose-700 hover:bg-rose-50 disabled:opacity-40"
                 >
                   <span className="flex items-center gap-2"><Trash2 className="h-3.5 w-3.5" />删除本条对话</span>
@@ -377,6 +412,12 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
               )}
             </>
           )}
+        </div>
+      )}
+
+      {operationError && (
+        <div role="alert" className="absolute right-3.5 top-12 z-50 max-w-sm rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-5 text-rose-800 shadow-lg">
+          {operationError}
         </div>
       )}
     </div>

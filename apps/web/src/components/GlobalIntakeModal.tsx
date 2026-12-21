@@ -33,6 +33,8 @@ interface GlobalIntakeModalProps {
   initialManualCaseId?: string;
   initialFiles?: File[];
   focusIntakeId?: string;
+  activeCaseId?: string | null;
+  activeThreadId?: string;
   onClose: () => void;
   onCommitted: (affectedCaseIds: string[]) => Promise<void>;
   onJumpToCase: (caseId: string, docId?: string) => void;
@@ -91,6 +93,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   initialManualCaseId = '',
   initialFiles,
   focusIntakeId,
+  activeCaseId,
+  activeThreadId = 'default',
   onClose,
   onCommitted,
   onJumpToCase,
@@ -544,6 +548,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           };
           return {
             intakeId: it.intakeId,
+            threadId: 'default',
             confirmHearing: action.addTodo && Boolean(it.hearing),
             confirmPreservation: action.addTodo && Boolean(it.preservationExpiries?.length),
             createNewCase,
@@ -553,6 +558,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         }
         return {
           intakeId: it.intakeId,
+          threadId: selection === activeCaseId ? activeThreadId : 'default',
           confirmHearing: action.addTodo && Boolean(it.hearing),
           confirmPreservation: action.addTodo && Boolean(it.preservationExpiries?.length),
           caseId: selection,

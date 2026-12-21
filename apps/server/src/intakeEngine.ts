@@ -36,6 +36,7 @@ import {
 import {
   getCaseRow,
   insertChatMessage,
+  canUseChatThread,
   listCases,
   saveDocumentPages,
   upsertDocument,
@@ -536,6 +537,8 @@ export interface IntakeCommitAssignment {
   confirmPreservation?: boolean;
   intakeId: string;
   caseId?: string;
+  /** User-initiated archive message target; automatic system audits stay on default. */
+  threadId?: string;
   createNewCase?: SuggestedNewCaseInfo;
   targetFolderPath: string;
   fileName?: string;
@@ -622,6 +625,11 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         continue;
       }
 
+      if (a.createNewCase && a.threadId && a.threadId !== 'default') {
+        results.push({ intakeId: a.intakeId, ok: false, error: '新建案件的归档消息只能写入 default 对话' });
+        continue;
+      }
+
       let targetCaseId = a.caseId;
       let targetCaseName = '';
       let targetRootPath = '';
@@ -656,6 +664,10 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         const row = getCaseRow(targetCaseId);
         if (!row) {
           results.push({ intakeId: a.intakeId, ok: false, error: `目标案件 ${targetCaseId} 不存在` });
+          continue;
+        }
+        if (!canUseChatThread(targetCaseId, 'assistant', a.threadId || 'default')) {
+          results.push({ intakeId: a.intakeId, ok: false, error: '对话线程不存在或不属于目标案件' });
           continue;
         }
         targetCaseName = row.profile.caseName;
@@ -805,6 +817,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       const logMsg: ChatMessageRecord = {
         id: `msg_${crypto.randomUUID().slice(0, 8)}`,
         caseId: targetCaseId,
+        threadId: a.threadId || 'default',
         role: 'assistant',
         skillId: 'case-archive',
         content: `已通过「跨案智能投递」归入材料 [[ref:${docId}#page=1|${finalName}·P1]] 至目录 \`${folderPath}\`（依据：${bundle.item.matchReason}）。`,

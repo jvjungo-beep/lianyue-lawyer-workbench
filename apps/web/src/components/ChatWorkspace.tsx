@@ -491,7 +491,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 />
               )}
 
-              {runView.visible && (
+              {(runView.visible || stopError) && (
                 <section
                   data-run-phase={runView.phase}
                   className={`rounded-lg border bg-white p-4 text-[13px] shadow-[0_2px_10px_rgba(19,35,62,0.035)] ${
@@ -543,8 +543,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       )}
                     </>
                   )}
-                  {stopError && (runView.phase === 'running' || runView.phase === 'stopping') && (
-                    <p role="alert" className="mt-2 text-xs leading-5 text-rose-700">停止请求失败：{stopError}。可重试，原任务仍在运行。</p>
+                  {stopError && (
+                    <p role="alert" className="mt-2 text-xs leading-5 text-rose-700">停止未被确认：{stopError}。可重试或到任务记录核对。</p>
                   )}
                   {runView.phase === 'failed' && runView.errorText && (
                     <p role="alert" className="mt-2 text-xs leading-5 text-rose-700">{runView.errorText}</p>
