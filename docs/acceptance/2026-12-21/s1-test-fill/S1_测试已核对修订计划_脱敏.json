@@ -1,0 +1,404 @@
+{
+  "schema_version": "2.0",
+  "source_file_sha256": "5da35ed09d5bcde8f4fb4ff7efaba75c69ad52ac10e427a77b762d451278d072",
+  "source_text_sha256": "6df95f9a7ff31e2464372fcef5c205dbe137defef8f70b4bd12f2b722742a5f0",
+  "review_mode": "full-fix",
+  "entries": [
+    {
+      "risk_id": "breach_vague",
+      "status": "ready",
+      "reasons": [],
+      "edits": [
+        {
+          "action": "replace",
+          "block_id": "body/15",
+          "start": 0,
+          "end": 36,
+          "text_sha256": "06ba852da94dca7095caa4ff91340108fbea33aa9c3c527e1ba152f269963b7e"
+        }
+      ],
+      "revised": "本合同签订后，任何一方迟延交付或迟延付款的，每逾期一日按逾期部分对应金额的0.05%向守约方支付违约金；其中卖方迟延交付的基数为合同总价款人民币12,000元，买方迟延付款的基数为逾期未付款金额，累计不超过对应基数的10%。一方有其他违约行为的，应赔偿守约方因此遭受的实际损失及合理维权费用。",
+      "revision_source": {
+        "kind": "test_parameters_synthetic",
+        "version": "s1-test-fill-1",
+        "clause_ids": [],
+        "text_sha256": "f317dcc42845479c939b3880df3f9a64d8baba3f6d23b19593a885fe1e601529",
+        "parameters": {
+          "seller": "测试卖方甲（虚构主体）",
+          "seller_id": "TEST-SELLER-0001",
+          "buyer": "测试买方乙（虚构主体）",
+          "buyer_id": "TEST-BUYER-0002",
+          "item_model": "TEST-MODEL-01",
+          "price_yuan": "12000.00",
+          "price_upper_cn": "壹万贰仟元整",
+          "sign_date": "2026-12-22",
+          "delivery_date": "2026-12-22",
+          "payment_days_after_acceptance": 3,
+          "invoice_days_after_payment": 3,
+          "late_rate_per_day": "0.05%",
+          "late_cap_ratio": "10%",
+          "confidentiality_years_after_termination": 3,
+          "purpose": "synthetic acceptance test only; not a real transaction or legal opinion"
+        },
+        "adaptation": "reviewed_plan"
+      },
+      "reviewed": true
+    },
+    {
+      "risk_id": "unlimited_liability",
+      "status": "ready",
+      "reasons": [],
+      "edits": [
+        {
+          "action": "replace",
+          "block_id": "body/15",
+          "start": 36,
+          "end": 95,
+          "text_sha256": "15f152bd012b5cd38b37467f8944e1722d0d661a2f3010db2c3b4c1c69ae3073"
+        }
+      ],
+      "revised": "任何一方因违约承担的赔偿责任，以本合同总价款人民币12,000元为上限，且不包括间接损失、预期利润损失；但造成对方人身损害、因故意或重大过失造成对方财产损失、违反保密或知识产权义务的，不适用前述责任限制。",
+      "revision_source": {
+        "kind": "test_parameters_synthetic",
+        "version": "s1-test-fill-1",
+        "clause_ids": [],
+        "text_sha256": "a6e1aabd747fb6ecd07e7a31b5d3acf7ccee6ad1d9cc5ac6597dbca6c5ff8a86",
+        "parameters": {
+          "seller": "测试卖方甲（虚构主体）",
+          "seller_id": "TEST-SELLER-0001",
+          "buyer": "测试买方乙（虚构主体）",
+          "buyer_id": "TEST-BUYER-0002",
+          "item_model": "TEST-MODEL-01",
+          "price_yuan": "12000.00",
+          "price_upper_cn": "壹万贰仟元整",
+          "sign_date": "2026-12-22",
+          "delivery_date": "2026-12-22",
+          "payment_days_after_acceptance": 3,
+          "invoice_days_after_payment": 3,
+          "late_rate_per_day": "0.05%",
+          "late_cap_ratio": "10%",
+          "confidentiality_years_after_termination": 3,
+          "purpose": "synthetic acceptance test only; not a real transaction or legal opinion"
+        },
+        "adaptation": "reviewed_plan"
+      },
+      "reviewed": true
+    },
+    {
+      "risk_id": "excessive_exemption",
+      "status": "ready",
+      "reasons": [],
+      "edits": [
+        {
+          "action": "replace",
+          "block_id": "body/10",
+          "start": 67,
+          "end": 90,
+          "text_sha256": "5697ad941b93595ae53870e5af6c4da8db9a90df87563cf7d1adcc73a3831755"
+        }
+      ],
+      "revised": "本合同的免责或责任限制约定，不适用于造成对方人身损害，或因故意、重大过失造成对方财产损失等依法不得免责的情形。",
+      "revision_source": {
+        "kind": "standard_library",
+        "file": "skills/contract-review-3.4.1/references/standard_clauses.json",
+        "version": "3.4.1",
+        "file_sha256": "8a0c397df2bee799f820bd8df7df5b18fd62670eee487fb79d2adb3290e8c92f",
+        "clause_ids": [
+          "B3"
+        ],
+        "text_sha256": "29c8ff37e3b208833392d334f761c7cf4e40fa54212e05afea32a23574cd1735",
+        "adaptation": "reviewed_plan"
+      },
+      "reviewed": true
+    },
+    {
+      "risk_id": "payment_vague",
+      "status": "ready",
+      "reasons": [],
+      "edits": [
+        {
+          "action": "replace",
+          "block_id": "body/13",
+          "start": 0,
+          "end": 19,
+          "text_sha256": "3fee97893a3a784ac0a52eaa45b9a0fecb51b430b77a8e7e66dc063bf8653f54"
+        }
+      ],
+      "revised": "第五条：结算方式：乙方应于2026年12月22日验收TEST-MODEL-01合格后3个工作日内，一次性向甲方书面指定的收款账户支付全部价款人民币12,000元（大写：壹万贰仟元整）；甲方应于收款后3个工作日内向乙方开具等额合法发票。",
+      "revision_source": {
+        "kind": "test_parameters_synthetic",
+        "version": "s1-test-fill-1",
+        "clause_ids": [],
+        "text_sha256": "13ae06215efba193fa3cc91ab27c6cb95db01f48a81e86747108f47f0c4374bb",
+        "parameters": {
+          "seller": "测试卖方甲（虚构主体）",
+          "seller_id": "TEST-SELLER-0001",
+          "buyer": "测试买方乙（虚构主体）",
+          "buyer_id": "TEST-BUYER-0002",
+          "item_model": "TEST-MODEL-01",
+          "price_yuan": "12000.00",
+          "price_upper_cn": "壹万贰仟元整",
+          "sign_date": "2026-12-22",
+          "delivery_date": "2026-12-22",
+          "payment_days_after_acceptance": 3,
+          "invoice_days_after_payment": 3,
+          "late_rate_per_day": "0.05%",
+          "late_cap_ratio": "10%",
+          "confidentiality_years_after_termination": 3,
+          "purpose": "synthetic acceptance test only; not a real transaction or legal opinion"
+        },
+        "adaptation": "reviewed_plan"
+      },
+      "reviewed": true
+    },
+    {
+      "risk_id": "confidentiality_missing",
+      "status": "ready",
+      "reasons": [],
+      "edits": [
+        {
+          "action": "append",
+          "anchor": {
+            "kind": "before_text",
+            "block_id": "body/20",
+            "offset": 0,
+            "text_sha256": "a50d51b0dbbaa41d16ad3657ccedb5dcc4ec404e133430662a9ab3cd4b311037",
+            "suffix_sha256": "a50d51b0dbbaa41d16ad3657ccedb5dcc4ec404e133430662a9ab3cd4b311037"
+          }
+        }
+      ],
+      "revised": "双方对本合同内容及履约中知悉的对方商业秘密、交易信息承担保密义务，保密期限自本合同生效之日起至合同终止后3年止；依法应披露、已合法公开或一方独立取得的信息除外。",
+      "revision_source": {
+        "kind": "test_parameters_synthetic",
+        "version": "s1-test-fill-1",
+        "clause_ids": [],
+        "text_sha256": "4365155e98a435be8110e375414c0c8d059bb6c2780d771a91f3ff5890c541e9",
+        "parameters": {
+          "seller": "测试卖方甲（虚构主体）",
+          "seller_id": "TEST-SELLER-0001",
+          "buyer": "测试买方乙（虚构主体）",
+          "buyer_id": "TEST-BUYER-0002",
+          "item_model": "TEST-MODEL-01",
+          "price_yuan": "12000.00",
+          "price_upper_cn": "壹万贰仟元整",
+          "sign_date": "2026-12-22",
+          "delivery_date": "2026-12-22",
+          "payment_days_after_acceptance": 3,
+          "invoice_days_after_payment": 3,
+          "late_rate_per_day": "0.05%",
+          "late_cap_ratio": "10%",
+          "confidentiality_years_after_termination": 3,
+          "purpose": "synthetic acceptance test only; not a real transaction or legal opinion"
+        },
+        "adaptation": "reviewed_plan"
+      },
+      "reviewed": true
+    },
+    {
+      "risk_id": "notice_delivery",
+      "status": "ready",
+      "reasons": [],
+      "edits": [
+        {
+          "action": "append",
+          "anchor": {
+            "kind": "before_text",
+            "block_id": "body/20",
+            "offset": 0,
+            "text_sha256": "a50d51b0dbbaa41d16ad3657ccedb5dcc4ec404e133430662a9ab3cd4b311037",
+            "suffix_sha256": "a50d51b0dbbaa41d16ad3657ccedb5dcc4ec404e133430662a9ab3cd4b311037"
+          }
+        }
+      ],
+      "revised": "双方确认合同载明的联系地址及联系方式为履约通知信息。通知到达相对人时生效；信息变更应及时书面告知对方。司法文书送达依适用程序规则及另行确认的送达信息处理。",
+      "revision_source": {
+        "kind": "standard_library",
+        "file": "skills/contract-review-3.4.1/references/standard_clauses.json",
+        "version": "3.4.1",
+        "file_sha256": "8a0c397df2bee799f820bd8df7df5b18fd62670eee487fb79d2adb3290e8c92f",
+        "clause_ids": [
+          "A1"
+        ],
+        "text_sha256": "8a82af2bd802822f7d6bdb8772621ad7215b7be2cfd866d4be111f3a498746d9",
+        "adaptation": "reviewed_plan"
+      },
+      "reviewed": true
+    },
+    {
+      "risk_id": "assignment_restriction",
+      "status": "ready",
+      "reasons": [],
+      "edits": [
+        {
+          "action": "append",
+          "anchor": {
+            "kind": "before_text",
+            "block_id": "body/20",
+            "offset": 0,
+            "text_sha256": "a50d51b0dbbaa41d16ad3657ccedb5dcc4ec404e133430662a9ab3cd4b311037",
+            "suffix_sha256": "a50d51b0dbbaa41d16ad3657ccedb5dcc4ec404e133430662a9ab3cd4b311037"
+          }
+        }
+      ],
+      "revised": "未经对方事先书面同意，任何一方不得将本合同项下的权利或义务全部或部分转让给第三人；但一方因合并、分立等法定承继，或依法行使债权转让权利的除外。受让方应承继转让方在本合同项下的相应义务。",
+      "revision_source": {
+        "kind": "test_parameters_synthetic",
+        "version": "s1-test-fill-1",
+        "clause_ids": [],
+        "text_sha256": "4d02be714d02ca2f778e6a0f868e09ce80547747c3e8c5ab6570914a5487634a",
+        "parameters": {
+          "seller": "测试卖方甲（虚构主体）",
+          "seller_id": "TEST-SELLER-0001",
+          "buyer": "测试买方乙（虚构主体）",
+          "buyer_id": "TEST-BUYER-0002",
+          "item_model": "TEST-MODEL-01",
+          "price_yuan": "12000.00",
+          "price_upper_cn": "壹万贰仟元整",
+          "sign_date": "2026-12-22",
+          "delivery_date": "2026-12-22",
+          "payment_days_after_acceptance": 3,
+          "invoice_days_after_payment": 3,
+          "late_rate_per_day": "0.05%",
+          "late_cap_ratio": "10%",
+          "confidentiality_years_after_termination": 3,
+          "purpose": "synthetic acceptance test only; not a real transaction or legal opinion"
+        },
+        "adaptation": "reviewed_plan"
+      },
+      "reviewed": true
+    },
+    {
+      "risk_id": "dispute_cost",
+      "status": "ready",
+      "reasons": [],
+      "edits": [
+        {
+          "action": "append",
+          "anchor": {
+            "kind": "before_text",
+            "block_id": "body/20",
+            "offset": 0,
+            "text_sha256": "a50d51b0dbbaa41d16ad3657ccedb5dcc4ec404e133430662a9ab3cd4b311037",
+            "suffix_sha256": "a50d51b0dbbaa41d16ad3657ccedb5dcc4ec404e133430662a9ab3cd4b311037"
+          }
+        }
+      ],
+      "revised": "因一方违约导致对方为实现本合同权利支出的合理律师费、诉讼费、保全费等必要费用，由违约方在依法及依约应承担的范围内负担。",
+      "revision_source": {
+        "kind": "standard_library",
+        "file": "skills/contract-review-3.4.1/references/standard_clauses.json",
+        "version": "3.4.1",
+        "file_sha256": "8a0c397df2bee799f820bd8df7df5b18fd62670eee487fb79d2adb3290e8c92f",
+        "clause_ids": [
+          "A3"
+        ],
+        "text_sha256": "34609a6bbb76904b14d8b6a041a7140d8ba76c5741110b7a707363bb4e5b23b8",
+        "adaptation": "reviewed_plan"
+      },
+      "reviewed": true
+    },
+    {
+      "risk_id": "modification_rule",
+      "status": "ready",
+      "reasons": [],
+      "edits": [
+        {
+          "action": "append",
+          "anchor": {
+            "kind": "before_text",
+            "block_id": "body/20",
+            "offset": 0,
+            "text_sha256": "a50d51b0dbbaa41d16ad3657ccedb5dcc4ec404e133430662a9ab3cd4b311037",
+            "suffix_sha256": "a50d51b0dbbaa41d16ad3657ccedb5dcc4ec404e133430662a9ab3cd4b311037"
+          }
+        }
+      ],
+      "revised": "合同变更或补充应由双方协商一致，以双方签署的文件或双方确认的电子文件记录；变更内容不明确的，应补充确认后履行。",
+      "revision_source": {
+        "kind": "standard_library",
+        "file": "skills/contract-review-3.4.1/references/standard_clauses.json",
+        "version": "3.4.1",
+        "file_sha256": "8a0c397df2bee799f820bd8df7df5b18fd62670eee487fb79d2adb3290e8c92f",
+        "clause_ids": [
+          "A5"
+        ],
+        "text_sha256": "03108e7a18db2ea63f41a84abe56a09fd457a2ad0e39db0728bbf05a13d38d1f",
+        "adaptation": "reviewed_plan"
+      },
+      "reviewed": true
+    },
+    {
+      "risk_id": "force_majeure",
+      "status": "ready",
+      "reasons": [],
+      "edits": [
+        {
+          "action": "append",
+          "anchor": {
+            "kind": "before_text",
+            "block_id": "body/20",
+            "offset": 0,
+            "text_sha256": "a50d51b0dbbaa41d16ad3657ccedb5dcc4ec404e133430662a9ab3cd4b311037",
+            "suffix_sha256": "a50d51b0dbbaa41d16ad3657ccedb5dcc4ec404e133430662a9ab3cd4b311037"
+          }
+        }
+      ],
+      "revised": "因不可抗力不能履行合同的，根据其影响处理相应责任；受影响方应及时通知对方并在合理期限内提供证明，采取合理措施避免损失扩大。迟延履行后发生不可抗力的，不免除其违约责任。",
+      "revision_source": {
+        "kind": "standard_library",
+        "file": "skills/contract-review-3.4.1/references/standard_clauses.json",
+        "version": "3.4.1",
+        "file_sha256": "8a0c397df2bee799f820bd8df7df5b18fd62670eee487fb79d2adb3290e8c92f",
+        "clause_ids": [
+          "A4"
+        ],
+        "text_sha256": "7cc1dee300695cc451d07eda05a59850e8241a2c9c02ba1b3cbac2c18c9ac219",
+        "adaptation": "reviewed_plan"
+      },
+      "reviewed": true
+    },
+    {
+      "risk_id": "duration_missing",
+      "status": "ready",
+      "reasons": [],
+      "edits": [
+        {
+          "action": "append",
+          "anchor": {
+            "kind": "before_text",
+            "block_id": "body/20",
+            "offset": 0,
+            "text_sha256": "a50d51b0dbbaa41d16ad3657ccedb5dcc4ec404e133430662a9ab3cd4b311037",
+            "suffix_sha256": "a50d51b0dbbaa41d16ad3657ccedb5dcc4ec404e133430662a9ab3cd4b311037"
+          }
+        }
+      ],
+      "revised": "本合同自双方签字之日起生效，至双方全部义务履行完毕之日终止。甲方应于2026年12月22日完成TEST-MODEL-01的交付；乙方按本合同第五条约定付款。",
+      "revision_source": {
+        "kind": "test_parameters_synthetic",
+        "version": "s1-test-fill-1",
+        "clause_ids": [],
+        "text_sha256": "8007f4abce5a323b8e8f604faf79519494d39bbfeb27a4e2dc440fe4268c95a5",
+        "parameters": {
+          "seller": "测试卖方甲（虚构主体）",
+          "seller_id": "TEST-SELLER-0001",
+          "buyer": "测试买方乙（虚构主体）",
+          "buyer_id": "TEST-BUYER-0002",
+          "item_model": "TEST-MODEL-01",
+          "price_yuan": "12000.00",
+          "price_upper_cn": "壹万贰仟元整",
+          "sign_date": "2026-12-22",
+          "delivery_date": "2026-12-22",
+          "payment_days_after_acceptance": 3,
+          "invoice_days_after_payment": 3,
+          "late_rate_per_day": "0.05%",
+          "late_cap_ratio": "10%",
+          "confidentiality_years_after_termination": 3,
+          "purpose": "synthetic acceptance test only; not a real transaction or legal opinion"
+        },
+        "adaptation": "reviewed_plan"
+      },
+      "reviewed": true
+    }
+  ]
+}

@@ -3,6 +3,7 @@
 > 性质：**整合分支上的自动门禁 + 隔离合成 UI 走查**，不是真实验收，不构成发布验收。
 > 后续（2026-12-21 晚补）：真实公开合同样本 6 份实跑与首页合同审查快捷入口见 [MODULE4_REAL_SAMPLES_REPORT.md](./MODULE4_REAL_SAMPLES_REPORT.md)；当前全量测试 Web 124/124。
 > 最新（2026-12-21 17:xx）：16:29 三项阻断缺口返工及同一 6 份隔离重跑（72/72、6/6 底稿含两项独立审查与法定后果、6/6 成功追加均在签名/附件说明前）见 [MODULE4_THREE_GAPS_REPORT_2026-12-21.md](./MODULE4_THREE_GAPS_REPORT_2026-12-21.md)；仍未做 Word/WPS 与真实已签合同验收。
+> 合成参数测试（2026-12-21 23:xx）：S1 使用测试当事人/标的/价款/日期与测试修订计划，原 6 项 skipped 全部落地（3 replace + 3 append），`skipped=6→0`、清洁版无待填空格；仅本地技能写回测试，不改生产 UI/规则，不是真实交易或正式验收。见 [S1_TEST_FILL_REPORT_2026-12-21.md](./S1_TEST_FILL_REPORT_2026-12-21.md)。
 > 基线：`integration/b-side-on-v0.147` @ `f3a8e06`（合并提交；第一父 `b566914` = 远端 `origin/main`，第二父 `113290b` = 原 B 侧 WIP）。未合并 `main`、未推送、未打 tag。
 
 ## 1. 冲突解决口径（15 个冲突文件）

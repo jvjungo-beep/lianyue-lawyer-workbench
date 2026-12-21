@@ -80,3 +80,10 @@
 - 按用户要求检索公开范本/方法，形成 `docs/architecture/CONTRACT_CLAUSE_WRITING_REFERENCE_2026-12-21.md`：官方范本（总局 2025 买卖/租赁、京津冀 2024 委托、人民银行借款合同公式）、法院白皮书对主观验收标准与举证问题的批评、最高法合同编通则解释第63—65条、全国律协指引。
 - 提炼：主要义务卡（谁/做什么/触发/时间/地点方式/标准/证明/后果/对应权利）+ 合同骨架（交付验收、付款、违约公式与起止/上限、送达）+ 8 问自测 + 模块4下一轮扩展方向。
 - 仅研究文档，不改代码、评分或写回；下一轮若要落地需另行测试和验收。
+
+## 十、S1 合成参数 6 项写回测试（2026-12-21 23:xx）
+
+- 用户明确原合同价款/规格/数量/主体/日期等空白属于测试场景。新增 `scripts/acceptance/m4_test_fill_s1.py`，用合成测试数据（TEST 卖家/买家、TEST-MODEL-01、12,000 元、2026-12-22、日0.05%/上限10%、保密3年等）生成测试填充稿与已核对计划；原公开样本 SHA 不变。
+- S1 原 `skipped=6` 的 6 项全部落地：3 条替换（breach_vague、unlimited_liability、payment_vague）+3 条追加（confidentiality_missing、duration_missing、assignment_restriction），叠加原 excessive_exemption 1 条替换及 A1/A3/A4/A5 4 条追加，最终测试输出 `applied=4 / appended=7 / skipped=0`，修订版 w:ins=11/w:del=4/批注=11，清洁版无修订无批注无待填空格，文本一致且所有追加在签名前。
+- 两处口径：assignment 原规则是“转让物品→合同权利义务转让”的误报，测试不覆盖买卖句，只另加转让限制；duration 填入日期后被旧规则漏报，测试脚本显式恢复并记录，提示后续应修规则而非当已满足。
+- 证据：`docs/acceptance/2026-12-21/S1_TEST_FILL_REPORT_2026-12-21.md`、`docs/acceptance/2026-12-21/s1-test-fill/`。仅本地技能/写回测试，无生产 UI 参数流程；未做 Word/WPS桌面、未推送/合并/tag/重启3090、未删临时目录。
