@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ClipboardList, FileSpreadsheet, FolderSync, MessageCircle, RefreshCw, ScanSearch } from 'lucide-react';
+import { ChevronDown, ClipboardList, FilePenLine, FileSpreadsheet, FolderSync, MessageCircle, RefreshCw, ScanSearch } from 'lucide-react';
 import type { BulkDismissResult, CaseSummary, DashboardData, DeadlineRecord, StandaloneTodoRecord } from '@litigation/shared';
 import { api } from '../api';
+import { contractReviewFileError } from '../contractReviewEntry';
 import { getOverduePendingItems, getPendingReviewCases, getSameDayHearingConflicts, isHearingScheduleItem } from '../dashboardReview';
 import { filterMainCaseListByStatus } from '../mainCaseList';
 import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
@@ -24,6 +25,8 @@ interface TodayDashboardProps {
   dashboardRefreshKey?: number;
   onOpenCreateCase: () => void;
   onOpenLocalScan: () => void;
+  /** 基线（docs/architecture/modules.md 模块 4 方案 B）：顶栏独立视图 + 首页快捷拖入卡片。 */
+  onOpenContractReview?: (file?: File) => void;
   onOpenManualRegister?: () => void;
   onOpenSuspectAudit: () => void;
   onBulkDismiss?: (caseIds: string[]) => Promise<BulkDismissResult>;
@@ -50,6 +53,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   dashboardRefreshKey = 0,
   onOpenCreateCase,
   onOpenLocalScan,
+  onOpenContractReview,
   onOpenManualRegister,
   onOpenSuspectAudit,
   onBulkDismiss,
@@ -73,6 +77,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [scheduleDetailOpen, setScheduleDetailOpen] = useState(false);
   const [scheduleTab, setScheduleTab] = useState<'recent' | 'future' | 'standalone'>('recent');
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);
+  const [contractReviewDropActive, setContractReviewDropActive] = useState(false);
+  const [contractReviewDropError, setContractReviewDropError] = useState('');
   const caseMap = useMemo(() => new Map(cases.map((item) => [item.id, item.name])), [cases]);
   const pendingReviewCases = useMemo(() => getPendingReviewCases(cases), [cases]);
   const activeCaseCount = useMemo(() => filterMainCaseListByStatus(cases, 'active').length, [cases]);
@@ -308,6 +314,55 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           </section>
         )}
         {data?.sharedWarning && <p className="text-xs text-amber-800">共享节点未载入 · {data.sharedWarning}</p>}
+
+        {/* 模块 4 方案 B 的首页快捷拖入卡片：点击进入顶栏合同审查主视图；拖入 .docx 则带入主视图待提交。 */}
+        {onOpenContractReview && (
+          <section
+            aria-label="合同审查快捷入口"
+            data-testid="contract-review-quick-entry"
+            onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setContractReviewDropActive(true); }}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setContractReviewDropActive(false);
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              setContractReviewDropActive(false);
+              const dropped = event.dataTransfer.files?.[0];
+              if (!dropped) return;
+              const problem = contractReviewFileError(dropped);
+              if (problem) { setContractReviewDropError(problem); return; }
+              setContractReviewDropError('');
+              onOpenContractReview(dropped);
+            }}
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-3.5 shadow-[0_2px_10px_rgba(23,36,58,0.03)] transition-colors ${
+              contractReviewDropActive ? 'border-[#a61e3c] bg-rose-50' : 'border-[#e6e9f0] bg-white'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => { setContractReviewDropError(''); onOpenContractReview(); }}
+              aria-label="从首页快捷入口进入合同审查"
+              className="group flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+            >
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#fdf6f8] text-[#a61e3c]">
+                <FilePenLine className="h-4 w-4" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[14px] font-semibold text-[#17243a]">合同审查</span>
+                <span className="mt-0.5 block text-[11.5px] text-slate-500">拖入 .docx 合同，或点击进入：本地生成真修订版 / 清洁版 / 底稿（临时项目，不自动建案）</span>
+              </span>
+            </button>
+            <span className="flex shrink-0 items-center gap-2">
+              <span className="hidden text-[11px] text-slate-400 sm:inline">{contractReviewDropActive ? '松开以带入这份合同' : '支持拖入 .docx'}</span>
+              <span className="rounded-lg border border-[#e7c9d2] bg-[#fdf6f8] px-3 py-1.5 text-[12px] font-semibold text-[#9f1e3a] group-hover:bg-[#f9edf0]">进入合同审查 →</span>
+            </span>
+          </section>
+        )}
+        {contractReviewDropError && (
+          <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-800">
+            {contractReviewDropError}
+          </div>
+        )}
 
         {/* 上层主视觉：左 60% 高频「记录工作日志」Hero + 右 40% 紧凑「日程与待办」 */}
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.56fr)_minmax(350px,1fr)] items-stretch">

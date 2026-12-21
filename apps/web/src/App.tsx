@@ -101,6 +101,7 @@ function readPanelPrefs(): PanelPrefs {
 
 export const App: React.FC = () => {
   const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks' | 'contract'>('today');
+  const [contractReviewInitialFile, setContractReviewInitialFile] = useState<File | null>(null);
   const [caseTab, setCaseTab] = useState<CaseWorkspaceTab>(DEFAULT_CASE_TAB);
   const [panelPrefs, setPanelPrefs] = useState<PanelPrefs>(() => readPanelPrefs());
   const [todoPendingCount, setTodoPendingCount] = useState<number>(0);
@@ -1140,6 +1141,15 @@ export const App: React.FC = () => {
     }
   };
 
+  // 模块 4 方案 B 的首页快捷卡片：点击（无文件）或拖入 .docx 后都进入顶栏同一份合同审查主视图。
+  const openContractReview = (file?: File) => {
+    if (viewMode === 'case' && !confirmLeaveDirtyPreview()) return;
+    previewDirtyRef.current = false;
+    refreshCasesList().catch(() => {});
+    setContractReviewInitialFile(file || null);
+    setViewMode('contract');
+  };
+
   if (!ledgerStatus) {
     if (initError) {
       return (
@@ -1206,10 +1216,7 @@ export const App: React.FC = () => {
           setViewMode('tasks');
         }}
         onOpenContractReview={() => {
-          if (viewMode === 'case' && !confirmLeaveDirtyPreview()) return;
-          previewDirtyRef.current = false;
-          refreshCasesList().catch(() => {});
-          setViewMode('contract');
+          openContractReview();
         }}
         onTogglePreview={() => {
           if (showPreview && !confirmLeaveDirtyPreview()) return;
@@ -1239,6 +1246,8 @@ export const App: React.FC = () => {
           onCasesChanged={async () => { await refreshCasesList(); }}
           onOpenCase={(caseId) => { void loadCaseDetail(caseId); }}
           notify={notify}
+          initialFile={contractReviewInitialFile}
+          onInitialFileConsumed={() => setContractReviewInitialFile(null)}
         />
       ) : viewMode === 'tasks' ? (
         <TaskCenter cases={cases} onEnterCase={(id) => loadCaseDetail(id, { tab: 'assistant' })} />
@@ -1256,6 +1265,7 @@ export const App: React.FC = () => {
           onOpenSyncManager={() => setSyncManagerOpen(true)}
           onOpenCreateCase={() => openCaseIntakeWizard(null)}
           onOpenLocalScan={() => { setLocalScanMode('manual'); setLocalScanOpen(true); }}
+          onOpenContractReview={openContractReview}
           onOpenManualRegister={() => setManualRegisterOpen(true)}
           onOpenSuspectAudit={() => setSuspectAuditOpen(true)}
           incrementalCandidateCount={incrementalStatus?.pendingCount || 0}

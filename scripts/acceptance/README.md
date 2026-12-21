@@ -32,6 +32,22 @@ node scripts/acceptance/ui-contract-flow.mjs
 核验：顶栏进入合同审查、失败横幅（若有）、真实浏览器下载 redline/clean/report、转正二次确认（关联已有案件）、刷新后状态保持、重新上传并调用技能成功、新建常年顾问容器（`businessCategory=retainer`）且两条审查记录关联、浏览器 console/pageerror 为 0。输出 `contract-ui-report.json` 与截图到 `OUT_DIR`（脱敏）。
 说明：下载的“清洁版”是**最终稿**——在修订版基础上接受全部修订并去除所有批注，不含 `w:ins` / `w:del` 修订痕迹与批注锚点，修订跟踪已关闭；需要逐项比对时下载修订版。脚本会独立解包核验两者差异。
 
+## 1.1 真实公开合同样本走查：`ui-contract-real-samples.mjs`
+
+用于 2026-12-21 的「3 份买卖 + 3 份借款公开范本」隔离实跑（仅对给定 `BASE_URL` 的隔离服务操作）。前置：`SAMPLES_DIR` 里 6 个 .docx、`SAMPLES_METADATA`（含 id/kind/file/title/sourceUrl/sha256 等）、已存在可关联的 `LINK_CASE_ID`，可选 `LEDGER_ROOT` 用于全新隔离台账初始化。需要 DSH Python（`PYTHON_BIN`）带 python-docx，用于修订版最终视图 vs 清洁版文本比较。
+
+```bash
+BASE_URL=http://127.0.0.1:3215 \
+OUT_DIR=/tmp/lianyue-m4-real-out \
+SAMPLES_DIR=/tmp/lianyue-m4-real-samples/final \
+SAMPLES_METADATA=/tmp/lianyue-m4-real-samples/samples_metadata.json \
+LINK_CASE_ID=case_xxx LEDGER_ROOT=/tmp/lianyue-m4-real-accept/ledger RUN_ID=m4real1 \
+PYTHON_BIN=<带 python-docx 的 python> \
+node scripts/acceptance/ui-contract-real-samples.mjs
+```
+
+核验：首页合同审查快捷卡片可见/可点/可拖入 .docx；逐份 6 个样本通过真实文件输入提交（第 1 份来自卡片拖入），等 POST 201，真实浏览器下载修订版/清洁版/底稿，独立解包 `w:ins`/`w:del`/批注/清洁版无残留/可见文本一致，逐份转正（前 5 份 link_case，末份 new_retainer 并核验 retainer），服务端真相复核，console+pageerror 数为 0。输出 `OUT_DIR/contract-real-samples-report.json` 与截图。**只用隔离服务**，不要指向默认 3090。
+
 ## 2. 事实梳理 UI 走查：`ui-facts-flow.mjs`
 
 前置：隔离服务中已有某案件及至少一个事实梳理批次；设置 `CASE_NAME` 为 UI 中显示的案件名（不是 id）。

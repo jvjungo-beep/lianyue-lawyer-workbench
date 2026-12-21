@@ -22,6 +22,7 @@ import type {
 } from '@litigation/shared';
 import { api } from '../api';
 import { ApiError } from '../api/client';
+import { contractReviewFileError } from '../contractReviewEntry';
 
 const RISK_BADGE: Record<string, string> = {
   high: 'border-rose-200 bg-rose-50 text-rose-800',
@@ -183,9 +184,12 @@ interface ContractReviewViewProps {
   onCasesChanged?: () => Promise<void> | void;
   onOpenCase?: (caseId: string) => void;
   notify: (message: string) => void;
+  /** 首页快捷拖入卡片带入的 .docx；由主视图接收后由 App 清空。 */
+  initialFile?: File | null;
+  onInitialFileConsumed?: () => void;
 }
 
-export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, onCasesChanged, onOpenCase, notify }) => {
+export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, onCasesChanged, onOpenCase, notify, initialFile, onInitialFileConsumed }) => {
   const [file, setFile] = useState<File | null>(null);
   const [role, setRole] = useState<ContractReviewRole>('甲方');
   const [contractType, setContractType] = useState('');
@@ -220,6 +224,14 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   useEffect(() => {
     void loadReviews();
   }, [loadReviews]);
+
+  useEffect(() => {
+    if (!initialFile) return;
+    const problem = contractReviewFileError(initialFile);
+    if (problem) setError(problem);
+    else { setFile(initialFile); setError(''); setSubmitMessage(''); }
+    onInitialFileConsumed?.();
+  }, [initialFile, onInitialFileConsumed]);
 
   // 列表记录与详情同形，点历史记录直接用列表数据，避免切换时多一次往返和旧响应覆盖新选择。
   const openReview = (id: string) => {
