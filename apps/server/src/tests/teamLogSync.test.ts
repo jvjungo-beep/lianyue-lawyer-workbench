@@ -43,6 +43,12 @@ async function setup(device: string, name: string, portable = 'public-case') {
 }
 const date = '2026-12-01';
 
+function outbox(logId: string) {
+  return (getDb().prepare('SELECT op,payload,sent,blocked_reason FROM team_log_outbox WHERE log_id=? ORDER BY rowid').all(logId) as unknown as Array<{
+    op: string; payload: string; sent: number; blocked_reason: string | null;
+  }>).map(row => ({ ...row, change: JSON.parse(row.payload) as import('../modules/teamCollab/logFiles.js').LogChange }));
+}
+
 test('Mac 和 Windows 两套私有库：历史预览不发布、跨机汇聚、离线修订、撤回和重建', async () => {
   const a = await setup('mac', '甲');
   const old = addCaseLog('mac', { date, content: '合成历史', operationId: 'old', authorId: a.authorId });
@@ -174,6 +180,101 @@ test('其他成员共享入站日志含本机路径时产生 issue 且不得展�
   const received = await teamLogs('inbound-path-receiver');
   assert.equal(received.logs.some(log => log.id.includes(entry.id)), false);
   assert.ok(received.status.issues.some(issue => issue.includes('本机路径')));
+});
+
+test('删案时缺父 withdraw 重接最近已发布 create，断链接收端不得继续显示原文', async () => {
+  const a = await setup('c1-remove-source', '甲');
+  await teamLogs('c1-remove-source', { scope: a.scope, action: 'enable' });
+  const entry = addCaseLog('c1-remove-source', { date, content: '撤回前原文', operationId: 'c1-remove-create', authorId: a.authorId });
+  await refreshTeamLogs();
+  const b = await setup('c1-remove-receiver', '乙');
+  fs.cpSync(a.root, b.root, { recursive: true });
+  const initial = await teamLogs('c1-remove-receiver', { scope: b.scope, action: 'enable' });
+  assert.deepEqual(initial.logs.map(log => log.content), ['撤回前原文']);
+
+  select('c1-remove-source');
+  fs.renameSync(a.root, a.root + '-offline');
+  updateCaseLog('c1-remove-source', entry.id, { content: '尚未发布的修订' });
+  deleteCaseLog('c1-remove-source', entry.id);
+  const { dismissCase } = await import('../caseDismissalService.js');
+  await dismissCase('c1-remove-source');
+  fs.renameSync(a.root + '-offline', a.root);
+  await refreshTeamLogs();
+  const rows = outbox(entry.id);
+  const create = rows.find(row => row.change.kind === 'create')!;
+  const update = rows.find(row => row.change.kind === 'update')!;
+  const withdraw = rows.find(row => row.change.kind === 'withdraw')!;
+  assert.equal(update.sent, 2);
+  assert.equal(withdraw.sent, 1);
+  assert.equal(withdraw.change.parent, create.op, '禁止按已取消 update 原样发送 withdraw');
+  assert.match(withdraw.blocked_reason || '', /重接/);
+  const issues: string[] = [];
+  assert.deepEqual(latestChanges([create.change, { ...withdraw.change, parent: update.op }], issues), [], '断链撤回必须隐藏原文');
+  assert.ok(issues.length > 0);
+
+  fs.cpSync(a.root, b.root, { recursive: true });
+  select('c1-remove-receiver');
+  const received = await teamLogs('c1-remove-receiver');
+  assert.deepEqual(received.logs, [], '有效重接后接收端应撤回原文');
+});
+
+test('暂停时 pending update 后的 withdraw 同样重接并取消被跨越的旧任务', async () => {
+  const a = await setup('c1-pause-source', '甲');
+  await teamLogs('c1-pause-source', { scope: a.scope, action: 'enable' });
+  const entry = addCaseLog('c1-pause-source', { date, content: '暂停撤回原文', operationId: 'c1-pause-create', authorId: a.authorId });
+  await refreshTeamLogs();
+  fs.renameSync(a.root, a.root + '-offline');
+  updateCaseLog('c1-pause-source', entry.id, { content: '暂停时未发修订' });
+  deleteCaseLog('c1-pause-source', entry.id);
+  await teamLogs('c1-pause-source', { scope: a.scope, action: 'pause' });
+  fs.renameSync(a.root + '-offline', a.root);
+  await refreshTeamLogs();
+  const rows = outbox(entry.id);
+  const create = rows.find(row => row.change.kind === 'create')!;
+  const update = rows.find(row => row.change.kind === 'update')!;
+  const withdraw = rows.find(row => row.change.kind === 'withdraw')!;
+  assert.equal(update.sent, 2, '被后续撤回跨越的 pending update 不得恢复后重发');
+  assert.equal(withdraw.sent, 1);
+  assert.equal(withdraw.change.parent, create.op);
+  await teamLogs('c1-pause-source', { scope: a.scope, action: 'enable' });
+  await refreshTeamLogs();
+  assert.equal(outbox(entry.id).find(row => row.change.kind === 'update')?.sent, 2);
+});
+
+test('从未发布的 create→withdraw 全链 no-op，恢复同步也不得补发原文', async () => {
+  const a = await setup('c1-no-root', '甲');
+  await teamLogs('c1-no-root', { scope: a.scope, action: 'enable' });
+  fs.renameSync(a.root, a.root + '-offline');
+  const entry = addCaseLog('c1-no-root', { date, content: '从未共享的原文', operationId: 'c1-no-root-create', authorId: a.authorId });
+  deleteCaseLog('c1-no-root', entry.id);
+  await teamLogs('c1-no-root', { scope: a.scope, action: 'pause' });
+  fs.renameSync(a.root + '-offline', a.root);
+  await refreshTeamLogs();
+  const rows = outbox(entry.id);
+  assert.equal(rows.find(row => row.change.kind === 'withdraw')?.sent, 2, '无已发布祖先的 withdraw 只能 no-op 隔离');
+  assert.match(rows.find(row => row.change.kind === 'withdraw')?.blocked_reason || '', /无.*发布|没有.*发布/);
+  assert.equal(rows.find(row => row.change.kind === 'create')?.sent, 2, '未发布祖先也必须取消以免恢复后重新出现');
+  assert.equal(fs.existsSync(path.join(a.root, '甲', 'logs')), false);
+  assert.equal(fs.existsSync(path.join(a.root, '甲', 'events', entry.id)), false);
+  await teamLogs('c1-no-root', { scope: a.scope, action: 'enable' });
+  await refreshTeamLogs();
+  assert.equal(fs.existsSync(path.join(a.root, '甲', 'logs')), false);
+});
+
+test('撤回父链无法确定时保持 pending 并产生 issue，不得原样外发', async () => {
+  const a = await setup('c1-unknown-parent', '甲');
+  await teamLogs('c1-unknown-parent', { scope: a.scope, action: 'enable' });
+  const entry = addCaseLog('c1-unknown-parent', { date, content: '父链未知', operationId: 'c1-unknown-create', authorId: a.authorId });
+  await refreshTeamLogs();
+  const create = outbox(entry.id)[0];
+  deleteCaseLog('c1-unknown-parent', entry.id);
+  getDb().prepare('DELETE FROM team_log_outbox WHERE op=?').run(create.op);
+  const view = await teamLogs('c1-unknown-parent');
+  const withdraw = outbox(entry.id)[0];
+  assert.equal(withdraw.sent, 0);
+  assert.ok(view.status.issues.some(issue => /父链|祖先/.test(issue)));
+  assert.equal(view.status.pending, 1);
+  assert.equal(fs.existsSync(path.join(a.root, '甲', 'events', entry.id, withdraw.op + '.json')), false);
 });
 
 test('同名律师缺少 lawyerId 时带 author_id 日志不按姓名共享，legacy 仅人工迁移', async () => {
