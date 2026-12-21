@@ -35,6 +35,17 @@ test('只要已切换整段身份就跳过整行，不把其他案号当本案�
   assert.deepEqual(share([a, b], 0)[1].values, ['', '']);
 });
 
+test('批量离开 dirty 聚合 values、parties 和已核对版本，空白未处理文书不提示', () => {
+  const dirty = (batchModel as unknown as { isBatchDraftingDirty?: (docs: ReturnType<typeof doc>[]) => boolean })
+    .isBatchDraftingDirty;
+  assert.equal(typeof dirty, 'function');
+  const blank = doc('空白', ['申请人：【　】', '【案号】']);
+  assert.equal(dirty!([blank]), false);
+  assert.equal(dirty!([{ ...blank, values: ['甲公司', ''] }]), true);
+  assert.equal(dirty!([{ ...blank, parties: { 0: ['甲公司'] } }]), true);
+  assert.equal(dirty!([{ ...blank, checked: true }]), true);
+});
+
 test('批量逐份生成保留成功文件并展示捕获到的真实 Error.message', async () => {
   const generate = (batchModel as unknown as {
     generateBatchFiles?: (
