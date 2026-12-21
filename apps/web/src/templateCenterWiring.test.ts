@@ -124,6 +124,9 @@ test('Fill 生成 pending 时锁定主体、材料、两类风格与核对框，
   assert.match(html, /<fieldset disabled=""/);
   assert.match(html, /<textarea[^>]*disabled=""[^>]*aria-label="事实与理由 2"/);
   assert.match(html, /<input type="checkbox"[^>]*disabled=""/);
+  assert.match(html, /<button class="selected" disabled="">Word 排版<\/button>/);
+  const download = html.match(/<button[^>]*>(?:(?!<\/button>).)*下载内部草稿<\/button>/)?.[0] || '';
+  assert.match(download, /disabled=""/);
 });
 
 test('AI 修订快捷要求在实际 Presets 组件中响应 pending 锁定', async () => {
