@@ -9,24 +9,41 @@ import { FileTarget, guardFileDrop } from './FileTarget';
 import { PersonalStyle } from './PersonalStyle';
 import { ReferenceStyle } from './ReferenceStyle';
 import { EvidencePanel, type Memory } from './EvidencePanel';
-import { roleAt } from '../../templateEvidence';
+import { canUseWholePartyLine, roleAt } from '../../templateEvidence';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FileText, ArrowLeft, Download, Upload, Search } from 'lucide-react';
-import type { CaseProfile } from '@litigation/shared';
+import type { CaseProfile, DraftingTemplateDocType } from '@litigation/shared';
 import { templateCenter as api, draftingApi } from '../../api';
 import type { Item } from '../../api/templateCenter';
-import { kindOf, fieldsFor } from '../../templateCenter';
+import { docTypeOf, fieldsFor, styleKind } from '../../templateCenter';
 import { LetterWorkspace } from './LetterWorkspace';
 import './templates.css';
 const WordCopy = React.lazy(() => import('./WordCopy'));
 const message = (e: unknown) => (e instanceof Error ? e.message : '请检查本机目录和模板');
-const caption = (name: string) =>
-  kindOf(name) === 'preserve'
+const caption = (item: Item) =>
+  docTypeOf(item) === 'preserve'
     ? '诉中财产保全申请书'
-    : kindOf(name) === 'withdraw'
+    : docTypeOf(item) === 'withdraw'
       ? '撤诉申请书 · 撤回起诉'
-      : name;
+      : item.name;
+type ImportDocTypeChoice = DraftingTemplateDocType | 'auto';
+export function ImportDocTypeSelect({
+  value,
+  onChange,
+}: {
+  value: ImportDocTypeChoice;
+  onChange: (value: ImportDocTypeChoice) => void;
+}) {
+  return (
+    <select aria-label="导入文书类型" value={value} onChange={(e) => onChange(e.target.value as ImportDocTypeChoice)}>
+      <option value="auto">按官方模板自动识别</option>
+      <option value="preserve">诉中财产保全</option>
+      <option value="withdraw">撤回起诉</option>
+      <option value="other">其他文书</option>
+    </select>
+  );
+}
 type Props = { current: CaseProfile | null; close: () => void };
 export function TemplateCenter({ current, close }: Props) {
   return <ScopedTemplates key={current?.caseId || ''} current={current} close={close} />;
@@ -62,7 +79,8 @@ function ScopedTemplates({ current, close }: Props) {
     [note, notify] = useState(''),
     [letter, openLetter] = useState(false),
     [form, open] = useState<{ item: Item; lines: string[] }>(),
-    [custom, group] = useState('我的模板');
+    [custom, group] = useState('我的模板'),
+    [importDocType, chooseDocType] = useState<ImportDocTypeChoice>('auto');
   async function load() {
     set(
       (await api.list()).sort(
@@ -98,7 +116,7 @@ function ScopedTemplates({ current, close }: Props) {
     try {
       for (const f of files) {
         try {
-          if ((await api.add(f, custom.trim() || '我的模板')).added) count++;
+          if ((await api.add(f, custom.trim() || '我的模板', importDocType === 'auto' ? undefined : importDocType)).added) count++;
         } catch (e) {
           failures.push(f.name + '：' + message(e));
         }
@@ -125,14 +143,14 @@ function ScopedTemplates({ current, close }: Props) {
     (i) =>
       (!onlyStars || stars.includes(i.id)) &&
       (!category || category === i.category) &&
-      [caption(i.name), i.name, i.category].join(' ').includes(query.trim()),
+      [caption(i), i.name, i.category].join(' ').includes(query.trim()),
   );
   const categories = [...new Set(library.map((i) => i.category))];
   const card = (i: Item) => (
     <div key={i.id} className="tc-fav-card">
       <button className="tc-card" disabled={pending} onClick={() => select(i)}>
         <FileText />
-        <b>{caption(i.name)}</b>
+        <b>{caption(i)}</b>
         <small>
           {i.category} · {i.count} 个填空
         </small>
@@ -231,6 +249,7 @@ function ScopedTemplates({ current, close }: Props) {
                   onChange={(e) => group(e.target.value)}
                   maxLength={80}
                 />
+                <ImportDocTypeSelect value={importDocType} onChange={chooseDocType} />
                 <FileTarget title="批量导入" disabled={pending} accept=".docx" maxMiB={8} onFiles={upload}>
                   <Upload />
                   批量导入
@@ -247,7 +266,7 @@ function ScopedTemplates({ current, close }: Props) {
                       <b>律师函起草</b>
                       <small>材料梳理 · 金额核对 · AI 审阅</small>
                     </button>
-                    {library.filter((i) => kindOf(i.name) !== 'other').map(card)}
+                    {library.filter((i) => docTypeOf(i) !== 'other').map(card)}
                   </div>
                 </>
               )}
@@ -264,7 +283,7 @@ function ScopedTemplates({ current, close }: Props) {
     document.body,
   );
 }
-function Fill({
+export function Fill({
   item,
   lines,
   current,
@@ -322,9 +341,13 @@ function Fill({
     expand(false);
     panel.current?.scrollTo(0, 0);
   }
-  const kind = kindOf(item.name);
-  const required = kind !== 'other';
-  const [parties, replaceParties] = useState<Record<string, string[]>>(batch?.parties ?? {});
+  const kind = docTypeOf(item);
+  const required = true;
+  const [parties, replaceParties] = useState<Record<string, string[]>>(() =>
+    Object.fromEntries(
+      Object.entries(batch?.parties ?? {}).filter(([row]) => canUseWholePartyLine(lines[Number(row)] || '')),
+    ),
+  );
   const missing =
     values.filter((x, i) => !parties[fields[i].row] && !x.trim()).length +
     Object.values(parties)
@@ -444,14 +467,14 @@ function Fill({
           <ArrowLeft />
           {batch ? '保留填写并返回本组' : '模板库'}
         </button>
-        <b>{caption(item.name)}</b>
+        <b>{caption(item)}</b>
         <small>内部草稿 · 尚余 {missing} 项 · 不自动保存</small>
       </header>
       <div className={'tc-shell tc-fill rev-shell' + (focus ? ' rev-focus' : '')}>
         <aside>
           <h3>材料与参考</h3>
           <PersonalStyle
-            kind={item.name}
+            kind={styleKind(item)}
             draft={prose(values)}
             original={original}
             context={item.name + ' ' + values.join(' ')}
@@ -490,11 +513,12 @@ function Fill({
             <small>按原文填写 · 表格按单元格顺序显示 · 最终版式请看 Word</small>
             {lines.map((line, row) => {
               const role = roleAt(line);
-              if (parties[row]) {
+              const wholeParties = canUseWholePartyLine(line) ? parties[row] : undefined;
+              if (wholeParties) {
                 cursor += fields.filter((f) => f.row === row).length;
                 return (
                   <div className="tc-line" key={row}>
-                    {parties[row].map((n, j) => (
+                    {wholeParties.map((n, j) => (
                       <div key={j}>
                         {role} {j + 1} ·{' '}
                         {/公司|中心|企业|事务所|合作社|研究所|银行|学校|医院|协会|集团|组织/.test(n)
@@ -508,7 +532,7 @@ function Fill({
                           onChange={(e) =>
                             identities(
                               row,
-                              parties[row].map((v, k) => (j === k ? e.target.value : v)),
+                              wholeParties.map((v, k) => (j === k ? e.target.value : v)),
                             )
                           }
                         />
@@ -520,7 +544,7 @@ function Fill({
                             )
                               identities(
                                 row,
-                                parties[row].filter((_, k) => k !== j),
+                                wholeParties.filter((_, k) => k !== j),
                               );
                           }}
                         >
@@ -528,13 +552,13 @@ function Fill({
                         </button>
                       </div>
                     ))}
-                    <button onClick={() => identities(row, [...parties[row], ''])}>＋ 增加{role}</button>
+                    <button onClick={() => identities(row, [...wholeParties, ''])}>＋ 增加{role}</button>
                   </div>
                 );
               }
               return (
                 <div key={row} className="tc-line">
-                  {role && (
+                  {role && canUseWholePartyLine(line) && (
                     <div>
                       <button
                         onClick={() => {

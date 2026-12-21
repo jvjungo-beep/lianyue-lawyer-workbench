@@ -1,7 +1,7 @@
 import type { DraftingTemplateDocType } from '@litigation/shared';
 import type { Item } from './api/templateCenter';
 import { category } from './personalStyle';
-import { roleAt } from './templateEvidence';
+import { roleBefore } from './templateEvidence';
 
 /** @deprecated 新组件应使用 docTypeOf(item)，名称推断仅保留给尚未接线的旧组件。 */
 export function kindOf(name: string) {
@@ -28,7 +28,7 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
       const label = m[0].slice(1, -1).trim();
       const after = line.slice(m.index! + m[0].length);
       const before = line.slice(0, m.index);
-      const role = roleAt(line);
+      const role = roleBefore(line, m.index);
       const hint =
         label ||
         (/身份证号码[：:]$/.test(before)

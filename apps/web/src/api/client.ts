@@ -103,7 +103,8 @@ const workbenchHeaders = (init?: RequestInit) => ({
 async function request(url: string, init?: RequestInit): Promise<Response> {
   try {
     return await fetch(`${BASE}${url}`, { ...init, headers: workbenchHeaders(init) });
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error;
     // Fetch rejections may contain upstream URLs, credentials or implementation details.
     throw new ApiError('请求失败，请检查网络或服务状态。', 0, 'NETWORK_ERROR');
   }
@@ -148,7 +149,8 @@ export async function reqBlob(url: string, init?: RequestInit): Promise<Blob> {
   if (!res.ok) throw await responseError(res);
   try {
     return await res.blob();
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error;
     throw new ApiError('读取下载内容失败，请重试。', res.status, 'BLOB_READ_FAILED');
   }
 }

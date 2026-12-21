@@ -1,7 +1,23 @@
 export type Source = { name: string; text: string; docId?: string };
 export type Hit = { index: number; value: string; quote: string; location: string; source: number };
+export const TEMPLATE_PARTY_ROLES = ['申请人', '被申请人', '原告', '被告', '上诉人', '被上诉人', '申请执行人', '被执行人'] as const;
+const roleNames = [...TEMPLATE_PARTY_ROLES].sort((a, b) => b.length - a.length).join('|');
 export function roleAt(line: string) {
-  return /^(申请人|被申请人|原告|被告|上诉人|被上诉人|申请执行人|被执行人)\s*[：:]\s*【/.exec(line)?.[1] || '';
+  return new RegExp('^(' + roleNames + ')\\s*[：:]\\s*【').exec(line)?.[1] || '';
+}
+
+/** Identify the role label immediately before this placeholder, never a signature/caption role. */
+export function roleBefore(line: string, offset: number) {
+  const before = line.slice(0, offset);
+  return new RegExp('(?:^|[；;，,、\\s])\\s*(' + roleNames + ')\\s*[：:]\\s*$').exec(before)?.[1] || '';
+}
+
+/** A row-level replacement is safe only when every role-labelled slot has the same role. */
+export function canUseWholePartyLine(line: string) {
+  const roles = [...line.matchAll(/【[^【】\n]*】/g)]
+    .map((match) => roleBefore(line, match.index))
+    .filter(Boolean);
+  return new Set(roles).size <= 1;
 }
 export function rank(name: string, file: string) {
   const patterns = [

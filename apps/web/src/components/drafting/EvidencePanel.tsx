@@ -1,7 +1,7 @@
 import { FileTarget } from './FileTarget';
 import React, { useEffect, useState } from 'react';
 import { draftingApi } from '../../api';
-import { evidence, rank, roleAt, type Source, type Hit } from '../../templateEvidence';
+import { evidence, rank, roleAt, canUseWholePartyLine, type Source, type Hit } from '../../templateEvidence';
 import type { fieldsFor } from '../../templateCenter';
 
 import { categories, category } from '../../evidenceReview';
@@ -36,7 +36,8 @@ export function EvidencePanel({ styles, name, scope, lines, fields, values, part
     [reasonIndex, choose] = useState(fields.findIndex((f) => /理由|事实经过/.test(f.label)));
   const labels = [...fields.map((f) => f.label), '事实摘录（仅作起草依据）'];
   const role = (i: number) => (fields[i] ? roleAt(lines[fields[i].row]) : '');
-  const identity = (i: number) => role(i) && /姓名|名称/.test(labels[i]);
+  const identity = (i: number) =>
+    role(i) && canUseWholePartyLine(lines[fields[i]?.row] || '') && /姓名|名称/.test(labels[i]);
   const key = (i: number) => role(i) + '/' + labels[i];
   const sorted = [...inputs].sort((a, b) => rank(name, b.name) - rank(name, a.name));
   const selected = sorted.filter((x) => x.selected);
