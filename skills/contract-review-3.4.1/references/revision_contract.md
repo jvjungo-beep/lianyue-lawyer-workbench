@@ -4,6 +4,8 @@
 
 风险 evidence_locations 只有原文区间和指纹；计划 edit 的 block_id 为正文XML稳定路径，start/end为该段字符区间，text_sha256为目标原文指纹。append与replace分别建模；没有自动关键词定位的回退路径。
 
+**append 的锚点（schema 2.0 的必填增量）**：每条 append edit 必须带 `anchor`。自动生成时优先取最靠后的连续签名区之前，包括签名主体行、签署/签订日期、“以下为签约/签字盖章”、以及“以上为本合同标准条款部分，以下连接本合同附属条款部分”之类的附件过渡说明。结构为 `{kind:"before_text", block_id, offset, text_sha256, suffix_sha256}`，或找不到签名/附件过渡时 `{kind:"document_end"}`。`text_sha256` 是被锚段落全文指纹，`suffix_sha256` 是从 offset 起的签名/说明区指纹；写回前两者均须匹配，否则拒绝发布。签名与正文同处一个普通文本段时，写回器先在锚点处拆段再插入追加条款；复杂格式段拒绝拆分，不猜测位置。自动生成的追加条款按风险在计划中的顺序排列；人工修改计划时不得改变锚点。**旧版没有 `anchor` 的 append 计划须重新生成，不能直接写入**；纯 replace 计划与 reviewed 机制不变。
+
 ## 人工适配流程
 
 先完成当次合同的立场、模式和圈定范围。读取源文件，重新形成同一版本分析结果，再调用 build_revision_plan；亦可从 --emit-docx 的 emitted.redline.plan 获取待核对计划。

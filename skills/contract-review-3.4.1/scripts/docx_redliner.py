@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 from docx import Document
 from docx.oxml.ns import qn
+from document_model import text_hash
 
 _AUTHOR = "合同审查AI"
 _RT_COMMENTS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
@@ -390,6 +391,80 @@ def _editable(block):
     return not block['in_table']
 
 
+def _split_paragraph_at(paragraph, offset):
+    """Split a plain signature paragraph at a visible-text offset.
+
+    The prefix remains in the original paragraph (and therefore keeps its
+    block id for replace edits); the suffix and formatting properties move to
+    a new following paragraph.  Complex paragraphs are refused rather than
+    guessed at, so a signature can never be silently displaced.
+    """
+    p = paragraph._p
+    children = [c for c in p if c.tag != qn('w:pPr')]
+    if any(c.tag != qn('w:r') or any(g.tag.rsplit('}', 1)[-1] not in ('rPr', 't') for g in c)
+           for c in children):
+        raise ValueError('追加锚点所在的签名段落含复杂格式，不能安全拆分，未发布文件')
+    full = ''.join(_run_text(c) for c in children)
+    if not isinstance(offset, int) or not 0 <= offset <= len(full):
+        raise ValueError('追加锚点偏移无效，未发布文件')
+    if offset == 0:
+        return p
+    if offset == len(full):
+        return None  # insert after the paragraph
+    pos, cut_index, cut_inside = 0, None, None
+    for index, run in enumerate(children):
+        text = _run_text(run)
+        if pos < offset < pos + len(text):
+            cut_index, cut_inside = index, offset - pos
+            break
+        if offset == pos:
+            cut_index = index
+            break
+        pos += len(text)
+    if cut_index is None:
+        if offset == len(full):
+            cut_index = len(children)
+        else:
+            raise ValueError('追加锚点未落在文本边界，未发布文件')
+    tail = None
+    moved = []
+    if cut_inside is not None:
+        run = children[cut_index]
+        tail = deepcopy(run)
+        _set_run_text(tail, _run_text(run)[cut_inside:])
+        _set_run_text(run, _run_text(run)[:cut_inside])
+        moved.extend(children[cut_index + 1:])
+    else:
+        moved.extend(children[cut_index:])
+    new_p = p.makeelement(qn('w:p'), {})
+    ppr = p.find(qn('w:pPr'))
+    if ppr is not None:
+        new_p.append(deepcopy(ppr))
+    if tail is not None:
+        new_p.append(tail)
+    for child in moved:
+        p.remove(child)
+        new_p.append(child)
+    p.addnext(new_p)
+    return new_p
+
+
+def _anchor_state(anchor, by_id):
+    if not isinstance(anchor, dict) or anchor.get('kind') not in ('before_text', 'document_end'):
+        raise ValueError('追加编辑缺少有效锚点，未发布文件')
+    if anchor['kind'] == 'document_end':
+        return None
+    block = by_id.get(anchor.get('block_id'))
+    if block is None or text_hash(block['text']) != anchor.get('text_sha256'):
+        raise ValueError('追加锚点的原文指纹不匹配，未发布文件')
+    offset = anchor.get('offset')
+    if not isinstance(offset, int) or not 0 <= offset <= len(block['text']):
+        raise ValueError('追加锚点偏移无效，未发布文件')
+    if text_hash(block['text'][offset:]) != anchor.get('suffix_sha256'):
+        raise ValueError('追加锚点的签名区指纹不匹配，未发布文件')
+    return block
+
+
 def redline(source_docx, result, out_path, with_comments=True, plan=None):
     from pathlib import Path
     from docx.text.paragraph import Paragraph
@@ -431,7 +506,37 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
     for entry in ready:
         for edit in entry['edits']:
             (additions if edit['action']=='append' else replacements).append((entry,edit))
-    expected={b['block_id']:b['text'] for b in blocks}
+    append_records=[]
+    for entry, edit in additions:
+        anchor=deepcopy(edit.get('anchor'))
+        _anchor_state(anchor, by_id)
+        append_records.append({'entry':entry,'anchor':anchor,'offset':anchor.get('offset',0)})
+    groups={}
+    for index,record in enumerate(append_records):
+        anchor=record['anchor']
+        key=(anchor.get('kind'),anchor.get('block_id'),anchor.get('offset'))
+        groups.setdefault(key,[]).append(index)
+    by_block={}
+    for record in append_records:
+        anchor=record['anchor']
+        if anchor.get('kind')=='before_text':
+            by_block.setdefault(anchor.get('block_id'),set()).add(anchor.get('offset'))
+    if any(len(offsets)>1 for offsets in by_block.values()):
+        raise ValueError('同一段落出现多个不同追加锚点，需先合并修订计划，未发布文件')
+    successors={}
+    # Split before applying replacements: a signature may share a paragraph
+    # with the body (PDF/HTML-to-DOCX samples often do), and after replacement
+    # that paragraph contains w:ins/w:del wrappers that cannot be safely cut.
+    for key,indices in groups.items():
+        anchor=append_records[indices[0]]['anchor']
+        if anchor.get('kind')!='before_text':
+            continue
+        block=by_id[anchor['block_id']]
+        offset=anchor['offset']
+        successor=_split_paragraph_at(Paragraph(block['element'],doc._body),offset)
+        if successor is None:
+            successor=block['element'].getnext()
+        successors[key]=successor
     for entry,edit in sorted(replacements,key=lambda x:(x[1]['block_id'],x[1]['start']),reverse=True):
         block=by_id[edit['block_id']]
         para=Paragraph(block['element'],doc._body)
@@ -439,22 +544,27 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
         if not covered:
             raise ValueError('编辑边界对齐失败，未发布文件')
         inserted=_wrap_del_and_ins(para,covered,entry['revised'])
-        old=expected[edit['block_id']]
-        expected[edit['block_id']]=old[:edit['start']]+entry['revised']+old[edit['end']:]
         if with_comments:
             _mark_comment(inserted,cid)
             comments.append((cid,_comment_body(risks[entry['risk_id']],'已按完整句段修改')))
             cid+=1
-    for entry,edit in additions:
-        p=doc.add_paragraph(); run=p.add_run(entry['revised'])
-        ins=p._p.makeelement(qn('w:ins'),{})
-        for key,val in [('id',_next_id()),('author',_AUTHOR),('date',_iso_now())]:
-            ins.set(qn('w:'+key),val)
-        run._r.addprevious(ins); ins.append(run._r)
-        if with_comments:
-            _mark_comment(ins,cid)
-            comments.append((cid,_comment_body(risks[entry['risk_id']],'文末新增')))
-            cid+=1
+    for key,indices in groups.items():
+        anchor=append_records[indices[0]]['anchor']
+        successor=successors.get(key)
+        for index in indices:
+            entry=append_records[index]['entry']
+            p=doc.add_paragraph(); run=p.add_run(entry['revised'])
+            ins=p._p.makeelement(qn('w:ins'),{})
+            for name,val in [('id',_next_id()),('author',_AUTHOR),('date',_iso_now())]:
+                ins.set(qn('w:'+name),val)
+            run._r.addprevious(ins); ins.append(run._r)
+            if successor is not None:
+                successor.addprevious(p._p)
+            if with_comments:
+                _mark_comment(ins,cid)
+                action='在签名/附件说明前新增' if anchor.get('kind')=='before_text' else '文末新增'
+                comments.append((cid,_comment_body(risks[entry['risk_id']],action)))
+                cid+=1
     if with_comments:
         _add_comments(doc,comments)
     else:
@@ -462,14 +572,10 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
         # 清洁版是终稿：在修订版基础上接受全部修订（含源文档已有修订），再保存。
         _accept_all_revisions(doc)
     _ensure_track_changes(doc,with_comments)
-    expected_text='\n'.join([expected[b['block_id']] for b in blocks if expected[b['block_id']].strip()]
-                            +[entry['revised'] for entry,_ in additions])
-    if not with_comments:
-        # Accepting a tracked-deleted table row/cell removes whole blocks that the
-        # pre-acceptance "final view" still lists. Compare the saved file against the
-        # accepted in-memory document, so that structural acceptance is what is
-        # verified on readback rather than the pre-acceptance block list.
-        expected_text='\n'.join(b['text'] for b in docx_blocks(doc) if b['text'].strip())
+    # Compute the expected final view after replacements, anchored insertions
+    # and (for the clean copy) acceptance.  A pre-edit block list no longer works:
+    # appends may sit before signatures or after structural revision acceptance.
+    expected_text='\n'.join(b['text'] for b in docx_blocks(doc) if b['text'].strip())
     with atomic_output(out_path,[source_docx]) as temporary:
         doc.save(temporary)
         check=Document(temporary)
@@ -519,5 +625,3 @@ def emit_versions(source_docx,result,out_dir=None,plan=None):
                     Path(path).unlink()
             raise
     return {'redline':red,'clean':clean}
-
-

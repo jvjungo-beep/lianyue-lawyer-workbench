@@ -117,10 +117,73 @@ class Redline(unittest.TestCase):
 
     def test_F03_append_readback(self):
         src=self.source('本合同为服务合同。双方按约履行。'); r=self.result(src,'notice_delivery')
+        plan=build_revision_plan(src,r)
+        append_edit=next(e['edits'][0] for e in plan['entries'] if e['risk_id']=='notice_delivery')
+        self.assertEqual(append_edit['anchor']['kind'],'document_end')
         out=dr.redline(str(src),r,str(self.root/'r.docx'),False)
         revised=next(x['revised'] for x in r['risks'] if x['id']=='notice_delivery')
         self.assertEqual(out['appended'],1)
         self.assertEqual(parse_any_file(out['path']),parse_any_file(str(src))+'\n'+revised)
+
+    def test_F03_append_anchor_before_signature_block(self):
+        src=self.source('本合同为买卖合同。\n买方对此概不负责。\n甲方：________\n____年__月__日')
+        r=self.result(src,'excessive_exemption,notice_delivery')
+        plan=build_revision_plan(src,r)
+        entry=next(e for e in plan['entries'] if e['risk_id']=='notice_delivery')
+        anchor=entry['edits'][0]['anchor']
+        self.assertEqual(anchor['kind'],'before_text')
+        self.assertEqual(anchor['offset'],0)
+        out=dr.redline(str(src),r,str(self.root/'signed.docx'),False)
+        self.assertEqual((out['applied'],out['appended']),(1,1))
+        lines=parse_any_file(out['path']).splitlines()
+        notice_index=lines.index(entry['revised'])
+        signature_index=next(i for i,line in enumerate(lines) if line.startswith('甲方：'))
+        self.assertLess(notice_index,signature_index)
+        self.assertGreater(len(lines)-1,signature_index)
+
+    def test_F03_append_anchor_split_inside_paragraph_preserves_replacement(self):
+        src=self.source('本合同为买卖合同。买方对此概不负责。卖方：____ 买方：____')
+        r=self.result(src,'excessive_exemption,notice_delivery')
+        plan=build_revision_plan(src,r)
+        notice=next(e for e in plan['entries'] if e['risk_id']=='notice_delivery')
+        anchor=notice['edits'][0]['anchor']
+        self.assertEqual(anchor['kind'],'before_text')
+        self.assertGreater(anchor['offset'],0)
+        out=dr.redline(str(src),r,str(self.root/'embedded.docx'),False)
+        self.assertEqual((out['applied'],out['appended']),(1,1))
+        text=parse_any_file(out['path'])
+        self.assertNotIn('买方对此概不负责。',text)
+        lines=text.splitlines()
+        self.assertIn(notice['revised'],lines)
+        self.assertLess(lines.index(notice['revised']),next(i for i,line in enumerate(lines) if line.startswith('卖方：')))
+        self.assertTrue(text.endswith('卖方：____ 买方：____'))
+
+    def test_F03_append_anchor_before_attachment_transition(self):
+        src=self.source('本合同为服务合同。双方按约履行。\n（以上为本合同标准条款部分，以下连接本合同附属条款部分）')
+        r=self.result(src,'notice_delivery')
+        plan=build_revision_plan(src,r)
+        notice=next(e for e in plan['entries'] if e['risk_id']=='notice_delivery')
+        anchor=notice['edits'][0]['anchor']
+        self.assertIn('以上为本合同标准条款部分',next(
+            b['text'] for b in self._blocks(src) if b['block_id']==anchor['block_id']))
+        out=dr.redline(str(src),r,str(self.root/'attachment.docx'),False)
+        lines=parse_any_file(out['path']).splitlines()
+        self.assertEqual(lines[-2],notice['revised'])
+        self.assertTrue(lines[-1].startswith('（以上为本合同标准条款部分'))
+
+    def test_F03_tampered_append_anchor_rejected(self):
+        src=self.source('本合同为服务合同。\n甲方：________')
+        r=self.result(src,'notice_delivery')
+        plan=build_revision_plan(src,r)
+        entry=next(e for e in plan['entries'] if e['risk_id']=='notice_delivery')
+        entry['edits'][0]['anchor']['offset']=0
+        entry['edits'][0]['anchor']['block_id']='body/999'
+        with self.assertRaises(ValueError):
+            dr.redline(str(src),r,str(self.root/'tampered.docx'),False,plan)
+        self.assertFalse((self.root/'tampered.docx').exists())
+
+    def _blocks(self,path):
+        return docx_blocks(Document(path))
 
     def test_F10_risk_only_api_denied(self):
         src=self.source('乙方对损失概不负责。'); r=e.analyze(parse_any_file(str(src)),mode='risk-only')

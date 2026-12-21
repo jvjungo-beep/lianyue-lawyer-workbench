@@ -17,6 +17,7 @@ from document_model import sentences, text_hash, file_hash
 from clause_repository import ClauseRepository
 from legal_sources import legal_status
 from safe_io import write_text, preflight
+from clause_reviews import build_clause_reviews
 
 VERSION = '3.4.1'
 DISCLAIMER = '本工具提供规则筛查与修订底稿，不构成签约背书；法律适用及重大合同请由执业律师复核。'
@@ -192,6 +193,60 @@ def analyze(text, my_role='通用', depth='标准', mode='full-fix', fix_items=N
         rule['name'] = '违约金比例待核查（业务筛选）'
         rule['recommendation'] = '总价比例仅作业务筛选，不能据此认定司法上的过高；结合损失和履约等因素核查，不自动改为固定比例。'
         add(rule,[u for u in units if any(u['start']<=m['start']<u['end'] for m in flagged)],manual=True,details=flagged)
+    clause_reviews = build_clause_reviews(text, typ)
+
+    def add_independent_review(review):
+        if review.get('status') == 'reviewed' or not review.get('findings'):
+            return
+        severity = review.get('severity')
+        if severity not in ('high', 'medium', 'low'):
+            severity = 'medium'
+        quotes, locations, seen = [], [], set()
+        for check in review.get('checklist', []):
+            for item in check.get('evidence', []):
+                if not isinstance(item, dict) or not (item.get('end') or 0) > (item.get('start') or 0):
+                    continue
+                key = (item.get('start'), item.get('end'), item.get('text_hash'))
+                if key in seen:
+                    continue
+                seen.add(key)
+                locations.append({k: item[k] for k in ('start', 'end', 'text_hash')})
+                if item.get('quote') and len(quotes) < 4:
+                    quotes.append(item['quote'])
+        suggestions = []
+        for finding in review.get('findings', []):
+            if finding.get('recommendation') and finding['recommendation'] not in suggestions:
+                suggestions.append(finding['recommendation'])
+        legal_basis_text = ('《民法典》第577条、第582条、第583条、第584条、第563条、第566条、第585条：'
+                            '不履行的法定责任、解除与违约金调整；条文、现行效力及个案适用待核验。')
+        legal = legal_status(legal_basis_text)
+        risks.append({
+            'id': review['id'],
+            'category': review['name'],
+            'severity': severity,
+            'matched': quotes or [finding['title'] for finding in review.get('findings', [])[:3]],
+            'anchors': [],
+            'evidence_locations': locations,
+            'missing': False,
+            'manual_only': True,
+            'recommendation': ' '.join(suggestions[:2]) + '（独立审查项；需人工核对，不自动写回。）',
+            'legal_basis': legal['display'],
+            'legal_review': legal,
+            'clause': [],
+            'fix_scope': 'out',
+            'status': 'review_only',
+            'independent_review': True,
+            'review_status': review.get('status'),
+            'review_label': review.get('label'),
+            'details': {
+                'summary': review.get('summary'),
+                'checks': [{'id': c['id'], 'item': c['item'], 'status': c['status'],
+                            'label': c['label'], 'finding': c['finding']} for c in review.get('checklist', [])],
+            },
+        })
+
+    for review in clause_reviews:
+        add_independent_review(review)
     risks.sort(key=lambda r: {'high':0,'medium':1,'low':2}[r['severity']])
     score = min(100,sum(SEVERITY_WEIGHT[r['severity']] for r in risks))
     profile = _TYPE_PROFILE[typ]
@@ -202,6 +257,12 @@ def analyze(text, my_role='通用', depth='标准', mode='full-fix', fix_items=N
         'role':my_role,'review_mode':mode,'contract_type':typ,'type_note':note,'type_candidates':candidates,
         'type_checklist':[{'clause':c,'title':_D_TITLES[c],'points':profile['points'],'status':'pending_review'} for c in profile['d']],
         'fix_warnings':warnings,'key_info':extract_key_info(text),'risks':risks,'penalty_metrics':metrics,
+        'clause_reviews':clause_reviews,
+        'review_scope':{
+            'basis':'送审合同正文最终可见文本（DOCX 正文块；不含未提交附件、页眉页脚、文本框与外部证据）。',
+            'included':['权利义务独立审查','违约责任可操作性独立审查'],
+            'not_reviewed':['主体资格、授权与审批登记','缔约背景、谈判地位与实际履行','未提交的附件/补充协议/担保合同','Word/WPS 桌面人工目视与逐项接受/拒绝'],
+        },
         'reviewed_at':datetime.now().isoformat(timespec='seconds'),'disclaimer':DISCLAIMER})
 
 

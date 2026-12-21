@@ -3,6 +3,76 @@ import re
 from document_model import load_docx, text_hash, file_hash
 
 
+_PARTY_SIGNATURE = (
+    r'(?:甲方|乙方|借款人|贷款人|卖方|买方|出卖人|买受人|出租人|承租人|'
+    r'发包人|承包人|发包方|承包方|委托方|受托方|委托人|受托人|采购方|供应方|定作人|承揽人)'
+)
+_SIGNATURE_PATTERNS = [
+    # Section-opening cues.  They must start the block or follow a sentence
+    # boundary so ordinary "以下称甲方" phrases in the preamble are not anchors.
+    re.compile(r'(?:^|[\n。！？；;])[ \t]*[（(]?\s*以下(?:为|是|系)?[^。\n]{0,30}(?:签约|签署|签字|签章|盖章)[^。\n]{0,12}[）)]?'),
+    re.compile(r'(?:^|[\n。！？；;])[ \t]*[（(]?\s*以上(?:为|是|系)[^。\n]{0,40}(?:标准条款|合同正文)[^。\n]{0,40}'),
+    re.compile(r'(?:^|[\n。！？；;])[ \t]*' + _PARTY_SIGNATURE +
+               r'\s*(?:[（(][^）)\n]{0,30}[）)])?\s*[:：]'),
+    re.compile(r'(?:^|[\n。！？；;])[ \t]*(?:签署|签订|签约)日期\s*[:：]?'),
+    re.compile(r'(?:^|[\n。！？；;])[ \t]*(?:签字|签章|盖章)(?:\s*/\s*(?:签字|签章|盖章))?\s*[:：]'),
+]
+_DATE_ONLY = re.compile(r'^[＿_—\-\s]*(?:\d{4}\s*)?年[＿_—\-\s]*(?:\d{1,2}\s*)?月[＿_—\-\s]*(?:\d{1,2}\s*)?日[ \t]*$')
+
+
+def _signature_match(text):
+    candidates = []
+    for pattern in _SIGNATURE_PATTERNS:
+        candidate = pattern.search(text)
+        if candidate:
+            candidates.append(candidate)
+    if _DATE_ONLY.fullmatch(text.strip()):
+        candidates.append(re.search(r'\S', text))
+    return min(candidates, key=lambda item: item.start()) if candidates else None
+
+
+def _cue_start(text, match):
+    """Return the cue itself, excluding the preceding sentence delimiter."""
+    start = match.start()
+    while start < match.end() and text[start] in '。！？；;\n \t':
+        start += 1
+    return start
+
+
+def find_append_anchor(blocks):
+    """Locate the point immediately before the signature/attachment transition.
+
+    Returns an evidence-bound anchor.  If no signature or attachment transition
+    exists, the only safe fallback is the very end of the document.
+    """
+    candidates = []
+    seen_tail = False
+    for index in range(len(blocks) - 1, -1, -1):
+        block = blocks[index]
+        text = block['text']
+        if not text.strip():
+            continue
+        match = _signature_match(text)
+        if match:
+            seen_tail = True
+            candidates.append((index, _cue_start(text, match)))
+            continue
+        if seen_tail:
+            break
+    if not candidates:
+        return {'kind': 'document_end'}
+    index, offset = min(candidates, key=lambda item: (item[0], item[1]))
+    block = blocks[index]
+    suffix = block['text'][offset:]
+    return {
+        'kind': 'before_text',
+        'block_id': block['block_id'],
+        'offset': offset,
+        'text_sha256': block['text_hash'],
+        'suffix_sha256': text_hash(suffix),
+    }
+
+
 def build_revision_plan(source, result):
     if result.get('review_mode') not in ('full-fix','partial'):
         raise ValueError('仅风险提示或未指定模式的结果不得写回 [F10]')
@@ -19,6 +89,7 @@ def build_revision_plan(source, result):
         offsets.append((start,start+len(b['text']),b))
         start+=len(b['text'])+1
     entries=[]
+    append_anchor = None
     for risk in result.get('risks',[]):
         if risk.get('fix_scope')!='in':
             continue
@@ -34,7 +105,9 @@ def build_revision_plan(source, result):
         if len(risk.get('standard_clauses',[]))>1:
             issues.append('多条标准条款组合需审核适用范围')
         if risk.get('missing'):
-            edits.append({'action':'append'})
+            if append_anchor is None:
+                append_anchor = find_append_anchor(blocks)
+            edits.append({'action':'append','anchor':append_anchor})
         else:
             for loc in risk.get('evidence_locations',[]):
                 a,z=loc.get('start'),loc.get('end')
@@ -44,8 +117,12 @@ def build_revision_plan(source, result):
                 if not target:
                     issues.append('跨段落证据需要人工定位'); continue
                 lo,b=target
+                # Independent review notes are read-only findings, not an
+                # instruction to preserve an overlapping clause.  They must
+                # not silently veto a verified replacement in the edit plan.
                 if any(max(a,other['start'])<min(z,other['end']) for r in result.get('risks',[])
-                       if r.get('fix_scope')=='out' for other in r.get('evidence_locations',[])):
+                       if r.get('fix_scope')=='out' and not r.get('independent_review')
+                       for other in r.get('evidence_locations',[])):
                     issues.append('目标与圈外风险共享句段，需缩小分析单元后再审查')
                 # Match a whole sentence; no keyword-to-clause expansion in the writer.
                 if (a>lo and text[a-1] not in '。！？；;\n') or (z<lo+len(b['text']) and text[z-1] not in '。！？；;\n'):
