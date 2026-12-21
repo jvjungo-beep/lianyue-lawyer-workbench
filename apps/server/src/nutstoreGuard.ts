@@ -17,7 +17,7 @@ const IGNORED_EXACT_NAMES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
 const CONFLICT_COPY_RE = /(?:\(\s*[^()]*冲突副本[^()]*\)|冲突副本|conflicted copy)/iu;
 const TEMP_SUFFIX_RE = /\.(?:tmp|partial|writing|crdownload|part)$/i;
 
-const NON_FILE_URI_RE = /[a-z][a-z0-9+.-]{1,}:\/\/[^\s"'<>]*/giu;
+const NON_FILE_URI_RE = /[a-z][a-z0-9+.-]{1,}:\/\/[!-~]*/giu;
 class LocalPathPattern extends RegExp {
   override test(value: string): boolean {
     // 掩码非 file URI，避免把 URI host/path 中的 users、tmp、~ 等当作本机路径。
@@ -28,7 +28,7 @@ class LocalPathPattern extends RegExp {
 }
 
 /** 共享日志与待办共用的本机绝对路径检测；普通 URI、相对路径和案号不属于本机路径。 */
-export const localPath = new LocalPathPattern(/(?:(?<![a-z])[a-z]:[\\/]|\\\\[^\\]+\\|file:\/\/|~(?:[a-z0-9._-]+)?[\\/]|\/\/[^/\s]+[\\/]|(?<![a-z0-9.-])\/(?:Users|Volumes|tmp|var|home|root|etc|opt|mnt|media|srv|usr|private)(?:[\\/]|$)|(?:^|[\s"'（(：:=])\/(?:[^/\s]+\/)+)/iu);
+export const localPath = new LocalPathPattern(/(?:(?<![a-z])[a-z]:[\\/]|\\\\[^\\]+\\|file:\/\/|~(?:[a-z0-9._-]+)?[\\/]|\/\/[^/\s]+[\\/]|\p{Script=Han}\/(?=[a-z0-9._-][^/\s]*[\\/])|(?:^|[\s"'（(：:=])\/(?:[^/\s]+\/)+)/iu);
 
 /** 跨机路径与名称统一转 NFC，避免 macOS NFD 与 Windows NFC 哈希/比对不一致。 */
 export function normalizeSyncPathNFC(targetPath: string): string {
