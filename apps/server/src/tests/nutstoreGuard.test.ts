@@ -13,9 +13,29 @@ import {
   parseMarkdownFrontmatter,
   writeMarkdownFrontmatter
 } from '../nutstoreGuard.js';
+import { localPath } from '../modules/teamCollab/logFiles.js';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-nutstore-guard-'));
 after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+test('共享文本本机路径识别覆盖中文紧邻与 ASCII 冒号，普通业务文本不误报', async () => {
+  for (const unsafe of [
+    '材料紧邻/Users/zhang/案件.pdf',
+    '位置:/Volumes/external 4t/案件/证据.pdf',
+    '目录~/Documents/案件.pdf',
+    'Windows 路径 C:\\Users\\zhang\\案件.pdf',
+    'UNC \\\\server\\share\\案件.pdf',
+    'file:///Users/zhang/案件.pdf'
+  ]) assert.equal(localPath.test(unsafe), true, unsafe);
+  for (const safe of [
+    '普通链接 https://example.com/path/to/resource',
+    '相对路径 案件材料/证据/清单.pdf',
+    './案件材料/清单.pdf',
+    '（2026）京0105民初123号'
+  ]) assert.equal(localPath.test(safe), false, safe);
+  const guard = await import('../nutstoreGuard.js');
+  assert.equal(guard.localPath, localPath, '日志与待办必须共用 nutstoreGuard 公共检测器');
+});
 
 test('坚果云路径检测同时支持注入同步根、Nutstore Files 段与 NFD/NFC 归一', () => {
   const rootNfc = path.join(tmpDir, '团队同步根', '业务总控').normalize('NFC');
