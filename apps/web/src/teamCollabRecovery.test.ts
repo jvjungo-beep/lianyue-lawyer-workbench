@@ -54,7 +54,12 @@ const logRecoveryHelpers = caseLogHelpers as typeof caseLogHelpers & {
       shared: string[];
       status: TeamLogStatus;
     }>
-  ) => Promise<{ logs: CaseLogEntry[]; shared: string[]; status: TeamLogStatus }>;
+  ) => Promise<{
+    logs: CaseLogEntry[];
+    shared: string[];
+    status: TeamLogStatus;
+    scopeRecovered?: boolean;
+  }>;
 };
 
 const members = [
@@ -142,14 +147,37 @@ test('scope 409 只重读无 scope 的权威状态，绝不用旧 scope 重试�
   const recoveredStatus = { ...teamStatus, scope: 'scope-authoritative' };
   const result = await run!('case-recovery', 'scope-before', { action: 'sync' }, async (_caseId, action) => {
     calls.push(action);
-    if (action) throw { status: 409, message: 'scope stale' };
+    if (action) throw { status: 409, message: '记录人、共享目录或案件已变化，请刷新' };
     return { logs: [], shared: ['local-shared-after-pause'], status: recoveredStatus };
   });
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[0], { action: 'sync', scope: 'scope-before' });
   assert.equal(calls[1], undefined);
   assert.equal(result.status.scope, 'scope-authoritative');
+  assert.equal(result.scopeRecovered, true, '调用方必须知道原写操作未执行，不能按成功清态');
   assert.deepEqual(result.shared, ['local-shared-after-pause']);
+});
+
+test('日志内容变化与案件已处理的 409 保留原错误，绝不补读伪装成功', async () => {
+  const run = logRecoveryHelpers.runTeamLogActionWithScopeRecovery;
+  assert.equal(typeof run, 'function');
+  for (const scenario of [
+    { message: '日志内容已变化，请重新预览', action: { action: 'migrate', tokens: ['token-1'] } as const },
+    { message: '该案件已处理或不在待核对列表', action: { action: 'link', portableCaseId: 'portable-1' } as const }
+  ]) {
+    const original = { status: 409, message: scenario.message };
+    const calls: Array<TeamLogAction | undefined> = [];
+    await assert.rejects(
+      run!('case-recovery', 'scope-current', scenario.action, async (_caseId, action) => {
+        calls.push(action);
+        if (action) throw original;
+        return { logs: [], shared: [], status: { ...teamStatus, scope: 'scope-authoritative' } };
+      }),
+      (error) => error === original
+    );
+    assert.equal(calls.length, 1, scenario.message);
+    assert.deepEqual(calls[0], { ...scenario.action, scope: 'scope-current' });
+  }
 });
 
 test('本案未开启同步也能刷新，degraded 与 issues 明确标注离线快照', () => {
