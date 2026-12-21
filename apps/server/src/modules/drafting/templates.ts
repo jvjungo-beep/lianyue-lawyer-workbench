@@ -29,17 +29,24 @@ function unpack(data: Buffer) {
   if (!files[key]) fail('无法读取 DOCX 正文');
   const storyPart = /^word\/(?:document|header\d*|footer\d*|footnotes|endnotes|comments\d*|glossary\/document)\.xml$/i;
   const dangerous =
-    /<w:(?:ins|del|delText|delInstrText|moveFrom|moveTo|moveFromRangeStart|moveFromRangeEnd|moveToRangeStart|moveToRangeEnd|customXmlInsRangeStart|customXmlInsRangeEnd|customXmlDelRangeStart|customXmlDelRangeEnd|customXmlMoveFromRangeStart|customXmlMoveFromRangeEnd|customXmlMoveToRangeStart|customXmlMoveToRangeEnd|cellIns|cellDel|cellMerge|numberingChange|[a-z]+PrChange|txbxContent|vanish|webHidden|specVanish|altChunk|fldSimple|fldChar|instrText)\b|<(?:v:textbox|wps:txbx)\b/i;
+    /<(?:[a-z_][\w.-]*:)?(?:ins|del|delText|delInstrText|moveFrom|moveTo|moveFromRangeStart|moveFromRangeEnd|moveToRangeStart|moveToRangeEnd|customXmlInsRangeStart|customXmlInsRangeEnd|customXmlDelRangeStart|customXmlDelRangeEnd|customXmlMoveFromRangeStart|customXmlMoveFromRangeEnd|customXmlMoveToRangeStart|customXmlMoveToRangeEnd|cellIns|cellDel|cellMerge|txbxContent|textbox|txbx|vanish|webHidden|specVanish|altChunk|fldSimple|fldChar|instrText)\b|<(?:[a-z_][\w.-]*:)?[a-z][\w.-]*Change\b/i;
+  // Rendering intentionally supports only the conventional w: prefix; aliases cannot bypass text inspection.
+  const unexpectedWordElement = /<(?!w:)(?:[a-z_][\w.-]*:)?(?:document|body|p|r|t|noBreakHyphen|softHyphen|sym)\b/i;
+  const visibleNonBodyElement = /<(?:[a-z_][\w.-]*:)?(?:noBreakHyphen|softHyphen|sym)\b/i;
   for (const [name, bytes] of Object.entries(files)) {
     if (name.endsWith('.rels') && /TargetMode\s*=\s*["']External/i.test(strFromU8(bytes)))
       fail('请先移除外部链接');
     if (!name.toLowerCase().endsWith('.xml')) continue;
     const partXml = strFromU8(bytes);
     if (/<!DOCTYPE/i.test(partXml)) fail('模板不得包含 DOCTYPE');
-    if (!storyPart.test(name)) continue;
-    if (dangerous.test(partXml)) fail('请先清理修订、隐藏文字、文本框和活动域');
+    const isStoryPart = storyPart.test(name);
+    if ((isStoryPart || /^word\/styles\.xml$/i.test(name)) && dangerous.test(partXml))
+      fail('请先清理修订、隐藏文字、文本框和活动域');
+    if (!isStoryPart) continue;
+    if (unexpectedWordElement.test(partXml)) fail('模板包含无法安全核对的命名空间文本或结构');
     const text = [...partXml.matchAll(runs)].map((match) => decodeXmlEntities(match[2])).join('');
-    if (name !== key && text.trim()) fail('页眉、页脚、脚注、尾注和批注不得保留可见文字');
+    if (name !== key && (text.trim() || visibleNonBodyElement.test(partXml)))
+      fail('页眉、页脚、脚注、尾注和批注不得保留可见文字');
   }
   const xml = strFromU8(files[key]);
   return { files, xml };
