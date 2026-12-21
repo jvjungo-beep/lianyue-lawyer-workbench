@@ -15,7 +15,7 @@
 | F09 报告脱敏，语料只导出类别白名单 | 回归 | scripts/privacy.py、scripts/corpus_refresh.py | 是 | tests/test_rules.py：test_F09系列 |
 | F10 A模式无修订全文且拒写，B模式圈外拒写 | 回归 | scripts/risk_engine.py、scripts/revision_plan.py | 是 | tests/test_rules.py、tests/test_docx_redliner.py：test_F10系列 |
 | F11 缺修订文不得删除目标 | 回归 | scripts/revision_plan.py、scripts/docx_redliner.py | 是 | tests/test_docx_redliner.py：test_F11_missing_revised_never_deletes |
-| F12 清洁版清除源文档已有批注，修订设置正确 | 回归 | scripts/docx_redliner.py _remove_comments | 是 | tests/test_docx_redliner.py：test_F12系列 |
+| F12 清洁版清除源文档已有批注、接受全部修订，修订/跟踪设置正确 | 回归 | scripts/docx_redliner.py _remove_comments/_accept_all_revisions、scripts/wps_compat.py | 是 | tests/test_docx_redliner.py：test_F12系列；tests/test_wps.py：test_clean_* |
 | F13 常见类型路由及候选证据 | 回归 | scripts/risk_engine.py classify | 是 | tests/test_rules.py：test_F13系列 |
 | F14 比较新增/删除按行计数 | 回归 | scripts/compare.py | 是 | tests/test_rules.py：test_F14_diff_counts |
 | F15 失败非零、JSON落盘、警告跨格式展示 | 回归 | scripts/risk_engine.py、scripts/report_writer.py | 是 | tests/test_rules.py：test_F15系列 |
@@ -23,7 +23,7 @@
 | F17 语料按明确清单递归、排除当前文件、阻止越界 | 回归 | scripts/corpus_refresh.py | 是 | tests/test_rules.py：test_F17系列 |
 | F18 未核实法律仅输出待核状态 | 回归 | scripts/legal_sources.py、scripts/report_writer.py | 是 | tests/test_rules.py：test_F18_law_status_not_asserted |
 | F19 版本和场景一致性及反向测试 | 回归 | scripts/skill_selftest.py | 是 | tests/test_metadata.py：test_F19系列 |
-| WPS审阅设置、批注范围与关系、接受/拒绝后的定位 | 回归 | scripts/wps_compat.py、scripts/docx_redliner.py | 是 | tests/test_wps.py：8项专项测试 |
+| WPS审阅设置、批注范围与关系、接受/拒绝后的定位、清洁版终稿 | 回归 | scripts/wps_compat.py、scripts/docx_redliner.py | 是 | tests/test_wps.py：9项专项测试 |
 | 发布版本、资源、烙印、层级、绑定表、场景存在性 | 检查1 | bin/skill-craft-verify.exe | 是 | Rust verify六项与业务回归分别执行 |
 
 ## 人工核验项

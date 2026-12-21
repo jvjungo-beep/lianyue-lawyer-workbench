@@ -36,7 +36,7 @@ class Redline(unittest.TestCase):
         src=self.source('本合同为服务合同。\n乙方对任何损失概不负责。\n交货地点为北京。')
         r=self.result(src); expected=next(x['revised'] for x in r['risks'] if x['id']=='excessive_exemption')
         digest=file_hash(src); target=self.root/'result.docx'
-        out=dr.redline(str(src),r,str(target),False)
+        out=dr.redline(str(src),r,str(target),True)
         self.assertEqual(out['applied'],1)
         self.assertEqual(parse_any_file(str(target)),f'本合同为服务合同。\n{expected}\n交货地点为北京。')
         self.assertEqual(file_hash(src),digest)
@@ -45,7 +45,7 @@ class Redline(unittest.TestCase):
     def test_full_fix_plan_and_readback(self):
         src=self.source('本合同为服务合同。\n乙方对任何损失概不负责。\n交货地点为北京。')
         r=e.analyze(parse_any_file(str(src)),mode='full-fix')
-        out=dr.redline(str(src),r,str(self.root/'full.docx'),False)
+        out=dr.redline(str(src),r,str(self.root/'full.docx'),True)
         self.assertGreaterEqual(out['applied'],1)
         self.assertTrue(out['readback_verified'])
         self.assertIn('交货地点为北京。',parse_any_file(out['path']))
@@ -176,6 +176,17 @@ class Redline(unittest.TestCase):
         src=self.source('乙方对损失概不负责。')
         out=dr.emit_versions(str(src),self.result(src),str(self.root))
         self.assertEqual(parse_any_file(out['redline']['path']),parse_any_file(out['clean']['path']))
+        with zipfile.ZipFile(out['redline']['path']) as z:
+            red=z.read('word/document.xml')
+            self.assertIn(b'<w:ins',red); self.assertIn(b'<w:del',red)
+            self.assertIn('word/comments.xml',z.namelist())
+        with zipfile.ZipFile(out['clean']['path']) as z:
+            clean=z.read('word/document.xml')
+            self.assertNotIn(b'<w:ins',clean); self.assertNotIn(b'<w:del',clean); self.assertNotIn(b'<w:delText',clean)
+            self.assertNotIn('word/comments.xml',z.namelist())
+        self.assertEqual(out['clean']['compatibility']['insertions'],0)
+        self.assertEqual(out['clean']['compatibility']['deletions'],0)
+        self.assertFalse(out['clean']['compatibility']['tracking_enabled'])
 
 
 if __name__=='__main__':

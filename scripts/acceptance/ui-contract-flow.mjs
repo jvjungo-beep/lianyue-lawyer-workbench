@@ -119,9 +119,12 @@ try {
   if (ins === 0 || del === 0 || comments === 0) {
     throw new Error(`D-D3 核验失败：下载的修订版 w:ins=${ins}、w:del=${del}、批注=${comments}`);
   }
-  if (cleanEntries['word/comments.xml']) throw new Error('清洁版不应带 comments.xml（它是无批注版，仍应保留修订痕迹）');
-  if (countMatches(cleanXml, /<w:ins(?:\s|>)/g) !== ins || countMatches(cleanXml, /<w:del(?:\s|>)/g) !== del) {
-    throw new Error('清洁版与修订版的 w:ins/w:del 数不一致，下载产物疑似不同源');
+  if (cleanEntries['word/comments.xml']) throw new Error('清洁版是最终稿，不应带 comments.xml');
+  if (countMatches(cleanXml, /<w:ins(?:\s|>)/g) !== 0 || countMatches(cleanXml, /<w:del(?:\s|>)/g) !== 0 || /<w:delText(?:\s|>)/.test(cleanXml)) {
+    throw new Error('清洁版应为接受全部修订后的终稿：不得残留 w:ins / w:del / w:delText');
+  }
+  if (!/<w:trackRevisions\b[^>]*w:val="0"/.test(entryText(cleanEntries, 'word/settings.xml'))) {
+    throw new Error('清洁版应关闭修订跟踪（trackRevisions w:val="0"）');
   }
   const originalShape = {
     tables: countMatches(originalXml, /<w:tbl(?:\s|>)/g),
@@ -133,11 +136,18 @@ try {
     headers: Object.keys(redlineEntries).filter((name) => /^word\/header\d+\.xml$/.test(name)).length,
     footers: Object.keys(redlineEntries).filter((name) => /^word\/footer\d+\.xml$/.test(name)).length
   };
-  if (redlineShape.tables < originalShape.tables || redlineShape.headers < originalShape.headers || redlineShape.footers < originalShape.footers) {
-    throw new Error(`修订版丢失复杂格式结构：原=${JSON.stringify(originalShape)}，修订版=${JSON.stringify(redlineShape)}`);
+  const cleanShape = {
+    tables: countMatches(cleanXml, /<w:tbl(?:\s|>)/g),
+    headers: Object.keys(cleanEntries).filter((name) => /^word\/header\d+\.xml$/.test(name)).length,
+    footers: Object.keys(cleanEntries).filter((name) => /^word\/footer\d+\.xml$/.test(name)).length
+  };
+  for (const [label, shape] of [['修订版', redlineShape], ['清洁版', cleanShape]]) {
+    if (shape.tables < originalShape.tables || shape.headers < originalShape.headers || shape.footers < originalShape.footers) {
+      throw new Error(`${label}丢失复杂格式结构：原=${JSON.stringify(originalShape)}，实际=${JSON.stringify(shape)}`);
+    }
   }
-  check('下载 DOCX 独立解包核验：真实修订/批注存在，原表格/页眉/页脚保留', {
-    redline: { ins, del, comments, ...redlineShape }, original: originalShape
+  check('下载 DOCX 独立解包核验：修订版含真实修订/批注，清洁版为接受全部修订的终稿，表格/页眉/页脚保留', {
+    redline: { ins, del, comments, ...redlineShape }, clean: cleanShape, original: originalShape
   });
 
   // D-D4: link existing case, after explicit confirmation.

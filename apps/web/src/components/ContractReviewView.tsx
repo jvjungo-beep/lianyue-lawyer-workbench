@@ -283,7 +283,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
       {review.cleanAvailable && (
         <a
           href={api.contractReviewDownloadUrl(review.id, 'clean')}
-          title="无批注版：仍保留 w:ins / w:del 修订痕迹，仅移除批注"
+          title="最终稿：已接受全部修订并移除所有批注，不含 w:ins / w:del 修订痕迹"
           className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
         >
           <Download className="h-3.5 w-3.5" />

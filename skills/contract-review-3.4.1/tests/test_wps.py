@@ -8,6 +8,7 @@ from zipfile import ZipFile
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from docx import Document
 from docx.oxml.ns import qn
+from docx.oxml import OxmlElement
 from lxml import etree
 import docx_redliner as dr
 from file_parser import parse_any_file
@@ -72,11 +73,46 @@ class WPS(unittest.TestCase):
         self.assertEqual(comments.find('.//'+qn('w:pStyle')).get(qn('w:val')),'CommentText')
         self.assertEqual(comments.find('.//'+qn('w:sz')).get(qn('w:val')),'21')
 
-    def test_clean_has_no_comments_and_keeps_visible_revisions(self):
+    def test_clean_accepts_all_revisions_and_removes_comments(self):
         out=self.write(False); info=out['compatibility']
-        self.assertEqual(info['comments'],0); self.assertEqual(info['insertions'],1); self.assertEqual(info['deletions'],1)
+        self.assertEqual(info['comments'],0); self.assertEqual(info['insertions'],0); self.assertEqual(info['deletions'],0)
+        self.assertFalse(info['tracking_enabled'])
+        root=self.xml(out['path'],'document')
+        self.assertFalse(root.xpath('.//w:ins|.//w:del|.//w:delText',namespaces=NS))
+        txt=parse_any_file(out['path'])
+        self.assertIn('保留内容。',txt)
+        self.assertNotIn('乙方对任何损失概不负责。',txt)
         se=self.xml(out['path'],'settings')
         self.assertEqual(se.find(qn('w:revisionView')).get(qn('w:comments')),'0')
+        self.assertEqual(se.find(qn('w:revisionView')).get(qn('w:markup')),'0')
+        self.assertIn(se.find(qn('w:trackRevisions')).get(qn('w:val')),('0','false','off'))
+
+    def test_clean_accepts_preexisting_body_and_header_revisions(self):
+        d=Document(self.src)
+        seq=[0]
+        def rev(tag,text,child_tag='w:t'):
+            seq[0]+=1
+            node=OxmlElement(tag); node.set(qn('w:id'),str(700+seq[0])); node.set(qn('w:author'),'原审阅人'); node.set(qn('w:date'),'2026-01-01T00:00:00Z')
+            r=OxmlElement('w:r'); t=OxmlElement(child_tag); t.text=text; r.append(t); node.append(r); return node
+        p=d.add_paragraph('原有内容。')
+        p._p.append(rev('w:ins','插入保留。'))
+        p._p.append(rev('w:del','删除去掉。','w:delText'))
+        p._p.append(rev('w:ins','末尾新增。'))
+        hp=d.sections[0].header.paragraphs[0]
+        hp._p.append(rev('w:ins','页眉插入保留。'))
+        d.save(self.src)
+        out=self.write(False)
+        txt=parse_any_file(out['path'])
+        self.assertIn('插入保留。',txt); self.assertNotIn('删除去掉。',txt); self.assertIn('末尾新增。',txt)
+        root=self.xml(out['path'],'document')
+        self.assertFalse(root.xpath('.//w:ins|.//w:del|.//w:delText',namespaces=NS))
+        with ZipFile(out['path']) as z:
+            headers=[n for n in z.namelist() if n.startswith('word/header') and n.endswith('.xml')]
+            self.assertTrue(headers)
+            header_text=''.join(''.join(etree.fromstring(z.read(n)).itertext()) for n in headers)
+            self.assertIn('页眉插入保留。',header_text)
+            for n in headers:
+                self.assertFalse(etree.fromstring(z.read(n)).xpath('.//w:ins|.//w:del',namespaces=NS))
 
     def test_existing_comment_preserved_and_ids_distinct(self):
         d=Document(self.src); d.add_comment(d.paragraphs[1].runs,text='原有批注',author='原审阅人'); d.save(self.src)

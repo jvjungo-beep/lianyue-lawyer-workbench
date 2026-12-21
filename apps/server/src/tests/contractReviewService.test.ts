@@ -133,7 +133,14 @@ test('HTTP 上传合成合同：生成真实 w:ins/w:del/批注 DOCX；不建正
   assert.equal(cleanDownload.statusCode, 200);
   const cleanEntries = unzipSync(new Uint8Array(cleanDownload.rawPayload));
   assert.equal(Boolean(cleanEntries['word/comments.xml']), false, '清洁版不应保留批注');
-  assert.match(strFromU8(cleanEntries['word/document.xml']), /<w:ins(?:\s|>)/, '清洁版仍保留修订痕迹，与修订版可见文本一致');
+  const cleanXml = strFromU8(cleanEntries['word/document.xml']);
+  assert.doesNotMatch(cleanXml, /<w:ins(?:\s|>)/, '清洁版是接受全部修订后的终稿，不应残留 w:ins');
+  assert.doesNotMatch(cleanXml, /<w:del(?:\s|>)/, '清洁版是接受全部修订后的终稿，不应残留 w:del');
+  assert.doesNotMatch(cleanXml, /<w:delText(?:\s|>)/, '清洁版不应残留被删除文字');
+  assert.doesNotMatch(cleanXml, /commentReference|commentRangeStart|commentRangeEnd/, '清洁版不应残留批注锚点');
+  assert.ok(cleanEntries['word/settings.xml'] && strFromU8(cleanEntries['word/settings.xml']).includes('<w:trackRevisions w:val="0"/>'), '清洁版应关闭修订跟踪');
+  assert.match(cleanXml, /本合同为服务合同。/, '清洁版必须保留未改动的原文');
+  assert.match(cleanXml, /交货地点为北京。/, '清洁版必须保留未改动的原文');
 
   const expectedSha = crypto.createHash('sha256').update(contract).digest('hex');
   const reportDownload = await app.inject({ method: 'GET', url: `/api/contract-reviews/${reviewId}/download?kind=report` });

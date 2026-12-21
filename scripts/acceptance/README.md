@@ -30,7 +30,7 @@ node scripts/acceptance/ui-contract-flow.mjs
 可选：`OUT_DIR`（默认 `os.tmpdir()/lianyue-ui-contract-acceptance`）、`CHROME_PATH`、`RUN_ID`（缺省为时间戳；用于生成唯一的临时项目名/新常法容器名，避免重复运行重名）。
 
 核验：顶栏进入合同审查、失败横幅（若有）、真实浏览器下载 redline/clean/report、转正二次确认（关联已有案件）、刷新后状态保持、重新上传并调用技能成功、新建常年顾问容器（`businessCategory=retainer`）且两条审查记录关联、浏览器 console/pageerror 为 0。输出 `contract-ui-report.json` 与截图到 `OUT_DIR`（脱敏）。
-说明：下载的“清洁版”是**无批注版**，仍保留 `w:ins` / `w:del` 修订痕迹（与修订版可见文本一致），不是“已接受全部修订”的终稿；界面上已加 `title` 提示。
+说明：下载的“清洁版”是**最终稿**——在修订版基础上接受全部修订并去除所有批注，不含 `w:ins` / `w:del` 修订痕迹与批注锚点，修订跟踪已关闭；需要逐项比对时下载修订版。脚本会独立解包核验两者差异。
 
 ## 2. 事实梳理 UI 走查：`ui-facts-flow.mjs`
 

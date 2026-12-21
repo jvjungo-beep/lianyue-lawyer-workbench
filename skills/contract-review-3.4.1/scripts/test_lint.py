@@ -5,7 +5,7 @@
   tests/test_rules.py         规则守卫正反例、WP1 条款库验收样例、WP3 整改动作规则、
                               WP4.1 batch 列结构、脱敏与输出链路、三模式渲染、类型感知；
   tests/test_docx_redliner.py docx 修订写回器（v3.3.0）：w:ins/w:del 修订痕迹、
-                              comments 批注、清洁版无批注、定位失败降级、partial 圈外不写回。
+                              comments 批注、清洁版无批注且接受全部修订、定位失败降级、partial 圈外不写回。
 本脚本依次透传运行并保持退出码语义：0=全部通过，1=任一失败。
 """
 import os

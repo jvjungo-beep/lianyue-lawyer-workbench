@@ -3,7 +3,7 @@
 """DOCX 修订写回器 3.4.1。
 基于源文件哈希、段落路径与完整句子区间执行已验证的修订计划；
 保留圈外原文，复杂结构或未完成草稿记录为跳过，保存后核对最终可见全文。
-修订版包含批注；清洁版去除所有批注，仍保留修订痕迹。
+修订版包含批注与修订痕迹；清洁版去除所有批注并接受全部修订（最终稿，不含修订痕迹）。
 """
 import os
 import re
@@ -254,6 +254,78 @@ def _remove_comments(doc):
                 part.drop_rel(key)
 
 
+_REVISION_UNWRAP_TAGS = {'ins', 'moveTo', 'customXmlIns'}
+_REVISION_REMOVE_TAGS = {
+    'del', 'moveFrom', 'customXmlDel',
+    'moveFromRangeStart', 'moveFromRangeEnd', 'moveToRangeStart', 'moveToRangeEnd',
+    'customXmlInsRangeStart', 'customXmlInsRangeEnd', 'customXmlDelRangeStart', 'customXmlDelRangeEnd',
+    'customXmlMoveFromRangeStart', 'customXmlMoveFromRangeEnd',
+    'customXmlMoveToRangeStart', 'customXmlMoveToRangeEnd',
+    'rPrChange', 'pPrChange', 'sectPrChange', 'tblPrChange', 'tblPrExChange', 'tblGridChange',
+    'trPrChange', 'tcPrChange', 'numberingChange',
+    'cellIns', 'cellDel', 'cellMerge'
+}
+
+
+def _accept_revisions_in_root(root):
+    """Accept all tracked revisions inside one XML root (main document, header/footer, etc.).
+
+    Accepting a deletion removes its content; accepting an insertion/move-to unwraps its
+    children into the surrounding paragraph. Property-change history is dropped while
+    the current (outer) properties remain. Tracked-deleted table rows/cells are removed.
+    """
+    def local(el):
+        return el.tag.rsplit('}', 1)[-1] if isinstance(el.tag, str) and '}' in el.tag else ''
+
+    # Tracked row deletion: <w:trPr><w:del .../></w:trPr>. Must run before generic w:del removal.
+    for el in list(root.iter()):
+        if local(el) != 'del':
+            continue
+        parent = el.getparent()
+        if parent is not None and local(parent) == 'trPr':
+            row = parent.getparent()
+            if row is not None and row.getparent() is not None:
+                row.getparent().remove(row)
+    # Tracked cell deletion: <w:tcPr><w:cellDel .../></w:tcPr>.
+    for el in list(root.iter()):
+        if local(el) != 'cellDel':
+            continue
+        parent = el.getparent()
+        if parent is not None and local(parent) == 'tcPr':
+            cell = parent.getparent()
+            if cell is not None and cell.getparent() is not None:
+                cell.getparent().remove(cell)
+
+    # Document-order pass: unwrap kept content, remove deleted content / change history / markers.
+    for el in list(root.iter()):
+        if el.getparent() is None:
+            continue
+        name = local(el)
+        if name in _REVISION_UNWRAP_TAGS:
+            parent = el.getparent()
+            index = parent.index(el)
+            for child in list(el):
+                parent.insert(index, child)
+                index += 1
+            parent.remove(el)
+        elif name in _REVISION_REMOVE_TAGS:
+            el.getparent().remove(el)
+
+
+def _accept_all_revisions(doc):
+    """Accept revisions in the main document and every XML story part (headers/footers/notes)."""
+    roots = []
+    seen = set()
+    for part in [doc.part, *doc.part.package.parts]:
+        element = getattr(part, 'element', None)
+        if element is None or id(element) in seen:
+            continue
+        seen.add(id(element))
+        roots.append(element)
+    for root in roots:
+        _accept_revisions_in_root(root)
+
+
 def _editable(block):
     """Only direct, plain text runs. Complex content is never split or duplicated."""
     allowed={'p','pPr','r','rPr','t'}
@@ -338,6 +410,8 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
         _add_comments(doc,comments)
     else:
         _remove_comments(doc)
+        # 清洁版是终稿：在修订版基础上接受全部修订（含源文档已有修订），再保存。
+        _accept_all_revisions(doc)
     _ensure_track_changes(doc,with_comments)
     expected_text='\n'.join([expected[b['block_id']] for b in blocks if expected[b['block_id']].strip()]
                             +[entry['revised'] for entry,_ in additions])
