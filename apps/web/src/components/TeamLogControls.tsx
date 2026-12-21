@@ -37,7 +37,9 @@ export function TeamLogControls({ caseId, author, revision, onRecords, initialSt
       if (seq.current !== id) return;
       setState(res.status);
       onRecords({ caseId, logs: res.logs, shared: res.shared });
-      setError('');
+      setError(action && res.scopeRecovered
+        ? '原操作未执行，已刷新，请重新核对。'
+        : '');
       setTokens([]);
     } catch (e) {
       if (seq.current === id) setError(e instanceof Error ? e.message : '读取团队日志失败');

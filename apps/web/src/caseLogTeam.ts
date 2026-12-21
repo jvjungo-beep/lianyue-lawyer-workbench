@@ -43,22 +43,42 @@ export interface TeamLogQueryResult {
   status: TeamLogStatus;
 }
 
-function isScopeConflict(error: unknown): boolean {
-  return Boolean(error && typeof error === 'object' && (error as { status?: unknown }).status === 409);
+export interface TeamLogRunResult extends TeamLogQueryResult {
+  /** true 表示原 action 未执行，仅完成了无 action 的权威读取。 */
+  scopeRecovered: boolean;
 }
 
-/** scope 失效只补一次无 action/scope 的权威读取；原写操作绝不按旧 scope 自动重放。 */
+const TEAM_LOG_SCOPE_CONFLICT_MESSAGES = new Set([
+  '记录人、共享目录或案件已变化，请刷新',
+  '记录人已变化，请刷新',
+  '共享目录已变化，请刷新',
+  '案件已变化，请刷新',
+  '台账已切换',
+  '台账已切换，请刷新'
+]);
+
+function isScopeConflict(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { status?: unknown; message?: unknown };
+  return candidate.status === 409
+    && typeof candidate.message === 'string'
+    && TEAM_LOG_SCOPE_CONFLICT_MESSAGES.has(candidate.message.trim());
+}
+
+/** 只有明确的身份/目录/案件/台账 scope 失效才补读；其他 409 原样抛出。 */
 export async function runTeamLogActionWithScopeRecovery(
   caseId: string,
   scope: string | undefined,
   action: Omit<TeamLogAction, 'scope'> | undefined,
   request: (caseId: string, action?: TeamLogAction) => Promise<TeamLogQueryResult>
-): Promise<TeamLogQueryResult> {
+): Promise<TeamLogRunResult> {
   try {
-    return await request(caseId, action ? { ...action, scope: scope || '' } : undefined);
+    const result = await request(caseId, action ? { ...action, scope: scope || '' } : undefined);
+    return { ...result, scopeRecovered: false };
   } catch (error) {
     if (!action || !isScopeConflict(error)) throw error;
-    return request(caseId, undefined);
+    const refreshed = await request(caseId, undefined);
+    return { ...refreshed, scopeRecovered: true };
   }
 }
 
