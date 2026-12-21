@@ -5,6 +5,7 @@ import { ApiError, api } from '../api';
 
 interface DeadlineEditorModalProps {
   deadline: DeadlineRecord;
+  focusDate?: boolean;
   onClose: () => void;
   onSaved: (deadline: DeadlineRecord) => void;
   onDeleted: (result: DeadlineDeleteResult) => void;
@@ -23,7 +24,7 @@ function mutationFailure(action: '修改' | '删除', error: unknown): { message
   return { message: `${action}失败，${error instanceof Error ? error.message : String(error)}` };
 }
 
-export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadline, onClose, onSaved, onDeleted, onRefresh, onNotify }) => {
+export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadline, focusDate = false, onClose, onSaved, onDeleted, onRefresh, onNotify }) => {
   const [form, setForm] = useState({
     title: deadline.title, eventType: deadline.eventType, eventDate: deadline.eventDate,
     eventTime: deadline.eventTime || '', place: deadline.place || '', owner: deadline.owner || '',
@@ -95,7 +96,7 @@ export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadli
         </div>
         <div className="grid grid-cols-1 gap-3 p-5 sm:grid-cols-2">
           <label className="text-xs text-slate-600 sm:col-span-2">待办名称
-            <input autoFocus value={form.title} onChange={event => update('title', event.target.value)} className="field-control mt-1 w-full" />
+            <input autoFocus={!focusDate} value={form.title} onChange={event => update('title', event.target.value)} className="field-control mt-1 w-full" />
           </label>
           <label className="text-xs text-slate-600">事项类型
             <input value={form.eventType} onChange={event => update('eventType', event.target.value)} className="field-control mt-1 w-full" />
@@ -104,7 +105,7 @@ export const DeadlineEditorModal: React.FC<DeadlineEditorModalProps> = ({ deadli
             <input value={form.owner} onChange={event => update('owner', event.target.value)} className="field-control mt-1 w-full" />
           </label>
           <label className="text-xs text-slate-600">日期
-            <input type="date" value={form.eventDate} onChange={event => update('eventDate', event.target.value)} className="field-control mt-1 w-full" />
+            <input autoFocus={focusDate} type="date" value={form.eventDate} onChange={event => update('eventDate', event.target.value)} className="field-control mt-1 w-full" />
           </label>
           <label className="text-xs text-slate-600">时间
             <input type="time" value={form.eventTime} onChange={event => update('eventTime', event.target.value)} className="field-control mt-1 w-full" />
