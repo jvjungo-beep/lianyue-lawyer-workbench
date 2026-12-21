@@ -252,6 +252,15 @@ async function run(): Promise<void> {
   await page.waitForTimeout(500);
   assert.equal(await page.getByText('A 的用户消息', { exact: false }).count(), 0);
 
+  await openHistoryAndSelect(page, '线程 A', threadA);
+  await page.unroute(`**/api/cases/${caseId}/messages?*`);
+  await page.route(`**/api/cases/${caseId}/messages?*`, async (route) => {
+    const url = new URL(route.request().url());
+    const threadId = url.searchParams.get('threadId');
+    await new Promise((resolve) => setTimeout(resolve, threadId === threadB ? 450 : 0));
+    await route.continue();
+  });
+  await clickHistoryAndSelect(page, '线程 B');
   await sendAssistant('B 最新线程请求校验', 'B 最新线程请求校验');
   assert.equal(lastChatThreadId, threadB);
 

@@ -115,9 +115,13 @@ export const App: React.FC = () => {
   const [currentRootPath, setCurrentRootPath] = useState<string>('');
   const [documents, setDocuments] = useState<CaseDocument[]>([]);
   const [chatThreads, setChatThreads] = useState<ChatThreadRecord[]>([]);
-  const [activeThreadId, setActiveThreadId] = useState<string>('default');
+  const [activeThreadId, setActiveThreadState] = useState<string>('default');
   const activeThreadRef = useRef(activeThreadId);
   activeThreadRef.current = activeThreadId;
+  const setActiveThread = useCallback((threadId: string) => {
+    activeThreadRef.current = threadId;
+    setActiveThreadState(threadId);
+  }, []);
   const [previousThread, setPreviousThread] = useState<{ id: string; title: string; rounds: number } | null>(null);
   const [composerPrefill, setComposerPrefill] = useState<{ text: string; nonce: number }>();
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
@@ -301,9 +305,11 @@ export const App: React.FC = () => {
   const threadRequest = useCallback((caseId: string, threadId: string) => {
     const request = caseRequest(caseId);
     if (!request) return null;
+    const selection = threadMessagesRef.current.current(caseId, threadId);
+    if (selection.epoch < 0) return null;
     return {
       ...request,
-      selection: threadMessagesRef.current.current(caseId, threadId)
+      selection
     };
   }, [caseRequest]);
 
@@ -334,7 +340,7 @@ export const App: React.FC = () => {
     setCurrentRootPath('');
     setDocuments([]);
     setChatThreads([]);
-    setActiveThreadId('default');
+    setActiveThread('default');
     setPreviousThread(null);
     setTodoPendingCount(0);
     setLogCount(0);
@@ -389,7 +395,7 @@ export const App: React.FC = () => {
         setCurrentRootPath(detail.rootPath);
         setDocuments(caseDocuments);
         setChatThreads(threadRes.threads);
-        setActiveThreadId(initialThreadId);
+        setActiveThread(initialThreadId);
         setPreviousThread(null);
         setViewMode('case');
         setCaseTab(nextTab);
@@ -1007,7 +1013,7 @@ export const App: React.FC = () => {
       try {
         const loaded = await refreshThreadMessages(request);
         if (!req.isCurrent() || !loaded) return;
-        setActiveThreadId(selection.threadId);
+        setActiveThread(selection.threadId);
         setPreviousThread(null);
         setStreamingError(null);
       } catch (err) {
@@ -1039,7 +1045,7 @@ export const App: React.FC = () => {
       if (!req.isCurrent() || !isSelectionCurrent()) return;
       threadMessagesRef.current.select(caseId, thread.id);
       setChatThreads((prev) => [thread, ...prev]);
-      setActiveThreadId(thread.id);
+      setActiveThread(thread.id);
       setPreviousThread(savedPrev);
       setMessages([]);
       setStreamingError(null);
@@ -1100,7 +1106,7 @@ export const App: React.FC = () => {
       const nextSelection = threadMessagesRef.current.select(caseId, nextId);
       const loaded = await refreshThreadMessages({ ...req, selection: nextSelection });
       if (!req.isCurrent() || !loaded) return;
-      setActiveThreadId(nextId);
+      setActiveThread(nextId);
       setPreviousThread(null);
       notify('已删除该条对话');
     } finally {

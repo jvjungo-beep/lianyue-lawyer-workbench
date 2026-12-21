@@ -41,9 +41,13 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
   const author = useWorkAuthor();
   const [localRefresh, setLocalRefresh] = useState(0);
   const [threads, setThreads] = useState<ChatThreadRecord[]>([]);
-  const [activeThreadId, setActiveThreadId] = useState<string>('default');
+  const [activeThreadId, setActiveThreadState] = useState<string>('default');
   const activeThreadRef = useRef(activeThreadId);
   activeThreadRef.current = activeThreadId;
+  const setActiveThread = useCallback((threadId: string) => {
+    activeThreadRef.current = threadId;
+    setActiveThreadState(threadId);
+  }, []);
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
   const [input, setInput] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
@@ -76,7 +80,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
       const targetId = preferredThreadId || (list[0]?.id ?? 'default');
       const { messages: msgs } = await api.listMessages(caseId, 'todos_logs', targetId);
       if (activeCaseRef.current !== caseId || readToken !== threadReadSeqRef.current) return;
-      setActiveThreadId(targetId);
+      setActiveThread(targetId);
       setMessages(msgs.filter((m) => m.caseId === caseId));
     } catch (error) {
       if (activeCaseRef.current === caseId && readToken === threadReadSeqRef.current) {
@@ -104,7 +108,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
     });
     setMessages([]);
     setThreads([]);
-    setActiveThreadId('default');
+    setActiveThread('default');
     setInput('');
     setStreamingError(null);
     setApprovalStates({});
@@ -127,7 +131,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
       try {
         const { messages: msgs } = await api.listMessages(caseId, 'todos_logs', threadId);
         if (activeCaseRef.current === caseId && selection === threadSelectionRef.current && readToken === threadReadSeqRef.current) {
-          setActiveThreadId(threadId);
+          setActiveThread(threadId);
           setMessages(msgs.filter((m) => m.caseId === caseId));
         }
       } catch (error) {
@@ -153,7 +157,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
       const { thread } = await api.createChatThread(caseId, { channel: 'todos_logs' });
       if (activeCaseRef.current !== caseId || selection !== threadSelectionRef.current) return;
       setThreads((prev) => [thread, ...prev]);
-      setActiveThreadId(thread.id);
+      setActiveThread(thread.id);
       setMessages([]);
       onNotify('已开启新的日志助手对话，旧对话已保留在历史中');
     } finally {
