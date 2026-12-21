@@ -124,6 +124,14 @@ test('目录 degraded 时排期创建、办结与拖拽全部锁写并明确提�
   assert.match(html, /团队目录不可用|离线快照/);
 });
 
+test('存在服务端或本地 conflict 时排期创建也整体锁写，不只隐藏冲突卡片', () => {
+  const conflictTodo = makeTodo({ status: 'conflict', active: false });
+  const html = renderSchedule(makeOverview({ activeItems: [], historyItems: [conflictTodo] }));
+  const createButton = html.match(/<button[^>]*>[\s\S]*?新增任务 \/ 派活[\s\S]*?<\/button>/)?.[0] || '';
+  assert.match(createButton, /disabled=""/);
+  assert.match(html, /状态待核对|冲突/);
+});
+
 test('mutation 使旧轮询失效，新读取仍保留独立代际', () => {
   const createGuard = scheduleHelpers.createTeamTodoOverviewGuard;
   assert.equal(typeof createGuard, 'function');
