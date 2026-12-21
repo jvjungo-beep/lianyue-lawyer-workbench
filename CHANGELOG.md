@@ -11,7 +11,7 @@
 - 在 v0.147（`b566914`）基础上并入 B 侧未验收改动：模块 4 合同审查（真修订痕迹、full-fix、临时项目转正）、模块 5 模板留痕治理与《诉讼风险告知书》、模块 6 事实梳理/OCR/复核封存导出/来源引用、模块 7 参考包与门禁、验收脚本与口径文档。
 - 原 WIP 交接：[HANDOVER_WIP_2026-12-20.md](docs/handover/HANDOVER_WIP_2026-12-20.md)、[VERSION_NOTES_WIP_2026-12-20.md](docs/handover/VERSION_NOTES_WIP_2026-12-20.md)；B 侧旧 v0.139–v0.147 交接存档：[docs/handover/b-side-wip/README.md](docs/handover/b-side-wip/README.md)。
 - 整合提交 `f3a8e06`（第一父 `b566914`，第二父 `113290b`）：`pnpm build` exit 0；`pnpm test:all` exit 0（服务端 633/633、Web 123/123、MCP 4/4、Python 141 + 执行计算 1/1、module7 PASS）；隔离合成 UI 走查合同 9/9、事实 4/4。详见 [整合交接](docs/handover/HANDOVER_INTEGRATION_2026-12-21.md) 与 [验收证据](docs/acceptance/2026-12-21/README.md)。
-- 2026-12-21 模块 4 合同审查加固（远端基线锁定不动）：启动中断遗留的 `running` 审查明确收口为 `failed`；失败审查/无成功成果的临时项目不得转正，且不提前复制文件或建案；`new_retainer` 异名重试拒绝；历史记录点击不再二次请求、上传成功后清空文件输入、清洁版标明为无批注版。服务端 635/635（+2）、Web 123/123、MCP 4/4、Python 141+1、module7 PASS；隔离合成 UI 走查 11/11 并独立解包核验 w:ins=5/w:del=1/批注=5、表格/页眉/页脚保留。详见 [模块 4 交接](docs/handover/HANDOVER_M4_2026-12-21.md) 与 [模块 4 验收记录](docs/acceptance/2026-12-21/MODULE4_CONTRACT_REVIEW.md)。
+- 2026-12-21 模块 4 合同审查加固（远端基线锁定不动）：启动中断遗留的 `running` 审查明确收口为 `failed`；失败审查/无成功成果的临时项目不得转正，且不提前复制文件或建案；`new_retainer` 异名重试拒绝；历史记录点击不再二次请求、上传成功后清空文件输入。**清洁版按用户确认修正为修订版的对应终稿：在修订版基础上接受全部修订并去除全部批注，无 `w:ins`/`w:del`/批注锚点，关闭修订跟踪；修订版仍保留真实修订痕迹与批注**（技能 `docx_redliner.py`/`wps_compat.py`、测试与界面 tooltip 同步）。服务端 635/635（+2）、Web 123/123、MCP 4/4、Python 141+1、module7 PASS；技能定向 test_wps 9/9、test_docx_redliner 21/21；隔离合成 UI 走查 11/11：修订版 w:ins=5/w:del=1/批注=5，清洁版无修订无批注且与修订版可见文本一致，表格/页眉/页脚两版均保留。详见 [模块 4 交接](docs/handover/HANDOVER_M4_2026-12-21.md) 与 [模块 4 验收记录](docs/acceptance/2026-12-21/MODULE4_CONTRACT_REVIEW.md)。
 - 本分支未合并 `main`、未打 tag、未发布；真实合同/37 页/律师验收仍待；剩余待办以整合交接与工作区清单为准。
 
 ---
