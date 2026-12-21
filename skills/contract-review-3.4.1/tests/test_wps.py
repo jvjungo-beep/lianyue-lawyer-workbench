@@ -2,6 +2,7 @@
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from copy import deepcopy
 from zipfile import ZipFile
@@ -100,6 +101,8 @@ class WPS(unittest.TestCase):
         p._p.append(rev('w:ins','末尾新增。'))
         hp=d.sections[0].header.paragraphs[0]
         hp._p.append(rev('w:ins','页眉插入保留。'))
+        fp=d.sections[0].footer.paragraphs[0]
+        fp._p.append(rev('w:ins','页脚插入保留。'))
         d.save(self.src)
         out=self.write(False)
         txt=parse_any_file(out['path'])
@@ -113,6 +116,105 @@ class WPS(unittest.TestCase):
             self.assertIn('页眉插入保留。',header_text)
             for n in headers:
                 self.assertFalse(etree.fromstring(z.read(n)).xpath('.//w:ins|.//w:del',namespaces=NS))
+            footers=[n for n in z.namelist() if n.startswith('word/footer') and n.endswith('.xml')]
+            self.assertTrue(footers)
+            footer_text=''.join(''.join(etree.fromstring(z.read(n)).itertext()) for n in footers)
+            self.assertIn('页脚插入保留。',footer_text)
+            for n in footers:
+                self.assertFalse(etree.fromstring(z.read(n)).xpath('.//w:ins|.//w:del',namespaces=NS))
+
+    def test_accept_revision_markup_keeps_current_properties_and_deleted_parts(self):
+        W='http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+        xml=(
+            f'<w:document xmlns:w="{W}"><w:body>'
+            '<w:p><w:pPr><w:jc w:val="center"/>'
+            '<w:numPr><w:numId w:val="1"/><w:numberingChange w:id="29" w:author="审阅人"/></w:numPr>'
+            '<w:pPrChange w:id="1" w:author="审阅人"><w:pPr><w:jc w:val="left"/></w:pPr></w:pPrChange></w:pPr>'
+            '<w:r><w:rPr><w:b/><w:rPrChange w:id="2" w:author="审阅人"><w:rPr/></w:rPrChange></w:rPr><w:t>保留</w:t></w:r>'
+            '<w:ins w:id="3" w:author="审阅人"><w:r><w:rPr><w:i/></w:rPr><w:t>插入</w:t></w:r></w:ins>'
+            '<w:del w:id="4" w:author="审阅人"><w:r><w:delText>删除</w:delText></w:r></w:del>'
+            '<w:moveFrom w:id="5" w:author="审阅人"><w:r><w:delText>移出</w:delText></w:r></w:moveFrom>'
+            '<w:moveTo w:id="6" w:author="审阅人"><w:r><w:t>移入</w:t></w:r></w:moveTo>'
+            '<w:r><w:delText>孤立删除文字</w:delText><w:delInstrText>PAGE</w:delInstrText></w:r>'
+            '<w:moveFromRangeStart w:id="7" w:name="move1" w:colFirst="0" w:colLast="0"/><w:moveFromRangeEnd w:id="8"/>'
+            '<w:moveToRangeStart w:id="9" w:name="move1" w:colFirst="0" w:colLast="0"/><w:moveToRangeEnd w:id="10"/>'
+            '<w:customXmlInsRangeStart w:id="11"/><w:customXmlInsRangeEnd w:id="12"/>'
+            '<w:customXmlDelRangeStart w:id="13"/><w:customXmlDelRangeEnd w:id="14"/>'
+            '<w:customXmlMoveFromRangeStart w:id="15"/><w:customXmlMoveFromRangeEnd w:id="16"/>'
+            '<w:customXmlMoveToRangeStart w:id="17"/><w:customXmlMoveToRangeEnd w:id="18"/>'
+            '</w:p>'
+            '<w:tbl><w:tblPr><w:tblPrChange w:id="19" w:author="审阅人"><w:tblPr/></w:tblPrChange></w:tblPr>'
+            '<w:tblGrid><w:gridCol w:w="100"/><w:tblGridChange w:id="20" w:author="审阅人"><w:tblGrid/></w:tblGridChange></w:tblGrid>'
+            '<w:tr><w:tc><w:tcPr><w:tcPrChange w:id="21" w:author="审阅人"><w:tcPr/></w:tcPrChange></w:tcPr>'
+            '<w:p><w:r><w:t>原格</w:t></w:r></w:p></w:tc></w:tr>'
+            '<w:tr><w:trPr><w:del w:id="22" w:author="审阅人"/></w:trPr><w:tc><w:p><w:r><w:t>删除行</w:t></w:r></w:p></w:tc></w:tr>'
+            '<w:tr><w:tblPrEx><w:tblPrExChange w:id="30" w:author="审阅人"><w:tblPrEx/></w:tblPrExChange></w:tblPrEx>'
+            '<w:trPr><w:ins w:id="23" w:author="审阅人"/><w:trPrChange w:id="24" w:author="审阅人"><w:trPr/></w:trPrChange></w:trPr>'
+            '<w:tc><w:tcPr><w:cellIns w:id="25" w:author="审阅人"/></w:tcPr><w:p><w:r><w:t>保留行</w:t></w:r></w:p></w:tc>'
+            '<w:tc><w:tcPr><w:cellDel w:id="26" w:author="审阅人"/></w:tcPr><w:p><w:r><w:t>删除格</w:t></w:r></w:p></w:tc>'
+            '<w:tc><w:tcPr><w:cellMerge w:id="27" w:author="审阅人" w:vMerge="rest"/></w:tcPr><w:p><w:r><w:t>合并格</w:t></w:r></w:p></w:tc>'
+            '</w:tr></w:tbl>'
+            '<w:sectPr><w:sectPrChange w:id="28" w:author="审阅人"><w:sectPr/></w:sectPrChange></w:sectPr>'
+            '</w:body></w:document>'
+        )
+        root=etree.fromstring(xml.encode('utf-8'))
+        dr._accept_revisions_in_root(root)
+        names={n.tag.rsplit('}',1)[-1] for n in root.iter() if isinstance(n.tag,str)}
+        self.assertFalse(names & {'ins','del','delText','delInstrText','moveFrom','moveTo',
+            'moveFromRangeStart','moveFromRangeEnd','moveToRangeStart','moveToRangeEnd',
+            'customXmlInsRangeStart','customXmlInsRangeEnd','customXmlDelRangeStart','customXmlDelRangeEnd',
+            'customXmlMoveFromRangeStart','customXmlMoveFromRangeEnd','customXmlMoveToRangeStart','customXmlMoveToRangeEnd',
+            'rPrChange','pPrChange','sectPrChange','tblPrChange','tblPrExChange','tblGridChange',
+            'trPrChange','tcPrChange','numberingChange','cellIns','cellDel','cellMerge'})
+        self.assertEqual(''.join(t.text or '' for t in root.iter(qn('w:t'))),'保留插入移入原格保留行合并格')
+        self.assertEqual(root.find('.//'+qn('w:jc')).get(qn('w:val')),'center')
+        self.assertEqual(len(root.findall('.//'+qn('w:b'))),1)
+        self.assertEqual(len(root.findall('.//'+qn('w:i'))),1)
+        self.assertEqual(len(root.findall('.//'+qn('w:tr'))),2)
+        self.assertEqual(len(root.findall('.//'+qn('w:tc'))),3)
+
+    def _add_tracked_notes(self):
+        """Add footnotes.xml and endnotes.xml (generic Part blobs) with tracked changes."""
+        W='http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+        d=Document(self.src)
+        for tag in ('w:footnoteReference','w:endnoteReference'):
+            r=OxmlElement('w:r'); ref=OxmlElement(tag); ref.set(qn('w:id'),'1'); r.append(ref); d.paragraphs[1]._p.append(r)
+        d.save(self.src)
+        with ZipFile(self.src) as z: files={n:z.read(n) for n in z.namelist()}
+        rels=files['word/_rels/document.xml.rels'].decode('utf-8')
+        ct=files['[Content_Types].xml'].decode('utf-8')
+        for i,(kind,label) in enumerate((('footnotes','脚注'),('endnotes','尾注'))):
+            note=kind[:-1]
+            rels=rels.replace('</Relationships>',
+                f'<Relationship Id="rId{kind}9101" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{kind}.xml"/></Relationships>')
+            ct=ct.replace('</Types>',
+                f'<Override PartName="/word/{kind}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/></Types>')
+            files[f'word/{kind}.xml']=(
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                f'<w:{kind} xmlns:w="{W}">'
+                f'<w:{note} w:id="1"><w:p><w:r><w:t>注：</w:t></w:r>'
+                f'<w:ins w:id="{7100+i}" w:author="审阅人" w:date="2026-01-01T00:00:00Z"><w:r><w:t>新增{label}保留</w:t></w:r></w:ins>'
+                f'<w:del w:id="{7200+i}" w:author="审阅人" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>删除{label}文字</w:delText></w:r></w:del>'
+                f'<w:r><w:rPr><w:rPrChange w:id="{7300+i}" w:author="审阅人"><w:rPr/></w:rPrChange></w:rPr><w:t>原{label}</w:t></w:r>'
+                f'</w:p></w:{note}></w:{kind}>').encode('utf-8')
+        files['word/_rels/document.xml.rels']=rels.encode('utf-8')
+        files['[Content_Types].xml']=ct.encode('utf-8')
+        with ZipFile(self.src,'w',zipfile.ZIP_DEFLATED) as z:
+            for name,blob in files.items(): z.writestr(name,blob)
+
+    def test_clean_accepts_footnote_and_endnote_revisions_in_generic_parts(self):
+        self._add_tracked_notes()
+        d=Document(self.src)
+        self.assertEqual(type(d.part.package.parts[[str(p.partname) for p in d.part.package.parts].index('/word/footnotes.xml')]).__name__,'Part')
+        out=self.write(False)
+        with ZipFile(out['path']) as z:
+            for kind,label in (('footnotes','脚注'),('endnotes','尾注')):
+                root=etree.fromstring(z.read('word/'+kind+'.xml'))
+                self.assertFalse(root.xpath('.//w:ins|.//w:del|.//w:delText|.//w:rPrChange',namespaces=NS))
+                text=''.join(t.text or '' for t in root.iter(qn('w:t')))
+                self.assertIn('新增'+label+'保留',text)
+                self.assertNotIn('删除'+label+'文字',text)
+                self.assertIn('原'+label,text)
 
     def test_existing_comment_preserved_and_ids_distinct(self):
         d=Document(self.src); d.add_comment(d.paragraphs[1].runs,text='原有批注',author='原审阅人'); d.save(self.src)
@@ -130,6 +232,18 @@ class WPS(unittest.TestCase):
         ref=d.element.find('.//'+qn('w:commentReference')); cid=ref.get(qn('w:id')); ref.getparent().remove(ref)
         broken=self.root/'broken.docx'; d.save(broken)
         with self.assertRaisesRegex(ValueError,'锚点'): validate_review_package(broken,[cid],True)
+
+    def test_clean_validation_rejects_revision_range_marker_in_any_part(self):
+        out=self.write(False)
+        with ZipFile(out['path']) as z: files={n:z.read(n) for n in z.namelist()}
+        body=files['word/document.xml'].decode('utf-8').replace('</w:body>',
+            '<w:p><w:moveFromRangeStart w:id="99001" w:author="审阅人" w:name="m"/></w:p></w:body>')
+        files['word/document.xml']=body.encode('utf-8')
+        broken=self.root/'broken-range.docx'
+        with ZipFile(broken,'w',zipfile.ZIP_DEFLATED) as z:
+            for name,blob in files.items(): z.writestr(name,blob)
+        with self.assertRaisesRegex(ValueError,'moveFromRangeStart'):
+            validate_review_package(broken,(),False)
 
 
 if __name__=='__main__': unittest.main(verbosity=2)

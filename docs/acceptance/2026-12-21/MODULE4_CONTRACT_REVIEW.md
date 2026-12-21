@@ -13,8 +13,8 @@
 - **清洁版语义修正（对应用户 2026-12-21 纠正）**：用户明确“清洁版是修订版的对应版本——在修订版基础上除去批注、对修订痕迹全部接受”。原技能把清洁版做成“无批注但仍保留修订痕迹”，是错误口径；本轮已改技能本体：
   - `skills/contract-review-3.4.1/scripts/docx_redliner.py`：清洁版分支在 `_remove_comments` 后执行 `_accept_all_revisions`——接受 `w:ins`/`w:moveTo` 为普通正文，移除 `w:del`/`w:moveFrom` 及 `w:delText`，移除范围标记与属性变更历史（`rPrChange`/`pPrChange` 等），并移除被跟踪删除的表格行/单元格；覆盖主文档与页眉/页脚等所有 XML story part。
   - `skills/contract-review-3.4.1/scripts/wps_compat.py`：修订版保持跟踪开启、批注/插入删除显示开启；清洁版关闭修订跟踪（`trackRevisions w:val="0"`）、关闭 markup/comments/insDel 显示，并校验**任意 XML part 不得残留修订标记/批注**；兼容信息 `tracking_enabled=false`、`insertions=0`、`deletions=0`。
-  - `skills/contract-review-3.4.1/tests/test_wps.py`：更新为“清洁版接受全部修订且无批注”，新增“源文档既有正文修订 + 页眉修订也全部接受”的回归（9 项通过）。
-  - `skills/contract-review-3.4.1/tests/test_docx_redliner.py`：会用“原始视图”检查修订的用例改走带批注修订版；双版本用例断言修订版有 `w:ins`/`w:del`/批注，清洁版无修订标记/无批注、可见文本一致（21 项通过）。
+  - `skills/contract-review-3.4.1/tests/test_wps.py`：更新为“清洁版接受全部修订且无批注”，新增“源文档既有正文修订 + 页眉修订也全部接受”的回归；复核加固后再补修订标记全量语义、脚注/尾注 generic Part、残留范围标记校验与页脚回归（**12 项**通过）。
+  - `skills/contract-review-3.4.1/tests/test_docx_redliner.py`：会用“原始视图”检查修订的用例改走带批注修订版；双版本用例断言修订版有 `w:ins`/`w:del`/批注，清洁版无修订标记/无批注、可见文本一致；补被跟踪删除表格行/单元格端到端回归（**22 项**通过）。
   - `SKILL.md`、`references/wps_compatibility.md`、`references/registry.md`、`scripts/test_lint.py` 注释、`CHANGELOG.md` 同步修正清洁版口径。
 - `apps/web/src/components/ContractReviewView.tsx`
   - 点历史记录直接使用列表记录，不再二次请求详情（避免多余往返和旧响应覆盖新选择）。
@@ -36,8 +36,14 @@
 | `pnpm build` | **exit 0**（shared / legal-mcp / server / web） |
 | `pnpm test:all` | **exit 0**：服务端 **635/635**、Web **123/123**、Legal MCP **4/4**、Python 委托生成器 **141** + 执行计算 Node **1/1**、module7 **PASS** |
 | 定向 `contractReviewService.test.ts` | **11/11** 通过 |
-| 技能定向 `tests/test_wps.py` | **9/9** 通过（含清洁版接受全部修订 + 源既有/页眉修订） |
-| 技能定向 `tests/test_docx_redliner.py` | **21/21** 通过（清洁版无修订/无批注、与修订版可见文本一致） |
+| 技能定向 `tests/test_wps.py` | **12/12** 通过（含清洁版接受全部修订 + 源既有正文/页眉/页脚修订、脚注/尾注 generic Part、修订标记全量语义） |
+| 技能定向 `tests/test_docx_redliner.py` | **22/22** 通过（清洁版无修订/无批注、与修订版可见文本一致；被跟踪删除表格行/单元格端到端） |
+
+### 1.1 复核加固（同日晚补，提交见 `git log`）
+
+- 复核发现并修复：旧 `_accept_all_revisions` 只遍历 python-docx 有 `.element` 的部件，`footnotes.xml` / `endnotes.xml` / glossary 等 generic `Part`（只有 blob）漏接受，清洁版校验会报「残留修订痕迹: del,delText,ins」。现在 `_word_xml_roots` 统一取所有 WordprocessingML XML part 的 root 并写回 generic blob；`_w_local` 把修订标记匹配限定在 WordprocessingML 命名空间；显式移除 `w:delText`/`w:delInstrText`；`_remove_comments` 同步覆盖 generic XML part。
+- 复核发现并修复：源文档已有被跟踪删除的表格行/单元格时，接受前 `docx_blocks` 的 final 视图仍列出该块文本，接受后回读缺块 → 旧代码在「写回回读文本不匹配 [F03]」拒绝发布清洁版。清洁版分支改为以接受后的内存文档计算回读期望文本，再保存→重载比较；`wps_compat` 清洁版校验补齐 move/customXml 范围标记，并扫描所有 `word/*.xml` 的批注锚点。
+- 复跑：技能定向 34/34（12+22）；`contractReviewService.test.ts` 11/11。修订版语义未变（真实 `w:ins`/`w:del`、批注、`trackRevisions=1`）。
 
 > 技能自带的 `scripts/test_lint.py` 还包含旧的 Windows PowerShell 启动器用例（本机无 `powershell.exe`）与一条 `/var` vs `/private/var` 路径断言，属环境限制/既有问题；不在根 `test:all` 内，本轮未改这些环境相关断言。
 

@@ -55,8 +55,13 @@ def validate_review_package(path, new_comment_ids=(), with_comments=True):
     """Fail before publication on broken generated IDs, anchors, styles, visibility or clean-version revisions."""
     errors=[]
     revision_locals={'ins','del','delText','delInstrText','moveFrom','moveTo',
+                     'moveFromRangeStart','moveFromRangeEnd','moveToRangeStart','moveToRangeEnd',
+                     'customXmlInsRangeStart','customXmlInsRangeEnd','customXmlDelRangeStart','customXmlDelRangeEnd',
+                     'customXmlMoveFromRangeStart','customXmlMoveFromRangeEnd',
+                     'customXmlMoveToRangeStart','customXmlMoveToRangeEnd',
                      'rPrChange','pPrChange','sectPrChange','tblPrChange','tblPrExChange','tblGridChange',
                      'trPrChange','tcPrChange','numberingChange','cellIns','cellDel','cellMerge'}
+    comment_locals={'commentRangeStart','commentRangeEnd','commentReference'}
     with ZipFile(path) as z:
         main=etree.fromstring(z.read('word/document.xml'))
         settings=etree.fromstring(z.read('word/settings.xml'))
@@ -101,11 +106,10 @@ def validate_review_package(path, new_comment_ids=(), with_comments=True):
                 if not positions[id(nodes[0])]<positions[id(nodes[1])]<positions[id(nodes[2])]: errors.append('批注锚点顺序非法: '+cid)
                 if any(n.getparent().tag!=qn('w:p') for n in nodes[:2]): errors.append('批注范围必须位于段落层: '+cid)
         if not with_comments:
-            if comments or comment_rels or main.xpath('.//w:commentRangeStart|.//w:commentRangeEnd|.//w:commentReference',namespaces=NS):
-                errors.append('清洁版残留批注')
             residual=set()
+            residual_comments=set()
             for name in z.namelist():
-                if not name.startswith('word/') or not name.endswith('.xml') or name=='word/comments.xml':
+                if not name.startswith('word/') or not name.endswith('.xml'):
                     continue
                 try:
                     part=etree.fromstring(z.read(name))
@@ -117,6 +121,10 @@ def validate_review_package(path, new_comment_ids=(), with_comments=True):
                     local=node.tag.rsplit('}',1)[-1]
                     if local in revision_locals:
                         residual.add(local)
+                    elif local in comment_locals:
+                        residual_comments.add(local)
+            if comments or comment_rels or residual_comments:
+                errors.append('清洁版残留批注')
             if residual:
                 errors.append('清洁版残留修订痕迹: '+','.join(sorted(residual)))
         revisions=main.xpath('.//w:ins|.//w:del',namespaces=NS)

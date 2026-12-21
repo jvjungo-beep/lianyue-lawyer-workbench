@@ -23,7 +23,7 @@
 | F17 语料按明确清单递归、排除当前文件、阻止越界 | 回归 | scripts/corpus_refresh.py | 是 | tests/test_rules.py：test_F17系列 |
 | F18 未核实法律仅输出待核状态 | 回归 | scripts/legal_sources.py、scripts/report_writer.py | 是 | tests/test_rules.py：test_F18_law_status_not_asserted |
 | F19 版本和场景一致性及反向测试 | 回归 | scripts/skill_selftest.py | 是 | tests/test_metadata.py：test_F19系列 |
-| WPS审阅设置、批注范围与关系、接受/拒绝后的定位、清洁版终稿 | 回归 | scripts/wps_compat.py、scripts/docx_redliner.py | 是 | tests/test_wps.py：9项专项测试 |
+| WPS审阅设置、批注范围与关系、接受/拒绝后的定位、清洁版终稿 | 回归 | scripts/wps_compat.py、scripts/docx_redliner.py | 是 | tests/test_wps.py：12项专项测试 |
 | 发布版本、资源、烙印、层级、绑定表、场景存在性 | 检查1 | bin/skill-craft-verify.exe | 是 | Rust verify六项与业务回归分别执行 |
 
 ## 人工核验项

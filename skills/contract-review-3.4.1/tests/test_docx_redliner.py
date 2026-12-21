@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from docx import Document
 from docx.oxml.ns import qn
+from docx.oxml import OxmlElement
 import risk_engine as e
 import docx_redliner as dr
 from document_model import file_hash,text_hash,docx_blocks
@@ -187,6 +188,26 @@ class Redline(unittest.TestCase):
         self.assertEqual(out['clean']['compatibility']['insertions'],0)
         self.assertEqual(out['clean']['compatibility']['deletions'],0)
         self.assertFalse(out['clean']['compatibility']['tracking_enabled'])
+
+    def test_clean_accepts_tracked_deleted_table_row_and_cell(self):
+        src=self.source('乙方对任何损失概不负责。\n保留内容。')
+        d=Document(src); table=d.add_table(rows=3,cols=2)
+        for r,texts in enumerate((('表头A','表头B'),('正常格','删除格'),('删除整行','行二'))):
+            for c,text in enumerate(texts): table.cell(r,c).text=text
+        trPr=table.rows[2]._tr.get_or_add_trPr()
+        row_del=OxmlElement('w:del'); row_del.set(qn('w:id'),'501'); row_del.set(qn('w:author'),'原审阅人'); trPr.append(row_del)
+        tcPr=table.cell(1,1)._tc.get_or_add_tcPr()
+        cell_del=OxmlElement('w:cellDel'); cell_del.set(qn('w:id'),'502'); cell_del.set(qn('w:author'),'原审阅人'); tcPr.append(cell_del)
+        d.save(src)
+        r=self.result(src); out=dr.redline(str(src),r,str(self.root/'clean.docx'),False)
+        self.assertEqual(out['applied'],1)
+        revised=next(x['revised'] for x in r['risks'] if x['id']=='excessive_exemption')
+        self.assertEqual(parse_any_file(out['path']),'\n'.join([revised,'保留内容。','表头A','表头B','正常格']))
+        with zipfile.ZipFile(out['path']) as z:
+            xml=z.read('word/document.xml').decode('utf-8')
+            self.assertNotIn('删除整行',xml); self.assertNotIn('删除格',xml)
+            for tag in ('ins','del','delText','cellDel','cellIns','cellMerge'):
+                self.assertNotIn('<w:'+tag,xml)
 
 
 if __name__=='__main__':

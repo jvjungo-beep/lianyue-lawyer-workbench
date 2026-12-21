@@ -16,6 +16,7 @@ from docx.oxml.ns import qn
 _AUTHOR = "合同审查AI"
 _RT_COMMENTS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
 _CT_COMMENTS = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 _IDS = {"next": 9000}  # w:id 计数器（每次写回从文档已有最大 ID 继续）
 
@@ -241,14 +242,69 @@ def _ensure_track_changes(doc, with_comments=True):
     configure_review(doc,with_comments)
 
 
+def _w_local(el):
+    """WordprocessingML local name, or '' for elements in another namespace."""
+    tag = el.tag
+    if not isinstance(tag, str) or not tag.startswith('{'):
+        return ''
+    namespace, _, local = tag[1:].partition('}')
+    if not (namespace == _W_NS or namespace.endswith('/wordprocessingml/main')):
+        return ''
+    return local
+
+
+def _word_xml_roots(doc):
+    """Yield (root, generic_part) for every WordprocessingML XML part in the package.
+
+    python-docx exposes .element only for the parts it knows (main document, headers,
+    footers, settings, numbering ...). Footnotes, endnotes and glossary documents are
+    loaded as generic Part blobs; parse those here so that clean-version acceptance
+    covers every story part, and commit mutations back through generic_part.
+    """
+    from lxml import etree
+    seen, seen_roots = set(), set()
+    for part in [doc.part, *doc.part.package.parts]:
+        if id(part) in seen:
+            continue
+        seen.add(id(part))
+        element = getattr(part, 'element', None)
+        if element is not None:
+            if id(element) in seen_roots:
+                continue
+            seen_roots.add(id(element))
+            yield element, None
+            continue
+        if not str(getattr(part, 'partname', '')).lower().endswith('.xml'):
+            continue
+        blob = getattr(part, 'blob', None)
+        if not isinstance(blob, (bytes, bytearray)) or not blob:
+            continue
+        try:
+            root = etree.fromstring(bytes(blob))
+        except Exception:
+            continue
+        if not _w_local(root):
+            continue
+        yield root, part
+
+
+def _commit_generic_xml(part, root):
+    """Write an accepted revisions tree back into a generic python-docx Part blob."""
+    from lxml import etree
+    part._blob = etree.tostring(root, xml_declaration=True, encoding='UTF-8', standalone=True)
+
+
 def _remove_comments(doc):
     """Remove anchors and standard/extended comment relationships from all XML parts."""
+    for element, part in list(_word_xml_roots(doc)):
+        changed = False
+        for node in list(element.iter()):
+            if _w_local(node) in ('commentRangeStart','commentRangeEnd','commentReference') and node.getparent() is not None:
+                node.getparent().remove(node)
+                changed = True
+        if changed and part is not None:
+            _commit_generic_xml(part, element)
     for part in list(doc.part.package.parts):
-        element=getattr(part,'element',None)
-        if element is not None:
-            for node in list(element.iter()):
-                if node.tag.rsplit('}',1)[-1] in ('commentRangeStart','commentRangeEnd','commentReference') and node.getparent() is not None:
-                    node.getparent().remove(node)
         for key,rel in list(part.rels.items()):
             if 'comment' in rel.reltype.rsplit('/',1)[-1].lower():
                 part.drop_rel(key)
@@ -256,7 +312,7 @@ def _remove_comments(doc):
 
 _REVISION_UNWRAP_TAGS = {'ins', 'moveTo', 'customXmlIns'}
 _REVISION_REMOVE_TAGS = {
-    'del', 'moveFrom', 'customXmlDel',
+    'del', 'delText', 'delInstrText', 'moveFrom', 'customXmlDel',
     'moveFromRangeStart', 'moveFromRangeEnd', 'moveToRangeStart', 'moveToRangeEnd',
     'customXmlInsRangeStart', 'customXmlInsRangeEnd', 'customXmlDelRangeStart', 'customXmlDelRangeEnd',
     'customXmlMoveFromRangeStart', 'customXmlMoveFromRangeEnd',
@@ -274,33 +330,30 @@ def _accept_revisions_in_root(root):
     children into the surrounding paragraph. Property-change history is dropped while
     the current (outer) properties remain. Tracked-deleted table rows/cells are removed.
     """
-    def local(el):
-        return el.tag.rsplit('}', 1)[-1] if isinstance(el.tag, str) and '}' in el.tag else ''
-
     # Tracked row deletion: <w:trPr><w:del .../></w:trPr>. Must run before generic w:del removal.
     for el in list(root.iter()):
-        if local(el) != 'del':
+        if _w_local(el) != 'del':
             continue
         parent = el.getparent()
-        if parent is not None and local(parent) == 'trPr':
+        if parent is not None and _w_local(parent) == 'trPr':
             row = parent.getparent()
-            if row is not None and row.getparent() is not None:
+            if row is not None and _w_local(row) == 'tr' and row.getparent() is not None:
                 row.getparent().remove(row)
     # Tracked cell deletion: <w:tcPr><w:cellDel .../></w:tcPr>.
     for el in list(root.iter()):
-        if local(el) != 'cellDel':
+        if _w_local(el) != 'cellDel':
             continue
         parent = el.getparent()
-        if parent is not None and local(parent) == 'tcPr':
+        if parent is not None and _w_local(parent) == 'tcPr':
             cell = parent.getparent()
-            if cell is not None and cell.getparent() is not None:
+            if cell is not None and _w_local(cell) == 'tc' and cell.getparent() is not None:
                 cell.getparent().remove(cell)
 
     # Document-order pass: unwrap kept content, remove deleted content / change history / markers.
     for el in list(root.iter()):
         if el.getparent() is None:
             continue
-        name = local(el)
+        name = _w_local(el)
         if name in _REVISION_UNWRAP_TAGS:
             parent = el.getparent()
             index = parent.index(el)
@@ -314,16 +367,12 @@ def _accept_revisions_in_root(root):
 
 def _accept_all_revisions(doc):
     """Accept revisions in the main document and every XML story part (headers/footers/notes)."""
-    roots = []
-    seen = set()
-    for part in [doc.part, *doc.part.package.parts]:
-        element = getattr(part, 'element', None)
-        if element is None or id(element) in seen:
-            continue
-        seen.add(id(element))
-        roots.append(element)
-    for root in roots:
+    from lxml import etree
+    for root, part in list(_word_xml_roots(doc)):
+        before = etree.tostring(root) if part is not None else None
         _accept_revisions_in_root(root)
+        if part is not None and etree.tostring(root) != before:
+            _commit_generic_xml(part, root)
 
 
 def _editable(block):
@@ -415,6 +464,12 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
     _ensure_track_changes(doc,with_comments)
     expected_text='\n'.join([expected[b['block_id']] for b in blocks if expected[b['block_id']].strip()]
                             +[entry['revised'] for entry,_ in additions])
+    if not with_comments:
+        # Accepting a tracked-deleted table row/cell removes whole blocks that the
+        # pre-acceptance "final view" still lists. Compare the saved file against the
+        # accepted in-memory document, so that structural acceptance is what is
+        # verified on readback rather than the pre-acceptance block list.
+        expected_text='\n'.join(b['text'] for b in docx_blocks(doc) if b['text'].strip())
     with atomic_output(out_path,[source_docx]) as temporary:
         doc.save(temporary)
         check=Document(temporary)
