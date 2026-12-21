@@ -239,6 +239,55 @@ export function hasTeamTodoDirectoryDegradation(overview: TeamTodoOverview): boo
 
 export type TeamTodoEventDraft = Pick<AddTeamTodoEventInput, 'type'> & Partial<Omit<AddTeamTodoEventInput, 'type' | 'operatorPersonKey' | 'operationId'>>;
 
+/** 排期与待办面板共用同一事件请求契约，避免初始 base 被省略或误用当前最新值。 */
+export function buildTeamTodoEventRequest(
+  todo: TeamTodoItem,
+  input: TeamTodoEventDraft,
+  operatorPersonKey: string,
+  operationId: string
+): AddTeamTodoEventInput {
+  const request: AddTeamTodoEventInput = {
+    type: input.type,
+    operatorPersonKey,
+    operationId,
+    content: input.content,
+    assigneePersonKey: input.assigneePersonKey
+  };
+  if (input.type !== 'comment') {
+    request.requireCurrentBase = true;
+    request.baseStatusEventId = input.baseStatusEventId === undefined
+      ? getTeamTodoBaseStatusEventId(todo) ?? null
+      : input.baseStatusEventId;
+  }
+  return request;
+}
+
+/** currentOperator 必须同时由服务端明确指定，且仍存在于可用成员目录中。 */
+export function getAvailableTeamTodoOperator(overview: TeamTodoOverview | null): string {
+  const current = overview?.currentOperator;
+  if (!current?.available || !current.personKey) return '';
+  return overview?.members.some((member) => member.personKey === current.personKey && member.available)
+    ? current.personKey
+    : '';
+}
+
+/** 创建和事件写入都会推进代际，使此前启动的轮询/刷新无法再覆盖 mutation 快照。 */
+export function createTeamTodoOverviewGuard() {
+  let generation = 0;
+  return {
+    beginRead(): number {
+      generation += 1;
+      return generation;
+    },
+    invalidateReads(): void {
+      generation += 1;
+    },
+    isCurrent(token: number): boolean {
+      return token === generation;
+    }
+  };
+}
+
 /** 缓存完整原事件请求；网络重试不能重新读取新 base，也不能把原动作换成“完成”。 */
 export function reuseTeamTodoEventRequest(
   requests: Record<string, AddTeamTodoEventInput>,
