@@ -216,8 +216,12 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     try {
       return await action();
     } catch (error) {
-      const typed = error as Error & { statusCode?: number };
-      const statusCode = typed.statusCode || 400;
+      const typed = error as Error & { statusCode?: number; code?: string; cause?: { code?: string } };
+      const systemCode = typed.code || typed.cause?.code;
+      const offline = new Set(['ENOENT', 'EACCES', 'EPERM', 'EIO', 'ENOTDIR', 'ENXIO', 'ENODEV', 'ESTALE', 'EBUSY', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT'])
+        .has(systemCode || '');
+      const bindingConflict = /绑定.*冲突|冲突.*绑定/.test(typed.message || '');
+      const statusCode = typed.statusCode || (offline ? 503 : bindingConflict ? 409 : 500);
       return reply.code(statusCode).send({
         error: typed.message || String(error),
         ...(statusCode === 409 ? { code: 'TEAM_TODO_CONFLICT' } : {})
