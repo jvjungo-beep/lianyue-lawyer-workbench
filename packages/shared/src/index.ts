@@ -11,3 +11,4 @@ export * from './caseNumber.js';
 export * from './docKind.js';
 export * from './extraction.js';
 export * from './draftingTemplate.js';
+export * from './personalStyle.js';

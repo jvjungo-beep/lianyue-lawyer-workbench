@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { fail, privateDir } from './index.js';
 import { atomicPublishImmutableFile } from '../../nutstoreGuard.js';
 import { runtimeConfig } from '../../config.js';
+import { isSafePersonalStyleText } from '@litigation/shared';
 const phrase = z.string().trim().min(1).max(120);
 const profile = z
   .object({
@@ -49,7 +50,16 @@ export function styleLibrary(root: string, owner: string, kind: string) {
     },
     save(expected: number, value: z.infer<typeof profile>) {
       if (expected !== latest()) fail('其他窗口已更新风格，请重新打开后核对', 409);
-      atomicPublishImmutableFile(file(expected + 1), JSON.stringify(profile.parse(value)));
+      const parsed = profile.parse(value);
+      if (
+        parsed.phrases.some((text) => !isSafePersonalStyleText(text)) ||
+        parsed.samples.some(
+          (sample) =>
+            !isSafePersonalStyleText(sample.topic) || sample.phrases.some((text) => !isSafePersonalStyleText(text)),
+        )
+      )
+        fail('个人风格仍含专名、数字、案件信息或遮盖符，请重新核对脱敏内容');
+      atomicPublishImmutableFile(file(expected + 1), JSON.stringify(parsed));
       return expected + 1;
     },
   };
@@ -89,7 +99,8 @@ export function registerStyles(app: FastifyInstance) {
         ['-convert', 'txt', '-format', 'doc', '-noload', '-stdin', '-stdout'],
         { timeout: 15000, maxBuffer: 2000000 },
         (err, out) => {
-          if (err || !out.trim()) reject(new Error('旧版文书读取失败，请另存为 DOCX'));
+          if (err || !out.trim())
+            reject(Object.assign(new Error('旧版文书读取失败，请另存为 DOCX'), { statusCode: 422 }));
           else resolve({ text: out.slice(0, 25000) });
         },
       );

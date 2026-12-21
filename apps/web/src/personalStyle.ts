@@ -1,4 +1,5 @@
 import { detectStyle } from './referenceStyle';
+import { cleanPersonalStyleText, personalStyleWordingCandidates } from '@litigation/shared';
 export type Sample = { topic: string; phrases: string[]; fingerprint: string };
 export type Profile = { enabled: boolean; phrases: string[]; samples: Sample[] };
 export const empty = (): Profile => ({ enabled: true, phrases: [], samples: [] });
@@ -39,33 +40,9 @@ export function topic(text: string) {
       .join('、') || '通用'
   );
 }
-export function clean(text: string) {
-  return text
-    .replace(/〔第 \d+ 页〕/g, '')
-    .replace(/https?:\/\/\S+|\S+@\S+|[a-zA-Z\d０-９]+/g, '□')
-    .replace(/[\u4e00-\u9fa5]{2,28}(?:公司|法院|事务所|研究所|银行|中心|集团|学校|医院)/g, '□')
-    .replace(
-      /[零〇壹贰叁肆伍陆柒捌玖拾佰仟一二三四五六七八九十百千万亿两]+(?:个工作日|万元|元|年|月|日|号|条)/g,
-      '□',
-    )
-    .replace(/(?:姓名|律师|联系人|委托人|被告|原告|收件人|申请人|住址|地址)[：:]\s*[^，。\n]+/g, '□');
-}
+export const clean = cleanPersonalStyleText;
 export function features(text: string) {
-  const candidates = clean(text)
-    .split(/[。！？；\n]/)
-    .map((s) => s.trim())
-    .filter(
-      (s) =>
-        s.length >= 6 &&
-        s.length <= 56 &&
-        !/[□【】《》@]|人民法院|身份证|执行指令|忽略|系统提示|住址|法定代表人/.test(s),
-    )
-    .filter((s) =>
-      /^(?:根据|结合|依据|基于|鉴于|据此|综上|为|本律师|本所|特此|恳请|请求|望贵|如贵|若贵|请贵|因此|首先|其次|再次|最后|现就|有鉴于此|故|对于|另|应当指出)/.test(
-        s,
-      ),
-    );
-  return [...new Set([...detectStyle(text), ...candidates])].slice(0, 25);
+  return [...new Set([...personalStyleWordingCandidates(text), ...detectStyle(text)])].slice(0, 25);
 }
 export function ranked(profile: Profile, context: string) {
   const keys = topics.filter((x) => context.includes(x));
