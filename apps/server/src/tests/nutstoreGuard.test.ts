@@ -37,6 +37,28 @@ test('共享文本本机路径识别覆盖中文紧邻与 ASCII 冒号，普通�
   assert.equal(guard.localPath, localPath, '日志与待办必须共用 nutstoreGuard 公共检测器');
 });
 
+test('通用 POSIX、正斜杠 UNC 与 ~user 均按本机路径拦截', () => {
+  for (const unsafe of [
+    '材料紧邻/tmp/案件.pdf',
+    'PATH=/var/folders/abc/证据.pdf',
+    '共享 //server/share/案件.pdf',
+    '~zhang/Documents/案件.pdf',
+    'C://Users/zhang/案件.pdf'
+  ]) assert.equal(localPath.test(unsafe), true, unsafe);
+});
+
+test('非 file 合法 URI 先掩码，URI host 或路径中的路径样文本不误报', () => {
+  for (const safe of [
+    'https://example.com/~/docs',
+    'profile://user/profile',
+    'https://users/path',
+    'HTTPS://example.com/Volumes/external/path',
+    '普通 https://example.com/tmp/案件'
+  ]) assert.equal(localPath.test(safe), false, safe);
+  assert.equal(localPath.test('file:///Users/zhang/案件.pdf'), true);
+  assert.equal(localPath.test('C://Users/zhang/案件.pdf'), true);
+});
+
 test('坚果云路径检测同时支持注入同步根、Nutstore Files 段与 NFD/NFC 归一', () => {
   const rootNfc = path.join(tmpDir, '团队同步根', '业务总控').normalize('NFC');
   const childNfd = path.join(tmpDir, '团队同步根', '业务总控', '日志文件').normalize('NFD');
