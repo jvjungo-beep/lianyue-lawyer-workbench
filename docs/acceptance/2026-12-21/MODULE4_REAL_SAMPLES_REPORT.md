@@ -117,3 +117,8 @@
 5. **自动判型 4/6 为其他协议**（S2/S3/L2/L3）：当前用户可在界面手选正确合同类型规避；是否扩判型规则/词表，请确认。未改。
 6. **结构保留未在本批样本验证**：6 份转存件 original/redline/clean 均 tables=0、headers=0、footers=0；上轮合成复杂 fixture（1/1/1）已走查，但本轮未重跑。若必须用本轮样本证明，需另换带表格/页眉页脚的公开 `.docx` 样本。
 7. 未推送、未合并 `main`、未动 tag、未重启 3090；本轮没有拉取、改动或执行任何远端命令。
+
+
+---
+
+附：审查思路、16 类判断标准与逐份逐项披露见 [MODULE4_REAL_SAMPLES_REVIEW_BASIS.md](./MODULE4_REAL_SAMPLES_REVIEW_BASIS.md)（从 6 份实际底稿 JSON 生成）。
