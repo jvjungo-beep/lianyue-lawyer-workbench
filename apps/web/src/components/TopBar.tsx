@@ -350,19 +350,21 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenContractReview}
-            className={`flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs cursor-pointer ${
-              viewMode === 'contract'
-                ? 'border-[#a61e3c]/30 bg-rose-50 font-medium text-[#9f1e3a]'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-            }`}
-            title="合同审查独立板块（临时项目，不自动建案）"
-          >
-            <FilePenLine className="h-4 w-4" />
-            <span className="hidden lg:inline">合同审查</span>
-          </button>
+          {onOpenContractReview && (
+            <button
+              type="button"
+              onClick={onOpenContractReview}
+              className={`flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs cursor-pointer ${
+                viewMode === 'contract'
+                  ? 'border-[#a61e3c]/30 bg-rose-50 font-medium text-[#9f1e3a]'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+              title="合同审查独立板块（临时项目，不自动建案）"
+            >
+              <FilePenLine className="h-4 w-4" />
+              <span className="hidden lg:inline">合同审查</span>
+            </button>
+          )}
           <AgentApprovalCenter />
           <button
             onClick={openSettingsModal}

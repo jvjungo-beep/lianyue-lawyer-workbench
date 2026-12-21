@@ -1,14 +1,14 @@
 # 模块 4 真实公开样本 · 清理方式与待删清单
 
 > 日期：2026-12-21。状态：**未执行删除，等待用户二次确认**（遵守 `AGENTS.md`：所有删除动作必须先向用户明确告知删除对象并取得二次确认）。
-> 隔离服务（端口 3215）已停止；默认 3090 未触碰。
+> 隔离服务（端口 3215）：2026-12-21 15:40 后为方便用户验收已**临时重启**（只读查看）；验收完成后停掉。默认 3090 未触碰。
 
 ## 待删对象（共 2 项）
 
 | # | 绝对路径 | 体量 | 内容 | 删除依据 |
 | :--- | :--- | :--- | :--- | :--- |
 | 1 | `/private/tmp/lianyue-m4-real-samples-2026-12-21` | 约 75 MB · 181 个文件 | 6 份选中的公开合同样本（`final/`）、转存前的候选来源（`candidates/`、`qdac_all/`、外部下载件）、试跑输出（`trials/`）、来源与哈希元数据（`samples_metadata.json`、`candidates_manifest.json`） | 用户「样本合同用后清理」；这些是公开范本，但不再保留本地副本 |
-| 2 | `/private/tmp/lianyue-m4-real-accept-2026-12-21` | 约 11 MB · 109 个文件 | 隔离 `CASE_STORAGE_ROOT`（SQLite、临时项目、原件副本、转正后案卷副本）、隔离台账、浏览器下载件（18 个）、15 张截图、服务器/走查日志（`server.log`、`ui-script.log`）、`linked_case.json` | 同上；隔离运行数据用完待清 |
+| 2 | `/private/tmp/lianyue-m4-real-accept-2026-12-21` | 约 11 MB · 109 个文件 | 隔离 `CASE_STORAGE_ROOT`（SQLite、临时项目、原件副本、转正后案卷副本）、隔离台账、浏览器下载件（18 个）、17 张截图、服务器/走查日志（`server.log`、`ui-script.log`）、`linked_case.json` | 同上；隔离运行数据用完待清 |
 
 另有少量本轮临时探测文件（可选一并删）：`/tmp/m4health.json`、`/tmp/m4_qdac_probe_response.json`、`/tmp/m4_reviews_after_probe.json`、`/tmp/qdac_sale.html`、`/tmp/qdac_loan.html`、`/tmp/qdac_sfht.html`、`/tmp/lawtime_*.html`、`/tmp/110ask_loan.html`、`/tmp/loan_cq2_text.txt` 等；不属于合同数据主目录，可留可删。
 
@@ -17,12 +17,12 @@
 - `docs/acceptance/2026-12-21/MODULE4_REAL_SAMPLES_REPORT.md`（本报告）
 - `docs/acceptance/2026-12-21/module4-real-samples-ui-report.json`（55 项检查、逐份计数、console=0、错误数组为空；含 reviewId/tempProjectId 但无合同正文、无本机绝对路径）
 - `docs/acceptance/2026-12-21/module4-real-samples-manifest.json`（标题/来源 URL/理由/SHA-256/大小）
-- `docs/acceptance/2026-12-21/module4-real-samples-ui/*.png`（5 张入口/成功/转正截图）
+- `docs/acceptance/2026-12-21/module4-real-samples-ui/*.png`（7 张入口/成功/转正/入口隐藏截图）
 - 既有 `module4-contract-ui-report.json`、`MODULE4_CONTRACT_REVIEW.md` 不变。
 
 ## 清理方式（待你确认后执行）
 
-1. 确认隔离服务已停：此前 `kill` 3215 服务进程（60054/60046）；`curl http://127.0.0.1:3215/api/health` 已不可达。
+1. 确认隔离服务已停：先停掉 3215 的验收临时服务（`curl http://127.0.0.1:3215/api/health` 应不可达）。
 2. 执行（只删除上述两项，均为本次在 `/private/tmp` 新建的隔离目录）：
 
 ```bash

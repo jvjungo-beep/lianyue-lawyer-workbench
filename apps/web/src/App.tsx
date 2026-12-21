@@ -100,8 +100,12 @@ function readPanelPrefs(): PanelPrefs {
 }
 
 export const App: React.FC = () => {
-  const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks' | 'contract'>('today');
+  const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks' | 'contract'>(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('view') === 'contract' ? 'contract' : 'today'
+  );
   const [contractReviewInitialFile, setContractReviewInitialFile] = useState<File | null>(null);
+  // 2026-12-21 用户明确：合同审查入口位置暂不确定、暂不显示；功能仍可经 ?view=contract 验收直链查看。
+  const contractReviewEntryVisible = false;
   const [caseTab, setCaseTab] = useState<CaseWorkspaceTab>(DEFAULT_CASE_TAB);
   const [panelPrefs, setPanelPrefs] = useState<PanelPrefs>(() => readPanelPrefs());
   const [todoPendingCount, setTodoPendingCount] = useState<number>(0);
@@ -1215,9 +1219,7 @@ export const App: React.FC = () => {
           previewDirtyRef.current = false;
           setViewMode('tasks');
         }}
-        onOpenContractReview={() => {
-          openContractReview();
-        }}
+        onOpenContractReview={contractReviewEntryVisible ? () => { openContractReview(); } : undefined}
         onTogglePreview={() => {
           if (showPreview && !confirmLeaveDirtyPreview()) return;
           if (showPreview) previewDirtyRef.current = false;
@@ -1265,7 +1267,7 @@ export const App: React.FC = () => {
           onOpenSyncManager={() => setSyncManagerOpen(true)}
           onOpenCreateCase={() => openCaseIntakeWizard(null)}
           onOpenLocalScan={() => { setLocalScanMode('manual'); setLocalScanOpen(true); }}
-          onOpenContractReview={openContractReview}
+          onOpenContractReview={contractReviewEntryVisible ? openContractReview : undefined}
           onOpenManualRegister={() => setManualRegisterOpen(true)}
           onOpenSuspectAudit={() => setSuspectAuditOpen(true)}
           incrementalCandidateCount={incrementalStatus?.pendingCount || 0}

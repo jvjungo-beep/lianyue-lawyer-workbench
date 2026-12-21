@@ -1,0 +1,41 @@
+{
+  "checkedAt": "2026-12-21T15:42:00+08:00",
+  "baseUrl": "http://127.0.0.1:3215",
+  "reason": "用户 15:40 明确“合同审查的位置暂时不显示出来，这个不是 b 侧定的，到时候决定放具体哪个位置，有提示就好了。我主要是看一下审查合同的情况。”",
+  "checks": [
+    {
+      "name": "首页仅显示入口位置待统一的不可点击提示",
+      "ok": true,
+      "text": "合同审查功能已就绪；展示入口位置待统一确认，暂不显示。"
+    },
+    {
+      "name": "首页快捷卡片不渲染",
+      "ok": true,
+      "count": 0
+    },
+    {
+      "name": "TopBar 合同审查按钮不渲染",
+      "ok": true,
+      "count": 0
+    },
+    {
+      "name": "隐藏验收直链 /?view=contract 可达合同审查主视图并展示 6 条样本记录",
+      "ok": true,
+      "visibleIds": [
+        "S1",
+        "S2",
+        "S3",
+        "L1",
+        "L2",
+        "L3"
+      ]
+    }
+  ],
+  "errors": [],
+  "consoleErrors": 0,
+  "pageErrors": 0,
+  "screenshots": [
+    "05-entry-hidden-hint.png",
+    "06-contract-review-direct-url.png"
+  ]
+}

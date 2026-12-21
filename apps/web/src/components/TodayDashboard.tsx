@@ -363,6 +363,11 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             {contractReviewDropError}
           </div>
         )}
+        {!onOpenContractReview && (
+          <div data-testid="contract-review-entry-hint" className="rounded-xl border border-dashed border-slate-200 bg-white px-5 py-3 text-[11.5px] text-slate-400">
+            合同审查功能已就绪；展示入口位置待统一确认，暂不显示。
+          </div>
+        )}
 
         {/* 上层主视觉：左 60% 高频「记录工作日志」Hero + 右 40% 紧凑「日程与待办」 */}
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.56fr)_minmax(350px,1fr)] items-stretch">

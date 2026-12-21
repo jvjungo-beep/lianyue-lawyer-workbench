@@ -48,6 +48,8 @@ node scripts/acceptance/ui-contract-real-samples.mjs
 
 核验：首页合同审查快捷卡片可见/可点/可拖入 .docx；逐份 6 个样本通过真实文件输入提交（第 1 份来自卡片拖入），等 POST 201，真实浏览器下载修订版/清洁版/底稿，独立解包 `w:ins`/`w:del`/批注/清洁版无残留/可见文本一致，逐份转正（前 5 份 link_case，末份 new_retainer 并核验 retainer），服务端真相复核，console+pageerror 数为 0。输出 `OUT_DIR/contract-real-samples-report.json` 与截图。**只用隔离服务**，不要指向默认 3090。
 
+> 注意（2026-12-21 15:40 用户纠正）：用户明确合同审查入口位置暂不确定、暂不显示。该脚本的 4 项「首页快捷入口可见/点击/顶栏/拖入」检查属于入口仍显示的旧状态证据；当前版本入口已隐藏（仅留提示），6 份记录可用隐藏验收直链 `/?view=contract` 查看。当前状态见 `docs/acceptance/2026-12-21/MODULE4_REAL_SAMPLES_REPORT.md` §3。
+
 ## 2. 事实梳理 UI 走查：`ui-facts-flow.mjs`
 
 前置：隔离服务中已有某案件及至少一个事实梳理批次；设置 `CASE_NAME` 为 UI 中显示的案件名（不是 id）。

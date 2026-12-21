@@ -1,9 +1,10 @@
 # 模块 4 合同审查：公开合同样本实跑、入口补齐与验收（2026-12-21）
 
 > 性质：**隔离库 + 公开合同范本转存样本 + headless Chrome 真浏览器实跑**，不是真实已签合同，不是 Word/WPS 目视与逐项接受/拒绝验收，不是发布验收。
-> 本轮入口提交：`7102f6c`（首页快捷入口 + 真实样本走查脚本；前序清洁版加固 `7330df5`）。
+> 入口提交 `7102f6c`（曾加入首页快捷入口 + 真实样本走查脚本）；**15:40 用户纠正后入口已隐藏，位置待定**（见 §3）。前序清洁版加固 `7330df5`。
 > 分支：`integration/b-side-on-v0.147`（WIP；未合 `main`）。本轮没有拉取、合并或改动远端，没有推送，没有改 tag，没有重启 3090；只做模块 4。
-> 隔离环境：`PORT=3215`，`CASE_STORAGE_ROOT=/private/tmp/lianyue-m4-real-accept-2026-12-21/storage`，独立台账 `/private/tmp/lianyue-m4-real-accept-2026-12-21/ledger`，`KINGLEX_DATA_ROOT=/private/tmp/lianyue-m4-real-accept-2026-12-21/private`；未触碰默认 3090、默认库、真实案卷、API Key、坚果云。隔离服务已停。
+> **2026-12-21 15:40 用户纠正：合同审查入口位置暂不显示（不是 B 侧定的，待用户决定）。** 入口已隐藏，首页仅留“入口位置待统一确认”提示；隐藏验收直链为 `http://127.0.0.1:3215/?view=contract`。详见 §3。
+> 隔离环境：`PORT=3215`，`CASE_STORAGE_ROOT=/private/tmp/lianyue-m4-real-accept-2026-12-21/storage`，独立台账 `/private/tmp/lianyue-m4-real-accept-2026-12-21/ledger`，`KINGLEX_DATA_ROOT=/private/tmp/lianyue-m4-real-accept-2026-12-21/private`；未触碰默认 3090、默认库、真实案卷、API Key、坚果云。隔离服务已停；15:40 后为方便用户验收，临时在 3215 重新拉起（只读查看，验收后停）。
 
 ## 1. 样本清单表
 
@@ -75,49 +76,42 @@
 
 > 第 4/5 项是选取样本时对青岛仲裁委公开模板的**额外预检**，不计入 6 份主样本，也未改动规则/门禁。6 份主样本本身没出现失败或错误。
 
-## 3. 工作台入口实现说明 + 基线预留核查结论与证据
+## 3. 工作台入口：按用户 15:40 指示暂不显示（位置待定）
 
-### 3.1 基线核查（在动代码之前）
+### 3.1 更正：不能把 B 侧设计文档当作已确认的布局依据
 
-- **结论：基线已明确预留「方案 B：顶部导航独立合同审查主视图 + 首页快捷拖入卡片」。** 顶部导航入口已经实现；**首页快捷拖入卡片缺失**，本轮按基线补齐，位置在首页「工作台」页头下/主视觉 Hero 上方，未新造其他入口位。
-- 文档证据：`docs/architecture/modules.md:18`「**方案 B**：顶部导航独立「合同审查」主视图 + 首页快捷拖入卡片」；`docs/handover/HANDOVER_v0.129.md:9`、`:57` 同旨（「方案 B 顶栏独立主视图 + 首页快捷卡片」「成员 B 下一步…落地顶栏「合同审查」主视图、首页快捷卡片」）。
-- 已存在入口证据：`docs/handover/HANDOVER_INTEGRATION_2026-12-21.md:37`（保留 `contract` 视图 `TopBar「合同审查」`）、`HANDOVER_v0.140.md:101`（TopBar 新增大板块入口）；代码 `apps/web/src/components/TopBar.tsx:351-366` 的「合同审查」按钮、`apps/web/src/App.tsx` 的 `viewMode` 含 `contract`。
-- 缺口证据：改动前 `apps/web/src/components/TodayDashboard.tsx` 没有任何「合同审查」入口（全量 grep 无结果）；`HANDOVER_v0.140` 也只记了 TopBar、没记首页卡片。故补的是基线已定的首页快捷拖入卡片，不是自选位置。
+用户 2026-12-21 15:40 明确：**「合同审查的位置暂时不显示出来，这个不是 b 侧定的，到时候决定放具体哪个位置，有提示就好了。我主要是看一下审查合同的情况。」**
 
-### 3.2 本轮实现（只做模块 4）
+因此本报告此前「基线已明确预留 → 按预留补齐首页快捷卡片」的结论**作废**。`docs/architecture/modules.md:18`、`HANDOVER_v0.129.md:9,57`、`HANDOVER_v0.140.md:101`、`HANDOVER_INTEGRATION_2026-12-21.md:37` 只是 B 侧设计/历史记录，**不能当作用户确认的布局依据**；具体位置由用户之后决定。
 
-- `apps/web/src/components/TodayDashboard.tsx:319-364`：在工作台页头下新增 `data-testid="contract-review-quick-entry"` 的「合同审查」快捷卡片：可见标题、`拖入 .docx 合同或点击进入` 说明、「进入合同审查 →」按钮；点击调用 `onOpenContractReview()`；卡片 `onDragOver/onDrop` 接收 `.docx` 并带入主视图；拖拽非法文件有内联箭头/错误提示（不导航）。
-- `apps/web/src/contractReviewEntry.ts`（新）：与主视图/服务端一致的 `.docx` + 30 MiB 校验（`contractReviewEntry.test.ts` 新增单测）。
-- `apps/web/src/App.tsx`：新增 `contractReviewInitialFile` 状态与 `openContractReview(file?)`，TopBar 按钮（`onOpenContractReview`）与首页卡片共用同一 `viewMode=contract` 主视图；从首页卡片点击无文件 → 清空并进入；拖入 → 文件经 `ContractReviewView` 的 `initialFile` 灌入表单「已选」状态（`useEffect`，随即清 parent 状态）。
-- `apps/web/src/components/ContractReviewView.tsx`：新增 `initialFile` / `onInitialFileConsumed` props；不改原上传、下载、转正逻辑。
-- `scripts/acceptance/ui-contract-real-samples.mjs`（新）：本轮 6 份样本的隔离 UI 走查脚本（默认只对隔离 `BASE_URL` 跑）。
-- 无新接口、无新依赖、无迁移；`apps/server` 未改；未触碰模块 5/6/7。
+### 3.2 最终状态（15:40 更正后）
 
-### 3.3 入口浏览器验证
-
-- `首页合同审查快捷卡片可见`：卡片在首页页头下出现，含「合同审查」「拖入 .docx 合同」。截图：[01-home-contract-quick-entry.png](./module4-real-samples-ui/01-home-contract-quick-entry.png)
-- `点击首页快捷卡片进入合同审查主视图`：点卡片内按钮后 `合同审查` h1 出现。截图：[02-contract-review-from-quick-entry.png](./module4-real-samples-ui/02-contract-review-from-quick-entry.png)
-- `顶栏合同审查主入口仍可进入`：reload 回工作台 → 点 TopBar「合同审查」（exact）→ 合同审查 h1 出现。两个入口都通同一主视图。
-- `首页快捷卡片拖入 .docx 可带入合同审查主视图`：用 DataTransfer 拖入 S1，跳转主视图并显示 `已选：S1_二手物品买卖合同.docx`。截图：[03-dropped-first-sample.png](./module4-real-samples-ui/03-dropped-first-sample.png)
-- 同一浏览器还跑完了 6 份的提交/下载/转正；成功结果截图：[S1-review-success.png](./module4-real-samples-ui/S1-review-success.png)、[L3-converted.png](./module4-real-samples-ui/L3-converted.png)。
+- `apps/web/src/App.tsx`：`contractReviewEntryVisible = false`，不再向 TopBar / TodayDashboard 传 contract 入口回调（原 `7102f6c` 的入口代码保留，待位置确定后可恢复）。
+- `apps/web/src/components/TopBar.tsx`：原「合同审查」按钮改为仅在传入 `onOpenContractReview` 时渲染；当前不显示。
+- `apps/web/src/components/TodayDashboard.tsx`：首页快捷卡片 `data-testid="contract-review-quick-entry"` 当前不渲染；原位置只显示一条不可点击提示：`合同审查功能已就绪；展示入口位置待统一确认，暂不显示。`（`data-testid="contract-review-entry-hint"`）。
+- 保留**隐藏验收直链** `/?view=contract`：`App.tsx` 读取 URL query 初始化 `viewMode`；仅用于本轮查看 6 份审查记录，不是用户入口、不出现在页面上。
+- 15:40 后的真实浏览器复核（3215）：提示可见；首页快捷卡片 count=0；TopBar exact「合同审查」button count=0；`/?view=contract` 可达合同审查标题并展示 6 条 `M4真实样本-…-m4real1` 记录；console/pageerror=0。截图：[05-entry-hidden-hint.png](./module4-real-samples-ui/05-entry-hidden-hint.png)、[06-contract-review-direct-url.png](./module4-real-samples-ui/06-contract-review-direct-url.png)。
+- 此前 55/55 浏览器走查来自「入口仍显示」的版本：其中 4 项入口检查不再适用于当前显示状态（已作废，不计为当前通过）；6 份上传/下载/转正结果不受影响。隐藏入口后已重新 `pnpm build` + `pnpm test:all`（见 §4）。
+- 待用户决定位置后再接回；本轮不再提「按基线预留位置」。
 
 ## 4. 验证结果
 
 | 项目 | 结果 |
 | :--- | :--- |
-| `pnpm build` | **exit 0**（shared / legal-mcp / server / web；Web 构建 built in 24.21 s） |
-| `pnpm test:all` | **exit 0**：服务端 **635/635**、Web **124/124**（新增 contractReviewEntry 1 条）、Legal MCP **4/4**、Python 委托生成器 **141**、执行计算 Node **1/1**、module7 **PASS** |
+| `pnpm build` | **exit 0**（shared / legal-mcp / server / web；15:40 隐藏入口后重跑，Web built in 23.13 s） |
+| `pnpm test:all` | **exit 0**（15:40 后重跑）：服务端 **635/635**、Web **124/124**（新增 contractReviewEntry 1 条）、Legal MCP **4/4**、Python 委托生成器 **141**、执行计算 Node **1/1**、module7 **PASS** |
 | 技能定向 | `tests/test_wps.py` **12/12**、`tests/test_docx_redliner.py` **22/22**（保持上轮加固结果；本轮未改技能） |
-| 隔离库真实浏览器走查 `ui-contract-real-samples.mjs` | **exit 0；55/55 检查通过；console/pageerror = 0 / 0**；6/6 HTTP 201 succeeded；6/6 下载三件、独立 OOXML 拆包通过；6/6 转正；15 张截图、18 个下载件（在临时 OUT_DIR） |
+| 隔离库真实浏览器走查 `ui-contract-real-samples.mjs` | **（15:40 前入口仍可见时）exit 0；55/55 检查通过；console/pageerror = 0 / 0**；6/6 HTTP 201 succeeded；6/6 下载三件、独立 OOXML 拆包通过；6/6 转正；15 张截图、18 个下载件（在临时 OUT_DIR）；另有 2 张 15:40 后截图 |
 | 服务端复核 | 6 条 succeeded / 6 条 converted / 6 条 applied≥1；link case 收到 5 条，新建常法容器 `case_04e976d0`（`businessCategory=retainer`）收到 1 条；每份转正复制 4 件 |
 | 探索性追加 | 1 条额外失败（http 422，`CONTRACT_REDLINE_MISSING`，w:ins=2/w:del=0/批注=2）不属于 6 份主样本；用于说明 D-D3 append-only 门禁问题（见 2.3 第 4 项） |
+| 15:40 后入口隐藏复核 | 首页只显示“入口位置待统一确认”提示；快捷卡片 count=0；TopBar「合同审查」button count=0；`/?view=contract` 仍显示 6 条样本记录；console/pageerror=0。证据：module4-real-samples-entry-hidden-check.json、05/06 两张截图 |
 
-浏览器报告完整 55 项见 [module4-real-samples-ui-report.json](./module4-real-samples-ui-report.json)；其中 checks 全部 `ok:true`，`errors: []`（console 与 pageerror 合并计数 0）。
+浏览器报告完整 55 项见 [module4-real-samples-ui-report.json](./module4-real-samples-ui-report.json)（15:40 前入口可见版本）；其中 checks 全部 `ok:true`，`errors: []`（console 与 pageerror 合并计数 0）。15:40 隐藏入口后的复核见 [module4-real-samples-entry-hidden-check.json](./module4-real-samples-entry-hidden-check.json)。
 
 ## 5. 未完成或需你确认的事项
 
 1. **Word/WPS 桌面验收仍未做**（MAT-02/04 由你或律师提供）：需在 Word/WPS 逐份打开修订版做接受/拒绝、确认批注可见，并打开清洁版确认终稿/保存/打印版式。本轮只有公开范本转存 + OOXML/程序化 + headless Chrome 验证，**不能表述成已在 Word/WPS 验收通过**。
-2. **清理尚未执行（等二次确认）**：按 AGENTS.md，「所有删除动作必须用户二次确认」。待删对象和命令已写入 [MODULE4_REAL_SAMPLES_CLEANUP.md](./MODULE4_REAL_SAMPLES_CLEANUP.md)：`/private/tmp/lianyue-m4-real-samples-2026-12-21`（约 75M，181 文件）与 `/private/tmp/lianyue-m4-real-accept-2026-12-21`（约 11M，109 文件）。确认后执行 `rm -rf` 两项即可。仓库内已保留脱敏报告/证据，不依赖这两个目录；只保留的原始下载件/截图在临时目录中待你确认删除。
+2. **清理尚未执行（等二次确认）**（3215 为验收临时重启中，验收后停）：按 AGENTS.md，「所有删除动作必须用户二次确认」。待删对象和命令已写入 [MODULE4_REAL_SAMPLES_CLEANUP.md](./MODULE4_REAL_SAMPLES_CLEANUP.md)：`/private/tmp/lianyue-m4-real-samples-2026-12-21`（约 75M，181 文件）与 `/private/tmp/lianyue-m4-real-accept-2026-12-21`（约 11M，109 文件）。确认后执行 `rm -rf` 两项即可。仓库内已保留脱敏报告/证据，不依赖这两个目录；只保留的原始下载件/截图在临时目录中待你确认删除。
 3. **请你拍板 D-D3 的 append-only 口径**：探索性提交青岛仲裁委 public `.docx` 模板 `面料买卖合同` http 422（`w:ins=2 / w:del=0 / 批注=2`）。常见真实模板因为 placeholder/表格只产生 append，没有 `w:del` 就被硬门禁拒绝。是继续坚持「同时 w:ins+w:del」并让律师提供有替换标的的样本，还是放宽到「真实 w:ins 或 w:del+批注 即可」？本轮未改门禁。
 4. **请你确认规则误报处理**：探索性 `sale_16_农村宅基地房屋买卖合同.docx` 把「一切责任由甲方承担」命中「免责条款过宽」并拟替换，可能改坏责任条款；本轮未改 `excessive_exemption` rule。
 5. **自动判型 4/6 为其他协议**（S2/S3/L2/L3）：当前用户可在界面手选正确合同类型规避；是否扩判型规则/词表，请确认。未改。
