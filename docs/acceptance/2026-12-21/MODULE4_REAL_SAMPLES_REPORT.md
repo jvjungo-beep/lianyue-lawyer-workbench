@@ -2,7 +2,7 @@
 
 > 性质：**隔离库 + 公开合同范本转存样本 + headless Chrome 真浏览器实跑**，不是真实已签合同，不是 Word/WPS 目视与逐项接受/拒绝验收，不是发布验收。
 > 本轮入口提交：`7102f6c`（首页快捷入口 + 真实样本走查脚本；前序清洁版加固 `7330df5`）。
-> 分支：`integration/b-side-on-v0.147`（WIP；未合 `main`）。本轮没有拉取、合并或改动远端，没有推送，没有改 tag，没有重启 3090；只做模块 4。远端基线 `b566914` 保持锁定。
+> 分支：`integration/b-side-on-v0.147`（WIP；未合 `main`）。本轮没有拉取、合并或改动远端，没有推送，没有改 tag，没有重启 3090；只做模块 4。
 > 隔离环境：`PORT=3215`，`CASE_STORAGE_ROOT=/private/tmp/lianyue-m4-real-accept-2026-12-21/storage`，独立台账 `/private/tmp/lianyue-m4-real-accept-2026-12-21/ledger`，`KINGLEX_DATA_ROOT=/private/tmp/lianyue-m4-real-accept-2026-12-21/private`；未触碰默认 3090、默认库、真实案卷、API Key、坚果云。隔离服务已停。
 
 ## 1. 样本清单表
@@ -122,4 +122,4 @@
 4. **请你确认规则误报处理**：探索性 `sale_16_农村宅基地房屋买卖合同.docx` 把「一切责任由甲方承担」命中「免责条款过宽」并拟替换，可能改坏责任条款；本轮未改 `excessive_exemption` rule。
 5. **自动判型 4/6 为其他协议**（S2/S3/L2/L3）：当前用户可在界面手选正确合同类型规避；是否扩判型规则/词表，请确认。未改。
 6. **结构保留未在本批样本验证**：6 份转存件 original/redline/clean 均 tables=0、headers=0、footers=0；上轮合成复杂 fixture（1/1/1）已走查，但本轮未重跑。若必须用本轮样本证明，需另换带表格/页眉页脚的公开 `.docx` 样本。
-7. 未推送、未合并 `main`、未动 tag、未重启 3090；远端基线按约束保持 `b566914` 锁定。
+7. 未推送、未合并 `main`、未动 tag、未重启 3090；本轮没有拉取、改动或执行任何远端命令。
