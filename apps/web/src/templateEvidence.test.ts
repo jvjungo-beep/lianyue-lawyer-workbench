@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { evidence, rank, grouped, roleAt } from './templateEvidence';
+import { evidence, rank, grouped, roleAt, evidenceReviewReducer, type EvidenceReviewState } from './templateEvidence';
 const src = [{ name: '材料', text: '〔第 2 页〕 甲公司与乙公司，案号001，备选号002' }];
 test('reject invented quotes and ungrounded values, never copy guessed dates', () => {
   const rows = [
@@ -18,4 +18,53 @@ test('document specific ranking and strict roles', () => {
   assert.ok(rank('撤回起诉', '和解协议.pdf') > rank('撤回起诉', '其他.pdf'));
   assert.equal(roleAt('被申请人：【姓名】'), '被申请人');
   assert.equal(roleAt('申请人（签名或者盖章）'), '');
+});
+test('证据提取失败保留旧候选、勾选和理由，成功空结果可以明确清空', () => {
+  const old: EvidenceReviewState = {
+    materialKey: 'material-v1',
+    sources: src,
+    hits: [{ index: 0, source: 0, value: '001', quote: '案号001', location: '材料' }],
+    picks: [0],
+    reason: '旧理由',
+  };
+  assert.equal(evidenceReviewReducer(old, { type: 'extract/failed' }), old);
+  assert.equal(evidenceReviewReducer(old, { type: 'reason/failed' }), old);
+  const cleared = evidenceReviewReducer(old, { type: 'extract/succeeded', materialKey: 'material-v1', hits: [] });
+  assert.deepEqual(cleared.hits, []);
+  assert.deepEqual(cleared.picks, []);
+  assert.equal(cleared.reason, '');
+  assert.equal(cleared.sources, old.sources);
+});
+
+test('材料实际变化使旧候选引用失效，迟到的旧材料结果不得写回', () => {
+  const old: EvidenceReviewState = {
+    materialKey: 'material-v1',
+    sources: src,
+    hits: [{ index: 0, source: 0, value: '001', quote: '案号001', location: '材料' }],
+    picks: [0],
+    reason: '旧理由',
+  };
+  assert.equal(evidenceReviewReducer(old, { type: 'materials/changed', materialKey: 'material-v1', sources: src }), old);
+  const changed = evidenceReviewReducer(old, {
+    type: 'materials/changed',
+    materialKey: 'material-v2',
+    sources: [{ name: '新材料', text: '新正文' }],
+  });
+  assert.deepEqual(changed, { materialKey: 'material-v2', sources: [{ name: '新材料', text: '新正文' }], hits: [], picks: [], reason: '' });
+  const stale = evidenceReviewReducer(changed, {
+    type: 'extract/succeeded',
+    materialKey: 'material-v1',
+    hits: old.hits,
+  });
+  assert.equal(stale, changed);
+  const fresh = evidenceReviewReducer(changed, { type: 'extract/succeeded', materialKey: 'material-v2', hits: old.hits });
+  assert.equal(fresh.hits, old.hits);
+  assert.deepEqual(fresh.picks, []);
+  assert.equal(fresh.reason, '');
+});
+
+test('证据勾选变化会清除基于旧勾选生成的理由', () => {
+  const old: EvidenceReviewState = { materialKey: 'v1', sources: [], hits: [], picks: [0], reason: '旧理由' };
+  assert.deepEqual(evidenceReviewReducer(old, { type: 'picks/changed', picks: [1] }), { ...old, picks: [1], reason: '' });
+  assert.equal(evidenceReviewReducer(old, { type: 'reason/succeeded', reason: '新理由' }).reason, '新理由');
 });
