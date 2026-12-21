@@ -174,6 +174,7 @@ export const ChatThreadBar: React.FC<ChatThreadBarProps> = ({
       <div className="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
+          disabled={disabled}
           onClick={() => {
             setMenuOpen(false);
             setConfirmAction(null);
