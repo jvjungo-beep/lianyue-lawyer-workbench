@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type {
+  AddTeamTodoEventInput,
+  TeamTodoItem,
+  TeamTodoOverview
+} from '@litigation/shared';
+import { TeamSchedulePage } from './components/TeamSchedulePage';
+import * as teamTodoHelpers from './teamTodo';
+
+interface OverviewGuard {
+  beginRead(): number;
+  invalidateReads(): void;
+  isCurrent(token: number): boolean;
+}
+
+const scheduleHelpers = teamTodoHelpers as typeof teamTodoHelpers & {
+  buildTeamTodoEventRequest?: (
+    todo: TeamTodoItem,
+    input: Pick<AddTeamTodoEventInput, 'type'> & Partial<Pick<AddTeamTodoEventInput, 'content' | 'assigneePersonKey'>>,
+    operatorPersonKey: string,
+    operationId: string
+  ) => AddTeamTodoEventInput;
+  getAvailableTeamTodoOperator?: (overview: TeamTodoOverview | null) => string;
+  createTeamTodoOverviewGuard?: () => OverviewGuard;
+};
+
+const members = [
+  { personKey: 'p1', name: '张律师', workLogFolder: '/virtual/zhang', available: true },
+  { personKey: 'p2', name: '李律师', workLogFolder: '/virtual/li', available: false }
+];
+
+function makeTodo(patch: Partial<TeamTodoItem> = {}): TeamTodoItem {
+  return {
+    todoId: 'todo-1',
+    content: '核对证据',
+    recordedBy: 'p1',
+    assignee: 'p1',
+    status: 'pending',
+    active: true,
+    createdAt: '2026-12-21T08:00:00.000Z',
+    events: [],
+    source: 'workbench',
+    operationId: 'create-todo-1',
+    ...patch
+  };
+}
+
+function makeOverview(patch: Partial<TeamTodoOverview> = {}): TeamTodoOverview {
+  return {
+    configured: true,
+    members,
+    activeItems: [makeTodo()],
+    historyItems: [],
+    issues: [],
+    todoRoot: '/virtual/todos',
+    workLogRoot: '/virtual/logs',
+    currentOperator: members[0],
+    ...patch
+  };
+}
+
+function renderSchedule(initialTeamOverview: TeamTodoOverview): string {
+  return renderToStaticMarkup(React.createElement(TeamSchedulePage, {
+    cases: [],
+    dashboardData: null,
+    loadingDashboard: false,
+    initialTeamOverview,
+    onBack: () => {},
+    onEnterCase: () => {},
+    onOpenTodoDocument: () => {},
+    onOpenSyncModal: () => {},
+    onOpenTeamTodosModal: () => {},
+    onRefreshDashboard: async () => {}
+  } as never));
+}
+
+test('排期非 comment 请求强制当前 base，初始状态显式 null，comment 不带状态基线', () => {
+  const build = scheduleHelpers.buildTeamTodoEventRequest;
+  assert.equal(typeof build, 'function', '应提供排期与待办面板共用的事件请求构建 helper');
+  const initial = build!(makeTodo(), { type: 'completed' }, 'p1', 'operation-1');
+  assert.deepEqual(initial, {
+    type: 'completed',
+    operatorPersonKey: 'p1',
+    operationId: 'operation-1',
+    content: undefined,
+    assigneePersonKey: undefined,
+    requireCurrentBase: true,
+    baseStatusEventId: null
+  });
+  const withBase = build!(makeTodo({
+    events: [{ eventId: 'event-1', type: 'reassigned', operator: 'p1', operationId: 'event-op', createdAt: '2026-12-21T09:00:00.000Z' }]
+  }), { type: 'reassigned', assigneePersonKey: 'p2' }, 'p1', 'operation-2');
+  assert.equal(withBase.requireCurrentBase, true);
+  assert.equal(withBase.baseStatusEventId, 'event-1');
+  const comment = build!(makeTodo(), { type: 'comment', content: '补充说明' }, 'p1', 'operation-3');
+  assert.equal('requireCurrentBase' in comment, false);
+  assert.equal('baseStatusEventId' in comment, false);
+});
+
+test('排期操作人只接受目录中明确可用的 currentOperator，不使用 members[0] 兜底', () => {
+  const getOperator = scheduleHelpers.getAvailableTeamTodoOperator;
+  assert.equal(typeof getOperator, 'function');
+  assert.equal(getOperator!(makeOverview()), 'p1');
+  assert.equal(getOperator!(makeOverview({ currentOperator: members[1] })), '');
+  assert.equal(getOperator!(makeOverview({ currentOperator: undefined })), '');
+  const html = renderSchedule(makeOverview({ currentOperator: members[1] }));
+  const createButton = html.match(/<button[^>]*>[\s\S]*?新增任务 \/ 派活[\s\S]*?<\/button>/)?.[0] || '';
+  assert.match(createButton, /disabled=""/, 'currentOperator 不可用时不得回退到首位成员开放创建');
+  assert.doesNotMatch(html, /draggable="true"/);
+});
+
+test('目录 degraded 时排期创建、办结与拖拽全部锁写并明确提示', () => {
+  const html = renderSchedule(makeOverview({
+    issues: [{ code: 'todo_root_unavailable', message: '模拟团队目录离线' }]
+  }));
+  const createButton = html.match(/<button[^>]*>[\s\S]*?新增任务 \/ 派活[\s\S]*?<\/button>/)?.[0] || '';
+  assert.match(createButton, /disabled=""/);
+  const completeButton = html.match(/<button[^>]*>[\s\S]*?办结[\s\S]*?<\/button>/)?.[0] || '';
+  assert.match(completeButton, /disabled=""/);
+  assert.doesNotMatch(html, /draggable="true"/);
+  assert.match(html, /团队目录不可用|离线快照/);
+});
+
+test('mutation 使旧轮询失效，新读取仍保留独立代际', () => {
+  const createGuard = scheduleHelpers.createTeamTodoOverviewGuard;
+  assert.equal(typeof createGuard, 'function');
+  const guard = createGuard!();
+  const oldPoll = guard.beginRead();
+  guard.invalidateReads();
+  assert.equal(guard.isCurrent(oldPoll), false, '创建或事件 mutation 后，旧 overview 不得覆盖新快照');
+  const authoritativeRefresh = guard.beginRead();
+  assert.equal(guard.isCurrent(authoritativeRefresh), true);
+  guard.invalidateReads();
+  assert.equal(guard.isCurrent(authoritativeRefresh), false);
+});

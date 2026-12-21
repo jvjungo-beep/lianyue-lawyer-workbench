@@ -2,8 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { CaseLogEntry, TeamLogStatus } from '@litigation/shared';
+import type { CaseLogEntry, CaseProfile, TeamLogStatus } from '@litigation/shared';
 import { CaseLogPanel } from './components/CaseLogPanel';
+import { CaseContextBar } from './components/CaseContextBar';
+import * as caseLogHelpers from './caseLogTeam';
+
+const badgeHelpers = caseLogHelpers as typeof caseLogHelpers & {
+  readCaseLogCount?: (
+    caseId: string,
+    readLocal: () => Promise<CaseLogEntry[]>,
+    readTeam: () => Promise<{ caseId: string; logs: CaseLogEntry[]; shared: string[] }>
+  ) => Promise<number>;
+};
 
 const caseId = 'case-v5-team';
 
@@ -46,6 +56,8 @@ function renderPanel(options: {
   currentCaseId?: string;
   logs?: CaseLogEntry[];
   team?: { caseId: string; logs: CaseLogEntry[]; shared: string[] };
+  initialError?: string;
+  initialReadFailed?: boolean;
 } = {}) {
   return renderToStaticMarkup(React.createElement(CaseLogPanel, {
     caseId: options.currentCaseId || caseId,
@@ -54,6 +66,8 @@ function renderPanel(options: {
     initialLogs: options.logs || [],
     initialTeam: options.team,
     initialTeamStatus: teamStatus,
+    initialError: options.initialError,
+    initialReadFailed: options.initialReadFailed,
     onDocumentsChanged: async () => {},
     onPreviewDocument: () => {}
   } as never));
@@ -139,4 +153,56 @@ test('纯 helper 将时间线与客户导出数据源分离，旧案件团队数
   assert.deepEqual(stale.timeline.map((entry) => entry.id), [localLog.id]);
   assert.deepEqual(stale.customerExport.map((entry) => entry.id), [localLog.id]);
   assert.deepEqual(stale.shared, []);
+});
+
+test('V5 快记收起时仍有常驻错误出口，读取失败不得伪装成真实空态', () => {
+  const html = renderPanel({
+    logs: [],
+    team: { caseId, logs: [], shared: [] },
+    initialError: '日志读取失败：模拟数据库不可用',
+    initialReadFailed: true
+  });
+  assert.match(html, /记一条新日志/, '快记默认收起');
+  assert.match(html, /role="alert"[^>]*>[\s\S]*?日志读取失败：模拟数据库不可用/);
+  assert.doesNotMatch(html, /本案暂无办案日志/);
+  assert.match(html, /暂时无法核实|读取失败，暂不能确认是否为空/);
+
+  const exportFailure = renderPanel({ initialError: '导出失败：模拟磁盘写入失败' });
+  assert.match(exportFailure, /role="alert"[^>]*>[\s\S]*?导出失败：模拟磁盘写入失败/);
+  const editFailure = renderPanel({ logs: [localLog], initialError: '编辑失败：模拟保存冲突' });
+  assert.match(editFailure, /role="alert"[^>]*>[\s\S]*?编辑失败：模拟保存冲突/);
+  const deleteFailure = renderPanel({ logs: [localLog], initialError: '删除失败：模拟撤回失败' });
+  assert.match(deleteFailure, /role="alert"[^>]*>[\s\S]*?删除失败：模拟撤回失败/);
+});
+
+test('日志角标读取与合并时间线使用同一本机加团队口径，旧案件团队记录不计入', async () => {
+  const readCount = badgeHelpers.readCaseLogCount;
+  assert.equal(typeof readCount, 'function', 'App 与 CaseLogPanel 应复用合并计数读取 helper');
+  const count = await readCount!(caseId, async () => [localLog], async () => ({
+    caseId,
+    logs: [teamLog],
+    shared: [localLog.id]
+  }));
+  assert.equal(count, 2);
+  const staleCount = await readCount!(caseId, async () => [localLog], async () => ({
+    caseId: 'case-before-switch',
+    logs: [teamLog],
+    shared: []
+  }));
+  assert.equal(staleCount, 1);
+
+  const html = renderToStaticMarkup(React.createElement(CaseContextBar, {
+    profile: {
+      caseName: 'V5 团队日志测试案', stage: '审理中', attorney: '张律师', caseNumber: '（2026）测1号'
+    } as CaseProfile,
+    activeTab: 'logs',
+    showTree: true,
+    showPreview: false,
+    logCount: count,
+    onSelectTab: () => {},
+    onToggleTree: () => {},
+    onTogglePreview: () => {}
+  }));
+  const logsTab = html.match(/<button[^>]*id="case-tab-logs"[\s\S]*?<\/button>/)?.[0] || '';
+  assert.match(logsTab, />2</, '页签角标应展示本机与团队合计 2 条');
 });
