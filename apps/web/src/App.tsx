@@ -168,6 +168,7 @@ export const App: React.FC = () => {
   const chatAbortRef = useRef<AbortController | null>(null);
   const threadMessagesRef = useRef(new ThreadMessageCoordinator());
   const threadMutationRef = useRef(false);
+  const threadSwitchingRef = useRef<Promise<void> | null>(null);
   const activationRef = useRef(new CaseActivationEpoch());
   const reviewActionRef = useRef(0);
   const reviewCompletedRef = useRef<string | null>(null);
@@ -320,6 +321,7 @@ export const App: React.FC = () => {
     const token = activationRef.current.activate(caseId);
     threadMessagesRef.current.invalidate();
     threadMutationRef.current = false;
+    threadSwitchingRef.current = null;
     chatRequestRef.current += 1;
     chatAbortRef.current?.abort(CHAT_CASE_ACTIVATION_ABORT);
     chatAbortRef.current = null;
@@ -644,7 +646,8 @@ export const App: React.FC = () => {
   };
 
   const handleSendChat = async (text: string, referencedDocIds: string[], skillOverride?: string, threadId?: string) => {
-    if (!currentCaseId) return;
+    if (threadSwitchingRef.current) await threadSwitchingRef.current;
+    if (!currentCaseId || isStreaming || threadMutationRef.current) return;
     const activation = threadRequest(currentCaseId, threadId || activeThreadId);
     if (!activation) return;
     const caseId = currentCaseId;
@@ -998,19 +1001,27 @@ export const App: React.FC = () => {
     const caseId = currentCaseId;
     const selection = threadMessagesRef.current.select(caseId, threadId);
     const request = { ...req, selection };
+    const operation = (async () => {
+      try {
+        const loaded = await refreshThreadMessages(request);
+        if (!req.isCurrent() || !loaded) return;
+        setActiveThreadId(selection.threadId);
+        setPreviousThread(null);
+        setStreamingError(null);
+      } catch (err) {
+        if (req.isCurrent()) notify(`切换对话失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    })();
+    threadSwitchingRef.current = operation;
     try {
-      const loaded = await refreshThreadMessages(request);
-      if (!req.isCurrent() || !loaded) return;
-      setActiveThreadId(selection.threadId);
-      setPreviousThread(null);
-      setStreamingError(null);
-    } catch (err) {
-      if (req.isCurrent()) notify(`切换对话失败：${err instanceof Error ? err.message : String(err)}`);
+      await operation;
+    } finally {
+      if (threadSwitchingRef.current === operation) threadSwitchingRef.current = null;
     }
   };
 
   const handleNewThread = async () => {
-    if (!currentCaseId || isStreaming || routingCommandCaseId === currentCaseId || threadMutationRef.current) return;
+    if (!currentCaseId || isStreaming || routingCommandCaseId === currentCaseId || threadMutationRef.current || threadSwitchingRef.current) return;
     const req = caseRequest(currentCaseId);
     if (!req) return;
     const caseId = currentCaseId;
@@ -1049,7 +1060,7 @@ export const App: React.FC = () => {
   };
 
   const handleClearThread = async (threadId: string) => {
-    if (!currentCaseId || isStreaming || routingCommandCaseId === currentCaseId || threadMutationRef.current) return;
+    if (!currentCaseId || isStreaming || routingCommandCaseId === currentCaseId || threadMutationRef.current || threadSwitchingRef.current) return;
     const req = caseRequest(currentCaseId);
     if (!req) return;
     const caseId = currentCaseId;
@@ -1070,7 +1081,7 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteThread = async (threadId: string) => {
-    if (!currentCaseId || isStreaming || routingCommandCaseId === currentCaseId || threadMutationRef.current) return;
+    if (!currentCaseId || isStreaming || routingCommandCaseId === currentCaseId || threadMutationRef.current || threadSwitchingRef.current) return;
     const req = caseRequest(currentCaseId);
     if (!req) return;
     const caseId = currentCaseId;
@@ -1139,6 +1150,7 @@ export const App: React.FC = () => {
   };
 
   const handleCaseCommand = async (text: string, options?: { referencedDocIds?: string[] }) => {
+    if (threadSwitchingRef.current) await threadSwitchingRef.current;
     if (!currentCaseId || isStreaming || threadMutationRef.current) return;
     const caseId = currentCaseId;
     const commandThreadId = activeThreadId;

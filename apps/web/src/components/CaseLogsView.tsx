@@ -59,6 +59,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
   const threadSelectionRef = useRef(0);
   const threadReadSeqRef = useRef(0);
   const threadMutationRef = useRef(false);
+  const threadSwitchingRef = useRef<Promise<void> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [loadError, setLoadError] = useState('');
@@ -88,6 +89,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
     threadSelectionRef.current += 1;
     threadReadSeqRef.current += 1;
     threadMutationRef.current = false;
+    threadSwitchingRef.current = null;
     resetChatStreaming({
       abortRef,
       setIsStreaming,
@@ -118,21 +120,29 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
   const handleSelectThread = async (threadId: string) => {
     if (isStreaming || threadMutationRef.current) return;
     const selection = ++threadSelectionRef.current;
+    const operation = (async () => {
+      try {
+        const { messages: msgs } = await api.listMessages(caseId, 'todos_logs', threadId);
+        if (activeCaseRef.current === caseId && selection === threadSelectionRef.current) {
+          setActiveThreadId(threadId);
+          setMessages(msgs.filter((m) => m.caseId === caseId));
+        }
+      } catch (error) {
+        if (activeCaseRef.current === caseId && selection === threadSelectionRef.current) {
+          onNotify(`切换对话失败：${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    })();
+    threadSwitchingRef.current = operation;
     try {
-      const { messages: msgs } = await api.listMessages(caseId, 'todos_logs', threadId);
-      if (activeCaseRef.current === caseId && selection === threadSelectionRef.current) {
-        setActiveThreadId(threadId);
-        setMessages(msgs.filter((m) => m.caseId === caseId));
-      }
-    } catch (error) {
-      if (activeCaseRef.current === caseId && selection === threadSelectionRef.current) {
-        onNotify(`切换对话失败：${error instanceof Error ? error.message : String(error)}`);
-      }
+      await operation;
+    } finally {
+      if (threadSwitchingRef.current === operation) threadSwitchingRef.current = null;
     }
   };
 
   const handleNewThread = async () => {
-    if (isStreaming || threadMutationRef.current) return;
+    if (isStreaming || threadMutationRef.current || threadSwitchingRef.current) return;
     threadMutationRef.current = true;
     const selection = ++threadSelectionRef.current;
     try {
@@ -148,7 +158,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
   };
 
   const handleRenameThread = async (threadId: string, title: string) => {
-    if (isStreaming || threadMutationRef.current) return;
+    if (isStreaming || threadMutationRef.current || threadSwitchingRef.current) return;
     threadMutationRef.current = true;
     try {
       const { thread } = await api.renameChatThread(caseId, threadId, { channel: 'todos_logs', title });
@@ -160,7 +170,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
   };
 
   const handleClearThread = async (threadId: string) => {
-    if (isStreaming || threadMutationRef.current) return;
+    if (isStreaming || threadMutationRef.current || threadSwitchingRef.current) return;
     threadMutationRef.current = true;
     const selection = ++threadSelectionRef.current;
     try {
@@ -175,7 +185,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
   };
 
   const handleDeleteThread = async (threadId: string) => {
-    if (isStreaming || threadMutationRef.current) return;
+    if (isStreaming || threadMutationRef.current || threadSwitchingRef.current) return;
     threadMutationRef.current = true;
     const selection = ++threadSelectionRef.current;
     try {
@@ -189,6 +199,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
   };
 
   const handleSend = async (customText?: string) => {
+    if (threadSwitchingRef.current) await threadSwitchingRef.current;
     const text = (customText ?? input).trim();
     if (!text || isStreaming) return;
     const seq = ++seqRef.current;
