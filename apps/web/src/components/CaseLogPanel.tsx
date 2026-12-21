@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, Check, Download, FileImage, FileText, Loader2, Pencil, RefreshCw, Trash2, X } from 'lucide-react';
 import { localDateString, type CaseLogEntry, type CaseWorkLogExportResult, type TeamLogStatus } from '@litigation/shared';
 import { api } from '../api';
-import { buildCaseLogView, caseLogDeleteNotice, type TeamLogRecords } from '../caseLogTeam';
+import { buildCaseLogView, caseLogDeleteNotice, type CaseLogView, type TeamLogRecords } from '../caseLogTeam';
 import { DEADLINE_DRAG_MIME } from '../caseWorkspace';
 import { useWorkAuthor } from '../workAuthor';
 import { TeamLogControls } from './TeamLogControls';
@@ -18,13 +18,16 @@ interface CaseLogPanelProps {
   onDropDeadlineId?: (deadlineId: string) => Promise<void>;
   autoCompleteOnDrop?: boolean;
   onToggleAutoCompleteOnDrop?: (next: boolean) => void;
-  onLogsLoaded?: (logs: CaseLogEntry[]) => void;
+  onLogsLoaded?: (logs: CaseLogEntry[], view: CaseLogView) => void;
   onDataChanged?: () => void;
   onNotify?: (message: string) => void;
   /** 可选的 SSR 初始快照；浏览器运行时仍从 API 加载。 */
   initialLogs?: CaseLogEntry[];
   initialTeam?: TeamLogRecords;
   initialTeamStatus?: TeamLogStatus;
+  /** SSR 错误快照用于验证常驻出口；运行时由真实请求结果更新。 */
+  initialError?: string;
+  initialReadFailed?: boolean;
 }
 
 export function CaseLogPanel({
@@ -43,7 +46,9 @@ export function CaseLogPanel({
   onNotify,
   initialLogs,
   initialTeam,
-  initialTeamStatus
+  initialTeamStatus,
+  initialError = '',
+  initialReadFailed = false
 }: CaseLogPanelProps) {
   const author = useWorkAuthor();
   const [team, setTeam] = useState<TeamLogRecords | undefined>(initialTeam);
@@ -54,7 +59,8 @@ export function CaseLogPanel({
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportResult, setExportResult] = useState<CaseWorkLogExportResult | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(initialError);
+  const [readFailed, setReadFailed] = useState(initialReadFailed);
   const [saved, setSaved] = useState(false);
   const [isDropActive, setIsDropActive] = useState(false);
   const [dropping, setDropping] = useState(false);
@@ -77,9 +83,11 @@ export function CaseLogPanel({
       const { logs: records } = await api.listCaseLogs(caseId);
       if (seq !== latestLoad.current) return;
       setLogs(records);
-      onLogsLoaded?.(records);
+      setReadFailed(false);
+      onLogsLoaded?.(records, buildCaseLogView(caseId, records, team));
     } catch (err) {
       if (seq === latestLoad.current) {
+        setReadFailed(true);
         setError(`日志读取失败：${err instanceof Error ? err.message : String(err)}`);
       }
     } finally {
@@ -117,7 +125,7 @@ export function CaseLogPanel({
       const record = await api.addCaseLog(caseId, entry);
       setLogs((current) => {
         const next = [record, ...current.filter((item) => item.id !== record.id)];
-        onLogsLoaded?.(next);
+        onLogsLoaded?.(next, buildCaseLogView(caseId, next, team));
         return next;
       });
       setContent('');
@@ -126,7 +134,7 @@ export function CaseLogPanel({
       submission.current = null;
       onDataChanged?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(`保存失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSaving(false);
     }
@@ -159,14 +167,14 @@ export function CaseLogPanel({
       const { log } = await api.updateCaseLog(caseId, logId, { date: editDate, content: trimmed });
       setLogs((current) => {
         const next = current.map((item) => (item.id === logId ? log : item));
-        onLogsLoaded?.(next);
+        onLogsLoaded?.(next, buildCaseLogView(caseId, next, team));
         return next;
       });
       setEditingId(null);
       onDataChanged?.();
       onNotify?.('工作日志已更新');
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(`编辑失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setUpdatingId(null);
     }
@@ -181,14 +189,14 @@ export function CaseLogPanel({
       await api.deleteCaseLog(caseId, logId);
       setLogs((current) => {
         const next = current.filter((item) => item.id !== logId);
-        onLogsLoaded?.(next);
+        onLogsLoaded?.(next, buildCaseLogView(caseId, next, team));
         return next;
       });
       setConfirmDeleteId(null);
       onDataChanged?.();
       onNotify?.('已删除该条工作日志');
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(`删除失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setDeletingId(null);
     }
@@ -215,7 +223,10 @@ export function CaseLogPanel({
       caseId={caseId}
       author={author?.name}
       revision={logs}
-      onRecords={setTeam}
+      onRecords={(records) => {
+        setTeam(records);
+        onLogsLoaded?.(logs, buildCaseLogView(caseId, logs, records));
+      }}
       initialStatus={initialTeamStatus}
       compact={compactColumn || timelineSidebar}
     />
@@ -353,8 +364,7 @@ export function CaseLogPanel({
                 <div className="min-w-0">
                   {!author && <span className="text-[11px] text-amber-700">请先在设置中选署名</span>}
                   {saved && <span role="status" className="text-[11px] text-emerald-700">已保存</span>}
-                  {error && <span role="alert" className="text-[11px] text-rose-700">{error}</span>}
-                </div>
+                                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <button type="button" onClick={() => setComposerExpanded(false)} className="btn-secondary cursor-pointer px-2.5 py-1 text-[11px]">收起</button>
                   <button type="submit" disabled={saving || !content.trim() || !date || !author} className="brand-primary cursor-pointer px-2.5 py-1 text-[11px] text-white disabled:opacity-50">{saving ? '保存中…' : '保存'}</button>
@@ -375,6 +385,12 @@ export function CaseLogPanel({
             </button>
           )}
         </div>
+      )}
+
+      {error && (
+        <p role="alert" className={`${timelineSidebar ? 'shrink-0 border-b border-rose-100' : 'mt-2'} bg-rose-50 px-3.5 py-2 text-[11px] leading-5 text-rose-700`}>
+          {error}
+        </p>
       )}
 
       {(compactColumn || timelineSidebar) && teamControls}
@@ -409,8 +425,7 @@ export function CaseLogPanel({
               {!author && <span className="text-amber-700">请先在「设置 → 我的署名」中选择记录人</span>}
               {saved && <span role="status" className="text-emerald-700">已保存</span>}
             </div>
-            {error && <p role="alert" className="text-rose-700">{error}</p>}
-          </form>
+                      </form>
         )}
 
         {exportResult && (
@@ -428,7 +443,9 @@ export function CaseLogPanel({
         <div className={timelineSidebar ? 'divide-y divide-[#f0f2f6]' : 'space-y-2.5'}>
           {loading ? <p className="px-4 py-4 text-slate-500">正在读取办案日志…</p> : !view.timeline.length && (
             <div className={timelineSidebar ? 'px-4 py-10 text-center text-xs text-slate-400' : 'rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-400'}>
-              本案暂无办案日志；可点击上方输入框新增，或在待办事项中一键「转日志」。
+              {readFailed
+                ? '日志读取失败，暂不能确认是否为空；请点击上方刷新重试。'
+                : '本案暂无办案日志；可点击上方输入框新增，或在待办事项中一键「转日志」。'}
             </div>
           )}
           {view.timeline.map((entry) => {

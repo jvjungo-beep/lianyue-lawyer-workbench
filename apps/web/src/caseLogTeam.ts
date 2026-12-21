@@ -37,6 +37,16 @@ export function buildCaseLogView(
   };
 }
 
+/** 页签角标与可见时间线读取同一合并视图，禁止只按本机数组长度计数。 */
+export async function readCaseLogCount(
+  caseId: string,
+  readLocal: () => Promise<CaseLogEntry[]>,
+  readTeam: () => Promise<TeamLogRecords>
+): Promise<number> {
+  const [localLogs, team] = await Promise.all([readLocal(), readTeam()]);
+  return buildCaseLogView(caseId, localLogs, team).totalCount;
+}
+
 export function caseLogDeleteNotice(shared: boolean): string {
   return shared
     ? '确认删除这条工作日志？已共享的日志会追加撤回通知，原文仍保留。'

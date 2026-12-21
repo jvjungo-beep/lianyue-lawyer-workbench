@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Loader2, Send, ShieldAlert, X } from 'lucide-react';
-import type { ChatMessageRecord, ChatThreadRecord } from '@litigation/shared';
+import type { CaseLogEntry, ChatMessageRecord, ChatThreadRecord } from '@litigation/shared';
+import type { CaseLogView } from '../caseLogTeam';
 import { api } from '../api';
 import { renderMarkdownWithCitationsHtml } from '../chatMarkdown';
 import { useWorkAuthor } from '../workAuthor';
@@ -21,6 +22,7 @@ interface CaseLogsViewProps {
   onDocumentsChanged: () => Promise<void>;
   onPreviewDocument: (docId: string) => void;
   onDataChanged: () => void;
+  onLogsLoaded?: (logs: CaseLogEntry[], view: CaseLogView) => void;
   onNotify: (message: string) => void;
 }
 
@@ -31,6 +33,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
   onDocumentsChanged,
   onPreviewDocument,
   onDataChanged,
+  onLogsLoaded,
   onNotify
 }) => {
   const author = useWorkAuthor();
@@ -226,6 +229,7 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
         refreshKey={refreshKey + localRefresh}
         onDocumentsChanged={onDocumentsChanged}
         onPreviewDocument={onPreviewDocument}
+        onLogsLoaded={onLogsLoaded}
         onDataChanged={() => {
           setLocalRefresh((n) => n + 1);
           onDataChanged();
