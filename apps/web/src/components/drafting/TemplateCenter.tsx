@@ -3,7 +3,7 @@ import { paragraphs } from '../../draftAudit';
 import { BatchWorkspace } from './BatchWorkspace';
 import type { BatchDoc } from '../../draftBatch';
 import { Compare, Presets } from './Revision';
-import { RevisionOperationGuard, revision, runRevisionOperation } from '../../revision';
+import { RevisionOperationGuard, restartRevisionOperation, revision, runRevisionOperation } from '../../revision';
 import { applySuggestion, isDraftingDirty, type Suggestion } from '../../drafting';
 import { FileTarget, guardFileDrop } from './FileTarget';
 import { PersonalStyle } from './PersonalStyle';
@@ -303,6 +303,7 @@ export function Fill({
   const [styles, setStyles] = useState<string[]>([]);
   const [personal, setPersonal] = useState<string[]>([]);
   const [evidenceDirty, setEvidenceDirty] = useState(false);
+  const [evidenceBusy, setEvidenceBusy] = useState(false);
   const [referenceDirty, setReferenceDirty] = useState(false);
   const [personalDirty, setPersonalDirty] = useState(false);
   const fields = fieldsFor(lines, current);
@@ -313,6 +314,7 @@ export function Fill({
     [pending, busy] = useState(false),
     [tip, suggest] = useState<Suggestion & { index: number }>();
   const locked = pending || parentPending;
+  const operationLocked = locked || evidenceBusy;
   const prose = (v: string[]) =>
     v.filter((_, i) => /理由|事实|依据|经过|事项|说明/.test(fields[i].label)).join('\n');
   const [original, remember] = useState('');
@@ -327,6 +329,9 @@ export function Fill({
   const operation = React.useRef(new RevisionOperationGuard());
   const mounted = React.useRef(true);
   useEffect(() => {
+    mounted.current = true;
+    operation.current = restartRevisionOperation(operation.current);
+    busy(false);
     return () => {
       mounted.current = false;
       operation.current.dispose();
@@ -404,7 +409,7 @@ export function Fill({
     return () => window.removeEventListener('beforeunload', warn);
   }, [draftingDirty]);
   async function perform<T>(request: () => Promise<T>, commit: (value: T) => void, staleMessage: string) {
-    if (operation.current.busy || parentPending) return;
+    if (operation.current.busy || parentPending || evidenceBusy) return;
     busy(true);
     try {
       await runRevisionOperation(operation.current, request, commit, () => {
@@ -479,7 +484,7 @@ export function Fill({
     <>
       <header>
         <button
-          disabled={locked || !!(batch && tip)}
+          disabled={operationLocked || !!(batch && tip)}
           onClick={() => {
             if (batch && finish) {
               if (versions.length && !confirm('保留当前填写返回本组？临时版本和当前选材将关闭。')) return;
@@ -518,12 +523,12 @@ export function Fill({
               operation.current.invalidateContent();
               setPersonal(next);
             }}
-            pending={locked}
+            pending={operationLocked}
             onDirtyChange={setPersonalDirty}
           />
           <ReferenceStyle
             selected={styles}
-            disabled={locked}
+            disabled={operationLocked}
             onDirtyChange={setReferenceDirty}
             onChange={(tags) => {
               operation.current.invalidateContent();
@@ -536,6 +541,7 @@ export function Fill({
             styles={[...styles, ...personal]}
             pending={locked}
             onDirtyChange={setEvidenceDirty}
+            onBusyChange={setEvidenceBusy}
             {...{
               name: item.name,
               scope: current?.caseId || '',
@@ -696,16 +702,26 @@ export function Fill({
                   <button onClick={() => clearReview()}>拒绝</button>
                 </div>
               )}
-              <Presets choose={ask} />
+              <Presets
+                disabled={operationLocked}
+                choose={(value) => {
+                  operation.current.invalidateContent();
+                  ask(value);
+                }}
+              />
               <textarea
                 aria-label="修改要求"
+                disabled={operationLocked}
                 placeholder="输入修改要求，或直接润色"
                 rows={3}
                 maxLength={1200}
                 value={instruction}
-                onChange={(e) => ask(e.target.value)}
+                onChange={(e) => {
+                  operation.current.invalidateContent();
+                  ask(e.target.value);
+                }}
               />
-              <button disabled={locked} className="selected" onClick={assist}>
+              <button disabled={operationLocked} className="selected" onClick={assist}>
                 {locked ? '处理中…' : tip ? '重新生成' : '获取修改建议'}
               </button>
               {!tip && (
@@ -720,7 +736,7 @@ export function Fill({
           {err && <p role="alert">{err}</p>}
           <DraftAudit
             lines={paragraphs(lines, values, parties)}
-            disabled={locked || !!tip}
+            disabled={operationLocked || !!tip}
             layoutLocked={required && !ok}
             word={() => api.word(item, values, parties)}
             locate={({ index }) => {

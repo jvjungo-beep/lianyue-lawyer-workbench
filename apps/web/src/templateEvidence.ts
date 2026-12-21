@@ -9,7 +9,7 @@ export function roleAt(line: string) {
 /** Identify the role label immediately before this placeholder, never a signature/caption role. */
 export function roleBefore(line: string, offset: number) {
   const before = line.slice(0, offset);
-  return new RegExp('(?:^|[；;，,、\\s])\\s*(' + roleNames + ')\\s*[：:]\\s*$').exec(before)?.[1] || '';
+  return new RegExp('(' + roleNames + ')\\s*[：:]\\s*$').exec(before)?.[1] || '';
 }
 
 /** A row-level replacement is safe only when every role-labelled slot has the same role. */

@@ -79,6 +79,11 @@ export class RevisionOperationGuard {
   }
 }
 
+export function restartRevisionOperation(guard: RevisionOperationGuard): RevisionOperationGuard {
+  guard.dispose();
+  return new RevisionOperationGuard();
+}
+
 export type RevisionOperationResult = 'committed' | 'stale' | 'busy';
 
 /** Run one guarded request; errors propagate to the caller after releasing only its own token. */

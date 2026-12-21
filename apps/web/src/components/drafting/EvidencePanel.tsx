@@ -7,7 +7,6 @@ import {
   evidenceReviewReducer,
   isEvidencePanelDirty,
   rank,
-  roleAt,
   canUseWholePartyLine,
   type Source,
   type Hit,
@@ -31,6 +30,7 @@ type Props = {
   apply: (values: string[], parties: Record<string, string[]>) => void;
   pending?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
+  onBusyChange?: (busy: boolean) => void;
 };
 export function EvidencePanel({
   styles,
@@ -44,6 +44,7 @@ export function EvidencePanel({
   apply,
   pending: parentPending = false,
   onDirtyChange,
+  onBusyChange,
 }: Props) {
   const [ready, reviewed] = useState(false),
     [kind, filterKind] = useState(''),
@@ -65,7 +66,7 @@ export function EvidencePanel({
   const { sources, hits, picks, reason } = review;
   const locked = pending || parentPending;
   const labels = [...fields.map((f) => f.label), '事实摘录（仅作起草依据）'];
-  const role = (i: number) => (fields[i] ? roleAt(lines[fields[i].row]) : '');
+  const role = (i: number) => fields[i]?.role || '';
   const identity = (i: number) =>
     role(i) && canUseWholePartyLine(lines[fields[i]?.row] || '') && /姓名|名称/.test(labels[i]);
   const key = (i: number) => role(i) + '/' + labels[i];
@@ -90,7 +91,10 @@ export function EvidencePanel({
     dirtyCallback.current?.(dirty);
   }, [dirty]);
   useEffect(() => {
-    return () => dirtyCallback.current?.(false);
+    return () => {
+      dirtyCallback.current?.(false);
+      onBusyChange?.(false);
+    };
   }, []);
   function invalidate() {
     failedFiles([]);
@@ -145,6 +149,7 @@ export function EvidencePanel({
   async function run(fn: () => Promise<void>, failed?: () => void) {
     if (locked || running.current) return;
     running.current = true;
+    onBusyChange?.(true);
     busy(true);
     notify('');
     try {
@@ -154,6 +159,7 @@ export function EvidencePanel({
       notify(e instanceof Error ? e.message : '操作失败');
     } finally {
       running.current = false;
+      onBusyChange?.(false);
       busy(false);
     }
   }

@@ -8,9 +8,9 @@ export function batchDoc(item: Item, lines: string[], current: Parameters<typeof
 }
 function entries(doc: BatchDoc) {
   const fields = fieldsFor(doc.lines);
-  return fields.flatMap(({ row, label }, index) => {
+  return fields.flatMap(({ row, label, role: slotRole }, index) => {
     const line = doc.lines[row],
-      role = roleAt(line),
+      role = slotRole || roleAt(line),
       whole = doc.parties[row];
     if (whole && fields.findIndex((f) => f.row === row) !== index) return [];
     const identity = !!role && (!!whole || /^(姓名|名称|姓名或名称)$/.test(label));

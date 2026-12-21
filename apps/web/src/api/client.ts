@@ -114,7 +114,8 @@ async function responseError(res: Response): Promise<ApiError> {
   let txt = '';
   try {
     txt = await res.text();
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error;
     return new ApiError(`HTTP ${res.status}`, res.status, 'RESPONSE_READ_FAILED');
   }
   let message = txt;

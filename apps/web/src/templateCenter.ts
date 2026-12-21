@@ -44,7 +44,7 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
       let value = label === '法院全称' ? profile?.court : label === '案号' ? profile?.caseNumber : '';
       if (label === '案号' && before.endsWith('（') && after.startsWith('）'))
         value = value?.replace(/^（(.+)）$/, '$1');
-      return { row, label: hint, value: value || '' };
+      return { row, label: hint, value: value || '', role };
     }),
   );
 }

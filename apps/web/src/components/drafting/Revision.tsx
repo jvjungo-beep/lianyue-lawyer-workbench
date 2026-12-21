@@ -20,11 +20,11 @@ export function Compare({ before, after }: { before: string; after: string }) {
     </div>
   );
 }
-export function Presets({ choose }: { choose: (instruction: string) => void }) {
+export function Presets({ choose, disabled = false }: { choose: (instruction: string) => void; disabled?: boolean }) {
   return (
     <div className="rev-actions">
       {['精简表述', '调整为正式法律用语', '语气更克制'].map((label) => (
-        <button key={label} onClick={() => choose(label + '，保留原意、主体、金额、日期和期限。')}>
+        <button key={label} disabled={disabled} onClick={() => choose(label + '，保留原意、主体、金额、日期和期限。')}>
           {label}
         </button>
       ))}
