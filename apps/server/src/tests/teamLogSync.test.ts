@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { removeTempDir, makeDirLink } from './helpers/winCompat.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'team-log-sync-'));
@@ -156,6 +157,83 @@ test('乱序修订按父事件汇聚；并发分叉保留共同版本并告警',
   assert.equal(issues.length, 0);
   assert.equal(latestChanges([child, { ...child, operationId: 'c' }, base], issues)[0].operationId, 'a');
   assert.equal(issues.length, 1);
+});
+
+test('案件移除事务取消未发 create/update，withdraw 无 enabled 仍发且无效任务不阻塞其他案件', async () => {
+  const a = await setup('lifecycle-main', '甲', 'lifecycle-public');
+  await teamLogs('lifecycle-main', { scope: a.scope, action: 'enable' });
+  const otherRoot = path.join(tmp, 'lifecycle-other-case-root');
+  fs.mkdirSync(otherRoot, { recursive: true });
+  saveCaseRow({ caseId: 'lifecycle-other', caseName: '另一案件', caseNumber: '另一案号', court: '', causeOfAction: '',
+    stage: '一审', ourPosition: 'plaintiff', ourParties: [], opponentParties: [], thirdParties: [],
+    templateKey: 'civil_first', autoArchiveThreshold: 0.85, updatedAt: '' }, otherRoot, true);
+  bindCaseIdentity('lifecycle-other', 'lifecycle-other-public');
+  await teamLogs('lifecycle-other', { scope: a.scope, action: 'enable' });
+
+  const withdrawn = addCaseLog('lifecycle-main', { date, content: '稍后撤回', operationId: 'lifecycle-withdraw-create', authorId: a.authorId });
+  const updated = addCaseLog('lifecycle-main', { date, content: '原共享正文', operationId: 'lifecycle-update-create', authorId: a.authorId });
+  await refreshTeamLogs();
+  assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(withdrawn.id)?.sent, 1);
+
+  fs.renameSync(a.root, a.root + '-offline');
+  const pendingCreate = addCaseLog('lifecycle-main', { date, content: '尚未发布即移除', operationId: 'lifecycle-pending-create', authorId: a.authorId });
+  updateCaseLog('lifecycle-main', updated.id, { content: '尚未发布的修订' });
+  deleteCaseLog('lifecycle-main', withdrawn.id);
+  const templatePayload = JSON.parse(String(getDb().prepare('SELECT payload FROM team_log_outbox WHERE log_id=?').get(withdrawn.id)?.payload));
+  const invalidOperationId = randomUUID();
+  getDb().prepare('INSERT INTO team_log_outbox(op,scope,case_id,log_id,payload) VALUES(?,?,?,?,?)').run(
+    invalidOperationId, a.scope, 'lifecycle-other', randomUUID(), JSON.stringify({
+      ...templatePayload, operationId: invalidOperationId, logId: randomUUID(), kind: 'create', parent: null,
+      portableCaseId: 'wrong-binding', content: '无效绑定不得外发'
+    })
+  );
+  const otherPending = addCaseLog('lifecycle-other', { date, content: '其他案件继续发布', operationId: 'lifecycle-other-pending', authorId: a.authorId });
+  await teamLogs('lifecycle-other', { scope: a.scope, action: 'pause' });
+  const { dismissCase } = await import('../caseDismissalService.js');
+  await dismissCase('lifecycle-main');
+
+  const cancelled = getDb().prepare('SELECT log_id,sent FROM team_log_outbox WHERE log_id IN (?,?) ORDER BY log_id')
+    .all(pendingCreate.id, updated.id);
+  assert.equal(getDb().prepare('SELECT enabled FROM team_log_settings WHERE scope=? AND case_id=?').get(a.scope, 'lifecycle-main')?.enabled, 0);
+  assert.ok(cancelled.every(row => row.sent === 2), 'pending create/update 必须取消而不是物理删除');
+  const cancellationReasons = getDb().prepare('SELECT blocked_reason FROM team_log_outbox WHERE log_id IN (?,?)').all(pendingCreate.id, updated.id);
+  assert.ok(cancellationReasons.every(row => typeof row.blocked_reason === 'string' && row.blocked_reason.length > 0), '取消原因必须可审计');
+  assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(withdrawn.id)?.sent, 0);
+  assert.equal(getDb().prepare('SELECT 1 FROM case_identity_bindings WHERE local_case_id=?').get('lifecycle-main'), undefined);
+  fs.renameSync(a.root + '-offline', a.root);
+
+  assert.equal(await refreshTeamLogs(), true, '只有 pending withdraw 时也必须刷新并保持监听');
+  const withdrawPayload = JSON.parse(String(getDb().prepare('SELECT payload FROM team_log_outbox WHERE log_id=?').get(withdrawn.id)?.payload));
+  assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(withdrawn.id)?.sent, 1);
+  assert.equal(fs.existsSync(path.join(a.root, '甲', 'events', withdrawn.id, withdrawPayload.operationId + '.json')), true);
+  assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(otherPending.id)?.sent, 0, 'pause 的其他案件不应误发');
+
+  const other = await teamLogs('lifecycle-other', { scope: a.scope, action: 'enable' });
+  assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE op=?').get(invalidOperationId)?.sent, 2, '无效绑定任务应隔离');
+  assert.equal(getDb().prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(otherPending.id)?.sent, 1, '无效任务不得阻塞后续其他案件');
+  assert.equal(other.status.published, 1);
+  assert.equal(other.status.pending, 0);
+});
+
+test('案件删除回滚时同步设置和 outbox 取消状态一并回滚', async () => {
+  const a = await setup('lifecycle-rollback', '甲', 'lifecycle-rollback-public');
+  await teamLogs('lifecycle-rollback', { scope: a.scope, action: 'enable' });
+  const withdrawn = addCaseLog('lifecycle-rollback', { date, content: '回滚前已共享', operationId: 'rollback-withdraw-create', authorId: a.authorId });
+  await refreshTeamLogs();
+  const pending = addCaseLog('lifecycle-rollback', { date, content: '回滚后仍待发送', operationId: 'rollback-pending-create', authorId: a.authorId });
+  deleteCaseLog('lifecycle-rollback', withdrawn.id);
+  const { prepareTeamLogsForCaseRemoval } = await import('../modules/teamCollab/teamLogLifecycle.js');
+  const db = getDb();
+  db.exec('BEGIN IMMEDIATE');
+  prepareTeamLogsForCaseRemoval(db, 'lifecycle-rollback');
+  db.prepare('DELETE FROM cases WHERE id=?').run('lifecycle-rollback');
+  assert.equal(db.prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(pending.id)?.sent, 2);
+  db.exec('ROLLBACK');
+  assert.ok(db.prepare('SELECT id FROM cases WHERE id=?').get('lifecycle-rollback'));
+  assert.ok(db.prepare('SELECT local_case_id FROM case_identity_bindings WHERE local_case_id=?').get('lifecycle-rollback'));
+  assert.equal(db.prepare('SELECT enabled FROM team_log_settings WHERE scope=? AND case_id=?').get(a.scope, 'lifecycle-rollback')?.enabled, 1);
+  assert.equal(db.prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(pending.id)?.sent, 0);
+  assert.equal(db.prepare('SELECT sent FROM team_log_outbox WHERE log_id=?').get(withdrawn.id)?.sent, 0);
 });
 
 test('双机独立成员映射进入 scope：解除后隔离旧缓存与 unseen，切回恢复各自发送队列', async () => {
