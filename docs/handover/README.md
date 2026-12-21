@@ -6,6 +6,8 @@
 >
 > **模块 4 合同审查加固（2026-12-21；同一整合分支 WIP，未验收）**：远端基线按用户指示锁定不动；本轮修合同审查的启动中断恢复、失败审查不得转正、new_retainer 异名重试拒绝、历史选择/上传清空；**清洁版修正为在修订版基础上接受全部修订并去批注的最终稿（无 w:ins/w:del、无批注，关闭修订跟踪；修订版继续保留真实修订与批注）**，技能本体与测试同步（复核加固：generic Part 的脚注/尾注/术语表接受、被跟踪删除表格行/单元格端到端、范围标记全量校验）；扩展隔离 UI 走查（11/11、独立 OOXML 解包核验与可见文本一致）。当前 `pnpm build` exit 0、`pnpm test:all` exit 0（**635/124/4/141+1/module7 PASS**），技能定向 `test_wps.py` 12/12、`test_docx_redliner.py` 22/22。**另：2026-12-21 真实公开范本 6 份实跑 6/6 成功、隔离浏览器走查 55/55、console/pageerror=0。入口位置 15:40 经用户纠正：不是 B 侧定的、暂不显示（已隐藏，仅留提示；隐藏验收直链 ?view=contract）**，见 [MODULE4_REAL_SAMPLES_REPORT.md](../acceptance/2026-12-21/MODULE4_REAL_SAMPLES_REPORT.md)。见 [HANDOVER_M4_2026-12-21.md](HANDOVER_M4_2026-12-21.md) 与 [模块 4 验收记录](../acceptance/2026-12-21/MODULE4_CONTRACT_REVIEW.md)；真实 Word/WPS 验收仍待 MAT-02/04。
 >
+> **模块 4 复核反馈（2026-12-21 16:29，同一 WIP 分支，未验收）**：用户指出「未审查权利、义务条款，违约责任条款的可操作性，而且填入内容的位置也有问题」；三项未返工，阻断验收（权利义务无独立审查项、breach_vague 因占位符 skipped 且 S2/S3 无缺失规则、docx_redliner.py:448-449 doc.add_paragraph() 无锚点全落文末）。另用户 15:40 已明确入口位置暂不显示、不是 B 侧定的。详见 [HANDOVER_M4_2026-12-21.md](HANDOVER_M4_2026-12-21.md) §九 与 [VERSION_NOTES_M4_2026-12-21.md](VERSION_NOTES_M4_2026-12-21.md)；真实样本报告/证据见 [MODULE4_REAL_SAMPLES_REPORT.md](../acceptance/2026-12-21/MODULE4_REAL_SAMPLES_REPORT.md)。
+>
 > **v0.147 正式发布（2026-12-20；单案工作区 V5 重构：待办独立成签、AI 副驾驶居中、可调宽记忆三栏壳与多对话线程）**：[HANDOVER_v0.147.md](HANDOVER_v0.147.md)
 >
 > **v0.146 正式发布（2026-12-20；修复上诉期 6 项实测漏洞并强制确认实际收到判决书日期）**：[HANDOVER_v0.146.md](HANDOVER_v0.146.md)
@@ -63,6 +65,7 @@
 
 | 版本 | 日期 | 摘要 | 文档链接 |
 | :--- | :--- | :--- | :--- |
+| **WIP-M4** | 2026-12-21 | 模块 4 合同审查 WIP 加固（清洁版接受全部修订、真实公开样本 6 份实跑、入口按用户令隐藏、审查依据披露）；用户 16:29 复核指出权利义务/违约责任可操作性/追加位置三项缺口，未返工，不验收。 | [HANDOVER_M4_2026-12-21.md](HANDOVER_M4_2026-12-21.md)、[VERSION_NOTES_M4_2026-12-21.md](VERSION_NOTES_M4_2026-12-21.md) |
 | **v0.138** | 2026-12-18 | 模块 6 画像候选 B1 闭环（服务层、六段管线、4 个候选路由、`CaseInfoPanel` 接线与 19 项服务端测试 + 2 项 Web 测试）；A-5 Windows 测试门禁清零（22 个测试文件 + `teamTodoStore.ts` + `caseManager.ts`，服务端 584/582/0/2）；A-6 C1 剩余 5 个调用点显式策略（新增 4 项零外呼守卫）；`pnpm build` exit 0、Web 117/117、MCP 4/4、Python 140/140，3090 已重启核验。 | [HANDOVER_v0.138.md](HANDOVER_v0.138.md) |
 | **v0.137** | 2026-12-18 | A 侧落地 B1 数据库迁移基座（`apps/server/migrations/`、`dbMigrations.ts`、`migrateCli.ts`、`0001_case_profile_candidates.sql`）、`db.ts` 保存保留 `fieldManualEdits`、`PATCH /api/cases/:caseId/profile` 六字段手填登记及 A-4/A-7 共享写域书面确认，正式解除 B 侧阻塞；561+115+4+140+1 全测通过并重启 3090 验证。 | [HANDOVER_v0.137.md](HANDOVER_v0.137.md) |
 | **v0.136** | 2026-12-18 | 工作交接（非发布；仅文档）：B 侧开发暂停等待 A；新增 B1 接口契约与候选表 DDL 草案、待拍板决策简报、A 侧待实现清单、版本说明书；同步远端 `main`（基线 `672b908`）；无代码变更、未打 tag。 | [HANDOVER_v0.136.md](HANDOVER_v0.136.md) |
