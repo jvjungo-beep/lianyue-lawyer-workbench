@@ -42,7 +42,7 @@ export function topic(text: string) {
 }
 export const clean = cleanPersonalStyleText;
 export function features(text: string) {
-  return [...new Set([...personalStyleWordingCandidates(text), ...detectStyle(text)])].slice(0, 25);
+  return [...new Set([...detectStyle(text), ...personalStyleWordingCandidates(text).slice(0, 15)])].slice(0, 25);
 }
 export function ranked(profile: Profile, context: string) {
   const keys = topics.filter((x) => context.includes(x));

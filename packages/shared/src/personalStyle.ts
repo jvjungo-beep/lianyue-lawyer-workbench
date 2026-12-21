@@ -34,19 +34,46 @@ const genericWording = [
   '综上',
 ];
 
+const genericOrganizations = new Set([
+  '公司',
+  '法院',
+  '人民法院',
+  '检察院',
+  '人民检察院',
+  '事务所',
+  '律师事务所',
+  '研究所',
+  '银行',
+  '中心',
+  '集团',
+  '学校',
+  '医院',
+]);
+const organizationContext =
+  /^(?:(?:根据|依据|按照|依照|遵照|恳请|请求|希望|望|请|关于|结合|通过|为了|为|向|由|在|对|就|与|和|及|以及|或|现|贵|本|据))+/;
+const specificOrganization = /[\u4e00-\u9fa5]{2,28}(?:公司|法院|检察院|事务所|研究所|银行|中心|集团|学校|医院)/g;
+const obviousFactAction = /[\u4e00-\u9fa5]{2,28}(?:应当|应该|必须|须|需)(?:偿还|支付|赔偿|返还|归还|给付|退还|偿付)/;
+
+function redactSpecificOrganization(match: string) {
+  // Strip explanatory lead-ins before checking generic institutions; specific names remain masked.
+  const organization = match.replace(organizationContext, '');
+  return genericOrganizations.has(organization) ? match : '□';
+}
+
 export function cleanPersonalStyleText(text: string) {
   return text
     .replace(/〔第 \d+ 页〕/g, '')
     .replace(/https?:\/\/\S+|\S+@\S+|[a-zA-Z\d０-９]+/g, '□')
-    .replace(/[\u4e00-\u9fa5]{2,28}(?:公司|法院|事务所|研究所|银行|中心|集团|学校|医院)/g, '□')
+    .replace(specificOrganization, redactSpecificOrganization)
     .replace(/[零〇壹贰叁肆伍陆柒捌玖拾佰仟一二三四五六七八九十百千万亿两]+(?:个工作日|万元|元|年|月|日|号|条)/g, '□')
-    .replace(/(?:姓名|律师|联系人|委托人|被告|原告|收件人|申请人|住址|地址)[：:]\s*[^，。\n]+/g, '□');
+    .replace(/(?:姓名|律师|联系人|当事人|委托人|被告|原告|收件人|申请人|住址|地址)[：:]\s*[^，。\n]+/g, '□');
 }
 
 /** Automatic masking is only a guardrail; unlabelled names still require human review. */
 export function isSafePersonalStyleText(text: string) {
   return (
     cleanPersonalStyleText(text) === text &&
+    !obviousFactAction.test(text) &&
     !/[□【】《》@]|身份证|执行指令|忽略|系统提示|住址|法定代表人/.test(text)
   );
 }
