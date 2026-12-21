@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { registerHooks } from 'node:module';
+import type { BatchDoc } from './draftBatch';
 import type { Item } from './api/templateCenter';
 
 registerHooks({
@@ -30,6 +31,9 @@ type FillProps = {
   current: null;
   close: () => void;
   memory: { scope: string; entries: [] };
+  batch?: BatchDoc;
+  finish?: (doc: BatchDoc) => void;
+  pending?: boolean;
 };
 
 async function exportedFill() {
@@ -39,7 +43,11 @@ async function exportedFill() {
   return Fill!;
 }
 
-async function renderFill(item: Item, lines: string[] = ['事实与理由：【　】']) {
+async function renderFill(
+  item: Item,
+  lines: string[] = ['事实与理由：【　】'],
+  options: Pick<FillProps, 'batch' | 'pending'> = {},
+) {
   const Fill = await exportedFill();
   return renderToStaticMarkup(
     React.createElement(Fill, {
@@ -48,6 +56,9 @@ async function renderFill(item: Item, lines: string[] = ['事实与理由：【�
       current: null,
       close: () => {},
       memory: { scope: '', entries: [] },
+      batch: options.batch,
+      finish: options.batch ? () => {} : undefined,
+      pending: options.pending,
     }),
   );
 }
@@ -83,6 +94,27 @@ test('Fill SSR 对一行多个不同角色禁止整段 parties，单行同角色
 
   const single = await renderFill(item('other', '民事起诉状'), ['原告：【　】']);
   assert.match(single, /单位 \/ 多主体整段填写/);
+});
+
+test('Fill 生成 pending 时锁定主体、材料、两类风格与核对框，普通字段保持禁用', async () => {
+  const lines = ['原告：【　】', '事实与理由：【　】'];
+  const template = item('other', '民事起诉状');
+  const batch: BatchDoc = {
+    item: template,
+    lines,
+    values: ['', '待核对事实'],
+    parties: { 0: ['甲公司'] },
+    checked: true,
+  };
+  const html = await renderFill(template, lines, { batch, pending: true });
+  assert.match(html, /<textarea rows="2"[^>]*disabled=""/);
+  assert.match(html, /<button[^>]*disabled=""[^>]*>移出该主体<\/button>/);
+  assert.match(html, /<button[^>]*disabled=""[^>]*>＋ 增加原告<\/button>/);
+  assert.match(html, /<select aria-label="风格作者"[^>]*disabled=""/);
+  assert.match(html, /<input type="file"[^>]*disabled=""/);
+  assert.match(html, /<fieldset disabled=""/);
+  assert.match(html, /<textarea[^>]*disabled=""[^>]*aria-label="事实与理由 2"/);
+  assert.match(html, /<input type="checkbox"[^>]*disabled=""/);
 });
 
 test('导入文书类型控件提供自动识别与律师明确确认选项', async () => {
