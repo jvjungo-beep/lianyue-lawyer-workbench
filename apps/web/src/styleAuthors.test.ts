@@ -16,12 +16,13 @@ class MemoryStorage {
   writes = 0;
   failRead = false;
   failWrite = false;
+  failActiveWrite = false;
   getItem(key: string) {
     if (this.failRead) throw new Error('storage read denied');
     return this.data.get(key) ?? null;
   }
   setItem(key: string, value: string) {
-    if (this.failWrite) throw new Error('storage write denied');
+    if (this.failWrite || (this.failActiveWrite && key.endsWith('.active'))) throw new Error('storage write denied');
     this.writes += 1;
     this.data.set(key, value);
   }
@@ -85,6 +86,31 @@ test('localStorage 读取和写入异常均不抛出，写失败明确报告仅�
   assert.equal(result.ok, false);
   assert.equal(result.sessionOnly, true);
   assert.match(result.message, /本次会话/);
+});
+
+test('作者列表写入成功但 active 失败时准确报告部分持久化，不谎称两者均未保存', () => {
+  const storage = new MemoryStorage();
+  storage.failActiveWrite = true;
+  const state = { authors: [{ id: a, name: '甲' }, { id: b, name: '乙' }], activeId: b };
+  const result = saveStyleAuthors(storage, state);
+  assert.deepEqual(result, {
+    ok: false,
+    sessionOnly: true,
+    listPersisted: true,
+    activePersisted: false,
+    message: '作者列表已保存；当前作者选择仅在本次会话有效。',
+  });
+  assert.deepEqual(loadStyleAuthors(storage, { createId: () => fallback }).authors, state.authors);
+
+  const unwritable = new MemoryStorage();
+  unwritable.failWrite = true;
+  assert.deepEqual(saveStyleAuthors(unwritable, state), {
+    ok: false,
+    sessionOnly: true,
+    listPersisted: false,
+    activePersisted: false,
+    message: '无法写入浏览器存储，本次作者及选择变更仅在本次会话有效。',
+  });
 });
 
 test('显式保存成功分别写入作者和 active，读取可恢复', () => {

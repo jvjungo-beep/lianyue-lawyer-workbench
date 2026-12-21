@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import * as personalStyleModel from './personalStyle';
 import { features, buildStyle, clean, category, isSafePersonalStyleText, safePersonalStyleCandidates } from './personalStyle';
 test('no identifying digits in proposed phrases, disabled profile stays empty', () => {
   const t = '根据委托人提供的证据材料及陈述，事实如下。示例公司应当支付938432元。';
@@ -53,6 +54,27 @@ test('候选饱和时为行文结构标签保留名额', () => {
   assert.ok(result.includes('用“首先、其次”递进论证'));
   assert.ok(result.filter((value) => value.startsWith('在语境合适时使用')).length <= 15);
 });
+test('个人风格未保存文本、样本、候选和启用状态分别构成 dirty', () => {
+  const dirty = (personalStyleModel as unknown as {
+    isPersonalStyleDirty?: (input: {
+      text?: string;
+      savedText?: string;
+      sampleCount?: number;
+      candidateCount?: number;
+      enabled?: boolean;
+      savedEnabled?: boolean;
+      learningDirty?: boolean;
+    }) => boolean;
+  }).isPersonalStyleDirty;
+  assert.equal(typeof dirty, 'function');
+  assert.equal(dirty!({ text: '相同', savedText: '相同', enabled: true, savedEnabled: true }), false);
+  assert.equal(dirty!({ text: '新手写', savedText: '' }), true);
+  assert.equal(dirty!({ sampleCount: 1 }), true);
+  assert.equal(dirty!({ candidateCount: 1 }), true);
+  assert.equal(dirty!({ enabled: false, savedEnabled: true }), true);
+  assert.equal(dirty!({ learningDirty: true }), true);
+});
+
 test('候选和保存前共用 shared 安全校验，拒绝未脱敏的事实主张', () => {
   const fact = '张小明应当偿还借款';
   const generic = '在语境合适时使用“综上所述”';
