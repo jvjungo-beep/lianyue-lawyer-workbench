@@ -5,6 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { styleLibrary } from '../modules/drafting/styleLibrary.js';
+
+const fingerprint = 'a'.repeat(64);
+const status400 = (error: unknown) => {
+  assert.equal((error as { statusCode?: number })?.statusCode, 400);
+  return true;
+};
 test('style snapshots isolate author and type, append and reject stale saves', () => {
   const root = mkdtempSync(join(tmpdir(), 'ly-style-')),
     author = randomUUID();
@@ -16,4 +22,54 @@ test('style snapshots isolate author and type, append and reject stale saves', (
   store.save(1, { enabled: false, phrases: [], samples: [] });
   assert.equal(store.read(1).enabled, true);
   assert.equal(store.latest(), 2);
+});
+
+test('个人风格服务端拒绝未脱敏的顶层措辞且不发布版本', () => {
+  const store = styleLibrary(mkdtempSync(join(tmpdir(), 'ly-style-top-')), randomUUID(), '函件');
+  assert.throws(
+    () => store.save(0, { enabled: true, phrases: ['示例公司应支付123元'], samples: [] }),
+    status400,
+  );
+  assert.equal(store.latest(), 0);
+});
+
+test('个人风格服务端拒绝未脱敏的样本主题且不发布版本', () => {
+  const store = styleLibrary(mkdtempSync(join(tmpdir(), 'ly-style-topic-')), randomUUID(), '函件');
+  assert.throws(
+    () =>
+      store.save(0, {
+        enabled: true,
+        phrases: ['恳请贵院依法审查'],
+        samples: [{ topic: '示例公司123', phrases: ['恳请贵院依法审查'], fingerprint }],
+      }),
+    status400,
+  );
+  assert.equal(store.latest(), 0);
+});
+
+test('个人风格服务端拒绝未脱敏的嵌套措辞且不发布版本', () => {
+  const store = styleLibrary(mkdtempSync(join(tmpdir(), 'ly-style-nested-')), randomUUID(), '函件');
+  store.save(0, { enabled: true, phrases: ['恳请贵院依法审查'], samples: [] });
+  assert.throws(
+    () =>
+      store.save(1, {
+        enabled: true,
+        phrases: ['恳请贵院依法审查'],
+        samples: [{ topic: '合同、履行', phrases: ['联系人：张小明'], fingerprint }],
+      }),
+    status400,
+  );
+  assert.equal(store.latest(), 1);
+  assert.deepEqual(store.read(1).samples, []);
+});
+
+test('人工确认的通用措辞和结构偏好仍可保存', () => {
+  const store = styleLibrary(mkdtempSync(join(tmpdir(), 'ly-style-safe-')), randomUUID(), '函件');
+  const version = store.save(0, {
+    enabled: true,
+    phrases: ['在语境合适时使用“根据现有材料”', '用“首先、其次”递进论证'],
+    samples: [{ topic: '合同、履行', phrases: ['用“首先、其次”递进论证'], fingerprint }],
+  });
+  assert.equal(version, 1);
+  assert.equal(store.read(1).samples[0].topic, '合同、履行');
 });
