@@ -28,7 +28,7 @@ function select(device: string) {
 
 async function setup(device: string, name: string, portable = 'public-case') {
   const root = select(device);
-  for (const person of ['甲', '乙']) fs.mkdirSync(path.join(root, person), { recursive: true });
+  for (const person of new Set(['甲', '乙', name])) fs.mkdirSync(path.join(root, person), { recursive: true });
   const author = createLawyer({ name, phone: '', title: '律师', isDefault: true });
   saveCaseRow({ caseId: device, caseName: '合成案件', caseNumber: '合成案号', court: '', causeOfAction: '',
     stage: '一审', ourPosition: 'plaintiff', ourParties: [], opponentParties: [], thirdParties: [],
@@ -157,6 +157,28 @@ test('乱序修订按父事件汇聚；并发分叉保留共同版本并告警',
   assert.equal(issues.length, 0);
   assert.equal(latestChanges([child, { ...child, operationId: 'c' }, base], issues)[0].operationId, 'a');
   assert.equal(issues.length, 1);
+});
+
+test('同名律师缺少 lawyerId 时带 author_id 日志不按姓名共享，legacy 仅人工迁移', async () => {
+  const a = await setup('same-name-lawyers', '同名');
+  const second = createLawyer({ name: '同名', phone: '', title: '律师', isDefault: false });
+  const config = await updateTeamTodoConfig({});
+  assert.equal(config.members.find(member => member.name === '同名')?.lawyerId, undefined);
+  await teamLogs('same-name-lawyers', { scope: a.scope, action: 'enable' });
+  addCaseLog('same-name-lawyers', { date, content: '第一位同名律师', operationId: 'same-name-first', authorId: a.authorId });
+  addCaseLog('same-name-lawyers', { date, content: '第二位同名律师', operationId: 'same-name-second', authorId: second.id });
+  const blocked = await teamLogs('same-name-lawyers');
+  assert.equal(blocked.status.pending, 0);
+  assert.equal(blocked.status.published, 0);
+  assert.equal(fs.existsSync(path.join(a.root, '同名', 'logs')), false);
+
+  const legacyId = randomUUID();
+  getDb().prepare(`INSERT INTO case_logs(id,case_id,case_name,log_date,content,source,operation_id,author_id,author_name,created_at)
+    VALUES(?,?,?,?,?,'manual',?,NULL,?,?)`).run(legacyId, 'same-name-lawyers', '合成案件', date, '同名 legacy 历史', 'same-name-legacy', '同名', new Date().toISOString());
+  const preview = await teamLogs('same-name-lawyers', { scope: a.scope, action: 'preview' });
+  assert.deepEqual(preview.status.preview?.map(row => row.id), [legacyId]);
+  await teamLogs('same-name-lawyers', { scope: a.scope, action: 'migrate', tokens: [preview.status.preview![0].token] });
+  assert.equal((await teamLogs('same-name-lawyers')).status.published, 1);
 });
 
 test('暂停后仍按持久 outbox 返回 shared 与计数，已共享日志仍禁止绕过暂停修改', async () => {
