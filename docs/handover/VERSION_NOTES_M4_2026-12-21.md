@@ -95,3 +95,9 @@
 - 新口径：默认 `reviewEngine='llm'`；模型不可用 503 且不创建临时项目、不退回规则。模型结构化输出必须通过工具校验；错误反馈模型最多 3 次尝试，不静默 skipped；三次失败 422 并登记失败。仅通过校验的 replace/append 写回；replace 需真实 w:del/w:ins/批注，append-only 需 w:ins/批注而不强迫 w:del；advice_only/no_change/无修订是有效结论，只交底稿不伪造 DOCX。规则引擎仅显式 `rules` 兼容/辅助，界面和记录标注非主审。
 - 验证：`pnpm build` exit 0；`pnpm test:all` 服务端 **642/642**、Web **124/124**、MCP **4/4**、Python **141/141**、执行计算 **1/1**、module7 **PASS**；技能定向 **56/56**（llm 11+clause 7+docx 26+wps 12），`skill_selftest` errors=0；`test_rules` 33/34（既有 macOS 路径断言）。模型调用均为桩，真实模型质量、真实 Chrome 走查、Word/WPS 桌面、真实合同/律师复核均未做；旧 72/72、55/55 等规则路径验收数字不适用于 LLM 主审。
 - 仍为 WIP：未 push、未合并 main、未打 tag、未重启 3090、未删除临时目录；入口保持隐藏。下一步用真实模型在隔离环境实跑并评估输出/拒绝率/延迟，再更新浏览器验收脚本与证据。
+
+## 十二、方法论手册整合与结构/一致性门禁（2026-12-22 01:xx）
+
+- 用户要求加载工作区《合同审查_思维体系方法与实施路径.md》融入技能。新增 `references/review_methodology.md` 并随协议注入主审 system 提示；协议升至 `llm-review/1.1`。方法论字段：八轴定性、四模块/履约链/时间金额文件链、发现 priority/module/issue_nature/opinion_type/lenses/主与关联引文/约定+法定后果/options A-B-C、self_review 三视角+一致性、recommended_next_step。
+- 防过度自由化门禁新增：结构必填、红色 legality 候选依据、红/橙至少两档方案、红/橙不得 no_change、红色仅 fix_before_signing、橙色无红不得 sign_as_is、related_quotes 逐字唯一仅作证据；错误反馈模型（最多 3 次），不通过不写回。脚本仍只验证结构与文档，不评价法律结论正确性；LLM 仍负责所有实质判断、`advice_only` 追问与不编造事实。
+- 报告/UI 更新；技能测试 `test_llm_review` 14/14，整组 59/59；`pnpm build` exit 0、`pnpm test:all` exit 0（642/124/4/141+1/module7 PASS）。模型全为测试桩，未做真实模型/浏览器/桌面/真实合同验收；详见 [HANDOVER_M4 §十五](HANDOVER_M4_2026-12-21.md) 与 [职责边界 §八](../architecture/CONTRACT_REVIEW_LLM_SKILL_DIVISION_2026-12-22.md)。

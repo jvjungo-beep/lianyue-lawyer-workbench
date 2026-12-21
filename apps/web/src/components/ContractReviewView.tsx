@@ -30,6 +30,20 @@ const RISK_BADGE: Record<string, string> = {
   low: 'border-slate-200 bg-slate-50 text-slate-600'
 };
 const RISK_LABEL: Record<string, string> = { high: '高', medium: '中', low: '低' };
+const PRIORITY_BADGE: Record<string, string> = {
+  red: 'border-rose-300 bg-rose-100 text-rose-900',
+  orange: 'border-orange-300 bg-orange-50 text-orange-900',
+  yellow: 'border-amber-200 bg-amber-50 text-amber-900',
+  blue: 'border-sky-200 bg-sky-50 text-sky-800'
+};
+const PRIORITY_LABEL: Record<string, string> = { red: '红色 / 阻断', orange: '橙色 / 高', yellow: '黄色 / 中', blue: '蓝色 / 低' };
+const ISSUE_NATURE_LABEL: Record<string, string> = {
+  legality: '合法性/合规', imbalance: '商务失衡', clarity: '明确性/可履行', structure: '结构性缺陷', evidence: '证据/通知/履行', language: '语言/格式'
+};
+const OPINION_LABEL: Record<string, string> = { explain: '说明', suggest: '建议', question: '疑问', remind: '提醒', warn: '警告' };
+const NEXT_STEP_LABEL: Record<string, string> = {
+  fix_before_signing: '先处理阻断/重大事项', negotiate: '需谈判修改', sign_with_mitigation: '缓释后可签', sign_as_is: '按现状可签（待核验）', insufficient_information: '信息不足'
+};
 
 function fmtTime(value?: string): string {
   if (!value) return '—';
@@ -460,6 +474,11 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                         <span className={`rounded-full border px-2 py-0.5 text-[10px] ${selected.reviewEngine === 'llm' ? 'border-indigo-200 bg-indigo-50 text-indigo-800' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
                           {selected.reviewEngine === 'llm' ? `LLM 主审${selected.reviewerLabel ? ' · ' + selected.reviewerLabel : ''}` : '旧规则筛查（辅助/兼容，不是主审）'}
                         </span>
+                        {selected.reviewEngine === 'llm' && selected.status === 'succeeded' && selected.recommendedNextStep && (
+                          <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] text-slate-600" title="模型给出的结构化下一步，待律师核验，不是自动签约许可">
+                            模型建议：{NEXT_STEP_LABEL[selected.recommendedNextStep] || selected.recommendedNextStep}
+                          </span>
+                        )}
                         <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-600">
                           {selected.role} · {selected.mode === 'partial' ? 'partial（历史模式，仅回读）' : selected.mode === 'full-fix' ? 'full-fix（唯一可提交模式）' : selected.mode}{selected.contractType ? ` · ${selected.contractType}` : ''}
                         </span>
@@ -543,10 +562,12 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                             {selected.risks.map((risk) => (
                               <div key={`${risk.id}-${risk.name}`} className="rounded-lg border border-slate-200 bg-slate-50/50 px-3 py-2.5">
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${RISK_BADGE[risk.severity] || RISK_BADGE.medium}`}>
-                                    {RISK_LABEL[risk.severity] || risk.severity}{selected.reviewEngine === 'llm' ? '优先级' : '风险'}
+                                  <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${selected.reviewEngine === 'llm' && risk.priority ? (PRIORITY_BADGE[risk.priority] || PRIORITY_BADGE.yellow) : (RISK_BADGE[risk.severity] || RISK_BADGE.medium)}`}>
+                                    {selected.reviewEngine === 'llm' && risk.priority ? PRIORITY_LABEL[risk.priority] || risk.priority : `${RISK_LABEL[risk.severity] || risk.severity}风险`}
                                   </span>
                                   <span className="text-xs font-medium text-slate-900">{risk.name}</span>
+                                  {selected.reviewEngine === 'llm' && risk.module && <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-500 ring-1 ring-slate-200">{risk.module}</span>}
+                                  {selected.reviewEngine === 'llm' && risk.issueNature && <span className="text-[10px] text-slate-500">{ISSUE_NATURE_LABEL[risk.issueNature] || risk.issueNature}{risk.opinionType ? ` · ${OPINION_LABEL[risk.opinionType] || risk.opinionType}` : ''}</span>}
                                   {selected.reviewEngine === 'llm' && risk.action && (
                                     <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-500 ring-1 ring-slate-200">
                                       {risk.action === 'replace' ? '拟替换条款' : risk.action === 'append' ? '拟新增条款' : risk.action === 'advice_only' ? '仅提示/待确认' : risk.action === 'no_change' ? '无需修改' : risk.action}

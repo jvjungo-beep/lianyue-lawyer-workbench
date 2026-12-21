@@ -69,46 +69,96 @@ class LlmReviewTests(unittest.TestCase):
                 'our_role': '乙方',
                 'parties': [{'name': '测试卖方甲', 'capacity': '出卖人/甲方'}, {'name': '测试买方乙', 'capacity': '买受人/乙方'}],
                 'subject_matter': 'TEST-MODEL-01设备一台，价款人民币12,000元。',
-                'performance_structure': ['甲方于2026年12月22日交付设备', '乙方收货后付款（期限约定不明）'],
-                'cross_references': ['付款条款未引用验收标准；违约责任未与具体义务对应。'],
                 'summary': '测试买方乙向测试卖方甲购买一台设备，我方为买受人。',
+                'transaction_purpose': '推断为取得一台二手设备用于测试经营使用；真实用途未提供，待确认。',
+                'review_purpose': 'actual_transaction',
+                'quality_profile': 'commercial',
+                'depth_reasoning': '为签署做标准审查；合同篇幅较短但涉及付款、质量、违约与保密，乙方为买受人、付款期限约定不明，需重点补实可履行与可救济。',
+                'classification': [
+                    {'axis': 'typicality', 'assessment': '典型买卖合同（设备买卖）；名实相符。'},
+                    {'axis': 'reciprocity', 'assessment': '双务合同，甲方交付设备、乙方支付价款；付款在验收后，涉及先后履行。'},
+                    {'axis': 'onerousness', 'assessment': '有偿，以价款换取设备所有权。'},
+                    {'axis': 'continuity', 'assessment': '一次性交易，约定了交付日但未约定期限与终止。'},
+                    {'axis': 'formality', 'assessment': '非要式书面合同即可；是否需登记/审批取决于设备类型，待核实。'},
+                    {'axis': 'standard_terms', 'assessment': '从文本看为个别协商的简易文本，未见格式条款提示说明；待确认是否供重复使用。'},
+                    {'axis': 'accessory', 'assessment': '主合同，无单独从合同/担保文件提交。'},
+                    {'axis': 'negotiated', 'assessment': '固定打印文本且有“及时”等留白，未见附件；手填/改动处需核对。'},
+                ],
+                'four_functions': [
+                    {'module': '交易主体', 'block_ids': [b[p[1]], b[p[2]]], 'assessment': '列明甲乙方称谓与名称，但未写证件号、住所、送达地址、授权与主体资格材料。', 'gaps': ['主体资格、授权、送达地址未提供']},
+                    {'module': '交易内容', 'block_ids': [b[p[4]]], 'assessment': '列明型号、数量一台和总价，未写质量标准、成色、配套及验收标准。', 'gaps': ['质量标准与验收依据缺失']},
+                    {'module': '交易方式', 'block_ids': [b[p[6]], b[p[8]]], 'assessment': '约定交付日和付款，但付款仅写“及时”，未写验收、开票、风险/所有权转移、通知送达。', 'gaps': ['付款期限不明确', '验收/风险转移缺失']},
+                    {'module': '问题处理', 'block_ids': [b[p[10]], b[p[12]]], 'assessment': '有违约责任与法院管辖的一般约定，但无违约计算方式、保密、不可抗力、解除与通知程序。', 'gaps': ['违约责任不可计算', '解除/通知缺失']},
+                ],
+                'performance_chain': [
+                    {'step': '签约/生效', 'actor': '甲乙双方', 'timing': '签订日期2026-12-22', 'action': '签署合同', 'standard_or_deliverable': '签字盖章文本', 'evidence': '合同原件', 'failure_handling': '合同未约定成立/生效条件与授权文件', 'block_ids': [b[p[14]], b[p[15]]]},
+                    {'step': '交付', 'actor': '甲方', 'timing': '2026-12-22', 'action': '交付设备', 'standard_or_deliverable': '质量/成色标准缺失', 'evidence': '无签收单/验收单约定', 'failure_handling': '逾期责任不可计算', 'block_ids': [b[p[6]]]},
+                    {'step': '验收', 'actor': '乙方', 'timing': '未约定', 'action': '检验设备', 'standard_or_deliverable': '无验收标准与程序', 'evidence': '无验收记录要求', 'failure_handling': '未约定视为验收或异议期', 'block_ids': []},
+                    {'step': '付款', 'actor': '乙方', 'timing': '收货后“及时”', 'action': '支付价款12,000元', 'standard_or_deliverable': '一次性支付', 'evidence': '无发票/付款凭证安排', 'failure_handling': '逾期付款责任不明', 'block_ids': [b[p[8]]]},
+                ],
+                'key_timeline': ['约定交付日2026-12-22；签订日期2026-12-22；付款仅有“及时”，无起止点。'],
+                'key_amount_chain': ['合同总价款人民币12,000元；数量一台；未约定含税/发票及违约金计算基数。'],
+                'files_and_precedence': ['仅见正文，无附件、报价单或验收标准；未提交材料待确认。'],
+                'cross_references': ['付款条款未引用验收标准；违约责任未与具体义务对应。'],
+                'preliminary_red_flags': ['付款期限留白式“及时”；无验收标准；无保密。'],
             },
             'findings': [
-                {'id': 'F1', 'category': '付款义务可操作性', 'severity': 'high', 'title': '付款时间仅写“及时”，履行期限不明确',
-                 'block_ids': [b[p[8]]], 'quote': p[8],
+                {'id': 'F1', 'priority': 'orange', 'category': '付款义务可操作性', 'title': '付款时间仅写“及时”，履行期限不明确',
+                 'module': '交易方式', 'issue_nature': 'clarity', 'opinion_type': 'suggest',
+                 'lenses': ['reality_vs_ideal', 'clause_vs_clause'],
+                 'block_ids': [b[p[8]]], 'quote': p[8], 'related_quotes': [],
                  'analysis': '“及时”没有可计算的起算点，乙方无法确定何时付款，甲方也可能据此主张逾期。',
                  'agreed_consequence': '付款期限约定不明，需依补充协议或交易习惯确定，易生争议。',
                  'statutory_analysis': '即使期限约定不明，也不等于乙方无须付款；可能依法律关于履行期限确定和逾期责任的规则处理，具体适用待律师核验。',
                  'legal_basis_candidates': ['《中华人民共和国民法典》关于合同履行期限确定及买受人支付价款义务的条文（具体条号待核验）'],
-                 'recommendation': '将付款期限写成明确的工作日及计算起点，并与交付验收衔接。', 'action': 'replace'},
-                {'id': 'F2', 'category': '违约责任可操作性', 'severity': 'high', 'title': '违约责任无计算方式，等于未约定具体救济',
+                 'recommendation': '将付款期限写成明确的工作日及计算起点，并与交付验收衔接。',
+                 'options': {'primary': '验收合格后3个工作日内一次性支付全款。', 'fallback': '以交付签收为付款起算，质量异议另设期限。', 'bottom_line': '若对方坚持“及时”，在履约中书面催告并固定付款到期日证据。'},
+                 'action': 'replace'},
+                {'id': 'F2', 'priority': 'orange', 'category': '违约责任可操作性', 'title': '违约责任无计算方式，等于未约定具体救济',
+                 'module': '问题处理', 'issue_nature': 'clarity', 'opinion_type': 'warn',
+                 'lenses': ['reality_vs_ideal', 'clause_vs_clause', 'agreed_vs_statutory'],
                  'block_ids': [b[p[10]]], 'quote': p[10],
+                 'related_quotes': [{'block_id': b[p[8]], 'quote': p[8]}],
                  'analysis': '仅写承担违约责任，没有违约金基数、比例、起算日与上限，无法直接计算。',
                  'agreed_consequence': '难以依约主张具体违约金数额。',
                  'statutory_analysis': '未约定违约金不当然等于没有责任，守约方仍可能依法主张继续履行、赔偿损失等；具体责任与举证待律师判断。',
                  'legal_basis_candidates': ['《中华人民共和国民法典》关于违约责任与损失赔偿的条文（候选，待核验）'],
-                 'recommendation': '分别约定甲方逾期交付和乙方逾期付款的计算方式、起算日及上限。', 'action': 'replace'},
-                {'id': 'F3', 'category': '缺失条款', 'severity': 'medium', 'title': '未约定保密义务',
-                 'block_ids': [], 'quote': '',
+                 'recommendation': '分别约定甲方逾期交付和乙方逾期付款的计算方式、起算日及上限。',
+                 'options': {'primary': '分别约定逾期交付/逾期付款的日违约金、基数与累计上限。', 'fallback': '至少约定按未履行部分价款的日比例计算并设合理上限。', 'bottom_line': '若对方拒绝违约金，保留依法主张实际损失并在履约中累计损失证据。'},
+                 'action': 'replace'},
+                {'id': 'F3', 'priority': 'yellow', 'category': '缺失条款', 'title': '未约定保密义务',
+                 'module': '问题处理', 'issue_nature': 'structure', 'opinion_type': 'suggest',
+                 'lenses': ['reality_vs_ideal'],
+                 'block_ids': [], 'quote': '', 'related_quotes': [],
                  'analysis': '设备交易中可能交接受图纸、参数等经营信息，合同没有保密范围和期限。',
                  'agreed_consequence': '不存在约定保密义务。',
                  'statutory_analysis': '是否可依反不正当竞争或商业秘密规则获得保护取决于信息是否符合法定要件及披露行为，不能以合同未约定否定可能的法定保护；待律师核验。',
                  'legal_basis_candidates': ['《中华人民共和国反不正当竞争法》关于商业秘密的条文（候选，待核验）'],
-                 'recommendation': '补充保密信息范围、期限及法定例外。', 'action': 'append'},
-                {'id': 'F4', 'category': '争议解决', 'severity': 'low', 'title': '合同签订地管辖可能带来异地应诉成本',
-                 'block_ids': [b[p[12]]], 'quote': p[12],
+                 'recommendation': '补充保密信息范围、期限及法定例外。',
+                 'options': {'primary': '增加保密范围、期限、例外与返还删除义务。', 'fallback': '若对方不接受独立保密条款，至少约定不得披露技术资料与参数。', 'bottom_line': '在交付前控制涉密资料范围并保留披露记录。'},
+                 'action': 'append'},
+                {'id': 'F4', 'priority': 'blue', 'category': '争议解决', 'title': '合同签订地管辖可能增加异地应诉成本',
+                 'module': '问题处理', 'issue_nature': 'imbalance', 'opinion_type': 'remind',
+                 'lenses': ['reality_vs_ideal', 'agreed_vs_statutory'],
+                 'block_ids': [b[p[12]]], 'quote': p[12], 'related_quotes': [],
                  'analysis': '签订地未必等同我方所在地，乙方作为原告时可能增加成本。',
                  'agreed_consequence': '如约定有效，可能由签订地法院管辖。',
                  'statutory_analysis': '协议管辖需符合法定连接点与形式要求，是否有效待律师核验。',
                  'legal_basis_candidates': ['《中华人民共和国民事诉讼法》关于协议管辖的条文（候选，待核验）'],
-                 'recommendation': '结合谈判地位考虑改为被告住所地或乙方所在地法院，并核实合法性。', 'action': 'advice_only'},
-                {'id': 'F5', 'category': '标的与质量', 'severity': 'medium', 'title': '质量标准与验收依据不明确',
-                 'block_ids': [b[p[4]]], 'quote': p[4],
+                 'recommendation': '结合谈判地位考虑改为被告住所地或乙方所在地法院，并核实合法性。',
+                 'options': {'primary': '协商改为被告住所地或乙方所在地有实际联系的法院。', 'fallback': '保持现有条款但核实签订地及管辖有效性。', 'bottom_line': '若无法修改，评估异地诉讼成本并接受或放弃交易。'},
+                 'action': 'advice_only'},
+                {'id': 'F5', 'priority': 'yellow', 'category': '标的与质量', 'title': '质量标准与验收依据不明确',
+                 'module': '交易内容', 'issue_nature': 'clarity', 'opinion_type': 'remind',
+                 'lenses': ['reality_vs_ideal', 'clause_vs_clause'],
+                 'block_ids': [b[p[4]]], 'quote': p[4], 'related_quotes': [],
                  'analysis': '合同只写型号与价款，没有成色、质量等级及验收标准，乙方难以拒收或主张瑕疵。',
                  'agreed_consequence': '只能依法律补充解释质量标准，争议风险较高。',
                  'statutory_analysis': '质量要求不明确时可能依法律关于质量条款补充规则处理；是否构成瑕疵及救济待律师核验。',
                  'legal_basis_candidates': ['《中华人民共和国民法典》关于买卖合同标的物质量及瑕疵责任的条文（候选，待核验）'],
-                 'recommendation': '先向经办人确认设备成色、检测标准及验收方式，再决定是否补充修订。', 'action': 'advice_only'},
+                 'recommendation': '先向经办人确认设备成色、检测标准及验收方式，再决定是否补充修订。',
+                 'options': {'primary': '在附件写明成色、型号规格、质量等级、检验方法与验收单。', 'fallback': '至少约定到货外观/功能验收期限及不合格处理。', 'bottom_line': '交付前封样并留存现状照片、试机记录，避免口头承诺。'},
+                 'action': 'advice_only'},
             ],
             'edits': [
                 {'finding_id': 'F1', 'action': 'replace', 'block_id': b[p[8]], 'target_quote': p[8],
@@ -120,6 +170,12 @@ class LlmReviewTests(unittest.TestCase):
                  'revised': '双方对履约中知悉的对方商业秘密承担保密义务，保密期限至合同终止后三年。',
                  'anchor_hint': '可放在争议解决条款之后', 'reason': '补充必要的保密安排。'},
             ],
+            'self_review': {
+                'counterparty_perspective': '甲方可能利用“及时”主张乙方逾期，并在交付时以型号一致但质量不符抗辩。',
+                'adjudicator_perspective': '仅凭现有文本，付款期限与违约金基数难以认定，需补充证据及质量约定。',
+                'executor_perspective': '新财务不知道何时付款，新仓管不知道按什么标准验收，建议流程中固定验收单。',
+                'consistency_check': '称谓、金额小写大写未重复但总价单一；日期一致；修订后付款与验收衔接、违约金基数明确，保密条款与争议解决不冲突。',
+            },
             'questions': [
                 {'id': 'Q1', 'related_finding_ids': ['F5'], 'issue': '设备成色与验收标准不明确',
                  'ask': '请确认设备成色、是否为全新或二手、需符合的质量等级及验收检测方式。',
@@ -127,7 +183,8 @@ class LlmReviewTests(unittest.TestCase):
             ],
             'assumptions': ['假设价款为含税总价；如不含税需调整付款条款。'],
             'not_reviewed': ['甲方实际履约能力与设备现状未核实。'],
-            'overall_conclusion': '付款期限、违约责任和质量标准存在主要风险，建议优先补实付款与质量参数并与对方协商修订。',
+            'recommended_next_step': 'negotiate',
+            'overall_conclusion': '合同为二手设备买卖，乙方付款期限、违约责任和质量标准存在主要风险；建议先确认成色与验收参数，再就付款、违约与保密协商修订后签署。',
         }
 
     def compile_ok(self, draft=None, role='乙方', mode='full-fix'):
@@ -139,7 +196,8 @@ class LlmReviewTests(unittest.TestCase):
     def test_prompt_is_guided_by_protocol_and_contains_real_blocks(self):
         self.assertEqual(self.prompt['protocol_version'], lr.PROTOCOL_VERSION)
         system, user = self.prompt['messages'][0]['content'], self.prompt['messages'][1]['content']
-        for phrase in ('读懂交易', '实质审查', '法律分析', '起草修订', '自我复核与追问', '不得把关键词命中', 'advice_only', 'questions'):
+        for phrase in ('读懂交易', '实质审查', '法律分析', '起草修订', '三种换位自我复核', '不得把关键词命中', 'advice_only', 'questions',
+                       '四大功能', '三比对', '假设—处置', '可履行、可证明、可救济、可退出', 'A 争取', '红色/阻断'):
             self.assertIn(phrase, system)
         self.assertIn('role（审查立场）：乙方', user)
         self.assertIn('contract_type_hint（仅供参考，不是判型结论）：设备买卖', user)
@@ -157,6 +215,19 @@ class LlmReviewTests(unittest.TestCase):
         self.assertEqual(result['outcome'], 'edits_proposed')
         self.assertEqual(len(result['questions']), 1)
         self.assertIn('甲方实际履约能力', ' '.join(result['not_reviewed']))
+        self.assertEqual(result['recommended_next_step'], 'negotiate')
+        self.assertTrue(all(result['self_review'].values()))
+        self.assertEqual(len(result['contract_understanding']['classification']), 8)
+        self.assertEqual([x['module'] for x in result['contract_understanding']['four_functions']], ['交易主体', '交易内容', '交易方式', '问题处理'])
+        self.assertGreaterEqual(len(result['contract_understanding']['performance_chain']), 1)
+        self.assertEqual(result['findings'][0]['priority'], 'orange')
+        self.assertEqual(result['findings'][0]['severity'], 'high')
+        self.assertTrue(result['findings'][0]['options']['fallback'])
+        self.assertEqual(result['findings'][3]['priority'], 'blue')
+        self.assertEqual(result['findings'][3]['severity'], 'low')
+        related = [ev for ev in result['findings'][1]['evidence'] if ev['role'] == 'related']
+        self.assertEqual(len(related), 1)
+        self.assertEqual(related[0]['quote'], PARAS[8])
         # Evidence is located in the real document, not trusted from model offsets.
         for finding in result['findings']:
             for ev in finding['evidence']:
@@ -210,7 +281,9 @@ class LlmReviewTests(unittest.TestCase):
         # Report is a human-readable LLM-first draft with explicit provenance.
         md = rw.render_markdown(data)
         for phrase in ('LLM 主审', '待执业律师核验', '读懂交易', '付款义务可操作性', 'F5', '需要追问/补充',
-                       '请确认设备成色', '未审/无法确认事项', '替换 2 处、新增 1 处', '桌面实测=False', '未约定不当然等于没有法律责任'):
+                       '请确认设备成色', '未审/无法确认事项', '替换 2 处、新增 1 处', '桌面实测=False', '未约定不当然等于没有法律责任',
+                       '八轴定性', '四大功能模块', '履约链', '橙色/高', 'A 争取/首选', 'B 可谈/备选', 'C 底线/替代缓释',
+                       '三种换位自我复核', '换成对方', '需要谈判修改', '关联条款'):
             self.assertIn(phrase, md)
         self.assertNotIn('规则筛查', md)
         self.assertEqual(data['reviewer']['label'], '测试模型桩')
@@ -307,6 +380,55 @@ class LlmReviewTests(unittest.TestCase):
         self.assert_invalid(d, '替换区间重叠')
         d = self.base_draft(); d['findings'][0]['block_ids'] = ['body/999']
         self.assert_invalid(d, '不存在的 block_id')
+
+    def test_methodology_structure_is_gated_not_left_to_free_form(self):
+        d = self.base_draft(); d['contract_understanding']['classification'].pop()
+        self.assert_invalid(d, '缺少轴向 negotiated')
+        d = self.base_draft(); d['contract_understanding']['four_functions'].pop()
+        self.assert_invalid(d, '缺少模块 问题处理')
+        d = self.base_draft(); d['contract_understanding']['performance_chain'][0]['evidence'] = ''
+        self.assert_invalid(d, 'performance_chain[0].evidence: 不能为空')
+        d = self.base_draft(); d['contract_understanding']['performance_chain'] = []
+        self.assert_invalid(d, 'performance_chain: 必须是非空数组')
+        d = self.base_draft(); d['self_review']['counterparty_perspective'] = ''
+        self.assert_invalid(d, 'self_review.counterparty_perspective: 不能为空')
+        d = self.base_draft(); d['findings'][0]['lenses'] = []
+        self.assert_invalid(d, 'findings[0].lenses: 必须是非空数组')
+        d = self.base_draft(); d['findings'][0]['agreed_consequence'] = ''
+        self.assert_invalid(d, 'findings[0].agreed_consequence: 不能为空')
+        d = self.base_draft(); d['findings'][0]['statutory_analysis'] = ''
+        self.assert_invalid(d, 'findings[0].statutory_analysis: 不能为空')
+
+    def test_priority_options_and_legal_basis_gates(self):
+        d = self.base_draft(); d['findings'][0]['options']['fallback'] = ''; d['findings'][0]['options']['bottom_line'] = ''
+        self.assert_invalid(d, 'priority=orange 除 primary（A 争取）外，还必须给出 fallback（B 可谈）或 bottom_line')
+        d = self.base_draft(); f = d['findings'][0]; f['priority'] = 'red'; f['issue_nature'] = 'legality'; f['legal_basis_candidates'] = []
+        self.assert_invalid(d, 'priority=red 且 issue_nature=legality 必须给出至少一条候选法律/标准依据')
+        d = self.base_draft(); f = d['findings'][0]; f['action'] = 'no_change'; d['edits'] = [e for e in d['edits'] if e['finding_id'] != 'F1']
+        self.assert_invalid(d, 'priority=orange 不得标为 no_change')
+        d = self.base_draft(); d['recommended_next_step'] = 'sign_as_is'
+        self.assert_invalid(d, '存在 orange（高）发现时不得给 sign_as_is')
+        d = self.base_draft(); f = d['findings'][0]; f['priority'] = 'red'; f['issue_nature'] = 'imbalance'; d['recommended_next_step'] = 'negotiate'
+        self.assert_invalid(d, '存在 red（阻断）发现时只能是 fix_before_signing')
+        d = self.base_draft(); f = d['findings'][0]; f['priority'] = 'red'; f['issue_nature'] = 'imbalance'; d['recommended_next_step'] = 'fix_before_signing'
+        result = self.compile_ok(d)
+        self.assertEqual(result['risks'][0]['priority'], 'red')
+        self.assertEqual(result['risks'][0]['severity'], 'high')
+        self.assertEqual(result['recommended_next_step'], 'fix_before_signing')
+
+    def test_related_clause_evidence_is_verified_but_never_becomes_edit_target(self):
+        d = self.base_draft(); d['findings'][0]['related_quotes'] = [{'block_id': self.bid[PARAS[8]], 'quote': '合同没有约定验收标准。'}]
+        self.assert_invalid(d, '关联条款引文也不得改写或编造')
+        d = self.base_draft(); d['findings'][0]['related_quotes'] = [{'block_id': 'body/999', 'quote': '设备'}]
+        self.assert_invalid(d, '不存在的 block_id“body/999”')
+        result = self.compile_ok()
+        # related evidence is stored for report/cross-clause traceability only; only replace target enters plan.
+        related = [ev for ev in result['findings'][1]['evidence'] if ev['role'] == 'related']
+        self.assertEqual(len(related), 1)
+        plan = lr.build_revision_plan(str(self.source), result)
+        f2 = next(e for e in plan['entries'] if e['risk_id'] == 'F2')
+        self.assertEqual(len(f2['edits']), 1)
+        self.assertEqual(f2['edits'][0]['action'], 'replace')
 
     def test_risk_only_rejects_edits_and_accepts_advice(self):
         d = self.base_draft()

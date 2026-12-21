@@ -4,7 +4,10 @@
 
 | 强制规范 | 门禁项 | 实现脚本 | 可判定 | 回归测试 |
 |---|---|---|---|---|
-| LLM 主审：技能必须以五阶段协议引导模型自主完成读懂交易、实质审查、法律分析（约定+法定候选）、起草修订或追问、自我复核；不得以关键词命中/规则分数冒充审查 | 协议与引导 | `references/llm_review_protocol.md`、`scripts/llm_review.py prompt` | 协议/提示可检查；真实模型推理质量须另行实测 | `tests/test_llm_review.py::test_prompt_is_guided_by_protocol_and_contains_real_blocks` |
+| LLM 主审 + 方法论：技能必须以五阶段协议与方法手册引导模型自主完成交易定位/合同地图（八轴、四模块、履约链）、三比对与场景推演、法律分析与红橙黄蓝分级、最低层级修订/A-B-C 或追问、三种换位自我复核；不得以关键词命中/规则分数冒充审查 | 协议与引导 | `references/llm_review_protocol.md`、`references/review_methodology.md`、`scripts/llm_review.py prompt` | 协议/提示可检查；真实模型推理质量须另行实测 | `tests/test_llm_review.py::test_prompt_is_guided_by_protocol_and_contains_real_blocks` |
+| 方法论结构门禁：八轴定性/四模块/履约链/三种换位/逐条优先级、模块、问题性质、意见类型、比对视角、约定与法定后果、A 方案必须实质填写 | 结构完整性 | `scripts/llm_review.py compile_draft` | 是（结构/枚举/非空；不评价推理正确性） | `tests/test_llm_review.py::test_methodology_structure_is_gated_not_left_to_free_form` |
+| 防过度自由化：红/橙至少两档方案；红+合法性须候选依据；红/橙不得 no_change；红只能 fix_before_signing、橙无红不得 sign_as_is；警告/保留意见须与分级一致 | 分级/方案/结论一致性 | `scripts/llm_review.py compile_draft` | 是（一致性；不代替律师判断） | `tests/test_llm_review.py::test_priority_options_and_legal_basis_gates` |
+| 关联条款证据：主引文与 related_quotes 均逐字、唯一、来源块存在；关联引文只用于证明/报告，不作为替换目标 | 证据校验 | `scripts/llm_review.py compile_draft` | 是 | `tests/test_llm_review.py::test_related_clause_evidence_is_verified_but_never_becomes_edit_target` |
 | LLM 输出证据必须逐字、唯一且映射到真实正文块；替换目标必须是可编辑完整句段；修订不得含占位符；非法输出返回具体错误供模型修正，不静默跳过 | 校验与反馈 | `scripts/llm_review.py compile_draft` | 是 | `tests/test_llm_review.py`（证据/句段/占位符/冲突等） |
 | 仅经校验的 LLM 修订可写回；advice_only/no_change 不写回；无可执行修订或仅追加时不得强迫出现删除修订或伪造修订文件 | 写回边界 | `scripts/llm_review.py review_contract`、`scripts/docx_redliner.py` | 是 | `tests/test_llm_review.py`（替换/仅追加/仅提示） |
 | 审查底稿须区分模型意见（待律师核验）、工具核验与实际写回；模型批注不得再写“以引擎规则为底稿” | 溯源与披露 | `scripts/llm_report_writer.py`、`scripts/docx_redliner.py _comment_body` | 是（结构/文案） | `tests/test_llm_review.py::test_review_emits_real_tracked_changes_clean_copy_and_report_only_from_validated_edits` |

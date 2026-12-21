@@ -23,14 +23,26 @@ from revision_plan import build_revision_plan, find_append_anchor
 from safe_io import publish_bundle, write_text
 
 VERSION = '3.4.1'
-PROTOCOL_VERSION = 'llm-review/1.0'
+PROTOCOL_VERSION = 'llm-review/1.1'
 ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL_PATH = ROOT / 'references' / 'llm_review_protocol.md'
+METHODOLOGY_PATH = ROOT / 'references' / 'review_methodology.md'
 ROLES = ('甲方', '乙方', '通用')
 MODES = ('risk-only', 'full-fix')
 ACTIONS = ('replace', 'append', 'advice_only', 'no_change')
 EDIT_ACTIONS = ('replace', 'append')
-SEVERITIES = ('high', 'medium', 'low')
+PRIORITIES = ('red', 'orange', 'yellow', 'blue')
+SEVERITY_BY_PRIORITY = {'red': 'high', 'orange': 'high', 'yellow': 'medium', 'blue': 'low'}
+MODULES = ('交易主体', '交易内容', '交易方式', '问题处理')
+FINDING_MODULES = MODULES + ('整体',)
+ISSUE_NATURES = ('legality', 'imbalance', 'clarity', 'structure', 'evidence', 'language')
+OPINION_TYPES = ('explain', 'suggest', 'question', 'remind', 'warn')
+LENSES = ('agreed_vs_statutory', 'reality_vs_ideal', 'clause_vs_clause')
+REVIEW_PURPOSES = ('actual_transaction', 'decision_reference', 'unclear')
+QUALITY_PROFILES = ('business', 'commercial', 'professional', 'expert', 'unclear')
+CLASSIFICATION_AXES = ('typicality', 'reciprocity', 'onerousness', 'continuity', 'formality', 'standard_terms', 'accessory', 'negotiated')
+NEXT_STEPS = ('fix_before_signing', 'negotiate', 'sign_with_mitigation', 'sign_as_is', 'insufficient_information')
+SELF_REVIEW_FIELDS = ('counterparty_perspective', 'adjudicator_perspective', 'executor_perspective', 'consistency_check')
 PLACEHOLDER = re.compile(r'【[^】]*】|_{2,}')
 ID_PATTERN = re.compile(r'^[A-Za-z][A-Za-z0-9_-]{0,31}$')
 SENTENCE_END = '。！？；;\n'
@@ -39,6 +51,7 @@ MAX_QUOTE_CHARS = 8000
 MAX_FINDINGS = 80
 MAX_EDITS = 80
 MAX_QUESTIONS = 80
+MAX_RELATED_QUOTES = 8
 
 SYSTEM_LIMITATIONS = [
     '主体资格、授权、签章真实性及登记审批',
@@ -82,6 +95,8 @@ def build_prompt(source_file, role='通用', mode='full-fix', type_hint=''):
         raise ValueError('LLM 主审当前仅接受 .docx 合同')
     blocks, text = _read_blocks(source)
     protocol = PROTOCOL_PATH.read_text(encoding='utf-8')
+    methodology = METHODOLOGY_PATH.read_text(encoding='utf-8')
+    system_content = protocol + '\n\n---\n\n# 附：审查方法手册（必须结合实际判断，不得机械套用）\n\n' + methodology
     public_blocks = []
     for ordinal, block in enumerate(blocks, 1):
         public_blocks.append({
@@ -123,7 +138,7 @@ def build_prompt(source_file, role='通用', mode='full-fix', type_hint=''):
         'protocol_version': PROTOCOL_VERSION,
         'context': context,
         'messages': [
-            {'role': 'system', 'content': protocol},
+            {'role': 'system', 'content': system_content},
             {'role': 'user', 'content': '\n'.join(lines)},
         ],
     }
@@ -167,7 +182,12 @@ def _boundary_ok(block_text, idx, quote):
 
 
 def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
-    """Validate an LLM draft against real DOCX blocks. Returns (result, errors)."""
+    """Validate a methodology-guided LLM draft against real DOCX blocks.
+
+    Returns (result, errors). Gates enforce traceable structure (contract map,
+    four functions, three-perspective self review, priority/option consistency)
+    while leaving all legal/substantive judgment to the model + reviewing lawyer.
+    """
     errors = []
     if role not in ROLES:
         return None, ['role 必须是 甲方、乙方 或 通用']
@@ -201,23 +221,51 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
             errors.append(f'{path}: 超过长度上限 {max_len}')
         return value
 
-    def str_list(value, path):
+    def str_list(value, path, max_items=None, max_len=None):
         if value is None:
             return []
         if not isinstance(value, list):
             errors.append(f'{path}: 必须是字符串数组')
             return []
+        if max_items and len(value) > max_items:
+            errors.append(f'{path}: 超过数量上限 {max_items}')
         out = []
         for j, item in enumerate(value):
             if not isinstance(item, str):
                 errors.append(f'{path}[{j}]: 必须是字符串')
                 continue
             item = item.strip()
+            if max_len and len(item) > max_len:
+                errors.append(f'{path}[{j}]: 超过长度上限 {max_len}')
             if item:
                 out.append(item)
         return out
 
-    # ---- 1. 对交易的理解 ----
+    def enum_value(value, path, allowed, hint):
+        if not isinstance(value, str) or value.strip() not in allowed:
+            errors.append(f'{path}: 必须是 {hint}')
+            return ''
+        return value.strip()
+
+    def block_list(value, path):
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            errors.append(f'{path}: 必须是 block_id 字符串数组')
+            return []
+        out = []
+        for j, bid in enumerate(value):
+            if not isinstance(bid, str) or not bid.strip():
+                errors.append(f'{path}[{j}]: 必须是有效 block_id')
+                continue
+            bid = bid.strip()
+            if bid not in by_id:
+                errors.append(f'{path}[{j}]: 不存在的 block_id“{bid}”')
+            elif bid not in out:
+                out.append(bid)
+        return out
+
+    # ---- 1. 读懂交易、合同地图与审查定位 ----
     cu_raw = raw.get('contract_understanding')
     if not isinstance(cu_raw, dict):
         errors.append('contract_understanding: 必须是对象')
@@ -227,10 +275,17 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
         'type_reasoning': need_str(cu_raw.get('type_reasoning'), 'contract_understanding.type_reasoning', max_len=4000),
         'our_role': need_str(cu_raw.get('our_role'), 'contract_understanding.our_role', max_len=10),
         'subject_matter': need_str(cu_raw.get('subject_matter'), 'contract_understanding.subject_matter', max_len=4000),
-        'performance_structure': str_list(cu_raw.get('performance_structure'), 'contract_understanding.performance_structure'),
-        'cross_references': str_list(cu_raw.get('cross_references'), 'contract_understanding.cross_references'),
         'summary': need_str(cu_raw.get('summary'), 'contract_understanding.summary', max_len=4000),
-        'parties': [],
+        'transaction_purpose': need_str(cu_raw.get('transaction_purpose'), 'contract_understanding.transaction_purpose', max_len=4000),
+        'review_purpose': enum_value(cu_raw.get('review_purpose'), 'contract_understanding.review_purpose', REVIEW_PURPOSES, 'actual_transaction、decision_reference 或 unclear'),
+        'quality_profile': enum_value(cu_raw.get('quality_profile'), 'contract_understanding.quality_profile', QUALITY_PROFILES, 'business、commercial、professional、expert 或 unclear'),
+        'depth_reasoning': need_str(cu_raw.get('depth_reasoning'), 'contract_understanding.depth_reasoning', max_len=4000),
+        'parties': [], 'classification': [], 'four_functions': [], 'performance_chain': [],
+        'key_timeline': str_list(cu_raw.get('key_timeline'), 'contract_understanding.key_timeline', max_items=40, max_len=1500),
+        'key_amount_chain': str_list(cu_raw.get('key_amount_chain'), 'contract_understanding.key_amount_chain', max_items=40, max_len=1500),
+        'files_and_precedence': str_list(cu_raw.get('files_and_precedence'), 'contract_understanding.files_and_precedence', max_items=40, max_len=1500),
+        'cross_references': str_list(cu_raw.get('cross_references'), 'contract_understanding.cross_references', max_items=40, max_len=1500),
+        'preliminary_red_flags': str_list(cu_raw.get('preliminary_red_flags'), 'contract_understanding.preliminary_red_flags', max_items=40, max_len=1500),
     }
     if cu['our_role'] and cu['our_role'] not in ROLES:
         errors.append('contract_understanding.our_role: 必须是 甲方、乙方 或 通用')
@@ -253,7 +308,77 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
         if name:
             cu['parties'].append({'name': name, 'capacity': capacity})
 
-    # ---- 2. 审查发现 ----
+    # 八类轴向定性：每一轴都必须给出判断或明确影响很小/不适用。
+    raw_cls = cu_raw.get('classification')
+    if not isinstance(raw_cls, list):
+        errors.append('contract_understanding.classification: 必须是包含八个轴向对象的数组')
+        raw_cls = []
+    seen_axes = set()
+    for j, item in enumerate(raw_cls):
+        path = f'contract_understanding.classification[{j}]'
+        if not isinstance(item, dict):
+            errors.append(f'{path}: 必须是对象（axis/assessment）')
+            continue
+        axis = enum_value(item.get('axis'), path + '.axis', CLASSIFICATION_AXES, '规定的八个轴向之一：' + '/'.join(CLASSIFICATION_AXES))
+        assessment = need_str(item.get('assessment'), path + '.assessment', max_len=1500)
+        if axis and axis in seen_axes:
+            errors.append(f'{path}.axis: 轴向“{axis}”重复')
+        if axis:
+            seen_axes.add(axis)
+            cu['classification'].append({'axis': axis, 'assessment': assessment})
+    missing_axes = [a for a in CLASSIFICATION_AXES if a not in seen_axes]
+    if missing_axes:
+        errors.append('contract_understanding.classification: 缺少轴向 ' + '、'.join(missing_axes))
+
+    # 四大功能：每一模块必须被检查并给出定位/评价/缺口。
+    raw_funcs = cu_raw.get('four_functions')
+    if not isinstance(raw_funcs, list):
+        errors.append('contract_understanding.four_functions: 必须是四个功能模块对象的数组')
+        raw_funcs = []
+    seen_modules = set()
+    for j, item in enumerate(raw_funcs):
+        path = f'contract_understanding.four_functions[{j}]'
+        if not isinstance(item, dict):
+            errors.append(f'{path}: 必须是对象（module/block_ids/assessment/gaps）')
+            continue
+        module = enum_value(item.get('module'), path + '.module', MODULES, '交易主体、交易内容、交易方式或问题处理')
+        if module and module in seen_modules:
+            errors.append(f'{path}.module: 模块“{module}”重复')
+        assessment = need_str(item.get('assessment'), path + '.assessment', max_len=2000)
+        gaps = str_list(item.get('gaps'), path + '.gaps', max_items=30, max_len=1000)
+        bids = block_list(item.get('block_ids'), path + '.block_ids')
+        if module:
+            seen_modules.add(module)
+            cu['four_functions'].append({'module': module, 'block_ids': bids, 'assessment': assessment, 'gaps': gaps})
+    missing_modules = [m for m in MODULES if m not in seen_modules]
+    if missing_modules:
+        errors.append('contract_understanding.four_functions: 缺少模块 ' + '、'.join(missing_modules))
+
+    # 履约链：每一步保留角色/时间/标准/证据/失败处理，缺口必须显式说出。
+    raw_chain = cu_raw.get('performance_chain')
+    if not isinstance(raw_chain, list) or not raw_chain:
+        errors.append('contract_understanding.performance_chain: 必须是非空数组（至少一个履约步骤）')
+        raw_chain = []
+    if len(raw_chain) > 60:
+        errors.append('contract_understanding.performance_chain: 超过步骤数量上限 60')
+    for j, item in enumerate(raw_chain):
+        path = f'contract_understanding.performance_chain[{j}]'
+        if not isinstance(item, dict):
+            errors.append(f'{path}: 必须是对象')
+            continue
+        step = {
+            'step': need_str(item.get('step'), path + '.step', max_len=200),
+            'actor': need_str(item.get('actor'), path + '.actor', max_len=300),
+            'timing': need_str(item.get('timing'), path + '.timing', max_len=500),
+            'action': need_str(item.get('action'), path + '.action', max_len=1000),
+            'standard_or_deliverable': need_str(item.get('standard_or_deliverable'), path + '.standard_or_deliverable', max_len=1500),
+            'evidence': need_str(item.get('evidence'), path + '.evidence', max_len=1000),
+            'failure_handling': need_str(item.get('failure_handling'), path + '.failure_handling', max_len=1500),
+            'block_ids': block_list(item.get('block_ids'), path + '.block_ids'),
+        }
+        cu['performance_chain'].append(step)
+
+    # ---- 2. 实质审查发现（三比对/场景推演后的结构化问题台账） ----
     raw_findings = raw.get('findings')
     if not isinstance(raw_findings, list):
         errors.append('findings: 必须是数组（没有发现时可为空数组）')
@@ -275,30 +400,25 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
         elif fid in findings_by_id:
             errors.append(f'{path}.id: 与前面的 finding 标识“{fid}”重复')
             fid = f'_dup_{i}'
-        severity = item.get('severity')
-        if severity not in SEVERITIES:
-            errors.append(f'{path}.severity: 只能是 high、medium 或 low')
-            severity = severity if isinstance(severity, str) else ''
-        action = item.get('action')
-        if action not in ACTIONS:
-            errors.append(f'{path}.action: 只能是 replace、append、advice_only 或 no_change')
-            action = action if isinstance(action, str) else ''
-        block_ids = []
-        raw_bids = item.get('block_ids', [])
-        if raw_bids is None:
-            raw_bids = []
-        if not isinstance(raw_bids, list):
-            errors.append(f'{path}.block_ids: 必须是 block_id 字符串数组')
-            raw_bids = []
-        for j, bid in enumerate(raw_bids):
-            if not isinstance(bid, str) or not bid.strip():
-                errors.append(f'{path}.block_ids[{j}]: 必须是有效 block_id')
-                continue
-            bid = bid.strip()
-            if bid not in by_id:
-                errors.append(f'{path}.block_ids[{j}]: 不存在的 block_id“{bid}”')
-            elif bid not in block_ids:
-                block_ids.append(bid)
+        priority = enum_value(item.get('priority'), path + '.priority', PRIORITIES, 'red、orange、yellow 或 blue（红/橙/黄/蓝风险分级）')
+        module = enum_value(item.get('module'), path + '.module', FINDING_MODULES, '交易主体、交易内容、交易方式、问题处理或整体')
+        issue_nature = enum_value(item.get('issue_nature'), path + '.issue_nature', ISSUE_NATURES, 'legality、imbalance、clarity、structure、evidence 或 language')
+        opinion_type = enum_value(item.get('opinion_type'), path + '.opinion_type', OPINION_TYPES, 'explain、suggest、question、remind 或 warn')
+        action = enum_value(item.get('action'), path + '.action', ACTIONS, 'replace、append、advice_only 或 no_change')
+        if mode == 'risk-only' and action in EDIT_ACTIONS:
+            errors.append(f'{path}.action: risk-only 只能给 advice_only 或 no_change，不得要求写回修订')
+        if priority in ('red', 'orange') and action == 'no_change':
+            errors.append(f'{path}.action: priority={priority} 不得标为 no_change；至少应为 advice_only 并给出处理/缓释建议')
+        lenses = []
+        raw_lenses = item.get('lenses')
+        if not isinstance(raw_lenses, list) or not raw_lenses:
+            errors.append(f'{path}.lenses: 必须是非空数组（agreed_vs_statutory/reality_vs_ideal/clause_vs_clause）')
+            raw_lenses = []
+        for j, lens in enumerate(raw_lenses):
+            val = enum_value(lens, f'{path}.lenses[{j}]', LENSES, 'agreed_vs_statutory、reality_vs_ideal 或 clause_vs_clause')
+            if val and val not in lenses:
+                lenses.append(val)
+        block_ids = block_list(item.get('block_ids'), path + '.block_ids')
         quote = need_str(item.get('quote'), path + '.quote', required=False, max_len=MAX_QUOTE_CHARS)
         evidence = []
         if quote:
@@ -315,28 +435,81 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
                     errors.append(f'{path}.quote: 在所列正文块中出现 {len(hits)} 次，无法唯一定位；请带足上下文使其唯一')
                 else:
                     bid, idx = hits[0]
-                    evidence.append({'block_id': bid, 'location': _location(by_id[bid], ordinal_by_id[bid]),
+                    evidence.append({'role': 'primary', 'block_id': bid, 'location': _location(by_id[bid], ordinal_by_id[bid]),
                                      'start': idx, 'end': idx + len(quote), 'quote': quote, 'text_hash': text_hash(quote)})
+        raw_related = item.get('related_quotes', [])
+        if raw_related is None:
+            raw_related = []
+        if not isinstance(raw_related, list):
+            errors.append(f'{path}.related_quotes: 必须是数组')
+            raw_related = []
+        if len(raw_related) > MAX_RELATED_QUOTES:
+            errors.append(f'{path}.related_quotes: 超过数量上限 {MAX_RELATED_QUOTES}')
+        for k, rel in enumerate(raw_related):
+            rpath = f'{path}.related_quotes[{k}]'
+            if not isinstance(rel, dict):
+                errors.append(f'{rpath}: 必须是对象（block_id/quote）')
+                continue
+            rbid = need_str(rel.get('block_id'), rpath + '.block_id', max_len=200)
+            rquote = need_str(rel.get('quote'), rpath + '.quote', max_len=MAX_QUOTE_CHARS)
+            if rbid and rbid not in by_id:
+                errors.append(f'{rpath}.block_id: 不存在的 block_id“{rbid}”')
+                continue
+            if not rbid or not rquote:
+                continue
+            hits = _scan(by_id[rbid], rquote)
+            if not hits:
+                errors.append(f'{rpath}.quote: 不是所在正文块的逐字原文（关联条款引文也不得改写或编造）')
+            elif len(hits) > 1:
+                errors.append(f'{rpath}.quote: 在该段出现 {len(hits)} 次，无法唯一定位；请带足上下文')
+            else:
+                idx = hits[0]
+                evidence.append({'role': 'related', 'block_id': rbid, 'location': _location(by_id[rbid], ordinal_by_id[rbid]),
+                                 'start': idx, 'end': idx + len(rquote), 'quote': rquote, 'text_hash': text_hash(rquote)})
+        analysis = need_str(item.get('analysis'), path + '.analysis', max_len=8000)
+        agreed = need_str(item.get('agreed_consequence'), path + '.agreed_consequence', max_len=4000)
+        statutory = need_str(item.get('statutory_analysis'), path + '.statutory_analysis', max_len=6000)
+        candidates = str_list(item.get('legal_basis_candidates'), path + '.legal_basis_candidates', max_items=20, max_len=300)
+        if priority == 'red' and issue_nature == 'legality' and not candidates:
+            errors.append(f'{path}.legal_basis_candidates: priority=red 且 issue_nature=legality 必须给出至少一条候选法律/标准依据（待核验）')
+        recommendation = need_str(item.get('recommendation'), path + '.recommendation', max_len=4000)
+        raw_options = item.get('options')
+        if not isinstance(raw_options, dict):
+            errors.append(f'{path}.options: 必须是对象（primary/fallback/bottom_line）')
+            raw_options = {}
+        options = {
+            'primary': need_str(raw_options.get('primary'), path + '.options.primary', max_len=3000),
+            'fallback': need_str(raw_options.get('fallback'), path + '.options.fallback', required=False, max_len=3000),
+            'bottom_line': need_str(raw_options.get('bottom_line'), path + '.options.bottom_line', required=False, max_len=3000),
+        }
+        if priority in ('red', 'orange') and not (options['fallback'] or options['bottom_line']):
+            errors.append(f'{path}.options: priority={priority} 除 primary（A 争取）外，还必须给出 fallback（B 可谈）或 bottom_line（C 底线/替代缓释）至少一档')
         finding = {
             'id': fid,
+            'priority': priority,
+            'severity': SEVERITY_BY_PRIORITY.get(priority, ''),
             'category': need_str(item.get('category'), path + '.category', max_len=80),
-            'severity': severity,
             'title': need_str(item.get('title'), path + '.title', max_len=200),
+            'module': module,
+            'issue_nature': issue_nature,
+            'opinion_type': opinion_type,
+            'lenses': lenses,
             'block_ids': block_ids,
             'quote': quote,
             'evidence': evidence,
-            'analysis': need_str(item.get('analysis'), path + '.analysis', max_len=8000),
-            'agreed_consequence': need_str(item.get('agreed_consequence'), path + '.agreed_consequence', required=False, max_len=4000),
-            'statutory_analysis': need_str(item.get('statutory_analysis'), path + '.statutory_analysis', required=False, max_len=6000),
-            'legal_basis_candidates': str_list(item.get('legal_basis_candidates'), path + '.legal_basis_candidates'),
-            'recommendation': need_str(item.get('recommendation'), path + '.recommendation', max_len=4000),
+            'analysis': analysis,
+            'agreed_consequence': agreed,
+            'statutory_analysis': statutory,
+            'legal_basis_candidates': candidates,
+            'recommendation': recommendation,
+            'options': options,
             'action': action,
         }
         findings.append(finding)
         if not fid.startswith('_') and fid not in findings_by_id:
             findings_by_id[fid] = finding
 
-    # ---- 3. 可执行修订 ----
+    # ---- 3. 可执行修订：仅完整、可验证、无编造事实的句段 ----
     raw_edits = raw.get('edits', [])
     if raw_edits is None:
         raw_edits = []
@@ -374,17 +547,14 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
             bid = need_str(item.get('block_id'), path + '.block_id', max_len=200)
             block = by_id.get(bid)
             target = need_str(item.get('target_quote'), path + '.target_quote', max_len=MAX_QUOTE_CHARS)
-            normalized_ok = bool(block is not None and target and revised)
             if block is None:
                 errors.append(f'{path}.block_id: 不存在的 block_id“{bid}”')
             else:
                 from docx_redliner import _editable
                 if block.get('in_table'):
                     errors.append(f'{path}.block_id: 表格内文字暂不支持自动替换；请把该发现设为 advice_only 或选择正文中的可编辑句段')
-                    normalized_ok = False
                 elif not _editable(block):
                     errors.append(f'{path}.block_id: 该段含复杂格式/已有修订或批注，不能安全自动替换；请把该发现设为 advice_only')
-                    normalized_ok = False
             idx = -1
             if target and block is not None:
                 hits = _scan(block, target)
@@ -425,7 +595,13 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
             if cur['start'] < prev['end']:
                 errors.append(f'edits: finding {prev["finding_id"]} 与 {cur["finding_id"]} 在同一正文块的替换区间重叠，请合并为一个修订或调整目标句段')
 
-    # ---- 4. 追问、假设、边界与总结 ----
+    # ---- 4. 自我复核、追问、假设、未审边界与总体意见 ----
+    raw_sr = raw.get('self_review')
+    if not isinstance(raw_sr, dict):
+        errors.append('self_review: 必须是对象（三种换位 + 一致性复核）')
+        raw_sr = {}
+    self_review = {key: need_str(raw_sr.get(key), 'self_review.' + key, max_len=4000) for key in SELF_REVIEW_FIELDS}
+
     raw_questions = raw.get('questions', [])
     if raw_questions is None:
         raw_questions = []
@@ -468,9 +644,16 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
             'ask': need_str(item.get('ask'), path + '.ask', max_len=2000),
             'why_it_matters': need_str(item.get('why_it_matters'), path + '.why_it_matters', max_len=2000),
         })
-    assumptions = str_list(raw.get('assumptions'), 'assumptions')
-    model_not_reviewed = str_list(raw.get('not_reviewed'), 'not_reviewed')
+    assumptions = str_list(raw.get('assumptions'), 'assumptions', max_items=40, max_len=2000)
+    model_not_reviewed = str_list(raw.get('not_reviewed'), 'not_reviewed', max_items=40, max_len=2000)
+    next_step = enum_value(raw.get('recommended_next_step'), 'recommended_next_step', NEXT_STEPS, 'fix_before_signing、negotiate、sign_with_mitigation、sign_as_is 或 insufficient_information')
     overall = need_str(raw.get('overall_conclusion'), 'overall_conclusion', max_len=6000)
+
+    priorities = {f['priority'] for f in findings if f['priority']}
+    if 'red' in priorities and next_step and next_step != 'fix_before_signing':
+        errors.append('recommended_next_step: 存在 red（阻断）发现时只能是 fix_before_signing，不得给其他结论')
+    if 'red' not in priorities and 'orange' in priorities and next_step == 'sign_as_is':
+        errors.append('recommended_next_step: 存在 orange（高）发现时不得给 sign_as_is（按现状可签）')
 
     if errors:
         return None, _dedupe(errors)[:60]
@@ -489,7 +672,13 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
             'id': fid,
             'category': finding['category'],
             'title': finding['title'],
+            'priority': finding['priority'],
             'severity': finding['severity'],
+            'module': finding['module'],
+            'issue_nature': finding['issue_nature'],
+            'opinion_type': finding['opinion_type'],
+            'lenses': finding['lenses'],
+            'options': finding['options'],
             'matched': [finding['quote'] or finding['title']],
             'anchors': [],
             'evidence_locations': [],
@@ -513,7 +702,6 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
                     return None, ['内部错误：替换目标指纹复核失败，未生成计划']
                 risk['evidence_locations'] = [{'start': a, 'end': z, 'text_hash': edit['text_sha256']}]
             elif act == 'append':
-                # Fail early if the document has no safe structural insertion anchor.
                 try:
                     find_append_anchor(blocks)
                 except Exception as exc:
@@ -534,6 +722,8 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
         'contract_understanding': cu,
         'findings': findings,
         'edits': edits,
+        'self_review': self_review,
+        'recommended_next_step': next_step,
         'questions': questions,
         'assumptions': assumptions,
         'not_reviewed': _dedupe(model_not_reviewed + SYSTEM_LIMITATIONS),
@@ -542,15 +732,14 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
         'outcome': 'edits_proposed' if any(r['fix_scope'] == 'in' for r in risks) else 'no_revisions',
         'review_scope': {
             'basis': '送审 DOCX 的最终可见正文块（含正文及表格文字；不含页眉页脚、文本框、图片、未提交附件及外部证据）',
-            'included': ['LLM 阅读理解交易结构与条款关系', 'LLM 实质审查、法律分析与修订起草', 'LLM 自我复核与追问清单', '工具校验引文/目标原文、生成计划并回读实际写回'],
+            'included': ['LLM 交易定位、八轴定性、合同地图与履约链', 'LLM 三比对（约定—法定、现实—理想、条款—条款）与场景推演', 'LLM 风险分级、法律分析、修订起草/追问与 A/B/C 方案', 'LLM 三视角自我复核与总体意见', '工具校验引文/目标原文、生成计划并回读实际写回'],
             'not_reviewed': _dedupe(model_not_reviewed + SYSTEM_LIMITATIONS),
         },
         'reviewer': {'engine': 'llm', 'label': (reviewer_label or '未标注模型').strip(), 'protocol_version': PROTOCOL_VERSION},
         'reviewed_at': datetime.now().isoformat(timespec='seconds'),
-        'disclaimer': '本底稿是 LLM 依据《LLM 主审协议》生成的审查意见草稿，不是已核验的法律意见。事实、法律适用、法条现行有效性及交易判断均须由执业律师复核；工具只核验引文定位、文档完整性与写回技术状态。',
+        'disclaimer': '本底稿是 LLM 依据技能主审协议与方法手册生成的审查意见草稿，不是已核验的法律意见。事实、法律适用、法条现行有效性及交易判断均须由执业律师复核；工具只核验引文定位、文档完整性与写回技术状态。',
     }
     # Use the real planner as a second technical gate before any file is written.
-    # risk-only results are explicitly non-writeback (F10); their edits were already refused above.
     if mode != 'risk-only':
         try:
             plan = build_revision_plan(str(source), result)

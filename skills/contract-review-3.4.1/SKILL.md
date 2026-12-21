@@ -1,6 +1,6 @@
 ---
 name: contract-review
-description: 本地合同审查工作流：由 LLM 按技能主审协议读懂交易、实质审查、分析约定与法定后果并起草修订或追问，本地脚本校验引文定位、生成带真实修订痕迹的 Word 副本与清洁版。支持按清单提取脱敏语料。用于合同审查、合同审核、合同风险、条款修改和版本对比；规则筛查只作辅助线索。
+description: 本地合同审查工作流：由 LLM 按技能主审协议与方法手册（交易目的、四模块、三比对、假设—处置、内五外五质量、三项换位复核）读懂交易、实质审查、分析约定与法定后果、分级给 A/B/C 方案并起草修订或追问；本地脚本引导并校验结构/证据/计划、生成带真实修订痕迹的 Word 副本与清洁版。支持按清单提取脱敏语料。用于合同审查、合同审核、合同风险、条款修改和版本对比；规则筛查只作辅助线索。
 version: 3.4.1
 agent_created: true
 author: 周海沺律师
@@ -14,8 +14,8 @@ metadata:
 
 本技能分两层，**不得混为一谈**：
 
-1. **LLM 主审（默认、第一等能力）**：文本模型按 `references/llm_review_protocol.md` 自主完成——读懂交易 → 实质审查 → 法律分析（约定后果与法定后果） → 起草修订/追问 → 自我复核。**找问题、判断问题、决定怎么改由 LLM 负责**，本技能用协议、结构化输出和追问机制引导它完成，绝不以关键词命中、规则分数或固定清单代替。
-2. **确定性工具层（Skill 脚本）**：只负责抽取 DOCX 正文块、校验模型引文/替换目标是否逐字且唯一、是否为完整句段、生成修订计划、写回真实 `w:ins`/`w:del`/批注、生成清洁版、回读并核对原件与产物指纹。它**不评价条款好坏**，只保证“证据定位真实、文档改动可验证”。
+1. **LLM 主审（默认、第一等能力）**：文本模型按 `references/llm_review_protocol.md` 与 `references/review_methodology.md` 自主完成——以交易目的为起点读懂交易并画合同地图（四大功能/八轴定性/履约链） → 用三比对（约定—法定、现实—理想、条款—条款）和假设—处置做实质审查与场景推演 → 法律分析与红/橙/黄/蓝风险分级 → 起草修订/A-B-C 方案或追问 → 三种换位自我复核与总体意见。**找问题、判断问题、决定怎么改由 LLM 负责**，本技能用协议、方法手册、结构化输出与反馈门禁引导它完成，绝不以关键词命中、规则分数或固定清单代替。
+2. **确定性工具层（Skill 脚本）**：只负责抽取 DOCX 正文块、校验模型输出结构与引文/关联条款/替换目标是否逐字且唯一、是否为完整句段、生成修订计划、写回真实 `w:ins`/`w:del`/批注、生成清洁版、回读并核对原件与产物指纹。它**不评价条款好坏**，只保证“方法结构被认真填写、证据定位真实、文档改动可验证”。
 
 旧有 21 类关键词规则仅保留为**辅助线索/离线规则筛查**，明确不属于 LLM 主审结论，报告不得把规则命中数或 skipped 当作审查完成度。
 
@@ -23,7 +23,7 @@ metadata:
 
 | 任务 | 必读资源 | 用途 |
 |---|---|---|
-| 任意合同的 LLM 主审 | `references/llm_review_protocol.md`、`scripts/llm_review.py` | 五阶段主审协议、严格输出 JSON、定位与写回校验 |
+| 任意合同的 LLM 主审 | `references/llm_review_protocol.md`、`references/review_methodology.md`、`scripts/llm_review.py` | 五阶段主审协议 + 方法手册（四模块/三比对/假设处置/三分级与 A-B-C/三种换位）、严格输出 JSON、结构门禁与写回校验 |
 | 任意合同 / 规则辅助 | `references/contract_templates.md`、`references/registry.md` | 规则含义、边界、人工核验范围 |
 | 全部或部分修改 | `references/standard_clauses.json`、`references/revision_contract.md` | 标准全文及修订计划契约 |
 | 法条核验 | `knowledge_base/README.md` | 来源状态、线下核验与更新边界 |
@@ -35,7 +35,7 @@ metadata:
 
 | 产出物 | 策略 | 方法 | 模板/实操 | 规范 | 衔接 |
 |---|---|---|---|---|---|
-| 审查底稿（LLM 主审） | LLM 阅读全文、实质判断、起草与自我复核；脚本只验证与写回 | `scripts/llm_review.py` | `references/llm_review_protocol.md` | `references/revision_contract.md` | `scripts/llm_review.py`、`scripts/report_writer.py` |
+| 审查底稿（LLM 主审） | LLM 阅读全文、方法推演、实质判断、起草与自我复核；脚本只引导结构、验证与写回 | `scripts/llm_review.py` | `references/llm_review_protocol.md`、`references/review_methodology.md` | `references/revision_contract.md` | `scripts/llm_review.py`、`scripts/report_writer.py` |
 | 审查底稿（仅规则筛查） | 规则命中仅作辅助线索，非审查完成 | `scripts/risk_engine.py` | `references/contract_templates.md` | `references/registry.md` | `scripts/report_writer.py` |
 | 修订版与清洁版 | 原件保护、完整句段及原文指纹 | `scripts/llm_review.py`、`scripts/revision_plan.py` | `references/revision_contract.md` | `references/registry.md` | `scripts/docx_redliner.py` |
 | 比较报告 | 在原文上计算差异，导出时脱敏 | `scripts/compare.py` | 新增/删除行及条款差异块 | `references/registry.md` | `scripts/file_parser.py` |
@@ -44,18 +44,18 @@ metadata:
 
 ## 工作流程（LLM 主审）
 
-1. **确定立场、模式与范围**：沿用用户本次已明确回答；缺失或含糊时再询问。审查立场决定为哪一方识别不利风险与起草修订；默认 `full-fix`。无法指定立场时可用通用并标明。用户给的合同类型只是线索，LLM 必须根据实际权利义务关系判断类型并在 `type_reasoning` 说明，混合类型可如实说明。
-2. **读取协议与正文**：先读 `references/llm_review_protocol.md`。脚本通过 `prompt` 把最终可见正文块（`block_id`、原文、位置、是否表格）与指纹交给模型；模型必须通读全部块后再判断，不得先按关键词筛掉条款。
-3. **LLM 自主完成五阶段**（详见协议）：
-   - **读懂交易**：实际合同类型、法律关系、我方立场、主体、标的、履行结构、条款引用与矛盾；不是按文件名/开头关键词判型。
-   - **实质审查**：条款是否齐备、定义是否清楚、条款间是否矛盾；权利义务分配是否明显单向失衡、是否可履行；每项主要义务的“谁—做什么—何时—什么标准—拿什么证明—不履行怎么办”；违约责任是否可操作、是否存在救济真空；交易结构是否自洽及不利条款、缺失条款、谈判风险。
-   - **法律分析**：识别争点，同时说明约定后果与可能的法定后果，提出候选法条及适用前提，指出哪些结论取决于缺失事实；所有法条引用都是待律师核验的候选线索，不得写成已核实现行法。未约定不等于没有责任。
-   - **起草修订或追问**：针对我方立场写替换句、新增条款、备选方案、谈判要点。事实已知时写具体；依赖未知商务参数（价款、利率、期限、质量等级等）时不得编造或用占位符硬填，应标 `advice_only` 并在 `questions` 中向当事人/律师追问。
-   - **自我复核**：输出前逐条回读引文与目标是否是原文逐字完整句段、修订放回全文是否冲突/重复/不可执行、是否有未声明假设，写入 `assumptions`、`not_reviewed`、`overall_conclusion`。
-4. **结构化输出**：模型只输出协议规定的 JSON，包括 `contract_understanding`、`findings`（含 `analysis`、`agreed_consequence`、`statutory_analysis`、`legal_basis_candidates`、`recommendation`、`action`）、`edits`、`questions`、`assumptions`、`not_reviewed`、`overall_conclusion`。其中 `action` 只能是 `replace`（替换完整句段）/`append`（新增条款）/`advice_only`（仅提示或谈判建议）/`no_change`（无需修改）。**审查结论可以是无需修改或仅需提示，不得为凑修订数量而改合同。**
-5. **工具校验与纠错反馈**：调用 `scripts/llm_review.py` 的 review 子命令并传入模型原始输出文件。工具逐条核对：引文是否逐字来自所给正文块且唯一、替换目标是否完整句段且不在表格/复杂格式中、替换区间是否重叠、修订是否含占位符、action/finding/edit 是否一致、引用关系是否成立。不合格时输出具体错误清单，把错误反馈给 LLM 修正并重新输出（有次数上限）；**不允许静默跳过或退回关键词改写**。
+1. **确定立场、模式与范围**：沿用用户本次已明确回答；缺失或含糊时再询问。审查立场决定为哪一方识别不利风险与起草修订；默认 `full-fix`。无法指定立场时可用通用并标明。用户给的合同类型只是线索，LLM 必须根据实际权利义务关系判断类型并在 `type_reasoning` 说明，混合类型可如实说明。没有委托人提供的交易目的、背景、谈判地位、可改幅度时，只能标注推断/未知并通过 `questions`/`assumptions` 披露，不能编造。
+2. **读取协议、方法手册与正文**：先读 `references/llm_review_protocol.md` 与 `references/review_methodology.md`。脚本通过 `prompt` 把协议、完整方法手册、最终可见正文块（`block_id`、原文、位置、是否表格）与指纹交给模型；模型必须通读全部块后再判断，不得先按关键词筛掉条款。
+3. **LLM 自主完成五阶段**（协议与方法手册详述）：
+   - **读懂交易（交易定位与合同地图）**：以交易目的为起点，判实际类型/交易性质及名实是否一致、我方角色与地位；八类轴向定性（典型/非典型/混合、双务/单务、有偿/无偿、一次性/持续性、要式/非要式/实践、格式/非格式、主从/预约本约、通用专用/固定填空）；四模块（交易主体、交易内容、交易方式、问题处理）对应条款与缺口；履约链（步骤—责任方—时间—动作/标准—证据—失败处理）、关键时间轴/金额链/附件与优先顺序/初筛红旗。不是按文件名或开头关键词判型。
+   - **实质审查（三比对 + 场景推演）**：约定—法定（四类法源、效力/强制标准/审批、用足授权、引用现行性）、现实—理想（五道闸门：有没有/有没有用/说得清/写得准/实现目的）、条款—条款（术语链、义务—责任链、金额—时间链、文件链）；关键条款七问；假设—处置、反向诉讼六问、履约旅程/失败模式/通知—证据链。区分真实缺陷、谈判空间与履行管理问题；适配交易质量层面（营业/商务/专业/专家），不强行过度复杂化。
+   - **法律分析（分级与意见类型）**：每条发现归入 `issue_nature`（legality/imbalance/clarity/structure/evidence/language）与 `opinion_type`（说明/建议/疑问/提醒/警告），按红（阻断）/橙（高）/黄（中）/蓝（低）分级；同时说明约定后果与可能的法定后果、候选法条/标准及适用前提；所有法条都是待律师核验候选线索，未约定不等于没有责任，不编造条号或结论。
+   - **起草修订或追问（最低层级介入 + A/B/C）**：优先标点→措辞→语句→结构→交易/法律安排；针对我方立场写完整替换句、新增条款、谈判要点。每条发现给 `options.primary`（A 争取）、`fallback`（B 可谈）、`bottom_line`（C 底线/替代缓释），红/橙至少两档实质方案。事实已知写具体；依赖未知商务参数（价款、利率、期限、质量等级、授权等）不得编造或留占位符，应标 `advice_only` 并在 `questions` 追问。
+   - **自我复核与追问（三种换位）**：换成对方、裁判者、履行人员复核，另核对实质/一致性/形式；逐条回读主引文、关联条款引文与替换目标是否逐字完整唯一，修订放回全文是否冲突/重复/不可执行，是否编造事实/法条，写出 `self_review`、`questions`、`assumptions`、`not_reviewed`、`recommended_next_step`、`overall_conclusion`。
+4. **结构化输出**：模型只输出协议规定的 JSON。`contract_understanding` 除类型/立场/当事人/标的外必须含 `transaction_purpose`、`review_purpose`、`quality_profile`、`depth_reasoning`、八轴 `classification`、四模块 `four_functions`、履约链 `performance_chain`、时间/金额/文件/引用/红旗；`findings` 必须含 `priority`、`module`、`issue_nature`、`opinion_type`、`lenses`、主/关联证据、`analysis`、`agreed_consequence`、`statutory_analysis`、`legal_basis_candidates`、`recommendation`、`options`、`action`；另含 `edits`、`self_review`、`questions`、`assumptions`、`not_reviewed`、`recommended_next_step`、`overall_conclusion`。`action` 只能是 `replace`（替换完整句段）/`append`（新增条款）/`advice_only`（仅提示或谈判建议）/`no_change`（无需修改，仅限黄/蓝且不得有 edit）。**审查结论可以是无需修改或仅需提示，不得为凑修订数量而改合同。**
+5. **工具校验与纠错反馈（防 LLM 过度自由化的门禁）**：调用 `scripts/llm_review.py` 的 review 子命令并传入模型原始输出文件。工具校验：①结构与枚举完整性（八轴/四模块/履约链/三种换位非空、每条发现必填分析/约定后果/法定分析/A 方案等）；②优先级与方案/结论一致性（红/橙至少两档方案、红色合法性须候选依据、红只能 `fix_before_signing`、橙无红不得 `sign_as_is`、红/橙不得 `no_change`）；③证据真实性（主引文/关联条款引文逐字来源且唯一；替换目标完整可编辑句段、不在表格/复杂格式；区间不重叠；无占位符；action/finding/edit 一致）；④只有通过校验的 replace/append 才可写回。不合格输出具体错误清单反馈 LLM 修正重答（最多 3 次）；**不允许静默跳过、退回关键词改写或用清单打勾代替判断**。
 6. **写回与回读**：校验通过后，工具把可执行 `replace` 精确映射到原句区间，把 `append` 统一锚定在正文最后一条实质条款之后、签名/签署日期/“以下为签约”/“以上为标准条款…以下附属条款”之前，生成带真实修订痕迹与批注的修订版；再接受全部修订并去除批注生成清洁版，回读最终可见文本并核对原件未被改动。`advice_only`/`no_change` 不写回；若模型没有提出可执行修订，只交付审查底稿，不伪造修订版。
-7. **报告与披露**：底稿由 `scripts/report_writer.py` 渲染，明确区分“模型审查意见（待律师核验）”“工具核验结果（定位/指纹/写回状态）”“未审边界与追问”。最终答复附：审查立场/模式/判型依据、主要发现、需要当事人确认的问题、哪些修订已写回/未写回、产物链接及“仅供参考，重大合同请咨询执业律师”。
+7. **报告与披露**：底稿由 `scripts/report_writer.py` 渲染，展示八轴/四模块/履约链、每条发现的颜色优先级/模块/性质/意见类型/比对视角/主与关联证据/约定与法定分析/A-B-C 方案、三种换位复核、追问与总体下一步；明确区分“模型审查意见（待律师核验）”“工具核验结果（定位/指纹/写回状态）”“未审边界”。最终答复附：审查立场/模式/判型依据、主要发现、需要当事人确认的问题、哪些修订已写回/未写回、产物链接及“仅供参考，重大合同请咨询执业律师”。
 
 ### 命令（LLM 主审）
 
@@ -66,7 +66,7 @@ python scripts/llm_review.py prompt --file 合同.docx --role 乙方 --mode full
 python scripts/llm_review.py review --file 合同.docx --role 乙方 --mode full-fix --draft draft.json --out 新审查底稿.json --emit-docx --reviewer-label "模型/通道标注"
 ```
 
-作为 Agent 自身直接执行本技能时：你本人就是主审 LLM。读取 `references/llm_review_protocol.md` 与随任务提供的正文块（或先要求宿主/工具按 `prompt` 提供），自主完成五阶段并把成果写入临时 `draft.json`（不写进技能目录），再运行 `review`。不要把 `risk_engine.py` 的输出当作审查结论。
+作为 Agent 自身直接执行本技能时：你本人就是主审 LLM。读取 `references/llm_review_protocol.md` 与 `references/review_methodology.md` 及随任务提供的正文块（或先要求宿主/工具按 `prompt` 提供），自主完成五阶段并把成果写入临时 `draft.json`（不写进技能目录），再运行 `review`。不要把 `risk_engine.py` 的输出、清单勾选数或问题数量当作审查结论/质量。
 
 ## 规则筛查（仅辅助/存量，不是本技能主审）
 

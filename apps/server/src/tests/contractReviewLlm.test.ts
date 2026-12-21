@@ -59,61 +59,113 @@ async function makeContract(lines: string[] = LINES): Promise<Buffer> {
 }
 
 function baseDraft(): Record<string, unknown> {
+  const p = LINES;
+  const b = (i: number) => BID(LINES[i]);
   return {
     contract_understanding: {
       contract_type: '买卖合同（二手设备买卖）',
-      type_reasoning: '一方转移设备所有权，另一方支付价款，依据权利义务关系判断为买卖合同，非凭文件名。',
+      type_reasoning: '一方转移设备所有权，另一方支付价款，属于买卖合同；不能仅凭文件名称判断，名实相符。',
       our_role: '乙方',
       parties: [{ name: '测试卖方甲', capacity: '出卖人/甲方' }, { name: '测试买方乙', capacity: '买受人/乙方' }],
       subject_matter: 'TEST-MODEL-01设备一台，价款人民币12,000元。',
-      performance_structure: ['甲方交付设备', '乙方收货后付款（期限约定不明）'],
+      summary: '测试买方乙向测试卖方甲购买一台设备，我方为买受人。',
+      transaction_purpose: '推断为取得一台设备用于经营使用；真实用途未提供，待确认。',
+      review_purpose: 'actual_transaction',
+      quality_profile: 'commercial',
+      depth_reasoning: '为签署做标准审查；乙方付款期限、质量标准与违约责任需重点补实，交易地位与可改幅度未提供。',
+      classification: [
+        { axis: 'typicality', assessment: '典型设备买卖，名实相符。' },
+        { axis: 'reciprocity', assessment: '双务，甲方交付、乙方付款。' },
+        { axis: 'onerousness', assessment: '有偿，价款交换设备。' },
+        { axis: 'continuity', assessment: '一次性交易，交付日明确但期限未约定。' },
+        { axis: 'formality', assessment: '非要式书面；是否需审批登记待核实。' },
+        { axis: 'standard_terms', assessment: '简易文本，是否格式条款待确认。' },
+        { axis: 'accessory', assessment: '主合同，无担保等从合同。' },
+        { axis: 'negotiated', assessment: '固定文本含“及时”等留白，手填处需核对。' }
+      ],
+      four_functions: [
+        { module: '交易主体', block_ids: [b(1), b(2)], assessment: '有甲乙方称谓名称，缺证件、住所、授权与送达地址。', gaps: ['主体资格/授权/送达地址未提供'] },
+        { module: '交易内容', block_ids: [b(4)], assessment: '有型号、数量、总价，缺质量标准、成色与验收依据。', gaps: ['质量标准与验收依据缺失'] },
+        { module: '交易方式', block_ids: [b(6), b(8)], assessment: '有交付日和付款，但付款仅写“及时”，验收/开票/风险转移/通知缺失。', gaps: ['付款期限不明确', '验收与风险转移缺失'] },
+        { module: '问题处理', block_ids: [b(10), b(12)], assessment: '有违约责任和法院管辖一般约定，缺计算方式、保密、解除与通知。', gaps: ['违约责任不可计算', '解除与通知缺失'] }
+      ],
+      performance_chain: [
+        { step: '签约/生效', actor: '甲乙双方', timing: '2026-12-22', action: '签署合同', standard_or_deliverable: '签字盖章文本', evidence: '合同原件', failure_handling: '未约定生效条件与授权文件', block_ids: [b(14), b(15)] },
+        { step: '交付', actor: '甲方', timing: '2026-12-22', action: '交付设备', standard_or_deliverable: '成色/质量标准缺失', evidence: '无签收单/验收单约定', failure_handling: '逾期责任不可计算', block_ids: [b(6)] },
+        { step: '验收', actor: '乙方', timing: '未约定', action: '检验设备', standard_or_deliverable: '验收标准与程序未约定', evidence: '未约定验收记录', failure_handling: '未约定视为验收或异议期', block_ids: [] },
+        { step: '付款', actor: '乙方', timing: '收货后“及时”', action: '支付价款12,000元', standard_or_deliverable: '一次性支付', evidence: '无发票/付款凭证安排', failure_handling: '逾期付款责任不明', block_ids: [b(8)] }
+      ],
+      key_timeline: ['交付日与签订日均为2026-12-22；付款“及时”无起止点。'],
+      key_amount_chain: ['总价人民币12,000元，数量一台；含税/发票及违约金基数未约定。'],
+      files_and_precedence: ['仅见正文，无附件、报价单或验收标准。'],
       cross_references: ['付款条款未与验收标准衔接；违约责任未对应具体义务。'],
-      summary: '测试买方乙向测试卖方甲购买一台设备，我方为买受人。'
+      preliminary_red_flags: ['付款期限“及时”；无验收标准；无保密。']
     },
     findings: [
-      { id: 'F1', category: '付款义务可操作性', severity: 'high', title: '付款时间仅写“及时”，履行期限不明确',
-        block_ids: [BID(LINES[8])], quote: LINES[8],
+      { id: 'F1', priority: 'orange', category: '付款义务可操作性', title: '付款时间仅写“及时”，履行期限不明确',
+        module: '交易方式', issue_nature: 'clarity', opinion_type: 'suggest', lenses: ['reality_vs_ideal', 'clause_vs_clause'],
+        block_ids: [b(8)], quote: p[8], related_quotes: [],
         analysis: '“及时”没有可计算的起算点，乙方无法确定何时付款，甲方也可能据此主张逾期。',
         agreed_consequence: '付款期限约定不明，需依补充协议或交易习惯确定，易生争议。',
         statutory_analysis: '期限约定不明不等于无须付款，可能依法律关于履行期限确定和逾期责任的规则处理；待律师核验。',
         legal_basis_candidates: ['《中华人民共和国民法典》关于履行期限及买受人付款义务的条文（具体条号待核验）'],
-        recommendation: '将付款期限写成明确的工作日及计算起点，并与交付验收衔接。', action: 'replace' },
-      { id: 'F2', category: '违约责任可操作性', severity: 'high', title: '违约责任无计算方式',
-        block_ids: [BID(LINES[10])], quote: LINES[10],
+        recommendation: '将付款期限写成明确的工作日及计算起点，并与交付验收衔接。',
+        options: { primary: '验收合格后3个工作日内一次性支付全款。', fallback: '以交付签收为付款起算，质量异议另设期限。', bottom_line: '若坚持“及时”，履约中书面催告并固定到期日证据。' },
+        action: 'replace' },
+      { id: 'F2', priority: 'orange', category: '违约责任可操作性', title: '违约责任无计算方式',
+        module: '问题处理', issue_nature: 'clarity', opinion_type: 'warn', lenses: ['reality_vs_ideal', 'clause_vs_clause', 'agreed_vs_statutory'],
+        block_ids: [b(10)], quote: p[10], related_quotes: [{ block_id: b(8), quote: p[8] }],
         analysis: '仅写承担违约责任，没有违约金基数、比例、起算日与上限，无法直接计算。',
         agreed_consequence: '难以依约主张具体违约金数额。',
         statutory_analysis: '未约定违约金不当然等于没有责任，守约方仍可能依法主张继续履行、赔偿损失等；待律师判断。',
         legal_basis_candidates: ['《中华人民共和国民法典》关于违约责任与损失赔偿的条文（候选，待核验）'],
-        recommendation: '分别约定甲方逾期交付和乙方逾期付款的计算方式、起算日及上限。', action: 'replace' },
-      { id: 'F3', category: '缺失条款', severity: 'medium', title: '未约定保密义务',
-        block_ids: [], quote: '',
+        recommendation: '分别约定甲方逾期交付和乙方逾期付款的计算方式、起算日及上限。',
+        options: { primary: '分别约定逾期交付/付款日违约金、基数与上限。', fallback: '至少约定按未履行部分价款日比例计算并封顶。', bottom_line: '若拒绝违约金，保留主张实际损失并在履约中累计证据。' },
+        action: 'replace' },
+      { id: 'F3', priority: 'yellow', category: '缺失条款', title: '未约定保密义务',
+        module: '问题处理', issue_nature: 'structure', opinion_type: 'suggest', lenses: ['reality_vs_ideal'],
+        block_ids: [], quote: '', related_quotes: [],
         analysis: '设备交易中可能交接受图纸、参数等经营信息，合同没有保密范围和期限。',
         agreed_consequence: '不存在约定保密义务。',
         statutory_analysis: '是否可依反不正当竞争或商业秘密规则获得保护取决于法定要件，不能以未约定否定可能的法定保护；待律师核验。',
         legal_basis_candidates: ['《中华人民共和国反不正当竞争法》关于商业秘密的条文（候选，待核验）'],
-        recommendation: '补充保密信息范围、期限及法定例外。', action: 'append' },
-      { id: 'F4', category: '争议解决', severity: 'low', title: '合同签订地管辖可能增加异地应诉成本',
-        block_ids: [BID(LINES[12])], quote: LINES[12],
+        recommendation: '补充保密信息范围、期限及法定例外。',
+        options: { primary: '增加保密范围、期限、例外与返还删除义务。', fallback: '至少约定不得披露技术资料与参数。', bottom_line: '交付前控制涉密资料并保留披露记录。' },
+        action: 'append' },
+      { id: 'F4', priority: 'blue', category: '争议解决', title: '合同签订地管辖可能增加异地应诉成本',
+        module: '问题处理', issue_nature: 'imbalance', opinion_type: 'remind', lenses: ['reality_vs_ideal', 'agreed_vs_statutory'],
+        block_ids: [b(12)], quote: p[12], related_quotes: [],
         analysis: '签订地未必等同我方所在地，乙方作为原告时可能增加成本。',
         agreed_consequence: '如约定有效，可能由签订地法院管辖。',
         statutory_analysis: '协议管辖需符合法定连接点与形式要求，是否有效待律师核验。',
         legal_basis_candidates: ['《中华人民共和国民事诉讼法》关于协议管辖的条文（候选，待核验）'],
-        recommendation: '结合谈判地位评估是否协商改为被告住所地或乙方所在地法院。', action: 'advice_only' }
+        recommendation: '结合谈判地位评估是否协商改为被告住所地或乙方所在地法院。',
+        options: { primary: '改为被告住所地或乙方所在地有实际联系的法院。', fallback: '保留条款但核实签订地及管辖有效性。', bottom_line: '无法修改则评估异地诉讼成本后决定接受或放弃。' },
+        action: 'advice_only' }
     ],
     edits: [
-      { finding_id: 'F1', action: 'replace', block_id: BID(LINES[8]), target_quote: LINES[8],
+      { finding_id: 'F1', action: 'replace', block_id: b(8), target_quote: p[8],
         revised: '乙方应于设备验收合格后3个工作日内一次性支付全部价款人民币12,000元。', reason: '把“及时”换成可计算的起算日与期限。' },
-      { finding_id: 'F2', action: 'replace', block_id: BID(LINES[10]), target_quote: LINES[10],
+      { finding_id: 'F2', action: 'replace', block_id: b(10), target_quote: p[10],
         revised: '甲方逾期交付的，每逾期一日按合同总价款的0.05%向乙方支付违约金，累计不超过合同总价款的10%；乙方逾期付款的，按未付款项每日0.05%支付违约金，累计不超过未付款项的10%。',
         reason: '把责任方式、基数、起算日与上限写清。' },
       { finding_id: 'F3', action: 'append', revised: '双方对履约中知悉的对方商业秘密承担保密义务，保密期限至合同终止后三年。',
         anchor_hint: '可放在争议解决条款之后', reason: '补充必要的保密安排。' }
     ],
-    questions: [{ id: 'Q1', related_finding_ids: ['F4'], issue: '设备成色与验收标准不明确',
-      ask: '请确认设备成色、质量等级及验收检测方式。', why_it_matters: '这些事实决定质量条款与验收条款如何写具体，不能由模型虚构。' }],
+    self_review: {
+      counterparty_perspective: '甲方可能利用“及时”主张乙方逾期，并以型号一致但质量不符抗辩。',
+      adjudicator_perspective: '仅凭现有文本，付款期限、违约金基数与质量标准难以认定，需补充证据。',
+      executor_perspective: '新财务不知道何时付款，新仓管不知道验收标准，流程需固定验收单。',
+      consistency_check: '称谓、日期一致；修订后付款衔接验收、违约金基数明确，保密条款与争议解决不冲突。'
+    },
+    questions: [
+      { id: 'Q1', related_finding_ids: ['F1'], issue: '验收标准与付款期限的商业参数不明确',
+        ask: '请确认设备成色、质量等级、验收检测方式及期望的付款期限。', why_it_matters: '这些事实决定付款与验收条款如何写具体，不能由模型虚构。' }
+    ],
     assumptions: ['假设合同价款为含税总价。'],
     not_reviewed: ['甲方实际履约能力与设备现状未核实。'],
-    overall_conclusion: '付款期限、违约责任和质量标准存在主要风险，建议补实付款与质量参数并与对方协商修订。'
+    recommended_next_step: 'negotiate',
+    overall_conclusion: '合同为二手设备买卖，乙方付款期限、违约责任和质量标准存在主要风险；建议先确认成色与验收参数，再就付款、违约与保密协商修订后签署。'
   };
 }
 
@@ -155,11 +207,22 @@ test('LLM 主审默认路径：HTTP 上传由模型按技能协议产出结构�
   assert.equal(risks[0].title, '付款时间仅写“及时”，履行期限不明确');
   assert.equal(risks[0].action, 'replace');
   assert.equal(risks[0].origin, 'llm');
+  assert.equal(risks[0].priority, 'orange');
+  assert.equal(risks[0].module, '交易方式');
+  assert.equal(risks[0].issueNature, 'clarity');
+  assert.equal(risks[0].opinionType, 'suggest');
+  assert.equal((risks[0].options as Record<string, unknown>).primary, '验收合格后3个工作日内一次性支付全款。');
   assert.equal(risks[3].action, 'advice_only');
+  assert.equal(risks[3].priority, 'blue');
+  assert.equal(review.recommendedNextStep, 'negotiate');
   assert.equal(calls.length, 1, '合法模型输出一次通过，不需要重试');
   assert.equal(calls[0][0].role, 'system');
   assert.match(calls[0][0].content, /读懂交易/);
-  assert.match(calls[0][0].content, /自我复核与追问/);
+  assert.match(calls[0][0].content, /三种换位自我复核/);
+  assert.match(calls[0][0].content, /四大功能/);
+  assert.match(calls[0][0].content, /三比对/);
+  assert.match(calls[0][0].content, /假设—处置/);
+  assert.match(calls[0][0].content, /A 争取/);
   assert.match(calls[0][1].content, /role（审查立场）：乙方/);
   assert.ok(calls[0][1].content.includes(LINES[8]), '模型必须看到真实正文块，而不是规则命中摘要');
 
@@ -192,6 +255,13 @@ test('LLM 主审默认路径：HTTP 上传由模型按技能协议产出结构�
   assert.equal((report.data.findings as unknown[]).length, 4);
   assert.equal((report.data.questions as unknown[]).length, 1);
   assert.equal((report.data.contract_understanding as Record<string, unknown>).contract_type, '买卖合同（二手设备买卖）');
+  assert.equal((report.data.contract_understanding as Record<string, unknown>).quality_profile, 'commercial');
+  assert.equal((report.data.contract_understanding as Record<string, unknown>).classification instanceof Array, true);
+  assert.equal(((report.data.contract_understanding as Record<string, unknown>).classification as unknown[]).length, 8);
+  assert.equal(((report.data.contract_understanding as Record<string, unknown>).four_functions as unknown[]).length, 4);
+  assert.equal(((report.data.contract_understanding as Record<string, unknown>).performance_chain as unknown[]).length, 4);
+  assert.equal(report.data.recommended_next_step, 'negotiate');
+  assert.equal(Object.keys(report.data.self_review as Record<string, unknown>).length, 4);
   assert.match(String(report.data.disclaimer), /不是已核验的法律意见/);
 });
 
@@ -262,6 +332,7 @@ test('模型结论为仅提示/无需修改：成功交付审查底稿，不伪�
   const draft = baseDraft();
   draft.findings = (draft.findings as Array<Record<string, unknown>>).filter((f) => f.id === 'F4');
   draft.edits = [];
+  draft.questions = [];
   __setContractReviewCompletionForTests(async () => draftText(draft));
   const record = await submitContractReview({ fileName: 'advice-only.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix', tempProjectName: '仅意见合成测试' });
   assert.equal(record.status, 'succeeded');

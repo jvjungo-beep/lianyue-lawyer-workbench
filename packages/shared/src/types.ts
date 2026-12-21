@@ -1893,6 +1893,16 @@ export interface ContractReviewRiskSummary {
   clause?: string[];
   /** 模型建议的处理方式：replace/append/advice_only/no_change（旧规则条目没有）。 */
   action?: string;
+  /** LLM 方法论的优先级：red 阻断 / orange 高 / yellow 中 / blue 低（旧规则条目没有）。 */
+  priority?: 'red' | 'orange' | 'yellow' | 'blue' | string;
+  /** 所属四模块：交易主体/交易内容/交易方式/问题处理/整体。 */
+  module?: string;
+  /** 问题性质：legality/imbalance/clarity/structure/evidence/language。 */
+  issueNature?: string;
+  /** 意见类型：explain/suggest/question/remind/warn。 */
+  opinionType?: string;
+  /** A/B/C 方案：争取/可谈/底线替代；待律师核验。 */
+  options?: { primary?: string; fallback?: string; bottom_line?: string };
   origin?: 'llm' | 'rules' | string;
 }
 
@@ -1917,6 +1927,8 @@ export interface ContractReviewRecord {
   reviewEngine: ContractReviewEngine;
   /** LLM 主审时写入的模型/通道标注（不含密钥）。 */
   reviewerLabel?: string;
+  /** LLM 主审的结构化下一步建议（待律师核验）：fix_before_signing/negotiate/sign_with_mitigation/sign_as_is/insufficient_information。 */
+  recommendedNextStep?: string;
   status: ContractReviewStatus;
   error?: string;
   risks: ContractReviewRiskSummary[];

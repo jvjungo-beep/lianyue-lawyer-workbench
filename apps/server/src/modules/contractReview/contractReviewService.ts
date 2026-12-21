@@ -150,6 +150,9 @@ function mapRiskSummaries(raw: unknown): ContractReviewRiskSummary[] {
   if (!Array.isArray(raw)) return [];
   return raw.map((item) => {
     const risk = (item || {}) as Record<string, unknown>;
+    // Idempotent: raw Python risks use snake_case; already-mapped summaries in DB use camelCase.
+    const issueNature = typeof risk.issue_nature === 'string' ? risk.issue_nature : (typeof risk.issueNature === 'string' ? risk.issueNature : '');
+    const opinionType = typeof risk.opinion_type === 'string' ? risk.opinion_type : (typeof risk.opinionType === 'string' ? risk.opinionType : '');
     return {
       id: String(risk.id || ''),
       name: String(risk.title || risk.category || risk.id || '未命名风险'),
@@ -160,6 +163,17 @@ function mapRiskSummaries(raw: unknown): ContractReviewRiskSummary[] {
       ...(typeof risk.revised === 'string' ? { revised: risk.revised } : {}),
       ...(Array.isArray(risk.clause) ? { clause: risk.clause.map(String) } : {}),
       ...(typeof risk.action === 'string' ? { action: risk.action } : {}),
+      ...(typeof risk.priority === 'string' ? { priority: risk.priority } : {}),
+      ...(typeof risk.module === 'string' ? { module: risk.module } : {}),
+      ...(issueNature ? { issueNature } : {}),
+      ...(opinionType ? { opinionType } : {}),
+      ...(risk.options && typeof risk.options === 'object' ? {
+        options: {
+          ...(typeof (risk.options as Record<string, unknown>).primary === 'string' ? { primary: String((risk.options as Record<string, unknown>).primary) } : {}),
+          ...(typeof (risk.options as Record<string, unknown>).fallback === 'string' ? { fallback: String((risk.options as Record<string, unknown>).fallback) } : {}),
+          ...(typeof (risk.options as Record<string, unknown>).bottom_line === 'string' ? { bottom_line: String((risk.options as Record<string, unknown>).bottom_line) } : {})
+        }
+      } : {}),
       ...(typeof risk.origin === 'string' ? { origin: risk.origin } : {})
     };
   });
@@ -194,6 +208,7 @@ function mapReviewRow(row: ReviewRow): ContractReviewRecord {
   const reviewEngine: ContractReviewEngine = reportMeta.review_engine === 'llm' ? 'llm' : 'rules';
   const reviewer = reportMeta.reviewer && typeof reportMeta.reviewer === 'object' ? reportMeta.reviewer as Record<string, unknown> : null;
   const reviewerLabel = typeof reviewer?.label === 'string' && reviewer.label.trim() ? reviewer.label.trim() : '';
+  const recommendedNextStep = typeof reportMeta.recommended_next_step === 'string' && reportMeta.recommended_next_step.trim() ? reportMeta.recommended_next_step.trim() : '';
   return {
     id: row.id,
     tempProjectId: row.temp_project_id,
@@ -207,6 +222,7 @@ function mapReviewRow(row: ReviewRow): ContractReviewRecord {
     contractType: row.contract_type || '',
     reviewEngine,
     ...(reviewerLabel ? { reviewerLabel } : {}),
+    ...(recommendedNextStep ? { recommendedNextStep } : {}),
     status,
     ...(row.error ? { error: row.error } : {}),
     risks: mapRiskSummaries(parseJson<unknown[]>(row.risks_json, [])),

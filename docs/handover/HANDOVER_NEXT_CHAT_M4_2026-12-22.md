@@ -1,5 +1,7 @@
-# 新对话接手：模块 4 合同审查 LLM 主审重构（2026-12-22 00:xx）
+# 新对话接手：模块 4 合同审查 LLM 主审重构 + 方法论整合（2026-12-22 00:xx / 01:xx）
 
+> **最新追加（见文末 §八）**：已把用户提供的《合同审查：思维体系方法与实施路径.md》融入技能，协议升至 `llm-review/1.1`，新增方法论结构/分级方案/结论一致性/关联证据门禁与报告 UI 字段；最终 `pnpm build` exit 0、`pnpm test:all` exit 0（642/124/4/141+1/module7 PASS）、技能定向 **59/59**。仍全部为模型桩，真实模型/桌面未验。
+>
 > 直接给新窗口即可。性质：**未验收 WIP，不是正式版本**。分支 `integration/b-side-on-v0.147`，本轮变更均为本地提交（`git log -1` 为准），**未推送、未合并 main、未打 tag、未重启 3090、远端锁定不动、未删除任何临时目录或样本**。入口仍按用户指示隐藏，只保留首页非可点提示与 `/?view=contract` 隐藏验收直链。
 
 ## 一、这轮为什么改
@@ -61,3 +63,15 @@
 - 关键实现：技能 `skills/contract-review-3.4.1/{SKILL.md,references/llm_review_protocol.md,references/revision_contract.md,scripts/llm_review.py,scripts/llm_report_writer.py,scripts/docx_redliner.py,scripts/report_writer.py,tests/test_llm_review.py}`；服务 `apps/server/src/modules/contractReview/{llmReviewer.ts,contractReviewService.ts}`、`apps/server/src/routes/contractReview.ts`、`apps/server/src/tests/{contractReviewLlm.test.ts,contractReviewService.test.ts}`；前端 `apps/web/src/api/contractReview.ts`、`apps/web/src/components/{ContractReviewView.tsx,TodayDashboard.tsx}`、`packages/shared/src/types.ts`。
 - 文档：本轮 [职责边界与实现](../architecture/CONTRACT_REVIEW_LLM_SKILL_DIVISION_2026-12-22.md)；[HANDOVER_M4_2026-12-21.md](HANDOVER_M4_2026-12-21.md) §十四；[VERSION_NOTES_M4_2026-12-21.md](VERSION_NOTES_M4_2026-12-21.md) §十一。历史证据仍见 `docs/acceptance/2026-12-21/` 与旧 `HANDOVER_NEXT_CHAT_M4_2026-12-21.md`（历史状态，已被本文件取代）。
 - 日志（未入库）：`/private/tmp/lianyue-m4-llm-build2.log`、`/private/tmp/lianyue-m4-llm-testall.log`、`/private/tmp/lianyue-m4-llm-module7.log`、`/private/tmp/lianyue-m4-llm-server-test.log`、`/private/tmp/lianyue-m4-legacy-service-test.log`；调试临时文件 `/private/tmp/m4_dbg_llm_review.py`。
+
+## 八、方法论整合追加（2026-12-22 01:xx，最新）
+
+用户加载工作区 `合同审查_思维体系方法与实施路径.md` 要求对接现有 skill、融入并区分 LLM 工作 / skill 引导 / skill 配合 / 防过度自由化门禁。已完成：
+
+1. **新增 `references/review_methodology.md`**：把方法提炼整理为模型工作手册（交易目的与交易本位、反向诉讼六问、四模块、八轴定性、内五外五质量、三比对/五闸门/四链、条款七问、假设—处置与场景推演、四项验收、修订五层次与四维边界、红橙黄蓝分级、五类意见、A/B/C 与缓释、三视角复核、总体意见、特殊文本、边界）。不是法律意见；清单不代替判断。
+2. **引导**：`llm_review.py prompt` 的 system = 协议 `llm-review/1.1` + 方法手册全文；user = 立场/模式/类型线索 + 真实正文块。SKILL.md、registry、revision_contract、CHANGELOG、_meta 同步。
+3. **输出 schema 升级**：contract_understanding 增加 transaction_purpose/review_purpose/quality_profile/depth_reasoning、八轴 classification、四模块 four_functions（block_ids/assessment/gaps）、履约链 performance_chain（步骤/责任方/时间/动作/标准/证据/失败处理/block_ids）、key_timeline/key_amount_chain/files_and_precedence/preliminary_red_flags；findings 由 severity 改为 priority 红/橙/黄/蓝（脚本映射 severity 高/高/中/低）、module、issue_nature、opinion_type、lenses、related_quotes、options{primary,fallback,bottom_line}，约定/法定后果、候选依据必填；顶层 self_review 四字段、recommended_next_step 五枚举、overall_conclusion。
+4. **门禁（`compile_draft`）**：八轴/四模块齐全且内容非空、履约链至少一步全字段非空、三种换位四字段非空；finding 必填枚举/分析/约定后果/法定分析/A 方案；红/橙须 fallback 或 bottom_line；红+legality 须候选依据；红/橙不得 no_change；红只能 fix_before_signing，橙无红不得 sign_as_is；related_quotes 与主引文均逐字唯一但关联引文只作报告证据不进入编辑目标；其他原门禁（完整句段/可编辑/无占位符/区间不重叠/action-edits 一致/risk-only 不写回/反馈重试）保留。**脚本不判断法律结论正确性，只强制结构完整、结论与分级一致、证据可核验、写回安全。**
+5. **报告/UI**：`llm_report_writer.py` 展示八轴/四模块/履约链/优先级/模块/性质/意见类型/视角/主与关联证据/A-B-C/三换位/下一步；service mapRiskSummaries 增加 priority/module/issueNature/opinionType/options 并幂等兼容二次映射；record 增加 recommendedNextStep（从 report_json 读）；共享类型与 ContractReviewView 增加优先级/模块/意见/下一步标签。
+6. **测试**：Python `test_llm_review` 11→**14/14**（新增方法论结构门禁、优先级/方案/结论一致性、关联条款证据 3 项），整组 llm14+clause7+docx26+wps12 = **59/59 OK**；`skill_selftest` errors=0；Node LLM 测试 7/7（fixture 已升级新 schema，验证字段映射/报告/UI DTO）。最终 `pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **642/642**、Web **124/124**、MCP **4/4**、Python **141/141**、执行计算 **1/1**、module7 **PASS**。
+7. **仍未做**：没有调用真实模型；新 schema 更长，真实模型是否稳定遵循、字段遗漏率/校验拒绝率、token/延迟未测；未重跑浏览器 UI/Word/WPS/真实合同/律师验收。旧 acceptance scripts 仍未适配。下一步用真实模型在隔离环境测试新 schema 并根据真实错误反馈调协议/手册，而不是退回规则引擎；对冗长/模板化输出由律师评阅并调整方法手册，不以问题数量/清单勾选数作为质量指标。
