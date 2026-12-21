@@ -59,7 +59,7 @@ export const intakeApi = {
   uploadFiles: async (
     caseId: string,
     files: File[],
-    options: { autoApply?: boolean; forceMineru?: boolean; targetFolderPath?: string } = {}
+    options: { autoApply?: boolean; forceMineru?: boolean; targetFolderPath?: string; threadId?: string } = {}
   ): Promise<{ batchId: string; messageId: string; proposals: ArchiveProposalItem[] }> => {
     const form = new FormData();
     files.forEach((f) => form.append('files', f, f.name));
@@ -68,6 +68,7 @@ export const intakeApi = {
     if (options.targetFolderPath) {
       form.append('targetFolderPath', options.targetFolderPath);
     }
+    if (options.threadId) form.append('threadId', options.threadId);
     return req(`/api/cases/${encodeURIComponent(caseId)}/upload`, {
       method: 'POST',
       body: form
@@ -93,6 +94,7 @@ export const intakeApi = {
     assignments: Array<{
       intakeId: string;
       caseId?: string;
+      threadId?: string;
       createNewCase?: SuggestedNewCaseInfo;
       targetFolderPath: string;
       fileName?: string;

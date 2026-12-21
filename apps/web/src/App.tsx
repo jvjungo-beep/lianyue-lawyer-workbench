@@ -532,7 +532,7 @@ export const App: React.FC = () => {
         : `正在接入 ${files.length} 份材料并进行解析与归档...`
     );
     try {
-      const res = await api.uploadFiles(caseId, files, opts);
+      const res = await api.uploadFiles(caseId, files, { ...opts, threadId: activeThreadId });
       const messagesRead = refreshThreadMessages(request);
       const [docsRes] = await Promise.all([
         api.listDocuments(caseId),
@@ -1784,6 +1784,8 @@ export const App: React.FC = () => {
         initialManualCaseId={intakePreset.manualCaseId}
         initialFiles={intakePreset.initialFiles}
         focusIntakeId={intakePreset.focusIntakeId}
+        activeCaseId={currentCaseId}
+        activeThreadId={activeThreadId}
         onClose={() => setIntakeOpen(false)}
         onCommitted={async (affectedCaseIds) => {
           const request = currentCaseId && affectedCaseIds.includes(currentCaseId)

@@ -16,6 +16,7 @@ import {
   getDb,
   getDocument,
   insertChatMessage,
+  canUseChatThread,
   listChatMessages,
   saveDocumentPages,
   updateChatMessageMetadata,
@@ -157,6 +158,7 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
     let autoApply = true;
     let forceMineru = false;
     let targetFolderPath = '';
+    let threadId = 'default';
 
     const parts = req.parts();
     for await (const part of parts) {
@@ -173,11 +175,16 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
         forceMineru = String(part.value) === 'true';
       } else if (part.fieldname === 'targetFolderPath') {
         targetFolderPath = String(part.value || '').trim();
+      } else if (part.fieldname === 'threadId') {
+        threadId = String(part.value || '').trim() || 'default';
       }
     }
 
     if (uploadedFiles.length === 0) {
       return reply.code(400).send({ error: '未收到上传文件' });
+    }
+    if (!canUseChatThread(caseId, 'assistant', threadId)) {
+      return reply.code(400).send({ error: '对话线程不存在或不属于当前案件' });
     }
     if (targetFolderPath) assertValidTargetFolder(caseId, targetFolderPath);
 
@@ -322,6 +329,7 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
     const cardMsg: ChatMessageRecord = {
       id: msgId,
       caseId,
+      threadId,
       role: 'assistant',
       skillId: 'case-archive',
       content: summaryLine,

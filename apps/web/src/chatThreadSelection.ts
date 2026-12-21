@@ -11,6 +11,12 @@ export function normalizeThreadId(threadId?: string | null): string {
   return threadId?.trim() || 'default';
 }
 
+export function resolveThreadRename(threadId: string, draft: string): { threadId: string; title: string } {
+  const title = draft.trim();
+  if (!title) throw new Error('对话标题不能为空');
+  return { threadId, title };
+}
+
 export function filterThreadMessages(
   messages: ChatMessageRecord[],
   caseId: string,

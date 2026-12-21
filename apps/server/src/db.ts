@@ -1170,6 +1170,17 @@ export function listChatThreads(caseId: string, channel: ChatMessageChannel = 'a
   );
 }
 
+export function canUseChatThread(
+  caseId: string,
+  channel: ChatMessageChannel,
+  threadId: string
+): boolean {
+  if (!getCaseRow(caseId)) return false;
+  const key = normalizeChatThreadKey(threadId);
+  if (key === 'default') return true;
+  return listChatThreads(caseId, channel).some((thread) => thread.id === key);
+}
+
 export function createChatThread(
   caseId: string,
   channel: ChatMessageChannel = 'assistant',

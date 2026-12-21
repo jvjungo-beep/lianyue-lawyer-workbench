@@ -4,6 +4,8 @@ import type { CaseLogEntry, ChatMessageRecord, ChatThreadRecord } from '@litigat
 import type { CaseLogView } from '../caseLogTeam';
 import { api } from '../api';
 import { renderMarkdownWithCitationsHtml } from '../chatMarkdown';
+import { resetChatStreaming } from '../chatStreamLifecycle';
+import { requestChatCancellation } from '../chatCancellation';
 import { useWorkAuthor } from '../workAuthor';
 import { AiThinkingIndicator } from './AiThinkingIndicator';
 import { CaseLogPanel } from './CaseLogPanel';
@@ -54,34 +56,57 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
 
   const activeCaseRef = useRef(caseId);
   const seqRef = useRef(0);
+  const threadSelectionRef = useRef(0);
+  const threadReadSeqRef = useRef(0);
+  const threadMutationRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [loadError, setLoadError] = useState('');
 
   const loadThreadsAndMessages = useCallback(async (preferredThreadId?: string) => {
+    const readToken = ++threadReadSeqRef.current;
+    setLoadError('');
     try {
       const { threads: list } = await api.listChatThreads(caseId, 'todos_logs');
-      if (activeCaseRef.current !== caseId) return;
+      if (activeCaseRef.current !== caseId || readToken !== threadReadSeqRef.current) return;
       setThreads(list);
       const targetId = preferredThreadId || (list[0]?.id ?? 'default');
-      setActiveThreadId(targetId);
       const { messages: msgs } = await api.listMessages(caseId, 'todos_logs', targetId);
-      if (activeCaseRef.current !== caseId) return;
+      if (activeCaseRef.current !== caseId || readToken !== threadReadSeqRef.current) return;
+      setActiveThreadId(targetId);
       setMessages(msgs.filter((m) => m.caseId === caseId));
-    } catch {
-      // ignore
+    } catch (error) {
+      if (activeCaseRef.current === caseId && readToken === threadReadSeqRef.current) {
+        setLoadError(error instanceof Error ? error.message : String(error));
+      }
     }
   }, [caseId]);
 
   useEffect(() => {
     activeCaseRef.current = caseId;
     seqRef.current += 1;
-    abortRef.current?.abort();
+    threadSelectionRef.current += 1;
+    threadReadSeqRef.current += 1;
+    threadMutationRef.current = false;
+    resetChatStreaming({
+      abortRef,
+      setIsStreaming,
+      setStopRequested,
+      setStreamingStartedAt,
+      setStreamingStatus,
+      setStreamingText,
+      setStreamingTools,
+      setActiveTaskId
+    });
     setMessages([]);
     setThreads([]);
     setActiveThreadId('default');
     setInput('');
     setStreamingError(null);
     setApprovalStates({});
+  }, [caseId, visible]);
+
+  useEffect(() => {
     if (visible) void loadThreadsAndMessages();
   }, [caseId, visible, loadThreadsAndMessages]);
 
@@ -91,36 +116,76 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
   }, [messages.length, streamingText, isStreaming]);
 
   const handleSelectThread = async (threadId: string) => {
-    setActiveThreadId(threadId);
-    const { messages: msgs } = await api.listMessages(caseId, 'todos_logs', threadId);
-    if (activeCaseRef.current === caseId) setMessages(msgs.filter((m) => m.caseId === caseId));
+    if (isStreaming || threadMutationRef.current) return;
+    const selection = ++threadSelectionRef.current;
+    try {
+      const { messages: msgs } = await api.listMessages(caseId, 'todos_logs', threadId);
+      if (activeCaseRef.current === caseId && selection === threadSelectionRef.current) {
+        setActiveThreadId(threadId);
+        setMessages(msgs.filter((m) => m.caseId === caseId));
+      }
+    } catch (error) {
+      if (activeCaseRef.current === caseId && selection === threadSelectionRef.current) {
+        onNotify(`切换对话失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
   };
 
   const handleNewThread = async () => {
-    const { thread } = await api.createChatThread(caseId, { channel: 'todos_logs' });
-    if (activeCaseRef.current !== caseId) return;
-    setThreads((prev) => [thread, ...prev]);
-    setActiveThreadId(thread.id);
-    setMessages([]);
-    onNotify('已开启新的日志助手对话，旧对话已保留在历史中');
+    if (isStreaming || threadMutationRef.current) return;
+    threadMutationRef.current = true;
+    const selection = ++threadSelectionRef.current;
+    try {
+      const { thread } = await api.createChatThread(caseId, { channel: 'todos_logs' });
+      if (activeCaseRef.current !== caseId || selection !== threadSelectionRef.current) return;
+      setThreads((prev) => [thread, ...prev]);
+      setActiveThreadId(thread.id);
+      setMessages([]);
+      onNotify('已开启新的日志助手对话，旧对话已保留在历史中');
+    } finally {
+      threadMutationRef.current = false;
+    }
   };
 
   const handleRenameThread = async (threadId: string, title: string) => {
-    const { thread } = await api.renameChatThread(caseId, threadId, { channel: 'todos_logs', title });
-    setThreads((prev) => prev.map((t) => (t.id === threadId ? thread : t)));
+    if (isStreaming || threadMutationRef.current) return;
+    threadMutationRef.current = true;
+    try {
+      const { thread } = await api.renameChatThread(caseId, threadId, { channel: 'todos_logs', title });
+      if (activeCaseRef.current !== caseId) return;
+      setThreads((prev) => prev.map((t) => (t.id === threadId ? thread : t)));
+    } finally {
+      threadMutationRef.current = false;
+    }
   };
 
   const handleClearThread = async (threadId: string) => {
-    await api.clearMessages(caseId, 'todos_logs', threadId);
-    setMessages([]);
-    await loadThreadsAndMessages(threadId);
-    onNotify('已清空本条对话');
+    if (isStreaming || threadMutationRef.current) return;
+    threadMutationRef.current = true;
+    const selection = ++threadSelectionRef.current;
+    try {
+      await api.clearMessages(caseId, 'todos_logs', threadId);
+      if (activeCaseRef.current !== caseId || selection !== threadSelectionRef.current) return;
+      setMessages([]);
+      await loadThreadsAndMessages(threadId);
+      onNotify('已清空本条对话');
+    } finally {
+      threadMutationRef.current = false;
+    }
   };
 
   const handleDeleteThread = async (threadId: string) => {
-    await api.deleteChatThread(caseId, threadId, 'todos_logs');
-    await loadThreadsAndMessages();
-    onNotify('已删除该条对话');
+    if (isStreaming || threadMutationRef.current) return;
+    threadMutationRef.current = true;
+    const selection = ++threadSelectionRef.current;
+    try {
+      await api.deleteChatThread(caseId, threadId, 'todos_logs');
+      if (activeCaseRef.current !== caseId || selection !== threadSelectionRef.current) return;
+      await loadThreadsAndMessages();
+      onNotify('已删除该条对话');
+    } finally {
+      threadMutationRef.current = false;
+    }
   };
 
   const handleSend = async (customText?: string) => {
@@ -171,23 +236,30 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
         controller.signal
       );
     } finally {
-      if (isCurrent()) {
-        setIsStreaming(false);
-        setStopRequested(false);
-        setStreamingStartedAt(null);
-        setStreamingStatus('');
-        setStreamingText('');
-        setStreamingTools([]);
-        setActiveTaskId(null);
-        abortRef.current = null;
-      }
+      resetChatStreaming({
+        abortRef,
+        controller,
+        setIsStreaming,
+        setStopRequested,
+        setStreamingStartedAt,
+        setStreamingStatus,
+        setStreamingText,
+        setStreamingTools,
+        setActiveTaskId
+      });
     }
   };
 
   const handleStop = async () => {
     if (!isStreaming || stopRequested) return;
     setStopRequested(true);
-    try { if (activeTaskId) await api.cancelTask(activeTaskId); } catch { /* ignore */ } finally { abortRef.current?.abort(); }
+    try {
+      await requestChatCancellation(activeTaskId, api.cancelTask);
+      abortRef.current?.abort();
+    } catch (error) {
+      setStopRequested(false);
+      onNotify(`停止未被确认：${error instanceof Error ? error.message : String(error)}。可重试或到任务记录核对`);
+    }
   };
 
   const handleApprove = async (approvalId: string) => {
@@ -252,6 +324,13 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
           onClearThread={handleClearThread}
           onDeleteThread={handleDeleteThread}
         />
+
+        {loadError && (
+          <div role="alert" className="flex items-center justify-between gap-3 border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-800">
+            <span>对话读取失败：{loadError}</span>
+            <button type="button" onClick={() => void loadThreadsAndMessages()} className="shrink-0 rounded border border-rose-300 bg-white px-2 py-1 cursor-pointer">重试</button>
+          </div>
+        )}
 
         <div ref={scrollRef} className="flex-1 space-y-3.5 overflow-y-auto thin-scroll bg-[#fafbfc] px-5 py-4 text-xs">
           {messages.length === 0 && !isStreaming ? (

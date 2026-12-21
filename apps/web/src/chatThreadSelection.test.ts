@@ -4,6 +4,7 @@ import type { ChatMessageRecord } from '@litigation/shared';
 import {
   filterThreadMessages,
   MessageReadEpoch,
+  resolveThreadRename,
   ThreadSelectionEpoch
 } from './chatThreadSelection';
 
@@ -63,4 +64,12 @@ test('同一线程的权威读取也只接受最新序号，失效读取不得�
   assert.equal(reads.isCurrent(newRead), true);
   reads.invalidate();
   assert.equal(reads.isCurrent(newRead), false);
+});
+
+test('重命名提交只能使用开始编辑时冻结的目标，空标题不得提交', () => {
+  assert.deepEqual(resolveThreadRename('thread_A', '  新标题  '), {
+    threadId: 'thread_A',
+    title: '新标题'
+  });
+  assert.throws(() => resolveThreadRename('thread_A', '   '), /标题不能为空/);
 });

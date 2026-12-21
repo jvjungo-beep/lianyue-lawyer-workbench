@@ -9,6 +9,7 @@ process.env.CASE_STORAGE_ROOT = path.join(sandbox, 'case-storage');
 fs.mkdirSync(process.env.CASE_STORAGE_ROOT, { recursive: true });
 
 const {
+  canUseChatThread,
   clearChatMessages,
   closeDb,
   createChatThread,
@@ -108,4 +109,50 @@ test('多对话线程支持新建、自动命名、跨案/跨线程隔离与向�
   });
   assert.equal(delRes.statusCode, 200);
   assert.equal(listChatThreads(caseA.profile.caseId, 'assistant').length, 1);
+});
+
+test('主动归档线程归属校验只允许同案同 channel 的现有线程或 default', () => {
+  const caseA = createNewCase({ caseName: '归属校验案A' });
+  const caseB = createNewCase({ caseName: '归属校验案B' });
+  const thread = createChatThread(caseA.profile.caseId, 'assistant');
+
+  assert.equal(canUseChatThread(caseA.profile.caseId, 'assistant', thread.id), true);
+  assert.equal(canUseChatThread(caseB.profile.caseId, 'assistant', thread.id), false);
+  assert.equal(canUseChatThread(caseA.profile.caseId, 'todos_logs', thread.id), false);
+  assert.equal(canUseChatThread(caseB.profile.caseId, 'assistant', 'default'), true);
+
+  assert.equal(deleteChatThread(caseA.profile.caseId, 'assistant', thread.id), true);
+  assert.equal(canUseChatThread(caseA.profile.caseId, 'assistant', thread.id), false);
+});
+
+test('单案上传按请求 threadId 写入归档卡片，并拒绝跨案线程', async () => {
+  const caseA = createNewCase({ caseName: '上传归属案A' });
+  const caseB = createNewCase({ caseName: '上传归属案B' });
+  const thread = createChatThread(caseA.profile.caseId, 'assistant');
+
+  const form = new FormData();
+  form.append('files', new File(['仅用于线程归属测试'], 'thread-note.txt', { type: 'text/plain' }));
+  form.append('threadId', thread.id);
+  const uploadRes = await app.inject({
+    method: 'POST',
+    url: `/api/cases/${caseA.profile.caseId}/upload`,
+    headers: { 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': '1' },
+    body: form
+  });
+  assert.equal(uploadRes.statusCode, 200);
+  const ownMessages = listChatMessages(caseA.profile.caseId, 'assistant', thread.id);
+  assert.ok(ownMessages.some((item) => item.content.includes('已处理 1 份材料')));
+  assert.equal(listChatMessages(caseA.profile.caseId, 'assistant', 'default').length, 0);
+
+  const invalid = new FormData();
+  invalid.append('files', new File(['不应写入'], 'cross-case.txt', { type: 'text/plain' }));
+  invalid.append('threadId', thread.id);
+  const crossRes = await app.inject({
+    method: 'POST',
+    url: `/api/cases/${caseB.profile.caseId}/upload`,
+    headers: { 'X-Litigation-Workbench': '1', 'X-Litigation-Direct-User': '1' },
+    body: invalid
+  });
+  assert.equal(crossRes.statusCode, 400);
+  assert.equal(listChatMessages(caseB.profile.caseId, 'assistant').length, 0);
 });
