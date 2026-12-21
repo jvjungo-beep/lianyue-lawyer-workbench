@@ -90,6 +90,44 @@ test('迟到的理由不得写入新材料、新提取结果或新勾选，只�
   assert.equal(current.reason, '当前理由');
 });
 
+test('styles 变化清除理由并递增修订，迟到旧 styleKey 理由不得提交', () => {
+  const base: EvidenceReviewState = {
+    materialKey: '材料甲',
+    sources: [{ name: '甲', text: '原文甲' }],
+    hits: [hit(0, '甲')],
+    picks: [0],
+    reason: '旧风格理由',
+    picksRevision: 2,
+    styleKey: '["旧风格"]',
+  };
+  const changed = evidenceModel.evidenceReviewReducer(base, {
+    type: 'styles/changed',
+    styleKey: '["新风格"]',
+  });
+  assert.ok(changed);
+  assert.equal(changed.reason, '');
+  assert.equal(changed.picksRevision, 3);
+  assert.deepEqual(changed.picks, [0]);
+  assert.equal(
+    evidenceModel.evidenceReviewReducer(changed, {
+      type: 'reason/succeeded',
+      materialKey: '材料甲',
+      picksRevision: 2,
+      styleKey: '["旧风格"]',
+      reason: '迟到旧风格理由',
+    }),
+    changed,
+  );
+  const current = evidenceModel.evidenceReviewReducer(changed, {
+    type: 'reason/succeeded',
+    materialKey: '材料甲',
+    picksRevision: 3,
+    styleKey: '["新风格"]',
+    reason: '当前风格理由',
+  });
+  assert.equal(current.reason, '当前风格理由');
+});
+
 test('提取失败保留命中、勾选和理由，成功才替换并递增请求修订', () => {
   const base: EvidenceReviewState = {
     materialKey: '材料甲',
