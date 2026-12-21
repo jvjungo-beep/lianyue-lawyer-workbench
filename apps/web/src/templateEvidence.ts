@@ -70,6 +70,32 @@ export function grouped(hits: Hit[]) {
   return hits.map((h) => ({ ...h, conflict: hits.some((a) => a.index === h.index && a.value !== h.value) }));
 }
 
+export function evidenceMaterialKey(sources: Source[]): string {
+  return JSON.stringify(sources.map(({ name, text, docId }) => ({ name, text, docId: docId || '' })));
+}
+
+export function isEvidencePanelDirty({
+  manual = '',
+  materials = [],
+  sources = [],
+  candidateCount = 0,
+  reason = '',
+}: {
+  manual?: string;
+  materials?: readonly { autoListed?: boolean; selected?: boolean; classified?: boolean }[];
+  sources?: readonly unknown[];
+  candidateCount?: number;
+  reason?: string;
+}): boolean {
+  return Boolean(
+    manual.trim() ||
+      sources.length ||
+      candidateCount > 0 ||
+      reason ||
+      materials.some((material) => !material.autoListed || material.selected || material.classified),
+  );
+}
+
 export type EvidenceReviewState = {
   /** Caller-computed identity of the actual selected material contents, not just their count. */
   materialKey: string;
@@ -77,13 +103,14 @@ export type EvidenceReviewState = {
   hits: Hit[];
   picks: number[];
   reason: string;
+  picksRevision: number;
 };
 export type EvidenceReviewAction =
   | { type: 'materials/changed'; materialKey: string; sources: Source[] }
   | { type: 'extract/succeeded'; materialKey: string; hits: Hit[] }
   | { type: 'extract/failed' }
   | { type: 'picks/changed'; picks: number[] }
-  | { type: 'reason/succeeded'; reason: string }
+  | { type: 'reason/succeeded'; materialKey: string; picksRevision: number; reason: string }
   | { type: 'reason/failed' };
 
 /** Commit only successful, still-current results; a successful empty hit list deliberately clears old hits. */
@@ -94,13 +121,21 @@ export function evidenceReviewReducer(
   switch (action.type) {
     case 'materials/changed':
       if (action.materialKey === state.materialKey) return state;
-      return { materialKey: action.materialKey, sources: action.sources, hits: [], picks: [], reason: '' };
+      return {
+        materialKey: action.materialKey,
+        sources: action.sources,
+        hits: [],
+        picks: [],
+        reason: '',
+        picksRevision: (state.picksRevision ?? 0) + 1,
+      };
     case 'extract/succeeded':
       if (action.materialKey !== state.materialKey) return state;
-      return { ...state, hits: action.hits, picks: [], reason: '' };
+      return { ...state, hits: action.hits, picks: [], reason: '', picksRevision: (state.picksRevision ?? 0) + 1 };
     case 'picks/changed':
-      return { ...state, picks: action.picks, reason: '' };
+      return { ...state, picks: action.picks, reason: '', picksRevision: (state.picksRevision ?? 0) + 1 };
     case 'reason/succeeded':
+      if (action.materialKey !== state.materialKey || action.picksRevision !== state.picksRevision) return state;
       return { ...state, reason: action.reason };
     case 'extract/failed':
     case 'reason/failed':

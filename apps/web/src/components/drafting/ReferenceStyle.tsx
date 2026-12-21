@@ -1,39 +1,53 @@
 import { FileTarget } from './FileTarget';
-import React, { useState } from 'react';
+import React, { useReducer, useState } from 'react';
 import { BookOpen } from 'lucide-react';
 import { draftingApi } from '../../api';
-import { detectStyle } from '../../referenceStyle';
+import { detectStyle, referenceStyleReducer } from '../../referenceStyle';
+import { isDraftingDirty } from '../../drafting';
 import './reference.css';
 
 export function ReferenceStyle({
   selected,
   onChange,
   disabled = false,
+  onDirtyChange,
 }: {
   selected: string[];
   onChange: (tags: string[]) => void;
   disabled?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const [options, setOptions] = useState<string[]>(selected),
-    [message, setMessage] = useState(''),
+  const [state, dispatch] = useReducer(referenceStyleReducer, { options: selected, selected });
+  const [message, setMessage] = useState(''),
     [busy, setBusy] = useState(false);
+  const options = state.options;
   const active = React.useRef(true);
+  const running = React.useRef(false);
+  const dirty = isDraftingDirty({ referenceOptions: options, referenceSelected: selected });
+  const dirtyCallback = React.useRef(onDirtyChange);
+  dirtyCallback.current = onDirtyChange;
+  React.useEffect(() => {
+    dirtyCallback.current?.(dirty);
+  }, [dirty]);
+  React.useEffect(() => {
+    dispatch({ type: 'selection/changed', selected });
+  }, [selected]);
   React.useEffect(() => {
     active.current = true;
     return () => {
       active.current = false;
+      dirtyCallback.current?.(false);
     };
   }, []);
   async function read(files: File[]) {
-    if (!files.length || disabled || busy) return;
+    if (!files.length || disabled || busy || running.current) return;
     if (files.length > 5) {
       setMessage('每次最多 5 份，当前选项未改变。');
       return;
     }
+    running.current = true;
     setBusy(true);
-    onChange([]);
-    setOptions([]);
+    dispatch({ type: 'upload/started' });
     const found = new Set<string>();
     let count = 0;
     const errors: string[] = [];
@@ -53,8 +67,10 @@ export function ReferenceStyle({
       }
     }
     if (!active.current) return;
-    setOptions([...found]);
+    dispatch({ type: 'upload/settled', succeeded: count, options: [...found] });
+    if (count > 0) onChange([]);
     setMessage('已识别 ' + count + ' 份。' + errors.join('；'));
+    running.current = false;
     setBusy(false);
   }
   return (
@@ -76,16 +92,25 @@ export function ReferenceStyle({
                 type="checkbox"
                 disabled={disabled || busy}
                 checked={selected.includes(tag)}
-                onChange={() =>
-                  onChange(selected.includes(tag) ? selected.filter((x) => x !== tag) : [...selected, tag])
-                }
+                onChange={() => {
+                  const next = selected.includes(tag) ? selected.filter((x) => x !== tag) : [...selected, tag];
+                  dispatch({ type: 'selection/changed', selected: next });
+                  onChange(next);
+                }}
               />{' '}
               {tag}
             </label>
           ))}
           <small>只随本次请求发送选中的风格说明，不发送范本原文或文件名。关闭文稿后不保留。</small>
           {selected.length > 0 && (
-            <button type="button" disabled={disabled || busy} onClick={() => onChange([])}>
+            <button
+              type="button"
+              disabled={disabled || busy}
+              onClick={() => {
+                dispatch({ type: 'selection/changed', selected: [] });
+                onChange([]);
+              }}
+            >
               停用参考
             </button>
           )}

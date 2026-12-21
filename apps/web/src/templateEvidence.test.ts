@@ -26,6 +26,7 @@ test('证据提取失败保留旧候选、勾选和理由，成功空结果可�
     hits: [{ index: 0, source: 0, value: '001', quote: '案号001', location: '材料' }],
     picks: [0],
     reason: '旧理由',
+    picksRevision: 0,
   };
   assert.equal(evidenceReviewReducer(old, { type: 'extract/failed' }), old);
   assert.equal(evidenceReviewReducer(old, { type: 'reason/failed' }), old);
@@ -43,6 +44,7 @@ test('材料实际变化使旧候选引用失效，迟到的旧材料结果不�
     hits: [{ index: 0, source: 0, value: '001', quote: '案号001', location: '材料' }],
     picks: [0],
     reason: '旧理由',
+    picksRevision: 0,
   };
   assert.equal(evidenceReviewReducer(old, { type: 'materials/changed', materialKey: 'material-v1', sources: src }), old);
   const changed = evidenceReviewReducer(old, {
@@ -50,7 +52,7 @@ test('材料实际变化使旧候选引用失效，迟到的旧材料结果不�
     materialKey: 'material-v2',
     sources: [{ name: '新材料', text: '新正文' }],
   });
-  assert.deepEqual(changed, { materialKey: 'material-v2', sources: [{ name: '新材料', text: '新正文' }], hits: [], picks: [], reason: '' });
+  assert.deepEqual(changed, { materialKey: 'material-v2', sources: [{ name: '新材料', text: '新正文' }], hits: [], picks: [], reason: '', picksRevision: 1 });
   const stale = evidenceReviewReducer(changed, {
     type: 'extract/succeeded',
     materialKey: 'material-v1',
@@ -64,7 +66,7 @@ test('材料实际变化使旧候选引用失效，迟到的旧材料结果不�
 });
 
 test('证据勾选变化会清除基于旧勾选生成的理由', () => {
-  const old: EvidenceReviewState = { materialKey: 'v1', sources: [], hits: [], picks: [0], reason: '旧理由' };
-  assert.deepEqual(evidenceReviewReducer(old, { type: 'picks/changed', picks: [1] }), { ...old, picks: [1], reason: '' });
-  assert.equal(evidenceReviewReducer(old, { type: 'reason/succeeded', reason: '新理由' }).reason, '新理由');
+  const old: EvidenceReviewState = { materialKey: 'v1', sources: [], hits: [], picks: [0], reason: '旧理由', picksRevision: 0 };
+  assert.deepEqual(evidenceReviewReducer(old, { type: 'picks/changed', picks: [1] }), { ...old, picks: [1], reason: '', picksRevision: 1 });
+  assert.equal(evidenceReviewReducer(old, { type: 'reason/succeeded', materialKey: 'v1', picksRevision: 0, reason: '新理由' }).reason, '新理由');
 });

@@ -1,12 +1,22 @@
 import { FileTarget } from './FileTarget';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useReducer, useRef, useState } from 'react';
 import { draftingApi } from '../../api';
-import { evidence, rank, roleAt, canUseWholePartyLine, type Source, type Hit } from '../../templateEvidence';
+import {
+  evidence,
+  evidenceMaterialKey,
+  evidenceReviewReducer,
+  isEvidencePanelDirty,
+  rank,
+  roleAt,
+  canUseWholePartyLine,
+  type Source,
+  type Hit,
+} from '../../templateEvidence';
 import type { fieldsFor } from '../../templateCenter';
 
 import { categories, category } from '../../evidenceReview';
 import { EvidenceReview } from './EvidenceReview';
-type Input = { kind?: string; name: string; docId?: string; file?: File; selected: boolean };
+type Input = { kind?: string; name: string; docId?: string; file?: File; selected: boolean; autoListed?: boolean };
 type Saved = Omit<Hit, 'source' | 'index'> & { key: string; docId: string; text: string };
 export type Memory = { scope: string; entries: Saved[] };
 type Props = {
@@ -33,6 +43,7 @@ export function EvidencePanel({
   memory,
   apply,
   pending: parentPending = false,
+  onDirtyChange,
 }: Props) {
   const [ready, reviewed] = useState(false),
     [kind, filterKind] = useState(''),
@@ -41,12 +52,17 @@ export function EvidencePanel({
     [manual, write] = useState(''),
     [note, notify] = useState(''),
     [pending, busy] = useState(false),
-    [sources, load] = useState<Source[]>([]),
-    [hits, set] = useState<Hit[]>([]),
-    [picks, pick] = useState<number[]>([]),
-    [reason, show] = useState(''),
     [instruction, request] = useState(''),
     [reasonIndex, choose] = useState(fields.findIndex((f) => /理由|事实经过/.test(f.label)));
+  const [review, dispatch] = useReducer(evidenceReviewReducer, {
+    materialKey: evidenceMaterialKey([]),
+    sources: [],
+    hits: [],
+    picks: [],
+    reason: '',
+    picksRevision: 0,
+  });
+  const { sources, hits, picks, reason } = review;
   const locked = pending || parentPending;
   const labels = [...fields.map((f) => f.label), '事实摘录（仅作起草依据）'];
   const role = (i: number) => (fields[i] ? roleAt(lines[fields[i].row]) : '');
@@ -56,13 +72,30 @@ export function EvidencePanel({
   const sorted = [...inputs].sort((a, b) => rank(name, b.name) - rank(name, a.name));
   const selected = sorted.filter((x) => x.selected);
   const checked = picks.map((i) => hits[i]);
+  const running = useRef(false);
+  const dirty = isEvidencePanelDirty({
+    manual: [manual, instruction].filter(Boolean).join('\n'),
+    materials: inputs.map((input) => ({
+      autoListed: input.autoListed,
+      selected: input.selected,
+      classified: input.kind !== undefined,
+    })),
+    sources,
+    candidateCount: hits.length,
+    reason,
+  });
+  const dirtyCallback = useRef(onDirtyChange);
+  dirtyCallback.current = onDirtyChange;
+  useEffect(() => {
+    dirtyCallback.current?.(dirty);
+  }, [dirty]);
+  useEffect(() => {
+    return () => dirtyCallback.current?.(false);
+  }, []);
   function invalidate() {
     failedFiles([]);
     reviewed(false);
-    set([]);
-    pick([]);
-    load([]);
-    show('');
+    dispatch({ type: 'materials/changed', materialKey: evidenceMaterialKey([]), sources: [] });
     notify('');
   }
   useEffect(() => {
@@ -74,7 +107,7 @@ export function EvidencePanel({
           if (valid)
             setInputs((prev) => [
               ...prev,
-              ...r.docs.map((d) => ({ name: d.name, docId: d.id, selected: false })),
+              ...r.docs.map((d) => ({ name: d.name, docId: d.id, selected: false, autoListed: true })),
             ]);
         })
         .catch(() => notify('本案目录读取失败，可手动上传。'));
@@ -109,15 +142,18 @@ export function EvidencePanel({
         ' 份。文件夹内材料需勾选后才读取。',
     );
   }
-  async function run(fn: () => Promise<void>) {
-    if (locked) return;
+  async function run(fn: () => Promise<void>, failed?: () => void) {
+    if (locked || running.current) return;
+    running.current = true;
     busy(true);
     notify('');
     try {
       await fn();
     } catch (e) {
+      failed?.();
       notify(e instanceof Error ? e.message : '操作失败');
     } finally {
+      running.current = false;
       busy(false);
     }
   }
@@ -135,7 +171,7 @@ export function EvidencePanel({
         }
       }
       if (manual.trim()) next.push({ name: '律师输入', text: manual.trim() });
-      load(next);
+      dispatch({ type: 'materials/changed', materialKey: evidenceMaterialKey(next), sources: next });
       failedFiles(failed);
       notify(
         '已读取 ' +
@@ -167,17 +203,15 @@ export function EvidencePanel({
       )
     )
       return;
+    const requestMaterialKey = review.materialKey;
+    const requestSources = review.sources;
     run(async () => {
-      reviewed(false);
-      set([]);
-      pick([]);
-      show('');
       const result = await draftingApi.assist('fields', text, '');
-      const found = evidence(result.text, sources, labels);
-      set(found);
+      const found = evidence(result.text, requestSources, labels);
+      dispatch({ type: 'extract/succeeded', materialKey: requestMaterialKey, hits: found });
       reviewed(true);
       notify('通过原文匹配 ' + found.length + ' 项。请核对身份、案号和语境，未匹配内容已排除。');
-    });
+    }, () => dispatch({ type: 'extract/failed' }));
   }
   function reuse() {
     run(async () => {
@@ -191,12 +225,11 @@ export function EvidencePanel({
         const source = next.push({ docId: old.docId, text: r.text, name: old.location }) - 1;
         rows.push({ ...old, index: i, source });
       }
-      load(next);
-      set(rows);
+      const materialKey = evidenceMaterialKey(next);
+      dispatch({ type: 'materials/changed', materialKey, sources: next });
+      dispatch({ type: 'extract/succeeded', materialKey, hits: rows });
       failedFiles([]);
       reviewed(true);
-      pick([]);
-      show('');
       notify('重新核对已登记文字后找到 ' + rows.length + ' 项。不同角色或内容变化的材料已跳过。');
     });
   }
@@ -246,6 +279,8 @@ export function EvidencePanel({
   }
   function grounds() {
     if (!confirm('将本次指示、已选风格说明及勾选的引文发送至配置的模型，请确认授权。')) return;
+    const requestMaterialKey = review.materialKey;
+    const requestRevision = review.picksRevision;
     run(async () => {
       const r = await draftingApi.assist(
         'grounds',
@@ -253,8 +288,13 @@ export function EvidencePanel({
         instruction,
         styles,
       );
-      show(r.text);
-    });
+      dispatch({
+        type: 'reason/succeeded',
+        materialKey: requestMaterialKey,
+        picksRevision: requestRevision,
+        reason: r.text,
+      });
+    }, () => dispatch({ type: 'reason/failed' }));
   }
   return (
     <details className="tc-evidence" open>
@@ -373,8 +413,10 @@ export function EvidencePanel({
             whole={fields.map((f) => !!parties[f.row])}
             {...{ hits, sources, picks }}
             toggle={(i) => {
-              show('');
-              pick(picks.includes(i) ? picks.filter((k) => k !== i) : [...picks, i]);
+              dispatch({
+                type: 'picks/changed',
+                picks: picks.includes(i) ? picks.filter((k) => k !== i) : [...picks, i],
+              });
             }}
           />
         )}
@@ -389,7 +431,7 @@ export function EvidencePanel({
                   value={reasonIndex}
                   onChange={(e) => {
                     choose(+e.target.value);
-                    show('');
+                    dispatch({ type: 'picks/changed', picks });
                   }}
                 >
                   {fields.map(
@@ -406,7 +448,7 @@ export function EvidencePanel({
                   value={instruction}
                   onChange={(e) => {
                     request(e.target.value);
-                    show('');
+                    dispatch({ type: 'picks/changed', picks });
                   }}
                 />
                 <button disabled={!checked.length || !instruction.trim()} onClick={grounds}>
@@ -420,7 +462,7 @@ export function EvidencePanel({
                         const v = [...values];
                         v[reasonIndex] = [v[reasonIndex], reason].filter(Boolean).join('\n');
                         apply(v, parties);
-                        show('');
+                        dispatch({ type: 'picks/changed', picks });
                       }}
                     >
                       追加至理由栏
