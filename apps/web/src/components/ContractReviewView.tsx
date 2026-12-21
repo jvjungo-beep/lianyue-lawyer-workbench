@@ -314,7 +314,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           className="inline-flex items-center gap-1.5 rounded-md bg-[#a61e3c] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#8e1833]"
         >
           <Download className="h-3.5 w-3.5" />
-          下载带修订痕迹 DOCX
+          下载合同修订版 DOCX（含修订/定位批注）
         </a>
       )}
       {review.cleanAvailable && (
@@ -333,7 +333,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
         >
           <Download className="h-3.5 w-3.5" />
-          {review.reviewEngine === 'llm' ? '审查底稿 JSON（模型意见 · 待核验）' : '审查底稿 JSON'}
+          {review.reviewEngine === 'llm' ? '内部审查底稿 JSON（不写入合同 · 待核验）' : '规则筛查底稿 JSON'}
         </a>
       )}
     </div>
@@ -419,7 +419,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                 </div>
               </div>
               <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-900">
-                模型意见、法定后果分析与候选法条均待执业律师核验，不构成最终法律意见或签约许可。工具只保证引文/目标逐字定位、指纹、修订写回与回读；模型输出不合格会反馈修正或明确失败，不静默跳过、不用关键词规则冒充审查。
+                模型意见、法定后果分析与候选法条均待执业律师核验，不构成最终法律意见或签约许可。交易目的/模式、八轴、四模块、推理分析、风险分级、A/B/C 方案、法条候选与追问只写入内部审查底稿，不写入合同修订版/清洁版正文；只有拟写入合同的条款文本进入 DOCX，批注仅作定位/来源提示，清洁版是无批注纯合同文本。工具只保证引文/目标逐字定位、指纹、修订写回与回读；模型输出不合格会反馈修正或明确失败，不静默跳过、不用关键词规则冒充审查。
               </div>
               {error && (
                 <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] leading-5 text-rose-900">
@@ -488,7 +488,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                       </div>
                       {selected.reviewEngine === 'llm' && (
                         <div className="mt-1 text-[11px] leading-5 text-indigo-900">
-                          模型审查意见与候选法条（待律师核验） · 工具核验（引文定位/指纹/计划/写回/回读）
+                          模型审查意见与候选法条（内部底稿，待律师核验，不写入合同） · 工具核验（引文定位/指纹/计划/写回/回读）
                         </div>
                       )}
                     </div>

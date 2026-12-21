@@ -219,9 +219,13 @@ def _comment_body(risk, action: str) -> str:
         title = risk.get('title') or ''
         if title:
             head = f"【LLM审查建议 · {risk.get('category', '')}】{title}"
-        note = "提示：本修订是模型审查建议稿，不是已核验的法律意见；法条仅是候选线索，请执业律师结合交易背景复核后决定接受或拒绝。"
-    else:
-        note = "提示：修订以引擎规则为底稿，请结合交易背景人工复核。"
+        # 合同修订版只写修订条款；方法论分析、理由、风险分级、法条候选、A/B/C 方案
+        # 属于内部审查底稿，不复制进 DOCX。批注仅作定位与来源提示。
+        return "\n".join([head,
+                          f"处理：{action}",
+                          "提示：本修订文本是模型审查建议稿，不是已核验的法律意见；请执业律师核验后决定接受或拒绝。",
+                          "交易目的、审查理由、约定与法定分析、风险分级、候选依据、A/B/C 方案及待确认问题均在独立《审查底稿》中，不写入合同正文。"])
+    note = "提示：修订以引擎规则为底稿，请结合交易背景人工复核。"
     return "\n".join([head,
                       f"处理：{action}",
                       f"建议：{risk.get('recommendation', '')}",

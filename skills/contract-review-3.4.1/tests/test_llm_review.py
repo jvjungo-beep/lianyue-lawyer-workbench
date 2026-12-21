@@ -267,6 +267,11 @@ class LlmReviewTests(unittest.TestCase):
             self.assertIn('LLM审查建议', comments)
             self.assertIn('模型审查建议稿', comments)
             self.assertNotIn('以引擎规则为底稿', comments)
+            self.assertIn('独立《审查底稿》', comments)
+            self.assertIn('不写入合同正文', comments)
+            self.assertNotIn('民法典', comments, '内部法条分析不得复制进合同修订版批注')
+            self.assertNotIn('橙色', comments)
+            self.assertNotIn('A 争取', comments)
         with ZipFile(clean_path) as z:
             self.assertNotIn('word/comments.xml', z.namelist())
             clean_xml = z.read('word/document.xml').decode('utf-8')
@@ -274,16 +279,24 @@ class LlmReviewTests(unittest.TestCase):
             self.assertNotIn('<w:del ', clean_xml)
             self.assertIn('验收合格后3个工作日内一次性支付', clean_xml)
             self.assertIn('保密期限至合同终止后三年', clean_xml)
+            for leaked in ('民法典', '橙色', 'A 争取', 'B 可谈', 'C 底线', '交易目的', '待律师核验', '审查底稿', '内部报告', '备案'):
+                self.assertNotIn(leaked, clean_xml, f'清洁版合同正文不得含内部分析字段：{leaked}')
+        with ZipFile(red_path) as z:
+            red_xml = z.read('word/document.xml').decode('utf-8')
+            for leaked in ('民法典', '橙色/高', 'A 争取', '交易目的：', '审查意见：'):
+                self.assertNotIn(leaked, red_xml, f'修订版合同正文不得含内部分析：{leaked}')
         # New clause sits before the signature blocks, not at document end.
         clean_doc = Document(str(clean_path))
         full = '\n'.join(p.text for p in clean_doc.paragraphs)
         self.assertLess(full.index('保密期限至合同终止后三年'), full.index('甲方（签字）'))
         # Report is a human-readable LLM-first draft with explicit provenance.
         md = rw.render_markdown(data)
-        for phrase in ('LLM 主审', '待执业律师核验', '读懂交易', '付款义务可操作性', 'F5', '需要追问/补充',
-                       '请确认设备成色', '未审/无法确认事项', '替换 2 处、新增 1 处', '桌面实测=False', '未约定不当然等于没有法律责任',
+        for phrase in ('LLM 主审', '待执业律师核验', '读懂交易', '付款义务可操作性', 'F5', '内部追问',
+                       '请确认设备成色', '需要补充的事实与商业条件', '未审/无法确认事项', '替换 2 处、新增 1 处', '桌面实测=False', '未约定不当然等于没有法律责任',
                        '八轴定性', '四大功能模块', '履约链', '橙色/高', 'A 争取/首选', 'B 可谈/备选', 'C 底线/替代缓释',
-                       '三种换位自我复核', '换成对方', '需要谈判修改', '关联条款'):
+                       '三种换位自我复核', '换成对方', '需要谈判修改', '关联条款',
+                       '内部审查工作底稿', '不写入合同正文', '只有第五部分的替换/新增条款文本会进入 DOCX',
+                       '拟写入合同修订版的条款文本'):
             self.assertIn(phrase, md)
         self.assertNotIn('规则筛查', md)
         self.assertEqual(data['reviewer']['label'], '测试模型桩')
@@ -429,6 +442,37 @@ class LlmReviewTests(unittest.TestCase):
         f2 = next(e for e in plan['entries'] if e['risk_id'] == 'F2')
         self.assertEqual(len(f2['edits']), 1)
         self.assertEqual(f2['edits'][0]['action'], 'replace')
+
+    def test_contract_revision_channel_rejects_internal_analysis_leak(self):
+        cases = [
+            ('橙色/高：乙方应于验收合格后3个工作日内一次性支付全部价款人民币12,000元。', '风险分级标签'),
+            ('审查说明：双方对履约中知悉的商业秘密承担保密义务。', '内部报告元语言'),
+            ('**乙方应于设备验收合格后3个工作日内一次性支付全部价款人民币12,000元。**', 'Markdown 加粗/代码格式'),
+            ('交易目的：测试取得设备。乙方应于验收合格后3个工作日内支付全部价款。', '方法论分析字段标签'),
+            ('A方案：双方对履约中知悉的对方商业秘密承担保密义务。', '内部审查报告标签'),
+            ('乙方应在验收合格后付款，建议修订为：乙方应于验收合格后3个工作日内付款。', '评述式/建议式论证语言'),
+            ('乙方应于验收合格后3个工作日内付款（F1）。', 'finding/question 编号'),
+            ('乙方应于验收合格后3个工作日内付款（详见审查底稿）。', '内部报告元语言'),
+        ]
+        for revised, expected in cases:
+            d = self.base_draft()
+            # 将文本放入替换或追加任一修订通道，均应被拒绝。
+            d['edits'][0]['revised'] = revised
+            joined = self.assert_invalid(d, '合同修订文本只能包含拟写入合同的规范性条款文字')
+            self.assertIn(expected, joined, (revised, joined))
+        # 同样的分析语言可以留在内部字段/报告，不受修订通道门禁影响。
+        d = self.base_draft()
+        d['findings'][0]['analysis'] = '审查意见：橙色/高风险；交易目的分析如下；A方案见报告；F1编号仅供内部。'
+        d['findings'][0]['options']['fallback'] = 'B方案：以签收为付款起算点（仅内部备选，不写入合同）。'
+        self.compile_ok(d)
+
+    def test_valid_clause_text_is_not_false_rejected_by_channel_gate(self):
+        d = self.base_draft()
+        d['edits'][0]['revised'] = '乙方应于设备验收合格后3个工作日内一次性支付全部价款人民币12,000元；甲方收款后3个工作日内开具等额合法发票。'
+        d['edits'][2]['revised'] = '第X条 保密\n双方对履约中知悉的对方商业秘密及技术资料承担保密义务，保密期限至合同终止后三年；依法应披露或已合法公开的信息除外。\n验收结论：以双方签署的验收单为准，验收标准及合理期限按附件一执行。'
+        result = self.compile_ok(d)
+        self.assertEqual(result['risks'][0]['revised'], d['edits'][0]['revised'])
+        self.assertIn('第X条 保密', result['risks'][2]['revised'])
 
     def test_risk_only_rejects_edits_and_accepts_advice(self):
         d = self.base_draft()

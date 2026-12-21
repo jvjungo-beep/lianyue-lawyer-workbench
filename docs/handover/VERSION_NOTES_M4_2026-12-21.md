@@ -101,3 +101,9 @@
 - 用户要求加载工作区《合同审查_思维体系方法与实施路径.md》融入技能。新增 `references/review_methodology.md` 并随协议注入主审 system 提示；协议升至 `llm-review/1.1`。方法论字段：八轴定性、四模块/履约链/时间金额文件链、发现 priority/module/issue_nature/opinion_type/lenses/主与关联引文/约定+法定后果/options A-B-C、self_review 三视角+一致性、recommended_next_step。
 - 防过度自由化门禁新增：结构必填、红色 legality 候选依据、红/橙至少两档方案、红/橙不得 no_change、红色仅 fix_before_signing、橙色无红不得 sign_as_is、related_quotes 逐字唯一仅作证据；错误反馈模型（最多 3 次），不通过不写回。脚本仍只验证结构与文档，不评价法律结论正确性；LLM 仍负责所有实质判断、`advice_only` 追问与不编造事实。
 - 报告/UI 更新；技能测试 `test_llm_review` 14/14，整组 59/59；`pnpm build` exit 0、`pnpm test:all` exit 0（642/124/4/141+1/module7 PASS）。模型全为测试桩，未做真实模型/浏览器/桌面/真实合同验收；详见 [HANDOVER_M4 §十五](HANDOVER_M4_2026-12-21.md) 与 [职责边界 §八](../architecture/CONTRACT_REVIEW_LLM_SKILL_DIVISION_2026-12-22.md)。
+
+## 十三、内部审查报告与合同修订文本通道分离（2026-12-22 07:xx）
+
+- 用户指出方法论多为内部分析报告，不能写进合同修订稿。协议升至 `llm-review/1.2`：交易目的/模式推断、八轴、四模块、履约链、推理、风险分级、约定/法定后果、候选依据、A/B/C、复核、追问、假设、未审、下一步、修订理由只存内部审查底稿（报告/界面/内部 JSON，不进入 DOCX）；只有 `edits[].revised` 的规范条款正文进入 DOCX 修订版/清洁版。A/B/C 的 fallback/bottom_line 只是内部备选，不自动写进合同；推断目的不得写成鉴于条款；仅提示/需谈判事项 advice_only 不生成修订文本。
+- `llm_review.py` 新增 `_contract_text_leaks` 门禁：拦截 revised 中报告标签/Markdown/finding 编号/风险分级/待核验/方法论字段标签/评述式论证并反馈模型修正；内部字段保留分析不受限；有合法条款防误杀测试。`docx_redliner` LLM 批注最小化为定位/来源/待律师核验提示（不再把建议、法条、分级、A-B-C 写进合同文件）；`llm_report_writer` 标题/各节明示内部分析不写入合同正文，仅第五部分条款文本进入 DOCX；Web 下载链接/说明同步。
+- 验证：技能整组 **61/61 OK**（`test_llm_review` 16，新增串层拒绝/合法条款防误杀，DOCX XML 断言修订版/清洁版正文与批注无内部分析）；Node 7/7 增同类断言；`pnpm build` exit 0、`pnpm test:all` exit 0（642/124/4/141+1/module7 PASS）。仍全为模型桩；门禁只防明显串层，语义合规依赖协议+律师；未做真实模型/桌面/真实合同验收。详见 [职责边界 §九](../architecture/CONTRACT_REVIEW_LLM_SKILL_DIVISION_2026-12-22.md)、[HANDOVER_M4 §十六](HANDOVER_M4_2026-12-21.md)。

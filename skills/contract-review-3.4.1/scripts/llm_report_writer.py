@@ -43,9 +43,10 @@ def report_lines(result):
     executable = [x for x in risks if x.get('fix_scope') == 'in']
     lines = ['# 合同审查意见底稿（LLM 主审 · 方法手册整合）']
     lines += [
-        '> 性质：本底稿由文本模型按照合同审查技能的《LLM 主审协议》与方法手册自主阅读、分析并起草，属于**待执业律师核验的审查意见草稿**，不是最终法律意见或签约许可。模型给出的法条、标准仅为候选线索，其现行有效性、条号、适用前提与个案适用均未核实。技能脚本只负责正文解析、证据引文与目标定位校验、修订计划、Word 写回与回读；脚本的机械校验不评价条款公平性或法律效力，也不保证模型结论正确。',
+        '> 性质：本底稿是**内部审查工作底稿**，由文本模型按照合同审查技能的《LLM 主审协议》与方法手册自主阅读、分析并起草，属于**待执业律师核验的审查意见草稿**，不是最终法律意见或签约许可。模型给出的法条、标准仅为候选线索，其现行有效性、条号、适用前提与个案适用均未核实。技能脚本只负责正文解析、证据引文与目标定位校验、修订计划、Word 写回与回读；脚本的机械校验不评价条款公平性或法律效力，也不保证模型结论正确。',
+        '> **内部分析与合同修订文本严格分开**：本底稿中的交易目的/交易模式分析、合同地图、八轴定性、四模块/履约链、推理分析、约定与法定后果、风险分级、候选依据、A/B/C 方案、复核、追问与下一步均为律师内部工作成果，**不写入合同修订版或清洁版**。只有第五部分的替换/新增条款文本会进入 DOCX 合同正文；修订版批注仅作定位与来源提示，不复制本底稿分析。',
     ]
-    lines += ['## 一、审查方式与范围',
+    lines += ['## 一、审查方式与范围（内部底稿）',
               f"- 审查引擎：LLM 主审（{reviewer.get('label', '未标注模型')}）；协议版本 {r.get('review_protocol_version', '')}",
               f"- 审查立场：{r.get('role', '通用')}（模型输出立场：{cu.get('our_role', '未说明')}）",
               f"- 修复模式：{r.get('review_mode', '')}",
@@ -54,7 +55,7 @@ def report_lines(result):
               f"- 正文文本 SHA-256：{r.get('source_text_sha256', '')}",
               f"- 送审范围：{(r.get('review_scope') or {}).get('basis', '')}",
               '- 模型自主完成的阶段：交易定位与合同地图（读懂交易） → 三比对、实质审查与场景推演 → 法律分析与风险分级 → 修订起草/A-B-C 方案或追问 → 三种换位自我复核与总体意见。']
-    lines += ['## 二、交易定位与合同地图（模型判断，待核验）',
+    lines += ['## 二、内部报告 · 交易定位与合同地图（不写入合同正文；模型判断待核验）',
               f"- 合同类型：{cu.get('contract_type', '未说明')}",
               f"- 判型依据（含名称与实际给付是否一致）：{cu.get('type_reasoning', '未说明')}",
               f"- 交易目的/使用场景：{cu.get('transaction_purpose', '未说明')}",
@@ -98,10 +99,10 @@ def report_lines(result):
         values = cu.get(key) or []
         lines.append(f'- {title}：' + ('；'.join(_one_line(x) for x in values) if values else '未列示'))
     step_value = r.get('recommended_next_step', '')
-    lines += ['## 三、总体结论与下一步（待律师核验）',
+    lines += ['## 三、内部报告 · 总体结论与下一步（不写入合同正文；待律师核验）',
               f"- 结构化下一步：{STEP_LABEL.get(step_value, step_value or '未给出')}（{step_value or '—'}）",
               f"- 总体意见：{_one_line(r.get('overall_conclusion')) or '未给出'}"]
-    lines.append(f'## 四、实质审查发现（{len(findings)} 项问题台账）')
+    lines.append(f'## 四、内部报告 · 实质审查发现（{len(findings)} 项问题台账，不写入合同正文）')
     if not findings:
         lines.append('模型未提出需要列示的问题；这可能是合同对当前立场无实质不利发现，也可能受限于未提交资料，不能直接理解为无风险。')
     for finding in findings:
@@ -134,7 +135,7 @@ def report_lines(result):
             lines.append(f"- B 可谈/备选：{options.get('fallback', '')}")
         if options.get('bottom_line'):
             lines.append(f"- C 底线/替代缓释：{options.get('bottom_line', '')}")
-    lines.append(f'## 五、拟修订方案（{len(edits)} 项可执行编辑）')
+    lines.append(f'## 五、拟写入合同修订版的条款文本（{len(edits)} 项可执行编辑；仅此部分条款文本进入 DOCX，分析/理由/方案不进入）')
     if not edits:
         lines.append('模型未提出可自动写回的文字替换或新增条款；这不等于审查失败。如为 advice_only/no_change，请结合第四部分意见、A/B/C 方案与第六部分追问处理。')
     for index, edit in enumerate(edits, 1):
@@ -151,7 +152,7 @@ def report_lines(result):
                 lines.append(f"- 模型建议的相邻主题：{hint}（仅供阅读；实际写回位置由工具锚定在签名/签署日期/附属条款说明之前）")
         if edit.get('reason'):
             lines.append(f"- 修订理由：{edit.get('reason')}")
-    lines.append(f'## 六、需要追问/补充的事实与商业条件（{len(questions)} 项）')
+    lines.append(f'## 六、内部追问 · 需要补充的事实与商业条件（{len(questions)} 项，不写入合同正文）')
     if not questions:
         lines.append('模型未提出需要补充的问题；仍请律师核对是否存在未提交的附件、授权与交易背景。')
     for q in questions:
@@ -159,7 +160,7 @@ def report_lines(result):
         lines += [f"### {q.get('id', '')} · {q.get('issue', '')}（关联：{rel}）",
                   f"- 需要确认：{q.get('ask', '')}",
                   f"- 影响：{q.get('why_it_matters', '')}"]
-    lines.append('## 七、三种换位自我复核、假设与未审事项')
+    lines.append('## 七、内部复核 · 三种换位、假设与未审事项（不写入合同正文）')
     sr = r.get('self_review') or {}
     for key in ('counterparty_perspective', 'adjudicator_perspective', 'executor_perspective', 'consistency_check'):
         lines.append(f"- {SELF_REVIEW_LABEL[key]}：{sr.get(key, '未提供')}")
@@ -170,7 +171,7 @@ def report_lines(result):
     model_nr = r.get('not_reviewed') or []
     lines += ['### 未审/无法确认事项（含工具统一披露）'] + [f'- {x}' for x in model_nr]
     lines += ['以上未审事项不得默认为无风险或已合规。']
-    lines += ['## 八、工具核验与实际写回',
+    lines += ['## 八、工具核验与实际写回（只针对合同修订版/清洁版）',
               '工具只核验模型引文/关联条款是否逐字来自原文并唯一、替换目标是否为完整可编辑句段、修订计划是否冲突、锚点/原件指纹及写回后的回读；不核验模型的法律判断、优先级或方案是否正确。']
     emitted = r.get('emitted') or {}
     red = emitted.get('redline') if isinstance(emitted, dict) else None

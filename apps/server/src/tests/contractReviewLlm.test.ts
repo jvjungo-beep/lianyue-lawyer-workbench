@@ -237,7 +237,11 @@ test('LLM 主审默认路径：HTTP 上传由模型按技能协议产出结构�
   assert.equal((comments.match(/<w:comment(?:\s|>)/g) || []).length, 3);
   assert.match(comments, /LLM审查建议/);
   assert.match(comments, /模型审查建议稿/);
+  assert.match(comments, /独立《审查底稿》/);
+  assert.match(comments, /不写入合同正文/);
   assert.doesNotMatch(comments, /以引擎规则为底稿/);
+  assert.doesNotMatch(comments, /民法典/, '内部法条分析不得复制进合同修订版批注');
+  assert.doesNotMatch(comments, /A 争取|B 可谈|C 底线/, 'A/B/C 方案属于内部报告，不进入 DOCX 批注');
   const cleanDownload = await app.inject({ method: 'GET', url: `/api/contract-reviews/${reviewId}/download?kind=clean` });
   assert.equal(cleanDownload.statusCode, 200);
   const cleanEntries = unzipSync(new Uint8Array(cleanDownload.rawPayload));
@@ -246,6 +250,13 @@ test('LLM 主审默认路径：HTTP 上传由模型按技能协议产出结构�
   assert.doesNotMatch(cleanXml, /<w:ins(?:\s|>)|<w:del(?:\s|>)/);
   assert.ok(cleanXml.includes('验收合格后3个工作日内一次性支付'));
   assert.ok(cleanXml.indexOf('保密期限至合同终止后三年') < cleanXml.indexOf('甲方（签字）'), '新增条款必须在签名前');
+  for (const leaked of ['民法典', '橙色', 'A 争取', 'B 可谈', 'C 底线', '交易目的', '待律师核验', '审查底稿']) {
+    assert.equal(cleanXml.includes(leaked), false, `清洁版合同正文不得含内部审查分析：${leaked}`);
+  }
+  assert.equal(/<w:ins(?:\s|>)/.test(redXml) && /<w:del(?:\s|>)/.test(redXml), true);
+  for (const leaked of ['民法典', '橙色/高', 'A 争取', '交易目的：', '审查意见：']) {
+    assert.equal(redXml.includes(leaked), false, `修订版合同正文不得含内部审查分析：${leaked}`);
+  }
 
   const reportDownload = await app.inject({ method: 'GET', url: `/api/contract-reviews/${reviewId}/download?kind=report` });
   assert.equal(reportDownload.statusCode, 200);

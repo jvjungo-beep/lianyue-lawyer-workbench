@@ -1,6 +1,8 @@
 # 新对话接手：模块 4 合同审查 LLM 主审重构 + 方法论整合（2026-12-22 00:xx / 01:xx）
 
-> **最新追加（见文末 §八）**：已把用户提供的《合同审查：思维体系方法与实施路径.md》融入技能，协议升至 `llm-review/1.1`，新增方法论结构/分级方案/结论一致性/关联证据门禁与报告 UI 字段；最终 `pnpm build` exit 0、`pnpm test:all` exit 0（642/124/4/141+1/module7 PASS）、技能定向 **59/59**。仍全部为模型桩，真实模型/桌面未验。
+> **最新追加（见文末 §九）**：按用户指出“方法论很多是内部分析报告，不能写进合同修订稿”，已实现输出通道分离，协议升至 `llm-review/1.2`：方法论分析只在内部底稿/界面；只有 `edits[].revised` 的规范条款正文进入 DOCX；新增 `_contract_text_leaks` 防串层门禁，批注最小化，清洁版纯合同文本；报告/UI 明示边界。最终 `pnpm build` exit 0、`pnpm test:all` exit 0（642/124/4/141+1/module7 PASS）、技能定向 **61/61**、Node LLM 7/7。仍全部为桩，真实模型/桌面未验。
+>
+> **前一次追加（§八）**：已把用户提供的《合同审查：思维体系方法与实施路径.md》融入技能，协议升至 `llm-review/1.1`，新增方法论结构/分级方案/结论一致性/关联证据门禁与报告 UI 字段；后被 §九通道分离增强。
 >
 > 直接给新窗口即可。性质：**未验收 WIP，不是正式版本**。分支 `integration/b-side-on-v0.147`，本轮变更均为本地提交（`git log -1` 为准），**未推送、未合并 main、未打 tag、未重启 3090、远端锁定不动、未删除任何临时目录或样本**。入口仍按用户指示隐藏，只保留首页非可点提示与 `/?view=contract` 隐藏验收直链。
 
@@ -75,3 +77,15 @@
 5. **报告/UI**：`llm_report_writer.py` 展示八轴/四模块/履约链/优先级/模块/性质/意见类型/视角/主与关联证据/A-B-C/三换位/下一步；service mapRiskSummaries 增加 priority/module/issueNature/opinionType/options 并幂等兼容二次映射；record 增加 recommendedNextStep（从 report_json 读）；共享类型与 ContractReviewView 增加优先级/模块/意见/下一步标签。
 6. **测试**：Python `test_llm_review` 11→**14/14**（新增方法论结构门禁、优先级/方案/结论一致性、关联条款证据 3 项），整组 llm14+clause7+docx26+wps12 = **59/59 OK**；`skill_selftest` errors=0；Node LLM 测试 7/7（fixture 已升级新 schema，验证字段映射/报告/UI DTO）。最终 `pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **642/642**、Web **124/124**、MCP **4/4**、Python **141/141**、执行计算 **1/1**、module7 **PASS**。
 7. **仍未做**：没有调用真实模型；新 schema 更长，真实模型是否稳定遵循、字段遗漏率/校验拒绝率、token/延迟未测；未重跑浏览器 UI/Word/WPS/真实合同/律师验收。旧 acceptance scripts 仍未适配。下一步用真实模型在隔离环境测试新 schema 并根据真实错误反馈调协议/手册，而不是退回规则引擎；对冗长/模板化输出由律师评阅并调整方法手册，不以问题数量/清单勾选数作为质量指标。
+
+## 九、内部审查报告 ≠ 合同修订文本（2026-12-22 07:xx，最新）
+
+用户纠正：交易目的、交易模式、逻辑推理等很多方法论是给律师的内部分析报告，不是合同修订稿内容。已完成：
+
+1. **协议 `llm-review/1.2`**：新增“输出通道分离（强制）”章节，明确两通道。内部报告字段：contract_understanding（含八轴/四模块/履约链/时间金额文件链/红旗）、findings 的 analysis/agreed_consequence/statutory_analysis/legal_basis_candidates/recommendation/options、self_review、questions、assumptions、not_reviewed、recommended_next_step、overall_conclusion、edits[].reason/anchor_hint。合同修订文本：只有 `edits[].revised`（replace 的目标原句只定位；append 为条款正文）。A/B/C 只有主方案对应的 revised 进入合同；fallback/bottom_line 永远只是内部备选，不可一起写进条款。推断的交易目的/模式不得写成鉴于/标的条款；仅提示/需商业决策/只能缓释的用 advice_only，不产生修订。
+2. **门禁 `_contract_text_leaks`（`scripts/llm_review.py`）**：只检查可执行 revised，拒绝 Markdown 加粗/代码/标题引用、报告标签（审查意见/问题分析/风险等级/优先级/处理建议/方案A/B/C/理由/分析/结论等）、内部报告元语言（本次审查/模型认为/详见底稿/本报告等）、finding/question 编号、红橙黄蓝分级标签、待核验/建议稿、方法论字段标签（交易目的：/交易模式：等）、评述式“建议修订为/综上所述/理由如下”等；反馈具体错误让模型修正，不写回。内部字段含同样分析语言不受限；有合法条款防误杀测试。门禁只防明显串层，语义分离仍靠协议/方法手册+律师。
+3. **报告 `llm_report_writer.py`**：标题/声明改为内部审查工作底稿；开篇明确内部分析不写入合同修订版/清洁版；各节标题标注“内部报告/不写入合同正文”；仅第五章“拟写入合同修订版的条款文本（仅此部分条款文本进入 DOCX，分析/理由/方案不进入）”。
+4. **DOCX/批注 `docx_redliner._comment_body`**：LLM 批注只保留“LLM审查建议·类别｜标题 + 处理 + 模型审查建议稿待律师核验 + 交易目的/理由/约定法定分析/分级/候选依据/A-B-C/待确认问题均在独立《审查底稿》不写入合同正文”。不再把 recommendation/legal_basis 等复制进 DOCX。清洁版仍接受全部修订、去全部批注，是纯合同正文。`SKILL.md`、方法手册 §5.4、registry、revision_contract、CHANGELOG、_meta 同步。
+5. **Web/UI**：报告下载标签改为“内部审查底稿 JSON（不写入合同 · 待核验）”；修订版链接改为“下载合同修订版 DOCX（含修订/定位批注）”；页面说明与方法论信息明确分析只在内部底稿/界面，不进入 DOCX。
+6. **验证**：Python 技能整组 **61/61 OK**（`test_llm_review` 16：新增 8 类串层文本拒绝、内部字段可承载分析、合法条款防误杀；DOCX 解包断言修订版/清洁版正文无民法典/橙色优先级/A-B-C/交易目的/审查底稿等，批注无民法典/A-B-C，仅最小定位提示）；Node LLM 桩测试 **7/7**（同样断言 DOCX 正文/批注隔离）。`pnpm build` exit 0；`pnpm test:all` exit 0（服务端 642/642、Web 124/124、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）。
+7. **边界/下一步**：仍全部为测试桩，未真实模型实跑；正则门禁只能拦明显串层，不能保证语义上绝不漏；真实模型还需实测是否稳定把分析留报告、条款写规范。范例：revised 应写“乙方应于设备验收合格后3个工作日内支付……”；不应写“橙色/高：付款期限不明确，建议修订为……因为……”。A/B/C、交易目的分析等留在底稿。未 push/合并/tag/重启 3090/删除临时目录。

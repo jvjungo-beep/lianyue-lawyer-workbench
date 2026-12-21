@@ -23,7 +23,7 @@ from revision_plan import build_revision_plan, find_append_anchor
 from safe_io import publish_bundle, write_text
 
 VERSION = '3.4.1'
-PROTOCOL_VERSION = 'llm-review/1.1'
+PROTOCOL_VERSION = 'llm-review/1.2'
 ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL_PATH = ROOT / 'references' / 'llm_review_protocol.md'
 METHODOLOGY_PATH = ROOT / 'references' / 'review_methodology.md'
@@ -179,6 +179,31 @@ def _boundary_ok(block_text, idx, quote):
     if end < len(block_text) and quote[-1] not in SENTENCE_END:
         return False
     return True
+
+
+# 内部审查报告 ≠ 合同修订文本。方法论分析的字段可以留在底稿/界面/批注说明，
+# 但 edits[].revised 只能包含准备写进 DOCX 的规范性合同条款文字。这些模式拦截
+# 常见的报告元语言/分级/编号/Markdown；它们是防明显串层的技术门禁，不评价条款质量。
+_ANALYSIS_LEAK_PATTERNS = [
+    (re.compile(r'\*\*|__|`'), 'Markdown 加粗/代码格式'),
+    (re.compile(r'(?m)^\s*(?:#{1,6}\s|>\s)'), 'Markdown 标题/引用'),
+    (re.compile(r'(?:^|[\n。；;！？])\s*(?:审查意见|审查发现|问题分析|风险分析|风险提示|风险等级|优先级|处理建议|修改建议|修订建议|修订理由|修改理由|拟修订|拟新增|问题分析|风险分析|审查分析|分析结论|自检|复核意见|工作底稿|内部报告|候选法条|候选依据|适用法条|比对视角|交易目的分析|交易模式分析|方案\s*[ABC]|[ABC]\s*方案|首选方案|备选方案|底线方案)\s*[:：]'), '内部审查报告标签'),
+    (re.compile(r'审查(?:认为|发现|意见|建议|结论|说明|分析)|(?:模型|LLM)\s*(?:审查|建议|认为|分析|生成)|本次审查|本项(?:发现|审查|分析)|(?:见|详见)(?:审查)?底稿|本报告|不写入合同|写入合同', re.I), '内部报告元语言'),
+    (re.compile(r'[\[【(（]\s*(?:F\d+|Q\d+)\s*[\]】）)]'), 'finding/question 编号'),
+    (re.compile(r'(?:红色|橙色|黄色|蓝色)\s*[/／·、-]?\s*(?:阻断|高|中|低|优先级)|(?:red|orange|yellow|blue)\s*[/,-]?\s*(?:blocker|high|medium|low|priority)', re.I), '风险分级标签'),
+    (re.compile(r'待律师核验|待核验|供律师|模型建议稿|模型审查建议|建议稿'), '审查状态/建议稿元信息'),
+    (re.compile(r'(?:交易目的|交易模式|质量层面|审查目的|审查立场|我方立场|复核意见)\s*[:：]'), '方法论分析字段标签'),
+    (re.compile(r'分析如下|理由如下|理由为|综上所述|综上分析|据此建议|因此建议|建议修改为|建议修订为'), '评述式/建议式论证语言'),
+]
+
+
+def _contract_text_leaks(text):
+    hits = []
+    for pattern, label in _ANALYSIS_LEAK_PATTERNS:
+        match = pattern.search(text or '')
+        if match:
+            hits.append(f'{label}“{match.group(0).strip()[:30]}”')
+    return _dedupe(hits)
 
 
 def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
@@ -542,6 +567,10 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
         revised = need_str(item.get('revised'), path + '.revised', max_len=MAX_REVISED_CHARS)
         if revised and PLACEHOLDER.search(revised):
             errors.append(f'{path}.revised: 可执行修订不得包含【…】或连续下划线等占位符；缺失事实请改为 advice_only 并在 questions 中追问')
+        if revised:
+            leaks = _contract_text_leaks(revised)
+            if leaks:
+                errors.append(f'{path}.revised: 合同修订文本只能包含拟写入合同的规范性条款文字，不得混入内部审查报告内容（检测到：{"、".join(leaks)}）。交易目的、交易模式、问题分析、约定/法定后果、风险分级、A/B/C 方案、理由、追问与模型元信息应留在 findings/options/self_review/questions/overall_conclusion 等内部字段，不得写入 revised；无条款可写请改为 advice_only')
         reason = need_str(item.get('reason'), path + '.reason', required=False, max_len=2000)
         if action == 'replace':
             bid = need_str(item.get('block_id'), path + '.block_id', max_len=200)

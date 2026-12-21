@@ -2,7 +2,7 @@
   "name": "contract-review",
   "version": "3.4.1",
   "updated": "2026-09-06",
-  "last_change": "方法论整合：协议与审查方法手册共同引导LLM（交易目的、八轴定性、四模块合同地图、履约链、三比对、假设处置、红橙黄蓝分级、A/B/C方案、三种换位复核）；脚本硬校验结构/优先级方案结论一致性/关联引文，仍只负责证据定位、计划校验与真实写回回读。",
+  "last_change": "方法论整合+输出通道分离：方法论仅作为LLM内部审查报告与修订决策依据，不写进合同；只有edits[].revised规范条款进入DOCX，门禁拦截串层并以最小化批注/纯合同清洁版交付。",
   "creator": "周海沺律师",
   "creatorId": "zhouhaitian-lawyer",
   "creatorKind": "human_lawyer",
