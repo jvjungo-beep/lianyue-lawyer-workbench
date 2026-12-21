@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { WECHAT_UNBOUND_PERSON_KEY } from '@litigation/shared';
-import type { AddTeamTodoEventInput, CreateTeamTodoInput, TeamPerson, TeamTodoItem } from '@litigation/shared';
+import type { AddTeamTodoEventInput, CreateTeamTodoInput, TeamPerson, TeamTodoEvent, TeamTodoItem } from '@litigation/shared';
 import { assertPrivateFile, makeDirLink, makeFileLink, removeTempDir } from './helpers/winCompat.js';
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-team-todos-'));
