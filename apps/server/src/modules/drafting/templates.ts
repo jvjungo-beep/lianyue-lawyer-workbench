@@ -168,10 +168,15 @@ export function installTemplate(
   const id = createHash('sha256').update(data).digest('hex');
   const dest = location(root, id);
   if (fs.existsSync(dest)) return { id, added: false, docType: loadTemplate(root, id).docType };
-  atomicPublishImmutableFile(
-    dest,
-    JSON.stringify({ id, name: name.slice(0, -5), category, docType, lines, contents: data.toString('base64') }),
-  );
+  try {
+    atomicPublishImmutableFile(
+      dest,
+      JSON.stringify({ id, name: name.slice(0, -5), category, docType, lines, contents: data.toString('base64') }),
+    );
+  } catch (error) {
+    if ((error as { statusCode?: number })?.statusCode !== 409) throw error;
+    return { id, added: false, docType: loadTemplate(root, id).docType };
+  }
   return { id, added: true, docType };
 }
 export function library(root: string) {
