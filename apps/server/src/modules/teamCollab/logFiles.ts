@@ -157,7 +157,8 @@ export function latestChanges(changes: LogChange[], issues: string[]) {
       length++;
     }
     if (length !== group.length) issues.push(tip.caseName + '：修订缺失或存在分歧，需核对');
-    if (tip.kind !== 'withdraw') result.push(tip);
+    // 撤回链不完整时宁可暂时隐藏原文，也不能因缺父事件继续展示本应撤回的内容。
+    if (tip.kind !== 'withdraw' && !group.some(c => c.kind === 'withdraw')) result.push(tip);
   }
   return result;
 }

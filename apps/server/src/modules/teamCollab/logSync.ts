@@ -107,7 +107,42 @@ function mergeFiles(db: DatabaseSync, config: TeamTodoConfig, scope: string, iss
   return latestChanges([...all.values()], issues);
 }
 
-function flush(db: DatabaseSync, scope: string, member: TeamPerson) {
+interface ParentResolution {
+  ancestor?: { op: string };
+  skipped: Array<{ op: string; sent: number }>;
+  unknown?: string;
+}
+
+function resolvePublishedParent(db: DatabaseSync, scope: string, logId: string, change: LogChange): ParentResolution {
+  const skipped: ParentResolution['skipped'] = [];
+  const visited = new Set<string>([change.operationId]);
+  let parent = change.parent;
+  while (parent) {
+    if (visited.has(parent)) return { skipped, unknown: '父链形成循环' };
+    visited.add(parent);
+    const row = db.prepare('SELECT scope,log_id,payload,sent FROM team_log_outbox WHERE op=?').get(parent);
+    if (!row || row.scope !== scope || row.log_id !== logId) return { skipped, unknown: '父链记录缺失或不属于同一日志' };
+    const sent = Number(row.sent);
+    if (sent === 1) return { ancestor: { op: parent }, skipped };
+    if (sent !== 0 && sent !== 2) return { skipped, unknown: `父链状态 ${String(row.sent)} 无法识别` };
+    skipped.push({ op: parent, sent });
+    try {
+      const ancestor = JSON.parse(String(row.payload)) as LogChange;
+      if (ancestor.operationId !== parent) return { skipped, unknown: '父链操作标识不一致' };
+      parent = ancestor.parent;
+    } catch {
+      return { skipped, unknown: '父链记录损坏' };
+    }
+  }
+  return { skipped };
+}
+
+function cancelJobs(db: DatabaseSync, operations: string[], reason: string, blockedAt: string) {
+  const cancel = db.prepare('UPDATE team_log_outbox SET sent=2, blocked_reason=?, blocked_at=? WHERE op=? AND sent=0');
+  for (const operation of operations) cancel.run(reason, blockedAt, operation);
+}
+
+function flush(db: DatabaseSync, scope: string, member: TeamPerson, issues: string[]) {
   const pending = db.prepare('SELECT * FROM team_log_outbox WHERE scope=? AND sent=0 ORDER BY rowid').all(scope);
   for (const job of pending) {
     let c: LogChange;
@@ -127,9 +162,55 @@ function flush(db: DatabaseSync, scope: string, member: TeamPerson) {
         .run(error instanceof Error ? error.message : String(error), new Date().toISOString(), job.op);
       continue;
     }
+
+    let candidate = c;
+    let resolution: ParentResolution | undefined;
+    if (c.kind !== 'create') {
+      resolution = resolvePublishedParent(db, scope, String(job.log_id), c);
+      if (resolution.unknown) {
+        issues.push(`日志 ${String(job.log_id)} 父链无法确定，保持待发送：${resolution.unknown}`);
+        continue;
+      }
+      if (!resolution.ancestor) {
+        if (c.kind === 'withdraw') {
+          const reason = '没有已发布祖先，撤回按 no-op 隔离，未发布祖先一并取消';
+          const blockedAt = new Date().toISOString();
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            cancelJobs(db, resolution.skipped.filter(row => row.sent === 0).map(row => row.op), reason, blockedAt);
+            cancelJobs(db, [c.operationId], reason, blockedAt);
+            db.exec('COMMIT');
+          } catch (error) { db.exec('ROLLBACK'); throw error; }
+        } else if (resolution.skipped.some(row => row.sent === 0)) {
+          issues.push(`日志 ${String(job.log_id)} 父链尚无已发布原文，保持待发送`);
+        } else {
+          cancelJobs(db, [c.operationId], '没有已发布原文，孤立修订已隔离', new Date().toISOString());
+        }
+        continue;
+      }
+      if (resolution.ancestor.op !== c.parent) {
+        candidate = { ...c, parent: resolution.ancestor.op };
+      }
+    }
+
     // 目录离线、身份文件暂不可用或原子发布冲突仍按瞬时故障上抛，保留 sent=0 等待重试。
-    publishChange(c, member);
-    db.prepare('UPDATE team_log_outbox SET sent=1, blocked_reason=NULL, blocked_at=NULL WHERE op=?').run(c.operationId);
+    publishChange(candidate, member);
+    const rebased = candidate.parent !== c.parent;
+    const reason = rebased && resolution
+      ? `父链重接到最近已发布祖先 ${candidate.parent}，跳过 ${resolution.skipped.map(row => `${row.op}(sent=${row.sent})`).join(',')}`
+      : null;
+    const blockedAt = rebased ? new Date().toISOString() : null;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (rebased && resolution) {
+        cancelJobs(db, resolution.skipped.filter(row => row.sent === 0).map(row => row.op),
+          '后续操作已重接到已发布祖先，取消被跨越的未发布任务', blockedAt!);
+      }
+      db.prepare(`UPDATE team_log_outbox SET sent=1, payload=?,
+        blocked_reason=COALESCE(?, blocked_reason), blocked_at=COALESCE(?, blocked_at) WHERE op=?`)
+        .run(JSON.stringify(candidate), reason, blockedAt, c.operationId);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
 }
 
@@ -141,7 +222,7 @@ function gather(db: DatabaseSync, config: TeamTodoConfig) {
   let changes = mergeFiles(db, config, scope, issues);
   if (!issues.length && member?.available && db.prepare('SELECT 1 FROM team_log_outbox WHERE scope=? AND sent=0').get(scope)) {
     try {
-      flush(db, scope, member);
+      flush(db, scope, member, issues);
       changes = mergeFiles(db, config, scope, issues);
     } catch (error) { issues.push('暂停发布：' + (error as Error).message); }
   }
