@@ -5,6 +5,7 @@ import mammoth from 'mammoth';
 import { parseTemplate, renderTemplate, installTemplate, library, loadTemplate } from '../modules/drafting/templates.js';
 import { decodeXmlEntities } from '../modules/drafting/xmlText.js';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const key = 'word/document.xml';
@@ -155,6 +156,9 @@ test('模板显式 docType 优先于文件名，非法值与不完整旧 JSON �
   const confirmed = installTemplate(root, '申请书（申请诉讼财产保全用）.docx', '示例', sample, 'other');
   assert.equal(confirmed.docType, 'other');
   assert.equal(library(root)[0].docType, 'other');
+  const duplicate = installTemplate(root, '申请书（申请撤回起诉用）.docx', '示例', sample, 'withdraw');
+  assert.equal(duplicate.added, false);
+  assert.equal(duplicate.docType, 'other', '重传不得用新确认值改变首次持久化类型');
   assert.throws(() => installTemplate(root, '其他.docx', '示例', doc('其他【　】'), 'Preserve' as 'other'), status400);
 
   const file = join(root, '.letter-drafts', 'templates', confirmed.id + '.json');
@@ -207,4 +211,41 @@ test('非正文故事部件的连字符、软连字符和符号均按可见内�
 test('正文 w:t 槽位旁的 x:t 旧案文字不得原样透传导出', () => {
   const input = doc('正文【　】</w:t></w:r><x:r><x:t>旧案秘密</x:t></x:r><w:r><w:t>');
   assert.throws(() => renderTemplate(input, ['保留']), status400);
+});
+
+test('installTemplate 在真实原子发布竞争点回读同哈希文件并幂等返回', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'ly7-install-race-'));
+  const realLinkSync = fs.linkSync;
+  t.mock.method(fs, 'linkSync', (source: fs.PathLike, destination: fs.PathLike) => {
+    fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
+    realLinkSync(source, destination);
+  });
+  const result = installTemplate(root, '竞争模板.docx', '示例', sample);
+  assert.equal(result.added, false);
+  assert.equal(result.docType, 'other');
+  assert.equal(loadTemplate(root, result.id).contents, sample.toString('base64'));
+  assert.equal(library(root).length, 1);
+});
+
+test('installTemplate 不将损坏的竞争文件当作幂等成功', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'ly7-install-corrupt-race-'));
+  const realLinkSync = fs.linkSync;
+  t.mock.method(fs, 'linkSync', (source: fs.PathLike, destination: fs.PathLike) => {
+    const competing = JSON.parse(fs.readFileSync(source, 'utf8'));
+    competing.contents = Buffer.from('different-template').toString('base64');
+    fs.writeFileSync(destination, JSON.stringify(competing), { flag: 'wx' });
+    realLinkSync(source, destination);
+  });
+  assert.throws(() => installTemplate(root, '竞争模板.docx', '示例', sample), /模板已变动/);
+});
+
+test('installTemplate 不吞掉目标已存在之外的发布错误', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'ly7-install-io-error-'));
+  t.mock.method(fs, 'linkSync', () => {
+    throw Object.assign(new Error('模拟磁盘故障'), { code: 'EIO' });
+  });
+  assert.throws(
+    () => installTemplate(root, '故障模板.docx', '示例', sample),
+    (error) => (error as NodeJS.ErrnoException).code === 'EIO',
+  );
 });
