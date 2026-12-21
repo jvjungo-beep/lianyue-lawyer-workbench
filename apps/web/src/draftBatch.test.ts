@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { batchDoc, compareDocs, share } from './draftBatch';
+import * as batchModel from './draftBatch';
+import { RevisionOperationGuard, runRevisionOperation } from './revision';
 const doc = (id: string, lines: string[]) => batchDoc({ id, name: id, category: '', count: 0, docType: 'other' }, lines, null);
 test('仅补同角色空白，已有填写、金额和重复角色不改动', () => {
   const lines = ['申请人：【姓名】', '被申请人：【姓名】', '【金额】', '【案号】'];
@@ -31,4 +33,51 @@ test('只要已切换整段身份就跳过整行，不把其他案号当本案�
   a.values = ['原名', '案号'];
   a.parties[0] = ['整段'];
   assert.deepEqual(share([a, b], 0)[1].values, ['', '']);
+});
+
+test('批量逐份生成保留成功文件并展示捕获到的真实 Error.message', async () => {
+  const generate = (batchModel as unknown as {
+    generateBatchFiles?: (
+      docs: ReturnType<typeof doc>[],
+      word: (doc: ReturnType<typeof doc>) => Promise<File>,
+    ) => Promise<(File | string)[]>;
+  }).generateBatchFiles;
+  assert.equal(typeof generate, 'function');
+  const docs = [doc('成功', ['【案号】']), doc('失败', ['【案号】'])];
+  const result = await generate!(docs, async (current) => {
+    if (current.item.id === '失败') throw new Error('模板第 3 行字段数量不一致');
+    return new File(['docx'], '成功-内部草稿.docx');
+  });
+  assert.ok(result[0] instanceof File);
+  assert.equal(result[1], '生成失败：模板第 3 行字段数量不一致');
+});
+
+test('docs revision 变化后 deferred 批量旧结果不得替换新编辑', async () => {
+  const generate = (batchModel as unknown as {
+    generateBatchFiles?: (
+      docs: ReturnType<typeof doc>[],
+      word: (doc: ReturnType<typeof doc>) => Promise<File>,
+    ) => Promise<(File | string)[]>;
+  }).generateBatchFiles;
+  assert.equal(typeof generate, 'function');
+  const guard = new RevisionOperationGuard();
+  let resolve!: (file: File) => void;
+  const pendingFile = new Promise<File>((done) => {
+    resolve = done;
+  });
+  const committed: (File | string)[][] = [];
+  let stale = 0;
+  const result = runRevisionOperation(
+    guard,
+    () => generate!([doc('旧稿', ['【案号】'])], () => pendingFile),
+    (files) => committed.push(files),
+    () => {
+      stale++;
+    },
+  );
+  guard.invalidateContent();
+  resolve(new File(['旧稿'], '旧稿.docx'));
+  assert.equal(await result, 'stale');
+  assert.deepEqual(committed, []);
+  assert.equal(stale, 1);
 });
