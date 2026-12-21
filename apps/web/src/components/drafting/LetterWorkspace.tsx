@@ -26,6 +26,7 @@ import {
   mergeLines,
   reviewIssues,
   isDraftingDirty,
+  isBlankLetter,
   saveLetterSession,
   type Letter,
   type LetterSaveSession,
@@ -198,12 +199,13 @@ function Editor({
     setPersonalDirty(false);
     setRefId((x) => x + 1);
     setStyles([]);
-    const next = { ...blankLetter(), ...value };
+    const blank = blankLetter();
+    const next = { ...blank, ...value };
     latest.current = next;
     saveSession.current = {
       id: existing?.id || crypto.randomUUID(),
       version: existing?.version || 0,
-      last: existing || (!next.body && !next.sender && !next.sources.length) ? next : blankLetter(),
+      last: existing ? next : isBlankLetter(next) ? next : blank,
     };
     set(next);
     remember(next.body);

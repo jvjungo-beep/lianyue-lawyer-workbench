@@ -52,6 +52,11 @@ export const blankLetter = () => ({
   confirmed: false,
 });
 export type Letter = ReturnType<typeof blankLetter>;
+export function isBlankLetter(value: Letter): boolean {
+  const blank = blankLetter();
+  return JSON.stringify({ ...blank, ...value }) === JSON.stringify(blank);
+}
+
 export type LetterSaveSession = { id: string; version: number; last: Letter };
 
 /** The captured session is the save generation; reset never retargets an already queued write. */
