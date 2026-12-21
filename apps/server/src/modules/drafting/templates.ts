@@ -61,7 +61,7 @@ function unpack(data: Buffer) {
     'fldChar',
     'instrText',
   ]);
-  const visibleNonBodyElement = new Set(['noBreakHyphen', 'softHyphen', 'sym']);
+  const visibleSpecialElement = new Set(['noBreakHyphen', 'softHyphen', 'sym']);
   for (const [name, bytes] of Object.entries(files)) {
     if (name.endsWith('.rels') && /TargetMode\s*=\s*["']External/i.test(strFromU8(bytes)))
       fail('请先移除外部链接');
@@ -75,8 +75,7 @@ function unpack(data: Buffer) {
         fail('模板包含无法安全核对的命名空间文本或结构');
       if (dangerous.has(tag.localName) || tag.localName.endsWith('Change'))
         fail('请先清理修订、隐藏文字、文本框和活动域');
-      if (name !== key && visibleNonBodyElement.has(tag.localName))
-        fail('页眉、页脚、脚注、尾注和批注不得保留可见文字');
+      if (visibleSpecialElement.has(tag.localName)) fail('模板含无法核对的符号或特殊连字符，请改用普通文字');
     }
     if (!isStoryPart) continue;
     const text = [...partXml.matchAll(runs)].map((match) => decodeXmlEntities(match[2])).join('');
