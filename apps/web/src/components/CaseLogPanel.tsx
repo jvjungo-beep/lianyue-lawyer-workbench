@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, Check, Download, FileImage, FileText, Loader2, Pencil, RefreshCw, Trash2, X } from 'lucide-react';
-import { localDateString, type CaseLogEntry, type CaseWorkLogExportResult } from '@litigation/shared';
+import { localDateString, type CaseLogEntry, type CaseWorkLogExportResult, type TeamLogStatus } from '@litigation/shared';
 import { api } from '../api';
+import { buildCaseLogView, caseLogDeleteNotice, type TeamLogRecords } from '../caseLogTeam';
 import { DEADLINE_DRAG_MIME } from '../caseWorkspace';
 import { useWorkAuthor } from '../workAuthor';
+import { TeamLogControls } from './TeamLogControls';
 
 interface CaseLogPanelProps {
   caseId: string;
@@ -19,6 +21,10 @@ interface CaseLogPanelProps {
   onLogsLoaded?: (logs: CaseLogEntry[]) => void;
   onDataChanged?: () => void;
   onNotify?: (message: string) => void;
+  /** 可选的 SSR 初始快照；浏览器运行时仍从 API 加载。 */
+  initialLogs?: CaseLogEntry[];
+  initialTeam?: TeamLogRecords;
+  initialTeamStatus?: TeamLogStatus;
 }
 
 export function CaseLogPanel({
@@ -34,13 +40,17 @@ export function CaseLogPanel({
   onToggleAutoCompleteOnDrop,
   onLogsLoaded,
   onDataChanged,
-  onNotify
+  onNotify,
+  initialLogs,
+  initialTeam,
+  initialTeamStatus
 }: CaseLogPanelProps) {
   const author = useWorkAuthor();
-  const [logs, setLogs] = useState<CaseLogEntry[]>([]);
+  const [team, setTeam] = useState<TeamLogRecords | undefined>(initialTeam);
+  const [logs, setLogs] = useState<CaseLogEntry[]>(initialLogs ?? []);
   const [date, setDate] = useState(() => localDateString());
   const [content, setContent] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialLogs === undefined);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportResult, setExportResult] = useState<CaseWorkLogExportResult | null>(null);
@@ -57,6 +67,7 @@ export function CaseLogPanel({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const latestLoad = useRef(0);
   const submission = useRef<{ date: string; content: string; operationId: string; authorId: string } | null>(null);
+  const view = buildCaseLogView(caseId, logs, team);
 
   const load = async () => {
     const seq = ++latestLoad.current;
@@ -77,6 +88,7 @@ export function CaseLogPanel({
   };
 
   useEffect(() => {
+    setTeam(undefined);
     setEditingId(null);
     setConfirmDeleteId(null);
     setExportResult(null);
@@ -121,7 +133,7 @@ export function CaseLogPanel({
   }
 
   async function exportLogs() {
-    if (!logs.length || exporting) return;
+    if (!view.customerExport.length || exporting) return;
     setExporting(true);
     setError('');
     setSaved(false);
@@ -138,8 +150,9 @@ export function CaseLogPanel({
   }
 
   async function saveEdit(logId: string) {
+    const target = logs.find((item) => item.id === logId && !item.teamReadOnly);
     const trimmed = editContent.trim();
-    if (!trimmed || !editDate || updatingId) return;
+    if (!target || !trimmed || !editDate || updatingId) return;
     setUpdatingId(logId);
     setError('');
     try {
@@ -160,7 +173,8 @@ export function CaseLogPanel({
   }
 
   async function executeDelete(logId: string) {
-    if (deletingId) return;
+    const target = logs.find((item) => item.id === logId && !item.teamReadOnly);
+    if (!target || deletingId) return;
     setDeletingId(logId);
     setError('');
     try {
@@ -194,6 +208,18 @@ export function CaseLogPanel({
     : compactColumn
       ? 'flex-1 min-h-0 overflow-y-auto thin-scroll p-3.5 space-y-3 text-xs text-slate-700 bg-[#fafbfc]'
       : 'space-y-4 text-xs text-slate-700';
+
+  const teamControls = visible ? (
+    <TeamLogControls
+      key={caseId}
+      caseId={caseId}
+      author={author?.name}
+      revision={logs}
+      onRecords={setTeam}
+      initialStatus={initialTeamStatus}
+      compact={compactColumn || timelineSidebar}
+    />
+  ) : null;
 
   return (
     <section
@@ -241,7 +267,7 @@ export function CaseLogPanel({
             <div className={timelineSidebar ? 'flex items-center gap-2 min-w-0' : 'min-w-0'}>
               <h3 className={`${timelineSidebar ? 'text-[13px]' : 'text-sm'} font-semibold text-slate-900 whitespace-nowrap`}>办案工作日志</h3>
               {timelineSidebar ? (
-                <span className="rounded-full bg-[#e9edf3] px-1.5 text-[10.5px] leading-4 text-slate-600 tabular-nums">{logs.length}</span>
+                <span className="rounded-full bg-[#e9edf3] px-1.5 text-[10.5px] leading-4 text-slate-600 tabular-nums">{view.totalCount}</span>
               ) : (
                 <p className="text-[11px] text-slate-400 truncate">拖入左侧待办即可生成记录；客户导出不含 AI 或文件操作过程</p>
               )}
@@ -250,7 +276,7 @@ export function CaseLogPanel({
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={!logs.length || exporting}
+                  disabled={!view.customerExport.length || exporting}
                   onClick={() => void exportLogs()}
                   className="btn-secondary flex shrink-0 items-center gap-1 px-2.5 py-1 text-xs cursor-pointer disabled:opacity-50"
                 >
@@ -272,7 +298,7 @@ export function CaseLogPanel({
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
-                disabled={!logs.length || exporting}
+                disabled={!view.customerExport.length || exporting}
                 onClick={() => void exportLogs()}
                 className="btn-secondary flex shrink-0 items-center gap-1 px-2.5 py-1 text-[11.5px] cursor-pointer disabled:opacity-50"
               >
@@ -351,6 +377,8 @@ export function CaseLogPanel({
         </div>
       )}
 
+      {(compactColumn || timelineSidebar) && teamControls}
+
       <div className={scrollBodyClass}>
         {!compactColumn && !timelineSidebar && (
           <div className="flex items-center justify-between gap-3">
@@ -358,12 +386,14 @@ export function CaseLogPanel({
               <h3 className="text-sm font-semibold text-slate-900">办案工作日志</h3>
               <p className="mt-0.5 text-[11px] text-slate-400">客户导出仅包含以下业务记录，不包含 OCR、AI 或文件操作过程。</p>
             </div>
-            <button type="button" disabled={!logs.length || exporting} onClick={() => void exportLogs()} className="btn-secondary flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50">
+            <button type="button" disabled={!view.customerExport.length || exporting} onClick={() => void exportLogs()} className="btn-secondary flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50">
               {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
               {exporting ? '正在导出…' : '导出工作日志'}
             </button>
           </div>
         )}
+
+        {!compactColumn && !timelineSidebar && teamControls}
 
         {!timelineSidebar && (
           <form onSubmit={(event) => void save(event)} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
@@ -392,24 +422,18 @@ export function CaseLogPanel({
               <button type="button" onClick={() => onPreviewDocument(exportResult.wordDocument.id)} className="btn-secondary flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"><FileText className="h-3.5 w-3.5" />打开 Word</button>
               {exportResult.timelineDocument && <button type="button" onClick={() => onPreviewDocument(exportResult.timelineDocument!.id)} className="btn-secondary flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"><FileImage className="h-3.5 w-3.5" />打开 JPG</button>}
             </div>
-            {timelineSidebar && (
-        <footer className="flex h-9 shrink-0 items-center justify-between border-t border-[#edf0f4] bg-[#fafbfc] px-4 text-[11px] text-slate-400">
-          <span>客户版导出不含 AI 操作过程</span>
-          <span className="tabular-nums">共 {logs.length} 条</span>
-        </footer>
-      )}
-    </section>
+          </section>
         )}
 
         <div className={timelineSidebar ? 'divide-y divide-[#f0f2f6]' : 'space-y-2.5'}>
-          {loading ? <p className="px-4 py-4 text-slate-500">正在读取办案日志…</p> : !logs.length && (
+          {loading ? <p className="px-4 py-4 text-slate-500">正在读取办案日志…</p> : !view.timeline.length && (
             <div className={timelineSidebar ? 'px-4 py-10 text-center text-xs text-slate-400' : 'rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-400'}>
               本案暂无办案日志；可点击上方输入框新增，或在待办事项中一键「转日志」。
             </div>
           )}
-          {[...logs].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)).map((entry) => {
-            const isEditing = editingId === entry.id;
-            const isConfirmingDelete = confirmDeleteId === entry.id;
+          {view.timeline.map((entry) => {
+            const isEditing = !entry.teamReadOnly && editingId === entry.id;
+            const isConfirmingDelete = !entry.teamReadOnly && confirmDeleteId === entry.id;
             return (
               <article
                 key={entry.id}
@@ -461,13 +485,21 @@ export function CaseLogPanel({
                       <div className="min-w-0 flex items-center gap-2 flex-wrap">
                         <time dateTime={entry.date} className="font-medium text-slate-600">{entry.date}</time>
                         <span className="text-slate-400">{entry.authorName || '未署名'}</span>
+                        {entry.teamReadOnly ? (
+                          <span className="rounded border border-teal-200 bg-teal-50 px-1.5 py-0.5 text-[10px] text-teal-700">团队 · 只读</span>
+                        ) : view.shared.includes(entry.id) && (
+                          <span
+                            className="rounded border border-teal-200 bg-teal-50 px-1.5 py-0.5 text-[10px] text-teal-700"
+                            title="删除时将追加撤回通知，共享原文仍保留"
+                          >已加入同步</span>
+                        )}
                         {entry.sourceDeadlineId && (
                           <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] text-blue-700">
                             源自待办
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-1">
+                      {!entry.teamReadOnly && <div className="flex items-center gap-1">
                         <button
                           type="button"
                           onClick={() => {
@@ -494,12 +526,12 @@ export function CaseLogPanel({
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
-                      </div>
+                      </div>}
                     </div>
                     <p className="mt-1.5 whitespace-pre-wrap break-words leading-relaxed text-slate-800">{entry.content}</p>
                     {isConfirmingDelete && (
                       <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px]">
-                        <span className="text-rose-800">确认删除这条工作日志？删除后不可自动恢复。</span>
+                        <span className="text-rose-800">{caseLogDeleteNotice(view.shared.includes(entry.id))}</span>
                         <div className="flex shrink-0 items-center gap-1.5">
                           <button
                             type="button"
@@ -530,7 +562,7 @@ export function CaseLogPanel({
       {timelineSidebar && (
         <footer className="flex h-9 shrink-0 items-center justify-between border-t border-[#edf0f4] bg-[#fafbfc] px-4 text-[11px] text-slate-400">
           <span>客户版导出不含 AI 操作过程</span>
-          <span className="tabular-nums">共 {logs.length} 条</span>
+          <span className="tabular-nums">共 {view.totalCount} 条</span>
         </footer>
       )}
     </section>

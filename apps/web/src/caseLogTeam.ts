@@ -1,0 +1,44 @@
+import type { CaseLogEntry } from '@litigation/shared';
+
+export interface TeamLogRecords {
+  caseId: string;
+  logs: CaseLogEntry[];
+  shared: string[];
+}
+
+export interface CaseLogView {
+  timeline: CaseLogEntry[];
+  customerExport: CaseLogEntry[];
+  shared: string[];
+  localCount: number;
+  teamCount: number;
+  totalCount: number;
+}
+
+/** 团队副本只进入工作台时间线；客户 Word/JPG 导出始终只使用本机日志。 */
+export function buildCaseLogView(
+  caseId: string,
+  localLogs: CaseLogEntry[],
+  team?: TeamLogRecords
+): CaseLogView {
+  const customerExport = localLogs.filter((entry) => !entry.teamReadOnly);
+  const currentTeam = team?.caseId === caseId ? team : undefined;
+  const teamLogs = currentTeam?.logs.filter((entry) => entry.teamReadOnly) ?? [];
+  const timeline = [...customerExport, ...teamLogs].sort((a, b) =>
+    b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+  );
+  return {
+    timeline,
+    customerExport,
+    shared: currentTeam?.shared ?? [],
+    localCount: customerExport.length,
+    teamCount: teamLogs.length,
+    totalCount: timeline.length
+  };
+}
+
+export function caseLogDeleteNotice(shared: boolean): string {
+  return shared
+    ? '确认删除这条工作日志？已共享的日志会追加撤回通知，原文仍保留。'
+    : '确认删除这条工作日志？删除后不可自动恢复。';
+}
