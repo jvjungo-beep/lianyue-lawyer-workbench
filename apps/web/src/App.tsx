@@ -155,6 +155,7 @@ export const App: React.FC = () => {
     manualCaseId?: string;
     initialFiles?: File[];
     focusIntakeId?: string;
+    initialSms?: { requestId: string; text: string; autoProcess: boolean };
   }>({ mode: 'auto' });
 
   const [uploading, setUploading] = useState<boolean>(false);
@@ -1144,6 +1145,7 @@ export const App: React.FC = () => {
     manualCaseId?: string;
     initialFiles?: File[];
     focusIntakeId?: string;
+    initialSms?: { requestId: string; text: string; autoProcess: boolean };
   }) => {
     setIntakePreset(preset || { mode: 'auto' });
     setIntakeOpen(true);
@@ -1342,6 +1344,17 @@ export const App: React.FC = () => {
           onBulkClose={(caseIds) => api.bulkCloseCases(caseIds)}
           onCasesChanged={refreshCasesList}
           onOpenIntakeItem={(focusIntakeId) => openGlobalIntake({ mode: 'auto', focusIntakeId })}
+          onOpenUniversalIntake={(request) => {
+            if (request.kind === 'court-sms') {
+              openGlobalIntake({
+                mode: 'auto',
+                initialSms: { requestId: crypto.randomUUID(), text: request.text, autoProcess: true }
+              });
+              return;
+            }
+            const file = new File([request.text], `粘贴材料-${new Date().toLocaleDateString('sv-SE')}.txt`, { type: 'text/plain;charset=utf-8' });
+            openGlobalIntake({ mode: 'auto', initialFiles: [file] });
+          }}
           onOpenTeamTodos={() => setTeamTodoOpen(true)}
           onOpenSyncManager={() => setSyncManagerOpen(true)}
           onOpenCreateCase={() => openCaseIntakeWizard(null)}
@@ -1804,6 +1817,7 @@ export const App: React.FC = () => {
         initialManualCaseId={intakePreset.manualCaseId}
         initialFiles={intakePreset.initialFiles}
         focusIntakeId={intakePreset.focusIntakeId}
+        initialSms={intakePreset.initialSms}
         activeCaseId={currentCaseId}
         activeThreadId={activeThreadId}
         onClose={() => setIntakeOpen(false)}

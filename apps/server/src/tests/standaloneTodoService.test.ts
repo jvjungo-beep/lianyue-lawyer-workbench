@@ -11,7 +11,10 @@ const {
   completeStandaloneTodo,
   completeStandaloneTodosBySourceIntakeId,
   createStandaloneTodo,
-  listStandaloneTodos
+  cancelStandaloneTodo,
+  getStandaloneTodo,
+  listStandaloneTodos,
+  rescheduleStandaloneTodo
 } = await import('../standaloneTodoService.js');
 
 after(() => {
@@ -56,7 +59,7 @@ test('未立项待办可单独完成，正式归档后按收件项批量完成',
     eventDate: '2026-12-21',
     sourceIntakeId: 'intake_archive_me'
   });
-  assert.equal(completeStandaloneTodo(one.id).status, 'done');
+  assert.equal(completeStandaloneTodo(one.id, one.updatedAt).status, 'done');
   assert.equal(listStandaloneTodos('pending').some((item) => item.id === one.id), false);
 
   const changed = completeStandaloneTodosBySourceIntakeId('intake_archive_me');
@@ -67,4 +70,50 @@ test('未立项待办可单独完成，正式归档后按收件项批量完成',
 test('未立项待办拒绝非法日期和时间', () => {
   assert.throws(() => createStandaloneTodo({ title: '坏日期', eventDate: '2026-02-30' }), /日期/);
   assert.throws(() => createStandaloneTodo({ title: '坏时间', eventDate: '2026-12-22', eventTime: '25:00' }), /时间/);
+});
+
+test('未立项待办延期保留原日期并拒绝旧版本覆盖', () => {
+  const todo = createStandaloneTodo({ title: '需要改期', eventDate: '2027-01-10', notes: '律师原定日期' });
+  const moved = rescheduleStandaloneTodo(todo.id, '2027-01-15', todo.updatedAt);
+  assert.equal(moved.eventDate, '2027-01-15');
+  assert.match(moved.notes || '', /2027-01-10.*2027-01-15/);
+  assert.notEqual(moved.updatedAt, todo.updatedAt);
+  assert.throws(
+    () => rescheduleStandaloneTodo(todo.id, '2027-01-20', todo.updatedAt),
+    (error: Error & { statusCode?: number }) => error.statusCode === 409
+  );
+  assert.throws(() => rescheduleStandaloneTodo(todo.id, '2027-02-30', moved.updatedAt), /日期/);
+});
+
+test('未立项待办删除保留取消墓碑，迟到完成和重复导入都不能复活提醒', () => {
+  const todo = createStandaloneTodo({
+    title: '只取消提醒',
+    eventDate: '2027-02-10',
+    operationId: 'standalone-cancel-tombstone'
+  });
+  const cancelled = cancelStandaloneTodo(todo.id, todo.updatedAt);
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(getStandaloneTodo(todo.id)?.status, 'cancelled');
+  assert.equal(listStandaloneTodos('pending').some((item) => item.id === todo.id), false);
+  assert.throws(
+    () => completeStandaloneTodo(todo.id, cancelled.updatedAt),
+    (error: Error & { statusCode?: number }) => error.statusCode === 409
+  );
+  const duplicate = createStandaloneTodo({
+    title: '重复材料再次导入',
+    eventDate: '2027-02-11',
+    operationId: 'standalone-cancel-tombstone'
+  });
+  assert.equal(duplicate.id, todo.id);
+  assert.equal(duplicate.status, 'cancelled');
+});
+
+test('未立项待办完成必须基于最新版本，过期请求返回冲突', () => {
+  const todo = createStandaloneTodo({ title: '并发完成', eventDate: '2027-03-10' });
+  const moved = rescheduleStandaloneTodo(todo.id, '2027-03-11', todo.updatedAt);
+  assert.throws(
+    () => completeStandaloneTodo(todo.id, todo.updatedAt),
+    (error: Error & { statusCode?: number }) => error.statusCode === 409
+  );
+  assert.equal(completeStandaloneTodo(todo.id, moved.updatedAt).status, 'done');
 });

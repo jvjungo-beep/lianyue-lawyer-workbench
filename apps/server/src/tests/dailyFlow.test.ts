@@ -187,3 +187,44 @@ test('共享待办详情与删除只读取经鉴权上游，本地覆盖可清�
   assert.equal(node.notes, '原共享备注');
   assert.equal(node.status, 'pending');
 });
+
+test('未立项待办路由支持版本化延期、完成和删除审批边界', async () => {
+  const { createStandaloneTodo, getStandaloneTodo } = await import('../standaloneTodoService.js');
+  const directHeaders = { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' };
+  const todo = createStandaloneTodo({ title: '路由改期完成', eventDate: '2099-01-10' });
+  const patch = (expectedUpdatedAt: string, eventDate = '2099-01-12') => app.inject({
+    method: 'PATCH', url: `/api/standalone-todos/${todo.id}`, headers: directHeaders,
+    payload: { eventDate, expectedUpdatedAt }
+  });
+  assert.equal((await patch(todo.updatedAt, '2099-02-30')).statusCode, 400);
+  const moved = await patch(todo.updatedAt);
+  assert.equal(moved.statusCode, 200);
+  assert.equal(moved.json().todo.eventDate, '2099-01-12');
+  assert.equal((await patch(todo.updatedAt)).statusCode, 409);
+  assert.equal((await app.inject({
+    method: 'POST', url: `/api/standalone-todos/${todo.id}/complete`, headers: directHeaders,
+    payload: { expectedUpdatedAt: todo.updatedAt }
+  })).statusCode, 409);
+  const completed = await app.inject({
+    method: 'POST', url: `/api/standalone-todos/${todo.id}/complete`, headers: directHeaders,
+    payload: { expectedUpdatedAt: moved.json().todo.updatedAt }
+  });
+  assert.equal(completed.statusCode, 200);
+  assert.equal(completed.json().todo.status, 'done');
+
+  const removable = createStandaloneTodo({ title: '路由删除提醒', eventDate: '2099-03-10' });
+  const agentDelete = await app.inject({
+    method: 'DELETE', url: `/api/standalone-todos/${removable.id}`, headers: { 'x-litigation-workbench': '1' },
+    payload: { expectedUpdatedAt: removable.updatedAt }
+  });
+  assert.equal(agentDelete.statusCode, 409);
+  assert.equal(agentDelete.json().code, 'APPROVAL_REQUIRED');
+  assert.equal(getStandaloneTodo(removable.id)?.status, 'pending');
+  const directDelete = await app.inject({
+    method: 'DELETE', url: `/api/standalone-todos/${removable.id}`, headers: directHeaders,
+    payload: { expectedUpdatedAt: removable.updatedAt }
+  });
+  assert.equal(directDelete.statusCode, 200);
+  assert.equal(directDelete.json().todo.status, 'cancelled');
+  assert.equal(getStandaloneTodo(removable.id)?.status, 'cancelled');
+});

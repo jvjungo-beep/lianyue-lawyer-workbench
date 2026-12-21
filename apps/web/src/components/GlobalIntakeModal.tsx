@@ -33,6 +33,7 @@ interface GlobalIntakeModalProps {
   initialManualCaseId?: string;
   initialFiles?: File[];
   focusIntakeId?: string;
+  initialSms?: { requestId: string; text: string; autoProcess: boolean };
   activeCaseId?: string | null;
   activeThreadId?: string;
   onClose: () => void;
@@ -93,6 +94,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   initialManualCaseId = '',
   initialFiles,
   focusIntakeId,
+  initialSms,
   activeCaseId,
   activeThreadId = 'default',
   onClose,
@@ -124,6 +126,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const [commitSummary, setCommitSummary] = useState<IntakeResult[] | null>(null);
 
   const [sms, setSms] = useState('');
+  const [preparedInitialSmsId, setPreparedInitialSmsId] = useState('');
   const [chatMessages, setChatMessages] = useState<IntakeChatEntry[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
@@ -135,6 +138,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const validFolders = useMemo(() => getAllValidFolderPaths('civil_first'), []);
   const processedInitialFilesRef = useRef<File[] | undefined>(undefined);
+  const processedInitialSmsRef = useRef<string | undefined>(undefined);
   const folderRequests = useRef(new Set<string>());
   const busy = restoring || analyzing || committing || clearing;
 
@@ -217,6 +221,12 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   }, [open, initialFiles]);
 
   useEffect(() => {
+    if (!open || !initialSms || preparedInitialSmsId === initialSms.requestId) return;
+    setPreparedInitialSmsId(initialSms.requestId);
+    setSms(initialSms.text);
+  }, [open, initialSms, preparedInitialSmsId]);
+
+  useEffect(() => {
     chatListRef.current?.scrollTo({ top: chatListRef.current.scrollHeight });
   }, [chatMessages, chatBusy]);
 
@@ -296,8 +306,6 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       }
     }
   }, [open, restoring, focusedItem]);
-
-  if (!open) return null;
 
   const handleAnalyzeFiles = async (
     files: File[],
@@ -394,8 +402,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     }
   };
 
-  const handleSmsIntake = async () => {
-    const text = sms.trim();
+  const handleSmsIntake = async (providedText?: string) => {
+    const text = (providedText ?? sms).trim();
     if (!text || busy) return;
     setAnalyzing(true);
     setCommitSummary(null);
@@ -427,12 +435,19 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           ? `已下载 ${res.downloaded} 份法院文书：自动归档 ${res.autoResults.filter((r) => r.ok).length} 份，待确认 ${res.items.length} 份`
           : '短信识别完成'
       );
+      setSms('');
     } catch (err) {
       onNotify(`短信处理失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setAnalyzing(false);
     }
   };
+
+  useEffect(() => {
+    if (!open || busy || !initialSms?.autoProcess || preparedInitialSmsId !== initialSms.requestId || processedInitialSmsRef.current === initialSms.requestId) return;
+    processedInitialSmsRef.current = initialSms.requestId;
+    void handleSmsIntake(initialSms.text);
+  }, [open, busy, initialSms, preparedInitialSmsId]);
 
   const handleRemoveStaged = async (intakeId: string) => {
     try {
@@ -600,6 +615,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     }
     return <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-medium">未确认案件，请选择或新建</span>;
   };
+
+  if (!open) return null;
 
   return (
     <div

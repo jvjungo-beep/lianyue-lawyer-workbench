@@ -152,8 +152,18 @@ export const intakeApi = {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ caseId, folderPath })
       }
     ),
-  completeStandaloneTodo: (id: string) =>
-    req<{ todo: StandaloneTodoRecord }>(`/api/standalone-todos/${encodeURIComponent(id)}/complete`, { method: 'POST' }),
+  completeStandaloneTodo: (id: string, expectedUpdatedAt: string) =>
+    req<{ todo: StandaloneTodoRecord }>(`/api/standalone-todos/${encodeURIComponent(id)}/complete`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedUpdatedAt })
+    }),
+  rescheduleStandaloneTodo: (id: string, eventDate: string, expectedUpdatedAt: string) =>
+    req<{ todo: StandaloneTodoRecord }>(`/api/standalone-todos/${encodeURIComponent(id)}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ eventDate, expectedUpdatedAt })
+    }),
+  deleteStandaloneTodo: (id: string, expectedUpdatedAt: string) =>
+    req<{ todo: StandaloneTodoRecord }>(`/api/standalone-todos/${encodeURIComponent(id)}`, {
+      method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedUpdatedAt })
+    }),
   confirmArchiveProposal: (
     caseId: string,
     payload: {
