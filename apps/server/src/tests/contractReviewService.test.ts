@@ -16,7 +16,7 @@ const { createApp } = await import('../index.js');
 const { createNewCase, closeAllCaseWatchers, updateCaseProfile } = await import('../caseManager.js');
 const { closeDb, getDb, listCases } = await import('../db.js');
 const { listAppliedMigrations } = await import('../dbMigrations.js');
-const { ContractReviewError, submitContractReview } = await import('../modules/contractReview/contractReviewService.js');
+const { ContractReviewError, failInterruptedContractReviews, submitContractReview } = await import('../modules/contractReview/contractReviewService.js');
 const { runtimeConfig } = await import('../config.js');
 
 const app = await createApp();
@@ -189,6 +189,67 @@ test('full-fix 仍执行真修订硬门禁：只有人工待核项、无可写�
   assert.match(failedRow.error, /D-D3|真实 Word 修订痕迹/);
 });
 
+test('启动恢复：上次进程遗留的 running 审查置为明确失败，不永久停在审查中', () => {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const tempId = 'tproj_interrupted_recovery';
+  const reviewId = 'crev_interrupted_recovery';
+  db.prepare(
+    `INSERT INTO temp_projects
+      (id, name, original_file_name, original_sha256, original_file_path, temp_root_path, status, created_at, updated_at)
+     VALUES (?, '中断恢复临时项目', '中断合同.docx', ?, ?, ?, 'active', ?, ?)`
+  ).run(tempId, 'a'.repeat(64), path.join(root, '.litigation_index', 'temp-projects', tempId, 'original', '中断合同.docx'),
+    path.join(root, '.litigation_index', 'temp-projects', tempId), now, now);
+  db.prepare(
+    `INSERT INTO contract_reviews
+      (id, temp_project_id, role, review_mode, status, original_file_name, original_sha256, created_at, updated_at)
+     VALUES (?, ?, '甲方', 'full-fix', 'running', '中断合同.docx', ?, ?, ?)`
+  ).run(reviewId, tempId, 'a'.repeat(64), now, now);
+
+  const changed = failInterruptedContractReviews();
+  assert.ok(changed >= 1, '至少应恢复一条遗留 running 记录');
+  const row = db.prepare('SELECT status, error, updated_at FROM contract_reviews WHERE id = ?').get(reviewId) as {
+    status: string; error: string; updated_at: string;
+  };
+  assert.equal(row.status, 'failed');
+  assert.match(row.error, /中断|重启/);
+  assert.equal(failInterruptedContractReviews(), 0, '重复启动恢复不应再次改动已收口记录');
+});
+
+test('D-D4 守卫：只有失败审查、没有成功成果的临时项目不得转正，也不得提前复制文件或建案', async () => {
+  const contract = await makeContract([
+    '合同约定保密；有效期一年；送达地址；律师费；变更；不可抗力。甲方可随时解除合同。'
+  ]);
+  const failure = await submitContractReview({
+    fileName: '失败审查不得转正.docx', buffer: contract, role: '甲方', mode: 'full-fix', tempProjectName: '失败审查临时项目'
+  }).then(() => null, (error) => error);
+  assert.ok(failure instanceof ContractReviewError);
+  assert.equal(failure.code, 'CONTRACT_REDLINE_MISSING');
+  const reviewId = failure.reviewId!;
+  const tempRow = getDb().prepare('SELECT temp_project_id FROM contract_reviews WHERE id = ?').get(reviewId) as { temp_project_id: string };
+  const tempProjectId = tempRow.temp_project_id;
+  const targetCase = makeCase('失败审查不得转正目标');
+  const casesBefore = listCases().length;
+
+  for (const payload of [
+    { mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true },
+    { mode: 'new_retainer', caseName: '失败审查不应创建的常法容器', confirm: true }
+  ]) {
+    const refused = await app.inject({
+      method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`,
+      headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+      payload: JSON.stringify(payload)
+    });
+    assert.equal(refused.statusCode, 409, refused.body);
+    assert.equal(refused.json().code, 'TEMP_PROJECT_NO_SUCCESSFUL_REVIEW');
+  }
+  assert.equal(listCases().length, casesBefore, '失败审查的临时项目不得新建常法容器');
+  const stillActive = getDb().prepare('SELECT status FROM temp_projects WHERE id = ?').get(tempProjectId) as { status: string };
+  assert.equal(stillActive.status, 'active');
+  assert.equal(fs.existsSync(path.join(targetCase.rootPath, '05_办案工作底稿', '04_合同审查', tempProjectId)), false,
+    '被拒绝的转正不得提前向案件目录复制原件/产物');
+});
+
 test('D-D4 转正：缺 confirm 拒绝；关联已有案件不新建案件并随案带入产物；不可重复转正到其它案件', async () => {
   const targetCase = makeCase('转正关联目标案件');
   const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
@@ -283,6 +344,23 @@ test('D-D4 转正：明确确认后可新建/归入常年顾问容器，审查�
   const temp = await app.inject({ method: 'GET', url: `/api/temp-projects/${record.tempProjectId}` });
   assert.equal(temp.statusCode, 200);
   assert.equal((temp.json() as { tempProject: { status: string } }).tempProject.status, 'converted');
+
+  const sameRetry = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({ mode: 'new_retainer', caseName: '合成客户常年法律顾问', confirm: true })
+  });
+  assert.equal(sameRetry.statusCode, 200, sameRetry.body);
+  assert.equal(sameRetry.json().alreadyConverted, true);
+  assert.equal(sameRetry.json().caseId, body.caseId);
+  const differentName = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({ mode: 'new_retainer', caseName: '另一个不应创建的常法容器', confirm: true })
+  });
+  assert.equal(differentName.statusCode, 409);
+  assert.equal(differentName.json().code, 'TEMP_PROJECT_ALREADY_CONVERTED');
+  assert.equal(listCases().length, countBefore + 1, '不同名称的重试不得新建第二个常法容器');
 });
 
 test('D-D4 新常法转正恢复：建案后登记未完成，同名重试复用原容器而不重复建案', async () => {

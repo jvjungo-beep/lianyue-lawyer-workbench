@@ -273,6 +273,18 @@ function cleanupRunningReview(reviewId: string, errorMessage: string): void {
   } catch { /* best effort */ }
 }
 
+/**
+ * 服务启动时登记路由前调用一次：上一个服务进程若在合同审查途中退出，留下的 running 记录
+ * 再也不会完成。没有这一步，它会永久显示“审查中”，既不能下载也不能按失败记录复核。
+ * 只在进程启动阶段调用；正常进行中的请求不应触发此函数。
+ */
+export function failInterruptedContractReviews(): number {
+  const changed = getDb().prepare(
+    `UPDATE contract_reviews SET status = 'failed', error = ?, updated_at = ? WHERE status = 'running'`
+  ).run('服务在合同审查完成前中断（已重启）；本次未生成可交付的修订成果，请重新提交审查。', nowIso());
+  return Number(changed.changes || 0);
+}
+
 function assertRealTrackedChanges(redlinePath: string, cleanPath: string): {
   insertions: number;
   deletions: number;
@@ -581,6 +593,7 @@ export async function convertTempProject(
   ).get(tempProjectId) as TempProjectRow | undefined;
   if (!row) throw new ContractReviewError('临时项目不存在', 404, 'TEMP_PROJECT_NOT_FOUND');
   const storedArtifacts = mapConversionArtifacts(parseJson<unknown[]>(row.converted_artifacts_json, []));
+  const db = getDb();
 
   if (row.status === 'converted') {
     const storedMode = row.conversion_mode === 'link_case' || row.conversion_mode === 'new_retainer' ? row.conversion_mode : null;
@@ -589,6 +602,12 @@ export async function convertTempProject(
     }
     if (mode === 'link_case' && request.caseId && request.caseId !== row.converted_case_id) {
       throw new ContractReviewError('该临时项目已关联其他案件，不能重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
+    }
+    if (storedMode === 'new_retainer') {
+      const requestedName = (request.caseName || '').trim().slice(0, 120);
+      if (requestedName && requestedName !== row.converted_case_name) {
+        throw new ContractReviewError('该临时项目已归入其他常法容器，不能按另一个名称重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
+      }
     }
     if (!row.converted_case_id) throw new ContractReviewError('临时项目已标记转正但缺少关联案件', 500);
     return {
@@ -599,6 +618,11 @@ export async function convertTempProject(
       alreadyConverted: true,
       artifacts: storedArtifacts
     };
+  }
+
+  const reviews = db.prepare('SELECT * FROM contract_reviews WHERE temp_project_id = ? ORDER BY created_at ASC').all(tempProjectId) as ReviewRow[];
+  if (!reviews.some((review) => review.status === 'succeeded')) {
+    throw new ContractReviewError('该临时项目尚无成功生成的合同审查成果，不能转正；请先完成一次 full-fix 审查并核对结果', 409, 'TEMP_PROJECT_NO_SUCCESSFUL_REVIEW');
   }
 
   let targetCaseId = '';
@@ -651,7 +675,6 @@ export async function convertTempProject(
     copyImmutable(row.original_file_path, path.join(artifactDir, originalName));
     artifacts.push({ kind: 'original', fileName: originalName, caseRelPath: `${relDir}/${originalName}` });
 
-    const reviews = getDb().prepare('SELECT * FROM contract_reviews WHERE temp_project_id = ? ORDER BY created_at ASC').all(tempProjectId) as ReviewRow[];
     for (const review of reviews) {
       if (review.status !== 'succeeded') continue;
       const stem = safeStem(review.original_file_name);
@@ -673,7 +696,6 @@ export async function convertTempProject(
     }
 
     const convertedAt = nowIso();
-    const db = getDb();
     db.exec('BEGIN IMMEDIATE');
     try {
       const changed = db.prepare(

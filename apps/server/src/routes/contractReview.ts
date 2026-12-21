@@ -4,6 +4,7 @@ import { CONTRACT_REVIEW_MODULE } from '../modules/contractReview/index.js';
 import {
   ContractReviewError,
   convertTempProject,
+  failInterruptedContractReviews,
   getContractReview,
   getContractReviewDownload,
   getTempProject,
@@ -21,6 +22,8 @@ import type { ContractReviewConversionRequest, ContractReviewMode, ContractRevie
  */
 export function registerContractReviewRoutes(app: FastifyInstance): void {
   void CONTRACT_REVIEW_MODULE;
+  // 路由注册发生在服务开始监听前：把上一个进程遗留的 running 审查明确收口为 failed。
+  failInterruptedContractReviews();
 
   app.get<{ Querystring: { caseId?: string; tempProjectId?: string } }>('/api/contract-reviews', async (req) => ({
     reviews: listContractReviews({
