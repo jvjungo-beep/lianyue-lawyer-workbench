@@ -803,12 +803,12 @@ export function Fill({
           <p>仅允许生成内部稿。排版页修改请另行下载。</p>
           <button
             className="selected"
-            disabled={pending || !!tip || (required && !ok)}
+            disabled={operationLocked || !!tip || (required && !ok)}
             onClick={() => generate(true)}
           >
             Word 排版
           </button>
-          <button disabled={locked || !!tip || (required && !ok)} onClick={() => generate(false)}>
+          <button disabled={operationLocked || !!tip || (required && !ok)} onClick={() => generate(false)}>
             <Download />
             下载内部草稿
           </button>
