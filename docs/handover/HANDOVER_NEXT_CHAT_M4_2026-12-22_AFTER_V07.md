@@ -88,7 +88,7 @@
 
 ## 6. 仍未做 / 下一步
 
-1. **A2 真实模型评估**：用户说先不用管。客观 blocked：`resolveContractReviewCompletion()` 返回“未配置文本模型密钥”（provider 律所模型－外网、qwen3.8-flash、apiKey 空）。设置工作台文本模型 Key/本地端点后可做（隔离 CASE_STORAGE_ROOT、合成/公开脱敏样本；记录拒绝/重试/耗时/token/律师评阅）。
+1. **A2 真实模型评估**：用户说先不用管。客观 blocked：`resolveContractReviewCompletion()` 返回“未配置文本模型密钥”（provider 律所模型－外网、qwen3.8-flash、apiKey 空）。设置工作台文本模型 Key/本地端点后可做（隔离 CASE_STORAGE_ROOT、合成/公开脱敏样本；记录拒绝/重试/耗时/token/律师评阅）。**2026-12-22 15:5x 补充：已按用户指示暗文加载 key 并完成 1 份合成样本真实模型首跑与 v0.8 复跑，见 §8。**
 2. **A3 浏览器自动化**：旧 `ui-contract-flow.mjs`、`ui-contract-real-samples.mjs` 未适配 LLM 新流程；v0.3–v0.7 新 UI 只有源码/渲染断言，无真实 Chrome 走查。用户说先放着。
 3. **A4 Word/WPS 桌面验收**：用户说先放着。修订版/清洁版逐项接受拒绝、批注、版式、打印/另存未验（A5 律师验收也未做）。
 4. **分段按需重读原文交互**：未做、待定（见 §1 判定建议）。
@@ -98,10 +98,24 @@
 ## 7. 接手模板 & 注意
 
 - 先读本文件 → [SPEC v0.7](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) 的 §5.9–§5.11、§7、§8.5、§11–§14 → 需要历史再看 [HANDOVER_NEXT_CHAT_M4_2026-12-22.md](HANDOVER_NEXT_CHAT_M4_2026-12-22.md) §八–§十四。
-- 任何代码改动：`pnpm build`、`pnpm test:all`、技能 71 项 + selftest；全部通过后本地 commit（`wip(module4): ...`），继续此 WIP 分支**不 push/不 tag/不重启 3090**（按本分支本轮约定）；不要在 docs/日志写 Key；删除动作需用户二次确认。
+- 任何代码改动：`pnpm build`、`pnpm test:all`、技能 72 项 + selftest；全部通过后本地 commit（`wip(module4): ...`），继续此 WIP 分支**不 push/不 tag/不重启 3090**（按本分支本轮约定）；不要在 docs/日志写 Key；删除动作需用户二次确认。
 - 不要用未配置 Key 的真实模型测试假装 A2；不要把桩测说成验收；不要把旧 UI 证据当当前证据。
 - 入口提示已改：不要再改回“待统一确认/待用户定”；A 侧出结论后再改展示位置。
 
 ---
 
-（本文件由 2026-12-22 14:3x 会话创建；之前详细上下文见同名旧文件。）
+## 8. v0.8 增补（2026-12-22 16:0x，WIP，未验收）
+
+- **用户 15:49 否决点**：真实模型首跑 5 findings 只有 1 条 replace，4 条 advice_only 只交意见不改合同，“ full-fix 名不副实”。
+- **根因**：full-fix prompt 只说“可以”replace/append；`advice_only` 一直是合法选项；模型把 4 项实质问题都标 advice_only（其中 F2/F4 的 options 已含完整改法文字却没有 edit；F3 要删除条款但系统没有 delete 动作）；`compile_draft` 没有要求 advice_only 说明为何不可写回。
+- **v0.8 落地（尚未验收）**：协议/方法手册/prompt 改为“full-fix 写回优先/能改就改”——能写成合同条款文字的 finding 必须 `replace`/`append` 并在 `edits` 给出无占位符 `revised`（可用合同现有要素如总价、签订日起草明确默认方案，并在 `questions`/`assumptions` 请律师确认）；只有确需当事人事实、纯商业选择或客观不可写回才 `advice_only`，且 `recommendation` 必须以「不写回原因：…」开头。`compile_draft` 新增 full-fix advice_only 缺原因前缀即校验失败（进入最多 3 次反馈重答）。协议版本号仍 `llm-review/1.3`（数据结构未变）。
+- 改动文件：`skills/contract-review-3.4.1/references/{llm_review_protocol.md,review_methodology.md}`、`scripts/llm_review.py`、`tests/test_llm_review.py`、`apps/server/src/tests/contractReviewLlm.test.ts`、SPEC 升 v0.8-draft、新增 `docs/acceptance/2026-12-22/M4_A2_REAL_MODEL_2026-12-22.md` 与索引指针。
+- **Key 加载**：按用户指示从 `本地AI工作台key分发表.xlsx` 的周海沺行静默读取 api-key，经 `PATCH /api/settings` 写入本机工作台设置（`~/LitigationHarnessData/.litigation-harness-settings.json`，0600，不在仓库）；不在文档/日志回显 Key。加载后最小连通性探测成功。
+- **真实模型 A2 记录**：同一合成 S1 样本、隔离新存储根与端口。首跑（v0.7 prompt，端口 3234）105s → 201 succeeded，5 findings，`replace 1/advice_only 4`，`applied=1/appended=0`。复跑（v0.8 prompt，端口 3235）106s → 201 succeeded，6 findings，`5 replace+1 append`，`applied=5/appended=1/skipped=0`，`w:ins=6/w:del=5/批注=6`，清洁版无修订无批注，回读通过，原件 SHA 未变；4 个 questions 要求确认默认方案（20% 违约金=2,400 元、签约当日交付付款、已知缺陷、甲方住所地）。
+- **边界**：仍只是 1 份合成样本；自动修订含模型草拟的默认商业/法律安排，须律师/当事人确认后才可采用（不等于终稿）；F4 revised 仍有“由乙方不承担责任”等语言瑕疵待律师核对；无 delete 动作（只能删除的条款用 replace 限缩改写）；token 用量/尝试次数未记录；A3/A4/A5 未做；3090 未重启（仍运行 12-19 旧进程，v0.3–v0.8 未在其内存）；本轮未 push/未 tag。
+- **验证**：`pnpm build` exit 0、`pnpm test:all` exit 0（服务端 647/647、Web 126/126、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）、技能定向 72/72、`skill_selftest.py` errors=0、Node `contractReviewLlm.test.ts` 12/12。
+- **下一步**：先在 1–2 份公开/脱敏长合同或含空白参数样本上核对 v0.8 的默认方案是否过度/是否乱填参数，再决定是否给律师试用；delete 动作、A3 Chrome、A4 Word/WPS、A5 律师验收仍未做；需要 3090 生效时须用户明确同意重启。
+
+---
+
+（本文件由 2026-12-22 14:3x 会话创建；v0.8 增补于 16:0x 会话。之前详细上下文见同名旧文件。）

@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 文档编号 | M4-SPEC-001 |
-| 版本 | **v0.7-draft（v0.6 基础 + 内部报告 Markdown 导出 + 入口位置交由 A 侧确定；多 part 生成按用户决定暂不做，仅留口子提示）** |
+| 版本 | **v0.8-draft（v0.7 基础 + full-fix「能改就改」：可写成条款的 finding 必须给 replace/append，advice_only 须以「不写回原因：…」开头；多 part 生成按用户决定暂不做，仅留口子提示）** |
 | 日期 | 2026-12-22 |
 | 状态 | 草案；不是已验收基线、不是正式发布版本；不构成对外法律意见或签约许可 |
 | 适用分支 | `integration/b-side-on-v0.147`（WIP；本轮本地提交见 `git log`；未推送/未合并 main/未打 tag/未重启 3090） |
@@ -23,6 +23,8 @@
 | v0.5-draft | 2026-12-22 | ①情况 E 首项：新增 `GET /api/contract-reviews/:id/report-data`（与下载同文件/SHA 的完整脱敏底稿 data）与 `InternalReportView.tsx` 人类可读内部报告全文页面（合同地图/八轴/履约链、发现与 A-B-C、拟写入条款、复核/追问/假设/未审、总体意见、尺度与门禁画像；只读、不写 DOCX）；UI 增加“查看内部审查报告全文（待核验）”按钮与弹层；新增 web 渲染测试与 report-data 断言。②用户 2026-12-22 决定：模型单次输出超上限的多 part 生成**不做**，只在 `finish_reason=length` 的错误信息留口子提示并明确失败（§5.10/§13.3）。 |
 | v0.6-draft | 2026-12-22 | 情况 E 另一项落地：`POST /api/contract-reviews/:id/supplement-preview`（逐项 question 答案→模型带已确认事实重审→私有 preview 目录；不登记、不改原记录）+ `POST /api/contract-reviews/:id/supplement-confirm`（确认预览→同一临时项目新登记 succeeded 审查记录，report_json.supplement 记来源/答案，幂等；原记录保留）；`llmReviewer` 的 `applySupplementContext` 把已确认事实追加到首条 user 消息；`SupplementReviewModal` 前端「补参数重审…」表单与预览/确认按钮。新增 Node 1 项「情况 E 补参数」流程测试。 |
 | v0.7-draft | 2026-12-22 | ①内部报告 Markdown 导出：`review_contract` 同时写 `审查底稿.md`（sanitized `render_markdown`），`download?kind=report_md` 返回 text/markdown+SHA；DTO `reportMarkdownAvailable`；UI“下载内部审查报告 Markdown（待核验）”。②入口位置按用户 2026-12-22 决定**交由 A 侧确定**：首页提示明确告知“入口展示位置由 A 侧确定（请 A 侧明确是否展示及放置位置）；A 侧明确前保持隐藏”，O-03/FR-4-06-06/§13.2/§16.1 同步。③“分段按需重读原文交互”未实现；定位为可选的 A2/真实长合同样本后再定的质量增强，不阻塞当前。 |
+
+| v0.8-draft | 2026-12-22 | 真实模型 A2 首跑（v0.7 prompt）暴露 full-fix 只改 1/5 处：4 条 finding 被模型标为 `advice_only`，其中 F2/F4 的 `options` 已写出完整改法却未落成 edits，F3 要删除条款但当前无 delete 动作。改为**「能改就改」**：协议/方法手册/prompt 要求可写成合同文字的 finding 必须 `replace`/`append` 并在 `edits` 给出无占位符 `revised`（可用合同现有要素起草默认方案并在 `questions`/`assumptions` 请律师确认）；`advice_only` 仅限确需当事人事实/纯商业选择/客观不可写回，且 `recommendation` 必须以「不写回原因：…」开头；`compile_draft` 增校验（full-fix 的 advice_only 缺该前缀即校验失败并反馈重答）。同一合成样本真实模型复跑：6 findings → 6 edits（5 replace + 1 append），6 w:ins、5 w:del、6 批注，清洁版无修订。未做：delete 动作、独立 HTML、A3/A4/A5。 |
 
 ## 1. 背景、目标与非目标
 
@@ -168,7 +170,7 @@
 - FR-4-05-02 `replace`：`target_quote` 必须逐字、唯一、完整句段、非表格、可编辑；`revised` 是完整替换文字；脚本按真实块区间+指纹写回。
 - FR-4-05-03 `append`：`revised` 为完整新增条款正文；工具统一锚定正文最后一条实质条款之后、签名/签署日期/“以下为签约”/“以上为标准条款…以下附属条款”等之前；同段内嵌签名先拆段；锚点/后缀指纹不符拒绝。
 - FR-4-05-04 不得写入报告标签、推理、优先级、A/B-C、finding 编号、模型元信息、Markdown；不得含 `【…】`/连续下划线等占位符；不得猜测未知事实。A/B/C 仅主方案对应文字可写回，`fallback/bottom_line` 永远留在内部。
-- FR-4-05-05 仅提示/商务决策/需追问/无需修改使用 `advice_only` 或 `no_change`，不产生 edit；红/橙发现不得 `no_change`。
+- FR-4-05-05 **full-fix 写回优先**：能写成合同条款文字的 finding 必须 `replace`（改现有完整句段）或 `append`（补缺失条款）并在 `edits` 给出 `revised`，不得只在 `options`/`recommendation` 给建议文字；需要选定金额、期限、比例等参数时，可起草以合同现有要素（如合同总价、交付日）为锚的明确默认方案并在 `assumptions`/`questions` 请律师确认，不得留占位符或编造事实。只有关键事实只能由当事人提供、纯商业取舍没有中性默认条款或客观不可写回（表格/复杂格式）时才用 `advice_only`，且 `recommendation` 必须以「不写回原因：…」开头；`no_change` 仅用于无需修改；红/橙发现不得 `no_change`。当前无 delete 动作：只能删除的条款用 `replace` 改写为边界明确的最小必要条款。
 - FR-4-05-06 结论可以没有任何可执行修订：此时 `outcome=no_revisions`，仅交付内部底稿，不生成 DOCX，不视为审查失败。
 
 ### 5.6 FR-4-06 报告与界面
@@ -323,7 +325,7 @@
 | `legal_basis_candidates` | 字符串数组；候选法条/标准待核验；红色且 `legality` 至少一条 |
 | `recommendation` | 非空、可行动；不替代方案与条款 |
 | `options` | 对象 `{primary, fallback?, bottom_line?}`；`primary`（A 争取）非空；红/橙必须另有 `fallback`（B 可谈）或 `bottom_line`（C 底线/替代）至少一档 |
-| `action` | `replace|append|advice_only|no_change`；红/橙不得 `no_change`；risk-only 只能 advice_only/no_change |
+| `action` | `replace|append|advice_only|no_change`；红/橙不得 `no_change`；risk-only 只能 advice_only/no_change；full-fix 下 `advice_only` 的 `recommendation` 必须以「不写回原因：…」开头（否则 `compile_draft` 校验失败并反馈）；能写成条款文字的必须 replace/append 并在 edits 给 revised |
 
 **`edits[]`**：
 
@@ -599,15 +601,16 @@
 | 层级 | 内容 | 现状 |
 |---|---|---|
 | A1 自动回归（桩/合成） | 构建、单元/集成测试、结构/证据/写回/通道隔离、JS DTO/UI 构建 | **通过（v0.6：含尺度 GateResolver、长合同分段/报告分节、人类可读报告页面、补参数重审流程桩测；多 part 生成按用户决定暂不做；真实模型未验）** |
-| A2 真实模型隔离评估 | 合成/公开脱敏样本，在隔离 `CASE_STORAGE_ROOT`、无真实客户数据；覆盖简单合同简写、门禁自动匹配、长合同/长输出分段加载；记录尝试次数、门禁适用/拒绝类别、耗时、token；由律师按方法/质量评阅 | **未开始** |
+| A2 真实模型隔离评估 | 合成/公开脱敏样本，在隔离 `CASE_STORAGE_ROOT`、无真实客户数据；覆盖简单合同简写、门禁自动匹配、长合同/长输出分段加载；记录尝试次数、门禁适用/拒绝类别、耗时、token；由律师按方法/质量评阅 | **进行中：1 份合成样本真实模型首跑（v0.7，5 findings 仅 1 replace）→ v0.8 prompt 复跑（6 findings → 6 edits）通过；未律师评阅、仍非验收** |
 | A3 浏览器 UI | 真实 Chrome 走查新文案/隐藏入口/下载/转正/失败/无修订成功状态，console/pageerror=0 | **脚本未适配，未执行** |
 | A4 桌面 Word/WPS | 修订版/清洁版在桌面逐项接受/拒绝、目视、打印/保存；MAT-02/04 等 | **未开始** |
 | A5 律师业务验收 | 真实/脱敏合同、法条核验、风险接受、签发认可；用户验收签字 | **未开始** |
 
-### 14.2 A1 自动回归现状（2026-12-22 v0.6：复核/情况 B/C/E + 补参数重审流程；本地实测）
+### 14.2 A1 自动回归现状（2026-12-22 v0.8：复核/情况 B/C/E + 补参数重审 + v0.8 full-fix 写回门禁；本地实测）
 
 - `pnpm build` exit 0；本轮全量 `pnpm test:all`：服务端 **647/647**、Web **126/126**、Legal MCP **4/4**、Python 委托生成器 **141/141**、执行计算 **1/1**、module7 **PASS**（v0.5 646/126 之后新增 Node「情况 E 补参数」1 项；较 238fd43 的 642/124 累计 +5/+2）。
-- 技能定向整组 **71/71 OK**：`test_llm_review` **26/26**（v0.3 尺度 5 项 + v0.4 长合同 manifest/分段 prompt/分段校验/报告分节/挂载 manifest 5 项）+ `test_clause_reviews` 7 + `test_docx_redliner` 26 + `test_wps` 12；`skill_selftest.py` errors=0。
+- 技能定向整组 **72/72 OK**：`test_llm_review` **27/27**（v0.3 尺度 5 项 + v0.4 长合同 manifest/分段 prompt/分段校验/报告分节/挂载 manifest 5 项 + v0.8 full-fix/advice_only 原因前缀校验 1 项）+ `test_clause_reviews` 7 + `test_docx_redliner` 26 + `test_wps` 12；`skill_selftest.py` errors=0。
+- v0.8 真实模型 A2（隔离实例、合成 S1 样本）：首跑（旧 prompt）105s→succeeded，5 findings/仅1 replace；修后复跑 106s→succeeded，6 findings→6 edits（5 replace+1 append），6 w:ins/5 w:del/6 批注，清洁版无修订；仍只此 1 份样本、未律师评阅。详见 `docs/acceptance/2026-12-22/M4_A2_REAL_MODEL_2026-12-22.md`。
 - Node `contractReviewLlm.test.ts` **12/12**（测试桩）：v0.3 的 10 项 + 长合同 1 项（另加 report-data 端点断言）+ v0.6「情况 E 补参数」1 项（questions 答案→supplement-preview 不登记→supplement-confirm 新记录/幂等）；Web `contractReviewPrivacyWiring.test.ts` 1 项 + v0.5 `internalReportView.test.ts` 1 项（人类可读报告渲染断言）。
 - 既有旧规则 `contractReviewService.test.ts` 等显式 `rules` 回归通过；`test_rules` 34 项中 1 项既有 macOS `/var` vs `/private/var` 路径断言未改（不在 pnpm 门禁内）。
 - 说明：以上全为桩/合成，不含真实模型、Chrome 或 Word/WPS 桌面验证；`pnpm test:all` 退出码以本地命令日志为准（/private/tmp 日志未入库）。
@@ -711,4 +714,4 @@
 - 新对话接手：[HANDOVER_NEXT_CHAT_M4_2026-12-22.md](../handover/HANDOVER_NEXT_CHAT_M4_2026-12-22.md) §八/§九。
 - 模块 4 交接：[HANDOVER_M4_2026-12-21.md](../handover/HANDOVER_M4_2026-12-21.md) §十四—§十六；版本说明：[VERSION_NOTES_M4_2026-12-21.md](../handover/VERSION_NOTES_M4_2026-12-21.md) §十一—§十三。
 - 历史证据目录 `docs/acceptance/2026-12-21/` 等仅作旧规则/旧写回/旧方法论验证历史，不冒充 LLM 主审真实模型验收。
-- 本 SPEC 现为 **v0.7-draft**（v0.3 复核/情况 B + 情况 C 长合同分段/报告分节 + 情况 E 人类可读内部报告页面、逐项补参数→重审预览→确认计划→写回 + 内部报告 Markdown 导出；均已桩测通过；模型单次输出超限时的多 part 生成按用户 2026-12-22 决定暂不做、仅留口子提示；入口位置交由 A 侧确定；真实模型未验证）。后续修改继续更新版本与修订记录；实际实现变更按仓库纪律本地提交/构建/测试，远端/发布/重启按用户指示。
+- 本 SPEC 现为 **v0.8-draft**（v0.3 复核/情况 B + 情况 C 长合同分段/报告分节 + 情况 E 人类可读内部报告页面、逐项补参数→重审预览→确认计划→写回 + 内部报告 Markdown 导出 + v0.8 full-fix 写回优先/advice_only 原因前缀门禁；均已桩测通过；v0.8 另完成 1 份合成样本真实模型 A2 首跑与复跑，未律师评阅；模型单次输出超限时的多 part 生成按用户 2026-12-22 决定暂不做、仅留口子提示；入口位置交由 A 侧确定）。后续修改继续更新版本与修订记录；实际实现变更按仓库纪律本地提交/构建/测试，远端/发布/重启按用户指示。

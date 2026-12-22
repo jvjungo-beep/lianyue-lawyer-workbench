@@ -153,7 +153,7 @@ class LlmReviewTests(unittest.TestCase):
                  'agreed_consequence': '如约定有效，可能由签订地法院管辖。',
                  'statutory_analysis': '协议管辖需符合法定连接点与形式要求，是否有效待律师核验。',
                  'legal_basis_candidates': ['《中华人民共和国民事诉讼法》关于协议管辖的条文（候选，待核验）'],
-                 'recommendation': '结合谈判地位考虑改为被告住所地或乙方所在地法院，并核实合法性。',
+                 'recommendation': '不写回原因：是否变更管辖属于谈判与商业取舍，需当事人决定，当前不改正文；可考虑改为被告住所地或乙方所在地法院，并核实合法性。',
                  'options': {'primary': '协商改为被告住所地或乙方所在地有实际联系的法院。', 'fallback': '保持现有条款但核实签订地及管辖有效性。', 'bottom_line': '若无法修改，评估异地诉讼成本并接受或放弃交易。'},
                  'action': 'advice_only'},
                 {'id': 'F5', 'priority': 'yellow', 'category': '标的与质量', 'title': '质量标准与验收依据不明确',
@@ -164,7 +164,7 @@ class LlmReviewTests(unittest.TestCase):
                  'agreed_consequence': '只能依法律补充解释质量标准，争议风险较高。',
                  'statutory_analysis': '质量要求不明确时可能依法律关于质量条款补充规则处理；是否构成瑕疵及救济待律师核验。',
                  'legal_basis_candidates': ['《中华人民共和国民法典》关于买卖合同标的物质量及瑕疵责任的条文（候选，待核验）'],
-                 'recommendation': '先向经办人确认设备成色、检测标准及验收方式，再决定是否补充修订。',
+                 'recommendation': '不写回原因：设备成色、检测标准及验收方式依赖当事人提供的未知事实，起草具体质量指标会编造事实；先向经办人确认后再决定是否补充修订。',
                  'options': {'primary': '在附件写明成色、型号规格、质量等级、检验方法与验收单。', 'fallback': '至少约定到货外观/功能验收期限及不合格处理。', 'bottom_line': '交付前封样并留存现状照片、试机记录，避免口头承诺。'},
                  'action': 'advice_only'},
             ],
@@ -204,7 +204,7 @@ class LlmReviewTests(unittest.TestCase):
     def test_prompt_is_guided_by_protocol_and_contains_real_blocks(self):
         self.assertEqual(self.prompt['protocol_version'], lr.PROTOCOL_VERSION)
         system, user = self.prompt['messages'][0]['content'], self.prompt['messages'][1]['content']
-        for phrase in ('读懂交易', '实质审查', '法律分析', '起草修订', '三种换位自我复核', '不得把关键词命中', 'advice_only', 'questions',
+        for phrase in ('读懂交易', '实质审查', '法律分析', '起草修订', '三种换位自我复核', '不得把关键词命中', 'advice_only', 'questions', '不写回原因', '能改就改',
                        '四大功能', '三比对', '假设—处置', '可履行、可证明、可救济、可退出', 'A 争取', '红色/阻断'):
             self.assertIn(phrase, system)
         self.assertIn('role（审查立场）：乙方', user)
@@ -342,6 +342,15 @@ class LlmReviewTests(unittest.TestCase):
         md = rw.render_markdown(data)
         self.assertIn('未提出可执行修订', md)
         self.assertIn('仅提示/建议', md)
+
+    def test_full_fix_advice_only_requires_reason_prefix(self):
+        draft = self.base_draft()
+        draft['findings'] = [f for f in draft['findings'] if f['id'] in ('F4', 'F5')]
+        draft['edits'] = []
+        draft['findings'][0]['recommendation'] = '建议协商修改法院管辖。'
+        joined = self.assert_invalid(draft, '不写回原因')
+        self.assertIn('advice_only', joined)
+        self.assertIn('必须改为 replace/append', joined)
 
     def assert_invalid(self, draft, expected, role='乙方', mode='full-fix'):
         result, errors = lr.compile_draft(self.source, draft, role, mode, '测试模型桩')

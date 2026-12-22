@@ -144,7 +144,7 @@ function baseDraft(): Record<string, unknown> {
         agreed_consequence: '如约定有效，可能由签订地法院管辖。',
         statutory_analysis: '协议管辖需符合法定连接点与形式要求，是否有效待律师核验。',
         legal_basis_candidates: ['《中华人民共和国民事诉讼法》关于协议管辖的条文（候选，待核验）'],
-        recommendation: '结合谈判地位评估是否协商改为被告住所地或乙方所在地法院。',
+        recommendation: '不写回原因：是否变更管辖属于谈判与商业取舍，需当事人决定；结合谈判地位评估是否协商改为被告住所地或乙方所在地法院。',
         options: { primary: '改为被告住所地或乙方所在地有实际联系的法院。', fallback: '保留条款但核实签订地及管辖有效性。', bottom_line: '无法修改则评估异地诉讼成本后决定接受或放弃。' },
         action: 'advice_only' }
     ],

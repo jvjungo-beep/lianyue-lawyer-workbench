@@ -139,7 +139,7 @@ def build_prompt(source_file, role='通用', mode='full-fix', type_hint='', revi
     if mode == 'risk-only':
         lines.append('- 本次为 risk-only：edits 必须为空数组；findings 的 action 只能是 advice_only 或 no_change。')
     else:
-        lines.append('- 本次为 full-fix：可以按协议给出 advice_only/no_change，也可以对确有必要且可验证的修改给出 replace/append；如果合同无需修改，不要为了产出修订而改写。')
+        lines.append('- 本次为 full-fix（能改就改）：逐条判断 findings 能否写成合同条款文字；能写出的必须用 replace/append 在 edits 中给出可直接使用的 revised，不得只写在 options/recommendation 里当 advice_only；能改而故意不改会被校验退回。确需当事人提供事实、纯商业选择或客观不可写回时，才用 advice_only，且 recommendation 必须以「不写回原因：」开头。仍不得为凑数改无误条款、编造未知事实或写占位符；合同无需修改时不要造修订。')
     lines += ['', '合同正文块（每行一个 JSON 对象；只能引用这些 block_id）：']
     lines += [json.dumps(b, ensure_ascii=False) for b in public_blocks]
     return {
@@ -267,6 +267,7 @@ def build_segment_prompt(source_file, role='通用', mode='full-fix', type_hint=
         '- findings[].block_ids / quote / target_quote 只能引用本段正文块；quote/target_quote 必须逐字且唯一，不能伪造或跨段摘引。',
         '- 本段若没有实质问题，findings 可为空数组；不要为凑数生造问题或修订。',
         '- 每段结果只是候选：全局合议阶段会合并、去重、补全，并最终输出完整协议 JSON。',
+        '- full-fix 下能写成合同条款的必须给 replace/append 及对应 edits（revised 必须可直接使用、不含占位符）；仅确实无法安全写成文字的才 advice_only，并在 recommendation 开头写「不写回原因：…」。',
     ]
     return {
         'success': True,
@@ -343,7 +344,7 @@ def build_synthesis_prompt(source_file, role='通用', mode='full-fix', type_hin
         '1. 合并全部段的 findings/edits/questions；去重、合并相反或重复发现，检查跨段术语、义务—责任、金额—时间、文件链一致性，补足跨段/全局遗漏与整体问题。',
         '2. 形成统一的 A/B-C、self_review（对方/裁判者/履行人员/一致性）、questions、assumptions、not_reviewed、recommended_next_step、overall_conclusion。',
         '3. 最终 output 必须是完整协议 JSON（顶层 applicability、contract_understanding 全字段、findings、edits、self_review、questions、assumptions、not_reviewed、recommended_next_step、overall_conclusion），不是分段 JSON。',
-        '4. 保留分段 finding 的业务含义；id 全局唯一且合法（可保留如 S01-F1，或全局重编但 ≤32 字符）。每个 replace/append finding 恰好一条 edit；advice_only/no_change 不得有 edit。',
+        '4. 保留分段 finding 的业务含义；id 全局唯一且合法（可保留如 S01-F1，或全局重编但 ≤32 字符）。每个 replace/append finding 恰好一条 edit；advice_only/no_change 不得有 edit；full-fix 下能写成条款的必须给出 edit，advice_only 必须在 recommendation 开头写「不写回原因：…」。',
         '5. quote/target_quote 必须逐字来自 manifest 中真实 block_id 的原文（可以引用任一段的 block），且所列块中合计唯一命中；不能凭印象改写引文。不确定时保留分段结果原 quote。',
         '6. 不得因为分段而遗漏实质发现、删除方案或压缩分析；不得直接拼接相互矛盾的结论，必须合并为统一结论。',
         '7. 不得编造未在分段结果或原文中出现的事实、金额、日期、条款；需确认的写入 questions/assumptions。',
@@ -757,6 +758,8 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         if priority == 'red' and issue_nature == 'legality' and not candidates:
             errors.append(f'{path}.legal_basis_candidates: priority=red 且 issue_nature=legality 必须给出至少一条候选法律/标准依据（待核验）')
         recommendation = need_str(item.get('recommendation'), path + '.recommendation', max_len=4000)
+        if mode == 'full-fix' and action == 'advice_only' and not recommendation.startswith('不写回原因'):
+            errors.append(f'{path}.recommendation: full-fix 模式下 advice_only 必须在开头写「不写回原因：…」，说明为何不能写成 replace/append 的合同条款文字；能写成可直接使用条款的必须改为 replace/append 并在 edits 给出 revised（不得只把改法写在 options/recommendation 里）')
         raw_options = item.get('options')
         if not isinstance(raw_options, dict):
             errors.append(f'{path}.options: 必须是对象（primary/fallback/bottom_line）')
