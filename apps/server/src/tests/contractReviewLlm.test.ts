@@ -15,7 +15,7 @@ process.env.KINGLEX_DATA_ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpd
 const { createApp } = await import('../index.js');
 const { closeDb, getDb } = await import('../db.js');
 const { closeAllCaseWatchers } = await import('../caseManager.js');
-const { ContractReviewError, submitContractReview } = await import('../modules/contractReview/contractReviewService.js');
+const { ContractReviewError, assertContractOutputInsideProject, submitContractReview } = await import('../modules/contractReview/contractReviewService.js');
 const { __setContractReviewCompletionForTests } = await import('../modules/contractReview/llmReviewer.js');
 type ReviewChatMessage = import('../modules/contractReview/llmReviewer.js').ReviewChatMessage;
 
@@ -376,6 +376,13 @@ test('模型通道不可用或无效引擎：明确拒绝且不创建临时项�
   assert.equal(unavailable.statusCode, 503);
   assert.equal(unavailable.code, 'CONTRACT_LLM_UNAVAILABLE');
   assert.equal(tempCount(), before);
+  const badFormatWhileUnavailable = await submitContractReview({
+    fileName: 'not-a-contract.txt', buffer: Buffer.from('not a docx'), role: '甲方', mode: 'full-fix'
+  }).then(() => null, (error) => error);
+  assert.ok(badFormatWhileUnavailable instanceof ContractReviewError);
+  assert.equal(badFormatWhileUnavailable.statusCode, 400);
+  assert.equal(badFormatWhileUnavailable.code, 'CONTRACT_FORMAT_INVALID');
+  assert.equal(tempCount(), before, 'G-01 输入校验先于 G-02 模型预检：格式错误报 400，不报模型不可用 503，也不建记录');
   __setContractReviewCompletionForTests(undefined);
   const invalidEngine = await submitContractReview({ fileName: 'bad-engine.docx', buffer: await makeContract(), role: '甲方', mode: 'full-fix', reviewEngine: 'auto' as never }).then(() => null, (error) => error);
   assert.ok(invalidEngine instanceof ContractReviewError);
@@ -398,4 +405,33 @@ test('显式 rules 仅作为旧辅助路径仍可运行；报告与记录标注�
   const listed = await app.inject({ method: 'GET', url: `/api/contract-reviews?tempProjectId=${record.tempProjectId}` });
   assert.equal((listed.json().reviews as Array<Record<string, unknown>>)[0].reviewEngine, 'rules');
   assert.equal(record.risks.every((risk) => risk.origin === undefined), true, '旧规则条目不会被冒充为 LLM 发现');
+});
+
+test('G-15：声明的修订版/清洁版 DOCX 不存在时映射为 422 输出缺失错误（而非 500）', async () => {
+  const outputRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-contract-review-output-')));
+  try {
+    for (const missingCode of ['CONTRACT_REDLINE_MISSING', 'CONTRACT_CLEAN_INVALID'] as const) {
+      let failure: unknown = null;
+      try { assertContractOutputInsideProject(outputRoot, path.join(outputRoot, 'does-not-exist.docx'), missingCode); } catch (error) { failure = error; }
+      assert.ok(failure instanceof ContractReviewError);
+      assert.equal(failure.statusCode, 422);
+      assert.equal(failure.code, missingCode);
+    }
+    const inside = path.join(outputRoot, 'present.docx');
+    fs.writeFileSync(inside, 'placeholder');
+    assert.doesNotThrow(() => assertContractOutputInsideProject(outputRoot, inside, 'CONTRACT_REDLINE_MISSING'));
+    const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-contract-review-outside-')));
+    try {
+      fs.writeFileSync(path.join(outside, 'escape.docx'), 'placeholder');
+      let escape: unknown = null;
+      try { assertContractOutputInsideProject(outputRoot, path.join(outside, 'escape.docx'), 'CONTRACT_REDLINE_MISSING'); } catch (error) { escape = error; }
+      assert.ok(escape instanceof ContractReviewError);
+      assert.equal(escape.statusCode, 422);
+      assert.equal(escape.code, 'CONTRACT_OUTPUT_ESCAPE');
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(outputRoot, { recursive: true, force: true });
+  }
 });

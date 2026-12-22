@@ -381,7 +381,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                   className="block w-full cursor-pointer rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 file:mr-2 file:cursor-pointer file:rounded file:border-0 file:bg-white file:px-2 file:py-1 file:text-xs file:text-slate-700"
                 />
                 {file && <div className="mt-1 truncate text-[11px] text-slate-500">已选：{file.name}（{(file.size / 1024).toFixed(1)} KB）</div>}
-                <div className="mt-1 text-[11px] text-slate-400">仅接受 .docx，单个文件 ≤ 30 MiB；仅本地处理，原件只读，输出写入本机临时项目目录，不进入同步盘。</div>
+                <div className="mt-1 text-[11px] text-slate-400">仅接受 .docx，单个文件 ≤ 30 MiB；正文会发往当前配置的文本模型通道（受隐私模式约束，本地/云端以模型设置为准）；原件只读，输出写入本机临时项目目录，不进入同步盘。</div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>

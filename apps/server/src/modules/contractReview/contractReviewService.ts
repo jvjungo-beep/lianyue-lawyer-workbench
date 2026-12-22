@@ -39,6 +39,35 @@ export class ContractReviewError extends Error {
   }
 }
 
+export type ContractReviewOutputMissingCode = 'CONTRACT_REDLINE_MISSING' | 'CONTRACT_CLEAN_INVALID';
+
+/**
+ * G-15 output-location gate: the declared redline/clean DOCX must exist and its real path
+ * must stay inside the current temp project. A missing file maps to the contracted 422
+ * error (not a generic 500 wrapped from fs.realpathSync ENOENT); an escaping path is 422
+ * CONTRACT_OUTPUT_ESCAPE. Exported for the deterministic unit test.
+ */
+export function assertContractOutputInsideProject(outputsRoot: string, target: string, missingCode: ContractReviewOutputMissingCode): void {
+  // Python 的 Path.resolve() 会展开 macOS /tmp -> /private/tmp 等符号链接；
+  // 这里用真实路径比较，避免合法的报告/修订版被误判为“逃出临时项目目录”。
+  let realTarget: string;
+  try {
+    realTarget = fs.realpathSync(target);
+  } catch {
+    throw new ContractReviewError(
+      missingCode === 'CONTRACT_REDLINE_MISSING'
+        ? '合同审查声明的修订版 DOCX 不存在，拒绝登记'
+        : '合同审查声明的清洁版 DOCX 不存在，拒绝登记',
+      422,
+      missingCode
+    );
+  }
+  const rel = path.relative(outputsRoot, realTarget);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new ContractReviewError('合同审查输出路径超出临时项目目录，拒绝登记', 422, 'CONTRACT_OUTPUT_ESCAPE');
+  }
+}
+
 export interface SubmitContractReviewInput {
   fileName: string;
   buffer: Buffer;
@@ -396,18 +425,6 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
     throw new ContractReviewError("审查方式只能是 llm（模型主审，默认）或 rules（旧规则筛查，仅辅助/兼容）", 400, 'CONTRACT_REVIEW_ENGINE_INVALID');
   }
   const engine: ContractReviewEngine = requestedEngine;
-  let llmCompletion: ContractReviewCompletion | null = null;
-  let reviewerLabel = '';
-  if (engine === 'llm') {
-    // Model availability is checked before any temp project/review row is created.
-    // A missing model or privacy block fails explicitly; it never falls back to rules.
-    const resolved = resolveContractReviewCompletion();
-    if (!resolved.complete) {
-      throw new ContractReviewError(resolved.blockedMessage || '文本模型通道不可用，无法发起 LLM 主审', 503, 'CONTRACT_LLM_UNAVAILABLE');
-    }
-    llmCompletion = resolved.complete;
-    reviewerLabel = resolved.label;
-  }
   const originalName = safeFileComponent(input.fileName || '合同.docx');
   if (path.extname(originalName).toLowerCase() !== '.docx') {
     throw new ContractReviewError('合同审查当前仅接受 .docx 合同（旧 .doc/.wps 请先转换）', 400, 'CONTRACT_FORMAT_INVALID');
@@ -417,6 +434,19 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
   const requiredScript = engine === 'llm' ? 'llm_review.py' : 'risk_engine.py';
   if (!fs.existsSync(path.join(CONTRACT_SKILL_ROOT, 'scripts', requiredScript))) {
     throw new ContractReviewError('未找到合同审查技能脚本，无法执行本次审查', 500, 'CONTRACT_SKILL_MISSING');
+  }
+  let llmCompletion: ContractReviewCompletion | null = null;
+  let reviewerLabel = '';
+  if (engine === 'llm') {
+    // Input validation (G-01) runs before the model precheck (G-02); both still run
+    // before any temp project/review row is created, so a missing model or privacy
+    // block fails explicitly without falling back to rules or writing the database.
+    const resolved = resolveContractReviewCompletion();
+    if (!resolved.complete) {
+      throw new ContractReviewError(resolved.blockedMessage || '文本模型通道不可用，无法发起 LLM 主审', 503, 'CONTRACT_LLM_UNAVAILABLE');
+    }
+    llmCompletion = resolved.complete;
+    reviewerLabel = resolved.label;
   }
 
   const db = getDb();
@@ -534,14 +564,7 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
     const redlinePath = typeof redline.path === 'string' && redline.path ? path.resolve(redline.path) : '';
     const cleanPath = typeof clean.path === 'string' && clean.path ? path.resolve(clean.path) : '';
     const outputsRoot = fs.realpathSync(projectRoot);
-    const assertInsideOutputs = (target: string) => {
-      // Python 的 Path.resolve() 会展开 macOS /tmp -> /private/tmp 等符号链接；
-      // 这里用真实路径比较，避免合法的报告/修订版被误判为“逃出临时项目目录”。
-      const rel = path.relative(outputsRoot, fs.realpathSync(target));
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-        throw new ContractReviewError('合同审查输出路径超出临时项目目录，拒绝登记', 422, 'CONTRACT_OUTPUT_ESCAPE');
-      }
-    };
+    const assertInsideOutputs = (target: string, missingCode: ContractReviewOutputMissingCode) => assertContractOutputInsideProject(outputsRoot, target, missingCode);
     let tracked = { insertions: 0, deletions: 0, comments: 0 };
     let redlineSha = '';
     let cleanSha = '';
@@ -564,7 +587,8 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
         if (!redlinePath || !cleanPath) {
           throw new ContractReviewError('LLM 审查声称已写回修订但未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
         }
-        for (const target of [redlinePath, cleanPath]) assertInsideOutputs(target);
+        assertInsideOutputs(redlinePath, 'CONTRACT_REDLINE_MISSING');
+        assertInsideOutputs(cleanPath, 'CONTRACT_CLEAN_INVALID');
         const declaredEdits = Array.isArray(data.edits) ? data.edits as Array<Record<string, unknown>> : [];
         const hasReplace = declaredEdits.some((edit) => edit && edit.action === 'replace');
         tracked = assertRealTrackedChanges(redlinePath, cleanPath, { requireDeletion: hasReplace });
@@ -588,7 +612,8 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
       if (!redlinePath || !cleanPath) {
         throw new ContractReviewError('合同审查技能未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
       }
-      for (const target of [redlinePath, cleanPath]) assertInsideOutputs(target);
+      assertInsideOutputs(redlinePath, 'CONTRACT_REDLINE_MISSING');
+      assertInsideOutputs(cleanPath, 'CONTRACT_CLEAN_INVALID');
       tracked = assertRealTrackedChanges(redlinePath, cleanPath);
       if (sha256File(originalPath) !== originalSha) {
         throw new ContractReviewError('合同审查过程中原件摘要发生变化，拒绝登记修订成果', 409, 'CONTRACT_SOURCE_CHANGED');
