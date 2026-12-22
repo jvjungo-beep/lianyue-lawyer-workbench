@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import type { SendFileParams } from '../wechatChannel/ilinkClient.js';
+import { makeFileLink } from './helpers/winCompat.js';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-file-delivery-test-'));
 process.env.WECHAT_CHANNEL_DATA_ROOT = tmpRoot;
@@ -194,6 +195,18 @@ test('预览返回 PDF 内容，路径白名单拒绝暂存区外的文件', () 
   assert.equal(preview.buffer.subarray(0, 5).toString('latin1'), '%PDF-');
   assert.throws(() => resolveWechatFile('evil'), /不在微信暂存区/);
   assert.throws(() => previewWechatFile('missing-id'), /文件不存在/);
+
+  const outside = path.join(tmpRoot, 'outside-secret.pdf');
+  const linked = path.join(dir, 'linked-secret.pdf');
+  fs.writeFileSync(outside, PDF);
+  makeFileLink(outside, linked);
+  const linkedState = readState();
+  linkedState.downloadedFiles.push({
+    id: 'linked-secret', fileName: 'linked-secret.pdf', filePath: linked,
+    size: PDF.length, downloadedAt: new Date().toISOString(), sourceUrl: ''
+  });
+  writeState(linkedState);
+  assert.throws(() => resolveWechatFile('linked-secret'), /已不存在|不在微信暂存区/);
 });
 
 test('历史无扩展名下载文件补扩展名并补登记', () => {
@@ -358,10 +371,24 @@ test('发送原件优先回到文件来源聊天，失败不返回成功', async
   assert.equal(sent.ok, true);
   assert.equal(sent.messageId, 'manual-media-1');
   assert.equal(media[0].to, 'wx-original-owner');
-  assert.equal(media[0].filePath, abs);
+  assert.equal(media[0].filePath, fs.realpathSync(abs));
   const failed = await sendWechatOriginalToWechat('manual-original', async () => {
     throw new Error('模拟附件接口失败');
   });
   assert.equal(failed.ok, false);
   assert.match(failed.message, /原件发送失败：模拟附件接口失败/);
+
+  const unknown = readState();
+  unknown.lastFromUserId = 'wx-other-user';
+  unknown.downloadedFiles = unknown.downloadedFiles.map((item) => ({ ...item, fromUserId: undefined }));
+  writeState(unknown);
+  let called = false;
+  const refused = await sendWechatOriginalToWechat('manual-original', async () => {
+    called = true;
+    return { messageId: 'must-not-send', filekey: 'must-not-send' };
+  });
+  assert.equal(refused.ok, false);
+  assert.match(refused.message, /未记录来源微信/);
+  assert.match(refused.message, /不会改用最近联系人/);
+  assert.equal(called, false, '来源不明时不得调用 iLink');
 });

@@ -27,4 +27,6 @@ test('最近下载文件卡片已接发送原件按钮和真实 API', () => {
   assert.match(source, /发送原件到微信/);
   assert.match(source, /onClick=\{\(\) => void sendOriginal\(item\.id\)\}/);
   assert.match(source, /api\.wechatSendOriginal\(id\)/);
+  assert.match(source, /disabled=\{busy \|\| !item\.fromUserId\}/);
+  assert.match(source, /未记录来源微信，不能安全回发/);
 });
