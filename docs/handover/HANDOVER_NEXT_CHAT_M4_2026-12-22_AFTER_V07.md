@@ -118,7 +118,16 @@
 
 ---
 
-（本文件由 2026-12-22 14:3x 会话创建；v0.8 增补于 16:0x 会话，v0.9 增补于 17:2x 会话。之前详细上下文见同名旧文件。）
+（本文件由 2026-12-22 14:3x 会话创建；v0.8 增补于 16:0x 会话，v0.9 增补于 17:2x 会话，A2/A3/A4 结果增补于 20:0x 会话。之前详细上下文见同名旧文件。）
+
+## 10. A2 批跑 / A3 UI 走查 / A4 状态（2026-12-22 20:0x）
+
+- **A2 真实模型批跑（7 份公开/合成各 1 次，隔离 PORT 3240）**：`docs/acceptance/2026-12-22/A2_REAL_MODEL_BATCH_2026-12-22.md`。结果：**仅 S1fill/S1 两份成功**（121s/156s，standard；6/8 findings；各 applied 5）；**S2（115s）、L1（548s）、L2（313s）`finish_reason=length`**（`maxOutputTokens=16384`；L1/L2 分段 map 全完成，死于 global_synthesis）；S3 是 HTML 转存坏样本（4 block，含 lawtime 网站导航/下载字样）3 次缺 contract_understanding 字段 422，不计产品结论；L3 客户端 300s 超时后服务被停，DB 仍 running，未取得结局。**A2 未通过**。下一步先做最小实验：`maxOutputTokens` 16384→32768 复跑 S2/L1；不行再议缩输出或全局合议分 part（会推翻此前“多 part 不做”的决定，需用户拍板）。
+- **A3 真实 Chrome UI 走查**：`docs/acceptance/2026-12-22/A3_UI_WALKTHROUGH_2026-12-22.md`；新脚本 `scripts/acceptance/ui-contract-llm-flow.mjs`。隔离 PORT 3241、LEDGER_ROOT=...、S1fill 真模型：21/21 PASS、console/pageerror=0、upload 141s；review `crev_44f12710a7884c90` succeeded standard（5 findings, replace3/delete1/append1, applied4/appended1）；两份 DOCX 浏览器下载与 API SHA 一致，解包 redline ins4/del4/comment5、clean 无修订；report-data 弹层可开；补参数预览不改记录，确认后新记录 `crev_1ca5dfc06c504ea2` succeeded，DB report_json.supplement source 指向原记录；原记录保留。
+- **A4 Word/WPS 未做（阻塞）**：`cua.getCapabilities()` 显示 `sessionLocked: true`（同时 screenRecording:false）。按照 computer-use 规则不能发送 UI 操作；本机有 `/Applications/wpsoffice.app`、没有 Microsoft Word。**需要用户解锁桌面会话后再跑 WPS 桌面验收**。
+- 本轮新增/修改：`scripts/acceptance/ui-contract-llm-flow.mjs`（新增）、两份 `docs/acceptance/2026-12-22/` 报告、SPEC 报表状态/修订记录更新。生产代码未改。Dirty? 见 git log；未 push/未打 tag/未重启 3090。
+- A2 批跑证据：`/private/tmp/lianyue-m4-a2-batch-2026-12-23/{out,summary.json,storage/.litigation-harness.db,server.log}`；A3 证据：`/private/tmp/lianyue-m4-a3-2026-12-22/out/`（6 张截图、a3-ui-report.json、downloads/）、`ledger/.litigation-harness.db`。
+- 提醒：A2 未通过前不要称“主要功能可用/验收”；A4 桌面会话解锁后按 A2 报告后约定继续。
 
 ## 9. v0.9 增补（2026-12-22 17:2x，WIP，未验收）
 

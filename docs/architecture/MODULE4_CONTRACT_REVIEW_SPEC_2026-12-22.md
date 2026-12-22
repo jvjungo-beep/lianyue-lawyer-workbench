@@ -26,6 +26,7 @@
 
 | v0.8-draft | 2026-12-22 | 真实模型 A2 首跑（v0.7 prompt）暴露 full-fix 只改 1/5 处：4 条 finding 被模型标为 `advice_only`，其中 F2/F4 的 `options` 已写出完整改法却未落成 edits，F3 要删除条款但当前无 delete 动作。改为**「能改就改」**：协议/方法手册/prompt 要求可写成合同文字的 finding 必须 `replace`/`append` 并在 `edits` 给出无占位符 `revised`（可用合同现有要素起草默认方案并在 `questions`/`assumptions` 请律师确认）；`advice_only` 仅限确需当事人事实/纯商业选择/客观不可写回，且 `recommendation` 必须以「不写回原因：…」开头；`compile_draft` 增校验（full-fix 的 advice_only 缺该前缀即校验失败并反馈重答）。同一合成样本真实模型复跑：6 findings → 6 edits（5 replace + 1 append），6 w:ins、5 w:del、6 批注，清洁版无修订。未做：delete 动作、独立 HTML、A3/A4/A5。 |
 | v0.9-draft | 2026-12-22 | 用户 17:14 指出：**民事二手买卖里不应有“公安配合”条款；条款不是越全越好**。v0.8 的“能改就改”矫枉过正：模型把第八条公安协助追诉的模板残留缩窄改写成保留版。v0.9 修正：①新增 `delete` 动作（schema `replace|append|delete|advice_only|no_change`；`delete` 用 `block_id`+`target_quote` 定位、不填 `revised`，redliner 生成真实 `w:del` 并去掉清洁版对应文字；`applied` 计入 delete，clean 接受后删除生效；仅删除时允许无 w:ins；补 Python/Node 测试）；②协议/方法手册/prompt 改为**该改才改、改到位**：与交易无关/自相矛盾/模板误植的整条款用 delete 真正删除，不得为“有 edit”改写成保留版，也不得补出不存在的场景；确需改才 replace/append，金额/期限默认方案必须克制并写入 questions/assumptions，不得加码堆砌；确无需修改用 no_change；advice_only 仅限确不能安全写成文字并须写明「不写回原因：…」。③同一样本真实模型复跑：6 findings → delete 1 + replace 4 + append 1（applied 5/appended 1），w:ins=5、w:del=5、批注=6；清洁版第八条与“公安”字样消失；不再重写保留公安条款。仍未律师评阅、未 A3/A4/A5 验收。 |
+| v0.9-draft（A2 批跑补记） | 2026-12-22 | A2 真实模型 7 份批量：S1fill/S1 成功（121s/156s，standard，6/8 findings；各 5 applied）；S2 115s、L1 548s、L2 313s 均 `finish_reason=length`（16,384 maxOutputTokens，L1/L2 已分段但 global_synthesis 超限）；S3 为 HTML 转存坏样本（4 block，含网站导航）3 次校验缺 contract_understanding 字段 422；L3 客户端 300s 超时、服务被停仍 running。**A2 未通过**；下一步先实验提升 maxOutputTokens 或缩输出/改分 part，再复跑。A3 已 21/21 通过（一条真实模型 Chrome 主链 + 补参数链，console/pageerror=0）；A4 本机有 WPS，但桌面会话锁定，未执行。 |
 
 ## 1. 背景、目标与非目标
 
@@ -577,9 +578,9 @@
 
 ### 13.2 尚未实现/未验证（不得宣称已具备）
 
-1. **审查尺度自适应/门禁自动匹配（§5.9、§8.5）**：v0.3 已实现情况 B（`review_scale.py` / `applicability` / `reviewScale` / `gate_profile` / concise、deep 门禁 / 自动升级重验），桩测通过；**阈值校准与真实模型遵循率未验证**，A2 仍待做。
+1. **审查尺度自适应/门禁自动匹配（§5.9、§8.5）**：v0.3 已实现情况 B（`review_scale.py` / `applicability` / `reviewScale` / `gate_profile` / concise、deep 门禁 / 自动升级重验），桩测通过；**阈值校准与真实模型遵循率未验证**，A2 已开始，但 7 份批跑未通过（仅 2 成功、3 份 token 上限；见 A2 批跑报告）；阈值校准与真实遵循率仍未验证。
 2. **长合同/长输出分段读取、分段生成与分段加载（§5.10）**：v0.4 已实现长合同输入分段 map→全局合议、`document_manifest`、`segments` 私有状态、报告分节 manifest/parts/API/UI 按需加载与完整性校验。**用户 2026-12-22 决定**：模型单次输出超限时的多 part 生成暂不做（`finish_reason=length` 仅留口子提示、明确失败）。**按需重读原文交互**未实现，属可选的 A2/真实长合同样本后再定的质量增强：若真实长样本出现跨段核验不足/误判再评估，不阻塞。真实模型未验。
-3. **真实模型与真实质量**：所有模型调用为测试桩；真实模型对完整 schema/简写 schema 的遵循率、通道隔离语义、八轴等是否机械填充、拒绝率/重试收益、延迟/token 成本均未知；v0.3 尺度/GateResolver 只有桩测，无真实模型测试。
+3. **真实模型与真实质量**：A1 回归均测试桩；A2 已跑 7 份公开/合成样本（2026-12-22），仅 2 份成功，3 份在 16,384 maxOutputTokens 处 `finish_reason=length`（含 2 份长合同在 global_synthesis 时），1 份 HTML 转存坏样本，1 份客户端超时未完成；真实模型在完整 schema 上的遵循率/质量、拒绝率、重试收益、延迟/成本仍未系统验证，A2 未通过。
 4. **真实浏览器 UI 验收**：旧 `ui-contract-flow.mjs`、`ui-contract-real-samples.mjs` 未适配 LLM 主审/新文案/新条件；v0.3 加了 `reviewScale` 选择与生效尺度徽标，但无浏览器自动化验收（仅有源码断言测试）；历史 72/72、55/55、9/9 等只针对旧规则或旧 UI，不得作当前验收。
 5. **Word/WPS 桌面**：未做逐项接受/拒绝、目视版式、打印保存、真实桌面兼容验收（历史 OOXML 结构测试不等同桌面验收）。
 6. **真实业务验收**：未用真实/脱敏已签合同由律师评阅；未做法律现行性/适用/公平性/举证核验。
@@ -601,8 +602,8 @@
 
 | 层级 | 内容 | 现状 |
 |---|---|---|
-| A1 自动回归（桩/合成） | 构建、单元/集成测试、结构/证据/写回/通道隔离、JS DTO/UI 构建 | **通过（v0.6：含尺度 GateResolver、长合同分段/报告分节、人类可读报告页面、补参数重审流程桩测；多 part 生成按用户决定暂不做；真实模型未验）** |
-| A2 真实模型隔离评估 | 合成/公开脱敏样本，在隔离 `CASE_STORAGE_ROOT`、无真实客户数据；覆盖简单合同简写、门禁自动匹配、长合同/长输出分段加载；记录尝试次数、门禁适用/拒绝类别、耗时、token；由律师按方法/质量评阅 | **进行中：1 份合成样本真实模型三轮（v0.7 首跑→v0.8 写回优先→v0.9 删无关模板条款/最小必要）；未律师评阅、仍非验收** |
+| A1 自动回归（桩/合成） | 构建、单元/集成测试、结构/证据/写回/通道隔离、JS DTO/UI 构建 | **通过（v0.9：648/648 服务端、126/126 Web、技能 73/73、Node 13/13；含 GateResolver、长合同分段、report-data、补参数、full-fix/advice_only 原因、delete 动作）** |
+| A2 真实模型隔离评估 | 合成/公开脱敏样本，在隔离 `CASE_STORAGE_ROOT`、无真实客户数据；覆盖简单合同简写、门禁自动匹配、长合同/长输出分段加载；记录尝试次数、门禁适用/拒绝类别、耗时、token；由律师按方法/质量评阅 | **未通过（2026-12-22 批跑）：7 份仅 2 成功；3 份 16,384 token 上限失败（S2/L1/L2）、1 份坏样本（S3）、1 份客户端超时未完成（L3）；未律师评阅、仍非验收。见 `docs/acceptance/2026-12-22/A2_REAL_MODEL_BATCH_2026-12-22.md`** |
 | A3 浏览器 UI | 真实 Chrome 走查新文案/隐藏入口/下载/转正/失败/无修订成功状态，console/pageerror=0 | **脚本未适配，未执行** |
 | A4 桌面 Word/WPS | 修订版/清洁版在桌面逐项接受/拒绝、目视、打印/保存；MAT-02/04 等 | **未开始** |
 | A5 律师业务验收 | 真实/脱敏合同、法条核验、风险接受、签发认可；用户验收签字 | **未开始** |
@@ -614,7 +615,7 @@
 - v0.8/v0.9 真实模型 A2（隔离实例、同一合成 S1 样本）：首跑（v0.7 prompt）105s→5 findings/仅1 replace；v0.8 复跑 106s→6 findings→6 edits（5 replace+1 append，仍把第八条公安条款改写保留）；v0.9 复跑 117s→6 findings→delete 1（第八条真删除）+replace 4+append 1（applied 5/appended 1，w:ins 5/w:del 5/批注 6），清洁版无第八条/无“公安”字样。详见 `docs/acceptance/2026-12-22/M4_A2_REAL_MODEL_2026-12-22.md`。
 - Node `contractReviewLlm.test.ts` **13/13**（测试桩）：v0.3 的 10 项 + 长合同 1 项（另加 report-data 端点断言）+ v0.6「情况 E 补参数」1 项 + v0.9 delete 动作 1 项（questions 答案→supplement-preview 不登记→supplement-confirm 新记录/幂等）；Web `contractReviewPrivacyWiring.test.ts` 1 项 + v0.5 `internalReportView.test.ts` 1 项（人类可读报告渲染断言）。
 - 既有旧规则 `contractReviewService.test.ts` 等显式 `rules` 回归通过；`test_rules` 34 项中 1 项既有 macOS `/var` vs `/private/var` 路径断言未改（不在 pnpm 门禁内）。
-- 说明：以上全为桩/合成，不含真实模型、Chrome 或 Word/WPS 桌面验证；`pnpm test:all` 退出码以本地命令日志为准（/private/tmp 日志未入库）。
+- 说明：A1 全为桩/合成。A2 真实模型 7 份批跑仅 2 成功（3 份 token 上限、1 份坏样本、1 份超时未完成）——**A2 未通过**，详见 `docs/acceptance/2026-12-22/A2_REAL_MODEL_BATCH_2026-12-22.md`；A3 真实 Chrome 走查 21/21 通过（见同目录 `A3_UI_WALKTHROUGH_2026-12-22.md`）；`pnpm test:all` 退出码以本地命令日志为准（/private/tmp 日志未入库）。
 
 ### 14.3 A2 真实模型验收场景（待执行，建议最低集合）
 
