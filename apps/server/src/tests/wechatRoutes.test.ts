@@ -171,7 +171,8 @@ test('POST /api/wechat/files/:id/send 通过模拟 iLink 真实发送 PDF 原件
     state.lastFromUserId = 'wx-route-recipient';
     state.downloadedFiles = [{
       id: 'route-file', fileName: 'route-original.pdf', filePath,
-      size: fs.statSync(filePath).size, downloadedAt: new Date().toISOString(), sourceUrl: ''
+      size: fs.statSync(filePath).size, downloadedAt: new Date().toISOString(), sourceUrl: '',
+      fromUserId: 'wx-route-recipient'
     }];
     writeState(state);
 

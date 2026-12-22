@@ -113,13 +113,14 @@ function findFile(id: string): WechatDownloadedFile | undefined {
 export function resolveWechatFile(id: string): { file: WechatDownloadedFile; absPath: string } {
   const file = findFile(id);
   if (!file) throw new Error('文件不存在或已被清理');
-  const root = path.resolve(wechatInboxDir());
-  const absPath = path.resolve(file.filePath);
-  if (absPath !== root && !absPath.startsWith(root + path.sep)) {
-    throw new Error('文件路径不在微信暂存区内');
-  }
-  if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
-    throw new Error('文件已不存在');
+  let absPath: string;
+  try {
+    absPath = resolvePrivateWechatOriginal(file.filePath);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes('私有暂存区')) throw new Error('文件路径不在微信暂存区内');
+    if (message.includes('已不存在')) throw new Error('文件已不存在');
+    throw error;
   }
   return { file, absPath };
 }
@@ -199,8 +200,8 @@ export async function sendWechatOriginalToWechat(
   const { file, absPath } = resolveWechatFile(id);
   const state = readState();
   if (!state.credentials) return { ok: false, message: '微信助理尚未绑定' };
-  const to = file.fromUserId || state.lastFromUserId;
-  if (!to) return { ok: false, message: '未记录该文件的微信来源，无法安全回发原件' };
+  const to = file.fromUserId;
+  if (!to) return { ok: false, message: '该历史文件未记录来源微信，已停止发送；不会改用最近联系人' };
 
   try {
     const result = await trackedWechatFileSend(send)({

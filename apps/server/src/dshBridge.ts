@@ -1514,11 +1514,23 @@ export async function runAgentTurn(params: {
   }
 }
 
-function extractPresentedFiles(events: Array<{ type: string; data: unknown }> | undefined): AgentPresentedFile[] {
+function extractPresentedFiles(
+  events: Array<{ type: string; data: unknown }> | undefined,
+  notifications: HarnessNotification[] | undefined
+): AgentPresentedFile[] {
   const files: AgentPresentedFile[] = [];
-  if (!Array.isArray(events)) return files;
+  const presentedEvents = Array.isArray(events) ? [...events] : [];
+  for (const notification of notifications || []) {
+    if (notification.method !== 'session.event') continue;
+    const event = notification.params.event;
+    if (!event || typeof event !== 'object') continue;
+    const candidate = event as { type?: unknown; data?: unknown };
+    if (candidate.type === 'deliverables/presented') {
+      presentedEvents.push({ type: candidate.type, data: candidate.data });
+    }
+  }
   const seen = new Set<string>();
-  for (const event of events) {
+  for (const event of presentedEvents) {
     if (event.type !== 'deliverables/presented' || !event.data || typeof event.data !== 'object') continue;
     const presented = (event.data as { files?: unknown }).files;
     if (!Array.isArray(presented)) throw new Error('微信 dsh 返回了无效的附件交付记录');
@@ -1688,7 +1700,7 @@ export async function runWechatAgentTurn(params: {
         }
         throwIfAgentRunAborted(signal);
         const finalText = result.finalResponse || '';
-        const presentedFiles = extractPresentedFiles(result.events);
+        const presentedFiles = extractPresentedFiles(result.events, result.notifications);
         if (!finalText.trim() && presentedFiles.length === 0) throw new Error('微信 dsh 返回空最终答案');
         if (finalText && !streamedText) callbacks.onDelta?.(finalText);
         return {

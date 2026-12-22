@@ -100,6 +100,30 @@ test('微信 dsh 透传 present 结构化附件并去重，允许只有附件没
   assert.deepEqual(result.presentedFiles, [{ path: '/tmp/法院文书.pdf', description: '原件' }]);
 });
 
+test('子 Agent 在 notifications 中的 present 附件也会进入微信交付结果', async () => {
+  __setDshHarnessFactoryForTests(() => ({
+    start: async () => undefined,
+    close: async () => undefined,
+    client: { request: async () => ({}) },
+    run: async () => ({
+      finalResponse: '子 Agent 已整理文件',
+      events: [],
+      notifications: [{
+        method: 'session.event',
+        params: {
+          sessionId: 'child-session',
+          event: {
+            type: 'deliverables/presented',
+            data: { files: [{ path: '/tmp/子Agent法院文书.pdf', description: '子 Agent 原件' }] }
+          }
+        }
+      }]
+    })
+  }) as never);
+  const result = await runWechatAgent({ context: context('让子 Agent 找 PDF 并发来', 'wx-child-present') });
+  assert.deepEqual(result.presentedFiles, [{ path: '/tmp/子Agent法院文书.pdf', description: '子 Agent 原件' }]);
+});
+
 test('dsh 启动失败如实报错，不再回退 direct 脚本通道', async () => {
   __setDshHarnessFactoryForTests(() => { throw new Error('模拟 dsh 启动失败'); });
   await assert.rejects(runWechatAgent({ context: context('团队待办有哪些？') }), /模拟 dsh 启动失败/);
