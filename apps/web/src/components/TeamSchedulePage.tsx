@@ -43,6 +43,7 @@ import {
   type TeamTodoEventDraft
 } from '../teamTodo';
 import { isTeamTodoConflictError } from '../teamTodoApi';
+import { buildScheduleMonthCells } from '../scheduleCalendar';
 
 type ScheduleViewMode = 'people' | 'week' | 'month';
 type ScheduleTypeFilter = 'all' | 'hearing_preservation' | 'team';
@@ -398,27 +399,18 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     });
   }, [weekAnchor, allDeadlines, teamOverview, typeFilter]);
 
-  // Month grid data
-  const monthCells = useMemo(() => {
-    const year = monthAnchor.getFullYear();
-    const month = monthAnchor.getMonth();
-    const first = new Date(year, month, 1);
-    const startOffset = first.getDay() === 0 ? 6 : first.getDay() - 1;
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const total = Math.ceil((startOffset + daysInMonth) / 7) * 7;
-    return Array.from({ length: total }, (_, idx) => {
-      const dayNum = idx - startOffset + 1;
-      if (dayNum < 1 || dayNum > daysInMonth) return null;
-      const iso = `${year}-${pad2(month + 1)}-${pad2(dayNum)}`;
-      const dayDeadlines = typeFilter === 'team'
-        ? []
-        : allDeadlines.filter((item) => item.eventDate === iso && (typeFilter === 'all' || isKeyMilestone(item)));
-      const dayTodos = typeFilter === 'hearing_preservation'
-        ? []
-        : (teamOverview?.activeItems || []).filter((item) => (item.dueAt || '').slice(0, 10) === iso);
-      return { iso, dayNum, deadlines: dayDeadlines, todos: dayTodos };
-    });
-  }, [monthAnchor, allDeadlines, teamOverview, typeFilter]);
+  // Month grid data：与首页迷你月历共用本地时区、周一起始的月格算法。
+  const monthCells = useMemo(() => buildScheduleMonthCells(monthAnchor).map((cell) => {
+    if (!cell) return null;
+    const { iso, dayNum } = cell;
+    const dayDeadlines = typeFilter === 'team'
+      ? []
+      : allDeadlines.filter((item) => item.eventDate === iso && (typeFilter === 'all' || isKeyMilestone(item)));
+    const dayTodos = typeFilter === 'hearing_preservation'
+      ? []
+      : (teamOverview?.activeItems || []).filter((item) => (item.dueAt || '').slice(0, 10) === iso);
+    return { iso, dayNum, deadlines: dayDeadlines, todos: dayTodos };
+  }), [monthAnchor, allDeadlines, teamOverview, typeFilter]);
 
   const weekLabel = `${weekDays[0]?.day} — ${weekDays[6]?.day}`;
   const monthLabel = `${monthAnchor.getFullYear()}年${monthAnchor.getMonth() + 1}月`;

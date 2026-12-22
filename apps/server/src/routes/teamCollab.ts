@@ -195,9 +195,16 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
       return result;
     });
   });
-  app.get('/api/case-logs/daily', async () => ({
-    logs: listCaseLogs(undefined, localDateString()), pending: listPendingDailyCaseLogs()
-  }));
+  app.get<{ Querystring: { date?: string } }>('/api/case-logs/daily', async (req, reply) => {
+    try {
+      return {
+        logs: listCaseLogs(undefined, req.query?.date || localDateString()), pending: listPendingDailyCaseLogs()
+      };
+    } catch (error) {
+      if (error instanceof CaseLogError) return reply.code(error.statusCode).send({ error: error.message });
+      throw error;
+    }
+  });
   app.post<{ Body: Parameters<typeof recordDailyCaseLog>[0] }>('/api/case-logs/daily', async (req, reply) =>
     writeCaseLogs(reply, () => recordDailyCaseLog(req.body)));
   app.post<{ Body: Parameters<typeof assignDailyCaseLog>[0] }>('/api/case-logs/daily/assign', async (req, reply) =>

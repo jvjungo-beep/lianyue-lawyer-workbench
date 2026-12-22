@@ -19,6 +19,15 @@
   --field-border: #8996a8;
 }
 
+@keyframes dashboardAgendaIn {
+  from { opacity: 0; transform: translateX(12px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [aria-label$="当天事项与工作日志"] { animation: none !important; }
+}
+
 * {
   box-sizing: border-box;
 }

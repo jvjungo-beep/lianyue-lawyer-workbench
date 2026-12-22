@@ -228,3 +228,53 @@ test('未立项待办路由支持版本化延期、完成和删除审批边界',
   assert.equal(directDelete.json().todo.status, 'cancelled');
   assert.equal(getStandaloneTodo(removable.id)?.status, 'cancelled');
 });
+
+test('每日工作日志 GET 支持任选日期，无参数仍查今天并拒绝非法日期', async () => {
+  const { localDateString } = await import('@litigation/shared');
+  const created = createNewCase({ caseName: '日志日期筛选测试案' });
+  const caseId = created.profile.caseId;
+  const headers = { 'x-litigation-workbench': '1' };
+  for (const entry of [
+    { date: '2026-12-22', content: '历史日期日志', operationId: 'daily-route-history' },
+    { date: localDateString(), content: '今天日志', operationId: 'daily-route-today' }
+  ]) {
+    const res = await app.inject({ method: 'POST', url: `/api/cases/${caseId}/logs`, headers, payload: entry });
+    assert.equal(res.statusCode, 200);
+  }
+  const history = await app.inject({ method: 'GET', url: '/api/case-logs/daily?date=2026-12-22', headers });
+  assert.equal(history.statusCode, 200);
+  assert.deepEqual(history.json().logs.map((item: { content: string }) => item.content), ['历史日期日志']);
+  assert.ok(history.json().logs.every((item: { date: string }) => item.date === '2026-12-22'));
+
+  const today = await app.inject({ method: 'GET', url: '/api/case-logs/daily', headers });
+  assert.equal(today.statusCode, 200);
+  assert.ok(today.json().logs.some((item: { content: string }) => item.content === '今天日志'));
+  assert.ok(today.json().logs.every((item: { date: string }) => item.date === localDateString()));
+  const invalid = await app.inject({ method: 'GET', url: '/api/case-logs/daily?date=2026-02-30', headers });
+  assert.equal(invalid.statusCode, 400);
+  assert.match(invalid.json().error, /有效的 YYYY-MM-DD/);
+});
+
+test('Dashboard 保留远未来与历史 pending 节点，办结节点退出月历数据源', async () => {
+  const created = createNewCase({ caseName: '迷你月历数据契约测试案' });
+  const caseId = created.profile.caseId;
+  const headers = { 'x-litigation-workbench': '1' };
+  for (const entry of [
+    { eventType: '开庭', title: '远未来开庭', eventDate: '2099-03-01', operationId: 'calendar-far-future' },
+    { eventType: '保全到期', title: '历史仍未完成保全', eventDate: '2020-01-01', operationId: 'calendar-past-pending' }
+  ]) {
+    const res = await app.inject({ method: 'POST', url: `/api/cases/${caseId}/deadlines`, headers, payload: entry });
+    assert.equal(res.statusCode, 200);
+  }
+  const dashboard = (await app.inject({ method: 'GET', url: '/api/dashboard', headers })).json();
+  const target = dashboard.upcomingDeadlines.find((item: { operationId?: string }) => item.operationId === 'calendar-far-future');
+  assert.ok(target);
+  assert.ok(dashboard.overdueItems.some((item: { operationId?: string }) => item.operationId === 'calendar-past-pending'));
+  const completed = await app.inject({
+    method: 'POST', url: `/api/deadlines/${target.id}/complete`, headers,
+    payload: { expectedUpdatedAt: target.updatedAt }
+  });
+  assert.equal(completed.statusCode, 200);
+  const refreshed = (await app.inject({ method: 'GET', url: '/api/dashboard', headers })).json();
+  assert.equal(refreshed.upcomingDeadlines.some((item: { operationId?: string }) => item.operationId === 'calendar-far-future'), false);
+});
