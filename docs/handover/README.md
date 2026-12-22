@@ -2,6 +2,8 @@
 
 > **强制协作规则**：本项目采用增量交接制度。任何 Agent 或开发者每完成一轮有效迭代，都必须在本目录新增对应版本的 `HANDOVER_vX.Y.md`，并在下表登记，确保后续接手者无需翻看历史聊天记录即可完整理解设计思路、踩坑约束与当前状态。
 >
+> **模块 4 SPEC v0.3 对照复核 + 情况 B 落地（2026-12-22，WIP）**：[MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) v0.3-draft：复核修正；修 3 处实现缺陷（隐私文案、缺失 DOCX 422、G-01 先于 G-02）；实现尺度自适应/Gate Resolver（applicability、reviewScale、effective_scale、gate_profile、concise/deep、自动升级）。新增 review_scale.py；协议 llm-review/1.3；服务端 645/125/66/10 测试；分段加载仍未实现。
+>
 > **模块 4 合同审查 SPEC 草案 v0.2（2026-12-22，仅文档，评审修订稿）**：[MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) v0.2-draft，整合目标/范围/角色/流程/FR/输出契约/双通道/G 系列门禁/DOCX/API/数据/NFR/验收/差距/风险决策/里程碑/追溯。记录用户评审：确认 D-D3 新口径；简单合同允许简写；长输出/长合同分段加载不压缩；门禁按尺度/动作/产出自动匹配（Gate Resolver，硬底线不可豁免）；范围优先级分情况；独立 JSON Schema/审计尝试耗时/草稿保留周期以后做。**v0.2 新增机制为目标设计未实现未测试，当前代码仍为 v0.1/协议1.2 静态全字段单次调用；未改代码/未重跑测试。**
 >
 > **模块 4 输出通道分离（2026-12-22 07:xx，同一 WIP，未验收）**：按用户指出“方法论很多是内部分析报告，不能写入合同修订稿”，协议升至 `llm-review/1.2`：交易目的/模式、八轴、四模块、履约链、推理、风险分级、约定/法定后果、候选法条、A/B-C、复核、追问、下一步、修订理由只存独立内部底稿（报告/界面标注不写入合同）；只有 `edits[].revised` 的规范条款正文进入 DOCX，fallback/bottom_line 只是内部备选。新增 `_contract_text_leaks` 拦截 revised 中报告标签/Markdown/编号/分级/方法论字段/评述式论证并反馈模型；LLM 批注最小化为定位/来源/待核验（不复制分析、法条、A-B-C），清洁版纯合同文本；报告/UI 下载标签同步。技能定向 **61/61**（`test_llm_review` 16）、Node LLM 桩测试 7/7、`pnpm build` exit0、`pnpm test:all` exit0（642/124/4/141+1/module7 PASS）。仍为桩验证，未做真实模型/Chrome/Word/WPS/真实合同验收。见 [职责边界 §九](../architecture/CONTRACT_REVIEW_LLM_SKILL_DIVISION_2026-12-22.md)、[HANDOVER_M4 §十六](HANDOVER_M4_2026-12-21.md)。

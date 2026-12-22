@@ -114,3 +114,5 @@
 - Node `contractReviewLlm.test.ts` **7/7**（桩）：加强校验下载 DOCX 批注仅指向独立底稿、不含法条/A-B-C 或分析；清洁版/修订版正文无内部分析。
 - 整组技能定向 **61/61 OK**（llm 16 + clause 7 + docx 26 + wps 12）；`pnpm build` exit 0；`pnpm test:all` exit 0（服务端 642/642、Web 124/124、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）。仍全部模型为桩；真实模型是否遵守通道分离、门禁误杀/漏拦率、真实 Word/WPS 显示与律师验收未测。
 - 以上职责/流程/契约/门禁/API/验收/差距已汇总为模块规格草案 [MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md)，2026-12-22 用户评审后升为 **v0.2-draft**：确认 D-D3 新口径；简单合同可简写；长输出/长合同分段加载不压缩；门禁按尺度/动作/产出自动匹配（Gate Resolver/concise-standard-deep，硬底线 always）；范围优先级分情况；独立 JSON Schema/审计尝试耗时/草稿保留周期以后做。v0.2 新增机制未实现未验证，当前代码仍为静态全字段单次调用。
+
+> v0.3-draft（2026-12-22 后续）：已按用户同意完成 SPEC 对照复核并落地 §16 情况 B（尺度自适应/Gate Resolver，`llm-review/1.3`、`review_scale.py`），修 3 处实现缺陷；§5.10 分段加载（情况 C）仍未实现。

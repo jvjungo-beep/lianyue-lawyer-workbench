@@ -1,5 +1,7 @@
 # 新对话接手：模块 4 合同审查 LLM 主审重构 + 方法论整合（2026-12-22 00:xx / 01:xx）
 
+> **v0.3 最新（2026-12-22 10:xx，WIP）**：已按用户同意完成「SPEC 复核 + 三处实现修复 + §16 情况 B 落地」：v0.3-draft 勘误；隐私文案/缺失 DOCX 422/校验顺序修复；尺度自适应 Gate Resolver（`review_scale.py`、applicability、reviewScale、effective_scale、gate_profile、concise/deep、自动升级重验、协议 1.3）。**未做**：§5.10 分段加载（情况 C）、真实模型 A2、浏览器/桌面/业务验收。详见文末 §十。
+
 > **最新文档（2026-12-22）**：模块 4 规格草案 [MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) 已按用户评审升为 **v0.2-draft**：确认 D-D3 新口径；简单合同允许简写；长合同/长输出分段加载不压缩；门禁按尺度/动作/产出自动匹配（Gate Resolver、concise/standard/deep、硬底线 always）；范围优先级分情况（§16 情况矩阵）；独立 JSON Schema/审计尝试耗时/草稿保留周期以后做（§13.3）。**v0.2 新机制只是目标设计，代码尚未实现，仍为 v0.1/协议1.2 静态全字段单次调用；未改代码/未重跑测试。**
 >
 > **最新追加（见文末 §九）**：按用户指出“方法论很多是内部分析报告，不能写进合同修订稿”，已实现输出通道分离，协议升至 `llm-review/1.2`：方法论分析只在内部底稿/界面；只有 `edits[].revised` 的规范条款正文进入 DOCX；新增 `_contract_text_leaks` 防串层门禁，批注最小化，清洁版纯合同文本；报告/UI 明示边界。最终 `pnpm build` exit 0、`pnpm test:all` exit 0（642/124/4/141+1/module7 PASS）、技能定向 **61/61**、Node LLM 7/7。仍全部为桩，真实模型/桌面未验。
@@ -89,5 +91,17 @@
 3. **报告 `llm_report_writer.py`**：标题/声明改为内部审查工作底稿；开篇明确内部分析不写入合同修订版/清洁版；各节标题标注“内部报告/不写入合同正文”；仅第五章“拟写入合同修订版的条款文本（仅此部分条款文本进入 DOCX，分析/理由/方案不进入）”。
 4. **DOCX/批注 `docx_redliner._comment_body`**：LLM 批注只保留“LLM审查建议·类别｜标题 + 处理 + 模型审查建议稿待律师核验 + 交易目的/理由/约定法定分析/分级/候选依据/A-B-C/待确认问题均在独立《审查底稿》不写入合同正文”。不再把 recommendation/legal_basis 等复制进 DOCX。清洁版仍接受全部修订、去全部批注，是纯合同正文。`SKILL.md`、方法手册 §5.4、registry、revision_contract、CHANGELOG、_meta 同步。
 5. **Web/UI**：报告下载标签改为“内部审查底稿 JSON（不写入合同 · 待核验）”；修订版链接改为“下载合同修订版 DOCX（含修订/定位批注）”；页面说明与方法论信息明确分析只在内部底稿/界面，不进入 DOCX。
+
+## 十、SPEC v0.3 对照复核 + 情况 B 落地（2026-12-22 10:xx，最新）
+
+1. **对照复核**：对 SPEC v0.2 做 4 路只读代码对照，确认 §14.2 数字（642/124/4/141+1/61/7/16 等）属实、v0.2 状态诚实（新机制均未实现）。复核发现并修正 5 类中等出入（隐私文案仍写“仅本地处理”、缺失 DOCX 被 REALPATH ENOENT→500、G-01/G-02 顺序、§11.4 状态桶、§11.2 返回体）+ 十余处文字/口径错漏（judgment→assessment、数值上限、quote 合计唯一、R-07→O-08、A–E→A–F 等）；全部写入 SPEC v0.3-draft。
+2. **三处修复**：`ContractReviewView.tsx` 上传提示改为如实说明正文发往当前配置的文本模型通道（受隐私模式约束）；`contractReviewService.ts` 导出 `assertContractOutputInsideProject(outputsRoot,target,missingCode)`，缺失 redline/clean 映射 422 `CONTRACT_REDLINE_MISSING`/`CONTRACT_CLEAN_INVALID`（不再 500）；G-01 输入校验（扩展名/空/30MiB/脚本）移到 G-02 LLM 预检前（仍在写库/外呼前；坏格式不再被 503 覆盖）。
+3. **§16 情况 B 实现**：
+   - 新增 `skills/contract-review-3.4.1/scripts/review_scale.py`：`SCALE_FLOOR_CONFIG`（standard 30 块/4000 字/4 表/2 文件链引用；deep 120/12000/20/6）、`compute_structure_facts`、`structure_floor`、`resolve_gate_profile`；`GATE_DEFINITIONS`（G-01..G-20 + G-04b + S-DEEP-01/02/03；scope=always/when/scale）。
+   - `llm_review.py`：协议 `llm-review/1.3`；`build_prompt(..., review_scale)`；`compile_draft(..., requested_scale, accepted_scale, gate_out)`；顶层必填 `applicability`（proposed_scale/basis/characteristics）；`effective_scale=max(请求,结构地板,模型建议,产出 red/orange→standard)`；生效>建议时校验错误“自动升为 X”并要求补全重验；deep 追加 S-DEEP-01/02/03；`review_contract` 失败响应带 `effective_scale`/`gate_profile`；CLI `prompt/review --scale`、`review --accepted-scale`；result 加 applicability/effective_scale/scale_triggers/gate_profile。报告 `llm_report_writer.py` 显示尺度、触发与门禁数。
+   - `llmReviewer.ts`：`buildContractReviewPrompt(..., reviewScale)`、`RunContractReviewModelInput.reviewScale`；校验失败时读取 `parsed.effective_scale` 作为 `acceptedScale`，下一轮传 `--accepted-scale`。`contractReviewService.ts`：`SubmitContractReviewInput.reviewScale`、非法值 400 `CONTRACT_REVIEW_SCALE_INVALID`、初写 `report_json.review_scale`、DTO 暴露 `reviewScale`/`effectiveScale`。`routes/contractReview.ts` 读字段；shared types 加 `ContractReviewScale`/`ContractReviewEffectiveScale` + 2 optional fields；web api 传 `reviewScale`；`ContractReviewView.tsx` 加尺度下拉与生效尺度徽标。
+   - 协议/方法手册/SKILL/registry/revision_contract/CHANGELOG/_meta 同步（`llm-review/1.3`）。
+4. **实测**：`pnpm build` exit 0；`pnpm test:all` exit 0：服务端 645/645、Web 125/125、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS；技能定向 66/66（`test_llm_review` 21/21，新增 5：resolver、concise、自动升级、deep、非法 applicability）；Node `contractReviewLlm.test.ts` 10/10（新增缺失 422、升级重验、concise）；web `contractReviewPrivacyWiring.test.ts` 1/1；`skill_selftest` errors=0。
+5. **未做/边界**：全部为桩/合成；真实模型、Chrome、Word/WPS 未验；§5.10 分段加载（情况 C）、报告页面、参数补全等未做。未 push/未合并 main/未打 tag/未重启 3090；本地提交见 git log。下一步可选：按情况 C 做 §5.10 分段；或经用户授权后做 A2 真实模型基线。
 6. **验证**：Python 技能整组 **61/61 OK**（`test_llm_review` 16：新增 8 类串层文本拒绝、内部字段可承载分析、合法条款防误杀；DOCX 解包断言修订版/清洁版正文无民法典/橙色优先级/A-B-C/交易目的/审查底稿等，批注无民法典/A-B-C，仅最小定位提示）；Node LLM 桩测试 **7/7**（同样断言 DOCX 正文/批注隔离）。`pnpm build` exit 0；`pnpm test:all` exit 0（服务端 642/642、Web 124/124、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）。
 7. **边界/下一步**：仍全部为测试桩，未真实模型实跑；正则门禁只能拦明显串层，不能保证语义上绝不漏；真实模型还需实测是否稳定把分析留报告、条款写规范。范例：revised 应写“乙方应于设备验收合格后3个工作日内支付……”；不应写“橙色/高：付款期限不明确，建议修订为……因为……”。A/B/C、交易目的分析等留在底稿。未 push/合并/tag/重启 3090/删除临时目录。
