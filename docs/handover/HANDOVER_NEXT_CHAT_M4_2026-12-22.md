@@ -126,3 +126,15 @@
    - 新增 web `internalReportView.test.ts`（用 static markup 断言关键字段），并在 `contractReviewLlm.test.ts` 断言 report-data 的 data/sha 与下载一致。
 3. **实测**：`pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **646/646**、Web **126/126**、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS；技能定向 **71/71**（test_llm_review 26）；Node contractReviewLlm **11/11**；`skill_selftest` errors=0。仍全为桩/合成。
 4. **仍未做**：A2 真实模型（工作台文本模型 key 未配置，`resolveContractReviewCompletion` blocked）；A3 浏览器自动化验收、A4 Word/WPS 桌面、A5 真实业务验收；参数补全交互（情况 E 另一项）未评审/未实现；内部报告的独立 HTML/Markdown 导出格式未做；分段按需重读原文交互未做。未 push / 未 tag / 未重启 3090。
+
+## 十三、情况 E 另一项：逐项补参数→重审预览→确认计划→写回（2026-12-22 14:xx，最新）
+
+1. **服务端**：contractReviewService.ts 新增 previewSupplementReview(reviewId, answers) 与 confirmSupplementPreview(reviewId, previewId)。
+   - 预览：要求原审查 succeeded+LLM 且有 questions；每个 answer 的 question_id 必须属原 questions、answer 非空≤4000 字；原件 SHA 未变；用原 requested_scale、原立场/类型、同一原合同调用 runContractReviewModel（supplementPath 指向 supplement_answers.json）。输出在 reviews/<orig>/supplement_previews/prev_xxx/（审查底稿.json、预览修订版/清洁版、报告分节），**不登记新审查记录、不改原记录**；服务端按 G-15 同类校验真修订/回读/SHA 后返回 {previewId,outcome,applied,appended,skipped,reportData,reportSha256,questionsAnswered}。
+   - 确认：POST supplement-confirm {preview_id} 再校验 SHA、预览、真修订；在同一 temp_project 下 insert 新 contract_reviews 行并 UPDATE 为 succeeded（引用 preview 目录的 report/redline/clean 路径），report_json.supplement={source_review_id,preview_id,answers,confirmed_at}；原记录保留；同一 preview 重复确认幂等返回同一新记录。
+   - 路由：POST /api/contract-reviews/:id/supplement-preview、POST /api/contract-reviews/:id/supplement-confirm；新错误码 CONTRACT_SUPPLEMENT_UNAVAILABLE(409)、CONTRACT_SUPPLEMENT_INVALID(400)。
+2. **llmReviewer**：RunContractReviewModelInput.supplementPath；applySupplementContext(messages, path) 把 answers 追加到首条 user 消息（含“律师/委托人逐项补充确认的事实…可据此更新原 advice_only/追问内容，但不得编造其他事实”），单段/分段/全局合议均生效；不改 Python prompt 格式。
+3. **UI**：apps/web/src/components/SupplementReviewModal.tsx：按 questions 逐项 textarea → “生成补参数重审预览” → 显示 outcome/applied/appended/findings + 拟写入条款预览 → “确认计划并写回（新登记审查记录）”；错误显示、可重新填。ContractReviewView.tsx 在 LLM 成功+reportAvailable 记录加“补参数重审…”按钮，确认后 loadReviews 新记录；web api 增 previewSupplement/confirmSupplement。
+4. **SPEC** 升 v0.6-draft：新增 §5.11 FR-4-11、§11.2 两 API、§11.4 错误码、§13.1 v0.6、§13.2 item7 已实现、§14.2 数字、§17 追溯。
+5. **实测**：pnpm build exit 0；pnpm test:all exit 0：服务端 647/647、Web 126/126、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS；技能 71/71；Node contractReviewLlm.test.ts 12/12（+「情况 E 补参数」流程 1 项：补参数答案入 prompt、预览不登记、确认新记录、幂等、原记录保留）。全部为桩/合成。
+6. **未做/边界**：A2 真实模型 blocked；A3 浏览器自动化、A4 Word/WPS 桌面、A5 真实业务未做；入口位置待用户；临时目录清理未做。未 push / 未 tag / 未重启 3090。

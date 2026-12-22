@@ -121,3 +121,6 @@
 
 
 > v0.5 情况 E 首项（2026-12-22 后续）：新增 `GET /api/contract-reviews/:id/report-data` 与 `InternalReportView.tsx` 人类可读内部报告全文页面（只读、不写 DOCX）；用户决定模型单次输出超限的多 part 生成暂不做，仅 `finish_reason=length` 口子提示。
+
+
+> v0.6 情况 E 另一项（2026-12-22 后续）：已实现逐项补参数→重审预览→确认计划→写回（supplement-preview/supplement-confirm API、SupplementReviewModal、ContractReviewView 补参数重审按钮）。
