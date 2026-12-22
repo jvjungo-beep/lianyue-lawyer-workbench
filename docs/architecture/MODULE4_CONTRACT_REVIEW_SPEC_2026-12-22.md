@@ -135,7 +135,7 @@
 - FR-4-01-02 角色必须为 `甲方|乙方|通用`；当前只允许 `mode='full-fix'`；`partial` 明确 400 `CONTRACT_PARTIAL_MODE_UNAVAILABLE`，`risk-only` 400 `CONTRACT_MODE_INVALID`（不建立必然失败记录）。
 - FR-4-01-03 `reviewEngine` 允许 `llm`（缺省）或 `rules`；其他 400 `CONTRACT_REVIEW_ENGINE_INVALID`。UI 默认发送 `llm`。
 - FR-4-01-04 `contractType` 仅作用户线索，不得覆盖模型基于正文的判型；报告同时展示模型判断及依据。
-- FR-4-01-05 `reviewScale` 取证 `auto|concise|standard|deep`，缺省 `auto`；其他 400 `CONTRACT_REVIEW_SCALE_INVALID`。请求值只是最低尺度，生效尺度由 §5.9 的 Gate Resolver 解析；UI 已提供同名选择。
+- FR-4-01-05 `reviewScale` 取值 `auto|concise|standard|deep`，缺省 `auto`；其他 400 `CONTRACT_REVIEW_SCALE_INVALID`。请求值只是最低尺度，生效尺度由 §5.9 的 Gate Resolver 解析；UI 已提供同名选择。
 
 ### 5.2 FR-4-02 模型通道与失败语义
 
