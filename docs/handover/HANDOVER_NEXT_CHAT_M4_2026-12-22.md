@@ -138,3 +138,10 @@
 4. **SPEC** 升 v0.6-draft：新增 §5.11 FR-4-11、§11.2 两 API、§11.4 错误码、§13.1 v0.6、§13.2 item7 已实现、§14.2 数字、§17 追溯。
 5. **实测**：pnpm build exit 0；pnpm test:all exit 0：服务端 647/647、Web 126/126、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS；技能 71/71；Node contractReviewLlm.test.ts 12/12（+「情况 E 补参数」流程 1 项：补参数答案入 prompt、预览不登记、确认新记录、幂等、原记录保留）。全部为桩/合成。
 6. **未做/边界**：A2 真实模型 blocked；A3 浏览器自动化、A4 Word/WPS 桌面、A5 真实业务未做；入口位置待用户；临时目录清理未做。未 push / 未 tag / 未重启 3090。
+
+## 十四、内部报告 Markdown 导出 + 入口位置交 A 侧确定（2026-12-22 14:xx，最新）
+
+1. **Markdown 导出（v0.7）**：llm_review.review_contract 在两条写回分支（revisions_emitted / no_revisions）都把 sanitize 后 report_result 用 llm_report_writer.render_markdown 生成 text，并以 审查底稿.md 与报告同批 staged/publish；getContractReviewDownload 支持 kind=report_md（同目录 审查底稿.md，text/markdown; charset=utf-8，UTF-8 filename，X-Contract-Artifact-Sha256，Cache-Control:no-store；旧记录缺 md → 404 CONTRACT_ARTIFACT_MISSING）；shared ContractReviewRecord 增 reportMarkdownAvailable?（mapReviewRow 查文件存在）；ContractReviewView 增“下载内部审查报告 Markdown（待核验）”链接；route asciiFallback 对 markdown 用 .md。
+2. **入口位置交由 A 侧确定**：用户 2026-12-22 指示“入口位置交由 a 侧确定（做好具体提示，明确告知）”。TodayDashboard 隐藏提示改为：“合同审查功能已就绪；入口展示位置由 A 侧确定（请 A 侧明确是否展示及放置位置）。在 A 侧明确告知前，本入口保持隐藏，不恢复顶栏快捷按钮/首页卡片；隐藏验收直链：/?view=contract。” SPEC O-03、FR-4-06-06、§13.2 item9、§16.1 情况 F 同步：入口位置由 A 侧定，A 侧明确前保持隐藏；不再写“待用户定”。
+3. **分段按需重读原文交互**：未实现；经用户询问后结论为“不急着做、待 A2/真实长合同样本出现跨段核验不足再评估”，属可选质量增强，不阻塞；§13.2 已如此记录。
+4. **验证**：pnpm build exit 0；pnpm test:all：服务端 647/647、Web 126/126、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS；Node contractReviewLlm 12/12（含 report_md 下载断言：text/markdown、UTF-8 filename、内容含八轴/不写入合同正文/不是最终法律意见；DTO reportMarkdownAvailable）；技能 71/71。全为桩/合成。未 push/tag/重启 3090。

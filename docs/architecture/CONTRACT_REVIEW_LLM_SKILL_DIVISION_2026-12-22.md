@@ -124,3 +124,6 @@
 
 
 > v0.6 情况 E 另一项（2026-12-22 后续）：已实现逐项补参数→重审预览→确认计划→写回（supplement-preview/supplement-confirm API、SupplementReviewModal、ContractReviewView 补参数重审按钮）。
+
+
+> v0.7 后续（2026-12-22）：内部报告 Markdown 导出（审查底稿.md、download?kind=report_md、DTO reportMarkdownAvailable、UI 链接）；入口位置由用户 2026-12-22 决定交由 A 侧确定（首页隐藏提示明确告知）。

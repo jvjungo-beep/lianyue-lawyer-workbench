@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 文档编号 | M4-SPEC-001 |
-| 版本 | **v0.6-draft（v0.5 基础 + 情况 E 另一项：逐项补参数→重审预览→确认计划→写回已落地；多 part 生成按用户决定暂不做，仅留口子提示）** |
+| 版本 | **v0.7-draft（v0.6 基础 + 内部报告 Markdown 导出 + 入口位置交由 A 侧确定；多 part 生成按用户决定暂不做，仅留口子提示）** |
 | 日期 | 2026-12-22 |
 | 状态 | 草案；不是已验收基线、不是正式发布版本；不构成对外法律意见或签约许可 |
 | 适用分支 | `integration/b-side-on-v0.147`（WIP；本轮本地提交见 `git log`；未推送/未合并 main/未打 tag/未重启 3090） |
@@ -22,6 +22,7 @@
 | v0.4-draft | 2026-12-22 | 情况 C 主要部分落地：`long_contract.py` document_manifest（按真实块边界切分不重不漏）、逐段 map→全局合议（分段 prompt/校验/命名空间）、segments 状态与草稿私有落盘、final 全量 compile 校验；`report_parts.py` 分节 + `internal_report_manifest.json`（content_sha256/full_report_sha256/block_ids）与报告同批原子发布，新增 report-manifest/report-parts API 与 UI 按需加载。未做：模型单次输出超限时的多 part 生成；真实模型/浏览器/桌面未验。 |
 | v0.5-draft | 2026-12-22 | ①情况 E 首项：新增 `GET /api/contract-reviews/:id/report-data`（与下载同文件/SHA 的完整脱敏底稿 data）与 `InternalReportView.tsx` 人类可读内部报告全文页面（合同地图/八轴/履约链、发现与 A-B-C、拟写入条款、复核/追问/假设/未审、总体意见、尺度与门禁画像；只读、不写 DOCX）；UI 增加“查看内部审查报告全文（待核验）”按钮与弹层；新增 web 渲染测试与 report-data 断言。②用户 2026-12-22 决定：模型单次输出超上限的多 part 生成**不做**，只在 `finish_reason=length` 的错误信息留口子提示并明确失败（§5.10/§13.3）。 |
 | v0.6-draft | 2026-12-22 | 情况 E 另一项落地：`POST /api/contract-reviews/:id/supplement-preview`（逐项 question 答案→模型带已确认事实重审→私有 preview 目录；不登记、不改原记录）+ `POST /api/contract-reviews/:id/supplement-confirm`（确认预览→同一临时项目新登记 succeeded 审查记录，report_json.supplement 记来源/答案，幂等；原记录保留）；`llmReviewer` 的 `applySupplementContext` 把已确认事实追加到首条 user 消息；`SupplementReviewModal` 前端「补参数重审…」表单与预览/确认按钮。新增 Node 1 项「情况 E 补参数」流程测试。 |
+| v0.7-draft | 2026-12-22 | ①内部报告 Markdown 导出：`review_contract` 同时写 `审查底稿.md`（sanitized `render_markdown`），`download?kind=report_md` 返回 text/markdown+SHA；DTO `reportMarkdownAvailable`；UI“下载内部审查报告 Markdown（待核验）”。②入口位置按用户 2026-12-22 决定**交由 A 侧确定**：首页提示明确告知“入口展示位置由 A 侧确定（请 A 侧明确是否展示及放置位置）；A 侧明确前保持隐藏”，O-03/FR-4-06-06/§13.2/§16.1 同步。③“分段按需重读原文交互”未实现；定位为可选的 A2/真实长合同样本后再定的质量增强，不阻塞当前。 |
 
 ## 1. 背景、目标与非目标
 
@@ -59,7 +60,7 @@
 2. 默认 LLM 主审路径：交易定位与合同地图、实质审查、法律候选分析、分级/意见/方案、修订起草或追问、三种换位自检、内部审查底稿、真实修订版/清洁版。
 3. 显式 `reviewEngine='rules'` 的旧规则路径仅保留兼容/离线辅助，不是主审，不参与 LLM 质量验收口径。
 4. 临时项目（`temp_projects`）与审查记录（`contract_reviews`）、下载、启动中断恢复、显式二次确认转正。
-5. 合同审查独立视图与隐藏验收直链；首页入口按用户指示暂不显示。
+5. 合同审查独立视图与隐藏验收直链；首页入口当前隐藏，入口位置 2026-12-22 决定**交由 A 侧确定**（首页具体提示明确告知）。
 
 ### 2.2 模块外与相邻契约
 
@@ -177,8 +178,9 @@
 - FR-4-06-03 下载链接：`下载合同修订版 DOCX（含修订/定位批注）`、`下载清洁版 DOCX`、`内部审查底稿 JSON（不写入合同 · 待核验）`；链接按实际可用性显示。
 - FR-4-06-04 无修订结论的成功记录必须显示“未提出可执行修订（可能仅提示/需补充事实/无需修改），这是有效审查结论，不是失败”；失败记录显示具体错误原因。
 - FR-4-06-05 隐私提示必须如实说明正文会发往当前配置的文本模型通道（受隐私模式约束，本地/云端取决于配置），不得宣称“只在本机技能处理、不发模型”；法条/引文校验与文档写回在本机脚本。
-- FR-4-06-06 入口位置按用户决定；当前保持隐藏：首页仅非可点提示，不恢复顶栏快捷按钮/卡片，保留 `/?view=contract` 隐藏验收直链。
+- FR-4-06-06 入口位置 2026-12-22 交由 **A 侧确定**；A 侧明确前当前保持隐藏：首页仅非可点提示（明确告知“入口展示位置由 A 侧确定（请 A 侧明确是否展示及放置位置）；A 侧明确前保持隐藏”），不恢复顶栏快捷按钮/卡片，保留 `/?view=contract` 隐藏验收直链。
 - FR-4-06-07 LLM 成功记录显示生效审查尺度徽标（简明/标准/深度）；提交表单可传 `reviewScale`（缺省 auto）。
+- FR-4-06-09 内部审查底稿支持人类可读 Markdown 导出：`GET /api/contract-reviews/:id/download?kind=report_md` 返回已脱敏 `审查底稿.md`（与 JSON 同源 `render_markdown`；`text/markdown; charset=utf-8`、UTF-8 filename、`X-Contract-Artifact-Sha256`、`Cache-Control:no-store`）；DTO 增 `reportMarkdownAvailable?`；界面下载链接“下载内部审查报告 Markdown（待核验）”。
 - FR-4-06-08 LLM 成功记录提供“查看内部审查报告全文（待核验）”入口：按需请求 `GET /api/contract-reviews/:id/report-data`，用只读 `InternalReportView` 展示已脱敏完整底稿（合同地图/八轴/履约链、发现与 A/B/C、拟写入条款、复核/追问/假设/未审、总体意见、尺度与门禁画像）；页面明确标注内部报告不写入合同正文、只作为律师内部工作底稿；不把内部分析复制进 DOCX。
 
 ### 5.7 FR-4-07 临时项目与转正（D-D4）
@@ -506,6 +508,7 @@
 | `GET /api/contract-reviews?tempProjectId=&caseId=` | 列表，倒序；返回 `{reviews: ContractReviewRecord[]}`（不是裸数组）；不暴露内部绝对路径 |
 | `GET /api/contract-reviews/:id` | `{review,tempProject}`，不存在 404 |
 | `GET /api/contract-reviews/:id/download?kind=redline|clean|report` | 只允许 succeeded 且文件存在；LLM 无修订时 redline/clean 404；响应带 `X-Contract-Artifact-Sha256`、`Cache-Control:no-store`、Content-Disposition 中文文件名 |
+| `GET /api/contract-reviews/:id/download?kind=report_md` | 下载脱敏后的人类可读内部审查底稿 `审查底稿.md`（`text/markdown; charset=utf-8`、文件名 `<stem>_审查底稿.md`、SHA 头、no-store）；旧记录无该文件时 404 `CONTRACT_ARTIFACT_MISSING` |
 | `POST /api/contract-reviews/:id/supplement-preview` | body `{answers:[{question_id, answer}]}` → 逐项补参数重审预览（复用 LLM 主审；不登记新记录、不改原记录）；返回 `{previewId, outcome, applied, appended, skipped, reportData, reportSha256, questionsAnswered}` |
 | `POST /api/contract-reviews/:id/supplement-confirm` | body `{preview_id}` → 确认预览并写回：同一临时项目新登记一条 succeeded 审查记录（`report_json.supplement` 记来源/答案）；幂等；原记录保留 |
 | `GET /api/contract-reviews/:id/report-data` | 返回完整脱敏审查底稿 `{data, sha256}`（与 `download?kind=report` 同一文件、同 SHA 校验；人类可读报告页面使用，不写入合同正文） |
@@ -517,7 +520,7 @@
 
 ### 11.3 DTO（共享类型）
 
-- `ContractReviewRecord`：id/tempProjectId/caseId/tempProjectName/tempProjectStatus/originalFileName/originalSha256/role/mode/contractType/`reviewEngine`/`reviewerLabel?`/`recommendedNextStep?`/`reviewScale?`（auto|concise|standard|deep）/`effectiveScale?`（concise|standard|deep）/status/error?/risks/applied/appended/skipped/redlineAvailable/cleanAvailable/reportAvailable/redlineSha256?/cleanSha256?/createdAt/updatedAt。
+- `ContractReviewRecord`：id/tempProjectId/caseId/tempProjectName/tempProjectStatus/originalFileName/originalSha256/role/mode/contractType/`reviewEngine`/`reviewerLabel?`/`recommendedNextStep?`/`reviewScale?`（auto|concise|standard|deep）/`effectiveScale?`（concise|standard|deep）/status/error?/risks/applied/appended/skipped/redlineAvailable/cleanAvailable/reportAvailable/reportMarkdownAvailable?/redlineSha256?/cleanSha256?/createdAt/updatedAt。
 - `ContractReviewRiskSummary`：id/name/category?/title?/severity/recommendation?/revised?/clause?/action?/priority?/module?/issueNature?/opinionType?/options?/origin?。
 - `TempProjectRecord`、`ContractReviewConversionRequest/Response` 保持既有 D-D4 字段；共享类型只增不破。
 
@@ -567,18 +570,19 @@
 - **v0.4（情况 C 主要部分）**：`long_contract.py` document_manifest + 逐段 map/全局合议/分段校验与 `segments` 私有状态；`report_parts.py` 分节 + `internal_report_manifest.json` + report-manifest/report-parts API + UI 按需加载；Node 分段编排（`runContractReviewModel`）、`review --manifest`、`CONTRACT_LLM_SEGMENT_INVALID`。新增 Python 5 项、Node 1 项测试。
 - **v0.5（情况 E 首项）**：新增 `GET /api/contract-reviews/:id/report-data`（完整脱敏底稿 data + SHA，与下载一致）与 `InternalReportView.tsx` 人类可读内部审查报告全文页面；`ContractReviewView.tsx` 增加“查看内部审查报告全文（待核验）”按钮/弹层，覆盖合同地图/八轴/履约链、发现与 A/B/C、拟写入条款、复核/追问/假设/未审、总体意见与尺度门禁画像。新增 web `internalReportView.test.ts` 1 项与 report-data 断言。
 - **v0.6（情况 E 另一项）**：逐项补参数→重审预览→确认计划→写回：`previewSupplementReview`/`confirmSupplementPreview`、`POST /api/contract-reviews/:id/supplement-preview` 与 `/supplement-confirm`、`llmReviewer.applySupplementContext`（把已确认事实附到首条 user 消息）、`SupplementReviewModal.tsx` + `ContractReviewView`“补参数重审…”按钮；确认后新登记同临时项目 succeeded 记录并保留原记录；新增 Node“情况 E 补参数”流程测试 1 项。
+- **v0.7**：内部报告 Markdown 导出（`llm_review.review_contract` 写 `审查底稿.md`；`getContractReviewDownload` 支持 `report_md`；DTO `reportMarkdownAvailable?`；UI 下载链接）；入口位置按用户 2026-12-22 决定**交由 A 侧确定**，首页隐藏提示已改为明确告知：入口展示位置由 A 侧确定（请 A 侧明确是否展示及放置位置）；A 侧明确前保持隐藏。新增 report_md 下载断言（Node 现有 12 项内）。
 
 ### 13.2 尚未实现/未验证（不得宣称已具备）
 
 1. **审查尺度自适应/门禁自动匹配（§5.9、§8.5）**：v0.3 已实现情况 B（`review_scale.py` / `applicability` / `reviewScale` / `gate_profile` / concise、deep 门禁 / 自动升级重验），桩测通过；**阈值校准与真实模型遵循率未验证**，A2 仍待做。
-2. **长合同/长输出分段读取、分段生成与分段加载（§5.10）**：v0.4 已实现长合同输入分段 map→全局合议、`document_manifest`、`segments` 私有状态、报告分节 manifest/parts/API/UI 按需加载与完整性校验。**用户 2026-12-22 决定**：模型单次输出超限时的多 part 生成暂不做（`finish_reason=length` 仅留口子提示、明确失败）；按需重读原文交互、真实模型未验。
+2. **长合同/长输出分段读取、分段生成与分段加载（§5.10）**：v0.4 已实现长合同输入分段 map→全局合议、`document_manifest`、`segments` 私有状态、报告分节 manifest/parts/API/UI 按需加载与完整性校验。**用户 2026-12-22 决定**：模型单次输出超限时的多 part 生成暂不做（`finish_reason=length` 仅留口子提示、明确失败）。**按需重读原文交互**未实现，属可选的 A2/真实长合同样本后再定的质量增强：若真实长样本出现跨段核验不足/误判再评估，不阻塞。真实模型未验。
 3. **真实模型与真实质量**：所有模型调用为测试桩；真实模型对完整 schema/简写 schema 的遵循率、通道隔离语义、八轴等是否机械填充、拒绝率/重试收益、延迟/token 成本均未知；v0.3 尺度/GateResolver 只有桩测，无真实模型测试。
 4. **真实浏览器 UI 验收**：旧 `ui-contract-flow.mjs`、`ui-contract-real-samples.mjs` 未适配 LLM 主审/新文案/新条件；v0.3 加了 `reviewScale` 选择与生效尺度徽标，但无浏览器自动化验收（仅有源码断言测试）；历史 72/72、55/55、9/9 等只针对旧规则或旧 UI，不得作当前验收。
 5. **Word/WPS 桌面**：未做逐项接受/拒绝、目视版式、打印保存、真实桌面兼容验收（历史 OOXML 结构测试不等同桌面验收）。
 6. **真实业务验收**：未用真实/脱敏已签合同由律师评阅；未做法律现行性/适用/公平性/举证核验。
 7. **参数补全交互**：v0.6 已实现生产 UI/API“逐项补参数→重审预览→确认计划→写回”（`supplement-preview` / `supplement-confirm`，`SupplementReviewModal`）；未确认的预览不登记、不改原记录；确认后在同一临时项目新登记 succeeded 审查记录，`report_json.supplement` 保留来源/答案。浏览器自动化验收未做，真实模型未验。
 8. **内部报告全文页面/分段加载**：v0.4 已有分节 manifest/parts API 与按需 JSON part 展示；v0.5 已新增 `GET /api/contract-reviews/:id/report-data` 与 `InternalReportView.tsx` 人类可读全文页面（只读、待律师核验、不写入合同）。仍无独立 HTML/Markdown 导出格式；浏览器自动化验收未做。
-9. **入口位置、旧隔离临时目录清理**：仍按用户指示保持隐藏/不自动删除，等待用户明确；不因 SPEC 更新改变。
+9. **入口位置、旧隔离临时目录清理**：入口位置由用户 2026-12-22 决定**交由 A 侧确定**；A 侧明确前仍按此前指示保持隐藏（首页提示已明确告知由 A 侧确定，并保留 `/?view=contract` 验收直链）；旧隔离临时目录仍不自动删除。
 
 ### 13.3 已决定后置（“以后做”，不阻塞 v0.2 方向）
 
@@ -631,7 +635,7 @@
 |---|---|---|---|
 | O-01 | LLM 路径 D-D3 新口径（有修订才要求真修订痕迹；仅追加不强制 w:del；无修订只交底稿） | **同意**，采用为 LLM 路径正式口径；rules 旧路径原口径保留 | 已确认（实现仍 WIP，真实模型/桌面未验收） |
 | O-02 | 真实模型通道与合同数据 | 不一次性固定；按具体事项/客户/场景逐案确定，并继续受既有隐私门禁、客户授权与不读/不写密钥约束 | 按情况处理；未授权场景不得外发 |
-| O-03 | 入口位置 | 用户此前明确暂不显示、非 B 侧决定；本 SPEC 不改位置 | 待用户后续确定 |
+| O-03 | 入口位置 | 用户 2026-12-22 决定：**交由 A 侧确定**；A 侧明确前仍保持隐藏（首页有具体提示明确告知）。 | 已决定交 A 侧；A 侧明确前暂不展示 |
 | O-04 | 方法论报告/真实模型输出过长 | **分段加载/分段生成/分段交付，不压缩分析、不删段摘要替代**；实现 §5.10 目标设计 | 方向已确认；未实现未验证 |
 | O-05 | 门禁加减 vs 自动匹配 | 不讨论加减条数，采用 §5.9/§8.5 的**按审查尺度/动作/产出自动匹配适用**，硬不变量 always；简单合同可简写；不得让模型自行降级 | 已确认；v0.3 已实现情况 B（桩测），真实模型未验证 |
 | O-06 | 长合同/上下文 | 与 O-04 合并：按真实正文块分段读取+全局合议+整体计划校验；仍超容量则明确失败，不静默截断 | 方向已确认；未实现未验证 |
@@ -667,7 +671,7 @@
 | **情况 C：目标包含长合同、复杂附件/多文件链，或 A2 发现模型输出超单次上限** | 实现 **§5.10 正文块分段 map→全局合议→全文计划校验、报告分段加载**（v0.4 已做；多 part 生成用户 2026-12-22 决定暂不做，仅口子提示）；先桩测漏段/重复/跨段引用，再 A2 长样本 | 直接压缩/截断会丢风险或证据，不能进入验收；分段必须保留完整正文/指纹/报告 | 在分段未实现前不对超长合同宣称支持；探索性真实调用应明确仅试验、不得发布 |
 | **情况 D：A2 暴露串层、门禁误杀/漏拦、优先级结论矛盾或方案质量差** | 先修协议/方法手册提示与门禁适用匹配（涉及尺度按 §5.9，不靠人工随意加减规则清单）；更新回归并复测 | 问题在契约/引导/适用性，不应通过退回关键词规则或虚假压缩解决 | 暂缓新功能扩张；不改硬证据/写回底线来“提高通过率” |
 | **情况 E：用户当前更需要看内部报告或录入/确认参数** | 按需求单独评审：人类可读内部报告页面/按节加载下载；或“逐项补参数→预览→确认→计划”交互 | 由实际用户工作流决定，不自动排在模型评估前；报告页面依赖/受益于 §5.10 分段结果但可独立实现 | 未要求前不做全套后台面板；不把内部报告写进合同 |
-| **情况 F：准备正式发布/对用户开放/入口展示** | 必须先完成对应范围的 A3 浏览器重写走查、A4 Word/WPS 桌面验收、A5 律师/真实脱敏业务验收、隐私与数据合规核实；按用户项目决定是否/何时展示入口 | 发布是独立决定，不能用 A1 或模型桩通过替代；入口位置仍需用户定 | 后置 JSON Schema/审计字段/草稿保留周期不阻塞发布，但隐私/清理须符合现行硬要求 |
+| **情况 F：准备正式发布/对用户开放/入口展示** | 必须先完成对应范围的 A3 浏览器重写走查、A4 Word/WPS 桌面验收、A5 律师/真实脱敏业务验收、隐私与数据合规核实；按用户项目决定是否/何时展示入口 | 发布是独立决定，不能用 A1 或模型桩通过替代；入口位置由 A 侧定（A 侧明确前保持隐藏） | 后置 JSON Schema/审计字段/草稿保留周期不阻塞发布，但隐私/清理须符合现行硬要求 |
 
 > v0.3–v0.5 执行记录：已按情况 B 落地尺度自适应 + GateResolver（§5.9/§8.5）并完成复核修复；已按情况 C 落地长合同输入分段/全局合议与报告分节（§5.10，v0.4）；已按情况 E 首项落地人类可读内部报告全文页面（v0.5）；多 part 生成按用户决定暂不做（仅口子提示）。已按情况 E 另一项落地逐项补参数→重审预览→确认计划→写回（v0.6）。A2 真实模型（工作台模型 key 未配置，blocked）、A3–A5 尚未做。
 
@@ -698,6 +702,7 @@
 | 长合同/长输出分段加载生成（v0.4 情况 C 主要部分） | SPEC §5.10、§7.4、§14.3、§16 情况 C；协议 `llm-review/1.3` | `long_contract.py`（manifest/分段校验）、`llm_review.py` segment-prompt/synthesis-prompt/segment-validate/review --manifest、`llmReviewer.ts` 分段编排、`report_parts.py` + `/report-manifest` `/report-parts/:index` API + UI 按需加载 | `test_llm_review` 新增 manifest/分段 prompt/校验/report parts/manifest 附加 5 项；Node 长合同分段流程 1 项；**模型多 part 生成按用户决定暂不做（仅口子提示）、真实模型未验** |
 | 人类可读内部审查报告全文页面（v0.5 情况 E 首项） | SPEC §5.6-08、§11.2、§13.2-8 | `GET /api/contract-reviews/:id/report-data`（service `getContractReviewReportData`）、`apps/web/src/components/InternalReportView.tsx`、`ContractReviewView.tsx` 按钮/弹层 | web `internalReportView.test.ts` 1 项渲染断言；Node report-data 断言；构建通过；浏览器未验 |
 | 逐项补参数→重审预览→确认计划→写回（v0.6 情况 E 另一项） | SPEC §5.11、§11.2、§13.2-7、§16 情况 E | `llmReviewer.applySupplementContext`、`previewSupplementReview`/`confirmSupplementPreview`、supplement-preview/supplement-confirm 路由、`SupplementReviewModal.tsx`、`ContractReviewView.tsx` 补参数重审按钮 | Node `contractReviewLlm.test.ts`「情况 E 补参数」1 项（12/12）；构建通过；真实模型/浏览器未验 |
+| 内部审查报告 Markdown 导出（v0.7） | SPEC §5.6-09、§11.2 | `llm_review.review_contract` 写 `审查底稿.md`；`getContractReviewDownload` 支持 `report_md`；shared DTO `reportMarkdownAvailable?`；`ContractReviewView` 下载链接 | Node `contractReviewLlm.test.ts` 的 report_md 下载断言（下载成功/text-markdown/UTF-8 filename/内容含八轴与不写入合同正文）；构建通过 |
 | 后置项（以后做） | SPEC §13.3、§15.1 O-08 | 独立 JSON Schema、尝试次数/耗时成本审计、模型草稿保留周期策略 | 已确认后置；当前隐私/脱敏/不自动删除要求继续有效 |
 
 ## 18. 文档与交接
@@ -706,4 +711,4 @@
 - 新对话接手：[HANDOVER_NEXT_CHAT_M4_2026-12-22.md](../handover/HANDOVER_NEXT_CHAT_M4_2026-12-22.md) §八/§九。
 - 模块 4 交接：[HANDOVER_M4_2026-12-21.md](../handover/HANDOVER_M4_2026-12-21.md) §十四—§十六；版本说明：[VERSION_NOTES_M4_2026-12-21.md](../handover/VERSION_NOTES_M4_2026-12-21.md) §十一—§十三。
 - 历史证据目录 `docs/acceptance/2026-12-21/` 等仅作旧规则/旧写回/旧方法论验证历史，不冒充 LLM 主审真实模型验收。
-- 本 SPEC 现为 **v0.6-draft**（v0.3 复核/情况 B + 情况 C 长合同分段/报告分节 + 情况 E 人类可读内部报告页面与逐项补参数→重审预览→确认计划→写回；均已桩测通过；模型单次输出超限时的多 part 生成按用户 2026-12-22 决定暂不做、仅留口子提示；真实模型未验证）。后续修改继续更新版本与修订记录；实际实现变更按仓库纪律本地提交/构建/测试，远端/发布/重启按用户指示。
+- 本 SPEC 现为 **v0.7-draft**（v0.3 复核/情况 B + 情况 C 长合同分段/报告分节 + 情况 E 人类可读内部报告页面、逐项补参数→重审预览→确认计划→写回 + 内部报告 Markdown 导出；均已桩测通过；模型单次输出超限时的多 part 生成按用户 2026-12-22 决定暂不做、仅留口子提示；入口位置交由 A 侧确定；真实模型未验证）。后续修改继续更新版本与修订记录；实际实现变更按仓库纪律本地提交/构建/测试，远端/发布/重启按用户指示。
