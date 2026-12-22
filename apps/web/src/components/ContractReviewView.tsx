@@ -483,7 +483,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">审查立场（必选；不默认站边）</label>
-                  <select value={role} onChange={(event) => setRole(event.target.value as ContractReviewRole | '')} disabled={submitting} required className="w-full rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs">
+                  <select value={role} onChange={(event) => setRole(event.target.value as ContractReviewRole | '')} disabled={submitting} aria-required="true" className="w-full rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs">
                     <option value="" disabled>请选择审查立场（必选）</option>
                     <option value="甲方">甲方（代表甲方）</option>
                     <option value="乙方">乙方（代表乙方）</option>
