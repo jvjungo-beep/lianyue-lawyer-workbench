@@ -2,6 +2,7 @@
 
 > **强制协作规则**：本项目采用增量交接制度。任何 Agent 或开发者每完成一轮有效迭代，都必须在本目录新增对应版本的 `HANDOVER_vX.Y.md`，并在下表登记，确保后续接手者无需翻看历史聊天记录即可完整理解设计思路、踩坑约束与当前状态。
 >
+> **模块 4 SPEC v0.4 / 情况 C 长合同分段 + 报告分节（2026-12-22，WIP）**：[MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) v0.4-draft：`long_contract.py` document_manifest/逐段 map→全局合议/分段校验、`report_parts.py` 分节 + internal_report_manifest + report-manifest/report-parts API/UI；协议 llm-review/1.3 未变；服务端 646/125、技能 71、Node 11 测试；模型多 part 生成仍未实现。
 > **模块 4 SPEC v0.3 对照复核 + 情况 B 落地（2026-12-22，WIP）**：[MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) v0.3-draft：复核修正；修 3 处实现缺陷（隐私文案、缺失 DOCX 422、G-01 先于 G-02）；实现尺度自适应/Gate Resolver（applicability、reviewScale、effective_scale、gate_profile、concise/deep、自动升级）。新增 review_scale.py；协议 llm-review/1.3；服务端 645/125/66/10 测试；分段加载仍未实现。
 >
 > **模块 4 合同审查 SPEC 草案 v0.2（2026-12-22，仅文档，评审修订稿）**：[MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) v0.2-draft，整合目标/范围/角色/流程/FR/输出契约/双通道/G 系列门禁/DOCX/API/数据/NFR/验收/差距/风险决策/里程碑/追溯。记录用户评审：确认 D-D3 新口径；简单合同允许简写；长输出/长合同分段加载不压缩；门禁按尺度/动作/产出自动匹配（Gate Resolver，硬底线不可豁免）；范围优先级分情况；独立 JSON Schema/审计尝试耗时/草稿保留周期以后做。**v0.2 新增机制为目标设计未实现未测试，当前代码仍为 v0.1/协议1.2 静态全字段单次调用；未改代码/未重跑测试。**
