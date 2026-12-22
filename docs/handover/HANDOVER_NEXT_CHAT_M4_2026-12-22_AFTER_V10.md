@@ -1,11 +1,12 @@
-# 新对话接手：模块 4 合同审查（v0.10-draft 之后，2026-12-22 23:xx）
+# 新对话接手：模块 4 合同审查（v0.10-draft 之后，2026-12-22 23:5x）
 
 > 给新对话的最新汇总交接。更细历史见 [HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V07.md](HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V07.md) §一–§十一与 [VERSION_NOTES_M4_2026-12-22.md](VERSION_NOTES_M4_2026-12-22.md)；模块规格见 [MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) **v0.10-draft**。
-> **性质：WIP / v0.10-draft，未验收、未正式发布。** 分支 `integration/b-side-on-v0.147`，写本文件前最新代码提交 `208cdf3`（v0.10）。未 push、未合并 main、未打 tag、**未重启 3090**（3090 仍是 12-19 的旧进程，v0.3–v0.10 不在其中）。
+> **性质：WIP / v0.10-draft，未验收、未正式发布。** 分支 `integration/b-side-on-v0.147`，最新代码提交 `e0986d3`（v0.10 + 立场 select 原生 required 修复）。未 push、未合并 main、未打 tag、**未重启 3090**（3090 仍是 12-19 的旧进程，v0.3–v0.10 不在其中）。
+> **23:5x 补记**：v0.10 立场必选后 A3 真 Chrome 重跑 **24/24 PASS**（2026-12-22 23:46–23:49；含修复 `required` 吞中文提示 `e0986d3`）；A2/A4/A5 状态不变。
 
 ## 0. 一句话状态
 
-模块 4 的 LLM 主审主链路、尺度 GateResolver、长合同分段/报告分节、内部报告全文、逐项补参数重审、Markdown 导出、`delete` 真删除、审查立场必选/通用先问立场（v0.3–v0.10）都已实现并通过 A1 桩测。**真实模型只在公开/合成样本上试过（qwen3.8-flash 与 deepseek-v4.1-flash 两模型；全部 A2 未完成/未律师评阅）**；A3 真 Chrome 21/21 通过（是 v0.10 改 UI 之前的旧界面）；A4 用户 2026-12-22 23:1x 确认「WPS 可以正常看到修改痕迹以及批注」，其余 A4 桌面逐项接受/拒绝/打印未验；A5 未做。
+模块 4 的 LLM 主审主链路、尺度 GateResolver、长合同分段/报告分节、内部报告全文、逐项补参数重审、Markdown 导出、`delete` 真删除、审查立场必选/通用先问立场（v0.3–v0.10）都已实现并通过 A1 桩测。**真实模型只在公开/合成样本上试过（qwen3.8-flash 与 deepseek-v4.1-flash 两模型；全部 A2 未完成/未律师评阅）**；A3 真 Chrome 已在 v0.10 立场必选 UI 后重跑 **24/24 通过**（2026-12-22 23:46–23:49；另修复了立场 select 原生 required 吞掉中文提示，`e0986d3`）；A4 用户 2026-12-22 23:1x 确认「WPS 可以正常看到修改痕迹以及批注」，其余 A4 桌面逐项接受/拒绝/打印未验；A5 未做。
 
 ## 1. 用户最新口径
 
@@ -29,8 +30,9 @@
 | v0.8 | 真实模型首跑暴露 only 1/5 edit；full-fix 能改就改：可写回的必须 replace/append；`advice_only` 的 recommendation 必须「不写回原因：…」前缀（compile_draft 校验）。 |
 | v0.9 | 用户指出民事二手买卖不应保留“公安配合”模板条款：新增 `delete` 动作（真 `w:del`，clean 消失，不填 revised）；改口径为“该改才改/最小必要干预”。 |
 | v0.10 | 用户指出 L1 通用审查没问立场却按借款人视角改：UI 立场必选无默认；role=通用=中立双视角（只 advice_only、必须先问立场、双视角、不得“我方”，compile_draft 门禁）；L1 用 dsflash4.1 乙方 198s/12 findings vs 甲方 399s/16 findings 对照。 |
+| v0.10 后补丁 | `e0986d3`：立场 `<select>` 原生 `required` 先拦截 submit，中文错误提示不显示 → 改 `aria-required="true"` + 回归断言；v0.10 后 A3 真 Chrome 重跑 **24/24 PASS**（qwen 72s、role=乙方、5 findings replace3/delete1/append1；补参数确认新记录）。 |
 
-最近相关提交：`3f757ca`(v0.8)、`0bee9a6`(v0.9)、`0fa84e3`(A2批跑/A3)、`09aedca`(token 实验)、`208cdf3`(v0.10)。A2/A3/对照证据 docs 在 `docs/acceptance/2026-12-22/`。
+最近相关提交：`3f757ca`(v0.8)、`0bee9a6`(v0.9)、`0fa84e3`(A2批跑/A3)、`09aedca`(token 实验)、`208cdf3`(v0.10)、`e0986d3`(立场 required 修复；v0.10 A3 重跑)。A2/A3/对照证据 docs 在 `docs/acceptance/2026-12-22/`。
 
 ## 3. 当前功能面 / API 速查
 
@@ -38,7 +40,7 @@
 - 新增/关键 API：`GET /api/contract-reviews`（`{reviews}`）、`:id`、`:id/download?kind=redline|clean|report|report_md`、`:id/report-data`、`:id/report-manifest`、`:id/report-parts/:index`、`POST :id/supplement-preview` / `supplement-confirm`。DB 仍 `0004` 无新迁移。
 - `delete`：findings `action=delete`，edits 只用 `block_id`+`target_quote`（完整句段，不填 revised）；redliner `_wrap_del_only` 生成 `w:del`，clean 接受后文字消失，仅 delete 时允许无 w:ins。
 - 立场门禁（v0.10）：`ContractReviewView.tsx` 的 role 初始 `''`，未选不提交；协议有《审查立场（强制，role）》；`compile_draft` 对 role=通用 有三个校验（缺「审查立场」问题 / 有 replace|append|delete / 含“我方”→错误反馈）。通用稿只能出底稿（advice_only），不能出可编辑修订；要修订必须选甲方或乙方重提。
-- 新增脚本：`scripts/acceptance/ui-contract-llm-flow.mjs`（A3 走查；已加“立场必选→选乙方”检查，v0.10 后未重跑）。
+- 新增脚本：`scripts/acceptance/ui-contract-llm-flow.mjs`（A3 走查；已加“立场必选→选乙方”检查，v0.10 后已重跑 24/24）。
 
 ## 4. 测试与验证（最新）
 
@@ -55,7 +57,9 @@
 
 ### A3 Chrome UI
 
-- 2026-12-22 21:xx 用 `scripts/acceptance/ui-contract-llm-flow.mjs` 对隔离 3241 + S1fill 真模型走查：**21/21 PASS、console/pageerror=0、上传 141s**；review `crev_44f12710a7884c90` succeeded standard，5 findings（replace3/delete1/append1，applied4/appended1）；report-data 弹层可开；4 个下载与 API 同 SHA；redline ins4/del4/comment5，clean 无修订；补参数预览不改记录，确认后新记录 `crev_1ca5dfc06c504ea2` succeeded 且 DB supplement.source 指原记录、原记录保留。证据 `docs/acceptance/2026-12-22/A3_UI_WALKTHROUGH_2026-12-22.md`、`/private/tmp/lianyue-m4-a3-2026-12-22/out/`。**这是 v0.10 UI（立场必选）之前的结果；v0.10 改 UI 后只做了 build + web 127/127，未重跑真 Chrome**。
+- 2026-12-22 21:xx 用 `scripts/acceptance/ui-contract-llm-flow.mjs` 对隔离 3241 + S1fill 真模型走查：**21/21 PASS、console/pageerror=0、上传 141s**；review `crev_44f12710a7884c90` succeeded standard，5 findings（replace3/delete1/append1，applied4/appended1）；report-data 弹层可开；4 个下载与 API 同 SHA；redline ins4/del4/comment5，clean 无修订；补参数预览不改记录，确认后新记录 `crev_1ca5dfc06c504ea2` succeeded 且 DB supplement.source 指原记录、原记录保留。证据 `docs/acceptance/2026-12-22/A3_UI_WALKTHROUGH_2026-12-22.md`、`/private/tmp/lianyue-m4-a3-2026-12-22/out/`。（v0.9 结果；v0.10 UI 重跑见下条）。
+- **v0.10 后重跑（2026-12-22 23:46–23:49）**：真 Chrome **24/24 PASS**、console/pageerror=0；首跑暴露立场 select 原生 `required` 先拦截 submit、自定义中文提示不显示 → `e0986d3` 改 `aria-required="true"` 并加回归断言；重跑 role 初始空→未选被拦（0→0）→选乙方→72s→`crev_b519cc4e8e0c4dcd` succeeded standard（5 findings：replace3/delete1/append1；applied4/appended1）；报告全文 8,246 字符；4 下载同 SHA；redline ins4/del4/comment5、clean 0/0；补参数确认 `crev_bcaa3ded6e014b75` succeeded、原记录保留、DB supplement 指原记录。详见 [A3_UI_WALKTHROUGH_V010_2026-12-22.md](../acceptance/2026-12-22/A3_UI_WALKTHROUGH_V010_2026-12-22.md)。
+- **A3 仍未覆盖**：转正（二次确认）、失败记录横幅、无修订成功态、分节报告按需加载 UI 按钮、window.open/下载权限。
 
 ### A4 WPS / 桌面
 
@@ -65,7 +69,7 @@
 ### 未做 / 下一步
 
 1. dsflash4.1 逐份跑完剩余 A2（L2、L3；S3 换清洗后样本）——用户要求一份一份跑；不要一次批量压所有。
-2. A3 在 v0.10 UI 后重跑（脚本已更新：立场为空时提交被拦、选乙方后提交）。
+2. A3 剩余未覆盖（转正/失败记录横幅/无修订成功态/分节报告 UI 按钮）按需补；v0.10 立场必选后主链已重跑 24/24（见 §4）。
 3. 完整 A4（WPS 逐项接受/拒绝/另存/打印；Word 另找环境）；A5 律师业务验收。
 4. 入口位置仍等 A 侧；独立 HTML 导出、独立 JSON Schema、尝试/耗时/token 审计字段、草稿保留周期 依旧后置；分段按需重读未做（待定）；多 part 生成不做。
 5. 需要接 dsflash4.1 到工作台 provider 还是继续 qwen? 未定（qwen 16384 token 上限真实失败；dsflash 需 opencode-go/x-opencode-session 代理，未进产品配置）。
@@ -78,6 +82,7 @@
 - 已有临时隔离目录（/private/tmp/lianyue-m4-* 等）不要自动删除；删除需用户二次确认。
 - 常用运行：先 export PATH 加 `/private/tmp/lianyue-m4-tools` 与 bundled python，再 `pnpm ...` / python。
 - UI「审查立场」默认空是 v0.10 的核心约定：不要改回默认甲方；`role=通用` 要的是中立双视角 + 先问立场，不是借款人视角。
+- 立场 `<select>` 不要加原生 `required`（会先拦截 submit，React 中文错误提示永远不显示）；用 `aria-required="true"` + `if (!role)` 守卫，`contractReviewStanceWiring.test.ts` 有回归断言（`e0986d3`）。
 
 ## 6. 关键文件
 
@@ -85,8 +90,8 @@
 - Server：`apps/server/src/modules/contractReview/{llmReviewer.ts,contractReviewService.ts}`、`apps/server/src/routes/contractReview.ts`。
 - Web：`apps/web/src/components/{ContractReviewView.tsx,InternalReportView.tsx,SupplementReviewModal.tsx,TodayDashboard.tsx}`、`apps/web/src/{api/contractReview.ts,contractReviewStanceWiring.test.ts,contractReviewPrivacyWiring.test.ts,internalReportView.test.ts}`。
 - Shared：`packages/shared/src/types.ts`；`packages/shared/src/modelPresets.ts`（`maxOutputTokens: 16384` 仍是原值）。
-- 证据/文档：SPEC v0.10；`docs/acceptance/2026-12-22/{M4_A2_REAL_MODEL_2026-12-22.md,A2_REAL_MODEL_BATCH_2026-12-22.md,A2_TOKEN_LIMIT_EXPERIMENT_2026-12-22.md,A3_UI_WALKTHROUGH_2026-12-22.md,M4_STANCE_AND_L1_ROLE_COMPARE_2026-12-22.md}`；本目录 `VERSION_NOTES_M4_2026-12-22.md`；旧汇总 `HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V07.md` §8–§11。
+- 证据/文档：SPEC v0.10；`docs/acceptance/2026-12-22/{M4_A2_REAL_MODEL_2026-12-22.md,A2_REAL_MODEL_BATCH_2026-12-22.md,A2_TOKEN_LIMIT_EXPERIMENT_2026-12-22.md,A3_UI_WALKTHROUGH_2026-12-22.md,A3_UI_WALKTHROUGH_V010_2026-12-22.md,M4_STANCE_AND_L1_ROLE_COMPARE_2026-12-22.md}`；本目录 `VERSION_NOTES_M4_2026-12-22.md`；旧汇总 `HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V07.md` §8–§11。
 
 ---
 
-（本文件由 2026-12-22 23:2x 会话创建；之前详细上下文见 AFTER_V07 与 VERSION_NOTES。）
+（本文件由 2026-12-22 23:2x 会话创建；23:5x 补记 v0.10 后 A3 重跑与立场 required 修复；之前详细上下文见 AFTER_V07 与 VERSION_NOTES。）

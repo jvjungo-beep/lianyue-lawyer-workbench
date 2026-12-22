@@ -1,5 +1,7 @@
 # 模块 4 · A3 真实 Chrome UI 走查（2026-12-22）
 
+> **v0.10 后补记**：v0.10 立场必选 UI 后已重跑（2026-12-22 23:46–23:49，24/24 PASS，含修复原生 `required` 吞提示），见 [A3_UI_WALKTHROUGH_V010_2026-12-22.md](A3_UI_WALKTHROUGH_V010_2026-12-22.md)。本文保留 v0.9 的 21/21 记录。
+
 > 性质：隔离服务 + 真实 Chrome（playwright-core headless）+ 真实模型的一次主链路走查；**不是律师质量验收**。HEAD `0bee9a6`（v0.9-draft）；未 push/未打 tag/未重启 3090。
 > 环境：`PORT=3241`；`CASE_STORAGE_ROOT=/private/tmp/lianyue-m4-a3-2026-12-22/storage`；台账 `LEDGER_ROOT=/private/tmp/lianyue-m4-a3-2026-12-22/ledger`（经 `/api/ledger/initialize` 初始化）；`CHROME_PATH=/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`；样本 `S1_测试填充版_二手物品买卖合同.docx`（合成）；模型 `律所模型－外网 / qwen3.8-flash`。
 > 脚本：`scripts/acceptance/ui-contract-llm-flow.mjs`（新增；旧 `ui-contract-flow.mjs` 的顶栏入口/旧文案假设不适用，未改旧脚本）。**结果：21/21 检查通过，console/pageerror=0**（第一次运行因脚本里 `审查尺度` select 的定位器写法失败，修正选择器后重跑通过；首次未上传任何文件/无记录）。

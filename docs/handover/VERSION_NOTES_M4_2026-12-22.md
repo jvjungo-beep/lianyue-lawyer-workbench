@@ -1,6 +1,7 @@
 # 模块 4 合同审查 WIP 版本说明（v0.3-draft – v0.10-draft，2026-12-22）
 
-> 本文是 2026-12-22 模块 4 合同审查的**版本说明/功能变更记录**：从 v0.3-draft 的尺度 GateResolver 到 v0.10-draft 的审查立场强制，含期间的 A2 真实模型、A3 Chrome、A4 WPS 记录。**仍是 WIP，未验收、未正式发布、未打 tag、未推送、未重启 3090**；正式验收需另做 A2 完整评估/律师评阅、A3、A4 全量、A5。
+> 本文是 2026-12-22 模块 4 合同审查的**版本说明/功能变更记录**：从 v0.3-draft 的尺度 GateResolver 到 v0.10-draft 的审查立场强制，含期间的 A2 真实模型、A3 Chrome、A4 WPS 记录。**仍是 WIP，未验收、未正式发布、未打 tag、未推送、未重启 3090**；正式验收需另做 A2 完整评估/律师评阅、A3 剩余场景、A4 全量、A5。
+> **23:5x 补记**：v0.10 立场必选 UI 后真 Chrome 重跑 24/24 PASS（2026-12-22 23:46–23:49）；首跑发现 `<select required>` 原生校验吞掉中文提示，修复 `e0986d3`。见 [A3_UI_WALKTHROUGH_V010_2026-12-22.md](../acceptance/2026-12-22/A3_UI_WALKTHROUGH_V010_2026-12-22.md)。
 > 分支 `integration/b-side-on-v0.147`；本文件写于 2026-12-22 23:2x；代码提交见 `git log`（最新代码提交 v0.10 为 `208cdf3`；本文件随后单独提交）。SPEC 主文档：[MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) v0.10-draft。
 
 ## 一、版本定位
@@ -21,6 +22,7 @@
 | v0.8-draft | `3f757ca` | 真实模型首跑 5 findings 仅 1 replace（4 条 advice_only）→ 改为 full-fix “能改就改”：可写回条款必须 replace/append 并在 edits 给 revised；`advice_only` 的 recommendation 必须以「不写回原因：…」开头（`compile_draft` 校验）；Python/Node 测试。 | 用同一 S1 合成样本复跑：6 findings→6 edits（5 replace+1 append）；技能 72/72。 |
 | v0.9-draft | `0bee9a6` | 用户指出民事二手买卖不应有“公安配合”条款/不是越全越好：新增 `delete` 真删除（不填 revised，真实 `w:del`，clean 消失，仅 delete 允许无 w:ins）；改口径为“该改才改、最小必要干预”；无关联模板条款 delete，不得改写成保留版。 | Python/Node delete 测试；同一样本复跑 delete1+replace4+append1（applied5/appended1，ins5/del5/comments6，clean 无第八条/公安）；技能 73/73。 |
 | v0.10-draft | `208cdf3` | 用户指出 L1 role=通用 未问立场却按借款人视角改：UI 审查立场必选（初始为空，不再默认甲方）；协议新增《审查立场（强制）》；role=通用=中立双视角——findings 只 advice_only/no_change、edits 空、questions 必含「审查立场确认」、双视角说明、不得用“我方”；compile_draft 门禁；A3 脚本更新。 | Python 立场门禁 1 项（74/74）；Web `contractReviewStanceWiring.test.ts`（127/127）；build/test:all exit0；L1 dsflash 对照（见下）。 |
+| v0.10-draft 后补丁 | `e0986d3` | v0.10 后 A3 真 Chrome 重跑首跑失败：立场 `<select>` 的原生 `required` 先拦截 submit，React 中文错误提示永远不显示；改为 `aria-required="true"` 并加源码回归断言。 | 修复后 `pnpm build` exit0；A3 **24/24 PASS**、console/pageerror=0（qwen3.8-flash 72s，role=乙方，5 findings replace3/delete1/append1，applied4/appended1；补参数确认新记录）；`pnpm test:all` exit0（648/127/4/141+1/module7 PASS）、技能 74/74、selftest errors=0。 |
 
 ## 三、关键口径变化（本轮反复纠正的结果）
 
@@ -42,7 +44,7 @@
 ## 五、A3 Chrome UI 走查
 
 - 2026-12-22 21:xx：`scripts/acceptance/ui-contract-llm-flow.mjs`（新脚本），隔离 3241 + Chrome headless + S1fill 真模型；**21/21 PASS，console/pageerror=0**；上传 141s；review `crev_44f12710a7884c90` succeeded standard（5 findings，replace3/delete1/append1，applied4/appended1）；内部报告全文弹层、4 下载与 API SHA 一致（redline ins4/del4/comment5，clean 无修订无批注）；补参数预览不改记录→确认新记录 `crev_1ca5dfc06c504ea2` succeeded，DB `report_json.supplement.source_review_id` 指原记录，原记录保留。
-- **注意**：这是 v0.10 改 UI（立场必选）之前的结果；v0.10 后 A3 脚本已加“立场必为空+未选不提交→选乙方”检查，但**本轮未重跑真 Chrome**（Web 127/127 仅源码断言）。
+- **v0.10 后重跑（2026-12-22 23:46–23:49）**：A3 真 Chrome **24/24 PASS**、console/pageerror=0。首跑（5 项后失败）暴露立场 select 的原生 `required` 吞掉中文提示；修复 `e0986d3`（改 `aria-required="true"` + 回归断言）并 rebuild 后重跑通过：role 初始空、未选提交被拦 0→0、显式选乙方、上传 **72s**、`crev_b519cc4e8e0c4dcd` succeeded standard 5 findings（replace3/delete1/append1，applied4/appended1）、内部报告全文 8,246 字符、4 下载 SHA 同 API、redline ins4/del4/comment5、clean 无修订、补参数预览不改记录→确认 `crev_bcaa3ded6e014b75` succeeded 且原记录保留。详见 [A3_UI_WALKTHROUGH_V010_2026-12-22.md](../acceptance/2026-12-22/A3_UI_WALKTHROUGH_V010_2026-12-22.md)。
 
 ## 六、A4 WPS 桌面
 
@@ -51,7 +53,7 @@
 
 ## 七、剩余 / 精确说法
 
-- 未验收/未发布：A2 不完整、A3 未重跑 v0.10、A4 只确认 WPS 可见、A5 未做；入口位置等 A 侧；未 push/tag/restart 3090。
+- 未验收/未发布：A2 不完整（未通过）、A3 已重跑 v0.10（24/24，但转正/失败/无修订成功/分节按钮未覆盖）、A4 只确认 WPS 可见、A5 未做；入口位置等 A 侧；未 push/tag/restart 3090。
 - 后置/不做：模型多 part 生成（不做）；分段按需重读原文（待定）；独立 HTML 导出（未做）；独立 JSON Schema、尝试/耗时/token 审计字段、草稿保留周期（后置）；旧隔离临时目录不自动删（需用户二次确认）。
 - 入口：A 侧明确前保持隐藏（`/?view=contract` 直链）。
 

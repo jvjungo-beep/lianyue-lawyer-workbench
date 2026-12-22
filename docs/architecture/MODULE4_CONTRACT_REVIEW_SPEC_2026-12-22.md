@@ -28,6 +28,7 @@
 | v0.9-draft | 2026-12-22 | 用户 17:14 指出：**民事二手买卖里不应有“公安配合”条款；条款不是越全越好**。v0.8 的“能改就改”矫枉过正：模型把第八条公安协助追诉的模板残留缩窄改写成保留版。v0.9 修正：①新增 `delete` 动作（schema `replace|append|delete|advice_only|no_change`；`delete` 用 `block_id`+`target_quote` 定位、不填 `revised`，redliner 生成真实 `w:del` 并去掉清洁版对应文字；`applied` 计入 delete，clean 接受后删除生效；仅删除时允许无 w:ins；补 Python/Node 测试）；②协议/方法手册/prompt 改为**该改才改、改到位**：与交易无关/自相矛盾/模板误植的整条款用 delete 真正删除，不得为“有 edit”改写成保留版，也不得补出不存在的场景；确需改才 replace/append，金额/期限默认方案必须克制并写入 questions/assumptions，不得加码堆砌；确无需修改用 no_change；advice_only 仅限确不能安全写成文字并须写明「不写回原因：…」。③同一样本真实模型复跑：6 findings → delete 1 + replace 4 + append 1（applied 5/appended 1），w:ins=5、w:del=5、批注=6；清洁版第八条与“公安”字样消失；不再重写保留公安条款。仍未律师评阅、未 A3/A4/A5 验收。 |
 | v0.9-draft（A2 批跑补记） | 2026-12-22 | A2 真实模型 7 份批量：S1fill/S1 成功（121s/156s，standard，6/8 findings；各 5 applied）；S2 115s、L1 548s、L2 313s 均 `finish_reason=length`（16,384 maxOutputTokens，L1/L2 已分段但 global_synthesis 超限）；S3 为 HTML 转存坏样本（4 block，含网站导航）3 次校验缺 contract_understanding 字段 422；L3 客户端 300s 超时、服务被停仍 running。**A2 未通过**；下一步先实验提升 maxOutputTokens 或缩输出/改分 part，再复跑。A3 已 21/21 通过（一条真实模型 Chrome 主链 + 补参数链，console/pageerror=0）；A4 本机有 WPS，但桌面会话锁定，未执行。 |
 | v0.10-draft | 2026-12-22 | 用户指出 L1 用 deepseek-v4.1-flash 的 role=通用 审查未询问当事人立场，却按“借款人相对弱势”视角起草大量削减贷款人权利的修订。**审查立场强制**：① UI「审查立场」改为必选、初始为空（不再默认甲方），未选不发起审查；② 协议新增《审查立场》章节：role=甲方/乙方按该方立场；**role=通用=中立双视角**——所有 findings 只能 advice_only/no_change、edits 为空、questions 必含「审查立场」确认（你代表甲方、乙方还是中立双视角）、发现同时说明对甲/乙双方影响、不得用“我方”；③ compile_draft 对 role=通用 加校验：缺审查立场问题 / 有任何 replace|append|delete / 含“我方”即报错反馈；④ 新 Web 测试、Python 测试；用 dsflash4.1 对 L1 做乙方/甲方各一次单 prompt 对照。 |
+| v0.10-draft（23:5x 补记） | 2026-12-22 | v0.10 立场必选后 A3 真 Chrome 重跑 **24/24 PASS**（23:46–23:49；console/pageerror=0；qwen3.8-flash、role=乙方、72s；5 findings replace3/delete1/append1，applied4/appended1；补参数确认新记录原记录保留）。首跑暴露 `<select required>` 原生校验先于 onSubmit 拦截、自定义中文提示不显示；改 `aria-required="true"` + 回归断言 `e0986d3` 后通过。仍为 WIP，未验收。 |
 
 ## 1. 背景、目标与非目标
 
@@ -606,18 +607,19 @@
 |---|---|---|
 | A1 自动回归（桩/合成） | 构建、单元/集成测试、结构/证据/写回/通道隔离、JS DTO/UI 构建 | **通过（v0.10：648/648 服务端、127/127 Web、技能 74/74、Node 13/13；含 GateResolver、长合同分段、report-data、补参数、full-fix/advice_only 原因、delete 动作、立场必选/通用门禁）** |
 | A2 真实模型隔离评估 | 合成/公开脱敏样本，在隔离 `CASE_STORAGE_ROOT`、无真实客户数据；覆盖简单合同简写、门禁自动匹配、长合同/长输出分段加载；记录尝试次数、门禁适用/拒绝类别、耗时、token；由律师按方法/质量评阅 | **未通过（2026-12-22 批跑）：7 份仅 2 成功；3 份 16,384 token 上限失败（S2/L1/L2）、1 份坏样本（S3）、1 份客户端超时未完成（L3）；未律师评阅、仍非验收。见 `docs/acceptance/2026-12-22/A2_REAL_MODEL_BATCH_2026-12-22.md`** |
-| A3 浏览器 UI | 真实 Chrome 走查新文案/隐藏入口/下载/转正/失败/无修订成功状态，console/pageerror=0 | **脚本未适配，未执行** |
+| A3 浏览器 UI | 真实 Chrome 走查新文案/隐藏入口/下载/转正/失败/无修订成功状态，console/pageerror=0 | **通过（v0.10 UI 后重跑 2026-12-22 23:46–23:49，24/24 PASS、console/pageerror=0；主链+立场必选+补参数链）；未覆盖转正/失败记录横幅/无修订成功态/分节报告按钮/下载权限** |
 | A4 桌面 Word/WPS | 修订版/清洁版在桌面逐项接受/拒绝、目视、打印/保存；MAT-02/04 等 | **部分：用户 2026-12-22 23:1x 确认 WPS 可正常看到修订痕迹及批注（L1 甲方修订版）；逐项接受/拒绝/打印/Word 未做** |
 | A5 律师业务验收 | 真实/脱敏合同、法条核验、风险接受、签发认可；用户验收签字 | **未开始** |
 
-### 14.2 A1 自动回归现状（2026-12-22 v0.9：复核/情况 B/C/E + 补参数重审 + full-fix 写回门禁 + delete 动作；本地实测）
+### 14.2 A1 自动回归现状（2026-12-22 v0.10：复核/情况 B/C/E + 补参数重审 + full-fix 写回门禁 + delete 动作 + 立场必选/通用先问立场 + A3 重跑；本地实测）
 
 - `pnpm build` exit 0；本轮全量 `pnpm test:all`：服务端 **648/648**、Web **127/127**、Legal MCP **4/4**、Python 委托生成器 **141/141**、执行计算 **1/1**、module7 **PASS**（v0.5 646/126 之后新增 Node「情况 E 补参数」1 项 + v0.9 delete 动作 1 项；v0.10 新增 Web 立场必选 1 项）。
 - 技能定向整组 **74/74 OK**：`test_llm_review` **29/29**（v0.3 尺度 5 项 + v0.4 长合同 manifest/分段 prompt/分段校验/报告分节/挂载 manifest 5 项 + v0.8 advice_only 原因前缀 1 项 + v0.9 delete 真删除 1 项 + v0.10 role=通用 立场门禁 1 项）+ `test_clause_reviews` 7 + `test_docx_redliner` 26 + `test_wps` 12；`skill_selftest.py` errors=0。
 - v0.8/v0.9 真实模型 A2（隔离实例、同一合成 S1 样本）：首跑（v0.7 prompt）105s→5 findings/仅1 replace；v0.8 复跑 106s→6 findings→6 edits（5 replace+1 append，仍把第八条公安条款改写保留）；v0.9 复跑 117s→6 findings→delete 1（第八条真删除）+replace 4+append 1（applied 5/appended 1，w:ins 5/w:del 5/批注 6），清洁版无第八条/无“公安”字样。详见 `docs/acceptance/2026-12-22/M4_A2_REAL_MODEL_2026-12-22.md`。
+- v0.10 后补丁（`e0986d3`）：v0.10 立场必选后 A3 真 Chrome 重跑 24/24 PASS（2026-12-22 23:46–23:49；console/pageerror=0；qwen3.8-flash role=乙方 72s，5 findings replace3/delete1/append1，applied4/appended1；补参数确认新记录原记录保留）。首跑暴露 `<select required>` 原生校验先于 onSubmit 拦截，导致自定义中文提示不显示；改 `aria-required="true"` 并加回归断言后通过。详见 `docs/acceptance/2026-12-22/A3_UI_WALKTHROUGH_V010_2026-12-22.md`。
 - Node `contractReviewLlm.test.ts` **13/13**（测试桩）：v0.3 的 10 项 + 长合同 1 项（另加 report-data 端点断言）+ v0.6「情况 E 补参数」1 项 + v0.9 delete 动作 1 项（questions 答案→supplement-preview 不登记→supplement-confirm 新记录/幂等）；Web `contractReviewPrivacyWiring.test.ts` 1 项 + v0.5 `internalReportView.test.ts` 1 项（人类可读报告渲染断言）+ v0.10 `contractReviewStanceWiring.test.ts` 1 项（立场必选/无默认/通用先问立场提示）。
 - 既有旧规则 `contractReviewService.test.ts` 等显式 `rules` 回归通过；`test_rules` 34 项中 1 项既有 macOS `/var` vs `/private/var` 路径断言未改（不在 pnpm 门禁内）。
-- 说明：A1 全为桩/合成。A2 真实模型 7 份批跑仅 2 成功（3 份 token 上限、1 份坏样本、1 份超时未完成）——**A2 未通过**，详见 `docs/acceptance/2026-12-22/A2_REAL_MODEL_BATCH_2026-12-22.md`；A3 真实 Chrome 走查 21/21 通过（见同目录 `A3_UI_WALKTHROUGH_2026-12-22.md`）；`pnpm test:all` 退出码以本地命令日志为准（/private/tmp 日志未入库）。
+- 说明：A1 全为桩/合成。A2 真实模型 7 份批跑仅 2 成功（3 份 token 上限、1 份坏样本、1 份超时未完成）——**A2 未通过**，详见 `docs/acceptance/2026-12-22/A2_REAL_MODEL_BATCH_2026-12-22.md`；A3 真实 Chrome 走查：v0.9 21/21（`A3_UI_WALKTHROUGH_2026-12-22.md`），v0.10 UI 后重跑 24/24（`A3_UI_WALKTHROUGH_V010_2026-12-22.md`）；`pnpm test:all` 退出码以本地命令日志为准（/private/tmp 日志未入库）。
 
 ### 14.3 A2 真实模型验收场景（待执行，建议最低集合）
 
