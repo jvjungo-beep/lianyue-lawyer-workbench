@@ -388,9 +388,9 @@ function assertRealTrackedChanges(
   const insertions = (documentXml.match(/<w:ins(?:\s|>)/g) || []).length;
   const deletions = (documentXml.match(/<w:del(?:\s|>)/g) || []).length;
   const comments = (commentsXml.match(/<w:comment(?:\s|>)/g) || []).length;
-  // 修订版必须确有真实插入和批注。删除标记只在本次确有替换/删除型修订时要求：
-  // 仅追加条款时只有 w:ins 没有 w:del 属于真实修订，不得为了过门禁伪造删除。
-  if (insertions === 0 || (requireDeletion && deletions === 0) || comments === 0) {
+  // 修订版必须确有真实修订痕迹（插入或删除至少一种）和批注。删除标记只在本次确有替换/删除型修订时要求：
+  // 仅追加条款时只有 w:ins 没有 w:del 属于真实修订，不得为了过门禁伪造删除；仅删除（delete）同样属于真实修订。
+  if ((insertions === 0 && deletions === 0) || (requireDeletion && deletions === 0) || comments === 0) {
     const deletionNote = requireDeletion ? '' : '；本次为新增/插入型修订，不要求出现删除标记';
     throw new ContractReviewError(
       `D-D3 要求真实 Word 修订痕迹（w:ins=${insertions}、w:del=${deletions}、批注=${comments}${deletionNote}）；当前结果不足，已明确失败而不是降级为清洁版/意见表`,
@@ -608,8 +608,8 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
         assertInsideOutputs(redlinePath, 'CONTRACT_REDLINE_MISSING');
         assertInsideOutputs(cleanPath, 'CONTRACT_CLEAN_INVALID');
         const declaredEdits = Array.isArray(data.edits) ? data.edits as Array<Record<string, unknown>> : [];
-        const hasReplace = declaredEdits.some((edit) => edit && edit.action === 'replace');
-        tracked = assertRealTrackedChanges(redlinePath, cleanPath, { requireDeletion: hasReplace });
+        const hasRangeEdit = declaredEdits.some((edit) => edit && (edit.action === 'replace' || edit.action === 'delete'));
+        tracked = assertRealTrackedChanges(redlinePath, cleanPath, { requireDeletion: hasRangeEdit });
         if (sha256File(originalPath) !== originalSha) {
           throw new ContractReviewError('合同审查过程中原件摘要发生变化，拒绝登记修订成果', 409, 'CONTRACT_SOURCE_CHANGED');
         }
@@ -867,8 +867,8 @@ function validateSupplementPreviewData(data: Record<string, unknown>, tempRoot: 
       throw new ContractReviewError('补参数重审未通过写回后最终可见文本回读核验', 422, 'CONTRACT_READBACK_UNVERIFIED');
     }
     const declaredEdits = Array.isArray(data.edits) ? data.edits as Array<Record<string, unknown>> : [];
-    const hasReplace = declaredEdits.some((edit) => edit && edit.action === 'replace');
-    tracked = assertRealTrackedChanges(redlinePath, cleanPath, { requireDeletion: hasReplace });
+    const hasRangeEdit = declaredEdits.some((edit) => edit && (edit.action === 'replace' || edit.action === 'delete'));
+    tracked = assertRealTrackedChanges(redlinePath, cleanPath, { requireDeletion: hasRangeEdit });
     if (skipped.length > 0 || applied + appended !== expectedEdits || expectedEdits === 0) {
       throw new ContractReviewError('补参数重审未完整写回（计划 ' + expectedEdits + ' 项，实际 ' + applied + '/' + appended + '，未执行 ' + skipped.length + ' 项），拒绝生成预览', 422, 'CONTRACT_LLM_WRITEBACK_INCOMPLETE');
     }

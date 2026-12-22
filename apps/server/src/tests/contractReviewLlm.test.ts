@@ -361,6 +361,30 @@ test('仅追加条款是有效真实修订：有 w:ins 与批注即可，不强�
   assert.ok(strFromU8(entries['word/comments.xml']).includes('LLM审查建议'));
 });
 
+test('delete 动作：真实 w:del 删除整句、批注为已删除，清洁版不再含该句且不要求 w:ins', async () => {
+  const draft = baseDraft();
+  draft.findings = (draft.findings as Array<Record<string, unknown>>).filter((f) => f.id === 'F2');
+  (draft.findings as Array<Record<string, unknown>>)[0].action = 'delete';
+  draft.edits = [{ finding_id: 'F2', action: 'delete', block_id: BID(LINES[10]), target_quote: LINES[10], reason: '删除异常违约责任测试句。' }];
+  draft.questions = [];
+  __setContractReviewCompletionForTests(async () => draftText(draft));
+  const record = await submitContractReview({ fileName: 'delete-action.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix' });
+  assert.equal(record.status, 'succeeded');
+  assert.equal(record.applied, 1);
+  assert.equal(record.appended, 0);
+  assert.equal(record.redlineAvailable, true);
+  assert.deepEqual(record.skipped, []);
+  const redline = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/download?kind=redline` });
+  const entries = unzipSync(new Uint8Array(redline.rawPayload));
+  const xml = strFromU8(entries['word/document.xml']);
+  assert.match(xml, /<w:del(?:\s|>)/);
+  assert.doesNotMatch(xml, /<w:ins(?:\s|>)/);
+  assert.ok(strFromU8(entries['word/comments.xml']).includes('已删除该句段'));
+  const clean = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/download?kind=clean` });
+  const cleanXml = strFromU8(unzipSync(new Uint8Array(clean.rawPayload))['word/document.xml']);
+  assert.ok(!cleanXml.includes(LINES[10]));
+});
+
 test('模型结论为仅提示/无需修改：成功交付审查底稿，不伪造修订版或清洁版', async () => {
   const draft = baseDraft();
   draft.findings = (draft.findings as Array<Record<string, unknown>>).filter((f) => f.id === 'F4');

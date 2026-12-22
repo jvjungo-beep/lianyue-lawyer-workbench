@@ -22,7 +22,7 @@
 
 1. **主审协议是技能的一等资源**：`skills/contract-review-3.4.1/references/llm_review_protocol.md` 明确五个阶段（读懂交易→实质审查→法律分析→起草修订或追问→自我复核）及输出 JSON 契约；`SKILL.md` 改写为 LLM 主审为默认第一能力，规则引擎降为显式标注的可选辅助/存量筛查。
 2. **脚本把协议变成真实任务**：`llm_review.py prompt` 读取实际 DOCX 抽取最终可见正文块（每个块含 `block_id`、序号、位置、`in_table`、原文、hash），把协议全文作为 system 消息，把审查立场、模式、类型线索与全部真实正文块作为 user 消息输出给宿主模型。提示里没有任何规则命中结论，`contract_type_hint` 明确仅供参考、实际类型由模型读后判断。
-3. **严格结构化产出**：`contract_understanding`（类型、判型依据、我方角色、当事人、标的、履行结构、交叉引用、摘要）；`findings`（语义分类、严重程度、标题、证据块/逐字引文、问题分析、约定后果、法定分析、候选法条、建议、action=`replace|append|advice_only|no_change`）；`edits`（替换原句 target_quote + 完整 revised / 新增 revised；advice/no_change 不生成 edit）；`questions`（关联发现、待确认事实、具体追问、为何影响）；`assumptions`、`not_reviewed`、`overall_conclusion`。
+3. **严格结构化产出**：`contract_understanding`（类型、判型依据、我方角色、当事人、标的、履行结构、交叉引用、摘要）；`findings`（语义分类、严重程度、标题、证据块/逐字引文、问题分析、约定后果、法定分析、候选法条、建议、action=`replace|append|delete|advice_only|no_change`）；`edits`（替换/删除原句 target_quote + 替换完整 revised / 新增 revised / delete 仅 target_quote；advice/no_change 不生成 edit）；`questions`（关联发现、待确认事实、具体追问、为何影响）；`assumptions`、`not_reviewed`、`overall_conclusion`。
 4. **模型输出必须过热校验，错误反馈模型修正**：`llmReviewer.ts` 最多 3 次尝试；Python 校验失败时返回具体路径化错误清单（逐字引文不匹配/歧义、只改半句、占位符、动作不一致、重叠、错立场、编造 block 等），Node 把上一轮原文作为 assistant 消息、把错误反馈作为 user 消息请模型重新输出完整 JSON；**不静默 skipped、不退回关键词规则冒充完成**。三次仍不合格 → `CONTRACT_LLM_OUTPUT_INVALID` 明确失败，记录失败审查，不发布部分修订。
 5. **模型可用性前置**：默认 `reviewEngine='llm'`；模型通道不可用（隐私模式禁用云端、缺密钥、配置错误）在创建临时项目/审查记录前返回 503 `CONTRACT_LLM_UNAVAILABLE`，绝不退回规则宣称完成。显式 `rules` 仅供兼容/离线辅助筛查，界面与记录标注“旧规则筛查（辅助，不是主审）”。
 6. **报告与界面区分来源**：`llm_report_writer.py` 输出“LLM 主审底稿”，固定区分模型理解/发现/建议（待律师核验）、法条候选（未核实）、工具核验与实际写回结果；模型修订批注标题为“LLM审查建议”，提示为模型建议稿；不再写“以引擎规则为底稿”。前端记录/历史显示 `LLM 主审 · 模型标注` 或“旧规则筛查（辅助/兼容）”，统计改为“写回替换/写回新增/模型审查发现/写回失败”。
@@ -30,7 +30,7 @@
 
 ## 四、写回口径（LLM 路径）
 
-- 只有 `replace/append` 且通过校验的 finding 进入 `fix_scope='in'`；`advice_only/no_change` 仅意见。replace 的 `evidence_locations` 由工具在真实 DOCX 计算，不采用模型自由给出的偏移；append 复用 `find_append_anchor`，仍写入签名/日期/“以下为签约”/附件过渡说明之前，同段签名先拆段，指纹不符拒绝。
+- 只有 `replace/append/delete` 且通过校验的 finding 进入 `fix_scope='in'`；`advice_only/no_change` 仅意见。replace/delete 的 `evidence_locations` 由工具在真实 DOCX 计算，不采用模型自由给出的偏移；append 复用 `find_append_anchor`，仍写入签名/日期/“以下为签约”/附件过渡说明之前，同段签名先拆段，指纹不符拒绝。`delete` 生成真实 `w:del`（清洁版接受后该句段消失，仅删除时允许无 w:ins）；与交易无关的模板残留应删，不得为写回改写成保留版。
 - **替换/删除型修订**：仍必须真实 `w:ins`+`w:del`+批注，回读通过；**仅追加条款**：真实 `w:ins`+批注即有效，不强迫出现 `w:del`（此前 append-only 422 的机械口径在 LLM 路径修正；rules 兼容路径行为保留）。
 - **模型结论为无需修改/仅提示/仅追问**：是有效审查结论——成功登记、交付审查底稿 JSON；不生成修订版/清洁版 DOCX，不伪造修订痕迹。记录 `redlineAvailable=false/cleanAvailable=false`，界面明确说明“不是审查失败”。
 - **一致性门禁**：LLM 声称写回修订时，必须声明编辑数=实际 applied+appended 且 skipped=0；否则 422 `CONTRACT_LLM_WRITEBACK_INCOMPLETE` 不按成功登记。`outcome` 与 edits/risks/输出路径不一致也拒绝。

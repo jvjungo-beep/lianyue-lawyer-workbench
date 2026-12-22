@@ -1894,7 +1894,7 @@ export interface ContractReviewRiskSummary {
   recommendation?: string;
   revised?: string;
   clause?: string[];
-  /** 模型建议的处理方式：replace/append/advice_only/no_change（旧规则条目没有）。 */
+  /** 模型建议的处理方式：replace/append/delete/advice_only/no_change（旧规则条目没有）。 */
   action?: string;
   /** LLM 方法论的优先级：red 阻断 / orange 高 / yellow 中 / blue 低（旧规则条目没有）。 */
   priority?: 'red' | 'orange' | 'yellow' | 'blue' | string;

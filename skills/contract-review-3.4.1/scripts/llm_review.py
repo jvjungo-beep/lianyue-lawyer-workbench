@@ -33,8 +33,8 @@ PROTOCOL_PATH = ROOT / 'references' / 'llm_review_protocol.md'
 METHODOLOGY_PATH = ROOT / 'references' / 'review_methodology.md'
 ROLES = ('甲方', '乙方', '通用')
 MODES = ('risk-only', 'full-fix')
-ACTIONS = ('replace', 'append', 'advice_only', 'no_change')
-EDIT_ACTIONS = ('replace', 'append')
+ACTIONS = ('replace', 'append', 'delete', 'advice_only', 'no_change')
+EDIT_ACTIONS = ('replace', 'append', 'delete')
 PRIORITIES = ('red', 'orange', 'yellow', 'blue')
 SEVERITY_BY_PRIORITY = {'red': 'high', 'orange': 'high', 'yellow': 'medium', 'blue': 'low'}
 MODULES = ('交易主体', '交易内容', '交易方式', '问题处理')
@@ -139,7 +139,7 @@ def build_prompt(source_file, role='通用', mode='full-fix', type_hint='', revi
     if mode == 'risk-only':
         lines.append('- 本次为 risk-only：edits 必须为空数组；findings 的 action 只能是 advice_only 或 no_change。')
     else:
-        lines.append('- 本次为 full-fix（能改就改）：逐条判断 findings 能否写成合同条款文字；能写出的必须用 replace/append 在 edits 中给出可直接使用的 revised，不得只写在 options/recommendation 里当 advice_only；能改而故意不改会被校验退回。确需当事人提供事实、纯商业选择或客观不可写回时，才用 advice_only，且 recommendation 必须以「不写回原因：」开头。仍不得为凑数改无误条款、编造未知事实或写占位符；合同无需修改时不要造修订。')
+        lines.append('- 本次为 full-fix（该改才改、改到位，不是越全越好）：先判断是否确有必要改。与交易无关的模板残留/自相矛盾的整条款用 delete 真正删除，不得为了“有 edit”改写成保留版或补出不存在的场景。确需改的现有条款用 replace、确需补的必要条款用 append，并在 edits 给出 revised（不得只写在 options/recommendation 里）。需要选定金额、期限、比例等参数时，可起草以合同现有要素为锚的克制默认方案，并在 questions/assumptions 请律师确认；不得为凑条数加码堆砌、编造事实或留占位符。仅确实无法安全写成文字时才用 advice_only，且 recommendation 必须以「不写回原因：」开头；确无需修改用 no_change。')
     lines += ['', '合同正文块（每行一个 JSON 对象；只能引用这些 block_id）：']
     lines += [json.dumps(b, ensure_ascii=False) for b in public_blocks]
     return {
@@ -257,7 +257,7 @@ def build_segment_prompt(source_file, role='通用', mode='full-fix', type_hint=
         '  "segment_summary": "本段交易内容与主要风险的一句话总结",',
         '  "cross_segment_notes": ["需要全局合议核对的跨段线索（可选；无则空数组）"],',
         '  "findings": [按协议 findings[] 字段填写；不能省略 analysis/agreed_consequence/statutory_analysis/recommendation/options/action 等必填],',
-        '  "edits": [按协议 edits[] 字段填写；只有 replace/append finding 对应一条 edit],',
+        '  "edits": [按协议 edits[] 字段填写；replace/append/delete finding 各对应一条 edit],',
         '  "questions": [按协议 questions[] 字段填写]',
         '}',
         '',
@@ -267,7 +267,7 @@ def build_segment_prompt(source_file, role='通用', mode='full-fix', type_hint=
         '- findings[].block_ids / quote / target_quote 只能引用本段正文块；quote/target_quote 必须逐字且唯一，不能伪造或跨段摘引。',
         '- 本段若没有实质问题，findings 可为空数组；不要为凑数生造问题或修订。',
         '- 每段结果只是候选：全局合议阶段会合并、去重、补全，并最终输出完整协议 JSON。',
-        '- full-fix 下能写成合同条款的必须给 replace/append 及对应 edits（revised 必须可直接使用、不含占位符）；仅确实无法安全写成文字的才 advice_only，并在 recommendation 开头写「不写回原因：…」。',
+        '- full-fix 下确需修改且能写成条款的给 replace/append 及对应 edits（revised 可直接使用、不含占位符）；应删除的模板残留等用 delete；不得为有 edit 硬写保留版。仅确实无法安全写成文字才 advice_only，并在 recommendation 开头写「不写回原因：…」。',
     ]
     return {
         'success': True,
@@ -344,7 +344,7 @@ def build_synthesis_prompt(source_file, role='通用', mode='full-fix', type_hin
         '1. 合并全部段的 findings/edits/questions；去重、合并相反或重复发现，检查跨段术语、义务—责任、金额—时间、文件链一致性，补足跨段/全局遗漏与整体问题。',
         '2. 形成统一的 A/B-C、self_review（对方/裁判者/履行人员/一致性）、questions、assumptions、not_reviewed、recommended_next_step、overall_conclusion。',
         '3. 最终 output 必须是完整协议 JSON（顶层 applicability、contract_understanding 全字段、findings、edits、self_review、questions、assumptions、not_reviewed、recommended_next_step、overall_conclusion），不是分段 JSON。',
-        '4. 保留分段 finding 的业务含义；id 全局唯一且合法（可保留如 S01-F1，或全局重编但 ≤32 字符）。每个 replace/append finding 恰好一条 edit；advice_only/no_change 不得有 edit；full-fix 下能写成条款的必须给出 edit，advice_only 必须在 recommendation 开头写「不写回原因：…」。',
+        '4. 保留分段 finding 的业务含义；id 全局唯一且合法（可保留如 S01-F1，或全局重编但 ≤32 字符）。每个 replace/append/delete finding 恰好一条 edit；advice_only/no_change 不得有 edit；full-fix 下该改且能写成条款的必须给出 edit，应删除的用 delete；advice_only 必须在 recommendation 开头写「不写回原因：…」。',
         '5. quote/target_quote 必须逐字来自 manifest 中真实 block_id 的原文（可以引用任一段的 block），且所列块中合计唯一命中；不能凭印象改写引文。不确定时保留分段结果原 quote。',
         '6. 不得因为分段而遗漏实质发现、删除方案或压缩分析；不得直接拼接相互矛盾的结论，必须合并为统一结论。',
         '7. 不得编造未在分段结果或原文中出现的事实、金额、日期、条款；需确认的写入 questions/assumptions。',
@@ -689,7 +689,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         module = enum_value(item.get('module'), path + '.module', FINDING_MODULES, '交易主体、交易内容、交易方式、问题处理或整体')
         issue_nature = enum_value(item.get('issue_nature'), path + '.issue_nature', ISSUE_NATURES, 'legality、imbalance、clarity、structure、evidence 或 language')
         opinion_type = enum_value(item.get('opinion_type'), path + '.opinion_type', OPINION_TYPES, 'explain、suggest、question、remind 或 warn')
-        action = enum_value(item.get('action'), path + '.action', ACTIONS, 'replace、append、advice_only 或 no_change')
+        action = enum_value(item.get('action'), path + '.action', ACTIONS, 'replace、append、delete、advice_only 或 no_change')
         if mode == 'risk-only' and action in EDIT_ACTIONS:
             errors.append(f'{path}.action: risk-only 只能给 advice_only 或 no_change，不得要求写回修订')
         if priority in ('red', 'orange') and action == 'no_change':
@@ -759,7 +759,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
             errors.append(f'{path}.legal_basis_candidates: priority=red 且 issue_nature=legality 必须给出至少一条候选法律/标准依据（待核验）')
         recommendation = need_str(item.get('recommendation'), path + '.recommendation', max_len=4000)
         if mode == 'full-fix' and action == 'advice_only' and not recommendation.startswith('不写回原因'):
-            errors.append(f'{path}.recommendation: full-fix 模式下 advice_only 必须在开头写「不写回原因：…」，说明为何不能写成 replace/append 的合同条款文字；能写成可直接使用条款的必须改为 replace/append 并在 edits 给出 revised（不得只把改法写在 options/recommendation 里）')
+            errors.append(f'{path}.recommendation: full-fix 模式下 advice_only 必须在开头写「不写回原因：…」，说明为何确需提示/待当事人决定且不能写成 replace/append/delete（不得只把可执行改法留在 options/recommendation 里）')
         raw_options = item.get('options')
         if not isinstance(raw_options, dict):
             errors.append(f'{path}.options: 必须是对象（primary/fallback/bottom_line）')
@@ -815,7 +815,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         fid = need_str(item.get('finding_id'), path + '.finding_id', max_len=64)
         action = item.get('action')
         if action not in EDIT_ACTIONS:
-            errors.append(f'{path}.action: 可执行编辑只能是 replace 或 append')
+            errors.append(f'{path}.action: 可执行编辑只能是 replace、append 或 delete')
             continue
         finding = findings_by_id.get(fid)
         if finding is None:
@@ -826,7 +826,8 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
             continue
         if finding['action'] != action:
             errors.append(f'{path}.action: 与 finding“{fid}”的 action“{finding["action"]}”不一致')
-        revised = need_str(item.get('revised'), path + '.revised', max_len=MAX_REVISED_CHARS)
+        is_delete = action == 'delete'
+        revised = '' if is_delete else need_str(item.get('revised'), path + '.revised', max_len=MAX_REVISED_CHARS)
         if revised and PLACEHOLDER.search(revised):
             errors.append(f'{path}.revised: 可执行修订不得包含【…】或连续下划线等占位符；缺失事实请改为 advice_only 并在 questions 中追问')
         if revised:
@@ -834,7 +835,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
             if leaks:
                 errors.append(f'{path}.revised: 合同修订文本只能包含拟写入合同的规范性条款文字，不得混入内部审查报告内容（检测到：{"、".join(leaks)}）。交易目的、交易模式、问题分析、约定/法定后果、风险分级、A/B/C 方案、理由、追问与模型元信息应留在 findings/options/self_review/questions/overall_conclusion 等内部字段，不得写入 revised；无条款可写请改为 advice_only')
         reason = need_str(item.get('reason'), path + '.reason', required=False, max_len=2000)
-        if action == 'replace':
+        if action in ('replace', 'delete'):
             bid = need_str(item.get('block_id'), path + '.block_id', max_len=200)
             block = by_id.get(bid)
             target = need_str(item.get('target_quote'), path + '.target_quote', max_len=MAX_QUOTE_CHARS)
@@ -857,9 +858,14 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
                     idx = hits[0]
                     if not _boundary_ok(block['text'], idx, target):
                         errors.append(f'{path}.target_quote: 替换目标必须是完整句段（从段首/句末标点之后开始，到句末标点或段尾结束），不能只改半句或短语')
-            edit = {'finding_id': fid, 'action': 'replace', 'block_id': bid, 'start': idx,
-                    'end': (idx + len(target)) if idx >= 0 else -1, 'target_quote': target,
-                    'text_sha256': text_hash(target) if target else '', 'revised': revised, 'reason': reason}
+            if action == 'replace':
+                edit = {'finding_id': fid, 'action': 'replace', 'block_id': bid, 'start': idx,
+                        'end': (idx + len(target)) if idx >= 0 else -1, 'target_quote': target,
+                        'text_sha256': text_hash(target) if target else '', 'revised': revised, 'reason': reason}
+            else:
+                edit = {'finding_id': fid, 'action': 'delete', 'block_id': bid, 'start': idx,
+                        'end': (idx + len(target)) if idx >= 0 else -1, 'target_quote': target,
+                        'text_sha256': text_hash(target) if target else '', 'reason': reason}
             edits.append(edit); edits_by_finding[fid] = edit
         else:
             hint = need_str(item.get('anchor_hint'), path + '.anchor_hint', required=False, max_len=500)
@@ -873,12 +879,12 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
             if finding['id'] not in edits_by_finding:
                 errors.append(f'findings[{finding["id"]}]: action={act} 必须在 edits 中提供恰好一条对应的可执行编辑')
         elif finding['id'] in edits_by_finding:
-            errors.append(f'findings[{finding["id"]}]: action={act} 不允许附带编辑（仅 replace/append 可生成修订）')
+            errors.append(f'findings[{finding["id"]}]: action={act} 不允许附带编辑（仅 replace/append/delete 可生成修订）')
     if mode == 'risk-only' and edits:
         errors.append('review_mode=risk-only 时 edits 必须为空；不得提出写回修订')
-    replace_edits = [e for e in edits if e['action'] == 'replace' and e['start'] >= 0]
+    range_edits = [e for e in edits if e['action'] in ('replace', 'delete') and e['start'] >= 0]
     by_block = {}
-    for edit in replace_edits:
+    for edit in range_edits:
         by_block.setdefault(edit['block_id'], []).append(edit)
     for bid, items in by_block.items():
         ordered = sorted(items, key=lambda e: e['start'])
@@ -949,6 +955,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
     # ---- 4b. 审查尺度解析与门禁画像（Gate Resolver，v0.2） ----
     has_replace = any(e.get('action') == 'replace' for e in edits)
     has_append = any(e.get('action') == 'append' for e in edits)
+    has_delete = any(e.get('action') == 'delete' for e in edits)
     has_executable_edit = bool(edits) or any(f.get('action') in EDIT_ACTIONS for f in findings)
     has_related_quotes = any((f.get('related_quotes') or []) for f in findings)
     outputs_ctx = {
@@ -956,6 +963,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         'has_related_quotes': has_related_quotes,
         'has_replace': has_replace,
         'has_append': has_append,
+        'has_delete': has_delete,
         'has_executable_edit': has_executable_edit,
         'engine_llm': True,
     }
@@ -1022,9 +1030,9 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
             'action': act,
         }
         if executable:
-            risk['revised'] = edit['revised']
+            risk['revised'] = edit.get('revised', '')
             risk['revision_source'] = {'kind': 'llm_review', 'protocol': PROTOCOL_VERSION, 'finding_id': fid}
-            if act == 'replace':
+            if act in ('replace', 'delete'):
                 a = starts[edit['block_id']] + edit['start']; z = starts[edit['block_id']] + edit['end']
                 if text_hash(text[a:z]) != edit['text_sha256']:
                     return None, ['内部错误：替换目标指纹复核失败，未生成计划']

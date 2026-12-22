@@ -5,6 +5,7 @@ PRIORITY_LABEL = {'red': '红色/阻断', 'orange': '橙色/高', 'yellow': '黄
 ACTION_LABEL = {
     'replace': '替换条款（可执行修订）',
     'append': '新增条款（可执行修订）',
+    'delete': '删除条款（可执行修订）',
     'advice_only': '仅提示/建议（不修改正文）',
     'no_change': '经审查无需修改',
 }
@@ -151,6 +152,9 @@ def report_lines(result):
             lines.append(f"### 修订 {index} · 对应 {fid} · 替换条款")
             lines += [f"- 替换目标（block_id={edit.get('block_id', '')}）：「{_one_line(edit.get('target_quote'), 800)}」",
                       f"- 拟替换为：{edit.get('revised', '')}"]
+        elif edit.get('action') == 'delete':
+            lines.append(f"### 修订 {index} · 对应 {fid} · 删除条款")
+            lines.append(f"- 删除目标（block_id={edit.get('block_id', '')}）：「{_one_line(edit.get('target_quote'), 800)}」")
         else:
             lines.append(f"### 修订 {index} · 对应 {fid} · 新增条款")
             hint = _one_line(edit.get('anchor_hint'))

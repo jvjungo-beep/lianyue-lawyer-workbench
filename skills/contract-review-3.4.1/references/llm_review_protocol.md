@@ -67,13 +67,18 @@
 
 - `replace`：修改已有条款。必须在 `edits` 给**恰好一条**同 `finding_id` 的替换：`block_id` 为可编辑正文块；`target_quote` 为该块中**逐字、完整、唯一的连续句段**（不得省略/改写/跨段/只改半句）；`revised` 为完整替换后的条款文字，放回上下文通顺、不改变无关交易安排、不引入新的不公平或违法内容。
 - `append`：新增条款。必须给**恰好一条**新增 edit 及完整 `revised` 新条款；工具统一插到正文最后一条实质条款之后、签名/签署日期/“以下为签约”/“附属条款说明”之前；`anchor_hint` 只解释希望相邻的主题，不控制实际位置。
+- `delete`：删除已有整条/整句段（如与本交易无关的模板残留）。必须给**恰好一条**同 `finding_id` 的删除：`block_id` 为可编辑正文块，`target_quote` 为该块中**逐字、完整、唯一的连续句段**（规则同 replace）；**不填 `revised`**。工具会生成真实 `w:del` 删除，清洁版中该文字消失。
 - `advice_only`：**仅限确实不能安全写成合同条款文字的情形**（例如关键事实只能由当事人提供、纯商业取舍没有可用的中性默认条款、或目标属表格/复杂格式等客观不可写回）。使用 `advice_only` 时，`recommendation` 必须以「不写回原因：」开头写明具体原因，并给出 `options` 与必要的 `questions`；不得附带 edit。能写出可直接使用的合同文字的，不得用 `advice_only`，也不得只把改法写在 `options`/`recommendation` 里。
 - `no_change`：经审查该处无需修改；不得附带 edit；`red/orange` 不得标为 `no_change`。
 
 **修订要求**：
 
 - 优先在能解决问题的**最低层级**动手：标点分句→措辞精确→补全语句→结构调整（定义/拆并条/分阶段验收/附件）→交易或法律安排（履行顺序、分期、担保、保险、所有权保留、解除、交易结构）。根源在上层时不要用改标点、加长形容词假装修好。
-- **full-fix 写回优先（强制）**：full-fix 是“能改就改”的修订模式，不是意见清单。逐条检查 findings：凡能写成合同条款文字的（包括把空白、模糊或缺失的条款补全为不含占位符的完整条款），必须用 `replace`（改现有句段）或 `append`（补缺失条款）并给出 `revised`，不得只给 `options`/`recommendation` 的建议文字。只能删除的条款，用 `replace` 把原句改写为边界明确的最小必要条款（例如把异常条款限定到合法必要范围），不要留空或伪造修订。需要选定金额、期限、比例等参数时，可起草以合同现有要素（如合同总价、交付日）为锚的明确默认方案，并在 `assumptions`/`questions` 说明待律师确认；不得编造当事人、账户、日期等事实，也不得留 `____`、`【待填】`。确实无法安全写成条款（只能由当事人提供未知事实、纯商业选择、客观不可写回）才用 `advice_only`，并在 `recommendation` 开头写「不写回原因：…」。
+- **full-fix：该改才改、改到位（最小必要干预，不是越全越好）**：修改价值以“是否解决真实缺陷”为准，不以写回条数或条款篇幅为准。
+  - 与交易无关、自相矛盾或属其他合同模板误植的整条款，**应当删除**：用 `delete`（`block_id`+`target_quote` 同 replace 的完整句段要求，不填 `revised`），工具会生成真实 `w:del` 删除。**不得为了‘有 edit’就把它缩小改写成保留版，也不得给它补一个原交易根本不存在的场景。**
+  - 确需修改现有条款→`replace`；确需补充实际缺失的必要条款→`append`；能写出的必要修改必须给出 `revised`，不得只写在 `options`/`recommendation` 里。
+  - 需要选定金额、期限、比例等参数时，可按交易性质与合同现有要素（如合同总价、交付日）起草**克制、可确认**的默认方案，并在 `questions`/`assumptions` 明确请律师确认；不得无依据加码、堆砌条款或编造当事人、账户、日期等事实，不得留 `____`、`【待填】`。
+  - 确实无法安全写成文字（只能由当事人提供未知事实、纯商业选择、客观不可写回）才用 `advice_only`，并在 `recommendation` 开头写「不写回原因：…」。**不得为了满足‘写回’而制造不必要的修订；确实无需修改的用 `no_change`。**
 - 可执行 `revised` 必须可直接写入合同并可直接使用，不得含 `【待填】`、`____` 等占位符，也不得含内部分析报告内容（见上节通道分离）；不得把模型猜测的价款、利率、日期、期限、比例、质量等级、主体信息写成事实。若修订必须依赖未知事实，应改为 `advice_only` 并在 `questions` 追问；或只起草不依赖该未知事实的合法结构。
 - 对无法修改或商务上未必能改的风险，不要只写“风险较大”：在 `options` 中给出 A/B/C：`primary`（A 争取：理想条款/首选处置）、`fallback`（B 可谈：对方可能接受范围内换取核心保护）、`bottom_line`（C 底线/替代：A/B 不可得时是否仍交易及缓释/审批/监控）。红、橙发现至少须有 `primary` 加 `fallback` 或 `bottom_line` 两档实质内容。不要为了凑修订数量改写本来无误的条款；审查结论可以是无需修改或仅提示。
 
@@ -149,12 +154,13 @@
       "legal_basis_candidates": ["候选法律/司法解释/标准依据；不确定时注明待核验；无具体依据可为空数组"],
       "recommendation": "给律师/委托人的处理建议（可执行）",
       "options": {"primary": "A 争取/首选", "fallback": "B 可谈", "bottom_line": "C 底线/替代缓释"},
-      "action": "replace|append|advice_only|no_change"
+      "action": "replace|append|delete|advice_only|no_change"
     }
   ],
   "edits": [
     {"finding_id": "F1", "action": "replace", "block_id": "body/12", "target_quote": "原文中将被替换的完整句段", "revised": "替换后的完整条款文本", "reason": "修改理由"},
-    {"finding_id": "F2", "action": "append", "revised": "拟新增的完整条款文本", "anchor_hint": "希望邻近的主题（不控制实际位置）", "reason": "新增理由"}
+    {"finding_id": "F2", "action": "append", "revised": "拟新增的完整条款文本", "anchor_hint": "希望邻近的主题（不控制实际位置）", "reason": "新增理由"},
+    {"finding_id": "F3", "action": "delete", "block_id": "body/17", "target_quote": "将被删除的完整句段", "reason": "删除理由"}
   ],
   "self_review": {
     "counterparty_perspective": "换成对方复核：会利用/抗辩/拖延什么",
@@ -178,7 +184,7 @@
 - 每条 `findings` 的 `analysis`、`agreed_consequence`、`statutory_analysis`、`recommendation`、`options.primary` 必须非空；`red/orange` 发现必须另有 `fallback` 或 `bottom_line` 至少一档；`red` 若 `issue_nature=legality` 必须给至少一条候选法律/标准依据（`legal_basis_candidates`，均标待核验）。
 - `quote` 非空时必须逐字来自 `block_ids` 所列块、且在这些块中合计仅命中一处；无原文证据的缺失条款类可为空。`related_quotes` 每项同理且块存在；同一片段多处出现时带足上下文或只列确定块。
 - 数值上限：`findings`/`edits`/`questions` 各 ≤80；`quote`/`target_quote` ≤8000 字符；`related_quotes` ≤8；`performance_chain` ≤60 步；`revised` ≤20000 字符；`analysis` ≤8000；`statutory_analysis` ≤6000；`overall_conclusion` ≤6000；`options` 每档 ≤3000；`self_review` 每栏 ≤4000。
-- `edits[].action` 只能是 `replace/append`，其 `finding_id` 必须存在且 `finding.action` 相同；每个 replace/append finding 恰好一条 edit；`advice_only/no_change` 不得有 edit。`replace.target_quote` 必须逐字、唯一且位于可编辑 non-table 正文块的完整句段边界；区间不得重叠。
+- `edits[].action` 只能是 `replace/append/delete`，其 `finding_id` 必须存在且 `finding.action` 相同；每个 replace/append/delete finding 恰好一条 edit；`advice_only/no_change` 不得有 edit。`replace`/`delete` 的 `target_quote` 必须逐字、唯一且位于可编辑 non-table 正文块的完整句段边界；`delete` 不填 `revised`；修改/删除区间不得重叠。
 - 可执行 `revised` 不得含占位符或内部分析/意见/风险分级/方案/追问等元语言，只能是合同条款正文；不允许把未知参数编造成修订。若 `action=no_change` 不得是 `red/orange`。
 - `self_review` 四个字段必须非空；`recommended_next_step` 必须符合优先级约束（有 red 只能 fix_before_signing；有 orange 且无 red 不得 sign_as_is）。
 - 不要输出与修订无关的思维过程长文；用规定字段承载结论、证据、方案与追问。

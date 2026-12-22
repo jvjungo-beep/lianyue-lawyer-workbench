@@ -118,4 +118,13 @@
 
 ---
 
-（本文件由 2026-12-22 14:3x 会话创建；v0.8 增补于 16:0x 会话。之前详细上下文见同名旧文件。）
+（本文件由 2026-12-22 14:3x 会话创建；v0.8 增补于 16:0x 会话，v0.9 增补于 17:2x 会话。之前详细上下文见同名旧文件。）
+
+## 9. v0.9 增补（2026-12-22 17:2x，WIP，未验收）
+
+- **用户 17:14 再次纠正**：民事二手物品买卖中为什么会有“协助公安机关追讨/追诉”条款？有些条款不是越全越好。v0.8 “能改就改”被推成强制策略后，模型把第八条公安条款从模板残留缩窄改写成保留版（并加“合理费用由甲方承担”），这是矫枉过正。
+- **v0.9 修正**：①新增 `delete` 业务动作（skill ACTIONS/EDIT_ACTIONS、compile_draft、revision_plan、docx_redliner 的 `_wrap_del_only`、llm_report_writer、TS `hasRangeEdit`、`assertRealTrackedChanges` 允许 delete-only 无 w:ins、UI 标签“已写回替换/删除修订”）；`delete` 不填 revised，按 target_quote 整句删除，生成真 `w:del`，清洁版接受后文字消失。②协议/方法手册/prompt 改为“该改才改、改到位（最小必要干预，不是越全越好）”：与交易无关/模板误植的整条应 delete，不得为有 edit 保留改写版、不得补虚无场景；确需改才 replace/append，默认参数方案要克制并进 questions/assumptions。③补测试：Python `test_delete_action_removes_target_sentence_with_real_tracked_deletion`（73/73），Node `delete 动作` 集成测试（13/13）。
+- **验证**：`pnpm build` exit 0；`pnpm test:all` exit 0（服务端 **648/648**、Web 126/126、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）；技能 73/73；selftest errors=0。
+- **真实模型 v0.9 复跑**（同一 S1 合成样本，隔离端口 3236）：117s → succeeded；6 findings → **delete 1（第八条公安条款）+ replace 4 + append 1**；applied 5 / appended 1 / skipped 0；w:ins=5, w:del=5, comments=6；清洁版无第八条、无“公安”字样；仍有 3 questions/4 assumptions 要求确认 20% 违约金、银行转账、当面交付等默认方案。详见 `docs/acceptance/2026-12-22/M4_A2_REAL_MODEL_2026-12-22.md` §6。
+- 仍未律师评阅、未 A3 Chrome、未 A4 Word/WPS、未 A5 验收；3090 仍未重启（12-19 旧进程）；本轮未 push/未 tag。
+- **提醒后续**：`full-fix` 不是“每条 finding 都变 edit”。先判断该不该改；能删的模板残留就 delete；没有实际必要的提示不要制造条款。

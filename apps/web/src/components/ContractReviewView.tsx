@@ -635,7 +635,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                         )}
                       </div>
                       <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-                        <MiniStat label={selected.reviewEngine === 'llm' ? '已写回替换修订' : '已应用修订'} value={selected.applied} />
+                        <MiniStat label={selected.reviewEngine === 'llm' ? '已写回替换/删除修订' : '已应用修订'} value={selected.applied} />
                         <MiniStat label={selected.reviewEngine === 'llm' ? '已写回新增条款' : '追加修订'} value={selected.appended} />
                         <MiniStat label={selected.reviewEngine === 'llm' ? '模型审查发现' : '风险提示'} value={selected.risks.length} />
                         <MiniStat label={selected.reviewEngine === 'llm' ? '写回失败/未执行' : '未执行/转人工'} value={selected.skipped.length} warn={selected.skipped.length > 0} />

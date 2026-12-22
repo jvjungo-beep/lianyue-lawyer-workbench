@@ -96,7 +96,8 @@ def build_revision_plan(source, result):
         edits=[]
         issues=[]
         revised=risk.get('revised') or ''
-        if not revised.strip():
+        is_delete = risk.get('action') == 'delete'
+        if not is_delete and not revised.strip():
             issues.append('修订文本缺失')
         if re.search(r'【[^】]*】|_{2,}',revised):
             issues.append('修订条款含待填写字段')
@@ -129,7 +130,7 @@ def build_revision_plan(source, result):
                     issues.append('目标不是完整句段'); continue
                 if b['in_table']:
                     issues.append('表格内条款需人工处理')
-                edits.append({'action':'replace','block_id':b['block_id'],'start':a-lo,'end':z-lo,
+                edits.append({'action':('delete' if is_delete else 'replace'),'block_id':b['block_id'],'start':a-lo,'end':z-lo,
                               'text_sha256':loc['text_hash']})
             if not edits:
                 issues.append('没有可验证的编辑目标')
@@ -164,7 +165,8 @@ def validate_plan(source, result, supplied=None):
                     raise ValueError('计划涉及圈外或无效位置，不能通过 reviewed 覆盖')
                 if entry.get('reviewed') is not True:
                     raise ValueError('外部可执行计划须记录 reviewed=true')
-                if not entry.get('revised','').strip() or re.search(r'【[^】]*】|_{2,}',entry['revised']):
+                has_delete = any(e.get('action') == 'delete' for e in entry.get('edits', []))
+                if (not has_delete and not entry.get('revised','').strip()) or (entry.get('revised') and re.search(r'【[^】]*】|_{2,}', entry['revised'])):
                     raise ValueError('已核对计划仍缺少修订文本或有待填写字段')
                 entry={**entry,'revision_source':{**old['revision_source'],'adaptation':'reviewed_plan',
                                                 'text_sha256':text_hash(entry['revised'])}}
@@ -179,7 +181,7 @@ def validate_plan(source, result, supplied=None):
         for right in plan['entries'][i+1:]:
             if left['status']!='ready' or right['status']!='ready':
                 continue
-            if any(a.get('action')==b.get('action')=='replace' and a['block_id']==b['block_id']
+            if any(a.get('action') in ('replace','delete') and b.get('action') in ('replace','delete') and a['block_id']==b['block_id']
                    and max(a['start'],b['start'])<min(a['end'],b['end']) for a in left['edits'] for b in right['edits']):
                 conflicts.update((left['risk_id'],right['risk_id']))
     for entry in plan['entries']:

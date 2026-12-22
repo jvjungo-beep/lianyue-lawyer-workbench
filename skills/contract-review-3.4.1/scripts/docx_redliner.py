@@ -136,7 +136,24 @@ def _wrap_del_and_ins(para, covered_runs, new_text):
     return ins_el
 
 
-def _mark_comment(ins_el, cid: int):
+def _wrap_del_only(para, covered_runs):
+    """Wrap covered runs in a tracked deletion only; used by the delete action."""
+    p = para._p
+    date = _iso_now()
+    del_el = p.makeelement(qn('w:del'), {})
+    del_el.set(qn('w:id'), _next_id())
+    del_el.set(qn('w:author'), _AUTHOR)
+    del_el.set(qn('w:date'), date)
+    first = covered_runs[0]
+    first.addprevious(del_el)
+    for r in covered_runs:
+        for t in r.findall(qn('w:t')):
+            t.tag = qn('w:delText')
+        del_el.append(r)
+    return del_el
+
+
+def _mark_comment(ins_el, cid: int, include_previous_deleted: bool = True):
     """Anchor the whole replacement (deletion + insertion), outside tracked content.
     Both accepted and rejected views then retain a nonempty comment target.
     """
@@ -144,7 +161,7 @@ def _mark_comment(ins_el, cid: int):
     crs = p.makeelement(qn("w:commentRangeStart"), {})
     crs.set(qn("w:id"), str(cid))
     previous=ins_el.getprevious()
-    start=previous if previous is not None and previous.tag==qn('w:del') else ins_el
+    start=previous if include_previous_deleted and previous is not None and previous.tag==qn('w:del') else ins_el
     start.addprevious(crs)
     cre = p.makeelement(qn("w:commentRangeEnd"), {})
     cre.set(qn("w:id"), str(cid))
@@ -497,10 +514,11 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
     risks={r['id']:r for r in result.get('risks',[])}
     for entry in plan['entries']:
         reason=list(entry.get('reasons',[])) if entry.get('status')!='ready' else []
-        if not entry.get('revised','').strip():
+        has_delete = any(e.get('action')=='delete' for e in entry.get('edits',[]))
+        if not has_delete and not entry.get('revised','').strip():
             reason.append('修订文本缺失 [F11]')
         for edit in entry.get('edits',[]):
-            if edit['action']=='replace':
+            if edit['action'] in ('replace','delete'):
                 block=by_id.get(edit['block_id'])
                 if block is None or not _editable(block):
                     reason.append('表格、已有修订、批注或复杂格式目标需人工处理')
@@ -513,10 +531,12 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
                             'reason':'；'.join(dict.fromkeys(reason))})
         else:
             ready.append(entry)
-    replacements=[]; additions=[]
+    replacements=[]; additions=[]; deletions=[]
     for entry in ready:
         for edit in entry['edits']:
-            (additions if edit['action']=='append' else replacements).append((entry,edit))
+            if edit['action']=='append': additions.append((entry,edit))
+            elif edit['action']=='delete': deletions.append((entry,edit))
+            else: replacements.append((entry,edit))
     append_records=[]
     for entry, edit in additions:
         anchor=deepcopy(edit.get('anchor'))
@@ -548,17 +568,24 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
         if successor is None:
             successor=block['element'].getnext()
         successors[key]=successor
-    for entry,edit in sorted(replacements,key=lambda x:(x[1]['block_id'],x[1]['start']),reverse=True):
+    for entry,edit in sorted(replacements+deletions,key=lambda x:(x[1]['block_id'],x[1]['start']),reverse=True):
         block=by_id[edit['block_id']]
         para=Paragraph(block['element'],doc._body)
         covered=_align_run_boundary(para,edit['start'],edit['end'])
         if not covered:
             raise ValueError('编辑边界对齐失败，未发布文件')
-        inserted=_wrap_del_and_ins(para,covered,entry['revised'])
-        if with_comments:
-            _mark_comment(inserted,cid)
-            comments.append((cid,_comment_body(risks[entry['risk_id']],'已按完整句段修改')))
-            cid+=1
+        if edit['action']=='delete':
+            deleted=_wrap_del_only(para,covered)
+            if with_comments:
+                _mark_comment(deleted,cid,False)
+                comments.append((cid,_comment_body(risks[entry['risk_id']],'已删除该句段')))
+                cid+=1
+        else:
+            inserted=_wrap_del_and_ins(para,covered,entry['revised'])
+            if with_comments:
+                _mark_comment(inserted,cid)
+                comments.append((cid,_comment_body(risks[entry['risk_id']],'已按完整句段修改')))
+                cid+=1
     for key,indices in groups.items():
         anchor=append_records[indices[0]]['anchor']
         successor=successors.get(key)
@@ -597,7 +624,7 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
         compatibility=validate_review_package(temporary,[cid for cid,_ in comments],with_comments)
         if file_hash(source_docx)!=source_digest:
             raise ValueError('源文件在写回期间被更改，未发布文件')
-    return sanitize({'path':str(Path(out_path).resolve()),'applied':len(replacements),'appended':len(additions),
+    return sanitize({'path':str(Path(out_path).resolve()),'applied':len(replacements)+len(deletions),'appended':len(additions),
                      'skipped':skipped,'source_sha256':source_digest,'output_sha256':file_hash(out_path),
                      'readback_verified':True,'compatibility':compatibility,'plan':plan})
 

@@ -204,7 +204,7 @@ class LlmReviewTests(unittest.TestCase):
     def test_prompt_is_guided_by_protocol_and_contains_real_blocks(self):
         self.assertEqual(self.prompt['protocol_version'], lr.PROTOCOL_VERSION)
         system, user = self.prompt['messages'][0]['content'], self.prompt['messages'][1]['content']
-        for phrase in ('读懂交易', '实质审查', '法律分析', '起草修订', '三种换位自我复核', '不得把关键词命中', 'advice_only', 'questions', '不写回原因', '能改就改',
+        for phrase in ('读懂交易', '实质审查', '法律分析', '起草修订', '三种换位自我复核', '不得把关键词命中', 'advice_only', 'questions', '不写回原因', '该改才改', '越全越好', 'delete',
                        '四大功能', '三比对', '假设—处置', '可履行、可证明、可救济、可退出', 'A 争取', '红色/阻断'):
             self.assertIn(phrase, system)
         self.assertIn('role（审查立场）：乙方', user)
@@ -350,7 +350,37 @@ class LlmReviewTests(unittest.TestCase):
         draft['findings'][0]['recommendation'] = '建议协商修改法院管辖。'
         joined = self.assert_invalid(draft, '不写回原因')
         self.assertIn('advice_only', joined)
-        self.assertIn('必须改为 replace/append', joined)
+        self.assertIn('不能写成 replace/append/delete', joined)
+
+    def test_delete_action_removes_target_sentence_with_real_tracked_deletion(self):
+        draft = self.base_draft()
+        for finding in draft['findings']:
+            if finding['id'] == 'F2':
+                finding['action'] = 'delete'
+        draft['edits'] = [e for e in draft['edits'] if e['finding_id'] != 'F2']
+        draft['edits'].append({'finding_id': 'F2', 'action': 'delete', 'block_id': self.bid[PARAS[10]],
+                               'target_quote': PARAS[10], 'reason': '删除异常违约责任测试句。'})
+        result, errors = lr.compile_draft(self.source, draft, '乙方', 'full-fix')
+        self.assertEqual(errors, [], errors)
+        deleted = [e for e in result['edits'] if e['finding_id'] == 'F2'][0]
+        self.assertEqual(deleted['action'], 'delete')
+        self.assertNotIn('revised', deleted)
+        out = self.root / 'delete' / 'report.json'
+        summary = lr.review_contract(str(self.source), draft, '乙方', 'full-fix', '测试模型桩', str(out), True)
+        self.assertTrue(summary['success'], summary)
+        data = json.loads(out.read_text(encoding='utf-8'))['data']
+        red = data['emitted']['redline']
+        self.assertEqual((red['applied'], red['appended']), (2, 1))
+        with ZipFile(red['path']) as z:
+            xml = z.read('word/document.xml').decode('utf-8')
+        self.assertEqual(xml.count('<w:del '), 2)
+        self.assertEqual(xml.count('<w:ins '), 2)
+        clean = Document(data['emitted']['clean']['path'])
+        clean_text = '\n'.join(paragraph.text for paragraph in clean.paragraphs)
+        self.assertNotIn(PARAS[10], clean_text)
+        self.assertIn('乙方应于设备验收合格后3个工作日内一次性支付全部价款人民币12,000元。', clean_text)
+        self.assertIn('删除条款', rw.render_markdown(data))
+        self.assertIn('删除目标', rw.render_markdown(data))
 
     def assert_invalid(self, draft, expected, role='乙方', mode='full-fix'):
         result, errors = lr.compile_draft(self.source, draft, role, mode, '测试模型桩')

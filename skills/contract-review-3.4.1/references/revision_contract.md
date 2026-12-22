@@ -8,7 +8,7 @@
 
 ## LLM 主审产生的计划（llm-review/1.3）
 
-`scripts/llm_review.py compile_draft` 把模型输出映射为同上 schema 的结果：每条 finding 对应一个 `risk_id`，`origin='llm'`、并携带 `priority`（red/orange/yellow/blue，映射报告 severity high/high/medium/low）、`module`、`issue_nature`、`opinion_type`、`options` 等方法论字段；只有 `action=replace/append` 且通过证据、关联引文、句段、占位符、冲突、角色、优先级/方案/结论一致性等校验的条目才进入 `fix_scope='in'`；`advice_only/no_change` 保持只读意见。`related_quotes` 只作关联证据进入报告，不改变 plan 的替换目标。**内部审查报告与合同修订文本严格分离**：`contract_understanding`、分析、约定/法定后果、风险分级、候选法条、A/B/C 方案、复核、追问、reason 等均留在底稿；只有 `edits[].revised` 的规范条款文字进入 writeback，`_contract_text_leaks` 拒绝明显混入报告元语言/Markdown/分级/编号/评述式结论的 revised 并反馈模型。replace 的 `evidence_locations` 由工具在真实 DOCX 中计算，模型不直接提供偏移；append 复用 `find_append_anchor`。校验错误必须反馈模型修正，不能静默 skipped。没有可执行修订时不调用写回器、不生成修订版/清洁版；仅追加时允许出现真实 `w:ins`+批注而无 `w:del`。写回后的批注、清洁版与回读契约不变。
+`scripts/llm_review.py compile_draft` 把模型输出映射为同上 schema 的结果：每条 finding 对应一个 `risk_id`，`origin='llm'`、并携带 `priority`（red/orange/yellow/blue，映射报告 severity high/high/medium/low）、`module`、`issue_nature`、`opinion_type`、`options` 等方法论字段；只有 `action=replace/append/delete` 且通过证据、关联引文、句段、占位符、冲突、角色、优先级/方案/结论一致性等校验的条目才进入 `fix_scope='in'`；`advice_only/no_change` 保持只读意见。`delete` 仅需 target_quote 定位（不填 revised），生成真实 `w:del` 删除。`related_quotes` 只作关联证据进入报告，不改变 plan 的替换目标。**内部审查报告与合同修订文本严格分离**：`contract_understanding`、分析、约定/法定后果、风险分级、候选法条、A/B/C 方案、复核、追问、reason 等均留在底稿；只有 `edits[].revised` 的规范条款文字进入 writeback，`_contract_text_leaks` 拒绝明显混入报告元语言/Markdown/分级/编号/评述式结论的 revised 并反馈模型。replace 的 `evidence_locations` 由工具在真实 DOCX 中计算，模型不直接提供偏移；append 复用 `find_append_anchor`。校验错误必须反馈模型修正，不能静默 skipped。没有可执行修订时不调用写回器、不生成修订版/清洁版；仅追加时允许出现真实 `w:ins`+批注而无 `w:del`。写回后的批注、清洁版与回读契约不变。
 
 ## 人工适配流程
 
