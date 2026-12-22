@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarClock, Check, ChevronDown, ClipboardList, FileSpreadsheet, FolderSync, MessageCircle, RefreshCw, ScanSearch, Trash2 } from 'lucide-react';
-import type { BulkDismissResult, CaseSummary, DashboardData, DeadlineRecord, StandaloneTodoRecord } from '@litigation/shared';
+import type { BulkDismissResult, CaseLogEntry, CaseSummary, DashboardData, DeadlineRecord, StandaloneTodoRecord } from '@litigation/shared';
 import { ApiError, api } from '../api';
 import { getOverduePendingItems, getPendingReviewCases, getSameDayHearingConflicts, isHearingScheduleItem } from '../dashboardReview';
 import { filterMainCaseListByStatus } from '../mainCaseList';
@@ -13,6 +13,8 @@ import { PendingReviewModal } from './PendingReviewModal';
 import { StandaloneTodoDocumentModal } from './StandaloneTodoDocumentModal';
 import { TeamSchedulePage } from './TeamSchedulePage';
 import { WechatConversationModal } from './WechatConversationModal';
+import { DashboardMiniCalendar } from './DashboardMiniCalendar';
+import { getDashboardScheduleItems, groupCriticalScheduleItems } from '../scheduleCalendar';
 
 import type { LegacyCaseWorkspaceTab } from '../caseWorkspace';
 import type { UniversalIntakeRequest } from '../universalInput';
@@ -83,6 +85,12 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [todoDocument, setTodoDocument] = useState<StandaloneTodoRecord>();
   const [wechatHistoryOpen, setWechatHistoryOpen] = useState(false);
   const [scheduleDetailOpen, setScheduleDetailOpen] = useState(false);
+  const [calendarMonthAnchor, setCalendarMonthAnchor] = useState<Date | null>(null);
+  const [selectedCalendarDate, setSelectedCalendarDate] = useState<string | null>(null);
+  const [calendarLogs, setCalendarLogs] = useState<CaseLogEntry[]>([]);
+  const [calendarLogsLoading, setCalendarLogsLoading] = useState(false);
+  const [calendarLogsError, setCalendarLogsError] = useState('');
+  const calendarLogRequest = useRef(0);
   const [scheduleTab, setScheduleTab] = useState<'recent' | 'future' | 'standalone'>('recent');
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   const [editingDeadline, setEditingDeadline] = useState<DeadlineRecord | null>(null);
@@ -108,6 +116,40 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     }
   };
   useEffect(() => { void load(); }, [dashboardRefreshKey]);
+
+  useEffect(() => {
+    if (!data?.today) return;
+    setCalendarMonthAnchor((current) => {
+      if (current) return current;
+      const [year, month] = data.today.split('-').map(Number);
+      return new Date(year, month - 1, 1);
+    });
+  }, [data?.today]);
+
+  useEffect(() => {
+    const requestId = ++calendarLogRequest.current;
+    if (!selectedCalendarDate) {
+      setCalendarLogs([]);
+      setCalendarLogsError('');
+      setCalendarLogsLoading(false);
+      return;
+    }
+    setCalendarLogsLoading(true);
+    setCalendarLogsError('');
+    void api.getDailyCaseLogs(selectedCalendarDate).then((result) => {
+      if (calendarLogRequest.current !== requestId) return;
+      setCalendarLogs(result.logs);
+      setCalendarLogsLoading(false);
+    }).catch((error: unknown) => {
+      if (calendarLogRequest.current !== requestId) return;
+      setCalendarLogs([]);
+      setCalendarLogsError(`当日日志读取失败：${error instanceof Error ? error.message : String(error)}`);
+      setCalendarLogsLoading(false);
+    });
+    return () => {
+      if (calendarLogRequest.current === requestId) calendarLogRequest.current += 1;
+    };
+  }, [selectedCalendarDate, dashboardRefreshKey]);
 
   const runScheduleMutation = async (id: string, successMessage: string, action: () => Promise<unknown>) => {
     if (mutationLock.current) return;
@@ -165,6 +207,10 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     const merged = [...backlog, ...todayItems, ...futureItems];
     return merged.slice(0, 5);
   }, [backlog, todayItems, futureItems]);
+  const calendarItemsByDate = useMemo(
+    () => groupCriticalScheduleItems(getDashboardScheduleItems(data)),
+    [data]
+  );
 
   const scheduleRows: Array<
     | { kind: 'deadline'; item: DeadlineRecord }
@@ -383,6 +429,25 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 查看详情 →
               </button>
             </div>
+
+            {calendarMonthAnchor && (
+              <div className="mb-3">
+                <DashboardMiniCalendar
+                  monthAnchor={calendarMonthAnchor}
+                  today={today}
+                  selectedDate={selectedCalendarDate}
+                  itemsByDate={calendarItemsByDate}
+                  caseMap={caseMap}
+                  logs={calendarLogs}
+                  logsLoading={calendarLogsLoading}
+                  logsError={calendarLogsError}
+                  onMonthChange={setCalendarMonthAnchor}
+                  onSelectDate={setSelectedCalendarDate}
+                  onBack={() => setSelectedCalendarDate(null)}
+                  onEnterCase={onEnterCase}
+                />
+              </div>
+            )}
 
             <div className="mb-1.5 flex items-center gap-5 border-b border-[#edf0f5]" role="tablist" aria-label="日程与待办筛选">
               {([

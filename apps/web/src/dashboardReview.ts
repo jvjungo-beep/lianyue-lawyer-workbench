@@ -24,6 +24,35 @@ export function isHearingScheduleItem(item: Pick<DeadlineRecord, 'eventType' | '
   return title.includes('开庭');
 }
 
+function hasSchedulePreparationIntent(title: string): boolean {
+  return /准备|筹备|整理|起草|提交|申请|联系|核对|催促|跟进|提醒|防止|避免/.test(title);
+}
+
+/** 首页迷你月历只接受真实庭审，不把“准备开庭材料”等办理工作当成庭期。 */
+export function isConfirmedHearingScheduleItem(item: Pick<DeadlineRecord, 'eventType' | 'title'>): boolean {
+  const type = (item.eventType || '').replace(/[\s·]/g, '');
+  const title = (item.title || '').trim();
+  if (type === '法院文书' || title.startsWith('处理法院文书')) return false;
+  if (hasSchedulePreparationIntent(title)) return false;
+  return isHearingScheduleItem(item);
+}
+
+/** 只识别明确的保全到期节点，不把申请、准备材料等保全工作误当期限。 */
+export function isPreservationExpiryScheduleItem(item: Pick<DeadlineRecord, 'eventType' | 'title'>): boolean {
+  const type = (item.eventType || '').replace(/[\s·]/g, '');
+  const title = (item.title || '').trim();
+  if (type === '法院文书' || title.startsWith('处理法院文书')) return false;
+  if (hasSchedulePreparationIntent(title)) return false;
+  if (/保全到期|查封到期|续封到期|续封截止/.test(type)) return true;
+  return /保全到期|查封到期|续封到期|续封截止|保全期限届满|查封期限届满/.test(title.replace(/\s/g, ''));
+}
+
+export function isHearingOrPreservationExpiryScheduleItem(
+  item: Pick<DeadlineRecord, 'eventType' | 'title'>
+): boolean {
+  return isConfirmedHearingScheduleItem(item) || isPreservationExpiryScheduleItem(item);
+}
+
 /** 同日庭期核对分组：排除文书办理待办，并将同案同时间的重复传票合并为同一场庭审。 */
 export function getSameDayHearingConflicts(items: DeadlineRecord[], today: string): DeadlineRecord[][] {
   if (!today) return [];

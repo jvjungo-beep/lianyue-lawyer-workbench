@@ -58,7 +58,9 @@ export const teamCollabApi = {
     ),
   exportCaseWorkLogs: (caseId: string) =>
     req<CaseWorkLogExportResult>(`/api/cases/${encodeURIComponent(caseId)}/logs/export`, { method: 'POST' }),
-  getDailyCaseLogs: () => req<{ logs: CaseLogEntry[]; pending: DailyCaseLogBatch[] }>('/api/case-logs/daily'),
+  getDailyCaseLogs: (date?: string) => req<{ logs: CaseLogEntry[]; pending: DailyCaseLogBatch[] }>(
+    date ? `/api/case-logs/daily?date=${encodeURIComponent(date)}` : '/api/case-logs/daily'
+  ),
   recordDailyCaseLog: (entry: { date: string; text: string; operationId: string; authorId: string }) =>
     req<DailyCaseLogBatch>('/api/case-logs/daily', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry)
