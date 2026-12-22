@@ -1,0 +1,107 @@
+# 新对话接手：模块 4 合同审查（v0.7-draft 之后，2026-12-22 14:3x）
+
+> 给新对话框的第二版接手指南。此前更细的历史（含 1.1–1.4 协议演进、2026-12-21 旧规则证据等）见 [HANDOVER_NEXT_CHAT_M4_2026-12-22.md](HANDOVER_NEXT_CHAT_M4_2026-12-22.md) §一–§十四；模块规格见 [MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) v0.7-draft。
+>
+> **性质：WIP / v0.7-draft，未验收、未正式发布。** 当前分支 `integration/b-side-on-v0.147`，HEAD `737181d`，工作树干净；当前分支相对 origin/main ahead 78 / behind 125（**未 push/未合并 main/未打 tag/未重启 3090**）。本轮全是本地提交，下一步仍按 WIP 口径。
+
+## 0. 一句话状态
+
+模块 4 的 LLM 主审主链路在 v0.3–v0.7 已补：复核修复、审查尺度/GateResolver、长合同分段/报告分节、人类可读报告全文、逐项补参数重审、内部报告 Markdown 导出、入口 A 侧提示。
+**所有验证均为测试桩/合成（A1）**；真实模型 A2 仍 blocked（工作台 `chatApiKey` 未配置）；A3 浏览器、A4 Word/WPS、A5 律师业务验收未做（用户 2026-12-22 明确 A2/A3/A4 先放着，继续补功能）。SPEC 为 **v0.7-draft**。
+
+## 1. 用户最新口径（2026-12-22）
+
+- 模型单次输出超上限的“多 part 生成”：**不做**，只在 `finish_reason=length` 的错误信息留口子提示并明确失败（SPEC §5.10/§13.3）。
+- **A2 先不用管；A3、A4 也先放着**（功能都没做完，先补功能）。
+- 内部报告 **Markdown 导出：可以**（v0.7 已做）。
+- **入口位置交由 A 侧确定**：首页隐藏提示必须具体、明确告知“入口展示位置由 A 侧确定（请 A 侧明确是否展示及放置位置）；A 侧明确前保持隐藏，不恢复顶栏快捷按钮/首页卡片；隐藏验收直链 `/?view=contract`”。
+- “分段按需重读原文交互”：**尚未做，待定**；建议以真实长合同样本（A2/后续）是否出现跨段核验不足/误判来决定，不作为当前阻塞项。
+- 入口在 A 侧明确前仍隐藏；旧隔离临时目录不自动删除（删除必须用户二次确认）；不把真实客户数据发给未授权通道。
+
+## 2. 本轮（v0.3→v0.7）提交与改动
+
+| 提交 | 内容 |
+|---|---|
+| `edf4122` | 修三处缺陷：UI 隐私文案“仅本地处理”→“正文发往当前配置的文本模型通道…”；缺失 redline/clean DOCX→422 `CONTRACT_REDLINE_MISSING`/`CONTRACT_CLEAN_INVALID`（原 ENOENT→500）；G-01 输入校验先于 G-02 模型预检 |
+| `5c138f0` / `d385014` / `9e73dae` | v0.3：新增 `review_scale.py` GateResolver + `reviewScale`/`applicability`/`effective_scale`/`gate_profile`/concise/deep 门禁/自动升级重验（`--accepted-scale`）；协议 `llm-review/1.3`；SPEC v0.3 |
+| `262c8ad` / `3a4a3d4` | v0.4 情况 C：`long_contract.py` document_manifest、逐段 map→全局合议、`segments` 状态、`report_parts.py` 报告分节 + report-manifest/report-parts API + UI 按需加载；SPEC v0.4 |
+| `42e405e` / `824788f` | v0.5 情况 E 首项：`GET /report-data` + `InternalReportView.tsx` 人类可读内部报告全文；多 part 生成按用户决定仅留口子提示；SPEC v0.5 |
+| `7af5db7` / `28f16df` | v0.6 情况 E 另一项：`supplement-preview` / `supplement-confirm` API、`llmReviewer.applySupplementContext`、`SupplementReviewModal.tsx`、补参数重审按钮；确认后新登记同 temp_project 的 succeeded 记录，原记录保留；SPEC v0.6 |
+| `00d566c` / `737181d` | v0.7：内部报告 Markdown 导出（`审查底稿.md`、`download?kind=report_md`、DTO `reportMarkdownAvailable`、UI 下载链接）；入口位置交 A 侧，TodayDashboard 提示已明确告知；SPEC v0.7 |
+
+此前基础：`70b8c63`（v0.2）、`36a4526`（v0.1）、`238fd43`（通道分离/协议 1.2）等。
+
+## 3. 现在功能面（必看）
+
+### 3.1 主链路（未变的大框架）
+- `POST /api/contract-reviews`（multipart）→ 校验 → LLM 预检 → 临时项目/审查跑 → `模型原始输出.draft.json` → Python `compile_draft` 校验（可反馈最多 3 次）→ `review_contract` 写 `审查底稿.json` + 报告分节 + `审查底稿.md` + 有可执行修订时 redline/clean → 服务端 G-15/G-16 等门禁（真修订/回读/原件 SHA/写回完整）→ `succeeded`。
+- 只读规则路径：**只在显式 `reviewEngine='rules'`** 才走旧规则；不是主审、不参与 LLM 验收。
+- `outcome=no_revisions` 时只底稿、不生成 DOCX；`advice_only/no_change` 不产生 edit。
+- 主要错误码与实现见 SPEC §11.4；**注意** PREPARE_FAILED/TOOL_FAILED 是 500（v0.3 已修正 SPEC）；列表 API 返回 `{reviews:[...]}` 而非裸数组。
+
+### 3.2 尺度与 GateResolver（v0.3）
+- [review_scale.py](skills/contract-review-3.4.1/scripts/review_scale.py)：`GATE_DEFINITIONS`（G-01..G-20、G-04b、S-DEEP-01/02/03；scope=always/when/scale）、`SCALE_FLOOR_CONFIG`、`compute_structure_facts`、`resolve_gate_profile`。
+- 顶层 `applicability` 必填（`proposed_scale/basis/characteristics`）；`reviewScale` 请求字段/UI；`effective_scale = max(请求, 结构地板, 模型建议, 产出特征)`；产出 red/orange→至少 standard；deep 追加：red/orange 必须同时有 fallback+bottom_line、files_and_precedence≥1、assumptions≥1。
+- 生效尺度 > 模型建议时：`compile_draft` 返回带 `effective_scale` 的校验失败，Node 下一轮 `--accepted-scale` 重验（计入 3 次尝试上限）。`scale_triggers`、`gate_profile` 入底稿；UI 显示生效尺度徽标。
+
+### 3.3 长合同分段 / 报告分节（v0.4 情况 C）
+- [long_contract.py](skills/contract-review-3.4.1/scripts/long_contract.py)：按原正文块边界贪心切分（不拆块/句），`document_manifest`（source sha、segment_count、segments[`segment_id/index/block_ids/block_count/text_sha256/id_prefix/previous_segment_id/next_segment_id`]、block_to_segment）。默认阈值 `max_chars=6000`、`max_blocks=60`（环境变量 `CONTRACT_REVIEW_SEGMENT_MAX_CHARS/BLOCKS`）。
+- 触发分段（`segment_count>1`）时 Node：逐段 `segment-prompt` → complete（每段最多 3 次校验反馈）→ `segments/<seg>.draft.json/.result.json` + `segments/state.json`（私有，可重试）→ `segments/segment_results.json` → `synthesis-prompt`（manifest+全部段结果）→ 原 3 次 `review` 校验循环（带 `--manifest`）。短合同走原单 prompt 路径。
+- `llm_review.py` 新 CLI：`manifest`、`segment-prompt`、`synthesis-prompt`、`segment-validate`；`review --manifest` 成功时底稿附 `document_manifest`/`segmentation`。错误码 `CONTRACT_LLM_SEGMENT_INVALID`（422）。
+- [report_parts.py](skills/contract-review-3.4.1/scripts/report_parts.py)：完整底稿另分 `report_parts/part-XX.json` + `internal_report_manifest.json`（part 的 index/scope/title/block_ids/content_sha256；`full_report_sha256` 合并校验）→ `GET /api/contract-reviews/:id/report-manifest` 与 `.../report-parts/:index`；UI“内部报告分节加载”。完整 `审查底稿.json` 仍保留。
+- **用户已决定：模型单次输出超限的多 part 生成不做**（`finish_reason=length` 错误信息留口子提示）；**分段按需重读原文交互未做**（见 §1）。
+
+### 3.4 人类可读内部报告全文（v0.5）
+- `GET /api/contract-reviews/:id/report-data` → `{data, sha256}`（与 report 下载同文件、同 SHA）；`InternalReportView.tsx` 只读弹层展示合同地图/八轴/履约链、findings + A-B-C、拟写入条款、复核/追问/假设/未审、总体意见、尺度/门禁画像。`ContractReviewView` 按钮“查看内部审查报告全文（待核验）”。
+
+### 3.5 逐项补参数重审（v0.6，情况 E 另一项）
+- `POST /api/contract-reviews/:id/supplement-preview` body `{answers:[{question_id,answer}]}`：仅 LLM succeeded 且有 questions；question_id 属原 questions；answer 非空≤4000；原件 SHA 未变；同一原合同用原 requested_scale 重新跑 `runContractReviewModel`（`supplementPath` → `applySupplementContext` 把已确认事实追加到首条 user 消息）。预览写 `reviews/<orig>/supplement_previews/<previewId>/`（`审查底稿.json`、预览 DOCX、报告分节、`preview_meta.json`），**不登记、不改原记录**。返回 `{previewId,outcome,applied,appended,skipped,reportData,reportSha256,questionsAnswered}`。
+- `POST /api/contract-reviews/:id/supplement-confirm` body `{preview_id}`：再次校验 SHA/预览/真修订 → 在同一 temp_project 新登记一条 `succeeded` `contract_reviews`（report/redline/clean 指向预览目录），`report_json.supplement={source_review_id,preview_id,answers,confirmed_at}`；原记录保留；同 preview 重复确认幂等返回同记录。
+- UI：`SupplementReviewModal.tsx`（按 questions 填答案 → 生成预览 → 看拟写入条款 → 确认并写回）；`ContractReviewView` 按钮“补参数重审…”。错误码 `CONTRACT_SUPPLEMENT_UNAVAILABLE`(409)、`CONTRACT_SUPPLEMENT_INVALID`(400)。
+
+### 3.6 Markdown 导出（v0.7）
+- `llm_review.review_contract` 在两条分支均写脱敏 `审查底稿.md`（`llm_report_writer.render_markdown`），与其他产物同批 staged/publish。
+- `GET /api/contract-reviews/:id/download?kind=report_md`（text/markdown; charset=utf-8，`<stem>_审查底稿.md`，SHA 头，no-store）；旧记录无 md → 404 `CONTRACT_ARTIFACT_MISSING`；DTO `reportMarkdownAvailable?`；UI 链接“下载内部审查报告 Markdown（待核验）”。
+- 已知：尚未做独立 HTML 导出。
+
+### 3.7 入口
+- 仍隐藏，唯一验收直链 `/?view=contract`；`TodayDashboard` 有 `data-testid="contract-review-entry-hint"` 的非可点提示，明确告知：入口展示位置由 **A 侧**确定（请 A 侧明确是否展示及放置位置）；A 侧明确前保持隐藏，不恢复顶栏快捷按钮/首页卡片。
+- SPEC O-03、FR-4-06-06、§13.2、§16.1 已同步为 A 侧定；不要再写成“待用户定”。
+
+## 4. 关键文件 / 数据 / API 速查
+
+- 技能：`skills/contract-review-3.4.1/scripts/`：`llm_review.py`（主协议/校验/写回）、`review_scale.py`、`long_contract.py`、`report_parts.py`、`llm_report_writer.py`、`docx_redliner.py`、`revision_plan.py`、`safe_io.py`；`references/llm_review_protocol.md` = llm-review/1.3；`review_methodology.md`；`SKILL.md`；`references/registry.md`。
+- 服务：`apps/server/src/modules/contractReview/{llmReviewer.ts,contractReviewService.ts}`；`apps/server/src/routes/contractReview.ts`。
+- Web：`apps/web/src/api/contractReview.ts`、`components/{ContractReviewView.tsx, InternalReportView.tsx, SupplementReviewModal.tsx, TodayDashboard.tsx}`；测试 `internalReportView.test.ts`、`contractReviewPrivacyWiring.test.ts`。
+- Shared：`packages/shared/src/types.ts`：`ContractReviewScale`、`ContractReviewEffectiveScale`、`ContractReviewRecord.reviewScale? / effectiveScale? / reportMarkdownAvailable?`。
+- DB：无新迁移，仍 `0004_contract_review.sql`。文件成果都在 `<CASE_STORAGE_ROOT>/.litigation_index/temp-projects/<id>/reviews/<reviewId>/`（`审查底稿.json`、`审查底稿.md`、`report_parts/`、`internal_report_manifest.json`、`document_manifest.json`（分段时）、`segments/`（分段时）、`supplement_previews/<previewId>/`（补参数时））。`
+- 新 API 汇总：`report-data`、`report-manifest`、`report-parts/:index`、`supplement-preview`、`supplement-confirm`、`download?kind=report_md`；旧 `download?kind=redline|clean|report` 保留。列表返回 `{reviews}`，temp-projects 返回 `{tempProjects}`。
+- 错误码新增：`CONTRACT_REVIEW_SCALE_INVALID`（400）、`CONTRACT_LLM_SEGMENT_INVALID`（422）、`CONTRACT_SUPPLEMENT_UNAVAILABLE`（409）、`CONTRACT_SUPPLEMENT_INVALID`（400）。
+
+## 5. 验证现状（本机实测，全部桩/合成）
+
+- `pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **647/647**、Web **126/126**、Legal MCP 4/4、Python 委托生成器 141/141、执行计算 1/1、module7 PASS。
+- 技能定向 **71/71**：`test_llm_review` 26（含 5 项 long/报告分节测试）+ `test_clause_reviews` 7 + `test_docx_redliner` 26 + `test_wps` 12；`skill_selftest.py` errors=0。
+- Node `contractReviewLlm.test.ts` **12/12**：基础、重试、失败、append-only、无修订、不可用/无效 engine、rules、缺失 DOCX 422、scale 升级、concise、长合同分段+报告分节 API、情况 E 补参数；另 web `contractReviewPrivacyWiring.test.ts` 1、`internalReportView.test.ts` 1。
+- 运行提示：`export PATH="/private/tmp/lianyue-m4-tools:/Users/zhou/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/bin:$PATH"` 后再 `pnpm ...` / `python3 ...`。
+- 全部是桩/合成，**没有真实模型、没有真实 Chrome 走查、没有 Word/WPS 桌面验收、没有律师业务验收**；历史 72/72、55/55、61/61 等旧规则/旧协议证据不能当当前验收。
+
+## 6. 仍未做 / 下一步
+
+1. **A2 真实模型评估**：用户说先不用管。客观 blocked：`resolveContractReviewCompletion()` 返回“未配置文本模型密钥”（provider 律所模型－外网、qwen3.8-flash、apiKey 空）。设置工作台文本模型 Key/本地端点后可做（隔离 CASE_STORAGE_ROOT、合成/公开脱敏样本；记录拒绝/重试/耗时/token/律师评阅）。
+2. **A3 浏览器自动化**：旧 `ui-contract-flow.mjs`、`ui-contract-real-samples.mjs` 未适配 LLM 新流程；v0.3–v0.7 新 UI 只有源码/渲染断言，无真实 Chrome 走查。用户说先放着。
+3. **A4 Word/WPS 桌面验收**：用户说先放着。修订版/清洁版逐项接受拒绝、批注、版式、打印/另存未验（A5 律师验收也未做）。
+4. **分段按需重读原文交互**：未做、待定（见 §1 判定建议）。
+5. **其他**：独立 HTML 报告导出未做（Markdown 已做）；入口位置等 A 侧明确；旧隔离临时目录清理/删除必须用户二次确认；A2/A3/A4/A5 不能拿桩测替代。
+6. **当前不需要做**：模型单次输出超限多 part 生成（用户 2026-12-22 明确不做，仅口子提示）。
+
+## 7. 接手模板 & 注意
+
+- 先读本文件 → [SPEC v0.7](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) 的 §5.9–§5.11、§7、§8.5、§11–§14 → 需要历史再看 [HANDOVER_NEXT_CHAT_M4_2026-12-22.md](HANDOVER_NEXT_CHAT_M4_2026-12-22.md) §八–§十四。
+- 任何代码改动：`pnpm build`、`pnpm test:all`、技能 71 项 + selftest；全部通过后本地 commit（`wip(module4): ...`），继续此 WIP 分支**不 push/不 tag/不重启 3090**（按本分支本轮约定）；不要在 docs/日志写 Key；删除动作需用户二次确认。
+- 不要用未配置 Key 的真实模型测试假装 A2；不要把桩测说成验收；不要把旧 UI 证据当当前证据。
+- 入口提示已改：不要再改回“待统一确认/待用户定”；A 侧出结论后再改展示位置。
+
+---
+
+（本文件由 2026-12-22 14:3x 会话创建；之前详细上下文见同名旧文件。）

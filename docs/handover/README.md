@@ -2,6 +2,7 @@
 
 > **强制协作规则**：本项目采用增量交接制度。任何 Agent 或开发者每完成一轮有效迭代，都必须在本目录新增对应版本的 `HANDOVER_vX.Y.md`，并在下表登记，确保后续接手者无需翻看历史聊天记录即可完整理解设计思路、踩坑约束与当前状态。
 >
+> **模块 4 最新新对话接手（v0.7-draft 之后，2026-12-22 14:xx，WIP）**：[HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V07.md](HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V07.md) —— 汇总 v0.3–v0.7 全部已落地内容、当前用户口径（A2/A3/A4 暂缓、多 part 生成不做仅口子、入口交 A 侧、按需重读原文待定）、测试证据（647/126/71/12）与下一步；新对话先读这一份。
 > **模块 4 内部报告 Markdown 导出 + 入口位置交 A 侧确定（2026-12-22，WIP，v0.7-draft）**：[MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) v0.7-draft：`审查底稿.md` 随报告同批生成、`download?kind=report_md`、DTO reportMarkdownAvailable、UI 下载链接；入口位置由 A 侧确定，首页隐藏提示已明确告知；分段按需重读原文交互未做（待 A2/真实长样本后再定）。
 > **模块 4 情况 E 另一项：逐项补参数→重审预览→确认计划→写回（2026-12-22，WIP，v0.6-draft）**：[MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) v0.6-draft：新增 supplement-preview/supplement-confirm API、SupplementReviewModal.tsx、ContractReviewView 补参数重审按钮；确认后新登记同临时项目 succeeded 记录，原记录保留；Node 12/12、服务端 647/647。
 > **模块 4 情况 E 首项：人类可读内部报告全文页面（2026-12-22，WIP，v0.5-draft）**：[MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) v0.5-draft：新增 `GET /api/contract-reviews/:id/report-data` + `InternalReportView.tsx` 人类可读全文页面（只读、不写 DOCX），ContractReviewView 按钮/弹层；用户决定多 part 生成不做，仅 `finish_reason=length` 口子提示。build 0；test:all 服务端 646/646、Web 126/126；技能 71/71。

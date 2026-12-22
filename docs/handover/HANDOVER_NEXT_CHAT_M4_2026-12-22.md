@@ -1,5 +1,8 @@
 # 新对话接手：模块 4 合同审查 LLM 主审重构 + 方法论整合（2026-12-22 00:xx / 01:xx）
 
+> **最新新对话接手（v0.7-draft 之后）**：请优先看 [HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V07.md](HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V07.md)。本文件保留 v0.2–v0.6 的详细历史（§一–§十四）。
+>
+
 > **v0.3 最新（2026-12-22 10:xx，WIP）**：已按用户同意完成「SPEC 复核 + 三处实现修复 + §16 情况 B 落地」：v0.3-draft 勘误；隐私文案/缺失 DOCX 422/校验顺序修复；尺度自适应 Gate Resolver（`review_scale.py`、applicability、reviewScale、effective_scale、gate_profile、concise/deep、自动升级重验、协议 1.3）。**未做**：§5.10 分段加载（情况 C）、真实模型 A2、浏览器/桌面/业务验收。详见文末 §十。
 
 > **最新文档（2026-12-22）**：模块 4 规格草案 [MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) 已按用户评审升为 **v0.2-draft**：确认 D-D3 新口径；简单合同允许简写；长合同/长输出分段加载不压缩；门禁按尺度/动作/产出自动匹配（Gate Resolver、concise/standard/deep、硬底线 always）；范围优先级分情况（§16 情况矩阵）；独立 JSON Schema/审计尝试耗时/草稿保留周期以后做（§13.3）。**v0.2 新机制只是目标设计，代码尚未实现，仍为 v0.1/协议1.2 静态全字段单次调用；未改代码/未重跑测试。**
