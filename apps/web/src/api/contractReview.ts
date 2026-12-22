@@ -106,6 +106,7 @@ export const contractReviewApi = {
     `${BASE}/api/contract-reviews/${encodeURIComponent(id)}/download?kind=${kind}`,
   getReportManifest: (id: string) => req<{ manifest: ContractReviewReportManifest }>(`/api/contract-reviews/${encodeURIComponent(id)}/report-manifest`),
   getReportPart: (id: string, index: number) => req<ContractReviewReportPartView>(`/api/contract-reviews/${encodeURIComponent(id)}/report-parts/${index}`),
+  getReportData: (id: string) => req<{ data: Record<string, unknown>; sha256: string }>(`/api/contract-reviews/${encodeURIComponent(id)}/report-data`),
   listTempProjects: () => req<TempProjectListResponse>('/api/temp-projects'),
   getTempProject: (id: string) => req<TempProjectDetailResult>(`/api/temp-projects/${encodeURIComponent(id)}`),
   convertTempProject: (id: string, payload: ContractReviewConversionRequest) =>

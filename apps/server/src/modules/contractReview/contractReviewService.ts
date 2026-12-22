@@ -784,6 +784,25 @@ export function getContractReviewReportPart(reviewId: string, index: number): Co
   return { manifest, part: entry as unknown as ContractReviewReportPartMeta, payload };
 }
 
+export interface ContractReviewReportDataView {
+  data: Record<string, unknown>;
+  sha256: string;
+}
+
+/** 人类可读内部报告页面使用：返回已脱敏的完整底稿 data（与下载同一文件、同 SHA）。 */
+export function getContractReviewReportData(reviewId: string): ContractReviewReportDataView {
+  const download = getContractReviewDownload(reviewId, 'report');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(download.absPath, 'utf-8'));
+  } catch (error) {
+    throw new ContractReviewError('审查底稿 JSON 解析失败：' + (error instanceof Error ? error.message : String(error)), 500, 'CONTRACT_ARTIFACT_MISSING');
+  }
+  const envelope = parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {};
+  const data = envelope.data && typeof envelope.data === 'object' ? envelope.data as Record<string, unknown> : envelope;
+  return { data, sha256: download.sha256 };
+}
+
 function copyImmutable(sourcePath: string, targetPath: string): { sha256: string } {
   if (!fs.existsSync(sourcePath)) throw new ContractReviewError(`待转交文件不存在：${path.basename(sourcePath)}`, 500, 'CONTRACT_ARTIFACT_MISSING');
   const sourceSha = sha256File(sourcePath);

@@ -7,6 +7,7 @@ import {
   failInterruptedContractReviews,
   getContractReview,
   getContractReviewDownload,
+  getContractReviewReportData,
   getContractReviewReportManifest,
   getContractReviewReportPart,
   getTempProject,
@@ -128,6 +129,15 @@ export function registerContractReviewRoutes(app: FastifyInstance): void {
     } catch (error) {
       if (error instanceof ContractReviewError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
       return reply.code(500).send({ error: '读取内部底稿分节失败：' + (error instanceof Error ? error.message : String(error)) });
+    }
+  });
+
+  app.get<{ Params: { id: string } }>('/api/contract-reviews/:id/report-data', async (req, reply) => {
+    try {
+      return getContractReviewReportData(req.params.id);
+    } catch (error) {
+      if (error instanceof ContractReviewError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      return reply.code(500).send({ error: '读取内部审查报告失败：' + (error instanceof Error ? error.message : String(error)) });
     }
   });
 

@@ -25,6 +25,7 @@ import { api } from '../api';
 import { ApiError } from '../api/client';
 import { contractReviewFileError } from '../contractReviewEntry';
 import type { ContractReviewReportPartMeta, ContractReviewReportPartView } from '../api/contractReview';
+import { InternalReportView } from './InternalReportView';
 
 const RISK_BADGE: Record<string, string> = {
   high: 'border-rose-200 bg-rose-50 text-rose-800',
@@ -221,6 +222,9 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   const [reportPartView, setReportPartView] = useState<ContractReviewReportPartView | null>(null);
   const [reportPartBusy, setReportPartBusy] = useState(false);
   const [reportPartError, setReportPartError] = useState('');
+  const [fullReportData, setFullReportData] = useState<Record<string, unknown> | null>(null);
+  const [fullReportLoading, setFullReportLoading] = useState(false);
+  const [fullReportError, setFullReportError] = useState('');
   const [loadingList, setLoadingList] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -253,6 +257,8 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
     setReportPartManifest([]);
     setReportPartView(null);
     setReportPartError('');
+    setFullReportData(null);
+    setFullReportError('');
   }, [selected?.id]);
 
   useEffect(() => {
@@ -350,6 +356,19 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
     }
   };
 
+  const openFullReport = useCallback(async (id: string) => {
+    setFullReportLoading(true);
+    setFullReportError('');
+    try {
+      const result = await api.getReportData(id);
+      setFullReportData(result.data);
+    } catch (err) {
+      setFullReportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFullReportLoading(false);
+    }
+  }, []);
+
   const renderDownloads = (review: ContractReviewRecord) => (
     <div className="flex flex-wrap gap-2">
       {review.redlineAvailable && (
@@ -379,6 +398,16 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           <Download className="h-3.5 w-3.5" />
           {review.reviewEngine === 'llm' ? '内部审查底稿 JSON（不写入合同 · 待核验）' : '规则筛查底稿 JSON'}
         </a>
+      )}
+      {review.reviewEngine === 'llm' && review.reportAvailable && (
+        <button
+          type="button"
+          onClick={() => void openFullReport(review.id)}
+          disabled={fullReportLoading}
+          className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
+        >
+          {fullReportLoading ? '正在加载内部报告…' : '查看内部审查报告全文（待核验）'}
+        </button>
       )}
     </div>
   );
@@ -573,6 +602,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                     <>
                       <div className="mt-3 flex flex-wrap items-center gap-2">
                         {renderDownloads(selected)}
+                        {fullReportError && <span className="text-[11px] text-rose-700">内部审查报告加载失败：{fullReportError}</span>}
                         {selected.tempProjectStatus === 'active' && (
                           <button
                             type="button"
@@ -740,6 +770,10 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           </div>
         </div>
       </div>
+
+      {fullReportData && selected && (
+        <InternalReportView review={selected} data={fullReportData} onClose={() => setFullReportData(null)} />
+      )}
 
       {convertTarget && (
         <TempProjectConvertModal

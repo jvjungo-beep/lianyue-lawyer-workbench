@@ -57,7 +57,9 @@ export function resolveContractReviewCompletion(): ReviewCompletionResolution {
       });
       const choice = completion.choices[0];
       if (choice?.finish_reason === 'length') {
-        throw new Error('模型输出达到 token 上限（finish_reason=length），合同审查 JSON 不完整');
+        // 口子：用户 2026-12-22 决定暂不做“单次输出超上限 → 多 part 模型生成”；这里给出明确提示并失败，
+        // 后续如需要，可在此错误分支后接入按章节/分块的多 part 生成（详见 SPEC §5.10/§13.3）。
+        throw new Error('模型输出达到 token 上限（finish_reason=length），合同审查 JSON 不完整。当前版本不自动拆分多次生成（该口子预留）；请改用输出上限更高的模型或缩小审查范围后重试。');
       }
       const content = choice?.message?.content;
       if (typeof content !== 'string' || !content.trim()) throw new Error('模型未返回审查内容');

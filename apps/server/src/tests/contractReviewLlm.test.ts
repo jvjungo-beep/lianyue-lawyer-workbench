@@ -281,6 +281,12 @@ test('LLM 主审默认路径：HTTP 上传由模型按技能协议产出结构�
   assert.equal(report.data.recommended_next_step, 'negotiate');
   assert.equal(Object.keys(report.data.self_review as Record<string, unknown>).length, 4);
   assert.match(String(report.data.disclaimer), /不是已核验的法律意见/);
+  const reportDataResponse = await app.inject({ method: 'GET', url: `/api/contract-reviews/${reviewId}/report-data` });
+  assert.equal(reportDataResponse.statusCode, 200);
+  const reportData = reportDataResponse.json() as { data: Record<string, unknown>; sha256: string };
+  assert.equal(reportData.data.review_engine, 'llm');
+  assert.equal(reportData.data.contract_type, '买卖合同（二手设备买卖）');
+  assert.equal(reportData.sha256, reportDownload.headers['x-contract-artifact-sha256']);
 });
 
 test('LLM 输出未通过证据校验时把具体错误反馈给模型并允许修正；不静默跳过', async () => {
