@@ -1,6 +1,6 @@
 # 新对话接手：模块 4 合同审查 LLM 主审重构 + 方法论整合（2026-12-22 00:xx / 01:xx）
 
-> **最新文档（2026-12-22）**：已草拟模块 4 全套规格草案 [MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) v0.1-draft，汇总职责/流程/FR/输出契约/双通道/G 系列门禁/API/数据/NFR/验收/风险决策/里程碑，待用户评审；未改代码。
+> **最新文档（2026-12-22）**：模块 4 规格草案 [MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) 已按用户评审升为 **v0.2-draft**：确认 D-D3 新口径；简单合同允许简写；长合同/长输出分段加载不压缩；门禁按尺度/动作/产出自动匹配（Gate Resolver、concise/standard/deep、硬底线 always）；范围优先级分情况（§16 情况矩阵）；独立 JSON Schema/审计尝试耗时/草稿保留周期以后做（§13.3）。**v0.2 新机制只是目标设计，代码尚未实现，仍为 v0.1/协议1.2 静态全字段单次调用；未改代码/未重跑测试。**
 >
 > **最新追加（见文末 §九）**：按用户指出“方法论很多是内部分析报告，不能写进合同修订稿”，已实现输出通道分离，协议升至 `llm-review/1.2`：方法论分析只在内部底稿/界面；只有 `edits[].revised` 的规范条款正文进入 DOCX；新增 `_contract_text_leaks` 防串层门禁，批注最小化，清洁版纯合同文本；报告/UI 明示边界。最终 `pnpm build` exit 0、`pnpm test:all` exit 0（642/124/4/141+1/module7 PASS）、技能定向 **61/61**、Node LLM 7/7。仍全部为桩，真实模型/桌面未验。
 >
