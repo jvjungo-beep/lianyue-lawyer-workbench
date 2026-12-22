@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import QRCode from 'qrcode';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
@@ -117,4 +118,79 @@ test('POST /api/wechat/test 未绑定时给出明确提示', async () => {
   assert.equal(res.statusCode, 200);
   assert.equal(res.json().ok, false);
   assert.match(res.json().message, /绑定/);
+});
+
+test('POST /api/wechat/files/:id/send 通过模拟 iLink 真实发送 PDF 原件', async () => {
+  let uploadCalls = 0;
+  let cdnCalls = 0;
+  let fileMessageCalls = 0;
+  const server = http.createServer((req, res) => {
+    void (async () => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      if (req.url === '/ilink/bot/getuploadurl') {
+        uploadCalls += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ upload_full_url: `${baseUrl}/cdn` }));
+        return;
+      }
+      if (req.url === '/cdn') {
+        cdnCalls += 1;
+        assert.ok(Buffer.concat(chunks).byteLength > 0);
+        res.writeHead(200, { 'x-encrypted-param': 'route-download-param' }).end();
+        return;
+      }
+      if (req.url === '/ilink/bot/sendmessage') {
+        fileMessageCalls += 1;
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        assert.equal(body.msg.item_list[0].type, 4);
+        assert.equal(body.msg.item_list[0].file_item.file_name, 'route-original.pdf');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ret: 0 }));
+        return;
+      }
+      res.writeHead(404).end();
+    })().catch((error) => {
+      res.writeHead(500, { 'x-error-message': error instanceof Error ? error.message : String(error) }).end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
+  const previous = readState();
+  try {
+    const confirmed = path.join(root, 'private', 'wechat-inbox', 'confirmed');
+    fs.mkdirSync(confirmed, { recursive: true });
+    const filePath = path.join(confirmed, 'route-original.pdf');
+    fs.writeFileSync(filePath, '%PDF-1.7\n%%EOF');
+    const state = readState();
+    state.credentials = {
+      botToken: 'route-test-token', ilinkBotId: 'bot-route', baseUrl,
+      ilinkUserId: 'bot-user', boundAt: new Date().toISOString()
+    };
+    state.lastFromUserId = 'wx-route-recipient';
+    state.downloadedFiles = [{
+      id: 'route-file', fileName: 'route-original.pdf', filePath,
+      size: fs.statSync(filePath).size, downloadedAt: new Date().toISOString(), sourceUrl: ''
+    }];
+    writeState(state);
+
+    const res = await app.inject({
+      method: 'POST', headers: { 'x-litigation-workbench': '1' },
+      url: '/api/wechat/files/route-file/send'
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().ok, true);
+    assert.match(res.json().messageId, /^lh_file_/);
+    assert.equal(uploadCalls, 1);
+    assert.equal(cdnCalls, 1);
+    assert.equal(fileMessageCalls, 1);
+  } finally {
+    const restored = readState();
+    restored.credentials = previous.credentials;
+    restored.lastFromUserId = previous.lastFromUserId;
+    restored.downloadedFiles = previous.downloadedFiles;
+    writeState(restored);
+    server.close();
+  }
 });

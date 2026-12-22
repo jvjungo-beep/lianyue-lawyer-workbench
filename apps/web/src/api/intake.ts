@@ -45,6 +45,11 @@ export const intakeApi = {
       `/api/wechat/files/${encodeURIComponent(id)}/summary`,
       { method: 'POST' }
     ),
+  wechatSendOriginal: (id: string) =>
+    req<{ ok: boolean; message: string; messageId?: string }>(
+      `/api/wechat/files/${encodeURIComponent(id)}/send`,
+      { method: 'POST' }
+    ),
   wechatSaveFile: (id: string, caseId: string) =>
     req<{ caseId: string; relPath: string; docId?: string; warning?: string }>(
       `/api/wechat/files/${encodeURIComponent(id)}/save`,

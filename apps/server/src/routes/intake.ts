@@ -71,6 +71,7 @@ import {
   previewWechatFile,
   saveWechatFileToCase,
   sendFileSummaryToWechat,
+  sendWechatOriginalToWechat,
   type SaveWechatFileResult
 } from '../wechatChannel/fileDelivery.js';
 import { createDeadline } from '../workflowService.js';
@@ -126,6 +127,17 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
     async (req, reply): Promise<{ ok: boolean; message: string; summary?: string }> => {
       try {
         return await sendFileSummaryToWechat(req.params.id);
+      } catch (err) {
+        reply.code(400);
+        return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+  app.post<{ Params: { id: string } }>(
+    '/api/wechat/files/:id/send',
+    async (req, reply): Promise<{ ok: boolean; message: string; messageId?: string }> => {
+      try {
+        return await sendWechatOriginalToWechat(req.params.id);
       } catch (err) {
         reply.code(400);
         return { ok: false, message: err instanceof Error ? err.message : String(err) };
