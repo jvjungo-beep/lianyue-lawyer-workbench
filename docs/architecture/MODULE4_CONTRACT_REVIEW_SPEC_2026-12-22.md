@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 文档编号 | M4-SPEC-001 |
-| 版本 | **v0.9-draft（v0.8 基础 + 「该改才改、宁缺毋滥」：新增 `delete` 真删除动作；无关模板残留应删不写保留版；不得为写回堆砌条款）** |
+| 版本 | **v0.10-draft（v0.9 基础 + 审查立场必选/通用=中立双视角先问立场：UI 不默认甲方；role=通用 不得给有立场性修订）** |
 | 日期 | 2026-12-22 |
 | 状态 | 草案；不是已验收基线、不是正式发布版本；不构成对外法律意见或签约许可 |
 | 适用分支 | `integration/b-side-on-v0.147`（WIP；本轮本地提交见 `git log`；未推送/未合并 main/未打 tag/未重启 3090） |
@@ -27,6 +27,7 @@
 | v0.8-draft | 2026-12-22 | 真实模型 A2 首跑（v0.7 prompt）暴露 full-fix 只改 1/5 处：4 条 finding 被模型标为 `advice_only`，其中 F2/F4 的 `options` 已写出完整改法却未落成 edits，F3 要删除条款但当前无 delete 动作。改为**「能改就改」**：协议/方法手册/prompt 要求可写成合同文字的 finding 必须 `replace`/`append` 并在 `edits` 给出无占位符 `revised`（可用合同现有要素起草默认方案并在 `questions`/`assumptions` 请律师确认）；`advice_only` 仅限确需当事人事实/纯商业选择/客观不可写回，且 `recommendation` 必须以「不写回原因：…」开头；`compile_draft` 增校验（full-fix 的 advice_only 缺该前缀即校验失败并反馈重答）。同一合成样本真实模型复跑：6 findings → 6 edits（5 replace + 1 append），6 w:ins、5 w:del、6 批注，清洁版无修订。未做：delete 动作、独立 HTML、A3/A4/A5。 |
 | v0.9-draft | 2026-12-22 | 用户 17:14 指出：**民事二手买卖里不应有“公安配合”条款；条款不是越全越好**。v0.8 的“能改就改”矫枉过正：模型把第八条公安协助追诉的模板残留缩窄改写成保留版。v0.9 修正：①新增 `delete` 动作（schema `replace|append|delete|advice_only|no_change`；`delete` 用 `block_id`+`target_quote` 定位、不填 `revised`，redliner 生成真实 `w:del` 并去掉清洁版对应文字；`applied` 计入 delete，clean 接受后删除生效；仅删除时允许无 w:ins；补 Python/Node 测试）；②协议/方法手册/prompt 改为**该改才改、改到位**：与交易无关/自相矛盾/模板误植的整条款用 delete 真正删除，不得为“有 edit”改写成保留版，也不得补出不存在的场景；确需改才 replace/append，金额/期限默认方案必须克制并写入 questions/assumptions，不得加码堆砌；确无需修改用 no_change；advice_only 仅限确不能安全写成文字并须写明「不写回原因：…」。③同一样本真实模型复跑：6 findings → delete 1 + replace 4 + append 1（applied 5/appended 1），w:ins=5、w:del=5、批注=6；清洁版第八条与“公安”字样消失；不再重写保留公安条款。仍未律师评阅、未 A3/A4/A5 验收。 |
 | v0.9-draft（A2 批跑补记） | 2026-12-22 | A2 真实模型 7 份批量：S1fill/S1 成功（121s/156s，standard，6/8 findings；各 5 applied）；S2 115s、L1 548s、L2 313s 均 `finish_reason=length`（16,384 maxOutputTokens，L1/L2 已分段但 global_synthesis 超限）；S3 为 HTML 转存坏样本（4 block，含网站导航）3 次校验缺 contract_understanding 字段 422；L3 客户端 300s 超时、服务被停仍 running。**A2 未通过**；下一步先实验提升 maxOutputTokens 或缩输出/改分 part，再复跑。A3 已 21/21 通过（一条真实模型 Chrome 主链 + 补参数链，console/pageerror=0）；A4 本机有 WPS，但桌面会话锁定，未执行。 |
+| v0.10-draft | 2026-12-22 | 用户指出 L1 用 deepseek-v4.1-flash 的 role=通用 审查未询问当事人立场，却按“借款人相对弱势”视角起草大量削减贷款人权利的修订。**审查立场强制**：① UI「审查立场」改为必选、初始为空（不再默认甲方），未选不发起审查；② 协议新增《审查立场》章节：role=甲方/乙方按该方立场；**role=通用=中立双视角**——所有 findings 只能 advice_only/no_change、edits 为空、questions 必含「审查立场」确认（你代表甲方、乙方还是中立双视角）、发现同时说明对甲/乙双方影响、不得用“我方”；③ compile_draft 对 role=通用 加校验：缺审查立场问题 / 有任何 replace|append|delete / 含“我方”即报错反馈；④ 新 Web 测试、Python 测试；用 dsflash4.1 对 L1 做乙方/甲方各一次单 prompt 对照。 |
 
 ## 1. 背景、目标与非目标
 
@@ -165,6 +166,7 @@
 - FR-4-04-02 报告渲染器必须把内部分析与拟写入合同条款分区展示，并显式标注内部分析不写入合同；仅拟修订条款一节可进入 DOCX。
 - FR-4-04-03 报告脱敏：输出/落库的内部底稿对手机号/证件等敏感模式脱敏（`privacy.sanitize`）；修订版合同正文保留原合同文字及经校验的修订文字，不因报告脱敏改变条款内容。
 - FR-4-04-04 报告必须标明模型/通道标签（不含密钥）、协议版本、原件/正文指纹、审查时间、立场/模式、未审边界与免责声明。
+- FR-4-04-05 **审查立场强制（v0.10）**：UI 的审查立场必须显式选择（甲方/乙方/通用，初始为空、无默认）；未选不发起审查。`role=通用` 表示用户未明确代表哪方——不得默认站任一方；所有 findings 的 action 只能 `advice_only`/`no_change`，`edits` 必须为空；`questions` 必含「审查立场」确认问题；发现同时说明对甲方/对乙方的影响，不得用“我方”等站边表述；用户选定甲方或乙方后重新提交才生成可执行修订。`compile_draft` 对违反者返回校验错误并反馈模型重答。
 
 ### 5.5 FR-4-05 合同修订输出（条款通道）
 
@@ -297,7 +299,7 @@
 | 字段 | 要求 |
 |---|---|
 | `contract_type`、`type_reasoning` | 基于权利义务实际关系判型及依据（含名称与实际给付是否一致） |
-| `our_role` | 必须等于本次给定 `role`（甲方/乙方/通用） |
+| `our_role` | 必须等于本次给定 `role`（甲方/乙方/通用）；role=通用 时按「审查立场」规则：只 advice_only/no_change、edits 空、questions 含「审查立场」确认、双视角且不得用“我方” |
 | `parties` | 非空对象数组 `{name, capacity}`（可接受纯字符串转为仅 name；对象项 capacity 可空） |
 | `subject_matter`、`summary` | 标的/核心安排与一句话交易概括 |
 | `transaction_purpose` | 交易目的/使用场景；推断或未知必须明示待确认 |
@@ -495,7 +497,7 @@
 | 字段 | 必填 | 说明 |
 |---|---|---|
 | `file` | 是 | 单一 `.docx`，≤30MiB |
-| `role` | 否 | 缺省通用；`甲方|乙方|通用` |
+| `role` | 否 | 缺省通用（按通用规则：先问立场、双视角、不生成可执行修订）；`甲方|乙方|通用`；UI 必须显式选择，不默认 |
 | `mode` | 否 | 缺省 full-fix；当前只接受 full-fix |
 | `reviewEngine` | 否 | 缺省 llm；`llm|rules` |
 | `reviewScale` | 否 | 缺省 `auto`；`auto|concise|standard|deep`；请求是最低尺度，生效尺度由 Gate Resolver 解析；非法值 400 `CONTRACT_REVIEW_SCALE_INVALID` |
@@ -602,7 +604,7 @@
 
 | 层级 | 内容 | 现状 |
 |---|---|---|
-| A1 自动回归（桩/合成） | 构建、单元/集成测试、结构/证据/写回/通道隔离、JS DTO/UI 构建 | **通过（v0.9：648/648 服务端、126/126 Web、技能 73/73、Node 13/13；含 GateResolver、长合同分段、report-data、补参数、full-fix/advice_only 原因、delete 动作）** |
+| A1 自动回归（桩/合成） | 构建、单元/集成测试、结构/证据/写回/通道隔离、JS DTO/UI 构建 | **通过（v0.10：648/648 服务端、127/127 Web、技能 74/74、Node 13/13；含 GateResolver、长合同分段、report-data、补参数、full-fix/advice_only 原因、delete 动作、立场必选/通用门禁）** |
 | A2 真实模型隔离评估 | 合成/公开脱敏样本，在隔离 `CASE_STORAGE_ROOT`、无真实客户数据；覆盖简单合同简写、门禁自动匹配、长合同/长输出分段加载；记录尝试次数、门禁适用/拒绝类别、耗时、token；由律师按方法/质量评阅 | **未通过（2026-12-22 批跑）：7 份仅 2 成功；3 份 16,384 token 上限失败（S2/L1/L2）、1 份坏样本（S3）、1 份客户端超时未完成（L3）；未律师评阅、仍非验收。见 `docs/acceptance/2026-12-22/A2_REAL_MODEL_BATCH_2026-12-22.md`** |
 | A3 浏览器 UI | 真实 Chrome 走查新文案/隐藏入口/下载/转正/失败/无修订成功状态，console/pageerror=0 | **脚本未适配，未执行** |
 | A4 桌面 Word/WPS | 修订版/清洁版在桌面逐项接受/拒绝、目视、打印/保存；MAT-02/04 等 | **未开始** |
@@ -610,10 +612,10 @@
 
 ### 14.2 A1 自动回归现状（2026-12-22 v0.9：复核/情况 B/C/E + 补参数重审 + full-fix 写回门禁 + delete 动作；本地实测）
 
-- `pnpm build` exit 0；本轮全量 `pnpm test:all`：服务端 **648/648**、Web **126/126**、Legal MCP **4/4**、Python 委托生成器 **141/141**、执行计算 **1/1**、module7 **PASS**（v0.5 646/126 之后新增 Node「情况 E 补参数」1 项 + v0.9 delete 动作 1 项；较 238fd43 的 642/124 累计 +6/+2）。
-- 技能定向整组 **73/73 OK**：`test_llm_review` **28/28**（v0.3 尺度 5 项 + v0.4 长合同 manifest/分段 prompt/分段校验/报告分节/挂载 manifest 5 项 + v0.8 advice_only 原因前缀 1 项 + v0.9 delete 真删除 1 项）+ `test_clause_reviews` 7 + `test_docx_redliner` 26 + `test_wps` 12；`skill_selftest.py` errors=0。
+- `pnpm build` exit 0；本轮全量 `pnpm test:all`：服务端 **648/648**、Web **127/127**、Legal MCP **4/4**、Python 委托生成器 **141/141**、执行计算 **1/1**、module7 **PASS**（v0.5 646/126 之后新增 Node「情况 E 补参数」1 项 + v0.9 delete 动作 1 项；v0.10 新增 Web 立场必选 1 项）。
+- 技能定向整组 **74/74 OK**：`test_llm_review` **29/29**（v0.3 尺度 5 项 + v0.4 长合同 manifest/分段 prompt/分段校验/报告分节/挂载 manifest 5 项 + v0.8 advice_only 原因前缀 1 项 + v0.9 delete 真删除 1 项 + v0.10 role=通用 立场门禁 1 项）+ `test_clause_reviews` 7 + `test_docx_redliner` 26 + `test_wps` 12；`skill_selftest.py` errors=0。
 - v0.8/v0.9 真实模型 A2（隔离实例、同一合成 S1 样本）：首跑（v0.7 prompt）105s→5 findings/仅1 replace；v0.8 复跑 106s→6 findings→6 edits（5 replace+1 append，仍把第八条公安条款改写保留）；v0.9 复跑 117s→6 findings→delete 1（第八条真删除）+replace 4+append 1（applied 5/appended 1，w:ins 5/w:del 5/批注 6），清洁版无第八条/无“公安”字样。详见 `docs/acceptance/2026-12-22/M4_A2_REAL_MODEL_2026-12-22.md`。
-- Node `contractReviewLlm.test.ts` **13/13**（测试桩）：v0.3 的 10 项 + 长合同 1 项（另加 report-data 端点断言）+ v0.6「情况 E 补参数」1 项 + v0.9 delete 动作 1 项（questions 答案→supplement-preview 不登记→supplement-confirm 新记录/幂等）；Web `contractReviewPrivacyWiring.test.ts` 1 项 + v0.5 `internalReportView.test.ts` 1 项（人类可读报告渲染断言）。
+- Node `contractReviewLlm.test.ts` **13/13**（测试桩）：v0.3 的 10 项 + 长合同 1 项（另加 report-data 端点断言）+ v0.6「情况 E 补参数」1 项 + v0.9 delete 动作 1 项（questions 答案→supplement-preview 不登记→supplement-confirm 新记录/幂等）；Web `contractReviewPrivacyWiring.test.ts` 1 项 + v0.5 `internalReportView.test.ts` 1 项（人类可读报告渲染断言）+ v0.10 `contractReviewStanceWiring.test.ts` 1 项（立场必选/无默认/通用先问立场提示）。
 - 既有旧规则 `contractReviewService.test.ts` 等显式 `rules` 回归通过；`test_rules` 34 项中 1 项既有 macOS `/var` vs `/private/var` 路径断言未改（不在 pnpm 门禁内）。
 - 说明：A1 全为桩/合成。A2 真实模型 7 份批跑仅 2 成功（3 份 token 上限、1 份坏样本、1 份超时未完成）——**A2 未通过**，详见 `docs/acceptance/2026-12-22/A2_REAL_MODEL_BATCH_2026-12-22.md`；A3 真实 Chrome 走查 21/21 通过（见同目录 `A3_UI_WALKTHROUGH_2026-12-22.md`）；`pnpm test:all` 退出码以本地命令日志为准（/private/tmp 日志未入库）。
 
@@ -716,4 +718,4 @@
 - 新对话接手：[HANDOVER_NEXT_CHAT_M4_2026-12-22.md](../handover/HANDOVER_NEXT_CHAT_M4_2026-12-22.md) §八/§九。
 - 模块 4 交接：[HANDOVER_M4_2026-12-21.md](../handover/HANDOVER_M4_2026-12-21.md) §十四—§十六；版本说明：[VERSION_NOTES_M4_2026-12-21.md](../handover/VERSION_NOTES_M4_2026-12-21.md) §十一—§十三。
 - 历史证据目录 `docs/acceptance/2026-12-21/` 等仅作旧规则/旧写回/旧方法论验证历史，不冒充 LLM 主审真实模型验收。
-- 本 SPEC 现为 **v0.9-draft**（v0.3 复核/情况 B + 情况 C 长合同分段/报告分节 + 情况 E 人类可读内部报告页面、逐项补参数→重审预览→确认计划→写回 + 内部报告 Markdown 导出 + v0.8 full-fix 写回门禁 + v0.9 `delete` 真删除与最小必要干预；均已桩测通过；v0.8/v0.9 另完成 1 份合成样本真实模型三轮，未律师评阅；模型单次输出超限时的多 part 生成按用户 2026-12-22 决定暂不做、仅留口子提示；入口位置交由 A 侧确定）。后续修改继续更新版本与修订记录；实际实现变更按仓库纪律本地提交/构建/测试，远端/发布/重启按用户指示。
+- 本 SPEC 现为 **v0.10-draft**（v0.3 复核/情况 B + 情况 C 长合同分段/报告分节 + 情况 E 人类可读内部报告页面、逐项补参数→重审预览→确认计划→写回 + 内部报告 Markdown 导出 + v0.8 full-fix 写回门禁 + v0.9 `delete` 真删除与最小必要干预 + v0.10 审查立场必选/通用先问立场；均已桩测通过；dsflash4.1 单 prompt L1 对照见验收记录；未律师评阅；模型单次输出超限时的多 part 生成按用户 2026-12-22 决定暂不做、仅留口子提示；入口位置交由 A 侧确定）。后续修改继续更新版本与修订记录；实际实现变更按仓库纪律本地提交/构建/测试，远端/发布/重启按用户指示。

@@ -140,6 +140,8 @@ def build_prompt(source_file, role='通用', mode='full-fix', type_hint='', revi
         lines.append('- 本次为 risk-only：edits 必须为空数组；findings 的 action 只能是 advice_only 或 no_change。')
     else:
         lines.append('- 本次为 full-fix（该改才改、改到位，不是越全越好）：先判断是否确有必要改。与交易无关的模板残留/自相矛盾的整条款用 delete 真正删除，不得为了“有 edit”改写成保留版或补出不存在的场景。确需改的现有条款用 replace、确需补的必要条款用 append，并在 edits 给出 revised（不得只写在 options/recommendation 里）。需要选定金额、期限、比例等参数时，可起草以合同现有要素为锚的克制默认方案，并在 questions/assumptions 请律师确认；不得为凑条数加码堆砌、编造事实或留占位符。仅确实无法安全写成文字时才用 advice_only，且 recommendation 必须以「不写回原因：」开头；确无需修改用 no_change。')
+    if role == '通用':
+        lines.append('- 本次 role=通用（未明确代表哪方）：不得默认站甲方或乙方（尤其不得默认替借款人起草）。所有 findings 的 action 只能是 advice_only 或 no_change，edits 必须为空数组；questions 必须有一条 issue 含「审查立场」的必答问题（你代表甲方、乙方，还是只需中立双视角？）；发现同时说明对甲方、对乙方的影响，不得使用“我方”。待用户选定立场后，按该立场重新提交才生成可执行修订。')
     lines += ['', '合同正文块（每行一个 JSON 对象；只能引用这些 block_id）：']
     lines += [json.dumps(b, ensure_ascii=False) for b in public_blocks]
     return {
@@ -990,6 +992,17 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         already_accepted = accepted is not None and SCALE_RANK[accepted] >= SCALE_RANK[effective_scale]
         if not already_accepted:
             errors.append(f"applicability.proposed_scale: 生效审查尺度已按请求/结构地板/产出特征自动升为 {effective_scale}（高于你的建议 {proposed_scale}）；模型不能降低系统尺度。请按 {effective_scale} 尺度补全方法论结构后重新输出完整 JSON。")
+
+    if role == '通用':
+        stance_question = any('审查立场' in ((q.get('issue') or '') + ' ' + (q.get('ask') or '')) for q in questions)
+        if not stance_question:
+            errors.append('role=通用：questions 必须包含一条「审查立场」确认问题（你代表甲方、乙方，还是只需中立双视角？）。')
+        directional = [f['id'] for f in findings if f['action'] in EDIT_ACTIONS]
+        if directional:
+            errors.append('role=通用：未确认当事人立场前不得给出 replace/append/delete 等有立场性修订（涉及：' + '、'.join(directional) + '）。请改为 advice_only/no_change、清空 edits，先问审查立场并给中立双视角发现；用户选定甲方/乙方后再重新提交。')
+        with_wo = [f['id'] for f in findings if any('我方' in str(f.get(k, '')) for k in ('analysis', 'agreed_consequence', 'statutory_analysis', 'recommendation'))]
+        if with_wo:
+            errors.append('role=通用：立场未确认不得使用“我方”等站边表述（涉及：' + '、'.join(with_wo) + '）；请改成对甲方、对乙方的双视角影响。')
 
     if errors:
         return None, _dedupe(errors)[:60]

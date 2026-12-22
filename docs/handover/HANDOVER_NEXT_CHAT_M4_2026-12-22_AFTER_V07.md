@@ -137,3 +137,10 @@
 - **真实模型 v0.9 复跑**（同一 S1 合成样本，隔离端口 3236）：117s → succeeded；6 findings → **delete 1（第八条公安条款）+ replace 4 + append 1**；applied 5 / appended 1 / skipped 0；w:ins=5, w:del=5, comments=6；清洁版无第八条、无“公安”字样；仍有 3 questions/4 assumptions 要求确认 20% 违约金、银行转账、当面交付等默认方案。详见 `docs/acceptance/2026-12-22/M4_A2_REAL_MODEL_2026-12-22.md` §6。
 - 仍未律师评阅、未 A3 Chrome、未 A4 Word/WPS、未 A5 验收；3090 仍未重启（12-19 旧进程）；本轮未 push/未 tag。
 - **提醒后续**：`full-fix` 不是“每条 finding 都变 edit”。先判断该不该改；能删的模板残留就 delete；没有实际必要的提示不要制造条款。
+## 11. v0.10：审查立场必选 + 通用先问立场；L1 甲/乙对照（2026-12-22 22:5x）
+
+- **用户指出**：L1 的 `role=通用` 审查没有问“你代表哪一方”，却按“借款人相对弱势”视角给 9 条削减贷款人权利的修订。
+- **已改（v0.10-draft）**：UI `ContractReviewView` 的 role 初始为空（不再默认甲方），下拉首项「请选择审查立场（必选）」；未选时 submit 报错且不发 POST。协议新增《审查立场（强制）》：role=甲方/乙方按该方；**role=通用=中立双视角**——findings 只能 advice_only/no_change、edits 空、questions 必含「审查立场」确认、发现同时说明对甲乙双方的影响、不得用“我方”；用户选定一方后重新提交才生成可执行修订。`compile_draft` 加门禁：role=通用 缺立场问题 / 有 replace|append|delete / 含“我方” → 校验失败反馈重答。重新 build 已做；`pnpm test:all` 648/127/4/141/1/module7 PASS；技能 74/74；Node 13/13；selftest errors=0。
+- **L1 对照（deepseek-v4.1-flash，opencode-go，单次整份不切段；两边都 201 succeeded、effectiveScale=deep、无 document_manifest/segments）**：乙方 198s、12 findings（red1/orange8/yellow3；replace10+append2，applied10/appended2），top red=核心要素空白；甲方 399s、16 findings（red1/orange11/yellow4；replace12+advice_only3+append1，applied12/appended1），top red=“贷款人可自行扣押/留置借款人任何财产超越法定权利”。同模型同合同只换立场，findings 数与修订方向明显不同。详见 `docs/acceptance/2026-12-22/M4_STANCE_AND_L1_ROLE_COMPARE_2026-12-22.md`；证据 `/private/tmp/lianyue-m4-a2-dsflash5-roles-2026-12-22/`。
+- 之前 L1 通用（478s、12 findings，/private/tmp/lianyue-m4-a2-dsflash4-single-...）是 v0.10 前的结果，按新规则不再允许生成可执行修订。A3 脚本同步加“立场必选+选乙方”检查但**本轮未重跑**（旧 21/21 是旧 UI）；A4 WPS 仍因 `sessionLocked:true` 未做。
+- 未改 3090/默认库/仓库预设；dsflash4.1 走隔离实例的本地代理 + settings PATCH。未 push/未 tag。

@@ -212,7 +212,7 @@ interface ContractReviewViewProps {
 
 export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, onCasesChanged, onOpenCase, notify, initialFile, onInitialFileConsumed }) => {
   const [file, setFile] = useState<File | null>(null);
-  const [role, setRole] = useState<ContractReviewRole>('甲方');
+  const [role, setRole] = useState<ContractReviewRole | ''>('');
   const [contractType, setContractType] = useState('');
   const [reviewScale, setReviewScale] = useState<ContractReviewScale>('auto');
   const [tempProjectName, setTempProjectName] = useState('');
@@ -310,6 +310,10 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
     event.preventDefault();
     if (!file) {
       setError('请先选择一份 .docx 合同');
+      return;
+    }
+    if (!role) {
+      setError('请先选择审查立场（必选）：代表甲方、代表乙方，或选择“通用”做中立双视角审查。未确认立场前不会发起审查。');
       return;
     }
     if (!/\.docx$/i.test(file.name)) {
@@ -478,12 +482,14 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block font-medium text-slate-700">审查立场</label>
-                  <select value={role} onChange={(event) => setRole(event.target.value as ContractReviewRole)} disabled={submitting} className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs">
-                    <option value="甲方">甲方</option>
-                    <option value="乙方">乙方</option>
-                    <option value="通用">通用</option>
+                  <label className="mb-1 block font-medium text-slate-700">审查立场（必选；不默认站边）</label>
+                  <select value={role} onChange={(event) => setRole(event.target.value as ContractReviewRole | '')} disabled={submitting} required className="w-full rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs">
+                    <option value="" disabled>请选择审查立场（必选）</option>
+                    <option value="甲方">甲方（代表甲方）</option>
+                    <option value="乙方">乙方（代表乙方）</option>
+                    <option value="通用">通用（中立双视角；先只问立场、不改条款）</option>
                   </select>
+                  <div className="mt-1 text-[10.5px] leading-4 text-slate-500">必须明确代表哪一方。选“通用”只会给双方视角的风险与一条「审查立场确认」追问，不生成可执行修订；确认立场后请选甲方或乙方重新提交。</div>
                 </div>
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">写回模式</label>

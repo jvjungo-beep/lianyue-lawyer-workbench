@@ -382,6 +382,31 @@ class LlmReviewTests(unittest.TestCase):
         self.assertIn('删除条款', rw.render_markdown(data))
         self.assertIn('删除目标', rw.render_markdown(data))
 
+    def test_role_generic_must_ask_stance_and_not_edit(self):
+        draft = self.base_draft()
+        draft['contract_understanding']['our_role'] = '通用'
+        result, errors = lr.compile_draft(self.source, draft, '通用', 'full-fix')
+        self.assertIsNone(result)
+        joined = '\n'.join(errors)
+        self.assertIn('role=通用', joined)
+        self.assertIn('审查立场', joined)
+        # 合规的通用稿：只 advice_only、不给 edits、加「审查立场」确认问题
+        draft['edits'] = []
+        for finding in draft['findings']:
+            finding['action'] = 'advice_only'
+            for key in ('analysis', 'agreed_consequence', 'statutory_analysis', 'recommendation'):
+                finding[key] = str(finding.get(key) or '').replace('我方', '甲方')
+            rec = finding.get('recommendation') or ''
+            if not rec.startswith('不写回原因'):
+                finding['recommendation'] = '不写回原因：需先确认审查立场。' + rec
+        draft['questions'].append({'id': 'Q_STANCE', 'related_finding_ids': [], 'issue': '审查立场确认',
+                                   'ask': '你代表甲方、乙方，还是只需中立双视角？',
+                                   'why_it_matters': '不同立场的风险与修订方向不同。'})
+        result, errors = lr.compile_draft(self.source, draft, '通用', 'full-fix')
+        self.assertEqual(errors, [], errors)
+        self.assertIsNotNone(result)
+        self.assertEqual(result['outcome'], 'no_revisions')
+
     def assert_invalid(self, draft, expected, role='乙方', mode='full-fix'):
         result, errors = lr.compile_draft(self.source, draft, role, mode, '测试模型桩')
         self.assertIsNone(result)

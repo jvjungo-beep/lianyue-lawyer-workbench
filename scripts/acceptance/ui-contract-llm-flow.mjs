@@ -69,6 +69,17 @@ try {
   if (await nameInput.count()) await nameInput.fill(tempName);
   const clientInput = page.getByPlaceholder('未委托客户也可留空');
   if (await clientInput.count()) await clientInput.fill('A3合成客户');
+  const roleSelect = page.locator('label:has-text("审查立场") + select').first();
+  const roleValue = await roleSelect.inputValue();
+  check('审查立场未默认选边（初始为空，必须显式选择）', { roleValue }, roleValue === '');
+  const beforeStanceCount = (await listReviews()).length;
+  await page.getByRole('button', { name: '开始模型审查并按需生成修订版' }).click();
+  await page.getByText('请先选择审查立场（必选）', { exact: false }).first().waitFor({ timeout: 5000 });
+  await page.waitForTimeout(300);
+  check('未选立场提交被前端拦截，不发起审查', { before: beforeStanceCount, after: (await listReviews()).length }, (await listReviews()).length === beforeStanceCount);
+  await roleSelect.selectOption('乙方');
+  const roleValueAfter = await roleSelect.inputValue();
+  check('显式选择立场为乙方', { roleValueAfter }, roleValueAfter === '乙方');
   const scaleSelect = page.locator('label:has-text("审查尺度") + select').first();
   const scaleValue = await scaleSelect.inputValue();
   check('提交表单 reviewScale 默认 auto', { scaleValue }, scaleValue === 'auto');
