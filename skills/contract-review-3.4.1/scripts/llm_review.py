@@ -18,7 +18,9 @@ from datetime import datetime
 from pathlib import Path
 
 from document_model import load_docx, text_hash, file_hash
+from long_contract import build_document_manifest, manifest_consistency_errors, validate_segment_result
 from privacy import sanitize
+from report_parts import stage_report_parts
 from revision_plan import build_revision_plan, find_append_anchor
 from review_scale import SCALES, SCALE_RANK, REVIEW_SCALES, compute_structure_facts, resolve_gate_profile
 from safe_io import publish_bundle, write_text
@@ -148,6 +150,243 @@ def build_prompt(source_file, role='通用', mode='full-fix', type_hint='', revi
             {'role': 'user', 'content': '\n'.join(lines)},
         ],
     }
+
+
+def _protocol_system_text():
+    protocol = PROTOCOL_PATH.read_text(encoding='utf-8')
+    methodology = METHODOLOGY_PATH.read_text(encoding='utf-8')
+    return protocol + '\n\n---\n\n# 附：审查方法手册（必须结合实际判断，不得机械套用）\n\n' + methodology
+
+
+def _load_manifest_for_source(source_file, manifest_path):
+    source = Path(source_file)
+    manifest = json.loads(Path(manifest_path).read_text(encoding='utf-8-sig'))
+    blocks, text = _read_blocks(source)
+    if (manifest.get('source_file_sha256') != file_hash(str(source))
+            or manifest.get('source_text_sha256') != text_hash(text)):
+        raise ValueError('document_manifest 与当前合同原件/正文指纹不一致，拒绝使用')
+    problems = manifest_consistency_errors(manifest, blocks)
+    if problems:
+        raise ValueError('document_manifest 不完整：' + '；'.join(problems[:5]))
+    return manifest, blocks
+
+
+def _public_block(block, ordinal):
+    suffix = '（表格内文字，仅提供意见，暂不支持自动写回）' if block.get('in_table') else ''
+    return {
+        'block_id': block['block_id'],
+        'ordinal': ordinal,
+        'location': f'正文第{ordinal}段{suffix}',
+        'in_table': bool(block.get('in_table')),
+        'text': block['text'],
+        'text_sha256': block['text_hash'],
+    }
+
+
+def build_segment_prompt(source_file, role='通用', mode='full-fix', type_hint='', review_scale='auto',
+                         manifest_path=None, segment_index=1):
+    """长合同分段审查：只把本段真实正文块与 manifest 摘要交给模型，产出分段候选结果。"""
+    if role not in ROLES:
+        raise ValueError('role 必须是 甲方、乙方 或 通用')
+    if mode not in MODES:
+        raise ValueError('LLM 主审仅支持 full-fix 或 risk-only')
+    if review_scale not in REVIEW_SCALES:
+        raise ValueError('review_scale 必须是 auto、concise、standard 或 deep')
+    source = Path(source_file)
+    if not source.is_file() or source.suffix.lower() != '.docx':
+        raise ValueError('LLM 主审当前仅接受 .docx 合同')
+    if not manifest_path:
+        raise ValueError('分段审查必须提供 document_manifest 路径')
+    manifest, blocks = _load_manifest_for_source(source, manifest_path)
+    segments = manifest.get('segments') or []
+    try:
+        segment_index = int(segment_index)
+    except (TypeError, ValueError):
+        raise ValueError('segment_index 必须是整数')
+    if segment_index < 1 or segment_index > len(segments):
+        raise ValueError('segment_index 越界：%s' % segment_index)
+    segment = segments[segment_index - 1]
+    by_id = {b['block_id']: b for b in blocks}
+    global_ordinal = {b['block_id']: i for i, b in enumerate(blocks, 1)}
+    seg_blocks = [by_id[bid] for bid in segment.get('block_ids') or [] if bid in by_id]
+    hint = (type_hint or '').strip() or '未指定（请依据合同内容自行判断）'
+    manifest_brief = {
+        'manifest_version': manifest.get('manifest_version'),
+        'source_file_sha256': manifest.get('source_file_sha256'),
+        'source_text_sha256': manifest.get('source_text_sha256'),
+        'block_count': manifest.get('block_count'),
+        'char_count': manifest.get('char_count'),
+        'segment_count': manifest.get('segment_count'),
+        'segments': [
+            {**{k: s.get(k) for k in ('segment_id', 'index', 'block_count', 'text_sha256',
+                                     'previous_segment_id', 'next_segment_id', 'id_prefix')},
+             **({'block_ids': s.get('block_ids')} if s.get('segment_id') == segment.get('segment_id') else {})}
+            for s in segments
+        ],
+    }
+    lines = [
+        '请按 system 中的《LLM 主审协议》完成【长合同分段审查：第 %d/%d 段】。只读取并判断本段正文块，只输出本段的结构化候选结果 JSON，不要输出最终完整报告。' % (segment_index, len(segments)),
+        '',
+        '本次任务参数：',
+        '- role（审查立场）：%s' % role,
+        '- review_mode：%s' % mode,
+        '- review_scale（审查尺度请求，仅供参考；最终生效尺度由系统解析）：%s' % review_scale,
+        '- contract_type_hint（仅供参考，不是判型结论）：%s' % hint,
+        '- source_file_sha256：%s' % manifest.get('source_file_sha256'),
+        '- source_text_sha256：%s' % manifest.get('source_text_sha256'),
+        '- block_count（全文）：%s' % manifest.get('block_count'),
+        '- segment_id：%s；本段序号：%d/%d；本段块数：%s；本段字符数：%s' % (
+            segment.get('segment_id'), segment_index, len(segments),
+            segment.get('block_count'), segment.get('char_count')),
+        '- 相邻段：previous_segment_id=%s；next_segment_id=%s（相邻段只提示全局关系；不得引用本段以外 block_id 原文）' % (
+            segment.get('previous_segment_id'), segment.get('next_segment_id')),
+        '',
+        'document_manifest 摘要（本段及全部段的 block_id 顺序；block_to_segment 见工具 manifest）：',
+        json.dumps(manifest_brief, ensure_ascii=False),
+        '',
+        '本段正文块（只能引用这些 block_id）：',
+    ]
+    for block in seg_blocks:
+        lines.append(json.dumps(_public_block(block, global_ordinal[block['block_id']]), ensure_ascii=False))
+    lines += [
+        '',
+        '分段候选输出 JSON（严格，只一个对象）：',
+        '{',
+        '  "segment_id": "%s",' % segment.get('segment_id'),
+        '  "segment_summary": "本段交易内容与主要风险的一句话总结",',
+        '  "cross_segment_notes": ["需要全局合议核对的跨段线索（可选；无则空数组）"],',
+        '  "findings": [按协议 findings[] 字段填写；不能省略 analysis/agreed_consequence/statutory_analysis/recommendation/options/action 等必填],',
+        '  "edits": [按协议 edits[] 字段填写；只有 replace/append finding 对应一条 edit],',
+        '  "questions": [按协议 questions[] 字段填写]',
+        '}',
+        '',
+        '分段硬要求：',
+        '- findings 的 id 必须以本段命名空间 %s 开头且全局唯一（如 %sF1）；不得使用其他段前缀。' % (
+            segment.get('id_prefix'), segment.get('id_prefix')),
+        '- findings[].block_ids / quote / target_quote 只能引用本段正文块；quote/target_quote 必须逐字且唯一，不能伪造或跨段摘引。',
+        '- 本段若没有实质问题，findings 可为空数组；不要为凑数生造问题或修订。',
+        '- 每段结果只是候选：全局合议阶段会合并、去重、补全，并最终输出完整协议 JSON。',
+    ]
+    return {
+        'success': True,
+        'protocol_version': PROTOCOL_VERSION,
+        'context': {
+            'protocol_version': PROTOCOL_VERSION,
+            'source_file_sha256': manifest.get('source_file_sha256'),
+            'source_text_sha256': manifest.get('source_text_sha256'),
+            'block_count': manifest.get('block_count'),
+            'segment_count': manifest.get('segment_count'),
+            'segment_id': segment.get('segment_id'),
+            'segment_index': segment_index,
+            'role': role,
+            'review_mode': mode,
+            'review_scale': review_scale,
+        },
+        'segment': {k: v for k, v in segment.items() if k != 'block_ids'},
+        'messages': [
+            {'role': 'system', 'content': _protocol_system_text()},
+            {'role': 'user', 'content': '\n'.join(lines)},
+        ],
+    }
+
+
+def build_synthesis_prompt(source_file, role='通用', mode='full-fix', type_hint='', review_scale='auto',
+                           manifest_path=None, segment_results_path=None):
+    """长合同全局合议：读 manifest + 全部段结构化结果，产出可送 compile_draft 的完整协议 JSON。"""
+    if role not in ROLES:
+        raise ValueError('role 必须是 甲方、乙方 或 通用')
+    if mode not in MODES:
+        raise ValueError('LLM 主审仅支持 full-fix 或 risk-only')
+    if review_scale not in REVIEW_SCALES:
+        raise ValueError('review_scale 必须是 auto、concise、standard 或 deep')
+    if not manifest_path or not segment_results_path:
+        raise ValueError('全局合议必须提供 document_manifest 与 segment_results')
+    manifest, blocks = _load_manifest_for_source(source_file, manifest_path)
+    raw = json.loads(Path(segment_results_path).read_text(encoding='utf-8-sig'))
+    results = raw.get('results') if isinstance(raw, dict) else raw
+    if not isinstance(results, list) or not results:
+        raise ValueError('segment_results 必须是非空数组')
+    by_seg = {}
+    for item in results:
+        if isinstance(item, dict) and isinstance(item.get('segment_id'), str):
+            by_seg[item['segment_id']] = item
+    segs = manifest.get('segments') or []
+    missing = [s.get('segment_id') for s in segs if s.get('segment_id') not in by_seg]
+    if missing:
+        raise ValueError('segment_results 缺少分段：' + '、'.join(str(x) for x in missing))
+    ordered = [by_seg[s['segment_id']] for s in segs]
+    hint = (type_hint or '').strip() or '未指定（请依据合同内容自行判断）'
+    lines = [
+        '请按 system 中的《LLM 主审协议》完成【长合同分段审查·全局合议阶段】。下面给出 document_manifest 与全部 %d 个分段的结构化结果。你是全局合议者，必须基于全量分段结果输出最终完整、严格符合协议的单个 JSON 对象。' % len(segs),
+        '',
+        '本次任务参数：',
+        '- role（审查立场）：%s' % role,
+        '- review_mode：%s' % mode,
+        '- review_scale（审查尺度请求）：%s' % review_scale,
+        '- contract_type_hint（仅供参考，不是判型结论）：%s' % hint,
+        '- source_file_sha256：%s' % manifest.get('source_file_sha256'),
+        '- source_text_sha256：%s' % manifest.get('source_text_sha256'),
+        '- block_count：%s；segment_count：%s' % (manifest.get('block_count'), manifest.get('segment_count')),
+        '',
+        'document_manifest（全量 block 索引与分段映射）：',
+        json.dumps(manifest, ensure_ascii=False),
+        '',
+        '各分段结构化结果（完整）——按段顺序如下：',
+    ]
+    for seg in segs:
+        lines.append('--- segment %s ---' % seg.get('segment_id'))
+        lines.append(json.dumps(by_seg[seg['segment_id']], ensure_ascii=False))
+    lines += [
+        '',
+        '全局合议要求：',
+        '1. 合并全部段的 findings/edits/questions；去重、合并相反或重复发现，检查跨段术语、义务—责任、金额—时间、文件链一致性，补足跨段/全局遗漏与整体问题。',
+        '2. 形成统一的 A/B-C、self_review（对方/裁判者/履行人员/一致性）、questions、assumptions、not_reviewed、recommended_next_step、overall_conclusion。',
+        '3. 最终 output 必须是完整协议 JSON（顶层 applicability、contract_understanding 全字段、findings、edits、self_review、questions、assumptions、not_reviewed、recommended_next_step、overall_conclusion），不是分段 JSON。',
+        '4. 保留分段 finding 的业务含义；id 全局唯一且合法（可保留如 S01-F1，或全局重编但 ≤32 字符）。每个 replace/append finding 恰好一条 edit；advice_only/no_change 不得有 edit。',
+        '5. quote/target_quote 必须逐字来自 manifest 中真实 block_id 的原文（可以引用任一段的 block），且所列块中合计唯一命中；不能凭印象改写引文。不确定时保留分段结果原 quote。',
+        '6. 不得因为分段而遗漏实质发现、删除方案或压缩分析；不得直接拼接相互矛盾的结论，必须合并为统一结论。',
+        '7. 不得编造未在分段结果或原文中出现的事实、金额、日期、条款；需确认的写入 questions/assumptions。',
+        '',
+        '请输出完整协议 JSON（顶层对象，不要 Markdown 围栏或额外解释）。',
+    ]
+    return {
+        'success': True,
+        'protocol_version': PROTOCOL_VERSION,
+        'context': {
+            'protocol_version': PROTOCOL_VERSION,
+            'source_file_sha256': manifest.get('source_file_sha256'),
+            'source_text_sha256': manifest.get('source_text_sha256'),
+            'block_count': manifest.get('block_count'),
+            'segment_count': manifest.get('segment_count'),
+            'role': role,
+            'review_mode': mode,
+            'review_scale': review_scale,
+        },
+        'messages': [
+            {'role': 'system', 'content': _protocol_system_text()},
+            {'role': 'user', 'content': '\n'.join(lines)},
+        ],
+    }
+
+
+def validate_segment_draft(source_file, manifest_path, segment_index, draft_path):
+    try:
+        manifest, blocks = _load_manifest_for_source(source_file, manifest_path)
+        segments = manifest.get('segments') or []
+        idx = int(segment_index)
+        if idx < 1 or idx > len(segments):
+            return {'success': False, 'stage': 'validation', 'errors': ['segment_index 越界：%s' % segment_index]}
+        raw_text = Path(draft_path).read_text(encoding='utf-8-sig')
+        try:
+            raw = _extract_json(raw_text)
+        except Exception as exc:
+            return {'success': False, 'stage': 'parse', 'errors': ['模型分段输出不是合法 JSON：%s' % exc]}
+        errors = validate_segment_result(segments[idx - 1], raw, blocks)
+        if errors:
+            return {'success': False, 'stage': 'validation', 'errors': errors}
+        return {'success': True}
+    except Exception as exc:
+        return {'success': False, 'stage': 'error', 'errors': [str(exc)]}
 
 
 def _extract_json(text):
@@ -843,7 +1082,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
     return result, []
 
 
-def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', out_path=None, emit_docx=False, requested_scale='auto', accepted_scale=None):
+def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', out_path=None, emit_docx=False, requested_scale='auto', accepted_scale=None, manifest_path=None):
     gate_out = {}
     result, errors = compile_draft(source_file, raw, role, mode, reviewer_label, requested_scale, accepted_scale, gate_out)
     if errors:
@@ -852,6 +1091,17 @@ def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', 
             failure['effective_scale'] = gate_out['effective_scale']
             failure['gate_profile'] = gate_out.get('gate_profile')
         return failure
+    if manifest_path:
+        try:
+            _manifest, _manifest_blocks = _load_manifest_for_source(source_file, manifest_path)
+        except Exception as exc:
+            return {'success': False, 'stage': 'validation', 'errors': [str(exc)]}
+        result['document_manifest'] = _manifest
+        result['segmentation'] = {
+            'enabled': True,
+            'segment_count': _manifest.get('segment_count'),
+            'manifest_version': _manifest.get('manifest_version'),
+        }
     source = Path(source_file)
     executable = [r for r in result['risks'] if r.get('fix_scope') == 'in']
     report_target = str(Path(out_path).resolve()) if out_path else None
@@ -877,6 +1127,7 @@ def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', 
                 temporary = str(Path(td) / 'report.json')
                 write_text(temporary, payload)
                 staged[report_target] = temporary
+                stage_report_parts(str(out_dir), report_result, td, staged)
             if file_hash(str(source)) != result['source_file_sha256']:
                 raise ValueError('生成期间输入文件发生变化，未发布产物')
             publish_bundle(staged, [str(source)])
@@ -889,7 +1140,14 @@ def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', 
         if report_target:
             if file_hash(str(source)) != result['source_file_sha256']:
                 raise ValueError('生成期间输入文件发生变化，未发布产物')
-            write_text(report_target, payload, [str(source)])
+            out_dir = Path(report_target).parent
+            out_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix='contract-review-llm-') as td:
+                temporary = str(Path(td) / 'report.json')
+                write_text(temporary, payload)
+                staged = {report_target: temporary}
+                stage_report_parts(str(out_dir), report_result, td, staged)
+                publish_bundle(staged, [str(source)])
     emitted_summary = None
     if info:
         emitted_summary = {k: {'path': info[k]['path'], 'applied': info[k]['applied'], 'appended': info[k]['appended'], 'skipped': len(info[k].get('skipped', []))} for k in ('redline', 'clean')}
@@ -920,8 +1178,54 @@ def main(argv=None):
     r.add_argument('--type', dest='ctype', default='', help='用户给出的类型线索（仅记录，不替代模型判型）')
     r.add_argument('--scale', dest='review_scale', default='auto', choices=list(REVIEW_SCALES), help='审查尺度请求（默认 auto）')
     r.add_argument('--accepted-scale', dest='accepted_scale', default=None, choices=list(SCALES), help='上一轮已告知模型的生效尺度（仅自动升级后的重验使用）')
+    r.add_argument('--manifest', dest='manifest', default=None, help='长合同 document_manifest 路径；提供时把分段字段写入底稿')
+    m = sub.add_parser('manifest', help='生成长合同分段 document_manifest（不调模型）')
+    m.add_argument('--file', required=True)
+    m.add_argument('--max-chars', dest='max_chars', type=int, default=0)
+    m.add_argument('--max-blocks', dest='max_blocks', type=int, default=0)
+    sp = sub.add_parser('segment-prompt', help='生成长合同第 N 段的分段审查消息（只含本段正文块）')
+    sp.add_argument('--file', required=True)
+    sp.add_argument('--role', default='通用', choices=list(ROLES))
+    sp.add_argument('--mode', default='full-fix', choices=list(MODES))
+    sp.add_argument('--type', dest='ctype', default='')
+    sp.add_argument('--scale', dest='review_scale', default='auto', choices=list(REVIEW_SCALES))
+    sp.add_argument('--manifest', required=True)
+    sp.add_argument('--segment-index', dest='segment_index', type=int, required=True)
+    gp = sub.add_parser('synthesis-prompt', help='生成长合同全局合议消息（manifest + 各分段结果）')
+    gp.add_argument('--file', required=True)
+    gp.add_argument('--role', default='通用', choices=list(ROLES))
+    gp.add_argument('--mode', default='full-fix', choices=list(MODES))
+    gp.add_argument('--type', dest='ctype', default='')
+    gp.add_argument('--scale', dest='review_scale', default='auto', choices=list(REVIEW_SCALES))
+    gp.add_argument('--manifest', required=True)
+    gp.add_argument('--segment-results', dest='segment_results', required=True)
+    sv = sub.add_parser('segment-validate', help='校验单个分段结果的最小证据/命名空间约束')
+    sv.add_argument('--file', required=True)
+    sv.add_argument('--manifest', required=True)
+    sv.add_argument('--segment-index', dest='segment_index', type=int, required=True)
+    sv.add_argument('--draft', required=True)
     args = ap.parse_args(argv)
     try:
+        if args.command == 'manifest':
+            source = Path(args.file)
+            if not source.is_file() or source.suffix.lower() != '.docx':
+                raise ValueError('LLM 主审当前仅接受 .docx 合同')
+            blocks, text = _read_blocks(source)
+            manifest = build_document_manifest(blocks, file_hash(str(source)), text_hash(text), args.max_chars or None, args.max_blocks or None)
+            print(json.dumps({'success': True, 'manifest': manifest}, ensure_ascii=False))
+            return 0
+        if args.command == 'segment-prompt':
+            out = build_segment_prompt(args.file, args.role, args.mode, args.ctype, args.review_scale, args.manifest, args.segment_index)
+            print(json.dumps(out, ensure_ascii=False))
+            return 0
+        if args.command == 'synthesis-prompt':
+            out = build_synthesis_prompt(args.file, args.role, args.mode, args.ctype, args.review_scale, args.manifest, args.segment_results)
+            print(json.dumps(out, ensure_ascii=False))
+            return 0
+        if args.command == 'segment-validate':
+            verdict = validate_segment_draft(args.file, args.manifest, args.segment_index, args.draft)
+            print(json.dumps(verdict, ensure_ascii=False))
+            return 0 if verdict.get('success') else 1
         if args.command == 'prompt':
             out = build_prompt(args.file, args.role, args.mode, args.ctype, args.review_scale)
             print(json.dumps(out, ensure_ascii=False))
@@ -932,7 +1236,7 @@ def main(argv=None):
         except Exception as exc:
             print(json.dumps({'success': False, 'stage': 'parse', 'errors': [f'模型输出不是合法 JSON：{exc}']}, ensure_ascii=False))
             return 1
-        summary = review_contract(args.file, raw, args.role, args.mode, args.reviewer_label, args.out, args.emit_docx, args.review_scale, args.accepted_scale)
+        summary = review_contract(args.file, raw, args.role, args.mode, args.reviewer_label, args.out, args.emit_docx, args.review_scale, args.accepted_scale, getattr(args, 'manifest', None))
         print(json.dumps(sanitize(summary), ensure_ascii=False))
         return 0 if summary.get('success') else 1
     except Exception as exc:

@@ -44,6 +44,8 @@ metadata:
 | 存量台账 | 通用视角规则筛查，人工确认履行状态 | 规则引擎批量筛查（`scripts/risk_engine.py` 的 batch 模式） | 固定10列CSV | `references/registry.md` | 项目独立输出目录 |
 | 项目语料 | 显式清单+固定类别摘要 | `scripts/corpus_refresh.py` | `corpus/INDEX.md` | `references/registry.md` | 技能外项目数据目录 |
 
+**长合同分段审查（v0.4，情况 C）**：`scripts/long_contract.py` 按真实正文块边界生成 `document_manifest`（不拆块/句，blocks 不重不漏）；`llm_review.py` 新增 `manifest`/`segment-prompt`/`synthesis-prompt`/`segment-validate` 子命令，`review --manifest M` 成功时附 `document_manifest`+`segmentation`。宿主 Node `llmReviewer.ts` 在 `segment_count>1` 时逐段 map（每段最多 3 次分段校验；私有保存 `segments/*.json` + `state.json`）→全局合议→全量 `compile_draft` 校验；报告另按逻辑单元拆 `report_parts/part-XX.json` + `internal_report_manifest.json`（content_sha256/full_report_sha256/block_ids），report-manifest/report-parts API 按需读取。完整 `审查底稿.json` 仍保留；模型单次输出超限的多 part 生成未实现。
+
 **审查尺度自适应（v0.2，llm-review/1.3）**：顶层必须给出 `applicability`（`proposed_scale: concise|standard|deep`、`basis`、`characteristics[]`）；模型只提出，系统用 `scripts/review_scale.py` 的 `resolve_gate_profile(...)` 按「请求最低尺度、DOCX 结构地板、模型建议、产出特征（red/orange→至少 standard）」取最高 `effective_scale`，硬不变量 always 不可关闭（when 条件门禁由动作/产出自动触发，deep 追加 S-DEEP 门禁）。`concise` 允许八轴/四模块/履约链/换位简短但不放松证据、方案、通道与写回底线。生效尺度、`scale_triggers[]`、`gate_profile` 写入底稿；升尺度会反馈模型补全后重验。`CLI prompt/review` 支持 `--scale auto|concise|standard|deep`（默认 auto），`review` 另有 `--accepted-scale` 仅用于升尺度重验轮。
 
 ## 工作流程（LLM 主审）

@@ -2,7 +2,7 @@
   "name": "contract-review",
   "version": "3.4.1",
   "updated": "2026-09-06",
-  "last_change": "审查尺度自适应 + Gate Resolver（v0.2 / llm-review/1.3）：applicability/effective_scale/scale_triggers/gate_profile；concise 简写不放松硬门禁，deep 追加门禁，自动升尺度反馈重验。",
+  "last_change": "情况 C 主要部分（v0.4）：长合同 document_manifest + 逐段 map→全局合议 + 分段校验；report_parts 分节 + internal_report_manifest + 按需加载 API/UI；模型多 part 生成仍未做。",
   "creator": "周海沺律师",
   "creatorId": "zhouhaitian-lawyer",
   "creatorKind": "human_lawyer",

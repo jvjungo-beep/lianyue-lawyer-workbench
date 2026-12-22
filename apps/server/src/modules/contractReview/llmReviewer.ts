@@ -156,9 +156,159 @@ export interface RunContractReviewModelInput {
  * the model as concrete feedback and it is asked to correct its complete JSON;
  * nothing is silently skipped and no keyword-rule fallback is substituted.
  */
+function parseLooseJson(text: string): Record<string, unknown> | null {
+  let raw = String(text || '').trim();
+  if (raw.startsWith('```')) raw = raw.replace(/^```[a-zA-Z0-9_-]*\s*/, '').replace(/\s*```$/, '').trim();
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch { /* fall through to brace extraction */ }
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try {
+      const parsed = JSON.parse(raw.slice(start, end + 1));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+async function runPythonCapture(args: string[], timeoutMs: number): Promise<{ stdout: string; stderr: string; execFailed: boolean }> {
+  return new Promise((resolve) => {
+    execFilePython(args, { cwd: CONTRACT_SKILL_ROOT, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: pythonEnv() }, (error, stdout, stderr) => {
+      resolve({ stdout: String(stdout || ''), stderr: String(stderr || (error ? error.message : '')), execFailed: Boolean(error) });
+    });
+  });
+}
+
+async function getDocumentManifest(sourcePath: string): Promise<Record<string, unknown>> {
+  let stdout = '';
+  try {
+    ({ stdout } = await execPythonAsync(['-B', LLM_REVIEW_SCRIPT, 'manifest', '--file', sourcePath], {
+      cwd: CONTRACT_SKILL_ROOT, timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: pythonEnv()
+    }));
+  } catch (error) {
+    throw new ContractReviewModelError('生成长合同 document_manifest 失败：' + failureDetail(error).slice(-500), 500, 'CONTRACT_LLM_TOOL_FAILED');
+  }
+  const parsed = parseTrailingJson(stdout);
+  if (parsed && parsed.success === true && parsed.manifest && typeof parsed.manifest === 'object') {
+    return parsed.manifest as Record<string, unknown>;
+  }
+  throw new ContractReviewModelError('生成长合同 document_manifest 失败：技能未返回有效 manifest', 500, 'CONTRACT_LLM_TOOL_FAILED');
+}
+
+async function buildPythonPromptMessages(args: string[], what: string): Promise<ReviewChatMessage[]> {
+  let stdout = '';
+  try {
+    ({ stdout } = await execPythonAsync(args, { cwd: CONTRACT_SKILL_ROOT, timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: pythonEnv() }));
+  } catch (error) {
+    throw new ContractReviewModelError('准备' + what + '失败：' + failureDetail(error).slice(-500), 500, 'CONTRACT_LLM_PREPARE_FAILED');
+  }
+  const parsed = parseTrailingJson(stdout);
+  if (!parsed || parsed.success === false || !Array.isArray(parsed.messages)) {
+    throw new ContractReviewModelError('准备' + what + '失败：' + String(parsed?.error || stdout).slice(-500), 500, 'CONTRACT_LLM_PREPARE_FAILED');
+  }
+  const messages: ReviewChatMessage[] = [];
+  for (const item of parsed.messages as Array<Record<string, unknown>>) {
+    if (!item || !['system', 'user', 'assistant'].includes(String(item.role)) || typeof item.content !== 'string' || !String(item.content).trim()) {
+      throw new ContractReviewModelError('准备' + what + '失败：技能返回了无效消息', 500, 'CONTRACT_LLM_PREPARE_FAILED');
+    }
+    messages.push({ role: item.role as ReviewChatMessage['role'], content: item.content });
+  }
+  if (!messages.length) throw new ContractReviewModelError('准备' + what + '失败：协议消息为空', 500, 'CONTRACT_LLM_PREPARE_FAILED');
+  return messages;
+}
+
+async function buildSegmentPromptMessages(input: RunContractReviewModelInput, reviewScale: string, manifestPath: string, index: number): Promise<ReviewChatMessage[]> {
+  const args = ['-B', LLM_REVIEW_SCRIPT, 'segment-prompt', '--file', input.sourcePath, '--role', input.role, '--mode', input.mode, '--scale', reviewScale, '--manifest', manifestPath, '--segment-index', String(index)];
+  if ((input.contractType || '').trim()) args.push('--type', String(input.contractType).trim());
+  return buildPythonPromptMessages(args, '合同分段审查消息');
+}
+
+async function buildSynthesisPromptMessages(input: RunContractReviewModelInput, reviewScale: string, manifestPath: string, resultsPath: string): Promise<ReviewChatMessage[]> {
+  const args = ['-B', LLM_REVIEW_SCRIPT, 'synthesis-prompt', '--file', input.sourcePath, '--role', input.role, '--mode', input.mode, '--scale', reviewScale, '--manifest', manifestPath, '--segment-results', resultsPath];
+  if ((input.contractType || '').trim()) args.push('--type', String(input.contractType).trim());
+  return buildPythonPromptMessages(args, '合同全局合议消息');
+}
+
+async function validateSegmentDraftViaSkill(sourcePath: string, manifestPath: string, index: number, draftPath: string): Promise<Record<string, unknown> | null> {
+  const capture = await runPythonCapture(['-B', LLM_REVIEW_SCRIPT, 'segment-validate', '--file', sourcePath, '--manifest', manifestPath, '--segment-index', String(index), '--draft', draftPath], 60_000);
+  return parseTrailingJson(capture.stdout);
+}
+
+async function runSegmentMapStage(input: RunContractReviewModelInput, reviewScale: string, manifestPath: string, manifest: Record<string, unknown>): Promise<unknown[]> {
+  const segments = Array.isArray(manifest.segments) ? manifest.segments as Array<Record<string, unknown>> : [];
+  const segDir = path.join(path.dirname(input.reportPath), 'segments');
+  fs.mkdirSync(segDir, { recursive: true });
+  const statePath = path.join(segDir, 'state.json');
+  const state: Record<string, unknown> = { stage: 'segment_map', segment_count: segments.length, completed_segments: 0 };
+  fs.writeFileSync(statePath, JSON.stringify(state, null, 2), 'utf8');
+  const results: unknown[] = [];
+  for (const seg of segments) {
+    const idx = Number(seg.index || (results.length + 1));
+    const segId = String(seg.segment_id || ('seg-' + String(idx).padStart(2, '0')));
+    const messages = await buildSegmentPromptMessages(input, reviewScale, manifestPath, idx);
+    let raw = '';
+    let parsed: Record<string, unknown> | null = null;
+    let feedback = '';
+    for (let sattempt = 1; sattempt <= 3; sattempt += 1) {
+      if (sattempt > 1) {
+        messages.push({ role: 'assistant', content: raw || '（上轮未返回内容）' });
+        messages.push({ role: 'user', content: feedback });
+      }
+      let response = '';
+      try {
+        response = await input.complete(messages);
+      } catch (error) {
+        throw new ContractReviewModelError('调用文本模型失败（分段 ' + segId + '）：' + (error instanceof Error ? error.message : String(error)), 502, 'CONTRACT_LLM_FAILED');
+      }
+      raw = typeof response === 'string' ? response : '';
+      const draftFile = path.join(segDir, segId + '.draft.json');
+      fs.writeFileSync(draftFile, raw, 'utf8');
+      const verdict = await validateSegmentDraftViaSkill(input.sourcePath, manifestPath, idx, draftFile);
+      if (verdict && verdict.success === true) {
+        parsed = parseLooseJson(raw);
+        if (parsed) break;
+        feedback = '上一轮分段输出不是合法 JSON 对象，请重新输出严格 JSON。';
+        continue;
+      }
+      const errs = verdict && Array.isArray(verdict.errors) ? (verdict.errors as unknown[]).map(String) : ['分段技能校验未返回有效结果'];
+      feedback = ['上一轮分段结果未通过校验，请逐项修正后重新输出本段完整 JSON 对象：', ...errs.slice(0, 20).map((message, i) => String(i + 1) + '. ' + message)].join('\n');
+    }
+    if (!parsed) {
+      throw new ContractReviewModelError('长合同分段 ' + segId + ' 输出经 3 次仍未通过分段校验', 422, 'CONTRACT_LLM_SEGMENT_INVALID');
+    }
+    fs.writeFileSync(path.join(segDir, segId + '.result.json'), JSON.stringify(parsed, null, 2), 'utf8');
+    results.push(parsed);
+    state.completed_segments = results.length;
+    fs.writeFileSync(statePath, JSON.stringify(state, null, 2), 'utf8');
+  }
+  const resultsPath = path.join(segDir, 'segment_results.json');
+  fs.writeFileSync(resultsPath, JSON.stringify(results, null, 2), 'utf8');
+  state.stage = 'global_synthesis';
+  fs.writeFileSync(statePath, JSON.stringify(state, null, 2), 'utf8');
+  return results;
+}
+
 export async function runContractReviewModel(input: RunContractReviewModelInput): Promise<{ attempts: number; messages: ReviewChatMessage[] }> {
   const reviewScale: ContractReviewScale = input.reviewScale || 'auto';
-  const messages = await buildContractReviewPrompt(input.sourcePath, input.role, input.mode, input.contractType, reviewScale);
+  const reviewDir = path.dirname(input.reportPath);
+  const manifestPath = path.join(reviewDir, 'document_manifest.json');
+  const manifest = await getDocumentManifest(input.sourcePath);
+  const segmentCount = Number(manifest.segment_count || 0);
+  let messages: ReviewChatMessage[];
+  let manifestArg: string | null = null;
+  if (segmentCount > 1) {
+    fs.mkdirSync(reviewDir, { recursive: true });
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    manifestArg = manifestPath;
+    await runSegmentMapStage(input, reviewScale, manifestPath, manifest);
+    const resultsPath = path.join(reviewDir, 'segments', 'segment_results.json');
+    messages = await buildSynthesisPromptMessages(input, reviewScale, manifestPath, resultsPath);
+  } else {
+    messages = await buildContractReviewPrompt(input.sourcePath, input.role, input.mode, input.contractType, reviewScale);
+  }
   let lastRaw = '';
   let feedback = '';
   // After a validation failure reports the Skill-resolved effective scale, the next
@@ -174,7 +324,7 @@ export async function runContractReviewModel(input: RunContractReviewModelInput)
     try {
       raw = await input.complete(messages);
     } catch (error) {
-      throw new ContractReviewModelError(`调用文本模型失败：${error instanceof Error ? error.message : String(error)}`, 502, 'CONTRACT_LLM_FAILED');
+      throw new ContractReviewModelError('调用文本模型失败：' + (error instanceof Error ? error.message : String(error)), 502, 'CONTRACT_LLM_FAILED');
     }
     lastRaw = typeof raw === 'string' ? raw : '';
     fs.writeFileSync(input.draftPath, lastRaw, 'utf8');
@@ -190,26 +340,22 @@ export async function runContractReviewModel(input: RunContractReviewModelInput)
       '--scale', reviewScale
     ];
     if (acceptedScale) args.push('--accepted-scale', acceptedScale);
+    if (manifestArg) args.push('--manifest', manifestArg);
     if ((input.contractType || '').trim()) args.push('--type', String(input.contractType).trim());
     // execPythonAsync discards callback stdout on non-zero exit; validation failures
     // exit 1 but still carry the structured error list on stdout, so capture both.
-    const execution = await new Promise<{ stdout: string; stderr: string; execFailed: boolean }>((resolve) => {
-      execFilePython(args, {
-        cwd: CONTRACT_SKILL_ROOT,
-        timeout: 180_000,
-        maxBuffer: 32 * 1024 * 1024,
-        env: pythonEnv()
-      }, (error, stdout, stderr) => {
-        resolve({
-          stdout: String(stdout || ''),
-          stderr: String(stderr || error?.message || ''),
-          execFailed: Boolean(error)
-        });
-      });
-    });
+    const execution = await runPythonCapture(args, 180_000);
     const { stdout, stderr, execFailed } = execution;
     const parsed = parseTrailingJson(stdout);
     if (!execFailed && parsed?.success === true && fs.existsSync(input.reportPath)) {
+      if (segmentCount > 1) {
+        try {
+          const state = JSON.parse(fs.readFileSync(path.join(reviewDir, 'segments', 'state.json'), 'utf8')) as Record<string, unknown>;
+          state.stage = 'completed';
+          state.attempts = attempt;
+          fs.writeFileSync(path.join(reviewDir, 'segments', 'state.json'), JSON.stringify(state, null, 2), 'utf8');
+        } catch { /* state file is optional audit state */ }
+      }
       return { attempts: attempt, messages };
     }
     const validationErrors = parsed && parsed.success === false && Array.isArray(parsed.errors)
@@ -222,20 +368,20 @@ export async function runContractReviewModel(input: RunContractReviewModelInput)
       feedback = [
         '上一轮输出未通过合同审查技能的确定性校验，未写入任何修订或报告。',
         '请逐项修正下列问题，然后重新输出完整、严格符合协议的单个 JSON 对象（不要 Markdown 围栏或额外解释）：',
-        ...validationErrors.slice(0, 20).map((message, index) => `${index + 1}. ${message}`),
+        ...validationErrors.slice(0, 20).map((message, index) => String(index + 1) + '. ' + message),
         '提醒：quote/target_quote 必须逐字来自给定正文块；target_quote 必须是可编辑 non-table 段落中的完整句段；可执行 revised 不得含占位符或编造未知事实；缺失事实请改为 advice_only 并写入 questions。'
       ].join('\n');
       continue;
     }
     if (retriable) {
       throw new ContractReviewModelError(
-        `模型输出经 ${CONTRACT_REVIEW_MAX_MODEL_ATTEMPTS} 次尝试仍未通过技能校验：${validationErrors.slice(0, 6).join('；')}`,
+        '模型输出经 ' + CONTRACT_REVIEW_MAX_MODEL_ATTEMPTS + ' 次尝试仍未通过技能校验：' + validationErrors.slice(0, 6).join('；'),
         422,
         'CONTRACT_LLM_OUTPUT_INVALID'
       );
     }
     const detail = String(stderr || parsed?.error || '').trim() || String(stdout || '').trim();
-    throw new ContractReviewModelError(`合同审查工具执行失败：${detail.slice(-800)}`, 500, 'CONTRACT_LLM_TOOL_FAILED');
+    throw new ContractReviewModelError('合同审查工具执行失败：' + detail.slice(-800), 500, 'CONTRACT_LLM_TOOL_FAILED');
   }
   throw new ContractReviewModelError('模型审查未能完成', 422, 'CONTRACT_LLM_OUTPUT_INVALID');
 }

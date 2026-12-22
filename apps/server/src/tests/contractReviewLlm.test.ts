@@ -493,3 +493,60 @@ test('审查尺度：请求 concise 且无红橙发现时生效 concise，记录
   assert.ok((profile.always_gate_ids as string[]).includes('G-06'), '硬不变量在 concise 下仍为 always');
   assert.equal((profile.active_gates as Array<Record<string, unknown>>).some((g) => g.scope === 'scale'), false);
 });
+
+test('长合同情况 C：按块分段 → 逐段 map → 全局合议 → 全文校验；报告分节 manifest/API 可加载', async () => {
+  const extra = Array.from({ length: 70 }, (_, i) =>
+    `第${i + 1}项安排：双方应就第${i + 1}项履约事项提前十个工作日书面沟通，按约定期限完成通知、核实与付款安排，并将往来文本留存备查。`);
+  const longLines = [...LINES, ...extra];
+  const calls: ReviewChatMessage[][] = [];
+  __setContractReviewCompletionForTests(async (messages) => {
+    calls.push(messages.map((m) => ({ ...m })));
+    const firstUser = messages.find((m) => m.role === 'user')?.content || '';
+    if (firstUser.includes('长合同分段审查：第')) {
+      const segId = (firstUser.match(/segment_id：(seg-\d+)/) || [])[1];
+      return JSON.stringify({
+        segment_id: segId, segment_summary: '分段摘要 ' + segId, cross_segment_notes: [], findings: [], edits: [], questions: []
+      });
+    }
+    return draftText(baseDraft());
+  });
+  const record = await submitContractReview({ fileName: 'long-contract.docx', buffer: await makeContract(longLines), role: '乙方', mode: 'full-fix' });
+  assert.equal(record.status, 'succeeded');
+  assert.equal(record.applied, 2);
+  assert.equal(record.appended, 1);
+  assert.equal(record.effectiveScale, 'standard');
+  const report = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/download?kind=report` });
+  assert.equal(report.statusCode, 200);
+  const data = report.json().data as Record<string, unknown>;
+  const docManifest = data.document_manifest as Record<string, unknown>;
+  assert.ok(docManifest, '长合同底稿必须附 document_manifest');
+  assert.equal(docManifest.segment_count, 2);
+  assert.equal(docManifest.block_count, longLines.length);
+  assert.equal((data.segmentation as Record<string, unknown>).enabled, true);
+  const segs = docManifest.segments as Array<Record<string, unknown>>;
+  assert.equal(segs.length, 2);
+  assert.equal(segs[0].next_segment_id, 'seg-02');
+  assert.equal(segs[1].previous_segment_id, 'seg-01');
+  const flatIds = segs.flatMap((s) => (s.block_ids as string[]) || []);
+  assert.equal(flatIds.length, longLines.length, '块映射不重不漏');
+  assert.equal(new Set(flatIds).size, flatIds.length);
+  assert.equal(calls.length, 3, '2 段 map + 1 次全局合议');
+  assert.equal(calls.filter((c) => (c.find((m) => m.role === 'user')?.content || '').includes('长合同分段审查：第')).length, 2);
+  const row = getDb().prepare('SELECT temp_root_path FROM temp_projects WHERE id = ?').get(record.tempProjectId) as { temp_root_path: string };
+  const statePath = path.join(row.temp_root_path, 'reviews', record.id, 'segments', 'state.json');
+  const state = JSON.parse(fs.readFileSync(statePath, 'utf8')) as Record<string, unknown>;
+  assert.equal(state.stage, 'completed');
+  assert.equal(state.completed_segments, 2);
+  const manifestRes = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/report-manifest` });
+  assert.equal(manifestRes.statusCode, 200);
+  const partManifest = manifestRes.json().manifest as Record<string, unknown>;
+  assert.ok(Number(partManifest.part_count) >= 5);
+  assert.equal(partManifest.part_count, (partManifest.parts as unknown[]).length);
+  const partRes = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/report-parts/1` });
+  assert.equal(partRes.statusCode, 200);
+  const partView = partRes.json() as { part: Record<string, unknown>; payload: Record<string, unknown> };
+  assert.equal(partView.part.index, 1);
+  assert.ok(partView.payload.contract_understanding, '第 1 节应包含合同地图');
+  const missingPart = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/report-parts/999` });
+  assert.equal(missingPart.statusCode, 404);
+});

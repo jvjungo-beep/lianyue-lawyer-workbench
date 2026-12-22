@@ -7,6 +7,8 @@ import {
   failInterruptedContractReviews,
   getContractReview,
   getContractReviewDownload,
+  getContractReviewReportManifest,
+  getContractReviewReportPart,
   getTempProject,
   listContractReviews,
   listTempProjects,
@@ -106,6 +108,26 @@ export function registerContractReviewRoutes(app: FastifyInstance): void {
     } catch (error) {
       if (error instanceof ContractReviewError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
       return reply.code(500).send({ error: `下载合同审查成果失败：${error instanceof Error ? error.message : String(error)}` });
+    }
+  });
+
+  app.get<{ Params: { id: string } }>('/api/contract-reviews/:id/report-manifest', async (req, reply) => {
+    try {
+      return { manifest: getContractReviewReportManifest(req.params.id) };
+    } catch (error) {
+      if (error instanceof ContractReviewError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      return reply.code(500).send({ error: '读取内部底稿分节清单失败：' + (error instanceof Error ? error.message : String(error)) });
+    }
+  });
+
+  app.get<{ Params: { id: string; index: string } }>('/api/contract-reviews/:id/report-parts/:index', async (req, reply) => {
+    try {
+      const index = Number(req.params.index);
+      if (!Number.isInteger(index) || index < 1) return reply.code(400).send({ error: '分节序号必须是正整数', code: 'CONTRACT_DOWNLOAD_KIND_INVALID' });
+      return getContractReviewReportPart(req.params.id, index);
+    } catch (error) {
+      if (error instanceof ContractReviewError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      return reply.code(500).send({ error: '读取内部底稿分节失败：' + (error instanceof Error ? error.message : String(error)) });
     }
   });
 

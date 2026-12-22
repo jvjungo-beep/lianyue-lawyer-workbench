@@ -65,6 +65,32 @@ async function uploadContractReview(file: File, options: ContractReviewUploadOpt
   return res.json() as Promise<{ review: ContractReviewRecord }>;
 }
 
+export interface ContractReviewReportPartMeta {
+  part_id: string;
+  index: number;
+  scope: string;
+  title?: string;
+  block_ids?: string[];
+  content_sha256: string;
+  file_name: string;
+  required: boolean;
+}
+
+export interface ContractReviewReportManifest {
+  manifest_version?: string;
+  source_file_sha256?: string;
+  source_text_sha256?: string;
+  part_count?: number;
+  parts?: ContractReviewReportPartMeta[];
+  [key: string]: unknown;
+}
+
+export interface ContractReviewReportPartView {
+  manifest: ContractReviewReportManifest;
+  part: ContractReviewReportPartMeta;
+  payload: unknown;
+}
+
 /** 模块 4：合同审查与临时项目（LLM 主审 + 技能校验写回；D-D3 真修订痕迹、D-D4 二次确认转正）。 */
 export const contractReviewApi = {
   listContractReviews: (filters: { caseId?: string; tempProjectId?: string } = {}) => {
@@ -78,6 +104,8 @@ export const contractReviewApi = {
   getContractReview: (id: string) => req<ContractReviewDetailResult>(`/api/contract-reviews/${encodeURIComponent(id)}`),
   contractReviewDownloadUrl: (id: string, kind: 'redline' | 'clean' | 'report') =>
     `${BASE}/api/contract-reviews/${encodeURIComponent(id)}/download?kind=${kind}`,
+  getReportManifest: (id: string) => req<{ manifest: ContractReviewReportManifest }>(`/api/contract-reviews/${encodeURIComponent(id)}/report-manifest`),
+  getReportPart: (id: string, index: number) => req<ContractReviewReportPartView>(`/api/contract-reviews/${encodeURIComponent(id)}/report-parts/${index}`),
   listTempProjects: () => req<TempProjectListResponse>('/api/temp-projects'),
   getTempProject: (id: string) => req<TempProjectDetailResult>(`/api/temp-projects/${encodeURIComponent(id)}`),
   convertTempProject: (id: string, payload: ContractReviewConversionRequest) =>

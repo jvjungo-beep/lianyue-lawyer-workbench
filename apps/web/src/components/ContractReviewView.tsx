@@ -24,6 +24,7 @@ import type {
 import { api } from '../api';
 import { ApiError } from '../api/client';
 import { contractReviewFileError } from '../contractReviewEntry';
+import type { ContractReviewReportPartMeta, ContractReviewReportPartView } from '../api/contractReview';
 
 const RISK_BADGE: Record<string, string> = {
   high: 'border-rose-200 bg-rose-50 text-rose-800',
@@ -216,6 +217,10 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   const [clientName, setClientName] = useState('');
   const [reviews, setReviews] = useState<ContractReviewRecord[]>([]);
   const [selected, setSelected] = useState<ContractReviewRecord | null>(null);
+  const [reportPartManifest, setReportPartManifest] = useState<ContractReviewReportPartMeta[]>([]);
+  const [reportPartView, setReportPartView] = useState<ContractReviewReportPartView | null>(null);
+  const [reportPartBusy, setReportPartBusy] = useState(false);
+  const [reportPartError, setReportPartError] = useState('');
   const [loadingList, setLoadingList] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -245,6 +250,12 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   }, [loadReviews]);
 
   useEffect(() => {
+    setReportPartManifest([]);
+    setReportPartView(null);
+    setReportPartError('');
+  }, [selected?.id]);
+
+  useEffect(() => {
     if (!initialFile) return;
     const problem = contractReviewFileError(initialFile);
     if (problem) setError(problem);
@@ -259,6 +270,33 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
     setError('');
     setSelected(found);
   };
+
+  const loadReportPartIndex = useCallback(async () => {
+    if (!selected) return;
+    setReportPartBusy(true);
+    setReportPartError('');
+    try {
+      const result = await api.getReportManifest(selected.id);
+      setReportPartManifest(result.manifest.parts || []);
+    } catch (err) {
+      setReportPartError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReportPartBusy(false);
+    }
+  }, [selected]);
+
+  const openReportPart = useCallback(async (index: number) => {
+    if (!selected) return;
+    setReportPartBusy(true);
+    setReportPartError('');
+    try {
+      setReportPartView(await api.getReportPart(selected.id, index));
+    } catch (err) {
+      setReportPartError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReportPartBusy(false);
+    }
+  }, [selected]);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -602,6 +640,34 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                           </div>
                         )}
                       </div>
+
+                      {selected.reviewEngine === 'llm' && selected.status === 'succeeded' && (
+                        <details className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                          <summary className="cursor-pointer font-medium">内部报告分节加载（按需；完整底稿仍可整份下载）</summary>
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <button type="button" onClick={() => void loadReportPartIndex()} disabled={reportPartBusy} className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-50">
+                              {reportPartBusy ? '加载中…' : '加载分节目录'}
+                            </button>
+                            {reportPartManifest.length > 0 && <span className="text-[11px] text-slate-400">共 {reportPartManifest.length} 节；合并后与完整底稿一致</span>}
+                          </div>
+                          {reportPartError && <div className="mt-1 text-[11px] text-rose-700">{reportPartError}</div>}
+                          {reportPartManifest.length > 0 && (
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {reportPartManifest.map((part) => (
+                                <button key={part.part_id} type="button" onClick={() => void openReportPart(part.index)} className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 cursor-pointer" title={part.content_sha256 ? `SHA-256 ${part.content_sha256.slice(0, 16)}…` : undefined}>
+                                  {part.index}. {part.title || part.scope}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {reportPartView && (
+                            <div className="mt-2">
+                              <div className="text-[11px] text-slate-500">第 {reportPartView.part.index} 节 · {reportPartView.part.scope} · {reportPartView.part.title || ''} · 内容指纹 {String(reportPartView.part.content_sha256 || '').slice(0, 16)}…</div>
+                              <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded border border-slate-200 bg-white p-2 text-[10px] leading-4 text-slate-600">{JSON.stringify(reportPartView.payload, null, 2)}</pre>
+                            </div>
+                          )}
+                        </details>
+                      )}
 
                       {selected.skipped.length > 0 && (
                         <details className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">

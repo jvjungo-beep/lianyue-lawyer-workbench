@@ -719,6 +719,71 @@ export function getContractReviewDownload(reviewId: string, kind: string): Contr
   };
 }
 
+export interface ContractReviewReportPartMeta {
+  part_id: string;
+  index: number;
+  scope: string;
+  title?: string;
+  block_ids?: string[];
+  content_sha256: string;
+  file_name: string;
+  required: boolean;
+}
+
+export interface ContractReviewReportPartView {
+  manifest: Record<string, unknown>;
+  part: ContractReviewReportPartMeta;
+  payload: unknown;
+}
+
+function reportPartsBase(reviewId: string): { row: ReviewRow; base: string; manifestPath: string } {
+  const row = getReviewRow(reviewId);
+  if (!row || row.status !== 'succeeded') {
+    throw new ContractReviewError('合同审查记录不存在或尚未成功生成成果', 404, 'CONTRACT_REVIEW_NOT_FOUND');
+  }
+  if (!row.report_path) throw new ContractReviewError('审查底稿文件不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
+  const base = path.dirname(row.report_path);
+  const manifestPath = path.join(base, 'internal_report_manifest.json');
+  if (!fs.existsSync(manifestPath)) throw new ContractReviewError('该审查记录没有分节内部底稿清单（旧记录或非 LLM 记录）', 404, 'CONTRACT_ARTIFACT_MISSING');
+  return { row, base, manifestPath };
+}
+
+export function getContractReviewReportManifest(reviewId: string): Record<string, unknown> {
+  const { manifestPath } = reportPartsBase(reviewId);
+  try {
+    return JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as Record<string, unknown>;
+  } catch (error) {
+    throw new ContractReviewError('内部底稿分节清单不是合法 JSON：' + (error instanceof Error ? error.message : String(error)), 500, 'CONTRACT_ARTIFACT_MISSING');
+  }
+}
+
+export function getContractReviewReportPart(reviewId: string, index: number): ContractReviewReportPartView {
+  const { base, manifestPath } = reportPartsBase(reviewId);
+  let manifest: Record<string, unknown>;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as Record<string, unknown>;
+  } catch (error) {
+    throw new ContractReviewError('内部底稿分节清单不是合法 JSON：' + (error instanceof Error ? error.message : String(error)), 500, 'CONTRACT_ARTIFACT_MISSING');
+  }
+  const parts = Array.isArray(manifest.parts) ? manifest.parts as Array<Record<string, unknown>> : [];
+  const entry = parts.find((item) => Number(item.index) === index);
+  if (!entry) throw new ContractReviewError('内部底稿分节不存在：' + index, 404, 'CONTRACT_ARTIFACT_MISSING');
+  const fileName = typeof entry.file_name === 'string' ? entry.file_name : '';
+  // Only the manifest-generated shape is accepted; never resolve an arbitrary path.
+  if (!/^report_parts\/part-[0-9]{2,}\.json$/.test(fileName)) throw new ContractReviewError('内部底稿分节文件名非法，拒绝读取', 422, 'CONTRACT_ARTIFACT_MISSING');
+  const target = path.join(base, fileName);
+  if (!fs.existsSync(target)) throw new ContractReviewError('内部底稿分节文件不存在：' + index, 404, 'CONTRACT_ARTIFACT_MISSING');
+  const rel = path.relative(fs.realpathSync(base), fs.realpathSync(target));
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new ContractReviewError('内部底稿分节路径超出审查目录，拒绝读取', 422, 'CONTRACT_OUTPUT_ESCAPE');
+  let payload: unknown;
+  try {
+    payload = JSON.parse(fs.readFileSync(target, 'utf-8'));
+  } catch (error) {
+    throw new ContractReviewError('内部底稿分节不是合法 JSON：' + (error instanceof Error ? error.message : String(error)), 500, 'CONTRACT_ARTIFACT_MISSING');
+  }
+  return { manifest, part: entry as unknown as ContractReviewReportPartMeta, payload };
+}
+
 function copyImmutable(sourcePath: string, targetPath: string): { sha256: string } {
   if (!fs.existsSync(sourcePath)) throw new ContractReviewError(`待转交文件不存在：${path.basename(sourcePath)}`, 500, 'CONTRACT_ARTIFACT_MISSING');
   const sourceSha = sha256File(sourcePath);

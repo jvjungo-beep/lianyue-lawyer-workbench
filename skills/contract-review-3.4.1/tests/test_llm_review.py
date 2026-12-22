@@ -17,6 +17,8 @@ from docx import Document
 import llm_review as lr
 import report_writer as rw
 import review_scale as rs
+import long_contract as lc
+import report_parts as rp
 
 PARAS = [
     '二手设备买卖合同',
@@ -579,6 +581,124 @@ class LlmReviewTests(unittest.TestCase):
         self.assertIn('applicability', user)
         self.assertEqual(prompt['context']['review_scale'], 'deep')
 
+
+
+
+    def _manifest_fixture(self, max_chars=120, max_blocks=4):
+        blocks, text = lr._read_blocks(self.source)
+        manifest = lc.build_document_manifest(blocks, lr.file_hash(str(self.source)), lr.text_hash(text), max_chars=max_chars, max_blocks=max_blocks)
+        path = self.root / 'document_manifest.json'
+        path.write_text(json.dumps(manifest, ensure_ascii=False), encoding='utf-8')
+        return blocks, text, manifest, path
+
+    def test_document_manifest_partitions_blocks_without_loss(self):
+        blocks, text, manifest, path = self._manifest_fixture()
+        by_id = {b['block_id']: b for b in blocks}
+        self.assertGreater(manifest['segment_count'], 1)
+        self.assertEqual(lc.manifest_consistency_errors(manifest, blocks), [])
+        flat = [bid for seg in manifest['segments'] for bid in seg['block_ids']]
+        self.assertEqual(flat, [b['block_id'] for b in blocks], '块顺序与集合必须完整、不重不漏')
+        self.assertEqual(len(flat), len(set(flat)))
+        for seg in manifest['segments']:
+            expected = lr.text_hash('\n'.join(by_id[bid]['text'] for bid in seg['block_ids']))
+            self.assertEqual(seg['text_sha256'], expected)
+        tiny = lc.build_document_manifest(blocks, manifest['source_file_sha256'], manifest['source_text_sha256'], max_chars=10, max_blocks=1)
+        self.assertEqual(lc.manifest_consistency_errors(tiny, blocks), [])
+        self.assertEqual(len([bid for s in tiny['segments'] for bid in s['block_ids']]), len(blocks))
+
+    def test_segment_prompt_is_local_and_synthesis_gathers_all(self):
+        blocks, text, manifest, path = self._manifest_fixture()
+        by_id = {b['block_id']: b for b in blocks}
+        p1 = lr.build_segment_prompt(self.source, '乙方', 'full-fix', '设备买卖', 'auto', str(path), 1)
+        user = p1['messages'][1]['content']
+        seg1, seg2 = manifest['segments'][0], manifest['segments'][1]
+        own_texts = [by_id[bid]['text'] for bid in seg1['block_ids']]
+        other_texts = [by_id[bid]['text'] for bid in seg2['block_ids']]
+        for value in own_texts:
+            self.assertIn(value, user)
+        for value in other_texts:
+            if value not in own_texts:
+                self.assertNotIn(value, user, '分段 prompt 不得包含其他段正文')
+        self.assertIn('segment_id', user)
+        self.assertIn('S01-', user)
+        results = []
+        for seg in manifest['segments']:
+            results.append({'segment_id': seg['segment_id'], 'segment_summary': '该段摘要-' + seg['segment_id'],
+                            'findings': [], 'edits': [], 'questions': []})
+        rp_file = self.root / 'segment_results.json'
+        rp_file.write_text(json.dumps(results, ensure_ascii=False), encoding='utf-8')
+        synth = lr.build_synthesis_prompt(self.source, '乙方', 'full-fix', '设备买卖', 'auto', str(path), str(rp_file))
+        content = synth['messages'][1]['content']
+        self.assertIn('全局合议', content)
+        for seg in manifest['segments']:
+            self.assertIn(seg['segment_id'], content)
+            self.assertIn('该段摘要-' + seg['segment_id'], content)
+        rp_file.write_text(json.dumps(results[:-1], ensure_ascii=False), encoding='utf-8')
+        with self.assertRaises(ValueError):
+            lr.build_synthesis_prompt(self.source, '乙方', 'full-fix', '设备买卖', 'auto', str(path), str(rp_file))
+
+    def test_segment_result_validator_requires_namespace_and_local_quotes(self):
+        blocks, text, manifest, path = self._manifest_fixture()
+        by_id = {b['block_id']: b for b in blocks}
+        seg = manifest['segments'][0]
+        bid = seg['block_ids'][-1]
+        quote = by_id[bid]['text']
+        ok = {'segment_id': seg['segment_id'], 'segment_summary': '本段摘要', 'findings': [
+            {'id': 'S01-F1', 'block_ids': [bid], 'quote': quote}], 'edits': [], 'questions': []}
+        self.assertEqual(lc.validate_segment_result(seg, ok, blocks), [])
+        bad_id = copy.deepcopy(ok); bad_id['findings'][0]['id'] = 'F1'
+        self.assertIn('命名空间', '\n'.join(lc.validate_segment_result(seg, bad_id, blocks)))
+        other = manifest['segments'][1]['block_ids'][0]
+        bad_block = copy.deepcopy(ok); bad_block['findings'][0]['block_ids'] = [other]; bad_block['findings'][0]['quote'] = by_id[other]['text']
+        self.assertIn('只能引用本段', '\n'.join(lc.validate_segment_result(seg, bad_block, blocks)))
+        bad_quote = copy.deepcopy(ok); bad_quote['findings'][0]['quote'] = '完全编造的引文。'
+        self.assertIn('不是本段', '\n'.join(lc.validate_segment_result(seg, bad_quote, blocks)))
+
+    def test_report_parts_roundtrip_and_tamper_detection(self):
+        result = self.compile_ok()
+        manifest, parts = rp.build_report_parts(result)
+        merged = rp.merge_part_payloads([p['payload'] for p in parts])
+        self.assertEqual(merged, result, '分节合并必须与完整底稿一致')
+        self.assertEqual(manifest['part_count'], len(parts))
+        self.assertEqual([p['meta']['index'] for p in parts], list(range(1, len(parts) + 1)))
+        self.assertEqual(manifest['full_report_sha256'], rp._sha_obj(result))
+        out = self.root / 'parts-report'
+        out.mkdir()
+        written = rp.write_report_parts(out, result)
+        self.assertEqual(rp.verify_report_parts(out), [])
+        self.assertEqual([p['index'] for p in written['parts']], list(range(1, len(parts) + 1)))
+        part1 = out / written['parts'][0]['file_name']
+        payload = json.loads(part1.read_text(encoding='utf-8'))
+        payload['contract_type'] = '被篡改'
+        part1.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+        errors = rp.verify_report_parts(out)
+        self.assertNotEqual(errors, [])
+        self.assertIn('content_sha256', '\n'.join(errors))
+        (out / written['parts'][-1]['file_name']).unlink()
+        self.assertNotEqual(rp.verify_report_parts(out), [])
+
+    def test_review_contract_attaches_manifest_and_report_parts(self):
+        blocks, text, manifest, path = self._manifest_fixture()
+        draft = self.base_draft()
+        out = self.root / 'segmented-review' / 'report.json'
+        out.parent.mkdir(parents=True, exist_ok=True)
+        summary = lr.review_contract(str(self.source), draft, '乙方', 'full-fix', '测试模型桩', str(out), True, 'auto', None, str(path))
+        self.assertTrue(summary['success'], summary)
+        data = json.loads(out.read_text(encoding='utf-8'))['data']
+        self.assertEqual(data['document_manifest']['segment_count'], manifest['segment_count'])
+        self.assertEqual(data['document_manifest']['source_text_sha256'], data['source_text_sha256'])
+        self.assertTrue(data['segmentation']['enabled'])
+        self.assertEqual(rp.verify_report_parts(out.parent), [])
+        part_manifest = json.loads((out.parent / 'internal_report_manifest.json').read_text(encoding='utf-8'))
+        self.assertEqual(part_manifest['part_count'], len(part_manifest['parts']))
+        bad = copy.deepcopy(manifest); bad['source_text_sha256'] = '0' * 64
+        bad_path = self.root / 'bad_manifest.json'
+        bad_path.write_text(json.dumps(bad, ensure_ascii=False), encoding='utf-8')
+        out2 = self.root / 'segmented-review-bad' / 'report.json'
+        out2.parent.mkdir(parents=True, exist_ok=True)
+        bad_summary = lr.review_contract(str(self.source), draft, '乙方', 'full-fix', '测试模型桩', str(out2), True, 'auto', None, str(bad_path))
+        self.assertFalse(bad_summary['success'])
+        self.assertIn('document_manifest', '\n'.join(bad_summary.get('errors', [])))
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
