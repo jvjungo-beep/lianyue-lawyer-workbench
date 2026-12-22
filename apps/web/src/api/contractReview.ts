@@ -85,6 +85,23 @@ export interface ContractReviewReportManifest {
   [key: string]: unknown;
 }
 
+export interface ContractReviewSupplementAnswer {
+  question_id: string;
+  answer: string;
+}
+
+export interface ContractReviewSupplementPreview {
+  previewId: string;
+  reviewId: string;
+  outcome: string;
+  applied: number;
+  appended: number;
+  skipped: Array<Record<string, unknown>>;
+  reportData: Record<string, unknown>;
+  reportSha256: string;
+  questionsAnswered: number;
+}
+
 export interface ContractReviewReportPartView {
   manifest: ContractReviewReportManifest;
   part: ContractReviewReportPartMeta;
@@ -107,6 +124,8 @@ export const contractReviewApi = {
   getReportManifest: (id: string) => req<{ manifest: ContractReviewReportManifest }>(`/api/contract-reviews/${encodeURIComponent(id)}/report-manifest`),
   getReportPart: (id: string, index: number) => req<ContractReviewReportPartView>(`/api/contract-reviews/${encodeURIComponent(id)}/report-parts/${index}`),
   getReportData: (id: string) => req<{ data: Record<string, unknown>; sha256: string }>(`/api/contract-reviews/${encodeURIComponent(id)}/report-data`),
+  previewSupplement: (id: string, answers: ContractReviewSupplementAnswer[]) => req<ContractReviewSupplementPreview>(`/api/contract-reviews/${encodeURIComponent(id)}/supplement-preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answers }) }),
+  confirmSupplement: (id: string, previewId: string) => req<{ review: ContractReviewRecord }>(`/api/contract-reviews/${encodeURIComponent(id)}/supplement-confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ preview_id: previewId }) }),
   listTempProjects: () => req<TempProjectListResponse>('/api/temp-projects'),
   getTempProject: (id: string) => req<TempProjectDetailResult>(`/api/temp-projects/${encodeURIComponent(id)}`),
   convertTempProject: (id: string, payload: ContractReviewConversionRequest) =>

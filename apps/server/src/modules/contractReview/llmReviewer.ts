@@ -147,6 +147,8 @@ export interface RunContractReviewModelInput {
   mode: string;
   contractType?: string;
   reviewScale?: ContractReviewScale;
+  /** 补参数重审：律师/委托人逐项补充确认的事实清单（JSON 文件）。 */
+  supplementPath?: string;
   reviewerLabel: string;
   complete: ContractReviewCompletion;
   onAttempt?: (attempt: number, maxAttempts: number) => void;
@@ -174,6 +176,28 @@ function parseLooseJson(text: string): Record<string, unknown> | null {
     } catch { /* ignore */ }
   }
   return null;
+}
+
+function applySupplementContext(messages: ReviewChatMessage[], supplementPath?: string): void {
+  if (!supplementPath) return;
+  if (!fs.existsSync(supplementPath)) throw new ContractReviewModelError('补参数上下文文件不存在，无法重审', 500, 'CONTRACT_LLM_PREPARE_FAILED');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(supplementPath, 'utf8'));
+  } catch (error) {
+    throw new ContractReviewModelError('补参数上下文不是合法 JSON：' + (error instanceof Error ? error.message : String(error)), 500, 'CONTRACT_LLM_PREPARE_FAILED');
+  }
+  const answers = Array.isArray(parsed) ? parsed as Array<Record<string, unknown>> : [];
+  if (!answers.length) throw new ContractReviewModelError('补参数上下文为空', 400, 'CONTRACT_SUPPLEMENT_INVALID');
+  const lines = answers.map((item, i) => {
+    const qid = typeof item.question_id === 'string' ? item.question_id : '';
+    const issue = typeof item.issue === 'string' ? item.issue : '';
+    const answer = typeof item.answer === 'string' ? item.answer : '';
+    return String(i + 1) + '. [' + qid + '] ' + issue + ' → 已确认：' + answer;
+  });
+  const block = '\n\n【律师/委托人逐项补充确认的事实（已确认前提，优先级高于推断与“待确认”表述；可据此更新原 advice_only/追问对应内容，但不得编造未提供的其他事实）】\n' + lines.join('\n');
+  const firstUser = messages.find((m) => m.role === 'user');
+  if (firstUser) firstUser.content += block;
 }
 
 async function runPythonCapture(args: string[], timeoutMs: number): Promise<{ stdout: string; stderr: string; execFailed: boolean }> {
@@ -251,6 +275,7 @@ async function runSegmentMapStage(input: RunContractReviewModelInput, reviewScal
     const idx = Number(seg.index || (results.length + 1));
     const segId = String(seg.segment_id || ('seg-' + String(idx).padStart(2, '0')));
     const messages = await buildSegmentPromptMessages(input, reviewScale, manifestPath, idx);
+    applySupplementContext(messages, input.supplementPath);
     let raw = '';
     let parsed: Record<string, unknown> | null = null;
     let feedback = '';
@@ -311,6 +336,7 @@ export async function runContractReviewModel(input: RunContractReviewModelInput)
   } else {
     messages = await buildContractReviewPrompt(input.sourcePath, input.role, input.mode, input.contractType, reviewScale);
   }
+  applySupplementContext(messages, input.supplementPath);
   let lastRaw = '';
   let feedback = '';
   // After a validation failure reports the Skill-resolved effective scale, the next

@@ -803,6 +803,215 @@ export function getContractReviewReportData(reviewId: string): ContractReviewRep
   return { data, sha256: download.sha256 };
 }
 
+
+export interface SupplementPreviewView {
+  previewId: string;
+  reviewId: string;
+  outcome: string;
+  applied: number;
+  appended: number;
+  skipped: ContractReviewSkippedItem[];
+  reportData: Record<string, unknown>;
+  reportSha256: string;
+  questionsAnswered: number;
+}
+
+interface SupplementValidation {
+  outcome: string;
+  applied: number;
+  appended: number;
+  skipped: ContractReviewSkippedItem[];
+  redlinePath: string;
+  cleanPath: string;
+  redlineSha: string;
+  cleanSha: string;
+  tracked: { insertions: number; deletions: number; comments: number };
+}
+
+function validateSupplementPreviewData(data: Record<string, unknown>, tempRoot: string, originalPath: string, originalSha: string): SupplementValidation {
+  const outcome = String(data.outcome || '');
+  if (outcome !== 'revisions_emitted' && outcome !== 'no_revisions') {
+    throw new ContractReviewError('补参数重审底稿缺少有效产出状态（' + (outcome || '空') + '），拒绝生成预览', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
+  }
+  const emitted = (data.emitted && typeof data.emitted === 'object' ? data.emitted : {}) as Record<string, unknown>;
+  const redline = (emitted.redline || {}) as Record<string, unknown>;
+  const clean = (emitted.clean || {}) as Record<string, unknown>;
+  const redlinePath = typeof redline.path === 'string' && redline.path ? path.resolve(redline.path) : '';
+  const cleanPath = typeof clean.path === 'string' && clean.path ? path.resolve(clean.path) : '';
+  const declaredRisks = Array.isArray(data.risks) ? data.risks as Array<Record<string, unknown>> : [];
+  const expectedEdits = declaredRisks.filter((risk) => risk && risk.fix_scope === 'in').length;
+  const skipped = outcome === 'no_revisions' ? [] : mapSkipped(redline.skipped);
+  const applied = outcome === 'no_revisions' ? 0 : Number(redline.applied || 0);
+  const appended = outcome === 'no_revisions' ? 0 : Number(redline.appended || 0);
+  let tracked = { insertions: 0, deletions: 0, comments: 0 };
+  let redlineSha = '';
+  let cleanSha = '';
+  if (outcome === 'no_revisions') {
+    if (redlinePath || cleanPath) throw new ContractReviewError('补参数重审为无修订结论却声明了修订文件，拒绝生成预览', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
+    if (expectedEdits > 0 || (Array.isArray(data.edits) && data.edits.length > 0)) {
+      throw new ContractReviewError('补参数重审为无修订结论却包含可执行编辑，拒绝生成预览', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
+    }
+  } else {
+    if (!redlinePath || !cleanPath) throw new ContractReviewError('补参数重审声称已写回修订但未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
+    const outputsRoot = fs.realpathSync(tempRoot);
+    assertContractOutputInsideProject(outputsRoot, redlinePath, 'CONTRACT_REDLINE_MISSING');
+    assertContractOutputInsideProject(outputsRoot, cleanPath, 'CONTRACT_CLEAN_INVALID');
+    if (sha256File(originalPath) !== originalSha) throw new ContractReviewError('补参数重审过程中原件摘要发生变化，拒绝生成预览', 409, 'CONTRACT_SOURCE_CHANGED');
+    if (redline.readback_verified !== true || clean.readback_verified !== true) {
+      throw new ContractReviewError('补参数重审未通过写回后最终可见文本回读核验', 422, 'CONTRACT_READBACK_UNVERIFIED');
+    }
+    const declaredEdits = Array.isArray(data.edits) ? data.edits as Array<Record<string, unknown>> : [];
+    const hasReplace = declaredEdits.some((edit) => edit && edit.action === 'replace');
+    tracked = assertRealTrackedChanges(redlinePath, cleanPath, { requireDeletion: hasReplace });
+    if (skipped.length > 0 || applied + appended !== expectedEdits || expectedEdits === 0) {
+      throw new ContractReviewError('补参数重审未完整写回（计划 ' + expectedEdits + ' 项，实际 ' + applied + '/' + appended + '，未执行 ' + skipped.length + ' 项），拒绝生成预览', 422, 'CONTRACT_LLM_WRITEBACK_INCOMPLETE');
+    }
+    redlineSha = sha256File(redlinePath);
+    cleanSha = sha256File(cleanPath);
+  }
+  return { outcome, applied, appended, skipped, redlinePath, cleanPath, redlineSha, cleanSha, tracked };
+}
+
+function readReportEnvelopeData(reportPath: string): Record<string, unknown> {
+  const envelope = safeParseJson<Record<string, unknown>>(fs.readFileSync(reportPath, 'utf-8'), {});
+  if (envelope.success === false) throw new ContractReviewError('补参数重审底稿报告失败：' + String(envelope.error || '未知错误'), 422, 'CONTRACT_SKILL_REJECTED');
+  return (envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope) as Record<string, unknown>;
+}
+
+function supplementPreviewDir(reviewRow: ReviewRow, previewId: string): string {
+  if (!/^prev_[a-z0-9]{4,40}$/.test(previewId)) throw new ContractReviewError('补参数预览标识非法', 400, 'CONTRACT_SUPPLEMENT_INVALID');
+  return path.join(path.dirname(reviewRow.report_path), 'supplement_previews', previewId);
+}
+
+/** 逐项补参数后的“补参数重审预览”：不登记新审查、不改原报告；结果留在私有 preview 目录。 */
+export async function previewSupplementReview(reviewId: string, answers: unknown): Promise<SupplementPreviewView> {
+  const row = getReviewRow(reviewId);
+  if (!row || row.status !== 'succeeded' || !row.report_path) {
+    throw new ContractReviewError('补参数重审要求原审查已成功完成', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
+  }
+  const reportMeta = parseJson<Record<string, unknown>>(row.report_json, {});
+  if (reportMeta.review_engine !== 'llm') throw new ContractReviewError('仅 LLM 主审记录支持补参数重审', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
+  const questions = Array.isArray(reportMeta.questions) ? reportMeta.questions as Array<Record<string, unknown>> : [];
+  if (!questions.length) throw new ContractReviewError('该审查没有待确认 questions，无需补参数重审', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
+  const questionById = new Map<string, Record<string, unknown>>();
+  for (const q of questions) { const qid = typeof q.id === 'string' ? q.id.trim() : ''; if (qid) questionById.set(qid, q); }
+  const rawAnswers = Array.isArray(answers) ? answers as Array<Record<string, unknown>> : [];
+  if (!rawAnswers.length) throw new ContractReviewError('至少填写一项补参数答案', 400, 'CONTRACT_SUPPLEMENT_INVALID');
+  const byId = new Map<string, { question_id: string; issue: string; ask: string; answer: string }>();
+  for (const item of rawAnswers) {
+    const qid = typeof item.question_id === 'string' ? item.question_id.trim() : '';
+    const ans = typeof item.answer === 'string' ? item.answer.trim() : '';
+    const q = qid ? questionById.get(qid) : undefined;
+    if (!q) throw new ContractReviewError('未知的 questions.id：' + (qid || '（空）'), 400, 'CONTRACT_SUPPLEMENT_INVALID');
+    if (!ans) throw new ContractReviewError('补参数答案不得为空：' + qid, 400, 'CONTRACT_SUPPLEMENT_INVALID');
+    if (ans.length > 4000) throw new ContractReviewError('补参数答案过长（≤4000 字符）：' + qid, 400, 'CONTRACT_SUPPLEMENT_INVALID');
+    byId.set(qid, { question_id: qid, issue: typeof q.issue === 'string' ? q.issue : '', ask: typeof q.ask === 'string' ? q.ask : '', answer: ans });
+  }
+  const normalized = [...byId.values()];
+  const temp = getDb().prepare('SELECT * FROM temp_projects WHERE id = ?').get(row.temp_project_id) as TempProjectRow | undefined;
+  if (!temp) throw new ContractReviewError('临时项目不存在', 404, 'TEMP_PROJECT_NOT_FOUND');
+  if (!temp.original_file_path || !fs.existsSync(temp.original_file_path)) throw new ContractReviewError('补参数重审找不到原件', 404, 'CONTRACT_ARTIFACT_MISSING');
+  if (sha256File(temp.original_file_path) !== row.original_sha256) throw new ContractReviewError('原件摘要已变化，拒绝补参数重审', 409, 'CONTRACT_SOURCE_CHANGED');
+  const resolved = resolveContractReviewCompletion();
+  if (!resolved.complete) throw new ContractReviewError(resolved.blockedMessage || '文本模型通道不可用，无法补参数重审', 503, 'CONTRACT_LLM_UNAVAILABLE');
+  const previewId = 'prev_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+  const previewDir = supplementPreviewDir(row, previewId);
+  fs.mkdirSync(previewDir, { recursive: true });
+  const supplementPath = path.join(previewDir, 'supplement_answers.json');
+  fs.writeFileSync(supplementPath, JSON.stringify(normalized, null, 2), 'utf8');
+  const previewReportPath = path.join(previewDir, '审查底稿.json');
+  const previewDraftPath = path.join(previewDir, '模型原始输出.draft.json');
+  const gateProfile = reportMeta.gate_profile && typeof reportMeta.gate_profile === 'object' ? reportMeta.gate_profile as Record<string, unknown> : {};
+  const prevScaleRaw = gateProfile.requested_scale;
+  const previewScale: ContractReviewScale = prevScaleRaw === 'auto' || prevScaleRaw === 'concise' || prevScaleRaw === 'standard' || prevScaleRaw === 'deep' ? prevScaleRaw : 'auto';
+  try {
+    await runContractReviewModel({
+      sourcePath: temp.original_file_path,
+      draftPath: previewDraftPath,
+      reportPath: previewReportPath,
+      role: row.role,
+      mode: 'full-fix',
+      contractType: row.contract_type || undefined,
+      reviewScale: previewScale,
+      reviewerLabel: resolved.label,
+      complete: resolved.complete,
+      supplementPath
+    });
+  } catch (error) {
+    if (error instanceof ContractReviewModelError) throw new ContractReviewError(error.message, error.statusCode, error.code);
+    throw error;
+  }
+  if (!fs.existsSync(previewReportPath)) throw new ContractReviewError('补参数重审未写出预览底稿', 500, 'CONTRACT_REPORT_MISSING');
+  const data = readReportEnvelopeData(previewReportPath);
+  const validation = validateSupplementPreviewData(data, temp.temp_root_path || path.dirname(previewDir), temp.original_file_path, row.original_sha256);
+  const meta = {
+    preview_id: previewId, review_id: reviewId, created_at: nowIso(), answers: normalized,
+    outcome: validation.outcome, applied: validation.applied, appended: validation.appended,
+    report_path: previewReportPath, report_sha256: sha256File(previewReportPath)
+  };
+  fs.writeFileSync(path.join(previewDir, 'preview_meta.json'), JSON.stringify(meta, null, 2), 'utf8');
+  return {
+    previewId, reviewId, outcome: validation.outcome, applied: validation.applied, appended: validation.appended,
+    skipped: validation.skipped, reportData: data, reportSha256: meta.report_sha256, questionsAnswered: normalized.length
+  };
+}
+
+/** 确认补参数重审预览并写回：新登记一条同临时项目的 succeeded 审查记录，不改原记录。 */
+export function confirmSupplementPreview(reviewId: string, previewId: string): ContractReviewRecord {
+  const row = getReviewRow(reviewId);
+  if (!row || row.status !== 'succeeded' || !row.report_path) throw new ContractReviewError('补参数重审要求原审查已成功完成', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
+  const previewDir = supplementPreviewDir(row, previewId);
+  const metaPath = path.join(previewDir, 'preview_meta.json');
+  if (!fs.existsSync(metaPath)) throw new ContractReviewError('补参数预览不存在或已失效', 404, 'CONTRACT_ARTIFACT_MISSING');
+  const meta = parseJson<Record<string, unknown>>(fs.readFileSync(metaPath, 'utf-8'), {});
+  if (meta.review_id !== reviewId) throw new ContractReviewError('补参数预览不属于该审查记录', 400, 'CONTRACT_SUPPLEMENT_INVALID');
+  if (typeof meta.confirmed_review_id === 'string' && meta.confirmed_review_id) {
+    const existing = getContractReview(meta.confirmed_review_id);
+    if (existing) return existing;
+  }
+  const previewReportPath = path.join(previewDir, '审查底稿.json');
+  if (!fs.existsSync(previewReportPath)) throw new ContractReviewError('补参数预览底稿不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
+  const temp = getDb().prepare('SELECT * FROM temp_projects WHERE id = ?').get(row.temp_project_id) as TempProjectRow | undefined;
+  if (!temp) throw new ContractReviewError('临时项目不存在', 404, 'TEMP_PROJECT_NOT_FOUND');
+  if (!temp.original_file_path || sha256File(temp.original_file_path) !== row.original_sha256) {
+    throw new ContractReviewError('原件摘要已变化，不能确认补参数预览', 409, 'CONTRACT_SOURCE_CHANGED');
+  }
+  const data = readReportEnvelopeData(previewReportPath);
+  const validation = validateSupplementPreviewData(data, temp.temp_root_path || path.dirname(previewDir), temp.original_file_path, row.original_sha256);
+  const newId = 'crev_' + crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+  const now = nowIso();
+  const contractType = String(data.contract_type || row.contract_type || '').trim();
+  const risks = mapRiskSummaries(data.risks);
+  const reportForStorage = {
+    ...data,
+    workbench: { trackedChanges: validation.tracked, sourceFileSha256: row.original_sha256, redlineSha256: validation.redlineSha, cleanSha256: validation.cleanSha },
+    supplement: { source_review_id: reviewId, preview_id: previewId, answers: meta.answers || [], confirmed_at: now }
+  };
+  const db = getDb();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare(
+      "INSERT INTO contract_reviews (id, temp_project_id, case_id, role, review_mode, contract_type, status, original_file_name, original_sha256, report_json, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, 'running', ?, ?, ?, ?, ?)"
+    ).run(newId, row.temp_project_id, row.role, row.review_mode || 'full-fix', contractType, row.original_file_name, row.original_sha256, JSON.stringify({ review_engine: 'llm' }), now, now);
+    db.prepare(
+      "UPDATE contract_reviews SET case_id = NULL, status = 'succeeded', error = NULL, contract_type = ?, report_path = ?, redline_path = ?, clean_path = ?, redline_sha256 = ?, clean_sha256 = ?, risks_json = ?, skipped_json = ?, report_json = ?, applied = ?, appended = ?, updated_at = ? WHERE id = ?"
+    ).run(contractType, previewReportPath, validation.redlinePath, validation.cleanPath, validation.redlineSha, validation.cleanSha, JSON.stringify(risks), JSON.stringify(validation.skipped), JSON.stringify(reportForStorage), validation.applied, validation.appended, now, newId);
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw error;
+  }
+  try {
+    meta.confirmed_review_id = newId;
+    meta.confirmed_at = now;
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+  } catch { /* preview meta is auxiliary */ }
+  const record = getContractReview(newId);
+  if (!record) throw new ContractReviewError('补参数重审确认后未找到新记录', 500);
+  return record;
+}
+
+
 function copyImmutable(sourcePath: string, targetPath: string): { sha256: string } {
   if (!fs.existsSync(sourcePath)) throw new ContractReviewError(`待转交文件不存在：${path.basename(sourcePath)}`, 500, 'CONTRACT_ARTIFACT_MISSING');
   const sourceSha = sha256File(sourcePath);

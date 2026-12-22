@@ -13,7 +13,9 @@ import {
   getTempProject,
   listContractReviews,
   listTempProjects,
-  submitContractReview
+  submitContractReview,
+  previewSupplementReview,
+  confirmSupplementPreview
 } from '../modules/contractReview/contractReviewService.js';
 import type { ContractReviewConversionRequest, ContractReviewEngine, ContractReviewMode, ContractReviewRole, ContractReviewScale } from '@litigation/shared';
 
@@ -109,6 +111,28 @@ export function registerContractReviewRoutes(app: FastifyInstance): void {
     } catch (error) {
       if (error instanceof ContractReviewError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
       return reply.code(500).send({ error: `下载合同审查成果失败：${error instanceof Error ? error.message : String(error)}` });
+    }
+  });
+
+  app.post<{ Params: { id: string }; Body: { answers?: unknown } }>('/api/contract-reviews/:id/supplement-preview', async (req, reply) => {
+    try {
+      const preview = await previewSupplementReview(req.params.id, (req.body || {}).answers);
+      return preview;
+    } catch (error) {
+      if (error instanceof ContractReviewError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      return reply.code(500).send({ error: '补参数重审预览失败：' + (error instanceof Error ? error.message : String(error)) });
+    }
+  });
+
+  app.post<{ Params: { id: string }; Body: { preview_id?: string } }>('/api/contract-reviews/:id/supplement-confirm', async (req, reply) => {
+    try {
+      const previewId = (req.body || {}).preview_id;
+      if (typeof previewId !== 'string' || !previewId.trim()) return reply.code(400).send({ error: '缺少 preview_id；必须先预览再确认', code: 'CONTRACT_SUPPLEMENT_INVALID' });
+      const review = confirmSupplementPreview(req.params.id, previewId.trim());
+      return { review };
+    } catch (error) {
+      if (error instanceof ContractReviewError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      return reply.code(500).send({ error: '补参数重审确认失败：' + (error instanceof Error ? error.message : String(error)) });
     }
   });
 

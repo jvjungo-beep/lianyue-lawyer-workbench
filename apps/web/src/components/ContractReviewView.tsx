@@ -26,6 +26,7 @@ import { ApiError } from '../api/client';
 import { contractReviewFileError } from '../contractReviewEntry';
 import type { ContractReviewReportPartMeta, ContractReviewReportPartView } from '../api/contractReview';
 import { InternalReportView } from './InternalReportView';
+import { SupplementReviewModal } from './SupplementReviewModal';
 
 const RISK_BADGE: Record<string, string> = {
   high: 'border-rose-200 bg-rose-50 text-rose-800',
@@ -225,6 +226,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   const [fullReportData, setFullReportData] = useState<Record<string, unknown> | null>(null);
   const [fullReportLoading, setFullReportLoading] = useState(false);
   const [fullReportError, setFullReportError] = useState('');
+  const [supplementTarget, setSupplementTarget] = useState<ContractReviewRecord | null>(null);
   const [loadingList, setLoadingList] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -407,6 +409,15 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
         >
           {fullReportLoading ? '正在加载内部报告…' : '查看内部审查报告全文（待核验）'}
+        </button>
+      )}
+      {review.reviewEngine === 'llm' && review.reportAvailable && (
+        <button
+          type="button"
+          onClick={() => setSupplementTarget(review)}
+          className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+        >
+          补参数重审…
         </button>
       )}
     </div>
@@ -770,6 +781,19 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           </div>
         </div>
       </div>
+
+      {supplementTarget && (
+        <SupplementReviewModal
+          review={supplementTarget}
+          onClose={() => setSupplementTarget(null)}
+          onConfirmed={async (confirmed) => {
+            setSupplementTarget(null);
+            setFullReportData(null);
+            notify('补参数重审已确认并写回：已登记新审查记录');
+            await loadReviews(confirmed.id);
+          }}
+        />
+      )}
 
       {fullReportData && selected && (
         <InternalReportView review={selected} data={fullReportData} onClose={() => setFullReportData(null)} />

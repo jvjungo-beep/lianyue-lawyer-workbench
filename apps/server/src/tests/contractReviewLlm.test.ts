@@ -556,3 +556,60 @@ test('长合同情况 C：按块分段 → 逐段 map → 全局合议 → 全�
   const missingPart = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/report-parts/999` });
   assert.equal(missingPart.statusCode, 404);
 });
+
+test('情况 E 补参数：questions 逐项答案 → 重审预览（不登记）→ 确认计划写回新审查记录', async () => {
+  const calls: ReviewChatMessage[][] = [];
+  __setContractReviewCompletionForTests(async (messages) => {
+    calls.push(messages.map((m) => ({ ...m })));
+    return draftText(baseDraft());
+  });
+  const record = await submitContractReview({ fileName: 'supplement.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix' });
+  assert.equal(record.status, 'succeeded');
+  assert.equal(calls.length, 1);
+  const countReviews = () => Number((getDb().prepare('SELECT COUNT(*) AS cnt FROM contract_reviews').get() as { cnt: number }).cnt);
+  const beforePreview = countReviews();
+  const previewResp = await app.inject({
+    method: 'POST', url: `/api/contract-reviews/${record.id}/supplement-preview`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({ answers: [{ question_id: 'Q1', answer: '验收标准为到货后3日内按型号规格查验。' }] })
+  });
+  assert.equal(previewResp.statusCode, 200, previewResp.body);
+  const preview = previewResp.json() as { previewId: string; outcome: string; applied: number; appended: number; questionsAnswered: number; reportData: Record<string, unknown> };
+  assert.match(preview.previewId, /^prev_/);
+  assert.equal(preview.outcome, 'revisions_emitted');
+  assert.equal(preview.applied, 2);
+  assert.equal(preview.appended, 1);
+  assert.equal(preview.questionsAnswered, 1);
+  assert.equal(calls.length, 2, '预览只多一轮模型调用，不重复原审查');
+  assert.match(calls[1][1].content, /律师\/委托人逐项补充确认的事实/);
+  assert.match(calls[1][1].content, /验收标准为到货后3日内按型号规格查验/);
+  assert.equal(countReviews(), beforePreview, '未确认的预览不登记审查记录');
+  const confirmResp = await app.inject({
+    method: 'POST', url: `/api/contract-reviews/${record.id}/supplement-confirm`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({ preview_id: preview.previewId })
+  });
+  assert.equal(confirmResp.statusCode, 200, confirmResp.body);
+  const confirmed = confirmResp.json().review as Record<string, unknown>;
+  assert.notEqual(confirmed.id, record.id);
+  assert.equal(confirmed.status, 'succeeded');
+  assert.equal(confirmed.tempProjectId, record.tempProjectId);
+  assert.equal(confirmed.applied, 2);
+  assert.equal(confirmed.appended, 1);
+  assert.equal(countReviews(), beforePreview + 1);
+  const stored = JSON.parse(String((getDb().prepare('SELECT report_json FROM contract_reviews WHERE id = ?').get(String(confirmed.id)) as { report_json: string }).report_json)) as Record<string, unknown>;
+  const supplement = stored.supplement as { answers?: Array<{ answer?: string }> } | undefined;
+  assert.equal(supplement?.answers?.[0]?.answer, '验收标准为到货后3日内按型号规格查验。');
+  const listed = await app.inject({ method: 'GET', url: `/api/contract-reviews?tempProjectId=${record.tempProjectId}` });
+  assert.equal((listed.json().reviews as unknown[]).length, 2);
+  const again = await app.inject({
+    method: 'POST', url: `/api/contract-reviews/${record.id}/supplement-confirm`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({ preview_id: preview.previewId })
+  });
+  assert.equal(again.statusCode, 200);
+  assert.equal((again.json().review as Record<string, unknown>).id, confirmed.id, '同一预览重复确认应幂等返回同一记录');
+  const original = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}` });
+  assert.equal(original.statusCode, 200);
+  assert.equal((original.json().review as Record<string, unknown>).status, 'succeeded');
+});
