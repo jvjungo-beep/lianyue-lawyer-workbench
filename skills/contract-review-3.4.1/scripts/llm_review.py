@@ -19,6 +19,7 @@ from pathlib import Path
 
 from document_model import load_docx, text_hash, file_hash
 from long_contract import build_document_manifest, manifest_consistency_errors, validate_segment_result
+from llm_report_writer import render_markdown as render_llm_markdown
 from privacy import sanitize
 from report_parts import stage_report_parts
 from revision_plan import build_revision_plan, find_append_anchor
@@ -1128,6 +1129,9 @@ def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', 
                 write_text(temporary, payload)
                 staged[report_target] = temporary
                 stage_report_parts(str(out_dir), report_result, td, staged)
+                md_temporary = str(Path(td) / 'report.md')
+                write_text(md_temporary, render_llm_markdown(report_result))
+                staged[str(out_dir / '审查底稿.md')] = md_temporary
             if file_hash(str(source)) != result['source_file_sha256']:
                 raise ValueError('生成期间输入文件发生变化，未发布产物')
             publish_bundle(staged, [str(source)])
@@ -1147,6 +1151,9 @@ def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', 
                 write_text(temporary, payload)
                 staged = {report_target: temporary}
                 stage_report_parts(str(out_dir), report_result, td, staged)
+                md_temporary = str(Path(td) / 'report.md')
+                write_text(md_temporary, render_llm_markdown(report_result))
+                staged[str(out_dir / '审查底稿.md')] = md_temporary
                 publish_bundle(staged, [str(source)])
     emitted_summary = None
     if info:

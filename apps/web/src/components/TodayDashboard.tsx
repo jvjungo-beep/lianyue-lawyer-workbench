@@ -365,7 +365,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
         )}
         {!onOpenContractReview && (
           <div data-testid="contract-review-entry-hint" className="rounded-xl border border-dashed border-slate-200 bg-white px-5 py-3 text-[11.5px] text-slate-400">
-            合同审查功能已就绪；展示入口位置待统一确认，暂不显示。
+            合同审查功能已就绪；入口展示位置由 A 侧确定（请 A 侧明确是否展示及放置位置）。在 A 侧明确告知前，本入口保持隐藏，不恢复顶栏快捷按钮/首页卡片；隐藏验收直链：/?view=contract。
           </div>
         )}
 

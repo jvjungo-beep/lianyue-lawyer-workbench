@@ -1945,6 +1945,8 @@ export interface ContractReviewRecord {
   redlineAvailable: boolean;
   cleanAvailable: boolean;
   reportAvailable: boolean;
+  /** v0.7: 是否可下载人类可读的内部审查底稿 Markdown。 */
+  reportMarkdownAvailable?: boolean;
   redlineSha256?: string;
   cleanSha256?: string;
   createdAt: string;

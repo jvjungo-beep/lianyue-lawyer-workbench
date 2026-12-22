@@ -401,6 +401,15 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           {review.reviewEngine === 'llm' ? '内部审查底稿 JSON（不写入合同 · 待核验）' : '规则筛查底稿 JSON'}
         </a>
       )}
+      {review.reportMarkdownAvailable && (
+        <a
+          href={api.contractReviewDownloadUrl(review.id, 'report_md')}
+          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+        >
+          <Download className="h-3.5 w-3.5" />
+          下载内部审查报告 Markdown（待核验）
+        </a>
+      )}
       {review.reviewEngine === 'llm' && review.reportAvailable && (
         <button
           type="button"

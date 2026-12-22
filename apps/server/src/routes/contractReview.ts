@@ -100,7 +100,7 @@ export function registerContractReviewRoutes(app: FastifyInstance): void {
   app.get<{ Params: { id: string }; Querystring: { kind?: string } }>('/api/contract-reviews/:id/download', async (req, reply) => {
     try {
       const download = getContractReviewDownload(req.params.id, String(req.query?.kind || 'redline'));
-      const asciiFallback = `contract-review-${req.params.id}.${download.mimeType.includes('json') ? 'json' : 'docx'}`;
+      const asciiFallback = `contract-review-${req.params.id}.${download.mimeType.includes('json') ? 'json' : download.mimeType.includes('markdown') ? 'md' : 'docx'}`;
       return reply
         .header('Content-Type', download.mimeType)
         .header('Content-Disposition', `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(download.fileName)}`)

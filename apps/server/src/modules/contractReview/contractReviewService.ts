@@ -272,6 +272,7 @@ function mapReviewRow(row: ReviewRow): ContractReviewRecord {
     redlineAvailable: status === 'succeeded' && Boolean(row.redline_path) && fs.existsSync(row.redline_path),
     cleanAvailable: status === 'succeeded' && Boolean(row.clean_path) && fs.existsSync(row.clean_path),
     reportAvailable: status === 'succeeded' && Boolean(row.report_path) && fs.existsSync(row.report_path),
+    reportMarkdownAvailable: status === 'succeeded' && Boolean(row.report_path) && fs.existsSync(path.join(path.dirname(row.report_path), '审查底稿.md')),
     ...(row.redline_sha256 ? { redlineSha256: row.redline_sha256 } : {}),
     ...(row.clean_sha256 ? { cleanSha256: row.clean_sha256 } : {}),
     createdAt: row.created_at,
@@ -701,12 +702,17 @@ export function getContractReviewDownload(reviewId: string, kind: string): Contr
   if (!row || row.status !== 'succeeded') {
     throw new ContractReviewError('合同审查记录不存在或尚未成功生成成果', 404, 'CONTRACT_REVIEW_NOT_FOUND');
   }
-  const key = kind === 'clean' ? 'clean' : kind === 'report' ? 'report' : kind === 'redline' ? 'redline' : '';
-  if (!key) throw new ContractReviewError('下载类型必须是 redline、clean 或 report', 400, 'CONTRACT_DOWNLOAD_KIND_INVALID');
+  const key = kind === 'clean' ? 'clean' : kind === 'report' ? 'report' : kind === 'report_md' ? 'report_md' : kind === 'redline' ? 'redline' : '';
+  if (!key) throw new ContractReviewError('下载类型必须是 redline、clean、report 或 report_md', 400, 'CONTRACT_DOWNLOAD_KIND_INVALID');
   if (key === 'report') {
     const absPath = row.report_path;
     if (!absPath || !fs.existsSync(absPath)) throw new ContractReviewError('审查底稿文件不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
     return { absPath, fileName: `${safeStem(row.original_file_name)}_审查底稿.json`, mimeType: 'application/json; charset=utf-8', sha256: sha256File(absPath) };
+  }
+  if (key === 'report_md') {
+    const absPath = row.report_path ? path.join(path.dirname(row.report_path), '审查底稿.md') : '';
+    if (!absPath || !fs.existsSync(absPath)) throw new ContractReviewError('内部审查报告 Markdown 不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
+    return { absPath, fileName: `${safeStem(row.original_file_name)}_审查底稿.md`, mimeType: 'text/markdown; charset=utf-8', sha256: sha256File(absPath) };
   }
   const absPath = key === 'redline' ? row.redline_path : row.clean_path;
   if (!absPath || !fs.existsSync(absPath)) throw new ContractReviewError('合同审查成果文件不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
