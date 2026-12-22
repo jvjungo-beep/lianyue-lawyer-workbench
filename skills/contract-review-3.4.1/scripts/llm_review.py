@@ -20,10 +20,11 @@ from pathlib import Path
 from document_model import load_docx, text_hash, file_hash
 from privacy import sanitize
 from revision_plan import build_revision_plan, find_append_anchor
+from review_scale import SCALES, SCALE_RANK, REVIEW_SCALES, compute_structure_facts, resolve_gate_profile
 from safe_io import publish_bundle, write_text
 
 VERSION = '3.4.1'
-PROTOCOL_VERSION = 'llm-review/1.2'
+PROTOCOL_VERSION = 'llm-review/1.3'
 ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL_PATH = ROOT / 'references' / 'llm_review_protocol.md'
 METHODOLOGY_PATH = ROOT / 'references' / 'review_methodology.md'
@@ -85,11 +86,13 @@ def _location(block, ordinal):
     return f'正文第{ordinal}段{suffix}'
 
 
-def build_prompt(source_file, role='通用', mode='full-fix', type_hint=''):
+def build_prompt(source_file, role='通用', mode='full-fix', type_hint='', review_scale='auto'):
     if role not in ROLES:
         raise ValueError('role 必须是 甲方、乙方 或 通用')
     if mode not in MODES:
         raise ValueError('LLM 主审仅支持 full-fix 或 risk-only')
+    if review_scale not in REVIEW_SCALES:
+        raise ValueError('review_scale 必须是 auto、concise、standard 或 deep')
     source = Path(source_file)
     if not source.is_file() or source.suffix.lower() != '.docx':
         raise ValueError('LLM 主审当前仅接受 .docx 合同')
@@ -115,6 +118,7 @@ def build_prompt(source_file, role='通用', mode='full-fix', type_hint=''):
         'block_count': len(blocks),
         'role': role,
         'review_mode': mode,
+        'review_scale': review_scale,
     }
     lines = [
         '请按 system 中的《LLM 主审协议》完成本次合同审查，并且只输出协议规定的 JSON 对象。',
@@ -122,10 +126,12 @@ def build_prompt(source_file, role='通用', mode='full-fix', type_hint=''):
         '本次任务参数：',
         f'- role（审查立场）：{role}',
         f'- review_mode：{mode}',
+        f'- review_scale（审查尺度；auto=由你按合同复杂度在 applicability.proposed_scale 提出）：{review_scale}',
         f'- contract_type_hint（仅供参考，不是判型结论）：{hint}',
         f'- source_file_sha256：{context["source_file_sha256"]}',
         f'- source_text_sha256：{context["source_text_sha256"]}',
         f'- block_count：{len(blocks)}',
+        '- 顶层必须给出 applicability：{proposed_scale: concise|standard|deep, basis, characteristics[]}；它是你的建议，系统会按请求/结构地板/产出特征取最高尺度，你不能把系统尺度降为简写。',
     ]
     if mode == 'risk-only':
         lines.append('- 本次为 risk-only：edits 必须为空数组；findings 的 action 只能是 advice_only 或 no_change。')
@@ -206,7 +212,7 @@ def _contract_text_leaks(text):
     return _dedupe(hits)
 
 
-def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
+def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', requested_scale='auto', accepted_scale=None, gate_out=None):
     """Validate a methodology-guided LLM draft against real DOCX blocks.
 
     Returns (result, errors). Gates enforce traceable structure (contract map,
@@ -227,6 +233,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
     except Exception as exc:
         return None, [f'无法读取送审 DOCX：{exc}']
     by_id = {b['block_id']: b for b in blocks}
+    facts = compute_structure_facts(blocks)
     ordinal_by_id = {b['block_id']: i for i, b in enumerate(blocks, 1)}
     starts = {}; cursor = 0
     for b in blocks:
@@ -289,6 +296,18 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
             elif bid not in out:
                 out.append(bid)
         return out
+
+    # ---- 0. 审查尺度声明（模型只能提出；effective_scale 由 Skill 的 Gate Resolver 解析） ----
+    raw_applicability = raw.get('applicability')
+    applicability = {'proposed_scale': '', 'basis': '', 'characteristics': []}
+    if not isinstance(raw_applicability, dict):
+        errors.append('applicability: 顶层必须为对象，给出 proposed_scale、basis 与 characteristics（模型只提出尺度，系统按最高尺度决议，不能自降）')
+    else:
+        applicability['proposed_scale'] = enum_value(raw_applicability.get('proposed_scale'), 'applicability.proposed_scale', SCALES, 'concise、standard 或 deep') or ''
+        applicability['basis'] = need_str(raw_applicability.get('basis'), 'applicability.basis', max_len=2000)
+        applicability['characteristics'] = str_list(raw_applicability.get('characteristics'), 'applicability.characteristics', max_items=20, max_len=300)
+        if not applicability['characteristics']:
+            errors.append('applicability.characteristics: 至少列一条你据以建议尺度的合同特征（如正文块数、是否一次性交易、是否含附件/担保/格式条款）')
 
     # ---- 1. 读懂交易、合同地图与审查定位 ----
     cu_raw = raw.get('contract_understanding')
@@ -684,6 +703,43 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
     if 'red' not in priorities and 'orange' in priorities and next_step == 'sign_as_is':
         errors.append('recommended_next_step: 存在 orange（高）发现时不得给 sign_as_is（按现状可签）')
 
+    # ---- 4b. 审查尺度解析与门禁画像（Gate Resolver，v0.2） ----
+    has_replace = any(e.get('action') == 'replace' for e in edits)
+    has_append = any(e.get('action') == 'append' for e in edits)
+    has_executable_edit = bool(edits) or any(f.get('action') in EDIT_ACTIONS for f in findings)
+    has_related_quotes = any((f.get('related_quotes') or []) for f in findings)
+    outputs_ctx = {
+        'priorities': priorities,
+        'has_related_quotes': has_related_quotes,
+        'has_replace': has_replace,
+        'has_append': has_append,
+        'has_executable_edit': has_executable_edit,
+        'engine_llm': True,
+    }
+    gate_profile = resolve_gate_profile(applicability, {'review_scale': requested_scale}, facts, outputs_ctx)
+    effective_scale = gate_profile['effective_scale']
+    if gate_out is not None:
+        gate_out['effective_scale'] = effective_scale
+        gate_out['gate_profile'] = gate_profile
+
+    if effective_scale == 'deep':
+        for finding in findings:
+            if finding.get('priority') in ('red', 'orange'):
+                opts = finding.get('options') or {}
+                if not (opts.get('fallback') and opts.get('bottom_line')):
+                    errors.append(f"findings[{finding.get('id')}].options: deep 尺度下 red/orange 发现须同时给出 fallback 与 bottom_line（更完整的 A/B-C）")
+        if not cu.get('files_and_precedence'):
+            errors.append('contract_understanding.files_and_precedence: deep 尺度下必须至少一条（无附件/补充协议也须写明“仅见正文，无附件”）')
+        if not assumptions:
+            errors.append('assumptions: deep 尺度下必须至少列一条前提假设（无则写明“无明示假设”并说明）')
+
+    proposed_scale = applicability.get('proposed_scale') or ''
+    accepted = accepted_scale if accepted_scale in SCALES else None
+    if proposed_scale in SCALES and SCALE_RANK[effective_scale] > SCALE_RANK[proposed_scale]:
+        already_accepted = accepted is not None and SCALE_RANK[accepted] >= SCALE_RANK[effective_scale]
+        if not already_accepted:
+            errors.append(f"applicability.proposed_scale: 生效审查尺度已按请求/结构地板/产出特征自动升为 {effective_scale}（高于你的建议 {proposed_scale}）；模型不能降低系统尺度。请按 {effective_scale} 尺度补全方法论结构后重新输出完整 JSON。")
+
     if errors:
         return None, _dedupe(errors)[:60]
 
@@ -746,6 +802,10 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
         'source_text_sha256': text_hash(text),
         'role': role,
         'review_mode': mode,
+        'applicability': applicability,
+        'effective_scale': effective_scale,
+        'scale_triggers': gate_profile['scale_triggers'],
+        'gate_profile': gate_profile,
         'contract_type': cu['contract_type'],
         'type_note': '由 LLM 阅读合同内容后判断；用户类型线索仅作参考',
         'contract_understanding': cu,
@@ -783,10 +843,15 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label=''):
     return result, []
 
 
-def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', out_path=None, emit_docx=False):
-    result, errors = compile_draft(source_file, raw, role, mode, reviewer_label)
+def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', out_path=None, emit_docx=False, requested_scale='auto', accepted_scale=None):
+    gate_out = {}
+    result, errors = compile_draft(source_file, raw, role, mode, reviewer_label, requested_scale, accepted_scale, gate_out)
     if errors:
-        return {'success': False, 'stage': 'validation', 'errors': errors}
+        failure = {'success': False, 'stage': 'validation', 'errors': errors}
+        if gate_out.get('effective_scale'):
+            failure['effective_scale'] = gate_out['effective_scale']
+            failure['gate_profile'] = gate_out.get('gate_profile')
+        return failure
     source = Path(source_file)
     executable = [r for r in result['risks'] if r.get('fix_scope') == 'in']
     report_target = str(Path(out_path).resolve()) if out_path else None
@@ -843,6 +908,7 @@ def main(argv=None):
     p.add_argument('--role', default='通用', choices=list(ROLES))
     p.add_argument('--mode', default='full-fix', choices=list(MODES))
     p.add_argument('--type', dest='ctype', default='')
+    p.add_argument('--scale', dest='review_scale', default='auto', choices=list(REVIEW_SCALES), help='审查尺度请求（默认 auto）')
     r = sub.add_parser('review', help='校验模型输出、形成审查底稿并按需写回')
     r.add_argument('--file', required=True)
     r.add_argument('--role', required=True, choices=list(ROLES))
@@ -852,10 +918,12 @@ def main(argv=None):
     r.add_argument('--emit-docx', action='store_true', help='对通过校验的可执行修订生成真实修订版/清洁版；无修订时只产出底稿')
     r.add_argument('--reviewer-label', default='', help='仅写入底稿的模型/通道来源标注，不含密钥')
     r.add_argument('--type', dest='ctype', default='', help='用户给出的类型线索（仅记录，不替代模型判型）')
+    r.add_argument('--scale', dest='review_scale', default='auto', choices=list(REVIEW_SCALES), help='审查尺度请求（默认 auto）')
+    r.add_argument('--accepted-scale', dest='accepted_scale', default=None, choices=list(SCALES), help='上一轮已告知模型的生效尺度（仅自动升级后的重验使用）')
     args = ap.parse_args(argv)
     try:
         if args.command == 'prompt':
-            out = build_prompt(args.file, args.role, args.mode, args.ctype)
+            out = build_prompt(args.file, args.role, args.mode, args.ctype, args.review_scale)
             print(json.dumps(out, ensure_ascii=False))
             return 0
         raw_text = Path(args.draft).read_text(encoding='utf-8-sig')
@@ -864,7 +932,7 @@ def main(argv=None):
         except Exception as exc:
             print(json.dumps({'success': False, 'stage': 'parse', 'errors': [f'模型输出不是合法 JSON：{exc}']}, ensure_ascii=False))
             return 1
-        summary = review_contract(args.file, raw, args.role, args.mode, args.reviewer_label, args.out, args.emit_docx)
+        summary = review_contract(args.file, raw, args.role, args.mode, args.reviewer_label, args.out, args.emit_docx, args.review_scale, args.accepted_scale)
         print(json.dumps(sanitize(summary), ensure_ascii=False))
         return 0 if summary.get('success') else 1
     except Exception as exc:

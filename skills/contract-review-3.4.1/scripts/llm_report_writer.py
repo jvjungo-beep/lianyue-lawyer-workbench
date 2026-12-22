@@ -50,11 +50,18 @@ def report_lines(result):
               f"- 审查引擎：LLM 主审（{reviewer.get('label', '未标注模型')}）；协议版本 {r.get('review_protocol_version', '')}",
               f"- 审查立场：{r.get('role', '通用')}（模型输出立场：{cu.get('our_role', '未说明')}）",
               f"- 修复模式：{r.get('review_mode', '')}",
+              f"- 审查尺度：生效 {r.get('effective_scale', '—')}；请求 {(r.get('gate_profile') or {}).get('requested_scale', 'auto')}；模型建议 {(r.get('gate_profile') or {}).get('proposed_scale') or '未给'}",
               f"- 审查时间：{r.get('reviewed_at', '')}",
               f"- 原件 SHA-256：{r.get('source_file_sha256', '')}",
               f"- 正文文本 SHA-256：{r.get('source_text_sha256', '')}",
               f"- 送审范围：{(r.get('review_scope') or {}).get('basis', '')}",
               '- 模型自主完成的阶段：交易定位与合同地图（读懂交易） → 三比对、实质审查与场景推演 → 法律分析与风险分级 → 修订起草/A-B-C 方案或追问 → 三种换位自我复核与总体意见。']
+    for trigger in r.get('scale_triggers') or []:
+        lines.append(f"  - 尺度依据（{trigger.get('kind')} → {trigger.get('scale')}）：{trigger.get('reason')}")
+    gate_profile = r.get('gate_profile') or {}
+    if gate_profile:
+        active_ids = [g.get('id') for g in gate_profile.get('active_gates') or [] if g.get('id')]
+        lines.append(f"- 生效门禁 {len(active_ids)} 项：{'、'.join(active_ids)}；always 硬门禁 {len(gate_profile.get('always_gate_ids') or [])} 项（任何尺度不可关闭）")
     lines += ['## 二、内部报告 · 交易定位与合同地图（不写入合同正文；模型判断待核验）',
               f"- 合同类型：{cu.get('contract_type', '未说明')}",
               f"- 判型依据（含名称与实际给付是否一致）：{cu.get('type_reasoning', '未说明')}",

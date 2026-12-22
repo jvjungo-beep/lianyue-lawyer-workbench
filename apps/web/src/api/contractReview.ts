@@ -6,6 +6,7 @@ import type {
   ContractReviewMode,
   ContractReviewRecord,
   ContractReviewRole,
+  ContractReviewScale,
   TempProjectListResponse,
   TempProjectRecord
 } from '@litigation/shared';
@@ -16,6 +17,8 @@ export interface ContractReviewUploadOptions {
   mode: ContractReviewMode;
   /** 默认 llm：模型按技能主审协议自主审查/起草；rules 仅为旧规则筛查辅助/兼容。 */
   reviewEngine?: ContractReviewEngine;
+  /** v0.2 审查尺度请求：auto（默认）/concise/standard/deep。 */
+  reviewScale?: ContractReviewScale;
   contractType?: string;
   tempProjectName?: string;
   clientName?: string;
@@ -37,6 +40,7 @@ async function uploadContractReview(file: File, options: ContractReviewUploadOpt
   form.append('role', options.role);
   form.append('mode', options.mode);
   form.append('reviewEngine', options.reviewEngine || 'llm');
+  form.append('reviewScale', options.reviewScale || 'auto');
   if (options.contractType?.trim()) form.append('contractType', options.contractType.trim());
   if (options.tempProjectName?.trim()) form.append('tempProjectName', options.tempProjectName.trim());
   if (options.clientName?.trim()) form.append('clientName', options.clientName.trim());

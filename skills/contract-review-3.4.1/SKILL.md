@@ -44,6 +44,8 @@ metadata:
 | 存量台账 | 通用视角规则筛查，人工确认履行状态 | 规则引擎批量筛查（`scripts/risk_engine.py` 的 batch 模式） | 固定10列CSV | `references/registry.md` | 项目独立输出目录 |
 | 项目语料 | 显式清单+固定类别摘要 | `scripts/corpus_refresh.py` | `corpus/INDEX.md` | `references/registry.md` | 技能外项目数据目录 |
 
+**审查尺度自适应（v0.2，llm-review/1.3）**：顶层必须给出 `applicability`（`proposed_scale: concise|standard|deep`、`basis`、`characteristics[]`）；模型只提出，系统用 `scripts/review_scale.py` 的 `resolve_gate_profile(...)` 按「请求最低尺度、DOCX 结构地板、模型建议、产出特征（red/orange→至少 standard）」取最高 `effective_scale`，硬不变量 always 不可关闭（when 条件门禁由动作/产出自动触发，deep 追加 S-DEEP 门禁）。`concise` 允许八轴/四模块/履约链/换位简短但不放松证据、方案、通道与写回底线。生效尺度、`scale_triggers[]`、`gate_profile` 写入底稿；升尺度会反馈模型补全后重验。`CLI prompt/review` 支持 `--scale auto|concise|standard|deep`（默认 auto），`review` 另有 `--accepted-scale` 仅用于升尺度重验轮。
+
 ## 工作流程（LLM 主审）
 
 1. **确定立场、模式与范围**：沿用用户本次已明确回答；缺失或含糊时再询问。审查立场决定为哪一方识别不利风险与起草修订；默认 `full-fix`。无法指定立场时可用通用并标明。用户给的合同类型只是线索，LLM 必须根据实际权利义务关系判断类型并在 `type_reasoning` 说明，混合类型可如实说明。没有委托人提供的交易目的、背景、谈判地位、可改幅度时，只能标注推断/未知并通过 `questions`/`assumptions` 披露，不能编造。
@@ -63,9 +65,9 @@ metadata:
 
 ```text
 # 1) 由宿主模型调用：生成带主审协议的系统消息与真实正文块（只读）
-python scripts/llm_review.py prompt --file 合同.docx --role 乙方 --mode full-fix [--type 用户线索]
+python scripts/llm_review.py prompt --file 合同.docx --role 乙方 --mode full-fix [--type 用户线索] [--scale auto|concise|standard|deep]
 # 2) 宿主把模型输出（JSON 文本）写入 draft.json 后校验并写回（新输出路径，不覆盖）
-python scripts/llm_review.py review --file 合同.docx --role 乙方 --mode full-fix --draft draft.json --out 新审查底稿.json --emit-docx --reviewer-label "模型/通道标注"
+python scripts/llm_review.py review --file 合同.docx --role 乙方 --mode full-fix --draft draft.json --out 新审查底稿.json --emit-docx --reviewer-label "模型/通道标注" [--scale auto|concise|standard|deep]
 ```
 
 作为 Agent 自身直接执行本技能时：你本人就是主审 LLM。读取 `references/llm_review_protocol.md` 与 `references/review_methodology.md` 及随任务提供的正文块（或先要求宿主/工具按 `prompt` 提供），自主完成五阶段并把成果写入临时 `draft.json`（不写进技能目录），再运行 `review`。不要把 `risk_engine.py` 的输出、清单勾选数或问题数量当作审查结论/质量。

@@ -7,6 +7,7 @@ import type {
   ContractReviewConversionResponse,
   ContractReviewEngine,
   ContractReviewMode,
+  ContractReviewScale,
   ContractReviewRecord,
   ContractReviewRiskSummary,
   ContractReviewRole,
@@ -78,6 +79,8 @@ export interface SubmitContractReviewInput {
   clientName?: string;
   /** llm（默认）= LLM 按技能主审协议自主审查/起草，脚本只校验定位与写回；rules = 旧关键词规则筛查（仅辅助/兼容，不是主审）。 */
   reviewEngine?: ContractReviewEngine;
+  /** v0.2 审查尺度请求（缺省 auto）。llm 路径由 Skill Gate Resolver 解析 effective_scale。 */
+  reviewScale?: ContractReviewScale;
   onProgress?: (message: string) => void;
 }
 
@@ -86,6 +89,7 @@ const ROLES: readonly ContractReviewRole[] = ['甲方', '乙方', '通用'];
 const MODES: readonly ContractReviewMode[] = ['full-fix', 'partial'];
 // 历史记录可能含 partial（旧版本失败记录）；只有 full-fix 是当前可提交的有通路模式。
 const SUBMITTABLE_MODES: readonly ContractReviewMode[] = ['full-fix'];
+const REVIEW_SCALES: readonly ContractReviewScale[] = ['auto', 'concise', 'standard', 'deep'];
 const SKIP_ITEM_REASON_MAX = 500;
 
 function isTempProjectStateChangedError(error: unknown): boolean {
@@ -238,6 +242,11 @@ function mapReviewRow(row: ReviewRow): ContractReviewRecord {
   const reviewer = reportMeta.reviewer && typeof reportMeta.reviewer === 'object' ? reportMeta.reviewer as Record<string, unknown> : null;
   const reviewerLabel = typeof reviewer?.label === 'string' && reviewer.label.trim() ? reviewer.label.trim() : '';
   const recommendedNextStep = typeof reportMeta.recommended_next_step === 'string' && reportMeta.recommended_next_step.trim() ? reportMeta.recommended_next_step.trim() : '';
+  const gateProfile = reportMeta.gate_profile && typeof reportMeta.gate_profile === 'object' ? reportMeta.gate_profile as Record<string, unknown> : null;
+  const rawRequestedScale = gateProfile?.requested_scale ?? reportMeta.review_scale;
+  const reviewScale: ContractReviewScale | undefined = rawRequestedScale === 'auto' || rawRequestedScale === 'concise' || rawRequestedScale === 'standard' || rawRequestedScale === 'deep' ? rawRequestedScale : undefined;
+  const rawEffectiveScale = reportMeta.effective_scale;
+  const effectiveScale = rawEffectiveScale === 'concise' || rawEffectiveScale === 'standard' || rawEffectiveScale === 'deep' ? rawEffectiveScale : undefined;
   return {
     id: row.id,
     tempProjectId: row.temp_project_id,
@@ -252,6 +261,8 @@ function mapReviewRow(row: ReviewRow): ContractReviewRecord {
     reviewEngine,
     ...(reviewerLabel ? { reviewerLabel } : {}),
     ...(recommendedNextStep ? { recommendedNextStep } : {}),
+    ...(reviewScale ? { reviewScale } : {}),
+    ...(effectiveScale ? { effectiveScale } : {}),
     status,
     ...(row.error ? { error: row.error } : {}),
     risks: mapRiskSummaries(parseJson<unknown[]>(row.risks_json, [])),
@@ -425,6 +436,10 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
     throw new ContractReviewError("审查方式只能是 llm（模型主审，默认）或 rules（旧规则筛查，仅辅助/兼容）", 400, 'CONTRACT_REVIEW_ENGINE_INVALID');
   }
   const engine: ContractReviewEngine = requestedEngine;
+  const requestedReviewScale = input.reviewScale === undefined ? 'auto' : input.reviewScale;
+  if (!REVIEW_SCALES.includes(requestedReviewScale)) {
+    throw new ContractReviewError('审查尺度必须是 auto、concise、standard 或 deep', 400, 'CONTRACT_REVIEW_SCALE_INVALID');
+  }
   const originalName = safeFileComponent(input.fileName || '合同.docx');
   if (path.extname(originalName).toLowerCase() !== '.docx') {
     throw new ContractReviewError('合同审查当前仅接受 .docx 合同（旧 .doc/.wps 请先转换）', 400, 'CONTRACT_FORMAT_INVALID');
@@ -475,7 +490,8 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
         (id, temp_project_id, case_id, role, review_mode, contract_type, status, original_file_name, original_sha256,
          report_json, created_at, updated_at)
        VALUES (?, ?, NULL, ?, ?, ?, 'running', ?, ?, ?, ?, ?)`
-    ).run(reviewId, tempProjectId, role, mode, (input.contractType || '').trim(), originalName, originalSha, JSON.stringify({ review_engine: engine }), now, now);
+    ).run(reviewId, tempProjectId, role, mode, (input.contractType || '').trim(), originalName, originalSha,
+      JSON.stringify({ review_engine: engine, ...(engine === 'llm' ? { review_scale: requestedReviewScale } : {}) }), now, now);
     db.exec('COMMIT');
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch { /* ignore */ }
@@ -498,6 +514,7 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
           role,
           mode,
           contractType: input.contractType,
+          reviewScale: requestedReviewScale,
           reviewerLabel,
           complete: llmCompletion!,
           onAttempt: (attempt, max) => {

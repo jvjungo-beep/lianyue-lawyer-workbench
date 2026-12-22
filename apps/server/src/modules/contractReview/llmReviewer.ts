@@ -3,6 +3,7 @@ import path from 'node:path';
 import { WORKSPACE_ROOT } from '../../config.js';
 import { createModelClient, describeActualModel, getModelRequestDefaults, resolveChatModel } from '../../modelProvider.js';
 import { execFilePython, execPythonAsync } from '../../pythonRuntime.js';
+import type { ContractReviewScale } from '@litigation/shared';
 
 const CONTRACT_SKILL_ROOT = path.join(WORKSPACE_ROOT, 'skills', 'contract-review-3.4.1');
 const LLM_REVIEW_SCRIPT = path.join(CONTRACT_SKILL_ROOT, 'scripts', 'llm_review.py');
@@ -110,9 +111,10 @@ export async function buildContractReviewPrompt(
   sourcePath: string,
   role: string,
   mode: string,
-  contractType?: string
+  contractType?: string,
+  reviewScale: ContractReviewScale = 'auto'
 ): Promise<ReviewChatMessage[]> {
-  const args = ['-B', LLM_REVIEW_SCRIPT, 'prompt', '--file', sourcePath, '--role', role, '--mode', mode];
+  const args = ['-B', LLM_REVIEW_SCRIPT, 'prompt', '--file', sourcePath, '--role', role, '--mode', mode, '--scale', reviewScale];
   if ((contractType || '').trim()) args.push('--type', String(contractType).trim());
   let stdout = '';
   try {
@@ -142,6 +144,7 @@ export interface RunContractReviewModelInput {
   role: string;
   mode: string;
   contractType?: string;
+  reviewScale?: ContractReviewScale;
   reviewerLabel: string;
   complete: ContractReviewCompletion;
   onAttempt?: (attempt: number, maxAttempts: number) => void;
@@ -154,9 +157,13 @@ export interface RunContractReviewModelInput {
  * nothing is silently skipped and no keyword-rule fallback is substituted.
  */
 export async function runContractReviewModel(input: RunContractReviewModelInput): Promise<{ attempts: number; messages: ReviewChatMessage[] }> {
-  const messages = await buildContractReviewPrompt(input.sourcePath, input.role, input.mode, input.contractType);
+  const reviewScale: ContractReviewScale = input.reviewScale || 'auto';
+  const messages = await buildContractReviewPrompt(input.sourcePath, input.role, input.mode, input.contractType, reviewScale);
   let lastRaw = '';
   let feedback = '';
+  // After a validation failure reports the Skill-resolved effective scale, the next
+  // review pass is told to accept that scale (auto-upgrade feedback, SPEC §5.9).
+  let acceptedScale: 'concise' | 'standard' | 'deep' | undefined;
   for (let attempt = 1; attempt <= CONTRACT_REVIEW_MAX_MODEL_ATTEMPTS; attempt += 1) {
     if (attempt > 1) {
       messages.push({ role: 'assistant', content: lastRaw || '（上轮未返回内容）' });
@@ -179,8 +186,10 @@ export async function runContractReviewModel(input: RunContractReviewModelInput)
       '--draft', input.draftPath,
       '--out', input.reportPath,
       '--emit-docx',
-      '--reviewer-label', input.reviewerLabel
+      '--reviewer-label', input.reviewerLabel,
+      '--scale', reviewScale
     ];
+    if (acceptedScale) args.push('--accepted-scale', acceptedScale);
     if ((input.contractType || '').trim()) args.push('--type', String(input.contractType).trim());
     // execPythonAsync discards callback stdout on non-zero exit; validation failures
     // exit 1 but still carry the structured error list on stdout, so capture both.
@@ -208,6 +217,8 @@ export async function runContractReviewModel(input: RunContractReviewModelInput)
       : [];
     const retriable = parsed && parsed.success === false && (parsed.stage === 'validation' || parsed.stage === 'parse') && validationErrors.length > 0;
     if (retriable && attempt < CONTRACT_REVIEW_MAX_MODEL_ATTEMPTS) {
+      const reportedScale = parsed && typeof parsed.effective_scale === 'string' ? parsed.effective_scale : '';
+      if (reportedScale === 'concise' || reportedScale === 'standard' || reportedScale === 'deep') acceptedScale = reportedScale;
       feedback = [
         '上一轮输出未通过合同审查技能的确定性校验，未写入任何修订或报告。',
         '请逐项修正下列问题，然后重新输出完整、严格符合协议的单个 JSON 对象（不要 Markdown 围栏或额外解释）：',

@@ -12,7 +12,7 @@ import {
   listTempProjects,
   submitContractReview
 } from '../modules/contractReview/contractReviewService.js';
-import type { ContractReviewConversionRequest, ContractReviewEngine, ContractReviewMode, ContractReviewRole } from '@litigation/shared';
+import type { ContractReviewConversionRequest, ContractReviewEngine, ContractReviewMode, ContractReviewRole, ContractReviewScale } from '@litigation/shared';
 
 /**
  * 模块 4：合同审查（主页面独立板块 · 方案 B）路由注册入口。
@@ -67,6 +67,8 @@ export function registerContractReviewRoutes(app: FastifyInstance): void {
         mode: (fields.mode || 'full-fix') as ContractReviewMode,
         // 缺省由服务层按 LLM 主审处理；仅显式 rules 才走旧关键词规则辅助路径。
         reviewEngine: (fields.reviewEngine || undefined) as ContractReviewEngine | undefined,
+        // v0.2 审查尺度：缺省 auto（由 Skill 按结构地板/模型建议/产出特征解析）；显式请求为最低尺度。
+        reviewScale: (fields.reviewScale || undefined) as ContractReviewScale | undefined,
         contractType: fields.contractType || undefined,
         tempProjectName: fields.tempProjectName || undefined,
         clientName: fields.clientName || undefined

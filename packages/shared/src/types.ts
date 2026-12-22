@@ -1877,6 +1877,9 @@ export type ContractReviewRole = '甲方' | '乙方' | '通用';
 export type ContractReviewMode = 'full-fix' | 'partial';
 /** llm = LLM 按技能主审协议自主审查/起草，脚本只做定位校验与写回；rules = 旧关键词规则筛查（辅助/兼容，不是主审）。 */
 export type ContractReviewEngine = 'llm' | 'rules';
+/** v0.2 审查尺度请求：auto 由 Skill 按结构地板/模型建议/产出特征解析生效尺度。 */
+export type ContractReviewScale = 'auto' | 'concise' | 'standard' | 'deep';
+export type ContractReviewEffectiveScale = 'concise' | 'standard' | 'deep';
 export type ContractReviewStatus = 'running' | 'succeeded' | 'failed';
 export type TempProjectStatus = 'active' | 'converted';
 export type TempProjectConversionMode = 'link_case' | 'new_retainer';
@@ -1929,6 +1932,10 @@ export interface ContractReviewRecord {
   reviewerLabel?: string;
   /** LLM 主审的结构化下一步建议（待律师核验）：fix_before_signing/negotiate/sign_with_mitigation/sign_as_is/insufficient_information。 */
   recommendedNextStep?: string;
+  /** 请求的审查尺度（v0.2，缺省 auto；历史记录无该字段）。 */
+  reviewScale?: ContractReviewScale;
+  /** Skill Gate Resolver 解析出的生效尺度（报告 gate_profile.effective_scale）。 */
+  effectiveScale?: ContractReviewEffectiveScale;
   status: ContractReviewStatus;
   error?: string;
   risks: ContractReviewRiskSummary[];

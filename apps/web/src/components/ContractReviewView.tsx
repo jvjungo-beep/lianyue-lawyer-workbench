@@ -18,6 +18,7 @@ import type {
   ContractReviewConversionResponse,
   ContractReviewRecord,
   ContractReviewRole,
+  ContractReviewScale,
   TempProjectConversionMode
 } from '@litigation/shared';
 import { api } from '../api';
@@ -43,6 +44,9 @@ const ISSUE_NATURE_LABEL: Record<string, string> = {
 const OPINION_LABEL: Record<string, string> = { explain: '说明', suggest: '建议', question: '疑问', remind: '提醒', warn: '警告' };
 const NEXT_STEP_LABEL: Record<string, string> = {
   fix_before_signing: '先处理阻断/重大事项', negotiate: '需谈判修改', sign_with_mitigation: '缓释后可签', sign_as_is: '按现状可签（待核验）', insufficient_information: '信息不足'
+};
+const REVIEW_SCALE_LABEL: Record<string, string> = {
+  auto: '自动', concise: '简明', standard: '标准', deep: '深度'
 };
 
 function fmtTime(value?: string): string {
@@ -207,6 +211,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   const [file, setFile] = useState<File | null>(null);
   const [role, setRole] = useState<ContractReviewRole>('甲方');
   const [contractType, setContractType] = useState('');
+  const [reviewScale, setReviewScale] = useState<ContractReviewScale>('auto');
   const [tempProjectName, setTempProjectName] = useState('');
   const [clientName, setClientName] = useState('');
   const [reviews, setReviews] = useState<ContractReviewRecord[]>([]);
@@ -273,6 +278,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
         role,
         mode: 'full-fix',
         reviewEngine: 'llm',
+        reviewScale,
         contractType: contractType.trim() || undefined,
         tempProjectName: tempProjectName.trim() || undefined,
         clientName: clientName.trim() || undefined
@@ -400,6 +406,15 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                 </div>
               </div>
               <div>
+                <label className="mb-1 block font-medium text-slate-700">审查尺度（可选；请求只是最低尺度，模型只能建议升高）</label>
+                <select value={reviewScale} onChange={(event) => setReviewScale(event.target.value as ContractReviewScale)} disabled={submitting} className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs">
+                  <option value="auto">自动（推荐）：按结构地板/模型建议/产出特征解析生效尺度</option>
+                  <option value="concise">简明：简单营业/一次性交易，允许方法论字段简写</option>
+                  <option value="standard">标准：完整方法论字段与全部结构门禁</option>
+                  <option value="deep">深度：red/orange 三档方案、文件链与假设等更严</option>
+                </select>
+              </div>
+              <div>
                 <label className="mb-1 block font-medium text-slate-700">合同类型线索（可选；实际类型由模型读合同后判断）</label>
                 <select value={contractType} onChange={(event) => setContractType(event.target.value)} disabled={submitting} className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs">
                   <option value="">不指定（由模型按合同内容判断）</option>
@@ -477,6 +492,11 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                         {selected.reviewEngine === 'llm' && selected.status === 'succeeded' && selected.recommendedNextStep && (
                           <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] text-slate-600" title="模型给出的结构化下一步，待律师核验，不是自动签约许可">
                             模型建议：{NEXT_STEP_LABEL[selected.recommendedNextStep] || selected.recommendedNextStep}
+                          </span>
+                        )}
+                        {selected.reviewEngine === 'llm' && selected.effectiveScale && (
+                          <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] text-slate-600" title="Skill Gate Resolver 按请求/结构地板/模型建议/产出特征取最高尺度；硬门禁不随尺度关闭">
+                            审查尺度：{REVIEW_SCALE_LABEL[selected.effectiveScale] || selected.effectiveScale}
                           </span>
                         )}
                         <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-600">

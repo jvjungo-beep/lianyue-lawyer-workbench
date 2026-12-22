@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from docx import Document
 import llm_review as lr
 import report_writer as rw
+import review_scale as rs
 
 PARAS = [
     '二手设备买卖合同',
@@ -63,6 +64,11 @@ class LlmReviewTests(unittest.TestCase):
         p = PARAS
         b = self.bid
         return {
+            'applicability': {
+                'proposed_scale': 'standard',
+                'basis': '一次性二手设备买卖，正文15块、无表格；付款与违约责任有可执行修订，按标准审查。',
+                'characteristics': ['正文15块、约550字', '一次性设备买卖', '无表格、无附件', '存在可执行替换与新增修订'],
+            },
             'contract_understanding': {
                 'contract_type': '买卖合同（二手设备买卖）',
                 'type_reasoning': '一方转移设备所有权，另一方支付价款，属于买卖合同；不能仅凭文件名称判断。',
@@ -482,6 +488,96 @@ class LlmReviewTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(result['risks'][0]['fix_scope'], 'out')
         self.assertTrue(all(r['origin'] == 'llm' for r in result['risks']))
+
+    def test_gate_resolver_uses_highest_scale_and_never_lets_model_downgrade(self):
+        small = {'block_count': 15, 'char_count': 500, 'table_blocks': 0, 'document_chain_refs': 0}
+        p_concise = rs.resolve_gate_profile({'proposed_scale': 'concise'}, {'review_scale': 'auto'}, small, {'priorities': ['yellow']})
+        self.assertEqual(p_concise['effective_scale'], 'concise')
+        # 产出特征：存在 orange 发现 → 自动至少 standard（模型建议 concise 不得降级）
+        p_output = rs.resolve_gate_profile({'proposed_scale': 'concise'}, {'review_scale': 'auto'}, small, {'priorities': ['orange']})
+        self.assertEqual(p_output['effective_scale'], 'standard')
+        self.assertTrue(any(t['kind'] == 'output' for t in p_output['scale_triggers']))
+        # 用户明确要求 standard：模型建议 concise 不能拉低
+        p_req = rs.resolve_gate_profile({'proposed_scale': 'concise'}, {'review_scale': 'standard'}, small, {'priorities': ['blue']})
+        self.assertEqual(p_req['effective_scale'], 'standard')
+        # 结构地板：40 个正文块达到 standard 地板；130 块达到 deep 地板
+        p_struct = rs.resolve_gate_profile({'proposed_scale': 'concise'}, {'review_scale': 'auto'},
+                                           dict(small, block_count=40), {'priorities': ['blue']})
+        self.assertEqual(p_struct['effective_scale'], 'standard')
+        self.assertTrue(any(t['kind'] == 'structure' for t in p_struct['scale_triggers']))
+        floor_deep, _hits = rs.structure_floor(dict(small, block_count=130, char_count=13000))
+        self.assertEqual(floor_deep, 'deep')
+        # 硬不变量始终在 always 列表；when 条件未成立的 G-07 不启用
+        self.assertIn('G-06', p_struct['always_gate_ids'])
+        p_no_replace = rs.resolve_gate_profile({'proposed_scale': 'standard'}, {'review_scale': 'auto'}, small, {'priorities': ['yellow']})
+        self.assertNotIn('G-07', [g['id'] for g in p_no_replace['active_gates']])
+        p_replace = rs.resolve_gate_profile({'proposed_scale': 'standard'}, {'review_scale': 'auto'}, small,
+                                            {'priorities': ['orange'], 'has_replace': True, 'has_executable_edit': True})
+        self.assertIn('G-07', [g['id'] for g in p_replace['active_gates']])
+        self.assertIn('G-15', [g['id'] for g in p_replace['active_gates']])
+
+    def test_concise_scale_allows_short_method_but_keeps_hard_gates(self):
+        d = self.base_draft()
+        d['applicability'] = {'proposed_scale': 'concise', 'basis': '小额一次性设备买卖，无附件、无表格。',
+                              'characteristics': ['正文15块', '一次性交易', '无附件']}
+        d['findings'] = [f for f in d['findings'] if f['id'] in ('F4', 'F5')]
+        d['edits'] = []
+        result = self.compile_ok(d)
+        self.assertEqual(result['effective_scale'], 'concise')
+        self.assertEqual(result['gate_profile']['effective_scale'], 'concise')
+        self.assertEqual(result['applicability']['proposed_scale'], 'concise')
+        self.assertTrue(all(g['scope'] != 'scale' for g in result['gate_profile']['active_gates']))
+        self.assertIn('G-06', result['gate_profile']['always_gate_ids'])
+        # concise 仍不得伪造证据（硬门禁不随尺度放松）
+        bad = copy.deepcopy(d); bad['findings'][0]['quote'] = '完全编造的引文。'
+        joined = self.assert_invalid(bad, '不是 block_ids 所指原文的逐字摘录')
+        self.assertNotIn('concise', joined.lower())
+
+    def test_auto_upgrade_from_concise_requires_review_round_then_accepts(self):
+        d = self.base_draft()
+        d['applicability']['proposed_scale'] = 'concise'
+        gate_out = {}
+        result, errors = lr.compile_draft(self.source, d, '乙方', 'full-fix', '测试模型桩', gate_out=gate_out)
+        self.assertIsNone(result)
+        joined = '\n'.join(errors)
+        self.assertIn('自动升为 standard', joined)
+        self.assertEqual(gate_out['effective_scale'], 'standard')
+        # review_contract 的失败响应也带上生效尺度，Node 据此在下一轮传 --accepted-scale
+        failure = lr.review_contract(str(self.source), d, '乙方', 'full-fix', '测试模型桩')
+        self.assertFalse(failure['success'])
+        self.assertEqual(failure['effective_scale'], 'standard')
+        # 同一草稿在已接受 standard 的重验轮次通过（模型仍可保留 concise 的建议）
+        result2, errors2 = lr.compile_draft(self.source, d, '乙方', 'full-fix', '测试模型桩', accepted_scale='standard')
+        self.assertEqual(errors2, [])
+        self.assertEqual(result2['effective_scale'], 'standard')
+        self.assertEqual(result2['gate_profile']['proposed_scale'], 'concise')
+
+    def test_deep_scale_enables_extra_gates_without_disabling_always_gates(self):
+        d = self.base_draft()
+        d['applicability'] = {'proposed_scale': 'deep', 'basis': '长期复杂交易，涉及担保与多份附件。',
+                              'characteristics': ['多阶段履行', '含担保安排', '含附件文件链']}
+        result = self.compile_ok(d)
+        self.assertEqual(result['effective_scale'], 'deep')
+        ids = [g['id'] for g in result['gate_profile']['active_gates']]
+        for wanted in ('S-DEEP-01', 'S-DEEP-02', 'S-DEEP-03', 'G-06', 'G-11'):
+            self.assertIn(wanted, ids)
+        no_bottom = copy.deepcopy(d); del no_bottom['findings'][0]['options']['bottom_line']
+        self.assert_invalid(no_bottom, 'deep 尺度下 red/orange 发现须同时给出 fallback 与 bottom_line')
+        no_files = copy.deepcopy(d); no_files['contract_understanding']['files_and_precedence'] = []
+        self.assert_invalid(no_files, 'deep 尺度下必须至少一条')
+        no_assumptions = copy.deepcopy(d); no_assumptions['assumptions'] = []
+        self.assert_invalid(no_assumptions, 'deep 尺度下必须至少列一条前提假设')
+
+    def test_invalid_applicability_and_prompt_scale_parameter(self):
+        d = self.base_draft(); d['applicability'] = {'proposed_scale': 'huge', 'basis': '', 'characteristics': []}
+        joined = self.assert_invalid(d, 'applicability.proposed_scale')
+        self.assertIn('applicability.basis', joined)
+        self.assertIn('applicability.characteristics', joined)
+        prompt = lr.build_prompt(self.source, '乙方', 'full-fix', '设备买卖', 'deep')
+        user = prompt['messages'][1]['content']
+        self.assertIn('review_scale（审查尺度', user)
+        self.assertIn('applicability', user)
+        self.assertEqual(prompt['context']['review_scale'], 'deep')
 
 
 if __name__ == '__main__':

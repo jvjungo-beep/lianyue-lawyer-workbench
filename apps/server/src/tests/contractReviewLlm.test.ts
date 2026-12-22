@@ -62,6 +62,11 @@ function baseDraft(): Record<string, unknown> {
   const p = LINES;
   const b = (i: number) => BID(LINES[i]);
   return {
+    applicability: {
+      proposed_scale: 'standard',
+      basis: '一次性设备买卖，正文15块、无表格；付款与违约责任有可执行修订，按标准审查。',
+      characteristics: ['正文15块', '一次性设备买卖', '无表格、无附件', '存在可执行修订']
+    },
     contract_understanding: {
       contract_type: '买卖合同（二手设备买卖）',
       type_reasoning: '一方转移设备所有权，另一方支付价款，属于买卖合同；不能仅凭文件名称判断，名实相符。',
@@ -215,6 +220,8 @@ test('LLM 主审默认路径：HTTP 上传由模型按技能协议产出结构�
   assert.equal(risks[3].action, 'advice_only');
   assert.equal(risks[3].priority, 'blue');
   assert.equal(review.recommendedNextStep, 'negotiate');
+  assert.equal(review.reviewScale, 'auto');
+  assert.equal(review.effectiveScale, 'standard');
   assert.equal(calls.length, 1, '合法模型输出一次通过，不需要重试');
   assert.equal(calls[0][0].role, 'system');
   assert.match(calls[0][0].content, /读懂交易/);
@@ -383,6 +390,13 @@ test('模型通道不可用或无效引擎：明确拒绝且不创建临时项�
   assert.equal(badFormatWhileUnavailable.statusCode, 400);
   assert.equal(badFormatWhileUnavailable.code, 'CONTRACT_FORMAT_INVALID');
   assert.equal(tempCount(), before, 'G-01 输入校验先于 G-02 模型预检：格式错误报 400，不报模型不可用 503，也不建记录');
+  const invalidScale = await submitContractReview({
+    fileName: 'invalid-scale.docx', buffer: await makeContract(), role: '甲方', mode: 'full-fix', reviewScale: 'extreme' as never
+  }).then(() => null, (error) => error);
+  assert.ok(invalidScale instanceof ContractReviewError);
+  assert.equal(invalidScale.statusCode, 400);
+  assert.equal(invalidScale.code, 'CONTRACT_REVIEW_SCALE_INVALID');
+  assert.equal(tempCount(), before);
   __setContractReviewCompletionForTests(undefined);
   const invalidEngine = await submitContractReview({ fileName: 'bad-engine.docx', buffer: await makeContract(), role: '甲方', mode: 'full-fix', reviewEngine: 'auto' as never }).then(() => null, (error) => error);
   assert.ok(invalidEngine instanceof ContractReviewError);
@@ -434,4 +448,48 @@ test('G-15：声明的修订版/清洁版 DOCX 不存在时映射为 422 输出�
   } finally {
     fs.rmSync(outputRoot, { recursive: true, force: true });
   }
+});
+
+test('审查尺度：模型建议 concise 但产出含 orange 时自动升 standard 并反馈重验，最终记录生效尺度', async () => {
+  const draft = baseDraft();
+  (draft.applicability as Record<string, unknown>).proposed_scale = 'concise';
+  const calls: ReviewChatMessage[][] = [];
+  __setContractReviewCompletionForTests(async (messages) => {
+    calls.push(messages.map((m) => ({ ...m })));
+    return draftText(draft);
+  });
+  const record = await submitContractReview({ fileName: 'scale-upgrade.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix' });
+  assert.equal(record.status, 'succeeded');
+  assert.equal(record.reviewScale, 'auto');
+  assert.equal(record.effectiveScale, 'standard');
+  assert.equal(calls.length, 2, '第一次因尺度自动升级退回，第二次按已接受尺度重验');
+  assert.match(calls[0][1].content, /review_scale（审查尺度/);
+  assert.match(calls[1][calls[0].length + 1].content, /自动升为 standard/);
+  const report = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/download?kind=report` });
+  const data = report.json().data as Record<string, unknown>;
+  assert.equal(data.effective_scale, 'standard');
+  const profile = data.gate_profile as Record<string, unknown>;
+  assert.equal(profile.requested_scale, 'auto');
+  assert.equal(profile.proposed_scale, 'concise');
+  assert.ok(Array.isArray(profile.always_gate_ids));
+});
+
+test('审查尺度：请求 concise 且无红橙发现时生效 concise，记录 gate_profile', async () => {
+  const draft = baseDraft();
+  (draft.applicability as Record<string, unknown>).proposed_scale = 'concise';
+  draft.findings = (draft.findings as Array<Record<string, unknown>>).filter((f) => f.id === 'F4' || f.id === 'F5');
+  draft.edits = [];
+  draft.questions = [];
+  __setContractReviewCompletionForTests(async () => draftText(draft));
+  const record = await submitContractReview({ fileName: 'scale-concise.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix', reviewScale: 'concise' });
+  assert.equal(record.status, 'succeeded');
+  assert.equal(record.reviewScale, 'concise');
+  assert.equal(record.effectiveScale, 'concise');
+  const report = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/download?kind=report` });
+  const data = report.json().data as Record<string, unknown>;
+  assert.equal(data.effective_scale, 'concise');
+  const profile = data.gate_profile as Record<string, unknown>;
+  assert.equal(profile.effective_scale, 'concise');
+  assert.ok((profile.always_gate_ids as string[]).includes('G-06'), '硬不变量在 concise 下仍为 always');
+  assert.equal((profile.active_gates as Array<Record<string, unknown>>).some((g) => g.scope === 'scale'), false);
 });
