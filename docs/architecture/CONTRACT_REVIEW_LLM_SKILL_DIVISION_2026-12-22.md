@@ -118,3 +118,6 @@
 > v0.3-draft（2026-12-22 后续）：已按用户同意完成 SPEC 对照复核并落地 §16 情况 B（尺度自适应/Gate Resolver，`llm-review/1.3`、`review_scale.py`），修 3 处实现缺陷；§5.10 分段加载（情况 C）仍未实现。
 
 > v0.4 情况 C（2026-12-22 后续）：已实现长合同 `document_manifest` + 逐段 map→全局合议 + 分段校验，以及报告分节存储/`internal_report_manifest.json`/按需加载 API/UI；模型单次输出超限的多 part 生成仍未实现。
+
+
+> v0.5 情况 E 首项（2026-12-22 后续）：新增 `GET /api/contract-reviews/:id/report-data` 与 `InternalReportView.tsx` 人类可读内部报告全文页面（只读、不写 DOCX）；用户决定模型单次输出超限的多 part 生成暂不做，仅 `finish_reason=length` 口子提示。

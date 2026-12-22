@@ -114,3 +114,15 @@
 4. **报告分节**：新增 `scripts/report_parts.py`：把已脱敏完整底稿按逻辑单元拆成 `report_parts/part-XX.json` + `internal_report_manifest.json`（part 含 `part_id/index/scope/title/block_ids/content_sha256/file_name/required`；`full_report_sha256` 为整份底稿规范化哈希）；`verify_report_parts` 检查齐全/顺序/指纹/合并一致；`stage_report_parts` 与报告同批 `publish_bundle` 原子发布；完整 `审查底稿.json` 保留。新 API：`GET /api/contract-reviews/:id/report-manifest`、`GET /api/contract-reviews/:id/report-parts/:index`（索引/文件名校验、路径防逃逸）；UI 新增“内部报告分节加载”按钮/part 展示。共享 web api 新增 `getReportManifest/getReportPart`。
 5. **实测**：`pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **646/646**、Web **125/125**、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS；技能定向 **71/71**（`test_llm_review` **26/26**，v0.4 +5：document_manifest、分段 prompt、分段校验、report parts、挂载 manifest）；Node `contractReviewLlm.test.ts` **11/11**（+长合同 2 段 map→全局合议→全文校验→report manifest/part API）；`skill_selftest` errors=0。全部为桩/合成。
 6. **未做/边界**：模型单次输出超上限时的多 part 模型生成（当前最终合议仍一次输出完整协议 JSON，超限按原失败语义）；按需重读任一段原文的交互；真实模型 A2、Chrome、Word/WPS 桌面未验。未 push/未合并 main/未打 tag/未重启 3090；本地提交见 git log。SPEC 已升 v0.4-draft。
+
+
+## 十二、情况 E 首项：人类可读内部报告全文页面 + 多 part 生成按用户决定暂不做（2026-12-22 13:xx，最新）
+
+1. **用户决定（2026-12-22）**：模型单次输出超上限的多 part 生成**不做**——“只需要留个口子提示就行了，这种输出过长的情况很罕见”。实现：`llmReviewer.ts` 的 `finish_reason=length` 错误信息提示“当前版本不自动拆分多次生成（该口子预留）；请改用输出上限更高的模型或缩小审查范围后重试”；SPEC §5.10/§13.3 记录暂不做。
+2. **人类可读内部报告全文页面（v0.5）**：
+   - 服务端新增 `getContractReviewReportData(reviewId)` + `GET /api/contract-reviews/:id/report-data`，返回 `{data, sha256}`（与 `download?kind=report` 同一文件、同 SHA）。
+   - 新增 `apps/web/src/components/InternalReportView.tsx`：只读弹层全文，展示合同地图/八轴/四模块/履约链/时间金额文件链、发现（优先级/模块/性质/意见/证据/分析/约定后果/法定分析/候选依据/建议/A-B-C）、拟写入合同修订版的条款文本（单列）、三种换位复核/追问/假设/未审、总体意见、审查尺度/触发依据/门禁画像；顶部明确“内部报告不写入合同正文；只有拟写入合同修订版的条款文本进入 DOCX”。
+   - `ContractReviewView.tsx` 在 LLM 成功且 reportAvailable 时显示“查看内部审查报告全文（待核验）”按钮（按需 fetch report-data），加载失败显示错误；弹层状态随选中记录切换重置。`api.getReportData` 新增。
+   - 新增 web `internalReportView.test.ts`（用 static markup 断言关键字段），并在 `contractReviewLlm.test.ts` 断言 report-data 的 data/sha 与下载一致。
+3. **实测**：`pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **646/646**、Web **126/126**、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS；技能定向 **71/71**（test_llm_review 26）；Node contractReviewLlm **11/11**；`skill_selftest` errors=0。仍全为桩/合成。
+4. **仍未做**：A2 真实模型（工作台文本模型 key 未配置，`resolveContractReviewCompletion` blocked）；A3 浏览器自动化验收、A4 Word/WPS 桌面、A5 真实业务验收；参数补全交互（情况 E 另一项）未评审/未实现；内部报告的独立 HTML/Markdown 导出格式未做；分段按需重读原文交互未做。未 push / 未 tag / 未重启 3090。

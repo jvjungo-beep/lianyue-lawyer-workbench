@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 文档编号 | M4-SPEC-001 |
-| 版本 | **v0.4-draft（v0.3 复核/情况 B + 情况 C 部分实现：长合同输入分段与报告分节已落地待真实模型验证；模型多 part 生成未实现）** |
+| 版本 | **v0.5-draft（v0.4 基础 + 情况 E 首项：人类可读内部报告全文页面已落地；多 part 生成按用户决定暂不做，仅留口子提示）** |
 | 日期 | 2026-12-22 |
 | 状态 | 草案；不是已验收基线、不是正式发布版本；不构成对外法律意见或签约许可 |
 | 适用分支 | `integration/b-side-on-v0.147`（WIP；本轮本地提交见 `git log`；未推送/未合并 main/未打 tag/未重启 3090） |
@@ -20,6 +20,7 @@
 | v0.2-draft | 2026-12-22 | 记录用户评审口径：①同意 LLM 路径 D-D3 新口径（有修订才要求真修订痕迹；仅追加不强制 w:del；无修订只交底稿）；②简单合同允许方法论字段简写，不搞一刀切重表单；③真实模型输出/长合同采取分段加载、分段生成/交付，不压缩分析；④门禁不是人工加减，改为按审查尺度/动作/产出自动匹配适用，硬不变量不可豁免；⑤后续范围分情况优先，不设固定一刀切顺序；⑥独立 JSON Schema、审计耗时/尝试次数字段、模型草稿保留周期等以后做（后置）。相应新增 §5.9/§5.10、§7.4、§8.5、§13.3，并更新 §13–§16；**这些新增机制是目标设计，当前代码未实现**（当前实现仍为 v0.1 统一完整字段+单次调用）。 |
 | v0.3-draft | 2026-12-22 | ①按对照代码复核修订事实性错漏（§4.2 顺序、§5.6 隐私文案、§7.1 judgment→assessment/quote 口径/上限、§8.2 G-08/G-12、§11.2 返回体、§11.4 状态桶等）；②修三处实现缺陷（UI“仅本地处理”文案、缺失 DOCX 的 422 映射、输入校验先于模型预检）；③按 §16 情况 B 落地：`applicability`、`reviewScale`、`effective_scale`、`scale_triggers`、`gate_profile`、Gate Resolver（`review_scale.py`）、concise/deep 尺度门禁与自动升级反馈重验；协议升 `llm-review/1.3`，新增测试。§5.10 分段加载（情况 C）仍未实现。 |
 | v0.4-draft | 2026-12-22 | 情况 C 主要部分落地：`long_contract.py` document_manifest（按真实块边界切分不重不漏）、逐段 map→全局合议（分段 prompt/校验/命名空间）、segments 状态与草稿私有落盘、final 全量 compile 校验；`report_parts.py` 分节 + `internal_report_manifest.json`（content_sha256/full_report_sha256/block_ids）与报告同批原子发布，新增 report-manifest/report-parts API 与 UI 按需加载。未做：模型单次输出超限时的多 part 生成；真实模型/浏览器/桌面未验。 |
+| v0.5-draft | 2026-12-22 | ①情况 E 首项：新增 `GET /api/contract-reviews/:id/report-data`（与下载同文件/SHA 的完整脱敏底稿 data）与 `InternalReportView.tsx` 人类可读内部报告全文页面（合同地图/八轴/履约链、发现与 A-B-C、拟写入条款、复核/追问/假设/未审、总体意见、尺度与门禁画像；只读、不写 DOCX）；UI 增加“查看内部审查报告全文（待核验）”按钮与弹层；新增 web 渲染测试与 report-data 断言。②用户 2026-12-22 决定：模型单次输出超上限的多 part 生成**不做**，只在 `finish_reason=length` 的错误信息留口子提示并明确失败（§5.10/§13.3）。 |
 
 ## 1. 背景、目标与非目标
 
@@ -177,6 +178,7 @@
 - FR-4-06-05 隐私提示必须如实说明正文会发往当前配置的文本模型通道（受隐私模式约束，本地/云端取决于配置），不得宣称“只在本机技能处理、不发模型”；法条/引文校验与文档写回在本机脚本。
 - FR-4-06-06 入口位置按用户决定；当前保持隐藏：首页仅非可点提示，不恢复顶栏快捷按钮/卡片，保留 `/?view=contract` 隐藏验收直链。
 - FR-4-06-07 LLM 成功记录显示生效审查尺度徽标（简明/标准/深度）；提交表单可传 `reviewScale`（缺省 auto）。
+- FR-4-06-08 LLM 成功记录提供“查看内部审查报告全文（待核验）”入口：按需请求 `GET /api/contract-reviews/:id/report-data`，用只读 `InternalReportView` 展示已脱敏完整底稿（合同地图/八轴/履约链、发现与 A/B/C、拟写入条款、复核/追问/假设/未审、总体意见、尺度与门禁画像）；页面明确标注内部报告不写入合同正文、只作为律师内部工作底稿；不把内部分析复制进 DOCX。
 
 ### 5.7 FR-4-07 临时项目与转正（D-D4）
 
@@ -209,7 +211,7 @@
    - `standard`：完整方法论字段（§7 基线）；`deep` 追加可机械校验的门禁（`GATE_DEFINITIONS`）：S-DEEP-01 每个 red/orange 的 options 必须同时有 `fallback` 与 `bottom_line`；S-DEEP-02 `files_and_precedence` 至少一条；S-DEEP-03 `assumptions` 至少一条。更细的分段/跨文件链/逐项分析仍由协议引导。
 5. **门禁自动适用**：声明式 `GATE_DEFINITIONS`（`scripts/review_scale.py`，gate-meta/1）标注每门禁 `scope=always|when|scale`、条件/最小尺度/阶段/版本；`resolve_gate_profile` 生成 `gate_profile`：`effective_scale`、`requested_scale`、`proposed_scale`、`scale_triggers`、`always_gate_ids`、`active_gates[{id,title,scope,phase,reason,version}]`、`inactive_gate_ids`、`structure_facts`。`when` 由本轮真实产出自动判断（如 `has_replace`→G-07、`has_related_quotes`→G-06a、`has_executable_edit`→G-08/G-12/G-13、outcome→G-15/G-17/G-18/G-19/G-20）；`always` 任何尺度不可关闭。
 
-### 5.10 FR-4-10 长合同/长输出的分段读取、分段生成与分段加载（v0.4 已实现情况 C 主要部分：输入分段 + 报告分节；模型多 part 生成未实现）
+### 5.10 FR-4-10 长合同/长输出的分段读取、分段生成与分段加载（v0.4 已实现情况 C 主要部分：输入分段 + 报告分节；多 part 生成用户决定暂不做、仅留口子提示）
 
 **需求**：真实模型输出过长或合同过长时，采用**分段加载/分段生成/分段交付**，而不是压缩、截断或把完整分析摘要掉。
 
@@ -230,7 +232,7 @@
 - `llm_review.py` 新增 CLI：`manifest`；`segment-prompt --manifest M --segment-index i`（user 只含本段正文块 + manifest 摘要）；`synthesis-prompt --manifest M --segment-results R`（manifest + 全部段结果，要求完整协议 JSON）；`segment-validate`（检查 segment_id/摘要、ID 段命名空间 `S01-`、block_ids/quote 仅限本段逐字唯一、edits 引用本段 finding）。`review --manifest M` 成功时在底稿写入 `document_manifest` / `segmentation`。
 - Node `runContractReviewModel`：先取 manifest；`segment_count>1` 时逐段调模型（每段最多 3 次校验反馈，私有保存 `segments/<seg>.draft.json`、`.result.json`、`state.json`，失败可重试）→ `segments/segment_results.json` → 全局合议 → 进入原 3 次 `review` 校验循环（带 `--manifest`）。短合同走原单 prompt 路径（`segment_count=1`，不写 `document_manifest`）。最终 findings/edits 仍由全量 `compile_draft` 校验。
 - 报告分节：`scripts/report_parts.py` 把已脱敏完整底稿按逻辑单元（合同地图/尺度、findings 分块、edits+outcome、复核/追问/总体意见、risks）拆成 `report_parts/part-XX.json` + `internal_report_manifest.json`（part 的 `part_id/index/scope/title/block_ids/content_sha256/file_name/required`，`full_report_sha256` 为整份底稿规范化哈希）；`verify_report_parts` 检查齐全、顺序、指纹及合并后一致；`review_contract` 用 `stage_report_parts` 与报告同批原子发布，完整 `审查底稿.json` 继续保留（兼容）。新增 `GET /api/contract-reviews/:id/report-manifest` 与 `/api/contract-reviews/:id/report-parts/:index`；UI 增加“内部报告分节加载”按钮并按 part 获取展示。
-- **仍未实现**：当模型单次输出超上限时的多 part 模型生成（当前最终合议仍一次输出完整协议 JSON，超限按原失败语义）；分段“可按需重新加载任一段原文/相邻条款”的交互、跨段编辑计划专项测试、真实模型/浏览器/桌面验收。
+- **用户决定（2026-12-22）**：模型单次输出超上限时的多 part 生成**暂不做**——保留口子：`finish_reason=length` 时明确失败，并在错误信息提示“当前版本不自动拆分多次生成（该口子预留）；请改用输出上限更高的模型或缩小审查范围后重试”。尚未做：分段「按需重读原文」交互、跨段编辑计划专项测试、真实模型/浏览器/桌面验收。
 
 ## 6. LLM 方法论执行规范（报告内容）
 
@@ -353,7 +355,7 @@
 - 示例：`revised` ✅“乙方应于设备验收合格后3个工作日内一次性支付全部价款人民币12,000元。”；❌“橙色/高：付款期限不明确，建议修订为……因为……A/B/C……”。
 - 推断的交易目的/交易模式/谈判地位不得写成鉴于条款或标的条款；确需写入的只能是有真实依据的合同安排。
 
-### 7.4 v0.2 目标扩展：尺度声明、门禁匹配与分段完整性字段（v0.4：尺度/GateResolver + 长合同分段/报告分节已实现；模型多 part 生成未实现）
+### 7.4 v0.2 目标扩展：尺度声明、门禁匹配与分段完整性字段（v0.4：尺度/GateResolver + 长合同分段/报告分节已实现；多 part 生成按用户决定暂不做）
 
 - 顶层 `applicability`（必填）：模型提出 `proposed_scale`/`basis`/`characteristics`；编译结果另存 `effective_scale`、`scale_triggers[]`（request/structure/model/output）与 `gate_profile`，供报告与验收追溯。
 - 门禁匹配记录：每次编译把 `gate_profile` 写入底稿：`effective_scale`、`requested_scale`、`proposed_scale`、`scale_triggers`、`always_gate_ids`、`active_gates[{id,title,scope,phase,reason,version}]`、`inactive_gate_ids`、`structure_facts`；报告/审计可见，避免“哪些门禁被悄悄关掉”不可查（v0.3 已实现，`scripts/review_scale.py`）。
@@ -491,6 +493,7 @@
 | `GET /api/contract-reviews?tempProjectId=&caseId=` | 列表，倒序；返回 `{reviews: ContractReviewRecord[]}`（不是裸数组）；不暴露内部绝对路径 |
 | `GET /api/contract-reviews/:id` | `{review,tempProject}`，不存在 404 |
 | `GET /api/contract-reviews/:id/download?kind=redline|clean|report` | 只允许 succeeded 且文件存在；LLM 无修订时 redline/clean 404；响应带 `X-Contract-Artifact-Sha256`、`Cache-Control:no-store`、Content-Disposition 中文文件名 |
+| `GET /api/contract-reviews/:id/report-data` | 返回完整脱敏审查底稿 `{data, sha256}`（与 `download?kind=report` 同一文件、同 SHA 校验；人类可读报告页面使用，不写入合同正文） |
 | `GET /api/contract-reviews/:id/report-manifest` | 内部底稿分节清单（`internal_report_manifest.json`；含 parts 的 index/scope/title/block_ids/content_sha256 与 full_report_sha256）；仅 succeeded + LLM 记录有 |
 | `GET /api/contract-reviews/:id/report-parts/:index` | 按需返回第 index 节 `{manifest, part, payload}`；索引/文件名/路径/JSON 校验；不存在 404，路径逃逸 422 |
 | `GET /api/temp-projects` | 临时项目列表（含 reviewCount）；返回 `{tempProjects: TempProjectRecord[]}` |
@@ -527,11 +530,11 @@
 | NFR-02 安全 | 提示词明确合同正文是不可信数据，不执行合同内指令；本地 Python 不联网；API 路径防穿越；下载 no-store；不执行模型生成的代码。 | 已实现基本边界；真实模型提示注入鲁棒性待评估。 |
 | NFR-03 完整性 | 原件只读 + SHA 前后校验；原子输出不覆盖；清洁版全 XML part 接受修订/去批注；回读校验。 | 已实现并有回归。 |
 | NFR-04 可靠性/失败关闭 | 模型不可用、输出非法、工具失败均明确失败/反馈；不静默跳过；启动清理遗留 running。 | 已实现 WIP。 |
-| NFR-05 性能/SLA | 当前 prompt 脚本 30s、review/写回 180s；模型调用依赖 SDK；长合同输入采用分段 map→全局合议（v0.4），报告分节存储/按需加载；超容量明确失败；超时/token 成本尚未定正式 SLO。 | **输入分段与报告分节已实现（桩测）；模型多 part 生成未实现；SLO 待真实模型实测**。 |
+| NFR-05 性能/SLA | 当前 prompt 脚本 30s、review/写回 180s；模型调用依赖 SDK；长合同输入采用分段 map→全局合议（v0.4），报告分节存储/按需加载；超容量明确失败；超时/token 成本尚未定正式 SLO。 | **输入分段与报告分节已实现（桩测）；多 part 生成用户决定暂不做（仅口子提示）；SLO 待真实模型实测**。 |
 | NFR-06 兼容/WPS/Word | 生成合法 OOXML 修订/批注/清洁版有单元与结构测试；桌面显示与逐项接受拒绝未验。 | **未验收**。 |
 | NFR-07 可观测/审计 | 错误码、review状态、label、协议版本、SHA、返回值可追溯；`gate_profile/effective_scale/scale_triggers` 已写入底稿（v0.3）；尝试次数/耗时持久化后置。 | 已实现尺度审计；尝试/耗时/成本字段以后做。 |
 | NFR-08 可维护/版本 | 协议/方法手册/registry/revision_contract/CHANGELOG/_meta与代码同步；skill_selftest errors=0；JSON 输出现靠手写校验。 | 已同步；独立 JSON Schema 文件以后做。 |
-| NFR-09 尺度/分段适配（v0.2） | 简单合同简写但硬门禁不降；复杂/长/高风险自动升标准/深审；分段保留全部原文/证据/报告内容，不压缩丢信息。 | **尺度/Gate Resolver（v0.3）、长合同输入分段与报告分节（v0.4）已实现（桩测）；模型多 part 生成未实现；真实模型未验证**。 |
+| NFR-09 尺度/分段适配（v0.2） | 简单合同简写但硬门禁不降；复杂/长/高风险自动升标准/深审；分段保留全部原文/证据/报告内容，不压缩丢信息。 | **尺度/Gate Resolver（v0.3）、长合同输入分段与报告分节（v0.4）、人类可读内部报告页面（v0.5）已实现（桩测）；多 part 生成用户决定暂不做；真实模型未验证**。 |
 
 ## 13. 实现状态与差距
 
@@ -546,17 +549,18 @@
 - **v0.3（情况 B）**：审查尺度自适应/Gate Resolver——`applicability`（必填）、请求 `reviewScale`、`effective_scale`、`scale_triggers`、`gate_profile`、`concise/standard/deep`、deep 追加 S-DEEP-01/02/03、自动升级反馈重验（`--accepted-scale`）；协议 `llm-review/1.3`；`review_scale.py` 及 5 个 Python 新测 + 2 个 Node 尺度测试。
 - **v0.3 复核修复**：UI 隐私提示不再称“仅本地处理”；缺失 redline/clean DOCX 映射 422（不再 500）；G-01 输入校验先于 G-02 模型预检（坏格式/空/超大不被 503 覆盖）；§11.4 状态桶/§11.2 返回体等 SPEC 文字勘误。
 - **v0.4（情况 C 主要部分）**：`long_contract.py` document_manifest + 逐段 map/全局合议/分段校验与 `segments` 私有状态；`report_parts.py` 分节 + `internal_report_manifest.json` + report-manifest/report-parts API + UI 按需加载；Node 分段编排（`runContractReviewModel`）、`review --manifest`、`CONTRACT_LLM_SEGMENT_INVALID`。新增 Python 5 项、Node 1 项测试。
+- **v0.5（情况 E 首项）**：新增 `GET /api/contract-reviews/:id/report-data`（完整脱敏底稿 data + SHA，与下载一致）与 `InternalReportView.tsx` 人类可读内部审查报告全文页面；`ContractReviewView.tsx` 增加“查看内部审查报告全文（待核验）”按钮/弹层，覆盖合同地图/八轴/履约链、发现与 A/B/C、拟写入条款、复核/追问/假设/未审、总体意见与尺度门禁画像。新增 web `internalReportView.test.ts` 1 项与 report-data 断言。
 
 ### 13.2 尚未实现/未验证（不得宣称已具备）
 
 1. **审查尺度自适应/门禁自动匹配（§5.9、§8.5）**：v0.3 已实现情况 B（`review_scale.py` / `applicability` / `reviewScale` / `gate_profile` / concise、deep 门禁 / 自动升级重验），桩测通过；**阈值校准与真实模型遵循率未验证**，A2 仍待做。
-2. **长合同/长输出分段读取、分段生成与分段加载（§5.10）**：v0.4 已实现长合同输入分段 map→全局合议、`document_manifest`、`segments` 私有状态、报告分节 manifest/parts/API/UI 按需加载与完整性校验。**仍未实现**：模型单次输出超限时的多 part 模型生成、按需重读原文交互；真实模型未验。
+2. **长合同/长输出分段读取、分段生成与分段加载（§5.10）**：v0.4 已实现长合同输入分段 map→全局合议、`document_manifest`、`segments` 私有状态、报告分节 manifest/parts/API/UI 按需加载与完整性校验。**用户 2026-12-22 决定**：模型单次输出超限时的多 part 生成暂不做（`finish_reason=length` 仅留口子提示、明确失败）；按需重读原文交互、真实模型未验。
 3. **真实模型与真实质量**：所有模型调用为测试桩；真实模型对完整 schema/简写 schema 的遵循率、通道隔离语义、八轴等是否机械填充、拒绝率/重试收益、延迟/token 成本均未知；v0.3 尺度/GateResolver 只有桩测，无真实模型测试。
 4. **真实浏览器 UI 验收**：旧 `ui-contract-flow.mjs`、`ui-contract-real-samples.mjs` 未适配 LLM 主审/新文案/新条件；v0.3 加了 `reviewScale` 选择与生效尺度徽标，但无浏览器自动化验收（仅有源码断言测试）；历史 72/72、55/55、9/9 等只针对旧规则或旧 UI，不得作当前验收。
 5. **Word/WPS 桌面**：未做逐项接受/拒绝、目视版式、打印保存、真实桌面兼容验收（历史 OOXML 结构测试不等同桌面验收）。
 6. **真实业务验收**：未用真实/脱敏已签合同由律师评阅；未做法律现行性/适用/公平性/举证核验。
 7. **参数补全交互**：缺少生产 UI/API“逐项补参数→预览→确认计划→写回”；当前未知事实仍主要靠 `questions` 追问和 `advice_only`。是否/何时做按 §16 分情况决定。
-8. **内部报告全文页面/分段加载**：当前 UI 仅摘要卡片 + 整份 JSON 下载；尚无人类可读内部报告的独立正式页面/下载格式与分节按需加载（脚本可渲染 Markdown/HTML 但未接入产品）。是否先做按 §16 分情况决定。
+8. **内部报告全文页面/分段加载**：v0.4 已有分节 manifest/parts API 与按需 JSON part 展示；v0.5 已新增 `GET /api/contract-reviews/:id/report-data` 与 `InternalReportView.tsx` 人类可读全文页面（只读、待律师核验、不写入合同）。仍无独立 HTML/Markdown 导出格式；浏览器自动化验收未做。
 9. **入口位置、旧隔离临时目录清理**：仍按用户指示保持隐藏/不自动删除，等待用户明确；不因 SPEC 更新改变。
 
 ### 13.3 已决定后置（“以后做”，不阻塞 v0.2 方向）
@@ -564,6 +568,7 @@
 - 独立 **JSON Schema 资产**与外部编辑器校验（当前仍协议内嵌示例 + Python 手写校验）。
 - **审计增强字段**：模型尝试次数、每次校验错误列表、耗时/成本等入库/入报告（当前未持久化）。
 - **模型原始草稿保留周期/清理策略**（当前仅私有目录保存、不公开、不自动删；报告已脱敏；具体保留期限/自动策略以后设计，删除仍须用户二次确认）。
+- **模型单次输出超上限时的多 part 生成**（用户 2026-12-22 决定暂不做）：仅在 `finish_reason=length` 错误信息中留口子提示并明确失败；不自动拆多次生成，不压缩结论。
 - 说明：后置不是允许泄露或跳过证据/写回硬门禁；只是不把上述功能作为本轮/下一实现前置条件。
 
 ## 14. 验收策略与标准
@@ -572,17 +577,17 @@
 
 | 层级 | 内容 | 现状 |
 |---|---|---|
-| A1 自动回归（桩/合成） | 构建、单元/集成测试、结构/证据/写回/通道隔离、JS DTO/UI 构建 | **通过（v0.4：含尺度 GateResolver、长合同分段/报告分节桩测；模型多 part 生成与真实模型未验）** |
+| A1 自动回归（桩/合成） | 构建、单元/集成测试、结构/证据/写回/通道隔离、JS DTO/UI 构建 | **通过（v0.5：含尺度 GateResolver、长合同分段/报告分节、人类可读报告页面桩测；多 part 生成按用户决定暂不做；真实模型未验）** |
 | A2 真实模型隔离评估 | 合成/公开脱敏样本，在隔离 `CASE_STORAGE_ROOT`、无真实客户数据；覆盖简单合同简写、门禁自动匹配、长合同/长输出分段加载；记录尝试次数、门禁适用/拒绝类别、耗时、token；由律师按方法/质量评阅 | **未开始** |
 | A3 浏览器 UI | 真实 Chrome 走查新文案/隐藏入口/下载/转正/失败/无修订成功状态，console/pageerror=0 | **脚本未适配，未执行** |
 | A4 桌面 Word/WPS | 修订版/清洁版在桌面逐项接受/拒绝、目视、打印/保存；MAT-02/04 等 | **未开始** |
 | A5 律师业务验收 | 真实/脱敏合同、法条核验、风险接受、签发认可；用户验收签字 | **未开始** |
 
-### 14.2 A1 自动回归现状（2026-12-22 v0.4：复核 + 修复 + 情况 B + 情况 C 主要部分；本地实测）
+### 14.2 A1 自动回归现状（2026-12-22 v0.5：复核/情况 B/C + 人类可读内部报告页面；本地实测）
 
-- `pnpm build` exit 0；本轮全量 `pnpm test:all`：服务端 **646/646**、Web **125/125**、Legal MCP **4/4**、Python 委托生成器 **141/141**、执行计算 **1/1**、module7 **PASS**（较 v0.3 的 645/125，新增 Node 长合同分段流程 1 项；较 238fd43 的 642/124 累计 +4/+1）。
+- `pnpm build` exit 0；本轮全量 `pnpm test:all`：服务端 **646/646**、Web **126/126**、Legal MCP **4/4**、Python 委托生成器 **141/141**、执行计算 **1/1**、module7 **PASS**（v0.4 的 646/125 之后新增 web `internalReportView.test.ts` 1 项；较 238fd43 的 642/124 累计 +4/+2）。
 - 技能定向整组 **71/71 OK**：`test_llm_review` **26/26**（v0.3 尺度 5 项 + v0.4 长合同 manifest/分段 prompt/分段校验/报告分节/挂载 manifest 5 项）+ `test_clause_reviews` 7 + `test_docx_redliner` 26 + `test_wps` 12；`skill_selftest.py` errors=0。
-- Node `contractReviewLlm.test.ts` **11/11**（测试桩）：v0.3 的 10 项 + 长合同 `2 段 map → 全局合议 → 全文校验 → 报告分节 manifest/API 加载` 1 项；`contractReviewPrivacyWiring.test.ts` 1 项。
+- Node `contractReviewLlm.test.ts` **11/11**（测试桩）：v0.3 的 10 项 + 长合同 `2 段 map → 全局合议 → 全文校验 → 报告分节 manifest/API 加载` 1 项（另加 report-data 端点断言）；Web `contractReviewPrivacyWiring.test.ts` 1 项 + v0.5 `internalReportView.test.ts` 1 项（人类可读报告渲染断言）。
 - 既有旧规则 `contractReviewService.test.ts` 等显式 `rules` 回归通过；`test_rules` 34 项中 1 项既有 macOS `/var` vs `/private/var` 路径断言未改（不在 pnpm 门禁内）。
 - 说明：以上全为桩/合成，不含真实模型、Chrome 或 Word/WPS 桌面验证；`pnpm test:all` 退出码以本地命令日志为准（/private/tmp 日志未入库）。
 
@@ -625,7 +630,7 @@
 | R-03 | 语义串层门禁有限 | `_contract_text_leaks` 仅拦明显报告元语言；可能误杀合法表达、漏掉隐晦语义泄漏；协议/方法手册引导+律师复核为主，真实样本评估误杀/漏拦，不以此宣称法律质检。 |
 | R-04 | 自动尺度地板/门禁匹配误判 | 结构阈值可能过严/过宽；产出自动升级需避免过晚；阈值配置化并经真实样本校准；任何情况下硬门禁不可降级；`gate_profile` 可追溯。 |
 | R-05 | 分段一致性风险 | 跨段术语/金额/义务责任/文件链可能漏合并、重复或冲突；以 manifest、重叠引用、全局合议、去重/合并规则和全文整体计划校验控制；验收须覆盖漏段/重复/跨段引用。 |
-| R-06 | 分段生成完整性 | 多 part 输出可能遗漏/重复/顺序错误；必须由脚本校验必需 part 齐全、顺序、指纹、完整性，未齐不发布。 |
+| R-06 | 分段生成完整性 | （用户 2026-12-22 决定模型多 part 生成暂不做；若未来实现）多 part 输出可能遗漏/重复/顺序错误；必须由脚本校验必需 part 齐全、顺序、指纹、完整性，未齐不发布。 |
 | R-07 | 模型原始草稿含未脱敏文本 | 仅私有目录、不可下载、报告已脱敏；保留周期后置但不得自动删除/不得放入同步盘/仓库，清理须用户二次确认。 |
 | R-08 | 旧规则/旧证据误用 | 旧浏览器脚本、旧 72/72、55/55 等与新链路不一致；视为历史，仅重写后的新证据可作当前验收。 |
 | R-09 | 提示注入/恶意合同 | 协议声明合同是不可信数据；模型无工具/写文件权限，写回只由脚本校验；真实模型鲁棒性待测。 |
@@ -642,12 +647,12 @@
 |---|---|---|---|
 | **情况 A：先确认真实模型是否能按现有契约工作**；样本以短/中、常规合同为主 | 在隔离库做最小 **A2 真实模型基线**（当前完整 schema+协议 1.3）：记录输出遵循率、机械填充、校验拒绝/重试、耗时/token；律师评阅少量样本 | 无需等 v0.2 新功能即可得到真实问题证据；如果连完整 schema 都难以遵循，先调协议/加载方式；若输出过长则直接触发 §5.10 | 不先做大范围 UI 或桌面；不先做后置项；不把 A2 桩结果当真实 |
 | **情况 B：目标包含简单/营业层面/即时结清合同**，或 A2 显示模型为完整字段产生大量模板化长输出 | 实现 **§5.9 concise 简写 + GateResolver 自动匹配 + `applicability`/`gate_profile`**，先补桩回归再 A2 对比简单合同 | 简单合同重表单会伤可用性且掩盖真实问题；同时可验证门禁没有把硬底线“简写”掉 | 复杂深审/报告页面/参数 UI 按其他情况；不能为简写放宽证据/通道/写回 |
-| **情况 C：目标包含长合同、复杂附件/多文件链，或 A2 发现模型输出超单次上限** | 实现 **§5.10 正文块分段 map→全局合议→全文计划校验、长输出多 part、报告分段加载**；先桩测漏段/重复/跨段引用，再 A2 长样本 | 直接压缩/截断会丢风险或证据，不能进入验收；分段必须保留完整正文/指纹/报告 | 在分段未实现前不对超长合同宣称支持；探索性真实调用应明确仅试验、不得发布 |
+| **情况 C：目标包含长合同、复杂附件/多文件链，或 A2 发现模型输出超单次上限** | 实现 **§5.10 正文块分段 map→全局合议→全文计划校验、报告分段加载**（v0.4 已做；多 part 生成用户 2026-12-22 决定暂不做，仅口子提示）；先桩测漏段/重复/跨段引用，再 A2 长样本 | 直接压缩/截断会丢风险或证据，不能进入验收；分段必须保留完整正文/指纹/报告 | 在分段未实现前不对超长合同宣称支持；探索性真实调用应明确仅试验、不得发布 |
 | **情况 D：A2 暴露串层、门禁误杀/漏拦、优先级结论矛盾或方案质量差** | 先修协议/方法手册提示与门禁适用匹配（涉及尺度按 §5.9，不靠人工随意加减规则清单）；更新回归并复测 | 问题在契约/引导/适用性，不应通过退回关键词规则或虚假压缩解决 | 暂缓新功能扩张；不改硬证据/写回底线来“提高通过率” |
 | **情况 E：用户当前更需要看内部报告或录入/确认参数** | 按需求单独评审：人类可读内部报告页面/按节加载下载；或“逐项补参数→预览→确认→计划”交互 | 由实际用户工作流决定，不自动排在模型评估前；报告页面依赖/受益于 §5.10 分段结果但可独立实现 | 未要求前不做全套后台面板；不把内部报告写进合同 |
 | **情况 F：准备正式发布/对用户开放/入口展示** | 必须先完成对应范围的 A3 浏览器重写走查、A4 Word/WPS 桌面验收、A5 律师/真实脱敏业务验收、隐私与数据合规核实；按用户项目决定是否/何时展示入口 | 发布是独立决定，不能用 A1 或模型桩通过替代；入口位置仍需用户定 | 后置 JSON Schema/审计字段/草稿保留周期不阻塞发布，但隐私/清理须符合现行硬要求 |
 
-> v0.3–v0.4 执行记录：已按情况 B 落地尺度自适应 + GateResolver（§5.9/§8.5）并完成复核修复；已按情况 C 落地长合同输入分段/全局合议与报告分节（§5.10，v0.4）；模型多 part 生成、A2 真实模型、A3–A5 尚未做。
+> v0.3–v0.5 执行记录：已按情况 B 落地尺度自适应 + GateResolver（§5.9/§8.5）并完成复核修复；已按情况 C 落地长合同输入分段/全局合议与报告分节（§5.10，v0.4）；已按情况 E 首项落地人类可读内部报告全文页面（v0.5）；多 part 生成按用户决定暂不做（仅口子提示）。A2 真实模型（工作台模型 key 未配置，blocked）、A3–A5 尚未做。
 
 ### 16.2 通用里程碑阶段（与上表配合，可裁剪并行）
 
@@ -673,7 +678,8 @@
 | 服务编排/反馈/失败/恢复 | 本 SPEC §4/§5.2/§8；服务实现 | `llmReviewer.ts`、`contractReviewService.ts`、`routes/contractReview.ts`、`pythonRuntime.ts` | `contractReviewLlm.test.ts`、旧服务测试 |
 | 持久化/DTO/UI/D-D4 | 本 SPEC §10-§12；`modules.md`/`AGENTS.md` | SQLite `0004`、shared types、`api/contractReview.ts`、`ContractReviewView.tsx` | 服务/Web/build；UI 浏览器验收待重写 |
 | 审查尺度简写/门禁自动匹配（v0.3 已实现情况 B） | SPEC §1.2 G8、§3.2、§5.9、§7.4、§8.5；协议 `llm-review/1.3` | `scripts/review_scale.py`（`GATE_DEFINITIONS`/`resolve_gate_profile`/`compute_structure_facts`）、`llm_review.py`（applicability/effective_scale/accepted_scale/deep 门禁）、`llmReviewer.ts`、服务/DTO/UI 的 reviewScale；`gate_profile` 入底稿 | `test_llm_review` 尺度 5 项 + Node 尺度 2 项 + 报告显示；真实模型未验证 |
-| 长合同/长输出分段加载生成（v0.4 情况 C 主要部分） | SPEC §5.10、§7.4、§14.3、§16 情况 C；协议 `llm-review/1.3` | `long_contract.py`（manifest/分段校验）、`llm_review.py` segment-prompt/synthesis-prompt/segment-validate/review --manifest、`llmReviewer.ts` 分段编排、`report_parts.py` + `/report-manifest` `/report-parts/:index` API + UI 按需加载 | `test_llm_review` 新增 manifest/分段 prompt/校验/report parts/manifest 附加 5 项；Node 长合同分段流程 1 项；**模型多 part 生成未实现、真实模型未验** |
+| 长合同/长输出分段加载生成（v0.4 情况 C 主要部分） | SPEC §5.10、§7.4、§14.3、§16 情况 C；协议 `llm-review/1.3` | `long_contract.py`（manifest/分段校验）、`llm_review.py` segment-prompt/synthesis-prompt/segment-validate/review --manifest、`llmReviewer.ts` 分段编排、`report_parts.py` + `/report-manifest` `/report-parts/:index` API + UI 按需加载 | `test_llm_review` 新增 manifest/分段 prompt/校验/report parts/manifest 附加 5 项；Node 长合同分段流程 1 项；**模型多 part 生成按用户决定暂不做（仅口子提示）、真实模型未验** |
+| 人类可读内部审查报告全文页面（v0.5 情况 E 首项） | SPEC §5.6-08、§11.2、§13.2-8 | `GET /api/contract-reviews/:id/report-data`（service `getContractReviewReportData`）、`apps/web/src/components/InternalReportView.tsx`、`ContractReviewView.tsx` 按钮/弹层 | web `internalReportView.test.ts` 1 项渲染断言；Node report-data 断言；构建通过；浏览器未验 |
 | 后置项（以后做） | SPEC §13.3、§15.1 O-08 | 独立 JSON Schema、尝试次数/耗时成本审计、模型草稿保留周期策略 | 已确认后置；当前隐私/脱敏/不自动删除要求继续有效 |
 
 ## 18. 文档与交接
@@ -682,4 +688,4 @@
 - 新对话接手：[HANDOVER_NEXT_CHAT_M4_2026-12-22.md](../handover/HANDOVER_NEXT_CHAT_M4_2026-12-22.md) §八/§九。
 - 模块 4 交接：[HANDOVER_M4_2026-12-21.md](../handover/HANDOVER_M4_2026-12-21.md) §十四—§十六；版本说明：[VERSION_NOTES_M4_2026-12-21.md](../handover/VERSION_NOTES_M4_2026-12-21.md) §十一—§十三。
 - 历史证据目录 `docs/acceptance/2026-12-21/` 等仅作旧规则/旧写回/旧方法论验证历史，不冒充 LLM 主审真实模型验收。
-- 本 SPEC 现为 **v0.4-draft**（v0.3 复核/情况 B + 情况 C 主要部分：长合同输入分段/全局合议、报告分节/按需加载已落地且桩测通过；模型单次输出超限时的多 part 生成仍未实现；真实模型未验证）。后续修改继续更新版本与修订记录；实际实现变更按仓库纪律本地提交/构建/测试，远端/发布/重启按用户指示。
+- 本 SPEC 现为 **v0.5-draft**（v0.3 复核/情况 B + 情况 C 长合同分段/报告分节 + 情况 E 首项人类可读内部报告全文页面；均已桩测通过；模型单次输出超限时的多 part 生成按用户 2026-12-22 决定暂不做、仅留口子提示；真实模型未验证）。后续修改继续更新版本与修订记录；实际实现变更按仓库纪律本地提交/构建/测试，远端/发布/重启按用户指示。
