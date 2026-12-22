@@ -19,6 +19,7 @@ import {
   getUpdates,
   pollQrcodeStatus,
   requestQrCode,
+  sendFile as sendIlinkFile,
   sendText,
   type IlinkMessage,
   type UpdatesResult
@@ -32,7 +33,7 @@ import {
 } from './store.js';
 import {
   importLegacyWechatConversations, persistWechatConversation, recoverInterruptedWechatConversations,
-  saveWechatConversation, setWechatConversationStatus, trackedWechatSend
+  saveWechatConversation, setWechatConversationStatus, trackedWechatFileSend, trackedWechatSend
 } from './conversation.js';
 import { confirmArchive, confirmArchiveBatch, discardArchive, handleWechatCommand } from './commandAdapter.js';
 import {
@@ -45,6 +46,7 @@ import {
   updateCourtIntakeBatchItem
 } from './courtArchive.js';
 import { listCases } from '../db.js';
+import type { AgentPresentedFile } from '../dshBridge.js';
 import { runDocumentIntake } from './documentIntake.js';
 import { reconcileWechatFiles } from './fileDelivery.js';
 import {
@@ -100,6 +102,9 @@ interface ProcessedMessageRecord {
   resultText: string;
   processedAt: string;
   delivered: boolean;
+  /** 仅在有附件时记录；与文字回执 delivered 分开。 */
+  fileDelivered?: boolean;
+  fileDeliveryError?: string;
   taskId?: string;
   caseId?: string;
   todoId?: string;
@@ -115,6 +120,7 @@ interface ProcessedMessageState {
 
 export interface WechatIncomingDependencies {
   sendText?: typeof sendText;
+  sendFile?: typeof sendIlinkFile;
   handleCommand?: typeof handleWechatCommand;
   /** 测试注入；生产走真实文书识别。 */
   runIntake?: typeof runDocumentIntake;
@@ -133,6 +139,9 @@ export interface WechatIncomingOutcome {
   fromUserId: string;
   resultText: string;
   delivered: boolean;
+  /** 仅在有附件时记录；与文字回执 delivered 分开。 */
+  fileDelivered?: boolean;
+  fileDeliveryError?: string;
   taskId?: string;
   caseId?: string;
   todoId?: string;
@@ -180,6 +189,8 @@ function readProcessedMessages(): ProcessedMessageState {
         processedAt:
           typeof record.processedAt === 'string' ? record.processedAt : new Date().toISOString(),
         delivered: record.delivered === true,
+        fileDelivered: typeof record.fileDelivered === 'boolean' ? record.fileDelivered : undefined,
+        fileDeliveryError: typeof record.fileDeliveryError === 'string' ? record.fileDeliveryError : undefined,
         taskId: typeof record.taskId === 'string' ? record.taskId : undefined,
         caseId: typeof record.caseId === 'string' ? record.caseId : undefined,
         todoId: typeof record.todoId === 'string' ? record.todoId : undefined,
@@ -462,6 +473,7 @@ export async function handleWechatIncomingMessage(
   let caseId: string | undefined;
   let todoId: string | undefined;
   let processingError: string | undefined;
+  let presentedFiles: AgentPresentedFile[] = [];
 
   // 法院短信整批归档决策优先于普通指令：同一条短信只问一次，回复
   // 「归档 / 暂未归档 / 归档到某案 / 取消」在这里统一执行。斜杠指令不拦截。
@@ -531,6 +543,7 @@ export async function handleWechatIncomingMessage(
         message: messageContext
       });
       resultText = result.text;
+      presentedFiles = result.presentedFiles || [];
       taskId = result.taskId;
       caseId = result.caseId;
       todoId = result.todoId;
@@ -658,6 +671,46 @@ export async function handleWechatIncomingMessage(
     }
   }
 
+  let fileDelivered: boolean | undefined;
+  let fileDeliveryError: string | undefined;
+  if (presentedFiles.length) {
+    const deliverFile = trackedWechatFileSend(dependencies.sendFile || sendIlinkFile);
+    const lines: string[] = [];
+    const errors: string[] = [];
+    let sentCount = 0;
+    for (const file of presentedFiles) {
+      const fileName = path.basename(file.path);
+      const clientId = `lh_file_${crypto.createHash('sha256').update(`${key}:${file.path}`).digest('hex').slice(0, 24)}`;
+      try {
+        const sent = await deliverFile({
+          baseUrl: creds.baseUrl,
+          botToken: creds.botToken,
+          to: from,
+          filePath: file.path,
+          fileName,
+          contextToken: message.context_token,
+          clientId
+        });
+        sentCount += 1;
+        lines.push(`• ${fileName}：附件已发送（消息 ${sent.messageId}）`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        errors.push(`${fileName}：${message}`);
+        lines.push(`• ${fileName}：附件发送失败：${message}`);
+      }
+    }
+    fileDelivered = sentCount === presentedFiles.length;
+    fileDeliveryError = errors.length ? errors.join('；') : undefined;
+    const modelText = resultText.trim();
+    resultText = [
+      `【微信附件实际发送结果】${sentCount}/${presentedFiles.length} 份成功`,
+      ...lines
+    ].join('\n');
+    // 失败时丢弃模型自行宣称的“已发送”，只保留宿主真实结果。
+    if (fileDelivered && modelText) resultText += `\n\n【文件处理说明】\n${modelText}`;
+    if (fileDeliveryError) lastError = `微信附件发送失败：${fileDeliveryError}`;
+  }
+
   const next = readState();
   const entry: AuditedRecentResult = {
     id: crypto.randomUUID().slice(0, 8),
@@ -691,7 +744,7 @@ export async function handleWechatIncomingMessage(
   persistWechatConversation(() => setWechatConversationStatus(
     `in:${key}`, processingError ? 'failed' : 'processed', processingError
   ));
-  return { key, fromUserId: from, resultText, taskId, caseId, todoId, delivered, deliveryError };
+  return { key, fromUserId: from, resultText, taskId, caseId, todoId, delivered, deliveryError, fileDelivered, fileDeliveryError };
 }
 
 function recordReceivedMessage(message: IlinkMessage, key: string, text: string): void {
@@ -784,6 +837,7 @@ export async function processWechatUpdateBatch(
 
     const outcome = await handleWechatIncomingMessage(message, creds, {
       sendText: send,
+      sendFile: options.sendFile,
       handleCommand: options.handleCommand,
       runIntake: options.runIntake,
       resolveWechatUser: options.resolveWechatUser,
@@ -799,6 +853,8 @@ export async function processWechatUpdateBatch(
       resultText: outcome.resultText,
       processedAt: new Date().toISOString(),
       delivered: outcome.delivered,
+      fileDelivered: outcome.fileDelivered,
+      fileDeliveryError: outcome.fileDeliveryError,
       taskId: outcome.taskId,
       caseId: outcome.caseId,
       todoId: outcome.todoId,

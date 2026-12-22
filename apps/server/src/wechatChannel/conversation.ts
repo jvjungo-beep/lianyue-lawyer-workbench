@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { WechatConversationEntry } from '@litigation/shared';
-import type { sendText } from './ilinkClient.js';
+import type { sendFile, sendText } from './ilinkClient.js';
 import { wechatDataRoot } from './store.js';
 
 type Status = WechatConversationEntry['status'];
@@ -82,6 +82,25 @@ export function trackedWechatSend(send: typeof sendText): typeof sendText {
     try {
       await send(params);
       persistWechatConversation(() => setWechatConversationStatus(key, 'sent'));
+    } catch (error) {
+      persistWechatConversation(() => setWechatConversationStatus(key, 'failed', (error as Error).message));
+      throw error;
+    }
+  };
+}
+
+export function trackedWechatFileSend(send: typeof sendFile): typeof sendFile {
+  return async (params) => {
+    const key = `out-file:${crypto.randomUUID()}`;
+    const fileName = path.basename(params.fileName || params.filePath);
+    persistWechatConversation(() => saveWechatConversation({
+      key, at: new Date().toISOString(), direction: 'outgoing',
+      sender: params.to, text: `[附件] ${fileName}`, status: 'sending'
+    }));
+    try {
+      const result = await send(params);
+      persistWechatConversation(() => setWechatConversationStatus(key, 'sent'));
+      return result;
     } catch (error) {
       persistWechatConversation(() => setWechatConversationStatus(key, 'failed', (error as Error).message));
       throw error;

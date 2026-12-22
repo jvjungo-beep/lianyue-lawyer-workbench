@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DocumentAnalysis } from '@litigation/shared';
 import { listCases } from '../db.js';
+import type { AgentPresentedFile } from '../dshBridge.js';
 import {
   createTaskRun,
   finishTaskRun,
@@ -41,6 +42,8 @@ export interface CommandResult {
   caseId?: string;
   todoId?: string;
   degraded?: boolean;
+  /** DSH present 声明的待发送附件；路径只来自结构化事件，不解析模型文本。 */
+  presentedFiles?: AgentPresentedFile[];
   pendingArchive?: PendingArchive;
   /** 法院短信的一批 PDF，由 service 整批确认、登记与清理。 */
   pendingArchiveBatch?: PendingArchive[];
@@ -456,7 +459,8 @@ export async function handleWechatCommand(
         testOptions: options
       });
       return {
-        text: result.finalText || '（本次没有生成回答，请稍后重试）',
+        text: result.finalText || (result.presentedFiles?.length ? '' : '（本次没有生成回答，请稍后重试）'),
+        presentedFiles: result.presentedFiles,
         caseId: result.caseId,
         todoId: result.todoId,
         taskId: result.taskId,
