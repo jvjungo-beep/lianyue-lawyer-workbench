@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.151`**（首页万能输入兼法院短信自动收件与右栏日程待办完成/延期/删除） · 累计迭代：**151 个版本**（`v0.1` → `v0.151`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.152`**（微信法院 PDF 原件真实发送与文字/附件回执分离） · 累计迭代：**152 个版本**（`v0.1` → `v0.152`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.152` | 2026-12-22 | 修复微信法院 PDF 只发文字、不发附件及“假成功”：接通根/子 Agent `present`、iLink AES/CDN 上传与 `file_item`，文字/附件状态分离且文字重放不重复发附件；新增“发送原件到微信”，无来源 fail-closed、符号链接拒绝；`694+251+4+140+1` 全测通过，目标 PDF 经授权真实单发一次并有独立附件 `sent` 审计，3090 已重启核验 | [HANDOVER_v0.152.md](docs/handover/HANDOVER_v0.152.md) |
 | `v0.151` | 2026-12-21 | 首页“万能工作入口”确定性分流法院短信/送达链接到现有收件箱（等待暂存恢复后单次提交、无署名也可收件），普通文本可转待分析、工作日志保持原链路；右栏案件节点与未立项待办增加完成/延期/二次确认删除，未立项补齐版本化接口、取消墓碑与 Agent 删除审批；`679+249+4+140+1` 全测连续两次通过，隔离浏览器回归通过 | [HANDOVER_v0.151.md](docs/handover/HANDOVER_v0.151.md) |
 | `v0.150` | 2026-12-21 | 第一批 UI 逻辑整改：统一线程选择代际、权威消息回读与活动线程原子同步；加固流式期间 CRUD、切页签恢复和取消终态语义；主动归档按线程归属并由服务端拒绝跨案写入；`675+245+4+140+1` 全测通过，隔离聊天生命周期浏览器回归通过 | [HANDOVER_v0.150.md](docs/handover/HANDOVER_v0.150.md) |
 | `v0.149` | 2026-12-21 | 模块 3 团队日志与多用户任务整合 V5（可折叠协作、团队只读、合并角标、客户导出隔离）；修复 scope/cache/outbox、撤回父链与崩溃恢复、案件移除、路径与同名身份、排期当前 base 和轮询重试；`672+229+4+140+1` 全测通过，隔离浏览器验证团队只读、暂停共享、无记录人写保护和离线降级，3090 重启核验完成 | [HANDOVER_v0.149.md](docs/handover/HANDOVER_v0.149.md) |
