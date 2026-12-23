@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.154`**（恢复首页万能输入框紧凑高度，解除月历等高拉伸） · 累计迭代：**154 个版本**（`v0.1` → `v0.154`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.155`**（首页固定输入区、独立月历与全宽双列日程均衡布局） · 累计迭代：**155 个版本**（`v0.1` → `v0.155`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.155` | 2026-12-23 | 按确认 Demo 重构首页：万能输入固定 118px、月历独立右上、日程移下为全宽双列；保留全部页签/操作/当天日志，真实实现截图与联动验收、独立审查通过，`1099` 项全测通过并重启 3090 | [HANDOVER_v0.155.md](docs/handover/HANDOVER_v0.155.md) |
 | `v0.154` | 2026-12-23 | 修复月历加入后万能输入框被等高拉伸：左右首页卡片顶部对齐、各自按内容布局，输入区恢复紧凑；新增真实浏览器高度断言，`1099` 项全测及联动验收通过，3090 已重启 | [HANDOVER_v0.154.md](docs/handover/HANDOVER_v0.154.md) |
 | `v0.153` | 2026-12-23 | 首页右栏新增迷你月历：真实开庭/保全到期同日单点，点击显示当天事项与该日工作日志，返回保留月份；严格排除准备工作，日志 GET 支持可选日期；`696+258+4+140+1` 全测、独立审查修正与真实前后端隔离浏览器验收通过，3090 已重启核验 | [HANDOVER_v0.153.md](docs/handover/HANDOVER_v0.153.md) |
 | `v0.152` | 2026-12-22 | 修复微信法院 PDF 只发文字、不发附件及“假成功”：接通根/子 Agent `present`、iLink AES/CDN 上传与 `file_item`，文字/附件状态分离且文字重放不重复发附件；新增“发送原件到微信”，无来源 fail-closed、符号链接拒绝；`694+251+4+140+1` 全测通过，目标 PDF 经授权真实单发一次并有独立附件 `sent` 审计，3090 已重启核验 | [HANDOVER_v0.152.md](docs/handover/HANDOVER_v0.152.md) |
