@@ -154,6 +154,14 @@ async function run(): Promise<void> {
     throw error;
   });
   await calendar.getByText(monthLabel(currentMonth), { exact: true }).waitFor();
+  const hero = page.locator('section[aria-label="万能工作入口"]');
+  const heroInput = page.getByRole('textbox', { name: '工作日志、法院短信或材料原文', exact: true });
+  const [heroBox, inputBox, scheduleBox] = await Promise.all([
+    hero.boundingBox(), heroInput.boundingBox(), page.locator('#schedule-overview').boundingBox()
+  ]);
+  assert.ok(heroBox && inputBox && scheduleBox);
+  assert.ok(inputBox.height >= 110 && inputBox.height <= 160, `万能输入框应保持紧凑，实际高度 ${inputBox.height}`);
+  assert.ok(heroBox.height < scheduleBox.height, '右栏月历变高时左栏不得再被等高拉伸');
   const day = (date: string) => calendar.locator(`[data-schedule-date="${date}"]`);
   assert.equal(await day(hearingDate).getAttribute('data-has-critical'), 'true');
   assert.equal(await day(hearingDate).locator('[data-calendar-dot]').count(), 1, '同日两场庭审只能一个点');
