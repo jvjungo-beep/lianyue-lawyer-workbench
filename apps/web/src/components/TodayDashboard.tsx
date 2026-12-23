@@ -416,11 +416,45 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           <DailyCaseLog variant="hero" cases={cases} onOpenCase={(caseId) => onEnterCase(caseId, 'logs')} onOpenIntake={onOpenUniversalIntake} />
 
           <section
-            id="schedule-overview"
-            className="flex flex-col rounded-2xl border border-[#e6e9f0] bg-white px-5 pb-4 pt-5 shadow-[0_2px_10px_rgba(23,36,58,0.03)]"
+            id="key-schedule-calendar"
+            aria-label="本月关键日程"
+            className="rounded-2xl border border-[#e6e9f0] bg-white px-5 pb-4 pt-5 shadow-[0_2px_10px_rgba(23,36,58,0.03)]"
           >
             <div className="mb-3 flex items-center justify-between gap-3">
-              <h2 className="text-[15.5px] font-semibold text-[#17243a]">日程与待办</h2>
+              <div>
+                <h2 className="text-[15.5px] font-semibold text-[#17243a]">本月关键日程</h2>
+                <p className="mt-1 text-[11px] text-slate-400">只提示开庭与保全到期</p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-[10px] text-slate-400"><i className="h-1.5 w-1.5 rounded-full bg-[#b42343]" />有事项</span>
+            </div>
+            {calendarMonthAnchor && (
+              <DashboardMiniCalendar
+                monthAnchor={calendarMonthAnchor}
+                today={today}
+                selectedDate={selectedCalendarDate}
+                itemsByDate={calendarItemsByDate}
+                caseMap={caseMap}
+                logs={calendarLogs}
+                logsLoading={calendarLogsLoading}
+                logsError={calendarLogsError}
+                onMonthChange={setCalendarMonthAnchor}
+                onSelectDate={setSelectedCalendarDate}
+                onBack={() => setSelectedCalendarDate(null)}
+                onEnterCase={onEnterCase}
+              />
+            )}
+          </section>
+        </div>
+
+        <section
+          id="schedule-overview"
+          className="rounded-2xl border border-[#e6e9f0] bg-white px-5 pb-4 pt-5 shadow-[0_2px_10px_rgba(23,36,58,0.03)]"
+        >
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div className="flex items-baseline gap-3">
+                <h2 className="text-[15.5px] font-semibold text-[#17243a]">日程与待办</h2>
+                <p className="text-[11px] text-slate-400">月历看关键点，这里处理具体工作</p>
+              </div>
               <button
                 type="button"
                 onClick={() => setScheduleDetailOpen(true)}
@@ -429,25 +463,6 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 查看详情 →
               </button>
             </div>
-
-            {calendarMonthAnchor && (
-              <div className="mb-3">
-                <DashboardMiniCalendar
-                  monthAnchor={calendarMonthAnchor}
-                  today={today}
-                  selectedDate={selectedCalendarDate}
-                  itemsByDate={calendarItemsByDate}
-                  caseMap={caseMap}
-                  logs={calendarLogs}
-                  logsLoading={calendarLogsLoading}
-                  logsError={calendarLogsError}
-                  onMonthChange={setCalendarMonthAnchor}
-                  onSelectDate={setSelectedCalendarDate}
-                  onBack={() => setSelectedCalendarDate(null)}
-                  onEnterCase={onEnterCase}
-                />
-              </div>
-            )}
 
             <div className="mb-1.5 flex items-center gap-5 border-b border-[#edf0f5]" role="tablist" aria-label="日程与待办筛选">
               {([
@@ -480,13 +495,13 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             {operationError && <div role="alert" className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11.5px] text-rose-700">{operationError}</div>}
             {operationMessage && <div role="status" className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11.5px] text-emerald-800">{operationMessage}</div>}
 
-            <div className="flex flex-1 flex-col divide-y divide-[#f2f4f8]">
+            <div className="grid grid-cols-1 gap-x-6 lg:grid-cols-2">
               {loading ? (
-                <div className="py-10 text-center text-xs text-slate-400">正在读取日程与待办…</div>
+                <div className="col-span-full py-10 text-center text-xs text-slate-400">正在读取日程与待办…</div>
               ) : error ? (
-                <div className="py-10 text-center text-xs text-rose-600">读取失败，请在「更多工具」中刷新重试</div>
+                <div className="col-span-full py-10 text-center text-xs text-rose-600">读取失败，请在「更多工具」中刷新重试</div>
               ) : scheduleRows.length === 0 ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-2 py-10 text-center text-xs text-slate-400">
+                <div className="col-span-full flex flex-col items-center justify-center gap-2 py-10 text-center text-xs text-slate-400">
                   <span>{scheduleTab === 'standalone' ? '暂无未立项待办' : scheduleTab === 'future' ? '暂无已登记的未来事项' : '近期暂无待办节点'}</span>
                   {scheduleTab !== 'standalone' && (
                     <button
@@ -503,7 +518,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                   if (row.kind === 'standalone') {
                     const todo = row.item;
                     return (
-                      <div key={todo.id} className="py-3">
+                      <div key={todo.id} className="border-b border-[#f2f4f8] py-3">
                         <div className="flex items-start gap-3">
                           <div className="w-[54px] shrink-0 rounded-lg bg-amber-50 py-1.5 text-center text-amber-800 tabular-nums">
                             <div className="text-[12px] font-semibold leading-tight">{todo.eventDate ? todo.eventDate.slice(5).replace('-', '/') : '待定'}</div>
@@ -599,7 +614,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                   const isToday = Boolean(today && item.eventDate === today);
                   const tag = tagForDeadline(item);
                   return (
-                    <div key={item.id} className="py-3">
+                    <div key={item.id} className="border-b border-[#f2f4f8] py-3">
                       <div className="flex items-start gap-3">
                         <div className={`w-[54px] shrink-0 rounded-lg py-1.5 text-center tabular-nums ${
                           isOverdue ? 'bg-[#fdf2f4] text-[#b42343]' : isToday ? 'bg-sky-50 text-sky-700' : 'bg-[#f5f7fa] text-slate-600'
@@ -681,8 +696,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 })
               )}
             </div>
-          </section>
-        </div>
+        </section>
 
         {/* 下层：疏朗 3 列案件总览（分类数量写在标题内） */}
         <CaseCardGrid

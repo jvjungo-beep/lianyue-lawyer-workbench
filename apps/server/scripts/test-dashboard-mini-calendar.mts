@@ -156,12 +156,16 @@ async function run(): Promise<void> {
   await calendar.getByText(monthLabel(currentMonth), { exact: true }).waitFor();
   const hero = page.locator('section[aria-label="万能工作入口"]');
   const heroInput = page.getByRole('textbox', { name: '工作日志、法院短信或材料原文', exact: true });
-  const [heroBox, inputBox, scheduleBox] = await Promise.all([
-    hero.boundingBox(), heroInput.boundingBox(), page.locator('#schedule-overview').boundingBox()
+  const calendarCard = page.locator('#key-schedule-calendar');
+  const [heroBox, inputBox, calendarCardBox, scheduleBox] = await Promise.all([
+    hero.boundingBox(), heroInput.boundingBox(), calendarCard.boundingBox(), page.locator('#schedule-overview').boundingBox()
   ]);
-  assert.ok(heroBox && inputBox && scheduleBox);
+  assert.ok(heroBox && inputBox && calendarCardBox && scheduleBox);
   assert.ok(inputBox.height >= 110 && inputBox.height <= 160, `万能输入框应保持紧凑，实际高度 ${inputBox.height}`);
-  assert.ok(heroBox.height < scheduleBox.height, '右栏月历变高时左栏不得再被等高拉伸');
+  assert.ok(Math.abs(heroBox.height - calendarCardBox.height) <= 180, '输入卡与月历卡应保持协调，不得出现夸张高度差');
+  assert.ok(scheduleBox.width > calendarCardBox.width * 1.5, '日程与待办应使用下方全宽区域');
+  assert.equal(await page.locator('#schedule-overview section[aria-label="开庭与保全迷你月历"]').count(), 0, '月历不得再塞回日程卡片');
+  await page.screenshot({ path: path.join(os.tmpdir(), 'homepage-balanced-layout.png'), fullPage: true });
   const day = (date: string) => calendar.locator(`[data-schedule-date="${date}"]`);
   assert.equal(await day(hearingDate).getAttribute('data-has-critical'), 'true');
   assert.equal(await day(hearingDate).locator('[data-calendar-dot]').count(), 1, '同日两场庭审只能一个点');
