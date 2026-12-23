@@ -747,7 +747,7 @@ class GenerationIntegrationTests(unittest.TestCase):
                     self.assertNotIn(legacy_value.encode(), raw)
 
     def test_law_firm_letters_use_the_current_office_address(self):
-        expected = "广东省深圳市福田区莲花街道福中三路1006号诺德中心三楼连越律所"
+        expected = "广东省深圳市福田区诺德中心主楼 3 层 3a 连越律所"
         for profile, names in g.TEMPLATE_MANIFEST.items():
             for name in names:
                 path = g.TEMPLATE_DIR / profile / name

@@ -71,3 +71,30 @@
 1. 确认字段映射：3.4.2 的 12 个字段如何接工作台现有律师名册、多当事人、案号、留痕；是否保留工作台现有补充字段。
 2. 把 3.4.2 的 13+25 模板与生成逻辑以模块 5 内容基线接入（先不改 UI），选一个分支经工作台 server/DB 跑通：输入 → 生成 → 回读 → `template_generation_records` 留痕 → 记录可查。
 3. 内容闭环确认后再做模块 5 交互界面；入口位置由 A 侧统一确定。
+
+## 5. 2026-12-23 律所地址统一修改（用户指示）
+
+目标地址：**广东省深圳市福田区诺德中心主楼 3 层 3a 连越律所**（按用户给的原串；句末「。」视为句子标点，不写进地址正文）。
+
+### 5.1 retainer-offline 3.4.2（13 份委托类模板）
+
+- 修改 6 份 DOCX、共 7 处地址：个人委托 `3 所函`、`⭐️当事人需提供的材料清单`；公司委托 `1 民事委托代理合同`、`4 所函`、`⭐️贵公司需提供的材料清单`；刑事 `⭐️贵方需提供的材料清单`。
+- 公司委托合同 `1 民事委托代理合同` 的 **页脚（与页尾 PAGE/NUMPAGES 页码同一 footer1.xml）**：中文地址改为目标地址；英文 `Add：` 行同步改为 `Add：3A, 3/F, Main Building, Nord Center, Futian District, Shenzhen, Guangdong Province`。PAGE/NUMPAGES 域与电话/Tel 保留。
+- 程序性模板 25 份无律所地址，无需修改。`_deprecated-templates/` 旧废弃归档未动（非 13 份内置模板）。
+- `data/config.json` 的 `LAW_FIRM_ADDR` 同步改为目标地址；`original-skill/generate.py` 的 `LAW_FIRM_ADDR` 常量同步改。
+- 运行 `tools/build.cjs` 重建：`data/builtin.js`、`data/source-manifest.json`、`data/config.js` 已更新；`resources/templates` 与 `original-skill/templates` 同步。
+- 修改后 `Retainer.selftest()` 仍 **21/21 通过**；重跑个人/公司 3 种收费、刑事固定、程序性 A1，样例已更新且无旧地址（见 `out/`）；重新复制到查看目录。
+
+### 5.2 现有工作台 27 份旧模板（备用）
+
+- 10 份模板、12 处地址：个人-固定/半风险 `04律师事务所函`、`⭐当事人需提供的材料清单`；公司-固定/半风险 `05律师事务所函`、`⭐贵公司需提供的材料清单`；刑事 `⭐贵方需提供的材料清单`；常年法律顾问 `01常年法律顾问服务合同`（正文 + 页脚，页脚含 PAGE 页码字段）。
+- `apps/server/assets/templates/registry.json` 已重算上述 10 份的 `sha256`/`byteSize`。
+- `tests/test_generate.py` 的地址期望、`scripts/replace_legacy_attorney_data.py` 的目标地址同步更新。
+- `pnpm test:vendor` exit 0：Python retainer 141/141 + 执行计算 1/1。
+- `pnpm build` exit 0；`pnpm test:all` exit 0：服务端 648/648、Web 127/127、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS。首轮全量时 `contractReviewLlm.test.ts`「情况 E 补参数」并发偶发失败 1 项；该文件单独重跑 13/13 通过，整轮重跑 648/648 通过（与本次模块 5 模板/地址改动无关）。
+
+### 5.3 未改
+
+- 模块 7 的 vendor 模板未动（已交别人）。
+- `_deprecated-templates/` 旧废弃归档、历史验收文档未改。
+- 原始 `retainer-offline (3).zip` 未覆盖（保留原包）；更新后的查看目录为 `模块5_3.4.2_查看/`，解压工作副本为 `/private/tmp/lianyue-m4-retainer-offline-342-2026-12-23/`。

@@ -99,8 +99,8 @@
       "kind": "client_checklist",
       "role": "当事人需提供的材料清单",
       "version": "v1",
-      "sha256": "3e4b898e04034d6262b2d7dc385903917608cc10aba8d519d2c7b97e3c8bcbb6",
-      "byteSize": 15647,
+      "sha256": "bb46303769abdcc34e979dc4c33d78aea5bf2c386dc64de7aa1330631cdb8930",
+      "byteSize": 15627,
       "requiredSlots": [
         "{{CASE_LABEL}}",
         "{{LAWYER_1_NAME}}",
@@ -132,8 +132,8 @@
       "kind": "law_firm_letter",
       "role": "律师事务所函",
       "version": "v1",
-      "sha256": "e7670d34838badd1a1dd903c36b3f2c5d72aaf29bcb3703ef66e7c7ba545ccb0",
-      "byteSize": 81582,
+      "sha256": "baccea91a54d5aabf97ca0ce127dfdaa0445e4b2b6db24f48ed5ebb78abf96ec",
+      "byteSize": 81567,
       "requiredSlots": [
         "{{CASE_NO}}",
         "{{PLAINTIFF}}",
@@ -261,8 +261,8 @@
       "kind": "client_checklist",
       "role": "当事人需提供的材料清单",
       "version": "v1",
-      "sha256": "da2ff2d8c283e7f902e723668e168ec7e6bd3e801a810e3245a0d945e6d196d5",
-      "byteSize": 15645,
+      "sha256": "d0461da1eebba6cf6cfbe1dc6c551de8c7efdb9f28d19142cd65f30c12971d6d",
+      "byteSize": 15625,
       "requiredSlots": [
         "{{CASE_LABEL}}",
         "{{LAWYER_1_NAME}}",
@@ -294,8 +294,8 @@
       "kind": "law_firm_letter",
       "role": "律师事务所函",
       "version": "v1",
-      "sha256": "0c3f9d1df4cacf0b634ede9539a6e8ef3a2ca1248ce43ddf507702b1d0f23f93",
-      "byteSize": 81765,
+      "sha256": "b4c2bdd56091afff3950bbf6f56b24b27a348b4858118d4b8b1646017f9f104f",
+      "byteSize": 81748,
       "requiredSlots": [
         "{{CASE_NO}}",
         "{{PLAINTIFF}}",
@@ -452,8 +452,8 @@
       "kind": "client_checklist_org",
       "role": "客户公司需提供的材料清单",
       "version": "v1",
-      "sha256": "8d93dcb67ba654202dedbab8ed5be2d25e33a9d8c301258b903c4602d82bc57e",
-      "byteSize": 16447,
+      "sha256": "599560f7bf7098d1b6f7a52123c7032fb142cf7025468e9ed340637b7cf77d80",
+      "byteSize": 16427,
       "requiredSlots": [],
       "fieldSchema": {
         "required": [
@@ -483,8 +483,8 @@
       "kind": "law_firm_letter",
       "role": "律师事务所函",
       "version": "v1",
-      "sha256": "0cd47aec65e5bac7ed7aa1b5c8b316616f3cd3ec4f9953889091a8ad5b721bc4",
-      "byteSize": 81492,
+      "sha256": "2d7c1e31d94a566eb2bef7766ec888d52f6910cf84ab27e081375d24b20c0c10",
+      "byteSize": 81476,
       "requiredSlots": [
         "{{CASE_NO}}",
         "{{PLAINTIFF}}",
@@ -641,8 +641,8 @@
       "kind": "client_checklist_org",
       "role": "客户公司需提供的材料清单",
       "version": "v1",
-      "sha256": "473f0923731433eb4726dc2ddf90c6bb7751cb50c4c378d4078b79706c7f1c07",
-      "byteSize": 16445,
+      "sha256": "052eed7595bc26019560750919cbd367299e0c58c1f452e5e60b38153081ffb1",
+      "byteSize": 16425,
       "requiredSlots": [],
       "fieldSchema": {
         "required": [
@@ -672,8 +672,8 @@
       "kind": "law_firm_letter",
       "role": "律师事务所函",
       "version": "v1",
-      "sha256": "e6f08af8c038fd23fbc64f2090b7a2cca794c3f87b53bc188c6a106ee1892194",
-      "byteSize": 81499,
+      "sha256": "aeb48a05c48e08646dd65083225aa4616ec5772eada48f4f7be509ee12f909a9",
+      "byteSize": 81483,
       "requiredSlots": [
         "{{CASE_NO}}",
         "{{PLAINTIFF}}",
@@ -794,8 +794,8 @@
       "kind": "client_checklist_criminal",
       "role": "刑事辩护需提供的材料清单",
       "version": "v1",
-      "sha256": "24202288ec9e8d7ec930cfce7ca15abaf36294e7a16618d3f3808e302c1bcfef",
-      "byteSize": 16398,
+      "sha256": "c2973b0a99091ea44f22a5e2d71d246b22d7071b68a7c44ace8ff4cc538d2402",
+      "byteSize": 16372,
       "requiredSlots": [
         "{{CASE_LABEL}}",
         "{{LAWYER_1_NAME}}",
@@ -863,8 +863,8 @@
       "kind": "legal_counsel_contract",
       "role": "常年法律顾问服务合同",
       "version": "v1",
-      "sha256": "0ab3c3cbf28ce7b2b7eb08045a279f84bd2e65fbc79b6d75da4f83c4703e88fb",
-      "byteSize": 46543,
+      "sha256": "c6e8504bfa2686fa5c3652bc7f945a9ab2c2bda2fd088d46330712a4080990c0",
+      "byteSize": 46564,
       "requiredSlots": [
         "{{CLIENT_NAME}}",
         "{{COUNSEL_START_DATE}}",
