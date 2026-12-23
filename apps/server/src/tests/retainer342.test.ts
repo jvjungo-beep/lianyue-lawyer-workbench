@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import mammoth from 'mammoth';
+import type { RetainerGenerateRequest } from '@litigation/shared';
 import { removeTempDir } from './helpers/winCompat.js';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-retainer-342-')));
@@ -11,12 +12,17 @@ process.env.CASE_STORAGE_ROOT = root;
 process.env.KINGLEX_DATA_ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-retainer-342-private-')));
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const { createLawyer } = await import('../lawyerService.js');
 const { generateRetainer342Documents } = await import('../retainer342Service.js');
 const { RetainerInputError } = await import('../retainerService.js');
 const { listTemplateGenerationRecords } = await import('../templateRegistry.js');
 
+const lawyerA = createLawyer({ name: '名册甲', phone: '13800000001', title: '律师', isDefault: true });
+const lawyerB = createLawyer({ name: '名册乙', phone: '13800000002', title: '实习律师' });
+const lawyerNoPhone = createLawyer({ name: '名册丙', phone: '', title: '律师' });
+
 let seq = 0;
-function newCase(category: 'civil' | 'criminal' = 'civil') {
+function newCase(category: 'civil' | 'criminal' | 'retainer' = 'civil') {
   seq += 1;
   return createNewCase({
     caseName: `3.4.2内容闭环测试案${seq}`,
@@ -28,10 +34,11 @@ function newCase(category: 'civil' | 'criminal' = 'civil') {
   });
 }
 
-function baseRequest(caseId: string) {
+function baseRequest(caseId: string): RetainerGenerateRequest {
   return {
     contentVersion: '342' as const,
     caseId,
+    lawyerIds: [lawyerA.id],
     caseType: 'civil' as const,
     partyType: 'individual' as const,
     plaintiff: '测试张三',
@@ -49,93 +56,208 @@ async function textOf(absPath: string): Promise<string> {
   return (await mammoth.extractRawText({ path: absPath })).value;
 }
 
+function absOf(created: { rootPath: string }, files: Array<{ fileName: string; relPath: string }>, name: string): string {
+  const file = files.find((item) => item.fileName === name);
+  assert.ok(file, name);
+  return path.join(created.rootPath, file!.relPath);
+}
+
 after(async () => {
   await closeAllCaseWatchers();
   await removeTempDir(root);
   if (process.env.KINGLEX_DATA_ROOT) await removeTempDir(process.env.KINGLEX_DATA_ROOT);
 });
 
-test('3.4.2 内容小闭环：个人委托固定收费 4 份 + A1 程序性 → 文档登记 + SQLite 留痕', async () => {
+test('3.4.2 小闭环：名册律师(单人选)→个人委托+风险告知书+A1→登记与留痕', async () => {
   const created = newCase();
   const caseId = created.profile.caseId;
   const result = await generateRetainer342Documents({
     ...baseRequest(caseId),
+    caseNo: '（2026）粤0305民初1234号',
     proceduralTemplateIds: ['A1']
   });
   assert.equal(result.success, true);
   assert.equal(result.templateRegistryVersion, 'retainer-offline-342-v1');
-  assert.equal(result.files.length, 5);
   const names = result.files.map((file) => file.fileName);
-  assert.ok(names.includes('1 民事委托代理合同.docx'));
-  assert.ok(names.includes('2 授权委托书.docx'));
-  assert.ok(names.includes('3 所函.docx'));
-  assert.ok(names.includes('⭐️当事人需提供的材料清单.docx'));
-  assert.ok(names.includes('A1 财产保全申请书.docx'));
+  assert.equal(result.files.length, 6);
+  for (const name of ['1 民事委托代理合同.docx', '2 授权委托书.docx', '3 所函.docx', '⭐️当事人需提供的材料清单.docx', '06诉讼风险告知书.docx', 'A1 财产保全申请书.docx']) {
+    assert.ok(names.includes(name), name);
+  }
   assert.ok(result.files.every((file) => file.relPath.startsWith('01_基础信息与代理手续/01_委托合同与授权委托书/')));
-  assert.equal(result.templateSnapshot?.length, 5);
-  assert.ok(result.templateSnapshot?.some((entry) => entry.key.startsWith('342/procedural/A1')));
+  assert.equal(result.pendingItems.length, 0);
+  assert.equal(result.templateSnapshot?.length, 6);
+  assert.ok(result.templateSnapshot?.some((entry) => entry.key.includes('/06诉讼风险告知书.docx')));
+  assert.ok(result.templateSnapshot?.some((entry) => entry.key === '342/procedural/A1'));
   assert.ok(result.recordId);
-  const contractAbs = path.join(created.rootPath, result.files.find((file) => file.fileName === '1 民事委托代理合同.docx')!.relPath);
-  const contractText = await textOf(contractAbs);
+  const contractText = await textOf(absOf(created, result.files, '1 民事委托代理合同.docx'));
   assert.match(contractText, /固定收费模式/);
   assert.match(contractText, /贰万伍仟元整/);
-  assert.doesNotMatch(contractText, /\{\{/);
-  assert.match(contractText, /测试张三/);
-  assert.match(contractText, /测试李四/);
-  const a1Abs = path.join(created.rootPath, result.files.find((file) => file.fileName === 'A1 财产保全申请书.docx')!.relPath);
-  const a1Text = await textOf(a1Abs);
+  assert.match(contractText, /名册甲律师/);
+  assert.match(contractText, /（2026）粤0305民初1234号/);
+  assert.doesNotMatch(contractText, /周海沺|郭宇航|居君|张文刚|\{\{/);
+  const authText = await textOf(absOf(created, result.files, '2 授权委托书.docx'));
+  assert.match(authText, /受委托人：姓  名：名册甲/);
+  assert.match(authText, /职  务：律师/);
+  assert.doesNotMatch(authText, /名册乙|受委托人：姓  名：\s+工作单位/);
+  assert.match(authText, /（2026）粤0305民初1234号/);
+  const letterText = await textOf(absOf(created, result.files, '3 所函.docx'));
+  assert.match(letterText, /名册甲律师/);
+  assert.match(letterText, /经办律师：名册甲，电话：13800000001/);
+  assert.doesNotMatch(letterText, /名册乙|；经办律师：|\{\{/);
+  const checklistText = await textOf(absOf(created, result.files, '⭐️当事人需提供的材料清单.docx'));
+  assert.match(checklistText, /承办律师微信/);
+  assert.match(checklistText, /名册甲/);
+  assert.match(checklistText, /13800000001/);
+  assert.doesNotMatch(checklistText, /周海沺|周律师微信/);
+  const riskText = await textOf(absOf(created, result.files, '06诉讼风险告知书.docx'));
+  assert.doesNotMatch(riskText, /\{\{/);
+  const a1Text = await textOf(absOf(created, result.files, 'A1 财产保全申请书.docx'));
   assert.match(a1Text, /测试人民法院/);
-  assert.match(a1Text, /测试张三/);
   assert.doesNotMatch(a1Text, /\{\{/);
   const records = listTemplateGenerationRecords(caseId, created.rootPath);
   assert.equal(records.length, 1);
   assert.equal(records[0].id, result.recordId);
   assert.equal(records[0].registryVersion, 'retainer-offline-342-v1');
-  assert.equal(records[0].templateSnapshot.length, 5);
+  assert.equal(records[0].templateSnapshot.length, 6);
   assert.equal(records[0].inputsSnapshot.contentVersion, '342');
   assert.deepEqual(records[0].inputsSnapshot.proceduralTemplateIds, ['A1']);
-  assert.equal(records[0].outputFiles.length, 5);
+  assert.equal(records[0].inputsSnapshot.caseNo, '（2026）粤0305民初1234号');
+  assert.deepEqual(records[0].inputsSnapshot.lawyerIds, [lawyerA.id]);
+  assert.equal((records[0].inputsSnapshot.lawyers as Array<{ name: string }>)[0].name, '名册甲');
+  assert.equal(records[0].outputFiles.length, 6);
   assert.ok(records[0].outputFiles.every((file) => file.sha256));
 });
 
-test('3.4.2 收费方式：公司委托 固定/半风险/全风险 + 刑事固定 + 程序性生成均无残留占位符', async () => {
+test('3.4.2 双律师与空手机号：两律师按序出现；缺手机号留空并列入 pendingItems', async () => {
+  const created = newCase();
+  const result = await generateRetainer342Documents({
+    ...baseRequest(created.profile.caseId), lawyerIds: [lawyerA.id, lawyerB.id], documentKinds: ['civil_contract', 'civil_authorization', 'law_firm_letter']
+  });
+  const contractText = await textOf(absOf(created, result.files, '1 民事委托代理合同.docx'));
+  assert.match(contractText, /指派名册甲律师、名册乙实习律师为甲方的代理人/);
+  const authText = await textOf(absOf(created, result.files, '2 授权委托书.docx'));
+  assert.match(authText, /受委托人：姓  名：名册甲/);
+  assert.match(authText, /受委托人：姓  名：名册乙/);
+  assert.match(authText, /职  务：实习律师/);
+  const letterText = await textOf(absOf(created, result.files, '3 所函.docx'));
+  assert.match(letterText, /名册甲律师、名册乙实习律师/);
+  assert.match(letterText, /经办律师：名册甲，电话：13800000001/);
+  assert.match(letterText, /经办律师：名册乙，电话：13800000002/);
+  const noPhoneCase = newCase();
+  const noPhone = await generateRetainer342Documents({ ...baseRequest(noPhoneCase.profile.caseId), lawyerIds: [lawyerNoPhone.id], documentKinds: ['law_firm_letter'] });
+  assert.ok(noPhone.pendingItems.some((item) => item.includes('名册丙') && item.includes('手机号为空')));
+  const noPhoneLetter = await textOf(absOf(noPhoneCase, noPhone.files, '3 所函.docx'));
+  assert.match(noPhoneLetter, /经办律师：名册丙，电话：______/);
+});
+
+test('3.4.2 多委托方/案号：逐人明细、信用代码与案号进入授权/身份证明', async () => {
+  const created = newCase();
+  const result = await generateRetainer342Documents({
+    ...baseRequest(created.profile.caseId),
+    partyType: undefined,
+    plaintiff: '共甲、共乙公司',
+    parties: [
+      { name: '共甲', partyType: 'individual', idNo: '440300199001010011', relationship: '本人' },
+      { name: '共乙公司', partyType: 'organization', creditCode: '91440300TEST000001', legalRep: '共乙法代', legalRepPosition: '执行董事' }
+    ],
+    caseNo: '（2026）粤0305民初1234号'
+  });
+  const contractText = await textOf(absOf(created, result.files, '1 民事委托代理合同.docx'));
+  assert.match(contractText, /甲方： 共甲、共乙公司/);
+  assert.match(contractText, /（2026）粤0305民初1234号/);
+  const authText = await textOf(absOf(created, result.files, '2 民事授权委托书.docx'));
+  assert.match(authText, /委托人（1）：共甲（自然人；身份证号：440300199001010011；与委托人关系：本人）/);
+  assert.match(authText, /委托人（2）：共乙公司（组织；统一社会信用代码：91440300TEST000001；法定代表人：共乙法代；法定代表人职务：执行董事）/);
+  const certText = await textOf(absOf(created, result.files, '3 法定代表人身份证明.docx'));
+  assert.match(certText, /单位全称（盖章）：共乙公司/);
+  assert.match(certText, /统一社会信用代码：91440300TEST000001/);
+  assert.match(certText, /共乙法代/);
+  const letterText = await textOf(absOf(created, result.files, '4 所函.docx'));
+  assert.match(letterText, /名册甲律师/);
+  assert.doesNotMatch(letterText, /\{\{/);
+});
+
+test('3.4.2 收费方式：公司委托 固定/半风险/全风险 + 刑事(+委托人身份/关系) + 常年顾问补充', async () => {
   for (const [label, patch] of [
     ['fixed', { feeType: 'fixed' as const, feeAmount: '50000', feeDesc: '50000元' }],
-    ['semi_risk', { feeType: 'semi_risk' as const, feeAmount: '', feeDesc: '', upfrontFee: '20000', riskRate: '12.5' }],
-    ['pure_risk', { feeType: 'pure_risk' as const, feeAmount: '', feeDesc: '', upfrontFee: '', riskRate: '15' }]
+    ['semi_risk', { feeType: 'semi-risk' as const, feeAmount: '', feeDesc: '', upfrontFee: '20000', riskRate: '12.5' }],
+    ['pure_risk', { feeType: 'pure-risk' as const, feeAmount: '', feeDesc: '', upfrontFee: '', riskRate: '15' }]
   ] as const) {
     const created = newCase();
     const result = await generateRetainer342Documents({
       ...baseRequest(created.profile.caseId), partyType: 'organization', plaintiff: '测试甲有限公司', defendant: '测试乙有限公司',
       legalRep: '测试王五', legalRepPosition: '经理', ...patch
     });
-    assert.equal(result.files.length, 5, label);
-    const contract = result.files.find((file) => file.fileName === '1 民事委托代理合同.docx')!;
-    const txt = await textOf(path.join(created.rootPath, contract.relPath));
-    assert.doesNotMatch(txt, /\{\{/, label);
-    if (label === 'fixed') assert.match(txt, /固定收费模式/);
-    if (label === 'semi_risk') { assert.match(txt, /半风险代理收费模式/); assert.match(txt, /百分之十二点五（12.5%）/); }
-    if (label === 'pure_risk') { assert.match(txt, /全风险代理收费模式/); assert.match(txt, /百分之十五（15%）/); }
+    assert.equal(result.files.length, 6, label);
+    assert.ok(result.files.some((file) => file.fileName === '06诉讼风险告知书.docx'));
+    const contractText = await textOf(absOf(created, result.files, '1 民事委托代理合同.docx'));
+    assert.doesNotMatch(contractText, /\{\{/, label);
+    assert.match(contractText, /指派 名册甲律师 为甲方的代理人/);
+    const certText = await textOf(absOf(created, result.files, '3 法定代表人身份证明.docx'));
+    assert.match(certText, /统一社会信用代码：______/);
+    if (label === 'fixed') assert.match(contractText, /固定收费模式/);
+    if (label === 'semi_risk') { assert.match(contractText, /半风险代理收费模式/); assert.match(contractText, /百分之十二点五（12.5%）/); }
+    if (label === 'pure_risk') { assert.match(contractText, /全风险代理收费模式/); assert.match(contractText, /百分之十五（15%）/); }
   }
   const criminal = newCase('criminal');
-  const result = await generateRetainer342Documents({
-    ...baseRequest(criminal.profile.caseId), caseType: 'criminal', partyType: undefined, cause: '诈骗罪', stage: '一审',
-    detention: '测试看守所', feeAmount: '30000', feeDesc: '30000元'
+  const criminalResult = await generateRetainer342Documents({
+    ...baseRequest(criminal.profile.caseId), lawyerIds: [lawyerA.id, lawyerB.id], caseType: 'criminal', partyType: undefined,
+    plaintiff: '委托人甲', defendant: '嫌疑人乙', cause: '诈骗罪', stage: '一审', detention: '测试看守所',
+    clientIdNo: '440300199001010022', clientPhone: '13900000003', clientRelationship: '父子',
+    feeAmount: '30000', feeDesc: '30000元'
   });
-  assert.equal(result.files.length, 4);
-  const names = result.files.map((file) => file.fileName);
-  assert.ok(names.includes('会见信.docx'));
-  const contract = result.files.find((file) => file.fileName === '1、刑事辩护委托合同.docx')!;
-  const txt = await textOf(path.join(criminal.rootPath, contract.relPath));
-  assert.doesNotMatch(txt, /\{\{/);
-  assert.match(txt, /叁万元整/);
-  assert.match(txt, /诈骗罪/);
+  assert.equal(criminalResult.files.length, 4);
+  assert.ok(criminalResult.files.some((file) => file.fileName === '会见信.docx'));
+  const contractText = await textOf(absOf(criminal, criminalResult.files, '1、刑事辩护委托合同.docx'));
+  assert.doesNotMatch(contractText, /\{\{/);
+  assert.match(contractText, /叁万元整/);
+  assert.match(contractText, /诈骗罪/);
+  const authText = await textOf(absOf(criminal, criminalResult.files, '2、刑事授权委托书.docx'));
+  assert.match(authText, /委托人 委托人甲（身份证号码：440300199001010022；联系电话：13900000003）/);
+  assert.match(authText, /名册甲律师、名册乙实习律师/);
+  assert.match(authText, /委托人 委托人甲 与在押人员 嫌疑人乙 是父子关系/);
+  assert.match(authText, /名册乙实习律师联系方式（电话）： 13800000002/);
+  const meetingText = await textOf(absOf(criminal, criminalResult.files, '会见信.docx'));
+  assert.match(meetingText, /指派我所 名册甲律师、名册乙实习律师 前往/);
+  assert.match(meetingText, /经办律师：名册甲，电话：13800000001/);
+  assert.doesNotMatch(meetingText, /居君|张文刚|\{\{/);
+  const counsel = newCase('retainer');
+  const counselResult = await generateRetainer342Documents({
+    ...baseRequest(counsel.profile.caseId), lawyerIds: [lawyerA.id, lawyerB.id], caseType: 'legal_counsel', partyType: undefined,
+    plaintiff: '测试顾问客户', cause: '', defendant: '', stage: '',
+    counselStartDate: '2026-01-01', counselEndDate: '2026-12-31', counselTerm: '一年',
+    feeAmount: '50000', feeDesc: '50000元'
+  });
+  assert.equal(counselResult.files.length, 1);
+  const counselText = await textOf(absOf(counsel, counselResult.files, '01常年法律顾问服务合同.docx'));
+  assert.doesNotMatch(counselText, /\{\{/);
+  assert.match(counselText, /聘请方（甲方）：测试顾问客户/);
+  assert.match(counselText, /名册甲律师、名册乙实习律师团队/);
+  assert.match(counselText, /2026-01-01起至2026-12-31止/);
 });
 
-test('3.4.2 输入校验：全风险缺费率/未知程序性模板/跨组文书种类均拒绝', async () => {
+test('3.4.2 生成律师事务所函：不填收费字段也可生成，仍带案号与名册律师', async () => {
+  const created = newCase();
+  const result = await generateRetainer342Documents({
+    ...baseRequest(created.profile.caseId), feeAmount: '', feeDesc: '', documentKinds: ['law_firm_letter'], caseNo: '（2026）粤0305民初1234号'
+  });
+  assert.equal(result.files.length, 1);
+  const text = await textOf(absOf(created, result.files, '3 所函.docx'));
+  assert.doesNotMatch(text, /\{\{/);
+  assert.match(text, /名册甲律师/);
+  assert.match(text, /（2026）粤0305民初1234号/);
+  assert.equal(result.templateSnapshot?.length, 1);
+  const rec = listTemplateGenerationRecords(created.profile.caseId, created.rootPath)[0];
+  assert.equal(rec.inputsSnapshot.letterOnly, true);
+});
+
+test('3.4.2 输入校验：律师缺失/重复、全风险缺费率、未知程序性模板、跨组文书种类均拒绝', async () => {
   const created = newCase();
   const caseId = created.profile.caseId;
-  await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), feeType: 'pure_risk', feeAmount: '', feeDesc: '', riskRate: '' }), RetainerInputError);
+  await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), lawyerIds: [] }), RetainerInputError);
+  await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), lawyerIds: [lawyerA.id, lawyerA.id] }), RetainerInputError);
+  await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), feeType: 'pure-risk', feeAmount: '', feeDesc: '', riskRate: '' }), RetainerInputError);
   await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), proceduralTemplateIds: ['Z9'] }), RetainerInputError);
   await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), documentKinds: ['criminal_contract'] }), RetainerInputError);
+  await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), parties: [{ name: '共甲', partyType: 'individual' }], plaintiff: '别人' }), RetainerInputError);
 });

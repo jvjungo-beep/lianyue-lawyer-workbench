@@ -3,6 +3,7 @@ import type { RetainerGenerateRequest } from '@litigation/shared';
 import { getCaseRow } from '../db.js';
 import { getRetainerTemplateRegistryReport, listTemplateGenerationRecords } from '../templateRegistry.js';
 import { collectRetainerFieldIssues } from '../retainerValidation.js';
+import { getRetainer342TemplateCatalog } from '../retainer342Service.js';
 
 /**
  * 程序性材料模板治理路由（B0-模块 5）：
@@ -12,6 +13,7 @@ import { collectRetainerFieldIssues } from '../retainerValidation.js';
  */
 export function registerTemplateRoutes(app: FastifyInstance) {
   app.get('/api/retainer-templates', async () => getRetainerTemplateRegistryReport());
+  app.get('/api/retainer-templates/342', async () => getRetainer342TemplateCatalog());
 
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/template-generations', async (req, reply) => {
     const row = getCaseRow(req.params.caseId);

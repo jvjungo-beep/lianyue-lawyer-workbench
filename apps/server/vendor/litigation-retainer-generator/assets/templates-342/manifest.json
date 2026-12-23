@@ -9,7 +9,7 @@
         "kind": "civil_contract",
         "role": "民事委托代理合同",
         "version": "3.4.2",
-        "sha256": "5ad42f44cdbf95cede68a3b8be4e4bf73aa41a207e4033d21105a6c568bf4985"
+        "sha256": "6c1058b6086aa5b9759aeba377c257cb78d03d1b5a177ae17a7e6d8f07573092"
       },
       {
         "fileName": "2 授权委托书.docx",
@@ -17,7 +17,7 @@
         "kind": "civil_authorization",
         "role": "授权委托书",
         "version": "3.4.2",
-        "sha256": "75b0a8411a2c598f62cfb8393b3667b864ff6570c2f9ddfa97541e3a43fac047"
+        "sha256": "a31d4d8ad924df8152aaaaefd9fe7bf4c711df47cff3a7fc88a414bf0550f242"
       },
       {
         "fileName": "3 所函.docx",
@@ -25,7 +25,7 @@
         "kind": "law_firm_letter",
         "role": "律师事务所函",
         "version": "3.4.2",
-        "sha256": "4d81dbf7d8cf64eab8b2784d7848bed4c6777b198d1180e609b6a7deac9feda7"
+        "sha256": "f14d09175e614372bc6a794903347c581fd0104b2fcc425355fc911e3621dfa5"
       },
       {
         "fileName": "⭐️当事人需提供的材料清单.docx",
@@ -33,7 +33,15 @@
         "kind": "client_checklist",
         "role": "当事人需提供的材料清单",
         "version": "3.4.2",
-        "sha256": "1e7923fdbf406484bbff13680c0a6fd774a347224917891986afbf3b4a9a464c"
+        "sha256": "f22ed33f777e839eec63ae846b65c11afec69cde408d1fac8d4edb028a1a4c99"
+      },
+      {
+        "fileName": "06诉讼风险告知书.docx",
+        "relativePath": "个人委托/06诉讼风险告知书.docx",
+        "kind": "litigation_risk_notice",
+        "role": "诉讼风险告知书",
+        "version": "3.4.2",
+        "sha256": "73bcd82fb1a49e1a77fb281b859c2288cf435b0717b8efc35877bb94e2c0508a"
       }
     ],
     "公司委托": [
@@ -43,7 +51,7 @@
         "kind": "civil_contract_org",
         "role": "民事委托代理合同（组织）",
         "version": "3.4.2",
-        "sha256": "15a0898090fa3247f1b2d030531874f78c25a04a44d36317fc92a0e35e1d2624"
+        "sha256": "57b67d57321829408ec03b57f058fafd870e2a13661b181c1e2a95406bf4d8db"
       },
       {
         "fileName": "2 民事授权委托书.docx",
@@ -51,7 +59,7 @@
         "kind": "civil_authorization_org",
         "role": "民事授权委托书（组织）",
         "version": "3.4.2",
-        "sha256": "9f38f4b7337a4432317262ac51e6c139717d231137af46ab3c17dd41d3075e93"
+        "sha256": "62b3fc10602e74cebbd11e1f5c2259c27de0e2291009933abbc1d128f434d55d"
       },
       {
         "fileName": "3 法定代表人身份证明.docx",
@@ -59,7 +67,7 @@
         "kind": "legal_rep_certificate",
         "role": "法定代表人身份证明",
         "version": "3.4.2",
-        "sha256": "d5ac9ed8279664c75ed9d9d596f740f8605760eb4220295b1426a63cf673f0e4"
+        "sha256": "f788c6b1b953ce3061ac05b79ba07aeda5dc05f2c1a043ad44a54bdb2dd1d30a"
       },
       {
         "fileName": "4 所函.docx",
@@ -67,7 +75,7 @@
         "kind": "law_firm_letter",
         "role": "律师事务所函",
         "version": "3.4.2",
-        "sha256": "9c132e8599518f50503079b3fce2eb42bcc89b40892c0cbbe76f040534f3daab"
+        "sha256": "72a2268a4eeb9e269bcd932019e7d939dab950747a8f058078a6a1d234b8cfb4"
       },
       {
         "fileName": "⭐️贵公司需提供的材料清单.docx",
@@ -75,7 +83,15 @@
         "kind": "client_checklist_org",
         "role": "客户公司需提供的材料清单",
         "version": "3.4.2",
-        "sha256": "2f8b5ba68c99f45f58bb74355472a27bcd8a1945a35f931ada0f94e6afa7e1dd"
+        "sha256": "b220e9dc6eccaf570297b59b0d0e8d870f2f88aa00e6d1d02c0fadb0c3568157"
+      },
+      {
+        "fileName": "06诉讼风险告知书.docx",
+        "relativePath": "公司委托/06诉讼风险告知书.docx",
+        "kind": "litigation_risk_notice",
+        "role": "诉讼风险告知书",
+        "version": "3.4.2",
+        "sha256": "73bcd82fb1a49e1a77fb281b859c2288cf435b0717b8efc35877bb94e2c0508a"
       }
     ],
     "刑事": [
@@ -85,7 +101,7 @@
         "kind": "criminal_contract",
         "role": "刑事辩护委托合同",
         "version": "3.4.2",
-        "sha256": "c4d141b2162fa1b91bc100e731b69ff450396e59007eeb79e58e1a6a30151c45"
+        "sha256": "df3ed8a2fc812a6287626a730a51d7dfd3c9a69b792d8ebfaa7cc629d1bf1977"
       },
       {
         "fileName": "2、刑事授权委托书.docx",
@@ -93,7 +109,7 @@
         "kind": "criminal_authorization",
         "role": "刑事授权委托书",
         "version": "3.4.2",
-        "sha256": "1eaee999253ce775b5ba35a50b76512d9ab681bd9ba7eabb71eb0aef24eccf17"
+        "sha256": "c06d918432f9304932aab2d03ff21ddcc5a8dfc5a08dda00decb5a131a73c705"
       },
       {
         "fileName": "⭐️贵方需提供的材料清单.docx",
@@ -101,7 +117,7 @@
         "kind": "client_checklist_criminal",
         "role": "刑事辩护需提供的材料清单",
         "version": "3.4.2",
-        "sha256": "234f4ce3ec73b20bc7f07428ccc092bf414495559b328e6260038c6cb5d1635f"
+        "sha256": "9831485e5d9d52885555664853e38bbd2b35e1b8ba073c7448a03b5951ff5a0f"
       },
       {
         "fileName": "会见信.docx",
@@ -109,7 +125,17 @@
         "kind": "meeting_letter",
         "role": "会见信",
         "version": "3.4.2",
-        "sha256": "0c2862ce00ed78a65bf5768a4c6451b6cbc43a057b46510e7d2b6be88009438e"
+        "sha256": "3728d313c6fcfd0b6b2aa44c050ad0fa6f885e7f79919a94ef5df38f30047d8d"
+      }
+    ],
+    "常年法律顾问": [
+      {
+        "fileName": "01常年法律顾问服务合同.docx",
+        "relativePath": "常年法律顾问/01常年法律顾问服务合同.docx",
+        "kind": "legal_counsel_contract",
+        "role": "常年法律顾问服务合同",
+        "version": "3.4.2",
+        "sha256": "c6e8504bfa2686fa5c3652bc7f945a9ab2c2bda2fd088d46330712a4080990c0"
       }
     ]
   },

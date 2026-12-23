@@ -165,7 +165,7 @@ const PARTY_NAME_SEPARATORS = /[、，,；;/／\\|]/;
  * 逐人校验多当事人事实（R-10）：一条当事人一个对象，姓名不丢不并。
  * 主体类型必须逐人明确；个人按证件号码渲染，组织按统一社会信用代码与法定代表人渲染。
  */
-function normalizeRetainerParties(input: unknown, caseType: string): RetainerPartyFact[] {
+export function normalizeRetainerParties(input: unknown, caseType: string): RetainerPartyFact[] {
   if (input === undefined || input === null) return [];
   if (!Array.isArray(input)) throw new RetainerInputError('多当事人必须是结构化数组，不能是拼接后的姓名文本');
   if (!input.length) return [];
@@ -210,7 +210,7 @@ function assertCaseNoText(text: string): string {
  * 案号只来自输入或案件资料（R-10）：显式输入非法直接报错；
  * 案件资料里的历史值不可用（空/占位/明显不是案号）时按缺失处理，文书内留空占位。
  */
-function resolveCaseNo(explicit: unknown, profileCaseNumber: unknown): string {
+export function resolveCaseNo(explicit: unknown, profileCaseNumber: unknown): string {
   const provided = optionalText(explicit);
   if (provided) return assertCaseNoText(provided);
   const fallback = optionalText(profileCaseNumber);

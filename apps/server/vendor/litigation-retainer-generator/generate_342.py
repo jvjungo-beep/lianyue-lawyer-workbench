@@ -115,14 +115,105 @@ def _trim_name(name):
     return name[:6]
 
 
+def _display_lawyer(name, title):
+    if name.endswith(title) or name.endswith('律师') or name.endswith('实习律师'):
+        return name
+    return name + title
+
+
+def _lawyer_replacements(inp, pending):
+    lawyers = inp.get('lawyers') or []
+    if not isinstance(lawyers, list) or not (1 <= len(lawyers) <= 2):
+        fail('请明确勾选 1 至 2 名律师；系统不会回退到名册第一人')
+    vals = {}
+    for i, lawyer in enumerate(lawyers, 1):
+        name = str((lawyer or {}).get('name') or '').strip()
+        if not name:
+            fail(f'第 {i} 名律师姓名不能为空')
+        title = str((lawyer or {}).get('title') or '').strip() or '律师'
+        phone = str((lawyer or {}).get('phone') or '').strip()
+        if not phone:
+            phone = '______'
+            pending.append(f'律师 {name} 的手机号为空，已留空待补')
+        vals[f'LAWYER_{i}_NAME'] = name
+        vals[f'LAWYER_{i}_TITLE'] = title
+        vals[f'LAWYER_{i}_PHONE'] = phone
+    vals['LAWYER_TEAM'] = '、'.join(_display_lawyer(vals[f'LAWYER_{i}_NAME'], vals[f'LAWYER_{i}_TITLE']) for i in range(1, len(lawyers) + 1))
+    if len(lawyers) >= 2:
+        n2, t2, p2 = vals['LAWYER_2_NAME'], vals['LAWYER_2_TITLE'], vals['LAWYER_2_PHONE']
+        vals['LAWYER_2_AUTH_ROW1'] = f'受委托人：姓  名：{n2}    工作单位：广东连越（深圳）律师事务所'
+        vals['LAWYER_2_AUTH_ROW2'] = f'职  务：{t2}    电    话：{p2}'
+        vals['LAWYER_2_CONTACT_LETTER'] = f'经办律师：{n2}，电话：{p2}'
+        vals['LAWYER_2_CONTACT_SEMI'] = f'；{n2}，电话：{p2}'
+        vals['LAWYER_2_CONTACT_LINE'] = f'{_display_lawyer(n2, t2)}联系方式（电话）： {p2}'
+    else:
+        for key in ['LAWYER_2_NAME', 'LAWYER_2_TITLE', 'LAWYER_2_PHONE', 'LAWYER_2_AUTH_ROW1', 'LAWYER_2_AUTH_ROW2', 'LAWYER_2_CONTACT_LETTER', 'LAWYER_2_CONTACT_SEMI', 'LAWYER_2_CONTACT_LINE']:
+            vals[key] = ''
+    return vals
+
+
+def _get_any(obj, *keys):
+    for key in keys:
+        value = obj.get(key) if isinstance(obj, dict) else None
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ''
+
+
+def _party_detail_lines(inp, plaintiff, party_type, legal_rep, legal_rep_position):
+    raw = inp.get('parties') or []
+    parties = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        pt = _get_any(item, 'partyType', 'party_type') or 'individual'
+        parties.append({
+            'name': _get_any(item, 'name'),
+            'party_type': pt,
+            'id_no': _get_any(item, 'idNo', 'id_no'),
+            'credit_code': _get_any(item, 'creditCode', 'credit_code'),
+            'legal_rep': _get_any(item, 'legalRep', 'legal_rep'),
+            'legal_rep_position': _get_any(item, 'legalRepPosition', 'legal_rep_position'),
+            'relationship': _get_any(item, 'relationship'),
+        })
+    if not parties:
+        parties = [{'name': plaintiff, 'party_type': party_type, 'id_no': '', 'credit_code': '', 'legal_rep': legal_rep, 'legal_rep_position': legal_rep_position, 'relationship': ''}]
+    lines = []
+    total = len(parties)
+    for idx, party in enumerate(parties, 1):
+        if party['party_type'] == 'organization':
+            fields = ['组织', '统一社会信用代码：' + (party['credit_code'] or '______'), '法定代表人：' + (party['legal_rep'] or '______'), '法定代表人职务：' + (party['legal_rep_position'] or '______')]
+        else:
+            fields = ['自然人', '身份证号：' + (party['id_no'] or '______')]
+        if party['relationship']:
+            fields.append('与委托人关系：' + party['relationship'])
+        prefix = '委托人' if total == 1 else f'委托人（{idx}）'
+        lines.append(prefix + '：' + party['name'] + '（' + '；'.join(fields) + '）')
+    return parties, '；'.join(lines)
+
+
 def normalize_342(inp):
     p = {k: str(inp.get(k) if inp.get(k) is not None else '').strip() for k in [
-        'case_type', 'party_type', 'plaintiff', 'defendant', 'cause', 'stage',
+        'case_type', 'party_type', 'plaintiff', 'defendant', 'cause', 'stage', 'case_no',
         'court', 'detention', 'legal_rep', 'legal_rep_position', 'fee_type', 'fee_desc',
+        'client_id_no', 'client_phone', 'client_relationship', 'counsel_start_date', 'counsel_end_date', 'counsel_term',
     ]}
-    case_type = {'民事': 'civil', '民商事': 'civil', '商事': 'civil', 'civil': 'civil', '刑事': 'criminal', 'criminal': 'criminal'}.get(p['case_type'])
+    pending = []
+    letter_only = bool(inp.get('letter_only'))
+    year = str(inp.get('year') or __import__('datetime').date.today().year)
+    lawyer_vals = _lawyer_replacements(inp, pending)
+    case_type = {'民事': 'civil', '民商事': 'civil', '商事': 'civil', 'civil': 'civil', '刑事': 'criminal', 'criminal': 'criminal', '常年法律顾问': 'legal_counsel', 'legal_counsel': 'legal_counsel'}.get(p['case_type'])
     if not case_type:
-        fail('案件类型只能是 civil 或 criminal')
+        fail('案件类型只能是 civil、criminal 或 legal_counsel')
+    if case_type == 'legal_counsel':
+        if p['fee_type'] not in ('', 'fixed', '固定'):
+            fail('常年法律顾问合同只支持固定收费')
+        for key, label in [('plaintiff', '委托方'), ('fee_desc', '律师费'), ('counsel_start_date', '顾问服务开始日'), ('counsel_end_date', '顾问服务结束日'), ('counsel_term', '顾问期限')]:
+            if not p[key] or '______' in p[key] or p[key] in ('待填', '待补充', '待核实'):
+                fail(label + '不能为空或使用占位内容')
+        fi = parse_fee_342(p['fee_desc'], 'fixed')
+        reps = {**lawyer_vals, 'YEAR': year, 'CLIENT_NAME': p['plaintiff'], 'COUNSEL_START_DATE': p['counsel_start_date'], 'COUNSEL_END_DATE': p['counsel_end_date'], 'COUNSEL_TERM': p['counsel_term'], 'COUNSEL_FEE_UPPER': fi['upfront'], 'COUNSEL_FEE_SHORT': fi['upfront_short']}
+        return {'input': p, 'case_type': case_type, 'party_type': 'organization', 'fee_type': 'fixed', 'fee_info': fi, 'replacements': reps, 'group': '常年法律顾问', 'pending_items': pending}
     if case_type == 'criminal':
         party_type = 'individual'
         fee_type = 'fixed'
@@ -135,9 +226,9 @@ def normalize_342(inp):
         fee_type = {'fixed': 'fixed', '固定': 'fixed', 'semi_risk': 'semi_risk', '半风险': 'semi_risk', 'semi-risk': 'semi_risk', 'pure_risk': 'pure_risk', '全风险': 'pure_risk', 'pure-risk': 'pure_risk'}.get(p['fee_type'])
         if not fee_type:
             fail('收费方式只能是固定、半风险或全风险')
-    if not p['fee_type'] and case_type == 'civil':
-        fail('收费方式不能为空')
     for key, label in [('plaintiff', '委托方'), ('defendant', '对方/当事人'), ('cause', '案由/罪名'), ('fee_desc', '律师费'), ('stage', '代理阶段')]:
+        if key == 'fee_desc' and letter_only:
+            continue
         if not p[key]:
             fail(label + '不能为空')
     stages = [x.strip() for x in re.split(r'[、，,；;/]+', p['stage'].replace('阶段', '')) if x.strip()]
@@ -148,21 +239,31 @@ def normalize_342(inp):
         for st in stages:
             if st not in allowed:
                 fail('未知刑事阶段：' + st)
-    fi = parse_fee_342(p['fee_desc'], fee_type)
+    fi = {'upfront': '______', 'upfront_short': '______', 'risk_rate': '______'} if letter_only else parse_fee_342(p['fee_desc'], fee_type)
+    parties, party_details = _party_detail_lines(inp, p['plaintiff'], party_type, p['legal_rep'], p['legal_rep_position'])
+    org_party = next((x for x in parties if x['party_type'] == 'organization'), None)
+    credit_code = (org_party or {}).get('credit_code') or '______'
     cause = re.sub(r'纠纷$', '', p['cause'])
     crime = re.sub(r'^涉嫌\s*', '', p['cause'])
     crime = re.sub(r'罪$', '', crime) + '罪'
     label = (p['defendant'] + '涉嫌' + crime + '一案') if case_type == 'criminal' else (_trim_name(p['plaintiff']) + 'vs' + _trim_name(p['defendant']) + ' ' + p['cause'])
     stage_map = {'侦查': '①', '审查起诉': '②', '一审': '③', '二审': '④', '再审': '⑤', '申诉': '申诉'}
     last = stages[-1]
+    relationship = p['client_relationship']
+    if not relationship:
+        relationship = '______'
+    relationship_clause = '' if relationship == '本人' else f'委托人 {p["plaintiff"]} 与在押人员 {p["defendant"]} 是{relationship}关系，'
     reps = {
+        **lawyer_vals,
         'PLAINTIFF': p['plaintiff'], 'CLIENT': p['plaintiff'], 'DEFENDANT': p['defendant'],
         'CAUSE': crime if case_type == 'criminal' else cause, 'CRIME': crime,
-        'YEAR': str(inp.get('year') or __import__('datetime').date.today().year),
+        'YEAR': year, 'CASE_NO': p['case_no'] or '______',
         'COURT': p['court'] or '______人民法院', 'DETENTION': p['detention'] or '______看守所',
         'LEGAL_REP': p['legal_rep'] or '______', 'LEGAL_REP_POSITION': p['legal_rep_position'] or '______',
         'UPFRONT_FEE': fi['upfront'], 'UPFRONT_FEE_SHORT': fi['upfront_short'].replace('¥', '').replace('￥', ''),
-        'RISK_RATE': fi['risk_rate'], 'CASE_LABEL': label,
+        'RISK_RATE': fi['risk_rate'], 'CASE_LABEL': label, 'PARTY_DETAILS': party_details, 'CREDIT_CODE': credit_code,
+        'ORG_PARTY_NAME': (org_party or {}).get('name') or p['plaintiff'],
+        'CLIENT_ID_NO': p['client_id_no'] or '______', 'CLIENT_PHONE': p['client_phone'] or '______', 'CLIENT_RELATIONSHIP_CLAUSE': relationship_clause,
         'DEFENDANT_CAUSE': p['defendant'] + ' ' + cause,
         'CASE_FULL': p['plaintiff'] + '与' + p['defendant'] + ' ' + cause + '纠纷',
         'FIRST_STAGE': stages[0] + '阶段',
@@ -170,7 +271,7 @@ def normalize_342(inp):
         'STAGE_DESC': last + ('阶段' if last in ('侦查', '审查起诉') else '') + '终结',
     }
     group = '刑事' if case_type == 'criminal' else ('公司委托' if party_type == 'organization' else '个人委托')
-    return {'input': p, 'case_type': case_type, 'party_type': party_type, 'fee_type': fee_type, 'fee_info': fi, 'replacements': reps, 'group': group}
+    return {'input': p, 'case_type': case_type, 'party_type': party_type, 'fee_type': fee_type, 'fee_info': fi, 'replacements': reps, 'group': group, 'pending_items': pending}
 
 
 def _set_paragraph_text(p, text):
@@ -342,7 +443,7 @@ def generate_342(inp, out_dir):
         manifest[entry['fileName']] = {'kind': 'procedural', 'role': entry['role'], 'path': str(out)}
     return {'success': True, 'version': '3.4.2', 'files': files, 'manifest': manifest,
             'normalized': {'case_type': norm['case_type'], 'party_type': norm['party_type'], 'group': group, 'fee_type': norm['fee_type'], 'fee_info': norm['fee_info'], 'replacements': norm['replacements']},
-            'pending_items': []}
+            'pending_items': norm.get('pending_items', [])}
 
 
 def main(argv=None):
