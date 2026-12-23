@@ -113,6 +113,8 @@ test('3.4.2 小闭环：名册律师(单人选)→个人委托+风险告知书+A
   assert.doesNotMatch(riskText, /\{\{/);
   const a1Text = await textOf(absOf(created, result.files, 'A1 财产保全申请书.docx'));
   assert.match(a1Text, /测试人民法院/);
+  assert.match(a1Text, /申请人：测试张三，身份证号\/统一社会信用代码：________，住址：________，联系电话：________。/);
+  assert.match(a1Text, /被申请人：测试李四，身份证号\/统一社会信用代码：________，住址：________，联系电话：________。/);
   assert.match(a1Text, /1\.请求依法查封、冻结、扣押各被申请人名下价值人民币________元的财产/);
   assert.match(a1Text, /2\.保全费由各被申请人承担/);
   assert.match(a1Text, /申请人：测试张三/);
