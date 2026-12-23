@@ -84,6 +84,7 @@
 - `data/config.json` 的 `LAW_FIRM_ADDR` 同步改为目标地址；`original-skill/generate.py` 的 `LAW_FIRM_ADDR` 常量同步改。
 - 运行 `tools/build.cjs` 重建：`data/builtin.js`、`data/source-manifest.json`、`data/config.js` 已更新；`resources/templates` 与 `original-skill/templates` 同步。
 - 修改后 `Retainer.selftest()` 仍 **21/21 通过**；重跑个人/公司 3 种收费、刑事固定、程序性 A1，样例已更新且无旧地址（见 `out/`）；重新复制到查看目录。
+- **收费条款锚点中性化（用户同意）**：空白模板 `个人委托/1 民事委托代理合同`、`公司委托/1 民事委托代理合同` 第六条由「本次法律服务采用以下半风险代理收费模式」改为中性「本次法律服务采用以下收费模式」，避免空白模板直接打开时误以为默认半风险。生成时仍由 `swapFee` 按 `fee_type` 整段替换为固定/半风险/全风险具体条款；改后 `Retainer.selftest()` 仍 21/21，三种收费样例第六条分别为「固定收费模式」「半风险代理收费模式」「全风险代理收费模式」，均带具体金额/比例。
 
 ### 5.2 现有工作台 27 份旧模板（备用）
 
