@@ -2,6 +2,7 @@
 
 > **强制协作规则**：本项目采用增量交接制度。任何 Agent 或开发者每完成一轮有效迭代，都必须在本目录新增对应版本的 `HANDOVER_vX.Y.md`，并在下表登记，确保后续接手者无需翻看历史聊天记录即可完整理解设计思路、踩坑约束与当前状态。
 >
+> **模块 5 最新接手（2026-12-23 15:xx，WIP，未验收）**：[HANDOVER_NEXT_CHAT_M5_2026-12-23.md](HANDOVER_NEXT_CHAT_M5_2026-12-23.md) —— 3.4.2 名册/当事人/案号/补充映射、A1 简化+补回申请人/被申请人信息、`CaseIntakeWizard` 第 2 步切 342、公共地址/哈希/测试/限制/下一步；新对话先读本文件。
 > **模块 4 最新汇总交接（v0.10-draft 之后，2026-12-22 23:5x，WIP，未验收）**：[HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V10.md](HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V10.md) · [VERSION_NOTES_M4_2026-12-22.md](VERSION_NOTES_M4_2026-12-22.md) —— 汇总 v0.3–v0.10 全部已落地内容、最新用户口径、A2/A3/A4（WPS 用户确认痕迹批注可见）、未做事项与接手注意；新对话先读这两份。
 > **模块 5 · 3.4.2 名册/当事人/案号/补充映射 + 模块内向导接入（2026-12-23，WIP）**：12 份模板改名册占位符、单/双律师与缺失手机 pending；加案号/逐人委托方明细/信用代码；风险告知书+常年顾问保留为补充；`CaseIntakeWizard` 第2步固定 `contentVersion:'342'`，支持全风险收费与 25 份程序性文书勾选；入口/主工作台布局未动。服务端 `retainer342.test.ts` 6/6；完整 Chrome 隔离走查 4/4（6 份文书、留痕记录、console 0）；`pnpm test:all` exit0（服务端 654/654、Web 127/127）。见 [字段映射与 UI 记录](../acceptance/2026-12-23/M5_RETAINER_342_FIELDS_AND_UI_2026-12-23.md)。
 > **模块 5 · 3.4.2 服务端内容小闭环已接（2026-12-23，WIP，未做 UI）**：`contentVersion:'342'` 经 `POST /api/cases/:caseId/retainer/generate` 走 3.4.2 的 13 委托类 + 25 程序性；收费条款第六条按 fixed/semi-risk/pure-risk 注入；`template_generation_records` 留痕（registryVersion `retainer-offline-342-v1`）。新测试 3/3，服务端 651/651。见 [服务端小闭环记录](../acceptance/2026-12-23/M5_RETAINER_342_SERVER_LOOP_2026-12-23.md)。
