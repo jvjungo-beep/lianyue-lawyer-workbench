@@ -8,6 +8,7 @@ import {
   updateLawyer
 } from '../lawyerService.js';
 import { generateAgentRetainerDocuments, generateRetainerDocuments, RetainerInputError } from '../retainerService.js';
+import { generateRetainer342Documents } from '../retainer342Service.js';
 import {
   approveFiling,
   beginStep,
@@ -46,7 +47,9 @@ export function registerRetainerRoutes(app: FastifyInstance): void {
 
   app.post<{ Params: { caseId: string }; Body: Record<string, unknown> }>('/api/cases/:caseId/retainer/generate', async (req, reply) => {
     try {
-      return await generateRetainerDocuments({ ...(req.body || {}), caseId: req.params.caseId } as Parameters<typeof generateRetainerDocuments>[0]);
+      const body = { ...(req.body || {}), caseId: req.params.caseId } as Parameters<typeof generateRetainerDocuments>[0];
+      if (body.contentVersion === '342') return await generateRetainer342Documents(body);
+      return await generateRetainerDocuments(body);
     } catch (error) {
       return replyRetainerError(reply, error);
     }

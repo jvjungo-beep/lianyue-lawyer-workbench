@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Generate retainer/procedural DOCX from the retainer-offline 3.4.2 content set.
+
+Input JSON (produced by retainer342Service.ts): case_type, party_type, plaintiff,
+defendant, cause, stage, court, detention, legal_rep, legal_rep_position, fee_type,
+fee_desc, document_kinds, procedural_ids, year.
+"""
+import argparse
+import json
+import re
+import sys
+import zipfile
+from copy import deepcopy
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+from lxml import etree
+
+import generate as legacy
+
+HERE = Path(__file__).resolve().parent
+ASSETS = HERE / 'assets' / 'templates-342'
+W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+XMLSPACE = '{http://www.w3.org/XML/1998/namespace}space'
+
+
+def _load_json(path):
+    return json.loads(Path(path).read_text(encoding='utf-8'))
+
+
+MANIFEST = _load_json(ASSETS / 'manifest.json')
+FEE_CLAUSES = _load_json(ASSETS / 'fee-clauses.json')['feeClauses']
+CONFIG = _load_json(ASSETS / 'config.json')
+
+
+def fail(message):
+    raise ValueError(message)
+
+
+def _money(value):
+    amount = legacy.parse_money(value)
+    amount = Decimal(amount).quantize(Decimal('0.01'))
+    yuan = int(amount)
+    cents = int((amount - Decimal(yuan)) * 100)
+    short = '¥' + str(yuan)
+    if cents:
+        short += '.' + str(cents).zfill(2).rstrip('0')
+    return {'upfront': legacy.format_rmb_upper(amount), 'upfront_short': short}
+
+
+def _rate_text(rate):
+    d = Decimal(rate)
+    rs = format(d.normalize(), 'f')
+    return '百分之' + legacy._decimal_to_chinese(d) + f'（{rs}%）'
+
+
+def _parse_chinese_rate(text):
+    text = text.replace('两', '二').replace('〇', '零')
+    parts = text.split('点')
+    if len(parts) > 2:
+        fail('中文百分比格式错误')
+    whole = -1
+    for i in range(0, 101):
+        if legacy._simple_integer_cn(i) == parts[0]:
+            whole = i
+            break
+    if whole < 0:
+        fail('无法识别中文百分比')
+    frac = parts[1] if len(parts) == 2 else ''
+    if frac and not re.fullmatch(r'[零一二三四五六七八九]+', frac):
+        fail('小数百分比格式错误')
+    mapping = '零一二三四五六七八九'
+    return str(whole) + ('.' + ''.join(str(mapping.index(c)) for c in frac) if frac else '')
+
+
+def parse_fee_342(desc, fee_type):
+    s = str(desc or '').strip().replace('％', '%').replace('萬', '万')
+    numeric = re.findall(r'(\d+(?:\.\d+)?)\s*%', s)
+    chinese = re.findall(r'百分之([零〇一二两三四五六七八九十百点\d.]+)', s)
+    if len(numeric) + len(chinese) > 1:
+        fail('请只填写一个风险费率')
+    rate = None
+    if numeric:
+        rate = numeric[0]
+        s = s.replace(numeric[0] + '%', '', 1)
+    elif chinese:
+        rate = _parse_chinese_rate(chinese[0])
+        s = re.sub(r'百分之[零〇一二两三四五六七八九十百点\d.]+', '', s, count=1)
+    amounts = re.findall(r'\d[\d,]*(?:\.\d+)?\s*万?元?', s)
+    if len(amounts) > 1 or re.search(r'[-负]|结果|另付|后期\s*\d', s):
+        fail('请提供一个明确金额；多金额、分期或结果收费暂不支持自动生成')
+    if fee_type == 'pure_risk':
+        if amounts:
+            fail('全风险收费不填写前期金额，只填风险比例（例如 回款额的15%）')
+        if rate is None or Decimal(rate) <= 0 or Decimal(rate) > 100:
+            fail('全风险收费需要 0 至 100 之间的费率')
+        return {'upfront': '零元整', 'upfront_short': '0', 'cents': '0', 'risk_rate': _rate_text(rate)}
+    if len(amounts) != 1:
+        fail('请提供一个明确金额')
+    m = _money(amounts[0])
+    if fee_type == 'semi_risk':
+        if rate is None or Decimal(rate) <= 0 or Decimal(rate) > 100:
+            fail('半风险收费需要前期金额和 0 至 100 之间的费率')
+        m['risk_rate'] = _rate_text(rate)
+    else:
+        if rate is not None or re.search(r'风险|回款|分成', s):
+            fail('固定收费（含刑事模板）不接受比例或结果收费')
+        m['risk_rate'] = '百分之___（___%）'
+    return m
+
+
+def _trim_name(name):
+    for suffix in ['有限责任公司', '股份有限公司', '有限公司', '有限合伙']:
+        name = name.replace(suffix, '')
+    return name[:6]
+
+
+def normalize_342(inp):
+    p = {k: str(inp.get(k) if inp.get(k) is not None else '').strip() for k in [
+        'case_type', 'party_type', 'plaintiff', 'defendant', 'cause', 'stage',
+        'court', 'detention', 'legal_rep', 'legal_rep_position', 'fee_type', 'fee_desc',
+    ]}
+    case_type = {'民事': 'civil', '民商事': 'civil', '商事': 'civil', 'civil': 'civil', '刑事': 'criminal', 'criminal': 'criminal'}.get(p['case_type'])
+    if not case_type:
+        fail('案件类型只能是 civil 或 criminal')
+    if case_type == 'criminal':
+        party_type = 'individual'
+        fee_type = 'fixed'
+        if p['fee_type'] not in ('', 'fixed', '固定'):
+            fail('刑事模板只支持固定收费')
+    else:
+        party_type = {'个人': 'individual', 'individual': 'individual', '公司': 'organization', 'organization': 'organization', 'company': 'organization'}.get(p['party_type'])
+        if not party_type:
+            fail('民事委托方主体类型必须明确选择 individual 或 organization')
+        fee_type = {'fixed': 'fixed', '固定': 'fixed', 'semi_risk': 'semi_risk', '半风险': 'semi_risk', 'semi-risk': 'semi_risk', 'pure_risk': 'pure_risk', '全风险': 'pure_risk', 'pure-risk': 'pure_risk'}.get(p['fee_type'])
+        if not fee_type:
+            fail('收费方式只能是固定、半风险或全风险')
+    if not p['fee_type'] and case_type == 'civil':
+        fail('收费方式不能为空')
+    for key, label in [('plaintiff', '委托方'), ('defendant', '对方/当事人'), ('cause', '案由/罪名'), ('fee_desc', '律师费'), ('stage', '代理阶段')]:
+        if not p[key]:
+            fail(label + '不能为空')
+    stages = [x.strip() for x in re.split(r'[、，,；;/]+', p['stage'].replace('阶段', '')) if x.strip()]
+    if not stages:
+        fail('代理阶段不能为空')
+    if case_type == 'criminal':
+        allowed = CONFIG.get('criminalStages', [])
+        for st in stages:
+            if st not in allowed:
+                fail('未知刑事阶段：' + st)
+    fi = parse_fee_342(p['fee_desc'], fee_type)
+    cause = re.sub(r'纠纷$', '', p['cause'])
+    crime = re.sub(r'^涉嫌\s*', '', p['cause'])
+    crime = re.sub(r'罪$', '', crime) + '罪'
+    label = (p['defendant'] + '涉嫌' + crime + '一案') if case_type == 'criminal' else (_trim_name(p['plaintiff']) + 'vs' + _trim_name(p['defendant']) + ' ' + p['cause'])
+    stage_map = {'侦查': '①', '审查起诉': '②', '一审': '③', '二审': '④', '再审': '⑤', '申诉': '申诉'}
+    last = stages[-1]
+    reps = {
+        'PLAINTIFF': p['plaintiff'], 'CLIENT': p['plaintiff'], 'DEFENDANT': p['defendant'],
+        'CAUSE': crime if case_type == 'criminal' else cause, 'CRIME': crime,
+        'YEAR': str(inp.get('year') or __import__('datetime').date.today().year),
+        'COURT': p['court'] or '______人民法院', 'DETENTION': p['detention'] or '______看守所',
+        'LEGAL_REP': p['legal_rep'] or '______', 'LEGAL_REP_POSITION': p['legal_rep_position'] or '______',
+        'UPFRONT_FEE': fi['upfront'], 'UPFRONT_FEE_SHORT': fi['upfront_short'].replace('¥', '').replace('￥', ''),
+        'RISK_RATE': fi['risk_rate'], 'CASE_LABEL': label,
+        'DEFENDANT_CAUSE': p['defendant'] + ' ' + cause,
+        'CASE_FULL': p['plaintiff'] + '与' + p['defendant'] + ' ' + cause + '纠纷',
+        'FIRST_STAGE': stages[0] + '阶段',
+        'STAGE': (''.join(stage_map.get(s, s) for s in stages) if case_type == 'criminal' else p['stage']),
+        'STAGE_DESC': last + ('阶段' if last in ('侦查', '审查起诉') else '') + '终结',
+    }
+    group = '刑事' if case_type == 'criminal' else ('公司委托' if party_type == 'organization' else '个人委托')
+    return {'input': p, 'case_type': case_type, 'party_type': party_type, 'fee_type': fee_type, 'fee_info': fi, 'replacements': reps, 'group': group}
+
+
+def _set_paragraph_text(p, text):
+    nodes = list(p.iter(W + 't'))
+    if not nodes:
+        fail('收费条款锚点段落没有文字节点')
+    nodes[0].text = text
+    nodes[0].set(XMLSPACE, 'preserve')
+    for node in nodes[1:]:
+        node.text = ''
+
+
+def _swap_fee(xml_bytes, fee_type):
+    clauses = FEE_CLAUSES.get(fee_type)
+    if not clauses:
+        fail('未知收费类型：' + str(fee_type))
+    root = etree.fromstring(xml_bytes)
+    anchors = []
+    for p in root.iter(W + 'p'):
+        s = ''.join(t.text or '' for t in p.iter(W + 't'))
+        if ('甲乙双方协商确定' in s and '收费模式' in s) or ('本合同律师费约定如下' in s):
+            anchors.append(p)
+    if len(anchors) != 1:
+        fail('收费条款锚点数量应为 1，实际为 ' + str(len(anchors)))
+    anchor = anchors[0]
+    old = []
+    nxt = anchor.getnext()
+    while nxt is not None:
+        text = ''.join(t.text or '' for t in nxt.iter(W + 't')) if nxt.tag == W + 'p' else ''
+        if re.match(r'^\s*(?:[1-9][.．、]|（[1-9]）)', text):
+            old.append(nxt)
+        elif not text.strip():
+            pass
+        else:
+            break
+        nxt = nxt.getnext()
+    pPr = anchor.find(W + 'pPr')
+    first_run = anchor.find(W + 'r')
+    rPr = first_run.find(W + 'rPr') if first_run is not None else None
+    _set_paragraph_text(anchor, clauses[0])
+    for node in old:
+        node.getparent().remove(node)
+    cur = anchor
+    for clause in clauses[1:]:
+        np = etree.Element(W + 'p')
+        if pPr is not None:
+            np.append(deepcopy(pPr))
+        nr = etree.SubElement(np, W + 'r')
+        if rPr is not None:
+            nr.append(deepcopy(rPr))
+        nt = etree.SubElement(nr, W + 't')
+        nt.text = clause
+        nt.set(XMLSPACE, 'preserve')
+        cur.addnext(np)
+        cur = np
+    return etree.tostring(root, xml_declaration=True, encoding='UTF-8', standalone=True)
+
+
+def _replace_range(nodes, start, end, value):
+    pos = 0
+    hits = []
+    for idx, node in enumerate(nodes):
+        txt = node.text or ''
+        a = pos
+        b = pos + len(txt)
+        pos = b
+        if a < end and b > start:
+            hits.append((idx, a, b))
+    if not hits:
+        return
+    first_idx, a, b = hits[0]
+    txt = nodes[first_idx].text or ''
+    l = max(start, a) - a
+    h = min(end, b) - a
+    if len(hits) == 1:
+        nodes[first_idx].text = txt[:l] + value + txt[h:]
+    else:
+        nodes[first_idx].text = txt[:l] + value
+    nodes[first_idx].set(XMLSPACE, 'preserve')
+    for k, (idx, a, b) in enumerate(hits[1:]):
+        txt = nodes[idx].text or ''
+        l = max(start, a) - a
+        h = min(end, b) - a
+        if idx == hits[-1][0]:
+            nodes[idx].text = txt[h:]
+        else:
+            nodes[idx].text = txt[:l] + txt[h:]
+        nodes[idx].set(XMLSPACE, 'preserve')
+
+
+def _fill_xml(data, replacements):
+    root = etree.fromstring(data)
+    for p in root.iter(W + 'p'):
+        nodes = list(p.iter(W + 't'))
+        if not nodes:
+            continue
+        full = ''.join(t.text or '' for t in nodes)
+        matches = list(re.finditer(r'\{\{([A-Z0-9_]+)\}\}', full))
+        for match in reversed(matches):
+            key = match.group(1)
+            if key not in replacements:
+                fail('未知占位符：{{' + key + '}}')
+            _replace_range(nodes, match.start(), match.end(), str(replacements[key]))
+    return etree.tostring(root, xml_declaration=True, encoding='UTF-8', standalone=True)
+
+
+def _fill_zip(template_path, out_path, replacements, fee_type=None, is_civil_contract=False):
+    with zipfile.ZipFile(template_path, 'r') as zin:
+        items = [(info, zin.read(info.filename)) for info in zin.infolist()]
+    out_items = []
+    for info, data in items:
+        name = info.filename
+        if name.startswith('word/') and (name.endswith('.xml') or name.endswith('.rels')):
+            if is_civil_contract and name == 'word/document.xml':
+                data = _swap_fee(data, fee_type)
+            data = _fill_xml(data, replacements)
+        out_items.append((info, data))
+    with zipfile.ZipFile(out_path, 'w', zipfile.ZIP_DEFLATED) as zout:
+        for info, data in out_items:
+            zout.writestr(info, data)
+
+
+def _assert_no_placeholders(out_path):
+    with zipfile.ZipFile(out_path) as z:
+        for name in z.namelist():
+            if name.startswith('word/') and name.endswith('.xml'):
+                text = z.read(name).decode('utf-8', 'ignore')
+                if '{{' in text:
+                    fail('生成后存在残留占位符：' + name)
+
+
+def generate_342(inp, out_dir):
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    norm = normalize_342(inp)
+    group = norm['group']
+    group_entries = MANIFEST['groups'][group]
+    kinds = inp.get('document_kinds') or None
+    if kinds:
+        allowed = {e['kind'] for e in group_entries}
+        unknown = [k for k in kinds if k not in allowed]
+        if unknown:
+            fail('当前模板组不支持的文书种类：' + '、'.join(unknown))
+        selected = [e for e in group_entries if e['kind'] in set(kinds)]
+    else:
+        selected = list(group_entries)
+    proc_ids = inp.get('procedural_ids') or []
+    proc_map = {e['id']: e for e in MANIFEST['procedural']}
+    for pid in proc_ids:
+        if pid not in proc_map:
+            fail('未知程序性文书模板：' + str(pid))
+    files = {}
+    manifest = {}
+    for entry in selected:
+        tpl = ASSETS / entry['relativePath']
+        out = out_dir / entry['fileName']
+        is_civil_contract = entry['kind'] in ('civil_contract', 'civil_contract_org') and norm['case_type'] == 'civil'
+        _fill_zip(tpl, out, norm['replacements'], norm['fee_type'] if is_civil_contract else None, is_civil_contract)
+        _assert_no_placeholders(out)
+        files[entry['fileName']] = str(out)
+        manifest[entry['fileName']] = {'kind': entry['kind'], 'role': entry['role'], 'path': str(out)}
+    for pid in proc_ids:
+        entry = proc_map[pid]
+        tpl = ASSETS / entry['relativePath']
+        out = out_dir / entry['fileName']
+        _fill_zip(tpl, out, norm['replacements'], None, False)
+        _assert_no_placeholders(out)
+        files[entry['fileName']] = str(out)
+        manifest[entry['fileName']] = {'kind': 'procedural', 'role': entry['role'], 'path': str(out)}
+    return {'success': True, 'version': '3.4.2', 'files': files, 'manifest': manifest,
+            'normalized': {'case_type': norm['case_type'], 'party_type': norm['party_type'], 'group': group, 'fee_type': norm['fee_type'], 'fee_info': norm['fee_info'], 'replacements': norm['replacements']},
+            'pending_items': []}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--input', required=True)
+    parser.add_argument('--out-dir', required=True)
+    parser.add_argument('--result-file', required=True)
+    args = parser.parse_args(argv)
+    try:
+        inp = _load_json(args.input)
+        result = generate_342(inp, args.out_dir)
+    except Exception as exc:
+        result = {'success': False, 'error_kind': 'input', 'errors': [str(exc)]}
+    Path(args.result_file).write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+    print('---RESULT_JSON---')
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result.get('success') else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

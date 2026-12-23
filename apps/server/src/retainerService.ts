@@ -73,7 +73,7 @@ function isTemplateSlotMissing(result: GenerateJsonResult): boolean {
 
 type ResolvedRetainerFee = ReturnType<typeof resolveFilingFee>;
 
-function sanitizedPythonEnv(): NodeJS.ProcessEnv {
+export function sanitizedPythonEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { PYTHONIOENCODING: 'utf-8' };
   // v0.149：Windows 的「用户级 site-packages」路径由 APPDATA/USERPROFILE 推导。
   // 只透传 PATH/HOME 时，装在 %APPDATA%\Python\Python3xx\site-packages 的 python-docx
@@ -288,7 +288,7 @@ function uniqueTargetFile(dirAbs: string, fileName: string, sourceAbs: string): 
   throw new Error(`同名文件过多，无法自动命名：${fileName}`);
 }
 
-function registerGeneratedDocs(
+export function registerGeneratedDocs(
   caseId: string,
   targetDirAbs: string,
   targetRelDir: string,
@@ -368,6 +368,7 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   const row = getCaseRow(request.caseId);
   if (!row) throw new RetainerInputError('案件不存在');
   if (!fs.existsSync(GENERATE_SCRIPT)) throw new Error('委托手续生成器缺失（vendor/litigation-retainer-generator）');
+  if (request.feeType === 'pure-risk') throw new RetainerInputError('全风险收费仅适用于 contentVersion=342；旧模板路径不支持');
   // 统一字段校验入口：先一次性收集缺项/格式问题并附带字段定位；后续原有强校验继续兜底。
   const preflight = collectRetainerFieldIssues({ ...request, court: request.court ?? row.profile.court });
   if (!preflight.ok) {
@@ -549,10 +550,11 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   if ([...args, ...values].some((arg) => arg.includes('\0'))) throw new RetainerInputError('文书字段包含无效字符');
   args.push('--', ...values);
 
+  const legacyFeeType = request.feeType === 'semi-risk' ? 'semi-risk' : 'fixed';
   const templateSnapshot = selectRetainerTemplates({
     caseType: request.caseType,
     partyType,
-    feeType: request.feeType || 'fixed',
+    feeType: legacyFeeType,
     documentKinds: request.documentKinds
   });
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'retainer-gen-'));

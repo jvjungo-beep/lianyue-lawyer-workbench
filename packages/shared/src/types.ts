@@ -859,8 +859,12 @@ export interface RetainerGenerateRequest {
   caseType: RetainerCaseType;
   /** 指定要生成的文书种类；省略时生成整套。 */
   documentKinds?: RetainerDocumentKind[];
+  /** 模块 5 内容版本：legacy=现有 27 份；342=retainer-offline 3.4.2 的 13 份委托类 + 25 份程序性模板。 */
+  contentVersion?: 'legacy' | '342';
+  /** 3.4.2 的附加程序性文书模板 id（A1…D2）；仅 contentVersion=342 时有效。 */
+  proceduralTemplateIds?: string[];
   partyType?: 'individual' | 'organization';
-  feeType?: 'fixed' | 'semi-risk';
+  feeType?: 'fixed' | 'semi-risk' | 'pure-risk';
   /** 固定收费的结构化金额文本；服务端按分核验，与 feeDesc 不得矛盾。半风险不得传此字段。 */
   feeAmount?: string;
   upfrontFee?: string;
