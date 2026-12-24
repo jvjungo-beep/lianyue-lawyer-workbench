@@ -3,6 +3,8 @@
 > 给新对话的最新接手文档。先读本文件 + [模块 4 最新交接](HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V10.md)（以及 [VERSION_NOTES_M4_2026-12-22.md](VERSION_NOTES_M4_2026-12-22.md)）；模块 5 细节证据见 [字段映射与 UI 记录](../acceptance/2026-12-23/M5_RETAINER_342_FIELDS_AND_UI_2026-12-23.md) 与 [服务端小闭环记录](../acceptance/2026-12-23/M5_RETAINER_342_SERVER_LOOP_2026-12-23.md)。
 > **2026-12-24 补记**：按用户文本重写 3.4.2 民事委托代理合同收费条款（固定→1；半风险→2+4；全风险→3+4，按 `feeType` 注入对应段）；新增可选请求字段 `secondInstanceFee`（固定收费二审阶段律师费；`CaseIntakeFeeFields` 新增「二审阶段律师费（元，可留空）」）；同步 `fee-clauses.json`、`generate_342.py`、`retainer342Service.ts`、`packages/shared/src/types.ts`、`CaseIntakeWizard.tsx`、`CaseIntakeFeeFields.tsx`。`retainer342.test.ts` 7/7、Web 128/128、隔离 Chrome UI E2E 4/4。新样例目录 `模块5_3.4.2_最新样例_2026-12-24/`（39 份 DOCX；6 份民事合同收费条款更新）。见 [收费条款重写记录](../acceptance/2026-12-24/M5_RETAINER_FEE_CLAUSE_REWRITE_2026-12-24.md)。旧 27 份 legacy 未改。
 >
+> **2026-12-24 补记（授权委托书）**：3.4.2 个人/公司民事授权委托书权限文本改为用户给定默认句（上列受托人代理权限为特别授权：即代为收集…退费款项事宜。）+ 权限期限句（…人民法院第一次终结本次执行程序之日止。）；`stage` 含「仲裁」时自动追加仲裁阶段权限（`ARBITRATION_AUTH_CLAUSE`，文案据旧模板措辞整理）；重算 manifest 两个 sha256；`retainer342.test.ts` 8/8、服务端 656/656、Web 128/128、隔离 Chrome UI E2E 4/4。2026-12-24 样例目录已补 6 份新授权书 + `仲裁阶段授权样例/` 2 份（共 41 份 DOCX）。见 [授权委托书重写记录](../acceptance/2026-12-24/M5_RETAINER_AUTH_PERMISSION_REWRITE_2026-12-24.md)。未改刑事授权与旧 27 份 legacy。
+>
 > **状态：WIP / 未验收、未推送、未打 tag、未重启 3090。** 分支 `integration/b-side-on-v0.147`；本文件写前最新代码提交 `597b387`（本交接随后单独提交），工作树干净。
 
 ## 0. 一句话状态

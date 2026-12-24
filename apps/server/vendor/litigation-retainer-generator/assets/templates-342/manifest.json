@@ -17,7 +17,7 @@
         "kind": "civil_authorization",
         "role": "授权委托书",
         "version": "3.4.2",
-        "sha256": "a31d4d8ad924df8152aaaaefd9fe7bf4c711df47cff3a7fc88a414bf0550f242"
+        "sha256": "a8ca012d1c61b0c9a20a5804c790c812431c33273675240806c897dc257219ce"
       },
       {
         "fileName": "3 所函.docx",
@@ -59,7 +59,7 @@
         "kind": "civil_authorization_org",
         "role": "民事授权委托书（组织）",
         "version": "3.4.2",
-        "sha256": "62b3fc10602e74cebbd11e1f5c2259c27de0e2291009933abbc1d128f434d55d"
+        "sha256": "da1d94c0d3db6d4b7be0770205eb2c70546d31d8bb209bf66f67466ef0e466cb"
       },
       {
         "fileName": "3 法定代表人身份证明.docx",

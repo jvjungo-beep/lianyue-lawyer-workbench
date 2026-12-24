@@ -267,8 +267,12 @@ def normalize_342(inp):
     if not relationship:
         relationship = '______'
     relationship_clause = '' if relationship == '本人' else f'委托人 {p["plaintiff"]} 与在押人员 {p["defendant"]} 是{relationship}关系，'
+    arbitration_permission = ''
+    if '仲裁' in p['stage']:
+        arbitration_permission = '如本案涉及仲裁阶段，上列受托人另有权代为提起仲裁、反仲裁；代为选定仲裁庭组成方式；代为选定仲裁庭组庭人员与选定仲裁员；代为承认、放弃、变更仲裁请求；代为撤回仲裁申请；代为处理撤销仲裁裁决；代为申请执行仲裁裁决。'
     reps = {
         **lawyer_vals,
+        'ARBITRATION_AUTH_CLAUSE': arbitration_permission,
         'PLAINTIFF': p['plaintiff'], 'CLIENT': p['plaintiff'], 'DEFENDANT': p['defendant'],
         'CAUSE': crime if case_type == 'criminal' else cause, 'CRIME': crime,
         'YEAR': year, 'CASE_NO': p['case_no'] or '______',

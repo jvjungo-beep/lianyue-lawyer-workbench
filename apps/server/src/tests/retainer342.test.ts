@@ -105,6 +105,9 @@ test('3.4.2 小闭环：名册律师(单人选)→个人委托+风险告知书+A
   assert.match(authText, /职  务：律师/);
   assert.doesNotMatch(authText, /名册乙|受委托人：姓  名：\s+工作单位/);
   assert.match(authText, /（2026）粤0305民初1234号/);
+  assert.match(authText, /上列受托人代理权限为特别授权：即代为收集、调查、提交证据；代为查档；代为提起财产保全；代为起诉；代为出庭应诉、申请回避、申请鉴定、提出异议；代为承认、放弃、变更诉讼请求；代为调解、和解；代为提起撤诉；代为签署、收发法律文书；代为提起上诉和代理案件二审阶段；代为申请强制执行；代为提起执行异议；代为执行和解；代为申请参与执行分配；代为办理领取执行款项与退费款项事宜。/);
+  assert.match(authText, /代理人行使上述权限的期限是自盖章或签字授权之日起至本案执行程序中人民法院第一次终结本次执行程序之日止。/);
+  assert.doesNotMatch(authText, /仲裁|包括但不限于/);
   const letterText = await textOf(absOf(created, result.files, '3 所函.docx'));
   assert.match(letterText, /名册甲律师/);
   assert.match(letterText, /经办律师：名册甲，电话：13800000001/);
@@ -185,6 +188,24 @@ test('3.4.2 多委托方/案号：逐人明细、信用代码与案号进入授�
   const letterText = await textOf(absOf(created, result.files, '4 所函.docx'));
   assert.match(letterText, /名册甲律师/);
   assert.doesNotMatch(letterText, /\{\{/);
+});
+
+test('3.4.2 授权委托书：stage 含仲裁时追加仲裁阶段代理权限（个人/公司同样）', async () => {
+  const created = newCase();
+  const caseId = created.profile.caseId;
+  const personal = await generateRetainer342Documents({ ...baseRequest(caseId), stage: '仲裁', documentKinds: ['civil_authorization'] });
+  const personalAuth = await textOf(absOf(created, personal.files, '2 授权委托书.docx'));
+  assert.match(personalAuth, /作为我方\s+仲裁阶段的代理人/);
+  assert.match(personalAuth, /代为起诉；/);
+  assert.match(personalAuth, /仲裁阶段，上列受托人另有权代为提起仲裁、反仲裁；代为选定仲裁庭组成方式；代为选定仲裁庭组庭人员与选定仲裁员；代为承认、放弃、变更仲裁请求；代为撤回仲裁申请；代为处理撤销仲裁裁决；代为申请执行仲裁裁决。/);
+  assert.match(personalAuth, /代理人行使上述权限的期限是自盖章或签字授权之日起至本案执行程序中人民法院第一次终结本次执行程序之日止。/);
+  const company = await generateRetainer342Documents({
+    ...baseRequest(caseId), partyType: 'organization', plaintiff: '测试甲有限公司', defendant: '测试乙有限公司',
+    legalRep: '测试王五', legalRepPosition: '经理', stage: '仲裁', documentKinds: ['civil_authorization_org']
+  });
+  const companyAuth = await textOf(absOf(created, company.files, '2 民事授权委托书.docx'));
+  assert.match(companyAuth, /仲裁阶段，上列受托人另有权代为提起仲裁、反仲裁/);
+  assert.match(companyAuth, /代为处理撤销仲裁裁决；代为申请执行仲裁裁决。/);
 });
 
 test('3.4.2 固定收费二审阶段律师费可留空待补；风险收费不接受该字段', async () => {
