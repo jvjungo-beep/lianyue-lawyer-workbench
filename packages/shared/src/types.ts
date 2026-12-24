@@ -464,6 +464,8 @@ export interface CaseLogEntry {
   /** 登记时的姓名快照，不随后续名册改名或删除而变化。 */
   authorName: string | null;
   createdAt: string;
+  /** 中央团队日志的可移植案件身份；本机私有日志通常省略。 */
+  portableCaseId?: string;
   caseRemoved?: boolean;
   historyRetained?: boolean;
   /** 私有或中央正式版本；旧数据在首次修改时建立当前行基线。 */

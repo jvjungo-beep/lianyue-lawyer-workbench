@@ -253,6 +253,7 @@ export async function remoteTeamLogs(caseId: string, action?: TeamLogAction): Pr
     logs.push({
       id,
       caseId,
+      portableCaseId: portable,
       caseName: String(value.caseName || getCaseRow(caseId)?.profile.caseName || ''),
       date: String(value.logDate || value.date),
       content: String(value.content),

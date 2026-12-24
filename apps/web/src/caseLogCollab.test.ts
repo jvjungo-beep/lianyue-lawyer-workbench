@@ -194,6 +194,9 @@ test('验包 ID 只绑定明确案件范围，不保存正文路径或凭据', (
   rememberVerifiedBackupScope({ backupId: 'backup-a', caseIds: ['case-a'] });
   assert.equal(verifiedBackupIdForCase('case-a'), 'backup-a');
   assert.equal(verifiedBackupIdForCase('case-b'), undefined);
+  rememberVerifiedBackupScope({ backupId: 'backup-team', caseIds: ['portable-case-a'] });
+  assert.equal(verifiedBackupIdForCase('case-a', 'portable-case-a'), 'backup-team');
+  assert.equal(verifiedBackupIdForCase('case-a'), undefined, '没有明确 portableCaseId 时不得猜测团队映射');
   const stored = sessionStorage.getItem('litigation.team-collab.verified-backup.v1') || '';
   assert.equal(stored.includes('正文'), false);
   assert.equal(stored.includes('/private/'), false);

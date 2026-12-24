@@ -212,11 +212,12 @@ export function rememberVerifiedBackupScope(input: {
   } catch { /* 会话不可用时仍由服务端按 backupId 验权 */ }
 }
 
-export function verifiedBackupIdForCase(caseId: string): string | undefined {
+export function verifiedBackupIdForCase(caseId: string, portableCaseId?: string): string | undefined {
   try {
     const raw = sessionStorage.getItem(VERIFIED_BACKUP_SESSION_KEY);
     if (!raw) return undefined;
     const value = JSON.parse(raw) as { backupId?: string; caseIds?: string[] };
-    return value.backupId && value.caseIds?.includes(caseId) ? value.backupId : undefined;
+    const matches = value.caseIds?.includes(caseId) || Boolean(portableCaseId && value.caseIds?.includes(portableCaseId));
+    return value.backupId && matches ? value.backupId : undefined;
   } catch { return undefined; }
 }
