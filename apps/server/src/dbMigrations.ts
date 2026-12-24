@@ -140,6 +140,10 @@ function createPreMigrationBackup(db: DatabaseSync, dbPath: string, customBackup
   return backupPath;
 }
 
+export function createConsistentSqliteBackup(db: DatabaseSync, dbPath: string, customBackupDir?: string): string {
+  return createPreMigrationBackup(db, dbPath, customBackupDir);
+}
+
 /**
  * 执行编号 SQL 增量迁移。
  *

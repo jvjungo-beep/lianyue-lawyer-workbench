@@ -22,7 +22,7 @@ import { localDateString } from '@litigation/shared';
 import type { CaseDocument, CaseLogEntry, CaseWorkLogExportResult } from '@litigation/shared';
 import { CaseLogError, listCaseLogs } from './caseLogService.js';
 import { computeSha256, getUniqueFilePath, resolveSafeCasePath } from './caseManager.js';
-import { deleteDocumentRow, saveDocumentPages, upsertDocument } from './db.js';
+import { deleteDocumentRow, listDocuments, saveDocumentPages, upsertDocument } from './db.js';
 import { WORKSPACE_ROOT } from './config.js';
 
 const execFileAsync = promisify(execFile);
@@ -236,62 +236,85 @@ function registerExportDocument(params: {
   }
 }
 
+function registeredExportDocument(caseId: string, fileName: string): CaseDocument | undefined {
+  return listDocuments(caseId).find(document => document.folderPath === WORK_LOG_EXPORT_FOLDER && document.fileName === fileName);
+}
+
+function plannedExportPath(targetDir: string, fileName: string, fixed: boolean): { absPath: string; fileName: string } {
+  return fixed ? { absPath: path.join(targetDir, fileName), fileName } : getUniqueFilePath(targetDir, fileName);
+}
+
 export async function exportCaseWorkLogs(params: {
   caseId: string;
   caseName: string;
   rootPath: string;
   now?: Date;
+  logs?: CaseLogEntry[];
+  operationId?: string;
   timelineRenderer?: TimelineRenderer;
 }): Promise<CaseWorkLogExportResult> {
   const { caseId, caseName, rootPath } = params;
-  const logs = listCaseLogs(caseId);
+  const logs = params.logs ?? listCaseLogs(caseId);
   if (!logs.length) throw new CaseLogError('本案暂无工作日志，请先保存后再导出');
   const entries = toClientEntries(logs);
   const targetDir = resolveSafeCasePath(rootPath, WORK_LOG_EXPORT_FOLDER);
   fs.mkdirSync(targetDir, { recursive: true });
-  const stem = `${timestamp(params.now || new Date())}_${safeName(caseName)}`;
+  const operationSuffix = params.operationId
+    ? `_${crypto.createHash('sha256').update(params.operationId).digest('hex').slice(0, 12)}` : '';
+  const stem = `${timestamp(params.now || new Date())}_${safeName(caseName)}${operationSuffix}`;
+  const fixed = Boolean(params.operationId);
 
-  const wordBuffer = await buildWorkLogDocx(caseName, entries);
-  const wordPath = getUniqueFilePath(targetDir, `${stem}_工作日志.docx`);
-  let wordDocument: CaseDocument;
+  const wordName = `${stem}_工作日志.docx`;
+  const wordPath = plannedExportPath(targetDir, wordName, fixed);
+  let wordDocument = fixed ? registeredExportDocument(caseId, wordPath.fileName) : undefined;
+  let wordCreated = false;
   try {
-    fs.writeFileSync(wordPath.absPath, wordBuffer);
-    wordDocument = registerExportDocument({
-      caseId,
-      folderPath: WORK_LOG_EXPORT_FOLDER,
-      fileName: wordPath.fileName,
-      buffer: wordBuffer,
-      docType: '客户工作日志',
-      summary: `包含 ${entries.length} 条业务工作记录的客户版 Word 表格`,
-      plainText: [`${caseName}工作日志`, ...entries.map((entry) => `${entry.workDate} | ${entry.content}`)].join('\n')
-    });
+    let wordBuffer: Buffer;
+    if (fs.existsSync(wordPath.absPath)) wordBuffer = fs.readFileSync(wordPath.absPath);
+    else {
+      wordBuffer = await buildWorkLogDocx(caseName, entries);
+      fs.writeFileSync(wordPath.absPath, wordBuffer);
+      wordCreated = true;
+    }
+    if (!wordDocument) {
+      wordDocument = registerExportDocument({
+        caseId, folderPath: WORK_LOG_EXPORT_FOLDER, fileName: wordPath.fileName, buffer: wordBuffer,
+        docType: '客户工作日志',
+        summary: `包含 ${entries.length} 条业务工作记录的客户版 Word 表格`,
+        plainText: [`${caseName}工作日志`, ...entries.map((entry) => `${entry.workDate} | ${entry.content}`)].join('\n')
+      });
+    }
   } catch (error) {
-    fs.rmSync(wordPath.absPath, { force: true });
+    if (wordCreated) fs.rmSync(wordPath.absPath, { force: true });
     throw error;
   }
 
-  let timelineDocument: CaseDocument | null = null;
+  let timelineDocument = fixed ? registeredExportDocument(caseId, `${stem}_工作时间轴.jpg`) || null : null;
   let warning: string | null = null;
-  const timelinePath = getUniqueFilePath(targetDir, `${stem}_工作时间轴.jpg`);
-  try {
-    await (params.timelineRenderer || renderTimeline)({ caseName, entries, outputPath: timelinePath.absPath });
-    const timelineBuffer = fs.readFileSync(timelinePath.absPath);
-    if (timelineBuffer[0] !== 0xff || timelineBuffer[1] !== 0xd8) throw new Error('时间轴不是有效的 JPEG 文件');
-    timelineDocument = registerExportDocument({
-      caseId,
-      folderPath: WORK_LOG_EXPORT_FOLDER,
-      fileName: timelinePath.fileName,
-      buffer: timelineBuffer,
-      docType: '客户工作时间轴',
-      summary: `包含 ${entries.length} 条业务工作记录摘要的 JPG 时间轴`
-    });
-  } catch (error) {
-    if (timelineDocument) deleteDocumentRow(timelineDocument.id);
-    timelineDocument = null;
-    fs.rmSync(timelinePath.absPath, { force: true });
-    const detail = error instanceof Error ? error.message : String(error);
-    warning = `Word 已生成；JPG 时间轴未生成：${detail}`;
+  const timelineName = `${stem}_工作时间轴.jpg`;
+  const timelinePath = plannedExportPath(targetDir, timelineName, fixed);
+  const timelineExists = fs.existsSync(timelinePath.absPath);
+  if (!timelineDocument || !timelineExists) {
+    let timelineCreated = false;
+    try {
+      if (!timelineExists) {
+        await (params.timelineRenderer || renderTimeline)({ caseName, entries, outputPath: timelinePath.absPath });
+        timelineCreated = true;
+      }
+      const timelineBuffer = fs.readFileSync(timelinePath.absPath);
+      if (timelineBuffer[0] !== 0xff || timelineBuffer[1] !== 0xd8) throw new Error('时间轴不是有效的 JPEG 文件');
+      if (!timelineDocument) timelineDocument = registerExportDocument({
+        caseId, folderPath: WORK_LOG_EXPORT_FOLDER, fileName: timelinePath.fileName,
+        buffer: timelineBuffer, docType: '客户工作时间轴', summary: `包含 ${entries.length} 条业务工作记录摘要的 JPG 时间轴`
+      });
+    } catch (error) {
+      if (timelineDocument) deleteDocumentRow(timelineDocument.id);
+      timelineDocument = null;
+      if (timelineCreated) fs.rmSync(timelinePath.absPath, { force: true });
+      const detail = error instanceof Error ? error.message : String(error);
+      warning = `Word 已生成；JPG 时间轴未生成：${detail}`;
+    }
   }
 
-  return { wordDocument, timelineDocument, entryCount: entries.length, warning };
+  return { wordDocument: wordDocument!, timelineDocument, entryCount: entries.length, warning };
 }

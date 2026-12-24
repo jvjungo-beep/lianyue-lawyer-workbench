@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { isIgnoredSyncNoiseFile, isNutstoreConflictFileName } from './nutstoreGuard.js';
 import { memberIdentity, canonicalKey, confirmMember, migrateMembers } from './modules/teamCollab/member.js';
 import { localCase, portableCase } from './modules/teamCollab/cases.js';
+import { collabMode } from './modules/teamCollab/remoteConfig.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -628,6 +629,10 @@ function assertTeamTodoStoreWritable(todoRoot: string, snapshot: TeamTodoStoreSn
 
 export async function createTeamTodo(input: CreateTeamTodoInput | object): Promise<TeamTodoItem> {
   const normalized = normalizeCreateInput(input);
+  if (collabMode() === 'remote') {
+    const { createRemoteTeamTodo } = await import('./modules/teamCollab/remoteTodoService.js');
+    return createRemoteTeamTodo(input as CreateTeamTodoInput);
+  }
   const initialConfig = readTeamTodoConfig();
   return withLock(storeLockKey(initialConfig.todoRoot), async () => {
     const config = readTeamTodoConfig();
@@ -742,6 +747,10 @@ function existingEventOperation(
 export async function addTeamTodoEvent(todoId: string, input: AddTeamTodoEventInput | object): Promise<TeamTodoItem> {
   const normalizedTodoId = requiredText(todoId, 'todoId', 200);
   const normalized = normalizeEventInput(input);
+  if (collabMode() === 'remote') {
+    const { addRemoteTeamTodoEvent } = await import('./modules/teamCollab/remoteTodoService.js');
+    return addRemoteTeamTodoEvent(normalizedTodoId, input as AddTeamTodoEventInput);
+  }
   const initialConfig = readTeamTodoConfig();
   return withLock(storeLockKey(initialConfig.todoRoot), async () => {
     const config = readTeamTodoConfig();
@@ -798,6 +807,10 @@ function sortActiveItems(items: TeamTodoItem[]): TeamTodoItem[] {
 }
 
 export async function getTeamTodoOverview(): Promise<TeamTodoOverview> {
+  if (collabMode() === 'remote') {
+    const { getRemoteTeamTodoOverview } = await import('./modules/teamCollab/remoteTodoService.js');
+    return getRemoteTeamTodoOverview();
+  }
   const discovery = await discoverMembersInternal();
   const config = readTeamTodoConfig();
   const snapshot = config.todoRoot ? readTeamTodoStore(config.todoRoot) : { records: [], issues: [] };
@@ -826,5 +839,9 @@ export async function getTeamTodoOverview(): Promise<TeamTodoOverview> {
 }
 
 export async function syncTeamTodos(): Promise<TeamTodoOverview> {
+  if (collabMode() === 'remote') {
+    const { syncRemoteTeamTodos } = await import('./modules/teamCollab/remoteTodoService.js');
+    return syncRemoteTeamTodos();
+  }
   return getTeamTodoOverview();
 }

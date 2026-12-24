@@ -12,9 +12,9 @@ import {
 } from '@litigation/shared';
 import { monitorTeamLogs } from '../modules/teamCollab/watch.js';
 import { teamLogs } from '../modules/teamCollab/logSync.js';
-import { getCaseRow } from '../db.js';
+import { getCaseRow, getDb } from '../db.js';
 import { caseEvents } from '../caseManager.js';
-import { bindings, sharedNodes, changeSharedNode } from '../sharedLedger.js';
+import { bindings, sharedNodes } from '../sharedLedger.js';
 import {
   addCaseLog,
   assignDailyCaseLog,
@@ -38,6 +38,40 @@ import {
   syncTeamTodos,
   updateTeamTodoConfig
 } from '../teamTodoService.js';
+import { collabMode, getCollabSyncStatus, readRemoteCollabConfig } from '../modules/teamCollab/remoteConfig.js';
+import {
+  createRemoteCaseLog,
+  deleteRemoteCaseLog,
+  listRemoteDeletedLogs,
+  listRemoteLogVersions,
+  updateRemoteCaseLog
+} from '../modules/teamCollab/remoteTeamLogService.js';
+import { RemoteCollabError, queryRemoteOperation } from '../modules/teamCollab/remoteClient.js';
+import { LocalLogVersionError, listDeletedLocalLogs, listLocalLogVersions } from '../modules/teamCollab/localLogVersions.js';
+import {
+  discardLocalLogDraft,
+  getLocalLogDraft,
+  listLocalLogDrafts,
+  listRemotePendingOperations,
+  saveLocalLogDraft
+} from '../modules/teamCollab/localStore.js';
+import {
+  confirmLogRestore,
+  createLogRestorePreview,
+  restoreLogVersion
+} from '../modules/teamCollab/logRestoreService.js';
+import { LogBackupError } from '../modules/teamCollab/logBackup.js';
+import {
+  createLogBackupPlan,
+  getLogBackupJob,
+  startLogBackup,
+  verifySelectedLogBackup
+} from '../modules/teamCollab/logBackupRuntime.js';
+import { convertDeadlineToRemoteLog } from '../modules/teamCollab/crossSystemService.js';
+import { confirmLogDeletion } from '../modules/teamCollab/logDeleteService.js';
+import { createClientExportPlan, executeClientExport } from '../modules/teamCollab/clientExportService.js';
+import { assignRemoteDailyCaseLog } from '../modules/teamCollab/remoteDailyService.js';
+import { establishLocalLogBaseline } from '../modules/teamCollab/localBaselineService.js';
 
 /** 模块 3：团队办案日志与多用户任务管理（单案日志、待办转日志、双栏批量事务、客户日志导出、每日日志与团队待办）。 */
 export function registerTeamCollabRoutes(app: FastifyInstance): void {
@@ -45,10 +79,11 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     try {
       return await action();
     } catch (error) {
-      if (error instanceof CaseLogError) {
+      if (error instanceof CaseLogError || error instanceof RemoteCollabError || error instanceof LocalLogVersionError || error instanceof LogBackupError) {
         return reply.code(error.statusCode).send({
           error: error.message,
-          ...(error.code ? { code: error.code } : {})
+          ...(error.code ? { code: error.code } : {}),
+          ...(error instanceof RemoteCollabError ? { details: error.details } : {})
         });
       }
       throw error;
@@ -58,28 +93,45 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     logs: listCaseLogs(req.params.caseId)
   }));
   app.post<{ Params: { caseId: string }; Body: Parameters<typeof addCaseLog>[1] }>('/api/cases/:caseId/logs', async (req, reply) =>
-    writeCaseLogs(reply, () => {
-      const log = addCaseLog(req.params.caseId, req.body);
+    writeCaseLogs(reply, async () => {
+      const log = collabMode() === 'remote'
+        ? await createRemoteCaseLog(req.params.caseId, req.body)
+        : addCaseLog(req.params.caseId, req.body);
       caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'log_updated' });
       return log;
     }));
   app.patch<{ Params: { caseId: string; logId: string }; Body: CaseLogUpdateInput }>('/api/cases/:caseId/logs/:logId', async (req, reply) =>
-    writeCaseLogs(reply, () => {
+    writeCaseLogs(reply, async () => {
+      if (collabMode() === 'remote') {
+        await updateRemoteCaseLog(req.params.caseId, req.params.logId, req.body);
+        caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'log_updated' });
+        return { operationId: req.body.operationId, state: 'committed', scope: 'team' };
+      }
       const log = updateCaseLog(req.params.caseId, req.params.logId, req.body);
       caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'log_updated' });
       return { log };
     }));
-  app.delete<{ Params: { caseId: string; logId: string } }>('/api/cases/:caseId/logs/:logId', async (req, reply) => {
-    const existing = getCaseLog(req.params.logId);
-    if (!existing) return reply.code(404).send({ error: '未找到该工作日志' });
-    if (existing.caseId !== req.params.caseId) {
-      return reply.code(403).send({ code: 'CASE_SCOPE_VIOLATION', error: '禁止跨案删除其他案件的日志' });
+  app.delete<{
+    Params: { caseId: string; logId: string };
+    Body: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string };
+  }>('/api/cases/:caseId/logs/:logId', async (req, reply) => {
+    const body = req.body || {};
+    if (collabMode() === 'remote') {
+      if (body.expectedRevision === undefined || !body.operationId || !body.confirmationId) {
+        return reply.code(400).send({ code: 'VERSION_AND_CONFIRMATION_REQUIRED', error: '远程删除必须携带所见版本、操作号和一次性确认' });
+      }
+    } else {
+      const existing = getCaseLog(req.params.logId);
+      if (!existing) return reply.code(404).send({ error: '未找到该工作日志' });
+      if (existing.caseId !== req.params.caseId) {
+        return reply.code(403).send({ code: 'CASE_SCOPE_VIOLATION', error: '禁止跨案删除其他案件的日志' });
+      }
     }
     const result = await withAgentApproval({
       tool: 'delete_case_log',
       sessionKind: 'mcp',
       sessionKey: req.params.caseId,
-      args: { caseId: req.params.caseId, logId: req.params.logId },
+      args: { caseId: req.params.caseId, logId: req.params.logId, ...body },
       userDirect: req.headers['x-litigation-direct-user'] === '1'
     });
     caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'log_updated' });
@@ -98,21 +150,12 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
           sharedDeadline = nodes.find((item) => item.id === deadlineId);
           if (!sharedDeadline) throw new CaseLogError('未找到该总控待办事项', 404);
         }
-        const result = convertDeadlineToLog(caseId, deadlineId, body, sharedDeadline);
-        if (sharedDeadline && body.completeDeadline !== false && sharedDeadline.status === 'pending') {
-          try {
-            const updatedShared = await changeSharedNode(
-              req,
-              deadlineId,
-              'result',
-              { result: result.log.content },
-              body.expectedUpdatedAt || sharedDeadline.updatedAt
-            );
-            result.deadline = updatedShared;
-            result.completed = updatedShared.status === 'done';
-          } catch {
-            // 共享总控若受权限或版本限制未能同步办结，保留已落库的本地工作日志。
-          }
+        const result = collabMode() === 'remote'
+          ? await convertDeadlineToRemoteLog(caseId, deadlineId, body, sharedDeadline)
+          : convertDeadlineToLog(caseId, deadlineId, body, sharedDeadline);
+        if (collabMode() !== 'remote' && sharedDeadline && body.completeDeadline !== false && sharedDeadline.status === 'pending') {
+          result.completed = false;
+          result.completionWarning = '日志已保存；共享总控缺少同写条件校验、幂等回执和权威回查，原待办请人工核对，未发出覆盖写请求';
         }
         caseEvents.emit('case_update', { caseId, type: 'todos_logs_updated' });
         return result;
@@ -180,21 +223,203 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
       }
     }
   );
-  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/logs/export', async (req, reply) => {
-    const caseRow = getCaseRow(req.params.caseId);
-    if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
-    return writeCaseLogs(reply, async () => {
-      const result = await exportCaseWorkLogs({
-        caseId: req.params.caseId,
-        caseName: caseRow.profile.caseName,
-        rootPath: caseRow.rootPath
+  app.post<{ Params: { caseId: string }; Body: { operationId?: string; planId?: string } }>(
+    '/api/cases/:caseId/logs/export',
+    async (req, reply) => {
+      const caseRow = getCaseRow(req.params.caseId);
+      if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
+      return writeCaseLogs(reply, async () => {
+        const planned = Boolean(req.body?.operationId || req.body?.planId);
+        if (planned && (!req.body?.operationId || !req.body?.planId)) {
+          throw new RemoteCollabError('计划导出必须同时携带 operationId 和 planId', 400, 'EXPORT_PLAN_REQUIRED');
+        }
+        if (collabMode() === 'remote' && !planned) {
+          throw new RemoteCollabError('远程客户导出必须先预览固定快照', 409, 'CLIENT_UPGRADE_REQUIRED');
+        }
+        const result = planned
+          ? await executeClientExport({ caseId: req.params.caseId, operationId: req.body.operationId!, planId: req.body.planId! })
+          : await exportCaseWorkLogs({
+            caseId: req.params.caseId, caseName: caseRow.profile.caseName, rootPath: caseRow.rootPath
+          });
+        for (const document of [result.wordDocument, result.timelineDocument]) {
+          if (document) caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: document.id });
+        }
+        return result;
       });
-      for (const document of [result.wordDocument, result.timelineDocument]) {
-        if (document) caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: document.id });
+    }
+  );
+  app.post<{ Params: { caseId: string; logId: string } }>(
+    '/api/cases/:caseId/logs/:logId/baseline',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      if (collabMode() === 'remote') throw new RemoteCollabError('远程日志由中央保存正式历史，无需本机基线', 409, 'SCOPE_MISMATCH');
+      return establishLocalLogBaseline(req.params.caseId, req.params.logId);
+    })
+  );
+
+  app.post<{ Params: { caseId: string; logId: string }; Body: { sourceRevision: number; expectedRevision: number } }>(
+    '/api/cases/:caseId/logs/:logId/restore-preview',
+    async (req, reply) => writeCaseLogs(reply, async () => ({
+      preview: await createLogRestorePreview(getDb(), {
+        caseId: req.params.caseId, logId: req.params.logId,
+        sourceRevision: req.body.sourceRevision, expectedRevision: req.body.expectedRevision
+      })
+    }))
+  );
+  app.post<{ Body: {
+    previewId?: string; operationId: string; reason: string; userConfirmed: boolean;
+    action?: 'delete' | 'cancel' | 'restore_deleted' | 'restore_version';
+    targetIds?: string[]; expectedRevisions?: number[];
+  } }>(
+    '/api/team-collab/confirmations',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      if (req.body.action === 'delete') {
+        const logId = req.body.targetIds?.[0];
+        const expectedRevision = req.body.expectedRevisions?.[0];
+        if (!logId || req.body.targetIds?.length !== 1 || expectedRevision === undefined) {
+          throw new RemoteCollabError('删除确认必须固定一条日志和所见版本', 400, 'CONFIRMATION_TARGET_REQUIRED');
+        }
+        const local = getCaseLog(logId);
+        return { confirmation: await confirmLogDeletion(getDb(), {
+          caseId: local?.caseId || '', logId, expectedRevision,
+          operationId: req.body.operationId, reason: req.body.reason, userConfirmed: req.body.userConfirmed
+        }) };
       }
+      if (!req.body.previewId) throw new RemoteCollabError('恢复确认缺少 previewId', 400, 'PREVIEW_REQUIRED');
+      return { confirmation: await confirmLogRestore(getDb(), {
+        previewId: req.body.previewId, operationId: req.body.operationId,
+        reason: req.body.reason, userConfirmed: req.body.userConfirmed
+      }) };
+    })
+  );
+  app.post<{ Params: { caseId: string; logId: string }; Body: {
+    previewId: string; operationId: string; sourceRevision: number; expectedRevision: number;
+    reason: string; confirmationId?: string;
+  } }>(
+    '/api/cases/:caseId/logs/:logId/restore',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      const previewRow = getDb().prepare('SELECT plan_json FROM collab_jobs WHERE job_id=?').get(req.body.previewId) as { plan_json: string } | undefined;
+      const preview = previewRow ? JSON.parse(previewRow.plan_json).preview : undefined;
+      if (!preview || preview.logId !== req.params.logId || preview.caseId !== req.params.caseId) {
+        throw new RemoteCollabError('恢复预览与案件或日志不一致', 403, 'PREVIEW_SCOPE_VIOLATION');
+      }
+      const result = await restoreLogVersion(getDb(), req.body);
+      caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'log_updated' });
       return result;
-    });
+    })
+  );
+  app.get<{ Params: { operationId: string } }>('/api/team-collab/operations/:operationId', async (req, reply) =>
+    writeCaseLogs(reply, async () => {
+      if (collabMode() === 'remote') return queryRemoteOperation(getDb(), req.params.operationId);
+      const receipt = getDb().prepare('SELECT receipt_json FROM local_log_receipts WHERE operation_id=?')
+        .get(req.params.operationId) as { receipt_json: string } | undefined;
+      if (receipt) return JSON.parse(receipt.receipt_json);
+      const config = readRemoteCollabConfig();
+      const ownerKey = config?.memberUuid || 'local:default';
+      const pending = listRemotePendingOperations(getDb(), ownerKey).find(item => item.operationId === req.params.operationId);
+      if (pending) return { operationId: pending.operationId, state: pending.state === 'committed' ? 'committed' : 'unknown' };
+      return { operationId: req.params.operationId, state: 'not_found' };
+    })
+  );
+
+  app.get<{ Params: { caseId: string; logId: string }; Querystring: { scope?: 'private' | 'team' } }>(
+    '/api/cases/:caseId/logs/:logId/versions',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      const remote = collabMode() === 'remote';
+      if (req.query.scope && (remote ? req.query.scope !== 'team' : req.query.scope !== 'private')) {
+        throw new RemoteCollabError('请求范围与日志实际存储不一致', 409, 'SCOPE_MISMATCH');
+      }
+      const versions = remote
+        ? await listRemoteLogVersions(req.params.caseId, req.params.logId)
+        : listLocalLogVersions(getDb(), req.params.caseId, req.params.logId);
+      return { versions, scope: remote ? 'team' : 'private' };
+    })
+  );
+  app.get<{ Params: { caseId: string }; Querystring: { scope?: 'private' | 'team' } }>(
+    '/api/cases/:caseId/logs/deleted',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      const remote = collabMode() === 'remote';
+      if (req.query.scope && (remote ? req.query.scope !== 'team' : req.query.scope !== 'private')) {
+        throw new RemoteCollabError('请求范围与日志实际存储不一致', 409, 'SCOPE_MISMATCH');
+      }
+      const logs = remote ? await listRemoteDeletedLogs(req.params.caseId) : listDeletedLocalLogs(getDb(), req.params.caseId);
+      return { logs, scope: remote ? 'team' : 'private' };
+    })
+  );
+
+  app.post<{ Body: { scope: 'private' | 'team'; purpose: 'client_report' | 'log_backup'; caseIds?: string[]; unassignedLogIds?: string[]; destinationId?: string } }>(
+    '/api/team-collab/log-export-preview',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      if (req.body.purpose === 'client_report') {
+        if (req.body.caseIds?.length !== 1 || !req.body.destinationId) {
+          throw new RemoteCollabError('客户版预览必须明确一个案件和目标位置', 400, 'EXPORT_SCOPE_REQUIRED');
+        }
+        return { plan: await createClientExportPlan({
+          caseId: req.body.caseIds[0], scope: req.body.scope, destinationId: req.body.destinationId
+        }) };
+      }
+      if (req.body.purpose !== 'log_backup') throw new RemoteCollabError('未知导出用途', 400, 'EXPORT_PURPOSE_REQUIRED');
+      return { plan: await createLogBackupPlan(req.body) };
+    })
+  );
+  app.post<{ Body: {
+    operationId: string; planId: string; scope: 'private' | 'team'; caseIds?: string[];
+    unassignedLogIds?: string[]; destinationId: string; password: string;
+  } }>('/api/team-collab/log-backups', async (req, reply) => writeCaseLogs(reply, async () => {
+    const job = await startLogBackup(req.body);
+    return reply.code(202).send({ job });
+  }));
+  app.get<{ Params: { jobId: string } }>('/api/team-collab/log-backups/:jobId', async (req, reply) =>
+    writeCaseLogs(reply, async () => {
+      const job = await getLogBackupJob(req.params.jobId);
+      if (!job) return reply.code(404).send({ code: 'BACKUP_JOB_NOT_FOUND', error: '未找到该备份任务，请按原操作号回查' });
+      return { job };
+    })
+  );
+  app.post<{ Body: { filePath: string; password: string; approved?: boolean } }>(
+    '/api/team-collab/log-backups/verify',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      if (req.body.approved !== true) throw new LogBackupError('必须由本机用户明确选择验包文件', 'BACKUP_FILE_NOT_APPROVED', 403);
+      return { backup: await verifySelectedLogBackup(req.body) };
+    })
+  );
+
+  app.get('/api/team-collab/status', async () => getCollabSyncStatus(getDb()));
+
+  app.get<{ Querystring: { ownerKey?: string; caseId?: string } }>('/api/team-collab/drafts', async (req) => {
+    const ownerKey = readRemoteCollabConfig()?.memberUuid || req.query.ownerKey || 'local:default';
+    return { drafts: listLocalLogDrafts(getDb(), ownerKey, req.query.caseId) };
   });
+  app.get<{ Params: { draftId: string }; Querystring: { ownerKey?: string } }>('/api/team-collab/drafts/:draftId', async (req, reply) => {
+    const ownerKey = readRemoteCollabConfig()?.memberUuid || req.query.ownerKey || 'local:default';
+    const draft = getLocalLogDraft(getDb(), req.params.draftId, ownerKey);
+    if (!draft) return reply.code(404).send({ code: 'DRAFT_NOT_FOUND', error: '未找到该本机草稿' });
+    return { draft };
+  });
+  app.put<{ Params: { draftId: string }; Body: {
+    ownerKey?: string; scope: 'private' | 'team'; caseId: string | null; logId?: string;
+    baseRevision?: number; date: string; content: string; expectedVersion?: number;
+  } }>('/api/team-collab/drafts/:draftId', async (req, reply) => writeCaseLogs(reply, async () => {
+    const ownerKey = readRemoteCollabConfig()?.memberUuid || req.body.ownerKey || 'local:default';
+    const draft = saveLocalLogDraft(getDb(), {
+      draftId: req.params.draftId, ownerKey, scope: req.body.scope, caseId: req.body.caseId,
+      ...(req.body.logId ? { logId: req.body.logId } : {}),
+      ...(req.body.baseRevision !== undefined ? { baseRevision: req.body.baseRevision } : {}),
+      date: req.body.date, content: req.body.content,
+      ...(req.body.expectedVersion !== undefined ? { expectedVersion: req.body.expectedVersion } : {})
+    });
+    return { draft };
+  }));
+
+  app.delete<{ Params: { draftId: string }; Body: { ownerKey?: string; expectedVersion: number } }>(
+    '/api/team-collab/drafts/:draftId',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      const ownerKey = readRemoteCollabConfig()?.memberUuid || req.body.ownerKey || 'local:default';
+      const ok = discardLocalLogDraft(getDb(), req.params.draftId, ownerKey, req.body.expectedVersion);
+      if (!ok) return reply.code(409).send({ code: 'DRAFT_VERSION_CONFLICT', error: '草稿已变化或不属于当前成员，未删除' });
+      return { ok: true };
+    })
+  );
+
   app.get<{ Querystring: { date?: string } }>('/api/case-logs/daily', async (req, reply) => {
     try {
       return {
@@ -207,8 +432,12 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
   });
   app.post<{ Body: Parameters<typeof recordDailyCaseLog>[0] }>('/api/case-logs/daily', async (req, reply) =>
     writeCaseLogs(reply, () => recordDailyCaseLog(req.body)));
-  app.post<{ Body: Parameters<typeof assignDailyCaseLog>[0] }>('/api/case-logs/daily/assign', async (req, reply) =>
-    writeCaseLogs(reply, () => assignDailyCaseLog(req.body)));
+  app.post<{ Body: { batchId: string; itemId: string; caseId?: string; unengaged?: boolean; operationId?: string } }>(
+    '/api/case-logs/daily/assign',
+    async (req, reply) => writeCaseLogs(reply, () => collabMode() === 'remote'
+      ? assignRemoteDailyCaseLog(req.body)
+      : assignDailyCaseLog(req.body))
+  );
   app.delete<{ Params: { batchId: string; itemId: string } }>('/api/case-logs/daily/:batchId/items/:itemId', async (req, reply) =>
     writeCaseLogs(reply, () => withAgentApproval({
       tool: 'delete_daily_case_log_item',
