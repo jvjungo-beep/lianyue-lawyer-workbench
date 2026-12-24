@@ -5,6 +5,7 @@ import { digestCollabContent } from '@litigation/shared';
 import { getDb, getCaseRow } from '../../db.js';
 import { stableOperationUuid } from './operationIds.js';
 import { portableCase } from './cases.js';
+import { readCaseIdentityMarker } from '../../caseIdentityMarker.js';
 import { readRemoteCollabConfig, remoteInstanceKey, getCollabSyncStatus, type RemoteCollabConfig } from './remoteConfig.js';
 import { RemoteCollabError, remoteCollabRequest, submitRemoteOperation } from './remoteClient.js';
 import { applyRemoteEventPage, markRemoteSyncDegraded, replaceRemoteSnapshot } from './remoteSync.js';
@@ -14,6 +15,13 @@ function configRequired() {
   const config = readRemoteCollabConfig();
   if (!config) throw new RemoteCollabError('尚未配置中央协作身份', 503, 'REMOTE_NOT_CONFIGURED');
   return config;
+}
+
+function shareKeyForCase(caseId: string): string | undefined {
+  const row = getCaseRow(caseId);
+  if (!row) return undefined;
+  const marker = readCaseIdentityMarker(row.rootPath);
+  return marker.state === 'ok' ? marker.marker.caseShareKey : undefined;
 }
 
 export async function createRemoteCaseLog(
@@ -39,10 +47,11 @@ export async function createRemoteCaseLog(
     content: input.content,
     ...(input.sourceDeadlineId ? { sourceReference: digestCollabContent({ caseId, sourceDeadlineId: input.sourceDeadlineId }) } : {})
   };
+  const caseShareKey = shareKeyForCase(caseId);
   const receipt = await submitRemoteOperation(db, {
     action: 'log.create', targetId: logId, method: 'POST',
     path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/logs`,
-    operationId: input.operationId, epoch, body
+    operationId: input.operationId, epoch, ...(caseShareKey ? { caseShareKey } : {}), body
   });
   return {
     id: logId, caseId, caseName: local.profile.caseName, date: input.date, content: input.content,
@@ -72,10 +81,11 @@ export async function updateRemoteCaseLog(
     ...(input.content !== undefined ? { content: input.content } : {}),
     ...(input.reason ? { reason: input.reason } : {})
   };
+  const caseShareKey = shareKeyForCase(caseId);
   await submitRemoteOperation(db, {
     action: 'log.update', targetId: logId, method: 'PATCH',
     path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/logs/${encodeURIComponent(logId)}`,
-    operationId: input.operationId, epoch: status.epoch, body
+    operationId: input.operationId, epoch: status.epoch, ...(caseShareKey ? { caseShareKey } : {}), body
   });
 }
 
@@ -94,10 +104,11 @@ export async function deleteRemoteCaseLog(
     expectedRevision: input.expectedRevision, confirmationId: input.confirmationId,
     reason: input.reason || '用户二次确认删除'
   };
+  const caseShareKey = shareKeyForCase(caseId);
   await submitRemoteOperation(db, {
     action: 'log.delete', targetId: logId, method: 'POST',
     path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/logs/${encodeURIComponent(logId)}/delete`,
-    operationId: input.operationId, epoch: status.epoch, body
+    operationId: input.operationId, epoch: status.epoch, ...(caseShareKey ? { caseShareKey } : {}), body
   });
 }
 

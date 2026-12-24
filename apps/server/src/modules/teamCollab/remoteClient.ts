@@ -25,6 +25,7 @@ interface RemoteRequestInput {
   body?: unknown;
   operationId?: string;
   epoch?: number;
+  caseShareKey?: string;
   timeoutMs?: number;
 }
 
@@ -44,7 +45,8 @@ export async function remoteCollabRequest<T>(config: RemoteCollabConfig, input: 
         Accept: 'application/json',
         ...(input.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(input.operationId ? { 'Idempotency-Key': input.operationId } : {}),
-        ...(input.epoch !== undefined ? { 'X-Collab-Epoch': String(input.epoch) } : {})
+        ...(input.epoch !== undefined ? { 'X-Collab-Epoch': String(input.epoch) } : {}),
+        ...(input.caseShareKey ? { 'X-Case-Share-Key': input.caseShareKey } : {})
       },
       ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
       signal: controller.signal
@@ -80,6 +82,7 @@ export async function submitRemoteOperation(
     path: string;
     operationId: string;
     epoch: number;
+    caseShareKey?: string;
     body: unknown;
   }
 ): Promise<CollabOperationReceipt> {

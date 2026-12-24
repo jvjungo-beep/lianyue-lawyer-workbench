@@ -97,7 +97,10 @@ export async function dismissCase(
   // Stop active work before taking the write lock. A runtime teardown failure
   // aborts before any case/index deletion; never hold the DB lock while waiting.
   await closeCaseRuntime(caseId);
-  await closeCaseWatcher(caseId);
+  try { await closeCaseWatcher(caseId); }
+  catch (error) {
+    console.warn(`[watch] 案件 ${caseId} 移出前关闭监听失败（继续尝试安全改名与移出）：${error instanceof Error ? error.message : String(error)}`);
+  }
 
   const rollbackDisk = capturePortableRollbackState(rootPath);
   const disk = readPortableCaseMetadata(rootPath);
@@ -460,7 +463,10 @@ export async function bulkDismissCases(
   const db = getDb();
   for (const row of rows) {
     await closeCaseRuntime(row.caseId);
-    await closeCaseWatcher(row.caseId);
+    try { await closeCaseWatcher(row.caseId); }
+    catch (error) {
+      console.warn(`[watch] 案件 ${row.caseId} 批量移出前关闭监听失败（继续尝试安全改名与移出）：${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   // 先为每个目录写跨机排除标记；任一失败则回滚已写的磁盘标记并整批取消。
   const rollbackStates: Array<{ rootPath: string; state: { metadataContent: Buffer | null; markerContent: Buffer | null } }> = [];

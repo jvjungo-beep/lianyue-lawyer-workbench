@@ -566,7 +566,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     const explicitLead = lawyers.find((lawyer) => lawyer.id === selectedLawyerIds[0])?.name || form.attorney.trim() || (profile.attorney || '').trim();
     return makeFilingDraft({
       applicant: self || profile.attorney || explicitLead, leadLawyer: explicitLead,
-      category: form.businessCategory, caseTitle: profile.caseName, causeOfAction: profile.causeOfAction, stage: profile.stage,
+      category: form.businessCategory === 'bankruptcy' ? 'non_litigation' : form.businessCategory, caseTitle: profile.caseName, causeOfAction: profile.causeOfAction, stage: profile.stage,
       position: profile.ourPosition, attorney: explicitLead, reviewer,
       team: form.team, acceptDate: form.acceptDate,
       categoryPath: form.categoryPath || uniqueCategoryPathForCause(profile.businessCategory || 'civil', profile.causeOfAction),
