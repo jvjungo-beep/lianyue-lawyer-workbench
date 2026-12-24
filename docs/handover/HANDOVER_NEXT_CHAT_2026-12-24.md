@@ -5,7 +5,7 @@
 > - 模块 5：[HANDOVER_NEXT_CHAT_M5_2026-12-23.md](HANDOVER_NEXT_CHAT_M5_2026-12-23.md)、[收费条款重写](../acceptance/2026-12-24/M5_RETAINER_FEE_CLAUSE_REWRITE_2026-12-24.md)、[授权委托书重写](../acceptance/2026-12-24/M5_RETAINER_AUTH_PERMISSION_REWRITE_2026-12-24.md)、[新样例审阅反馈](../acceptance/2026-12-24/M5_NEW_SAMPLES_REVIEW_2026-12-24.md)
 > - 模块 6：[A 侧接手提示](A_SIDE_HANDOFF_CASE_FACT_2026-12-24.md)、[入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)、[迁入与接洽评估](../architecture/CASE_FACT_MODULE_MIGRATION_AND_INTERFACE_2026-12-24.md)
 >
-> **状态：WIP。** 分支 `integration/b-side-on-v0.147`，本文件写前最新提交 `000b5bb`（本交接提交后 HEAD 再加 1）；相对 `origin/main` ahead 106 / behind 125（本文件提交后 ahead 107）；本文件提交后工作树干净。**未 push、未打 tag、未重启 3090**（按分支约定）。3090 仍是旧进程。
+> **状态：WIP。** 分支 `integration/b-side-on-v0.147`，当前 HEAD `3758837`（追加本评估文档及交接后 HEAD 再 +1）；已 fetch `origin/main` 到 **v0.155 `73ff3a0`**，分支相对 `origin/main` **ahead 107 / behind 150**（本提交后 ahead 108 / behind 150）；**尚未把 main 合入**。工作树在本评估提交前干净。**未 push、未打 tag、未重启 3090**（按分支约定）。3090 仍是旧进程。
 
 ## 0. 本轮一句话
 
@@ -104,7 +104,18 @@
 - **A 侧接手先看** `docs/handover/A_SIDE_HANDOFF_CASE_FACT_2026-12-24.md`，首段即「入口接口位置未做」。README 顶部也有。
 - A 侧还需决定：入口位置（主导航 / 案件页签 / 案件列表动作）、部署形态（独立端口 18090 vs 同源，D19）、真实 A 数据适配 `HttpWorkbenchProvider`（D18，未实现）、权限（D08）、真实模型网关（D15）、旧 FactChronologyPanel 的去留/改接、同案 A/B 互斥（D20 余项）。
 
-### 4.5 验证（本轮）
+### 4.5 最新 main（v0.155）拉取与 B 侧接法评估（2026-12-24，未合并）
+
+- **已 fetch** `origin/main --tags`：origin/main 从旧 `8c44071`（v0.149 前）更新到 `73ff3a0`（tag v0.155）；新增 v0.148–v0.155 8 个正式版本；当前分支 behind **150**、ahead **107**。**只 fetch，未 merge**。
+- **main 新增主线**：模块 7 模板/风格加固、模块 3 团队协作、对话线程一致性、首页万能输入+待办操作、微信 PDF 附件、迷你月历/首页均衡重构。**main 没有 B 的模块 4/5/6 实现、没有案件事实入口/合同审查入口；不会覆盖 B 工作**。
+- **trial merge（临时 worktree，已清理）**：双方共同改动 10 文件，实际冲突 **4 文件**：`CHANGELOG.md`、`docs/handover/README.md`（双方顶部追加，保留两块）、`packages/shared/src/types.ts`（双方末尾追加类型，保留两边并补上结束大括号）、`apps/web/src/components/TodayDashboard.tsx`（导入与状态合并）。其余 `App.tsx/api.ts/TopBar.tsx/dshBridge.ts/wechatAgentRuntime.test.ts` auto-merge，语义检查通过。
+- **Trial 验证**：`pnpm build` exit 0；`pnpm test:all` exit 0（Server **751/751**、Web **266/266**、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）；真 Chrome（隔离 3247）首页显示 v0.155 新布局与两条隐藏提示、无「案件事实整理」按钮；`?view=case-fact&caseId=WB-K17` 进 fixture 详情，pageerror=0（详情仅预期 tables 404）。
+- **建议接法**：在当前分支 `git merge --no-ff origin/main`（**不要 rebase** 107 个 B 提交），按上述 4 文件合并，复跑构建/测试/B 侧 174 项。**仍等用户批准才实际合并**。
+- **A 侧入口新候选**：main v0.155 首页右上新增「更多工具」下拉（同步总控/同步管理/微信 Bot 记录/刷新），可加入给 A 的候选讨论；B 不代选，仍保持默认无可见入口。
+- **Tag 警告**：`git fetch --tags` 取到 v0.148–v0.155，但远端已存在的 v0.139–v0.147 与本地同名 tag 不一致被拒绝覆盖（未 force）；后续 push/tag 前需单独对账，不可盲 force。
+- 完整评估：[MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md](../architecture/MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md)；trial 日志/截图 `/private/tmp/main-eval-2026-12-24/`。
+
+### 4.5.1 迁入 / 预配置验证（本轮）
 
 - `pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **659/659**、Web **130/130**、MCP 4/4、Python retainer 141/141、执行计算 1/1、module7 PASS（日志 `/private/tmp/m6-skillreplace-2026-12-24-logs/testall.log`）。
 - 迁入 `case-fact-workbench`：**173 tests OK**；`case-fact-reader` 根 tests：**14 tests OK**（用源 Python 3.9.6 venv：`/Users/zhou/Downloads/case fact/workbench-dev/venv/bin/python`；`PYTHONDONTWRITEBYTECODE=1`）。
@@ -115,22 +126,23 @@
 
 ## 5. 新对话先做什么
 
-1. 先 `git status -sb` / `git log -5`；本文件写前工作树应干净（本交接提交后）。
+1. 先 `git status -sb` / `git log -5`；本文件写前工作树应干净（本交接提交后）；注意 origin/main 已拉到 v0.155，但**尚未合并**（ahead 108 / behind 150）。
 2. 等用户：模块 5 新样例（2026-12-24）的 WPS/Word 目视与条款反馈（B 侧审阅反馈已给，重点等对风险编号、固定收费终期、仲裁措辞/样式的拍板）；模块 6 由 A 侧决定入口放哪里（B 侧已预配置，不要代选）。
 3. 不要擅自 push/tag/重启 3090；不要删除 `/private/tmp/*` 证据与旧样例目录；在 A 侧拍板前不要改主导航/案件页签/案件列表去加可见入口。
 4. 如继续模块 6：先读 `docs/architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md` 与 A 侧接手提示；未获 A 侧决定前不要实现真实 provider / 同源 / 改造旧 FactChronologyPanel。
-5. 如按用户拍板改模块 5 模板/样例：先改 fee-clauses/generate_342/相关测试，重算 manifest sha256、同步测试与样例；旧 27 份 legacy 仍保留未改；分页问题需 WPS/Word 复核。
+5. 若用户批准接最新 main：按 `docs/architecture/MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md` 执行 `git merge --no-ff origin/main`、解决 4 冲突（CHANGELOG / docs README / shared types / TodayDashboard），复跑 `pnpm build`、`pnpm test:all`（trial 751/266/4/141/1/module7 PASS）、B 侧 174 项与 Chrome 冒烟；实际 merge 前须用户点头。
+6. 如按用户拍板改模块 5 模板/样例：先改 fee-clauses/generate_342/相关测试，重算 manifest sha256、同步测试与样例；旧 27 份 legacy 仍保留未改；分页问题需 WPS/Word 复核。
 
 ## 6. 常用环境
 
 - 仓库：`/Users/zhou/Downloads/ds workstation/lianyue workstation/lianyue-lawyer-workbench-git`（cwd 的上一级工作区含 `模块5_3.4.2_最新样例_2026-12-24/`）。
 - Node/pnpm：`export PATH=/private/tmp/lianyue-m4-tools:/Users/zhou/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/bin:$PATH`（node v24.22.3 / pnpm 11.28.5；bundled python3 3.12.14 有 python-docx）。
 - Python 事实 workbench 测试需源 venv（3.9.6，fastapi 等）；不要用 bundled python 跑它（无 fastapi）。
-- 证据目录：模块 4 `/private/tmp/lianyue-m4-a3-residual-2026-12-24/`；模块 5 `/private/tmp/m5-fee-2026-12-24-logs/`、`/private/tmp/m5-auth-2026-12-24-logs/`、`/private/tmp/m5-342-ui-e2e-2026-12-24*`（本次审阅临时抽取脚本 `/private/tmp/m5-review-extract.py`）；模块 6 `/private/tmp/m6-casefact-2026-12-24-logs/`、`/private/tmp/m6-skillreplace-2026-12-24-logs/`、`/private/tmp/m6-casefact-ui-2026-12-24/`、`/private/tmp/m6-entry-preconfig-2026-12-24-logs/`、`/private/tmp/m6-entry-preconfig-ui-2026-12-24/`。
+- 证据目录：模块 4 `/private/tmp/lianyue-m4-a3-residual-2026-12-24/`；模块 5 `/private/tmp/m5-fee-2026-12-24-logs/`、`/private/tmp/m5-auth-2026-12-24-logs/`、`/private/tmp/m5-342-ui-e2e-2026-12-24*`（本次审阅临时抽取脚本 `/private/tmp/m5-review-extract.py`）；模块 6 `/private/tmp/m6-casefact-2026-12-24-logs/`、`/private/tmp/m6-skillreplace-2026-12-24-logs/`、`/private/tmp/m6-casefact-ui-2026-12-24/`、`/private/tmp/m6-entry-preconfig-2026-12-24-logs/`、`/private/tmp/m6-entry-preconfig-ui-2026-12-24/`；本次 main v0.155 评估 `/private/tmp/main-eval-2026-12-24/`（logs/ui、trial 证据；trial worktree 已清理）。
 - 样例：`/Users/zhou/Downloads/ds workstation/lianyue workstation/模块5_3.4.2_最新样例_2026-12-24/`（41 DOCX，包括 2 份仲裁阶段授权样例）。
 
 ## 7. 关键文件目录
 
 - 模块 4：`apps/web/src/components/ContractReviewView.tsx`、`scripts/acceptance/ui-contract-a3-residual.mjs`、`docs/acceptance/2026-12-24/M4_A3_RESIDUAL_UI_WALKTHROUGH_2026-12-24.md`
 - 模块 5：`apps/server/vendor/litigation-retainer-generator/{generate_342.py,assets/templates-342/{fee-clauses.json,config.json,manifest.json,个人委托/2 授权委托书.docx,公司委托/2 民事授权委托书.docx}}`、`apps/server/src/retainer342Service.ts`、`apps/web/src/components/{CaseIntakeWizard.tsx,CaseIntakeFeeFields.tsx}`、`packages/shared/src/types.ts`、`apps/server/src/tests/retainer342.test.ts`；审阅反馈 `docs/acceptance/2026-12-24/M5_NEW_SAMPLES_REVIEW_2026-12-24.md`
-- 模块 6：`design/llm-collaboration/`（app/skill/docs/audit）、`skills/legal-fact-chronology/`（新版）、`apps/server/vendor/legal-fact-chronology-v1/`（旧兼容）、`apps/web/src/caseFactWorkbench.ts`、`apps/web/src/components/CaseFactWorkbenchView.tsx`、`apps/web/src/caseFactWorkbenchEntry.test.ts`、`apps/web/src/components/TodayDashboard.tsx`（`case-fact-entry-hint`）、`docs/handover/A_SIDE_HANDOFF_CASE_FACT_2026-12-24.md`、`docs/architecture/CASE_FACT_MODULE_MIGRATION_AND_INTERFACE_2026-12-24.md`、`docs/architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md`
+- 模块 6：`design/llm-collaboration/`（app/skill/docs/audit）、`skills/legal-fact-chronology/`（新版）、`apps/server/vendor/legal-fact-chronology-v1/`（旧兼容）、`apps/web/src/caseFactWorkbench.ts`、`apps/web/src/components/CaseFactWorkbenchView.tsx`、`apps/web/src/caseFactWorkbenchEntry.test.ts`、`apps/web/src/components/TodayDashboard.tsx`（`case-fact-entry-hint`）、`docs/handover/A_SIDE_HANDOFF_CASE_FACT_2026-12-24.md`、`docs/architecture/CASE_FACT_MODULE_MIGRATION_AND_INTERFACE_2026-12-24.md`、`docs/architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md`、`docs/architecture/MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md`
