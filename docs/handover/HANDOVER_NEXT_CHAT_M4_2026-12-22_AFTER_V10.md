@@ -3,6 +3,7 @@
 > 给新对话的最新汇总交接。更细历史见 [HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V07.md](HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V07.md) §一–§十一与 [VERSION_NOTES_M4_2026-12-22.md](VERSION_NOTES_M4_2026-12-22.md)；模块规格见 [MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md](../architecture/MODULE4_CONTRACT_REVIEW_SPEC_2026-12-22.md) **v0.10-draft**。
 > **性质：WIP / v0.10-draft，未验收、未正式发布。** 分支 `integration/b-side-on-v0.147`，最新代码提交 `e0986d3`（v0.10 + 立场 select 原生 required 修复）。未 push、未合并 main、未打 tag、**未重启 3090**（3090 仍是 12-19 的旧进程，v0.3–v0.10 不在其中）。
 > **23:5x 补记**：v0.10 立场必选后 A3 真 Chrome 重跑 **24/24 PASS**（2026-12-22 23:46–23:49；含修复 `required` 吞中文提示 `e0986d3`）；A2/A4/A5 状态不变。
+> **12-24 补记**：A3 剩余 5 类 UI 场景已补走查 **29/29 PASS**（失败记录横幅、无修订成功态、分节报告按需加载 UI、转正二次确认、同源 attachment 下载/无 window.open；隔离 3243 + 桩 LLM 夹具，未改业务代码）。用户 2026-12-24 口径：**A2 真实模型补齐、接 dsflash 工作台 provider、A4 WPS 桌面清单、A5 律师业务验收都不需要做**。见 [A3 剩余场景走查](../acceptance/2026-12-24/M4_A3_RESIDUAL_UI_WALKTHROUGH_2026-12-24.md)。
 
 ## 0. 一句话状态
 
@@ -59,7 +60,7 @@
 
 - 2026-12-22 21:xx 用 `scripts/acceptance/ui-contract-llm-flow.mjs` 对隔离 3241 + S1fill 真模型走查：**21/21 PASS、console/pageerror=0、上传 141s**；review `crev_44f12710a7884c90` succeeded standard，5 findings（replace3/delete1/append1，applied4/appended1）；report-data 弹层可开；4 个下载与 API 同 SHA；redline ins4/del4/comment5，clean 无修订；补参数预览不改记录，确认后新记录 `crev_1ca5dfc06c504ea2` succeeded 且 DB supplement.source 指原记录、原记录保留。证据 `docs/acceptance/2026-12-22/A3_UI_WALKTHROUGH_2026-12-22.md`、`/private/tmp/lianyue-m4-a3-2026-12-22/out/`。（v0.9 结果；v0.10 UI 重跑见下条）。
 - **v0.10 后重跑（2026-12-22 23:46–23:49）**：真 Chrome **24/24 PASS**、console/pageerror=0；首跑暴露立场 select 原生 `required` 先拦截 submit、自定义中文提示不显示 → `e0986d3` 改 `aria-required="true"` 并加回归断言；重跑 role 初始空→未选被拦（0→0）→选乙方→72s→`crev_b519cc4e8e0c4dcd` succeeded standard（5 findings：replace3/delete1/append1；applied4/appended1）；报告全文 8,246 字符；4 下载同 SHA；redline ins4/del4/comment5、clean 0/0；补参数确认 `crev_bcaa3ded6e014b75` succeeded、原记录保留、DB supplement 指原记录。详见 [A3_UI_WALKTHROUGH_V010_2026-12-22.md](../acceptance/2026-12-22/A3_UI_WALKTHROUGH_V010_2026-12-22.md)。
-- **A3 仍未覆盖**：转正（二次确认）、失败记录横幅、无修订成功态、分节报告按需加载 UI 按钮、window.open/下载权限。
+- **A3 剩余 5 类场景已于 2026-12-24 补走查 29/29 PASS**（转正二次确认、失败记录横幅、无修订成功态、分节报告按需加载 UI、window.open/下载权限）；见 `docs/acceptance/2026-12-24/M4_A3_RESIDUAL_UI_WALKTHROUGH_2026-12-24.md`。转正 `link_case` 分支与浏览器下载权限的环境差异未单独走查（详见该文档 §5）。
 
 ### A4 WPS / 桌面
 
