@@ -200,22 +200,29 @@ export function controlledBackupFilePath(file: File): string {
 }
 
 const VERIFIED_BACKUP_SESSION_KEY = 'litigation.team-collab.verified-backup.v1';
+let volatileVerifiedBackupScope: string | null = null;
 
 /** 本标签页仅记录验包 ID 与范围，不保存正文、路径或恢复凭据。 */
 export function rememberVerifiedBackupScope(input: {
   backupId: string; caseIds?: string[]; unassignedLogIds?: string[];
 }): void {
+  const serialized = JSON.stringify({
+    backupId: input.backupId, caseIds: input.caseIds || [], unassignedLogIds: input.unassignedLogIds || []
+  });
+  // 隐私模式或 Node 22 无 sessionStorage 时，仅保留当前进程内存回退。
+  volatileVerifiedBackupScope = serialized;
   try {
-    sessionStorage.setItem(VERIFIED_BACKUP_SESSION_KEY, JSON.stringify({
-      backupId: input.backupId, caseIds: input.caseIds || [], unassignedLogIds: input.unassignedLogIds || []
-    }));
-  } catch { /* 会话不可用时仍由服务端按 backupId 验权 */ }
+    sessionStorage.setItem(VERIFIED_BACKUP_SESSION_KEY, serialized);
+  } catch { /* 内存回退仍只含验包 ID 与范围 */ }
 }
 
 export function verifiedBackupIdForCase(caseId: string, portableCaseId?: string): string | undefined {
+  let raw = volatileVerifiedBackupScope;
   try {
-    const raw = sessionStorage.getItem(VERIFIED_BACKUP_SESSION_KEY);
-    if (!raw) return undefined;
+    raw = sessionStorage.getItem(VERIFIED_BACKUP_SESSION_KEY) || volatileVerifiedBackupScope;
+  } catch { /* 使用当前进程内存回退 */ }
+  if (!raw) return undefined;
+  try {
     const value = JSON.parse(raw) as { backupId?: string; caseIds?: string[] };
     const matches = value.caseIds?.includes(caseId) || Boolean(portableCaseId && value.caseIds?.includes(portableCaseId));
     return value.backupId && matches ? value.backupId : undefined;
