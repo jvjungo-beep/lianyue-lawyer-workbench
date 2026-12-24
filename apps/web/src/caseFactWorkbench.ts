@@ -9,6 +9,36 @@ export const CASE_FACT_WORKBENCH_VIEW = 'case-fact' as const;
 export const CASE_FACT_WORKBENCH_HIDDEN_HREF = '/?view=case-fact';
 export const CASE_FACT_WORKBENCH_DEFAULT_URL = 'http://127.0.0.1:18090/';
 export const CASE_FACT_WORKBENCH_URL_STORAGE_KEY = 'litigation.caseFactWorkbenchUrl';
+export const CASE_FACT_WORKBENCH_CASE_ID_PARAM = 'caseId';
+
+/** A 侧三个候选入口（见 WORKBENCH_UI_SPEC §5.1）。B 侧只登记菜单，默认一个都不启用。 */
+export const CASE_FACT_WORKBENCH_ENTRY_OPTIONS = [
+  {
+    placement: 'main-nav',
+    label: '案件事实整理',
+    target: 'search',
+    needsCaseId: false,
+    description: '工作台主导航／应用入口，不带 caseId 进入案件搜索页。'
+  },
+  {
+    placement: 'case-detail-tab',
+    label: '事实整理',
+    target: 'case',
+    needsCaseId: true,
+    description: '案件详情页签，带当前案件 ID 进入案件深链。'
+  },
+  {
+    placement: 'case-list-action',
+    label: '整理事实',
+    target: 'case',
+    needsCaseId: true,
+    description: '案件列表动作，带所点案件 ID 进入案件深链。'
+  }
+] as const;
+
+export interface CaseFactWorkbenchRequest {
+  caseId?: string;
+}
 
 export function isCaseFactWorkbenchView(value: string | null | undefined): value is typeof CASE_FACT_WORKBENCH_VIEW {
   return value === CASE_FACT_WORKBENCH_VIEW;
@@ -25,4 +55,44 @@ export function normalizeCaseFactWorkbenchUrl(value: string | null | undefined):
   } catch {
     return CASE_FACT_WORKBENCH_DEFAULT_URL;
   }
+}
+
+/** caseId 只做去空白与空值折叠；URL 编码与解码由下面两个构造函数负责。 */
+export function normalizeCaseFactWorkbenchCaseId(value: string | null | undefined): string | undefined {
+  const id = String(value ?? '').trim();
+  return id || undefined;
+}
+
+/**
+ * 主工作台隐藏深链：无 caseId 进入 B 侧案件搜索；有 caseId 进入案件深链。
+ * A 侧决定入口后可直接把该 href 用作链接，或调用 App 内已备好的打开函数。
+ */
+export function buildCaseFactWorkbenchHref(caseId?: string | null): string {
+  const id = normalizeCaseFactWorkbenchCaseId(caseId);
+  if (!id) return CASE_FACT_WORKBENCH_HIDDEN_HREF;
+  return CASE_FACT_WORKBENCH_HIDDEN_HREF + '&' + CASE_FACT_WORKBENCH_CASE_ID_PARAM + '=' + encodeURIComponent(id);
+}
+
+/** 从主工作台 URL 查询串读取隐藏视图请求；不是 view=case-fact 时返回 null。 */
+export function readCaseFactWorkbenchRequest(search: string): CaseFactWorkbenchRequest | null {
+  const params = new URLSearchParams(search);
+  if (!isCaseFactWorkbenchView(params.get('view'))) return null;
+  const caseId = normalizeCaseFactWorkbenchCaseId(params.get(CASE_FACT_WORKBENCH_CASE_ID_PARAM));
+  return caseId ? { caseId } : {};
+}
+
+/**
+ * B 应用（FastAPI 静态页）已支持 #case=<workbench_case_id> 深链。
+ * A 侧嵌入时用此函数构造 iframe/新窗口地址，避免各入口各自拼 hash。
+ */
+export function buildCaseFactWorkbenchEmbedUrl(
+  serviceUrl: string | null | undefined,
+  caseId?: string | null
+): string {
+  const base = normalizeCaseFactWorkbenchUrl(serviceUrl);
+  const id = normalizeCaseFactWorkbenchCaseId(caseId);
+  if (!id) return base;
+  const url = new URL(base);
+  url.hash = 'case=' + encodeURIComponent(id);
+  return url.toString();
 }

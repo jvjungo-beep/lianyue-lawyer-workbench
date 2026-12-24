@@ -3,7 +3,7 @@
 > **任务**：「`/Users/zhou/Downloads/case fact` 工作夹内的事实模块已经做好了，把它拉入本工作区内；评估作为工作台中哪个模块，顺带把与主工作台的预留接口界面的代码写好，供 A 侧决定如何选择入口、接洽模块。」
 > **迁入源**：`/Users/zhou/Downloads/case fact/workbench-dev/integration/design/llm-collaboration`（源工作树 `workbench-dev/integration`，分支 `quality/skill-audit-20261224`，HEAD `a273b56`，源验收标签 `workbench-qa-close-20261224`）。
 > **2026-12-24 追加决定（用户）**：**直接替换旧 `skills/legal-fact-chronology`（v1.1.0 / fact-chronology-1.0）**。已执行：`skills/legal-fact-chronology` 换成 case-fact-reader（83 文件、逐字节副本，`SKILL.md` 的 name=case-fact-reader）；旧 v1 runtime 移至 `apps/server/vendor/legal-fact-chronology-v1/`，仅供尚未迁移的旧 FactChronologyPanel/factChronology*.ts 兼容。**给 A 侧接手的特别提示：新版两表模块还没有在主工作台做入口接口位置**——只有隐藏 `/?view=case-fact` + 首页文字提示；无顶栏按钮、无案件页签、无案件列表入口。详见 [A 侧接手提示](../handover/A_SIDE_HANDOFF_CASE_FACT_2026-12-24.md)。下文旧版“不得替换/未动旧技能”的表述以本条为准。
-> **性质**：WIP；模块 B 侧为**合成工作台 MVP**（未接真实 A 数据、默认 fixture 模型网关）；本轮做了**迁入 + 评估 + 隐藏的预留接洽界面 + skill 替换**，不改主导航/案件页签/案件列表入口。未 push、未打 tag、未重启 3090。
+> **性质**：WIP；模块 B 侧为**合成工作台 MVP**（未接真实 A 数据、默认 fixture 模型网关）；本轮做了**迁入 + 评估 + 隐藏的预留接洽界面 + skill 替换**，不改主导航/案件页签/案件列表入口。未 push、未打 tag、未重启 3090。 2026-12-24 当日后续已补 B 侧入口预配置，见 §七（仍无可见入口）。
 
 ## 一、模块归属评估（建议）
 
@@ -21,7 +21,7 @@
 
 | 仓库路径 | 内容 |
 |---|---|
-| `design/llm-collaboration/case-fact-workbench/` | 独立 FastAPI 应用：`app/`（workbench 适配层、processing、static UI）、`fixtures/`（合成工作台 5 案）、`tests/`（173 项）、`pyproject.toml`、`requirements.lock.txt`、`scripts/check_mvp_boundaries.py` |
+| `design/llm-collaboration/case-fact-workbench/` | 独立 FastAPI 应用：`app/`（workbench 适配层、processing、static UI）、`fixtures/`（合成工作台 5 案）、`tests/`（迁入时 173 项；预配置追加深链契约 1 项后 174 项）、`pyproject.toml`、`requirements.lock.txt`、`scripts/check_mvp_boundaries.py` |
 | `design/llm-collaboration/case-fact-reader/` | 新版两表 skill：`SKILL.md`、`scripts/tables.py`、`assets/`、`references/`、`runtime/`（v2）、`tests/`（14 项） |
 | `design/llm-collaboration/*.md` | `WORKBENCH_UI_SPEC.md`、`WORKBENCH_MVP_CONTRACT.md`、`MVP交付边界说明.md`、`HANDOVER.md`、`RELEASE_NOTES.md`、`SPEC*.md` 等源设计与交接文档 |
 | `design/llm-collaboration/quality-audit-20261224/` | 源交付 D01–D20 质量体检/决策台账/独立复核记录 |
@@ -85,3 +85,12 @@ WORKBENCH_DATA_DIR=/private/tmp/<隔离目录>/b-data <venv>/bin/python -m uvico
 ```
 
 > 源交付的独立边界说明与决策台账随子树完整保留：`design/llm-collaboration/MVP交付边界说明.md`、`design/llm-collaboration/quality-audit-20261224/批次4-D18D19D20-架构边界与决策台账.md`。本轮是迁入 + 接洽预留，**不改变源交付「合成工作台 MVP / 未联调真实 A」的结论**。
+
+## 七、2026-12-24 后续：A 侧入口预配置（B 侧，默认仍不可见）
+
+> 用户当日口径：模块 6 的 A 侧入口**只做提醒 A 侧决定入口具体放哪里；B 侧负责预先配置好，方便 A 侧决定后快速对接**。
+
+- **仍未决定/未启用任何可见入口**：无顶栏按钮、无案件页签、无案件列表动作；`TodayDashboard` 仅非可点 hint。
+- B 侧已预置：`CASE_FACT_WORKBENCH_ENTRY_OPTIONS` 三候选文案；隐藏深链 `/?view=case-fact` 与 `&caseId=<id>`；`CaseFactWorkbenchView` 可选 `caseId` prop 并拼 B 已支持的 `#case=<id>`；`App.tsx` 预置 `openCaseFactWorkbench(caseId?)` 单一钩子（尚无可见 UI 调用）。
+- B 侧合成数据限制不变：fixture 仅 `WB-K17`…`WB-K21`；A 侧真实案件 ID 需待 D18 真实适配后才可打开，不能宣称已联调。
+- 完整对接说明：[CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md](CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。

@@ -40,6 +40,10 @@ import { CaseTodosView } from './components/CaseTodosView';
 import { CaseLogsView } from './components/CaseLogsView';
 import { ContractReviewView } from './components/ContractReviewView';
 import { CaseFactWorkbenchView } from './components/CaseFactWorkbenchView';
+import {
+  normalizeCaseFactWorkbenchCaseId,
+  readCaseFactWorkbenchRequest
+} from './caseFactWorkbench';
 import { FactChronologyPanel } from './components/FactChronologyPanel';
 import { CaseCommandBar } from './components/CaseCommandBar';
 import { CaseContextBar } from './components/CaseContextBar';
@@ -101,6 +105,10 @@ function readPanelPrefs(): PanelPrefs {
 }
 
 export const App: React.FC = () => {
+  const [caseFactRequestedCaseId, setCaseFactRequestedCaseId] = useState<string | undefined>(() => {
+    if (typeof window === 'undefined') return undefined;
+    return readCaseFactWorkbenchRequest(window.location.search)?.caseId;
+  });
   const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks' | 'contract' | 'case-fact'>(() => {
     const requested = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('view');
     // 入口位置由 A 侧决定：模块 4 合同审查与模块 6 事实整理都只留隐藏验收直链，不占主导航。
@@ -1159,6 +1167,16 @@ export const App: React.FC = () => {
     setViewMode('contract');
   };
 
+  // 模块 6 入口具体位置由 A 侧决定；B 侧预先把打开方式收口为这一处，任何候选入口
+  // 拍板后只需按钮/页签调用本函数（带 caseId 即进入 B 案件深链），无需再改状态接线。
+  const openCaseFactWorkbench = useCallback((caseId?: string | null) => {
+    if (viewMode === 'case' && !confirmLeaveDirtyPreview()) return;
+    previewDirtyRef.current = false;
+    refreshCasesList().catch(() => {});
+    setCaseFactRequestedCaseId(normalizeCaseFactWorkbenchCaseId(caseId));
+    setViewMode('case-fact');
+  }, [confirmLeaveDirtyPreview, refreshCasesList, viewMode]);
+
   if (!ledgerStatus) {
     if (initError) {
       return (
@@ -1248,7 +1266,7 @@ export const App: React.FC = () => {
       )}
 
       {viewMode === 'case-fact' ? (
-        <CaseFactWorkbenchView />
+        <CaseFactWorkbenchView caseId={caseFactRequestedCaseId} />
       ) : viewMode === 'contract' ? (
         <ContractReviewView
           cases={cases}

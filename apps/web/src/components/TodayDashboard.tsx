@@ -369,7 +369,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           </div>
         )}
         <div data-testid="case-fact-entry-hint" className="rounded-xl border border-dashed border-slate-200 bg-white px-5 py-3 text-[11.5px] text-slate-400">
-          案件事实整理（模块 6，新版两表）已迁入并完成 B 侧 MVP（独立进程）；入口展示位置与真实数据接洽由 A 侧确定。A 侧明确前，本入口保持隐藏，不增加主导航/案件页签/案件列表按钮；隐藏验收直链：/?view=case-fact。
+          案件事实整理（模块 6，新版两表）已迁入并完成 B 侧 MVP（独立进程）；入口具体放在哪里由 A 侧决定。B 侧已预配置 caseId 深链与单一打开钩子，A 侧拍板后可直接对接；A 侧明确前，本入口保持隐藏，不增加主导航/案件页签/案件列表按钮；隐藏验收直链：/?view=case-fact（带 caseId 可验收案件深链）。
         </div>
 
         {/* 上层主视觉：左 60% 高频「记录工作日志」Hero + 右 40% 紧凑「日程与待办」 */}

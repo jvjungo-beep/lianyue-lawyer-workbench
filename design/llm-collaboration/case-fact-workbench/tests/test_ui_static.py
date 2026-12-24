@@ -397,6 +397,14 @@ class UiStaticAssetsTest(unittest.TestCase):
         cases_source = (WORKBENCH_DIR / "app" / "api" / "cases.py").read_text(encoding="utf-8")
         self.assertNotIn('enriched["job"]', cases_source)
 
+    def test_case_deep_link_hash_contract_for_a_side_embedding(self):
+        """A 侧 caseId 深链契约：URL hash #case=<id> 可直接进入详情，不依赖 A 数据接口。"""
+        self.assertIn("const match = /^#case=(.+)$/.exec(location.hash || '');", self.js)
+        self.assertIn("caseId = decodeURIComponent(caseId)", self.js)
+        self.assertIn("loadDetail(caseId, { updateHash: false });", self.js)
+        self.assertIn("const hash = `#case=${encodeURIComponent(caseId)}`;", self.js)
+        self.assertIn("window.addEventListener('hashchange', handleRoute);", self.js)
+
 
 class ApiConflictMappingStaticTest(unittest.TestCase):
     def test_jobs_api_maps_business_conflicts_to_409_and_preserves_404(self):
