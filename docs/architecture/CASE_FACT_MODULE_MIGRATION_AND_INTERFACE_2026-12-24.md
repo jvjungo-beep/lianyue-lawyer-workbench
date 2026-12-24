@@ -91,6 +91,7 @@ WORKBENCH_DATA_DIR=/private/tmp/<隔离目录>/b-data <venv>/bin/python -m uvico
 > 用户当日口径：模块 6 的 A 侧入口**只做提醒 A 侧决定入口具体放哪里；B 侧负责预先配置好，方便 A 侧决定后快速对接**。
 
 - **仍未决定/未启用任何可见入口**：无顶栏按钮、无案件页签、无案件列表动作；`TodayDashboard` 仅非可点 hint。
-- B 侧已预置：`CASE_FACT_WORKBENCH_ENTRY_OPTIONS` 三候选文案；隐藏深链 `/?view=case-fact` 与 `&caseId=<id>`；`CaseFactWorkbenchView` 可选 `caseId` prop 并拼 B 已支持的 `#case=<id>`；`App.tsx` 预置 `openCaseFactWorkbench(caseId?)` 单一钩子（尚无可见 UI 调用）。
+- B 侧已预置：`CASE_FACT_WORKBENCH_ENTRY_OPTIONS` **四候选文案**（原三候选 + 合并 main v0.155 后新增 `home-more-tools` 首页「更多工具」）；隐藏深链 `/?view=case-fact` 与 `&caseId=<id>`；`CaseFactWorkbenchView` 可选 `caseId` prop 并拼 B 已支持的 `#case=<id>`；`App.tsx` 预置 `openCaseFactWorkbench(caseId?)` 单一钩子（尚无可见 UI 调用）；`TodayDashboard` 预置可选 `onOpenCaseFactWorkbench?` 与条件菜单项（**App 未传，默认不显示**）。
+- **2026-12-24 已合并 main v0.155**：merge `56b42ca`（第二父 `73ff3a0`）；随后 `8832fef` 增加第四候选默认隐藏项。真实合并后 build/test:all 全绿（Server 751/751、Web 266/266、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）；模块 4 A3 E2E 29/29、模块 5 向导 E2E 4/4、隐藏 case-fact/caseId 真 Chrome 通过。详见 [main v0.155 评估](MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md)。
 - B 侧合成数据限制不变：fixture 仅 `WB-K17`…`WB-K21`；A 侧真实案件 ID 需待 D18 真实适配后才可打开，不能宣称已联调。
 - 完整对接说明：[CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md](CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。

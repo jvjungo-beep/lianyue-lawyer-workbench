@@ -6,6 +6,8 @@
 - 最新 `origin/main`：`73ff3a0`（tag `v0.155`）；与本地共同祖先 `b566914`；当前分支相对它 **ahead 107 / behind 150**。
 - 临时 trial merge 仅在 `/private/tmp/lianyue-main-merge-eval-2026-12-24` 的工作树进行，已 abort 并移除；实际工作树未变。
 
+> **2026-12-24 17:xx 后记（已执行，覆盖上面「未合并」的评估时状态）**：用户批准后已实际合并 main v0.155，merge commit **`56b42ca`**（第一父 `f00d195`，第二父 `73ff3a0`）；4 处冲突按 §3.2 方案解决。合并后按新首页追加 B 侧入口预配置：`CASE_FACT_WORKBENCH_ENTRY_OPTIONS` 增加 `home-more-tools`，`TodayDashboard` 增加默认不生效的可选 `onOpenCaseFactWorkbench?` 菜单项（`8832fef`）；App 仍未传入，默认无可见入口。实际合并后复跑：`pnpm build` exit 0；`pnpm test:all` exit 0（Server **751/751**、Web **266/266**、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）；B 侧 **174 tests OK**；真 Chrome 首页/「更多工具」默认无案件事实项/隐藏 `caseId=WB-K17` 通过；模块 4 A3 残留 E2E **29/29**、模块 5 向导 E2E **4/4** 通过。实际合并后日志 `/private/tmp/b-merge-v0155-2026-12-24-logs/`、UI 证据 `/private/tmp/b-merge-v0155-ui-2026-12-24b/`、`/private/tmp/b-merge-v0155-ui-m5-2026-12-24/`、`/private/tmp/b-merge-v0155-ui-m4-2026-12-24/`。未 push、未打 tag、未重启 3090。
+
 ## 1. 一句话结论
 
 **可以接，风险低，建议用一次 merge（不要 rebase 107 个 B 侧提交）把 `origin/main`（v0.155）并入 B 侧整合分支。** Trial merge 只有 4 个文件冲突（2 个文档索引、1 个 shared 类型末尾追加、1 个首页组件导入/状态），均为可机械合并的「双方新增」；解决后试用构建、全量测试与真 Chrome 冒烟全部通过。main v0.148–v0.155 没有模块 4/5/6 的替代实现，B 侧工作不会被覆盖。

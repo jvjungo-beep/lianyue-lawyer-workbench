@@ -2,7 +2,7 @@
 
 > **特别提示（A 侧接手先看）**：新版「案件事实整理」（模块 6 · 事实整理两表）**在主工作台还没有做入口接口位置**：没有主导航按钮、没有案件详情页签、没有案件列表动作。当前只有隐藏验收直链 `/?view=case-fact`（iframe 嵌独立 B 应用）与首页一条**非可点**文字提示 `case-fact-entry-hint`。**不要把它当作已经接入的入口，也不要宣称已接真实工作台数据。**
 >
-> **2026-12-24 B 侧预配置已补**：A 侧只需决定入口位置；B 侧已把带 `caseId` 的隐藏深链、可传 `caseId` 的 `CaseFactWorkbenchView`、单一 `openCaseFactWorkbench(caseId?)` 钩子与三个候选文案预置好。拍板后接一个按钮/页签/动作即可，详见 [入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。默认仍全部不可见。
+> **2026-12-24 B 侧预配置已补；当日已合并 main v0.155**：A 侧只需决定入口位置；B 侧已把带 `caseId` 的隐藏深链、可传 `caseId` 的 `CaseFactWorkbenchView`、单一 `openCaseFactWorkbench(caseId?)` 钩子与四个候选文案（新增 v0.155 首页「更多工具」）预置好。拍板后接一个按钮/页签/动作/回调即可，详见 [入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。默认仍全部不可见。
 >
 > 日期：2026-12-24；WIP；未 push、未打 tag、未重启 3090。
 
@@ -22,15 +22,16 @@
   - `TodayDashboard.tsx` 仅有 `data-testid="case-fact-entry-hint"` 非可点提示；
   - `TopBar.tsx` 只扩 viewMode 类型，**没有**加按钮；没有改案件页签和案件列表。
   - 默认嵌入地址 `http://127.0.0.1:18090/`；页面可改服务地址（localStorage `litigation.caseFactWorkbenchUrl`），也可新窗口打开。
-  - **A 侧入口预配置（2026-12-24 同日追加，无可见入口）**：`CASE_FACT_WORKBENCH_ENTRY_OPTIONS`（三候选菜单，仅数据）；`/?view=case-fact&caseId=<id>` 隐藏深链解析；`CaseFactWorkbenchView` 新增 `caseId?` prop，嵌入地址自动拼 B 已支持的 `#case=<id>`；`App.tsx` 备好 `openCaseFactWorkbench(caseId?)` 唯一钩子但未接任何可见按钮/页签/动作。详见 [入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。
+  - **A 侧入口预配置（2026-12-24 同日追加，无可见入口）**：`CASE_FACT_WORKBENCH_ENTRY_OPTIONS`（四候选菜单，仅数据：原三候选 + v0.155 `home-more-tools`）；`/?view=case-fact&caseId=<id>` 隐藏深链解析；`CaseFactWorkbenchView` 新增 `caseId?` prop，嵌入地址自动拼 B 已支持的 `#case=<id>`；`App.tsx` 备好 `openCaseFactWorkbench(caseId?)` 唯一钩子但未接任何可见按钮/页签/动作；`TodayDashboard` 新增可选 `onOpenCaseFactWorkbench?`，传入时才在「更多工具」显示「案件事实整理」，**当前 App 未传，默认菜单无此项**。详见 [入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。
 
 ## 2. ⚠️ 没有做 / 等 A 侧决定
 
 1. **入口接口位置（最重要）**：没有决定/实现正式入口。可选项见 `design/llm-collaboration/WORKBENCH_UI_SPEC.md` §5.1：
    - 主导航/应用入口「案件事实整理」；
    - 案件详情页签「事实整理」；
-   - 案件列表动作「整理事实」。
-   目前只有隐藏 `/?view=case-fact`（及 `&caseId=` 隐藏深链）。**B 侧已预配置**：A 侧拍板后，主导航可调用 `openCaseFactWorkbench()`；案件页签/列表动作可调用 `openCaseFactWorkbench(caseId)` 或渲染 `<CaseFactWorkbenchView caseId={当前案件ID}/>`。接口位置仍由 A 侧决定，B 侧没有添加任何可见入口；详见 [入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。
+   - 案件列表动作「整理事实」；
+   - **v0.155 新候选：首页右上「更多工具」菜单 →「案件事实整理」**。
+   目前只有隐藏 `/?view=case-fact`（及 `&caseId=` 隐藏深链）。**B 侧已预配置**：A 侧拍板后，主导航可调用 `openCaseFactWorkbench()`；案件页签/列表动作可调用 `openCaseFactWorkbench(caseId)` 或渲染 `<CaseFactWorkbenchView caseId={当前案件ID}/>`；若选「更多工具」，只需给 `TodayDashboard` 传 `onOpenCaseFactWorkbench={() => openCaseFactWorkbench()}`（可选菜单项已预置，默认不传不显示）。接口位置仍由 A 侧决定，B 侧没有添加任何可见入口；详见 [入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。
 2. **真实数据适配（D18）未做**：B 应用当前唯一 provider 是 `SyntheticWorkbenchProvider`（fixtures 合成工作台 5 案），**没有** `HttpWorkbenchProvider`、没有接真实 A 案件搜索/材料/页图/权限。隐藏页顶部已写明“未接入真实工作台案件、案卷或权限数据”。
 3. **部署形态（D19）**：当前按独立 FastAPI 进程/端口 18090（不同源 iframe）预留；同源路由前缀/反向代理/CSRF 等未做。
 4. **旧面板迁移**：旧 `FactChronologyPanel` + `factChronology*.ts` 仍走 `apps/server/vendor/legal-fact-chronology-v1/` 的旧 v1 契约，与新 `skills/legal-fact-chronology`（case-fact-reader 2.0）不是同一条流程。旧面板是保留、改接新两表还是下线，由 A 侧定；不要误把它当新入口。
@@ -53,7 +54,8 @@ http://127.0.0.1:<port>/?view=case-fact
 ## 4. 验证记录（2026-12-24）
 
 - 迁入时主工作台 `pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **659/659**、Web 130/130、MCP 4/4、Python retainer 141/141、执行计算 1/1、module7 PASS（新增 2 个 caseFactWorkbench entry 测试 + 3 个 caseFactSkillReplacement 测试）。
-- **2026-12-24 入口预配置追加后复跑**：`pnpm build` exit 0；`pnpm test:all` exit 0：服务端 659/659、Web **131/131**、MCP 4/4、Python retainer 141/141、执行计算 1/1、module7 PASS；B 侧 **174 tests OK**；真 Chrome 验证隐藏 `&caseId=WB-K17` iframe 进入 fixture 详情；详见 [入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。
+- **2026-12-24 合并 main v0.155 后复跑（最新）**：merge `56b42ca` + 入口候选 `8832fef`；`pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **751/751**、Web **266/266**、MCP 4/4、Python retainer 141/141、执行计算 1/1、module7 PASS；B 侧 174 tests OK；真 Chrome 真实合并构建：首页 v0.155 新布局、打开「更多工具」菜单无「案件事实整理」项（count=0）、`&caseId=WB-K17` 仍进入 fixture 详情；模块 4 A3 29/29、模块 5 向导 E2E 4/4 通过。详见 [main v0.155 评估](../architecture/MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md) 与 [入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。
+- **2026-12-24 入口预配置追加后复跑（合并 main 前）**：`pnpm build` exit 0；`pnpm test:all` exit 0：服务端 659/659、Web **131/131**、MCP 4/4、Python retainer 141/141、执行计算 1/1、module7 PASS；B 侧 **174 tests OK**；真 Chrome 验证隐藏 `&caseId=WB-K17` iframe 进入 fixture 详情；详见 [入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。
 - 迁入 `case-fact-workbench`：**173 tests OK**（使用源 venv Python 3.9.6；其中源交付期只读边界检查已按本仓/新决定适配：部分如实 SKIP）；预配置追加 1 项后 **174 tests OK**。
 - 迁入 `case-fact-reader` 根 tests：**14 tests OK**。
 - `check_mvp_boundaries.py`（当前）：**PASS=6 SKIP=3 FAIL=0**（SKIP 为源库根旧项目/基线缺失相关 2 项 + 原「替换负向契约」因 D20 已决定替换而退役；`external_a_skill_readonly` 已改为检查新 skill 已替换、旧 v1 在 vendor 兼容副本）。
@@ -64,6 +66,7 @@ http://127.0.0.1:<port>/?view=case-fact
 
 - 评估：`docs/architecture/CASE_FACT_MODULE_MIGRATION_AND_INTERFACE_2026-12-24.md`
 - **A 侧入口预配置（B 侧，默认不可见）**：`docs/architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md`
+- main v0.155 合并评估：`docs/architecture/MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md`
 - 隐藏界面：`apps/web/src/components/CaseFactWorkbenchView.tsx`、`apps/web/src/caseFactWorkbench.ts`
 - B 应用 / skill：`design/llm-collaboration/case-fact-workbench/`、`design/llm-collaboration/case-fact-reader/`
 - 替换后的 builtin skill：`skills/legal-fact-chronology/`（case-fact-reader）

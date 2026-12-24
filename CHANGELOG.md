@@ -9,6 +9,7 @@
 ## 未发布（WIP）— B 侧模块 4/5/6/7 整合（待验收，不属正式版本）
 
 - 在 v0.147（`b566914`）基础上并入 B 侧未验收改动：模块 4 合同审查（真修订痕迹、full-fix、临时项目转正）、模块 5 模板留痕治理与《诉讼风险告知书》、模块 6 事实梳理/OCR/复核封存导出/来源引用、模块 7 参考包与门禁、验收脚本与口径文档。
+- **2026-12-24 接入 main v0.155（merge `56b42ca`，并入 `73ff3a0`）**：解决 4 个冲突（CHANGELOG、handover README、shared types、TodayDashboard；双方新增并存）；合并 main v0.148–v0.155 的模块 7/3、线程一致性、万能输入与日程待办、微信 PDF 附件、首页月历/均衡布局。合并后 `pnpm build` exit 0；`pnpm test:all` exit 0（Server **751/751**、Web **266/266**、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）；B 侧 `case-fact-workbench` **174 tests OK**；真 Chrome 首页新布局、隐藏 `&caseId=WB-K17` 通过；模块 4 A3 剩余场景 E2E **29/29**、模块 5 委托手续向导 E2E **4/4** 通过。新增 B 侧入口预配置候选 `home-more-tools`（首页「更多工具」可选菜单项，默认未传入、无可见入口，`8832fef`）。未 push、未打 tag、未重启 3090。详见 [main v0.155 评估](docs/architecture/MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md) 与 [入口预配置](docs/architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。
 - 原 WIP 交接：[HANDOVER_WIP_2026-12-20.md](docs/handover/HANDOVER_WIP_2026-12-20.md)、[VERSION_NOTES_WIP_2026-12-20.md](docs/handover/VERSION_NOTES_WIP_2026-12-20.md)；B 侧旧 v0.139–v0.147 交接存档：[docs/handover/b-side-wip/README.md](docs/handover/b-side-wip/README.md)。
 - 整合提交 `f3a8e06`（第一父 `b566914`，第二父 `113290b`）：`pnpm build` exit 0；`pnpm test:all` exit 0（服务端 633/633、Web 123/123、MCP 4/4、Python 141 + 执行计算 1/1、module7 PASS）；隔离合成 UI 走查合同 9/9、事实 4/4。详见 [整合交接](docs/handover/HANDOVER_INTEGRATION_2026-12-21.md) 与 [验收证据](docs/acceptance/2026-12-21/README.md)。
 - 2026-12-21 模块 4 合同审查加固（远端基线锁定不动）：启动中断遗留的 `running` 审查明确收口为 `failed`；失败审查/无成功成果的临时项目不得转正，且不提前复制文件或建案；`new_retainer` 异名重试拒绝；历史记录点击不再二次请求、上传成功后清空文件输入。**清洁版按用户确认修正为修订版的对应终稿：在修订版基础上接受全部修订并去除全部批注，无 `w:ins`/`w:del`/批注锚点，关闭修订跟踪；修订版仍保留真实修订痕迹与批注**（技能 `docx_redliner.py`/`wps_compat.py`、测试与界面 tooltip 同步）。复核加固补上 generic Part 的脚注/尾注/术语表接受、`delText`/`delInstrText` 显式移除与 WordprocessingML 命名空间限定，并修掉源文档被跟踪删除表格行/单元格时的清洁版 F03 误报。服务端 635/635（+2）、Web 124/124（+1，新增 contractReviewEntry 单测）、MCP 4/4、Python 141+1、module7 PASS；技能定向 test_wps 12/12、test_docx_redliner 22/22（+4）；隔离合成 UI 走查 11/11：修订版 w:ins=5/w:del=1/批注=5，清洁版无修订无批注且与修订版可见文本一致，表格/页眉/页脚两版均保留。详见 [模块 4 交接](docs/handover/HANDOVER_M4_2026-12-21.md) 与 [模块 4 验收记录](docs/acceptance/2026-12-21/MODULE4_CONTRACT_REVIEW.md)。
@@ -39,7 +40,7 @@
 - **2026-12-23 模块 5 新对话接手文档**：新增 [HANDOVER_NEXT_CHAT_M5_2026-12-23.md](docs/handover/HANDOVER_NEXT_CHAT_M5_2026-12-23.md) 与索引指针；汇总当前分支/提交链、3.4.2 模板与占位符、`contentVersion:'342'` 服务端/留痕、`CaseIntakeWizard` 第 2 步 UI、A1 两次调整、已知限制、验证证据与下一步。仅文档。
 - **2026-12-22 模块 4 A2/A3/A4 验证（WIP，未验收）**：A2 qwen3.8-flash 7 份仅 S1fill/S1 成功（S2/L1/L2 撞 16,384 `maxOutputTokens`、S3 坏样本、L3 超时未完成）；dsflash4.1 已逐份跑通 S1fill/S1/S2/L1（L1 单 prompt 478s；乙/甲各 198s/399s），L2/L3 未跑，未律师评阅。A3 真实 Chrome 走查 21/21 PASS（v0.9）；v0.10 UI 后重跑 24/24 PASS；用户 23:1x 确认 **WPS 可正常看到修订痕迹与批注**（A4 部分；逐项接受/拒绝/打印未做）。证据：docs/acceptance/2026-12-22/ 下 A2 批跑、token 实验、A3 走查、立场对照记录。
 
-- 本分支未合并 `main`、未打 tag、未发布；真实合同/37 页/律师验收仍待；剩余待办以整合交接与工作区清单为准。
+- 本分支已于 2026-12-24 合并 `main` v0.155（`56b42ca`）；未 push、未打 tag、未发布；真实合同/37 页/律师验收仍待；剩余待办以整合交接与工作区清单为准。
 
 ---
 
