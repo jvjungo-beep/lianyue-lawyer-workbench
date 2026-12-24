@@ -4,6 +4,7 @@ import type {
   BulkDismissResult,
   CaseDismissal,
   CaseProfile,
+  FolderRenameResult,
   SuspectCaseAudit,
   SuspectCaseGroup,
   SuspectCaseItem
@@ -34,6 +35,7 @@ import {
 import { syncLedgerFiles } from './ledgerService.js';
 import { closeCaseRuntime } from './dshBridge.js';
 import { prepareTeamLogsForCaseRemoval } from './modules/teamCollab/teamLogLifecycle.js';
+import { renameCaseFolderSafely, rollbackFolderRename, writeRenameJournal } from './modules/caseManagement/folderTagService.js';
 
 export interface DismissCaseResult {
   ok: boolean;
@@ -47,6 +49,8 @@ export interface DismissCaseResult {
   caseLogsRetained: true;
   /** 明确告知：物理文件夹与其中文件未被任何改动 */
   physicalFilesUntouched: true;
+  /** 若执行了消除类型标记的物理文件夹重命名，返回结果详情。 */
+  folderRename?: FolderRenameResult;
 }
 
 /**
@@ -78,15 +82,25 @@ function restorePortableRollbackState(rootPath: string, state: { metadataContent
   } catch { /* best-effort rollback */ }
 }
 
-export async function dismissCase(caseId: string, source: 'manual' | 'bulk' = 'manual'): Promise<DismissCaseResult> {
+export async function dismissCase(
+  caseId: string,
+  source: 'manual' | 'bulk' = 'manual',
+  options: { stripFolderTag?: boolean; syncRoots?: string[] } = {}
+): Promise<DismissCaseResult> {
   const row = getCaseRow(caseId);
   if (!row) throw new Error('案件不存在');
   const rootPath = path.resolve(row.rootPath);
   const docs = listDocuments(caseId);
   const db = getDb();
+  const stripFolderTag = options.stripFolderTag !== false;
+  const operationId = `dismiss:${caseId}:${Date.now()}`;
   // Stop active work before taking the write lock. A runtime teardown failure
   // aborts before any case/index deletion; never hold the DB lock while waiting.
   await closeCaseRuntime(caseId);
+  try { await closeCaseWatcher(caseId); }
+  catch (error) {
+    console.warn(`[watch] 案件 ${caseId} 移出前关闭监听失败（继续尝试安全改名与移出）：${error instanceof Error ? error.message : String(error)}`);
+  }
 
   const rollbackDisk = capturePortableRollbackState(rootPath);
   const disk = readPortableCaseMetadata(rootPath);
@@ -109,10 +123,32 @@ export async function dismissCase(caseId: string, source: 'manual' | 'bulk' = 'm
     throw new Error(`无法写入跨机排除标记，已取消移出：${error instanceof Error ? error.message : String(error)}`);
   }
 
+  let folderRename: FolderRenameResult | undefined;
+  let finalRootPath = rootPath;
+  if (stripFolderTag) {
+    try {
+      folderRename = renameCaseFolderSafely({
+        operationId,
+        caseId,
+        portableCaseId: portableId,
+        rootPath,
+        action: 'dismiss_strip',
+        syncRoots: options.syncRoots,
+        allowSyncRootDowngrade: true,
+        backupMetadataJson: rollbackDisk.metadataContent ? rollbackDisk.metadataContent.toString('utf-8') : null,
+        backupMarkerText: rollbackDisk.markerContent ? rollbackDisk.markerContent.toString('utf-8') : null
+      });
+      finalRootPath = folderRename.newPath;
+    } catch (error) {
+      restorePortableRollbackState(rootPath, rollbackDisk);
+      throw error;
+    }
+  }
+
   db.exec('BEGIN IMMEDIATE');
   try {
     upsertCaseDismissal({
-      rootPath,
+      rootPath: finalRootPath,
       caseName: row.profile.caseName,
       profileSnapshot: row.profile,
       documentCount: docs.length,
@@ -120,9 +156,31 @@ export async function dismissCase(caseId: string, source: 'manual' | 'bulk' = 'm
     });
     prepareTeamLogsForCaseRemoval(db, caseId);
     deleteCaseRow(caseId);
+    if (folderRename?.renamed) {
+      writeRenameJournal({
+        operationId,
+        caseId,
+        portableCaseId: portableId,
+        action: 'dismiss_strip',
+        oldPath: folderRename.oldPath,
+        newPath: folderRename.newPath,
+        state: 'committed'
+      });
+    }
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
+    if (folderRename?.renamed) {
+      rollbackFolderRename({
+        operationId,
+        caseId,
+        portableCaseId: portableId,
+        action: 'dismiss_strip',
+        oldPath: folderRename.oldPath,
+        newPath: folderRename.newPath,
+        errorMessage: error instanceof Error ? error.message : String(error)
+      });
+    }
     restorePortableRollbackState(rootPath, rollbackDisk);
     throw error;
   }
@@ -137,10 +195,11 @@ export async function dismissCase(caseId: string, source: 'manual' | 'bulk' = 'm
     ok: true,
     caseId,
     caseName: row.profile.caseName,
-    rootPath,
+    rootPath: finalRootPath,
     documentCount: docs.length,
     caseLogsRetained: true,
-    physicalFilesUntouched: true
+    physicalFilesUntouched: true,
+    ...(folderRename ? { folderRename } : {})
   };
 }
 
@@ -222,8 +281,11 @@ export function backfillPortableDismissalMarkers(
   return result;
 }
 
-/** 从排除清单恢复：按磁盘目录重新以无侵入方式登记，并回填移出前的案件资料快照 */
-export function restoreDismissal(dismissalId: string): RestoreDismissalResult {
+/** 从排除清单恢复：按磁盘目录重新以无侵入方式登记，并回填移出前的案件资料快照；可选补回文件夹类型标记。 */
+export function restoreDismissal(
+  dismissalId: string,
+  options: { addFolderTag?: boolean; syncRoots?: string[] } = {}
+): RestoreDismissalResult {
   const record = listCaseDismissals().find((d) => d.id === dismissalId);
   if (!record) throw new Error('排除记录不存在');
   if (!fs.existsSync(record.rootPath) || !fs.statSync(record.rootPath).isDirectory()) {
@@ -245,8 +307,23 @@ export function restoreDismissal(dismissalId: string): RestoreDismissalResult {
     clearPortableExclusion(record.rootPath);
   }
   removeNotACaseMarker(record.rootPath);
+
+  let finalRootPath = path.resolve(record.rootPath);
+  if (options.addFolderTag) {
+    const rename = renameCaseFolderSafely({
+      operationId: `restore-tag:${dismissalId}:${Date.now()}`,
+      portableCaseId: disk?.profile.caseId || snapshot?.caseId,
+      rootPath: finalRootPath,
+      action: 'restore_add_tag',
+      targetCategory: snapshot?.businessCategory || 'civil',
+      syncRoots: options.syncRoots,
+      allowSyncRootDowngrade: true
+    });
+    finalRootPath = rename.newPath;
+  }
+
   const registered = registerExistingCaseFolder({
-    rootPath: record.rootPath,
+    rootPath: finalRootPath,
     caseName: snapshot?.caseName?.trim() || record.caseName,
     businessCategory: snapshot?.businessCategory || 'civil',
     caseNumber: snapshot?.caseNumber || '',
@@ -334,17 +411,30 @@ export function auditSuspectCases(): SuspectCaseAudit {
 }
 
 /**
- * 批量移出平台：与单案一致（只删登记与索引、物理文件夹零改动），
- * 事务内统一写入排除清单并删除登记，最后只同步一次台账。
+ * 批量移出平台：与单案一致（只删登记与索引、材料原件零改动），
+ * 先写跨机排除标记，再可选消除文件夹类型标记，事务内统一写入排除清单并删除登记，最后只同步一次台账。
  */
-export async function bulkDismissCases(caseIds: string[]): Promise<BulkDismissResult> {
+export async function bulkDismissCases(
+  caseIds: string[],
+  options: { stripFolderTag?: boolean; syncRoots?: string[] } = {}
+): Promise<BulkDismissResult> {
   const uniqueIds = Array.from(new Set((caseIds || []).filter((id) => typeof id === 'string' && id.trim())));
   if (!uniqueIds.length) throw new Error('没有要移出的案件');
   if (uniqueIds.length > 1000) throw new Error('单次最多移出 1000 个案件');
+  const stripFolderTag = options.stripFolderTag !== false;
 
   const dismissed: BulkDismissResult['dismissed'] = [];
   const skipped: BulkDismissResult['skipped'] = [];
-  const rows: Array<{ caseId: string; rootPath: string; profile: CaseProfile; documentCount: number }> = [];
+  const rows: Array<{
+    caseId: string;
+    rootPath: string;
+    finalRootPath: string;
+    profile: CaseProfile;
+    portableId: string;
+    documentCount: number;
+    operationId: string;
+    folderRename?: FolderRenameResult;
+  }> = [];
 
   for (const caseId of uniqueIds) {
     const row = getCaseRow(caseId);
@@ -353,23 +443,40 @@ export async function bulkDismissCases(caseIds: string[]): Promise<BulkDismissRe
       continue;
     }
     const documentCount = listDocuments(caseId).length;
-    rows.push({ caseId, rootPath: path.resolve(row.rootPath), profile: row.profile, documentCount });
+    const resolvedRoot = path.resolve(row.rootPath);
+    const disk = readPortableCaseMetadata(resolvedRoot);
+    const portableId = getPortableId(caseId) || disk?.profile.caseId || row.profile.caseId;
+    rows.push({
+      caseId,
+      rootPath: resolvedRoot,
+      finalRootPath: resolvedRoot,
+      profile: row.profile,
+      portableId,
+      documentCount,
+      operationId: `bulk-dismiss:${caseId}:${Date.now()}`
+    });
   }
   if (!rows.length) {
     return { ok: true, dismissed, skipped, physicalFilesUntouched: true };
   }
 
   const db = getDb();
+  for (const row of rows) {
+    await closeCaseRuntime(row.caseId);
+    try { await closeCaseWatcher(row.caseId); }
+    catch (error) {
+      console.warn(`[watch] 案件 ${row.caseId} 批量移出前关闭监听失败（继续尝试安全改名与移出）：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   // 先为每个目录写跨机排除标记；任一失败则回滚已写的磁盘标记并整批取消。
   const rollbackStates: Array<{ rootPath: string; state: { metadataContent: Buffer | null; markerContent: Buffer | null } }> = [];
   for (const row of rows) {
     const rollbackState = capturePortableRollbackState(row.rootPath);
     const disk = readPortableCaseMetadata(row.rootPath);
-    const portableId = getPortableId(row.caseId) || disk?.profile.caseId || row.profile.caseId;
     const markedAt = new Date().toISOString();
     const portableProfile: CaseProfile = {
       ...mergePortableProfile(row.profile, disk?.profile),
-      caseId: portableId,
+      caseId: row.portableId,
       excluded: true,
       excludedAt: markedAt,
       updatedAt: markedAt
@@ -384,12 +491,46 @@ export async function bulkDismissCases(caseIds: string[]): Promise<BulkDismissRe
       throw new Error(`无法为「${row.profile.caseName}」写入跨机排除标记，整批已取消：${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  for (const row of rows) await closeCaseRuntime(row.caseId);
+
+  if (stripFolderTag) {
+    for (const row of rows) {
+      try {
+        const renamed = renameCaseFolderSafely({
+          operationId: row.operationId,
+          caseId: row.caseId,
+          portableCaseId: row.portableId,
+          rootPath: row.rootPath,
+          action: 'dismiss_strip',
+          syncRoots: options.syncRoots,
+          allowSyncRootDowngrade: true
+        });
+        row.folderRename = renamed;
+        row.finalRootPath = renamed.newPath;
+      } catch (error) {
+        for (const done of rows) {
+          if (done.folderRename?.renamed) {
+            rollbackFolderRename({
+              operationId: done.operationId,
+              caseId: done.caseId,
+              portableCaseId: done.portableId,
+              action: 'dismiss_strip',
+              oldPath: done.folderRename.oldPath,
+              newPath: done.folderRename.newPath,
+              errorMessage: error instanceof Error ? error.message : String(error)
+            });
+          }
+        }
+        for (const prev of rollbackStates) restorePortableRollbackState(prev.rootPath, prev.state);
+        throw error;
+      }
+    }
+  }
+
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const row of rows) {
       upsertCaseDismissal({
-        rootPath: row.rootPath,
+        rootPath: row.finalRootPath,
         caseName: row.profile.caseName,
         profileSnapshot: row.profile,
         documentCount: row.documentCount,
@@ -397,10 +538,34 @@ export async function bulkDismissCases(caseIds: string[]): Promise<BulkDismissRe
       });
       prepareTeamLogsForCaseRemoval(db, row.caseId);
       deleteCaseRow(row.caseId);
+      if (row.folderRename?.renamed) {
+        writeRenameJournal({
+          operationId: row.operationId,
+          caseId: row.caseId,
+          portableCaseId: row.portableId,
+          action: 'dismiss_strip',
+          oldPath: row.folderRename.oldPath,
+          newPath: row.folderRename.newPath,
+          state: 'committed'
+        });
+      }
     }
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
+    for (const row of rows) {
+      if (row.folderRename?.renamed) {
+        rollbackFolderRename({
+          operationId: row.operationId,
+          caseId: row.caseId,
+          portableCaseId: row.portableId,
+          action: 'dismiss_strip',
+          oldPath: row.folderRename.oldPath,
+          newPath: row.folderRename.newPath,
+          errorMessage: error instanceof Error ? error.message : String(error)
+        });
+      }
+    }
     for (const prev of rollbackStates) restorePortableRollbackState(prev.rootPath, prev.state);
     throw error;
   }
@@ -413,7 +578,7 @@ export async function bulkDismissCases(caseIds: string[]): Promise<BulkDismissRe
     dismissed.push({
       caseId: row.caseId,
       caseName: row.profile.caseName,
-      rootPath: row.rootPath,
+      rootPath: row.finalRootPath,
       documentCount: row.documentCount
     });
   }

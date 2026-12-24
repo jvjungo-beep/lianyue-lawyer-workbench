@@ -1,4 +1,5 @@
 import type { AuthContext } from './auth.js';
+import { verifyCaseShareKey } from './capability.js';
 import type { DbClient, DbPool } from './db.js';
 import { AppError } from './errors.js';
 
@@ -40,7 +41,65 @@ export async function hasGrant(
       AND (${conditions.join(' OR ')})
     LIMIT 1
   `, values);
-  return result.rowCount === 1;
+  if (result.rowCount === 1) return true;
+
+  // 文件夹能力凭证模式（folder_capability）：仅对显式启用此模式的案件生效，绝不影响 grant_list 撤权语义。
+  if (resource.portableCaseId !== null) {
+    let capabilityVerified = auth.authorizedCaseIds?.has(resource.portableCaseId) === true;
+    if (!capabilityVerified && auth.caseShareKey) {
+      const check = await verifyCaseShareKey(client, auth.workspaceId, resource.portableCaseId, auth.caseShareKey);
+      capabilityVerified = check.ok;
+    }
+    if (capabilityVerified) {
+      if (action === 'read' || action === 'history' || action === 'view_deleted' || action === 'client_export' || action === 'log_backup') {
+        return true;
+      }
+      if (action === 'append' || action === 'assign') {
+        return auth.role !== 'read_only';
+      }
+      if (action === 'edit' || action === 'delete' || action === 'restore') {
+        if (auth.role === 'read_only') return false;
+        if (resource.objectType === 'log' && resource.objectId) {
+          const logRow = await client.query<{ author_member_uuid: string }>(
+            'SELECT author_member_uuid FROM work_logs WHERE workspace_id = $1 AND log_id = $2',
+            [auth.workspaceId, resource.objectId]
+          );
+          if (logRow.rows[0]?.author_member_uuid === auth.memberUuid) return true;
+          if (action === 'edit') {
+            const ws = await client.query<{ capability_edit_policy: string }>(
+              'SELECT capability_edit_policy FROM workspaces WHERE workspace_id = $1',
+              [auth.workspaceId]
+            );
+            return ws.rows[0]?.capability_edit_policy === 'all_case_holders';
+          }
+        }
+        return false;
+      }
+    }
+    return false;
+  }
+
+  // 无物理文件夹的未委托日常事项：按工作区 unassigned_access_mode 控制（默认 grant_list 保持严格隔离）。
+  const ws = await client.query<{ unassigned_access_mode: string }>(
+    'SELECT unassigned_access_mode FROM workspaces WHERE workspace_id = $1',
+    [auth.workspaceId]
+  );
+  if (ws.rows[0]?.unassigned_access_mode === 'active_workspace_members') {
+    if (action === 'read' || action === 'history' || action === 'view_deleted' || action === 'log_backup') {
+      return true;
+    }
+    if (action === 'append' || action === 'assign') {
+      return auth.role !== 'read_only';
+    }
+    if ((action === 'edit' || action === 'delete' || action === 'restore') && resource.objectType === 'log' && resource.objectId && auth.role !== 'read_only') {
+      const logRow = await client.query<{ author_member_uuid: string }>(
+        'SELECT author_member_uuid FROM work_logs WHERE workspace_id = $1 AND log_id = $2',
+        [auth.workspaceId, resource.objectId]
+      );
+      return logRow.rows[0]?.author_member_uuid === auth.memberUuid;
+    }
+  }
+  return false;
 }
 
 export function assertWriteRole(auth: AuthContext): void {

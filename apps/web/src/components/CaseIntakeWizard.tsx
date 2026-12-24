@@ -62,7 +62,8 @@ interface WizardProps {
 
 const BUSINESS_OPTIONS: Array<{ value: CaseBusinessCategory; label: string }> = [
   { value: 'civil', label: '民事 / 商事诉讼' }, { value: 'criminal', label: '刑事辩护' },
-  { value: 'retainer', label: '常年法律顾问' }, { value: 'non_litigation', label: '专项非诉' }
+  { value: 'retainer', label: '常年法律顾问' }, { value: 'non_litigation', label: '专项非诉' },
+  { value: 'bankruptcy', label: '破产案件' }
 ];
 const STEPS = ['① 建立案件', '② 委托手续', '③ 金助理立案'];
 const inputCls = 'w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs disabled:bg-slate-50';
@@ -565,7 +566,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     const explicitLead = lawyers.find((lawyer) => lawyer.id === selectedLawyerIds[0])?.name || form.attorney.trim() || (profile.attorney || '').trim();
     return makeFilingDraft({
       applicant: self || profile.attorney || explicitLead, leadLawyer: explicitLead,
-      category: form.businessCategory, caseTitle: profile.caseName, causeOfAction: profile.causeOfAction, stage: profile.stage,
+      category: form.businessCategory === 'bankruptcy' ? 'non_litigation' : form.businessCategory, caseTitle: profile.caseName, causeOfAction: profile.causeOfAction, stage: profile.stage,
       position: profile.ourPosition, attorney: explicitLead, reviewer,
       team: form.team, acceptDate: form.acceptDate,
       categoryPath: form.categoryPath || uniqueCategoryPathForCause(profile.businessCategory || 'civil', profile.causeOfAction),

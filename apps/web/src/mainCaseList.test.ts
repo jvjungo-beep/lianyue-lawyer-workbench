@@ -28,7 +28,8 @@ test('主清单默认只取在办，缺省状态按在办，分类数字使用�
     civil: 1,
     criminal: 1,
     retainer: 0,
-    non_litigation: 0
+    non_litigation: 0,
+    bankruptcy: 0
   });
   assert.equal(summary.unclassified, 0);
 });
@@ -40,7 +41,8 @@ test('分类数字跟随当前状态筛选结果，而非固定沿用默认在�
     civil: 0,
     criminal: 0,
     retainer: 1,
-    non_litigation: 0
+    non_litigation: 0,
+    bankruptcy: 0
   });
 
   const closedSummary = summarizeCaseCategories(filterMainCaseListByStatus(mixedCases, 'pending_archive'));
@@ -67,19 +69,20 @@ test('分类卡数字忽略当前选中的分类：点民事后刑事/常顾/非
     civil: 1,
     criminal: 1,
     retainer: 1,
-    non_litigation: 1
+    non_litigation: 1,
+    bankruptcy: 0
   });
 
   // 搜索/承办人仍然会影响分类数字。
   const searched = summarizeCaseCategories(
     filterMainCaseListForCategoryCounts(cases, { status: 'active', search: '诈骗' })
   );
-  assert.deepEqual(searched.counts, { civil: 0, criminal: 1, retainer: 0, non_litigation: 0 });
+  assert.deepEqual(searched.counts, { civil: 0, criminal: 1, retainer: 0, non_litigation: 0, bankruptcy: 0 });
 
   const byAttorney = summarizeCaseCategories(
     filterMainCaseListForCategoryCounts(cases, { status: 'active', attorneyQuery: '张三' })
   );
-  assert.deepEqual(byAttorney.counts, { civil: 1, criminal: 0, retainer: 1, non_litigation: 0 });
+  assert.deepEqual(byAttorney.counts, { civil: 1, criminal: 0, retainer: 1, non_litigation: 0, bankruptcy: 0 });
 });
 
 test('跨机排除标记 excluded=true 的案件从主清单与分类统计中隐藏', () => {
@@ -91,7 +94,7 @@ test('跨机排除标记 excluded=true 的案件从主清单与分类统计中�
   assert.deepEqual(filterMainCaseListByStatus(cases, 'active').map((item) => item.id), ['normal']);
   assert.deepEqual(
     summarizeCaseCategories(filterMainCaseListForCategoryCounts(cases, { status: 'active' })).counts,
-    { civil: 1, criminal: 0, retainer: 0, non_litigation: 0 }
+    { civil: 1, criminal: 0, retainer: 0, non_litigation: 0, bankruptcy: 0 }
   );
 });
 

@@ -18,8 +18,9 @@ import { CrossMachineSyncCard } from './CrossMachineSyncCard';
 import { WechatAssistantCard } from './WechatAssistantCard';
 import { WorkAuthorSettings } from './WorkAuthorSettings';
 import { TeamTodoSettings } from './TeamTodoSettings';
+import { TeamCollabSettings } from './TeamCollabSettings';
 
-type SettingsSection = 'models' | 'runtime' | 'retainer' | 'author' | 'dismissals' | 'teamTodos';
+type SettingsSection = 'models' | 'runtime' | 'retainer' | 'author' | 'dismissals' | 'teamTodos' | 'teamCollab';
 
 interface SettingsModalProps {
   open: boolean;
@@ -179,6 +180,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
   const menu = [
     { key: 'author', label: '我的署名', hint: '工作日志登记身份' },
     { key: 'teamTodos', label: '团队待办', hint: '目录、记录人与微信绑定' },
+    { key: 'teamCollab', label: '云端协作', hint: '阿里云地址与个人 Key' },
     { key: 'models', label: '模型与密钥', hint: 'API Key、模型与隐私' },
     { key: 'retainer', label: '委托手续档案', hint: '律师名册与常用信息' },
     { key: 'dismissals', label: '已排除目录', hint: '移出平台的目录与恢复' },
@@ -399,6 +401,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
 
             {section === 'dismissals' && (
               <CaseDismissalPanel onNotify={onNotify} />
+            )}
+
+            {section === 'teamCollab' && (
+              <TeamCollabSettings onNotify={onNotify} />
             )}
 
             {section === 'runtime' && (

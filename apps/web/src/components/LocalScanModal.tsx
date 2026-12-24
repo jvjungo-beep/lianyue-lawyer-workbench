@@ -43,7 +43,8 @@ const CATEGORY_BADGE_STYLES: Record<CaseBusinessCategory, string> = {
   civil: 'border-sky-200 bg-sky-50 text-sky-800',
   criminal: 'border-rose-200 bg-rose-50 text-rose-800',
   retainer: 'border-emerald-200 bg-emerald-50 text-emerald-800',
-  non_litigation: 'border-amber-200 bg-amber-50 text-amber-800'
+  non_litigation: 'border-amber-200 bg-amber-50 text-amber-800',
+  bankruptcy: 'border-violet-200 bg-violet-50 text-violet-800'
 };
 
 const EMPTY_COUNTS: LocalScanCounts = {
@@ -51,7 +52,8 @@ const EMPTY_COUNTS: LocalScanCounts = {
   civil: 0,
   criminal: 0,
   retainer: 0,
-  non_litigation: 0
+  non_litigation: 0,
+  bankruptcy: 0
 };
 
 export function scanRegistrationBlockReason(input: { registrationBlocked: boolean; selectedCount: number }): string {
@@ -169,7 +171,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
   }, [open, initialMode]);
 
   const recomputeCounts = (list: ScannedCaseItem[]): LocalScanCounts => {
-    const next: LocalScanCounts = { total: list.length, civil: 0, criminal: 0, retainer: 0, non_litigation: 0 };
+    const next: LocalScanCounts = { total: list.length, civil: 0, criminal: 0, retainer: 0, non_litigation: 0, bankruptcy: 0 };
     for (const item of list) {
       next[item.category] += 1;
     }
@@ -576,12 +578,13 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
       `| 刑事案件 | ${counts.criminal} |`,
       `| 常年顾问案件 | ${counts.retainer} |`,
       `| 专项非诉讼法律服务案件 | ${counts.non_litigation} |`,
+      `| 破产案件 | ${counts.bankruptcy} |`,
       '',
       '## 二、案件明细清单',
       ''
     ];
 
-    (['civil', 'criminal', 'retainer', 'non_litigation'] as CaseBusinessCategory[]).forEach((cat) => {
+    (['civil', 'criminal', 'retainer', 'non_litigation', 'bankruptcy'] as CaseBusinessCategory[]).forEach((cat) => {
       const group = reviewItems.filter((i) => i.category === cat);
       lines.push(`### ${CASE_BUSINESS_CATEGORY_LABELS[cat]}（${group.length}）`, '');
       if (group.length === 0) {
@@ -879,14 +882,15 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
           )}
 
           {/* Summary Cards */}
-          <div className="grid grid-cols-2 gap-2.5 border-b border-[#e5e8ed] px-6 py-3 sm:grid-cols-5">
+          <div className="grid grid-cols-2 gap-2.5 border-b border-[#e5e8ed] px-6 py-3 sm:grid-cols-6">
             {(
               [
                 { key: 'all', label: '识别总计', count: counts.total, accent: 'text-[#17243a]' },
                 { key: 'civil', label: '民事案件', count: counts.civil, accent: 'text-sky-700' },
                 { key: 'criminal', label: '刑事案件', count: counts.criminal, accent: 'text-rose-700' },
                 { key: 'retainer', label: '常年顾问案件', count: counts.retainer, accent: 'text-emerald-700' },
-                { key: 'non_litigation', label: '专项非诉讼服务', count: counts.non_litigation, accent: 'text-amber-700' }
+                { key: 'non_litigation', label: '专项非诉讼服务', count: counts.non_litigation, accent: 'text-amber-700' },
+                { key: 'bankruptcy', label: '破产案件', count: counts.bankruptcy, accent: 'text-violet-700' }
               ] as const
             ).map((card) => {
               const active = categoryFilter === card.key;

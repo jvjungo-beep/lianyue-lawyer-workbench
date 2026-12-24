@@ -82,7 +82,8 @@ const VALID_CATEGORIES = new Set<CaseBusinessCategory>([
   'civil',
   'criminal',
   'retainer',
-  'non_litigation'
+  'non_litigation',
+  'bankruptcy'
 ]);
 
 const BATCH_SIZE = 18;
@@ -589,7 +590,8 @@ function buildCounts(cases: ScannedCaseItem[]): LocalScanCounts {
     civil: 0,
     criminal: 0,
     retainer: 0,
-    non_litigation: 0
+    non_litigation: 0,
+    bankruptcy: 0
   };
   for (const c of cases) {
     counts[c.category] += 1;

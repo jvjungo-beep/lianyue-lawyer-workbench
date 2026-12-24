@@ -157,7 +157,7 @@ export const KINGLEX_CATEGORY_OPTIONS: string[] = [
 ];
 
 const CATEGORY_PREFIX: Record<CaseBusinessCategory, string> = {
-  civil: '民事案件>', criminal: '刑事案件>', retainer: '常年顾问>', non_litigation: '非诉/专项>'
+  civil: '民事案件>', criminal: '刑事案件>', retainer: '常年顾问>', non_litigation: '非诉/专项>', bankruptcy: '非诉/专项>'
 };
 
 export function categoryOptionsFor(category: CaseBusinessCategory): string[] {

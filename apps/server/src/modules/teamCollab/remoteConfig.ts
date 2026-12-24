@@ -15,6 +15,16 @@ export interface RemoteCollabConfig {
   tokenExpiresAt?: string;
 }
 
+export interface RemoteCollabConfigPublic {
+  configured: boolean;
+  mode: CollabMode;
+  baseUrl?: string;
+  workspaceId?: string;
+  memberUuid?: string;
+  tokenExpiresAt?: string;
+  hasToken: boolean;
+}
+
 function privateRoot(): string {
   return path.resolve(process.env.TEAM_COLLAB_DATA_ROOT || path.join(os.homedir(), '.litigation-harness', 'team-collab'));
 }
@@ -159,6 +169,35 @@ export function writeRemoteCollabConfig(config: RemoteCollabConfig): { workspace
     if (fd !== undefined) fs.closeSync(fd);
     try { fs.unlinkSync(temp); } catch { /* 临时文件不存在或已发布，无需清理 */ }
     throw error;
+  }
+}
+
+export function deleteRemoteCollabConfig(): boolean {
+  const root = privateRoot();
+  const realRoot = assertPrivateDirectory(root, false);
+  if (!realRoot) return false;
+  const file = path.join(realRoot, 'remote.json');
+  if (!fs.existsSync(file)) return false;
+  fs.rmSync(file, { force: true });
+  return true;
+}
+
+export function getPublicRemoteCollabConfig(): RemoteCollabConfigPublic {
+  const mode = collabMode();
+  try {
+    const config = readRemoteCollabConfig();
+    if (!config) return { configured: false, mode, hasToken: false };
+    return {
+      configured: true,
+      mode,
+      baseUrl: config.baseUrl,
+      workspaceId: config.workspaceId,
+      memberUuid: config.memberUuid,
+      ...(config.tokenExpiresAt ? { tokenExpiresAt: config.tokenExpiresAt } : {}),
+      hasToken: true
+    };
+  } catch {
+    return { configured: false, mode, hasToken: false };
   }
 }
 

@@ -12,6 +12,7 @@ import { registerLogRoutes } from './routes/logs.js';
 import { registerTodoRoutes } from './routes/todos.js';
 import { registerDailyRoutes } from './routes/daily.js';
 import { registerSyncRoutes } from './routes/sync.js';
+import { registerFolderCapabilityRoutes } from './routes/folderCapability.js';
 
 export interface CreateAppOptions {
   config?: CollabConfig;
@@ -88,6 +89,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<CollabA
   registerTodoRoutes(app, pool, config);
   registerDailyRoutes(app, pool, config);
   registerSyncRoutes(app, pool, config);
+  registerFolderCapabilityRoutes(app, pool, config);
   await app.ready();
   return app;
 }

@@ -31,7 +31,10 @@ import type {
   PortableMetadataExportResult,
   PortableMetadataRebuildResult,
   SuspectCaseAudit,
-  ScannedCaseItem
+  ScannedCaseItem,
+  FolderRenamePreview,
+  FolderRenameResult,
+  TagScanResult
 } from '@litigation/shared';
 import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
 import { req } from './client';
@@ -390,5 +393,44 @@ export const casesAndDashboardApi = {
       if (signal?.aborted) return;
       reportError(error instanceof Error ? error.message : String(error));
     }
-  }
+  },
+
+  // 文件夹类型标记（五类规范标记 + 唯一标识 + 安全反向改名）
+  previewFolderRename: (
+    caseId: string,
+    input: { action?: 'dismiss_strip' | 'clear_tag' | 'change_category' | 'restore_add_tag'; targetCategory?: CaseBusinessCategory }
+  ) => req<FolderRenamePreview>(`/api/cases/${encodeURIComponent(caseId)}/folder-tag/preview`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  }),
+  clearCaseFolderTag: (caseId: string, input: { confirmed: true; operationId?: string }) =>
+    req<{ caseId: string; rename: FolderRenameResult }>(`/api/cases/${encodeURIComponent(caseId)}/folder-tag/clear`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input)
+    }),
+  changeCaseCategory: (
+    caseId: string,
+    input: { businessCategory: CaseBusinessCategory; syncFolderTag?: boolean; overrideContractReviewRule?: boolean; operationId?: string }
+  ) => req<{ caseId: string; businessCategory: CaseBusinessCategory; rename: FolderRenameResult; rootPath: string }>(
+    `/api/cases/${encodeURIComponent(caseId)}/category`,
+    { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
+  ),
+  scanCasesByFolderTag: (input: { roots?: string[]; maxDepth?: number; maxDirs?: number } = {}) =>
+    req<TagScanResult>('/api/scan/tags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input)
+    }),
+  resolveDuplicateCaseIdentity: (input: { caseId?: string; targetPath: string; resolution: 'reissue_new' | 'relocate_existing'; confirmed: true }) =>
+    req<{ ok: true; resolution: string; portableCaseId: string; rootPath: string }>(
+      '/api/cases/identity/resolve-duplicate',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
+    ),
+  resolveIdentityConflictCopy: (caseId: string, input: { keepFileName: string; confirmed: true }) =>
+    req<{ ok: true; archivedCopies: string[]; portableCaseId: string }>(
+      `/api/cases/${encodeURIComponent(caseId)}/identity/resolve-conflict-copy`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
+    )
 };

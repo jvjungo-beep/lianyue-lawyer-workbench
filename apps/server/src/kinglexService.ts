@@ -32,7 +32,7 @@ const TEMPLATE_PATH = path.join(__dirname, '..', 'vendor', 'kinglex', 'case-fili
 export const KINGLEX_ORIGIN = 'https://www.kinglex.cn';
 const WORKFLOW_STATUSES = new Set<KinglexWorkflowStatus>(['pending', 'approved', 'returned', 'rejected', 'withdrawn', 'other_confirmed']);
 
-const CASE_TYPE_LABELS = { civil: '民事', criminal: '刑事', retainer: '法律顾问', non_litigation: '非诉' } as const;
+const CASE_TYPE_LABELS = { civil: '民事', criminal: '刑事', retainer: '法律顾问', non_litigation: '非诉', bankruptcy: '非诉' } as const;
 const POSITION_LABELS = { plaintiff: '原告', defendant: '被告', third_party: '第三人', appellant: '上诉人', appellee: '被上诉人' } as const;
 
 /** 同一案件的所有本地生命周期写入统一串行，浏览器 official I/O 仍由 kinglexBrowser 自有串行队列保护。 */

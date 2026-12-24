@@ -79,31 +79,35 @@ test('移出平台：只删登记与材料索引，材料原件不变并写入�
   assert.equal(getCaseRow(caseId), null);
   assert.equal(listCases().some((c) => c.id === caseId), false);
 
-  // 材料原件不变；新增跨机排除标记
-  assert.equal(fs.readFileSync(path.join(rootPath, '01_基础信息与代理手续', '起诉状.txt'), 'utf-8'), beforeFileContent);
-  assert.equal(fs.existsSync(path.join(rootPath, '_并非案件项目.md')), true, '必须写入跨机排除标记');
-  const portable = JSON.parse(fs.readFileSync(path.join(rootPath, '_案件元数据.json'), 'utf-8')) as { excluded?: boolean };
+  // 新建案件自带【民事】标记；移出后自动消除文件夹名标记，材料原件不变并写入跨机排除标记
+  assert.equal(path.basename(rootPath).startsWith('【民事】'), true);
+  assert.equal(result.folderRename?.renamed, true);
+  assert.equal(path.basename(result.rootPath).includes('【民事】'), false);
+  const finalRoot = result.rootPath;
+  assert.equal(fs.readFileSync(path.join(finalRoot, '01_基础信息与代理手续', '起诉状.txt'), 'utf-8'), beforeFileContent);
+  assert.equal(fs.existsSync(path.join(finalRoot, '_并非案件项目.md')), true, '必须写入跨机排除标记');
+  const portable = JSON.parse(fs.readFileSync(path.join(finalRoot, '_案件元数据.json'), 'utf-8')) as { excluded?: boolean };
   assert.equal(portable.excluded, true, '可移植元数据必须标记 excluded');
 
   // 进入排除清单
   const dismissals = listCaseDismissals();
-  const record = dismissals.find((d) => d.rootPath === path.resolve(rootPath));
+  const record = dismissals.find((d) => d.rootPath === path.resolve(finalRoot));
   assert.ok(record, '应写入排除清单');
   assert.equal(record?.caseName, '误扫参考资料目录');
   assert.equal(record?.documentCount, 1);
 });
 
 test('重复移出幂等：排除清单不产生重复记录', async () => {
-  const { caseId, rootPath } = seedCaseWithDocument('重复移出测试案');
-  await dismissCase(caseId);
+  const { caseId } = seedCaseWithDocument('重复移出测试案');
+  const firstDismiss = await dismissCase(caseId);
   // 恢复登记会清除跨机标记；再次移出应复用同一条排除记录。
-  const firstRecord = listCaseDismissals().find((d) => d.rootPath === path.resolve(rootPath));
+  const firstRecord = listCaseDismissals().find((d) => d.rootPath === path.resolve(firstDismiss.rootPath));
   assert.ok(firstRecord);
   restoreDismissal(firstRecord!.id);
-  const row = listCases().find((c) => path.resolve(c.rootPath) === path.resolve(rootPath));
+  const row = listCases().find((c) => path.resolve(c.rootPath) === path.resolve(firstDismiss.rootPath));
   assert.ok(row);
   await dismissCase(row!.id);
-  const records = listCaseDismissals().filter((d) => d.rootPath === path.resolve(rootPath));
+  const records = listCaseDismissals().filter((d) => d.rootPath === path.resolve(firstDismiss.rootPath));
   assert.equal(records.length, 1, '同一路径只保留一条排除记录');
 });
 
@@ -165,9 +169,10 @@ test('直接选中已排除目录时不识别，并给出明确提示', async ()
 });
 
 test('恢复登记：按快照回填案件资料并移除排除记录', async () => {
-  const { caseId, rootPath } = seedCaseWithDocument('恢复登记测试案');
-  await dismissCase(caseId);
-  const record = listCaseDismissals().find((d) => d.rootPath === path.resolve(rootPath));
+  const { caseId } = seedCaseWithDocument('恢复登记测试案');
+  const dismissed = await dismissCase(caseId);
+  const finalRoot = dismissed.rootPath;
+  const record = listCaseDismissals().find((d) => d.rootPath === path.resolve(finalRoot));
   assert.ok(record);
 
   const restored = restoreDismissal(record!.id);
@@ -177,18 +182,19 @@ test('恢复登记：按快照回填案件资料并移除排除记录', async ()
   assert.ok(row, '恢复后应重新出现在平台');
   assert.equal(row?.profile.caseName, '恢复登记测试案');
   assert.equal(listCaseDismissals().some((d) => d.id === record!.id), false, '恢复后应移除排除记录');
-  assert.equal(fs.existsSync(path.join(rootPath, '_并非案件项目.md')), false, '恢复后应移除跨机排除标记');
-  const portable = JSON.parse(fs.readFileSync(path.join(rootPath, '_案件元数据.json'), 'utf-8')) as { excluded?: boolean };
+  assert.equal(fs.existsSync(path.join(finalRoot, '_并非案件项目.md')), false, '恢复后应移除跨机排除标记');
+  const portable = JSON.parse(fs.readFileSync(path.join(finalRoot, '_案件元数据.json'), 'utf-8')) as { excluded?: boolean };
   assert.equal(Boolean(portable.excluded), false, '恢复后可移植元数据不得再标记 excluded');
 });
 
 test('手动勾选登记优先于历史排除标记：清除标记并重新登记', async () => {
-  const { caseId, rootPath } = seedCaseWithDocument('手动覆盖排除测试案');
-  await dismissCase(caseId);
-  assert.equal(fs.existsSync(path.join(rootPath, '_并非案件项目.md')), true);
+  const { caseId } = seedCaseWithDocument('手动覆盖排除测试案');
+  const dismissed = await dismissCase(caseId);
+  const finalRoot = dismissed.rootPath;
+  assert.equal(fs.existsSync(path.join(finalRoot, '_并非案件项目.md')), true);
 
   const registered = registerExistingCaseFolder({
-    rootPath,
+    rootPath: finalRoot,
     caseName: '手动覆盖排除测试案',
     businessCategory: 'civil',
     manualOverride: true
@@ -196,10 +202,10 @@ test('手动勾选登记优先于历史排除标记：清除标记并重新登�
   assert.equal(registered.existed, false);
   assert.equal(registered.overrodeExclusion, true);
   assert.ok(getCaseRow(registered.profile.caseId));
-  assert.equal(fs.existsSync(path.join(rootPath, '_并非案件项目.md')), false, '手动登记必须清除排除标记');
-  const portable = JSON.parse(fs.readFileSync(path.join(rootPath, '_案件元数据.json'), 'utf-8')) as { excluded?: boolean };
+  assert.equal(fs.existsSync(path.join(finalRoot, '_并非案件项目.md')), false, '手动登记必须清除排除标记');
+  const portable = JSON.parse(fs.readFileSync(path.join(finalRoot, '_案件元数据.json'), 'utf-8')) as { excluded?: boolean };
   assert.equal(Boolean(portable.excluded), false);
-  assert.equal(listCaseDismissals().some((item) => item.rootPath === path.resolve(rootPath)), false);
+  assert.equal(listCaseDismissals().some((item) => item.rootPath === path.resolve(finalRoot)), false);
 });
 
 test('解除排除（不登记）：仅删除排除记录', async () => {
@@ -268,14 +274,16 @@ test('批量移出：删除登记与索引、跳过已不存在项、写入跨�
   assert.equal(getCaseRow(first.caseId), null);
   assert.equal(getCaseRow(second.caseId), null);
 
-  const dismissals = listCaseDismissals().filter((d) => d.rootPath === path.resolve(first.rootPath) || d.rootPath === path.resolve(second.rootPath));
+  const finalPaths = result.dismissed.map((item) => path.resolve(item.rootPath));
+  const dismissals = listCaseDismissals().filter((d) => finalPaths.includes(d.rootPath));
   assert.equal(dismissals.length, 2);
   assert.ok(dismissals.every((d) => d.source === 'bulk'));
-
-  assert.equal(fs.readFileSync(firstMaterial, 'utf-8'), firstBytes, '材料原件不得改变');
-  for (const root of [first.rootPath, second.rootPath]) {
-    assert.equal(fs.existsSync(path.join(root, '_并非案件项目.md')), true);
-    const portable = JSON.parse(fs.readFileSync(path.join(root, '_案件元数据.json'), 'utf-8')) as { excluded?: boolean };
+  const firstFinal = result.dismissed.find((item) => item.caseId === first.caseId)!.rootPath;
+  assert.equal(fs.readFileSync(path.join(firstFinal, '01_基础信息与代理手续', '起诉状.txt'), 'utf-8'), firstBytes, '材料原件不得改变');
+  for (const finalRoot of finalPaths) {
+    assert.equal(path.basename(finalRoot).includes('【'), false, '批量移出后应已消除类型标记');
+    assert.equal(fs.existsSync(path.join(finalRoot, '_并非案件项目.md')), true);
+    const portable = JSON.parse(fs.readFileSync(path.join(finalRoot, '_案件元数据.json'), 'utf-8')) as { excluded?: boolean };
     assert.equal(portable.excluded, true);
   }
 });
