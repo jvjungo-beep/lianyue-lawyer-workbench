@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { CaseLogEntry, TeamLogAction, TeamLogStatus } from '@litigation/shared';
+import type { CaseLogEntry, CollabSyncStatus, TeamLogAction, TeamLogStatus } from '@litigation/shared';
 import { api } from '../api';
 import { runTeamLogActionWithScopeRecovery, shouldRunTeamLogBackgroundRead } from '../caseLogTeam';
 import { TEAM_TODO_SETTINGS_CHANGED_EVENT } from '../teamTodo';
@@ -10,18 +10,56 @@ interface Props {
   revision: CaseLogEntry[];
   onRecords: (data: { caseId: string; logs: CaseLogEntry[]; shared: string[] }) => void;
   initialStatus?: TeamLogStatus;
+  initialCollabStatus?: CollabSyncStatus;
+  collabStatus?: CollabSyncStatus;
+  onCollabStatus?: (status: CollabSyncStatus) => void;
+  remoteRevision?: number;
   compact?: boolean;
 }
 
-export function TeamLogControls({ caseId, author, revision, onRecords, initialStatus, compact = false }: Props) {
+const LOCAL_STATUS: CollabSyncStatus = {
+  mode: 'local', configured: true, degraded: false, stale: false, pendingCount: 0, conflictCount: 0
+};
+
+export function TeamLogControls({
+  caseId,
+  author,
+  revision,
+  onRecords,
+  initialStatus,
+  initialCollabStatus,
+  collabStatus: controlledCollabStatus,
+  onCollabStatus,
+  remoteRevision = 0,
+  compact = false
+}: Props) {
   const [state, setState] = useState<TeamLogStatus | undefined>(initialStatus);
+  const [localCollabStatus, setLocalCollabStatus] = useState<CollabSyncStatus | undefined>(initialCollabStatus);
+  const collabStatus = controlledCollabStatus ?? localCollabStatus;
+  const remote = collabStatus?.mode === 'remote';
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [tokens, setTokens] = useState<string[]>([]);
   const seq = useRef(0);
   const button = 'rounded border border-slate-300 bg-white px-2 py-1 text-slate-700 hover:bg-slate-50 disabled:opacity-50';
+
+  function applyCollabStatus(status: CollabSyncStatus) {
+    if (controlledCollabStatus === undefined) setLocalCollabStatus(status);
+    onCollabStatus?.(status);
+  }
+
+  async function refreshCollabStatus() {
+    try {
+      applyCollabStatus(await api.getCollabStatus());
+    } catch (statusError) {
+      // 老后端没有 status 时继续走原坚果云链路；远程已加载后的刷新错误则如实显示。
+      if (collabStatus?.mode === 'remote') setError(statusError instanceof Error ? statusError.message : String(statusError));
+      else if (controlledCollabStatus === undefined) setLocalCollabStatus(LOCAL_STATUS);
+    }
+  }
+
   async function run(action?: Omit<TeamLogAction, 'scope'>) {
-    if (action && state?.degraded) {
+    if (!remote && action && state?.degraded) {
       setError('团队目录不可用，当前仅展示离线快照，已禁止共享写入。');
       return;
     }
@@ -37,27 +75,34 @@ export function TeamLogControls({ caseId, author, revision, onRecords, initialSt
       if (seq.current !== id) return;
       setState(res.status);
       onRecords({ caseId, logs: res.logs, shared: res.shared });
-      setError(action && res.scopeRecovered
-        ? '原操作未执行，已刷新，请重新核对。'
-        : '');
+      setError(action && res.scopeRecovered ? '原操作未执行，已刷新，请重新核对。' : '');
       setTokens([]);
+      if (remote) await refreshCollabStatus();
     } catch (e) {
       if (seq.current === id) setError(e instanceof Error ? e.message : '读取团队日志失败');
+      if (remote) await refreshCollabStatus();
     } finally {
       if (seq.current === id) setBusy(false);
     }
   }
+
+  useEffect(() => {
+    void refreshCollabStatus();
+    // 状态端点只负责选择真实模式；本机坚果云读取保持原行为。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [caseId]);
   useEffect(() => {
     void run();
     return () => { seq.current++; };
-  }, [caseId, revision]);
+    // revision/remoteRevision 是权威输入快照的代际，不能因轮询覆盖更新。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [caseId, revision, remoteRevision]);
   useEffect(() => {
     const refresh = () => {
-      if (shouldRunTeamLogBackgroundRead({
-        hidden: document.hidden,
-        busy,
-        preview: Boolean(state?.preview)
-      })) void run();
+      if (shouldRunTeamLogBackgroundRead({ hidden: document.hidden, busy, preview: Boolean(state?.preview) })) {
+        void run();
+        if (remote) void refreshCollabStatus();
+      }
     };
     window.addEventListener('focus', refresh);
     window.addEventListener(TEAM_TODO_SETTINGS_CHANGED_EVENT, refresh);
@@ -65,19 +110,46 @@ export function TeamLogControls({ caseId, author, revision, onRecords, initialSt
       window.removeEventListener('focus', refresh);
       window.removeEventListener(TEAM_TODO_SETTINGS_CHANGED_EVENT, refresh);
     };
-  }, [caseId, busy, state?.preview]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [caseId, busy, state?.preview, remote]);
   useEffect(() => {
-    if (!state) return;
+    if (!state && !remote) return;
     const timer = window.setInterval(() => {
-      if (shouldRunTeamLogBackgroundRead({
-        hidden: document.hidden,
-        busy,
-        preview: Boolean(state.preview)
-      })) void run();
+      if (shouldRunTeamLogBackgroundRead({ hidden: document.hidden, busy, preview: Boolean(state?.preview) })) {
+        void run();
+        if (remote) void refreshCollabStatus();
+      }
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [state, busy]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, busy, remote]);
 
+  if (remote && collabStatus) {
+    return <details open className={`shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600 ${compact ? 'mx-3 my-2' : ''}`}>
+      <summary className="flex cursor-pointer flex-wrap items-center gap-2 select-none">
+        <strong className="text-slate-800">中央团队协作</strong>
+        <span>{collabStatus.memberUuid || '成员未确认'} · {collabStatus.degraded ? '降级只读' : collabStatus.stale ? '快照待刷新' : '在线协作'}</span>
+      </summary>
+      <div className="mt-2 space-y-2 border-t border-slate-200 pt-2">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 text-[11px]">
+          <dt className="text-slate-400">工作区</dt><dd className="break-all font-mono">{collabStatus.workspaceId || '未配置'}</dd>
+          <dt className="text-slate-400">当前成员</dt><dd className="break-all font-mono">{collabStatus.memberUuid || '未配置'}</dd>
+          <dt className="text-slate-400">最后同步</dt><dd>{collabStatus.lastSyncedAt ? new Date(collabStatus.lastSyncedAt).toLocaleString('zh-CN') : '尚无成功同步'}</dd>
+          <dt className="text-slate-400">同步状态</dt><dd>degraded={String(collabStatus.degraded)} · stale={String(collabStatus.stale)}</dd>
+        </dl>
+        <p>待核实 {collabStatus.pendingCount} 项 · 冲突 {collabStatus.conflictCount} 项{state ? ` · 当前水位 ${state.published}` : ''}</p>
+        {collabStatus.message && <p role="alert" className="rounded border border-amber-200 bg-amber-50 p-2 text-amber-800">{collabStatus.message}</p>}
+        {(collabStatus.degraded || collabStatus.stale) && <p role="status" className="rounded border border-amber-200 bg-amber-50 p-2 text-amber-800">当前展示中央最近快照；离线、授权过期或降级时禁止团队写入。可尝试重新同步，不会自动重放未决写请求。</p>}
+        {!collabStatus.configured && <p role="alert" className="text-amber-800">尚未配置中央协作身份，团队读写不可用；不会自动降级成私有写入。</p>}
+        <div className="flex justify-end">
+          <button type="button" className={button} disabled={busy || !collabStatus.configured} onClick={() => void run({ action: 'sync' })}>{busy ? '正在同步…' : '同步中央日志'}</button>
+        </div>
+        {error && <p role="alert" className="text-rose-700">{error}</p>}
+      </div>
+    </details>;
+  }
+
+  // 以下保留原有坚果云控件及迁移流程；中央模式绝不复用这些旧写入口。
   if (!state) return error ? <p role="alert">{error} <button onClick={() => void run()}>重试</button></p> : null;
   return <details open className={`shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600 ${compact ? 'mx-3 my-2' : ''}`}>
     <summary className="flex cursor-pointer flex-wrap items-center gap-2 select-none">

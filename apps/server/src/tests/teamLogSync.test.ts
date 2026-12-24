@@ -14,7 +14,29 @@ const { closeDb, getDb, saveCaseRow } = await import('../db.js');
 const { bindCaseIdentity } = await import('../caseIdentity.js');
 const { createLawyer } = await import('../lawyerService.js');
 const { updateTeamTodoConfig, createTeamTodo, getTeamTodoOverview } = await import('../teamTodoService.js');
-const { addCaseLog, addCaseLogInTx, listCaseLogs, deleteCaseLog, updateCaseLog } = await import('../caseLogService.js');
+const { addCaseLog, addCaseLogInTx, listCaseLogs, deleteCaseLog: deleteLegacy, updateCaseLog: updateLegacy } = await import('../caseLogService.js');
+const { currentLocalLogRevision } = await import('../modules/teamCollab/localLogVersions.js');
+
+function updateCaseLog(caseId: string, logId: string, patch: Parameters<typeof updateLegacy>[2]) {
+  return updateLegacy(caseId, logId, {
+    ...patch,
+    expectedRevision: patch.expectedRevision ?? currentLocalLogRevision(getDb(), logId),
+    operationId: patch.operationId || `test-update-${randomUUID()}`
+  });
+}
+
+function deleteCaseLog(caseId: string, logId: string) {
+  const log = listCaseLogs(caseId).find(item => item.id === logId)!;
+  const expectedRevision = currentLocalLogRevision(getDb(), logId);
+  const operationId = `test-delete-${randomUUID()}`;
+  const confirmationId = randomUUID();
+  getDb().prepare(`INSERT INTO collab_confirmations
+    (confirmation_id,owner_key,operation_id,action,target_json,expires_at,created_at) VALUES (?,?,?,?,?,?,?)`)
+    .run(confirmationId, log.authorId || log.authorName || 'local:default', operationId, 'delete', JSON.stringify({
+      caseId, logId, expectedRevision, reason: '测试明确二次确认'
+    }), new Date(Date.now() + 60_000).toISOString(), new Date().toISOString());
+  return deleteLegacy(caseId, logId, { expectedRevision, operationId, confirmationId });
+}
 const { teamLogs, refreshTeamLogs } = await import('../modules/teamCollab/logSync.js');
 const { latestChanges, publishChange } = await import('../modules/teamCollab/logFiles.js');
 after(async () => { closeDb(); await removeTempDir(tmp); });

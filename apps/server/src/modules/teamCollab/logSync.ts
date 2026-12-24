@@ -10,6 +10,7 @@ import { confirmMember } from './member.js';
 import { localCase, portableCase, linkCase } from './cases.js';
 import { checkChange, latestChanges, publishChange, scanMember, type LogChange } from './logFiles.js';
 import { ensureTeamLogLifecycleSchema } from './teamLogLifecycle.js';
+import { collabMode } from './remoteConfig.js';
 
 function init(db: DatabaseSync) {
   db.exec(`
@@ -53,6 +54,7 @@ function own(row: Row, member: TeamPerson) {
 
 // 与单案、每日归口、待办转换和批量编辑共用调用方事务。事务内绝不发布文件。
 export function queueChange(db: DatabaseSync, id: string, kind: LogChange['kind'], migrate = false) {
+  if (collabMode() === 'remote') throw teamTodoError('中央协作模式禁止写入坚果云日志队列', 409);
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_log_settings'").get()) return;
   const row = db.prepare(selectRows + 'WHERE l.id=?').get(id) as unknown as Row | undefined;
   if (!row) return;
@@ -68,7 +70,7 @@ export function queueChange(db: DatabaseSync, id: string, kind: LogChange['kind'
     version: 1, operationId: randomUUID(), logId: id, memberUuid: member.memberUuid!,
     portableCaseId: portableCase(row.case_id), caseName: row.case_name, caseNumber: row.case_number,
     author: row.author_name || member.name, date: row.log_date, createdAt: row.created_at,
-    kind, parent: parent ? String(parent.op) : null, content: kind === 'withdraw' ? '' : row.content.trim()
+    kind, parent: parent ? String(parent.op) : null, content: kind === 'withdraw' ? '' : row.content
   };
   checkChange(change, member);
   db.prepare('INSERT INTO team_log_outbox(op,scope,case_id,log_id,payload) VALUES(?,?,?,?,?)')
@@ -251,6 +253,10 @@ function gather(db: DatabaseSync, config: TeamTodoConfig) {
 }
 
 export async function teamLogs(caseId: string, action?: TeamLogAction) {
+  if (collabMode() === 'remote') {
+    const { remoteTeamLogs } = await import('./remoteTeamLogService.js');
+    return remoteTeamLogs(caseId, action);
+  }
   const db = getDb();
   const initial = readTeamTodoConfig();
   const config = action || initial.currentOperatorPersonKey ? await getTeamTodoConfig() : initial;
@@ -345,6 +351,7 @@ export async function teamLogs(caseId: string, action?: TeamLogAction) {
 }
 
 export async function refreshTeamLogs() {
+  if (collabMode() === 'remote') return false;
   const db = getDb();
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_log_settings'").get()) return;
   init(db);

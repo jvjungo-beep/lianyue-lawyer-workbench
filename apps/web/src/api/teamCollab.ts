@@ -1,107 +1,293 @@
 import type {
-  CaseLogEntry, TeamLogAction, TeamLogStatus,
+  AddTeamTodoEventInput,
+  CaseLogEntry,
   CaseLogUpdateInput,
+  CaseLogVersion,
+  CaseProfile,
   CaseTodosLogsBatchOperation,
   CaseTodosLogsBatchResult,
   CaseTodosLogsDeleteInput,
-  DailyCaseLogBatch,
-  CaseProfile,
   CaseWorkLogExportResult,
+  CollabConfirmation,
+  CollabOperationReceipt,
+  CollabOperationRecord,
+  CollabScope,
+  CollabSyncStatus,
   ConvertDeadlineToLogInput,
   ConvertDeadlineToLogResult,
+  CreateTeamTodoInput,
+  DailyCaseLogBatch,
   DeadlineRecord,
-  TeamTodoOverview,
+  LocalLogDraft,
+  LogBackupJob,
+  LogExportPreview,
+  LogRestorePreview,
+  TeamLogAction,
+  TeamLogStatus,
   TeamTodoConfig,
   TeamTodoConfigPatch,
   TeamTodoItem,
-  CreateTeamTodoInput,
-  AddTeamTodoEventInput
+  TeamTodoOverview
 } from '@litigation/shared';
 import { req } from './client';
 
-/** 模块 3：团队办案日志与多用户任务管理（单案日志、待办转日志、双栏批量事务、每日日志与团队待办）。 */
+const jsonHeaders = { 'Content-Type': 'application/json' } as const;
+const jsonRequest = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: jsonHeaders,
+  body: JSON.stringify(body)
+});
+
+export interface CaseLogDeleteInput {
+  expectedRevision?: number;
+  operationId?: string;
+  confirmationId?: string;
+  reason?: string;
+}
+
+export interface CaseLogExportInput {
+  operationId: string;
+  planId: string;
+}
+
+export type CaseLogUpdateResult =
+  | { log: CaseLogEntry }
+  | { operationId: string; state: 'committed' | 'processing' | 'unknown'; scope: CollabScope; revision?: number };
+
+export type CaseLogDeleteResult =
+  | { id: string; caseId: string; deleted: true }
+  | { operationId: string; state: 'committed' | 'processing' | 'unknown'; scope?: CollabScope; revision?: number };
+
+export interface LocalLogDraftInput {
+  ownerKey: string;
+  scope: CollabScope;
+  caseId: string | null;
+  logId?: string;
+  baseRevision?: number;
+  date: string;
+  content: string;
+  expectedVersion?: number;
+}
+
+export interface LogExportPreviewInput {
+  scope: CollabScope;
+  purpose: 'client_report' | 'log_backup';
+  caseIds: string[];
+  unassignedLogIds?: string[];
+  destinationId: string;
+}
+
+export interface CreateLogBackupInput {
+  operationId: string;
+  planId: string;
+  scope: CollabScope;
+  caseIds: string[];
+  unassignedLogIds?: string[];
+  destinationId: string;
+  /** 独立恢复凭据仅用于本次本机备份请求，不写草稿或本地存储。 */
+  password: string;
+}
+
+/**
+ * 只传本机受控路径/句柄，不读取 File 内容、不使用 FormData，也不把整包上传中央。
+ * filePath 与 fileHandle 至少一个由本机适配层提供；approved 必须来自真实用户选择。
+ */
+export interface VerifyLogBackupInput {
+  approved: true;
+  filePath?: string;
+  fileHandle?: string;
+  password: string;
+}
+
+export interface VerifiedBackupSource {
+  backupId: string;
+  filePath: string;
+  source: CollabScope;
+  caseIds: string[];
+  unassignedLogIds: string[];
+  verifiedAt: string;
+  requiresReverify: boolean;
+}
+
+export interface LogBackupVerification {
+  backupId: string;
+  verifiedAt?: string;
+  manifestDigest?: string;
+  manifestSha256?: string;
+  fileSize?: number;
+  entryCount?: number;
+  caseIds?: string[];
+  unassignedLogIds?: string[];
+  source?: CollabScope;
+  scope?: CollabScope;
+  counts?: {
+    logCount?: number;
+    versionCount?: number;
+    deletedLogCount?: number;
+    activeLogCount?: number;
+  };
+  limitations?: string[];
+  message?: string;
+}
+
+export type CollabOperationResult = CollabOperationRecord | CollabOperationReceipt | {
+  operationId: string;
+  state: CollabOperationRecord['state'];
+  revision?: number;
+  scope?: CollabScope;
+  receipt?: CollabOperationReceipt;
+};
+
+function unwrap<T>(value: T | { preview: T } | { plan: T }): T {
+  if (value && typeof value === 'object' && 'preview' in value) return value.preview;
+  if (value && typeof value === 'object' && 'plan' in value) return value.plan;
+  return value as T;
+}
+
+/** 模块 3：团队办案日志与多用户任务管理。新中央协作接口与旧坚果云 API 在此并存。 */
 export const teamCollabApi = {
   teamLogs: (caseId: string, action?: TeamLogAction) =>
     req<{ logs: CaseLogEntry[]; status: TeamLogStatus; shared: string[] }>(`/api/cases/${encodeURIComponent(caseId)}/team-logs`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action ?? null)
+      method: 'POST', headers: jsonHeaders, body: JSON.stringify(action ?? null)
     }),
   listCaseLogs: (caseId: string) =>
     req<{ logs: CaseLogEntry[] }>(`/api/cases/${encodeURIComponent(caseId)}/logs`),
   addCaseLog: (caseId: string, entry: { date: string; content: string; operationId: string; authorId: string }) =>
-    req<CaseLogEntry>(`/api/cases/${encodeURIComponent(caseId)}/logs`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry)
-    }),
+    req<CaseLogEntry>(`/api/cases/${encodeURIComponent(caseId)}/logs`, jsonRequest('POST', entry)),
   updateCaseLog: (caseId: string, logId: string, patch: CaseLogUpdateInput) =>
-    req<{ log: CaseLogEntry }>(`/api/cases/${encodeURIComponent(caseId)}/logs/${encodeURIComponent(logId)}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch)
-    }),
-  deleteCaseLog: (caseId: string, logId: string) =>
-    req<{ id: string; caseId: string; deleted: true }>(`/api/cases/${encodeURIComponent(caseId)}/logs/${encodeURIComponent(logId)}`, {
-      method: 'DELETE'
+    req<CaseLogUpdateResult>(`/api/cases/${encodeURIComponent(caseId)}/logs/${encodeURIComponent(logId)}`, jsonRequest('PATCH', patch)),
+  deleteCaseLog: (caseId: string, logId: string, input: CaseLogDeleteInput = {}) =>
+    req<CaseLogDeleteResult>(`/api/cases/${encodeURIComponent(caseId)}/logs/${encodeURIComponent(logId)}`, {
+      method: 'DELETE', headers: jsonHeaders, body: JSON.stringify(input)
     }),
   convertDeadlineToLog: (caseId: string, deadlineId: string, payload: ConvertDeadlineToLogInput = {}) =>
-    req<ConvertDeadlineToLogResult>(`/api/cases/${encodeURIComponent(caseId)}/deadlines/${encodeURIComponent(deadlineId)}/to-log`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
-    }),
+    req<ConvertDeadlineToLogResult>(`/api/cases/${encodeURIComponent(caseId)}/deadlines/${encodeURIComponent(deadlineId)}/to-log`, jsonRequest('POST', payload)),
   getTodosLogsSnapshot: (caseId: string) =>
     req<{ caseId: string; profile: CaseProfile; deadlines: DeadlineRecord[]; logs: CaseLogEntry[] }>(
       `/api/cases/${encodeURIComponent(caseId)}/todos-logs/snapshot`
     ),
   batchTodosLogs: (caseId: string, operations: CaseTodosLogsBatchOperation[], defaultAuthorId?: string | null) =>
-    req<CaseTodosLogsBatchResult>(`/api/cases/${encodeURIComponent(caseId)}/todos-logs/batch`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operations, defaultAuthorId })
-    }),
+    req<CaseTodosLogsBatchResult>(`/api/cases/${encodeURIComponent(caseId)}/todos-logs/batch`, jsonRequest('POST', { operations, defaultAuthorId })),
   deleteTodosLogs: (caseId: string, payload: CaseTodosLogsDeleteInput) =>
     req<{ ok: boolean; deletedDeadlineIds: string[]; deletedLogIds: string[] }>(
-      `/api/cases/${encodeURIComponent(caseId)}/todos-logs/delete`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }
+      `/api/cases/${encodeURIComponent(caseId)}/todos-logs/delete`, jsonRequest('POST', payload)
     ),
-  exportCaseWorkLogs: (caseId: string) =>
-    req<CaseWorkLogExportResult>(`/api/cases/${encodeURIComponent(caseId)}/logs/export`, { method: 'POST' }),
+  /** 旧调用仍可零参数；新 UI 必须先 preview，再携带 operationId + planId。 */
+  exportCaseWorkLogs: (caseId: string, input?: CaseLogExportInput) =>
+    req<CaseWorkLogExportResult>(`/api/cases/${encodeURIComponent(caseId)}/logs/export`, input ? jsonRequest('POST', input) : { method: 'POST' }),
   getDailyCaseLogs: (date?: string) => req<{ logs: CaseLogEntry[]; pending: DailyCaseLogBatch[] }>(
     date ? `/api/case-logs/daily?date=${encodeURIComponent(date)}` : '/api/case-logs/daily'
   ),
   recordDailyCaseLog: (entry: { date: string; text: string; operationId: string; authorId: string }) =>
-    req<DailyCaseLogBatch>('/api/case-logs/daily', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry)
-    }),
-  assignDailyCaseLog: (entry: { batchId: string; itemId: string; caseId?: string; unengaged?: boolean }) =>
-    req<DailyCaseLogBatch>('/api/case-logs/daily/assign', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry)
-    }),
+    req<DailyCaseLogBatch>('/api/case-logs/daily', jsonRequest('POST', entry)),
+  assignDailyCaseLog: (entry: { batchId: string; itemId: string; caseId?: string; unengaged?: boolean; operationId?: string }) =>
+    req<DailyCaseLogBatch>('/api/case-logs/daily/assign', jsonRequest('POST', entry)),
   cancelDailyCaseLog: (entry: { batchId: string; itemId: string }) =>
     req<{ ok: true; removedBatch: boolean }>(
       `/api/case-logs/daily/${encodeURIComponent(entry.batchId)}/items/${encodeURIComponent(entry.itemId)}`,
       { method: 'DELETE' }
     ),
 
-  // Team todos: local/private configuration and append-only shared records
+  // Central collaboration status, local drafts, immutable versions and operation recovery.
+  getCollabStatus: () => req<CollabSyncStatus>('/api/team-collab/status'),
+  listLogDrafts: (query: { ownerKey: string; caseId?: string | null }) => {
+    const params = new URLSearchParams({ ownerKey: query.ownerKey });
+    // null 表示未委托/每日草稿；旧后端以空字符串查询会漏掉 NULL，因此省略后由调用方过滤。
+    if (query.caseId) params.set('caseId', query.caseId);
+    return req<{ drafts: LocalLogDraft[] }>(`/api/team-collab/drafts?${params.toString()}`);
+  },
+  getLogDraft: (draftId: string, ownerKey: string) =>
+    req<{ draft: LocalLogDraft }>(`/api/team-collab/drafts/${encodeURIComponent(draftId)}?ownerKey=${encodeURIComponent(ownerKey)}`),
+  saveLogDraft: (draftId: string, input: LocalLogDraftInput) =>
+    req<{ draft: LocalLogDraft }>(`/api/team-collab/drafts/${encodeURIComponent(draftId)}`, jsonRequest('PUT', input)),
+  /** 仅在已核实提交或用户明确丢弃后调用；expectedVersion 防止迟响应删掉新稿。 */
+  discardLogDraft: (draftId: string, input: { ownerKey: string; expectedVersion: number; operationId: string }) =>
+    req<{ ok: boolean }>(`/api/team-collab/drafts/${encodeURIComponent(draftId)}`, jsonRequest('DELETE', input)),
+  establishCaseLogBaseline: (caseId: string, logId: string) =>
+    req<{ versions: CaseLogVersion[]; backupPath?: string }>(
+      `/api/cases/${encodeURIComponent(caseId)}/logs/${encodeURIComponent(logId)}/baseline`, { method: 'POST' }
+    ),
+  listCaseLogVersions: (caseId: string, logId: string, scope?: CollabScope) =>
+    req<{ versions: CaseLogVersion[]; scope: CollabScope }>(
+      `/api/cases/${encodeURIComponent(caseId)}/logs/${encodeURIComponent(logId)}/versions${scope ? `?scope=${scope}` : ''}`
+    ),
+  listDeletedCaseLogs: (caseId: string, scope?: CollabScope) =>
+    req<{ logs: CaseLogVersion[]; scope: CollabScope }>(
+      `/api/cases/${encodeURIComponent(caseId)}/logs/deleted${scope ? `?scope=${scope}` : ''}`
+    ),
+  createLogRestorePreview: (caseId: string, logId: string, input: {
+    sourceRevision: number;
+    expectedRevision: number;
+    scope?: CollabScope;
+    backupId?: string;
+  }) => req<{ preview: LogRestorePreview }>(
+    `/api/cases/${encodeURIComponent(caseId)}/logs/${encodeURIComponent(logId)}/restore-preview`, jsonRequest('POST', input)
+  ),
+  createCollabConfirmation: (input: {
+    previewId?: string;
+    operationId: string;
+    reason: string;
+    userConfirmed: true;
+    action?: 'delete' | 'cancel' | 'restore_deleted' | 'restore_version';
+    targetIds?: string[];
+    expectedRevisions?: number[];
+  }) => req<{ confirmation: CollabConfirmation }>('/api/team-collab/confirmations', jsonRequest('POST', input)),
+  restoreCaseLog: (caseId: string, logId: string, input: {
+    previewId: string;
+    operationId: string;
+    sourceRevision: number;
+    expectedRevision: number;
+    reason: string;
+    confirmationId?: string;
+  }) => req<{ state: 'committed' | 'processing' | 'unknown'; scope: CollabScope; operationId: string; revision?: number }>(
+    `/api/cases/${encodeURIComponent(caseId)}/logs/${encodeURIComponent(logId)}/restore`, jsonRequest('POST', input)
+  ),
+  getCollabOperation: (operationId: string) =>
+    req<CollabOperationResult>(`/api/team-collab/operations/${encodeURIComponent(operationId)}`),
+
+  // Read-only plan first, then customer export or local verified backup.
+  createLogExportPreview: async (input: LogExportPreviewInput): Promise<LogExportPreview> => {
+    const response = await req<LogExportPreview | { preview: LogExportPreview } | { plan: LogExportPreview }>(
+      '/api/team-collab/log-export-preview', jsonRequest('POST', input)
+    );
+    return unwrap(response);
+  },
+  createLogBackup: async (input: CreateLogBackupInput): Promise<LogBackupJob> => {
+    const response = await req<LogBackupJob | { job: LogBackupJob }>('/api/team-collab/log-backups', jsonRequest('POST', input));
+    return 'job' in response ? response.job : response;
+  },
+  getLogBackup: async (jobId: string): Promise<LogBackupJob> => {
+    const response = await req<LogBackupJob | { job: LogBackupJob }>(`/api/team-collab/log-backups/${encodeURIComponent(jobId)}`);
+    return 'job' in response ? response.job : response;
+  },
+  listVerifiedBackupSources: () => req<{ sources: VerifiedBackupSource[] }>('/api/team-collab/log-backups/verified-sources'),
+  verifyLogBackup: async (input: VerifyLogBackupInput): Promise<LogBackupVerification> => {
+    const response = await req<LogBackupVerification | { verification: LogBackupVerification } | { backup: LogBackupVerification }>(
+      '/api/team-collab/log-backups/verify', jsonRequest('POST', input)
+    );
+    if ('verification' in response) return response.verification;
+    if ('backup' in response) return response.backup;
+    return response;
+  },
+
+  // Team todos: local/private configuration and append-only shared records.
   getTeamTodoOverview: () => req<TeamTodoOverview>('/api/team-todos'),
   syncTeamTodos: () => req<TeamTodoOverview>('/api/team-todos/sync', { method: 'POST', headers: { 'X-Litigation-Workbench': '1' } }),
-
   getTeamTodoConfig: () => req<TeamTodoConfig>('/api/team-todos/config'),
   updateTeamTodoConfig: (patch: TeamTodoConfigPatch) =>
     req<TeamTodoConfig>('/api/team-todos/config', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
-      body: JSON.stringify(patch)
+      method: 'PATCH', headers: { ...jsonHeaders, 'X-Litigation-Workbench': '1' }, body: JSON.stringify(patch)
     }),
   createTeamTodo: (input: CreateTeamTodoInput) =>
     req<TeamTodoItem>('/api/team-todos', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
-      body: JSON.stringify(input)
+      method: 'POST', headers: { ...jsonHeaders, 'X-Litigation-Workbench': '1' }, body: JSON.stringify(input)
     }),
   addTeamTodoEvent: (todoId: string, input: AddTeamTodoEventInput) =>
     req<TeamTodoItem>(`/api/team-todos/${encodeURIComponent(todoId)}/events`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
-      body: JSON.stringify(input)
+      method: 'POST', headers: { ...jsonHeaders, 'X-Litigation-Workbench': '1' }, body: JSON.stringify(input)
     }),
   bindWechatUser: (input: { fromUserId: string; personKey: string }) =>
     req<TeamTodoConfig>('/api/team-todos/bindings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
-      body: JSON.stringify(input)
+      method: 'POST', headers: { ...jsonHeaders, 'X-Litigation-Workbench': '1' }, body: JSON.stringify(input)
     })
 };

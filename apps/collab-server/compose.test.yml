@@ -1,0 +1,19 @@
+services:
+  postgres-test:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: collab_test
+      POSTGRES_USER: collab
+      POSTGRES_PASSWORD: synthetic-test-only
+    ports:
+      - "127.0.0.1:55432:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U collab -d collab_test"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+# Optional isolated test database only:
+# COLLAB_TEST_DATABASE_URL=postgresql://collab:synthetic-test-only@127.0.0.1:55432/collab_test npm run test:integration

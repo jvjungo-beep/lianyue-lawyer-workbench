@@ -6,10 +6,15 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.155`**（首页固定输入区、独立月历与全宽双列日程均衡布局） · 累计迭代：**155 个版本**（`v0.1` → `v0.155`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.160`**（公共 CI 与私有 Codex 运行时测试边界，应用全测与可用 vendor 分层） · 累计迭代：**160 个版本**（`v0.1` → `v0.160`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.160` | 2026-12-24 | 公共 CI 应用全测与可用 vendor 分层，Python 107/107；私有 Codex 执行计算仍由本机完整门禁承担，不伪造运行时 | [HANDOVER_v0.160.md](docs/handover/HANDOVER_v0.160.md) |
+| `v0.159` | 2026-12-24 | Node 22 验包测试显式兼容无 sessionStorage 环境，保留全部权限与隐私断言；1185 项本地全测通过，不改生产代码 | [HANDOVER_v0.159.md](docs/handover/HANDOVER_v0.159.md) |
+| `v0.158` | 2026-12-24 | 无 sessionStorage 时仅以内存保存验包 ID 与范围，不保存正文/路径/凭据；1185 项本地全测通过，重启仍需重新验包 | [HANDOVER_v0.158.md](docs/handover/HANDOVER_v0.158.md) |
+| `v0.157` | 2026-12-24 | 补齐 Ubuntu CI Python 文档依赖，修复 Linux NFC 实际路径；团队待办定向 23/23、1185 项本地全测通过，不改变云端未部署边界 | [HANDOVER_v0.157.md](docs/handover/HANDOVER_v0.157.md) |
+| `v0.156` | 2026-12-24 | 中央认证授权、事务事件、日志/待办/每日同步、私有草稿与版本、客户固定计划导出、加密备份及单条恢复；1185 项全测、真实中央/本机联调、独立审查和隔离浏览器通过；未部署云端或迁移真实数据 | [HANDOVER_v0.156.md](docs/handover/HANDOVER_v0.156.md) |
 | `v0.155` | 2026-12-23 | 按确认 Demo 重构首页：万能输入固定 118px、月历独立右上、日程移下为全宽双列；保留全部页签/操作/当天日志，真实实现截图与联动验收、独立审查通过，`1099` 项全测通过并重启 3090 | [HANDOVER_v0.155.md](docs/handover/HANDOVER_v0.155.md) |
 | `v0.154` | 2026-12-23 | 修复月历加入后万能输入框被等高拉伸：左右首页卡片顶部对齐、各自按内容布局，输入区恢复紧凑；新增真实浏览器高度断言，`1099` 项全测及联动验收通过，3090 已重启 | [HANDOVER_v0.154.md](docs/handover/HANDOVER_v0.154.md) |
 | `v0.153` | 2026-12-23 | 首页右栏新增迷你月历：真实开庭/保全到期同日单点，点击显示当天事项与该日工作日志，返回保留月份；严格排除准备工作，日志 GET 支持可选日期；`696+258+4+140+1` 全测、独立审查修正与真实前后端隔离浏览器验收通过，3090 已重启核验 | [HANDOVER_v0.153.md](docs/handover/HANDOVER_v0.153.md) |

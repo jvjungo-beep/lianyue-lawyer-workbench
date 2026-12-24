@@ -36,6 +36,7 @@ import {
   hasTeamTodoOverviewConflict,
   reuseTeamTodoCreateRequest,
   reuseTeamTodoEventRequest,
+  teamTodoColumnKey,
   teamTodoMemberName,
   type AddTeamTodoEventInput,
   type TeamScheduleErrorChannels,
@@ -193,26 +194,11 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
 
   const groupedTeam = useMemo(() => {
     if (!teamOverview) return { columns: [], emptyCount: 0, unassigned: [] as TeamTodoItem[] };
-    const cols = groupTeamTodosByAssignee(teamOverview.activeItems, teamOverview.members);
-    // 按显示名去重合并（防止历史/多源目录产生同名重复列），保留有任务或主成员 key
-    const byName = new Map<string, typeof cols[number]>();
-    for (const col of cols) {
-      if (!col.personKey.trim()) continue;
-      const key = col.name.trim().toLowerCase();
-      const existing = byName.get(key);
-      if (!existing) {
-        byName.set(key, { ...col, items: [...col.items] });
-      } else {
-        const mergedIds = new Set(existing.items.map((it) => it.todoId));
-        for (const it of col.items) {
-          if (!mergedIds.has(it.todoId)) existing.items.push(it);
-        }
-        if (existing.items.length === 0 && col.items.length > 0) {
-          existing.personKey = col.personKey;
-        }
-      }
-    }
-    const deduped = Array.from(byName.values()).sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name, 'zh-CN'));
+    const deduped = groupTeamTodosByAssignee(teamOverview.activeItems, teamOverview.members)
+      .filter((column) => teamTodoColumnKey(column).trim())
+      .sort((a, b) => b.items.length - a.items.length
+        || a.name.localeCompare(b.name, 'zh-CN')
+        || teamTodoColumnKey(a).localeCompare(teamTodoColumnKey(b)));
     const hasItems = (col: typeof deduped[number]) => {
       const hasTodo = typeFilter !== 'hearing_preservation' && col.items.length > 0;
       const hasDeadline = typeFilter !== 'team' && allDeadlines.some((d) => d.owner && col.name.includes(d.owner));
@@ -601,15 +587,17 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                 )}
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4 items-start">
                 {groupedTeam.columns.map((col, idx) => {
-                  const isDropTarget = dragOverKey === col.personKey;
+                  const columnKey = teamTodoColumnKey(col);
+                  const isDropTarget = dragOverKey === columnKey;
                   const memberDeadlines = typeFilter === 'team'
                     ? []
                     : allDeadlines.filter((d) => d.owner && col.name.includes(d.owner));
                   return (
                     <div
-                      key={col.personKey}
-                      onDragOver={(e) => { e.preventDefault(); setDragOverKey(col.personKey); }}
-                      onDragLeave={() => setDragOverKey((cur) => (cur === col.personKey ? null : cur))}
+                      key={columnKey}
+                      data-member-key={columnKey}
+                      onDragOver={(e) => { if (canWriteTeam) { e.preventDefault(); setDragOverKey(columnKey); } }}
+                      onDragLeave={() => setDragOverKey((cur) => (cur === columnKey ? null : cur))}
                       onDrop={(e) => {
                         e.preventDefault();
                         const todoId = e.dataTransfer.getData('text/team-todo-id') || draggingTodoId;
@@ -746,7 +734,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                   {groupedTeam.unassigned.map((todo) => (
                     <article
                       key={todo.todoId}
-                      draggable={Boolean(operatorKey)}
+                      draggable={canWriteTeam && !hasTeamTodoConflict(todo, localConflictIds)}
                       onDragStart={(e) => {
                         e.dataTransfer.setData('text/team-todo-id', todo.todoId);
                         setDraggingTodoId(todo.todoId);

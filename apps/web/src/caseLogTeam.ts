@@ -1,4 +1,4 @@
-import type { CaseLogEntry, TeamLogAction, TeamLogStatus } from '@litigation/shared';
+import type { CaseLogEntry, CollabScope, TeamLogAction, TeamLogStatus } from '@litigation/shared';
 
 export interface TeamLogRecords {
   caseId: string;
@@ -15,15 +15,35 @@ export interface CaseLogView {
   totalCount: number;
 }
 
-/** 团队副本只进入工作台时间线；客户 Word/JPG 导出始终只使用本机日志。 */
+/** 私有模式保持旧坚果云只读合并；中央模式的 team 快照本身就是可授权编辑的正式来源。 */
 export function buildCaseLogView(
   caseId: string,
   localLogs: CaseLogEntry[],
-  team?: TeamLogRecords
+  team?: TeamLogRecords,
+  scope: CollabScope = 'private'
 ): CaseLogView {
-  const customerExport = localLogs.filter((entry) => !entry.teamReadOnly);
   const currentTeam = team?.caseId === caseId ? team : undefined;
-  const teamLogs = currentTeam?.logs.filter((entry) => entry.teamReadOnly) ?? [];
+  if (scope === 'team') {
+    const records = new Map<string, CaseLogEntry>();
+    for (const entry of [...localLogs, ...(currentTeam?.logs || [])]) {
+      if (entry.caseId !== caseId || entry.deleted) continue;
+      const previous = records.get(entry.id);
+      if (!previous || (entry.revision ?? 0) >= (previous.revision ?? 0)) records.set(entry.id, entry);
+    }
+    const timeline = [...records.values()].sort((a, b) =>
+      b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)
+    );
+    return {
+      timeline,
+      customerExport: timeline,
+      shared: timeline.map((entry) => entry.id),
+      localCount: 0,
+      teamCount: timeline.length,
+      totalCount: timeline.length
+    };
+  }
+  const customerExport = localLogs.filter((entry) => !entry.teamReadOnly && !entry.deleted);
+  const teamLogs = currentTeam?.logs.filter((entry) => entry.teamReadOnly && !entry.deleted) ?? [];
   const timeline = [...customerExport, ...teamLogs].sort((a, b) =>
     b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
   );
@@ -103,5 +123,5 @@ export async function readCaseLogCount(
 export function caseLogDeleteNotice(shared: boolean): string {
   return shared
     ? '确认删除这条工作日志？已共享的日志会追加撤回通知，原文仍保留。'
-    : '确认删除这条工作日志？删除后不可自动恢复。';
+    : '确认删除这条工作日志？删除后将保留历史版本，可从「已删除」中核对并恢复。';
 }
