@@ -15,7 +15,9 @@ from typing import Iterable, List, Optional, Tuple
 
 APP_ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = APP_ROOT.parent
-DEFAULT_DATABASE_PATH = PROJECT_ROOT / "var" / "workbench.sqlite3"
+# 默认落到用户本机私有目录，绝不能回退到代码仓库工作树（真实案卷/事实数据不得入库目录）。
+DEFAULT_DATA_DIR = Path.home() / ".litigation-harness" / "case-fact-workbench"
+DEFAULT_DATABASE_PATH = DEFAULT_DATA_DIR / "workbench.sqlite3"
 DEFAULT_FIXTURES_DIR = PROJECT_ROOT / "fixtures"
 DEFAULT_STATIC_DIR = APP_ROOT / "static"
 DEFAULT_SKILL_ROOT = PROJECT_ROOT.parent / "case-fact-reader"

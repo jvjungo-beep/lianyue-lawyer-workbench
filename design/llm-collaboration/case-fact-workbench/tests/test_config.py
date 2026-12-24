@@ -132,6 +132,18 @@ class DatabasePathConfigTests(ConfigTestBase):
                     settings.processing_db_path, data_dir / "processing.sqlite3"
                 )
 
+    def test_default_data_root_is_outside_repo_tree(self):
+        _clear_config_env()
+        settings = get_settings()
+        self.assertEqual(settings.database_path, settings_module.DEFAULT_DATABASE_PATH)
+        self.assertNotIn(ROOT, settings.database_path.parents, '默认库不得回退到代码仓库工作树')
+        self.assertNotIn(
+            ROOT,
+            settings.processing_db_path.parents,
+            '默认处理库不得回退到代码仓库工作树',
+        )
+        self.assertEqual(settings.database_path.parent, settings.processing_db_path.parent)
+
     def test_processing_db_override_and_legacy_alias_precedence(self):
         database_path = self.temp_path("separate", "workbench.sqlite3")
         explicit_processing = self.temp_path("explicit", "processing.sqlite3")
