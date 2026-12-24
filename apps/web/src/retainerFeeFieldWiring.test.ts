@@ -17,7 +17,7 @@ test('固定收费二审阶段律师费：费用表单独立输入 + 向导指�
   assert.match(fields, /二审阶段律师费（元/);
   assert.match(fields, /onChange\('secondInstanceFee'/);
   const wizard = readSource('./components/CaseIntakeWizard.tsx');
-  assert.match(wizard, /secondInstanceFee: ''/);
+  assert.match(wizard, /secondInstanceFee: draft\.secondInstanceFeeCents === null \? '' : moneyFromCents\(draft\.secondInstanceFeeCents\)/);
   assert.match(wizard, /secondInstanceFee: form\.secondInstanceFee/);
   assert.match(wizard, /secondInstanceFee=\{form\.secondInstanceFee\}/);
   assert.match(wizard, /secondInstanceFee: generationCaseType === 'civil' && !letterOnly && form\.feeType === 'fixed'/);

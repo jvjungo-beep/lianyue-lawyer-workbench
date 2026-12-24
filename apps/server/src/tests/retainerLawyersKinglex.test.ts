@@ -474,3 +474,14 @@ test('分期空白金额服务端阻断，固定与风险前期零金额同样�
   assert.throws(() => parseFilingDraft({ ...base, feeAmountCents: 0 }), /固定收费金额必须大于 0/);
   assert.throws(() => parseFilingDraft({ ...base, feeMode: 'risk', feeAmountCents: null, upfrontFeeCents: 0, riskPercent: 5, paymentMethod: '', feePlans: [] }), /风险前期金额必须大于 0/);
 });
+
+test('结构化立案草稿保存/恢复保留民事固定收费二审阶段律师费', () => {
+  const base = completeDraft('civil');
+  const draft = { ...base, secondInstanceFeeCents: 1800000 };
+  const restored = parseFilingDraft(JSON.parse(JSON.stringify(draft)));
+  assert.equal(restored.secondInstanceFeeCents, 1800000);
+  assert.equal(parseFilingDraft({ ...base, secondInstanceFeeCents: null }).secondInstanceFeeCents, null);
+  assert.throws(() => parseFilingDraft({ ...draft, secondInstanceFeeCents: 0 }), /二审阶段律师费必须大于 0/);
+  const risk = parseFilingDraft({ ...draft, feeMode: 'risk', feeAmountCents: null, upfrontFeeCents: 3000000, riskPercent: 5, paymentMethod: '', feePlans: [] });
+  assert.equal(risk.secondInstanceFeeCents, null, '风险收费草案不得保留二审阶段字段');
+});

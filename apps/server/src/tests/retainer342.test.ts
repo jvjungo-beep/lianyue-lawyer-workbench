@@ -223,6 +223,26 @@ test('3.4.2 固定收费二审阶段律师费可留空待补；风险收费不�
     }),
     RetainerInputError
   );
+  const criminal = newCase('criminal');
+  await assert.rejects(
+    () => generateRetainer342Documents({
+      ...baseRequest(criminal.profile.caseId), caseType: 'criminal', partyType: undefined,
+      plaintiff: '委托人甲', defendant: '嫌疑人乙', cause: '诈骗罪', stage: '一审', detention: '测试看守所',
+      clientIdNo: '440300199001010022', clientPhone: '13900000003', clientRelationship: '父子',
+      feeAmount: '30000', secondInstanceFee: '18000', feeDesc: '30000元'
+    }),
+    RetainerInputError
+  );
+  const counsel = newCase('retainer');
+  await assert.rejects(
+    () => generateRetainer342Documents({
+      ...baseRequest(counsel.profile.caseId), caseType: 'legal_counsel', partyType: undefined,
+      plaintiff: '测试顾问客户', cause: '', defendant: '', stage: '',
+      counselStartDate: '2026-01-01', counselEndDate: '2026-12-31', counselTerm: '一年',
+      feeAmount: '50000', secondInstanceFee: '18000', feeDesc: '50000元'
+    }),
+    RetainerInputError
+  );
 });
 
 test('3.4.2 收费方式：公司委托 固定/半风险/全风险 + 刑事(+委托人身份/关系) + 常年顾问补充', async () => {
@@ -269,7 +289,7 @@ test('3.4.2 收费方式：公司委托 固定/半风险/全风险 + 刑事(+委
     ...baseRequest(criminal.profile.caseId), lawyerIds: [lawyerA.id, lawyerB.id], caseType: 'criminal', partyType: undefined,
     plaintiff: '委托人甲', defendant: '嫌疑人乙', cause: '诈骗罪', stage: '一审', detention: '测试看守所',
     clientIdNo: '440300199001010022', clientPhone: '13900000003', clientRelationship: '父子',
-    feeAmount: '30000', feeDesc: '30000元'
+    feeAmount: '30000', secondInstanceFee: '', feeDesc: '30000元'
   });
   assert.equal(criminalResult.files.length, 4);
   assert.ok(criminalResult.files.some((file) => file.fileName === '会见信.docx'));
@@ -291,7 +311,7 @@ test('3.4.2 收费方式：公司委托 固定/半风险/全风险 + 刑事(+委
     ...baseRequest(counsel.profile.caseId), lawyerIds: [lawyerA.id, lawyerB.id], caseType: 'legal_counsel', partyType: undefined,
     plaintiff: '测试顾问客户', cause: '', defendant: '', stage: '',
     counselStartDate: '2026-01-01', counselEndDate: '2026-12-31', counselTerm: '一年',
-    feeAmount: '50000', feeDesc: '50000元'
+    feeAmount: '50000', secondInstanceFee: '', feeDesc: '50000元'
   });
   assert.equal(counselResult.files.length, 1);
   const counselText = await textOf(absOf(counsel, counselResult.files, '01常年法律顾问服务合同.docx'));

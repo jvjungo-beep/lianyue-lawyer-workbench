@@ -77,13 +77,14 @@ function normalizeFeeType(value: unknown, caseType: string): 'fixed' | 'semi_ris
   return normalized as 'fixed' | 'semi_risk' | 'pure_risk';
 }
 
-function feeDescForRequest(request: RetainerGenerateRequest, feeType: 'fixed' | 'semi_risk' | 'pure_risk'): string {
+function feeDescForRequest(request: RetainerGenerateRequest, feeType: 'fixed' | 'semi_risk' | 'pure_risk', caseType: string): string {
   const amount = text(request.feeAmount);
   const upfront = text(request.upfrontFee);
   const risk = text(request.riskRate);
   const secondInstance = text(request.secondInstanceFee);
   const description = text(request.feeDesc);
-  if (feeType !== 'fixed' && secondInstance) throw new RetainerInputError('二审阶段律师费仅适用于固定收费，请清空该字段或改选固定收费');
+  if (secondInstance && feeType !== 'fixed') throw new RetainerInputError('二审阶段律师费仅适用于固定收费，请清空该字段或改选固定收费');
+  if (secondInstance && caseType !== 'civil') throw new RetainerInputError('二审阶段律师费仅适用于民事固定收费，请清空该字段或改选民事委托');
   if (feeType === 'fixed') {
     if (upfront || risk) throw new RetainerInputError('固定收费与风险前期金额、风险比例互斥，请清空风险字段');
     const value = amount || description;
@@ -238,7 +239,7 @@ export async function generateRetainer342Documents(request: RetainerGenerateRequ
   const hasFee = [request.feeDesc, request.feeAmount, request.upfrontFee, request.riskRate, request.secondInstanceFee].some((value) => Boolean(text(value)));
   const withoutFee = letterOnly && !hasFee;
   const feeType = normalizeFeeType(withoutFee ? 'fixed' : request.feeType, caseType);
-  const feeDesc = withoutFee ? '' : feeDescForRequest(request, feeType);
+  const feeDesc = withoutFee ? '' : feeDescForRequest(request, feeType, caseType);
   const group = caseType === 'legal_counsel' ? '常年法律顾问' : caseType === 'criminal' ? '刑事' : partyType === 'organization' ? '公司委托' : '个人委托';
   const groupEntries = MANIFEST.groups[group];
   if (!groupEntries) throw new RetainerInputError('3.4.2 模板组不存在：' + group);

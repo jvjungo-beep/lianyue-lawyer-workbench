@@ -219,7 +219,8 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       proxyPermission: draft.proxyPermission, approver: { ...draft.approver },
       businessSupervisor: draft.businessSupervisor, sourceOriginator: draft.sourceOriginator, allocationReview: draft.allocationReview,
       subjectAmount: moneyFromCents(draft.subjectAmountCents), subjectAmountReason: draft.subjectAmountReason,
-      feeType: draft.feeMode === 'risk' ? 'semi-risk' : 'fixed', feeAmount: moneyFromCents(draft.feeAmountCents), secondInstanceFee: '',
+      feeType: draft.feeMode === 'risk' ? 'semi-risk' : 'fixed', feeAmount: moneyFromCents(draft.feeAmountCents),
+      secondInstanceFee: draft.secondInstanceFeeCents === null ? '' : moneyFromCents(draft.secondInstanceFeeCents),
       upfrontFee: moneyFromCents(draft.upfrontFeeCents), riskRate: draft.riskPercent === null ? '' : String(draft.riskPercent),
       paymentMethod: draft.paymentMethod || 'one_time', receivableCondition: oneTimeConditionFromDraft(draft), receivableExpectedDate: draft.feePlans[0]?.expectedDate || '',
       feePlans: draft.feePlans.map((plan) => ({ ...plan })), feePlanAmounts: draft.feePlans.map((plan) => moneyFromCents(plan.amountCents)), planDifferenceReason: draft.planDifferenceReason,
@@ -595,7 +596,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       businessSupervisor: form.businessSupervisor, sourceOriginator: form.sourceOriginator, allocationReview: form.allocationReview,
       proxyPermission: form.proxyPermission, approver: form.approver,
       subjectAmount: form.subjectAmount, subjectAmountReason: form.subjectAmountReason,
-      feeMode: filingFeeMode, feeAmount: form.feeAmount,
+      feeMode: filingFeeMode, feeAmount: form.feeAmount, secondInstanceFee: form.secondInstanceFee,
       upfrontFee: form.upfrontFee, riskRate: form.riskRate, paymentMethod: form.paymentMethod,
       receivableCondition: form.receivableCondition,
       feePlans: form.paymentMethod === 'installments' ? form.feePlans.map((plan, index) => {
