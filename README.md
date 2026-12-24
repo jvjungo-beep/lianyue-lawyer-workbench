@@ -2,7 +2,7 @@
 
 基于 **DeepSeek Harness (`dsh`) 可选内核 + 通用 OpenAI 兼容模型运行时 + 本地 MCP + PRO 4000 当前 OCR + 自研 React 工作台** 构建的本地化诉讼办案智能体。
 
-> **B 侧 WIP 整合（未发布、待验收；已接入 main v0.155）**：分支 `integration/b-side-on-v0.147` 保留 B 侧模块 4/5/6/7 未验收改动，并已通过 merge `56b42ca` 并入 `origin/main` v0.155（`73ff3a0`）；**不属于正式发布版本，未 push、未打 tag、未重启 3090**。合并后经独立复审修复 5 项真实问题，复跑 `pnpm build` exit 0、`pnpm test:all` exit 0（Server 752/752、Web 267/267、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS），B 工作台 175 tests OK；模块 4 A3 Chrome 29/29、模块 5 向导 4/4。最新交接见 [HANDOVER_NEXT_CHAT_2026-12-24.md](docs/handover/HANDOVER_NEXT_CHAT_2026-12-24.md)，main 合并评估见 [MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md](docs/architecture/MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md)，历史整合见 [HANDOVER_INTEGRATION_2026-12-21.md](docs/handover/HANDOVER_INTEGRATION_2026-12-21.md)。
+> **B 侧 WIP 整合（未发布、待验收；已增量接入 main v0.160）**：分支 `integration/b-side-on-v0.147` 保留 B 侧模块 4/5/6/7 未验收改动；在 v0.155 合并（`56b42ca`）基础上，追加 merge **`7c8b6e2`**（第一父 `ce74d9e`，第二父 `7422a11` / v0.160）并入 main v0.156–v0.160（阿里云团队协作、日志备份恢复、Linux/NFC、sessionStorage 与 Node 22 兼容、公共 CI 边界）。**不属于正式发布版本，未打 tag、未重启 3090**；已普通推送该分支、未推 main。合并后 `pnpm build` exit 0、`pnpm test:all` exit 0（Server **795/795**、Web **282/282**、Collab **28/28**、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）；B 工作台 **175 tests OK**、边界 PASS=6 SKIP=3 FAIL=0、reader 14 tests OK；模块 4 A3 Chrome 29/29、模块 5 向导 4/4、隐藏入口/深链冒烟 pageerror=0。最新交接见 [HANDOVER_NEXT_CHAT_2026-12-24_V0160.md](docs/handover/HANDOVER_NEXT_CHAT_2026-12-24_V0160.md)，历史 v0.155 阶段见 [HANDOVER_NEXT_CHAT_2026-12-24.md](docs/handover/HANDOVER_NEXT_CHAT_2026-12-24.md) 与 [MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md](docs/architecture/MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md)。
 
 ## 发布记录（Releases）
 

@@ -1,5 +1,7 @@
 # 新对话接手：2026-12-24 本轮会话交接（模块 4 / 5 / 6）
 
+> **更新（2026-12-24 晚）**：main 已再次更新并完成增量对齐——当前最新 merge 为 `7c8b6e2`（并入 **v0.160** `7422a11`），验证与当前状态见 [HANDOVER_NEXT_CHAT_2026-12-24_V0160.md](HANDOVER_NEXT_CHAT_2026-12-24_V0160.md)。**以下为 v0.155 阶段历史快照**，其中「未 push / HEAD 03187c9 / behind 0」等状态已被新交接取代。
+
 > 新对话先读本文件；再按需读：
 > - 模块 4：[HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V10.md](HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V10.md)、[A3 剩余场景走查](../acceptance/2026-12-24/M4_A3_RESIDUAL_UI_WALKTHROUGH_2026-12-24.md)
 > - 模块 5：[HANDOVER_NEXT_CHAT_M5_2026-12-23.md](HANDOVER_NEXT_CHAT_M5_2026-12-23.md)、[收费条款重写](../acceptance/2026-12-24/M5_RETAINER_FEE_CLAUSE_REWRITE_2026-12-24.md)、[授权委托书重写](../acceptance/2026-12-24/M5_RETAINER_AUTH_PERMISSION_REWRITE_2026-12-24.md)、[新样例审阅反馈](../acceptance/2026-12-24/M5_NEW_SAMPLES_REVIEW_2026-12-24.md)
