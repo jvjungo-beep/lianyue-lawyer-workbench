@@ -1,0 +1,128 @@
+{
+  "cases": [
+    {
+      "case_id": "WB-K17",
+      "case_number": "（2025）合测001号",
+      "name": "青禾设备与明川商贸交付记录",
+      "parties": ["青禾设备", "明川商贸"],
+      "can_edit": true,
+      "scan_status": "completed",
+      "scanned_files": 2,
+      "scanned_pages": 4,
+      "ocr_pages": 4
+    },
+    {
+      "case_id": "WB-K18",
+      "case_number": "（2025）合测002号",
+      "name": "海岚建材买卖合同纠纷",
+      "parties": ["海岚建材", "远帆物流"],
+      "can_edit": true,
+      "scan_status": "scanning",
+      "scanned_files": 0,
+      "scanned_pages": 0,
+      "ocr_pages": 0
+    },
+    {
+      "case_id": "WB-K19",
+      "case_number": "（2024）合测003号",
+      "name": "归档案件：北岸广告发布合同",
+      "parties": ["北岸广告", "澄江传媒"],
+      "can_edit": false,
+      "scan_status": "completed",
+      "scanned_files": 1,
+      "scanned_pages": 1,
+      "ocr_pages": 1
+    },
+    {
+      "case_id": "WB-K20",
+      "case_number": "（2025）合测004号",
+      "name": "青禾设备售后记录",
+      "parties": ["青禾设备", "第三方维修站"],
+      "can_edit": true,
+      "scan_status": "completed",
+      "scanned_files": 1,
+      "scanned_pages": 1,
+      "ocr_pages": 0
+    },
+    {
+      "case_id": "WB-K21",
+      "case_number": "（2025）合测005号",
+      "name": "星桥科技设备采购",
+      "parties": ["星桥科技", "青禾设备"],
+      "can_edit": true,
+      "scan_status": "completed",
+      "scanned_files": 1,
+      "scanned_pages": 1,
+      "ocr_pages": 1
+    }
+  ],
+  "materials": [
+    {
+      "material_id": "WB-K17-M001",
+      "case_id": "WB-K17",
+      "name": "订单与送货记录.txt",
+      "file_version": "v1",
+      "page_count": 2,
+      "scan_status": "completed",
+      "ocr_status": "available",
+      "ocr_version": "fixture-v1",
+      "pages": [
+        "【合成测试材料·第1页】\n2025年3月2日，青禾设备向明川商贸订购20台包装机，约定2025年3月10日前交付，验收合格后支付尾款人民币8000元。\n委托书：明川商贸授权周岚于2025年3月9日至10日代为清点设备数量，无权验收质量。",
+        "【合成测试材料·第2页】\n2025年3月9日，明川商贸向青禾设备交付16台包装机，签收栏“周岚”，备注仅清点数量。\n补送单：2025年3月11日补送4台包装机，签收栏“周岚”，验收栏空白。"
+      ]
+    },
+    {
+      "material_id": "WB-K17-M002",
+      "case_id": "WB-K17",
+      "name": "往来沟通与付款摘录.txt",
+      "file_version": "v1",
+      "page_count": 2,
+      "scan_status": "completed",
+      "ocr_status": "available",
+      "ocr_version": "fixture-v1",
+      "pages": [
+        "【合成测试材料·第1页】\n2025年3月9日14:00，明川商贸客服称另4台次日补送。14:02，聊天账号“周岚-仓”称两台包装机外壳破损并要求更换。14:05，客服答复次日上午安排查看。\n2025年3月11日09:00，“周岚-仓”称破损设备尚未更换。09:10，客服称“上次只是查看现场，未承诺更换”。",
+        "【合成测试材料·第2页】\n2025年3月10日09:20，明川商贸向青禾设备转账8000元，附言包装机尾款，流水HX27，已受理。\n2025年3月10日10:30，银行回执载流水HX27因收款账户有误已退回。"
+      ]
+    },
+    {
+      "material_id": "WB-K19-M001",
+      "case_id": "WB-K19",
+      "name": "广告发布合同归档件.txt",
+      "file_version": "v2",
+      "page_count": 1,
+      "scan_status": "completed",
+      "ocr_status": "available",
+      "ocr_version": "fixture-v1",
+      "pages": [
+        "【合成测试材料·第1页】\n2024年8月15日，北岸广告与澄江传媒签订户外广告发布合同，约定发布期限为30日，费用合计人民币12000元。本页为只读归档案件合成页。"
+      ]
+    },
+    {
+      "material_id": "WB-K20-M001",
+      "case_id": "WB-K20",
+      "name": "售后维修工单.txt",
+      "file_version": "v1",
+      "page_count": 1,
+      "scan_status": "completed",
+      "ocr_status": "pending",
+      "ocr_version": "fixture-v1",
+      "pages": [
+        "【合成测试材料·第1页】\n2025年3月12日，第三方维修站出具工单，记录青禾设备送修包装机2台，故障描述为外壳破损，维修结论待补充。"
+      ]
+    },
+    {
+      "material_id": "WB-K21-M001",
+      "case_id": "WB-K21",
+      "name": "星桥设备采购确认单.txt",
+      "file_version": "v1",
+      "page_count": 1,
+      "scan_status": "completed",
+      "ocr_status": "available",
+      "ocr_version": "fixture-v1",
+      "pages": [
+        "【合成测试材料·第1页】\n2025年4月1日，星桥科技向青禾设备确认采购包装机4台，约定2025年4月20日前交付，合计价款人民币24000元。"
+      ]
+    }
+  ]
+}

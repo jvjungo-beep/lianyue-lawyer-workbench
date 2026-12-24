@@ -40,3 +40,6 @@ apps/server/vendor/element-complaint-pipeline/tests/_work/
 # 绿色包构建产物与本地内置运行时（由 scripts/build-portable.ps1 组装，不入库）
 dist-portable/
 runtime/
+
+# 案件事实整理 B 侧（design/llm-collaboration/case-fact-workbench）运行时数据：只留源码/锁/测试，DB 走 WORKBENCH_DATA_DIR 到私有目录
+design/llm-collaboration/case-fact-workbench/var/

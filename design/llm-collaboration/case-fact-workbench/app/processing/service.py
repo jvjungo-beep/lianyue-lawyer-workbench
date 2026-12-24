@@ -1,0 +1,4194 @@
+"""Persistent background processing service for the case fact workbench."""
+import copy
+import hashlib
+import json
+import os
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from app.settings import (
+    get_settings,
+    validate_max_model_attempts_per_unit,
+    validate_max_model_tasks_per_case,
+)
+
+from .gateway import build_gateway
+from .skill_runner import (
+    PROMPT_VERSION,
+    SKILL_VERSION,
+    SkillRunner,
+    SkillValidationError,
+    utc_now,
+)
+from .storage import Storage, resolve_processing_db_path
+
+PLACEHOLDERS = ("", "—", "-", "待填", "待补")
+
+
+class ProcessingNotFound(LookupError):
+    pass
+
+
+class ProcessingValidationError(ValueError):
+    pass
+
+
+class ProcessingConflict(ProcessingValidationError):
+    def __init__(self, code, message):
+        self.code = code
+        self.message = message
+        super(ProcessingConflict, self).__init__("%s: %s" % (code, message))
+
+
+class ProcessingNeededDisabled(ProcessingConflict):
+    code = "needed_disabled"
+    message = "请先勾选需办后再同步变更"
+
+    def __init__(self, message=None):
+        super(ProcessingNeededDisabled, self).__init__(
+            self.code, message or self.message
+        )
+
+
+class ProcessingForbidden(PermissionError):
+    """Case-level permission projection rejection (HTTP 403)."""
+
+    def __init__(self, code="case_read_only", message="案件只读或无权操作"):
+        self.code = code
+        self.message = message
+        super(ProcessingForbidden, self).__init__("%s: %s" % (code, message))
+
+
+DEFAULT_ACTOR = "workbench-user"
+
+
+class FragmentValidationError(ValueError):
+    def __init__(self, code, message):
+        super(FragmentValidationError, self).__init__("%s: %s" % (code, message))
+        self.code = code
+        self.message = message
+
+
+def _canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _sha256_text(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _sha256_json(value):
+    return _sha256_text(_canonical(value))
+
+
+def _valid_text(value):
+    return isinstance(value, str) and value.strip() not in PLACEHOLDERS
+
+
+def _json_loads(text, default=None):
+    if not text:
+        return default
+    try:
+        return json.loads(text)
+    except Exception:
+        return default
+
+
+def _page_text_digest(pages):
+    payload = [[page.get("page_no"), page.get("text", "")] for page in pages]
+    return _sha256_json(payload)
+
+
+def _validate_fragment(fragment, pages):
+    if not isinstance(fragment, dict):
+        raise FragmentValidationError("MODEL_SCHEMA_ERROR", "模型输出应为 JSON 对象")
+    sources = fragment.get("sources")
+    people = fragment.get("people")
+    events = fragment.get("events")
+    if not isinstance(sources, dict) or not sources:
+        raise FragmentValidationError("MODEL_SCHEMA_ERROR", "缺少 sources")
+    if not isinstance(people, dict) or not people:
+        raise FragmentValidationError("MODEL_SCHEMA_ERROR", "缺少 people")
+    if not isinstance(events, list) or not events:
+        raise FragmentValidationError("MODEL_SCHEMA_ERROR", "缺少 events")
+
+    page_texts = [page.get("text", "") for page in pages]
+    for key, value in sources.items():
+        if not _valid_text(key):
+            raise FragmentValidationError("MODEL_SCHEMA_ERROR", "来源键无效")
+        records = value if isinstance(value, list) else [value]
+        if not records:
+            raise FragmentValidationError("MODEL_SCHEMA_ERROR", "来源 %s 缺少定位" % key)
+        for record in records:
+            if not isinstance(record, dict):
+                raise FragmentValidationError("CITATION_ERROR", "来源 %s 应为定位对象" % key)
+            locator = record.get("locator")
+            quote = record.get("quote")
+            if not _valid_text(locator) or not _valid_text(quote):
+                raise FragmentValidationError("CITATION_ERROR", "来源 %s 缺少定位或引文" % key)
+            if not any(quote in text for text in page_texts):
+                raise FragmentValidationError(
+                    "CITATION_ERROR", "来源 %s 引文未命中原文" % key
+                )
+
+    for key, person in people.items():
+        if not _valid_text(key) or not isinstance(person, dict):
+            raise FragmentValidationError("MODEL_SCHEMA_ERROR", "人物 %s 结构错误" % key)
+        if not _valid_text(person.get("name")) or not _valid_text(person.get("role")):
+            raise FragmentValidationError("MODEL_SCHEMA_ERROR", "人物 %s 缺少姓名或身份" % key)
+        refs = person.get("refs")
+        if not isinstance(refs, list) or not refs:
+            raise FragmentValidationError("CITATION_ERROR", "人物 %s 缺少来源引用" % key)
+        for ref in refs:
+            if ref not in sources:
+                raise FragmentValidationError("CITATION_ERROR", "人物 %s 引用未知来源" % key)
+
+    for index, event in enumerate(events):
+        if not isinstance(event, dict):
+            raise FragmentValidationError("MODEL_SCHEMA_ERROR", "事件 %s 结构错误" % index)
+        for field in ("time", "title", "detail"):
+            if not _valid_text(event.get(field)):
+                raise FragmentValidationError("MODEL_SCHEMA_ERROR", "事件缺少 %s" % field)
+        refs = event.get("refs")
+        if not isinstance(refs, list) or not refs:
+            raise FragmentValidationError("CITATION_ERROR", "事件缺少来源引用")
+        for ref in refs:
+            if ref not in sources:
+                raise FragmentValidationError("CITATION_ERROR", "事件引用未知来源 %s" % ref)
+        actions = event.get("actions")
+        if not isinstance(actions, dict) or not actions:
+            raise FragmentValidationError("MODEL_SCHEMA_ERROR", "事件缺少参与者行动")
+        for person_key, action in actions.items():
+            if person_key not in people:
+                raise FragmentValidationError(
+                    "CITATION_ERROR", "事件引用未知参与者 %s" % person_key
+                )
+            if isinstance(action, dict):
+                if not _valid_text(action.get("text")):
+                    raise FragmentValidationError("MODEL_SCHEMA_ERROR", "行动描述为空")
+                action_refs = action.get("refs")
+                if not isinstance(action_refs, list) or not action_refs:
+                    raise FragmentValidationError("CITATION_ERROR", "行动缺少来源引用")
+                for ref in action_refs:
+                    if ref not in refs:
+                        raise FragmentValidationError(
+                            "CITATION_ERROR", "行动来源不在事件出处中"
+                        )
+            elif not _valid_text(action):
+                raise FragmentValidationError("MODEL_SCHEMA_ERROR", "行动描述为空")
+
+
+def _namespace_fragment(fragment, prefix):
+    result = {"sources": {}, "people": {}, "events": []}
+    for key, value in (fragment.get("sources") or {}).items():
+        result["sources"][prefix + str(key)] = copy.deepcopy(value)
+    for key, person in (fragment.get("people") or {}).items():
+        copied = copy.deepcopy(person)
+        copied["refs"] = [prefix + str(ref) for ref in person.get("refs", [])]
+        result["people"][prefix + str(key)] = copied
+    for event in fragment.get("events") or []:
+        copied = copy.deepcopy(event)
+        copied["refs"] = [prefix + str(ref) for ref in event.get("refs", [])]
+        actions = {}
+        for person_key, action in (event.get("actions") or {}).items():
+            if isinstance(action, dict):
+                action_copy = copy.deepcopy(action)
+                action_copy["refs"] = [
+                    prefix + str(ref) for ref in action.get("refs", [])
+                ]
+            else:
+                action_copy = action
+            actions[prefix + str(person_key)] = action_copy
+        copied["actions"] = actions
+        result["events"].append(copied)
+    return result
+
+
+def _source_records(value):
+    return value if isinstance(value, list) else [value]
+
+
+def _resolve_sources(draft, prepared_by_material, key_materials):
+    all_pages = []
+    for material_id in sorted(prepared_by_material):
+        all_pages.extend(prepared_by_material[material_id])
+    resolved = {}
+    for key, value in (draft.get("sources") or {}).items():
+        material_id = key_materials.get(key)
+        candidate_pages = prepared_by_material.get(material_id) or all_pages
+        records = []
+        seen = set()
+        for raw in _source_records(value):
+            if not isinstance(raw, dict):
+                raise FragmentValidationError("CITATION_ERROR", "来源 %s 结构错误" % key)
+            locator = raw.get("locator")
+            quote = raw.get("quote")
+            if not _valid_text(locator) or not _valid_text(quote):
+                raise FragmentValidationError("CITATION_ERROR", "来源 %s 缺少定位或引文" % key)
+            matches = [page for page in candidate_pages if quote in page.get("text", "")]
+            if not matches:
+                matches = [page for page in all_pages if quote in page.get("text", "")]
+            if not matches:
+                raise FragmentValidationError(
+                    "CITATION_ERROR", "来源 %s 引文未命中原文" % key
+                )
+
+            def score(page):
+                page_name = page.get("name") or ""
+                page_no = page.get("page_no")
+                value_score = 0
+                if page_name and page_name in locator:
+                    value_score += 2
+                if page_no is not None and ("第%s页" % page_no) in locator:
+                    value_score += 1
+                return value_score
+
+            page = sorted(matches, key=score, reverse=True)[0]
+            fingerprint = (
+                page.get("material_id"),
+                page.get("page_no"),
+                quote,
+            )
+            if fingerprint in seen:
+                continue
+            seen.add(fingerprint)
+            records.append(
+                {
+                    "material_id": page.get("material_id"),
+                    "name": page.get("name"),
+                    "page_no": page.get("page_no"),
+                    "quote": quote,
+                    "preview_url": page.get("preview_url", ""),
+                }
+            )
+        resolved[key] = records
+    return resolved
+
+
+def _duplicate_person_notes(draft):
+    """Read-only review notes for same-name people kept as separate keys."""
+    people = draft.get("people") or {}
+    by_name = {}
+    for key, person in people.items():
+        name = str(person.get("name") or "").strip()
+        by_name.setdefault(name, []).append((key, str(person.get("role") or "").strip()))
+    notes = []
+    for name, entries in by_name.items():
+        if len(entries) <= 1:
+            continue
+        roles = {role for _, role in entries}
+        if len(roles) == 1:
+            role = next(iter(roles))
+            notes.append(
+                "同名待确认：发现同名同身份人物 %d 处（%s/%s），已分列保留，请人工确认是否同一人"
+                % (len(entries), name, role)
+            )
+        else:
+            role_text = "、".join(sorted(roles))
+            notes.append(
+                "同名待确认：发现同名人物 %d 处（%s：%s），已分列保留，请人工确认是否同一人"
+                % (len(entries), name, role_text)
+            )
+    return notes
+
+
+def _sources_for_keys(keys, resolved):
+    result = []
+    seen = set()
+    for key in dict.fromkeys(keys):
+        for record in resolved.get(key, []):
+            fingerprint = (
+                record.get("material_id"),
+                record.get("page_no"),
+                record.get("quote"),
+            )
+            if fingerprint in seen:
+                continue
+            seen.add(fingerprint)
+            result.append(record)
+    return result
+
+
+def _build_structured(draft, resolved):
+    people = draft.get("people") or {}
+    events = draft.get("events") or []
+    actions = {key: [] for key in people}
+    links = {key: list(person.get("refs") or []) for key, person in people.items()}
+    structured_events = []
+    for event in events:
+        event_refs = event.get("refs") or []
+        for person_key, action in (event.get("actions") or {}).items():
+            if isinstance(action, dict):
+                used = list(action.get("refs") or [])
+                text = action.get("text")
+            else:
+                used = list(event_refs)
+                text = action
+            actions.setdefault(person_key, []).append(
+                '%s %s〔%s〕' % (event.get("time"), text, "、".join(used))
+            )
+            links.setdefault(person_key, []).extend(used)
+        structured_events.append(
+            {
+                "time": event.get("time"),
+                "title": event.get("title"),
+                "detail": event.get("detail"),
+                "sources": _sources_for_keys(event_refs, resolved),
+            }
+        )
+    structured_people = []
+    for key, person in people.items():
+        structured_people.append(
+            {
+                "name": person.get("name"),
+                "role": person.get("role"),
+                "actions": actions.get(key, []),
+                "sources": _sources_for_keys(links.get(key, []), resolved),
+            }
+        )
+    return structured_people, structured_events
+
+
+class ProcessingService(object):
+    def __init__(
+        self,
+        db_path=None,
+        provider=None,
+        case_state=None,
+        gateway=None,
+        skill_runner=None,
+        start_worker=False,
+        max_model_tasks_per_case=None,
+        max_model_attempts_per_unit=None,
+        settings=None,
+    ):
+        self.settings = settings or get_settings()
+        self.db_path = resolve_processing_db_path(db_path, settings=self.settings)
+        self.storage = Storage(self.db_path)
+        self.data_dir = self.db_path.parent
+        self.artifacts_dir = self.data_dir / "artifacts"
+        self._provider = provider
+        self._case_state = case_state
+        self.gateway = (
+            gateway if gateway is not None else build_gateway(self.settings)
+        )
+        self.skill_runner = skill_runner or SkillRunner(
+            script_path=self.settings.tables_script
+        )
+        if max_model_tasks_per_case is None:
+            self.max_model_tasks_per_case = self.settings.max_model_tasks_per_case
+        else:
+            self.max_model_tasks_per_case = validate_max_model_tasks_per_case(
+                max_model_tasks_per_case, source="max_model_tasks_per_case"
+            )
+        if max_model_attempts_per_unit is None:
+            self.max_model_attempts_per_unit = (
+                self.settings.max_model_attempts_per_unit
+            )
+        else:
+            self.max_model_attempts_per_unit = validate_max_model_attempts_per_unit(
+                max_model_attempts_per_unit,
+                source="max_model_attempts_per_unit",
+            )
+        self._lock = threading.RLock()
+        self._cond = threading.Condition(self._lock)
+        self._stop_event = False
+        self._worker_busy = False
+        self._worker_thread = None
+        self._recover_interrupted()
+        self._startup_reconcile_pending()
+        if start_worker:
+            self.start_worker()
+
+    def start_worker(self):
+        """显式启动唯一后台 worker 线程；重复调用幂等。"""
+        with self._cond:
+            if self._worker_thread is not None and self._worker_thread.is_alive():
+                return self._worker_thread
+            self._stop_event = False
+            thread = threading.Thread(
+                target=self._worker_loop, name="case-fact-processing-worker"
+            )
+            thread.daemon = True
+            self._worker_thread = thread
+            thread.start()
+            return thread
+
+    # ------------------------------------------------------------------
+    # Adapter wiring
+    # ------------------------------------------------------------------
+    def _get_provider(self):
+        if self._provider is not None:
+            return self._provider
+        try:
+            from app.workbench import get_provider  # type: ignore
+        except ModuleNotFoundError as error:
+            if error.name not in ("app.workbench", "workbench"):
+                raise
+            from .local_adapter import get_local_provider
+
+            provider = get_local_provider()
+        else:
+            provider = get_provider()
+        self._provider = provider
+        return provider
+
+    def _get_case_state(self):
+        if self._case_state is not None:
+            return self._case_state
+        try:
+            from app.case_state import get_case_state  # type: ignore
+        except ModuleNotFoundError as error:
+            if error.name not in ("app.case_state", "case_state"):
+                raise
+            from .local_adapter import get_local_case_state
+
+            state = get_local_case_state()
+        else:
+            state = get_case_state()
+        self._case_state = state
+        return state
+
+    def set_provider(self, provider):
+        self._provider = provider
+
+    def set_case_state(self, state):
+        self._case_state = state
+
+    # ------------------------------------------------------------------
+    # Permissions / operation log
+    # ------------------------------------------------------------------
+    def _case_for_permission(self, case_id):
+        provider = self._get_provider()
+        try:
+            case = provider.get_case(case_id)
+        except (LookupError, KeyError):
+            raise ProcessingNotFound("案件不存在: %s" % case_id)
+        if not isinstance(case, dict):
+            raise ProcessingNotFound("案件不存在: %s" % case_id)
+        return case
+
+    def _require_can_edit(self, case_id):
+        case = self._case_for_permission(case_id)
+        if not case.get("can_edit", False):
+            raise ProcessingForbidden("case_read_only", "案件只读或无权操作")
+        return case
+
+    @staticmethod
+    def _normalize_actor(actor=None, actor_source=None):
+        if isinstance(actor, str) and actor.strip():
+            source = actor_source
+            if source not in ("header:X-Actor", "body", "default"):
+                source = "body"
+            return actor.strip(), source
+        return DEFAULT_ACTOR, "default"
+
+    def _log_operation_tx(
+        self,
+        connection,
+        action,
+        case_id,
+        target_type,
+        target_id,
+        actor,
+        actor_source,
+        outcome="accepted",
+        detail=None,
+    ):
+        resolved_actor, resolved_source = self._normalize_actor(actor, actor_source)
+        detail_json = None
+        if detail is not None:
+            detail_json = _canonical(detail)
+        connection.execute(
+            "INSERT INTO operation_log(occurred_at, action, case_id, target_type, "
+            "target_id, actor, actor_source, outcome, detail_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                utc_now(),
+                action,
+                case_id,
+                target_type,
+                str(target_id) if target_id is not None else None,
+                resolved_actor,
+                resolved_source,
+                outcome,
+                detail_json,
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # Configuration
+    # ------------------------------------------------------------------
+    def _config_versions(self):
+        return {
+            "skill_version": SKILL_VERSION,
+            "prompt_version": PROMPT_VERSION,
+            "model_profile_version": str(
+                getattr(self.gateway, "profile_version", "custom-v1")
+            ),
+            "max_model_tasks_per_case": self.max_model_tasks_per_case,
+        }
+
+    def _config_key(self):
+        config = self._config_versions()
+        return "|".join(
+            [
+                config["skill_version"],
+                config["prompt_version"],
+                config["model_profile_version"],
+            ]
+        )
+
+    # ------------------------------------------------------------------
+    # D11 stable model-task identity / budget helpers
+    # ------------------------------------------------------------------
+    def _model_entry_for(self, entries, material_id, pages, prepare_checkpoint=None):
+        for item in entries or []:
+            if item.get("material_id") == material_id:
+                return item
+        content_digest = None
+        if isinstance(prepare_checkpoint, dict):
+            content_digest = prepare_checkpoint.get("content_digest")
+        first_page = pages[0] if pages else {}
+        return {
+            "material_id": material_id,
+            "name": first_page.get("name"),
+            "file_version": first_page.get("source_version"),
+            "content_digest": content_digest,
+        }
+
+    def _model_identity_inputs(self, case_id, material_id, entry, pages):
+        config = self._config_versions()
+        config_key = self._config_key()
+        source_payload = {
+            "entry": {
+                "material_id": entry.get("material_id"),
+                "name": entry.get("name"),
+                "file_version": entry.get("file_version"),
+                "content_digest": entry.get("content_digest"),
+            },
+            "pages": [
+                {
+                    "page_no": page.get("page_no"),
+                    "text": page.get("text", ""),
+                    "preview_url": page.get("preview_url", ""),
+                    "source_version": page.get("source_version"),
+                }
+                for page in pages
+            ],
+        }
+        source_digest = _sha256_json(source_payload)
+        idempotency_key = _sha256_json(
+            {
+                "case_id": case_id,
+                "semantic_task_id": "semantic-" + str(material_id),
+                "source_digest": source_digest,
+                "skill_version": config["skill_version"],
+                "prompt_version": config["prompt_version"],
+                "model_profile_version": config["model_profile_version"],
+            }
+        )
+        return config, config_key, source_digest, idempotency_key
+
+    @staticmethod
+    def _normalized_model_case_meta(case_meta):
+        if not isinstance(case_meta, dict):
+            return case_meta
+        volatile = {
+            "scan_status",
+            "scanned_files",
+            "scanned_pages",
+            "ocr_status",
+            "ocr_pages",
+            "needed",
+            "processing_status",
+            "result_status",
+            "change_cursor",
+            "material_cursor",
+        }
+        return {
+            key: value
+            for key, value in case_meta.items()
+            if key not in volatile
+        }
+
+    def _model_semantic_request(
+        self, case_id, material_id, entry, pages, case_meta
+    ):
+        config = self._config_versions()
+        _, _, source_digest, idempotency_key = self._model_identity_inputs(
+            case_id, material_id, entry, pages
+        )
+        case_meta = self._normalized_model_case_meta(case_meta)
+        return {
+            "case_id": case_id,
+            "semantic_task_id": "semantic-" + str(material_id),
+            "skill_version": config["skill_version"],
+            "prompt_version": config["prompt_version"],
+            "model_profile_version": config["model_profile_version"],
+            "case": case_meta,
+            "materials": [
+                {
+                    "material_id": entry.get("material_id"),
+                    "name": entry.get("name"),
+                    "file_version": entry.get("file_version"),
+                    "content_digest": entry.get("content_digest"),
+                    "page_count": len(pages),
+                    "pages": [
+                        {
+                            "page_no": page.get("page_no"),
+                            "text": page.get("text", ""),
+                            "preview_url": page.get("preview_url", ""),
+                            "source_version": page.get("source_version"),
+                        }
+                        for page in pages
+                    ],
+                }
+            ],
+            "source_digest": source_digest,
+            "idempotency_key": idempotency_key,
+            "output_contract": {
+                "top_level_keys": ["sources", "people", "events"],
+                "quote_must_hit_source_text": True,
+            },
+        }
+
+    def _count_model_tasks_used_tx(self, connection, case_id):
+        rows = connection.execute(
+            "SELECT model_task_id, idempotency_key, request_digest "
+            "FROM model_tasks WHERE case_id = ? AND state != 'reused'",
+            (case_id,),
+        ).fetchall()
+        identities = set()
+        for row in rows:
+            key = row["idempotency_key"]
+            if key:
+                identities.add((key, row["request_digest"] or ""))
+            else:
+                identities.add(("legacy", row["model_task_id"]))
+        return len(identities)
+
+    def _count_model_task_attempts_tx(
+        self, connection, case_id, idempotency_key, request_digest
+    ):
+        """按稳定任务身份统计实际调用尝试数（跨 job/unit/快照累计）。
+
+        每次实际调用只在 _execute_model 的调用前事务插入一条 running 意图行，
+        _finish_unit 以同一 model_task_id 原地更新为 failed/completed，因此一行
+        恰好对应一次调用尝试；state='reused' 的缓存复用行不发起网关调用，排除。
+        不累加 attempts 列（其为单元本地序号，跨 job 会重复），避免重复计数。
+        """
+        row = connection.execute(
+            "SELECT COUNT(*) AS total FROM model_tasks WHERE case_id = ? "
+            "AND idempotency_key = ? AND COALESCE(request_digest, '') = ? "
+            "AND state IN ('running', 'failed', 'completed')",
+            (case_id, idempotency_key, request_digest or ""),
+        ).fetchone()
+        return int(row["total"] or 0)
+
+    def _has_reusable_model_response_tx(
+        self, connection, case_id, idempotency_key, request_digest
+    ):
+        row = connection.execute(
+            "SELECT 1 FROM model_tasks WHERE case_id = ? "
+            "AND idempotency_key = ? AND COALESCE(request_digest, '') = ? "
+            "AND state IN ('completed', 'reused') "
+            "AND response_json IS NOT NULL LIMIT 1",
+            (case_id, idempotency_key, request_digest or ""),
+        ).fetchone()
+        return row is not None
+
+    def _resolve_model_unit_identity_tx(
+        self, connection, job, material_id, prepare_checkpoint=None
+    ):
+        if prepare_checkpoint is None:
+            prepare = connection.execute(
+                "SELECT * FROM units WHERE job_id = ? AND kind = 'prepare' "
+                "AND material_id = ? ORDER BY seq LIMIT 1",
+                (job["job_id"], material_id),
+            ).fetchone()
+            if prepare is None:
+                return None, None
+            prepare_checkpoint = _json_loads(prepare["checkpoint_json"], {}) or {}
+        pages = prepare_checkpoint.get("pages") or []
+        if not pages:
+            return None, None
+        snapshot_row = None
+        if job["snapshot_id"]:
+            snapshot_row = connection.execute(
+                "SELECT * FROM snapshots WHERE snapshot_id = ?",
+                (job["snapshot_id"],),
+            ).fetchone()
+        entries = (
+            _json_loads(snapshot_row["manifest_json"], []) or []
+            if snapshot_row is not None
+            else []
+        )
+        entry = self._model_entry_for(
+            entries, material_id, pages, prepare_checkpoint
+        )
+        _, _, _, task_key = self._model_identity_inputs(
+            job["case_id"], material_id, entry, pages
+        )
+        if snapshot_row is not None:
+            meta = _json_loads(snapshot_row["meta_json"], {}) or {}
+            if isinstance(meta, dict) and isinstance(meta.get("case"), dict):
+                case_meta = meta.get("case")
+            elif isinstance(meta, dict):
+                case_meta = meta
+            else:
+                case_meta = {}
+        else:
+            case_meta = {}
+        semantic_request = self._model_semantic_request(
+            job["case_id"], material_id, entry, pages, case_meta
+        )
+        return task_key, _sha256_json(semantic_request)
+
+    def _model_task_budget_info_tx(self, connection, case_id):
+        used = self._count_model_tasks_used_tx(connection, case_id)
+        limit = int(self.max_model_tasks_per_case)
+        max_attempts = int(self.max_model_attempts_per_unit)
+        exhausted = used >= limit
+        recovery_condition = (
+            "恢复条件：将每案模型任务上限配置（WORKBENCH_MAX_MODEL_TASKS_PER_CASE）"
+            "提高到大于已用唯一模型任务数（当前已用 %d / 上限 %d）并重启服务后继续；"
+            "配额不随普通继续/重试自动重置。"
+            % (used, limit)
+        )
+        return {
+            "used": used,
+            "limit": limit,
+            "remaining": max(limit - used, 0),
+            "exhausted": exhausted,
+            "unit": "unique_model_task",
+            "max_attempts_per_unit": max_attempts,
+            "recovery_condition": recovery_condition,
+        }
+
+    def _pause_model_task_limit_tx(self, connection, job_id, case_id, now):
+        budget = self._model_task_budget_info_tx(connection, case_id)
+        summary = "已达到每案模型任务上限（已用 %d / 上限 %d）。%s" % (
+            budget["used"],
+            budget["limit"],
+            budget["recovery_condition"],
+        )
+        connection.execute(
+            "UPDATE jobs SET state = 'paused', current_unit = NULL, "
+            "pause_reason = 'model_task_limit', cancel_requested = 0, "
+            "error_summary = ?, updated_at = ? WHERE job_id = ?",
+            (summary, now, job_id),
+        )
+        return budget
+
+    # ------------------------------------------------------------------
+    # Recovery / worker loop
+    # ------------------------------------------------------------------
+    def _recover_interrupted(self):
+        with self._cond:
+            with self.storage.transaction() as connection:
+                now = utc_now()
+                running_tasks = connection.execute(
+                    "SELECT model_task_id, unit_id, job_id FROM model_tasks "
+                    "WHERE state = 'running'"
+                ).fetchall()
+                unknown_unit_ids = {row["unit_id"] for row in running_tasks}
+                if running_tasks:
+                    connection.execute(
+                        "UPDATE model_tasks SET state = 'failed', "
+                        "error_code = 'MODEL_CALL_OUTCOME_UNKNOWN', "
+                        "error_message = ?, updated_at = ? WHERE state = 'running'",
+                        ("模型调用期间进程中断，外部调用结果未知", now),
+                    )
+                retry_safe = bool(getattr(self.gateway, "retry_safe", False))
+                if unknown_unit_ids and not retry_safe:
+                    for unit_id in sorted(unknown_unit_ids):
+                        connection.execute(
+                            "UPDATE units SET state = 'failed', "
+                            "error_code = 'MODEL_CALL_OUTCOME_UNKNOWN', "
+                            "error_message = ?, finished_at = ?, updated_at = ? "
+                            "WHERE unit_id = ? AND state = 'running'",
+                            (
+                                "模型调用结果未知，已停止自动重发；请确认后显式重试",
+                                now,
+                                now,
+                                unit_id,
+                            ),
+                        )
+                running_units = connection.execute(
+                    "SELECT unit_id, job_id FROM units WHERE state = 'running'"
+                ).fetchall()
+                affected_jobs = {row["job_id"] for row in running_units}
+                affected_jobs.update(row["job_id"] for row in running_tasks)
+                running_jobs = connection.execute(
+                    "SELECT job_id FROM jobs WHERE state = 'running'"
+                ).fetchall()
+                affected_jobs.update(row["job_id"] for row in running_jobs)
+                connection.execute(
+                    "UPDATE units SET state = 'pending', started_at = NULL, "
+                    "updated_at = ? WHERE state = 'running'",
+                    (now,),
+                )
+                unknown_job_ids = {row["job_id"] for row in running_tasks}
+                for job_id in sorted(affected_jobs):
+                    job = connection.execute(
+                        "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+                    ).fetchone()
+                    if job is None:
+                        continue
+                    if (
+                        not retry_safe
+                        and job_id in unknown_job_ids
+                        and job["state"] in ("running", "queued")
+                    ):
+                        counters = self._compute_counters_tx(connection, job_id)
+                        error_summary = self._failure_summary_tx(
+                            connection, job_id
+                        )
+                        connection.execute(
+                            "UPDATE jobs SET state = 'partial_failed', "
+                            "current_stage = 'failed', current_unit = NULL, "
+                            "counters_json = ?, error_summary = ?, updated_at = ? "
+                            "WHERE job_id = ?",
+                            (_canonical(counters), error_summary, now, job_id),
+                        )
+                        if job["snapshot_id"]:
+                            connection.execute(
+                                "UPDATE snapshots SET state = 'closed', closed_at = ?, "
+                                "active = 0 WHERE snapshot_id = ? AND active = 1",
+                                (now, job["snapshot_id"]),
+                            )
+                    elif job["state"] == "running":
+                        connection.execute(
+                            "UPDATE jobs SET state = 'queued', current_unit = NULL, "
+                            "updated_at = ? WHERE job_id = ?",
+                            (now, job_id),
+                        )
+                        self._refresh_job_tx(connection, job_id, now)
+                    elif job["state"] == "paused":
+                        # Keep paused state, pause_reason and cancel_requested intact;
+                        # only clear current_unit and refresh counters.
+                        self._refresh_job_tx(connection, job_id, now)
+                    else:
+                        connection.execute(
+                            "UPDATE jobs SET current_unit = NULL, updated_at = ? "
+                            "WHERE job_id = ?",
+                            (now, job_id),
+                        )
+
+    def _worker_loop(self):
+        while True:
+            with self._cond:
+                if self._stop_event:
+                    return
+                while not self._stop_event and not self._has_runnable_jobs_locked():
+                    self._cond.wait()
+                if self._stop_event:
+                    return
+                self._worker_busy = True
+            claimed = self._claim_next_unit()
+            if claimed is None:
+                with self._cond:
+                    self._worker_busy = False
+                    self._cond.notify_all()
+                    # Avoid a busy spin if the runnable lookahead raced with a
+                    # state change or hit a non-claimable condition.
+                    if not self._stop_event:
+                        self._cond.wait(timeout=0.1)
+                continue
+            try:
+                result = self._safe_execute_unit(claimed)
+                self._finish_unit(claimed, result)
+            finally:
+                with self._cond:
+                    self._worker_busy = False
+                    self._cond.notify_all()
+
+    def shutdown(self):
+        with self._cond:
+            self._stop_event = True
+            self._cond.notify_all()
+            thread = self._worker_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=5.0)
+
+    def _has_runnable_jobs_locked(self):
+        with self.storage.reader() as connection:
+            jobs = connection.execute(
+                "SELECT job_id FROM jobs WHERE state IN ('queued', 'running')"
+            ).fetchall()
+            for job in jobs:
+                units = connection.execute(
+                    "SELECT * FROM units WHERE job_id = ? ORDER BY seq",
+                    (job["job_id"],),
+                ).fetchall()
+                for unit in units:
+                    if unit["state"] != "pending":
+                        continue
+                    kind = unit["kind"]
+                    if kind == "prepare":
+                        return True
+                    if kind == "model":
+                        prepare = None
+                        for candidate in units:
+                            if (
+                                candidate["kind"] == "prepare"
+                                and candidate["material_id"] == unit["material_id"]
+                            ):
+                                prepare = candidate
+                                break
+                        if prepare is None or prepare["state"] in (
+                            "completed",
+                            "reused",
+                            "failed",
+                            "skipped",
+                        ):
+                            return True
+                        continue
+                    if kind == "build":
+                        dependencies = [
+                            candidate
+                            for candidate in units
+                            if candidate["kind"] in ("prepare", "model")
+                        ]
+                        if dependencies and all(
+                            candidate["state"]
+                            in ("completed", "reused", "failed", "skipped")
+                            for candidate in dependencies
+                        ):
+                            return True
+                        continue
+                    return True
+        return False
+
+    def drain(self, timeout=30.0):
+        """Deterministically run/wait until no runnable work remains."""
+        if self._worker_thread is None:
+            while self.run_one_unit():
+                pass
+            return
+        deadline = time.monotonic() + float(timeout)
+        with self._cond:
+            while True:
+                if not self._worker_busy and not self._has_runnable_jobs_locked():
+                    return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("后台处理等待超时")
+                self._cond.wait(timeout=remaining)
+
+    def run_one_unit(self):
+        claimed = self._claim_next_unit()
+        if claimed is None:
+            return False
+        result = self._safe_execute_unit(claimed)
+        self._finish_unit(claimed, result)
+        return True
+
+    # ------------------------------------------------------------------
+    # Job / unit claiming
+    # ------------------------------------------------------------------
+    def _claim_next_unit(self):
+        with self._cond:
+            with self.storage.transaction() as connection:
+                jobs = connection.execute(
+                    "SELECT * FROM jobs WHERE state IN ('queued', 'running') "
+                    "ORDER BY rowid"
+                ).fetchall()
+                for job in jobs:
+                    job_id = job["job_id"]
+                    while True:
+                        units = connection.execute(
+                            "SELECT * FROM units WHERE job_id = ? ORDER BY seq",
+                            (job_id,),
+                        ).fetchall()
+                        mutated = False
+                        paused_job = False
+                        for unit in units:
+                            if unit["state"] != "pending":
+                                continue
+                            kind = unit["kind"]
+                            if kind == "prepare":
+                                ready = True
+                            elif kind == "model":
+                                prepare = None
+                                for candidate in units:
+                                    if (
+                                        candidate["kind"] == "prepare"
+                                        and candidate["material_id"] == unit["material_id"]
+                                    ):
+                                        prepare = candidate
+                                        break
+                                if prepare is None:
+                                    connection.execute(
+                                        "UPDATE units SET state = 'skipped', "
+                                        "error_code = 'DEPENDENCY_FAILED', "
+                                        "error_message = '缺少材料准备单元', "
+                                        "finished_at = ?, updated_at = ? WHERE unit_id = ?",
+                                        (utc_now(), utc_now(), unit["unit_id"]),
+                                    )
+                                    mutated = True
+                                    break
+                                if prepare["state"] in ("completed", "reused"):
+                                    ready = True
+                                elif prepare["state"] in ("failed", "skipped"):
+                                    now = utc_now()
+                                    connection.execute(
+                                        "UPDATE units SET state = 'skipped', "
+                                        "error_code = 'DEPENDENCY_FAILED', "
+                                        "error_message = '前置材料处理失败', "
+                                        "finished_at = ?, updated_at = ? WHERE unit_id = ?",
+                                        (now, now, unit["unit_id"]),
+                                    )
+                                    mutated = True
+                                    break
+                                else:
+                                    ready = False
+                            elif kind == "build":
+                                dependencies = [
+                                    candidate
+                                    for candidate in units
+                                    if candidate["kind"] in ("prepare", "model")
+                                ]
+                                ready = bool(dependencies) and all(
+                                    candidate["state"]
+                                    in ("completed", "reused", "failed", "skipped")
+                                    for candidate in dependencies
+                                )
+                            else:
+                                ready = True
+
+                            if not ready:
+                                continue
+
+                            if kind == "model":
+                                prepare_checkpoint = (
+                                    _json_loads(prepare["checkpoint_json"], {}) or {}
+                                )
+                                pages = prepare_checkpoint.get("pages") or []
+                                task_key = None
+                                task_digest = None
+                                if pages:
+                                    task_key, task_digest = (
+                                        self._resolve_model_unit_identity_tx(
+                                            connection,
+                                            job,
+                                            unit["material_id"],
+                                            prepare_checkpoint=prepare_checkpoint,
+                                        )
+                                    )
+                                max_attempts = int(
+                                    self.max_model_attempts_per_unit
+                                )
+                                unit_attempts = int(unit["attempts"] or 0)
+                                identity_attempts = 0
+                                reusable_response = False
+                                if task_key is not None:
+                                    identity_attempts = (
+                                        self._count_model_task_attempts_tx(
+                                            connection,
+                                            job["case_id"],
+                                            task_key,
+                                            task_digest or "",
+                                        )
+                                    )
+                                    reusable_response = (
+                                        self._has_reusable_model_response_tx(
+                                            connection,
+                                            job["case_id"],
+                                            task_key,
+                                            task_digest or "",
+                                        )
+                                    )
+                                # 尝试上限按稳定任务身份跨 job/unit/快照累计；
+                                # 已有可复用完成响应时不调用网关，允许进入复用路径。
+                                if not reusable_response and (
+                                    unit_attempts >= max_attempts
+                                    or identity_attempts >= max_attempts
+                                ):
+                                    now = utc_now()
+                                    connection.execute(
+                                        "UPDATE units SET state = 'failed', "
+                                        "error_code = 'MODEL_ATTEMPTS_EXHAUSTED', "
+                                        "error_message = ?, finished_at = ?, updated_at = ? "
+                                        "WHERE unit_id = ?",
+                                        (
+                                            "模型任务已达尝试上限（%d，跨任务/快照累计），不再调用网关"
+                                            % max_attempts,
+                                            now,
+                                            now,
+                                            unit["unit_id"],
+                                        ),
+                                    )
+                                    mutated = True
+                                    break
+                                if task_key is not None:
+                                    existing = connection.execute(
+                                        "SELECT 1 FROM model_tasks WHERE case_id = ? "
+                                        "AND state != 'reused' AND idempotency_key = ? "
+                                        "AND COALESCE(request_digest, '') = ? LIMIT 1",
+                                        (job["case_id"], task_key, task_digest or ""),
+                                    ).fetchone()
+                                    if existing is None:
+                                        used = self._count_model_tasks_used_tx(
+                                            connection, job["case_id"]
+                                        )
+                                        if used >= self.max_model_tasks_per_case:
+                                            now = utc_now()
+                                            self._pause_model_task_limit_tx(
+                                                connection,
+                                                job_id,
+                                                job["case_id"],
+                                                now,
+                                            )
+                                            mutated = True
+                                            paused_job = True
+                                            break
+
+                            now = utc_now()
+                            connection.execute(
+                                "UPDATE units SET state = 'running', "
+                                "attempts = attempts + 1, started_at = ?, "
+                                "updated_at = ? WHERE unit_id = ?",
+                                (now, now, unit["unit_id"]),
+                            )
+                            connection.execute(
+                                "UPDATE jobs SET state = 'running', "
+                                "current_stage = ?, current_unit = ?, "
+                                "last_progress_at = ?, updated_at = ? WHERE job_id = ?",
+                                (
+                                    kind,
+                                    unit["unit_id"],
+                                    now,
+                                    now,
+                                    job_id,
+                                ),
+                            )
+                            fresh_unit = connection.execute(
+                                "SELECT * FROM units WHERE unit_id = ?",
+                                (unit["unit_id"],),
+                            ).fetchone()
+                            fresh_job = connection.execute(
+                                "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+                            ).fetchone()
+                            snapshot = None
+                            if fresh_job["snapshot_id"]:
+                                snapshot = connection.execute(
+                                    "SELECT * FROM snapshots WHERE snapshot_id = ?",
+                                    (fresh_job["snapshot_id"],),
+                                ).fetchone()
+                            claimed = {
+                                "unit": dict(fresh_unit),
+                                "job": dict(fresh_job),
+                                "snapshot": dict(snapshot) if snapshot else None,
+                            }
+                            self._cond.notify_all()
+                            return claimed
+                        if paused_job:
+                            break
+                        if mutated:
+                            continue
+                        break
+            return None
+
+    # ------------------------------------------------------------------
+    # Unit execution
+    # ------------------------------------------------------------------
+    def _safe_execute_unit(self, claimed):
+        try:
+            return self._execute_unit(claimed)
+        except Exception as error:  # never kill the background worker
+            return {
+                "ok": False,
+                "error_code": "UNEXPECTED_ERROR",
+                "error_message": str(error),
+                "checkpoint": None,
+                "model_task": None,
+                "cache": None,
+                "revision": None,
+            }
+
+    def _execute_unit(self, claimed):
+        unit = claimed["unit"]
+        kind = unit["kind"]
+        if kind == "prepare":
+            return self._execute_prepare(claimed)
+        if kind == "model":
+            return self._execute_model(claimed)
+        if kind == "build":
+            return self._execute_build(claimed)
+        return {
+            "ok": False,
+            "error_code": "UNKNOWN_UNIT_KIND",
+            "error_message": "未知工作单元类型 %s" % kind,
+            "checkpoint": None,
+            "model_task": None,
+            "cache": None,
+            "revision": None,
+        }
+
+    def _snapshot_entries(self, claimed):
+        snapshot = claimed.get("snapshot") or {}
+        return _json_loads(snapshot.get("manifest_json"), []) or []
+
+    def _snapshot_case_meta(self, claimed):
+        snapshot = claimed.get("snapshot") or {}
+        meta = _json_loads(snapshot.get("meta_json"), {}) or {}
+        if isinstance(meta, dict) and isinstance(meta.get("case"), dict):
+            return meta.get("case")
+        return meta if isinstance(meta, dict) else {}
+
+    def _execute_prepare(self, claimed):
+        unit = claimed["unit"]
+        job = claimed["job"]
+        entry = None
+        for item in self._snapshot_entries(claimed):
+            if item.get("material_id") == unit["material_id"]:
+                entry = item
+                break
+        if entry is None:
+            return {
+                "ok": False,
+                "error_code": "SNAPSHOT_ENTRY_MISSING",
+                "error_message": "快照中缺少材料 %s" % unit["material_id"],
+                "checkpoint": None,
+                "model_task": None,
+                "cache": None,
+                "revision": None,
+            }
+        try:
+            provider = self._get_provider()
+            page_count = int(entry.get("page_count") or 0)
+            if page_count <= 0:
+                raise ValueError("材料页数为 0")
+            pages = []
+            for page_no in range(1, page_count + 1):
+                page = provider.get_page(entry["material_id"], page_no)
+                text = page.get("text")
+                if not isinstance(text, str):
+                    text = "" if text is None else str(text)
+                pages.append(
+                    {
+                        "material_id": entry["material_id"],
+                        "name": page.get("name") or entry.get("name"),
+                        "page_no": int(page.get("page_no") or page_no),
+                        "text": text,
+                        "preview_url": page.get("preview_url") or "",
+                        "source_version": page.get("source_version")
+                        or entry.get("file_version"),
+                    }
+                )
+        except Exception as error:
+            return {
+                "ok": False,
+                "error_code": "MATERIAL_READ_ERROR",
+                "error_message": str(error),
+                "checkpoint": {"material_id": unit["material_id"]},
+                "model_task": None,
+                "cache": None,
+                "revision": None,
+            }
+        if not any(page["text"].strip() for page in pages):
+            return {
+                "ok": False,
+                "error_code": "EMPTY_MATERIAL",
+                "error_message": "材料没有可用文本",
+                "checkpoint": {"material_id": unit["material_id"]},
+                "model_task": None,
+                "cache": None,
+                "revision": None,
+            }
+        checkpoint = {
+            "material_id": entry["material_id"],
+            "file_version": entry.get("file_version"),
+            "content_digest": entry.get("content_digest"),
+            "page_text_digest": _page_text_digest(pages),
+            "pages": pages,
+        }
+        return {
+            "ok": True,
+            "error_code": None,
+            "error_message": None,
+            "checkpoint": checkpoint,
+            "model_task": None,
+            "cache": None,
+            "revision": None,
+        }
+
+    def _find_prepare_checkpoint(self, job_id, material_id):
+        with self.storage.reader() as connection:
+            row = connection.execute(
+                "SELECT * FROM units WHERE job_id = ? AND kind = 'prepare' "
+                "AND material_id = ? ORDER BY seq LIMIT 1",
+                (job_id, material_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return _json_loads(row["checkpoint_json"], {}) or {}
+
+    def _allocate_id(self, prefix):
+        with self._cond:
+            with self.storage.transaction() as connection:
+                return Storage.next_id(connection, prefix)
+
+    def _write_artifact(self, path, content):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, str):
+            path.write_text(content, encoding="utf-8")
+        else:
+            path.write_text(
+                json.dumps(content, ensure_ascii=False, indent=2, sort_keys=True),
+                encoding="utf-8",
+            )
+
+    def _execute_model(self, claimed):
+        unit = claimed["unit"]
+        job = claimed["job"]
+        material_id = unit["material_id"]
+        prepare_checkpoint = self._find_prepare_checkpoint(job["job_id"], material_id)
+        if not prepare_checkpoint or not prepare_checkpoint.get("pages"):
+            return {
+                "ok": False,
+                "error_code": "MISSING_PREPARE_CHECKPOINT",
+                "error_message": "缺少材料准备检查点",
+                "checkpoint": None,
+                "model_task": None,
+                "cache": None,
+                "revision": None,
+            }
+        pages = prepare_checkpoint["pages"]
+        entry = self._model_entry_for(
+            self._snapshot_entries(claimed),
+            material_id,
+            pages,
+            prepare_checkpoint,
+        )
+        config, config_key, source_digest, idempotency_key = (
+            self._model_identity_inputs(
+                job["case_id"], material_id, entry, pages
+            )
+        )
+        case_meta = self._snapshot_case_meta(claimed)
+        semantic_request = self._model_semantic_request(
+            job["case_id"], material_id, entry, pages, case_meta
+        )
+        request_digest = _sha256_json(semantic_request)
+        model_task_id = self._allocate_id("MT")
+        request = dict(semantic_request)
+        request.update(
+            {
+                "job_id": job["job_id"],
+                "unit_id": unit["unit_id"],
+                "model_task_id": model_task_id,
+            }
+        )
+        request_path = (
+            self.artifacts_dir
+            / job["job_id"]
+            / "model_requests"
+            / (model_task_id + ".json")
+        )
+        try:
+            self._write_artifact(request_path, request)
+        except Exception as error:
+            return {
+                "ok": False,
+                "error_code": "ARTIFACT_WRITE_ERROR",
+                "error_message": str(error),
+                "checkpoint": None,
+                "model_task": None,
+                "cache": None,
+                "revision": None,
+            }
+
+        model_task = {
+            "model_task_id": model_task_id,
+            "job_id": job["job_id"],
+            "unit_id": unit["unit_id"],
+            "case_id": job["case_id"],
+            "material_id": material_id,
+            "state": "failed",
+            "request": request,
+            "response": None,
+            "request_digest": request_digest,
+            "response_digest": None,
+            "idempotency_key": idempotency_key,
+            "error_code": None,
+            "error_message": None,
+            "config": config,
+        }
+
+        def failure(code, message, checkpoint=None):
+            model_task["state"] = "failed"
+            model_task["error_code"] = code
+            model_task["error_message"] = message
+            return {
+                "ok": False,
+                "error_code": code,
+                "error_message": message,
+                "checkpoint": checkpoint,
+                "model_task": model_task,
+                "cache": None,
+                "revision": None,
+            }
+
+        outcome = "call"
+        existing_row = None
+        in_progress = False
+        with self._cond:
+            with self.storage.transaction() as connection:
+                running = connection.execute(
+                    "SELECT model_task_id FROM model_tasks "
+                    "WHERE idempotency_key = ? AND state = 'running' LIMIT 1",
+                    (idempotency_key,),
+                ).fetchone()
+                if running is not None:
+                    in_progress = True
+                else:
+                    completed = connection.execute(
+                        "SELECT * FROM model_tasks WHERE case_id = ? "
+                        "AND idempotency_key = ? "
+                        "AND COALESCE(request_digest, '') = ? "
+                        "AND state IN ('completed', 'reused') "
+                        "AND response_json IS NOT NULL "
+                        "ORDER BY rowid DESC LIMIT 1",
+                        (job["case_id"], idempotency_key, request_digest),
+                    ).fetchone()
+                    if completed is not None:
+                        existing_row = dict(completed)
+                        outcome = "reuse"
+                    else:
+                        now = utc_now()
+                        try:
+                            connection.execute(
+                                "INSERT INTO model_tasks("
+                                "model_task_id, job_id, unit_id, case_id, material_id, "
+                                "state, attempts, request_json, response_json, "
+                                "request_digest, response_digest, idempotency_key, "
+                                "error_code, error_message, config_json, created_at, updated_at) "
+                                "VALUES (?, ?, ?, ?, ?, 'running', ?, ?, NULL, ?, NULL, ?, "
+                                "NULL, NULL, ?, ?, ?)",
+                                (
+                                    model_task_id,
+                                    job["job_id"],
+                                    unit["unit_id"],
+                                    job["case_id"],
+                                    material_id,
+                                    int(unit.get("attempts") or 0),
+                                    _canonical(request),
+                                    request_digest,
+                                    idempotency_key,
+                                    _canonical(config),
+                                    now,
+                                    now,
+                                ),
+                            )
+                        except sqlite3.IntegrityError:
+                            in_progress = True
+        if in_progress:
+            return {
+                "ok": False,
+                "error_code": "MODEL_CALL_IN_PROGRESS",
+                "error_message": "相同模型任务幂等键已有运行中的调用，已阻止并发重发",
+                "checkpoint": None,
+                "model_task": None,
+                "cache": None,
+                "revision": None,
+            }
+
+        if outcome == "reuse":
+            normalized = _json_loads(existing_row["response_json"], None)
+            if not isinstance(normalized, dict) or not normalized:
+                return failure(
+                    "MODEL_REUSE_INVALID", "已完成幂等记录缺少有效响应"
+                )
+            response_digest = existing_row.get("response_digest") or _sha256_json(
+                normalized
+            )
+            model_task["response"] = normalized
+            model_task["response_digest"] = response_digest
+            try:
+                self._write_artifact(
+                    self.artifacts_dir
+                    / job["job_id"]
+                    / "model_responses"
+                    / (model_task_id + ".json"),
+                    normalized,
+                )
+            except Exception as error:
+                return failure("ARTIFACT_WRITE_ERROR", str(error))
+            try:
+                _validate_fragment(normalized, pages)
+            except FragmentValidationError as error:
+                return failure(error.code, error.message)
+            model_task["state"] = "reused"
+            checkpoint = {
+                "model_task_id": model_task_id,
+                "idempotency_key": idempotency_key,
+                "source_digest": source_digest,
+                "request_digest": request_digest,
+                "response_digest": response_digest,
+                "reused_from": existing_row.get("model_task_id"),
+            }
+            cache = {
+                "material_id": material_id,
+                "file_version": entry.get("file_version"),
+                "content_digest": entry.get("content_digest"),
+                "config_version": config_key,
+                "fragment": normalized,
+                "pages": pages,
+                "source_digest": source_digest,
+            }
+            return {
+                "ok": True,
+                "error_code": None,
+                "error_message": None,
+                "checkpoint": checkpoint,
+                "model_task": model_task,
+                "cache": cache,
+                "revision": None,
+            }
+
+        try:
+            raw_response = self.gateway.generate(request)
+        except Exception as error:
+            code = getattr(error, "code", "MODEL_GATEWAY_ERROR")
+            message = getattr(error, "message", str(error))
+            return failure(code, message)
+
+        if raw_response is None:
+            return failure("EMPTY_MODEL_RESPONSE", "模型返回空响应")
+        if isinstance(raw_response, str):
+            raw_text = raw_response
+            if not raw_text.strip():
+                return failure("EMPTY_MODEL_RESPONSE", "模型返回空响应")
+            try:
+                parsed = json.loads(raw_text)
+            except Exception as error:
+                return failure("MODEL_JSON_ERROR", "模型返回 JSON 解析失败: %s" % error)
+            if not isinstance(parsed, dict):
+                return failure("MODEL_SCHEMA_ERROR", "模型返回不是 JSON 对象")
+            response_digest = _sha256_text(raw_text)
+            normalized = parsed
+            response_for_artifact = raw_text
+        elif isinstance(raw_response, dict):
+            normalized = raw_response
+            if not normalized:
+                return failure("EMPTY_MODEL_RESPONSE", "模型返回空响应")
+            response_digest = _sha256_json(normalized)
+            response_for_artifact = normalized
+        else:
+            return failure("MODEL_SCHEMA_ERROR", "模型返回类型无效")
+
+        model_task["response"] = normalized
+        model_task["response_digest"] = response_digest
+        try:
+            self._write_artifact(
+                self.artifacts_dir
+                / job["job_id"]
+                / "model_responses"
+                / (model_task_id + ".json"),
+                response_for_artifact,
+            )
+        except Exception as error:
+            return failure("ARTIFACT_WRITE_ERROR", str(error))
+
+        try:
+            _validate_fragment(normalized, pages)
+        except FragmentValidationError as error:
+            return failure(error.code, error.message)
+
+        model_task["state"] = "completed"
+        checkpoint = {
+            "model_task_id": model_task_id,
+            "idempotency_key": idempotency_key,
+            "source_digest": source_digest,
+            "request_digest": request_digest,
+            "response_digest": response_digest,
+        }
+        cache = {
+            "material_id": material_id,
+            "file_version": entry.get("file_version"),
+            "content_digest": entry.get("content_digest"),
+            "config_version": config_key,
+            "fragment": normalized,
+            "pages": pages,
+            "source_digest": source_digest,
+        }
+        return {
+            "ok": True,
+            "error_code": None,
+            "error_message": None,
+            "checkpoint": checkpoint,
+            "model_task": model_task,
+            "cache": cache,
+            "revision": None,
+        }
+
+    def _execute_build(self, claimed):
+        unit = claimed["unit"]
+        job = claimed["job"]
+        with self.storage.reader() as connection:
+            units = [
+                dict(row)
+                for row in connection.execute(
+                    "SELECT * FROM units WHERE job_id = ? ORDER BY seq",
+                    (job["job_id"],),
+                ).fetchall()
+            ]
+        prepared_by_material = {}
+        material_names = {}
+        for item in self._snapshot_entries(claimed):
+            material_names[item.get("material_id")] = item.get("name")
+        for item in units:
+            if item["kind"] != "prepare" or item["state"] not in ("completed", "reused"):
+                continue
+            checkpoint = _json_loads(item["checkpoint_json"], {}) or {}
+            pages = checkpoint.get("pages") or []
+            if not pages:
+                continue
+            material_id = item["material_id"]
+            cleaned = []
+            for page in pages:
+                cleaned.append(
+                    {
+                        "material_id": material_id,
+                        "name": page.get("name") or material_names.get(material_id),
+                        "page_no": page.get("page_no"),
+                        "text": page.get("text", ""),
+                        "preview_url": page.get("preview_url", ""),
+                        "source_version": page.get("source_version"),
+                    }
+                )
+            prepared_by_material[material_id] = cleaned
+
+        merged = {"sources": {}, "people": {}, "events": []}
+        key_materials = {}
+        successful_models = 0
+        for item in units:
+            if item["kind"] != "model" or item["state"] not in ("completed", "reused"):
+                continue
+            with self.storage.reader() as connection:
+                task = connection.execute(
+                    "SELECT * FROM model_tasks WHERE unit_id = ? ORDER BY rowid DESC LIMIT 1",
+                    (item["unit_id"],),
+                ).fetchone()
+            if task is None:
+                continue
+            fragment = _json_loads(task["response_json"], None)
+            if not isinstance(fragment, dict):
+                continue
+            prefix = "U%s_" % item["seq"]
+            namespaced = _namespace_fragment(fragment, prefix)
+            merged["sources"].update(namespaced["sources"])
+            merged["people"].update(namespaced["people"])
+            merged["events"].extend(namespaced["events"])
+            for key in namespaced["sources"]:
+                key_materials[key] = item["material_id"]
+            successful_models += 1
+
+        if successful_models == 0:
+            return {
+                "ok": False,
+                "error_code": "NO_VALID_MODEL_OUTPUT",
+                "error_message": "没有可用的模型草稿，未生成无事实结果",
+                "checkpoint": None,
+                "model_task": None,
+                "cache": None,
+                "revision": None,
+            }
+        duplicate_person_notes = _duplicate_person_notes(merged)
+
+        try:
+            resolved = _resolve_sources(merged, prepared_by_material, key_materials)
+            people, events = _build_structured(merged, resolved)
+        except FragmentValidationError as error:
+            return {
+                "ok": False,
+                "error_code": error.code,
+                "error_message": error.message,
+                "checkpoint": None,
+                "model_task": None,
+                "cache": None,
+                "revision": None,
+            }
+
+        ordered_material_ids = []
+        for item in self._snapshot_entries(claimed):
+            material_id = item.get("material_id")
+            if material_id in prepared_by_material and material_id not in ordered_material_ids:
+                ordered_material_ids.append(material_id)
+        for material_id in prepared_by_material:
+            if material_id not in ordered_material_ids:
+                ordered_material_ids.append(material_id)
+        text_parts = []
+        for material_id in ordered_material_ids:
+            for page in prepared_by_material[material_id]:
+                text_parts.append(page.get("text", ""))
+        combined_text = "\n".join(text_parts)
+
+        revision_id = self._allocate_id("REV")
+        artifact_dir = self.artifacts_dir / job["job_id"] / revision_id
+        try:
+            skill_result = self.skill_runner.run_build(
+                merged, combined_text, artifact_dir
+            )
+        except SkillValidationError as error:
+            checkpoint = {}
+            check_result = error.check_result or {}
+            if check_result:
+                checkpoint["draft_path"] = check_result.get("draft_path")
+                checkpoint["check_path"] = check_result.get("check_path")
+            return {
+                "ok": False,
+                "error_code": error.code,
+                "error_message": error.message,
+                "checkpoint": checkpoint,
+                "model_task": None,
+                "cache": None,
+                "revision": None,
+            }
+        except Exception as error:
+            return {
+                "ok": False,
+                "error_code": "SKILL_RUNNER_ERROR",
+                "error_message": str(error),
+                "checkpoint": None,
+                "model_task": None,
+                "cache": None,
+                "revision": None,
+            }
+
+        notes = [skill_result.get("check_stdout") or "两表结构校验通过"]
+        for item in units:
+            if item["kind"] == "build":
+                continue
+            if item["state"] in ("failed", "skipped"):
+                notes.append(
+                    "材料 %s 处理失败：%s"
+                    % (
+                        item.get("material_id") or item["unit_id"],
+                        item.get("error_message") or item.get("error_code") or "失败",
+                    )
+                )
+        notes.extend(duplicate_person_notes)
+        notes.append("批次候选，等待人工复核")
+        structured = {"people": people, "events": events}
+        checkpoint = {
+            "revision_id": revision_id,
+            "draft_path": skill_result["draft_path"],
+            "markdown_path": skill_result["markdown_path"],
+            "check_path": skill_result["check_path"],
+            "check_stdout": skill_result.get("check_stdout"),
+            "people_count": len(people),
+            "events_count": len(events),
+        }
+        revision = {
+            "revision_id": revision_id,
+            "case_id": job["case_id"],
+            "job_id": job["job_id"],
+            "snapshot_id": job.get("snapshot_id"),
+            "status": "candidate",
+            "sealed": 0,
+            "structured": structured,
+            "notes": notes,
+            "markdown": skill_result["markdown"],
+            "check_result": skill_result["check_result"],
+            "draft_path": skill_result["draft_path"],
+            "markdown_path": skill_result["markdown_path"],
+            "check_path": skill_result["check_path"],
+        }
+        return {
+            "ok": True,
+            "error_code": None,
+            "error_message": None,
+            "checkpoint": checkpoint,
+            "model_task": None,
+            "cache": None,
+            "revision": revision,
+        }
+
+    # ------------------------------------------------------------------
+    # Unit finishing / job state
+    # ------------------------------------------------------------------
+    def _compute_counters_tx(self, connection, job_id):
+        job = connection.execute(
+            "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+        ).fetchone()
+        units = connection.execute(
+            "SELECT * FROM units WHERE job_id = ?", (job_id,)
+        ).fetchall()
+        eligible_materials = 0
+        if job is not None and job["snapshot_id"]:
+            snapshot = connection.execute(
+                "SELECT manifest_json FROM snapshots WHERE snapshot_id = ?",
+                (job["snapshot_id"],),
+            ).fetchone()
+            if snapshot is not None:
+                entries = _json_loads(snapshot["manifest_json"], []) or []
+                eligible_materials = sum(
+                    1 for item in entries if item.get("scan_status") == "completed"
+                )
+        counters = {
+            "materials": eligible_materials,
+            "units_total": len(units),
+            "units_done": 0,
+            "units_pending": 0,
+            "units_running": 0,
+            "prepare_total": 0,
+            "prepare_done": 0,
+            "model_total": 0,
+            "model_queued": 0,
+            "model_running": 0,
+            "model_completed": 0,
+            "model_failed": 0,
+            "reused": 0,
+            "imported": 0,
+            "failed": 0,
+        }
+        for item in units:
+            state = item["state"]
+            kind = item["kind"]
+            if state in ("completed", "reused"):
+                counters["units_done"] += 1
+            elif state == "pending":
+                counters["units_pending"] += 1
+            elif state == "running":
+                counters["units_running"] += 1
+            if state in ("failed", "skipped"):
+                counters["failed"] += 1
+            if kind == "prepare":
+                counters["prepare_total"] += 1
+                if state in ("completed", "reused"):
+                    counters["prepare_done"] += 1
+                if state == "reused":
+                    counters["reused"] += 1
+            if kind == "model":
+                counters["model_total"] += 1
+                if state in ("pending", "running"):
+                    counters["model_queued"] += 1
+                if state == "running":
+                    counters["model_running"] += 1
+                if state in ("completed", "reused"):
+                    counters["model_completed"] += 1
+                if state in ("failed", "skipped"):
+                    counters["model_failed"] += 1
+        revision_count = connection.execute(
+            "SELECT COUNT(*) AS total FROM revisions WHERE job_id = ? "
+            "AND status IN ('candidate', 'sealed')",
+            (job_id,),
+        ).fetchone()
+        counters["imported"] = 1 if int(revision_count["total"]) > 0 else 0
+        return counters
+
+    def _failure_summary_tx(self, connection, job_id):
+        rows = connection.execute(
+            "SELECT * FROM units WHERE job_id = ? AND state IN ('failed', 'skipped') "
+            "ORDER BY seq",
+            (job_id,),
+        ).fetchall()
+        if not rows:
+            return None
+        parts = []
+        for row in rows:
+            label = row["material_id"] or row["unit_id"]
+            message = row["error_message"] or row["error_code"] or "失败"
+            parts.append("%s[%s]: %s" % (row["kind"], label, message))
+        return "%d 个单元失败：%s" % (len(parts), "；".join(parts))
+
+    def _refresh_job_tx(self, connection, job_id, now):
+        job = connection.execute(
+            "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+        ).fetchone()
+        if job is None:
+            return
+        counters = self._compute_counters_tx(connection, job_id)
+        error_summary = self._failure_summary_tx(connection, job_id)
+        units = connection.execute(
+            "SELECT state, kind FROM units WHERE job_id = ? ORDER BY seq",
+            (job_id,),
+        ).fetchall()
+        pending = [item for item in units if item["state"] == "pending"]
+        if job["state"] == "paused":
+            connection.execute(
+                "UPDATE jobs SET counters_json = ?, error_summary = COALESCE(?, error_summary), "
+                "current_unit = NULL, updated_at = ? WHERE job_id = ?",
+                (_canonical(counters), error_summary, now, job_id),
+            )
+            return
+        if not units:
+            connection.execute(
+                "UPDATE jobs SET state = 'waiting_material', current_stage = 'waiting_material', "
+                "current_unit = NULL, counters_json = ?, updated_at = ? WHERE job_id = ?",
+                (_canonical(counters), now, job_id),
+            )
+            return
+        if pending:
+            next_stage = pending[0]["kind"]
+            connection.execute(
+                "UPDATE jobs SET state = 'queued', current_stage = ?, current_unit = NULL, "
+                "counters_json = ?, error_summary = ?, updated_at = ? WHERE job_id = ?",
+                (next_stage, _canonical(counters), error_summary, now, job_id),
+            )
+            return
+        failed = any(
+            item["state"] in ("failed", "skipped") for item in units
+        )
+        if failed:
+            state = "partial_failed"
+            stage = "failed"
+        else:
+            state = "completed"
+            stage = "completed"
+        connection.execute(
+            "UPDATE jobs SET state = ?, current_stage = ?, current_unit = NULL, "
+            "counters_json = ?, error_summary = ?, updated_at = ? WHERE job_id = ?",
+            (state, stage, _canonical(counters), error_summary, now, job_id),
+        )
+        if job["snapshot_id"] and state in ("completed", "partial_failed"):
+            connection.execute(
+                "UPDATE snapshots SET state = 'closed', closed_at = ?, active = 0 "
+                "WHERE snapshot_id = ? AND active = 1",
+                (now, job["snapshot_id"]),
+            )
+        if state == "completed":
+            # A completed batch explicitly releases the case so a queued
+            # pending snapshot can become the next active batch. partial_failed
+            # keeps pending queued until retry/disposition completes.
+            self._promote_pending_snapshot_tx(connection, job["case_id"], now)
+
+    def _finish_unit(self, claimed, result):
+        unit = claimed["unit"]
+        job = claimed["job"]
+        now = utc_now()
+        ok = bool(result.get("ok"))
+        with self._cond:
+            with self.storage.transaction() as connection:
+                connection.execute(
+                    "UPDATE units SET state = ?, error_code = ?, error_message = ?, "
+                    "checkpoint_json = ?, finished_at = ?, updated_at = ? WHERE unit_id = ?",
+                    (
+                        "completed" if ok else "failed",
+                        None if ok else result.get("error_code") or "UNIT_FAILED",
+                        None if ok else result.get("error_message") or "工作单元失败",
+                        _canonical(result.get("checkpoint"))
+                        if result.get("checkpoint") is not None
+                        else None,
+                        now,
+                        now,
+                        unit["unit_id"],
+                    ),
+                )
+                model_task = result.get("model_task")
+                if model_task:
+                    connection.execute(
+                        "INSERT OR REPLACE INTO model_tasks("
+                        "model_task_id, job_id, unit_id, case_id, material_id, state, "
+                        "attempts, request_json, response_json, request_digest, "
+                        "response_digest, idempotency_key, error_code, error_message, "
+                        "config_json, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            model_task["model_task_id"],
+                            model_task["job_id"],
+                            model_task["unit_id"],
+                            model_task["case_id"],
+                            model_task.get("material_id"),
+                            model_task.get("state") or "failed",
+                            int(unit.get("attempts") or 0),
+                            _canonical(model_task.get("request"))
+                            if model_task.get("request") is not None
+                            else None,
+                            _canonical(model_task.get("response"))
+                            if model_task.get("response") is not None
+                            else None,
+                            model_task.get("request_digest"),
+                            model_task.get("response_digest"),
+                            model_task.get("idempotency_key"),
+                            model_task.get("error_code"),
+                            model_task.get("error_message"),
+                            _canonical(model_task.get("config") or {}),
+                            now,
+                            now,
+                        ),
+                    )
+                elif not ok:
+                    connection.execute(
+                        "UPDATE model_tasks SET state = 'failed', error_code = ?, "
+                        "error_message = ?, updated_at = ? "
+                        "WHERE unit_id = ? AND state = 'running'",
+                        (
+                            result.get("error_code") or "UNIT_FAILED",
+                            result.get("error_message") or "模型调用未完成",
+                            now,
+                            unit["unit_id"],
+                        ),
+                    )
+                cache = result.get("cache")
+                if ok and cache:
+                    connection.execute(
+                        "INSERT INTO material_cache("
+                        "case_id, material_id, file_version, content_digest, "
+                        "config_version, fragment_json, pages_json, source_digest, "
+                        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(case_id, material_id, file_version, content_digest, "
+                        "config_version) DO UPDATE SET fragment_json = excluded.fragment_json, "
+                        "pages_json = excluded.pages_json, source_digest = excluded.source_digest, "
+                        "updated_at = excluded.updated_at",
+                        (
+                            job["case_id"],
+                            cache["material_id"],
+                            cache["file_version"] or "",
+                            cache["content_digest"] or "",
+                            cache["config_version"],
+                            _canonical(cache["fragment"]),
+                            _canonical(cache["pages"]),
+                            cache.get("source_digest"),
+                            now,
+                            now,
+                        ),
+                    )
+                revision = result.get("revision")
+                if ok and revision:
+                    fresh_job = connection.execute(
+                        "SELECT * FROM jobs WHERE job_id = ?", (job["job_id"],)
+                    ).fetchone()
+                    publish_decision = self._decision_tx(
+                        connection, fresh_job, "publish", revision=revision
+                    )
+                    if publish_decision["allowed"]:
+                        connection.execute(
+                            "UPDATE revisions SET status = 'superseded', updated_at = ? "
+                            "WHERE case_id = ? AND status = 'candidate' AND sealed = 0",
+                            (now, revision["case_id"]),
+                        )
+                        connection.execute(
+                            "INSERT INTO revisions("
+                            "revision_id, case_id, job_id, snapshot_id, status, sealed, "
+                            "structured_json, notes_json, markdown, check_result_json, "
+                            "draft_path, markdown_path, check_path, reviewer, reviewed_at, "
+                            "confirmation, created_at, updated_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                revision["revision_id"],
+                                revision["case_id"],
+                                revision["job_id"],
+                                revision.get("snapshot_id"),
+                                revision["status"],
+                                int(revision.get("sealed") or 0),
+                                _canonical(revision["structured"]),
+                                _canonical(revision["notes"]),
+                                revision["markdown"],
+                                _canonical(revision.get("check_result") or {}),
+                                revision.get("draft_path"),
+                                revision.get("markdown_path"),
+                                revision.get("check_path"),
+                                None,
+                                None,
+                                None,
+                                now,
+                                now,
+                            ),
+                        )
+                self._refresh_job_tx(connection, job["job_id"], now)
+                self._cond.notify_all()
+
+    # ------------------------------------------------------------------
+    # Snapshot / job creation and service APIs
+    # ------------------------------------------------------------------
+    def _manifest_from_materials(self, materials):
+        entries = []
+        for material in materials or []:
+            entries.append(
+                {
+                    "material_id": material.get("material_id"),
+                    "case_id": material.get("case_id"),
+                    "name": material.get("name"),
+                    "file_version": material.get("file_version"),
+                    "content_digest": material.get("content_digest"),
+                    "page_count": material.get("page_count"),
+                    "scan_status": material.get("scan_status"),
+                    "ocr_status": material.get("ocr_status"),
+                    "ocr_version": material.get("ocr_version"),
+                }
+            )
+        entries.sort(key=lambda item: str(item.get("material_id") or ""))
+        return entries
+
+    def _latest_snapshot_row(self, connection, case_id):
+        # Pending snapshots are queued future batches, not the current/latest
+        # batch. Excluding them keeps ownership, dedupe and release checks
+        # anchored to the active/closed snapshot until promotion.
+        return connection.execute(
+            "SELECT * FROM snapshots WHERE case_id = ? AND state != 'pending' "
+            "ORDER BY rowid DESC LIMIT 1",
+            (case_id,),
+        ).fetchone()
+
+    def _pending_snapshot_rows(self, connection, case_id):
+        return connection.execute(
+            "SELECT * FROM snapshots WHERE case_id = ? AND state = 'pending' "
+            "AND active = 0 ORDER BY rowid DESC",
+            (case_id,),
+        ).fetchall()
+
+    def _pending_snapshot_row(self, connection, case_id):
+        rows = self._pending_snapshot_rows(connection, case_id)
+        return rows[0] if rows else None
+
+    def _clear_pending_snapshots_tx(
+        self, connection, case_id, keep_snapshot_id=None
+    ):
+        if keep_snapshot_id:
+            connection.execute(
+                "DELETE FROM snapshots WHERE case_id = ? AND state = 'pending' "
+                "AND active = 0 AND snapshot_id != ?",
+                (case_id, keep_snapshot_id),
+            )
+        else:
+            connection.execute(
+                "DELETE FROM snapshots WHERE case_id = ? AND state = 'pending' "
+                "AND active = 0",
+                (case_id,),
+            )
+
+    def _upsert_pending_snapshot_tx(
+        self, connection, case_id, case, binding, entries, digest, trigger_type
+    ):
+        now = utc_now()
+        existing = self._pending_snapshot_row(connection, case_id)
+        meta = {
+            "case": case,
+            "binding": binding,
+            "trigger_type": trigger_type,
+        }
+        change_cursor = case.get("change_cursor") or case.get("material_cursor")
+        if existing is not None:
+            self._clear_pending_snapshots_tx(
+                connection, case_id, keep_snapshot_id=existing["snapshot_id"]
+            )
+            if existing["manifest_digest"] == digest:
+                return existing
+            connection.execute(
+                "UPDATE snapshots SET state = 'pending', active = 0, "
+                "change_cursor = ?, manifest_json = ?, manifest_digest = ?, "
+                "meta_json = ?, binding_json = ?, fixed_at = NULL, closed_at = NULL "
+                "WHERE snapshot_id = ?",
+                (
+                    change_cursor,
+                    _canonical(entries),
+                    digest,
+                    _canonical(meta),
+                    _canonical(binding),
+                    existing["snapshot_id"],
+                ),
+            )
+            return connection.execute(
+                "SELECT * FROM snapshots WHERE snapshot_id = ?",
+                (existing["snapshot_id"],),
+            ).fetchone()
+        snapshot_id = Storage.next_id(connection, "SNAP")
+        connection.execute(
+            "INSERT INTO snapshots(snapshot_id, case_id, state, change_cursor, "
+            "manifest_json, manifest_digest, meta_json, binding_json, created_at, "
+            "fixed_at, closed_at, active) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, "
+            "NULL, NULL, 0)",
+            (
+                snapshot_id,
+                case_id,
+                change_cursor,
+                _canonical(entries),
+                digest,
+                _canonical(meta),
+                _canonical(binding),
+                now,
+            ),
+        )
+        return connection.execute(
+            "SELECT * FROM snapshots WHERE snapshot_id = ?", (snapshot_id,)
+        ).fetchone()
+
+    def _create_promoted_job_tx(
+        self, connection, case_id, snapshot_row, trigger_type, now
+    ):
+        entries = _json_loads(snapshot_row["manifest_json"], []) or []
+        eligible = [
+            item for item in entries if item.get("scan_status") == "completed"
+        ]
+        state = "queued" if eligible else "waiting_material"
+        stage = "prepare" if eligible else "waiting_material"
+        job_id = Storage.next_id(connection, "JOB")
+        connection.execute(
+            "INSERT INTO jobs(job_id, case_id, snapshot_id, trigger_type, scope, "
+            "state, current_stage, current_unit, counters_json, last_progress_at, "
+            "error_summary, pause_reason, cancel_requested, "
+            "configuration_versions_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, 'incremental', ?, ?, NULL, '{}', NULL, NULL, NULL, 0, ?, ?, ?)",
+            (
+                job_id,
+                case_id,
+                snapshot_row["snapshot_id"],
+                trigger_type,
+                state,
+                stage,
+                _canonical(self._config_versions()),
+                now,
+                now,
+            ),
+        )
+        if eligible:
+            self._create_units_tx(
+                connection, job_id, case_id, snapshot_row, now
+            )
+        counters = self._compute_counters_tx(connection, job_id)
+        connection.execute(
+            "UPDATE jobs SET counters_json = ? WHERE job_id = ?",
+            (_canonical(counters), job_id),
+        )
+        return job_id
+
+    def _promote_pending_snapshot_tx(self, connection, case_id, now=None):
+        if not self._needed_enabled(case_id):
+            return None
+        pending = self._pending_snapshot_row(connection, case_id)
+        if pending is None:
+            return None
+        active = connection.execute(
+            "SELECT 1 FROM snapshots WHERE case_id = ? AND active = 1 LIMIT 1",
+            (case_id,),
+        ).fetchone()
+        if active is not None:
+            return None
+        now = now or utc_now()
+        self._clear_pending_snapshots_tx(
+            connection, case_id, keep_snapshot_id=pending["snapshot_id"]
+        )
+        cursor = connection.execute(
+            "UPDATE snapshots SET state = 'fixed', active = 1, fixed_at = ?, "
+            "closed_at = NULL WHERE snapshot_id = ? AND state = 'pending' "
+            "AND active = 0",
+            (now, pending["snapshot_id"]),
+        )
+        if cursor.rowcount != 1:
+            return None
+        snapshot_row = connection.execute(
+            "SELECT * FROM snapshots WHERE snapshot_id = ?",
+            (pending["snapshot_id"],),
+        ).fetchone()
+        meta = _json_loads(pending["meta_json"], {}) or {}
+        trigger_type = (
+            meta.get("trigger_type")
+            if isinstance(meta, dict) and meta.get("trigger_type")
+            else "needed"
+        )
+        job_id = self._create_promoted_job_tx(
+            connection, case_id, snapshot_row, trigger_type, now
+        )
+        return snapshot_row["snapshot_id"], job_id
+
+    def _latest_job_for_snapshot(self, connection, snapshot_id):
+        if not snapshot_id:
+            return None
+        return connection.execute(
+            "SELECT * FROM jobs WHERE snapshot_id = ? ORDER BY rowid DESC LIMIT 1",
+            (snapshot_id,),
+        ).fetchone()
+
+    def _latest_job_for_case(self, connection, case_id):
+        return connection.execute(
+            "SELECT * FROM jobs WHERE case_id = ? ORDER BY rowid DESC LIMIT 1",
+            (case_id,),
+        ).fetchone()
+
+    # ------------------------------------------------------------------
+    # Centralized ownership / transition / publication decision
+    # ------------------------------------------------------------------
+    def _ownership_tx(self, connection, job, mode):
+        """Shared ownership predicate for resume, internal restore, retry, publish.
+
+        Must be called inside the same write transaction that will perform the
+        state change or revision insert, using freshly read rows.
+        """
+        if job is None:
+            return False, "job_not_current", "任务不存在", None, None
+        snapshot_id = job["snapshot_id"]
+        if not snapshot_id:
+            return False, "snapshot_not_active", "任务未绑定快照", None, None
+        snapshot = connection.execute(
+            "SELECT * FROM snapshots WHERE snapshot_id = ?", (snapshot_id,)
+        ).fetchone()
+        if snapshot is None or snapshot["case_id"] != job["case_id"]:
+            return (
+                False,
+                "snapshot_not_active",
+                "任务所属快照不存在或不属于本案件",
+                None,
+                None,
+            )
+        latest_snapshot = self._latest_snapshot_row(connection, job["case_id"])
+        if (
+            latest_snapshot is None
+            or latest_snapshot["snapshot_id"] != snapshot_id
+        ):
+            return (
+                False,
+                "snapshot_not_active",
+                "任务所属快照不是案件最新快照",
+                snapshot,
+                None,
+            )
+        other_active = connection.execute(
+            "SELECT 1 FROM snapshots WHERE case_id = ? AND active = 1 "
+            "AND snapshot_id != ? LIMIT 1",
+            (job["case_id"], snapshot_id),
+        ).fetchone()
+        if other_active is not None:
+            return (
+                False,
+                "snapshot_not_active",
+                "案件存在其他活动快照",
+                snapshot,
+                None,
+            )
+        if mode == "active":
+            if int(snapshot["active"] or 0) != 1 or snapshot["state"] != "fixed":
+                return (
+                    False,
+                    "snapshot_not_active",
+                    "任务所属快照不是当前活动快照",
+                    snapshot,
+                    None,
+                )
+        elif mode == "closed_latest":
+            if int(snapshot["active"] or 0) != 0 or snapshot["state"] != "closed":
+                return (
+                    False,
+                    "snapshot_not_active",
+                    "任务所属快照不是可重开的已关闭快照",
+                    snapshot,
+                    None,
+                )
+        else:
+            return (
+                False,
+                "snapshot_not_active",
+                "未知快照归属判定",
+                snapshot,
+                None,
+            )
+        latest_job = self._latest_job_for_snapshot(connection, snapshot_id)
+        if latest_job is None or latest_job["job_id"] != job["job_id"]:
+            return (
+                False,
+                "job_not_current",
+                "任务不是该快照的最新任务",
+                snapshot,
+                latest_job,
+            )
+        return True, None, None, snapshot, latest_job
+
+    def _decision_tx(self, connection, job, action, units=None, revision=None):
+        """Single decision table shared by resume/restore/retry/publish."""
+        decision = {
+            "allowed": False,
+            "code": None,
+            "message": None,
+            "noop": False,
+            "snapshot": None,
+            "latest_job": None,
+        }
+        if job is None:
+            decision["code"] = "job_not_current"
+            decision["message"] = "任务不存在"
+            return decision
+
+        if action == "publish":
+            if not isinstance(revision, dict) or not revision:
+                decision["code"] = "job_not_current"
+                decision["message"] = "缺少待发布修订"
+                return decision
+            ok, code, message, snapshot, latest_job = self._ownership_tx(
+                connection, job, "active"
+            )
+            decision["snapshot"] = snapshot
+            decision["latest_job"] = latest_job
+            if not ok:
+                decision["code"] = code
+                decision["message"] = message
+                return decision
+            if job["pause_reason"] == "superseded":
+                decision["code"] = "snapshot_not_active"
+                decision["message"] = "任务已被替代，不发布检查点候选"
+                return decision
+            if job["state"] in ("completed", "partial_failed", "waiting_material"):
+                decision["code"] = "job_not_resumable"
+                decision["message"] = "任务已处于终态或等待状态，不发布检查点候选"
+                return decision
+            if (
+                revision.get("case_id") != job["case_id"]
+                or revision.get("job_id") != job["job_id"]
+                or revision.get("snapshot_id") != job["snapshot_id"]
+            ):
+                decision["code"] = "job_not_current"
+                decision["message"] = "修订归属与当前任务不一致"
+                return decision
+            decision["allowed"] = True
+            return decision
+
+        if action == "resume":
+            state = job["state"]
+            if state != "paused":
+                if state in ("queued", "running", "waiting_material"):
+                    decision["allowed"] = True
+                    decision["noop"] = True
+                    return decision
+                decision["code"] = "job_not_resumable"
+                decision["message"] = "任务当前状态不可继续"
+                return decision
+            reason = job["pause_reason"]
+            cancel = int(job["cancel_requested"] or 0)
+            if reason in ("needed_cancelled", "superseded"):
+                decision["code"] = "job_not_resumable"
+                decision["message"] = "任务已取消需办或被替代，不能恢复"
+                return decision
+            if reason not in ("paused_by_user", "model_task_limit") or cancel != 0:
+                decision["code"] = "job_not_resumable"
+                decision["message"] = "任务暂停原因不可恢复"
+                return decision
+            if not self._needed_enabled(job["case_id"]):
+                decision["code"] = "needed_disabled"
+                decision["message"] = "请先勾选需办后再继续任务"
+                return decision
+            ok, code, message, snapshot, latest_job = self._ownership_tx(
+                connection, job, "active"
+            )
+            decision["snapshot"] = snapshot
+            decision["latest_job"] = latest_job
+            if not ok:
+                decision["code"] = code
+                decision["message"] = message
+                return decision
+            if reason == "model_task_limit":
+                budget = self._model_task_budget_info_tx(
+                    connection, job["case_id"]
+                )
+                decision["budget"] = budget
+                if budget["exhausted"]:
+                    decision["code"] = "model_task_limit"
+                    decision["message"] = (
+                        "已达到每案模型任务上限（已用 %d / 上限 %d）。%s"
+                        % (
+                            budget["used"],
+                            budget["limit"],
+                            budget["recovery_condition"],
+                        )
+                    )
+                    return decision
+            decision["allowed"] = True
+            return decision
+
+        if action == "restore":
+            if (
+                job["state"] != "paused"
+                or job["pause_reason"] != "needed_cancelled"
+                or int(job["cancel_requested"] or 0) != 1
+            ):
+                decision["code"] = "job_not_resumable"
+                decision["message"] = "任务不需要内部恢复"
+                return decision
+            if not self._needed_enabled(job["case_id"]):
+                decision["code"] = "needed_disabled"
+                decision["message"] = "需办未开启，不自动恢复"
+                return decision
+            ok, code, message, snapshot, latest_job = self._ownership_tx(
+                connection, job, "active"
+            )
+            decision["snapshot"] = snapshot
+            decision["latest_job"] = latest_job
+            if not ok:
+                decision["code"] = code
+                decision["message"] = message
+                return decision
+            decision["allowed"] = True
+            return decision
+
+        if action == "retry":
+            if units is None:
+                units = connection.execute(
+                    "SELECT * FROM units WHERE job_id = ? ORDER BY seq",
+                    (job["job_id"],),
+                ).fetchall()
+            retryable = [
+                unit for unit in units if unit["state"] in ("failed", "skipped")
+            ]
+            if (
+                job["state"] == "paused"
+                and job["pause_reason"] == "model_task_limit"
+            ):
+                budget = self._model_task_budget_info_tx(
+                    connection, job["case_id"]
+                )
+                decision["budget"] = budget
+                if budget["exhausted"]:
+                    decision["code"] = "model_task_limit"
+                    decision["message"] = (
+                        "已达到每案模型任务上限（已用 %d / 上限 %d）。%s"
+                        % (
+                            budget["used"],
+                            budget["limit"],
+                            budget["recovery_condition"],
+                        )
+                    )
+                    return decision
+            if not retryable:
+                if job["state"] == "completed":
+                    decision["allowed"] = True
+                    decision["noop"] = True
+                    return decision
+                decision["code"] = "job_not_retryable"
+                decision["message"] = "任务没有可重试的失败单元"
+                return decision
+            if job["state"] != "partial_failed":
+                decision["code"] = "job_not_retryable"
+                decision["message"] = "任务当前状态不可重试"
+                return decision
+            if not self._needed_enabled(job["case_id"]):
+                decision["code"] = "needed_disabled"
+                decision["message"] = "请先勾选需办后再重试任务"
+                return decision
+            ok, code, message, snapshot, latest_job = self._ownership_tx(
+                connection, job, "closed_latest"
+            )
+            decision["snapshot"] = snapshot
+            decision["latest_job"] = latest_job
+            if not ok:
+                decision["code"] = code
+                decision["message"] = message
+                return decision
+            if any(unit["state"] == "running" for unit in units):
+                decision["code"] = "job_not_retryable"
+                decision["message"] = "任务仍有运行中单元，不能重试"
+                return decision
+            max_attempts = int(self.max_model_attempts_per_unit)
+            exhausted_attempts = []
+            for unit in retryable:
+                if unit["kind"] != "model":
+                    continue
+                if int(unit["attempts"] or 0) >= max_attempts:
+                    exhausted_attempts.append(unit)
+                    continue
+                task_key, task_digest = self._resolve_model_unit_identity_tx(
+                    connection, job, unit["material_id"]
+                )
+                if task_key is not None:
+                    identity_attempts = self._count_model_task_attempts_tx(
+                        connection,
+                        job["case_id"],
+                        task_key,
+                        task_digest or "",
+                    )
+                    reusable_response = self._has_reusable_model_response_tx(
+                        connection,
+                        job["case_id"],
+                        task_key,
+                        task_digest or "",
+                    )
+                    if identity_attempts >= max_attempts and not reusable_response:
+                        exhausted_attempts.append(unit)
+                elif unit["error_code"] == "MODEL_ATTEMPTS_EXHAUSTED":
+                    exhausted_attempts.append(unit)
+            if exhausted_attempts:
+                decision["code"] = "job_not_retryable"
+                decision["message"] = (
+                    "模型单元尝试次数已达每单元上限（%d，跨任务/快照累计），不再调用网关"
+                    % max_attempts
+                )
+                return decision
+            decision["allowed"] = True
+            return decision
+
+        decision["code"] = "job_not_resumable"
+        decision["message"] = "未知任务操作"
+        return decision
+
+    def _raise_blocked(self, decision):
+        code = decision.get("code") or "job_not_resumable"
+        message = decision.get("message") or "任务状态冲突"
+        if code == "needed_disabled":
+            raise ProcessingNeededDisabled(message)
+        raise ProcessingConflict(code, message)
+
+    def _last_checkpoint_tx(self, connection, job_id):
+        row = connection.execute(
+            "SELECT * FROM units WHERE job_id = ? AND state IN ('completed', 'reused') "
+            "AND checkpoint_json IS NOT NULL "
+            "ORDER BY finished_at DESC, rowid DESC LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        checkpoint = self._public_checkpoint(row["checkpoint_json"])
+        summary = {
+            "unit_id": row["unit_id"],
+            "kind": row["kind"],
+            "material_id": row["material_id"],
+            "state": row["state"],
+            "finished_at": row["finished_at"],
+            "revision_id": None,
+            "draft_path": None,
+            "markdown_path": None,
+            "check_path": None,
+            "checkpoint": checkpoint,
+        }
+        if isinstance(checkpoint, dict):
+            for key in ("revision_id", "draft_path", "markdown_path", "check_path"):
+                summary[key] = checkpoint.get(key)
+            if checkpoint.get("model_task_id") is not None:
+                summary["model_task_id"] = checkpoint.get("model_task_id")
+            if checkpoint.get("page_numbers") is not None:
+                summary["page_numbers"] = checkpoint.get("page_numbers")
+        return summary
+
+    def _public_snapshot(self, row):
+        if row is None:
+            return None
+        if not isinstance(row, dict):
+            row = dict(row)
+        return {
+            "snapshot_id": row["snapshot_id"],
+            "material_snapshot_id": row["snapshot_id"],
+            "case_id": row["case_id"],
+            "state": row["state"],
+            "entries": _json_loads(row.get("manifest_json"), []) or [],
+            "manifest_digest": row.get("manifest_digest"),
+            "workbench_change_cursor": row.get("change_cursor"),
+            "created_at": row.get("created_at"),
+            "fixed_at": row.get("fixed_at"),
+            "closed_at": row.get("closed_at"),
+            "binding": _json_loads(row.get("binding_json"), None),
+        }
+
+    def _public_job(self, row, connection=None):
+        if row is None:
+            return None
+        if not isinstance(row, dict):
+            row = dict(row)
+        if connection is None:
+            with self.storage.reader() as reader:
+                return self._public_job(row, connection=reader)
+        last_checkpoint = self._last_checkpoint_tx(connection, row["job_id"])
+        units = connection.execute(
+            "SELECT * FROM units WHERE job_id = ? ORDER BY seq", (row["job_id"],)
+        ).fetchall()
+        resume_decision = self._decision_tx(connection, row, "resume")
+        retry_decision = self._decision_tx(connection, row, "retry", units=units)
+        resumable = bool(
+            resume_decision["allowed"]
+            and not resume_decision.get("noop")
+            and row.get("state") == "paused"
+        )
+        retryable = bool(
+            retry_decision["allowed"] and not retry_decision.get("noop")
+        )
+        if resumable:
+            resume_blocked_reason = None
+            resume_blocked_message = None
+        elif resume_decision.get("allowed") and resume_decision.get("noop"):
+            resume_blocked_reason = None
+            resume_blocked_message = None
+        else:
+            resume_blocked_reason = resume_decision.get("code")
+            resume_blocked_message = resume_decision.get("message")
+        if retryable:
+            retry_blocked_reason = None
+            retry_blocked_message = None
+        elif retry_decision.get("allowed") and retry_decision.get("noop"):
+            retry_blocked_reason = None
+            retry_blocked_message = None
+        else:
+            retry_blocked_reason = retry_decision.get("code")
+            retry_blocked_message = retry_decision.get("message")
+        budget = self._model_task_budget_info_tx(connection, row["case_id"])
+        return {
+            "job_id": row["job_id"],
+            "case_id": row["case_id"],
+            "snapshot_id": row.get("snapshot_id"),
+            "trigger_type": row.get("trigger_type"),
+            "scope": row.get("scope"),
+            "state": row.get("state"),
+            "current_stage": row.get("current_stage"),
+            "current_unit": row.get("current_unit"),
+            "counters": _json_loads(row.get("counters_json"), {}) or {},
+            "last_progress_at": row.get("last_progress_at"),
+            "error_summary": row.get("error_summary"),
+            "pause_reason": row.get("pause_reason"),
+            "configuration_versions": _json_loads(
+                row.get("configuration_versions_json"), {}
+            )
+            or {},
+            "resumable": resumable,
+            "resume_blocked_reason": resume_blocked_reason,
+            "resume_blocked_message": resume_blocked_message,
+            "retryable": retryable,
+            "retry_blocked_reason": retry_blocked_reason,
+            "retry_blocked_message": retry_blocked_message,
+            "model_tasks_used": budget["used"],
+            "model_tasks_limit": budget["limit"],
+            "max_model_attempts_per_unit": self.max_model_attempts_per_unit,
+            "model_task_budget": budget,
+            "recovery_condition": budget["recovery_condition"]
+            if row.get("pause_reason") == "model_task_limit"
+            or budget["exhausted"]
+            else None,
+            "last_checkpoint": last_checkpoint,
+            "created_at": row.get("created_at"),
+            "updated_at": row.get("updated_at"),
+        }
+
+    def _public_checkpoint(self, text_value):
+        checkpoint = _json_loads(text_value, None)
+        if not isinstance(checkpoint, dict):
+            return checkpoint
+        safe = dict(checkpoint)
+        if isinstance(safe.get("pages"), list):
+            safe["page_numbers"] = [
+                page.get("page_no") for page in safe.get("pages") if isinstance(page, dict)
+            ]
+            del safe["pages"]
+        return safe
+
+    def _public_unit(self, row):
+        if not isinstance(row, dict):
+            row = dict(row)
+        return {
+            "unit_id": row["unit_id"],
+            "job_id": row["job_id"],
+            "seq": row["seq"],
+            "kind": row["kind"],
+            "material_id": row.get("material_id"),
+            "state": row["state"],
+            "attempts": row.get("attempts", 0),
+            "error_code": row.get("error_code"),
+            "error_message": row.get("error_message"),
+            "checkpoint": self._public_checkpoint(row.get("checkpoint_json")),
+            "started_at": row.get("started_at"),
+            "finished_at": row.get("finished_at"),
+            "updated_at": row.get("updated_at"),
+        }
+
+    def _create_units_tx(self, connection, job_id, case_id, snapshot_row, now):
+        entries = _json_loads(snapshot_row["manifest_json"], []) or []
+        eligible = [
+            item for item in entries if item.get("scan_status") == "completed"
+        ]
+        config_key = self._config_key()
+        config_json = _canonical(self._config_versions())
+        seq = 0
+        for entry in eligible:
+            material_id = entry.get("material_id")
+            cache = connection.execute(
+                "SELECT * FROM material_cache WHERE case_id = ? AND material_id = ? "
+                "AND file_version = ? AND content_digest = ? AND config_version = ?",
+                (
+                    case_id,
+                    material_id,
+                    entry.get("file_version") or "",
+                    entry.get("content_digest") or "",
+                    config_key,
+                ),
+            ).fetchone()
+            if cache is not None:
+                pages = _json_loads(cache["pages_json"], []) or []
+                fragment = _json_loads(cache["fragment_json"], {}) or {}
+                seq += 1
+                prepare_checkpoint = {
+                    "material_id": material_id,
+                    "file_version": entry.get("file_version"),
+                    "content_digest": entry.get("content_digest"),
+                    "page_text_digest": _page_text_digest(pages),
+                    "pages": pages,
+                    "reused": True,
+                }
+                connection.execute(
+                    "INSERT INTO units(unit_id, job_id, seq, kind, material_id, state, "
+                    "attempts, checkpoint_json, created_at, finished_at, updated_at) "
+                    "VALUES (?, ?, ?, 'prepare', ?, 'reused', 0, ?, ?, ?, ?)",
+                    (
+                        Storage.next_id(connection, "UNIT"),
+                        job_id,
+                        seq,
+                        material_id,
+                        _canonical(prepare_checkpoint),
+                        now,
+                        now,
+                        now,
+                    ),
+                )
+                model_task_id = Storage.next_id(connection, "MT")
+                seq += 1
+                model_unit_id = Storage.next_id(connection, "UNIT")
+                connection.execute(
+                    "INSERT INTO units(unit_id, job_id, seq, kind, material_id, state, "
+                    "attempts, checkpoint_json, created_at, finished_at, updated_at) "
+                    "VALUES (?, ?, ?, 'model', ?, 'reused', 0, ?, ?, ?, ?)",
+                    (
+                        model_unit_id,
+                        job_id,
+                        seq,
+                        material_id,
+                        _canonical(
+                            {
+                                "model_task_id": model_task_id,
+                                "reused": True,
+                                "source_digest": cache["source_digest"],
+                            }
+                        ),
+                        now,
+                        now,
+                        now,
+                    ),
+                )
+                _, _, _, reused_key = self._model_identity_inputs(
+                    case_id, material_id, entry, pages
+                )
+                connection.execute(
+                    "INSERT INTO model_tasks("
+                    "model_task_id, job_id, unit_id, case_id, material_id, state, "
+                    "attempts, request_json, response_json, request_digest, "
+                    "response_digest, idempotency_key, error_code, error_message, "
+                    "config_json, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, 'reused', 0, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)",
+                    (
+                        model_task_id,
+                        job_id,
+                        model_unit_id,
+                        case_id,
+                        material_id,
+                        _canonical({"reused_from_cache": True}),
+                        _canonical(fragment),
+                        None,
+                        _sha256_json(fragment),
+                        reused_key,
+                        config_json,
+                        now,
+                        now,
+                    ),
+                )
+            else:
+                seq += 1
+                connection.execute(
+                    "INSERT INTO units(unit_id, job_id, seq, kind, material_id, state, "
+                    "attempts, created_at, updated_at) VALUES (?, ?, ?, 'prepare', ?, 'pending', 0, ?, ?)",
+                    (
+                        Storage.next_id(connection, "UNIT"),
+                        job_id,
+                        seq,
+                        material_id,
+                        now,
+                        now,
+                    ),
+                )
+                seq += 1
+                connection.execute(
+                    "INSERT INTO units(unit_id, job_id, seq, kind, material_id, state, "
+                    "attempts, created_at, updated_at) VALUES (?, ?, ?, 'model', ?, 'pending', 0, ?, ?)",
+                    (
+                        Storage.next_id(connection, "UNIT"),
+                        job_id,
+                        seq,
+                        material_id,
+                        now,
+                        now,
+                    ),
+                )
+        seq += 1
+        connection.execute(
+            "INSERT INTO units(unit_id, job_id, seq, kind, material_id, state, "
+            "attempts, created_at, updated_at) VALUES (?, ?, ?, 'build', NULL, 'pending', 0, ?, ?)",
+            (
+                Storage.next_id(connection, "UNIT"),
+                job_id,
+                seq,
+                now,
+                now,
+            ),
+        )
+        return len(eligible)
+
+    def _create_snapshot_and_job_tx(
+        self,
+        connection,
+        case_id,
+        case,
+        binding,
+        entries,
+        digest,
+        trigger_type="needed",
+        trigger_id=None,
+        missing_snapshot_job=None,
+        preserve_paused=False,
+    ):
+        now = utc_now()
+        connection.execute(
+            "UPDATE snapshots SET active = 0, state = 'superseded', closed_at = ? "
+            "WHERE case_id = ? AND active = 1",
+            (now, case_id),
+        )
+        self._clear_pending_snapshots_tx(connection, case_id)
+        snapshot_id = Storage.next_id(connection, "SNAP")
+        meta = {"case": case, "binding": binding}
+        change_cursor = case.get("change_cursor") or case.get("material_cursor")
+        connection.execute(
+            "INSERT INTO snapshots(snapshot_id, case_id, state, change_cursor, "
+            "manifest_json, manifest_digest, meta_json, binding_json, created_at, "
+            "fixed_at, closed_at, active) VALUES (?, ?, 'fixed', ?, ?, ?, ?, ?, ?, ?, NULL, 1)",
+            (
+                snapshot_id,
+                case_id,
+                change_cursor,
+                _canonical(entries),
+                digest,
+                _canonical(meta),
+                _canonical(binding),
+                now,
+                now,
+            ),
+        )
+        snapshot_row = connection.execute(
+            "SELECT * FROM snapshots WHERE snapshot_id = ?", (snapshot_id,)
+        ).fetchone()
+        config_json = _canonical(self._config_versions())
+        eligible = [
+            item for item in entries if item.get("scan_status") == "completed"
+        ]
+        state = "queued" if eligible else "waiting_material"
+        stage = "prepare" if eligible else "waiting_material"
+        if missing_snapshot_job is not None and preserve_paused:
+            job_id = missing_snapshot_job["job_id"]
+            connection.execute(
+                "UPDATE jobs SET snapshot_id = ?, trigger_type = ?, scope = ?, "
+                "current_stage = ?, current_unit = NULL, "
+                "configuration_versions_json = ?, updated_at = ? WHERE job_id = ?",
+                (
+                    snapshot_id,
+                    trigger_type,
+                    "incremental",
+                    stage,
+                    config_json,
+                    now,
+                    job_id,
+                ),
+            )
+        elif missing_snapshot_job is not None:
+            job_id = missing_snapshot_job["job_id"]
+            connection.execute(
+                "UPDATE jobs SET snapshot_id = ?, trigger_type = ?, scope = ?, "
+                "state = ?, current_stage = ?, current_unit = NULL, "
+                "error_summary = NULL, pause_reason = NULL, cancel_requested = 0, "
+                "configuration_versions_json = ?, updated_at = ? WHERE job_id = ?",
+                (
+                    snapshot_id,
+                    trigger_type,
+                    "incremental",
+                    state,
+                    stage,
+                    config_json,
+                    now,
+                    job_id,
+                ),
+            )
+        else:
+            job_id = Storage.next_id(connection, "JOB")
+            connection.execute(
+                "INSERT INTO jobs(job_id, case_id, snapshot_id, trigger_type, scope, "
+                "state, current_stage, current_unit, counters_json, last_progress_at, "
+                "error_summary, pause_reason, cancel_requested, "
+                "configuration_versions_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 'initial', ?, ?, NULL, '{}', NULL, NULL, NULL, 0, ?, ?, ?)",
+                (
+                    job_id,
+                    case_id,
+                    snapshot_id,
+                    trigger_type,
+                    state,
+                    stage,
+                    config_json,
+                    now,
+                    now,
+                ),
+            )
+        if eligible:
+            self._create_units_tx(connection, job_id, case_id, snapshot_row, now)
+        counters = self._compute_counters_tx(connection, job_id)
+        connection.execute(
+            "UPDATE jobs SET counters_json = ? WHERE job_id = ?",
+            (_canonical(counters), job_id),
+        )
+        return snapshot_id, job_id
+
+    def _create_waiting_job_tx(self, connection, case_id, trigger_type):
+        now = utc_now()
+        existing = connection.execute(
+            "SELECT * FROM jobs WHERE case_id = ? AND state = 'waiting_material' "
+            "AND snapshot_id IS NULL ORDER BY rowid DESC LIMIT 1",
+            (case_id,),
+        ).fetchone()
+        if existing is not None:
+            connection.execute(
+                "UPDATE jobs SET trigger_type = ?, updated_at = ? WHERE job_id = ?",
+                (trigger_type, now, existing["job_id"]),
+            )
+            return existing["job_id"]
+        job_id = Storage.next_id(connection, "JOB")
+        counters = {
+            "materials": 0,
+            "units_total": 0,
+            "units_done": 0,
+            "units_pending": 0,
+            "units_running": 0,
+            "prepare_total": 0,
+            "prepare_done": 0,
+            "model_total": 0,
+            "model_queued": 0,
+            "model_running": 0,
+            "model_completed": 0,
+            "model_failed": 0,
+            "reused": 0,
+            "imported": 0,
+            "failed": 0,
+        }
+        connection.execute(
+            "INSERT INTO jobs(job_id, case_id, snapshot_id, trigger_type, scope, "
+            "state, current_stage, current_unit, counters_json, last_progress_at, "
+            "error_summary, pause_reason, cancel_requested, configuration_versions_json, "
+            "created_at, updated_at) VALUES (?, ?, NULL, ?, 'initial', "
+            "'waiting_material', 'waiting_material', NULL, ?, NULL, NULL, NULL, 0, ?, ?, ?)",
+            (
+                job_id,
+                case_id,
+                trigger_type,
+                _canonical(counters),
+                _canonical(self._config_versions()),
+                now,
+                now,
+            ),
+        )
+        return job_id
+
+    def _case_and_binding(self, case_id):
+        provider = self._get_provider()
+        case = provider.get_case(case_id)
+        state = self._get_case_state()
+        binding = state.get_or_create_binding(case_id, case.get("name") or case_id)
+        return provider, case, binding
+
+    def _materials_digest(self, entries):
+        return _sha256_json(entries)
+
+    def _needed_enabled(self, case_id):
+        needed = self._get_case_state().get_needed(case_id)
+        if isinstance(needed, dict):
+            return bool(needed.get("needed"))
+        return bool(needed)
+
+    # ------------------------------------------------------------------
+    # D06 lightweight reconciliation hooks
+    # ------------------------------------------------------------------
+    def _startup_reconcile_pending(self):
+        """Apply any persisted needed intents left pending by a crash/failure."""
+        try:
+            state = self._get_case_state()
+        except Exception:
+            return
+        lister = getattr(state, "list_pending_reconciles", None)
+        if not callable(lister):
+            return
+        try:
+            pending = lister()
+        except Exception:
+            return
+        for row in pending or []:
+            if not isinstance(row, dict):
+                continue
+            case_id = row.get("workbench_case_id") or row.get("case_id")
+            if not case_id:
+                continue
+            try:
+                self.reconcile_case(case_id)
+            except Exception:
+                continue
+
+    def _ensure_binding_for_reconcile(self, case_id):
+        provider = self._get_provider()
+        case = provider.get_case(case_id)
+        state = self._get_case_state()
+        state.get_or_create_binding(case_id, case.get("name") or case_id)
+
+    def reconcile_case(self, case_id, expected_version=None):
+        """Idempotently apply the latest persisted needed intent.
+
+        The adapter row is the desired state; ``applied_version`` records the
+        last version successfully mirrored into processing.  A stale delayed
+        caller (``expected_version`` older than the latest committed version)
+        never replays the old intent: the loop always re-reads the latest row,
+        and a version change observed after applying causes another pass.
+        """
+        state = self._get_case_state()
+        last_job = None
+        with self._cond:
+            for _ in range(5):
+                current = state.get_needed(case_id)
+                if not isinstance(current, dict):
+                    current = {
+                        "needed": bool(current),
+                        "state_version": 0,
+                        "applied_version": 0,
+                    }
+                version = int(current.get("state_version", 0))
+                needed = bool(current.get("needed"))
+                try:
+                    if needed:
+                        self._ensure_binding_for_reconcile(case_id)
+                        job = self.start_for_case(case_id)
+                    else:
+                        job = self.cancel_for_case(case_id)
+                except Exception as error:
+                    message = str(error) or error.__class__.__name__
+                    recorder = getattr(state, "record_apply_error", None)
+                    if callable(recorder):
+                        try:
+                            recorder(case_id, version, message)
+                        except Exception:
+                            pass
+                    try:
+                        latest = state.get_needed(case_id)
+                    except Exception:
+                        latest = current
+                    return {
+                        "processing_synced": False,
+                        "job": last_job,
+                        "warning": "需办状态已保存，后台任务同步待重试",
+                        "error": message,
+                        "state_version": version,
+                        "applied_version": latest.get("applied_version", 0),
+                        "needed": latest,
+                    }
+                last_job = job
+                latest = state.get_needed(case_id)
+                latest_version = (
+                    int(latest.get("state_version", version))
+                    if isinstance(latest, dict)
+                    else version
+                )
+                if latest_version != version:
+                    # A newer needed intent committed while applying; never
+                    # mark this older version applied, replay the latest.
+                    continue
+                marker = getattr(state, "mark_applied", None)
+                if callable(marker):
+                    try:
+                        marked = bool(marker(case_id, version))
+                    except Exception as error:
+                        message = str(error) or error.__class__.__name__
+                        recorder = getattr(state, "record_apply_error", None)
+                        if callable(recorder):
+                            try:
+                                recorder(case_id, version, message)
+                            except Exception:
+                                pass
+                        return {
+                            "processing_synced": False,
+                            "job": job,
+                            "warning": "需办状态已保存，后台任务同步待重试",
+                            "error": message,
+                            "state_version": version,
+                            "applied_version": latest.get("applied_version", 0),
+                            "needed": latest,
+                        }
+                    if not marked:
+                        continue
+                return {
+                    "processing_synced": True,
+                    "job": job,
+                    "state_version": version,
+                    "applied_version": (
+                        version if callable(marker) else latest.get("applied_version")
+                    ),
+                    "needed": latest,
+                }
+            try:
+                latest = state.get_needed(case_id)
+            except Exception:
+                latest = current
+            return {
+                "processing_synced": False,
+                "job": last_job,
+                "warning": "需办状态已保存，后台任务同步待重试",
+                "state_version": latest.get("state_version"),
+                "applied_version": latest.get("applied_version", 0),
+                "needed": latest,
+            }
+
+    def _sync_or_start(self, case_id, trigger_type):
+        self._require_can_edit(case_id)
+        if trigger_type == "sync" and not self._needed_enabled(case_id):
+            raise ProcessingNeededDisabled()
+        provider, case, binding = self._case_and_binding(case_id)
+        materials = provider.list_materials(case_id)
+        entries = self._manifest_from_materials(materials)
+        digest = self._materials_digest(entries)
+        needed = self._needed_enabled(case_id)
+        with self._cond:
+            with self.storage.transaction() as connection:
+                latest_snapshot = self._latest_snapshot_row(connection, case_id)
+                if latest_snapshot is not None and latest_snapshot["manifest_digest"] == digest:
+                    self._clear_pending_snapshots_tx(connection, case_id)
+                    job = self._latest_job_for_snapshot(
+                        connection, latest_snapshot["snapshot_id"]
+                    )
+                    if job is None and entries:
+                        job_id = Storage.next_id(connection, "JOB")
+                        now = utc_now()
+                        connection.execute(
+                            "INSERT INTO jobs(job_id, case_id, snapshot_id, trigger_type, scope, "
+                            "state, current_stage, current_unit, counters_json, last_progress_at, "
+                            "error_summary, pause_reason, cancel_requested, configuration_versions_json, "
+                            "created_at, updated_at) VALUES (?, ?, ?, ?, 'initial', "
+                            "'queued', 'prepare', NULL, '{}', NULL, NULL, NULL, 0, ?, ?, ?)",
+                            (
+                                job_id,
+                                case_id,
+                                latest_snapshot["snapshot_id"],
+                                trigger_type,
+                                _canonical(self._config_versions()),
+                                now,
+                                now,
+                            ),
+                        )
+                        snapshot_row = connection.execute(
+                            "SELECT * FROM snapshots WHERE snapshot_id = ?",
+                            (latest_snapshot["snapshot_id"],),
+                        ).fetchone()
+                        self._create_units_tx(
+                            connection, job_id, case_id, snapshot_row, now
+                        )
+                        counters = self._compute_counters_tx(connection, job_id)
+                        connection.execute(
+                            "UPDATE jobs SET counters_json = ? WHERE job_id = ?",
+                            (_canonical(counters), job_id),
+                        )
+                        job = connection.execute(
+                            "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+                        ).fetchone()
+                    snapshot_public = self._public_snapshot(dict(latest_snapshot))
+                    job_public = (
+                        self._public_job(dict(job), connection=connection)
+                        if job is not None
+                        else None
+                    )
+                    self._cond.notify_all()
+                    return snapshot_public, job_public, None
+
+                if not entries:
+                    self._clear_pending_snapshots_tx(connection, case_id)
+                    existing_snapshot = (
+                        self._public_snapshot(dict(latest_snapshot))
+                        if latest_snapshot is not None
+                        else None
+                    )
+                    existing_job = self._latest_job_for_case(connection, case_id)
+                    if existing_snapshot is not None and existing_job is not None:
+                        snapshot_public = existing_snapshot
+                        job_public = self._public_job(
+                            dict(existing_job), connection=connection
+                        )
+                    elif (
+                        existing_job is not None
+                        and existing_job["state"] == "paused"
+                        and existing_job["snapshot_id"] is None
+                    ):
+                        # Empty/scanning materials must keep the same paused
+                        # waiting job instead of creating a second job.
+                        snapshot_public = existing_snapshot
+                        job_public = self._public_job(
+                            dict(existing_job), connection=connection
+                        )
+                    else:
+                        job_id = self._create_waiting_job_tx(
+                            connection, case_id, trigger_type
+                        )
+                        job = connection.execute(
+                            "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+                        ).fetchone()
+                        snapshot_public = existing_snapshot
+                        job_public = self._public_job(
+                            dict(job), connection=connection
+                        )
+                    self._cond.notify_all()
+                    return snapshot_public, job_public, None
+
+                active_snapshot = connection.execute(
+                    "SELECT * FROM snapshots WHERE case_id = ? AND active = 1 "
+                    "ORDER BY rowid DESC LIMIT 1",
+                    (case_id,),
+                ).fetchone()
+                if active_snapshot is not None:
+                    active_job = self._latest_job_for_snapshot(
+                        connection, active_snapshot["snapshot_id"]
+                    )
+                    if active_job is not None:
+                        if active_job["state"] == "waiting_material":
+                            snapshot_id, job_id = self._create_snapshot_and_job_tx(
+                                connection,
+                                case_id,
+                                case,
+                                binding,
+                                entries,
+                                digest,
+                                trigger_type=trigger_type,
+                                missing_snapshot_job=active_job,
+                            )
+                            snapshot_row = connection.execute(
+                                "SELECT * FROM snapshots WHERE snapshot_id = ?",
+                                (snapshot_id,),
+                            ).fetchone()
+                            job_row = connection.execute(
+                                "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+                            ).fetchone()
+                            self._cond.notify_all()
+                            return (
+                                self._public_snapshot(dict(snapshot_row)),
+                                self._public_job(
+                                    dict(job_row), connection=connection
+                                ),
+                                None,
+                            )
+                        if (
+                            active_job["state"] == "paused"
+                            and int(active_job["cancel_requested"] or 0) == 1
+                        ):
+                            pending_row = self._pending_snapshot_row(
+                                connection, case_id
+                            )
+                            if pending_row is not None:
+                                if needed:
+                                    pending_row = self._upsert_pending_snapshot_tx(
+                                        connection,
+                                        case_id,
+                                        case,
+                                        binding,
+                                        entries,
+                                        digest,
+                                        trigger_type,
+                                    )
+                                    now = utc_now()
+                                    connection.execute(
+                                        "UPDATE snapshots SET active = 0, "
+                                        "state = 'superseded', closed_at = ? "
+                                        "WHERE snapshot_id = ?",
+                                        (now, active_snapshot["snapshot_id"]),
+                                    )
+                                    connection.execute(
+                                        "UPDATE jobs SET pause_reason = 'superseded', "
+                                        "updated_at = ? WHERE job_id = ?",
+                                        (now, active_job["job_id"]),
+                                    )
+                                    promoted = self._promote_pending_snapshot_tx(
+                                        connection, case_id, now
+                                    )
+                                    if promoted is not None:
+                                        promoted_snapshot = connection.execute(
+                                            "SELECT * FROM snapshots WHERE snapshot_id = ?",
+                                            (promoted[0],),
+                                        ).fetchone()
+                                        promoted_job = connection.execute(
+                                            "SELECT * FROM jobs WHERE job_id = ?",
+                                            (promoted[1],),
+                                        ).fetchone()
+                                        self._cond.notify_all()
+                                        return (
+                                            self._public_snapshot(
+                                                dict(promoted_snapshot)
+                                            ),
+                                            self._public_job(
+                                                dict(promoted_job),
+                                                connection=connection,
+                                            ),
+                                            None,
+                                        )
+                                else:
+                                    pending_public = self._public_snapshot(
+                                        dict(pending_row)
+                                    )
+                                    snapshot_public = dict(
+                                        self._public_snapshot(dict(active_snapshot))
+                                    )
+                                    snapshot_public["pending_snapshot"] = pending_public
+                                    job_public = self._public_job(
+                                        dict(active_job), connection=connection
+                                    )
+                                    self._cond.notify_all()
+                                    return snapshot_public, job_public, pending_public
+                            else:
+                                connection.execute(
+                                    "UPDATE snapshots SET active = 0, state = 'superseded', "
+                                    "closed_at = ? WHERE snapshot_id = ?",
+                                    (utc_now(), active_snapshot["snapshot_id"]),
+                                )
+                                connection.execute(
+                                    "UPDATE jobs SET pause_reason = 'superseded', updated_at = ? "
+                                    "WHERE job_id = ?",
+                                    (utc_now(), active_job["job_id"]),
+                                )
+                        elif (
+                            active_job["state"] == "paused"
+                            and active_job["pause_reason"]
+                            in ("paused_by_user", "model_task_limit")
+                            and int(active_job["cancel_requested"] or 0) == 0
+                        ):
+                            pending_row = self._upsert_pending_snapshot_tx(
+                                connection,
+                                case_id,
+                                case,
+                                binding,
+                                entries,
+                                digest,
+                                trigger_type,
+                            )
+                            pending_public = self._public_snapshot(
+                                dict(pending_row)
+                            )
+                            snapshot_public = dict(
+                                self._public_snapshot(dict(active_snapshot))
+                            )
+                            snapshot_public["pending_snapshot"] = pending_public
+                            job_public = self._public_job(
+                                dict(active_job), connection=connection
+                            )
+                            self._cond.notify_all()
+                            return snapshot_public, job_public, pending_public
+                        else:
+                            pending_row = self._pending_snapshot_row(
+                                connection, case_id
+                            )
+                            if (
+                                pending_row is not None
+                                and active_job["state"] in ("queued", "running")
+                                and pending_row["manifest_digest"] != digest
+                            ):
+                                pending_row = self._upsert_pending_snapshot_tx(
+                                    connection,
+                                    case_id,
+                                    case,
+                                    binding,
+                                    entries,
+                                    digest,
+                                    trigger_type,
+                                )
+                            pending_public = (
+                                self._public_snapshot(dict(pending_row))
+                                if pending_row is not None
+                                else None
+                            )
+                            snapshot_public = self._public_snapshot(
+                                dict(active_snapshot)
+                            )
+                            if pending_public is not None:
+                                snapshot_public = dict(snapshot_public)
+                                snapshot_public["pending_snapshot"] = pending_public
+                            job_public = self._public_job(
+                                dict(active_job), connection=connection
+                            )
+                            self._cond.notify_all()
+                            return snapshot_public, job_public, pending_public
+
+                pending_row = self._pending_snapshot_row(connection, case_id)
+                if pending_row is not None:
+                    latest_job = self._latest_job_for_case(connection, case_id)
+                    if (
+                        latest_job is not None
+                        and latest_job["state"] == "partial_failed"
+                    ):
+                        if needed:
+                            pending_row = self._upsert_pending_snapshot_tx(
+                                connection,
+                                case_id,
+                                case,
+                                binding,
+                                entries,
+                                digest,
+                                trigger_type,
+                            )
+                        pending_public = self._public_snapshot(dict(pending_row))
+                        snapshot_public = (
+                            self._public_snapshot(dict(latest_snapshot))
+                            if latest_snapshot is not None
+                            else None
+                        )
+                        if snapshot_public is not None:
+                            snapshot_public = dict(snapshot_public)
+                            snapshot_public["pending_snapshot"] = pending_public
+                        job_public = self._public_job(
+                            dict(latest_job), connection=connection
+                        )
+                        self._cond.notify_all()
+                        return snapshot_public, job_public, pending_public
+                    waiting_paused = (
+                        latest_job is not None
+                        and latest_job["state"] == "paused"
+                        and latest_job["snapshot_id"] is None
+                    )
+                    release_ready = (
+                        latest_job is None
+                        or latest_job["state"] == "completed"
+                    )
+                    if not waiting_paused:
+                        if release_ready and needed:
+                            pending_row = self._upsert_pending_snapshot_tx(
+                                connection,
+                                case_id,
+                                case,
+                                binding,
+                                entries,
+                                digest,
+                                trigger_type,
+                            )
+                            now = utc_now()
+                            promoted = self._promote_pending_snapshot_tx(
+                                connection, case_id, now
+                            )
+                            if promoted is not None:
+                                promoted_snapshot = connection.execute(
+                                    "SELECT * FROM snapshots WHERE snapshot_id = ?",
+                                    (promoted[0],),
+                                ).fetchone()
+                                promoted_job = connection.execute(
+                                    "SELECT * FROM jobs WHERE job_id = ?",
+                                    (promoted[1],),
+                                ).fetchone()
+                                self._cond.notify_all()
+                                return (
+                                    self._public_snapshot(dict(promoted_snapshot)),
+                                    self._public_job(
+                                        dict(promoted_job),
+                                        connection=connection,
+                                    ),
+                                    None,
+                                )
+                        pending_public = self._public_snapshot(dict(pending_row))
+                        snapshot_public = (
+                            self._public_snapshot(dict(latest_snapshot))
+                            if latest_snapshot is not None
+                            else None
+                        )
+                        if snapshot_public is not None:
+                            snapshot_public = dict(snapshot_public)
+                            snapshot_public["pending_snapshot"] = pending_public
+                        job_public = (
+                            self._public_job(dict(latest_job), connection=connection)
+                            if latest_job is not None
+                            else None
+                        )
+                        self._cond.notify_all()
+                        return snapshot_public, job_public, pending_public
+
+                waiting_job = connection.execute(
+                    "SELECT * FROM jobs WHERE case_id = ? AND snapshot_id IS NULL "
+                    "AND state IN ('waiting_material', 'paused') "
+                    "ORDER BY rowid DESC LIMIT 1",
+                    (case_id,),
+                ).fetchone()
+                preserve_paused = (
+                    waiting_job is not None and waiting_job["state"] == "paused"
+                )
+                if preserve_paused:
+                    eligible = [
+                        item
+                        for item in entries
+                        if item.get("scan_status") == "completed"
+                    ]
+                    if not eligible:
+                        pending_row = self._pending_snapshot_row(connection, case_id)
+                        pending_public = (
+                            self._public_snapshot(dict(pending_row))
+                            if pending_row is not None
+                            else None
+                        )
+                        snapshot_public = (
+                            self._public_snapshot(dict(latest_snapshot))
+                            if latest_snapshot is not None
+                            else None
+                        )
+                        if snapshot_public is not None and pending_public is not None:
+                            snapshot_public = dict(snapshot_public)
+                            snapshot_public["pending_snapshot"] = pending_public
+                        job_public = self._public_job(
+                            dict(waiting_job), connection=connection
+                        )
+                        self._cond.notify_all()
+                        return snapshot_public, job_public, pending_public
+                snapshot_id, job_id = self._create_snapshot_and_job_tx(
+                    connection,
+                    case_id,
+                    case,
+                    binding,
+                    entries,
+                    digest,
+                    trigger_type=trigger_type,
+                    missing_snapshot_job=waiting_job,
+                    preserve_paused=preserve_paused,
+                )
+                snapshot_row = connection.execute(
+                    "SELECT * FROM snapshots WHERE snapshot_id = ?", (snapshot_id,)
+                ).fetchone()
+                job_row = connection.execute(
+                    "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+                ).fetchone()
+                self._cond.notify_all()
+                return (
+                    self._public_snapshot(dict(snapshot_row)),
+                    self._public_job(dict(job_row), connection=connection),
+                    None,
+                )
+
+    def start_for_case(self, case_id):
+        snapshot, job, pending = self._sync_or_start(case_id, "needed")
+        if job is None or job.get("state") != "paused":
+            return job
+        if job.get("pause_reason") != "needed_cancelled":
+            return job
+        with self._cond:
+            restored_job = None
+            with self.storage.transaction() as connection:
+                fresh_job = connection.execute(
+                    "SELECT * FROM jobs WHERE job_id = ?", (job["job_id"],)
+                ).fetchone()
+                if fresh_job is None:
+                    return job
+                decision = self._decision_tx(connection, fresh_job, "restore")
+                if decision["allowed"]:
+                    now = utc_now()
+                    connection.execute(
+                        "UPDATE jobs SET state = 'queued', pause_reason = NULL, "
+                        "cancel_requested = 0, updated_at = ? WHERE job_id = ?",
+                        (now, fresh_job["job_id"]),
+                    )
+                    self._refresh_job_tx(connection, fresh_job["job_id"], now)
+                    restored = connection.execute(
+                        "SELECT * FROM jobs WHERE job_id = ?",
+                        (fresh_job["job_id"],),
+                    ).fetchone()
+                    restored_job = self._public_job(
+                        dict(restored), connection=connection
+                    )
+                else:
+                    restored_job = self._public_job(
+                        dict(fresh_job), connection=connection
+                    )
+                self._cond.notify_all()
+            if restored_job is not None:
+                return restored_job
+        return job
+
+    def cancel_for_case(self, case_id):
+        self._require_can_edit(case_id)
+        with self._cond:
+            with self.storage.transaction() as connection:
+                job = connection.execute(
+                    "SELECT * FROM jobs WHERE case_id = ? ORDER BY rowid DESC LIMIT 1",
+                    (case_id,),
+                ).fetchone()
+                if job is None:
+                    return None
+                now = utc_now()
+                if job["state"] in (
+                    "queued",
+                    "running",
+                    "paused",
+                    "waiting_material",
+                ):
+                    connection.execute(
+                        "UPDATE jobs SET state = 'paused', pause_reason = 'needed_cancelled', "
+                        "cancel_requested = 1, updated_at = ? WHERE job_id = ?",
+                        (now, job["job_id"]),
+                    )
+                    job = connection.execute(
+                        "SELECT * FROM jobs WHERE job_id = ?", (job["job_id"],)
+                    ).fetchone()
+                self._cond.notify_all()
+                return self._public_job(dict(job), connection=connection)
+
+    def sync_case(self, case_id):
+        snapshot, job, pending = self._sync_or_start(case_id, "sync")
+        return {
+            "snapshot": snapshot,
+            "job": job,
+            "pending_snapshot": pending,
+        }
+
+    def get_job(self, job_id):
+        with self.storage.reader() as connection:
+            job = connection.execute(
+                "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            if job is None:
+                raise ProcessingNotFound("任务不存在: %s" % job_id)
+            units = connection.execute(
+                "SELECT * FROM units WHERE job_id = ? ORDER BY seq", (job_id,)
+            ).fetchall()
+            return {
+                "job": self._public_job(dict(job), connection=connection),
+                "units": [self._public_unit(dict(unit)) for unit in units],
+            }
+
+    def _pause_job(self, job_id, reason, actor=None, actor_source=None):
+        with self._cond:
+            with self.storage.transaction() as connection:
+                job = connection.execute(
+                    "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+                ).fetchone()
+                if job is None:
+                    raise ProcessingNotFound("任务不存在: %s" % job_id)
+                self._require_can_edit(job["case_id"])
+                now = utc_now()
+                if job["state"] in ("queued", "running", "waiting_material"):
+                    connection.execute(
+                        "UPDATE jobs SET state = 'paused', pause_reason = ?, "
+                        "cancel_requested = 0, updated_at = ? WHERE job_id = ?",
+                        (reason, now, job_id),
+                    )
+                self._log_operation_tx(
+                    connection,
+                    "job.pause",
+                    job["case_id"],
+                    "job",
+                    job_id,
+                    actor,
+                    actor_source,
+                    detail={"pause_reason": reason},
+                )
+                self._cond.notify_all()
+            return self.get_job(job_id)
+
+    def pause_job(self, job_id, actor=None, actor_source=None):
+        return self._pause_job(
+            job_id, "paused_by_user", actor=actor, actor_source=actor_source
+        )
+
+    def resume_job(self, job_id, actor=None, actor_source=None):
+        with self._cond:
+            with self.storage.transaction() as connection:
+                job = connection.execute(
+                    "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+                ).fetchone()
+                if job is None:
+                    raise ProcessingNotFound("任务不存在: %s" % job_id)
+                self._require_can_edit(job["case_id"])
+                decision = self._decision_tx(connection, job, "resume")
+                if not decision["allowed"]:
+                    self._raise_blocked(decision)
+                if not decision.get("noop"):
+                    now = utc_now()
+                    connection.execute(
+                        "UPDATE jobs SET state = 'queued', pause_reason = NULL, "
+                        "cancel_requested = 0, updated_at = ? WHERE job_id = ?",
+                        (now, job_id),
+                    )
+                    self._refresh_job_tx(connection, job_id, now)
+                self._log_operation_tx(
+                    connection,
+                    "job.resume",
+                    job["case_id"],
+                    "job",
+                    job_id,
+                    actor,
+                    actor_source,
+                )
+                self._cond.notify_all()
+            return self.get_job(job_id)
+
+    def retry_job(self, job_id, actor=None, actor_source=None):
+        try:
+            with self._cond:
+                with self.storage.transaction() as connection:
+                    job = connection.execute(
+                        "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+                    ).fetchone()
+                    if job is None:
+                        raise ProcessingNotFound("任务不存在: %s" % job_id)
+                    self._require_can_edit(job["case_id"])
+                    units = connection.execute(
+                        "SELECT * FROM units WHERE job_id = ? ORDER BY seq", (job_id,)
+                    ).fetchall()
+                    decision = self._decision_tx(
+                        connection, job, "retry", units=units
+                    )
+                    if not decision["allowed"]:
+                        self._raise_blocked(decision)
+                    if not decision.get("noop"):
+                        now = utc_now()
+                        cursor = connection.execute(
+                            "UPDATE snapshots SET state = 'fixed', active = 1, "
+                            "closed_at = NULL WHERE snapshot_id = ? "
+                            "AND state = 'closed' AND active = 0",
+                            (job["snapshot_id"],),
+                        )
+                        if cursor.rowcount != 1:
+                            raise ProcessingConflict(
+                                "snapshot_conflict",
+                                "快照状态已变化，无法重新激活",
+                            )
+                        connection.execute(
+                            "UPDATE units SET state = 'pending', error_code = NULL, "
+                            "error_message = NULL, finished_at = NULL, started_at = NULL, "
+                            "updated_at = ? WHERE job_id = ? AND state IN ('failed', 'skipped')",
+                            (now, job_id),
+                        )
+                        connection.execute(
+                            "UPDATE units SET state = 'pending', error_code = NULL, "
+                            "error_message = NULL, finished_at = NULL, started_at = NULL, "
+                            "updated_at = ? WHERE job_id = ? AND kind = 'build' "
+                            "AND state IN ('completed', 'failed', 'skipped')",
+                            (now, job_id),
+                        )
+                        connection.execute(
+                            "UPDATE jobs SET state = 'queued', pause_reason = NULL, "
+                            "cancel_requested = 0, error_summary = NULL, current_unit = NULL, "
+                            "updated_at = ? WHERE job_id = ?",
+                            (now, job_id),
+                        )
+                        self._refresh_job_tx(connection, job_id, now)
+                    self._log_operation_tx(
+                        connection,
+                        "job.retry",
+                        job["case_id"],
+                        "job",
+                        job_id,
+                        actor,
+                        actor_source,
+                    )
+                    self._cond.notify_all()
+        except sqlite3.IntegrityError:
+            raise ProcessingConflict(
+                "snapshot_conflict", "案件已有活动快照，无法重新激活旧快照"
+            )
+        return self.get_job(job_id)
+
+    # ------------------------------------------------------------------
+    # Results / review / export
+    # ------------------------------------------------------------------
+    def _find_revision_row(self, connection, case_id, revision):
+        if revision in (None, "", "latest"):
+            return connection.execute(
+                "SELECT * FROM revisions WHERE case_id = ? AND status != 'superseded' "
+                "ORDER BY rowid DESC LIMIT 1",
+                (case_id,),
+            ).fetchone()
+        return connection.execute(
+            "SELECT * FROM revisions WHERE revision_id = ? AND case_id = ?",
+            (revision, case_id),
+        ).fetchone()
+
+    def get_tables(self, case_id, revision="latest"):
+        with self.storage.reader() as connection:
+            row = self._find_revision_row(connection, case_id, revision)
+        if row is None:
+            raise ProcessingNotFound("没有可用的两表修订")
+        structured = _json_loads(row["structured_json"], {}) or {}
+        notes = _json_loads(row["notes_json"], []) or []
+        if row["status"] == "sealed":
+            notes = [note for note in notes if note != "批次候选，等待人工复核"]
+            notes.append("本批次已复核定稿")
+        return {
+            "revision_id": row["revision_id"],
+            "status": row["status"],
+            "sealed": bool(row["sealed"]),
+            "people": structured.get("people", []),
+            "events": structured.get("events", []),
+            "notes": notes,
+            "reviewer": row["reviewer"],
+            "reviewed_at": row["reviewed_at"],
+            "job_id": row["job_id"],
+            "snapshot_id": row["snapshot_id"],
+            "created_at": row["created_at"],
+        }
+
+    def review_revision(
+        self, revision_id, reviewer, confirmation, actor=None, actor_source=None
+    ):
+        with self._cond:
+            with self.storage.transaction() as connection:
+                row = connection.execute(
+                    "SELECT * FROM revisions WHERE revision_id = ?", (revision_id,)
+                ).fetchone()
+                if row is None:
+                    raise ProcessingNotFound("修订不存在: %s" % revision_id)
+                self._require_can_edit(row["case_id"])
+                if not isinstance(reviewer, str) or not reviewer.strip():
+                    raise ProcessingValidationError("复核人不能为空")
+                valid_confirmation = False
+                confirmation_value = None
+                if confirmation is True or confirmation == 1:
+                    valid_confirmation = True
+                    confirmation_value = "true"
+                elif isinstance(confirmation, str):
+                    text = confirmation.strip()
+                    if text and text.lower() not in ("false", "0", "no", "否"):
+                        valid_confirmation = True
+                        confirmation_value = text
+                    else:
+                        confirmation_value = text
+                if not valid_confirmation:
+                    raise ProcessingValidationError("需要明确的复核确认")
+                if int(row["sealed"] or 0) == 1 or row["status"] == "sealed":
+                    raise ProcessingConflict(
+                        "revision_already_sealed", "修订已封存，不能重复复核"
+                    )
+                if row["status"] == "superseded":
+                    raise ProcessingConflict(
+                        "revision_superseded", "修订已被新候选替代，不能复核"
+                    )
+                if row["status"] != "candidate":
+                    raise ProcessingConflict(
+                        "revision_not_candidate", "当前修订不是候选，不能复核"
+                    )
+                now = utc_now()
+                cursor = connection.execute(
+                    "UPDATE revisions SET status = 'sealed', sealed = 1, "
+                    "reviewer = ?, reviewed_at = ?, confirmation = ?, updated_at = ? "
+                    "WHERE revision_id = ? AND status = 'candidate' AND sealed = 0",
+                    (
+                        reviewer.strip(),
+                        now,
+                        confirmation_value,
+                        now,
+                        revision_id,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise ProcessingConflict(
+                        "revision_state_conflict", "修订状态已变化，无法封存"
+                    )
+                self._log_operation_tx(
+                    connection,
+                    "revision.review",
+                    row["case_id"],
+                    "revision",
+                    revision_id,
+                    actor,
+                    actor_source,
+                    detail={"reviewer": reviewer.strip()},
+                )
+                self._cond.notify_all()
+                return {
+                    "revision_id": revision_id,
+                    "status": "sealed",
+                    "sealed": True,
+                }
+
+    def get_export(self, case_id, revision="latest", actor=None, actor_source=None):
+        # Export is a read/egress path. MVP default: any visible existing case
+        # may export a sealed revision; can_edit is not required. Log the action.
+        self._case_for_permission(case_id)
+        with self.storage.reader() as connection:
+            row = self._find_revision_row(connection, case_id, revision)
+        if row is None:
+            raise ProcessingNotFound("没有可导出的两表修订")
+        if row["status"] != "sealed" or int(row["sealed"] or 0) != 1:
+            raise ProcessingConflict(
+                "revision_not_sealed",
+                "当前修订尚未复核封存，不能导出确认版",
+            )
+        markdown_path = row["markdown_path"]
+        if markdown_path and Path(markdown_path).exists():
+            markdown = Path(markdown_path).read_text(encoding="utf-8")
+        else:
+            markdown = row["markdown"]
+        filename = "%s-%s.md" % (case_id, row["revision_id"])
+        with self.storage.transaction() as connection:
+            self._log_operation_tx(
+                connection,
+                "case.export",
+                case_id,
+                "case",
+                case_id,
+                actor,
+                actor_source,
+                detail={"revision_id": row["revision_id"], "filename": filename},
+            )
+        return {
+            "revision_id": row["revision_id"],
+            "status": row["status"],
+            "markdown": markdown,
+            "filename": filename,
+        }
+
+    def _case_summary_for_connection(self, connection, case_id):
+        job = self._latest_job_for_case(connection, case_id)
+        revision = self._find_revision_row(connection, case_id, "latest")
+        job_public = (
+            self._public_job(dict(job), connection=connection)
+            if job is not None
+            else None
+        )
+        return {
+            "job": job_public,
+            "result": {
+                "revision_id": revision["revision_id"],
+                "status": revision["status"],
+                "sealed": bool(revision["sealed"]),
+                "created_at": revision["created_at"],
+                "reviewer": revision["reviewer"],
+            }
+            if revision is not None
+            else None,
+        }
+
+    def get_case_summary(self, case_id):
+        """固定查询契约：单案最新任务与结果摘要（一个连接/事务内完成）。"""
+        with self.storage.reader() as connection:
+            return self._case_summary_for_connection(connection, case_id)
+
+    def get_case_summaries(self, case_ids):
+        """固定查询契约：一页案件在一个只读连接内批量查询摘要。"""
+        ordered = []
+        for case_id in case_ids or ():
+            key = str(case_id)
+            if key not in ordered:
+                ordered.append(key)
+        if not ordered:
+            return {}
+        with self.storage.reader() as connection:
+            return {
+                case_id: self._case_summary_for_connection(connection, case_id)
+                for case_id in ordered
+            }
+
+    def get_case_status(self, case_id):
+        """兼容薄包装；新调用方使用 get_case_summary。"""
+        return self.get_case_summary(case_id)
+
+    def get_latest_job_for_case(self, case_id):
+        with self.storage.reader() as connection:
+            job = self._latest_job_for_case(connection, case_id)
+            return (
+                self._public_job(dict(job), connection=connection)
+                if job is not None
+                else None
+            )
+
+    def get_latest_result_for_case(self, case_id):
+        with self.storage.reader() as connection:
+            revision = self._find_revision_row(connection, case_id, "latest")
+        if revision is None:
+            return None
+        return {
+            "revision_id": revision["revision_id"],
+            "status": revision["status"],
+            "sealed": bool(revision["sealed"]),
+            "created_at": revision["created_at"],
+            "reviewer": revision["reviewer"],
+        }
+
+
+_service_lock = threading.RLock()
+_service_instance = None
+_service_instance_is_default = False
+_service_instance_fingerprint = None
+
+
+def processing_autostart_enabled():
+    auto_setting = os.environ.get(
+        "CASE_FACT_PROCESSING_AUTOSTART", "1"
+    ).strip().lower()
+    return auto_setting not in ("0", "false", "no", "off")
+
+
+def get_processing_service():
+    global _service_instance, _service_instance_is_default
+    global _service_instance_fingerprint
+    with _service_lock:
+        current_settings = get_settings()
+        fingerprint = current_settings.configuration_fingerprint()
+        if (
+            _service_instance_is_default
+            and _service_instance is not None
+            and _service_instance_fingerprint != fingerprint
+        ):
+            reset_processing_service()
+        if _service_instance is None:
+            # 不在任意调用点隐式启动 worker；生命周期/测试显式 start_worker。
+            _service_instance = ProcessingService(
+                start_worker=False, settings=current_settings
+            )
+            _service_instance_is_default = True
+            _service_instance_fingerprint = fingerprint
+        return _service_instance
+
+
+def start_processing_service():
+    """应用生命周期启动入口：唯一默认服务 + 按 AUTOSTART 启动 worker。"""
+    if not processing_autostart_enabled():
+        return None
+    service = get_processing_service()
+    starter = getattr(service, "start_worker", None)
+    if callable(starter):
+        starter()
+    return service
+
+
+def get_existing_processing_service():
+    """返回已存在的单例（不创建、不产生任何 DB/线程副作用）。"""
+    with _service_lock:
+        return _service_instance
+
+
+def get_injected_processing_service():
+    """仅返回显式 set_processing_service 注入的实例，不创建默认单例。"""
+    with _service_lock:
+        if _service_instance is not None and not _service_instance_is_default:
+            return _service_instance
+        return None
+
+
+def get_processing_query():
+    """构造只读查询层；不实例化可写服务单例，不创建/迁移/恢复 DB。"""
+    from .query import ProcessingQuery
+
+    with _service_lock:
+        injected = (
+            _service_instance
+            if _service_instance is not None and not _service_instance_is_default
+            else None
+        )
+        db_path = getattr(injected, "db_path", None) if injected is not None else None
+    settings = get_settings()
+    return ProcessingQuery(db_path=db_path, settings=settings)
+
+
+def set_processing_service(service):
+    global _service_instance, _service_instance_is_default
+    global _service_instance_fingerprint
+    with _service_lock:
+        _service_instance = service
+        _service_instance_is_default = False
+        _service_instance_fingerprint = None
+
+
+def reset_processing_service():
+    global _service_instance, _service_instance_is_default
+    global _service_instance_fingerprint
+    with _service_lock:
+        service = _service_instance
+        _service_instance = None
+        _service_instance_is_default = False
+        _service_instance_fingerprint = None
+    if service is not None:
+        try:
+            service.shutdown()
+        except Exception:
+            pass

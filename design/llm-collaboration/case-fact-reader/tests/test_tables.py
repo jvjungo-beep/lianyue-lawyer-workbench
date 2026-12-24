@@ -1,0 +1,69 @@
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from tables import render_records, validate_report_text, unique
+
+
+class Tables(unittest.TestCase):
+    def setUp(self):
+        self.data = json.loads((ROOT/"assets/example.json").read_text(encoding="utf-8"))
+        self.text = (ROOT/"assets/source.txt").read_text(encoding="utf-8")
+        self.report = render_records(self.data, self.text)
+
+    def test_both_tables(self):
+        self.assertEqual(validate_report_text(self.report), [5, 8])
+        for part in self.report.split("## 案情大事记"):
+            for term in ("X27", "退回", "6月9日", "F 银行结果第1行"):
+                self.assertIn(term, part)
+
+    def test_empty_or_broken(self):
+        for bad in ("", "## 人物关系表\n## 案情大事记", self.report.split("## 案情")[0],
+                    self.report+"| 1 | 2 | 3 | 4 | 5 |", self.report+"| 1 | 2 | 3 | |",
+                    self.report+"| 1 | 2 | 3 | 同上 |"):
+            with self.subTest(bad=bad[-25:]), self.assertRaises(ValueError):
+                validate_report_text(bad)
+
+    def test_quote(self):
+        with self.assertRaises(ValueError):
+            render_records(self.data, self.text.replace("X27", "X72"))
+
+    def test_person(self):
+        del self.data["people"]["L"]
+        with self.assertRaises(ValueError):
+            render_records(self.data)
+
+    def test_source(self):
+        del self.data["sources"]["F"]
+        with self.assertRaises(ValueError):
+            render_records(self.data)
+
+    def test_action(self):
+        self.data["events"][2]["actions"]["Y"]["refs"] = ["A"]
+        with self.assertRaises(ValueError):
+            render_records(self.data)
+
+    def test_duplicate_key(self):
+        with self.assertRaises(ValueError):
+            json.loads('{"a":1,"a":2}', object_pairs_hook=unique)
+
+    def test_escape(self):
+        self.data["events"][0]["detail"] = 'a|b\nc<d'
+        self.assertIn('a\\|b<br>c&lt;d', render_records(self.data))
+
+    def test_multi_location(self):
+        self.data["sources"]["D"] = [{"locator":"D 14:02","quote":"两张掉漆，请换。"},
+                                     {"locator":"D 14:05","quote":"明天安排人看看。"}]
+        result = render_records(self.data, self.text)
+        self.assertIn("D 14:02；D 14:05", result)
+        self.data["sources"]["D"][1]["quote"] = "明天一定换货"
+        with self.assertRaises(ValueError):
+            render_records(self.data, self.text)
+
+    def test_inferred_year(self):
+        self.data["events"][1]["time"] = "2026年6月7日"
+        with self.assertRaisesRegex(ValueError, "年份|年依据"):
+            render_records(self.data)
