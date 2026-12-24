@@ -198,3 +198,25 @@ export function controlledBackupFilePath(file: File): string {
   if (typeof candidate !== 'string') return '';
   return /^(?:\/|[A-Za-z]:[\\/])/.test(candidate) ? candidate : '';
 }
+
+const VERIFIED_BACKUP_SESSION_KEY = 'litigation.team-collab.verified-backup.v1';
+
+/** 本标签页仅记录验包 ID 与范围，不保存正文、路径或恢复凭据。 */
+export function rememberVerifiedBackupScope(input: {
+  backupId: string; caseIds?: string[]; unassignedLogIds?: string[];
+}): void {
+  try {
+    sessionStorage.setItem(VERIFIED_BACKUP_SESSION_KEY, JSON.stringify({
+      backupId: input.backupId, caseIds: input.caseIds || [], unassignedLogIds: input.unassignedLogIds || []
+    }));
+  } catch { /* 会话不可用时仍由服务端按 backupId 验权 */ }
+}
+
+export function verifiedBackupIdForCase(caseId: string): string | undefined {
+  try {
+    const raw = sessionStorage.getItem(VERIFIED_BACKUP_SESSION_KEY);
+    if (!raw) return undefined;
+    const value = JSON.parse(raw) as { backupId?: string; caseIds?: string[] };
+    return value.backupId && value.caseIds?.includes(caseId) ? value.backupId : undefined;
+  } catch { return undefined; }
+}

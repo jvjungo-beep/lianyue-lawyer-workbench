@@ -5,6 +5,7 @@ import { getDb } from '../../db.js';
 import { ensureCollabLocalSchema } from './localStore.js';
 import { readRemoteCollabConfig } from './remoteConfig.js';
 import { remoteCollabRequest } from './remoteClient.js';
+import { portableCase } from './cases.js';
 import type {
   LogBackupLogInput,
   LogBackupSnapshot,
@@ -188,9 +189,10 @@ async function teamSnapshot(request: LogBackupSnapshotRequest): Promise<LogBacku
   const db = getDb();
   const plan = readPlan(db, request.planId);
   if (plan.source !== 'team' || plan.subjectId !== request.subjectId) throw new Error('团队备份主体与预览不一致');
+  const centralCaseIds = request.scope.caseIds.map(caseId => portableCase(caseId));
   const firstQuery = new URLSearchParams({
     purpose: 'log_backup',
-    caseIds: request.scope.caseIds.join(','),
+    caseIds: centralCaseIds.join(','),
     unassignedLogIds: request.scope.unassignedLogIds.join(',')
   });
   const pages: Array<{ snapshotId: string; nextPageToken?: string; watermark: number; epoch: number; authzVersion: number; items: CentralBackupProjection[] }> = [];

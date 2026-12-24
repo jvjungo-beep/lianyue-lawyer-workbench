@@ -25,7 +25,9 @@ import {
   normalizeLogBackupJob,
   readRevisionConflict,
   reuseLogOperation,
-  shouldDiscardSubmittedDraft
+  shouldDiscardSubmittedDraft,
+  rememberVerifiedBackupScope,
+  verifiedBackupIdForCase
 } from './caseLogRecovery';
 import { groupTeamTodosByAssignee, teamTodoColumnKey } from './teamTodo';
 
@@ -186,4 +188,14 @@ test('操作回查只认 committed，processing/not_found 都不能伪装成功'
   assert.equal(isCommittedOperation({ operationId: 'op', state: 'committed' }), true);
   assert.equal(isCommittedOperation({ operationId: 'op', state: 'processing' }), false);
   assert.equal(isCommittedOperation({ operationId: 'op', state: 'not_found' }), false);
+});
+
+test('验包 ID 只绑定明确案件范围，不保存正文路径或凭据', () => {
+  rememberVerifiedBackupScope({ backupId: 'backup-a', caseIds: ['case-a'] });
+  assert.equal(verifiedBackupIdForCase('case-a'), 'backup-a');
+  assert.equal(verifiedBackupIdForCase('case-b'), undefined);
+  const stored = sessionStorage.getItem('litigation.team-collab.verified-backup.v1') || '';
+  assert.equal(stored.includes('正文'), false);
+  assert.equal(stored.includes('/private/'), false);
+  assert.equal(stored.includes('password'), false);
 });

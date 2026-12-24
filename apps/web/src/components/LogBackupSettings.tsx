@@ -2,8 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { FileCheck2, HardDrive, Loader2, RefreshCw, Search, ShieldCheck } from 'lucide-react';
 import type { CollabSyncStatus, LogBackupJob } from '@litigation/shared';
 import { api } from '../api';
-import type { LogBackupVerification } from '../api/teamCollab';
-import { backupStateLabel, controlledBackupFilePath, normalizeLogBackupJob } from '../caseLogRecovery';
+import type { LogBackupVerification, VerifiedBackupSource } from '../api/teamCollab';
+import { backupStateLabel, controlledBackupFilePath, normalizeLogBackupJob, rememberVerifiedBackupScope } from '../caseLogRecovery';
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -31,6 +31,7 @@ export function LogBackupSettings({ onNotify }: { onNotify?: (message: string) =
   const [password, setPassword] = useState('');
   const [verifying, setVerifying] = useState(false);
   const [verification, setVerification] = useState<LogBackupVerification | null>(null);
+  const [sources, setSources] = useState<VerifiedBackupSource[]>([]);
   const [error, setError] = useState('');
 
   async function loadStatus() {
@@ -38,7 +39,11 @@ export function LogBackupSettings({ onNotify }: { onNotify?: (message: string) =
     try { setStatus(await api.getCollabStatus()); }
     catch (err) { setStatusError(`协作状态读取失败：${errorText(err)}`); }
   }
-  useEffect(() => { void loadStatus(); }, []);
+  async function loadSources() {
+    try { setSources((await api.listVerifiedBackupSources()).sources); }
+    catch { /* 状态读取失败不伪造为空包 */ }
+  }
+  useEffect(() => { void loadStatus(); void loadSources(); }, []);
 
   async function queryJob() {
     if (!jobId.trim() || querying) return;
@@ -74,6 +79,10 @@ export function LogBackupSettings({ onNotify }: { onNotify?: (message: string) =
     try {
       const result = await api.verifyLogBackup({ approved: true, filePath: filePath.trim(), password });
       setVerification(result);
+      rememberVerifiedBackupScope({
+        backupId: result.backupId, caseIds: result.caseIds, unassignedLogIds: result.unassignedLogIds
+      });
+      await loadSources();
       setPassword('');
       onNotify?.('本机日志包已在隔离环境验证；未上传整包、未写业务库');
     } catch (err) {
@@ -102,6 +111,16 @@ export function LogBackupSettings({ onNotify }: { onNotify?: (message: string) =
         {job && <JobSummary job={job} />}
       </div>
     </div>
+
+    {sources.length > 0 && <div className="mt-3 rounded-md border border-slate-200 p-3 text-[11px]" aria-label="本机验包记录">
+      <strong>本机验包记录（不含包内正文）</strong>
+      {sources.map(source => <div key={source.backupId} className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
+        <span className="break-all font-mono">{source.backupId} · {source.source === 'team' ? '团队' : '仅本机'} · {source.caseIds.length} 案 · {source.requiresReverify ? '需重新验包' : '本会话已验包'}</span>
+        <button type="button" className="btn-secondary px-2 py-1 cursor-pointer" onClick={() => {
+          setFilePath(source.filePath); setFileName(source.filePath.split('/').pop() || ''); setPathApproved(false); setVerification(null);
+        }}>选择记录并复核</button>
+      </div>)}
+    </div>}
 
     <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 p-3">
       <div className="flex items-center gap-2 text-xs font-medium text-slate-700"><FileCheck2 className="h-3.5 w-3.5" />选择本机包并隔离验证</div>

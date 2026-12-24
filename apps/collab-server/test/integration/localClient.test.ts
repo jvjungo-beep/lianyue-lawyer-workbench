@@ -64,7 +64,8 @@ describe('local 3090 client + HTTP + real central PostgreSQL + real SQLite', { t
       identity: await loadLocal('caseIdentity.ts'),
       todo: await loadLocal('modules/teamCollab/remoteTodoService.ts'),
       daily: await loadLocal('modules/teamCollab/remoteDailyService.ts'),
-      dailyLocal: await loadLocal('caseLogService.ts')
+      dailyLocal: await loadLocal('caseLogService.ts'),
+      backup: await loadLocal('modules/teamCollab/logBackupRuntime.ts')
     };
     dbA = new DatabaseSync(':memory:');
     dbB = new DatabaseSync(':memory:');
@@ -219,5 +220,36 @@ describe('local 3090 client + HTTP + real central PostgreSQL + real SQLite', { t
     assert.equal(local.dailyLocal.listPendingDailyCaseLogs().some((batch: any) => batch.id === batchId), false);
     await local.sync.syncRemoteCollab(db);
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM remote_log_cache WHERE json_extract(payload_json,'$.sourceDailyItemId') IS NOT NULL").get()?.n >= 1, true);
+  });
+
+  test('real central team backup returns sequence and produces a verified encrypted package', async () => {
+    configure(0);
+    const db = local.db.getDb();
+    process.env.TEAM_COLLAB_BACKUP_ROOT = path.join(sandbox, 'central-team-backups');
+    await local.sync.syncRemoteCollab(db);
+    const plan = await local.backup.createLogBackupPlan({
+      scope: 'team', caseIds: ['local-domain-case'], destinationId: 'central-real-team-backup'
+    });
+    assert.ok(plan.entryCount >= 1);
+    const password = 'synthetic-central-backup-password';
+    let job = await local.backup.startLogBackup({
+      operationId: 'central-real-team-backup', planId: plan.planId, scope: 'team',
+      caseIds: ['local-domain-case'], destinationId: plan.destinationId, password
+    });
+    for (let count = 0; count < 200 && !['verified', 'failed'].includes(job.state); count += 1) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      job = await local.backup.getLogBackupJob(job.jobId);
+    }
+    assert.equal(job.state, 'verified', job.error || job.failureReason);
+    const filePath = job.result?.filePath || job.location;
+    assert.equal(fs.existsSync(filePath), true);
+    const verified = await local.backup.verifySelectedLogBackup({ filePath, password });
+    assert.equal(verified.source, 'team');
+    assert.ok(verified.counts.logCount >= 1);
+    for (const log of verified.logs) {
+      assert.equal(log.versions.length, log.currentRevision);
+      for (const version of log.versions) assert.ok(Number(version.sequence) >= 1);
+    }
+    assert.equal(local.backup.listVerifiedBackupSources()[0].requiresReverify, false);
   });
 });

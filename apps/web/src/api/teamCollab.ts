@@ -99,6 +99,16 @@ export interface VerifyLogBackupInput {
   password: string;
 }
 
+export interface VerifiedBackupSource {
+  backupId: string;
+  filePath: string;
+  source: CollabScope;
+  caseIds: string[];
+  unassignedLogIds: string[];
+  verifiedAt: string;
+  requiresReverify: boolean;
+}
+
 export interface LogBackupVerification {
   backupId: string;
   verifiedAt?: string;
@@ -250,6 +260,7 @@ export const teamCollabApi = {
     const response = await req<LogBackupJob | { job: LogBackupJob }>(`/api/team-collab/log-backups/${encodeURIComponent(jobId)}`);
     return 'job' in response ? response.job : response;
   },
+  listVerifiedBackupSources: () => req<{ sources: VerifiedBackupSource[] }>('/api/team-collab/log-backups/verified-sources'),
   verifyLogBackup: async (input: VerifyLogBackupInput): Promise<LogBackupVerification> => {
     const response = await req<LogBackupVerification | { verification: LogBackupVerification } | { backup: LogBackupVerification }>(
       '/api/team-collab/log-backups/verify', jsonRequest('POST', input)

@@ -15,7 +15,7 @@ const { runtimeConfig } = await import('../config.js');
 const { closeDb, getDb, saveCaseRow } = await import('../db.js');
 const { createLawyer } = await import('../lawyerService.js');
 const { addCaseLog, updateCaseLog } = await import('../caseLogService.js');
-const { createLogBackupPlan, getLogBackupJob, startLogBackup, verifySelectedLogBackup } = await import('../modules/teamCollab/logBackupRuntime.js');
+const { createLogBackupPlan, getLogBackupJob, startLogBackup, verifySelectedLogBackup, listVerifiedBackupSources, resetVerifiedRestoreSourcesForTest } = await import('../modules/teamCollab/logBackupRuntime.js');
 const { createClientExportPlan, executeClientExport } = await import('../modules/teamCollab/clientExportService.js');
 const { establishLocalLogBaseline } = await import('../modules/teamCollab/localBaselineService.js');
 const { listLocalLogVersions } = await import('../modules/teamCollab/localLogVersions.js');
@@ -76,6 +76,12 @@ test('私有备份经真实任务生成、独立解密验包并复用同内容�
   updateCaseLog(caseId, logId, {
     content: '验包后误改的第二版', expectedRevision: 1, operationId: 'runtime-after-backup-edit'
   });
+  resetVerifiedRestoreSourcesForTest();
+  assert.equal(listVerifiedBackupSources()[0].requiresReverify, true);
+  await assert.rejects(createLogRestorePreview(getDb(), {
+    caseId, logId, sourceRevision: 1, expectedRevision: 2, backupId: (job as any).backupId
+  }), /重新输入独立凭据/);
+  await verifySelectedLogBackup({ filePath, password });
   const preview = await createLogRestorePreview(getDb(), {
     caseId, logId, sourceRevision: 1, expectedRevision: 2, backupId: (job as any).backupId
   });

@@ -189,7 +189,7 @@ async function loadProjections(
         SELECT v.revision, v.log_date::text AS "logDate", v.content, v.deleted,
           v.author_member_uuid AS "authorMemberUuid", v.operator_member_uuid AS "operatorMemberUuid",
           v.source_revision AS "sourceRevision", v.source_digest AS "sourceDigest",
-          v.reason, v.event_id AS "eventId", v.created_at AS "createdAt"
+          v.reason, v.event_id AS "eventId", e.seq AS "sequence", v.created_at AS "createdAt"
         FROM work_log_versions v
         JOIN collab_events e ON e.workspace_id = v.workspace_id AND e.event_id = v.event_id
         WHERE v.workspace_id = $1 AND v.log_id = $2 AND e.seq <= $3
