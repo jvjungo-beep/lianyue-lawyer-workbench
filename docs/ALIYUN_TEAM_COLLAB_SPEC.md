@@ -1,10 +1,10 @@
 # 阿里云团队协同服务实施 Spec
 
-- 文档版本　v1.3（本机日志一键导出与单条回退，随云端协作同批实施）
-- 修订日期　2026-12-21，工作台基线 v0.147，承接 Spec v1.2（d42c9d3）
+- 文档版本　v1.4（按当前团队日志实现校正迁移来源，落实版本化中央协议与隔离验收）
+- 修订日期　2026-12-24，工作台基线 v0.155，承接 Spec v1.3
 - 所属模块　模块 3「团队办案日志与多用户任务」。跨模块仅调整必要调用契约，见 §9.1。
 - 适用范围　保留本机工作台。中央只接收明确共享的日志、团队待办及必要元数据。案卷原件、个人主库、OCR、凭据和本机 3090 不对公网开放。
-- 当前状态　已对指定主机做只读预检，尚未部署协作服务、创建云资源、迁移数据或完成双机验收。§0.2 与第 1 章记录现状，其余为拟实施规则。
+- 当前状态　本轮仅获准编写代码并使用合成数据做隔离验收；不创建云资源、不部署中央服务、不迁移真实日志、不切换正式事实源。§0.2 与第 1 章记录现状，其余为拟实施规则；实际代码交付和测试结果以本轮交接文档为准。
 - 配套文档　[备份、恢复与容量验收表](ALIYUN_TEAM_COLLAB_BACKUP_CHECKLIST.md)（空白模板，仅用于实施验收）
 
 **本版决策**　单案页提供“导出客户版”和“一键导出本机备份”。误改从日志行的“版本历史”回退，误删从页头“已删除”找回。先看差异再确认，每次只给选中的一条追加新版。无需事先手工导出。桌面前端、本机 3090 后端和中央接口同批交付，见 §8.5、§9.7、§13.1 L1–L8。当前仅更新设计和验收要求。
@@ -65,15 +65,16 @@
 
 ### 1.1 当前权威数据并非完全一致
 
-以下按 v0.147 的真实存储确定迁移来源。实施前应同步核对模块 3 架构约定，保留旧存储防冲突纪律。
+以下按 v0.155 的真实存储确定迁移来源；相较旧 v0.147 基线，v0.149 已落地团队日志文件协议、稳定成员身份、outbox 和读缓存。实施前仍应再次核对模块 3 架构约定，保留旧存储防冲突纪律。
 
-1. **案件日志与每日日志** 的权威数据是本机 SQLite，主要表为 `case_logs`、`daily_case_log_batches`、`daily_case_log_items`。迁移前必须按原始数据保护这些表。
-2. **团队待办** 的权威数据是共享目录中的 `items/*.json` 与 `events/<todoId>/*.json` 不可变文件。
-3. **成员身份** 目前以目录定位。`personKey` 由本机成员目录绝对路径哈希产生，换电脑或挂载点可能变化。生产代码中尚无完整 `memberUuid`。
-4. **案件身份** 使用 `case_identity_bindings.portable_id` 和 `_案件元数据.json` 的 `caseId`（由 `portableIdFromProfile` 读取）。本机缺磁盘身份时可能回落到本机 ID，不能直接作为跨机同案依据。
-5. **读取缓存** 方面，日志没有独立远端读缓存。待办每次扫描文件物化，目录离线时没有完整历史快照缓存。
-6. **本机请求头** `X-Litigation-Workbench` 和 `X-Litigation-Direct-User` 可伪造，不能作为中央用户身份依据。
-7. **现有导出与回退**　单案 `CaseLogPanel` 的“导出 Word”调用 `POST /api/cases/:caseId/logs/export`。`caseLogExporter.ts` 生成客户 Word 并尝试生成时间线 JPG，登记在案卷内。`caseLogService.ts` 当前改写或删除原行。未提供可恢复日志包、逐版历史或已删除列表，副驾驶对话历史不能恢复办案日志。
+1. **未共享案件日志与每日日志** 的权威数据是本机 SQLite，主要表为 `case_logs`、`daily_case_log_batches`、`daily_case_log_items`。已共享日志还须同时盘点坚果云原文及修订/撤回事件，不能只读 SQLite 当前投影。
+2. **团队日志跨机交换历史** 的权威数据是成员目录中的 `logs/YYYY-MM/*.md` 与 `events/<logId>/<operationId>.json`，包含 `create/update/withdraw` 和 parent 链。`team_log_outbox` 保存本机发送状态，`team_log_cache` 保存已读远端副本；二者均需分类核对，未决内容不得当成新记录重复发布。
+3. **团队待办** 的权威数据是共享目录中的 `items/*.json` 与 `events/<todoId>/*.json` 不可变文件；本机 `todo-cache-*.json` 是离线只读快照，不是新的权威副本。
+4. **成员身份** 已使用 `.workbench-member.json`／`workbench-member.json` 中稳定 `memberUuid`，`personKey` 可由 UUID 得出；旧绝对路径哈希仍可能作为本机 alias。改名、换机或换目录不得重置 UUID，同名成员不得自动合并。
+5. **案件身份** 使用 `case_identity_bindings.portable_id` 和 `_案件元数据.json` 的 `caseId`（由 `portableIdFromProfile` 读取），另有经用户确认的 `team_case_alias`。本机缺磁盘身份时可能回落到本机 ID，不能直接作为跨机同案依据。
+6. **读取缓存** 方面，团队日志已有 SQLite `team_log_cache`，待办已有本机私有 JSON 快照；它们支持降级只读，但不能替代中央快照、授权版本和连续游标。
+7. **本机请求头** `X-Litigation-Workbench` 和 `X-Litigation-Direct-User` 可伪造，不能作为中央用户身份依据。
+8. **现有导出与回退**　单案 `CaseLogPanel` 的“导出 Word”调用 `POST /api/cases/:caseId/logs/export`。`caseLogExporter.ts` 生成客户 Word 并尝试生成时间线 JPG，登记在案卷内，目前只读取本机日志。`caseLogService.ts` 当前改写或删除原行。未提供可恢复日志包、逐版历史或已删除列表，副驾驶对话历史不能恢复办案日志。
 
 ### 1.2 可复用资产
 
@@ -587,9 +588,11 @@ deploy/aliyun-collab/
 以下项目只读盘点。
 
 - 各机 SQLite 的日志、每日批次和事项。
-- 坚果云待办 items/events。
-- 旧 personKey、目录、lawyerId。
-- 本机 caseId、portableId 和案卷元数据。
+- 坚果云团队日志 Markdown、create/update/withdraw 事件及 parent 链。
+- 本机 `team_log_outbox` 的待发送、已发布、取消或隔离状态，以及 `team_log_cache` 的已读副本；文件暂时缺失不得推断为删除。
+- 坚果云待办 items/events 与本机离线快照。
+- 旧 personKey、目录、lawyerId、稳定 `memberUuid` 和身份 aliases。
+- 本机 caseId、portableId、案卷元数据和人工确认的团队案件 alias。
 - 冲突副本、损坏 JSON、超大文件、软链、临时文件、重复 operationId、孤儿事件和无法映射项。
 
 按来源机和实体类型分别列出总数、允许共享、保留私有、隔离、重复及冲突数量与 SHA-256 摘要。每条旧记录只归入一个核对类别。含目录或身份映射的明细只存本机私有位置。Dry-run 不写中央、不改绑定、不生成案卷元数据、不删旧数据。
