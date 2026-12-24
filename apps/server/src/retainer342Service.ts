@@ -81,7 +81,9 @@ function feeDescForRequest(request: RetainerGenerateRequest, feeType: 'fixed' | 
   const amount = text(request.feeAmount);
   const upfront = text(request.upfrontFee);
   const risk = text(request.riskRate);
+  const secondInstance = text(request.secondInstanceFee);
   const description = text(request.feeDesc);
+  if (feeType !== 'fixed' && secondInstance) throw new RetainerInputError('二审阶段律师费仅适用于固定收费，请清空该字段或改选固定收费');
   if (feeType === 'fixed') {
     if (upfront || risk) throw new RetainerInputError('固定收费与风险前期金额、风险比例互斥，请清空风险字段');
     const value = amount || description;
@@ -233,7 +235,7 @@ export async function generateRetainer342Documents(request: RetainerGenerateRequ
   const letterOnly = caseType === 'civil' && Array.isArray(request.documentKinds) && request.documentKinds.length > 0 && request.documentKinds.every((kind) => kind === 'law_firm_letter');
   if (letterOnly && !court) throw new RetainerInputError('办案机关不能为空');
   const caseNo = caseType === 'legal_counsel' ? '' : resolveCaseNo(request.caseNo, row.profile.caseNumber);
-  const hasFee = [request.feeDesc, request.feeAmount, request.upfrontFee, request.riskRate].some((value) => Boolean(text(value)));
+  const hasFee = [request.feeDesc, request.feeAmount, request.upfrontFee, request.riskRate, request.secondInstanceFee].some((value) => Boolean(text(value)));
   const withoutFee = letterOnly && !hasFee;
   const feeType = normalizeFeeType(withoutFee ? 'fixed' : request.feeType, caseType);
   const feeDesc = withoutFee ? '' : feeDescForRequest(request, feeType);
@@ -270,6 +272,7 @@ export async function generateRetainer342Documents(request: RetainerGenerateRequ
       case_type: caseType, party_type: partyType ?? 'individual', plaintiff, defendant, cause, stage, case_no: caseNo,
       court, detention, legal_rep: legalRep, legal_rep_position: legalRepPosition,
       fee_type: feeType, fee_desc: feeDesc, letter_only: withoutFee,
+      second_instance_fee: text(request.secondInstanceFee),
       lawyers: lawyers.map((lawyer) => ({ name: lawyer.name, phone: lawyer.phone, title: lawyer.title })),
       parties: normalizedParties,
       client_id_no: text(request.clientIdNo), client_phone: text(request.clientPhone), client_relationship: text(request.clientRelationship),
@@ -311,7 +314,7 @@ export async function generateRetainer342Documents(request: RetainerGenerateRequ
       parties: normalizedParties,
       clientIdNo: text(request.clientIdNo) || null, clientPhone: text(request.clientPhone) || null, clientRelationship: text(request.clientRelationship) || null,
       counselStartDate: counselStartDate || null, counselEndDate: counselEndDate || null, counselTerm: counselTerm || null,
-      feeType, feeDesc: feeDesc || null, letterOnly: withoutFee,
+      feeType, feeDesc: feeDesc || null, secondInstanceFee: text(request.secondInstanceFee) || null, letterOnly: withoutFee,
       documentKinds: selectedCore.map((entry) => entry.kind),
       proceduralTemplateIds: proceduralIds,
       targetDir: targetDirInput || null

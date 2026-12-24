@@ -865,8 +865,10 @@ export interface RetainerGenerateRequest {
   proceduralTemplateIds?: string[];
   partyType?: 'individual' | 'organization';
   feeType?: 'fixed' | 'semi-risk' | 'pure-risk';
-  /** 固定收费的结构化金额文本；服务端按分核验，与 feeDesc 不得矛盾。半风险不得传此字段。 */
+  /** 固定收费的结构化金额文本（固定收费时为一审阶段律师费）；服务端按分核验，与 feeDesc 不得矛盾。半风险不得传此字段。 */
   feeAmount?: string;
+  /** 固定收费的二审阶段律师费（元文本）；仅 fixed + civil 有效。缺省时文书中留空（______）并在 pendingItems 提示。 */
+  secondInstanceFee?: string;
   upfrontFee?: string;
   riskRate?: string;
   /** 委托方：民事甲方 / 刑事签约委托人 / 常法甲方 */

@@ -48,6 +48,7 @@ function baseRequest(caseId: string): RetainerGenerateRequest {
     court: '测试人民法院',
     feeType: 'fixed' as const,
     feeAmount: '25000',
+    secondInstanceFee: '18000',
     feeDesc: '25000元'
   };
 }
@@ -91,7 +92,11 @@ test('3.4.2 小闭环：名册律师(单人选)→个人委托+风险告知书+A
   assert.ok(result.recordId);
   const contractText = await textOf(absOf(created, result.files, '1 民事委托代理合同.docx'));
   assert.match(contractText, /固定收费模式/);
-  assert.match(contractText, /贰万伍仟元整/);
+  assert.match(contractText, /1\.甲方应在本合同签订后三日内支付一审阶段律师费25000元/);
+  assert.match(contractText, /二审阶段律师费18000元/);
+  assert.match(contractText, /乙方同意为甲方免费提起强制执行申请/);
+  assert.match(contractText, /权利义务即时全部终止/);
+  assert.doesNotMatch(contractText, /60%|三个工作日|甲方以现金以外的方式受偿/);
   assert.match(contractText, /名册甲律师/);
   assert.match(contractText, /（2026）粤0305民初1234号/);
   assert.doesNotMatch(contractText, /周海沺|郭宇航|居君|张文刚|\{\{/);
@@ -182,11 +187,28 @@ test('3.4.2 多委托方/案号：逐人明细、信用代码与案号进入授�
   assert.doesNotMatch(letterText, /\{\{/);
 });
 
+test('3.4.2 固定收费二审阶段律师费可留空待补；风险收费不接受该字段', async () => {
+  const created = newCase();
+  const caseId = created.profile.caseId;
+  const result = await generateRetainer342Documents({ ...baseRequest(caseId), secondInstanceFee: '' });
+  const contractText = await textOf(absOf(created, result.files, '1 民事委托代理合同.docx'));
+  assert.match(contractText, /一审阶段律师费25000元/);
+  assert.match(contractText, /二审阶段律师费______元/);
+  assert.ok(result.pendingItems.some((item) => item.includes('二审阶段律师费未填写')));
+  await assert.rejects(
+    () => generateRetainer342Documents({
+      ...baseRequest(caseId), feeType: 'semi-risk', feeAmount: '', secondInstanceFee: '10000',
+      feeDesc: '', upfrontFee: '20000', riskRate: '12.5'
+    }),
+    RetainerInputError
+  );
+});
+
 test('3.4.2 收费方式：公司委托 固定/半风险/全风险 + 刑事(+委托人身份/关系) + 常年顾问补充', async () => {
   for (const [label, patch] of [
-    ['fixed', { feeType: 'fixed' as const, feeAmount: '50000', feeDesc: '50000元' }],
-    ['semi_risk', { feeType: 'semi-risk' as const, feeAmount: '', feeDesc: '', upfrontFee: '20000', riskRate: '12.5' }],
-    ['pure_risk', { feeType: 'pure-risk' as const, feeAmount: '', feeDesc: '', upfrontFee: '', riskRate: '15' }]
+    ['fixed', { feeType: 'fixed' as const, feeAmount: '50000', secondInstanceFee: '18000', feeDesc: '50000元' }],
+    ['semi_risk', { feeType: 'semi-risk' as const, feeAmount: '', secondInstanceFee: '', feeDesc: '', upfrontFee: '20000', riskRate: '12.5' }],
+    ['pure_risk', { feeType: 'pure-risk' as const, feeAmount: '', secondInstanceFee: '', feeDesc: '', upfrontFee: '', riskRate: '15' }]
   ] as const) {
     const created = newCase();
     const result = await generateRetainer342Documents({
@@ -200,9 +222,26 @@ test('3.4.2 收费方式：公司委托 固定/半风险/全风险 + 刑事(+委
     assert.match(contractText, /指派 名册甲律师 为甲方的代理人/);
     const certText = await textOf(absOf(created, result.files, '3 法定代表人身份证明.docx'));
     assert.match(certText, /统一社会信用代码：______/);
-    if (label === 'fixed') assert.match(contractText, /固定收费模式/);
-    if (label === 'semi_risk') { assert.match(contractText, /半风险代理收费模式/); assert.match(contractText, /百分之十二点五（12.5%）/); }
-    if (label === 'pure_risk') { assert.match(contractText, /全风险代理收费模式/); assert.match(contractText, /百分之十五（15%）/); }
+    if (label === 'fixed') {
+      assert.match(contractText, /固定收费模式/);
+      assert.match(contractText, /一审阶段律师费50000元/);
+      assert.match(contractText, /二审阶段律师费18000元/);
+      assert.doesNotMatch(contractText, /甲方以现金以外的方式受偿/);
+    }
+    if (label === 'semi_risk') {
+      assert.match(contractText, /半风险代理收费模式/);
+      assert.match(contractText, /2\.半风险代理模式收费。甲方应在本合同签订后三日内支付前期律师费20000元/);
+      assert.match(contractText, /实际回款总额的12\.5%/);
+      assert.match(contractText, /4\.甲方以现金以外的方式受偿/);
+      assert.match(contractText, /三者中的最高者作为风险代理律师费的计算基数/);
+      assert.doesNotMatch(contractText, /百分之十二点五|60%/);
+    }
+    if (label === 'pure_risk') {
+      assert.match(contractText, /全风险代理收费模式/);
+      assert.match(contractText, /3\.全风险代理模式收费。甲方在收到执行回款或应收款项后3日内按照实际回款总额的15%/);
+      assert.match(contractText, /4\.甲方以现金以外的方式受偿/);
+      assert.doesNotMatch(contractText, /百分之十五|60%/);
+    }
   }
   const criminal = newCase('criminal');
   const criminalResult = await generateRetainer342Documents({
@@ -244,7 +283,7 @@ test('3.4.2 收费方式：公司委托 固定/半风险/全风险 + 刑事(+委
 test('3.4.2 生成律师事务所函：不填收费字段也可生成，仍带案号与名册律师', async () => {
   const created = newCase();
   const result = await generateRetainer342Documents({
-    ...baseRequest(created.profile.caseId), feeAmount: '', feeDesc: '', documentKinds: ['law_firm_letter'], caseNo: '（2026）粤0305民初1234号'
+    ...baseRequest(created.profile.caseId), feeAmount: '', secondInstanceFee: '', feeDesc: '', documentKinds: ['law_firm_letter'], caseNo: '（2026）粤0305民初1234号'
   });
   assert.equal(result.files.length, 1);
   const text = await textOf(absOf(created, result.files, '3 所函.docx'));
@@ -261,7 +300,8 @@ test('3.4.2 输入校验：律师缺失/重复、全风险缺费率、未知程�
   const caseId = created.profile.caseId;
   await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), lawyerIds: [] }), RetainerInputError);
   await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), lawyerIds: [lawyerA.id, lawyerA.id] }), RetainerInputError);
-  await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), feeType: 'pure-risk', feeAmount: '', feeDesc: '', riskRate: '' }), RetainerInputError);
+  await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), feeType: 'pure-risk', feeAmount: '', secondInstanceFee: '', feeDesc: '', riskRate: '' }), RetainerInputError);
+  await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), feeType: 'pure-risk', feeAmount: '', feeDesc: '', riskRate: '15' }), RetainerInputError);
   await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), proceduralTemplateIds: ['Z9'] }), RetainerInputError);
   await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), documentKinds: ['criminal_contract'] }), RetainerInputError);
   await assert.rejects(() => generateRetainer342Documents({ ...baseRequest(caseId), parties: [{ name: '共甲', partyType: 'individual' }], plaintiff: '别人' }), RetainerInputError);

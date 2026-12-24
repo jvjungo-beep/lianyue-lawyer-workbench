@@ -94,7 +94,7 @@ def parse_fee_342(desc, fee_type):
             fail('全风险收费不填写前期金额，只填风险比例（例如 回款额的15%）')
         if rate is None or Decimal(rate) <= 0 or Decimal(rate) > 100:
             fail('全风险收费需要 0 至 100 之间的费率')
-        return {'upfront': '零元整', 'upfront_short': '0', 'cents': '0', 'risk_rate': _rate_text(rate)}
+        return {'upfront': '零元整', 'upfront_short': '0', 'cents': '0', 'risk_rate': _rate_text(rate), 'risk_rate_num': rate}
     if len(amounts) != 1:
         fail('请提供一个明确金额')
     m = _money(amounts[0])
@@ -102,6 +102,7 @@ def parse_fee_342(desc, fee_type):
         if rate is None or Decimal(rate) <= 0 or Decimal(rate) > 100:
             fail('半风险收费需要前期金额和 0 至 100 之间的费率')
         m['risk_rate'] = _rate_text(rate)
+        m['risk_rate_num'] = rate
     else:
         if rate is not None or re.search(r'风险|回款|分成', s):
             fail('固定收费（含刑事模板）不接受比例或结果收费')
@@ -197,6 +198,7 @@ def normalize_342(inp):
         'case_type', 'party_type', 'plaintiff', 'defendant', 'cause', 'stage', 'case_no',
         'court', 'detention', 'legal_rep', 'legal_rep_position', 'fee_type', 'fee_desc',
         'client_id_no', 'client_phone', 'client_relationship', 'counsel_start_date', 'counsel_end_date', 'counsel_term',
+        'second_instance_fee',
     ]}
     pending = []
     letter_only = bool(inp.get('letter_only'))
@@ -239,7 +241,19 @@ def normalize_342(inp):
         for st in stages:
             if st not in allowed:
                 fail('未知刑事阶段：' + st)
-    fi = {'upfront': '______', 'upfront_short': '______', 'risk_rate': '______'} if letter_only else parse_fee_342(p['fee_desc'], fee_type)
+    if letter_only:
+        fi = {'upfront': '______', 'upfront_short': '______', 'risk_rate': '______', 'risk_rate_num': '______', 'second_instance_fee_short': '______'}
+    else:
+        fi = parse_fee_342(p['fee_desc'], fee_type)
+        fi.setdefault('risk_rate_num', '______')
+        fi.setdefault('second_instance_fee_short', '______')
+        if fee_type == 'fixed' and case_type == 'civil':
+            second_raw = p['second_instance_fee']
+            if second_raw:
+                second_amount = _money(second_raw)
+                fi['second_instance_fee_short'] = second_amount['upfront_short'].replace('¥', '')
+            else:
+                pending.append('二审阶段律师费未填写，已在文书中留空待补')
     parties, party_details = _party_detail_lines(inp, p['plaintiff'], party_type, p['legal_rep'], p['legal_rep_position'])
     org_party = next((x for x in parties if x['party_type'] == 'organization'), None)
     credit_code = (org_party or {}).get('credit_code') or '______'
@@ -261,7 +275,9 @@ def normalize_342(inp):
         'COURT': p['court'] or '______人民法院', 'DETENTION': p['detention'] or '______看守所',
         'LEGAL_REP': p['legal_rep'] or '______', 'LEGAL_REP_POSITION': p['legal_rep_position'] or '______',
         'UPFRONT_FEE': fi['upfront'], 'UPFRONT_FEE_SHORT': fi['upfront_short'].replace('¥', '').replace('￥', ''),
-        'RISK_RATE': fi['risk_rate'], 'CASE_LABEL': label, 'PARTY_DETAILS': party_details, 'CREDIT_CODE': credit_code,
+        'SECOND_INSTANCE_FEE_SHORT': fi.get('second_instance_fee_short', '______'),
+        'RISK_RATE': fi['risk_rate'], 'RISK_RATE_NUM': fi.get('risk_rate_num', '______'),
+        'CASE_LABEL': label, 'PARTY_DETAILS': party_details, 'CREDIT_CODE': credit_code,
         'ORG_PARTY_NAME': (org_party or {}).get('name') or p['plaintiff'],
         'CLIENT_ID_NO': p['client_id_no'] or '______', 'CLIENT_PHONE': p['client_phone'] or '______', 'CLIENT_RELATIONSHIP_CLAUSE': relationship_clause,
         'DEFENDANT_CAUSE': p['defendant'] + ' ' + cause,

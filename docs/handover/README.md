@@ -2,6 +2,7 @@
 
 > **强制协作规则**：本项目采用增量交接制度。任何 Agent 或开发者每完成一轮有效迭代，都必须在本目录新增对应版本的 `HANDOVER_vX.Y.md`，并在下表登记，确保后续接手者无需翻看历史聊天记录即可完整理解设计思路、踩坑约束与当前状态。
 >
+> **模块 5 · 民事委托代理合同收费条款按用户文本重写（2026-12-24，WIP）**：`fee-clauses.json` 固定→1 / 半风险→2+4 / 全风险→3+4；新增请求字段 `secondInstanceFee` + 向导「二审阶段律师费（元，可留空）」（缺省留 `______`+pending）；`retainer342.test.ts` 7/7、Web 128/128、隔离 Chrome UI E2E 4/4；新样例 `模块5_3.4.2_最新样例_2026-12-24/`。见 [收费条款重写记录](../acceptance/2026-12-24/M5_RETAINER_FEE_CLAUSE_REWRITE_2026-12-24.md)。
 > **模块 4 · A3 剩余 5 类 UI 场景补齐（2026-12-24，WIP）**：失败记录横幅、无修订成功态、分节报告按需加载 UI、转正二次确认、同源 attachment 下载/无 window.open；隔离 3243 + 真实 Chrome **29/29 PASS**（桩 LLM 无修订夹具，未调外部模型）；**本轮未改业务代码**。用户 2026-12-24 口径：A2 真实模型补齐、接 dsflash 工作台 provider、A4 WPS 桌面清单、A5 律师业务验收**暂不做**。见 [A3 剩余场景走查](../acceptance/2026-12-24/M4_A3_RESIDUAL_UI_WALKTHROUGH_2026-12-24.md)。
 > **模块 5 最新接手（2026-12-23 15:xx，WIP，未验收）**：[HANDOVER_NEXT_CHAT_M5_2026-12-23.md](HANDOVER_NEXT_CHAT_M5_2026-12-23.md) —— 3.4.2 名册/当事人/案号/补充映射、A1 简化+补回申请人/被申请人信息、`CaseIntakeWizard` 第 2 步切 342、公共地址/哈希/测试/限制/下一步；新对话先读本文件。
 > **模块 4 最新汇总交接（v0.10-draft 之后，2026-12-22 23:5x，WIP，未验收）**：[HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V10.md](HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V10.md) · [VERSION_NOTES_M4_2026-12-22.md](VERSION_NOTES_M4_2026-12-22.md) —— 汇总 v0.3–v0.10 全部已落地内容、最新用户口径、A2/A3/A4（WPS 用户确认痕迹批注可见）、未做事项与接手注意；新对话先读这两份。

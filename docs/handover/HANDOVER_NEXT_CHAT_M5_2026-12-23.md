@@ -1,6 +1,8 @@
 # 新对话接手：模块 5 程序性材料生成（retainer 3.4.2 内容 + 模块内向导，2026-12-23 15:xx）
 
 > 给新对话的最新接手文档。先读本文件 + [模块 4 最新交接](HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V10.md)（以及 [VERSION_NOTES_M4_2026-12-22.md](VERSION_NOTES_M4_2026-12-22.md)）；模块 5 细节证据见 [字段映射与 UI 记录](../acceptance/2026-12-23/M5_RETAINER_342_FIELDS_AND_UI_2026-12-23.md) 与 [服务端小闭环记录](../acceptance/2026-12-23/M5_RETAINER_342_SERVER_LOOP_2026-12-23.md)。
+> **2026-12-24 补记**：按用户文本重写 3.4.2 民事委托代理合同收费条款（固定→1；半风险→2+4；全风险→3+4，按 `feeType` 注入对应段）；新增可选请求字段 `secondInstanceFee`（固定收费二审阶段律师费；`CaseIntakeFeeFields` 新增「二审阶段律师费（元，可留空）」）；同步 `fee-clauses.json`、`generate_342.py`、`retainer342Service.ts`、`packages/shared/src/types.ts`、`CaseIntakeWizard.tsx`、`CaseIntakeFeeFields.tsx`。`retainer342.test.ts` 7/7、Web 128/128、隔离 Chrome UI E2E 4/4。新样例目录 `模块5_3.4.2_最新样例_2026-12-24/`（39 份 DOCX；6 份民事合同收费条款更新）。见 [收费条款重写记录](../acceptance/2026-12-24/M5_RETAINER_FEE_CLAUSE_REWRITE_2026-12-24.md)。旧 27 份 legacy 未改。
+>
 > **状态：WIP / 未验收、未推送、未打 tag、未重启 3090。** 分支 `integration/b-side-on-v0.147`；本文件写前最新代码提交 `597b387`（本交接随后单独提交），工作树干净。
 
 ## 0. 一句话状态
@@ -44,7 +46,7 @@
   - `常年法律顾问/`：1 份（`01常年法律顾问服务合同.docx`，复制旧 27 份中的补充模板）
   - `procedural-templates/`：25 份（A 9 / B 7 / C 7 / D 2；**除 A1 外其余 24 份未简化**，具体待用户后续口径）
   - `manifest.json`（16 核心 + 25 程序性，含 SHA-256）、`fee-clauses.json`、`config.json`
-- **原始 zip 和 `模块5_3.4.2_查看/` 是早期审阅副本**（`查看/` 有地址/收费锚点更新但**没有**后续名册/当事人/案号占位符改造），不要作为最新；最新看仓库 `templates-342` 与 `模块5_3.4.2_最新样例_2026-12-23/`。
+- **原始 zip 和 `模块5_3.4.2_查看/` 是早期审阅副本**（`查看/` 有地址/收费锚点更新但**没有**后续名册/当事人/案号占位符改造），不要作为最新；最新看仓库 `templates-342` 与 **`模块5_3.4.2_最新样例_2026-12-24/`**（2026-12-24 收费条款更新后最新；`2026-12-23` 是上一版样例）。
 - 旧 27 份仍在 `apps/server/vendor/litigation-retainer-generator/assets/templates/` + `apps/server/assets/templates/registry.json`，只做了地址与哈希更新，路径仍 legacy。
 
 ### 3.2 占位符/内容口径
@@ -56,7 +58,7 @@
 - 逐人当事人：`{{PARTY_DETAILS}}` 在个人/公司民事授权书首部；格式 `委托人（n）：姓名（自然人；身份证号：…）` 或 `组织；统一社会信用代码：…；法定代表人：…；法定代表人职务：…`（有 relationship 则追加）。
 - 公司法定代表人身份证明：`单位全称（盖章）：{{ORG_PARTY_NAME}}    统一社会信用代码：{{CREDIT_CODE}}`；`{{ORG_PARTY_NAME}}` 取首位组织当事人名，无组织时取委托人。
 - 刑事授权书补回 `{{CLIENT_ID_NO}}`、`{{CLIENT_PHONE}}`、`{{CLIENT_RELATIONSHIP_CLAUSE}}`（与旧字段一致；‘本人’时关系分句为空，缺省留 `______`）。
-- 收费：民事合同第六条由 `fee-clauses.json` 在生成时整段注入固定 / 半风险 / 全风险；刑事、常年顾问只固定收费；空白模板第六条为中性「以下收费模式」。
+- 收费：民事合同第六条由 `fee-clauses.json` 在生成时整段注入固定 / 半风险 / 全风险（**2026-12-24 按用户文本重写**：固定→`六、...固定收费模式。` + `1.甲方应在本合同签订后三日内支付一审阶段律师费{{UPFRONT_FEE_SHORT}}元…二审阶段律师费{{SECOND_INSTANCE_FEE_SHORT}}元…`；半风险→`2.` + `4.` 非现金受偿与告知确认；全风险→`3.` + `4.`；固定不注入第 4 条）；固定收费新增可选请求字段 `secondInstanceFee`（二审阶段律师费，缺省留 `______` 并列入 pendingItems，风险收费传此字段会被拒绝）；刑事、常年顾问只固定收费；空白模板第六条为中性「以下收费模式」。
 - 地址（所有模块 5 模板）：`广东省深圳市福田区诺德中心主楼 3 层 3a 连越律所`（注意实际文本中有空格、`3a` 小写，用户原串；末尾句号未写入正文）。公司合同页脚英文：`Add：3A, 3/F, Main Building, Nord Center, Futian District, Shenzhen, Guangdong Province`。若用户要给官方英文写法再改。
 
 ### 3.3 A1 财产保全申请书（用户两次反馈后最终版）
@@ -118,7 +120,7 @@
 - 隔离真实 Chrome UI 走查（最新代码+模板）：`/private/tmp/m5-342-ui-e2e-2026-12-23.mjs`，port 3251，**4/4 PASS、console/pageerror=0**；在案件详情→「生成委托手续」→第 2 步查看 3.4.2 摘要/全风险选项（全风险只检查 option）→ 选名册甲/个人/固定 25000/A1 → 生成 6 份文书 → 留痕 1 条。最近一次重跑（含 A1 补回当事人信息）`UI_E2E_DONE failed=0`、consoleErrors 0。
 - UI 走查产物：`/private/tmp/m5-342-ui-e2e-2026-12-23/out/`（01–04 png、`wizard-report.json`、`wizard-result.txt`）；实际生成文档：`/private/tmp/m5-342-ui-e2e-2026-12-23/ledger/2026_UI342合成案/01_基础信息与代理手续/01_委托合同与授权委托书/`。
 - 全分支合成样例（39 份 DOCX，2026-12-23 最新样例；A1 已更新为补回身份信息版）：
-  `/Users/zhou/Downloads/ds workstation/lianyue workstation/模块5_3.4.2_最新样例_2026-12-23/`
+  `/Users/zhou/Downloads/ds workstation/lianyue workstation/模块5_3.4.2_最新样例_2026-12-24/`（2026-12-24 收费条款更新后最新；`2026-12-23` 为上一版）
   子目录：个人委托-固定-双律师 / 个人委托-半风险-单律师 / 个人委托-全风险-单律师 / 公司委托-固定 / 公司委托-半风险 / 公司委托-全风险 / 刑事-固定 / 常年法律顾问-固定。
 - 证据文档：`docs/acceptance/2026-12-23/{M5_RETAINER_OFFLINE_342_CONTENT_LOOP_2026-12-23.md,M5_RETAINER_342_SERVER_LOOP_2026-12-23.md,M5_RETAINER_342_FIELDS_AND_UI_2026-12-23.md}`。
 - 历史副本（勿当最新）：`模块5_3.4.2_查看/` 是早期审阅副本（尚未名册占位符化）；`模块5_3.4.2_文书索引_2026-12-23.html` 是该早期副本索引。
