@@ -43,3 +43,7 @@ runtime/
 
 # 案件事实整理 B 侧（design/llm-collaboration/case-fact-workbench）运行时数据：只留源码/锁/测试，DB 走 WORKBENCH_DATA_DIR 到私有目录
 design/llm-collaboration/case-fact-workbench/var/
+
+# 案件事实整理迁入的 reader runtime 是源码（不要被上方绿色包 runtime/ 忽略）
+!design/llm-collaboration/case-fact-reader/runtime/
+!design/llm-collaboration/case-fact-reader/runtime/**

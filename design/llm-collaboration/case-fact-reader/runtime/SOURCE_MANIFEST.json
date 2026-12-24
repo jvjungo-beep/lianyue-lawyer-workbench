@@ -1,0 +1,247 @@
+{
+  "manifest_version": 1,
+  "generated_at": "2026-12-24T04:14:44Z",
+  "boundary_statement": "本清单仅记录并核对 B 侧 case-fact-reader runtime 的来源、版本与哈希边界。禁止将本 runtime 或根旧项目 legal-fact-chronology 复制、覆盖或替换到 A 侧 skills/legal-fact-chronology；B 仅通过 SkillRunner 调用约定的 case-fact-reader/scripts/tables.py（build/check），不调用 runtime、archive 或 OCR 脚本，不读写 A 案库（无 .litigation_index/fact-chronology 写入）。",
+  "runtime_source": {
+    "workspace_relative_path": "design/llm-collaboration/case-fact-reader/runtime",
+    "repo_relative_skill_root": "design/llm-collaboration/case-fact-reader",
+    "actual_b_entry": "design/llm-collaboration/case-fact-reader/scripts/tables.py",
+    "history_evidence": {
+      "repository": "当前工作区 Git 仓库（基线 7caa31f）",
+      "reader_runtime_first_commit": "36a9918 feat: establish case fact workbench baseline（2026-12-23，父提交 d89b182）",
+      "copy_detection": "只读执行 git log --follow --name-status -- design/llm-collaboration/case-fact-reader/runtime/core/case_runtime.py，显示 36a9918 以 C098 从 legal-fact-chronology/core/case_runtime.py 复制/分叉进入本仓库；更早历史 9c5197d..d89b182 属于根旧项目 legal-fact-chronology。",
+      "later_changes": "bf83c3c（D09）同步修改 reader runtime 与根旧项目的 invalidate_affected.py、tests/test_ocr.py；D17 仅更新 runtime/requirements.txt 注释（依赖区间不变）并新增本清单，当前工作区按实际文件重算为 common=60/same=18/diff=42（reader_only=7；7caa31f 基线曾为 60/19/41）。",
+      "ancestry_conclusion": "reader runtime 与根旧项目 legal-fact-chronology 位于同一 Git 仓库，存在可核验的路径复制/分叉证据；但不能证明其精确等于根旧项目某一冻结提交快照（复制检测相似度 98%，当前内容显著分叉，且缺少独立冻结提交元数据），本清单不虚构精确快照关系。"
+    }
+  },
+  "versions": {
+    "reader_runtime": {
+      "skill_md": {
+        "path": "design/llm-collaboration/case-fact-reader/SKILL.md",
+        "frontmatter_name": "case-fact-reader",
+        "version_field": null,
+        "note": "SKILL.md frontmatter 未声明版本号字段；与 A 侧技能触发描述重叠，但当前不在 A 技能发现目录/白名单中。"
+      },
+      "actual_code_constants": {
+        "source": "design/llm-collaboration/case-fact-reader/runtime/core/case_runtime.py",
+        "SKILL_VERSION": "2.0.0-dev",
+        "CONTRACT_VERSION": "fact-chronology-2.0"
+      },
+      "schemas": {
+        "v1": {
+          "path": "design/llm-collaboration/case-fact-reader/runtime/schemas/fact-chronology-v1.schema.json",
+          "id": "fact-chronology-1.0"
+        },
+        "v2": {
+          "path": "design/llm-collaboration/case-fact-reader/runtime/schemas/fact-chronology-v2.schema.json",
+          "id": "fact-chronology-2.0",
+          "defs_count": 17
+        }
+      },
+      "workbench_call_version": {
+        "source": "design/llm-collaboration/case-fact-workbench/app/processing/skill_runner.py",
+        "SKILL_VERSION": "case-fact-reader-mvp-v1",
+        "PROMPT_VERSION": "tables-draft-v1",
+        "entry": "design/llm-collaboration/case-fact-reader/scripts/tables.py"
+      }
+    },
+    "root_old_project": {
+      "path": "legal-fact-chronology",
+      "spec_md": {
+        "path": "legal-fact-chronology/SPEC.md",
+        "spec_version": "1.0.0",
+        "declared_current_implementation_baseline": {
+          "skill_version": "v1.2.0",
+          "contract_version": "fact-chronology-1.0"
+        },
+        "target_contract_version": "fact-chronology-2.0"
+      },
+      "skill_md": {
+        "path": "legal-fact-chronology/SKILL.md",
+        "frontmatter_name": "legal-fact-chronology",
+        "version_field": null
+      },
+      "actual_code_constants": {
+        "source": "legal-fact-chronology/core/case_runtime.py",
+        "SKILL_VERSION": "2.0.0-dev",
+        "CONTRACT_VERSION": "fact-chronology-2.0"
+      },
+      "handover_release_notes_versions": {
+        "HANDOVER.md": "2.0.0-dev / fact-chronology-2.0",
+        "RELEASE_NOTES.md": "2.0.0-dev"
+      },
+      "notes": "根旧项目 SPEC.md 头部仍声明当前实现基线 Skill v1.2.0/fact-chronology-1.0 与目标 fact-chronology-2.0，而实际代码常量与 HANDOVER/RELEASE_NOTES 为 2.0.0-dev/fact-chronology-2.0，存在文档漂移；本清单如实并列记录，以实际文件/代码常量为准。"
+    },
+    "a_side_skill": {
+      "expected_path": "<A-root>/skills/legal-fact-chronology（外部 A-root，只读）",
+      "skill_md": {
+        "frontmatter_name": "legal-fact-chronology",
+        "version_field": null
+      },
+      "actual_code_constants": {
+        "fact_runtime_source": "skills/legal-fact-chronology/core/fact_runtime.py",
+        "case_runtime_source": "skills/legal-fact-chronology/core/case_runtime.py",
+        "SKILL_VERSION": "1.1.0",
+        "contract_version": "fact-chronology-1.0",
+        "schema_version": "fact-chronology-1.0"
+      },
+      "schemas": [
+        "skills/legal-fact-chronology/schemas/fact-chronology-v1.schema.json（$id=fact-chronology-1.0）"
+      ],
+      "vendored_note": "VENDORED.md 记录来源为 2026-12-18 入库的 legal-fact-chronology.zip；DEC-05 A 限定仅本所内部使用、不对外分发。"
+    }
+  },
+  "contract_differences": {
+    "reader_runtime_vs_a_skill": [
+      "版本/契约：reader runtime 自报 SKILL_VERSION=2.0.0-dev、CONTRACT_VERSION=fact-chronology-2.0，并含 v1/v2 schema；A 技能为 SKILL_VERSION=1.1.0、contract_version/schema_version=fact-chronology-1.0，仅含 v1 schema。",
+      "create-case/create-batch：reader runtime scripts/case_manager.py 统一输出 {\"status\":\"success\",\"data\":{\"case_root\"|\"batch_root\":...}}；A case_manager.py 直接 print(case_root/batch_root) 路径，A 适配层按最后一行 stdout 路径 existsSync。直接替换会使 A 创建案件/批次即失败。",
+      "prepare/render/review/finalize：reader runtime scripts/stage_runner.py 把结果统一包进 {\"status\":\"success\",\"data\":...}；A stage_runner.py 输出顶层 {\"revision\":...}、review 记录顶层 JSON、finalize 顶层 JSON，A 适配层读取 parsed.revision/revision_id/digest 会得到 undefined。",
+      "review 参数：reader runtime review 强制 required --block-results（非空逐块复核结果 JSON 数组）；A review 调用只传 --case-root/--batch/--revision/--reviewer/--confirmation/--notes，直接替换会 argparse 失败。",
+      "CLI/功能面：reader runtime 额外提供 semantic-tasks/draft-template/draft-preflight/import-semantic-draft/review-relation 以及 migrate/recover-index --apply 等写入迁移命令，契约与 v1 A 技能不同且指向 A 案库有改写风险。",
+      "schema 结构：reader v2 schema $defs=17，A 只有 v1；reader 仍保留 v1 只读/迁移说明，但 CLI/输出/manifest/复核结构不兼容 A 模块 6 的两阶段复核/expectedRevisionDigest/finalize/output/current.json 契约。"
+    ],
+    "reader_runtime_vs_root_old_project": {
+      "statistics_baseline": "当前工作区实际文件逐文件 SHA-256 比对（合并 D17 后，含 runtime/requirements.txt 注释更新与本清单新增；排除 __pycache__/.pyc）：common=60/same=18/diff=42/reader_only=7/old_only=5；7caa31f 基线曾为 common=60/same=19/diff=41。",
+      "common_files": 60,
+      "same": 18,
+      "diff": 42,
+      "reader_only_examples": [
+        "core/inventory.py",
+        "core/report_check.py",
+        "references/draft-templates.md",
+        "workflow.md",
+        "tests/test_spec_1_2.py",
+        "tests/test_wp8.py"
+      ],
+      "old_only_examples": [
+        "HANDOVER.md",
+        "RELEASE_NOTES.md",
+        "SKILL.md",
+        "SPEC.md",
+        "冻结与修改清单.md"
+      ],
+      "v2_schema_defs": {
+        "reader_runtime": 17,
+        "root_old_project": 11
+      },
+      "summary": "两份 v2 均自报 2.0.0-dev/fact-chronology-2.0 但内容显著分叉（同一版本号下不同有效结构），reader runtime 不是根旧项目的同名可互换副本；来源关系缺少独立冻结提交元数据。"
+    },
+    "negative_replacement_evidence": [
+      "reader runtime case_manager.py create-case/create-batch 输出 JSON 包装（status/data/case_root/batch_root），与 A 期望的纯路径 stdout 不兼容。",
+      "reader runtime stage_runner.py prepare/review/finalize 输出统一 status/data 包装，A 读取顶层 revision/revision_id 失败。",
+      "reader runtime review 强制 --block-results，A 现有 review 调用缺失该参数即失败。",
+      "reader runtime schema 以 fact-chronology-2.0 为主，A 技能为 fact-chronology-1.0/v1。"
+    ]
+  },
+  "git_ancestry": {
+    "reader_runtime_vs_root_old_project": "同一仓库内可核验路径复制/分叉：git log --follow 显示 36a9918 用 C098 从 legal-fact-chronology/core/case_runtime.py 复制到 reader runtime；根旧项目更早提交 9c5197d..d89b182 仍保留在同仓库历史。不能据此宣称 reader runtime 是根旧项目某提交的精确冻结快照；无独立来源冻结提交/tree 元数据，内容已显著分叉。",
+    "reader_runtime_vs_a_skill": "未找到可核验 Git 共同祖先：外部 A 仓库（skills/legal-fact-chronology 所在 lianyue-lawyer-workbench-git）与本仓库为独立 Git 历史，只读 git 对象检查显示 A HEAD 提交对象不在本仓库；版本/契约差异由只读文件与哈希比对得出。"
+  },
+  "hash_lock_scope": {
+    "algorithm": "sha256",
+    "excluded": [
+      "requirements*.txt（含 runtime/requirements.txt、scripts/ocr/requirements.txt）",
+      "pyproject.toml",
+      "本批次新增/修改的质量审计与交付边界文档"
+    ],
+    "note": "仅锁定关键代码、入口与契约文件；避免其他分支调整依赖或文档时触发误报。"
+  },
+  "files": [
+    {
+      "path": "design/llm-collaboration/case-fact-reader/SKILL.md",
+      "role": "reader skill contract/frontmatter",
+      "sha256": "327425819c324e1b657307636d4f7048c32dab7c086bca0f2927eb474a83df8d",
+      "size": 5187
+    },
+    {
+      "path": "design/llm-collaboration/case-fact-reader/scripts/tables.py",
+      "role": "B SkillRunner actual entry (build/check)",
+      "sha256": "1a240f1964f7bfa88d1188148839981ea444c32b75eb4fe82ddc5ba4d331b81e",
+      "size": 6539
+    },
+    {
+      "path": "design/llm-collaboration/case-fact-reader/assets/tables.md",
+      "role": "two-table template",
+      "sha256": "9546340ce4a95e7989af782ce150362cedf85cad708c2902360e27712fd91d36",
+      "size": 223
+    },
+    {
+      "path": "design/llm-collaboration/case-fact-reader/scripts/archive.py",
+      "role": "runtime archive CLI entry (not called by B)",
+      "sha256": "036111d3038b1a4d4a4fd19b87e2a27dc8dbcaba51f42527e4668d4f90bf6b07",
+      "size": 8608
+    },
+    {
+      "path": "design/llm-collaboration/case-fact-reader/runtime/core/case_runtime.py",
+      "role": "runtime contract/skill version constants and case/batch CLI core",
+      "sha256": "9fbe6b02a8482936be1ba4e0e468915f20ffbc28af9e0767e739107f5a44246e",
+      "size": 62731
+    },
+    {
+      "path": "design/llm-collaboration/case-fact-reader/runtime/core/fact_runtime.py",
+      "role": "runtime fact schema/validation/finalize core",
+      "sha256": "896fda02ee40109c90db504dbe60f024781b70c1fb5a141c4dd8ee0e12cb2d84",
+      "size": 100523
+    },
+    {
+      "path": "design/llm-collaboration/case-fact-reader/runtime/core/semantic_runtime.py",
+      "role": "runtime semantic draft/task core",
+      "sha256": "cb154fb6a6073020e9540982a9362c09e1b67f7aa01ee1d65d33fde5176d5dea",
+      "size": 91638
+    },
+    {
+      "path": "design/llm-collaboration/case-fact-reader/runtime/core/store.py",
+      "role": "runtime transaction/lock store",
+      "sha256": "cccf928dc363bd0a4236a52758c4d49e02c5f2577f903cad96d23dded5193319",
+      "size": 12179
+    },
+    {
+      "path": "design/llm-collaboration/case-fact-reader/runtime/core/schema_engine.py",
+      "role": "runtime schema validation engine",
+      "sha256": "e2f1588740983e4e295337f5954bae1d674a56adb003104c2402143fe7976ed6",
+      "size": 4061
+    },
+    {
+      "path": "design/llm-collaboration/case-fact-reader/runtime/scripts/case_manager.py",
+      "role": "runtime case/batch CLI entry",
+      "sha256": "f3cac68ad041f145176528c0dae8e91e97950e0576a8680b04b8257c856efddc",
+      "size": 3360
+    },
+    {
+      "path": "design/llm-collaboration/case-fact-reader/runtime/scripts/stage_runner.py",
+      "role": "runtime prepare/review/finalize CLI entry",
+      "sha256": "8a689df154e6fafc6d26067041614700960bbdbbd1d1a2dc2a25e2374a24422f",
+      "size": 5255
+    },
+    {
+      "path": "design/llm-collaboration/case-fact-reader/runtime/scripts/invalidate_affected.py",
+      "role": "runtime affected-revision invalidation CLI/helper",
+      "sha256": "4506e0584c15898be06915d4d0123a9fd126addf18cf49a8e8cac8f883703684",
+      "size": 6546
+    },
+    {
+      "path": "design/llm-collaboration/case-fact-reader/runtime/schemas/fact-chronology-v1.schema.json",
+      "role": "runtime v1 read/migration schema",
+      "sha256": "60dc4247bd08fda071f9c5f74cffe01af94a98fb0d3afbf2fa986497ad5fab6c",
+      "size": 4522
+    },
+    {
+      "path": "design/llm-collaboration/case-fact-reader/runtime/schemas/fact-chronology-v2.schema.json",
+      "role": "runtime v2 target contract schema",
+      "sha256": "1481cec19ff25dc846db0afe5abcdcc02d563c56feebb391e9e391aee19aef98",
+      "size": 17037
+    }
+  ],
+  "external_comparisons": {
+    "root_old_project": {
+      "path": "legal-fact-chronology",
+      "contract_tree_sha256": "750029712a8d8c336723a060fc926bf4039b90c11523cf85b0b61202ff135544",
+      "scope": "core/、schemas/、scripts/ 下非缓存文件；按相对路径排序，对 相对路径 + NUL + 文件 sha256 + LF 逐行拼接后取 sha256。不含 requirements*.txt/pyproject.toml/文档。"
+    },
+    "a_skill": {
+      "path": "<A-root>/skills/legal-fact-chronology",
+      "contract_tree_sha256": "016b0a17af8da900cf0baebd9d1a95dcf5c7079bbbf58ee855d33e0a90d2fe13",
+      "scope": "core/、schemas/、scripts/ 下 19 个非缓存文件；按相对路径排序，对 相对路径 + NUL + 文件 sha256 + LF 逐行拼接后取 sha256。外部目录变更需重新核对并更新本清单。"
+    }
+  }
+}

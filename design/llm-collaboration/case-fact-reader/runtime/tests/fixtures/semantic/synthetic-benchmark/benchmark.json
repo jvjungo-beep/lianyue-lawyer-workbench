@@ -1,0 +1,657 @@
+{
+  "format_version": "semantic-benchmark-format/1.0",
+  "benchmark_id": "SYN-SEMANTIC-001",
+  "benchmark_version": "1.0.0",
+  "contract_version": "fact-chronology-2.0",
+  "provenance": {
+    "kind": "synthetic",
+    "case_origin": "人工构造的合成材料（星海公司、林某、某银行均为虚构主体），仅用于指标工具自测，不含任何真实案件信息。",
+    "contains_real_case_secrets": false,
+    "independent_annotation": false,
+    "is_real_37_page_benchmark": false,
+    "reverse_copy_from_system_output_prohibited": true,
+    "notes": "本文件不是37页真实案件基准，也不是26条真实归属样本、7条真实重复样本、人物身份基准或第二案件；上述真实材料须另行独立核读并冻结。"
+  },
+  "materials": [
+    {"material_ref": "SYN-CONTRACT", "name": "synthetic-租赁合同.txt", "page_count": 1},
+    {"material_ref": "SYN-STATEMENT", "name": "synthetic-往来函件.txt", "page_count": 2},
+    {"material_ref": "SYN-CHAT", "name": "synthetic-聊天导出.txt", "page_count": 1},
+    {"material_ref": "SYN-JUDGMENT", "name": "synthetic-裁判文书摘录.txt", "page_count": 1},
+    {"material_ref": "SYN-QUERY", "name": "synthetic-企业信息查询.txt", "page_count": 1}
+  ],
+  "coverage_items": [
+    {
+      "item_id": "SYN-I-001",
+      "material_ref": "SYN-CONTRACT",
+      "page": 1,
+      "locator_token": "PDF页序 P1／合同首部及第3、4条",
+      "quote_anchor": "甲方星海公司与乙方林某签订",
+      "expected_disposition": "extracted",
+      "acceptable_dispositions": ["extracted"],
+      "fact_ids": ["SYN-F-001", "SYN-F-002", "SYN-F-003", "SYN-F-004", "SYN-F-005"]
+    },
+    {
+      "item_id": "SYN-I-002",
+      "material_ref": "SYN-STATEMENT",
+      "page": 1,
+      "locator_token": "PDF页序 P1／付款说明",
+      "quote_anchor": "林某在《付款说明》中称",
+      "expected_disposition": "extracted",
+      "acceptable_dispositions": ["extracted"],
+      "fact_ids": ["SYN-F-006"]
+    },
+    {
+      "item_id": "SYN-I-003",
+      "material_ref": "SYN-STATEMENT",
+      "page": 1,
+      "locator_token": "PDF页序 P1／催款函",
+      "quote_anchor": "星海公司出具《催款函》",
+      "expected_disposition": "extracted",
+      "acceptable_dispositions": ["extracted"],
+      "fact_ids": ["SYN-F-007"]
+    },
+    {
+      "item_id": "SYN-I-004",
+      "material_ref": "SYN-STATEMENT",
+      "page": 1,
+      "locator_token": "PDF页序 P1／租金对账单",
+      "quote_anchor": "双方签署《租金对账单》",
+      "expected_disposition": "extracted",
+      "acceptable_dispositions": ["extracted"],
+      "fact_ids": ["SYN-F-008"]
+    },
+    {
+      "item_id": "SYN-I-005",
+      "material_ref": "SYN-STATEMENT",
+      "page": 2,
+      "locator_token": "PDF页序 P2／账号消息",
+      "quote_anchor": "请于2026年2月10日前付清款项",
+      "expected_disposition": "extracted",
+      "acceptable_dispositions": ["extracted"],
+      "fact_ids": ["SYN-F-009", "SYN-F-010"]
+    },
+    {
+      "item_id": "SYN-I-006",
+      "material_ref": "SYN-STATEMENT",
+      "page": 2,
+      "locator_token": "PDF页序 P2／银行受理回单",
+      "quote_anchor": "某银行受理回单",
+      "expected_disposition": "extracted",
+      "acceptable_dispositions": ["extracted"],
+      "fact_ids": ["SYN-F-011", "SYN-F-012"]
+    },
+    {
+      "item_id": "SYN-I-007",
+      "material_ref": "SYN-STATEMENT",
+      "page": 2,
+      "locator_token": "PDF页序 P2／账号回复",
+      "quote_anchor": "林某账号“syn_account_02”回复",
+      "expected_disposition": "extracted",
+      "acceptable_dispositions": ["extracted"],
+      "fact_ids": ["SYN-F-013"]
+    },
+    {
+      "item_id": "SYN-I-008",
+      "material_ref": "SYN-STATEMENT",
+      "page": 2,
+      "locator_token": "PDF页序 P2／手写便条",
+      "quote_anchor": "手写便条载明“已处理”",
+      "expected_disposition": "pending_verification",
+      "acceptable_dispositions": ["pending_verification", "unreadable"],
+      "fact_ids": ["SYN-F-014"]
+    },
+    {
+      "item_id": "SYN-I-009",
+      "material_ref": "SYN-CHAT",
+      "page": 1,
+      "locator_token": "PDF页序 P1／第1条消息",
+      "quote_anchor": "星海公司账号“syn_account_01”发送消息",
+      "expected_disposition": "duplicate",
+      "acceptable_dispositions": ["duplicate", "extracted"],
+      "fact_ids": ["SYN-F-018"]
+    },
+    {
+      "item_id": "SYN-I-010",
+      "material_ref": "SYN-CHAT",
+      "page": 1,
+      "locator_token": "PDF页序 P1／第2条消息",
+      "quote_anchor": "林某账号“syn_account_02”回复",
+      "expected_disposition": "duplicate",
+      "acceptable_dispositions": ["duplicate", "extracted"],
+      "fact_ids": ["SYN-F-019"]
+    },
+    {
+      "item_id": "SYN-I-011",
+      "material_ref": "SYN-JUDGMENT",
+      "page": 1,
+      "locator_token": "PDF页序 P1／本院查明部分",
+      "quote_anchor": "本院查明",
+      "expected_disposition": "extracted",
+      "acceptable_dispositions": ["extracted"],
+      "fact_ids": ["SYN-F-015"]
+    },
+    {
+      "item_id": "SYN-I-012",
+      "material_ref": "SYN-QUERY",
+      "page": 1,
+      "locator_token": "PDF页序 P1／查询页面",
+      "quote_anchor": "某企业信息查询页面",
+      "expected_disposition": "extracted",
+      "acceptable_dispositions": ["extracted"],
+      "fact_ids": ["SYN-F-016", "SYN-F-017"]
+    }
+  ],
+  "facts": [
+    {
+      "fact_id": "SYN-F-001",
+      "label": "合成合同签订事实",
+      "match": {
+        "material_ref": "SYN-CONTRACT",
+        "page": 1,
+        "quote_anchor": "2026年1月5日，甲方星海公司与乙方林某签订《云杉仓库租赁合同》。",
+        "statement_anchor": "签订《云杉仓库租赁合同》"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "document_formed", "allowed": ["document_formed", "content_recorded"]},
+      "time": {
+        "time_role": "document_date",
+        "time_precision": "exact",
+        "time_text": "2026年1月5日",
+        "sort_time": "2026-01-05T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-001", "kind": "date", "observed_path": "time_text", "expected": "2026年1月5日", "normalization": "text"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-002",
+      "label": "合成租赁期限事实",
+      "match": {
+        "material_ref": "SYN-CONTRACT",
+        "page": 1,
+        "quote_anchor": "合同第3条载明，租赁期限自2026年2月1日起至2026年12月31日止。",
+        "statement_anchor": "租赁期限自2026年2月1日起至2026年12月31日止"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "document_formed", "allowed": ["document_formed", "content_recorded"]},
+      "time": {
+        "time_role": "effective",
+        "time_precision": "range",
+        "time_text": "2026年2月1日至2026年12月31日",
+        "sort_time": "2026-02-01T00:00:00+08:00",
+        "sort_time_end": "2026-12-31T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-002", "kind": "date", "observed_path": "sort_time", "expected": "2026-02-01T00:00:00+08:00", "normalization": "text"},
+        {"field_id": "SYN-KF-003", "kind": "date", "observed_path": "sort_time_end", "expected": "2026-12-31T00:00:00+08:00", "normalization": "text"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-003",
+      "label": "合成月租金事实",
+      "match": {
+        "material_ref": "SYN-CONTRACT",
+        "page": 1,
+        "quote_anchor": "合同第4条载明，月租金为人民币4200.00元，押金为人民币8400.00元。",
+        "statement_anchor": "月租金为人民币4200.00元"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "document_formed", "allowed": ["document_formed", "content_recorded"]},
+      "time": {
+        "time_role": "document_date",
+        "time_precision": "exact",
+        "time_text": "2026年1月5日",
+        "sort_time": "2026-01-05T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-004", "kind": "amount", "observed_path": "amount", "expected": {"value": "4200.00", "currency": "CNY"}, "normalization": "canonical"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-004",
+      "label": "合成押金事实",
+      "match": {
+        "material_ref": "SYN-CONTRACT",
+        "page": 1,
+        "quote_anchor": "合同第4条载明，月租金为人民币4200.00元，押金为人民币8400.00元。",
+        "statement_anchor": "押金为人民币8400.00元"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "document_formed", "allowed": ["document_formed", "content_recorded"]},
+      "time": {
+        "time_role": "document_date",
+        "time_precision": "exact",
+        "time_text": "2026年1月5日",
+        "sort_time": "2026-01-05T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-005", "kind": "amount", "observed_path": "amount", "expected": {"value": "8400.00", "currency": "CNY"}, "normalization": "canonical"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-005",
+      "label": "合成押金退还时间待核事实",
+      "match": {
+        "material_ref": "SYN-CONTRACT",
+        "page": 1,
+        "quote_anchor": "合同另载明，押金退还时间以双方另行通知为准。",
+        "statement_anchor": "押金退还时间以双方另行通知为准"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "content_recorded", "allowed": ["content_recorded", "document_formed"]},
+      "time": {
+        "time_role": "unknown",
+        "time_precision": "unknown",
+        "time_text": "时间待核",
+        "sort_time": null
+      },
+      "source_support": {"level": "full"},
+      "key_fields": []
+    },
+    {
+      "fact_id": "SYN-F-006",
+      "label": "合成林某付款说明陈述",
+      "match": {
+        "material_ref": "SYN-STATEMENT",
+        "page": 1,
+        "quote_anchor": "2026年2月3日，林某在《付款说明》中称，其资金周转困难，申请延期支付租金。",
+        "statement_anchor": "资金周转困难"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "statement_made", "allowed": ["statement_made"]},
+      "time": {
+        "time_role": "occurrence",
+        "time_precision": "exact",
+        "time_text": "2026年2月3日",
+        "sort_time": "2026-02-03T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-006", "kind": "date", "observed_path": "time_text", "expected": "2026年2月3日", "normalization": "text"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-007",
+      "label": "合成催款函记载事实",
+      "match": {
+        "material_ref": "SYN-STATEMENT",
+        "page": 1,
+        "quote_anchor": "2026年2月4日，星海公司出具《催款函》，其中记载林某尚欠租金8400.00元。",
+        "statement_anchor": "尚欠租金8400.00元"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "content_recorded", "allowed": ["content_recorded", "document_formed"]},
+      "time": {
+        "time_role": "document_date",
+        "time_precision": "exact",
+        "time_text": "2026年2月4日",
+        "sort_time": "2026-02-04T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-007", "kind": "amount", "observed_path": "amount", "expected": {"value": "8400.00", "currency": "CNY"}, "normalization": "canonical"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-008",
+      "label": "合成双方签署对账单事实",
+      "match": {
+        "material_ref": "SYN-STATEMENT",
+        "page": 1,
+        "quote_anchor": "2026年2月2日，双方签署《租金对账单》，载明截至当日尚欠租金8400.00元。",
+        "statement_anchor": "双方签署《租金对账单》"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "bilateral_confirmation_appearance", "allowed": ["bilateral_confirmation_appearance"]},
+      "time": {
+        "time_role": "occurrence",
+        "time_precision": "exact",
+        "time_text": "2026年2月2日",
+        "sort_time": "2026-02-02T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-008", "kind": "amount", "observed_path": "amount", "expected": {"value": "8400.00", "currency": "CNY"}, "normalization": "canonical"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-009",
+      "label": "合成账号消息发送事实",
+      "match": {
+        "material_ref": "SYN-STATEMENT",
+        "page": 2,
+        "quote_anchor": "2026年2月5日，星海公司账号“syn_account_01”发送消息：“请于2026年2月10日前付清款项。”",
+        "statement_anchor": "发送消息"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "statement_made", "allowed": ["statement_made"]},
+      "time": {
+        "time_role": "occurrence",
+        "time_precision": "exact",
+        "time_text": "2026年2月5日",
+        "sort_time": "2026-02-05T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-009", "kind": "account", "observed_path": "attribution.account_label", "expected": "syn_account_01", "normalization": "text"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-010",
+      "label": "合成账号消息付款期限事实",
+      "match": {
+        "material_ref": "SYN-STATEMENT",
+        "page": 2,
+        "quote_anchor": "2026年2月5日，星海公司账号“syn_account_01”发送消息：“请于2026年2月10日前付清款项。”",
+        "statement_anchor": "付款期限为2026年2月10日"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "statement_made", "allowed": ["statement_made"]},
+      "time": {
+        "time_role": "deadline",
+        "time_precision": "exact",
+        "time_text": "2026年2月10日",
+        "sort_time": "2026-02-10T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-010", "kind": "date", "observed_path": "time_text", "expected": "2026年2月10日", "normalization": "text"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-011",
+      "label": "合成银行受理回单转账事实",
+      "match": {
+        "material_ref": "SYN-STATEMENT",
+        "page": 2,
+        "quote_anchor": "2026年2月6日，某银行受理回单（编号 SYN-BANK-0001）载明，星海公司向林某转账100.00元，状态为受理成功。",
+        "statement_anchor": "转账100.00元"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "content_recorded", "allowed": ["content_recorded", "document_formed"]},
+      "time": {
+        "time_role": "document_date",
+        "time_precision": "exact",
+        "time_text": "2026年2月6日",
+        "sort_time": "2026-02-06T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-011", "kind": "amount", "observed_path": "amount", "expected": {"value": "100.00", "currency": "CNY"}, "normalization": "canonical"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-012",
+      "label": "合成银行受理回单编号事实",
+      "match": {
+        "material_ref": "SYN-STATEMENT",
+        "page": 2,
+        "quote_anchor": "2026年2月6日，某银行受理回单（编号 SYN-BANK-0001）载明，星海公司向林某转账100.00元，状态为受理成功。",
+        "statement_anchor": "回单编号为 SYN-BANK-0001"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "content_recorded", "allowed": ["content_recorded", "document_formed"]},
+      "time": {
+        "time_role": "document_date",
+        "time_precision": "exact",
+        "time_text": "2026年2月6日",
+        "sort_time": "2026-02-06T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-012", "kind": "identifier", "observed_path": "object", "expected": "SYN-BANK-0001", "normalization": "text"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-013",
+      "label": "合成林某账号回复事实",
+      "match": {
+        "material_ref": "SYN-STATEMENT",
+        "page": 2,
+        "quote_anchor": "2026年2月9日，林某账号“syn_account_02”回复：“收到，会尽快处理。”",
+        "statement_anchor": "收到，会尽快处理"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "statement_made", "allowed": ["statement_made"]},
+      "time": {
+        "time_role": "occurrence",
+        "time_precision": "exact",
+        "time_text": "2026年2月9日",
+        "sort_time": "2026-02-09T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-013", "kind": "account", "observed_path": "attribution.account_label", "expected": "syn_account_02", "normalization": "text"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-014",
+      "label": "合成手写便条待核事实",
+      "match": {
+        "material_ref": "SYN-STATEMENT",
+        "page": 2,
+        "quote_anchor": "手写便条载明“已处理”，但主体、日期及具体事项无法辨认。",
+        "statement_anchor": "无法辨认"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "underlying_fact_pending", "allowed": ["underlying_fact_pending"]},
+      "time": {
+        "time_role": "unknown",
+        "time_precision": "unknown",
+        "time_text": "时间待核",
+        "sort_time": null
+      },
+      "source_support": {"level": "partial_pending"},
+      "key_fields": []
+    },
+    {
+      "fact_id": "SYN-F-015",
+      "label": "合成法院查明交付事实",
+      "match": {
+        "material_ref": "SYN-JUDGMENT",
+        "page": 1,
+        "quote_anchor": "本院查明：2026年2月1日，星海公司将云杉仓库交付林某使用。",
+        "statement_anchor": "交付林某使用"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "court_found", "allowed": ["court_found"]},
+      "time": {
+        "time_role": "occurrence",
+        "time_precision": "exact",
+        "time_text": "2026年2月1日",
+        "sort_time": "2026-02-01T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-014", "kind": "date", "observed_path": "time_text", "expected": "2026年2月1日", "normalization": "text"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-016",
+      "label": "合成企业查询页面数量事实",
+      "match": {
+        "material_ref": "SYN-QUERY",
+        "page": 1,
+        "quote_anchor": "2026年2月8日，某企业信息查询页面列示星海公司有3条记录，统一社会信用代码为 SYN-ORG-001。",
+        "statement_anchor": "3条记录"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "content_recorded", "allowed": ["content_recorded"]},
+      "time": {
+        "time_role": "recorded_at",
+        "time_precision": "exact",
+        "time_text": "2026年2月8日",
+        "sort_time": "2026-02-08T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-015", "kind": "quantity", "observed_path": "quantity", "expected": {"value": "3", "unit": "条"}, "normalization": "canonical"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-017",
+      "label": "合成企业查询页面统一社会信用代码事实",
+      "match": {
+        "material_ref": "SYN-QUERY",
+        "page": 1,
+        "quote_anchor": "2026年2月8日，某企业信息查询页面列示星海公司有3条记录，统一社会信用代码为 SYN-ORG-001。",
+        "statement_anchor": "统一社会信用代码为 SYN-ORG-001"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "content_recorded", "allowed": ["content_recorded"]},
+      "time": {
+        "time_role": "recorded_at",
+        "time_precision": "exact",
+        "time_text": "2026年2月8日",
+        "sort_time": "2026-02-08T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": [
+        {"field_id": "SYN-KF-016", "kind": "identifier", "observed_path": "object", "expected": "SYN-ORG-001", "normalization": "text"}
+      ]
+    },
+    {
+      "fact_id": "SYN-F-018",
+      "label": "合成聊天导出重复提醒事实",
+      "match": {
+        "material_ref": "SYN-CHAT",
+        "page": 1,
+        "quote_anchor": "2026年2月5日，星海公司账号“syn_account_01”发送消息：“请于2026年2月10日前付清款项。”",
+        "statement_anchor": "发送消息"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "statement_made", "allowed": ["statement_made"]},
+      "time": {
+        "time_role": "occurrence",
+        "time_precision": "exact",
+        "time_text": "2026年2月5日",
+        "sort_time": "2026-02-05T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": []
+    },
+    {
+      "fact_id": "SYN-F-019",
+      "label": "合成聊天导出重复回复事实",
+      "match": {
+        "material_ref": "SYN-CHAT",
+        "page": 1,
+        "quote_anchor": "2026年2月9日，林某账号“syn_account_02”回复：“收到，会尽快处理。”",
+        "statement_anchor": "收到，会尽快处理"
+      },
+      "display_expected": true,
+      "proof_scope": {"expected": "statement_made", "allowed": ["statement_made"]},
+      "time": {
+        "time_role": "occurrence",
+        "time_precision": "exact",
+        "time_text": "2026年2月9日",
+        "sort_time": "2026-02-09T00:00:00+08:00"
+      },
+      "source_support": {"level": "full"},
+      "key_fields": []
+    }
+  ],
+  "attribution_samples": [
+    {
+      "sample_id": "SYN-ATT-001",
+      "fact_id": "SYN-F-006",
+      "expected_proof_scope": "statement_made",
+      "expected_kind": "person_statement",
+      "expected_actor_person_ref": "SYN-P-LIN",
+      "expected_account_label": null,
+      "quote_anchor": "林某在《付款说明》中称"
+    },
+    {
+      "sample_id": "SYN-ATT-002",
+      "fact_id": "SYN-F-007",
+      "expected_proof_scope": "content_recorded",
+      "expected_kind": "material_record",
+      "expected_actor_person_ref": null,
+      "expected_account_label": null,
+      "quote_anchor": "星海公司出具《催款函》"
+    },
+    {
+      "sample_id": "SYN-ATT-003",
+      "fact_id": "SYN-F-010",
+      "expected_proof_scope": "statement_made",
+      "expected_kind": "account_statement",
+      "expected_actor_person_ref": null,
+      "expected_account_label": "syn_account_01",
+      "quote_anchor": "请于2026年2月10日前付清款项"
+    },
+    {
+      "sample_id": "SYN-ATT-004",
+      "fact_id": "SYN-F-011",
+      "expected_proof_scope": "content_recorded",
+      "expected_kind": "transaction_record",
+      "expected_actor_person_ref": null,
+      "expected_account_label": null,
+      "quote_anchor": "某银行受理回单"
+    },
+    {
+      "sample_id": "SYN-ATT-005",
+      "fact_id": "SYN-F-015",
+      "expected_proof_scope": "court_found",
+      "expected_kind": "court_finding",
+      "expected_actor_person_ref": null,
+      "expected_account_label": null,
+      "quote_anchor": "本院查明"
+    },
+    {
+      "sample_id": "SYN-ATT-006",
+      "fact_id": "SYN-F-016",
+      "expected_proof_scope": "content_recorded",
+      "expected_kind": "third_party_record",
+      "expected_actor_person_ref": null,
+      "expected_account_label": null,
+      "quote_anchor": "某企业信息查询页面"
+    }
+  ],
+  "duplicate_groups": [
+    {
+      "group_id": "SYN-DUP-001",
+      "fact_ids": ["SYN-F-009", "SYN-F-018"],
+      "basis": "同一账号“syn_account_01”于同一日期发送的同一消息原文"
+    },
+    {
+      "group_id": "SYN-DUP-002",
+      "fact_ids": ["SYN-F-013", "SYN-F-019"],
+      "basis": "同一账号“syn_account_02”于同一日期回复的同一消息原文"
+    }
+  ],
+  "persons": [
+    {
+      "person_ref": "SYN-P-XINGHAI",
+      "display_name": "星海公司",
+      "person_type": "organization",
+      "match_quotes": ["星海公司", "甲方星海公司"]
+    },
+    {
+      "person_ref": "SYN-P-LIN",
+      "display_name": "林某",
+      "person_type": "natural",
+      "match_quotes": ["林某", "乙方林某"]
+    },
+    {
+      "person_ref": "SYN-P-BANK",
+      "display_name": "某银行",
+      "person_type": "organization",
+      "match_quotes": ["某银行"]
+    }
+  ],
+  "manual_workaround": {
+    "allowed_vias": ["formal_cli", "human_review"],
+    "forbidden_vias": {
+      "internal_function": "internal_function_prewrite",
+      "keyword_patch": "keyword_supplement",
+      "manual_fact_delete": "manual_fact_delete",
+      "manual_report_edit": "manual_report_edit",
+      "manual_json_edit": "manual_formal_entity_edit"
+    },
+    "expected_violations": 0
+  }
+}

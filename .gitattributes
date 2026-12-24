@@ -3,3 +3,7 @@
 # carrier pins MD5 over binary DOCX assets. Git EOL normalization would make a
 # fresh macOS/Linux checkout fail those integrity checks.
 apps/server/vendor/element-complaint-pipeline/** -text
+
+# 案件事实整理迁入树：reader runtime 的 SOURCE_MANIFEST 以 SHA-256 锁定原始字节
+# （部分源文件为 CRLF）。禁止 EOL 归一化，否则新 checkout 会使清单校验失败。
+design/llm-collaboration/** -text
