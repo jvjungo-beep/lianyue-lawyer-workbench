@@ -44,11 +44,11 @@ const MAX_MODEL_MATERIALS = 4;
 const MIN_CONFIDENCE = 0.55;
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const SUPPORTED_EXTENSIONS = new Set(['.txt', '.md', '.csv', '.json', '.docx', '.doc', '.wps', '.rtf', '.pdf', '.png', '.jpg', '.jpeg', '.webp']);
-const SKIP_FILE_NAMES = new Set(['case_profile.json', '_案件摘要.md', '_案件元数据.json']);
+const SKIP_FILE_NAMES = new Set(['case_profile.json', '_案件摘要.md', '_案件元数据.json', '_案件标识.md', '_并非案件项目.md']);
 const INFORMATIVE_FILE_PATTERN = /起诉状|答辩状|上诉状|合同|协议|传票|受理通知|应诉通知|判决书|裁定书|委托书|尽职调查|法律意见|章程|结算|催款|担保|借款|运输|租赁|买卖/i;
 const PARTY_FIELD_SET = new Set<ProfileExtractionField>(['ourParties', 'opponentParties', 'thirdParties']);
 const SCALAR_FIELD_SET = new Set<ProfileExtractionField>(['caseNumber', 'court', 'causeOfAction']);
-const BUSINESS_CATEGORY_CASE_NUMBER_BLOCK = new Set<string>(['retainer', 'non_litigation']);
+const BUSINESS_CATEGORY_CASE_NUMBER_BLOCK = new Set<string>(['retainer', 'non_litigation', 'bankruptcy']);
 const VALID_POSITIONS = new Set<string>(['plaintiff', 'defendant', 'third_party', 'appellant', 'appellee']);
 
 export type PartyRoleInput =

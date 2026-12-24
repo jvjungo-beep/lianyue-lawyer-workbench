@@ -51,7 +51,13 @@ test('合同审查/修改案件可检查并移出，常年顾问容器与合同�
   const dismissals = listCaseDismissals();
   assert.equal(dismissals.length, 2);
   assert.ok(dismissals.some((item) => item.rootPath.endsWith('某客户合同审查')));
+  for (const item of dismissals) {
+    assert.equal(fs.existsSync(item.rootPath), true, '移出平台消除标记后不得删除案卷文件夹');
+    assert.equal(path.basename(item.rootPath).includes('【'), false, '移出后应已消除类型标记');
+  }
   for (const folder of createdFolders) {
-    assert.equal(fs.existsSync(folder), true, '移出平台不得删除案卷文件夹');
+    if (folder.includes('常年法律顾问') || folder.includes('买卖合同纠纷')) {
+      assert.equal(fs.existsSync(folder), true, '保留案件文件夹不得变化');
+    }
   }
 });
