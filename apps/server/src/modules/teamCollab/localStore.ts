@@ -295,6 +295,40 @@ export function discardLocalLogDraft(db: DatabaseSync, draftId: string, ownerKey
   });
 }
 
+export function discardSubmittedLocalLogDraft(
+  db: DatabaseSync,
+  draftId: string,
+  ownerKey: string,
+  expectedVersion: number,
+  operationId: string
+): boolean {
+  return writeCollabLocalTransaction(db, () => {
+    const draft = db.prepare('SELECT * FROM local_log_drafts WHERE draft_id=? AND owner_key=?')
+      .get(draftId, ownerKey) as DraftRow | undefined;
+    if (!draft || Number(draft.version) !== expectedVersion) return false;
+    const committedVersion = db.prepare(`SELECT v.log_date,v.content FROM local_log_receipts r
+      JOIN local_log_versions v ON v.log_id=r.log_id AND v.revision=r.revision
+      WHERE r.operation_id=?`).get(operationId) as { log_date: string; content: string } | undefined;
+    const remote = db.prepare(`SELECT request_json,receipt_json FROM remote_pending_operations
+      WHERE operation_id=? AND owner_key=? AND state='committed'`).get(operationId, ownerKey) as
+      { request_json: string; receipt_json: string | null } | undefined;
+    const remoteRequest = remote ? JSON.parse(remote.request_json) as { content?: string; logDate?: string; date?: string } : undefined;
+    const dailyTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_case_log_batches'").get();
+    const daily = dailyTable
+      ? db.prepare('SELECT log_date,original_text FROM daily_case_log_batches WHERE operation_id=?').get(operationId) as
+        { log_date: string; original_text: string } | undefined : undefined;
+    const matches = committedVersion
+      ? committedVersion.log_date === draft.log_date && committedVersion.content === draft.content
+      : Boolean(remote?.receipt_json && remoteRequest?.content === draft.content
+        && (remoteRequest.logDate || remoteRequest.date) === draft.log_date)
+        || Boolean(daily && daily.log_date === draft.log_date && daily.original_text === draft.content);
+    if (!matches) throw new Error('草稿清理缺少与原文一致的已提交回执，拒绝删除');
+    db.prepare('DELETE FROM local_log_drafts WHERE draft_id=? AND owner_key=? AND version=?')
+      .run(draftId, ownerKey, expectedVersion);
+    return true;
+  });
+}
+
 interface PendingRow {
   operation_id: string;
   owner_key: string;

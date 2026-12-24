@@ -3,9 +3,11 @@ import type { FastifyInstance } from 'fastify';
 import { readTeamTodoConfig } from '../../teamTodoStore.js';
 import { refreshTeamLogs } from './logSync.js';
 import { isIgnoredSyncNoiseFile } from '../../nutstoreGuard.js';
+import { collabMode } from './remoteConfig.js';
 
 // 只观察已确认的成员目录，监听不可用时仍定期补扫。进程关闭时取消全部回调。
 export function monitorTeamLogs(app: FastifyInstance) {
+  if (collabMode() === 'remote') return;
   let closed = false;
   let running = false;
   let debounce: NodeJS.Timeout | undefined;

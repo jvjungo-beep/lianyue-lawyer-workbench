@@ -17,6 +17,7 @@ import {
   updateCaseLogInTx
 } from './caseLogService.js';
 import { getCaseRow, getDb } from './db.js';
+import { currentLocalLogRevision } from './modules/teamCollab/localLogVersions.js';
 import {
   completeDeadlineWithNextInTx,
   createDeadlineInTx,
@@ -273,7 +274,9 @@ export function applyCaseTodosLogsBatch(
         }
 
         case 'update_log': {
-          const updated = updateCaseLogInTx(db, caseId, op.logId, { date: op.date, content: op.content });
+          const updated = updateCaseLogInTx(db, caseId, op.logId, {
+            date: op.date, content: op.content, expectedRevision: op.expectedRevision, operationId: op.operationId
+          });
           applied.push({ index, op: op.op, id: updated.id, summary: `更新 ${updated.date} 办案日志` });
           break;
         }
@@ -283,8 +286,14 @@ export function applyCaseTodosLogsBatch(
           const sourceIds = Array.isArray(op.sourceLogIds) ? op.sourceLogIds : [];
           for (const sourceId of sourceIds) {
             assertOwnedLog(caseId, sourceId);
+            const expected = op.sourceRevisions?.[sourceId];
+            if (expected === undefined || currentLocalLogRevision(db, sourceId) !== expected) {
+              throw new CaseLogError(`合并来源日志 ${sourceId} 已变化或缺少所见版本，整组未修改`, 409, 'REVISION_CONFLICT');
+            }
           }
-          const updated = updateCaseLogInTx(db, caseId, op.targetLogId, { date: op.date, content: op.content });
+          const updated = updateCaseLogInTx(db, caseId, op.targetLogId, {
+            date: op.date, content: op.content, expectedRevision: op.expectedRevision, operationId: op.operationId
+          });
           for (const sourceId of sourceIds) {
             if (sourceId !== op.targetLogId) pendingDeleteLogIds.add(sourceId);
           }
@@ -327,7 +336,9 @@ export function validateAndBuildDeleteSummary(
 ): { caseId: string; deadlineIds: string[]; logIds: string[]; items: DeleteTargetSummaryItem[] } {
   assertRegisteredCase(caseId);
   const deadlineIds = Array.from(new Set((input.deadlineIds || []).filter((id) => typeof id === 'string' && id.trim())));
-  const logIds = Array.from(new Set((input.logIds || []).filter((id) => typeof id === 'string' && id.trim())));
+  const logIds = Array.from(new Set([
+    ...(input.logIds || []), ...(input.logTargets || []).map(target => target.logId)
+  ].filter((id) => typeof id === 'string' && id.trim())));
   if (deadlineIds.length === 0 && logIds.length === 0) {
     throw new CaseLogError('请指定要删除的本案待办或日志 ID', 400);
   }
@@ -362,6 +373,8 @@ export function executeDeleteCaseTodosLogs(args: {
   caseId: string;
   deadlineIds: string[];
   logIds: string[];
+  logTargets?: Array<{ logId: string; expectedRevision: number; operationId: string; confirmationId?: string }>;
+  agentApprovalId?: string;
 }): { ok: true; caseId: string; deletedDeadlineIds: string[]; deletedLogIds: string[] } {
   assertRegisteredCase(args.caseId);
   const db = getDb();
@@ -389,7 +402,14 @@ export function executeDeleteCaseTodosLogs(args: {
       if (current.caseId !== args.caseId) {
         throw new CaseLogError(`禁止跨案删除其他案件的日志（${logId}）`, 403, 'CASE_SCOPE_VIOLATION');
       }
-      deleteCaseLogInTx(db, args.caseId, logId);
+      const target = args.logTargets?.find(item => item.logId === logId);
+      if (!target) throw new CaseLogError(`日志 ${logId} 缺少删除版本与固定操作号`, 426, 'CLIENT_UPGRADE_REQUIRED');
+      deleteCaseLogInTx(db, args.caseId, logId, {
+        expectedRevision: target.expectedRevision,
+        operationId: target.operationId,
+        ...(target.confirmationId ? { confirmationId: target.confirmationId } : {}),
+        ...(args.agentApprovalId ? { agentApprovalId: args.agentApprovalId } : {})
+      });
       deletedLogIds.push(logId);
     }
 

@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import { randomUUID } from 'node:crypto';
 import {
   localDateString,
   type TeamLogAction,
@@ -47,9 +48,9 @@ import {
   updateRemoteCaseLog
 } from '../modules/teamCollab/remoteTeamLogService.js';
 import { RemoteCollabError, queryRemoteOperation } from '../modules/teamCollab/remoteClient.js';
-import { LocalLogVersionError, listDeletedLocalLogs, listLocalLogVersions } from '../modules/teamCollab/localLogVersions.js';
+import { LocalLogVersionError, listDeletedLocalLogs, listLocalLogVersions, currentLocalLogRevision } from '../modules/teamCollab/localLogVersions.js';
 import {
-  discardLocalLogDraft,
+  discardSubmittedLocalLogDraft,
   getLocalLogDraft,
   listLocalLogDrafts,
   listRemotePendingOperations,
@@ -115,7 +116,8 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     Params: { caseId: string; logId: string };
     Body: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string };
   }>('/api/cases/:caseId/logs/:logId', async (req, reply) => {
-    const body = req.body || {};
+    const body = { ...(req.body || {}) };
+    const userDirect = req.headers['x-litigation-direct-user'] === '1';
     if (collabMode() === 'remote') {
       if (body.expectedRevision === undefined || !body.operationId || !body.confirmationId) {
         return reply.code(400).send({ code: 'VERSION_AND_CONFIRMATION_REQUIRED', error: '远程删除必须携带所见版本、操作号和一次性确认' });
@@ -126,13 +128,19 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
       if (existing.caseId !== req.params.caseId) {
         return reply.code(403).send({ code: 'CASE_SCOPE_VIOLATION', error: '禁止跨案删除其他案件的日志' });
       }
+      if (currentLocalLogRevision(getDb(), req.params.logId) === 0) establishLocalLogBaseline(req.params.caseId, req.params.logId);
+      if (userDirect && (body.expectedRevision === undefined || !body.operationId || !body.confirmationId)) {
+        return reply.code(426).send({ code: 'VERSION_AND_CONFIRMATION_REQUIRED', error: '客户端版本过旧：本机删除必须先完成版本绑定的一次性确认' });
+      }
+      body.expectedRevision ??= currentLocalLogRevision(getDb(), req.params.logId);
+      body.operationId ||= randomUUID();
     }
     const result = await withAgentApproval({
       tool: 'delete_case_log',
       sessionKind: 'mcp',
       sessionKey: req.params.caseId,
       args: { caseId: req.params.caseId, logId: req.params.logId, ...body },
-      userDirect: req.headers['x-litigation-direct-user'] === '1'
+      userDirect
     });
     caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'log_updated' });
     return result;
@@ -172,6 +180,9 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     Body: { operations?: CaseTodosLogsBatchOperation[]; defaultAuthorId?: string | null };
   }>('/api/cases/:caseId/todos-logs/batch', async (req, reply) =>
     writeCaseLogs(reply, () => {
+      if (collabMode() === 'remote') {
+        throw new CaseLogError('远程模式禁止旧批量本机写入口，请使用中央日志批次协议', 426, 'CLIENT_UPGRADE_REQUIRED');
+      }
       const result = applyCaseTodosLogsBatch(req.params.caseId, req.body?.operations || [], {
         defaultAuthorId: req.body?.defaultAuthorId ?? null
       });
@@ -181,6 +192,8 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
   app.post<{ Params: { caseId: string }; Body: CaseTodosLogsDeleteInput }>(
     '/api/cases/:caseId/todos-logs/delete',
     async (req, reply) => {
+      if (collabMode() === 'remote') return reply.code(426).send({ code: 'CLIENT_UPGRADE_REQUIRED', error: '远程模式禁止旧批量删除本机写入口' });
+      const userDirect = req.headers['x-litigation-direct-user'] === '1';
       let summary: ReturnType<typeof validateAndBuildDeleteSummary>;
       try {
         summary = validateAndBuildDeleteSummary(req.params.caseId, req.body || {});
@@ -193,6 +206,21 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
         }
         throw error;
       }
+      let logTargets = req.body?.logTargets || [];
+      if (userDirect) {
+        const valid = logTargets.length === summary.logIds.length && summary.logIds.every(id => {
+          const target = logTargets.find(item => item.logId === id);
+          return target?.expectedRevision && target.operationId && target.confirmationId;
+        });
+        if (!valid) return reply.code(426).send({ code: 'VERSION_AND_CONFIRMATION_REQUIRED', error: '批量日志删除必须逐条绑定版本、操作号和一次性确认' });
+      } else {
+        logTargets = summary.logIds.map(logId => {
+          const existing = logTargets.find(item => item.logId === logId);
+          if (existing) return existing;
+          if (currentLocalLogRevision(getDb(), logId) === 0) establishLocalLogBaseline(req.params.caseId, logId);
+          return { logId, expectedRevision: currentLocalLogRevision(getDb(), logId), operationId: randomUUID() };
+        });
+      }
       try {
         const result = await withAgentApproval({
           tool: 'delete_case_todos_logs',
@@ -202,10 +230,11 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
             caseId: req.params.caseId,
             deadlineIds: summary.deadlineIds,
             logIds: summary.logIds,
+            logTargets,
             items: summary.items,
             reason: req.body?.reason
           },
-          userDirect: req.headers['x-litigation-direct-user'] === '1'
+          userDirect
         });
         caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'todos_logs_updated' });
         return result;
@@ -256,12 +285,13 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     })
   );
 
-  app.post<{ Params: { caseId: string; logId: string }; Body: { sourceRevision: number; expectedRevision: number } }>(
+  app.post<{ Params: { caseId: string; logId: string }; Body: { sourceRevision: number; expectedRevision: number; backupId?: string } }>(
     '/api/cases/:caseId/logs/:logId/restore-preview',
     async (req, reply) => writeCaseLogs(reply, async () => ({
       preview: await createLogRestorePreview(getDb(), {
         caseId: req.params.caseId, logId: req.params.logId,
-        sourceRevision: req.body.sourceRevision, expectedRevision: req.body.expectedRevision
+        sourceRevision: req.body.sourceRevision, expectedRevision: req.body.expectedRevision,
+        ...(req.body.backupId ? { backupId: req.body.backupId } : {})
       })
     }))
   );
@@ -410,11 +440,12 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     return { draft };
   }));
 
-  app.delete<{ Params: { draftId: string }; Body: { ownerKey?: string; expectedVersion: number } }>(
+  app.delete<{ Params: { draftId: string }; Body: { ownerKey?: string; expectedVersion: number; operationId?: string } }>(
     '/api/team-collab/drafts/:draftId',
     async (req, reply) => writeCaseLogs(reply, async () => {
       const ownerKey = readRemoteCollabConfig()?.memberUuid || req.body.ownerKey || 'local:default';
-      const ok = discardLocalLogDraft(getDb(), req.params.draftId, ownerKey, req.body.expectedVersion);
+      if (!req.body.operationId) return reply.code(403).send({ code: 'CONFIRMATION_REQUIRED', error: '草稿清理必须绑定原提交操作号及一致回执' });
+      const ok = discardSubmittedLocalLogDraft(getDb(), req.params.draftId, ownerKey, req.body.expectedVersion, req.body.operationId);
       if (!ok) return reply.code(409).send({ code: 'DRAFT_VERSION_CONFLICT', error: '草稿已变化或不属于当前成员，未删除' });
       return { ok: true };
     })

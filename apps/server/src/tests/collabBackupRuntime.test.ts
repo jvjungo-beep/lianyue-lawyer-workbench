@@ -19,6 +19,7 @@ const { createLogBackupPlan, getLogBackupJob, startLogBackup, verifySelectedLogB
 const { createClientExportPlan, executeClientExport } = await import('../modules/teamCollab/clientExportService.js');
 const { establishLocalLogBaseline } = await import('../modules/teamCollab/localBaselineService.js');
 const { listLocalLogVersions } = await import('../modules/teamCollab/localLogVersions.js');
+const { createLogRestorePreview, restoreLogVersion } = await import('../modules/teamCollab/logRestoreService.js');
 const { WORK_LOG_EXPORT_FOLDER } = await import('../caseLogExporter.js');
 
 const caseId = 'runtime-case';
@@ -71,6 +72,20 @@ test('私有备份经真实任务生成、独立解密验包并复用同内容�
   assert.equal(reused.state, 'verified');
   assert.equal((reused as any).backupId, (job as any).backupId);
   assert.equal((reused as any).result.reused, true);
+
+  updateCaseLog(caseId, logId, {
+    content: '验包后误改的第二版', expectedRevision: 1, operationId: 'runtime-after-backup-edit'
+  });
+  const preview = await createLogRestorePreview(getDb(), {
+    caseId, logId, sourceRevision: 1, expectedRevision: 2, backupId: (job as any).backupId
+  });
+  assert.equal(preview.backupId, (job as any).backupId);
+  const restored = await restoreLogVersion(getDb(), {
+    previewId: preview.previewId, operationId: 'runtime-backup-restore', sourceRevision: 1,
+    expectedRevision: 2, reason: '从已验包来源恢复合成误改'
+  });
+  assert.equal(restored.revision, 3);
+  assert.equal(listLocalLogVersions(getDb(), caseId, logId)[0].content, '  固定快照正文\r\n');
 });
 
 test('客户版固定计划导出同号复用 Word/JPG，不重复生成', async () => {

@@ -122,6 +122,20 @@ async function visibleResource(
   });
 }
 
+async function canBackupLog(
+  client: DbPool | DbClient,
+  auth: AuthContext,
+  logId: string,
+  payload: Record<string, unknown>
+): Promise<boolean> {
+  const portableCaseId = typeof payload.portableCaseId === 'string' ? payload.portableCaseId : null;
+  const resource = { portableCaseId, objectType: 'log' as const, objectId: logId };
+  for (const action of ['read', 'log_backup', 'history', 'view_deleted'] as const) {
+    if (!await hasGrant(client, auth, action, resource)) return false;
+  }
+  return true;
+}
+
 function inScope(entry: Projection, purpose: Purpose, scope: Scope): boolean {
   if (purpose === 'sync') return true;
   if (entry.objectType !== 'work_log') return false;
@@ -149,7 +163,12 @@ async function loadProjections(
   `, [auth.workspaceId, head.watermark]);
   const projections: Projection[] = [];
   for (const row of result.rows) {
-    if (!await visibleResource(client, auth, row.object_type, row.object_id, row.payload)) continue;
+    if (purpose === 'log_backup') {
+      if (row.object_type !== 'work_log'
+        || !await canBackupLog(client, auth, row.object_id, row.payload)) continue;
+    } else if (!await visibleResource(client, auth, row.object_type, row.object_id, row.payload)) {
+      continue;
+    }
     const entry: Projection = {
       objectType: row.object_type,
       objectId: row.object_id,
@@ -166,7 +185,7 @@ async function loadProjections(
         content: row.payload.content
       };
     } else if (purpose === 'log_backup' && row.object_type === 'work_log') {
-      const versions = await client.query(`
+      const versions = await client.query<{ revision: string; eventId: string }>(`
         SELECT v.revision, v.log_date::text AS "logDate", v.content, v.deleted,
           v.author_member_uuid AS "authorMemberUuid", v.operator_member_uuid AS "operatorMemberUuid",
           v.source_revision AS "sourceRevision", v.source_digest AS "sourceDigest",
@@ -174,8 +193,16 @@ async function loadProjections(
         FROM work_log_versions v
         JOIN collab_events e ON e.workspace_id = v.workspace_id AND e.event_id = v.event_id
         WHERE v.workspace_id = $1 AND v.log_id = $2 AND e.seq <= $3
+          AND e.object_type = 'work_log' AND e.object_id = $2
         ORDER BY v.revision
       `, [auth.workspaceId, row.object_id, head.watermark]);
+      const chainComplete = entry.revision !== null
+        && versions.rows.length === entry.revision
+        && versions.rows.every((version, index) => Number(version.revision) === index + 1)
+        && versions.rows.at(-1)?.eventId === row.event_id;
+      // A backup is all-or-nothing per log. Never emit a partial chain whose
+      // missing revisions could be mistaken for a complete authoritative copy.
+      if (!chainComplete) continue;
       entry.versions = versions.rows;
     }
     if (purpose === 'sync' && row.object_type === 'team_todo') {
@@ -322,6 +349,10 @@ export function registerSyncRoutes(app: FastifyInstance, pool: DbPool, config: C
     const head = await workspaceHead(pool, auth.workspaceId);
     const limit = query.limit ?? 200;
     let afterSeq = 0;
+    if (!query.after) {
+      throw new AppError(400, 'CURSOR_REQUIRED',
+        'Incremental events require the resumeCursor from an authorized snapshot; initialize with a snapshot first.');
+    }
     if (query.after) {
       const cursor = verifyToken<{
         kind: 'event_cursor'; workspaceId: string; memberUuid: string;
@@ -368,10 +399,16 @@ export function registerSyncRoutes(app: FastifyInstance, pool: DbPool, config: C
       }
       if (events.length >= limit || (events.length > 0 && events.length + visibleRows.length > limit)) break;
       // 单笔超大事务允许整笔超过 limit，但绝不拆半笔事务。
-      for (const row of visibleRows) events.push({
+      for (const [visibleIndex, row] of visibleRows.entries()) events.push({
         seq: Number(row.seq), eventId: row.event_id, transactionId: row.transaction_id,
         transactionIndex: row.transaction_index, transactionCount: row.transaction_count,
-        transactionLastSeq: Number(group.at(-1)!.seq), operationId: row.operation_id,
+        transactionLastSeq: Number(group.at(-1)!.seq),
+        visibleTransactionIndex: visibleIndex + 1,
+        visibleTransactionCount: visibleRows.length,
+        visibleTransactionFirstSeq: Number(visibleRows[0]!.seq),
+        visibleTransactionLastSeq: Number(visibleRows.at(-1)!.seq),
+        visibleTransactionComplete: true,
+        operationId: row.operation_id,
         objectType: row.object_type, objectId: row.object_id,
         previousRevision: row.previous_revision === null ? null : Number(row.previous_revision),
         newRevision: row.new_revision === null ? null : Number(row.new_revision),

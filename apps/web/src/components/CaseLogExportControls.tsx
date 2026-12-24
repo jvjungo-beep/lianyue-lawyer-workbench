@@ -124,9 +124,10 @@ export function CaseLogExportControls({
       try {
         await onDocumentsChanged();
       } catch (refreshError) {
-        setError(`客户文件已生成（操作 ${operationId}），但案卷列表刷新失败：${errorText(refreshError)}。请勿重复生成，可先按原计划核实文件。`);
+        if (seq === sequence.current) setError(`客户文件已生成（操作 ${operationId}），但案卷列表刷新失败：${errorText(refreshError)}。请勿重复生成，可先按原计划核实文件。`);
         return;
       }
+      if (seq !== sequence.current) return;
       onPreviewDocument(result.wordDocument.id);
       onNotify?.('客户版文件已生成；尚未表示已发送给客户');
     } catch (err) {
@@ -190,14 +191,18 @@ export function CaseLogExportControls({
 
   async function queryBackup() {
     if (!backupJob || busy) return;
+    const expectedJobId = backupJob.jobId;
+    const previousState = backupJob.state;
+    const seq = ++sequence.current;
     setBusy('backup-query');
     setError('');
     try {
-      setBackupJob(normalizeLogBackupJob(await api.getLogBackup(backupJob.jobId)));
+      const next = normalizeLogBackupJob(await api.getLogBackup(expectedJobId));
+      if (seq === sequence.current && next.jobId === expectedJobId) setBackupJob(next);
     } catch (err) {
-      setError(`备份任务查询失败：${errorText(err)}；最后状态仍为 ${backupJob.state}。`);
+      if (seq === sequence.current) setError(`备份任务查询失败：${errorText(err)}；最后状态仍为 ${previousState}。`);
     } finally {
-      setBusy(null);
+      if (seq === sequence.current) setBusy(null);
     }
   }
 

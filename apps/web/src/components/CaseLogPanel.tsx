@@ -405,7 +405,8 @@ export function CaseLogPanel({
     }, latest)) return true; // 已有更新版或新稿，绝不能由迟响应清理。
     const result = await api.discardLogDraft(pending.draftId, {
       ownerKey: latest?.ownerKey || pending.operation.authorId,
-      expectedVersion: pending.draftVersion
+      expectedVersion: pending.draftVersion,
+      operationId: pending.operation.operationId
     });
     if (!result.ok) return false;
     draftsRef.current.delete(pending.draftId);
@@ -740,7 +741,7 @@ export function CaseLogPanel({
     };
     registerPending(pending);
     try {
-      if (remote && !pending.confirmationId) {
+      if (!pending.confirmationId) {
         const confirmed = await api.createCollabConfirmation({
           operationId: fixed.operationId,
           reason: deleteReason || '用户在日志面板二次确认删除所见版本',

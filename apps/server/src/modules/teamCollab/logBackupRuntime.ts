@@ -63,6 +63,14 @@ const ledger: LogBackupLedger = {
 };
 
 let service: LogBackupService | undefined;
+const verifiedRestoreSources = new Map<string, VerifiedBackup>();
+
+export function verifiedBackupForRestore(backupId: string): VerifiedBackup {
+  const verified = verifiedRestoreSources.get(backupId);
+  if (!verified) throw new Error('该备份尚未在本会话完成独立验包，请先重新验包');
+  return verified;
+}
+
 function backupService(): LogBackupService {
   if (!service) {
     const isolationRoot = path.join(os.homedir(), '.litigation-harness', 'backup-verification');
@@ -181,7 +189,7 @@ export async function getLogBackupJob(jobId: string): Promise<PublicLogBackupJob
 }
 
 export async function verifySelectedLogBackup(input: { filePath: string; password: string }): Promise<VerifiedBackup> {
-  return verifyBackupFile({
+  const verified = await verifyBackupFile({
     filePath: input.filePath, password: input.password, approved: true, ...safety(),
     authorizeTeam: async manifest => {
       const config = readRemoteCollabConfig();
@@ -191,4 +199,6 @@ export async function verifySelectedLogBackup(input: { filePath: string; passwor
       });
     }
   });
+  verifiedRestoreSources.set(verified.backupId, verified);
+  return verified;
 }

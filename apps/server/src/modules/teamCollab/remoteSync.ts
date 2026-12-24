@@ -25,15 +25,75 @@ function requireState(db: DatabaseSync, instanceKey: string): StateRow {
   return row;
 }
 
+interface VisibleEventMetadata {
+  /** 新中央协议：本事务对当前成员可见的子序列，不等同于全局 transactionCount。 */
+  visibleTransactionIndex?: number;
+  visibleTransactionCount?: number;
+  visibleTransactionFirstSeq?: number;
+  visibleTransactionLastSeq?: number;
+  visibleTransactionComplete?: boolean;
+  /** 兼容显式不可见占位：只允许推进边界，绝不应用或持久化其 payload。 */
+  visible?: boolean;
+}
+
 function assertCompleteTransactions(events: CollabEventEnvelope[]): void {
   const groups = new Map<string, CollabEventEnvelope[]>();
-  for (const event of events) groups.set(event.transactionId, [...(groups.get(event.transactionId) || []), event]);
-  for (const group of groups.values()) {
-    const count = group[0].transactionCount;
-    const indexes = group.map(event => event.transactionIndex).sort((a, b) => a - b);
-    if (!Number.isSafeInteger(count) || count < 1 || group.length !== count || indexes.some((value, index) => value !== index + 1)) {
-      throw new Error('同一中央事务的可见事件不完整，游标停止推进');
+  const closedTransactions = new Set<string>();
+  let previousSeq = 0;
+  for (const [position, event] of events.entries()) {
+    const metadata = event as CollabEventEnvelope & VisibleEventMetadata;
+    if (!Number.isSafeInteger(event.seq) || event.seq <= previousSeq) throw new Error('事件乱序或游标倒退');
+    if (!Number.isSafeInteger(event.transactionCount) || event.transactionCount < 1
+      || !Number.isSafeInteger(event.transactionIndex) || event.transactionIndex < 1
+      || event.transactionIndex > event.transactionCount) throw new Error('中央事务序号无效，游标停止推进');
+    if (metadata.visible !== undefined && typeof metadata.visible !== 'boolean') throw new Error('中央可见边界无效');
+    if (metadata.visibleTransactionCount !== undefined
+      && (!Number.isSafeInteger(metadata.visibleTransactionCount) || metadata.visibleTransactionCount < 0
+        || metadata.visibleTransactionCount > event.transactionCount)) throw new Error('中央可见事务计数无效');
+    for (const value of [metadata.visibleTransactionIndex, metadata.visibleTransactionFirstSeq, metadata.visibleTransactionLastSeq]) {
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < 1)) throw new Error('中央可见事务边界无效');
     }
+    if (metadata.visibleTransactionComplete !== undefined && typeof metadata.visibleTransactionComplete !== 'boolean') {
+      throw new Error('中央可见事务完整性标记无效');
+    }
+    previousSeq = event.seq;
+    if (!groups.has(event.transactionId)) {
+      if (closedTransactions.has(event.transactionId)) throw new Error('同一中央事务的事件不连续，游标停止推进');
+      groups.set(event.transactionId, []);
+    }
+    groups.get(event.transactionId)!.push(event);
+    const next = events[position + 1];
+    if (!next || next.transactionId !== event.transactionId) closedTransactions.add(event.transactionId);
+  }
+  for (const group of groups.values()) {
+    const globalCount = group[0].transactionCount;
+    const indexes = new Set(group.map(event => event.transactionIndex));
+    if (group.some(event => event.transactionCount !== globalCount) || indexes.size !== group.length) {
+      throw new Error('同一中央事务的全局序号不一致，游标停止推进');
+    }
+    const visible = group.filter(event => (event as CollabEventEnvelope & VisibleEventMetadata).visible !== false);
+    const declared = visible.map(event => (event as CollabEventEnvelope & VisibleEventMetadata).visibleTransactionCount);
+    if (declared.some(count => count !== undefined)) {
+      // 新协议必须给本笔每个可见事件相同的可见总数；只校验可见子集，绝不要求凑齐全局事务。
+      if (declared.some(count => count === undefined || count !== declared[0]) || visible.length !== declared[0]) {
+        throw new Error('同一中央事务的可见事件不完整，游标停止推进');
+      }
+    }
+    const metadata = visible.map(event => event as CollabEventEnvelope & VisibleEventMetadata);
+    const hasBoundary = metadata.some(event => event.visibleTransactionIndex !== undefined
+      || event.visibleTransactionFirstSeq !== undefined || event.visibleTransactionLastSeq !== undefined
+      || event.visibleTransactionComplete !== undefined);
+    if (hasBoundary) {
+      const complete = metadata.every((event, index) => event.visibleTransactionComplete === true
+        && event.visibleTransactionIndex === index + 1
+        && event.visibleTransactionFirstSeq === visible[0].seq
+        && event.visibleTransactionLastSeq === visible.at(-1)!.seq);
+      if (!complete || (declared[0] !== undefined && metadata.at(-1)!.visibleTransactionIndex !== declared[0])) {
+        throw new Error('中央可见事务边界不完整，游标停止推进');
+      }
+    }
+    // 旧协议没有 visibleTransactionCount：中央已保证一笔事务的可见子集不跨页；
+    // 此处仍校验全局 index 合法且唯一，但兼容部分可见的混合事务。
   }
 }
 
@@ -48,8 +108,9 @@ export function applyRemoteEventPage(db: DatabaseSync, page: CollabEventPage): {
     if ((state.cursor || '') !== page.fromCursor) throw new Error('增量页面与本机游标不匹配');
     const sorted = [...page.events].sort((a, b) => a.seq - b.seq);
     assertCompleteTransactions(sorted);
+    const visibleEvents = sorted.filter(event => (event as CollabEventEnvelope & VisibleEventMetadata).visible !== false);
     let previousSeq = 0;
-    for (const event of sorted) {
+    for (const event of visibleEvents) {
       if (event.workspaceId !== config.workspaceId || event.seq <= previousSeq) throw new Error('事件乱序或游标倒退');
       const digest = digestCollabContent(event);
       const existing = db.prepare('SELECT * FROM remote_sync_events WHERE workspace_id=? AND event_id=?')
@@ -70,7 +131,7 @@ export function applyRemoteEventPage(db: DatabaseSync, page: CollabEventPage): {
     const now = new Date().toISOString();
     db.prepare(`UPDATE remote_sync_state SET cursor=?,watermark=?,last_synced_at=?,last_authorized_at=?,degraded=0,message=NULL
       WHERE instance_key=?`).run(page.nextCursor, page.watermark, now, now, remoteInstanceKey(config));
-    return { applied: sorted.length, nextCursor: page.nextCursor };
+    return { applied: visibleEvents.length, nextCursor: page.nextCursor };
   });
 }
 

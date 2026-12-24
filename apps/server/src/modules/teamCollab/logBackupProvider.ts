@@ -116,29 +116,100 @@ function privateSnapshot(db: DatabaseSync, request: LogBackupSnapshotRequest): L
   }
 }
 
+interface CentralBackupProjection {
+  objectType?: unknown;
+  objectId?: unknown;
+  payload?: unknown;
+  versions?: unknown;
+}
+
+function centralText(value: unknown, label: string): string {
+  if (typeof value !== 'string' || !value) throw new Error(`中央备份 Projection 缺少 ${label}`);
+  return value;
+}
+
+function centralPositiveInteger(value: unknown, label: string): number {
+  const numeric = typeof value === 'string' && /^[1-9]\d*$/.test(value) ? Number(value) : value;
+  if (!Number.isSafeInteger(numeric) || Number(numeric) < 1) throw new Error(`中央备份 Projection 的 ${label} 无效`);
+  return Number(numeric);
+}
+
+/** 中央 Projection/versions 不是备份 DTO；必须逐字段转换，不能把多余字段或缺失序号直接透传。 */
+function centralBackupLog(item: CentralBackupProjection, watermark: number): LogBackupLogInput {
+  if (item.objectType !== 'work_log') throw new Error('团队备份快照包含非日志 Projection');
+  if (!item.payload || typeof item.payload !== 'object' || Array.isArray(item.payload)) throw new Error('中央日志 Projection 缺少 payload');
+  const payload = item.payload as Record<string, unknown>;
+  const logId = centralText(item.objectId, 'logId');
+  if (payload.logId !== undefined && payload.logId !== logId) throw new Error('中央日志 Projection 的 logId 不一致');
+  const caseId = payload.portableCaseId === null ? null : centralText(payload.portableCaseId, 'caseId');
+  if (!Array.isArray(item.versions) || !item.versions.length) throw new Error(`中央日志 ${logId} 缺少完整 versions`);
+  const versions = item.versions.map((raw, index) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`中央日志 ${logId} 的版本 ${index + 1} 无效`);
+    const version = raw as Record<string, unknown>;
+    const revision = centralPositiveInteger(version.revision, 'revision');
+    const deleted = version.deleted;
+    if (typeof deleted !== 'boolean') throw new Error(`中央日志 ${logId} 版本 ${revision} 缺少 deleted`);
+    const eventId = centralText(version.eventId, 'eventId');
+    if (version.sequence === undefined || version.sequence === null || version.sequence === '') {
+      throw new Error(`中央日志 ${logId} 版本 ${revision} 缺少 sequence，拒绝伪造团队备份`);
+    }
+    const sequence = centralPositiveInteger(version.sequence, 'sequence');
+    if (sequence > watermark) throw new Error(`中央日志 ${logId} 版本 ${revision} 的 sequence 超出固定水位`);
+    const sourceRevision = version.sourceRevision === undefined || version.sourceRevision === null
+      ? null : centralPositiveInteger(version.sourceRevision, 'sourceRevision');
+    return {
+      revision,
+      date: centralText(version.logDate ?? version.date, 'date'),
+      deleted,
+      content: deleted ? null : centralText(version.content, 'content'),
+      author: centralText(version.authorMemberUuid, 'author'),
+      operator: centralText(version.operatorMemberUuid, 'operator'),
+      createdAt: centralText(version.createdAt, 'createdAt'),
+      ...(version.reason !== undefined && version.reason !== null ? { reason: centralText(version.reason, 'reason') } : {}),
+      sourceRef: {
+        kind: 'central-work-log-version', id: eventId, eventId,
+        ...(typeof version.operationId === 'string' && version.operationId ? { operationId: version.operationId } : {}),
+        ...(sourceRevision !== null ? { parentId: `${logId}:${sourceRevision}` } : {})
+      },
+      sequence
+    };
+  });
+  return {
+    logId,
+    caseId,
+    sourceRef: { kind: 'central-work-log', id: logId },
+    versions
+  };
+}
+
 async function teamSnapshot(request: LogBackupSnapshotRequest): Promise<LogBackupSnapshot> {
   const config = readRemoteCollabConfig();
   if (!config) throw new Error('尚未配置中央协作身份');
   const db = getDb();
   const plan = readPlan(db, request.planId);
   if (plan.source !== 'team' || plan.subjectId !== request.subjectId) throw new Error('团队备份主体与预览不一致');
-  const query = new URLSearchParams({
+  const firstQuery = new URLSearchParams({
     purpose: 'log_backup',
     caseIds: request.scope.caseIds.join(','),
     unassignedLogIds: request.scope.unassignedLogIds.join(',')
   });
-  const pages: Array<{ snapshotId: string; nextPageToken?: string; watermark: number; epoch: number; authzVersion: number; items: LogBackupLogInput[] }> = [];
+  const pages: Array<{ snapshotId: string; nextPageToken?: string; watermark: number; epoch: number; authzVersion: number; items: CentralBackupProjection[] }> = [];
+  let pageToken = '';
+  let snapshotId = '';
   for (let count = 0; count < 1000; count += 1) {
+    // 续页只携带固定快照身份和游标；重复 purpose/scope 会被中央视为改变原快照范围。
+    const query = pageToken ? new URLSearchParams({ snapshotId, pageToken }) : firstQuery;
     const page = await remoteCollabRequest<(typeof pages)[number]>(config, {
       method: 'GET', path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/snapshot?${query.toString()}`
     });
+    if (!snapshotId) snapshotId = page.snapshotId;
     pages.push(page);
-    if (!page.nextPageToken) break;
-    query.set('snapshotId', page.snapshotId);
-    query.set('pageToken', page.nextPageToken);
+    pageToken = page.nextPageToken || '';
+    if (!pageToken) break;
   }
-  if (!pages.length || pages.some(page => page.snapshotId !== pages[0].snapshotId || page.watermark !== pages[0].watermark)) {
-    throw new Error('团队备份快照分页不属于同一水位');
+  if (!pages.length || pages.some(page => page.snapshotId !== pages[0].snapshotId || page.watermark !== pages[0].watermark
+    || page.epoch !== pages[0].epoch || page.authzVersion !== pages[0].authzVersion)) {
+    throw new Error('团队备份快照分页不属于同一授权水位');
   }
   const first = pages[0];
   const base = {
@@ -146,7 +217,7 @@ async function teamSnapshot(request: LogBackupSnapshotRequest): Promise<LogBacku
     subjectId: request.subjectId,
     scope: structuredClone(request.scope),
     team: { workspaceId: config.workspaceId, epoch: first.epoch, authzVersion: first.authzVersion, H: first.watermark },
-    logs: pages.flatMap(page => page.items),
+    logs: pages.flatMap(page => page.items.map(item => centralBackupLog(item, first.watermark))),
     exclusions: []
   };
   if (plan.snapshotDigest !== 'pending' && snapshotContentDigest(base) !== plan.snapshotDigest) {

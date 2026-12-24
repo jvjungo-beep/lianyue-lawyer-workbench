@@ -279,6 +279,9 @@ describe('real PostgreSQL collaboration protocol (synthetic data only)', { timeo
   test('S2: fixed-H snapshot pagination/verify and >200 increments never split a transaction', async () => {
     const fixture = await freshFixture();
     const member = fixture.members[0]!;
+    const bootstrapResponse = await injectRead(appA, `/v1/workspaces/${fixture.workspaceId}/snapshot`, member.token);
+    assertSuccess(bootstrapResponse);
+    const bootstrapCursor = json(bootstrapResponse).resumeCursor as string;
     const makeBatch = async (batch: number, count: number) => {
       const response = await injectWrite(batch % 2 ? appA : appB, 'POST', `/v1/workspaces/${fixture.workspaceId}/log-batches`, member.token, {
         ...operation(`s2-batch-${batch}`), logs: Array.from({ length: count }, (_, index) => ({
@@ -307,7 +310,7 @@ describe('real PostgreSQL collaboration protocol (synthetic data only)', { timeo
     const verify = await injectRead(appB, `/v1/workspaces/${fixture.workspaceId}/snapshot/${snapshot.snapshotId}/verify`, member.token);
     assertSuccess(verify);
     assert.equal(json(verify).watermark, snapshot.watermark);
-    const firstEvents = await injectRead(appB, `/v1/workspaces/${fixture.workspaceId}/events`, member.token);
+    const firstEvents = await injectRead(appB, `/v1/workspaces/${fixture.workspaceId}/events?after=${encodeURIComponent(bootstrapCursor)}`, member.token);
     assertSuccess(firstEvents);
     const eventPage = json(firstEvents);
     assert.equal(eventPage.events.length, 200);
@@ -316,13 +319,16 @@ describe('real PostgreSQL collaboration protocol (synthetic data only)', { timeo
     assertSuccess(secondEvents);
     assert.equal(json(secondEvents).events.length, 10);
     assert.equal(json(secondEvents).hasMore, false);
-    const smallPage = await injectRead(appA, `/v1/workspaces/${fixture.workspaceId}/events?limit=50`, member.token);
+    const smallPage = await injectRead(appA, `/v1/workspaces/${fixture.workspaceId}/events?after=${encodeURIComponent(bootstrapCursor)}&limit=50`, member.token);
     assert.equal(json(smallPage).events.length, 100, 'A 100-event transaction must not be split at limit=50.');
   });
 
   test('I1: filtering advances over invisible transactions; cross-workspace, receipt and revoked cursors fail closed', async () => {
     const fixture = await freshFixture();
     const [a, b] = fixture.members;
+    const bootstrapResponse = await injectRead(appB, `/v1/workspaces/${fixture.workspaceId}/snapshot`, b!.token);
+    assertSuccess(bootstrapResponse);
+    const bootstrapCursor = json(bootstrapResponse).resumeCursor as string;
     const visible = await createLog(appA, fixture.workspaceId, a!.token, {
       operationId: 'i1-visible', logId: randomUUID(), portableCaseId: fixture.caseIds[0]!, content: 'A only shared case'
     });
@@ -333,7 +339,7 @@ describe('real PostgreSQL collaboration protocol (synthetic data only)', { timeo
     assertSuccess(snapshot);
     assert.equal(json(snapshot).total, 1);
     assert.equal(json(snapshot).items[0].payload.content, 'A only shared case');
-    const events = await injectRead(appB, `/v1/workspaces/${fixture.workspaceId}/events?limit=1`, b!.token);
+    const events = await injectRead(appB, `/v1/workspaces/${fixture.workspaceId}/events?after=${encodeURIComponent(bootstrapCursor)}&limit=1`, b!.token);
     assertSuccess(events);
     assert.equal(json(events).events.length, 1);
     assert.equal(json(events).nextAfterSeq, json(events).watermark, 'Filtered transaction must still advance to H.');

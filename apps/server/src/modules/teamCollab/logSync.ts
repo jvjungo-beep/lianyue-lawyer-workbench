@@ -54,6 +54,7 @@ function own(row: Row, member: TeamPerson) {
 
 // 与单案、每日归口、待办转换和批量编辑共用调用方事务。事务内绝不发布文件。
 export function queueChange(db: DatabaseSync, id: string, kind: LogChange['kind'], migrate = false) {
+  if (collabMode() === 'remote') throw teamTodoError('中央协作模式禁止写入坚果云日志队列', 409);
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_log_settings'").get()) return;
   const row = db.prepare(selectRows + 'WHERE l.id=?').get(id) as unknown as Row | undefined;
   if (!row) return;
@@ -350,6 +351,7 @@ export async function teamLogs(caseId: string, action?: TeamLogAction) {
 }
 
 export async function refreshTeamLogs() {
+  if (collabMode() === 'remote') return false;
   const db = getDb();
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_log_settings'").get()) return;
   init(db);

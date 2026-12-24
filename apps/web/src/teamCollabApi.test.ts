@@ -73,7 +73,7 @@ test('草稿 GET/PUT、受控版本清理、版本/已删/恢复与操作回查�
       ownerKey: 'author-a', scope: 'private', caseId: 'case-a', logId: 'log-a', baseRevision: 2,
       date: '2026-12-24', content: raw, expectedVersion: 1
     });
-    await api.discardLogDraft('draft/a', { ownerKey: 'author-a', expectedVersion: 2 });
+    await api.discardLogDraft('draft/a', { ownerKey: 'author-a', expectedVersion: 2, operationId: 'update-op' });
     await api.listCaseLogVersions('case-a', 'log-a', 'team');
     await api.listDeletedCaseLogs('case-a', 'private');
     await api.createLogRestorePreview('case-a', 'log-a', { sourceRevision: 1, expectedRevision: 3, scope: 'team' });
@@ -92,7 +92,7 @@ test('草稿 GET/PUT、受控版本清理、版本/已删/恢复与操作回查�
     date: '2026-12-24', content: raw, expectedVersion: 1
   });
   assert.equal(seen[4].method, 'DELETE');
-  assert.deepEqual(seen[4].body, { ownerKey: 'author-a', expectedVersion: 2 });
+  assert.deepEqual(seen[4].body, { ownerKey: 'author-a', expectedVersion: 2, operationId: 'update-op' });
   assert.equal(seen[5].url, '/api/cases/case-a/logs/log-a/versions?scope=team');
   assert.equal(seen[6].url, '/api/cases/case-a/logs/deleted?scope=private');
   assert.equal(seen[7].method, 'POST');

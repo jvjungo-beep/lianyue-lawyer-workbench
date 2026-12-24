@@ -19,14 +19,20 @@ export function registerOperationRoutes(app: FastifyInstance, pool: DbPool): voi
       current_epoch: string;
       target_type: string;
       target_id: string | null;
-      status: 'processing' | 'committed' | 'rejected';
+      status: 'processing' | 'committed' | 'rejected' | 'unknown';
       receipt: OperationReceipt | null;
       error_code: string | null;
       last_seq: string | null;
       durable_seq: string;
+      lease_expires_at: Date | null;
+      attempt_count: number;
+      event_count: number;
     }>(`
       SELECT o.actor_member_uuid, o.original_epoch, w.epoch AS current_epoch,
-        o.target_type, o.target_id, o.status, o.receipt, o.error_code, o.last_seq, h.durable_seq
+        o.target_type, o.target_id, o.status, o.receipt, o.error_code, o.last_seq, h.durable_seq,
+        o.lease_expires_at, o.attempt_count,
+        (SELECT count(*)::int FROM collab_events e
+          WHERE e.workspace_id = o.workspace_id AND e.operation_id = o.operation_id) AS event_count
       FROM collab_operations o
       JOIN workspace_heads h ON h.workspace_id = o.workspace_id
       JOIN workspaces w ON w.workspace_id = o.workspace_id
@@ -47,6 +53,19 @@ export function registerOperationRoutes(app: FastifyInstance, pool: DbPool): voi
     if (row.status === 'rejected') {
       return { status: 'rejected', operationId: params.operationId, code: row.error_code };
     }
-    return { status: 'processing', operationId: params.operationId };
+    if (row.status === 'unknown' || (row.status === 'processing' && row.event_count > 0)) {
+      return {
+        status: 'unknown', operationId: params.operationId,
+        reason: row.error_code ?? 'RECONCILIATION_REQUIRED',
+        attemptCount: row.attempt_count, reconciliationRequired: true
+      };
+    }
+    return {
+      status: 'processing', operationId: params.operationId,
+      attemptCount: row.attempt_count,
+      leaseExpiresAt: row.lease_expires_at,
+      recoverable: row.event_count === 0
+        && (!row.lease_expires_at || row.lease_expires_at.getTime() <= Date.now())
+    };
   });
 }
