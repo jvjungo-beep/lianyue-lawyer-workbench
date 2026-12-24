@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.160`**（公共 CI 与私有 Codex 运行时测试边界，应用全测与可用 vendor 分层） · 累计迭代：**160 个版本**（`v0.1` → `v0.160`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.161`**（五类文件夹标记、`_案件标识.md`、反向安全改名与能力凭证协作底座） · 累计迭代：**161 个版本**（`v0.1` → `v0.161`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.161` | 2026-12-24 | 五类文件夹标记（民事/刑事/法顾/专项/破产）、`_案件标识.md`、移出/改分类反向安全改名、能力凭证授权（`folder_capability`）、管理接口与设置页填 Key 界面；1192 项全测通过，未部署云端 | [HANDOVER_v0.161.md](docs/handover/HANDOVER_v0.161.md) |
 | `v0.160` | 2026-12-24 | 公共 CI 应用全测与可用 vendor 分层，Python 107/107；私有 Codex 执行计算仍由本机完整门禁承担，不伪造运行时 | [HANDOVER_v0.160.md](docs/handover/HANDOVER_v0.160.md) |
 | `v0.159` | 2026-12-24 | Node 22 验包测试显式兼容无 sessionStorage 环境，保留全部权限与隐私断言；1185 项本地全测通过，不改生产代码 | [HANDOVER_v0.159.md](docs/handover/HANDOVER_v0.159.md) |
 | `v0.158` | 2026-12-24 | 无 sessionStorage 时仅以内存保存验包 ID 与范围，不保存正文/路径/凭据；1185 项本地全测通过，重启仍需重新验包 | [HANDOVER_v0.158.md](docs/handover/HANDOVER_v0.158.md) |

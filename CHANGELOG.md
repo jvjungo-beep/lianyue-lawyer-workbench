@@ -6,6 +6,13 @@
 
 ---
 
+## v0.161（2026-12-24）— 五类文件夹标记、`_案件标识.md`、反向安全改名与能力凭证协作底座
+
+- **五类标记与 `_案件标识.md`（P1）**：新增 `packages/shared/src/caseFolderTag.ts` 支持 `【民事】【刑事】【法顾】【专项】【破产】`（正式扩展第 5 类 `bankruptcy`），新增 `_案件标识.md`（不可变 `portableCaseId` + 256 位随机 `caseShareKey`）及快速标记扫描、复制撞 ID 与冲突副本拦截。
+- **反向安全改名（P2）**：移出平台/批量移出先写排除标记再自动消除文件夹名类型标记（顶层同步根禁改并降级为只写内部标记）；修改分类同步替换标记且不改变 `portableCaseId`/`caseShareKey`，内置合同审查硬规则拦截、重名/空名拦截与 `folder_rename_journal` 回滚日志。
+- **能力凭证协作与配置 UI（P3）**：中央 `collab-server` 新增 `0013_folder_capability.sql`、`X-Case-Share-Key`、`register-by-folder`、`rotate-key`、`sync/pull`、`/whoami` 与管理员接口（保留 `grant_list` 原逻辑）；设置页新增「云端协作」填 Key 界面（存本机 `0600` 私有文件）。
+- **验证与边界**：五包构建通过，全量 Server `745`、Web `273`、Collab Server `29`、MCP `4`、Python `140`、执行计算 `1`，合计 **1,192/1,192，0 失败**；未部署云端、未迁移真实日志，默认保持 `COLLAB_MODE=local`。详见 [v0.161 交接](docs/handover/HANDOVER_v0.161.md)。
+
 ## v0.160（2026-12-24）— 公共 CI 与私有 Codex 运行时测试边界
 
 - **公共 CI 可复现**：补 `pypdf`；应用测试、真实 PostgreSQL、MCP 与可用 vendor 测试分步执行，公共 Python 107/107 通过。
