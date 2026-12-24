@@ -1,0 +1,248 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Download, FileImage, FileText, HardDriveDownload, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
+import type { CaseWorkLogExportResult, CollabScope, LogBackupJob, LogExportPreview } from '@litigation/shared';
+import { api } from '../api';
+import {
+  backupStateLabel,
+  canShowBackupSuccess,
+  newLogOperationId,
+  normalizeLogBackupJob
+} from '../caseLogRecovery';
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function formatBytes(value: number | undefined): string {
+  if (value === undefined || !Number.isFinite(value)) return '待计算';
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KiB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MiB`;
+}
+
+function PlanDetails({ plan, scope }: { plan: LogExportPreview; scope: CollabScope }) {
+  return <div className="mt-2 space-y-1 rounded border border-slate-200 bg-white p-2.5 text-[11px] leading-5 text-slate-600">
+    <p><strong>范围：</strong>{plan.caseIds.length === 1 ? '本案' : `${plan.caseIds.length} 个案件`} · {scope === 'team' ? '团队中央授权快照' : '本机私有（仅本机）'} · {plan.destinationLabel || plan.destinationId}</p>
+    <p><strong>数量：</strong>有效 {plan.entryCount} 条{plan.versionCount !== undefined ? ` · 历史 ${plan.versionCount} 版` : ''}{plan.deletedCount !== undefined ? ` · 删除 ${plan.deletedCount} 条` : ''} · 预计 {formatBytes(plan.estimatedBytes)}</p>
+    <p><strong>快照：</strong>{new Date(plan.capturedAt).toLocaleString('zh-CN')} · 计划 {plan.planId}{plan.watermark !== undefined ? ` · H=${plan.watermark}` : ''} · 有效至 {new Date(plan.expiresAt).toLocaleString('zh-CN')}</p>
+    {plan.exclusions.length > 0 && <div className="rounded bg-amber-50 p-2 text-amber-900"><strong>排除提示：</strong>{plan.exclusions.map((item, index) => <p key={`${item.code}-${index}`}>{item.message}（{item.count}）</p>)}</div>}
+  </div>;
+}
+
+interface Props {
+  caseId: string;
+  caseName?: string;
+  scope: CollabScope;
+  hasCustomerLogs: boolean;
+  compact?: boolean;
+  onDocumentsChanged: () => Promise<void>;
+  onPreviewDocument: (docId: string) => void;
+  onNotify?: (message: string) => void;
+}
+
+export function CaseLogExportControls({
+  caseId,
+  caseName,
+  scope,
+  hasCustomerLogs,
+  compact = false,
+  onDocumentsChanged,
+  onPreviewDocument,
+  onNotify
+}: Props) {
+  const [clientPlan, setClientPlan] = useState<LogExportPreview | null>(null);
+  const [backupPlan, setBackupPlan] = useState<LogExportPreview | null>(null);
+  const [exportResult, setExportResult] = useState<CaseWorkLogExportResult | null>(null);
+  const [backupJob, setBackupJob] = useState<LogBackupJob | null>(null);
+  const [backupPassword, setBackupPassword] = useState('');
+  const [busy, setBusy] = useState<'client-plan' | 'client-run' | 'backup-plan' | 'backup-run' | 'backup-query' | null>(null);
+  const [error, setError] = useState('');
+  const clientOperation = useRef('');
+  const backupOperation = useRef('');
+  const sequence = useRef(0);
+
+  useEffect(() => {
+    sequence.current += 1;
+    setClientPlan(null);
+    setBackupPlan(null);
+    setExportResult(null);
+    setBackupJob(null);
+    setBackupPassword('');
+    setError('');
+    clientOperation.current = '';
+    backupOperation.current = '';
+  }, [caseId]);
+
+  useEffect(() => {
+    if (!backupJob || ['verified', 'failed'].includes(backupJob.state)) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const next = normalizeLogBackupJob(await api.getLogBackup(backupJob.jobId));
+        if (!cancelled) setBackupJob(next);
+      } catch (err) {
+        if (!cancelled) setError(`备份任务查询失败：${errorText(err)}；保留最后已知状态 ${backupJob.state}，不会报成功。`);
+      }
+    }, 1000);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [backupJob]);
+
+  async function previewClient() {
+    if (!hasCustomerLogs || busy) return;
+    const seq = ++sequence.current;
+    setBusy('client-plan');
+    setError('');
+    try {
+      const plan = await api.createLogExportPreview({
+        scope,
+        purpose: 'client_report',
+        caseIds: [caseId],
+        destinationId: `case-client-report:${caseId}`
+      });
+      if (seq !== sequence.current) return;
+      clientOperation.current = newLogOperationId('client-export');
+      setClientPlan(plan);
+      setBackupPlan(null);
+    } catch (err) {
+      if (seq === sequence.current) setError(`客户版导出预览失败：${errorText(err)}`);
+    } finally {
+      if (seq === sequence.current) setBusy(null);
+    }
+  }
+
+  async function executeClient() {
+    if (!clientPlan || busy) return;
+    const plan = clientPlan;
+    const operationId = clientOperation.current || (clientOperation.current = newLogOperationId('client-export'));
+    const seq = ++sequence.current;
+    setBusy('client-run');
+    setError('');
+    try {
+      const result = await api.exportCaseWorkLogs(caseId, { operationId, planId: plan.planId });
+      if (seq !== sequence.current) return;
+      setExportResult(result);
+      try {
+        await onDocumentsChanged();
+      } catch (refreshError) {
+        setError(`客户文件已生成（操作 ${operationId}），但案卷列表刷新失败：${errorText(refreshError)}。请勿重复生成，可先按原计划核实文件。`);
+        return;
+      }
+      onPreviewDocument(result.wordDocument.id);
+      onNotify?.('客户版文件已生成；尚未表示已发送给客户');
+    } catch (err) {
+      if (seq === sequence.current) setError(`客户版导出失败：${errorText(err)}；重试沿用原操作号与已确认计划。`);
+    } finally {
+      if (seq === sequence.current) setBusy(null);
+    }
+  }
+
+  async function previewBackup() {
+    if (busy) return;
+    const seq = ++sequence.current;
+    setBusy('backup-plan');
+    setError('');
+    try {
+      const plan = await api.createLogExportPreview({
+        scope,
+        purpose: 'log_backup',
+        caseIds: [caseId],
+        destinationId: `case-log-backup:${caseId}`
+      });
+      if (seq !== sequence.current) return;
+      backupOperation.current = newLogOperationId('log-backup');
+      setBackupPlan(plan);
+      setBackupJob(null);
+      setBackupPassword('');
+      setClientPlan(null);
+    } catch (err) {
+      if (seq === sequence.current) setError(`本机备份预览失败：${errorText(err)}${scope === 'team' ? '；团队备份未配置或离线时不会改用旧缓存。' : '；未配置本机备份目录时请先完成后端受控配置。'}`);
+    } finally {
+      if (seq === sequence.current) setBusy(null);
+    }
+  }
+
+  async function startBackup() {
+    if (!backupPlan || busy || backupPassword.length < 12) return;
+    const plan = backupPlan;
+    const operationId = backupOperation.current || (backupOperation.current = newLogOperationId('log-backup'));
+    const seq = ++sequence.current;
+    setBusy('backup-run');
+    setError('');
+    try {
+      const job = normalizeLogBackupJob(await api.createLogBackup({
+        operationId,
+        planId: plan.planId,
+        scope,
+        caseIds: [caseId],
+        destinationId: plan.destinationId,
+        password: backupPassword
+      }));
+      if (seq === sequence.current) {
+        setBackupJob(job);
+        setBackupPassword('');
+      }
+    } catch (err) {
+      if (seq === sequence.current) setError(`本机备份创建失败：${errorText(err)}；原操作号 ${operationId} 已保留，未显示成功。`);
+    } finally {
+      if (seq === sequence.current) setBusy(null);
+    }
+  }
+
+  async function queryBackup() {
+    if (!backupJob || busy) return;
+    setBusy('backup-query');
+    setError('');
+    try {
+      setBackupJob(normalizeLogBackupJob(await api.getLogBackup(backupJob.jobId)));
+    } catch (err) {
+      setError(`备份任务查询失败：${errorText(err)}；最后状态仍为 ${backupJob.state}。`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return <div className={`${compact ? 'mt-2' : 'mt-3'} space-y-2 text-xs`} data-testid="case-log-export-controls">
+    <div className="flex flex-wrap items-center gap-1.5">
+      <button type="button" disabled={!hasCustomerLogs || Boolean(busy)} onClick={() => void previewClient()} className="btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-45">
+        {busy === 'client-plan' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}导出客户版
+      </button>
+      <button type="button" disabled={Boolean(busy)} onClick={() => void previewBackup()} className="btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-45">
+        {busy === 'backup-plan' ? <Loader2 className="h-3 w-3 animate-spin" /> : <HardDriveDownload className="h-3 w-3" />}一键导出本机备份
+      </button>
+      <span className="text-[10px] text-slate-400">{caseName || '本案'} · {scope === 'team' ? '团队来源' : '仅本机'} · 两种导出分别核对</span>
+    </div>
+
+    {clientPlan && <section className="rounded-lg border border-slate-200 bg-slate-50 p-2.5" aria-label="客户版导出预览">
+      <div className="flex items-center justify-between gap-2"><strong>导出客户版 · 只读计划预览</strong><button type="button" onClick={() => setClientPlan(null)} className="text-slate-400 cursor-pointer">关闭</button></div>
+      <PlanDetails plan={clientPlan} scope={scope} />
+      <div className="mt-2 flex justify-end"><button type="button" disabled={Boolean(busy)} onClick={() => void executeClient()} className="brand-primary px-3 py-1.5 text-[11px] text-white cursor-pointer disabled:opacity-45">{busy === 'client-run' ? '正在按固定计划生成…' : '确认范围并生成客户版'}</button></div>
+    </section>}
+
+    {backupPlan && <section className="rounded-lg border border-slate-200 bg-slate-50 p-2.5" aria-label="本机备份计划">
+      <div className="flex items-center justify-between gap-2"><strong>本机备份 · 固定范围后生成并回读</strong><button type="button" onClick={() => { if (!backupJob || ['verified', 'failed'].includes(backupJob.state)) setBackupPlan(null); }} className="text-slate-400 cursor-pointer">关闭</button></div>
+      <PlanDetails plan={backupPlan} scope={scope} />
+      {!backupJob && <div className="mt-2 space-y-2">
+        <label className="block text-[11px] font-medium text-slate-700">独立恢复凭据（至少 12 个字符）<input aria-label="本机备份恢复凭据" type="password" value={backupPassword} onChange={(event) => setBackupPassword(event.target.value)} autoComplete="new-password" placeholder="仅随本机创建请求使用；不写入草稿或本地存储" className="field-control mt-1 w-full px-2.5 py-1.5 text-xs font-normal" /></label>
+        <p className="text-[10px] leading-4 text-slate-500">请独立保管；遗失后可能无法解密验包。本机备份不等同于异地灾备。</p>
+        <div className="flex justify-end"><button type="button" disabled={Boolean(busy) || backupPassword.length < 12} onClick={() => void startBackup()} className="brand-primary px-3 py-1.5 text-[11px] text-white cursor-pointer disabled:opacity-45">{busy === 'backup-run' ? '正在登记任务…' : '确认计划并开始备份'}</button></div>
+      </div>}
+    </section>}
+
+    {backupJob && <section role="status" className={`rounded-lg border p-2.5 text-[11px] leading-5 ${backupJob.state === 'failed' ? 'border-rose-200 bg-rose-50 text-rose-800' : canShowBackupSuccess(backupJob) ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
+      <div className="flex items-center justify-between gap-2"><strong>{canShowBackupSuccess(backupJob) ? <ShieldCheck className="mr-1 inline h-3.5 w-3.5" /> : null}{backupStateLabel(backupJob.state)}</strong><button type="button" disabled={Boolean(busy)} onClick={() => void queryBackup()} className="flex items-center gap-1 underline cursor-pointer"><RefreshCw className="h-3 w-3" />查询任务</button></div>
+      <p>任务 {backupJob.jobId} · 操作 {backupJob.operationId} · 状态 {backupJob.state}</p>
+      <p>范围：{backupJob.caseIds?.length ? `${backupJob.caseIds.length} 个案件` : '未委托明确条目'} · 有效 {backupJob.entryCount ?? '待确认'} 条 · 历史 {backupJob.versionCount ?? '待确认'} 版 · 删除 {backupJob.deletedCount ?? '待确认'} 条 · 大小 {formatBytes(backupJob.sizeBytes)}</p>
+      {backupJob.location && <p className="break-all">位置：{backupJob.location}</p>}
+      {backupJob.error && <p role="alert">失败原因：{backupJob.error}</p>}
+      {backupJob.state === 'verified' && !canShowBackupSuccess(backupJob) && <p role="alert">任务缺少可验证的 backupId，不能显示备份成功。</p>}
+      {!canShowBackupSuccess(backupJob) && backupJob.state !== 'failed' && <p>尚未完成隔离回读验证，不能视为可恢复备份。</p>}
+      {canShowBackupSuccess(backupJob) && <p>备份已验证 · {backupJob.verifiedAt ? new Date(backupJob.verifiedAt).toLocaleString('zh-CN') : new Date(backupJob.updatedAt).toLocaleString('zh-CN')}。这不代表已发送或已完成异地灾备。</p>}
+    </section>}
+
+    {exportResult && <section className={`rounded-md border p-3 ${exportResult.warning ? 'border-amber-200 bg-amber-50' : 'border-emerald-200 bg-emerald-50/60'}`}>
+      <p className={exportResult.warning ? 'text-amber-800' : 'text-emerald-800'}>{exportResult.warning || `客户版已生成 ${exportResult.entryCount} 条工作记录；Word 和可选 JPG 已保存到本案「客户工作日志」目录，尚未发送给客户。`}</p>
+      <div className="mt-2 flex flex-wrap gap-2"><button type="button" onClick={() => onPreviewDocument(exportResult.wordDocument.id)} className="btn-secondary flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"><FileText className="h-3.5 w-3.5" />打开 Word</button>{exportResult.timelineDocument && <button type="button" onClick={() => onPreviewDocument(exportResult.timelineDocument!.id)} className="btn-secondary flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"><FileImage className="h-3.5 w-3.5" />打开 JPG</button>}</div>
+    </section>}
+    {error && <p role="alert" className="rounded border border-rose-200 bg-rose-50 p-2 text-[11px] leading-5 text-rose-700">{error}</p>}
+  </div>;
+}

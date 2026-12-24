@@ -10,6 +10,7 @@ import { confirmMember } from './member.js';
 import { localCase, portableCase, linkCase } from './cases.js';
 import { checkChange, latestChanges, publishChange, scanMember, type LogChange } from './logFiles.js';
 import { ensureTeamLogLifecycleSchema } from './teamLogLifecycle.js';
+import { collabMode } from './remoteConfig.js';
 
 function init(db: DatabaseSync) {
   db.exec(`
@@ -68,7 +69,7 @@ export function queueChange(db: DatabaseSync, id: string, kind: LogChange['kind'
     version: 1, operationId: randomUUID(), logId: id, memberUuid: member.memberUuid!,
     portableCaseId: portableCase(row.case_id), caseName: row.case_name, caseNumber: row.case_number,
     author: row.author_name || member.name, date: row.log_date, createdAt: row.created_at,
-    kind, parent: parent ? String(parent.op) : null, content: kind === 'withdraw' ? '' : row.content.trim()
+    kind, parent: parent ? String(parent.op) : null, content: kind === 'withdraw' ? '' : row.content
   };
   checkChange(change, member);
   db.prepare('INSERT INTO team_log_outbox(op,scope,case_id,log_id,payload) VALUES(?,?,?,?,?)')
@@ -251,6 +252,10 @@ function gather(db: DatabaseSync, config: TeamTodoConfig) {
 }
 
 export async function teamLogs(caseId: string, action?: TeamLogAction) {
+  if (collabMode() === 'remote') {
+    const { remoteTeamLogs } = await import('./remoteTeamLogService.js');
+    return remoteTeamLogs(caseId, action);
+  }
   const db = getDb();
   const initial = readTeamTodoConfig();
   const config = action || initial.currentOperatorPersonKey ? await getTeamTodoConfig() : initial;

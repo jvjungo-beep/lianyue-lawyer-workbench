@@ -9,6 +9,8 @@ import { closeCaseRuntime } from './dshBridge.js';
 import { syncLedgerFiles } from './ledgerService.js';
 import { deleteDeadline } from './workflowService.js';
 import { cancelStandaloneTodo } from './standaloneTodoService.js';
+import { collabMode } from './modules/teamCollab/remoteConfig.js';
+import { deleteRemoteCaseLog } from './modules/teamCollab/remoteTeamLogService.js';
 
 /**
  * 高危操作的真实执行器集中注册处（createApp 启动时调用一次）。
@@ -49,8 +51,28 @@ export function registerAllAgentExecutors(): void {
     todo: cancelStandaloneTodo(args.id, args.expectedUpdatedAt)
   }));
 
-  registerAgentExecutor('delete_case_log', (args: { caseId: string; logId: string }) =>
-    deleteCaseLog(args.caseId, args.logId));
+  registerAgentExecutor('delete_case_log', async (args: {
+    caseId: string; logId: string; expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string;
+  }) => {
+    if (collabMode() === 'remote') {
+      if (args.expectedRevision === undefined || !args.operationId || !args.confirmationId) {
+        throw new Error('远程删除审批缺少所见版本、操作号或一次性确认');
+      }
+      await deleteRemoteCaseLog(args.caseId, args.logId, {
+        expectedRevision: args.expectedRevision,
+        operationId: args.operationId,
+        confirmationId: args.confirmationId,
+        ...(args.reason ? { reason: args.reason } : {})
+      });
+      return { id: args.logId, caseId: args.caseId, deleted: true, operationId: args.operationId, scope: 'team' };
+    }
+    return deleteCaseLog(args.caseId, args.logId, {
+      ...(args.expectedRevision !== undefined ? { expectedRevision: args.expectedRevision } : {}),
+      ...(args.operationId ? { operationId: args.operationId } : {}),
+      ...(args.confirmationId ? { confirmationId: args.confirmationId } : {}),
+      ...(args.reason ? { reason: args.reason } : {})
+    });
+  });
 
   registerAgentExecutor('delete_daily_case_log_item', (args: { batchId: string; itemId: string }) =>
     cancelDailyCaseLogItem(args));

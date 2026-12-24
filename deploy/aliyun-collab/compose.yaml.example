@@ -1,0 +1,63 @@
+# TEMPLATE ONLY. Not deployed. Copy to a private, isolated pilot directory before use.
+name: ${COMPOSE_PROJECT_NAME:-lianyue-collab-pilot}
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?set explicitly in the private environment}
+      POSTGRES_USER: ${POSTGRES_USER:?set explicitly in the private environment}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set a private non-empty secret}
+    # No ports/hostPorts: 5432 is reachable only on this Compose network.
+    expose:
+      - "5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - collab-backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  collab-api:
+    image: ${COLLAB_API_IMAGE:?set an approved immutable image reference}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      COLLAB_PORT: "8790"
+      COLLAB_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      COLLAB_AUTH_TOKEN: ${COLLAB_AUTH_TOKEN:?set a private non-empty secret}
+      COLLAB_ENV: ${COLLAB_ENV:-pilot}
+    # Loopback only: 8790 is not exposed on a public interface.
+    ports:
+      - "127.0.0.1:${COLLAB_HOST_PORT:-8790}:8790"
+    networks:
+      - collab-backend
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8790/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+networks:
+  collab-backend:
+    driver: bridge
+
+volumes:
+  postgres-data:

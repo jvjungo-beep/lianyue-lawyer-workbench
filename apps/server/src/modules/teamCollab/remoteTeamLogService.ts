@@ -1,0 +1,251 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { CaseLogEntry, CaseLogVersion, TeamLogAction, TeamLogStatus } from '@litigation/shared';
+import type { CollabEventKind, CollabEventPage, CollabSnapshotPage } from '@litigation/shared';
+import { digestCollabContent } from '@litigation/shared';
+import { getDb, getCaseRow } from '../../db.js';
+import { stableOperationUuid } from './operationIds.js';
+import { portableCase } from './cases.js';
+import { readRemoteCollabConfig, remoteInstanceKey, getCollabSyncStatus } from './remoteConfig.js';
+import { RemoteCollabError, remoteCollabRequest, submitRemoteOperation } from './remoteClient.js';
+import { applyRemoteEventPage, markRemoteSyncDegraded, replaceRemoteSnapshot } from './remoteSync.js';
+import { ensureCollabLocalSchema } from './localStore.js';
+
+function configRequired() {
+  const config = readRemoteCollabConfig();
+  if (!config) throw new RemoteCollabError('尚未配置中央协作身份', 503, 'REMOTE_NOT_CONFIGURED');
+  return config;
+}
+
+export async function createRemoteCaseLog(
+  caseId: string,
+  input: { date: string; content: string; operationId: string; authorId?: string | null; sourceDeadlineId?: string | null; logId?: string }
+): Promise<CaseLogEntry> {
+  const db = getDb();
+  const config = configRequired();
+  const status = getCollabSyncStatus(db);
+  if (status.degraded) throw new RemoteCollabError('中央协作处于离线或降级状态，禁止团队写入', 503, 'COLLAB_DEGRADED');
+  const local = getCaseRow(caseId);
+  if (!local) throw new RemoteCollabError('案件不存在', 404, 'NOT_FOUND');
+  const logId = input.logId || stableOperationUuid(`${config.memberUuid}:${input.operationId}:log`);
+  const epoch = status.epoch;
+  if (epoch === undefined || status.authzVersion === undefined) throw new RemoteCollabError('尚未取得中央授权快照，请先同步', 409, 'SNAPSHOT_REQUIRED');
+  const body = {
+    operationId: input.operationId,
+    epoch,
+    authzVersion: status.authzVersion,
+    logId,
+    portableCaseId: portableCase(caseId),
+    logDate: input.date,
+    content: input.content,
+    ...(input.sourceDeadlineId ? { sourceReference: digestCollabContent({ caseId, sourceDeadlineId: input.sourceDeadlineId }) } : {})
+  };
+  const receipt = await submitRemoteOperation(db, {
+    action: 'log.create', targetId: logId, method: 'POST',
+    path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/logs`,
+    operationId: input.operationId, epoch, body
+  });
+  return {
+    id: logId, caseId, caseName: local.profile.caseName, date: input.date, content: input.content,
+    source: 'manual', ...(input.sourceDeadlineId ? { sourceDeadlineId: input.sourceDeadlineId } : {}),
+    authorId: input.authorId ?? null, authorName: null, createdAt: receipt.committedAt,
+    revision: receipt.revision || 1, lastSeq: receipt.lastSeq, teamReadOnly: true
+  };
+}
+
+export async function updateRemoteCaseLog(
+  caseId: string,
+  logId: string,
+  input: { date?: string; content?: string; expectedRevision?: number; operationId?: string; reason?: string }
+): Promise<void> {
+  const db = getDb();
+  const config = configRequired();
+  const status = getCollabSyncStatus(db);
+  if (status.degraded) throw new RemoteCollabError('离线状态禁止团队修改', 503, 'COLLAB_DEGRADED');
+  if (!input.operationId || input.expectedRevision === undefined || status.epoch === undefined || status.authzVersion === undefined) {
+    throw new RemoteCollabError('远程日志修改必须携带操作号、授权版本和所见版本', 400, 'VERSION_REQUIRED');
+  }
+  const body = {
+    operationId: input.operationId, epoch: status.epoch, authzVersion: status.authzVersion,
+    portableCaseId: portableCase(caseId),
+    expectedRevision: input.expectedRevision,
+    ...(input.date !== undefined ? { logDate: input.date } : {}),
+    ...(input.content !== undefined ? { content: input.content } : {}),
+    ...(input.reason ? { reason: input.reason } : {})
+  };
+  await submitRemoteOperation(db, {
+    action: 'log.update', targetId: logId, method: 'PATCH',
+    path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/logs/${encodeURIComponent(logId)}`,
+    operationId: input.operationId, epoch: status.epoch, body
+  });
+}
+
+export async function deleteRemoteCaseLog(
+  caseId: string,
+  logId: string,
+  input: { expectedRevision: number; operationId: string; confirmationId: string; reason?: string }
+): Promise<void> {
+  const db = getDb();
+  const config = configRequired();
+  const status = getCollabSyncStatus(db);
+  if (status.degraded || status.epoch === undefined || status.authzVersion === undefined) throw new RemoteCollabError('离线状态禁止团队删除', 503, 'COLLAB_DEGRADED');
+  const body = {
+    operationId: input.operationId, epoch: status.epoch, authzVersion: status.authzVersion,
+    portableCaseId: portableCase(caseId),
+    expectedRevision: input.expectedRevision, confirmationId: input.confirmationId,
+    reason: input.reason || '用户二次确认删除'
+  };
+  await submitRemoteOperation(db, {
+    action: 'log.delete', targetId: logId, method: 'POST',
+    path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/logs/${encodeURIComponent(logId)}/delete`,
+    operationId: input.operationId, epoch: status.epoch, body
+  });
+}
+
+interface RemoteSnapshotItem extends Record<string, unknown> {
+  logId?: string;
+  todoId?: string;
+}
+
+interface CentralEvent {
+  eventId: string; seq: number; transactionId: string; transactionIndex: number; transactionCount: number;
+  operationId: string; objectType: string; objectId: string; previousRevision: number | null;
+  newRevision: number | null; action: string; actorMemberUuid: string; committedAt: string;
+  payload: Record<string, unknown>;
+}
+
+function normalizeEventPage(page: Omit<CollabEventPage, 'events'> & { events: CentralEvent[] }): CollabEventPage {
+  return {
+    ...page,
+    events: page.events.map(event => {
+      const objectType = event.objectType === 'work_log' ? 'log'
+        : event.objectType === 'team_todo' ? 'todo'
+          : event.objectType === 'daily_batch' ? 'daily_batch' : 'daily_item';
+      const kind = (objectType === 'log' ? `log.${event.action}`
+        : objectType === 'todo' ? event.action === 'created' ? 'todo.created' : 'todo.event'
+          : objectType === 'daily_batch' ? `daily.${event.action}` : `daily.${event.action}`) as CollabEventKind;
+      return {
+        workspaceId: page.workspaceId,
+        eventId: event.eventId, seq: event.seq, transactionId: event.transactionId,
+        transactionIndex: event.transactionIndex, transactionCount: event.transactionCount,
+        operationId: event.operationId, objectType, objectId: event.objectId, kind,
+        previousRevision: event.previousRevision, revision: event.newRevision,
+        actorMemberUuid: event.actorMemberUuid, createdAt: event.committedAt, payload: event.payload
+      };
+    })
+  };
+}
+
+export async function syncRemoteCollab(db: DatabaseSync): Promise<void> {
+  const config = configRequired();
+  ensureCollabLocalSchema(db);
+  try {
+    const state = db.prepare('SELECT cursor FROM remote_sync_state WHERE instance_key=?')
+      .get(remoteInstanceKey(config)) as { cursor: string | null } | undefined;
+    if (!state) {
+      const pages: Array<CollabSnapshotPage<RemoteSnapshotItem>> = [];
+      let pageToken = '';
+      do {
+        const suffix = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+        const raw = await remoteCollabRequest<CollabSnapshotPage<RemoteSnapshotItem> & { total?: number }>(config, {
+          method: 'GET', path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/snapshot?purpose=sync${suffix}`
+        });
+        const page = { ...raw, totalCount: Number(raw.totalCount ?? raw.total ?? 0) };
+        pages.push(page);
+        pageToken = page.nextPageToken || '';
+        if (pages.length > 1000) throw new Error('快照分页超过安全上限');
+      } while (pageToken);
+      const first = pages[0];
+      const items = pages.flatMap(page => page.items);
+      replaceRemoteSnapshot(db, pages, item => {
+        const type = String(item.objectType || '');
+        if (type === 'daily_batch' || type === 'daily_item') return 'ignore';
+        return item.todoId || type === 'team_todo' ? 'todo' : 'log';
+      }, {
+        totalCount: first.totalCount,
+        digest: first.manifestDigest || digestCollabContent(items),
+        resumeCursor: first.resumeCursor || ''
+      });
+      return;
+    }
+    let cursor = state.cursor || '';
+    for (let pageNumber = 0; pageNumber < 1000; pageNumber += 1) {
+      const rawPage = await remoteCollabRequest<Omit<CollabEventPage, 'events'> & { events: CentralEvent[] }>(config, {
+        method: 'GET', path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/events?after=${encodeURIComponent(cursor)}&limit=200`
+      });
+      const page = normalizeEventPage(rawPage);
+      const applied = applyRemoteEventPage(db, page);
+      cursor = applied.nextCursor;
+      if (!page.hasMore) return;
+    }
+    throw new Error('增量同步分页超过安全上限');
+  } catch (error) {
+    markRemoteSyncDegraded(db, error instanceof Error ? error.message : String(error));
+    throw error;
+  }
+}
+
+export async function listRemoteLogVersions(caseId: string, logId: string): Promise<CaseLogVersion[]> {
+  const config = configRequired();
+  const response = await remoteCollabRequest<{ versions?: CaseLogVersion[] } | CaseLogVersion[]>(config, {
+    method: 'GET',
+    path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/logs/${encodeURIComponent(logId)}/versions?portableCaseId=${encodeURIComponent(portableCase(caseId))}`
+  });
+  return Array.isArray(response) ? response : response.versions || [];
+}
+
+export async function listRemoteDeletedLogs(caseId: string): Promise<CaseLogVersion[]> {
+  const config = configRequired();
+  const response = await remoteCollabRequest<{ logs?: CaseLogVersion[] } | CaseLogVersion[]>(config, {
+    method: 'GET',
+    path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/logs/deleted?portableCaseId=${encodeURIComponent(portableCase(caseId))}`
+  });
+  return Array.isArray(response) ? response : response.logs || [];
+}
+
+interface CachedLogRow { payload_json: string }
+
+export async function remoteTeamLogs(caseId: string, action?: TeamLogAction): Promise<{ logs: CaseLogEntry[]; status: TeamLogStatus; shared: Set<string> }> {
+  const db = getDb();
+  const config = configRequired();
+  if (action && action.action !== 'sync') throw new RemoteCollabError('旧坚果云共享控件已只读，请使用新版中央协作界面', 409, 'CLIENT_UPGRADE_REQUIRED');
+  if (action?.action === 'sync') await syncRemoteCollab(db);
+  const sync = getCollabSyncStatus(db);
+  const portable = portableCase(caseId);
+  const rows = db.prepare(`SELECT payload_json FROM remote_log_cache
+    WHERE workspace_id=? AND member_uuid=? ORDER BY log_id`).all(config.workspaceId, config.memberUuid) as unknown as CachedLogRow[];
+  const logs: CaseLogEntry[] = [];
+  const shared = new Set<string>();
+  for (const row of rows) {
+    const value = JSON.parse(row.payload_json) as Record<string, unknown>;
+    if (value.portableCaseId !== portable || value.deleted) continue;
+    const id = String(value.logId || value.id);
+    shared.add(id);
+    logs.push({
+      id,
+      caseId,
+      caseName: String(value.caseName || getCaseRow(caseId)?.profile.caseName || ''),
+      date: String(value.logDate || value.date),
+      content: String(value.content),
+      source: value.dailyItemId ? 'daily' : 'manual',
+      authorId: null,
+      authorName: typeof value.authorName === 'string' ? value.authorName : null,
+      createdAt: String(value.createdAt || new Date(0).toISOString()),
+      teamReadOnly: true,
+      ...(Number(value.revision) > 0 ? { revision: Number(value.revision) } : {}),
+      ...(Number(value.lastSeq) > 0 ? { lastSeq: Number(value.lastSeq) } : {})
+    });
+  }
+  logs.sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+  const status: TeamLogStatus = {
+    scope: `${config.workspaceId}:${config.memberUuid}:${sync.epoch || 0}`,
+    member: config.memberUuid,
+    root: '',
+    enabled: true,
+    pending: sync.pendingCount,
+    published: sync.watermark || 0,
+    degraded: sync.degraded,
+    issues: sync.message ? [sync.message] : [],
+    unmapped: []
+  };
+  return { logs, status, shared };
+}

@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, Inbox, Send } from 'lucide-react';
-import { localDateString, type CaseLogEntry, type CaseSummary, type DailyCaseLogBatch } from '@litigation/shared';
-import { api } from '../api';
+import { localDateString, type CaseLogEntry, type CaseSummary, type CollabOperationState, type CollabSyncStatus, type DailyCaseLogBatch, type LocalLogDraft } from '@litigation/shared';
+import { api, ApiError } from '../api';
+import { caseLogDraftId, collabDraftOwnerKey, collabScopeForStatus, isCommittedOperation, newLogOperationId, reuseLogOperation, shouldDiscardSubmittedDraft, type LogOperationInput } from '../caseLogRecovery';
 import { SearchableCaseSelect } from './SearchableCaseSelect';
 import { useWorkAuthor } from '../workAuthor';
 import { removePendingDailyCaseLogItem } from '../dailyCaseLogPending';
@@ -27,10 +28,53 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
   const [working, setWorking] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const submission = useRef<{ date: string; text: string; operationId: string; authorId: string } | null>(null);
+  const [draftError, setDraftError] = useState('');
+  const [recordDate, setRecordDate] = useState(() => localDateString());
+  const [dailyDraft, setDailyDraft] = useState<LocalLogDraft | null>(null);
+  const [collabStatus, setCollabStatus] = useState<CollabSyncStatus>({ mode: 'local', configured: true, degraded: false, stale: false, pendingCount: 0, conflictCount: 0 });
+  const [pendingOperationId, setPendingOperationId] = useState('');
+  const [pendingState, setPendingState] = useState<CollabOperationState>('unknown');
+  const submission = useRef<LogOperationInput | null>(null);
+  const draftRef = useRef<LocalLogDraft | null>(null);
+  const activeDraftKey = useRef('');
+  const draftChain = useRef<Promise<LocalLogDraft | null>>(Promise.resolve(null));
+  const latestEditor = useRef({ text: '', date: recordDate });
+  latestEditor.current = { text, date: recordDate };
   const activeCases = cases.filter((entry) => !entry.excluded);
   const activeCaseIds = new Set(activeCases.map((entry) => entry.id));
   const detectedCourtSms = isHero && classifyUniversalInput(text) === 'court_sms';
+  const scope = collabScopeForStatus(collabStatus);
+  const ownerKey = author ? collabDraftOwnerKey(author.id, collabStatus) : '';
+  const draftId = ownerKey ? caseLogDraftId(ownerKey, null) : '';
+  activeDraftKey.current = `${ownerKey}:${scope}:${draftId}`;
+
+  async function persistDailyDraft(snapshot = latestEditor.current): Promise<LocalLogDraft | null> {
+    if (!author || !ownerKey || !snapshot.text.trim()) return draftRef.current;
+    const operationDraftKey = `${ownerKey}:${scope}:${draftId}`;
+    const usableDraft = () => draftRef.current?.draftId === draftId && draftRef.current.ownerKey === ownerKey && draftRef.current.scope === scope
+      ? draftRef.current
+      : null;
+    const currentDraft = usableDraft();
+    if (currentDraft && currentDraft.content === snapshot.text && currentDraft.date === snapshot.date) return currentDraft;
+    draftChain.current = draftChain.current.catch(() => null).then(async () => {
+      const existing = usableDraft();
+      if (existing && existing.content === snapshot.text && existing.date === snapshot.date) return existing;
+      const result = await api.saveLogDraft(draftId, {
+        ownerKey,
+        scope,
+        caseId: null,
+        date: snapshot.date,
+        content: snapshot.text,
+        ...(existing ? { expectedVersion: existing.version } : {})
+      });
+      if (activeDraftKey.current === operationDraftKey) {
+        draftRef.current = result.draft;
+        setDailyDraft(result.draft);
+      }
+      return result.draft;
+    });
+    return draftChain.current;
+  }
 
   useEffect(() => {
     let active = true;
@@ -39,8 +83,45 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
       setLogs(data.logs);
       setPending(data.pending);
     }).catch((err: Error) => { if (active) setError(`日志读取失败：${err.message}`); });
+    api.getCollabStatus().then((status) => { if (active) setCollabStatus(status); }).catch(() => undefined);
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!author || !ownerKey) return;
+    let active = true;
+    draftRef.current = null;
+    setDailyDraft(null);
+    const initialText = text;
+    api.listLogDrafts({ ownerKey, caseId: null }).then(({ drafts }) => {
+      if (!active) return;
+      const restored = drafts.find((draft) => draft.caseId === null && !draft.logId && draft.scope === scope);
+      if (!restored) return;
+      draftRef.current = restored;
+      setDailyDraft(restored);
+      setText((current) => current ? current : restored.content);
+      if (latestEditor.current.text === initialText) setRecordDate(restored.date);
+    }).catch((err) => { if (active) setDraftError(`本机草稿读取失败：${err instanceof Error ? err.message : String(err)}`); });
+    return () => { active = false; };
+    // scope 随真实协作状态变化后重新读取，绝不混用私有和团队草稿。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [author?.id, ownerKey, scope]);
+
+  useEffect(() => {
+    if (!author || !text.trim()) return;
+    const timer = window.setTimeout(() => {
+      void persistDailyDraft().then(() => setDraftError('')).catch((err) => setDraftError(`本机草稿保存失败：${err instanceof Error ? err.message : String(err)}`));
+    }, 2000);
+    return () => window.clearTimeout(timer);
+    // persistDailyDraft 读取最新 ref；只由输入和身份变化触发防抖。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, recordDate, author?.id, ownerKey, scope]);
+
+  useEffect(() => () => {
+    if (latestEditor.current.text.trim()) void persistDailyDraft(latestEditor.current).catch(() => undefined);
+    // 卸载时使用最后一次渲染的原文；不写入 localStorage。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [author?.id, ownerKey, scope]);
 
   function applyBatch(batch: DailyCaseLogBatch) {
     const records = batch.items.flatMap((item) => item.log?.date === localDateString() ? [item.log] : []);
@@ -51,13 +132,81 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
     });
   }
 
+  async function finishDailyOperation(operation: LogOperationInput, batch?: DailyCaseLogBatch) {
+    let resolved = batch;
+    if (!resolved) {
+      const data = await api.getDailyCaseLogs(operation.date);
+      setLogs(data.logs);
+      setPending(data.pending);
+    } else {
+      applyBatch(resolved);
+    }
+    let cleanupError = '';
+    const latestDraft = draftRef.current;
+    if (latestDraft && shouldDiscardSubmittedDraft({
+      draftId: latestDraft.draftId,
+      draftVersion: latestDraft.version,
+      date: operation.date,
+      content: operation.content
+    }, latestDraft)) {
+      try {
+        const result = await api.discardLogDraft(latestDraft.draftId, { ownerKey: latestDraft.ownerKey, expectedVersion: latestDraft.version });
+        if (result.ok) {
+          draftRef.current = null;
+          setDailyDraft(null);
+        }
+      } catch (err) {
+        cleanupError = `正式记录已完成，但对应草稿清理失败：${err instanceof Error ? err.message : String(err)}；原稿仍保留。`;
+      }
+    }
+    setPendingOperationId('');
+    if (latestEditor.current.text === operation.content && latestEditor.current.date === operation.date && !cleanupError) {
+      setText('');
+      setRecordDate(localDateString());
+      submission.current = null;
+    }
+    if (resolved) {
+      const saved = resolved.items.filter((item) => item.status === 'logged').length;
+      const waiting = resolved.items.length - saved;
+      setMessage(resolved.mode === 'manual'
+        ? '已保留原文，请选择要归入的案件，或勾选未委托记入团队待办。'
+        : [saved && `已归档 ${saved} 条`, waiting && `${waiting} 条需选择案件或勾选未委托`].filter(Boolean).join('，'));
+    } else {
+      setMessage('原操作已确认，已重新读取每日记录。');
+    }
+    if (collabStatus.mode === 'remote') setMessage((current) => `${current} 当前每日接口未返回中央回执，不标记“已同步”。`);
+    if (cleanupError) setError(cleanupError);
+  }
+
+  async function checkDailyOperation() {
+    if (!pendingOperationId || working) return;
+    setWorking(true);
+    setError('');
+    try {
+      const result = await api.getCollabOperation(pendingOperationId);
+      setPendingState(result.state || 'unknown');
+      if (isCommittedOperation(result) && submission.current?.operationId === pendingOperationId) {
+        await finishDailyOperation(submission.current);
+      } else {
+        setMessage(result.state === 'not_found'
+          ? '权威回查未找到原记录；可重新提交完全相同的原文，仍复用原操作号。'
+          : `原记录状态为 ${result.state || 'unknown'}，未自动重发，原文和草稿仍保留。`);
+      }
+    } catch (err) {
+      setError(`原操作回查失败：${err instanceof Error ? err.message : String(err)}；继续保留待核实状态。`);
+    } finally {
+      setWorking(false);
+    }
+  }
+
   async function record(event: React.FormEvent) {
     event.preventDefault();
-    const content = text.trim();
-    if (!content || working) return;
-    const route = routeUniversalInput(content, Boolean(author));
+    const raw = text;
+    if (!raw.trim() || working) return;
+    const route = routeUniversalInput(raw, Boolean(author));
     if (route.kind === 'intake' && onOpenIntake) {
-      onOpenIntake(route.request);
+      // 路由判空可使用 trim，但交给收件链的必须是用户原文（含 CRLF 与首尾空白）。
+      onOpenIntake({ ...route.request, text: raw });
       setText('');
       submission.current = null;
       setError('');
@@ -65,32 +214,48 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
       return;
     }
     if (!author) return;
-    const previous = submission.current;
-    const entry = previous?.text === content && previous.authorId === author.id
-      ? previous : { text: content, date: localDateString(), operationId: crypto.randomUUID(), authorId: author.id };
-    submission.current = entry;
+    const operation = reuseLogOperation(submission.current, {
+      date: recordDate,
+      content: raw,
+      authorId: author.id
+    }, () => newLogOperationId('daily'));
+    if (pendingOperationId === operation.operationId && !['not_found', 'rejected'].includes(pendingState)) {
+      setError('该原文已有操作待核实，请先回查原操作号；修改后的新输入会生成独立操作。');
+      return;
+    }
+    submission.current = operation;
     setWorking(true);
     setError('');
     setMessage('');
     try {
-      const batch = await api.recordDailyCaseLog(entry);
-      applyBatch(batch);
-      const saved = batch.items.filter((item) => item.status === 'logged').length;
-      const waiting = batch.items.length - saved;
-      setMessage(batch.mode === 'manual' ? '已保留原文，请选择要归入的案件，或勾选未委托记入团队待办。' : [saved && `已归档 ${saved} 条`, waiting && `${waiting} 条需选择案件或勾选未委托`].filter(Boolean).join('，'));
-      setText('');
-      submission.current = null;
+      const draft = await persistDailyDraft({ text: raw, date: operation.date });
+      if (!draft) throw new Error('提交前本机草稿未能落盘');
+      const batch = await api.recordDailyCaseLog({
+        date: operation.date,
+        text: operation.content,
+        operationId: operation.operationId,
+        authorId: operation.authorId
+      });
+      await finishDailyOperation(operation, batch);
     } catch (err) {
-      setError(`记录失败：${err instanceof Error ? err.message : String(err)}`);
+      const uncertain = !(err instanceof ApiError) || err.status === 0 || err.status >= 500;
+      if (uncertain) {
+        setPendingOperationId(operation.operationId);
+        setPendingState('unknown');
+        setError(`记录结果待核实：${err instanceof Error ? err.message : String(err)}；原文和固定操作号已保留，请先回查，不会自动重发。`);
+      } else {
+        if (pendingOperationId === operation.operationId) setPendingOperationId('');
+        setError(`记录失败：${err instanceof Error ? err.message : String(err)}；原文与草稿仍保留。`);
+      }
     } finally {
       setWorking(false);
     }
   }
 
   function sendMaterial() {
-    const content = text.trim();
-    if (!content || working || !onOpenIntake) return;
-    onOpenIntake({ kind: 'text-material', text: content });
+    const raw = text;
+    if (!raw.trim() || working || !onOpenIntake) return;
+    onOpenIntake({ kind: 'text-material', text: raw });
     setText('');
     submission.current = null;
     setError('');
@@ -103,8 +268,11 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
     if ((!unengaged && !caseId) || working) return;
     setWorking(true);
     setError('');
+    const operationId = `daily-assign:${batchId}:${itemId}:${unengaged ? 'unengaged' : caseId}`;
     try {
-      applyBatch(await api.assignDailyCaseLog(unengaged ? { batchId, itemId, unengaged: true } : { batchId, itemId, caseId }));
+      applyBatch(await api.assignDailyCaseLog(unengaged
+        ? { batchId, itemId, unengaged: true, operationId }
+        : { batchId, itemId, caseId, operationId }));
       setMessage(unengaged ? '已记为未委托事项，并计入团队待办。' : '已归入所选案件。');
     } catch (err) {
       setError(`归档失败：${err instanceof Error ? err.message : String(err)}`);
@@ -132,7 +300,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
         delete next[target.itemId];
         return next;
       });
-      setText((current) => current.trim() ? `${current.trimEnd()}\n${content}` : content);
+      setText((current) => current ? `${current}\n${content}` : content);
       submission.current = null;
       setCancelTarget(null);
       setMessage('已撤销，原文已放回编辑框，可以继续修改或记录其他工作。');
@@ -147,6 +315,17 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
   const pendingItems = pending.flatMap((batch) =>
     batch.items.filter((item) => item.status === 'pending').map((item) => ({ batch, item }))
   );
+  const currentOperationPending = Boolean(submission.current
+    && submission.current.date === recordDate
+    && submission.current.content === text
+    && submission.current.operationId === pendingOperationId
+    && !['not_found', 'rejected'].includes(pendingState));
+  const recoveryStatus = <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]" data-testid="daily-log-recovery-status">
+    {dailyDraft && <span role="status" className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-blue-800">本机草稿 v{dailyDraft.version} · {new Date(dailyDraft.updatedAt).toLocaleString('zh-CN')} · 仅本机，提交状态需核对</span>}
+    {pendingOperationId && <span role="status" className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-900">待核实（{pendingState}） · {pendingOperationId}</span>}
+    {pendingOperationId && <button type="button" disabled={working} onClick={() => void checkDailyOperation()} className="btn-secondary px-2 py-0.5 cursor-pointer">回查原操作</button>}
+    {draftError && <span role="alert" className="text-rose-700">{draftError}</span>}
+  </div>;
 
   if (isHero) {
     const previewLogs = sortedLogs.slice(0, 2);
@@ -213,7 +392,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
                 )}
                 <button
                   type="submit"
-                  disabled={working || !text.trim() || (!author && !detectedCourtSms) || (detectedCourtSms && !onOpenIntake)}
+                  disabled={working || !text.trim() || currentOperationPending || (!author && !detectedCourtSms) || (detectedCourtSms && !onOpenIntake)}
                   className="brand-primary flex h-9 cursor-pointer items-center gap-1.5 rounded-lg px-4 text-[13px] font-semibold text-white shadow-[0_3px_10px_rgba(180,35,67,0.22)] disabled:opacity-50"
                 >
                   <Send className="h-3.5 w-3.5" />
@@ -224,6 +403,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
           </form>
 
           {!author && <p className="mt-2 text-[11px] text-amber-700">保存工作日志前请在「设置 → 我的署名」中选择记录人；法院短信和材料收件无需署名。</p>}
+          {recoveryStatus}
           {message && <p role="status" className="mt-2 text-xs text-slate-600">{message}</p>}
           {error && <p role="alert" className="mt-2 text-xs text-rose-700">{error}</p>}
 
@@ -355,12 +535,13 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
       <form onSubmit={(event) => void record(event)} className="mt-3 space-y-2">
         <textarea aria-label="今天做了什么" value={text} disabled={working} onChange={(event) => setText(event.target.value)} rows={3} maxLength={20000} placeholder="今天做了什么？一段话可以记录多个案件，写上案名、案号或双方当事人更容易归类。" className="field-control w-full px-3 py-2 text-xs" />
         <div className="flex flex-wrap items-center gap-3">
-          <button type="submit" disabled={working || !text.trim() || !author} className="brand-primary cursor-pointer px-3 py-1.5 text-xs text-white disabled:opacity-50">{working ? '处理中…' : '识别并记录'}</button>
+          <button type="submit" disabled={working || !text.trim() || !author || currentOperationPending} className="brand-primary cursor-pointer px-3 py-1.5 text-xs text-white disabled:opacity-50">{working ? '处理中…' : currentOperationPending ? '待核实' : '识别并记录'}</button>
           <span className="text-[11px] text-slate-500">记录人：<strong className={`font-medium ${author ? 'text-slate-800' : 'text-amber-700'}`}>{author?.name || '未设置'}</strong></span>
           {!author && <span className="text-[11px] text-amber-700">请先在「设置 → 我的署名」中选择</span>}
           {message && <p role="status" className="text-xs text-slate-600">{message}</p>}
         </div>
         {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}
+        {recoveryStatus}
       </form>
       {pending.flatMap((batch) => batch.items.filter((item) => item.status === 'pending').map((item) => {
         const suggested = new Set(item.candidates.map((candidate) => candidate.caseId));

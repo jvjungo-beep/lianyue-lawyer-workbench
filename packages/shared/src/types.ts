@@ -466,6 +466,10 @@ export interface CaseLogEntry {
   createdAt: string;
   caseRemoved?: boolean;
   historyRetained?: boolean;
+  /** 私有或中央正式版本；旧数据在首次修改时建立当前行基线。 */
+  revision?: number;
+  deleted?: boolean;
+  lastSeq?: number;
 }
 
 export interface DailyCaseLogItem {
@@ -1579,11 +1583,18 @@ export interface ConvertDeadlineToLogResult {
   log: CaseLogEntry;
   deadline: DeadlineRecord;
   completed: boolean;
+  /** 跨系统步骤未能安全办结时给出明确人工核对提示，不伪报整批成功。 */
+  completionWarning?: string;
 }
 
 export interface CaseLogUpdateInput {
   date?: string;
   content?: string;
+  /** 新版本协议字段；旧本机客户端可省略，远程模式必须提供。 */
+  expectedRevision?: number;
+  operationId?: string;
+  reason?: string;
+  scope?: 'private' | 'team';
 }
 
 export type CaseTodosLogsBatchOperation =
