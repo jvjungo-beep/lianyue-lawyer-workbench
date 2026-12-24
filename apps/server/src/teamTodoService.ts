@@ -90,7 +90,9 @@ function normalizedPersonName(name: string): string {
 }
 
 function normalizedPersonPath(folder: string): string {
-  return path.resolve(path.normalize(folder)).normalize('NFC');
+  // 实际文件系统 I/O 保留真实路径；Linux 不会替我们把 NFC 路径映射到 NFD 目录。
+  // 成员姓名与身份语义另在 normalizedPersonName/memberUuid 中统一。
+  return path.resolve(path.normalize(folder));
 }
 
 function ignoredWorkLogDirectory(name: string): boolean {
