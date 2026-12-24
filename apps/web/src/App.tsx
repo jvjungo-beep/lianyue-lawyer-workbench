@@ -39,6 +39,7 @@ import { CaseInfoPanel } from './components/CaseInfoPanel';
 import { CaseTodosView } from './components/CaseTodosView';
 import { CaseLogsView } from './components/CaseLogsView';
 import { ContractReviewView } from './components/ContractReviewView';
+import { CaseFactWorkbenchView } from './components/CaseFactWorkbenchView';
 import { FactChronologyPanel } from './components/FactChronologyPanel';
 import { CaseCommandBar } from './components/CaseCommandBar';
 import { CaseContextBar } from './components/CaseContextBar';
@@ -100,9 +101,13 @@ function readPanelPrefs(): PanelPrefs {
 }
 
 export const App: React.FC = () => {
-  const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks' | 'contract'>(() =>
-    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('view') === 'contract' ? 'contract' : 'today'
-  );
+  const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks' | 'contract' | 'case-fact'>(() => {
+    const requested = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('view');
+    // 入口位置由 A 侧决定：模块 4 合同审查与模块 6 事实整理都只留隐藏验收直链，不占主导航。
+    if (requested === 'contract') return 'contract';
+    if (requested === 'case-fact') return 'case-fact';
+    return 'today';
+  });
   const [contractReviewInitialFile, setContractReviewInitialFile] = useState<File | null>(null);
   // 2026-12-21 用户明确：合同审查入口位置暂不确定、暂不显示；功能仍可经 ?view=contract 验收直链查看。
   const contractReviewEntryVisible = false;
@@ -1242,7 +1247,9 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {viewMode === 'contract' ? (
+      {viewMode === 'case-fact' ? (
+        <CaseFactWorkbenchView />
+      ) : viewMode === 'contract' ? (
         <ContractReviewView
           cases={cases}
           onCasesChanged={async () => { await refreshCasesList(); }}

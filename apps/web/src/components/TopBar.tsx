@@ -27,7 +27,7 @@ import { SettingsModal } from './SettingsModal';
 import { AgentApprovalCenter } from './AgentApprovalCenter';
 
 interface TopBarProps {
-  viewMode: 'today' | 'overview' | 'case' | 'tasks' | 'contract';
+  viewMode: 'today' | 'overview' | 'case' | 'tasks' | 'contract' | 'case-fact';
   cases: CaseSummary[];
   currentCase: CaseProfile | null;
   settings: RuntimeSettingsPublic | null;
