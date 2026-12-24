@@ -53,6 +53,7 @@ import {
   updateCaseRootPath,
   upsertDocument
 } from './db.js';
+import { prepareTeamLogsForCaseRemoval } from './modules/teamCollab/teamLogLifecycle.js';
 
 export const caseEvents = new EventEmitter();
 
@@ -1035,8 +1036,19 @@ export async function reconcileCaseFolders(): Promise<{
     }
   }
 
+  const db = getDb();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const item of removable) {
+      prepareTeamLogsForCaseRemoval(db, item.id);
+      deleteCaseRow(item.id);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
   for (const item of removable) {
-    deleteCaseRow(item.id);
     try { await closeCaseWatcher(item.id); }
     catch (error) {
       console.warn(`[watch] 已删除登记 ${item.id} 的监听关闭失败，不掩盖核对结果：${error instanceof Error ? error.message : String(error)}`);

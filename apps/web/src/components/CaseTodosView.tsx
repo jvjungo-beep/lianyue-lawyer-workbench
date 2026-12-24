@@ -3,6 +3,8 @@ import { Check, ChevronDown, ChevronUp, Loader2, Send, ShieldAlert, Sparkles, X 
 import type { ChatMessageRecord, DeadlineParseResult, DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
 import { renderMarkdownWithCitationsHtml } from '../chatMarkdown';
+import { resetChatStreaming } from '../chatStreamLifecycle';
+import { requestChatCancellation } from '../chatCancellation';
 import { useWorkAuthor } from '../workAuthor';
 import { AiThinkingIndicator } from './AiThinkingIndicator';
 import { DeadlinesPanel } from './DeadlinesPanel';
@@ -55,34 +57,53 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
 
   const activeCaseRef = useRef(caseId);
   const requestSeqRef = useRef(0);
+  const metaReadSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [metaError, setMetaError] = useState('');
 
   const loadMeta = useCallback(async () => {
+    const readToken = ++metaReadSeqRef.current;
+    setMetaError('');
     try {
       const [logsRes, msgRes] = await Promise.all([
         api.listCaseLogs(caseId),
-        api.listMessages(caseId, 'todos_logs')
+        api.listMessages(caseId, 'todos_logs', 'default')
       ]);
-      if (activeCaseRef.current !== caseId) return;
+      if (activeCaseRef.current !== caseId || readToken !== metaReadSeqRef.current) return;
       const set = new Set<string>();
       for (const l of logsRes.logs) if (l.sourceDeadlineId) set.add(l.sourceDeadlineId);
       setConvertedIds(set);
       setMessages(msgRes.messages.filter((m) => m.caseId === caseId));
-    } catch {
-      // ignore transient error
+    } catch (error) {
+      if (activeCaseRef.current === caseId && readToken === metaReadSeqRef.current) {
+        setMetaError(error instanceof Error ? error.message : String(error));
+      }
     }
   }, [caseId]);
 
   useEffect(() => {
     activeCaseRef.current = caseId;
     requestSeqRef.current += 1;
-    abortRef.current?.abort();
+    metaReadSeqRef.current += 1;
+    resetChatStreaming({
+      abortRef,
+      setIsStreaming,
+      setStopRequested,
+      setStreamingStartedAt,
+      setStreamingStatus,
+      setStreamingText,
+      setStreamingTools,
+      setActiveTaskId
+    });
     setDrawerOpen(false);
     setQuickOpen(false);
     setInput('');
     setStreamingError(null);
     setApprovalStates({});
+  }, [caseId, visible]);
+
+  useEffect(() => {
     if (visible) void loadMeta();
   }, [caseId, visible, refreshKey, localRefresh, loadMeta]);
 
@@ -133,7 +154,7 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
     try {
       await api.streamChat(
         targetCaseId,
-        { message: text, channel: 'todos_logs', defaultAuthorId: author?.id ?? null },
+        { message: text, channel: 'todos_logs', threadId: 'default', defaultAuthorId: author?.id ?? null },
         {
           onStart: (taskId) => { if (isCurrent()) setActiveTaskId(taskId); },
           onStatus: (status) => { if (isCurrent()) setStreamingStatus(status); },
@@ -154,23 +175,31 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
         controller.signal
       );
     } finally {
-      if (isCurrent()) {
-        setIsStreaming(false);
-        setStopRequested(false);
-        setStreamingStartedAt(null);
-        setStreamingStatus('');
-        setStreamingText('');
-        setStreamingTools([]);
-        setActiveTaskId(null);
-        abortRef.current = null;
-      }
+      resetChatStreaming({
+        abortRef,
+        controller,
+        setIsStreaming,
+        setStopRequested,
+        setStreamingStartedAt,
+        setStreamingStatus,
+        setStreamingText,
+        setStreamingTools,
+        setActiveTaskId
+      });
     }
   };
 
   const handleStop = async () => {
     if (!isStreaming || stopRequested) return;
+    const controller = abortRef.current;
     setStopRequested(true);
-    try { if (activeTaskId) await api.cancelTask(activeTaskId); } catch { /* ignore */ } finally { abortRef.current?.abort(); }
+    try {
+      await requestChatCancellation(activeTaskId, api.cancelTask);
+      controller?.abort();
+    } catch (error) {
+      setStopRequested(false);
+      onNotify(`停止未被确认：${error instanceof Error ? error.message : String(error)}。可重试或到任务记录核对`);
+    }
   };
 
   const handleApprove = async (approvalId: string) => {
@@ -208,6 +237,12 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
           data-testid="todos-logs-ai-commander"
           className="relative rounded-xl border border-[#d5dce6] bg-white shadow-[0_2px_6px_rgba(23,36,58,0.04)]"
         >
+          {metaError && (
+            <div role="alert" className="flex items-center justify-between gap-3 border-b border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+              <span>消息与日志读取失败：{metaError}</span>
+              <button type="button" onClick={() => void loadMeta()} className="shrink-0 rounded border border-rose-300 bg-white px-2 py-1 cursor-pointer">重试</button>
+            </div>
+          )}
           <div className="flex h-11 items-center gap-2 px-2.5">
             <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#1e293b] text-white">
               <Sparkles className="h-3.5 w-3.5" />

@@ -18,6 +18,7 @@ import {
   isHearingRescheduled, linkDeadlineImport, nextDeadlineVersion
 } from './workflowService.js';
 import { normalizeCaseNumber } from './intakeEngine.js';
+import { decodeXmlEntities } from './modules/drafting/xmlText.js';
 
 interface ExternalDeadline {
   id: number | string;
@@ -186,17 +187,6 @@ function normalizeTimeToken(raw: string): string | undefined {
     }
   }
   return undefined;
-}
-
-function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&')
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)));
 }
 
 function colLettersToIndex(letters: string): number {

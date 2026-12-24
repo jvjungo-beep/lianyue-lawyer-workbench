@@ -1,11 +1,14 @@
 /**
  * 微信 iLink Bot 协议客户端（零运行时依赖，仅用 Node 内置 fetch）。
  * 字段对齐 Tencent/openclaw-weixin docs/protocol_zh_CN.md。
- * 只实现本工作台需要的四个端点：取码、查扫码状态、长轮询收消息、发文本。
+ * 只实现本工作台需要的端点：取码、查扫码状态、长轮询收消息、发文本与文件。
  */
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 
 export const DEFAULT_ILINK_BASE_URL = 'https://ilinkai.weixin.qq.com';
+export const DEFAULT_ILINK_CDN_BASE_URL = 'https://novac2c.cdn.weixin.qq.com/c2c';
 const CHANNEL_VERSION = '2.4.8';
 const BOT_AGENT = 'LitigationHarness';
 
@@ -196,6 +199,161 @@ export async function sendText(params: {
   if (data.ret !== undefined && data.ret !== 0) {
     throw new Error(`iLink 发送失败 ret=${data.ret} ${data.errmsg || ''}`);
   }
+}
+
+export interface SendFileParams {
+  baseUrl: string;
+  botToken: string;
+  to: string;
+  filePath: string;
+  fileName?: string;
+  contextToken?: string;
+  cdnBaseUrl?: string;
+  clientId?: string;
+  timeoutMs?: number;
+  uploadTimeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface SendFileResult {
+  messageId: string;
+  filekey: string;
+}
+
+class IlinkCdnClientError extends Error {}
+
+async function uploadCdnCiphertext(params: {
+  uploadUrl: string;
+  ciphertext: Buffer;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<string> {
+  let lastError: Error | undefined;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    params.signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(params.timeoutMs);
+    const signal = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
+    try {
+      const response = await fetch(params.uploadUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: new Uint8Array(params.ciphertext),
+        signal
+      });
+      const upstreamMessage = response.headers.get('x-error-message')?.trim();
+      if (response.status === 200) {
+        const downloadParam = response.headers.get('x-encrypted-param')?.trim();
+        if (downloadParam) return downloadParam;
+        throw new Error('iLink CDN 上传成功响应缺少 x-encrypted-param');
+      }
+      const message = upstreamMessage || `HTTP ${response.status}`;
+      if (response.status >= 400 && response.status < 500) {
+        throw new IlinkCdnClientError(`iLink CDN 上传被拒绝：${message}`);
+      }
+      throw new Error(`iLink CDN 上传失败：${message}`);
+    } catch (error) {
+      params.signal?.throwIfAborted();
+      if (error instanceof IlinkCdnClientError) throw error;
+      lastError = error instanceof Error ? error : new Error(String(error));
+    }
+  }
+  throw lastError || new Error('iLink CDN 上传失败');
+}
+
+/** 上传并发送真实文件附件；只有文件消息调用成功后才返回。 */
+export async function sendFile(params: SendFileParams): Promise<SendFileResult> {
+  params.signal?.throwIfAborted();
+  const absPath = await fs.realpath(params.filePath);
+  const stat = await fs.stat(absPath);
+  if (!stat.isFile()) throw new Error('微信附件不是普通文件');
+  const plaintext = await fs.readFile(absPath);
+  if (plaintext.byteLength === 0) throw new Error('微信附件为空文件');
+
+  const filekey = crypto.randomBytes(16).toString('hex');
+  const aesKey = crypto.randomBytes(16);
+  const aeskey = aesKey.toString('hex');
+  const cipher = crypto.createCipheriv('aes-128-ecb', aesKey, null);
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const upload = await jsonPost<{
+    ret?: number;
+    errmsg?: string;
+    upload_param?: string;
+    upload_full_url?: string;
+  }>(
+    params.baseUrl,
+    '/ilink/bot/getuploadurl',
+    {
+      filekey,
+      media_type: 3,
+      to_user_id: params.to,
+      rawsize: plaintext.byteLength,
+      rawfilemd5: crypto.createHash('md5').update(plaintext).digest('hex'),
+      filesize: ciphertext.byteLength,
+      no_need_thumb: true,
+      aeskey,
+      base_info: baseInfo()
+    },
+    botHeaders(params.botToken),
+    params.timeoutMs ?? 20_000,
+    params.signal
+  );
+  if (upload.ret !== undefined && upload.ret !== 0) {
+    throw new Error(`iLink 获取文件上传地址失败 ret=${upload.ret} ${upload.errmsg || ''}`);
+  }
+
+  const uploadFullUrl = upload.upload_full_url?.trim();
+  const uploadParam = upload.upload_param?.trim();
+  if (!uploadFullUrl && !uploadParam) throw new Error('iLink 未返回文件上传地址');
+  let uploadUrl = uploadFullUrl || '';
+  if (!uploadUrl && uploadParam) {
+    const url = new URL(`${(params.cdnBaseUrl || DEFAULT_ILINK_CDN_BASE_URL).replace(/\/+$/, '')}/upload`);
+    url.searchParams.set('encrypted_query_param', uploadParam);
+    url.searchParams.set('filekey', filekey);
+    uploadUrl = url.toString();
+  }
+  const downloadParam = await uploadCdnCiphertext({
+    uploadUrl,
+    ciphertext,
+    timeoutMs: params.uploadTimeoutMs ?? 60_000,
+    signal: params.signal
+  });
+
+  const messageId = params.clientId || `lh_file_${crypto.randomUUID()}`;
+  const fileName = path.basename(params.fileName || absPath).replace(/[\r\n\0]/g, '_');
+  const data = await jsonPost<{ ret?: number; errmsg?: string }>(
+    params.baseUrl,
+    '/ilink/bot/sendmessage',
+    {
+      msg: {
+        from_user_id: '',
+        to_user_id: params.to,
+        client_id: messageId,
+        message_type: 2,
+        message_state: 2,
+        context_token: params.contextToken || '',
+        item_list: [{
+          type: 4,
+          file_item: {
+            file_name: fileName,
+            len: String(plaintext.byteLength),
+            media: {
+              encrypt_query_param: downloadParam,
+              aes_key: Buffer.from(aeskey, 'utf8').toString('base64'),
+              encrypt_type: 1
+            }
+          }
+        }]
+      },
+      base_info: baseInfo()
+    },
+    botHeaders(params.botToken),
+    params.timeoutMs ?? 20_000,
+    params.signal
+  );
+  if (data.ret !== undefined && data.ret !== 0) {
+    throw new Error(`iLink 文件发送失败 ret=${data.ret} ${data.errmsg || ''}`);
+  }
+  return { messageId, filekey };
 }
 
 export function extractMessageText(message: IlinkMessage): string {

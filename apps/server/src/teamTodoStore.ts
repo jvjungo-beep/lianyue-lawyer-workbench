@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
+import { assertSafeLocalSqliteRoot, isIgnoredSyncNoiseFile, isNutstoreConflictFileName, localPath } from './nutstoreGuard.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type {
@@ -286,6 +287,10 @@ function parsePerson(value: unknown): TeamPerson {
     name: requiredString(raw.name, '成员姓名', 200),
     workLogFolder: requiredString(raw.workLogFolder, '工作日志目录', 4000),
     ...(lawyerId ? { lawyerId } : {}),
+    ...(typeof raw.memberUuid === 'string' ? {
+      memberUuid: raw.memberUuid, identityConfirmed: raw.identityConfirmed === true,
+      aliases: Array.isArray(raw.aliases) ? raw.aliases.filter(k => typeof k === 'string') : []
+    } : {}),
     available: raw.available
   };
 }
@@ -318,6 +323,7 @@ export function readTeamTodoConfig(): TeamTodoConfig {
   return {
     todoRoot: record.todoRoot ? requiredString(record.todoRoot, 'todoRoot', 4000) : '',
     workLogRoot: record.workLogRoot ? requiredString(record.workLogRoot, 'workLogRoot', 4000) : '',
+    ...(Array.isArray(record.memberFolders) ? { memberFolders: record.memberFolders.map(p => requiredString(p, '成员目录', 4000)) } : {}),
     currentOperatorPersonKey,
     wechatBindings: normalizeBindings(record.wechatBindings),
     members
@@ -325,6 +331,7 @@ export function readTeamTodoConfig(): TeamTodoConfig {
 }
 
 export function writeTeamTodoConfig(config: TeamTodoConfig): void {
+  assertSafeLocalSqliteRoot(teamTodoPrivateRoot());
   ensurePrivateDirectory(teamTodoPrivateRoot());
   const target = teamTodoConfigPath();
   const payload = encodedRecord({ schemaVersion: 1, ...config });
@@ -355,6 +362,9 @@ function parseItem(raw: unknown, expectedTodoId: string): TeamTodoItem {
   const caseId = optionalString(value.caseId, 'caseId', 256);
   const caseNameSnapshot = optionalString(value.caseNameSnapshot, 'caseNameSnapshot', 512);
   const dueAt = validateTeamTodoDueAt(value.dueAt);
+  if (Object.values(value).some(field => typeof field === 'string' && localPath.test(field))) {
+    throw teamTodoError('共享待办包含本机路径，请改用相对路径');
+  }
   return {
     todoId: expectedTodoId,
     content: requiredString(value.content, '待办正文', 4000),
@@ -364,7 +374,7 @@ function parseItem(raw: unknown, expectedTodoId: string): TeamTodoItem {
     active: true,
     createdAt: validCreatedAt(value.createdAt),
     events: [],
-    ...(caseId ? { caseId } : {}),
+    ...(value.portableCaseId ? { portableCaseId: requiredString(value.portableCaseId, 'portableCaseId', 256) } : caseId ? { caseId } : {}),
     ...(caseNameSnapshot ? { caseNameSnapshot } : {}),
     ...(dueAt ? { dueAt } : {}),
     source: value.source,
@@ -385,6 +395,9 @@ function parseEvent(raw: unknown, expectedEventId: string): TeamTodoEvent {
   if (type === 'reassigned' && !assigneePersonKey) throw teamTodoError('改派事件缺少新负责人', 400);
   if (type === 'comment' && !content) throw teamTodoError('评论不能为空', 400);
   if (type === 'comment' && (baseStatusEventId || assigneePersonKey)) throw teamTodoError('评论不能携带状态或负责人变更', 400);
+  if (Object.values(value).some(field => typeof field === 'string' && localPath.test(field))) {
+    throw teamTodoError('共享待办事件包含本机路径，请改用相对路径');
+  }
   return {
     eventId: expectedEventId,
     type,
@@ -397,9 +410,9 @@ function parseEvent(raw: unknown, expectedEventId: string): TeamTodoEvent {
   };
 }
 
-function temporaryName(name: string): boolean {
-  const lower = name.toLowerCase();
-  return name.startsWith('.') || name.startsWith('~$') || lower.endsWith('.tmp') || lower.endsWith('.partial') || lower.endsWith('.writing');
+function temporaryName(name: string, issues: TeamTodoIssue[]): boolean {
+  if (isNutstoreConflictFileName(name)) issues.push(issue('sync_copy', '保留冲突副本，请核对原件：' + name));
+  return isIgnoredSyncNoiseFile(name);
 }
 
 function safeChild(parent: string, name: string): string {
@@ -422,7 +435,7 @@ function readItemFiles(itemsDir: string, issues: TeamTodoIssue[]): Map<string, T
     return records;
   }
   for (const entry of entries) {
-    if (temporaryName(entry.name)) continue;
+    if (temporaryName(entry.name, issues)) continue;
     const match = TODO_FILE_PATTERN.exec(entry.name);
     const target = safeChild(itemsDir, entry.name);
     if (!match) {
@@ -456,7 +469,8 @@ function readEventFiles(eventsRoot: string, records: Map<string, TeamTodoRawReco
     return;
   }
   for (const entry of entries) {
-    if (temporaryName(entry.name)) continue;
+    if (temporaryName(entry.name, issues)) continue;
+    if (entry.name === 'workbench-events.json') continue;
     const todoId = entry.name;
     const eventDir = safeChild(eventsRoot, todoId);
     if (!TODO_ID_PATTERN.test(todoId)) {
@@ -482,7 +496,7 @@ function readEventFiles(eventsRoot: string, records: Map<string, TeamTodoRawReco
       continue;
     }
     for (const eventEntry of eventEntries) {
-      if (temporaryName(eventEntry.name)) continue;
+      if (temporaryName(eventEntry.name, issues)) continue;
       const target = safeChild(eventDir, eventEntry.name);
       const match = EVENT_FILE_PATTERN.exec(eventEntry.name);
       if (!match) {
@@ -499,7 +513,7 @@ function readEventFiles(eventsRoot: string, records: Map<string, TeamTodoRawReco
   }
 }
 
-export function readTeamTodoStore(todoRoot: string): TeamTodoStoreSnapshot {
+function readDiskSnapshot(todoRoot: string): TeamTodoStoreSnapshot {
   const issues: TeamTodoIssue[] = [];
   const records = new Map<string, TeamTodoRawRecord>();
   if (!todoRoot) return { records: [], issues };
@@ -542,10 +556,17 @@ export function ensureTeamTodoStoreWritable(todoRoot: string): { itemsDir: strin
     }
     assertDirectory(target, '团队待办存储目录');
   }
+  // 使尚无办结记录的 events 目录也能随首条待办到达另一端。
+  const marker = path.join(eventsRoot, 'workbench-events.json');
+  if (!lstatIfExists(marker)) {
+    try { atomicPublishNew(marker, encodedRecord({ schemaVersion: 1 })); }
+    catch (error) { if ((error as { statusCode?: number }).statusCode !== 409) throw error; }
+  }
   return { itemsDir, eventsRoot };
 }
 
 export function createTeamTodoItemRecord(todoRoot: string, item: TeamTodoItem): void {
+  if (Object.values(item).some(s => typeof s === 'string' && localPath.test(s))) throw teamTodoError('待办包含本机路径，请改用相对路径');
   const { itemsDir } = ensureTeamTodoStoreWritable(todoRoot);
   if (!TODO_ID_PATTERN.test(item.todoId)) throw teamTodoError('todoId 非法', 400);
   const target = safeChild(itemsDir, `${item.todoId}.json`);
@@ -553,6 +574,7 @@ export function createTeamTodoItemRecord(todoRoot: string, item: TeamTodoItem): 
 }
 
 export function appendTeamTodoEventRecord(todoRoot: string, todoId: string, event: TeamTodoEvent): void {
+  if (Object.values(event).some(s => typeof s === 'string' && localPath.test(s))) throw teamTodoError('待办事件包含本机路径，请改用相对路径');
   const { eventsRoot } = ensureTeamTodoStoreWritable(todoRoot);
   if (!TODO_ID_PATTERN.test(todoId) || !EVENT_ID_PATTERN.test(event.eventId)) throw teamTodoError('待办或事件 ID 非法', 400);
   const eventDir = safeChild(eventsRoot, todoId);
@@ -564,4 +586,39 @@ export function appendTeamTodoEventRecord(todoRoot: string, todoId: string, even
   assertDirectory(eventDir, '待办事件目录');
   const target = safeChild(eventDir, `${event.eventId}.json`);
   atomicPublishNew(target, encodedRecord({ schemaVersion: 1, ...event }));
+}
+
+// 只追加目录中，已经读过的事件不应消失。保留最近完整快照，避免重新显示已办结事项。
+export function readTeamTodoStore(todoRoot: string): TeamTodoStoreSnapshot {
+  if (!todoRoot) return { records: [], issues: [] };
+  const key = crypto.createHash('sha256').update(path.resolve(todoRoot).normalize('NFC')).digest('hex');
+  const file = path.join(teamTodoPrivateRoot(), 'todo-cache-' + key + '.json');
+  const disk = readDiskSnapshot(todoRoot);
+  const hasPrevious = lstatIfExists(file)?.isFile() === true;
+  const previous: TeamTodoRawRecord[] = hasPrevious
+    ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
+  const byId = new Map(disk.records.map(r => [r.item.todoId, r]));
+  let changed = false;
+  const lost = previous.some(old => {
+    const now = byId.get(old.item.todoId);
+    if (!now) return true;
+    if (JSON.stringify(now.item) !== JSON.stringify(old.item)) changed = true;
+    const events = new Map(now.events.map(e => [e.eventId, JSON.stringify(e)]));
+    return old.events.some(e => events.get(e.eventId) !== JSON.stringify(e));
+  });
+  const invalidEvent = disk.issues.some(item => item.code === 'invalid_event');
+  if (invalidEvent) {
+    disk.issues.push(issue('events_unavailable', '待办事件存在损坏记录，保留最近权威快照并暂停写入'));
+    if (hasPrevious) disk.records = previous;
+  } else if (lost || (disk.records.length && !lstatIfExists(path.join(todoRoot, 'events')))) {
+    disk.issues.push(issue('events_unavailable', '待办或事件尚未同步完整，保留上次状态并暂停写入'));
+    if (hasPrevious) disk.records = previous;
+  } else if (changed) {
+    disk.issues.push(issue('items_unavailable', '原始待办文件已被改写，请核对冲突后再操作'));
+  } else if (disk.records.length && JSON.stringify(previous) !== JSON.stringify(disk.records)) {
+    assertSafeLocalSqliteRoot(teamTodoPrivateRoot());
+    ensurePrivateDirectory(teamTodoPrivateRoot());
+    atomicReplace(file, Buffer.from(JSON.stringify(disk.records)));
+  }
+  return disk;
 }

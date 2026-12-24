@@ -1,0 +1,41 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { runtimeConfig } from '../../config.js';
+import { fail } from './index.js';
+import { library, loadTemplate, installTemplate, renderTemplate } from './templates.js';
+import { isDraftingTemplateDocType, type DraftingTemplateDocType } from '@litigation/shared';
+export function registerTemplateCenter(app: FastifyInstance) {
+  const url = '/api/drafting/templates';
+  app.get(url, async () => library(runtimeConfig.caseStorageRoot));
+  app.get<{ Params: { id: string } }>(url + '/:id', async (req) => ({
+    lines: loadTemplate(runtimeConfig.caseStorageRoot, req.params.id).lines,
+  }));
+  app.post<{ Querystring: { category?: string; docType?: DraftingTemplateDocType } }>(url, async (req) => {
+    const docType = req.query.docType;
+    if (docType !== undefined && !isDraftingTemplateDocType(docType)) return fail('模板类型无效');
+    const f = await req.file({ limits: { fileSize: 8 * 1024 * 1024 } });
+    if (!f) return fail('请选择 DOCX 模板');
+    return installTemplate(
+      runtimeConfig.caseStorageRoot,
+      f.filename,
+      String(req.query.category || '我的模板'),
+      await f.toBuffer(),
+      docType,
+    );
+  });
+  app.post<{ Params: { id: string } }>(url + '/:id/word', async (req, reply) => {
+    const { contents } = loadTemplate(runtimeConfig.caseStorageRoot, req.params.id);
+    const input = z
+      .object({
+        parties: z
+          .record(z.string().regex(/^\d+$/), z.array(z.string().trim().min(1).max(1500)).min(1).max(50))
+          .optional(),
+        values: z.array(z.string().max(20000)).max(500),
+      })
+      .strict()
+      .safeParse(req.body);
+    if (!input.success) return fail('填写内容无效');
+    const out = renderTemplate(Buffer.from(contents, 'base64'), input.data.values, input.data.parties);
+    return reply.type('application/vnd.openxmlformats-officedocument.wordprocessingml.document').send(out);
+  });
+}

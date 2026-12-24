@@ -45,6 +45,11 @@ export const intakeApi = {
       `/api/wechat/files/${encodeURIComponent(id)}/summary`,
       { method: 'POST' }
     ),
+  wechatSendOriginal: (id: string) =>
+    req<{ ok: boolean; message: string; messageId?: string }>(
+      `/api/wechat/files/${encodeURIComponent(id)}/send`,
+      { method: 'POST' }
+    ),
   wechatSaveFile: (id: string, caseId: string) =>
     req<{ caseId: string; relPath: string; docId?: string; warning?: string }>(
       `/api/wechat/files/${encodeURIComponent(id)}/save`,
@@ -59,7 +64,7 @@ export const intakeApi = {
   uploadFiles: async (
     caseId: string,
     files: File[],
-    options: { autoApply?: boolean; forceMineru?: boolean; targetFolderPath?: string } = {}
+    options: { autoApply?: boolean; forceMineru?: boolean; targetFolderPath?: string; threadId?: string } = {}
   ): Promise<{ batchId: string; messageId: string; proposals: ArchiveProposalItem[] }> => {
     const form = new FormData();
     files.forEach((f) => form.append('files', f, f.name));
@@ -68,6 +73,7 @@ export const intakeApi = {
     if (options.targetFolderPath) {
       form.append('targetFolderPath', options.targetFolderPath);
     }
+    if (options.threadId) form.append('threadId', options.threadId);
     return req(`/api/cases/${encodeURIComponent(caseId)}/upload`, {
       method: 'POST',
       body: form
@@ -93,6 +99,7 @@ export const intakeApi = {
     assignments: Array<{
       intakeId: string;
       caseId?: string;
+      threadId?: string;
       createNewCase?: SuggestedNewCaseInfo;
       targetFolderPath: string;
       fileName?: string;
@@ -150,8 +157,18 @@ export const intakeApi = {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ caseId, folderPath })
       }
     ),
-  completeStandaloneTodo: (id: string) =>
-    req<{ todo: StandaloneTodoRecord }>(`/api/standalone-todos/${encodeURIComponent(id)}/complete`, { method: 'POST' }),
+  completeStandaloneTodo: (id: string, expectedUpdatedAt: string) =>
+    req<{ todo: StandaloneTodoRecord }>(`/api/standalone-todos/${encodeURIComponent(id)}/complete`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedUpdatedAt })
+    }),
+  rescheduleStandaloneTodo: (id: string, eventDate: string, expectedUpdatedAt: string) =>
+    req<{ todo: StandaloneTodoRecord }>(`/api/standalone-todos/${encodeURIComponent(id)}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ eventDate, expectedUpdatedAt })
+    }),
+  deleteStandaloneTodo: (id: string, expectedUpdatedAt: string) =>
+    req<{ todo: StandaloneTodoRecord }>(`/api/standalone-todos/${encodeURIComponent(id)}`, {
+      method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedUpdatedAt })
+    }),
   confirmArchiveProposal: (
     caseId: string,
     payload: {

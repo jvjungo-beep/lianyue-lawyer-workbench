@@ -4,17 +4,21 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import type { SendFileParams } from '../wechatChannel/ilinkClient.js';
+import { makeFileLink } from './helpers/winCompat.js';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-file-delivery-test-'));
 process.env.WECHAT_CHANNEL_DATA_ROOT = tmpRoot;
 
 const { handleWechatCommand, confirmArchive } = await import('../wechatChannel/commandAdapter.js');
-const { handleWechatIncomingMessage } = await import('../wechatChannel/service.js');
+const { handleWechatIncomingMessage, processWechatUpdateBatch } = await import('../wechatChannel/service.js');
 const { readState, writeState, wechatInboxDir } = await import('../wechatChannel/store.js');
+const { listWechatConversations } = await import('../wechatChannel/conversation.js');
 const {
   previewWechatFile,
   reconcileWechatFiles,
-  resolveWechatFile
+  resolveWechatFile,
+  sendWechatOriginalToWechat
 } = await import('../wechatChannel/fileDelivery.js');
 
 const PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF');
@@ -191,6 +195,18 @@ test('预览返回 PDF 内容，路径白名单拒绝暂存区外的文件', () 
   assert.equal(preview.buffer.subarray(0, 5).toString('latin1'), '%PDF-');
   assert.throws(() => resolveWechatFile('evil'), /不在微信暂存区/);
   assert.throws(() => previewWechatFile('missing-id'), /文件不存在/);
+
+  const outside = path.join(tmpRoot, 'outside-secret.pdf');
+  const linked = path.join(dir, 'linked-secret.pdf');
+  fs.writeFileSync(outside, PDF);
+  makeFileLink(outside, linked);
+  const linkedState = readState();
+  linkedState.downloadedFiles.push({
+    id: 'linked-secret', fileName: 'linked-secret.pdf', filePath: linked,
+    size: PDF.length, downloadedAt: new Date().toISOString(), sourceUrl: ''
+  });
+  writeState(linkedState);
+  assert.throws(() => resolveWechatFile('linked-secret'), /已不存在|不在微信暂存区/);
 });
 
 test('历史无扩展名下载文件补扩展名并补登记', () => {
@@ -204,4 +220,175 @@ test('历史无扩展名下载文件补扩展名并补登记', () => {
   assert.ok(found, '历史文件应补登记为 .pdf');
   assert.ok(fs.existsSync(found!.filePath));
   assert.ok(!fs.existsSync(legacy), '原无扩展名文件应已 rename');
+});
+
+function testCredentials() {
+  return {
+    botToken: 'test-only', ilinkBotId: 'bot-test', baseUrl: 'http://127.0.0.1:1',
+    ilinkUserId: 'bot-user', boundAt: '2026-12-02T00:00:00.000Z'
+  };
+}
+
+function textMessage(text: string, id: number, from: string) {
+  return {
+    message_id: id,
+    from_user_id: from,
+    message_type: 1,
+    context_token: `ctx-${id}`,
+    item_list: [{ type: 1, text_item: { text } }]
+  };
+}
+
+test('present 附件真实发送后才记 fileDelivered，并留下独立附件 sent 审计', async () => {
+  const dir = path.join(wechatInboxDir(), 'confirmed');
+  fs.mkdirSync(dir, { recursive: true });
+  const abs = path.join(dir, 'present-success.pdf');
+  fs.writeFileSync(abs, PDF);
+  const sentTexts: string[] = [];
+  const media: SendFileParams[] = [];
+  const outcome = await handleWechatIncomingMessage(
+    textMessage('把 PDF 发到这个窗口', 9301, 'wx-present-success'),
+    testCredentials(),
+    {
+      sendText: async (params) => { sentTexts.push(params.text); },
+      handleCommand: async () => ({
+        text: '模型补充说明',
+        presentedFiles: [{ path: abs, description: '法院原件' }]
+      }),
+      sendFile: async (params) => {
+        media.push(params);
+        return { messageId: 'media-success-1', filekey: 'file-key-1' };
+      }
+    }
+  );
+  assert.equal(outcome?.delivered, true, '最终文字回执成功');
+  assert.equal(outcome?.fileDelivered, true, '附件状态来自真实文件发送');
+  assert.equal(outcome?.fileDeliveryError, undefined);
+  assert.match(outcome?.resultText || '', /1\/1 份成功/);
+  assert.match(outcome?.resultText || '', /media-success-1/);
+  assert.match(outcome?.resultText || '', /模型补充说明/);
+  assert.equal(media.length, 1);
+  assert.equal(media[0].filePath, abs);
+  assert.equal(media[0].to, 'wx-present-success');
+  assert.equal(media[0].contextToken, 'ctx-9301');
+  assert.equal(sentTexts.length, 2, '受理提示与最终文字仍分别发送');
+  const audit = listWechatConversations(Number.MAX_SAFE_INTEGER, '[附件]').entries;
+  assert.ok(audit.some((entry) => entry.sender === 'wx-present-success' && entry.text === '[附件] present-success.pdf' && entry.status === 'sent'));
+});
+
+test('附件部分失败时明确报失败，不保留模型的假成功文字', async () => {
+  const dir = path.join(wechatInboxDir(), 'confirmed');
+  const first = path.join(dir, 'partial-1.pdf');
+  const second = path.join(dir, 'partial-2.pdf');
+  fs.writeFileSync(first, PDF);
+  fs.writeFileSync(second, PDF);
+  const sentTexts: string[] = [];
+  let attempts = 0;
+  const outcome = await handleWechatIncomingMessage(
+    textMessage('发送两份 PDF', 9302, 'wx-present-partial'),
+    testCredentials(),
+    {
+      sendText: async (params) => { sentTexts.push(params.text); },
+      handleCommand: async () => ({
+        text: '模型错误宣称：两份均已发送',
+        presentedFiles: [{ path: first }, { path: second }]
+      }),
+      sendFile: async () => {
+        attempts += 1;
+        if (attempts === 2) throw new Error('模拟 CDN 拒绝');
+        return { messageId: 'media-partial-1', filekey: 'file-key-partial' };
+      }
+    }
+  );
+  assert.equal(attempts, 2);
+  assert.equal(outcome?.delivered, true, '失败说明文字成功送达');
+  assert.equal(outcome?.fileDelivered, false);
+  assert.match(outcome?.fileDeliveryError || '', /partial-2\.pdf：模拟 CDN 拒绝/);
+  assert.match(outcome?.resultText || '', /1\/2 份成功/);
+  assert.match(outcome?.resultText || '', /partial-2\.pdf：附件发送失败/);
+  assert.doesNotMatch(outcome?.resultText || '', /模型错误宣称/);
+  const audit = listWechatConversations(Number.MAX_SAFE_INTEGER, '[附件]').entries;
+  assert.ok(audit.some((entry) => entry.sender === 'wx-present-partial' && entry.text === '[附件] partial-1.pdf' && entry.status === 'sent'));
+  assert.ok(audit.some((entry) => entry.sender === 'wx-present-partial' && entry.text === '[附件] partial-2.pdf' && entry.status === 'failed' && entry.error?.includes('模拟 CDN 拒绝')));
+});
+
+test('最终文字重放只补文字，不重复执行指令或重发已成功附件', async () => {
+  const dir = path.join(wechatInboxDir(), 'confirmed');
+  const abs = path.join(dir, 'replay-file.pdf');
+  fs.writeFileSync(abs, PDF);
+  let commandCalls = 0;
+  let mediaCalls = 0;
+  let finalTextAttempts = 0;
+  const message = textMessage('发送需要重放文字的 PDF', 9401, 'wx-present-replay');
+  const update = { msgs: [message], getUpdatesBuf: 'buf-media-replay' };
+  const options = {
+    handleCommand: async () => {
+      commandCalls += 1;
+      return { text: '文件已准备好', presentedFiles: [{ path: abs }] };
+    },
+    sendFile: async () => {
+      mediaCalls += 1;
+      return { messageId: 'media-replay-1', filekey: 'file-key-replay' };
+    },
+    sendText: async (params: { text: string }) => {
+      if (!params.text.includes('微信附件实际发送结果')) return;
+      finalTextAttempts += 1;
+      if (finalTextAttempts === 1) throw new Error('模拟最终文字网络中断');
+    }
+  };
+  await assert.rejects(processWechatUpdateBatch(update, testCredentials(), options), /最终文字网络中断/);
+  assert.equal(commandCalls, 1);
+  assert.equal(mediaCalls, 1);
+  await processWechatUpdateBatch(update, testCredentials(), options);
+  assert.equal(commandCalls, 1, '重放不重新执行 Agent');
+  assert.equal(mediaCalls, 1, '重放不重复发附件');
+  assert.equal(finalTextAttempts, 2, '只补发最终文字');
+  const stored = JSON.parse(fs.readFileSync(path.join(tmpRoot, 'wechat-processed-messages.json'), 'utf8')) as {
+    results: Record<string, { fromUserId: string; delivered: boolean; fileDelivered?: boolean }>;
+  };
+  const record = Object.values(stored.results).find((item) => item.fromUserId === 'wx-present-replay');
+  assert.equal(record?.delivered, true);
+  assert.equal(record?.fileDelivered, true);
+});
+
+test('发送原件优先回到文件来源聊天，失败不返回成功', async () => {
+  const dir = path.join(wechatInboxDir(), 'confirmed');
+  const abs = path.join(dir, 'manual-original.pdf');
+  fs.writeFileSync(abs, PDF);
+  const state = readState();
+  state.credentials = testCredentials();
+  state.lastFromUserId = 'wx-other-user';
+  state.downloadedFiles = [{
+    id: 'manual-original', fileName: 'manual-original.pdf', filePath: abs, size: PDF.length,
+    downloadedAt: new Date().toISOString(), sourceUrl: '', fromUserId: 'wx-original-owner'
+  }];
+  writeState(state);
+  const media: SendFileParams[] = [];
+  const sent = await sendWechatOriginalToWechat('manual-original', async (params) => {
+    media.push(params);
+    return { messageId: 'manual-media-1', filekey: 'manual-file-key' };
+  });
+  assert.equal(sent.ok, true);
+  assert.equal(sent.messageId, 'manual-media-1');
+  assert.equal(media[0].to, 'wx-original-owner');
+  assert.equal(media[0].filePath, fs.realpathSync(abs));
+  const failed = await sendWechatOriginalToWechat('manual-original', async () => {
+    throw new Error('模拟附件接口失败');
+  });
+  assert.equal(failed.ok, false);
+  assert.match(failed.message, /原件发送失败：模拟附件接口失败/);
+
+  const unknown = readState();
+  unknown.lastFromUserId = 'wx-other-user';
+  unknown.downloadedFiles = unknown.downloadedFiles.map((item) => ({ ...item, fromUserId: undefined }));
+  writeState(unknown);
+  let called = false;
+  const refused = await sendWechatOriginalToWechat('manual-original', async () => {
+    called = true;
+    return { messageId: 'must-not-send', filekey: 'must-not-send' };
+  });
+  assert.equal(refused.ok, false);
+  assert.match(refused.message, /未记录来源微信/);
+  assert.match(refused.message, /不会改用最近联系人/);
+  assert.equal(called, false, '来源不明时不得调用 iLink');
 });

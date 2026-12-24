@@ -74,11 +74,17 @@ export interface AgentStreamCallbacks {
   onHeartbeat?: (heartbeat: AgentRunHeartbeat) => void;
 }
 
+export interface AgentPresentedFile {
+  path: string;
+  description?: string;
+}
+
 export interface AgentTurnResult {
   finalText: string;
   toolTrace: Array<{ name: string; status: string; summary?: string }>;
   engineUsed: 'dsh' | 'direct';
   modelLabel: string;
+  presentedFiles?: AgentPresentedFile[];
   caseId?: string;
   todoId?: string;
   taskId?: string;
@@ -296,6 +302,8 @@ export function buildWechatPatchYaml(senderKey: string, plan: DshRoutePlan): str
     personaPrefix: >-
       你是律师工作台的微信主 Agent（基于 {{model}}）。用户已明确授权完整工程能力，
       请直接利用 dsh 原生工具与专用 skill 完成任务，并如实说明真实执行结果。
+      用户要求把本地文件发送到当前微信聊天时，必须调用 present 声明最终文件；不得用本地路径或 Markdown 图片冒充附件。
+      present 仅表示文件待宿主发送，不代表微信已送达；最终文字只说明文件内容，不得自行宣称“已发送/已交付”，附件结果由工作台实际发送后统一回执。
       执行任何删除动作（包括删除文件、文件夹、案卷记录、待办、暂存材料、历史记录等）前，必须先向用户说明删除对象并等待用户明确二次确认（double check），未经确认严禁直接删除。
       调用删除、移出平台、删除文件/节点等破坏性接口时，若返回 APPROVAL_REQUIRED，
       说明该动作已进入工作台「审批中心」：如实把审批号与待审批内容告知用户，
@@ -1520,6 +1528,42 @@ export async function runAgentTurn(params: {
   }
 }
 
+function extractPresentedFiles(
+  events: Array<{ type: string; data: unknown }> | undefined,
+  notifications: HarnessNotification[] | undefined
+): AgentPresentedFile[] {
+  const files: AgentPresentedFile[] = [];
+  const presentedEvents = Array.isArray(events) ? [...events] : [];
+  for (const notification of notifications || []) {
+    if (notification.method !== 'session.event') continue;
+    const event = notification.params.event;
+    if (!event || typeof event !== 'object') continue;
+    const candidate = event as { type?: unknown; data?: unknown };
+    if (candidate.type === 'deliverables/presented') {
+      presentedEvents.push({ type: candidate.type, data: candidate.data });
+    }
+  }
+  const seen = new Set<string>();
+  for (const event of presentedEvents) {
+    if (event.type !== 'deliverables/presented' || !event.data || typeof event.data !== 'object') continue;
+    const presented = (event.data as { files?: unknown }).files;
+    if (!Array.isArray(presented)) throw new Error('微信 dsh 返回了无效的附件交付记录');
+    for (const value of presented) {
+      if (!value || typeof value !== 'object') throw new Error('微信 dsh 返回了无效的附件路径');
+      const file = value as { path?: unknown; description?: unknown };
+      if (typeof file.path !== 'string' || !file.path.trim()) throw new Error('微信 dsh 返回了无效的附件路径');
+      const normalizedPath = file.path.trim();
+      if (seen.has(normalizedPath)) continue;
+      seen.add(normalizedPath);
+      files.push({
+        path: normalizedPath,
+        description: typeof file.description === 'string' ? file.description : undefined
+      });
+    }
+  }
+  return files;
+}
+
 export async function runWechatAgentTurn(params: {
   senderKey: string;
   userMessage: string;
@@ -1670,13 +1714,15 @@ export async function runWechatAgentTurn(params: {
         }
         throwIfAgentRunAborted(signal);
         const finalText = result.finalResponse || '';
-        if (!finalText.trim()) throw new Error('微信 dsh 返回空最终答案');
-        if (!streamedText) callbacks.onDelta?.(finalText);
+        const presentedFiles = extractPresentedFiles(result.events, result.notifications);
+        if (!finalText.trim() && presentedFiles.length === 0) throw new Error('微信 dsh 返回空最终答案');
+        if (finalText && !streamedText) callbacks.onDelta?.(finalText);
         return {
           finalText: streamedText || finalText,
           toolTrace,
           engineUsed: 'dsh',
-          modelLabel: dshModelLabel
+          modelLabel: dshModelLabel,
+          presentedFiles
         };
       } catch (error) {
         await closeDshHarness(params.senderKey, harness);

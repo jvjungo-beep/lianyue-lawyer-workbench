@@ -17,8 +17,8 @@ import { findDuplicateDocumentOnDisk, inspectSafeCasePath } from '../caseFiles.j
 import { getUnarchivedFolderPath } from '../config.js';
 import { getCaseRow } from '../db.js';
 import { registerCaseFile } from '../wordEditor.js';
-import { sendText } from './ilinkClient.js';
-import { trackedWechatSend } from './conversation.js';
+import { sendFile, sendText } from './ilinkClient.js';
+import { trackedWechatFileSend, trackedWechatSend } from './conversation.js';
 import { resolvePrivateWechatOriginal } from './courtSources.js';
 import { runDocumentIntake } from './documentIntake.js';
 import { buildFileSummary } from './fileSummary.js';
@@ -113,13 +113,14 @@ function findFile(id: string): WechatDownloadedFile | undefined {
 export function resolveWechatFile(id: string): { file: WechatDownloadedFile; absPath: string } {
   const file = findFile(id);
   if (!file) throw new Error('文件不存在或已被清理');
-  const root = path.resolve(wechatInboxDir());
-  const absPath = path.resolve(file.filePath);
-  if (absPath !== root && !absPath.startsWith(root + path.sep)) {
-    throw new Error('文件路径不在微信暂存区内');
-  }
-  if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
-    throw new Error('文件已不存在');
+  let absPath: string;
+  try {
+    absPath = resolvePrivateWechatOriginal(file.filePath);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes('私有暂存区')) throw new Error('文件路径不在微信暂存区内');
+    if (message.includes('已不存在')) throw new Error('文件已不存在');
+    throw error;
   }
   return { file, absPath };
 }
@@ -189,6 +190,31 @@ export async function sendFileSummaryToWechat(
     };
   }
   return { ok: true, message: '摘要已发到微信', summary };
+}
+
+/** 将已登记原件明确发回其来源微信聊天；不自动重试，也不发送文本摘要代替附件。 */
+export async function sendWechatOriginalToWechat(
+  id: string,
+  send: typeof sendFile = sendFile
+): Promise<{ ok: boolean; message: string; messageId?: string }> {
+  const { file, absPath } = resolveWechatFile(id);
+  const state = readState();
+  if (!state.credentials) return { ok: false, message: '微信助理尚未绑定' };
+  const to = file.fromUserId;
+  if (!to) return { ok: false, message: '该历史文件未记录来源微信，已停止发送；不会改用最近联系人' };
+
+  try {
+    const result = await trackedWechatFileSend(send)({
+      baseUrl: state.credentials.baseUrl,
+      botToken: state.credentials.botToken,
+      to,
+      filePath: absPath,
+      fileName: file.fileName
+    });
+    return { ok: true, message: `原件 ${file.fileName} 已发送到原微信聊天`, messageId: result.messageId };
+  } catch (err) {
+    return { ok: false, message: `原件发送失败：${err instanceof Error ? err.message : String(err)}` };
+  }
 }
 
 /** 只允许读取微信私有暂存区内的绝对路径。 */

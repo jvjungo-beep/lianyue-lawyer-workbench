@@ -1,0 +1,144 @@
+.ref-style {
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid #e3d9dc;
+  border-radius: 10px;
+  background: #fdf9fa;
+  font-size: 13px;
+}
+.ref-style .ref-control,
+.tc-fill aside .ref-style .ref-control,
+.letter-work .ref-style .ref-control {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  justify-content: center;
+  color: #941f40;
+  background: white;
+  border: 1px solid #e0c6cd;
+  padding: 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+.ref-style input[hidden] {
+  display: none;
+}
+.ref-style strong,
+.ref-style small {
+  display: block;
+  line-height: 1.6;
+  margin: 6px 0;
+}
+.ref-style label {
+  cursor: pointer;
+}
+.ref-style input {
+  accent-color: #941f40;
+}
+.ps-box {
+  margin: 14px 0;
+  padding: 12px;
+  background: #f4f6fa;
+  border: 1px solid #e1e4eb;
+  border-radius: 10px;
+  color: #263448;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.ps-box summary {
+  font-weight: 600;
+  cursor: pointer;
+  color: #941f40;
+}
+.ps-box fieldset {
+  min-width: 0;
+}
+.ps-box select,
+.ps-box textarea {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  background: white;
+  margin: 8px 0;
+}
+.ps-box small,
+.ps-box b {
+  display: block;
+  margin: 7px 0;
+}
+.ps-box h4 {
+  margin: 14px 0 4px;
+  font-weight: 600;
+}
+.ps-box .ps-upload {
+  display: flex;
+  gap: 8px;
+}
+.ps-upload label {
+  cursor: pointer;
+  color: #941f40;
+}
+.ps-box input[hidden] {
+  display: none;
+}
+.ps-box .ps-scroll {
+  max-height: 185px;
+  overflow: auto;
+}
+.ps-box .ps-scroll label {
+  display: block;
+  cursor: pointer;
+}
+.ps-box .ps-scroll button {
+  white-space: normal;
+  display: block;
+  text-align: left;
+  width: 100%;
+  margin: 4px 0;
+}
+.ps-box button.ps-save {
+  background: #941f40;
+  color: white;
+  width: 100%;
+}
+.ps-box pre {
+  white-space: pre-wrap;
+}
+.ps-learning {
+  background: white;
+  border: 1px solid #e0e5ed;
+  border-radius: 10px;
+  padding: 12px;
+  margin: 12px 0;
+}
+.ps-learning em {
+  font-size: 11px;
+  font-style: normal;
+  padding: 2px 5px;
+  background: #f8e9ee;
+  color: #8a1d3b;
+  border-radius: 4px;
+  margin: 0 6px;
+}
+.ps-learning .ps-scroll label {
+  line-height: 1.75;
+  margin: 9px 0;
+}
+.ps-learning input {
+  accent-color: #941f40;
+}
+.ps-learning [role='status'] {
+  color: #18624a;
+}
+.tc button.ps-learn,
+.letter-work button.ps-learn {
+  width: 100%;
+  justify-content: center;
+  color: #8c2340;
+  background: #fff8fa;
+  border: 1px solid #e8d3da;
+}

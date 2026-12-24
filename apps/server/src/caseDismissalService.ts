@@ -33,6 +33,7 @@ import {
 } from './casePortableMetadata.js';
 import { syncLedgerFiles } from './ledgerService.js';
 import { closeCaseRuntime } from './dshBridge.js';
+import { prepareTeamLogsForCaseRemoval } from './modules/teamCollab/teamLogLifecycle.js';
 
 export interface DismissCaseResult {
   ok: boolean;
@@ -117,6 +118,7 @@ export async function dismissCase(caseId: string, source: 'manual' | 'bulk' = 'm
       documentCount: docs.length,
       source
     });
+    prepareTeamLogsForCaseRemoval(db, caseId);
     deleteCaseRow(caseId);
     db.exec('COMMIT');
   } catch (error) {
@@ -393,6 +395,7 @@ export async function bulkDismissCases(caseIds: string[]): Promise<BulkDismissRe
         documentCount: row.documentCount,
         source: 'bulk'
       });
+      prepareTeamLogsForCaseRemoval(db, row.caseId);
       deleteCaseRow(row.caseId);
     }
     db.exec('COMMIT');

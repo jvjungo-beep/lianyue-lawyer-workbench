@@ -68,12 +68,12 @@ export default function WordCopy({ file, close }: { file: File; close: () => voi
     setError('');
     const revision = edits.current;
     try {
-      const blob = await editor.current.export({ triggerDownload: false, exportedName: '律师函-内部草稿' });
+      const blob = await editor.current.export({ triggerDownload: false, exportedName: file.name.slice(0,-5) });
       const zip = await JSZip.loadAsync(blob);
       checkDraftMark(await zip.file('word/document.xml')!.async('string'));
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = '律师函-内部草稿-排版-' + Date.now() + '.docx';
+      a.download = file.name.slice(0,-5)+'-排版-' + Date.now() + '.docx';
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 30000);
       if (revision === edits.current) setDirty(false);

@@ -227,6 +227,22 @@ test('自然语言直接作答：不锁定案件、不要求补充案号、不�
   }
 });
 
+test('自然语言指令原样传递 present 附件，不从文本解析路径', async () => {
+  const result = await handleCommandImpl('把刚才的 PDF 发到这个聊天窗口', {
+    confirmArchive: true,
+    sender: { fromUserId: 'wx-file-present' },
+    agentRunner: async () => ({
+      finalText: '',
+      presentedFiles: [{ path: '/tmp/法院文书.pdf', description: '原件' }],
+      toolTrace: [],
+      engineUsed: 'dsh',
+      modelLabel: 'mock-dsh'
+    })
+  });
+  assert.equal(result.text, '');
+  assert.deepEqual(result.presentedFiles, [{ path: '/tmp/法院文书.pdf', description: '原件' }]);
+});
+
 test('检索词只用于查材料，不用于判定案件', () => {
   const terms = queryTerms('帮我找一下黄伟俊的身份证号是多少');
   assert.ok(terms.includes('黄伟俊'));

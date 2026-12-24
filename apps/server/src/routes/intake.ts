@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { MIME_BY_EXT, intakePreviewMime, sendIntakeOriginal } from './shared.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -16,6 +16,7 @@ import {
   getDb,
   getDocument,
   insertChatMessage,
+  canUseChatThread,
   listChatMessages,
   saveDocumentPages,
   updateChatMessageMetadata,
@@ -47,10 +48,12 @@ import {
   type IntakeCommitAssignment
 } from '../intakeEngine.js';
 import {
+  cancelStandaloneTodo,
   completeStandaloneTodo,
   createStandaloneTodo,
   getStandaloneTodo,
-  listStandaloneTodos
+  listStandaloneTodos,
+  rescheduleStandaloneTodo
 } from '../standaloneTodoService.js';
 import { findWechatCourtSource } from '../wechatChannel/courtSources.js';
 import { archiveStandaloneWechatTodo, recommendWechatCourtArchive } from '../wechatChannel/courtArchive.js';
@@ -68,9 +71,11 @@ import {
   previewWechatFile,
   saveWechatFileToCase,
   sendFileSummaryToWechat,
+  sendWechatOriginalToWechat,
   type SaveWechatFileResult
 } from '../wechatChannel/fileDelivery.js';
 import { createDeadline } from '../workflowService.js';
+import { AgentApprovalError, withAgentApproval } from '../agentApprovals.js';
 
 /** 模块 1：信息和材料入口（微信通道、单案上传与归档确认、跨案收件暂存、法院短信、未立项待办）。 */
 export function registerIntakeRoutes(app: FastifyInstance): void {
@@ -128,6 +133,17 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
       }
     }
   );
+  app.post<{ Params: { id: string } }>(
+    '/api/wechat/files/:id/send',
+    async (req, reply): Promise<{ ok: boolean; message: string; messageId?: string }> => {
+      try {
+        return await sendWechatOriginalToWechat(req.params.id);
+      } catch (err) {
+        reply.code(400);
+        return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
   app.post<{ Params: { id: string }; Body: { caseId?: string } }>(
     '/api/wechat/files/:id/save',
     async (req, reply): Promise<SaveWechatFileResult | { error: string }> => {
@@ -157,6 +173,7 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
     let autoApply = true;
     let forceMineru = false;
     let targetFolderPath = '';
+    let threadId = 'default';
 
     const parts = req.parts();
     for await (const part of parts) {
@@ -173,11 +190,16 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
         forceMineru = String(part.value) === 'true';
       } else if (part.fieldname === 'targetFolderPath') {
         targetFolderPath = String(part.value || '').trim();
+      } else if (part.fieldname === 'threadId') {
+        threadId = String(part.value || '').trim() || 'default';
       }
     }
 
     if (uploadedFiles.length === 0) {
       return reply.code(400).send({ error: '未收到上传文件' });
+    }
+    if (!canUseChatThread(caseId, 'assistant', threadId)) {
+      return reply.code(400).send({ error: '对话线程不存在或不属于当前案件' });
     }
     if (targetFolderPath) assertValidTargetFolder(caseId, targetFolderPath);
 
@@ -322,6 +344,7 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
     const cardMsg: ChatMessageRecord = {
       id: msgId,
       caseId,
+      threadId,
       role: 'assistant',
       skillId: 'case-archive',
       content: summaryLine,
@@ -625,9 +648,46 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
   });
 
 
-  app.post<{ Params: { id: string } }>('/api/standalone-todos/:id/complete', async (req) => ({
-    todo: completeStandaloneTodo(req.params.id)
-  }));
+  const runStandaloneMutation = async (reply: FastifyReply, action: () => unknown) => {
+    try {
+      return await action();
+    } catch (error) {
+      const typed = error as Error & { statusCode?: number };
+      return reply.code(typed.statusCode || 400).send({ error: typed.message });
+    }
+  };
+
+  app.post<{ Params: { id: string }; Body: { expectedUpdatedAt?: string } }>(
+    '/api/standalone-todos/:id/complete',
+    async (req, reply) => runStandaloneMutation(reply, () => ({
+      todo: completeStandaloneTodo(req.params.id, req.body?.expectedUpdatedAt || '')
+    }))
+  );
+
+  app.patch<{ Params: { id: string }; Body: { eventDate?: string; expectedUpdatedAt?: string } }>(
+    '/api/standalone-todos/:id',
+    async (req, reply) => runStandaloneMutation(reply, () => ({
+      todo: rescheduleStandaloneTodo(req.params.id, req.body?.eventDate || '', req.body?.expectedUpdatedAt || '')
+    }))
+  );
+
+  app.delete<{ Params: { id: string }; Body: { expectedUpdatedAt?: string } }>(
+    '/api/standalone-todos/:id',
+    async (req, reply) => {
+      try {
+        return await withAgentApproval({
+          tool: 'delete_standalone_todo',
+          sessionKind: 'mcp',
+          args: { id: req.params.id, expectedUpdatedAt: req.body?.expectedUpdatedAt || '' },
+          userDirect: req.headers['x-litigation-direct-user'] === '1'
+        });
+      } catch (error) {
+        if (error instanceof AgentApprovalError) throw error;
+        const typed = error as Error & { statusCode?: number };
+        return reply.code(typed.statusCode || 400).send({ error: typed.message });
+      }
+    }
+  );
 
   app.delete('/api/intake', async () => clearIntakeItems());
 

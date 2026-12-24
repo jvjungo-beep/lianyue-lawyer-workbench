@@ -77,6 +77,54 @@ test('dsh 会话已存在时通过 session/resume 接管而不是另起脚本', 
   assert.deepEqual(resumes, ['session/resume']);
 });
 
+test('微信 dsh 透传 present 结构化附件并去重，允许只有附件没有最终文字', async () => {
+  __setDshHarnessFactoryForTests(() => ({
+    start: async () => undefined,
+    close: async () => undefined,
+    client: { request: async () => ({}) },
+    run: async () => ({
+      finalResponse: '',
+      events: [
+        {
+          type: 'deliverables/presented',
+          data: { files: [{ path: '/tmp/法院文书.pdf', description: '原件' }] }
+        },
+        {
+          type: 'deliverables/presented',
+          data: { files: [{ path: '/tmp/法院文书.pdf', description: '重复事件' }] }
+        }
+      ]
+    })
+  }) as never);
+  const result = await runWechatAgent({ context: context('把 PDF 发到当前聊天', 'wx-present-files') });
+  assert.equal(result.finalText, '');
+  assert.deepEqual(result.presentedFiles, [{ path: '/tmp/法院文书.pdf', description: '原件' }]);
+});
+
+test('子 Agent 在 notifications 中的 present 附件也会进入微信交付结果', async () => {
+  __setDshHarnessFactoryForTests(() => ({
+    start: async () => undefined,
+    close: async () => undefined,
+    client: { request: async () => ({}) },
+    run: async () => ({
+      finalResponse: '子 Agent 已整理文件',
+      events: [],
+      notifications: [{
+        method: 'session.event',
+        params: {
+          sessionId: 'child-session',
+          event: {
+            type: 'deliverables/presented',
+            data: { files: [{ path: '/tmp/子Agent法院文书.pdf', description: '子 Agent 原件' }] }
+          }
+        }
+      }]
+    })
+  }) as never);
+  const result = await runWechatAgent({ context: context('让子 Agent 找 PDF 并发来', 'wx-child-present') });
+  assert.deepEqual(result.presentedFiles, [{ path: '/tmp/子Agent法院文书.pdf', description: '子 Agent 原件' }]);
+});
+
 test('dsh 启动失败如实报错，不再回退 direct 脚本通道', async () => {
   __setDshHarnessFactoryForTests(() => { throw new Error('模拟 dsh 启动失败'); });
   await assert.rejects(runWechatAgent({ context: context('团队待办有哪些？') }), /模拟 dsh 启动失败/);
@@ -98,6 +146,8 @@ test('微信 patch 只注入已验证专用 skill 白名单，不暴露未验收
   assert.doesNotMatch(patch, /litigation-wechat-tool-guard/);
   assert.doesNotMatch(patch, /litigation-wechat-channel-mcp/);
   assert.doesNotMatch(patch, /LITIGATION_WECHAT_AGENT_TOKEN/);
+  assert.match(patch, /必须调用 present 声明最终文件/);
+  assert.match(patch, /不代表微信已送达/);
 });
 
 test('微信 Qwen patch 同步当前思考档位和三档映射', () => {

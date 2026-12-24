@@ -101,6 +101,19 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
     }
   };
 
+  const sendOriginal = async (id: string) => {
+    setBusy(true);
+    try {
+      const result = await api.wechatSendOriginal(id);
+      onNotify(result.message);
+      await refresh();
+    } catch (err) {
+      onNotify(`原件发送失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const patchConfig = async (patch: Partial<WechatChannelConfig>) => {
     setBusy(true);
     try {
@@ -396,6 +409,15 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
                 >
                   打开
                 </a>
+                <button
+                  type="button"
+                  disabled={busy || !item.fromUserId}
+                  title={item.fromUserId ? '发送到该文件的来源微信聊天' : '该历史文件未记录来源微信，不能安全回发'}
+                  onClick={() => void sendOriginal(item.id)}
+                  className="px-2 py-1 rounded border border-[#e3bac4] bg-white text-[#9f1e3a] cursor-pointer hover:bg-rose-50 disabled:opacity-50"
+                >
+                  发送原件到微信
+                </button>
                 <button
                   type="button"
                   disabled={busy}

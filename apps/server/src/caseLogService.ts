@@ -1,3 +1,4 @@
+import { queueChange } from './modules/teamCollab/logSync.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { localDateString, UNENGAGED_CASE_NAME } from '@litigation/shared';
@@ -222,6 +223,7 @@ export function addCaseLogInTx(
   db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, operation_id, source_deadline_id, author_id, author_name, created_at)
     VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?)`)
     .run(id, caseId, target.caseName, date, content, operationId, sourceDeadlineId ?? null, author?.id ?? null, author?.name ?? null, createdAt);
+  queueChange(db, id, 'create');
   return {
     id,
     caseId,
@@ -257,6 +259,7 @@ export function updateCaseLogInTx(db: DatabaseSync, caseId: string, logId: strin
   db.prepare('UPDATE case_logs SET log_date = ?, content = ? WHERE id = ? AND case_id = ?')
     .run(nextDate, nextContent.trim(), logId, caseId);
   const updated = db.prepare('SELECT * FROM case_logs WHERE id = ?').get(logId) as unknown as LogRow;
+  queueChange(db, logId, 'update');
   return toLog(updated);
 }
 
@@ -276,6 +279,7 @@ export function deleteCaseLogInTx(db: DatabaseSync, caseId: string, logId: strin
   if (existing.case_id !== caseId) {
     throw new CaseLogError('禁止跨案删除其他案件的日志', 403, 'CASE_SCOPE_VIOLATION');
   }
+  queueChange(db, logId, 'withdraw');
   db.prepare('DELETE FROM case_logs WHERE id = ? AND case_id = ?').run(logId, caseId);
   return { id: logId, caseId, deleted: true };
 }
@@ -666,8 +670,10 @@ async function splitWithModel(text: string): Promise<Fragment[] | null> {
 }
 
 function insertDailyLog(db: DatabaseSync, itemId: string, target: Candidate | null, date: string, content: string, createdAt: string, author: LogAuthor | null): void {
+  const id = randomUUID();
   db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, daily_item_id, author_id, author_name, created_at)
-    VALUES (?, ?, ?, ?, ?, 'daily', ?, ?, ?, ?)`).run(randomUUID(), target?.caseId ?? null, target?.caseName ?? UNENGAGED_CASE_NAME, date, content, itemId, author?.id ?? null, author?.name ?? null, createdAt);
+    VALUES (?, ?, ?, ?, ?, 'daily', ?, ?, ?, ?)`).run(id, target?.caseId ?? null, target?.caseName ?? UNENGAGED_CASE_NAME, date, content, itemId, author?.id ?? null, author?.name ?? null, createdAt);
+  if (target) queueChange(db, id, 'create');
 }
 
 async function createDailyBatch(db: DatabaseSync, input: DailyInput): Promise<DailyCaseLogBatch> {

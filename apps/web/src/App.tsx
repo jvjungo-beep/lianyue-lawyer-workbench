@@ -15,12 +15,14 @@ import {
   api,
   CaseActivationEpoch,
   CHAT_CANCEL_CONFIRMED,
-  CHAT_CANCEL_REQUEST_FAILED,
   CHAT_CASE_ACTIVATION_ABORT,
   selectCurrentCaseDocument,
   type CaseActivationToken,
   type LedgerStatus
 } from './api';
+import { readCaseLogCount } from './caseLogTeam';
+import { ThreadMessageCoordinator } from './chatThreadLifecycle';
+import { requestChatCancellation } from './chatCancellation';
 import { LedgerOnboarding } from './components/LedgerOnboarding';
 import { TopBar } from './components/TopBar';
 import { FolderTree } from './components/FolderTree';
@@ -135,7 +137,13 @@ export const App: React.FC = () => {
   const [currentRootPath, setCurrentRootPath] = useState<string>('');
   const [documents, setDocuments] = useState<CaseDocument[]>([]);
   const [chatThreads, setChatThreads] = useState<ChatThreadRecord[]>([]);
-  const [activeThreadId, setActiveThreadId] = useState<string>('default');
+  const [activeThreadId, setActiveThreadState] = useState<string>('default');
+  const activeThreadRef = useRef(activeThreadId);
+  activeThreadRef.current = activeThreadId;
+  const setActiveThread = useCallback((threadId: string) => {
+    activeThreadRef.current = threadId;
+    setActiveThreadState(threadId);
+  }, []);
   const [previousThread, setPreviousThread] = useState<{ id: string; title: string; rounds: number } | null>(null);
   const [composerPrefill, setComposerPrefill] = useState<{ text: string; nonce: number }>();
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
@@ -169,6 +177,7 @@ export const App: React.FC = () => {
     manualCaseId?: string;
     initialFiles?: File[];
     focusIntakeId?: string;
+    initialSms?: { requestId: string; text: string; autoProcess: boolean };
   }>({ mode: 'auto' });
 
   const [uploading, setUploading] = useState<boolean>(false);
@@ -181,10 +190,14 @@ export const App: React.FC = () => {
   const [streamingTools, setStreamingTools] = useState<Array<{ name: string; status: string; summary?: string }>>([]);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [streamingCaseId, setStreamingCaseId] = useState<string | null>(null);
+  const [streamingThreadId, setStreamingThreadId] = useState<string | null>(null);
   const [streamingError, setStreamingError] = useState<string | null>(null);
   const [streamingStartedAt, setStreamingStartedAt] = useState<number | null>(null);
   const chatRequestRef = useRef(0);
   const chatAbortRef = useRef<AbortController | null>(null);
+  const threadMessagesRef = useRef(new ThreadMessageCoordinator());
+  const threadMutationRef = useRef(false);
+  const threadSwitchingRef = useRef<Promise<void> | null>(null);
   const activationRef = useRef(new CaseActivationEpoch());
   const reviewActionRef = useRef(0);
   const reviewCompletedRef = useRef<string | null>(null);
@@ -312,8 +325,34 @@ export const App: React.FC = () => {
     return { token, isCurrent: () => activationRef.current.isCurrent(token) };
   }, []);
 
+  const threadRequest = useCallback((caseId: string, threadId: string) => {
+    const request = caseRequest(caseId);
+    if (!request) return null;
+    const selection = threadMessagesRef.current.current(caseId, threadId);
+    if (selection.epoch < 0) return null;
+    return {
+      ...request,
+      selection
+    };
+  }, [caseRequest]);
+
+  const refreshThreadMessages = useCallback(async (request: NonNullable<ReturnType<typeof threadRequest>>) => {
+    return threadMessagesRef.current.read(
+      request.selection,
+      async (selection) => {
+        const result = await api.listMessages(selection.caseId, 'assistant', selection.threadId);
+        return result.messages;
+      },
+      request.isCurrent,
+      setMessages
+    );
+  }, []);
+
   const activateCurrentCase = useCallback((caseId: string): CaseActivationToken => {
     const token = activationRef.current.activate(caseId);
+    threadMessagesRef.current.invalidate();
+    threadMutationRef.current = false;
+    threadSwitchingRef.current = null;
     chatRequestRef.current += 1;
     chatAbortRef.current?.abort(CHAT_CASE_ACTIVATION_ABORT);
     chatAbortRef.current = null;
@@ -324,7 +363,7 @@ export const App: React.FC = () => {
     setCurrentRootPath('');
     setDocuments([]);
     setChatThreads([]);
-    setActiveThreadId('default');
+    setActiveThread('default');
     setPreviousThread(null);
     setTodoPendingCount(0);
     setLogCount(0);
@@ -339,6 +378,7 @@ export const App: React.FC = () => {
     setStreamingStatus('');
     setStreamingTools([]);
     setStreamingCaseId(null);
+    setStreamingThreadId(null);
     setIsStreaming(false);
     setActiveTaskId(null);
     setUploading(false);
@@ -366,8 +406,10 @@ export const App: React.FC = () => {
         if (!isCurrent()) return;
         if (detail.profile.caseId !== caseId) throw new Error('案件详情响应与当前案件不一致');
         const initialThreadId = threadRes.threads[0]?.id || 'default';
-        const chat = await api.listMessages(caseId, 'assistant', initialThreadId);
-        if (!isCurrent()) return;
+        const messageRequest = threadRequest(caseId, initialThreadId);
+        if (!messageRequest) return;
+        const messagesLoaded = await refreshThreadMessages(messageRequest);
+        if (!isCurrent() || !messagesLoaded) return;
         const caseDocuments = detail.documents.filter((doc) => doc.caseId === caseId);
         const nextTab = normalizeCaseWorkspaceTab(options?.tab);
         setDeadlineCommandRequest(undefined);
@@ -376,9 +418,8 @@ export const App: React.FC = () => {
         setCurrentRootPath(detail.rootPath);
         setDocuments(caseDocuments);
         setChatThreads(threadRes.threads);
-        setActiveThreadId(initialThreadId);
+        setActiveThread(initialThreadId);
         setPreviousThread(null);
-        setMessages(chat.messages.filter((message) => message.caseId === caseId));
         setViewMode('case');
         setCaseTab(nextTab);
         const inboxDoc = options?.focusInbox
@@ -414,7 +455,7 @@ export const App: React.FC = () => {
         if (isCurrent()) notify(`案件加载失败：${error instanceof Error ? error.message : String(error)}`);
       }
     },
-    [activateCurrentCase, confirmLeaveDirtyPreview, notify]
+    [activateCurrentCase, confirmLeaveDirtyPreview, notify, refreshThreadMessages, threadRequest]
   );
 
   const loadInitialState = useCallback(async () => {
@@ -513,7 +554,7 @@ export const App: React.FC = () => {
     opts: { autoApply: boolean; forceMineru: boolean; targetFolderPath?: string }
   ) => {
     if (!currentCaseId) return;
-    const request = caseRequest(currentCaseId);
+    const request = threadRequest(currentCaseId, activeThreadId);
     if (!request) return;
     const caseId = currentCaseId;
     const isCurrent = request.isCurrent;
@@ -524,15 +565,15 @@ export const App: React.FC = () => {
         : `正在接入 ${files.length} 份材料并进行解析与归档...`
     );
     try {
-      const res = await api.uploadFiles(caseId, files, opts);
-      const [docsRes, msgRes] = await Promise.all([
+      const res = await api.uploadFiles(caseId, files, { ...opts, threadId: activeThreadId });
+      const messagesRead = refreshThreadMessages(request);
+      const [docsRes] = await Promise.all([
         api.listDocuments(caseId),
-        api.listMessages(caseId, 'assistant', activeThreadId),
-        refreshCasesList()
+        refreshCasesList(),
+        messagesRead
       ]);
       if (!isCurrent()) return;
       setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
-      setMessages(msgRes.messages.filter((message) => message.caseId === caseId));
       if (res.proposals[0]?.docId) {
         setSelectedDocId(res.proposals[0].docId);
         setPreviewPage(1);
@@ -560,7 +601,7 @@ export const App: React.FC = () => {
     newFileName: string
   ) => {
     if (!currentCaseId) return;
-    const request = caseRequest(currentCaseId);
+    const request = threadRequest(currentCaseId, activeThreadId);
     if (!request) return;
     const caseId = currentCaseId;
     const isCurrent = request.isCurrent;
@@ -571,14 +612,14 @@ export const App: React.FC = () => {
         targetFolderPath,
         newFileName
       });
-      const [docsRes, msgRes] = await Promise.all([
+      const messagesRead = refreshThreadMessages(request);
+      const [docsRes] = await Promise.all([
         api.listDocuments(caseId),
-        api.listMessages(caseId, 'assistant', activeThreadId),
-        refreshCasesList()
+        refreshCasesList(),
+        messagesRead
       ]);
       if (!isCurrent()) return;
       setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
-      setMessages(msgRes.messages.filter((message) => message.caseId === caseId));
       notify('已归档并同步写入本地案件目录');
     } catch (err) {
       if (isCurrent()) notify(`归档确认失败：${err instanceof Error ? err.message : String(err)}`);
@@ -587,20 +628,20 @@ export const App: React.FC = () => {
 
   const handleRevertBatch = async (batchId: string, messageId: string) => {
     if (!currentCaseId) return;
-    const request = caseRequest(currentCaseId);
+    const request = threadRequest(currentCaseId, activeThreadId);
     if (!request) return;
     const caseId = currentCaseId;
     const isCurrent = request.isCurrent;
     try {
       const res = await api.revertArchiveBatch(caseId, batchId, messageId);
-      const [docsRes, msgRes] = await Promise.all([
+      const messagesRead = refreshThreadMessages(request);
+      const [docsRes] = await Promise.all([
         api.listDocuments(caseId),
-        api.listMessages(caseId, 'assistant', activeThreadId),
-        refreshCasesList()
+        refreshCasesList(),
+        messagesRead
       ]);
       if (!isCurrent()) return;
       setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
-      setMessages(msgRes.messages.filter((message) => message.caseId === caseId));
       notify(`已撤销 ${res.revertedCount} 份材料的自动归档并退回待确认收件箱`);
     } catch (err) {
       if (isCurrent()) notify(`撤销失败：${err instanceof Error ? err.message : String(err)}`);
@@ -611,20 +652,20 @@ export const App: React.FC = () => {
   // trash, drop the ledger rows and mark the confirmation card as removed.
   const handleRemoveIngestedDocuments = async (docIds: string[], messageId: string) => {
     if (!currentCaseId || docIds.length === 0) return;
-    const request = caseRequest(currentCaseId);
+    const request = threadRequest(currentCaseId, activeThreadId);
     if (!request) return;
     const caseId = currentCaseId;
     const isCurrent = request.isCurrent;
     try {
       await api.dismissIngestedDocuments(caseId, { docIds, messageId });
-      const [docsRes, msgRes] = await Promise.all([
+      const messagesRead = refreshThreadMessages(request);
+      const [docsRes] = await Promise.all([
         api.listDocuments(caseId),
-        api.listMessages(caseId, 'assistant', activeThreadId),
-        refreshCasesList()
+        refreshCasesList(),
+        messagesRead
       ]);
       if (!isCurrent()) return;
       setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
-      setMessages(msgRes.messages.filter((message) => message.caseId === caseId));
       if (selectedDocId && docIds.includes(selectedDocId)) {
         setSelectedDocId(null);
         setShowPreview(false);
@@ -635,9 +676,10 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSendChat = async (text: string, referencedDocIds: string[], skillOverride?: string) => {
-    if (!currentCaseId) return;
-    const activation = caseRequest(currentCaseId);
+  const handleSendChat = async (text: string, referencedDocIds: string[], skillOverride?: string, threadId?: string) => {
+    if (threadSwitchingRef.current) await threadSwitchingRef.current;
+    if (!currentCaseId || isStreaming || threadMutationRef.current) return;
+    const activation = threadRequest(currentCaseId, threadId || activeThreadRef.current);
     if (!activation) return;
     const caseId = currentCaseId;
     const externalReferences = formatExternalRefs(externalRefsRef.current);
@@ -647,20 +689,21 @@ export const App: React.FC = () => {
     const controller = new AbortController();
     chatAbortRef.current = controller;
     const isCurrentRequest = () => chatRequestRef.current === requestId && activation.isCurrent();
+    const sendingThreadId = activation.selection.threadId;
     const optimisticUser: ChatMessageRecord = {
       id: `tmp_${Date.now()}`,
       caseId,
-      threadId: activeThreadId,
+      threadId: sendingThreadId,
       role: 'user',
       skillId: effectiveSkillId,
       content: text,
       createdAt: new Date().toISOString()
     };
-    const sendingThreadId = activeThreadId;
     setMessages((prev) => [...prev, optimisticUser]);
     setPreviousThread(null);
     setIsStreaming(true);
     setStreamingCaseId(caseId);
+    setStreamingThreadId(sendingThreadId);
     setStreamingError(null);
     setStreamingStartedAt(Date.now());
     setActiveTaskId(null);
@@ -689,14 +732,14 @@ export const App: React.FC = () => {
           },
           onDelta: (delta) => { if (isCurrentRequest()) setStreamingText((prev) => prev + delta); },
           onDone: async () => {
-            const [msgRes, docsRes, threadRes] = await Promise.all([
-              api.listMessages(caseId, 'assistant', sendingThreadId),
+            const messagesRead = refreshThreadMessages(activation);
+            const [docsRes, threadRes] = await Promise.all([
               api.listDocuments(caseId),
               api.listChatThreads(caseId, 'assistant').catch(() => ({ threads: chatThreads })),
-              refreshCasesList()
+              refreshCasesList(),
+              messagesRead
             ]);
             if (!isCurrentRequest()) return;
-            setMessages(msgRes.messages.filter((message) => message.caseId === caseId));
             setDocuments(docsRes.documents.filter((doc) => doc.caseId === caseId));
             setChatThreads(threadRes.threads);
           },
@@ -719,6 +762,7 @@ export const App: React.FC = () => {
         setStreamingTools([]);
         setActiveTaskId(null);
         setStreamingCaseId(null);
+        setStreamingThreadId(null);
         setStreamingStartedAt(null);
         chatAbortRef.current = null;
       }
@@ -728,17 +772,15 @@ export const App: React.FC = () => {
   const handleStopChat = async () => {
     const taskId = activeTaskId;
     const controller = chatAbortRef.current;
+    const previousStatus = streamingStatus;
     setStreamingStatus('正在停止本次处理…');
-    let cancelConfirmed = !taskId;
     try {
-      if (taskId) {
-        await api.cancelTask(taskId);
-        cancelConfirmed = true;
-      }
-    } catch (err) {
-      notify(`停止请求未能确认，已断开本地等待：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      controller?.abort(cancelConfirmed ? CHAT_CANCEL_CONFIRMED : CHAT_CANCEL_REQUEST_FAILED);
+      await requestChatCancellation(taskId, api.cancelTask);
+      controller?.abort(CHAT_CANCEL_CONFIRMED);
+    } catch (error) {
+      // Keep the original stream alive: a failed stop request is not a cancellation.
+      setStreamingStatus(previousStatus);
+      throw error;
     }
   };
 
@@ -954,81 +996,145 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!currentCaseId || viewMode !== 'case') return;
     let active = true;
+    const caseId = currentCaseId;
     Promise.all([
-      api.listDeadlines(currentCaseId).catch(() => ({ deadlines: [] })),
-      api.listCaseLogs(currentCaseId).catch(() => ({ logs: [] }))
-    ]).then(([dlRes, logRes]) => {
+      api.listDeadlines(caseId).catch(() => ({ deadlines: [] })),
+      readCaseLogCount(
+        caseId,
+        async () => {
+          try {
+            return (await api.listCaseLogs(caseId)).logs;
+          } catch {
+            return [];
+          }
+        },
+        async () => {
+          try {
+            const result = await api.teamLogs(caseId);
+            return { caseId, logs: result.logs, shared: result.shared };
+          } catch {
+            return { caseId, logs: [], shared: [] };
+          }
+        }
+      ).catch(() => 0)
+    ]).then(([dlRes, combinedLogCount]) => {
       if (!active) return;
       setTodoPendingCount(dlRes.deadlines.filter((d) => d.status === 'pending').length);
-      setLogCount(logRes.logs.length);
+      setLogCount(combinedLogCount);
     });
     return () => { active = false; };
   }, [currentCaseId, viewMode, caseDeadlineRefreshKey]);
 
   const handleSelectThread = async (threadId: string) => {
-    if (!currentCaseId) return;
+    if (!currentCaseId || isStreaming || routingCommandCaseId === currentCaseId || threadMutationRef.current) return;
     const req = caseRequest(currentCaseId);
     if (!req) return;
+    const caseId = currentCaseId;
+    const selection = threadMessagesRef.current.select(caseId, threadId);
+    const request = { ...req, selection };
+    const operation = (async () => {
+      try {
+        const loaded = await refreshThreadMessages(request);
+        if (!req.isCurrent() || !loaded) return;
+        setActiveThread(selection.threadId);
+        setPreviousThread(null);
+        setStreamingError(null);
+      } catch (err) {
+        if (req.isCurrent()) notify(`切换对话失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    })();
+    threadSwitchingRef.current = operation;
     try {
-      const res = await api.listMessages(currentCaseId, 'assistant', threadId);
-      if (!req.isCurrent()) return;
-      setActiveThreadId(threadId);
-      setPreviousThread(null);
-      setMessages(res.messages.filter((m) => m.caseId === currentCaseId));
-    } catch (err) {
-      if (req.isCurrent()) notify(`切换对话失败：${err instanceof Error ? err.message : String(err)}`);
+      await operation;
+    } finally {
+      if (threadSwitchingRef.current === operation) threadSwitchingRef.current = null;
     }
   };
 
   const handleNewThread = async () => {
-    if (!currentCaseId || isStreaming) return;
+    if (!currentCaseId || isStreaming || routingCommandCaseId === currentCaseId || threadMutationRef.current || threadSwitchingRef.current) return;
     const req = caseRequest(currentCaseId);
     if (!req) return;
+    const caseId = currentCaseId;
+    const selection = threadMessagesRef.current.select(caseId, activeThreadId);
+    const isSelectionCurrent = () => threadMessagesRef.current.current(caseId, selection.threadId).epoch === selection.epoch;
     const prevMeta = chatThreads.find((t) => t.id === activeThreadId);
     const savedPrev = messages.length > 0
       ? { id: activeThreadId, title: prevMeta?.title || '上一条对话', rounds: Math.ceil(messages.length / 2) }
       : null;
+    threadMutationRef.current = true;
     try {
-      const { thread } = await api.createChatThread(currentCaseId, { channel: 'assistant' });
-      if (!req.isCurrent()) return;
+      const { thread } = await api.createChatThread(caseId, { channel: 'assistant' });
+      if (!req.isCurrent() || !isSelectionCurrent()) return;
+      threadMessagesRef.current.select(caseId, thread.id);
       setChatThreads((prev) => [thread, ...prev]);
-      setActiveThreadId(thread.id);
+      setActiveThread(thread.id);
       setPreviousThread(savedPrev);
       setMessages([]);
       setStreamingError(null);
       notify('已开启新对话，旧对话已保存在「历史」中');
     } catch (err) {
       if (req.isCurrent()) notify(`新建对话失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      threadMutationRef.current = false;
     }
   };
 
   const handleRenameThread = async (threadId: string, title: string) => {
-    if (!currentCaseId) return;
+    if (!currentCaseId || isStreaming || threadMutationRef.current) return;
+    const req = caseRequest(currentCaseId);
+    if (!req) return;
     const { thread } = await api.renameChatThread(currentCaseId, threadId, { channel: 'assistant', title });
+    if (!req.isCurrent()) return;
     setChatThreads((prev) => prev.map((t) => (t.id === threadId ? thread : t)));
     notify('已更新对话标题');
   };
 
   const handleClearThread = async (threadId: string) => {
-    if (!currentCaseId) return;
-    await api.clearMessages(currentCaseId, 'assistant', threadId);
-    setMessages([]);
-    const threadRes = await api.listChatThreads(currentCaseId, 'assistant').catch(() => ({ threads: chatThreads }));
-    setChatThreads(threadRes.threads);
-    notify('已清空本条对话（其他历史对话不受影响）');
+    if (!currentCaseId || isStreaming || routingCommandCaseId === currentCaseId || threadMutationRef.current || threadSwitchingRef.current) return;
+    const req = caseRequest(currentCaseId);
+    if (!req) return;
+    const caseId = currentCaseId;
+    const selection = threadMessagesRef.current.select(caseId, threadId);
+    const isSelectionCurrent = () => threadMessagesRef.current.current(caseId, threadId).epoch === selection.epoch;
+    threadMutationRef.current = true;
+    try {
+      await api.clearMessages(caseId, 'assistant', threadId);
+      if (!req.isCurrent() || !isSelectionCurrent()) return;
+      setMessages([]);
+      const threadRes = await api.listChatThreads(caseId, 'assistant').catch(() => ({ threads: chatThreads }));
+      if (!req.isCurrent() || !isSelectionCurrent()) return;
+      setChatThreads(threadRes.threads);
+      notify('已清空本条对话（其他历史对话不受影响）');
+    } finally {
+      threadMutationRef.current = false;
+    }
   };
 
   const handleDeleteThread = async (threadId: string) => {
-    if (!currentCaseId) return;
-    await api.deleteChatThread(currentCaseId, threadId, 'assistant');
-    const threadRes = await api.listChatThreads(currentCaseId, 'assistant').catch(() => ({ threads: [] as ChatThreadRecord[] }));
-    setChatThreads(threadRes.threads);
-    const nextId = threadRes.threads[0]?.id || 'default';
-    setActiveThreadId(nextId);
-    setPreviousThread(null);
-    const msgRes = await api.listMessages(currentCaseId, 'assistant', nextId);
-    setMessages(msgRes.messages.filter((m) => m.caseId === currentCaseId));
-    notify('已删除该条对话');
+    if (!currentCaseId || isStreaming || routingCommandCaseId === currentCaseId || threadMutationRef.current || threadSwitchingRef.current) return;
+    const req = caseRequest(currentCaseId);
+    if (!req) return;
+    const caseId = currentCaseId;
+    const selection = threadMessagesRef.current.select(caseId, threadId);
+    const isSelectionCurrent = () => threadMessagesRef.current.current(caseId, threadId).epoch === selection.epoch;
+    threadMutationRef.current = true;
+    try {
+      await api.deleteChatThread(caseId, threadId, 'assistant');
+      if (!req.isCurrent() || !isSelectionCurrent()) return;
+      const threadRes = await api.listChatThreads(caseId, 'assistant').catch(() => ({ threads: [] as ChatThreadRecord[] }));
+      if (!req.isCurrent() || !isSelectionCurrent()) return;
+      setChatThreads(threadRes.threads);
+      const nextId = threadRes.threads[0]?.id || 'default';
+      const nextSelection = threadMessagesRef.current.select(caseId, nextId);
+      const loaded = await refreshThreadMessages({ ...req, selection: nextSelection });
+      if (!req.isCurrent() || !loaded) return;
+      setActiveThread(nextId);
+      setPreviousThread(null);
+      notify('已删除该条对话');
+    } finally {
+      threadMutationRef.current = false;
+    }
   };
 
   const handleExportThread = () => {
@@ -1061,6 +1167,7 @@ export const App: React.FC = () => {
     manualCaseId?: string;
     initialFiles?: File[];
     focusIntakeId?: string;
+    initialSms?: { requestId: string; text: string; autoProcess: boolean };
   }) => {
     setIntakePreset(preset || { mode: 'auto' });
     setIntakeOpen(true);
@@ -1075,8 +1182,10 @@ export const App: React.FC = () => {
   };
 
   const handleCaseCommand = async (text: string, options?: { referencedDocIds?: string[] }) => {
-    if (!currentCaseId) return;
+    if (threadSwitchingRef.current) await threadSwitchingRef.current;
+    if (!currentCaseId || isStreaming || threadMutationRef.current) return;
     const caseId = currentCaseId;
+    const commandThreadId = activeThreadRef.current;
     const request = caseRequest(caseId);
     if (!request) return;
     setRoutingCommandCaseId(caseId);
@@ -1146,7 +1255,7 @@ export const App: React.FC = () => {
         : skillId === 'doc-deep-read' && selectedDocId
           ? [selectedDocId]
           : [];
-      await handleSendChat(text, refs, skillId);
+      await handleSendChat(text, refs, skillId, commandThreadId);
     } catch (err) {
       if (request.isCurrent()) notify(`指令办理失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -1288,6 +1397,17 @@ export const App: React.FC = () => {
           onBulkClose={(caseIds) => api.bulkCloseCases(caseIds)}
           onCasesChanged={refreshCasesList}
           onOpenIntakeItem={(focusIntakeId) => openGlobalIntake({ mode: 'auto', focusIntakeId })}
+          onOpenUniversalIntake={(request) => {
+            if (request.kind === 'court-sms') {
+              openGlobalIntake({
+                mode: 'auto',
+                initialSms: { requestId: crypto.randomUUID(), text: request.text, autoProcess: true }
+              });
+              return;
+            }
+            const file = new File([request.text], `粘贴材料-${new Date().toLocaleDateString('sv-SE')}.txt`, { type: 'text/plain;charset=utf-8' });
+            openGlobalIntake({ mode: 'auto', initialFiles: [file] });
+          }}
           onOpenTeamTodos={() => setTeamTodoOpen(true)}
           onOpenSyncManager={() => setSyncManagerOpen(true)}
           onOpenCreateCase={() => openCaseIntakeWizard(null)}
@@ -1456,7 +1576,7 @@ export const App: React.FC = () => {
                   threads={chatThreads}
                   activeThreadId={activeThreadId}
                   messageCount={messages.length}
-                  disabled={isStreaming && streamingCaseId === currentCaseId}
+                  disabled={(isStreaming && streamingCaseId === currentCaseId) || routingCommandCaseId === currentCaseId}
                   onSelectThread={(id) => void handleSelectThread(id)}
                   onNewThread={() => void handleNewThread()}
                   onRenameThread={handleRenameThread}
@@ -1465,6 +1585,7 @@ export const App: React.FC = () => {
                   onExportThread={handleExportThread}
                 />
                 <ChatWorkspace
+                  key={`${currentCaseId}:${activeThreadId}`}
                   templateKey={currentProfile.templateKey}
                   messages={messages}
                   skills={skills}
@@ -1473,13 +1594,13 @@ export const App: React.FC = () => {
                   isPreparing={routingCommandCaseId === currentCaseId}
                   preparingStatus="AI 正在思考并理解您的指令…"
                   preparingStartedAt={routingStartedAt}
-                  streamingText={streamingText}
-                  streamingStatus={streamingStatus}
-                  streamingTools={streamingTools}
-                  isStreaming={isStreaming && streamingCaseId === currentCaseId}
+                  streamingText={streamingThreadId === activeThreadId ? streamingText : ''}
+                  streamingStatus={streamingThreadId === activeThreadId ? streamingStatus : ''}
+                  streamingTools={streamingThreadId === activeThreadId ? streamingTools : []}
+                  isStreaming={isStreaming && streamingCaseId === currentCaseId && streamingThreadId === activeThreadId}
                   onStop={handleStopChat}
                   streamingStartedAt={streamingStartedAt}
-                  streamingError={streamingError}
+                  streamingError={streamingThreadId === activeThreadId ? streamingError : null}
                   onReferenceFiles={addExternalRefs}
                   onRemoveIngestedDocuments={handleRemoveIngestedDocuments}
                   onConfirmProposal={handleConfirmProposal}
@@ -1584,6 +1705,7 @@ export const App: React.FC = () => {
                     setShowPreviewSynced(true);
                   }}
                   onDataChanged={() => setCaseDeadlineRefreshKey((k) => k + 1)}
+                  onLogsLoaded={(_logs, view) => setLogCount(view.totalCount)}
                   onNotify={notify}
                 />
               </section>
@@ -1764,18 +1886,22 @@ export const App: React.FC = () => {
         initialManualCaseId={intakePreset.manualCaseId}
         initialFiles={intakePreset.initialFiles}
         focusIntakeId={intakePreset.focusIntakeId}
+        initialSms={intakePreset.initialSms}
+        activeCaseId={currentCaseId}
+        activeThreadId={activeThreadId}
         onClose={() => setIntakeOpen(false)}
         onCommitted={async (affectedCaseIds) => {
-          const request = currentCaseId && affectedCaseIds.includes(currentCaseId) ? caseRequest(currentCaseId) : null;
+          const request = currentCaseId && affectedCaseIds.includes(currentCaseId)
+            ? threadRequest(currentCaseId, activeThreadId)
+            : null;
           const refreshCurrent = async () => {
             if (!request || !currentCaseId) return;
-            const [updatedDocs, chat] = await Promise.all([api.listDocuments(currentCaseId), api.listMessages(currentCaseId)]);
+            const [updatedDocs] = await Promise.all([
+              api.listDocuments(currentCaseId),
+              refreshThreadMessages(request)
+            ]);
             if (!request.isCurrent()) return;
             setDocuments(updatedDocs.documents.filter((doc) => doc.caseId === currentCaseId));
-            setMessages((previous) => {
-              const shown = new Set(previous.map((item) => item.id));
-              return [...previous, ...chat.messages.filter((item) => item.caseId === currentCaseId && !shown.has(item.id))];
-            });
             setCaseDeadlineRefreshKey((value) => value + 1);
           };
           await Promise.all([refreshCasesList(), refreshCurrent()]);
