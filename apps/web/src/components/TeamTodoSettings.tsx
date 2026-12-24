@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, FolderOpen, Link2, Loader2, RefreshCw, Save, Users } from 'lucide-react';
 import { FolderPickerDialog } from './FolderPickerDialog';
+import { LogBackupSettings } from './LogBackupSettings';
 import {
   resolveTeamWorkLogRootSelection,
   TEAM_TODO_SETTINGS_CHANGED_EVENT,
@@ -177,6 +178,8 @@ export const TeamTodoSettings: React.FC<TeamTodoSettingsProps> = ({ onNotify, on
         </label>
         <div className="mt-3 flex justify-end"><button type="button" disabled={saving || loading || !config} onClick={() => void save()} className="brand-primary flex items-center gap-1.5 px-4 py-2 text-xs text-white cursor-pointer disabled:opacity-40">{saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}{saving ? '保存中…' : '保存目录与记录人'}</button></div>
       </section>
+
+      <LogBackupSettings onNotify={onNotify} />
 
       <section className="rounded-lg border border-slate-200 bg-white p-4">
         <h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Link2 className="h-4 w-4 text-[#a61e3c]" />微信署名绑定（可选）</h4>

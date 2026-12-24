@@ -26,9 +26,16 @@ export type TeamTodoDisplayStatus = 'active' | 'completed' | 'reopened' | 'cance
 export const TEAM_TODO_CONTENT_MAX_LENGTH = 4000;
 
 export interface TeamTodoColumn {
+  /** 写请求仍使用服务端 TeamPerson.personKey。 */
   personKey: string;
+  /** 展示与拖拽键优先使用跨设备稳定 memberUuid，绝不用显示名合列。 */
+  memberUuid?: string;
   name: string;
   items: TeamTodoItem[];
+}
+
+export function teamTodoColumnKey(column: Pick<TeamTodoColumn, 'personKey' | 'memberUuid'>): string {
+  return column.memberUuid?.trim() || column.personKey;
 }
 
 export interface TeamTodoHistoryFilters {
@@ -62,7 +69,10 @@ export const TEAM_TODO_SETTINGS_CHANGED_EVENT = 'litigation:team-todo-settings-c
 export function teamTodoMemberName(members: TeamPerson[], personKey?: string | null): string {
   if (!personKey) return '未指定';
   if (personKey === WECHAT_UNBOUND_PERSON_KEY) return WECHAT_UNBOUND_PERSON_NAME;
-  return members.find((item) => item.personKey === personKey)?.name || personKey;
+  return members.find((item) => item.personKey === personKey)?.name
+    || members.find((item) => item.memberUuid === personKey)?.name
+    || members.find((item) => item.aliases?.includes(personKey))?.name
+    || personKey;
 }
 
 function compareInstants(left: string, right: string): number {
@@ -149,7 +159,7 @@ function compareActiveTodo(a: TeamTodoItem, b: TeamTodoItem): number {
   return compareInstants(a.createdAt, b.createdAt) || a.todoId.localeCompare(b.todoId);
 }
 
-/** 保留成员目录顺序，并为已不在目录中的负责人补栏，避免待办消失。 */
+/** 保留成员目录顺序；同名但 personKey/memberUuid 不同的成员永远分列。 */
 export function groupTeamTodosByAssignee(
   items: TeamTodoItem[],
   members: TeamPerson[],
@@ -157,18 +167,26 @@ export function groupTeamTodosByAssignee(
 ): TeamTodoColumn[] {
   const columns = new Map<string, TeamTodoColumn>();
   for (const member of members) {
-    if (!member.personKey || columns.has(member.personKey)) continue;
-    columns.set(member.personKey, {
+    const columnKey = member.memberUuid?.trim() || member.personKey;
+    if (!columnKey || columns.has(columnKey)) continue;
+    columns.set(columnKey, {
       personKey: member.personKey,
-      name: teamTodoMemberName(members, member.personKey),
+      ...(member.memberUuid ? { memberUuid: member.memberUuid } : {}),
+      name: member.name,
       items: []
     });
   }
   for (const item of items) {
     if (!isTeamTodoCurrent(item, localConflictIds)) continue;
     const key = item.assignee || '';
-    if (!columns.has(key)) columns.set(key, { personKey: key, name: teamTodoMemberName(members, key), items: [] });
-    columns.get(key)?.items.push(item);
+    const member = members.find((candidate) => candidate.personKey === key)
+      || members.find((candidate) => candidate.memberUuid === key)
+      || members.find((candidate) => candidate.aliases?.includes(key));
+    const columnKey = member ? member.memberUuid?.trim() || member.personKey : key;
+    if (!columns.has(columnKey)) {
+      columns.set(columnKey, { personKey: key, name: teamTodoMemberName(members, key), items: [] });
+    }
+    columns.get(columnKey)?.items.push(item);
   }
   return [...columns.values()].map((column) => ({ ...column, items: [...column.items].sort(compareActiveTodo) }));
 }

@@ -110,8 +110,10 @@ test('V5 空态只在本机与团队均无记录时出现，客户导出仍按�
   });
   assert.match(teamOnly, /共 1 条/);
   assert.doesNotMatch(teamOnly, /本案暂无办案日志/);
-  const exportButton = teamOnly.match(/<button[^>]*>[\s\S]*?导出 Word<\/button>/)?.[0] || '';
+  const exportButton = teamOnly.match(/<button[^>]*>[\s\S]*?导出客户版<\/button>/)?.[0] || '';
   assert.match(exportButton, /disabled=""/, '只有团队只读副本时不得误导导出客户版');
+  assert.match(teamOnly, /一键导出本机备份/);
+  assert.match(teamOnly, /已删除/);
 
   const empty = renderPanel({ logs: [], team: { caseId, logs: [], shared: [] } });
   assert.match(empty, /共 0 条/);
