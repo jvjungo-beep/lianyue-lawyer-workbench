@@ -31,6 +31,9 @@ test('案件事实整理预留入口：只认 view=case-fact 隐藏直链，URL 
   assert.equal(normalizeCaseFactWorkbenchUrl('http://127.0.0.1:18090'), 'http://127.0.0.1:18090/');
   assert.equal(normalizeCaseFactWorkbenchUrl(' http://127.0.0.1:18090/sub '), 'http://127.0.0.1:18090/sub/');
   assert.equal(normalizeCaseFactWorkbenchUrl('https://fact.local/'), 'https://fact.local/');
+  assert.equal(normalizeCaseFactWorkbenchUrl('https://fact.local/sub?theme=light'), 'https://fact.local/sub/?theme=light');
+  assert.equal(normalizeCaseFactWorkbenchUrl('https://fact.local/sub/?theme=light'), 'https://fact.local/sub/?theme=light');
+  assert.equal(normalizeCaseFactWorkbenchUrl('https://fact.local/sub/#frag'), 'https://fact.local/sub/#frag');
 });
 
 test('案件事实整理预留入口：App 只接隐藏 view 分支，首页仅提示，不增加顶栏/主导航入口', () => {
@@ -53,6 +56,7 @@ test('案件事实整理预留入口：App 只接隐藏 view 分支，首页仅�
   assert.match(dashboard, /onOpenCaseFactWorkbench\?: \(\) => void;/);
   assert.match(dashboard, /\{onOpenCaseFactWorkbench && \(/);
   assert.match(dashboard, /data-testid="case-fact-more-tools-entry"/);
+  assert.match(dashboard, /\{!onOpenCaseFactWorkbench && \(\s*<div data-testid="case-fact-entry-hint"/);
   const view = readSource('./components/CaseFactWorkbenchView.tsx');
   assert.match(view, /title="案件事实整理工作台"/);
   assert.match(view, /caseId\?: string \| null/);
@@ -94,6 +98,10 @@ test('案件事实整理 B 侧预配置：caseId 只编码进 URL，默认仍隐
   );
   assert.equal(
     buildCaseFactWorkbenchEmbedUrl('https://fact.local/sub?theme=light#old', '案 1/#?'),
-    'https://fact.local/sub?theme=light#case=' + encodeURIComponent('案 1/#?')
+    'https://fact.local/sub/?theme=light#case=' + encodeURIComponent('案 1/#?')
+  );
+  assert.equal(
+    buildCaseFactWorkbenchEmbedUrl('https://fact.local/sub?theme=light', null),
+    'https://fact.local/sub/?theme=light'
   );
 });

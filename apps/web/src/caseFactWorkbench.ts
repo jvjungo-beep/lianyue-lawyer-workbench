@@ -58,7 +58,9 @@ export function normalizeCaseFactWorkbenchUrl(value: string | null | undefined):
   try {
     const url = new URL(raw);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return CASE_FACT_WORKBENCH_DEFAULT_URL;
-    return url.toString().replace(/\/+$/, '') + '/';
+    // 只规整路径尾斜杠，不能把 `/` 拼到查询串或锚点末尾（会改变参数/片段值）。
+    url.pathname = url.pathname.replace(/\/+$/, '') + '/';
+    return url.toString();
   } catch {
     return CASE_FACT_WORKBENCH_DEFAULT_URL;
   }
