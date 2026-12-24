@@ -139,8 +139,98 @@ function safeSequence(value: string | number): number {
   return parsed;
 }
 
-async function registerAttempt(pool: DbPool, request: WriteRequest, fingerprint: string): Promise<string | null> {
+type OperationStatus = 'processing' | 'committed' | 'rejected' | 'unknown';
+
+interface OperationEvidence {
+  eventCount: number;
+  projectionCount: number;
+  projectionsConsistent: boolean;
+}
+
+/**
+ * Reads only committed evidence while the caller holds the workspace head lock.
+ * An active writer owns that lock, so its uncommitted events cannot be mistaken
+ * for a crashed execution. Projection evidence is diagnostic: without a
+ * committed receipt it never proves that replay is safe.
+ */
+async function inspectOperationEvidence(
+  client: PoolClient,
+  workspaceId: string,
+  operationId: string
+): Promise<OperationEvidence> {
+  const events = await client.query<{
+    seq: string; event_id: string; object_type: string; object_id: string; new_revision: string | null;
+  }>(`
+    SELECT seq, event_id, object_type, object_id, new_revision
+    FROM collab_events
+    WHERE workspace_id = $1 AND operation_id = $2
+    ORDER BY seq
+  `, [workspaceId, operationId]);
+  let projectionCount = 0;
+  let projectionsConsistent = true;
+  for (const event of events.rows) {
+    let result;
+    if (event.object_type === 'work_log') {
+      result = await client.query<{ current_revision: string; last_seq: string }>(
+        'SELECT current_revision, last_seq FROM work_logs WHERE workspace_id = $1 AND log_id = $2',
+        [workspaceId, event.object_id]
+      );
+    } else if (event.object_type === 'team_todo') {
+      result = await client.query<{ last_seq: string }>(
+        'SELECT last_seq FROM team_todos WHERE workspace_id = $1 AND todo_id = $2',
+        [workspaceId, event.object_id]
+      );
+    } else if (event.object_type === 'daily_batch') {
+      result = await client.query<{ revision: string; last_seq: string }>(
+        'SELECT revision, last_seq FROM daily_log_batches WHERE workspace_id = $1 AND batch_id = $2',
+        [workspaceId, event.object_id]
+      );
+    } else if (event.object_type === 'daily_item') {
+      result = await client.query<{ revision: string; last_seq: string }>(
+        'SELECT revision, last_seq FROM daily_log_items WHERE workspace_id = $1 AND item_id = $2',
+        [workspaceId, event.object_id]
+      );
+    } else if (event.object_type === 'confirmation' || event.object_type === 'daily_confirmation') {
+      result = await client.query<{ confirmation_id: string }>(
+        'SELECT confirmation_id FROM action_confirmations WHERE workspace_id = $1 AND confirmation_id = $2',
+        [workspaceId, event.object_id]
+      );
+    } else {
+      projectionsConsistent = false;
+      continue;
+    }
+    const projection = result.rows[0] as Record<string, unknown> | undefined;
+    if (!projection) {
+      projectionsConsistent = false;
+      continue;
+    }
+    projectionCount += 1;
+    if (projection.last_seq !== undefined && Number(projection.last_seq) !== Number(event.seq)) {
+      projectionsConsistent = false;
+    }
+    const revision = projection.current_revision ?? projection.revision;
+    if (revision !== undefined && event.new_revision !== null && Number(revision) !== Number(event.new_revision)) {
+      projectionsConsistent = false;
+    }
+  }
+  return { eventCount: events.rowCount ?? events.rows.length, projectionCount, projectionsConsistent };
+}
+
+function unknownOperation(details: OperationEvidence): AppError {
+  return new AppError(409, 'OPERATION_UNKNOWN',
+    'Committed events exist without a trustworthy receipt; manual reconciliation is required and replay is forbidden.', {
+      reason: 'RECONCILIATION_REQUIRED', ...details
+    });
+}
+
+async function registerAttempt(
+  pool: DbPool,
+  config: CollabConfig,
+  request: WriteRequest,
+  fingerprint: string
+): Promise<string | null> {
   const client = await pool.connect();
+  let committedUncertainEvidence = false;
   try {
     await client.query('BEGIN');
     await recheckAuthentication(client, request.auth);
@@ -151,10 +241,11 @@ async function registerAttempt(pool: DbPool, request: WriteRequest, fingerprint:
     `, [request.auth.workspaceId]);
     if (!workspace.rows[0]) throw new AppError(404, 'NOT_FOUND', 'Workspace not found.');
     const find = () => client.query<{
-      actor_member_uuid: string; request_fingerprint: string;
-      status: 'processing' | 'committed' | 'rejected';
+      actor_member_uuid: string; request_fingerprint: string; status: OperationStatus;
+      receipt: OperationReceipt | null; lease_expires_at: Date | null;
     }>(`
-      SELECT actor_member_uuid, request_fingerprint, status FROM collab_operations
+      SELECT actor_member_uuid, request_fingerprint, status, receipt, lease_expires_at
+      FROM collab_operations
       WHERE workspace_id = $1 AND operation_id = $2 FOR UPDATE
     `, [request.auth.workspaceId, request.operationId]);
     let existing = (await find()).rows[0];
@@ -169,12 +260,17 @@ async function registerAttempt(pool: DbPool, request: WriteRequest, fingerprint:
       const inserted = await client.query(`
         INSERT INTO collab_operations(
           workspace_id, operation_id, actor_member_uuid, operation_type, target_type, target_id,
-          original_epoch, request_authz_version, request_fingerprint, execution_id, status
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'processing')
+          original_epoch, request_authz_version, request_fingerprint, execution_id, status,
+          lease_expires_at, attempt_count, last_attempt_at
+        ) VALUES (
+          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'processing',
+          now() + ($11::text || ' milliseconds')::interval,1,now()
+        )
         ON CONFLICT (workspace_id, operation_id) DO NOTHING
         RETURNING execution_id
       `, [request.auth.workspaceId, request.operationId, request.auth.memberUuid, request.operationType,
-        request.targetType, request.targetId ?? null, request.epoch, request.authzVersion, fingerprint, executionId]);
+        request.targetType, request.targetId ?? null, request.epoch, request.authzVersion, fingerprint, executionId,
+        String(config.operationLeaseMs)]);
       if (inserted.rowCount === 1) {
         await client.query('COMMIT');
         return executionId;
@@ -189,7 +285,42 @@ async function registerAttempt(pool: DbPool, request: WriteRequest, fingerprint:
       throw new AppError(409, 'IDEMPOTENCY_MISMATCH', 'The operation key was already used for a different request.');
     }
     if (existing.status === 'processing') {
-      throw new AppError(409, 'OPERATION_IN_PROGRESS', 'The original operation is already processing or requires reconciliation.');
+      const evidence = await inspectOperationEvidence(client, request.auth.workspaceId, request.operationId);
+      if (evidence.eventCount > 0 || existing.receipt !== null) {
+        await client.query(`
+          UPDATE collab_operations
+          SET status = 'unknown', error_code = 'RECONCILIATION_REQUIRED',
+            reconciliation_reason = 'COMMITTED_EVENTS_WITHOUT_RECEIPT',
+            lease_expires_at = NULL, completed_at = now()
+          WHERE workspace_id = $1 AND operation_id = $2 AND status = 'processing'
+        `, [request.auth.workspaceId, request.operationId]);
+        await client.query('COMMIT');
+        committedUncertainEvidence = true;
+        throw unknownOperation(evidence);
+      }
+      if (existing.lease_expires_at && existing.lease_expires_at.getTime() > Date.now()) {
+        throw new AppError(409, 'OPERATION_IN_PROGRESS', 'The original operation is already processing.');
+      }
+      // No committed event and no receipt can belong to the expired attempt.
+      // A new execution id makes the recovery attempt explicit and auditable.
+      const executionId = randomUUID();
+      const recovered = await client.query(`
+        UPDATE collab_operations
+        SET execution_id = $3, lease_expires_at = now() + ($4::text || ' milliseconds')::interval,
+          attempt_count = attempt_count + 1, last_attempt_at = now(),
+          completed_at = NULL, error_code = NULL, reconciliation_reason = NULL
+        WHERE workspace_id = $1 AND operation_id = $2 AND status = 'processing'
+        RETURNING execution_id
+      `, [request.auth.workspaceId, request.operationId, executionId, String(config.operationLeaseMs)]);
+      if (recovered.rowCount !== 1) throw new Error('Expired operation lease could not be recovered.');
+      await client.query('COMMIT');
+      return executionId;
+    }
+    if (existing.status === 'unknown') {
+      throw new AppError(409, 'OPERATION_UNKNOWN',
+        'The operation requires manual reconciliation and cannot be replayed.', {
+          reason: 'RECONCILIATION_REQUIRED'
+        });
     }
     if (existing.status === 'rejected') {
       throw new AppError(409, 'OPERATION_REJECTED', 'The original operation was rejected; preserve the draft and reconcile it.');
@@ -197,7 +328,7 @@ async function registerAttempt(pool: DbPool, request: WriteRequest, fingerprint:
     await client.query('COMMIT');
     return null;
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined);
+    if (!committedUncertainEvidence) await client.query('ROLLBACK').catch(() => undefined);
     throw error;
   } finally {
     client.release();
@@ -212,7 +343,7 @@ export async function writeOperation<T>(
 ): Promise<WriteOutcome<T>> {
   await assertDurability(pool, config);
   const fingerprint = requestFingerprint(request);
-  const executionId = await registerAttempt(pool, request, fingerprint);
+  const executionId = await registerAttempt(pool, config, request, fingerprint);
   const client = await pool.connect();
   let operationRegistered = false;
   let savepointCreated = false;
@@ -230,7 +361,7 @@ export async function writeOperation<T>(
     if (!head) throw new AppError(404, 'NOT_FOUND', 'Workspace not found.');
     await recheckAuthentication(client, request.auth);
     const existing = await client.query<{
-      actor_member_uuid: string; request_fingerprint: string; execution_id: string; status: 'processing' | 'committed' | 'rejected';
+      actor_member_uuid: string; request_fingerprint: string; execution_id: string; status: OperationStatus;
       receipt: OperationReceipt | null; error_code: string | null;
     }>(`
       SELECT actor_member_uuid, request_fingerprint, execution_id, status, receipt, error_code
@@ -253,6 +384,12 @@ export async function writeOperation<T>(
       }
       if (previous.status === 'processing' && previous.execution_id !== executionId) {
         throw new AppError(409, 'OPERATION_IN_PROGRESS', 'The original operation is still being processed.');
+      }
+      if (previous.status === 'unknown') {
+        throw new AppError(409, 'OPERATION_UNKNOWN',
+          'The operation requires manual reconciliation and cannot be replayed.', {
+            reason: previous.error_code ?? 'RECONCILIATION_REQUIRED'
+          });
       }
       if (previous.status === 'rejected') {
         throw new AppError(409, 'OPERATION_REJECTED', 'The original operation was rejected; preserve the draft and reconcile it.', {
@@ -313,11 +450,13 @@ export async function writeOperation<T>(
       nonProduction: config.env !== 'production',
       ...(context.confirmationIds.length ? { confirmationIds: [...context.confirmationIds] } : {})
     };
-    await client.query(`
+    const committed = await client.query(`
       UPDATE collab_operations
-      SET status = 'committed', receipt = $3::jsonb, last_seq = $4, completed_at = now()
-      WHERE workspace_id = $1 AND operation_id = $2 AND status = 'processing'
-    `, [request.auth.workspaceId, request.operationId, JSON.stringify(receipt), newHead]);
+      SET status = 'committed', receipt = $3::jsonb, last_seq = $4, completed_at = now(),
+        lease_expires_at = NULL
+      WHERE workspace_id = $1 AND operation_id = $2 AND status = 'processing' AND execution_id = $5
+    `, [request.auth.workspaceId, request.operationId, JSON.stringify(receipt), newHead, executionId]);
+    if (committed.rowCount !== 1) throw new Error('The executing lease no longer owns this operation.');
     await client.query('COMMIT');
     return { replayed: false, receipt, value };
   } catch (error) {
@@ -328,9 +467,10 @@ export async function writeOperation<T>(
           await client.query('RELEASE SAVEPOINT operation_attempt');
         }
         await client.query(`
-          UPDATE collab_operations SET status = 'rejected', error_code = $3, completed_at = now()
-          WHERE workspace_id = $1 AND operation_id = $2 AND status = 'processing'
-        `, [request.auth.workspaceId, request.operationId, error.code]);
+          UPDATE collab_operations
+          SET status = 'rejected', error_code = $3, completed_at = now(), lease_expires_at = NULL
+          WHERE workspace_id = $1 AND operation_id = $2 AND status = 'processing' AND execution_id = $4
+        `, [request.auth.workspaceId, request.operationId, error.code, executionId]);
         await client.query('COMMIT');
       } catch (rejectionError) {
         await client.query('ROLLBACK').catch(() => undefined);

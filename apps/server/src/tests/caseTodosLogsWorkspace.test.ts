@@ -155,7 +155,7 @@ test('工作日志支持原地编辑，删除遵循 UI 直连 vs Agent 二次确
     method: 'PATCH',
     url: `/api/cases/${caseAId}/logs/${log.id}`,
     headers: UI_HEADERS,
-    payload: { date: '2026-12-08', content: '修订后工作记录' }
+    payload: { date: '2026-12-08', content: '修订后工作记录', expectedRevision: 1, operationId: 'workspace-edit-1' }
   });
   assert.equal(patchRes.statusCode, 200);
   assert.equal(patchRes.json().log.date, '2026-12-08');

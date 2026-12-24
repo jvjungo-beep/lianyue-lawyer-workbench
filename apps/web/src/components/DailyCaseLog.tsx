@@ -150,7 +150,9 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
       content: operation.content
     }, latestDraft)) {
       try {
-        const result = await api.discardLogDraft(latestDraft.draftId, { ownerKey: latestDraft.ownerKey, expectedVersion: latestDraft.version });
+        const result = await api.discardLogDraft(latestDraft.draftId, {
+          ownerKey: latestDraft.ownerKey, expectedVersion: latestDraft.version, operationId: operation.operationId
+        });
         if (result.ok) {
           draftRef.current = null;
           setDailyDraft(null);

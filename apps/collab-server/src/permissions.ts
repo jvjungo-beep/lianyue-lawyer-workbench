@@ -129,8 +129,8 @@ export async function requireLogEdit(
     objectId: log.log_id
   };
   if (!await canReadResource(client, auth, resource)) throw new AppError(403, 'FORBIDDEN', 'Log access is not authorized.');
-  const owner = log.author_member_uuid === auth.memberUuid;
-  if ((action === 'edit' || action === 'delete') && owner) return;
+  // Authorship never substitutes for a revocable action grant. Read access only
+  // establishes that the target exists; every mutation is authorized separately.
   await requireResourceAction(client, auth, action, resource);
 }
 

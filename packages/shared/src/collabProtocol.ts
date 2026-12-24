@@ -253,6 +253,7 @@ export interface LogBackupJob {
 
 export interface LogRestorePreview {
   previewId: string;
+  backupId?: string;
   scope: CollabScope;
   caseId: string | null;
   logId: string;

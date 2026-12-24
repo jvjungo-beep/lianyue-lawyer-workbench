@@ -5,7 +5,7 @@ import { digestCollabContent } from '@litigation/shared';
 import { getDb, getCaseRow } from '../../db.js';
 import { stableOperationUuid } from './operationIds.js';
 import { portableCase } from './cases.js';
-import { readRemoteCollabConfig, remoteInstanceKey, getCollabSyncStatus } from './remoteConfig.js';
+import { readRemoteCollabConfig, remoteInstanceKey, getCollabSyncStatus, type RemoteCollabConfig } from './remoteConfig.js';
 import { RemoteCollabError, remoteCollabRequest, submitRemoteOperation } from './remoteClient.js';
 import { applyRemoteEventPage, markRemoteSyncDegraded, replaceRemoteSnapshot } from './remoteSync.js';
 import { ensureCollabLocalSchema } from './localStore.js';
@@ -108,6 +108,9 @@ interface RemoteSnapshotItem extends Record<string, unknown> {
 
 interface CentralEvent {
   eventId: string; seq: number; transactionId: string; transactionIndex: number; transactionCount: number;
+  visibleTransactionIndex?: number; visibleTransactionCount?: number;
+  visibleTransactionFirstSeq?: number; visibleTransactionLastSeq?: number; visibleTransactionComplete?: boolean;
+  visible?: boolean;
   operationId: string; objectType: string; objectId: string; previousRevision: number | null;
   newRevision: number | null; action: string; actorMemberUuid: string; committedAt: string;
   payload: Record<string, unknown>;
@@ -127,6 +130,12 @@ function normalizeEventPage(page: Omit<CollabEventPage, 'events'> & { events: Ce
         workspaceId: page.workspaceId,
         eventId: event.eventId, seq: event.seq, transactionId: event.transactionId,
         transactionIndex: event.transactionIndex, transactionCount: event.transactionCount,
+        ...(event.visibleTransactionIndex !== undefined ? { visibleTransactionIndex: event.visibleTransactionIndex } : {}),
+        ...(event.visibleTransactionCount !== undefined ? { visibleTransactionCount: event.visibleTransactionCount } : {}),
+        ...(event.visibleTransactionFirstSeq !== undefined ? { visibleTransactionFirstSeq: event.visibleTransactionFirstSeq } : {}),
+        ...(event.visibleTransactionLastSeq !== undefined ? { visibleTransactionLastSeq: event.visibleTransactionLastSeq } : {}),
+        ...(event.visibleTransactionComplete !== undefined ? { visibleTransactionComplete: event.visibleTransactionComplete } : {}),
+        ...(event.visible !== undefined ? { visible: event.visible } : {}),
         operationId: event.operationId, objectType, objectId: event.objectId, kind,
         previousRevision: event.previousRevision, revision: event.newRevision,
         actorMemberUuid: event.actorMemberUuid, createdAt: event.committedAt, payload: event.payload
@@ -135,39 +144,43 @@ function normalizeEventPage(page: Omit<CollabEventPage, 'events'> & { events: Ce
   };
 }
 
+async function syncRemoteSnapshot(db: DatabaseSync, config: RemoteCollabConfig): Promise<void> {
+  const pages: Array<CollabSnapshotPage<RemoteSnapshotItem>> = [];
+  let pageToken = '';
+  do {
+    const suffix = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+    const raw = await remoteCollabRequest<CollabSnapshotPage<RemoteSnapshotItem> & { total?: number }>(config, {
+      method: 'GET', path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/snapshot?purpose=sync${suffix}`
+    });
+    const page = { ...raw, totalCount: Number(raw.totalCount ?? raw.total ?? 0) };
+    pages.push(page);
+    pageToken = page.nextPageToken || '';
+    if (pages.length > 1000) throw new Error('快照分页超过安全上限');
+  } while (pageToken);
+  const first = pages[0];
+  const items = pages.flatMap(page => page.items);
+  replaceRemoteSnapshot(db, pages, item => {
+    const type = String(item.objectType || '');
+    if (type === 'daily_batch' || type === 'daily_item') return 'ignore';
+    return item.todoId || type === 'team_todo' ? 'todo' : 'log';
+  }, {
+    totalCount: first.totalCount,
+    digest: first.manifestDigest || digestCollabContent(items),
+    resumeCursor: first.resumeCursor || ''
+  });
+}
+
 export async function syncRemoteCollab(db: DatabaseSync): Promise<void> {
   const config = configRequired();
   ensureCollabLocalSchema(db);
   try {
     const state = db.prepare('SELECT cursor FROM remote_sync_state WHERE instance_key=?')
       .get(remoteInstanceKey(config)) as { cursor: string | null } | undefined;
-    if (!state) {
-      const pages: Array<CollabSnapshotPage<RemoteSnapshotItem>> = [];
-      let pageToken = '';
-      do {
-        const suffix = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
-        const raw = await remoteCollabRequest<CollabSnapshotPage<RemoteSnapshotItem> & { total?: number }>(config, {
-          method: 'GET', path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/snapshot?purpose=sync${suffix}`
-        });
-        const page = { ...raw, totalCount: Number(raw.totalCount ?? raw.total ?? 0) };
-        pages.push(page);
-        pageToken = page.nextPageToken || '';
-        if (pages.length > 1000) throw new Error('快照分页超过安全上限');
-      } while (pageToken);
-      const first = pages[0];
-      const items = pages.flatMap(page => page.items);
-      replaceRemoteSnapshot(db, pages, item => {
-        const type = String(item.objectType || '');
-        if (type === 'daily_batch' || type === 'daily_item') return 'ignore';
-        return item.todoId || type === 'team_todo' ? 'todo' : 'log';
-      }, {
-        totalCount: first.totalCount,
-        digest: first.manifestDigest || digestCollabContent(items),
-        resumeCursor: first.resumeCursor || ''
-      });
+    if (!state?.cursor) {
+      await syncRemoteSnapshot(db, config);
       return;
     }
-    let cursor = state.cursor || '';
+    let cursor = state.cursor;
     for (let pageNumber = 0; pageNumber < 1000; pageNumber += 1) {
       const rawPage = await remoteCollabRequest<Omit<CollabEventPage, 'events'> & { events: CentralEvent[] }>(config, {
         method: 'GET', path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/events?after=${encodeURIComponent(cursor)}&limit=200`
@@ -179,6 +192,21 @@ export async function syncRemoteCollab(db: DatabaseSync): Promise<void> {
     }
     throw new Error('增量同步分页超过安全上限');
   } catch (error) {
+    const authorizationInvalidated = error instanceof RemoteCollabError && [401, 403, 410].includes(error.statusCode);
+    if (error instanceof RemoteCollabError && error.statusCode === 410 && error.code === 'CURSOR_EXPIRED') {
+      try {
+        // 410 已证明旧授权游标不可继续使用；立即切换到新授权快照，不能回读旧正文。
+        await syncRemoteSnapshot(db, config);
+        return;
+      } catch (snapshotError) {
+        error = snapshotError;
+      }
+    }
+    if (authorizationInvalidated) {
+      // 即使后续重建快照遇到网络错误，也不能掩盖已确认的旧授权失效。
+      // 普通网络故障本身仍允许限时离线读取，旧缓存则仅供隔离诊断。
+      db.prepare('DELETE FROM remote_sync_state WHERE instance_key=?').run(remoteInstanceKey(config));
+    }
     markRemoteSyncDegraded(db, error instanceof Error ? error.message : String(error));
     throw error;
   }
@@ -211,8 +239,10 @@ export async function remoteTeamLogs(caseId: string, action?: TeamLogAction): Pr
   if (action?.action === 'sync') await syncRemoteCollab(db);
   const sync = getCollabSyncStatus(db);
   const portable = portableCase(caseId);
-  const rows = db.prepare(`SELECT payload_json FROM remote_log_cache
-    WHERE workspace_id=? AND member_uuid=? ORDER BY log_id`).all(config.workspaceId, config.memberUuid) as unknown as CachedLogRow[];
+  // 没有当前授权快照时一律为空；旧 epoch/authzVersion 的缓存只供隔离诊断，不能进入 UI、AI 或导出。
+  const rows = sync.epoch === undefined || sync.authzVersion === undefined ? [] : db.prepare(`SELECT payload_json FROM remote_log_cache
+    WHERE workspace_id=? AND member_uuid=? AND epoch=? AND authz_version=? ORDER BY log_id`)
+    .all(config.workspaceId, config.memberUuid, sync.epoch, sync.authzVersion) as unknown as CachedLogRow[];
   const logs: CaseLogEntry[] = [];
   const shared = new Set<string>();
   for (const row of rows) {

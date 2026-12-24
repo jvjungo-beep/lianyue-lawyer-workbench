@@ -110,7 +110,10 @@ function runExecutor(tool: string, args: unknown): unknown {
 }
 
 async function runAndRecord(id: string, tool: string, args: unknown): Promise<unknown> {
-  const result = await runExecutor(tool, args);
+  const executionArgs = args && typeof args === 'object' && !Array.isArray(args)
+    ? { ...args as Record<string, unknown>, agentApprovalId: id }
+    : args;
+  const result = await runExecutor(tool, executionArgs);
   getDb().prepare('UPDATE agent_approvals SET result_json = ?, error = NULL WHERE id = ?')
     .run(JSON.stringify(result ?? null), id);
   return result;

@@ -5,6 +5,7 @@ import { digestCollabContent, digestCollabLogVersion } from '@litigation/shared'
 import { collabMode, readRemoteCollabConfig } from './remoteConfig.js';
 import { memberLogConfirmationBody } from './memberConfirmation.js';
 import { portableCase } from './cases.js';
+import { verifiedBackupForRestore } from './logBackupRuntime.js';
 import { remoteCollabRequest, RemoteCollabError, submitRemoteOperation } from './remoteClient.js';
 import { createCollabJob, ensureCollabLocalSchema, writeCollabLocalTransaction } from './localStore.js';
 import { listLocalLogVersions, restoreLocalLogVersionInTx } from './localLogVersions.js';
@@ -65,9 +66,39 @@ function makePreview(
   };
 }
 
+function assertBackupSourceMatchesAuthority(
+  db: DatabaseSync,
+  input: { backupId: string; caseId: string | null; logId: string; sourceRevision: number },
+  authority: CaseLogVersion[]
+): void {
+  const pack = verifiedBackupForRestore(input.backupId);
+  const expectedSource = collabMode() === 'remote' ? 'team' : 'private';
+  if (pack.source !== expectedSource) throw new Error('备份来源与当前存储模式不一致');
+  const log = pack.logs.find(item => item.logId === input.logId);
+  const source = log?.versions.find(item => item.revision === input.sourceRevision && !item.deleted);
+  const current = authority.find(item => item.revision === input.sourceRevision && !item.deleted);
+  if (!log || !source || !current || log.caseId !== current.caseId || source.date !== current.date
+    || source.content !== current.content || source.deleted !== current.deleted) {
+    throw new Error('备份来源与当前权威版本不一致，禁止生成恢复预览');
+  }
+  if (input.caseId) {
+    const expectedCase = pack.source === 'team' ? portableCase(input.caseId) : input.caseId;
+    if (!pack.caseIds.includes(expectedCase)) throw new Error('备份包不包含当前案件范围');
+  } else if (!pack.unassignedLogIds.includes(input.logId)) throw new Error('备份包不包含该未委托日志');
+  if (pack.source === 'team') {
+    const config = requireConfig();
+    const state = db.prepare('SELECT epoch,authz_version FROM remote_sync_state WHERE instance_key=?')
+      .get(`${config.workspaceId}:${config.memberUuid}`) as { epoch: number; authz_version: number } | undefined;
+    if (pack.subjectId !== config.memberUuid || !pack.team || pack.team.workspaceId !== config.workspaceId
+      || !state || pack.team.epoch !== Number(state.epoch) || pack.team.authzVersion !== Number(state.authz_version)) {
+      throw new Error('备份主体、工作区、代次或授权版本已变化，请重新验包');
+    }
+  }
+}
+
 export async function createLogRestorePreview(
   db: DatabaseSync,
-  input: { caseId: string | null; logId: string; sourceRevision: number; expectedRevision: number }
+  input: { caseId: string | null; logId: string; sourceRevision: number; expectedRevision: number; backupId?: string }
 ): Promise<LogRestorePreview> {
   ensureCollabLocalSchema(db);
   if (collabMode() !== 'remote') {
@@ -79,7 +110,11 @@ export async function createLogRestorePreview(
   const versions = config
     ? await remoteVersions(config.workspaceId, input.caseId ? portableCase(input.caseId) : '', input.logId)
     : listLocalLogVersions(db, input.caseId, input.logId);
+  if (input.backupId) assertBackupSourceMatchesAuthority(db, {
+    backupId: input.backupId, caseId: input.caseId, logId: input.logId, sourceRevision: input.sourceRevision
+  }, versions);
   const preview = makePreview(input.caseId, input.logId, input.sourceRevision, input.expectedRevision, versions);
+  if (input.backupId) preview.backupId = input.backupId;
   const ownerKey = config?.memberUuid || versions[0]?.authorId || versions[0]?.authorName || 'local:default';
   createCollabJob(db, {
     jobId: preview.previewId,

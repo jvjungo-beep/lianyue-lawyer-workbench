@@ -13,6 +13,7 @@ export interface CollabConfig {
   bodyLimit: number;
   snapshotTtlMs: number;
   confirmationTtlMs: number;
+  operationLeaseMs: number;
   rateLimitMax: number;
   rateLimitWindowMs: number;
   durabilityMode?: DurabilityMode;
@@ -70,6 +71,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CollabConfig {
     bodyLimit: 10 * 1024 * 1024,
     snapshotTtlMs: integer(env.COLLAB_SNAPSHOT_TTL_MS, 15 * 60_000),
     confirmationTtlMs: integer(env.COLLAB_CONFIRMATION_TTL_MS, 10 * 60_000),
+    operationLeaseMs: integer(env.COLLAB_OPERATION_LEASE_MS, 30_000),
     rateLimitMax: integer(env.COLLAB_RATE_LIMIT_MAX, 600),
     rateLimitWindowMs: integer(env.COLLAB_RATE_LIMIT_WINDOW_MS, 60_000),
     durabilityMode: durabilityMode ?? (production ? undefined : 'isolated'),

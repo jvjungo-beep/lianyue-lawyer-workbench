@@ -1678,6 +1678,8 @@ export type CaseTodosLogsBatchOperation =
       logId: string;
       date?: string;
       content?: string;
+      expectedRevision: number;
+      operationId: string;
     }
   | {
       op: 'merge_logs';
@@ -1685,6 +1687,9 @@ export type CaseTodosLogsBatchOperation =
       sourceLogIds: string[];
       date?: string;
       content: string;
+      expectedRevision: number;
+      operationId: string;
+      sourceRevisions: Record<string, number>;
     };
 
 export interface CaseTodosLogsBatchResult {
@@ -1699,6 +1704,7 @@ export interface CaseTodosLogsBatchResult {
 export interface CaseTodosLogsDeleteInput {
   deadlineIds?: string[];
   logIds?: string[];
+  logTargets?: Array<{ logId: string; expectedRevision: number; operationId: string; confirmationId?: string }>;
   reason?: string;
 }
 

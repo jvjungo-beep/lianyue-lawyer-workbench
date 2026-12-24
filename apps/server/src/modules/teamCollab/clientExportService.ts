@@ -45,11 +45,10 @@ async function teamClientLogs(caseId: string): Promise<{ logs: CaseLogEntry[]; s
   let watermark = 0;
   let manifestDigest = '';
   for (let count = 0; count < 1000; count += 1) {
-    const query = new URLSearchParams({ purpose: 'client_report', caseIds: portable });
-    if (pageToken) {
-      query.set('snapshotId', snapshotId);
-      query.set('pageToken', pageToken);
-    }
+    // 续页只发快照身份与游标，不重复原始案件范围或用途。
+    const query = pageToken
+      ? new URLSearchParams({ snapshotId, pageToken })
+      : new URLSearchParams({ purpose: 'client_report', caseIds: portable });
     const page = await remoteCollabRequest<{
       snapshotId: string; watermark: number; manifestDigest: string; nextPageToken?: string | null;
       items: Array<Record<string, unknown>>;

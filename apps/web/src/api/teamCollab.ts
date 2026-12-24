@@ -191,7 +191,7 @@ export const teamCollabApi = {
   saveLogDraft: (draftId: string, input: LocalLogDraftInput) =>
     req<{ draft: LocalLogDraft }>(`/api/team-collab/drafts/${encodeURIComponent(draftId)}`, jsonRequest('PUT', input)),
   /** 仅在已核实提交或用户明确丢弃后调用；expectedVersion 防止迟响应删掉新稿。 */
-  discardLogDraft: (draftId: string, input: { ownerKey: string; expectedVersion: number }) =>
+  discardLogDraft: (draftId: string, input: { ownerKey: string; expectedVersion: number; operationId: string }) =>
     req<{ ok: boolean }>(`/api/team-collab/drafts/${encodeURIComponent(draftId)}`, jsonRequest('DELETE', input)),
   establishCaseLogBaseline: (caseId: string, logId: string) =>
     req<{ versions: CaseLogVersion[]; backupPath?: string }>(

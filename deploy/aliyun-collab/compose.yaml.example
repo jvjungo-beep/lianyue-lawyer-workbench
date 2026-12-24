@@ -35,8 +35,10 @@ services:
     environment:
       COLLAB_PORT: "8790"
       COLLAB_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
-      COLLAB_AUTH_TOKEN: ${COLLAB_AUTH_TOKEN:?set a private non-empty secret}
-      COLLAB_ENV: ${COLLAB_ENV:-pilot}
+      COLLAB_ENV: ${COLLAB_ENV:-isolated}
+      COLLAB_DURABILITY_MODE: isolated
+      COLLAB_CURSOR_SECRET: ${COLLAB_CURSOR_SECRET:?set an isolated cursor secret}
+      COLLAB_CONFIRMATION_SECRET: ${COLLAB_CONFIRMATION_SECRET:?set an isolated confirmation secret}
     # Loopback only: 8790 is not exposed on a public interface.
     ports:
       - "127.0.0.1:${COLLAB_HOST_PORT:-8790}:8790"

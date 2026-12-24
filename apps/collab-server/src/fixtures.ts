@@ -107,14 +107,14 @@ export async function createSyntheticFixture(pool: DbPool, workspaceId: string):
     await insertCase(client, workspaceId, caseA, 'Synthetic Case A', 'SYN-A-001');
     await insertCase(client, workspaceId, caseB, 'Synthetic Case B', 'SYN-B-001');
     for (const member of [a, b]) {
-      for (const action of ['read', 'append', 'restore', 'history', 'view_deleted', 'client_export', 'log_backup', 'assign'] as GrantAction[]) {
+      for (const action of ['read', 'append', 'edit', 'delete', 'restore', 'history', 'view_deleted', 'client_export', 'log_backup', 'assign'] as GrantAction[]) {
         await insertGrant(client, {
           workspaceId, memberUuid: member.memberUuid, scopeType: 'case', scopeId: caseA,
           action, grantedBy: admin.memberUuid
         });
       }
     }
-    for (const action of ['read', 'append', 'restore', 'history', 'view_deleted', 'log_backup'] as GrantAction[]) {
+    for (const action of ['read', 'append', 'edit', 'delete', 'restore', 'history', 'view_deleted', 'log_backup'] as GrantAction[]) {
       await insertGrant(client, {
         workspaceId, memberUuid: a.memberUuid, scopeType: 'case', scopeId: caseB,
         action, grantedBy: admin.memberUuid
