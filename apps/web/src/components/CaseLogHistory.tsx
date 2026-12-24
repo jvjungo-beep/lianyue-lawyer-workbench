@@ -34,7 +34,7 @@ function VersionText({ version }: { version: { date: string; content: string; re
 
 interface CaseLogHistoryProps {
   caseId: string;
-  log: CaseLogEntry | { id: string; date?: string; caseName?: string; revision?: number };
+  log: CaseLogEntry | { id: string; date?: string; caseName?: string; revision?: number; portableCaseId?: string };
   scope: CollabScope;
   deletedVersion?: CaseLogVersion;
   onClose: () => void;
@@ -116,7 +116,7 @@ export function CaseLogHistory({ caseId, log, scope, deletedVersion, onClose, on
         sourceRevision,
         expectedRevision: latest.revision,
         scope,
-        ...(verifiedBackupIdForCase(caseId) ? { backupId: verifiedBackupIdForCase(caseId)! } : {})
+        ...(verifiedBackupIdForCase(caseId, log.portableCaseId || deletedVersion?.caseId || undefined) ? { backupId: verifiedBackupIdForCase(caseId, log.portableCaseId || deletedVersion?.caseId || undefined)! } : {})
       });
       setPreview(result.preview);
     } catch (err) {
