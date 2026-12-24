@@ -1,0 +1,9 @@
+# 内嵌 paddle-ocr 副本的云调用依赖（2026-10-01，E2；2026-12-24 D17 补兼容上界与未验证标注）
+# 说明：本副本走**云端 v2 Job API**，故需 httpx；pypdfium2／Pillow 用于页数与裁切。
+# 安装：<解释器> -m pip install -r requirements.txt
+# 状态（2026-12-24）：当前项目 venv 未安装 pypdfium2/Pillow，OCR 可选路径未实测；
+#   以下上界仅为兼容约束，未写入已实测锁文件。httpx 实测 0.28.1，与工作台
+#   pyproject.toml（httpx>=0.27,<0.29）及两份 requirements.lock.txt 一致。
+httpx>=0.27,<0.29    # 云端 API 调用（实测 0.28.1）
+pypdfium2>=4.30,<6   # PDF 页数／渲染（页锚定、高倍裁切；未安装、未实测）
+Pillow>=10.3,<14     # 图片读写与红色通道抑制（未安装、未实测）

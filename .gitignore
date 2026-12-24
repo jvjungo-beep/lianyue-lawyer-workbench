@@ -47,3 +47,7 @@ design/llm-collaboration/case-fact-workbench/var/
 # 案件事实整理迁入的 reader runtime 是源码（不要被上方绿色包 runtime/ 忽略）
 !design/llm-collaboration/case-fact-reader/runtime/
 !design/llm-collaboration/case-fact-reader/runtime/**
+
+# 新 skills/legal-fact-chronology 的 reader runtime 同样是源码（不要被上方绿色包 runtime/ 忽略）
+!skills/legal-fact-chronology/runtime/
+!skills/legal-fact-chronology/runtime/**

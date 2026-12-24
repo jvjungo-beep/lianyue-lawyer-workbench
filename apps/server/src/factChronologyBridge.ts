@@ -4,8 +4,15 @@ import { execPythonAsync } from './pythonRuntime.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-/** 仓库内 vendored 技能根目录（src 与 dist 两种运行态相对仓库根层级一致）。 */
-export const LEGAL_FACT_CHRONOLOGY_ROOT = path.resolve(__dirname, '../../../skills/legal-fact-chronology');
+/**
+ * 旧版 fact-chronology（v1.1.0 / fact-chronology-1.0）兼容运行时。
+ *
+ * 2026-12-24 用户决定：`skills/legal-fact-chronology` 已直接替换为新版
+ * case-fact-reader（两表）。旧「事实梳理」面板 / 服务尚未迁移到新契约，这里
+ * 仍使用已移入 vendor 的旧 v1 运行时以保持既有功能与测试可用；不再作为
+ * builtin skill 暴露。旧面板/API 的去留与替换到新两表的接洽由 A 侧接手决定。
+ */
+export const LEGAL_FACT_CHRONOLOGY_ROOT = path.resolve(__dirname, '../vendor/legal-fact-chronology-v1');
 
 export interface SkillPythonResult {
   exitCode: number;
