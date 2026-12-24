@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.157`**（Linux CI Python 依赖与 NFC 实际路径修复） · 累计迭代：**157 个版本**（`v0.1` → `v0.157`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.158`**（验包会话存储兼容：无 sessionStorage 时仅用内存保存 ID 与范围） · 累计迭代：**158 个版本**（`v0.1` → `v0.158`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.158` | 2026-12-24 | 无 sessionStorage 时仅以内存保存验包 ID 与范围，不保存正文/路径/凭据；1185 项本地全测通过，重启仍需重新验包 | [HANDOVER_v0.158.md](docs/handover/HANDOVER_v0.158.md) |
 | `v0.157` | 2026-12-24 | 补齐 Ubuntu CI Python 文档依赖，修复 Linux NFC 实际路径；团队待办定向 23/23、1185 项本地全测通过，不改变云端未部署边界 | [HANDOVER_v0.157.md](docs/handover/HANDOVER_v0.157.md) |
 | `v0.156` | 2026-12-24 | 中央认证授权、事务事件、日志/待办/每日同步、私有草稿与版本、客户固定计划导出、加密备份及单条恢复；1185 项全测、真实中央/本机联调、独立审查和隔离浏览器通过；未部署云端或迁移真实数据 | [HANDOVER_v0.156.md](docs/handover/HANDOVER_v0.156.md) |
 | `v0.155` | 2026-12-23 | 按确认 Demo 重构首页：万能输入固定 118px、月历独立右上、日程移下为全宽双列；保留全部页签/操作/当天日志，真实实现截图与联动验收、独立审查通过，`1099` 项全测通过并重启 3090 | [HANDOVER_v0.155.md](docs/handover/HANDOVER_v0.155.md) |
