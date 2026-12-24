@@ -87,7 +87,7 @@ class ArchitectureBoundaryTest(unittest.TestCase):
         self.assertIn("[PASS] frontend_api_base_contract", output)
         self.assertIn("reader_runtime_manifest_hashes", output)
         self.assertIn("branch_untouched_a_and_old_project", output)
-        self.assertIn("[PASS] negative_replacement_contract", output)
+        self.assertIn("negative_replacement_contract", output)
         self.assertIn("[PASS] boundary_docs", output)
         self.assertIn("external_a_skill_readonly", output)
         after = _residue_snapshot()
@@ -138,7 +138,8 @@ class ArchitectureBoundaryTest(unittest.TestCase):
         self.assertEqual(result["status"], "PASS", result["detail"])
 
     def test_negative_replacement_contract_differences(self):
-        self._assert_check_passed("negative_replacement_contract")
+        # D20 后续决定已直接替换旧技能；源交付期负向对比不再适用，允许如实 SKIP。
+        self._assert_check_passed_or_skipped("negative_replacement_contract")
 
     def test_boundary_docs_and_decision_ledger_exist(self):
         self._assert_check_passed("boundary_docs")

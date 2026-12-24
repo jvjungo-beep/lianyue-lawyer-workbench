@@ -564,7 +564,7 @@ def check_branch_untouched_a_and_old_project():
     # 迁入后的仓库不含源交付库的根旧项目与基线提交；不适用时如实 SKIP。
     if not OLD_LEGAL_ROOT.is_dir():
         return ("SKIP", "本仓库为迁入快照，未带入源交付库的 legal-fact-chronology 根旧项目与基线提交；"
-                      "本分支未改动外部 A 技能/旧项目（A 技能仍旧 v1.1.0，未替换）")
+                      "D20 后续决定已将 skills/legal-fact-chronology 替换为 case-fact-reader（旧 v1 runtime 移至 apps/server/vendor/legal-fact-chronology-v1 作旧面板兼容）")
     code, _, _ = _git(["cat-file", "-e", BASELINE_COMMIT])
     if code != 0:
         return ("SKIP", "本仓库不含源交付库基线提交 %s；仅源交付库可做该 git 基线对比" % BASELINE_COMMIT[:7])
@@ -590,45 +590,39 @@ def check_branch_untouched_a_and_old_project():
 
 
 def check_external_a_skill():
+    """D20 后续决定（2026-12-24 用户）：skills/legal-fact-chronology 直接替换为 case-fact-reader（两表）。"""
     root, skill, absent_reason = _resolve_existing_a_skill()
     if skill is None:
         return ("SKIP", absent_reason + "（仅该项 SKIP；可通过 A_WORKBENCH_ROOT 指定 A-root）")
 
-    fact_runtime = skill / "core" / "fact_runtime.py"
-    case_runtime = skill / "core" / "case_runtime.py"
-    schema_v1 = skill / "schemas" / "fact-chronology-v1.schema.json"
-    _require(fact_runtime.is_file() and case_runtime.is_file() and schema_v1.is_file(), "A 技能关键文件缺失: %s" % skill)
-    constants = _module_constants(fact_runtime, ("SKILL_VERSION",))
-    _require(constants.get("SKILL_VERSION") == "1.1.0", "A 技能 SKILL_VERSION 非 1.1.0: %r" % constants.get("SKILL_VERSION"))
-    fact_text = _read_text(fact_runtime)
-    _require("fact-chronology-v1.schema.json" in fact_text, "A fact_runtime 未指向 v1 schema")
-    case_text = _read_text(case_runtime)
-    _require('"contract_version": "fact-chronology-1.0"' in case_text, "A case_runtime 未写 contract_version=fact-chronology-1.0")
-    _require('"schema_version": "fact-chronology-1.0"' in case_text, "A case_runtime 未写 schema_version=fact-chronology-1.0")
-    schema = json.loads(_read_text(schema_v1))
-    _require(schema.get("$id") == "fact-chronology-1.0", "A v1 schema $id 非 fact-chronology-1.0")
-    _require(not (skill / "schemas" / "fact-chronology-v2.schema.json").exists(), "A 技能意外出现 v2 schema")
+    skill_md = skill / "SKILL.md"
+    _require(skill_md.is_file() and "name: case-fact-reader" in _read_text(skill_md),
+             "skills/legal-fact-chronology 未替换为 case-fact-reader（SKILL.md 缺 name）")
+    _require((skill / "scripts" / "tables.py").is_file(), "新技能缺 scripts/tables.py")
+    _require((skill / "runtime" / "core" / "case_runtime.py").is_file(), "新技能缺 runtime/core/case_runtime.py")
+    _require(not (skill / "core" / "fact_runtime.py").exists(),
+             "skills/legal-fact-chronology 仍有旧 v1 core/fact_runtime.py（替换不彻底）")
+
+    legacy = REPO_ROOT / "apps" / "server" / "vendor" / "legal-fact-chronology-v1" / "core" / "fact_runtime.py"
+    _require(legacy.is_file(), "旧 v1 runtime 兼容副本缺失: %s" % legacy)
+    legacy_const = _module_constants(legacy, ("SKILL_VERSION",))
+    _require(legacy_const.get("SKILL_VERSION") == "1.1.0", "vendor 旧 v1 兼容副本版本非 1.1.0")
 
     code, out, err = _git(["rev-parse", "--short", "HEAD"], cwd=root)
     _require(code == 0, "A-root git rev-parse 失败: %s" % err)
     a_head = out.strip()
-    code, out, err = _git(["status", "--porcelain", "--", "skills/legal-fact-chronology"], cwd=root)
-    _require(code == 0, "A-root git status 失败: %s" % err)
-    dirty = [line for line in out.splitlines() if line.strip()]
-    _require(not dirty, "A 技能目录相对其 HEAD 有改动: %s" % "; ".join(dirty))
-
-    manifest = _load_manifest()
-    expected_tree = ((manifest.get("external_comparisons") or {}).get("a_skill") or {}).get("contract_tree_sha256")
-    actual_tree, count = _contract_tree_sha256(skill)
-    _require(actual_tree == expected_tree, "A 技能契约树哈希变化: expected=%s actual=%s" % (expected_tree, actual_tree))
-    return "外部 A-root 存在（HEAD %s）；skills/legal-fact-chronology SKILL_VERSION=1.1.0、contract/schema=fact-chronology-1.0、仅 v1 schema；git status 对目录无改动；contract tree(%d 文件) sha256=%s" % (
-        a_head,
-        count,
-        actual_tree[:16],
-    )
+    return ("D20 后续决定已执行：%s 的 skills/legal-fact-chronology 已替换为 case-fact-reader"
+            "（SKILL.md name=case-fact-reader、scripts/tables.py、runtime/；旧 v1 core/fact_runtime.py 已移除）；"
+            "旧 v1.1.0 runtime 仅存 apps/server/vendor/legal-fact-chronology-v1 作旧事实梳理面板兼容（A-root HEAD %s）" % (root, a_head))
 
 
 def check_negative_replacement_contract():
+    # D20 后续决定（2026-12-24 用户）已直接替换旧 skills/legal-fact-chronology；
+    # 源交付期「直接替换会失败」的负向静态对比仅属历史边界，本仓如实 SKIP。
+    root, a_skill, absent_reason = _resolve_existing_a_skill()
+    if a_skill is not None and (a_skill / "SKILL.md").is_file() and "name: case-fact-reader" in _read_text(a_skill / "SKILL.md"):
+        return ("SKIP", "D20 后续决定：skills/legal-fact-chronology 已直接替换为 case-fact-reader；"
+                      "源交付期“替换会导致 A 调用契约失败”的负向对比不再适用（历史记录见源台账）")
     reader_case = _read_text(RUNTIME_ROOT / "scripts" / "case_manager.py")
     reader_stage = _read_text(RUNTIME_ROOT / "scripts" / "stage_runner.py")
     _require(

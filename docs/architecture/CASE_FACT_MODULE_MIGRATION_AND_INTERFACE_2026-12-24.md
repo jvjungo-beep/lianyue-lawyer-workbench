@@ -2,7 +2,8 @@
 
 > **任务**：「`/Users/zhou/Downloads/case fact` 工作夹内的事实模块已经做好了，把它拉入本工作区内；评估作为工作台中哪个模块，顺带把与主工作台的预留接口界面的代码写好，供 A 侧决定如何选择入口、接洽模块。」
 > **迁入源**：`/Users/zhou/Downloads/case fact/workbench-dev/integration/design/llm-collaboration`（源工作树 `workbench-dev/integration`，分支 `quality/skill-audit-20261224`，HEAD `a273b56`，源验收标签 `workbench-qa-close-20261224`）。
-> **性质**：WIP；模块 B 侧为**合成工作台 MVP**（未接真实 A 数据、默认 fixture 模型网关）；本轮只做**迁入 + 评估 + 隐藏的预留接洽界面**，不改主导航/案件页签/案件列表入口。未 push、未打 tag、未重启 3090。
+> **2026-12-24 追加决定（用户）**：**直接替换旧 `skills/legal-fact-chronology`（v1.1.0 / fact-chronology-1.0）**。已执行：`skills/legal-fact-chronology` 换成 case-fact-reader（83 文件、逐字节副本，`SKILL.md` 的 name=case-fact-reader）；旧 v1 runtime 移至 `apps/server/vendor/legal-fact-chronology-v1/`，仅供尚未迁移的旧 FactChronologyPanel/factChronology*.ts 兼容。**给 A 侧接手的特别提示：新版两表模块还没有在主工作台做入口接口位置**——只有隐藏 `/?view=case-fact` + 首页文字提示；无顶栏按钮、无案件页签、无案件列表入口。详见 [A 侧接手提示](../handover/A_SIDE_HANDOFF_CASE_FACT_2026-12-24.md)。下文旧版“不得替换/未动旧技能”的表述以本条为准。
+> **性质**：WIP；模块 B 侧为**合成工作台 MVP**（未接真实 A 数据、默认 fixture 模型网关）；本轮做了**迁入 + 评估 + 隐藏的预留接洽界面 + skill 替换**，不改主导航/案件页签/案件列表入口。未 push、未打 tag、未重启 3090。
 
 ## 一、模块归属评估（建议）
 
@@ -10,8 +11,8 @@
 
 - 该模块的输入是本案案卷（扫描/OCR/文本/图片），输出是**人物关系表 + 案情大事记**（每条重要事实带原件/页段/短引出处）。这正是 `docs/architecture/modules.md` 中模块 6 「案卷梳理」的职责范围：事实时间轴、法律主体与法律关系、单案结构化事实底座（`CaseFactSheet`）。
 - 它**不是**模块 7（不写律师函/申请书等法律文书）、不是模块 3（不是团队协同）、也不是模块 5（不是委托手续）。它会对**模块 2 的案件搜索/案卷读取**有只读依赖，但数据入口是适配层，不取得模块 2 的案件台账所有权。
-- 模块 6 现有旧事实线：`apps/server/src/factChronology*.ts` + `apps/web/src/components/FactChronologyPanel.tsx` + `skills/legal-fact-chronology`（v1.1.0 / `fact-chronology-1.0`）。本轮迁入的新模块使用 **`case-fact-reader`（直出两表：`scripts/tables.py build/check`）**，其 runtime 自报 `2.0.0-dev / fact-chronology-2.0`，是另一套契约。
-- **不得直接用新模块替换旧 `FactChronologyPanel` / `skills/legal-fact-chronology`**。源交付的 D20 明确固化边界：A 技能只读不动、不复制/覆盖/替换，不把 reader runtime 放入 A 技能发现根，不做 B→A 双写/同步/投影；**是否升级 A 技能、v1→v2 如何兼容迁移、两份 v2 谁是主线、两套流程如何共存/互斥**，是 D20 待产品/架构决定项。本轮只把新模块**并列**迁入，旧事实梳理面板和旧技能均未改。
+- 模块 6 现有旧事实线：`apps/server/src/factChronology*.ts` + `apps/web/src/components/FactChronologyPanel.tsx` + 旧 `legal-fact-chronology`（v1.1.0 / `fact-chronology-1.0`；2026-12-24 已从 skills 移入 `apps/server/vendor/legal-fact-chronology-v1/` 兼容副本）。新模块使用 **`case-fact-reader`（直出两表：`scripts/tables.py build/check`）**，runtime 自报 `2.0.0-dev / fact-chronology-2.0`。
+- **2026-12-24 用户决定：直接替换 `skills/legal-fact-chronology` 为 case-fact-reader（83 文件逐字节副本）。** 已执行；`factChronologyBridge.ts` 的 `LEGAL_FACT_CHRONOLOGY_ROOT` 改指 vendor 的旧 v1 兼容副本，旧「事实梳理」面板/服务仍走旧 v1 流程且**不是新两表入口**。源交付 D20 原「不得替换」边界被此决定取代；旧面板迁移/去留、同案 A/B 互斥、reader runtime 分发范围等仍由 A 侧接手决定。**A 侧注意：新版两表在主工作台未做入口接口位置（只有隐藏 `/?view=case-fact`）。**
 - 待 A 侧决定后，比较自然的归位方式是：模块 6 下增加「案件事实整理（两表）」子视图/子域（可对应现有「事实梳理」页签的后续替换或并列），**不是现在直接占位**。
 
 ## 二、已迁入本仓库的内容
@@ -25,8 +26,8 @@
 | `design/llm-collaboration/*.md` | `WORKBENCH_UI_SPEC.md`、`WORKBENCH_MVP_CONTRACT.md`、`MVP交付边界说明.md`、`HANDOVER.md`、`RELEASE_NOTES.md`、`SPEC*.md` 等源设计与交接文档 |
 | `design/llm-collaboration/quality-audit-20261224/` | 源交付 D01–D20 质量体检/决策台账/独立复核记录 |
 
-**未迁入**：源仓库的 `.git`/worktree、`workbench-dev/venv`、chrome profile、runtime `*.sqlite3`、logs、`validation/`（真实案卷）、`workbench-dev/integration/legal-fact-chronology/` 根旧项目。**未动** `skills/legal-fact-chronology` 与现有 `factChronology*` 旧模块 6 代码。
-**迁入适配**：仅 `design/llm-collaboration/case-fact-workbench/scripts/check_mvp_boundaries.py` 与 `tests/test_architecture_boundary.py` 两处：源库根旧项目 `legal-fact-chronology/` 和基线提交 `7caa31f` 不在迁入仓库中，这两项源库专项只读边界检查明确返回 **SKIP**（不伪造 PASS），其余 7 项 PASS；测试相应接受 PASS/SKIP。其他产品代码、fixture、测试不变。
+**未迁入**：源仓库的 `.git`/worktree、`workbench-dev/venv`、chrome profile、runtime `*.sqlite3`、logs、`validation/`（真实案卷）、`workbench-dev/integration/legal-fact-chronology/` 根旧项目。**`skills/legal-fact-chronology` 已替换为新版 case-fact-reader**；旧 v1 runtime 移至 `apps/server/vendor/legal-fact-chronology-v1/`；现有 `factChronology*` 旧代码本轮仅改 bridge 常量指向 vendor legacy（未迁移到新契约）。
+**迁入适配**：`design/llm-collaboration/case-fact-workbench/scripts/check_mvp_boundaries.py` 与 `tests/test_architecture_boundary.py`：源库根旧项目 `legal-fact-chronology/` 和基线提交 `7caa31f` 不在迁入仓库中 → 2 项源库专项检查明确 **SKIP**；D20 决定替换后「external_a_skill_readonly」改为检查新 skill 已替换/旧 v1 在 vendor 兼容副本，原「替换负向契约」检查退役为 SKIP。当前 **PASS=6 SKIP=3 FAIL=0**（不伪造 PASS）；测试相应接受 PASS/SKIP。其他产品代码、fixture、测试不变（源件仅在前一步已适配 2 项，另加本次边界适配）。
 
 ## 三、主工作台预留接洽界面（本轮新增）
 
@@ -48,15 +49,16 @@
 3. **真实数据适配（D18）**：B 侧当前唯一 provider 是 `SyntheticWorkbenchProvider`（fixtures 合成工作台），**没有** `HttpWorkbenchProvider`。要接真实工作台，A 侧需确认并提供的只读接口/字段：案件搜索分页、案件详情、已扫描案卷清单（文件版本/摘要/页数/扫描/OCR 状态）、页文本/预览、`can_edit` 权限；以及是否接受 N+1/watcher 等实现细节和脱敏/隔离验收。未决定前不得冒充已读取真实案卷。
 4. **权限/审计（D08）**：真实登录/角色/细粒度 `can_view/can_review/can_export` 未定；当前只有 `get_case().can_edit` 占位门禁、actor 自报。
 5. **真实模型网关（D15）**：默认 `fixture`；`http` 网关的真实协议/鉴权/计费/限流/密钥未联调。
-6. **真源与旧模块 6 关系（D20）**：新版两表（case-fact-reader 2.0）与旧 `FactChronologyPanel`/`legal-fact-chronology` 1.0 是两套契约；是否替换/升级/并存、同案 A/B 互斥、reader runtime 分发范围等未定。**未定前保持并列，不动旧模块 6 与旧技能。**
+6. **真源与旧模块 6 关系（D20）**：**已按用户 2026-12-24 决定直接替换 `skills/legal-fact-chronology` 为 case-fact-reader 2.0**（旧 v1 runtime 在 vendor 作旧面板兼容）。但旧 `FactChronologyPanel`/`factChronology*.ts` 仍走旧 v1、**没有改接新两表**；旧面板迁移/下线、同案 A/B 互斥、reader runtime 分发范围、真实模型/权限仍待 A 侧接手。**新版两表主工作台入口接口位置未做。**
 7. **其它已记在源交付台账的待定项**（不改本轮结论）：D02 暂停候选发布、D07 两阶段复核/摘要/finalize、D11/D12 真模型幂等与预算、D13 pending 排队、D16 数据目录与多 worker、D17 打包/Python 3.12、D10 品牌文案等。详见 `design/llm-collaboration/quality-audit-20261224/批次4-D18D19D20-架构边界与决策台账.md`。
 
 ## 五、验证记录
 
 - 迁入的 `case-fact-workbench` 全套 unittest（用源 Python 3.9.6 venv：`/Users/zhou/Downloads/case fact/workbench-dev/venv/bin/python`，`PYTHONDONTWRITEBYTECODE=1`）：**Ran 173 tests, OK**。
 - 迁入的 `case-fact-reader` 根测试：**Ran 14 tests, OK**。
-- `check_mvp_boundaries.py`：**SUMMARY PASS=7 SKIP=2 FAIL=0**（2 项 SKIP = `reader_runtime_manifest_hashes`、`branch_untouched_a_and_old_project`，原因：迁入仓库无源库根旧项目 `legal-fact-chronology/` / 基线提交；其余含 `external_a_skill_readonly`（我们 `skills/legal-fact-chronology` 仍旧 v1.1.0 未改）、`negative_replacement_contract`、`boundary_docs`、`product_no_http_provider_or_a_bridge` 均 PASS）。
-- 主仓 `pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **656/656**、Web **130/130**（新增 `caseFactWorkbenchEntry.test.ts` 2 项）、Legal MCP **4/4**、Python 委托生成器 141/141、执行计算 1/1、module7 PASS（日志 `/private/tmp/m6-casefact-2026-12-24-logs/testall.log`）。
+- `check_mvp_boundaries.py`：**SUMMARY PASS=6 SKIP=3 FAIL=0**（SKIP = `reader_runtime_manifest_hashes`、`branch_untouched_a_and_old_project`（迁入仓库无源库根旧项目/基线提交）、以及 D20 决定替换后退役的 `negative_replacement_contract`；`external_a_skill_readonly` 已改为检查 `skills/legal-fact-chronology` 已是 case-fact-reader 且旧 v1 在 vendor 兼容副本；`boundary_docs`、`product_no_http_provider_or_a_bridge` 等 PASS）。
+- **D20 技能替换后主仓定向 `server` tests：659/659 pass**（新增 `caseFactSkillReplacement.test.ts` 3 项：新 skill 已替换、旧 v1 在 vendor 兼容副本、skills 副本与 design 源逐字节一致；旧 factChronology 测试通过 vendor v1 兼容路径继续通过）；旧面板与新两表关系待 A 侧决定。
+- 主仓 `pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **659/659**（`caseFactWorkbenchEntry.test.ts` 2 项 + `caseFactSkillReplacement.test.ts` 3 项）、Web **130/130**、Legal MCP **4/4**、Python 委托生成器 141/141、执行计算 1/1、module7 PASS（日志 `/private/tmp/m6-casefact-2026-12-24-logs/testall.log` 为迁入时；替换后日志 `/private/tmp/m6-skillreplace-2026-12-24-logs/testall.log`）。
 - 真 Chrome 隐藏接洽面实测（隔离主服务 3245 + 迁入后的 B 应用 18090；临时目录 `/private/tmp/m6-casefact-ui-2026-12-24/`）：
   - 打开 `/?view=case-fact`：出现「案件事实整理」「模块 6 · 预留嵌入视图（入口由 A 侧决定）」；
   - 页面 iframe 成功载入迁入的 B 应用标题「案件事实整理 · 人物关系表与案情大事记」（合成工作台列表可见）；

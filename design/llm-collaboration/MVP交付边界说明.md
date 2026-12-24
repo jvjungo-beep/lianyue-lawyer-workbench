@@ -1,5 +1,7 @@
 # MVP 交付边界说明（合成工作台 MVP）
 
+> **2026-12-24 后续决定（已迁入主工作台后，用户指示）**：原「不改 A 技能」边界已被用户决定取代——`skills/legal-fact-chronology` 已直接替换为 case-fact-reader（旧 v1 runtime 移至 `apps/server/vendor/legal-fact-chronology-v1/` 兼容旧 FactChronologyPanel）。**新版两表在主工作台未做入口接口位置**（只有隐藏 `/?view=case-fact` + 首页文字提示），A 侧接手见 `docs/handover/A_SIDE_HANDOFF_CASE_FACT_2026-12-24.md`。其余「合成工作台 MVP / 未联调真实 A / 独立端口 / 不写 A 案库」边界不变。
+
 - 生效日期：2026-12-24
 - 适用基线：`fix/qa-b4-boundary`（基线 `7caa31f`，批次 4 D18/D19/D20 边界固化）
 - 详细决策台账：`design/llm-collaboration/quality-audit-20261224/批次4-D18D19D20-架构边界与决策台账.md`
