@@ -31,12 +31,12 @@
    - 案件详情页签「事实整理」；
    - 案件列表动作「整理事实」；
    - **v0.155 新候选：首页右上「更多工具」菜单 →「案件事实整理」**。
-   目前只有隐藏 `/?view=case-fact`（及 `&caseId=` 隐藏深链）。**B 侧已预配置**：A 侧拍板后，主导航可调用 `openCaseFactWorkbench()`；案件页签/列表动作可调用 `openCaseFactWorkbench(caseId)` 或渲染 `<CaseFactWorkbenchView caseId={当前案件ID}/>`；若选「更多工具」，只需给 `TodayDashboard` 传 `onOpenCaseFactWorkbench={() => openCaseFactWorkbench()}`（可选菜单项已预置，默认不传不显示）。接口位置仍由 A 侧决定，B 侧没有添加任何可见入口；详见 [入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。
+   目前只有隐藏 `/?view=case-fact`（及 `&caseId=` 隐藏深链）。**B 侧已预配置**：A 侧拍板后，主导航可调用 `openCaseFactWorkbench()`；案件页签/列表动作可调用 `openCaseFactWorkbench(workbenchCaseId)` 或渲染 `<CaseFactWorkbenchView caseId={workbenchCaseId}/>`；若选「更多工具」，给 `TodayDashboard` 传 `onOpenCaseFactWorkbench={() => openCaseFactWorkbench()}`（可选菜单项已预置，默认不传不显示；传入后隐藏 hint 会自动隐藏）。**注意 `workbenchCaseId` 是 B 的 `workbench_case_id`（fixture `WB-K17`…），不是 A 的 `CaseProfile.caseId` 原值（`case_…`）；真实 A 数据映射（D18）未做，须由适配层转换。** 接口位置仍由 A 侧决定，B 侧没有添加任何可见入口；详见 [入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。
 2. **真实数据适配（D18）未做**：B 应用当前唯一 provider 是 `SyntheticWorkbenchProvider`（fixtures 合成工作台 5 案），**没有** `HttpWorkbenchProvider`、没有接真实 A 案件搜索/材料/页图/权限。隐藏页顶部已写明“未接入真实工作台案件、案卷或权限数据”。
 3. **部署形态（D19）**：当前按独立 FastAPI 进程/端口 18090（不同源 iframe）预留；同源路由前缀/反向代理/CSRF 等未做。
 4. **旧面板迁移**：旧 `FactChronologyPanel` + `factChronology*.ts` 仍走 `apps/server/vendor/legal-fact-chronology-v1/` 的旧 v1 契约，与新 `skills/legal-fact-chronology`（case-fact-reader 2.0）不是同一条流程。旧面板是保留、改接新两表还是下线，由 A 侧定；不要误把它当新入口。
 5. 真实登录/角色/细粒度权限（D08）、真实模型网关（D15）、两阶段复核/摘要/发布对齐（D07）、同案 A/B 互斥（D20 余项）等仍未做/待定。
-6. **不要把 B 的 `sealed` 当作 A 确认版**；B 不写 A 案库，B 数据在自身 `WORKBENCH_DATA_DIR`（默认设计树 `var/`，本仓库 `.gitignore` 已忽略；勿写进共享/同步目录）。
+6. **不要把 B 的 `sealed` 当作 A 确认版**；B 不写 A 案库，B 数据在自身 `WORKBENCH_DATA_DIR`（**2026-12-24 起默认在用户本机私有目录 `~/.litigation-harness/case-fact-workbench/`，不再回退仓库 `var/`**；仍请显式指定 `WORKBENCH_DATA_DIR`，勿写进仓库或共享/同步目录）。
 
 ## 3. 怎么在本机看当前隐藏验收
 
@@ -54,7 +54,8 @@ http://127.0.0.1:<port>/?view=case-fact
 ## 4. 验证记录（2026-12-24）
 
 - 迁入时主工作台 `pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **659/659**、Web 130/130、MCP 4/4、Python retainer 141/141、执行计算 1/1、module7 PASS（新增 2 个 caseFactWorkbench entry 测试 + 3 个 caseFactSkillReplacement 测试）。
-- **2026-12-24 合并 main v0.155 后复跑（最新）**：merge `56b42ca` + 入口候选 `8832fef`；`pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **751/751**、Web **266/266**、MCP 4/4、Python retainer 141/141、执行计算 1/1、module7 PASS；B 侧 174 tests OK；真 Chrome 真实合并构建：首页 v0.155 新布局、打开「更多工具」菜单无「案件事实整理」项（count=0）、`&caseId=WB-K17` 仍进入 fixture 详情；模块 4 A3 29/29、模块 5 向导 E2E 4/4 通过。详见 [main v0.155 评估](../architecture/MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md) 与 [入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。
+- **2026-12-24 独立复审修复后最终复跑**：`pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **752/752**、Web **267/267**、MCP 4/4、Python retainer 141/141、执行计算 1/1、module7 PASS；B 侧 **175 tests OK**；模块 4 A3 Chrome **29/29**、模块 5 向导 E2E **4/4**；草稿恢复保留 `secondInstanceFee`、非民事固定收费拒绝该字段、URL 查询参数归一化/提示门控修复均已测试。见 [独立复审记录](../acceptance/2026-12-24/INDEPENDENT_REVIEW_AND_BUGFIX_2026-12-24.md)。
+- **2026-12-24 合并 main v0.155 后复跑（修复前）**：merge `56b42ca` + 入口候选 `8832fef`；`pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **751/751**、Web **266/266**、MCP 4/4、Python retainer 141/141、执行计算 1/1、module7 PASS；B 侧 174 tests OK；真 Chrome 真实合并构建：首页 v0.155 新布局、打开「更多工具」菜单无「案件事实整理」项（count=0）、`&caseId=WB-K17` 仍进入 fixture 详情；模块 4 A3 29/29、模块 5 向导 E2E 4/4 通过。详见 [main v0.155 评估](../architecture/MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md) 与 [入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。
 - **2026-12-24 入口预配置追加后复跑（合并 main 前）**：`pnpm build` exit 0；`pnpm test:all` exit 0：服务端 659/659、Web **131/131**、MCP 4/4、Python retainer 141/141、执行计算 1/1、module7 PASS；B 侧 **174 tests OK**；真 Chrome 验证隐藏 `&caseId=WB-K17` iframe 进入 fixture 详情；详见 [入口预配置说明](../architecture/CASE_FACT_ENTRY_PRECONFIG_2026-12-24.md)。
 - 迁入 `case-fact-workbench`：**173 tests OK**（使用源 venv Python 3.9.6；其中源交付期只读边界检查已按本仓/新决定适配：部分如实 SKIP）；预配置追加 1 项后 **174 tests OK**。
 - 迁入 `case-fact-reader` 根 tests：**14 tests OK**。

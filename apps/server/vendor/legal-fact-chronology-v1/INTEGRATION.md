@@ -49,7 +49,7 @@
 ```bash
 PYTHON_BIN=<python-with-pypdf> pnpm --filter @litigation/server exec tsx --test src/tests/factChronologyService.test.ts
 pnpm --filter @litigation/server exec tsx --test src/tests/factChronologyConstants.test.ts
-PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s skills/legal-fact-chronology/tests -p 'test_workflow.py'
+PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s apps/server/vendor/legal-fact-chronology-v1/tests -p 'test_workflow.py'
 ```
 
 工作台测试用测试注入的 OCR/模型输出验证确定性管线；技能自带 3 个 PaddleOCR/可选 PyYAML 用例已显式 skip，原因见 `tests/test_workflow.py`。真实 37 页 OCR 端到端记录见 `docs/handover/HANDOVER_v0.140.md` 的“未测项/验证”说明，真实案卷数据不入库。

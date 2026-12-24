@@ -1,12 +1,9 @@
 # 最新 main（v0.155）拉取与 B 侧接入评估
 
 - 日期：2026-12-24
-- 当前分支：`integration/b-side-on-v0.147`，HEAD `3758837`（WIP，工作树干净）
-- 已 `git fetch origin main --tags`，**只更新远端引用，未合并、未改动工作树、未 push、未重启 3090**。
-- 最新 `origin/main`：`73ff3a0`（tag `v0.155`）；与本地共同祖先 `b566914`；当前分支相对它 **ahead 107 / behind 150**。
-- 临时 trial merge 仅在 `/private/tmp/lianyue-main-merge-eval-2026-12-24` 的工作树进行，已 abort 并移除；实际工作树未变。
+- **评估时快照（已被后记覆盖）**：当时分支 `integration/b-side-on-v0.147` HEAD `3758837`（WIP，工作树干净）；已 `git fetch origin main --tags`，只更新远端引用，未合并、未改动工作树；当时 `origin/main` 为 `73ff3a0`（tag v0.155），相对它 ahead 107 / behind 150；trial merge 在 `/private/tmp/lianyue-main-merge-eval-2026-12-24` 进行并已清理。
 
-> **2026-12-24 17:xx 后记（已执行，覆盖上面「未合并」的评估时状态）**：用户批准后已实际合并 main v0.155，merge commit **`56b42ca`**（第一父 `f00d195`，第二父 `73ff3a0`）；4 处冲突按 §3.2 方案解决。合并后按新首页追加 B 侧入口预配置：`CASE_FACT_WORKBENCH_ENTRY_OPTIONS` 增加 `home-more-tools`，`TodayDashboard` 增加默认不生效的可选 `onOpenCaseFactWorkbench?` 菜单项（`8832fef`）；App 仍未传入，默认无可见入口。实际合并后复跑：`pnpm build` exit 0；`pnpm test:all` exit 0（Server **751/751**、Web **266/266**、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）；B 侧 **174 tests OK**；真 Chrome 首页/「更多工具」默认无案件事实项/隐藏 `caseId=WB-K17` 通过；模块 4 A3 残留 E2E **29/29**、模块 5 向导 E2E **4/4** 通过。实际合并后日志 `/private/tmp/b-merge-v0155-2026-12-24-logs/`、UI 证据 `/private/tmp/b-merge-v0155-ui-2026-12-24b/`、`/private/tmp/b-merge-v0155-ui-m5-2026-12-24/`、`/private/tmp/b-merge-v0155-ui-m4-2026-12-24/`。未 push、未打 tag、未重启 3090。
+> **2026-12-24 17:xx 后记（已执行，覆盖上面「未合并」的评估时状态）**：用户批准后已实际合并 main v0.155，merge commit **`56b42ca`**（第一父 `f00d195`，第二父 `73ff3a0`）；4 处冲突按 §3.2 方案解决。合并后按新首页追加 B 侧入口预配置：`CASE_FACT_WORKBENCH_ENTRY_OPTIONS` 增加 `home-more-tools`，`TodayDashboard` 增加默认不生效的可选 `onOpenCaseFactWorkbench?` 菜单项（`8832fef`）；App 仍未传入，默认无可见入口。实际合并后复跑：`pnpm build` exit 0；`pnpm test:all` exit 0（Server **751/751**、Web **266/266**、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）；B 侧 **174 tests OK**；真 Chrome 首页/「更多工具」默认无案件事实项/隐藏 `caseId=WB-K17` 通过；模块 4 A3 残留 E2E **29/29**、模块 5 向导 E2E **4/4** 通过。实际合并后日志 `/private/tmp/b-merge-v0155-2026-12-24-logs/`、UI 证据 `/private/tmp/b-merge-v0155-ui-2026-12-24b/`、`/private/tmp/b-merge-v0155-ui-m5-2026-12-24/`、`/private/tmp/b-merge-v0155-ui-m4-2026-12-24/`。未 push、未打 tag、未重启 3090。**后续独立复审修复（`42f335e`、`ef85ae1`、`03187c9`）：Server 752/752、Web 267/267、B 175 tests OK；本评估中 751/266/174 为修复前合并实测数字。** 详细复核见交接。
 
 ## 1. 一句话结论
 
@@ -29,7 +26,7 @@
 
 ### 2.1 A 侧新增的可讨论入口位置（不改 B 方案）
 
-main v0.155 首页右上新增「更多工具」下拉（现有：同步总控排期、同步管理、微信 Bot 记录、刷新工作台数据；团队待办在其左侧）。这是一个**新的低频入口候选位**，可加入给 A 侧的入口备选清单，例如「工作台 → 更多工具 → 案件事实整理」。是否采用仍由 A 侧决定；B 侧当前 `CASE_FACT_WORKBENCH_ENTRY_OPTIONS` 仍保留原先三候选，等 A 侧拍板后再对接。
+main v0.155 首页右上新增「更多工具」下拉（现有：同步总控排期、同步管理、微信 Bot 记录、刷新工作台数据；团队待办在其左侧）。这是一个**新的低频入口候选位**，可加入给 A 侧的入口备选清单，例如「工作台 → 更多工具 → 案件事实整理」。是否采用仍由 A 侧决定；评估时 B 侧的 `CASE_FACT_WORKBENCH_ENTRY_OPTIONS` 还是原三候选；**随后实际合并时已追加第四候选 `home-more-tools`（见后记）**，等 A 侧拍板后再启用。
 
 ## 3. 重叠与冲突评估（基于 trial merge）
 
@@ -52,9 +49,9 @@ main v0.155 首页右上新增「更多工具」下拉（现有：同步总控�
 - `apps/web/src/components/TopBar.tsx`：auto-merge 保留 main 的 v0.148「文书起草」等更新，以及 B 的 `viewMode` 类型；**没有新增可见案件事实整理入口**。
 - `apps/web/src/api.ts`：auto-merge 保留 main 新 API 与 B 的合同/委托手续 API。
 - `apps/server/src/dshBridge.ts` + `wechatAgentRuntime.test.ts`：auto-merge；trial 全部相关测试通过。
-- `TodayDashboard` 的新旧布局：B 的 `contract-review-drop` 卡片与两条隐藏提示（`contract-review-entry-hint`、`case-fact-entry-hint`）保留在 v0.155 新页头/上层主视觉之后、上层双栏之前。截图确认仍在且不破坏页头/月历/全宽日程/案件区。
+- `TodayDashboard` 的新旧布局：B 的 `contract-review-drop` 卡片与两条隐藏提示（`contract-review-entry-hint`、`case-fact-entry-hint`）保留在 v0.155 新页头/错误/提醒区之后、上层主视觉双栏之前。截图确认仍在且不破坏页头/月历/全宽日程/案件区。
 
-## 4. 建议的 B 侧接法（需你确认后再动实际分支）
+## 4. 建议的 B 侧接法（合并前建议，已按用户批准执行）
 
 1. 在 `integration/b-side-on-v0.147` 上执行普通 merge（保留 107 个 B 历史提交，不 rewrite）：`git merge --no-ff origin/main`。**不要 rebase**：B 历史有 107 个提交、跨大量 App/TodayDashboard/types 修改，逐提交重放会反复冲突且改写整合分支历史；一次 merge 只需解决上述 4 个点。
 2. 按 §3.2 解决 4 个文件；建议顺手把 `TodayDashboard` 两个隐藏提示在 v0.155 新首页中的视觉层级确认一下（当前 trial 显示在页头下方、上层双栏之前；不算错误）。
