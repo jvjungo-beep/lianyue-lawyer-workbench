@@ -1388,6 +1388,7 @@ export const App: React.FC = () => {
       ) : viewMode === 'tasks' ? (
         <TaskCenter cases={cases} onEnterCase={(id) => loadCaseDetail(id, { tab: 'assistant' })} />
       ) : viewMode === 'today' || !currentCaseId || !currentProfile ? (
+        // 模块 6 入口由 A 侧决定；若选「更多工具」，只需向 TodayDashboard 传 onOpenCaseFactWorkbench 回调。
         <TodayDashboard
           cases={cases}
           dashboardRefreshKey={dashboardRefreshKey}

@@ -41,6 +41,8 @@ interface TodayDashboardProps {
   onOpenIncrementalScan?: () => void;
   onOpenTeamTodos?: () => void;
   onOpenSyncManager?: () => void;
+  /** 模块 6 入口预配置：A 侧决定放「更多工具」时由 App 传入；默认不传，不显示任何入口。 */
+  onOpenCaseFactWorkbench?: () => void;
   /** 例如“5 项进行中 · 1 项待核对”，由外层读取真实 overview 后提供。 */
   teamTodoSummary?: string;
   onReconcileCases: () => Promise<{
@@ -77,6 +79,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   onOpenIncrementalScan,
   onOpenTeamTodos,
   onOpenSyncManager,
+  onOpenCaseFactWorkbench,
   teamTodoSummary,
   onReconcileCases
 }) => {
@@ -351,6 +354,16 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               </button>
               {moreToolsOpen && (
                 <div className="absolute right-0 top-9 z-30 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg space-y-0.5 text-xs">
+                  {onOpenCaseFactWorkbench && (
+                    <button
+                      type="button"
+                      data-testid="case-fact-more-tools-entry"
+                      onClick={() => { setMoreToolsOpen(false); onOpenCaseFactWorkbench(); }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <FilePenLine className="h-3.5 w-3.5 text-[#a61e3c]" />案件事实整理
+                    </button>
+                  )}
                   {onOpenIncrementalScan && incrementalCandidateCount > 0 && (
                     <button
                       type="button"

@@ -46,9 +46,13 @@ test('案件事实整理预留入口：App 只接隐藏 view 分支，首页仅�
   assert.doesNotMatch(topbar, /openCaseFactWorkbench/);
   const contextBar = readSource('./components/CaseContextBar.tsx');
   assert.doesNotMatch(contextBar, /案件事实整理|openCaseFactWorkbench/);
+  assert.doesNotMatch(app, /onOpenCaseFactWorkbench=/);
   const dashboard = readSource('./components/TodayDashboard.tsx');
   assert.match(dashboard, /data-testid="case-fact-entry-hint"/);
   assert.match(dashboard, /隐藏验收直链：\/\?view=case-fact/);
+  assert.match(dashboard, /onOpenCaseFactWorkbench\?: \(\) => void;/);
+  assert.match(dashboard, /\{onOpenCaseFactWorkbench && \(/);
+  assert.match(dashboard, /data-testid="case-fact-more-tools-entry"/);
   const view = readSource('./components/CaseFactWorkbenchView.tsx');
   assert.match(view, /title="案件事实整理工作台"/);
   assert.match(view, /caseId\?: string \| null/);
@@ -61,7 +65,8 @@ test('案件事实整理 B 侧预配置：caseId 只编码进 URL，默认仍隐
   assert.deepEqual(CASE_FACT_WORKBENCH_ENTRY_OPTIONS.map((item) => item.placement), [
     'main-nav',
     'case-detail-tab',
-    'case-list-action'
+    'case-list-action',
+    'home-more-tools'
   ]);
   assert.equal(normalizeCaseFactWorkbenchCaseId('  案 1/#?  '), '案 1/#?');
   assert.equal(normalizeCaseFactWorkbenchCaseId('   '), undefined);

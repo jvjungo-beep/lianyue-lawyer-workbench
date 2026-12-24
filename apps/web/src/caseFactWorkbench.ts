@@ -11,7 +11,7 @@ export const CASE_FACT_WORKBENCH_DEFAULT_URL = 'http://127.0.0.1:18090/';
 export const CASE_FACT_WORKBENCH_URL_STORAGE_KEY = 'litigation.caseFactWorkbenchUrl';
 export const CASE_FACT_WORKBENCH_CASE_ID_PARAM = 'caseId';
 
-/** A 侧三个候选入口（见 WORKBENCH_UI_SPEC §5.1）。B 侧只登记菜单，默认一个都不启用。 */
+/** A 侧候选入口（WORKBENCH_UI_SPEC §5.1 三选一 + v0.155 首页「更多工具」新候选）。B 侧只登记，默认都不启用。 */
 export const CASE_FACT_WORKBENCH_ENTRY_OPTIONS = [
   {
     placement: 'main-nav',
@@ -33,6 +33,13 @@ export const CASE_FACT_WORKBENCH_ENTRY_OPTIONS = [
     target: 'case',
     needsCaseId: true,
     description: '案件列表动作，带所点案件 ID 进入案件深链。'
+  },
+  {
+    placement: 'home-more-tools',
+    label: '案件事实整理',
+    target: 'search',
+    needsCaseId: false,
+    description: '2026-12-24 合并 main v0.155 后的新候选：工作台首页右上「更多工具」下拉菜单，低干扰低频入口；仍待 A 侧决定。'
   }
 ] as const;
 
