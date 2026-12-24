@@ -1,0 +1,128 @@
+# 新对话接手：2026-12-24 本轮会话交接（模块 4 / 5 / 6）
+
+> 新对话先读本文件；再按需读：
+> - 模块 4：[HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V10.md](HANDOVER_NEXT_CHAT_M4_2026-12-22_AFTER_V10.md)、[A3 剩余场景走查](../acceptance/2026-12-24/M4_A3_RESIDUAL_UI_WALKTHROUGH_2026-12-24.md)
+> - 模块 5：[HANDOVER_NEXT_CHAT_M5_2026-12-23.md](HANDOVER_NEXT_CHAT_M5_2026-12-23.md)、[收费条款重写](../acceptance/2026-12-24/M5_RETAINER_FEE_CLAUSE_REWRITE_2026-12-24.md)、[授权委托书重写](../acceptance/2026-12-24/M5_RETAINER_AUTH_PERMISSION_REWRITE_2026-12-24.md)
+> - 模块 6：[A 侧接手提示](A_SIDE_HANDOFF_CASE_FACT_2026-12-24.md)、[迁入与接洽评估](../architecture/CASE_FACT_MODULE_MIGRATION_AND_INTERFACE_2026-12-24.md)
+>
+> **状态：WIP。** 分支 `integration/b-side-on-v0.147`，本文件写前最新提交 `3019be3`；相对 `origin/main` ahead 103 / behind 125；工作树干净。**未 push、未打 tag、未重启 3090**（按分支约定）。3090 仍是旧进程。
+
+## 0. 本轮一句话
+
+- **模块 4**：按用户 2026-12-24 口径，A2 真实模型补齐 / 接 dsflash provider / A4 WPS 桌面 / A5 律师业务验收 **都不做**；只补 A3 剩余 5 类 UI 走查，已完成 **29/29 PASS**（未改业务代码）。
+- **模块 5**：按用户文本重写 3.4.2 民事委托代理合同收费条款（固定/半风险/全风险，新增固定二审阶段律师费字段）；重写个人/公司民事授权委托书权限 + 期限句 + 仲裁阶段追加；新样例已生成，等用户审阅。
+- **模块 6**：把 `/Users/zhou/Downloads/case fact/workbench-dev/integration/design/llm-collaboration` 整棵迁入 `design/llm-collaboration/`（新版两表事实整理）；评估归 **模块 6 案卷梳理 · 事实整理子域**；主工作台只加**隐藏** `/?view=case-fact` + 首页文字提示，**入口接口位置未做**；按用户决定已把旧 `skills/legal-fact-chronology` **直接替换为 case-fact-reader**，旧 v1 runtime 移入 `apps/server/vendor/legal-fact-chronology-v1/` 仅作旧面板兼容。
+
+## 1. 本轮提交链（从旧到新）
+
+| 提交 | 内容 |
+|---|---|
+| `6b0dd99` | 模块 4：补齐 A3 剩余 5 类 UI 场景 Chrome 走查（29/29；脚本+验收；未改业务代码） |
+| `7a3519e` | 模块 5：按用户文本重写民事委托合同收费条款 + `secondInstanceFee` + UI/测试/样例 |
+| `a7aa4d2` | 模块 5：按用户文本重写民事授权委托书权限并追加仲裁阶段条款（manifest/测试/样例） |
+| `fe4b9d4` | 模块 6：迁入案件事实整理新版两表模块（源 quality/skill-audit-20261224 快照，133 文件） |
+| `5e482c3` | 模块 6：补齐迁入 reader runtime（`-text` 保留 CRLF 原始字节、manifest 锁定） |
+| `68a68ed` | 模块 6：主工作台预留隐藏接洽界面 + 模块归属评估 + 首页 hint |
+| `7c15807` | 模块 6：按用户决定以 case-fact-reader 直接替换 `skills/legal-fact-chronology`；旧 v1 移 vendor 兼容；新增 3 项替换测试 |
+| `3019be3` | 模块 6：记录 D20 替换决定与 A 侧接手提示（入口接口位置未做）；文档/边界脚本适配 |
+
+## 2. 模块 4（合同审查）
+
+**已完成**：
+- A3 剩余 5 类：失败记录横幅、无修订成功态、分节报告按需加载 UI、转正二次确认、同源 attachment 下载/无 window.open —— 隔离 3243 + 真 Chrome **29/29 PASS**，console/pageerror=0。
+- 脚本 `scripts/acceptance/ui-contract-a3-residual.mjs`；报告 `/private/tmp/lianyue-m4-a3-residual-2026-12-24/out/a3-residual-ui-report.json`；9 张截图/下载同目录。验收 doc 见上。
+
+**未做（用户明确不做）**：A2 真实模型补齐、接 dsflash4.1 工作台 provider、A4 WPS 桌面清单、A5 律师业务验收。来源：用户原话「这些内容都不需要做」。
+**尚待**：入口位置/命名由 A 侧；合并 main / 发布 / 重启 3090 未做。转正 `link_case` 分支、Chrome 企业下载策略未单独走查（见验收 §5）。
+
+## 3. 模块 5（3.4.2 委托手续）
+
+### 3.1 收费条款（`7a3519e`）
+
+- `assets/templates-342/fee-clauses.json` 按用户原文重写（`config.json` 的 feeClauses 同步）：
+  - 固定 → 「六、…固定收费模式。」+ 用户第 1 条；半风险 → 标题 + 第 2 条 + 第 4 条；全风险 → 标题 + 第 3 条 + 第 4 条；第 4 条只在风险收费注入。
+  - 金额用 `{{UPFRONT_FEE_SHORT}}`（数字，如 `25000元`）；新增 `{{SECOND_INSTANCE_FEE_SHORT}}`；比例用 `{{RISK_RATE_NUM}}`（如 `12.5%`）；旧 60% / 三个工作日 / 前期费仅一审等文案已去。
+- 新增 `RetainerGenerateRequest.secondInstanceFee?: string`（固定收费二审阶段律师费，仅 civil+fixed 有效；风险收费传入会拒绝）。
+  - `generate_342.py` 新增 `second_instance_fee` input / `second_instance_fee_short`；缺省填 `______` 并加入 pendingItems「二审阶段律师费未填写，已在文书中留空待补」。
+  - `CaseIntakeFeeFields` 新增「一审阶段律师费（元）」「二审阶段律师费（元，可留空）」；`CaseIntakeWizard` 指纹/payload 接线；`inputsSnapshot.secondInstanceFee`。
+- 测试：`retainer342.test.ts` + web `retainerFeeFieldWiring.test.ts`。样例目录 `模块5_3.4.2_最新样例_2026-12-24/` 已生成（固定：个人 25000/18000、公司 50000/30000；半风险 20000+12.5%；全风险 15%）。
+
+### 3.2 民事授权委托书（`a7aa4d2`）
+
+- 两份 3.4.2 模板（`个人委托/2 授权委托书.docx`、`公司委托/2 民事授权委托书.docx`）替换为用户给的默认权限句 + 期限句；删掉了原「代理权限：」小标题与旧的长句。
+- 加入占位符 `{{ARBITRATION_AUTH_CLAUSE}}`：`stage` 包含「仲裁」时追加：
+  「如本案涉及仲裁阶段，上列受托人另有权代为提起仲裁、反仲裁；代为选定仲裁庭组成方式；代为选定仲裁庭组庭人员与选定仲裁员；代为承认、放弃、变更仲裁请求；代为撤回仲裁申请；代为处理撤销仲裁裁决；代为申请执行仲裁裁决。」
+  **这段仲裁文字是我按旧模板措辞整理（用户未逐字给），需要用户核对。**
+- `stage` 判定来自请求 `stage`（向导取案件「当前阶段」）；向导里的「代理审级范围」`scopeStages` 只用于金助理立案，**不参与**这个判定。若要按审级多选判断/新增勾选，需再说。
+- 更新 manifest 两份模板 sha256；`generate_342.py` 替换 `ARBITRATION_AUTH_CLAUSE`；测试 `retainer342.test.ts` 现在 **8/8**。
+- 样例目录同 `模块5_3.4.2_最新样例_2026-12-24/`：6 份授权书替换；新增 `仲裁阶段授权样例/` 2 份，现共 **41 份 DOCX**（旧 2026-12-23 目录未动）。
+
+### 3.3 待用户反馈 / 未做
+
+- 用户尚未看 2026-12-24 新样例；应等其 WPS/Word 目视与条款反馈。
+- 其余 24 份程序性模板是否按 A1 简化：待用户；多组织/多对方结构化：未做；纯风险 UI 全链路 E2E：未做完整；旧 27 份 legacy 未改（其中收费条款仍是旧文案）；入口/按钮名仍由 A 侧（`生成委托手续`）；未 push/tag/重启。
+- 收费样例的「二审阶段金额」是示例值（个人 18000/公司 30000），**不是产品自动推算**。
+
+## 4. 模块 6（案件事实整理，新版两表）——重点
+
+### 4.1 迁入
+
+- 源：`/Users/zhou/Downloads/case fact/workbench-dev/integration/design/llm-collaboration`（分支 `quality/skill-audit-20261224`，HEAD `a273b56`，已质量收口）。
+- 目标：本仓库 `design/llm-collaboration/`（200 文件，3.9MB）：`case-fact-workbench/`（FastAPI 独立 B 应用 + fixtures + 173 tests）、`case-fact-reader/`（新两表 skill + runtime + 14 tests）、源规格/审计台账（含 `WORKBENCH_UI_SPEC.md`、`WORKBENCH_MVP_CONTRACT.md`、`MVP交付边界说明.md`、`quality-audit-20261224/`）。
+- 不能误以为已接真实 A：**仍是合成工作台 MVP**：默认 `SyntheticWorkbenchProvider` + fixture 模型网关；无 `HttpWorkbenchProvider`；无真实案卷/权限/模型联调；隐藏页顶部已明示。
+- 未迁入：源 .git / venv / chrome profile / sqlite / logs / validation；**未动旧 `factChronology*.ts` 业务实现**（只改 bridge 常量）。
+- 迁入适配：`check_mvp_boundaries.py` / `test_architecture_boundary.py` 的源库专项检查按实际 SKIP；当前 `PASS=6 SKIP=3 FAIL=0`（2 项因源库根旧项目/基线提交缺失，1 项 `negative_replacement_contract` 因 D20 替换已决定而退役）；`external_a_skill_readonly` 改为核对新 skill 替换 + vendor 旧 v1 兼容。
+- `.gitattributes`：`design/llm-collaboration/** -text`、`skills/legal-fact-chronology/** -text`（保留 runtime 的 CRLF，避免 `SOURCE_MANIFEST` SHA 失效）；`.gitignore` 对设计树 `var/` 与 reader runtime 例外处理（确保 runtime 入库）。
+
+### 4.2 归属评估（推荐）
+
+- **模块 6 案卷梳理 → 事实整理（新版两表）子域**；不新增第 9 模块。详见 `docs/architecture/CASE_FACT_MODULE_MIGRATION_AND_INTERFACE_2026-12-24.md`。
+- 旧事实线 `FactChronologyPanel` / `factChronology*.ts` 仍走旧 v1 流程（见 4.3）；不是新两表入口。
+
+### 4.3 技能替换（用户 2026-12-24 决定，已执行 `7c15807`）
+
+- `skills/legal-fact-chronology/` 现在 = **case-fact-reader 83 文件逐字节副本**（`SKILL.md` name=case-fact-reader，`scripts/tables.py`、`runtime/` v2 等）；与 `design/llm-collaboration/case-fact-reader` 完全一致（有测试比对）。
+- 旧 v1.1.0 / fact-chronology-1.0 运行时（28 文件）**移到 `apps/server/vendor/legal-fact-chronology-v1/`**；`factChronologyBridge.ts` 的 `LEGAL_FACT_CHRONOLOGY_ROOT` 改指 vendor。目的：旧 `FactChronologyPanel`/旧 API 仍可用（旧 v1 流程），旧技能不再放 skills 根暴露；**旧面板未迁移到新两表**。
+- 新增 `apps/server/src/tests/caseFactSkillReplacement.test.ts` 3 项（skill 替换 / vendor v1 / 副本逐字节一致）。
+- 源交付台账原「不得替换 A 技能」的条目保留为历史审计，顶部已加「2026-12-24 后续决定」。
+
+### 4.4 主工作台隐藏接洽界面（`68a68ed`）
+
+- **⚠️ 入口接口位置未做**（重点提醒 A 侧）：
+  - 无主导航按钮、无案件详情页签、无案件列表动作；`TopBar.tsx` 只扩 viewMode 类型，没有按钮。
+  - 只有隐藏验收直链 `/?view=case-fact`（`App.tsx` 的 `case-fact` view 分支渲染 `CaseFactWorkbenchView`）。
+  - 首页 `TodayDashboard.tsx` 有**非可点**提示 `data-testid="case-fact-entry-hint"`，说明入口由 A 侧定。
+  - `CaseFactWorkbenchView` 用 iframe 嵌独立 B 应用，默认 `http://127.0.0.1:18090/`；页面可改服务地址（localStorage `litigation.caseFactWorkbenchUrl`）、可新窗口打开；页面文本提示未接真实工作台数据。
+  - `apps/web/src/caseFactWorkbench.ts`：常量/URL 归一化/`isCaseFactWorkbenchView`；`apps/web/src/caseFactWorkbenchEntry.test.ts`（2 项）。
+- **A 侧接手先看** `docs/handover/A_SIDE_HANDOFF_CASE_FACT_2026-12-24.md`，首段即「入口接口位置未做」。README 顶部也有。
+- A 侧还需决定：入口位置（主导航 / 案件页签 / 案件列表动作）、部署形态（独立端口 18090 vs 同源，D19）、真实 A 数据适配 `HttpWorkbenchProvider`（D18，未实现）、权限（D08）、真实模型网关（D15）、旧 FactChronologyPanel 的去留/改接、同案 A/B 互斥（D20 余项）。
+
+### 4.5 验证（本轮）
+
+- `pnpm build` exit 0；`pnpm test:all` exit 0：服务端 **659/659**、Web **130/130**、MCP 4/4、Python retainer 141/141、执行计算 1/1、module7 PASS（日志 `/private/tmp/m6-skillreplace-2026-12-24-logs/testall.log`）。
+- 迁入 `case-fact-workbench`：**173 tests OK**；`case-fact-reader` 根 tests：**14 tests OK**（用源 Python 3.9.6 venv：`/Users/zhou/Downloads/case fact/workbench-dev/venv/bin/python`；`PYTHONDONTWRITEBYTECODE=1`）。
+- `check_mvp_boundaries.py`：**PASS=6 SKIP=3 FAIL=0**（不伪造）。
+- 真 Chrome 隐藏页实测：隔离 3245 主服务 + 18090 迁入 B 应用；打开 `/?view=case-fact` iframe 成功载入「案件事实整理 · 人物关系表与案情大事记」；首页 `case-fact-entry-hint` 存在、无「案件事实整理」按钮；console/pageerror=0。截图 `/private/tmp/m6-casefact-ui-2026-12-24/`（已停隔离进程）。
+- 未做：真实 A/B 联调、真实模型、最新 B 前端完整点击回归等（源交付也明示）。
+
+## 5. 新对话先做什么
+
+1. 先 `git status -sb` / `git log -5`；本文件写前工作树应干净（本交接提交后）。
+2. 等用户：模块 5 新样例（2026-12-24）的 WPS/Word 目视与条款反馈；模块 6 的 A 侧入口决定。
+3. 不要擅自 push/tag/重启 3090；不要删除 `/private/tmp/*` 证据与旧样例目录；不要改 A 侧主工作台入口/命名位置（模块 4/6 入口均待 A 侧）。
+4. 如继续模块 6：先读 A 侧接手提示；未获 A 侧决定前不要实现真实 provider / 同源 / 改造旧 FactChronologyPanel。
+5. 如改模块 5 模板：重算 manifest sha256、同步测试与样例；旧 27 份 legacy 仍保留未改。
+
+## 6. 常用环境
+
+- 仓库：`/Users/zhou/Downloads/ds workstation/lianyue workstation/lianyue-lawyer-workbench-git`（cwd 的上一级工作区含 `模块5_3.4.2_最新样例_2026-12-24/`）。
+- Node/pnpm：`export PATH=/private/tmp/lianyue-m4-tools:/Users/zhou/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/bin:$PATH`（node v24.22.3 / pnpm 11.28.5；bundled python3 3.12.14 有 python-docx）。
+- Python 事实 workbench 测试需源 venv（3.9.6，fastapi 等）；不要用 bundled python 跑它（无 fastapi）。
+- 证据目录：模块 4 `/private/tmp/lianyue-m4-a3-residual-2026-12-24/`；模块 5 `/private/tmp/m5-fee-2026-12-24-logs/`、`/private/tmp/m5-auth-2026-12-24-logs/`、`/private/tmp/m5-342-ui-e2e-2026-12-24*`；模块 6 `/private/tmp/m6-casefact-2026-12-24-logs/`、`/private/tmp/m6-skillreplace-2026-12-24-logs/`、`/private/tmp/m6-casefact-ui-2026-12-24/`。
+- 样例：`/Users/zhou/Downloads/ds workstation/lianyue workstation/模块5_3.4.2_最新样例_2026-12-24/`（41 DOCX，包括 2 份仲裁阶段授权样例）。
+
+## 7. 关键文件目录
+
+- 模块 4：`apps/web/src/components/ContractReviewView.tsx`、`scripts/acceptance/ui-contract-a3-residual.mjs`、`docs/acceptance/2026-12-24/M4_A3_RESIDUAL_UI_WALKTHROUGH_2026-12-24.md`
+- 模块 5：`apps/server/vendor/litigation-retainer-generator/{generate_342.py,assets/templates-342/{fee-clauses.json,config.json,manifest.json,个人委托/2 授权委托书.docx,公司委托/2 民事授权委托书.docx}}`、`apps/server/src/retainer342Service.ts`、`apps/web/src/components/{CaseIntakeWizard.tsx,CaseIntakeFeeFields.tsx}`、`packages/shared/src/types.ts`、`apps/server/src/tests/retainer342.test.ts`
+- 模块 6：`design/llm-collaboration/`（app/skill/docs/audit）、`skills/legal-fact-chronology/`（新版）、`apps/server/vendor/legal-fact-chronology-v1/`（旧兼容）、`apps/web/src/caseFactWorkbench.ts`、`apps/web/src/components/CaseFactWorkbenchView.tsx`、`apps/web/src/caseFactWorkbenchEntry.test.ts`、`apps/web/src/components/TodayDashboard.tsx`（`case-fact-entry-hint`）、`docs/handover/A_SIDE_HANDOFF_CASE_FACT_2026-12-24.md`、`docs/architecture/CASE_FACT_MODULE_MIGRATION_AND_INTERFACE_2026-12-24.md`
