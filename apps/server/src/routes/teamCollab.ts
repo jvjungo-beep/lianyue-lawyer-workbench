@@ -65,6 +65,7 @@ import { LogBackupError } from '../modules/teamCollab/logBackup.js';
 import {
   createLogBackupPlan,
   getLogBackupJob,
+  listVerifiedBackupSources,
   startLogBackup,
   verifySelectedLogBackup
 } from '../modules/teamCollab/logBackupRuntime.js';
@@ -398,6 +399,7 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     const job = await startLogBackup(req.body);
     return reply.code(202).send({ job });
   }));
+  app.get('/api/team-collab/log-backups/verified-sources', async () => ({ sources: listVerifiedBackupSources() }));
   app.get<{ Params: { jobId: string } }>('/api/team-collab/log-backups/:jobId', async (req, reply) =>
     writeCaseLogs(reply, async () => {
       const job = await getLogBackupJob(req.params.jobId);

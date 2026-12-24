@@ -13,7 +13,8 @@ import {
   isCommittedOperation,
   newestLogVersion,
   newLogOperationId,
-  readRevisionConflict
+  readRevisionConflict,
+  verifiedBackupIdForCase
 } from '../caseLogRecovery';
 
 function textError(error: unknown): string {
@@ -114,7 +115,8 @@ export function CaseLogHistory({ caseId, log, scope, deletedVersion, onClose, on
       const result = await api.createLogRestorePreview(caseId, log.id, {
         sourceRevision,
         expectedRevision: latest.revision,
-        scope
+        scope,
+        ...(verifiedBackupIdForCase(caseId) ? { backupId: verifiedBackupIdForCase(caseId)! } : {})
       });
       setPreview(result.preview);
     } catch (err) {
