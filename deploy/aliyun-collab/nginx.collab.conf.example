@@ -1,0 +1,33 @@
+# TEMPLATE ONLY. Independent server block; not deployed.
+# Replace example.invalid and certificate paths during a separately approved deployment.
+# Do not add default_server, do not replace existing sites, and do not alter the existing 9443 service.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name collab.example.invalid;
+
+    ssl_certificate     /etc/nginx/private/collab.example.invalid.fullchain.pem;
+    ssl_certificate_key /etc/nginx/private/collab.example.invalid.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    client_max_body_size 2m;
+    access_log off; # Avoid request bodies, tokens, original WeChat IDs and business content in access logs.
+    error_log /var/log/nginx/collab.example.invalid.error.log warn;
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+    add_header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'" always;
+
+    location / {
+        proxy_pass http://127.0.0.1:8790;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Connection "";
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 60s;
+        proxy_request_buffering on;
+    }
+}
