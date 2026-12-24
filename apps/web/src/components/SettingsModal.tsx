@@ -147,11 +147,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
         unarchivedFolderPath: unarchivedFolder.trim()
       });
       onUpdated(updated);
+      const savedLawFirmKey = lawFirmKey.trim();
       setChatKey('');
       setVisionKey('');
       setLawFirmKey('');
       setMineruKey('');
-      onNotify('设置已保存；后续任务将使用新的模型与隐私策略');
+      if (savedLawFirmKey.length >= 32) {
+        try {
+          const existingCollab = await api.getCollabConfig();
+          const bound = await api.saveCollabConfig({
+            baseUrl: existingCollab.baseUrl || 'https://47.107.140.75:10443',
+            workspaceId: existingCollab.workspaceId || 'lianyue-pilot',
+            token: savedLawFirmKey
+          });
+          onNotify(`设置已保存；已用同一 Key 自动绑定云端协作身份：${bound.member.displayName}（${bound.member.role}）`);
+        } catch (collabErr) {
+          onNotify(`模型与 OCR 设置已保存；云端协作未自动绑定（${collabErr instanceof Error ? collabErr.message : String(collabErr)}）`);
+        }
+      } else {
+        onNotify('设置已保存；后续任务将使用新的模型与隐私策略');
+      }
     } catch (err) {
       onNotify(`保存失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -234,7 +249,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                         <h4 className="font-semibold text-[#17243a]">第一步：填写 API Key</h4>
                         <p className="text-[11px] text-slate-600 mt-0.5">
                           {showLawFirmSettings
-                            ? '填好后自动同时用于千问文本、图片视觉与扫描件 OCR，无需多处重复填写。'
+                            ? '填好后自动同时用于千问文本、图片视觉、扫描件 OCR 与阿里云协作日志鉴权，无需多处重复填写。'
                             : '填好大模型 Key 后，视觉模型与扫描件 OCR 默认自动沿用此 Key；如需单独指定可再覆盖。'}
                         </p>
                       </div>

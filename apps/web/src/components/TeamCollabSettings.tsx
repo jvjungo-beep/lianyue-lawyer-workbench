@@ -20,7 +20,7 @@ interface CollabConfigState {
 export const TeamCollabSettings: React.FC<TeamCollabSettingsProps> = ({ onNotify }) => {
   const [config, setConfig] = useState<CollabConfigState | null>(null);
   const [status, setStatus] = useState<CollabSyncStatus | null>(null);
-  const [baseUrl, setBaseUrl] = useState('');
+  const [baseUrl, setBaseUrl] = useState('https://47.107.140.75:10443');
   const [workspaceId, setWorkspaceId] = useState('lianyue-pilot');
   const [token, setToken] = useState('');
   const [saving, setSaving] = useState(false);
@@ -151,11 +151,11 @@ export const TeamCollabSettings: React.FC<TeamCollabSettingsProps> = ({ onNotify
               required
               value={token}
               onChange={(e) => setToken(e.target.value)}
-              placeholder={config?.hasToken ? '已保存（脱敏），输入新 Key 可更换' : '粘贴管理员签发的 clb_... 个人 Key'}
+              placeholder={config?.hasToken ? '已保存（脱敏），输入新 Key 可更换' : '粘贴 pro6000d 分配的个人 Key 或 clb_... Key'}
               className="field-control mt-1 w-full px-2.5 py-1.5 font-mono text-[11px]"
             />
             <p className="mt-1 text-[10px] text-slate-400">
-              仅写入本机私有文件 <code className="font-mono">~/.litigation-harness/team-collab/remote.json</code>（权限 0600），严禁放入坚果云或浏览器缓存。
+              已同步采用 <code className="font-mono">pro6000d</code> 同事 Key 列表的 SHA-256 哈希；在「模型与密钥」填入律所 Key 时也会自动完成此处绑定。密钥仅写入本机私有文件 <code className="font-mono">~/.litigation-harness/team-collab/remote.json</code>（权限 0600），严禁放入坚果云或浏览器缓存。
             </p>
           </label>
 

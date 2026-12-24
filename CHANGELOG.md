@@ -6,6 +6,12 @@
 
 ---
 
+## v0.162（2026-12-25）— 阿里云 `10443` 试点、`pro6000d` 纯哈希鉴权同步与单次填 Key 联动
+
+- **阿里云单机试点**：`47.107.140.75:10443`（复用有效 Let's Encrypt IP 证书，零改动 `443` / `9443` / `lyjvjun.com`）运行 `postgres:16-alpine` + `lianyue-collab-api:v0.161-pilot`，实测合计约 `76 MiB` 内存，全部 13 份迁移完成。
+- **同源纯哈希鉴权**：从 `pro6000d` 的 `/opt/vllm-gateway/keys.json` 仅提取 `SHA-256` 哈希（跳过 8 条测试/默认/短 Key），导入 91 名同事（90 active、1 disabled）至 `lianyue-pilot`，零明文落云；同一 Key 实测同时通过 `9443 /v1/models` 与 `10443 /whoami`。
+- **一次填 Key**：设置页「模型与密钥」填入 `lawFirmApiKey` 保存时自动探活并写入本机 `0600` 云端协作配置；`COLLAB_MODE=local` 仍保持默认。详见 [v0.162 交接](docs/handover/HANDOVER_v0.162.md)。
+
 ## v0.161（2026-12-24）— 五类文件夹标记、`_案件标识.md`、反向安全改名与能力凭证协作底座
 
 - **五类标记与 `_案件标识.md`（P1）**：新增 `packages/shared/src/caseFolderTag.ts` 支持 `【民事】【刑事】【法顾】【专项】【破产】`（正式扩展第 5 类 `bankruptcy`），新增 `_案件标识.md`（不可变 `portableCaseId` + 256 位随机 `caseShareKey`）及快速标记扫描、复制撞 ID 与冲突副本拦截。
