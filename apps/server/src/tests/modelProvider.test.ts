@@ -22,11 +22,11 @@ import {
   type ResolvedModelConfig
 } from '../modelProvider.js';
 
-function modelConfig(provider: ResolvedModelConfig['provider']): ResolvedModelConfig {
+function modelConfig(provider: ResolvedModelConfig['provider'], model?: string): ResolvedModelConfig {
   return {
     channel: 'chat',
     provider,
-    model: provider.startsWith('law-firm') ? 'qwen3.8-flash' : 'deepseek-flash',
+    model: model ?? (provider.startsWith('law-firm') ? 'hy4.1-flash' : 'deepseek-flash'),
     baseUrl: provider === 'law-firm-intranet' ? 'http://192.168.8.77:8000/v1' : 'https://api.deepseek.com',
     apiKey: 'test-only',
     isLocal: provider === 'law-firm-intranet',
@@ -34,39 +34,56 @@ function modelConfig(provider: ResolvedModelConfig['provider']): ResolvedModelCo
   };
 }
 
-test('律所内外网预设保留指定 OpenAI 与 Anthropic 地址', () => {
+test('律所内外网预设保留指定 OpenAI 与 Anthropic 地址，默认模型为 hy4.1-flash 且关闭思考', () => {
   assert.equal(LAW_FIRM_MODEL_PRESETS.length, 2);
   assert.deepEqual(getLawFirmModelPreset('law-firm-intranet'), {
     provider: 'law-firm-intranet',
     label: '律所模型－内网',
-    model: 'qwen3.8-flash',
+    model: 'hy4.1-flash',
     openAIBaseUrl: 'http://192.168.8.77:8000/v1',
     anthropicBaseUrl: 'http://192.168.8.77:8000',
     contextWindowTokens: 262144,
     maxOutputTokens: 16384,
-    defaultReasoningEffort: 'low'
+    defaultReasoningEffort: 'off'
   });
   assert.deepEqual(getLawFirmModelPreset('law-firm-extranet'), {
     provider: 'law-firm-extranet',
     label: '律所模型－外网',
-    model: 'qwen3.8-flash',
+    model: 'hy4.1-flash',
     openAIBaseUrl: 'https://47.107.140.75:9443/v1',
     anthropicBaseUrl: 'https://47.107.140.75:9443',
     contextWindowTokens: 262144,
     maxOutputTokens: 16384,
-    defaultReasoningEffort: 'low'
+    defaultReasoningEffort: 'off'
   });
 });
 
-test('律所 Qwen 默认 low，并为 low/medium/high 请求显式携带所选思考档位与最大输出', () => {
+test('律所 HY4.1 flash 默认关闭思考（no_think），高档走 high；旧 Qwen 仍兼容 low/medium/high 与 off', () => {
   for (const provider of ['law-firm-intranet', 'law-firm-extranet'] as const) {
     assert.deepEqual(getModelRequestDefaults(modelConfig(provider)), {
+      model: 'hy4.1-flash',
+      max_tokens: 16384,
+      chat_template_kwargs: { reasoning_effort: 'no_think' }
+    });
+    for (const reasoningEffort of ['off', 'low', 'medium'] as const) {
+      assert.deepEqual(getModelRequestDefaults({ ...modelConfig(provider), reasoningEffort }), {
+        model: 'hy4.1-flash',
+        max_tokens: 16384,
+        chat_template_kwargs: { reasoning_effort: 'no_think' }
+      });
+    }
+    assert.deepEqual(getModelRequestDefaults({ ...modelConfig(provider), reasoningEffort: 'high' }), {
+      model: 'hy4.1-flash',
+      max_tokens: 16384,
+      chat_template_kwargs: { reasoning_effort: 'high' }
+    });
+    assert.deepEqual(getModelRequestDefaults({ ...modelConfig(provider, 'qwen3.8-flash'), reasoningEffort: 'off' }), {
       model: 'qwen3.8-flash',
       max_tokens: 16384,
-      reasoning_effort: 'low'
+      chat_template_kwargs: { enable_thinking: false }
     });
     for (const reasoningEffort of ['low', 'medium', 'high'] as const) {
-      assert.deepEqual(getModelRequestDefaults({ ...modelConfig(provider), reasoningEffort }), {
+      assert.deepEqual(getModelRequestDefaults({ ...modelConfig(provider, 'qwen3.8-flash'), reasoningEffort }), {
         model: 'qwen3.8-flash',
         max_tokens: 16384,
         reasoning_effort: reasoningEffort
@@ -195,12 +212,31 @@ test('本地与内网模型映射为 dsh 的 litigation-local 路由并声明真
     runtimeConfig.chatProvider = external.provider;
     runtimeConfig.chatModel = external.model;
     runtimeConfig.chatBaseUrl = external.openAIBaseUrl;
+    runtimeConfig.qwenReasoningEffort = 'off';
+    assert.deepEqual(resolveDshRoutePlan(), {
+      provider: DSH_LOCAL_PROVIDER_ROUTE,
+      model: 'hy4.1-flash',
+      maxTokens: 16384,
+      localRoute: {
+        baseURL: external.openAIBaseUrl,
+        api: 'openai-completions',
+        input: ['text'],
+        apiKeyEnv: DSH_LOCAL_KEY_ENV,
+        contextWindow: 131072,
+        maxTokens: 16384,
+        reasoningEffort: 'off',
+        chatTemplateReasoning: { off: 'no_think', high: 'high' }
+      }
+    });
+
+    runtimeConfig.chatModel = 'qwen3.8-flash';
+    runtimeConfig.qwenReasoningEffort = 'low';
     assert.equal(resolveDshRoutePlan().localRoute?.api, 'openai-responses');
     assert.deepEqual(resolveDshRoutePlan().localRoute?.input, ['text', 'image']);
 
     runtimeConfig.chatModel = 'other-model';
     assert.deepEqual(resolveDshRoutePlan().localRoute?.input, ['text']);
-    runtimeConfig.chatModel = external.model;
+    runtimeConfig.chatModel = 'qwen3.8-flash';
     runtimeConfig.chatBaseUrl = 'http://127.0.0.1:11434/v1';
     assert.equal(resolveDshRoutePlan().localRoute?.api, 'openai-completions');
     assert.deepEqual(resolveDshRoutePlan().localRoute?.input, ['text']);
@@ -250,7 +286,7 @@ test('律所预设不会被 DeepSeek 环境变量拼接成错误通道，显式�
     fallbackModel: 'deepseek-flash',
     fallbackBaseUrl: 'https://api.deepseek.com'
   }), {
-    model: 'qwen3.8-flash',
+    model: 'hy4.1-flash',
     baseUrl: 'https://47.107.140.75:9443/v1'
   });
   assert.deepEqual(resolveInitialModelConnection({

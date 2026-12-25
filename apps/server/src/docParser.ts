@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import mammoth from 'mammoth';
 import { PDFDocument } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { getLawFirmModelPreset, isLawFirmModelProvider, type DocumentPage, type EvidenceLocatorType, type ParseMethod, type ParseStatus } from '@litigation/shared';
+import { getLawFirmModelPreset, isHy41FlashModel, isLawFirmModelProvider, type DocumentPage, type EvidenceLocatorType, type ParseMethod, type ParseStatus } from '@litigation/shared';
 import type { ResolvedModelConfig } from './modelProvider.js';
 import { runtimeConfig } from './config.js';
 import { createModelClient, describeActualModel, getModelRequestDefaults, resolveVisionModel } from './modelProvider.js';
@@ -231,7 +231,15 @@ async function requestLawFirmVisionResponses(
   userPrompt: string
 ): Promise<string> {
   const preset = getLawFirmModelPreset(visionModel.provider);
-  if (!preset) throw new Error('当前视觉模型不是律所 Qwen 预设');
+  if (!preset) throw new Error('当前视觉模型不是律所模型预设');
+  const effort = visionModel.reasoningEffort ?? preset.defaultReasoningEffort;
+  const reasoningBody = isHy41FlashModel(visionModel.model)
+    ? (effort === 'high'
+      ? { reasoning: { effort: 'high' } }
+      : { chat_template_kwargs: { reasoning_effort: 'no_think' } })
+    : (effort === 'off'
+      ? { chat_template_kwargs: { enable_thinking: false } }
+      : (effort ? { reasoning: { effort } } : {}));
   const response = await fetch(`${visionModel.baseUrl.replace(/\/$/, '')}/responses`, {
     method: 'POST',
     headers: {
@@ -241,7 +249,7 @@ async function requestLawFirmVisionResponses(
     body: JSON.stringify({
       model: visionModel.model,
       max_output_tokens: preset.maxOutputTokens,
-      ...(visionModel.reasoningEffort ? { reasoning: { effort: visionModel.reasoningEffort } } : {}),
+      ...reasoningBody,
       input: [
         { role: 'system', content: [{ type: 'input_text', text: systemPrompt }] },
         {

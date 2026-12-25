@@ -204,6 +204,29 @@ test('buildLegalPatchYaml 为 Qwen 声明思考档位、真实上下文窗口及
   assert.match(minimalYaml, /reasoning: high/);
   assert.match(minimalYaml, /reasoningEfforts:\n\s+low: low\n\s+medium: medium\n\s+high: high/);
 
+  // HY4.1 flash 关闭思考：通过 chat-template 下发 reasoning_effort=no_think
+  const hyPlan = {
+    provider: 'litigation-local',
+    model: 'hy4.1-flash',
+    maxTokens: 16384,
+    localRoute: {
+      baseURL: 'https://47.107.140.75:9443/v1',
+      api: 'openai-completions',
+      input: ['text'],
+      apiKeyEnv: 'LITIGATION_LOCAL_MODEL_API_KEY',
+      contextWindow: 262144,
+      maxTokens: 16384,
+      reasoningEffort: 'off',
+      chatTemplateReasoning: { off: 'no_think', high: 'high' }
+    }
+  } as const;
+  const hyYaml = buildLegalPatchYaml(caseId, hyPlan);
+  assert.match(hyYaml, /id: "hy4\.1-flash"/);
+  assert.match(hyYaml, /reasoning: off/);
+  assert.match(hyYaml, /thinkingFormat: chat-template/);
+  assert.match(hyYaml, /chatTemplateKwargs:\n\s+reasoning_effort:\n\s+\$var: thinking\.effort/);
+  assert.match(hyYaml, /reasoningEfforts:\n\s+off: no_think\n\s+high: high/);
+
   // MCP 注入与人设补丁不受本地路由影响
   assert.match(localYaml, /litigation-legal-mcp/);
   assert.match(localYaml, /system-prompt/);

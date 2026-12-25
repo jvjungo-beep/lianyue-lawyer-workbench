@@ -1,5 +1,5 @@
 import OpenAI from 'openai';
-import { getLawFirmModelPreset, isLawFirmModelProvider, type ModelProviderKind, type QwenReasoningEffort } from '@litigation/shared';
+import { getLawFirmModelPreset, isHy41FlashModel, isLawFirmModelProvider, type ModelProviderKind, type QwenReasoningEffort } from '@litigation/shared';
 import { getEffectiveChatApiKey, runtimeConfig } from './config.js';
 import { isLoopbackHostname } from './localApiGuard.js';
 
@@ -88,14 +88,32 @@ export function createModelClient(config: ResolvedModelConfig): OpenAI {
 export function getModelRequestDefaults(config: ResolvedModelConfig): {
   model: string;
   max_tokens?: number;
-  reasoning_effort?: QwenReasoningEffort;
+  reasoning_effort?: Exclude<QwenReasoningEffort, 'off'>;
+  chat_template_kwargs?: { reasoning_effort?: 'no_think' | 'high'; enable_thinking?: boolean };
 } {
   const preset = getLawFirmModelPreset(config.provider);
+  if (!preset) return { model: config.model };
+  const effort = config.reasoningEffort ?? preset.defaultReasoningEffort;
+  if (isHy41FlashModel(config.model)) {
+    return {
+      model: config.model,
+      max_tokens: preset.maxOutputTokens,
+      chat_template_kwargs: {
+        reasoning_effort: effort === 'high' ? 'high' : 'no_think'
+      }
+    };
+  }
+  if (effort === 'off') {
+    return {
+      model: config.model,
+      max_tokens: preset.maxOutputTokens,
+      chat_template_kwargs: { enable_thinking: false }
+    };
+  }
   return {
     model: config.model,
-    ...(preset
-      ? { max_tokens: preset.maxOutputTokens, reasoning_effort: config.reasoningEffort ?? preset.defaultReasoningEffort }
-      : {})
+    max_tokens: preset.maxOutputTokens,
+    reasoning_effort: effort
   };
 }
 
@@ -127,8 +145,10 @@ export interface DshRoutePlan {
     apiKeyEnv: string;
     contextWindow: number;
     maxTokens: number;
-    /** pi-ai provider 默认档位；模型同时声明 low/medium/high 映射。 */
+    /** pi-ai provider 默认档位；模型同时声明映射。 */
     reasoningEffort?: QwenReasoningEffort;
+    /** HY4.1 flash 等模板控制思考的模型，通过 chat_template_kwargs.reasoning_effort 下发。 */
+    chatTemplateReasoning?: { off: string; high: string };
   };
 }
 
@@ -165,10 +185,30 @@ export function resolveDshRoutePlan(): DshRoutePlan {
   }
   const preset = getLawFirmModelPreset(chat.provider);
   const maxTokens = preset?.maxOutputTokens ?? 8192;
-  // 这个网关的 Completions 会丢弃图片，Responses 已用带唯一标识的图片验收。
+  const hy41 = isHy41FlashModel(chat.model);
+  if (hy41) {
+    const hyEffort: QwenReasoningEffort = chat.reasoningEffort === 'high' ? 'high' : 'off';
+    return {
+      provider: DSH_LOCAL_PROVIDER_ROUTE,
+      model: chat.model,
+      maxTokens,
+      localRoute: {
+        baseURL: chat.baseUrl,
+        api: 'openai-completions',
+        input: ['text'],
+        apiKeyEnv: DSH_LOCAL_KEY_ENV,
+        contextWindow: runtimeConfig.chatContextWindow,
+        maxTokens,
+        reasoningEffort: hyEffort,
+        chatTemplateReasoning: { off: 'no_think', high: 'high' }
+      }
+    };
+  }
+  // 兼容旧千问外网网关：Responses 支持原图输入；但当显式关闭思考时需走 completions 的模板开关。
   const supportsResponsesImages = preset?.provider === 'law-firm-extranet'
     && chat.baseUrl === preset.openAIBaseUrl
-    && chat.model === preset.model;
+    && chat.model === 'qwen3.8-flash'
+    && chat.reasoningEffort !== 'off';
   return {
     provider: DSH_LOCAL_PROVIDER_ROUTE,
     model: chat.model,

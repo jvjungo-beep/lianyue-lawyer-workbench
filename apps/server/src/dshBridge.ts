@@ -167,12 +167,32 @@ export function resolveDshLaunch(workspaceRoot: string = WORKSPACE_ROOT): { comm
 function buildLocalRouteSection(plan: DshRoutePlan, insert = false): string {
   if (!plan.localRoute) return '';
   const declaration = insert ? '  name: "@deepseek-ai/dsh-llm-pi-ai"\n' : '';
-  const reasoningProfile = plan.localRoute.reasoningEffort
-    ? `        reasoning: ${plan.localRoute.reasoningEffort}\n`
+  const effort = plan.localRoute.reasoningEffort;
+  const chatTemplate = plan.localRoute.chatTemplateReasoning;
+  const reasoningProfile = effort
+    ? `        reasoning: ${effort}\n`
     : '';
-  const reasoningModel = plan.localRoute.reasoningEffort
-    ? `            reasoningEfforts:\n${QWEN_REASONING_EFFORTS.map((effort) => `              ${effort}: ${effort}`).join('\n')}\n`
-    : '';
+  let compatSection = '';
+  let reasoningModel = '';
+  if (chatTemplate) {
+    compatSection = [
+      '        compat:',
+      '          thinkingFormat: chat-template',
+      '          chatTemplateKwargs:',
+      '            reasoning_effort:',
+      '              $var: thinking.effort'
+    ].join('\n') + '\n';
+    reasoningModel = [
+      '            reasoningEfforts:',
+      `              off: ${chatTemplate.off}`,
+      `              high: ${chatTemplate.high}`
+    ].join('\n') + '\n';
+  } else if (effort === 'off') {
+    compatSection = '        compat:\n          thinkingFormat: qwen-chat-template\n';
+    reasoningModel = `            reasoningEfforts:\n              off:\n${QWEN_REASONING_EFFORTS.filter((item) => item !== 'off').map((item) => `              ${item}: ${item}`).join('\n')}\n`;
+  } else if (effort) {
+    reasoningModel = `            reasoningEfforts:\n${QWEN_REASONING_EFFORTS.filter((item) => item !== 'off').map((item) => `              ${item}: ${item}`).join('\n')}\n`;
+  }
   const row = `- id: llm-pi-ai
 ${declaration}  config:
     providers:
@@ -182,7 +202,7 @@ ${declaration}  config:
         api: ${plan.localRoute.api}
         apiKeyEnv: ${JSON.stringify(plan.localRoute.apiKeyEnv)}
         defaultContextWindow: ${plan.localRoute.contextWindow}
-${reasoningProfile}        models:
+${reasoningProfile}${compatSection}        models:
           - id: ${JSON.stringify(plan.model)}
             contextWindow: ${plan.localRoute.contextWindow}
             maxTokens: ${plan.localRoute.maxTokens}
@@ -326,6 +346,7 @@ function dshRouteKey(plan: DshRoutePlan, apiKey: string): string {
     plan.localRoute?.input.join(',') ?? '',
     plan.localRoute?.contextWindow ?? 0,
     plan.localRoute?.reasoningEffort ?? '',
+    plan.localRoute?.chatTemplateReasoning ? `${plan.localRoute.chatTemplateReasoning.off}:${plan.localRoute.chatTemplateReasoning.high}` : '',
     apiKey
   ].join('|');
 }

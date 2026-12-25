@@ -87,7 +87,7 @@ test('Responses vision output extracts final text and ignores reasoning blocks',
 });
 
 test('律所视觉 Responses 请求携带工作台选定的思考档位', async () => {
-  const requests: Array<{ reasoning?: { effort?: string }; max_output_tokens?: number }> = [];
+  const requests: Array<{ reasoning?: { effort?: string }; chat_template_kwargs?: Record<string, unknown>; max_output_tokens?: number }> = [];
   const model = http.createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -122,6 +122,16 @@ test('律所视觉 Responses 请求携带工作台选定的思考档位', async 
     assert.equal(requests.length, 1);
     assert.deepEqual(requests[0].reasoning, { effort: 'high' });
     assert.equal(requests[0].max_output_tokens, 16384);
+
+    runtimeConfig.visionModel = 'hy4.1-flash';
+    runtimeConfig.qwenReasoningEffort = 'off';
+    const hyParsed = await parseDocumentFile({
+      absPath: filePath, fileName: 'synthetic.png', ext: '.png', mimeType: 'image/png', cacheDir: testDir
+    });
+    assert.equal(hyParsed.pages[0].text, '合成图片文字');
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].reasoning, undefined);
+    assert.deepEqual(requests[1].chat_template_kwargs, { reasoning_effort: 'no_think' });
   } finally {
     Object.assign(runtimeConfig, snapshot);
     fs.rmSync(testDir, { recursive: true, force: true });

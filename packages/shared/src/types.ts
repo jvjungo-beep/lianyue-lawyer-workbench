@@ -256,7 +256,7 @@ export interface ChatMessageRecord {
 }
 
 export type ModelProviderKind = 'deepseek' | 'openai-compatible' | 'law-firm-intranet' | 'law-firm-extranet';
-export type QwenReasoningEffort = 'low' | 'medium' | 'high';
+export type QwenReasoningEffort = 'off' | 'low' | 'medium' | 'high';
 
 export interface RuntimeSettingsPublic {
   // Legacy DeepSeek fields retained for existing clients.

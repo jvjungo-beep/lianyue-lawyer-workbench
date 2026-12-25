@@ -229,7 +229,7 @@ function normalizeQwenReasoningEffort(value: unknown): QwenReasoningEffort | und
 const initialQwenReasoningEffort =
   normalizeQwenReasoningEffort(overrides.qwenReasoningEffort) ??
   normalizeQwenReasoningEffort(process.env.QWEN_REASONING_EFFORT) ??
-  'low';
+  'off';
 
 export const runtimeConfig: RuntimeConfig = {
   port: Number(process.env.PORT || 3090),

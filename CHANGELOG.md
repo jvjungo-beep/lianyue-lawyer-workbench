@@ -6,6 +6,12 @@
 
 ---
 
+## v0.164（2026-12-25）— 律所默认模型切换为 `hy4.1-flash` 并默认关闭思考（`no_think`）
+
+- **模型预设与默认档位切换**：`LAW_FIRM_MODEL_PRESETS`（内外网）默认模型更新为 `hy4.1-flash`，新增思考档位 `'off'` 并设为默认；设置页默认模型与下拉菜单同步支持「关闭思考（HY4.1 flash 默认，推荐）」。
+- **全链路关闭思考协议对齐**：实测确认 `hy4.1-flash` 网关仅接受 `chat_template_kwargs: { reasoning_effort: "no_think" | "high" }` 控制思考；直连 `getModelRequestDefaults`、视觉 `/v1/responses`（`docParser.ts`）与 `dsh`（`dshBridge.ts` 经 `pi-ai` `compat.thinkingFormat: chat-template` + `chatTemplateKwargs`）已全链路对齐，存量 `low`/`medium` 对 `hy4.1-flash` 自动兜底为 `no_think` 防 400。
+- **验证**：实测网关直连、视觉红图 `/v1/responses`（返回「红色」）与真实 `dsh` 内核均为 `reasoning_tokens: 0`；`pnpm build` exit 0、`pnpm test:all` **1,258/1,258 + module7 PASS**，本机设置已切换并重启 3090。详见 [v0.164 交接](docs/handover/HANDOVER_v0.164.md)。
+
 ## v0.163（2026-12-25）— 合并 PR #11（B 侧模块 4/5/6/7 整合）与主线收口修复
 
 - **B 侧模块 4/5/6/7 正式合入 `main`（PR #11 / `09f4808`）**：

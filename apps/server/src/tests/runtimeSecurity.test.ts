@@ -108,7 +108,7 @@ test('设置 PATCH 严格拒绝未知字段、错误类型和非法候选，内�
     { chatProvider: 'unknown-provider' },
     { chatModel: 'should-not-apply', mineruTier: 'invalid' },
     { chatContextWindow: 8000 },
-    { qwenReasoningEffort: 'off' },
+    { qwenReasoningEffort: 'none' },
     { qwenReasoningEffort: 'invalid' },
     { qwenReasoningEffort: 1 },
     { allowCloudModels: 'false' }
