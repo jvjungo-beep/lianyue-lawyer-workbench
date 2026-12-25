@@ -5,10 +5,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   LITIGATION_TEMPLATES,
+  QWEN_REASONING_EFFORTS,
   type CaseDocument,
   type ChatMessageChannel,
   type ChatMessageRecord,
-  type ChatPendingApprovalSummary
+  type ChatPendingApprovalSummary,
+  type QwenReasoningEffort
 } from '@litigation/shared';
 import {
   expandHome,
@@ -488,7 +490,11 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       skillId?: string;
       referencedDocIds?: string[];
       externalReferences?: string[];
+      reasoningEffort?: QwenReasoningEffort;
     };
+    const requestedEffort = QWEN_REASONING_EFFORTS.includes(body.reasoningEffort as QwenReasoningEffort)
+      ? body.reasoningEffort
+      : undefined;
     const userText = (body.message || '').trim();
     if (!userText) return reply.code(400).send({ error: '消息不能为空' });
     const channel: ChatMessageChannel = body.channel === 'todos_logs' ? 'todos_logs' : 'assistant';
@@ -564,6 +570,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
         skillId: body.skillId,
         referencedDocIds: body.referencedDocIds,
         externalReferences: body.externalReferences,
+        reasoningEffort: requestedEffort,
         callbacks: {
           onStatus: (message) => sendSse('status', { message }),
           onHeartbeat: (heartbeat) => sendSse('heartbeat', heartbeat),

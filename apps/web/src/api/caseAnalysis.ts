@@ -10,7 +10,8 @@ import type {
   RejectedProfileCandidate,
   CriminalReviewOcrResult,
   CriminalReviewPreflight,
-  CriminalReviewStatusResult
+  CriminalReviewStatusResult,
+  QwenReasoningEffort
 } from '@litigation/shared';
 import { req } from './client';
 
@@ -159,17 +160,17 @@ export const caseAnalysisApi = {
     req<CriminalReviewPreflight>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/preflight`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceRelativePaths })
     }),
-  startCriminalReview: (caseId: string, sourceRelativePaths: string[], selectedReadablePaths?: string[]) =>
+  startCriminalReview: (caseId: string, sourceRelativePaths: string[], selectedReadablePaths?: string[], reasoningEffort?: QwenReasoningEffort) =>
     req<CriminalReviewStatusResult>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/start`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceRelativePaths, selectedReadablePaths })
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceRelativePaths, selectedReadablePaths, ...(reasoningEffort ? { reasoningEffort } : {}) })
     }),
   getCriminalReviewStatus: (caseId: string) =>
     req<CriminalReviewStatusResult>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/status`),
   cancelCriminalReview: (caseId: string) =>
     req<CriminalReviewStatusResult>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/cancel`, { method: 'POST' }),
-  resumeCriminalReview: (caseId: string, runId?: string) =>
+  resumeCriminalReview: (caseId: string, runId?: string, reasoningEffort?: QwenReasoningEffort) =>
     req<CriminalReviewStatusResult>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/resume`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runId })
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runId, ...(reasoningEffort ? { reasoningEffort } : {}) })
     }),
   abandonCriminalReview: (caseId: string, runId?: string) =>
     req<CriminalReviewStatusResult>(`/api/cases/${encodeURIComponent(caseId)}/criminal-review/abandon`, {

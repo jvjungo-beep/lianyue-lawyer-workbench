@@ -2,6 +2,8 @@
 
 > **强制协作规则**：本项目采用增量交接制度。任何 Agent 或开发者每完成一轮有效迭代，都必须在本目录新增对应版本的 `HANDOVER_vX.Y.md`，并在下表登记，确保后续接手者无需翻看历史聊天记录即可完整理解设计思路、踩坑约束与当前状态。
 >
+> **v0.165 正式发布（2026-12-25；全部任务超时放宽至 30 分钟 + 4 处就地「深度思考」开关与场景默认值，1260 项全测 + module7 PASS）**：[HANDOVER_v0.165.md](HANDOVER_v0.165.md)
+>
 > **v0.164 正式发布（2026-12-25；律所默认模型统一切换为 `hy4.1-flash` 并默认关闭思考 `no_think`，直连/视觉/dsh 全链路实测通过，1258 项全测 + module7 PASS）**：[HANDOVER_v0.164.md](HANDOVER_v0.164.md)
 >
 > **v0.163 正式发布（2026-12-25；合并 PR #11 接入 B 侧模块 4/5/6/7，移除首页开发提示框、恢复微信全量 `skills/` 注入并修复 macOS Python 3.9 兼容，1258 项全测 + module7 PASS）**：[HANDOVER_v0.163.md](HANDOVER_v0.163.md) · B 侧历史整合细节见 [HANDOVER_NEXT_CHAT_2026-12-25_V0162.md](HANDOVER_NEXT_CHAT_2026-12-25_V0162.md)
@@ -93,6 +95,7 @@
 
 | 版本 | 日期 | 摘要 | 文档链接 |
 | :--- | :--- | :--- | :--- |
+| **v0.165** | 2026-12-25 | 全部模型/智能体/HTTP 任务超时统一放宽至 30 分钟；在单案对话、刑事阅卷、合同审查、法律文书起草 4 处新增就地「深度思考」开关与场景默认值（日常默认关闭，刑事阅卷/复杂合同深度审查/复杂文书起草默认高档）；`1,260/1,260` 全测 + module7 PASS。 | [HANDOVER_v0.165.md](HANDOVER_v0.165.md) |
 | **v0.164** | 2026-12-25 | 律所内外网预设与本机后台配置统一切换为 `hy4.1-flash` 并默认关闭思考（`off` → `chat_template_kwargs.reasoning_effort = "no_think"`），覆盖直连、视觉 `/responses`、dsh 网页办案/工作流/微信主 Agent 与设置页；实测 `reasoning_tokens: 0`，`1,258/1,258` 全测 + module7 PASS。 | [HANDOVER_v0.164.md](HANDOVER_v0.164.md) |
 | **v0.163** | 2026-12-25 | 合并 PR #11（B 侧模块 4/5/6/7 整合至 `main`），移除首页两条常驻开发提示框、恢复微信 Agent 全量 `skills/` 注入、修复 macOS Python 3.9 `hashlib.file_digest` 兼容并清理文档 WIP 声明；`1,258/1,258` 全测 + module7 PASS。 | [HANDOVER_v0.163.md](HANDOVER_v0.163.md) |
 | **v0.162** | 2026-12-25 | 阿里云 `10443` 单机试点上线、`pro6000d` 91 名同事 Key 纯 SHA-256 哈希同步（停用账号同步 401）、设置页一次填入律所 Key 自动绑定云端协作身份；默认保持 `COLLAB_MODE=local`。 | [HANDOVER_v0.162.md](HANDOVER_v0.162.md) |

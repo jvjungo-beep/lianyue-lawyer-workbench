@@ -7,6 +7,7 @@ import type {
   ChatMessageRecord,
   ChatThreadRecord,
   CriminalReviewOperationView,
+  QwenReasoningEffort,
   RuntimeSettingsPublic,
   IncrementalScanStatus,
   SkillInfo
@@ -676,7 +677,13 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSendChat = async (text: string, referencedDocIds: string[], skillOverride?: string, threadId?: string) => {
+  const handleSendChat = async (
+    text: string,
+    referencedDocIds: string[],
+    skillOverride?: string,
+    threadId?: string,
+    reasoningEffort?: QwenReasoningEffort
+  ) => {
     if (threadSwitchingRef.current) await threadSwitchingRef.current;
     if (!currentCaseId || isStreaming || threadMutationRef.current) return;
     const activation = threadRequest(currentCaseId, threadId || activeThreadRef.current);
@@ -714,7 +721,14 @@ export const App: React.FC = () => {
     try {
       await api.streamChat(
         caseId,
-        { message: text, threadId: sendingThreadId, skillId: effectiveSkillId, referencedDocIds, externalReferences },
+        {
+          message: text,
+          threadId: sendingThreadId,
+          skillId: effectiveSkillId,
+          referencedDocIds,
+          externalReferences,
+          ...(reasoningEffort ? { reasoningEffort } : {})
+        },
         {
           onStart: (taskId) => { if (isCurrentRequest()) setActiveTaskId(taskId); },
           onStatus: (s) => { if (isCurrentRequest()) setStreamingStatus(s); },
@@ -809,7 +823,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleStartReadableCriminalReview = async () => {
+  const handleStartReadableCriminalReview = async (reasoningEffort: QwenReasoningEffort = 'high') => {
     if (!currentCaseId) return;
     const caseId = currentCaseId;
     const req = caseRequest(caseId);
@@ -824,7 +838,7 @@ export const App: React.FC = () => {
     reviewCompletedRef.current = null;
     setReviewOperation({ status: 'running', preflight, message: '正在冻结所选文件与 SHA 快照…' });
     try {
-      const result = await api.startCriminalReview(caseId, paths, readable);
+      const result = await api.startCriminalReview(caseId, paths, readable, reasoningEffort);
       if (!req.isCurrent()) return;
       const run = result.run;
       if (!run) throw new Error('阅卷批次未返回运行记录');
@@ -904,7 +918,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleResumeCriminalReview = async () => {
+  const handleResumeCriminalReview = async (reasoningEffort: QwenReasoningEffort = 'high') => {
     if (!currentCaseId || !reviewOperation.runId) return;
     const caseId = currentCaseId;
     const req = caseRequest(caseId);
@@ -912,7 +926,7 @@ export const App: React.FC = () => {
     reviewCompletedRef.current = null;
     setReviewOperation((previous) => ({ ...previous, status: 'running', message: '正在从已保存检查点续阅…', error: undefined }));
     try {
-      const result = await api.resumeCriminalReview(caseId, reviewOperation.runId);
+      const result = await api.resumeCriminalReview(caseId, reviewOperation.runId, reasoningEffort);
       if (!req.isCurrent()) return;
       const run = result.run;
       if (!run) throw new Error('未找到可续阅批次');
@@ -1181,7 +1195,7 @@ export const App: React.FC = () => {
     setIntakeWizardOpen(true);
   };
 
-  const handleCaseCommand = async (text: string, options?: { referencedDocIds?: string[] }) => {
+  const handleCaseCommand = async (text: string, options?: { referencedDocIds?: string[]; reasoningEffort?: QwenReasoningEffort }) => {
     if (threadSwitchingRef.current) await threadSwitchingRef.current;
     if (!currentCaseId || isStreaming || threadMutationRef.current) return;
     const caseId = currentCaseId;
@@ -1255,7 +1269,7 @@ export const App: React.FC = () => {
         : skillId === 'doc-deep-read' && selectedDocId
           ? [selectedDocId]
           : [];
-      await handleSendChat(text, refs, skillId, commandThreadId);
+      await handleSendChat(text, refs, skillId, commandThreadId, options?.reasoningEffort);
     } catch (err) {
       if (request.isCurrent()) notify(`指令办理失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {

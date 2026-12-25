@@ -74,6 +74,8 @@ function Editor({
   const [personal, setPersonal] = useState<string[]>([]);
   const [referenceDirty, setReferenceDirty] = useState(false);
   const [personalDirty, setPersonalDirty] = useState(false);
+  const [composeDeepThinking, setComposeDeepThinking] = useState(true);
+  const [rewriteDeepThinking, setRewriteDeepThinking] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const saveSession = useRef<LetterSaveSession>({ id: crypto.randomUUID(), version: 0, last: d });
   const queue = useRef(Promise.resolve()),
@@ -255,9 +257,14 @@ function Editor({
     )
       return;
     run('模型处理中', async () => {
+      const effort = mode === 'compose'
+        ? (composeDeepThinking ? 'high' : 'off')
+        : mode === 'rewrite'
+          ? (rewriteDeepThinking ? 'high' : 'off')
+          : 'off';
       await runRevisionOperation(
         aiOperation.current,
-        () => service.assist(mode, text, mode === 'rewrite' ? question : '', [...styles, ...personal]),
+        () => service.assist(mode, text, mode === 'rewrite' ? question : '', [...styles, ...personal], effort),
         (r) => {
           if (mode === 'extract') {
             setAnalysis(r.text);
@@ -663,6 +670,17 @@ function Editor({
                     </button>
                   </div>
                 )}
+                {!d.body && (
+                  <label className="lw-confirm">
+                    <input
+                      type="checkbox"
+                      data-testid="letter-compose-deep-thinking"
+                      checked={composeDeepThinking}
+                      onChange={(e) => setComposeDeepThinking(e.target.checked)}
+                    />{' '}
+                    AI 起草开启深度思考（高，复杂文书默认开启）
+                  </label>
+                )}
               </>
             ) : (
               <>
@@ -697,6 +715,15 @@ function Editor({
                   }}
                   placeholder="把催告语气调得温和一些，保留原金额和期限。"
                 />
+                <label className="lw-confirm">
+                  <input
+                    type="checkbox"
+                    data-testid="letter-rewrite-deep-thinking"
+                    checked={rewriteDeepThinking}
+                    onChange={(e) => setRewriteDeepThinking(e.target.checked)}
+                  />{' '}
+                  修改建议开启深度思考（高）
+                </label>
                 <button
                   className="lw-primary"
                   disabled={!question.trim() || !d.body.trim()}

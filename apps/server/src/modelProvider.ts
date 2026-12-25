@@ -5,6 +5,9 @@ import { isLoopbackHostname } from './localApiGuard.js';
 
 export type ModelChannel = 'chat' | 'vision';
 
+/** 所有长耗时模型与智能体任务的统一超时上限（30 分钟）。 */
+export const MODEL_TASK_TIMEOUT_MS = 30 * 60 * 1000;
+
 export interface ResolvedModelConfig {
   channel: ModelChannel;
   provider: ModelProviderKind;
@@ -42,7 +45,7 @@ function assertPrivacyAllowed(config: ResolvedModelConfig): void {
   }
 }
 
-export function resolveChatModel(): ResolvedModelConfig {
+export function resolveChatModel(effortOverride?: QwenReasoningEffort): ResolvedModelConfig {
   const provider = runtimeConfig.chatProvider;
   const config: ResolvedModelConfig = {
     channel: 'chat',
@@ -52,7 +55,7 @@ export function resolveChatModel(): ResolvedModelConfig {
     apiKey: getEffectiveChatApiKey({ ...runtimeConfig, chatProvider: provider }),
     isLocal: isLocalEndpoint(runtimeConfig.chatBaseUrl),
     label: providerLabel(provider, 'chat'),
-    ...(getLawFirmModelPreset(provider) ? { reasoningEffort: runtimeConfig.qwenReasoningEffort } : {})
+    ...(getLawFirmModelPreset(provider) ? { reasoningEffort: effortOverride ?? runtimeConfig.qwenReasoningEffort } : {})
   };
   assertPrivacyAllowed(config);
   return config;
@@ -81,7 +84,8 @@ export function createModelClient(config: ResolvedModelConfig): OpenAI {
   if (!config.baseUrl.trim()) throw new Error(`${config.label}尚未填写接口地址`);
   return new OpenAI({
     apiKey: config.apiKey || 'local-no-key',
-    baseURL: config.baseUrl
+    baseURL: config.baseUrl,
+    timeout: MODEL_TASK_TIMEOUT_MS
   });
 }
 
@@ -175,8 +179,8 @@ export function isOfficialDeepSeekBaseUrl(baseUrl: string): boolean {
   }
 }
 
-export function resolveDshRoutePlan(): DshRoutePlan {
-  const chat = resolveChatModel();
+export function resolveDshRoutePlan(effortOverride?: QwenReasoningEffort): DshRoutePlan {
+  const chat = resolveChatModel(effortOverride);
   // The built-in adapter is exclusively for the exact official DeepSeek origin.
   // A custom address (including a DeepSeek-labelled local proxy) must retain its
   // exact URL through pi-ai instead of silently sending data to the cloud.

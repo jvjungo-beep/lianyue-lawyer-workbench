@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AtSign, FileText, Loader2, Send, Trash2, X } from 'lucide-react';
-import type { CaseDocument, CriminalReviewOperationView } from '@litigation/shared';
+import { AtSign, Brain, FileText, Loader2, Send, Trash2, X } from 'lucide-react';
+import type { CaseDocument, CriminalReviewOperationView, QwenReasoningEffort } from '@litigation/shared';
 import type { ExternalFileRef } from '../externalFileRefs';
 import { CASE_QUICK_COMMANDS } from '../caseWorkspace';
 import { CriminalReviewPanel } from './CriminalReviewPanel';
 
 export const CaseCommandBar: React.FC<{
   caseId: string;
-  onCommand: (text: string, options?: { referencedDocIds?: string[] }) => Promise<void>;
+  onCommand: (text: string, options?: { referencedDocIds?: string[]; reasoningEffort?: QwenReasoningEffort }) => Promise<void>;
   selectedDoc?: CaseDocument | null;
   externalRefs?: ExternalFileRef[];
   onReferenceFiles?: (files: File[], transfer: DataTransfer) => void;
@@ -22,11 +22,11 @@ export const CaseCommandBar: React.FC<{
   onRunCriminalReview?: () => Promise<void>;
   onRemoveReviewFile?: (path: string) => void;
   onClearReviewFiles?: () => void;
-  onStartReadableCriminalReview?: () => Promise<void>;
+  onStartReadableCriminalReview?: (reasoningEffort?: QwenReasoningEffort) => Promise<void>;
   onConfirmCriminalReviewOcr?: (paths: string[], retryFailed?: boolean) => Promise<void>;
   onCancelCriminalReview?: () => Promise<void>;
   onAbandonCriminalReview?: () => Promise<void>;
-  onResumeCriminalReview?: () => Promise<void>;
+  onResumeCriminalReview?: (reasoningEffort?: QwenReasoningEffort) => Promise<void>;
 }> = ({
   caseId,
   onCommand,
@@ -57,6 +57,7 @@ export const CaseCommandBar: React.FC<{
   const [clearError, setClearError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [attachDoc, setAttachDoc] = useState(false);
+  const [deepThinking, setDeepThinking] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const commandSequence = useRef(0);
   const reviewBusy = ['preflight', 'ocr', 'running'].includes(reviewOperation?.status || 'idle');
@@ -83,7 +84,8 @@ export const CaseCommandBar: React.FC<{
     setRunning(true);
     try {
       const refs = attachDoc && selectedDoc ? [selectedDoc.id] : [];
-      await onCommand(text, refs.length ? { referencedDocIds: refs } : undefined);
+      const reasoningEffort: QwenReasoningEffort = deepThinking ? 'high' : 'off';
+      await onCommand(text, { ...(refs.length ? { referencedDocIds: refs } : {}), reasoningEffort });
       if (sequence !== commandSequence.current) return;
       setInput('');
       setAttachDoc(false);
@@ -178,6 +180,22 @@ export const CaseCommandBar: React.FC<{
               {attachDoc ? '已引用当前文件' : '引用当前文件'}
             </button>
           )}
+          <button
+            type="button"
+            data-testid="chat-deep-thinking-toggle"
+            aria-pressed={deepThinking}
+            disabled={running || reviewBusy}
+            onClick={() => setDeepThinking((value) => !value)}
+            title="默认关闭思考以快速响应；推演复杂策略或核对疑难证据时可开启深度思考（高）"
+            className={`flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs transition-colors disabled:opacity-40 cursor-pointer ${
+              deepThinking
+                ? 'border-[#e2bdc8] bg-[#f9edf0] font-medium text-[#9f1e3a]'
+                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+            }`}
+          >
+            <Brain className="h-3.5 w-3.5" />
+            深度思考：{deepThinking ? '高' : '关'}
+          </button>
           {messageCount > 0 && onClearChat && !hideClearButton && (
             confirmClearChat ? (
               <span className="ml-auto flex items-center gap-1.5 text-xs">

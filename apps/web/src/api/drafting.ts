@@ -1,6 +1,7 @@
 import {styleApi} from './personalStyle';
 import { styleInstruction } from '../referenceStyle';
 import { req, reqBlob } from './client';
+import type { QwenReasoningEffort } from '@litigation/shared';
 import type { Letter } from '../drafting';
 export type Entry = { id: string; version: number; title: string; time: string };
 const base = '/api/drafting/';
@@ -30,6 +31,7 @@ export const draftingApi = {
     text: string,
     instruction: string,
     styles: string[] = [],
+    reasoningEffort?: QwenReasoningEffort,
   ) => {
     let prompt = styleInstruction(mode, instruction, styles);
     const custom = styles.filter((x) => x.startsWith('个人偏好｜')).map((x) => x.slice(5));
@@ -42,7 +44,13 @@ export const draftingApi = {
         lines;
     }
     if (prompt.length > 2000) throw Error('请缩短修改意见或减少风格项。');
-    return post<{ text: string }>('assist', { mode, text, instruction: prompt, consent: true });
+    return post<{ text: string }>('assist', {
+      mode,
+      text,
+      instruction: prompt,
+      consent: true,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+    });
   },
   async word(body: string) {
     return reqBlob(base + 'export', {

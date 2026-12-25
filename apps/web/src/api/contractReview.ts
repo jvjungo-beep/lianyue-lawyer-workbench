@@ -7,6 +7,7 @@ import type {
   ContractReviewRecord,
   ContractReviewRole,
   ContractReviewScale,
+  QwenReasoningEffort,
   TempProjectListResponse,
   TempProjectRecord
 } from '@litigation/shared';
@@ -19,6 +20,8 @@ export interface ContractReviewUploadOptions {
   reviewEngine?: ContractReviewEngine;
   /** v0.2 审查尺度请求：auto（默认）/concise/standard/deep。 */
   reviewScale?: ContractReviewScale;
+  /** 本次合同审查思考档位（深度尺度自动开 high，可手动切换）。 */
+  reasoningEffort?: QwenReasoningEffort;
   contractType?: string;
   tempProjectName?: string;
   clientName?: string;
@@ -41,6 +44,7 @@ async function uploadContractReview(file: File, options: ContractReviewUploadOpt
   form.append('mode', options.mode);
   form.append('reviewEngine', options.reviewEngine || 'llm');
   form.append('reviewScale', options.reviewScale || 'auto');
+  if (options.reasoningEffort) form.append('reasoningEffort', options.reasoningEffort);
   if (options.contractType?.trim()) form.append('contractType', options.contractType.trim());
   if (options.tempProjectName?.trim()) form.append('tempProjectName', options.tempProjectName.trim());
   if (options.clientName?.trim()) form.append('clientName', options.clientName.trim());

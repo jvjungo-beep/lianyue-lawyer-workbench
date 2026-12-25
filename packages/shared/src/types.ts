@@ -1515,6 +1515,8 @@ export interface CriminalReviewStartRequest {
   sourceRelativePaths: string[];
   /** 缺省为预检当前全部 readable；如提供，必须是 readable 的精确子集。 */
   selectedReadablePaths?: string[];
+  /** 本次刑事阅卷思考档位；缺省默认 high（深度思考）。 */
+  reasoningEffort?: QwenReasoningEffort;
 }
 
 export interface CriminalReviewOcrRequest {

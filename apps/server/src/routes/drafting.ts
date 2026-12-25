@@ -7,7 +7,8 @@ import path from 'node:path';
 import { runtimeConfig } from '../config.js';
 import { getCaseRow, getDocument, getDocumentPages, listDocuments } from '../db.js';
 import { parseDocumentForUse } from '../documentAccess.js';
-import { resolveChatModel, createModelClient, getModelRequestDefaults } from '../modelProvider.js';
+import { QWEN_REASONING_EFFORTS } from '@litigation/shared';
+import { resolveChatModel, createModelClient, getModelRequestDefaults, MODEL_TASK_TIMEOUT_MS } from '../modelProvider.js';
 import { draftStore, internalWord, privateDir, fail } from '../modules/drafting/index.js';
 
 const scope = z.string().max(180);
@@ -131,10 +132,12 @@ export function registerDraftingRoutes(app: FastifyInstance) {
         text: z.string().trim().min(1).max(50000),
         mode: z.enum(['audit', 'learn', 'fields', 'grounds', 'extract', 'rewrite', 'compose']),
         instruction: z.string().max(2000).default(''),
+        reasoningEffort: z.enum(QWEN_REASONING_EFFORTS).optional(),
       }),
       req.body,
     );
-    const config = resolveChatModel();
+    const defaultEffort = v.mode === 'compose' || v.mode === 'grounds' ? 'high' : undefined;
+    const config = resolveChatModel(v.reasoningEffort ?? defaultEffort);
     if (!config.apiKey && !config.isLocal) fail('未配置模型密钥，请在设置中配置或使用本机规则起草。');
     const task = {
       audit:
@@ -161,7 +164,7 @@ export function registerDraftingRoutes(app: FastifyInstance) {
             { role: 'user', content: JSON.stringify({ 意见: v.instruction, 材料: v.text }) },
           ],
         },
-        { timeout: 60000, maxRetries: 0 },
+        { timeout: MODEL_TASK_TIMEOUT_MS, maxRetries: 0 },
       );
       const resultText = result.choices[0]?.message.content?.trim();
       if (resultText && resultText.length <= (v.mode === 'extract' ? 30000 : 50000))

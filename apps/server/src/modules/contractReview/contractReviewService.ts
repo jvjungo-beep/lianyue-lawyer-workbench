@@ -2,23 +2,26 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { unzipSync, strFromU8 } from 'fflate';
-import type {
-  ContractReviewConversionRequest,
-  ContractReviewConversionResponse,
-  ContractReviewEngine,
-  ContractReviewMode,
-  ContractReviewScale,
-  ContractReviewRecord,
-  ContractReviewRiskSummary,
-  ContractReviewRole,
-  ContractReviewSkippedItem,
-  TempProjectConversionMode,
-  TempProjectRecord
+import {
+  QWEN_REASONING_EFFORTS,
+  type ContractReviewConversionRequest,
+  type ContractReviewConversionResponse,
+  type ContractReviewEngine,
+  type ContractReviewMode,
+  type ContractReviewScale,
+  type ContractReviewRecord,
+  type ContractReviewRiskSummary,
+  type ContractReviewRole,
+  type ContractReviewSkippedItem,
+  type QwenReasoningEffort,
+  type TempProjectConversionMode,
+  type TempProjectRecord
 } from '@litigation/shared';
 import { runtimeConfig, WORKSPACE_ROOT } from '../../config.js';
 import { getCaseRow, getDb } from '../../db.js';
 import { createNewCase } from '../../caseManager.js';
 import { assertSafeLocalSqliteRoot } from '../../nutstoreGuard.js';
+import { MODEL_TASK_TIMEOUT_MS } from '../../modelProvider.js';
 import { execPythonAsync } from '../../pythonRuntime.js';
 import {
   ContractReviewModelError,
@@ -81,6 +84,8 @@ export interface SubmitContractReviewInput {
   reviewEngine?: ContractReviewEngine;
   /** v0.2 审查尺度请求（缺省 auto）。llm 路径由 Skill Gate Resolver 解析 effective_scale。 */
   reviewScale?: ContractReviewScale;
+  /** 本次合同审查思考档位覆盖；选 deep 尺度且未显式指定时默认 high。 */
+  reasoningEffort?: QwenReasoningEffort;
   onProgress?: (message: string) => void;
 }
 
@@ -453,11 +458,14 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
   }
   let llmCompletion: ContractReviewCompletion | null = null;
   let reviewerLabel = '';
+  const requestedEffort: QwenReasoningEffort | undefined = QWEN_REASONING_EFFORTS.includes(input.reasoningEffort as QwenReasoningEffort)
+    ? input.reasoningEffort
+    : (requestedReviewScale === 'deep' ? 'high' : undefined);
   if (engine === 'llm') {
     // Input validation (G-01) runs before the model precheck (G-02); both still run
     // before any temp project/review row is created, so a missing model or privacy
     // block fails explicitly without falling back to rules or writing the database.
-    const resolved = resolveContractReviewCompletion();
+    const resolved = resolveContractReviewCompletion(requestedEffort);
     if (!resolved.complete) {
       throw new ContractReviewError(resolved.blockedMessage || '文本模型通道不可用，无法发起 LLM 主审', 503, 'CONTRACT_LLM_UNAVAILABLE');
     }
@@ -547,7 +555,7 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
       try {
         const result = await execPythonAsync(pythonArgs, {
           cwd: CONTRACT_SKILL_ROOT,
-          timeout: 180_000,
+          timeout: MODEL_TASK_TIMEOUT_MS,
           maxBuffer: 32 * 1024 * 1024,
           env: {
             ...process.env,
@@ -918,7 +926,10 @@ export async function previewSupplementReview(reviewId: string, answers: unknown
   if (!temp) throw new ContractReviewError('临时项目不存在', 404, 'TEMP_PROJECT_NOT_FOUND');
   if (!temp.original_file_path || !fs.existsSync(temp.original_file_path)) throw new ContractReviewError('补参数重审找不到原件', 404, 'CONTRACT_ARTIFACT_MISSING');
   if (sha256File(temp.original_file_path) !== row.original_sha256) throw new ContractReviewError('原件摘要已变化，拒绝补参数重审', 409, 'CONTRACT_SOURCE_CHANGED');
-  const resolved = resolveContractReviewCompletion();
+  const gateProfile = reportMeta.gate_profile && typeof reportMeta.gate_profile === 'object' ? reportMeta.gate_profile as Record<string, unknown> : {};
+  const prevScaleRaw = gateProfile.requested_scale;
+  const previewScale: ContractReviewScale = prevScaleRaw === 'auto' || prevScaleRaw === 'concise' || prevScaleRaw === 'standard' || prevScaleRaw === 'deep' ? prevScaleRaw : 'auto';
+  const resolved = resolveContractReviewCompletion(previewScale === 'deep' ? 'high' : undefined);
   if (!resolved.complete) throw new ContractReviewError(resolved.blockedMessage || '文本模型通道不可用，无法补参数重审', 503, 'CONTRACT_LLM_UNAVAILABLE');
   const previewId = 'prev_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
   const previewDir = supplementPreviewDir(row, previewId);
@@ -927,9 +938,6 @@ export async function previewSupplementReview(reviewId: string, answers: unknown
   fs.writeFileSync(supplementPath, JSON.stringify(normalized, null, 2), 'utf8');
   const previewReportPath = path.join(previewDir, '审查底稿.json');
   const previewDraftPath = path.join(previewDir, '模型原始输出.draft.json');
-  const gateProfile = reportMeta.gate_profile && typeof reportMeta.gate_profile === 'object' ? reportMeta.gate_profile as Record<string, unknown> : {};
-  const prevScaleRaw = gateProfile.requested_scale;
-  const previewScale: ContractReviewScale = prevScaleRaw === 'auto' || prevScaleRaw === 'concise' || prevScaleRaw === 'standard' || prevScaleRaw === 'deep' ? prevScaleRaw : 'auto';
   try {
     await runContractReviewModel({
       sourcePath: temp.original_file_path,

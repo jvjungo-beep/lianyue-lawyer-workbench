@@ -320,7 +320,8 @@ export function Fill({
   const [original, remember] = useState('');
   const [target, aim] = useState<{ index: number; from: number; to: number; base: string }>();
   const [instruction, ask] = useState(''),
-    [focus, expand] = useState(false);
+    [focus, expand] = useState(false),
+    [deepThinking, setDeepThinking] = useState(false);
   const [versions, saveVersions] = useState<
     { values: string[]; parties: Record<string, string[]>; label: string }[]
   >([]);
@@ -440,6 +441,7 @@ export function Fill({
             base.slice(from, to),
             '只返回修订后的文字，保留事实、金额和日期，不得新增法律依据。' + instruction,
             [...styles, ...personal],
+            deepThinking ? 'high' : 'off',
           ),
         (r) => {
           panel.current?.scrollTo(0, 0);
@@ -728,6 +730,16 @@ export function Fill({
                   ask(e.target.value);
                 }}
               />
+              <label className="tc-think-toggle">
+                <input
+                  type="checkbox"
+                  data-testid="template-rewrite-deep-thinking"
+                  checked={deepThinking}
+                  disabled={operationLocked}
+                  onChange={(e) => setDeepThinking(e.target.checked)}
+                />{' '}
+                开启深度思考（高，复杂修订建议开启）
+              </label>
               <button disabled={operationLocked} className="selected" onClick={assist}>
                 {locked ? '处理中…' : tip ? '重新生成' : '获取修改建议'}
               </button>

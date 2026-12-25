@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BookOpenCheck, FileText, Loader2, Play, RotateCcw, Square, X } from 'lucide-react';
-import type { CriminalReviewOperationView } from '@litigation/shared';
+import { BookOpenCheck, Brain, FileText, Loader2, Play, RotateCcw, Square, X } from 'lucide-react';
+import type { CriminalReviewOperationView, QwenReasoningEffort } from '@litigation/shared';
 import { requestCriminalReviewWhenSelected } from '../criminalReviewSelection';
 
 export interface CriminalReviewPanelProps {
@@ -9,11 +9,11 @@ export interface CriminalReviewPanelProps {
   onRun: () => Promise<void>;
   onRemoveFile: (path: string) => void;
   onClear: () => void;
-  onStartReadable: () => Promise<void>;
+  onStartReadable: (reasoningEffort?: QwenReasoningEffort) => Promise<void>;
   onConfirmOcr: (paths: string[], retryFailed?: boolean) => Promise<void>;
   onCancel: () => Promise<void>;
   onAbandon?: () => Promise<void>;
-  onResume: () => Promise<void>;
+  onResume: (reasoningEffort?: QwenReasoningEffort) => Promise<void>;
 }
 
 const RESUMABLE = new Set(['paused', 'cancelled', 'failed', 'interrupted']);
@@ -33,8 +33,10 @@ export const CriminalReviewPanel: React.FC<CriminalReviewPanelProps> = ({
   const [expanded, setExpanded] = useState(false);
   const [ocrSelected, setOcrSelected] = useState<Set<string>>(new Set());
   const [retryFailed, setRetryFailed] = useState(false);
+  const [deepThinking, setDeepThinking] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const selectedReasoningEffort: QwenReasoningEffort = deepThinking ? 'high' : 'off';
   const preflight = operation.preflight;
   const progress = operation.progress || operation.run?.progress;
   const running = operation.status === 'running' || operation.status === 'preflight' || operation.status === 'ocr';
@@ -78,7 +80,11 @@ export const CriminalReviewPanel: React.FC<CriminalReviewPanelProps> = ({
           : operation.status === 'awaiting_ocr' || operation.status === 'ready'
             ? '继续阅卷'
             : '刑事阅卷';
-  const primaryAction = canResume ? onResume : operation.status === 'ready' ? onStartReadable : run;
+  const primaryAction = canResume
+    ? () => onResume(selectedReasoningEffort)
+    : operation.status === 'ready'
+      ? () => onStartReadable(selectedReasoningEffort)
+      : run;
   const allFailedOrOcr = Boolean(preflight && !preflight.readable.length && (preflight.needsOcr.length || preflight.failed.length || preflight.unsupported.length));
   const selectedFailedOcr = (preflight?.needsOcr || []).filter((item) =>
     ocrSelected.has(item.path) && /上次\s*OCR\s*失败/.test(item.reason)
@@ -106,6 +112,22 @@ export const CriminalReviewPanel: React.FC<CriminalReviewPanelProps> = ({
         >
           {busy || running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : canResume ? <RotateCcw className="h-3.5 w-3.5" /> : <BookOpenCheck className="h-3.5 w-3.5" />}
           {primaryLabel}
+        </button>
+        <button
+          type="button"
+          data-testid="criminal-review-deep-thinking-toggle"
+          aria-pressed={deepThinking}
+          disabled={running}
+          onClick={() => setDeepThinking((value) => !value)}
+          title="刑事阅卷默认开启深度思考（高），可按需切换为关闭提速"
+          className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+            deepThinking
+              ? 'border-[#d6a6b5] bg-[#f9edf0] text-[#9f1e3a]'
+              : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+          }`}
+        >
+          <Brain className="h-3 w-3" />
+          深度思考：{deepThinking ? '高' : '关'}
         </button>
         {canResume && (
           <button type="button" disabled={busy} onClick={() => void run()} className="text-[11px] text-[#9f1e3a] hover:underline cursor-pointer">按当前勾选重新核对</button>
@@ -204,7 +226,7 @@ export const CriminalReviewPanel: React.FC<CriminalReviewPanelProps> = ({
           )}
           <div className="mt-2 flex flex-wrap gap-2">
             {preflight.readable.length > 0 && (
-              <button type="button" disabled={busy} onClick={() => void action(onStartReadable)} className="brand-primary flex items-center gap-1 px-3 py-1.5 text-white disabled:opacity-45 cursor-pointer">
+              <button type="button" disabled={busy} onClick={() => void action(() => onStartReadable(selectedReasoningEffort))} className="brand-primary flex items-center gap-1 px-3 py-1.5 text-white disabled:opacity-45 cursor-pointer">
                 <Play className="h-3 w-3" />仅阅读 {preflight.readable.length} 份可读材料
               </button>
             )}

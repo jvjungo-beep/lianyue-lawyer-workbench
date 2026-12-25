@@ -17,10 +17,12 @@ import {
   DSH_LOCAL_PROVIDER_ROUTE,
   getModelRequestDefaults,
   isLocalEndpoint,
+  MODEL_TASK_TIMEOUT_MS,
   resolveChatModel,
   resolveDshRoutePlan,
   type ResolvedModelConfig
 } from '../modelProvider.js';
+import { DEFAULT_AGENT_IDLE_TIMEOUT_MS, DEFAULT_AGENT_TURN_TIMEOUT_MS } from '../dshBridge.js';
 
 function modelConfig(provider: ResolvedModelConfig['provider'], model?: string): ResolvedModelConfig {
   return {
@@ -276,6 +278,39 @@ test('未单独配置 MinerU Key 时自动沿用大模型 Key，单独配置后�
     getEffectiveMineruApiKey({ mineruApiKey: '', lawFirmApiKey: '', chatApiKey: '', chatProvider: 'deepseek' }),
     ''
   );
+});
+
+test('所有长任务超时统一放宽为 30 分钟，且单次思考档位覆盖不污染全局配置', () => {
+  assert.equal(MODEL_TASK_TIMEOUT_MS, 30 * 60 * 1000);
+  assert.equal(DEFAULT_AGENT_TURN_TIMEOUT_MS, 30 * 60 * 1000);
+  assert.equal(DEFAULT_AGENT_IDLE_TIMEOUT_MS, 30 * 60 * 1000);
+
+  const snapshot = {
+    allowCloudModels: runtimeConfig.allowCloudModels,
+    chatProvider: runtimeConfig.chatProvider,
+    chatBaseUrl: runtimeConfig.chatBaseUrl,
+    chatModel: runtimeConfig.chatModel,
+    qwenReasoningEffort: runtimeConfig.qwenReasoningEffort
+  };
+  try {
+    runtimeConfig.allowCloudModels = true;
+    runtimeConfig.chatProvider = 'law-firm-extranet';
+    runtimeConfig.chatBaseUrl = 'https://47.107.140.75:9443/v1';
+    runtimeConfig.chatModel = 'hy4.1-flash';
+    runtimeConfig.qwenReasoningEffort = 'off';
+
+    assert.equal(resolveChatModel().reasoningEffort, 'off');
+    assert.equal(resolveChatModel('high').reasoningEffort, 'high');
+    assert.deepEqual(getModelRequestDefaults(resolveChatModel('high')), {
+      model: 'hy4.1-flash',
+      max_tokens: 16384,
+      chat_template_kwargs: { reasoning_effort: 'high' }
+    });
+    assert.equal(resolveDshRoutePlan('high').localRoute?.reasoningEffort, 'high');
+    assert.equal(runtimeConfig.qwenReasoningEffort, 'off');
+  } finally {
+    Object.assign(runtimeConfig, snapshot);
+  }
 });
 
 test('律所预设不会被 DeepSeek 环境变量拼接成错误通道，显式覆盖仍然有效', () => {

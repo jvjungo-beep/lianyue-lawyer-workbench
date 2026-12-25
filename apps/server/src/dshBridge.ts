@@ -8,7 +8,8 @@ import {
   QWEN_REASONING_EFFORTS,
   type CaseProfile,
   type ChatMessageChannel,
-  type ChatMessageRecord
+  type ChatMessageRecord,
+  type QwenReasoningEffort
 } from '@litigation/shared';
 import { RETAINER_AGENT_TOOL_DESCRIPTION, RETAINER_AGENT_TOOL_NAME, RETAINER_AGENT_TOOL_PARAMETERS } from '@litigation/shared';
 import { getEffectiveChatApiKey, runtimeConfig, WORKSPACE_ROOT } from './config.js';
@@ -20,6 +21,7 @@ import {
   describeActualModel,
   DSH_LOCAL_KEY_ENV,
   getModelRequestDefaults,
+  MODEL_TASK_TIMEOUT_MS,
   resolveChatModel,
   resolveDshRoutePlan,
   type DshRoutePlan
@@ -54,8 +56,8 @@ import {
   throwIfAgentRunAborted
 } from './agentRunRegistry.js';
 
-export const DEFAULT_AGENT_TURN_TIMEOUT_MS = 15 * 60_000;
-export const DEFAULT_AGENT_IDLE_TIMEOUT_MS = 3 * 60_000;
+export const DEFAULT_AGENT_TURN_TIMEOUT_MS = 30 * 60_000;
+export const DEFAULT_AGENT_IDLE_TIMEOUT_MS = 30 * 60_000;
 export const DEFAULT_AGENT_HEARTBEAT_INTERVAL_MS = 15_000;
 
 export interface AgentRunHeartbeat {
@@ -480,7 +482,7 @@ async function getOrCreateDshHarness(
       args: [...dshLaunch.prefixArgs, '--profile', profile?.minimal ? 'sdk-minimal' : 'sdk', '--patch', patchPath],
       cwd: profile?.cwd || caseRootPath,
       env: childEnv,
-      requestTimeoutMs: 180_000
+      requestTimeoutMs: MODEL_TASK_TIMEOUT_MS
     },
     cwd: profile?.cwd || caseRootPath,
     provider: plan.provider,
@@ -509,7 +511,7 @@ let workflowShutdownController = new AbortController();
 export async function runDshWorkflow(prompt: string): Promise<string> {
   const model = resolveChatModel();
   if (!model.apiKey && !model.isLocal) throw new Error('请先配置对话模型');
-  const signal = AbortSignal.any([AbortSignal.timeout(50_000), workflowShutdownController.signal]);
+  const signal = AbortSignal.any([AbortSignal.timeout(MODEL_TASK_TIMEOUT_MS), workflowShutdownController.signal]);
   return withCaseDshRuntimeLock(WORKFLOW_RUNTIME, signal, async () => {
     const plan = resolveDshRoutePlan();
     const dshHome = path.join(runtimeConfig.caseStorageRoot, '.dsh-runtime');
@@ -940,12 +942,13 @@ async function runDirectDeepSeekLoop(params: {
   skillId?: string;
   referencedDocIds?: string[];
   externalReferences?: string[];
+  reasoningEffort?: QwenReasoningEffort;
   callbacks: AgentStreamCallbacks;
   signal: AbortSignal;
   onActivity: () => void;
 }): Promise<AgentTurnResult> {
-  const { caseId, profile, rootPath, userMessage, skillId, referencedDocIds, externalReferences, callbacks, signal, onActivity } = params;
-  const chatModel = resolveChatModel();
+  const { caseId, profile, rootPath, userMessage, skillId, referencedDocIds, externalReferences, reasoningEffort, callbacks, signal, onActivity } = params;
+  const chatModel = resolveChatModel(reasoningEffort);
   if (!chatModel.apiKey && !chatModel.isLocal) {
     throw new Error(`未配置${chatModel.label} API Key，请在设置的「模型与隐私」中配置`);
   }
@@ -1227,6 +1230,8 @@ export async function runAgentTurn(params: {
   skillId?: string;
   referencedDocIds?: string[];
   externalReferences?: string[];
+  /** 可选单次对话思考档位覆盖（缺省沿用全局设置）。 */
+  reasoningEffort?: QwenReasoningEffort;
   callbacks: AgentStreamCallbacks;
   requireDsh?: boolean;
   apiBase?: string;
@@ -1310,7 +1315,7 @@ export async function runAgentTurn(params: {
     if (!caseRow) throw new Error(`Case ${params.caseId} not found`);
 
     // Enforce model configuration & cloud privacy boundaries before starting any runtime.
-    resolveChatModel();
+    resolveChatModel(params.reasoningEffort);
     throwIfAgentRunAborted(signal);
     const { profile, rootPath } = caseRow;
 
@@ -1329,8 +1334,8 @@ export async function runAgentTurn(params: {
       let dshModelLabel = '';
       try {
         callbacks.onStatus?.(isTodosLogs ? '正在连接本案待办与日志事务主控...' : '正在连接 办案引擎 诉讼内核...');
-        const routePlan = resolveDshRoutePlan();
-        const chatAtStart = resolveChatModel();
+        const routePlan = resolveDshRoutePlan(params.reasoningEffort);
+        const chatAtStart = resolveChatModel(params.reasoningEffort);
         dshModelLabel = `DeepSeek Harness / ${chatAtStart.model} / ${chatAtStart.isLocal ? '本地或内网' : '云端'}`;
         const startupSettleMs = normalizeGuardMs(params.dshStartupSettleMs, 900, 'dshStartupSettleMs');
         const dshHome = path.join(runtimeConfig.caseStorageRoot, '.dsh-runtime');
@@ -1356,6 +1361,7 @@ export async function runAgentTurn(params: {
           skillId: params.skillId,
           referencedDocIds: params.referencedDocIds,
           externalReferences: params.externalReferences,
+          reasoningEffort: params.reasoningEffort,
           callbacks,
           signal,
           onActivity: () => markActivity()
@@ -1475,6 +1481,7 @@ export async function runAgentTurn(params: {
       skillId: params.skillId,
       referencedDocIds: params.referencedDocIds,
       externalReferences: params.externalReferences,
+      reasoningEffort: params.reasoningEffort,
       callbacks,
       signal,
       onActivity: () => markActivity()

@@ -10,7 +10,7 @@ import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { getLawFirmModelPreset, isHy41FlashModel, isLawFirmModelProvider, type DocumentPage, type EvidenceLocatorType, type ParseMethod, type ParseStatus } from '@litigation/shared';
 import type { ResolvedModelConfig } from './modelProvider.js';
 import { runtimeConfig } from './config.js';
-import { createModelClient, describeActualModel, getModelRequestDefaults, resolveVisionModel } from './modelProvider.js';
+import { createModelClient, describeActualModel, getModelRequestDefaults, MODEL_TASK_TIMEOUT_MS, resolveVisionModel } from './modelProvider.js';
 import { getOcrGatewayApiKey, parsePdfWithMineru, wrapImageAsPdf } from './mineruClient.js';
 import { execPythonAsync } from './pythonRuntime.js';
 import { cleanupOrphanedLibreOfficeProcesses } from './libreOfficeRuntime.js';
@@ -262,7 +262,7 @@ async function requestLawFirmVisionResponses(
       ],
       text: { format: { type: 'json_object' } }
     }),
-    signal: AbortSignal.timeout(120_000)
+    signal: AbortSignal.timeout(MODEL_TASK_TIMEOUT_MS)
   });
   const responseText = await response.text();
   let body: unknown = responseText;

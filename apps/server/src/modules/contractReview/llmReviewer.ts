@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { WORKSPACE_ROOT } from '../../config.js';
-import { createModelClient, describeActualModel, getModelRequestDefaults, resolveChatModel } from '../../modelProvider.js';
+import { createModelClient, describeActualModel, getModelRequestDefaults, MODEL_TASK_TIMEOUT_MS, resolveChatModel } from '../../modelProvider.js';
 import { execFilePython, execPythonAsync } from '../../pythonRuntime.js';
-import type { ContractReviewScale } from '@litigation/shared';
+import type { ContractReviewScale, QwenReasoningEffort } from '@litigation/shared';
 
 const CONTRACT_SKILL_ROOT = path.join(WORKSPACE_ROOT, 'skills', 'contract-review-3.4.1');
 const LLM_REVIEW_SCRIPT = path.join(CONTRACT_SKILL_ROOT, 'scripts', 'llm_review.py');
@@ -34,7 +34,7 @@ export interface ReviewCompletionResolution {
  * existing resolveChatModel privacy gate (cloud models refused in privacy mode)
  * and configured model route apply unchanged; no new provider or key is added.
  */
-export function resolveContractReviewCompletion(): ReviewCompletionResolution {
+export function resolveContractReviewCompletion(effortOverride?: QwenReasoningEffort): ReviewCompletionResolution {
   if (completionOverride === null) {
     return { label: '未启用', blockedMessage: '文本模型审查通道已被禁用，未发起任何合同审查或外呼' };
   }
@@ -42,7 +42,7 @@ export function resolveContractReviewCompletion(): ReviewCompletionResolution {
     return { complete: completionOverride, label: '测试模型桩（未调用外部模型）' };
   }
   try {
-    const model = resolveChatModel();
+    const model = resolveChatModel(effortOverride);
     if (!model.isLocal && !model.apiKey) {
       return { label: model.label, blockedMessage: '未配置文本模型密钥，LLM 主审无法发起；不会退回关键词规则并宣称完成审查' };
     }
@@ -54,7 +54,7 @@ export function resolveContractReviewCompletion(): ReviewCompletionResolution {
         messages,
         response_format: { type: 'json_object' },
         temperature: 0.1
-      });
+      }, { timeout: MODEL_TASK_TIMEOUT_MS });
       const choice = completion.choices[0];
       if (choice?.finish_reason === 'length') {
         // 口子：用户 2026-12-22 决定暂不做“单次输出超上限 → 多 part 模型生成”；这里给出明确提示并失败，

@@ -54,6 +54,7 @@ export function EvidencePanel({
     [note, notify] = useState(''),
     [pending, busy] = useState(false),
     [instruction, request] = useState(''),
+    [groundsDeepThinking, setGroundsDeepThinking] = useState(true),
     [reasonIndex, choose] = useState(fields.findIndex((f) => /理由|事实经过/.test(f.label)));
   const styleKey = JSON.stringify(styles);
   const [review, dispatch] = useReducer(evidenceReviewReducer, {
@@ -299,6 +300,7 @@ export function EvidencePanel({
         JSON.stringify({ 文书: name, 段落: labels[reasonIndex], 引文: checked.map((h) => h.quote) }),
         instruction,
         styles,
+        groundsDeepThinking ? 'high' : 'off',
       );
       dispatch({
         type: 'reason/succeeded',
@@ -464,6 +466,15 @@ export function EvidencePanel({
                     dispatch({ type: 'picks/changed', picks });
                   }}
                 />
+                <label className="ev-think-toggle">
+                  <input
+                    type="checkbox"
+                    data-testid="grounds-deep-thinking"
+                    checked={groundsDeepThinking}
+                    onChange={(e) => setGroundsDeepThinking(e.target.checked)}
+                  />{' '}
+                  深度思考（高，起草复杂事实与理由默认开启）
+                </label>
                 <button disabled={!checked.length || !instruction.trim()} onClick={grounds}>
                   据勾选原文起草理由
                 </button>

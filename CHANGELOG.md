@@ -6,6 +6,16 @@
 
 ---
 
+## v0.165（2026-12-25）— 全任务超时放宽至 30 分钟 + 4 处就地「深度思考」开关与场景默认值
+
+- **全链路 30 分钟超时**：新增 `MODEL_TASK_TIMEOUT_MS = 30 * 60 * 1000`，统一放宽 Fastify `requestTimeout`、OpenAI SDK 客户端、`dsh` 办案总/空闲超时与工作流超时、刑事阅卷、合同审查、文书起草及视觉识别超时至 30 分钟。
+- **4 处就地「深度思考」开关与场景默认值**：
+  - 单案「办案」对话区（`CaseCommandBar`）：默认关闭（`off`），随时可点亮 `深度思考：高`；
+  - 刑事阅卷专项条（`CriminalReviewPanel`）：默认开启 **高（`high`）**，支持随时关闭；
+  - 合同审查表单（`ContractReviewView`）：选「深度」尺度自动设为 **高（`high`）**，其余默认关闭且支持手动切换；
+  - 法律文书起草工作区（`TemplateCenter`、`EvidencePanel`、`LetterWorkspace`）：AI 起草正文与起草事实理由默认 **高（`high`）**，轻度选段修改默认关闭且均支持手动切换。
+- **验证**：`pnpm build` exit 0；`pnpm test:all` exit 0，**1,260/1,260 + module7 PASS**（Server 802、Web 283、Collab 29、MCP 4、Python 141、执行计算 1、module7 PASS），已重启 3090 核验。详见 [v0.165 交接](docs/handover/HANDOVER_v0.165.md)。
+
 ## v0.164（2026-12-25）— 律所默认模型切换为 `hy4.1-flash` 并默认关闭思考（`no_think`）
 
 - **模型预设与默认档位切换**：`LAW_FIRM_MODEL_PRESETS`（内外网）默认模型更新为 `hy4.1-flash`，新增思考档位 `'off'` 并设为默认；设置页默认模型与下拉菜单同步支持「关闭思考（HY4.1 flash 默认，推荐）」。

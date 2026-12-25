@@ -5,6 +5,7 @@ import type {
   ChatMessageRecord,
   ChatThreadRecord,
   DocumentPage,
+  QwenReasoningEffort,
   RuntimeSettingsPublic,
   CourtIntakeSettings,
   SkillInfo,
@@ -179,6 +180,7 @@ export const systemApi = {
       skillId?: string;
       referencedDocIds?: string[];
       externalReferences?: string[];
+      reasoningEffort?: QwenReasoningEffort;
     },
     handlers: {
       onStart?: (taskId: string) => void;

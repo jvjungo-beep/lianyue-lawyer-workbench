@@ -215,6 +215,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   const [role, setRole] = useState<ContractReviewRole | ''>('');
   const [contractType, setContractType] = useState('');
   const [reviewScale, setReviewScale] = useState<ContractReviewScale>('auto');
+  const [deepThinking, setDeepThinking] = useState(false);
   const [tempProjectName, setTempProjectName] = useState('');
   const [clientName, setClientName] = useState('');
   const [reviews, setReviews] = useState<ContractReviewRecord[]>([]);
@@ -329,6 +330,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
         mode: 'full-fix',
         reviewEngine: 'llm',
         reviewScale,
+        reasoningEffort: deepThinking ? 'high' : 'off',
         contractType: contractType.trim() || undefined,
         tempProjectName: tempProjectName.trim() || undefined,
         clientName: clientName.trim() || undefined
@@ -500,12 +502,40 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
               </div>
               <div>
                 <label className="mb-1 block font-medium text-slate-700">审查尺度（可选；请求只是最低尺度，模型只能建议升高）</label>
-                <select value={reviewScale} onChange={(event) => setReviewScale(event.target.value as ContractReviewScale)} disabled={submitting} className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs">
+                <select
+                  value={reviewScale}
+                  onChange={(event) => {
+                    const next = event.target.value as ContractReviewScale;
+                    setReviewScale(next);
+                    setDeepThinking(next === 'deep');
+                  }}
+                  disabled={submitting}
+                  className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                >
                   <option value="auto">自动（推荐）：按结构地板/模型建议/产出特征解析生效尺度</option>
                   <option value="concise">简明：简单营业/一次性交易，允许方法论字段简写</option>
                   <option value="standard">标准：完整方法论字段与全部结构门禁</option>
                   <option value="deep">深度：red/orange 三档方案、文件链与假设等更严</option>
                 </select>
+                <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2">
+                  <span className="text-[11px] text-slate-600">
+                    模型深度思考（复杂合同或选「深度」时建议开启）
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="contract-review-deep-thinking-toggle"
+                    aria-pressed={deepThinking}
+                    disabled={submitting}
+                    onClick={() => setDeepThinking((value) => !value)}
+                    className={`shrink-0 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+                      deepThinking
+                        ? 'border-[#d6a6b5] bg-[#f9edf0] text-[#9f1e3a]'
+                        : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-100'
+                    }`}
+                  >
+                    深度思考：{deepThinking ? '高' : '关'}
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="mb-1 block font-medium text-slate-700">合同类型线索（可选；实际类型由模型读合同后判断）</label>

@@ -18,6 +18,7 @@ import { startIncrementalCaseScanner, stopIncrementalCaseScanner } from './incre
 import { syncLedgerFiles } from './ledgerService.js';
 import { flushLedgerRefresh, reconcileInterruptedTaskRuns } from './workflowService.js';
 import { closeAllDshHarnesses } from './dshBridge.js';
+import { MODEL_TASK_TIMEOUT_MS } from './modelProvider.js';
 import { listActiveAgentRunIds } from './agentRunRegistry.js';
 import { AgentApprovalError } from './agentApprovals.js';
 import { registerAllAgentExecutors } from './agentApprovalExecutors.js';
@@ -50,7 +51,11 @@ export async function createApp() {
     console.warn('[templateRegistry] 模板注册表读取失败，不影响服务启动:', error instanceof Error ? error.message : error);
   }
 
-  const app = Fastify({ logger: false, bodyLimit: 100 * 1024 * 1024 });
+  const app = Fastify({
+    logger: false,
+    bodyLimit: 100 * 1024 * 1024,
+    requestTimeout: MODEL_TASK_TIMEOUT_MS
+  });
   registerAllAgentExecutors();
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof AgentApprovalError) {
