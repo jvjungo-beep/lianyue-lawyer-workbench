@@ -36,6 +36,12 @@ export type CollabErrorCode =
   | 'RATE_LIMITED'
   | 'DURABILITY_NOT_READY'
   | 'NOT_READY'
+  | 'CASE_SHARE_KEY_REQUIRED'
+  | 'ACCESS_MODE_CONFLICT'
+  | 'CASE_INACTIVE'
+  | 'CASE_KEY_MISMATCH'
+  | 'CASE_KEY_REVOKED'
+  | 'CASE_KEY_VERSION_OUTDATED'
   | 'INTERNAL_ERROR';
 
 export interface ErrorEnvelope {

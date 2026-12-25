@@ -19,7 +19,7 @@ async function withFetch(mock: typeof fetch, run: () => Promise<void>) {
 }
 
 test('扫描 SSE 无 done/error 的 EOF 必须报告结果不完整', async () => {
-  await withFetch(async () => sse(['event: batch_result\ndata: {"cases":[],"counts":{"total":0,"civil":0,"criminal":0,"retainer":0,"non_litigation":0},"inspectedDirs":1,"llmRounds":1}\n\n']), async () => {
+  await withFetch(async () => sse(['event: batch_result\ndata: {"cases":[],"counts":{"total":0,"civil":0,"criminal":0,"retainer":0,"non_litigation":0,"bankruptcy":0},"inspectedDirs":1,"llmRounds":1}\n\n']), async () => {
     let error = '';
     let done = false;
     await api.streamLocalCaseScan({ rootPath: '/virtual/mock' }, {
@@ -47,7 +47,7 @@ test('chat/local-scan/OCR 所有手写流式 fetch 都携带 X-Litigation-Workbe
     const url = String(input);
     if (url.includes('/ocr/run')) return sse(['event: done\ndata: {"summary":{},"run":null,"message":"mock"}\n\n']);
     if (url.includes('/chat')) return sse(['event: cancelled\ndata: {"message":"mock"}\n\n']);
-    return sse(['event: done\ndata: {"summary":{"rootPath":"/virtual","cases":[],"counts":{"total":0,"civil":0,"criminal":0,"retainer":0,"non_litigation":0},"inspectedDirCount":0,"llmRoundCount":0,"durationMs":0,"modelLabel":"mock","truncated":false}}\n\n']);
+    return sse(['event: done\ndata: {"summary":{"rootPath":"/virtual","cases":[],"counts":{"total":0,"civil":0,"criminal":0,"retainer":0,"non_litigation":0,"bankruptcy":0},"inspectedDirCount":0,"llmRoundCount":0,"durationMs":0,"modelLabel":"mock","truncated":false}}\n\n']);
   };
   await withFetch(mock, async () => {
     await api.streamChat('case_mock', { message: 'mock' }, {});

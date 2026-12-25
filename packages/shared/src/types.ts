@@ -2,13 +2,14 @@ import type { LitigationTemplateKey } from './litigationSchema.js';
 
 export type PartyPosition = 'plaintiff' | 'defendant' | 'third_party' | 'appellant' | 'appellee';
 
-export type CaseBusinessCategory = 'civil' | 'criminal' | 'retainer' | 'non_litigation';
+export type CaseBusinessCategory = 'civil' | 'criminal' | 'retainer' | 'non_litigation' | 'bankruptcy';
 
 export const CASE_BUSINESS_CATEGORY_LABELS: Record<CaseBusinessCategory, string> = {
   civil: '民事案件',
   criminal: '刑事案件',
   retainer: '常年顾问案件',
-  non_litigation: '专项非诉讼法律服务案件'
+  non_litigation: '专项非诉讼法律服务案件',
+  bankruptcy: '破产案件'
 };
 
 export interface PartyInfo {
@@ -687,6 +688,7 @@ export interface LocalScanCounts {
   criminal: number;
   retainer: number;
   non_litigation: number;
+  bankruptcy: number;
 }
 
 export interface LocalScanSummary {
@@ -2049,4 +2051,85 @@ export interface TeamLogAction {
   action: 'enable' | 'pause' | 'preview' | 'migrate' | 'link' | 'sync';
   tokens?: string[];
   portableCaseId?: string;
+}
+
+/** 案卷根目录 `_案件标识.md`：唯一身份与单案云端能力码（不含个人 Token 或本机绝对路径）。 */
+export interface CaseIdentityMarker {
+  schemaVersion: number;
+  markerType: 'litigation_case_identity';
+  portableCaseId: string;
+  caseShareKey: string;
+  keyVersion: number;
+  initialCategory?: CaseBusinessCategory;
+  createdAt: string;
+}
+
+export type CaseFolderSyncState =
+  | 'ok'
+  | 'duplicate_identity'
+  | 'identity_conflict_copy'
+  | 'identity_mismatch'
+  | 'key_revoked'
+  | 'folder_unavailable';
+
+export interface FolderRenamePreview {
+  caseId: string;
+  rootPath: string;
+  oldBasename: string;
+  newBasename: string;
+  newPath: string;
+  action: 'dismiss_strip' | 'clear_tag' | 'change_category' | 'restore_add_tag';
+  canRename: boolean;
+  isSyncRoot: boolean;
+  conflict: boolean;
+  reason?: string;
+  message?: string;
+}
+
+export interface FolderRenameResult {
+  ok: boolean;
+  renamed: boolean;
+  oldPath: string;
+  newPath: string;
+  oldBasename: string;
+  newBasename: string;
+  downgradedToMarkerOnly?: boolean;
+  reason?: string;
+  message?: string;
+}
+
+export type TagScanGroup =
+  | 'matched'
+  | 'tag_conflict'
+  | 'nested_tagged_case'
+  | 'category_rule_conflict'
+  | 'duplicate_identity'
+  | 'identity_conflict_copy'
+  | 'tag_exclusion_mismatch';
+
+export interface TagScanItem {
+  absPath: string;
+  folderName: string;
+  sourceRootPath: string;
+  group: TagScanGroup;
+  category?: CaseBusinessCategory;
+  tags: string[];
+  portableCaseId?: string;
+  hasIdentityMarker: boolean;
+  hasPortableMetadata: boolean;
+  alreadyRegisteredCaseId?: string | null;
+  parentCaseName?: string;
+  parentCasePath?: string;
+  duplicatePaths?: string[];
+  conflictCopies?: string[];
+  message?: string;
+}
+
+export interface TagScanResult {
+  scannedAt: string;
+  roots: string[];
+  inspectedDirCount: number;
+  truncated: boolean;
+  counts: LocalScanCounts;
+  items: TagScanItem[];
 }

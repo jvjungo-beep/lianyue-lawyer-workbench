@@ -13,3 +13,4 @@ export * from './extraction.js';
 export * from './draftingTemplate.js';
 export * from './personalStyle.js';
 export * from './collabProtocol.js';
+export * from './caseFolderTag.js';

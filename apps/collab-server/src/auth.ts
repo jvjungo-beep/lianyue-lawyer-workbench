@@ -4,6 +4,8 @@ import type { DbClient, DbPool } from './db.js';
 import { AppError } from './errors.js';
 import { sendError } from './errors.js';
 
+import { extractShareKeyHeader } from './capability.js';
+
 export type MemberRole = 'admin' | 'lawyer' | 'assistant' | 'read_only';
 
 export interface AuthContext {
@@ -13,6 +15,10 @@ export interface AuthContext {
   tokenHash: string;
   displayName: string;
   role: MemberRole;
+  /** 本次请求头携带的单案文件夹能力码（严禁记录日志或放入响应）。 */
+  caseShareKey?: string;
+  /** 仅限 sync/pull 验证通过后的单请求授权案件集合。 */
+  authorizedCaseIds?: Set<string>;
 }
 
 declare module 'fastify' {
@@ -85,7 +91,10 @@ export function registerAuthentication(app: import('fastify').FastifyInstance, p
     const match = request.url.match(/^\/v1\/workspaces\/([^/?]+)/);
     if (!match?.[1]) throw new AppError(404, 'NOT_FOUND', 'Route not found.');
     try {
-      request.collabAuth = await authenticate(pool, request.headers.authorization, decodeURIComponent(match[1]));
+      const auth = await authenticate(pool, request.headers.authorization, decodeURIComponent(match[1]));
+      const shareKey = extractShareKeyHeader(request.headers['x-case-share-key']);
+      if (shareKey) auth.caseShareKey = shareKey;
+      request.collabAuth = auth;
     } catch (error) {
       if (error instanceof AppError) return sendError(reply, error, request.id);
       throw error;

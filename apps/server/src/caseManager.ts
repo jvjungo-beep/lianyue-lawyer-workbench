@@ -10,6 +10,7 @@ import {
   getAllValidFolderPaths,
   INBOX_FOLDER_PATH,
   LITIGATION_TEMPLATES,
+  prependCaseFolderTag,
   type CaseBusinessCategory,
   type CaseDocument,
   type CaseProfile,
@@ -26,6 +27,10 @@ import {
   findCaseByPortableId,
   getPortableId
 } from './caseIdentity.js';
+import {
+  ensureCaseIdentityMarker,
+  readCaseIdentityMarker
+} from './caseIdentityMarker.js';
 import {
   clearPortableExclusion,
   isPortableCaseId,
@@ -223,10 +228,9 @@ export function createNewCase(input: {
 
   const caseId = `case_${crypto.randomUUID().slice(0, 8)}`;
   const templateKey = input.templateKey || 'civil_first';
-  const dirName = sanitizeSegment(
-    `${new Date().getFullYear()}_${input.caseName}`,
-    caseId
-  );
+  const resolvedCategory = applyBusinessCategoryRules(input.businessCategory || 'civil', [input.caseName, input.causeOfAction || '']);
+  const taggedBase = prependCaseFolderTag(`${new Date().getFullYear()}_${input.caseName}`, resolvedCategory);
+  const dirName = sanitizeSegment(taggedBase.name, caseId);
   let parentResolved = runtimeConfig.caseStorageRoot;
   if (input.parentDir?.trim()) {
     const resolved = path.resolve(input.parentDir.trim());
@@ -252,7 +256,7 @@ export function createNewCase(input: {
     templateKey,
     autoArchiveThreshold: input.autoArchiveThreshold ?? 0.85,
     notes: input.notes || '',
-    businessCategory: applyBusinessCategoryRules(input.businessCategory || 'civil', [input.caseName, input.causeOfAction || '']),
+    businessCategory: resolvedCategory,
     updatedAt: new Date().toISOString()
   };
 
@@ -281,6 +285,7 @@ export function createNewCase(input: {
     }
     ensureCaseFolders(rootPath, templateKey);
     writeCaseProfileFile(rootPath, profile);
+    ensureCaseIdentityMarker(rootPath, { portableCaseId: caseId, initialCategory: resolvedCategory });
     syncCaseProfileToSummary(rootPath, profile);
     saveCaseRow(profile, rootPath, true);
     ensureCaseIdentityBinding(caseId, caseId);
@@ -336,7 +341,7 @@ export function registerExistingCaseFolder(input: {
   preferredCaseId?: string;
   /** 手动勾选登记：优先级高于历史排除标记，清除标记后照常登记。 */
   manualOverride?: boolean;
-}, options: { watch?: boolean } = {}): {
+}, options: { watch?: boolean; ensureIdentityMarker?: boolean } = {}): {
   existed: boolean;
   rootPath: string;
   profile: CaseProfile;
@@ -362,10 +367,19 @@ export function registerExistingCaseFolder(input: {
 
   const disk = readPortableCaseMetadata(normalizedRoot);
   const diskPortableId = portableIdFromProfile(disk?.profile);
+  const markerResult = readCaseIdentityMarker(normalizedRoot);
+  const markerPortableId = markerResult.state === 'ok' ? markerResult.marker.portableCaseId : null;
+  if (markerPortableId && diskPortableId && markerPortableId !== diskPortableId) {
+    throw Object.assign(
+      new Error(`_案件标识.md（${markerPortableId}）与 _案件元数据.json（${diskPortableId}）的案件身份不一致，已阻止登记，请先人工核对`),
+      { statusCode: 409, code: 'IDENTITY_MISMATCH' }
+    );
+  }
+  const effectivePortableId = markerPortableId || diskPortableId;
 
-  // 1) 先按可移植身份找：换挂载路径后仍能认回同一案卷。
-  if (diskPortableId) {
-    const bound = findCaseByPortableId(diskPortableId);
+  // 1) 先按可移植身份找：换挂载路径或改分类重命名后仍能认回同一案卷。
+  if (effectivePortableId) {
+    const bound = findCaseByPortableId(effectivePortableId);
     if (bound) {
       let rootPath = bound.rootPath;
       if (!pathsReferToSamePlace(rootPath, normalizedRoot)) {
@@ -400,7 +414,7 @@ export function registerExistingCaseFolder(input: {
       db.exec('SAVEPOINT reg_case_existing');
       let profile: CaseProfile;
       try {
-        ensureCaseIdentityBinding(existingSummary.id, diskPortableId);
+        ensureCaseIdentityBinding(existingSummary.id, effectivePortableId);
         profile = mergePortableProfile(existingRow.profile, disk?.profile);
         profile.caseId = existingSummary.id;
         profile.businessCategory = applyBusinessCategoryRules(
@@ -425,14 +439,15 @@ export function registerExistingCaseFolder(input: {
   }
 
   // 3) 新登记：优先采用磁盘身份；恢复排除时可复用 preferredCaseId。
-  const preferred = diskPortableId
+  const preferred = effectivePortableId
     || (isPortableCaseId(input.preferredCaseId) && !getCaseRow(input.preferredCaseId) ? input.preferredCaseId : null);
   const caseId = preferred || `case_${crypto.randomUUID().slice(0, 8)}`;
   const stageByCategory: Record<CaseBusinessCategory, string> = {
     civil: '诉讼/仲裁',
     criminal: '刑事程序',
     retainer: '常年法律顾问',
-    non_litigation: '专项非诉服务'
+    non_litigation: '专项非诉服务',
+    bankruptcy: '破产管理/清算'
   };
   const noteParts = [
     input.parentProject ? `所属上级目录：${input.parentProject}` : '',
@@ -474,7 +489,7 @@ export function registerExistingCaseFolder(input: {
   try {
     if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
     saveCaseRow(profile, normalizedRoot, true);
-    ensureCaseIdentityBinding(caseId, diskPortableId || caseId);
+    ensureCaseIdentityBinding(caseId, effectivePortableId || caseId);
     db.exec('RELEASE SAVEPOINT reg_case_new');
   } catch (err) {
     db.exec('ROLLBACK TO SAVEPOINT reg_case_new');
@@ -489,6 +504,12 @@ export function registerExistingCaseFolder(input: {
     catch (error) {
       console.warn(`[case] 案卷元数据写入失败（登记已成功）：${normalizedRoot} ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+  if (options.ensureIdentityMarker) {
+    ensureCaseIdentityMarker(normalizedRoot, {
+      portableCaseId: getPortableId(caseId) || caseId,
+      initialCategory: profile.businessCategory
+    });
   }
   if (options.watch !== false) watchCaseDirectory(caseId, normalizedRoot);
   return { existed: false, rootPath: normalizedRoot, profile, overrodeExclusion };
@@ -700,7 +721,7 @@ export function watchCaseDirectory(caseId: string, rootPath: string): void {
 }
 
 /** 路径重定位后重建监听：关闭捕获旧路径的 watcher，再按新路径挂载。 */
-function resetCaseWatcher(caseId: string, rootPath: string): void {
+export function resetCaseWatcher(caseId: string, rootPath: string): void {
   const active = watchers.get(caseId);
   if (active) {
     watchers.delete(caseId);

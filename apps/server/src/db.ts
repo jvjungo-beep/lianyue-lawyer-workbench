@@ -413,13 +413,41 @@ export function getDb(): DatabaseSync {
     throw error;
   }
 
+  // 文件夹类型标记与反向改名回滚日志、单案标识缓存（仅增量追加，不改旧表）
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS folder_rename_journal (
+      operation_id TEXT PRIMARY KEY,
+      case_id TEXT,
+      portable_case_id TEXT,
+      action TEXT NOT NULL,
+      old_path TEXT NOT NULL,
+      new_path TEXT NOT NULL,
+      backup_metadata_json TEXT,
+      backup_marker_text TEXT,
+      state TEXT NOT NULL,
+      error_message TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_folder_rename_journal_state ON folder_rename_journal(state, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS case_folder_identity_cache (
+      local_case_id TEXT PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
+      portable_case_id TEXT NOT NULL,
+      key_version INTEGER NOT NULL DEFAULT 1,
+      sync_state TEXT NOT NULL DEFAULT 'ok',
+      detail_json TEXT,
+      updated_at TEXT NOT NULL
+    );
+  `);
+
   dbInstance = db;
   return db;
 }
 
 function parseBusinessCategory(raw: unknown, profileJson?: unknown): CaseBusinessCategory | undefined {
   const val = typeof raw === 'string' && raw ? raw : undefined;
-  if (val === 'civil' || val === 'criminal' || val === 'retainer' || val === 'non_litigation') {
+  if (val === 'civil' || val === 'criminal' || val === 'retainer' || val === 'non_litigation' || val === 'bankruptcy') {
     return val;
   }
   if (typeof profileJson === 'string' && profileJson) {
@@ -429,7 +457,8 @@ function parseBusinessCategory(raw: unknown, profileJson?: unknown): CaseBusines
         parsed.businessCategory === 'civil' ||
         parsed.businessCategory === 'criminal' ||
         parsed.businessCategory === 'retainer' ||
-        parsed.businessCategory === 'non_litigation'
+        parsed.businessCategory === 'non_litigation' ||
+        parsed.businessCategory === 'bankruptcy'
       ) {
         return parsed.businessCategory;
       }

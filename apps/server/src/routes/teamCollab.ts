@@ -39,7 +39,19 @@ import {
   syncTeamTodos,
   updateTeamTodoConfig
 } from '../teamTodoService.js';
-import { collabMode, getCollabSyncStatus, readRemoteCollabConfig } from '../modules/teamCollab/remoteConfig.js';
+import {
+  collabMode,
+  deleteRemoteCollabConfig,
+  getCollabSyncStatus,
+  getPublicRemoteCollabConfig,
+  readRemoteCollabConfig,
+  writeRemoteCollabConfig
+} from '../modules/teamCollab/remoteConfig.js';
+import {
+  generateCaseShareKey,
+  rotateCaseIdentityMarkerKey
+} from '../caseIdentityMarker.js';
+import { getOrEnsureCaseIdentityMarker, upsertCaseIdentityCache } from '../modules/caseManagement/folderTagService.js';
 import {
   createRemoteCaseLog,
   deleteRemoteCaseLog,
@@ -47,7 +59,7 @@ import {
   listRemoteLogVersions,
   updateRemoteCaseLog
 } from '../modules/teamCollab/remoteTeamLogService.js';
-import { RemoteCollabError, queryRemoteOperation } from '../modules/teamCollab/remoteClient.js';
+import { RemoteCollabError, queryRemoteOperation, remoteCollabRequest } from '../modules/teamCollab/remoteClient.js';
 import { LocalLogVersionError, listDeletedLocalLogs, listLocalLogVersions, currentLocalLogRevision } from '../modules/teamCollab/localLogVersions.js';
 import {
   discardSubmittedLocalLogDraft,
@@ -416,6 +428,142 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
   );
 
   app.get('/api/team-collab/status', async () => getCollabSyncStatus(getDb()));
+
+  // ─── 云端协作个人连接配置（Token 仅写本机 0600 私有文件，绝不回传明文） ──────────
+  app.get('/api/team-collab/config', async () => getPublicRemoteCollabConfig());
+
+  app.put<{
+    Body: { baseUrl?: string; workspaceId?: string; token?: string };
+  }>('/api/team-collab/config', async (req, reply) => writeCaseLogs(reply, async () => {
+    const baseUrl = String(req.body?.baseUrl || '').trim().replace(/\/+$/, '');
+    const workspaceId = String(req.body?.workspaceId || '').trim();
+    const token = String(req.body?.token || '').trim();
+    if (!baseUrl || !workspaceId || !token) {
+      return reply.code(400).send({ error: '请填写服务器地址、工作区 ID 和个人 Key' });
+    }
+    let parsedUrl: URL;
+    try { parsedUrl = new URL(baseUrl); } catch {
+      return reply.code(400).send({ error: '服务器地址格式无效' });
+    }
+    const loopback = ['127.0.0.1', 'localhost', '::1'].includes(parsedUrl.hostname);
+    if (parsedUrl.protocol !== 'https:' && !(loopback && parsedUrl.protocol === 'http:')) {
+      return reply.code(400).send({ error: '云端协作仅允许 HTTPS（本机回环测试允许 HTTP）' });
+    }
+    if (token.length < 32 || /[\r\n]/.test(token)) {
+      return reply.code(400).send({ error: '个人 Key 格式无效（至少 32 位且不含换行）' });
+    }
+    const probe = await remoteCollabRequest<{
+      workspaceId: string;
+      workspaceName: string;
+      memberUuid: string;
+      displayName: string;
+      role: string;
+      epoch: number;
+      authzVersion: number;
+    }>({ baseUrl, workspaceId, memberUuid: 'pending', token }, {
+      method: 'GET',
+      path: `/v1/workspaces/${encodeURIComponent(workspaceId)}/whoami`
+    });
+    writeRemoteCollabConfig({
+      baseUrl,
+      workspaceId: probe.workspaceId,
+      memberUuid: probe.memberUuid,
+      token
+    });
+    return {
+      ok: true,
+      config: getPublicRemoteCollabConfig(),
+      member: {
+        memberUuid: probe.memberUuid,
+        displayName: probe.displayName,
+        role: probe.role,
+        workspaceName: probe.workspaceName
+      }
+    };
+  }));
+
+  app.delete<{ Body: { confirmed?: boolean } }>('/api/team-collab/config', async (req, reply) => {
+    if (req.body?.confirmed !== true) {
+      return reply.code(400).send({ error: '解除本机云端协作绑定须经用户二次确认' });
+    }
+    deleteRemoteCollabConfig();
+    return { ok: true, config: getPublicRemoteCollabConfig() };
+  });
+
+  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/collab/register', async (req, reply) =>
+    writeCaseLogs(reply, async () => {
+      const config = readRemoteCollabConfig();
+      if (!config) throw new RemoteCollabError('尚未配置本机云端协作身份', 503, 'REMOTE_NOT_CONFIGURED');
+      const row = getCaseRow(req.params.caseId);
+      if (!row) return reply.code(404).send({ error: '案件不存在' });
+      const ensured = getOrEnsureCaseIdentityMarker(req.params.caseId, { createIfMissing: true });
+      if (!('marker' in ensured) || !ensured.marker) {
+        throw new RemoteCollabError('无法生成或读取 _案件标识.md', 409, 'IDENTITY_MARKER_MISSING');
+      }
+      const res = await remoteCollabRequest<{
+        status: 'registered' | 'verified';
+        portableCaseId: string;
+        accessMode: string;
+        keyVersion: number;
+      }>(config, {
+        method: 'POST',
+        path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/cases/register-by-folder`,
+        caseShareKey: ensured.marker.caseShareKey,
+        body: {
+          portableCaseId: ensured.marker.portableCaseId,
+          caseName: row.profile.caseName,
+          caseNumber: row.profile.caseNumber || null,
+          businessCategory: row.profile.businessCategory || null
+        }
+      });
+      upsertCaseIdentityCache(req.params.caseId, {
+        portableCaseId: ensured.marker.portableCaseId,
+        keyVersion: res.keyVersion,
+        syncState: 'ok'
+      });
+      return res;
+    })
+  );
+
+  app.post<{ Params: { caseId: string }; Body: { expectedKeyVersion?: number; confirmed?: boolean } }>(
+    '/api/cases/:caseId/collab/rotate-key',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      if (req.body?.confirmed !== true) {
+        return reply.code(400).send({ error: '重置本案云端协作码必须先经用户二次确认' });
+      }
+      const config = readRemoteCollabConfig();
+      if (!config) throw new RemoteCollabError('尚未配置本机云端协作身份', 503, 'REMOTE_NOT_CONFIGURED');
+      const row = getCaseRow(req.params.caseId);
+      if (!row) return reply.code(404).send({ error: '案件不存在' });
+      const current = getOrEnsureCaseIdentityMarker(req.params.caseId, { createIfMissing: false });
+      if (!('marker' in current) || !current.marker) {
+        throw new RemoteCollabError('案卷缺少有效 _案件标识.md，无法重置协作码', 409, 'IDENTITY_MARKER_MISSING');
+      }
+      const expectedKeyVersion = req.body.expectedKeyVersion ?? current.marker.keyVersion;
+      const nextShareKey = generateCaseShareKey();
+      const res = await remoteCollabRequest<{
+        ok: true;
+        portableCaseId: string;
+        previousKeyVersion: number;
+        keyVersion: number;
+      }>(config, {
+        method: 'POST',
+        path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/cases/${encodeURIComponent(current.marker.portableCaseId)}/rotate-key`,
+        caseShareKey: current.marker.caseShareKey,
+        body: { expectedKeyVersion, newShareKey: nextShareKey }
+      });
+      rotateCaseIdentityMarkerKey(row.rootPath, expectedKeyVersion, {
+        nextShareKey,
+        nextKeyVersion: res.keyVersion
+      });
+      upsertCaseIdentityCache(req.params.caseId, {
+        portableCaseId: current.marker.portableCaseId,
+        keyVersion: res.keyVersion,
+        syncState: 'ok'
+      });
+      return res;
+    })
+  );
 
   app.get<{ Querystring: { ownerKey?: string; caseId?: string } }>('/api/team-collab/drafts', async (req) => {
     const ownerKey = readRemoteCollabConfig()?.memberUuid || req.query.ownerKey || 'local:default';

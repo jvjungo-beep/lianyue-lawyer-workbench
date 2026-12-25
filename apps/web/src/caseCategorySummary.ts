@@ -13,7 +13,8 @@ export function summarizeCaseCategories(
     civil: 0,
     criminal: 0,
     retainer: 0,
-    non_litigation: 0
+    non_litigation: 0,
+    bankruptcy: 0
   };
   let unclassified = 0;
 
@@ -23,6 +24,7 @@ export function summarizeCaseCategories(
       case 'criminal':
       case 'retainer':
       case 'non_litigation':
+      case 'bankruptcy':
         counts[item.businessCategory] += 1;
         break;
       default:

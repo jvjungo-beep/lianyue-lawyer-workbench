@@ -46,6 +46,20 @@
 - 本分支已于 2026-12-24 合并 `main` v0.155（`56b42ca`）；未 push、未打 tag、未发布；真实合同/37 页/律师验收仍待；剩余待办以整合交接与工作区清单为准。
 
 ---
+
+## v0.162（2026-12-25）— 阿里云 `10443` 试点、`pro6000d` 纯哈希鉴权同步与单次填 Key 联动
+
+- **阿里云单机试点**：`47.107.140.75:10443`（复用有效 Let's Encrypt IP 证书，零改动 `443` / `9443` / `lyjvjun.com`）运行 `postgres:16-alpine` + `lianyue-collab-api:v0.161-pilot`，实测合计约 `76 MiB` 内存，全部 13 份迁移完成。
+- **同源纯哈希鉴权**：从 `pro6000d` 的 `/opt/vllm-gateway/keys.json` 仅提取 `SHA-256` 哈希（跳过 8 条测试/默认/短 Key），导入 91 名同事（90 active、1 disabled）至 `lianyue-pilot`，零明文落云；同一 Key 实测同时通过 `9443 /v1/models` 与 `10443 /whoami`。
+- **一次填 Key**：设置页「模型与密钥」填入 `lawFirmApiKey` 保存时自动探活并写入本机 `0600` 云端协作配置；`COLLAB_MODE=local` 仍保持默认。详见 [v0.162 交接](docs/handover/HANDOVER_v0.162.md)。
+
+## v0.161（2026-12-24）— 五类文件夹标记、`_案件标识.md`、反向安全改名与能力凭证协作底座
+
+- **五类标记与 `_案件标识.md`（P1）**：新增 `packages/shared/src/caseFolderTag.ts` 支持 `【民事】【刑事】【法顾】【专项】【破产】`（正式扩展第 5 类 `bankruptcy`），新增 `_案件标识.md`（不可变 `portableCaseId` + 256 位随机 `caseShareKey`）及快速标记扫描、复制撞 ID 与冲突副本拦截。
+- **反向安全改名（P2）**：移出平台/批量移出先写排除标记再自动消除文件夹名类型标记（顶层同步根禁改并降级为只写内部标记）；修改分类同步替换标记且不改变 `portableCaseId`/`caseShareKey`，内置合同审查硬规则拦截、重名/空名拦截与 `folder_rename_journal` 回滚日志。
+- **能力凭证协作与配置 UI（P3）**：中央 `collab-server` 新增 `0013_folder_capability.sql`、`X-Case-Share-Key`、`register-by-folder`、`rotate-key`、`sync/pull`、`/whoami` 与管理员接口（保留 `grant_list` 原逻辑）；设置页新增「云端协作」填 Key 界面（存本机 `0600` 私有文件）。
+- **验证与边界**：五包构建通过，全量 Server `745`、Web `273`、Collab Server `29`、MCP `4`、Python `140`、执行计算 `1`，合计 **1,192/1,192，0 失败**；未部署云端、未迁移真实日志，默认保持 `COLLAB_MODE=local`。详见 [v0.161 交接](docs/handover/HANDOVER_v0.161.md)。
+
 ## v0.160（2026-12-24）— 公共 CI 与私有 Codex 运行时测试边界
 
 - **公共 CI 可复现**：补 `pypdf`；应用测试、真实 PostgreSQL、MCP 与可用 vendor 测试分步执行，公共 Python 107/107 通过。

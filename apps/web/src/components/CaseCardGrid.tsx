@@ -83,6 +83,15 @@ const CATEGORY_CARDS = [
     activeClass: 'ring-2 ring-amber-200',
     countClass: 'text-amber-700',
     badgeClass: 'bg-amber-50 text-amber-700'
+  },
+  {
+    key: 'bankruptcy',
+    label: '破产案件',
+    shortLabel: '破产',
+    tileClass: 'border-violet-200 bg-violet-50/60 hover:border-violet-300 hover:bg-violet-50',
+    activeClass: 'ring-2 ring-violet-200',
+    countClass: 'text-violet-700',
+    badgeClass: 'bg-violet-50 text-violet-700'
   }
 ] as const;
 
@@ -246,6 +255,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
     if (cat === 'criminal') return 'bg-rose-600';
     if (cat === 'retainer') return 'bg-emerald-600';
     if (cat === 'non_litigation') return 'bg-amber-600';
+    if (cat === 'bankruptcy') return 'bg-violet-600';
     return 'bg-slate-400';
   };
 

@@ -190,6 +190,31 @@ export const teamCollabApi = {
 
   // Central collaboration status, local drafts, immutable versions and operation recovery.
   getCollabStatus: () => req<CollabSyncStatus>('/api/team-collab/status'),
+  getCollabConfig: () => req<{
+    configured: boolean;
+    mode: 'local' | 'remote' | 'importer';
+    baseUrl?: string;
+    workspaceId?: string;
+    memberUuid?: string;
+    tokenExpiresAt?: string;
+    hasToken: boolean;
+  }>('/api/team-collab/config'),
+  saveCollabConfig: (input: { baseUrl: string; workspaceId: string; token: string }) =>
+    req<{
+      ok: true;
+      config: { configured: boolean; mode: 'local' | 'remote' | 'importer'; baseUrl?: string; workspaceId?: string; memberUuid?: string; hasToken: boolean };
+      member: { memberUuid: string; displayName: string; role: string; workspaceName: string };
+    }>('/api/team-collab/config', jsonRequest('PUT', input)),
+  clearCollabConfig: (confirmed: true) =>
+    req<{ ok: true }>('/api/team-collab/config', jsonRequest('DELETE', { confirmed })),
+  registerCaseForCollab: (caseId: string) =>
+    req<{ status: 'registered' | 'verified'; portableCaseId: string; accessMode: string; keyVersion: number }>(
+      `/api/cases/${encodeURIComponent(caseId)}/collab/register`, { method: 'POST' }
+    ),
+  rotateCaseCollabKey: (caseId: string, input: { expectedKeyVersion: number; confirmed: true }) =>
+    req<{ ok: true; portableCaseId: string; previousKeyVersion: number; keyVersion: number }>(
+      `/api/cases/${encodeURIComponent(caseId)}/collab/rotate-key`, jsonRequest('POST', input)
+    ),
   listLogDrafts: (query: { ownerKey: string; caseId?: string | null }) => {
     const params = new URLSearchParams({ ownerKey: query.ownerKey });
     // null 表示未委托/每日草稿；旧后端以空字符串查询会漏掉 NULL，因此省略后由调用方过滤。

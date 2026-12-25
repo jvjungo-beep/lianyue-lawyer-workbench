@@ -67,6 +67,14 @@ import {
   removeDismissal,
   restoreDismissal
 } from '../caseDismissalService.js';
+import {
+  changeCaseCategory,
+  clearCaseFolderTag,
+  previewFolderRenameForCase,
+  resolveDuplicateCaseIdentity,
+  resolveIdentityConflictCopy,
+  scanCasesByFolderTag
+} from '../modules/caseManagement/folderTagService.js';
 import { syncLedgerFiles } from '../ledgerService.js';
 import { recordManualProfileEditsIfChanged } from '../profileManualEdits.js';
 import { AgentApprovalError, withAgentApproval } from '../agentApprovals.js';
@@ -320,13 +328,129 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   app.get('/api/case-dismissals', async () => listCaseDismissals());
   app.post<{ Body: { dryRun?: boolean } }>('/api/case-dismissals/write-portable-markers', async (req) =>
     backfillPortableDismissalMarkers({ dryRun: req.body?.dryRun === true }));
-  app.post<{ Body: { id?: string } }>('/api/case-dismissals/restore', async (req, reply) => {
+  app.post<{ Body: { id?: string; addFolderTag?: boolean } }>('/api/case-dismissals/restore', async (req, reply) => {
     if (!req.body?.id) return reply.code(400).send({ error: '缺少排除记录 id' });
     try {
-      return restoreDismissal(req.body.id);
+      return restoreDismissal(req.body.id, { addFolderTag: req.body.addFolderTag === true });
     } catch (error) {
       return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
     }
+  });
+
+  // ─── 文件夹类型标记与唯一标识（五类规范标记 + 安全反向改名 + 冲突解决） ──────
+  app.post<{
+    Params: { caseId: string };
+    Body: { action?: 'dismiss_strip' | 'clear_tag' | 'change_category' | 'restore_add_tag'; targetCategory?: CaseBusinessCategory };
+  }>('/api/cases/:caseId/folder-tag/preview', async (req, reply) => {
+    const action = req.body?.action || 'dismiss_strip';
+    try {
+      return previewFolderRenameForCase(req.params.caseId, action, { targetCategory: req.body?.targetCategory });
+    } catch (error) {
+      const status = (error as { statusCode?: number }).statusCode || 400;
+      return reply.code(status).send({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  app.post<{ Params: { caseId: string }; Body: { confirmed?: boolean; operationId?: string } }>(
+    '/api/cases/:caseId/folder-tag/clear',
+    async (req, reply) => {
+      if (!req.body?.confirmed) {
+        return reply.code(400).send({ error: '清除文件夹类型标记必须先经用户二次确认' });
+      }
+      try {
+        return await clearCaseFolderTag(req.params.caseId, { operationId: req.body.operationId });
+      } catch (error) {
+        const status = (error as { statusCode?: number }).statusCode || 400;
+        const code = (error as { code?: string }).code;
+        return reply.code(status).send({ error: error instanceof Error ? error.message : String(error), ...(code ? { code } : {}) });
+      }
+    }
+  );
+
+  app.patch<{
+    Params: { caseId: string };
+    Body: {
+      businessCategory?: CaseBusinessCategory;
+      syncFolderTag?: boolean;
+      overrideContractReviewRule?: boolean;
+      operationId?: string;
+    };
+  }>('/api/cases/:caseId/category', async (req, reply) => {
+    const targetCategory = req.body?.businessCategory;
+    if (!targetCategory || !Object.prototype.hasOwnProperty.call(CASE_BUSINESS_CATEGORY_LABELS, targetCategory)) {
+      return reply.code(400).send({ error: '不支持的案件业务分类' });
+    }
+    try {
+      const updated = await changeCaseCategory(req.params.caseId, targetCategory, {
+        syncFolderTag: req.body?.syncFolderTag !== false,
+        overrideContractReviewRule: req.body?.overrideContractReviewRule === true,
+        operationId: req.body?.operationId
+      });
+      syncLedgerFiles();
+      return updated;
+    } catch (error) {
+      const status = (error as { statusCode?: number }).statusCode || 400;
+      const code = (error as { code?: string }).code;
+      return reply.code(status).send({ error: error instanceof Error ? error.message : String(error), ...(code ? { code } : {}) });
+    }
+  });
+
+  app.post<{
+    Body: { caseId?: string; targetPath?: string; resolution?: 'reissue_new' | 'relocate_existing'; confirmed?: boolean };
+  }>('/api/cases/identity/resolve-duplicate', async (req, reply) => {
+    if (!req.body?.targetPath || !req.body?.resolution) {
+      return reply.code(400).send({ error: '缺少 targetPath 或 resolution' });
+    }
+    try {
+      const res = resolveDuplicateCaseIdentity({
+        caseId: req.body.caseId,
+        targetPath: req.body.targetPath,
+        resolution: req.body.resolution,
+        confirmed: req.body.confirmed === true
+      });
+      syncLedgerFiles();
+      return res;
+    } catch (error) {
+      const status = (error as { statusCode?: number }).statusCode || 400;
+      const code = (error as { code?: string }).code;
+      return reply.code(status).send({ error: error instanceof Error ? error.message : String(error), ...(code ? { code } : {}) });
+    }
+  });
+
+  app.post<{
+    Params: { caseId: string };
+    Body: { keepFileName?: string; confirmed?: boolean };
+  }>('/api/cases/:caseId/identity/resolve-conflict-copy', async (req, reply) => {
+    if (!req.body?.keepFileName) {
+      return reply.code(400).send({ error: '缺少 keepFileName' });
+    }
+    try {
+      return resolveIdentityConflictCopy(req.params.caseId, {
+        keepFileName: req.body.keepFileName,
+        confirmed: req.body.confirmed === true
+      });
+    } catch (error) {
+      const status = (error as { statusCode?: number }).statusCode || 400;
+      return reply.code(status).send({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  app.post<{ Body: { roots?: string[]; maxDepth?: number; maxDirs?: number } }>('/api/scan/tags', async (req) => {
+    const explicitRoots = Array.isArray(req.body?.roots)
+      ? req.body.roots.map((value) => String(value)).filter(Boolean)
+      : [];
+    const configuredRoots = getIncrementalScanStatus().config.roots.filter((root) => !isScanRootExcluded(root));
+    const discoveredRoots = discoverNutstoreSyncRoots({ storageRoot: runtimeConfig.caseStorageRoot })
+      .roots.filter((root) => root.available && !isScanRootExcluded(root.path))
+      .map((root) => root.path);
+    const roots = explicitRoots.length
+      ? explicitRoots
+      : Array.from(new Set([...configuredRoots, ...discoveredRoots]));
+    return scanCasesByFolderTag({
+      roots,
+      maxDepth: req.body?.maxDepth,
+      maxDirs: req.body?.maxDirs
+    });
   });
   // 疑似误扫批量核查：只读审计 + 批量移出（与单案同一套「只删登记、物理文件夹零改动」逻辑）
   app.get('/api/case-audit/suspects', async () => auditSuspectCases());
@@ -692,6 +816,8 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
         closed?: boolean;
         /** 手动勾选登记：覆盖历史排除标记。 */
         manualOverride?: boolean;
+        /** 按五类标记或云端接入登记时同步生成 _案件标识.md。 */
+        ensureIdentityMarker?: boolean;
       }>;
     };
     const items = Array.isArray(body.items) ? body.items : [];
@@ -731,7 +857,7 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
             notes: [item.reason ? `${item.manualOverride ? '手动勾选登记' : 'AI 扫描识别'}：${item.reason}` : '', closed ? '来源目录名含"结案"，自动归类为已结案' : '']
               .filter(Boolean).join(' | '),
             manualOverride: item.manualOverride === true
-          }, { watch: false });
+          }, { watch: false, ensureIdentityMarker: item.ensureIdentityMarker === true });
           db.exec('RELEASE SAVEPOINT scan_reg_item');
           if (res.existed) skippedCount += 1;
           else {

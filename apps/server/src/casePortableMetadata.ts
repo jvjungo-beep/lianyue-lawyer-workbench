@@ -19,7 +19,7 @@ export const PORTABLE_METADATA_VERSION = 1;
 
 const MAX_METADATA_BYTES = 512 * 1024;
 const WORK_STATUSES: readonly CaseWorkStatus[] = ['preparing', 'active', 'pending_archive', 'archived'];
-const BUSINESS_CATEGORIES: readonly CaseBusinessCategory[] = ['civil', 'criminal', 'retainer', 'non_litigation'];
+const BUSINESS_CATEGORIES: readonly CaseBusinessCategory[] = ['civil', 'criminal', 'retainer', 'non_litigation', 'bankruptcy'];
 const PARTY_POSITIONS: readonly PartyPosition[] = ['plaintiff', 'defendant', 'third_party', 'appellant', 'appellee'];
 
 export interface PortableCaseMetadata extends CaseProfile {
@@ -45,11 +45,11 @@ export function legacyProfilePath(rootPath: string): string {
 
 export function portableIdFromProfile(profile: Partial<CaseProfile> | null | undefined): string | null {
   const value = profile?.caseId;
-  return typeof value === 'string' && /^case_[a-f0-9]{8}$/.test(value) ? value : null;
+  return typeof value === 'string' && /^case_[a-f0-9]{8,32}$/.test(value) ? value : null;
 }
 
 export function isPortableCaseId(value: unknown): value is string {
-  return typeof value === 'string' && /^case_[a-f0-9]{8}$/.test(value);
+  return typeof value === 'string' && /^case_[a-f0-9]{8,32}$/.test(value);
 }
 
 function readJsonObject(filePath: string): Record<string, unknown> | null {

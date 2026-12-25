@@ -13,7 +13,7 @@ interface ManualCaseRegisterModalProps {
   onNotify: (message: string) => void;
 }
 
-const CATEGORY_OPTIONS: CaseBusinessCategory[] = ['civil', 'criminal', 'retainer', 'non_litigation'];
+const CATEGORY_OPTIONS: CaseBusinessCategory[] = ['civil', 'criminal', 'retainer', 'non_litigation', 'bankruptcy'];
 
 export const ManualCaseRegisterModal: React.FC<ManualCaseRegisterModalProps> = ({
   open,
