@@ -8,8 +8,11 @@ def text_hash(text):
 
 
 def file_hash(path):
+    digest = hashlib.sha256()
     with open(path, 'rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        for chunk in iter(lambda: stream.read(65536), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def visible_text(element, view='final'):

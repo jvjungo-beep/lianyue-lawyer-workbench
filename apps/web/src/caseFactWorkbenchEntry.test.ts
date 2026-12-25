@@ -36,7 +36,7 @@ test('案件事实整理预留入口：只认 view=case-fact 隐藏直链，URL 
   assert.equal(normalizeCaseFactWorkbenchUrl('https://fact.local/sub/#frag'), 'https://fact.local/sub/#frag');
 });
 
-test('案件事实整理预留入口：App 只接隐藏 view 分支，首页仅提示，不增加顶栏/主导航入口', () => {
+test('案件事实整理预留入口：App 只接隐藏 view 分支，首页不渲染开发提示框，也不增加顶栏/主导航入口', () => {
   const app = readSource('./App.tsx');
   assert.match(app, /viewMode === 'case-fact' \? \(/);
   assert.match(app, /readCaseFactWorkbenchRequest\(window\.location\.search\)/);
@@ -51,12 +51,11 @@ test('案件事实整理预留入口：App 只接隐藏 view 分支，首页仅�
   assert.doesNotMatch(contextBar, /案件事实整理|openCaseFactWorkbench/);
   assert.doesNotMatch(app, /onOpenCaseFactWorkbench=/);
   const dashboard = readSource('./components/TodayDashboard.tsx');
-  assert.match(dashboard, /data-testid="case-fact-entry-hint"/);
-  assert.match(dashboard, /隐藏验收直链：\/\?view=case-fact/);
+  assert.doesNotMatch(dashboard, /data-testid="case-fact-entry-hint"/);
+  assert.doesNotMatch(dashboard, /data-testid="contract-review-entry-hint"/);
   assert.match(dashboard, /onOpenCaseFactWorkbench\?: \(\) => void;/);
   assert.match(dashboard, /\{onOpenCaseFactWorkbench && \(/);
   assert.match(dashboard, /data-testid="case-fact-more-tools-entry"/);
-  assert.match(dashboard, /\{!onOpenCaseFactWorkbench && \(\s*<div data-testid="case-fact-entry-hint"/);
   const view = readSource('./components/CaseFactWorkbenchView.tsx');
   assert.match(view, /title="案件事实整理工作台"/);
   assert.match(view, /caseId\?: string \| null/);

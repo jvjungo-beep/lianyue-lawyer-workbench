@@ -2,14 +2,13 @@
 
 基于 **DeepSeek Harness (`dsh`) 可选内核 + 通用 OpenAI 兼容模型运行时 + 本地 MCP + PRO 4000 当前 OCR + 自研 React 工作台** 构建的本地化诉讼办案智能体。
 
-> **B 侧 WIP 整合（未发布、待验收；已增量接入 main v0.162）**：分支 `integration/b-side-on-v0.147` 保留 B 侧模块 4/5/6/7 未验收改动；在 v0.155/v0.160 合并基础上，追加 merge **`1055c13`**（第一父 `7bc2868`，第二父 `a87f653` / v0.162）并入 main v0.161–v0.162（五类文件夹标记、`_案件标识.md`、能力凭证协作、阿里云 10443 试点与单次填 Key 联动）。**不属于正式发布版本，未打 tag、未重启 3090**；已普通推送该分支更新 PR #11、未推 main。合并后 `pnpm build` exit 0、`pnpm test:all` exit 0（Server **801/801**、Web **282/282**、Collab **29/29**、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）；B 工作台 **175 tests OK**、边界 PASS=6 SKIP=3 FAIL=0、reader 14 tests OK；模块 4 A3 Chrome 29/29、模块 5 向导 4/4、隐藏入口/深链冒烟 pageerror=0。最新交接见 [HANDOVER_NEXT_CHAT_2026-12-25_V0162.md](docs/handover/HANDOVER_NEXT_CHAT_2026-12-25_V0162.md)，此前 [v0.160 对齐交接](docs/handover/HANDOVER_NEXT_CHAT_2026-12-24_V0160.md)，v0.155 阶段见 [MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md](docs/architecture/MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md)。
-
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.162`**（阿里云 `10443` 试点、`pro6000d` 纯哈希鉴权同步与单次填 Key 联动） · 累计迭代：**162 个版本**（`v0.1` → `v0.162`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.163`**（合并 PR #11 接入 B 侧模块 4/5/6/7 与主线收口修复） · 累计迭代：**163 个版本**（`v0.1` → `v0.163`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.163` | 2026-12-25 | 合并 PR #11（B 侧模块 4/5/6/7 整合至 `main`），移除首页两条常驻开发提示框、恢复微信 Agent 全量 `skills/` 注入、修复 macOS Python 3.9 兼容并清理 WIP 文档声明；`1,258/1,258` 全测 + module7 PASS | [HANDOVER_v0.163.md](docs/handover/HANDOVER_v0.163.md) |
 | `v0.162` | 2026-12-25 | 阿里云 `10443` 单机试点上线、`pro6000d` 91 名同事纯哈希鉴权同步（停用账号 401）、设置页单次填 Key 自动绑定云端；默认 `COLLAB_MODE=local` | [HANDOVER_v0.162.md](docs/handover/HANDOVER_v0.162.md) |
 | `v0.161` | 2026-12-24 | 五类文件夹标记（民事/刑事/法顾/专项/破产）、`_案件标识.md`、移出/改分类反向安全改名、能力凭证授权（`folder_capability`）、管理接口与设置页填 Key 界面；1192 项全测通过，未部署云端 | [HANDOVER_v0.161.md](docs/handover/HANDOVER_v0.161.md) |
 | `v0.160` | 2026-12-24 | 公共 CI 应用全测与可用 vendor 分层，Python 107/107；私有 Codex 执行计算仍由本机完整门禁承担，不伪造运行时 | [HANDOVER_v0.160.md](docs/handover/HANDOVER_v0.160.md) |
