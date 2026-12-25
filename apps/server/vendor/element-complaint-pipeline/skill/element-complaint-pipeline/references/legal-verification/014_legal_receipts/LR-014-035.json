@@ -1,0 +1,39 @@
+{
+  "contract_version": "1.0.0",
+  "receipt_id": "LR-014-035",
+  "kind": "law",
+  "verified_at": "2026-12-18T00:35:09+08:00",
+  "verifier": "DSH legal-verification skill (yuandian primary via MCP; pkulaw secondary via MCP)",
+  "statute": {
+    "law_name": "中华人民共和国律师法",
+    "article_no": "第三十六条",
+    "article_text": "律师担任辩护人的，有权持律师执业证书、律师事务所证明和委托书或者法律援助公函，依照刑事诉讼法的规定会见在押或者被监视居住的犯罪嫌疑人、被告人。辩护律师会见犯罪嫌疑人、被告人时不被监听。",
+    "effective_status": "现行有效",
+    "effective_date": "2026-09-01",
+    "issuing_body": "全国人大常委会",
+    "version_note": "中华人民共和国律师法(2026修正)第三十六条；施行日期 2026-09-01"
+  },
+  "primary_source": {
+    "provider": "yuandian",
+    "tool": "yuandian_get_legal_article_detail",
+    "url": "https://ydzk.chineselaw.com/zxt/statuteDetail/detailPage/4fb9fa94348e23738c73e6c903e9fb1e?text=36",
+    "retrieved_at": "2026-12-18T00:20:59+08:00",
+    "quote": "律师担任辩护人的，有权持律师执业证书、律师事务所证明和委托书或者法律援助公函，依照刑事诉讼法的规定会见在押或者被监视居住的犯罪嫌疑人、被告人。辩护律师会见犯罪嫌疑人、被告人时不被监听。"
+  },
+  "secondary_source": {
+    "provider": "pkulaw",
+    "tool": "search_law_articles",
+    "url": "https://www.pkulaw.com/chl/374a8908a8496854bdfb.html?way=mcp#tiao_36",
+    "retrieved_at": "2026-12-18T00:21:00+08:00",
+    "quote": "第三十六条　律师担任辩护人的，有权持律师执业证书、律师事务所证明和委托书或者法律援助公函，依照刑事诉讼法的规定会见在押或者被监视居住的犯罪嫌疑人、被告人。辩护律师会见犯罪嫌疑人、被告人时不被监听。"
+  },
+  "dual_source": true,
+  "fallback": {
+    "from": "pkulaw",
+    "reason": "provider_status --refresh 于 2026-12-18 检测为 points_exhausted；本次 MCP 语义检索仍返回结果，已作为第二来源复验",
+    "detected_at": "2026-12-18T00:00:00+08:00"
+  },
+  "conclusion": "现行有效",
+  "cross_check_notes": "元典与北大法宝两源条文原文一致（仅排版/全半角标点差异，已标准化比对）；两源均显示现行有效。",
+  "limitations": "仅核验法条现行文本与有效性；引文与案件请求的对应性、是否适用需承办律师结合案情判断。"
+}

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "case-fact-workbench"
+version = "0.1.0"
+description = "案件事实整理工作台 B 侧模块（MVP 适配层）"
+requires-python = ">=3.9"
+# 依赖保留兼容区间；精确可复现版本见同目录 requirements.lock.txt（不在此处硬锁传递依赖）。
+# 当前交付形态为源码树 + 项目 venv 运行；wheel/sdist 与 package-data 待交付形态决定。
+dependencies = [
+    "fastapi>=0.115,<0.116",
+    "uvicorn>=0.32,<0.35",
+    "httpx>=0.27,<0.29",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]

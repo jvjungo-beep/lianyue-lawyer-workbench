@@ -2,6 +2,8 @@
 
 基于 **DeepSeek Harness (`dsh`) 可选内核 + 通用 OpenAI 兼容模型运行时 + 本地 MCP + PRO 4000 当前 OCR + 自研 React 工作台** 构建的本地化诉讼办案智能体。
 
+> **B 侧 WIP 整合（未发布、待验收；已增量接入 main v0.162）**：分支 `integration/b-side-on-v0.147` 保留 B 侧模块 4/5/6/7 未验收改动；在 v0.155/v0.160 合并基础上，追加 merge **`1055c13`**（第一父 `7bc2868`，第二父 `a87f653` / v0.162）并入 main v0.161–v0.162（五类文件夹标记、`_案件标识.md`、能力凭证协作、阿里云 10443 试点与单次填 Key 联动）。**不属于正式发布版本，未打 tag、未重启 3090**；已普通推送该分支更新 PR #11、未推 main。合并后 `pnpm build` exit 0、`pnpm test:all` exit 0（Server **801/801**、Web **282/282**、Collab **29/29**、MCP 4/4、Python 141/141、执行计算 1/1、module7 PASS）；B 工作台 **175 tests OK**、边界 PASS=6 SKIP=3 FAIL=0、reader 14 tests OK；模块 4 A3 Chrome 29/29、模块 5 向导 4/4、隐藏入口/深链冒烟 pageerror=0。最新交接见 [HANDOVER_NEXT_CHAT_2026-12-25_V0162.md](docs/handover/HANDOVER_NEXT_CHAT_2026-12-25_V0162.md)，此前 [v0.160 对齐交接](docs/handover/HANDOVER_NEXT_CHAT_2026-12-24_V0160.md)，v0.155 阶段见 [MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md](docs/architecture/MAIN_V0.155_INTEGRATION_ASSESSMENT_2026-12-24.md)。
+
 ## 发布记录（Releases）
 
 当前工作区版本：**`v0.162`**（阿里云 `10443` 试点、`pro6000d` 纯哈希鉴权同步与单次填 Key 联动） · 累计迭代：**162 个版本**（`v0.1` → `v0.162`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
@@ -242,3 +244,4 @@ python scripts/render_case_audit_report.py ".scan-output/<案件批次>/summary.
 - MinerU MCP Worker 的上游 Key 故障仍由部署侧保留排查；客户端遇到 `upstream_invalid_api_key`／`invalid_token` 时会自动切换同网关 `/ocr` 直连 REST 备用通道，同一把个人 Key、串行队列、逐页真实页码与 10 分钟超时均不变。2026-11-28 合成 PDF 实测 `parse.ok=true`、`understoodImage=true`，识别出 `VISION OK CODE 4827`。
 - 本地 API 鉴权、CORS 收敛与渲染安全加固按业主要求留到后续专项处理。
 - 事实证据矩阵、争议焦点工作表和受控多 Agent 编排尚未完成，不属于当前已交付能力。
+- **第三方素材许可/内部使用边界（DEC-05 A，2026-12-20；2026-12-24 路径更新）**：旧 `legal-fact-chronology` v1.1.0 已移至 `apps/server/vendor/legal-fact-chronology-v1/`，其来源/许可/仅内部使用声明见 [VENDORED.md](apps/server/vendor/legal-fact-chronology-v1/VENDORED.md)，不得对外分发；当前 `skills/legal-fact-chronology/` 已按用户决定替换为 `case-fact-reader`（另行确认其分发边界，不沿用旧目录结论）；`apps/server/vendor/element-complaint-pipeline` 仍按 DEC-05 A 仅内部使用/参考，保留上游署名与声明，不对外分发。含上述受限目录的便携包、对外镜像或客户交付物不得外发，未来对外发布前须先取得作者/权利人授权或从构建物中剔除。详见 [decisions-2026-12-20.md](docs/acceptance/2026-12-20/decisions-2026-12-20.md)。

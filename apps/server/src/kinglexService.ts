@@ -215,8 +215,10 @@ export function parseFilingDraft(raw: unknown): FilingDraft {
   const riskPercent = feeMode === 'risk' ? d.riskPercent : null;
   if (riskPercent !== null && (typeof riskPercent !== 'number' || !Number.isFinite(riskPercent) || riskPercent <= 0 || riskPercent > 100)) throw new Error('风险比例不在允许范围内');
   const feeAmountCents = feeMode === 'fixed' ? cents(d.feeAmountCents, '固定收费金额') : null;
+  const secondInstanceFeeCents = feeMode === 'fixed' ? cents(d.secondInstanceFeeCents, '二审阶段律师费') : null;
   const upfrontFeeCents = feeMode === 'risk' ? cents(d.upfrontFeeCents, '风险前期金额') : null;
   if (feeAmountCents !== null && feeAmountCents <= 0) throw new Error('固定收费金额必须大于 0');
+  if (secondInstanceFeeCents !== null && secondInstanceFeeCents <= 0) throw new Error('二审阶段律师费必须大于 0');
   if (upfrontFeeCents !== null && upfrontFeeCents <= 0) throw new Error('风险前期金额必须大于 0');
   const parsedPlans = feeMode === 'risk' ? [] : feePlans(d.feePlans).map((plan) => ({
     ...plan,
@@ -234,7 +236,7 @@ export function parseFilingDraft(raw: unknown): FilingDraft {
     acceptDate: optionalDate(d.acceptDate), categoryPath: stringList(d.categoryPath), scopeStages: stringList(d.scopeStages, 50),
     businessSupervisor: text(d.businessSupervisor), sourceOriginator: text(d.sourceOriginator), allocationReview: text(d.allocationReview), proxyPermission,
     subjectAmountCents: cents(d.subjectAmountCents, '标的额'), subjectAmountReason: text(d.subjectAmountReason),
-    feeMode: feeMode as FilingDraft['feeMode'], feeAmountCents, upfrontFeeCents, riskPercent: riskPercent as number | null,
+    feeMode: feeMode as FilingDraft['feeMode'], feeAmountCents, secondInstanceFeeCents, upfrontFeeCents, riskPercent: riskPercent as number | null,
     feeTerms: feeText.feeTerms, paymentMethod: feeMode === 'risk' ? '' : paymentMethod as FilingDraft['paymentMethod'],
     feePlans: parsedPlans,
     planDifferenceReason: feeMode === 'risk' ? '' : text(d.planDifferenceReason),

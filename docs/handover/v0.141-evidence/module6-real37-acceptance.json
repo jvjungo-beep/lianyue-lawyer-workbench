@@ -1,0 +1,92 @@
+{
+  "acceptanceDate": "2026-12-18",
+  "status": "TECHNICAL_CANDIDATE_PASS_LAWYER_REVIEW_PENDING",
+  "source": {
+    "sha256": "ad3e5742309ddb071fd9b96c98661e7eaf5f1feeeefd30981c6a03e7ab7dc41b",
+    "pageCount": 37,
+    "fileSizeBytes": 25252717,
+    "forcePro4000": true,
+    "sourceUnchanged": true
+  },
+  "run": {
+    "startedAt": "2026-12-18T13:21:02.159Z",
+    "finishedAt": "2026-12-18T13:31:01.146Z",
+    "durationSeconds": 599.0,
+    "engine": "PRO 4000 current OCR via mineruQueue (one-page jobs)",
+    "ocrMethod": "mineru_ocr",
+    "ocrPageCount": 37,
+    "ocrAnchorCount": 37,
+    "effectiveTextPagesMatch": true,
+    "effectiveTextSha256": "7ff0c5549ad38cbd98d36245eb08bdc95fccf13412956bae8d5ddd46c4753f57"
+  },
+  "candidate": {
+    "status": "partial",
+    "facts": 75,
+    "excerpts": 90,
+    "persons": 24,
+    "events": 75,
+    "relations": 6,
+    "coverage": {
+      "total": 175,
+      "resolved": 175
+    },
+    "validationStatus": "partial",
+    "errors": 0,
+    "warnings": 48,
+    "warningCategories": {
+      "timeOrSortPending": 27,
+      "personIdentityPending": 11,
+      "subjectPending": 10
+    },
+    "readingStatusCounts": {
+      "text_read": 75
+    },
+    "verificationStatusCounts": {
+      "text_read": 90
+    },
+    "identityStatusCounts": {
+      "active": 13,
+      "candidate": 11
+    },
+    "timePrecisionCounts": {
+      "exact": 46,
+      "unknown": 27,
+      "month": 2
+    },
+    "proofScopeCounts": {
+      "content_recorded": 32,
+      "statement_made": 29,
+      "document_formed": 14
+    },
+    "contentNatureCounts": {
+      "unilateral_assertion": 41,
+      "contractual_terms": 16,
+      "third_party_record": 13,
+      "transaction_record": 5
+    },
+    "reportValidation": {
+      "script": "validate_report.py",
+      "status": "PASS",
+      "errors": 0
+    },
+    "validateFactsExitCode": 0
+  },
+  "candidateQualityObservations": {
+    "note": "这些是真实候选的语义质量观察，机器验证通过不消除人工核读义务。",
+    "personDisplayNames": {
+      "records": 24,
+      "distinctDisplayNames": 14,
+      "duplicateNameGroups": 7
+    },
+    "incompleteLookingStatements": 8,
+    "observation": "同一显示名跨内容块被模型分别提取成多条人物记录（本实现不自动合并人物，也未将其全部降为 candidate），且 75 条事实中 8 条以“附言为/回复/表示/涉及”等未完成措辞结尾。需律师复核/后续优化提示与跨块实体归并策略后，方可作为正式产出。"
+  },
+  "publicationState": {
+    "reviewStatus": "pending_lawyer",
+    "confirmedExportAvailable": false,
+    "manifestFinalized": false,
+    "contentReviewExists": false,
+    "outputCurrentExists": false,
+    "apiStatus": "partial"
+  }
+}

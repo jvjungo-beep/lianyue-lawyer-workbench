@@ -1,0 +1,299 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fact-chronology-2.0",
+  "title": "案件事实整理与案情大事记",
+  "$defs": {
+    "contractVersion": {"type": "string", "enum": ["fact-chronology-2.0"]},
+    "decimalAmount": {
+      "type": "object",
+      "description": "结构化金额：value 必须为十进制字符串，必须至少提供 currency 或 unit；禁止二进制浮点作权威值",
+      "additionalProperties": false,
+      "required": ["value"],
+      "anyOf": [{"required": ["currency"]}, {"required": ["unit"]}],
+      "properties": {
+        "value": {"type": "string", "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"},
+        "currency": {"type": "string", "minLength": 1},
+        "unit": {"type": "string", "minLength": 1},
+        "text": {"type": "string"},
+        "uppercase": {"type": "string"}
+      }
+    },
+    "decimalQuantity": {
+      "type": "object",
+      "description": "结构化数量：value 必须为十进制字符串，unit 必填",
+      "additionalProperties": false,
+      "required": ["value", "unit"],
+      "properties": {
+        "value": {"type": "string", "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"},
+        "unit": {"type": "string", "minLength": 1},
+        "text": {"type": "string"}
+      }
+    },
+    "excerpt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "excerpt_id", "material_id", "block_ids", "locator", "literal_text", "carrier_digest", "verification_status", "fact_ids"],
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/contractVersion"},
+        "excerpt_id": {"type": "string", "pattern": "^Q[0-9]{6}$"},
+        "material_id": {"type": "string", "pattern": "^M[0-9]{3,}$"},
+        "block_ids": {"type": "array", "items": {"type": "string"}},
+        "locator": {"type": "string", "minLength": 1},
+        "literal_text": {"type": "string", "minLength": 1},
+        "carrier_digest": {"type": "string"},
+        "verification_status": {"enum": ["text_read", "original_checked", "unresolved"]},
+        "verification_ref": {"type": ["string", "null"]},
+        "fact_ids": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "identifier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "value"],
+      "description": "结构化标识符：value 为规范化裸值并须命中原文；raw_text 保留原文片段；object 仅作描述性文本",
+      "properties": {
+        "kind": {"enum": ["receipt_number", "invoice_number", "voucher_number", "document_number", "account_number", "social_credit_code", "other"]},
+        "value": {"type": "string", "minLength": 1},
+        "raw_text": {"type": "string"}
+      }
+    },
+    "nameVariant": {
+      "type": "object",
+      "properties": {
+        "value": {"type": "string", "minLength": 1},
+        "variant_kind": {"enum": ["alias", "former_name", "nickname", "wechat_id", "platform_handle", "account_display_name", "other"]},
+        "source_excerpt_ids": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "person": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "person_id", "display_name", "person_type", "name_variants", "roles", "identity_status", "pending", "revision_log"],
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/contractVersion"},
+        "person_id": {"type": "string", "pattern": "^P[0-9]{4,}$"},
+        "display_name": {"type": "string", "minLength": 1},
+        "person_type": {"enum": ["natural", "organization", "account", "unknown"]},
+        "identity_namespace": {"enum": ["natural_person", "organization", "account", "unknown"]},
+        "anonymous_key": {"type": "object", "additionalProperties": false, "required": ["start_page", "end_page", "side"],
+          "properties": {"start_page": {"type": "integer", "minimum": 1}, "end_page": {"type": "integer", "minimum": 1}, "side": {"enum": ["left", "right"]}}},
+        "name_variants": {"type": "array", "items": {"$ref": "#/$defs/nameVariant"}},
+        "roles": {"type": "array"},
+        "identity_status": {"enum": ["active", "candidate", "unresolved", "retracted"]},
+        "identity_basis": {"type": "array"},
+        "confirmed_by": {"type": ["string", "null"]},
+        "confirmed_at": {"type": ["string", "null"]},
+        "pending": {"type": "array"},
+        "revision_log": {"type": "array"}
+      }
+    },
+    "attribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "source_excerpt_ids"],
+      "properties": {
+        "kind": {"enum": ["person_statement", "account_statement", "material_record", "third_party_record", "transaction_record", "court_finding"]},
+        "actor_person_ids": {"type": "array", "items": {"type": "string"}, "description": "account_statement 时必须非空并指向已登记账号人物 P（允许 unresolved）；account_label 不能替代主体"},
+        "account_label": {"type": ["string", "null"], "description": "账号显示名，仅作辅助显示"},
+        "source_excerpt_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+      }
+    },
+    "fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "fact_id", "statement", "person_ids", "block_ids", "time_text", "sort_time", "time_precision", "time_role", "presentation", "evidence_form", "content_nature", "proof_scope", "source_excerpt_ids", "material_ids", "reading_status", "dispute_status", "lifecycle_status", "revision_log"],
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/contractVersion"},
+        "fact_id": {"type": "string", "pattern": "^F[0-9]{6}$"},
+        "statement": {"type": "string", "minLength": 1},
+        "person_ids": {"type": "array", "items": {"type": "string"}},
+        "block_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "time_text": {"type": "string", "minLength": 1},
+        "sort_time": {"type": ["string", "null"]},
+        "sort_time_end": {"type": ["string", "null"]},
+        "time_precision": {"enum": ["exact", "month", "range", "relative", "unknown"]},
+        "time_role": {"enum": ["occurrence", "document_date", "effective", "deadline", "recorded_at", "unknown"]},
+        "presentation": {"enum": ["timeline", "person_context", "retained_not_displayed"]},
+        "presentation_reason": {"type": "string"},
+        "event_group": {"type": ["string", "null"]},
+        "direct_content": {"type": ["string", "null"], "description": "证据事实：材料直接载明/显示的内容"},
+        "cannot_infer": {"type": "array", "items": {"type": "string"}, "description": "证据限度：不能从该材料当然推出的事项"},
+        "identifiers": {"type": "array", "items": {"$ref": "#/$defs/identifier"}, "description": "结构化标识符；object 仅作描述性文本"},
+        "action": {},
+        "object": {},
+        "amount": {"anyOf": [{"$ref": "#/$defs/decimalAmount"}, {"type": "null"}]},
+        "quantity": {"anyOf": [{"$ref": "#/$defs/decimalQuantity"}, {"type": "null"}]},
+        "attribution": {"anyOf": [{"$ref": "#/$defs/attribution"}, {"type": "null"}]},
+        "evidence_form": {"enum": ["documentary", "electronic_data", "audio_visual", "party_statement", "witness_testimony", "expert_opinion", "inspection_record", "physical", "other", "unknown"]},
+        "content_nature": {"enum": ["unilateral_assertion", "bilateral_record", "third_party_record", "transaction_record", "contractual_terms", "court_finding", "analyst_inference", "other"]},
+        "proof_scope": {"enum": ["document_formed", "statement_made", "content_recorded", "event_recorded", "bilateral_confirmation_appearance", "court_found", "underlying_fact_pending"]},
+        "source_excerpt_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "material_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "reading_status": {"enum": ["text_read", "original_checked", "unresolved"]},
+        "dispute_status": {"enum": ["uncontested_record", "contested", "corroborated", "unknown"]},
+        "lifecycle_status": {"enum": ["active", "retracted"]},
+        "revision_log": {"type": "array"}
+      }
+    },
+    "relation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "relation_id", "relation_type", "from_type", "from_id", "to_type", "to_id", "basis", "review_status"],
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/contractVersion"},
+        "relation_id": {"type": "string"},
+        "relation_type": {"enum": ["supports", "contradicts", "duplicates", "sequence"]},
+        "from_type": {"enum": ["material", "fact", "event", "person"]},
+        "from_id": {"type": "string"},
+        "to_type": {"enum": ["material", "fact", "event", "person"]},
+        "to_id": {"type": "string"},
+        "basis": {"type": "string", "minLength": 1},
+        "source_excerpt_ids": {"type": "array", "items": {"type": "string"}},
+        "review_status": {"enum": ["candidate", "confirmed", "rejected"]},
+        "confirmed_by": {"type": ["string", "null"]},
+        "confirmed_at": {"type": ["string", "null"]}
+      }
+    },
+    "coverageItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "item_id", "material_id", "block_ids", "locator", "source_excerpt_ids", "status", "fact_ids", "pending_fields", "reason_code", "reason"],
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/contractVersion"},
+        "item_id": {"type": "string", "pattern": "^I[0-9]{6}$"},
+        "parent_item_id": {"type": ["string", "null"]},
+        "material_id": {"type": "string"},
+        "block_ids": {"type": "array", "items": {"type": "string"}},
+        "locator": {"type": "string", "minLength": 1},
+        "source_excerpt_ids": {"type": "array", "items": {"type": "string"}},
+        "source_form": {"enum": ["printed", "handwritten", "photograph", "screenshot", "mixed", "unknown"]},
+        "status": {"enum": ["pending", "extracted", "source_only", "duplicate", "out_of_scope", "pending_verification", "unreadable"]},
+        "fact_ids": {"type": "array", "items": {"type": "string"}},
+        "pending_fields": {"type": "array"},
+        "reason_code": {"type": "string"},
+        "reason": {"type": "string"}
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "verification_id", "original_sha256", "material_id", "page", "field", "status", "verified_by", "verified_at"],
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/contractVersion"},
+        "verification_id": {"type": "string"},
+        "original_sha256": {"type": "string"},
+        "material_id": {"type": "string"},
+        "page": {"type": ["integer", "null"]},
+        "item_id": {"type": ["string", "null"]},
+        "field": {"type": "string", "minLength": 1},
+        "status": {"enum": ["source_matched", "corrected_after_visual_review", "unresolved", "not_applicable"]},
+        "verified_by": {"type": "string", "minLength": 1},
+        "verified_at": {"type": "string", "minLength": 1},
+        "note": {"type": "string"},
+        "locator": {"type": "string"},
+        "evidence_ref": {"type": "string"},
+        "first_read": {},
+        "second_read": {},
+        "first_method": {"type": "string"},
+        "second_method": {"type": "string"},
+        "agree": {"type": "boolean"},
+        "ocr_text": {"type": "string"},
+        "ocr_confidence": {"type": ["number", "string", "null"]},
+        "readings": {"type": "array"}
+      }
+    },
+    "lifeEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "event_id", "summary", "time_text", "sort_time", "time_precision", "time_role", "claim_status", "source_refs", "presentation", "revision_log"],
+      "description": "生活事实/待证事件：来自材料与陈述的重建，不宣称已证明实际发生",
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/contractVersion"},
+        "event_id": {"type": "string", "pattern": "^L[0-9]{6}$"},
+        "summary": {"type": "string", "minLength": 1},
+        "time_text": {"type": "string", "minLength": 1},
+        "sort_time": {"type": ["string", "null"]},
+        "sort_time_end": {"type": ["string", "null"]},
+        "time_precision": {"enum": ["exact", "month", "range", "relative", "unknown"]},
+        "time_role": {"enum": ["occurrence", "document_date", "effective", "deadline", "recorded_at", "unknown"]},
+        "participant_ids": {"type": "array", "items": {"type": "string"}},
+        "action": {},
+        "object": {},
+        "amount": {"anyOf": [{"$ref": "#/$defs/decimalAmount"}, {"type": "null"}]},
+        "quantity": {"anyOf": [{"$ref": "#/$defs/decimalQuantity"}, {"type": "null"}]},
+        "place": {"type": ["string", "null"]},
+        "context": {"type": ["string", "null"]},
+        "claim_status": {"enum": ["alleged", "admitted", "partially_corroborated", "corroborated", "contested", "inferred", "unverified"]},
+        "source_refs": {"type": "array", "items": {"type": "string"}},
+        "gaps": {"type": "array", "items": {"type": "string"}},
+        "presentation": {"enum": ["core", "background", "internal_only"]},
+        "revision_log": {"type": "array"}
+      }
+    },
+    "eventEvidenceLink": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "link_id", "event_id", "fact_id", "relation", "basis", "review_status"],
+      "description": "生活事件与证据事实映射；间接支持/推断须记录推理依据",
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/contractVersion"},
+        "link_id": {"type": "string", "pattern": "^EL[0-9]{6}$"},
+        "event_id": {"type": "string", "pattern": "^L[0-9]{6}$"},
+        "fact_id": {"type": "string", "pattern": "^F[0-9]{6}$"},
+        "relation": {"enum": ["direct_support", "indirect_support", "contradicts", "context", "asserts", "insufficient"]},
+        "basis": {"type": "string", "minLength": 1},
+        "inference_basis": {"type": ["string", "null"]},
+        "source_excerpt_ids": {"type": "array", "items": {"type": "string"}},
+        "review_status": {"enum": ["candidate", "confirmed", "rejected"]}
+      }
+    },
+    "entityBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "revision_id", "task_id", "source_digest", "draft_digest", "entity_type", "local_ref", "formal_id", "entity_digest"],
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/contractVersion"},
+        "revision_id": {"type": "string"},
+        "task_id": {"type": "string"},
+        "source_digest": {"type": "string"},
+        "draft_digest": {"type": "string"},
+        "entity_type": {"enum": ["Q", "P", "F", "R", "I", "L", "EL"]},
+        "local_ref": {"type": "string"},
+        "formal_id": {"type": "string"},
+        "entity_digest": {"type": "string"}
+      }
+    },
+    "importReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "receipt_id", "idempotency_key", "transaction_id", "revision_id", "draft_digest", "created_at", "added", "reused", "retracted"],
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/contractVersion"},
+        "receipt_id": {"type": "string"},
+        "idempotency_key": {"type": "string"},
+        "transaction_id": {"type": "string"},
+        "revision_id": {"type": "string"},
+        "draft_digest": {"type": "string"},
+        "created_at": {"type": "string"},
+        "added": {"type": "object"},
+        "reused": {"type": "object"},
+        "retracted": {"type": "object"}
+      }
+    },
+    "defect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "defect_id", "type", "severity", "status", "entity_id", "message", "history"],
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/contractVersion"},
+        "defect_id": {"type": "string"},
+        "type": {"enum": ["omission", "person_merge", "attribution", "proof_upgrade", "time_role", "key_field", "coverage", "legal_boundary", "other"]},
+        "severity": {"enum": ["error", "partial_condition", "info"]},
+        "status": {"enum": ["open", "resolved", "reopened"]},
+        "entity_id": {"type": ["string", "null"]},
+        "message": {"type": "string", "minLength": 1},
+        "history": {"type": "array"}
+      }
+    }
+  }
+}

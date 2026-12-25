@@ -20,6 +20,7 @@ const {
   __setDshHarnessFactoryForTests,
   __getDshHarnessPoolSizeForTests,
   buildWechatPatchYaml,
+  WECHAT_VERIFIED_SKILL_NAMES,
   closeAllDshHarnesses
 } = await import('../dshBridge.js');
 const { resolveDshRoutePlan } = await import('../modelProvider.js');
@@ -129,12 +130,19 @@ test('dsh 启动失败如实报错，不再回退 direct 脚本通道', async ()
   await assert.rejects(runWechatAgent({ context: context('团队待办有哪些？') }), /模拟 dsh 启动失败/);
 });
 
-test('微信 patch 开放原生工具与专用 skill，不包含自研白名单或 channel MCP', () => {
+test('微信 patch 只注入已验证专用 skill 白名单，不暴露未验收技能、自研白名单或 channel MCP', () => {
   const patch = buildWechatPatchYaml('wechat-test', resolveDshRoutePlan());
   assert.match(patch, /danger-full-access/);
   assert.match(patch, /workspaceRoot: !!js process\.cwd\(\)/);
   assert.match(patch, /skill-filesystem/);
   assert.match(toPosixPath(patch), /\.agents\/skills/);
+  assert.deepEqual([...WECHAT_VERIFIED_SKILL_NAMES], ['wechat-case-evidence', 'wechat-court-document', 'wechat-team-todo']);
+  for (const name of WECHAT_VERIFIED_SKILL_NAMES) {
+    assert.ok(toPosixPath(patch).includes(`skills/${name}`), `微信白名单应包含 ${name}`);
+  }
+  for (const name of ['legal-fact-chronology', 'contract-review', 'criminal-review', 'build-evidence-bundle', 'case-qa', 'doc-deep-read']) {
+    assert.equal(patch.includes(`skills/${name}`), false, `未验收或非微信专用技能不应注入：${name}`);
+  }
   assert.doesNotMatch(patch, /litigation-wechat-tool-guard/);
   assert.doesNotMatch(patch, /litigation-wechat-channel-mcp/);
   assert.doesNotMatch(patch, /LITIGATION_WECHAT_AGENT_TOKEN/);

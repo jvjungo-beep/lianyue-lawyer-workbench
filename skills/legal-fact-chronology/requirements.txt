@@ -1,0 +1,5 @@
+# 全量安装入口：主流程依赖 + OCR 可选依赖。
+# 精确可复现的主流程/云调用环境请使用 requirements.lock.txt
+# （不含当前 venv 未安装、未实测的 pypdfium2/Pillow）。
+-r runtime/requirements.txt
+-r runtime/scripts/ocr/requirements.txt

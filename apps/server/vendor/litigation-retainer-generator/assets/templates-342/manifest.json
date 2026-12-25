@@ -1,0 +1,394 @@
+{
+  "version": "3.4.2",
+  "sourceMetaVersion": "3.4.1",
+  "groups": {
+    "个人委托": [
+      {
+        "fileName": "1 民事委托代理合同.docx",
+        "relativePath": "个人委托/1 民事委托代理合同.docx",
+        "kind": "civil_contract",
+        "role": "民事委托代理合同",
+        "version": "3.4.2",
+        "sha256": "6c1058b6086aa5b9759aeba377c257cb78d03d1b5a177ae17a7e6d8f07573092"
+      },
+      {
+        "fileName": "2 授权委托书.docx",
+        "relativePath": "个人委托/2 授权委托书.docx",
+        "kind": "civil_authorization",
+        "role": "授权委托书",
+        "version": "3.4.2",
+        "sha256": "a8ca012d1c61b0c9a20a5804c790c812431c33273675240806c897dc257219ce"
+      },
+      {
+        "fileName": "3 所函.docx",
+        "relativePath": "个人委托/3 所函.docx",
+        "kind": "law_firm_letter",
+        "role": "律师事务所函",
+        "version": "3.4.2",
+        "sha256": "f14d09175e614372bc6a794903347c581fd0104b2fcc425355fc911e3621dfa5"
+      },
+      {
+        "fileName": "⭐️当事人需提供的材料清单.docx",
+        "relativePath": "个人委托/⭐️当事人需提供的材料清单.docx",
+        "kind": "client_checklist",
+        "role": "当事人需提供的材料清单",
+        "version": "3.4.2",
+        "sha256": "f22ed33f777e839eec63ae846b65c11afec69cde408d1fac8d4edb028a1a4c99"
+      },
+      {
+        "fileName": "06诉讼风险告知书.docx",
+        "relativePath": "个人委托/06诉讼风险告知书.docx",
+        "kind": "litigation_risk_notice",
+        "role": "诉讼风险告知书",
+        "version": "3.4.2",
+        "sha256": "73bcd82fb1a49e1a77fb281b859c2288cf435b0717b8efc35877bb94e2c0508a"
+      }
+    ],
+    "公司委托": [
+      {
+        "fileName": "1 民事委托代理合同.docx",
+        "relativePath": "公司委托/1 民事委托代理合同.docx",
+        "kind": "civil_contract_org",
+        "role": "民事委托代理合同（组织）",
+        "version": "3.4.2",
+        "sha256": "57b67d57321829408ec03b57f058fafd870e2a13661b181c1e2a95406bf4d8db"
+      },
+      {
+        "fileName": "2 民事授权委托书.docx",
+        "relativePath": "公司委托/2 民事授权委托书.docx",
+        "kind": "civil_authorization_org",
+        "role": "民事授权委托书（组织）",
+        "version": "3.4.2",
+        "sha256": "da1d94c0d3db6d4b7be0770205eb2c70546d31d8bb209bf66f67466ef0e466cb"
+      },
+      {
+        "fileName": "3 法定代表人身份证明.docx",
+        "relativePath": "公司委托/3 法定代表人身份证明.docx",
+        "kind": "legal_rep_certificate",
+        "role": "法定代表人身份证明",
+        "version": "3.4.2",
+        "sha256": "f788c6b1b953ce3061ac05b79ba07aeda5dc05f2c1a043ad44a54bdb2dd1d30a"
+      },
+      {
+        "fileName": "4 所函.docx",
+        "relativePath": "公司委托/4 所函.docx",
+        "kind": "law_firm_letter",
+        "role": "律师事务所函",
+        "version": "3.4.2",
+        "sha256": "72a2268a4eeb9e269bcd932019e7d939dab950747a8f058078a6a1d234b8cfb4"
+      },
+      {
+        "fileName": "⭐️贵公司需提供的材料清单.docx",
+        "relativePath": "公司委托/⭐️贵公司需提供的材料清单.docx",
+        "kind": "client_checklist_org",
+        "role": "客户公司需提供的材料清单",
+        "version": "3.4.2",
+        "sha256": "b220e9dc6eccaf570297b59b0d0e8d870f2f88aa00e6d1d02c0fadb0c3568157"
+      },
+      {
+        "fileName": "06诉讼风险告知书.docx",
+        "relativePath": "公司委托/06诉讼风险告知书.docx",
+        "kind": "litigation_risk_notice",
+        "role": "诉讼风险告知书",
+        "version": "3.4.2",
+        "sha256": "73bcd82fb1a49e1a77fb281b859c2288cf435b0717b8efc35877bb94e2c0508a"
+      }
+    ],
+    "刑事": [
+      {
+        "fileName": "1、刑事辩护委托合同.docx",
+        "relativePath": "刑事/1、刑事辩护委托合同.docx",
+        "kind": "criminal_contract",
+        "role": "刑事辩护委托合同",
+        "version": "3.4.2",
+        "sha256": "df3ed8a2fc812a6287626a730a51d7dfd3c9a69b792d8ebfaa7cc629d1bf1977"
+      },
+      {
+        "fileName": "2、刑事授权委托书.docx",
+        "relativePath": "刑事/2、刑事授权委托书.docx",
+        "kind": "criminal_authorization",
+        "role": "刑事授权委托书",
+        "version": "3.4.2",
+        "sha256": "c06d918432f9304932aab2d03ff21ddcc5a8dfc5a08dda00decb5a131a73c705"
+      },
+      {
+        "fileName": "⭐️贵方需提供的材料清单.docx",
+        "relativePath": "刑事/⭐️贵方需提供的材料清单.docx",
+        "kind": "client_checklist_criminal",
+        "role": "刑事辩护需提供的材料清单",
+        "version": "3.4.2",
+        "sha256": "9831485e5d9d52885555664853e38bbd2b35e1b8ba073c7448a03b5951ff5a0f"
+      },
+      {
+        "fileName": "会见信.docx",
+        "relativePath": "刑事/会见信.docx",
+        "kind": "meeting_letter",
+        "role": "会见信",
+        "version": "3.4.2",
+        "sha256": "3728d313c6fcfd0b6b2aa44c050ad0fa6f885e7f79919a94ef5df38f30047d8d"
+      }
+    ],
+    "常年法律顾问": [
+      {
+        "fileName": "01常年法律顾问服务合同.docx",
+        "relativePath": "常年法律顾问/01常年法律顾问服务合同.docx",
+        "kind": "legal_counsel_contract",
+        "role": "常年法律顾问服务合同",
+        "version": "3.4.2",
+        "sha256": "c6e8504bfa2686fa5c3652bc7f945a9ab2c2bda2fd088d46330712a4080990c0"
+      }
+    ]
+  },
+  "procedural": [
+    {
+      "id": "A1",
+      "fileName": "A1 财产保全申请书.docx",
+      "relativePath": "procedural-templates/A-程序启动与推进/A1 财产保全申请书.docx",
+      "category": "A-程序启动与推进",
+      "kind": "procedural",
+      "role": "财产保全申请书",
+      "version": "3.4.2",
+      "sha256": "54a056806e553187f2f565f16cc4050f92643827db0b3c002d8062c218da696e"
+    },
+    {
+      "id": "A2",
+      "fileName": "A2 律师调查令申请书.docx",
+      "relativePath": "procedural-templates/A-程序启动与推进/A2 律师调查令申请书.docx",
+      "category": "A-程序启动与推进",
+      "kind": "procedural",
+      "role": "律师调查令申请书",
+      "version": "3.4.2",
+      "sha256": "f98b2d4582d27fefa0b5d0314522adb663a56ba795a8292be71a1b620dd1fc76"
+    },
+    {
+      "id": "A3",
+      "fileName": "A3 律师调查令使用承诺书.docx",
+      "relativePath": "procedural-templates/A-程序启动与推进/A3 律师调查令使用承诺书.docx",
+      "category": "A-程序启动与推进",
+      "kind": "procedural",
+      "role": "律师调查令使用承诺书",
+      "version": "3.4.2",
+      "sha256": "713b7bd9fc657809ff7e9db138ef50a69932d668bf49b2169354fc000296880b"
+    },
+    {
+      "id": "A4",
+      "fileName": "A4 证据保全申请书.docx",
+      "relativePath": "procedural-templates/A-程序启动与推进/A4 证据保全申请书.docx",
+      "category": "A-程序启动与推进",
+      "kind": "procedural",
+      "role": "证据保全申请书",
+      "version": "3.4.2",
+      "sha256": "d74529ab6318c2b93bfea30a93669ba91cc3712b2190475779565328046944eb"
+    },
+    {
+      "id": "A5",
+      "fileName": "A5 先予执行申请书.docx",
+      "relativePath": "procedural-templates/A-程序启动与推进/A5 先予执行申请书.docx",
+      "category": "A-程序启动与推进",
+      "kind": "procedural",
+      "role": "先予执行申请书",
+      "version": "3.4.2",
+      "sha256": "3baacadad919fd8b1f891292c03b4b2009fd3f8abf4eacce5951ccd35b399d22"
+    },
+    {
+      "id": "A6",
+      "fileName": "A6 鉴定申请书.docx",
+      "relativePath": "procedural-templates/A-程序启动与推进/A6 鉴定申请书.docx",
+      "category": "A-程序启动与推进",
+      "kind": "procedural",
+      "role": "鉴定申请书",
+      "version": "3.4.2",
+      "sha256": "0afa0d8dfed3680f798367bdc7265385f4a2b987c4592be0c3c1366584e714a5"
+    },
+    {
+      "id": "A7",
+      "fileName": "A7 延期举证申请书.docx",
+      "relativePath": "procedural-templates/A-程序启动与推进/A7 延期举证申请书.docx",
+      "category": "A-程序启动与推进",
+      "kind": "procedural",
+      "role": "延期举证申请书",
+      "version": "3.4.2",
+      "sha256": "e0f2e8f14629c0a236e1593fd28a6a8658497cda219a2b572ac4441c16ab7a93"
+    },
+    {
+      "id": "A8",
+      "fileName": "A8 延期开庭申请书.docx",
+      "relativePath": "procedural-templates/A-程序启动与推进/A8 延期开庭申请书.docx",
+      "category": "A-程序启动与推进",
+      "kind": "procedural",
+      "role": "延期开庭申请书",
+      "version": "3.4.2",
+      "sha256": "be4c35b59f32ac679ee12a7646ffc594b9c22867926b5e213cdd6ba9dd0f1eba"
+    },
+    {
+      "id": "A9",
+      "fileName": "A9 证人出庭作证申请书.docx",
+      "relativePath": "procedural-templates/A-程序启动与推进/A9 证人出庭作证申请书.docx",
+      "category": "A-程序启动与推进",
+      "kind": "procedural",
+      "role": "证人出庭作证申请书",
+      "version": "3.4.2",
+      "sha256": "8d0e05257eca7829bf3c957a13366e795e57edb273b8cff4e9a5ce3ffc120299"
+    },
+    {
+      "id": "B1",
+      "fileName": "B1 撤回起诉申请书.docx",
+      "relativePath": "procedural-templates/B-诉的处分与当事人变更/B1 撤回起诉申请书.docx",
+      "category": "B-诉的处分与当事人变更",
+      "kind": "procedural",
+      "role": "撤回起诉申请书",
+      "version": "3.4.2",
+      "sha256": "730430d312bbd0b01043af08e05ed9ed396baf1db31e43cf966c749f159c8a1d"
+    },
+    {
+      "id": "B2",
+      "fileName": "B2 撤回部分被告起诉申请书.docx",
+      "relativePath": "procedural-templates/B-诉的处分与当事人变更/B2 撤回部分被告起诉申请书.docx",
+      "category": "B-诉的处分与当事人变更",
+      "kind": "procedural",
+      "role": "撤回部分被告起诉申请书",
+      "version": "3.4.2",
+      "sha256": "b6ae7aad63a7cbab91b33b92f5a3db604add78b5a5872c50ccbe331e56d591c0"
+    },
+    {
+      "id": "B3",
+      "fileName": "B3 变更诉讼请求申请书.docx",
+      "relativePath": "procedural-templates/B-诉的处分与当事人变更/B3 变更诉讼请求申请书.docx",
+      "category": "B-诉的处分与当事人变更",
+      "kind": "procedural",
+      "role": "变更诉讼请求申请书",
+      "version": "3.4.2",
+      "sha256": "d69b07a8867c58791fbfb25be7a7ea339f92cf0e6131a406a42c67828b9de46a"
+    },
+    {
+      "id": "B4",
+      "fileName": "B4 新增诉讼请求申请书.docx",
+      "relativePath": "procedural-templates/B-诉的处分与当事人变更/B4 新增诉讼请求申请书.docx",
+      "category": "B-诉的处分与当事人变更",
+      "kind": "procedural",
+      "role": "新增诉讼请求申请书",
+      "version": "3.4.2",
+      "sha256": "b18fa1edf92ba13e7ad51d325451e87e4297bad3ce386af86f45fa50f51ffa8a"
+    },
+    {
+      "id": "B5",
+      "fileName": "B5 撤回部分诉讼请求申请书.docx",
+      "relativePath": "procedural-templates/B-诉的处分与当事人变更/B5 撤回部分诉讼请求申请书.docx",
+      "category": "B-诉的处分与当事人变更",
+      "kind": "procedural",
+      "role": "撤回部分诉讼请求申请书",
+      "version": "3.4.2",
+      "sha256": "630053f8d46f8d2ac4468cc0c15dfd81b62bbeb8d17191f5522fd444d2b55f1a"
+    },
+    {
+      "id": "B6",
+      "fileName": "B6 追加被告申请书.docx",
+      "relativePath": "procedural-templates/B-诉的处分与当事人变更/B6 追加被告申请书.docx",
+      "category": "B-诉的处分与当事人变更",
+      "kind": "procedural",
+      "role": "追加被告申请书",
+      "version": "3.4.2",
+      "sha256": "683ee5b64e30329ba586c59876ca685c5be90a3bd6d72e5dc4e823a1e7016a76"
+    },
+    {
+      "id": "B7",
+      "fileName": "B7 撤回上诉申请书.docx",
+      "relativePath": "procedural-templates/B-诉的处分与当事人变更/B7 撤回上诉申请书.docx",
+      "category": "B-诉的处分与当事人变更",
+      "kind": "procedural",
+      "role": "撤回上诉申请书",
+      "version": "3.4.2",
+      "sha256": "24cadbacd379c7037fa5a72d1afa3db91e94b35b2967b76fd59986b010352de4"
+    },
+    {
+      "id": "C1",
+      "fileName": "C1 续行查封冻结申请书.docx",
+      "relativePath": "procedural-templates/C-保全配套与执行/C1 续行查封冻结申请书.docx",
+      "category": "C-保全配套与执行",
+      "kind": "procedural",
+      "role": "续行查封冻结申请书",
+      "version": "3.4.2",
+      "sha256": "7e5458c4442834ab06849ec4211e934a236f3f17ba6811d754b6aed79817eb5c"
+    },
+    {
+      "id": "C2",
+      "fileName": "C2 解除保全申请书.docx",
+      "relativePath": "procedural-templates/C-保全配套与执行/C2 解除保全申请书.docx",
+      "category": "C-保全配套与执行",
+      "kind": "procedural",
+      "role": "解除保全申请书",
+      "version": "3.4.2",
+      "sha256": "75d112762ebf9bb82f733d1ff42f01ef3fb84899d67ea328228151da06e7cad1"
+    },
+    {
+      "id": "C3",
+      "fileName": "C3 保全复议申请书.docx",
+      "relativePath": "procedural-templates/C-保全配套与执行/C3 保全复议申请书.docx",
+      "category": "C-保全配套与执行",
+      "kind": "procedural",
+      "role": "保全复议申请书",
+      "version": "3.4.2",
+      "sha256": "08fe9ffc0072814deb10a16c6e3b590556227dd1104ce7e5f1e66c11b0de5a69"
+    },
+    {
+      "id": "C4",
+      "fileName": "C4 强制执行申请书.docx",
+      "relativePath": "procedural-templates/C-保全配套与执行/C4 强制执行申请书.docx",
+      "category": "C-保全配套与执行",
+      "kind": "procedural",
+      "role": "强制执行申请书",
+      "version": "3.4.2",
+      "sha256": "fa00ae485f8737fd2d6aade150fbc5130e632d152e5abacfd987f0acddb68f2c"
+    },
+    {
+      "id": "C5",
+      "fileName": "C5 追加被执行人申请书.docx",
+      "relativePath": "procedural-templates/C-保全配套与执行/C5 追加被执行人申请书.docx",
+      "category": "C-保全配套与执行",
+      "kind": "procedural",
+      "role": "追加被执行人申请书",
+      "version": "3.4.2",
+      "sha256": "a37b8496b0c867035ebfaf7bf515e58db6b20951dfb8e357614800c81cf0728b"
+    },
+    {
+      "id": "C6",
+      "fileName": "C6 执行行为异议申请书.docx",
+      "relativePath": "procedural-templates/C-保全配套与执行/C6 执行行为异议申请书.docx",
+      "category": "C-保全配套与执行",
+      "kind": "procedural",
+      "role": "执行行为异议申请书",
+      "version": "3.4.2",
+      "sha256": "d88b89e07366711c620c96404c90ea5bdb506ca8e648d5cdc45137cab49b2d12"
+    },
+    {
+      "id": "C7",
+      "fileName": "C7 限制消费及纳入失信名单申请书.docx",
+      "relativePath": "procedural-templates/C-保全配套与执行/C7 限制消费及纳入失信名单申请书.docx",
+      "category": "C-保全配套与执行",
+      "kind": "procedural",
+      "role": "限制消费及纳入失信名单申请书",
+      "version": "3.4.2",
+      "sha256": "b959713bb6d09ba3b598945a49dd74ecffc066b875938b6e4480601aaf111852"
+    },
+    {
+      "id": "D1",
+      "fileName": "D1 管辖异议申请书.docx",
+      "relativePath": "procedural-templates/D-审级救济与程序障碍/D1 管辖异议申请书.docx",
+      "category": "D-审级救济与程序障碍",
+      "kind": "procedural",
+      "role": "管辖异议申请书",
+      "version": "3.4.2",
+      "sha256": "afb733d507a59dd8be07d3c68a046f1650d601008033efe94c32081c8cecb9b8"
+    },
+    {
+      "id": "D2",
+      "fileName": "D2 回避申请书.docx",
+      "relativePath": "procedural-templates/D-审级救济与程序障碍/D2 回避申请书.docx",
+      "category": "D-审级救济与程序障碍",
+      "kind": "procedural",
+      "role": "回避申请书",
+      "version": "3.4.2",
+      "sha256": "bb66baf002fe6e27e651ee4b385ec9f98e79e493c34d77afe90e23dfc3984d5e"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "name": "element-complaint-pipeline",
+  "version": "1.12.0",
+  "deliverable_tables": false,
+  "delivery_reachability": {
+    "_comment": "本技能不产出交付数据表；交付物为文书 docx 与结构化记录（handoff.json、clean-record、fill-report、audit-report、gate-receipt），结构由 references/handoff-package.schema.json 与 scripts/validate_pack.py 校验。"
+  },
+  "source_skills": {
+    "kai": "kai-5.9.4",
+    "element_complaint_filler": "element-complaint-filler-1.4.4",
+    "humanizer": "humanizer-1.0.0"
+  },
+  "last_change": "1.12.0：按 016 诊断收口端到端可靠性——新增 pyproc 统一 UTF-8 子进程；adapter fill-plan --update-pack 登记 fill.plan_file、party_info 非法硬失败；S6 finalize 候选验证后原子提交 verified/gate-receipt，失败只写 gate-receipt.failed.json 并 blocked；法条核验证据随技能打包；preflight 证据检查与默认路径、case_pack --force、retainer report 保护；新增第 9 组回归。",
+  "updated": "2026-12-18"
+}

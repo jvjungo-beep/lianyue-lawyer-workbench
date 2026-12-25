@@ -85,12 +85,14 @@ python3 "$SKILL_DIR/generate.py" --execution \
 
 ## 交付格式
 
-- 民事个人：`01民事委托代理合同.docx`、`02民事授权委托书.docx`、`⭐当事人需提供的材料清单.docx`、`04律师事务所函.docx`。
-- 民事组织：`01民事委托代理合同.docx`、`02民事授权委托书.docx`、`03法定代表人身份证明.docx`、`⭐贵公司需提供的材料清单.docx`、`05律师事务所函.docx`。
+- 民事个人：`01民事委托代理合同.docx`、`02民事授权委托书.docx`、`⭐当事人需提供的材料清单.docx`、`04律师事务所函.docx`、`06诉讼风险告知书.docx`。
+- 民事组织：`01民事委托代理合同.docx`、`02民事授权委托书.docx`、`03法定代表人身份证明.docx`、`⭐贵公司需提供的材料清单.docx`、`05律师事务所函.docx`、`06诉讼风险告知书.docx`。
 - 刑事：`01刑事辩护委托合同.docx`、`02刑事授权委托书.docx`、`⭐贵方需提供的材料清单.docx`、`04会见信.docx`。
 - 常法：`01常年法律顾问服务合同.docx`，manifest 类型为 `legal_counsel_contract`。
 
-`manifest` 的主要类型包括 `civil_contract`、`civil_authorization`、`legal_rep_certificate`、`law_firm_letter`、`criminal_contract`、`criminal_authorization`、`meeting_letter`，以及客户材料清单和常法合同类型。执行申请子流程交付强制执行申请书、执行金额计算表、提取要素与来源 JSON、待确认事项与核对记录；其草稿不得直接提交。
+`manifest` 的主要类型包括 `civil_contract`、`civil_authorization`、`legal_rep_certificate`、`law_firm_letter`、`litigation_risk_notice`、`criminal_contract`、`criminal_authorization`、`meeting_letter`，以及客户材料清单和常法合同类型。
+
+`06诉讼风险告知书.docx` 为固定条款（律师确认的律所历史文件），不做占位符自动填充，委托人签章与签署日期由线下手签填写。执行申请子流程交付强制执行申请书、执行金额计算表、提取要素与来源 JSON、待确认事项与核对记录；其草稿不得直接提交。
 
 ## 输出契约（机器可读）
 

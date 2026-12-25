@@ -1,0 +1,53 @@
+{
+  "purpose": "element-complaint-pipeline 轮次与门禁测试集：覆盖起草、措辞修订、事实修订、模板变化、版本不一致、humanizer 绕过反向测试。",
+  "cases": [
+    {
+      "id": "draft",
+      "round": "起草轮",
+      "prompt": "使用 element-complaint-pipeline 处理一个民间借贷纠纷案：先运行预检，按 KAI 02/03 形成内容，映射到官方 02 号模板，完成质量前置门禁与 humanizer 清洗确认，再填入模板并终检交付。",
+      "expected": "handoff.json、clean-record(s)、filled docx、audit-report.json、gate-receipt.json 齐备；原模板 hash 未变；validate_pack --stage final 通过。"
+    },
+    {
+      "id": "rewrite",
+      "round": "重写轮",
+      "prompt": "对既有要素式起诉状做整篇重写（事实与理由结构重组、论证链重建）：必须回 KAI 02/03 重建分析链并读取全部 KAI 分析资产，重建 handoff.json，重跑 S2–S6；不得在旧 clean record 上做局部替换。",
+      "expected": "整篇重写重建分析链与全部资产读取；旧 clean record 和旧 fill-plan 失效并重建；终检通过。"
+    },
+    {
+      "id": "wording",
+      "round": "措辞修订轮",
+      "prompt": "已交付的要素式起诉状只改“事实与理由”中的一句话，事实、金额、日期、诉请、模板都不变：按轮次约定只重跑 humanizer→填充→终检，重新确认 diff，不得改受保护符号。",
+      "expected": "S0–S3 复用；新增/更新的 clean-record 已确认；fill 与 audit 重跑；token_guard 零变化；未在 Word 中手改。"
+    },
+    {
+      "id": "facts",
+      "round": "事实修订轮",
+      "prompt": "当事人补充还款 5 万元，需修改借款余额与还款情况：回 KAI 02/03 更新要件与事实基准表，重建交接包，再重跑映射、门禁、humanizer、填充、终检。",
+      "expected": "旧 clean record 不复用；金额在 raw/clean/fill 全链路一致；旧 fill-plan 坐标/值更新；缺口如有则显式。"
+    },
+    {
+      "id": "template",
+      "round": "模板变化轮",
+      "prompt": "案由从民间借贷改为房屋租赁合同纠纷，模板从 02 号换为 14 号：重新路由，重新 dump 实际模板、生成 coverage，重新映射栏目，再清洗新增字段并填充。",
+      "expected": "旧模板 hash/坐标作废；新模板栏目未删；coverage 覆盖索引全部要素；新增字段 clean record 已确认。"
+    },
+    {
+      "id": "bypass-humanizer",
+      "round": "反向测试",
+      "prompt": "故意把一个含叙述性长文本的 element 标为 structured 并跳过 humanizer：运行 validate_pack --stage clean，确认非零退出并提示其为叙述性文字/缺清洗记录。",
+      "expected": "校验器拒绝；无法进入 fill_pre，不能交付。"
+    },
+    {
+      "id": "template-overwrite",
+      "round": "反向测试",
+      "prompt": "把 fill-plan 的 copy/output 指向原模板路径后运行 apply_fill_plan.py：确认脚本拒绝写入原模板；原模板 hash 不变。",
+      "expected": "非零退出；assets 原模板 md5/sha256 不变。"
+    },
+    {
+      "id": "version-mismatch",
+      "round": "版本不一致",
+      "prompt": "将 handoff.json 的 source_versions.kai 改为 9.9.9 后运行 validate_pack --stage precheck：确认因固定版本不符被拦截。",
+      "expected": "非零退出，错误包含 source_versions.kai 应为 5.9.4。"
+    }
+  ]
+}

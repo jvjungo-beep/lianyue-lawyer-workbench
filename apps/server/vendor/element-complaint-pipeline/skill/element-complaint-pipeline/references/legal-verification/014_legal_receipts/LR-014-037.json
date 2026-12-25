@@ -1,0 +1,39 @@
+{
+  "contract_version": "1.0.0",
+  "receipt_id": "LR-014-037",
+  "kind": "law",
+  "verified_at": "2026-12-18T00:35:09+08:00",
+  "verifier": "DSH legal-verification skill (yuandian primary via MCP; pkulaw secondary via MCP)",
+  "statute": {
+    "law_name": "广东省高级人民法院、广东省司法厅关于印发《关于在民事诉讼中实行律师调查令的规定》的通知",
+    "article_no": "第三条",
+    "article_text": "持律师调查令调查收集的证据应为由接受调查单位或个人保管并与案件事实直接相关的书证、电子数据、视听资料、鉴定意见和勘验笔录等，但不包括证人证言、物证。",
+    "effective_status": "现行有效",
+    "effective_date": "2020-04-16",
+    "issuing_body": "广东省司法厅,广东省高级人民法院",
+    "version_note": "广东省高级人民法院、广东省司法厅关于印发《关于在民事诉讼中实行律师调查令的规定》的通知第三条；施行日期 2020-04-16"
+  },
+  "primary_source": {
+    "provider": "yuandian",
+    "tool": "yuandian_get_legal_article_detail",
+    "url": "https://ydzk.chineselaw.com/zxt/statuteDetail/detailPage/4a279b04a8676c79ae6ab3473d3a6c49?text=3",
+    "retrieved_at": "2026-12-18T00:25:49+08:00",
+    "quote": "持律师调查令调查收集的证据应为由接受调查单位或个人保管并与案件事实直接相关的书证、电子数据、视听资料、鉴定意见和勘验笔录等，但不包括证人证言、物证。"
+  },
+  "secondary_source": {
+    "provider": "pkulaw",
+    "tool": "search_law_articles",
+    "url": "https://www.pkulaw.com/lar/0516d01711ff10cb2c1fa8709d3441b6bdfb.html?way=mcp#tiao_3",
+    "retrieved_at": "2026-12-18T00:25:50+08:00",
+    "quote": "第三条　持律师调查令调查收集的证据应为由接受调查单位或个人保管并与案件事实直接相关的书证、电子数据、视听资料、鉴定意见和勘验笔录等，但不包括证人证言、物证。"
+  },
+  "dual_source": true,
+  "fallback": {
+    "from": "pkulaw",
+    "reason": "provider_status --refresh 于 2026-12-18 检测为 points_exhausted；本次 MCP 语义检索仍返回结果，已作为第二来源复验",
+    "detected_at": "2026-12-18T00:00:00+08:00"
+  },
+  "conclusion": "现行有效",
+  "cross_check_notes": "元典与北大法宝两源条文原文一致（仅排版/全半角标点差异，已标准化比对）；两源均显示现行有效。",
+  "limitations": "仅核验法条现行文本与有效性；引文与案件请求的对应性、是否适用需承办律师结合案情判断。"
+}

@@ -73,7 +73,7 @@ function isTemplateSlotMissing(result: GenerateJsonResult): boolean {
 
 type ResolvedRetainerFee = ReturnType<typeof resolveFilingFee>;
 
-function sanitizedPythonEnv(): NodeJS.ProcessEnv {
+export function sanitizedPythonEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { PYTHONIOENCODING: 'utf-8' };
   // v0.149：Windows 的「用户级 site-packages」路径由 APPDATA/USERPROFILE 推导。
   // 只透传 PATH/HOME 时，装在 %APPDATA%\Python\Python3xx\site-packages 的 python-docx
@@ -165,7 +165,7 @@ const PARTY_NAME_SEPARATORS = /[、，,；;/／\\|]/;
  * 逐人校验多当事人事实（R-10）：一条当事人一个对象，姓名不丢不并。
  * 主体类型必须逐人明确；个人按证件号码渲染，组织按统一社会信用代码与法定代表人渲染。
  */
-function normalizeRetainerParties(input: unknown, caseType: string): RetainerPartyFact[] {
+export function normalizeRetainerParties(input: unknown, caseType: string): RetainerPartyFact[] {
   if (input === undefined || input === null) return [];
   if (!Array.isArray(input)) throw new RetainerInputError('多当事人必须是结构化数组，不能是拼接后的姓名文本');
   if (!input.length) return [];
@@ -210,7 +210,7 @@ function assertCaseNoText(text: string): string {
  * 案号只来自输入或案件资料（R-10）：显式输入非法直接报错；
  * 案件资料里的历史值不可用（空/占位/明显不是案号）时按缺失处理，文书内留空占位。
  */
-function resolveCaseNo(explicit: unknown, profileCaseNumber: unknown): string {
+export function resolveCaseNo(explicit: unknown, profileCaseNumber: unknown): string {
   const provided = optionalText(explicit);
   if (provided) return assertCaseNoText(provided);
   const fallback = optionalText(profileCaseNumber);
@@ -288,7 +288,7 @@ function uniqueTargetFile(dirAbs: string, fileName: string, sourceAbs: string): 
   throw new Error(`同名文件过多，无法自动命名：${fileName}`);
 }
 
-function registerGeneratedDocs(
+export function registerGeneratedDocs(
   caseId: string,
   targetDirAbs: string,
   targetRelDir: string,
@@ -368,6 +368,7 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   const row = getCaseRow(request.caseId);
   if (!row) throw new RetainerInputError('案件不存在');
   if (!fs.existsSync(GENERATE_SCRIPT)) throw new Error('委托手续生成器缺失（vendor/litigation-retainer-generator）');
+  if (request.feeType === 'pure-risk') throw new RetainerInputError('全风险收费仅适用于 contentVersion=342；旧模板路径不支持');
   // 统一字段校验入口：先一次性收集缺项/格式问题并附带字段定位；后续原有强校验继续兜底。
   const preflight = collectRetainerFieldIssues({ ...request, court: request.court ?? row.profile.court });
   if (!preflight.ok) {
@@ -549,10 +550,11 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   if ([...args, ...values].some((arg) => arg.includes('\0'))) throw new RetainerInputError('文书字段包含无效字符');
   args.push('--', ...values);
 
+  const legacyFeeType = request.feeType === 'semi-risk' ? 'semi-risk' : 'fixed';
   const templateSnapshot = selectRetainerTemplates({
     caseType: request.caseType,
     partyType,
-    feeType: request.feeType || 'fixed',
+    feeType: legacyFeeType,
     documentKinds: request.documentKinds
   });
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'retainer-gen-'));
@@ -580,11 +582,33 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
       }
       return { ...file, sha256 };
     });
+    const selectedLawyerIds = Array.from(new Set(
+      (request.lawyerIds || []).map((id) => id.trim()).filter(Boolean)
+    ));
+    const snapshotOrgParty = parties.find((party) => party.partyType === 'organization');
     const inputsSnapshot = {
+      // v2：保存足以还原本次生成的关键输入；先前版本仅留人数与 feeDesc，无法准确追溯律师、日期和结构化收费。
+      schemaVersion: 2,
       caseType: request.caseType,
       partyType: partyType ?? null,
       feeType: request.feeType || 'fixed',
       documentKinds: request.documentKinds ?? null,
+      lawyerIds: selectedLawyerIds,
+      lawyers: lawyers.map((lawyer, index) => ({
+        id: selectedLawyerIds[index] || null,
+        name: lawyer.name,
+        phone: lawyer.phone,
+        title: lawyer.title
+      })),
+      parties: parties.map((party) => ({
+        name: party.name,
+        partyType: party.partyType,
+        idNo: party.idNo ?? null,
+        creditCode: party.creditCode ?? null,
+        legalRep: party.legalRep ?? null,
+        legalRepPosition: party.legalRepPosition ?? null,
+        relationship: party.relationship ?? null
+      })),
       plaintiff,
       defendant: defendant || null,
       cause: cause || null,
@@ -592,18 +616,42 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
       stage: stage || null,
       court: court || null,
       caseNo: caseNo || null,
+      legalRep: optionalText(request.legalRep) || snapshotOrgParty?.legalRep || null,
+      legalRepPosition: optionalText(request.legalRepPosition) || snapshotOrgParty?.legalRepPosition || null,
+      detention: optionalText(request.detention) || null,
+      clientIdNo: optionalText(request.clientIdNo) || null,
+      clientPhone: optionalText(request.clientPhone) || null,
+      clientRelationship: optionalText(request.clientRelationship) || null,
+      counselStartDate: counselStartDate || null,
+      counselEndDate: counselEndDate || null,
+      counselTerm: counselTerm || null,
+      fee: fee ? {
+        feeMode: fee.feeAmountCents !== null ? 'fixed' : 'risk',
+        feeAmountCents: fee.feeAmountCents,
+        upfrontFeeCents: fee.upfrontFeeCents,
+        riskPercent: fee.riskPercent,
+        feeDesc: fee.feeDesc
+      } : null,
       feeDesc: fee?.feeDesc ?? optionalText(request.feeDesc),
       lawyerCount: lawyers.length,
       partyCount: parties.length,
       targetDir: targetDirInput || null
     };
-    const record = writeTemplateGenerationRecord(request.caseId, row.rootPath, {
-      registryVersion: getRetainerTemplateRegistryVersion(),
-      templateSnapshot,
-      inputsSnapshot,
-      outputFiles,
-      batchDirRelPath: targetInsideCase ? targetRelDir : targetDirAbs
-    } satisfies Omit<RetainerTemplateGenerationRecord, 'id' | 'caseId' | 'createdAt'>);
+    let record: RetainerTemplateGenerationRecord | undefined;
+    let traceWarning: string | undefined;
+    try {
+      record = writeTemplateGenerationRecord(request.caseId, row.rootPath, {
+        registryVersion: getRetainerTemplateRegistryVersion(),
+        templateSnapshot,
+        inputsSnapshot,
+        outputFiles,
+        batchDirRelPath: targetInsideCase ? targetRelDir : targetDirAbs
+      } satisfies Omit<RetainerTemplateGenerationRecord, 'id' | 'caseId' | 'createdAt'>);
+    } catch (error) {
+      // 文书已经生成并登记，不能伪报生成失败或伪报已留痕；但必须把留痕失败显式告知调用方与界面。
+      const detail = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+      traceWarning = `文书已生成，但本地生成留痕写入失败，当前无留痕记录：${detail}`;
+    }
     return {
       success: true,
       batchDirRelPath: targetInsideCase ? targetRelDir : targetDirAbs,
@@ -612,7 +660,8 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
       errors: [],
       templateRegistryVersion: getRetainerTemplateRegistryVersion(),
       templateSnapshot,
-      recordId: record?.id
+      recordId: record?.id,
+      ...(traceWarning ? { traceWarning } : {})
     };
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });

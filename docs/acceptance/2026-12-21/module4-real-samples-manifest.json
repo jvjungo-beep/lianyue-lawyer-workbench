@@ -1,0 +1,80 @@
+[
+  {
+    "id": "S1",
+    "kind": "sale",
+    "file": "S1_二手物品买卖合同.docx",
+    "title": "买卖合同（二手物品）",
+    "sourceUrl": "https://fanben.lawtime.cn/contract/75513.html",
+    "sourceKind": "法律快车公开合同范本（HTML→DOCX）",
+    "why": "含「因甲方自身原因引起的一切纠纷等，乙方概不负责」绝对免责；违约金金额、付款节点留空，缺失保密与期限等条款。",
+    "riskScore": 100,
+    "riskCount": 11,
+    "size": 37892,
+    "sha256": "43ec7f4d03ba5a0c92cacc30bc534112ba0eb85f8475c06d0c21e04ae88053e4"
+  },
+  {
+    "id": "S2",
+    "kind": "sale",
+    "file": "S2_笔记本电脑购买合同.docx",
+    "title": "公司办公笔记本电脑购买合同",
+    "sourceUrl": "https://fanben.lawtime.cn/contract/286052.html",
+    "sourceKind": "法律快车公开合同范本（HTML→DOCX）",
+    "why": "含「乙方对于文件的丢失概不负责」「在以下情况下…乙方不承担任何责任」；另有空白价款/期限、单方保修限定等。",
+    "riskScore": 97,
+    "riskCount": 9,
+    "size": 38837,
+    "sha256": "42611c781f03614d22d5270070cf393d1900e7bd9564f317aa5aea78b59afc71"
+  },
+  {
+    "id": "S3",
+    "kind": "sale",
+    "file": "S3_商品贸易合同范本.docx",
+    "title": "商品贸易合同范本",
+    "sourceUrl": "https://fanben.lawtime.cn/myqita/2010020243352.html",
+    "sourceKind": "法律快车公开合同范本（HTML→DOCX）",
+    "why": "含「买方对此概不负责」绝对免责，且付款、保密、期限等约定缺失。",
+    "riskScore": 81,
+    "riskCount": 7,
+    "size": 37936,
+    "sha256": "b64764c10442fa279436cb90e0afd7291147e6373633df15661658c34821471f"
+  },
+  {
+    "id": "L1",
+    "kind": "loan",
+    "file": "L1_兴业银行线上融资流动资金借款合同.docx",
+    "title": "兴业银行线上融资业务流动资金借款合同（兴速贷·非循环贷款）",
+    "sourceUrl": "http://chongqing.pbc.gov.cn/chongqing/107662/5918831/2025120211415639818.pdf",
+    "sourceKind": "人民银行重庆市分行公开 PDF 第33–64页（PDF→DOCX）",
+    "why": "5 处「贷款人不承担任何责任」等绝对免责/风险转移表述；另有借款用途、付款、个人信息等高风险提示。",
+    "riskScore": 100,
+    "riskCount": 8,
+    "size": 58841,
+    "sha256": "d17bb66ae77ac6cb240dfbb0695cf5268fc363aeedd106420ee68207212ec1c2"
+  },
+  {
+    "id": "L2",
+    "kind": "loan",
+    "file": "L2_宁波银行最高额贷款合同.docx",
+    "title": "宁波银行最高额贷款合同（2023081版）",
+    "sourceUrl": "http://hangzhou.pbc.gov.cn/hangzhou/125248/5877438/2025102316222258883.pdf",
+    "sourceKind": "人民银行杭州辖区公开 PDF 第8–34页（PDF→DOCX）",
+    "why": "2 处「贷款人也不承担任何法律责任」；另有格式条款/单方调整/个人信息等提示。",
+    "riskScore": 100,
+    "riskCount": 8,
+    "size": 53091,
+    "sha256": "5a66de732a09b6caaba84e8c6302d514bf2a2f2f5c8e72f8ea64a844e3f948b3"
+  },
+  {
+    "id": "L3",
+    "kind": "loan",
+    "file": "L3_建设银行普惠金融流动资金贷款合同.docx",
+    "title": "中国建设银行普惠金融流动资金贷款合同（信用／保证／质押版）",
+    "sourceUrl": "https://chongqing.pbc.gov.cn/chongqing/107662/2025120916070636232/2025120915462448743.pdf",
+    "sourceKind": "人民银行重庆市分行公开 PDF 第12–49页（PDF→DOCX）",
+    "why": "2 处「乙方不承担任何责任」；另有管辖、责任范围、单方权利等高风险提示。",
+    "riskScore": 100,
+    "riskCount": 9,
+    "size": 52911,
+    "sha256": "6575f8c5e20f71e36366a677a01496e12075094911027639b32135ca32f1c4e7"
+  }
+]

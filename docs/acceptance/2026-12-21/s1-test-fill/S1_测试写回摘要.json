@@ -1,0 +1,160 @@
+{
+  "synthetic": true,
+  "restored_review_gaps": [
+    "duration_missing"
+  ],
+  "source_sha256": "43ec7f4d03ba5a0c92cacc30bc534112ba0eb85f8475c06d0c21e04ae88053e4",
+  "filled_source_sha256": "5da35ed09d5bcde8f4fb4ff7efaba75c69ad52ac10e427a77b762d451278d072",
+  "reviews": [
+    {
+      "id": "rights_obligations",
+      "grade": "提示（黄）",
+      "findings": [
+        "主要义务缺少可履行要素"
+      ]
+    },
+    {
+      "id": "breach_operability",
+      "grade": "重大（橙）",
+      "findings": [
+        "违约责任金额/公式缺失或无法计算",
+        "违约责任起算日不明",
+        "责任上限未约定或未识别",
+        "违约救济缺少催告/解除/举证安排"
+      ]
+    }
+  ],
+  "base_plan_statuses": {
+    "breach_vague": {
+      "status": "ready",
+      "reasons": []
+    },
+    "unlimited_liability": {
+      "status": "ready",
+      "reasons": []
+    },
+    "payment_vague": {
+      "status": "ready",
+      "reasons": []
+    },
+    "confidentiality_missing": {
+      "status": "ready",
+      "reasons": []
+    },
+    "assignment_restriction": {
+      "status": "ready",
+      "reasons": []
+    },
+    "duration_missing": {
+      "status": "ready",
+      "reasons": []
+    }
+  },
+  "cleared_before_write": [],
+  "finalized_six": {
+    "breach_vague": {
+      "status": "ready",
+      "reviewed": true,
+      "has_placeholder": false,
+      "action": "replace",
+      "revised": "本合同签订后，任何一方迟延交付或迟延付款的，每逾期一日按逾期部分对应金额的0.05%向守约方支付违约金；其中卖方迟延交付的基数为合同总价款人民币12,000元，买方迟延付款的基数为逾期未付款金额，累计不超过对应基数的10%。一方有其他违约行为的，应赔偿守约方因此遭受的实际损失及合理维权费用。"
+    },
+    "unlimited_liability": {
+      "status": "ready",
+      "reviewed": true,
+      "has_placeholder": false,
+      "action": "replace",
+      "revised": "任何一方因违约承担的赔偿责任，以本合同总价款人民币12,000元为上限，且不包括间接损失、预期利润损失；但造成对方人身损害、因故意或重大过失造成对方财产损失、违反保密或知识产权义务的，不适用前述责任限制。"
+    },
+    "payment_vague": {
+      "status": "ready",
+      "reviewed": true,
+      "has_placeholder": false,
+      "action": "replace",
+      "revised": "第五条：结算方式：乙方应于2026年12月22日验收TEST-MODEL-01合格后3个工作日内，一次性向甲方书面指定的收款账户支付全部价款人民币12,000元（大写：壹万贰仟元整）；甲方应于收款后3个工作日内向乙方开具等额合法发票。"
+    },
+    "confidentiality_missing": {
+      "status": "ready",
+      "reviewed": true,
+      "has_placeholder": false,
+      "action": "append",
+      "revised": "双方对本合同内容及履约中知悉的对方商业秘密、交易信息承担保密义务，保密期限自本合同生效之日起至合同终止后3年止；依法应披露、已合法公开或一方独立取得的信息除外。"
+    },
+    "duration_missing": {
+      "status": "ready",
+      "reviewed": true,
+      "has_placeholder": false,
+      "action": "append",
+      "revised": "本合同自双方签字之日起生效，至双方全部义务履行完毕之日终止。甲方应于2026年12月22日完成TEST-MODEL-01的交付；乙方按本合同第五条约定付款。"
+    },
+    "assignment_restriction": {
+      "status": "ready",
+      "reviewed": true,
+      "has_placeholder": false,
+      "action": "append",
+      "revised": "未经对方事先书面同意，任何一方不得将本合同项下的权利或义务全部或部分转让给第三人；但一方因合并、分立等法定承继，或依法行使债权转让权利的除外。受让方应承继转让方在本合同项下的相应义务。"
+    }
+  },
+  "emitted": {
+    "redline": {
+      "applied": 4,
+      "appended": 7,
+      "readback_verified": true,
+      "compatibility": {
+        "profile": "wps-word-transitional-v1",
+        "package_verified": true,
+        "desktop_verified": false,
+        "insertions": 11,
+        "deletions": 4,
+        "comments": 11,
+        "new_comments": 11,
+        "tracking_enabled": true
+      }
+    },
+    "clean": {
+      "applied": 4,
+      "appended": 7,
+      "readback_verified": true,
+      "compatibility": {
+        "profile": "wps-word-transitional-v1",
+        "package_verified": true,
+        "desktop_verified": false,
+        "insertions": 0,
+        "deletions": 0,
+        "comments": 0,
+        "new_comments": 0,
+        "tracking_enabled": false
+      }
+    }
+  },
+  "checks": {
+    "no_placeholders_in_clean_text": true,
+    "all_written_revisions_present": true,
+    "clauses_present": {
+      "breach_vague": true,
+      "unlimited_liability": true,
+      "payment_vague": true,
+      "confidentiality_missing": true,
+      "duration_missing": true,
+      "assignment_restriction": true
+    },
+    "all_original_six_accounted": true,
+    "no_skipped_outputs": true,
+    "clean_matches_redline_final_text": true,
+    "all_appended_before_signature": true,
+    "source_unchanged": true
+  },
+  "sha256": {
+    "redline": "42416debf8cd595969d4524f8011b5b593e7b296f1486ac1635dff1df0afe6ae",
+    "clean": "d77e9c5eb3d390e9efb2011aca1b26b7b9f8d8115609c97e80986948d122f968",
+    "plan": "67a338665b34ef1b5532ff9840fd6ad69829fcdb06203d44fe3449b145e313ce",
+    "report": "b82dc5ce3590e76b22b2c23fed3313de14337f33e9a74848f6505362ee3001c5"
+  },
+  "files": {
+    "filled_source": "S1_测试填充版_二手物品买卖合同.docx",
+    "plan": "S1_测试已核对修订计划_脱敏.json",
+    "report": "S1_测试修订报告.md",
+    "redline": "S1_测试填充版_二手物品买卖合同_审查修订版.docx",
+    "clean": "S1_测试填充版_二手物品买卖合同_审查清洁版.docx"
+  }
+}

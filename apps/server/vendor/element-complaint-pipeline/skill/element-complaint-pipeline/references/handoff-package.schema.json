@@ -1,0 +1,1330 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:dsh:skill:element-complaint-pipeline:handoff-package:1.2.0",
+  "title": "要素交接包",
+  "description": "KAI（法律判断与内容）、element-complaint-filler（模板匹配与填充）、humanizer（法律场景受限清洗）三层之间的唯一交接数据结构。",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "package_id",
+    "created_at",
+    "revision",
+    "source_versions",
+    "case",
+    "content_source",
+    "mode",
+    "quality_gate",
+    "clean_records",
+    "status",
+    "delivery_level",
+    "evidence_ledger",
+    "legal_terms"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.2.0"
+    },
+    "package_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "object",
+      "required": [
+        "round",
+        "round_no"
+      ],
+      "properties": {
+        "round": {
+          "enum": [
+            "draft",
+            "wording",
+            "facts",
+            "template"
+          ]
+        },
+        "round_no": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "trigger": {
+          "type": "string"
+        },
+        "parent_package_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "source_versions": {
+      "type": "object",
+      "required": [
+        "pipeline",
+        "kai",
+        "element_complaint_filler",
+        "humanizer"
+      ],
+      "properties": {
+        "pipeline": {
+          "const": "1.2.0"
+        },
+        "kai": {
+          "const": "5.9.4"
+        },
+        "element_complaint_filler": {
+          "const": "1.4.4"
+        },
+        "humanizer": {
+          "const": "1.0.0"
+        }
+      }
+    },
+    "case": {
+      "type": "object",
+      "required": [
+        "name",
+        "cause_of_action",
+        "role",
+        "mode"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "case_dir": {
+          "type": "string"
+        },
+        "cause_of_action": {
+          "type": "string",
+          "minLength": 1
+        },
+        "document_type": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1
+        },
+        "court": {
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "element",
+            "traditional"
+          ]
+        }
+      }
+    },
+    "content_source": {
+      "type": "object",
+      "required": [
+        "kai_module"
+      ],
+      "properties": {
+        "kai_module": {
+          "type": "string"
+        },
+        "kai_case_record": {
+          "type": "string"
+        },
+        "kai_draft": {
+          "type": "string"
+        },
+        "kai_artifacts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "protected_terms": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "mode": {
+      "enum": [
+        "element",
+        "traditional"
+      ]
+    },
+    "template": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/definitions/template"
+        }
+      ]
+    },
+    "element_map": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/element"
+      }
+    },
+    "document": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/definitions/document"
+        }
+      ]
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/gap"
+      }
+    },
+    "clean_records": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/clean_record"
+      }
+    },
+    "quality_gate": {
+      "$ref": "#/definitions/quality_gate"
+    },
+    "party_info": {
+      "type": "object",
+      "description": "可选：预置当事人/委托诉讼代理人信息；由 party_info.py 校验，adapter.py fill-plan 会为模板当事人/代理人信息块生成 replace_para 动作，postfill_audit 核对预置值已写入输出。",
+      "properties": {
+        "parties": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "role",
+              "kind"
+            ],
+            "properties": {
+              "role": {
+                "enum": [
+                  "原告",
+                  "被告",
+                  "第三人"
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "natural",
+                  "legal"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "gender": {
+                "enum": [
+                  "男",
+                  "女"
+                ]
+              },
+              "birth_date": {
+                "type": "string"
+              },
+              "ethnicity": {
+                "type": "string"
+              },
+              "employer": {
+                "type": "string"
+              },
+              "position": {
+                "type": "string"
+              },
+              "phone": {
+                "type": "string"
+              },
+              "address": {
+                "type": "string"
+              },
+              "residence": {
+                "type": "string"
+              },
+              "id_type": {
+                "type": "string"
+              },
+              "id_number": {
+                "type": "string"
+              },
+              "register_place": {
+                "type": "string"
+              },
+              "legal_rep": {
+                "type": "string"
+              },
+              "credit_code": {
+                "type": "string"
+              },
+              "org_type": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                ]
+              },
+              "ownership": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "string"
+              },
+              "position": {
+                "type": "string"
+              },
+              "phone": {
+                "type": "string"
+              },
+              "authority": {
+                "enum": [
+                  "一般授权",
+                  "特别授权"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "fill": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/definitions/fill"
+        }
+      ]
+    },
+    "delivery": {
+      "$ref": "#/definitions/delivery"
+    },
+    "status": {
+      "enum": [
+        "draft",
+        "precheck_passed",
+        "cleaned",
+        "filled",
+        "verified",
+        "blocked"
+      ]
+    },
+    "delivery_level": {
+      "enum": [
+        "internal",
+        "review",
+        "filing"
+      ]
+    },
+    "evidence_ledger": {
+      "$ref": "#/definitions/evidence_ledger"
+    },
+    "legal_terms": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/legal_term"
+      }
+    },
+    "writeback_history": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "final_gate": {
+      "type": "object",
+      "description": "Only present after a failed run_pipeline S6 --finalize: the real pack is status=blocked and delivery.ready=false; the details live in gate-receipt.failed.json.",
+      "properties": {
+        "status": {
+          "enum": [
+            "fail"
+          ]
+        },
+        "checked_at": {
+          "type": "string"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "failed_receipt": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "definitions": {
+    "template": {
+      "type": "object",
+      "required": [
+        "num",
+        "case",
+        "file",
+        "sha256",
+        "matched_by",
+        "sections",
+        "declared_coverage",
+        "template_map_file",
+        "labels_reviewed"
+      ],
+      "properties": {
+        "num": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "case": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "matched_by": {
+          "enum": [
+            "find_template",
+            "user_template"
+          ]
+        },
+        "sections": {
+          "type": "array"
+        },
+        "template_map_file": {
+          "type": "string"
+        },
+        "labels_reviewed": {
+          "type": "boolean"
+        },
+        "adapter_file": {
+          "type": "string"
+        },
+        "adapter_stub_file": {
+          "type": "string"
+        },
+        "declared_coverage": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "section",
+              "item",
+              "disposition"
+            ],
+            "properties": {
+              "section": {
+                "type": "string"
+              },
+              "item": {
+                "type": "string"
+              },
+              "disposition": {
+                "enum": [
+                  "pending",
+                  "mapped",
+                  "not_applicable",
+                  "pending_verification",
+                  "not_in_template"
+                ],
+                "description": "pending 仅用于 route_template.coverage_skeleton 的未映射草稿；validate_pack 从 draft 起不接受 pending，必须落为 mapped / not_applicable / pending_verification / not_in_template。"
+              },
+              "element_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "element": {
+      "type": "object",
+      "required": [
+        "id",
+        "section",
+        "item",
+        "template_ref",
+        "content_type",
+        "status",
+        "fill_action"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^EM-"
+        },
+        "section": {
+          "type": "string"
+        },
+        "item": {
+          "type": "string"
+        },
+        "template_ref": {
+          "type": "object",
+          "required": [
+            "table",
+            "row",
+            "col"
+          ],
+          "properties": {
+            "table": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "row": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "col": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "content_type": {
+          "enum": [
+            "prose",
+            "structured",
+            "checkbox",
+            "not_applicable",
+            "pending_verification"
+          ]
+        },
+        "status": {
+          "enum": [
+            "filled",
+            "not_applicable",
+            "pending_verification"
+          ]
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "raw_value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clean_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fill_action": {
+          "enum": [
+            "replace_run",
+            "replace_para",
+            "set_cell",
+            "tick_text",
+            "tick_text_all",
+            "tick_sym",
+            "skip",
+            "none"
+          ]
+        },
+        "gap_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "document": {
+      "type": "object",
+      "required": [
+        "format",
+        "sections"
+      ],
+      "properties": {
+        "format": {
+          "enum": [
+            "markdown",
+            "docx"
+          ]
+        },
+        "output_path": {
+          "type": "string"
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "title",
+              "raw_text",
+              "text",
+              "clean_id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "raw_text": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "clean_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "audit": {
+          "type": "object"
+        },
+        "conversion": {
+          "type": "object"
+        }
+      }
+    },
+    "gap": {
+      "type": "object",
+      "required": [
+        "id",
+        "status",
+        "element_ids"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "open",
+            "resolved"
+          ]
+        },
+        "element_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "item": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "resolution": {
+          "type": "string"
+        }
+      }
+    },
+    "clean_record": {
+      "type": "object",
+      "required": [
+        "id",
+        "target",
+        "original",
+        "cleaned",
+        "changes",
+        "patterns_applied",
+        "exemptions",
+        "confirmed",
+        "protected_tokens",
+        "diff",
+        "legal_terms",
+        "semantic_review"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^CL-"
+        },
+        "target": {
+          "type": "string"
+        },
+        "original": {
+          "type": "string"
+        },
+        "cleaned": {
+          "type": "string"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "original",
+              "cleaned"
+            ],
+            "properties": {
+              "original": {
+                "type": "string"
+              },
+              "cleaned": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "patterns_applied": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^([1-9]|1[0-9]|2[0-4])$"
+          }
+        },
+        "exemptions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^([1-9]|1[0-9]|2[0-4])$"
+          }
+        },
+        "note": {
+          "type": "string"
+        },
+        "confirmed": {
+          "type": "boolean"
+        },
+        "confirmed_by": {
+          "type": "string"
+        },
+        "confirmed_at": {
+          "type": "string"
+        },
+        "protected_tokens": {
+          "type": "object",
+          "required": [
+            "before",
+            "after",
+            "unchanged"
+          ],
+          "properties": {
+            "before": {
+              "type": "object"
+            },
+            "after": {
+              "type": "object"
+            },
+            "unchanged": {
+              "type": "boolean"
+            },
+            "diff": {
+              "type": "object"
+            },
+            "declared_issues": {
+              "type": "array"
+            }
+          }
+        },
+        "diff": {
+          "type": "string"
+        },
+        "legal_terms": {
+          "type": "object"
+        },
+        "semantic_review": {
+          "type": "object"
+        }
+      }
+    },
+    "quality_gate": {
+      "type": "object",
+      "required": [
+        "status",
+        "eight_consistency",
+        "anti_self_admission",
+        "citation_verification"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "pending",
+            "pass",
+            "fail"
+          ]
+        },
+        "eight_consistency": {
+          "type": "object",
+          "required": [
+            "status",
+            "items"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "pending",
+                "pass",
+                "fail"
+              ]
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "enum": [
+                      "pending",
+                      "pass",
+                      "fail",
+                      "na"
+                    ]
+                  },
+                  "note": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "anti_self_admission": {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "pending",
+                "pass",
+                "fail"
+              ]
+            },
+            "removed": {
+              "type": "array"
+            },
+            "retained": {
+              "type": "array"
+            },
+            "note": {
+              "type": "string"
+            }
+          }
+        },
+        "citation_verification": {
+          "type": "object",
+          "required": [
+            "status",
+            "citations"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "pending",
+                "pass",
+                "fail"
+              ]
+            },
+            "citations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "text",
+                  "source",
+                  "verified"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "verified": {
+                    "type": "boolean"
+                  },
+                  "verified_at": {
+                    "type": "string"
+                  },
+                  "receipt_file": {
+                    "type": "string"
+                  },
+                  "receipt_hash": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "pending": {
+              "type": "array"
+            }
+          }
+        },
+        "checked_by": {
+          "type": "string"
+        },
+        "checked_at": {
+          "type": "string"
+        },
+        "evidence_checks": {
+          "$ref": "#/definitions/evidence_checks"
+        }
+      }
+    },
+    "fill": {
+      "type": "object",
+      "required": [
+        "plan_file",
+        "fill_status"
+      ],
+      "properties": {
+        "plan_file": {
+          "type": "string"
+        },
+        "output_docx": {
+          "type": "string"
+        },
+        "template_copy": {
+          "type": "string"
+        },
+        "template_sha256_before": {
+          "type": "string"
+        },
+        "template_sha256_after": {
+          "type": "string"
+        },
+        "style": {
+          "type": "object"
+        },
+        "pretick_cleared": {
+          "type": "integer"
+        },
+        "fill_status": {
+          "enum": [
+            "pending",
+            "pass",
+            "fail"
+          ]
+        },
+        "validation": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "pending",
+                "pass",
+                "fail"
+              ]
+            },
+            "warnings": {
+              "type": "array"
+            }
+          }
+        },
+        "structure_check": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "pending",
+                "pass",
+                "fail"
+              ]
+            }
+          }
+        },
+        "token_check": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "pending",
+                "pass",
+                "fail"
+              ]
+            }
+          }
+        },
+        "audit": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "pending",
+                "pass",
+                "fail"
+              ]
+            },
+            "residual_ai_tells": {
+              "type": "array"
+            }
+          }
+        },
+        "plan_source": {
+          "type": "string",
+          "enum": [
+            "adapter",
+            "manual"
+          ],
+          "description": "Who registered fill.plan_file."
+        },
+        "adapter": {
+          "type": "string"
+        },
+        "plan_generated_at": {
+          "type": "string"
+        },
+        "action_count": {
+          "type": "integer"
+        },
+        "manual_action_count": {
+          "type": "integer"
+        },
+        "plan_sha256": {
+          "type": "string"
+        }
+      },
+      "description": "S5 fill plan registration and result. Before apply, registry fields (plan_file, fill_status=pending, plan_source, adapter, planning counts, plan_sha256) are present; filled/final stages additionally require template hashes, validation, structure_check and token_check."
+    },
+    "delivery": {
+      "type": "object",
+      "properties": {
+        "ready": {
+          "type": "boolean"
+        },
+        "humanizer_gate": {
+          "type": "boolean"
+        },
+        "output_path": {
+          "type": "string"
+        },
+        "acknowledged_gaps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "gaps_acknowledged": {
+          "type": "boolean"
+        },
+        "receipt_path": {
+          "type": "string"
+        },
+        "delivered_at": {
+          "type": "string"
+        }
+      }
+    },
+    "evidence_ledger": {
+      "type": "object",
+      "properties": {
+        "evidence_catalog": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "source_file": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "amount_ledger": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "value",
+              "unit"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "value": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              },
+              "unit": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "amount",
+                  "rate"
+                ]
+              },
+              "source": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "amount_total": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "value",
+                "unit",
+                "components"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "components": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "source": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        },
+        "date_ledger": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "value"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              },
+              "meaning": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "order": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "chronology": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "evidence_checks": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "pending",
+            "pass",
+            "warn",
+            "fail"
+          ]
+        },
+        "delivery_level": {
+          "enum": [
+            "internal",
+            "review",
+            "filing"
+          ]
+        },
+        "checked_at": {
+          "type": "string"
+        },
+        "machine": {
+          "type": "object"
+        },
+        "failures": {
+          "type": "array"
+        },
+        "warnings": {
+          "type": "array"
+        }
+      }
+    },
+    "legal_term": {
+      "type": "object",
+      "required": [
+        "term"
+      ],
+      "properties": {
+        "term": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "min_count": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "element"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "template",
+          "element_map"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "traditional"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "document"
+        ]
+      }
+    }
+  ]
+}

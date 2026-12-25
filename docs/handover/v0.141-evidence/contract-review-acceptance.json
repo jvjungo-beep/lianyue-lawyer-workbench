@@ -1,0 +1,162 @@
+{
+  "acceptanceDate": "2026-12-18",
+  "source": "complex synthetic DOCX: 复杂格式合成合同.docx (fixture generated outside repo; SHA-256 d8e6563111b2c854e26a83778e008a89cb950bba2d2852801732e98bb9f93d55; no real contract data)",
+  "servicePath": {
+    "root": "/tmp/lianyue-contract-acceptance",
+    "port": 3190,
+    "isolatedTempStorage": true,
+    "note": "临时存储隔离；不在仓库；验收结束后可清理"
+  },
+  "submitResult": {
+    "status": "succeeded",
+    "role": "甲方",
+    "mode": "full-fix",
+    "applied": 1,
+    "appended": 4,
+    "riskCount": 8,
+    "skippedCount": 3
+  },
+  "ooxml": {
+    "review": {
+      "id": "crev_7025b51e0753441e",
+      "status": "succeeded",
+      "applied": 1,
+      "appended": 4,
+      "contract_type": "其他协议",
+      "risk_count": 8,
+      "skipped_count": 3
+    },
+    "source_unchanged": true,
+    "original": {
+      "sha": "d8e6563111b2c854e26a83778e008a89cb950bba2d2852801732e98bb9f93d55",
+      "size": 39333,
+      "ins": 0,
+      "del": 0,
+      "comments": 0,
+      "has_tbl": true,
+      "has_header_ref": true,
+      "has_footer_ref": true,
+      "trackRevisions": false,
+      "tbl_count": 1,
+      "comments_part": false
+    },
+    "redline": {
+      "sha": "862258d7462dd102d86cf9749d7aa0124ed25217d7c8af019181eb7372ae5965",
+      "size": 41412,
+      "ins": 5,
+      "del": 1,
+      "comments": 5,
+      "has_tbl": true,
+      "has_header_ref": true,
+      "has_footer_ref": true,
+      "trackRevisions": true,
+      "tbl_count": 1,
+      "comments_part": true
+    },
+    "clean": {
+      "sha": "25e003a1ab7940bc657e1b68600f10dafc802a8b2b58d7937bcb165dc68c3fd0",
+      "size": 40039,
+      "ins": 5,
+      "del": 1,
+      "comments": 0,
+      "has_tbl": true,
+      "has_header_ref": true,
+      "has_footer_ref": true,
+      "trackRevisions": true,
+      "tbl_count": 1,
+      "comments_part": false
+    }
+  },
+  "skillCompatReport": {
+    "profile": "wps-word-transitional-v1",
+    "package_verified": true,
+    "desktop_verified": false,
+    "insertions": 5,
+    "deletions": 1,
+    "comments": 5,
+    "new_comments": 5,
+    "tracking_enabled": true,
+    "readback_verified": true
+  },
+  "skillTests": {
+    "command": "python3 -B -m unittest tests.test_wps tests.test_docx_redliner -v (skills/contract-review-3.4.1)",
+    "ran": 29,
+    "result": "OK"
+  },
+  "wordWpsDesktopAcceptance": {
+    "status": "NOT_EXECUTED_LOCKED_SESSION",
+    "installedWpsVersion": "12.1.29182",
+    "wpsInstalled": true,
+    "chromeHeadlessUi": true,
+    "reason": "macOS 桌面会话 sessionLocked=true, screenRecording=false；按电脑使用规范未进行 WPS 窗口操作。已安装 WPS 但无法开启界面逐项接受/拒绝修订。",
+    "remaining": "解锁本机桌面后需用 WPS 打开 redline/clean 并人工逐项验收"
+  },
+  "uiWalkthrough": {
+    "startedAt": "2026-12-18T13:17:22.824Z",
+    "checks": [
+      {
+        "name": "合同审查独立板块可从顶栏进入并加载历史",
+        "ok": true
+      },
+      {
+        "name": "历史失败记录显示明确失败原因，不伪报可交付",
+        "ok": true
+      },
+      {
+        "name": "浏览器实际下载修订版/清洁版/审查底稿均成功",
+        "ok": true,
+        "downloads": [
+          {
+            "label": "下载带修订痕迹 DOCX",
+            "suggestedFilename": "复杂格式合成合同_审查修订版.docx",
+            "size": 41412
+          },
+          {
+            "label": "下载清洁版 DOCX",
+            "suggestedFilename": "复杂格式合成合同_审查清洁版.docx",
+            "size": 40039
+          },
+          {
+            "label": "审查底稿 JSON",
+            "suggestedFilename": "复杂格式合成合同_审查底稿.json",
+            "size": 54018
+          }
+        ]
+      },
+      {
+        "name": "转正弹窗可打开且默认提供关联已有案件",
+        "ok": true,
+        "dialogText": "临时项目转正 · 二次确认\n\n系统不会自动建案。请先选择接下来的正式归属；确认后才会把审查记录、原件与修订版/清洁版/底稿随案带入。\n\n复杂合同验收临时项目\n合同：复杂格式合成合同.docx · 审查记录 已生成真修订痕迹\n关联已有案件（不新建案件）\n适用于这项审查已经属于某个正式诉讼案件或常年顾问案件。\n合成关联目标案件 · （2026）粤0305民初54321号\n新建 / 归入常年顾问容器\n仅在你明确选择时，新建一个常年法律顾问（retainer）容器；不会计入非诉专项。\n取消\n确认转正并随案带入文件"
+      },
+      {
+        "name": "关联已有案件转正：二次确认后成功，界面显示已转正",
+        "ok": true
+      },
+      {
+        "name": "刷新页面后转正状态仍显示",
+        "ok": true
+      },
+      {
+        "name": "浏览器上传复杂合同并调用真实技能，展示风险与下载入口",
+        "ok": true
+      },
+      {
+        "name": "新建/归入常年顾问容器：确认后成功并在 UI 可打开新案件",
+        "ok": true,
+        "newCaseName": "合成客户常年法律顾问"
+      },
+      {
+        "name": "服务端复核：新建常法容器分类=retainer，两条转正均关联审查记录",
+        "ok": true,
+        "caseCount": 2,
+        "newCaseId": "case_8539a62c",
+        "newCaseCategory": "retainer",
+        "linkedReviewCount": 1
+      }
+    ],
+    "caseId": "case_8539a62c",
+    "errors": [],
+    "ok": true,
+    "finishedAt": "2026-12-18T13:17:26.928Z"
+  }
+}

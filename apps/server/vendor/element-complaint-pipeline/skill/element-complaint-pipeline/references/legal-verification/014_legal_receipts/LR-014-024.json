@@ -1,0 +1,39 @@
+{
+  "contract_version": "1.0.0",
+  "receipt_id": "LR-014-024",
+  "kind": "law",
+  "verified_at": "2026-12-18T00:35:09+08:00",
+  "verifier": "DSH legal-verification skill (yuandian primary via MCP; pkulaw secondary via MCP)",
+  "statute": {
+    "law_name": "最高人民法院关于适用《中华人民共和国民事诉讼法》的解释",
+    "article_no": "第二百三十二条",
+    "article_text": "在案件受理后，法庭辩论结束前，原告增加诉讼请求，被告提出反诉，第三人提出与本案有关的诉讼请求，可以合并审理的，人民法院应当合并审理。",
+    "effective_status": "现行有效",
+    "effective_date": "2022-04-10",
+    "issuing_body": "最高人民法院",
+    "version_note": "最高人民法院关于适用《中华人民共和国民事诉讼法》的解释(2022修正)第二百三十二条；施行日期 2022-04-10"
+  },
+  "primary_source": {
+    "provider": "yuandian",
+    "tool": "yuandian_get_legal_article_detail",
+    "url": "https://ydzk.chineselaw.com/zxt/statuteDetail/detailPage/a8be8255398ec3a38327e8f07ecd18a0?text=232",
+    "retrieved_at": "2026-12-18T00:18:24+08:00",
+    "quote": "在案件受理后，法庭辩论结束前，原告增加诉讼请求，被告提出反诉，第三人提出与本案有关的诉讼请求，可以合并审理的，人民法院应当合并审理。"
+  },
+  "secondary_source": {
+    "provider": "pkulaw",
+    "tool": "search_law_articles",
+    "url": "https://www.pkulaw.com/chl/641e63ec6a640828bdfb.html?way=mcp#tiao_232",
+    "retrieved_at": "2026-12-18T00:18:25+08:00",
+    "quote": "第二百三十二条　在案件受理后，法庭辩论结束前，原告增加诉讼请求，被告提出反诉，第三人提出与本案有关的诉讼请求，可以合并审理的，人民法院应当合并审理。"
+  },
+  "dual_source": true,
+  "fallback": {
+    "from": "pkulaw",
+    "reason": "provider_status --refresh 于 2026-12-18 检测为 points_exhausted；本次 MCP 语义检索仍返回结果，已作为第二来源复验",
+    "detected_at": "2026-12-18T00:00:00+08:00"
+  },
+  "conclusion": "现行有效",
+  "cross_check_notes": "元典与北大法宝两源条文原文一致（仅排版/全半角标点差异，已标准化比对）；两源均显示现行有效。",
+  "limitations": "仅核验法条现行文本与有效性；引文与案件请求的对应性、是否适用需承办律师结合案情判断。"
+}

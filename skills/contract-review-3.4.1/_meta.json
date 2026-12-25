@@ -2,7 +2,7 @@
   "name": "contract-review",
   "version": "3.4.1",
   "updated": "2026-09-06",
-  "last_change": "WPS修订与批注兼容修复：显式显示、完整替换锚点、批注样式、保存后结构门禁与专项回归。",
+  "last_change": "情况 C 主要部分（v0.4）：长合同 document_manifest + 逐段 map→全局合议 + 分段校验；report_parts 分节 + internal_report_manifest + 按需加载 API/UI；模型多 part 生成仍未做。",
   "creator": "周海沺律师",
   "creatorId": "zhouhaitian-lawyer",
   "creatorKind": "human_lawyer",

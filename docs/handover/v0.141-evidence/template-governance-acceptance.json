@@ -1,0 +1,63 @@
+{
+  "acceptanceDate": "2026-12-18",
+  "realDefaultDatabase": {
+    "location": "~/LitigationHarnessData/.litigation-harness.db",
+    "appliedMigrations": [
+      "0001",
+      "0002",
+      "0004"
+    ],
+    "pendingMigrations": [],
+    "caseCount": 0,
+    "templateGenerationRecordRows": 0,
+    "note": "本机正式默认库在 v0.140 启动时已自动应用 0001/0002/0004；无旧案卷或旧 JSON 可回填。仅做只读 dry-run 与表计数，未写入测试数据。"
+  },
+  "isolatedLiveServer": {
+    "port": 3190,
+    "storage": "临时 CASE_STORAGE_ROOT（非正式库、非坚果仓）",
+    "legacyJsonBackfillTest": {
+      "recordIds": [
+        "tplgen_1797599903329_4096ea81",
+        "tplgen_acceptance_legacy_1"
+      ],
+      "legacyPresent": true,
+      "count": 2,
+      "legacyFileUnchanged": true,
+      "legacyFileExists": true
+    },
+    "retainerGeneration": {
+      "lawyerId": "lawyer_d0e2ed78",
+      "caseId": "case_8539a62c",
+      "generateStatus": 200,
+      "success": true,
+      "recordId": "tplgen_1797599903329_4096ea81",
+      "files": [
+        {
+          "relPath": "01_基础信息与代理手续/01_委托合同与授权委托书/01常年法律顾问服务合同.docx",
+          "exists": true,
+          "size": 46506
+        }
+      ],
+      "listCount": 1,
+      "recordHasSnapshot": 1,
+      "legacyJsonDirExists": false
+    },
+    "registry": {
+      "registryVersion": "retainer-templates-v1",
+      "templateCount": 23,
+      "verification": {
+        "ok": true,
+        "missingFiles": [],
+        "hashMismatches": [],
+        "unregisteredFiles": [],
+        "missingRequiredSlots": []
+      },
+      "matchedMissingKeywords": []
+    }
+  },
+  "tests": {
+    "templateGovernanceSqlite.test.ts": "3/3 pass",
+    "existing templateGovernance tests": "随服务端全量通过",
+    "migration engine coverage": "dry-run、VACUUM INTO 备份、重复幂等、回滚由既有测试覆盖，全量通过"
+  }
+}

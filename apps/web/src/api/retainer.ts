@@ -17,6 +17,13 @@ import type {
 } from '@litigation/shared';
 import { req } from './client';
 
+export interface Retainer342TemplateCatalog {
+  contentVersion: '342';
+  version: string;
+  groups: Record<string, Array<{ fileName: string; kind: string; role: string }>>;
+  procedural: Array<{ id: string; fileName: string; category: string; role: string }>;
+}
+
 /** 模块 5：程序性材料生成（律师名册、委托手续生成与金助理预留接口）。 */
 export const retainerApi = {
   // ─── 律师名册与委托手续生成 ───────────────────────────
@@ -42,6 +49,7 @@ export const retainerApi = {
       body: JSON.stringify(payload)
     }),
   getRetainerTemplateRegistry: () => req<RetainerTemplateRegistryReport>('/api/retainer-templates'),
+  getRetainer342TemplateCatalog: () => req<Retainer342TemplateCatalog>('/api/retainer-templates/342'),
   validateRetainerRequest: (caseId: string, payload: Partial<RetainerGenerateRequest>) =>
     req<RetainerFieldValidationResult>(`/api/cases/${encodeURIComponent(caseId)}/retainer/validate`, {
       method: 'POST',

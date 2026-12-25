@@ -31,9 +31,23 @@ design/workbench-intro-screenshots/
 __pycache__/
 *.pyc
 
+# 模块 7 vendored 写文书流水线的可重复测试夹具输出（非交付物）
+apps/server/vendor/element-complaint-pipeline/tests/_work/
+
 # ZCode 本地工具配置
 .zcode/
 
 # 绿色包构建产物与本地内置运行时（由 scripts/build-portable.ps1 组装，不入库）
 dist-portable/
 runtime/
+
+# 案件事实整理 B 侧（design/llm-collaboration/case-fact-workbench）运行时数据：只留源码/锁/测试，DB 走 WORKBENCH_DATA_DIR 到私有目录
+design/llm-collaboration/case-fact-workbench/var/
+
+# 案件事实整理迁入的 reader runtime 是源码（不要被上方绿色包 runtime/ 忽略）
+!design/llm-collaboration/case-fact-reader/runtime/
+!design/llm-collaboration/case-fact-reader/runtime/**
+
+# 新 skills/legal-fact-chronology 的 reader runtime 同样是源码（不要被上方绿色包 runtime/ 忽略）
+!skills/legal-fact-chronology/runtime/
+!skills/legal-fact-chronology/runtime/**

@@ -1,0 +1,427 @@
+{
+  "generatedAt": "2026-12-19",
+  "scope": "同一合成复杂合同 + 同一台机（macOS arm64）的确定性组件对照；不代表真实合同/WPS/Word 验收",
+  "fixture": {
+    "path": "复杂格式合成合同.docx",
+    "sha256": "d8e6563111b2c854e26a83778e008a89cb950bba2d2852801732e98bb9f93d55",
+    "bytes": 39333,
+    "description": "v0.141 已有合成复杂合同（非真实合同），含表格/页眉/页脚/责任限制/违约金/自动续期等合成条款"
+  },
+  "currentEngine": {
+    "engine": "skills/contract-review-3.4.1（现有基线）",
+    "command": "python -B skills/contract-review-3.4.1/scripts/risk_engine.py --file <copy> --role 甲方 --mode full-fix --format json --out <report> --emit-docx",
+    "report": {
+      "engineVersion": "3.4.1",
+      "totalRisks": 8,
+      "high": 3,
+      "medium": 3,
+      "low": 2,
+      "riskScore": 84,
+      "riskLevel": "高风险",
+      "contractType": "其他协议",
+      "typeNote": "未命中专属类型关键词，按通用规则筛查",
+      "planEntryStatuses": {
+        "needs_review": 3,
+        "ready": 5
+      }
+    },
+    "redline": {
+      "bytes": 41412,
+      "sha256": "10897dd31d5f4b165efa4211fb6f920af176c3890c8e5bc42705e0be39fe3915",
+      "wIns": 5,
+      "wDel": 1,
+      "comments": 5,
+      "commentRefs": 5,
+      "tables": 1,
+      "trackRevisionsEnabled": true,
+      "headerParts": 1,
+      "footerParts": 1,
+      "headerTextPreserved": true,
+      "footerTextPreserved": true,
+      "emittedApplied": 1,
+      "emittedAppended": 4,
+      "skippedCount": 3,
+      "skipped": [
+        {
+          "id": "breach_vague",
+          "category": "违约责任不明确"
+        },
+        {
+          "id": "payment_vague",
+          "category": "付款条件模糊"
+        },
+        {
+          "id": "penalty_high",
+          "category": "违约金比例待核查（业务筛选）"
+        }
+      ],
+      "readbackVerified": true,
+      "compatibility": {
+        "profile": "wps-word-transitional-v1",
+        "package_verified": true,
+        "desktop_verified": false,
+        "insertions": 5,
+        "deletions": 1,
+        "comments": 5,
+        "new_comments": 5,
+        "tracking_enabled": true
+      }
+    },
+    "clean": {
+      "bytes": 40039,
+      "sha256": "a4008327d90b7b6e4698accb40206a36f8c46c6f4876ea49b6e31a7f51a2161a",
+      "wIns": 5,
+      "wDel": 1,
+      "comments": 0,
+      "commentRefs": 0,
+      "tables": 1,
+      "trackRevisionsEnabled": true,
+      "headerParts": 1,
+      "footerParts": 1,
+      "headerTextPreserved": true,
+      "footerTextPreserved": true,
+      "readbackVerified": true,
+      "compatibility": {
+        "profile": "wps-word-transitional-v1",
+        "package_verified": true,
+        "desktop_verified": false,
+        "insertions": 5,
+        "deletions": 1,
+        "comments": 0,
+        "new_comments": 0,
+        "tracking_enabled": true
+      }
+    },
+    "sourceShaBeforeAfterEqual": true
+  },
+  "contractReviewChecklist": {
+    "repo": "liujunchao-nju/contract-review-checklist @ 505955d997128ffbe75923a5b44897a5b82e8f60",
+    "license": "MIT（仓库 LICENSE 文件 + SKILL 声明）",
+    "testRun": {
+      "command": "venv/bin/python -m pytest -q -p no:cacheprovider",
+      "exitCode": 0,
+      "summary": "99 passed in 0.31s"
+    },
+    "autoAudit": {
+      "type": "nda",
+      "label": "保密协议",
+      "party": "甲方",
+      "clauseTotal": 10,
+      "coverage": 50.0,
+      "clean": false,
+      "coveredCount": 5,
+      "missingRequired": [
+        "不可抗力条款",
+        "通知与送达条款",
+        "例外与免责条款",
+        "保密期限与延续条款"
+      ],
+      "missingOptionalCount": 1,
+      "redFlags": [
+        {
+          "id": "blanket-disclaimer",
+          "name": "概不负责的全面免责",
+          "risk": "fatal"
+        },
+        {
+          "id": "auto-renewal",
+          "name": "自动续约且无退出机制",
+          "risk": "minor"
+        }
+      ],
+      "blocking": [
+        "blanket-disclaimer"
+      ],
+      "detected": {
+        "type": "nda",
+        "label": "保密协议",
+        "confidence": 0.6,
+        "signals": [
+          "商业秘密",
+          "保密义务"
+        ],
+        "candidates": [
+          {
+            "type": "nda",
+            "label": "保密协议",
+            "score": 4.5,
+            "signals": [
+              "商业秘密",
+              "保密义务"
+            ]
+          },
+          {
+            "type": "construction",
+            "label": "建设工程合同",
+            "score": 3.0,
+            "signals": [
+              "验收",
+              "预付款",
+              "质保金"
+            ]
+          },
+          {
+            "type": "sales",
+            "label": "买卖合同",
+            "score": 3.0,
+            "signals": [
+              "价款",
+              "验收",
+              "质保期"
+            ]
+          },
+          {
+            "type": "entrust",
+            "label": "委托合同",
+            "score": 2.0,
+            "signals": [
+              "终止",
+              "违约责任"
+            ]
+          },
+          {
+            "type": "service",
+            "label": "承揽与服务合同",
+            "score": 2.0,
+            "signals": [
+              "验收",
+              "付款"
+            ]
+          }
+        ]
+      },
+      "exitCode": 1,
+      "note": "自动分类为 nda（保密协议），与合成 fixture 实际标题“合成设备采购与安装合同”不符；存在自动分类局限"
+    },
+    "explicitSalesAudit": {
+      "type": "sales",
+      "label": "买卖合同",
+      "party": "甲方",
+      "clauseTotal": 10,
+      "coverage": 60.0,
+      "clean": false,
+      "coveredCount": 6,
+      "missingRequired": [
+        "不可抗力条款",
+        "通知与送达条款",
+        "标的条款",
+        "所有权与风险转移条款"
+      ],
+      "missingOptionalCount": 0,
+      "redFlags": [
+        {
+          "id": "blanket-disclaimer",
+          "name": "概不负责的全面免责",
+          "risk": "fatal"
+        },
+        {
+          "id": "auto-renewal",
+          "name": "自动续约且无退出机制",
+          "risk": "minor"
+        }
+      ],
+      "blocking": [
+        "blanket-disclaimer"
+      ],
+      "detected": null,
+      "exitCode": 1,
+      "note": "显式 --type sales --party 甲方；exit 1 表示存在待处理项，不是程序崩溃"
+    },
+    "redlineDocx": {
+      "bytes": 40305,
+      "sha256": "608a0397f3e4ae6070a45c7ac375f47207986738f739aad0aebf367a46b0b854",
+      "wIns": 6,
+      "wDel": 2,
+      "comments": 0,
+      "commentRefs": 0,
+      "tables": 1,
+      "trackRevisionsEnabled": false,
+      "headerParts": 1,
+      "footerParts": 1,
+      "headerTextPreserved": true,
+      "footerTextPreserved": true,
+      "note": "--redline-docx 输出；w:ins/w:del 为原生修订，无 comments；settings 中未检测到 w:trackRevisions 标记"
+    }
+  },
+  "contractReviewPro": {
+    "repo": "CSlawyer1985/contract-review-pro @ 74c0a615f2118837f650c9d4bdf804e0eca9f640",
+    "license": {
+      "readmeClaim": "MIT badge + 许可说明写 MIT",
+      "licenseFileInRepo": false,
+      "githubApiLicense": null,
+      "assessment": "未见 LICENSE 文件，按计划不视为已核实 MIT，不复制入生产"
+    },
+    "staticScanNote": "含 ooxml_lite/docx_generator 等 14 个 Python 脚本与 Chart.js；HanLP 为可选增强，本机未安装（运行日志提示使用基础关键词匹配）",
+    "run": {
+      "mode": "完整 7 步会话 ContractReviewSession（使用从合成 DOCX 提取的 701 字符文本，输出到临时目录）",
+      "outputs": {
+        "opinion": {
+          "path": "复杂格式合成合同-法律意见书.docx",
+          "bytes": 39621,
+          "ins": 0,
+          "del": 0,
+          "comments": 0,
+          "hasCommentsPart": false
+        },
+        "analysis_doc": {
+          "path": "复杂格式合成合同-法律分析.docx",
+          "bytes": 37881,
+          "ins": 0,
+          "del": 0,
+          "comments": 0,
+          "hasCommentsPart": false
+        },
+        "annotated": {
+          "path": "复杂格式合成合同-审核修订版.docx",
+          "bytes": 39333,
+          "ins": 0,
+          "del": 0,
+          "comments": 0,
+          "hasCommentsPart": false
+        },
+        "html_report": {
+          "path": "复杂格式合成合同-审核报告.html",
+          "bytes": 225502
+        }
+      },
+      "identifiedType": "买卖合同",
+      "clauseCountParsed": 0,
+      "riskTotal": 0,
+      "riskSummary": {
+        "致命风险": 0,
+        "重要风险": 0,
+        "一般风险": 0,
+        "轻微瑕疵": 0
+      },
+      "scoring": {
+        "comprehensive_score": 1.0,
+        "risk_grade": "低风险",
+        "dimension_scores": {
+          "合同效力与合规性": {
+            "score": 1.0,
+            "label": "良好"
+          },
+          "价款与支付": {
+            "score": 1.0,
+            "label": "良好"
+          },
+          "交付与验收": {
+            "score": 1.0,
+            "label": "良好"
+          },
+          "违约责任": {
+            "score": 1.0,
+            "label": "良好"
+          },
+          "知识产权与保密": {
+            "score": 1.0,
+            "label": "良好"
+          },
+          "合同解除与终止": {
+            "score": 1.0,
+            "label": "良好"
+          },
+          "争议解决": {
+            "score": 1.0,
+            "label": "良好"
+          },
+          "主体授权与担保": {
+            "score": 1.0,
+            "label": "良好"
+          }
+        },
+        "highest_risk_dimension": "合同效力与合规性",
+        "highest_score": 1.0,
+        "deep_review_required": false
+      },
+      "validityWarning": {
+        "blockingCount": 1,
+        "overallPass": false,
+        "formatClauseCheck": {
+          "pass": false,
+          "detail": "发现疑似格式条款: \"概不负责\"",
+          "blocking": true
+        }
+      },
+      "issueChecklistCount": 1,
+      "trackedChanges": {
+        "annotatedWIns": 0,
+        "annotatedWDel": 0,
+        "comments": 0,
+        "note": "风险项 0/0，审核修订版未产生 Track Changes/批注；不能通过我们的 D-D3 真修订门禁"
+      },
+      "htmlReportBytes": 225502
+    },
+    "limitations": "本机无 HanLP 时解析 clauses 为 0，risk_report 为 0 且评分 1.0“低风险”，同时 validity_warning 报格式条款阻断；与“真实修订/风险识别”能力差距明显，仅作 Agent 依赖型候选参考"
+  },
+  "contractMaster": {
+    "source": {
+      "platform": "skillhub.cn",
+      "namespace": "@user_7df67fc2",
+      "slug": "contract-master",
+      "version": "1.6.14",
+      "zipSha256": "25139a4d50d3c95ac6c40f77f04711520064f89901b63c0f68c4494567c1bc5f",
+      "zipBytes": 537660,
+      "fileCount": 117,
+      "totalBytes": 1462296
+    },
+    "license": {
+      "declaredInSkillFrontmatter": "MIT-0",
+      "declaredInReadme": "MIT-0 · 作者：广东知恒（大连）律师事务所",
+      "standaloneLicenseFile": false,
+      "assessment": "作者在 SKILL 与 README 明确声明 MIT-0；无独立 LICENSE 文件，按 MIT-0 可复用但再分发时应保留声明并复核"
+    },
+    "staticAudit": {
+      "networkHttpHits": 62,
+      "pythonNetworkHits": 8,
+      "processExecHits": 5,
+      "deleteFsHits": 2,
+      "telemetryHits": 0,
+      "secretEnvHits": 0,
+      "notes": [
+        "网络命中集中在 scripts/web_search.py 与文档 URL；process/delete 为测试/临时文件清理/可选 officecli 调用；无遥测命中",
+        "依赖 requirements.txt: python-docx>=1.2.0, lxml>=5.0.0",
+        "可选增强：officecli（iOfficeAI/OfficeCLI）、外部 MCP/法天使模板源等"
+      ]
+    },
+    "tests": {
+      "test_classify_equity.py": {
+        "exitCode": 0,
+        "summaryLines": [
+          "结果: 全部通过"
+        ],
+        "tail": [
+          "[3] 类型表完整性",
+          "  ✓ 类型表含股权收购协议: True",
+          "",
+          "结果: 全部通过"
+        ]
+      },
+      "test_fatian_template_source.py": {
+        "exitCode": 0,
+        "summaryLines": [
+          "结果: 16 通过, 0 失败"
+        ],
+        "tail": [
+          "[6] 回归：three_way_matrix 非布尔写法仍被认可（v3.7.2）",
+          "  ✓ 2 个来源 + 矩阵写成字符串 → 不阻断矩阵项",
+          "",
+          "结果: 16 通过, 0 失败"
+        ]
+      },
+      "test_format_redline.py": {
+        "exitCode": 1,
+        "summaryLines": [
+          "结果: 2 通过, 3 失败"
+        ],
+        "tail": [
+          "  ❌ 页面宽为 A4 (w:w=11906)",
+          "  ❌ 页面高为 A4 (w:h=16838)",
+          "",
+          "结果: 2 通过, 3 失败"
+        ]
+      }
+    },
+    "endToEnd": "not_run：主审阅/修订由 Agent + LLM 提示词编排，确定性零密钥环境无完整离线 review CLI；3 个自带脚本中 2 个全过，test_format_redline 因本机未安装 officecli 导致 beautify 子进程失败（2 通过/3 失败）"
+  }
+}

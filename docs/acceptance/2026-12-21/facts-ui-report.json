@@ -1,0 +1,33 @@
+{
+  "startedAt": "2026-12-20T16:01:56.714Z",
+  "baseUrl": "http://127.0.0.1:3208",
+  "caseName": "合成事实梳理WIP验收",
+  "snapshot37": false,
+  "jumpCitation": true,
+  "checks": [
+    {
+      "name": "案件工作区出现「事实梳理」页签并进入案件",
+      "ok": true
+    },
+    {
+      "name": "事实梳理面板在隔离库中正常加载",
+      "ok": true,
+      "chars": 1189,
+      "hasBatchStatus": true
+    },
+    {
+      "name": "点击「打开原件核对 · Pn」后右侧打开已登记原件并定位对应物理页",
+      "ok": true,
+      "button": "打开原件核对 · P1",
+      "page": 1
+    },
+    {
+      "name": "刷新候选后仍停留在同一案件/页签",
+      "ok": true
+    }
+  ],
+  "runId": "20261220160156",
+  "errors": [],
+  "ok": true,
+  "finishedAt": "2026-12-20T16:02:00.166Z"
+}

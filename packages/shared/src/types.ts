@@ -830,7 +830,7 @@ export const RETAINER_DOCUMENT_KINDS = [
   'civil_contract', 'civil_authorization', 'client_checklist', 'law_firm_letter',
   'civil_contract_org', 'civil_authorization_org', 'legal_rep_certificate', 'client_checklist_org',
   'criminal_contract', 'criminal_authorization', 'client_checklist_criminal', 'meeting_letter',
-  'legal_counsel_contract'
+  'legal_counsel_contract', 'litigation_risk_notice'
 ] as const;
 
 export type RetainerDocumentKind = typeof RETAINER_DOCUMENT_KINDS[number];
@@ -868,10 +868,16 @@ export interface RetainerGenerateRequest {
   caseType: RetainerCaseType;
   /** 指定要生成的文书种类；省略时生成整套。 */
   documentKinds?: RetainerDocumentKind[];
+  /** 模块 5 内容版本：legacy=现有 27 份；342=retainer-offline 3.4.2 的 13 份委托类 + 25 份程序性模板。 */
+  contentVersion?: 'legacy' | '342';
+  /** 3.4.2 的附加程序性文书模板 id（A1…D2）；仅 contentVersion=342 时有效。 */
+  proceduralTemplateIds?: string[];
   partyType?: 'individual' | 'organization';
-  feeType?: 'fixed' | 'semi-risk';
-  /** 固定收费的结构化金额文本；服务端按分核验，与 feeDesc 不得矛盾。半风险不得传此字段。 */
+  feeType?: 'fixed' | 'semi-risk' | 'pure-risk';
+  /** 固定收费的结构化金额文本（固定收费时为一审阶段律师费）；服务端按分核验，与 feeDesc 不得矛盾。半风险不得传此字段。 */
   feeAmount?: string;
+  /** 固定收费的二审阶段律师费（元文本）；仅 fixed + civil 有效。缺省时文书中留空（______）并在 pendingItems 提示。 */
+  secondInstanceFee?: string;
   upfrontFee?: string;
   riskRate?: string;
   /** 委托方：民事甲方 / 刑事签约委托人 / 常法甲方 */
@@ -923,6 +929,8 @@ export interface RetainerGenerateResult {
   templateRegistryVersion?: string;
   templateSnapshot?: RetainerTemplateSnapshot[];
   recordId?: string;
+  /** 文书已生成但本地留痕写入失败时的显式告警；不得静默省略 recordId。 */
+  traceWarning?: string;
 }
 
 // ─── 程序性材料模板治理（v0.171） ───────────────────────────────
@@ -1712,6 +1720,319 @@ export interface CaseTodosLogsDeleteInput {
   reason?: string;
 }
 
+// ─── 模块 6：事实梳理（legal-fact-chronology 修订底稿与候选投影） ─────────────
+export type FactChronologyStatus = 'not_started' | 'ready' | 'partial' | 'blocked' | 'failed';
+
+/** 与 case-qa / hearing-preparation 的案卷点击引用对齐；ref 仅在物理页与唯一登记材料可确定时生成。 */
+export interface FactSourceCitation {
+  schema_version: 1;
+  document_id: string | null;
+  material_id: string;
+  page: number | null;
+  locator: string;
+  block_ids: string[];
+  quote: string;
+  verification_status: string;
+  label: string;
+  ref: string | null;
+}
+
+export interface FactChronologyExcerpt {
+  excerpt_id: string;
+  material_id: string;
+  block_ids: string[];
+  locator: string;
+  literal_text: string;
+  carrier_digest: string;
+  verification_status: 'text_read' | 'original_checked' | 'unresolved';
+  verification_ref?: string | null;
+  fact_ids: string[];
+  /** 视图/确认版导出的派生定位，不回写到封存修订 JSONL。 */
+  source_citation?: FactSourceCitation;
+}
+
+export interface FactChronologyPersonSourceItem {
+  value: string;
+  source_excerpt_ids: string[];
+}
+
+export interface FactChronologyPerson {
+  person_id: string;
+  display_name: string;
+  person_type: 'natural' | 'organization' | 'unknown';
+  name_variants: FactChronologyPersonSourceItem[];
+  roles: FactChronologyPersonSourceItem[];
+  identity_status: 'active' | 'candidate' | 'unresolved' | 'retracted';
+  pending: string[];
+  revision_log: unknown[];
+}
+
+export interface FactChronologyFact {
+  fact_id: string;
+  statement: string;
+  person_ids: string[];
+  block_ids: string[];
+  time_text: string;
+  sort_time: string | null;
+  time_precision: 'exact' | 'month' | 'range' | 'relative' | 'unknown';
+  evidence_form: string;
+  content_nature: string;
+  proof_scope: string;
+  source_excerpt_ids: string[];
+  material_ids: string[];
+  reading_status: 'text_read' | 'original_checked' | 'unresolved';
+  dispute_status: 'uncontested_record' | 'contested' | 'corroborated' | 'unknown';
+  lifecycle_status: 'active' | 'retracted';
+  revision_log: unknown[];
+}
+
+export interface FactChronologyRelation {
+  relation_id: string;
+  relation_type: 'supports' | 'contradicts' | 'duplicates' | 'sequence';
+  from_type: string;
+  from_id: string;
+  to_type: string;
+  to_id: string;
+  basis: string;
+  review_status: 'candidate' | 'confirmed' | 'rejected' | string;
+}
+
+export interface FactChronologyEvent {
+  event_id: string;
+  time_text: string;
+  persons: string[];
+  statement: string;
+  fact_ids: string[];
+  sources: string[];
+  batch_folder?: string | null;
+}
+
+export interface FactChronologyValidationView {
+  status: 'ready' | 'partial' | 'blocked' | 'failed' | string;
+  errors: string[];
+  warnings: string[];
+  counts: { materials?: number; blocks?: number; excerpts?: number; persons?: number; facts?: number; relations?: number };
+}
+
+export interface FactChronologyBatchView {
+  batchFolder: string;
+  batchId: string;
+  revisionId: string;
+  /** AI 整理候选状态；ready/partial 仍须律师复核，绝不等于已确认。 */
+  status: Exclude<FactChronologyStatus, 'not_started'>;
+  /** 待复核 → 已自署复核 → 已封存；仅 finalized 且封存校验一致时才可导出。 */
+  reviewStatus: 'pending_lawyer' | 'reviewed' | 'finalized';
+  confirmedExportAvailable: boolean;
+  reviewed: boolean;
+  finalized: boolean;
+  /** 当前修订全部复核绑定来源（Q/P/F/R、覆盖账、报告等）的稳定摘要。 */
+  revisionDigest: string;
+  exportAvailable: boolean;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  finalizedAt?: string;
+  finalizedRevision?: string;
+  /** 封存发布摘要（与技能 output/current.json 的 revision_digest 一致）。 */
+  publicationDigest?: string;
+  exportDigest?: string;
+  /** 已存在复核记录但其来源摘要与当前候选不一致，必须重新复核。 */
+  reviewStale?: boolean;
+  createdAt?: string;
+  sourceDocumentName?: string;
+  sourceSha256?: string;
+  ocrMethod?: 'mineru_ocr' | string;
+  ocrPageCount?: number;
+  ocrAnchorCount?: number;
+  textLayerVerdict?: string;
+  textLayerReasons?: string[];
+  validation?: FactChronologyValidationView;
+  chronology?: { events: FactChronologyEvent[] };
+  persons?: FactChronologyPerson[];
+  facts?: FactChronologyFact[];
+  excerpts?: FactChronologyExcerpt[];
+  relations?: FactChronologyRelation[];
+  coverage?: { total: number; resolved: number };
+  error?: string;
+}
+
+export interface FactChronologyResponse {
+  caseId: string;
+  status: FactChronologyStatus;
+  latestBatchFolder?: string;
+  batches: FactChronologyBatchView[];
+}
+
+/** 工作台事实复核：固定确认语与逐项清单；服务端拒绝任何未全选的复核请求。 */
+export const FACT_CHRONOLOGY_REVIEW_CONFIRMATION = '已逐项复核人物、原文、事实、关系、覆盖账及两表投影';
+
+export const FACT_CHRONOLOGY_REVIEW_CHECKLIST = [
+  { key: 'person_identity', label: '人物误并与身份归属已核对' },
+  { key: 'statement_attribution', label: '陈述归属与原文主体已核对' },
+  { key: 'fact_escalation', label: '事实升级与证明范围已核对' },
+  { key: 'adverse_conflicts', label: '不利/冲突/待核事实遗漏已核对' },
+  { key: 'relations', label: '关系及当事主体指代已核对' },
+  { key: 'coverage', label: '覆盖账与来源原文已核对' },
+  { key: 'source_wording', label: '来源措辞与时间表达已核对' },
+  { key: 'legal_boundaries', label: '法律定性越界已核对' }
+] as const;
+
+export type FactChronologyChecklistKey = typeof FACT_CHRONOLOGY_REVIEW_CHECKLIST[number]['key'];
+
+export interface FactChronologyReviewRequest {
+  revisionId: string;
+  expectedRevisionDigest: string;
+  reviewer: string;
+  confirmation: string;
+  checklist: Partial<Record<FactChronologyChecklistKey, boolean>>;
+  notes?: string;
+}
+
+export interface FactChronologyReviewResult {
+  ok: true;
+  revisionId: string;
+  revisionDigest: string;
+  reviewer: string;
+  reviewedAt: string;
+  reviewed: true;
+}
+
+export interface FactChronologyFinalizeRequest {
+  revisionId: string;
+  expectedRevisionDigest: string;
+  confirm: true;
+}
+
+export interface FactChronologyFinalizeResult {
+  ok: true;
+  revisionId: string;
+  status: 'ready' | 'partial';
+  publicationDigest: string;
+  finalizedAt: string;
+  finalized: true;
+}
+
+// ─── 模块 4：合同审查与临时项目（临时项目严禁自动写入 cases） ────────────────
+export type ContractReviewRole = '甲方' | '乙方' | '通用';
+export type ContractReviewMode = 'full-fix' | 'partial';
+/** llm = LLM 按技能主审协议自主审查/起草，脚本只做定位校验与写回；rules = 旧关键词规则筛查（辅助/兼容，不是主审）。 */
+export type ContractReviewEngine = 'llm' | 'rules';
+/** v0.2 审查尺度请求：auto 由 Skill 按结构地板/模型建议/产出特征解析生效尺度。 */
+export type ContractReviewScale = 'auto' | 'concise' | 'standard' | 'deep';
+export type ContractReviewEffectiveScale = 'concise' | 'standard' | 'deep';
+export type ContractReviewStatus = 'running' | 'succeeded' | 'failed';
+export type TempProjectStatus = 'active' | 'converted';
+export type TempProjectConversionMode = 'link_case' | 'new_retainer';
+
+export interface ContractReviewRiskSummary {
+  id: string;
+  name: string;
+  category?: string;
+  /** LLM 主审发现的标题（旧规则条目可能没有）。 */
+  title?: string;
+  severity: 'high' | 'medium' | 'low' | string;
+  recommendation?: string;
+  revised?: string;
+  clause?: string[];
+  /** 模型建议的处理方式：replace/append/delete/advice_only/no_change（旧规则条目没有）。 */
+  action?: string;
+  /** LLM 方法论的优先级：red 阻断 / orange 高 / yellow 中 / blue 低（旧规则条目没有）。 */
+  priority?: 'red' | 'orange' | 'yellow' | 'blue' | string;
+  /** 所属四模块：交易主体/交易内容/交易方式/问题处理/整体。 */
+  module?: string;
+  /** 问题性质：legality/imbalance/clarity/structure/evidence/language。 */
+  issueNature?: string;
+  /** 意见类型：explain/suggest/question/remind/warn。 */
+  opinionType?: string;
+  /** A/B/C 方案：争取/可谈/底线替代；待律师核验。 */
+  options?: { primary?: string; fallback?: string; bottom_line?: string };
+  origin?: 'llm' | 'rules' | string;
+}
+
+export interface ContractReviewSkippedItem {
+  id?: string;
+  category?: string;
+  reason: string;
+}
+
+export interface ContractReviewRecord {
+  id: string;
+  tempProjectId: string;
+  caseId?: string | null;
+  tempProjectName: string;
+  tempProjectStatus: TempProjectStatus;
+  originalFileName: string;
+  originalSha256: string;
+  role: ContractReviewRole;
+  mode: ContractReviewMode;
+  contractType: string;
+  /** 审查方式；历史记录没有该字段时按 rules 兼容展示。 */
+  reviewEngine: ContractReviewEngine;
+  /** LLM 主审时写入的模型/通道标注（不含密钥）。 */
+  reviewerLabel?: string;
+  /** LLM 主审的结构化下一步建议（待律师核验）：fix_before_signing/negotiate/sign_with_mitigation/sign_as_is/insufficient_information。 */
+  recommendedNextStep?: string;
+  /** 请求的审查尺度（v0.2，缺省 auto；历史记录无该字段）。 */
+  reviewScale?: ContractReviewScale;
+  /** Skill Gate Resolver 解析出的生效尺度（报告 gate_profile.effective_scale）。 */
+  effectiveScale?: ContractReviewEffectiveScale;
+  status: ContractReviewStatus;
+  error?: string;
+  risks: ContractReviewRiskSummary[];
+  applied: number;
+  appended: number;
+  skipped: ContractReviewSkippedItem[];
+  redlineAvailable: boolean;
+  cleanAvailable: boolean;
+  reportAvailable: boolean;
+  /** v0.7: 是否可下载人类可读的内部审查底稿 Markdown。 */
+  reportMarkdownAvailable?: boolean;
+  redlineSha256?: string;
+  cleanSha256?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TempProjectRecord {
+  id: string;
+  name: string;
+  clientName?: string;
+  originalFileName: string;
+  originalSha256: string;
+  status: TempProjectStatus;
+  convertedCaseId?: string | null;
+  convertedCaseName?: string;
+  conversionMode?: TempProjectConversionMode | null;
+  convertedAt?: string | null;
+  convertedArtifacts?: Array<{ kind: 'original' | 'redline' | 'clean' | 'report'; fileName: string; caseRelPath: string }>;
+  reviewCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContractReviewListResponse {
+  reviews: ContractReviewRecord[];
+}
+
+export interface TempProjectListResponse {
+  tempProjects: TempProjectRecord[];
+}
+
+export interface ContractReviewConversionRequest {
+  mode: TempProjectConversionMode;
+  caseId?: string;
+  caseName?: string;
+  /** 必须显式 true：转正二次确认由前端收集后提交；服务端不自动建案或关联。 */
+  confirm: true;
+}
+
+export interface ContractReviewConversionResponse {
+  tempProject: TempProjectRecord;
+  caseId: string;
+  caseName: string;
+  mode: TempProjectConversionMode;
+  alreadyConverted: boolean;
+  artifacts: Array<{ kind: 'original' | 'redline' | 'clean' | 'report'; fileName: string; caseRelPath: string }>;
+}
 /** 模块 3：本机案件的坚果云汇聚状态。写入共享目录不代表对方已接收。 */
 export interface TeamLogStatus {
   enabled: boolean;

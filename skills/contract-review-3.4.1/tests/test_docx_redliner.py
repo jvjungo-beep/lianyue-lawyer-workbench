@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from docx import Document
 from docx.oxml.ns import qn
+from docx.oxml import OxmlElement
 import risk_engine as e
 import docx_redliner as dr
 from document_model import file_hash,text_hash,docx_blocks
@@ -36,7 +37,7 @@ class Redline(unittest.TestCase):
         src=self.source('本合同为服务合同。\n乙方对任何损失概不负责。\n交货地点为北京。')
         r=self.result(src); expected=next(x['revised'] for x in r['risks'] if x['id']=='excessive_exemption')
         digest=file_hash(src); target=self.root/'result.docx'
-        out=dr.redline(str(src),r,str(target),False)
+        out=dr.redline(str(src),r,str(target),True)
         self.assertEqual(out['applied'],1)
         self.assertEqual(parse_any_file(str(target)),f'本合同为服务合同。\n{expected}\n交货地点为北京。')
         self.assertEqual(file_hash(src),digest)
@@ -45,7 +46,7 @@ class Redline(unittest.TestCase):
     def test_full_fix_plan_and_readback(self):
         src=self.source('本合同为服务合同。\n乙方对任何损失概不负责。\n交货地点为北京。')
         r=e.analyze(parse_any_file(str(src)),mode='full-fix')
-        out=dr.redline(str(src),r,str(self.root/'full.docx'),False)
+        out=dr.redline(str(src),r,str(self.root/'full.docx'),True)
         self.assertGreaterEqual(out['applied'],1)
         self.assertTrue(out['readback_verified'])
         self.assertIn('交货地点为北京。',parse_any_file(out['path']))
@@ -116,10 +117,73 @@ class Redline(unittest.TestCase):
 
     def test_F03_append_readback(self):
         src=self.source('本合同为服务合同。双方按约履行。'); r=self.result(src,'notice_delivery')
+        plan=build_revision_plan(src,r)
+        append_edit=next(e['edits'][0] for e in plan['entries'] if e['risk_id']=='notice_delivery')
+        self.assertEqual(append_edit['anchor']['kind'],'document_end')
         out=dr.redline(str(src),r,str(self.root/'r.docx'),False)
         revised=next(x['revised'] for x in r['risks'] if x['id']=='notice_delivery')
         self.assertEqual(out['appended'],1)
         self.assertEqual(parse_any_file(out['path']),parse_any_file(str(src))+'\n'+revised)
+
+    def test_F03_append_anchor_before_signature_block(self):
+        src=self.source('本合同为买卖合同。\n买方对此概不负责。\n甲方：________\n____年__月__日')
+        r=self.result(src,'excessive_exemption,notice_delivery')
+        plan=build_revision_plan(src,r)
+        entry=next(e for e in plan['entries'] if e['risk_id']=='notice_delivery')
+        anchor=entry['edits'][0]['anchor']
+        self.assertEqual(anchor['kind'],'before_text')
+        self.assertEqual(anchor['offset'],0)
+        out=dr.redline(str(src),r,str(self.root/'signed.docx'),False)
+        self.assertEqual((out['applied'],out['appended']),(1,1))
+        lines=parse_any_file(out['path']).splitlines()
+        notice_index=lines.index(entry['revised'])
+        signature_index=next(i for i,line in enumerate(lines) if line.startswith('甲方：'))
+        self.assertLess(notice_index,signature_index)
+        self.assertGreater(len(lines)-1,signature_index)
+
+    def test_F03_append_anchor_split_inside_paragraph_preserves_replacement(self):
+        src=self.source('本合同为买卖合同。买方对此概不负责。卖方：____ 买方：____')
+        r=self.result(src,'excessive_exemption,notice_delivery')
+        plan=build_revision_plan(src,r)
+        notice=next(e for e in plan['entries'] if e['risk_id']=='notice_delivery')
+        anchor=notice['edits'][0]['anchor']
+        self.assertEqual(anchor['kind'],'before_text')
+        self.assertGreater(anchor['offset'],0)
+        out=dr.redline(str(src),r,str(self.root/'embedded.docx'),False)
+        self.assertEqual((out['applied'],out['appended']),(1,1))
+        text=parse_any_file(out['path'])
+        self.assertNotIn('买方对此概不负责。',text)
+        lines=text.splitlines()
+        self.assertIn(notice['revised'],lines)
+        self.assertLess(lines.index(notice['revised']),next(i for i,line in enumerate(lines) if line.startswith('卖方：')))
+        self.assertTrue(text.endswith('卖方：____ 买方：____'))
+
+    def test_F03_append_anchor_before_attachment_transition(self):
+        src=self.source('本合同为服务合同。双方按约履行。\n（以上为本合同标准条款部分，以下连接本合同附属条款部分）')
+        r=self.result(src,'notice_delivery')
+        plan=build_revision_plan(src,r)
+        notice=next(e for e in plan['entries'] if e['risk_id']=='notice_delivery')
+        anchor=notice['edits'][0]['anchor']
+        self.assertIn('以上为本合同标准条款部分',next(
+            b['text'] for b in self._blocks(src) if b['block_id']==anchor['block_id']))
+        out=dr.redline(str(src),r,str(self.root/'attachment.docx'),False)
+        lines=parse_any_file(out['path']).splitlines()
+        self.assertEqual(lines[-2],notice['revised'])
+        self.assertTrue(lines[-1].startswith('（以上为本合同标准条款部分'))
+
+    def test_F03_tampered_append_anchor_rejected(self):
+        src=self.source('本合同为服务合同。\n甲方：________')
+        r=self.result(src,'notice_delivery')
+        plan=build_revision_plan(src,r)
+        entry=next(e for e in plan['entries'] if e['risk_id']=='notice_delivery')
+        entry['edits'][0]['anchor']['offset']=0
+        entry['edits'][0]['anchor']['block_id']='body/999'
+        with self.assertRaises(ValueError):
+            dr.redline(str(src),r,str(self.root/'tampered.docx'),False,plan)
+        self.assertFalse((self.root/'tampered.docx').exists())
+
+    def _blocks(self,path):
+        return docx_blocks(Document(path))
 
     def test_F10_risk_only_api_denied(self):
         src=self.source('乙方对损失概不负责。'); r=e.analyze(parse_any_file(str(src)),mode='risk-only')
@@ -176,6 +240,37 @@ class Redline(unittest.TestCase):
         src=self.source('乙方对损失概不负责。')
         out=dr.emit_versions(str(src),self.result(src),str(self.root))
         self.assertEqual(parse_any_file(out['redline']['path']),parse_any_file(out['clean']['path']))
+        with zipfile.ZipFile(out['redline']['path']) as z:
+            red=z.read('word/document.xml')
+            self.assertIn(b'<w:ins',red); self.assertIn(b'<w:del',red)
+            self.assertIn('word/comments.xml',z.namelist())
+        with zipfile.ZipFile(out['clean']['path']) as z:
+            clean=z.read('word/document.xml')
+            self.assertNotIn(b'<w:ins',clean); self.assertNotIn(b'<w:del',clean); self.assertNotIn(b'<w:delText',clean)
+            self.assertNotIn('word/comments.xml',z.namelist())
+        self.assertEqual(out['clean']['compatibility']['insertions'],0)
+        self.assertEqual(out['clean']['compatibility']['deletions'],0)
+        self.assertFalse(out['clean']['compatibility']['tracking_enabled'])
+
+    def test_clean_accepts_tracked_deleted_table_row_and_cell(self):
+        src=self.source('乙方对任何损失概不负责。\n保留内容。')
+        d=Document(src); table=d.add_table(rows=3,cols=2)
+        for r,texts in enumerate((('表头A','表头B'),('正常格','删除格'),('删除整行','行二'))):
+            for c,text in enumerate(texts): table.cell(r,c).text=text
+        trPr=table.rows[2]._tr.get_or_add_trPr()
+        row_del=OxmlElement('w:del'); row_del.set(qn('w:id'),'501'); row_del.set(qn('w:author'),'原审阅人'); trPr.append(row_del)
+        tcPr=table.cell(1,1)._tc.get_or_add_tcPr()
+        cell_del=OxmlElement('w:cellDel'); cell_del.set(qn('w:id'),'502'); cell_del.set(qn('w:author'),'原审阅人'); tcPr.append(cell_del)
+        d.save(src)
+        r=self.result(src); out=dr.redline(str(src),r,str(self.root/'clean.docx'),False)
+        self.assertEqual(out['applied'],1)
+        revised=next(x['revised'] for x in r['risks'] if x['id']=='excessive_exemption')
+        self.assertEqual(parse_any_file(out['path']),'\n'.join([revised,'保留内容。','表头A','表头B','正常格']))
+        with zipfile.ZipFile(out['path']) as z:
+            xml=z.read('word/document.xml').decode('utf-8')
+            self.assertNotIn('删除整行',xml); self.assertNotIn('删除格',xml)
+            for tag in ('ins','del','delText','cellDel','cellIns','cellMerge'):
+                self.assertNotIn('<w:'+tag,xml)
 
 
 if __name__=='__main__':

@@ -1,0 +1,12 @@
+# 主流程与测试依赖（保留兼容区间；精确可复现版本见 ../requirements.lock.txt）
+# 2026-12-24 在 CPython 3.9.6 / macOS arm64 项目 venv 实测：pypdf 6.21.4、PyYAML 6.0.3、openpyxl 3.1.5
+# （传递依赖实测：typing_extensions 4.16.0、et_xmlfile 2.0.0）。
+# 此前注释中的“干净 Windows venv、PyYAML 6.0.5”与当前实测环境不一致，已按实测更正为 6.0.3；
+# 当前未验证 Windows / Python 3.12。
+# 复验命令：../requirements.lock.txt 对应目录安装后执行
+#   <venv>/bin/python -m pip install -r ../requirements.lock.txt
+#   <venv>/bin/python -m pip check
+# OCR 可选依赖单独列于 scripts/ocr/requirements.txt（当前 venv 未安装、未实测）
+pypdf>=6.0,<7
+PyYAML>=6.0,<7
+openpyxl>=3.1,<4

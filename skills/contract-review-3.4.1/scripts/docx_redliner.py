@@ -3,7 +3,7 @@
 """DOCX 修订写回器 3.4.1。
 基于源文件哈希、段落路径与完整句子区间执行已验证的修订计划；
 保留圈外原文，复杂结构或未完成草稿记录为跳过，保存后核对最终可见全文。
-修订版包含批注；清洁版去除所有批注，仍保留修订痕迹。
+修订版包含批注与修订痕迹；清洁版去除所有批注并接受全部修订（最终稿，不含修订痕迹）。
 """
 import os
 import re
@@ -12,10 +12,12 @@ from datetime import datetime, timezone
 
 from docx import Document
 from docx.oxml.ns import qn
+from document_model import text_hash
 
 _AUTHOR = "合同审查AI"
 _RT_COMMENTS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
 _CT_COMMENTS = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 _IDS = {"next": 9000}  # w:id 计数器（每次写回从文档已有最大 ID 继续）
 
@@ -134,7 +136,24 @@ def _wrap_del_and_ins(para, covered_runs, new_text):
     return ins_el
 
 
-def _mark_comment(ins_el, cid: int):
+def _wrap_del_only(para, covered_runs):
+    """Wrap covered runs in a tracked deletion only; used by the delete action."""
+    p = para._p
+    date = _iso_now()
+    del_el = p.makeelement(qn('w:del'), {})
+    del_el.set(qn('w:id'), _next_id())
+    del_el.set(qn('w:author'), _AUTHOR)
+    del_el.set(qn('w:date'), date)
+    first = covered_runs[0]
+    first.addprevious(del_el)
+    for r in covered_runs:
+        for t in r.findall(qn('w:t')):
+            t.tag = qn('w:delText')
+        del_el.append(r)
+    return del_el
+
+
+def _mark_comment(ins_el, cid: int, include_previous_deleted: bool = True):
     """Anchor the whole replacement (deletion + insertion), outside tracked content.
     Both accepted and rejected views then retain a nonempty comment target.
     """
@@ -142,7 +161,7 @@ def _mark_comment(ins_el, cid: int):
     crs = p.makeelement(qn("w:commentRangeStart"), {})
     crs.set(qn("w:id"), str(cid))
     previous=ins_el.getprevious()
-    start=previous if previous is not None and previous.tag==qn('w:del') else ins_el
+    start=previous if include_previous_deleted and previous is not None and previous.tag==qn('w:del') else ins_el
     start.addprevious(crs)
     cre = p.makeelement(qn("w:commentRangeEnd"), {})
     cre.set(qn("w:id"), str(cid))
@@ -213,11 +232,22 @@ def _add_comments(doc, comments):
 def _comment_body(risk, action: str) -> str:
     cl = "、".join(risk.get("clause") or [])
     head = f"【{risk.get('category', '')}】" + (f"（参考标准条款库 {cl}）" if cl else "")
+    if risk.get('origin') == 'llm':
+        title = risk.get('title') or ''
+        if title:
+            head = f"【LLM审查建议 · {risk.get('category', '')}】{title}"
+        # 合同修订版只写修订条款；方法论分析、理由、风险分级、法条候选、A/B/C 方案
+        # 属于内部审查底稿，不复制进 DOCX。批注仅作定位与来源提示。
+        return "\n".join([head,
+                          f"处理：{action}",
+                          "提示：本修订文本是模型审查建议稿，不是已核验的法律意见；请执业律师核验后决定接受或拒绝。",
+                          "交易目的、审查理由、约定与法定分析、风险分级、候选依据、A/B/C 方案及待确认问题均在独立《审查底稿》中，不写入合同正文。"])
+    note = "提示：修订以引擎规则为底稿，请结合交易背景人工复核。"
     return "\n".join([head,
                       f"处理：{action}",
                       f"建议：{risk.get('recommendation', '')}",
-                      f"依据：{risk.get('legal_basis', '')}",
-                      "提示：修订以引擎规则为底稿，请结合交易背景人工复核。"])
+                      f"依据／法律核验状态：{risk.get('legal_basis', '')}",
+                      note])
 
 
 def _existing_max_comment_id(doc):
@@ -241,17 +271,137 @@ def _ensure_track_changes(doc, with_comments=True):
     configure_review(doc,with_comments)
 
 
+def _w_local(el):
+    """WordprocessingML local name, or '' for elements in another namespace."""
+    tag = el.tag
+    if not isinstance(tag, str) or not tag.startswith('{'):
+        return ''
+    namespace, _, local = tag[1:].partition('}')
+    if not (namespace == _W_NS or namespace.endswith('/wordprocessingml/main')):
+        return ''
+    return local
+
+
+def _word_xml_roots(doc):
+    """Yield (root, generic_part) for every WordprocessingML XML part in the package.
+
+    python-docx exposes .element only for the parts it knows (main document, headers,
+    footers, settings, numbering ...). Footnotes, endnotes and glossary documents are
+    loaded as generic Part blobs; parse those here so that clean-version acceptance
+    covers every story part, and commit mutations back through generic_part.
+    """
+    from lxml import etree
+    seen, seen_roots = set(), set()
+    for part in [doc.part, *doc.part.package.parts]:
+        if id(part) in seen:
+            continue
+        seen.add(id(part))
+        element = getattr(part, 'element', None)
+        if element is not None:
+            if id(element) in seen_roots:
+                continue
+            seen_roots.add(id(element))
+            yield element, None
+            continue
+        if not str(getattr(part, 'partname', '')).lower().endswith('.xml'):
+            continue
+        blob = getattr(part, 'blob', None)
+        if not isinstance(blob, (bytes, bytearray)) or not blob:
+            continue
+        try:
+            root = etree.fromstring(bytes(blob))
+        except Exception:
+            continue
+        if not _w_local(root):
+            continue
+        yield root, part
+
+
+def _commit_generic_xml(part, root):
+    """Write an accepted revisions tree back into a generic python-docx Part blob."""
+    from lxml import etree
+    part._blob = etree.tostring(root, xml_declaration=True, encoding='UTF-8', standalone=True)
+
+
 def _remove_comments(doc):
     """Remove anchors and standard/extended comment relationships from all XML parts."""
+    for element, part in list(_word_xml_roots(doc)):
+        changed = False
+        for node in list(element.iter()):
+            if _w_local(node) in ('commentRangeStart','commentRangeEnd','commentReference') and node.getparent() is not None:
+                node.getparent().remove(node)
+                changed = True
+        if changed and part is not None:
+            _commit_generic_xml(part, element)
     for part in list(doc.part.package.parts):
-        element=getattr(part,'element',None)
-        if element is not None:
-            for node in list(element.iter()):
-                if node.tag.rsplit('}',1)[-1] in ('commentRangeStart','commentRangeEnd','commentReference') and node.getparent() is not None:
-                    node.getparent().remove(node)
         for key,rel in list(part.rels.items()):
             if 'comment' in rel.reltype.rsplit('/',1)[-1].lower():
                 part.drop_rel(key)
+
+
+_REVISION_UNWRAP_TAGS = {'ins', 'moveTo', 'customXmlIns'}
+_REVISION_REMOVE_TAGS = {
+    'del', 'delText', 'delInstrText', 'moveFrom', 'customXmlDel',
+    'moveFromRangeStart', 'moveFromRangeEnd', 'moveToRangeStart', 'moveToRangeEnd',
+    'customXmlInsRangeStart', 'customXmlInsRangeEnd', 'customXmlDelRangeStart', 'customXmlDelRangeEnd',
+    'customXmlMoveFromRangeStart', 'customXmlMoveFromRangeEnd',
+    'customXmlMoveToRangeStart', 'customXmlMoveToRangeEnd',
+    'rPrChange', 'pPrChange', 'sectPrChange', 'tblPrChange', 'tblPrExChange', 'tblGridChange',
+    'trPrChange', 'tcPrChange', 'numberingChange',
+    'cellIns', 'cellDel', 'cellMerge'
+}
+
+
+def _accept_revisions_in_root(root):
+    """Accept all tracked revisions inside one XML root (main document, header/footer, etc.).
+
+    Accepting a deletion removes its content; accepting an insertion/move-to unwraps its
+    children into the surrounding paragraph. Property-change history is dropped while
+    the current (outer) properties remain. Tracked-deleted table rows/cells are removed.
+    """
+    # Tracked row deletion: <w:trPr><w:del .../></w:trPr>. Must run before generic w:del removal.
+    for el in list(root.iter()):
+        if _w_local(el) != 'del':
+            continue
+        parent = el.getparent()
+        if parent is not None and _w_local(parent) == 'trPr':
+            row = parent.getparent()
+            if row is not None and _w_local(row) == 'tr' and row.getparent() is not None:
+                row.getparent().remove(row)
+    # Tracked cell deletion: <w:tcPr><w:cellDel .../></w:tcPr>.
+    for el in list(root.iter()):
+        if _w_local(el) != 'cellDel':
+            continue
+        parent = el.getparent()
+        if parent is not None and _w_local(parent) == 'tcPr':
+            cell = parent.getparent()
+            if cell is not None and _w_local(cell) == 'tc' and cell.getparent() is not None:
+                cell.getparent().remove(cell)
+
+    # Document-order pass: unwrap kept content, remove deleted content / change history / markers.
+    for el in list(root.iter()):
+        if el.getparent() is None:
+            continue
+        name = _w_local(el)
+        if name in _REVISION_UNWRAP_TAGS:
+            parent = el.getparent()
+            index = parent.index(el)
+            for child in list(el):
+                parent.insert(index, child)
+                index += 1
+            parent.remove(el)
+        elif name in _REVISION_REMOVE_TAGS:
+            el.getparent().remove(el)
+
+
+def _accept_all_revisions(doc):
+    """Accept revisions in the main document and every XML story part (headers/footers/notes)."""
+    from lxml import etree
+    for root, part in list(_word_xml_roots(doc)):
+        before = etree.tostring(root) if part is not None else None
+        _accept_revisions_in_root(root)
+        if part is not None and etree.tostring(root) != before:
+            _commit_generic_xml(part, root)
 
 
 def _editable(block):
@@ -267,6 +417,80 @@ def _editable(block):
         if any(c.tag.rsplit('}',1)[-1] not in ('rPr','t') for c in child):
             return False
     return not block['in_table']
+
+
+def _split_paragraph_at(paragraph, offset):
+    """Split a plain signature paragraph at a visible-text offset.
+
+    The prefix remains in the original paragraph (and therefore keeps its
+    block id for replace edits); the suffix and formatting properties move to
+    a new following paragraph.  Complex paragraphs are refused rather than
+    guessed at, so a signature can never be silently displaced.
+    """
+    p = paragraph._p
+    children = [c for c in p if c.tag != qn('w:pPr')]
+    if any(c.tag != qn('w:r') or any(g.tag.rsplit('}', 1)[-1] not in ('rPr', 't') for g in c)
+           for c in children):
+        raise ValueError('追加锚点所在的签名段落含复杂格式，不能安全拆分，未发布文件')
+    full = ''.join(_run_text(c) for c in children)
+    if not isinstance(offset, int) or not 0 <= offset <= len(full):
+        raise ValueError('追加锚点偏移无效，未发布文件')
+    if offset == 0:
+        return p
+    if offset == len(full):
+        return None  # insert after the paragraph
+    pos, cut_index, cut_inside = 0, None, None
+    for index, run in enumerate(children):
+        text = _run_text(run)
+        if pos < offset < pos + len(text):
+            cut_index, cut_inside = index, offset - pos
+            break
+        if offset == pos:
+            cut_index = index
+            break
+        pos += len(text)
+    if cut_index is None:
+        if offset == len(full):
+            cut_index = len(children)
+        else:
+            raise ValueError('追加锚点未落在文本边界，未发布文件')
+    tail = None
+    moved = []
+    if cut_inside is not None:
+        run = children[cut_index]
+        tail = deepcopy(run)
+        _set_run_text(tail, _run_text(run)[cut_inside:])
+        _set_run_text(run, _run_text(run)[:cut_inside])
+        moved.extend(children[cut_index + 1:])
+    else:
+        moved.extend(children[cut_index:])
+    new_p = p.makeelement(qn('w:p'), {})
+    ppr = p.find(qn('w:pPr'))
+    if ppr is not None:
+        new_p.append(deepcopy(ppr))
+    if tail is not None:
+        new_p.append(tail)
+    for child in moved:
+        p.remove(child)
+        new_p.append(child)
+    p.addnext(new_p)
+    return new_p
+
+
+def _anchor_state(anchor, by_id):
+    if not isinstance(anchor, dict) or anchor.get('kind') not in ('before_text', 'document_end'):
+        raise ValueError('追加编辑缺少有效锚点，未发布文件')
+    if anchor['kind'] == 'document_end':
+        return None
+    block = by_id.get(anchor.get('block_id'))
+    if block is None or text_hash(block['text']) != anchor.get('text_sha256'):
+        raise ValueError('追加锚点的原文指纹不匹配，未发布文件')
+    offset = anchor.get('offset')
+    if not isinstance(offset, int) or not 0 <= offset <= len(block['text']):
+        raise ValueError('追加锚点偏移无效，未发布文件')
+    if text_hash(block['text'][offset:]) != anchor.get('suffix_sha256'):
+        raise ValueError('追加锚点的签名区指纹不匹配，未发布文件')
+    return block
 
 
 def redline(source_docx, result, out_path, with_comments=True, plan=None):
@@ -290,10 +514,11 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
     risks={r['id']:r for r in result.get('risks',[])}
     for entry in plan['entries']:
         reason=list(entry.get('reasons',[])) if entry.get('status')!='ready' else []
-        if not entry.get('revised','').strip():
+        has_delete = any(e.get('action')=='delete' for e in entry.get('edits',[]))
+        if not has_delete and not entry.get('revised','').strip():
             reason.append('修订文本缺失 [F11]')
         for edit in entry.get('edits',[]):
-            if edit['action']=='replace':
+            if edit['action'] in ('replace','delete'):
                 block=by_id.get(edit['block_id'])
                 if block is None or not _editable(block):
                     reason.append('表格、已有修订、批注或复杂格式目标需人工处理')
@@ -306,41 +531,89 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
                             'reason':'；'.join(dict.fromkeys(reason))})
         else:
             ready.append(entry)
-    replacements=[]; additions=[]
+    replacements=[]; additions=[]; deletions=[]
     for entry in ready:
         for edit in entry['edits']:
-            (additions if edit['action']=='append' else replacements).append((entry,edit))
-    expected={b['block_id']:b['text'] for b in blocks}
-    for entry,edit in sorted(replacements,key=lambda x:(x[1]['block_id'],x[1]['start']),reverse=True):
+            if edit['action']=='append': additions.append((entry,edit))
+            elif edit['action']=='delete': deletions.append((entry,edit))
+            else: replacements.append((entry,edit))
+    append_records=[]
+    for entry, edit in additions:
+        anchor=deepcopy(edit.get('anchor'))
+        _anchor_state(anchor, by_id)
+        append_records.append({'entry':entry,'anchor':anchor,'offset':anchor.get('offset',0)})
+    groups={}
+    for index,record in enumerate(append_records):
+        anchor=record['anchor']
+        key=(anchor.get('kind'),anchor.get('block_id'),anchor.get('offset'))
+        groups.setdefault(key,[]).append(index)
+    by_block={}
+    for record in append_records:
+        anchor=record['anchor']
+        if anchor.get('kind')=='before_text':
+            by_block.setdefault(anchor.get('block_id'),set()).add(anchor.get('offset'))
+    if any(len(offsets)>1 for offsets in by_block.values()):
+        raise ValueError('同一段落出现多个不同追加锚点，需先合并修订计划，未发布文件')
+    successors={}
+    # Split before applying replacements: a signature may share a paragraph
+    # with the body (PDF/HTML-to-DOCX samples often do), and after replacement
+    # that paragraph contains w:ins/w:del wrappers that cannot be safely cut.
+    for key,indices in groups.items():
+        anchor=append_records[indices[0]]['anchor']
+        if anchor.get('kind')!='before_text':
+            continue
+        block=by_id[anchor['block_id']]
+        offset=anchor['offset']
+        successor=_split_paragraph_at(Paragraph(block['element'],doc._body),offset)
+        if successor is None:
+            successor=block['element'].getnext()
+        successors[key]=successor
+    for entry,edit in sorted(replacements+deletions,key=lambda x:(x[1]['block_id'],x[1]['start']),reverse=True):
         block=by_id[edit['block_id']]
         para=Paragraph(block['element'],doc._body)
         covered=_align_run_boundary(para,edit['start'],edit['end'])
         if not covered:
             raise ValueError('编辑边界对齐失败，未发布文件')
-        inserted=_wrap_del_and_ins(para,covered,entry['revised'])
-        old=expected[edit['block_id']]
-        expected[edit['block_id']]=old[:edit['start']]+entry['revised']+old[edit['end']:]
-        if with_comments:
-            _mark_comment(inserted,cid)
-            comments.append((cid,_comment_body(risks[entry['risk_id']],'已按完整句段修改')))
-            cid+=1
-    for entry,edit in additions:
-        p=doc.add_paragraph(); run=p.add_run(entry['revised'])
-        ins=p._p.makeelement(qn('w:ins'),{})
-        for key,val in [('id',_next_id()),('author',_AUTHOR),('date',_iso_now())]:
-            ins.set(qn('w:'+key),val)
-        run._r.addprevious(ins); ins.append(run._r)
-        if with_comments:
-            _mark_comment(ins,cid)
-            comments.append((cid,_comment_body(risks[entry['risk_id']],'文末新增')))
-            cid+=1
+        if edit['action']=='delete':
+            deleted=_wrap_del_only(para,covered)
+            if with_comments:
+                _mark_comment(deleted,cid,False)
+                comments.append((cid,_comment_body(risks[entry['risk_id']],'已删除该句段')))
+                cid+=1
+        else:
+            inserted=_wrap_del_and_ins(para,covered,entry['revised'])
+            if with_comments:
+                _mark_comment(inserted,cid)
+                comments.append((cid,_comment_body(risks[entry['risk_id']],'已按完整句段修改')))
+                cid+=1
+    for key,indices in groups.items():
+        anchor=append_records[indices[0]]['anchor']
+        successor=successors.get(key)
+        for index in indices:
+            entry=append_records[index]['entry']
+            p=doc.add_paragraph(); run=p.add_run(entry['revised'])
+            ins=p._p.makeelement(qn('w:ins'),{})
+            for name,val in [('id',_next_id()),('author',_AUTHOR),('date',_iso_now())]:
+                ins.set(qn('w:'+name),val)
+            run._r.addprevious(ins); ins.append(run._r)
+            if successor is not None:
+                successor.addprevious(p._p)
+            if with_comments:
+                _mark_comment(ins,cid)
+                action='在签名/附件说明前新增' if anchor.get('kind')=='before_text' else '文末新增'
+                comments.append((cid,_comment_body(risks[entry['risk_id']],action)))
+                cid+=1
     if with_comments:
         _add_comments(doc,comments)
     else:
         _remove_comments(doc)
+        # 清洁版是终稿：在修订版基础上接受全部修订（含源文档已有修订），再保存。
+        _accept_all_revisions(doc)
     _ensure_track_changes(doc,with_comments)
-    expected_text='\n'.join([expected[b['block_id']] for b in blocks if expected[b['block_id']].strip()]
-                            +[entry['revised'] for entry,_ in additions])
+    # Compute the expected final view after replacements, anchored insertions
+    # and (for the clean copy) acceptance.  A pre-edit block list no longer works:
+    # appends may sit before signatures or after structural revision acceptance.
+    expected_text='\n'.join(b['text'] for b in docx_blocks(doc) if b['text'].strip())
     with atomic_output(out_path,[source_docx]) as temporary:
         doc.save(temporary)
         check=Document(temporary)
@@ -351,7 +624,7 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
         compatibility=validate_review_package(temporary,[cid for cid,_ in comments],with_comments)
         if file_hash(source_docx)!=source_digest:
             raise ValueError('源文件在写回期间被更改，未发布文件')
-    return sanitize({'path':str(Path(out_path).resolve()),'applied':len(replacements),'appended':len(additions),
+    return sanitize({'path':str(Path(out_path).resolve()),'applied':len(replacements)+len(deletions),'appended':len(additions),
                      'skipped':skipped,'source_sha256':source_digest,'output_sha256':file_hash(out_path),
                      'readback_verified':True,'compatibility':compatibility,'plan':plan})
 
@@ -390,5 +663,3 @@ def emit_versions(source_docx,result,out_dir=None,plan=None):
                     Path(path).unlink()
             raise
     return {'redline':red,'clean':clean}
-
-

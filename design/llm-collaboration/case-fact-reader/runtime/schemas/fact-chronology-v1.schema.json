@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fact-chronology-1.0",
+  "title": "案件事实整理与案情大事记",
+  "$defs": {
+    "excerpt": {
+      "type": "object",
+      "required": ["excerpt_id", "material_id", "block_ids", "locator", "literal_text", "carrier_digest", "verification_status", "fact_ids"],
+      "properties": {
+        "excerpt_id": {"type": "string", "pattern": "^Q[0-9]{6}$"},
+        "material_id": {"type": "string", "pattern": "^M[0-9]{3,}$"},
+        "block_ids": {"type": "array", "items": {"type": "string"}},
+        "locator": {"type": "string", "minLength": 1},
+        "literal_text": {"type": "string", "minLength": 1},
+        "carrier_digest": {"type": "string"},
+        "verification_status": {"enum": ["text_read", "original_checked", "unresolved"]},
+        "verification_ref": {"type": ["string", "null"]},
+        "fact_ids": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "person": {
+      "type": "object",
+      "required": ["person_id", "display_name", "person_type", "name_variants", "roles", "identity_status", "pending", "revision_log"],
+      "properties": {
+        "person_id": {"type": "string", "pattern": "^P[0-9]{4,}$"},
+        "display_name": {"type": "string", "minLength": 1},
+        "person_type": {"enum": ["natural", "organization", "unknown"]},
+        "name_variants": {"type": "array"},
+        "roles": {"type": "array"},
+        "identity_status": {"enum": ["active", "candidate", "unresolved", "retracted"]},
+        "pending": {"type": "array"},
+        "revision_log": {"type": "array"}
+      }
+    },
+    "fact": {
+      "type": "object",
+      "required": ["fact_id", "statement", "person_ids", "block_ids", "time_text", "sort_time", "time_precision", "time_role", "presentation", "evidence_form", "content_nature", "proof_scope", "source_excerpt_ids", "material_ids", "reading_status", "dispute_status", "lifecycle_status", "revision_log"],
+      "properties": {
+        "fact_id": {"type": "string", "pattern": "^F[0-9]{6}$"},
+        "statement": {"type": "string", "minLength": 1},
+        "person_ids": {"type": "array", "items": {"type": "string"}},
+        "block_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "time_text": {"type": "string", "minLength": 1},
+        "sort_time": {"type": ["string", "null"]},
+        "time_precision": {"enum": ["exact", "month", "range", "relative", "unknown"]},
+        "time_role": {"enum": ["occurrence", "document_date", "effective", "deadline", "recorded_at", "unknown"]},
+        "presentation": {"enum": ["timeline", "person_context", "retained_not_displayed"]},
+        "presentation_reason": {"type": "string"},
+        "event_group": {"type": ["string", "null"]},
+        "evidence_form": {"enum": ["documentary", "electronic_data", "audio_visual", "party_statement", "witness_testimony", "expert_opinion", "inspection_record", "physical", "other", "unknown"]},
+        "content_nature": {"enum": ["unilateral_assertion", "bilateral_record", "third_party_record", "transaction_record", "contractual_terms", "court_finding", "analyst_inference", "other"]},
+        "proof_scope": {"enum": ["document_formed", "statement_made", "content_recorded", "event_recorded", "bilateral_confirmation_appearance", "court_found", "underlying_fact_pending"]},
+        "source_excerpt_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "material_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "reading_status": {"enum": ["text_read", "original_checked", "unresolved"]},
+        "dispute_status": {"enum": ["uncontested_record", "contested", "corroborated", "unknown"]},
+        "lifecycle_status": {"enum": ["active", "retracted"]},
+        "revision_log": {"type": "array"}
+      }
+    },
+    "relation": {
+      "type": "object",
+      "required": ["relation_id", "relation_type", "from_type", "from_id", "to_type", "to_id", "basis", "review_status"],
+      "properties": {
+        "relation_id": {"type": "string"},
+        "relation_type": {"enum": ["supports", "contradicts", "duplicates", "sequence"]},
+        "from_type": {"enum": ["material", "fact", "event", "person"]},
+        "from_id": {"type": "string"},
+        "to_type": {"enum": ["material", "fact", "event", "person"]},
+        "to_id": {"type": "string"},
+        "basis": {"type": "string", "minLength": 1},
+        "review_status": {"enum": ["candidate", "confirmed", "rejected"]}
+      }
+    }
+  }
+}

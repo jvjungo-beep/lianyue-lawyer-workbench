@@ -61,6 +61,8 @@ export interface FilingDraft {
   feeMode: 'fixed' | 'risk' | 'free' | 'other';
   /** 仅固定收费使用。 */
   feeAmountCents: number | null;
+  /** 仅民事固定收费使用：二审阶段律师费（人民币分）；null 表示未填，文书中留空待补。 */
+  secondInstanceFeeCents: number | null;
   /** 仅半风险收费使用；旧风险草稿缺值时保留 null，必须补录，不能从费用表述猜回。 */
   upfrontFeeCents: number | null;
   /** 仅风险收费使用，含义为按执行回款的比例。 */
@@ -112,6 +114,8 @@ export interface FilingOverridesInput {
   subjectAmountReason: string;
   feeMode: FilingDraft['feeMode'];
   feeAmount: string;
+  /** 固定收费可选：二审阶段律师费（元）；缺省/空串为不填。 */
+  secondInstanceFee?: string;
   upfrontFee: string;
   riskRate: string;
   paymentMethod: FilingDraft['paymentMethod'];
@@ -267,6 +271,19 @@ export function makeFilingDraft(input: FilingOverridesInput): FilingDraft {
   const subjectAmountCents = parseMoneyToCents(input.subjectAmount);
   if (input.subjectAmount.trim() && subjectAmountCents === null) throw new FilingInputError('标的额不能为空值以外的无效内容');
   const fee = resolveFilingFee(input);
+  const secondInstanceRaw = (input.secondInstanceFee ?? '').trim();
+  let secondInstanceFeeCents: number | null = null;
+  if (input.feeMode === 'fixed' && secondInstanceRaw) {
+    try {
+      secondInstanceFeeCents = parseMoneyToCents(secondInstanceRaw);
+    } catch (error) {
+      throw new FilingInputError(`二审阶段律师费格式无效：${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (secondInstanceFeeCents === null) throw new FilingInputError('二审阶段律师费不能为空值以外的无效内容');
+  }
+  if (secondInstanceFeeCents !== null && secondInstanceFeeCents <= 0) {
+    throw new FilingInputError('二审阶段律师费必须大于 0');
+  }
   const legalAid = normalizedLegalAid(input.legalAid, input.legalAidDisabledEvidence);
   const proxyPermission = input.proxyPermission || '';
   if (!['', 'general', 'special'].includes(proxyPermission)) throw new FilingInputError('代理权限不受支持');
@@ -288,6 +305,7 @@ export function makeFilingDraft(input: FilingOverridesInput): FilingDraft {
     subjectAmountReason: subjectAmountCents === null ? input.subjectAmountReason.trim() : '',
     feeMode: input.feeMode,
     feeAmountCents: fee.feeAmountCents,
+    secondInstanceFeeCents,
     upfrontFeeCents: fee.upfrontFeeCents,
     riskPercent: fee.riskPercent,
     feeTerms: fee.feeTerms,

@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>案件事实整理 · 工作台</title>
+  <link rel="stylesheet" href="/static/styles.css?v=suggestions-v1">
+  <script src="/static/app.js?v=suggestions-v1" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">连</span>
+        <div>
+          <h1>连越专属律师工作台</h1>
+          <p class="brand-subtitle">案件事实整理 · 人物关系表与案情大事记</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="global-status" class="topbar-status" role="status" aria-live="polite"></span>
+        <button id="back-to-search" class="btn btn-ghost" type="button" hidden>返回搜索</button>
+      </div>
+    </header>
+
+    <main>
+      <section id="search-view" class="view" aria-label="案件搜索">
+        <div class="hero">
+          <div class="hero-copy">
+            <h2>搜索案件</h2>
+          </div>
+          <form id="search-form" class="search-form" role="search">
+            <label class="sr-only" for="search-input">搜索案件编号、名称或当事人</label>
+            <div class="search-field">
+              <input id="search-input" name="q" type="search" autocomplete="off" placeholder="案件编号 / 案件名称 / 当事人" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="case-suggestions">
+              <div id="case-suggestions" class="case-suggestions" role="listbox" aria-label="潜在案件候选" hidden></div>
+            </div>
+            <button id="search-submit" class="btn btn-primary" type="submit">搜索</button>
+            <button id="search-clear" class="btn btn-secondary" type="button">清空</button>
+          </form>
+        </div>
+
+        <p class="notice notice-info">需办仅控制后台整理；取消不会删除或修改工作台原卷、已有两表及历史修订。</p>
+
+        <div id="search-error" class="state-box state-error" role="alert" hidden></div>
+        <div id="search-loading" class="state-box state-loading" role="status" hidden>
+          <span class="spinner" aria-hidden="true"></span>正在搜索工作台案件…
+        </div>
+        <div id="search-empty" class="state-box state-empty" hidden>
+          <h3>未找到匹配的案件</h3>
+          <p>请调整案件编号、名称或当事人后重试，或前往工作台新建案件。</p>
+          <a class="btn btn-secondary" href="/workbench/cases/new" target="_blank" rel="noopener">到工作台新建案件</a>
+        </div>
+
+        <div id="search-results-wrap" hidden>
+          <div class="section-head">
+            <h2>搜索结果</h2>
+            <span id="search-summary" class="muted"></span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table results-table">
+              <thead>
+                <tr>
+                  <th scope="col">需办</th>
+                  <th scope="col">案件编号与名称</th>
+                  <th scope="col">当事人</th>
+                  <th scope="col">已扫描案卷与 OCR</th>
+                  <th scope="col">整理状态</th>
+                  <th scope="col">后台任务</th>
+                  <th scope="col">最近成果</th>
+                </tr>
+              </thead>
+              <tbody id="search-results-body"></tbody>
+            </table>
+          </div>
+          <div id="pagination" class="pagination" hidden>
+            <button id="page-prev" class="btn btn-secondary btn-sm" type="button">上一页</button>
+            <span id="page-info" class="muted"></span>
+            <button id="page-next" class="btn btn-secondary btn-sm" type="button">下一页</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="detail-view" class="view" aria-label="案件详情" hidden>
+        <div id="detail-loading" class="state-box state-loading" role="status" hidden>
+          <span class="spinner" aria-hidden="true"></span>正在加载案件概览与案卷…
+        </div>
+        <div id="detail-error" class="state-box state-error" role="alert" hidden></div>
+
+        <div id="detail-content" hidden>
+          <div class="case-header">
+            <div class="case-heading">
+              <button id="detail-back" class="btn btn-ghost btn-sm" type="button">返回搜索</button>
+              <div>
+                <div class="case-eyebrow">
+                  <span id="detail-case-number" class="case-number"></span>
+                  <span id="detail-needed-badge" class="status-pill"></span>
+                  <span id="detail-job-badge" class="status-pill"></span>
+                  <span id="detail-result-badge" class="status-pill"></span>
+                </div>
+                <h2 id="detail-case-name"></h2>
+                <p id="detail-case-meta" class="muted"></p>
+              </div>
+            </div>
+            <div class="detail-actions">
+              <label class="needed-toggle detail-needed-toggle" for="detail-needed-toggle">
+                <input id="detail-needed-toggle" type="checkbox">
+                <span>需办</span>
+              </label>
+              <button id="btn-sync" class="btn btn-secondary" type="button">同步变更</button>
+              <button id="btn-pause" class="btn btn-secondary" type="button">暂停</button>
+              <button id="btn-resume" class="btn btn-secondary" type="button">继续</button>
+              <button id="btn-retry" class="btn btn-warning" type="button">重试</button>
+            </div>
+            <p class="needed-impact">需办仅控制后台整理；取消后保留原卷、候选两表、已封存修订和导出文件。</p>
+            <p id="detail-action-message" class="inline-message" role="status" aria-live="polite"></p>
+          </div>
+
+          <nav class="tabbar" role="tablist" aria-label="案件详情页签">
+            <button id="tab-overview" class="tab-button" type="button" role="tab" data-tab="overview" aria-controls="panel-overview" aria-selected="true">概览</button>
+            <button id="tab-materials" class="tab-button" type="button" role="tab" data-tab="materials" aria-controls="panel-materials" aria-selected="false">案卷与批次</button>
+            <button id="tab-job" class="tab-button" type="button" role="tab" data-tab="job" aria-controls="panel-job" aria-selected="false">后台处理</button>
+            <button id="tab-people" class="tab-button" type="button" role="tab" data-tab="people" aria-controls="panel-people" aria-selected="false">人物关系表</button>
+            <button id="tab-events" class="tab-button" type="button" role="tab" data-tab="events" aria-controls="panel-events" aria-selected="false">案情大事记</button>
+            <button id="tab-review" class="tab-button" type="button" role="tab" data-tab="review" aria-controls="panel-review" aria-selected="false">复核与导出</button>
+          </nav>
+
+          <div class="detail-layout">
+            <div class="detail-main">
+              <section id="panel-overview" class="tab-panel" role="tabpanel" aria-labelledby="tab-overview">
+                <div id="overview-cards" class="metric-grid"></div>
+                <div class="section-card">
+                  <h3>需办与后台任务</h3>
+                  <dl id="overview-needed-list" class="kv-list"></dl>
+                </div>
+                <div class="section-card">
+                  <div class="section-head compact">
+                    <h3>案卷复用摘要</h3>
+                    <span id="overview-materials-summary" class="muted"></span>
+                  </div>
+                  <div id="overview-materials-cards" class="metric-grid compact"></div>
+                  <div id="overview-materials-empty" class="state-box state-empty" hidden>该案件暂无可读取案卷，等待工作台扫描完成。</div>
+                  <div id="overview-materials-wrap" class="table-wrap" hidden>
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">材料名称</th>
+                          <th scope="col">文件版本</th>
+                          <th scope="col">页数</th>
+                          <th scope="col">扫描状态</th>
+                          <th scope="col">OCR 状态</th>
+                          <th scope="col">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody id="overview-materials-body"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </section>
+
+              <section id="panel-materials" class="tab-panel" role="tabpanel" aria-labelledby="tab-materials" hidden>
+                <div class="section-card">
+                  <div class="section-head compact">
+                    <h3>案卷与 OCR 状态</h3>
+                    <button id="materials-refresh" class="btn btn-secondary btn-sm" type="button">刷新案卷</button>
+                  </div>
+                  <div id="materials-loading" class="state-box state-loading" role="status" hidden>
+                    <span class="spinner" aria-hidden="true"></span>正在加载案卷…
+                  </div>
+                  <div id="materials-error" class="state-box state-error" role="alert" hidden></div>
+                  <div id="materials-empty" class="state-box state-empty" hidden>该案件暂无可读取案卷，等待工作台扫描完成。</div>
+                  <div id="materials-wrap" class="table-wrap" hidden>
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">材料名称</th>
+                          <th scope="col">材料 ID</th>
+                          <th scope="col">文件版本</th>
+                          <th scope="col">页数</th>
+                          <th scope="col">扫描状态</th>
+                          <th scope="col">OCR 状态</th>
+                          <th scope="col">OCR 版本</th>
+                          <th scope="col">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody id="materials-body"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </section>
+
+              <section id="panel-job" class="tab-panel" role="tabpanel" aria-labelledby="tab-job" hidden>
+                <div id="job-loading" class="state-box state-loading" role="status" hidden>
+                  <span class="spinner" aria-hidden="true"></span>正在加载后台任务…
+                </div>
+                <div id="job-error" class="state-box state-error" role="alert" hidden></div>
+                <div id="job-empty" class="state-box state-empty" hidden>尚未启动后台任务。勾选需办后，系统将固定案卷快照并开始渐进整理。</div>
+                <div id="job-content" hidden>
+                  <div id="job-metrics" class="metric-grid"></div>
+                  <div class="section-card">
+                    <h3>当前阶段与检查点</h3>
+                    <dl id="job-detail-list" class="kv-list"></dl>
+                    <p id="job-error-summary" class="error-text" hidden></p>
+                  </div>
+                  <div class="section-card">
+                    <h3>工作单元</h3>
+                    <div id="job-units-empty" class="state-box state-empty" hidden>暂无工作单元明细。</div>
+                    <div id="job-units-wrap" class="table-wrap" hidden>
+                      <table class="data-table">
+                        <thead>
+                          <tr>
+                            <th scope="col">工作单元</th>
+                            <th scope="col">类型／阶段</th>
+                            <th scope="col">状态</th>
+                            <th scope="col">说明／错误</th>
+                          </tr>
+                        </thead>
+                        <tbody id="job-units-body"></tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section id="panel-people" class="tab-panel" role="tabpanel" aria-labelledby="tab-people" hidden>
+                <div class="section-card">
+                  <h3>人物关系表</h3>
+                  <div id="people-status" class="tables-status"></div>
+                  <div id="people-loading" class="state-box state-loading" role="status" hidden>
+                    <span class="spinner" aria-hidden="true"></span>正在加载人物关系表…
+                  </div>
+                  <div id="people-error" class="state-box state-error" role="alert" hidden></div>
+                  <div id="people-empty" class="state-box state-empty" hidden>暂无候选人物关系记录。</div>
+                  <div id="people-wrap" class="table-wrap" hidden>
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">姓名或原称呼</th>
+                          <th scope="col">身份及关系</th>
+                          <th scope="col">参与事项</th>
+                          <th scope="col">证据出处</th>
+                        </tr>
+                      </thead>
+                      <tbody id="people-body"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </section>
+
+              <section id="panel-events" class="tab-panel" role="tabpanel" aria-labelledby="tab-events" hidden>
+                <div class="section-card">
+                  <h3>案情大事记</h3>
+                  <div id="events-status" class="tables-status"></div>
+                  <div id="events-loading" class="state-box state-loading" role="status" hidden>
+                    <span class="spinner" aria-hidden="true"></span>正在加载案情大事记…
+                  </div>
+                  <div id="events-error" class="state-box state-error" role="alert" hidden></div>
+                  <div id="events-empty" class="state-box state-empty" hidden>暂无候选案情大事记。</div>
+                  <div id="events-wrap" class="table-wrap" hidden>
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">时间</th>
+                          <th scope="col">事件</th>
+                          <th scope="col">经过与回应</th>
+                          <th scope="col">证据出处</th>
+                        </tr>
+                      </thead>
+                      <tbody id="events-body"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </section>
+
+              <section id="panel-review" class="tab-panel" role="tabpanel" aria-labelledby="tab-review" hidden>
+                <div class="section-card">
+                  <h3>复核与定稿</h3>
+                  <dl id="review-meta" class="kv-list"></dl>
+                  <p id="review-notes" class="notes-text"></p>
+                </div>
+                <form id="review-form" class="section-card form-card" novalidate>
+                  <h3>人工复核确认</h3>
+                  <p class="muted">复核人为发布与封存的必要边界。请核对人物关系表、案情大事记与原件出处后提交。</p>
+                  <label class="field-label" for="reviewer-input">复核人</label>
+                  <input id="reviewer-input" name="reviewer" type="text" autocomplete="off" placeholder="请输入真实复核人姓名">
+                  <label class="checkbox-line" for="review-confirm">
+                    <input id="review-confirm" name="confirmation" type="checkbox">
+                    <span>我已核对人物关系表、案情大事记与原件出处，确认定稿本批次候选。</span>
+                  </label>
+                  <div class="form-actions">
+                    <button id="review-submit" class="btn btn-primary" type="submit">提交复核并定稿</button>
+                    <button id="export-button" class="btn btn-secondary" type="button">导出 Markdown</button>
+                  </div>
+                  <p id="review-message" class="inline-message" role="status" aria-live="polite"></p>
+                </form>
+              </section>
+            </div>
+
+            <aside id="preview-panel" class="preview-panel" aria-label="原件出处预览" hidden>
+              <div class="preview-header">
+                <div>
+                  <h3>原件出处预览</h3>
+                  <p id="preview-context" class="muted"></p>
+                </div>
+                <button id="preview-close" class="btn btn-ghost btn-sm" type="button" aria-label="关闭原件预览">关闭</button>
+              </div>
+              <div id="preview-loading" class="state-box state-loading" role="status" hidden>
+                <span class="spinner" aria-hidden="true"></span>正在加载原件页…
+              </div>
+              <div id="preview-error" class="state-box state-error" role="alert" hidden></div>
+              <div id="preview-content" hidden>
+                <dl class="kv-list compact">
+                  <dt>材料</dt>
+                  <dd id="preview-material"></dd>
+                  <dt>页码</dt>
+                  <dd id="preview-page"></dd>
+                  <dt>来源版本</dt>
+                  <dd id="preview-version"></dd>
+                </dl>
+                <blockquote id="preview-quote" class="preview-quote" hidden></blockquote>
+                <figure class="preview-figure">
+                  <img id="preview-image" alt="原件页预览" hidden>
+                </figure>
+                <div id="preview-no-image" class="state-box state-empty" hidden>该材料暂无页图预览，仅显示可读取文本。</div>
+                <pre id="preview-text" class="preview-text"></pre>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

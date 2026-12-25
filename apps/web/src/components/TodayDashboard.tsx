@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarClock, Check, ChevronDown, ClipboardList, FileSpreadsheet, FolderSync, MessageCircle, RefreshCw, ScanSearch, Trash2 } from 'lucide-react';
+import { CalendarClock, Check, ChevronDown, ClipboardList, FilePenLine, FileSpreadsheet, FolderSync, MessageCircle, RefreshCw, ScanSearch, Trash2 } from 'lucide-react';
 import type { BulkDismissResult, CaseLogEntry, CaseSummary, DashboardData, DeadlineRecord, StandaloneTodoRecord } from '@litigation/shared';
 import { ApiError, api } from '../api';
+import { contractReviewFileError } from '../contractReviewEntry';
 import { getOverduePendingItems, getPendingReviewCases, getSameDayHearingConflicts, isHearingScheduleItem } from '../dashboardReview';
 import { filterMainCaseListByStatus } from '../mainCaseList';
 import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
@@ -29,6 +30,8 @@ interface TodayDashboardProps {
   dashboardRefreshKey?: number;
   onOpenCreateCase: () => void;
   onOpenLocalScan: () => void;
+  /** 基线（docs/architecture/modules.md 模块 4 方案 B）：顶栏独立视图 + 首页快捷拖入卡片。 */
+  onOpenContractReview?: (file?: File) => void;
   onOpenManualRegister?: () => void;
   onOpenSuspectAudit: () => void;
   onBulkDismiss?: (caseIds: string[]) => Promise<BulkDismissResult>;
@@ -38,6 +41,8 @@ interface TodayDashboardProps {
   onOpenIncrementalScan?: () => void;
   onOpenTeamTodos?: () => void;
   onOpenSyncManager?: () => void;
+  /** 模块 6 入口预配置：A 侧决定放「更多工具」时由 App 传入；默认不传，不显示任何入口。 */
+  onOpenCaseFactWorkbench?: () => void;
   /** 例如“5 项进行中 · 1 项待核对”，由外层读取真实 overview 后提供。 */
   teamTodoSummary?: string;
   onReconcileCases: () => Promise<{
@@ -64,6 +69,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   dashboardRefreshKey = 0,
   onOpenCreateCase,
   onOpenLocalScan,
+  onOpenContractReview,
   onOpenManualRegister,
   onOpenSuspectAudit,
   onBulkDismiss,
@@ -73,6 +79,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   onOpenIncrementalScan,
   onOpenTeamTodos,
   onOpenSyncManager,
+  onOpenCaseFactWorkbench,
   teamTodoSummary,
   onReconcileCases
 }) => {
@@ -93,6 +100,8 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const calendarLogRequest = useRef(0);
   const [scheduleTab, setScheduleTab] = useState<'recent' | 'future' | 'standalone'>('recent');
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);
+  const [contractReviewDropActive, setContractReviewDropActive] = useState(false);
+  const [contractReviewDropError, setContractReviewDropError] = useState('');
   const [editingDeadline, setEditingDeadline] = useState<DeadlineRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ScheduleDeleteTarget | null>(null);
   const [standalonePostpone, setStandalonePostpone] = useState<{ todo: StandaloneTodoRecord; eventDate: string } | null>(null);
@@ -345,6 +354,16 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               </button>
               {moreToolsOpen && (
                 <div className="absolute right-0 top-9 z-30 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg space-y-0.5 text-xs">
+                  {onOpenCaseFactWorkbench && (
+                    <button
+                      type="button"
+                      data-testid="case-fact-more-tools-entry"
+                      onClick={() => { setMoreToolsOpen(false); onOpenCaseFactWorkbench(); }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <FilePenLine className="h-3.5 w-3.5 text-[#a61e3c]" />案件事实整理
+                    </button>
+                  )}
                   {onOpenIncrementalScan && incrementalCandidateCount > 0 && (
                     <button
                       type="button"
@@ -410,6 +429,65 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           </section>
         )}
         {data?.sharedWarning && <p className="text-xs text-amber-800">共享节点未载入 · {data.sharedWarning}</p>}
+
+        {/* 模块 4 方案 B 的首页快捷拖入卡片：点击进入顶栏合同审查主视图；拖入 .docx 则带入主视图待提交。 */}
+        {onOpenContractReview && (
+          <section
+            aria-label="合同审查快捷入口"
+            data-testid="contract-review-quick-entry"
+            onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setContractReviewDropActive(true); }}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setContractReviewDropActive(false);
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              setContractReviewDropActive(false);
+              const dropped = event.dataTransfer.files?.[0];
+              if (!dropped) return;
+              const problem = contractReviewFileError(dropped);
+              if (problem) { setContractReviewDropError(problem); return; }
+              setContractReviewDropError('');
+              onOpenContractReview(dropped);
+            }}
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-3.5 shadow-[0_2px_10px_rgba(23,36,58,0.03)] transition-colors ${
+              contractReviewDropActive ? 'border-[#a61e3c] bg-rose-50' : 'border-[#e6e9f0] bg-white'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => { setContractReviewDropError(''); onOpenContractReview(); }}
+              aria-label="从首页快捷入口进入合同审查"
+              className="group flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+            >
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#fdf6f8] text-[#a61e3c]">
+                <FilePenLine className="h-4 w-4" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[14px] font-semibold text-[#17243a]">合同审查</span>
+                <span className="mt-0.5 block text-[11.5px] text-slate-500">拖入 .docx 合同，或点击进入：LLM 按主审协议审查并起草，确有可执行修订时生成真修订版 / 清洁版，否则交付审查底稿（临时项目，不自动建案）</span>
+              </span>
+            </button>
+            <span className="flex shrink-0 items-center gap-2">
+              <span className="hidden text-[11px] text-slate-400 sm:inline">{contractReviewDropActive ? '松开以带入这份合同' : '支持拖入 .docx'}</span>
+              <span className="rounded-lg border border-[#e7c9d2] bg-[#fdf6f8] px-3 py-1.5 text-[12px] font-semibold text-[#9f1e3a] group-hover:bg-[#f9edf0]">进入合同审查 →</span>
+            </span>
+          </section>
+        )}
+        {contractReviewDropError && (
+          <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-800">
+            {contractReviewDropError}
+          </div>
+        )}
+        {!onOpenContractReview && (
+          <div data-testid="contract-review-entry-hint" className="rounded-xl border border-dashed border-slate-200 bg-white px-5 py-3 text-[11.5px] text-slate-400">
+            合同审查功能已就绪；入口展示位置由 A 侧确定（请 A 侧明确是否展示及放置位置）。在 A 侧明确告知前，本入口保持隐藏，不恢复顶栏快捷按钮/首页卡片；隐藏验收直链：/?view=contract。
+          </div>
+        )}
+        {!onOpenCaseFactWorkbench && (
+          <div data-testid="case-fact-entry-hint" className="rounded-xl border border-dashed border-slate-200 bg-white px-5 py-3 text-[11.5px] text-slate-400">
+            案件事实整理（模块 6，新版两表）已迁入并完成 B 侧 MVP（独立进程）；入口具体放在哪里由 A 侧决定。B 侧已预配置 caseId 深链与单一打开钩子，A 侧拍板后可直接对接；A 侧明确前，本入口保持隐藏，不增加主导航/案件页签/案件列表按钮；隐藏验收直链：/?view=case-fact（带 caseId 可验收案件深链）。
+          </div>
+        )}
 
         {/* 上层主视觉：左 60% 高频「记录工作日志」Hero + 右 40% 紧凑「日程与待办」 */}
         <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1.56fr)_minmax(350px,1fr)]">

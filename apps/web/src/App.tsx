@@ -40,6 +40,13 @@ import { TaskCenter } from './components/TaskCenter';
 import { CaseInfoPanel } from './components/CaseInfoPanel';
 import { CaseTodosView } from './components/CaseTodosView';
 import { CaseLogsView } from './components/CaseLogsView';
+import { ContractReviewView } from './components/ContractReviewView';
+import { CaseFactWorkbenchView } from './components/CaseFactWorkbenchView';
+import {
+  normalizeCaseFactWorkbenchCaseId,
+  readCaseFactWorkbenchRequest
+} from './caseFactWorkbench';
+import { FactChronologyPanel } from './components/FactChronologyPanel';
 import { CaseCommandBar } from './components/CaseCommandBar';
 import { CaseContextBar } from './components/CaseContextBar';
 import { ChatThreadBar } from './components/ChatThreadBar';
@@ -72,6 +79,7 @@ function readPanelPrefs(): PanelPrefs {
     rightWidth: 480,
     byTab: {
       assistant: { ...DEFAULT_TAB_PANEL_LAYOUT.assistant },
+      'fact-chronology': { ...DEFAULT_TAB_PANEL_LAYOUT['fact-chronology'] },
       todos: { ...DEFAULT_TAB_PANEL_LAYOUT.todos },
       logs: { ...DEFAULT_TAB_PANEL_LAYOUT.logs },
       info: { ...DEFAULT_TAB_PANEL_LAYOUT.info }
@@ -87,6 +95,7 @@ function readPanelPrefs(): PanelPrefs {
       rightWidth: typeof parsed.rightWidth === 'number' ? Math.min(720, Math.max(320, parsed.rightWidth)) : defaults.rightWidth,
       byTab: {
         assistant: parsed.byTab?.assistant ?? defaults.byTab.assistant,
+        'fact-chronology': parsed.byTab?.['fact-chronology'] ?? defaults.byTab['fact-chronology'],
         todos: parsed.byTab?.todos ?? defaults.byTab.todos,
         logs: parsed.byTab?.logs ?? defaults.byTab.logs,
         info: parsed.byTab?.info ?? defaults.byTab.info
@@ -98,7 +107,20 @@ function readPanelPrefs(): PanelPrefs {
 }
 
 export const App: React.FC = () => {
-  const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks'>('today');
+  const [caseFactRequestedCaseId, setCaseFactRequestedCaseId] = useState<string | undefined>(() => {
+    if (typeof window === 'undefined') return undefined;
+    return readCaseFactWorkbenchRequest(window.location.search)?.caseId;
+  });
+  const [viewMode, setViewMode] = useState<'today' | 'overview' | 'case' | 'tasks' | 'contract' | 'case-fact'>(() => {
+    const requested = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('view');
+    // 入口位置由 A 侧决定：模块 4 合同审查与模块 6 事实整理都只留隐藏验收直链，不占主导航。
+    if (requested === 'contract') return 'contract';
+    if (requested === 'case-fact') return 'case-fact';
+    return 'today';
+  });
+  const [contractReviewInitialFile, setContractReviewInitialFile] = useState<File | null>(null);
+  // 2026-12-21 用户明确：合同审查入口位置暂不确定、暂不显示；功能仍可经 ?view=contract 验收直链查看。
+  const contractReviewEntryVisible = false;
   const [caseTab, setCaseTab] = useState<CaseWorkspaceTab>(DEFAULT_CASE_TAB);
   const [panelPrefs, setPanelPrefs] = useState<PanelPrefs>(() => readPanelPrefs());
   const [todoPendingCount, setTodoPendingCount] = useState<number>(0);
@@ -1245,6 +1267,25 @@ export const App: React.FC = () => {
     }
   };
 
+  // 模块 4 方案 B 的首页快捷卡片：点击（无文件）或拖入 .docx 后都进入顶栏同一份合同审查主视图。
+  const openContractReview = (file?: File) => {
+    if (viewMode === 'case' && !confirmLeaveDirtyPreview()) return;
+    previewDirtyRef.current = false;
+    refreshCasesList().catch(() => {});
+    setContractReviewInitialFile(file || null);
+    setViewMode('contract');
+  };
+
+  // 模块 6 入口具体位置由 A 侧决定；B 侧预先把打开方式收口为这一处，任何候选入口
+  // 拍板后只需按钮/页签调用本函数（带 caseId 即进入 B 案件深链），无需再改状态接线。
+  const openCaseFactWorkbench = useCallback((caseId?: string | null) => {
+    if (viewMode === 'case' && !confirmLeaveDirtyPreview()) return;
+    previewDirtyRef.current = false;
+    refreshCasesList().catch(() => {});
+    setCaseFactRequestedCaseId(normalizeCaseFactWorkbenchCaseId(caseId));
+    setViewMode('case-fact');
+  }, [confirmLeaveDirtyPreview, refreshCasesList, viewMode]);
+
   if (!ledgerStatus) {
     if (initError) {
       return (
@@ -1310,6 +1351,7 @@ export const App: React.FC = () => {
           previewDirtyRef.current = false;
           setViewMode('tasks');
         }}
+        onOpenContractReview={contractReviewEntryVisible ? () => { openContractReview(); } : undefined}
         onTogglePreview={() => {
           if (showPreview && !confirmLeaveDirtyPreview()) return;
           if (showPreview) previewDirtyRef.current = false;
@@ -1332,9 +1374,21 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {viewMode === 'tasks' ? (
+      {viewMode === 'case-fact' ? (
+        <CaseFactWorkbenchView caseId={caseFactRequestedCaseId} />
+      ) : viewMode === 'contract' ? (
+        <ContractReviewView
+          cases={cases}
+          onCasesChanged={async () => { await refreshCasesList(); }}
+          onOpenCase={(caseId) => { void loadCaseDetail(caseId); }}
+          notify={notify}
+          initialFile={contractReviewInitialFile}
+          onInitialFileConsumed={() => setContractReviewInitialFile(null)}
+        />
+      ) : viewMode === 'tasks' ? (
         <TaskCenter cases={cases} onEnterCase={(id) => loadCaseDetail(id, { tab: 'assistant' })} />
       ) : viewMode === 'today' || !currentCaseId || !currentProfile ? (
+        // 模块 6 入口由 A 侧决定；若选「更多工具」，只需向 TodayDashboard 传 onOpenCaseFactWorkbench 回调。
         <TodayDashboard
           cases={cases}
           dashboardRefreshKey={dashboardRefreshKey}
@@ -1359,6 +1413,7 @@ export const App: React.FC = () => {
           onOpenSyncManager={() => setSyncManagerOpen(true)}
           onOpenCreateCase={() => openCaseIntakeWizard(null)}
           onOpenLocalScan={() => { setLocalScanMode('manual'); setLocalScanOpen(true); }}
+          onOpenContractReview={contractReviewEntryVisible ? openContractReview : undefined}
           onOpenManualRegister={() => setManualRegisterOpen(true)}
           onOpenSuspectAudit={() => setSuspectAuditOpen(true)}
           incrementalCandidateCount={incrementalStatus?.pendingCount || 0}
@@ -1586,6 +1641,21 @@ export const App: React.FC = () => {
                   onRemoveExternalRef={removeExternalRef}
                   messageCount={messages.length}
                   onClearChat={() => handleClearThread(activeThreadId)}
+                />
+              </section>
+
+              <section
+                id="case-panel-fact-chronology"
+                role="tabpanel"
+                aria-labelledby="case-tab-fact-chronology"
+                className={caseTab === 'fact-chronology' ? 'h-full min-h-0 overflow-hidden' : 'hidden'}
+              >
+                <FactChronologyPanel
+                  key={`fact-${currentCaseId}`}
+                  caseId={currentCaseId}
+                  documents={documents}
+                  onNotify={notify}
+                  onJumpCitation={handleJumpCitation}
                 />
               </section>
 

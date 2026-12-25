@@ -75,6 +75,7 @@ test('固定与半风险共用费用来源，字段互斥且旧风险草稿不�
   const base = syntheticInput();
   const fixed = makeFilingDraft({ ...base, feeAmount: '80000', upfrontFee: '999', riskRate: '88' });
   assert.equal(fixed.feeAmountCents, 8000000);
+  assert.equal(fixed.secondInstanceFeeCents, null);
   assert.equal(fixed.upfrontFeeCents, null);
   assert.equal(fixed.riskPercent, null);
   assert.equal(fixed.feeTerms, '固定收费：80000元');
@@ -94,6 +95,20 @@ test('固定与半风险共用费用来源，字段互斥且旧风险草稿不�
   const legacy = makeFilingDraft({ ...base, feeMode: 'risk', upfrontFee: '', riskRate: '5%' });
   assert.equal(legacy.upfrontFeeCents, null);
   assert.equal(legacy.feeTerms, '', '缺前期金额时不生成看似完整的费用条款');
+});
+
+test('固定收费二审阶段律师费按分保存，JSON 草稿往返不丢；风险收费不携带', () => {
+  const base = syntheticInput();
+  const fixed = makeFilingDraft({ ...base, secondInstanceFee: '18,000元' });
+  assert.equal(fixed.feeAmountCents, 8000000);
+  assert.equal(fixed.secondInstanceFeeCents, 1800000);
+  const restored = JSON.parse(JSON.stringify(fixed)) as typeof fixed;
+  assert.equal(restored.secondInstanceFeeCents, 1800000);
+  assert.equal(makeFilingDraft({ ...base, secondInstanceFee: '' }).secondInstanceFeeCents, null);
+  const risk = makeFilingDraft({ ...base, feeMode: 'risk', upfrontFee: '30000', riskRate: '5%', secondInstanceFee: '18000' });
+  assert.equal(risk.secondInstanceFeeCents, null, '风险收费草案不得携带固定二审阶段字段');
+  assert.throws(() => makeFilingDraft({ ...base, secondInstanceFee: '待定' }), /二审阶段律师费/);
+  assert.throws(() => makeFilingDraft({ ...base, secondInstanceFee: '0' }), /二审阶段律师费必须大于 0/);
 });
 
 test('真实类别、审级、公益三态与默认审批人均有结构化来源', () => {
