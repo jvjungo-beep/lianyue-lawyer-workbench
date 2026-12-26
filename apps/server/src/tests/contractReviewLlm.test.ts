@@ -14,7 +14,7 @@ process.env.KINGLEX_DATA_ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpd
 
 const { createApp } = await import('../index.js');
 const { closeDb, getDb } = await import('../db.js');
-const { closeAllCaseWatchers } = await import('../caseManager.js');
+const { closeAllCaseWatchers, createNewCase } = await import('../caseManager.js');
 const { ContractReviewError, assertContractOutputInsideProject, submitContractReview } = await import('../modules/contractReview/contractReviewService.js');
 const { __setContractReviewCompletionForTests } = await import('../modules/contractReview/llmReviewer.js');
 type ReviewChatMessage = import('../modules/contractReview/llmReviewer.js').ReviewChatMessage;
@@ -701,6 +701,39 @@ test('原件变化时即便没有可执行编辑也不得登记成功', async ()
     submitContractReview({ fileName, buffer: await makeContract(), role: '乙方', mode: 'full-fix' }),
     { code: 'CONTRACT_SOURCE_CHANGED', statusCode: 409 }
   );
+});
+
+test('M4 转正后确认补审继承案件，重试只认已登记预览，不增写案卷', async (t) => {
+  const { review, dir, confirm } = await supplementFixture('补审转正.docx');
+  const target = createNewCase({ caseName: '补审转正合成目标', causeOfAction: '买卖合同纠纷' });
+  const caseId = target.profile.caseId;
+  const convert = () => app.inject({
+    method: 'POST', url: `/api/temp-projects/${review.tempProjectId}/convert`,
+    headers: UI_HEADERS, payload: { confirm: true, mode: 'link_case', caseId }
+  });
+  const before = await convert();
+  assert.equal(before.statusCode, 200, before.body);
+  const { artifacts } = before.json();
+  const caseDir = path.dirname(path.join(target.rootPath, artifacts[0].caseRelPath));
+  const delivered = fs.readdirSync(caseDir).sort();
+  const metaPath = path.join(dir, 'preview_meta.json');
+  const write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof fs.writeFileSync>) => {
+    if (args[0] === metaPath) throw new Error('模拟无法回写预览登记标记');
+    return write(...args);
+  });
+  const first = await confirm();
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(first.json().review.caseId, caseId);
+  assert.equal(first.json().review.tempProjectStatus, 'converted');
+  fs.renameSync(metaPath, metaPath + '.bak');
+  const again = await confirm();
+  assert.equal(again.statusCode, 200, again.body);
+  assert.equal(again.json().review.id, first.json().review.id);
+  const listed = await app.inject({ method: 'GET', url: '/api/contract-reviews?caseId=' + caseId });
+  assert.deepEqual(listed.json().reviews.map((r: { id: string }) => r.id).sort(), [review.id, first.json().review.id].sort());
+  assert.deepEqual((await convert()).json().artifacts, artifacts);
+  assert.deepEqual(fs.readdirSync(caseDir).sort(), delivered);
 });
 
 test('情况 E 补参数：questions 逐项答案 → 重审预览（不登记）→ 确认计划写回新审查记录', async () => {

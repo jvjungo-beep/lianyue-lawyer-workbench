@@ -932,17 +932,33 @@ export function confirmSupplementPreview(reviewId: string, previewId: string): C
   const row = getReviewRow(reviewId);
   if (!row || row.status !== 'succeeded' || !row.report_path) throw new ContractReviewError('补参数重审要求原审查已成功完成', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
   const previewDir = supplementPreviewDir(row, previewId);
+  const previewReportPath = path.join(previewDir, '审查底稿.json');
+  const db = getDb();
+  const findConfirmed = db.prepare(
+    `SELECT id FROM contract_reviews
+     WHERE temp_project_id = ? AND report_path = ? AND status = 'succeeded'
+       AND json_valid(report_json)
+       AND json_extract(report_json, '$.supplement.source_review_id') = ?
+       AND json_extract(report_json, '$.supplement.preview_id') = ?
+     ORDER BY created_at, rowid LIMIT 1`
+  );
+  const confirmed = () => {
+    const saved = findConfirmed.get(row.temp_project_id, previewReportPath, reviewId, previewId);
+    return saved ? getContractReview(String(saved.id)) : null;
+  };
+  // Retries can succeed even if the preview metadata was lost after registration.
+  const existing = confirmed();
+  if (existing) return existing;
   const metaPath = path.join(previewDir, 'preview_meta.json');
   if (!fs.existsSync(metaPath)) throw new ContractReviewError('补参数预览不存在或已失效', 404, 'CONTRACT_ARTIFACT_MISSING');
   const meta = parseJson<Record<string, unknown>>(fs.readFileSync(metaPath, 'utf-8'), {});
-  if (meta.review_id !== reviewId) throw new ContractReviewError('补参数预览不属于该审查记录', 400, 'CONTRACT_SUPPLEMENT_INVALID');
-  if (typeof meta.confirmed_review_id === 'string' && meta.confirmed_review_id) {
-    const existing = getContractReview(meta.confirmed_review_id);
-    if (existing) return existing;
+  if (meta.review_id !== reviewId || meta.preview_id !== previewId) {
+    throw new ContractReviewError('补参数预览不属于该审查记录', 400, 'CONTRACT_SUPPLEMENT_INVALID');
   }
-  const previewReportPath = path.join(previewDir, '审查底稿.json');
-  if (!fs.existsSync(previewReportPath)) throw new ContractReviewError('补参数预览底稿不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
-  const temp = getDb().prepare('SELECT * FROM temp_projects WHERE id = ?').get(row.temp_project_id) as TempProjectRow | undefined;
+  if (!meta.report_sha256) {
+    throw new ContractReviewError('补参数预览缺少底稿摘要，请重新生成预览', 409, 'CONTRACT_ARTIFACT_CHANGED');
+  }
+  const temp = db.prepare('SELECT * FROM temp_projects WHERE id = ?').get(row.temp_project_id) as TempProjectRow | undefined;
   if (!temp) throw new ContractReviewError('临时项目不存在', 404, 'TEMP_PROJECT_NOT_FOUND');
   const validation = readValidatedOutput({
     reportPath: previewReportPath, projectRoot: temp.temp_root_path || previewDir,
@@ -958,25 +974,34 @@ export function confirmSupplementPreview(reviewId: string, previewId: string): C
     workbench: validation.workbench,
     supplement: { source_review_id: reviewId, preview_id: previewId, answers: meta.answers || [], confirmed_at: now }
   };
-  const db = getDb();
   db.exec('BEGIN IMMEDIATE');
   try {
+    // The first lookup avoids expensive file reads. This one serializes concurrent confirms.
+    const registered = confirmed();
+    if (registered) {
+      db.exec('COMMIT');
+      return registered;
+    }
+    const project = db.prepare('SELECT status, converted_case_id FROM temp_projects WHERE id = ?').get(row.temp_project_id);
+    if (!project || (project.status === 'converted' && !project.converted_case_id)) {
+      throw new ContractReviewError('临时项目或转正案件关联已变化，请刷新后核对', 409, 'TEMP_PROJECT_STATE_CHANGED');
+    }
+    const caseId = project.status === 'converted' ? project.converted_case_id : null;
     db.prepare(
-      "INSERT INTO contract_reviews (id, temp_project_id, case_id, role, review_mode, contract_type, status, original_file_name, original_sha256, report_json, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, 'running', ?, ?, ?, ?, ?)"
-    ).run(newId, row.temp_project_id, row.role, row.review_mode || 'full-fix', contractType, row.original_file_name, row.original_sha256, JSON.stringify({ review_engine: 'llm' }), now, now);
-    db.prepare(
-      "UPDATE contract_reviews SET case_id = NULL, status = 'succeeded', error = NULL, contract_type = ?, report_path = ?, redline_path = ?, clean_path = ?, redline_sha256 = ?, clean_sha256 = ?, risks_json = ?, skipped_json = ?, report_json = ?, applied = ?, appended = ?, updated_at = ? WHERE id = ?"
-    ).run(contractType, previewReportPath, validation.redlinePath, validation.cleanPath, validation.redlineSha, validation.cleanSha, JSON.stringify(risks), JSON.stringify(validation.skipped), JSON.stringify(reportForStorage), validation.applied, validation.appended, now, newId);
+      `INSERT INTO contract_reviews
+       (id, temp_project_id, case_id, role, review_mode, contract_type, status, original_file_name, original_sha256,
+        report_path, redline_path, clean_path, redline_sha256, clean_sha256, risks_json, skipped_json, report_json,
+        applied, appended, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'succeeded', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(newId, row.temp_project_id, caseId, row.role, row.review_mode || 'full-fix', contractType,
+      row.original_file_name, row.original_sha256, previewReportPath, validation.redlinePath, validation.cleanPath,
+      validation.redlineSha, validation.cleanSha, JSON.stringify(risks), JSON.stringify(validation.skipped),
+      JSON.stringify(reportForStorage), validation.applied, validation.appended, now, now);
     db.exec('COMMIT');
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch { /* ignore */ }
     throw error;
   }
-  try {
-    meta.confirmed_review_id = newId;
-    meta.confirmed_at = now;
-    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8');
-  } catch { /* preview meta is auxiliary */ }
   const record = getContractReview(newId);
   if (!record) throw new ContractReviewError('补参数重审确认后未找到新记录', 500);
   return record;
