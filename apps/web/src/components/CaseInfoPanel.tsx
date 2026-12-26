@@ -445,11 +445,11 @@ export const CaseInfoPanel: React.FC<{
           <section className="rounded-xl border border-[#e2e7ee] bg-white p-5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-[#17243a]">AI 识别候选与核对</h2>
-              <span className="text-[11px] text-slate-400">确认后才写入档案</span>
+              <span className="text-[11px] text-slate-400">待确认项采纳后写入</span>
             </div>
             {candidateGroups.length === 0 && !candidateError && !candidateHistory && (
               <p className="mt-3 text-xs leading-6 text-slate-400">
-                当前没有待核对候选。点击左侧「从案卷更新概况」，AI 会提取案号、法院、当事人等线索供您逐条核对。
+                当前没有待核对候选。点击左侧「从案卷更新概况」后，有原文依据且符合条件的值可自动补入空项，其余候选由您核对。
               </p>
             )}
             {candidateGroups.length > 0 && (

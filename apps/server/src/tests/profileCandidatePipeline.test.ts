@@ -89,6 +89,46 @@ test('两份未登记材料的相同法院逐份保留出处，数量与实际�
   }
 });
 
+test('候选与引文逐值绑定，原窗支持但未单列引文的成员仍可直写', async () => {
+  const created = createNewCase({ caseName: '虚构画像逐值核验', ourPosition: 'plaintiff' });
+  writeMaterial(created.rootPath, '起诉状.txt', '原告：示例甲公司、示例乙公司。被告：示例丁公司。案由：买卖合同纠纷。此致示例甲区人民法院。');
+  const report = await extractCaseProfileFromMaterials(created.profile.caseId, async () => extraction({
+    court: '虚构丙区人民法院', causeOfAction: '买卖合同纠纷',
+    ourParties: ['示例甲公司', '示例乙公司', '虚构丙公司'], opponentParties: ['示例丁公司'],
+    evidence: [
+      { field: 'court', quote: '示例甲区人民法院' },
+      { field: 'ourParties', value: '示例甲公司', quote: '原告：示例甲公司' },
+      { field: 'opponentParties', value: '示例丁公司', quote: '原告：示例甲公司' }
+    ]
+  }));
+  assert.deepEqual(report.updatedFields, ['causeOfAction', 'ourParties']);
+  assert.deepEqual(report.profile.ourParties.map(party => party.name), ['示例甲公司', '示例乙公司']);
+  assert.deepEqual(report.sources.map(item => item.quote), ['原告：示例甲公司']);
+  assert.deepEqual(report.candidates.map(item => item.value), ['虚构丙区人民法院', '虚构丙公司', '示例丁公司']);
+  for (const candidate of report.candidates) {
+    assert.equal(candidate.quote, '');
+    assert.equal(candidate.quoteVerified, false);
+    assert.match(candidate.reason || '', candidate.value === '示例丁公司' ? /引文.*不对应/ : /原文窗口未包含/);
+  }
+});
+
+test('同字段的多条引文按实际值匹配，案号沿用 OCR 归一，材料名不算原窗', async () => {
+  const created = createNewCase({ caseName: '虚构逐条引文', ourPosition: 'plaintiff' });
+  writeMaterial(created.rootPath, '虚构丙区人民法院起诉状.txt',
+    '民事起诉状。案号：（2026）沪O115民初123号。原告：甲公司、乙公司。此致上海市浦东新区人民法院。');
+  const report = await extractCaseProfileFromMaterials(created.profile.caseId, async () => extraction({
+    caseNumber: '（2026）沪0115民初123号', court: '虚构丙区人民法院', ourParties: ['甲公司', '乙公司'],
+    evidence: [
+      { field: 'ourParties', value: '乙公司', quote: '乙公司' },
+      { field: 'ourParties', value: '甲公司', quote: '原告：甲公司' }
+    ]
+  }));
+  assert.deepEqual(report.updatedFields, ['caseNumber', 'ourParties']);
+  assert.deepEqual(report.sources.map(item => item.quote), ['原告：甲公司', '乙公司']);
+  assert.equal(report.candidates[0].field, 'court');
+  assert.match(report.candidates[0].reason || '', /原文窗口未包含/);
+});
+
 test('低置信度只生成候选不直写，候选附待确认原因', async () => {
   const created = createNewCase({ caseName: '管线低置信测试案' });
   const caseId = created.profile.caseId;

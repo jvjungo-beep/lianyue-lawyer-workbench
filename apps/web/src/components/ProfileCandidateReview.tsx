@@ -129,7 +129,7 @@ export const ProfileCandidateReview: React.FC<{
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-xs font-semibold text-[#9f1e3a]">待确认 · 自动抽取候选（{total} 条）</h3>
-        <p className="text-[11px] leading-5 text-slate-500">抽取只给候选与出处，点「采纳」才写入概况；冲突不预选，由你决定取哪一条。</p>
+        <p className="text-[11px] leading-5 text-slate-500">符合条件的空项可自动补入。以下候选需点「采纳」才写入概况，冲突不预选。</p>
       </div>
 
       {errorMessage && (

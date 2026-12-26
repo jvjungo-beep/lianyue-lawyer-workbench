@@ -27,7 +27,7 @@ import { updateCaseProfile } from './caseManager.js';
 import { parseDocumentForUse } from './documentAccess.js';
 import { createModelClient, getModelRequestDefaults, resolveChatModel } from './modelProvider.js';
 import { selectKeyPages, type ExtractionPage } from './extraction/keyPages.js';
-import { planFieldWindows } from './extraction/fieldWindows.js';
+import { planFieldWindows, type FieldWindow } from './extraction/fieldWindows.js';
 import { verifyQuotes, type VerifiedQuote } from './extraction/quoteVerify.js';
 import { clusterByCaseNumber, detectConflicts, type CaseNumberClustering, type ClusterMaterial } from './extraction/conflicts.js';
 import {
@@ -102,6 +102,7 @@ interface CandidateSeed {
   locatorType: string;
   startLine?: number;
   endLine?: number;
+  supportIssue?: string;
   note?: string;
 }
 
@@ -449,6 +450,39 @@ function sameScalarValue(left: string, right: string): boolean {
   return normalizeCaseNumber(left) === normalizeCaseNumber(right);
 }
 
+interface ExtractedValue {
+  field: ProfileExtractionField;
+  value: string;
+}
+
+/** 只用当前材料窗口的原文，不把提示标题、材料名或同字段的另一取值当作依据。 */
+function valueSupport(
+  { field, value }: ExtractedValue, values: ExtractedValue[], windows: readonly FieldWindow[], quotes: VerifiedQuote[]
+) {
+  const normalize = field === 'caseNumber' ? normalizeCaseNumber : normalizeCandidateValue;
+  const target = normalize(value);
+  const window = windows.find(item => normalize(item.text).includes(target));
+  const supports = (quote: VerifiedQuote, candidate: string) =>
+    (!quote.value?.trim() || normalize(quote.value) === candidate) && normalize(quote.quote).includes(candidate);
+  const fieldQuotes = quotes.filter(quote => quote.field === field);
+  const verified = fieldQuotes.find(quote => supports(quote, target));
+  // 同组其他当事人的引文只归属于对应成员。未单列引文时，仍允许原窗明确支持的值。
+  const mismatch = !verified && fieldQuotes.some(quote => {
+    const declared = normalize(quote.value ?? '');
+    return !values.some(other => {
+      if (other.field !== field || normalize(other.value) === target) return false;
+      return declared ? declared === normalize(other.value) : supports(quote, normalize(other.value));
+    });
+  });
+  const supportIssue = !window ? '原文窗口未包含该候选值，需人工确认'
+    : mismatch ? '已给引文与该候选值不对应，需人工确认' : undefined;
+  return {
+    supportIssue,
+    page: verified?.pageNumber ?? window?.pageNumber ?? 0,
+    quote: verified && !supportIssue ? cleanText(verified.quote, 400) : ''
+  };
+}
+
 function pickBestSeed(list: readonly CandidateSeed[]): CandidateSeed | undefined {
   return [...list].sort((a, b) =>
     b.confidence - a.confidence ||
@@ -580,7 +614,9 @@ export async function extractCaseProfileFromMaterials(
     }
     const planBySource = new Map(plan.plans.map((item) => [item.source, item]));
 
-    const extractionContexts: Array<{ material: ExtractionMaterial; extraction: CaseProfileExtraction; verifiedByField: Map<ProfileExtractionField, VerifiedQuote> }> = [];
+    const extractionContexts: Array<{
+      material: ExtractionMaterial; extraction: CaseProfileExtraction; windows: FieldWindow[]; verified: VerifiedQuote[]
+    }> = [];
     const unverifiedFields = new Set<ProfileExtractionField>();
     let seedCounter = 0;
     const seeds: CandidateSeed[] = [];
@@ -614,11 +650,7 @@ export async function extractCaseProfileFromMaterials(
           value: typeof item.value === 'string' ? item.value : undefined
         }));
       const verification = verifyQuotes(evidenceInputs, materialPlan.windows);
-      const verifiedByField = new Map<ProfileExtractionField, VerifiedQuote>();
-      for (const verified of [...verification.verified].sort((a, b) => Number(b.inFieldWindow) - Number(a.inFieldWindow))) {
-        if (!isProfileExtractionField(verified.field)) continue;
-        if (!verifiedByField.has(verified.field)) verifiedByField.set(verified.field, verified);
-      }
+      const verified = verification.verified.sort((a, b) => Number(b.inFieldWindow) - Number(a.inFieldWindow));
       for (const rejectedQuote of verification.rejected) {
         if (!isProfileExtractionField(rejectedQuote.field)) {
           if (rejectedQuote.field) warnings.push(`模型给出了未知字段的引文（${rejectedQuote.field}），已忽略`);
@@ -636,71 +668,29 @@ export async function extractCaseProfileFromMaterials(
           reason: rejectedQuote.reason
         });
       }
-      for (const input of evidenceInputs) {
-        if (isProfileExtractionField(input.field) && !verifiedByField.has(input.field)) unverifiedFields.add(input.field);
-      }
-      extractionContexts.push({ material, extraction, verifiedByField });
+      extractionContexts.push({ material, extraction, windows: materialPlan.windows, verified });
     }
 
     const businessCategory = row.profile.businessCategory || '';
     const blockCaseNumber = BUSINESS_CATEGORY_CASE_NUMBER_BLOCK.has(businessCategory);
     const position = validOurPosition(row.profile.ourPosition);
 
-    const pushScalarSeed = (material: ExtractionMaterial, extraction: CaseProfileExtraction, field: 'caseNumber' | 'court' | 'causeOfAction', verifiedByField: Map<ProfileExtractionField, VerifiedQuote>) => {
-      if (field === 'caseNumber' && blockCaseNumber) return;
-      const value = cleanText(extraction[field], 240);
-      if (!value) return;
-      const verified = verifiedByField.get(field);
-      const confidence = cleanConfidence(extraction.confidence);
-      const seed: CandidateSeed = {
-        tempId: nextTempId(),
-        field,
-        value,
-        confidence,
-        source: material.source,
-        docId: material.docId,
-        page: verified?.pageNumber ?? 0,
-        quote: verified ? cleanText(verified.quote, 400) : '',
-        sourceKind: material.sourceKind,
-        ...candidateLocator(material, verified?.pageNumber ?? 0)
-      };
-      seeds.push(seed);
-    };
-
-    const pushPartySeed = (
-      material: ExtractionMaterial,
-      extraction: CaseProfileExtraction,
-      field: ProfileExtractionField,
-      rawName: string,
-      verifiedByField: Map<ProfileExtractionField, VerifiedQuote>
-    ) => {
-      const name = cleanText(rawName, 80);
-      if (!name) return;
-      if (isPartyAliasBlacklisted(name)) {
-        rejected.push({ field, value: name, source: material.source, reason: '当事人名称为代称（如“上述被告/第三人”），不能作为候选' });
-        return;
+    for (const { material, extraction, windows, verified } of extractionContexts) {
+      const values: ExtractedValue[] = [];
+      for (const field of ['caseNumber', 'court', 'causeOfAction'] as const) {
+        if (field === 'caseNumber' && blockCaseNumber) continue;
+        const value = cleanText(extraction[field], 240);
+        if (value) values.push({ field, value });
       }
-      const verified = verifiedByField.get(field);
-      const confidence = cleanConfidence(extraction.confidence);
-      seeds.push({
-        tempId: nextTempId(),
-        field,
-        value: name,
-        confidence,
-        source: material.source,
-        docId: material.docId,
-        page: verified?.pageNumber ?? 0,
-        quote: verified ? cleanText(verified.quote, 400) : '',
-        sourceKind: material.sourceKind,
-        ...candidateLocator(material, verified?.pageNumber ?? 0)
-      });
-    };
-
-    for (const entry of extractionContexts) {
-      const { material, extraction, verifiedByField } = entry;
-      pushScalarSeed(material, extraction, 'caseNumber', verifiedByField);
-      pushScalarSeed(material, extraction, 'court', verifiedByField);
-      pushScalarSeed(material, extraction, 'causeOfAction', verifiedByField);
+      const pushPartySeed = (field: ProfileExtractionField, rawName: string) => {
+        const name = cleanText(rawName, 80);
+        if (!name) return;
+        if (isPartyAliasBlacklisted(name)) {
+          rejected.push({ field, value: name, source: material.source, reason: '当事人名称为代称（如“上述被告/第三人”），不能作为候选' });
+          return;
+        }
+        values.push({ field, value: name });
+      };
 
       const roleEntries = buildPartyRoleEntries(extraction.partyRoles);
       const roleByName = new Map<string, string>();
@@ -734,9 +724,9 @@ export async function extractCaseProfileFromMaterials(
               rejected.push({ field, value: name, source: material.source, reason: `无法识别当事人角色「${role}」` });
               continue;
             }
-            pushPartySeed(material, extraction, mapped, name, verifiedByField);
+            pushPartySeed(mapped, name);
           } else {
-            pushPartySeed(material, extraction, field, name, verifiedByField);
+            pushPartySeed(field, name);
           }
         }
       }
@@ -749,7 +739,7 @@ export async function extractCaseProfileFromMaterials(
           return Array.isArray(raw) && raw.some((item) => normalizeCandidateValue(typeof item === 'string' ? item : (item as { name?: unknown })?.name) === key);
         }) as ProfileExtractionField | undefined;
         if (!position) {
-          if (arrayField) pushPartySeed(material, extraction, arrayField, name, verifiedByField);
+          if (arrayField) pushPartySeed(arrayField, name);
           else rejected.push({ field: 'ourParties', value: name, source: material.source, reason: '我方诉讼地位不明确，无法判定该当事人角色' });
           continue;
         }
@@ -758,7 +748,20 @@ export async function extractCaseProfileFromMaterials(
           rejected.push({ field: arrayField || 'ourParties', value: name, source: material.source, reason: `无法识别当事人角色「${role}」` });
           continue;
         }
-        pushPartySeed(material, extraction, mapped, name, verifiedByField);
+        pushPartySeed(mapped, name);
+      }
+      for (const candidate of values) {
+        const support = valueSupport(candidate, values, windows, verified);
+        seeds.push({
+          tempId: nextTempId(),
+          ...candidate,
+          confidence: cleanConfidence(extraction.confidence),
+          source: material.source,
+          docId: material.docId,
+          sourceKind: material.sourceKind,
+          ...support,
+          ...candidateLocator(material, support.page)
+        });
       }
     }
 
@@ -867,7 +870,7 @@ export async function extractCaseProfileFromMaterials(
     const conflicts = detectConflicts(remainingSeeds.map(seedToCandidate));
     const conflictFields = new Set(conflicts.map((conflict) => conflict.field));
 
-    const topCourtSeed = pickBestSeed(grouped.get('court') ?? []);
+    const topCourtSeed = pickBestSeed((grouped.get('court') ?? []).filter(seed => !seed.supportIssue));
     const effectiveCourt = row.profile.court.trim() || topCourtSeed?.value || '';
     const businessCategoryBlock = blockCaseNumber;
     const directFields = new Set<ProfileExtractionField>();
@@ -875,19 +878,20 @@ export async function extractCaseProfileFromMaterials(
     for (const field of PROFILE_EXTRACTION_FIELDS) {
       const list = grouped.get(field) ?? [];
       if (!list.length) continue;
+      const supported = list.filter(seed => !seed.supportIssue);
       const reasons: string[] = [];
       if (lockedFields.has(field)) {
         if (list[0]?.note) reasons.push(list[0].note);
       }
       if (conflictFields.has(field)) reasons.push('不同材料/来源取值不一致，需人工确认');
-      const maxConfidence = Math.max(...list.map((seed) => seed.confidence));
+      const maxConfidence = Math.max(...(supported.length ? supported : list).map((seed) => seed.confidence));
       if (maxConfidence < MIN_CONFIDENCE) reasons.push(`置信度不足（最高 ${maxConfidence.toFixed(2)}），需人工确认`);
       if (unverifiedFields.has(field)) reasons.push('引文未逐字命中原文，需人工确认');
       if (field === 'caseNumber') {
         if (businessCategoryBlock) {
           reasons.push('非诉/常年顾问项目不抽取案号，需人工确认');
         } else {
-          const top = pickBestSeed(list);
+          const top = pickBestSeed(supported.length ? supported : list);
           const parsed = parseCaseNumber(top?.value ?? '');
           const validation = validateCaseNumberWithCourt(parsed, effectiveCourt);
           const structurallyValid = Boolean(parsed.year && parsed.courtCode && parsed.caseType && parsed.serial);
@@ -897,18 +901,17 @@ export async function extractCaseProfileFromMaterials(
         }
       }
       if (PARTY_FIELD_SET.has(field) && !position) reasons.push('我方诉讼地位不明确，当事人候选需人工确认');
-      if (reasons.length) {
-        const reasonText = [...new Set(reasons)].join('；').slice(0, 300);
-        for (const seed of list) {
-          seed.note = reasonText;
+      for (const seed of list) {
+        if (reasons.length || seed.supportIssue) {
+          seed.note = [seed.supportIssue, ...reasons].filter(Boolean).join('；').slice(0, 300);
         }
-        continue;
       }
+      if (reasons.length || !supported.length) continue;
       directFields.add(field);
       if (PARTY_FIELD_SET.has(field)) {
         const names: string[] = [];
         const seen = new Set<string>();
-        for (const seed of list) {
+        for (const seed of supported) {
           const key = normalizeCandidateValue(seed.value);
           if (seen.has(key)) continue;
           seen.add(key);
@@ -916,14 +919,14 @@ export async function extractCaseProfileFromMaterials(
         }
         (patch as Record<string, unknown>)[field] = names.map((name) => ({ name, aliases: [] }));
       } else {
-        const best = pickBestSeed(list);
+        const best = pickBestSeed(supported);
         if (best) (patch as Record<string, unknown>)[field] = best.value;
       }
     }
 
     const updatedProfile = Object.keys(patch).length ? (updateCaseProfile(caseId, patch) || row.profile) : row.profile;
     const updatedFields = PROFILE_EXTRACTION_FIELDS.filter((field) => directFields.has(field));
-    const deferredSeeds = remainingSeeds.filter((seed) => !directFields.has(seed.field));
+    const deferredSeeds = remainingSeeds.filter((seed) => seed.supportIssue || !directFields.has(seed.field));
 
     let stored: StoredProfileCandidate[] = [];
     if (deferredSeeds.length) {
@@ -986,7 +989,7 @@ export async function extractCaseProfileFromMaterials(
     const sourceSeen = new Set<string>();
     for (const field of updatedFields) {
       for (const seed of grouped.get(field) ?? []) {
-        if (!seed.quote.trim()) continue;
+        if (seed.supportIssue || !seed.quote.trim()) continue;
         const key = `${field}|${seed.source}|${seed.quote}`;
         if (sourceSeen.has(key)) continue;
         sourceSeen.add(key);
