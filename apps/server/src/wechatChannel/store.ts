@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DocumentAnalysis, WechatDeliverySourceStatus } from '@litigation/shared';
+import { assertSafeLocalSqliteRoot } from '../nutstoreGuard.js';
 
 export interface WechatChannelConfig {
   enabled: boolean;
@@ -305,6 +306,9 @@ export function readState(): WechatChannelState {
 export function writeState(state: WechatChannelState): void {
   const root = wechatDataRoot();
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  let realRoot = root;
+  try { realRoot = fs.realpathSync(root); } catch { /* use resolved */ }
+  assertSafeLocalSqliteRoot(realRoot);
   const target = stateFile();
   const tmp = `${target}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });

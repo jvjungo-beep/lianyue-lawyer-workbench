@@ -5,12 +5,16 @@ import { DatabaseSync } from 'node:sqlite';
 import type { WechatConversationEntry } from '@litigation/shared';
 import type { sendFile, sendText } from './ilinkClient.js';
 import { wechatDataRoot } from './store.js';
+import { assertSafeLocalSqliteRoot } from '../nutstoreGuard.js';
 
 type Status = WechatConversationEntry['status'];
 type RecordedMessage = Omit<WechatConversationEntry, 'id'> & { key: string };
 function withConversation<T>(run: (db: DatabaseSync) => T): T {
   const root = wechatDataRoot();
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  let realRoot = root;
+  try { realRoot = fs.realpathSync(root); } catch { /* use resolved */ }
+  assertSafeLocalSqliteRoot(realRoot);
   const file = path.join(root, 'wechat-conversations.sqlite');
   fs.closeSync(fs.openSync(file, 'a', 0o600));
   const db = new DatabaseSync(file);

@@ -14,7 +14,7 @@ import {
   type QwenReasoningEffort,
   type RuntimeSettingsPublic
 } from '@litigation/shared';
-import { isInsideNutstoreSyncRoot } from './nutstoreGuard.js';
+import { assertSafeLocalSqliteRoot, isInsideNutstoreSyncRoot } from './nutstoreGuard.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -282,7 +282,12 @@ export function getEffectiveMineruApiKey(
 }
 
 export function ensureStorageRoot(): void {
-  fs.mkdirSync(runtimeConfig.caseStorageRoot, { recursive: true });
+  const resolved = path.resolve(expandHome(runtimeConfig.caseStorageRoot));
+  fs.mkdirSync(resolved, { recursive: true });
+  // 真实路径检查：防止经软链或外置路径把主库/暂存/回执写进坚果云同步目录。
+  let real = resolved;
+  try { real = fs.realpathSync(resolved); } catch { /* fall back to resolved path */ }
+  assertSafeLocalSqliteRoot(real);
 }
 
 export const DEFAULT_UNARCHIVED_FOLDER_NAME = '暂未归档';

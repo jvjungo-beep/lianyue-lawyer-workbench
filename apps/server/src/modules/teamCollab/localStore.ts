@@ -7,6 +7,9 @@ import type {
   RemotePendingOperation
 } from '@litigation/shared';
 import { digestCollabContent } from '@litigation/shared';
+import path from 'node:path';
+import { createConsistentSqliteBackup } from '../../dbMigrations.js';
+import { runtimeConfig } from '../../config.js';
 
 let schemaDatabases = new WeakSet<DatabaseSync>();
 
@@ -192,6 +195,19 @@ export function ensureCollabLocalSchema(db: DatabaseSync): void {
   `);
   const crossOpsColumns = db.prepare('PRAGMA table_info(collab_cross_system_operations)').all() as Array<{ name: string }>;
   const crossOpsAdded = !crossOpsColumns.some((column) => column.name === 'case_id');
+  if (crossOpsAdded) {
+    // 既有库新增索引列前先备份，避免结构升级中断留下不可恢复状态。
+    const hasLegacyRows = Boolean(db.prepare('SELECT 1 FROM collab_cross_system_operations LIMIT 1').get());
+    const hasAnyBusinessData = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cases'").get());
+    if (hasLegacyRows || hasAnyBusinessData) {
+      const dbPath = path.join(runtimeConfig.caseStorageRoot, '.litigation-harness.db');
+      try {
+        createConsistentSqliteBackup(db, dbPath);
+      } catch (error) {
+        throw new Error(`协作操作表结构升级前备份失败，已中止变更：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
   for (const [column, type] of [
     ['case_id', 'TEXT'], ['deadline_id', 'TEXT'], ['author_id', 'TEXT'], ['intent', 'TEXT'], ['workspace_key', 'TEXT']
   ] as const) {

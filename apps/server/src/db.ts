@@ -19,7 +19,7 @@ import { INBOX_FOLDER_PATH } from '@litigation/shared';
 import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { attorneyFromProfileJson, readConfirmedAttorney } from './caseAttorney.js';
 import { normalizeWorkStatus, resolveStoredCaseProfile } from './caseSummary.js';
-import { runDbMigrations } from './dbMigrations.js';
+import { createConsistentSqliteBackup, runDbMigrations } from './dbMigrations.js';
 
 let dbInstance: DatabaseSync | null = null;
 
@@ -32,6 +32,26 @@ export function getDb(): DatabaseSync {
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA foreign_keys = ON;');
+
+  // 本轮增量结构变更前先做 VACUUM INTO 备份（仅在既有库确有缺列/缺表时触发一次）。
+  if (dbExistedBeforeOpen) {
+    try {
+      const tableExists = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+      const columnNames = (name: string) => (db.prepare(`PRAGMA table_info(${name})`).all() as Array<{ name: string }>).map((item) => item.name);
+      const caseLogCols = tableExists('case_logs') ? columnNames('case_logs') : [];
+      const taskCols = tableExists('task_runs') ? columnNames('task_runs') : [];
+      const missingCaseCols = caseLogCols.length > 0 && ['to_log_intent', 'client_visible'].some((col) => !caseLogCols.includes(col));
+      const missingTaskCols = taskCols.length > 0 && ['thread_id', 'operation_id'].some((col) => !taskCols.includes(col));
+      const missingOperationsTable = !tableExists('intake_commit_operations');
+      if (missingCaseCols || missingTaskCols || missingOperationsTable) {
+        const backup = createConsistentSqliteBackup(db, dbPath);
+        console.log(`[db] 已在本轮结构变更前创建备份：${backup}`);
+      }
+    } catch (error) {
+      db.close();
+      throw new Error(`数据库结构变更前备份失败，已中止启动与写入：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS cases (

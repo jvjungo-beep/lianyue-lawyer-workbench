@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { WechatDeliveryPlan } from '@litigation/shared';
 import { wechatDataRoot } from './store.js';
+import { assertSafeLocalSqliteRoot } from '../nutstoreGuard.js';
 
 const MAX_PLANS = 50;
 
@@ -42,6 +43,9 @@ function readLedger(): DeliveryLedger {
 function writeLedger(ledger: DeliveryLedger): void {
   const root = wechatDataRoot();
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  let realRoot = root;
+  try { realRoot = fs.realpathSync(root); } catch { /* use resolved */ }
+  assertSafeLocalSqliteRoot(realRoot);
   const target = ledgerFile();
   const tmp = `${target}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(ledger, null, 2), { mode: 0o600 });
