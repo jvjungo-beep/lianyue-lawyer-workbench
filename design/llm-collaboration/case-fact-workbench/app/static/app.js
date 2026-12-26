@@ -2260,12 +2260,13 @@
     $('preview-text').textContent = '';
 
     if (!data.material_id || data.page_no === undefined || data.page_no === null) {
-      if (data.preview_url) {
+      if (data.preview_url && !data.quote) {
         setHidden($('preview-loading'), true);
         renderPreviewPage(data, data);
         return;
       }
       setHidden($('preview-loading'), true);
+      setHidden($('preview-content'), !data.quote);
       showStateError($('preview-error'), '该出处缺少可回查的原件材料 ID 或页码。', null);
       setHidden($('preview-error'), false);
       return;
@@ -2274,11 +2275,23 @@
     try {
       const page = await apiFetch(API.materialPage(data.material_id, data.page_no));
       if (seq !== state.previewSeq) return;
+      if (data.quote) {
+        const changed = ['material_id', 'page_no', 'name', 'source_version'].some((key) =>
+          data[key] != null && data[key] !== '' && page && page[key] != null && page[key] !== '' &&
+          String(data[key]) !== String(page[key]));
+        if (changed || !page || typeof page.text !== 'string' || !page.text.includes(data.quote)) {
+          setHidden($('preview-loading'), true);
+          setHidden($('preview-content'), false);
+          showStateError($('preview-error'), '来源已变化或引文无法核实，仅显示历史出处。请核对原件并重新同步。', null);
+          setHidden($('preview-error'), false);
+          return;
+        }
+      }
       renderPreviewPage(page || {}, data);
     } catch (error) {
       if (seq !== state.previewSeq) return;
       setHidden($('preview-loading'), true);
-      setHidden($('preview-content'), true);
+      setHidden($('preview-content'), !data.quote);
       showStateError($('preview-error'), `原件页加载失败：${error.message}`, () => {
         openPreview(state.previewSource || data, state.previewContext || contextLabel);
       });

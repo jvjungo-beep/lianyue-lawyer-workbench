@@ -149,6 +149,30 @@ class ProcessingSources(unittest.TestCase):
                 self.assertEqual(result["job"]["state"], "partial_failed")
                 self.assertFalse(list((self.root / "artifacts").glob("*/*/tables.md")))
 
+    def test_same_page_of_another_file_is_a_citation_error_only_for_that_material(self):
+        self.provider.add("B", ["2026年6月3日 另件"])
+        result = self.sync_with_locator("B.txt 第1页")
+        self.assertEqual(result["job"]["state"], "partial_failed")
+        self.assertEqual(result["units"][1]["error_code"], "CITATION_ERROR")
+        tables, markdown = self.tables_and_markdown()
+        self.assertEqual([e["sources"][0]["material_id"] for e in tables["events"]], ["B"])
+        self.assertIn("B.txt 第1页", markdown)
+        self.assertNotIn("2026年6月1日", markdown)
+
+    def test_missing_name_or_page_uses_verified_source_and_preserves_paragraph(self):
+        for index, locator in enumerate(("第1页 签收段", "签收段", "A.txt 签收段")):
+            with self.subTest(locator=locator):
+                version = "v%d" % index
+                self.provider.add("A", ["签收", "寄出"], version)
+                self.assertEqual(self.sync_with_locator(locator)["job"]["state"], "completed")
+                tables, markdown = self.tables_and_markdown()
+                for row in tables["people"] + tables["events"]:
+                    for source in row["sources"]:
+                        self.assertEqual(source["source_version"], version)
+                event_row = next(line for line in markdown.splitlines() if "记录1 |" in line)
+                for text in ("A.txt", "第1页", "签收段"):
+                    self.assertIn(text, event_row)
+
     def test_repeated_quote_needs_a_page_and_explicit_page_disambiguates(self):
         self.provider.add("A", ["重复摘录", "重复摘录"])
         failed = self.sync_with_locator("A.txt 签收段")

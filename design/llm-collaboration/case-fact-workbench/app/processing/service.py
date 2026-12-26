@@ -132,7 +132,7 @@ def _citation_page_number(token):
     return 10 * (digits.index(tens or "一") + 1) + (digits.index(ones) + 1 if ones else 0)
 
 
-def _citation_page(key, record, pages):
+def _citation_page(key, record, pages, material_names):
     if not isinstance(record, dict):
         raise FragmentValidationError("CITATION_ERROR", "来源 %s 应为定位对象" % key)
     locator = record.get("locator")
@@ -145,7 +145,21 @@ def _citation_page(key, record, pages):
 
     # 每个模型单元只处理一份材料。文件名可能自带“第几页”，不能当成引用位置。
     name = matches[0].get("name")
-    position = locator.replace(name, "", 1).lstrip(" \t\r\n　:：,，、;；|｜") if name else locator
+    position = locator.strip()
+    if name:
+        # 先移除本件完整名称，避免把另一件的同名后缀误认成本件。
+        boundary = r"(?=$|[^\w.]|第|\d+\s*页)"
+        position, named = re.subn(r"(?<![\w.])" + re.escape(name) + boundary, "", position, count=1)
+        position = position.lstrip(" \t\r\n　:：,，、;；|｜")
+        other_name = any(
+            other and other != name and other in position
+            and re.search(r"(?<![\w.])" + re.escape(other) + boundary, position)
+            for other in material_names
+        )
+        if other_name or (not named and re.search(r"\S\.[a-zA-Z][a-zA-Z0-9]+" + boundary, position)):
+            raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
+        if not named:
+            locator = "%s %s" % (name, locator)
     # “第1/2页”的分母是总页数；范围或多个标注不能代替唯一页码。
     page_token = r"[\d零〇一二三四五六七八九十百千]+"
     numbers = set()
@@ -165,10 +179,13 @@ def _citation_page(key, record, pages):
             raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注页码与引文不符或不唯一" % key)
     if len(matches) != 1:
         raise FragmentValidationError("CITATION_ERROR", "来源 %s 引文命中多页，请明确页码" % key)
-    return matches[0]
+    page = matches[0]
+    if not numbers:
+        locator = "%s 第%s页" % (locator, page["page_no"])
+    return page, locator
 
 
-def _validate_fragment(fragment, pages):
+def _validate_fragment(fragment, pages, material_names):
     if not isinstance(fragment, dict):
         raise FragmentValidationError("MODEL_SCHEMA_ERROR", "模型输出应为 JSON 对象")
     sources = fragment.get("sources")
@@ -188,7 +205,7 @@ def _validate_fragment(fragment, pages):
         if not records:
             raise FragmentValidationError("MODEL_SCHEMA_ERROR", "来源 %s 缺少定位" % key)
         for record in records:
-            _citation_page(key, record, pages)
+            _citation_page(key, record, pages, material_names)
 
     for key, person in people.items():
         if not _valid_text(key) or not isinstance(person, dict):
@@ -291,7 +308,7 @@ def _source_records(value):
     return value if isinstance(value, list) else [value]
 
 
-def _resolve_sources(draft, prepared_by_material, key_materials):
+def _resolve_sources(draft, prepared_by_material, key_materials, material_names):
     resolved = {}
     for key, value in (draft.get("sources") or {}).items():
         material_id = key_materials.get(key)
@@ -299,7 +316,7 @@ def _resolve_sources(draft, prepared_by_material, key_materials):
         records = []
         seen = set()
         for raw in _source_records(value):
-            page = _citation_page(key, raw, candidate_pages)
+            page, raw["locator"] = _citation_page(key, raw, candidate_pages, material_names)
             quote = raw["quote"]
             fingerprint = (
                 page.get("material_id"),
@@ -314,6 +331,7 @@ def _resolve_sources(draft, prepared_by_material, key_materials):
                     "material_id": page.get("material_id"),
                     "name": page.get("name"),
                     "page_no": page.get("page_no"),
+                    "source_version": page.get("source_version"),
                     "quote": quote,
                     "preview_url": page.get("preview_url", ""),
                 }
@@ -1425,8 +1443,10 @@ class ProcessingService(object):
                 "revision": None,
             }
         pages = prepare_checkpoint["pages"]
+        entries = self._snapshot_entries(claimed)
+        material_names = {item.get("name") for item in entries}
         entry = self._model_entry_for(
-            self._snapshot_entries(claimed),
+            entries,
             material_id,
             pages,
             prepare_checkpoint,
@@ -1586,7 +1606,7 @@ class ProcessingService(object):
             except Exception as error:
                 return failure("ARTIFACT_WRITE_ERROR", str(error))
             try:
-                _validate_fragment(normalized, pages)
+                _validate_fragment(normalized, pages, material_names)
             except FragmentValidationError as error:
                 return failure(error.code, error.message)
             model_task["state"] = "reused"
@@ -1662,7 +1682,7 @@ class ProcessingService(object):
             return failure("ARTIFACT_WRITE_ERROR", str(error))
 
         try:
-            _validate_fragment(normalized, pages)
+            _validate_fragment(normalized, pages, material_names)
         except FragmentValidationError as error:
             return failure(error.code, error.message)
 
@@ -1769,7 +1789,7 @@ class ProcessingService(object):
         duplicate_person_notes = _duplicate_person_notes(merged)
 
         try:
-            resolved = _resolve_sources(merged, prepared_by_material, key_materials)
+            resolved = _resolve_sources(merged, prepared_by_material, key_materials, material_names.values())
             people, events = _build_structured(merged, resolved)
         except FragmentValidationError as error:
             return {
