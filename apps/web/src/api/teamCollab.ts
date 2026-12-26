@@ -19,6 +19,7 @@ import type {
   DailyCaseLogBatch,
   DeadlineRecord,
   LocalLogDraft,
+  LocalPendingIntentRecord,
   LogBackupJob,
   LogExportPreview,
   LogRestorePreview,
@@ -69,6 +70,8 @@ export interface LocalLogDraftInput {
   baseRevision?: number;
   date: string;
   content: string;
+  clientVisible?: boolean;
+  operationId?: string;
   expectedVersion?: number;
 }
 
@@ -273,6 +276,30 @@ export const teamCollabApi = {
   }) => req<{ state: 'committed' | 'processing' | 'unknown'; scope: CollabScope; operationId: string; revision?: number }>(
     `/api/cases/${encodeURIComponent(caseId)}/logs/${encodeURIComponent(logId)}/restore`, jsonRequest('POST', input)
   ),
+  listPendingIntents: (query: { ownerKey: string; caseId?: string; sourceKind?: string; sourceId?: string }) => {
+    const params = new URLSearchParams({ ownerKey: query.ownerKey });
+    if (query.caseId) params.set('caseId', query.caseId);
+    if (query.sourceKind) params.set('sourceKind', query.sourceKind);
+    if (query.sourceId) params.set('sourceId', query.sourceId);
+    return req<{ intents: LocalPendingIntentRecord[] }>(`/api/team-collab/pending-intents?${params.toString()}`);
+  },
+  savePendingIntent: (input: {
+    operationId: string;
+    ownerKey: string;
+    scope: CollabScope;
+    workspaceId?: string;
+    epoch?: number;
+    caseId: string;
+    sourceKind: string;
+    sourceId: string;
+    intent: string;
+    request: unknown;
+    state?: 'processing' | 'unknown';
+  }) => req<{ intent: LocalPendingIntentRecord }>('/api/team-collab/pending-intents', jsonRequest('POST', input)),
+  clearPendingIntent: (operationId: string, ownerKey: string) =>
+    req<{ ok: boolean }>(`/api/team-collab/pending-intents/${encodeURIComponent(operationId)}`, {
+      method: 'DELETE', headers: jsonHeaders, body: JSON.stringify({ ownerKey })
+    }),
   getCollabOperation: (operationId: string) =>
     req<CollabOperationResult>(`/api/team-collab/operations/${encodeURIComponent(operationId)}`),
 

@@ -1967,6 +1967,8 @@ export interface ConvertDeadlineToLogResult {
 export interface CaseLogUpdateInput {
   date?: string;
   content?: string;
+  /** 独立的用途变更：仅本机条件更新显式传入时改变可见范围；旧记录不自动改。 */
+  clientVisible?: boolean;
   /** 新版本协议字段；旧本机客户端可省略，远程模式必须提供。 */
   expectedRevision?: number;
   operationId?: string;

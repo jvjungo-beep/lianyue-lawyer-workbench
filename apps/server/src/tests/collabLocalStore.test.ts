@@ -45,7 +45,7 @@ test('本机草稿按版本持久化，清缓存和重建读模型不会删除�
     date: '2026-12-24', content: '其他窗口覆盖', expectedVersion: 0
   }));
   const saved2 = saveLocalLogDraft(db, {
-    draftId: 'draft-1', ownerKey: 'member-a', scope: 'team', caseId: 'case-1',
+    draftId: 'draft-1', ownerKey: 'member-a', scope: 'team', caseId: 'case-1', logId: 'log-1',
     date: '2026-12-24', content: '  第二稿\n', expectedVersion: 1
   });
   db.exec('DELETE FROM remote_log_cache; DELETE FROM remote_todo_cache; DELETE FROM remote_sync_events');
@@ -97,5 +97,52 @@ test('私有日志只追加版本与删除标记，单条恢复不改其他日�
   assert.throws(() => restoreLocalLogVersionInTx(db, 'case-1', 'log-1', {
     ownerKey: 'lawyer-a', operationId: 'op-restore', sourceRevision: 1, expectedRevision: 4, reason: '异请求复用'
   }), /无需回退|不同日志版本/);
+  db.close();
+});
+
+test('N03 本机草稿更新必须带 expectedVersion，竞争 409 保留原稿，同名人员按稳定 ID 隔离', () => {
+  const db = fixture();
+  const first = saveLocalLogDraft(db, {
+    draftId: 'draft-n03', ownerKey: 'lawyer-a-id', scope: 'private', caseId: null,
+    date: '2026-12-24', content: '甲律师 v1'
+  });
+  assert.equal(first.version, 1);
+  assert.throws(() => saveLocalLogDraft(db, {
+    draftId: 'draft-n03', ownerKey: 'lawyer-a-id', scope: 'private', caseId: null,
+    date: '2026-12-24', content: '缺版本覆盖'
+  }), (error: any) => error.statusCode === 409 && error.code === 'DRAFT_VERSION_REQUIRED');
+  assert.throws(() => saveLocalLogDraft(db, {
+    draftId: 'draft-n03', ownerKey: 'lawyer-a-id', scope: 'private', caseId: null,
+    date: '2026-12-24', content: '旧窗口覆盖', expectedVersion: 0
+  }), (error: any) => error.statusCode === 409 && error.code === 'DRAFT_VERSION_CONFLICT');
+  assert.equal(getLocalLogDraft(db, 'draft-n03', 'lawyer-a-id')?.content, '甲律师 v1');
+  assert.throws(() => saveLocalLogDraft(db, {
+    draftId: 'draft-n03', ownerKey: 'lawyer-b-id', scope: 'private', caseId: null,
+    date: '2026-12-24', content: '越权改他人稿', expectedVersion: 1
+  }), (error: any) => error.statusCode === 403 && error.code === 'DRAFT_OWNER_MISMATCH');
+  assert.throws(() => saveLocalLogDraft(db, {
+    draftId: 'draft-n03', ownerKey: 'lawyer-a-id', scope: 'team', caseId: null,
+    date: '2026-12-24', content: '跨模式覆盖', expectedVersion: 1
+  }), (error: any) => error.statusCode === 409 && error.code === 'DRAFT_SCOPE_CONFLICT');
+  assert.throws(() => saveLocalLogDraft(db, {
+    draftId: 'draft-n03', ownerKey: 'lawyer-a-id', scope: 'private', caseId: 'case-other',
+    date: '2026-12-24', content: '跨案覆盖', expectedVersion: 1
+  }), (error: any) => error.statusCode === 409 && error.code === 'DRAFT_SCOPE_CONFLICT');
+  assert.equal(listLocalLogDrafts(db, 'lawyer-b-id', null).length, 0, '旧归属不明草稿不向另一身份开放');
+  assert.equal(getLocalLogDraft(db, 'draft-n03', 'lawyer-b-id'), null);
+
+  // 两名同名律师（显示名相同、稳定 ID 不同）各自草稿互不串写
+  const a = saveLocalLogDraft(db, {
+    draftId: 'draft-same-name-a', ownerKey: 'lawyer-1-id', scope: 'private', caseId: null,
+    date: '2026-12-24', content: '同名甲的第一份稿'
+  });
+  const b = saveLocalLogDraft(db, {
+    draftId: 'draft-same-name-b', ownerKey: 'lawyer-2-id', scope: 'private', caseId: null,
+    date: '2026-12-24', content: '同名乙的第一份稿'
+  });
+  assert.equal(a.ownerKey, 'lawyer-1-id');
+  assert.equal(b.ownerKey, 'lawyer-2-id');
+  assert.equal(listLocalLogDrafts(db, 'lawyer-1-id', null).find((item) => item.draftId === a.draftId)?.content, '同名甲的第一份稿');
+  assert.equal(listLocalLogDrafts(db, 'lawyer-2-id', null).find((item) => item.draftId === b.draftId)?.content, '同名乙的第一份稿');
   db.close();
 });

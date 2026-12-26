@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import {
   localDateString,
+  digestCollabContent,
   type TeamLogAction,
   type CaseLogUpdateInput,
   type CaseTodosLogsBatchOperation,
@@ -63,7 +64,11 @@ import { RemoteCollabError, queryRemoteOperation, remoteCollabRequest } from '..
 import { LocalLogVersionError, listDeletedLocalLogs, listLocalLogVersions, currentLocalLogRevision } from '../modules/teamCollab/localLogVersions.js';
 import {
   discardSubmittedLocalLogDraft,
+  LocalDraftError,
   ensureCollabLocalSchema,
+  saveLocalPendingIntent,
+  listLocalPendingIntents,
+  clearLocalPendingIntent,
   getLocalLogDraft,
   listLocalLogDrafts,
   listRemotePendingOperations,
@@ -94,7 +99,7 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     try {
       return await action();
     } catch (error) {
-      if (error instanceof CaseLogError || error instanceof RemoteCollabError || error instanceof LocalLogVersionError || error instanceof LogBackupError) {
+      if (error instanceof CaseLogError || error instanceof RemoteCollabError || error instanceof LocalLogVersionError || error instanceof LogBackupError || error instanceof LocalDraftError) {
         return reply.code(error.statusCode).send({
           error: error.message,
           ...(error.code ? { code: error.code } : {}),
@@ -131,7 +136,7 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     Body: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string };
   }>('/api/cases/:caseId/logs/:logId', async (req, reply) => {
     const rawBody = (req.body || {}) as { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string };
-    const body: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; localDirectConfirmed?: boolean } = {
+    const body: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string } = {
       ...(rawBody.expectedRevision !== undefined ? { expectedRevision: rawBody.expectedRevision } : {}),
       ...(rawBody.operationId ? { operationId: rawBody.operationId } : {}),
       ...(rawBody.confirmationId ? { confirmationId: rawBody.confirmationId } : {}),
@@ -148,12 +153,11 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
       if (existing.caseId !== req.params.caseId) {
         return reply.code(403).send({ code: 'CASE_SCOPE_VIOLATION', error: '禁止跨案删除其他案件的日志' });
       }
+      // 所见版本、操作号与主体/对象/版本绑定的一次性确认缺一不可；直连标识不能替代确认。
+      if (body.expectedRevision === undefined || !body.operationId) {
+        return reply.code(426).send({ code: 'VERSION_AND_OPERATION_REQUIRED', error: '删除必须携带所见版本和固定操作号，请刷新日志后重试' });
+      }
       if (currentLocalLogRevision(getDb(), req.params.logId) === 0) establishLocalLogBaseline(req.params.caseId, req.params.logId);
-      // 本机直连 UI 已弹窗二次确认：仅软删并保留版本，不再额外要求一次性确认令牌；
-      // 非直连 Agent/MCP 仍走审批单，远程协作仍要求版本 + 一次性确认。
-      if (userDirect) body.localDirectConfirmed = true;
-      body.expectedRevision ??= currentLocalLogRevision(getDb(), req.params.logId);
-      body.operationId ||= randomUUID();
     }
     const result = await withAgentApproval({
       tool: 'delete_case_log',
@@ -376,7 +380,7 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
       if (!preview || preview.logId !== req.params.logId || preview.caseId !== req.params.caseId) {
         throw new RemoteCollabError('恢复预览与案件或日志不一致', 403, 'PREVIEW_SCOPE_VIOLATION');
       }
-      const result = await restoreLogVersion(getDb(), req.body);
+      const result = await restoreLogVersion(getDb(), { ...req.body, logId: req.params.logId });
       caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'log_updated' });
       return result;
     })
@@ -654,6 +658,58 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     })
   );
 
+  // R04：本机私有未决意图清单（按主体、模式、工作区代次、案件、来源、意图与操作号隔离）。
+  app.get<{ Querystring: { ownerKey?: string; caseId?: string; sourceKind?: string; sourceId?: string } }>(
+    '/api/team-collab/pending-intents',
+    async (req) => {
+      const ownerKey = readRemoteCollabConfig()?.memberUuid || req.query.ownerKey || 'local:default';
+      return {
+        intents: listLocalPendingIntents(getDb(), ownerKey, {
+          ...(req.query.caseId ? { caseId: req.query.caseId } : {}),
+          ...(req.query.sourceKind ? { sourceKind: req.query.sourceKind } : {}),
+          ...(req.query.sourceId ? { sourceId: req.query.sourceId } : {})
+        })
+      };
+    }
+  );
+  app.post<{ Body: {
+    operationId?: string; ownerKey?: string; scope?: 'private' | 'team'; workspaceId?: string; epoch?: number;
+    caseId?: string; sourceKind?: string; sourceId?: string; intent?: string;
+    request?: unknown; state?: 'processing' | 'unknown';
+  } }>('/api/team-collab/pending-intents', async (req, reply) => writeCaseLogs(reply, async () => {
+    const config = readRemoteCollabConfig();
+    const ownerKey = config?.memberUuid || req.body?.ownerKey || 'local:default';
+    const operationId = String(req.body?.operationId || '').trim();
+    const caseId = String(req.body?.caseId || '').trim();
+    const sourceKind = String(req.body?.sourceKind || '').trim();
+    const sourceId = String(req.body?.sourceId || '').trim();
+    const intent = String(req.body?.intent || '').trim();
+    if (!operationId || !caseId || !sourceKind || !sourceId || !intent || req.body?.request === undefined) {
+      return reply.code(400).send({ error: '未决意图缺少操作号、案件、来源或请求内容', code: 'PENDING_INTENT_INVALID' });
+    }
+    const scope: 'private' | 'team' = req.body?.scope === 'team' ? 'team' : 'private';
+    const workspaceId = config?.workspaceId || String(req.body?.workspaceId || 'local');
+    const epoch = Number.isSafeInteger(Number(req.body?.epoch)) ? Number(req.body?.epoch) : 0;
+    const requestJson = JSON.stringify(req.body.request);
+    const requestFingerprint = digestCollabContent({
+      ownerKey, scope, workspaceId, epoch, caseId, sourceKind, sourceId, intent, request: req.body.request
+    });
+    const saved = saveLocalPendingIntent(getDb(), {
+      operationId, ownerKey, scope, workspaceId, epoch, caseId, sourceKind, sourceId, intent,
+      requestJson, requestFingerprint, state: req.body?.state === 'unknown' ? 'unknown' : 'processing'
+    });
+    return { intent: saved };
+  }));
+  app.delete<{ Params: { operationId: string }; Body?: { ownerKey?: string } }>(
+    '/api/team-collab/pending-intents/:operationId',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      const ownerKey = readRemoteCollabConfig()?.memberUuid || req.body?.ownerKey || 'local:default';
+      const cleared = clearLocalPendingIntent(getDb(), req.params.operationId, ownerKey);
+      if (!cleared) return reply.code(404).send({ code: 'PENDING_INTENT_NOT_FOUND', error: '未找到该主体可清理的未决意图' });
+      return { ok: true };
+    })
+  );
+
   app.get<{ Querystring: { ownerKey?: string; caseId?: string } }>('/api/team-collab/drafts', async (req) => {
     const ownerKey = readRemoteCollabConfig()?.memberUuid || req.query.ownerKey || 'local:default';
     return { drafts: listLocalLogDrafts(getDb(), ownerKey, req.query.caseId) };
@@ -667,6 +723,7 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
   app.put<{ Params: { draftId: string }; Body: {
     ownerKey?: string; scope: 'private' | 'team'; caseId: string | null; logId?: string;
     baseRevision?: number; date: string; content: string; expectedVersion?: number;
+    clientVisible?: boolean; operationId?: string;
   } }>('/api/team-collab/drafts/:draftId', async (req, reply) => writeCaseLogs(reply, async () => {
     const ownerKey = readRemoteCollabConfig()?.memberUuid || req.body.ownerKey || 'local:default';
     const draft = saveLocalLogDraft(getDb(), {
@@ -674,6 +731,8 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
       ...(req.body.logId ? { logId: req.body.logId } : {}),
       ...(req.body.baseRevision !== undefined ? { baseRevision: req.body.baseRevision } : {}),
       date: req.body.date, content: req.body.content,
+      ...(req.body.clientVisible === false ? { clientVisible: false } : {}),
+      ...(req.body.operationId ? { operationId: req.body.operationId } : {}),
       ...(req.body.expectedVersion !== undefined ? { expectedVersion: req.body.expectedVersion } : {})
     });
     return { draft };

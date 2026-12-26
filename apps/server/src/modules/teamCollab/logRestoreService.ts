@@ -8,7 +8,7 @@ import { portableCase } from './cases.js';
 import { verifiedBackupForRestore } from './logBackupRuntime.js';
 import { remoteCollabRequest, RemoteCollabError, submitRemoteOperation } from './remoteClient.js';
 import { createCollabJob, ensureCollabLocalSchema, writeCollabLocalTransaction } from './localStore.js';
-import { listLocalLogVersions, restoreLocalLogVersionInTx } from './localLogVersions.js';
+import { listLocalLogVersions, restoreLocalLogVersionInTx, LocalLogVersionError } from './localLogVersions.js';
 
 function requireConfig() {
   const config = readRemoteCollabConfig();
@@ -195,17 +195,71 @@ export async function restoreLogVersion(
   db: DatabaseSync,
   input: {
     previewId: string; operationId: string; sourceRevision: number; expectedRevision: number;
-    reason: string; confirmationId?: string;
+    reason: string; confirmationId?: string; logId?: string;
   }
 ): Promise<{ state: 'committed'; scope: 'private' | 'team'; operationId: string; revision?: number }> {
-  const existing = db.prepare('SELECT * FROM local_log_receipts WHERE operation_id=?').get(input.operationId) as
-    { revision: number } | undefined;
-  if (existing) return { state: 'committed', scope: 'private', operationId: input.operationId, revision: Number(existing.revision) };
   const { preview, ownerKey } = readPreview(db, input.previewId);
-  if (Date.parse(preview.expiresAt) <= Date.now()) throw new Error('回退预览已过期，请重新核对');
+  if (input.logId && input.logId !== preview.logId) {
+    throw new LocalLogVersionError('回退预览与日志不一致', 403, 'PREVIEW_SCOPE_VIOLATION');
+  }
   if (preview.sourceRevision !== input.sourceRevision || preview.expectedRevision !== input.expectedRevision) {
     throw new Error('提交版本与预览不一致');
   }
+  const action = preview.currentDeleted ? 'restore_deleted' : 'restore_version';
+  const reasonDigest = digestCollabContent({ reason: input.reason });
+  const requestFingerprint = digestCollabContent({
+    action,
+    ownerKey,
+    scope: preview.scope,
+    caseId: preview.caseId,
+    logId: preview.logId,
+    sourceRevision: preview.sourceRevision,
+    sourceDigest: preview.sourceDigest,
+    expectedRevision: preview.expectedRevision,
+    previewId: preview.previewId,
+    backupId: preview.backupId ?? null,
+    reasonDigest
+  });
+  if (collabMode() !== 'remote') {
+    const existing = db.prepare('SELECT log_id,revision,receipt_json FROM local_log_receipts WHERE operation_id=?')
+      .get(input.operationId) as { log_id: string; revision: number; receipt_json: string | null } | undefined;
+    if (existing) {
+      let receipt: Record<string, unknown> | null = null;
+      try { receipt = existing.receipt_json ? JSON.parse(existing.receipt_json) as Record<string, unknown> : null; } catch { receipt = null; }
+      const required = [
+        'action', 'ownerKey', 'scope', 'caseId', 'logId', 'sourceRevision', 'sourceDigest',
+        'expectedRevision', 'previewId', 'reasonDigest', 'requestFingerprint', 'resultRevision', 'resultDigest'
+      ];
+      if (!receipt || required.some((key) => !(key in receipt))) {
+        throw new LocalLogVersionError('旧回执信息不足，回退结果待核实，不能推断成功', 409, 'RECEIPT_UNVERIFIED');
+      }
+      const consistent = receipt.action === action &&
+        receipt.ownerKey === ownerKey &&
+        receipt.scope === preview.scope &&
+        (receipt.caseId ?? null) === (preview.caseId ?? null) &&
+        receipt.logId === preview.logId &&
+        existing.log_id === preview.logId &&
+        Number(receipt.sourceRevision) === preview.sourceRevision &&
+        receipt.sourceDigest === preview.sourceDigest &&
+        Number(receipt.expectedRevision) === preview.expectedRevision &&
+        receipt.previewId === preview.previewId &&
+        (receipt.backupId ?? null) === (preview.backupId ?? null) &&
+        receipt.reasonDigest === reasonDigest &&
+        receipt.requestFingerprint === requestFingerprint;
+      if (!consistent) {
+        throw new LocalLogVersionError('该操作号已用于另一回退请求或主体不一致，未返回成功回执', 409, 'OPERATION_CONFLICT');
+      }
+      const resultRevision = Number(receipt.resultRevision);
+      const resultRow = db.prepare('SELECT * FROM local_log_versions WHERE log_id=? AND revision=?')
+        .get(preview.logId, resultRevision) as { digest: string; deleted: number } | undefined;
+      if (!resultRow || resultRow.digest !== receipt.resultDigest || resultRow.deleted) {
+        throw new LocalLogVersionError('回退结果版回读不一致，结果待核实', 409, 'RECEIPT_UNVERIFIED');
+      }
+      return { state: 'committed', scope: 'private', operationId: input.operationId, revision: resultRevision };
+    }
+  }
+  // 首次执行才检查预览效期、授权、代次、所见版与确认；完全相同的成功请求先回放。
+  if (Date.parse(preview.expiresAt) <= Date.now()) throw new Error('回退预览已过期，请重新核对');
   if (collabMode() === 'remote') {
     const config = requireConfig();
     const state = db.prepare('SELECT epoch,authz_version FROM remote_sync_state WHERE instance_key=?')
@@ -241,6 +295,33 @@ export async function restoreLogVersion(
       ownerKey, operationId: input.operationId, sourceRevision: input.sourceRevision,
       expectedRevision: input.expectedRevision, reason: input.reason
     });
+    const committedAt = new Date().toISOString();
+    const receipt = {
+      operationId: input.operationId,
+      state: 'committed',
+      action,
+      ownerKey,
+      scope: preview.scope,
+      caseId: preview.caseId,
+      logId: preview.logId,
+      sourceRevision: preview.sourceRevision,
+      sourceDigest: preview.sourceDigest,
+      expectedRevision: preview.expectedRevision,
+      previewId: preview.previewId,
+      backupId: preview.backupId ?? null,
+      reasonDigest,
+      requestFingerprint,
+      resultRevision: version.revision,
+      resultDigest: version.digest,
+      committedAt
+    };
+    db.prepare('UPDATE local_log_receipts SET receipt_json=? WHERE operation_id=?')
+      .run(JSON.stringify(receipt), input.operationId);
+    const readBack = db.prepare('SELECT * FROM local_log_versions WHERE log_id=? AND revision=?')
+      .get(preview.logId, version.revision) as { digest: string; deleted: number } | undefined;
+    if (!readBack || readBack.digest !== version.digest || readBack.deleted) {
+      throw new LocalLogVersionError('回退结果版回读不一致，未标记完成', 409, 'RECEIPT_UNVERIFIED');
+    }
     return { state: 'committed' as const, scope: 'private' as const, operationId: input.operationId, revision: version.revision };
   });
 }

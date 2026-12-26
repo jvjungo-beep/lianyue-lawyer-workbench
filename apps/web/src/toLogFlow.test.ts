@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { api } from './api';
-import { formatDeadlineAsLogContent, interpretToLogLookup, isUnknownToLogError } from './toLogFlow';
+import { formatDeadlineAsLogContent, interpretToLogLookup, isUnknownToLogError, isPendingLockingError, readToLogPending, saveToLogPending, clearToLogPending } from './toLogFlow';
 
 test('转日志首次确认文案与后台一致，分步回执区分日志与办结', () => {
   assert.equal(
@@ -34,6 +34,47 @@ test('转日志首次确认文案与后台一致，分步回执区分日志与�
   assert.equal(isUnknownToLogError({ status: 503 }), true);
   assert.equal(isUnknownToLogError({ status: 409 }), false);
   assert.equal(isUnknownToLogError({ status: 400 }), false);
+  assert.equal(isPendingLockingError({ status: 401 }), true);
+  assert.equal(isPendingLockingError({ status: 403 }), true);
+  assert.equal(isPendingLockingError({ status: 503 }), true);
+  assert.equal(isPendingLockingError(new Error('network')), true);
+  assert.equal(isPendingLockingError({ status: 409 }), false);
+});
+
+test('R04 网页缓存按主体隔离、旧键不自动归属，存储失败可感知', () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const data = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => { data.set(key, String(value)); },
+    removeItem: (key: string) => { data.delete(key); },
+    clear: () => { data.clear(); },
+    key: (index: number) => Array.from(data.keys())[index] ?? null,
+    get length() { return data.size; }
+  };
+  (globalThis as { window?: unknown }).window = { localStorage: storage };
+  try {
+    // 旧版无主体键的缓存不自动归属给当前身份
+    data.set('litigation.toLog.pending.v2', JSON.stringify({
+      'case-1:dl-1': { operationId: 'legacy-op', request: { date: '2026-12-24', content: '旧缓存', completeDeadline: true, authorId: null, expectedUpdatedAt: '', intent: 'default' }, state: 'unknown', createdAt: '' }
+    }));
+    assert.equal(readToLogPending('lawyer-a', 'case-1', 'dl-1'), null);
+    const record = {
+      operationId: 'op-a', ownerKey: 'lawyer-a',
+      request: { date: '2026-12-24', content: '甲稿', completeDeadline: true, authorId: 'lawyer-a', expectedUpdatedAt: 'v1', intent: 'default' as const },
+      state: 'unknown' as const, createdAt: '2026-12-24T00:00:00.000Z'
+    };
+    assert.equal(saveToLogPending('lawyer-a', 'case-1', 'dl-1', record), true);
+    assert.equal(readToLogPending('lawyer-a', 'case-1', 'dl-1')?.operationId, 'op-a');
+    assert.equal(readToLogPending('lawyer-b', 'case-1', 'dl-1'), null, '另一主体不能读甲缓存');
+    assert.equal(clearToLogPending('lawyer-b', 'case-1', 'dl-1'), true);
+    assert.equal(readToLogPending('lawyer-a', 'case-1', 'dl-1')?.operationId, 'op-a', '另一主体不能清甲缓存');
+    storage.setItem = () => { throw new Error('QuotaExceeded'); };
+    assert.equal(saveToLogPending('lawyer-a', 'case-2', 'dl-2', { ...record, operationId: 'op-full' }), false);
+  } finally {
+    if (originalWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = originalWindow;
+  }
 });
 
 test('转日志请求原样提交操作号、所见版本、日期、正文、署名与是否办结', async () => {
@@ -87,6 +128,13 @@ test('界面提供首次确认、结果未知只核对与另记一条入口', ()
   assert.match(dialog, /发送结果待核实/);
   assert.match(dialog, /存在未决请求：请先点「核对结果」/);
   assert.match(dialog, /Boolean\(pending\)/);
+  assert.match(dialog, /api\.listPendingIntents\b/);
+  assert.match(dialog, /api\.savePendingIntent\b/);
+  assert.match(dialog, /api\.clearPendingIntent\b/);
+  assert.match(dialog, /未决状态无法保存到本机私有层/);
+  assert.match(dialog, /复制当前输入/);
+  assert.match(dialog, /权限不足或已撤权/);
+  assert.match(dialog, /pending\.ownerKey/);
   assert.doesNotMatch(dialog, /重试原请求/);
 
   const view = fs.readFileSync(new URL('./components/CaseTodosView.tsx', import.meta.url), 'utf8');

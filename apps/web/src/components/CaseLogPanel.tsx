@@ -59,6 +59,8 @@ interface EditorSnapshot {
   baseRevision?: number;
   date: string;
   content: string;
+  clientVisible?: boolean;
+  operationId?: string;
 }
 
 interface ConflictView {
@@ -72,7 +74,7 @@ interface ConflictView {
 
 interface DeleteConfirmation {
   logId: string;
-  expectedRevision?: number;
+  expectedRevision: number;
   operationId: string;
   date: string;
   content: string;
@@ -173,6 +175,7 @@ export function CaseLogPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDate, setEditDate] = useState('');
   const [editContent, setEditContent] = useState('');
+  const [editInternalOnly, setEditInternalOnly] = useState(false);
   const [editBaseRevision, setEditBaseRevision] = useState<number | undefined>(undefined);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [revisionLoadingId, setRevisionLoadingId] = useState<string | null>(null);
@@ -213,11 +216,15 @@ export function CaseLogPanel({
   const newEditorKey = `${caseId}:${ownerKey}:new`;
   const editEditorKey = `${caseId}:${ownerKey}:${editingId || ''}`;
   editorSnapshots.current.set(newEditorKey, {
-    caseId, ownerKey, scope, date, content
+    caseId, ownerKey, scope, date, content,
+    ...(internalOnly ? { clientVisible: false } : {}),
+    ...(newSubmission.current?.operationId ? { operationId: newSubmission.current.operationId } : {})
   });
   if (editingId && ownerKey) {
     editorSnapshots.current.set(editEditorKey, {
-      caseId, ownerKey, scope, logId: editingId, baseRevision: editBaseRevision, date: editDate, content: editContent
+      caseId, ownerKey, scope, logId: editingId, baseRevision: editBaseRevision, date: editDate, content: editContent,
+      ...(!remote && editInternalOnly ? { clientVisible: false } : {}),
+      ...(editSubmissions.current[editingId]?.operationId ? { operationId: editSubmissions.current[editingId].operationId } : {})
     });
   }
 
@@ -232,7 +239,9 @@ export function CaseLogPanel({
       && draft.content === snapshot.content
       && draft.date === snapshot.date
       && draft.scope === snapshot.scope
-      && draft.baseRevision === snapshot.baseRevision);
+      && draft.baseRevision === snapshot.baseRevision
+      && (draft.clientVisible === false) === (snapshot.clientVisible === false)
+      && (draft.operationId || '') === (snapshot.operationId || ''));
     if (exact(draftsRef.current.get(draftId))) return draftsRef.current.get(draftId);
     const previous = draftChains.current.get(draftId) || Promise.resolve(undefined);
     const next = previous.catch(() => undefined).then(async () => {
@@ -246,6 +255,8 @@ export function CaseLogPanel({
         ...(snapshot.baseRevision !== undefined ? { baseRevision: snapshot.baseRevision } : {}),
         date: snapshot.date,
         content: snapshot.content,
+        ...(snapshot.clientVisible === false ? { clientVisible: false } : {}),
+        ...(snapshot.operationId ? { operationId: snapshot.operationId } : {}),
         ...(existing ? { expectedVersion: existing.version } : {})
       });
       draftsRef.current.set(draftId, result.draft);
@@ -282,7 +293,7 @@ export function CaseLogPanel({
       }
     }, 2000);
     return () => window.clearTimeout(timer);
-  }, [caseId, ownerKey, scope, date, content, editingId, editDate, editContent, editBaseRevision, author, visible, newEditorKey, editEditorKey, saveDraftSafely]);
+  }, [caseId, ownerKey, scope, date, content, internalOnly, editingId, editDate, editContent, editInternalOnly, editBaseRevision, author, visible, newEditorKey, editEditorKey, saveDraftSafely]);
 
   // 切案、切换署名或卸载时立即保全旧编辑上下文，不能把旧案正文写进新案。
   useEffect(() => {
@@ -345,6 +356,8 @@ export function CaseLogPanel({
     draftsRef.current.clear();
     setContent('');
     setDate(localDateString());
+    setInternalOnly(false);
+    setEditInternalOnly(false);
     setSaved(false);
     setDraftError('');
     newSubmission.current = null;
@@ -373,7 +386,24 @@ export function CaseLogPanel({
       if (restored) {
         setContent((current) => current === initialNewContent ? restored.content : current);
         setDate((current) => current === initialNewDate ? restored.date : current);
+        setInternalOnly(restored.clientVisible === false);
         setComposerExpanded(true);
+        // 提交前已冻结的操作号随草稿恢复为待核实，重开不丢号、不盲目重发。
+        if (restored.operationId && author && !newSubmission.current) {
+          const restoredOperation: LogOperationInput = {
+            date: restored.date,
+            content: restored.content,
+            authorId: author.id,
+            operationId: restored.operationId,
+            ...(restored.clientVisible === false ? { clientVisible: false } : {})
+          };
+          newSubmission.current = restoredOperation;
+          pendingOperations.current[restored.operationId] = {
+            kind: 'create', caseId, operation: restoredOperation, scope,
+            draftId: restored.draftId, draftVersion: restored.version
+          };
+          setPendingStates((current) => ({ ...current, [restored.operationId!]: 'unknown' }));
+        }
       }
     }).catch((err) => {
       if (seq === draftLoadSeq.current) setDraftError(`本机草稿读取失败：${errorText(err)}`);
@@ -408,7 +438,8 @@ export function CaseLogPanel({
       draftId: pending.draftId,
       draftVersion: pending.draftVersion,
       date: pending.operation.date,
-      content: pending.operation.content
+      content: pending.operation.content,
+      clientVisible: pending.operation.clientVisible
     }, latest)) return true; // 已有更新版或新稿，绝不能由迟响应清理。
     const result = await api.discardLogDraft(pending.draftId, {
       ownerKey: latest?.ownerKey || pending.operation.authorId,
@@ -479,6 +510,7 @@ export function CaseLogPanel({
     if (pending.kind === 'update' && pending.logId === editingId && activeCaseRef.current === pending.caseId
       && latestEditEditor?.content === pending.operation.content && latestEditEditor.date === pending.operation.date && !cleanupError) {
       setEditingId(null);
+      setEditInternalOnly(false);
       delete editSubmissions.current[pending.logId];
     }
     setConflict((current) => current?.draft.operationId === pending.operation.operationId ? null : current);
@@ -539,7 +571,7 @@ export function CaseLogPanel({
   }
 
   async function handleWriteFailure(pending: PendingLogOperation, err: unknown) {
-    if (pending.kind === 'update' && readRevisionConflict(err)) {
+    if ((pending.kind === 'update' || pending.kind === 'delete') && readRevisionConflict(err)) {
       await presentConflict(pending, err);
       return;
     }
@@ -592,12 +624,23 @@ export function CaseLogPanel({
       authorId: author.id,
       ...(internalOnly ? { clientVisible: false } : {})
     }, () => newLogOperationId('create'));
-    if (pendingBlocks(operation, date, raw)) {
-      setError('相同内容已有操作待核实，请先按原操作号回查；新输入会作为新草稿和新操作处理。');
+    const sameContentPending = Object.values(pendingOperations.current).some((pending) =>
+      pending.kind === 'create' &&
+      pending.caseId === caseId &&
+      pending.operation.date === date &&
+      pending.operation.content === raw &&
+      pendingStates[pending.operation.operationId] !== 'not_found' &&
+      pendingStates[pending.operation.operationId] !== 'rejected');
+    if (pendingBlocks(operation, date, raw) || sameContentPending) {
+      setError('相同内容已有操作待核实，请先按原操作号回查；不要重复提交相同内容。');
       return;
     }
     newSubmission.current = operation;
-    const snapshot: EditorSnapshot = { caseId, ownerKey, scope, date, content: raw };
+    const snapshot: EditorSnapshot = {
+      caseId, ownerKey, scope, date, content: raw,
+      ...(internalOnly ? { clientVisible: false } : {}),
+      operationId: operation.operationId
+    };
     setSaving(true);
     setError('');
     setSaved(false);
@@ -648,6 +691,7 @@ export function CaseLogPanel({
     setEditingId(entry.id);
     setEditDate(draft?.date ?? entry.date);
     setEditContent(draft?.content ?? entry.content);
+    setEditInternalOnly(draft && draft.clientVisible !== undefined ? draft.clientVisible === false : entry.clientVisible === false);
     setEditBaseRevision(draft?.baseRevision ?? entry.revision);
     setError('');
     if (entry.revision === undefined) {
@@ -666,9 +710,10 @@ export function CaseLogPanel({
     const raw = editContent;
     if (!target || !raw.trim() || !editDate || !author || editBaseRevision === undefined || updatingId || teamWriteDisabled) return;
     const previous = editSubmissions.current[logId];
+    const purpose = !remote ? { clientVisible: editInternalOnly ? false : true } : {};
     const operation = previous && previous.expectedRevision === editBaseRevision
-      ? reuseLogOperation(previous, { date: editDate, content: raw, authorId: author.id }, () => newLogOperationId('update'))
-      : { date: editDate, content: raw, authorId: author.id, operationId: newLogOperationId('update'), expectedRevision: editBaseRevision };
+      ? reuseLogOperation(previous, { date: editDate, content: raw, authorId: author.id, ...purpose }, () => newLogOperationId('update'))
+      : { date: editDate, content: raw, authorId: author.id, operationId: newLogOperationId('update'), expectedRevision: editBaseRevision, ...purpose };
     const fixed = { ...operation, expectedRevision: editBaseRevision };
     editSubmissions.current[logId] = fixed;
     if (pendingBlocks(fixed, editDate, raw)) {
@@ -676,7 +721,9 @@ export function CaseLogPanel({
       return;
     }
     const snapshot: EditorSnapshot = {
-      caseId, ownerKey, scope, logId, baseRevision: editBaseRevision, date: editDate, content: raw
+      caseId, ownerKey, scope, logId, baseRevision: editBaseRevision, date: editDate, content: raw,
+      ...(!remote && editInternalOnly ? { clientVisible: false } : {}),
+      operationId: fixed.operationId
     };
     setUpdatingId(logId);
     setError('');
@@ -694,6 +741,7 @@ export function CaseLogPanel({
         content: fixed.content,
         expectedRevision: editBaseRevision,
         operationId: fixed.operationId,
+        ...(!remote ? { clientVisible: editInternalOnly } : {}),
         scope
       });
       const log = 'log' in result ? result.log : undefined;
@@ -712,18 +760,15 @@ export function CaseLogPanel({
     setConflict(null);
     setError('');
     try {
-      // 远程协作必须固定所见版本；本机单人软删由服务端在点击时取当前版，保留版本历史可从「已删除」恢复。
-      let revision = entry.revision;
-      if (remote) {
-        revision = await ensureRevision(entry);
-        if (revision === undefined) throw new Error('历史接口未返回当前版本');
-      }
+      // 列表应带所见版本；缺失时先读取当前版本，删除确认固定该版本，旧窗口不得覆盖新版。
+      const revision = await ensureRevision(entry);
+      if (revision === undefined) throw new Error('历史接口未返回当前版本');
       const existing = deleteConfirmation?.logId === entry.id && deleteConfirmation.expectedRevision === revision
         ? deleteConfirmation
         : null;
       setDeleteConfirmation(existing || {
         logId: entry.id,
-        ...(revision !== undefined ? { expectedRevision: revision } : {}),
+        expectedRevision: revision,
         operationId: newLogOperationId('delete'),
         date: entry.date,
         content: entry.content
@@ -752,14 +797,13 @@ export function CaseLogPanel({
     const existingPending = pendingOperations.current[fixed.operationId];
     const pending: PendingLogOperation = existingPending || {
       kind: 'delete', caseId, logId: fixed.logId, operation,
-      ...(fixed.expectedRevision !== undefined ? { expectedRevision: fixed.expectedRevision } : {}), scope,
+      expectedRevision: fixed.expectedRevision, scope,
       draftId: caseLogDraftId(ownerKey, caseId, fixed.logId),
       reason: deleteReason
     };
     registerPending(pending);
     try {
-      if (remote && !pending.confirmationId) {
-        if (fixed.expectedRevision === undefined) throw new Error('远程删除缺少所见版本，请刷新日志后重试');
+      if (!pending.confirmationId) {
         const confirmed = await api.createCollabConfirmation({
           operationId: fixed.operationId,
           reason: deleteReason || '用户在日志面板二次确认删除所见版本',
@@ -771,9 +815,9 @@ export function CaseLogPanel({
         pending.confirmationId = confirmed.confirmation.confirmationId;
       }
       const result = await api.deleteCaseLog(caseId, fixed.logId, {
-        ...(fixed.expectedRevision !== undefined ? { expectedRevision: fixed.expectedRevision } : {}),
+        expectedRevision: fixed.expectedRevision,
         operationId: fixed.operationId,
-        ...(pending.confirmationId ? { confirmationId: pending.confirmationId } : {}),
+        confirmationId: pending.confirmationId,
         ...(pending.reason ? { reason: pending.reason } : {})
       });
       await completePending(pending, undefined, 'revision' in result ? result.revision : undefined);
@@ -970,6 +1014,12 @@ export function CaseLogPanel({
             {isEditing ? <div className="space-y-2">
               <div className="flex items-center justify-between gap-2"><label className="flex items-center gap-2 text-[11px] text-slate-600">日期<input type="date" aria-label="修改日志日期" value={editDate} onChange={(event) => setEditDate(event.target.value)} className="field-control px-2 py-1 text-xs" /></label><span className="text-[10px] text-slate-400">打开时版本：{editBaseRevision ?? '正在核实'}{editDraft ? ` · 本机草稿 v${editDraft.version}` : ''}</span></div>
               <textarea aria-label="修改日志正文" rows={3} value={editContent} onChange={(event) => setEditContent(event.target.value)} className="field-control w-full px-2.5 py-1.5 text-xs" />
+              {!remote && (
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
+                  <input type="checkbox" checked={editInternalOnly} onChange={(event) => setEditInternalOnly(event.target.checked)} className="accent-[#b42343]" />
+                  <span>不可对客（内部记录，导出客户版时排除）</span>
+                </label>
+              )}
               <div className="flex justify-end gap-1.5"><button type="button" onClick={() => setEditingId(null)} className="btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer"><X className="h-3 w-3" />取消</button><button type="button" disabled={updatingId === entry.id || revisionLoadingId === entry.id || !editContent.trim() || !editDate || editBaseRevision === undefined || teamWriteDisabled || editPending} onClick={() => void saveEdit(entry.id)} className="brand-primary flex items-center gap-1 px-2.5 py-1 text-[11px] text-white disabled:opacity-50 cursor-pointer"><Check className="h-3 w-3" />{updatingId === entry.id ? '保存中…' : editPending ? '待核实' : '保存修改'}</button></div>
             </div> : <>
               <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex min-w-0 flex-wrap items-center gap-2"><time dateTime={entry.date} className="font-medium text-slate-600">{entry.date}</time><span className="text-slate-400">{entry.authorName || '未署名'}</span>{entry.revision !== undefined && <span className="text-[10px] text-slate-400">v{entry.revision}</span>}
@@ -985,7 +1035,7 @@ export function CaseLogPanel({
               <div className="flex items-center gap-1"><button type="button" onClick={() => setHistoryTarget({ log: entry })} title="版本历史" aria-label={`版本历史 ${entry.date}`} className="rounded border border-slate-200 p-1 text-slate-400 hover:bg-slate-50 hover:text-slate-700 cursor-pointer"><History className="h-3 w-3" /></button>{writable && <><button type="button" onClick={() => void openEdit(entry)} title="编辑该条日志" aria-label={`编辑日志 ${entry.date}`} className="rounded border border-slate-200 p-1 text-slate-400 hover:bg-slate-50 hover:text-slate-700 cursor-pointer"><Pencil className="h-3 w-3" /></button><button type="button" disabled={revisionLoadingId === entry.id} onClick={() => void beginDelete(entry)} title="删除该条日志" aria-label={`删除日志 ${entry.date}`} className="rounded border border-slate-200 p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"><Trash2 className="h-3 w-3" /></button></>}</div></div>
               <p className="mt-1.5 whitespace-pre-wrap break-words leading-relaxed text-slate-800">{entry.content}</p>
               {entryDraft && !isEditing && <button type="button" onClick={() => void openEdit(entry)} className="mt-1 text-[11px] text-blue-700 underline cursor-pointer">继续本机草稿（基于第 {entryDraft.baseRevision ?? '未知'} 版）</button>}
-              {isConfirmingDelete && deleteConfirmation && <div className="mt-2.5 space-y-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px]"><span className="text-rose-800">{caseLogDeleteNotice(!remote && view.shared.includes(entry.id))} {deleteConfirmation.expectedRevision !== undefined ? `固定所见第 ${deleteConfirmation.expectedRevision} 版，` : ''}操作号 {deleteConfirmation.operationId}。</span><textarea aria-label="删除原因" rows={1} value={deleteReason} disabled={Boolean(pendingOperations.current[deleteConfirmation.operationId])} onChange={(event) => setDeleteReason(event.target.value)} placeholder="删除原因（可选，提交后固定）" className="field-control w-full bg-white px-2 py-1" /><div className="flex justify-end gap-1.5"><button type="button" disabled={deletingId === entry.id} onClick={() => setDeleteConfirmation(null)} className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-600 cursor-pointer">取消</button><button type="button" disabled={deletingId === entry.id || Boolean(pending && pendingStates[pending.operation.operationId] !== 'not_found')} onClick={() => void executeDelete()} className="rounded bg-rose-700 px-2 py-0.5 font-medium text-white disabled:opacity-50 cursor-pointer">{deletingId === entry.id ? '删除中…' : '确认删除所见版本'}</button></div></div>}
+              {isConfirmingDelete && deleteConfirmation && <div className="mt-2.5 space-y-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px]"><span className="text-rose-800">{caseLogDeleteNotice(!remote && view.shared.includes(entry.id))} 固定所见第 {deleteConfirmation.expectedRevision} 版，操作号 {deleteConfirmation.operationId}。</span><textarea aria-label="删除原因" rows={1} value={deleteReason} disabled={Boolean(pendingOperations.current[deleteConfirmation.operationId])} onChange={(event) => setDeleteReason(event.target.value)} placeholder="删除原因（可选，提交后固定）" className="field-control w-full bg-white px-2 py-1" /><div className="flex justify-end gap-1.5"><button type="button" disabled={deletingId === entry.id} onClick={() => setDeleteConfirmation(null)} className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-600 cursor-pointer">取消</button><button type="button" disabled={deletingId === entry.id || Boolean(pending && pendingStates[pending.operation.operationId] !== 'not_found')} onClick={() => void executeDelete()} className="rounded bg-rose-700 px-2 py-0.5 font-medium text-white disabled:opacity-50 cursor-pointer">{deletingId === entry.id ? '删除中…' : '确认删除所见版本'}</button></div></div>}
             </>}
           </article>;
         })}

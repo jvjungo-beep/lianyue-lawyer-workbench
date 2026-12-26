@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type {
@@ -207,4 +208,16 @@ test('验包 ID 只绑定明确案件范围，不保存正文路径或凭据', (
   assert.equal(stored.includes('正文'), false);
   assert.equal(stored.includes('/private/'), false);
   assert.equal(stored.includes('password'), false);
+});
+
+test('N04 手写日志草稿保存内部标志与提交号，切换/重开恢复', () => {
+  const panel = fs.readFileSync(new URL('./components/CaseLogPanel.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /clientVisible: false/);
+  assert.match(panel, /restored\.clientVisible === false/);
+  assert.match(panel, /operationId: operation\.operationId/);
+  assert.match(panel, /operationId\?: string/);
+  assert.match(panel, /saveLogDraft\(draftId,[\s\S]{0,500}operationId/);
+  assert.match(panel, /改用途|不可对客（内部记录，导出客户版时排除）/);
+  const recovery = fs.readFileSync(new URL('./caseLogRecovery.ts', import.meta.url), 'utf8');
+  assert.match(recovery, /\(submitted\.clientVisible === false\) === \(latest\.clientVisible === false\)/);
 });

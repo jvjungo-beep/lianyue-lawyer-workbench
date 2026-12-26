@@ -4,12 +4,23 @@ import type {
   CollabOperationState,
   CollabScope,
   LocalLogDraft,
+  LocalPendingIntentRecord,
   RemotePendingOperation
 } from '@litigation/shared';
 import { digestCollabContent } from '@litigation/shared';
 import { createConsistentSqliteBackup } from '../../dbMigrations.js';
 
 let schemaDatabases = new WeakSet<DatabaseSync>();
+
+export class LocalDraftError extends Error {
+  constructor(
+    message: string,
+    readonly statusCode: 400 | 403 | 409 = 409,
+    readonly code?: string
+  ) {
+    super(message);
+  }
+}
 
 export function ensureCollabLocalSchema(db: DatabaseSync, options: { skipBackup?: boolean } = {}): void {
   if (schemaDatabases.has(db)) return;
@@ -22,17 +33,21 @@ export function ensureCollabLocalSchema(db: DatabaseSync, options: { skipBackup?
     : [];
   const preCrossCols = preColumns('collab_cross_system_operations');
   const preCaseLogCols = preColumns('case_logs');
+  const preDraftCols = preColumns('local_log_drafts');
   const collabTables = [
     'local_log_drafts', 'remote_pending_operations', 'remote_sync_state', 'remote_sync_events',
     'remote_log_cache', 'remote_todo_cache', 'remote_daily_item_receipts', 'local_log_versions',
     'local_log_receipts', 'collab_jobs', 'collab_confirmations', 'collab_cross_system_operations',
-    'collab_cross_system_receipts'
+    'collab_cross_system_receipts', 'local_pending_intents'
   ];
   const missingCollabTable = collabTables.some((name) => !preTables.includes(name));
   const missingCrossCols = preCrossCols.length > 0
     && ['case_id', 'deadline_id', 'author_id', 'intent', 'workspace_key'].some((name) => !preCrossCols.includes(name));
   const missingCaseLogDeleteCol = preCaseLogCols.length > 0 && !preCaseLogCols.includes('local_deleted_revision');
-  const willMigrate = missingCollabTable || missingCrossCols || missingCaseLogDeleteCol;
+  const missingDraftPurposeCols = preDraftCols.length > 0 && (
+    !preDraftCols.includes('client_visible') || !preDraftCols.includes('operation_id')
+  );
+  const willMigrate = missingCollabTable || missingCrossCols || missingCaseLogDeleteCol || missingDraftPurposeCols;
   // 在任何 DDL/ALTER 之前，按真实数据库路径判定并生成可回读备份；备份失败即中止结构升级。
   if (willMigrate && !options.skipBackup && mainFile && mainFile !== ':memory:') {
     const hasExistingData = preTables.filter((name) => name !== 'schema_migrations').some((name) => {
@@ -64,11 +79,32 @@ export function ensureCollabLocalSchema(db: DatabaseSync, options: { skipBackup?
       base_revision INTEGER,
       log_date TEXT NOT NULL,
       content TEXT NOT NULL,
+      client_visible INTEGER,
+      operation_id TEXT,
       version INTEGER NOT NULL CHECK(version >= 1),
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_local_log_drafts_owner_case
       ON local_log_drafts(owner_key, scope, case_id, log_id, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS local_pending_intents (
+      operation_id TEXT PRIMARY KEY,
+      owner_key TEXT NOT NULL,
+      scope TEXT NOT NULL CHECK(scope IN ('private','team')),
+      workspace_id TEXT NOT NULL DEFAULT 'local',
+      epoch INTEGER NOT NULL DEFAULT 0,
+      case_id TEXT NOT NULL,
+      source_kind TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      intent TEXT NOT NULL,
+      request_json TEXT NOT NULL,
+      request_fingerprint TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('processing','unknown')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_local_pending_intents_owner_case
+      ON local_pending_intents(owner_key, case_id, source_kind, source_id, updated_at DESC);
 
     CREATE TABLE IF NOT EXISTS remote_pending_operations (
       operation_id TEXT PRIMARY KEY,
@@ -277,6 +313,9 @@ export function ensureCollabLocalSchema(db: DatabaseSync, options: { skipBackup?
     }
   }
   if (ownsTransaction) db.exec('COMMIT');
+  const draftColumnsNow = (db.prepare('PRAGMA table_info(local_log_drafts)').all() as Array<{ name: string }>).map((col) => col.name);
+  if (!draftColumnsNow.includes('client_visible')) db.exec('ALTER TABLE local_log_drafts ADD COLUMN client_visible INTEGER');
+  if (!draftColumnsNow.includes('operation_id')) db.exec('ALTER TABLE local_log_drafts ADD COLUMN operation_id TEXT');
   schemaDatabases.add(db);
   } catch (error) {
     if (ownsTransaction) {
@@ -316,6 +355,8 @@ interface DraftRow {
   base_revision: number | null;
   log_date: string;
   content: string;
+  client_visible?: number | null;
+  operation_id?: string | null;
   version: number;
   updated_at: string;
 }
@@ -330,6 +371,8 @@ function draftFromRow(row: DraftRow): LocalLogDraft {
     ...(row.base_revision !== null ? { baseRevision: Number(row.base_revision) } : {}),
     date: row.log_date,
     content: row.content,
+    ...(row.client_visible === 0 ? { clientVisible: false } : {}),
+    ...(row.operation_id ? { operationId: row.operation_id } : {}),
     version: Number(row.version),
     updatedAt: row.updated_at
   };
@@ -342,22 +385,47 @@ export function saveLocalLogDraft(
   if (!input.draftId || !input.ownerKey || !input.content.trim()) throw new Error('草稿标识、归属人和正文不能为空');
   return writeCollabLocalTransaction(db, () => {
     const existing = db.prepare('SELECT * FROM local_log_drafts WHERE draft_id=?').get(input.draftId) as DraftRow | undefined;
-    if (existing && existing.owner_key !== input.ownerKey) throw new Error('不能改写其他成员草稿');
-    if (existing && input.expectedVersion !== undefined && Number(existing.version) !== input.expectedVersion) {
-      throw new Error('草稿已在其他窗口更新，请先核对');
+    if (existing) {
+      if (existing.owner_key !== input.ownerKey) {
+        throw new LocalDraftError('不能改写其他成员草稿', 403, 'DRAFT_OWNER_MISMATCH');
+      }
+      if (existing.scope !== input.scope || (existing.case_id ?? null) !== (input.caseId ?? null)
+        || (existing.log_id ?? null) !== (input.logId ?? null)) {
+        throw new LocalDraftError('草稿归属的范围、案件或编辑实例不一致，未覆盖原稿', 409, 'DRAFT_SCOPE_CONFLICT');
+      }
+      if (input.expectedVersion === undefined) {
+        throw new LocalDraftError('更新本机草稿必须携带所见版本 expectedVersion', 409, 'DRAFT_VERSION_REQUIRED');
+      }
+      if (Number(existing.version) !== input.expectedVersion) {
+        throw new LocalDraftError('草稿已在其他窗口或成员更新，请先核对', 409, 'DRAFT_VERSION_CONFLICT');
+      }
+    } else if (input.expectedVersion !== undefined && input.expectedVersion !== 0) {
+      throw new LocalDraftError('草稿不存在或已被清理，请重新读取', 409, 'DRAFT_NOT_FOUND');
     }
     const next: LocalLogDraft = {
       ...input,
       version: existing ? Number(existing.version) + 1 : 1,
       updatedAt: input.now || new Date().toISOString()
     };
-    db.prepare(`INSERT INTO local_log_drafts
-      (draft_id,owner_key,scope,case_id,log_id,base_revision,log_date,content,version,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(draft_id) DO UPDATE SET log_date=excluded.log_date,content=excluded.content,
-        base_revision=excluded.base_revision,version=excluded.version,updated_at=excluded.updated_at`)
-      .run(next.draftId, next.ownerKey, next.scope, next.caseId, next.logId ?? null,
-        next.baseRevision ?? null, next.date, next.content, next.version, next.updatedAt);
+    if (existing) {
+      const result = db.prepare(`UPDATE local_log_drafts SET
+        log_date=?,content=?,base_revision=?,client_visible=?,operation_id=?,version=?,updated_at=?
+        WHERE draft_id=? AND owner_key=? AND scope=? AND version=?`)
+        .run(next.date, next.content, next.baseRevision ?? null,
+          next.clientVisible === false ? 0 : null, next.operationId ?? null,
+          next.version, next.updatedAt, next.draftId, next.ownerKey, next.scope, input.expectedVersion ?? -1);
+      if (Number(result.changes) !== 1) {
+        throw new LocalDraftError('草稿已在其他窗口或成员更新，请先核对', 409, 'DRAFT_VERSION_CONFLICT');
+      }
+    } else {
+      db.prepare(`INSERT INTO local_log_drafts
+        (draft_id,owner_key,scope,case_id,log_id,base_revision,log_date,content,client_visible,operation_id,version,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(next.draftId, next.ownerKey, next.scope, next.caseId, next.logId ?? null,
+          next.baseRevision ?? null, next.date, next.content,
+          next.clientVisible === false ? 0 : null, next.operationId ?? null,
+          next.version, next.updatedAt);
+    }
     return next;
   });
 }
@@ -512,6 +580,114 @@ export function listRemotePendingOperations(db: DatabaseSync, ownerKey: string):
   const rows = db.prepare(`SELECT * FROM remote_pending_operations WHERE owner_key=?
     ORDER BY CASE state WHEN 'unknown' THEN 0 WHEN 'sent' THEN 1 WHEN 'pending' THEN 2 ELSE 3 END, updated_at DESC`).all(ownerKey);
   return (rows as unknown as PendingRow[]).map(pendingFromRow);
+}
+
+interface PendingIntentRow {
+  operation_id: string;
+  owner_key: string;
+  scope: CollabScope;
+  workspace_id: string;
+  epoch: number;
+  case_id: string;
+  source_kind: string;
+  source_id: string;
+  intent: string;
+  request_json: string;
+  request_fingerprint: string;
+  state: 'processing' | 'unknown';
+  created_at: string;
+  updated_at: string;
+}
+
+function pendingIntentFromRow(row: PendingIntentRow): LocalPendingIntentRecord {
+  return {
+    operationId: row.operation_id,
+    ownerKey: row.owner_key,
+    scope: row.scope,
+    workspaceId: row.workspace_id,
+    epoch: Number(row.epoch),
+    caseId: row.case_id,
+    sourceKind: row.source_kind,
+    sourceId: row.source_id,
+    intent: row.intent,
+    requestJson: row.request_json,
+    requestFingerprint: row.request_fingerprint,
+    state: row.state,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+export function saveLocalPendingIntent(
+  db: DatabaseSync,
+  input: Omit<LocalPendingIntentRecord, 'createdAt' | 'updatedAt'> & { now?: string }
+): LocalPendingIntentRecord {
+  if (!input.operationId || !input.ownerKey || !input.caseId || !input.sourceKind || !input.sourceId || !input.requestJson) {
+    throw new LocalDraftError('未决意图参数不完整', 400, 'PENDING_INTENT_INVALID');
+  }
+  return writeCollabLocalTransaction(db, () => {
+    const existing = db.prepare('SELECT * FROM local_pending_intents WHERE operation_id=?')
+      .get(input.operationId) as PendingIntentRow | undefined;
+    const now = input.now || new Date().toISOString();
+    if (existing) {
+      const sameRequest = existing.owner_key === input.ownerKey &&
+        existing.scope === input.scope &&
+        existing.workspace_id === input.workspaceId &&
+        Number(existing.epoch) === Number(input.epoch) &&
+        existing.case_id === input.caseId &&
+        existing.source_kind === input.sourceKind &&
+        existing.source_id === input.sourceId &&
+        existing.intent === input.intent &&
+        existing.request_fingerprint === input.requestFingerprint;
+      if (!sameRequest) {
+        throw new LocalDraftError('同一操作号已用于不同未决意图或主体不一致', 409, 'PENDING_OPERATION_CONFLICT');
+      }
+      if (input.state !== existing.state) {
+        db.prepare('UPDATE local_pending_intents SET state=?,updated_at=? WHERE operation_id=? AND owner_key=?')
+          .run(input.state, now, input.operationId, input.ownerKey);
+      }
+      const updated = db.prepare('SELECT * FROM local_pending_intents WHERE operation_id=?').get(input.operationId) as unknown as PendingIntentRow;
+      return pendingIntentFromRow(updated);
+    }
+    db.prepare(`INSERT INTO local_pending_intents
+      (operation_id,owner_key,scope,workspace_id,epoch,case_id,source_kind,source_id,intent,request_json,request_fingerprint,state,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(input.operationId, input.ownerKey, input.scope, input.workspaceId, Number(input.epoch),
+        input.caseId, input.sourceKind, input.sourceId, input.intent, input.requestJson,
+        input.requestFingerprint, input.state, now, now);
+    return pendingIntentFromRow(db.prepare('SELECT * FROM local_pending_intents WHERE operation_id=?').get(input.operationId) as unknown as PendingIntentRow);
+  });
+}
+
+export function getLocalPendingIntent(db: DatabaseSync, operationId: string, ownerKey: string): LocalPendingIntentRecord | null {
+  ensureCollabLocalSchema(db);
+  const row = db.prepare('SELECT * FROM local_pending_intents WHERE operation_id=? AND owner_key=?')
+    .get(operationId, ownerKey) as PendingIntentRow | undefined;
+  return row ? pendingIntentFromRow(row) : null;
+}
+
+export function listLocalPendingIntents(
+  db: DatabaseSync,
+  ownerKey: string,
+  filters: { caseId?: string; sourceKind?: string; sourceId?: string } = {}
+): LocalPendingIntentRecord[] {
+  ensureCollabLocalSchema(db);
+  const clauses = ['owner_key=?'];
+  const params: string[] = [ownerKey];
+  if (filters.caseId) { clauses.push('case_id=?'); params.push(filters.caseId); }
+  if (filters.sourceKind) { clauses.push('source_kind=?'); params.push(filters.sourceKind); }
+  if (filters.sourceId) { clauses.push('source_id=?'); params.push(filters.sourceId); }
+  const rows = db.prepare(`SELECT * FROM local_pending_intents WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC`)
+    .all(...params) as unknown as PendingIntentRow[];
+  return rows.map(pendingIntentFromRow);
+}
+
+export function clearLocalPendingIntent(db: DatabaseSync, operationId: string, ownerKey: string): boolean {
+  return writeCollabLocalTransaction(db, () => {
+    const result = db.prepare('DELETE FROM local_pending_intents WHERE operation_id=? AND owner_key=?')
+      .run(operationId, ownerKey);
+    return Number(result.changes) === 1;
+  });
 }
 
 export function createCollabJob(

@@ -52,14 +52,15 @@ export function reuseLogOperation(
 }
 
 export function shouldDiscardSubmittedDraft(
-  submitted: { draftId: string; draftVersion: number; date: string; content: string },
+  submitted: { draftId: string; draftVersion: number; date: string; content: string; clientVisible?: boolean },
   latest: LocalLogDraft | undefined
 ): boolean {
   return Boolean(latest
     && latest.draftId === submitted.draftId
     && latest.version === submitted.draftVersion
     && latest.date === submitted.date
-    && latest.content === submitted.content);
+    && latest.content === submitted.content
+    && (submitted.clientVisible === false) === (latest.clientVisible === false));
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

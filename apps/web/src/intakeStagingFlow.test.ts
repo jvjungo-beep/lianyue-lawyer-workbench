@@ -81,3 +81,21 @@ test('收件箱显示原始名称、时间、来源与分析状态，支持预�
   assert.match(source, /确认移除/);
   assert.match(source, /解析失败（原件已保留）/);
 });
+
+test('N03 切换署名先冻结保存旧身份稿并等待新身份加载，不把旧正文写入乙草稿', () => {
+  const source = fs.readFileSync(new URL('./components/DailyCaseLog.tsx', import.meta.url), 'utf8');
+  assert.match(source, /切换前旧身份草稿保存失败/);
+  assert.match(source, /旧稿已保留，可复制/);
+  assert.match(source, /switchingIdentity/);
+  assert.match(source, /setText\(''\)/);
+  assert.match(source, /expectedVersion: previous\.draft\.version/);
+  assert.match(source, /identityLoadSeq/);
+  assert.match(source, /editorContextRef/);
+  // 旧稿成功保存/失败保留之前不得用当前正文按新身份保存。
+  const effectStart = source.indexOf('N03：切换署名/模式前');
+  const effectEnd = source.indexOf('}, [author?.id, ownerKey, scope]);', effectStart);
+  const effect = source.slice(effectStart, effectEnd);
+  assert.ok(effect.indexOf('api.saveLogDraft(oldDraftId') < effect.indexOf('api.listLogDrafts'));
+  assert.match(effect, /previous\.ownerKey/);
+  assert.match(effect, /setSwitchingIdentity\(false\)/);
+});

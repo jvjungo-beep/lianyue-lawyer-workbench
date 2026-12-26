@@ -6,7 +6,7 @@ import { collabMode, readRemoteCollabConfig } from './remoteConfig.js';
 import { memberLogConfirmationBody } from './memberConfirmation.js';
 import { submitRemoteOperation } from './remoteClient.js';
 import { getCaseLog } from '../../caseLogService.js';
-import { currentLocalLogRevision, ensureLocalLogBaselineInTx } from './localLogVersions.js';
+import { currentLocalLogRevision, ensureLocalLogBaselineInTx, LocalLogVersionError } from './localLogVersions.js';
 import { writeCollabLocalTransaction } from './localStore.js';
 
 export async function confirmLogDeletion(
@@ -47,7 +47,7 @@ export async function confirmLogDeletion(
     const ownerKey = log.authorId || log.authorName || 'local:default';
     ensureLocalLogBaselineInTx(db, input.logId, ownerKey);
     const current = currentLocalLogRevision(db, input.logId);
-    if (current !== input.expectedRevision) throw new Error('删除前日志版本已变化，请重新确认');
+    if (current !== input.expectedRevision) throw new LocalLogVersionError('删除前日志版本已变化，请重新确认', 409, 'REVISION_CONFLICT');
     const confirmationId = randomUUID();
     const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
     db.prepare(`INSERT INTO collab_confirmations

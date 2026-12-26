@@ -193,7 +193,8 @@ function toLog(row: LogRow): CaseLogEntry {
     authorName: row.author_name ?? null,
     createdAt: row.created_at,
     ...(row.local_deleted_revision ? { deleted: true } : {}),
-    ...(row.client_visible === 0 ? { clientVisible: false } : {})
+    ...(row.client_visible === 0 ? { clientVisible: false } : {}),
+    ...(row.local_revision !== undefined && row.local_revision !== null ? { revision: Number(row.local_revision) } : {})
   };
   if (row.case_removed) {
     return { ...log, historyRetained: true, caseRemoved: true } as CaseLogEntry & { historyRetained: true; caseRemoved: true };
@@ -258,8 +259,14 @@ export function addCaseLogInTx(
   const author = resolveAuthor(db, authorId);
   const existing = db.prepare('SELECT * FROM case_logs WHERE operation_id = ?').get(operationId) as LogRow | undefined;
   if (existing) {
-    if (existing.case_id !== caseId || existing.log_date !== date || existing.content !== content || existing.author_id !== (author?.id ?? null)) {
-      throw new CaseLogError('该操作标识已用于另一条日志', 409);
+    if (
+      existing.case_id !== caseId ||
+      existing.log_date !== date ||
+      existing.content !== content ||
+      existing.author_id !== (author?.id ?? null) ||
+      (existing.client_visible === 0) !== (clientVisible === false)
+    ) {
+      throw new CaseLogError('该操作标识已用于另一条日志（含用途不一致）', 409, 'OPERATION_CONFLICT');
     }
     return toLog(existing);
   }
@@ -269,7 +276,7 @@ export function addCaseLogInTx(
   db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, operation_id, source_deadline_id, author_id, author_name, to_log_intent, client_visible, created_at)
     VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, caseId, target.caseName, date, content, operationId, sourceDeadlineId ?? null, author?.id ?? null, author?.name ?? null, toLogIntent ?? null, clientVisible === false ? 0 : 1, createdAt);
-  recordNewLocalLogInTx(db, id, author?.id || 'local:default', operationId);
+  const createdVersion = recordNewLocalLogInTx(db, id, author?.id || 'local:default', operationId);
   queueChange(db, id, 'create');
   return {
     id,
@@ -282,6 +289,7 @@ export function addCaseLogInTx(
     authorId: author?.id ?? null,
     authorName: author?.name ?? null,
     ...(clientVisible === false ? { clientVisible: false } : {}),
+    revision: createdVersion.revision,
     createdAt
   };
 }
@@ -315,10 +323,12 @@ export function updateCaseLogInTx(db: DatabaseSync, caseId: string, logId: strin
   const nextContent = patch.content !== undefined ? patch.content : existing.content;
   requireDate(nextDate);
   requireText(nextContent);
+  // 用途改变只允许通过带 expectedRevision 的独立条件更新；未传时保持原可见范围，绝不自动扩大。
+  const nextClientVisible = patch.clientVisible === false ? 0 : patch.clientVisible === true ? 1 : (existing.client_visible ?? null);
   const operationId = patch.operationId;
   requireId(operationId);
-  db.prepare('UPDATE case_logs SET log_date=?,content=? WHERE id=? AND case_id=? AND local_deleted_revision IS NULL')
-    .run(nextDate, nextContent, logId, caseId);
+  db.prepare('UPDATE case_logs SET log_date=?,content=?,client_visible=? WHERE id=? AND case_id=? AND local_deleted_revision IS NULL')
+    .run(nextDate, nextContent, nextClientVisible, logId, caseId);
   const updated = db.prepare('SELECT * FROM case_logs WHERE id=?').get(logId) as unknown as LogRow;
   recordUpdatedLocalLogInTx(db, logId, ownerKey, operationId, currentRevision);
   queueChange(db, logId, 'update');
@@ -327,8 +337,8 @@ export function updateCaseLogInTx(db: DatabaseSync, caseId: string, logId: strin
 
 export function updateCaseLog(caseId: string, logId: string, patch: CaseLogUpdateInput): CaseLogEntry {
   assertLocalLogWriteAllowed();
-  if (!patch || typeof patch !== 'object' || (patch.date === undefined && patch.content === undefined)) {
-    throw new CaseLogError('请提供需要更新的日期或正文');
+  if (!patch || typeof patch !== 'object' || (patch.date === undefined && patch.content === undefined && patch.clientVisible === undefined)) {
+    throw new CaseLogError('请提供需要更新的日期、正文或对客用途');
   }
   const db = getDb();
   return writeTransaction(db, () => updateCaseLogInTx(db, caseId, logId, patch));
@@ -338,7 +348,7 @@ export function deleteCaseLogInTx(
   db: DatabaseSync,
   caseId: string,
   logId: string,
-  input: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string; localDirectConfirmed?: boolean } = {}
+  input: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string } = {}
 ): { id: string; caseId: string; deleted: true } {
   ensureCollabLocalSchema(db);
   requireId(caseId);
@@ -354,6 +364,10 @@ export function deleteCaseLogInTx(
   }
   const operationId = input.operationId;
   requireId(operationId);
+  const currentRevision = currentLocalLogRevision(db, logId);
+  if (currentRevision !== input.expectedRevision) {
+    throw new CaseLogError('该日志已被修改，请对照最新版后再确认删除', 409, 'REVISION_CONFLICT');
+  }
   if (input.agentApprovalId) {
     const approval = db.prepare('SELECT status,tool,args_json FROM agent_approvals WHERE id=?')
       .get(input.agentApprovalId) as { status: string; tool: string; args_json: string } | undefined;
@@ -379,8 +393,6 @@ export function deleteCaseLogInTx(
     }
     db.prepare('UPDATE collab_confirmations SET consumed_at=? WHERE confirmation_id=?')
       .run(new Date().toISOString(), input.confirmationId);
-  } else if (input.localDirectConfirmed === true && collabMode() !== 'remote') {
-    // 本机单人直连：UI 已做二次确认，日志仅软删除并保留版本历史，无需再换一次性确认令牌。
   } else {
     throw new CaseLogError('日志删除必须具有有效一次性确认或已批准审批单', 403, 'CONFIRMATION_REQUIRED');
   }
@@ -392,7 +404,7 @@ export function deleteCaseLogInTx(
 export function deleteCaseLog(
   caseId: string,
   logId: string,
-  input: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string; localDirectConfirmed?: boolean } = {}
+  input: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string } = {}
 ): { id: string; caseId: string; deleted: true } {
   assertLocalLogWriteAllowed();
   const db = getDb();

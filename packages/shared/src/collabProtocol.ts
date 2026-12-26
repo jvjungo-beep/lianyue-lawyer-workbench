@@ -178,6 +178,10 @@ export interface LocalLogDraft {
   content: string;
   version: number;
   updatedAt: string;
+  /** 不可对客的内部日志标记随草稿保存，重开/切案/断包不丢。 */
+  clientVisible?: boolean;
+  /** 提交前冻结的操作号随草稿/未决恢复，避免重开丢号。 */
+  operationId?: string;
 }
 
 export interface RemotePendingOperation {
@@ -192,6 +196,23 @@ export interface RemotePendingOperation {
   state: 'pending' | 'sent' | 'unknown' | 'committed' | 'rejected' | 'conflict';
   receiptJson?: string;
   errorCode?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LocalPendingIntentRecord {
+  operationId: string;
+  ownerKey: string;
+  scope: CollabScope;
+  workspaceId: string;
+  epoch: number;
+  caseId: string;
+  sourceKind: string;
+  sourceId: string;
+  intent: string;
+  requestJson: string;
+  requestFingerprint: string;
+  state: 'processing' | 'unknown';
   createdAt: string;
   updatedAt: string;
 }
