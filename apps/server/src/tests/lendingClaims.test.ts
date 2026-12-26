@@ -24,7 +24,7 @@ test('金额按整数分分组，整元省略小数，余分补足两位，不�
   assert.deepEqual([0, 1, 10, 123456700, Number.MAX_SAFE_INTEGER].map(formatFen),
     ['0', '0.01', '0.10', '1,234,567', '90,071,992,547,409.91']);
   for (const bad of [-1, Infinity, NaN, 0.1, 2 ** 53]) assert.throws(() => formatFen(bad), RangeError);
-  assert.throws(() => buildLendingClaims({ ...complex, balanceFen: Number.MAX_SAFE_INTEGER }), RangeError);
+  assert.throws(() => buildLendingClaims({ ...complex, lawyerFeeFen: Number.MAX_SAFE_INTEGER }), RangeError);
 });
 
 test('第二轮无息仅列本金、保证和两被告承担诉讼费用，保留原有全部勾选项', () => {
@@ -79,4 +79,31 @@ test('拒绝错配的当事人、附表和截止日，不用缺失的数据填�
     { parties: round2Parties }, { schedules: [term] }, { schedules: [late, term] },
     { asOf: '2026-04-21' }, { asOf: '2026-04-31' }, { schedules: [{ ...term, totalFen: 1 }, late] },
   ]) assert.throws(() => buildLendingClaims({ ...complex, ...change }), RangeError);
+});
+
+test('第四轮拒绝重复汇总逾期附表，改名、调换次序或借用同一天也不得重复计息', () => {
+  for (const schedules of [
+    [late, late], [term, term], [late, term], [{ ...late, title: term.title }, late],
+    [term, { ...late, title: term.title }],
+  ]) assert.throws(() => buildLendingClaims({ ...complex, schedules }), /附表/);
+  for (const start of ['2026-03-31', '2026-04-02']) {
+    const shifted = calculateSchedule({ ...late, segments: [{ ...late.segments[0], start }] });
+    assert.throws(() => buildLendingClaims({ ...complex, schedules: [term, shifted] }), /附表/);
+  }
+});
+
+test('第四轮校验表内连续性、暂计日期、最后一段本金和逐段金额', () => {
+  const part = late.segments[0];
+  for (const start of ['2026-04-10', '2026-04-12']) {
+    const broken = calculateSchedule({ ...late, segments: [
+      { ...part, end: '2026-04-10', trancheId: '甲' },
+      { ...part, start, trancheId: '乙' },
+    ] });
+    assert.throws(() => buildLendingClaims({ ...complex, schedules: [term, broken] }), /附表/);
+  }
+  const inflated = { ...late, segments: [{ ...part, amountFen: part.amountFen * 2 }], totalFen: late.totalFen * 2 };
+  assert.throws(() => buildLendingClaims({ ...complex, schedules: [term, inflated] }), /附表/);
+  assert.throws(() => buildLendingClaims({ ...complex, balanceFen: complex.balanceFen + 1 }), /本金/);
+  const longer = calculateSchedule({ ...late, segments: [{ ...part, end: '2026-04-21' }] });
+  assert.throws(() => buildLendingClaims({ ...complex, schedules: [term, longer], asOf: '2026-04-21' }), /截止日/);
 });
