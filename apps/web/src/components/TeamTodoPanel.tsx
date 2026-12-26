@@ -15,7 +15,7 @@ import {
   Settings,
   X
 } from 'lucide-react';
-import type { CaseSummary } from '@litigation/shared';
+import type { CaseSummary, CollabSyncStatus } from '@litigation/shared';
 import {
   applyTeamTodoMutation,
   buildTeamTodoEventRequest,
@@ -47,6 +47,7 @@ import {
   type TeamTodoOverview
 } from '../teamTodo';
 import { isTeamTodoConflictError, teamTodoApi } from '../teamTodoApi';
+import { api } from '../api';
 
 export interface TeamTodoPanelProps {
   open: boolean;
@@ -90,6 +91,7 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
   onChanged
 }) => {
   const [overview, setOverview] = useState<TeamTodoOverview>(EMPTY_OVERVIEW);
+  const [collabStatus, setCollabStatus] = useState<CollabSyncStatus | null>(null);
   const [config, setConfig] = useState<TeamTodoConfig | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -500,7 +502,13 @@ export const TeamTodoPanel: React.FC<TeamTodoPanelProps> = ({
             <aside className="thin-scroll h-full w-full max-w-xl overflow-y-auto border-l border-slate-200 bg-white shadow-2xl" aria-label="团队待办详情">
               <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3"><div><h3 className="text-sm font-semibold text-slate-900">待办详情与时间线</h3><p className="mt-0.5 text-[11px] text-slate-500">编号：<span className="font-mono">{selectedTodo.todoId}</span></p></div><button type="button" onClick={() => setSelectedTodoId(null)} aria-label="关闭待办详情" className="cursor-pointer rounded p-1 text-slate-400 hover:bg-slate-100"><X className="h-4 w-4" /></button></div>
               <div className="space-y-4 p-4">
-                <section className="rounded-lg border border-slate-200 bg-slate-50 p-4"><div className="flex items-center justify-between gap-2"><span className="rounded bg-slate-200 px-2 py-0.5 text-[10px] text-slate-700">{getTeamTodoStatusLabel(selectedTodo, localConflictIds)}</span>{busyIds.has(selectedTodo.todoId) && <Loader2 className="h-4 w-4 animate-spin text-slate-400" />}</div><p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-slate-900">{selectedTodo.content}</p><dl className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-slate-600"><div><dt className="text-slate-400">负责人</dt><dd className="mt-0.5">{teamTodoMemberName(members, selectedTodo.assignee)}</dd></div><div><dt className="text-slate-400">记录人</dt><dd className="mt-0.5">{teamTodoMemberName(members, selectedTodo.recordedBy)}</dd></div><div><dt className="text-slate-400">日期</dt><dd className="mt-0.5">{selectedTodo.dueAt || '未设置'}</dd></div><div><dt className="text-slate-400">案件</dt><dd className="mt-0.5 break-all">{selectedTodo.caseNameSnapshot || selectedTodo.caseId || '未关联'}</dd></div><div><dt className="text-slate-400">来源</dt><dd className="mt-0.5">{getTeamTodoSourceLabel(selectedTodo)}</dd></div><div><dt className="text-slate-400">最近更新</dt><dd className="mt-0.5">{formatTime(getTeamTodoUpdatedAt(selectedTodo))}</dd></div></dl></section>
+                <section className="rounded-lg border border-slate-200 bg-slate-50 p-4"><div className="flex items-center justify-between gap-2"><span className="rounded bg-slate-200 px-2 py-0.5 text-[10px] text-slate-700">{getTeamTodoStatusLabel(selectedTodo, localConflictIds)}</span>{busyIds.has(selectedTodo.todoId) && <Loader2 className="h-4 w-4 animate-spin text-slate-400" />}</div><p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-slate-900">{selectedTodo.content}</p><dl className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-slate-600"><div><dt className="text-slate-400">负责人</dt><dd className="mt-0.5">{teamTodoMemberName(members, selectedTodo.assignee)}</dd></div><div><dt className="text-slate-400">记录人</dt><dd className="mt-0.5">{teamTodoMemberName(members, selectedTodo.recordedBy)}</dd></div><div><dt className="text-slate-400">日期</dt><dd className="mt-0.5">{selectedTodo.dueAt || '未设置'}</dd></div><div><dt className="text-slate-400">案件</dt><dd className="mt-0.5 break-all">{selectedTodo.caseNameSnapshot || selectedTodo.caseId || '未关联'}</dd></div><div><dt className="text-slate-400">来源</dt><dd className="mt-0.5">{getTeamTodoSourceLabel(selectedTodo)}</dd></div><div><dt className="text-slate-400">最近更新</dt><dd className="mt-0.5">{formatTime(getTeamTodoUpdatedAt(selectedTodo))}</dd></div></dl>
+                  {collabStatus && (
+                    <p className="mt-2 rounded border border-slate-200 bg-white px-2 py-1 text-[10px] leading-5 text-slate-500">
+                      同步核对：{collabStatus.mode === 'remote' ? '中央团队' : '仅本机私有'} · 保护级别 {collabStatus.protectionLevel === 'team_central' ? '中央团队（需核权）' : collabStatus.protectionLevel === 'local_private' ? '本机私有' : '未知'} · 状态 {collabStatus.accessState === 'verified' ? '已验证' : collabStatus.accessState === 'degraded' ? '降级/待核实' : collabStatus.accessState === 'local_only' ? '仅本机' : '待验证'} · 授权至 {collabStatus.effectiveAuthorizationUntil ? new Date(collabStatus.effectiveAuthorizationUntil).toLocaleString('zh-CN') : '未知'} · 同步截至 {collabStatus.watermarkThrough !== undefined ? `H=${collabStatus.watermarkThrough}` : '未知'} · 案件映射 {collabStatus.caseMappings?.length ?? 0} 条 · 逐条回执 {collabStatus.receipts?.length ?? 0} 条 · 设备版本 {collabStatus.deviceVersionConfirmed ? '已确认' : '未知'}
+                    </p>
+                  )}
+                </section>
                 {localConflictIds.has(selectedTodo.todoId) && <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">状态待核对：本次操作未覆盖现有内容，请刷新后依据最新时间线重试。</p>}
                 {actionErrors[selectedTodo.todoId] && <div role="alert" className="rounded-md bg-rose-50 p-3 text-xs leading-5 text-rose-700"><p>{actionErrors[selectedTodo.todoId]}</p>{failedActions[selectedTodo.todoId] && !hasTeamTodoConflict(selectedTodo, localConflictIds) && <button type="button" disabled={busyIds.has(selectedTodo.todoId) || !canCreate} onClick={() => { const failed = failedActions[selectedTodo.todoId]; void runEvent(selectedTodo, failed.draft, failed.actionKey); }} className="mt-2 font-medium underline cursor-pointer">重试原操作</button>}</div>}
 

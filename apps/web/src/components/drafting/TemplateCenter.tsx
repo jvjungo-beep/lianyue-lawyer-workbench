@@ -146,6 +146,7 @@ function ScopedTemplates({ current, close }: Props) {
       (!category || category === i.category) &&
       (!normalizedQuery || [caption(i), i.name, i.category].some((text) => text.replace(/\s+/g, '').includes(normalizedQuery))),
   );
+  const builtinLetterMatches = !onlyStars && !category && Boolean(normalizedQuery) && '律师函起草律师函'.replace(/\s+/g, '').includes(normalizedQuery);
   const categories = [...new Set(library.map((i) => i.category))];
   const card = (i: Item) => (
     <div key={i.id} className="tc-fav-card">
@@ -273,10 +274,21 @@ function ScopedTemplates({ current, close }: Props) {
                 </>
               )}
               <h3>
-                {onlyStars ? '我的收藏' : category || '模板库'} · {items.length}
+                {onlyStars ? '我的收藏' : category || (normalizedQuery ? '搜索结果' : '模板库')} · {items.length + (builtinLetterMatches ? 1 : 0)}
               </h3>
-              <div className="tc-cards">{items.map(card)}</div>
-              {!items.length && <p>没有匹配模板，请调整搜索条件或导入空白文书。</p>}
+              <div className="tc-cards">
+                {builtinLetterMatches && (
+                  <div className="tc-fav-card">
+                    <button className="tc-card" disabled={pending} onClick={() => openLetter(true)}>
+                      <FileText />
+                      <b>律师函起草</b>
+                      <small>常用文书（内置） · 材料梳理 · 金额核对 · AI 审阅</small>
+                    </button>
+                  </div>
+                )}
+                {items.map(card)}
+              </div>
+              {!items.length && !builtinLetterMatches && <p>没有匹配模板，请调整搜索条件或导入空白文书。</p>}
             </main>
           </div>
         </>

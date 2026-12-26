@@ -267,7 +267,8 @@ export async function remoteTeamLogs(caseId: string, action?: TeamLogAction): Pr
   const sync = getCollabSyncStatus(db);
   const portable = portableCase(caseId);
   // 没有当前授权快照时一律为空；旧 epoch/authzVersion 的缓存只供隔离诊断，不能进入 UI、AI 或导出。
-  const rows = sync.epoch === undefined || sync.authzVersion === undefined ? [] : db.prepare(`SELECT payload_json FROM remote_log_cache
+  // 撤权、Token/离线授权过期或切换成员时立即隔离旧缓存：不进入 UI、AI、预览或导出。
+  const rows = sync.degraded || sync.epoch === undefined || sync.authzVersion === undefined ? [] : db.prepare(`SELECT payload_json FROM remote_log_cache
     WHERE workspace_id=? AND member_uuid=? AND epoch=? AND authz_version=? ORDER BY log_id`)
     .all(config.workspaceId, config.memberUuid, sync.epoch, sync.authzVersion) as unknown as CachedLogRow[];
   const logs: CaseLogEntry[] = [];
