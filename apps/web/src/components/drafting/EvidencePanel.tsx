@@ -75,7 +75,6 @@ export function EvidencePanel({
   const role = (i: number) => fields[i]?.role || '';
   const identity = (i: number) =>
     role(i) && canUseWholePartyLine(lines[fields[i]?.row] || '') && /姓名|名称/.test(labels[i]);
-  const key = (i: number) => role(i) + '/' + labels[i];
   const sorted = [...inputs].sort((a, b) => rank(name, b.name) - rank(name, a.name));
   const selected = sorted.filter((x) => x.selected);
   const checked = picks.map((i) => hits[i]);
@@ -230,8 +229,9 @@ export function EvidencePanel({
       const next: Source[] = [],
         rows: Hit[] = [];
       for (const old of memory.entries) {
-        const i = fields.findIndex((_, i) => key(i) === old.key);
-        if (i < 0 || fields.filter((_, j) => key(j) === old.key).length !== 1) continue;
+        if (!old.key || memory.entries.some(e => e.key === old.key && e.value !== old.value)) continue;
+        const i = fields.findIndex(f => f.reuseKey === old.key);
+        if (i < 0 || fields.filter(f => f.reuseKey === old.key).length !== 1) continue;
         const r = await draftingApi.source(scope, old.docId);
         if (r.text !== old.text) continue;
         const source = next.push({ docId: old.docId, text: r.text, name: old.location }) - 1;
@@ -269,15 +269,17 @@ export function EvidencePanel({
     }
     for (const h of checked.filter((h) => h.index < fields.length)) {
       const s = sources[h.source];
+      const { reuseKey } = fields[h.index];
       if (
         scope &&
         s.docId &&
         memory.scope === scope &&
-        /案号|法院全称|姓名|名称|住所地/.test(labels[h.index]) &&
-        !memory.entries.some((e) => e.key === key(h.index) && e.value === h.value && e.text === s.text)
+        reuseKey &&
+        fields.filter(f => f.reuseKey === reuseKey).length === 1 &&
+        !memory.entries.some((e) => e.key === reuseKey && e.value === h.value && e.text === s.text)
       ) {
         memory.entries.push({
-          key: key(h.index),
+          key: reuseKey,
           docId: s.docId,
           text: s.text,
           value: h.value,

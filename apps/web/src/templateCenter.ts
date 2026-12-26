@@ -1,4 +1,4 @@
-import type { DraftingTemplateDocType } from '@litigation/shared';
+import { draftingWholePartyRole, type DraftingTemplateDocType } from '@litigation/shared';
 import type { Item } from './api/templateCenter';
 import { category } from './personalStyle';
 import { roleBefore } from './templateEvidence';
@@ -22,13 +22,25 @@ export function styleKind(item: Pick<Item, 'id' | 'name' | 'docType'>): string {
   return recognized === '未分类' ? `template:${item.id}` : recognized;
 }
 
+/** 只识别槽位所属的明确语境。同一行可以分别有本案和另案字段。 */
+function currentCaseSlot(before: string, after: string) {
+  const clause = before.split(/[；;。]/).at(-1)!.replace(/【[^【】]*】/g, '').replace(/\s/g, '');
+  const context = clause.match(/本案|当前案|原审|一审|二审|另案|他案|前案|原案|关联案|其他案/g)?.at(-1);
+  if (context && context !== '本案' && context !== '当前案') return false;
+  return !/^\s*[（(]\s*(?:原审|一审|二审|另案|他案|前案|原案|关联案|其他案)/.test(after);
+}
+
 export function fieldsFor(lines: string[], profile?: { caseNumber: string; court: string } | null) {
-  return lines.flatMap((line, row) =>
+  const roleCounts = new Map<string, number>();
+  const fields = lines.flatMap((line, row) =>
     [...line.matchAll(/【[^【】\n]*】/g)].map((m) => {
       const label = m[0].slice(1, -1).trim();
       const after = line.slice(m.index! + m[0].length);
       const before = line.slice(0, m.index);
-      const role = roleBefore(line, m.index);
+      const directRole = roleBefore(line, m.index);
+      if (directRole) roleCounts.set(directRole, (roleCounts.get(directRole) || 0) + 1);
+      // 住所仅在明确的单主体身份段内继承角色，代理人等后续姓名不得继承行首角色。
+      const role = directRole || (label === '住所地' ? draftingWholePartyRole(line) : '');
       const proseHint = /(事实与理由|事实|理由|依据|经过|请求事项|事项|财产线索|财产|说明)[：:]\s*$/.exec(before)?.[1];
       const hint =
         label ||
@@ -41,10 +53,17 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
               : role
                 ? role + '姓名'
                 : '待填写');
-      let value = label === '法院全称' ? profile?.court : label === '案号' ? profile?.caseNumber : '';
+      const caseField = (label === '案号' || label === '法院全称') && currentCaseSlot(before, after);
+      let value = caseField ? (label === '法院全称' ? profile?.court : profile?.caseNumber) : '';
       if (label === '案号' && before.endsWith('（') && after.startsWith('）'))
         value = value?.replace(/^（(.+)）$/, '$1');
-      return { row, label: hint, value: value || '', role };
+      const partyField = role && (/^(姓名|名称|姓名或名称|住所地)$/.test(hint) || hint === role + '姓名');
+      const reuseKey = caseField ? label : partyField ? role + '/' + hint : '';
+      return { row, label: hint, value: value || '', role, reuseKey };
     }),
   );
+  for (const field of fields) {
+    if (field.role && roleCounts.get(field.role) !== 1) field.reuseKey = '';
+  }
+  return fields;
 }

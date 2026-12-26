@@ -4,6 +4,7 @@ export type Source = { name: string; text: string; docId?: string };
 export type Hit = { index: number; value: string; quote: string; location: string; source: number };
 export const TEMPLATE_PARTY_ROLES = DRAFTING_PARTY_ROLES;
 const roleNames = [...TEMPLATE_PARTY_ROLES].sort((a, b) => b.length - a.length).join('|');
+const adjacentRole = new RegExp('(?:^|[\\s，,。；;、：:]|】(?:及|与|和)?)(' + roleNames + ')\\s*[：:]\\s*$');
 export function roleAt(line: string) {
   return new RegExp('^(' + roleNames + ')\\s*[：:]\\s*【').exec(line)?.[1] || '';
 }
@@ -11,7 +12,7 @@ export function roleAt(line: string) {
 /** Identify the role label immediately before this placeholder, never a signature/caption role. */
 export function roleBefore(line: string, offset: number) {
   const before = line.slice(0, offset);
-  return new RegExp('(' + roleNames + ')\\s*[：:]\\s*$').exec(before)?.[1] || '';
+  return adjacentRole.exec(before)?.[1] || '';
 }
 
 export function canUseWholePartyLine(line: string) {

@@ -113,11 +113,11 @@ export function BatchWorkspace({ library, current, close, editor }: Props) {
   function reuse(i: number) {
     const next = share(docs, i);
     const changes = next.flatMap((d, k) =>
-      d.values.flatMap((value, j) =>
-        value !== docs[k].values[j]
-          ? [d.item.name + ' · ' + fieldsFor(d.lines)[j].label + ' → ' + value]
-          : [],
-      ),
+      d.values.flatMap((value, j) => {
+        if (value === docs[k].values[j]) return [];
+        const field = fieldsFor(d.lines)[j];
+        return [d.item.name + ' · ' + [field.role, field.label].filter(Boolean).join(' ') + ' → ' + value];
+      }),
     );
     if (!changes.length)
       return notify('没有可复用的唯一空白字段。已有填写、金额、重复角色和整段身份会保留。');

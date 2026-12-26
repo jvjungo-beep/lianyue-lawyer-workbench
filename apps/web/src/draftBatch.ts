@@ -1,6 +1,5 @@
 import type { Item } from './api/templateCenter';
 import { fieldsFor } from './templateCenter';
-import { roleAt } from './templateEvidence';
 import { isDraftingDirty } from './drafting';
 export type Content = { values: string[]; parties: Record<string, string[]> };
 export type BatchDoc = Content & { item: Item; lines: string[]; checked: boolean };
@@ -35,9 +34,8 @@ export function batchDoc(item: Item, lines: string[], current: Parameters<typeof
 }
 function entries(doc: BatchDoc) {
   const fields = fieldsFor(doc.lines);
-  return fields.flatMap(({ row, label, role: slotRole }, index) => {
+  return fields.flatMap(({ row, label, role, reuseKey }, index) => {
     const line = doc.lines[row],
-      role = slotRole || roleAt(line),
       whole = doc.parties[row];
     if (whole && fields.findIndex((f) => f.row === row) !== index) return [];
     const identity = !!role && (!!whole || /^(姓名|名称|姓名或名称)$/.test(label));
@@ -46,15 +44,7 @@ function entries(doc: BatchDoc) {
       (/【[^】]*】\s*元/.test(line) && fields.filter((f) => f.row === row).length === 1);
     const title = identity ? role + ' · 主体' : money ? '金额对照' : label;
     if (!identity && !money && !/案号|法院/.test(label)) return [];
-    const contextual = label === '案号' && /原审|一审案号|另案|原案号/.test(line);
-    const key =
-      whole || money || contextual
-        ? ''
-        : identity
-          ? role + ' · ' + label
-          : /^(案号|法院全称)$/.test(label)
-            ? label
-            : '';
+    const key = whole || money ? '' : reuseKey;
     return [
       {
         index,
@@ -75,9 +65,9 @@ export function share(docs: BatchDoc[], source: number) {
       values = [...doc.values];
     let changed = false;
     for (const f of target) {
-      if (!f.key || f.value || target.filter((t) => t.title === f.title).length !== 1) continue;
-      const match = from.filter((t) => t.title === f.title);
-      if (match.length !== 1 || !match[0].value || match[0].key !== f.key) continue;
+      if (!f.key || f.value || target.filter((t) => t.key === f.key).length !== 1) continue;
+      const match = from.filter((t) => t.key === f.key);
+      if (match.length !== 1 || !match[0].value) continue;
       values[f.index] = match[0].value;
       changed = true;
     }

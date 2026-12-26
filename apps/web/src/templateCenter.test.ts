@@ -69,6 +69,26 @@ test('空白的理由、事实和说明槽位从占位符前缀保留长文本�
   assert.deepEqual(fields.map((field) => field.label), ['事实与理由', '事实', '财产线索', '待填写']);
 });
 
+test('材料复用按角色限定住所，不能从代理人、角色后缀或多人段猜测主体', () => {
+  const keys = (...lines: string[]) => fieldsFor(lines).map(f => f.reuseKey);
+  assert.deepEqual(keys('原告：【姓名】，住所地：【住所地】'), ['原告/姓名', '原告/住所地']);
+  assert.deepEqual(keys('被告：【姓名】，住所地：【住所地】'), ['被告/姓名', '被告/住所地']);
+  assert.deepEqual(keys('原告：【主体全称】，委托代理人：【姓名】'), ['', '']);
+  assert.deepEqual(keys('反诉原告：【姓名】', '再审申请人：【姓名】', '住所地：【住所地】'), ['', '', '']);
+  assert.deepEqual(keys('原告：【姓名】，住所地：【住所地】', '原告：【名称】'), ['', '', '']);
+  assert.deepEqual(keys('原告：【姓名】，被告：【姓名】，住所地：【住所地】'), ['原告/姓名', '被告/姓名', '']);
+});
+
+test('单份预填和材料复用对其他案件的限定词使用相同判断，保留同段本案槽位', () => {
+  const fields = fieldsFor([
+    '本案案号：【案号】，原审案号：【案号】', '另案：【案号】', '原审法院：【法院全称】',
+    '一审案号：（【案号】）', '【案号】（另案）', '另案法院：【法院全称】，本案法院：【法院全称】',
+    '（【案号】）',
+  ], { caseNumber: '（模拟）', court: '虚构法院' });
+  assert.deepEqual(fields.map(f => f.value), ['（模拟）', '', '', '', '', '', '', '虚构法院', '模拟']);
+  assert.deepEqual(fields.map(f => f.reuseKey), ['案号', '', '', '', '', '', '', '法院全称', '案号']);
+});
+
 test('空白主体推断不误判签名行，并保留证件、日期、案号和法院推断', () => {
   const fields = fieldsFor(
     [

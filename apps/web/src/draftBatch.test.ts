@@ -16,6 +16,36 @@ test('仅补同角色空白，已有填写、金额和重复角色不改动', ()
   assert.equal(result[2].values[0], '');
   assert.equal(b.values[0], '');
 });
+test('复用姓名不借用行首或后缀角色，保留真正同角色空栏和已填值', () => {
+  const target = doc('目标', ['原告：【姓名】']);
+  for (const [line, values] of [
+    ['原告：【主体全称】，委托代理人：【姓名】', ['主体', '代理人']],
+    ['反诉原告：【姓名】', ['其他角色']],
+    ['原告：【姓名】、原告：【名称】', ['甲', '乙']],
+  ] as const) {
+    const source = doc('来源', [line]);
+    source.values = [...values];
+    assert.deepEqual(share([source, target], 0)[1].values, ['']);
+    assert.ok(!compareDocs([source, target]).some(r => r.items.some(e => e.value === '代理人')));
+  }
+  const source = doc('来源', ['原告：【姓名】，委托代理人：【姓名】']);
+  source.values = ['甲', '代理人'];
+  assert.deepEqual(share([source, target], 0)[1].values, ['甲']);
+  const dest = doc('目标', ['原告：【主体全称】，委托代理人：【姓名】']);
+  assert.deepEqual(share([source, dest], 0)[1].values, ['', '']);
+});
+
+test('原审和另案字段不作为本案补填的来源或目标', () => {
+  const a = doc('甲', ['案号：【案号】', '法院：【法院全称】']);
+  a.values = ['本案号', '本院'];
+  const b = doc('乙', ['原审案号：【案号】', '另案法院：【法院全称】']);
+  assert.deepEqual(share([a, b], 0)[1].values, ['', '']);
+  b.values = ['另案号', '另院'];
+  const c = doc('丙', ['本案案号：【案号】，原审案号：【案号】', '法院：【法院全称】']);
+  assert.deepEqual(share([b, c], 0)[1].values, ['', '', '']);
+  assert.deepEqual(share([a, c], 0)[1].values, ['本案号', '', '本院']);
+});
+
 test('整段身份与金额不自动复用，红旗涵盖同名异角色和不同案号', () => {
   const a = doc('甲', ['申请人：【姓名】', '【保全金额】', '【案号】']),
     b = doc('乙', ['被申请人：【姓名】', '【请求金额】', '【案号】']);
