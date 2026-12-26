@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lendingRuleDefaults } from '@litigation/shared';
-import { checkRuleMark, recordRuleVersion } from './lendingRuleVersions';
+import { checkRuleMark } from '@litigation/shared';
+import { recordRuleVersion } from './lendingRuleVersions';
 import { checkDraftMark } from './drafting';
 
 test('虚拟试填同一输入两次生成与人工另存分开，父版和输入快照保持不变', async () => {

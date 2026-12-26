@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { SuperDoc } from 'superdoc';
 import JSZip from 'jszip';
 import { checkDraftMark } from '../../drafting';
-import { checkRuleMark } from '../../lendingRuleVersions';
+import { checkRuleMark } from '@litigation/shared';
 import 'superdoc/style.css';
 import '../SuperDocEditor.css';
 
