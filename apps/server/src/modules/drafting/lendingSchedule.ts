@@ -108,7 +108,10 @@ function table(schedule: LendingSchedule) {
     decimal(s.rateBps) + '%', decimal(s.amountFen),
   ], index === schedule.segments.length - 1 ? 'last' : 'detail')).join('');
   return `<w:tbl><w:tblPr><w:tblW w:w="${tableWidth}" w:type="dxa"/><w:jc w:val="center"/>` +
-    `<w:tblBorders>${borders}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${grid}</w:tblGrid>` +
+    `<w:tblBorders>${borders}</w:tblBorders><w:tblLayout w:type="fixed"/>` +
+    '<w:tblCellMar><w:top w:w="45" w:type="dxa"/><w:left w:w="90" w:type="dxa"/>' +
+    '<w:bottom w:w="45" w:type="dxa"/><w:right w:w="90" w:type="dxa"/></w:tblCellMar>' +
+    `</w:tblPr><w:tblGrid>${grid}</w:tblGrid>` +
     row([periods ? '期次' : '序号', '起始日', '截止日', '天数', '基数（元）', '年化率', '金额（元）'], 'header') +
     details + row(['合计（元）', decimal(schedule.totalFen)], 'total') + '</w:tbl>';
 }

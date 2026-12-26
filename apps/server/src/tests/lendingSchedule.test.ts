@@ -76,6 +76,7 @@ test('附表整组另起一页，标题与表头不孤立，表头重复，行�
   assert.equal(xml.match(/<w:pageBreakBefore\/>/g)?.length, 1);
   assert.equal(xml.match(/<w:tbl>/g)?.length, 2);
   assert.equal(xml.match(/<w:tblHeader\/>/g)?.length, 2);
+  assert.equal(xml.match(/<w:right w:w="90" w:type="dxa"\/><\/w:tblCellMar>/g)?.length, 2);
   assert.equal(xml.match(/<w:cantSplit\/>/g)?.length, 7);
   for (const [p] of xml.matchAll(/<w:p>.*?<\/w:p>/gs)) {
     if (/附表|虚拟测试|起始日/.test(p)) assert.match(p, /<w:keepNext\/>/);

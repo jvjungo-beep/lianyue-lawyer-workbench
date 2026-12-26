@@ -41,9 +41,11 @@ type Format = {
 
 function paragraph(value: string, { size = 22, center, keep, warning, indent = '', before = 0, source }: Format) {
   const bold = size > 22 || warning;
+  // 45 字的事实总述提示略宽于通栏。仅收紧两条原提示的字距，保留正文大小。
+  const tracking = value.startsWith('（可完整表述') ? '<w:spacing w:val="-5"/>' : '';
   function run(content: string, underline = false) {
     return '<w:r><w:rPr>' + (bold ? '<w:b/>' : '') + (warning ? '<w:color w:val="C00000"/>' : '') +
-      `<w:sz w:val="${size}"/><w:szCs w:val="${size}"/>` + (underline ? '<w:u w:val="single"/>' : '') +
+      tracking + `<w:sz w:val="${size}"/><w:szCs w:val="${size}"/>` + (underline ? '<w:u w:val="single"/>' : '') +
       `</w:rPr><w:t xml:space="preserve">${encodeXmlText(content)}</w:t></w:r>`;
   }
   // 原件中“其他”后的手填线是带下划线的空格，不能当作占位空段清除。
@@ -51,7 +53,9 @@ function paragraph(value: string, { size = 22, center, keep, warning, indent = '
     ? Array.from(source.matchAll(/<w:r\b.*?<\/w:r>/gs), ([r]) => run(text(r), r.includes('<w:u '))).join('')
     : run(value);
   return '<w:p><w:pPr>' + (keep ? '<w:keepNext/>' : '') + '<w:keepLines/><w:widowControl w:val="0"/>' +
-    `<w:spacing w:before="${before}" w:after="0" w:line="${bold ? 240 : 199}" w:lineRule="auto"/>` +
+    // 模板 Normal 关闭了中文标点避头尾，WPS 会把右括号、句号孤立在下一行。
+    '<w:kinsoku/><w:autoSpaceDN w:val="0"/>' +
+    `<w:spacing w:before="${before}" w:after="0" w:line="${bold ? 240 : 216}" w:lineRule="auto"/>` +
     indent + `<w:jc w:val="${center ? 'center' : 'left'}"/></w:pPr>` +
     runs + '</w:p>';
 }

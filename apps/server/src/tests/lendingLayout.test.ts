@@ -42,6 +42,10 @@ test('多方试填合并六表，逐格保留长地址、空栏、手填线、�
   assert.match(xml, /w:hanging="440"/);
   assert.match(xml, /虚拟测试，禁止提交/);
   const paragraphs = xml.match(/<w:p>.*?<\/w:p>/gs)!;
+  for (const p of paragraphs) {
+    assert.match(p, /<w:kinsoku\/>/);
+    if (p.includes('（可完整表述')) assert.match(p, /<w:spacing w:val="-5"\/>/);
+  }
   for (const title of ['当事人信息', '诉讼请求', '事实与理由', '对纠纷解决方式的意愿', '是否考虑先行调解', '具状人（签字、盖章）：']) {
     assert.match(paragraphs.find(p => p.includes('>' + title + '</w:t>'))!, /<w:keepNext\/>/);
   }
