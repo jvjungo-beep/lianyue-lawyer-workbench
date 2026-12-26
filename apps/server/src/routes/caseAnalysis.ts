@@ -4,7 +4,7 @@ import { getCaseRow, listDocuments } from '../db.js';
 import { caseEvents } from '../caseManager.js';
 import { getCaseOcrStatus, runCaseIncrementalOcr } from '../caseOcrService.js';
 import { generateEvidenceListDocx, type EvidenceListEntry } from '../docxExporter.js';
-import { OUR_EVIDENCE_FOLDER, buildEvidenceListEntries, normalizeEvidenceListEntries } from '../evidenceListRules.js';
+import { OUR_EVIDENCE_FOLDER, buildEvidenceListEntries, isEvidenceFolderOrChild, normalizeEvidenceListEntries } from '../evidenceListRules.js';
 import { extractCaseProfileFromMaterials } from '../caseProfileExtractor.js';
 import { syncLedgerFiles } from '../ledgerService.js';
 import type { ProfileCandidate, ProfileConflict } from '@litigation/shared';
@@ -342,7 +342,7 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
     // 手工条目（前端或对话工具传入）也先归一，服务端不再保留第二套机械拼接逻辑。
     const sourceDocs = selected
       ? selected.filter((d): d is CaseDocument => !!d)
-      : caseDocs.filter((d) => d.folderPath.startsWith(OUR_EVIDENCE_FOLDER));
+      : caseDocs.filter((d) => isEvidenceFolderOrChild(d.folderPath, OUR_EVIDENCE_FOLDER));
     const entries =
       body.entries && body.entries.length > 0 ? normalizeEvidenceListEntries(body.entries) : buildEvidenceListEntries(sourceDocs);
     if (entries.length === 0) {

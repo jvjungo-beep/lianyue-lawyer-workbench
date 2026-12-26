@@ -352,6 +352,28 @@ test('显式选材按目录判定我方/对方/法院来源，手工条目也走
   assert.ok(manualText.includes('证明被告已付款1380万元'));
 });
 
+test('默认选材区分子目录和同前缀旁支，显式选材保留角色，非法小数页数用占位值', async () => {
+  const seeded = seedCaseWithDocuments('目录边界', [
+    { folderPath: OUR_EVIDENCE_FOLDER + '/附件', fileName: '应收录.pdf' },
+    { folderPath: OUR_EVIDENCE_FOLDER + '-不提交', fileName: '旁支.pdf' },
+    { folderPath: '02_我方提交材料-备查', fileName: '对方留存.pdf', partyRole: 'opponent' },
+    { folderPath: '03_对方提交材料-备查', fileName: '我方留存.pdf', partyRole: 'ours' }
+  ]);
+  const defaults = await exportEvidenceList(seeded.caseId, {});
+  assert.equal(defaults.statusCode, 200);
+  assert.deepEqual(defaults.json().entries.map((entry: { name: string }) => entry.name), ['应收录']);
+  const text = await readDocxText(path.join(seeded.rootPath, defaults.json().document.relPath));
+  assert.match(text, /应收录/);
+  assert.doesNotMatch(text, /旁支|不提交/);
+  const explicit = await exportEvidenceList(seeded.caseId, { documentIds: seeded.ids.slice(2) });
+  assert.equal(explicit.statusCode, 200);
+  assert.deepEqual(explicit.json().entries.map((entry: { source: string }) => entry.source), ['对方', '我方']);
+  const manual = await exportEvidenceList(seeded.caseId, {
+    entries: [{ name: '小数', pageCount: 3.8 }, { name: '正整数', pageCount: '4' }]
+  });
+  assert.deepEqual(manual.json().entries.map((entry: { pageCount: number }) => entry.pageCount), [1, 4]);
+});
+
 test('本案没有我方证据材料时返回 400，不生成空清单', async () => {
   const created = createNewCase({ caseName: '无证据材料案' });
   const response = await exportEvidenceList(created.profile.caseId, {});

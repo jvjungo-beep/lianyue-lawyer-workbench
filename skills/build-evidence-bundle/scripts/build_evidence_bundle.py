@@ -650,15 +650,18 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
                 if abs(computed - declared) > 0.005:
                     errors.append(f"calculation_results 第{index}项的 expression 与 result 不一致")
                 calculation_values.append(declared)
-            selected_net = _numeric_amount(value.get("net_outstanding"))
             if amount_kind == "net_outstanding":
+                selected_net = _numeric_amount(value.get("net_outstanding"))
+                adopted = _numeric_amount(value.get("adopted_amount"))
+                if selected_net is not None and adopted is not None and abs(selected_net - adopted) > 0.005:
+                    errors.append("resolved net_outstanding 与 adopted_amount 不一致，请将该字段标为 ambiguous")
                 if not calculation_values:
                     errors.append("net_outstanding 必须保留至少一项可复算的 calculation_results")
                 else:
-                    if selected_net is None:
-                        selected_net = _numeric_amount(value.get("adopted_amount"))
-                    if selected_net is not None and any(
-                        abs(result - selected_net) > 0.005 for result in calculation_values
+                    if any(
+                        abs(result - amount) > 0.005
+                        for result in calculation_values
+                        for amount in (selected_net, adopted) if amount is not None
                     ):
                         errors.append(
                             "resolved net_outstanding 的所有 calculation_results 必须与采用金额一致；"

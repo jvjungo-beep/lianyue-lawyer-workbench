@@ -127,6 +127,11 @@ function normalizeSlashes(value: string): string {
   return String(value || '').replace(/\\/g, '/');
 }
 
+export function isEvidenceFolderOrChild(folderPath: string, root: string): boolean {
+  const folder = normalizeSlashes(folderPath);
+  return folder === root || folder.startsWith(root + '/');
+}
+
 function extensionOf(doc: EvidenceSourceDoc): string {
   const declared = String(doc.ext || '').trim().toLowerCase();
   if (declared.startsWith('.')) return declared;
@@ -152,8 +157,8 @@ export function classifyEvidenceStage(doc: EvidenceSourceDoc): { key: string; or
 /** 按案卷目录与当事人角色判定来源，目录优先（避免归档时 partyRole 漏标导致来源错误）。 */
 export function evidencePartySource(doc: EvidenceSourceDoc): EvidencePartySource {
   const folder = normalizeSlashes(doc.folderPath || '');
-  if (folder.startsWith('02_我方提交材料')) return '我方';
-  if (folder.startsWith('03_对方提交材料')) return '对方';
+  if (isEvidenceFolderOrChild(folder, '02_我方提交材料')) return '我方';
+  if (isEvidenceFolderOrChild(folder, '03_对方提交材料')) return '对方';
   if (/(^|\/)(04_法院程序文件|法院文件)(\/|$)/.test(folder)) return '法院';
   switch (doc.partyRole) {
     case 'ours':
@@ -198,8 +203,7 @@ export function evidencePageCount(doc: EvidenceSourceDoc): number {
 
 function normalizePageCount(value: number | string | undefined): number {
   const parsed = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 1;
-  return Math.max(1, Math.floor(parsed));
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 1;
 }
 
 /** 证明目的归一：合法摘要直接用，机械文案或空值给出明确的律师占位。 */
