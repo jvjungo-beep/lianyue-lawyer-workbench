@@ -6,6 +6,14 @@
 
 ---
 
+## v0.166（2026-12-26）— 模块 7 文书起草设计基线 v0.1 与要素式起诉状虚拟填表
+
+- **设计口径**：模块 7 定位为要素化文书起草工具，不负责事实抽取/确认；第一批聚焦要素化起诉状、要素化执行申请书、律师函；明确区分要素化起草与普通模板填充；纯脚本为确定性主干，语义识别仅作可选候选；模板由周海沺律师、居君律师维护；正式交付物通常为 Word；不改业务代码。
+- **设计文档**：新增 `docs/architecture/MODULE7_DRAFTING_SPEC_v0.1.md`（设计讨论稿）、`MODULE7_DOCUMENT_INVENTORY_v0.1.md`（文书类型与 67 份参考模板盘点）、`MODULE7_PRIVATE_LENDING_COMPLAINT_ELEMENTS_v0.1.md`（民间借贷起诉状要素/槽位映射、所内填写口径、诉讼请求-事实对应）。
+- **虚拟测试**：以候选 `02-民间借贷纠纷民事起诉状.docx` 填入虚构案情，生成 `docs/acceptance/2026-12-26/module7-element-complaint-virtual-test/` 样张；验证 21 个 ☑ / 102 个 □、无互斥勾选冲突、原模板 SHA 未变，并按反馈修正地址/证件字段换行和电话/虚构标注。
+- **验证边界**：仅做 python-docx 与 Quick Look 首页预览验证；未改生产代码，未跑 `pnpm build`/`pnpm test:all`，未重启 3090；候选模板仍待律师确认。
+- 详见 [v0.166 交接](docs/handover/HANDOVER_v0.166.md)。
+
 ## v0.165（2026-12-25）— 全任务超时放宽至 30 分钟 + 4 处就地「深度思考」开关与场景默认值
 
 - **全链路 30 分钟超时**：新增 `MODEL_TASK_TIMEOUT_MS = 30 * 60 * 1000`，统一放宽 Fastify `requestTimeout`、OpenAI SDK 客户端、`dsh` 办案总/空闲超时与工作流超时、刑事阅卷、合同审查、文书起草及视觉识别超时至 30 分钟。

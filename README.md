@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.165`**（全任务 30 分钟超时 + 4 处就地「深度思考」开关与场景默认值） · 累计迭代：**165 个版本**（`v0.1` → `v0.165`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.166`**（模块 7 文书起草设计基线 v0.1 + 首份要素式起诉状虚拟填表测试；仅文档与测试样张） · 累计迭代：**166 个版本**（`v0.1` → `v0.166`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.166` | 2026-12-26 | 模块 7 文书起草设计基线 v0.1：SPEC、67 份候选模板盘点、民间借贷要素式起诉状要素/槽位映射与所内填写口径、虚拟填表测试（21 勾选/102 未选，原模板未改）；**无业务代码变更、未跑全量测试** | [HANDOVER_v0.166.md](docs/handover/HANDOVER_v0.166.md) |
 | `v0.165` | 2026-12-25 | 全任务超时统一放宽至 30 分钟；在单案对话、刑事阅卷、合同审查、法律文书起草 4 处新增就地「深度思考」开关（日常默认关闭，刑事阅卷/深度合同审查/复杂文书起草默认高档）；`1,260/1,260` 全测 + module7 PASS | [HANDOVER_v0.165.md](docs/handover/HANDOVER_v0.165.md) |
 | `v0.164` | 2026-12-25 | 律所内外网预设与后台配置统一切换为 `hy4.1-flash` 并默认关闭思考（`no_think`），直连/视觉 `/responses`/dsh 全链路实测 `reasoning_tokens: 0`，`1,258/1,258` 全测 + module7 PASS | [HANDOVER_v0.164.md](docs/handover/HANDOVER_v0.164.md) |
 | `v0.163` | 2026-12-25 | 合并 PR #11（B 侧模块 4/5/6/7 整合至 `main`），移除首页两条常驻开发提示框、恢复微信 Agent 全量 `skills/` 注入、修复 macOS Python 3.9 兼容并清理 WIP 文档声明；`1,258/1,258` 全测 + module7 PASS | [HANDOVER_v0.163.md](docs/handover/HANDOVER_v0.163.md) |
