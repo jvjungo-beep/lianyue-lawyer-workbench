@@ -130,7 +130,8 @@ class ProcessingSources(unittest.TestCase):
 
         def with_locator(request):
             draft = generate(request)
-            draft["sources"]["S1"]["locator"] = locator
+            if request["materials"][0]["material_id"] == "A":
+                draft["sources"]["S1"]["locator"] = locator
             return draft
 
         with patch.object(self.gateway, "generate", with_locator):
@@ -172,6 +173,30 @@ class ProcessingSources(unittest.TestCase):
                 event_row = next(line for line in markdown.splitlines() if "记录1 |" in line)
                 for text in ("A.txt", "第1页", "签收段"):
                     self.assertIn(text, event_row)
+
+    def test_locator_preserves_prefix_and_adjacent_page_and_rejects_another_full_name(self):
+        self.provider.add("送达回证", ["材料送达"])
+        self.provider.add("补交收款凭证", ["另一份收款凭证"])
+        for index, (locator, valid) in enumerate((
+            ("见收款凭证.txt 第1页", True), ("收款凭证.txtP.1", True),
+            ("收款凭证.txtP.2", False), ("见收款凭证.txt2页", False),
+            ("见补交收款凭证.txt 第1页", False),
+            ("收款凭证.txt 原文摘自送达回证.txt 第1页", False),
+        )):
+            with self.subTest(locator=locator):
+                self.provider.add("A", ["2026年6月1日 签收"], "v%d" % index)
+                self.provider._materials["A"]["name"] = "收款凭证.txt"
+                result = self.sync_with_locator(locator)
+                tables, markdown = self.tables_and_markdown()
+                if valid:
+                    self.assertEqual(result["job"]["state"], "completed")
+                    self.assertIn(locator, markdown)
+                else:
+                    self.assertEqual(result["units"][1]["error_code"], "CITATION_ERROR")
+                    self.assertNotIn("2026年6月1日", markdown)
+                self.assertEqual(len(tables["events"]), 3 if valid else 2)
+                self.service.review_revision(tables["revision_id"], "合成复核", True)
+                self.assertEqual(self.service.get_export(CASE)["markdown"], markdown)
 
     def test_repeated_quote_needs_a_page_and_explicit_page_disambiguates(self):
         self.provider.add("A", ["重复摘录", "重复摘录"])

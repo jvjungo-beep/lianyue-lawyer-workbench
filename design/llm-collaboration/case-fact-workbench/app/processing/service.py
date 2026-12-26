@@ -147,24 +147,25 @@ def _citation_page(key, record, pages, material_names):
     name = matches[0].get("name")
     position = locator.strip()
     if name:
-        # 先移除本件完整名称，避免把另一件的同名后缀误认成本件。
-        boundary = r"(?=$|[^\w.]|第|\d+\s*页)"
-        position, named = re.subn(r"(?<![\w.])" + re.escape(name) + boundary, "", position, count=1)
-        position = position.lstrip(" \t\r\n　:：,，、;；|｜")
-        other_name = any(
-            other and other != name and other in position
-            and re.search(r"(?<![\w.])" + re.escape(other) + boundary, position)
-            for other in material_names
-        )
-        if other_name or (not named and re.search(r"\S\.[a-zA-Z][a-zA-Z0-9]+" + boundary, position)):
+        # 以本卷完整名称为准。长名先匹配，不能把“补交收据.txt”认作“收据.txt”。
+        names = {item for item in material_names if item and item in position}
+        names.add(name)
+        for item in sorted(names, key=len, reverse=True):
+            if item not in position:
+                continue
+            if item != name:
+                raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
+            # 文件名前可有中文说明，文件名后可紧接页号。两侧分别识别原有页码格式。
+            position = "\n".join(part.lstrip(" \t\r\n　:：,，、;；|｜") for part in position.split(name))
+        if name not in locator and re.search(r"\S\.[a-zA-Z][a-zA-Z0-9]+(?=$|[^\w]|第)", position):
             raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
-        if not named:
+        if name not in locator:
             locator = "%s %s" % (name, locator)
     # “第1/2页”的分母是总页数；范围或多个标注不能代替唯一页码。
     page_token = r"[\d零〇一二三四五六七八九十百千]+"
     numbers = set()
     for number, separator, end in re.findall(
-        rf"(?:第|^)\s*({page_token})(?:\s*([/／~～—–至到-])\s*第?\s*({page_token}))?\s*页", position
+        rf"(?:第|^)\s*({page_token})(?:\s*([/／~～—–至到-])\s*第?\s*({page_token}))?\s*页", position, re.M
     ):
         page_no = _citation_page_number(number)
         if not page_no or (end and separator not in ("/", "／")):
