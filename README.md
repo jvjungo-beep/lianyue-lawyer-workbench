@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.166`**（模块 7 文书起草设计基线 v0.1 + 首份要素式起诉状虚拟填表测试；仅文档与测试样张） · 累计迭代：**166 个版本**（`v0.1` → `v0.166`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.167`**（模块 7 民间借贷候选模板离线核对） · 累计迭代：**167 个版本**（`v0.1` → `v0.167`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.167` | 2026-12-26 | 模块 7 民间借贷候选模板离线核对。32 个变化格逐项对照、52 个未变格复核、13 项待决问题及 3 例模拟错误定位。仅文档，未改 Word 或业务代码。 | [HANDOVER_v0.167.md](docs/handover/HANDOVER_v0.167.md) |
 | `v0.166` | 2026-12-26 | 模块 7 文书起草设计基线 v0.1：SPEC、67 份候选模板盘点、民间借贷要素式起诉状要素/槽位映射与所内填写口径、虚拟填表测试（21 勾选/102 未选，原模板未改）；**无业务代码变更、未跑全量测试** | [HANDOVER_v0.166.md](docs/handover/HANDOVER_v0.166.md) |
 | `v0.165` | 2026-12-25 | 全任务超时统一放宽至 30 分钟；在单案对话、刑事阅卷、合同审查、法律文书起草 4 处新增就地「深度思考」开关（日常默认关闭，刑事阅卷/深度合同审查/复杂文书起草默认高档）；`1,260/1,260` 全测 + module7 PASS | [HANDOVER_v0.165.md](docs/handover/HANDOVER_v0.165.md) |
 | `v0.164` | 2026-12-25 | 律所内外网预设与后台配置统一切换为 `hy4.1-flash` 并默认关闭思考（`no_think`），直连/视觉 `/responses`/dsh 全链路实测 `reasoning_tokens: 0`，`1,258/1,258` 全测 + module7 PASS | [HANDOVER_v0.164.md](docs/handover/HANDOVER_v0.164.md) |
