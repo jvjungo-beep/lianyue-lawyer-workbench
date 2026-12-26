@@ -17,8 +17,10 @@ import {
   type Sample,
 } from '../../personalStyle';
 import {
+  ensureStyleAuthor,
   loadStyleAuthors,
   saveStyleAuthors,
+  STYLE_AUTHOR_NAME_LIMIT,
   type StyleAuthorStorage,
 } from '../../styleAuthors';
 
@@ -120,6 +122,10 @@ export function PersonalStyle(props: Props) {
             if (!confirmTransition('新增作者')) return;
             const name = prompt('新作者代号（仅在当前浏览器区分使用者）')?.trim();
             if (!name || list.some((a) => a.name === name)) return;
+            if (name.length > STYLE_AUTHOR_NAME_LIMIT) {
+              setStorageNote('作者代号最多 ' + STYLE_AUTHOR_NAME_LIMIT + ' 字，未新增作者。');
+              return;
+            }
             const id = crypto.randomUUID();
             const next = [...list, { id, name }];
             set(next);
@@ -137,6 +143,10 @@ export function PersonalStyle(props: Props) {
           learning={learning}
           key={owner + props.kind}
           owner={owner}
+          ensureOwner={() => {
+            ensureStyleAuthor(storage, { authors: list, activeId: owner });
+            setStorageNote('');
+          }}
           {...props}
           pending={props.pending || saving}
           onDirtyChange={reportDirty}
@@ -148,6 +158,7 @@ export function PersonalStyle(props: Props) {
 }
 function Library({
   owner,
+  ensureOwner,
   kind,
   context,
   edits,
@@ -158,7 +169,7 @@ function Library({
   pending: parentPending = false,
   onDirtyChange,
   onPendingChange,
-}: Props & { owner: string; learning: boolean; onPendingChange?: (pending: boolean) => void }) {
+}: Props & { owner: string; ensureOwner: () => void; learning: boolean; onPendingChange?: (pending: boolean) => void }) {
   const [baseline, mark] = useState<string>();
   const [selectedHabits, selectHabits] = useState<string[]>([]);
   const before = baseline ?? original;
@@ -398,6 +409,7 @@ function Library({
       )
     )
       return;
+    ensureOwner();
     const r = await styleApi.save(owner, kind, version, next);
     open(next, r.latest);
     scan([]);
@@ -614,6 +626,7 @@ function Library({
                 onClick={() =>
                   run(async () => {
                     if (!confirm('将历史风格另存为新版本？')) return;
+                    ensureOwner();
                     const r = await styleApi.save(owner, kind, version, older);
                     open(older, r.latest);
                   })
