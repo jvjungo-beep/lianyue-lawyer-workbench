@@ -18,6 +18,7 @@ test('公开开庭按安排语境识别，排除签发、取消和既往叙述',
   assert.equal(hearing('开庭通知书\n2027年3月1日'), undefined);
   assert.equal(hearing('本院于2027年3月1日公开开庭审理本案。'), undefined);
   assert.equal(hearing('本院已于2027年3月1日召开庭前会议。'), undefined);
+  assert.equal(hearing('庭前会议已于2027年3月1日召开。'), undefined);
   assert.equal(hearing(scheduled + '\n本次开庭现已取消。'), undefined);
   assert.equal(hearing(scheduled + '本次开庭已取消。现定于2027年4月8日另行开庭。')?.eventDate, '2027-04-08');
 });
@@ -33,6 +34,23 @@ test('跨行通知、传票时间及具体到庭事项保留各自名称', () =>
     assert.equal(candidate?.eventType, '开庭');
     assert.equal(candidate?.title, title);
   }
+});
+
+test('撤销只回指对应庭期，改期只采用明确给出的新日期和时间', () => {
+  const scheduled = '本院定于2027年3月1日9时公开开庭审理本案。';
+  const cancelled = scheduled + '因故取消本次开庭。';
+  assert.equal(hearing(cancelled), undefined);
+  assert.equal(hearing(cancelled + '现定于2027年4月8日另行开庭。')?.eventDate, '2027-04-08');
+  assert.equal(hearing(scheduled + '因故取消本次听证。')?.eventDate, '2027-03-01');
+  assert.equal(hearing(scheduled + '取消提交材料的要求。')?.eventDate, '2027-03-01');
+  const original = '原定于2027年3月1日9时开庭，现改期至';
+  const changed = hearing(original + '2027年4月8日14时开庭。');
+  assert.equal(changed?.eventDate, '2027-04-08');
+  assert.equal(changed?.eventTime, '14:00');
+  assert.equal(hearing(original + '另行通知。'), undefined);
+  assert.equal(hearing(original + '4月8日开庭。'), undefined);
+  assert.equal(hearing('请于2027年3月1日前提交开庭材料。'), undefined);
+  assert.equal(hearing('开庭时间：2027年3月1日9时（传票已于上周发出）。')?.eventTime, '09:00');
 });
 
 test('同页完整项和换行项均保留，表格按各自财产取明示到期日', () => {
