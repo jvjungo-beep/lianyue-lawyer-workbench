@@ -14,11 +14,14 @@ export function applySuggestion(current: string, p: Suggestion) {
 }
 function includesFigure(text: string, value: string) {
   if (!value) return false;
+  const digits = value.match(/^[0-9０-９]+/)?.[0];
   for (let i = text.indexOf(value); i >= 0; i = text.indexOf(value, i + 1)) {
-    const before = text.slice(Math.max(0, i - 2), i);
-    const after = text.slice(i + value.length, i + value.length + 2);
-    if (/^[0-9０-９]/.test(value) && /[0-9０-９][.．]?$/.test(before)) continue;
-    if (/^\d{3}(?:\.|$)/.test(value) && /\d[,，]$/.test(before)) continue;
+    const before = text.slice(Math.max(0, i - 5), i);
+    const after = text.slice(i + value.length, i + value.length + 5);
+    if (digits && /[0-9０-９][.．]?$/.test(before)) continue;
+    // 千分组只比较连续整数部分，单位不算数字，小数后的逗号也不构成分组。
+    if (digits?.length === 3 && /(?:^|[^0-9０-９.．])[0-9０-９]{1,3}[,，]$/.test(before)) continue;
+    if (digits === value && /^[,，][0-9０-９]{3}(?![0-9０-９])/.test(after)) continue;
     if (/[0-9０-９]$/.test(value) && /^[.．]?[0-9０-９]/.test(after)) continue;
     return true;
   }

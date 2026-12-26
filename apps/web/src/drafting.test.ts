@@ -25,6 +25,14 @@ test('复核金额和期限按完整数字匹配，允许后文出现正确值�
   assert.deepEqual(check('100.00元，五个工作日内', '五个工作日'), []);
   assert.deepEqual(reviewIssues('甲100.00元，5日', '甲', '乙', '100.00', '5日'), ['收函人']);
 });
+test('千分位前后不误中带单位期限或金额，保留逗号分隔的完整值', () => {
+  const check = (body: string, term: string) => reviewIssues('甲乙' + body, '甲', '乙', '100.00', term);
+  assert.deepEqual(check('１，100.00元，1,100日内', '100日'), ['金额', '期限']);
+  assert.deepEqual(check('100.00元，１,100个工作日', '100个工作日'), ['期限']);
+  assert.deepEqual(check('100.00元，5，０００日', '5'), ['期限']);
+  assert.deepEqual(check('100.00，100日内', '100日'), []);
+  assert.deepEqual(check('100.00元，1,100日中另列100日', '100日'), []);
+});
 test('manual paragraph stays untouched on whole-letter suggestions', async () => {
   const { mergeLines, protectedAfterEdit } = await import('./drafting');
   assert.deepEqual(protectedAfterEdit('甲\n乙', '甲\n新乙', []), ['新乙']);
