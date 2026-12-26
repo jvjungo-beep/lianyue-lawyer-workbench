@@ -1254,6 +1254,15 @@ class ProcessingService(object):
             return meta.get("case")
         return meta if isinstance(meta, dict) else {}
 
+    def _same_snapshot_request(self, snapshot, digest, case):
+        # 清单摘要仍只标识材料。同步还须比较实际会送入模型的案件字段。
+        if snapshot["manifest_digest"] != digest:
+            return False
+        previous = self._snapshot_case_meta({"snapshot": dict(snapshot)})
+        return _canonical(self._normalized_model_case_meta(previous)) == _canonical(
+            self._normalized_model_case_meta(case)
+        )
+
     def _execute_prepare(self, claimed):
         unit = claimed["unit"]
         job = claimed["job"]
@@ -1980,13 +1989,17 @@ class ProcessingService(object):
         job = claimed["job"]
         now = utc_now()
         ok = bool(result.get("ok"))
+        model_task = result.get("model_task")
+        state = "completed" if ok else "failed"
+        if ok and model_task and model_task.get("state") == "reused":
+            state = "reused"
         with self._cond:
             with self.storage.transaction() as connection:
                 connection.execute(
                     "UPDATE units SET state = ?, error_code = ?, error_message = ?, "
                     "checkpoint_json = ?, finished_at = ?, updated_at = ? WHERE unit_id = ?",
                     (
-                        "completed" if ok else "failed",
+                        state,
                         None if ok else result.get("error_code") or "UNIT_FAILED",
                         None if ok else result.get("error_message") or "工作单元失败",
                         _canonical(result.get("checkpoint"))
@@ -1997,7 +2010,6 @@ class ProcessingService(object):
                         unit["unit_id"],
                     ),
                 )
-                model_task = result.get("model_task")
                 if model_task:
                     connection.execute(
                         "INSERT OR REPLACE INTO model_tasks("
@@ -2185,7 +2197,7 @@ class ProcessingService(object):
             self._clear_pending_snapshots_tx(
                 connection, case_id, keep_snapshot_id=existing["snapshot_id"]
             )
-            if existing["manifest_digest"] == digest:
+            if self._same_snapshot_request(existing, digest, case):
                 return existing
             connection.execute(
                 "UPDATE snapshots SET state = 'pending', active = 0, "
@@ -2794,18 +2806,35 @@ class ProcessingService(object):
             "updated_at": row.get("updated_at"),
         }
 
+    def _cached_pages(self, cache, case_id, entry):
+        if cache is None:
+            return None
+        pages = _json_loads(cache["pages_json"])
+        if not isinstance(pages, list) or not pages or len(pages) != entry.get("page_count"):
+            return None
+        try:
+            for number, page in enumerate(pages, 1):
+                if not isinstance(page, dict) or page.get("name") != entry.get("name"):
+                    return None
+                _check_snapshot_page(entry, number, page)
+        except ValueError:
+            return None
+        _, _, source_digest, _ = self._model_identity_inputs(
+            case_id, entry["material_id"], entry, pages
+        )
+        return pages if source_digest == cache["source_digest"] else None
+
     def _create_units_tx(self, connection, job_id, case_id, snapshot_row, now):
         entries = _json_loads(snapshot_row["manifest_json"], []) or []
         eligible = [
             item for item in entries if item.get("scan_status") == "completed"
         ]
         config_key = self._config_key()
-        config_json = _canonical(self._config_versions())
         seq = 0
         for entry in eligible:
             material_id = entry.get("material_id")
             cache = connection.execute(
-                "SELECT * FROM material_cache WHERE case_id = ? AND material_id = ? "
+                "SELECT pages_json, source_digest FROM material_cache WHERE case_id = ? AND material_id = ? "
                 "AND file_version = ? AND content_digest = ? AND config_version = ?",
                 (
                     case_id,
@@ -2815,9 +2844,8 @@ class ProcessingService(object):
                     config_key,
                 ),
             ).fetchone()
-            if cache is not None:
-                pages = _json_loads(cache["pages_json"], []) or []
-                fragment = _json_loads(cache["fragment_json"], {}) or {}
+            pages = self._cached_pages(cache, case_id, entry)
+            if pages:
                 seq += 1
                 prepare_checkpoint = {
                     "material_id": material_id,
@@ -2842,56 +2870,6 @@ class ProcessingService(object):
                         now,
                     ),
                 )
-                model_task_id = Storage.next_id(connection, "MT")
-                seq += 1
-                model_unit_id = Storage.next_id(connection, "UNIT")
-                connection.execute(
-                    "INSERT INTO units(unit_id, job_id, seq, kind, material_id, state, "
-                    "attempts, checkpoint_json, created_at, finished_at, updated_at) "
-                    "VALUES (?, ?, ?, 'model', ?, 'reused', 0, ?, ?, ?, ?)",
-                    (
-                        model_unit_id,
-                        job_id,
-                        seq,
-                        material_id,
-                        _canonical(
-                            {
-                                "model_task_id": model_task_id,
-                                "reused": True,
-                                "source_digest": cache["source_digest"],
-                            }
-                        ),
-                        now,
-                        now,
-                        now,
-                    ),
-                )
-                _, _, _, reused_key = self._model_identity_inputs(
-                    case_id, material_id, entry, pages
-                )
-                connection.execute(
-                    "INSERT INTO model_tasks("
-                    "model_task_id, job_id, unit_id, case_id, material_id, state, "
-                    "attempts, request_json, response_json, request_digest, "
-                    "response_digest, idempotency_key, error_code, error_message, "
-                    "config_json, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, 'reused', 0, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)",
-                    (
-                        model_task_id,
-                        job_id,
-                        model_unit_id,
-                        case_id,
-                        material_id,
-                        _canonical({"reused_from_cache": True}),
-                        _canonical(fragment),
-                        None,
-                        _sha256_json(fragment),
-                        reused_key,
-                        config_json,
-                        now,
-                        now,
-                    ),
-                )
             else:
                 seq += 1
                 connection.execute(
@@ -2906,19 +2884,20 @@ class ProcessingService(object):
                         now,
                     ),
                 )
-                seq += 1
-                connection.execute(
-                    "INSERT INTO units(unit_id, job_id, seq, kind, material_id, state, "
-                    "attempts, created_at, updated_at) VALUES (?, ?, ?, 'model', ?, 'pending', 0, ?, ?)",
-                    (
-                        Storage.next_id(connection, "UNIT"),
-                        job_id,
-                        seq,
-                        material_id,
-                        now,
-                        now,
-                    ),
-                )
+            # 页文本命中不能代替模型请求核对。统一由 _execute_model 按 key、请求摘要和出处决定复用。
+            seq += 1
+            connection.execute(
+                "INSERT INTO units(unit_id, job_id, seq, kind, material_id, state, "
+                "attempts, created_at, updated_at) VALUES (?, ?, ?, 'model', ?, 'pending', 0, ?, ?)",
+                (
+                    Storage.next_id(connection, "UNIT"),
+                    job_id,
+                    seq,
+                    material_id,
+                    now,
+                    now,
+                ),
+            )
         seq += 1
         connection.execute(
             "INSERT INTO units(unit_id, job_id, seq, kind, material_id, state, "
@@ -3259,7 +3238,7 @@ class ProcessingService(object):
         with self._cond:
             with self.storage.transaction() as connection:
                 latest_snapshot = self._latest_snapshot_row(connection, case_id)
-                if latest_snapshot is not None and latest_snapshot["manifest_digest"] == digest:
+                if latest_snapshot is not None and self._same_snapshot_request(latest_snapshot, digest, case):
                     self._clear_pending_snapshots_tx(connection, case_id)
                     job = self._latest_job_for_snapshot(
                         connection, latest_snapshot["snapshot_id"]
@@ -3492,7 +3471,7 @@ class ProcessingService(object):
                             if (
                                 pending_row is not None
                                 and active_job["state"] in ("queued", "running")
-                                and pending_row["manifest_digest"] != digest
+                                and not self._same_snapshot_request(pending_row, digest, case)
                             ):
                                 pending_row = self._upsert_pending_snapshot_tx(
                                     connection,

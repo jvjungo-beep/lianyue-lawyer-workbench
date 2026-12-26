@@ -1,4 +1,5 @@
 """本地合成材料通过处理服务、SQLite 与两表脚本的回归。"""
+import json
 import sys
 import tempfile
 import unittest
@@ -58,6 +59,106 @@ class ProcessingSources(unittest.TestCase):
     def run_job(self, job):
         self.service.drain()
         return self.service.get_job(job["job_id"])
+
+    def sync(self):
+        return self.run_job(self.service.sync_case(CASE)["job"])
+
+    def tables_and_markdown(self):
+        tables = self.service.get_tables(CASE)
+        root = self.root / "artifacts" / tables["job_id"] / tables["revision_id"]
+        self.assertTrue(json.loads((root / "check_result.json").read_text(encoding="utf-8"))["passed"])
+        return tables, (root / "tables.md").read_text(encoding="utf-8")
+
+    def test_party_only_change_recomputes_but_scan_progress_does_not(self):
+        first = self.sync()["job"]
+        self.provider.case.update(scanned_files=5, change_cursor="progress")
+        self.assertEqual(self.sync()["job"]["job_id"], first["job_id"])
+        self.assertEqual(len(self.gateway.calls), 1)
+        self.provider.case["parties"] = ["示例丙", "示例丁"]
+        second = self.sync()["job"]
+        self.assertNotEqual(second["snapshot_id"], first["snapshot_id"])
+        self.assertEqual(second["model_tasks_used"], 2)
+        self.assertEqual(self.sync()["job"]["job_id"], second["job_id"])
+        self.assertEqual(len(self.gateway.calls), 2)
+        tables, markdown = self.tables_and_markdown()
+        self.assertEqual([p["name"] for p in tables["people"]], self.provider.case["parties"])
+        self.assertNotIn("示例甲", markdown)
+        self.assertIn("示例丙", markdown)
+
+    def test_rename_refreshes_both_source_views(self):
+        self.sync()
+        self.provider._materials["A"]["name"] = "新名称.txt"
+        self.assertEqual(self.sync()["job"]["state"], "completed")
+        self.assertEqual(len(self.gateway.calls), 2)
+        tables, markdown = self.tables_and_markdown()
+        self.assertEqual(tables["events"][0]["sources"][0]["name"], "新名称.txt")
+        self.assertNotIn("A.txt", markdown)
+        self.assertIn("新名称.txt", markdown)
+
+    def test_pending_metadata_tracks_latest_parties_without_changing_frozen_job(self):
+        job = self.service.start_for_case(CASE)
+        self.service.pause_job(job["job_id"])
+        self.provider.case["parties"] = ["丙", "丁"]
+        pending = self.service.sync_case(CASE)["pending_snapshot"]
+        self.provider.case["parties"] = ["戊", "己"]
+        changed = self.service.sync_case(CASE)
+        self.assertEqual(changed["job"]["job_id"], job["job_id"])
+        self.assertEqual(changed["pending_snapshot"]["snapshot_id"], pending["snapshot_id"])
+        self.service.resume_job(job["job_id"])
+        self.service.drain()
+        self.assertEqual([r["case"]["parties"] for r in self.gateway.calls],
+                         [["示例甲", "示例乙"], ["戊", "己"]])
+
+    def test_extra_material_reuses_only_identical_request_and_keeps_people_separate(self):
+        self.sync()
+        self.provider.add("B", ["2026年7月5日 补充"])
+        result = self.sync()
+        self.assertEqual([u["state"] for u in result["units"] if u["material_id"] == "A"],
+                         ["reused", "reused"])
+        self.assertEqual(result["job"]["model_tasks_used"], 2)
+        self.assertEqual(len(self.gateway.calls), 2)
+        with self.service.storage.reader() as connection:
+            rows = connection.execute(
+                "SELECT state, request_digest FROM model_tasks WHERE material_id = 'A' ORDER BY rowid"
+            ).fetchall()
+        self.assertTrue(rows[0]["request_digest"])
+        self.assertEqual(rows[0]["request_digest"], rows[1]["request_digest"])
+        self.assertEqual(rows[1]["state"], "reused")
+        tables, _ = self.tables_and_markdown()
+        self.assertEqual(len(tables["people"]), 4)
+        self.assertIn("同名待确认", "".join(tables["notes"]))
+
+    def test_party_change_with_extra_material_does_not_merge_old_result(self):
+        self.sync()
+        self.provider.case["parties"] = ["示例丙", "示例丁"]
+        self.provider.add("B", ["2026年7月5日 补充"])
+        result = self.sync()
+        self.assertEqual(result["job"]["model_tasks_used"], 3)
+        self.assertEqual(len(self.gateway.calls), 3)
+        tables, markdown = self.tables_and_markdown()
+        self.assertEqual({p["name"] for p in tables["people"]}, {"示例丙", "示例丁"})
+        self.assertNotIn("示例甲", markdown)
+
+    def test_cached_material_cannot_skip_task_budget(self):
+        self.sync()
+        self.service.max_model_tasks_per_case = 1
+        self.provider.case["parties"] = ["丙", "丁"]
+        paused = self.sync()["job"]
+        self.assertEqual(paused["pause_reason"], "model_task_limit")
+        self.assertEqual(len(self.gateway.calls), 1)
+
+    def test_cached_response_is_checked_against_frozen_pages(self):
+        self.sync()
+        with self.service.storage.transaction() as connection:
+            row = connection.execute("SELECT response_json FROM model_tasks").fetchone()
+            fragment = json.loads(row["response_json"])
+            fragment["sources"]["S1"]["quote"] = "原文不存在"
+            connection.execute("UPDATE model_tasks SET response_json = ?", (json.dumps(fragment),))
+        self.provider.add("B", ["2026年7月5日 补充"])
+        result = self.sync()
+        self.assertEqual(result["units"][1]["error_code"], "CITATION_ERROR")
+        self.assertEqual(len(self.gateway.calls), 2)
+        self.assertNotIn("原文不存在", self.tables_and_markdown()[1])
 
     def test_version_drift_fails_before_model_then_syncs_new_snapshot(self):
         original = self.service.start_for_case(CASE)
