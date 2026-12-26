@@ -45,6 +45,12 @@ test('多方试填合并六表，逐格保留长地址、空栏、手填线、�
   for (const title of ['当事人信息', '诉讼请求', '事实与理由', '对纠纷解决方式的意愿', '是否考虑先行调解', '具状人（签字、盖章）：']) {
     assert.match(paragraphs.find(p => p.includes('>' + title + '</w:t>'))!, /<w:keepNext\/>/);
   }
+  const rows = xml.match(/<w:tr>.*?<\/w:tr>/gs)!;
+  const start = rows.findIndex(row => cells(row)[0] === '诉讼请求');
+  for (const row of rows.slice(start, start + 9)) {
+    for (const [p] of row.matchAll(/<w:p>.*?<\/w:p>/gs)) assert.match(p, /<w:keepNext\/>/);
+  }
+  assert.doesNotMatch(rows[start + 9], /<w:keepNext\/>/);
   assert.match(paragraphs.at(-1)!, />日期：<\/w:t>/);
   for (const [name, data] of Object.entries(files)) {
     if (!name.startsWith('word/') || !name.endsWith('.xml')) continue;

@@ -67,7 +67,7 @@ const tableStart = '<w:tbl><w:tblPr><w:tblW w:w="9940" w:type="dxa"/><w:jc w:val
 const section = '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>' +
   '<w:pgMar w:top="800" w:right="980" w:bottom="800" w:left="980" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
 
-function formatRow(row: string, last: boolean) {
+function formatRow(row: string, keepWithNext: boolean) {
   const cells = row.match(/<w:tc\b.*?<\/w:tc>/gs) ?? [];
   if (cells.length !== 1 && cells.length !== 2) throw new Error('候选模板行结构不符');
   const full = cells.length === 1;
@@ -84,7 +84,7 @@ function formatRow(row: string, last: boolean) {
       } else if (full && index && label.startsWith('（可完整表述纠纷')) {
         indent = '<w:ind w:firstLine="440"/>';
       }
-      return paragraph(line, { size: heading ? 28 : 22, center: heading || (party && !column), keep: heading || last, indent, source });
+      return paragraph(line, { size: heading ? 28 : 22, center: heading || (party && !column), keep: heading || keepWithNext, indent, source });
     }).join('');
     const width = full ? 9940 : column ? 7520 : 2420;
     return `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>` +
@@ -109,11 +109,15 @@ export function applyLendingLayout(files: Parts): void {
     throw new Error('候选模板版式或虚拟标记不符');
   }
   const rows = tables.flatMap(table => table.match(/<w:tr\b.*?<\/w:tr>/gs) ?? []);
+  // 本样例的总述和八项明细可容纳于同一页。让它们自然成组流动，不硬编码页码。
+  const claimStart = rows.findIndex(row => text(row) === '诉讼请求');
+  const claimEnd = rows.findIndex(row => text(row).startsWith('8. 标的总额'));
+  if (claimStart < 0 || claimEnd !== claimStart + 9) throw new Error('候选模板诉请区域不完整');
   const signIndent = '<w:ind w:left="5680"/>';
   const body = paragraph(title, { size: 40, center: true, keep: true }) +
     paragraph(subject, { size: 28, center: true, keep: true }) +
     paragraph(warning, { warning: true, center: true, keep: true }) +
-    tableStart + rows.map((row, i) => formatRow(row, i === rows.length - 1)).join('') + '</w:tbl>' +
+    tableStart + rows.map((row, i) => formatRow(row, (i >= claimStart && i < claimEnd) || i === rows.length - 1)).join('') + '</w:tbl>' +
     paragraph(signature, { indent: signIndent, keep: true, before: 180 }) +
     paragraph(date, { indent: signIndent }) + section;
   files[documentPart] = strToU8(xml.replace(/<w:body>.*?<\/w:body>/s, () => `<w:body>${body}</w:body>`));
