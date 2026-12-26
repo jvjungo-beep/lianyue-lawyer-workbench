@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.179`**（案卷自动梳理每 60 分钟扫描并新增手动扫描） · 累计迭代：**179 个版本**（`v0.1` → `v0.179`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.180`**（已结案/未收案母文件夹标记向子文件夹继承） · 累计迭代：**180 个版本**（`v0.1` → `v0.180`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.180` | 2026-12-26 | 已结案/未收案母文件夹标记向所有子文件夹继承并压过人工状态与旧元数据，支持 `【已结】` 简写；读取、登记、更新、手动状态与自动梳理全链路生效，`【未收案】` 子案恢复准备立案、`【已结】` 子案归入结案待归档。服务端 867、前端 312、协作 29、MCP 4 全通过。 | [HANDOVER_v0.180.md](docs/handover/HANDOVER_v0.180.md) |
 | `v0.179` | 2026-12-26 | 自动案卷梳理默认间隔从每 15 秒改为每 60 分钟（启动后先执行一次），设置 → 本机环境新增状态与「手动扫描」卡片，首页「更多工具」新增手动扫描快捷入口；保留状态/手动扫描 API，扫描后自动刷新台账。服务端 861、前端 312、协作 29、MCP 4 全通过。 | [HANDOVER_v0.179.md](docs/handover/HANDOVER_v0.179.md) |
 | `v0.178` | 2026-12-26 | 新增后台自动案卷梳理：每 15 秒检测已登记案卷文件夹改名/移动并自动重定位，按文件夹标记同步民事/行政/刑事/常法/非诉/破产分类与未收案/在办/已结案阶段；歧义保留待人工核对，前端自动刷新台账。首轮同步 17 条未收案状态。服务端 860、前端 312、协作 29、MCP 4 全通过。 | [HANDOVER_v0.178.md](docs/handover/HANDOVER_v0.178.md) |
 | `v0.177` | 2026-12-26 | 显式结案目录（`【已结案】` 等）自动归类为 `已结案` + `pending_archive`，不误判 `【未结案】` / 冻结案；清理 10 条重复旧登记并迁移孟婷/王嘉案号机关，台账 511 案、0 条失效路径、101 条结案目录案件全部归入结案序列。服务端 855、前端 312、协作 29、MCP 4 全通过。 | [HANDOVER_v0.177.md](docs/handover/HANDOVER_v0.177.md) |
