@@ -1035,12 +1035,7 @@ function transferFileName(stem: string, suffix: string): string {
 }
 
 /** Rewrite only machine references in the case copy, never the local report or user text. */
-function portableReport(bytes: Buffer, paths: { redline: string; clean: string }): Buffer {
-  const envelope = JSON.parse(bytes.toString('utf8'));
-  const emitted = (envelope.data ?? envelope).emitted;
-  for (const kind of ['redline', 'clean'] as const) {
-    if (emitted?.[kind]) emitted[kind].path = paths[kind];
-  }
+function portableReport(envelope: unknown): Buffer {
   return Buffer.from(JSON.stringify(envelope, (key, value) => {
     // Rules reports also carry clause references in risks and in both revision plans.
     if (key === 'revision_source' && typeof value?.file === 'string' && path.isAbsolute(value.file)) {
@@ -1055,26 +1050,36 @@ function portableReport(bytes: Buffer, paths: { redline: string; clean: string }
 function prepareTransferFiles(project: TempProjectRow, reviews: ReviewRow[]): TransferFile[] {
   const files: TransferFile[] = [];
   const relDir = `05_办案工作底稿/04_合同审查/${project.id}`;
-  function add(
-    kind: ConversionArtifact['kind'], fileName: string, sourcePath: string, expected?: string,
-    paths?: { redline: string; clean: string }
-  ): string {
+  function artifactFor(kind: ConversionArtifact['kind'], fileName: string): ConversionArtifact {
+    return { kind, fileName, caseRelPath: `${relDir}/${fileName}` };
+  }
+  function addDocument(kind: 'original' | 'redline' | 'clean', fileName: string, sourcePath: string, expected: string): string {
     // FR-4-07-04: only the original is mandatory. A changed file is not a missing one.
     if (kind !== 'original' && (!sourcePath || !fs.existsSync(sourcePath))) return '';
-    const artifact = { kind, fileName, caseRelPath: `${relDir}/${fileName}` };
-    const source = readReviewArtifact(sourcePath, expected, kind === 'original');
-    const reportBytes = paths ? portableReport(source.bytes, paths) : undefined;
-    files.push({ artifact, sourcePath, digest: reportBytes ? sha256(reportBytes) : source.sha256, reportBytes });
+    const artifact = artifactFor(kind, fileName);
+    const digest = readReviewArtifact(sourcePath, expected, kind === 'original').sha256;
+    files.push({ artifact, sourcePath, digest });
     return artifact.caseRelPath;
   }
   const original = path.parse(safeFileComponent(project.original_file_name));
-  add('original', transferFileName('原件_' + original.name, original.ext), project.original_file_path, project.original_sha256);
+  addDocument('original', transferFileName('原件_' + original.name, original.ext), project.original_file_path, project.original_sha256);
   for (const review of reviews) {
     if (review.status !== 'succeeded') continue;
-    const prefix = review.id + '_' + safeStem(review.original_file_name);
-    const redline = add('redline', transferFileName(prefix, '_审查修订版.docx'), review.redline_path, review.redline_sha256);
-    const clean = add('clean', transferFileName(prefix, '_审查清洁版.docx'), review.clean_path, review.clean_sha256);
-    add('report', transferFileName(prefix, '_审查底稿.json'), review.report_path, storedReportSha(review), { redline, clean });
+    const report = review.report_path && fs.existsSync(review.report_path)
+      ? JSON.parse(readReviewArtifact(review.report_path, storedReportSha(review)).bytes.toString('utf8')) : null;
+    const emitted = (report?.data ?? report)?.emitted;
+    // Respect the skill's masking without treating a masked parent directory as a masked filename.
+    const masked = [emitted?.redline?.path, emitted?.clean?.path].some(p => typeof p === 'string' && path.basename(p).includes('*'));
+    const prefix = masked ? review.id : review.id + '_' + safeStem(review.original_file_name);
+    const redline = addDocument('redline', transferFileName(prefix, '_审查修订版.docx'), review.redline_path, review.redline_sha256);
+    const clean = addDocument('clean', transferFileName(prefix, '_审查清洁版.docx'), review.clean_path, review.clean_sha256);
+    if (report) {
+      if (emitted?.redline) emitted.redline.path = redline;
+      if (emitted?.clean) emitted.clean.path = clean;
+      const artifact = artifactFor('report', transferFileName(prefix, '_审查底稿.json'));
+      const reportBytes = portableReport(report);
+      files.push({ artifact, sourcePath: review.report_path, digest: sha256(reportBytes), reportBytes });
+    }
   }
   return files;
 }

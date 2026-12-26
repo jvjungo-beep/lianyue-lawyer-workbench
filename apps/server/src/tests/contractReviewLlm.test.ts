@@ -685,6 +685,39 @@ test('编号脱敏不改内部取件位置，确认和下载核对登记的每�
   }
 });
 
+test('M4 随案底稿保留已有的文件名遮蔽且两版相对引用可读，普通编号不改名', async () => {
+  __setContractReviewCompletionForTests(async () => draftText(baseDraft()));
+  const target = createNewCase({ caseName: '合成随案文件名检查', causeOfAction: '买卖合同纠纷' });
+  for (const stem of ['sample10000000000', 'sample20261227']) {
+    const fileName = stem + '.docx';
+    const record = await submitContractReview({ fileName, buffer: await makeContract(), role: '乙方', mode: 'full-fix' });
+    const getReport = () => app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/report-data` });
+    const local = await getReport();
+    const masked = stem === 'sample10000000000';
+    assert.equal(path.basename(local.json().data.emitted.redline.path).includes('*'), masked);
+    const result = await app.inject({
+      method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+      headers: UI_HEADERS, payload: { mode: 'link_case', caseId: target.profile.caseId, confirm: true }
+    });
+    assert.equal(result.statusCode, 200, result.body);
+    const { artifacts } = result.json() as import('@litigation/shared').ContractReviewConversionResponse;
+    assert.equal(artifacts.find(item => item.kind === 'original')?.fileName, '原件_' + fileName);
+    const report = artifacts.find(item => item.kind === 'report')!;
+    const portable = fs.readFileSync(path.join(target.rootPath, report.caseRelPath), 'utf8');
+    assert.doesNotMatch(portable, /10000000000/);
+    const prefix = masked ? record.id : record.id + '_' + stem;
+    assert.equal(report.fileName, prefix + '_审查底稿.json');
+    for (const kind of ['redline', 'clean'] as const) {
+      const rel = JSON.parse(portable).data.emitted[kind].path;
+      assert.equal(rel, artifacts.find(item => item.kind === kind)?.caseRelPath);
+      assert.equal(path.basename(rel), prefix + (kind === 'redline' ? '_审查修订版.docx' : '_审查清洁版.docx'));
+      const bytes = fs.readFileSync(path.join(target.rootPath, rel));
+      assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), kind === 'redline' ? record.redlineSha256 : record.cleanSha256);
+    }
+    assert.equal((await getReport()).body, local.body);
+  }
+});
+
 test('原件变化时即便没有可执行编辑也不得登记成功', async () => {
   const draft = baseDraft();
   draft.findings = (draft.findings as Array<Record<string, unknown>>).filter((f) => f.id === 'F4');
