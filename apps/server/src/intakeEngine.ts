@@ -936,7 +936,8 @@ function reminderIdFromResult(result: unknown): string | undefined {
 async function writeReminderStep(
   reminder: IntakeCommitPlanReminder,
   caseId: string,
-  writeDeadline: (input: DeadlineInput) => unknown
+  writeDeadline: (input: DeadlineInput) => unknown,
+  docId?: string
 ): Promise<{ step: IntakeCommitStep; error?: string }> {
   const base: IntakeCommitStep = {
     stepId: reminder.stepId,
@@ -972,7 +973,12 @@ async function writeReminderStep(
     };
   }
   try {
-    const result = await writeDeadline({ ...reminder.input, caseId, operationId: reminder.operationId });
+    const result = await writeDeadline({
+      ...reminder.input,
+      caseId,
+      operationId: reminder.operationId,
+      ...(docId ? { sourceDocId: docId } : reminder.input.sourceDocId ? { sourceDocId: reminder.input.sourceDocId } : {})
+    });
     const refId = reminderIdFromResult(result);
     return { step: { ...base, state: 'committed', ...(refId ? { refId } : {}) } };
   } catch (error) {
@@ -1172,7 +1178,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         const steps: IntakeCommitStep[] = [];
         const errors: Record<'hearing' | 'preservation' | 'appeal', string[]> = { hearing: [], preservation: [], appeal: [] };
         for (const reminder of reminders) {
-          const { step, error } = await writeReminderStep(reminder, caseId, writeDeadline);
+          const { step, error } = await writeReminderStep(reminder, caseId, writeDeadline, docId);
           steps.push({ ...step, ...(step.kind === 'file' ? {} : { refId: step.refId ?? docId }) });
           if (error) errors[reminder.kind].push(error);
           if (step.state === 'committed' || step.state === 'already_exists') {
@@ -1407,7 +1413,7 @@ export async function retryIntakeCommitStep(
   if (!reminder) {
     return { ok: false, operationId, stepId, state: 'needs_review', step: current, steps: record.steps, message: '冻结计划中找不到该步骤' };
   }
-  const { step, error } = await writeReminderStep(reminder, record.caseId, writeDeadline);
+  const { step, error } = await writeReminderStep(reminder, record.caseId, writeDeadline, record.docId);
   const nextSteps = record.steps.map((item, i) => i === index ? step : item);
   record.steps = nextSteps;
   record.updatedAt = new Date().toISOString();
