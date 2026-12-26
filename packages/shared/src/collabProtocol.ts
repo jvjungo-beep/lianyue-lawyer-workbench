@@ -231,7 +231,7 @@ export interface LogExportPreview {
   dateRange?: { from: string; to: string } | null;
   formats?: string[];
   shareScopeLabel?: string;
-  entries?: Array<{ logId: string; date: string; content: string }>;
+  entries?: Array<{ logId: string; date: string; content: string; needsReview?: boolean }>;
   suspectedDuplicates?: Array<{ date: string; logIds: string[]; message: string }>;
 }
 

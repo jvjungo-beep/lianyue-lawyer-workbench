@@ -318,3 +318,64 @@ export async function exportCaseWorkLogs(params: {
 
   return { wordDocument: wordDocument!, timelineDocument, entryCount: entries.length, warning };
 }
+
+
+/**
+ * 仅补生成 JPG 时间轴：必须提供已生成 Word 的原件凭据，校验磁盘文件摘要后复用，
+ * 不重建、不覆盖 Word；原快照日志由调用方传入。
+ */
+export async function exportTimelineOnly(params: {
+  caseId: string;
+  caseName: string;
+  rootPath: string;
+  now?: Date;
+  logs: CaseLogEntry[];
+  operationId: string;
+  existingWordDocument: CaseDocument;
+  timelineRenderer?: TimelineRenderer;
+}): Promise<CaseWorkLogExportResult> {
+  const { caseId, caseName, rootPath, existingWordDocument } = params;
+  const logs = params.logs;
+  if (!logs.length) throw new CaseLogError('本案暂无工作日志，请先保存后再导出');
+  const entries = toClientEntries(logs);
+  const targetDir = resolveSafeCasePath(rootPath, WORK_LOG_EXPORT_FOLDER);
+  if (!fs.existsSync(targetDir)) throw new Error('客户工作日志目录已不存在，无法补生成时间轴');
+  const wordAbs = path.join(targetDir, existingWordDocument.fileName);
+  if (!fs.existsSync(wordAbs)) {
+    throw Object.assign(new Error('原 Word 文件已被移走或删除，已停止补生成时间轴，不会重新生成 Word'), { statusCode: 409, code: 'WORD_CREDENTIAL_MISSING' });
+  }
+  if (computeSha256(fs.readFileSync(wordAbs)) !== existingWordDocument.sha256) {
+    throw Object.assign(new Error('原 Word 文件摘要已变化，已停止补生成时间轴，不会覆盖 Word'), { statusCode: 409, code: 'WORD_CREDENTIAL_CHANGED' });
+  }
+  const stem = existingWordDocument.fileName.replace(/_工作日志\.docx$/i, '');
+  const timelineName = `${stem}_工作时间轴.jpg`;
+  const timelinePath = path.join(targetDir, timelineName);
+  const existingTimeline = registeredExportDocument(caseId, timelineName);
+  if (existingTimeline && fs.existsSync(timelinePath)) {
+    const data = fs.readFileSync(timelinePath);
+    if (computeSha256(data) === existingTimeline.sha256 && data[0] === 0xff && data[1] === 0xd8) {
+      return { wordDocument: existingWordDocument, timelineDocument: existingTimeline, entryCount: entries.length, warning: null };
+    }
+  }
+  try {
+    await (params.timelineRenderer || renderTimeline)({ caseName, entries, outputPath: timelinePath });
+    const timelineBuffer = fs.readFileSync(timelinePath);
+    if (timelineBuffer.length < 4 || timelineBuffer[0] !== 0xff || timelineBuffer[1] !== 0xd8) {
+      throw new Error('时间轴不是有效的 JPEG 文件');
+    }
+    const timelineDocument = registerExportDocument({
+      caseId, folderPath: WORK_LOG_EXPORT_FOLDER, fileName: timelineName,
+      buffer: timelineBuffer, docType: '客户工作时间轴', summary: `包含 ${entries.length} 条业务工作记录摘要的 JPG 时间轴`
+    });
+    return { wordDocument: existingWordDocument, timelineDocument, entryCount: entries.length, warning: null };
+  } catch (error) {
+    fs.rmSync(timelinePath, { force: true });
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      wordDocument: existingWordDocument,
+      timelineDocument: null,
+      entryCount: entries.length,
+      warning: `Word 已生成；JPG 时间轴未生成：${detail}`
+    };
+  }
+}

@@ -68,6 +68,7 @@ interface LogRow {
   created_at: string;
   case_removed?: number;
   local_deleted_revision?: number | null;
+  client_visible?: number | null;
   local_revision?: number;
 }
 
@@ -191,7 +192,8 @@ function toLog(row: LogRow): CaseLogEntry {
     authorId: row.author_id ?? null,
     authorName: row.author_name ?? null,
     createdAt: row.created_at,
-    ...(row.local_deleted_revision ? { deleted: true } : {})
+    ...(row.local_deleted_revision ? { deleted: true } : {}),
+    clientVisible: row.client_visible === 0 ? false : true
   };
   if (row.case_removed) {
     return { ...log, historyRetained: true, caseRemoved: true } as CaseLogEntry & { historyRetained: true; caseRemoved: true };
@@ -242,10 +244,11 @@ export function addCaseLogInTx(
     authorId?: string | null;
     sourceDeadlineId?: string | null;
     toLogIntent?: 'default' | 'new' | null;
+    clientVisible?: boolean;
   }
 ): CaseLogEntry {
   if (!input || typeof input !== 'object') throw new CaseLogError('请提供日志内容');
-  const { date, content, operationId, authorId, sourceDeadlineId, toLogIntent } = input;
+  const { date, content, operationId, authorId, sourceDeadlineId, toLogIntent, clientVisible } = input;
   ensureCollabLocalSchema(db);
   requireId(caseId);
   requireId(operationId);
@@ -263,9 +266,9 @@ export function addCaseLogInTx(
   const target = requireRegisteredCase(db, caseId);
   const id = randomUUID();
   const createdAt = new Date().toISOString();
-  db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, operation_id, source_deadline_id, author_id, author_name, to_log_intent, created_at)
-    VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?, ?)`)
-    .run(id, caseId, target.caseName, date, content, operationId, sourceDeadlineId ?? null, author?.id ?? null, author?.name ?? null, toLogIntent ?? null, createdAt);
+  db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, operation_id, source_deadline_id, author_id, author_name, to_log_intent, client_visible, created_at)
+    VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, caseId, target.caseName, date, content, operationId, sourceDeadlineId ?? null, author?.id ?? null, author?.name ?? null, toLogIntent ?? null, clientVisible === false ? 0 : 1, createdAt);
   recordNewLocalLogInTx(db, id, author?.id || 'local:default', operationId);
   queueChange(db, id, 'create');
   return {
@@ -278,11 +281,12 @@ export function addCaseLogInTx(
     ...(sourceDeadlineId ? { sourceDeadlineId } : {}),
     authorId: author?.id ?? null,
     authorName: author?.name ?? null,
+    clientVisible: clientVisible === false ? false : true,
     createdAt
   };
 }
 
-export function addCaseLog(caseId: string, input: { date: string; content: string; operationId: string; authorId?: string | null }): CaseLogEntry {
+export function addCaseLog(caseId: string, input: { date: string; content: string; operationId: string; authorId?: string | null; clientVisible?: boolean }): CaseLogEntry {
   assertLocalLogWriteAllowed();
   const db = getDb();
   return writeTransaction(db, () => addCaseLogInTx(db, caseId, input));

@@ -20,7 +20,18 @@ function formatBytes(value: number | undefined): string {
   return `${(value / 1024 / 1024).toFixed(1)} MiB`;
 }
 
-function PlanDetails({ plan, scope }: { plan: LogExportPreview; scope: CollabScope }) {
+export interface ClientEntryDraft {
+  included: boolean;
+  content: string;
+  needsReview?: boolean;
+}
+
+function PlanDetails({ plan, scope, clientSelection, onClientSelectionChange }: {
+  plan: LogExportPreview;
+  scope: CollabScope;
+  clientSelection?: Record<string, ClientEntryDraft>;
+  onClientSelectionChange?: (next: Record<string, ClientEntryDraft>) => void;
+}) {
   return <div className="mt-2 space-y-1 rounded border border-slate-200 bg-white p-2.5 text-[11px] leading-5 text-slate-600">
     <p><strong>案件：</strong>{plan.caseName || '本案'}{plan.caseNumber ? `（${plan.caseNumber}）` : ''}</p>
     <p><strong>范围：</strong>{plan.caseIds.length === 1 ? '本案' : `${plan.caseIds.length} 个案件`} · {plan.shareScopeLabel || (scope === 'team' ? '团队中央授权快照' : '本机私有（仅本机）')} · 落点：{plan.destinationLabel || plan.destinationId}</p>
@@ -30,15 +41,55 @@ function PlanDetails({ plan, scope }: { plan: LogExportPreview; scope: CollabSco
     {plan.exclusions.length > 0 && <div className="rounded bg-amber-50 p-2 text-amber-900"><strong>排除项：</strong>{plan.exclusions.map((item, index) => <p key={`${item.code}-${index}`}>{item.message}（{item.count}）</p>)}</div>}
     {(plan.suspectedDuplicates || []).length > 0 && <div className="rounded bg-rose-50 p-2 text-rose-800"><strong>疑似重复（导出前请逐条确认）：</strong>{(plan.suspectedDuplicates || []).map((item) => <p key={item.logIds.join(',')}>{item.date} · {item.message}</p>)}</div>}
     <div className="rounded border border-slate-200 bg-slate-50 p-2">
-      <div className="font-medium text-slate-700">逐条实际对客文本（默认仅含明确可对客内容，不含署名、历史、撤销项与内部批注）：</div>
+      <div className="font-medium text-slate-700">逐条实际对客文本（默认仅含明确可对客内容，不含署名、历史、撤销项与内部批注；疑似重复或用途不明条目默认不选，请逐条确认或修改对客文本）：</div>
       {(plan.entries || []).length === 0 ? <p className="text-slate-400">没有可对客内容</p> : (
-        <div className="mt-1 max-h-40 space-y-1 overflow-auto">
-          {(plan.entries || []).map((entry) => (
-            <div key={entry.logId} className="rounded bg-white px-2 py-1">
-              <span className="font-mono text-slate-500">{entry.date}</span>
-              <span className="ml-1.5 whitespace-pre-wrap break-words text-slate-700">{entry.content}</span>
-            </div>
-          ))}
+        <div className="mt-1 max-h-56 space-y-1.5 overflow-auto">
+          {(plan.entries || []).map((entry) => {
+            const draft = clientSelection?.[entry.logId];
+            const included = draft ? draft.included : !entry.needsReview;
+            return (
+              <div key={entry.logId} className={`rounded border p-2 ${entry.needsReview ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-white'}`}>
+                <div className="flex items-start gap-2">
+                  <input
+                    type="checkbox"
+                    aria-label={`纳入客户版 ${entry.date}`}
+                    checked={included}
+                    disabled={!onClientSelectionChange}
+                    onChange={(e) => {
+                      if (!clientSelection || !onClientSelectionChange) return;
+                      onClientSelectionChange({
+                        ...clientSelection,
+                        [entry.logId]: {
+                          included: e.target.checked,
+                          content: draft?.content ?? entry.content,
+                          needsReview: entry.needsReview
+                        }
+                      });
+                    }}
+                  />
+                  <span className="font-mono text-slate-500">{entry.date}</span>
+                  {entry.needsReview && <span className="rounded bg-amber-100 px-1 text-[10px] text-amber-800">待核实：请逐条确认</span>}
+                </div>
+                {onClientSelectionChange ? (
+                  <textarea
+                    aria-label={`对客文本 ${entry.date}`}
+                    value={draft?.content ?? entry.content}
+                    onChange={(e) => {
+                      if (!clientSelection || !onClientSelectionChange) return;
+                      onClientSelectionChange({
+                        ...clientSelection,
+                        [entry.logId]: { included, content: e.target.value, needsReview: entry.needsReview }
+                      });
+                    }}
+                    rows={2}
+                    className="mt-1 w-full rounded border border-slate-200 bg-white px-2 py-1 text-slate-700"
+                  />
+                ) : (
+                  <span className="ml-1.5 whitespace-pre-wrap break-words text-slate-700">{entry.content}</span>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
@@ -67,6 +118,7 @@ export function CaseLogExportControls({
   onNotify
 }: Props) {
   const [clientPlan, setClientPlan] = useState<LogExportPreview | null>(null);
+  const [clientSelection, setClientSelection] = useState<Record<string, ClientEntryDraft>>({});
   const [backupPlan, setBackupPlan] = useState<LogExportPreview | null>(null);
   const [exportResult, setExportResult] = useState<CaseWorkLogExportResult | null>(null);
   const [backupJob, setBackupJob] = useState<LogBackupJob | null>(null);
@@ -80,6 +132,7 @@ export function CaseLogExportControls({
   useEffect(() => {
     sequence.current += 1;
     setClientPlan(null);
+    setClientSelection({});
     setBackupPlan(null);
     setExportResult(null);
     setBackupJob(null);
@@ -118,6 +171,11 @@ export function CaseLogExportControls({
       if (seq !== sequence.current) return;
       clientOperation.current = newLogOperationId('client-export');
       setClientPlan(plan);
+      setClientSelection(Object.fromEntries((plan.entries || []).map((entry) => [entry.logId, {
+        included: !entry.needsReview,
+        content: entry.content,
+        needsReview: entry.needsReview
+      }])));
       setBackupPlan(null);
     } catch (err) {
       if (seq === sequence.current) setError(`客户版导出预览失败：${errorText(err)}`);
@@ -134,10 +192,21 @@ export function CaseLogExportControls({
     setBusy('client-run');
     setError('');
     try {
+      const confirmedEntries = (plan.entries || []).map((entry) => ({
+        logId: entry.logId,
+        included: clientSelection[entry.logId]?.included ?? !entry.needsReview,
+        clientContent: clientSelection[entry.logId]?.content ?? entry.content
+      }));
+      if (!confirmedEntries.some((entry) => entry.included)) {
+        setError('请至少勾选一条对客内容后再生成客户版');
+        setBusy(null);
+        return;
+      }
       const result = await api.exportCaseWorkLogs(caseId, {
         operationId,
         planId: plan.planId,
-        confirmedManifestDigest: plan.manifestDigest
+        confirmedManifestDigest: plan.manifestDigest,
+        confirmedEntries
       });
       if (seq !== sequence.current) return;
       setExportResult(result);
@@ -262,7 +331,7 @@ export function CaseLogExportControls({
 
     {clientPlan && <section className="rounded-lg border border-slate-200 bg-slate-50 p-2.5" aria-label="客户版导出预览">
       <div className="flex items-center justify-between gap-2"><strong>导出客户版 · 只读计划预览</strong><button type="button" onClick={() => setClientPlan(null)} className="text-slate-400 cursor-pointer">关闭</button></div>
-      <PlanDetails plan={clientPlan} scope={scope} />
+      <PlanDetails plan={clientPlan} scope={scope} clientSelection={clientSelection} onClientSelectionChange={setClientSelection} />
       <div className="mt-2 flex justify-end"><button type="button" disabled={Boolean(busy)} onClick={() => void executeClient()} className="brand-primary px-3 py-1.5 text-[11px] text-white cursor-pointer disabled:opacity-45">{busy === 'client-run' ? '正在按固定计划生成…' : '确认范围并生成客户版'}</button></div>
     </section>}
 

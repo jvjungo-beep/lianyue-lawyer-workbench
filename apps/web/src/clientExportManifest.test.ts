@@ -16,7 +16,8 @@ test('客户版导出带已确认清单摘要，补生成时间轴单独调用�
   };
   try {
     await api.exportCaseWorkLogs('case-1', {
-      operationId: 'op-1', planId: 'plan-1', confirmedManifestDigest: 'digest-1'
+      operationId: 'op-1', planId: 'plan-1', confirmedManifestDigest: 'digest-1',
+      confirmedEntries: [{ logId: 'log-1', included: true, clientContent: '对客正文' }]
     });
     await api.retryClientExportTimeline('case-1', { operationId: 'op-1', planId: 'plan-1' });
   } finally {
@@ -26,7 +27,10 @@ test('客户版导出带已确认清单摘要，补生成时间轴单独调用�
     {
       url: '/api/cases/case-1/logs/export',
       method: 'POST',
-      body: { operationId: 'op-1', planId: 'plan-1', confirmedManifestDigest: 'digest-1' }
+      body: {
+        operationId: 'op-1', planId: 'plan-1', confirmedManifestDigest: 'digest-1',
+        confirmedEntries: [{ logId: 'log-1', included: true, clientContent: '对客正文' }]
+      }
     },
     {
       url: '/api/cases/case-1/logs/export/timeline',

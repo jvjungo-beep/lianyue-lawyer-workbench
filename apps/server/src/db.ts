@@ -312,6 +312,13 @@ export function getDb(): DatabaseSync {
     if (!columns.some((item) => item.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
   }
 
+  {
+    const columns = db.prepare('PRAGMA table_info(case_logs)').all() as Array<{ name: string }>;
+    if (!columns.some((item) => item.name === 'client_visible')) {
+      db.exec('ALTER TABLE case_logs ADD COLUMN client_visible INTEGER');
+    }
+  }
+
   // v0.99：未委托事项日志不归入案件，case_id 允许 NULL。存量库的 case_logs
   // 仍是 NOT NULL 定义，SQLite 不能原地放宽约束，只能整表重建；必须放在
   // 上面的补列循环之后，保证旧库缺 author 列时也能完成重建。

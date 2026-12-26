@@ -268,7 +268,7 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
   );
   app.post<{
     Params: { caseId: string };
-    Body: { operationId?: string; planId?: string; confirmedManifestDigest?: string };
+    Body: { operationId?: string; planId?: string; confirmedManifestDigest?: string; confirmedEntries?: unknown };
   }>(
     '/api/cases/:caseId/logs/export',
     async (req, reply) => {
@@ -283,7 +283,8 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
           caseId: req.params.caseId,
           operationId: req.body.operationId,
           planId: req.body.planId,
-          confirmedManifestDigest: req.body.confirmedManifestDigest
+          confirmedManifestDigest: req.body.confirmedManifestDigest,
+          confirmedEntries: req.body.confirmedEntries as never
         });
         for (const document of [result.wordDocument, result.timelineDocument]) {
           if (document) caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: document.id });

@@ -205,10 +205,13 @@ if (process.env.LITIGATION_MCP_READ_ONLY !== '1') {
 
   const previewClientWorkLogs = async (caseId?: string) => {
     const cid = resolveCaseId(caseId);
+    // 与当前协作模式一致：中央模式必须走 team 快照，不能固定降级为 private。
+    const status = await callLocalApi('/api/team-collab/status').catch(() => null) as { mode?: string } | null;
+    const scope = status?.mode === 'remote' ? 'team' : 'private';
     const data = await callLocalApi('/api/team-collab/log-export-preview', {
       method: 'POST',
       body: JSON.stringify({
-        scope: 'private',
+        scope,
         purpose: 'client_report',
         caseIds: [cid],
         destinationId: `case-client-report:${cid}`

@@ -1,10 +1,12 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { CaseLogEntry, CaseWorkLogExportResult, CollabScope, LogExportPreview } from '@litigation/shared';
 import { digestCollabContent } from '@litigation/shared';
 import { getCaseRow, getDb } from '../../db.js';
+import { resolveSafeCasePath } from '../../caseManager.js';
 import { listCaseLogs } from '../../caseLogService.js';
-import { exportCaseWorkLogs } from '../../caseLogExporter.js';
+import { exportCaseWorkLogs, exportTimelineOnly } from '../../caseLogExporter.js';
 import { collabMode, readRemoteCollabConfig } from './remoteConfig.js';
 import { RemoteCollabError, remoteCollabRequest } from './remoteClient.js';
 import { portableCase } from './cases.js';
@@ -78,6 +80,23 @@ async function teamClientLogs(caseId: string): Promise<{ logs: CaseLogEntry[]; s
   return { logs, snapshotId, watermark, manifestDigest };
 }
 
+const CLIENT_REVIEW_PATTERN = /内部(判断|意见|策略|备注|底稿|讨论)|不对外|仅供内部|策略调整/;
+
+function clientDuplicateLogIds(logs: CaseLogEntry[]): Set<string> {
+  const groups = new Map<string, string[]>();
+  for (const log of logs) {
+    const key = log.sourceDeadlineId ? `deadline:${log.sourceDeadlineId}` : `content:${log.date}:${log.content.trim().replace(/\s+/g, ' ')}`;
+    const list = groups.get(key) || [];
+    list.push(log.id);
+    groups.set(key, list);
+  }
+  const ids = new Set<string>();
+  for (const list of groups.values()) {
+    if (list.length > 1) for (const id of list) ids.add(id);
+  }
+  return ids;
+}
+
 export async function createClientExportPlan(input: {
   caseId: string; scope: CollabScope; destinationId: string;
 }): Promise<LogExportPreview> {
@@ -104,9 +123,13 @@ export async function createClientExportPlan(input: {
     .run(planId, `plan:${planId}`, team ? readRemoteCollabConfig()!.memberUuid : 'local:default',
       'client-export-plan', JSON.stringify(plan), plan.manifestDigest, capturedAt, capturedAt);
   const ordered = [...logs].sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-  const dates = ordered.map((log) => log.date).filter(Boolean).sort();
+  // 内部记录绝不进入客户版；其余逐条列出，疑似重复或含内部表述的默认不选并标注待核实。
+  const visibleLogs = ordered.filter((log) => log.clientVisible !== false);
+  const hiddenLogs = ordered.filter((log) => log.clientVisible === false);
+  const duplicateIds = clientDuplicateLogIds(visibleLogs);
+  const dates = visibleLogs.map((log) => log.date).filter(Boolean).sort();
   const duplicateGroups = new Map<string, CaseLogEntry[]>();
-  for (const log of ordered) {
+  for (const log of visibleLogs) {
     const key = log.sourceDeadlineId ? `deadline:${log.sourceDeadlineId}` : `content:${log.date}:${log.content.trim().replace(/\s+/g, ' ')}`;
     const group = duplicateGroups.get(key) || [];
     group.push(log);
@@ -117,15 +140,18 @@ export async function createClientExportPlan(input: {
     .map((group) => ({
       date: group[0].date,
       logIds: group.map((log) => log.id),
-      message: `疑似同源或同内容重复 ${group.length} 条，请人工核对后再对客导出`
+      message: `疑似同源或同内容重复 ${group.length} 条，请逐条确认是否纳入客户版`
     }));
+  const exclusions: LogExportPreview['exclusions'] = [];
+  if (input.scope === 'private') exclusions.push({ code: 'private_scope', count: 1, message: '本文件仅含本机私有日志，不包含团队只读副本' });
+  if (hiddenLogs.length > 0) exclusions.push({ code: 'internal_logs', count: hiddenLogs.length, message: '内部记录默认不进入客户版，已从清单排除' });
   return {
     planId, scope: input.scope, purpose: 'client_report', caseIds: [input.caseId],
     destinationId: input.destinationId, destinationLabel: local.rootPath,
     ...(team ? { snapshotId: team.snapshotId, watermark: team.watermark } : {}),
-    capturedAt, expiresAt: plan.expiresAt, entryCount: logs.length,
-    estimatedBytes: logs.reduce((sum, log) => sum + Buffer.byteLength(log.content), 0) + 32 * 1024,
-    exclusions: input.scope === 'private' ? [{ code: 'private_scope', count: 1, message: '本文件仅含本机私有日志，不包含团队只读副本' }] : [],
+    capturedAt, expiresAt: plan.expiresAt, entryCount: visibleLogs.length,
+    estimatedBytes: visibleLogs.reduce((sum, log) => sum + Buffer.byteLength(log.content), 0) + 32 * 1024,
+    exclusions,
     manifestDigest: plan.manifestDigest,
     caseName: local.profile.caseName,
     caseNumber: local.profile.caseNumber || '',
@@ -133,9 +159,15 @@ export async function createClientExportPlan(input: {
     dateRange: dates.length ? { from: dates[0], to: dates[dates.length - 1] } : null,
     formats: ['docx', 'jpg'],
     shareScopeLabel: input.scope === 'team' ? '团队中央授权快照（仅生成文件，不自动发送）' : '本机私有（仅本机，不自动发送）',
-    entries: ordered.map((log) => ({ logId: log.id, date: log.date, content: log.content })),
+    entries: visibleLogs.map((log) => ({
+      logId: log.id,
+      date: log.date,
+      content: log.content,
+      needsReview: duplicateIds.has(log.id) || CLIENT_REVIEW_PATTERN.test(log.content)
+    })),
     suspectedDuplicates
   };
+
 }
 
 function enrichExportResult(
@@ -166,9 +198,57 @@ function enrichExportResult(
   };
 }
 
+export interface ClientExportConfirmedEntry {
+  logId: string;
+  included: boolean;
+  /** 用户可独立编辑对客文本；缺省沿用原日志正文。 */
+  clientContent?: string;
+}
+
+function resolveConfirmedClientLogs(plan: ClientPlan, confirmedEntries: unknown): CaseLogEntry[] {
+  if (!Array.isArray(confirmedEntries) || confirmedEntries.length === 0) {
+    throw new RemoteCollabError('生成客户版前必须逐条确认实际对客清单', 400, 'EXPORT_CONFIRMATION_REQUIRED');
+  }
+  const hiddenIds = new Set(plan.logs.filter((log) => log.clientVisible === false).map((log) => log.id));
+  const byId = new Map(plan.logs.map((log) => [log.id, log]));
+  const seen = new Set<string>();
+  const selected: CaseLogEntry[] = [];
+  for (const raw of confirmedEntries) {
+    const item = raw as Partial<ClientExportConfirmedEntry>;
+    if (!item || typeof item.logId !== 'string' || typeof item.included !== 'boolean') {
+      throw new RemoteCollabError('已确认清单格式无效', 400, 'EXPORT_CONFIRMATION_INVALID');
+    }
+    if (seen.has(item.logId)) {
+      throw new RemoteCollabError('已确认清单存在重复条目', 400, 'EXPORT_CONFIRMATION_INVALID');
+    }
+    seen.add(item.logId);
+    const original = byId.get(item.logId);
+    if (!original) {
+      throw new RemoteCollabError('已确认清单包含计划外条目，请重新预览', 409, 'EXPORT_MANIFEST_CHANGED');
+    }
+    if (!item.included) continue;
+    if (hiddenIds.has(item.logId)) {
+      throw new RemoteCollabError('内部记录不能进入客户版', 409, 'EXPORT_INTERNAL_CONTENT_BLOCKED');
+    }
+    const content = (typeof item.clientContent === 'string' ? item.clientContent : original.content).trim();
+    if (!content) throw new RemoteCollabError('选中的对客文本不能为空', 400, 'EXPORT_CONFIRMATION_INVALID');
+    if (Array.from(content).length > 20_000) throw new RemoteCollabError('对客文本超过长度上限', 413, 'TEXT_TOO_LONG');
+    selected.push({ ...original, content });
+  }
+  for (const log of plan.logs) {
+    if (hiddenIds.has(log.id)) continue;
+    if (!seen.has(log.id)) {
+      throw new RemoteCollabError('已确认清单必须覆盖全部可对客日志（逐条选择纳入或排除）', 400, 'EXPORT_CONFIRMATION_INCOMPLETE');
+    }
+  }
+  return selected
+    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+}
+
 export async function executeClientExport(input: {
   caseId: string; planId: string; operationId: string;
   confirmedManifestDigest?: string;
+  confirmedEntries?: ClientExportConfirmedEntry[];
   timelineRenderer?: Parameters<typeof exportCaseWorkLogs>[0]['timelineRenderer'];
 }): Promise<CaseWorkLogExportResult> {
   const db = getDb();
@@ -199,11 +279,12 @@ export async function executeClientExport(input: {
       method: 'GET', path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/snapshot/${encodeURIComponent(plan.snapshotId)}/verify`
     });
   }
+  const selectedLogs = resolveConfirmedClientLogs(plan, input.confirmedEntries);
   const task = createCollabJob(db, {
     operationId: input.operationId,
     ownerKey: plan.scope === 'team' ? readRemoteCollabConfig()!.memberUuid : 'local:default',
     kind: 'client-export',
-    plan: { planId: plan.planId, caseId: plan.caseId, manifestDigest: plan.manifestDigest }
+    plan: { planId: plan.planId, caseId: plan.caseId, manifestDigest: plan.manifestDigest, selectedLogs }
   });
   const existing = db.prepare('SELECT * FROM collab_jobs WHERE job_id=?').get(task.jobId) as
     { state: string; result_json: string | null } | undefined;
@@ -215,7 +296,7 @@ export async function executeClientExport(input: {
   try {
     const rawResult = await exportCaseWorkLogs({
       caseId: plan.caseId, caseName: plan.caseName, rootPath: plan.rootPath,
-      now: new Date(plan.capturedAt), logs: plan.logs, operationId: input.operationId,
+      now: new Date(plan.capturedAt), logs: selectedLogs, operationId: input.operationId,
       ...(input.timelineRenderer ? { timelineRenderer: input.timelineRenderer } : {})
     });
     const result = enrichExportResult(rawResult, plan.planId, input.operationId);
@@ -249,11 +330,32 @@ export async function retryClientExportTimeline(input: {
   const job = db.prepare("SELECT job_id,plan_json,state,result_json FROM collab_jobs WHERE operation_id=? AND kind='client-export'")
     .get(input.operationId) as { job_id: string; plan_json: string; state: string; result_json: string | null } | undefined;
   if (!job) throw new RemoteCollabError('没有找到该导出操作号的记录', 404, 'EXPORT_OPERATION_NOT_FOUND');
-  if (JSON.parse(job.plan_json).planId !== input.planId) {
+  const jobPlan = JSON.parse(job.plan_json) as { planId: string; selectedLogs?: CaseLogEntry[] };
+  if (jobPlan.planId !== input.planId) {
     throw new RemoteCollabError('补图请求与原导出计划不一致', 409, 'EXPORT_PLAN_MISMATCH');
   }
+  if (plan.scope !== 'team') {
+    const currentDigest = digestCollabContent(listCaseLogs(plan.caseId));
+    if (currentDigest !== plan.manifestDigest) {
+      throw new RemoteCollabError('原计划快照已过期（日志内容已变化），请重新预览后再生成', 409, 'EXPORT_SNAPSHOT_CHANGED');
+    }
+  }
   const previous = job.result_json ? JSON.parse(job.result_json) as CaseWorkLogExportResult : null;
-  if (previous?.timelineDocument) return previous;
+  if (!previous?.wordDocument) {
+    throw new RemoteCollabError('尚未生成原 Word 文件，不能单独补生成时间轴', 409, 'WORD_CREDENTIAL_MISSING');
+  }
+  if (previous.timelineDocument) {
+    // 已有 JPG：核对磁盘凭据仍有效才直接返回；缺失/变化时重新补图（仍会先验 Word）。
+    try {
+      const dir = resolveSafeCasePath(plan.rootPath, '05_办案工作底稿/02_客户工作日志');
+      const timelineAbs = path.join(dir, previous.timelineDocument.fileName);
+      if (fs.existsSync(timelineAbs)) {
+        const stat = fs.statSync(timelineAbs);
+        const digest = (await import('node:crypto')).createHash('sha256').update(fs.readFileSync(timelineAbs)).digest('hex');
+        if (stat.isFile() && digest === previous.timelineDocument.sha256) return previous;
+      }
+    } catch { /* 凭据失效则继续校验 Word 并补图 */ }
+  }
   if (plan.scope === 'team' && plan.snapshotId) {
     const config = readRemoteCollabConfig();
     if (!config) throw new RemoteCollabError('中央身份已变化', 401, 'REMOTE_NOT_CONFIGURED');
@@ -261,9 +363,10 @@ export async function retryClientExportTimeline(input: {
       method: 'GET', path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/snapshot/${encodeURIComponent(plan.snapshotId)}/verify`
     });
   }
-  const rawResult = await exportCaseWorkLogs({
+  const rawResult = await exportTimelineOnly({
     caseId: plan.caseId, caseName: plan.caseName, rootPath: plan.rootPath,
-    now: new Date(plan.capturedAt), logs: plan.logs, operationId: input.operationId,
+    now: new Date(plan.capturedAt), logs: jobPlan.selectedLogs || plan.logs,
+    operationId: input.operationId, existingWordDocument: previous.wordDocument,
     ...(input.timelineRenderer ? { timelineRenderer: input.timelineRenderer } : {})
   });
   const result = enrichExportResult(rawResult, plan.planId, input.operationId);

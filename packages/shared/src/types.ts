@@ -536,6 +536,8 @@ export interface CaseLogEntry {
   revision?: number;
   deleted?: boolean;
   lastSeq?: number;
+  /** 是否可进入客户版工作日志；缺省按可对客处理，显式为 false 视为内部记录。 */
+  clientVisible?: boolean;
 }
 
 export interface DailyCaseLogItem {

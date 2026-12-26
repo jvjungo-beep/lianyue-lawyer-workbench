@@ -49,6 +49,8 @@ export interface CaseLogExportInput {
   operationId: string;
   planId: string;
   confirmedManifestDigest: string;
+  /** 逐条确认的实际对客清单：包含/排除、可独立编辑对客文本。 */
+  confirmedEntries: Array<{ logId: string; included: boolean; clientContent?: string }>;
 }
 
 export type CaseLogUpdateResult =

@@ -52,6 +52,10 @@ after(async () => {
   await removeTempDir(sandbox);
 });
 
+function confirmedFromPlan(plan: { entries?: Array<{ logId: string; content: string }> }) {
+  return (plan.entries || []).map((entry) => ({ logId: entry.logId, included: true, clientContent: entry.content }));
+}
+
 const rendererOk = async ({ outputPath, entries }: { outputPath: string; entries: Array<{ workDate: string; content: string }> }) => {
   assert.ok(entries.length > 0);
   fs.writeFileSync(outputPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
@@ -115,7 +119,7 @@ test('08-C Word 成功 JPG 失败后单独补时间轴，Word 只有一份且过
   const failingJpg = async () => { throw new Error('模拟时间轴渲染失败'); };
   const first = await executeClientExport({
     caseId, planId: plan.planId, operationId: 'op-word-ok-jpg-fail',
-    confirmedManifestDigest: plan.manifestDigest, timelineRenderer: failingJpg
+    confirmedManifestDigest: plan.manifestDigest, confirmedEntries: confirmedFromPlan(plan), timelineRenderer: failingJpg
   });
   assert.equal(first.wordDocument.id.length > 0, true);
   assert.equal(first.timelineDocument, null);
@@ -154,7 +158,7 @@ test('08-C Word 成功 JPG 失败后单独补时间轴，Word 只有一份且过
   const plan2 = await createClientExportPlan({ caseId, scope: 'private', destinationId: `case-client-report:${caseId}` });
   const failed2 = await executeClientExport({
     caseId, planId: plan2.planId, operationId: 'op-expired-timeline',
-    confirmedManifestDigest: plan2.manifestDigest, timelineRenderer: failingJpg
+    confirmedManifestDigest: plan2.manifestDigest, confirmedEntries: confirmedFromPlan(plan2), timelineRenderer: failingJpg
   });
   assert.equal(failed2.timelineDocument, null);
   getDb().prepare("UPDATE collab_jobs SET plan_json=? WHERE job_id=?")
@@ -168,4 +172,75 @@ test('08-C Word 成功 JPG 失败后单独补时间轴，Word 只有一份且过
   const routeSource = fs.readFileSync(new URL('../routes/teamCollab.ts', import.meta.url), 'utf8');
   assert.match(routeSource, /EXPORT_PLAN_REQUIRED/);
   assert.doesNotMatch(routeSource, /: await exportCaseWorkLogs\(\{/);
+});
+
+test('P0-08 内部记录不进客户版；逐条确认/编辑对客文本；Word 凭据变化阻止补图', async () => {
+  addCaseLog(caseId, {
+    date: '2026-12-22', content: '内部判断：对方证据存在重大漏洞，下一步调整策略。',
+    operationId: 'internal-log-1', authorId: lawyerId, clientVisible: false
+  });
+  addCaseLog(caseId, {
+    date: '2026-12-22', content: '已与客户沟通。内部判断需进一步核实。',
+    operationId: 'review-log-1', authorId: lawyerId
+  });
+  const internalLog = addCaseLog(caseId, {
+    date: '2026-12-22', content: '隐蔽内部底稿', operationId: 'internal-log-2', authorId: lawyerId, clientVisible: false
+  });
+  const plan = await createClientExportPlan({ caseId, scope: 'private', destinationId: `case-client-report:${caseId}` });
+  const ids = (plan.entries || []).map((entry) => entry.logId);
+  assert.equal(plan.entries?.some((entry) => entry.content.includes('对方证据存在重大漏洞')), false, '内部记录不应出现在客户版清单');
+  assert.ok(plan.exclusions.some((item) => item.code === 'internal_logs' && item.count === 2));
+  const reviewEntry = plan.entries?.find((entry) => entry.content.includes('内部判断需进一步核实'));
+  assert.equal(reviewEntry?.needsReview, true, '含内部表述的条目需逐条核实');
+  const duplicateEntry = plan.entries?.find((entry) => entry.date === '2026-12-21');
+  assert.equal(duplicateEntry?.needsReview, true, '疑似重复条目需逐条核实');
+  // 计划外/内部条目即使被客户端强行指定也不能进入。
+  await assert.rejects(
+    () => executeClientExport({
+      caseId, planId: plan.planId, operationId: 'op-internal-include',
+      confirmedManifestDigest: plan.manifestDigest,
+      confirmedEntries: [
+        ...(plan.entries || []).map((entry) => ({ logId: entry.logId, included: false })),
+        { logId: internalLog.id, included: true }
+      ],
+      timelineRenderer: rendererOk
+    }),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'EXPORT_INTERNAL_CONTENT_BLOCKED'
+  );
+  // 缺少逐条确认时报错。
+  await assert.rejects(
+    () => executeClientExport({
+      caseId, planId: plan.planId, operationId: 'op-missing-confirm',
+      confirmedManifestDigest: plan.manifestDigest, timelineRenderer: rendererOk
+    }),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 400 && error.code === 'EXPORT_CONFIRMATION_REQUIRED'
+  );
+  // 逐条确认：排除疑似重复项、编辑对客文本后生成，实际 Word 仅含确认内容。
+  const confirmedEntries = (plan.entries || []).map((entry) => {
+    if (entry.date === '2026-12-21') return { logId: entry.logId, included: false };
+    if (entry.content.includes('内部判断需进一步核实')) {
+      return { logId: entry.logId, included: true, clientContent: '已与客户沟通后续安排。' };
+    }
+    return { logId: entry.logId, included: true, clientContent: entry.content };
+  });
+  const result = await executeClientExport({
+    caseId, planId: plan.planId, operationId: 'op-selected-export',
+    confirmedManifestDigest: plan.manifestDigest, confirmedEntries, timelineRenderer: async () => { throw new Error('模拟时间轴渲染失败'); }
+  });
+  const target = path.join(rootPath, WORK_LOG_EXPORT_FOLDER);
+  const wordXml = Buffer.from(unzipSync(fs.readFileSync(path.join(target, result.wordDocument.fileName)))['word/document.xml']).toString('utf8');
+  assert.match(wordXml, /已与客户沟通后续安排/);
+  assert.doesNotMatch(wordXml, /内部判断/);
+  assert.doesNotMatch(wordXml, /对方证据存在重大漏洞/);
+  assert.equal(ids.length > 0, true);
+
+  // 原 Word 被移走：补图必须停止且不得重新生成 Word。
+  fs.rmSync(path.join(target, result.wordDocument.fileName), { force: true });
+  await assert.rejects(
+    () => retryClientExportTimeline({
+      caseId, planId: plan.planId, operationId: 'op-selected-export', timelineRenderer: rendererOk
+    }),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'WORD_CREDENTIAL_MISSING'
+  );
+  assert.equal(fs.readdirSync(target).filter((name) => name.endsWith('.docx')).some((name) => name.includes('op-selected-export')), false);
 });
