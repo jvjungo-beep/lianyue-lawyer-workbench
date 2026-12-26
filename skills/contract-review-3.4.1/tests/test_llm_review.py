@@ -459,6 +459,36 @@ class LlmReviewTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertIn('出现 2 次，无法唯一定位', '\n'.join(errors))
 
+    def test_exact_quotes_keep_spaces_in_evidence_and_edit_offsets(self):
+        doc = Document(self.source)
+        first = '　　' + PARAS[8] + '　'
+        prefix, second = '交付后开票。', ' ' + PARAS[10]
+        doc.paragraphs[8].text = first
+        doc.paragraphs[10].text = prefix + second
+        doc.save(self.source)
+        draft = self.base_draft()
+        draft['findings'][1]['related_quotes'][0]['quote'] = first
+        for i, quote in enumerate((first, second)):
+            draft['findings'][i]['quote'] = draft['edits'][i]['target_quote'] = quote
+        result = self.compile_ok(draft)
+        for i, (quote, start) in enumerate(((first, 0), (second, len(prefix)))):
+            edit = result['edits'][i]
+            primary = result['findings'][i]['evidence'][0]
+            self.assertEqual((edit['target_quote'], edit['start'], edit['end'], edit['text_sha256']),
+                             (quote, start, start + len(quote), lr.text_hash(quote)))
+            self.assertEqual((primary['quote'], primary['start'], primary['text_hash']),
+                             (quote, start, lr.text_hash(quote)))
+        self.assertEqual(result['findings'][1]['evidence'][1]['quote'], first)
+        draft['edits'][0]['revised'] = first.strip()
+        self.assert_invalid(draft, '与目标原文相同')
+        draft['edits'][0]['revised'] = result['edits'][0]['revised']
+        draft['edits'][0]['target_quote'] = PARAS[8]
+        self.assert_invalid(draft, '完整句段')
+        draft['edits'][0]['target_quote'] = ' ' + first
+        self.assert_invalid(draft, '不是所在正文块的逐字原文')
+        draft['edits'][0]['target_quote'] = '　 '
+        self.assert_invalid(draft, 'target_quote: 不能为空')
+
     def test_rejects_partial_sentence_target_and_wrong_block(self):
         d = self.base_draft(); d['edits'][0]['target_quote'] = '及时付款'
         self.assert_invalid(d, '完整句段')

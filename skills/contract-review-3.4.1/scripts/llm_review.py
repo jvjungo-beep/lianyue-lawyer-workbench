@@ -483,15 +483,18 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         starts[b['block_id']] = cursor
         cursor += len(b['text']) + 1
 
-    def need_str(value, path, required=True, max_len=None):
+    def need_str(value, path, required=True, max_len=None, *, verbatim=False):
         if value is None:
             value = ''
         if not isinstance(value, str):
             errors.append(f'{path}: 必须是字符串')
             return ''
-        value = value.strip()
-        if required and not value:
+        trimmed = value.strip()
+        if required and not trimmed:
             errors.append(f'{path}: 不能为空')
+        # 引文与编辑目标按原字符计算命中位置、句界和指纹。
+        if not verbatim or not trimmed:
+            value = trimmed
         if max_len and len(value) > max_len:
             errors.append(f'{path}: 超过长度上限 {max_len}')
         return value
@@ -706,7 +709,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
             if val and val not in lenses:
                 lenses.append(val)
         block_ids = block_list(item.get('block_ids'), path + '.block_ids')
-        quote = need_str(item.get('quote'), path + '.quote', required=False, max_len=MAX_QUOTE_CHARS)
+        quote = need_str(item.get('quote'), path + '.quote', required=False, max_len=MAX_QUOTE_CHARS, verbatim=True)
         evidence = []
         if quote:
             if not block_ids:
@@ -738,7 +741,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
                 errors.append(f'{rpath}: 必须是对象（block_id/quote）')
                 continue
             rbid = need_str(rel.get('block_id'), rpath + '.block_id', max_len=200)
-            rquote = need_str(rel.get('quote'), rpath + '.quote', max_len=MAX_QUOTE_CHARS)
+            rquote = need_str(rel.get('quote'), rpath + '.quote', max_len=MAX_QUOTE_CHARS, verbatim=True)
             if rbid and rbid not in by_id:
                 errors.append(f'{rpath}.block_id: 不存在的 block_id“{rbid}”')
                 continue
@@ -843,7 +846,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         if action in ('replace', 'delete'):
             bid = need_str(item.get('block_id'), path + '.block_id', max_len=200)
             block = by_id.get(bid)
-            target = need_str(item.get('target_quote'), path + '.target_quote', max_len=MAX_QUOTE_CHARS)
+            target = need_str(item.get('target_quote'), path + '.target_quote', max_len=MAX_QUOTE_CHARS, verbatim=True)
             if block is None:
                 errors.append(f'{path}.block_id: 不存在的 block_id“{bid}”')
             else:
@@ -864,7 +867,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
                     if not _boundary_ok(block['text'], idx, target):
                         errors.append(f'{path}.target_quote: 替换目标必须是完整句段（从段首/句末标点之后开始，到句末标点或段尾结束），不能只改半句或短语')
             if action == 'replace':
-                if target and revised == target:
+                if target and revised == target.strip():
                     errors.append(f'{path}.revised: replace 与目标原文相同；请提供有效改动，或改用 no_change 并移除该编辑')
                 edit = {'finding_id': fid, 'action': 'replace', 'block_id': bid, 'start': idx,
                         'end': (idx + len(target)) if idx >= 0 else -1, 'target_quote': target,
