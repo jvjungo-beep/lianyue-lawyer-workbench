@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.177`**（已整合本地第五轮虚拟试填，未推送） · 累计迭代：**177 个版本**（`v0.1` → `v0.177`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.181`**（本地模块 7 虚拟试填，未推送） · 已整合远端至 `v0.177`，远端 `v0.178` 至 `v0.180` 的自动整理功能暂未合入 · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.181` | 2026-12-26 | 模块 7 新增九种虚拟来源核对、显式保存、历史原稿下载和重放。1,461 项测试及模块 7 回归通过。仅本地交付。 | [HANDOVER_v0.181.md](docs/handover/HANDOVER_v0.181.md) |
 | `v0.177` | 2026-12-26 | 按明确目录标记识别已结案状态，补充归类反例和模型设置测试隔离。保留本机整理结果的脱敏摘要。 | [HANDOVER_v0.177.md](docs/handover/HANDOVER_v0.177.md) |
 | 模块 7 原本地 v0.177 | 2026-12-26 | 模块 7 第五轮民间借贷虚拟试填，支持分段计息、代理和保证对照、证据目录及排版副本。1,426 项测试和模块 7 回归通过。仅本地交付。 | [MODULE7_LOCAL_v0.177.md](docs/handover/MODULE7_LOCAL_v0.177.md) |
 | `v0.176` | 2026-12-26 | 设置页合并文本与视觉模型为单一「模型与 API Key」卡片：选律所模型只填律所 Key、选 DeepSeek 只填 DeepSeek Key；思考档位随来源切换，接口地址/上下文窗口折叠进高级；保存时文本与视觉统一同一模型与 Key。服务端 854、前端 312、协作 29、MCP 4 全通过。 | [HANDOVER_v0.176.md](docs/handover/HANDOVER_v0.176.md) |
