@@ -1,3 +1,43 @@
+import type { ContractReviewConversionResponse, ContractReviewRecord } from '@litigation/shared';
+
+type ArtifactKind = ContractReviewConversionResponse['artifacts'][number]['kind'];
+const FILE_LABELS: Record<ArtifactKind, string> = {
+  original: '原件', redline: '修订版', clean: '清洁版', report: '底稿 JSON'
+};
+
+/** Historical writeback survives a missing local file. Presence also covers older records. */
+export function hasRevisionHistory(review: ContractReviewRecord) {
+  return Boolean(review.applied || review.appended || review.redlineSha256 || review.cleanSha256
+    || review.redlineAvailable || review.cleanAvailable);
+}
+
+export function missingReviewFiles(review: ContractReviewRecord): string[] {
+  const missing = [];
+  if (hasRevisionHistory(review)) {
+    if (!review.redlineAvailable) missing.push(FILE_LABELS.redline);
+    if (!review.cleanAvailable) missing.push(FILE_LABELS.clean);
+  }
+  if (!review.reportAvailable) missing.push(FILE_LABELS.report);
+  return missing;
+}
+
+export function transferSummary(kinds: ArtifactKind[]) {
+  const counts = new Map<ArtifactKind, number>();
+  for (const kind of kinds) counts.set(kind, (counts.get(kind) || 0) + 1);
+  return [...counts].map(([kind, count]) => `${FILE_LABELS[kind]} ${count} 份`).join('、');
+}
+
+export function expectedTransfer(projectId: string, reviews: ContractReviewRecord[]) {
+  const kinds: ArtifactKind[] = ['original'];
+  for (const review of reviews) {
+    if (review.tempProjectId !== projectId || review.status !== 'succeeded') continue;
+    if (review.redlineAvailable) kinds.push('redline');
+    if (review.cleanAvailable) kinds.push('clean');
+    if (review.reportAvailable) kinds.push('report');
+  }
+  return transferSummary(kinds);
+}
+
 /** Manifest and section responses share one pane, while full reports and history load independently. */
 export function createReviewRequests() {
   const versions = { history: 0, full: 0, parts: 0 };

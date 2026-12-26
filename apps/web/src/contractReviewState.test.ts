@@ -1,6 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createReviewRequests } from './contractReviewState';
+import type { ContractReviewRecord } from '@litigation/shared';
+import { createReviewRequests, expectedTransfer, hasRevisionHistory, missingReviewFiles, transferSummary } from './contractReviewState';
+
+test('历史修订与各文件可用性分开判断，保留真正的仅意见结论', () => {
+  const advice = {
+    tempProjectId: 'P', status: 'succeeded', applied: 0, appended: 0,
+    redlineAvailable: false, cleanAvailable: false, reportAvailable: true
+  } as ContractReviewRecord;
+  assert.equal(hasRevisionHistory(advice), false);
+  assert.deepEqual(missingReviewFiles(advice), []);
+  assert.deepEqual(missingReviewFiles({ ...advice, reportAvailable: false }), ['底稿 JSON']);
+  for (const history of [{ applied: 1 }, { appended: 2 }, { cleanSha256: 'a'.repeat(64) }]) {
+    const missing = { ...advice, ...history, reportAvailable: false };
+    assert.equal(hasRevisionHistory(missing), true);
+    assert.deepEqual(missingReviewFiles(missing), ['修订版', '清洁版', '底稿 JSON']);
+    assert.equal(expectedTransfer('P', [missing]), '原件 1 份');
+  }
+  const partial = { ...advice, cleanAvailable: true };
+  assert.deepEqual(missingReviewFiles(partial), ['修订版']);
+  const reviews = [advice, partial, { ...advice, tempProjectId: 'Q' }, { ...advice, status: 'failed' as const }];
+  assert.equal(expectedTransfer('P', reviews), '原件 1 份、底稿 JSON 2 份、清洁版 1 份');
+  assert.equal(transferSummary(['original', 'report']), '原件 1 份、底稿 JSON 1 份');
+});
 
 test('记录切换使全文与分节请求失效，切回原记录也不能接受旧结果', () => {
   const requests = createReviewRequests();
