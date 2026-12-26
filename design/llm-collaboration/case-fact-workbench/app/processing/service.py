@@ -145,7 +145,7 @@ def _citation_page(key, record, pages):
 
     # 每个模型单元只处理一份材料。文件名可能自带“第几页”，不能当成引用位置。
     name = matches[0].get("name")
-    position = locator.replace(name, "", 1) if name else locator
+    position = locator.replace(name, "", 1).lstrip(" \t\r\n　:：,，、;；|｜") if name else locator
     # “第1/2页”的分母是总页数；范围或多个标注不能代替唯一页码。
     page_token = r"[\d零〇一二三四五六七八九十百千]+"
     numbers = set()
