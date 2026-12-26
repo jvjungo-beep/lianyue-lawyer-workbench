@@ -85,7 +85,7 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
             <div className="text-base font-semibold text-slate-900">逐项补参数 → 重审预览 → 确认计划并写回</div>
             <div className="text-[11px] text-slate-500">{review.originalFileName} · 只把委托人/律师明确确认的事实送给模型重审；未确认前不登记新审查、不改原报告。</div>
           </div>
-          <button type="button" onClick={onClose} className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50 cursor-pointer">关闭</button>
+          <button type="button" onClick={onClose} disabled={confirming} className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-wait cursor-pointer">关闭</button>
         </div>
 
         <div className="space-y-3 px-5 py-4 text-xs leading-6 text-slate-700">

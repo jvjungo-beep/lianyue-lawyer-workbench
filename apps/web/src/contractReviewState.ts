@@ -27,6 +27,11 @@ export function transferSummary(kinds: ArtifactKind[]) {
   return [...counts].map(([kind, count]) => `${FILE_LABELS[kind]} ${count} 份`).join('、');
 }
 
+/** Keep an acknowledged upload or supplement visible even if the following refresh fails. */
+export function prependReview(reviews: ContractReviewRecord[], review: ContractReviewRecord) {
+  return [review, ...reviews.filter(item => item.id !== review.id)];
+}
+
 export function expectedTransfer(projectId: string, reviews: ContractReviewRecord[]) {
   const kinds: ArtifactKind[] = ['original'];
   for (const review of reviews) {

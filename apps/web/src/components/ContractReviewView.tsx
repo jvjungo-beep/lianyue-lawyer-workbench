@@ -24,7 +24,7 @@ import type {
 import { api } from '../api';
 import { ApiError } from '../api/client';
 import { contractReviewFileError } from '../contractReviewEntry';
-import { createReviewRequests, expectedTransfer, hasRevisionHistory, missingReviewFiles, transferSummary } from '../contractReviewState';
+import { createReviewRequests, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, transferSummary } from '../contractReviewState';
 import type { ContractReviewReportPartMeta, ContractReviewReportPartView } from '../api/contractReview';
 import { InternalReportView } from './InternalReportView';
 import { reviewActionLabel } from './ContractReviewEdit';
@@ -354,7 +354,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
         clientName: clientName.trim() || undefined
       });
       selectReview(result.review);
-      setReviews((current) => [result.review, ...current.filter((item) => item.id !== result.review.id)]);
+      setReviews(current => prependReview(current, result.review));
       if (result.review.reviewEngine === 'llm') {
         const missing = missingReviewFiles(result.review);
         if (missing.length) {
@@ -459,6 +459,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
         <button
           type="button"
           onClick={() => setSupplementTarget(review)}
+          disabled={!!supplementTarget}
           className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 cursor-pointer"
         >
           补参数重审…
@@ -875,6 +876,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           onConfirmed={async (confirmed) => {
             setSupplementTarget(null);
             selectReview(confirmed);
+            setReviews(current => prependReview(current, confirmed));
             notify(confirmed.caseId
               ? '补审记录已关联案件。转正后新增的补审文件仅保存在本机，原交付清单不变。'
               : '补参数重审已确认，已登记新审查记录');

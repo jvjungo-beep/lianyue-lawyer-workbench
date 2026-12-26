@@ -1,7 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ContractReviewRecord } from '@litigation/shared';
-import { createReviewRequests, expectedTransfer, hasRevisionHistory, missingReviewFiles, transferSummary } from './contractReviewState';
+import { createReviewRequests, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, transferSummary } from './contractReviewState';
+
+test('补审确认后立即计入预计交付，重试同一记录不重复计数', () => {
+  const original = {
+    id: 'original', tempProjectId: 'P', status: 'succeeded',
+    redlineAvailable: true, cleanAvailable: true, reportAvailable: true
+  } as ContractReviewRecord;
+  const supplement = { ...original, id: 'confirmed' };
+  const withSupplement = prependReview([original], supplement);
+  assert.deepEqual(prependReview(withSupplement, supplement), [supplement, original]);
+  assert.equal(expectedTransfer('P', withSupplement), '原件 1 份、修订版 2 份、清洁版 2 份、底稿 JSON 2 份');
+});
 
 test('历史修订与各文件可用性分开判断，保留真正的仅意见结论', () => {
   const advice = {
