@@ -36,6 +36,7 @@ test('SPEC 4～5 · 暂计日、续计起日、利率及还款切换', () => {
   assert.equal(previewLendingRules({ ...defaults, reduction: 'same' }).totalFen, p.totalFen! - 200);
   assert.doesNotMatch(previewLendingRules({ ...defaults, continuing: false }).claims.join(''), /续计/);
   const early = previewLendingRules({ ...defaults, cutoff: '2026-03-01' });
+  assert.match(early.calculation!.notes.join(''), /尚未逾期/);
   assert.equal(early.calculation?.principalFen, 11000000);
   assert.deepEqual(early.claims, []);
   assert.match(early.issues[0].message, /尚未到期/);
@@ -46,7 +47,7 @@ test('未核验或未发生的事实不列为已证明，续计必须有利率�
   assert.doesNotMatch(early.evidence.join(''), /违约金确认单|损失结算单/);
   assert.doesNotMatch(previewLendingRules({ ...defaults, evidence: 'unverified' }).evidence.join(''), /放款转账回单/);
   assert.match(previewLendingRules({ ...defaults, rate: 0 }).issues[0].message, /取消续计/);
-  assert.match(previewLendingRules({ ...defaults, unit: 'lpr' }).claims[1], /每季首日.*虚拟报价/);
+  assert.match(previewLendingRules({ ...defaults, unit: 'lpr' }).claims[1], /首期自1月1日起适用.*每季首日.*虚拟报价.*附表一/);
   const zero = previewLendingRules({ ...defaults, rate: 0, continuing: false });
   assert.equal(zero.totalFen, 10200000);
   assert.doesNotMatch(zero.claims.join(''), /续计|支付利息/);

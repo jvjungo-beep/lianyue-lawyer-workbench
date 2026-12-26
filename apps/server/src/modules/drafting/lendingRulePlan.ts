@@ -95,10 +95,10 @@ function requests(input: LendingRuleInput, calc: LendingRuleCalculation, items: 
     const accrual = continued
       ? '，自' + dateText(next.toISOString().slice(0, 10)) + '起按上述标准续计至本金实际清偿之日止' : '';
     const standard = calc.rateLabel.replace(/^按/, '') + (input.unit === 'lpr'
-      ? '（每季首日取虚拟报价，于当月' + input.lprReset + '日生效）' : '');
+      ? '（首期自1月1日起适用，此后每季首日取虚拟报价，于当月' + input.lprReset + '日生效）' : '');
     claims.push(pay + '支付利息暂计' + money(calc.interestFen) + '（以各笔未还本金为基数，首笔自' + dateText(first) +
       '起，各笔分别按' + standard + '计息，暂计至' + cutoff + (input.includeEnd ? '（含当日）' : '（不含当日）') +
-      '，具体计算方式详见附表' + accrual + '）');
+      '，具体计算方式详见附表一' + accrual + '）');
   }
   for (const item of items) {
     if (['违约金', '逾期付款损失', '律师费'].includes(item.label)) {

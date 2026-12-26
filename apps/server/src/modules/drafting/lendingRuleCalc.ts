@@ -264,7 +264,7 @@ function calculationNotes(
     const applied = ['2026-01-01一年期LPR 3.00%', ...(rows.some(row => row.start >= resetDate)
       ? [`2026-04-01一年期LPR 3.10%（自${resetDate}生效）`] : [])];
     const resetDay = input.lprReset === 15 ? 15 : 1;
-    notes.push(`${claimRateLabel(input)}；虚拟一年期LPR报价按每季度首月${resetDay}日重定价生效，本次实际适用${applied.join('、')}，按每年${input.basis}天折算。`);
+    notes.push(`${claimRateLabel(input)}；初始报价自1月1日起适用，此后虚拟一年期LPR报价按每季度首月${resetDay}日重定价生效，本次实际适用${applied.join('、')}，按每年${input.basis}天折算。`);
   } else if (input.unit === 'day') {
     notes.push(`${claimRateLabel(input)}，直接按实际计息天数相乘；已记录所选${input.basis}天口径，但日利率不据此再次换算。`);
   } else {
@@ -279,7 +279,8 @@ function calculationNotes(
     notes.push(`未取整金额汇总后一次四舍五入至分；逐行展示合计${displayedFen}分，应计总额${interestFen}分，尾差${signedDifference}分，不按展示值二次舍入。`);
   }
   const overdueDays = cutoffDay >= dayNumber(OVERDUE_START) ? cutoffDay - dayNumber(OVERDUE_START) + 1 : 0;
-  notes.push(`逾期天数自2026-04-01起按自然日计至${input.cutoff}，共${overdueDays}天，不受暂计尾日是否计息影响；2026-03-31当日已到期但未逾期。`);
+  notes.push(!overdueDays ? `截至${input.cutoff}尚未逾期，逾期天数为0天。`
+    : `逾期天数自2026-04-01起按自然日计至${input.cutoff}，共${overdueDays}天，不受暂计尾日是否计息影响；2026-03-31当日已到期但未逾期。`);
   notes.push(input.secured
     ? `连带责任保证范围仅为截止日剩余本金${money(principalFen)}元，同一债务不重复计入。`
     : '本次未选择保证责任，不生成保证范围金额。');
