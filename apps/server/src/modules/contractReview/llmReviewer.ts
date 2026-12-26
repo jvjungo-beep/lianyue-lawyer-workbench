@@ -192,8 +192,9 @@ function applySupplementContext(messages: ReviewChatMessage[], supplementPath?: 
   const lines = answers.map((item, i) => {
     const qid = typeof item.question_id === 'string' ? item.question_id : '';
     const issue = typeof item.issue === 'string' ? item.issue : '';
+    const ask = typeof item.ask === 'string' ? item.ask.trim() : '';
     const answer = typeof item.answer === 'string' ? item.answer : '';
-    return String(i + 1) + '. [' + qid + '] ' + issue + ' → 已确认：' + answer;
+    return String(i + 1) + '. [' + qid + '] ' + issue + (ask ? ' · ' + ask : '') + ' → 已确认：' + answer;
   });
   const block = '\n\n【律师/委托人逐项补充确认的事实（已确认前提，优先级高于推断与“待确认”表述；可据此更新原 advice_only/追问对应内容，但不得编造未提供的其他事实）】\n' + lines.join('\n');
   const firstUser = messages.find((m) => m.role === 'user');

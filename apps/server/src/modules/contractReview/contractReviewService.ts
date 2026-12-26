@@ -126,7 +126,8 @@ function safeFileComponent(name: string, fallback = '合同.docx'): string {
 
 function safeStem(name: string): string {
   const base = safeFileComponent(name);
-  return base.replace(/\.[^.]+$/, '').slice(0, 80) || '合同';
+  // Keep the existing 80 UTF-16 unit limit without leaving half a character.
+  return base.replace(/\.[^.]+$/, '').slice(0, 80).replace(/[\uD800-\uDBFF]$/, '') || '合同';
 }
 
 function parseJson<T>(raw: unknown, fallback: T): T {
@@ -508,11 +509,11 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
   }
 
   const outputDir = path.join(projectRoot, 'reviews', reviewId);
-  fs.mkdirSync(outputDir, { recursive: true });
   const reportPath = path.join(outputDir, '审查底稿.json');
   let stdoutResult: Record<string, unknown> = {};
 
   try {
+    fs.mkdirSync(outputDir, { recursive: true });
     if (engine === 'llm') {
       input.onProgress?.('正在按技能《LLM 主审协议》准备合同正文块并标注模型...');
       try {
@@ -913,12 +914,18 @@ export async function previewSupplementReview(reviewId: string, answers: unknown
   if (!rawAnswers.length) throw new ContractReviewError('至少填写一项补参数答案', 400, 'CONTRACT_SUPPLEMENT_INVALID');
   const byId = new Map<string, { question_id: string; issue: string; ask: string; answer: string }>();
   for (const item of rawAnswers) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new ContractReviewError('每项补参数答案必须是包含 question_id 和 answer 的对象', 400, 'CONTRACT_SUPPLEMENT_INVALID');
+    }
     const qid = typeof item.question_id === 'string' ? item.question_id.trim() : '';
     const ans = typeof item.answer === 'string' ? item.answer.trim() : '';
     const q = qid ? questionById.get(qid) : undefined;
     if (!q) throw new ContractReviewError('未知的 questions.id：' + (qid || '（空）'), 400, 'CONTRACT_SUPPLEMENT_INVALID');
     if (!ans) throw new ContractReviewError('补参数答案不得为空：' + qid, 400, 'CONTRACT_SUPPLEMENT_INVALID');
     if (ans.length > 4000) throw new ContractReviewError('补参数答案过长（≤4000 字符）：' + qid, 400, 'CONTRACT_SUPPLEMENT_INVALID');
+    if (byId.has(qid) && byId.get(qid)?.answer !== ans) {
+      throw new ContractReviewError('同一问题存在不同答案，请核对：' + qid, 400, 'CONTRACT_SUPPLEMENT_INVALID');
+    }
     byId.set(qid, { question_id: qid, issue: typeof q.issue === 'string' ? q.issue : '', ask: typeof q.ask === 'string' ? q.ask : '', answer: ans });
   }
   const normalized = [...byId.values()];

@@ -590,6 +590,39 @@ test('长合同情况 C：按块分段 → 逐段 map → 全局合议 → 全�
   assert.equal(missingPart.statusCode, 404);
 });
 
+test('审查目录创建失败时立即登记失败，保留可查询的审查记录', async (t) => {
+  __setContractReviewCompletionForTests(async () => draftText(baseDraft()));
+  const mkdir = fs.mkdirSync;
+  t.mock.method(fs, 'mkdirSync', (dir: fs.PathLike, options?: fs.MakeDirectoryOptions) => {
+    if (path.basename(path.dirname(String(dir))) === 'reviews') throw new Error('模拟成果目录创建失败');
+    return mkdir(dir, options);
+  });
+  await assert.rejects(
+    submitContractReview({ fileName: 'mkdir.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix' }),
+    (error: unknown) => {
+      assert.ok(error instanceof ContractReviewError && error.reviewId);
+      const row = getDb().prepare('SELECT status, error FROM contract_reviews WHERE id = ?').get(error.reviewId);
+      assert.equal(row?.status, 'failed');
+      assert.match(String(row?.error), /模拟成果目录创建失败/);
+      return true;
+    }
+  );
+});
+
+test('下载名按完整字符截断，八十位边界两侧均可编码', async () => {
+  __setContractReviewCompletionForTests(async () => draftText(baseDraft()));
+  for (const n of [78, 79]) {
+    const prefix = 'a'.repeat(n);
+    const record = await submitContractReview({
+      fileName: prefix + '😀样本.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix'
+    });
+    const download = await app.inject({ method: 'GET', url: `/api/contract-reviews/${record.id}/download?kind=report` });
+    assert.equal(download.statusCode, 200);
+    const name = String(download.headers['content-disposition']).split("filename*=UTF-8''")[1];
+    assert.equal(decodeURIComponent(name), prefix + (n === 78 ? '😀' : '') + '_审查底稿.json');
+  }
+});
+
 test('情况 E 补参数：questions 逐项答案 → 重审预览（不登记）→ 确认计划写回新审查记录', async () => {
   const calls: ReviewChatMessage[][] = [];
   __setContractReviewCompletionForTests(async (messages) => {
@@ -601,10 +634,20 @@ test('情况 E 补参数：questions 逐项答案 → 重审预览（不登记�
   assert.equal(calls.length, 1);
   const countReviews = () => Number((getDb().prepare('SELECT COUNT(*) AS cnt FROM contract_reviews').get() as { cnt: number }).cnt);
   const beforePreview = countReviews();
+  const answer = { question_id: 'Q1', answer: '验收标准为到货后3日内按型号规格查验。' };
+  for (const answers of [[null], [1], [[]], [answer, { question_id: ' Q1 ', answer: '到货后7日内查验。' }]]) {
+    const invalid = await app.inject({
+      method: 'POST', url: `/api/contract-reviews/${record.id}/supplement-preview`,
+      headers: UI_HEADERS, payload: { answers }
+    });
+    assert.equal(invalid.statusCode, 400, invalid.body);
+    assert.equal(invalid.json().code, 'CONTRACT_SUPPLEMENT_INVALID');
+  }
+  assert.equal(calls.length, 1, '错误答案在重审前拒绝');
   const previewResp = await app.inject({
     method: 'POST', url: `/api/contract-reviews/${record.id}/supplement-preview`,
     headers: { ...UI_HEADERS, 'content-type': 'application/json' },
-    payload: JSON.stringify({ answers: [{ question_id: 'Q1', answer: '验收标准为到货后3日内按型号规格查验。' }] })
+    payload: JSON.stringify({ answers: [answer, answer] })
   });
   assert.equal(previewResp.statusCode, 200, previewResp.body);
   const preview = previewResp.json() as { previewId: string; outcome: string; applied: number; appended: number; questionsAnswered: number; reportData: Record<string, unknown> };
@@ -615,7 +658,7 @@ test('情况 E 补参数：questions 逐项答案 → 重审预览（不登记�
   assert.equal(preview.questionsAnswered, 1);
   assert.equal(calls.length, 2, '预览只多一轮模型调用，不重复原审查');
   assert.match(calls[1][1].content, /律师\/委托人逐项补充确认的事实/);
-  assert.match(calls[1][1].content, /验收标准为到货后3日内按型号规格查验/);
+  assert.match(calls[1][1].content, /请确认设备成色、质量等级、验收检测方式及期望的付款期限。 → 已确认：验收标准为到货后3日内按型号规格查验/);
   assert.equal(countReviews(), beforePreview, '未确认的预览不登记审查记录');
   const confirmResp = await app.inject({
     method: 'POST', url: `/api/contract-reviews/${record.id}/supplement-confirm`,
