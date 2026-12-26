@@ -42,12 +42,6 @@ import type {
 import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
 import { req } from './client';
 
-export interface BulkDismissConfirmation {
-  caseId: string;
-  impactDigest: string;
-  confirmed: true;
-}
-
 /** 模块 2：案件扫描与管理（台账 CRUD、跨机元数据、排除清理、总控同步、首页看板、期限与本地/增量扫描）。 */
 export const casesAndDashboardApi = {
   // Cases
@@ -145,14 +139,14 @@ export const casesAndDashboardApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ excluded })
     }),
-  deleteCase: (caseId: string, payload: { impactDigest: string; confirmed: true }) =>
+  deleteCase: (caseId: string, payload: { impactDigest?: string; confirmed: true }) =>
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     }),
-  // 人工确认「这不是案件」：必须带影响清单摘要与二次确认，只删平台登记，物理文件夹零改动
-  dismissCase: (caseId: string, payload: { impactDigest: string; confirmed: true }) =>
+  // 人工确认「这不是案件」：一次弹窗确认后提交；仅删平台登记，物理文件夹零改动（可选带影响摘要）
+  dismissCase: (caseId: string, payload: { impactDigest?: string; confirmed: true }) =>
     req<{
       ok: boolean;
       caseId: string;
@@ -184,20 +178,15 @@ export const casesAndDashboardApi = {
       body: JSON.stringify({ id, confirmed })
     }),
   auditSuspectCases: () => req<SuspectCaseAudit>('/api/case-audit/suspects'),
-  /** 批量移出只提交确认页已冻结的逐案影响摘要；不得在提交函数里临时代拉并自动确认。 */
-  bulkDismissCases: (confirmations: BulkDismissConfirmation[]) => {
-    if (!Array.isArray(confirmations) || confirmations.length === 0) {
-      return Promise.reject(new Error('批量移出必须先逐案查看影响清单并二次确认'));
+  /** 本机 UI 批量移出：弹窗完成一次二次确认后只提交 caseIds；服务端按当前清单执行，不动硬盘文件。 */
+  bulkDismissCases: (caseIds: string[]) => {
+    if (!Array.isArray(caseIds) || caseIds.length === 0) {
+      return Promise.reject(new Error('批量移出必须先选择案件并二次确认'));
     }
-    const complete = confirmations.every((item) => item.confirmed === true && item.caseId && item.impactDigest);
-    if (!complete) return Promise.reject(new Error('批量移出缺少已确认的影响清单摘要'));
     return req<BulkDismissResult>('/api/case-audit/bulk-dismiss', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        caseIds: confirmations.map((item) => item.caseId),
-        confirmations
-      })
+      body: JSON.stringify({ caseIds, confirmed: true })
     });
   },
 

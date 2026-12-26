@@ -1,9 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, ShieldCheck, X, XCircle } from 'lucide-react';
-import type { BulkDismissResult, CaseDismissalImpact, CaseSummary } from '@litigation/shared';
+import type { BulkDismissResult, CaseSummary } from '@litigation/shared';
 import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
-import type { BulkDismissConfirmation } from '../api/casesAndDashboard';
-import { api } from '../api';
 
 export type BulkCaseAction = 'dismiss' | 'close';
 export type BulkCaseActionResult = BulkDismissResult | BulkUpdateCaseWorkStatusResult;
@@ -17,60 +15,30 @@ export const BulkCaseActionModal: React.FC<{
   action: BulkCaseAction | null;
   cases: CaseSummary[];
   onClose: () => void;
-  onConfirm: (confirmations?: BulkDismissConfirmation[]) => Promise<BulkCaseActionResult>;
+  onConfirm: (confirmedCaseIds?: string[]) => Promise<BulkCaseActionResult>;
   onCompleted?: (result: BulkCaseActionResult) => unknown | Promise<unknown>;
 }> = ({ open, action, cases, onClose, onConfirm, onCompleted }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<BulkCaseActionResult | null>(null);
-  const [impacts, setImpacts] = useState<CaseDismissalImpact[]>([]);
-  const [impactsLoading, setImpactsLoading] = useState(false);
-  const [impactsError, setImpactsError] = useState('');
-
   useEffect(() => {
     if (!open) return;
     setBusy(false);
     setError('');
     setResult(null);
-    setImpacts([]);
-    setImpactsError('');
-    if (action !== 'dismiss' || cases.length === 0) return;
-    let cancelled = false;
-    setImpactsLoading(true);
-    Promise.all(cases.map((item) => api.previewDismissImpact(item.id)))
-      .then((list) => { if (!cancelled) setImpacts(list); })
-      .catch((err) => {
-        if (!cancelled) setImpactsError(`读取影响清单失败：${err instanceof Error ? err.message : String(err)}`);
-      })
-      .finally(() => { if (!cancelled) setImpactsLoading(false); });
-    return () => { cancelled = true; };
-    // 打开确认框时重新读取每案最新影响清单并冻结摘要
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, action, cases.map((item) => item.id).join(',')]);
 
-  const impactsById = useMemo(() => new Map(impacts.map((item) => [item.caseId, item])), [impacts]);
-  const impactsReady = cases.length > 0 && cases.every((item) => impactsById.has(item.id));
   // 组件无条件挂载在首页案卷列表上：未打开时必须返回 null，否则全屏遮罩会盖死整个工作台。
   if (!open || !action) return null;
   const close = action === 'close';
 
   const confirm = async () => {
     if (busy) return;
-    if (!close && !impactsReady) {
-      setError(impactsError || '正在读取每案影响清单，请稍候');
-      return;
-    }
+    if (cases.length === 0) return;
     setBusy(true);
     setError('');
     try {
-      const confirmations: BulkDismissConfirmation[] | undefined = close
-        ? undefined
-        : cases.map((item) => ({
-            caseId: item.id,
-            impactDigest: impactsById.get(item.id)!.digest,
-            confirmed: true as const
-          }));
-      const nextResult = await onConfirm(confirmations);
+      const nextResult = await onConfirm(close ? undefined : cases.map((item) => item.id));
       setResult(nextResult);
       await onCompleted?.(nextResult);
     } catch (err) {
@@ -120,41 +88,22 @@ export const BulkCaseActionModal: React.FC<{
                   </>
                 )}
               </div>
-              {!close && (impactsLoading || impactsError) && (
-                <p className={`mt-3 rounded-md border px-3 py-2 text-xs ${impactsError ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
-                  {impactsError || '正在读取每案最新影响清单…'}
-                </p>
-              )}
               <div className="mt-3 space-y-1.5">
-                {cases.map((item, index) => {
-                  const impact = impactsById.get(item.id);
-                  return (
-                    <div key={item.id} className="flex items-start gap-2 rounded-md border border-slate-200 px-3 py-2">
-                      <span className="mt-0.5 w-5 shrink-0 text-right text-[10px] text-slate-400">{index + 1}.</span>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-medium text-slate-800">{item.name}</div>
-                        <div className="mt-0.5 break-all font-mono text-[10px] leading-4 text-slate-400">{item.rootPath}</div>
-                        {!close && impact && (
-                          <div className="mt-1 rounded bg-slate-50 px-2 py-1 text-[10px] leading-5 text-slate-600">
-                            <span>材料 {impact.counts.documents} 份 · 待办 {impact.counts.deadlines} 项 · 日志 {impact.counts.logs} 条</span>
-                            {impact.willRename && <span className="ml-2 text-amber-700">将更名</span>}
-                            {impact.effects.length > 0 && (
-                              <ul className="mt-0.5 list-disc pl-4">
-                                {impact.effects.map((effect, i) => <li key={i}>{effect}</li>)}
-                              </ul>
-                            )}
-                          </div>
-                        )}
-                      </div>
+                {cases.map((item, index) => (
+                  <div key={item.id} className="flex items-start gap-2 rounded-md border border-slate-200 px-3 py-2">
+                    <span className="mt-0.5 w-5 shrink-0 text-right text-[10px] text-slate-400">{index + 1}.</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium text-slate-800">{item.name}</div>
+                      <div className="mt-0.5 break-all font-mono text-[10px] leading-4 text-slate-400">{item.rootPath}</div>
                     </div>
-                  );
-                })}
+                  </div>
+                ))}
               </div>
-              {error && <p role="alert" className="mt-3 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">操作失败：{error}。可关闭后重新打开以刷新影响清单，已选案件仍保留。</p>}
+              {error && <p role="alert" className="mt-3 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">操作失败：{error}。可关闭后重新打开重试，已选案件仍保留。</p>}
             </div>
             <div className="flex shrink-0 items-center justify-end gap-2 border-t border-slate-100 px-4 py-3">
               <button type="button" disabled={busy} onClick={onClose} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-600 cursor-pointer disabled:opacity-50">取消</button>
-              <button type="button" disabled={busy || cases.length === 0 || (!close && !impactsReady)} onClick={() => void confirm()} className="flex items-center gap-1.5 rounded-md bg-[#9f1e3a] px-3 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-50">
+              <button type="button" disabled={busy || cases.length === 0} onClick={() => void confirm()} className="flex items-center gap-1.5 rounded-md bg-[#9f1e3a] px-3 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-50">
                 {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {busy ? '正在处理…' : close ? `确认结案 ${cases.length} 个案件` : `确认移出 ${cases.length} 个案件`}
               </button>

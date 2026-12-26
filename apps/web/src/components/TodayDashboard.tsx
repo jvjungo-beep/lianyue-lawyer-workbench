@@ -6,7 +6,6 @@ import { contractReviewFileError } from '../contractReviewEntry';
 import { getOverduePendingItems, getPendingReviewCases, isHearingScheduleItem } from '../dashboardReview';
 import { filterMainCaseListByStatus } from '../mainCaseList';
 import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
-import type { BulkDismissConfirmation } from '../api/casesAndDashboard';
 import { BusinessControlSyncModal } from './BusinessControlSyncModal';
 import { CaseCardGrid } from './CaseCardGrid';
 import { DailyCaseLog } from './DailyCaseLog';
@@ -36,7 +35,7 @@ interface TodayDashboardProps {
   onOpenContractReview?: (file?: File) => void;
   onOpenManualRegister?: () => void;
   onOpenSuspectAudit: () => void;
-  onBulkDismiss?: (confirmations: BulkDismissConfirmation[]) => Promise<BulkDismissResult>;
+  onBulkDismiss?: (caseIds: string[]) => Promise<BulkDismissResult>;
   onBulkClose?: (caseIds: string[]) => Promise<BulkUpdateCaseWorkStatusResult>;
   onCasesChanged?: () => unknown | Promise<unknown>;
   incrementalCandidateCount?: number;

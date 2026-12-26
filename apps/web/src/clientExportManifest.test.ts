@@ -56,6 +56,11 @@ test('预览实际清单逐项展示并把生成与发送分开，补图不影�
   assert.match(app, /自然语言导出只做预览/);
   assert.match(app, /禁止 AI 自行批准/);
   assert.match(app, /尚未生成或发送任何文件/);
+  assert.match(app, /setClientExportPlanRequest\(\{ caseId, plan, nonce: Date\.now\(\) \}\)/);
+  assert.match(app, /initialClientExportPlan=\{clientExportPlanRequest\?\.caseId === currentCaseId \? clientExportPlanRequest\.plan : null\}/);
+  assert.match(source, /initialClientPlan/);
+  assert.match(source, /applyClientPlan\(initialClientPlan\)/);
+  assert.match(source, /onInitialClientPlanConsumed\?\.\(\)/);
   const mcp = fs.readFileSync(new URL('../../../packages/legal-mcp/src/index.ts', import.meta.url), 'utf8');
   assert.match(mcp, /needsUserConfirmation: true/);
   assert.match(mcp, /AI 不得代为确认/);

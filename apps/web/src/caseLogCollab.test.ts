@@ -60,6 +60,11 @@ test('原始空白与 CRLF 参与固定请求，同请求复用操作号，变�
   assert.equal(retry.content, original.content);
   const changed = reuseLogOperation(first, { ...original, content: `${original.content}\n` }, () => 'operation-new');
   assert.equal(changed.operationId, 'operation-new');
+  const internal = reuseLogOperation(first, { ...original, clientVisible: false }, () => 'operation-visible-toggle');
+  assert.equal(internal.operationId, 'operation-visible-toggle', '切换不可对客必须生成新操作号');
+  assert.equal(internal.clientVisible, false);
+  const internalRetry = reuseLogOperation(internal, { ...original, clientVisible: false }, () => 'must-not-generate');
+  assert.strictEqual(internalRetry, internal);
   assert.equal(caseLogDraftId('lawyer-a', null), caseLogDraftId('lawyer-a', null));
   assert.notEqual(caseLogDraftId('lawyer-a', null), caseLogDraftId('lawyer-b', null));
 });

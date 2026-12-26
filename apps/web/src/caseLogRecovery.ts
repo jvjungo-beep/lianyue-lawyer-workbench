@@ -16,6 +16,7 @@ export interface LogOperationInput {
   content: string;
   operationId: string;
   authorId: string;
+  clientVisible?: boolean;
 }
 
 export function newLogOperationId(prefix = 'log'): string {
@@ -40,7 +41,11 @@ export function reuseLogOperation(
   next: Omit<LogOperationInput, 'operationId'>,
   generate: () => string = () => newLogOperationId()
 ): LogOperationInput {
-  if (current && current.date === next.date && current.content === next.content && current.authorId === next.authorId) {
+  if (current
+    && current.date === next.date
+    && current.content === next.content
+    && current.authorId === next.authorId
+    && (current.clientVisible === false) === (next.clientVisible === false)) {
     return current;
   }
   return { ...next, operationId: generate() };

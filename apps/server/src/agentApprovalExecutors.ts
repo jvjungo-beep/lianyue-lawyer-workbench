@@ -165,7 +165,7 @@ export function registerAllAgentExecutors(): void {
   }));
 
   registerAgentExecutor('delete_case_log', async (args: {
-    caseId: string; logId: string; expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string;
+    caseId: string; logId: string; expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string; localDirectConfirmed?: boolean;
   }) => {
     if (collabMode() === 'remote') {
       if (args.expectedRevision === undefined || !args.operationId || !args.confirmationId) {
@@ -184,7 +184,8 @@ export function registerAllAgentExecutors(): void {
       ...(args.operationId ? { operationId: args.operationId } : {}),
       ...(args.confirmationId ? { confirmationId: args.confirmationId } : {}),
       ...(args.reason ? { reason: args.reason } : {}),
-      ...(args.agentApprovalId ? { agentApprovalId: args.agentApprovalId } : {})
+      ...(args.agentApprovalId ? { agentApprovalId: args.agentApprovalId } : {}),
+      ...(args.localDirectConfirmed === true ? { localDirectConfirmed: true } : {})
     });
   });
 

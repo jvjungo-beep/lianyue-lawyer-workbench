@@ -33,7 +33,7 @@ test('检查案卷目录调用只读核对接口，重新定位带新路径与�
   ]);
 });
 
-test('移出必须先取影响清单，再带摘要与确认提交', async () => {
+test('本机移出影响清单仍可只读预览，直连提交一次确认即可', async () => {
   const originalFetch = globalThis.fetch;
   const calls: Array<{ url: string; method: string; body?: unknown }> = [];
   globalThis.fetch = async (input, init) => {
@@ -46,7 +46,7 @@ test('移出必须先取影响清单，再带摘要与确认提交', async () =>
   };
   try {
     await api.previewDismissImpact('case_1');
-    await api.dismissCase('case_1', { impactDigest: 'digest-1', confirmed: true });
+    await api.dismissCase('case_1', { confirmed: true });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -55,7 +55,7 @@ test('移出必须先取影响清单，再带摘要与确认提交', async () =>
     {
       url: '/api/cases/case_1/dismiss',
       method: 'POST',
-      body: { impactDigest: 'digest-1', confirmed: true }
+      body: { confirmed: true }
     }
   ]);
 });
@@ -75,14 +75,14 @@ test('界面用语为「检查案卷目录」，结果面板展示状态、候�
   assert.match(panel, /确认指认并重新定位/);
 
   const info = fs.readFileSync(new URL('./components/CaseInfoPanel.tsx', import.meta.url), 'utf8');
-  assert.match(info, /移出影响清单（第 1 步，共 2 步）/);
-  assert.match(info, /最终确认移出平台（第 2 步，共 2 步）/);
+  assert.match(info, /确认移出平台/);
+  assert.doesNotMatch(info, /第 1 步|第 2 步/);
   assert.match(info, /api\.previewDismissImpact\(profile\.caseId\)/);
-  assert.match(info, /onDismissCase\(\{ impactDigest: dismissImpact\.digest \}\)/);
+  assert.match(info, /await onDismissCase\(\)/);
   assert.match(info, /是否改名/);
 });
 
-test('P0-02 批量移出只提交确认页冻结的逐案摘要，弹窗先展示影响清单再确认', async () => {
+test('本机批量移出弹窗一次确认后提交 caseIds，不再并发拉取/冻结逐案摘要', async () => {
   const originalFetch = globalThis.fetch;
   const calls: Array<{ url: string; body?: unknown }> = [];
   globalThis.fetch = async (input, init) => {
@@ -90,7 +90,7 @@ test('P0-02 批量移出只提交确认页冻结的逐案摘要，弹窗先展�
     return Response.json({ dismissed: [], skipped: [] });
   };
   try {
-    await api.bulkDismissCases([{ caseId: 'case_1', impactDigest: 'digest-frozen', confirmed: true }]);
+    await api.bulkDismissCases(['case_1']);
     await assert.rejects(
       () => (api.bulkDismissCases as unknown as (items: unknown[]) => Promise<unknown>)([]),
       /二次确认/
@@ -100,18 +100,16 @@ test('P0-02 批量移出只提交确认页冻结的逐案摘要，弹窗先展�
   }
   assert.equal(calls.length, 1, '提交函数不得临时代拉影响清单');
   assert.equal(calls[0].url, '/api/case-audit/bulk-dismiss');
-  assert.deepEqual(calls[0].body, {
-    caseIds: ['case_1'],
-    confirmations: [{ caseId: 'case_1', impactDigest: 'digest-frozen', confirmed: true }]
-  });
+  assert.deepEqual(calls[0].body, { caseIds: ['case_1'], confirmed: true });
   const bulkModal = fs.readFileSync(new URL('./components/BulkCaseActionModal.tsx', import.meta.url), 'utf8');
-  assert.match(bulkModal, /api\.previewDismissImpact/);
-  assert.match(bulkModal, /impactDigest: impactsById\.get\(item\.id\)!\.digest/);
-  assert.match(bulkModal, /正在读取每案最新影响清单/);
+  assert.doesNotMatch(bulkModal, /api\.previewDismissImpact/);
+  assert.doesNotMatch(bulkModal, /impactDigest/);
+  assert.match(bulkModal, /只删除平台登记与索引，案卷材料原件不删除、不移动/);
+  assert.match(bulkModal, /onConfirm\(close \? undefined : cases\.map\(\(item\) => item\.id\)\)/);
   const suspectModal = fs.readFileSync(new URL('./components/SuspectDismissModal.tsx', import.meta.url), 'utf8');
-  assert.match(suspectModal, /previewSelected/);
-  assert.match(suspectModal, /api\.previewDismissImpact\(caseId\)/);
-  assert.match(suspectModal, /impactDigest: impact\.digest/);
+  assert.doesNotMatch(suspectModal, /previewDismissImpact|impactDigest/);
+  assert.match(suspectModal, /api\.bulkDismissCases\(selectedIds\)/);
+  assert.match(suspectModal, /只删平台登记与索引/);
 });
 
 

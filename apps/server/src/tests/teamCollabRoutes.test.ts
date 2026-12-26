@@ -101,3 +101,49 @@ test('未识别异常保留 500，不再统一包装为 400', async () => {
   } });
   assert.equal(response.statusCode, 500, response.body);
 });
+
+test('本机直连日志删除一次二次确认即可（无需一次性确认令牌），非直连仍进入审批', async () => {
+  const { registerAllAgentExecutors } = await import('../agentApprovalExecutors.js');
+  registerAllAgentExecutors();
+  addCase('route-log-delete', 'route-log-delete-public');
+  const created = await app.inject({
+    method: 'POST', url: '/api/cases/route-log-delete/logs', headers,
+    payload: { date: '2026-12-24', content: '本机日志直删', operationId: 'route-log-create-1' }
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  const logId = created.json().id as string;
+  const direct = await app.inject({
+    method: 'DELETE', url: `/api/cases/route-log-delete/logs/${logId}`, headers,
+    payload: { operationId: 'route-log-delete-1' }
+  });
+  assert.equal(direct.statusCode, 200, direct.body);
+  assert.equal(direct.json().deleted, true);
+
+  const createdSecond = await app.inject({
+    method: 'POST', url: '/api/cases/route-log-delete/logs', headers,
+    payload: { date: '2026-12-24', content: '非直连审批', operationId: 'route-log-create-2' }
+  });
+  assert.equal(createdSecond.statusCode, 200, createdSecond.body);
+  const agentApp = Fastify();
+  agentApp.setErrorHandler((error, _request, reply) => {
+    const detail = error as Error & { statusCode?: number; code?: string; approvalId?: string; risk?: string };
+    const status = detail.code === 'APPROVAL_REQUIRED' ? 409 : (detail.statusCode || 500);
+    return reply.code(status).send({
+      error: detail.message,
+      ...(detail.code ? { code: detail.code } : {}),
+      ...(detail.approvalId ? { approvalId: detail.approvalId } : {}),
+      ...(detail.risk ? { risk: detail.risk } : {})
+    });
+  });
+  registerTeamCollabRoutes(agentApp);
+  try {
+    const agentDelete = await agentApp.inject({
+      method: 'DELETE', url: `/api/cases/route-log-delete/logs/${createdSecond.json().id}`, headers: {},
+      payload: { operationId: 'route-log-delete-2' }
+    });
+    assert.equal(agentDelete.statusCode, 409, agentDelete.body);
+    assert.equal(agentDelete.json().code, 'APPROVAL_REQUIRED');
+  } finally {
+    await agentApp.close();
+  }
+});

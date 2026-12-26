@@ -34,7 +34,7 @@ export const CaseInfoPanel: React.FC<{
   onProfileUpdated: (profile: CaseProfile) => void;
   onStatusChange: (status: CaseWorkStatus) => Promise<void>;
   /** 人工确认「这不是案件」：带影响清单摘要执行移出，物理文件夹零改动 */
-  onDismissCase: (input: { impactDigest: string }) => Promise<void>;
+  onDismissCase: () => Promise<void>;
   onOpenFiling: () => void;
   kinglexEnabled?: boolean;
   onGenerateRetainer: () => void;
@@ -56,7 +56,6 @@ export const CaseInfoPanel: React.FC<{
   const [dismissOpen, setDismissOpen] = useState(false);
   const [dismissing, setDismissing] = useState(false);
   const [dismissImpact, setDismissImpact] = useState<CaseDismissalImpact | null>(null);
-  const [dismissStep, setDismissStep] = useState<1 | 2>(1);
   const [dismissLoading, setDismissLoading] = useState(false);
   const [dismissError, setDismissError] = useState('');
   const [editMessage, setEditMessage] = useState('');
@@ -346,7 +345,6 @@ export const CaseInfoPanel: React.FC<{
     try {
       const impact = await api.previewDismissImpact(profile.caseId);
       setDismissImpact(impact);
-      setDismissStep(1);
       setDismissOpen(true);
     } catch (err) {
       setDismissError(`读取移出影响失败：${err instanceof Error ? err.message : String(err)}`);
@@ -360,7 +358,7 @@ export const CaseInfoPanel: React.FC<{
     setDismissing(true);
     setDismissError('');
     try {
-      await onDismissCase({ impactDigest: dismissImpact.digest });
+      await onDismissCase();
       setDismissOpen(false);
     } catch (err) {
       setDismissError(`移出失败：${err instanceof Error ? err.message : String(err)}`);
@@ -508,7 +506,7 @@ export const CaseInfoPanel: React.FC<{
         <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-2xl">
             <h3 className="text-sm font-semibold text-[#9f1e3a]">
-              {dismissStep === 1 ? '移出影响清单（第 1 步，共 2 步）' : '最终确认移出平台（第 2 步，共 2 步）'}
+              确认移出平台
             </h3>
             <div className="mt-3 space-y-2 rounded-md bg-stone-50 p-3 text-xs leading-6 text-slate-600">
               <p><span className="text-slate-400">案件</span> · {dismissImpact.caseName}</p>
@@ -529,12 +527,8 @@ export const CaseInfoPanel: React.FC<{
             </div>
             {dismissError && <p className="mt-2 text-xs text-rose-700">{dismissError}</p>}
             <div className="mt-4 flex justify-end gap-2">
-              <button type="button" onClick={() => { if (dismissStep === 2) setDismissStep(1); else setDismissOpen(false); }} disabled={dismissing} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-600 cursor-pointer disabled:opacity-50">{dismissStep === 1 ? '取消' : '返回上一步'}</button>
-              {dismissStep === 1 ? (
-                <button type="button" onClick={() => setDismissStep(2)} className="rounded-md bg-[#9f1e3a] px-3 py-2 text-xs font-medium text-white cursor-pointer">下一步：确认移出</button>
-              ) : (
-                <button type="button" onClick={() => void confirmDismiss()} disabled={dismissing} className="rounded-md bg-[#9f1e3a] px-3 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-50">{dismissing ? '正在移出…' : '确认移出平台'}</button>
-              )}
+              <button type="button" onClick={() => setDismissOpen(false)} disabled={dismissing} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-600 cursor-pointer disabled:opacity-50">取消</button>
+              <button type="button" onClick={() => void confirmDismiss()} disabled={dismissing} className="rounded-md bg-[#9f1e3a] px-3 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-50">{dismissing ? '正在移出…' : '确认移出平台'}</button>
             </div>
           </div>
         </div>

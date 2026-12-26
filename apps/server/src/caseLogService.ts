@@ -338,7 +338,7 @@ export function deleteCaseLogInTx(
   db: DatabaseSync,
   caseId: string,
   logId: string,
-  input: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string } = {}
+  input: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string; localDirectConfirmed?: boolean } = {}
 ): { id: string; caseId: string; deleted: true } {
   ensureCollabLocalSchema(db);
   requireId(caseId);
@@ -379,6 +379,8 @@ export function deleteCaseLogInTx(
     }
     db.prepare('UPDATE collab_confirmations SET consumed_at=? WHERE confirmation_id=?')
       .run(new Date().toISOString(), input.confirmationId);
+  } else if (input.localDirectConfirmed === true && collabMode() !== 'remote') {
+    // 本机单人直连：UI 已做二次确认，日志仅软删除并保留版本历史，无需再换一次性确认令牌。
   } else {
     throw new CaseLogError('日志删除必须具有有效一次性确认或已批准审批单', 403, 'CONFIRMATION_REQUIRED');
   }
@@ -390,7 +392,7 @@ export function deleteCaseLogInTx(
 export function deleteCaseLog(
   caseId: string,
   logId: string,
-  input: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string } = {}
+  input: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; agentApprovalId?: string; localDirectConfirmed?: boolean } = {}
 ): { id: string; caseId: string; deleted: true } {
   assertLocalLogWriteAllowed();
   const db = getDb();

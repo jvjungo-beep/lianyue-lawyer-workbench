@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Loader2, Send, ShieldAlert, X } from 'lucide-react';
-import type { CaseLogEntry, ChatMessageRecord, ChatThreadRecord } from '@litigation/shared';
+import type { CaseLogEntry, ChatMessageRecord, ChatThreadRecord, LogExportPreview } from '@litigation/shared';
 import type { CaseLogView } from '../caseLogTeam';
 import { api } from '../api';
 import { renderMarkdownWithCitationsHtml } from '../chatMarkdown';
@@ -26,6 +26,8 @@ interface CaseLogsViewProps {
   onDataChanged: () => void;
   onLogsLoaded?: (logs: CaseLogEntry[], view: CaseLogView) => void;
   onNotify: (message: string) => void;
+  initialClientExportPlan?: LogExportPreview | null;
+  onClientExportPlanConsumed?: () => void;
 }
 
 export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
@@ -36,7 +38,9 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
   onPreviewDocument,
   onDataChanged,
   onLogsLoaded,
-  onNotify
+  onNotify,
+  initialClientExportPlan,
+  onClientExportPlanConsumed
 }) => {
   const author = useWorkAuthor();
   const [localRefresh, setLocalRefresh] = useState(0);
@@ -329,6 +333,8 @@ export const CaseLogsView: React.FC<CaseLogsViewProps> = ({
           onDataChanged();
         }}
         onNotify={onNotify}
+        initialClientExportPlan={initialClientExportPlan}
+        onClientExportPlanConsumed={onClientExportPlanConsumed}
       />
 
       {/* 中（C位）：AI 副驾驶（本案日志隔离通道） */}

@@ -39,6 +39,11 @@ test('无版本修改和无确认删除拒绝，合法一次性确认才删除',
   });
   deleteCaseLog(caseId, log.id, { expectedRevision: 1, operationId: 'review-delete', confirmationId: confirmation.confirmationId });
   assert.equal(listCaseLogs(caseId).some(item => item.id === log.id), false);
+
+  // 本机直连 UI 二次确认后可省略一次性确认令牌（仍保留版本历史与软删恢复）。
+  const localLog = addCaseLog(caseId, { date: '2026-12-24', content: '本机直删版', operationId: 'review-local-create', authorId: lawyerId });
+  deleteCaseLog(caseId, localLog.id, { expectedRevision: 1, operationId: 'review-local-delete', localDirectConfirmed: true });
+  assert.equal(listCaseLogs(caseId).some(item => item.id === localLog.id), false);
 });
 
 test('草稿不能凭owner任意清除，只有一致提交回执可清理', () => {

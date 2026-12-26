@@ -10,6 +10,7 @@ import type {
   QwenReasoningEffort,
   RuntimeSettingsPublic,
   IncrementalScanStatus,
+  LogExportPreview,
   SkillInfo
 } from '@litigation/shared';
 import {
@@ -128,6 +129,7 @@ export const App: React.FC = () => {
   const [logCount, setLogCount] = useState<number>(0);
   const [focusDeadlineId, setFocusDeadlineId] = useState<string>();
   const [deadlineCommandRequest, setDeadlineCommandRequest] = useState<{ text: string; nonce: number; result?: DeadlineParseResult }>();
+  const [clientExportPlanRequest, setClientExportPlanRequest] = useState<{ caseId: string; plan: LogExportPreview; nonce: number } | null>(null);
   const [settings, setSettings] = useState<RuntimeSettingsPublic | null>(null);
   const [ledgerStatus, setLedgerStatus] = useState<LedgerStatus | null>(null);
   const [cases, setCases] = useState<CaseSummary[]>([]);
@@ -368,6 +370,7 @@ export const App: React.FC = () => {
     setPreviousThread(null);
     setTodoPendingCount(0);
     setLogCount(0);
+    setClientExportPlanRequest(null);
     setMessages([]);
     setSelectedDocId(null);
     setShowPreview(false);
@@ -1273,8 +1276,9 @@ export const App: React.FC = () => {
           destinationId: `case-client-report:${caseId}`
         });
         if (!request.isCurrent()) return;
+        setClientExportPlanRequest({ caseId, plan, nonce: Date.now() });
         selectCaseTab('logs');
-        notify(`已生成客户版预览：${plan.caseName || currentProfile?.caseName || '当前案件'} ${plan.caseNumber || ''} · 共 ${plan.entryCount} 条（${plan.dateRange ? `${plan.dateRange.from} 至 ${plan.dateRange.to}` : '无日期'}）。请在日志页核对逐条实际内容后确认生成，尚未生成或发送任何文件。`);
+        notify(`已生成客户版预览：${plan.caseName || currentProfile?.caseName || '当前案件'} ${plan.caseNumber || ''} · 共 ${plan.entryCount} 条（${plan.dateRange ? `${plan.dateRange.from} 至 ${plan.dateRange.to}` : '无日期'}）。已在日志页展开逐条确认清单，请核对后确认生成；尚未生成或发送任何文件。`);
         return;
       }
       if (route.action === 'evidence-list') {
@@ -1437,7 +1441,7 @@ export const App: React.FC = () => {
           dashboardRefreshKey={dashboardRefreshKey}
           onEnterCase={(id, tab, deadlineId) => loadCaseDetail(id, { tab, deadlineId })}
           onEnterPendingReviewCase={(id, docId) => loadCaseDetail(id, { tab: 'assistant', focusDocId: docId, focusInbox: !docId })}
-          onBulkDismiss={(confirmations) => api.bulkDismissCases(confirmations)}
+          onBulkDismiss={(caseIds) => api.bulkDismissCases(caseIds)}
           onBulkClose={(caseIds) => api.bulkCloseCases(caseIds)}
           onCasesChanged={refreshCasesList}
           onOpenIntakeItem={(focusIntakeId) => openGlobalIntake({ mode: 'auto', focusIntakeId })}
@@ -1747,6 +1751,8 @@ export const App: React.FC = () => {
                   onDataChanged={() => setCaseDeadlineRefreshKey((k) => k + 1)}
                   onLogsLoaded={(_logs, view) => setLogCount(view.totalCount)}
                   onNotify={notify}
+                  initialClientExportPlan={clientExportPlanRequest?.caseId === currentCaseId ? clientExportPlanRequest.plan : null}
+                  onClientExportPlanConsumed={() => setClientExportPlanRequest(null)}
                 />
               </section>
 
@@ -1781,11 +1787,11 @@ export const App: React.FC = () => {
                   kinglexEnabled={settings?.kinglexEnabled === true}
                   onGenerateRetainer={() => openCaseIntakeWizard(currentCaseId, true)}
                   onGenerateLetter={(authority) => openCaseIntakeWizard(currentCaseId, true, authority)}
-                  onDismissCase={async ({ impactDigest }) => {
+                  onDismissCase={async () => {
                     const caseId = currentCaseId;
                     const req = caseRequest(caseId);
                     if (!req) return;
-                    const result = await api.dismissCase(caseId, { impactDigest, confirmed: true });
+                    const result = await api.dismissCase(caseId, { confirmed: true });
                     if (!req.isCurrent()) return;
                     notify(`已从平台移出「${result.caseName}」：清理 ${result.documentCount} 份材料索引，电脑上的文件夹与文件未做任何改动`);
                     setCurrentProfile(null);

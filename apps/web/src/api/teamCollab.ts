@@ -155,7 +155,7 @@ export const teamCollabApi = {
     }),
   listCaseLogs: (caseId: string) =>
     req<{ logs: CaseLogEntry[] }>(`/api/cases/${encodeURIComponent(caseId)}/logs`),
-  addCaseLog: (caseId: string, entry: { date: string; content: string; operationId: string; authorId: string }) =>
+  addCaseLog: (caseId: string, entry: { date: string; content: string; operationId: string; authorId: string; clientVisible?: boolean }) =>
     req<CaseLogEntry>(`/api/cases/${encodeURIComponent(caseId)}/logs`, jsonRequest('POST', entry)),
   updateCaseLog: (caseId: string, logId: string, patch: CaseLogUpdateInput) =>
     req<CaseLogUpdateResult>(`/api/cases/${encodeURIComponent(caseId)}/logs/${encodeURIComponent(logId)}`, jsonRequest('PATCH', patch)),

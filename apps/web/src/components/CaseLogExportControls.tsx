@@ -102,6 +102,8 @@ interface Props {
   scope: CollabScope;
   hasCustomerLogs: boolean;
   compact?: boolean;
+  initialClientPlan?: LogExportPreview | null;
+  onInitialClientPlanConsumed?: () => void;
   onDocumentsChanged: () => Promise<void>;
   onPreviewDocument: (docId: string) => void;
   onNotify?: (message: string) => void;
@@ -113,6 +115,8 @@ export function CaseLogExportControls({
   scope,
   hasCustomerLogs,
   compact = false,
+  initialClientPlan,
+  onInitialClientPlanConsumed,
   onDocumentsChanged,
   onPreviewDocument,
   onNotify
@@ -142,6 +146,30 @@ export function CaseLogExportControls({
     backupOperation.current = '';
   }, [caseId]);
 
+  function applyClientPlan(plan: LogExportPreview) {
+    clientOperation.current = newLogOperationId('client-export');
+    setClientPlan(plan);
+    setClientSelection(Object.fromEntries((plan.entries || []).map((entry) => [entry.logId, {
+      included: !entry.needsReview,
+      content: entry.content,
+      needsReview: entry.needsReview
+    }])));
+    setBackupPlan(null);
+    setExportResult(null);
+    setError('');
+  }
+
+  // 自然语言命令已经生成预览计划时直接展开核对清单，避免律师在日志页重复点一次预览。
+  useEffect(() => {
+    if (!initialClientPlan) return;
+    sequence.current += 1;
+    setBusy(null);
+    applyClientPlan(initialClientPlan);
+    onInitialClientPlanConsumed?.();
+    // 仅在传入新的预览计划时消费一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialClientPlan]);
+
   useEffect(() => {
     if (!backupJob || ['verified', 'failed'].includes(backupJob.state)) return;
     let cancelled = false;
@@ -169,14 +197,7 @@ export function CaseLogExportControls({
         destinationId: `case-client-report:${caseId}`
       });
       if (seq !== sequence.current) return;
-      clientOperation.current = newLogOperationId('client-export');
-      setClientPlan(plan);
-      setClientSelection(Object.fromEntries((plan.entries || []).map((entry) => [entry.logId, {
-        included: !entry.needsReview,
-        content: entry.content,
-        needsReview: entry.needsReview
-      }])));
-      setBackupPlan(null);
+      applyClientPlan(plan);
     } catch (err) {
       if (seq === sequence.current) setError(`客户版导出预览失败：${errorText(err)}`);
     } finally {
@@ -318,7 +339,7 @@ export function CaseLogExportControls({
     }
   }
 
-  return <div className={`${compact ? 'mt-2' : 'mt-3'} space-y-2 text-xs`} data-testid="case-log-export-controls">
+  return <div className={`${compact ? 'mt-2 max-h-[50vh] space-y-2 overflow-y-auto pr-0.5 text-xs thin-scroll' : 'mt-3 space-y-2 text-xs'}`} data-testid="case-log-export-controls">
     <div className="flex flex-wrap items-center gap-1.5">
       <button type="button" disabled={!hasCustomerLogs || Boolean(busy)} onClick={() => void previewClient()} className="btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-45">
         {busy === 'client-plan' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}导出客户版

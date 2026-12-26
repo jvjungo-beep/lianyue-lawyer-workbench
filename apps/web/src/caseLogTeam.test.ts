@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { CaseLogEntry, CaseProfile, TeamLogStatus } from '@litigation/shared';
@@ -101,6 +102,18 @@ test('V5 时间线真实挂载可折叠团队控件，合并本机与团队日�
   const editableArticle = article(html, localLog.id);
   assert.match(editableArticle, /aria-label="编辑日志/);
   assert.match(editableArticle, /aria-label="删除日志/);
+});
+
+test('日志面板提供不可对客勾选入口，内部记录在时间线显示明确标记', () => {
+  const panelSource = fs.readFileSync(new URL('./components/CaseLogPanel.tsx', import.meta.url), 'utf8');
+  assert.match(panelSource, /不可对客（仅内部记录，导出客户版时默认排除）/);
+  assert.match(panelSource, /clientVisible: false/);
+  const internalLog = log('internal-log', '内部底稿不对客', { clientVisible: false });
+  const html = renderPanel({ logs: [localLog, internalLog], team: { caseId, logs: [], shared: [] } });
+  const internalArticle = article(html, internalLog.id);
+  assert.match(internalArticle, /内部记录 · 不对客/);
+  const normalArticle = article(html, localLog.id);
+  assert.doesNotMatch(normalArticle, /内部记录 · 不对客/);
 });
 
 test('V5 空态只在本机与团队均无记录时出现，客户导出仍按本机记录可用性禁用', () => {

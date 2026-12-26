@@ -130,7 +130,13 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     Params: { caseId: string; logId: string };
     Body: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string };
   }>('/api/cases/:caseId/logs/:logId', async (req, reply) => {
-    const body = { ...(req.body || {}) };
+    const rawBody = (req.body || {}) as { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string };
+    const body: { expectedRevision?: number; operationId?: string; confirmationId?: string; reason?: string; localDirectConfirmed?: boolean } = {
+      ...(rawBody.expectedRevision !== undefined ? { expectedRevision: rawBody.expectedRevision } : {}),
+      ...(rawBody.operationId ? { operationId: rawBody.operationId } : {}),
+      ...(rawBody.confirmationId ? { confirmationId: rawBody.confirmationId } : {}),
+      ...(rawBody.reason ? { reason: rawBody.reason } : {})
+    };
     const userDirect = req.headers['x-litigation-direct-user'] === '1';
     if (collabMode() === 'remote') {
       if (body.expectedRevision === undefined || !body.operationId || !body.confirmationId) {
@@ -143,9 +149,9 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
         return reply.code(403).send({ code: 'CASE_SCOPE_VIOLATION', error: '禁止跨案删除其他案件的日志' });
       }
       if (currentLocalLogRevision(getDb(), req.params.logId) === 0) establishLocalLogBaseline(req.params.caseId, req.params.logId);
-      if (userDirect && (body.expectedRevision === undefined || !body.operationId || !body.confirmationId)) {
-        return reply.code(426).send({ code: 'VERSION_AND_CONFIRMATION_REQUIRED', error: '客户端版本过旧：本机删除必须先完成版本绑定的一次性确认' });
-      }
+      // 本机直连 UI 已弹窗二次确认：仅软删并保留版本，不再额外要求一次性确认令牌；
+      // 非直连 Agent/MCP 仍走审批单，远程协作仍要求版本 + 一次性确认。
+      if (userDirect) body.localDirectConfirmed = true;
       body.expectedRevision ??= currentLocalLogRevision(getDb(), req.params.logId);
       body.operationId ||= randomUUID();
     }

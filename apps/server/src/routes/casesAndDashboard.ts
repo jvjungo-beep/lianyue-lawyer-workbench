@@ -381,18 +381,24 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   app.delete<{ Params: { caseId: string }; Body?: { confirmed?: boolean; impactDigest?: string } }>(
     '/api/cases/:caseId',
     async (req, reply) => {
-      const impactDigest = req.body?.impactDigest?.trim();
-      if (req.body?.confirmed !== true || !impactDigest) {
-        return reply.code(409).send({ error: '删除案件登记需要先查看影响清单并二次确认', code: 'DISMISS_CONFIRMATION_REQUIRED' });
-      }
-      // 影响清单核对：首次建单前先验真摘要；已批准的重放直接返回原结果，不重复删除。
+      const directUser = req.headers['x-litigation-direct-user'] === '1';
       try {
+        if (req.body?.confirmed !== true) {
+          throw Object.assign(new Error('删除案件登记需要二次确认'), { statusCode: 409, code: 'DISMISS_CONFIRMATION_REQUIRED' });
+        }
+        const providedDigest = req.body?.impactDigest?.trim();
+        // 本机直连的一次弹窗确认即可；Agent/MCP 非直连仍要求冻结影响摘要。
+        const impactDigest = providedDigest || (directUser ? previewCaseDismissalImpact(req.params.caseId).digest : '');
+        if (!impactDigest) {
+          throw Object.assign(new Error('删除案件登记需要先查看影响清单并二次确认'), { statusCode: 409, code: 'DISMISS_CONFIRMATION_REQUIRED' });
+        }
+        // 影响清单核对：首次建单前先验真摘要；已批准的重放直接返回原结果，不重复删除。
         await withAgentApproval({
           tool: 'delete_case',
           sessionKind: 'mcp',
           sessionKey: req.params.caseId,
           args: { caseId: req.params.caseId, confirmed: true, impactDigest },
-          userDirect: req.headers['x-litigation-direct-user'] === '1',
+          userDirect: directUser,
           precheck: () => {
             const impact = previewCaseDismissalImpact(req.params.caseId);
             if (impact.digest !== impactDigest) {
@@ -425,20 +431,24 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   app.post<{ Params: { caseId: string }; Body: { impactDigest?: string; confirmed?: boolean } }>(
     '/api/cases/:caseId/dismiss',
     async (req, reply) => {
-      const impactDigest = req.body?.impactDigest?.trim();
-      if (req.body?.confirmed !== true || !impactDigest) {
-        return reply.code(409).send({
-          error: '移出需要先查看影响清单并二次确认',
-          code: 'DISMISS_CONFIRMATION_REQUIRED'
-        });
-      }
+      const directUser = req.headers['x-litigation-direct-user'] === '1';
       try {
+        if (req.body?.confirmed !== true) {
+          throw Object.assign(new Error('移出需要二次确认'), { statusCode: 409, code: 'DISMISS_CONFIRMATION_REQUIRED' });
+        }
+        const providedDigest = req.body?.impactDigest?.trim();
+        // 本机 UI 直连：弹窗已确认，由服务端按当前清单生成摘要（不删硬盘文件、可恢复）；
+        // 非直连 Agent/MCP 仍必须携带预先查看的冻结摘要。
+        const impactDigest = providedDigest || (directUser ? previewCaseDismissalImpact(req.params.caseId).digest : '');
+        if (!impactDigest) {
+          throw Object.assign(new Error('移出需要先查看影响清单并二次确认'), { statusCode: 409, code: 'DISMISS_CONFIRMATION_REQUIRED' });
+        }
         return await withAgentApproval({
           tool: 'dismiss_case',
           sessionKind: 'mcp',
           sessionKey: req.params.caseId,
           args: { caseId: req.params.caseId, impactDigest, confirmed: true },
-          userDirect: req.headers['x-litigation-direct-user'] === '1',
+          userDirect: directUser,
           precheck: () => {
             const impact = previewCaseDismissalImpact(req.params.caseId);
             if (impact.digest !== impactDigest) {
@@ -623,18 +633,27 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   // 疑似误扫批量核查：只读审计 + 批量移出（与单案同一套「只删登记、物理文件夹零改动」逻辑）
   app.get('/api/case-audit/suspects', async () => auditSuspectCases());
   app.post<{
-    Body: { caseIds?: string[]; confirmations?: Array<{ caseId?: string; impactDigest?: string; confirmed?: boolean }> };
+    Body: { caseIds?: string[]; confirmed?: boolean; confirmations?: Array<{ caseId?: string; impactDigest?: string; confirmed?: boolean }> };
   }>('/api/case-audit/bulk-dismiss', async (req, reply) => {
     const caseIds = Array.isArray(req.body?.caseIds) ? req.body.caseIds : [];
     if (caseIds.length === 0) return reply.code(400).send({ error: '没有要移出的案件' });
-    const confirmations = Array.isArray(req.body?.confirmations) ? req.body.confirmations : [];
-    const byId = new Map(confirmations.map((item) => [item.caseId || '', item]));
+    const directUser = req.headers['x-litigation-direct-user'] === '1';
+    let confirmations = Array.isArray(req.body?.confirmations) ? req.body.confirmations : [];
     try {
+      // 本机 UI 一次弹窗确认后由服务端按当前清单生成摘要；Agent/MCP 仍必须逐案携带冻结摘要。
+      if (confirmations.length === 0 && directUser && req.body?.confirmed === true) {
+        confirmations = caseIds.map((caseId) => ({
+          caseId,
+          impactDigest: previewCaseDismissalImpact(caseId).digest,
+          confirmed: true
+        }));
+      }
+      const byId = new Map(confirmations.map((item) => [item.caseId || '', item]));
       return await withAgentApproval({
         tool: 'bulk_dismiss_cases',
         sessionKind: 'mcp',
         args: { caseIds, confirmations },
-        userDirect: req.headers['x-litigation-direct-user'] === '1',
+        userDirect: directUser,
         precheck: () => {
           for (const caseId of caseIds) {
             const confirmation = byId.get(caseId);

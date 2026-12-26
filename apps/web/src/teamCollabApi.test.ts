@@ -36,7 +36,7 @@ test('日志新增、编辑、每日原文只判空不改写，DELETE 携带固�
   const seen = await withFetch((request) => request.method === 'PATCH'
     ? { log: { id: 'log-a' } }
     : request.method === 'DELETE' ? { id: 'log-a', caseId: 'case-a', deleted: true } : {}, async () => {
-    await api.addCaseLog('case-a', { date: '2026-12-24', content: raw, operationId: 'create-op', authorId: 'author-a' });
+    await api.addCaseLog('case-a', { date: '2026-12-24', content: raw, operationId: 'create-op', authorId: 'author-a', clientVisible: false });
     await api.updateCaseLog('case-a', 'log/a', {
       content: raw, expectedRevision: 3, operationId: 'update-op', reason: '纠正原文', scope: 'team'
     });
@@ -46,6 +46,7 @@ test('日志新增、编辑、每日原文只判空不改写，DELETE 携带固�
     await api.recordDailyCaseLog({ date: '2026-12-24', text: raw, operationId: 'daily-op', authorId: 'author-a' });
   });
   assert.equal(seen[0].body && (seen[0].body as { content: string }).content, raw);
+  assert.equal((seen[0].body as { clientVisible?: boolean }).clientVisible, false, '内部日志新增必须传 clientVisible:false');
   assert.deepEqual(seen[1].body, { content: raw, expectedRevision: 3, operationId: 'update-op', reason: '纠正原文', scope: 'team' });
   assert.equal(seen[1].url, '/api/cases/case-a/logs/log%2Fa');
   assert.equal(seen[1].method, 'PATCH');

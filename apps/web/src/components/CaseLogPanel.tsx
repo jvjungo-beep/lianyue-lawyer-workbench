@@ -8,6 +8,7 @@ import {
   type CollabScope,
   type CollabSyncStatus,
   type LocalLogDraft,
+  type LogExportPreview,
   type TeamLogStatus
 } from '@litigation/shared';
 import { api, ApiError } from '../api';
@@ -71,7 +72,7 @@ interface ConflictView {
 
 interface DeleteConfirmation {
   logId: string;
-  expectedRevision: number;
+  expectedRevision?: number;
   operationId: string;
   date: string;
   content: string;
@@ -122,6 +123,8 @@ interface CaseLogPanelProps {
   initialCollabStatus?: CollabSyncStatus;
   initialError?: string;
   initialReadFailed?: boolean;
+  initialClientExportPlan?: LogExportPreview | null;
+  onClientExportPlanConsumed?: () => void;
 }
 
 export function CaseLogPanel({
@@ -143,7 +146,9 @@ export function CaseLogPanel({
   initialTeamStatus,
   initialCollabStatus,
   initialError = '',
-  initialReadFailed = false
+  initialReadFailed = false,
+  initialClientExportPlan,
+  onClientExportPlanConsumed
 }: CaseLogPanelProps) {
   const author = useWorkAuthor();
   const [collabStatus, setCollabStatus] = useState<CollabSyncStatus>(initialCollabStatus ?? LOCAL_COLLAB_STATUS);
@@ -154,6 +159,8 @@ export function CaseLogPanel({
   const [logs, setLogs] = useState<CaseLogEntry[]>(initialLogs ?? []);
   const [date, setDate] = useState(() => localDateString());
   const [content, setContent] = useState('');
+  /** 仅留内部记录：默认进入客户版；勾选后标记不可对客。 */
+  const [internalOnly, setInternalOnly] = useState(false);
   const [loading, setLoading] = useState(initialLogs === undefined);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(initialError);
@@ -463,6 +470,7 @@ export function CaseLogPanel({
     if (pending.kind === 'create' && activeCaseRef.current === pending.caseId
       && latestNewEditor?.content === pending.operation.content && latestNewEditor.date === pending.operation.date && !cleanupError) {
       setContent('');
+      setInternalOnly(false);
       setSaved(true);
       newSubmission.current = null;
       setComposerExpanded(!timelineSidebar);
@@ -578,7 +586,12 @@ export function CaseLogPanel({
     event.preventDefault();
     const raw = content;
     if (saving || !date || !raw.trim() || !author || teamWriteDisabled) return;
-    const operation = reuseLogOperation(newSubmission.current, { date, content: raw, authorId: author.id }, () => newLogOperationId('create'));
+    const operation = reuseLogOperation(newSubmission.current, {
+      date,
+      content: raw,
+      authorId: author.id,
+      ...(internalOnly ? { clientVisible: false } : {})
+    }, () => newLogOperationId('create'));
     if (pendingBlocks(operation, date, raw)) {
       setError('相同内容已有操作待核实，请先按原操作号回查；新输入会作为新草稿和新操作处理。');
       return;
@@ -699,14 +712,18 @@ export function CaseLogPanel({
     setConflict(null);
     setError('');
     try {
-      const revision = await ensureRevision(entry);
-      if (revision === undefined) throw new Error('历史接口未返回当前版本');
+      // 远程协作必须固定所见版本；本机单人软删由服务端在点击时取当前版，保留版本历史可从「已删除」恢复。
+      let revision = entry.revision;
+      if (remote) {
+        revision = await ensureRevision(entry);
+        if (revision === undefined) throw new Error('历史接口未返回当前版本');
+      }
       const existing = deleteConfirmation?.logId === entry.id && deleteConfirmation.expectedRevision === revision
         ? deleteConfirmation
         : null;
       setDeleteConfirmation(existing || {
         logId: entry.id,
-        expectedRevision: revision,
+        ...(revision !== undefined ? { expectedRevision: revision } : {}),
         operationId: newLogOperationId('delete'),
         date: entry.date,
         content: entry.content
@@ -735,13 +752,14 @@ export function CaseLogPanel({
     const existingPending = pendingOperations.current[fixed.operationId];
     const pending: PendingLogOperation = existingPending || {
       kind: 'delete', caseId, logId: fixed.logId, operation,
-      expectedRevision: fixed.expectedRevision, scope,
+      ...(fixed.expectedRevision !== undefined ? { expectedRevision: fixed.expectedRevision } : {}), scope,
       draftId: caseLogDraftId(ownerKey, caseId, fixed.logId),
       reason: deleteReason
     };
     registerPending(pending);
     try {
-      if (!pending.confirmationId) {
+      if (remote && !pending.confirmationId) {
+        if (fixed.expectedRevision === undefined) throw new Error('远程删除缺少所见版本，请刷新日志后重试');
         const confirmed = await api.createCollabConfirmation({
           operationId: fixed.operationId,
           reason: deleteReason || '用户在日志面板二次确认删除所见版本',
@@ -753,7 +771,7 @@ export function CaseLogPanel({
         pending.confirmationId = confirmed.confirmation.confirmationId;
       }
       const result = await api.deleteCaseLog(caseId, fixed.logId, {
-        expectedRevision: fixed.expectedRevision,
+        ...(fixed.expectedRevision !== undefined ? { expectedRevision: fixed.expectedRevision } : {}),
         operationId: fixed.operationId,
         ...(pending.confirmationId ? { confirmationId: pending.confirmationId } : {}),
         ...(pending.reason ? { reason: pending.reason } : {})
@@ -827,6 +845,8 @@ export function CaseLogPanel({
     scope={scope}
     hasCustomerLogs={view.customerExport.length > 0}
     compact={compactColumn || timelineSidebar}
+    initialClientPlan={initialClientExportPlan}
+    onInitialClientPlanConsumed={onClientExportPlanConsumed}
     onDocumentsChanged={onDocumentsChanged}
     onPreviewDocument={onPreviewDocument}
     onNotify={onNotify}
@@ -907,6 +927,7 @@ export function CaseLogPanel({
       {composerExpanded ? <form onSubmit={(event) => void save(event)} className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]"><input aria-label="办理日期" type="date" required value={date} onChange={(event) => { setDate(event.target.value); setSaved(false); }} className="field-control px-2 py-1 text-xs" /><span className="text-slate-500">记录人：<strong className={author ? 'font-medium text-slate-800' : 'text-amber-700'}>{author?.name || '未设置'}</strong></span></div>
         <textarea autoFocus aria-label="办案记录内容" rows={3} required maxLength={20000} value={content} onChange={(event) => { setContent(event.target.value); setSaved(false); }} placeholder="输入工作日志正文；首尾空白和原始换行会保留…" className="field-control w-full px-2.5 py-1.5 text-xs leading-5" />
+        <label className="flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none"><input type="checkbox" checked={internalOnly} onChange={(event) => setInternalOnly(event.target.checked)} className="accent-[#b42343]" /><span>不可对客（仅内部记录，导出客户版时默认排除）</span></label>
         <div className="flex items-center justify-between gap-2"><div className="min-w-0 text-[11px]">{!author && <span className="text-amber-700">请先在设置中选署名</span>}{newDraft && <span role="status" className="text-slate-500">本机草稿 v{newDraft.version} · {new Date(newDraft.updatedAt).toLocaleTimeString('zh-CN')}</span>}{saved && <span role="status" className="text-emerald-700">{remote ? '已同步' : '仅本机 · 已保存'}</span>}{newPending && <span className="text-amber-700">待核实</span>}</div><div className="flex shrink-0 items-center gap-1.5"><button type="button" onClick={() => setComposerExpanded(false)} className="btn-secondary cursor-pointer px-2.5 py-1 text-[11px]">收起</button><button type="submit" disabled={saving || !content.trim() || !date || !author || teamWriteDisabled || newPending} className="brand-primary cursor-pointer px-2.5 py-1 text-[11px] text-white disabled:opacity-50">{saving ? '保存中…' : newPending ? '待核实' : newSubmission.current ? '重试原保存' : '保存'}</button></div></div>
       </form> : <div className="space-y-1"><button type="button" onClick={() => setComposerExpanded(true)} className="flex h-8.5 w-full cursor-text items-center gap-2 rounded-lg border border-[#cbd5e1] bg-white px-2.5 text-left text-xs hover:border-slate-400"><span className="shrink-0 border-r border-slate-200 pr-2 font-medium text-slate-600 tabular-nums">{date.slice(5)}</span><span className="min-w-0 flex-1 truncate text-slate-400">{newDraft ? '恢复本机草稿，点击继续…' : `记一条新日志（${author?.name || '未署名'}），点击展开…`}</span><span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">{newDraft ? '草稿' : '新增'}</span></button>{saved && <span role="status" className="block text-[11px] text-emerald-700">{remote ? '已同步' : '仅本机 · 已保存'}</span>}</div>}
     </div>}
@@ -921,6 +942,7 @@ export function CaseLogPanel({
       {!timelineSidebar && <form onSubmit={(event) => void save(event)} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
         <div className="flex flex-wrap items-center gap-3"><label className="flex items-center gap-2">办理日期<input aria-label="办理日期" type="date" required value={date} onChange={(event) => { setDate(event.target.value); setSaved(false); }} className="field-control px-2 py-1" /></label><span className="text-slate-500">记录人：<strong className={`font-medium ${author ? 'text-slate-800' : 'text-amber-700'}`}>{author?.name || '未设置'}</strong></span></div>
         <textarea aria-label="办案记录内容" rows={3} required maxLength={20000} value={content} onChange={(event) => { setContent(event.target.value); setSaved(false); }} placeholder="例如：与委托人核对证据清单，补充转账凭证" className="field-control w-full px-3 py-2 leading-5" />
+        <label className="flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none"><input type="checkbox" checked={internalOnly} onChange={(event) => setInternalOnly(event.target.checked)} className="accent-[#b42343]" /><span>不可对客（仅内部记录，导出客户版时默认排除）</span></label>
         <div className="flex flex-wrap items-center gap-2"><button type="submit" disabled={saving || !content.trim() || !date || !author || teamWriteDisabled || newPending} className="brand-primary cursor-pointer px-3 py-1.5 text-xs text-white disabled:opacity-50">{saving ? '正在保存…' : newPending ? '待核实' : '保存办案日志'}</button>{!author && <span className="text-amber-700">请先在「设置 → 我的署名」中选择记录人</span>}{newDraft && <span role="status" className="text-slate-500">本机草稿 v{newDraft.version}</span>}{saved && <span role="status" className="text-emerald-700">{remote ? '已同步' : '仅本机 · 已保存'}</span>}</div>
       </form>}
 
@@ -958,11 +980,12 @@ export function CaseLogPanel({
                 {pending && <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-800">待核实</span>}
                 {conflict?.logId === entry.id && <span className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] text-rose-800">发生冲突</span>}
                 {entry.sourceDeadlineId && <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] text-blue-700">源自待办</span>}
+                {entry.clientVisible === false && <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-800">内部记录 · 不对客</span>}
               </div>
               <div className="flex items-center gap-1"><button type="button" onClick={() => setHistoryTarget({ log: entry })} title="版本历史" aria-label={`版本历史 ${entry.date}`} className="rounded border border-slate-200 p-1 text-slate-400 hover:bg-slate-50 hover:text-slate-700 cursor-pointer"><History className="h-3 w-3" /></button>{writable && <><button type="button" onClick={() => void openEdit(entry)} title="编辑该条日志" aria-label={`编辑日志 ${entry.date}`} className="rounded border border-slate-200 p-1 text-slate-400 hover:bg-slate-50 hover:text-slate-700 cursor-pointer"><Pencil className="h-3 w-3" /></button><button type="button" disabled={revisionLoadingId === entry.id} onClick={() => void beginDelete(entry)} title="删除该条日志" aria-label={`删除日志 ${entry.date}`} className="rounded border border-slate-200 p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"><Trash2 className="h-3 w-3" /></button></>}</div></div>
               <p className="mt-1.5 whitespace-pre-wrap break-words leading-relaxed text-slate-800">{entry.content}</p>
               {entryDraft && !isEditing && <button type="button" onClick={() => void openEdit(entry)} className="mt-1 text-[11px] text-blue-700 underline cursor-pointer">继续本机草稿（基于第 {entryDraft.baseRevision ?? '未知'} 版）</button>}
-              {isConfirmingDelete && deleteConfirmation && <div className="mt-2.5 space-y-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px]"><span className="text-rose-800">{caseLogDeleteNotice(!remote && view.shared.includes(entry.id))} 固定所见第 {deleteConfirmation.expectedRevision} 版，操作号 {deleteConfirmation.operationId}。</span><textarea aria-label="删除原因" rows={1} value={deleteReason} disabled={Boolean(pendingOperations.current[deleteConfirmation.operationId])} onChange={(event) => setDeleteReason(event.target.value)} placeholder="删除原因（可选，提交后固定）" className="field-control w-full bg-white px-2 py-1" /><div className="flex justify-end gap-1.5"><button type="button" disabled={deletingId === entry.id} onClick={() => setDeleteConfirmation(null)} className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-600 cursor-pointer">取消</button><button type="button" disabled={deletingId === entry.id || Boolean(pending && pendingStates[pending.operation.operationId] !== 'not_found')} onClick={() => void executeDelete()} className="rounded bg-rose-700 px-2 py-0.5 font-medium text-white disabled:opacity-50 cursor-pointer">{deletingId === entry.id ? '删除中…' : '确认删除所见版本'}</button></div></div>}
+              {isConfirmingDelete && deleteConfirmation && <div className="mt-2.5 space-y-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px]"><span className="text-rose-800">{caseLogDeleteNotice(!remote && view.shared.includes(entry.id))} {deleteConfirmation.expectedRevision !== undefined ? `固定所见第 ${deleteConfirmation.expectedRevision} 版，` : ''}操作号 {deleteConfirmation.operationId}。</span><textarea aria-label="删除原因" rows={1} value={deleteReason} disabled={Boolean(pendingOperations.current[deleteConfirmation.operationId])} onChange={(event) => setDeleteReason(event.target.value)} placeholder="删除原因（可选，提交后固定）" className="field-control w-full bg-white px-2 py-1" /><div className="flex justify-end gap-1.5"><button type="button" disabled={deletingId === entry.id} onClick={() => setDeleteConfirmation(null)} className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-600 cursor-pointer">取消</button><button type="button" disabled={deletingId === entry.id || Boolean(pending && pendingStates[pending.operation.operationId] !== 'not_found')} onClick={() => void executeDelete()} className="rounded bg-rose-700 px-2 py-0.5 font-medium text-white disabled:opacity-50 cursor-pointer">{deletingId === entry.id ? '删除中…' : '确认删除所见版本'}</button></div></div>}
             </>}
           </article>;
         })}
