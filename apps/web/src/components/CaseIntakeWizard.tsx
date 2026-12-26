@@ -304,7 +304,8 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   const filingFeeMode = generationCaseType === 'civil' && form.feeType === 'semi-risk' ? 'risk' : 'fixed';
   // R-10：当事人明细只在民事/刑事委托手续里生效；未填明细时 parties 为空，继续走旧的 plaintiff/defendant。
   const partyDetailsActive = generationCaseType === 'civil' || generationCaseType === 'criminal';
-  const caseNoValue = (created?.profile.caseNumber || form.caseNumber).trim();
+  // 已建案的空案号也代表最新资料，不能在重试时回退到建案表单。
+  const caseNoValue = created ? created.profile.caseNumber : form.caseNumber;
   // 请求字段与单测共用同一个组装函数，避免界面显示与真正提交的内容不一致。
   const partyCompose = composeRetainerPartyFields({
     caseType: generationCaseType ?? 'legal_counsel',
@@ -942,7 +943,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
             <div className="grid grid-cols-2 gap-3">
               <label className={labelCls}>案件名称 *<input aria-label="案件名称" disabled={!!created} value={form.caseName} onChange={(event) => setField('caseName', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
               <label className={labelCls}>业务类别 *<select aria-label="业务类别" disabled={!!created} value={form.businessCategory} onChange={(event) => setField('businessCategory', event.target.value as CaseBusinessCategory)} className={`mt-1 ${inputCls}`}>{BUSINESS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-              <label className={labelCls}>案号（可后补）<input disabled={!!created} value={form.caseNumber} onChange={(event) => setField('caseNumber', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
+              <label className={labelCls}>案号（可后补）<input disabled={!!created} value={caseNoValue} onChange={(event) => setField('caseNumber', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
               <label className={labelCls}>办案机关<input disabled={!!created} value={form.court} onChange={(event) => setField('court', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
               <label className={labelCls}>{form.businessCategory === 'criminal' ? '罪名 *' : form.businessCategory === 'civil' ? '案由 *' : '案由 / 事项类型'}<input aria-label={form.businessCategory === 'criminal' ? '罪名' : '案由'} disabled={!!created} value={form.causeOfAction} onChange={(event) => setField('causeOfAction', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
               <label className={labelCls}>当前阶段{form.businessCategory !== 'non_litigation' ? ' *' : ''}<input aria-label="当前阶段" disabled={!!created} value={form.stage} onChange={(event) => { const stage = event.target.value; setForm((previous) => ({ ...previous, stage, scopeStages: previous.scopeStages.length === 0 || (previous.scopeStages.length === 1 && previous.scopeStages[0] === previous.stage) ? (stage ? [stage] : []) : previous.scopeStages })); }} className={`mt-1 ${inputCls}`} /></label>

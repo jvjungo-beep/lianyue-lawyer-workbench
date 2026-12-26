@@ -126,7 +126,10 @@ export function collectRetainerSelectionIssues(request: Partial<RetainerGenerate
   return issues;
 }
 
-export function retainerCaseNoIssue(caseNo: string): RetainerFieldIssue | undefined {
+export function retainerCaseNoIssue(input: unknown): RetainerFieldIssue | undefined {
+  if (input === undefined) return;
+  if (typeof input !== 'string') return issue('caseNo', '案号', '案件案号必须是文本');
+  const caseNo = input.trim();
   if (!caseNo) return;
   if (caseNo.length > 80 || /[\r\n\0]/.test(caseNo)) return issue('caseNo', '案号', '案件案号包含无效内容或超长');
   if (!/[0-9]/.test(normalizeCaseNumber(caseNo))) return issue('caseNo', '案号', '案件案号必须包含数字，如（2026）粤0305民初1234号；不得编造');
@@ -140,7 +143,7 @@ export function retainerCaseNoIssue(caseNo: string): RetainerFieldIssue | undefi
 export function collectRetainerFactIssues(request: Partial<RetainerGenerateRequest>): RetainerFieldIssue[] {
   const issues: RetainerFieldIssue[] = [];
   if (request.caseType === 'legal_counsel') return issues;
-  const caseNoIssue = retainerCaseNoIssue(text(request.caseNo));
+  const caseNoIssue = retainerCaseNoIssue(request.caseNo);
   if (caseNoIssue) issues.push(caseNoIssue);
   if (request.caseType !== 'criminal') return issues;
   const plaintiff = text(request.plaintiff);
@@ -152,11 +155,9 @@ export function collectRetainerFactIssues(request: Partial<RetainerGenerateReque
   if (defendant && defendant === plaintiff && relationship !== '本人') {
     issues.push(issue('clientRelationship', '与被告人关系', '刑事犯罪嫌疑人/被告人不能默认等同于委托人，请依据事实分别填写；如确为本人委托，请将「与被告人关系」明确填写为“本人”'));
   }
-  // generate_342.py 会先去掉“涉嫌”前缀再补“罪”，需校验最终写入的罪名。
-  const crime = request.contentVersion === '342'
-    ? text(request.cause || request.crime).replace(/^涉嫌\s*/, '')
-    : text(request.crime);
-  const crimeWithoutSuffix = crime.endsWith('罪') ? crime.slice(0, -1) : crime;
+  // 仅在比对占位内容时忽略前后缀和空白，出件与留痕保留各版本原有取值。
+  const crime = text(request.contentVersion === '342' ? request.cause || request.crime : request.crime);
+  const crimeWithoutSuffix = crime.replace(/\s+/g, '').replace(/^涉嫌/, '').replace(/罪$/, '');
   if (isPlaceholder(crimeWithoutSuffix) || ['案件', '罪名', '涉嫌罪名', '刑事', '刑事案件', '涉嫌'].includes(crimeWithoutSuffix)) {
     issues.push(issue('crime', '涉嫌罪名', '涉嫌罪名必须填写具体真实罪名，不能生成“案件罪”等虚假事实'));
   }

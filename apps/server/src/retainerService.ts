@@ -226,12 +226,10 @@ export function normalizeRetainerParties(input: unknown, caseType: string): Reta
  * 案件资料里的历史值不可用（空/占位/明显不是案号）时按缺失处理，文书内留空占位。
  */
 export function resolveCaseNo(explicit: unknown, profileCaseNumber: unknown): string {
+  const error = retainerCaseNoIssue(explicit);
+  if (error) throw new RetainerInputError(error.message, { fieldPaths: [error] });
   const provided = optionalText(explicit);
-  if (provided) {
-    const error = retainerCaseNoIssue(provided);
-    if (error) throw new RetainerInputError(error.message, { fieldPaths: [error] });
-    return provided;
-  }
+  if (provided) return provided;
   const fallback = optionalText(profileCaseNumber);
   if (fallback.includes('______') || retainerCaseNoIssue(fallback)) return '';
   return fallback;

@@ -1273,7 +1273,7 @@ def _validate_case_no(params: dict) -> None:
         return
     if "\x00" in text or "\n" in text or len(text) > 80:
         raise ValidationError("案件案号包含无效内容或超长")
-    if not re.search(r"[0-9]", text):
+    if not re.search(r"[0-9]", unicodedata.normalize("NFKC", text)):
         raise ValidationError("案件案号必须包含数字，如（2026）粤0305民初1234号；不得编造")
     params["case_no"] = text
 

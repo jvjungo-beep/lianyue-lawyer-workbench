@@ -29,9 +29,9 @@ const letter = {
   court: '合成区人民法院', documentKinds: ['law_firm_letter']
 };
 let serial = 0;
-function fixture() {
+function fixture(caseNumber = '') {
   const { profile, rootPath } = createNewCase({
-    caseName: '合成委托路由' + ++serial, causeOfAction: letter.cause, court: letter.court
+    caseName: '合成委托路由' + ++serial, causeOfAction: letter.cause, court: letter.court, caseNumber
   });
   const { caseId } = profile;
   const url = '/api/cases/' + caseId + '/retainer/';
@@ -121,6 +121,30 @@ test('按选中顺序核对预期姓名，名册改名或顺序错误不出件�
   assert.equal(ctx.records().length, 2);
 });
 
+test('所函只在案号缺省时回退档案，错误类型不替换，显式和档案全角案号均保留原文', async () => {
+  const stored = '（２０２６）粤０３０５民初１２３４号';
+  const supplied = '（２０２６）粤０３０５民初００１７号';
+  for (const contentVersion of ['legacy', '342']) {
+    const ctx = fixture(stored);
+    for (const caseNo of [1234, ['错传案号'], null]) {
+      const payload = { ...letter, contentVersion, caseNo };
+      assert.equal((await ctx.validate(payload)).json().issues[0].field, 'caseNo');
+      const result = await ctx.generate(payload);
+      assert.equal(result.statusCode, 400, result.body);
+      assert.equal(result.json().fieldPaths[0].field, 'caseNo');
+    }
+    ctx.untouched();
+    for (const caseNo of [undefined, supplied]) {
+      const result = await ctx.generate({ ...letter, contentVersion, caseNo });
+      assert.equal(result.statusCode, 200, result.body);
+      const { files, recordId } = result.json();
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, files[0].relPath) });
+      assert.ok(doc.value.includes(caseNo ?? stored));
+      assert.equal(ctx.records().find((row) => row.id === recordId)?.inputsSnapshot.caseNo, caseNo ?? stored);
+    }
+  }
+});
+
 test('案号和刑事事实在预检、两版直接出件使用同一门槛，正确本人或非本人均放行', async () => {
   const ctx = fixture();
   const validNo = '（2026）粤0305民初1234号';
@@ -140,13 +164,13 @@ test('案号和刑事事实在预检、两版直接出件使用同一门槛，�
     const inputs: Array<[object, string]> = [
       [{ ...letter, caseNo: '临时编号123', proceduralTemplateIds: contentVersion === '342' ? ['A8'] : undefined }, 'caseNo'],
       [{ ...criminal, crime: '案件' }, 'crime'],
+      [{ ...criminal, crime: '涉嫌案件' }, 'crime'],
+      [{ ...criminal, crime: '案件 罪' }, 'crime'],
+      [{ ...criminal, crime: '涉嫌 案件　罪' }, 'crime'],
       [{ ...criminal, clientRelationship: '本人' }, 'clientRelationship'],
       [{ ...criminal, defendant: criminal.plaintiff, clientRelationship: '' }, 'clientRelationship']
     ];
-    if (contentVersion === '342') inputs.push(
-      [{ ...criminal, cause: '涉嫌罪名' }, 'crime'],
-      [{ ...criminal, crime: '涉嫌案件' }, 'crime']
-    );
+    if (contentVersion === '342') inputs.push([{ ...criminal, cause: '涉嫌 罪名' }, 'crime']);
     for (const [payload, field] of inputs) {
       const input = { ...payload, contentVersion };
       const check = await ctx.validate(input);

@@ -191,7 +191,8 @@ test('名单不一致或明细非法时返回 errors 阻断生成', () => {
 test('案号占位或明显不是案号时不显式提交，保持服务端旧回退', () => {
   assert.equal(usableCaseNo('（2026）粤0305民初1234号'), '（2026）粤0305民初1234号');
   assert.equal(usableCaseNo('  （2026）粤03刑初1号 '), '（2026）粤03刑初1号');
-  for (const value of ['', '   ', '待核实', '无', '______', '一审', '民初'.repeat(50)]) {
+  assert.equal(usableCaseNo('（２０２６）粤０３０５民初００１７号'), '（２０２６）粤０３０５民初００１７号');
+  for (const value of ['', '   ', '待核实', '无', '______', '一审', '临时编号123', '民初'.repeat(50)]) {
     assert.equal(usableCaseNo(value), '', value);
   }
   assert.equal(composeRetainerPartyFields({
