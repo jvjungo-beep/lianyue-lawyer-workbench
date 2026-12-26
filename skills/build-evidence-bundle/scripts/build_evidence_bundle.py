@@ -578,21 +578,25 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
     field_key = _text(item.get("field_key")).lower()
     is_payment_field = any(token in field_key for token in ("payment", "refund", "付款", "支付", "返还", "清偿"))
     is_amount_field = any(token in field_key for token in ("amount", "金额", "款项", "gross_due", "net_outstanding"))
-    if not (is_amount_field or is_payment_field):
-        return []
     binding = item.get("answer_binding")
     if not isinstance(binding, dict):
         return []
     value = binding.get("normalized_value")
+    resolved = binding.get("resolution_status") == "resolved"
     errors: list[str] = []
     if is_payment_field:
-        if binding.get("resolution_status") == "resolved":
+        if resolved:
             if not isinstance(value, dict) or not _nonempty(value.get("time_range") or value.get("payment_time_range")):
                 errors.append("付款状态必须绑定具体 entity_ref 及时间范围")
             elif _nonempty(value.get("entity_ref")) and _text(value.get("entity_ref")).strip() != _text(item.get("entity_ref")).strip():
                 errors.append("付款状态 normalized_value.entity_ref 必须与问题 entity_ref 一致")
     if not isinstance(value, dict):
         return errors
+    amount_kind = _text(value.get("amount_kind") or value.get("basis")).strip()
+    # 已明确采用净额的结构化回答不依赖 field_key 使用哪种别名。
+    selected_net_amount = resolved and amount_kind == "net_outstanding" and "adopted_amount" in value
+    if not (is_amount_field or is_payment_field or selected_net_amount):
+        return []
     numeric_keys = (
         "source_amount",
         "line_item_amount",
@@ -609,7 +613,6 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
         numeric = _numeric_amount(value.get(key))
         if numeric is None or numeric < 0:
             errors.append(f"field_binding_v1 的金额字段 {key} 必须是非负数")
-    amount_kind = _text(value.get("amount_kind") or value.get("basis")).strip()
     if amount_kind in {"net_outstanding", "balance_after_historical_payment"} and value.get("historical_payments_already_deducted") is not True:
         errors.append("net_outstanding 必须明确 historical_payments_already_deducted=true")
     if value.get("historical_payments_already_deducted") is True:
@@ -619,7 +622,7 @@ def _field_binding_amount_errors(item: dict[str, Any]) -> list[str]:
         field_key in {"amount.claimed", "amount.adopted", "claimed_amount", "adopted_amount"}
         or "adopted_amount" in value
     )
-    if amount_selection and binding.get("resolution_status") == "resolved":
+    if amount_selection and resolved:
         source_amounts = value.get("source_amounts")
         calculations = value.get("calculation_results")
         if not isinstance(source_amounts, list) or not source_amounts:

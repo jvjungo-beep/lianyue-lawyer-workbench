@@ -345,7 +345,9 @@ def main() -> None:
     assert normalized["adopted_amount"] == 128000
     wrong_adoption = copy.deepcopy(amount_answer)
     wrong_adoption["answer_binding"]["normalized_value"]["adopted_amount"] = 128001
-    expect_gate_error(intake_data([[wrong_adoption]]), "与 adopted_amount 不一致")
+    for key in ("amount.claimed", "主张本金", "claim.principal"):
+        assert_gate_passes(intake_data([[dict(amount_answer, field_key=key)]]))
+        expect_gate_error(intake_data([[dict(wrong_adoption, field_key=key)]]), "与 adopted_amount 不一致")
     no_separate_net = copy.deepcopy(amount_answer)
     del no_separate_net["answer_binding"]["normalized_value"]["net_outstanding"]
     assert_gate_passes(intake_data([[no_separate_net]]))
