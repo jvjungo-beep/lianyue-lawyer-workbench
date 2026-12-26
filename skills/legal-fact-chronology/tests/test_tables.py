@@ -67,3 +67,17 @@ class Tables(unittest.TestCase):
         self.data["events"][1]["time"] = "2026年6月7日"
         with self.assertRaisesRegex(ValueError, "年份|年依据"):
             render_records(self.data)
+
+    def test_spaced_year_still_requires_matching_source_and_exact_quote(self):
+        event = self.data["events"][0]
+        event["time"] = "2025 年6月1日"
+        with self.assertRaisesRegex(ValueError, "2025 年依据"):
+            render_records(self.data, self.text)
+        event["time"] = "2026年6月1日"
+        source = self.data["sources"]["A"]
+        original = source["quote"]
+        source["quote"] = original.replace("2026年", "2026　年")
+        with self.assertRaisesRegex(ValueError, "引文未命中"):
+            render_records(self.data, self.text)
+        report = render_records(self.data, self.text.replace(original, source["quote"]))
+        self.assertIn(event["time"], report)

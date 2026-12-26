@@ -92,9 +92,9 @@ def render_records(data, text=None):
     erows, prows = [], []
     for e in events:
         keys = refs(e)
-        for year in re.findall(r"(?<![0-9])([0-9]{4})年", field(e["time"])):
+        for year in re.findall(r"(?<![0-9])([0-9]{4})\s*年", field(e["time"])):
             records = [r for k in keys for r in (sources[k] if isinstance(sources[k], list) else [sources[k]])]
-            require(any(re.search(r"(?<![0-9])"+year+r"(?:年|[-/.])", r["quote"]+" "+r["locator"])
+            require(any(re.search(r"(?<![0-9])"+year+r"\s*(?:年|[-/.])", r["quote"]+" "+r["locator"])
                         for r in records), f"{e['title']} 所引材料缺少 {year} 年依据，请核原文或保留月日")
         require(isinstance(e["actions"], dict) and e["actions"], "事件缺少参与者")
         for k, action in e["actions"].items():
