@@ -99,43 +99,42 @@ function toReviewEntry(
   };
 }
 
-/**
- * 把抽取报告里的 candidates / conflicts 拍成「按字段分组」的确认区模型。
- *
- * 规则：
- * - 只展示 status=pending 的候选（已采纳/已忽略的不再打扰律师）；
- * - 同一字段只出一组；组内按置信度降序，冲突候选保留冲突说明但绝不预选；
- * - 冲突里出现、候选列表却没带的（旧服务端只回冲突），照样补进组里，避免「有冲突却无入口」。
- */
+/** 仅在首次解析抽取响应时补入旧接口只在冲突中返回的候选。 */
+export function candidatesFromExtraction(
+  candidates: readonly ProfileCandidate[], conflicts: readonly ProfileConflict[]
+): ProfileCandidate[] {
+  const initial = new Map(candidates.map(candidate => [candidate.id, candidate]));
+  for (const conflict of conflicts) {
+    for (const candidate of conflict.candidates) {
+      if (candidate.status === 'pending' && !initial.has(candidate.id)) initial.set(candidate.id, candidate);
+    }
+  }
+  return [...initial.values()];
+}
+
+/** 待确认列表是当前状态，冲突快照只补充仍存在的并列关系。 */
 export function groupCandidatesForReview(
   candidates: readonly ProfileCandidate[],
   conflicts: readonly ProfileConflict[] = []
 ): CandidateReviewGroup[] {
   const conflictByCandidateId = new Map<string, ProfileConflict>();
   const conflictByField = new Map<ProfileExtractionField, ProfileConflict>();
+  const pendingIds = new Set(candidates.filter(candidate => candidate.status === 'pending').map(candidate => candidate.id));
   for (const conflict of conflicts) {
-    conflictByField.set(conflict.field, conflict);
-    for (const candidate of conflict.candidates) conflictByCandidateId.set(candidate.id, conflict);
+    const pending = conflict.candidates.filter(candidate => pendingIds.has(candidate.id));
+    if (pending.length < 2) continue;
+    const current = pending.length === conflict.candidates.length ? conflict : {
+      ...conflict, candidates: pending, message: `${PROFILE_FIELD_LABELS[conflict.field]}仍有 ${pending.length} 条冲突候选待确认`
+    };
+    conflictByField.set(conflict.field, current);
+    for (const candidate of pending) conflictByCandidateId.set(candidate.id, current);
   }
 
   const entriesById = new Map<string, CandidateReviewEntry>();
   for (const candidate of candidates) {
     if (candidate.status !== 'pending') continue;
-    const conflict = conflictByCandidateId.get(candidate.id) ?? undefined;
-    const pendingInConflict = conflict
-      ? conflict.candidates.filter((item) => item.status === 'pending').length
-      : 0;
-    entriesById.set(candidate.id, toReviewEntry(candidate, conflict, pendingInConflict > 1));
-  }
-
-  // 冲突里的候选若没出现在 candidates 里（旧接口兼容），仍然要给律师可点的入口。
-  for (const conflict of conflicts) {
-    const pending = conflict.candidates.filter((candidate) => candidate.status === 'pending');
-    if (pending.length < 2) continue;
-    for (const candidate of pending) {
-      if (entriesById.has(candidate.id)) continue;
-      entriesById.set(candidate.id, toReviewEntry(candidate, conflict, true));
-    }
+    const conflict = conflictByCandidateId.get(candidate.id);
+    entriesById.set(candidate.id, toReviewEntry(candidate, conflict, Boolean(conflict)));
   }
 
   const fieldOrder = new Map<ProfileExtractionField, number>(
@@ -239,14 +238,28 @@ export interface CandidateReviewDeps {
   listPending: (caseId: string) => Promise<ProfileCandidate[]>;
 }
 
+type CandidateActionFailure = { outcome: 'failed'; message: string; candidates?: ProfileCandidate[] };
+
+async function failedCandidateAction(deps: CandidateReviewDeps, caseId: string, error: unknown): Promise<CandidateActionFailure> {
+  const failure: CandidateActionFailure = { outcome: 'failed', message: candidateErrorMessage(error) };
+  if ((error as ErrorLike | null)?.status === 409 && (error as ErrorLike).code === 'PROFILE_CANDIDATE_DECIDED') {
+    try {
+      failure.candidates = await deps.listPending(caseId);
+    } catch (refreshError) {
+      failure.message += `。刷新待确认列表失败，${candidateErrorMessage(refreshError)}`;
+    }
+  }
+  return failure;
+}
+
 export type CandidateAcceptOutcome =
   | { outcome: 'accepted'; profile: CaseProfile | null; candidates: ProfileCandidate[] }
   | { outcome: 'manual_conflict'; message: string; backendMessage: string; field?: ProfileExtractionField }
-  | { outcome: 'failed'; message: string };
+  | CandidateActionFailure;
 
 export type CandidateRejectOutcome =
   | { outcome: 'rejected'; candidates: ProfileCandidate[] }
-  | { outcome: 'failed'; message: string };
+  | CandidateActionFailure;
 
 /**
  * 采纳一条候选：
@@ -276,7 +289,7 @@ export async function acceptCandidateAndRefresh(
         field: info.field
       };
     }
-    return { outcome: 'failed', message: info.message };
+    return failedCandidateAction(deps, caseId, error);
   }
 }
 
@@ -291,6 +304,6 @@ export async function rejectCandidateAndRefresh(
     const candidates = await deps.listPending(caseId);
     return { outcome: 'rejected', candidates };
   } catch (error) {
-    return { outcome: 'failed', message: candidateErrorMessage(error) };
+    return failedCandidateAction(deps, caseId, error);
   }
 }

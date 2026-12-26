@@ -11,6 +11,7 @@ import {
   MANUAL_OVERWRITE_CONFIRM,
   acceptCandidateAndRefresh,
   candidateErrorMessage,
+  candidatesFromExtraction,
   classifyCandidateActionError,
   formatCandidateLocator,
   groupCandidatesForReview,
@@ -186,6 +187,26 @@ test('冲突的两条并排且不预选：分组模型 + 真渲染双列卡片�
   assert.doesNotMatch(html, /checked/, '不允许任何候选被预选');
   assert.equal((html.match(/data-testid="candidate-accept-/g) || []).length, 2, '两条各自有采纳按钮');
   assert.equal((html.match(/data-testid="candidate-reject-/g) || []).length, 2);
+});
+
+test('仅首次抽取兼容旧冲突列表，刷新后不补回已决定项，恢复后可再次并列', async () => {
+  const first = candidateFixture({ id: 'one' });
+  const second = candidateFixture({ id: 'two', value: '（2026）粤01民初2号' });
+  const conflicts = [conflictFixture([first, second])];
+  const initial = candidatesFromExtraction([], conflicts);
+  assert.equal(initial.length, 2);
+  const single = groupCandidatesForReview([second], conflicts);
+  assert.equal(single[0].conflictId, undefined);
+  assert.equal(single[0].entries[0].sideBySide, false);
+  assert.doesNotMatch(renderReview(single), /candidate-accept-one/);
+  assert.deepEqual(groupCandidatesForReview([], conflicts), []);
+  assert.match(renderReview(groupCandidatesForReview([first, second], conflicts)), /side-by-side/);
+  const conflict = async () => { throw new ApiError('候选已处理', 409, 'PROFILE_CANDIDATE_DECIDED'); };
+  const deps = { accept: conflict, reject: conflict, listPending: async () => [second] };
+  for (const action of [acceptCandidateAndRefresh, rejectCandidateAndRefresh]) {
+    const result = await action(deps, 'case_1', 'one');
+    assert.deepEqual(result, { outcome: 'failed', message: '候选已处理', candidates: [second] });
+  }
 });
 
 test('非冲突字段按字段堆叠，多当事人候选不强制并排；页码缺失写明未定位', () => {

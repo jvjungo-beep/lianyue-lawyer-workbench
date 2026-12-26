@@ -128,6 +128,16 @@ test('采纳路由：手填冲突 409 零写入，显式 overwriteManual 才覆�
   assert.equal(overBody.candidate.decidedBy, '律师乙');
   assert.equal(overBody.profile.court, '候选法院');
   assert.equal(readProfileFieldManualEdits(caseId).court?.source, 'candidate_accept');
+  const base = `/api/cases/${caseId}/profile-candidates/${candidate.id}`;
+  for (const action of ['reject', 'reopen']) {
+    const stale = await app.inject({ method: 'POST', url: `${base}/${action}`, headers: UI_HEADERS, payload: {} });
+    assert.equal(stale.statusCode, 409);
+    assert.equal(stale.json().code, 'PROFILE_CANDIDATE_DECIDED');
+  }
+  const repeated = await app.inject({ method: 'POST', url: `${base}/accept`, headers: UI_HEADERS, payload: {} });
+  assert.equal(repeated.statusCode, 200);
+  assert.equal(repeated.json().candidate.decidedBy, '律师乙');
+  assert.equal(repeated.json().profile.court, '候选法院');
 
   const confirmed = await app.inject({ method: 'GET', url: `/api/cases/${caseId}/profile-candidates?status=confirmed`, headers: UI_HEADERS });
   assert.equal((confirmed.json() as { candidates: Array<{ id: string }> }).candidates[0]?.id, candidate.id);
@@ -165,6 +175,13 @@ test('驳回与恢复路由：状态流转、待确认列表刷新与候选不�
   assert.equal(rejectBody.ok, true);
   assert.equal(rejectBody.candidate.status, 'rejected');
   assert.equal(rejectBody.candidate.decidedBy, '律师丙');
+  const stale = await app.inject({
+    method: 'POST', url: `/api/cases/${caseId}/profile-candidates/${candidate.id}/accept`,
+    headers: UI_HEADERS, payload: { overwriteManual: true }
+  });
+  assert.equal(stale.statusCode, 409);
+  assert.equal(stale.json().code, 'PROFILE_CANDIDATE_DECIDED');
+  assert.equal(readProfileFieldManualEdits(caseId).causeOfAction, undefined);
 
   const rejectedList = await app.inject({ method: 'GET', url: `/api/cases/${caseId}/profile-candidates?status=rejected`, headers: UI_HEADERS });
   assert.equal((rejectedList.json() as { candidates: unknown[] }).candidates.length, 1);

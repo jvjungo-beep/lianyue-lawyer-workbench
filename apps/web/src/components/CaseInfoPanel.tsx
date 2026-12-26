@@ -6,6 +6,7 @@ import { ProfileCandidateReview, RejectedCandidatesToggle, type CandidateOverwri
 import {
   acceptCandidateAndRefresh,
   candidateErrorMessage,
+  candidatesFromExtraction,
   groupCandidatesForReview,
   rejectCandidateAndRefresh,
   type CandidateReviewDeps
@@ -257,7 +258,7 @@ export const CaseInfoPanel: React.FC<{
       if (!mountedRef.current || activeCaseId.current !== requestCaseId) return;
       onProfileUpdatedRef.current(result.profile);
       setConflicts(result.conflicts ?? []);
-      setCandidates(result.candidates ?? []);
+      setCandidates(candidatesFromExtraction(result.candidates ?? [], result.conflicts ?? []));
       setCandidateError('');
       setOverwritePrompt(null);
       if ((result.candidates ?? []).length > 0 || (result.conflicts ?? []).length > 0) setCandidateHistory(true);
@@ -295,6 +296,7 @@ export const CaseInfoPanel: React.FC<{
           backendMessage: outcome.backendMessage
         });
       } else {
+        if (outcome.candidates) setCandidates(outcome.candidates);
         setCandidateError(outcome.message);
       }
     } catch (err) {
@@ -317,6 +319,7 @@ export const CaseInfoPanel: React.FC<{
         setCandidates(outcome.candidates);
         setCandidateHistory(true);
       } else {
+        if (outcome.candidates) setCandidates(outcome.candidates);
         setCandidateError(outcome.message);
       }
     } catch (err) {

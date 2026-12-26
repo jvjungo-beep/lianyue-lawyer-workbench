@@ -78,7 +78,7 @@ export type AcceptProfileCandidateResult =
     }
   | {
       ok: false;
-      reason: 'not_found' | 'manual_conflict';
+      reason: 'not_found' | 'manual_conflict' | 'decision_conflict';
       message: string;
       field?: ProfileExtractionField;
       candidate?: StoredProfileCandidate;
@@ -384,6 +384,9 @@ export function acceptProfileCandidate(
   if (candidate.status === 'accepted') {
     return { ok: true, candidate, profile: row.profile, manualOverride: false };
   }
+  if (candidate.status === 'rejected') {
+    return { ok: false, reason: 'decision_conflict', message: '候选已被忽略，请先恢复再采纳', candidate };
+  }
   const manualEdits = readProfileFieldManualEdits(caseId);
   const hasManualEdit = Boolean(manualEdits[candidate.field]);
   if (hasManualEdit && options?.overwriteManual !== true) {
@@ -400,9 +403,10 @@ export function acceptProfileCandidate(
   return withDocumentTransaction(() => {
     const db = getDb();
     const decidedAt = new Date().toISOString();
-    db.prepare(
-      `UPDATE case_profile_candidates SET status = 'accepted', decided_at = ?, decided_by = ? WHERE case_id = ? AND id = ?`
+    const result = db.prepare(
+      `UPDATE case_profile_candidates SET status = 'accepted', decided_at = ?, decided_by = ? WHERE case_id = ? AND id = ? AND status = 'pending'`
     ).run(decidedAt, decidedBy, caseId, candidateIdValue);
+    if (!result.changes) return { ok: false as const, reason: 'decision_conflict' as const, message: '候选已处理，请刷新后重试' };
     const patch = buildAcceptProfilePatch(row.profile, candidate);
     const updated = updateCaseProfile(caseId, patch);
     if (!updated) throw new Error('案件概况保存失败');
@@ -449,11 +453,11 @@ export function rejectProfileCandidate(
 ): StoredProfileCandidate | null {
   const candidate = getProfileCandidate(caseId, candidateIdValue);
   if (!candidate) return null;
-  if (candidate.status === 'rejected') return candidate;
+  if (candidate.status !== 'pending') return candidate;
   const decidedAt = new Date().toISOString();
   const decidedBy = options?.decidedBy?.trim() || 'workbench';
   getDb().prepare(
-    `UPDATE case_profile_candidates SET status = 'rejected', decided_at = ?, decided_by = ? WHERE case_id = ? AND id = ?`
+    `UPDATE case_profile_candidates SET status = 'rejected', decided_at = ?, decided_by = ? WHERE case_id = ? AND id = ? AND status = 'pending'`
   ).run(decidedAt, decidedBy, caseId, candidateIdValue);
   return getProfileCandidate(caseId, candidateIdValue);
 }
@@ -466,7 +470,7 @@ export function reopenProfileCandidate(
   if (!candidate) return null;
   if (candidate.status !== 'rejected') return candidate;
   getDb().prepare(
-    `UPDATE case_profile_candidates SET status = 'pending', decided_at = NULL, decided_by = NULL WHERE case_id = ? AND id = ?`
+    `UPDATE case_profile_candidates SET status = 'pending', decided_at = NULL, decided_by = NULL WHERE case_id = ? AND id = ? AND status = 'rejected'`
   ).run(caseId, candidateIdValue);
   return getProfileCandidate(caseId, candidateIdValue);
 }

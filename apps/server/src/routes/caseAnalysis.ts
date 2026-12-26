@@ -116,6 +116,9 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
           decidedBy: typeof body.decidedBy === 'string' ? body.decidedBy : undefined
         });
         if (!result.ok) {
+          if (result.reason === 'decision_conflict') {
+            return reply.code(409).send({ code: 'PROFILE_CANDIDATE_DECIDED', error: result.message });
+          }
           if (result.reason === 'manual_conflict') {
             return reply.code(409).send({
               code: 'PROFILE_FIELD_MANUALLY_EDITED',
@@ -148,6 +151,7 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
         decidedBy: typeof body.decidedBy === 'string' ? body.decidedBy : undefined
       });
       if (!updated) return reply.code(404).send({ error: '候选不存在或不属于该案件' });
+      if (updated.status !== 'rejected') return reply.code(409).send({ code: 'PROFILE_CANDIDATE_DECIDED', error: '候选已被采纳，不能再忽略' });
       return { ok: true, candidate: toProfileCandidateView(updated) };
     }
   );
@@ -158,6 +162,7 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
       if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
       const updated = reopenProfileCandidate(req.params.caseId, req.params.id);
       if (!updated) return reply.code(404).send({ error: '候选不存在或不属于该案件' });
+      if (updated.status !== 'pending') return reply.code(409).send({ code: 'PROFILE_CANDIDATE_DECIDED', error: '候选已被采纳，不能再恢复' });
       return { ok: true, candidate: toProfileCandidateView(updated) };
     }
   );
