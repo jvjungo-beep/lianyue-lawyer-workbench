@@ -68,7 +68,9 @@ test('最近下载文件卡片只提供预览后回发，且展示来源会话�
   assert.match(source, /api\.wechatDeliveryExecute\(preview\.fileId, preview\.kind/);
   assert.match(source, /实际将发送的内容/);
   assert.match(source, /来源会话/);
-  assert.match(source, /找不到这份文件的原会话，已停止回发/);
+  assert.match(source, /已提交后台识别，完成后请重新预览/);
+  assert.match(source, /pendingCourtIntakes/);
+  assert.match(source, /api\.wechatArchiveCourtIntake\(batchId, caseId\)/);
   assert.match(source, /收件人由服务端按已核实来源确定，不能手工改写/);
   assert.doesNotMatch(source, /api\.wechatSendOriginal/);
   assert.doesNotMatch(source, /api\.wechatSendFileSummary/);

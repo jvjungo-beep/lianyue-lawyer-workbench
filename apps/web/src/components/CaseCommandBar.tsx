@@ -275,25 +275,15 @@ export const CaseCommandBar: React.FC<{
   const verifyCard = async (card: CommandCard) => {
     const stillCurrent = () => currentKeyRef.current === card.key;
     try {
-      const result = await api.getCollabOperation(card.operationId);
-      const state = 'state' in result && typeof result.state === 'string' ? result.state : 'unknown';
-      let message = state === 'not_found'
-        ? '未找到该操作号的回执；如任务已启动，请到任务中心核对，不会重复执行。'
-        : `操作号状态：${state}`;
-      let verifiedNotFound = false;
-      if (state === 'not_found') {
-        try {
-          // 按操作号精确回查任务，不受任务列表 100 条上限影响。
-          const { task } = await api.getTaskByOperation(card.operationId);
-          if (task) message = `已启动任务 ${task.id}（${task.status}），请到任务中心或原会话核对，不会重复执行。`;
-          else {
-            verifiedNotFound = true;
-            message = '权威回查确认原操作号未启动任务；可关闭本卡，或用新操作号重新提交同一段文字。';
-          }
-        } catch { /* keep generic message */ }
-      }
+      // 命令卡回执以任务表为准，按操作号精确回查；不先走团队协作操作查询（远程模式会 403）。
+      const { task } = await api.getTaskByOperation(card.operationId);
+      const message = task
+        ? `已启动任务 ${task.id}（${task.status}），请到任务中心或原会话核对，不会重复执行。`
+        : '权威回查确认原操作号未启动任务；可关闭本卡，或用新操作号重新提交同一段文字。';
       if (!stillCurrent()) return;
-      setCards((prev) => prev.map((item) => (item.id === card.id ? { ...item, verify: message, verifiedNotFound } : item)));
+      setCards((prev) => prev.map((item) => (item.id === card.id
+        ? { ...item, verify: message, verifiedNotFound: !task }
+        : item)));
     } catch (err) {
       if (!stillCurrent()) return;
       setCards((prev) => prev.map((item) => (item.id === card.id

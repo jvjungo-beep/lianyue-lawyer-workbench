@@ -50,6 +50,8 @@ export const BulkCaseActionModal: React.FC<{
 
   const impactsById = useMemo(() => new Map(impacts.map((item) => [item.caseId, item])), [impacts]);
   const impactsReady = cases.length > 0 && cases.every((item) => impactsById.has(item.id));
+  // 组件无条件挂载在首页案卷列表上：未打开时必须返回 null，否则全屏遮罩会盖死整个工作台。
+  if (!open || !action) return null;
   const close = action === 'close';
 
   const confirm = async () => {

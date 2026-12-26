@@ -113,3 +113,18 @@ test('P0-02 批量移出只提交确认页冻结的逐案摘要，弹窗先展�
   assert.match(suspectModal, /api\.previewDismissImpact\(caseId\)/);
   assert.match(suspectModal, /impactDigest: impact\.digest/);
 });
+
+
+test('A1 首页挂载的批量移出弹窗未打开时返回空，不渲染全屏遮罩', async () => {
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { BulkCaseActionModal } = await import('./components/BulkCaseActionModal');
+  const html = renderToStaticMarkup(createElement(BulkCaseActionModal, {
+    open: false,
+    action: null,
+    cases: [],
+    onClose: () => undefined,
+    onConfirm: (async () => ({ ok: true, physicalFilesUntouched: true, dismissed: [], skipped: [] })) as never
+  }));
+  assert.equal(html, '', '未打开 modal 不得输出全屏遮罩');
+});

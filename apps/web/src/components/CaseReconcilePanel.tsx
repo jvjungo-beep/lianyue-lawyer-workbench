@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { CaseReconcileItem, CaseReconcileStatus } from '@litigation/shared';
 import { api } from '../api';
 import { FolderPickerDialog } from './FolderPickerDialog';
@@ -38,9 +38,11 @@ export const CaseReconcilePanel: React.FC<ReconcilePanelProps> = ({
   const [deferred, setDeferred] = useState<Set<string>>(new Set());
   const [picking, setPicking] = useState<CaseReconcileItem | null>(null);
   const [pendingAck, setPendingAck] = useState<{ item: CaseReconcileItem; newPath: string } | null>(null);
+  const [relocatedIds, setRelocatedIds] = useState<Set<string>>(new Set());
+  useEffect(() => setRelocatedIds(new Set()), [checkedAt]);
 
-  const abnormal = items.filter((item) => item.status !== 'ok' && !deferred.has(item.caseId));
-  const healthyCount = items.filter((item) => item.status === 'ok').length;
+  const abnormal = items.filter((item) => item.status !== 'ok' && !deferred.has(item.caseId) && !relocatedIds.has(item.caseId));
+  const healthyCount = items.filter((item) => item.status === 'ok' || relocatedIds.has(item.caseId)).length;
 
   const relocate = async (item: CaseReconcileItem, newPath: string, acknowledgeManual: boolean) => {
     setBusyCaseId(item.caseId);
@@ -53,6 +55,7 @@ export const CaseReconcilePanel: React.FC<ReconcilePanelProps> = ({
         acknowledgeManual: acknowledgeManual || undefined
       });
       setPendingAck(null);
+      setRelocatedIds((current) => new Set(current).add(item.caseId));
       await onRelocated();
     } catch (err) {
       setErrorByCase((current) => ({

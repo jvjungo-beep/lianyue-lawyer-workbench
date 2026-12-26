@@ -79,6 +79,16 @@ export const intakeApi = {
         body: JSON.stringify({ caseId })
       }
     ),
+  /** 工作台确认归档后台识别出的法院文书批次，并按冻结识别结果补建庭期/保全/上诉提醒。 */
+  wechatArchiveCourtIntake: (batchId: string, caseId?: string) =>
+    req<{ ok: boolean; message: string }>(
+      `/api/wechat/court-intakes/${encodeURIComponent(batchId)}/archive`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(caseId ? { caseId } : {})
+      }
+    ),
 
   // Upload & Auto-Archive (supports optional targetFolderPath when dropped directly onto a left folder)
   uploadFiles: async (

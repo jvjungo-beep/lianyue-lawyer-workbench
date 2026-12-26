@@ -37,7 +37,7 @@ export const ContractReviewCleanupCard: React.FC<ContractReviewCleanupCardProps>
     )) return;
     setBusy('cleanup');
     try {
-      const response = await api.cleanupContractReviewCases({ dryRun: false });
+      const response = await api.cleanupContractReviewCases({ dryRun: false, confirmed: true });
       setResult(response);
       setCandidates(null);
       onNotify(`已移出 ${response.dismissed.length} 个合同审查案件${response.failed.length ? `，失败 ${response.failed.length} 个` : ''}`);

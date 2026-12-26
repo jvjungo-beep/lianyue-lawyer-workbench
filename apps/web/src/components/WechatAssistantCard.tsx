@@ -39,7 +39,7 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [saveCaseId, setSaveCaseId] = useState('');
   const [preview, setPreview] = useState<WechatDeliveryPlan | null>(null);
-  const [blocked, setBlocked] = useState<{ fileId: string; kind: WechatDeliveryKind; message: string } | null>(null);
+  const [blocked, setBlocked] = useState<{ fileId: string; kind: WechatDeliveryKind; code?: string; message: string } | null>(null);
   const [deliveryResult, setDeliveryResult] = useState<{
     state: string;
     message: string;
@@ -103,18 +103,34 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
     }
   };
 
+  const archiveCourtBatch = async (batchId: string, caseId: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await api.wechatArchiveCourtIntake(batchId, caseId);
+      onNotify(result.message || '法院文书已归档');
+      await refresh();
+    } catch (err) {
+      onNotify(`法院文书归档失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   /** 第一步：只生成一次性计划，确认前不产生任何外发。 */
   const openDeliveryPreview = async (id: string, kind: WechatDeliveryKind) => {
     setBusy(true);
     setDeliveryResult(null);
+    setBlocked(null);
     try {
       const result = await api.wechatDeliveryPreview(id, kind);
       if (result.ok && result.plan) {
         setPreview(result.plan);
+        setBlocked(null);
         setDeliveryOperationId(`wechat-delivery-${result.plan.planId}`);
       } else {
         setPreview(null);
-        setBlocked({ fileId: id, kind, message: result.message || '已停止回发' });
+        setBlocked({ fileId: id, kind, code: result.code, message: result.message || '已停止回发' });
       }
     } catch (err) {
       setPreview(null);
@@ -396,9 +412,76 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
             onChange={(e) => void patchConfig({ confirmArchive: e.target.checked })}
             className="mt-0.5 accent-[#b42343]"
           />
-          <span>通用链接归档前需回复「确认」；法院短信会自动保留，并在整批识别后单独询问归档方式</span>
+          <span>通用链接归档前需回复「确认」；法院短信自动保留，后台识别结果只在工作台待确认，不会自动外发或写待办</span>
         </label>
       </div>
+
+      {(status?.pendingCourtIntakes || []).length > 0 && (
+        <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-[11px] space-y-2">
+          <div className="font-medium text-amber-900">
+            后台识别的法院文书（{(status?.pendingCourtIntakes || []).length} 批，待工作台确认）
+          </div>
+          <div className="text-[10px] leading-5 text-amber-800">
+            后台识别不会自动发给联系人，也不会自动写业务待办；确认归档到案件后，会按冻结的识别结果补建开庭、保全到期与上诉提醒。
+          </div>
+          {(status?.pendingCourtIntakes || []).map((batch) => (
+            <div key={batch.id} className="rounded border border-amber-200 bg-white p-2 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-slate-800">
+                  {batch.targetCaseName ? `匹配案件：${batch.targetCaseName}` : '尚未匹配到确定案件'}
+                </span>
+                <span className="text-slate-400">
+                  {formatTime(batch.createdAt)} · {batch.status === 'analyzing' ? '识别中…' : '待确认'}
+                </span>
+              </div>
+              {batch.items.map((item) => (
+                <div key={item.id} className="rounded bg-stone-50 px-2 py-1 leading-5 text-slate-600">
+                  <div className="font-medium text-slate-700 break-all">
+                    {item.fileName} · {item.status === 'ready' ? (item.docType || '已识别') : item.status === 'analyzing' ? '识别中' : item.status === 'failed' ? '识别未完成' : '已处理'}
+                  </div>
+                  {item.caseNumber && <div>案号：{item.caseNumber}{item.matchedCaseName ? ` · ${item.matchedCaseName}` : ''}</div>}
+                  {item.hearing?.date && (
+                    <div>开庭：{item.hearing.date}{item.hearing.time ? ` ${item.hearing.time}` : ''}{item.hearing.place ? ` · ${item.hearing.place}` : ''}</div>
+                  )}
+                  {(item.preservationExpiries || []).map((expiry) => (
+                    <div key={expiry.eventDate}>保全到期：{expiry.eventDate}{expiry.propertySummary ? ` · ${expiry.propertySummary}` : ''}</div>
+                  ))}
+                  {item.appealDeadline?.eventDate && (
+                    <div>上诉提醒：{item.appealDeadline.title || item.appealDeadline.eventDate}</div>
+                  )}
+                  {item.error && <div className="text-amber-700">{item.error}</div>}
+                </div>
+              ))}
+              <div className="flex flex-wrap gap-2">
+                {batch.targetCaseId && (
+                  <button
+                    type="button"
+                    disabled={busy || batch.status === 'analyzing'}
+                    onClick={() => void archiveCourtBatch(batch.id, batch.targetCaseId!)}
+                    className="rounded border border-[#e3bac4] bg-[#fdf5f7] px-2 py-1 font-medium text-[#9f1e3a] cursor-pointer disabled:opacity-50"
+                  >
+                    确认归档到「{batch.targetCaseName || '匹配案件'}」
+                  </button>
+                )}
+                {!batch.targetCaseId && (batch.candidateCases || []).map((candidate) => (
+                  <button
+                    key={candidate.caseId}
+                    type="button"
+                    disabled={busy || batch.status === 'analyzing'}
+                    onClick={() => void archiveCourtBatch(batch.id, candidate.caseId)}
+                    className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-700 cursor-pointer disabled:opacity-50"
+                  >
+                    归档到：{candidate.caseName}{candidate.caseNumber ? `（${candidate.caseNumber}）` : ''}
+                  </button>
+                ))}
+                {!batch.targetCaseId && !(batch.candidateCases || []).length && (
+                  <span className="text-slate-500">未匹配到案件：可先在微信回复案件名归档，或把文件另存到案卷。</span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       <details className="rounded-md border border-slate-200 bg-white p-3 text-[11px]">
         <summary className="cursor-pointer font-medium text-slate-800">
@@ -500,7 +583,13 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
 
       {blocked && (
         <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900 space-y-1">
-          <div className="font-medium">找不到这份文件的原会话，已停止回发</div>
+          <div className="font-medium">
+            {blocked.code === 'NEEDS_RECOGNITION'
+              ? '已提交后台识别，完成后请重新预览'
+              : blocked.code === 'RECOGNITION_PENDING'
+                ? '文件仍在后台识别中'
+                : '回发已停止'}
+          </div>
           <div>{blocked.message}</div>
           <div>该文件仍可在本机打开或另存到案卷。</div>
           <button

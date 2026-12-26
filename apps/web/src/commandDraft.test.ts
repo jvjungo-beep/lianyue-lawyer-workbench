@@ -79,3 +79,9 @@ test('命令栏迟到结果只清同版本输入，失败卡支持展开/复制/
   // 既有深度思考开关字面量仍保留（既有测试依赖）。
   assert.match(source, /const \[deepThinking, setDeepThinking\] = useState\(false\)/);
 });
+
+test('A5 命令卡核实直接按操作号查任务，不走团队协作操作查询（远程不 403）', () => {
+  const source = fs.readFileSync(new URL('./components/CaseCommandBar.tsx', import.meta.url), 'utf8');
+  assert.match(source, /api\.getTaskByOperation\(card\.operationId\)/);
+  assert.doesNotMatch(source, /getCollabOperation\(card\.operationId\)/);
+});

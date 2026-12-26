@@ -195,10 +195,11 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
       error: !dashboardData && !loadingDashboard ? '未读取到案卷日程' : undefined
     },
     teamStatus: {
-      ok: Boolean(teamOverview) && !teamError,
-      error: teamError || undefined
+      // 初载期间 teamOverview 尚未返回但仍在读取，不得闪现“缺少团队任务来源”。
+      ok: Boolean(teamOverview) || teamLoading,
+      error: !teamLoading && teamError ? teamError : undefined
     }
-  }), [allDeadlines, teamOverview, caseMap, today, dashboardData, loadingDashboard, teamError]);
+  }), [allDeadlines, teamOverview, caseMap, today, dashboardData, loadingDashboard, teamError, teamLoading]);
 
   const entryMatchesTypeFilter = useCallback((entry: ScheduleEntry): boolean => {
     if (typeFilter === 'all') return true;
@@ -702,7 +703,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                           </div>
                         </div>
                         <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
-                          {col.items.length + memberEntries.length} 项
+                          {(typeFilter === 'hearing_preservation' ? 0 : col.items.length) + memberEntries.length} 项
                         </span>
                       </div>
 
@@ -791,7 +792,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                       </div>
                     </div>
                     <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
-                      {groupedTeam.unassigned.length + standaloneTodos.length + poolDeadlineEntries.length} 项
+                      {(typeFilter === 'hearing_preservation' ? 0 : groupedTeam.unassigned.length + standaloneTodos.length) + poolDeadlineEntries.length} 项
                     </span>
                   </div>
 
@@ -813,7 +814,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                     </button>
                   ))}
 
-                  {standaloneTodos.map((todo) => (
+                  {typeFilter !== 'hearing_preservation' && standaloneTodos.map((todo) => (
                     <article key={todo.id} className="rounded-xl border border-[#ebdcb8] bg-white p-3.5 space-y-2">
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="rounded bg-amber-50 px-2 py-0.5 font-medium text-amber-800">未立项待办</span>
@@ -831,7 +832,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                     </article>
                   ))}
 
-                  {groupedTeam.unassigned.map((todo) => (
+                  {typeFilter !== 'hearing_preservation' && groupedTeam.unassigned.map((todo) => (
                     <article
                       key={todo.todoId}
                       draggable={canWriteTeam && !hasTeamTodoConflict(todo, localConflictIds)}
@@ -849,7 +850,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                     </article>
                   ))}
 
-                  {standaloneTodos.length === 0 && groupedTeam.unassigned.length === 0 && poolDeadlineEntries.length === 0 && (
+                  {(typeFilter === 'hearing_preservation' || (standaloneTodos.length === 0 && groupedTeam.unassigned.length === 0)) && poolDeadlineEntries.length === 0 && (
                     <div className="rounded-lg border border-dashed border-[#e2cfa9] bg-white/60 py-8 text-center text-xs text-slate-400">
                       暂无待分配事项
                     </div>

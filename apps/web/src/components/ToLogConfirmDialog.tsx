@@ -82,7 +82,14 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
 
   useEffect(() => {
     const restored = readToLogPending(caseId, deadline.id);
-    if (restored) setPending(restored);
+    if (restored) {
+      setPending(restored);
+      // 重开未决弹窗时回填原草稿内容与选项，直接点「核对结果」即可。
+      setIntent(restored.request.intent);
+      setDate(restored.request.date);
+      setContent(restored.request.content);
+      setCompleteDeadline(restored.request.completeDeadline);
+    }
   }, [caseId, deadline.id]);
 
   const submit = async () => {
@@ -301,10 +308,10 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
           <button
             type="button"
             onClick={() => void submit()}
-            disabled={busy || Boolean(result) || Boolean(pending)}
+            disabled={busy || Boolean(result) || Boolean(pending) || Boolean(lookup?.logSaved)}
             className="brand-primary px-3 py-1.5 text-white cursor-pointer disabled:opacity-50"
           >
-            {busy ? '正在处理…' : pending ? '结果待核实' : intent === 'new' ? '确认另记一条' : '确认记为日志'}
+            {busy ? '正在处理…' : lookup?.logSaved ? '日志已保存' : pending ? '结果待核实' : intent === 'new' ? '确认另记一条' : '确认记为日志'}
           </button>
         </div>
       </div>

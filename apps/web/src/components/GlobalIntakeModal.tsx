@@ -529,8 +529,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     setCommitSummary(null);
     try {
       const res = await api.processSmsIntake(text);
-      // 服务端已受理（落库/暂存或自动归档）后才通知原输入框清理原文与草稿。
-      if (providedText && initialSms && providedText.trim() === initialSms.text.trim() && initialSms.onAccepted) {
+      // 服务端已受理（落库/暂存或自动归档，含手动点重试）后通知原输入框清理原文与草稿。
+      if (initialSms && text === initialSms.text.trim() && initialSms.onAccepted) {
         try { initialSms.onAccepted(); } catch { /* 回调失败不影响收件结果 */ }
       }
       if (res.items.length > 0) {

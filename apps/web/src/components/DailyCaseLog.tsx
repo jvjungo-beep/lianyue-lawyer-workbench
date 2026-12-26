@@ -149,6 +149,8 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   useEffect(() => {
     if (!author || !text.trim() || stagingIntake || handedOffCourtSmsRef.current === text) return;
     const timer = window.setTimeout(() => {
+      // 2 秒内已转交法院短信或正在提交业务动作时取消本次自动存草稿。
+      if (handedOffCourtSmsRef.current || actionLockRef.current) return;
       void persistDailyDraft().then(() => setDraftError('')).catch((err) => setDraftError(`本机草稿保存失败：${err instanceof Error ? err.message : String(err)}`));
     }, 2000);
     return () => window.clearTimeout(timer);

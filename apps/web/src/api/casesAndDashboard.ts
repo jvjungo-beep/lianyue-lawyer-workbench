@@ -89,7 +89,7 @@ export const casesAndDashboardApi = {
     }),
   listContractReviewCandidates: () =>
     req<{ items: ContractReviewCandidate[] }>('/api/cases/contract-review/candidates'),
-  cleanupContractReviewCases: (payload: { dryRun?: boolean } = {}) =>
+  cleanupContractReviewCases: (payload: { dryRun?: boolean; confirmed?: boolean } = {}) =>
     req<ContractReviewCleanupResult>('/api/cases/contract-review/cleanup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
