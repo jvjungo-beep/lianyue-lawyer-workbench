@@ -9,6 +9,7 @@ import { INBOX_FOLDER_PATH, RETAINER_DOCUMENT_KINDS, parseMoneyToCents, resolveF
 import { deleteDocumentRow, getCaseRow, upsertDocument } from './db.js';
 import { caseEvents } from './caseManager.js';
 import { listLawyers, resolveLawyersByIds } from './lawyerService.js';
+import { atomicPublishImmutableFile, normalizeSyncPathNFC } from './nutstoreGuard.js';
 import { getRetainerTemplateRegistryVersion, selectRetainerTemplates, writeTemplateGenerationRecord } from './templateRegistry.js';
 import { collectRetainerFieldIssues } from './retainerValidation.js';
 
@@ -268,20 +269,25 @@ function resolveRetainerFee(request: RetainerGenerationRequest): ResolvedRetaine
 }
 
 function uniqueTargetFile(dirAbs: string, fileName: string, sourceAbs: string): string {
-  // existsSync + 普通复制存在竞态；COPYFILE_EXCL 让同名占位本身成为原子操作。
   if (!fileName || path.basename(fileName) !== fileName || fileName === '.' || fileName === '..') {
     throw new Error(`生成器返回了非法文件名：${fileName}`);
   }
+  // 发布助手会创建父目录，先确认生成期间目标仍可达，NFC 归一后也指向原目录。
+  const dir = normalizeSyncPathNFC(dirAbs);
+  if (!fs.statSync(dir).isDirectory() || (dir !== dirAbs && fs.realpathSync(dir) !== fs.realpathSync(dirAbs))) {
+    throw new Error('委托手续保存目录已变更，请重新选择');
+  }
+  const data = fs.readFileSync(sourceAbs);
   const ext = path.extname(fileName);
   const base = path.basename(fileName, ext);
   for (let index = 1; index < 100; index++) {
     const candidateName = index === 1 ? fileName : `${base}（${index}）${ext}`;
-    const candidate = path.join(dirAbs, candidateName);
+    const candidate = normalizeSyncPathNFC(path.join(dir, candidateName));
     try {
-      fs.copyFileSync(sourceAbs, candidate, fs.constants.COPYFILE_EXCL);
+      atomicPublishImmutableFile(candidate, data);
       return candidate;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      if ((error as { statusCode?: number }).statusCode === 409) continue;
       throw error;
     }
   }

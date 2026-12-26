@@ -14,7 +14,7 @@ process.env.KINGLEX_DATA_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-r
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
 const { createLawyer, resolveLawyersByIds } = await import('../lawyerService.js');
-const { generateRetainerDocuments, generateAgentRetainerDocuments, RetainerInputError } = await import('../retainerService.js');
+const { generateRetainerDocuments, generateAgentRetainerDocuments, registerGeneratedDocs, RetainerInputError } = await import('../retainerService.js');
 const { getDb, listDocuments } = await import('../db.js');
 
 const lawyerA = createLawyer({ name: '合成甲律师', phone: '13800000101', title: '律师', isDefault: true });
@@ -285,7 +285,7 @@ test('相对保存路径在任何目录创建或文书生成前被拒绝', async
   assert.equal(listDocuments(created.profile.caseId).length, 0);
 });
 
-test('重复与并发生成使用排他复制和同名后缀，不覆盖且索引完整', async () => {
+test('重复与并发生成使用排他发布和同名后缀，不覆盖且索引完整', async () => {
   const created = newCase();
   const request = civilRequest(created.profile.caseId);
   const first = await generateRetainerDocuments(request);
@@ -301,21 +301,49 @@ test('重复与并发生成使用排他复制和同名后缀，不覆盖且索�
   for (const file of results) assert.ok(fs.existsSync(path.join(created.rootPath, file.relPath)), file.relPath);
 });
 
-test('中途复制失败会回滚本批已复制文件和已登记索引，不伪报成功', async (t) => {
+test('同目录隐藏文件刷盘后排他发布，中途失败会回滚本批文件和索引', async (t) => {
   const created = newCase();
-  const originalCopy = fs.copyFileSync.bind(fs);
-  let copies = 0;
-  t.mock.method(fs, 'copyFileSync', (source: fs.PathLike, destination: fs.PathLike, mode?: number) => {
-    copies += 1;
-    if (copies === 2) throw Object.assign(new Error('合成第二次复制失败'), { code: 'EIO' });
-    originalCopy(source, destination, mode);
+  const flush = fs.fsyncSync.bind(fs);
+  const link = fs.linkSync.bind(fs);
+  const flushed = new Set<number>();
+  let publishes = 0;
+  t.mock.method(fs, 'fsyncSync', (fd: number) => {
+    flush(fd);
+    flushed.add(fs.fstatSync(fd).ino);
+  });
+  t.mock.method(fs, 'linkSync', (source: fs.PathLike, destination: fs.PathLike) => {
+    if (String(destination).endsWith('.docx')) {
+      assert.equal(path.dirname(String(source)), path.dirname(String(destination)));
+      assert.match(path.basename(String(source)), /^\..+\.tmp$/);
+      assert.ok(flushed.has(fs.statSync(source).ino));
+      assert.equal(fs.existsSync(destination), false);
+      publishes++;
+      if (publishes === 2) throw Object.assign(new Error('合成第二次发布失败'), { code: 'EIO' });
+    }
+    link(source, destination);
   });
 
   await assert.rejects(() => generateRetainerDocuments(civilRequest(created.profile.caseId)), /本批新增文件与索引已回滚/);
-  assert.equal(copies, 2);
+  assert.equal(publishes, 2);
   assert.equal(listDocuments(created.profile.caseId).length, 0);
   const target = path.join(created.rootPath, '01_基础信息与代理手续', '01_委托合同与授权委托书');
-  assert.deepEqual(fs.readdirSync(target).filter((name) => name.endsWith('.docx')), []);
+  assert.deepEqual(fs.readdirSync(target).filter((name) => /\.(docx|tmp)$/.test(name)), []);
+});
+
+test('案外交付按 NFC 避让同名，目标失联时不重建目录', () => {
+  const dir = fs.mkdtempSync(path.join(root, 'synthetic-delivery-'));
+  const source = path.join(dir, 'source');
+  const existing = path.join(dir, '合成é.docx');
+  fs.writeFileSync(source, 'new');
+  fs.writeFileSync(existing, 'old');
+  const result = { success: true, files: { '合成e\u0301.docx': source } };
+  const [file] = registerGeneratedDocs('unused', dir, '', false, result);
+  assert.equal(file.fileName, '合成é（2）.docx');
+  assert.equal(fs.readFileSync(existing, 'utf8'), 'old');
+  assert.equal(fs.readFileSync(path.join(dir, file.fileName), 'utf8'), 'new');
+  const absent = path.join(dir, 'absent');
+  assert.throws(() => registerGeneratedDocs('unused', absent, '', false, result), /保存失败/);
+  assert.equal(fs.existsSync(absent), false);
 });
 
 test('多当事人名称不丢失，Agent 可按名册唯一律师生成指定单份文书', async () => {
