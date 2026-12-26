@@ -1,10 +1,13 @@
 import type { DocumentPage } from '@litigation/shared';
 import { parseDeadlineByRules } from './commandRouter.js';
+import { sourceLabel } from './modules/caseAnalysis/sourceLabel.js';
 
 // 「法庭调查」同样是法院安排的到庭事项；PDF 常在「定」与「于」之间换行，
 // 所以先按原文本逐行找，找不到再把页面空白折叠后按句号重试。
 const HEARING_KEYWORD = /开庭|庭审时间|到庭时间|传唤时间|应到时间|应到日期|法庭调查|庭前会议|听证|庭询/;
-const HEARING_NEGATED = /取消|改期|延期|原定|另行通知|已开庭|公开开庭审理|开庭审理了|开庭进行了审理|审理终结|开庭完毕|休庭/;
+const HEARING_NEGATED = /取消|改期|延期|原定|另行通知|已开庭|已于|曾于|举行了|进行了|开庭审理了|审理终结|开庭完毕|休庭/;
+const HEARING_SCHEDULE = /定于|将于|安排于|拟于|开庭时间|庭审时间|到庭时间|传唤时间|应到时间|应到日期|请.{0,20}到庭/;
+const RESCINDED_NEXT = /^(?:本次|该次|此次|上述|本案)?(?:开庭|庭审|庭前会议|听证|庭询|法庭调查)?(?:现已|已|现|决定|予以)*(?:取消|改期|延期|另行通知)/;
 const COMPLETED_HEARING_DOC_RE = /(?:民事|行政|刑事)?(?:判决书|裁定书|调解书|庭审笔录|询问笔录|谈话笔录)/;
 
 /** PDF 换行常把中文词拆成「进 行」「定 于」，展示前折叠中文之间的空格。 */
@@ -20,27 +23,29 @@ function extractFromPages(pages: DocumentPage[]) {
   if (isCompletedDoc) return undefined;
 
   for (const page of pages) {
-    for (const sentence of page.text.split(/[。；;\n]/)) {
+    const sentences = page.text.split(/[。；;\n]/).map((s) => s.trim()).filter(Boolean);
+    for (const [index, sentence] of sentences.entries()) {
       // 广东高院传票版式为「应到时间 2026 年 12 月 23 日 14:30」，关键词与日期都要兼容。
-      if (!HEARING_KEYWORD.test(sentence) || HEARING_NEGATED.test(sentence)) continue;
+      const context = cleanCjkSpaces(sentence) || sentence;
+      if (!HEARING_KEYWORD.test(context) || HEARING_NEGATED.test(context)) continue;
+      if (RESCINDED_NEXT.test(cleanCjkSpaces(sentences[index + 1]) || '')) continue;
+      if (/(?:签发|落款|印发|发出|制发|送达日期)/.test(context)) continue;
+      if (!HEARING_SCHEDULE.test(context) &&
+          /开庭通知书|开庭传票|公开开庭审理|本院(?:已|曾)?于.*开庭审理/.test(context)) continue;
       const dates = sentence.match(/20\d{2}\s*[-年/.]\s*\d{1,2}\s*[-月/.]\s*\d{1,2}/g);
       if (dates?.length !== 1) continue;
       const [draft] = parseDeadlineByRules(sentence);
       if (!draft) continue;
-      const isInvestigation = /法庭调查|庭前会议|听证|庭询/.test(sentence);
+      const title = context.match(/法庭调查|庭前会议|听证|庭询/)?.[0] || '开庭';
       const place = cleanCjkSpaces(draft.place)?.replace(/(?:进行|开庭|举行)$/, '').trim() || draft.place;
       return {
         ...draft,
         ...(place !== undefined ? { place } : {}),
-        title: isInvestigation ? '法庭调查' : '开庭',
+        title,
         eventType: '开庭',
         sourcePage: page.pageNumber,
-        sourceLabel: page.locatorType === 'line_range'
-          ? `第${page.startLine || 1}至${page.endLine || page.startLine || 1}行`
-          : page.locatorType === 'document_structure'
-            ? `第${page.pageNumber}段`
-            : `第${page.pageNumber}页`,
-        quote: cleanCjkSpaces(sentence) || sentence.trim()
+        sourceLabel: sourceLabel(page),
+        quote: context
       };
     }
   }

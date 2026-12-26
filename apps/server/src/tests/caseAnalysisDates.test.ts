@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { extractHearing } from '../hearingCandidate.js';
+import { extractPreservationExpiries } from '../preservationCandidate.js';
+
+const hearing = (text: string) => extractHearing([{ pageNumber: 1, text }]);
+const expiries = (text: string) => extractPreservationExpiries([{ pageNumber: 1, text }]);
+
+test('公开开庭按安排语境识别，排除签发、取消和既往叙述', () => {
+  const scheduled = '本院定于2027年3月1日9时公开开庭审理本案。';
+  assert.equal(hearing(scheduled)?.eventTime, '09:00');
+  assert.equal(hearing(scheduled.replace('公开', ''))?.eventDate, '2027-03-01');
+  assert.equal(hearing('开庭通知书\n签发日期：2027年3月1日'), undefined);
+  assert.equal(hearing('开庭通知书\n2027年3月1日'), undefined);
+  assert.equal(hearing('本院于2027年3月1日公开开庭审理本案。'), undefined);
+  assert.equal(hearing('本院已于2027年3月1日召开庭前会议。'), undefined);
+  assert.equal(hearing(scheduled + '\n本次开庭现已取消。'), undefined);
+  assert.equal(hearing(scheduled + '本次开庭已取消。现定于2027年4月8日另行开庭。')?.eventDate, '2027-04-08');
+});
+
+test('跨行通知、传票时间及具体到庭事项保留各自名称', () => {
+  const meeting = hearing('法庭调查定\n于 2027 年 3 月 1 日 09:30 在示例法院第六法庭进\n行。');
+  assert.equal(meeting?.title, '法庭调查');
+  assert.equal(meeting?.eventTime, '09:30');
+  assert.match(meeting?.place || '', /第六法庭/);
+  assert.equal(hearing('传票\n应到时间 2027 年 3 月 1 日 14:30')?.eventTime, '14:30');
+  for (const title of ['庭前会议', '听证', '庭询']) {
+    const candidate = hearing(`本院定于2027年3月1日9时举行${title}。`);
+    assert.equal(candidate?.eventType, '开庭');
+    assert.equal(candidate?.title, title);
+  }
+});
+
+test('同页完整项和换行项均保留，表格按各自财产取明示到期日', () => {
+  const a = '冻结银行存款，期限至2027年1月1日。';
+  const b = '查封房屋，期限至\n2027年1月1日。';
+  assert.deepEqual(expiries(a + '\n' + b).map(e => [e.eventDate, e.propertySummary]), [
+    ['2027-01-01', '银行存款'], ['2027-01-01', '不动产']
+  ]);
+  const table = '查封、冻结财产\n银行存款 2026-01-10 一年 2027-01-10（已解除）。\n车辆 2026-02-01\n三年 2029-02-01。';
+  assert.deepEqual(expiries(table).map(e => e.eventDate), ['2029-02-01']);
+  assert.deepEqual(expiries(a + '\n' + table).map(e => e.eventDate), ['2027-01-01', '2029-02-01']);
+});
+
+test('保全候选排除程序性日期和期限推算，定位保留文本行段', () => {
+  for (const text of ['保全申请材料的补交期限延长至2027年4月1日。', '冻结银行存款，期限一年。', '冻结期限至2027年2月30日。']) {
+    assert.deepEqual(expiries(text), []);
+  }
+  const page = { pageNumber: 2, text: '查封房屋，期限至2027年5月2日。' };
+  assert.equal(extractPreservationExpiries([{ ...page, locatorType: 'line_range', startLine: 18, endLine: 23 }])[0].sourceLabel, '第18至23行');
+  assert.equal(extractPreservationExpiries([{ ...page, locatorType: 'line_range' }])[0].sourceLabel, '行号待核');
+  assert.equal(extractPreservationExpiries([{ ...page, locatorType: 'document_structure' }])[0].sourceLabel, '第2段');
+  assert.equal(extractPreservationExpiries([page])[0].sourceLabel, '第2页');
+});

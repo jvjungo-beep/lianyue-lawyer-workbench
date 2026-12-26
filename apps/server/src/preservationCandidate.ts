@@ -1,4 +1,5 @@
 import type { DocumentPage, PreservationExpiryDraft } from '@litigation/shared';
+import { sourceLabel } from './modules/caseAnalysis/sourceLabel.js';
 
 // Preservation-expiry extraction for intake documents. Hard rule: only dates
 // explicitly printed on the document are used — never derive an expiry from
@@ -9,7 +10,8 @@ const TERM = String.raw`(?:壹年|贰年|叁年|一年|二年|两年|三年|半�
 // Table row on 查封/扣押/冻结财产通知书: 实施保全措施时间 + 保全期限 + 保全到期日.
 const TABLE_ROW_RE = new RegExp(String.raw`${DATE}\s*${TERM}\s*${DATE}`, 'g');
 // Prose form: "冻结期限至 2027 年 5 月 27 日" / "查封期限自…至…".
-const PROSE_RE = new RegExp(String.raw`(?:查封|冻结|扣押|保全)[^\n。；]{0,40}?至\s*${DATE}`, 'g');
+const PROSE_RE = new RegExp(String.raw`(?:查封|冻结|扣押|保全)[^\n。；;]{0,40}?(?:\r?\n[ \t]*(?:期限|期间)?)?至\s*${DATE}`, 'g');
+const PROCEDURAL_DEADLINE_RE = /补交|补正|补充提交|补缴|提交.{0,8}(?:材料|申请书)|(?:申请|材料).{0,8}(?:递交|提交)期限/;
 const PRESERVATION_RELEASED_RE = /解除|解封|撤销|已到期|期满失效/;
 
 function toIsoDate(year: string, month: string, day: string): string | null {
@@ -63,7 +65,7 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
             eventDate: expiry,
             quote,
             sourcePage: page.pageNumber,
-            sourceLabel: `第${page.pageNumber}页`,
+            sourceLabel: sourceLabel(page),
             propertySummary,
             preservationCourt
           });
@@ -82,6 +84,7 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
 
         PROSE_RE.lastIndex = 0;
         while ((match = PROSE_RE.exec(segment)) !== null) {
+          if (PROCEDURAL_DEADLINE_RE.test(match[0])) continue;
           const expiry = toIsoDate(match[1], match[2], match[3]);
           if (!expiry) continue;
           pushCandidate(expiry, segment);
@@ -89,12 +92,9 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
       }
     };
 
-    const clauses = splitPreservationClauses(text);
-    extractSegments(clauses);
-    // Fallback for PDF-wrapped rows split across lines (only explicit printed dates).
-    if (results.every((item) => item.sourcePage !== page.pageNumber)) {
-      extractSegments(splitPreservationClauses(text.replace(/\s*\n\s*/g, ' ')));
-    }
+    // 只接回明示的日期、期限内的换行，保留相邻财产行的边界。
+    const unwrap = (value: string) => value.replace(/\s*\n\s*/g, ' ');
+    extractSegments(splitPreservationClauses(text.replace(TABLE_ROW_RE, unwrap).replace(PROSE_RE, unwrap)));
   }
   return results;
 }
