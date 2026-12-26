@@ -222,6 +222,8 @@ test('非冲突字段按字段堆叠，多当事人候选不强制并排；页�
 
   assert.equal(formatCandidateLocator({ page: 0, source: '合同.docx', docKind: 'contract' }), '合同协议 · 合同.docx · 页码未定位');
   assert.equal(formatCandidateLocator({ page: 2, source: '' }), '第 2 页');
+  assert.equal(formatCandidateLocator({ page: 2, source: '笔录.txt', locatorLabel: '第18至23行' }), '笔录.txt · 第18至23行');
+  assert.equal(formatCandidateLocator({ page: 2, source: '笔录.txt', locatorLabel: '行号待核' }), '笔录.txt · 行号待核');
 });
 
 test('409 手填保护：先按 false 试探、返回固定提示，二次确认后带 overwriteManual=true 重试', async () => {

@@ -11,6 +11,7 @@ import {
 } from '@litigation/shared';
 import { getCaseRow, getDb, withDocumentTransaction } from './db.js';
 import { updateCaseProfile } from './caseManager.js';
+import { sourceLabel } from './modules/caseAnalysis/sourceLabel.js';
 import {
   readProfileFieldManualEdits,
   recordManualProfileEditsIfChanged,
@@ -31,6 +32,8 @@ export interface ProfileCandidateInput {
   docId?: string;
   page?: number;
   locatorType?: string;
+  startLine?: number;
+  endLine?: number;
   quote?: string;
   sourceKind?: string;
   confidence?: number;
@@ -47,6 +50,8 @@ export interface StoredProfileCandidate {
   docId: string;
   pageNumber: number;
   locatorType: string;
+  startLine?: number;
+  endLine?: number;
   quote: string;
   sourceKind: string;
   confidence: number;
@@ -64,6 +69,8 @@ export type StoredProfileCandidateView = ProfileCandidate & {
   dedupeKey: string;
   sourceKind: string;
   locatorType: string;
+  startLine?: number;
+  endLine?: number;
   createdAt: string;
   decidedAt?: string;
   decidedBy?: string;
@@ -163,8 +170,18 @@ interface CandidateRow {
   source: string;
 }
 
+// 既有表没有行号列。只在范围已知时给定位类型附上可逆的行段，读出时恢复标准类型。
+function storedLocator(input: ProfileCandidateInput): string {
+  const type = cleanText(input.locatorType, 40) || 'physical_page';
+  const { startLine, endLine } = input;
+  return type === 'line_range' && startLine && endLine && Number.isSafeInteger(startLine) &&
+    Number.isSafeInteger(endLine) && startLine > 0 && endLine >= startLine
+    ? `line_range:${startLine}-${endLine}` : type;
+}
+
 function mapCandidateRow(row: CandidateRow): StoredProfileCandidate {
   const status: StoredCandidateStatus = row.status === 'accepted' || row.status === 'rejected' ? row.status : 'pending';
+  const range = /^line_range:(\d+)-(\d+)$/.exec(row.locator_type);
   const candidate: StoredProfileCandidate = {
     id: String(row.id),
     caseId: String(row.case_id),
@@ -172,7 +189,8 @@ function mapCandidateRow(row: CandidateRow): StoredProfileCandidate {
     value: String(row.value ?? ''),
     docId: String(row.doc_id ?? ''),
     pageNumber: Number(row.page_number) || 0,
-    locatorType: String(row.locator_type ?? ''),
+    locatorType: range ? 'line_range' : String(row.locator_type ?? ''),
+    ...(range && { startLine: Number(range[1]), endLine: Number(range[2]) }),
     quote: String(row.quote ?? ''),
     sourceKind: String(row.source_kind ?? ''),
     confidence: Number(row.confidence) || 0,
@@ -238,7 +256,7 @@ export function upsertProfileCandidates(
       const source = rawSource.replace(/[\x00-\x1F]+/g, ' ').slice(0, 400);
       const docId = resolveDocId(caseId, cleanText(raw.docId, 200), raw.sourceKind === 'disk_preview' ? '' : source);
       const page = cleanPage(raw.page);
-      const locatorType = cleanText(raw.locatorType, 40) || 'physical_page';
+      const locatorType = storedLocator(raw);
       const sourceKind = cleanText(raw.sourceKind, 60);
       const confidence = cleanConfidence(raw.confidence);
       // 不变量：引文未逐字命中就没有可信引文，落库为 confidence=0 且 quote 空串。
@@ -318,6 +336,12 @@ export function toProfileCandidateView(candidate: StoredProfileCandidate): Store
       : 'pending';
   // 视图由不变量回推：表不存 quoteVerified，confidence>0 且 quote 非空才视为已核验引文。
   const quoteVerified = candidate.confidence > 0 && candidate.quote.trim() !== '';
+  // 历史抽取曾给纯文本分段统一标 physical_page，无法推回起止行。
+  const locatorType = candidate.locatorType === 'physical_page' && /\.(txt|md|csv|json)$/i.test(candidate.source)
+    ? 'line_range' : candidate.locatorType;
+  const locatorLabel = locatorType === 'line_range' || locatorType === 'document_structure'
+    ? sourceLabel({ ...candidate, locatorType })
+    : locatorType === 'image' ? '图片' : locatorType === 'unknown' ? '定位待核' : undefined;
   return {
     id: candidate.id,
     field: candidate.field,
@@ -333,7 +357,10 @@ export function toProfileCandidateView(candidate: StoredProfileCandidate): Store
     docId: candidate.docId,
     dedupeKey: candidate.dedupeKey,
     sourceKind: candidate.sourceKind,
-    locatorType: candidate.locatorType,
+    locatorType,
+    locatorLabel,
+    startLine: candidate.startLine,
+    endLine: candidate.endLine,
     createdAt: candidate.createdAt,
     decidedAt: candidate.decidedAt,
     decidedBy: candidate.decidedBy,

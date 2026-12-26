@@ -4,6 +4,7 @@ import type {
   CaseDocument,
   CaseProfile,
   DocKind,
+  DocumentPage,
   PartyInfo,
   PartyPosition,
   ProfileCandidate,
@@ -83,7 +84,7 @@ interface ExtractionMaterial {
   fileName: string;
   docType?: string;
   kind: DocKind;
-  pages: ExtractionPage[];
+  pages: DocumentPage[];
   fromDisk: boolean;
   sourceKind: 'document_text' | 'disk_preview';
 }
@@ -99,6 +100,8 @@ interface CandidateSeed {
   quote: string;
   sourceKind: string;
   locatorType: string;
+  startLine?: number;
+  endLine?: number;
   note?: string;
 }
 
@@ -205,14 +208,21 @@ function collectDiskCandidates(rootPath: string): Array<{ name: string; absPath:
     .map(({ name, absPath }) => ({ name, absPath }));
 }
 
-function toExtractionPages(pages: ReadonlyArray<{ pageNumber?: number; text?: string }> | undefined | null): ExtractionPage[] {
+function toExtractionPages(pages: ReadonlyArray<DocumentPage> | undefined | null): DocumentPage[] {
   return (pages || [])
     .map((page) => ({
+      ...page,
       pageNumber: Math.max(1, Math.trunc(Number(page?.pageNumber)) || 1),
       text: String(page?.text ?? '')
     }))
     .filter((page) => page.text.trim().length > 0)
     .sort((left, right) => left.pageNumber - right.pageNumber);
+}
+
+function candidateLocator(material: ExtractionMaterial | undefined, pageNumber: number) {
+  const page = material?.pages.find(item => item.pageNumber === pageNumber);
+  const locatorType = page?.locatorType || (/\.pdf$/i.test(material?.source || '') ? 'physical_page' : 'unknown');
+  return { locatorType, startLine: page?.startLine, endLine: page?.endLine };
 }
 
 function kindPriority(kind: DocKind): number {
@@ -652,7 +662,7 @@ export async function extractCaseProfileFromMaterials(
         page: verified?.pageNumber ?? 0,
         quote: verified ? cleanText(verified.quote, 400) : '',
         sourceKind: material.sourceKind,
-        locatorType: 'physical_page'
+        ...candidateLocator(material, verified?.pageNumber ?? 0)
       };
       seeds.push(seed);
     };
@@ -682,7 +692,7 @@ export async function extractCaseProfileFromMaterials(
         page: verified?.pageNumber ?? 0,
         quote: verified ? cleanText(verified.quote, 400) : '',
         sourceKind: material.sourceKind,
-        locatorType: 'physical_page'
+        ...candidateLocator(material, verified?.pageNumber ?? 0)
       });
     };
 
@@ -798,7 +808,7 @@ export async function extractCaseProfileFromMaterials(
           page,
           quote,
           sourceKind: 'case_number_cluster',
-          locatorType: 'physical_page'
+          ...candidateLocator(material, page)
         });
       }
     }
@@ -925,6 +935,8 @@ export async function extractCaseProfileFromMaterials(
           docId: seed.docId,
           page: seed.page,
           locatorType: seed.locatorType,
+          startLine: seed.startLine,
+          endLine: seed.endLine,
           quote: seed.quote,
           sourceKind: seed.sourceKind,
           confidence: seed.confidence,

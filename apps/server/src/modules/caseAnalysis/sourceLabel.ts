@@ -1,7 +1,7 @@
 import type { DocumentPage } from '@litigation/shared';
 
 /** 非 PDF 的 pageNumber 可能只是分段序号，不能当作纸面页码。 */
-export function sourceLabel(page: DocumentPage): string {
+export function sourceLabel(page: Pick<DocumentPage, 'pageNumber' | 'locatorType' | 'startLine' | 'endLine'>): string {
   if (page.locatorType === 'line_range') {
     const { startLine, endLine } = page;
     return startLine && startLine > 0 && endLine && endLine >= startLine

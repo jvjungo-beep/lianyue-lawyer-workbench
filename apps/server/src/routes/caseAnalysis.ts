@@ -56,13 +56,15 @@ export function registerCaseAnalysisRoutes(app: FastifyInstance): void {
       }
       if (pendingInsert.length) {
         const inputs: ProfileCandidateInput[] = pendingInsert.map((candidate) => {
-          const raw = candidate as ProfileCandidate & { docId?: unknown; sourceKind?: unknown; locatorType?: unknown };
+          const raw = candidate as ProfileCandidate & Partial<ProfileCandidateInput>;
           return {
             field: candidate.field,
             value: candidate.value,
             docId: typeof raw.docId === 'string' ? raw.docId : '',
             page: candidate.page,
             locatorType: typeof raw.locatorType === 'string' ? raw.locatorType : 'physical_page',
+            startLine: raw.startLine,
+            endLine: raw.endLine,
             quote: candidate.quote,
             sourceKind: typeof raw.sourceKind === 'string' ? raw.sourceKind : '',
             confidence: candidate.confidence,

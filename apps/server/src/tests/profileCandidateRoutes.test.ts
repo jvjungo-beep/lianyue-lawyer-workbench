@@ -151,6 +151,24 @@ test('采纳路由：手填冲突 409 零写入，显式 overwriteManual 才覆�
   assert.equal(missing.statusCode, 404);
 });
 
+test('候选回读区分已知行段、无范围旧行段和文档结构，不把段序作为页码', async () => {
+  const { profile: { caseId } } = createCase('虚构来源定位');
+  const base = { field: 'court', value: '虚构法院', page: 2, confidence: 0.2 };
+  upsertProfileCandidates(caseId, [
+    { ...base, source: '卷/甲.txt', locatorType: 'line_range', startLine: 18, endLine: 23 },
+    { ...base, source: '卷/乙.txt', locatorType: 'line_range' },
+    { ...base, source: '卷/丙.docx', locatorType: 'document_structure' },
+    { ...base, source: '卷/旧.txt', locatorType: 'physical_page' }
+  ]);
+  const response = await app.inject({ method: 'GET', url: `/api/cases/${caseId}/profile-candidates`, headers: UI_HEADERS });
+  assert.equal(response.statusCode, 200);
+  const [known, legacy, structured, oldText] = response.json().candidates;
+  assert.deepEqual([known.locatorType, known.startLine, known.endLine, known.locatorLabel], ['line_range', 18, 23, '第18至23行']);
+  assert.equal(legacy.locatorLabel, '行号待核');
+  assert.equal(structured.locatorLabel, '第2段');
+  assert.equal(oldText.locatorLabel, '行号待核');
+});
+
 test('驳回与恢复路由：状态流转、待确认列表刷新与候选不存在 404', async () => {
   const created = createCase('候选驳回路由测试案');
   const caseId = created.profile.caseId;

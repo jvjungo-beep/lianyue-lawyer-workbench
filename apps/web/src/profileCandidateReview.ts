@@ -65,14 +65,14 @@ export interface CandidateReviewGroup {
 
 /** 出处一行：文书类型 · 来源材料 · 第 N 页；页码缺失明确写「页码未定位」，不假装有出处。 */
 export function formatCandidateLocator(
-  candidate: Pick<ProfileCandidate, 'page' | 'source' | 'docKind'>
+  candidate: Pick<ProfileCandidate, 'page' | 'source' | 'docKind' | 'locatorLabel'>
 ): string {
   const parts: string[] = [];
   if (candidate.docKind) parts.push(DOC_KIND_LABELS[candidate.docKind as DocKind] ?? '其他材料');
   const source = (candidate.source || '').trim();
   if (source) parts.push(source);
   const page = Number.isFinite(candidate.page) ? Math.trunc(candidate.page) : 0;
-  parts.push(page > 0 ? `第 ${page} 页` : '页码未定位');
+  parts.push(candidate.locatorLabel || (page > 0 ? `第 ${page} 页` : '页码未定位'));
   return parts.join(' · ');
 }
 

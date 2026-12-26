@@ -105,6 +105,7 @@ test('低置信度只生成候选不直写，候选附待确认原因', async ()
   assert.equal(courtCandidate.status, 'pending');
   assert.match(courtCandidate.reason || '', /置信度不足/);
   assert.equal(courtCandidate.quoteVerified, true);
+  assert.equal(courtCandidate.locatorLabel, '第1至1行');
   assert.equal(listProfileCandidates(caseId, 'pending').some((item) => item.field === 'court'), true);
 });
 
