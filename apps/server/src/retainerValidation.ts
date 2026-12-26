@@ -83,14 +83,13 @@ function validateParties(input: unknown, caseType: string, add: (item: RetainerF
   });
 }
 
-/**
- * 程序性材料生成字段校验统一入口（preflight）：
- * 一次收集多个缺项/格式问题并给字段定位；真正生成时服务端仍保留原有强校验与错误文案。
- */
-export function collectRetainerFieldIssues(input: Partial<RetainerGenerateRequest>): RetainerFieldValidationResult {
+/** 两版的选择字段共用同一入口，拒绝清洗后会静默改变出件含义的输入。 */
+export function collectRetainerSelectionIssues(request: Partial<RetainerGenerateRequest>): RetainerFieldIssue[] {
   const issues: RetainerFieldIssue[] = [];
   const add = (item: RetainerFieldIssue) => { issues.push(item); };
-  const request = (input || {}) as Partial<RetainerGenerateRequest>;
+  if (request.contentVersion !== undefined && request.contentVersion !== 'legacy' && request.contentVersion !== '342') {
+    add(issue('contentVersion', '内容版本', '内容版本只能是 legacy 或 342'));
+  }
   const caseType = request.caseType;
   if (!caseType || !['civil', 'criminal', 'legal_counsel'].includes(caseType)) {
     add(issue('caseType', '案件类型', '案件类型只能是 civil、criminal 或 legal_counsel'));
@@ -101,11 +100,21 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
     add(issue('lawyerIds', '承办律师', '律师选择包含无效项，请重新勾选名册律师'));
   } else if (request.lawyerIds.length > 2) {
     add(issue('lawyerIds', '承办律师', '最多选择两名律师'));
+  } else if (new Set(request.lawyerIds.map((id) => id.trim())).size !== request.lawyerIds.length) {
+    add(issue('lawyerIds', '承办律师', '承办律师不能重复选择'));
   }
   if (request.documentKinds !== undefined) {
     if (!Array.isArray(request.documentKinds) || !request.documentKinds.length ||
       request.documentKinds.some((kind) => !RETAINER_DOCUMENT_KINDS.includes(kind as RetainerDocumentKind))) {
       add(issue('documentKinds', '文书种类', '请指定当前分支支持的文书种类'));
+    }
+  }
+  const proceduralIds = request.proceduralTemplateIds;
+  if (proceduralIds !== undefined) {
+    if (!Array.isArray(proceduralIds) || proceduralIds.some((id) => typeof id !== 'string' || !id.trim())) {
+      add(issue('proceduralTemplateIds', '程序性文书模板', '程序性文书模板必须是非空 ID 组成的数组'));
+    } else if (proceduralIds.length && request.contentVersion !== '342') {
+      add(issue('proceduralTemplateIds', '程序性文书模板', '附加程序性文书模板仅适用于内容版本 342'));
     }
   }
   if (request.targetDir !== undefined) {
@@ -114,6 +123,15 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
       add(issue('targetDir', '保存位置', '保存位置必须是绝对目录路径，不能按服务进程目录解析相对路径'));
     }
   }
+  return issues;
+}
+
+/** 生成前收集多个缺项和格式问题，真正生成时保留各版本的适用规则。 */
+export function collectRetainerFieldIssues(input: Partial<RetainerGenerateRequest>): RetainerFieldValidationResult {
+  const request = input || {};
+  const issues = collectRetainerSelectionIssues(request);
+  const add = (item: RetainerFieldIssue) => { issues.push(item); };
+  const caseType = request.caseType;
   const caseNo = text(request.caseNo);
   if (caseNo) {
     if (caseNo.length > 80 || /[\r\n\0]/.test(caseNo)) add(issue('caseNo', '案号', '案件案号包含无效内容或超长'));

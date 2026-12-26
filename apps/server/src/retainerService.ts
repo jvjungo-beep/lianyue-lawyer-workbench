@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CaseDocument, RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerGeneratedFile, RetainerPartyFact, RetainerTemplateGenerationRecord } from '@litigation/shared';
-import { INBOX_FOLDER_PATH, RETAINER_DOCUMENT_KINDS, parseMoneyToCents, resolveFilingFee } from '@litigation/shared';
+import { INBOX_FOLDER_PATH, parseMoneyToCents, resolveFilingFee } from '@litigation/shared';
 import { deleteDocumentRow, getCaseRow, upsertDocument } from './db.js';
 import { caseEvents } from './caseManager.js';
 import { listLawyers, resolveLawyersByIds } from './lawyerService.js';
@@ -50,6 +50,26 @@ export class RetainerTemplateSlotError extends Error {
 export interface RetainerGenerationRequest extends RetainerGenerateRequest {
   /** 固定收费的结构化金额（元）；半风险收费不得传此字段。 */
   feeAmount?: string;
+  /** 向导确认的姓名，顺序与 lawyerIds 相同。旧调用方可以省略。 */
+  expectedLawyerNames?: string[];
+}
+
+/** 解析当前名册后立即核对向导所见姓名，两版出件共用本次解析结果。 */
+export function resolveRetainerLawyers(request: RetainerGenerationRequest) {
+  let lawyers: ReturnType<typeof resolveLawyersByIds>;
+  try {
+    lawyers = resolveLawyersByIds(request.lawyerIds);
+  } catch (error) {
+    throw new RetainerInputError(error instanceof Error ? error.message : String(error));
+  }
+  if (!lawyers.length) throw new RetainerInputError('请明确勾选 1 至 2 名律师；系统不会回退到名册第一人');
+  for (const lawyer of lawyers) if (!lawyer.name.trim()) throw new RetainerInputError('名册律师姓名不能为空');
+  const expected = request.expectedLawyerNames;
+  if (expected !== undefined && (!Array.isArray(expected) || expected.length !== lawyers.length ||
+    lawyers.some((lawyer, index) => lawyer.name !== expected[index]))) {
+    throw new RetainerInputError('选中律师的名册信息已变更，请核对后重新勾选');
+  }
+  return lawyers;
 }
 
 export interface GenerateJsonResult {
@@ -374,35 +394,18 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
   const row = getCaseRow(request.caseId);
   if (!row) throw new RetainerInputError('案件不存在');
   if (!fs.existsSync(GENERATE_SCRIPT)) throw new Error('委托手续生成器缺失（vendor/litigation-retainer-generator）');
+  if (request.contentVersion === '342') throw new RetainerInputError('旧模板路径不支持内容版本 342，请使用 342 生成入口');
   if (request.feeType === 'pure-risk') throw new RetainerInputError('全风险收费仅适用于 contentVersion=342；旧模板路径不支持');
   // 统一字段校验入口：先一次性收集缺项/格式问题并附带字段定位；后续原有强校验继续兜底。
   const preflight = collectRetainerFieldIssues({ ...request, court: request.court ?? row.profile.court });
   if (!preflight.ok) {
     throw new RetainerInputError(preflight.issues[0]?.message || '委托手续字段校验未通过', { fieldPaths: preflight.issues });
   }
-  if (!['civil', 'criminal', 'legal_counsel'].includes(request.caseType)) throw new RetainerInputError('案件类型不受支持');
-  if (request.documentKinds !== undefined && (
-    !Array.isArray(request.documentKinds) || !request.documentKinds.length ||
-    request.documentKinds.some((kind) => !RETAINER_DOCUMENT_KINDS.includes(kind))
-  )) throw new RetainerInputError('请指定当前分支支持的文书种类');
-  if (request.targetDir !== undefined && typeof request.targetDir !== 'string') {
-    throw new RetainerInputError('保存位置必须是目录路径');
-  }
   const targetDirInput = request.targetDir?.trim() || '';
   if (targetDirInput && !path.isAbsolute(targetDirInput)) {
     throw new RetainerInputError('保存位置必须是绝对目录路径，不能按服务进程目录解析相对路径');
   }
-  if (!Array.isArray(request.lawyerIds) || request.lawyerIds.some((id) => typeof id !== 'string')) {
-    throw new RetainerInputError('请明确勾选 1 至 2 名律师');
-  }
-  let lawyers: ReturnType<typeof resolveLawyersByIds>;
-  try {
-    lawyers = resolveLawyersByIds(request.lawyerIds || []);
-  } catch (error) {
-    throw new RetainerInputError(error instanceof Error ? error.message : String(error));
-  }
-  if (!lawyers.length) throw new RetainerInputError('请明确勾选 1 至 2 名律师；系统不会回退到名册第一人');
-  for (const lawyer of lawyers) if (!lawyer.name.trim()) throw new RetainerInputError('名册律师姓名不能为空');
+  const lawyers = resolveRetainerLawyers(request);
 
   // R-10：多当事人逐人结构化；提供了逐人清单就以清单为准，姓名不丢不并。
   const parties = normalizeRetainerParties(request.parties, request.caseType);

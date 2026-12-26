@@ -6,8 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RetainerGenerateRequest, RetainerGenerateResult, RetainerPartyFact, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
 import { getCaseRow } from './db.js';
-import { resolveLawyersByIds } from './lawyerService.js';
-import { normalizeRetainerParties, registerGeneratedDocs, resolveCaseNo, RetainerInputError, sanitizedPythonEnv, type GenerateJsonResult } from './retainerService.js';
+import { collectRetainerSelectionIssues } from './retainerValidation.js';
+import { normalizeRetainerParties, registerGeneratedDocs, resolveCaseNo, resolveRetainerLawyers, type RetainerGenerationRequest, RetainerInputError, sanitizedPythonEnv, type GenerateJsonResult } from './retainerService.js';
 import { writeTemplateGenerationRecord } from './templateRegistry.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -162,26 +162,16 @@ function resolveTargetDirectory(caseRootPath: string, targetDirInput: string): {
  * → 3 组委托类模板（含《诉讼风险告知书》补充；常年顾问走补充组）或附加 25 份程序性模板
  * → 回读无占位符 → 案件文档登记 → template_generation_records 留痕。旧 /retainer/generate 的 legacy 27 模板路径不变。
  */
-export async function generateRetainer342Documents(request: RetainerGenerateRequest): Promise<RetainerGenerateResult> {
+export async function generateRetainer342Documents(request: RetainerGenerationRequest): Promise<RetainerGenerateResult> {
   const row = getCaseRow(request.caseId);
   if (!row) throw new RetainerInputError('案件不存在');
   if (!fs.existsSync(SCRIPT)) throw new Error('3.4.2 委托文书生成器缺失（vendor/litigation-retainer-generator/generate_342.py）');
   const caseType = request.caseType;
-  if (caseType !== 'civil' && caseType !== 'criminal' && caseType !== 'legal_counsel') throw new RetainerInputError('3.4.2 内容仅支持 civil、criminal 或 legal_counsel');
-  if (!Array.isArray(request.lawyerIds) || request.lawyerIds.some((id) => typeof id !== 'string')) {
-    throw new RetainerInputError('请明确勾选 1 至 2 名律师');
-  }
-  const rawLawyerIds = request.lawyerIds.map((id) => id.trim()).filter(Boolean);
-  if (!rawLawyerIds.length || rawLawyerIds.length > 2) throw new RetainerInputError('请明确勾选 1 至 2 名律师；系统不会回退到名册第一人');
-  if (new Set(rawLawyerIds).size !== rawLawyerIds.length) throw new RetainerInputError('承办律师不能重复选择');
-  let lawyers: ReturnType<typeof resolveLawyersByIds>;
-  try {
-    lawyers = resolveLawyersByIds(rawLawyerIds);
-  } catch (error) {
-    throw new RetainerInputError(error instanceof Error ? error.message : String(error));
-  }
-  if (!lawyers.length) throw new RetainerInputError('请明确勾选 1 至 2 名律师；系统不会回退到名册第一人');
-  for (const lawyer of lawyers) if (!lawyer.name.trim()) throw new RetainerInputError('名册律师姓名不能为空');
+  const selectionIssues = collectRetainerSelectionIssues(request.contentVersion === undefined ? { ...request, contentVersion: '342' } : request);
+  if (selectionIssues.length) throw new RetainerInputError(selectionIssues[0].message, { fieldPaths: selectionIssues });
+  if (request.contentVersion === 'legacy') throw new RetainerInputError('342 生成入口不支持旧模板版本');
+  const rawLawyerIds = request.lawyerIds.map((id) => id.trim());
+  const lawyers = resolveRetainerLawyers(request);
 
   let partyType: 'individual' | 'organization' | undefined;
   let plaintiff = '';
@@ -252,7 +242,7 @@ export async function generateRetainer342Documents(request: RetainerGenerateRequ
     if (unknownKinds.length) throw new RetainerInputError(`当前模板组不支持的文书种类：${unknownKinds.join('、')}`);
     selectedCore = groupEntries.filter((entry) => requestedKinds.includes(entry.kind));
   }
-  const proceduralIds = Array.from(new Set((request.proceduralTemplateIds || []).map((id) => String(id).trim()).filter(Boolean)));
+  const proceduralIds = Array.from(new Set((request.proceduralTemplateIds ?? []).map((id) => id.trim())));
   if (proceduralIds.length && caseType !== 'civil') throw new RetainerInputError('程序性文书模板仅适用于民事委托');
   const procMap = new Map(MANIFEST.procedural.map((entry) => [entry.id, entry]));
   for (const id of proceduralIds) if (!procMap.has(id)) throw new RetainerInputError('未知程序性文书模板：' + id);

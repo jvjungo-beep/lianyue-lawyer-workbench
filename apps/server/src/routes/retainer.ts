@@ -35,7 +35,7 @@ export function registerRetainerRoutes(app: FastifyInstance): void {
   // ─── 律师名册与委托手续生成 ───────────────────────────
   app.get('/api/lawyers', async () => listLawyers());
   app.post<{ Body: { name?: string; phone?: string; title?: string; isDefault?: boolean } }>('/api/lawyers', async (req) => {
-    return createLawyer({ name: String(req.body?.name || ''), phone: req.body?.phone, title: req.body?.title, isDefault: Boolean(req.body?.isDefault) });
+    return createLawyer({ name: String(req.body?.name || ''), phone: req.body?.phone, title: req.body?.title, isDefault: req.body?.isDefault });
   });
   app.patch<{ Params: { id: string }; Body: { name?: string; phone?: string; title?: string; isDefault?: boolean; sortOrder?: number } }>('/api/lawyers/:id', async (req) => {
     return updateLawyer(req.params.id, req.body || {});
