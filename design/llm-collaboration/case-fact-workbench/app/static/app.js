@@ -21,7 +21,7 @@
     retry: (jobId) => `/api/jobs/${encodeURIComponent(jobId)}/retry`,
     tables: (caseId) => `/api/cases/${encodeURIComponent(caseId)}/tables?revision=latest`,
     review: (revisionId) => `/api/revisions/${encodeURIComponent(revisionId)}/review`,
-    export: (caseId) => `/api/cases/${encodeURIComponent(caseId)}/export?revision=latest`
+    export: (caseId, revisionId) => `/api/cases/${encodeURIComponent(caseId)}/export?revision=${encodeURIComponent(revisionId)}`
   };
 
   const RESULT_STATUS_LABELS = {
@@ -212,7 +212,7 @@
     actionMessage: null,
     reviewMessage: null,
     reviewSubmitting: false,
-    exporting: false,
+    exporting: null,
     busyAction: null,
     previewSeq: 0,
     previewSource: null,
@@ -1123,7 +1123,7 @@
     if (confirm) confirm.checked = false;
     state.reviewMessage = null;
     state.reviewSubmitting = false;
-    state.exporting = false;
+    state.exporting = null;
   }
 
   function resetDetailMessages() {
@@ -2005,6 +2005,10 @@
     const hasRevision = Boolean(tables && tables.revision_id);
     const statusInfoValue = tablesStatusInfo(tables);
 
+    if (state.exporting && state.exporting.revisionId !== (tables && tables.revision_id)) {
+      state.exporting = null;
+      state.reviewMessage = null;
+    }
     appendKv(meta, '修订 ID', textOrDash(tables && tables.revision_id));
     appendKv(meta, '当前状态', statusInfoValue.label);
     appendKv(meta, '封存状态', sealed ? '已定稿封存' : (hasRevision ? '未封存' : '无候选修订'));
@@ -2150,11 +2154,15 @@
       renderReview();
       return;
     }
-    state.exporting = true;
+    const revisionId = state.tables.revision_id;
+    const request = { caseId, revisionId };
+    const isCurrent = () => state.exporting === request && state.selectedCaseId === caseId &&
+      state.tables && state.tables.revision_id === revisionId;
+    state.exporting = request;
     state.reviewMessage = { text: '正在生成 Markdown 导出…', tone: '' };
     renderReview();
     try {
-      const response = await fetch(API.export(caseId), {
+      const response = await fetch(API.export(caseId, revisionId), {
         headers: { Accept: 'text/markdown, text/plain;q=0.9, */*;q=0.1' }
       });
       if (!response.ok) {
@@ -2185,24 +2193,22 @@
         throw failure;
       }
       const markdown = await response.text();
+      if (!isCurrent()) return;
       const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
-      const revisionId = state.tables.revision_id || 'latest';
       link.href = url;
       link.download = `case-facts-${caseId}-${revisionId}.md`;
       document.body.appendChild(link);
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      if (state.selectedCaseId === caseId) {
-        state.exporting = false;
-        state.reviewMessage = { text: 'Markdown 已生成并开始下载。', tone: 'success' };
-        renderReview();
-      }
+      state.exporting = null;
+      state.reviewMessage = { text: 'Markdown 已生成并开始下载。', tone: 'success' };
+      renderReview();
     } catch (error) {
-      if (state.selectedCaseId === caseId) {
-        state.exporting = false;
+      if (isCurrent()) {
+        state.exporting = null;
         const status = Number(error && error.status);
         const prefix = status === 409 ? '导出被拒：' : (status === 403 ? '无权导出：' : '导出失败：');
         const text = `${prefix}${error.message}`;

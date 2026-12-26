@@ -12,7 +12,8 @@ if str(ROOT) not in sys.path:
 
 from app.processing.gateway import FixtureModelGateway
 from app.processing.local_adapter import LocalFakeCaseState, LocalFakeProvider
-from app.processing.service import ProcessingService
+from app.processing.query import ProcessingQuery
+from app.processing.service import ProcessingConflict, ProcessingService
 
 CASE = "synthetic-case"
 
@@ -68,6 +69,27 @@ class ProcessingSources(unittest.TestCase):
         root = self.root / "artifacts" / tables["job_id"] / tables["revision_id"]
         self.assertTrue(json.loads((root / "check_result.json").read_text(encoding="utf-8"))["passed"])
         return tables, (root / "tables.md").read_text(encoding="utf-8")
+
+    def test_export_uses_the_requested_sealed_revision_even_when_artifact_changes(self):
+        query = ProcessingQuery(db_path=self.service.db_path)
+        query.set_provider(self.provider)
+        self.sync()
+        first, original = self.tables_and_markdown()
+        revision = first["revision_id"]
+        for reader in (query, self.service):
+            with self.assertRaises(ProcessingConflict):
+                reader.get_export(CASE, revision)
+        self.service.review_revision(revision, "合成复核", True)
+        self.provider.add("A", ["2026年7月9日 新记录"], "v2")
+        self.sync()
+        second, updated = self.tables_and_markdown()
+        self.service.review_revision(second["revision_id"], "合成复核", True)
+        self.assertNotEqual(original, updated)
+        copy = self.root / "artifacts" / first["job_id"] / revision / "tables.md"
+        copy.write_text(updated, encoding="utf-8")
+        for reader in (query, self.service):
+            self.assertEqual(reader.get_export(CASE, revision)["markdown"], original)
+            self.assertEqual(reader.get_export(CASE)["markdown"], updated)
 
     def test_both_outputs_sort_full_dates_across_materials_and_keep_same_day_order(self):
         self.sync()

@@ -200,11 +200,7 @@ class ProcessingQuery(ProcessingService):
                 "revision_not_sealed",
                 "当前修订尚未复核封存，不能导出确认版",
             )
-        markdown_path = row["markdown_path"]
-        if markdown_path and Path(markdown_path).exists():
-            markdown = Path(markdown_path).read_text(encoding="utf-8")
-        else:
-            markdown = row["markdown"]
+        markdown = row["markdown"]
         filename = "%s-%s.md" % (case_id, row["revision_id"])
         writer = Storage(self.db_path, initialize=False, read_only=False)
         with writer.transaction() as connection:
