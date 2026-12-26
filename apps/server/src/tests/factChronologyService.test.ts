@@ -308,8 +308,87 @@ async function seedGovernanceCandidate(prefix: string, firstModelOutput?: (block
     maxAttempts: firstModelOutput ? 2 : 1
   });
   assert.equal(result.ok, true, `${result.message || ''} ${JSON.stringify(result.validation || {})}`);
-  return { caseId, documentId: registered.document.id, batch: result.batch!, getModelCalls: () => modelCalls };
+  return { caseId, documentId: registered.document.id, sourcePath, relPath, batch: result.batch!, getModelCalls: () => modelCalls };
 }
+
+test('候选发布失败后重读保留原因和历史文字，不能再复核或跳转', async () => {
+  for (const failure of ['changed', 'render']) {
+    const created = createNewCase({ caseName: `合成候选失败${failure}`, causeOfAction: '买卖合同纠纷' });
+    const caseId = created.profile.caseId;
+    const relPath = '06_待确认收件箱/待人工复核归档/合成输入.pdf';
+    const sourcePath = path.join(created.rootPath, relPath);
+    await makePdf(sourcePath);
+    const { document } = await registerCaseFile(caseId, relPath, { previewOnly: true });
+    const run = runFactChronologyForDocument(caseId, document.id, {
+      parseDocument: (async () => ({
+        pages: [{ pageNumber: 1, text: '补充协议 合成甲' }, { pageNumber: 2, text: '2024年5月25日前 合成乙' }],
+        pageCount: 2, parseMethod: 'mineru_ocr', parseStatus: 'ready'
+      })) as never,
+      classifier: async (messages) => {
+        if (failure === 'changed') {
+          // 模拟登记尚未刷新的原件变动。
+          await makePdf(sourcePath, 3);
+        } else {
+          const batch = getFactChronologyView(caseId).batches[0];
+          const revision = path.join(root, '.litigation_index', 'fact-chronology', caseId,
+            batch.batchFolder, 'work', 'revisions', batch.revisionId);
+          // 用临时同名目录令真实 render 写入报告失败。
+          fs.mkdirSync(path.join(revision, `${batch.batchFolder}-案情大事记.md`));
+        }
+        return buildModelOutput([...new Set(messages[1].content.match(/B\d{6}/g) || [])]);
+      },
+      maxAttempts: 1
+    });
+    await assert.rejects(run, failure === 'changed' ? { code: 'SOURCE_CHANGED', statusCode: 409 } : { statusCode: 500 });
+    const view = getFactChronologyView(caseId);
+    const batch = view.batches[0];
+    assert.equal(view.status, 'failed');
+    assert.equal(batch.status, 'failed');
+    assert.match(batch.error || '', failure === 'changed' ? /原 PDF 摘要发生变化/ : /生成候选事实投影失败/);
+    assert.ok(!batch.error?.includes(root));
+    assert.deepEqual(batch.validation?.errors, []);
+    assert.equal(batch.exportAvailable, false);
+    assert.equal(batch.excerpts?.[0].literal_text, '补充协议');
+    assert.equal(batch.excerpts?.[0].source_citation?.ref, null);
+    assert.equal(batch.excerpts?.[0].source_citation?.document_id, null);
+  }
+});
+
+test('候选引用按本案登记及摘要核实，兼容旧元数据且不覆盖处理中状态', async () => {
+  const { caseId, documentId, sourcePath, relPath, batch } = await seedGovernanceCandidate('合成引用登记');
+  const metaPath = path.join(root, '.litigation_index', 'fact-chronology', caseId,
+    batch.batchFolder, 'work', 'revisions', batch.revisionId, 'workbench-meta.json');
+  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+  const readWith = (changes: Record<string, unknown>) => {
+    fs.writeFileSync(metaPath, JSON.stringify({ ...meta, ...changes }));
+    return getFactChronologyView(caseId).batches[0];
+  };
+  assert.equal(batch.excerpts?.[0].source_citation?.document_id, documentId);
+  assert.equal(readWith({ candidateStatus: 'processing' }).status, 'blocked');
+  const legacy = readWith({ candidateStatus: undefined, sourceDocumentId: undefined });
+  assert.equal(legacy.status, 'ready');
+  assert.equal(legacy.excerpts?.[0].source_citation?.document_id, documentId);
+  const other = await seedGovernanceCandidate('合成另一案');
+  for (const changes of [
+    { sourceDocumentId: '未登记' },
+    { sourceDocumentId: other.documentId, sourceSha256: other.batch.sourceSha256 },
+    { sourceSha256: '0'.repeat(64) }
+  ]) {
+    const citation = readWith(changes).excerpts?.[0].source_citation;
+    assert.equal(citation?.ref, null);
+    assert.equal(citation?.document_id, null);
+    assert.equal(citation?.quote, '补充协议');
+    assert.equal(citation?.page, 1);
+  }
+  await makePdf(sourcePath, 3);
+  const replacement = await registerCaseFile(caseId, relPath, { previewOnly: true });
+  assert.equal(replacement.document.id, documentId);
+  assert.notEqual(replacement.document.sha256, batch.sourceSha256);
+  const history = readWith({ candidateStatus: undefined });
+  assert.equal(history.excerpts?.[0].source_citation?.ref, null);
+  assert.equal(history.excerpts?.[0].source_citation?.document_id, null);
+  assert.equal(history.excerpts?.[0].literal_text, '补充协议');
+});
 
 function allReviewChecklistTrue(): Record<string, boolean> {
   return Object.fromEntries(FACT_CHRONOLOGY_REVIEW_CHECKLIST.map((item) => [item.key, true]));

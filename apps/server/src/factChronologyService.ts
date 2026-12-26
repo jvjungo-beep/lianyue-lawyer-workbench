@@ -82,6 +82,8 @@ interface WorkbenchMeta {
   textLayerReasons: string[];
   workerStatus?: 'succeeded' | 'blocked' | 'failed';
   workerError?: string;
+  candidateStatus?: 'processing' | 'published' | 'failed';
+  candidateError?: string;
   validation?: FactWorkerValidation;
   updatedAt: string;
 }
@@ -331,35 +333,8 @@ export async function runFactChronologyForDocument(
     const materials = readJson<Array<{ material_id?: string; effective_text_digest?: string }>>(path.join(revisionAbs, 'materials.json'), []);
     const materialId = String(materials[0]?.material_id || 'M001');
 
-    await runSkillChecked(
-      'scripts/stage_runner.py',
-      [
-        'import-text', '--case-root', caseDir, '--batch', batchFolder, '--revision', revisionId,
-        '--material', materialId, '--text', ocrTextPath, '--raw-ocr', rawOcrPath
-      ],
-      '导入 PRO 4000 OCR 有效文本失败'
-    );
-    const refreshedMaterials = readJson<Array<{ material_id?: string; effective_text_digest?: string; effective_text?: string; processing_status?: string; verification_ref?: string | null }>>(
-      path.join(revisionAbs, 'materials.json'), []
-    );
-    const material = refreshedMaterials.find((item) => item.material_id === materialId);
-    if (!material?.effective_text_digest || !material.effective_text) {
-      throw new FactChronologyError('OCR 有效文本未写入 skill 来源链', 500);
-    }
-    if (sha256File(sourceAbs) !== sourceShaBefore) {
-      throw new FactChronologyError('OCR 过程中原 PDF 摘要发生变化，已停止且未产出事实', 409, 'SOURCE_CHANGED');
-    }
-    const blocksRaw = readJsonl<Record<string, unknown>>(path.join(revisionAbs, 'blocks.jsonl'));
-    const blocks: FactWorkerBlock[] = blocksRaw.map((block) => ({
-      block_id: String(block.block_id || ''),
-      material_id: String(block.material_id || materialId),
-      locator: String(block.locator || '定位待核'),
-      text: String(block.text || '')
-    })).filter((block) => block.block_id);
-    if (!blocks.length) throw new FactChronologyError('OCR 导入后没有可整理的内容块', 500);
-
     const metaPath = path.join(revisionAbs, 'workbench-meta.json');
-    const baseMeta: WorkbenchMeta = {
+    let meta: WorkbenchMeta = {
       version: 1,
       batchFolder,
       batchId,
@@ -375,59 +350,101 @@ export async function runFactChronologyForDocument(
       textLayerReasons: ['事实提炼强制使用工作台 PRO 4000 OCR，旧文字层不进入事实输入'],
       updatedAt: new Date().toISOString()
     };
-    writeJson(metaPath, baseMeta);
+    // 抽取校验即使通过也不代表候选已经渲染并核实原件。
+    writeJson(metaPath, { ...meta, candidateStatus: 'processing' });
+    try {
+      await runSkillChecked(
+        'scripts/stage_runner.py',
+        [
+          'import-text', '--case-root', caseDir, '--batch', batchFolder, '--revision', revisionId,
+          '--material', materialId, '--text', ocrTextPath, '--raw-ocr', rawOcrPath
+        ],
+        '导入 PRO 4000 OCR 有效文本失败'
+      );
+      const refreshedMaterials = readJson<Array<{ material_id?: string; effective_text_digest?: string; effective_text?: string; processing_status?: string; verification_ref?: string | null }>>(
+        path.join(revisionAbs, 'materials.json'), []
+      );
+      const material = refreshedMaterials.find((item) => item.material_id === materialId);
+      if (!material?.effective_text_digest || !material.effective_text) {
+        throw new FactChronologyError('OCR 有效文本未写入 skill 来源链', 500);
+      }
+      if (!fs.existsSync(sourceAbs) || sha256File(sourceAbs) !== sourceShaBefore) {
+        throw new FactChronologyError('OCR 过程中原 PDF 摘要发生变化，已停止且未产出事实', 409, 'SOURCE_CHANGED');
+      }
+      const blocksRaw = readJsonl<Record<string, unknown>>(path.join(revisionAbs, 'blocks.jsonl'));
+      const blocks: FactWorkerBlock[] = blocksRaw.map((block) => ({
+        block_id: String(block.block_id || ''),
+        material_id: String(block.material_id || materialId),
+        locator: String(block.locator || '定位待核'),
+        text: String(block.text || '')
+      })).filter((block) => block.block_id);
+      if (!blocks.length) throw new FactChronologyError('OCR 导入后没有可整理的内容块', 500);
 
-    deps.onProgress?.('PRO 4000 OCR 完成，正在抽取原文、人物、事实与覆盖账...');
-    const workerResult = await extractFactsForRevision(revisionAbs, blocks, {
-      classifier: modelPreflight.classifier,
-      attempts: deps.maxAttempts ?? 2,
-      materialId,
-      effectiveTextDigest: material.effective_text_digest,
-      onProgress: deps.onProgress
-    });
-    const metaWithWorker: WorkbenchMeta = {
-      ...baseMeta,
-      workerStatus: workerResult.status === 'succeeded' ? 'succeeded' : workerResult.status,
-      workerError: workerResult.status === 'succeeded' ? undefined : (workerResult.message || workerResult.errors.join('；')),
-      validation: workerResult.validation,
-      updatedAt: new Date().toISOString()
-    };
-    writeJson(metaPath, metaWithWorker);
-    if (workerResult.status === 'blocked') {
-      return { ok: false, status: 'blocked', message: workerResult.message || '模型通道不可用，未发起外呼', validation: workerResult.validation as FactChronologyValidationView | undefined };
-    }
-    if (workerResult.status !== 'succeeded') {
-      return {
-        ok: false,
-        status: 'failed',
-        message: workerResult.message || workerResult.errors.join('；') || '事实抽取校验失败',
-        validation: workerResult.validation
+      deps.onProgress?.('PRO 4000 OCR 完成，正在抽取原文、人物、事实与覆盖账...');
+      const workerResult = await extractFactsForRevision(revisionAbs, blocks, {
+        classifier: modelPreflight.classifier,
+        attempts: deps.maxAttempts ?? 2,
+        materialId,
+        effectiveTextDigest: material.effective_text_digest,
+        onProgress: deps.onProgress
+      });
+      meta = {
+        ...meta,
+        workerStatus: workerResult.status,
+        workerError: workerResult.status === 'succeeded' ? undefined : (workerResult.message || workerResult.errors.join('；')),
+        validation: workerResult.validation,
+        updatedAt: new Date().toISOString()
       };
-    }
+      if (workerResult.status !== 'succeeded') writeJson(metaPath, meta);
+      if (workerResult.status === 'blocked') {
+        return { ok: false, status: 'blocked', message: workerResult.message || '模型通道不可用，未发起外呼', validation: workerResult.validation as FactChronologyValidationView | undefined };
+      }
+      if (workerResult.status !== 'succeeded') {
+        return {
+          ok: false,
+          status: 'failed',
+          message: workerResult.message || workerResult.errors.join('；') || '事实抽取校验失败',
+          validation: workerResult.validation
+        };
+      }
 
-    // render 只生成候选报告与确定性 chronology.json，不做语义复核、不封存、不标“已确认”。
-    await runSkillChecked(
-      'scripts/stage_runner.py',
-      ['render', '--case-root', caseDir, '--batch', batchFolder, '--revision', revisionId],
-      '生成候选事实投影失败'
-    );
-    if (!fs.existsSync(path.join(revisionAbs, 'chronology.json'))) {
-      throw new FactChronologyError('事实候选已抽取但未生成 chronology.json', 500);
+      // render 只生成候选报告与确定性 chronology.json，不做语义复核、不封存、不标“已确认”。
+      await runSkillChecked(
+        'scripts/stage_runner.py',
+        ['render', '--case-root', caseDir, '--batch', batchFolder, '--revision', revisionId],
+        '生成候选事实投影失败'
+      );
+      const projection = readJson<{ events?: unknown[] } | null>(path.join(revisionAbs, 'chronology.json'), null);
+      if (!Array.isArray(projection?.events)) {
+        throw new FactChronologyError('事实候选已抽取但未生成有效的 chronology.json', 500);
+      }
+      if (!fs.existsSync(sourceAbs) || sha256File(sourceAbs) !== sourceShaBefore) {
+        throw new FactChronologyError('抽取过程中原 PDF 摘要发生变化，拒绝发布候选', 409, 'SOURCE_CHANGED');
+      }
+      writeJson(metaPath, { ...meta, candidateStatus: 'published', updatedAt: new Date().toISOString() });
+      const batch = normalizeBatchView(caseId, caseDir, batchFolder);
+      if (!batch) throw new FactChronologyError('事实候选已生成但读取失败', 500);
+      return { ok: batch.status === 'ready' || batch.status === 'partial', status: batch.status === 'ready' || batch.status === 'partial' ? batch.status : 'failed', batch, validation: batch.validation, message: batch.error };
+    } catch (error) {
+      // 仅持久化服务端阶段说明，不将 Python 异常栈或本机路径带入批次视图。
+      const candidateError = error instanceof FactChronologyError
+        ? error.message.split('：', 1)[0]
+        : '事实候选处理失败，未完成发布';
+      writeJson(metaPath, { ...meta, candidateStatus: 'failed', candidateError, updatedAt: new Date().toISOString() });
+      throw error;
     }
-    if (sha256File(sourceAbs) !== sourceShaBefore) {
-      throw new FactChronologyError('抽取过程中原 PDF 摘要发生变化，拒绝发布候选', 409, 'SOURCE_CHANGED');
-    }
-    const full = getFactChronologyView(caseId);
-    const batch = full.batches.find((item) => item.batchFolder === batchFolder);
-    if (!batch) throw new FactChronologyError('事实候选已生成但读取失败', 500);
-    return { ok: batch.status === 'ready' || batch.status === 'partial', status: batch.status === 'ready' || batch.status === 'partial' ? batch.status : 'failed', batch, validation: batch.validation, message: batch.error };
   });
 }
 
 function resolveCitationDocumentId(caseId: string, meta: WorkbenchMeta | null): string | undefined {
-  if (meta?.sourceDocumentId) return meta.sourceDocumentId;
-  if (!meta?.sourceSha256) return undefined;
+  if (!meta) return undefined;
   try {
+    if (meta.sourceDocumentId) {
+      const doc = getDocument(meta.sourceDocumentId);
+      if (!doc || doc.caseId !== caseId || (meta.sourceSha256 && doc.sha256 !== meta.sourceSha256)) return undefined;
+      return doc.id;
+    }
+    if (!meta.sourceSha256) return undefined;
     // 兼容 v0.142 旧批次没有 sourceDocumentId：只接受本案 SHA-256 唯一命中的已登记材料。
     const matches = listDocumentsWithSha(caseId, meta.sourceSha256);
     return matches.length === 1 ? matches[0].id : undefined;
@@ -462,15 +479,29 @@ function normalizeBatchView(caseId: string, caseDir: string, batchFolder: string
       }
     : undefined;
 
+  const chronology = readJson<{ events?: FactChronologyEvent[] } | null>(
+    path.join(revisionAbs, 'chronology.json'), null
+  );
   let status: FactChronologyBatchView['status'];
   let error = meta?.workerError;
-  if (meta?.workerStatus === 'blocked') {
+  if (meta?.candidateStatus === 'failed') {
+    status = 'failed';
+    error = meta.candidateError || '事实候选处理失败，未完成发布';
+  } else if (meta?.candidateStatus === 'processing') {
     status = 'blocked';
-  } else if (meta?.workerStatus === 'failed' || (validation?.errors.length || 0) > 0) {
+    error = '事实候选尚未完成渲染与原件核对';
+  } else if (meta?.workerStatus === 'blocked') {
+    status = 'blocked';
+  } else if (meta?.workerStatus === 'failed' || validation?.status === 'failed' || (validation?.errors.length || 0) > 0) {
     status = 'failed';
     if (!error && validation?.errors.length) error = validation.errors.slice(0, 8).join('；');
+  } else if (validation?.status === 'blocked') {
+    status = 'blocked';
+  } else if (meta?.workerStatus === 'succeeded' && !Array.isArray(chronology?.events)) {
+    status = 'failed';
+    error = '事实候选缺少有效的 chronology.json，请核查渲染结果';
   } else if (validation) {
-    status = validation.errors.length ? 'failed' : validation.status === 'partial' ? 'partial' : 'ready';
+    status = validation.status === 'partial' ? 'partial' : 'ready';
   } else if (manifest.finalized) {
     status = manifest.status === 'partial' ? 'partial' : manifest.status === 'blocked' ? 'blocked' : 'ready';
   } else {
@@ -478,14 +509,11 @@ function normalizeBatchView(caseId: string, caseDir: string, batchFolder: string
     error = error || '候选修订尚未完成事实校验';
   }
 
-  const chronology = readJson<{ events?: FactChronologyEvent[] }>(
-    path.join(revisionAbs, 'chronology.json'),
-    { events: [] }
-  );
   const persons = readJson<FactChronologyPerson[]>(path.join(revisionAbs, 'persons.json'), []);
   const facts = readJsonl<FactChronologyFact>(path.join(revisionAbs, 'facts.jsonl'));
   const storedExcerpts = readJsonl<FactChronologyExcerpt>(path.join(revisionAbs, 'excerpts.jsonl'));
-  const sourceDocumentId = resolveCitationDocumentId(caseId, meta);
+  const available = status === 'ready' || status === 'partial';
+  const sourceDocumentId = available ? resolveCitationDocumentId(caseId, meta) : undefined;
   const excerpts: FactChronologyExcerpt[] = storedExcerpts.map((excerpt) => ({
     ...excerpt,
     source_citation: buildFactSourceCitation({
@@ -514,7 +542,7 @@ function normalizeBatchView(caseId: string, caseDir: string, batchFolder: string
     outputCurrent?.revision_id === revisionId &&
     outputCurrent?.revision_digest === publicationDigest
   );
-  const exportAvailable = publicationAligned;
+  const exportAvailable = available && publicationAligned;
   const reviewStatus: FactChronologyBatchView['reviewStatus'] = finalized ? 'finalized' : reviewed ? 'reviewed' : 'pending_lawyer';
 
   return {

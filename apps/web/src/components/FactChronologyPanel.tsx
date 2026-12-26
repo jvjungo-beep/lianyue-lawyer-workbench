@@ -141,10 +141,10 @@ export const FactChronologyPanel: React.FC<Props> = ({ caseId, documents, onNoti
       if (result.ok) onNotify?.('事实候选取证完成，请逐项复核 partial 与来源定位');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      setError(message);
       setRunMessage('');
       // 即使错误响应携带了候选或 blocked 状态，也重新读取服务端真相。
       await load(caseId);
+      setError((loadError) => loadError ? `${message}；刷新失败：${loadError}` : message);
     } finally {
       setRunning(false);
     }
