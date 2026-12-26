@@ -145,6 +145,13 @@ export function collectRetainerFactIssues(request: Partial<RetainerGenerateReque
   if (request.caseType === 'legal_counsel') return issues;
   const caseNoIssue = retainerCaseNoIssue(request.caseNo);
   if (caseNoIssue) issues.push(caseNoIssue);
+  // 公司委托默认全套包含证明。只按向导的名单分隔符识别多人，不从姓名推测主体类型。
+  const includesCertificate = request.documentKinds === undefined ||
+    (Array.isArray(request.documentKinds) && request.documentKinds.includes('legal_rep_certificate'));
+  if (request.caseType === 'civil' && request.partyType === 'organization' && !request.parties?.length &&
+      includesCertificate && text(request.plaintiff).split(/[、;；\n]/).filter((name) => name.trim()).length > 1) {
+    issues.push(issue('parties', '当事人明细', '多位委托方出具法定代表人身份证明，请按委托方名单预填当事人明细，逐人核对主体类型'));
+  }
   if (request.caseType !== 'criminal') return issues;
   const plaintiff = text(request.plaintiff);
   const defendant = text(request.defendant);

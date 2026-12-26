@@ -1018,9 +1018,12 @@ def _verify_output(files: dict, params: dict, expected_names=None, slot_values: 
                     errors.append(
                         f"{name}: 渲染后缺少必需槽位 {slot} 的内容（模板可能已漏掉该槽位，不得静默出件）"
                     )
-        if "合同" in name and params["plaintiff"] not in text:
+        # 逐家证明的文件名含单位名称，其中的“合同”不是文种。
+        kind = _kind_for_output_name(profile, name)
+        if (kind in {"civil_contract", "civil_contract_org", "criminal_contract", "legal_counsel_contract"}
+                and params["plaintiff"] not in text):
             errors.append(f"{name}: 缺少委托方 {params['plaintiff']}")
-        if params["case_type"] == "criminal" and "刑事辩护委托合同" in name:
+        if kind == "criminal_contract":
             if params["defendant"] not in text or params["crime"].rstrip("罪") not in text:
                 errors.append(f"{name}: 缺少当事人或罪名")
     return errors
@@ -1591,6 +1594,14 @@ def _params_from_intake(intake: dict, output_base, options=None) -> tuple:
     return params, bool(intake.get("case_folder"))
 
 
+def validate_certificate_parties(params: dict) -> None:
+    """只在本批出具证明时检查名单，避免把未分列的多位委托方写进同一份证明。"""
+    if not params.get("parties"):
+        names = re.split(r"[、;；\n]", str(params.get("plaintiff") or ""))
+        if sum(bool(name.strip()) for name in names) > 1:
+            raise ValidationError("多位委托方出具法定代表人身份证明，请填写当事人明细并逐人核对主体类型")
+
+
 def certificate_outputs(base_name: str, organizations: list):
     """两版共用逐组织证明的事实和批内命名，截短名称不得覆盖另一份证明。"""
     used = set()
@@ -1622,6 +1633,7 @@ def _output_plan(profile: str, templates: list, params: dict) -> list:
         if kind != "legal_rep_certificate" or not org_parties:
             plan.append((template, base_name, {}, kind))
             continue
+        validate_certificate_parties(params)
         for output_name, fields in certificate_outputs(base_name, org_parties):
             overrides = {"{{" + key + "}}": value for key, value in fields.items()}
             plan.append((template, output_name, overrides, kind))

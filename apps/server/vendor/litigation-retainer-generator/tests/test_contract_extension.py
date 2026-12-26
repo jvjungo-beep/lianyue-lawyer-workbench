@@ -227,6 +227,16 @@ class MultiPartyTests(unittest.TestCase):
 
 
 class MixedSubjectTests(unittest.TestCase):
+    def test_joined_organization_names_require_details_only_for_certificates(self):
+        with tempfile.TemporaryDirectory() as td:
+            params = civil_params(output_base=td, party_type="organization", plaintiff="合成甲公司、合成乙公司")
+            result = g.generate_documents(params)
+            self.assertFalse(result["success"])
+            self.assertIn("逐人", result["errors"][0])
+            self.assertFalse(list(Path(td).rglob("*.docx")))
+            letter = g.generate_documents(params, document_kinds=["law_firm_letter"])
+            self.assertTrue(letter["success"], letter["errors"])
+
     def test_same_prefix_certificates_preserve_each_organization_in_both_orders(self):
         parties = [
             {"name": "合成组织" * 8 + tag, "party_type": "organization",

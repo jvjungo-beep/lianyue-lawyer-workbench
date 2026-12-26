@@ -448,6 +448,8 @@ def generate_342(inp, out_dir):
     for pid in proc_ids:
         if pid not in proc_map:
             fail('未知程序性文书模板：' + str(pid))
+    if any(entry['kind'] == 'legal_rep_certificate' for entry in selected):
+        legacy.validate_certificate_parties(inp)
     if any(entry['kind'] == 'meeting_letter' for entry in selected) and legacy._is_placeholder(norm['input']['detention']):
         norm['pending_items'].append('补充监管场所后再出具会见信正式签署版')
     out_dir.mkdir(parents=True, exist_ok=True)

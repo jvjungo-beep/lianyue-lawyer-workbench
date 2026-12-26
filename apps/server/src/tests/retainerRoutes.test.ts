@@ -121,6 +121,43 @@ test('按选中顺序核对预期姓名，名册改名或顺序错误不出件�
   assert.equal(ctx.records().length, 2);
 });
 
+test('两版仅在出具法定代表人身份证明时要求多位委托方逐人核对，保留单家和仅出所函', async () => {
+  const plaintiff = '合成合同管理公司、合成乙公司';
+  const parties = plaintiff.split('、').map((name, i) => ({
+    name, partyType: 'organization', legalRep: '合成代表' + i, creditCode: 'TEST-' + i
+  }));
+  for (const contentVersion of ['legacy', '342']) {
+    const ctx = fixture();
+    const payload = {
+      ...letter, contentVersion, partyType: 'organization', plaintiff, legalRep: '全局代表',
+      feeType: 'fixed', feeAmount: '1000', documentKinds: ['legal_rep_certificate']
+    };
+    for (const input of [payload, { ...payload, documentKinds: undefined, parties: [], plaintiff: plaintiff.replace('、', '；') }]) {
+      const check = await ctx.validate(input);
+      assert.equal(check.json().issues[0]?.field, 'parties', check.body);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 400, result.body);
+      assert.equal(result.json().fieldPaths[0].field, 'parties');
+    }
+    ctx.untouched();
+    for (const input of [{ ...payload, plaintiff: parties[0].name }, { ...payload, documentKinds: ['law_firm_letter'] }]) {
+      assert.equal((await ctx.validate(input)).json().ok, true);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 200, result.body);
+      assert.deepEqual(result.json().files.map((file: { kind: string }) => file.kind), input.documentKinds);
+    }
+    const split = await ctx.generate({ ...payload, parties });
+    assert.equal(split.statusCode, 200, split.body);
+    const { files } = split.json();
+    assert.equal(files.length, parties.length);
+    for (const [i, party] of parties.entries()) {
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, files[i].relPath) });
+      assert.ok(doc.value.includes(party.name) && doc.value.includes(party.legalRep) && doc.value.includes(party.creditCode));
+      assert.ok(!doc.value.includes('全局代表') && !doc.value.includes(parties[1 - i].name));
+    }
+  }
+});
+
 test('所函只在案号缺省时回退档案，错误类型不替换，显式和档案全角案号均保留原文', async () => {
   const stored = '（２０２６）粤０３０５民初１２３４号';
   const supplied = '（２０２６）粤０３０５民初００１７号';

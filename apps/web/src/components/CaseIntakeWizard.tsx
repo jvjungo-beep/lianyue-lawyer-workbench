@@ -307,10 +307,11 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   // 已建案的空案号也代表最新资料，不能在重试时回退到建案表单。
   const caseNoValue = created ? created.profile.caseNumber : form.caseNumber;
   // 请求字段与单测共用同一个组装函数，避免界面显示与真正提交的内容不一致。
+  const declaredClientNames = parseIntakePartyNames(form.ourPartyName);
   const partyCompose = composeRetainerPartyFields({
     caseType: generationCaseType ?? 'legal_counsel',
     drafts: partyDrafts,
-    declaredClientNames: parseIntakePartyNames(form.ourPartyName),
+    declaredClientNames,
     declaredPartyType: form.partyType,
     caseNumber: caseNoValue,
     legacyClientIdNo: form.clientIdNo,
@@ -322,6 +323,8 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   const civilPartyFacts = generationCaseType === 'civil' ? partyFacts : [];
   const criminalFallback = { clientIdNo: partyCompose.clientIdNo, clientRelationship: partyCompose.clientRelationship };
   const effectivePartyType: IntakePartyType = partyCompose.partyType ?? form.partyType;
+  const needsCertificateDetails = generationCaseType === 'civil' && !letterOnly &&
+    effectivePartyType === 'organization' && declaredClientNames.length > 1;
   const templateGroupLabel = generationCaseType === 'legal_counsel' ? '常年法律顾问' : generationCaseType === 'criminal' ? '刑事' : effectivePartyType === 'organization' ? '公司委托' : effectivePartyType === 'individual' ? '个人委托' : '待选主体类型';
   const feeModeLabel = generationCaseType === 'civil' ? (form.feeType === 'semi-risk' ? '半风险收费' : form.feeType === 'pure-risk' ? '全风险收费' : '固定收费') : '固定收费';
 
@@ -975,8 +978,10 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
             {partyDetailsActive && <div className="rounded-lg border border-slate-200 p-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <div className="font-semibold text-slate-800">当事人明细（可选，逐人结构化）</div>
-                  <div className="mt-1 text-[11px] text-slate-500">{generationCaseType === 'civil' ? '填写后按逐人事实提交 parties 与案件真实案号：每人各自的主体类型、证件/信用代码、法定代表人与关系；不填则沿用上方委托方名单（旧行为）。' : '刑事委托只接收一位签约方。未直接填写的证件号和关系，仅从姓名与签约方唯一匹配的自然人明细补填。'}</div>
+                  <div className="font-semibold text-slate-800">当事人明细{needsCertificateDetails ? '（必填）' : '（可选，逐人结构化）'}</div>
+                  <div className="mt-1 text-[11px] text-slate-500">{needsCertificateDetails
+                    ? '请逐人核对主体类型，系统将为每家组织分别出具法定代表人身份证明。'
+                    : generationCaseType === 'civil' ? '可逐人填写主体类型、证件或信用代码、法定代表人与关系。不填时沿用上方委托方名单。' : '刑事委托只接收一位签约方。未直接填写的证件号和关系，仅从姓名与签约方唯一匹配的自然人明细补填。'}</div>
                 </div>
                 <div className="flex gap-2">
                   {!filledPartyDrafts(partyDrafts).length && <button type="button" onClick={prefillPartyDrafts} className={buttonCls}>按委托方名单预填</button>}
@@ -985,7 +990,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
                 </div>
               </div>
               {partyDrafts.length === 0
-                ? <div className="mt-2 rounded bg-slate-50 p-2 text-[11px] text-slate-500">未填写明细：按单一委托方名单生成，提交时不传 parties（与旧版一致）。</div>
+                ? <div className="mt-2 rounded bg-slate-50 p-2 text-[11px] text-slate-500">{needsCertificateDetails ? '请点击“按委托方名单预填”，再逐人选择主体类型。' : '未填写当事人明细。'}</div>
                 : <div className="mt-2 space-y-2">{partyDrafts.map(renderPartyDraft)}</div>}
               {partyDraftNotice && <div className="mt-2 text-[11px] text-emerald-700">{partyDraftNotice}</div>}
               {partyErrors.length > 0 && <div className="mt-2 rounded border border-red-200 bg-red-50 p-2 text-red-700"><div className="font-medium">当事人明细需修正后才能生成：</div><ul className="mt-1 list-disc pl-4">{partyErrors.map((error) => <li key={error}>{error}</li>)}</ul></div>}
