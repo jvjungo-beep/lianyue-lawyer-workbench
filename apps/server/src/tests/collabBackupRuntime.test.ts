@@ -99,8 +99,8 @@ test('客户版固定计划导出同号复用 Word/JPG，不重复生成', async
   const renderer = async ({ outputPath }: { outputPath: string }) => {
     fs.writeFileSync(outputPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
   };
-  const first = await executeClientExport({ caseId, planId: plan.planId, operationId: 'runtime-client-export', timelineRenderer: renderer });
-  const second = await executeClientExport({ caseId, planId: plan.planId, operationId: 'runtime-client-export', timelineRenderer: renderer });
+  const first = await executeClientExport({ caseId, planId: plan.planId, operationId: 'runtime-client-export', confirmedManifestDigest: plan.manifestDigest, timelineRenderer: renderer });
+  const second = await executeClientExport({ caseId, planId: plan.planId, operationId: 'runtime-client-export', confirmedManifestDigest: plan.manifestDigest, timelineRenderer: renderer });
   assert.equal(second.wordDocument.id, first.wordDocument.id);
   assert.equal(second.timelineDocument?.id, first.timelineDocument?.id);
   const target = path.join(rootPath, WORK_LOG_EXPORT_FOLDER);

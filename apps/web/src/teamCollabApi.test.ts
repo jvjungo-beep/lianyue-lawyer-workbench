@@ -113,14 +113,14 @@ test('客户版先取 plan，备份创建/查询和本机验包接口不集中�
     return { wordDocument: { id: 'doc-a' }, timelineDocument: null, entryCount: 1 };
   }, async () => {
     await api.createLogExportPreview({ scope: 'private', purpose: 'client_report', caseIds: ['case-a'], destinationId: 'dest-a' });
-    await api.exportCaseWorkLogs('case-a', { operationId: 'export-op', planId: 'plan-a' });
+    await api.exportCaseWorkLogs('case-a', { operationId: 'export-op', planId: 'plan-a', confirmedManifestDigest: 'digest-a' });
     await api.createLogBackup({ operationId: 'backup-op', planId: 'plan-a', scope: 'private', caseIds: ['case-a'], destinationId: 'dest-a', password: 'recovery-password' });
     await api.getLogBackup('job/a');
     await api.verifyLogBackup({ approved: true, filePath: '/private/backup-a.lhb', password: 'not-uploaded-content' });
   });
   assert.equal(seen[0].url, '/api/team-collab/log-export-preview');
   assert.equal(seen[1].url, '/api/cases/case-a/logs/export');
-  assert.deepEqual(seen[1].body, { operationId: 'export-op', planId: 'plan-a' });
+  assert.deepEqual(seen[1].body, { operationId: 'export-op', planId: 'plan-a', confirmedManifestDigest: 'digest-a' });
   assert.equal(seen[2].url, '/api/team-collab/log-backups');
   assert.deepEqual(seen[2].body, { operationId: 'backup-op', planId: 'plan-a', scope: 'private', caseIds: ['case-a'], destinationId: 'dest-a', password: 'recovery-password' });
   assert.equal(seen[3].url, '/api/team-collab/log-backups/job%2Fa');
@@ -130,14 +130,12 @@ test('客户版先取 plan，备份创建/查询和本机验包接口不集中�
   assert.ok(!(seen[4].body instanceof FormData));
 });
 
-test('旧导出与旧删除调用仍兼容，新接口错误原样由 ApiError 暴露', async () => {
+test('旧删除调用仍兼容，导出不允许无计划调用，新接口错误原样由 ApiError 暴露', async () => {
   const seen = await withFetch(() => ({ id: 'log-a', caseId: 'case-a', deleted: true }), async () => {
     await api.deleteCaseLog('case-a', 'log-a');
-    await api.exportCaseWorkLogs('case-a');
   });
   assert.deepEqual(seen[0].body, {});
-  assert.equal(seen[1].body, undefined);
-  assert.equal(seen[1].method, 'POST');
+  assert.equal(seen[0].method, 'DELETE');
 
   const original = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({ code: 'REVISION_CONFLICT', error: '版本冲突' }), { status: 409 });

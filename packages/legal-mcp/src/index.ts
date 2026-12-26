@@ -203,18 +203,42 @@ if (process.env.LITIGATION_MCP_READ_ONLY !== '1') {
     }
   );
 
+  const previewClientWorkLogs = async (caseId?: string) => {
+    const cid = resolveCaseId(caseId);
+    const data = await callLocalApi('/api/team-collab/log-export-preview', {
+      method: 'POST',
+      body: JSON.stringify({
+        scope: 'private',
+        purpose: 'client_report',
+        caseIds: [cid],
+        destinationId: `case-client-report:${cid}`
+      })
+    });
+    return { ...data, needsUserConfirmation: true, notice: '以上为实际对客清单预览，尚未生成文件；请律师在工作台日志页逐条核对并确认后生成，AI 不得代为确认。' };
+  };
+
   server.tool(
     'export_case_work_logs',
-    '将当前案件已经保存的业务工作日志导出为客户版 Word 两列表格和带连越标识的 JPG 时间轴；不包含作者、OCR、AI 或文件操作记录',
+    '预览当前案件客户版工作日志的实际对客清单（案名案号、日期范围、逐条文本、排除项与疑似重复项）。只做安全预览，不直接生成文件；需律师在工作台确认后生成',
     {
       caseId: z.string().optional().describe('案件ID，默认使用当前打开的案件')
     },
     async ({ caseId }) => {
-      const cid = resolveCaseId(caseId);
-      const data = await callLocalApi(`/api/cases/${encodeURIComponent(cid)}/logs/export`, {
-        method: 'POST',
-        body: JSON.stringify({})
-      });
+      const data = await previewClientWorkLogs(caseId);
+      return {
+        content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
+      };
+    }
+  );
+
+  server.tool(
+    'preview_case_work_logs',
+    '预览客户版工作日志实际清单（案名案号、日期范围、逐条对客文本、排除项与疑似重复项），不生成文件',
+    {
+      caseId: z.string().optional().describe('案件ID，默认使用当前打开的案件')
+    },
+    async ({ caseId }) => {
+      const data = await previewClientWorkLogs(caseId);
       return {
         content: [{ type: 'text', text: JSON.stringify(data, null, 2) }]
       };

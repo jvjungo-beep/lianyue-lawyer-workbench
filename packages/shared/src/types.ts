@@ -565,6 +565,16 @@ export interface CaseWorkLogExportResult {
   timelineDocument: CaseDocument | null;
   entryCount: number;
   warning: string | null;
+  planId?: string;
+  operationId?: string;
+  state?: 'committed' | 'partial';
+  /** 预览、Word、JPG、登记分列回执。 */
+  steps?: {
+    preview?: { state: string; planId?: string };
+    word?: { state: string; docId?: string };
+    jpg?: { state: string; docId?: string; message?: string };
+    registration?: { state: string; docIds?: string[] };
+  };
 }
 
 export type TaskRunStatus = 'queued' | 'running' | 'waiting_approval' | 'done' | 'failed' | 'cancelled';

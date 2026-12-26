@@ -84,7 +84,7 @@ import {
 } from '../modules/teamCollab/logBackupRuntime.js';
 import { convertDeadlineToRemoteLog } from '../modules/teamCollab/crossSystemService.js';
 import { confirmLogDeletion } from '../modules/teamCollab/logDeleteService.js';
-import { createClientExportPlan, executeClientExport } from '../modules/teamCollab/clientExportService.js';
+import { createClientExportPlan, executeClientExport, retryClientExportTimeline } from '../modules/teamCollab/clientExportService.js';
 import { assignRemoteDailyCaseLog } from '../modules/teamCollab/remoteDailyService.js';
 import { establishLocalLogBaseline } from '../modules/teamCollab/localBaselineService.js';
 
@@ -266,26 +266,49 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
       }
     }
   );
-  app.post<{ Params: { caseId: string }; Body: { operationId?: string; planId?: string } }>(
+  app.post<{
+    Params: { caseId: string };
+    Body: { operationId?: string; planId?: string; confirmedManifestDigest?: string };
+  }>(
     '/api/cases/:caseId/logs/export',
     async (req, reply) => {
       const caseRow = getCaseRow(req.params.caseId);
       if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
       return writeCaseLogs(reply, async () => {
-        const planned = Boolean(req.body?.operationId || req.body?.planId);
-        if (planned && (!req.body?.operationId || !req.body?.planId)) {
-          throw new RemoteCollabError('计划导出必须同时携带 operationId 和 planId', 400, 'EXPORT_PLAN_REQUIRED');
+        // 任何模式都必须先预览并按已确认清单生成；旧的无计划直出路径一律拒绝。
+        if (!req.body?.operationId || !req.body?.planId || !req.body?.confirmedManifestDigest) {
+          throw new RemoteCollabError('客户版导出必须先预览实际清单，并携带 operationId、planId 与已确认清单', 400, 'EXPORT_PLAN_REQUIRED');
         }
-        if (collabMode() === 'remote' && !planned) {
-          throw new RemoteCollabError('远程客户导出必须先预览固定快照', 409, 'CLIENT_UPGRADE_REQUIRED');
-        }
-        const result = planned
-          ? await executeClientExport({ caseId: req.params.caseId, operationId: req.body.operationId!, planId: req.body.planId! })
-          : await exportCaseWorkLogs({
-            caseId: req.params.caseId, caseName: caseRow.profile.caseName, rootPath: caseRow.rootPath
-          });
+        const result = await executeClientExport({
+          caseId: req.params.caseId,
+          operationId: req.body.operationId,
+          planId: req.body.planId,
+          confirmedManifestDigest: req.body.confirmedManifestDigest
+        });
         for (const document of [result.wordDocument, result.timelineDocument]) {
           if (document) caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: document.id });
+        }
+        return result;
+      });
+    }
+  );
+  // 单独补生成时间轴：只补 JPG，不重新生成第二份 Word；原计划过期或内容变化即停止。
+  app.post<{ Params: { caseId: string }; Body: { operationId?: string; planId?: string } }>(
+    '/api/cases/:caseId/logs/export/timeline',
+    async (req, reply) => {
+      const caseRow = getCaseRow(req.params.caseId);
+      if (!caseRow) return reply.code(404).send({ error: '案件不存在' });
+      return writeCaseLogs(reply, async () => {
+        if (!req.body?.operationId || !req.body?.planId) {
+          throw new RemoteCollabError('补生成时间轴必须携带原 operationId 与 planId', 400, 'EXPORT_PLAN_REQUIRED');
+        }
+        const result = await retryClientExportTimeline({
+          caseId: req.params.caseId,
+          operationId: req.body.operationId,
+          planId: req.body.planId
+        });
+        if (result.timelineDocument) {
+          caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: result.timelineDocument.id });
         }
         return result;
       });

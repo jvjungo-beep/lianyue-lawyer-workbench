@@ -48,6 +48,7 @@ export interface CaseLogDeleteInput {
 export interface CaseLogExportInput {
   operationId: string;
   planId: string;
+  confirmedManifestDigest: string;
 }
 
 export type CaseLogUpdateResult =
@@ -172,9 +173,12 @@ export const teamCollabApi = {
     req<{ ok: boolean; deletedDeadlineIds: string[]; deletedLogIds: string[] }>(
       `/api/cases/${encodeURIComponent(caseId)}/todos-logs/delete`, jsonRequest('POST', payload)
     ),
-  /** 旧调用仍可零参数；新 UI 必须先 preview，再携带 operationId + planId。 */
-  exportCaseWorkLogs: (caseId: string, input?: CaseLogExportInput) =>
-    req<CaseWorkLogExportResult>(`/api/cases/${encodeURIComponent(caseId)}/logs/export`, input ? jsonRequest('POST', input) : { method: 'POST' }),
+  /** 客户版导出必须先 preview，再携带 operationId、planId 与已确认清单摘要；无计划请求不再产文件。 */
+  exportCaseWorkLogs: (caseId: string, input: CaseLogExportInput) =>
+    req<CaseWorkLogExportResult>(`/api/cases/${encodeURIComponent(caseId)}/logs/export`, jsonRequest('POST', input)),
+  /** 只补生成时间轴 JPG：复用原计划快照与原 Word，不生成第二份 Word。 */
+  retryClientExportTimeline: (caseId: string, input: { operationId: string; planId: string }) =>
+    req<CaseWorkLogExportResult>(`/api/cases/${encodeURIComponent(caseId)}/logs/export/timeline`, jsonRequest('POST', input)),
   getDailyCaseLogs: (date?: string) => req<{ logs: CaseLogEntry[]; pending: DailyCaseLogBatch[] }>(
     date ? `/api/case-logs/daily?date=${encodeURIComponent(date)}` : '/api/case-logs/daily'
   ),

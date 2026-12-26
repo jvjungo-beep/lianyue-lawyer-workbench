@@ -1256,13 +1256,17 @@ export const App: React.FC = () => {
         return;
       }
       if (route.action === 'work-log-export') {
-        const result = await api.exportCaseWorkLogs(caseId);
-        const docsRes = await api.listDocuments(caseId);
+        // 自然语言导出只做预览：必须由律师在日志页核对实际清单后确认生成，禁止 AI 自行批准。
+        const collabStatus = await api.getCollabStatus().catch(() => null);
+        const plan = await api.createLogExportPreview({
+          scope: collabStatus?.mode === 'remote' ? 'team' : 'private',
+          purpose: 'client_report',
+          caseIds: [caseId],
+          destinationId: `case-client-report:${caseId}`
+        });
         if (!request.isCurrent()) return;
-        setDocuments(docsRes.documents);
         selectCaseTab('logs');
-        handleJumpCitation(result.wordDocument.id, 1);
-        notify(result.warning || `已导出 ${result.entryCount} 条工作记录，Word 和 JPG 已保存到本案「客户工作日志」目录`);
+        notify(`已生成客户版预览：${plan.caseName || currentProfile?.caseName || '当前案件'} ${plan.caseNumber || ''} · 共 ${plan.entryCount} 条（${plan.dateRange ? `${plan.dateRange.from} 至 ${plan.dateRange.to}` : '无日期'}）。请在日志页核对逐条实际内容后确认生成，尚未生成或发送任何文件。`);
         return;
       }
       if (route.action === 'evidence-list') {

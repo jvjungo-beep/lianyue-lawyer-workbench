@@ -224,6 +224,15 @@ export interface LogExportPreview {
   estimatedBytes: number;
   exclusions: Array<{ code: string; count: number; message: string }>;
   manifestDigest: string;
+  /** 客户版预览逐项展示：案名案号、来源、日期范围、逐条实际对客文本、疑似重复项与格式。 */
+  caseName?: string;
+  caseNumber?: string;
+  source?: 'local' | 'remote';
+  dateRange?: { from: string; to: string } | null;
+  formats?: string[];
+  shareScopeLabel?: string;
+  entries?: Array<{ logId: string; date: string; content: string }>;
+  suspectedDuplicates?: Array<{ date: string; logIds: string[]; message: string }>;
 }
 
 export type LogBackupJobState = 'queued' | 'running' | 'verifying' | 'verified' | 'failed';

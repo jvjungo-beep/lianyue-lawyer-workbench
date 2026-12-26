@@ -1,0 +1,171 @@
+/**
+ * 改进项 08：客户版必须预览实际清单，生成与发送分开，Word/JPG/登记分列回执。
+ * 覆盖 08-A（预览逐条清单且不含内部字段）、08-B（无计划/清单变化/跨案/目录变化拒绝）、
+ * 08-C（Word 成功 JPG 失败后单独补时间轴，不重复生成 Word，过期停止）。
+ */
+import test, { after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { unzipSync } from 'fflate';
+import { removeTempDir } from './helpers/winCompat.js';
+
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'client-export-manifest-'));
+process.env.CASE_STORAGE_ROOT = path.join(sandbox, 'storage');
+process.env.COLLAB_MODE = 'local';
+
+const { runtimeConfig } = await import('../config.js');
+const { closeDb, getDb } = await import('../db.js');
+const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const { createLawyer } = await import('../lawyerService.js');
+const { addCaseLog } = await import('../caseLogService.js');
+const {
+  createClientExportPlan,
+  executeClientExport,
+  retryClientExportTimeline
+} = await import('../modules/teamCollab/clientExportService.js');
+const { WORK_LOG_EXPORT_FOLDER } = await import('../caseLogExporter.js');
+
+let caseId = '';
+let rootPath = '';
+let lawyerId = '';
+
+beforeEach(async () => {
+  await closeAllCaseWatchers();
+  closeDb();
+  runtimeConfig.caseStorageRoot = fs.mkdtempSync(path.join(sandbox, 'fixture-'));
+  fs.mkdirSync(runtimeConfig.caseStorageRoot, { recursive: true });
+  getDb();
+  lawyerId = createLawyer({ name: '内部署名律师', phone: '', title: '律师', isDefault: true }).id;
+  const created = createNewCase({ caseName: '甲案客户汇报合成', caseNumber: '（2026）合成2001号' });
+  caseId = created.profile.caseId;
+  rootPath = created.rootPath;
+  addCaseLog(caseId, { date: '2026-12-20', content: '提交起诉材料并完成立案。', operationId: 'export-log-1', authorId: lawyerId });
+  addCaseLog(caseId, { date: '2026-12-21', content: '与对方代理人核对付款金额。', operationId: 'export-log-2', authorId: lawyerId });
+  addCaseLog(caseId, { date: '2026-12-21', content: '与对方代理人核对付款金额。', operationId: 'export-log-3', authorId: lawyerId });
+});
+
+after(async () => {
+  await closeAllCaseWatchers();
+  closeDb();
+  await removeTempDir(sandbox);
+});
+
+const rendererOk = async ({ outputPath, entries }: { outputPath: string; entries: Array<{ workDate: string; content: string }> }) => {
+  assert.ok(entries.length > 0);
+  fs.writeFileSync(outputPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+};
+
+test('08-A 预览展示案名案号、来源、日期范围、逐条实际对客文本、排除项与疑似重复项', async () => {
+  const plan = await createClientExportPlan({ caseId, scope: 'private', destinationId: `case-client-report:${caseId}` });
+  assert.equal(plan.caseName, '甲案客户汇报合成');
+  assert.equal(plan.caseNumber, '（2026）合成2001号');
+  assert.equal(plan.source, 'local');
+  assert.deepEqual(plan.dateRange, { from: '2026-12-20', to: '2026-12-21' });
+  assert.deepEqual(plan.formats, ['docx', 'jpg']);
+  assert.equal(plan.entries?.length, 3);
+  assert.ok(plan.entries?.every((entry) => entry.date && entry.content && entry.logId));
+  assert.ok(plan.entries?.every((entry) => !('authorName' in entry) && !('authorId' in entry)), '预览清单不含署名等内部字段');
+  assert.ok(plan.shareScopeLabel && plan.destinationLabel);
+  assert.equal(plan.suspectedDuplicates?.length, 1, '同日同内容疑似重复需提示');
+  assert.equal(plan.suspectedDuplicates?.[0].logIds.length, 2);
+  assert.ok(plan.exclusions.some((item) => item.code === 'private_scope'));
+});
+
+test('08-B 无确认清单、清单变化、跨案计划与目录变化均拒绝且不产文件', async () => {
+  const plan = await createClientExportPlan({ caseId, scope: 'private', destinationId: `case-client-report:${caseId}` });
+  const target = path.join(rootPath, WORK_LOG_EXPORT_FOLDER);
+
+  await assert.rejects(
+    () => executeClientExport({ caseId, planId: plan.planId, operationId: 'op-no-confirm', timelineRenderer: rendererOk }),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 400 && error.code === 'EXPORT_MANIFEST_REQUIRED'
+  );
+  await assert.rejects(
+    () => executeClientExport({ caseId, planId: plan.planId, operationId: 'op-bad-digest', confirmedManifestDigest: 'wrong', timelineRenderer: rendererOk }),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'EXPORT_MANIFEST_CHANGED'
+  );
+  assert.equal(fs.existsSync(target), false, '拒绝路径不得产文件');
+
+  // 跨案计划。
+  const other = createNewCase({ caseName: '乙案其他案件' });
+  await assert.rejects(
+    () => executeClientExport({ caseId: other.profile.caseId, planId: plan.planId, operationId: 'op-cross', confirmedManifestDigest: plan.manifestDigest, timelineRenderer: rendererOk }),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'EXPORT_SCOPE_CHANGED'
+  );
+
+  // 预览后日志内容变化：旧计划停止，不能混用新版。
+  addCaseLog(caseId, { date: '2026-12-22', content: '新增工作内容。', operationId: 'export-log-new', authorId: lawyerId });
+  await assert.rejects(
+    () => executeClientExport({ caseId, planId: plan.planId, operationId: 'op-stale', confirmedManifestDigest: plan.manifestDigest, timelineRenderer: rendererOk }),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'EXPORT_SNAPSHOT_CHANGED'
+  );
+
+  // 目录或挂载变化。
+  const fresh = await createClientExportPlan({ caseId, scope: 'private', destinationId: `case-client-report:${caseId}` });
+  fs.renameSync(rootPath, `${rootPath}-moved`);
+  await assert.rejects(
+    () => executeClientExport({ caseId, planId: fresh.planId, operationId: 'op-moved', confirmedManifestDigest: fresh.manifestDigest, timelineRenderer: rendererOk }),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'EXPORT_DESTINATION_CHANGED'
+  );
+});
+
+test('08-C Word 成功 JPG 失败后单独补时间轴，Word 只有一份且过期计划停止', async () => {
+  const plan = await createClientExportPlan({ caseId, scope: 'private', destinationId: `case-client-report:${caseId}` });
+  const failingJpg = async () => { throw new Error('模拟时间轴渲染失败'); };
+  const first = await executeClientExport({
+    caseId, planId: plan.planId, operationId: 'op-word-ok-jpg-fail',
+    confirmedManifestDigest: plan.manifestDigest, timelineRenderer: failingJpg
+  });
+  assert.equal(first.wordDocument.id.length > 0, true);
+  assert.equal(first.timelineDocument, null);
+  assert.match(first.warning || '', /Word 已生成/);
+  assert.equal(first.state, 'partial');
+  assert.equal(first.steps?.word?.state, 'committed');
+  assert.equal(first.steps?.jpg?.state, 'not_applied');
+  const target = path.join(rootPath, WORK_LOG_EXPORT_FOLDER);
+  assert.equal(fs.readdirSync(target).filter((name) => name.endsWith('.docx')).length, 1);
+  assert.equal(fs.readdirSync(target).filter((name) => name.endsWith('.jpg')).length, 0);
+
+  // 回读实际 Word：包含对客文本，不含署名等内部字段。
+  const docx = unzipSync(fs.readFileSync(path.join(target, first.wordDocument.fileName)));
+  const xml = Buffer.from(docx['word/document.xml']).toString('utf8');
+  assert.match(xml, /提交起诉材料并完成立案/);
+  assert.match(xml, /与对方代理人核对付款金额/);
+  assert.doesNotMatch(xml, /内部署名律师/);
+
+  // 单独补时间轴：复用同一快照与原 Word，不生成第二份 Word。
+  const retried = await retryClientExportTimeline({
+    caseId, planId: plan.planId, operationId: 'op-word-ok-jpg-fail', timelineRenderer: rendererOk
+  });
+  assert.equal(retried.wordDocument.id, first.wordDocument.id, 'Word 摘要与原件未变');
+  assert.ok(retried.timelineDocument);
+  assert.equal(retried.steps?.jpg?.state, 'committed');
+  assert.equal(fs.readdirSync(target).filter((name) => name.endsWith('.docx')).length, 1, '只有一份 Word');
+  assert.equal(fs.readdirSync(target).filter((name) => name.endsWith('.jpg')).length, 1);
+
+  // 再次补图：已有 JPG 直接返回，不重复生成。
+  const again = await retryClientExportTimeline({
+    caseId, planId: plan.planId, operationId: 'op-word-ok-jpg-fail', timelineRenderer: rendererOk
+  });
+  assert.equal(again.timelineDocument?.id, retried.timelineDocument?.id);
+
+  // 计划过期：补图停止，不复用新版数据。
+  const plan2 = await createClientExportPlan({ caseId, scope: 'private', destinationId: `case-client-report:${caseId}` });
+  const failed2 = await executeClientExport({
+    caseId, planId: plan2.planId, operationId: 'op-expired-timeline',
+    confirmedManifestDigest: plan2.manifestDigest, timelineRenderer: failingJpg
+  });
+  assert.equal(failed2.timelineDocument, null);
+  getDb().prepare("UPDATE collab_jobs SET plan_json=? WHERE job_id=?")
+    .run(JSON.stringify({ ...JSON.parse((getDb().prepare('SELECT plan_json FROM collab_jobs WHERE job_id=?').get(plan2.planId) as { plan_json: string }).plan_json), expiresAt: new Date(Date.now() - 1000).toISOString() }), plan2.planId);
+  await assert.rejects(
+    () => retryClientExportTimeline({ caseId, planId: plan2.planId, operationId: 'op-expired-timeline', timelineRenderer: rendererOk }),
+    /过期/
+  );
+
+  // 旧的无计划直出接口已关闭：路由层要求 operationId/planId/confirmedManifestDigest。
+  const routeSource = fs.readFileSync(new URL('../routes/teamCollab.ts', import.meta.url), 'utf8');
+  assert.match(routeSource, /EXPORT_PLAN_REQUIRED/);
+  assert.doesNotMatch(routeSource, /: await exportCaseWorkLogs\(\{/);
+});

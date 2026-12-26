@@ -8,15 +8,22 @@ if (!caseId) {
 }
 
 const base = (process.env.LITIGATION_API_BASE || 'http://127.0.0.1:3090').replace(/\/+$/, '');
-const response = await fetch(`${base}/api/cases/${encodeURIComponent(caseId)}/logs/export`, {
+// 只做预览，不自动生成或发送文件；生成需律师在工作台核对清单后确认。
+const response = await fetch(`${base}/api/team-collab/log-export-preview`, {
   method: 'POST',
-  headers: { 'X-Litigation-Workbench': '1' }
+  headers: { 'Content-Type': 'application/json', 'X-Litigation-Workbench': '1' },
+  body: JSON.stringify({
+    scope: 'private',
+    purpose: 'client_report',
+    caseIds: [caseId],
+    destinationId: `case-client-report:${caseId}`
+  })
 });
 const text = await response.text();
 let body;
 try { body = JSON.parse(text); } catch { body = { error: text }; }
 if (!response.ok) {
-  console.error(body.error || `导出失败：HTTP ${response.status}`);
+  console.error(body.error || `预览失败：HTTP ${response.status}`);
   process.exit(1);
 }
-console.log(JSON.stringify(body, null, 2));
+console.log(JSON.stringify({ ...body, needsUserConfirmation: true }, null, 2));

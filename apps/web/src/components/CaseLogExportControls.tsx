@@ -22,10 +22,26 @@ function formatBytes(value: number | undefined): string {
 
 function PlanDetails({ plan, scope }: { plan: LogExportPreview; scope: CollabScope }) {
   return <div className="mt-2 space-y-1 rounded border border-slate-200 bg-white p-2.5 text-[11px] leading-5 text-slate-600">
-    <p><strong>范围：</strong>{plan.caseIds.length === 1 ? '本案' : `${plan.caseIds.length} 个案件`} · {scope === 'team' ? '团队中央授权快照' : '本机私有（仅本机）'} · {plan.destinationLabel || plan.destinationId}</p>
+    <p><strong>案件：</strong>{plan.caseName || '本案'}{plan.caseNumber ? `（${plan.caseNumber}）` : ''}</p>
+    <p><strong>范围：</strong>{plan.caseIds.length === 1 ? '本案' : `${plan.caseIds.length} 个案件`} · {plan.shareScopeLabel || (scope === 'team' ? '团队中央授权快照' : '本机私有（仅本机）')} · 落点：{plan.destinationLabel || plan.destinationId}</p>
+    <p><strong>来源：</strong>{plan.source === 'remote' ? '团队中央日志' : '本机日志'}；<strong>日期范围：</strong>{plan.dateRange ? `${plan.dateRange.from} 至 ${plan.dateRange.to}` : '无日期'}；<strong>格式：</strong>{(plan.formats || ['docx', 'jpg']).join(' + ')}</p>
     <p><strong>数量：</strong>有效 {plan.entryCount} 条{plan.versionCount !== undefined ? ` · 历史 ${plan.versionCount} 版` : ''}{plan.deletedCount !== undefined ? ` · 删除 ${plan.deletedCount} 条` : ''} · 预计 {formatBytes(plan.estimatedBytes)}</p>
     <p><strong>快照：</strong>{new Date(plan.capturedAt).toLocaleString('zh-CN')} · 计划 {plan.planId}{plan.watermark !== undefined ? ` · H=${plan.watermark}` : ''} · 有效至 {new Date(plan.expiresAt).toLocaleString('zh-CN')}</p>
-    {plan.exclusions.length > 0 && <div className="rounded bg-amber-50 p-2 text-amber-900"><strong>排除提示：</strong>{plan.exclusions.map((item, index) => <p key={`${item.code}-${index}`}>{item.message}（{item.count}）</p>)}</div>}
+    {plan.exclusions.length > 0 && <div className="rounded bg-amber-50 p-2 text-amber-900"><strong>排除项：</strong>{plan.exclusions.map((item, index) => <p key={`${item.code}-${index}`}>{item.message}（{item.count}）</p>)}</div>}
+    {(plan.suspectedDuplicates || []).length > 0 && <div className="rounded bg-rose-50 p-2 text-rose-800"><strong>疑似重复（导出前请逐条确认）：</strong>{(plan.suspectedDuplicates || []).map((item) => <p key={item.logIds.join(',')}>{item.date} · {item.message}</p>)}</div>}
+    <div className="rounded border border-slate-200 bg-slate-50 p-2">
+      <div className="font-medium text-slate-700">逐条实际对客文本（默认仅含明确可对客内容，不含署名、历史、撤销项与内部批注）：</div>
+      {(plan.entries || []).length === 0 ? <p className="text-slate-400">没有可对客内容</p> : (
+        <div className="mt-1 max-h-40 space-y-1 overflow-auto">
+          {(plan.entries || []).map((entry) => (
+            <div key={entry.logId} className="rounded bg-white px-2 py-1">
+              <span className="font-mono text-slate-500">{entry.date}</span>
+              <span className="ml-1.5 whitespace-pre-wrap break-words text-slate-700">{entry.content}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   </div>;
 }
 
@@ -55,7 +71,7 @@ export function CaseLogExportControls({
   const [exportResult, setExportResult] = useState<CaseWorkLogExportResult | null>(null);
   const [backupJob, setBackupJob] = useState<LogBackupJob | null>(null);
   const [backupPassword, setBackupPassword] = useState('');
-  const [busy, setBusy] = useState<'client-plan' | 'client-run' | 'backup-plan' | 'backup-run' | 'backup-query' | null>(null);
+  const [busy, setBusy] = useState<'client-plan' | 'client-run' | 'client-timeline' | 'backup-plan' | 'backup-run' | 'backup-query' | null>(null);
   const [error, setError] = useState('');
   const clientOperation = useRef('');
   const backupOperation = useRef('');
@@ -118,7 +134,11 @@ export function CaseLogExportControls({
     setBusy('client-run');
     setError('');
     try {
-      const result = await api.exportCaseWorkLogs(caseId, { operationId, planId: plan.planId });
+      const result = await api.exportCaseWorkLogs(caseId, {
+        operationId,
+        planId: plan.planId,
+        confirmedManifestDigest: plan.manifestDigest
+      });
       if (seq !== sequence.current) return;
       setExportResult(result);
       try {
@@ -132,6 +152,29 @@ export function CaseLogExportControls({
       onNotify?.('客户版文件已生成；尚未表示已发送给客户');
     } catch (err) {
       if (seq === sequence.current) setError(`客户版导出失败：${errorText(err)}；重试沿用原操作号与已确认计划。`);
+    } finally {
+      if (seq === sequence.current) setBusy(null);
+    }
+  }
+
+  /** 只补生成 JPG 时间轴：复用原快照与原 Word，不生成第二份 Word。 */
+  async function retryTimeline() {
+    if (!exportResult || busy) return;
+    const planId = exportResult.planId || clientPlan?.planId;
+    const operationId = exportResult.operationId || clientOperation.current;
+    if (!planId || !operationId) return;
+    const seq = ++sequence.current;
+    setBusy('client-timeline');
+    setError('');
+    try {
+      const result = await api.retryClientExportTimeline(caseId, { operationId, planId });
+      if (seq !== sequence.current) return;
+      setExportResult(result);
+      await onDocumentsChanged().catch(() => undefined);
+      if (result.timelineDocument) onPreviewDocument(result.timelineDocument.id);
+      onNotify?.(result.timelineDocument ? '时间轴已单独补生成，Word 未重复生成；尚未发送给客户' : (result.warning || '时间轴仍未生成，请核对原因'));
+    } catch (err) {
+      if (seq === sequence.current) setError(`补生成时间轴失败：${errorText(err)}；原 Word 与快照保持不变，未重复生成 Word。`);
     } finally {
       if (seq === sequence.current) setBusy(null);
     }
@@ -244,9 +287,23 @@ export function CaseLogExportControls({
       {canShowBackupSuccess(backupJob) && <p>备份已验证 · {backupJob.verifiedAt ? new Date(backupJob.verifiedAt).toLocaleString('zh-CN') : new Date(backupJob.updatedAt).toLocaleString('zh-CN')}。这不代表已发送或已完成异地灾备。</p>}
     </section>}
 
-    {exportResult && <section className={`rounded-md border p-3 ${exportResult.warning ? 'border-amber-200 bg-amber-50' : 'border-emerald-200 bg-emerald-50/60'}`}>
+    {exportResult && <section className={`rounded-md border p-3 space-y-1.5 ${exportResult.warning ? 'border-amber-200 bg-amber-50' : 'border-emerald-200 bg-emerald-50/60'}`}>
       <p className={exportResult.warning ? 'text-amber-800' : 'text-emerald-800'}>{exportResult.warning || `客户版已生成 ${exportResult.entryCount} 条工作记录；Word 和可选 JPG 已保存到本案「客户工作日志」目录，尚未发送给客户。`}</p>
-      <div className="mt-2 flex flex-wrap gap-2"><button type="button" onClick={() => onPreviewDocument(exportResult.wordDocument.id)} className="btn-secondary flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"><FileText className="h-3.5 w-3.5" />打开 Word</button>{exportResult.timelineDocument && <button type="button" onClick={() => onPreviewDocument(exportResult.timelineDocument!.id)} className="btn-secondary flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"><FileImage className="h-3.5 w-3.5" />打开 JPG</button>}</div>
+      <div className="text-[11px] leading-5 text-slate-600">
+        <div>预览：已确认清单 {exportResult.planId || clientPlan?.planId || '—'}</div>
+        <div>Word：{exportResult.wordDocument ? `已生成（${exportResult.wordDocument.fileName}）` : '未生成'}</div>
+        <div>JPG 时间轴：{exportResult.timelineDocument ? `已生成（${exportResult.timelineDocument.fileName}）` : '未生成；Word 已生成，可单独补时间轴（复用同一快照，不重复生成 Word）'}</div>
+        <div>登记：{(exportResult.steps?.registration?.docIds || [exportResult.wordDocument?.id, exportResult.timelineDocument?.id].filter(Boolean)).length} 份文件已登记案卷；不触发微信或邮件发送</div>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" onClick={() => onPreviewDocument(exportResult.wordDocument.id)} className="btn-secondary flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"><FileText className="h-3.5 w-3.5" />打开 Word</button>
+        {exportResult.timelineDocument && <button type="button" onClick={() => onPreviewDocument(exportResult.timelineDocument!.id)} className="btn-secondary flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"><FileImage className="h-3.5 w-3.5" />打开 JPG</button>}
+        {!exportResult.timelineDocument && (
+          <button type="button" disabled={Boolean(busy)} onClick={() => void retryTimeline()} className="btn-secondary flex items-center gap-1.5 px-2.5 py-1 cursor-pointer disabled:opacity-45">
+            {busy === 'client-timeline' ? <Loader2 className="h-3 w-3 animate-spin" /> : <FileImage className="h-3 w-3" />}补生成时间轴
+          </button>
+        )}
+      </div>
     </section>}
     {error && <p role="alert" className="rounded border border-rose-200 bg-rose-50 p-2 text-[11px] leading-5 text-rose-700">{error}</p>}
   </div>;
