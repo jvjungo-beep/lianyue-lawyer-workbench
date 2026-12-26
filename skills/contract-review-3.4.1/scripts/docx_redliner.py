@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from docx import Document
 from docx.oxml.ns import qn
-from document_model import deleted_table_item, text_hash, word_local as _w_local
+from document_model import deleted_table_item, run_hidden, text_hash, word_local as _w_local
 
 _AUTHOR = "合同审查AI"
 _RT_COMMENTS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
@@ -378,19 +378,16 @@ def _accept_all_revisions(doc):
             _commit_generic_xml(part, root)
 
 
+def _plain_text_run(run):
+    # Both range edits and splits use physical run offsets. Hidden runs would shift them.
+    return (run.tag == qn('w:r') and not run_hidden(run)
+            and all(child.tag in (qn('w:rPr'), qn('w:t')) for child in run))
+
+
 def _editable(block):
     """Only direct, plain text runs. Complex content is never split or duplicated."""
-    allowed={'p','pPr','r','rPr','t'}
-    p=block['element']
-    for child in p:
-        local=child.tag.rsplit('}',1)[-1]
-        if local=='pPr':
-            continue
-        if local!='r':
-            return False
-        if any(c.tag.rsplit('}',1)[-1] not in ('rPr','t') for c in child):
-            return False
-    return not block['in_table']
+    return not block['in_table'] and all(
+        child.tag == qn('w:pPr') or _plain_text_run(child) for child in block['element'])
 
 
 def _split_paragraph_at(paragraph, offset):
@@ -402,15 +399,14 @@ def _split_paragraph_at(paragraph, offset):
     guessed at, so a signature can never be silently displaced.
     """
     p = paragraph._p
+    if isinstance(offset, int) and offset == 0:
+        return p  # The validated anchor is before the entire paragraph. No split is needed.
     children = [c for c in p if c.tag != qn('w:pPr')]
-    if any(c.tag != qn('w:r') or any(g.tag.rsplit('}', 1)[-1] not in ('rPr', 't') for g in c)
-           for c in children):
+    if not all(_plain_text_run(c) for c in children):
         raise ValueError('追加锚点所在的签名段落含复杂格式，不能安全拆分，未发布文件')
     full = ''.join(_run_text(c) for c in children)
     if not isinstance(offset, int) or not 0 <= offset <= len(full):
         raise ValueError('追加锚点偏移无效，未发布文件')
-    if offset == 0:
-        return p
     if offset == len(full):
         return None  # insert after the paragraph
     pos, cut_index, cut_inside = 0, None, None

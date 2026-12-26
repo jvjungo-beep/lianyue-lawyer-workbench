@@ -37,6 +37,13 @@ def deleted_table_item(node):
                                for child in props))
 
 
+def run_hidden(run):
+    """Only direct run properties count here, not old values inside rPrChange."""
+    from docx.oxml.ns import qn
+    return any(prop.get(qn('w:val'), '1').lower() not in ('0', 'false', 'off')
+               for prop in run.findall(qn('w:rPr') + '/' + qn('w:vanish')))
+
+
 def visible_text(element, view='final'):
     from docx.oxml.ns import qn
     if view not in ('final', 'original'):
@@ -46,6 +53,8 @@ def visible_text(element, view='final'):
         local = node.tag.rsplit('}', 1)[-1]
         # A paragraph tab stop (pPr/tabs/tab) is not a body tab (r/tab).
         if local in excluded or local in {'pPr', 'rPr', 'txbxContent', 'instrText'}:
+            return ''
+        if local == 'r' and run_hidden(node):
             return ''
         if view == 'final' and local in ('tr', 'tc') and deleted_table_item(node):
             return ''

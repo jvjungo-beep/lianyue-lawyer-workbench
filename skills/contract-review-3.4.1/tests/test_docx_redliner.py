@@ -107,6 +107,43 @@ class Redline(unittest.TestCase):
         with zipfile.ZipFile(out['path']) as z:
             self.assertIn(b'<w:b',z.read('word/document.xml'))
 
+    def test_hidden_runs_do_not_enter_visible_offsets_or_supply_replacement_style(self):
+        old = '乙方对任何损失概不负责。'
+        for value in (None, 'true', 'on', '1', '0', 'false', 'off'):
+            with self.subTest(vanish=value):
+                src = self.root / f'run-{value}.docx'
+                doc = Document()
+                doc.add_paragraph().add_run('隐藏整段').font.hidden = True
+                p = doc.add_paragraph()
+                prefix = p.add_run('内部标记：')
+                prefix.bold = True
+                prop = OxmlElement('w:vanish')
+                if value is not None:
+                    prop.set(qn('w:val'), value)
+                prefix._r.get_or_add_rPr().append(prop)
+                p.add_run(old)
+                doc.save(src)
+                hidden = value not in ('0', 'false', 'off')
+                self.assertEqual(parse_any_file(str(src)), old if hidden else '内部标记：' + old)
+                result = self.result(src)
+                both = dr.emit_versions(src, result, self.root)
+                for info in both.values():
+                    self.assertEqual(info['applied'], 0 if hidden else 1)
+                    with zipfile.ZipFile(info['path']) as z:
+                        xml = ElementTree.fromstring(z.read('word/document.xml'))
+                    para = list(xml.iter(qn('w:p')))[1]
+                    if hidden:
+                        self.assertTrue(info['skipped'])
+                        self.assertIsNone(para.find(qn('w:ins')))
+                        self.assertEqual([n.text for n in para.iter(qn('w:t'))], ['内部标记：', old])
+                    else:
+                        run = next(r for r in para.iter(qn('w:r')) if r.find(qn('w:t')) is not None)
+                        revised = next(r['revised'] for r in result['risks'] if r['id'] == 'excessive_exemption')
+                        self.assertEqual(run.findtext(qn('w:t')), revised)
+                        props = run.find(qn('w:rPr'))
+                        self.assertEqual(props.find(qn('w:vanish')).get(qn('w:val')), value)
+                        self.assertIsNotNone(props.find(qn('w:b')))
+
     def test_F02_break_run_is_withheld(self):
         src=self.root/'break.docx'; d=Document(); p=d.add_paragraph(); run=p.add_run('乙方'); run.add_break(); run.add_text('对损失概不负责。'); d.save(src)
         out=dr.redline(str(src),self.result(src),str(self.root/'r.docx'),False)
@@ -223,6 +260,30 @@ class Redline(unittest.TestCase):
                 self.assertEqual(paragraphs[:5], body.splitlines() + [revised])
                 if tail in tables:
                     self.assertEqual(Document(target).paragraphs[4]._p.getnext().tag, qn('w:tbl'))
+
+    def test_complex_signature_can_be_preceded_but_not_split(self):
+        for index, separator in enumerate(('\t', '\n')):
+            seal = '甲方（盖章）：' + separator + '乙方（盖章）：'
+            src = self.source('本合同为服务合同。\n乙方概不负责。', f'seal{index}.docx')
+            doc = Document(src)
+            doc.add_paragraph(seal)
+            doc.save(src)
+            result = self.result(src, 'excessive_exemption,notice_delivery')
+            notice = next(r['revised'] for r in result['risks'] if r['id'] == 'notice_delivery')
+            for info in dr.emit_versions(src, result, self.root).values():
+                self.assertEqual((info['applied'], info['appended']), (1, 1))
+                self.assertTrue(parse_any_file(info['path']).endswith('\n' + notice + '\n' + seal))
+        for separator in ('\t', '\n', '隐藏'):
+            doc = Document()
+            p = doc.add_paragraph('本合同为服务合同。')
+            if separator == '隐藏':
+                p.add_run(separator).font.hidden = True
+                separator = ' '
+            p.add_run('甲方（盖章）：' + separator + '乙方（盖章）：')
+            doc.save(src)
+            with self.assertRaisesRegex(ValueError, '不能安全拆分'):
+                dr.redline(src, self.result(src, 'notice_delivery'), self.root / 'mixed.docx')
+            self.assertFalse((self.root / 'mixed.docx').exists())
 
     def test_F03_append_anchor_split_inside_paragraph_preserves_replacement(self):
         src=self.source('本合同为买卖合同。买方对此概不负责。卖方：____ 买方：____')
