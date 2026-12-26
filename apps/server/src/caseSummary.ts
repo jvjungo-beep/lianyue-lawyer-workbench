@@ -44,11 +44,24 @@ export function resolveWorkStatusForPath(
  * 案卷内可移植元数据/旧 case_profile.json 优先于 SQLite 镜像。
  * 同时合并状态、分类、承办人、排除等字段，作为跨机同步的唯一事实入口。
  */
+/** 仅识别明确的结案目录标记，避免把「冻结案」等案名子串误判为已结案。 */
+export function hasExplicitClosedCaseMarker(casePath: string): boolean {
+  return casePath.split(/[\\/]/).some((segment) => {
+    const s = segment.normalize('NFC').trim();
+    if (!s) return false;
+    if (/【已?结案】|[（(]已结案[）)]/.test(s)) return true;
+    return /^(?:已结案|结案归档|\d{4}年结案归档)$/.test(s);
+  });
+}
+
 export function resolveStoredCaseProfile(profile: CaseProfile, rootPath: string): CaseProfile {
   const disk = readPortableCaseMetadata(rootPath);
   const merged = mergePortableProfile(profile, disk?.profile);
   // 旧案卷可能只有 _并非案件项目.md，没有元数据 JSON。
   if (!disk && hasNotACaseMarker(rootPath)) merged.excluded = true;
+  // 移入「已结案」目录（或带明确结案标记）即视为已结案件：阶段同步为已结案，
+  // 并归入结案待归档序列；明确否定的「未结案/待结案」及普通案名子串不受影响。
+  if (hasExplicitClosedCaseMarker(rootPath)) merged.stage = '已结案';
   const resolved = resolveWorkStatusForPath(merged, rootPath);
   // 真实归档从未上线，现存 archived 只能是旧按钮留下的误标，只读恢复为待归档。
   merged.workStatus = resolved === 'archived' ? 'pending_archive' : resolved;

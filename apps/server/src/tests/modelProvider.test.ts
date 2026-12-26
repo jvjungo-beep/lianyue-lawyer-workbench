@@ -420,7 +420,8 @@ test('DeepSeek 仅精确官方白名单走内置适配器，自定义地址保�
       chatModel: 'deepseek-flash',
       chatApiKey: 'chat-only',
       lawFirmApiKey: 'law-only',
-      chatContextWindow: 131072
+      chatContextWindow: 131072,
+      deepseekReasoningEffort: 'off'
     });
     for (const official of ['https://api.deepseek.com', 'https://api.deepseek.com/', 'https://api.deepseek.com/v1/']) {
       runtimeConfig.chatBaseUrl = official;

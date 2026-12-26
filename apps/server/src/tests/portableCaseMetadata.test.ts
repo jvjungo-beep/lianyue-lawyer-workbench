@@ -16,6 +16,7 @@ const {
   readPortableCaseMetadata,
   writePortableCaseMetadata
 } = await import('../casePortableMetadata.js');
+const { resolveStoredCaseProfile } = await import('../caseSummary.js');
 
 after(async () => {
   await closeAllCaseWatchers();
@@ -104,6 +105,25 @@ test('根目录元数据损坏时回退旧 profile，二者都坏时安全返回
 
   fs.writeFileSync(path.join(root, '01_基础信息与代理手续', 'case_profile.json'), '{also-broken', 'utf-8');
   assert.equal(readPortableCaseMetadata(root), null);
+});
+
+test('移入已结案目录的案件自动归为已结案阶段与结案待归档序列，未结案不受影响', () => {
+  const created = createNewCase({ caseName: '结案归类规则测试案' });
+  const base: CaseProfile = { ...created.profile, stage: '诉讼/仲裁', workStatus: 'active' };
+  const closed = resolveStoredCaseProfile(base, path.join(storage, '【已结案】', '归类测试案'));
+  assert.equal(closed.stage, '已结案');
+  assert.equal(closed.workStatus, 'pending_archive');
+
+  const nestedClosed = resolveStoredCaseProfile(base, path.join(storage, '【已结案】', '某项目', '测试案'));
+  assert.equal(nestedClosed.stage, '已结案');
+  assert.equal(nestedClosed.workStatus, 'pending_archive');
+
+  const notClosed = resolveStoredCaseProfile(base, path.join(storage, '【未结案】', '【民事】', '归类测试案'));
+  assert.equal(notClosed.stage, '诉讼/仲裁');
+  assert.equal(notClosed.workStatus, 'active');
+
+  const falsePositive = resolveStoredCaseProfile(base, path.join(storage, '合成保存后冻结案'));
+  assert.equal(falsePositive.stage, '诉讼/仲裁');
 });
 
 test('案卷根目录不存在时拒绝写元数据，不创建幽灵目录', () => {
