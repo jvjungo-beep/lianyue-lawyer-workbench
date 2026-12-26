@@ -49,15 +49,20 @@ function currentCaseSlot(before: string, after: string) {
 
 export function fieldsFor(lines: string[], profile?: { caseNumber: string; court: string } | null) {
   const roleCounts = new Map<string, number>();
-  const fields = lines.flatMap((line, row) =>
-    [...line.matchAll(/【[^【】\n]*】/g)].map((m) => {
+  const fields = lines.flatMap((line, row) => {
+    let previousNameRole = '';
+    return [...line.matchAll(/【[^【】\n]*】/g)].map((m) => {
       const label = m[0].slice(1, -1).trim();
       const after = line.slice(m.index! + m[0].length);
       const before = line.slice(0, m.index);
-      const directRole = roleBefore(line, m.index);
-      if (directRole) roleCounts.set(directRole, (roleCounts.get(directRole) || 0) + 1);
+      // 仅紧邻的并列姓名沿用上一格角色，二者都参与比对和人数统计。
+      const isName = /^(姓名|名称|姓名或名称)$/.test(label);
+      const parallel = isName && /】\s*[、，,和与及]\s*$/.test(before);
+      const partyRole = roleBefore(line, m.index) || (parallel ? previousNameRole : '');
+      previousNameRole = isName ? partyRole : '';
+      if (partyRole) roleCounts.set(partyRole, (roleCounts.get(partyRole) || 0) + 1);
       // 住所仅在明确的单主体身份段内继承角色，代理人等后续姓名不得继承行首角色。
-      const role = directRole || (label === '住所地' ? draftingWholePartyRole(line) : '');
+      const role = partyRole || (label === '住所地' ? draftingWholePartyRole(line) : '');
       const proseHint = /(事实与理由|事实|理由|依据|经过|请求事项|事项|财产线索|财产|说明)[：:]\s*$/.exec(before)?.[1];
       const hint =
         label ||
@@ -74,11 +79,11 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
       let value = caseField ? (label === '法院全称' ? profile?.court : profile?.caseNumber) : '';
       if (label === '案号' && before.endsWith('（') && after.startsWith('）'))
         value = value?.replace(/^（(.+)）$/, '$1');
-      const partyField = role && (/^(姓名|名称|姓名或名称|住所地)$/.test(hint) || hint === role + '姓名');
+      const partyField = role && (isName || hint === '住所地' || hint === role + '姓名');
       const reuseKey = caseField ? label : partyField ? role + '/' + hint : '';
       return { row, label: hint, value: value || '', role, reuseKey };
-    }),
-  );
+    });
+  });
   for (const field of fields) {
     if (field.role && roleCounts.get(field.role) !== 1) field.reuseKey = '';
   }

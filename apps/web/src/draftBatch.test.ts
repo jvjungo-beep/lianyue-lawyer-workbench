@@ -35,6 +35,20 @@ test('复用姓名不借用行首或后缀角色，保留真正同角色空栏�
   assert.deepEqual(share([source, dest], 0)[1].values, ['', '']);
 });
 
+test('并列姓名都参与核对，不向单人栏推荐，也不把单人补入多人栏', () => {
+  for (const line of ['原告：【姓名】、【姓名】', '原告：【姓名】和【名称】']) {
+    const pair = doc('多人', [line, '被告：【姓名】']);
+    pair.values = ['甲', '乙', '丙'];
+    const target = doc('目标', ['原告：【姓名】，被告：【姓名】']);
+    const row = compareDocs([pair, target]).find((r) => r.title === '原告 · 主体');
+    assert.deepEqual(row?.items.map((e) => e.value), ['甲', '乙', '']);
+    assert.equal(row?.warning, true);
+    assert.deepEqual(share([pair, target], 0)[1].values, ['', '丙']);
+    target.values = ['丁', ''];
+    assert.deepEqual(share([target, doc('多人', [line])], 0)[1].values, ['', '']);
+  }
+});
+
 test('原审和另案字段不作为本案补填的来源或目标', () => {
   const a = doc('甲', ['案号：【案号】', '法院：【法院全称】']);
   a.values = ['本案号', '本院'];
