@@ -11,7 +11,7 @@ import {
   type Source,
   type Hit,
 } from '../../templateEvidence';
-import type { fieldsFor } from '../../templateCenter';
+import { templateLimitIssue, type fieldsFor } from '../../templateCenter';
 
 import { categories, category } from '../../evidenceReview';
 import { EvidenceReview } from './EvidenceReview';
@@ -267,6 +267,8 @@ export function EvidencePanel({
         v[i] = h.value;
       }
     }
+    const issue = templateLimitIssue(v, ps);
+    if (issue) return notify(issue + '原稿和勾选已保留。');
     for (const h of checked.filter((h) => h.index < fields.length)) {
       const s = sources[h.source];
       const { reuseKey } = fields[h.index];
@@ -487,7 +489,10 @@ export function EvidencePanel({
                       onClick={() => {
                         const v = [...values];
                         v[reasonIndex] = [v[reasonIndex], reason].filter(Boolean).join('\n');
+                        const issue = templateLimitIssue(v, parties);
+                        if (issue) return notify(issue + '已保留原文和待追加的理由。');
                         apply(v, parties);
+                        notify('已追加至理由栏，请核对。');
                         dispatch({ type: 'picks/changed', picks });
                       }}
                     >

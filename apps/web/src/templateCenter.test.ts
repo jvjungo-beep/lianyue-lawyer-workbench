@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fieldsFor, kindOf, docTypeOf, styleKind } from './templateCenter';
+import { fieldsFor, kindOf, docTypeOf, styleKind, templateLimitIssue } from './templateCenter';
 import type { Item } from './api/templateCenter';
 
 function item(docType: Item['docType'], name: string, id = 'template-a'): Item {
@@ -28,6 +28,17 @@ test('同类模板共享稳定风格库，未分类 other 必须按模板 ID 隔
   assert.equal(styleKind(item('other', '我的独有格式', 'abc')), 'template:abc');
   assert.equal(styleKind(item('other', '我的独有格式', 'def')), 'template:def');
   assert.notEqual(styleKind(item('other', '未命名甲', 'a')), styleKind(item('other', '未命名乙', 'b')));
+});
+
+test('模板逐项长度、每段主体数和单主体长度独立校验，保留原值', () => {
+  const values = ['填'.repeat(20000)];
+  const people = Array.from({ length: 50 }, () => '甲'.repeat(1500));
+  assert.equal(templateLimitIssue(values, { 0: people }), '');
+  assert.match(templateLimitIssue([...values, values[0] + '尾'], {}), /第 2 项共 20001 字.*20000/);
+  assert.match(templateLimitIssue(values, { 0: [...people, '乙'] }), /最多 50 位主体/);
+  assert.match(templateLimitIssue(values, { 1: ['甲', people[0] + '尾'] }), /第 2 段第 2 位主体最多 1500 字/);
+  assert.equal(values[0].length, 20000);
+  assert.equal(people.length, 50);
 });
 
 test('全部现有主体角色的空白字段都按角色识别，兼容两种冒号', () => {

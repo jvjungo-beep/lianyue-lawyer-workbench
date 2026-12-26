@@ -10,14 +10,14 @@ import { FileTarget, guardFileDrop } from './FileTarget';
 import { PersonalStyle } from './PersonalStyle';
 import { ReferenceStyle } from './ReferenceStyle';
 import { EvidencePanel, type Memory } from './EvidencePanel';
-import { draftingWholePartyRole } from '@litigation/shared';
+import { DRAFTING_TEMPLATE_LIMITS as limits, draftingWholePartyRole } from '@litigation/shared';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FileText, ArrowLeft, Download, Upload, Search } from 'lucide-react';
 import type { CaseProfile, DraftingTemplateDocType } from '@litigation/shared';
 import { templateCenter as api, draftingApi } from '../../api';
 import type { Item } from '../../api/templateCenter';
-import { docTypeOf, fieldsFor, styleKind } from '../../templateCenter';
+import { docTypeOf, fieldsFor, styleKind, templateLimitIssue } from '../../templateCenter';
 import { LetterWorkspace } from './LetterWorkspace';
 import './templates.css';
 const WordCopy = React.lazy(() => import('./WordCopy'));
@@ -377,6 +377,9 @@ export function Fill({
     Object.values(parties)
       .flat()
       .filter((v) => !v.trim()).length;
+  const limitIssue = templateLimitIssue(values, parties);
+  const reviewRequired = (required && !ok) || !!limitIssue;
+  const outputLocked = operationLocked || !!tip || reviewRequired;
   function apply(v: string[], ps: Record<string, string[]>) {
     if (!original.trim() && prose(v).trim()) remember(prose(v));
     set(v);
@@ -385,6 +388,11 @@ export function Fill({
     clearReview();
   }
   function identities(row: number, names: string[]) {
+    if (!parties[row]) {
+      if (names.some((n) => n.trim().length > limits.party))
+        return error('整段填写每位主体最多 ' + limits.party + ' 字，已保留原有逐栏填写。');
+      error('');
+    }
     const next = { ...parties };
     if (names.length) next[row] = names;
     else delete next[row];
@@ -507,6 +515,7 @@ export function Fill({
                 parties,
                 checked:
                   ok &&
+                  !limitIssue &&
                   !Object.values(parties)
                     .flat()
                     .some((x) => !x.trim()),
@@ -522,6 +531,7 @@ export function Fill({
         </button>
         <b>{caption(item)}</b>
         <small>内部草稿 · 尚余 {missing} 项 · 不自动保存</small>
+        {limitIssue && <strong role="alert">{limitIssue}已保留输入，请调整后再生成。</strong>}
       </header>
       <DraftingVisibility hidden={!!word}>
         <div className={'tc-shell tc-fill rev-shell' + (focus ? ' rev-focus' : '')}>
@@ -592,7 +602,7 @@ export function Fill({
                         <textarea
                           rows={2}
                           disabled={locked}
-                          maxLength={1500}
+                          aria-invalid={n.trim().length > limits.party}
                           placeholder="填写本主体完整身份信息，不含角色前缀"
                           value={n}
                           onChange={(e) =>
@@ -619,7 +629,13 @@ export function Fill({
                         </button>
                       </div>
                     ))}
-                    <button disabled={locked} onClick={() => identities(row, [...wholeParties, ''])}>＋ 增加{role}</button>
+                    <button
+                      disabled={locked || wholeParties.length >= limits.partiesPerRow}
+                      onClick={() => identities(row, [...wholeParties, ''])}
+                    >
+                      ＋ 增加{role}
+                    </button>
+                    <small>本段 {wholeParties.length} / {limits.partiesPerRow} 位主体，每位最多 {limits.party} 字</small>
                   </div>
                 );
               }
@@ -653,6 +669,7 @@ export function Fill({
                     const props = {
                       disabled: locked,
                       'aria-label': f.label + ' ' + (i + 1),
+                      'aria-invalid': values[i].length > limits.value,
                       placeholder: f.label,
                       value: values[i],
                       onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
@@ -706,9 +723,12 @@ export function Fill({
                     className="selected"
                     disabled={locked || values[tip.index] !== tip.base}
                     onClick={() => {
+                      const next = applySuggestion(values[tip.index], tip);
+                      if (next.length > limits.value)
+                        return error('修改后将超过 ' + limits.value + ' 字，已保留原文和建议。');
                       if (!original.trim()) remember(prose(values));
                       snapshot('接受修订前');
-                      change(tip.index, applySuggestion(values[tip.index], tip));
+                      change(tip.index, next);
                     }}
                   >
                     接受修改
@@ -761,7 +781,7 @@ export function Fill({
           <DraftAudit
             lines={paragraphs(lines, values, parties)}
             disabled={operationLocked || !!tip}
-            layoutLocked={required && !ok}
+            layoutLocked={reviewRequired}
             word={() => api.word(item, values, parties)}
             locate={({ index }) => {
               const node = sheet.current?.querySelectorAll<HTMLElement>('.tc-line')[index];
@@ -804,7 +824,7 @@ export function Fill({
           )}
           {(required || batch) && (
             <label>
-              <input type="checkbox" checked={ok} disabled={locked} onChange={(e) => confirmScope(e.target.checked)} />{' '}
+              <input type="checkbox" checked={ok} disabled={locked || !!limitIssue} onChange={(e) => confirmScope(e.target.checked)} />{' '}
               {kind === 'withdraw'
                 ? '已核对委托人撤诉意愿、授权和范围'
                 : kind === 'preserve'
@@ -820,12 +840,12 @@ export function Fill({
           <p>仅允许生成内部稿。排版页修改请另行下载。</p>
           <button
             className="selected"
-            disabled={operationLocked || !!tip || (required && !ok)}
+            disabled={outputLocked}
             onClick={() => generate(true)}
           >
             Word 排版
           </button>
-          <button disabled={operationLocked || !!tip || (required && !ok)} onClick={() => generate(false)}>
+          <button disabled={outputLocked} onClick={() => generate(false)}>
             <Download />
             下载内部草稿
           </button>

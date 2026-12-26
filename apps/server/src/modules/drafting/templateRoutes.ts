@@ -3,7 +3,11 @@ import { z } from 'zod';
 import { runtimeConfig } from '../../config.js';
 import { fail } from './index.js';
 import { library, loadTemplate, installTemplate, renderTemplate } from './templates.js';
-import { isDraftingTemplateDocType, type DraftingTemplateDocType } from '@litigation/shared';
+import {
+  DRAFTING_TEMPLATE_LIMITS as limits,
+  isDraftingTemplateDocType,
+  type DraftingTemplateDocType,
+} from '@litigation/shared';
 export function registerTemplateCenter(app: FastifyInstance) {
   const url = '/api/drafting/templates';
   app.get(url, async () => library(runtimeConfig.caseStorageRoot));
@@ -28,9 +32,12 @@ export function registerTemplateCenter(app: FastifyInstance) {
     const input = z
       .object({
         parties: z
-          .record(z.string().regex(/^\d+$/), z.array(z.string().trim().min(1).max(1500)).min(1).max(50))
+          .record(
+            z.string().regex(/^\d+$/),
+            z.array(z.string().trim().min(1).max(limits.party)).min(1).max(limits.partiesPerRow),
+          )
           .optional(),
-        values: z.array(z.string().max(20000)).max(500),
+        values: z.array(z.string().max(limits.value)).max(500),
       })
       .strict()
       .safeParse(req.body);

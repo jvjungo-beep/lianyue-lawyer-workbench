@@ -1,4 +1,8 @@
-import { draftingWholePartyRole, type DraftingTemplateDocType } from '@litigation/shared';
+import {
+  DRAFTING_TEMPLATE_LIMITS as limits,
+  draftingWholePartyRole,
+  type DraftingTemplateDocType,
+} from '@litigation/shared';
 import type { Item } from './api/templateCenter';
 import { category } from './personalStyle';
 import { roleBefore } from './templateEvidence';
@@ -13,6 +17,19 @@ export function kindOf(name: string) {
 /** The library's confirmed server classification is the only source of truth. */
 export function docTypeOf(item: Pick<Item, 'docType'>): DraftingTemplateDocType {
   return item.docType;
+}
+
+export function templateLimitIssue(values: string[], parties: Record<string, string[]>) {
+  const index = values.findIndex((value) => value.length > limits.value);
+  if (index >= 0)
+    return '第 ' + (index + 1) + ' 项共 ' + values[index].length + ' 字，每项最多 ' + limits.value + ' 字。';
+  for (const [row, names] of Object.entries(parties)) {
+    if (names.length > limits.partiesPerRow) return '每个身份段最多 ' + limits.partiesPerRow + ' 位主体。';
+    const party = names.findIndex((name) => name.trim().length > limits.party);
+    if (party >= 0)
+      return '第 ' + (Number(row) + 1) + ' 段第 ' + (party + 1) + ' 位主体最多 ' + limits.party + ' 字。';
+  }
+  return '';
 }
 
 /** Share a style library only for a reliable document category; isolate every unknown template. */

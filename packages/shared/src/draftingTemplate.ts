@@ -1,4 +1,5 @@
 export const DRAFTING_TEMPLATE_DOC_TYPES = ['preserve', 'withdraw', 'other'] as const;
+export const DRAFTING_TEMPLATE_LIMITS = { value: 20000, party: 1500, partiesPerRow: 50 } as const;
 export type DraftingTemplateDocType = (typeof DRAFTING_TEMPLATE_DOC_TYPES)[number];
 
 export function isDraftingTemplateDocType(value: unknown): value is DraftingTemplateDocType {

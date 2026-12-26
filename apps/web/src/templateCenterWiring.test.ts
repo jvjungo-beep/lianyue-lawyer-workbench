@@ -146,6 +146,31 @@ test('Fill 生成 pending 时锁定主体、材料、两类风格与核对框，
   assert.match(download, /disabled=""/);
 });
 
+test('已填写内容超限时保留原值，禁用生成，达到主体上限不能再追加', async () => {
+  const template = item('other', '虚构文书');
+  const lines = ['理由：【理由】', '原告：【姓名】'];
+  const batch = {
+    item: template, lines, values: ['填'.repeat(20000) + '尾', ''],
+    parties: { 1: Array.from({ length: 50 }, (_, i) => '主体' + i) }, checked: true,
+  };
+  const html = await renderFill(template, lines, { batch });
+  assert.match(html, /20001.*20000.*已保留输入/);
+  assert.match(html, /填尾<\/textarea>/);
+  assert.match(html, /disabled="">＋ 增加原告/);
+  assert.match(html, /本段 50 \/ 50 位主体/);
+  assert.match(html, /class="selected" disabled="">Word 排版/);
+  assert.match(html, /<button disabled="">检查 Word 排版/);
+  const normal = await renderFill(template, lines, { batch: { ...batch, values: ['填'.repeat(20000), ''] } });
+  assert.match(normal, /class="selected">Word 排版/);
+  assert.doesNotMatch(normal, /已保留输入/);
+  const overlong = await renderFill(template, lines, {
+    batch: { ...batch, values: ['', ''], parties: { 1: ['甲'.repeat(1500) + '尾'] } },
+  });
+  assert.match(overlong, /第 2 段第 1 位主体最多 1500 字.*已保留输入/);
+  assert.match(overlong, /<textarea rows="2"[^>]*aria-invalid="true"[^>]*>甲+尾<\/textarea>/);
+  assert.match(overlong, /class="selected" disabled="">Word 排版/);
+});
+
 test('AI 修订快捷要求在实际 Presets 组件中响应 pending 锁定', async () => {
   const { Presets } = await import('./components/drafting/Revision');
   const LockedPresets = Presets as React.ComponentType<{ choose: (value: string) => void; disabled?: boolean }>;
