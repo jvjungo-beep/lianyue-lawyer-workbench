@@ -623,6 +623,86 @@ test('下载名按完整字符截断，八十位边界两侧均可编码', async
   }
 });
 
+async function supplementFixture(fileName: string) {
+  __setContractReviewCompletionForTests(async () => draftText(baseDraft()));
+  const review = await submitContractReview({ fileName, buffer: await makeContract(), role: '乙方', mode: 'full-fix' });
+  const url = `/api/contract-reviews/${review.id}`;
+  const response = await app.inject({
+    method: 'POST', url: url + '/supplement-preview', headers: UI_HEADERS,
+    payload: { answers: [{ question_id: 'Q1', answer: '验收期限为七日。' }] }
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const preview = response.json();
+  const row = getDb().prepare('SELECT report_path FROM contract_reviews WHERE id = ?').get(review.id);
+  const dir = path.join(path.dirname(String(row?.report_path)), 'supplement_previews', preview.previewId);
+  const confirm = () => app.inject({
+    method: 'POST', url: url + '/supplement-confirm', headers: UI_HEADERS, payload: { preview_id: preview.previewId }
+  });
+  return { review, preview, dir, confirm };
+}
+
+test('编号脱敏不改内部取件位置，确认和下载核对登记的每份文件', async () => {
+  const { review, preview, dir, confirm } = await supplementFixture('编号10000000000.docx');
+  assert.equal(review.redlineAvailable, true);
+  assert.match(preview.reportData.emitted.clean.path, /100\*{4}0000/);
+  const files = {
+    report: path.join(dir, '审查底稿.json'),
+    redline: path.join(dir, '编号10000000000_审查修订版.docx'),
+    clean: path.join(dir, '编号10000000000_审查清洁版.docx')
+  };
+  async function withChangedCopy(file: string, check: () => Promise<void>) {
+    const original = fs.readFileSync(file);
+    fs.appendFileSync(file, ' ');
+    try { await check(); } finally { fs.writeFileSync(file, original); }
+  }
+  for (const file of Object.values(files)) {
+    await withChangedCopy(file, async () => {
+      const rejected = await confirm();
+      assert.equal(rejected.statusCode, 409);
+      assert.equal(rejected.json().code, 'CONTRACT_ARTIFACT_CHANGED');
+    });
+  }
+  const accepted = await confirm();
+  assert.equal(accepted.statusCode, 200, accepted.body);
+  const confirmed = accepted.json().review;
+  const url = `/api/contract-reviews/${confirmed.id}`;
+  for (const [kind, file] of Object.entries(files)) {
+    const download = () => app.inject({ method: 'GET', url: url + '/download?kind=' + kind });
+    const normal = await download();
+    assert.equal(normal.statusCode, 200);
+    assert.deepEqual(normal.rawPayload, fs.readFileSync(file));
+    const digest = crypto.createHash('sha256').update(normal.rawPayload).digest('hex');
+    assert.equal(normal.headers['x-contract-artifact-sha256'], digest);
+    assert.equal(digest, kind === 'report' ? preview.reportSha256 : confirmed[kind + 'Sha256']);
+    await withChangedCopy(file, async () => {
+      assert.equal((await download()).statusCode, 409);
+      if (kind === 'report') assert.equal((await app.inject({ method: 'GET', url: url + '/report-data' })).statusCode, 409);
+    });
+  }
+  getDb().prepare("UPDATE contract_reviews SET report_json = '{}', clean_sha256 = '' WHERE id = ?").run(confirmed.id);
+  for (const kind of ['report', 'clean']) {
+    assert.equal((await app.inject({ method: 'GET', url: url + '/download?kind=' + kind })).statusCode, 200, '缺少摘要的旧记录兼容');
+  }
+});
+
+test('原件变化时即便没有可执行编辑也不得登记成功', async () => {
+  const draft = baseDraft();
+  draft.findings = (draft.findings as Array<Record<string, unknown>>).filter((f) => f.id === 'F4');
+  draft.edits = [];
+  draft.questions = [];
+  const fileName = '原件变化.docx';
+  const changed = await makeContract([...LINES, '追加一项合成条款。']);
+  __setContractReviewCompletionForTests(async () => {
+    const project = getDb().prepare('SELECT original_file_path FROM temp_projects WHERE original_file_name = ?').get(fileName);
+    fs.writeFileSync(String(project?.original_file_path), changed);
+    return draftText(draft);
+  });
+  await assert.rejects(
+    submitContractReview({ fileName, buffer: await makeContract(), role: '乙方', mode: 'full-fix' }),
+    { code: 'CONTRACT_SOURCE_CHANGED', statusCode: 409 }
+  );
+});
+
 test('情况 E 补参数：questions 逐项答案 → 重审预览（不登记）→ 确认计划写回新审查记录', async () => {
   const calls: ReviewChatMessage[][] = [];
   __setContractReviewCompletionForTests(async (messages) => {

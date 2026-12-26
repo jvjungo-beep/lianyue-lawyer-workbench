@@ -113,6 +113,24 @@ function sha256File(filePath: string): string {
   return sha256(fs.readFileSync(filePath));
 }
 
+/** Check and deliver the same bytes. Older records may lack an artifact digest. */
+function readReviewArtifact(filePath: string, expected?: unknown, source = false) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    throw new ContractReviewError(source ? '合同原件不存在' : '合同审查成果文件不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
+  }
+  const bytes = fs.readFileSync(filePath);
+  const digest = sha256(bytes);
+  if (expected && expected !== digest) {
+    if (source) throw new ContractReviewError('合同原件摘要已变化，请核对后重新审查', 409, 'CONTRACT_SOURCE_CHANGED');
+    throw new ContractReviewError('审查成果与原登记或预览版本不一致，请核对后重试', 409, 'CONTRACT_ARTIFACT_CHANGED');
+  }
+  return { bytes, sha256: digest };
+}
+
+function storedReportSha(row: ReviewRow): string | undefined {
+  return parseJson<{ workbench?: { reportSha256?: string } }>(row.report_json, {}).workbench?.reportSha256;
+}
+
 function tempProjectsRoot(): string {
   const base = path.join(runtimeConfig.caseStorageRoot, '.litigation_index', 'temp-projects');
   assertSafeLocalSqliteRoot(base);
@@ -367,8 +385,8 @@ export function failInterruptedContractReviews(): number {
 }
 
 function assertRealTrackedChanges(
-  redlinePath: string,
-  cleanPath: string,
+  redline: Buffer,
+  clean: Buffer,
   options: { requireDeletion?: boolean } = {}
 ): {
   insertions: number;
@@ -376,16 +394,9 @@ function assertRealTrackedChanges(
   comments: number;
 } {
   const requireDeletion = options.requireDeletion !== false;
-  if (!fs.existsSync(redlinePath) || !fs.existsSync(cleanPath)) {
-    throw new ContractReviewError(
-      '合同审查未同时生成带修订痕迹的 DOCX 与清洁版，不能把意见表当作修订成果',
-      422,
-      'CONTRACT_REDLINE_MISSING'
-    );
-  }
   let entries: Record<string, Uint8Array>;
   try {
-    entries = unzipSync(new Uint8Array(fs.readFileSync(redlinePath)));
+    entries = unzipSync(redline);
   } catch {
     throw new ContractReviewError('输出的修订版 DOCX 不是合法 Word 包', 422, 'CONTRACT_REDLINE_INVALID');
   }
@@ -406,7 +417,7 @@ function assertRealTrackedChanges(
   }
   let cleanEntries: Record<string, Uint8Array>;
   try {
-    cleanEntries = unzipSync(new Uint8Array(fs.readFileSync(cleanPath)));
+    cleanEntries = unzipSync(clean);
   } catch {
     throw new ContractReviewError('输出的清洁版 DOCX 不是合法 Word 包', 422, 'CONTRACT_CLEAN_INVALID');
   }
@@ -580,91 +591,14 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
     if (!fs.existsSync(reportPath)) {
       throw new ContractReviewError('合同审查技能未写出审查底稿 JSON，不能把空结果当作成功', 500, 'CONTRACT_REPORT_MISSING');
     }
-    const envelope = safeParseJson<Record<string, unknown>>(fs.readFileSync(reportPath, 'utf-8'), {});
-    if (envelope.success === false) {
-      throw new ContractReviewError(`合同审查底稿报告失败：${String(envelope.error || '未知错误')}`, 422, 'CONTRACT_SKILL_REJECTED');
-    }
-    const data = (envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope) as Record<string, unknown>;
-    const emitted = (data.emitted && typeof data.emitted === 'object' ? data.emitted : stdoutResult.emitted) as Record<string, unknown> | undefined;
-    const redline = (emitted?.redline || {}) as Record<string, unknown>;
-    const clean = (emitted?.clean || {}) as Record<string, unknown>;
-    const redlinePath = typeof redline.path === 'string' && redline.path ? path.resolve(redline.path) : '';
-    const cleanPath = typeof clean.path === 'string' && clean.path ? path.resolve(clean.path) : '';
-    const outputsRoot = fs.realpathSync(projectRoot);
-    const assertInsideOutputs = (target: string, missingCode: ContractReviewOutputMissingCode) => assertContractOutputInsideProject(outputsRoot, target, missingCode);
-    let tracked = { insertions: 0, deletions: 0, comments: 0 };
-    let redlineSha = '';
-    let cleanSha = '';
-    let applied = 0;
-    let appended = 0;
-    let skipped: ContractReviewSkippedItem[] = [];
-    if (engine === 'llm') {
-      const outcome = String(data.outcome || '');
-      if (outcome !== 'revisions_emitted' && outcome !== 'no_revisions') {
-        throw new ContractReviewError(`LLM 审查底稿缺少有效产出状态（${outcome || '空'}），拒绝登记`, 422, 'CONTRACT_LLM_OUTCOME_INVALID');
-      }
-      const declaredRisks = Array.isArray(data.risks) ? data.risks as Array<Record<string, unknown>> : [];
-      const expectedEdits = declaredRisks.filter((risk) => risk && risk.fix_scope === 'in').length;
-      if (outcome === 'no_revisions') {
-        if (redlinePath || cleanPath) throw new ContractReviewError('LLM 底稿为无修订结论但声明了修订文件，拒绝登记', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
-        if (expectedEdits > 0 || (Array.isArray(data.edits) && data.edits.length > 0)) {
-          throw new ContractReviewError('LLM 底稿为无修订结论但包含可执行编辑，拒绝登记', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
-        }
-      } else {
-        if (!redlinePath || !cleanPath) {
-          throw new ContractReviewError('LLM 审查声称已写回修订但未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
-        }
-        assertInsideOutputs(redlinePath, 'CONTRACT_REDLINE_MISSING');
-        assertInsideOutputs(cleanPath, 'CONTRACT_CLEAN_INVALID');
-        const declaredEdits = Array.isArray(data.edits) ? data.edits as Array<Record<string, unknown>> : [];
-        const hasRangeEdit = declaredEdits.some((edit) => edit && (edit.action === 'replace' || edit.action === 'delete'));
-        tracked = assertRealTrackedChanges(redlinePath, cleanPath, { requireDeletion: hasRangeEdit });
-        if (sha256File(originalPath) !== originalSha) {
-          throw new ContractReviewError('合同审查过程中原件摘要发生变化，拒绝登记修订成果', 409, 'CONTRACT_SOURCE_CHANGED');
-        }
-        if (redline.readback_verified !== true || clean.readback_verified !== true) {
-          throw new ContractReviewError('合同审查技能未通过写回后最终可见文本回读核验', 422, 'CONTRACT_READBACK_UNVERIFIED');
-        }
-        skipped = mapSkipped(redline.skipped);
-        applied = Number(redline.applied || 0);
-        appended = Number(redline.appended || 0);
-        if (skipped.length > 0 || applied + appended !== expectedEdits || expectedEdits === 0) {
-          const reasons = skipped.map((item) => `${item.id || ''}:${item.reason}`).join('；');
-          throw new ContractReviewError(`模型修订未完整写回（计划 ${expectedEdits} 项，实际替换 ${applied}、新增 ${appended}、未执行 ${skipped.length} 项${reasons ? '：' + reasons : ''}），拒绝按成功登记`, 422, 'CONTRACT_LLM_WRITEBACK_INCOMPLETE');
-        }
-        redlineSha = sha256File(redlinePath);
-        cleanSha = sha256File(cleanPath);
-      }
-    } else {
-      if (!redlinePath || !cleanPath) {
-        throw new ContractReviewError('合同审查技能未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
-      }
-      assertInsideOutputs(redlinePath, 'CONTRACT_REDLINE_MISSING');
-      assertInsideOutputs(cleanPath, 'CONTRACT_CLEAN_INVALID');
-      tracked = assertRealTrackedChanges(redlinePath, cleanPath);
-      if (sha256File(originalPath) !== originalSha) {
-        throw new ContractReviewError('合同审查过程中原件摘要发生变化，拒绝登记修订成果', 409, 'CONTRACT_SOURCE_CHANGED');
-      }
-      if (redline.readback_verified !== true) {
-        throw new ContractReviewError('合同审查技能未通过写回后最终可见文本回读核验', 422, 'CONTRACT_READBACK_UNVERIFIED');
-      }
-      skipped = mapSkipped(redline.skipped);
-      applied = Number(redline.applied || 0);
-      appended = Number(redline.appended || 0);
-      redlineSha = sha256File(redlinePath);
-      cleanSha = sha256File(cleanPath);
-    }
+    const { data, redlinePath, cleanPath, redlineSha, cleanSha, applied, appended, skipped, workbench } =
+      readValidatedOutput({ reportPath, projectRoot, originalPath, originalSha, engine, emittedFallback: stdoutResult.emitted });
     const risks = mapRiskSummaries(data.risks);
     const contractType = String(data.contract_type || input.contractType || '').trim();
     const reportForStorage = {
       ...data,
       ...(engine === 'rules' ? { review_engine: 'rules' } : {}),
-      workbench: {
-        trackedChanges: tracked,
-        sourceFileSha256: originalSha,
-        redlineSha256: redlineSha,
-        cleanSha256: cleanSha
-      }
+      workbench
     };
     db.prepare(
       `UPDATE contract_reviews SET
@@ -701,6 +635,7 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
 
 export interface ContractReviewDownload {
   absPath: string;
+  bytes: Buffer;
   fileName: string;
   mimeType: string;
   sha256: string;
@@ -715,22 +650,19 @@ export function getContractReviewDownload(reviewId: string, kind: string): Contr
   if (!key) throw new ContractReviewError('下载类型必须是 redline、clean、report 或 report_md', 400, 'CONTRACT_DOWNLOAD_KIND_INVALID');
   if (key === 'report') {
     const absPath = row.report_path;
-    if (!absPath || !fs.existsSync(absPath)) throw new ContractReviewError('审查底稿文件不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
-    return { absPath, fileName: `${safeStem(row.original_file_name)}_审查底稿.json`, mimeType: 'application/json; charset=utf-8', sha256: sha256File(absPath) };
+    return { absPath, fileName: `${safeStem(row.original_file_name)}_审查底稿.json`, mimeType: 'application/json; charset=utf-8', ...readReviewArtifact(absPath, storedReportSha(row)) };
   }
   if (key === 'report_md') {
     const absPath = row.report_path ? path.join(path.dirname(row.report_path), '审查底稿.md') : '';
-    if (!absPath || !fs.existsSync(absPath)) throw new ContractReviewError('内部审查报告 Markdown 不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
-    return { absPath, fileName: `${safeStem(row.original_file_name)}_审查底稿.md`, mimeType: 'text/markdown; charset=utf-8', sha256: sha256File(absPath) };
+    return { absPath, fileName: `${safeStem(row.original_file_name)}_审查底稿.md`, mimeType: 'text/markdown; charset=utf-8', ...readReviewArtifact(absPath) };
   }
   const absPath = key === 'redline' ? row.redline_path : row.clean_path;
-  if (!absPath || !fs.existsSync(absPath)) throw new ContractReviewError('合同审查成果文件不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
   const suffix = key === 'redline' ? '审查修订版' : '审查清洁版';
   return {
     absPath,
     fileName: `${safeStem(row.original_file_name)}_${suffix}.docx`,
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    sha256: sha256File(absPath)
+    ...readReviewArtifact(absPath, key === 'redline' ? row.redline_sha256 : row.clean_sha256)
   };
 }
 
@@ -809,7 +741,7 @@ export function getContractReviewReportData(reviewId: string): ContractReviewRep
   const download = getContractReviewDownload(reviewId, 'report');
   let parsed: unknown;
   try {
-    parsed = JSON.parse(fs.readFileSync(download.absPath, 'utf-8'));
+    parsed = JSON.parse(download.bytes.toString('utf-8'));
   } catch (error) {
     throw new ContractReviewError('审查底稿 JSON 解析失败：' + (error instanceof Error ? error.message : String(error)), 500, 'CONTRACT_ARTIFACT_MISSING');
   }
@@ -831,66 +763,82 @@ export interface SupplementPreviewView {
   questionsAnswered: number;
 }
 
-interface SupplementValidation {
-  outcome: string;
-  applied: number;
-  appended: number;
-  skipped: ContractReviewSkippedItem[];
-  redlinePath: string;
-  cleanPath: string;
-  redlineSha: string;
-  cleanSha: string;
-  tracked: { insertions: number; deletions: number; comments: number };
-}
-
-function validateSupplementPreviewData(data: Record<string, unknown>, tempRoot: string, originalPath: string, originalSha: string): SupplementValidation {
-  const outcome = String(data.outcome || '');
-  if (outcome !== 'revisions_emitted' && outcome !== 'no_revisions') {
-    throw new ContractReviewError('补参数重审底稿缺少有效产出状态（' + (outcome || '空') + '），拒绝生成预览', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
+/** Registration, preview and confirmation share the same evidence and output checks. */
+function readValidatedOutput(input: {
+  reportPath: string;
+  projectRoot: string;
+  originalPath: string;
+  originalSha: string;
+  engine?: ContractReviewEngine;
+  emittedFallback?: unknown;
+  expectedReportSha?: unknown;
+}) {
+  const { reportPath, projectRoot, originalPath, originalSha, engine = 'llm' } = input;
+  const report = readReviewArtifact(reportPath, input.expectedReportSha);
+  const envelope = safeParseJson<Record<string, unknown>>(report.bytes.toString('utf-8'), {});
+  if (envelope.success === false) {
+    throw new ContractReviewError('合同审查底稿报告失败：' + String(envelope.error || '未知错误'), 422, 'CONTRACT_SKILL_REJECTED');
   }
-  const emitted = (data.emitted && typeof data.emitted === 'object' ? data.emitted : {}) as Record<string, unknown>;
-  const redline = (emitted.redline || {}) as Record<string, unknown>;
-  const clean = (emitted.clean || {}) as Record<string, unknown>;
-  const redlinePath = typeof redline.path === 'string' && redline.path ? path.resolve(redline.path) : '';
-  const cleanPath = typeof clean.path === 'string' && clean.path ? path.resolve(clean.path) : '';
-  const declaredRisks = Array.isArray(data.risks) ? data.risks as Array<Record<string, unknown>> : [];
-  const expectedEdits = declaredRisks.filter((risk) => risk && risk.fix_scope === 'in').length;
-  const skipped = outcome === 'no_revisions' ? [] : mapSkipped(redline.skipped);
-  const applied = outcome === 'no_revisions' ? 0 : Number(redline.applied || 0);
-  const appended = outcome === 'no_revisions' ? 0 : Number(redline.appended || 0);
+  const data = (envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope) as Record<string, unknown>;
+  if (data.source_file_sha256 !== originalSha) {
+    throw new ContractReviewError('底稿对应的原件与送审版本不一致，请重新审查', 409, 'CONTRACT_SOURCE_CHANGED');
+  }
+  const outcome = engine === 'llm' ? String(data.outcome || '') : 'revisions_emitted';
+  if (outcome !== 'revisions_emitted' && outcome !== 'no_revisions') {
+    throw new ContractReviewError('LLM 审查底稿缺少有效产出状态，拒绝登记', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
+  }
+  const emitted = (data.emitted && typeof data.emitted === 'object' ? data.emitted : input.emittedFallback) as Record<string, unknown> | undefined;
+  const redline = (emitted?.redline || {}) as Record<string, unknown>;
+  const clean = (emitted?.clean || {}) as Record<string, unknown>;
+  const risks = Array.isArray(data.risks) ? data.risks as Array<Record<string, unknown>> : [];
+  const expectedEdits = risks.filter((risk) => risk && risk.fix_scope === 'in').length;
+  const edits = Array.isArray(data.edits) ? data.edits as Array<Record<string, unknown>> : [];
   let tracked = { insertions: 0, deletions: 0, comments: 0 };
-  let redlineSha = '';
-  let cleanSha = '';
+  let redlinePath = '', cleanPath = '', redlineSha = '', cleanSha = '';
+  let applied = 0, appended = 0;
+  let skipped: ContractReviewSkippedItem[] = [];
   if (outcome === 'no_revisions') {
-    if (redlinePath || cleanPath) throw new ContractReviewError('补参数重审为无修订结论却声明了修订文件，拒绝生成预览', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
-    if (expectedEdits > 0 || (Array.isArray(data.edits) && data.edits.length > 0)) {
-      throw new ContractReviewError('补参数重审为无修订结论却包含可执行编辑，拒绝生成预览', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
+    if (redline.path || clean.path || expectedEdits || edits.length) {
+      throw new ContractReviewError('无修订结论却声明了修订文件或可执行编辑，拒绝登记', 422, 'CONTRACT_LLM_OUTCOME_INVALID');
     }
   } else {
-    if (!redlinePath || !cleanPath) throw new ContractReviewError('补参数重审声称已写回修订但未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
-    const outputsRoot = fs.realpathSync(tempRoot);
+    if (typeof redline.path !== 'string' || !redline.path || typeof clean.path !== 'string' || !clean.path) {
+      throw new ContractReviewError('合同审查技能未返回修订版与清洁版 DOCX 路径', 422, 'CONTRACT_REDLINE_MISSING');
+    }
+    // emitted.path is masked for display. Use the writer's version_paths convention
+    // and check the actual paths and bytes, including when the directory was masked.
+    const stem = path.parse(originalPath).name;
+    redlinePath = path.join(path.dirname(reportPath), stem + '_审查修订版.docx');
+    cleanPath = path.join(path.dirname(reportPath), stem + '_审查清洁版.docx');
+    const outputsRoot = fs.realpathSync(projectRoot);
     assertContractOutputInsideProject(outputsRoot, redlinePath, 'CONTRACT_REDLINE_MISSING');
     assertContractOutputInsideProject(outputsRoot, cleanPath, 'CONTRACT_CLEAN_INVALID');
-    if (sha256File(originalPath) !== originalSha) throw new ContractReviewError('补参数重审过程中原件摘要发生变化，拒绝生成预览', 409, 'CONTRACT_SOURCE_CHANGED');
-    if (redline.readback_verified !== true || clean.readback_verified !== true) {
-      throw new ContractReviewError('补参数重审未通过写回后最终可见文本回读核验', 422, 'CONTRACT_READBACK_UNVERIFIED');
+    if (!redline.output_sha256 || !clean.output_sha256) {
+      throw new ContractReviewError('合同审查技能未返回两版 DOCX 的文件摘要，拒绝登记', 422, 'CONTRACT_READBACK_UNVERIFIED');
     }
-    const declaredEdits = Array.isArray(data.edits) ? data.edits as Array<Record<string, unknown>> : [];
-    const hasRangeEdit = declaredEdits.some((edit) => edit && (edit.action === 'replace' || edit.action === 'delete'));
-    tracked = assertRealTrackedChanges(redlinePath, cleanPath, { requireDeletion: hasRangeEdit });
-    if (skipped.length > 0 || applied + appended !== expectedEdits || expectedEdits === 0) {
-      throw new ContractReviewError('补参数重审未完整写回（计划 ' + expectedEdits + ' 项，实际 ' + applied + '/' + appended + '，未执行 ' + skipped.length + ' 项），拒绝生成预览', 422, 'CONTRACT_LLM_WRITEBACK_INCOMPLETE');
+    const redlineFile = readReviewArtifact(redlinePath, redline.output_sha256);
+    const cleanFile = readReviewArtifact(cleanPath, clean.output_sha256);
+    redlineSha = redlineFile.sha256;
+    cleanSha = cleanFile.sha256;
+    const hasRangeEdit = edits.some((edit) => edit && (edit.action === 'replace' || edit.action === 'delete'));
+    tracked = assertRealTrackedChanges(redlineFile.bytes, cleanFile.bytes, { requireDeletion: engine === 'rules' || hasRangeEdit });
+    if (redline.readback_verified !== true || (engine === 'llm' && clean.readback_verified !== true)) {
+      throw new ContractReviewError('合同审查技能未通过写回后最终可见文本回读核验', 422, 'CONTRACT_READBACK_UNVERIFIED');
     }
-    redlineSha = sha256File(redlinePath);
-    cleanSha = sha256File(cleanPath);
+    skipped = mapSkipped(redline.skipped);
+    applied = Number(redline.applied || 0);
+    appended = Number(redline.appended || 0);
+    if (engine === 'llm' && (skipped.length || applied + appended !== expectedEdits || !expectedEdits)) {
+      const reasons = skipped.map((item) => `${item.id || ''}:${item.reason}`).join('；');
+      throw new ContractReviewError(`模型修订未完整写回（计划 ${expectedEdits} 项，实际替换/删除 ${applied}、新增 ${appended}、未执行 ${skipped.length} 项${reasons ? '：' + reasons : ''}），拒绝登记`, 422, 'CONTRACT_LLM_WRITEBACK_INCOMPLETE');
+    }
   }
-  return { outcome, applied, appended, skipped, redlinePath, cleanPath, redlineSha, cleanSha, tracked };
-}
-
-function readReportEnvelopeData(reportPath: string): Record<string, unknown> {
-  const envelope = safeParseJson<Record<string, unknown>>(fs.readFileSync(reportPath, 'utf-8'), {});
-  if (envelope.success === false) throw new ContractReviewError('补参数重审底稿报告失败：' + String(envelope.error || '未知错误'), 422, 'CONTRACT_SKILL_REJECTED');
-  return (envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope) as Record<string, unknown>;
+  readReviewArtifact(originalPath, originalSha, true);
+  const workbench = {
+    trackedChanges: tracked, sourceFileSha256: originalSha, reportSha256: report.sha256,
+    redlineSha256: redlineSha, cleanSha256: cleanSha
+  };
+  return { data, outcome, applied, appended, skipped, redlinePath, cleanPath, redlineSha, cleanSha, workbench };
 }
 
 function supplementPreviewDir(reviewRow: ReviewRow, previewId: string): string {
@@ -963,17 +911,19 @@ export async function previewSupplementReview(reviewId: string, answers: unknown
     throw error;
   }
   if (!fs.existsSync(previewReportPath)) throw new ContractReviewError('补参数重审未写出预览底稿', 500, 'CONTRACT_REPORT_MISSING');
-  const data = readReportEnvelopeData(previewReportPath);
-  const validation = validateSupplementPreviewData(data, temp.temp_root_path || path.dirname(previewDir), temp.original_file_path, row.original_sha256);
+  const validation = readValidatedOutput({
+    reportPath: previewReportPath, projectRoot: temp.temp_root_path || previewDir,
+    originalPath: temp.original_file_path, originalSha: row.original_sha256
+  });
   const meta = {
     preview_id: previewId, review_id: reviewId, created_at: nowIso(), answers: normalized,
     outcome: validation.outcome, applied: validation.applied, appended: validation.appended,
-    report_path: previewReportPath, report_sha256: sha256File(previewReportPath)
+    report_path: previewReportPath, report_sha256: validation.workbench.reportSha256
   };
   fs.writeFileSync(path.join(previewDir, 'preview_meta.json'), JSON.stringify(meta, null, 2), 'utf8');
   return {
     previewId, reviewId, outcome: validation.outcome, applied: validation.applied, appended: validation.appended,
-    skipped: validation.skipped, reportData: data, reportSha256: meta.report_sha256, questionsAnswered: normalized.length
+    skipped: validation.skipped, reportData: validation.data, reportSha256: meta.report_sha256, questionsAnswered: normalized.length
   };
 }
 
@@ -994,18 +944,18 @@ export function confirmSupplementPreview(reviewId: string, previewId: string): C
   if (!fs.existsSync(previewReportPath)) throw new ContractReviewError('补参数预览底稿不存在', 404, 'CONTRACT_ARTIFACT_MISSING');
   const temp = getDb().prepare('SELECT * FROM temp_projects WHERE id = ?').get(row.temp_project_id) as TempProjectRow | undefined;
   if (!temp) throw new ContractReviewError('临时项目不存在', 404, 'TEMP_PROJECT_NOT_FOUND');
-  if (!temp.original_file_path || sha256File(temp.original_file_path) !== row.original_sha256) {
-    throw new ContractReviewError('原件摘要已变化，不能确认补参数预览', 409, 'CONTRACT_SOURCE_CHANGED');
-  }
-  const data = readReportEnvelopeData(previewReportPath);
-  const validation = validateSupplementPreviewData(data, temp.temp_root_path || path.dirname(previewDir), temp.original_file_path, row.original_sha256);
+  const validation = readValidatedOutput({
+    reportPath: previewReportPath, projectRoot: temp.temp_root_path || previewDir,
+    originalPath: temp.original_file_path, originalSha: row.original_sha256, expectedReportSha: meta.report_sha256
+  });
+  const { data } = validation;
   const newId = 'crev_' + crypto.randomUUID().replace(/-/g, '').slice(0, 16);
   const now = nowIso();
   const contractType = String(data.contract_type || row.contract_type || '').trim();
   const risks = mapRiskSummaries(data.risks);
   const reportForStorage = {
     ...data,
-    workbench: { trackedChanges: validation.tracked, sourceFileSha256: row.original_sha256, redlineSha256: validation.redlineSha, cleanSha256: validation.cleanSha },
+    workbench: validation.workbench,
     supplement: { source_review_id: reviewId, preview_id: previewId, answers: meta.answers || [], confirmed_at: now }
   };
   const db = getDb();

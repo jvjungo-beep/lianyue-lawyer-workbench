@@ -298,6 +298,15 @@ class Redline(unittest.TestCase):
         with self.assertRaises(FileExistsError): dr.emit_versions(str(src),self.result(src),str(self.root))
         self.assertFalse(Path(paths[0]).exists()); self.assertEqual(Path(paths[1]).read_bytes(),b'existing')
 
+    def test_masked_numeric_temp_directory_does_not_change_staging_path(self):
+        src = self.source('乙方对任何损失概不负责。')
+        stage = self.root / '编号10000000000'
+        stage.mkdir()
+        with patch.object(tempfile, 'tempdir', str(stage)):
+            both = dr.emit_versions(src, self.result(src), self.root)
+        for kind in ('redline', 'clean'):
+            self.assertEqual(file_hash(both[kind]['path']), both[kind]['output_sha256'])
+
     def test_two_versions_identical_visible_text(self):
         src=self.source('乙方对损失概不负责。')
         out=dr.emit_versions(str(src),self.result(src),str(self.root))

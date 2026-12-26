@@ -625,15 +625,17 @@ def emit_versions(source_docx,result,out_dir=None,plan=None):
     import tempfile
     from pathlib import Path
     with tempfile.TemporaryDirectory(prefix='contract-review-') as td:
-        red=redline(source_docx,result,str(Path(td)/'red.docx'),True,plan)
-        clean=redline(source_docx,result,str(Path(td)/'clean.docx'),False,plan)
+        staged = [Path(td) / 'red.docx', Path(td) / 'clean.docx']
+        red=redline(source_docx,result,str(staged[0]),True,plan)
+        clean=redline(source_docx,result,str(staged[1]),False,plan)
         from safe_io import atomic_output
         import shutil
         published=[]
         try:
-            for info,target in zip((red,clean),paths):
+            for info,target,source in zip((red,clean),paths,staged):
                 with atomic_output(target,[source_docx]) as temp:
-                    shutil.copyfile(info['path'],temp)
+                    # info.path is for display and an ancestor may have been masked.
+                    shutil.copyfile(source,temp)
                 published.append((target,info['output_sha256']))
                 info['path']=str(Path(target).resolve())
         except Exception:
