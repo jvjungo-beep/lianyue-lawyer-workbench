@@ -1,32 +1,49 @@
-# v0.177 模块 7 民间借贷第五轮规则试填
+# v0.177　已结案目录自动归类规则与本地案卷重复登记清理
 
-2026-12-26 · 本地 main · [SPEC v0.3](../architecture/MODULE7_DRAFTING_SPEC_v0.3.md) · [第五轮验收与复现](../acceptance/2026-12-26/module7-element-complaint-virtual-test/ROUND5.md) · 未推送
+2026-12-26 · 基线 v0.176（`dcb6f51`）
 
-## 范围及入口
+## 背景与思路
 
-前两种试填不能独立切换计息和抵扣口径。在「文书起草 → 民间借贷 · 虚拟试填 → 第五轮 · 规则试填」用固定虚拟合同调整暂计日、减本、还本抵扣顺序、首尾日、固定年季月日利率或虚拟一年期 LPR、倍数及生效日、360/365 天和取分方法。核对金额、代理、保证、目录及特殊选项，输出带「虚拟测试，禁止提交」的 Word。保持模板原提示，完整集中列诉请，计息明细与可选的模拟证据目录另附。
+- 用户按新的文件夹名称重新标识了本地案卷后，台账中遗留了 10 条旧路径失效的重复登记；用户确认「这种情况都按照新的来」。
+- 同时明确规则：**移入 `已结案` 目录的案件就是已结案件，应归类到结案序列**。
+- v0.176 之前的结案识别只通过 `isClosedCaseName()` 把 `workStatus` 推导为 `pending_archive`，不会把 `stage` 同步为 `已结案`；若简单复用 `isClosedCaseName` 的字面子串判断，还会把「合成保存后冻结案」这类含「冻结案」的案名误判为结案（回归测试已暴露）。
+- 因此本轮：
+  1. 新增精确的显式结案目录标记识别 `hasExplicitClosedCaseMarker()`，只识别 `【已结案】` / `【结案】` / `（已结案）` / `已结案` / `结案归档` 等明确目录标记，并在读取案卷 profile 时把 `stage` 同步为 `已结案`、`workStatus` 归入 `pending_archive`；
+  2. 按用户确认清理 10 条旧重复登记，保留新登记，并先迁移旧记录中独有的案号/机关信息。
 
-## 版本整合
+## 改动内容
 
-- 本轮以原本地 `2dd3bb5` 为起点。并行提交包括计息 `45e5720`、前端 `3ef2f9a` 和 Word `f7d6014`。开发期间远端增加了模型设置的 [v0.175](HANDOVER_v0.175.md) 和 [v0.176](HANDOVER_v0.176.md)。开发提交原有的 v0.176 前缀保留，正式编号以远端标签为准。
-- `f3059be` 以远端 `dcb6f51` 为第一父提交，合入本地 `f7d6014`。独立复核相对共同基线 `b61cc23` 的 4 个远端和 38 个本地提交。远端独有 12 个、本地独有 58 个变更文件的对象及权限与各自父提交相同。5 个重叠文件均为文档。原本地 [v0.175 交接](MODULE7_LOCAL_v0.175.md)逐字节保留，原注释标签对象存于 `refs/archive/module7-local/v0.175`，指向 `2dd3bb5`。旧 v0.169、v0.170 的对应关系见该交接。打本地新标签前，远端 161 个标签与本地对象逐一相同。
-- `f646500` 精简正文与计息表。集成分支通过构建和全测后快进合入本地 main。此后仅改文档。旧试填仍可从第五轮返回。若需代码回退，应在新的本地分支上单独还原本轮模块 7 增量，保留模型设置和旧试填，重做构建、全测和 3090 验收。未新增数据库迁移。
+### 1. 已结案目录自动归类
 
-## 文件与接口
+- `apps/server/src/caseSummary.ts`：
+  - 新增并导出 `hasExplicitClosedCaseMarker(casePath)`：按路径段匹配 `【已?结案】`、`（已结案）`、`(已结案)`、独立 `已结案` / `结案归档` / `YYYY年结案归档`，避免普通案名中的「结案」子串误判；
+  - `resolveStoredCaseProfile()` 对带显式结案标记的案卷将 `stage` 统一为 `已结案`，原有 `resolveWorkStatusForPath()` 继续将 `workStatus` 归入 `pending_archive`；`【未结案】` / `待结案` 等否定目录不受影响。
+- `apps/server/src/tests/portableCaseMetadata.test.ts`：
+  - 新增回归：移入 `【已结案】` 及其嵌套子目录的案件 `stage=已结案` 且 `workStatus=pending_archive`；`【未结案】` 与含「冻结案」的普通案名不被误判。
+- `apps/server/src/tests/modelProvider.test.ts`：修正测试对本机实时 DeepSeek 思考档位的隐式依赖，在自定义路由测试中显式固定 `deepseekReasoningEffort: 'off'`，保证用户本机切换档位后测试仍可复现。
 
-| 范围 | 主要变更文件 |
-|---|---|
-| 共享输入、结果、标记检查 | `packages/shared/src/{index,lendingRules}.ts` |
-| 服务端 | `apps/server/src/routes/drafting.ts`，`apps/server/src/modules/drafting/` 下的 `lendingTrial.ts`、`lendingRuleCalc.ts`、`lendingRulePlan.ts`、`lendingRuleWord.ts`、`lendingRuleVersions.ts` |
-| 界面与下载 | `apps/web/src/api/templateCenter.ts`，`apps/web/src/` 下的 `lendingRules.ts`、`lendingRuleVersions.ts`，`components/drafting/` 下的 `LendingTrial.tsx`、`LendingRules.tsx`、`LendingRuleHistory.tsx`、`WordCopy.tsx`、`lendingRules.css` 和 `lendingRuleHistory.css` |
-| 测试 | `apps/server/src/tests/lendingRule{Calc,Daily,Routes,Versions,Word}.test.ts`，`apps/web/src/{lendingRules,lendingRuleVersions}.test.ts` |
-| 文档 | `e40f6db` 更新验收目录 README、ROUND5、SPEC v0.3、开发计划及记录设计。整合和发布另涉及 AGENTS、README、CHANGELOG、交接索引、原本地 v0.175 归档及本文件 |
+### 2. 本机案卷数据清理（脱敏摘要）
 
-新增 `POST /api/drafting/lending-rules/preview` 和 `POST /api/drafting/lending-rules`。两者只接受[虚拟参数](../../packages/shared/src/lendingRules.ts)，请求体最多 1024 字节。界面独立主张总额用元，接口用整数分。预览有问题时展示受影响栏目，不输出诉请。下载端从输入重新计算并核对，不采信客户端预览。非法字段返回 400，业务问题阻断下载返回 422，成功结果禁用缓存。原第二轮及第四轮接口不变。
+远端交接记载，原操作者备份数据库后整理了 10 条重复登记，迁移必要字段并复查台账和结案状态。此次模块 7 整合没有重做数据操作。以下记录仅保留代码行为与汇总，不列案名、案号、登记标识及本机路径。
 
-## 验收及限制
+## 修改文件清单
 
-- 合并前全测 1,422 项通过。合并后直接跑定向测试时旧共享包缺少模型设置导出，重建共享包后两项路由测试恢复。最终 `pnpm build` 和 `pnpm test:all` 退出 0，服务端 919、前端 332、协作 29、法律 MCP 4、Python 委托 141、执行计算 1，共 1,426 项通过，模块 7 独立回归 PASS。保留 Vite 大分块提示。
-- 3090 原保活任务重新启动 `pnpm start`，监听 PID 60651 变为 95904，健康检查通过。首页、JS 和 CSS 与构建结果逐字节一致。复核 4 份第五轮文书、10 组问题、8 次非法输入及第二轮和第四轮回归。隔离 Chrome 实测下载、重取、排版另存。WPS 含目录样张 7 页，LibreOffice 中文替代字体 8 页。未测 Microsoft Word 与打印。
-- 第五轮仅在当前页面保留版本，刷新或离开后清空页面状态，浏览器下载件仍在用户所选位置。私有目录保存、冲突和失败处理只在离线测试中验证，未启用真实版本库。旧页面、上游名册、案件、模型配置及线上服务未由试填写入。
-- 仍属第 0 步。使用真实案件前需要核定模板版本、来源、适用范围及许可，准备获准的脱敏输入和律师参考 Word，确定目录缺项、特殊并选与内部稿留存条件，再对接模块 6 已核验事实、模块 5 名册和本机私有记录。未做真实起草、正式签章、立案或线上发布。
+- 服务端：`apps/server/src/caseSummary.ts`。
+- 测试：`apps/server/src/tests/portableCaseMetadata.test.ts`、`apps/server/src/tests/modelProvider.test.ts`。
+- 文档：`docs/handover/HANDOVER_v0.177.md`、`docs/handover/README.md`、`CHANGELOG.md`、`README.md`、`AGENTS.md`。
+
+## 新增 / 变更接口与协议
+
+- 无 API 字段变更；`listCases()` / `getCaseRow()` 返回的案卷 profile 对显式结案目录自动返回 `stage='已结案'` 与 `workStatus='pending_archive'`。
+- 本机数据操作仅修改 `cases` 表与对应案卷内 `_案件元数据.json`，未删除或改动硬盘案卷文件。
+
+## 验证记录
+
+- `pnpm build`：通过（exit 0）。
+- `pnpm test:all`：通过（exit 0）：服务端 **855/855**、前端 **312/312**、协作 **29/29**、MCP **4/4**、Python vendor **141/141**、执行计算 **1/1**，合计 **1,342/1,342**，module7 PASS。
+- 原交接报告重启后健康检查和台账状态回读通过。
+
+## 未测项与后续
+
+- 本轮未在真实浏览器中逐页刷新核对卡片排序；数据与接口已校验，页面刷新即可看到最新台账。
+- 后续如再通过访达移动目录到 `【已结案】`，需要先让工作台完成路径重定位/重新梳理，读取时才会按新路径自动归入结案序列；当前不会监听 Finder 跨目录移动并自动改写登记路径。
