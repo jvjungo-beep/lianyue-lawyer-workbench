@@ -365,7 +365,8 @@ test('候选引用按本案登记及摘要核实，兼容旧元数据且不覆�
   };
   assert.equal(batch.excerpts?.[0].source_citation?.document_id, documentId);
   assert.equal(readWith({ candidateStatus: 'processing' }).status, 'blocked');
-  const legacy = readWith({ candidateStatus: undefined, sourceDocumentId: undefined });
+  const oldMeta = { candidateStatus: undefined, sourceDocumentId: undefined, sourceMtimeMs: undefined, sourceCtimeMs: undefined };
+  const legacy = readWith(oldMeta);
   assert.equal(legacy.status, 'ready');
   assert.equal(legacy.excerpts?.[0].source_citation?.document_id, documentId);
   const other = await seedGovernanceCandidate('合成另一案');
@@ -380,7 +381,22 @@ test('候选引用按本案登记及摘要核实，兼容旧元数据且不覆�
     assert.equal(citation?.quote, '补充协议');
     assert.equal(citation?.page, 1);
   }
+  const original = fs.readFileSync(sourcePath);
+  const later = new Date(Date.now() + 60_000);
+  fs.utimesSync(sourcePath, later, later);
+  assert.equal(readWith({}).excerpts?.[0].source_citation?.document_id, documentId, '触碰时间但内容一致');
+  assert.equal(readWith(oldMeta).excerpts?.[0].source_citation?.document_id, documentId);
+  fs.renameSync(sourcePath, sourcePath + '.moved');
+  assert.equal(readWith({}).excerpts?.[0].source_citation?.ref, null, '原路径已无文件');
+  fs.renameSync(sourcePath + '.moved', sourcePath);
+  const changed = Buffer.from(original);
+  changed[changed.length - 1] ^= 1;
+  fs.writeFileSync(sourcePath, changed);
+  fs.utimesSync(sourcePath, later, later);
+  assert.equal(readWith({}).excerpts?.[0].source_citation?.ref, null, '等长换件未登记');
+  assert.equal(readWith(oldMeta).excerpts?.[0].source_citation?.ref, null, '旧批次更换原件');
   await makePdf(sourcePath, 3);
+  assert.equal(readWith({}).excerpts?.[0].source_citation?.ref, null, '大小变化未登记');
   const replacement = await registerCaseFile(caseId, relPath, { previewOnly: true });
   assert.equal(replacement.document.id, documentId);
   assert.notEqual(replacement.document.sha256, batch.sourceSha256);

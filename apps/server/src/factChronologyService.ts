@@ -75,6 +75,8 @@ interface WorkbenchMeta {
   sourceDocumentId?: string;
   sourceDocumentName: string;
   sourceSha256: string;
+  sourceMtimeMs?: number;
+  sourceCtimeMs?: number;
   ocrMethod: string;
   ocrPageCount: number;
   ocrAnchorCount: number;
@@ -343,6 +345,8 @@ export async function runFactChronologyForDocument(
       sourceDocumentId: doc.id,
       sourceDocumentName: originalName,
       sourceSha256: sourceShaBefore,
+      sourceMtimeMs: safe.stat.mtimeMs,
+      sourceCtimeMs: safe.stat.ctimeMs,
       ocrMethod: 'mineru_ocr',
       ocrPageCount: expectedPages,
       ocrAnchorCount: anchorPages.length,
@@ -439,15 +443,22 @@ export async function runFactChronologyForDocument(
 function resolveCitationDocumentId(caseId: string, meta: WorkbenchMeta | null): string | undefined {
   if (!meta) return undefined;
   try {
-    if (meta.sourceDocumentId) {
-      const doc = getDocument(meta.sourceDocumentId);
-      if (!doc || doc.caseId !== caseId || (meta.sourceSha256 && doc.sha256 !== meta.sourceSha256)) return undefined;
-      return doc.id;
-    }
-    if (!meta.sourceSha256) return undefined;
     // 兼容 v0.142 旧批次没有 sourceDocumentId：只接受本案 SHA-256 唯一命中的已登记材料。
-    const matches = listDocumentsWithSha(caseId, meta.sourceSha256);
-    return matches.length === 1 ? matches[0].id : undefined;
+    const matches = !meta.sourceDocumentId && meta.sourceSha256 ? listDocumentsWithSha(caseId, meta.sourceSha256) : [];
+    const doc = meta.sourceDocumentId ? getDocument(meta.sourceDocumentId) : matches.length === 1 ? matches[0] : undefined;
+    if (!doc || doc.caseId !== caseId || (meta.sourceSha256 && doc.sha256 !== meta.sourceSha256)) return undefined;
+    const row = getCaseRow(caseId);
+    if (!row) return undefined;
+    const source = inspectSafeCasePath(row.rootPath, doc.relPath.replace(/\\/g, '/'), 'file');
+    if (!source || source.stat.size !== doc.sizeBytes) return undefined;
+    // 预览读取实际路径。每批只核对一次；时间变化时再读内容，兼容旧批次未记录文件时间。
+    const { mtimeMs, ctimeMs } = source.stat;
+    const recordedAt = Date.parse(meta.updatedAt);
+    const changed = meta.sourceMtimeMs === undefined
+      ? !Number.isFinite(recordedAt) || Math.max(mtimeMs, ctimeMs) > recordedAt
+      : mtimeMs !== meta.sourceMtimeMs || (meta.sourceCtimeMs !== undefined && ctimeMs !== meta.sourceCtimeMs);
+    if (changed && sha256File(source.absPath) !== (meta.sourceSha256 || doc.sha256)) return undefined;
+    return doc.id;
   } catch {
     return undefined;
   }
