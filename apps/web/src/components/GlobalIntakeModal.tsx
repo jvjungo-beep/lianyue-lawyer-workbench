@@ -19,6 +19,7 @@ import {
   type ArchiveFolderSuggestion,
   type CaseFileNode,
   type CaseSummary,
+  type IntakeCommitStep,
   type IntakeStagedItem,
   type SuggestedNewCaseInfo
 } from '@litigation/shared';
@@ -43,6 +44,36 @@ interface GlobalIntakeModalProps {
 }
 
 const CREATE_NEW_SENTINEL = '__CREATE_NEW_CASE__';
+
+const INTAKE_STEP_STATE_LABEL: Record<IntakeCommitStep['state'], string> = {
+  committed: '已登记',
+  reused: '复用原件',
+  already_exists: '已存在',
+  not_selected: '未选择',
+  not_applicable: '不适用',
+  needs_review: '待核实',
+  not_applied: '未登记',
+  unknown: '结果待核实'
+};
+
+const INTAKE_KIND_LABEL: Record<IntakeCommitStep['kind'], string> = {
+  file: '原件',
+  hearing: '开庭提醒',
+  preservation: '保全到期提醒',
+  appeal: '上诉提醒'
+};
+
+interface PendingIntakeOperation {
+  operationId: string;
+  intakeId: string;
+  caseId: string;
+  caseName: string;
+  docId: string;
+  fileName: string;
+  folderPath: string;
+  updatedAt: string;
+  steps: IntakeCommitStep[];
+}
 type IntakeResult = Awaited<ReturnType<typeof api.commitIntake>>['results'][number];
 
 function collectFolderPaths(nodes: CaseFileNode[]): string[] {
@@ -124,6 +155,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [overrides, setOverrides] = useState<Record<string, ItemOverride>>({});
   const [commitSummary, setCommitSummary] = useState<IntakeResult[] | null>(null);
+  const [pendingOperations, setPendingOperations] = useState<PendingIntakeOperation[]>([]);
 
   const [sms, setSms] = useState('');
   const [preparedInitialSmsId, setPreparedInitialSmsId] = useState('');
@@ -279,6 +311,9 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     const controller = new AbortController();
     setRestoring(true);
     setRestoreError('');
+    void api.listPendingIntakeOperations().then((res) => {
+      if (!controller.signal.aborted) setPendingOperations(res.operations as PendingIntakeOperation[]);
+    }).catch(() => undefined);
     void api.listStagedIntake(controller.signal).then(async (res) => {
       if (controller.signal.aborted) return;
       initOverridesForItems(res.items, false, new Set(res.todoAddedIds));
@@ -358,6 +393,33 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       onNotify(`解析识别失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setAnalyzing(false);
+    }
+  };
+
+  /** 只补办确认未生效的一步；不重做成功项，共享总控只提示人工核对。 */
+  const retryIntakeStep = async (operationId: string, stepId: string) => {
+    if (busy) return;
+    setCommitting(true);
+    try {
+      const outcome = await api.retryIntakeStep(operationId, stepId);
+      const updateSteps = (steps?: IntakeCommitStep[]) => (steps || []).map((step) => step.stepId === stepId && outcome.step ? outcome.step : step);
+      setCommitSummary((prev) => prev ? prev.map((item) => item.operationId === operationId
+        ? {
+            ...item,
+            steps: updateSteps(item.steps),
+            state: item.steps?.some((step) => (step.stepId === stepId ? outcome.step : step)?.state === 'not_applied' || (step.stepId === stepId ? outcome.step : step)?.state === 'needs_review')
+              ? 'partial'
+              : item.state
+          }
+        : item) : prev);
+      setPendingOperations((prev) => prev
+        .map((op) => op.operationId === operationId ? { ...op, steps: updateSteps(op.steps) } : op)
+        .filter((op) => op.steps.some((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state))));
+      onNotify(outcome.message || outcome.error || (outcome.ok ? '该步骤已补办成功' : '该步骤仍未完成，请核对'));
+    } catch (err) {
+      onNotify(`补办失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCommitting(false);
     }
   };
 
@@ -585,6 +647,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           };
           return {
             intakeId: it.intakeId,
+            operationId: `intake-commit:${it.intakeId}:${crypto.randomUUID()}`,
             threadId: 'default',
             confirmHearing: action.addTodo && Boolean(it.hearing),
             confirmPreservation: action.addTodo && Boolean(it.preservationExpiries?.length),
@@ -595,6 +658,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         }
         return {
           intakeId: it.intakeId,
+          operationId: `intake-commit:${it.intakeId}:${crypto.randomUUID()}`,
           threadId: selection === activeCaseId ? activeThreadId : 'default',
           confirmHearing: action.addTodo && Boolean(it.hearing),
           confirmPreservation: action.addTodo && Boolean(it.preservationExpiries?.length),
@@ -874,6 +938,40 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
             <span>暂存材料读取失败：{restoreError}</span>
             <button type="button" className="btn-secondary shrink-0" onClick={() => setRestoreAttempt((value) => value + 1)}>重试读取</button>
           </div>}
+          {/* 需补办 / 待核实的归档回执：关闭重开后仍可见 */}
+          {pendingOperations.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2 text-xs">
+              <div className="font-semibold text-amber-900">需补办 / 待核实的归档（{pendingOperations.length} 项）</div>
+              {pendingOperations.map((op) => (
+                <div key={op.operationId} className="rounded-lg border border-amber-200 bg-white p-2.5 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-slate-900">{op.fileName}</span>
+                    <span className="text-slate-500">{op.caseName} · {op.folderPath}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500">操作号 {op.operationId}</div>
+                  {op.steps.filter((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state)).map((step) => (
+                    <div key={step.stepId} className="flex flex-wrap items-center justify-between gap-2 rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-900">
+                      <span>
+                        {INTAKE_KIND_LABEL[step.kind]} · {INTAKE_STEP_STATE_LABEL[step.state]}
+                        {step.title ? `「${step.title}」` : ''}{step.date ? ` ${step.date}` : ''}
+                        {step.dateStatus === 'needs_review' ? ' · 日期待核实' : ''}
+                        {step.message ? ` · ${step.message}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void retryIntakeStep(op.operationId, step.stepId)}
+                        className="rounded border border-amber-300 bg-white px-2 py-0.5 cursor-pointer disabled:opacity-45"
+                      >
+                        补办这一步
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Commit Result Summary */}
           {commitSummary && (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-2.5 text-xs">
@@ -884,38 +982,69 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
               <div className="space-y-1.5">
                 {commitSummary.map((r) => (
                   <div
-                    key={r.intakeId}
-                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-emerald-100"
+                    key={`${r.intakeId}:${r.operationId || ''}`}
+                    className="rounded-lg bg-white border border-emerald-100 px-3 py-2 space-y-1.5"
                   >
-                    <div className="min-w-0">
-                      {r.ok ? (
-                        <>
-                          <span className="font-medium text-slate-900">{r.fileName}</span>
-                          <span className="text-slate-500 mx-1.5">→</span>
-                          <span className="text-blue-800 font-medium">{r.caseName}</span>
-                          <span className="text-slate-400 ml-1.5">({r.folderPath})</span>
-                          {r.duplicate && <span className="ml-1.5 text-amber-700">[内容重复已跳过]</span>}
-                          {(r.hearingError || r.preservationError) && (
-                            <span className="block text-amber-700 text-[11px] mt-0.5">
-                              {[r.hearingError, r.preservationError].filter(Boolean).join('；')}
-                            </span>
-                          )}
-                        </>
-                      ) : (
-                        <span className="text-rose-700">{stagedItems.find((item) => item.intakeId === r.intakeId)?.originalFileName || '材料'}归档失败：{r.error}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        {r.ok ? (
+                          <>
+                            <span className="font-medium text-slate-900">{r.fileName}</span>
+                            <span className="text-slate-500 mx-1.5">→</span>
+                            <span className="text-blue-800 font-medium">{r.caseName}</span>
+                            <span className="text-slate-400 ml-1.5">({r.folderPath})</span>
+                            {r.fileState && (
+                              <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
+                                {r.fileState === 'committed' ? '已入卷' : r.fileState === 'reused' ? '复用原件' : '未写入'}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span className="text-rose-700">{stagedItems.find((item) => item.intakeId === r.intakeId)?.originalFileName || '材料'}归档失败：{r.error}（未写入，不建关联提醒）</span>
+                        )}
+                      </div>
+                      {r.ok && r.caseId && (
+                        <button
+                          onClick={() => {
+                            onJumpToCase(r.caseId!, r.docId);
+                            onClose();
+                          }}
+                          className="brand-primary flex shrink-0 items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
+                        >
+                          <span>进入查看</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
                       )}
                     </div>
-                    {r.ok && r.caseId && (
-                      <button
-                        onClick={() => {
-                          onJumpToCase(r.caseId!, r.docId);
-                          onClose();
-                        }}
-                        className="brand-primary flex shrink-0 items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
-                      >
-                        <span>进入查看</span>
-                        <ArrowRight className="w-3 h-3" />
-                      </button>
+                    {r.ok && r.steps && r.steps.length > 0 && (
+                      <div className="space-y-1 border-t border-slate-100 pt-1.5">
+                        {r.steps.map((step) => (
+                          <div key={step.stepId} className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <span className={step.state === 'committed' || step.state === 'reused' || step.state === 'already_exists'
+                              ? 'text-emerald-700'
+                              : step.state === 'not_selected' || step.state === 'not_applicable'
+                                ? 'text-slate-500'
+                                : 'text-amber-800'}>
+                              {INTAKE_KIND_LABEL[step.kind]} · {INTAKE_STEP_STATE_LABEL[step.state]}
+                              {step.kind !== 'file' && step.title ? `「${step.title}」` : ''}
+                              {step.date ? ` ${step.date}` : ''}
+                              {step.dateStatus === 'needs_review' ? ' · 日期待核实' : ''}
+                              {step.message ? ` · ${step.message}` : ''}
+                            </span>
+                            {r.operationId && ['not_applied', 'needs_review', 'unknown'].includes(step.state) && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void retryIntakeStep(r.operationId!, step.stepId)}
+                                className="rounded border border-amber-300 bg-white px-2 py-0.5 text-amber-900 cursor-pointer disabled:opacity-45"
+                              >
+                                只补这一步
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                        <div className="text-[11px] text-slate-400">操作号：{r.operationId}</div>
+                      </div>
                     )}
                   </div>
                 ))}
@@ -1129,12 +1258,28 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                       {addTodoChecked && it.preservationExpiries && it.preservationExpiries.length > 0 && (
                         <div className="rounded bg-amber-50 p-2 text-[11px] text-slate-700">
                           将添加保全到期待办（到期前 30/15/7/1 天提醒）：
-                          {Array.from(new Set(it.preservationExpiries.map((p) => p.eventDate))).join('、')}
-                          <span className="block text-slate-500" title={it.preservationExpiries[0].quote}>
-                            文书明示到期日，系统不推算 · {it.preservationExpiries[0].sourceLabel || `第${it.preservationExpiries[0].sourcePage}页`}
+                          {it.preservationExpiries.map((p, index) => (
+                            <span key={p.candidateId || index} className="mr-2">
+                              {p.eventDate}{p.propertySummary ? `（${p.propertySummary}）` : ''}
+                            </span>
+                          ))}
+                          <span className="block text-slate-500">
+                            文书明示到期日，系统不推算；同日不同对象分别登记，不合并
                           </span>
                         </div>
                       )}
+                      {it.appeal && (
+                        <div className="rounded bg-rose-50 p-2 text-[11px] text-slate-700">
+                          上诉相关提醒（自动候选）：{it.appeal.title} · {it.appeal.eventDate}
+                          {it.appeal.receiptDateConfirmed === false && (
+                            <span className="ml-1 font-medium text-amber-800">送达日待核实：未用落款日代填实际送达日</span>
+                          )}
+                          {it.appeal.notes && <span className="block text-slate-500">{it.appeal.notes}</span>}
+                        </div>
+                      )}
+                      <div className="rounded bg-slate-50 p-2 text-[11px] text-slate-500">
+                        确认前核对：原文件 {it.originalFileName}；若案卷内已有相同内容将复用原件、不重复入卷；未勾选的提醒不会登记；文件写入失败不会建立任何关联提醒。
+                      </div>
                       <button
                         disabled={busy || (archiveChecked ? !hasTargetCase : (!addTodoChecked || Boolean(ov?.todoAdded)))}
                         onClick={() => void commitItems([it.intakeId])}

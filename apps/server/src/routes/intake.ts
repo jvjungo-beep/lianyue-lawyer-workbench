@@ -45,8 +45,11 @@ import {
   commitIntakeAssignments,
   commitIntakeTodoOnly,
   discardIntakeItem,
+  getIntakeCommitOperation,
   getStagedIntakeItem,
+  listPendingIntakeCommitOperations,
   listStagedIntakeItems,
+  retryIntakeCommitStep,
   openStagedIntakeOriginal,
   processSmsIntake,
   stageIntakeText,
@@ -642,6 +645,38 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
       else createDeadline(input);
     });
   });
+
+  // 需补办的归档回执：关闭重开后仍可逐项补办或核对，未决不回退为整体失败。
+  app.get('/api/intake/operations/pending', async () => ({
+    operations: listPendingIntakeCommitOperations()
+  }));
+
+  // 单步补办：仅按原 docId 与冻结计划重做确认未生效的一步；共享总控结果不明只提供核对。
+  app.post<{ Params: { operationId: string; stepId: string } }>(
+    '/api/intake/operations/:operationId/steps/:stepId/retry',
+    async (req, reply) => {
+      const record = getIntakeCommitOperation(req.params.operationId);
+      if (!record) return reply.code(404).send({ error: '没有找到该归档操作号的记录' });
+      const sharedBinding = bindings().find((b) => b.case_id === record.caseId);
+      if (sharedBinding) {
+        return reply.send({
+          ok: false,
+          operationId: req.params.operationId,
+          stepId: req.params.stepId,
+          state: 'needs_review',
+          steps: record.steps,
+          message: '该案件使用共享总控；总控写入结果不明时仅提供核对，未重复写入，请人工核对'
+        });
+      }
+      const outcome = await retryIntakeCommitStep(
+        req.params.operationId,
+        req.params.stepId,
+        async (input) => createDeadline(input)
+      );
+      if (!outcome) return reply.code(404).send({ error: '没有找到该步骤的冻结计划' });
+      return outcome;
+    }
+  );
 
   app.post('/api/intake/guidance', async (req, reply) => {
     const body = (req.body || {}) as { message?: string; history?: unknown; intakeIds?: unknown };

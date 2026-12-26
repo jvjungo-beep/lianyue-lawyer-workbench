@@ -318,10 +318,12 @@ export interface PreservationExpiryDraft {
   sourceLabel?: string;
   propertySummary?: string;
   preservationCourt?: string;
+  /** 首次核对时持久化的稳定候选 ID（同案 + 材料指纹 + 类型 + 候选 ID 共同定位）。 */
+  candidateId?: string;
 }
 
 export interface IntakeStagedItem {
-  hearing?: NaturalDeadlineDraft & {sourcePage: number; sourceLabel?: string; quote: string};
+  hearing?: NaturalDeadlineDraft & {sourcePage: number; sourceLabel?: string; quote: string; candidateId?: string};
   /** All explicit 查封/冻结到期日 found on the document, for optional reminders. */
   preservationExpiries?: PreservationExpiryDraft[];
   intakeId: string;
@@ -347,6 +349,17 @@ export interface IntakeStagedItem {
   matchMethod: 'case_number' | 'parties' | 'manual' | 'llm' | 'none';
   targetFolderPath: string;
   suggestedNewCase?: SuggestedNewCaseInfo;
+  /** 上诉相关自动候选（含需人工核实送达日标记），供确认前逐项展示。 */
+  appeal?: {
+    eventDate: string;
+    baseDate: string;
+    days: number;
+    receiptDateConfirmed?: boolean;
+    title: string;
+    notes?: string;
+    remindBeforeDays?: number[];
+    candidateId?: string;
+  };
   status: 'pending_analysis' | 'staged' | 'committed' | 'error';
   committedCaseId?: string;
   committedDocId?: string;
@@ -359,6 +372,31 @@ export interface IntakeStagedItem {
   contentDigest?: string;
   /** 原文已按原字节留存本机，分析使用规范化副本，不覆盖原字节。 */
   rawTextPreserved?: boolean;
+}
+
+export type IntakeCommitStepKind = 'file' | 'hearing' | 'preservation' | 'appeal';
+export type IntakeCommitStepState =
+  | 'committed'
+  | 'reused'
+  | 'already_exists'
+  | 'not_selected'
+  | 'not_applicable'
+  | 'needs_review'
+  | 'not_applied'
+  | 'unknown';
+
+export interface IntakeCommitStep {
+  stepId: string;
+  kind: IntakeCommitStepKind;
+  state: IntakeCommitStepState;
+  title?: string;
+  date?: string;
+  dateStatus?: 'confirmed' | 'needs_review';
+  /** 文件步骤为 docId；提醒步骤为待办 ID。 */
+  refId?: string;
+  candidateId?: string;
+  message?: string;
+  actions?: string[];
 }
 
 export interface IntakeStageResult {

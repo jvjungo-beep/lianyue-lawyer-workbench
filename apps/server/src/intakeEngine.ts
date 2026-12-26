@@ -3,7 +3,7 @@ import { runDshWorkflow } from './dshBridge.js';
 import { getBuiltinWorkflowSkill } from './skillLoader.js';
 import { extractFirstInstanceAppealDeadline } from './appealCandidate.js';
 import { extractHearing } from './hearingCandidate.js';
-import { createDeadline, type DeadlineInput } from './workflowService.js';
+import { createDeadline, findImportedDeadline, type DeadlineInput } from './workflowService.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,6 +19,7 @@ import {
   type IntakeGuidanceRequest,
   type IntakeGuidanceResponse,
   type IntakeGuidanceUpdate,
+  type IntakeCommitStep,
   type IntakeStagedItem,
   type IntakeStageResult,
   type SmsIntakeResponse,
@@ -36,6 +37,8 @@ import {
 } from './caseManager.js';
 import {
   getCaseRow,
+  getDb,
+  getDocument,
   insertChatMessage,
   canUseChatThread,
   listCases,
@@ -331,6 +334,10 @@ export function stageIntakeText(input: {
   }
 }
 
+function intakeCandidateId(kind: 'hearing' | 'preservation' | 'appeal', sha256: string, index: number, key: string): string {
+  return `${kind}_${crypto.createHash('sha256').update(`${kind}|${sha256}|${index}|${key}`).digest('hex').slice(0, 10)}`;
+}
+
 export interface StagedAnalyzeMeta {
   intakeId: string;
   rawFileName: string;
@@ -596,13 +603,51 @@ ${folderCatalog}
               ? preMatch.method
               : 'llm';
 
+      const rawHearing = extractHearing(parsed.pages);
+      const hearingCandidate = rawHearing
+        ? {
+            ...rawHearing,
+            candidateId: intakeCandidateId(
+              'hearing', sha256, 0,
+              `${rawHearing.eventDate}|${rawHearing.eventTime || ''}|${rawHearing.quote || ''}|${rawHearing.place || ''}`
+            )
+          }
+        : undefined;
+      const preservationCandidates = extractPreservationExpiries(parsed.pages).map((exp, index) => ({
+        ...exp,
+        candidateId: intakeCandidateId(
+          'preservation', sha256, index,
+          `${exp.eventDate}|${exp.propertySummary || ''}|${exp.quote || ''}`
+        )
+      }));
+      const extractedAppeal = extractFirstInstanceAppealDeadline(
+        parsed.pages.map((page) => page.text || '').join('\n'),
+        {
+          docType: extracted.docType,
+          fileName: file.filename,
+          caseLabel: matchedProfile?.caseName || extracted.extractedCaseNumber || extracted.docType
+        }
+      );
+      const appealCandidate = extractedAppeal
+        ? {
+            eventDate: extractedAppeal.eventDate,
+            baseDate: extractedAppeal.baseDate,
+            days: extractedAppeal.days,
+            receiptDateConfirmed: extractedAppeal.receiptDateConfirmed,
+            title: extractedAppeal.title,
+            notes: extractedAppeal.notes,
+            remindBeforeDays: extractedAppeal.remindBeforeDays,
+            candidateId: intakeCandidateId('appeal', sha256, 0, `${extractedAppeal.eventDate}|${extractedAppeal.title}|${extractedAppeal.baseDate || ''}`)
+          }
+        : undefined;
       const item: IntakeStagedItem = {
         intakeId,
         originalFileName: file.filename,
         ext,
         sizeBytes: file.buffer.length,
-        hearing: extractHearing(parsed.pages),
-        preservationExpiries: extractPreservationExpiries(parsed.pages),
+        hearing: hearingCandidate,
+        preservationExpiries: preservationCandidates,
+        ...(appealCandidate ? { appeal: appealCandidate } : {}),
         pageCount: parsed.pageCount,
         parseMethod: parsed.parseMethod,
         parseStatus: parsed.parseStatus || 'ready',
@@ -744,6 +789,8 @@ export interface IntakeCommitAssignment {
   confirmHearing?: boolean;
   /** Also register the document's explicit preservation expiry dates as todos. */
   confirmPreservation?: boolean;
+  /** 上诉相关提醒：缺省按自动候选规则登记；显式 false 表示未选择。 */
+  confirmAppeal?: boolean;
   intakeId: string;
   caseId?: string;
   /** User-initiated archive message target; automatic system audits stay on default. */
@@ -751,6 +798,72 @@ export interface IntakeCommitAssignment {
   createNewCase?: SuggestedNewCaseInfo;
   targetFolderPath: string;
   fileName?: string;
+  /** 一次确认一个操作号：固定目标、选择与计划；重试与单步补办都按此号回查。 */
+  operationId?: string;
+}
+
+export interface IntakeCommitResultItem {
+  intakeId: string;
+  ok: boolean;
+  caseId?: string;
+  caseName?: string;
+  docId?: string;
+  fileName?: string;
+  folderPath?: string;
+  duplicate?: boolean;
+  error?: string;
+  /** 兼容旧字段：材料已入卷后某类提醒失败的汇总提示。 */
+  hearingError?: string;
+  preservationError?: string;
+  appealError?: string;
+  operationId?: string;
+  state?: 'committed' | 'partial' | 'not_applied';
+  /** 文件步骤结果：已入卷 / 复用原件 / 未写入。 */
+  fileState?: 'committed' | 'reused' | 'not_applied';
+  steps?: IntakeCommitStep[];
+}
+
+interface IntakeCommitPlanReminder {
+  stepId: string;
+  kind: 'hearing' | 'preservation' | 'appeal';
+  candidateId: string;
+  operationId: string;
+  legacyKey: string;
+  selected: boolean;
+  title: string;
+  date: string;
+  dateStatus?: 'confirmed' | 'needs_review';
+  input: DeadlineInput;
+}
+
+export interface IntakeCommitOperationRecord {
+  operationId: string;
+  intakeId: string;
+  caseId: string;
+  caseName: string;
+  docId: string;
+  folderPath: string;
+  fileName: string;
+  sha256: string;
+  createdAt: string;
+  updatedAt: string;
+  steps: IntakeCommitStep[];
+  reminders: IntakeCommitPlanReminder[];
+  standaloneSource?: {
+    hearing?: { date: string; time?: string };
+    preservation?: Array<{ date: string }>;
+  };
+}
+
+export interface IntakeRetryStepOutcome {
+  ok: boolean;
+  operationId: string;
+  stepId: string;
+  state: IntakeCommitStep['state'];
+  step?: IntakeCommitStep;
+  steps: IntakeCommitStep[];
+  error?: string;
+  message?: string;
 }
 
 const intakeCommitsInProgress = new Set<string>();
@@ -762,44 +875,121 @@ function standaloneIntakeOperationId(
   return `intake-standalone:${intakeId}:${sha256}:${type}:${dateTime}`;
 }
 
-export async function commitIntakeAssignments(assignments: IntakeCommitAssignment[], writeDeadline: (input:DeadlineInput) => unknown = createDeadline): Promise<{
-  results: Array<{
-    intakeId: string;
-    ok: boolean;
-    caseId?: string;
-    caseName?: string;
-    docId?: string;
-    fileName?: string;
-    folderPath?: string;
-    duplicate?: boolean;
-    error?: string;
-    /** Material is already committed; hearing creation alone failed and needs follow-up. */
-    hearingError?: string;
-    /** Material committed; preservation reminder creation failed and needs follow-up. */
-    preservationError?: string;
-    /** Material committed; first-instance appeal reminder creation failed and needs follow-up. */
-    appealError?: string;
-  }>;
+function commitOperationsDir(): string {
+  const dir = path.join(getStagingRoot(), '_operations');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+function commitOperationPath(operationId: string): string {
+  return path.join(commitOperationsDir(), `${crypto.createHash('sha256').update(operationId).digest('hex')}.json`);
+}
+
+function saveCommitOperationRecord(record: IntakeCommitOperationRecord): void {
+  const target = commitOperationPath(record.operationId);
+  const tmp = `${target}.${crypto.randomUUID()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(record, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, target);
+}
+
+export function getIntakeCommitOperation(operationId: string): IntakeCommitOperationRecord | undefined {
+  try {
+    const raw = fs.readFileSync(commitOperationPath(operationId), 'utf-8');
+    const parsed = JSON.parse(raw) as IntakeCommitOperationRecord;
+    return parsed && parsed.operationId === operationId ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function listPendingIntakeCommitOperations(): IntakeCommitOperationRecord[] {
+  const dir = path.join(getStagingRoot(), '_operations');
+  if (!fs.existsSync(dir)) return [];
+  const records: IntakeCommitOperationRecord[] = [];
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf-8')) as IntakeCommitOperationRecord;
+      if (!parsed || typeof parsed.operationId !== 'string' || !Array.isArray(parsed.steps)) continue;
+      if (parsed.steps.some((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state))) {
+        records.push(parsed);
+      }
+    } catch {
+      // 忽略不可读回执文件
+    }
+  }
+  return records.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+function reminderIdFromResult(result: unknown): string | undefined {
+  if (result && typeof result === 'object' && 'id' in result) {
+    const id = (result as { id?: unknown }).id;
+    if (typeof id === 'string' && id) return id;
+  }
+  return undefined;
+}
+
+/**
+ * 写入单条提醒：先查候选操作号与旧键别名（历史回查），再调用注入的写入器。
+ * 旧键匹配多项时交人工核对，不自动合并；失败不影响已入卷文件。
+ */
+async function writeReminderStep(
+  reminder: IntakeCommitPlanReminder,
+  caseId: string,
+  writeDeadline: (input: DeadlineInput) => unknown
+): Promise<{ step: IntakeCommitStep; error?: string }> {
+  const base: IntakeCommitStep = {
+    stepId: reminder.stepId,
+    kind: reminder.kind,
+    state: 'committed',
+    title: reminder.title,
+    date: reminder.date,
+    candidateId: reminder.candidateId,
+    ...(reminder.dateStatus ? { dateStatus: reminder.dateStatus } : {}),
+    actions: []
+  };
+  if (!reminder.selected) {
+    return { step: { ...base, state: 'not_selected', message: '本次确认未选择登记' } };
+  }
+  // 旧键历史回查：同一旧键命中多条提醒时无法判断对应对象，要求人工核对。
+  const db = getDb();
+  const legacyRows = db.prepare('SELECT id FROM deadlines WHERE case_id=? AND operation_id=?').all(caseId, reminder.legacyKey) as Array<{ id: string }>;
+  if (legacyRows.length > 1) {
+    return {
+      step: { ...base, state: 'needs_review', message: '旧键匹配多项提醒，请人工核对，未自动写入' }
+    };
+  }
+  const existing = findImportedDeadline(reminder.operationId, caseId) || findImportedDeadline(reminder.legacyKey, caseId);
+  if (existing) {
+    return {
+      step: {
+        ...base,
+        state: 'already_exists',
+        refId: existing.deadline.id,
+        message: existing.deleted ? '已存在同候选提醒（已删除，保留历史不重建）' : '已存在同候选提醒，未重复登记'
+      },
+      ...(existing.deleted ? { error: `${reminder.title} 已存在历史记录（已删除），请人工核对` } : {})
+    };
+  }
+  try {
+    const result = await writeDeadline({ ...reminder.input, caseId, operationId: reminder.operationId });
+    const refId = reminderIdFromResult(result);
+    return { step: { ...base, state: 'committed', ...(refId ? { refId } : {}) } };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      step: { ...base, state: 'not_applied', message },
+      error: `${reminder.title}登记失败：${message}`
+    };
+  }
+}
+
+export async function commitIntakeAssignments(assignments: IntakeCommitAssignment[], writeDeadline: (input: DeadlineInput) => unknown = createDeadline): Promise<{
+  results: IntakeCommitResultItem[];
 }> {
   const stagingRoot = getStagingRoot();
   const createdCaseCache = new Map<string, { caseId: string; caseName: string; rootPath: string }>();
-  const results: Array<{
-    intakeId: string;
-    ok: boolean;
-    caseId?: string;
-    caseName?: string;
-    docId?: string;
-    fileName?: string;
-    folderPath?: string;
-    duplicate?: boolean;
-    error?: string;
-    /** Material is already committed; hearing creation alone failed and needs follow-up. */
-    hearingError?: string;
-    /** Material committed; preservation reminder creation failed and needs follow-up. */
-    preservationError?: string;
-    /** Material committed; first-instance appeal reminder creation failed and needs follow-up. */
-    appealError?: string;
-  }> = [];
+  const results: IntakeCommitResultItem[] = [];
 
   for (const a of assignments) {
     const intakeId = a.intakeId;
@@ -819,23 +1009,24 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
     }
 
     intakeCommitsInProgress.add(intakeId);
+    const operationId = a.operationId?.trim() || `intake-commit:${intakeId}:${crypto.randomUUID()}`;
     try {
       const bundle = JSON.parse(fs.readFileSync(bundlePath, 'utf-8')) as StagedBundleOnDisk;
       const rawSrc = path.join(itemDir, bundle.rawFileName);
       if (!fs.existsSync(rawSrc)) {
-        results.push({ intakeId: a.intakeId, ok: false, error: '暂存原始文件缺失' });
+        results.push({ intakeId: a.intakeId, ok: false, error: '暂存原始文件缺失', operationId, state: 'not_applied', fileState: 'not_applied', steps: [] });
         continue;
       }
 
       const raw = fs.readFileSync(rawSrc);
       const actualSha = computeSha256(raw);
       if (actualSha !== bundle.sha256) {
-        results.push({ intakeId: a.intakeId, ok: false, error: '暂存原件指纹已变化，本次建议单失效，请重新解析' });
+        results.push({ intakeId: a.intakeId, ok: false, error: '暂存原件指纹已变化，本次建议单失效，请重新解析', operationId, state: 'not_applied', fileState: 'not_applied', steps: [] });
         continue;
       }
 
       if (a.createNewCase && a.threadId && a.threadId !== 'default') {
-        results.push({ intakeId: a.intakeId, ok: false, error: '新建案件的归档消息只能写入 default 对话' });
+        results.push({ intakeId: a.intakeId, ok: false, error: '新建案件的归档消息只能写入 default 对话', operationId, state: 'not_applied', fileState: 'not_applied', steps: [] });
         continue;
       }
 
@@ -872,116 +1063,192 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       } else if (targetCaseId) {
         const row = getCaseRow(targetCaseId);
         if (!row) {
-          results.push({ intakeId: a.intakeId, ok: false, error: `目标案件 ${targetCaseId} 不存在` });
+          results.push({ intakeId: a.intakeId, ok: false, error: `目标案件 ${targetCaseId} 不存在`, operationId, state: 'not_applied', fileState: 'not_applied', steps: [] });
           continue;
         }
         if (!canUseChatThread(targetCaseId, 'assistant', a.threadId || 'default')) {
-          results.push({ intakeId: a.intakeId, ok: false, error: '对话线程不存在或不属于目标案件' });
+          results.push({ intakeId: a.intakeId, ok: false, error: '对话线程不存在或不属于目标案件', operationId, state: 'not_applied', fileState: 'not_applied', steps: [] });
           continue;
         }
         targetCaseName = row.profile.caseName;
         targetRootPath = row.rootPath;
       } else {
-        results.push({ intakeId: a.intakeId, ok: false, error: '未指定目标案件或新建案件信息' });
+        results.push({ intakeId: a.intakeId, ok: false, error: '未指定目标案件或新建案件信息', operationId, state: 'not_applied', fileState: 'not_applied', steps: [] });
         continue;
       }
 
       const folderPath = a.targetFolderPath || INBOX_FOLDER_PATH;
       assertValidTargetFolder(targetCaseId, folderPath);
+      const caseId = targetCaseId!;
 
-      const recordHearing = async (docId: string): Promise<string | undefined> => {
-        const hearing = bundle.item.hearing;
-        if (!a.confirmHearing || !hearing) return undefined;
-        try {
-          await writeDeadline({ ...hearing, caseId: targetCaseId!, sourceDocId: docId,
-            notes: `来源${hearing.sourceLabel || `第${hearing.sourcePage}页`}：${hearing.quote}`,
-            operationId: `intake-hearing:${targetCaseId}:${bundle.sha256}` });
-          completeStandaloneTodoByOperationId(
-            standaloneIntakeOperationId(intakeId, bundle.sha256, 'hearing', hearing.eventDate, hearing.eventTime)
-          );
-          return undefined;
-        } catch (error) {
-          // The file has already been committed (or deduplicated). Never turn a
-          // successful material commit into a retryable-looking total failure.
-          return `材料已入卷，但开庭节点登记失败：${error instanceof Error ? error.message : String(error)}`;
-        }
-      };
-      const recordPreservation = async (docId: string): Promise<string | undefined> => {
-        const expiries = bundle.item.preservationExpiries || [];
-        if (!a.confirmPreservation || expiries.length === 0) return undefined;
-        const errors: string[] = [];
-        const seenDates = new Set<string>();
-        for (const exp of expiries) {
-          // One reminder per distinct expiry date per document (idempotent).
-          if (seenDates.has(exp.eventDate)) continue;
-          seenDates.add(exp.eventDate);
-          try {
-            await writeDeadline({
-              caseId: targetCaseId!,
-              eventType: '保全到期',
-              title: `保全到期${exp.propertySummary ? `（${exp.propertySummary}）` : ''}`,
-              eventDate: exp.eventDate,
-              sourceDocId: docId,
-              notes: `来源${exp.sourceLabel || `第${exp.sourcePage}页`}：${exp.quote}`,
-              propertySummary: exp.propertySummary,
-              preservationCourt: exp.preservationCourt,
-              operationId: `intake-preservation:${targetCaseId}:${bundle.sha256}:${exp.eventDate}`
-            });
-            completeStandaloneTodoByOperationId(
-              standaloneIntakeOperationId(intakeId, bundle.sha256, 'preservation', exp.eventDate)
-            );
-          } catch (error) {
-            // Never turn a successful material commit into a total failure.
-            errors.push(`${exp.eventDate} 保全提醒登记失败：${error instanceof Error ? error.message : String(error)}`);
-          }
-        }
-        return errors.length > 0 ? errors.join('；') : undefined;
-      };
-      const recordAppeal = async (docId: string): Promise<string | undefined> => {
-        const fullText = bundle.pages.map((p) => p.text || '').join('\n');
-        const appeal = extractFirstInstanceAppealDeadline(fullText, {
-          docType: bundle.item.docType,
-          fileName: bundle.item.originalFileName,
-          caseLabel: targetCaseName
+      // 冻结提醒计划：每个候选持久化稳定 ID；同案 + 材料指纹 + 类型 + 候选 ID 共同定位。
+      const hearing = bundle.item.hearing;
+      const hearingCandidateId = hearing
+        ? hearing.candidateId || intakeCandidateId('hearing', bundle.sha256, 0, `${hearing.eventDate}|${hearing.eventTime || ''}|${hearing.quote || ''}|${hearing.place || ''}`)
+        : undefined;
+      const preservationList = (bundle.item.preservationExpiries || []).map((exp, index) => ({
+        ...exp,
+        candidateId: exp.candidateId || intakeCandidateId('preservation', bundle.sha256, index, `${exp.eventDate}|${exp.propertySummary || ''}|${exp.quote || ''}`)
+      }));
+      const fullText = bundle.pages.map((p) => p.text || '').join('\n');
+      const appeal = bundle.item.appeal || extractFirstInstanceAppealDeadline(fullText, {
+        docType: bundle.item.docType,
+        fileName: bundle.item.originalFileName,
+        caseLabel: targetCaseName
+      });
+      const appealCandidateId = appeal
+        ? ((appeal as { candidateId?: string }).candidateId
+          || intakeCandidateId('appeal', bundle.sha256, 0, `${appeal.eventDate}|${appeal.title}|${appeal.baseDate || ''}`))
+        : undefined;
+
+      const reminders: IntakeCommitPlanReminder[] = [];
+      if (hearing && hearingCandidateId) {
+        reminders.push({
+          stepId: 'hearing-1',
+          kind: 'hearing',
+          candidateId: hearingCandidateId,
+          operationId: `intake-hearing:${caseId}:${bundle.sha256}:${hearingCandidateId}`,
+          legacyKey: `intake-hearing:${caseId}:${bundle.sha256}`,
+          selected: a.confirmHearing === true,
+          title: hearing.title || '开庭提醒',
+          date: hearing.eventDate,
+          dateStatus: 'confirmed',
+          input: {
+            caseId,
+            eventType: hearing.eventType,
+            title: hearing.title,
+            eventDate: hearing.eventDate,
+            ...(hearing.eventTime ? { eventTime: hearing.eventTime } : {}),
+            ...(hearing.place ? { place: hearing.place } : {}),
+            notes: `来源${hearing.sourceLabel || `第${hearing.sourcePage}页`}：${hearing.quote}`
+          } as DeadlineInput
         });
-        if (!appeal) return undefined;
-        try {
-          await writeDeadline({
-            caseId: targetCaseId!,
+      }
+      preservationList.forEach((exp, index) => {
+        reminders.push({
+          stepId: `preservation-${index + 1}`,
+          kind: 'preservation',
+          candidateId: exp.candidateId,
+          operationId: `intake-preservation:${caseId}:${bundle.sha256}:${exp.candidateId}`,
+          legacyKey: `intake-preservation:${caseId}:${bundle.sha256}:${exp.eventDate}`,
+          selected: a.confirmPreservation === true,
+          title: `保全到期${exp.propertySummary ? `（${exp.propertySummary}）` : ''}`,
+          date: exp.eventDate,
+          dateStatus: 'confirmed',
+          input: {
+            caseId,
+            eventType: '保全到期',
+            title: `保全到期${exp.propertySummary ? `（${exp.propertySummary}）` : ''}`,
+            eventDate: exp.eventDate,
+            ...(exp.propertySummary ? { propertySummary: exp.propertySummary } : {}),
+            ...(exp.preservationCourt ? { preservationCourt: exp.preservationCourt } : {}),
+            notes: `来源${exp.sourceLabel || `第${exp.sourcePage}页`}：${exp.quote}`
+          } as DeadlineInput
+        });
+      });
+      if (appeal && appealCandidateId) {
+        reminders.push({
+          stepId: 'appeal-1',
+          kind: 'appeal',
+          candidateId: appealCandidateId,
+          operationId: `intake-appeal:${caseId}:${bundle.sha256}:${appealCandidateId}`,
+          legacyKey: `intake-appeal:${caseId}:${bundle.sha256}:${appeal.eventDate}`,
+          selected: a.confirmAppeal !== false,
+          title: appeal.title,
+          date: appeal.eventDate,
+          dateStatus: appeal.receiptDateConfirmed === false ? 'needs_review' : 'confirmed',
+          input: {
+            caseId,
             eventType: '上诉',
             title: appeal.title,
             eventDate: appeal.eventDate,
             remindBeforeDays: appeal.remindBeforeDays,
-            sourceDocId: docId,
-            notes: appeal.notes,
-            operationId: `intake-appeal:${targetCaseId}:${bundle.sha256}:${appeal.eventDate}`
-          });
-          return undefined;
-        } catch (error) {
-          return `材料已入卷，但一审判决上诉期提醒登记失败：${error instanceof Error ? error.message : String(error)}`;
+            notes: appeal.notes
+          } as DeadlineInput
+        });
+      }
+
+      const runReminders = async (docId: string): Promise<{ steps: IntakeCommitStep[]; hearingError?: string; preservationError?: string; appealError?: string }> => {
+        const steps: IntakeCommitStep[] = [];
+        const errors: Record<'hearing' | 'preservation' | 'appeal', string[]> = { hearing: [], preservation: [], appeal: [] };
+        for (const reminder of reminders) {
+          const { step, error } = await writeReminderStep(reminder, caseId, writeDeadline);
+          steps.push({ ...step, ...(step.kind === 'file' ? {} : { refId: step.refId ?? docId }) });
+          if (error) errors[reminder.kind].push(error);
+          if (step.state === 'committed' || step.state === 'already_exists') {
+            if (reminder.kind === 'hearing' && hearing) {
+              completeStandaloneTodoByOperationId(
+                standaloneIntakeOperationId(intakeId, bundle.sha256, 'hearing', hearing.eventDate, hearing.eventTime)
+              );
+            } else if (reminder.kind === 'preservation') {
+              completeStandaloneTodoByOperationId(
+                standaloneIntakeOperationId(intakeId, bundle.sha256, 'preservation', reminder.date)
+              );
+            }
+          }
+        }
+        return {
+          steps,
+          ...(errors.hearing.length ? { hearingError: errors.hearing.join('；') } : {}),
+          ...(errors.preservation.length ? { preservationError: errors.preservation.join('；') } : {}),
+          ...(errors.appeal.length ? { appealError: errors.appeal.join('；') } : {})
+        };
+      };
+
+      const persistOperation = (docId: string, folder: string, fileName: string, fileStep: IntakeCommitStep, reminderSteps: IntakeCommitStep[]): boolean => {
+        const record: IntakeCommitOperationRecord = {
+          operationId,
+          intakeId,
+          caseId,
+          caseName: targetCaseName,
+          docId,
+          folderPath: folder,
+          fileName,
+          sha256: bundle.sha256,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          steps: [fileStep, ...reminderSteps],
+          reminders,
+          standaloneSource: {
+            ...(hearing ? { hearing: { date: hearing.eventDate, ...(hearing.eventTime ? { time: hearing.eventTime } : {}) } } : {}),
+            preservation: preservationList.map((exp) => ({ date: exp.eventDate }))
+          }
+        };
+        try {
+          saveCommitOperationRecord(record);
+          return true;
+        } catch {
+          return false;
         }
       };
+
       // Dedup check inside target case
-      const dup = findDuplicateDocumentOnDisk(targetCaseId, targetRootPath, bundle.sha256);
+      const dup = findDuplicateDocumentOnDisk(caseId, targetRootPath, bundle.sha256);
       if (dup) {
-        const hearingError = await recordHearing(dup.id);
-        // Re-dropping an already-archived notice is the supported way to add
-        // preservation reminders after the fact (idempotent operationIds).
-        const preservationError = await recordPreservation(dup.id);
-        const appealError = await recordAppeal(dup.id);
-        fs.rmSync(itemDir, { recursive: true, force: true });
+        const reminderRun = await runReminders(dup.id);
+        const fileStep: IntakeCommitStep = {
+          stepId: 'file-1', kind: 'file', state: 'reused', refId: dup.id,
+          message: '内容重复，复用已入卷原件', actions: ['open_document']
+        };
+        const allSteps = [fileStep, ...reminderRun.steps];
+        const saved = persistOperation(dup.id, dup.folderPath, dup.fileName, fileStep, reminderRun.steps);
+        if (saved) fs.rmSync(itemDir, { recursive: true, force: true });
         results.push({
           intakeId: a.intakeId,
           ok: true,
-          caseId: targetCaseId,
+          caseId,
           caseName: targetCaseName,
           docId: dup.id,
           fileName: dup.fileName,
           folderPath: dup.folderPath,
           duplicate: true,
-          hearingError,
-          preservationError,
-          appealError
+          hearingError: reminderRun.hearingError,
+          preservationError: reminderRun.preservationError,
+          appealError: reminderRun.appealError,
+          operationId,
+          state: reminderRun.steps.some((step) => step.state === 'not_applied' || step.state === 'needs_review') ? 'partial' : 'committed',
+          fileState: 'reused',
+          steps: allSteps
         });
         continue;
       }
@@ -993,13 +1260,13 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       if (bundle.item.ext && !desiredName.toLowerCase().endsWith(bundle.item.ext.toLowerCase())) {
         desiredName = `${desiredName}${bundle.item.ext}`;
       }
-      const { absPath: finalAbs, fileName: finalName } = getUniqueCaseFilePath(targetCaseId, targetRootPath, folderPath, desiredName);
+      const { absPath: finalAbs, fileName: finalName } = getUniqueCaseFilePath(caseId, targetRootPath, folderPath, desiredName);
 
       const now = new Date().toISOString();
       const docId = `doc_${crypto.randomUUID().slice(0, 8)}`;
       const doc: CaseDocument = {
         id: docId,
-        caseId: targetCaseId,
+        caseId,
         folderPath,
         fileName: finalName,
         originalFileName: bundle.item.originalFileName,
@@ -1025,7 +1292,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       // Leave an audit note inside the target case's chat history
       const logMsg: ChatMessageRecord = {
         id: `msg_${crypto.randomUUID().slice(0, 8)}`,
-        caseId: targetCaseId,
+        caseId,
         threadId: a.threadId || 'default',
         role: 'assistant',
         skillId: 'case-archive',
@@ -1041,40 +1308,60 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         } finally {
           fs.closeSync(outputFd);
         }
+        // 回读校验：目标文件可读且内容与暂存原件一致才继续登记。
+        if (computeSha256(fs.readFileSync(finalAbs)) !== bundle.sha256) {
+          throw new Error('落盘文件回读校验失败，已停止登记');
+        }
         withDocumentTransaction(() => {
           upsertDocument(doc);
           saveDocumentPages(doc.caseId, docId, bundle.pages);
           insertChatMessage(logMsg);
+          const saved = getDocument(docId);
+          if (!saved || saved.caseId !== caseId || saved.sha256 !== bundle.sha256) {
+            throw new Error('材料登记回读校验失败，已回滚本次入卷');
+          }
         });
       } catch (error) {
         fs.rmSync(finalAbs, { force: true });
         throw error;
       }
-      caseEvents.emit('case_update', { caseId: targetCaseId, type: 'doc_created', docId });
+      caseEvents.emit('case_update', { caseId, type: 'doc_created', docId });
 
-      const hearingError = await recordHearing(docId);
-      const preservationError = await recordPreservation(docId);
-      const appealError = await recordAppeal(docId);
-      // Remove staged temp dir only after the material commit is known good.
-      fs.rmSync(itemDir, { recursive: true, force: true });
+      const reminderRun = await runReminders(docId);
+      const fileStep: IntakeCommitStep = {
+        stepId: 'file-1', kind: 'file', state: 'committed', refId: docId,
+        message: '已入卷并回读校验', actions: ['open_document']
+      };
+      const allSteps = [fileStep, ...reminderRun.steps];
+      const saved = persistOperation(docId, folderPath, finalName, fileStep, reminderRun.steps);
+      // 只有保存了 docId、来源、提醒计划与结果回执后才结束暂存流程；保存失败则保留暂存供核对/补办。
+      if (saved) fs.rmSync(itemDir, { recursive: true, force: true });
 
       results.push({
         intakeId: a.intakeId,
         ok: true,
-        caseId: targetCaseId,
+        caseId,
         caseName: targetCaseName,
         docId,
         fileName: finalName,
         folderPath,
-        hearingError,
-        preservationError,
-        appealError
+        hearingError: reminderRun.hearingError,
+        preservationError: reminderRun.preservationError,
+        appealError: reminderRun.appealError,
+        operationId,
+        state: reminderRun.steps.some((step) => step.state === 'not_applied' || step.state === 'needs_review') ? 'partial' : 'committed',
+        fileState: 'committed',
+        steps: allSteps
       });
     } catch (err) {
       results.push({
         intakeId: a.intakeId,
         ok: false,
-        error: err instanceof Error ? err.message : String(err)
+        error: err instanceof Error ? err.message : String(err),
+        operationId,
+        state: 'not_applied',
+        fileState: 'not_applied',
+        steps: [{ stepId: 'file-1', kind: 'file', state: 'not_applied', message: err instanceof Error ? err.message : String(err) }]
       });
     } finally {
       intakeCommitsInProgress.delete(intakeId);
@@ -1082,6 +1369,60 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
   }
 
   return { results };
+}
+
+/**
+ * 单步补办：仅按原 docId 与冻结计划重做确认未生效的一步，不重新入卷、不重做成功项。
+ * 共享总控写入结果不明时由调用方转人工核对，绝不自动重发。
+ */
+export async function retryIntakeCommitStep(
+  operationId: string,
+  stepId: string,
+  writeDeadline: (input: DeadlineInput) => unknown = createDeadline
+): Promise<IntakeRetryStepOutcome | undefined> {
+  const record = getIntakeCommitOperation(operationId);
+  if (!record) return undefined;
+  const index = record.steps.findIndex((step) => step.stepId === stepId);
+  if (index < 0) return undefined;
+  const current = record.steps[index];
+  const terminal: IntakeCommitStep['state'][] = ['committed', 'reused', 'already_exists', 'not_selected', 'not_applicable'];
+  if (terminal.includes(current.state)) {
+    return { ok: true, operationId, stepId, state: current.state, step: current, steps: record.steps, message: '该步骤已有确定结果，未重复执行' };
+  }
+  if (current.kind === 'file') {
+    return {
+      ok: false, operationId, stepId, state: 'needs_review', step: current, steps: record.steps,
+      message: '文件步骤未入卷，请在收件箱重新确认归档，不单独重试文件写入'
+    };
+  }
+  // 回查原文件：原件不在或属于其他案件时停止补办。
+  const doc = getDocument(record.docId);
+  if (!doc || doc.caseId !== record.caseId) {
+    return {
+      ok: false, operationId, stepId, state: 'needs_review', step: current, steps: record.steps,
+      message: '原入卷文件已不在本案，无法补办提醒，请人工核对'
+    };
+  }
+  const reminder = record.reminders.find((item) => item.stepId === stepId);
+  if (!reminder) {
+    return { ok: false, operationId, stepId, state: 'needs_review', step: current, steps: record.steps, message: '冻结计划中找不到该步骤' };
+  }
+  const { step, error } = await writeReminderStep(reminder, record.caseId, writeDeadline);
+  const nextSteps = record.steps.map((item, i) => i === index ? step : item);
+  record.steps = nextSteps;
+  record.updatedAt = new Date().toISOString();
+  try { saveCommitOperationRecord(record); } catch { /* 回执失败不改变本次写入结果 */ }
+  const ok = !error && (step.state === 'committed' || step.state === 'already_exists');
+  return {
+    ok,
+    operationId,
+    stepId,
+    state: step.state,
+    step,
+    steps: nextSteps,
+    ...(error ? { error } : {}),
+    ...(ok ? {} : { message: error || step.message || '该步骤未生效' })
+  };
 }
 
 export function discardIntakeItem(intakeId: string): void {

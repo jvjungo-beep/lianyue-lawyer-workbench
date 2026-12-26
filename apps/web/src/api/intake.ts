@@ -3,6 +3,7 @@ import type {
   CaseDocument,
   IntakeStagedItem,
   IntakeGuidanceRequest,
+  IntakeCommitStep,
   IntakeGuidanceResponse,
   IntakeStageResult,
   SmsIntakeResponse,
@@ -145,6 +146,8 @@ export const intakeApi = {
       fileName?: string;
       confirmHearing?: boolean;
       confirmPreservation?: boolean;
+      confirmAppeal?: boolean;
+      operationId?: string;
     }>
   ) =>
     req<{
@@ -160,12 +163,46 @@ export const intakeApi = {
         error?: string;
         hearingError?: string;
         preservationError?: string;
+        appealError?: string;
+        operationId?: string;
+        state?: 'committed' | 'partial' | 'not_applied';
+        fileState?: 'committed' | 'reused' | 'not_applied';
+        steps?: IntakeCommitStep[];
       }>;
     }>('/api/intake/commit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ assignments })
     }),
+  /** 单步补办：按原操作号与原 docId 只重做确认未生效的一步。 */
+  retryIntakeStep: (operationId: string, stepId: string) =>
+    req<{
+      ok: boolean;
+      operationId: string;
+      stepId: string;
+      state: IntakeCommitStep['state'];
+      step?: IntakeCommitStep;
+      steps: IntakeCommitStep[];
+      error?: string;
+      message?: string;
+    }>(`/api/intake/operations/${encodeURIComponent(operationId)}/steps/${encodeURIComponent(stepId)}/retry`, {
+      method: 'POST'
+    }),
+  /** 仍需补办或待核实的归档回执：关闭重开后仍可见。 */
+  listPendingIntakeOperations: () =>
+    req<{
+      operations: Array<{
+        operationId: string;
+        intakeId: string;
+        caseId: string;
+        caseName: string;
+        docId: string;
+        fileName: string;
+        folderPath: string;
+        updatedAt: string;
+        steps: IntakeCommitStep[];
+      }>;
+    }>('/api/intake/operations/pending'),
   listStagedIntake: (signal?: AbortSignal) =>
     req<{ items: IntakeStagedItem[]; todoAddedIds: string[] }>('/api/intake/staged', { signal }),
   discardIntake: (intakeId: string) =>

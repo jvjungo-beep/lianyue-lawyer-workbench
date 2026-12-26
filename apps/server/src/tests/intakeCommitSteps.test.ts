@@ -1,0 +1,236 @@
+/**
+ * 改进项 07：文件落地与每一项提醒各有回执。
+ * 覆盖 07-A（缺送达日登记为待核实、重复原件复用且只一条提醒）、
+ * 07-B（部分提醒失败逐项可见、单步补办不重复成功项，重复补两次仍一条）、
+ * 07-C（文件写入失败不建关联提醒；共享总控结果不明只核对）。
+ */
+import test, { after, beforeEach, mock } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { removeTempDir } from './helpers/winCompat.js';
+
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'intake-commit-steps-'));
+process.env.CASE_STORAGE_ROOT = path.join(sandbox, 'storage');
+
+const { runtimeConfig } = await import('../config.js');
+const { closeDb, getDb } = await import('../db.js');
+const { computeSha256, createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
+const {
+  commitIntakeAssignments,
+  getIntakeCommitOperation,
+  retryIntakeCommitStep
+} = await import('../intakeEngine.js');
+
+beforeEach(async () => {
+  await closeAllCaseWatchers();
+  mock.restoreAll();
+  closeDb();
+  runtimeConfig.caseStorageRoot = fs.mkdtempSync(path.join(sandbox, 'fixture-'));
+  fs.mkdirSync(runtimeConfig.caseStorageRoot, { recursive: true });
+  getDb();
+});
+
+after(async () => {
+  await closeAllCaseWatchers();
+  mock.restoreAll();
+  closeDb();
+  await removeTempDir(sandbox);
+});
+
+const JUDGMENT_TEXT = '广东省深圳市龙岗区人民法院民事判决书。判决如下：被告于十日内支付货款。如不服本判决，可以在判决书送达之日起十五日内向本院递交上诉状。';
+const RAW = Buffer.from('%PDF-1.7\nsynthetic judgment body\n%%EOF');
+
+function seedJudgmentBundle(intakeId: string, caseId: string, caseName: string): void {
+  const stagingDir = path.join(runtimeConfig.caseStorageRoot, '.intake_staging', intakeId);
+  fs.mkdirSync(stagingDir, { recursive: true });
+  fs.writeFileSync(path.join(stagingDir, '合成判决书.pdf'), RAW);
+  const bundle = {
+    item: {
+      intakeId,
+      originalFileName: '合成判决书.pdf',
+      ext: '.pdf',
+      sizeBytes: RAW.length,
+      pageCount: 1,
+      parseStatus: 'ready',
+      docType: '民事一审判决书',
+      docDate: '2026-12-01',
+      summary: '合成判决书',
+      suggestedFileName: '合成判决书.pdf',
+      targetFolderPath: '04_法院程序文件/03_裁定书与判决书',
+      matchConfidence: 1,
+      matchReason: '合成测试',
+      matchedCaseId: caseId,
+      matchedCaseName: caseName,
+      matchMethod: 'manual',
+      extractedCaseNumber: '',
+      extractedCourt: '',
+      extractedParties: [],
+      extractedCauseOfAction: '',
+      status: 'staged',
+      hearing: {
+        eventType: '开庭', title: '一审开庭', eventDate: '2027-01-10', eventTime: '09:30', place: '第一法庭',
+        sourcePage: 1, quote: '开庭时间', candidateId: 'hearing_fixed_1'
+      },
+      preservationExpiries: [
+        { eventDate: '2027-05-27', quote: '冻结银行存款到期日', sourcePage: 1, propertySummary: '银行存款', candidateId: 'pres_fixed_1' },
+        { eventDate: '2027-05-27', quote: '查封房产到期日', sourcePage: 1, propertySummary: '房产', candidateId: 'pres_fixed_2' }
+      ]
+    },
+    rawFileName: '合成判决书.pdf',
+    mimeType: 'application/pdf',
+    sha256: computeSha256(RAW),
+    pages: [{ pageNumber: 1, text: JUDGMENT_TEXT }]
+  };
+  fs.writeFileSync(path.join(stagingDir, 'bundle.json'), JSON.stringify(bundle));
+}
+
+test('07-A 缺实际送达日登记为待核实；重复原件复用且只保留一份提醒', async () => {
+  const { profile } = createNewCase({ caseName: '送达日待核实合成案' });
+  seedJudgmentBundle('intake_judgment_a', profile.caseId, profile.caseName);
+  const deadlineRows = () => getDb().prepare('SELECT event_type, title, event_date, operation_id, property_summary FROM deadlines WHERE case_id=? ORDER BY created_at')
+    .all(profile.caseId) as Array<Record<string, unknown>>;
+  const first = await commitIntakeAssignments([{
+    intakeId: 'intake_judgment_a',
+    caseId: profile.caseId,
+    targetFolderPath: '04_法院程序文件/03_裁定书与判决书',
+    fileName: '合成判决书.pdf',
+    confirmHearing: true,
+    confirmPreservation: true,
+    operationId: 'op-judgment-1'
+  }]);
+  const result = first.results[0];
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.fileState, 'committed');
+  assert.equal(result.operationId, 'op-judgment-1');
+  const appealStep = result.steps?.find((step) => step.kind === 'appeal');
+  assert.equal(appealStep?.state, 'committed');
+  assert.equal(appealStep?.dateStatus, 'needs_review', '缺少实际送达日标记为待核实');
+  assert.match(appealStep?.title || '', /待确认送达日/);
+  assert.doesNotMatch(appealStep?.title || '', /2026-12-01/, '未用落款日或文书日期代填');
+  // 同日两项不同对象保全分别登记，不合并。
+  const preservationSteps = result.steps?.filter((step) => step.kind === 'preservation') || [];
+  assert.equal(preservationSteps.length, 2);
+  assert.notEqual(preservationSteps[0].candidateId, preservationSteps[1].candidateId);
+  assert.deepEqual(preservationSteps.map((step) => step.state), ['committed', 'committed']);
+  const rows = deadlineRows();
+  assert.equal(rows.filter((row) => row.event_type === '保全到期').length, 2, '同日不同对象两项保全分别登记');
+  assert.equal(rows.filter((row) => row.event_type === '开庭').length, 1);
+  assert.equal(rows.filter((row) => row.event_type === '上诉').length, 1);
+
+  // 再次提交重复原件：复用同一 docId，提醒全部 already_exists，不新增。
+  seedJudgmentBundle('intake_judgment_a2', profile.caseId, profile.caseName);
+  const second = await commitIntakeAssignments([{
+    intakeId: 'intake_judgment_a2',
+    caseId: profile.caseId,
+    targetFolderPath: '04_法院程序文件/03_裁定书与判决书',
+    fileName: '合成判决书.pdf',
+    confirmHearing: true,
+    confirmPreservation: true,
+    operationId: 'op-judgment-2'
+  }]);
+  const dup = second.results[0];
+  assert.equal(dup.ok, true, dup.error);
+  assert.equal(dup.duplicate, true);
+  assert.equal(dup.fileState, 'reused');
+  assert.equal(dup.docId, result.docId, '复用同一原件 ID');
+  assert.equal(deadlineRows().length, rows.length, '重复原件不新增提醒');
+  assert.ok((dup.steps || []).filter((step) => step.kind !== 'file').every((step) => step.state === 'already_exists'));
+});
+
+test('07-B 两项提醒失败逐项可见，单步补办只重做失败项，补两次仍只新增一条', async () => {
+  const { profile } = createNewCase({ caseName: '部分失败补办合成案' });
+  seedJudgmentBundle('intake_steps_1', profile.caseId, profile.caseName);
+  let failEnabled = true;
+  const written: Array<Record<string, unknown>> = [];
+  const flakyWriter = (input: Record<string, unknown>) => {
+    if (failEnabled && (input.eventType === '上诉' || input.propertySummary === '房产')) {
+      throw new Error('模拟提醒写入失败');
+    }
+    written.push(input);
+    return { id: `dl_${written.length}` };
+  };
+  const first = await commitIntakeAssignments([{
+    intakeId: 'intake_steps_1',
+    caseId: profile.caseId,
+    targetFolderPath: '04_法院程序文件/03_裁定书与判决书',
+    fileName: '合成判决书.pdf',
+    confirmHearing: true,
+    confirmPreservation: true,
+    operationId: 'op-steps-1'
+  }], flakyWriter as never);
+  const result = first.results[0];
+  assert.equal(result.ok, true, '文件与开庭成功不因提醒失败变成整体失败');
+  assert.equal(result.state, 'partial');
+  assert.equal(result.fileState, 'committed');
+  const stepOf = (kind: string, candidateId?: string) => result.steps?.find((step) =>
+    step.kind === kind && (!candidateId || step.candidateId === candidateId));
+  assert.equal(stepOf('file')?.state, 'committed');
+  assert.equal(stepOf('hearing')?.state, 'committed');
+  assert.equal(stepOf('preservation', 'pres_fixed_1')?.state, 'committed');
+  assert.equal(stepOf('preservation', 'pres_fixed_2')?.state, 'not_applied');
+  assert.equal(stepOf('appeal')?.state, 'not_applied');
+  assert.match(result.preservationError || '', /房产/);
+  assert.match(result.appealError || '', /上诉/);
+  const docIdBefore = result.docId;
+  const originalLogCount = written.length;
+  assert.equal(originalLogCount, 2);
+
+  // 关闭重开：冻结计划可从操作记录读回。
+  const record = getIntakeCommitOperation('op-steps-1');
+  assert.ok(record, '应保存 docId、来源、提醒计划与结果');
+  assert.equal(record?.docId, docIdBefore);
+  assert.equal(record?.steps.filter((step) => step.state === 'not_applied').length, 2);
+
+  failEnabled = false;
+  // 各补两次：第一次成功，第二次只返回已有结果，不重复写入。
+  const retryPres1 = await retryIntakeCommitStep('op-steps-1', 'preservation-2', flakyWriter as never);
+  assert.equal(retryPres1?.ok, true);
+  assert.equal(retryPres1?.state, 'committed');
+  const retryPres2 = await retryIntakeCommitStep('op-steps-1', 'preservation-2', flakyWriter as never);
+  assert.equal(retryPres2?.state, 'committed');
+  const retryAppeal1 = await retryIntakeCommitStep('op-steps-1', 'appeal-1', flakyWriter as never);
+  assert.equal(retryAppeal1?.ok, true);
+  const retryAppeal2 = await retryIntakeCommitStep('op-steps-1', 'appeal-1', flakyWriter as never);
+  assert.equal(retryAppeal2?.state, 'committed');
+  // 已成功的步骤再补办不重做。
+  const retryHearing = await retryIntakeCommitStep('op-steps-1', 'hearing-1', flakyWriter as never);
+  assert.equal(retryHearing?.ok, true);
+  assert.equal(retryHearing?.step?.state, 'committed');
+  assert.equal(written.length, originalLogCount + 2, '只新增失败的两条提醒');
+  assert.equal(written.filter((item) => item.eventType === '上诉').length, 1);
+  assert.equal(written.filter((item) => item.propertySummary === '房产').length, 1);
+  assert.equal(getIntakeCommitOperation('op-steps-1')?.docId, docIdBefore, '原件 ID 始终一致');
+});
+
+test('07-C 文件写入失败不建关联提醒；共享总控结果不明由调用方只提供核对', async () => {
+  const { profile } = createNewCase({ caseName: '文件失败零提醒合成案' });
+  seedJudgmentBundle('intake_fail_file', profile.caseId, profile.caseName);
+  const written: unknown[] = [];
+  const originalOpenSync = fs.openSync;
+  mock.method(fs, 'openSync', (target: fs.PathLike, ...args: unknown[]) => {
+    if (String(target).includes('合成判决书') && String(target).includes('.intake_staging') === false) {
+      throw new Error('模拟磁盘写入失败');
+    }
+    return Reflect.apply(originalOpenSync, fs, [target, ...args]);
+  });
+  const failed = await commitIntakeAssignments([{
+    intakeId: 'intake_fail_file',
+    caseId: profile.caseId,
+    targetFolderPath: '04_法院程序文件/03_裁定书与判决书',
+    fileName: '合成判决书.pdf',
+    confirmHearing: true,
+    confirmPreservation: true,
+    operationId: 'op-fail-file'
+  }], ((input: unknown) => { written.push(input); return { id: 'must-not-write' }; }) as never);
+  mock.restoreAll();
+  const result = failed.results[0];
+  assert.equal(result.ok, false);
+  assert.equal(result.fileState, 'not_applied');
+  assert.equal(result.state, 'not_applied');
+  assert.equal(written.length, 0, '文件未落地不得建立任何关联提醒');
+  const deadlineCount = (getDb().prepare('SELECT COUNT(*) AS n FROM deadlines WHERE case_id=?').get(profile.caseId) as { n: number }).n;
+  assert.equal(deadlineCount, 0);
+  assert.equal(getIntakeCommitOperation('op-fail-file'), undefined, '未写入不保存成功计划');
+});
