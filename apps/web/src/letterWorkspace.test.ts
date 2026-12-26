@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RevisionOperationGuard, runRevisionOperation } from './revision';
 import * as revisionModel from './revision';
-import { blankLetter, isDraftingDirty, saveLetterCopy, saveLetterSession, type Letter, type LetterSaveSession } from './drafting';
+import {
+  blankLetter, isDraftingDirty, letterConflictDetails, saveLetterCopy, saveLetterSession,
+  type Letter, type LetterSaveSession,
+} from './drafting';
 import * as draftingModel from './drafting';
 
 test('Letter inFlightRef 同步拒绝重入，旧 finally 不得解锁新请求', () => {
@@ -83,6 +86,21 @@ test('草稿冲突会阻止排队的过期写入，另存失败不改旧会话�
   await saveLetterSession(copy, { ...edited, body: '新稿续写' }, '甲', write);
   assert.deepEqual(calls.slice(1), [['甲', copy.id, 0], ['甲', copy.id, 1]]);
   assert.equal(copy.version, 2);
+});
+
+test('冲突时同正文仍列出实际变化的表单项，同名材料内容变化也提示', () => {
+  const saved = { body: '同一正文', total: '120', facts: '事实乙', sources: [{ name: '虚构', text: '旧摘录' }] };
+  const local = { ...blankLetter(), ...saved, total: '100', facts: '事实丙', sources: [{ name: '虚构', text: '新摘录' }] };
+  assert.deepEqual(letterConflictDetails(saved, local), {
+    changed: [
+      { label: '对账余额（元）', saved: '120', local: '100' },
+      { label: '事实与依据', saved: '事实乙', local: '事实丙' },
+    ],
+    materialsChanged: true,
+  });
+  assert.deepEqual(letterConflictDetails(saved, { ...blankLetter(), ...saved, body: '另一本地正文' }), {
+    changed: [], materialsChanged: false,
+  });
 });
 
 test('保存失败不是版本冲突时，原会话可以重试', async () => {

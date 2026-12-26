@@ -22,6 +22,7 @@ import {
   balance,
   compose,
   applySuggestion,
+  letterConflictDetails,
   letterFactIssue,
   LETTER_FACT_LIMIT,
   protectedAfterEdit,
@@ -82,6 +83,7 @@ function Editor({
   const area = useRef<HTMLTextAreaElement>(null);
   const saveSession = useRef<LetterSaveSession>({ id: crypto.randomUUID(), version: 0, last: d });
   const conflict = saveSession.current.conflict;
+  const differences = conflict && history && preview ? letterConflictDetails(preview.data, d) : undefined;
   const queue = useRef(Promise.resolve()),
     latest = useRef(d);
   const inFlightRef = useRef(new LatestOperationLock());
@@ -427,6 +429,17 @@ function Editor({
               <p>
                 {new Date(preview.time).toLocaleString()} · V{preview.version}
               </p>
+              {differences?.changed.map(({ label, saved, local }) => (
+                <div key={label}>
+                  <strong>{label}不同</strong>
+                  <div className="lw-pair">
+                    <pre>所选版本　{saved}</pre>
+                    <pre>本窗口　{local}</pre>
+                  </div>
+                </div>
+              ))}
+              {differences?.materialsChanged && <p>所选版本与本窗口的起草材料不同，请核对名称、顺序和内容。</p>}
+              {conflict && <h3>所选版本的内容</h3>}
               <pre>
                 {preview.data.body || preview.data.facts || preview.data.recipient || '仅保存了表单资料'}
               </pre>

@@ -80,6 +80,24 @@ export function isBlankLetter(value: Letter): boolean {
   return JSON.stringify({ ...blank, ...value }) === JSON.stringify(blank);
 }
 
+/** 正文另有预览。冲突时只比较表单和材料，不改动任一版本。 */
+export function letterConflictDetails(selected: Partial<Letter>, local: Letter) {
+  const saved = { ...blankLetter(), ...selected };
+  const fields = [
+    ['sender', '委托人'], ['recipient', '收函人'], ['total', '对账余额（元）'], ['paid', '对账后抵扣（元）'],
+    ['term', '履行期限'], ['facts', '事实与依据'], ['firm', '律所全称'], ['lawyer', '经办律师'],
+    ['date', '落款日期'], ['tone', '语气'], ['confirmed', '核对状态'],
+  ] as const;
+  const display = (value: string | boolean) =>
+    typeof value === 'boolean' ? (value ? '已核实' : '未核实') : value || '未填写';
+  const changed = fields
+    .filter(([key]) => saved[key] !== local[key])
+    .map(([key, label]) => ({ label, saved: display(saved[key]), local: display(local[key]) }));
+  const materialsChanged = saved.sources.length !== local.sources.length ||
+    saved.sources.some((s, i) => s.name !== local.sources[i].name || s.text !== local.sources[i].text);
+  return { changed, materialsChanged };
+}
+
 export type LetterSaveSession = { id: string; version: number; last: Letter; conflict?: Error };
 type WriteLetter = (scope: string, id: string, version: number, value: Letter) => Promise<{ version: number }>;
 
