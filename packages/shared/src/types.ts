@@ -1378,6 +1378,59 @@ export interface WechatChannelStatus {
   config: WechatChannelConfig;
 }
 
+// ─── 核对案卷目录（只检查、不改动；逐案给出状态、原因与候选） ───────────────
+
+export type CaseReconcileStatus =
+  | 'ok'
+  | 'moved'
+  | 'parent_unavailable'
+  | 'no_permission'
+  | 'multiple_candidates'
+  | 'needs_manual_locate';
+
+export interface CaseReconcileCandidate {
+  path: string;
+  portableId?: string;
+  reason: string;
+}
+
+export interface CaseReconcileItem {
+  caseId: string;
+  name: string;
+  rootPath: string;
+  portableId?: string;
+  status: CaseReconcileStatus;
+  reason: string;
+  candidates: CaseReconcileCandidate[];
+  lastKnown: { fileCount: number; updatedAt: string };
+}
+
+export interface CaseDismissalImpact {
+  caseId: string;
+  caseName: string;
+  caseNumber: string;
+  rootPath: string;
+  counts: { documents: number; deadlines: number; logs: number; chatMessages: number; tasks: number };
+  willRename: boolean;
+  newFolderName?: string;
+  newPath?: string;
+  effects: string[];
+  /** 清单摘要：执行移出时必须回传，状态变化即失效。 */
+  digest: string;
+  generatedAt: string;
+}
+
+export interface RelocateCaseResult {
+  ok: true;
+  caseId: string;
+  previousRootPath: string;
+  rootPath: string;
+  portableId?: string;
+  caseNumberMatched: boolean;
+  preserved: { documents: number; deadlines: number; logs: number; chatMessages: number; tasks: number };
+  watcherReset: boolean;
+}
+
 // ─── 平台排除清单（人工确认「这不是案件」，仅删平台登记、不碰物理文件夹） ───────
 
 export interface CaseDismissalMarkerBackfillResult {

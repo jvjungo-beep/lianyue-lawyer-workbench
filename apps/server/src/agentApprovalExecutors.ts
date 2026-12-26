@@ -1,5 +1,5 @@
 import { registerAgentExecutor } from './agentApprovals.js';
-import { bulkDismissCases, dismissCase } from './caseDismissalService.js';
+import { bulkDismissCases, dismissCase, previewCaseDismissalImpact } from './caseDismissalService.js';
 import { cancelDailyCaseLogItem, deleteCaseLog } from './caseLogService.js';
 import { executeDeleteCaseTodosLogs } from './caseTodosLogsBatchService.js';
 import { closeCaseWatcher, deleteDocument } from './caseManager.js';
@@ -18,7 +18,17 @@ import { deleteRemoteCaseLog } from './modules/teamCollab/remoteTeamLogService.j
  * 常规归档、生成、新建、移动不进入此表（留痕不逐笔审批）。
  */
 export function registerAllAgentExecutors(): void {
-  registerAgentExecutor('dismiss_case', (args: { caseId: string }) => dismissCase(args.caseId));
+  // 移出必须带本人确认过的影响清单摘要；状态变化或缺摘要一律零执行。
+  registerAgentExecutor('dismiss_case', (args: { caseId: string; impactDigest?: string; confirmed?: boolean }) => {
+    if (args.confirmed !== true || !args.impactDigest) {
+      throw Object.assign(new Error('移出需要先查看影响清单并二次确认'), { statusCode: 409, code: 'DISMISS_CONFIRMATION_REQUIRED' });
+    }
+    const impact = previewCaseDismissalImpact(args.caseId);
+    if (impact.digest !== args.impactDigest) {
+      throw Object.assign(new Error('影响清单已变化，请重新查看并确认'), { statusCode: 409, code: 'DISMISS_IMPACT_CHANGED' });
+    }
+    return dismissCase(args.caseId);
+  });
 
   registerAgentExecutor('bulk_dismiss_cases', (args: { caseIds: string[] }) => bulkDismissCases(args.caseIds));
 

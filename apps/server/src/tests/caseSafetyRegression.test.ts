@@ -24,7 +24,7 @@ after(async () => {
   await removeTempDir(root);
 });
 
-test('核对同步只在单案目录明确 ENOENT 且父目录可读时删除，非 /Volumes IO 异常整批中止且零删除', async () => {
+test('检查案卷目录只读：IO 异常与目录缺失都只报告状态，零删除', async () => {
   const ioCase = createNewCase({ caseName: '虚构IO异常案' });
   const otherwiseMissing = createNewCase({ caseName: '虚构同批缺失案' });
   fs.rmSync(otherwiseMissing.rootPath, { recursive: true, force: true });
@@ -36,12 +36,14 @@ test('核对同步只在单案目录明确 ENOENT 且父目录可读时删除，
     return Reflect.apply(originalStat, fs, [target, ...args]);
   });
 
-  await assert.rejects(reconcileCaseFolders(), /中止|不可访问|I\/O|IO/i);
+  const result = await reconcileCaseFolders();
+  assert.deepEqual(result.removed, []);
+  assert.equal(result.items.find((item) => item.caseId === ioCase.profile.caseId)?.status, 'no_permission');
   assert.ok(getCaseRow(ioCase.profile.caseId), 'IO 异常不得删除案件');
-  assert.ok(getCaseRow(otherwiseMissing.profile.caseId), '整批预检失败时不得先删其他案件');
+  assert.ok(getCaseRow(otherwiseMissing.profile.caseId), '目录缺失也不得删除案件');
 });
 
-test('核对同步遇到非 /Volumes 网络根整体缺失时中止，不能把它当成单案 ENOENT', async () => {
+test('检查案卷目录遇到网络根整体缺失时报告上级失联，不能当成单案目录缺失', async () => {
   const networkRoot = path.join(root, '虚构网络共享根');
   const caseDir = path.join(networkRoot, '案件甲');
   fs.mkdirSync(caseDir, { recursive: true });
@@ -50,7 +52,13 @@ test('核对同步遇到非 /Volumes 网络根整体缺失时中止，不能把�
   const second = registerExistingCaseFolder({ rootPath: path.join(networkRoot, '案件乙'), caseName: '网络根案件乙', businessCategory: 'civil' });
   fs.rmSync(networkRoot, { recursive: true, force: true });
 
-  await assert.rejects(reconcileCaseFolders(), /根|挂载|不可访问|中止/);
+  const result = await reconcileCaseFolders();
+  assert.deepEqual(result.removed, []);
+  for (const item of result.items) {
+    if (item.caseId === registered.profile.caseId || item.caseId === second.profile.caseId) {
+      assert.equal(item.status, 'parent_unavailable');
+    }
+  }
   assert.ok(getCaseRow(registered.profile.caseId));
   assert.ok(getCaseRow(second.profile.caseId));
 });

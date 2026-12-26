@@ -116,7 +116,7 @@ async function readFileCaseNumbers(absPath: string): Promise<string[]> {
   }
 }
 
-async function readCaseFolderNumbers(rootPath: string): Promise<Map<string, string>> {
+export async function readCaseFolderNumbers(rootPath: string): Promise<Map<string, string>> {
   const numbers = new Map<string, string>();
   for (const file of listReadableFiles(rootPath).slice(0, MAX_READS_PER_CASE)) {
     try {

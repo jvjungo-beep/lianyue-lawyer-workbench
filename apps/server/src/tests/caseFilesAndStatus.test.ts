@@ -153,7 +153,7 @@ test('空白建案位于已结案目录时同样默认结案待归档', () => {
   assert.equal(getCaseRow(created.profile.caseId)?.profile.workStatus, 'pending_archive');
 });
 
-test('reconcileCaseFolders 保留已绑定但路径暂不可用的案卷，清理未绑定失效登记并保护未挂载外置盘', async () => {
+test('检查案卷目录只读：已绑定、未绑定与未挂载外置盘的登记全部保留，并逐案给出状态', async () => {
   const deletedFolder = path.join(root, 'external-to-delete');
   fs.mkdirSync(deletedFolder, { recursive: true });
   const registeredDeleted = registerExistingCaseFolder({
@@ -212,11 +212,15 @@ test('reconcileCaseFolders 保留已绑定但路径暂不可用的案卷，清�
   );
 
   const reconciled = await reconcileCaseFolders();
+  assert.deepEqual(reconciled.removed, [], '核对不再删除任何登记');
   assert.ok(reconciled.preservedWithoutPath.some((r) => r.id === registeredDeleted.profile.caseId));
-  assert.ok(reconciled.removed.some((r) => r.id === unboundId));
   assert.equal(reconciled.unmountedSkipped, 1);
+  const statusOf = (id: string) => reconciled.items.find((item) => item.caseId === id)?.status;
+  assert.equal(statusOf(registeredDeleted.profile.caseId), 'needs_manual_locate');
+  assert.equal(statusOf(unboundId), 'needs_manual_locate');
+  assert.equal(statusOf('case_unmounted_1'), 'parent_unavailable');
   assert.ok(getCaseRow(registeredDeleted.profile.caseId), '已绑定案件不得因路径暂不可用被删除');
-  assert.equal(getCaseRow(unboundId), null);
+  assert.ok(getCaseRow(unboundId), '未绑定旧案同样不得被清理');
   assert.ok(getCaseRow('case_unmounted_1'));
 
   await assert.rejects(

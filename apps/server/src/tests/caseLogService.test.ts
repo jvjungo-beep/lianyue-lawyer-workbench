@@ -10,7 +10,7 @@ import { removeTempDir } from './helpers/winCompat.js';
 const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-case-logs-'));
 process.env.CASE_STORAGE_ROOT = storage;
 const { runtimeConfig } = await import('../config.js');
-const { closeDb, getDb, saveCaseRow, setSkillOverride } = await import('../db.js');
+const { closeDb, deleteCaseRow, getCaseRow, getDb, saveCaseRow, setSkillOverride } = await import('../db.js');
 const { reconcileCaseFolders } = await import('../caseManager.js');
 const { getDailyCaseLogSkill, getSkillWithBody, listPublicSkills } = await import('../skillLoader.js');
 const { addCaseLog, assignDailyCaseLog, cancelDailyCaseLogItem, listCaseLogs, listPendingDailyCaseLogs, recordDailyCaseLog } = await import('../caseLogService.js');
@@ -98,8 +98,12 @@ test('单案日志按案件和日期筛选，重试幂等，目录清理和重�
   assert.deepEqual(listCaseLogs('case-b', date), []);
 
   fs.rmdirSync(rootPath);
+  // 核对只读，不再删除登记；日志保留语义改由显式移出登记后验证。
   const reconciliation = await reconcileCaseFolders();
-  assert.deepEqual(reconciliation.removed.map((item) => item.id), ['case-a']);
+  assert.deepEqual(reconciliation.removed, []);
+  assert.equal(reconciliation.items.find((item) => item.caseId === 'case-a')?.status, 'needs_manual_locate');
+  assert.ok(getCaseRow('case-a'), '核对不得删除登记');
+  deleteCaseRow('case-a');
   closeDb();
   const retained = listCaseLogs('case-a');
   assert.deepEqual(retained.map(entry => Object.fromEntries(Object.entries(entry).filter(([key]) => !['historyRetained', 'caseRemoved'].includes(key)))), [saved]);

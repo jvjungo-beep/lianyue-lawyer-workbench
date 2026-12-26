@@ -49,6 +49,8 @@ interface TodayDashboardProps {
     checkedCount: number;
     removed: Array<{ id: string; name: string; rootPath: string }>;
     unmountedSkipped: number;
+    items: import('@litigation/shared').CaseReconcileItem[];
+    checkedAt: string;
   }>;
 }
 

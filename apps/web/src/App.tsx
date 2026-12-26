@@ -1436,17 +1436,12 @@ export const App: React.FC = () => {
             const res = await api.reconcileCases();
             setCases(res.cases);
             setDashboardRefreshKey((key) => key + 1);
-            if (currentCaseId && res.removed.some((r) => r.id === currentCaseId)) {
-              setCurrentCaseId(null);
-              setCurrentProfile(null);
-            }
-            if (res.preservedWithoutPath?.length) {
-              notify(`已核对 ${res.checkedCount} 个目录；${res.preservedWithoutPath.length} 个案件路径暂不可用，已保留登记，请用设置 → 跨机同步 → 重建索引重定位`);
-            } else if (res.removed.length > 0) {
-              notify(`已清理 ${res.removed.length} 个本地目录已删除或移走的案件记录`);
-            } else {
-              notify(`已核对 ${res.checkedCount} 个本地目录，全部有效`);
-            }
+            const abnormal = res.items.filter((item) => item.status !== 'ok');
+            notify(
+              abnormal.length
+                ? `已检查 ${res.checkedCount} 个案件目录：${abnormal.length} 个需要核对位置（未改动任何登记或文件）`
+                : `已检查 ${res.checkedCount} 个案件目录，全部正常`
+            );
             return res;
           }}
         />
@@ -1756,11 +1751,11 @@ export const App: React.FC = () => {
                   kinglexEnabled={settings?.kinglexEnabled === true}
                   onGenerateRetainer={() => openCaseIntakeWizard(currentCaseId, true)}
                   onGenerateLetter={(authority) => openCaseIntakeWizard(currentCaseId, true, authority)}
-                  onDismissCase={async () => {
+                  onDismissCase={async ({ impactDigest }) => {
                     const caseId = currentCaseId;
                     const req = caseRequest(caseId);
                     if (!req) return;
-                    const result = await api.dismissCase(caseId);
+                    const result = await api.dismissCase(caseId, { impactDigest, confirmed: true });
                     if (!req.isCurrent()) return;
                     notify(`已从平台移出「${result.caseName}」：清理 ${result.documentCount} 份材料索引，电脑上的文件夹与文件未做任何改动`);
                     setCurrentProfile(null);

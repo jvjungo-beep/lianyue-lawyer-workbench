@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -35,7 +36,89 @@ import {
 import { syncLedgerFiles } from './ledgerService.js';
 import { closeCaseRuntime } from './dshBridge.js';
 import { prepareTeamLogsForCaseRemoval } from './modules/teamCollab/teamLogLifecycle.js';
-import { renameCaseFolderSafely, rollbackFolderRename, writeRenameJournal } from './modules/caseManagement/folderTagService.js';
+import {
+  previewFolderRenameForCase,
+  renameCaseFolderSafely,
+  rollbackFolderRename,
+  writeRenameJournal
+} from './modules/caseManagement/folderTagService.js';
+
+export interface CaseDismissalImpact {
+  caseId: string;
+  caseName: string;
+  caseNumber: string;
+  rootPath: string;
+  counts: { documents: number; deadlines: number; logs: number; chatMessages: number; tasks: number };
+  /** 是否会顺带去掉文件夹类型标记（物理改名）。 */
+  willRename: boolean;
+  newFolderName?: string;
+  newPath?: string;
+  effects: string[];
+  /** 清单摘要：执行时必须回传，状态变化即失效。 */
+  digest: string;
+  generatedAt: string;
+}
+
+/**
+ * 移出前的影响清单：案名、案号、目录、关联数量、是否会更名与实际影响。
+ * 只读；执行移出时必须回传同一份 digest，状态变化后需重新确认。
+ */
+export function previewCaseDismissalImpact(
+  caseId: string,
+  options: { stripFolderTag?: boolean } = {}
+): CaseDismissalImpact {
+  const row = getCaseRow(caseId);
+  if (!row) throw Object.assign(new Error('案件不存在'), { statusCode: 404 });
+  const db = getDb();
+  const count = (sql: string): number => Number((db.prepare(sql).get(caseId) as { n: number } | undefined)?.n || 0);
+  const counts = {
+    documents: count('SELECT COUNT(*) AS n FROM documents WHERE case_id = ?'),
+    deadlines: count('SELECT COUNT(*) AS n FROM deadlines WHERE case_id = ?'),
+    logs: count('SELECT COUNT(*) AS n FROM case_logs WHERE case_id = ?'),
+    chatMessages: count('SELECT COUNT(*) AS n FROM chat_messages WHERE case_id = ?'),
+    tasks: count('SELECT COUNT(*) AS n FROM task_runs WHERE case_id = ?')
+  };
+  const stripFolderTag = options.stripFolderTag !== false;
+  let willRename = false;
+  let newFolderName: string | undefined;
+  let newPath: string | undefined;
+  if (stripFolderTag) {
+    try {
+      const preview = previewFolderRenameForCase(caseId, 'dismiss_strip');
+      willRename = preview.canRename && preview.newPath !== preview.rootPath;
+      if (willRename) {
+        newFolderName = preview.newBasename;
+        newPath = preview.newPath;
+      }
+    } catch {
+      willRename = false;
+    }
+  }
+  const effects = [
+    '平台登记（案件行、材料索引、待办、会话、任务）会被移除',
+    '办案日志独立保留，并标记为原案件已移出',
+    '物理文件夹与其中的材料原件不会被删除或移动',
+    '会在案卷根目录写入「并非案件项目」标记，其他电脑据此跳过',
+    willRename ? `文件夹会改名为「${newFolderName}」` : '文件夹不会改名'
+  ];
+  const digest = crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ caseId, rootPath: row.rootPath, counts, willRename, newPath: newPath || null }))
+    .digest('hex');
+  return {
+    caseId,
+    caseName: row.profile.caseName,
+    caseNumber: row.profile.caseNumber || '',
+    rootPath: row.rootPath,
+    counts,
+    willRename,
+    newFolderName,
+    newPath,
+    effects,
+    digest,
+    generatedAt: new Date().toISOString()
+  };
+}
 
 export interface DismissCaseResult {
   ok: boolean;

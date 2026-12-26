@@ -23,6 +23,7 @@ import {
   openFileInLocalApp,
   reconcileCaseFolders,
   registerExistingCaseFolder,
+  relocateCaseFolder,
   updateCaseProfile,
   watchCaseDirectory
 } from '../caseManager.js';
@@ -64,6 +65,7 @@ import {
   auditSuspectCases,
   backfillPortableDismissalMarkers,
   listCaseDismissals,
+  previewCaseDismissalImpact,
   removeDismissal,
   restoreDismissal
 } from '../caseDismissalService.js';
@@ -113,13 +115,36 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     return created;
   });
 
+  // 检查案卷目录：只读核对，逐案给出状态、原因与候选；不再删除任何登记。
   app.post('/api/cases/reconcile', async () => {
     const result = await reconcileCaseFolders();
-    if (result.removed.length > 0) syncLedgerFiles();
     return {
       ...result,
       cases: listCases().filter((item) => !isCaseUnderExcludedSyncRoot(item.rootPath))
     };
+  });
+
+  // 重新定位：先核对可移植标识（无标识时比对案号并要求本人指认），成功后才切换监听。
+  app.post<{
+    Params: { caseId: string };
+    Body: { newPath?: string; expectedKeyVersion?: number; acknowledgeManual?: boolean; reason?: string };
+  }>('/api/cases/:caseId/relocate', async (req, reply) => {
+    const newPath = req.body?.newPath?.trim();
+    if (!newPath) return reply.code(400).send({ error: '请选择要重新定位到的新目录' });
+    try {
+      const result = await relocateCaseFolder(req.params.caseId, {
+        newPath,
+        expectedKeyVersion: req.body?.expectedKeyVersion,
+        acknowledgeManual: req.body?.acknowledgeManual === true,
+        reason: req.body?.reason
+      });
+      syncLedgerFiles();
+      return result;
+    } catch (error) {
+      const status = (error as { statusCode?: number }).statusCode;
+      if (status) return reply.code(status).send({ error: (error as Error).message, code: (error as { code?: string }).code });
+      throw error;
+    }
   });
 
   // 跨机同步：元数据随案卷文件夹走，索引/数据库仍在本机重建。
@@ -309,15 +334,10 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   });
 
   // ─── 平台排除清单：人工确认「这不是案件」，只删登记、物理文件夹零改动 ──────
-  app.post<{ Params: { caseId: string } }>('/api/cases/:caseId/dismiss', async (req, reply) => {
+  // 独立移出入口：先取影响清单，再带同一份摘要二次确认；清单变化即失效。
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/dismiss-impact', async (req, reply) => {
     try {
-      return await withAgentApproval({
-        tool: 'dismiss_case',
-        sessionKind: 'mcp',
-        sessionKey: req.params.caseId,
-        args: { caseId: req.params.caseId },
-        userDirect: req.headers['x-litigation-direct-user'] === '1'
-      });
+      return previewCaseDismissalImpact(req.params.caseId);
     } catch (error) {
       if (error instanceof Error && error.message === '案件不存在') {
         return reply.code(404).send({ error: error.message });
@@ -325,6 +345,39 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
       throw error;
     }
   });
+  app.post<{ Params: { caseId: string }; Body: { impactDigest?: string; confirmed?: boolean } }>(
+    '/api/cases/:caseId/dismiss',
+    async (req, reply) => {
+      const impactDigest = req.body?.impactDigest?.trim();
+      if (req.body?.confirmed !== true || !impactDigest) {
+        return reply.code(409).send({
+          error: '移出需要先查看影响清单并二次确认',
+          code: 'DISMISS_CONFIRMATION_REQUIRED'
+        });
+      }
+      try {
+        const impact = previewCaseDismissalImpact(req.params.caseId);
+        if (impact.digest !== impactDigest) {
+          return reply.code(409).send({
+            error: '影响清单已变化，请重新查看并确认',
+            code: 'DISMISS_IMPACT_CHANGED'
+          });
+        }
+        return await withAgentApproval({
+          tool: 'dismiss_case',
+          sessionKind: 'mcp',
+          sessionKey: req.params.caseId,
+          args: { caseId: req.params.caseId, impactDigest, confirmed: true },
+          userDirect: req.headers['x-litigation-direct-user'] === '1'
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message === '案件不存在') {
+          return reply.code(404).send({ error: error.message });
+        }
+        throw error;
+      }
+    }
+  );
   app.get('/api/case-dismissals', async () => listCaseDismissals());
   app.post<{ Body: { dryRun?: boolean } }>('/api/case-dismissals/write-portable-markers', async (req) =>
     backfillPortableDismissalMarkers({ dryRun: req.body?.dryRun === true }));

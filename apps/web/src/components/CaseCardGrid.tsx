@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, CheckSquare, ChevronDown, FolderPlus, RefreshCw, ScanSearch, Search, Square, Trash2, X } from 'lucide-react';
-import type { BulkDismissResult, CaseBusinessCategory, CaseSummary, CaseWorkStatus } from '@litigation/shared';
+import type { BulkDismissResult, CaseBusinessCategory, CaseReconcileItem, CaseSummary, CaseWorkStatus } from '@litigation/shared';
 import { summarizeCaseCategories } from '../caseCategorySummary';
 import {
   UNASSIGNED_ATTORNEY as UNASSIGNED_SENTINEL,
@@ -17,6 +17,7 @@ import { api } from '../api';
 import { pruneSelectedIds, selectFilteredIds, toggleSelectedId } from '../bulkCaseActions';
 import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
 import { BulkCaseActionModal } from './BulkCaseActionModal';
+import { CaseReconcilePanel } from './CaseReconcilePanel';
 import type { BulkCaseAction, BulkCaseActionResult } from './BulkCaseActionModal';
 
 export interface CaseCardGridProps {
@@ -35,6 +36,8 @@ export interface CaseCardGridProps {
     checkedCount: number;
     removed: Array<{ id: string; name: string; rootPath: string }>;
     unmountedSkipped: number;
+    items: CaseReconcileItem[];
+    checkedAt: string;
   }>;
 }
 
@@ -121,6 +124,11 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
   const [toolsOpen, setToolsOpen] = useState(false);
   const [reconciling, setReconciling] = useState(false);
   const [reconcileNotice, setReconcileNotice] = useState<string>('');
+  const [reconcileResult, setReconcileResult] = useState<{
+    items: CaseReconcileItem[];
+    checkedCount: number;
+    checkedAt: string;
+  } | null>(null);
   const [manageMode, setManageMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkAction, setBulkAction] = useState<BulkCaseAction | null>(null);
@@ -221,20 +229,17 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
     if (reconciling) return;
     setReconciling(true);
     setReconcileNotice('');
+    setReconcileResult(null);
     try {
       const res = await onReconcileCases();
-      const parts = [`已核对 ${res.checkedCount} 个案件目录`];
-      if (res.removed.length > 0) {
-        parts.push(`清理了 ${res.removed.length} 个已删除或移走的失效记录`);
-      } else {
-        parts.push('全部已挂载本地目录有效');
-      }
-      if (res.unmountedSkipped > 0) {
-        parts.push(`跳过 ${res.unmountedSkipped} 个未挂载外置盘记录`);
-      }
+      const abnormal = res.items.filter((item) => item.status !== 'ok');
+      const parts = [`已检查 ${res.checkedCount} 个案件目录`];
+      parts.push(abnormal.length ? `${abnormal.length} 个需要核对位置` : '全部正常');
+      if (res.unmountedSkipped > 0) parts.push(`${res.unmountedSkipped} 个外置盘未挂载`);
       setReconcileNotice(parts.join('，'));
+      setReconcileResult({ items: res.items, checkedCount: res.checkedCount, checkedAt: res.checkedAt });
     } catch (err) {
-      setReconcileNotice(`核对失败：${err instanceof Error ? err.message : String(err)}`);
+      setReconcileNotice(`检查失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setReconciling(false);
     }
@@ -397,7 +402,7 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 text-[#a61e3c] ${reconciling ? 'animate-spin' : ''}`} />
-                  {reconciling ? '正在核对…' : '核对同步'}
+                  {reconciling ? '正在检查…' : '检查案卷目录'}
                 </button>
                 <button
                   type="button"
@@ -444,6 +449,18 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
           <span>当前筛选承办人：<strong className="font-medium text-[#17243a]">{attorneyQuery === UNASSIGNED_SENTINEL ? '未指定承办人' : attorneyQuery}</strong></span>
           <button type="button" onClick={() => setAttorneyQuery('')} className="text-[#9f1e3a] hover:underline cursor-pointer">清除</button>
         </div>
+      )}
+
+      {reconcileResult && (
+        <CaseReconcilePanel
+          items={reconcileResult.items}
+          checkedCount={reconcileResult.checkedCount}
+          checkedAt={reconcileResult.checkedAt}
+          onRelocated={async () => {
+            await onCasesChanged?.();
+          }}
+          onClose={() => setReconcileResult(null)}
+        />
       )}
 
       {reconcileNotice && (

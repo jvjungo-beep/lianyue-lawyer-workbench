@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import { api } from '../api';
-import { PROFILE_FIELD_LABELS, type CaseProfile, type CaseWorkStatus, type DeadlineRecord, type PartyPosition, type ProfileCandidate, type ProfileConflict } from '@litigation/shared';
+import { PROFILE_FIELD_LABELS, type CaseDismissalImpact, type CaseProfile, type CaseWorkStatus, type DeadlineRecord, type PartyPosition, type ProfileCandidate, type ProfileConflict } from '@litigation/shared';
 import { ProfileCandidateReview, RejectedCandidatesToggle, type CandidateOverwritePrompt } from './ProfileCandidateReview';
 import {
   acceptCandidateAndRefresh,
@@ -33,8 +33,8 @@ export const CaseInfoPanel: React.FC<{
   documentCount: number;
   onProfileUpdated: (profile: CaseProfile) => void;
   onStatusChange: (status: CaseWorkStatus) => Promise<void>;
-  /** 人工确认「这不是案件」：移出平台登记，物理文件夹零改动 */
-  onDismissCase: () => Promise<void>;
+  /** 人工确认「这不是案件」：带影响清单摘要执行移出，物理文件夹零改动 */
+  onDismissCase: (input: { impactDigest: string }) => Promise<void>;
   onOpenFiling: () => void;
   kinglexEnabled?: boolean;
   onGenerateRetainer: () => void;
@@ -55,6 +55,10 @@ export const CaseInfoPanel: React.FC<{
   const [statusSaving, setStatusSaving] = useState(false);
   const [dismissOpen, setDismissOpen] = useState(false);
   const [dismissing, setDismissing] = useState(false);
+  const [dismissImpact, setDismissImpact] = useState<CaseDismissalImpact | null>(null);
+  const [dismissStep, setDismissStep] = useState<1 | 2>(1);
+  const [dismissLoading, setDismissLoading] = useState(false);
+  const [dismissError, setDismissError] = useState('');
   const [editMessage, setEditMessage] = useState('');
   const [draft, setDraft] = useState<CaseProfileDraft>(() => makeCaseProfileDraft(profile));
   const [saveState, setSaveState] = useState<SaveState>('idle');
@@ -335,14 +339,34 @@ export const CaseInfoPanel: React.FC<{
     } finally { setStatusSaving(false); }
   };
 
-  const confirmDismiss = async () => {
-    setDismissing(true);
+  /** 打开移出前先取影响清单；清单摘要随确认一起提交，状态变化即失效。 */
+  const openDismissImpact = async () => {
+    setDismissLoading(true);
+    setDismissError('');
     try {
-      await onDismissCase();
+      const impact = await api.previewDismissImpact(profile.caseId);
+      setDismissImpact(impact);
+      setDismissStep(1);
+      setDismissOpen(true);
+    } catch (err) {
+      setDismissError(`读取移出影响失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDismissLoading(false);
+    }
+  };
+
+  const confirmDismiss = async () => {
+    if (!dismissImpact) return;
+    setDismissing(true);
+    setDismissError('');
+    try {
+      await onDismissCase({ impactDigest: dismissImpact.digest });
       setDismissOpen(false);
     } catch (err) {
-      setEditMessage(`移出失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally { setDismissing(false); }
+      setDismissError(`移出失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDismissing(false);
+    }
   };
 
   const last = items.filter((deadline) => deadline.status === 'done').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
@@ -474,29 +498,43 @@ export const CaseInfoPanel: React.FC<{
               如果本目录只是某个案件里的参考资料或子文件夹，可以把本案件从平台移出。平台会清理本案件的登记、材料索引和待办，保留历史工作日志，
               案卷材料原件<b className="text-slate-800">不删除、不移动</b>；会在案卷根目录写入可跨机同步的排除标记，另一台电脑扫描时也会跳过。
             </p>
-            <button type="button" onClick={() => setDismissOpen(true)} className="mt-3 rounded-md border border-[#c98899] bg-white px-3 py-2 text-xs font-medium text-[#9f1e3a] cursor-pointer hover:bg-[#f7e8eb]">这不是案件，移出平台</button>
+            <button type="button" onClick={() => void openDismissImpact()} disabled={dismissLoading} className="mt-3 rounded-md border border-[#c98899] bg-white px-3 py-2 text-xs font-medium text-[#9f1e3a] cursor-pointer hover:bg-[#f7e8eb] disabled:opacity-50">{dismissLoading ? '正在读取影响清单…' : '这不是案件，移出平台'}</button>
+            {dismissError && !dismissOpen && <p className="mt-2 text-xs text-rose-700">{dismissError}</p>}
           </section>
         </div>
       </div>
 
-      {dismissOpen && (
+      {dismissOpen && dismissImpact && (
         <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-2xl">
-            <h3 className="text-sm font-semibold text-[#9f1e3a]">确认「这不是案件」并移出平台</h3>
+            <h3 className="text-sm font-semibold text-[#9f1e3a]">
+              {dismissStep === 1 ? '移出影响清单（第 1 步，共 2 步）' : '最终确认移出平台（第 2 步，共 2 步）'}
+            </h3>
             <div className="mt-3 space-y-2 rounded-md bg-stone-50 p-3 text-xs leading-6 text-slate-600">
-              <p><span className="text-slate-400">案件</span> · {profile.caseName}</p>
-              <p><span className="text-slate-400">委托人</span> · {partyText(profile, 'ourParties') || '未填写'}</p>
-              <p className="break-all"><span className="text-slate-400">文件夹</span> · {rootPath}</p>
-              <p><span className="text-slate-400">平台内材料索引</span> · {documentCount} 份（随登记一并清理）</p>
+              <p><span className="text-slate-400">案件</span> · {dismissImpact.caseName}</p>
+              <p><span className="text-slate-400">案号</span> · {dismissImpact.caseNumber || '未填写'}</p>
+              <p className="break-all"><span className="text-slate-400">目录</span> · {dismissImpact.rootPath}</p>
+              <p>
+                <span className="text-slate-400">关联数量</span> · 材料 {dismissImpact.counts.documents} 份 · 待办/节点 {dismissImpact.counts.deadlines} 条 · 日志 {dismissImpact.counts.logs} 条 · 对话 {dismissImpact.counts.chatMessages} 条 · 任务 {dismissImpact.counts.tasks} 条
+              </p>
+              <p>
+                <span className="text-slate-400">是否改名</span> · {dismissImpact.willRename ? `会改名为「${dismissImpact.newFolderName}」` : '不会改名'}
+              </p>
             </div>
             <div className="mt-3 space-y-1 text-xs leading-6">
-              <p className="text-slate-700">将清理案件登记、材料索引、待办和开庭节点、办案会话及台账索引。历史工作日志保留。</p>
-              <p className="font-medium text-emerald-700">材料原件不删除、不移动；仅在案卷根目录写入可跨机同步的排除标记（_案件元数据.json 的 excluded 与 _并非案件项目.md）。</p>
+              {dismissImpact.effects.map((effect) => (
+                <p key={effect} className="text-slate-700">· {effect}</p>
+              ))}
               <p className="text-slate-500">移出后该目录进入「已排除目录」，本机和同步坚果云的另一台电脑扫描时都会跳过；可在设置中恢复。</p>
             </div>
+            {dismissError && <p className="mt-2 text-xs text-rose-700">{dismissError}</p>}
             <div className="mt-4 flex justify-end gap-2">
-              <button type="button" onClick={() => setDismissOpen(false)} disabled={dismissing} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-600 cursor-pointer disabled:opacity-50">取消</button>
-              <button type="button" onClick={() => void confirmDismiss()} disabled={dismissing} className="rounded-md bg-[#9f1e3a] px-3 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-50">{dismissing ? '正在移出…' : '确认移出平台'}</button>
+              <button type="button" onClick={() => { if (dismissStep === 2) setDismissStep(1); else setDismissOpen(false); }} disabled={dismissing} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-600 cursor-pointer disabled:opacity-50">{dismissStep === 1 ? '取消' : '返回上一步'}</button>
+              {dismissStep === 1 ? (
+                <button type="button" onClick={() => setDismissStep(2)} className="rounded-md bg-[#9f1e3a] px-3 py-2 text-xs font-medium text-white cursor-pointer">下一步：确认移出</button>
+              ) : (
+                <button type="button" onClick={() => void confirmDismiss()} disabled={dismissing} className="rounded-md bg-[#9f1e3a] px-3 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-50">{dismissing ? '正在移出…' : '确认移出平台'}</button>
+              )}
             </div>
           </div>
         </div>

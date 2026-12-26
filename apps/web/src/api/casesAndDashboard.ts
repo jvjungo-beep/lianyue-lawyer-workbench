@@ -4,7 +4,10 @@ import type {
   BulkDismissResult,
   CaseBusinessCategory,
   CaseDismissal,
+  CaseDismissalImpact,
   CaseDismissalMarkerBackfillResult,
+  CaseReconcileItem,
+  RelocateCaseResult,
   CaseDocument,
   CaseProfile,
   CaseWorkStatus,
@@ -43,14 +46,29 @@ import { req } from './client';
 export const casesAndDashboardApi = {
   // Cases
   listCases: () => req<{ cases: CaseSummary[] }>('/api/cases'),
+  /** 只读检查案卷目录：逐案返回状态、原因与候选，不删除任何登记。 */
   reconcileCases: () =>
     req<{
       checkedCount: number;
       removed: Array<{ id: string; name: string; rootPath: string }>;
       preservedWithoutPath: Array<{ id: string; name: string; rootPath: string; portableId: string }>;
       unmountedSkipped: number;
+      items: CaseReconcileItem[];
+      checkedAt: string;
       cases: CaseSummary[];
     }>('/api/cases/reconcile', { method: 'POST' }),
+  /** 重新定位案卷目录：先核对标识（无标识旧案需本人明确指认），保留原 ID 与引用。 */
+  relocateCase: (
+    caseId: string,
+    payload: { newPath: string; expectedKeyVersion?: number; acknowledgeManual?: boolean; reason?: string }
+  ) =>
+    req<RelocateCaseResult>(`/api/cases/${encodeURIComponent(caseId)}/relocate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+  previewDismissImpact: (caseId: string) =>
+    req<CaseDismissalImpact>(`/api/cases/${encodeURIComponent(caseId)}/dismiss-impact`),
   exportCaseMetadata: (payload: { dryRun?: boolean; caseIds?: string[] } = {}) =>
     req<PortableMetadataExportResult>('/api/cases/metadata/export', {
       method: 'POST',
@@ -123,8 +141,8 @@ export const casesAndDashboardApi = {
     }),
   deleteCase: (caseId: string) =>
     req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' }),
-  // 人工确认「这不是案件」：只删平台登记，物理文件夹零改动
-  dismissCase: (caseId: string) =>
+  // 人工确认「这不是案件」：必须带影响清单摘要与二次确认，只删平台登记，物理文件夹零改动
+  dismissCase: (caseId: string, payload: { impactDigest: string; confirmed: true }) =>
     req<{
       ok: boolean;
       caseId: string;
@@ -132,7 +150,11 @@ export const casesAndDashboardApi = {
       rootPath: string;
       documentCount: number;
       physicalFilesUntouched: true;
-    }>(`/api/cases/${encodeURIComponent(caseId)}/dismiss`, { method: 'POST' }),
+    }>(`/api/cases/${encodeURIComponent(caseId)}/dismiss`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
   listCaseDismissals: () => req<CaseDismissal[]>('/api/case-dismissals'),
   writePortableDismissalMarkers: (payload: { dryRun?: boolean } = {}) =>
     req<CaseDismissalMarkerBackfillResult>('/api/case-dismissals/write-portable-markers', {

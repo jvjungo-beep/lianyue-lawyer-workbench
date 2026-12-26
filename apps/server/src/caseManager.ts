@@ -59,6 +59,7 @@ import {
   upsertDocument
 } from './db.js';
 import { prepareTeamLogsForCaseRemoval } from './modules/teamCollab/teamLogLifecycle.js';
+import { extractNormalizedCaseNumbers, readCaseFolderNumbers } from './caseNumberIndex.js';
 
 export const caseEvents = new EventEmitter();
 
@@ -993,87 +994,354 @@ export function createDemoConstructionCase(): { rootPath: string; profile: CaseP
   return created;
 }
 
-export async function reconcileCaseFolders(): Promise<{
+/** 核对结果分类：只报告，不删除、不改名、不重建空案。 */
+export type CaseReconcileStatus =
+  | 'ok'
+  | 'moved'
+  | 'parent_unavailable'
+  | 'no_permission'
+  | 'multiple_candidates'
+  | 'needs_manual_locate';
+
+export interface CaseReconcileCandidate {
+  path: string;
+  portableId?: string;
+  reason: string;
+}
+
+export interface CaseReconcileItem {
+  caseId: string;
+  name: string;
+  rootPath: string;
+  portableId?: string;
+  status: CaseReconcileStatus;
+  reason: string;
+  candidates: CaseReconcileCandidate[];
+  /** 失联时保留的最后可用登记数据，供界面只读展示。 */
+  lastKnown: { fileCount: number; updatedAt: string };
+}
+
+export interface CaseReconcileResult {
   checkedCount: number;
+  /** 兼容旧字段：核对不再删除任何登记，恒为空。 */
   removed: Array<{ id: string; name: string; rootPath: string }>;
+  /** 兼容旧字段：位置不可用但保留登记的案件。 */
   preservedWithoutPath: Array<{ id: string; name: string; rootPath: string; portableId: string }>;
   unmountedSkipped: number;
-}> {
+  items: CaseReconcileItem[];
+  checkedAt: string;
+}
+
+const RECONCILE_SCAN_MAX_DEPTH = 2;
+const RECONCILE_SCAN_MAX_DIRS = 200;
+
+function mountRootFor(resolved: string): string {
+  const volumeMatch = resolved.match(/^\/Volumes\/([^/]+)(?:\/|$)/);
+  if (volumeMatch) return `/Volumes/${volumeMatch[1]}`;
+  const driveMatch = resolved.match(/^([A-Za-z]):[\\/]/);
+  return driveMatch ? `${driveMatch[1]}:\\` : '';
+}
+
+/** 在上级目录内有界查找带指定可移植标识的案卷根；只读，不写任何文件。 */
+function findPortableCandidates(parentDir: string, portableId: string): CaseReconcileCandidate[] {
+  const found: CaseReconcileCandidate[] = [];
+  const visited = new Set<string>();
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: parentDir, depth: 0 }];
+  let scanned = 0;
+  while (queue.length && scanned < RECONCILE_SCAN_MAX_DIRS) {
+    const current = queue.shift()!;
+    let real: string;
+    try {
+      real = fs.realpathSync(current.dir);
+    } catch {
+      continue;
+    }
+    if (visited.has(real)) continue;
+    visited.add(real);
+    scanned += 1;
+
+    const marker = readCaseIdentityMarker(real);
+    const markerId = marker.state === 'ok' ? marker.marker.portableCaseId : null;
+    let diskId: string | null = null;
+    try {
+      diskId = portableIdFromProfile(readPortableCaseMetadata(real)?.profile);
+    } catch {
+      diskId = null;
+    }
+    if (markerId === portableId || diskId === portableId) {
+      found.push({ path: real, portableId, reason: '目录内的案件标识与本机绑定一致' });
+      continue;
+    }
+    if (current.depth >= RECONCILE_SCAN_MAX_DEPTH) continue;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(real, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      queue.push({ dir: path.join(real, entry.name), depth: current.depth + 1 });
+    }
+  }
+  return found;
+}
+
+/**
+ * 检查案卷目录：只读核对，逐案给出状态、原因与候选。
+ * 任何情况下都不删除登记、不改名、不重建空案；未绑定可移植标识的旧案同样保留。
+ */
+export async function reconcileCaseFolders(): Promise<CaseReconcileResult> {
   const all = listCases();
-  const removable: Array<{ id: string; name: string; rootPath: string }> = [];
+  const items: CaseReconcileItem[] = [];
   const preservedWithoutPath: Array<{ id: string; name: string; rootPath: string; portableId: string }> = [];
   let unmountedSkipped = 0;
 
-  // Preflight the complete set before the first delete. A permission, network or
-  // disk error is not evidence that one case was removed, and a later failure
-  // must not leave an earlier half of the batch deleted.
   for (const item of all) {
     const resolved = path.resolve(item.rootPath);
-    const volumeMatch = resolved.match(/^\/Volumes\/([^/]+)(?:\/|$)/);
-    const driveMatch = resolved.match(/^([A-Za-z]):[\\/]/);
-    const mountRoot = volumeMatch ? `/Volumes/${volumeMatch[1]}` : driveMatch ? `${driveMatch[1]}:\\` : '';
+    const lastKnown = { fileCount: item.fileCount, updatedAt: item.updatedAt };
+    const portableId = getPortableId(item.id) || undefined;
+    const base = { caseId: item.id, name: item.name, rootPath: item.rootPath, portableId, lastKnown };
+
+    const mountRoot = mountRootFor(resolved);
     if (mountRoot) {
       try {
         if (!fs.statSync(mountRoot).isDirectory()) {
           unmountedSkipped += 1;
+          items.push({ ...base, status: 'parent_unavailable', reason: '外置卷未挂载，保留最后可用数据', candidates: [] });
           continue;
         }
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT') {
           unmountedSkipped += 1;
+          items.push({ ...base, status: 'parent_unavailable', reason: '外置卷未挂载，保留最后可用数据', candidates: [] });
           continue;
         }
-        throw Object.assign(new Error(`核对同步已中止：外置盘不可访问（${item.rootPath}）`), { statusCode: 503, cause: error });
+        items.push({
+          ...base,
+          status: 'no_permission',
+          reason: `外置卷不可访问（${code || '未知错误'}），保留最后可用数据`,
+          candidates: []
+        });
+        continue;
       }
     }
 
+    let rootStat: fs.Stats | null = null;
     try {
-      if (!fs.statSync(resolved).isDirectory()) {
-        throw Object.assign(new Error(`核对同步已中止：登记路径不是可读目录（${item.rootPath}）`), { statusCode: 503 });
-      }
-      continue;
+      rootStat = fs.statSync(resolved);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') {
-        if ((error as { statusCode?: number }).statusCode === 503) throw error;
-        throw Object.assign(new Error(`核对同步已中止：目录权限或 IO 异常（${item.rootPath}）`), { statusCode: 503, cause: error });
-      }
-    }
-
-    // ENOENT is actionable only for the case directory itself. If its parent is
-    // also missing, an entire network/synchronization root is unavailable.
-    try {
-      if (!fs.statSync(path.dirname(resolved)).isDirectory()) throw new Error('parent not directory');
-      // 已绑定可移植身份的案卷：路径暂时不可用可能只是另一台电脑的挂载点
-      // 不同或坚果云尚未同步。保留登记，等“从案卷重建索引”重定位，绝不自动删除。
-      const portableId = getPortableId(item.id);
-      if (portableId) {
-        preservedWithoutPath.push({ id: item.id, name: item.name, rootPath: item.rootPath, portableId });
+        items.push({
+          ...base,
+          status: 'no_permission',
+          reason: `目录权限或 IO 异常（${code || '未知错误'}），保留最后可用数据`,
+          candidates: []
+        });
         continue;
       }
-      removable.push({ id: item.id, name: item.name, rootPath: item.rootPath });
-    } catch (error) {
-      throw Object.assign(new Error(`核对同步已中止：案件父目录或整体同步根不可用（${item.rootPath}）`), { statusCode: 503, cause: error });
     }
+    if (rootStat) {
+      if (rootStat.isDirectory()) {
+        items.push({ ...base, status: 'ok', reason: '目录正常', candidates: [] });
+      } else {
+        items.push({ ...base, status: 'needs_manual_locate', reason: '登记路径不是目录，请人工定位', candidates: [] });
+      }
+      continue;
+    }
+
+    // 案件目录本身 ENOENT：先看上级目录是否还在，区分「整根失联」与「单个目录找不到」。
+    const parent = path.dirname(resolved);
+    let parentOk = false;
+    try {
+      parentOk = fs.statSync(parent).isDirectory();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      items.push({
+        ...base,
+        status: code === 'EACCES' || code === 'EPERM' ? 'no_permission' : 'parent_unavailable',
+        reason:
+          code === 'EACCES' || code === 'EPERM'
+            ? '上级目录无权限，保留最后可用数据'
+            : '案件父目录或整体同步根不可用，保留最后可用数据',
+        candidates: []
+      });
+      continue;
+    }
+    if (!parentOk) {
+      items.push({ ...base, status: 'parent_unavailable', reason: '案件父目录或整体同步根不可用，保留最后可用数据', candidates: [] });
+      continue;
+    }
+
+    if (portableId) preservedWithoutPath.push({ id: item.id, name: item.name, rootPath: item.rootPath, portableId });
+    const candidates = portableId ? findPortableCandidates(parent, portableId) : [];
+    if (candidates.length === 1) {
+      items.push({ ...base, status: 'moved', reason: '在上级目录找到同一案件标识的新位置，可重新定位', candidates });
+    } else if (candidates.length > 1) {
+      items.push({ ...base, status: 'multiple_candidates', reason: '找到多个同标识候选，需人工选择', candidates });
+    } else {
+      items.push({
+        ...base,
+        status: 'needs_manual_locate',
+        reason: portableId
+          ? '上级目录内找不到该案件标识，请人工定位新目录'
+          : '未绑定可移植标识的旧案，需本人指认新目录',
+        candidates: []
+      });
+    }
+  }
+
+  return {
+    checkedCount: all.length,
+    removed: [],
+    preservedWithoutPath,
+    unmountedSkipped,
+    items,
+    checkedAt: new Date().toISOString()
+  };
+}
+
+export interface RelocateCaseFolderInput {
+  newPath: string;
+  /** 期望的映射版本；与本机缓存不一致即停止。 */
+  expectedKeyVersion?: number;
+  /** 无标识或标识无法核对时，必须由本人明确指认。 */
+  acknowledgeManual?: boolean;
+  reason?: string;
+}
+
+export interface RelocateCaseFolderResult {
+  ok: true;
+  caseId: string;
+  previousRootPath: string;
+  rootPath: string;
+  portableId?: string;
+  caseNumberMatched: boolean;
+  /** 重定位后原样保留的关联数量，用于证明本机 ID 与引用未变。 */
+  preserved: { documents: number; deadlines: number; logs: number; chatMessages: number; tasks: number };
+  watcherReset: boolean;
+}
+
+/**
+ * 重新定位案卷目录：先核对可移植标识（无标识时比对案号并要求本人指认），
+ * 再更新本机路径。保留原本机 caseId、日志、待办、对话与文档引用，成功后才切换监听。
+ * 标识冲突、一址多案、候选多义、映射版本变化一律停止。
+ */
+export async function relocateCaseFolder(
+  caseId: string,
+  input: RelocateCaseFolderInput
+): Promise<RelocateCaseFolderResult> {
+  const row = getCaseRow(caseId);
+  if (!row) throw Object.assign(new Error('案件不存在'), { statusCode: 404 });
+  const target = path.resolve(input.newPath);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(target);
+  } catch {
+    throw Object.assign(new Error(`新目录不存在或不可访问：${input.newPath}`), { statusCode: 400 });
+  }
+  if (!stat.isDirectory()) throw Object.assign(new Error('新路径不是目录'), { statusCode: 400 });
+  const real = fs.realpathSync(target);
+
+  // 一址多案：新目录不能已经是别的案件，也不能包含别的案件根。
+  for (const other of listCases()) {
+    if (other.id === caseId) continue;
+    const otherRoot = path.resolve(other.rootPath);
+    if (otherRoot === real || otherRoot.startsWith(real + path.sep) || real.startsWith(otherRoot + path.sep)) {
+      throw Object.assign(
+        new Error(`新目录与已登记案件「${other.name}」重叠（一址多案），已停止重定位`),
+        { statusCode: 409, code: 'MULTIPLE_CASES_AT_PATH' }
+      );
+    }
+  }
+
+  const portableId = getPortableId(caseId);
+  const marker = readCaseIdentityMarker(real);
+  const markerId = marker.state === 'ok' ? marker.marker.portableCaseId : null;
+  let diskId: string | null = null;
+  try {
+    diskId = portableIdFromProfile(readPortableCaseMetadata(real)?.profile);
+  } catch {
+    diskId = null;
+  }
+  const effectiveId = markerId || diskId;
+  if (portableId && effectiveId && effectiveId !== portableId) {
+    throw Object.assign(
+      new Error(`新目录的案件标识（${effectiveId}）与本机绑定（${portableId}）不一致，已停止重定位`),
+      { statusCode: 409, code: 'IDENTITY_MISMATCH' }
+    );
+  }
+  if (marker.state === 'invalid') {
+    throw Object.assign(
+      new Error(`新目录的案件标识文件无法读取（${marker.error}），已停止重定位`),
+      { statusCode: 409, code: 'IDENTITY_MARKER_INVALID' }
+    );
+  }
+
+  // 无标识旧案：比对案号；不匹配时必须本人明确指认。
+  let caseNumberMatched = false;
+  const caseNumber = row.profile.caseNumber?.trim();
+  if (caseNumber) {
+    try {
+      const numbers = await readCaseFolderNumbers(real);
+      caseNumberMatched = extractNormalizedCaseNumbers(caseNumber).some((value) => numbers.has(value));
+    } catch {
+      caseNumberMatched = false;
+    }
+  }
+  const needsManualAck = !portableId || !effectiveId || (Boolean(caseNumber) && !caseNumberMatched);
+  if (needsManualAck && input.acknowledgeManual !== true) {
+    throw Object.assign(
+      new Error(
+        !portableId || !effectiveId
+          ? '无法用案件标识核对新目录，需本人明确指认后才能重定位'
+          : '新目录内未找到本案案号，需本人明确指认后才能重定位'
+      ),
+      { statusCode: 409, code: 'MANUAL_ACK_REQUIRED' }
+    );
   }
 
   const db = getDb();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    for (const item of removable) {
-      prepareTeamLogsForCaseRemoval(db, item.id);
-      deleteCaseRow(item.id);
-    }
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
+  // 直接读映射缓存表，避免与 folderTagService 形成循环依赖。
+  const cache = db
+    .prepare('SELECT key_version FROM case_folder_identity_cache WHERE local_case_id = ?')
+    .get(caseId) as { key_version: number } | undefined;
+  if (input.expectedKeyVersion !== undefined && cache && Number(cache.key_version) !== input.expectedKeyVersion) {
+    throw Object.assign(
+      new Error(`案件映射版本已变化（期望 ${input.expectedKeyVersion}，当前 ${cache.key_version}），请重新核对`),
+      { statusCode: 409, code: 'MAPPING_VERSION_CHANGED' }
+    );
   }
-  for (const item of removable) {
-    try { await closeCaseWatcher(item.id); }
-    catch (error) {
-      console.warn(`[watch] 已删除登记 ${item.id} 的监听关闭失败，不掩盖核对结果：${error instanceof Error ? error.message : String(error)}`);
-    }
+
+  const count = (sql: string): number => Number((db.prepare(sql).get(caseId) as { n: number } | undefined)?.n || 0);
+  const preserved = {
+    documents: count('SELECT COUNT(*) AS n FROM documents WHERE case_id = ?'),
+    deadlines: count('SELECT COUNT(*) AS n FROM deadlines WHERE case_id = ?'),
+    logs: count('SELECT COUNT(*) AS n FROM case_logs WHERE case_id = ?'),
+    chatMessages: count('SELECT COUNT(*) AS n FROM chat_messages WHERE case_id = ?'),
+    tasks: count('SELECT COUNT(*) AS n FROM task_runs WHERE case_id = ?')
+  };
+
+  const previousRootPath = row.rootPath;
+  if (portableId && effectiveId === portableId) {
+    // 标识一致：只更新路径与监听，不改绑定。
+    updateCaseRootPath(caseId, real);
+  } else {
+    updateCaseRootPath(caseId, real);
+    if (!portableId && effectiveId) ensureCaseIdentityBinding(caseId, effectiveId);
   }
-  return { checkedCount: all.length, removed: removable, preservedWithoutPath, unmountedSkipped };
+  resetCaseWatcher(caseId, real);
+
+  return {
+    ok: true,
+    caseId,
+    previousRootPath,
+    rootPath: real,
+    portableId: portableId || effectiveId || undefined,
+    caseNumberMatched,
+    preserved,
+    watcherReset: true
+  };
 }
