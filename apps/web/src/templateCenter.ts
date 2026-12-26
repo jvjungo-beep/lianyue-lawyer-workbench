@@ -42,11 +42,11 @@ export function styleKind(item: Pick<Item, 'id' | 'name' | 'docType'>): string {
 /** 只识别槽位所属的明确语境。同一行可以分别有本案和另案字段。 */
 function currentCaseSlot(before: string, after: string) {
   const otherCase = /原审|一审|二审|另案|他案|前案|原案|关联案|其他案/;
-  const previous = before.lastIndexOf('】');
-  const local = before.slice(previous + 1).replace(/\s/g, '');
-  // 前一槽紧跟的括注属于前一槽，即便两栏之间没有逗号。
-  const prefix = previous === -1 ? local : local.replace(/^[）)]?[（(][^）)]*[）)]/, '');
-  if (otherCase.test(prefix.split(/[；;。，,]|本案|当前案/).at(-1)!)) return false;
+  // 同一分句的法院、案号可以共用“原审”等前缀，紧跟前一槽的括注则只限定前一槽。
+  const prefix = before.split(/[；;。，,]/).at(-1)!
+    .replace(/\s/g, '')
+    .replace(/【[^【】]*】(?:[）)]?[（(][^）)【]*[）)])?/g, '');
+  if (otherCase.test(prefix.split(/本案|当前案/).at(-1)!)) return false;
   // 兼容“（【案号】）（另案）”和“【案号】为原审案号”，不跨到下一栏。
   const suffix = after.match(/^\s*[）)]?\s*(?:[（(]|为|是)\s*/);
   return !suffix || after.slice(suffix[0].length).search(otherCase) !== 0;

@@ -113,6 +113,16 @@ test('后置限定只管当前槽，原审或另案字段不参与本案预填�
   }
 });
 
+test('同一分句的法院和案号共用原审限定，明确转入本案时恢复预填', () => {
+  const profile = { caseNumber: '本案号', court: '本院' };
+  for (const line of ['原审：【法院全称】作出的【案号】民事判决。', '原审法院及案号：【法院全称】、【案号】']) {
+    const fields = fieldsFor([line], profile);
+    assert.deepEqual(fields.map((f) => [f.value, f.reuseKey]), [['', ''], ['', '']], line);
+  }
+  const current = fieldsFor(['原审法院【法院全称】及本案案号【案号】'], profile);
+  assert.deepEqual(current.map((f) => f.value), ['', '本案号']);
+});
+
 test('空白主体推断不误判签名行，并保留证件、日期、案号和法院推断', () => {
   const fields = fieldsFor(
     [
