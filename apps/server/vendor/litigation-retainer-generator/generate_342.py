@@ -257,6 +257,10 @@ def normalize_342(inp):
                 pending.append('二审阶段律师费未填写，已在文书中留空待补')
     parties, party_details = _party_detail_lines(inp, p['plaintiff'], party_type, p['legal_rep'], p['legal_rep_position'])
     organizations = [x for x in parties if x['party_type'] == 'organization']
+    # 仅有一家组织时，保留旧调用方在单一字段中填写的代表人资料。
+    if len(organizations) == 1:
+        for key in ('legal_rep', 'legal_rep_position'):
+            organizations[0][key] = organizations[0][key] or p[key]
     org_party = organizations[0] if organizations else None
     credit_code = (org_party or {}).get('credit_code') or '______'
     cause = re.sub(r'纠纷$', '', p['cause'])

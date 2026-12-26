@@ -96,6 +96,30 @@ test('多组织身份证明按明细逐件绑定，长同前缀与调换顺序�
   }
 });
 
+test('单组织明细未重复填写代表人时，证明保留原单一字段的姓名和职务', async () => {
+  const created = newCase();
+  const result = await generateRetainer342Documents({
+    ...baseRequest(created.profile.caseId), partyType: 'organization', plaintiff: '合成组织',
+    parties: [{ name: '合成组织', partyType: 'organization', creditCode: 'TEST-ONE' }],
+    legalRep: '合成代表人', legalRepPosition: '合成职务', documentKinds: ['legal_rep_certificate']
+  });
+  assert.equal(result.files.length, 1);
+  const text = await textOf(absOf(created, result.files, '3 法定代表人身份证明.docx'));
+  for (const value of ['合成组织', 'TEST-ONE', '合成代表人', '合成职务']) assert.ok(text.includes(value), value);
+  const multi = await generateRetainer342Documents({
+    ...baseRequest(created.profile.caseId), partyType: 'organization', plaintiff: '合成组织、另一组织',
+    parties: [
+      { name: '合成组织', partyType: 'organization', creditCode: 'TEST-ONE' },
+      { name: '另一组织', partyType: 'organization', creditCode: 'TEST-TWO', legalRep: '另一代表人' }
+    ],
+    legalRep: '合成代表人', legalRepPosition: '合成职务', documentKinds: ['legal_rep_certificate']
+  });
+  assert.equal(multi.files.length, 2);
+  const first = await textOf(path.join(created.rootPath, multi.files[0].relPath));
+  assert.match(first, /TEST-ONE/);
+  assert.doesNotMatch(first, /合成代表人|合成职务|另一代表人/);
+});
+
 test('常法拒绝倒序日期且保留同日与正序输入', async () => {
   const created = newCase('retainer');
   const request: RetainerGenerateRequest = {
