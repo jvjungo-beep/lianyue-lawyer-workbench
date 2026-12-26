@@ -1,3 +1,4 @@
+import { lawyers, repayments } from './lendingRuleFixture.js';
 import type { LendingRuleCalculation, LendingRuleInput, LendingRuleItem, LendingRulePreview } from '@litigation/shared';
 import { z } from 'zod';
 import { formatFen } from './lendingClaims.js';
@@ -32,10 +33,6 @@ const guarantor = round4Parties.guarantors[0].name;
 function agencyLines(mode: LendingRuleInput['agency']) {
   if (mode === 'unknown') return [];
   if (mode === 'none') return ['有□', '姓名：', '单位：　　　职务：　　　联系电话：', '代理权限：一般授权□　特别授权□', '无☑'];
-  const lawyers = [
-    { name: '程己', phone: '010-00000001', power: '一般授权□　特别授权☑ 具体详见授权委托书' },
-    { name: '许庚', phone: '010-00000002', power: '一般授权☑　特别授权□' },
-  ];
   return ['有☑', ...lawyers.slice(0, mode === 'shared' ? 1 : 2).flatMap((lawyer, i) => [
     '委托人：' + (mode === 'separate' ? plaintiffs[i] : plaintiffs.join('、')),
     '姓名：' + lawyer.name, '单位：A市示例律师事务所　职务：律师　联系电话：' + lawyer.phone,
@@ -45,7 +42,7 @@ function agencyLines(mode: LendingRuleInput['agency']) {
 
 function evidenceLines(input: LendingRuleInput) {
   if (input.evidence === 'absent') return [];
-  const twice = input.cutoff >= '2026-04-10';
+  const twice = input.cutoff >= repayments[1].date;
   return [
     '借款合同（1份）　证明借款期限、利率及还款约定。',
     input.evidence === 'unverified' ? '放款依据待核验，暂不能证明交付。'

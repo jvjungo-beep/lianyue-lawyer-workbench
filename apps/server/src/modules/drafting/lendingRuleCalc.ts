@@ -1,21 +1,10 @@
+import { tranches as TRANCHES, repayments as REPAYMENTS, maturity as MATURITY, type Repayment } from './lendingRuleFixture.js';
 import type { LendingRuleCalculation, LendingRuleInput, LendingRuleRow } from '@litigation/shared';
 
 const DAY_MS = 86_400_000;
 const MIN_CUTOFF = '2026-02-28';
 const MAX_CUTOFF = '2026-06-30';
-const MATURITY = '2026-03-31';
 const OVERDUE_START = '2026-04-01';
-
-interface Tranche {
-  tranche: number;
-  disbursed: string;
-  principalFen: number;
-}
-
-interface Repayment {
-  date: string;
-  principalFen: number;
-}
 
 interface Reduction {
   effectiveDay: number;
@@ -25,16 +14,6 @@ interface Reduction {
 interface ExactRow extends LendingRuleRow {
   numerator: bigint;
 }
-
-const TRANCHES: readonly Tranche[] = Object.freeze([
-  Object.freeze({ tranche: 1, disbursed: '2026-01-01', principalFen: 8_000_000 }),
-  Object.freeze({ tranche: 2, disbursed: '2026-02-01', principalFen: 4_000_000 }),
-]);
-
-const REPAYMENTS: readonly Repayment[] = Object.freeze([
-  Object.freeze({ date: '2026-02-28', principalFen: 1_000_000 }),
-  Object.freeze({ date: '2026-04-10', principalFen: 1_000_000 }),
-]);
 
 function dayNumber(date: unknown, label = '日期') {
   if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date.startsWith('0000')) {
@@ -255,7 +234,8 @@ function calculationNotes(
   differenceFen: number,
 ) {
   const notes: string[] = [];
-  notes.push('2026-01-01放款80000.00元、2026-02-01放款40000.00元，2026-03-31到期；借期内与逾期均适用同一利率规则。');
+  notes.push(TRANCHES.map(t => t.disbursed + '放款' + money(t.principalFen) + '元').join('、') +
+    '，' + MATURITY + '到期；借期内与逾期均适用同一利率规则。');
   notes.push(`各笔放款起息首日${input.includeStart ? '计入' : '不计入'}，暂计截止日${input.includeEnd ? '计入' : '不计入'}；每行起止日均为实际计入日，内部边界不重复计日。`);
   notes.push(`明确还本按${input.allocation === 'oldest' ? '放款先后顺序' : '后放款优先顺序'}抵扣本金，并自还款${input.reduction === 'same' ? '当日' : '次日'}起按减本后金额计息。`);
   notes.push(`截至${input.cutoff}计入的明确还本：${included.map(item => `${item.date}还本${money(item.principalFen)}元`).join('；')}。`);

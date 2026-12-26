@@ -1,3 +1,4 @@
+import { lawyers, maturity, repayments, tranches } from './lendingRuleFixture.js';
 import type {
   LendingRuleCalculation,
   LendingRuleInput,
@@ -166,9 +167,9 @@ function validatePreview(input: LendingRuleInput, preview: LendingRulePreview): 
 }
 
 function plaintiffPhones(mode: LendingRuleInput['agency']) {
-  if (mode === 'shared') return ['010-00000001', '010-00000001'];
-  if (mode === 'separate') return ['010-00000001', '010-00000002'];
-  if (mode === 'multiple') return ['010-00000002', '010-00000002'];
+  if (mode === 'shared') return [lawyers[0].phone, lawyers[0].phone];
+  if (mode === 'separate') return [lawyers[0].phone, lawyers[1].phone];
+  if (mode === 'multiple') return [lawyers[1].phone, lawyers[1].phone];
   return ['', ''];
 }
 
@@ -224,12 +225,15 @@ function mainClaimCells(input: LendingRuleInput, preview: ReadyPreview) {
 function factCells(input: LendingRuleInput, preview: ReadyPreview) {
   const calc = preview.calculation;
   const cutoff = dateText(input.cutoff);
-  const laterPayment = input.cutoff >= '2026-04-10';
-  const repaymentFacts = [
-    '2026年2月28日明确归还本金10,000元',
-    ...(laterPayment ? ['2026年4月10日明确归还本金10,000元'] : []),
-  ];
-  const repaidFen = laterPayment ? 2_000_000 : 1_000_000;
+  const paid = repayments.filter(item => item.date <= input.cutoff);
+  const repaymentFacts = paid.map(item => dateText(item.date) + '明确归还本金' + money(item.principalFen));
+  const repaidFen = paid.reduce((sum, item) => sum + item.principalFen, 0);
+  const disbursements = tranches.map(item => dateText(item.disbursed) + '，' + money(item.principalFen));
+  const delivery = tranches.map((item, i) => {
+    const date = dateText(item.disbursed);
+    return (i ? date.replace(/^2026年/, '') : date) + '放款' + money(item.principalFen);
+  }).join('、');
+  const deliveredFen = tranches.reduce((sum, item) => sum + item.principalFen, 0);
   const reduction = input.reduction === 'same' ? '还本当日减本' : '还本次日减本';
   const allocation = input.allocation === 'oldest' ? '先抵首笔' : '先抵第二笔';
   const boundaries = `${input.includeStart ? '含' : '不含'}各笔起息首日，${input.includeEnd ? '含' : '不含'}暂计截止日`;
@@ -246,16 +250,16 @@ function factCells(input: LendingRuleInput, preview: ReadyPreview) {
     ...feeFacts].join('；') + '。';
   return {
     '4.2.1': [
-      `2026年1月1日，两原告${plaintiffs.join('、')}与两借款人${borrowers.join('、')}签订《借款合同》，约定借款总额120,000元，于2026年3月31日到期，借期与逾期适用同一计息规则${guarantee}。`,
-      `两原告于2026年1月1日放款80,000元、2月1日放款40,000元；两借款人${repaymentFacts.join('，')}。上述还款均只抵扣本金，${allocation}，${reduction}。`,
+      `2026年1月1日，两原告${plaintiffs.join('、')}与两借款人${borrowers.join('、')}签订《借款合同》，约定借款总额120,000元，于${dateText(maturity)}到期，借期与逾期适用同一计息规则${guarantee}。`,
+      `两原告于${delivery}；两借款人${repaymentFacts.join('，')}。上述还款均只抵扣本金，${allocation}，${reduction}。`,
       `本案${calc.rateLabel}计息，${input.unit === 'day' ? '按日利率直接计算' : `按一年${input.basis}天折算`}，${boundaries}。${requestSummary}`,
     ],
     '4.3.2': [`2026年1月1日签订《借款合同》。${input.secured ? '同日签订《保证合同》。' : ''}`],
     '4.4.2': [`出借人：${plaintiffs.join('、')}`, `借款人：${borrowers.join('、')}`],
-    '4.5.2': ['约定：120,000元', '实际提供：120,000元', '提供方式：现金□　转账☑　其他：'],
-    '4.6.2': [calc.matured ? '是否到期：是☑　否□' : '是否到期：是□　否☑', '约定期限：2026年1月1日起至2026年3月31日止'],
+    '4.5.2': ['约定：120,000元', '实际提供：' + money(deliveredFen), '提供方式：现金□　转账☑　其他：'],
+    '4.6.2': [calc.matured ? '是否到期：是☑　否□' : '是否到期：是□　否☑', '约定期限：2026年1月1日起至' + dateText(maturity) + '止'],
     '4.7.2': [`利率☑ ${calc.rateLabel}（借期与逾期相同）${input.unit === 'lpr' ? '，各期报价及生效日详见附表一。' : ''}`],
-    '4.8.2': ['2026年1月1日，80,000元；2026年2月1日，40,000元。'],
+    '4.8.2': [disbursements.join('；') + '。'],
     '4.9.2': ['到期一次性还本付息☑', '按月计息、到期一次性还本□　按季计息、到期一次性还本□',
       '按年计息、到期一次性还本□', `其他：允许提前部分还本；${allocation}；${reduction}。`],
     '4.10.2': [`已还本金：${money(repaidFen)}（${repaymentFacts.join('；')}）`, '已还利息：0元，还息至　　　年　　月　　日'],
