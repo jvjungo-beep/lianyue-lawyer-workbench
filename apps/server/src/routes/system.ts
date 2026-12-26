@@ -45,6 +45,7 @@ import {
   watchCaseDirectory
 } from '../caseManager.js';
 import { startIncrementalCaseScanner, stopIncrementalCaseScanner } from '../incrementalCaseScanner.js';
+import { startAutoCaseReconcile, stopAutoCaseReconcile } from '../modules/caseManagement/autoReconcileService.js';
 import { ensureDocxPreviewFile } from '../docParser.js';
 import { parseDocumentForUse } from '../documentAccess.js';
 import {
@@ -87,10 +88,12 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   app.get('/api/ledger/status', async () => getLedgerStatus());
   app.post<{ Body: { rootPath?: string } }>('/api/ledger/initialize', async (req) => {
     await stopIncrementalCaseScanner();
+    await stopAutoCaseReconcile();
     try {
       return await initializeLedger(req.body?.rootPath);
     } finally {
       startIncrementalCaseScanner();
+      startAutoCaseReconcile();
     }
   });
 

@@ -15,6 +15,7 @@ import {
 import { closeDb, getDb } from './db.js';
 import { closeAllCaseWatchers } from './caseManager.js';
 import { startIncrementalCaseScanner, stopIncrementalCaseScanner } from './incrementalCaseScanner.js';
+import { startAutoCaseReconcile, stopAutoCaseReconcile } from './modules/caseManagement/autoReconcileService.js';
 import { syncLedgerFiles } from './ledgerService.js';
 import { flushLedgerRefresh, reconcileInterruptedTaskRuns } from './workflowService.js';
 import { closeAllDshHarnesses } from './dshBridge.js';
@@ -77,6 +78,7 @@ export async function createApp() {
       await closeAllDshHarnesses();
       await closeCriminalReviewService();
       await stopIncrementalCaseScanner();
+      await stopAutoCaseReconcile();
       await closeAllCaseWatchers();
       stopWechatChannel();
       await flushLedgerRefresh().catch(() => undefined);
@@ -147,6 +149,7 @@ export async function createApp() {
   }
 
   startIncrementalCaseScanner();
+  startAutoCaseReconcile();
   startWechatChannel();
   return app;
 }

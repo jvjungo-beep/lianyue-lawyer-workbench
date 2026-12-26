@@ -172,6 +172,7 @@ export const App: React.FC = () => {
   const [localScanMode, setLocalScanMode] = useState<'manual' | 'incremental'>('manual');
   const [manualRegisterOpen, setManualRegisterOpen] = useState(false);
   const [incrementalStatus, setIncrementalStatus] = useState<IncrementalScanStatus | null>(null);
+  const autoReconcileChangedAtRef = useRef('');
   const [intakeOpen, setIntakeOpen] = useState(false);
   const [teamTodoOpen, setTeamTodoOpen] = useState(false);
   const [teamTodoSettingsRequested, setTeamTodoSettingsRequested] = useState(false);
@@ -486,14 +487,27 @@ export const App: React.FC = () => {
     let active = true;
     const load = async () => {
       try {
-        const status = await api.getIncrementalScanStatus();
-        if (active) setIncrementalStatus(status);
+        const [status, auto] = await Promise.all([
+          api.getIncrementalScanStatus(),
+          api.getAutoReconcileStatus().catch(() => null)
+        ]);
+        if (!active) return;
+        setIncrementalStatus(status);
+        if (auto?.lastChangedAt && auto.lastChangedAt !== autoReconcileChangedAtRef.current) {
+          const hadPrevious = Boolean(autoReconcileChangedAtRef.current);
+          autoReconcileChangedAtRef.current = auto.lastChangedAt;
+          if (hadPrevious) {
+            void refreshCasesList();
+            const count = auto.lastRunChangeCount || 0;
+            if (count > 0) notify(`已自动梳理案卷 ${count} 条：路径、归类与办理阶段已同步`);
+          }
+        }
       } catch { /* server may be restarting; retain the last known status */ }
     };
     void load();
     const timer = window.setInterval(() => void load(), 15000);
     return () => { active = false; window.clearInterval(timer); };
-  }, []);
+  }, [refreshCasesList, notify]);
 
   // Subscribe to real-time SSE events for the active case
   useEffect(() => {

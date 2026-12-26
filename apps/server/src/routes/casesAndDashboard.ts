@@ -76,6 +76,10 @@ import {
   resolveIdentityConflictCopy,
   scanCasesByFolderTag
 } from '../modules/caseManagement/folderTagService.js';
+import {
+  getAutoReconcileStatus,
+  runAutoCaseReconcileOnce
+} from '../modules/caseManagement/autoReconcileService.js';
 import { syncLedgerFiles } from '../ledgerService.js';
 import { recordManualProfileEditsIfChanged } from '../profileManualEdits.js';
 import { AgentApprovalError, withAgentApproval } from '../agentApprovals.js';
@@ -947,6 +951,21 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   app.post('/api/scan/incremental/ignore', async (req, reply) => {
     if (!isLocalFolderRequest(req)) return reply.code(403).send({ error: '请从本机工作台管理扫描候选' });
     return ignoreIncrementalScanCandidates(Array.isArray((req.body as { ids?: unknown })?.ids) ? (req.body as { ids: string[] }).ids : []);
+  });
+
+  // 自动案卷梳理：后台定期检测已登记案卷的目录改名/移动，并按文件夹标识同步分类与阶段。
+  app.get('/api/scan/auto-reconcile/status', async (req, reply) => {
+    if (!isLocalFolderRequest(req)) return reply.code(403).send({ error: '请从本机工作台查看自动梳理状态' });
+    return getAutoReconcileStatus();
+  });
+  app.post('/api/scan/auto-reconcile/run', async (req, reply) => {
+    if (!isLocalFolderRequest(req)) return reply.code(403).send({ error: '请从本机工作台启动自动梳理' });
+    try {
+      await runAutoCaseReconcileOnce();
+      return getAutoReconcileStatus();
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   app.post('/api/scan/local-cases', async (req, reply) => {

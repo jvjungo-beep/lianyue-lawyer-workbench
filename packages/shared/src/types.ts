@@ -736,6 +736,41 @@ export interface IncrementalScanStatus {
   lastError: string | null;
 }
 
+/** 自动案卷梳理：已登记案件目录被改名/移动后自动重定位，并按文件夹标识同步分类与阶段。 */
+export interface AutoReconcileChange {
+  caseId: string;
+  caseName: string;
+  at: string;
+  oldPath?: string;
+  newPath?: string;
+  oldCategory?: CaseBusinessCategory;
+  newCategory?: CaseBusinessCategory;
+  oldStage?: string;
+  newStage?: string;
+  oldWorkStatus?: CaseWorkStatus;
+  newWorkStatus?: CaseWorkStatus;
+}
+
+export interface AutoReconcilePendingItem {
+  caseId: string;
+  caseName: string;
+  rootPath: string;
+  reason: string;
+  candidates?: string[];
+}
+
+export interface AutoReconcileStatus {
+  enabled: boolean;
+  running: boolean;
+  intervalMs: number;
+  lastRunAt: string | null;
+  lastChangedAt: string | null;
+  lastRunChangeCount: number;
+  lastError: string | null;
+  recentChanges: AutoReconcileChange[];
+  pendingReview: AutoReconcilePendingItem[];
+}
+
 export interface ApplyNutstoreRootsResult extends IncrementalScanStatus {
   added: number;
   discovery: NutstoreRootDiscovery;

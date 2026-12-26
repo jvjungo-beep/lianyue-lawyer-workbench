@@ -24,6 +24,7 @@ import type {
   IncrementalScanConfig,
   IncrementalScanCandidate,
   IncrementalScanStatus,
+  AutoReconcileStatus,
   LitigationTemplateKey,
   LocalScanCounts,
   LocalScanSummary,
@@ -461,6 +462,8 @@ export const casesAndDashboardApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input)
     }),
+  getAutoReconcileStatus: () => req<AutoReconcileStatus>('/api/scan/auto-reconcile/status'),
+  runAutoReconcile: () => req<AutoReconcileStatus>('/api/scan/auto-reconcile/run', { method: 'POST' }),
   resolveDuplicateCaseIdentity: (input: { caseId?: string; targetPath: string; resolution: 'reissue_new' | 'relocate_existing'; confirmed: true }) =>
     req<{ ok: true; resolution: string; portableCaseId: string; rootPath: string }>(
       '/api/cases/identity/resolve-duplicate',

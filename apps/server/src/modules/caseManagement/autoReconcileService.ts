@@ -1,0 +1,681 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type {
+  AutoReconcileChange,
+  AutoReconcilePendingItem,
+  AutoReconcileStatus,
+  CaseBusinessCategory,
+  CaseProfile,
+  CaseWorkStatus
+} from '@litigation/shared';
+import { isUnarchivedFolderPath, isUnmountedMacVolume, runtimeConfig } from '../../config.js';
+import { getCaseRow, getDb, saveCaseRow, updateCaseRootPath } from '../../db.js';
+import { applyBusinessCategoryRules } from '../../businessCategoryRules.js';
+import { getPortableId } from '../../caseIdentity.js';
+import { hasExplicitClosedCaseMarker } from '../../caseSummary.js';
+import { caseEvents, persistCaseProfile, resetCaseWatcher } from '../../caseManager.js';
+import { readCaseIdentityMarker } from '../../caseIdentityMarker.js';
+import {
+  legacyProfilePath,
+  portableIdFromProfile,
+  portableMetadataPath,
+  readPortableCaseMetadata
+} from '../../casePortableMetadata.js';
+import { isCaseUnderExcludedSyncRoot, isScanRootExcluded } from '../../excludedSyncRoots.js';
+import { discoverNutstoreSyncRoots } from '../../nutstoreRoots.js';
+import { getIncrementalScanStatus, markIncrementalCandidatesRegistered } from '../../incrementalCaseScanner.js';
+import { isIgnoredSyncNoiseFile } from '../../nutstoreGuard.js';
+import { triggerLedgerRefresh } from '../../workflowService.js';
+
+const DEFAULT_INTERVAL_MS = 15_000;
+const MIN_INTERVAL_MS = 3_000;
+const MAX_SCAN_DEPTH = 6;
+const MAX_FILE_SCAN_BUDGET = 120;
+
+const SKIP_DIR_NAMES = new Set([
+  'node_modules',
+  '__pycache__',
+  '.git',
+  '.svn',
+  '.hg',
+  '.DS_Store',
+  '.litigation_index',
+  '.dsh-runtime',
+  '.intake_staging',
+  'dist',
+  'build',
+  '$RECYCLE.BIN',
+  'System Volume Information'
+]);
+
+const TAG_CHARS = '民事|行政|刑事|常法|法顾|非诉|专项|破产';
+const OWN_CATEGORY_TAG_RE = new RegExp(`【(${TAG_CHARS})】`, 'gu');
+const ANY_TAG_RE = /【[^】]+】/gu;
+const UNACCEPTED_CASE_RE = /【(?:未收案|待收案)】|[（(](?:未收案|待收案)[）)]/u;
+const ACTIVE_CASE_RE = /【(?:在办|办理中)】|[（(](?:在办|办理中)[）)]/u;
+
+const CATEGORY_BY_TAG: Record<string, CaseBusinessCategory> = {
+  '【民事】': 'civil',
+  '【行政】': 'civil',
+  '【刑事】': 'criminal',
+  '【常法】': 'retainer',
+  '【法顾】': 'retainer',
+  '【非诉】': 'non_litigation',
+  '【专项】': 'non_litigation',
+  '【破产】': 'bankruptcy'
+};
+
+const STAGE_BY_CATEGORY: Record<CaseBusinessCategory, string> = {
+  civil: '诉讼/仲裁',
+  criminal: '刑事程序',
+  retainer: '常年法律顾问',
+  non_litigation: '专项非诉服务',
+  bankruptcy: '破产管理/清算'
+};
+
+interface CaseRow {
+  id: string;
+  name: string;
+  business_category: CaseBusinessCategory | null;
+  stage: string;
+  root_path: string;
+  profile_json: string | null;
+}
+
+interface DirRecord {
+  abs: string;
+  root: string;
+  entries: string[];
+}
+
+interface DirectoryIndex {
+  records: DirRecord[];
+  canonical: Map<string, string[]>;
+  baseExact: Map<string, string[]>;
+  baseNorm: Map<string, string[]>;
+  identity: Map<string, string[]>;
+}
+
+interface AutoReconcileRunResult {
+  scanned: number;
+  relocated: number;
+  reclassified: number;
+  pending: number;
+  changes: AutoReconcileChange[];
+  pendingReview: AutoReconcilePendingItem[];
+}
+
+const status: AutoReconcileStatus = {
+  enabled: true,
+  running: false,
+  intervalMs: DEFAULT_INTERVAL_MS,
+  lastRunAt: null,
+  lastChangedAt: null,
+  lastRunChangeCount: 0,
+  lastError: null,
+  recentChanges: [],
+  pendingReview: []
+};
+
+let timer: NodeJS.Timeout | null = null;
+let stopped = false;
+let activeRun: Promise<AutoReconcileRunResult> | null = null;
+
+function configuredIntervalMs(): number {
+  const raw = Number(process.env.CASE_AUTO_RECONCILE_INTERVAL_MS);
+  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_INTERVAL_MS;
+  return Math.max(MIN_INTERVAL_MS, Math.floor(raw));
+}
+
+function stripTags(value: string): string {
+  return value.normalize('NFC').replace(ANY_TAG_RE, '').trim();
+}
+
+function canonicalSegments(absPath: string, root: string): string {
+  const rel = path.relative(root, absPath);
+  if (!rel || rel === '.' || rel.startsWith('..') || path.isAbsolute(rel)) return '';
+  const segments: string[] = [];
+  for (const segment of rel.split(path.sep)) {
+    const normalized = segment.normalize('NFC');
+    const stripped = stripTags(normalized);
+    if (!stripped) {
+      // 仅将明确的「已结案 / 未收案」归类容器从路径匹配中折叠，避免把普通子目录误配。
+      if (normalized === '【已结案】' || normalized === '【未收案】') continue;
+      segments.push(`##${normalized}`);
+      continue;
+    }
+    segments.push(stripped);
+  }
+  return segments.join('/');
+}
+
+export function parseAutoCategoryTag(folderName: string): {
+  category?: CaseBusinessCategory;
+  tags: string[];
+  conflict: boolean;
+} {
+  const normalized = folderName.normalize('NFC');
+  const tags = Array.from(new Set(Array.from(normalized.matchAll(OWN_CATEGORY_TAG_RE)).map((match) => match[0])));
+  const categories = Array.from(new Set(tags.map((tag) => CATEGORY_BY_TAG[tag]).filter(Boolean)));
+  if (categories.length > 1) return { tags, conflict: true };
+  return {
+    tags,
+    conflict: false,
+    ...(categories.length === 1 ? { category: categories[0] } : {})
+  };
+}
+
+export function deriveFolderNamingClassification(
+  profile: Pick<CaseProfile, 'caseName' | 'businessCategory' | 'stage' | 'workStatus' | 'workStatusManuallySet'>,
+  rootPath: string
+): {
+  category?: CaseBusinessCategory;
+  stage?: string;
+  workStatus?: CaseWorkStatus;
+  warnings: string[];
+} {
+  const warnings: string[] = [];
+  const own = parseAutoCategoryTag(path.basename(rootPath));
+  let category: CaseBusinessCategory | undefined;
+  if (own.conflict) {
+    warnings.push(`文件夹名同时包含多个分类标记（${own.tags.join('、')}），未自动改分类`);
+  } else if (own.category) {
+    category = applyBusinessCategoryRules(own.category, [profile.caseName, path.basename(rootPath)]);
+  }
+  const closed = hasExplicitClosedCaseMarker(rootPath);
+  let stage: string | undefined;
+  let workStatus: CaseWorkStatus | undefined;
+  const hasUnaccepted = rootPath.split(/[\\/]/).some((segment) => UNACCEPTED_CASE_RE.test(segment.normalize('NFC')));
+  const hasActive = rootPath.split(/[\\/]/).some((segment) => ACTIVE_CASE_RE.test(segment.normalize('NFC')));
+  if (closed) {
+    stage = '已结案';
+    workStatus = 'pending_archive';
+  } else if (profile.stage === '已结案') {
+    stage = STAGE_BY_CATEGORY[category || profile.businessCategory || 'civil'] || '诉讼/仲裁';
+    workStatus = profile.workStatusManuallySet ? undefined : (hasUnaccepted ? 'preparing' : 'active');
+  } else if (!profile.workStatusManuallySet) {
+    if (hasUnaccepted) workStatus = 'preparing';
+    else if (hasActive) workStatus = 'active';
+    else if (profile.workStatus === 'pending_archive') workStatus = 'active';
+  }
+  return {
+    ...(category ? { category } : {}),
+    ...(stage ? { stage } : {}),
+    ...(workStatus ? { workStatus } : {}),
+    warnings
+  };
+}
+
+function applyClassification(profile: CaseProfile, rootPath: string): { changed: boolean; warnings: string[] } {
+  const next = deriveFolderNamingClassification(profile, rootPath);
+  let changed = false;
+  if (next.category && profile.businessCategory !== next.category) {
+    profile.businessCategory = next.category;
+    changed = true;
+  }
+  if (next.stage && profile.stage !== next.stage) {
+    profile.stage = next.stage;
+    changed = true;
+  }
+  if (next.workStatus && profile.workStatus !== next.workStatus) {
+    profile.workStatus = next.workStatus;
+    changed = true;
+  }
+  return { changed, warnings: next.warnings };
+}
+
+function rawCaseRows(): CaseRow[] {
+  return getDb()
+    .prepare('SELECT id, name, business_category, stage, root_path, profile_json FROM cases ORDER BY id')
+    .all() as unknown as CaseRow[];
+}
+
+function isRowExcluded(row: CaseRow): boolean {
+  if (!row.profile_json) return false;
+  try {
+    const parsed = JSON.parse(row.profile_json) as { excluded?: unknown };
+    return parsed.excluded === true;
+  } catch {
+    return false;
+  }
+}
+
+function deriveKnownRoot(targetPath: string): string | null {
+  const normalized = path.resolve(targetPath);
+  for (const pattern of [/^(\/Volumes\/[^/]+\/Nuts\/[^/]+)/, /^(\/Volumes\/[^/]+\/Nutstore Files\/[^/]+)/]) {
+    const match = normalized.match(pattern);
+    if (match) return match[1];
+  }
+  const homeNutstore = path.join(os.homedir(), 'Nutstore Files');
+  if (normalized.startsWith(homeNutstore + path.sep)) {
+    const first = path.relative(homeNutstore, normalized).split(path.sep)[0];
+    if (first) return path.join(homeNutstore, first);
+  }
+  return null;
+}
+
+function resolveSearchRoots(oldPaths: string[], explicitRoots?: string[]): string[] {
+  const roots = new Set<string>();
+  const add = (raw: string | undefined) => {
+    if (!raw) return;
+    const resolved = path.resolve(raw);
+    if (isScanRootExcluded(resolved)) return;
+    try {
+      if (fs.statSync(resolved).isDirectory()) roots.add(resolved);
+    } catch {
+      // Offline or unavailable root: skip it safely.
+    }
+  };
+  if (explicitRoots?.length) {
+    for (const root of explicitRoots) add(root);
+  } else {
+    try {
+      for (const root of getIncrementalScanStatus().config.roots) add(root);
+    } catch {
+      // Scanner state unreadable: fall through to discovery.
+    }
+    try {
+      for (const entry of discoverNutstoreSyncRoots({ storageRoot: runtimeConfig.caseStorageRoot }).roots) {
+        if (entry.available) add(entry.path);
+      }
+    } catch {
+      // Nutstore discovery failure must not block automatic reconciliation.
+    }
+    add(runtimeConfig.caseStorageRoot);
+  }
+  for (const oldPath of oldPaths) {
+    const known = deriveKnownRoot(oldPath);
+    if (known) add(known);
+  }
+  return Array.from(roots);
+}
+
+function collectDirectoryIndex(roots: string[]): DirectoryIndex {
+  const records: DirRecord[] = [];
+  const visited = new Set<string>();
+  const queue = roots.map((root) => ({ dir: root, depth: 0, root }));
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (current.depth > MAX_SCAN_DEPTH) continue;
+    let real: string;
+    try {
+      real = fs.realpathSync(current.dir);
+    } catch {
+      continue;
+    }
+    if (visited.has(real)) continue;
+    visited.add(real);
+    if (isUnarchivedFolderPath(real) || isCaseUnderExcludedSyncRoot(real)) continue;
+    const displayDir = path.resolve(current.dir);
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(real, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    if (current.depth > 0) {
+      records.push({ abs: displayDir, root: current.root, entries: entries.map((entry) => entry.name.normalize('NFC')) });
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      if (entry.name.startsWith('.') || SKIP_DIR_NAMES.has(entry.name) || entry.name.endsWith('.app') || isIgnoredSyncNoiseFile(entry.name)) continue;
+      queue.push({ dir: path.join(displayDir, entry.name), depth: current.depth + 1, root: current.root });
+    }
+  }
+
+  const canonical = new Map<string, string[]>();
+  const baseExact = new Map<string, string[]>();
+  const baseNorm = new Map<string, string[]>();
+  const identity = new Map<string, string[]>();
+  const push = (map: Map<string, string[]>, key: string, abs: string) => {
+    if (!key) return;
+    const list = map.get(key);
+    if (list) list.push(abs);
+    else map.set(key, [abs]);
+  };
+  for (const record of records) {
+    const canonicalKey = canonicalSegments(record.abs, record.root);
+    push(canonical, canonicalKey, record.abs);
+    const base = path.basename(record.abs).normalize('NFC');
+    push(baseExact, base, record.abs);
+    push(baseNorm, stripTags(base), record.abs);
+    if (record.entries.includes('_案件标识.md')) {
+      const marker = readCaseIdentityMarker(record.abs);
+      if (marker.state === 'ok') push(identity, marker.marker.portableCaseId, record.abs);
+    }
+    if (record.entries.includes('_案件元数据.json')) {
+      const meta = readPortableCaseMetadata(record.abs);
+      const pid = portableIdFromProfile(meta?.profile);
+      if (pid) push(identity, pid, record.abs);
+    }
+  }
+  return { records, canonical, baseExact, baseNorm, identity };
+}
+
+function countFilesBounded(rootDir: string, budget = MAX_FILE_SCAN_BUDGET): number {
+  let count = 0;
+  const queue = [{ dir: rootDir, depth: 0 }];
+  while (queue.length > 0 && count < budget) {
+    const current = queue.shift()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || isIgnoredSyncNoiseFile(entry.name)) continue;
+      if (entry.isFile()) count += 1;
+      else if (entry.isDirectory() && !entry.isSymbolicLink() && current.depth < 2) {
+        queue.push({ dir: path.join(current.dir, entry.name), depth: current.depth + 1 });
+      }
+      if (count >= budget) return count;
+    }
+  }
+  return count;
+}
+
+function directoryScore(dir: string): { weight: number; hasMeta: number; files: number } {
+  const entries = (() => {
+    try { return fs.readdirSync(dir); } catch { return [] as string[]; }
+  })();
+  const hasMeta = entries.includes('_案件元数据.json') ? 1 : 0;
+  const hasSummary = entries.includes('_案件摘要.json') ? 1 : 0;
+  return { weight: hasMeta + hasSummary, hasMeta, files: countFilesBounded(dir) };
+}
+
+function usableTarget(dir: string, registeredPaths: Set<string>, oldPath: string): boolean {
+  const resolved = path.resolve(dir);
+  if (resolved === path.resolve(oldPath) || registeredPaths.has(resolved)) return false;
+  if (isUnarchivedFolderPath(resolved) || isCaseUnderExcludedSyncRoot(resolved) || isScanRootExcluded(resolved)) return false;
+  try {
+    const stat = fs.lstatSync(resolved);
+    return stat.isDirectory() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function pickUniqueTarget(
+  candidates: string[],
+  registeredPaths: Set<string>,
+  oldPath: string
+): { path?: string; reason?: string; candidates?: string[] } {
+  const valid = Array.from(new Set(candidates.map((candidate) => path.resolve(candidate))))
+    .filter((candidate) => usableTarget(candidate, registeredPaths, oldPath));
+  if (valid.length === 0) return {};
+  if (valid.length === 1) return { path: valid[0] };
+  const scored = valid.map((candidate) => ({ candidate, score: directoryScore(candidate) }))
+    .sort((left, right) =>
+      right.score.weight - left.score.weight
+      || right.score.hasMeta - left.score.hasMeta
+      || right.score.files - left.score.files);
+  const [first, second] = scored;
+  if (first.score.files > 0 && (
+    first.score.weight > second.score.weight
+    || (first.score.weight === second.score.weight && first.score.files > second.score.files)
+  )) {
+    return { path: first.candidate };
+  }
+  return { reason: '找到多个候选目录，无法自动确定新位置', candidates: valid.slice(0, 5) };
+}
+
+function locateMovedCase(
+  row: CaseRow,
+  roots: string[],
+  index: DirectoryIndex,
+  registeredPaths: Set<string>
+): { path?: string; reason?: string; candidates?: string[] } {
+  const oldPath = path.resolve(row.root_path);
+  const identityKeys = [row.id, getPortableId(row.id)].filter((value): value is string => Boolean(value));
+  for (const key of identityKeys) {
+    const result = pickUniqueTarget(index.identity.get(key) || [], registeredPaths, oldPath);
+    if (result.path) return { path: result.path };
+    if (result.reason) return result;
+  }
+  const oldRoot = roots.find((root) => oldPath === root || oldPath.startsWith(root + path.sep));
+  if (oldRoot) {
+    const key = canonicalSegments(oldPath, oldRoot);
+    if (key) {
+      const result = pickUniqueTarget(index.canonical.get(key) || [], registeredPaths, oldPath);
+      if (result.path) return { path: result.path };
+      if (result.reason) return result;
+    }
+  }
+  const oldBase = path.basename(oldPath).normalize('NFC');
+  for (const key of [oldBase, stripTags(oldBase)]) {
+    if (!key) continue;
+    const map = key === oldBase ? index.baseExact : index.baseNorm;
+    const result = pickUniqueTarget(map.get(key) || [], registeredPaths, oldPath);
+    if (result.path) return { path: result.path };
+    if (result.reason) return result;
+  }
+  return { reason: '未找到唯一的新目录位置' };
+}
+
+function caseHasNamingMarkers(rootPath: string): boolean {
+  const name = path.basename(rootPath).normalize('NFC');
+  return parseAutoCategoryTag(name).tags.length > 0
+    || hasExplicitClosedCaseMarker(rootPath)
+    || rootPath.split(/[\\/]/).some((segment) => UNACCEPTED_CASE_RE.test(segment.normalize('NFC')) || ACTIVE_CASE_RE.test(segment.normalize('NFC')));
+}
+
+function updateProfileFromFolderNaming(
+  caseId: string,
+  targetPath: string,
+  options: { runWarnings: string[] }
+): AutoReconcileChange | null {
+  const before = getCaseRow(caseId);
+  if (!before) return null;
+  const oldPath = before.rootPath;
+  const oldCategory = before.profile.businessCategory;
+  const oldStage = before.profile.stage;
+  const oldWorkStatus = before.profile.workStatus;
+  const relocated = path.resolve(oldPath) !== path.resolve(targetPath);
+  if (relocated) updateCaseRootPath(caseId, targetPath);
+  const current = getCaseRow(caseId);
+  if (!current) return null;
+  const profile: CaseProfile = { ...current.profile };
+  const classification = applyClassification(profile, targetPath);
+  if (!relocated && !classification.changed) return null;
+  if (classification.warnings.length) options.runWarnings.push(...classification.warnings.map((warning) => `${profile.caseName}：${warning}`));
+  if (relocated || classification.changed) {
+    saveCaseRow(profile, targetPath, false);
+    if (fs.existsSync(portableMetadataPath(targetPath)) || fs.existsSync(legacyProfilePath(targetPath))) {
+      try {
+        persistCaseProfile(targetPath, profile);
+      } catch (error) {
+        options.runWarnings.push(`${profile.caseName}：磁盘元数据同步失败（${error instanceof Error ? error.message : String(error)}）`);
+      }
+    }
+  }
+  if (relocated) resetCaseWatcher(caseId, targetPath);
+  const after = getCaseRow(caseId);
+  const change: AutoReconcileChange = {
+    caseId,
+    caseName: after?.profile.caseName || profile.caseName,
+    at: new Date().toISOString(),
+    ...(relocated ? { oldPath, newPath: targetPath } : {}),
+    ...(oldCategory !== after?.profile.businessCategory ? { oldCategory, newCategory: after?.profile.businessCategory } : {}),
+    ...(oldStage !== after?.profile.stage ? { oldStage, newStage: after?.profile.stage } : {}),
+    ...(oldWorkStatus !== after?.profile.workStatus ? { oldWorkStatus, newWorkStatus: after?.profile.workStatus } : {})
+  };
+  caseEvents.emit('case_update', { ...change, caseId, type: 'case_auto_reconciled' });
+  return change;
+}
+
+async function performAutoReconcile(options: { roots?: string[]; dryRun?: boolean } = {}): Promise<AutoReconcileRunResult> {
+  const started = Date.now();
+  const rows = rawCaseRows();
+  const registeredPaths = new Set<string>(rows.map((row) => path.resolve(row.root_path)));
+  const missingRows = rows.filter((row) => {
+    if (isRowExcluded(row)) return false;
+    if (isCaseUnderExcludedSyncRoot(row.root_path)) return false;
+    try {
+      return !fs.statSync(row.root_path).isDirectory();
+    } catch {
+      return true;
+    }
+  }).filter((row) => !isUnmountedMacVolume(row.root_path));
+
+  const roots = resolveSearchRoots(missingRows.map((row) => row.root_path), options.roots);
+  const index = missingRows.length > 0 ? collectDirectoryIndex(roots) : null;
+  const changes: AutoReconcileChange[] = [];
+  const pendingReview: AutoReconcilePendingItem[] = [];
+  const runWarnings: string[] = [];
+  const relocatedTargets: string[] = [];
+
+  for (const row of rows) {
+    if (isRowExcluded(row)) continue;
+    if (isCaseUnderExcludedSyncRoot(row.root_path)) continue;
+    let exists = false;
+    try { exists = fs.statSync(row.root_path).isDirectory(); } catch { exists = false; }
+    if (exists) {
+      if (!caseHasNamingMarkers(row.root_path)) continue;
+      if (options.dryRun) continue;
+      const change = updateProfileFromFolderNaming(row.id, row.root_path, { runWarnings });
+      if (change) changes.push(change);
+      continue;
+    }
+    if (isUnmountedMacVolume(row.root_path)) {
+      pendingReview.push({ caseId: row.id, caseName: row.name, rootPath: row.root_path, reason: '外置卷未挂载，保留登记并等待恢复' });
+      continue;
+    }
+    if (!index) {
+      pendingReview.push({ caseId: row.id, caseName: row.name, rootPath: row.root_path, reason: '没有可用的扫描目录' });
+      continue;
+    }
+    const located = locateMovedCase(row, roots, index, registeredPaths);
+    if (!located.path) {
+      pendingReview.push({
+        caseId: row.id,
+        caseName: row.name,
+        rootPath: row.root_path,
+        reason: located.reason || '未找到新目录位置',
+        ...(located.candidates?.length ? { candidates: located.candidates } : {})
+      });
+      continue;
+    }
+    if (options.dryRun) {
+      changes.push({
+        caseId: row.id,
+        caseName: row.name,
+        at: new Date().toISOString(),
+        oldPath: row.root_path,
+        newPath: located.path
+      });
+      continue;
+    }
+    const change = updateProfileFromFolderNaming(row.id, located.path, { runWarnings });
+    if (change) {
+      changes.push(change);
+      relocatedTargets.push(located.path);
+      registeredPaths.delete(path.resolve(row.root_path));
+      registeredPaths.add(path.resolve(located.path));
+    }
+  }
+
+  if (changes.length > 0 && !options.dryRun) {
+    if (relocatedTargets.length > 0) {
+      try { await markIncrementalCandidatesRegistered(relocatedTargets); } catch { /* non-fatal */ }
+    }
+    triggerLedgerRefresh();
+    appendAutoReconcileLog(changes);
+  }
+  return {
+    scanned: rows.length,
+    relocated: changes.filter((change) => change.newPath).length,
+    reclassified: changes.filter((change) => !change.newPath).length,
+    pending: pendingReview.length,
+    changes,
+    pendingReview
+  };
+}
+
+function appendAutoReconcileLog(changes: AutoReconcileChange[]): void {
+  try {
+    const dir = path.join(runtimeConfig.caseStorageRoot, '_同步记录');
+    fs.mkdirSync(dir, { recursive: true });
+    const now = new Date();
+    const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    fs.appendFileSync(
+      path.join(dir, `${day}.jsonl`),
+      `${JSON.stringify({ timestamp: now.toISOString(), action: 'auto_case_reconcile', changes } as const)}\n`,
+      'utf-8'
+    );
+  } catch {
+    // 记录失败不影响案件路径与分类同步。
+  }
+}
+
+export async function runAutoCaseReconcileOnce(options: { roots?: string[]; dryRun?: boolean } = {}): Promise<AutoReconcileRunResult> {
+  if (activeRun) return activeRun;
+  status.running = true;
+  status.lastError = null;
+  activeRun = (async () => {
+    try {
+      const result = await performAutoReconcile(options);
+      status.lastRunAt = new Date().toISOString();
+      status.lastRunChangeCount = result.changes.length;
+      if (result.changes.length > 0) {
+        status.lastChangedAt = new Date().toISOString();
+        status.recentChanges = [...result.changes, ...status.recentChanges].slice(0, 50);
+      }
+      status.pendingReview = result.pendingReview.slice(0, 50);
+      for (const change of result.changes) {
+        console.log(`[auto-reconcile] ${change.caseName}${change.oldPath ? `: ${change.oldPath} -> ${change.newPath}` : ''}`);
+      }
+      return result;
+    } catch (error) {
+      status.lastError = error instanceof Error ? error.message : String(error);
+      status.lastRunAt = new Date().toISOString();
+      throw error;
+    } finally {
+      status.running = false;
+      activeRun = null;
+    }
+  })();
+  return activeRun;
+}
+
+export function getAutoReconcileStatus(): AutoReconcileStatus {
+  return {
+    ...status,
+    recentChanges: status.recentChanges.map((change) => ({ ...change })),
+    pendingReview: status.pendingReview.map((item) => ({ ...item, ...(item.candidates ? { candidates: [...item.candidates] } : {}) }))
+  };
+}
+
+function scheduleNext(delay = status.intervalMs): void {
+  if (stopped) return;
+  if (timer) clearTimeout(timer);
+  timer = setTimeout(async () => {
+    timer = null;
+    if (stopped) return;
+    try {
+      await runAutoCaseReconcileOnce();
+    } catch {
+      // Error is recorded in status.lastError; keep the loop alive.
+    }
+    scheduleNext();
+  }, delay);
+  timer.unref();
+}
+
+export function startAutoCaseReconcile(): void {
+  if (timer) return;
+  stopped = false;
+  status.enabled = true;
+  status.intervalMs = configuredIntervalMs();
+  scheduleNext(Math.min(1_500, status.intervalMs));
+}
+
+export async function stopAutoCaseReconcile(): Promise<void> {
+  stopped = true;
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  await activeRun?.catch(() => undefined);
+}
