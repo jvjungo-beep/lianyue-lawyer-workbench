@@ -1,0 +1,21 @@
+.tc .lending-trial {
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  align-items: start;
+  gap: 24px;
+  width: min(1040px, 94%);
+  margin: 0 auto;
+  padding: 32px 0;
+  overflow: auto;
+  font-variant-numeric: tabular-nums;
+}
+.lending-trial section { background: white; padding: 28px; border: 1px solid #e3e5ea; border-radius: 12px; }
+.lending-trial h2 { margin: 0; font-size: 19px; }
+.lending-trial label { display: grid; gap: 5px; margin: 20px 0; }
+.lending-trial input { padding: 10px; font-size: 16px; border: 1px solid #c9ced6; border-radius: 6px; }
+.lending-trial p { color: #55657b; }
+.lending-trial ol { padding-left: 22px; font-size: 16px; line-height: 1.95; }
+.lending-trial li { margin: 12px 0; }
+.lending-trial dl { display: flex; align-items: center; justify-content: space-between; padding: 14px 0; border-block: 1px solid #e6e8ed; }
+.lending-trial dd { margin: 0; font-weight: 600; font-size: 18px; }
+.lending-trial [role="alert"], .lending-trial section + section dd { color: var(--red); }

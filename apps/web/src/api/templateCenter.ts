@@ -9,6 +9,12 @@ export type Item = {
   docType: DraftingTemplateDocType;
 };
 export const templateCenter = {
+  lendingTrial: (secondPayment: number, repaid: number) =>
+    reqBlob('/api/drafting/lending-trial', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secondPayment, repaid }),
+    }),
   list: () => req<Item[]>(base),
   read: (id: string) => req<{ lines: string[] }>(base + '/' + id),
   add(file: File, category: string, docType?: DraftingTemplateDocType) {

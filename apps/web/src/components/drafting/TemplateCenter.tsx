@@ -1,3 +1,4 @@
+import { LendingTrial } from './LendingTrial';
 import { DraftAudit } from './DraftAudit';
 import { paragraphs } from '../../draftAudit';
 import { BatchWorkspace } from './BatchWorkspace';
@@ -70,6 +71,7 @@ function ScopedTemplates({ current, close }: Props) {
       notify('无法保存收藏，请检查浏览器存储。');
     }
   }
+  const [trial, showTrial] = useState(false);
   const [batch, begin] = useState(false);
   const memory = React.useRef<Memory>({ scope: current?.caseId || '', entries: [] });
   const [library, set] = useState<Item[]>([]),
@@ -167,7 +169,9 @@ function ScopedTemplates({ current, close }: Props) {
   );
   return createPortal(
     <div role="dialog" onDragOver={guardFileDrop} onDrop={guardFileDrop} aria-label="文书起草" className="tc">
-      {batch ? (
+      {trial ? (
+        <LendingTrial close={() => showTrial(false)} />
+      ) : batch ? (
         <BatchWorkspace
           current={current}
           library={library}
@@ -201,6 +205,7 @@ function ScopedTemplates({ current, close }: Props) {
               返回工作台
             </button>
             <b>法律文书起草</b>
+            <button disabled={pending} onClick={() => showTrial(true)}>民间借贷 · 虚拟试填</button>
             <button className="selected" disabled={pending || library.length < 2} onClick={() => begin(true)}>
               一案多文书
             </button>
