@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { Document, Packer, Paragraph, TextRun, AlignmentType } from 'docx';
 import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate';
 import { assertSafeLocalSqliteRoot, atomicPublishImmutableFile } from '../../nutstoreGuard.js';
+import { assertValidXml10Text } from './xmlText.js';
 
 export const DRAFTING_MODULE = 'drafting' as const;
 export function materialExcerpt(text: string) {
@@ -58,7 +59,9 @@ export function draftStore(root: string, scope: string) {
 // Copy only the vetted letterhead and section layout, never old text or custom properties.
 export async function internalWord(body: string, template?: Buffer) {
   const title = '内部草稿 · 待核实 · 不得对外发送';
-  const paragraphs = [title, '律 师 函', ...body.split(/\r?\n/)].map((line, i) => {
+  const lines = body.split(/\r?\n|[\f\v]/);
+  lines.forEach((line, i) => assertValidXml10Text(line, `律师函正文第 ${i + 1} 段含 XML 1.0 不允许的字符，请核对后导出。`));
+  const paragraphs = [title, '律 师 函', ...lines].map((line, i) => {
     const heading = /^[一二三四五六]、/.test(line);
     const signature = /^(律师：|.{1,30}律师事务所$|\d{4}年.{1,8}日$)/.test(line);
     return new Paragraph({

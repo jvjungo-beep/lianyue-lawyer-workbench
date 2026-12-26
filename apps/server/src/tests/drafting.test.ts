@@ -39,3 +39,17 @@ test('Word export always marks internal drafts and escapes user content', async 
   assert.match(xml, /&amp;/);
   assert.match(xml, /&lt;测试&gt;/);
 });
+
+test('律师函导出保留序号与金额之间的换页、垂直制表和换行，其他非法字符定位到段', async () => {
+  for (const separator of ['\f', '\v', '\n', '\r\n']) {
+    const zip = unzipSync(await internalWord('摘要见附表1' + separator + '100.00元'));
+    const xml = strFromU8(zip['word/document.xml']);
+    const paragraphs = [...xml.matchAll(/<w:p>[\s\S]*?<\/w:p>/g)].map(([p]) => p.replace(/<[^>]*>/g, ''));
+    assert.deepEqual(paragraphs.slice(2), ['摘要见附表1', '100.00元']);
+  }
+  for (const invalid of ['\u0000', '\u001f', '\ud800', '\uffff']) {
+    await assert.rejects(internalWord('第一段\n附表1' + invalid + '100.00元'), {
+      statusCode: 400, message: /第 2 段.*XML 1\.0/,
+    });
+  }
+});
