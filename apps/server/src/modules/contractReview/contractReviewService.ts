@@ -20,7 +20,9 @@ import {
 import { runtimeConfig, WORKSPACE_ROOT } from '../../config.js';
 import { getCaseRow, getDb } from '../../db.js';
 import { createNewCase } from '../../caseManager.js';
-import { assertSafeLocalSqliteRoot } from '../../nutstoreGuard.js';
+import {
+  assertSafeLocalSqliteRoot, atomicPublishImmutableFile, normalizeSyncNameNFC, normalizeSyncPathNFC
+} from '../../nutstoreGuard.js';
 import { MODEL_TASK_TIMEOUT_MS } from '../../modelProvider.js';
 import { execPythonAsync } from '../../pythonRuntime.js';
 import {
@@ -1007,27 +1009,89 @@ export function confirmSupplementPreview(reviewId: string, previewId: string): C
   return record;
 }
 
+type ConversionArtifact = ContractReviewConversionResponse['artifacts'][number];
+interface TransferFile {
+  artifact: ConversionArtifact;
+  sourcePath: string;
+  digest: string;
+  reportBytes?: Buffer;
+}
 
-function copyImmutable(sourcePath: string, targetPath: string): { sha256: string } {
-  if (!fs.existsSync(sourcePath)) throw new ContractReviewError(`待转交文件不存在：${path.basename(sourcePath)}`, 500, 'CONTRACT_ARTIFACT_MISSING');
-  const sourceSha = sha256File(sourcePath);
-  if (fs.existsSync(targetPath)) {
-    if (sha256File(targetPath) !== sourceSha) {
-      throw new ContractReviewError(`目标案件目录已有不同内容的同名文件，拒绝覆盖：${path.basename(targetPath)}`, 409, 'CONTRACT_CONVERT_CONFLICT');
+/** Rewrite only machine references in the case copy, never the local report or user text. */
+function portableReport(bytes: Buffer, paths: { redline: string; clean: string }): Buffer {
+  const envelope = JSON.parse(bytes.toString('utf8'));
+  const emitted = (envelope.data ?? envelope).emitted;
+  for (const kind of ['redline', 'clean'] as const) {
+    if (emitted?.[kind]) emitted[kind].path = paths[kind];
+  }
+  return Buffer.from(JSON.stringify(envelope, (key, value) => {
+    // Rules reports also carry clause references in risks and in both revision plans.
+    if (key === 'revision_source' && typeof value?.file === 'string' && path.isAbsolute(value.file)) {
+      const relative = path.relative(CONTRACT_SKILL_ROOT, value.file);
+      const file = relative.startsWith('..') || path.isAbsolute(relative) ? path.basename(value.file) : relative.split(path.sep).join('/');
+      return { ...value, file };
     }
-    return { sha256: sourceSha };
+    return value;
+  }, 2));
+}
+
+function prepareTransferFiles(project: TempProjectRow, reviews: ReviewRow[]): TransferFile[] {
+  const files: TransferFile[] = [];
+  const relDir = `05_办案工作底稿/04_合同审查/${project.id}`;
+  function add(
+    kind: ConversionArtifact['kind'], name: string, sourcePath: string, expected?: string,
+    paths?: { redline: string; clean: string }
+  ): string {
+    // FR-4-07-04: only the original is mandatory. A changed file is not a missing one.
+    if (kind !== 'original' && (!sourcePath || !fs.existsSync(sourcePath))) return '';
+    const fileName = normalizeSyncNameNFC(name);
+    const artifact = { kind, fileName, caseRelPath: `${relDir}/${fileName}` };
+    const source = readReviewArtifact(sourcePath, expected, kind === 'original');
+    const reportBytes = paths ? portableReport(source.bytes, paths) : undefined;
+    files.push({ artifact, sourcePath, digest: reportBytes ? sha256(reportBytes) : source.sha256, reportBytes });
+    return artifact.caseRelPath;
   }
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  try {
-    fs.copyFileSync(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    // 并发转正同一目标时另一请求可能刚发布相同文件；仅摘要相同才视为幂等成功。
-    if (fs.existsSync(targetPath) && sha256File(targetPath) === sourceSha) return { sha256: sourceSha };
-    throw new ContractReviewError('目标案件目录已有不同内容的同名文件，拒绝覆盖：' + path.basename(targetPath), 409, 'CONTRACT_CONVERT_CONFLICT');
+  add('original', '原件_' + safeFileComponent(project.original_file_name), project.original_file_path, project.original_sha256);
+  for (const review of reviews) {
+    if (review.status !== 'succeeded') continue;
+    const prefix = review.id + '_' + safeStem(review.original_file_name);
+    const redline = add('redline', prefix + '_审查修订版.docx', review.redline_path, review.redline_sha256);
+    const clean = add('clean', prefix + '_审查清洁版.docx', review.clean_path, review.clean_sha256);
+    add('report', prefix + '_审查底稿.json', review.report_path, storedReportSha(review), { redline, clean });
   }
-  if (sha256File(targetPath) !== sourceSha) throw new ContractReviewError('转交文件复制后摘要不一致', 500, 'CONTRACT_COPY_VERIFY_FAILED');
-  return { sha256: sourceSha };
+  return files;
+}
+
+function transferTargetExists(target: string, digest: string): boolean {
+  const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!stat) return false;
+  if (!stat.isFile() || sha256File(target) !== digest) {
+    throw new ContractReviewError('目标案件目录已有不同内容的同名文件，拒绝覆盖：' + path.basename(target), 409, 'CONTRACT_CONVERT_CONFLICT');
+  }
+  return true;
+}
+
+function publishTransferFiles(root: string, files: TransferFile[]): void {
+  const caseRoot = normalizeSyncPathNFC(root);
+  if (!root.trim() || !fs.statSync(caseRoot, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new ContractReviewError('目标案件根目录不可用，请恢复目录或挂载后重试', 409, 'TEMP_PROJECT_CASE_OFFLINE');
+  }
+  // Check the complete batch before publishing the first file. A concurrent
+  // publisher can still win a race, so N5 exclusive publication remains required.
+  const pending = files.map(file => ({ file, target: path.join(caseRoot, file.artifact.caseRelPath) }))
+    .filter(({ file, target }) => !transferTargetExists(target, file.digest));
+  for (const { file, target } of pending) {
+    // Keep only transformed reports in memory. Recheck each binary as it is read for publication.
+    const bytes = file.reportBytes ?? readReviewArtifact(file.sourcePath, file.digest, file.artifact.kind === 'original').bytes;
+    try {
+      atomicPublishImmutableFile(target, bytes);
+    } catch (error) {
+      if ((error as { statusCode?: number }).statusCode !== 409) throw error;
+      if (transferTargetExists(target, file.digest)) continue;
+      throw new ContractReviewError('目标案件文件状态发生变化，请重试', 409, 'CONTRACT_CONVERT_CONFLICT');
+    }
+    if (sha256File(target) !== file.digest) throw new ContractReviewError('转交文件复制后摘要不一致', 500, 'CONTRACT_COPY_VERIFY_FAILED');
+  }
 }
 
 function mapConversionArtifacts(raw: unknown): ContractReviewConversionResponse['artifacts'] {
@@ -1097,6 +1161,7 @@ export async function convertTempProject(
     throw new ContractReviewError('该临时项目尚无成功生成的合同审查成果，不能转正；请先完成一次 full-fix 审查并核对结果', 409, 'TEMP_PROJECT_NO_SUCCESSFUL_REVIEW');
   }
 
+  const files = prepareTransferFiles(row, reviews);
   let targetCaseId = '';
   let targetCaseName = '';
   let targetRootPath = '';
@@ -1121,9 +1186,9 @@ export async function convertTempProject(
         businessCategory: 'retainer',
         causeOfAction: '常年法律顾问',
         stage: '常年法律顾问',
-        ourParties: row.client_name ? [{ name: row.client_name, aliases: [] }] : [],
+        ourParties: [], // 临时项目的“客户/对方”未确认归属，不能推定为我方。
         templateKey: 'civil_first',
-        notes: `由合同审查临时项目 ${tempProjectId} 经律师确认转正；审查记录与原件已随案带入`,
+        notes: `由合同审查临时项目 ${tempProjectId} 经律师确认转正，实际随案文件以转正清单为准。`,
         // 若建案成功但后续复制/登记失败，同一临时项目的同名重试会复用原容器而不重复建案。
         operationId: `contract-review-temp-convert:${tempProjectId}:new_retainer`
       });
@@ -1137,35 +1202,8 @@ export async function convertTempProject(
   }
 
   try {
-    const caseRootAbs = path.resolve(targetRootPath);
-    const artifactDir = path.join(caseRootAbs, '05_办案工作底稿', '04_合同审查', tempProjectId);
-    fs.mkdirSync(artifactDir, { recursive: true });
-    const relDir = `05_办案工作底稿/04_合同审查/${tempProjectId}`;
-    const artifacts: ContractReviewConversionResponse['artifacts'] = [];
-    // 原件与全部成功审查产物复制进案件目录；源临时项目只读、未删除。
-    const originalName = `原件_${safeFileComponent(row.original_file_name)}`;
-    copyImmutable(row.original_file_path, path.join(artifactDir, originalName));
-    artifacts.push({ kind: 'original', fileName: originalName, caseRelPath: `${relDir}/${originalName}` });
-
-    for (const review of reviews) {
-      if (review.status !== 'succeeded') continue;
-      const stem = safeStem(review.original_file_name);
-      if (review.redline_path && fs.existsSync(review.redline_path)) {
-        const name = `${review.id}_${stem}_审查修订版.docx`;
-        copyImmutable(review.redline_path, path.join(artifactDir, name));
-        artifacts.push({ kind: 'redline', fileName: name, caseRelPath: `${relDir}/${name}` });
-      }
-      if (review.clean_path && fs.existsSync(review.clean_path)) {
-        const name = `${review.id}_${stem}_审查清洁版.docx`;
-        copyImmutable(review.clean_path, path.join(artifactDir, name));
-        artifacts.push({ kind: 'clean', fileName: name, caseRelPath: `${relDir}/${name}` });
-      }
-      if (review.report_path && fs.existsSync(review.report_path)) {
-        const name = `${review.id}_${stem}_审查底稿.json`;
-        copyImmutable(review.report_path, path.join(artifactDir, name));
-        artifacts.push({ kind: 'report', fileName: name, caseRelPath: `${relDir}/${name}` });
-      }
-    }
+    publishTransferFiles(targetRootPath, files);
+    const artifacts = files.map(file => file.artifact);
 
     const convertedAt = nowIso();
     db.exec('BEGIN IMMEDIATE');
@@ -1213,7 +1251,7 @@ export async function convertTempProject(
       }
       throw new ContractReviewError('临时项目状态已变化，请刷新后重试', 409, 'TEMP_PROJECT_STATE_CHANGED');
     }
-    if (error instanceof ContractReviewError && error.code === 'CONTRACT_CONVERT_CONFLICT') throw error;
+    if (error instanceof ContractReviewError && error.statusCode < 500) throw error;
     const detail = error instanceof Error ? error.message : String(error);
     const retryHint = createdNewRetainer
       ? '已创建常年顾问容器但转正尚未完成；请用相同的 new_retainer 模式与容器名称重试，将复用原容器而不会重复建案。'

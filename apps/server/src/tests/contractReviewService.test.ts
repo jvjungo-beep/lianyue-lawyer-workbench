@@ -14,7 +14,7 @@ process.env.KINGLEX_DATA_ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpd
 
 const { createApp } = await import('../index.js');
 const { createNewCase, closeAllCaseWatchers, updateCaseProfile } = await import('../caseManager.js');
-const { closeDb, getDb, listCases } = await import('../db.js');
+const { closeDb, getCaseRow, getDb, listCases } = await import('../db.js');
 const { listAppliedMigrations } = await import('../dbMigrations.js');
 const { ContractReviewError, failInterruptedContractReviews, submitContractReview } = await import('../modules/contractReview/contractReviewService.js');
 const { runtimeConfig } = await import('../config.js');
@@ -322,6 +322,93 @@ test('D-D4 转正：缺 confirm 拒绝；关联已有案件不新建案件并随
   assert.equal(conflict.statusCode, 409);
 });
 
+test('M4 转正预检全批版本和同名目标，离线不建根，随案底稿只保留相对位置', async () => {
+  const fileName = '转正e\u0301.docx';
+  const buffer = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+  const record = await submitContractReview({ fileName, buffer, role: '甲方', mode: 'full-fix', reviewEngine: 'rules' });
+  const project = getDb().prepare('SELECT * FROM temp_projects WHERE id = ?').get(record.tempProjectId)!;
+  const review = getDb().prepare('SELECT * FROM contract_reviews WHERE id = ?').get(record.id)!;
+  const relDir = `05_办案工作底稿/04_合同审查/${record.tempProjectId}`;
+  const convert = (caseId: string) => app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: UI_HEADERS, payload: { mode: 'link_case', caseId, confirm: true }
+  });
+  const first = makeCase('合成目标甲');
+  const firstDir = path.join(first.rootPath, relDir);
+  for (const [input, code] of [
+    [project.original_file_path, 'CONTRACT_SOURCE_CHANGED'],
+    [review.redline_path, 'CONTRACT_ARTIFACT_CHANGED'],
+    [review.clean_path, 'CONTRACT_ARTIFACT_CHANGED'],
+    [review.report_path, 'CONTRACT_ARTIFACT_CHANGED']
+  ]) {
+    const source = String(input);
+    const bytes = fs.readFileSync(source);
+    fs.appendFileSync(source, ' ');
+    const changed = await convert(first.profile.caseId);
+    assert.equal(changed.statusCode, 409, changed.body);
+    assert.equal(changed.json().code, code);
+    assert.equal(fs.existsSync(firstDir), false);
+    fs.writeFileSync(source, bytes);
+  }
+
+  fs.mkdirSync(firstDir, { recursive: true });
+  const conflict = `${record.id}_转正é_审查底稿.json`;
+  fs.writeFileSync(path.join(firstDir, conflict), '已有底稿');
+  const refused = await convert(first.profile.caseId);
+  assert.equal(refused.statusCode, 409);
+  assert.equal(refused.json().code, 'CONTRACT_CONVERT_CONFLICT');
+  assert.deepEqual(fs.readdirSync(firstDir).map(name => name.normalize('NFC')), [conflict]);
+  assert.equal(fs.readFileSync(path.join(firstDir, conflict), 'utf8'), '已有底稿');
+
+  const second = makeCase('合成目标乙');
+  const secondDir = path.join(second.rootPath, relDir);
+  fs.renameSync(second.rootPath, second.rootPath + '.offline');
+  const offline = await convert(second.profile.caseId);
+  assert.equal(offline.statusCode, 409, offline.body);
+  assert.equal(offline.json().code, 'TEMP_PROJECT_CASE_OFFLINE');
+  assert.equal(fs.existsSync(second.rootPath), false);
+  fs.renameSync(second.rootPath + '.offline', second.rootPath);
+  fs.mkdirSync(secondDir, { recursive: true });
+  const noise = ['.同步.tmp', '审查底稿(冲突副本).json'];
+  for (const name of noise) fs.writeFileSync(path.join(secondDir, name), '原样保留');
+  const local = fs.readFileSync(String(review.report_path), 'utf8');
+  const linked = await convert(second.profile.caseId);
+  assert.equal(linked.statusCode, 200, linked.body);
+  const artifacts = linked.json().artifacts as Array<{ kind: string; caseRelPath: string }>;
+  assert.equal(artifacts.length, 4);
+  for (const name of noise) assert.equal(fs.readFileSync(path.join(secondDir, name), 'utf8'), '原样保留');
+  assert.equal(fs.readdirSync(secondDir).length, 6);
+  assert.ok(artifacts.every(a => a.caseRelPath === a.caseRelPath.normalize('NFC')));
+  const report = artifacts.find(a => a.kind === 'report')!;
+  const copied = fs.readFileSync(path.join(second.rootPath, report.caseRelPath), 'utf8');
+  const emitted = JSON.parse(copied).data.emitted;
+  for (const kind of ['redline', 'clean']) {
+    assert.equal(emitted[kind].path, artifacts.find(a => a.kind === kind)?.caseRelPath);
+    assert.equal(fs.existsSync(path.join(second.rootPath, emitted[kind].path)), true);
+  }
+  assert.doesNotMatch(copied, /"(?:path|file)"\s*:\s*"\//);
+  assert.match(copied, /references\/standard_clauses\.json/);
+  assert.equal(fs.readFileSync(String(review.report_path), 'utf8'), local);
+  assert.equal(fs.readdirSync(firstDir).length, 1);
+});
+
+test('M4 缺少可选成果仍可转正，实际清单不声称复制了缺件', async () => {
+  const target = makeCase('只复制原件合成目标');
+  const record = await submitContractReview({
+    fileName: '可选成果.docx', buffer: await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']),
+    role: '甲方', mode: 'full-fix', reviewEngine: 'rules'
+  });
+  const row = getDb().prepare('SELECT report_path FROM contract_reviews WHERE id = ?').get(record.id)!;
+  const dir = path.dirname(String(row.report_path));
+  fs.renameSync(dir, dir + '.moved');
+  const linked = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: UI_HEADERS, payload: { mode: 'link_case', caseId: target.profile.caseId, confirm: true }
+  });
+  assert.equal(linked.statusCode, 200, linked.body);
+  assert.deepEqual(linked.json().artifacts.map((a: { kind: string }) => a.kind), ['original']);
+});
+
 test('D-D4 转正：明确确认后可新建/归入常年顾问容器，审查记录与原件随案', async () => {
   const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
   const record = await submitContractReview({
@@ -341,6 +428,8 @@ test('D-D4 转正：明确确认后可新建/归入常年顾问容器，审查�
   const created = listCases().find((item) => item.id === body.caseId);
   assert.ok(created);
   assert.equal(created.businessCategory, 'retainer');
+  assert.deepEqual(getCaseRow(body.caseId)?.profile.ourParties, [], '客户/对方混合字段未确认归属');
+  assert.equal(converted.json().tempProject.clientName, '合成顾问客户');
   assert.notEqual(String(created.businessCategory), 'non_litigation');
   assert.equal(created.ourPosition, 'plaintiff');
   const rootPath = created.rootPath;
