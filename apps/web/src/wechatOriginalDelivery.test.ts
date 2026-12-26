@@ -3,30 +3,73 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { api } from './api';
 
-test('发送微信原件使用独立 POST 接口并编码文件 ID', async () => {
+test('微信回发必须先预览，再带计划、操作号与确认执行', async () => {
   const originalFetch = globalThis.fetch;
-  const calls: Array<{ url: string; method: string }> = [];
+  const calls: Array<{ url: string; method: string; body?: unknown }> = [];
   globalThis.fetch = async (input, init) => {
-    calls.push({ url: String(input), method: init?.method || 'GET' });
-    return Response.json({ ok: true, message: '已发送', messageId: 'media-1' });
+    calls.push({
+      url: String(input),
+      method: init?.method || 'GET',
+      body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+    });
+    if (String(input).endsWith('/delivery-preview')) {
+      return Response.json({
+        ok: true,
+        plan: {
+          planId: 'wdp_1',
+          kind: 'original',
+          fileId: 'file/法院 一',
+          fileName: '判决书.pdf',
+          fileSha256: 'abc',
+          to: 'wx-jia',
+          sourceConversation: { fromUserId: 'wx-jia', receivedAt: '2026-12-26T01:00:00.000Z', bindingEpoch: 1 },
+          sendMethod: 'file',
+          content: '[附件] 判决书.pdf',
+          contentDigest: 'digest',
+          createdAt: '2026-12-26T02:00:00.000Z',
+          expiresAt: '2026-12-26T02:10:00.000Z',
+          state: 'previewed'
+        }
+      });
+    }
+    return Response.json({ ok: true, state: 'accepted', message: '已由通道受理' });
   };
   try {
-    const result = await api.wechatSendOriginal('file/法院 一');
-    assert.equal(result.messageId, 'media-1');
+    const preview = await api.wechatDeliveryPreview('file/法院 一', 'original');
+    assert.equal(preview.plan?.to, 'wx-jia');
+    const result = await api.wechatDeliveryExecute('file/法院 一', 'original', {
+      planId: 'wdp_1',
+      operationId: 'op-1',
+      confirmed: true
+    });
+    assert.equal(result.state, 'accepted');
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.deepEqual(calls, [{
-    url: '/api/wechat/files/file%2F%E6%B3%95%E9%99%A2%20%E4%B8%80/send',
-    method: 'POST'
-  }]);
+  assert.deepEqual(calls, [
+    {
+      url: '/api/wechat/files/file%2F%E6%B3%95%E9%99%A2%20%E4%B8%80/delivery-preview',
+      method: 'POST',
+      body: { kind: 'original' }
+    },
+    {
+      url: '/api/wechat/files/file%2F%E6%B3%95%E9%99%A2%20%E4%B8%80/send',
+      method: 'POST',
+      body: { planId: 'wdp_1', operationId: 'op-1', confirmed: true }
+    }
+  ]);
 });
 
-test('最近下载文件卡片已接发送原件按钮和真实 API', () => {
+test('最近下载文件卡片只提供预览后回发，且展示来源会话与实际内容', () => {
   const source = fs.readFileSync(new URL('./components/WechatAssistantCard.tsx', import.meta.url), 'utf8');
-  assert.match(source, /发送原件到微信/);
-  assert.match(source, /onClick=\{\(\) => void sendOriginal\(item\.id\)\}/);
-  assert.match(source, /api\.wechatSendOriginal\(id\)/);
-  assert.match(source, /disabled=\{busy \|\| !item\.fromUserId\}/);
-  assert.match(source, /未记录来源微信，不能安全回发/);
+  assert.match(source, /预览后回发原件/);
+  assert.match(source, /预览后回发摘要/);
+  assert.match(source, /api\.wechatDeliveryPreview\(id, kind\)/);
+  assert.match(source, /api\.wechatDeliveryExecute\(preview\.fileId, preview\.kind/);
+  assert.match(source, /实际将发送的内容/);
+  assert.match(source, /来源会话/);
+  assert.match(source, /找不到这份文件的原会话，已停止回发/);
+  assert.match(source, /收件人由服务端按已核实来源确定，不能手工改写/);
+  assert.doesNotMatch(source, /api\.wechatSendOriginal/);
+  assert.doesNotMatch(source, /api\.wechatSendFileSummary/);
 });

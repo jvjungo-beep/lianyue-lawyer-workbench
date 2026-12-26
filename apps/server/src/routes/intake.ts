@@ -8,7 +8,10 @@ import {
   type ArchiveProposalItem,
   type CaseDocument,
   type ChatMessageRecord,
-  type WechatChannelConfig
+  type WechatChannelConfig,
+  type WechatDeliveryExecuteResponse,
+  type WechatDeliveryKind,
+  type WechatDeliveryPreviewResponse
 } from '@litigation/shared';
 import {
   getArchiveBatchHistory,
@@ -68,10 +71,11 @@ import {
   updateWechatConfig
 } from '../wechatChannel/service.js';
 import {
+  createWechatDeliveryPreview,
+  executeWechatDelivery,
+  getWechatDeliveryByOperationId,
   previewWechatFile,
   saveWechatFileToCase,
-  sendFileSummaryToWechat,
-  sendWechatOriginalToWechat,
   type SaveWechatFileResult
 } from '../wechatChannel/fileDelivery.js';
 import { createDeadline } from '../workflowService.js';
@@ -122,28 +126,54 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
       return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
     }
   });
-  app.post<{ Params: { id: string } }>(
+  // 回发一律「先预览、再确认」：计划固定收件人、来源会话、文件指纹与实际内容。
+  app.post<{ Params: { id: string }; Body: { kind?: WechatDeliveryKind } }>(
+    '/api/wechat/files/:id/delivery-preview',
+    async (req, reply): Promise<WechatDeliveryPreviewResponse> => {
+      const kind = req.body?.kind === 'original' ? 'original' : req.body?.kind === 'summary' ? 'summary' : null;
+      if (!kind) {
+        reply.code(400);
+        return { ok: false, code: 'KIND_REQUIRED', message: '请选择要预览的回发内容（摘要或原件）' };
+      }
+      try {
+        const result = await createWechatDeliveryPreview(req.params.id, kind);
+        if (!result.ok) reply.code(409);
+        return result;
+      } catch (err) {
+        reply.code(400);
+        return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
+  const executeDelivery = async (
+    id: string,
+    kind: WechatDeliveryKind,
+    body: { planId?: string; operationId?: string; confirmed?: boolean } | undefined,
+    reply: { code: (status: number) => unknown }
+  ): Promise<WechatDeliveryExecuteResponse> => {
+    try {
+      const result = await executeWechatDelivery(id, kind, body || {});
+      if (result.state === 'blocked') reply.code(409);
+      return result;
+    } catch (err) {
+      reply.code(400);
+      return { ok: false, state: 'blocked', message: err instanceof Error ? err.message : String(err) };
+    }
+  };
+  app.post<{ Params: { id: string }; Body: { planId?: string; operationId?: string; confirmed?: boolean } }>(
     '/api/wechat/files/:id/summary',
-    async (req, reply): Promise<{ ok: boolean; message: string; summary?: string }> => {
-      try {
-        return await sendFileSummaryToWechat(req.params.id);
-      } catch (err) {
-        reply.code(400);
-        return { ok: false, message: err instanceof Error ? err.message : String(err) };
-      }
-    }
+    async (req, reply) => executeDelivery(req.params.id, 'summary', req.body, reply)
   );
-  app.post<{ Params: { id: string } }>(
+  app.post<{ Params: { id: string }; Body: { planId?: string; operationId?: string; confirmed?: boolean } }>(
     '/api/wechat/files/:id/send',
-    async (req, reply): Promise<{ ok: boolean; message: string; messageId?: string }> => {
-      try {
-        return await sendWechatOriginalToWechat(req.params.id);
-      } catch (err) {
-        reply.code(400);
-        return { ok: false, message: err instanceof Error ? err.message : String(err) };
-      }
-    }
+    async (req, reply) => executeDelivery(req.params.id, 'original', req.body, reply)
   );
+  // 按操作号只核对回执，不触发任何发送。
+  app.get<{ Params: { operationId: string } }>('/api/wechat/deliveries/:operationId', async (req, reply) => {
+    const plan = getWechatDeliveryByOperationId(req.params.operationId);
+    if (!plan) return reply.code(404).send({ error: '没有这个操作号的回发记录' });
+    return { plan };
+  });
   app.post<{ Params: { id: string }; Body: { caseId?: string } }>(
     '/api/wechat/files/:id/save',
     async (req, reply): Promise<SaveWechatFileResult | { error: string }> => {

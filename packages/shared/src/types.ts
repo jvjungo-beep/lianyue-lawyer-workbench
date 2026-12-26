@@ -1257,6 +1257,14 @@ export interface DocumentAnalysis {
   relationAnalysis: string;
 }
 
+/** 回发来源的可核实状态：只有接收时记下原消息、会话与绑定代次的文件才允许回发。 */
+export type WechatDeliverySourceStatus =
+  | 'verified'
+  | 'legacy'
+  | 'unverified'
+  | 'rebinding'
+  | 'ambiguous';
+
 /** 微信助理下载并确认保留的文件，可在工作台打开或另存到案卷。 */
 export interface WechatDownloadedFile {
   id: string;
@@ -1271,6 +1279,82 @@ export interface WechatDownloadedFile {
   documentAnalysis?: DocumentAnalysis;
   savedCaseId?: string;
   savedPath?: string;
+  /** 来源会话是否可核实；缺省视为未核实（历史记录），只允许本机查看。 */
+  sourceStatus?: WechatDeliverySourceStatus;
+  /** 接收该文件时的原消息标识，用于核对「回到原会话」。 */
+  sourceMessageId?: string;
+  sourceContextToken?: string;
+  /** 接收该文件时的绑定账号代次；换绑后一律不得再回发。 */
+  sourceBindingEpoch?: number;
+  /** 接收时记录的文件指纹；回发前必须与磁盘一致。 */
+  sha256?: string;
+  /** 后台识别完成但尚未经预览确认的内容；识别结果绝不直接发给联系人。 */
+  pendingDelivery?: {
+    state: 'recognizing' | 'awaiting_preview' | 'failed';
+    text?: string;
+    reason?: string;
+    updatedAt: string;
+  };
+}
+
+export type WechatDeliveryKind = 'summary' | 'original';
+
+/**
+ * 回发计划的状态。accepted 只表示通道已受理，不代表对方已阅读；
+ * unknown 表示结果未知，禁止自动重发。
+ */
+export type WechatDeliveryState =
+  | 'previewed'
+  | 'registered'
+  | 'accepted'
+  | 'unknown'
+  | 'rejected';
+
+/** 一次性回发计划：固定收件人、来源会话、文件指纹与实际将发送的内容。 */
+export interface WechatDeliveryPlan {
+  planId: string;
+  kind: WechatDeliveryKind;
+  fileId: string;
+  fileName: string;
+  fileSha256: string;
+  /** 服务端已核实的收件人，前端不得改写。 */
+  to: string;
+  sourceConversation: {
+    fromUserId: string;
+    messageId?: string;
+    receivedAt: string;
+    bindingEpoch: number;
+  };
+  sendMethod: 'text' | 'file';
+  /** 实际将发送的内容（限长后的真实文本，或附件说明）。 */
+  content: string;
+  contentDigest: string;
+  createdAt: string;
+  expiresAt: string;
+  state: WechatDeliveryState;
+  operationId?: string;
+  registeredAt?: string;
+  acceptedAt?: string;
+  receipt?: { channel: 'ilink'; messageId?: string };
+  error?: string;
+}
+
+export interface WechatDeliveryPreviewResponse {
+  ok: boolean;
+  plan?: WechatDeliveryPlan;
+  /** 阻断或需要等待时给用户看的原因。 */
+  message?: string;
+  code?: string;
+}
+
+export interface WechatDeliveryExecuteResponse {
+  ok: boolean;
+  state: WechatDeliveryState | 'blocked';
+  message: string;
+  planId?: string;
+  operationId?: string;
+  receipt?: { channel: 'ilink'; messageId?: string };
+  code?: string;
 }
 
 export interface WechatChannelStatus {

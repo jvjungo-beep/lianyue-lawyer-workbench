@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   DocumentAnalysis,
+  WechatDeliverySourceStatus,
   WechatChannelConfig,
   WechatChannelStateKind,
   WechatChannelStatus,
@@ -45,10 +46,11 @@ import {
   rememberWechatFocusedCase,
   updateCourtIntakeBatchItem
 } from './courtArchive.js';
+import { computeSha256 } from '../caseManager.js';
 import { listCases } from '../db.js';
 import type { AgentPresentedFile } from '../dshBridge.js';
 import { runDocumentIntake } from './documentIntake.js';
-import { reconcileWechatFiles } from './fileDelivery.js';
+import { looksLikeGroupConversation, reconcileWechatFiles } from './fileDelivery.js';
 import {
   wechatTodoOperationId,
   type TeamPersonLike,
@@ -255,7 +257,11 @@ function completeProcessedBatch(journalId: string): void {
   writeProcessedMessages(state);
 }
 
-/** 下载确认后登记到私有状态，前端只拿到不含绝对路径的投影。 */
+/**
+ * 下载确认后登记到私有状态，前端只拿到不含绝对路径的投影。
+ * 接收时一并记下原消息、会话、绑定代次与文件指纹，作为日后回发的唯一来源证据；
+ * 缺任何一项都不能回发（只允许本机查看）。
+ */
 function appendDownloadedFile(
   state: WechatChannelState,
   file: {
@@ -266,8 +272,23 @@ function appendDownloadedFile(
     summary?: string;
     documentAnalysis?: DocumentAnalysis;
   },
-  from: string
+  from: string,
+  context: { messageId?: string; contextToken?: string } = {}
 ): void {
+  let sha256: string | undefined;
+  try {
+    sha256 = computeSha256(fs.readFileSync(file.filePath));
+  } catch {
+    sha256 = undefined;
+  }
+  const bindingEpoch = state.credentials?.bindingEpoch;
+  const sourceStatus: WechatDeliverySourceStatus = !from
+    ? 'unverified'
+    : !sha256 || bindingEpoch === undefined
+      ? 'unverified'
+      : looksLikeGroupConversation(from)
+        ? 'ambiguous'
+        : 'verified';
   state.downloadedFiles = [
     ...state.downloadedFiles,
     {
@@ -277,9 +298,14 @@ function appendDownloadedFile(
       size: file.size,
       downloadedAt: new Date().toISOString(),
       sourceUrl: file.url,
-      fromUserId: from,
+      fromUserId: from || undefined,
       summary: file.summary || undefined,
-      documentAnalysis: file.documentAnalysis
+      documentAnalysis: file.documentAnalysis,
+      sourceStatus,
+      sourceMessageId: context.messageId,
+      sourceContextToken: context.contextToken,
+      sourceBindingEpoch: bindingEpoch,
+      sha256
     }
   ].slice(-20);
 }
@@ -305,7 +331,7 @@ export function getWechatStatus(): WechatChannelStatus {
     downloadedFiles: state.downloadedFiles
       .slice()
       .reverse()
-      .map(({ filePath: _filePath, ...rest }) => rest),
+      .map(({ filePath: _filePath, sourceContextToken: _sourceContextToken, ...rest }) => rest),
     config: state.config
   };
   return status;
@@ -452,6 +478,10 @@ export async function handleWechatIncomingMessage(
     clientId: message.client_id,
     createTimeMs: message.create_time_ms
   };
+  const sourceContext = {
+    messageId: message.message_id !== undefined ? String(message.message_id) : message.client_id,
+    contextToken: message.context_token
+  };
   const key = dependencies.operationKey || wechatTodoOperationId(text, { fromUserId: from }, messageContext);
   recordReceivedMessage(message, key, text);
   persistWechatConversation(() => setWechatConversationStatus(`in:${key}`, 'processing'));
@@ -492,7 +522,7 @@ export async function handleWechatIncomingMessage(
       ].join('\n');
       const next = readState();
       next.pendingArchiveBatches = Object.fromEntries(Object.entries(next.pendingArchiveBatches).filter(([owner]) => owner !== from));
-      for (const item of confirmed) appendDownloadedFile(next, item.file, from);
+      for (const item of confirmed) appendDownloadedFile(next, item.file, from, sourceContext);
       writeState(next);
     } catch (err) {
       resultText = `确认保留失败：${err instanceof Error ? err.message : String(err)}`;
@@ -509,7 +539,7 @@ export async function handleWechatIncomingMessage(
       resultText = confirmed.text;
       const next = readState();
       next.pendingArchives = Object.fromEntries(Object.entries(next.pendingArchives).filter(([owner]) => owner !== from));
-      appendDownloadedFile(next, confirmed.file, from);
+      appendDownloadedFile(next, confirmed.file, from, sourceContext);
       writeState(next);
     } catch (err) {
       resultText = `确认保留失败：${err instanceof Error ? err.message : String(err)}`;
@@ -578,8 +608,8 @@ export async function handleWechatIncomingMessage(
             [from, result.pendingArchiveBatch]
           ]);
         }
-        if (result.downloadedFile) appendDownloadedFile(next, result.downloadedFile, from);
-        for (const file of result.downloadedFiles || []) appendDownloadedFile(next, file, from);
+        if (result.downloadedFile) appendDownloadedFile(next, result.downloadedFile, from, sourceContext);
+        for (const file of result.downloadedFiles || []) appendDownloadedFile(next, file, from, sourceContext);
         writeState(next);
       }
       const deferredIntakes = result.deferredIntakes?.length
@@ -930,13 +960,17 @@ async function bindLoop(signal: AbortSignal): Promise<void> {
 
       if (result.status === 'confirmed' && result.botToken) {
         const next = readState();
+        // 每次绑定都换新代次：旧代次收到的文件一律不得再回发。
+        const bindingEpoch = Math.max(next.lastBindingEpoch, next.credentials?.bindingEpoch || 0) + 1;
         next.credentials = {
           botToken: result.botToken,
           ilinkBotId: result.ilinkBotId || '',
           baseUrl: result.baseUrl || DEFAULT_ILINK_BASE_URL,
           ilinkUserId: result.ilinkUserId || '',
-          boundAt: new Date().toISOString()
+          boundAt: new Date().toISOString(),
+          bindingEpoch
         };
+        next.lastBindingEpoch = bindingEpoch;
         next.pendingQrcode = null;
         next.syncBuf = '';
         next.verifyCode = null;
@@ -1017,6 +1051,10 @@ export function unbindWechat(): WechatChannelStatus {
   next.lastFocusedCases = {};
   next.verifyCode = null;
   next.lastFromUserId = null;
+  // 解绑后旧会话不可再核实：已核实过的文件降级为待核实，避免换绑后凭旧来源外发。
+  next.downloadedFiles = next.downloadedFiles.map((file) =>
+    file.sourceStatus === 'verified' ? { ...file, sourceStatus: 'rebinding' as const } : file
+  );
   writeState(next);
   fs.rmSync(processedMessageFile(), { force: true });
   needsVerifyCode = false;

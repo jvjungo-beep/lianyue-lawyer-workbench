@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import type { SendFileParams } from '../wechatChannel/ilinkClient.js';
+import { createHash } from 'node:crypto';
 import { makeFileLink } from './helpers/winCompat.js';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-file-delivery-test-'));
@@ -15,10 +16,11 @@ const { handleWechatIncomingMessage, processWechatUpdateBatch } = await import('
 const { readState, writeState, wechatInboxDir } = await import('../wechatChannel/store.js');
 const { listWechatConversations } = await import('../wechatChannel/conversation.js');
 const {
+  createWechatDeliveryPreview,
+  executeWechatDelivery,
   previewWechatFile,
   reconcileWechatFiles,
-  resolveWechatFile,
-  sendWechatOriginalToWechat
+  resolveWechatFile
 } = await import('../wechatChannel/fileDelivery.js');
 
 const PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF');
@@ -351,44 +353,67 @@ test('最终文字重放只补文字，不重复执行指令或重发已成功�
   assert.equal(record?.fileDelivered, true);
 });
 
-test('发送原件优先回到文件来源聊天，失败不返回成功', async () => {
+test('发送原件只回到已核实的文件来源会话，失败不返回成功', async () => {
   const dir = path.join(wechatInboxDir(), 'confirmed');
+  fs.mkdirSync(dir, { recursive: true });
   const abs = path.join(dir, 'manual-original.pdf');
   fs.writeFileSync(abs, PDF);
   const state = readState();
-  state.credentials = testCredentials();
+  state.credentials = { ...testCredentials(), bindingEpoch: 1 };
+  state.lastBindingEpoch = 1;
   state.lastFromUserId = 'wx-other-user';
   state.downloadedFiles = [{
     id: 'manual-original', fileName: 'manual-original.pdf', filePath: abs, size: PDF.length,
-    downloadedAt: new Date().toISOString(), sourceUrl: '', fromUserId: 'wx-original-owner'
+    downloadedAt: new Date().toISOString(), sourceUrl: '', fromUserId: 'wx-original-owner',
+    sourceStatus: 'verified', sourceMessageId: '9100', sourceBindingEpoch: 1,
+    sha256: createHash('sha256').update(fs.readFileSync(abs)).digest('hex')
   }];
   writeState(state);
   const media: SendFileParams[] = [];
-  const sent = await sendWechatOriginalToWechat('manual-original', async (params) => {
-    media.push(params);
-    return { messageId: 'manual-media-1', filekey: 'manual-file-key' };
-  });
+  const deps = {
+    sendFile: async (params: SendFileParams) => {
+      media.push(params);
+      return { messageId: 'manual-media-1', filekey: 'manual-file-key' };
+    }
+  };
+  const preview = await createWechatDeliveryPreview('manual-original', 'original', deps);
+  assert.equal(preview.ok, true);
+  assert.equal(preview.plan?.to, 'wx-original-owner');
+  assert.equal(media.length, 0, '确认前不得发送');
+  const sent = await executeWechatDelivery(
+    'manual-original',
+    'original',
+    { planId: preview.plan!.planId, operationId: 'op-manual-original', confirmed: true },
+    deps
+  );
   assert.equal(sent.ok, true);
-  assert.equal(sent.messageId, 'manual-media-1');
+  assert.equal(sent.receipt?.messageId, 'manual-media-1');
   assert.equal(media[0].to, 'wx-original-owner');
   assert.equal(media[0].filePath, fs.realpathSync(abs));
-  const failed = await sendWechatOriginalToWechat('manual-original', async () => {
-    throw new Error('模拟附件接口失败');
-  });
+
+  const failedPreview = await createWechatDeliveryPreview('manual-original', 'original', deps);
+  const failed = await executeWechatDelivery(
+    'manual-original',
+    'original',
+    { planId: failedPreview.plan!.planId, operationId: 'op-manual-original-fail', confirmed: true },
+    { sendFile: async () => { throw new Error('模拟附件接口失败'); } }
+  );
   assert.equal(failed.ok, false);
-  assert.match(failed.message, /原件发送失败：模拟附件接口失败/);
+  assert.equal(failed.state, 'unknown');
+  assert.match(failed.message, /结果未知/);
 
   const unknown = readState();
   unknown.lastFromUserId = 'wx-other-user';
-  unknown.downloadedFiles = unknown.downloadedFiles.map((item) => ({ ...item, fromUserId: undefined }));
+  unknown.downloadedFiles = unknown.downloadedFiles.map((item) => ({ ...item, fromUserId: undefined, sourceStatus: 'unverified' as const }));
   writeState(unknown);
   let called = false;
-  const refused = await sendWechatOriginalToWechat('manual-original', async () => {
-    called = true;
-    return { messageId: 'must-not-send', filekey: 'must-not-send' };
+  const refused = await createWechatDeliveryPreview('manual-original', 'original', {
+    sendFile: async () => {
+      called = true;
+      return { messageId: 'must-not-send', filekey: 'must-not-send' };
+    }
   });
   assert.equal(refused.ok, false);
-  assert.match(refused.message, /未记录来源微信/);
-  assert.match(refused.message, /不会改用最近联系人/);
+  assert.match(refused.message || '', /已停止回发/);
   assert.equal(called, false, '来源不明时不得调用 iLink');
 });

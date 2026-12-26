@@ -165,6 +165,13 @@ export async function getUpdates(params: {
   };
 }
 
+/** 限长后的真实发送文本；预览必须展示这段文本，而不是原文。 */
+export function applyWechatTextLimit(text: string, maxLength = 1800): string {
+  return text.length > maxLength
+    ? `${text.slice(0, maxLength)}…（已截断，回工作台查看完整结果）`
+    : text;
+}
+
 export async function sendText(params: {
   baseUrl: string;
   botToken: string;
@@ -172,12 +179,10 @@ export async function sendText(params: {
   text: string;
   contextToken?: string;
   maxLength?: number;
+  /** 幂等键：同一次意图重试沿用同一 clientId，避免通道侧重复投递。 */
+  clientId?: string;
 }): Promise<void> {
-  const limit = params.maxLength ?? 1800;
-  const text =
-    params.text.length > limit
-      ? `${params.text.slice(0, limit)}…（已截断，回工作台查看完整结果）`
-      : params.text;
+  const text = applyWechatTextLimit(params.text, params.maxLength ?? 1800);
   const data = await jsonPost<{ ret?: number; errmsg?: string }>(
     params.baseUrl,
     '/ilink/bot/sendmessage',
@@ -185,7 +190,7 @@ export async function sendText(params: {
       msg: {
         from_user_id: '',
         to_user_id: params.to,
-        client_id: `lh_${crypto.randomUUID()}`,
+        client_id: params.clientId || `lh_${crypto.randomUUID()}`,
         message_type: 2,
         message_state: 2,
         context_token: params.contextToken || '',

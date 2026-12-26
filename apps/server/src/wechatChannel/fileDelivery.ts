@@ -6,7 +6,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { INBOX_FOLDER_PATH } from '@litigation/shared';
+import {
+  INBOX_FOLDER_PATH,
+  type WechatDeliveryExecuteResponse,
+  type WechatDeliveryKind,
+  type WechatDeliveryPlan,
+  type WechatDeliveryPreviewResponse
+} from '@litigation/shared';
 import {
   assertValidTargetFolder,
   computeSha256,
@@ -17,15 +23,21 @@ import { findDuplicateDocumentOnDisk, inspectSafeCasePath } from '../caseFiles.j
 import { getUnarchivedFolderPath } from '../config.js';
 import { getCaseRow } from '../db.js';
 import { registerCaseFile } from '../wordEditor.js';
-import { sendFile, sendText } from './ilinkClient.js';
+import { applyWechatTextLimit, sendFile, sendText } from './ilinkClient.js';
 import { trackedWechatFileSend, trackedWechatSend } from './conversation.js';
 import { resolvePrivateWechatOriginal } from './courtSources.js';
 import { runDocumentIntake } from './documentIntake.js';
+import {
+  findWechatDeliveryPlanByOperationId,
+  getWechatDeliveryPlan,
+  saveWechatDeliveryPlan
+} from './deliveryStore.js';
 import { buildFileSummary } from './fileSummary.js';
 import {
   readState,
   writeState,
   wechatInboxDir,
+  type WechatChannelState,
   type WechatDownloadedFile
 } from './store.js';
 
@@ -54,6 +66,7 @@ function mimeFor(fileName: string, buffer: Buffer): string {
 /**
  * 历史遗留：早期下载的文件没有扩展名、也没有登记到 downloadedFiles。
  * 服务启动时补一次扩展名并补登记，之后不再重复扫描。
+ * 补登记的件一律标为 legacy：没有原消息与会话证据，只能本机查看，不得回发。
  */
 let reconciled = false;
 export function reconcileWechatFiles(): void {
@@ -91,7 +104,10 @@ export function reconcileWechatFiles(): void {
           size: stat.size,
           downloadedAt: stat.mtime.toISOString(),
           sourceUrl: '',
-          fromUserId: state.lastFromUserId || undefined
+          // 绝不把最近来信人写成来源：没有原消息证据，一律待核实。
+          fromUserId: undefined,
+          sourceStatus: 'legacy',
+          sha256: computeSha256(buffer)
         });
         changed = true;
       }
@@ -142,79 +158,375 @@ export interface SaveWechatFileResult {
   warning?: string;
 }
 
-/** 对已下载文件重新提取摘要并作为普通文本发回微信（不依赖 iLink 媒体发送）。 */
-export async function sendFileSummaryToWechat(
-  id: string
-): Promise<{ ok: boolean; message: string; summary?: string }> {
-  const { file, absPath } = resolveWechatFile(id);
-  const state = readState();
-  if (!state.credentials) return { ok: false, message: '微信助理尚未绑定' };
-  const to = state.lastFromUserId;
-  if (!to) return { ok: false, message: '还没有收到过微信消息，无法回发摘要' };
+/** 回发计划有效期：过期必须重新预览，重新核对收件人与内容。 */
+const PLAN_TTL_MS = 10 * 60 * 1000;
+const SUMMARY_MAX_LENGTH = 1200;
 
-  const summary = await buildFileSummary(absPath, file.fileName);
-  if (!summary) {
-    // 本地文字层为空（扫描件）：转后台远程 MinerU 兜底 + 文书识别，完成后单独发文本，不阻塞请求。
-    void runDocumentIntake({
-      filePath: absPath,
-      fileName: file.fileName,
-      sourceUrl: file.sourceUrl,
-      from: to,
-      creds: state.credentials,
-      send: sendText
-    }).catch(() => {
-      // runDocumentIntake 内部已兜底并发说明回执
-    });
-    return { ok: true, message: '该文件没有本地文字层，已提交远程 OCR 与文书识别，结果稍后发到微信' };
-  }
-
-  const next = readState();
-  next.downloadedFiles = next.downloadedFiles.map((item) =>
-    item.id === id ? { ...item, summary } : item
-  );
-  writeState(next);
-
-  try {
-    await trackedWechatSend(sendText)({
-      baseUrl: state.credentials.baseUrl,
-      botToken: state.credentials.botToken,
-      to,
-      text: `【${file.fileName} 内容摘要】\n${summary}`,
-      maxLength: 1200
-    });
-  } catch (err) {
-    return {
-      ok: false,
-      message: `摘要已生成并保存，但发送失败：${err instanceof Error ? err.message : String(err)}`,
-      summary
-    };
-  }
-  return { ok: true, message: '摘要已发到微信', summary };
+export interface WechatDeliveryDeps {
+  /** 测试注入：本机记录型替身。 */
+  sendText?: typeof sendText;
+  sendFile?: typeof sendFile;
+  buildSummary?: typeof buildFileSummary;
+  runIntake?: typeof runDocumentIntake;
 }
 
-/** 将已登记原件明确发回其来源微信聊天；不自动重试，也不发送文本摘要代替附件。 */
-export async function sendWechatOriginalToWechat(
+export interface WechatDeliveryExecuteInput {
+  planId?: string;
+  operationId?: string;
+  /** 必须由本人显式确认；缺省即拒绝执行。 */
+  confirmed?: boolean;
+}
+
+/** iLink 协议没有群标识；出现群会话形态时按「无法区分个人与群聊」拒发。 */
+export function looksLikeGroupConversation(fromUserId: string): boolean {
+  return /@chatroom$/i.test(fromUserId) || /(^|[^a-z0-9])group([^a-z0-9]|$)/i.test(fromUserId);
+}
+
+type SourceCheck =
+  | { ok: true; to: string; bindingEpoch: number }
+  | { ok: false; code: string; message: string };
+
+/** 回发前逐项核实来源：绑定状态、来源证据、绑定代次、会话形态。 */
+function verifyDeliverySource(
+  file: WechatDownloadedFile,
+  state: WechatChannelState
+): SourceCheck {
+  if (!state.credentials) {
+    return { ok: false, code: 'WECHAT_NOT_BOUND', message: '微信助理尚未绑定，已停止回发' };
+  }
+  const to = file.fromUserId;
+  if (!to || file.sourceStatus !== 'verified') {
+    const reason =
+      file.sourceStatus === 'legacy'
+        ? '这份文件是历史补登记件，没有原会话记录'
+        : file.sourceStatus === 'rebinding'
+          ? '绑定账号已更换，原会话无法再核实'
+          : file.sourceStatus === 'ambiguous'
+            ? '无法确认原会话是个人还是群聊'
+            : '找不到这份文件的原会话';
+    return { ok: false, code: 'SOURCE_UNVERIFIED', message: `${reason}，已停止回发；只能在本机查看` };
+  }
+  if (file.sourceBindingEpoch !== state.credentials.bindingEpoch) {
+    return {
+      ok: false,
+      code: 'BINDING_CHANGED',
+      message: '绑定账号已更换，原会话无法再核实，已停止回发；只能在本机查看'
+    };
+  }
+  if (looksLikeGroupConversation(to)) {
+    return {
+      ok: false,
+      code: 'SOURCE_AMBIGUOUS',
+      message: '无法确认原会话是个人还是群聊，已停止回发；只能在本机查看'
+    };
+  }
+  return { ok: true, to, bindingEpoch: state.credentials.bindingEpoch ?? 1 };
+}
+
+function currentFileDigest(absPath: string): string {
+  return computeSha256(fs.readFileSync(absPath));
+}
+
+function updateFileRecord(id: string, patch: (file: WechatDownloadedFile) => WechatDownloadedFile): void {
+  const state = readState();
+  state.downloadedFiles = state.downloadedFiles.map((item) => (item.id === id ? patch(item) : item));
+  writeState(state);
+}
+
+/** 无本地文字层：后台识别，结果只落成「待预览」，绝不直接发给联系人。 */
+function startDeferredRecognition(
   id: string,
-  send: typeof sendFile = sendFile
-): Promise<{ ok: boolean; message: string; messageId?: string }> {
+  file: WechatDownloadedFile,
+  absPath: string,
+  to: string,
+  creds: NonNullable<WechatChannelState['credentials']>,
+  deps: WechatDeliveryDeps
+): void {
+  updateFileRecord(id, (item) => ({
+    ...item,
+    pendingDelivery: { state: 'recognizing', updatedAt: new Date().toISOString() }
+  }));
+  const run = deps.runIntake || runDocumentIntake;
+  void run({
+    filePath: absPath,
+    fileName: file.fileName,
+    sourceUrl: file.sourceUrl,
+    from: to,
+    creds,
+    deferDelivery: true
+  })
+    .then((result) => {
+      updateFileRecord(id, (item) => ({
+        ...item,
+        pendingDelivery: {
+          state: result.ok ? 'awaiting_preview' : 'failed',
+          text: result.ok ? result.text : undefined,
+          reason: result.ok ? undefined : result.text,
+          updatedAt: new Date().toISOString()
+        }
+      }));
+    })
+    .catch((error: unknown) => {
+      updateFileRecord(id, (item) => ({
+        ...item,
+        pendingDelivery: {
+          state: 'failed',
+          reason: error instanceof Error ? error.message : String(error),
+          updatedAt: new Date().toISOString()
+        }
+      }));
+    });
+}
+
+/**
+ * 生成一次性回发计划：固定收件人、来源会话、文件指纹与实际将发送的内容。
+ * 预览不产生任何外发；来源不可核实、换绑、内容变化一律阻断。
+ */
+export async function createWechatDeliveryPreview(
+  id: string,
+  kind: WechatDeliveryKind,
+  deps: WechatDeliveryDeps = {}
+): Promise<WechatDeliveryPreviewResponse> {
   const { file, absPath } = resolveWechatFile(id);
   const state = readState();
-  if (!state.credentials) return { ok: false, message: '微信助理尚未绑定' };
-  const to = file.fromUserId;
-  if (!to) return { ok: false, message: '该历史文件未记录来源微信，已停止发送；不会改用最近联系人' };
+  const source = verifyDeliverySource(file, state);
+  if (!source.ok) return { ok: false, code: source.code, message: source.message };
+  if (!state.credentials) return { ok: false, code: 'WECHAT_NOT_BOUND', message: '微信助理尚未绑定' };
+
+  const digest = currentFileDigest(absPath);
+  if (file.sha256 && file.sha256 !== digest) {
+    return {
+      ok: false,
+      code: 'FILE_CHANGED',
+      message: '文件内容与接收时不一致，已停止回发；请重新核对来源'
+    };
+  }
+
+  let content: string;
+  let sendMethod: 'text' | 'file';
+  if (kind === 'original') {
+    content = `[附件] ${file.fileName}`;
+    sendMethod = 'file';
+  } else {
+    sendMethod = 'text';
+    const pending = file.pendingDelivery;
+    if (pending?.state === 'recognizing') {
+      return {
+        ok: false,
+        code: 'RECOGNITION_PENDING',
+        message: '该文件仍在后台识别，识别完成后需要重新预览才能回发'
+      };
+    }
+    let summary = pending?.state === 'awaiting_preview' ? pending.text || '' : '';
+    if (!summary) {
+      summary = await (deps.buildSummary || buildFileSummary)(absPath, file.fileName);
+    }
+    if (!summary) {
+      startDeferredRecognition(id, file, absPath, source.to, state.credentials, deps);
+      return {
+        ok: false,
+        code: 'NEEDS_RECOGNITION',
+        message: '该文件没有本地文字层，已提交后台识别；识别完成后仍需先预览、确认才会回发'
+      };
+    }
+    updateFileRecord(id, (item) => ({ ...item, summary, sha256: item.sha256 || digest }));
+    // 预览展示的必须是限长后真正会发出去的文本。
+    content = applyWechatTextLimit(`【${file.fileName} 内容摘要】\n${summary}`, SUMMARY_MAX_LENGTH);
+  }
+
+  const now = new Date();
+  const plan: WechatDeliveryPlan = {
+    planId: `wdp_${crypto.randomUUID()}`,
+    kind,
+    fileId: file.id,
+    fileName: file.fileName,
+    fileSha256: digest,
+    to: source.to,
+    sourceConversation: {
+      fromUserId: source.to,
+      messageId: file.sourceMessageId,
+      receivedAt: file.downloadedAt,
+      bindingEpoch: source.bindingEpoch
+    },
+    sendMethod,
+    content,
+    contentDigest: crypto.createHash('sha256').update(content).digest('hex'),
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + PLAN_TTL_MS).toISOString(),
+    state: 'previewed'
+  };
+  saveWechatDeliveryPlan(plan);
+  return { ok: true, plan };
+}
+
+/** 通道错误分类：只有协议明确拒绝才算「未发送」，其余一律结果未知、禁止自动重发。 */
+function classifyDeliveryError(error: unknown): 'rejected' | 'unknown' {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/ret=\d+/.test(message)) return 'rejected';
+  if (/HTTP 4\d\d/.test(message)) return 'rejected';
+  return 'unknown';
+}
+
+/**
+ * 按计划执行回发：发送前登记操作号，成功后写通道回执。
+ * 同号重放只返回原结果；结果未知时只核对、不重发。
+ */
+export async function executeWechatDelivery(
+  id: string,
+  kind: WechatDeliveryKind,
+  input: WechatDeliveryExecuteInput,
+  deps: WechatDeliveryDeps = {}
+): Promise<WechatDeliveryExecuteResponse> {
+  const planId = input.planId?.trim();
+  const operationId = input.operationId?.trim();
+  if (!planId || !operationId) {
+    return {
+      ok: false,
+      state: 'blocked',
+      code: 'DELIVERY_PLAN_REQUIRED',
+      message: '回发必须先预览并带计划与操作号；旧入口已停用'
+    };
+  }
+  if (input.confirmed !== true) {
+    return {
+      ok: false,
+      state: 'blocked',
+      code: 'CONFIRMATION_REQUIRED',
+      message: '回发需要本人确认收件人与实际内容'
+    };
+  }
+  const plan = getWechatDeliveryPlan(planId);
+  if (!plan || plan.fileId !== id || plan.kind !== kind) {
+    return { ok: false, state: 'blocked', code: 'PLAN_NOT_FOUND', message: '回发计划不存在或与当前文件不符，请重新预览' };
+  }
+  if (plan.operationId && plan.operationId !== operationId) {
+    return {
+      ok: false,
+      state: 'blocked',
+      code: 'OPERATION_CONFLICT',
+      message: '该计划已绑定另一个操作号，请重新预览'
+    };
+  }
+  if (plan.state === 'accepted') {
+    return {
+      ok: true,
+      state: 'accepted',
+      planId,
+      operationId,
+      receipt: plan.receipt,
+      message: '该计划此前已由通道受理，本次只核对，未重复发送'
+    };
+  }
+  if (plan.state === 'unknown' || plan.state === 'registered') {
+    return {
+      ok: false,
+      state: 'unknown',
+      planId,
+      operationId,
+      code: 'RESULT_UNKNOWN',
+      message: '上次发送结果未知，已停止自动重发；请先核对通道记录'
+    };
+  }
+  if (Date.parse(plan.expiresAt) < Date.now()) {
+    return { ok: false, state: 'blocked', code: 'PLAN_EXPIRED', message: '回发计划已过期，请重新预览' };
+  }
+
+  const { file, absPath } = resolveWechatFile(id);
+  const state = readState();
+  const source = verifyDeliverySource(file, state);
+  if (!source.ok) return { ok: false, state: 'blocked', code: source.code, message: source.message };
+  if (!state.credentials) {
+    return { ok: false, state: 'blocked', code: 'WECHAT_NOT_BOUND', message: '微信助理尚未绑定' };
+  }
+  if (source.to !== plan.to) {
+    return { ok: false, state: 'blocked', code: 'RECIPIENT_CHANGED', message: '收件人与预览时不一致，请重新预览' };
+  }
+  if (currentFileDigest(absPath) !== plan.fileSha256) {
+    return { ok: false, state: 'blocked', code: 'FILE_CHANGED', message: '文件内容与预览时不一致，请重新预览' };
+  }
+
+  // 发送前登记：先落盘再调用通道，回包丢失也能按原号核对。
+  const registered: WechatDeliveryPlan = {
+    ...plan,
+    operationId,
+    state: 'registered',
+    registeredAt: new Date().toISOString()
+  };
+  saveWechatDeliveryPlan(registered);
 
   try {
-    const result = await trackedWechatFileSend(send)({
+    if (kind === 'original') {
+      const result = await trackedWechatFileSend(deps.sendFile || sendFile)({
+        baseUrl: state.credentials.baseUrl,
+        botToken: state.credentials.botToken,
+        to: plan.to,
+        filePath: absPath,
+        fileName: file.fileName,
+        clientId: `lh_file_${operationId}`
+      });
+      const accepted = saveWechatDeliveryPlan({
+        ...registered,
+        state: 'accepted',
+        acceptedAt: new Date().toISOString(),
+        receipt: { channel: 'ilink', messageId: result.messageId }
+      });
+      return {
+        ok: true,
+        state: 'accepted',
+        planId,
+        operationId,
+        receipt: accepted.receipt,
+        message: `原件 ${file.fileName} 已由微信通道受理（不代表对方已阅读）`
+      };
+    }
+    await trackedWechatSend(deps.sendText || sendText)({
       baseUrl: state.credentials.baseUrl,
       botToken: state.credentials.botToken,
-      to,
-      filePath: absPath,
-      fileName: file.fileName
+      to: plan.to,
+      text: plan.content,
+      maxLength: SUMMARY_MAX_LENGTH,
+      clientId: `lh_text_${operationId}`
     });
-    return { ok: true, message: `原件 ${file.fileName} 已发送到原微信聊天`, messageId: result.messageId };
+    const accepted = saveWechatDeliveryPlan({
+      ...registered,
+      state: 'accepted',
+      acceptedAt: new Date().toISOString()
+    });
+    return {
+      ok: true,
+      state: 'accepted',
+      planId,
+      operationId,
+      receipt: accepted.receipt,
+      message: '摘要已由微信通道受理（不代表对方已阅读）'
+    };
   } catch (err) {
-    return { ok: false, message: `原件发送失败：${err instanceof Error ? err.message : String(err)}` };
+    const message = err instanceof Error ? err.message : String(err);
+    const outcome = classifyDeliveryError(err);
+    saveWechatDeliveryPlan({ ...registered, state: outcome, error: message });
+    return outcome === 'rejected'
+      ? {
+          ok: false,
+          state: 'rejected',
+          planId,
+          operationId,
+          code: 'CHANNEL_REJECTED',
+          message: `通道明确拒绝，未发出：${message}`
+        }
+      : {
+          ok: false,
+          state: 'unknown',
+          planId,
+          operationId,
+          code: 'RESULT_UNKNOWN',
+          message: `发送结果未知，已停止自动重发：${message}`
+        };
   }
+}
+
+/** 按操作号只核对回执，不触发任何发送。 */
+export function getWechatDeliveryByOperationId(operationId: string): WechatDeliveryPlan | null {
+  return findWechatDeliveryPlanByOperationId(operationId.trim()) || null;
 }
 
 /** 只允许读取微信私有暂存区内的绝对路径。 */

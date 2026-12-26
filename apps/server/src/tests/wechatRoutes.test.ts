@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import QRCode from 'qrcode';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -120,7 +121,7 @@ test('POST /api/wechat/test 未绑定时给出明确提示', async () => {
   assert.match(res.json().message, /绑定/);
 });
 
-test('POST /api/wechat/files/:id/send 通过模拟 iLink 真实发送 PDF 原件', async () => {
+test('POST /api/wechat/files/:id/send 必须先预览确认，旧入口零发送', async () => {
   let uploadCalls = 0;
   let cdnCalls = 0;
   let fileMessageCalls = 0;
@@ -166,26 +167,55 @@ test('POST /api/wechat/files/:id/send 通过模拟 iLink 真实发送 PDF 原件
     const state = readState();
     state.credentials = {
       botToken: 'route-test-token', ilinkBotId: 'bot-route', baseUrl,
-      ilinkUserId: 'bot-user', boundAt: new Date().toISOString()
+      ilinkUserId: 'bot-user', boundAt: new Date().toISOString(), bindingEpoch: 1
     };
-    state.lastFromUserId = 'wx-route-recipient';
+    state.lastBindingEpoch = 1;
+    state.lastFromUserId = 'wx-other-user';
     state.downloadedFiles = [{
       id: 'route-file', fileName: 'route-original.pdf', filePath,
       size: fs.statSync(filePath).size, downloadedAt: new Date().toISOString(), sourceUrl: '',
-      fromUserId: 'wx-route-recipient'
+      fromUserId: 'wx-route-recipient', sourceStatus: 'verified', sourceMessageId: '9200',
+      sourceBindingEpoch: 1, sha256: createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
     }];
     writeState(state);
 
-    const res = await app.inject({
+    // 旧入口：无计划、无确认，必须拒绝且零发送。
+    const legacy = await app.inject({
       method: 'POST', headers: { 'x-litigation-workbench': '1' },
       url: '/api/wechat/files/route-file/send'
     });
+    assert.equal(legacy.statusCode, 409);
+    assert.equal(legacy.json().code, 'DELIVERY_PLAN_REQUIRED');
+    assert.equal(uploadCalls + cdnCalls + fileMessageCalls, 0);
+
+    const preview = await app.inject({
+      method: 'POST', headers: { 'x-litigation-workbench': '1' },
+      url: '/api/wechat/files/route-file/delivery-preview',
+      payload: { kind: 'original' }
+    });
+    assert.equal(preview.statusCode, 200);
+    assert.equal(preview.json().plan.to, 'wx-route-recipient');
+    assert.equal(uploadCalls + cdnCalls + fileMessageCalls, 0, '预览不得外发');
+
+    const res = await app.inject({
+      method: 'POST', headers: { 'x-litigation-workbench': '1' },
+      url: '/api/wechat/files/route-file/send',
+      payload: { planId: preview.json().plan.planId, operationId: 'op-route-original', confirmed: true }
+    });
     assert.equal(res.statusCode, 200);
     assert.equal(res.json().ok, true);
-    assert.match(res.json().messageId, /^lh_file_/);
+    assert.equal(res.json().state, 'accepted');
+    assert.equal(res.json().receipt.messageId, 'lh_file_op-route-original');
     assert.equal(uploadCalls, 1);
     assert.equal(cdnCalls, 1);
     assert.equal(fileMessageCalls, 1);
+
+    const lookup = await app.inject({
+      method: 'GET', headers: { 'x-litigation-workbench': '1' },
+      url: '/api/wechat/deliveries/op-route-original'
+    });
+    assert.equal(lookup.statusCode, 200);
+    assert.equal(lookup.json().plan.state, 'accepted');
   } finally {
     const restored = readState();
     restored.credentials = previous.credentials;

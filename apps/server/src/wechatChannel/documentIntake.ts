@@ -152,6 +152,11 @@ export interface DocumentIntakeParams {
   batchId?: string;
   /** 法院短信整批追踪：不逐份发回执，返回 TrackedIntakeResult。 */
   trackDecision?: boolean;
+  /**
+   * 只识别、不外发：结果与失败原因都留给调用方做预览确认，
+   * 识别完成或失败都不得直接把内容或错误详情发给联系人。
+   */
+  deferDelivery?: boolean;
   /** 每份法院文书都登记当天「处理法院文书」待办。 */
   ensureProcessingTodo?: boolean;
   /** 测试注入 */
@@ -830,7 +835,7 @@ export async function runDocumentIntake(
       const reply =
         `【${params.fileName}】${note}。` +
         `请在「微信助理」卡片打开原件，或在工作台收录后人工核对。`;
-      if (!params.trackDecision) await safeSend(send, params, reply);
+      if (!params.trackDecision && !params.deferDelivery) await safeSend(send, params, reply);
       persistFailure(params, usedOcr, note);
       return {
         ok: false,
@@ -850,7 +855,7 @@ export async function runDocumentIntake(
       : null;
     if (!structure) {
       const reply = `【${params.fileName}】已读取正文，但结构化识别未完成；文件已保留，可在工作台打开或另存到案卷。`;
-      if (!params.trackDecision) await safeSend(send, params, reply);
+      if (!params.trackDecision && !params.deferDelivery) await safeSend(send, params, reply);
       persistFailure(params, usedOcr, '结构化识别未完成（模型未返回可用 JSON）');
       return {
         ok: false,
@@ -910,7 +915,7 @@ export async function runDocumentIntake(
       relationAnalysis: structure.relationAnalysis
     };
     const reply = buildReply(params, structure, analysis, outcome);
-    if (!params.trackDecision) await safeSend(send, params, reply);
+    if (!params.trackDecision && !params.deferDelivery) await safeSend(send, params, reply);
     persistAnalysis(params.fileName, params.filePath, structure.summary, analysis);
     const tracked: TrackedIntakeResult | undefined = params.trackDecision
       ? {
@@ -963,7 +968,7 @@ export async function runDocumentIntake(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const reply = `【${params.fileName}】自动识别未完成：${message}。文件已保留，可在工作台打开或另存到案卷。`;
-    if (!params.trackDecision) await safeSend(send, params, reply);
+    if (!params.trackDecision && !params.deferDelivery) await safeSend(send, params, reply);
     persistFailure(params, usedOcr, `自动识别未完成：${message}`);
     return {
       ok: false,

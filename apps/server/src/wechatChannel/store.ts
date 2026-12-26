@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { DocumentAnalysis } from '@litigation/shared';
+import type { DocumentAnalysis, WechatDeliverySourceStatus } from '@litigation/shared';
 
 export interface WechatChannelConfig {
   enabled: boolean;
@@ -20,6 +20,8 @@ export interface WechatCredentials {
   baseUrl: string;
   ilinkUserId: string;
   boundAt: string;
+  /** 绑定代次：每次重新扫码绑定递增，回发前必须与文件接收时的代次一致。读盘时缺省按 1 处理。 */
+  bindingEpoch?: number;
 }
 
 export interface WechatRecentResult {
@@ -146,6 +148,18 @@ export interface WechatDownloadedFile {
   documentAnalysis?: DocumentAnalysis;
   savedCaseId?: string;
   savedPath?: string;
+  /** 来源是否可核实；缺省按未核实处理，历史记录只允许本机查看。 */
+  sourceStatus?: WechatDeliverySourceStatus;
+  sourceMessageId?: string;
+  sourceContextToken?: string;
+  sourceBindingEpoch?: number;
+  sha256?: string;
+  pendingDelivery?: {
+    state: 'recognizing' | 'awaiting_preview' | 'failed';
+    text?: string;
+    reason?: string;
+    updatedAt: string;
+  };
 }
 
 export interface WechatChannelState {
@@ -166,6 +180,8 @@ export interface WechatChannelState {
   downloadedFiles: WechatDownloadedFile[];
   verifyCode: string | null;
   lastFromUserId: string | null;
+  /** 已用过的最大绑定代次；重新绑定时在此基础上递增。 */
+  lastBindingEpoch: number;
 }
 
 export const DEFAULT_WECHAT_CONFIG: WechatChannelConfig = {
@@ -202,7 +218,8 @@ export function readState(): WechatChannelState {
       lastFocusedCases: {},
       downloadedFiles: [],
       verifyCode: null,
-    lastFromUserId: null
+    lastFromUserId: null,
+    lastBindingEpoch: 0
   };
   try {
     const raw = JSON.parse(fs.readFileSync(stateFile(), 'utf8')) as Partial<WechatChannelConfig> &
@@ -246,9 +263,23 @@ export function readState(): WechatChannelState {
           )
         )
       : {};
+    const rawEpoch = raw.credentials?.bindingEpoch;
+    const lastBindingEpoch = Number.isInteger(raw.lastBindingEpoch)
+      ? Number(raw.lastBindingEpoch)
+      : Number.isInteger(rawEpoch)
+        ? Number(rawEpoch)
+        : raw.credentials
+          ? 1
+          : 0;
     return {
       config: { ...DEFAULT_WECHAT_CONFIG, ...(raw.config || {}) },
-      credentials: raw.credentials || null,
+      credentials: raw.credentials
+        ? {
+            ...raw.credentials,
+            // 历史状态没有代次：按第 1 代处理，其间登记的文件一律视为未核实。
+            bindingEpoch: Number.isInteger(rawEpoch) ? Number(rawEpoch) : 1
+          }
+        : null,
       syncBuf: typeof raw.syncBuf === 'string' ? raw.syncBuf : '',
       recentResults: Array.isArray(raw.recentResults) ? raw.recentResults.slice(-20) : [],
       pendingQrcode: raw.pendingQrcode || null,
@@ -258,7 +289,8 @@ export function readState(): WechatChannelState {
       lastFocusedCases,
       downloadedFiles: Array.isArray(raw.downloadedFiles) ? raw.downloadedFiles.slice(-20) : [],
       verifyCode: typeof raw.verifyCode === 'string' ? raw.verifyCode : null,
-      lastFromUserId: raw.lastFromUserId || null
+      lastFromUserId: raw.lastFromUserId || null,
+      lastBindingEpoch
     };
   } catch {
     return fallback;

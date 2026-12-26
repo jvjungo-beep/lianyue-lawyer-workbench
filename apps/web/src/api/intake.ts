@@ -10,6 +10,10 @@ import type {
   WechatChannelConfig,
   WechatChannelStatus,
   WechatConversationPage,
+  WechatDeliveryExecuteResponse,
+  WechatDeliveryKind,
+  WechatDeliveryPlan,
+  WechatDeliveryPreviewResponse,
   SuggestedNewCaseInfo
 } from '@litigation/shared';
 import { req } from './client';
@@ -40,16 +44,30 @@ export const intakeApi = {
       body: JSON.stringify({ code })
     }),
   wechatTest: () => req<{ ok: boolean; message: string }>('/api/wechat/test', { method: 'POST' }),
-  wechatSendFileSummary: (id: string) =>
-    req<{ ok: boolean; message: string; summary?: string }>(
-      `/api/wechat/files/${encodeURIComponent(id)}/summary`,
-      { method: 'POST' }
+  /** 回发前必须先预览：返回一次性计划（收件人、来源会话、实际内容），确认前零发送。 */
+  wechatDeliveryPreview: (id: string, kind: WechatDeliveryKind) =>
+    req<WechatDeliveryPreviewResponse>(`/api/wechat/files/${encodeURIComponent(id)}/delivery-preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind })
+    }),
+  /** 按计划执行：必须带 planId、operationId 与本人确认。 */
+  wechatDeliveryExecute: (
+    id: string,
+    kind: WechatDeliveryKind,
+    input: { planId: string; operationId: string; confirmed: true }
+  ) =>
+    req<WechatDeliveryExecuteResponse>(
+      `/api/wechat/files/${encodeURIComponent(id)}/${kind === 'original' ? 'send' : 'summary'}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input)
+      }
     ),
-  wechatSendOriginal: (id: string) =>
-    req<{ ok: boolean; message: string; messageId?: string }>(
-      `/api/wechat/files/${encodeURIComponent(id)}/send`,
-      { method: 'POST' }
-    ),
+  /** 按操作号只核对回执，不触发发送。 */
+  wechatDeliveryLookup: (operationId: string) =>
+    req<{ plan: WechatDeliveryPlan }>(`/api/wechat/deliveries/${encodeURIComponent(operationId)}`),
   wechatSaveFile: (id: string, caseId: string) =>
     req<{ caseId: string; relPath: string; docId?: string; warning?: string }>(
       `/api/wechat/files/${encodeURIComponent(id)}/save`,
