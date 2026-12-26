@@ -8,6 +8,7 @@ import {
   type ArchiveProposalItem,
   type CaseDocument,
   type ChatMessageRecord,
+  type IntakeCommitStep,
   type WechatChannelConfig,
   type WechatDeliveryExecuteResponse,
   type WechatDeliveryKind,
@@ -119,7 +120,12 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
   app.post<{ Body: { code?: string } }>('/api/wechat/verify-code', async (req) =>
     submitWechatVerifyCode(req.body?.code || '')
   );
-  app.post('/api/wechat/test', async () => testWechat());
+  app.post('/api/wechat/test', async (req, reply) => {
+    if (req.headers['x-litigation-direct-user'] !== '1') {
+      return reply.code(403).send({ ok: false, message: '连通性测试消息只能由本机律师在界面触发' });
+    }
+    return testWechat();
+  });
   // 微信下载文件：同源内联预览 + 另存到案件收件箱并登记台账。
   app.get<{ Params: { id: string } }>('/api/wechat/files/:id/preview', async (req, reply) => {
     try {
@@ -154,8 +160,13 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
     id: string,
     kind: WechatDeliveryKind,
     body: { planId?: string; operationId?: string; confirmed?: boolean } | undefined,
+    directUser: boolean,
     reply: { code: (status: number) => unknown }
   ): Promise<WechatDeliveryExecuteResponse> => {
+    if (!directUser) {
+      reply.code(403);
+      return { ok: false, state: 'blocked', code: 'DIRECT_USER_REQUIRED', message: '回发必须由本机律师在界面确认，Agent 或远程调用不得执行' };
+    }
     try {
       const result = await executeWechatDelivery(id, kind, body || {});
       if (result.state === 'blocked') reply.code(409);
@@ -167,17 +178,21 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
   };
   app.post<{ Params: { id: string }; Body: { planId?: string; operationId?: string; confirmed?: boolean } }>(
     '/api/wechat/files/:id/summary',
-    async (req, reply) => executeDelivery(req.params.id, 'summary', req.body, reply)
+    async (req, reply) => executeDelivery(req.params.id, 'summary', req.body, req.headers['x-litigation-direct-user'] === '1', reply)
   );
   app.post<{ Params: { id: string }; Body: { planId?: string; operationId?: string; confirmed?: boolean } }>(
     '/api/wechat/files/:id/send',
-    async (req, reply) => executeDelivery(req.params.id, 'original', req.body, reply)
+    async (req, reply) => executeDelivery(req.params.id, 'original', req.body, req.headers['x-litigation-direct-user'] === '1', reply)
   );
   // 按操作号只核对回执，不触发任何发送。
   app.get<{ Params: { operationId: string } }>('/api/wechat/deliveries/:operationId', async (req, reply) => {
-    const plan = getWechatDeliveryByOperationId(req.params.operationId);
-    if (!plan) return reply.code(404).send({ error: '没有这个操作号的回发记录' });
-    return { plan };
+    try {
+      const plan = getWechatDeliveryByOperationId(req.params.operationId);
+      if (!plan) return reply.code(404).send({ error: '没有这个操作号的回发记录' });
+      return { plan };
+    } catch (err) {
+      return reply.code(503).send({ error: err instanceof Error ? err.message : '微信回发台账不可读', code: 'DELIVERY_LEDGER_UNREADABLE' });
+    }
   });
   app.post<{ Params: { id: string }; Body: { caseId?: string } }>(
     '/api/wechat/files/:id/save',
@@ -657,8 +672,12 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
     async (req, reply) => {
       const record = getIntakeCommitOperation(req.params.operationId);
       if (!record) return reply.code(404).send({ error: '没有找到该归档操作号的记录' });
+      const step = record.steps.find((item) => item.stepId === req.params.stepId);
+      if (!step) return reply.code(404).send({ error: '没有找到该步骤的冻结计划' });
       const sharedBinding = bindings().find((b) => b.case_id === record.caseId);
-      if (sharedBinding) {
+      const terminal: IntakeCommitStep['state'][] = ['committed', 'reused', 'already_exists', 'not_selected', 'not_applicable'];
+      // 共享总控只阻断“提醒写入总控”的未知/失败步骤；文件只读核验恢复与终态回查不涉及远端写入。
+      if (sharedBinding && step.kind !== 'file' && !terminal.includes(step.state)) {
         return reply.send({
           ok: false,
           operationId: req.params.operationId,
@@ -671,7 +690,11 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
       const outcome = await retryIntakeCommitStep(
         req.params.operationId,
         req.params.stepId,
-        async (input) => createDeadline(input)
+        async (input) => {
+          const match = bindings().find((binding) => binding.case_id === input.caseId);
+          if (match) await addSharedNode(req, match, input);
+          else createDeadline(input);
+        }
       );
       if (!outcome) return reply.code(404).send({ error: '没有找到该步骤的冻结计划' });
       return outcome;

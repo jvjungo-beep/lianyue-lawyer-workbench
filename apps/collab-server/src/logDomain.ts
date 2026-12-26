@@ -13,6 +13,7 @@ export interface LogCreateInput {
   sourceReference?: string | null;
   sourceDailyItemId?: string | null;
   reason?: string | null;
+  clientVisible?: boolean;
 }
 
 export interface LogRow {
@@ -29,6 +30,7 @@ export interface LogRow {
   source_reference: string | null;
   source_daily_item_id: string | null;
   last_seq: string;
+  client_visible?: boolean;
   created_at: Date;
   updated_at: Date;
   deleted_at: Date | null;
@@ -48,6 +50,7 @@ export function logPayload(row: LogRow): Record<string, unknown> {
     sourceTodoId: row.source_todo_id,
     sourceReference: row.source_reference,
     sourceDailyItemId: row.source_daily_item_id,
+    clientVisible: row.client_visible !== false,
     lastSeq: Number(row.last_seq),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -116,7 +119,8 @@ export async function createLog(context: WriteContext, input: LogCreateInput): P
     deleted: false,
     sourceTodoId: input.sourceTodoId ?? null,
     sourceReference: input.sourceReference ?? null,
-    sourceDailyItemId: input.sourceDailyItemId ?? null
+    sourceDailyItemId: input.sourceDailyItemId ?? null,
+    clientVisible: input.clientVisible !== false
   };
   const event = await context.emit({
     objectType: 'work_log', objectId: input.logId,
@@ -127,12 +131,13 @@ export async function createLog(context: WriteContext, input: LogCreateInput): P
     INSERT INTO work_logs(
       workspace_id, log_id, portable_case_id, case_name, case_number, log_date, content,
       author_member_uuid, current_revision, deleted, source_todo_id, source_reference,
-      source_daily_item_id, last_seq
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,1,false,$9,$10,$11,$12)
+      source_daily_item_id, last_seq, client_visible
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,1,false,$9,$10,$11,$12,$13)
   `, [
     context.auth.workspaceId, input.logId, input.portableCaseId, caseName, caseNumber,
     input.logDate, input.content, context.auth.memberUuid, input.sourceTodoId ?? null,
-    input.sourceReference ?? null, input.sourceDailyItemId ?? null, event.seq
+    input.sourceReference ?? null, input.sourceDailyItemId ?? null, event.seq,
+    input.clientVisible !== false
   ]);
   await context.client.query(`
     INSERT INTO work_log_versions(

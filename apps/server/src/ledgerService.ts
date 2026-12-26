@@ -131,13 +131,14 @@ function validateMigrationRoot(target: string): string {
   if (resolved.includes('.dsh-runtime')) throw new Error('台账目录不能放在模型运行时目录内');
   if (resolved.startsWith(`${current}${path.sep}`) || current.startsWith(`${resolved}${path.sep}`)) throw new Error('新旧台账目录不能相互嵌套');
   if (fs.existsSync(resolved) && fs.lstatSync(resolved).isSymbolicLink()) throw new Error('台账目录不能使用软链接');
+  // 无论新旧目录，都要按真实路径核验（含父目录软链、大小写与坚果云根）。
+  assertSafeLocalSqliteRoot(resolved);
   if (resolved !== current) {
-    assertSafeLocalSqliteRoot(resolved);
     if (fs.existsSync(path.join(resolved, '.litigation-harness.db'))) {
       throw new Error('目标目录已有工作台数据库，不能覆盖，请改选空目录或先人工核对');
     }
   }
-  fs.mkdirSync(resolved, { recursive: true });
+  fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
   return resolved;
 }
 

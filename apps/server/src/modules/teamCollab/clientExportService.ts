@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import type { CaseLogEntry, CaseWorkLogExportResult, CollabScope, LogExportPreview } from '@litigation/shared';
+import { createHash, randomUUID } from 'node:crypto';
+import type { CaseDocument, CaseLogEntry, CaseWorkLogExportResult, CollabScope, LogExportPreview } from '@litigation/shared';
 import { digestCollabContent } from '@litigation/shared';
 import { getCaseRow, getDb } from '../../db.js';
 import { resolveSafeCasePath } from '../../caseManager.js';
 import { listCaseLogs } from '../../caseLogService.js';
-import { exportCaseWorkLogs, exportTimelineOnly } from '../../caseLogExporter.js';
+import { exportCaseWorkLogs, exportTimelineOnly, WORK_LOG_EXPORT_FOLDER } from '../../caseLogExporter.js';
 import { collabMode, readRemoteCollabConfig } from './remoteConfig.js';
 import { RemoteCollabError, remoteCollabRequest } from './remoteClient.js';
 import { portableCase } from './cases.js';
@@ -29,19 +29,64 @@ interface ClientPlan {
   manifestDigest: string;
 }
 
+function expectedOwnerKey(scope: CollabScope): string {
+  const remote = collabMode() === 'remote';
+  if ((scope === 'team') !== remote) {
+    throw new RemoteCollabError('当前协作模式与客户版计划范围不一致，请重新预览', 409, 'EXPORT_SCOPE_CHANGED');
+  }
+  if (remote) {
+    const config = readRemoteCollabConfig();
+    if (!config) throw new RemoteCollabError('尚未配置中央协作身份', 401, 'REMOTE_NOT_CONFIGURED');
+    return config.memberUuid;
+  }
+  return 'local:default';
+}
+
 function readPlan(planId: string): ClientPlan {
-  const row = getDb().prepare("SELECT plan_json FROM collab_jobs WHERE job_id=? AND kind='client-export-plan'").get(planId) as
-    { plan_json: string } | undefined;
-  if (!row) throw new Error('客户版导出计划不存在');
-  const plan = JSON.parse(row.plan_json) as ClientPlan;
-  if (Date.parse(plan.expiresAt) <= Date.now()) throw new Error('客户版导出计划已过期，请重新预览');
+  const row = getDb().prepare("SELECT plan_json,owner_key FROM collab_jobs WHERE job_id=? AND kind='client-export-plan'").get(planId) as
+    { plan_json: string; owner_key: string } | undefined;
+  if (!row) throw new RemoteCollabError('客户版导出计划不存在', 404, 'EXPORT_PLAN_NOT_FOUND');
+  let plan: ClientPlan;
+  try { plan = JSON.parse(row.plan_json) as ClientPlan; }
+  catch { throw new RemoteCollabError('客户版导出计划记录已损坏，请重新预览', 409, 'EXPORT_PLAN_INVALID'); }
+  if (Date.parse(plan.expiresAt) <= Date.now()) throw new RemoteCollabError('客户版导出计划已过期，请重新预览', 409, 'EXPORT_PLAN_EXPIRED');
+  if (row.owner_key !== expectedOwnerKey(plan.scope)) {
+    throw new RemoteCollabError('客户版导出计划不属于当前成员或工作区', 403, 'EXPORT_PLAN_FORBIDDEN');
+  }
   return plan;
+}
+
+/** 每次执行都重查当前案件目录：重定位后不得继续向旧目录写客户成品。 */
+function currentCaseRootForPlan(plan: ClientPlan): string {
+  const row = getCaseRow(plan.caseId);
+  if (!row) throw new RemoteCollabError('案件不存在或已移出平台', 404, 'CASE_NOT_FOUND');
+  let real = '';
+  try { real = fs.realpathSync.native(row.rootPath); } catch { real = ''; }
+  if (!real || real !== plan.realRootPath) {
+    throw new RemoteCollabError('案件目录或挂载点已变化，请重新预览', 409, 'EXPORT_DESTINATION_CHANGED');
+  }
+  return row.rootPath;
+}
+
+function fileSha256(absPath: string): string {
+  return createHash('sha256').update(fs.readFileSync(absPath)).digest('hex');
+}
+
+function assertWordCredentialValid(plan: ClientPlan, rootPath: string, word: CaseDocument): void {
+  const dir = resolveSafeCasePath(rootPath, WORK_LOG_EXPORT_FOLDER);
+  const wordAbs = path.join(dir, word.fileName);
+  if (!fs.existsSync(wordAbs)) {
+    throw new RemoteCollabError('原 Word 文件已被移走或删除，已停止补生成时间轴，不会重新生成 Word', 409, 'WORD_CREDENTIAL_MISSING');
+  }
+  if (fileSha256(wordAbs) !== word.sha256) {
+    throw new RemoteCollabError('原 Word 文件摘要已变化，已停止补生成时间轴，不会覆盖 Word', 409, 'WORD_CREDENTIAL_CHANGED');
+  }
 }
 
 async function teamClientLogs(caseId: string): Promise<{ logs: CaseLogEntry[]; snapshotId: string; watermark: number; manifestDigest: string }> {
   const config = readRemoteCollabConfig();
   const local = getCaseRow(caseId);
-  if (!config || !local) throw new Error('团队身份或案件不存在');
+  if (!config || !local) throw new RemoteCollabError('团队身份或案件不存在', 409, 'TEAM_IDENTITY_REQUIRED');
   const portable = portableCase(caseId);
   const items: Array<Record<string, unknown>> = [];
   let snapshotId = '';
@@ -58,7 +103,9 @@ async function teamClientLogs(caseId: string): Promise<{ logs: CaseLogEntry[]; s
       items: Array<Record<string, unknown>>;
     }>(config, { method: 'GET', path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/snapshot?${query}` });
     if (!snapshotId) snapshotId = page.snapshotId;
-    if (snapshotId !== page.snapshotId || (watermark && watermark !== page.watermark)) throw new Error('客户版快照分页不一致');
+    if (snapshotId !== page.snapshotId || (watermark && watermark !== page.watermark)) {
+      throw new RemoteCollabError('客户版快照分页不一致，已停止导出', 409, 'EXPORT_SNAPSHOT_CHANGED');
+    }
     watermark = page.watermark;
     manifestDigest = page.manifestDigest;
     items.push(...page.items);
@@ -74,6 +121,7 @@ async function teamClientLogs(caseId: string): Promise<{ logs: CaseLogEntry[]; s
       id: String(item.objectId || payload.logId), caseId, caseName: local.profile.caseName,
       date: String(payload.logDate), content: String(payload.content), source: 'manual' as const,
       authorId: null, authorName: null, createdAt: '', teamReadOnly: true,
+      ...(payload.clientVisible === false ? { clientVisible: false } : {}),
       ...(item.revision ? { revision: Number(item.revision) } : {})
     };
   });
@@ -101,16 +149,23 @@ export async function createClientExportPlan(input: {
   caseId: string; scope: CollabScope; destinationId: string;
 }): Promise<LogExportPreview> {
   const local = getCaseRow(input.caseId);
-  if (!local) throw new Error('案件不存在');
-  if (collabMode() !== 'remote' && input.scope === 'team') throw new Error('本机模式没有中央团队事实源');
-  if (collabMode() === 'remote' && input.scope !== 'team') throw new Error('团队日志不能通过改参数降级成私有导出');
+  if (!local) throw new RemoteCollabError('案件不存在', 404, 'CASE_NOT_FOUND');
+  if (collabMode() !== 'remote' && input.scope === 'team') {
+    throw new RemoteCollabError('本机模式没有中央团队事实源', 409, 'EXPORT_SCOPE_CHANGED');
+  }
+  if (collabMode() === 'remote' && input.scope !== 'team') {
+    throw new RemoteCollabError('团队日志不能通过改参数降级成私有导出', 409, 'EXPORT_SCOPE_CHANGED');
+  }
+  const ownerKey = expectedOwnerKey(input.scope);
   const db = getDb();
   ensureCollabLocalSchema(db);
   const planId = randomUUID();
   const capturedAt = new Date().toISOString();
   const team = input.scope === 'team' ? await teamClientLogs(input.caseId) : null;
   const logs = team?.logs || listCaseLogs(input.caseId);
-  const realRootPath = fs.realpathSync.native(local.rootPath);
+  let realRootPath = '';
+  try { realRootPath = fs.realpathSync.native(local.rootPath); }
+  catch { throw new RemoteCollabError('案件目录当前不可访问，无法预览客户版导出', 409, 'EXPORT_DESTINATION_CHANGED'); }
   const plan: ClientPlan = {
     planId, caseId: input.caseId, caseName: local.profile.caseName, caseNumber: local.profile.caseNumber || '',
     rootPath: local.rootPath, realRootPath, scope: input.scope, destinationId: input.destinationId, logs,
@@ -120,7 +175,7 @@ export async function createClientExportPlan(input: {
   };
   db.prepare(`INSERT INTO collab_jobs(job_id,operation_id,owner_key,kind,plan_json,request_fingerprint,state,created_at,updated_at)
     VALUES (?,?,?,?,?,?, 'verified',?,?)`)
-    .run(planId, `plan:${planId}`, team ? readRemoteCollabConfig()!.memberUuid : 'local:default',
+    .run(planId, `plan:${planId}`, ownerKey,
       'client-export-plan', JSON.stringify(plan), plan.manifestDigest, capturedAt, capturedAt);
   const ordered = [...logs].sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
   // 内部记录绝不进入客户版；其余逐条列出，疑似重复或含内部表述的默认不选并标注待核实。
@@ -260,11 +315,7 @@ export async function executeClientExport(input: {
   if (input.confirmedManifestDigest !== plan.manifestDigest) {
     throw new RemoteCollabError('已确认的清单与计划不一致，请重新预览', 409, 'EXPORT_MANIFEST_CHANGED');
   }
-  let currentRoot = '';
-  try { currentRoot = fs.realpathSync.native(plan.rootPath); } catch { currentRoot = ''; }
-  if (currentRoot !== plan.realRootPath) {
-    throw new RemoteCollabError('案件目录或挂载点已变化，请重新预览', 409, 'EXPORT_DESTINATION_CHANGED');
-  }
+  const currentRoot = currentCaseRootForPlan(plan);
   if (plan.scope !== 'team') {
     // 本机私有同样复核当前日志版本：预览后正文变化即停止，不混用新版。
     const currentDigest = digestCollabContent(listCaseLogs(plan.caseId));
@@ -280,12 +331,17 @@ export async function executeClientExport(input: {
     });
   }
   const selectedLogs = resolveConfirmedClientLogs(plan, input.confirmedEntries);
-  const task = createCollabJob(db, {
-    operationId: input.operationId,
-    ownerKey: plan.scope === 'team' ? readRemoteCollabConfig()!.memberUuid : 'local:default',
-    kind: 'client-export',
-    plan: { planId: plan.planId, caseId: plan.caseId, manifestDigest: plan.manifestDigest, selectedLogs }
-  });
+  let task: ReturnType<typeof createCollabJob>;
+  try {
+    task = createCollabJob(db, {
+      operationId: input.operationId,
+      ownerKey: expectedOwnerKey(plan.scope),
+      kind: 'client-export',
+      plan: { planId: plan.planId, caseId: plan.caseId, manifestDigest: plan.manifestDigest, selectedLogs }
+    });
+  } catch (error) {
+    throw new RemoteCollabError(error instanceof Error ? error.message : String(error), 409, 'EXPORT_OPERATION_CONFLICT');
+  }
   const existing = db.prepare('SELECT * FROM collab_jobs WHERE job_id=?').get(task.jobId) as
     { state: string; result_json: string | null } | undefined;
   if (existing?.state === 'verified' && existing.result_json) {
@@ -295,7 +351,7 @@ export async function executeClientExport(input: {
     .run('running', new Date().toISOString(), task.jobId);
   try {
     const rawResult = await exportCaseWorkLogs({
-      caseId: plan.caseId, caseName: plan.caseName, rootPath: plan.rootPath,
+      caseId: plan.caseId, caseName: plan.caseName, rootPath: currentRoot,
       now: new Date(plan.capturedAt), logs: selectedLogs, operationId: input.operationId,
       ...(input.timelineRenderer ? { timelineRenderer: input.timelineRenderer } : {})
     });
@@ -322,50 +378,55 @@ export async function retryClientExportTimeline(input: {
   const db = getDb();
   const plan = readPlan(input.planId);
   if (plan.caseId !== input.caseId) throw new RemoteCollabError('客户版计划与当前案件不一致', 409, 'EXPORT_SCOPE_CHANGED');
-  let currentRoot = '';
-  try { currentRoot = fs.realpathSync.native(plan.rootPath); } catch { currentRoot = ''; }
-  if (currentRoot !== plan.realRootPath) {
-    throw new RemoteCollabError('案件目录或挂载点已变化，请重新预览', 409, 'EXPORT_DESTINATION_CHANGED');
-  }
-  const job = db.prepare("SELECT job_id,plan_json,state,result_json FROM collab_jobs WHERE operation_id=? AND kind='client-export'")
-    .get(input.operationId) as { job_id: string; plan_json: string; state: string; result_json: string | null } | undefined;
+  const currentRoot = currentCaseRootForPlan(plan);
+  const job = db.prepare("SELECT job_id,plan_json,state,result_json,owner_key FROM collab_jobs WHERE operation_id=? AND kind='client-export'")
+    .get(input.operationId) as { job_id: string; plan_json: string; state: string; result_json: string | null; owner_key: string } | undefined;
   if (!job) throw new RemoteCollabError('没有找到该导出操作号的记录', 404, 'EXPORT_OPERATION_NOT_FOUND');
+  if (job.owner_key !== expectedOwnerKey(plan.scope)) {
+    throw new RemoteCollabError('该导出操作不属于当前成员或工作区', 403, 'EXPORT_OPERATION_FORBIDDEN');
+  }
   const jobPlan = JSON.parse(job.plan_json) as { planId: string; selectedLogs?: CaseLogEntry[] };
   if (jobPlan.planId !== input.planId) {
     throw new RemoteCollabError('补图请求与原导出计划不一致', 409, 'EXPORT_PLAN_MISMATCH');
+  }
+  // 历史任务缺 selectedLogs 时 fail-closed：绝不回退到未筛选的 plan.logs（可能含内部记录）。
+  if (!Array.isArray(jobPlan.selectedLogs) || jobPlan.selectedLogs.length === 0) {
+    throw new RemoteCollabError('原导出任务缺少已确认的对客日志清单，请重新预览并生成', 409, 'EXPORT_MANIFEST_MISSING');
   }
   if (plan.scope !== 'team') {
     const currentDigest = digestCollabContent(listCaseLogs(plan.caseId));
     if (currentDigest !== plan.manifestDigest) {
       throw new RemoteCollabError('原计划快照已过期（日志内容已变化），请重新预览后再生成', 409, 'EXPORT_SNAPSHOT_CHANGED');
     }
+  } else {
+    const config = readRemoteCollabConfig();
+    if (!config) throw new RemoteCollabError('中央身份已变化', 401, 'REMOTE_NOT_CONFIGURED');
+    if (!plan.snapshotId) throw new RemoteCollabError('原计划缺少中央快照凭据，请重新预览', 409, 'EXPORT_SNAPSHOT_CHANGED');
+    // 撤权/快照过期校验必须先于任何“已有 JPG 直接返回”的快捷路径。
+    await remoteCollabRequest(config, {
+      method: 'GET', path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/snapshot/${encodeURIComponent(plan.snapshotId)}/verify`
+    });
   }
   const previous = job.result_json ? JSON.parse(job.result_json) as CaseWorkLogExportResult : null;
   if (!previous?.wordDocument) {
     throw new RemoteCollabError('尚未生成原 Word 文件，不能单独补生成时间轴', 409, 'WORD_CREDENTIAL_MISSING');
   }
+  // 旧 JPG 复用前先认证原 Word 仍存在且摘要未变。
+  assertWordCredentialValid(plan, currentRoot, previous.wordDocument);
   if (previous.timelineDocument) {
-    // 已有 JPG：核对磁盘凭据仍有效才直接返回；缺失/变化时重新补图（仍会先验 Word）。
+    // 已有 JPG：核对磁盘凭据仍有效才直接返回；缺失/变化时重新补图。
     try {
-      const dir = resolveSafeCasePath(plan.rootPath, '05_办案工作底稿/02_客户工作日志');
+      const dir = resolveSafeCasePath(currentRoot, WORK_LOG_EXPORT_FOLDER);
       const timelineAbs = path.join(dir, previous.timelineDocument.fileName);
       if (fs.existsSync(timelineAbs)) {
         const stat = fs.statSync(timelineAbs);
-        const digest = (await import('node:crypto')).createHash('sha256').update(fs.readFileSync(timelineAbs)).digest('hex');
-        if (stat.isFile() && digest === previous.timelineDocument.sha256) return previous;
+        if (stat.isFile() && fileSha256(timelineAbs) === previous.timelineDocument.sha256) return previous;
       }
     } catch { /* 凭据失效则继续校验 Word 并补图 */ }
   }
-  if (plan.scope === 'team' && plan.snapshotId) {
-    const config = readRemoteCollabConfig();
-    if (!config) throw new RemoteCollabError('中央身份已变化', 401, 'REMOTE_NOT_CONFIGURED');
-    await remoteCollabRequest(config, {
-      method: 'GET', path: `/v1/workspaces/${encodeURIComponent(config.workspaceId)}/snapshot/${encodeURIComponent(plan.snapshotId)}/verify`
-    });
-  }
   const rawResult = await exportTimelineOnly({
-    caseId: plan.caseId, caseName: plan.caseName, rootPath: plan.rootPath,
-    now: new Date(plan.capturedAt), logs: jobPlan.selectedLogs || plan.logs,
+    caseId: plan.caseId, caseName: plan.caseName, rootPath: currentRoot,
+    now: new Date(plan.capturedAt), logs: jobPlan.selectedLogs,
     operationId: input.operationId, existingWordDocument: previous.wordDocument,
     ...(input.timelineRenderer ? { timelineRenderer: input.timelineRenderer } : {})
   });

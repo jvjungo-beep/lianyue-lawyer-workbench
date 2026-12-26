@@ -66,3 +66,54 @@ test('既有库缺本轮列或表时，变更前 VACUUM INTO 备份且结构升�
   closeDb();
   fs.rmSync(sandbox, { recursive: true, force: true });
 });
+
+test('P0-07 pre-v0.99 旧库重建 case_logs 时保留新增 client_visible 列', () => {
+  closeDb();
+  const extraSandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'db-legacy-nullable-'));
+  const root = path.join(extraSandbox, 'legacy-nullable-storage');
+  fs.mkdirSync(root, { recursive: true });
+  const dbPath = path.join(root, '.litigation-harness.db');
+  const legacy = new DatabaseSync(dbPath);
+  legacy.exec(`CREATE TABLE cases (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE case_logs (
+      id TEXT PRIMARY KEY, case_id TEXT NOT NULL, case_name TEXT NOT NULL, log_date TEXT NOT NULL,
+      content TEXT NOT NULL, source TEXT NOT NULL, operation_id TEXT UNIQUE,
+      daily_item_id TEXT UNIQUE, created_at TEXT NOT NULL
+    );
+    INSERT INTO cases(id,name) VALUES ('case_old','旧版可空重建案');
+    INSERT INTO case_logs(id,case_id,case_name,log_date,content,source,operation_id,created_at)
+      VALUES ('log_old','case_old','旧版可空重建案','2026-12-01','旧版日志正文','manual','legacy-op-old','2026-12-01T00:00:00.000Z');`);
+  legacy.close();
+  runtimeConfig.caseStorageRoot = root;
+  const db = getDb();
+  const cols = (db.prepare('PRAGMA table_info(case_logs)').all() as Array<{ name: string }>).map((c) => c.name);
+  assert.ok(cols.includes('client_visible'), '旧库重建后必须保留 client_visible 列');
+  assert.ok(cols.includes('to_log_intent'));
+  const row = db.prepare('SELECT content, client_visible FROM case_logs WHERE id=?').get('log_old') as { content: string; client_visible: number | null };
+  assert.equal(row.content, '旧版日志正文');
+  assert.equal(row.client_visible, null, '存量日志默认视为可对客（非 0）');
+  db.prepare(`INSERT INTO case_logs(id,case_id,case_name,log_date,content,source,operation_id,created_at,client_visible)
+    VALUES ('log_internal',NULL,'未委托','2026-12-02','内部记录','manual','manual-internal-op','2026-12-02T00:00:00.000Z',0)`).run();
+  assert.equal((db.prepare('SELECT client_visible FROM case_logs WHERE id=?').get('log_internal') as { client_visible: number }).client_visible, 0);
+  closeDb();
+  fs.rmSync(extraSandbox, { recursive: true, force: true });
+});
+
+test('P0-07 坚果云隔离按真实路径覆盖软链同步根，且写入前即阻断', async () => {
+  const { isInsideNutstoreSyncRoot, assertSafeLocalSqliteRoot } = await import('../nutstoreGuard.js');
+  const linkSandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'nutstore-link-'));
+  const realRoot = path.join(linkSandbox, 'real-nutstore');
+  const linkRoot = path.join(linkSandbox, 'link-nutstore');
+  fs.mkdirSync(realRoot, { recursive: true });
+  fs.symlinkSync(realRoot, linkRoot, 'dir');
+  // 目标目录尚未创建，也必须经最近存在祖先的 realpath 解析命中同步根。
+  const futureTarget = path.join(linkRoot, 'nested', 'private-db');
+  const check = isInsideNutstoreSyncRoot(futureTarget, { roots: [linkRoot] });
+  assert.equal(check.inside, true, '软链同步根经真实路径解析后仍须命中');
+  assert.throws(
+    () => assertSafeLocalSqliteRoot(futureTarget, { roots: [linkRoot] }),
+    /坚果云同步目录/
+  );
+  assert.equal(fs.existsSync(futureTarget), false, '校验失败前不得创建目录');
+  fs.rmSync(linkSandbox, { recursive: true, force: true });
+});

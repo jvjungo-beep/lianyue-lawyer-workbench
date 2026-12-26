@@ -49,7 +49,7 @@ test('未登记 Word 可预览编辑备份回写，误收录可软排除并恢�
   assert.match(getDocumentPages(doc.id).map((page) => page.text).join('\n'), /新增验收条款/);
 
   const originalRoot = created.rootPath;
-  const excluded = await app.inject({ method: 'POST', headers: { 'x-litigation-workbench': '1' }, url: `/api/cases/${caseId}/exclude`, payload: { excluded: true } });
+  const excluded = await app.inject({ method: 'POST', headers: { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' }, url: `/api/cases/${caseId}/exclude`, payload: { excluded: true } });
   assert.equal(excluded.statusCode, 200);
   assert.equal(excluded.json().profile.excluded, true);
   assert.equal(fs.existsSync(originalRoot), true);
@@ -60,7 +60,7 @@ test('未登记 Word 可预览编辑备份回写，误收录可软排除并恢�
   assert.match(marker, new RegExp(`原案件ID: ${caseId}`));
   assert.match(marker, /原目录及其中材料未被移动或删除/);
 
-  const restored = await app.inject({ method: 'POST', headers: { 'x-litigation-workbench': '1' }, url: `/api/cases/${caseId}/exclude`, payload: { excluded: false } });
+  const restored = await app.inject({ method: 'POST', headers: { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' }, url: `/api/cases/${caseId}/exclude`, payload: { excluded: false } });
   assert.equal(restored.statusCode, 200);
   assert.equal(restored.json().profile.excluded, false);
   assert.match(fs.readFileSync(path.join(originalRoot, '_案件摘要.md'), 'utf-8'), /是否排除: false/);

@@ -75,7 +75,9 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
           const expiry = toIsoDate(match[4], match[5], match[6]);
           const implemented = toIsoDate(match[1], match[2], match[3]);
           if (!expiry || !implemented || expiry <= implemented) continue;
-          pushCandidate(expiry, segment);
+          // 表格行的对象描述常在日期行之前：把邻近对象标识并入引句与去重键，
+          // 确保同日同类不同账户/不动产各自成为独立候选。
+          pushCandidate(expiry, hasTableRow && nearby ? `${nearby} ${segment}` : segment);
         }
 
         PROSE_RE.lastIndex = 0;
@@ -87,13 +89,36 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
       }
     };
 
-    // 按句读拆分，使同一页同一日期的不同保全对象各自成为独立候选。
-    const clauses = text.split(/[\n。；;，,]/).map((item) => item.trim()).filter(Boolean);
+    const clauses = splitPreservationClauses(text);
     extractSegments(clauses);
     // Fallback for PDF-wrapped rows split across lines (only explicit printed dates).
     if (results.every((item) => item.sourcePage !== page.pageNumber)) {
-      extractSegments(text.replace(/\s*\n\s*/g, ' ').split(/[。；;，,]/));
+      extractSegments(splitPreservationClauses(text.replace(/\s*\n\s*/g, ' ')));
     }
   }
   return results;
+}
+
+/**
+ * 保全条款切分：只按换行/句号/分号切；逗号仅在后段以新的保全动词开头时才拆分，
+ * 避免把“查封…，期限至…”或千分位金额 “1,000,000” 截断造成漏提。
+ */
+function splitPreservationClauses(text: string): string[] {
+  const result: string[] = [];
+  for (const sentence of text.split(/[\n。；;]/)) {
+    const tokens = sentence.split(/([，,])/);
+    let current = tokens[0] || '';
+    for (let index = 1; index < tokens.length; index += 2) {
+      const separator = tokens[index];
+      const next = tokens[index + 1] || '';
+      if (/^\s*(?:本院|依法|现)?\s*(?:续封|轮候查封|查封|冻结|扣押|保全)/.test(next)) {
+        if (current.trim()) result.push(current.trim());
+        current = next;
+      } else {
+        current += separator + next;
+      }
+    }
+    if (current.trim()) result.push(current.trim());
+  }
+  return result.filter(Boolean);
 }

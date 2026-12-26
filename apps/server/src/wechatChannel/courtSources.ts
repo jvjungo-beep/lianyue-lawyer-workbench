@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { StandaloneTodoRecord } from '@litigation/shared';
-import { readState, wechatDataRoot, wechatInboxDir, type PendingCourtIntakeItem } from './store.js';
+import { assertSafeWechatDataRoot, readState, wechatDataRoot, wechatInboxDir, type PendingCourtIntakeItem } from './store.js';
 
 export function wechatIntakeSourceId(fileName: string, sourceUrl?: string): string {
   return `wechat-intake:${crypto.createHash('sha256').update(`${fileName}|${sourceUrl || ''}`).digest('hex').slice(0, 12)}`;
@@ -32,6 +32,7 @@ export function rememberWechatCourtSource(item: PendingCourtIntakeItem): void {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
+  assertSafeWechatDataRoot(path.dirname(target));
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   const temporary = `${target}.${process.pid}.tmp`;
   fs.writeFileSync(temporary, JSON.stringify(item), { mode: 0o600 });

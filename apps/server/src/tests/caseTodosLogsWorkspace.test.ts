@@ -258,6 +258,7 @@ test('批量事务原子执行本案多项操作，并在混入他案 ID 时整�
   assert.equal(listAgentApprovals('pending').length, 0, '跨案删除拦截前不得创建任何审批单');
 
   // 3) 合法本案混合批量操作（创建待办 + 改期 + 新增日志 + 待办转日志）
+  const dlC = createDeadline({ caseId: caseAId, eventType: '举证', title: '案A改期待办', eventDate: '2026-12-17' });
   const goodBatch = await app.inject({
     method: 'POST',
     url: `/api/cases/${caseAId}/todos-logs/batch`,
@@ -266,20 +267,22 @@ test('批量事务原子执行本案多项操作，并在混入他案 ID 时整�
       defaultAuthorId: lawyerId,
       operations: [
         { op: 'create_deadline', eventType: '举证', title: '提交鉴定申请', eventDate: '2026-12-16' },
-        { op: 'reschedule_deadline', deadlineId: dlA.id, eventDate: '2026-12-19', eventTime: '14:30' },
+        { op: 'reschedule_deadline', deadlineId: dlC.id, eventDate: '2026-12-19', eventTime: '14:30', expectedUpdatedAt: dlC.updatedAt },
         { op: 'create_log', date: '2026-12-07', content: '与工程造价顾问核对工程量清单' },
-        { op: 'convert_deadline_to_log', deadlineId: dlA.id, date: '2026-12-07', completeDeadline: true }
+        { op: 'convert_deadline_to_log', deadlineId: dlA.id, date: '2026-12-07', completeDeadline: true, expectedUpdatedAt: dlA.updatedAt }
       ]
     }
   });
   assert.equal(goodBatch.statusCode, 200);
   const body = goodBatch.json();
   assert.equal(body.applied.length, 4);
-  assert.equal(body.deadlines.length, 2);
+  assert.equal(body.deadlines.length, 3);
   assert.equal(body.logs.length, 2);
   const refreshedDlA = body.deadlines.find((item: { id: string }) => item.id === dlA.id);
-  assert.equal(refreshedDlA.eventDate, '2026-12-19');
+  assert.equal(refreshedDlA.eventDate, '2026-12-15');
   assert.equal(refreshedDlA.status, 'done');
+  const refreshedDlC = body.deadlines.find((item: { id: string }) => item.id === dlC.id);
+  assert.equal(refreshedDlC.eventDate, '2026-12-19');
 
   // 4) Agent 发起本案批量删除：先挂起 409 并携带完整待删明细，批准后才删除
   const logAId = body.logs[0].id;
@@ -301,7 +304,7 @@ test('批量事务原子执行本案多项操作，并在混入他案 ID 时整�
     payload: { decidedBy: '居君' }
   });
   assert.equal(approveBatch.statusCode, 200);
-  assert.equal(listDeadlines(caseAId).length, 1);
+  assert.equal(listDeadlines(caseAId).length, 2);
   assert.equal(listCaseLogs(caseAId).length, 1);
 });
 

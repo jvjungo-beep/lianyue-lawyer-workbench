@@ -20,6 +20,7 @@ import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { attorneyFromProfileJson, readConfirmedAttorney } from './caseAttorney.js';
 import { normalizeWorkStatus, resolveStoredCaseProfile } from './caseSummary.js';
 import { createConsistentSqliteBackup, runDbMigrations } from './dbMigrations.js';
+import { ensureCollabLocalSchema } from './modules/teamCollab/localStore.js';
 
 let dbInstance: DatabaseSync | null = null;
 
@@ -34,17 +35,21 @@ export function getDb(): DatabaseSync {
   db.exec('PRAGMA foreign_keys = ON;');
 
   // 本轮增量结构变更前先做 VACUUM INTO 备份（仅在既有库确有缺列/缺表时触发一次）。
+  let preChangeBackupCreated = false;
   if (dbExistedBeforeOpen) {
     try {
       const tableExists = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
       const columnNames = (name: string) => (db.prepare(`PRAGMA table_info(${name})`).all() as Array<{ name: string }>).map((item) => item.name);
       const caseLogCols = tableExists('case_logs') ? columnNames('case_logs') : [];
       const taskCols = tableExists('task_runs') ? columnNames('task_runs') : [];
+      const caseCols = tableExists('cases') ? columnNames('cases') : [];
       const missingCaseCols = caseLogCols.length > 0 && ['to_log_intent', 'client_visible'].some((col) => !caseLogCols.includes(col));
       const missingTaskCols = taskCols.length > 0 && ['thread_id', 'operation_id'].some((col) => !taskCols.includes(col));
+      const missingMappingVersion = caseCols.length > 0 && !caseCols.includes('mapping_version');
       const missingOperationsTable = !tableExists('intake_commit_operations');
-      if (missingCaseCols || missingTaskCols || missingOperationsTable) {
+      if (missingCaseCols || missingTaskCols || missingMappingVersion || missingOperationsTable) {
         const backup = createConsistentSqliteBackup(db, dbPath);
+        preChangeBackupCreated = true;
         console.log(`[db] 已在本轮结构变更前创建备份：${backup}`);
       }
     } catch (error) {
@@ -240,6 +245,9 @@ export function getDb(): DatabaseSync {
   if (!existingCaseColumns.has('business_category')) {
     db.exec('ALTER TABLE cases ADD COLUMN business_category TEXT');
   }
+  if (!existingCaseColumns.has('mapping_version')) {
+    db.exec('ALTER TABLE cases ADD COLUMN mapping_version INTEGER');
+  }
   const deadlineColumns = db.prepare('PRAGMA table_info(deadlines)').all() as Array<{ name: string }>;
   const existingDeadlineColumns = new Set(deadlineColumns.map((column) => column.name));
   if (!existingDeadlineColumns.has('remind_before_days')) db.exec('ALTER TABLE deadlines ADD COLUMN remind_before_days TEXT');
@@ -360,12 +368,13 @@ export function getDb(): DatabaseSync {
           author_id TEXT,
           author_name TEXT,
           to_log_intent TEXT,
+          client_visible INTEGER,
           created_at TEXT NOT NULL,
           CHECK ((source = 'manual' AND operation_id IS NOT NULL AND daily_item_id IS NULL)
               OR (source = 'daily' AND operation_id IS NULL AND daily_item_id IS NOT NULL))
         );
-        INSERT INTO case_logs_nullable_next (id, case_id, case_name, log_date, content, source, operation_id, daily_item_id, author_id, author_name, created_at)
-          SELECT id, case_id, case_name, log_date, content, source, operation_id, daily_item_id, author_id, author_name, created_at FROM case_logs;
+        INSERT INTO case_logs_nullable_next (id, case_id, case_name, log_date, content, source, operation_id, daily_item_id, author_id, author_name, to_log_intent, client_visible, created_at)
+          SELECT id, case_id, case_name, log_date, content, source, operation_id, daily_item_id, author_id, author_name, to_log_intent, client_visible, created_at FROM case_logs;
         DROP TABLE case_logs;
         ALTER TABLE case_logs_nullable_next RENAME TO case_logs;
         CREATE INDEX IF NOT EXISTS idx_case_logs_case_date ON case_logs(case_id, log_date DESC, created_at DESC);
@@ -455,7 +464,8 @@ export function getDb(): DatabaseSync {
   try {
     runDbMigrations(db, {
       dbPath,
-      backupBeforeMigrate: dbExistedBeforeOpen
+      // 本轮内联结构升级前已备份过时不再重复备份，避免一次升级生成两份同源快照。
+      backupBeforeMigrate: dbExistedBeforeOpen && !preChangeBackupCreated
     });
   } catch (error) {
     db.close();
@@ -490,6 +500,8 @@ export function getDb(): DatabaseSync {
     );
   `);
 
+  // 协作本地表结构在启动时统一初始化（含旧库升级前备份），避免首次业务调用处于事务中才升级。
+  ensureCollabLocalSchema(db);
   dbInstance = db;
   return db;
 }

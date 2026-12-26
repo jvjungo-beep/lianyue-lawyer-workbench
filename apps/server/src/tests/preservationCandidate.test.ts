@@ -224,3 +224,31 @@ test('P0-06 同页同日不同保全对象分别提取，不按页码与日期�
   assert.deepEqual(drafts.map((item) => item.propertySummary).sort(), ['不动产', '银行存款']);
   assert.notEqual(drafts[0].quote, drafts[1].quote);
 });
+
+test('P0-04 逗号与千分位金额不再截断保全条款，不漏提常见中文表述', () => {
+  const commaProse = extractPreservationExpiries([{
+    pageNumber: 1,
+    text: '本院查封乙公司名下房产，期限至2027年5月27日。冻结甲公司存款1,000,000元至2027年5月28日。'
+  }]);
+  assert.equal(commaProse.length, 2, '逗号句式与千分位金额均须提取');
+  assert.deepEqual(commaProse.map((item) => item.eventDate), ['2027-05-27', '2027-05-28']);
+  assert.deepEqual(commaProse.map((item) => item.propertySummary).sort(), ['不动产', '银行存款']);
+});
+
+test('P0-04 表格同日同类不同账户分别保留，不按日期与“银行存款”合并', () => {
+  const text = [
+    '序号 权利人 保全财产 实施保全措施时间 保全期限 保全到期日',
+    '1',
+    '甲公司在甲银行',
+    '62220001 账户内的存款已冻结',
+    '2026年5月27日 壹年 2027年5月27日',
+    '2',
+    '甲公司在乙银行',
+    '62220002 账户内的存款已冻结',
+    '2026年5月27日 壹年 2027年5月27日'
+  ].join('\n');
+  const drafts = extractPreservationExpiries([{ pageNumber: 1, text }]);
+  assert.equal(drafts.length, 2, '同日同类不同银行账户必须各自成为候选');
+  assert.deepEqual(drafts.map((item) => item.eventDate), ['2027-05-27', '2027-05-27']);
+  assert.notEqual(drafts[0].quote, drafts[1].quote);
+});

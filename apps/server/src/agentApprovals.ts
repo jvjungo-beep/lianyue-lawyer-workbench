@@ -56,6 +56,8 @@ interface ApprovalCall {
   risk?: AgentRiskLevel;
   /** 律师在 UI 手动发起的操作（已有前端确认），不再挂 agent 审批，直接执行。 */
   userDirect?: boolean;
+  /** 仅首次建审批单前执行的前置校验；已批准回放不重复校验已消失的目标，保证幂等返回。 */
+  precheck?: () => void | Promise<void>;
 }
 
 type Executor = (args: any) => Promise<unknown> | unknown;
@@ -132,7 +134,7 @@ function approvalRequired(row: Pick<AgentApprovalRow, 'id' | 'risk'>): AgentAppr
  高危操作统一闸门：批准前只建审批单、绝不执行；批准后按同一指纹执行并记录结果。
  指纹 = sha256(tool + sessionKey + 规范化 args)，同一调用的重复发起映射到同一审批单。
  */
-export async function withAgentApproval<T>({ tool, sessionKind, sessionKey = '', args, risk, userDirect }: ApprovalCall): Promise<T> {
+export async function withAgentApproval<T>({ tool, sessionKind, sessionKey = '', args, risk, userDirect, precheck }: ApprovalCall): Promise<T> {
   // 律师本人在 UI 的直接操作由本人负责（前端已有确认），不进入 agent 审批。
   if (userDirect) return (await runExecutor(tool, args)) as T;
   const level = risk ?? classifyAgentTool(tool);
@@ -147,6 +149,8 @@ export async function withAgentApproval<T>({ tool, sessionKind, sessionKey = '',
   const db = getDb();
   const existing = db.prepare('SELECT * FROM agent_approvals WHERE fingerprint = ?').get(fingerprint) as AgentApprovalRow | undefined;
   if (!existing) {
+    // 只在首次建单前核对目标与摘要，避免伪造摘要污染审批队列；已批准回放直接返回原结果。
+    await precheck?.();
     const id = `appr_${crypto.randomUUID().slice(0, 8)}`;
     db.prepare(`INSERT INTO agent_approvals (id, fingerprint, tool, session_kind, session_key, args_json, risk, status, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`)

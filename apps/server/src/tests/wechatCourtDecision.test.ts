@@ -115,6 +115,7 @@ async function intake(options: {
     fileName: path.basename(filePath),
     from: 'wx-court-test',
     creds,
+    deferDelivery: false,
     sourceUrl: 'https://zxfw.court.gov.cn/sms',
     batchId: 'batch-test',
     trackDecision: true,
@@ -246,6 +247,7 @@ test('整批识别完成后只发一条汇总问题，并整批共享目标案�
     batchId: 'b1',
     creds,
     send: (async (args: { text: string }) => { sent.push(args.text); }) as never,
+    deliverPrompt: true,
     deps: { listCaseDirectoriesFn: () => ['法院文件'] }
   });
   assert.equal(sent.length, 1, '整批只发一条问题');
@@ -490,4 +492,43 @@ test('微信材料归档成功但处理节点写入失败时保留原待办', as
   assert.equal(result.handled, true);
   assert.equal(completed, 0);
   assert.equal(listPendingCourtIntakes('sender_failed_todo').length, 0);
+});
+
+test('P0-01/P1-1 工作台待预览批次不吞普通聊天，显式归档时从识别结果补建期限待办', async () => {
+  resetPending();
+  appendCourtIntakeBatch('u-hidden-batch', batch('b-hidden', [readyItem({
+    id: 'hidden-1',
+    fileName: 'hidden.pdf',
+    filePath: path.join(tmpRoot, 'hidden.pdf'),
+    hearing: { date: '2027-02-01', time: '09:00', place: '第一法庭', quote: '定于2027年2月1日9时开庭' }
+  })], {
+    promptDelivered: false,
+    targetCaseId: 'case-1',
+    targetCaseName: '张三诉李四'
+  }));
+  const ordinary = await handlePendingCourtIntakeReply({ text: '好的', from: 'u-hidden-batch' });
+  assert.equal(ordinary.handled, false, '未发过询问的批次不得拦截普通聊天');
+  const createdDeadlines: Array<Record<string, unknown>> = [];
+  const archived: string[] = [];
+  const explicit = await handlePendingCourtIntakeReply({
+    text: '归档',
+    from: 'u-hidden-batch',
+    deps: {
+      cases: [{ id: 'case-1', name: '张三诉李四', caseNumber: CASE_NUMBER }],
+      archiveFile: (async (input: { caseId: string; fileName?: string }) => {
+        archived.push(input.caseId);
+        return { caseId: input.caseId, relPath: `法院文件/${input.fileName}` };
+      }) as never,
+      createDeadlineFn: ((input: Record<string, unknown>) => {
+        createdDeadlines.push(input);
+        return { id: `dl_${createdDeadlines.length}` };
+      }) as never,
+      listCaseDirectoriesFn: () => ['法院文件']
+    }
+  });
+  assert.equal(explicit.handled, true);
+  assert.deepEqual(archived, ['case-1']);
+  assert.equal(createdDeadlines.length, 1, '无未立项待办时仍须从冻结识别结果补建开庭提醒');
+  assert.equal(createdDeadlines[0].eventType, '开庭');
+  assert.equal(createdDeadlines[0].eventDate, '2027-02-01');
 });

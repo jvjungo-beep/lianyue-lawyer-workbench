@@ -234,7 +234,7 @@ test('07-C 文件写入失败不建关联提醒；共享总控结果不明由调
   assert.equal(deadlineCount, 0);
   const failedRecord = getIntakeCommitOperation('op-fail-file');
   assert.ok(failedRecord, '文件写入前先登记原操作，故障后可回查');
-  assert.equal(failedRecord?.steps.find((step) => step.kind === 'file')?.state, 'unknown');
+  assert.equal(failedRecord?.steps.find((step) => step.kind === 'file')?.state, 'not_applied');
   assert.equal(failedRecord?.result, undefined);
 
   // 同操作号换目标必须拒绝，避免重试写入错误案件。
@@ -304,4 +304,75 @@ test('P0-07 定位写入结果未知只保留核对不重发；原件指纹变�
   assert.equal(tampered?.ok, false);
   assert.equal(tampered?.state, 'needs_review');
   assert.equal(tamperWriterCalls, 1, '原件指纹变化后不得再写入提醒');
+});
+
+test('P0-05/P0-07 文件步骤崩溃后可只读核验恢复并展开提醒；并发补办不跨 await 持锁', async () => {
+  const { profile } = createNewCase({ caseName: '文件恢复与并发补办合成案' });
+  seedJudgmentBundle('intake_recover_1', profile.caseId, profile.caseName);
+  const first = await commitIntakeAssignments([{
+    intakeId: 'intake_recover_1',
+    caseId: profile.caseId,
+    targetFolderPath: '04_法院程序文件/03_裁定书与判决书',
+    fileName: '合成判决书.pdf',
+    confirmHearing: true,
+    confirmPreservation: true,
+    operationId: 'op-recover-1'
+  }]);
+  assert.equal(first.results[0].ok, true, first.results[0].error);
+
+  // 模拟崩溃停在文件已入卷、提醒尚未展开的状态。
+  const record = getIntakeCommitOperation('op-recover-1')!;
+  const fileStep = record.steps.find((step) => step.stepId === 'file-1')!;
+  record.steps = [{ ...fileStep, state: 'unknown', actions: ['retry_file_verify'] }];
+  delete record.result;
+  const { saveCommitOperationRecord } = await import('../intakeEngine.js');
+  saveCommitOperationRecord(record);
+
+  const recovered = await retryIntakeCommitStep('op-recover-1', 'file-1');
+  assert.equal(recovered?.ok, true);
+  assert.equal(recovered?.state, 'committed');
+  const expanded = recovered?.steps || [];
+  assert.ok(expanded.some((step) => step.kind === 'hearing' && step.state === 'not_applied'));
+  assert.ok(expanded.some((step) => step.kind === 'preservation'));
+  assert.ok(expanded.some((step) => step.kind === 'appeal'));
+
+  // 同一操作/步骤并发补办：进程内互斥，不共用外层写事务，不会触发事务内嵌套错误。
+  const { profile: asyncProfile } = createNewCase({ caseName: '并发补办合成案' });
+  seedJudgmentBundle('intake_concurrent_1', asyncProfile.caseId, asyncProfile.caseName);
+  const { createDeadline } = await import('../workflowService.js');
+  let created = 0;
+  const asyncWriter = async (input: Parameters<typeof createDeadline>[0]) => {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    created += 1;
+    return createDeadline(input);
+  };
+  const committed = await commitIntakeAssignments([{
+    intakeId: 'intake_concurrent_1',
+    caseId: asyncProfile.caseId,
+    targetFolderPath: '04_法院程序文件/03_裁定书与判决书',
+    fileName: '合成判决书.pdf',
+    confirmHearing: true,
+    confirmPreservation: false,
+    operationId: 'op-concurrent-1'
+  }], asyncWriter);
+  const hearingStep = committed.results[0].steps?.find((step) => step.kind === 'hearing');
+  assert.equal(hearingStep?.state, 'committed');
+  const record2 = getIntakeCommitOperation('op-concurrent-1')!;
+  const hearingIndex = record2.steps.findIndex((step) => step.stepId === 'hearing-1');
+  record2.steps[hearingIndex] = { ...record2.steps[hearingIndex], state: 'not_applied', message: '模拟失败' };
+  // 删除已登记开庭提醒，模拟确实未生效。
+  const existingDeadline = record2.reminders.find((item) => item.stepId === 'hearing-1')!;
+  getDb().prepare('DELETE FROM deadlines WHERE case_id=? AND operation_id=?').run(asyncProfile.caseId, existingDeadline.operationId);
+  saveCommitOperationRecord(record2);
+  const beforeCount = created;
+  const [a, b] = await Promise.all([
+    retryIntakeCommitStep('op-concurrent-1', 'hearing-1', asyncWriter),
+    retryIntakeCommitStep('op-concurrent-1', 'hearing-1', asyncWriter)
+  ]);
+  assert.equal(a?.ok, true);
+  assert.equal(b?.ok, true);
+  assert.ok(created - beforeCount <= 2, '并发补办最多由幂等键收敛为一条提醒');
+  const rows = getDb().prepare('SELECT COUNT(*) AS n FROM deadlines WHERE case_id=? AND event_type=?')
+    .get(asyncProfile.caseId, '开庭') as { n: number };
+  assert.equal(rows.n, 1, '并发补办只产生一条开庭提醒');
 });

@@ -115,7 +115,7 @@ test('qrcode.png 用 qrcodeImgContent（liteapp 链接）生成，而不是轮�
 });
 
 test('POST /api/wechat/test 未绑定时给出明确提示', async () => {
-  const res = await app.inject({ method: 'POST', headers: { 'x-litigation-workbench': '1' }, url: '/api/wechat/test' });
+  const res = await app.inject({ method: 'POST', headers: { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' }, url: '/api/wechat/test' });
   assert.equal(res.statusCode, 200);
   assert.equal(res.json().ok, false);
   assert.match(res.json().message, /绑定/);
@@ -181,7 +181,7 @@ test('POST /api/wechat/files/:id/send 必须先预览确认，旧入口零发送
 
     // 旧入口：无计划、无确认，必须拒绝且零发送。
     const legacy = await app.inject({
-      method: 'POST', headers: { 'x-litigation-workbench': '1' },
+      method: 'POST', headers: { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' },
       url: '/api/wechat/files/route-file/send'
     });
     assert.equal(legacy.statusCode, 409);
@@ -198,7 +198,7 @@ test('POST /api/wechat/files/:id/send 必须先预览确认，旧入口零发送
     assert.equal(uploadCalls + cdnCalls + fileMessageCalls, 0, '预览不得外发');
 
     const res = await app.inject({
-      method: 'POST', headers: { 'x-litigation-workbench': '1' },
+      method: 'POST', headers: { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' },
       url: '/api/wechat/files/route-file/send',
       payload: { planId: preview.json().plan.planId, operationId: 'op-route-original', confirmed: true }
     });

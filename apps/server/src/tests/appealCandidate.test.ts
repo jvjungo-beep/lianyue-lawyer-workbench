@@ -194,6 +194,7 @@ test('微信文书识别：一审判决缺收到日时登记「待确认送达�
     fileName: '一审判决书.pdf',
     from: 'u-appeal',
     creds,
+    deferDelivery: false,
     batchId: 'batch-appeal-1',
     trackDecision: true,
     ensureProcessingTodo: true,
@@ -231,6 +232,7 @@ test('微信文书识别：一审判决缺收到日时登记「待确认送达�
     send: (async (args: { text: string }) => {
       sent.push(args.text);
     }) as never,
+    deliverPrompt: true,
     deps: { cases, listCaseDirectoriesFn: () => ['法院文件'] }
   });
   assert.match(sent[0], /待确认送达日/);
@@ -242,6 +244,7 @@ test('微信文书识别：一审判决缺收到日时登记「待确认送达�
     fileName: '二审判决书.pdf',
     from: 'u-appeal',
     creds,
+    deferDelivery: false,
     batchId: 'batch-appeal-2',
     trackDecision: true,
     ensureProcessingTodo: true,

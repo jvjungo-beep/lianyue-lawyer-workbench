@@ -73,7 +73,6 @@ import {
   changeCaseCategory,
   clearCaseFolderTag,
   previewFolderRenameForCase,
-  resolveDuplicateCaseIdentity,
   resolveIdentityConflictCopy,
   scanCasesByFolderTag
 } from '../modules/caseManagement/folderTagService.js';
@@ -127,7 +126,7 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   // 重新定位：先核对可移植标识（无标识时比对案号并要求本人指认），成功后才切换监听。
   app.post<{
     Params: { caseId: string };
-    Body: { newPath?: string; expectedKeyVersion?: number; acknowledgeManual?: boolean; reason?: string };
+    Body: { newPath?: string; expectedKeyVersion?: number; expectedRootPath?: string; acknowledgeManual?: boolean; reason?: string };
   }>('/api/cases/:caseId/relocate', async (req, reply) => {
     const newPath = req.body?.newPath?.trim();
     if (!newPath) return reply.code(400).send({ error: '请选择要重新定位到的新目录' });
@@ -135,6 +134,7 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
       const result = await relocateCaseFolder(req.params.caseId, {
         newPath,
         expectedKeyVersion: req.body?.expectedKeyVersion,
+        expectedRootPath: req.body?.expectedRootPath,
         acknowledgeManual: req.body?.acknowledgeManual === true,
         reason: req.body?.reason
       });
@@ -244,9 +244,43 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     items: listStandaloneContractReviewCases()
   }));
 
-  app.post('/api/cases/contract-review/cleanup', async (req) => {
-    const body = (req.body || {}) as { dryRun?: boolean };
-    return cleanupStandaloneContractReviewCases({ dryRun: body.dryRun === true });
+  app.post('/api/cases/contract-review/cleanup', async (req, reply) => {
+    const body = (req.body || {}) as {
+      dryRun?: boolean;
+      confirmations?: Array<{ caseId?: string; impactDigest?: string; confirmed?: boolean }>;
+    };
+    const dryRun = body.dryRun === true;
+    try {
+      if (dryRun) return await cleanupStandaloneContractReviewCases({ dryRun: true });
+      const confirmations = Array.isArray(body.confirmations) ? body.confirmations : [];
+      if (confirmations.length === 0) {
+        return reply.code(409).send({ error: '合同审查清理必须逐案查看影响清单并二次确认', code: 'DISMISS_CONFIRMATION_REQUIRED' });
+      }
+      return await withAgentApproval({
+        tool: 'cleanup_contract_review_cases',
+        sessionKind: 'mcp',
+        args: { confirmations },
+        risk: 'high',
+        userDirect: req.headers['x-litigation-direct-user'] === '1',
+        precheck: () => {
+          const byId = new Map(confirmations.map((item) => [item.caseId || '', item]));
+          for (const candidate of listStandaloneContractReviewCases()) {
+            const confirmation = byId.get(candidate.caseId);
+            if (!confirmation || confirmation.confirmed !== true || !confirmation.impactDigest) {
+              throw Object.assign(new Error('合同审查清理必须逐案查看影响清单并二次确认'), { statusCode: 409, code: 'DISMISS_CONFIRMATION_REQUIRED' });
+            }
+            if (previewCaseDismissalImpact(candidate.caseId).digest !== confirmation.impactDigest) {
+              throw Object.assign(new Error(`案件「${candidate.caseName}」影响清单已变化，请重新确认`), { statusCode: 409, code: 'DISMISS_IMPACT_CHANGED' });
+            }
+          }
+        }
+      });
+    } catch (error) {
+      if (error instanceof AgentApprovalError) throw error;
+      const status = (error as { statusCode?: number }).statusCode || 400;
+      const code = (error as { code?: string }).code;
+      return reply.code(status).send({ error: error instanceof Error ? error.message : String(error), ...(code ? { code } : {}) });
+    }
   });
 
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req, reply) => {
@@ -312,10 +346,21 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
 
   app.post<{ Params: { caseId: string }; Body: { excluded?: boolean } }>('/api/cases/:caseId/exclude', async (req, reply) => {
     try {
-      const profile = setCaseExcluded(req.params.caseId, Boolean(req.body?.excluded));
+      const result = await withAgentApproval({
+        tool: 'set_case_excluded',
+        sessionKind: 'mcp',
+        sessionKey: req.params.caseId,
+        args: { caseId: req.params.caseId, excluded: Boolean(req.body?.excluded) },
+        risk: 'high',
+        userDirect: req.headers['x-litigation-direct-user'] === '1',
+        precheck: () => {
+          if (!getCaseRow(req.params.caseId)) throw new Error('案件不存在');
+        }
+      });
       syncLedgerFiles();
-      return { profile };
+      return result;
     } catch (error) {
+      if (error instanceof AgentApprovalError) throw error;
       if (error instanceof Error && error.message === '案件不存在') return reply.code(404).send({ error: error.message });
       throw error;
     }
@@ -329,15 +374,28 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
       if (req.body?.confirmed !== true || !impactDigest) {
         return reply.code(409).send({ error: '删除案件登记需要先查看影响清单并二次确认', code: 'DISMISS_CONFIRMATION_REQUIRED' });
       }
-      // 影响清单核对在审批执行器内完成：已批准的重放直接返回原结果，不重复删除。
-      await withAgentApproval({
-        tool: 'delete_case',
-        sessionKind: 'mcp',
-        sessionKey: req.params.caseId,
-        args: { caseId: req.params.caseId, confirmed: true, impactDigest },
-        userDirect: req.headers['x-litigation-direct-user'] === '1'
-      });
-      return { ok: true };
+      // 影响清单核对：首次建单前先验真摘要；已批准的重放直接返回原结果，不重复删除。
+      try {
+        await withAgentApproval({
+          tool: 'delete_case',
+          sessionKind: 'mcp',
+          sessionKey: req.params.caseId,
+          args: { caseId: req.params.caseId, confirmed: true, impactDigest },
+          userDirect: req.headers['x-litigation-direct-user'] === '1',
+          precheck: () => {
+            const impact = previewCaseDismissalImpact(req.params.caseId);
+            if (impact.digest !== impactDigest) {
+              throw Object.assign(new Error('影响清单已变化，请重新查看并确认'), { statusCode: 409, code: 'DISMISS_IMPACT_CHANGED' });
+            }
+          }
+        });
+        return { ok: true };
+      } catch (error) {
+        if (error instanceof AgentApprovalError) throw error;
+        const status = (error as { statusCode?: number }).statusCode || 400;
+        const code = (error as { code?: string }).code;
+        return reply.code(status).send({ error: error instanceof Error ? error.message : String(error), ...(code ? { code } : {}) });
+      }
     }
   );
 
@@ -364,25 +422,27 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
         });
       }
       try {
-        const impact = previewCaseDismissalImpact(req.params.caseId);
-        if (impact.digest !== impactDigest) {
-          return reply.code(409).send({
-            error: '影响清单已变化，请重新查看并确认',
-            code: 'DISMISS_IMPACT_CHANGED'
-          });
-        }
         return await withAgentApproval({
           tool: 'dismiss_case',
           sessionKind: 'mcp',
           sessionKey: req.params.caseId,
           args: { caseId: req.params.caseId, impactDigest, confirmed: true },
-          userDirect: req.headers['x-litigation-direct-user'] === '1'
+          userDirect: req.headers['x-litigation-direct-user'] === '1',
+          precheck: () => {
+            const impact = previewCaseDismissalImpact(req.params.caseId);
+            if (impact.digest !== impactDigest) {
+              throw Object.assign(new Error('影响清单已变化，请重新查看并确认'), { statusCode: 409, code: 'DISMISS_IMPACT_CHANGED' });
+            }
+          }
         });
       } catch (error) {
+        if (error instanceof AgentApprovalError) throw error;
         if (error instanceof Error && error.message === '案件不存在') {
           return reply.code(404).send({ error: error.message });
         }
-        throw error;
+        const status = (error as { statusCode?: number }).statusCode || 400;
+        const code = (error as { code?: string }).code;
+        return reply.code(status).send({ error: error instanceof Error ? error.message : String(error), ...(code ? { code } : {}) });
       }
     }
   );
@@ -395,8 +455,16 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
       return reply.code(409).send({ error: '恢复登记需要本人二次确认', code: 'CONFIRMATION_REQUIRED' });
     }
     try {
-      return restoreDismissal(req.body.id, { addFolderTag: req.body.addFolderTag === true });
+      return await withAgentApproval({
+        tool: 'restore_case_dismissal',
+        sessionKind: 'mcp',
+        sessionKey: req.body.id,
+        args: { id: req.body.id, addFolderTag: req.body.addFolderTag === true, confirmed: true },
+        risk: 'high',
+        userDirect: req.headers['x-litigation-direct-user'] === '1'
+      });
     } catch (error) {
+      if (error instanceof AgentApprovalError) throw error;
       return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
     }
   });
@@ -460,21 +528,46 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   });
 
   app.post<{
-    Body: { caseId?: string; targetPath?: string; resolution?: 'reissue_new' | 'relocate_existing'; confirmed?: boolean };
+    Body: {
+      caseId?: string;
+      targetPath?: string;
+      resolution?: 'reissue_new' | 'relocate_existing';
+      confirmed?: boolean;
+      expectedKeyVersion?: number;
+      expectedRootPath?: string;
+    };
   }>('/api/cases/identity/resolve-duplicate', async (req, reply) => {
     if (!req.body?.targetPath || !req.body?.resolution) {
       return reply.code(400).send({ error: '缺少 targetPath 或 resolution' });
     }
     try {
-      const res = resolveDuplicateCaseIdentity({
-        caseId: req.body.caseId,
-        targetPath: req.body.targetPath,
-        resolution: req.body.resolution,
-        confirmed: req.body.confirmed === true
+      if (req.body.confirmed !== true) {
+        return reply.code(400).send({ error: '解决重复案件 ID 必须先经过二次确认' });
+      }
+      const res = await withAgentApproval({
+        tool: 'resolve_duplicate_case_identity',
+        sessionKind: 'mcp',
+        sessionKey: req.body.caseId || '',
+        args: {
+          caseId: req.body.caseId,
+          targetPath: req.body.targetPath,
+          resolution: req.body.resolution,
+          confirmed: true,
+          expectedKeyVersion: req.body.expectedKeyVersion,
+          expectedRootPath: req.body.expectedRootPath
+        },
+        risk: 'high',
+        userDirect: req.headers['x-litigation-direct-user'] === '1',
+        precheck: () => {
+          if (!fs.existsSync(req.body.targetPath!) || !fs.statSync(req.body.targetPath!).isDirectory()) {
+            throw Object.assign(new Error(`目标文件夹不存在：${req.body.targetPath}`), { statusCode: 404 });
+          }
+        }
       });
       syncLedgerFiles();
       return res;
     } catch (error) {
+      if (error instanceof AgentApprovalError) throw error;
       const status = (error as { statusCode?: number }).statusCode || 400;
       const code = (error as { code?: string }).code;
       return reply.code(status).send({ error: error instanceof Error ? error.message : String(error), ...(code ? { code } : {}) });
@@ -526,21 +619,22 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     const confirmations = Array.isArray(req.body?.confirmations) ? req.body.confirmations : [];
     const byId = new Map(confirmations.map((item) => [item.caseId || '', item]));
     try {
-      for (const caseId of caseIds) {
-        const confirmation = byId.get(caseId);
-        if (!confirmation || confirmation.confirmed !== true || !confirmation.impactDigest) {
-          return reply.code(409).send({ error: '批量移出必须逐案查看影响清单并二次确认', code: 'DISMISS_CONFIRMATION_REQUIRED' });
-        }
-        const impact = previewCaseDismissalImpact(caseId);
-        if (impact.digest !== confirmation.impactDigest) {
-          return reply.code(409).send({ error: '影响清单已变化，请重新查看并确认', code: 'DISMISS_IMPACT_CHANGED' });
-        }
-      }
       return await withAgentApproval({
         tool: 'bulk_dismiss_cases',
         sessionKind: 'mcp',
         args: { caseIds, confirmations },
-        userDirect: req.headers['x-litigation-direct-user'] === '1'
+        userDirect: req.headers['x-litigation-direct-user'] === '1',
+        precheck: () => {
+          for (const caseId of caseIds) {
+            const confirmation = byId.get(caseId);
+            if (!confirmation || confirmation.confirmed !== true || !confirmation.impactDigest) {
+              throw Object.assign(new Error('批量移出必须逐案查看影响清单并二次确认'), { statusCode: 409, code: 'DISMISS_CONFIRMATION_REQUIRED' });
+            }
+            if (previewCaseDismissalImpact(caseId).digest !== confirmation.impactDigest) {
+              throw Object.assign(new Error('影响清单已变化，请重新查看并确认'), { statusCode: 409, code: 'DISMISS_IMPACT_CHANGED' });
+            }
+          }
+        }
       });
     } catch (error) {
       if (error instanceof AgentApprovalError) throw error;
@@ -554,8 +648,16 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
       return reply.code(409).send({ error: '解除排除需要本人二次确认', code: 'CONFIRMATION_REQUIRED' });
     }
     try {
-      return { ok: true, removed: removeDismissal(req.body.id) };
+      return await withAgentApproval({
+        tool: 'remove_case_dismissal',
+        sessionKind: 'mcp',
+        sessionKey: req.body.id,
+        args: { id: req.body.id, confirmed: true },
+        risk: 'high',
+        userDirect: req.headers['x-litigation-direct-user'] === '1'
+      });
     } catch (error) {
+      if (error instanceof AgentApprovalError) throw error;
       return reply.code(404).send({ error: error instanceof Error ? error.message : String(error) });
     }
   });

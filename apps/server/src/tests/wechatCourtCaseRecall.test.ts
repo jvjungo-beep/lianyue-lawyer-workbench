@@ -159,6 +159,7 @@ test('整批汇总输出编号候选建议，用户回复「1」即可一步归�
     send: (async (args: { text: string }) => {
       sent.push(args.text);
     }) as never,
+    deliverPrompt: true,
     deps: { cases: REALISTIC_CASES }
   });
   assert.equal(sent.length, 1);
@@ -311,6 +312,7 @@ test('同批两份同案号传票（含空白差异）共用批次级 operationI
     fileName: '传票（梁建忠）.pdf',
     from: 'u-dedupe',
     creds,
+    deferDelivery: false,
     sourceUrl: 'https://zxfw.court.gov.cn/sms',
     batchId: 'batch-dedupe-83',
     trackDecision: true,
@@ -325,6 +327,7 @@ test('同批两份同案号传票（含空白差异）共用批次级 operationI
     fileName: '传票（深圳市恒丰润房地产开发有限公司）.pdf',
     from: 'u-dedupe',
     creds,
+    deferDelivery: false,
     sourceUrl: 'https://zxfw.court.gov.cn/sms',
     batchId: 'batch-dedupe-83',
     trackDecision: true,

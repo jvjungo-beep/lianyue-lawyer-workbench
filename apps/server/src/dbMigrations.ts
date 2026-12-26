@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
+import { assertSafeLocalSqliteRoot } from './nutstoreGuard.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATION_FILE_PATTERN = /^(\d{4})_([a-z0-9_]+)\.sql$/;
@@ -128,7 +129,9 @@ function createPreMigrationBackup(db: DatabaseSync, dbPath: string, customBackup
   const backupDir = customBackupDir
     ? path.resolve(customBackupDir)
     : path.join(path.dirname(path.resolve(dbPath)), '_同步记录', 'db-backups');
-  fs.mkdirSync(backupDir, { recursive: true });
+  // 备份文件含全部业务数据，必须与主库同级隔离在非同步本机目录。
+  assertSafeLocalSqliteRoot(backupDir);
+  fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const backupPath = path.join(backupDir, `pre-migration-${stamp}-${crypto.randomUUID().slice(0, 8)}.db`);
   if (fs.existsSync(backupPath)) {
@@ -137,6 +140,7 @@ function createPreMigrationBackup(db: DatabaseSync, dbPath: string, customBackup
   // 先刷平 WAL，再通过 VACUUM INTO 生成一致性独立备份文件
   db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
   db.prepare('VACUUM INTO ?').run(backupPath);
+  try { fs.chmodSync(backupPath, 0o600); } catch { /* 某些文件系统不支持 chmod */ }
   return backupPath;
 }
 

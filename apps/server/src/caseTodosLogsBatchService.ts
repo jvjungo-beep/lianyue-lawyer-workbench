@@ -250,7 +250,7 @@ export function applyCaseTodosLogsBatch(
             op.date || '',
             (op.content ?? formatDeadlineAsLogContent(current)).trim(),
             String(op.completeDeadline !== false),
-            op.expectedUpdatedAt || current.updatedAt,
+            op.expectedUpdatedAt || '',
             op.intent || 'default'
           ].join('|'));
           const converted = convertDeadlineToLogInTx(db, caseId, op.deadlineId, {
@@ -258,7 +258,7 @@ export function applyCaseTodosLogsBatch(
             content: op.content,
             authorId,
             completeDeadline: op.completeDeadline,
-            expectedUpdatedAt: op.expectedUpdatedAt || current.updatedAt,
+            expectedUpdatedAt: op.expectedUpdatedAt,
             operationId,
             intent: op.intent
           });

@@ -182,7 +182,8 @@ async function loadProjections(
       entry.payload = {
         logId: row.object_id,
         logDate: row.payload.logDate,
-        content: row.payload.content
+        content: row.payload.content,
+        clientVisible: row.payload.clientVisible !== false
       };
     } else if (purpose === 'log_backup' && row.object_type === 'work_log') {
       const versions = await client.query<{ revision: string; eventId: string }>(`

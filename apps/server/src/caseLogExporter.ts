@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { unzipSync } from 'fflate';
 import {
   AlignmentType,
   BorderStyle,
@@ -188,6 +189,42 @@ function safeName(value: string): string {
   return value.replace(/[\\/:*?"<>|]/g, '_').trim().slice(0, 60) || '案件';
 }
 
+function verifyDocxBuffer(buffer: Buffer, caseName: string): void {
+  let files: Record<string, Uint8Array>;
+  try {
+    files = unzipSync(new Uint8Array(buffer));
+  } catch (error) {
+    throw new Error(`Word 回读校验失败：不是有效的 DOCX/ZIP（${error instanceof Error ? error.message : String(error)}）`);
+  }
+  const doc = files['word/document.xml'];
+  if (!doc || doc.length < 100) throw new Error('Word 回读校验失败：缺少 word/document.xml');
+  const xml = Buffer.from(doc).toString('utf8');
+  const escapedName = caseName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  if (!xml.includes('<w:document') || !xml.includes('</w:body>') || !xml.includes(escapedName)) {
+    throw new Error('Word 回读校验失败：document.xml 结构或案名内容不完整');
+  }
+}
+
+function writeExportFileAtomic(target: string, buffer: Buffer): void {
+  const dir = path.dirname(target);
+  const temp = path.join(dir, `.${path.basename(target)}.${process.pid}.${crypto.randomUUID()}.tmp`);
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(temp, 'wx', 0o600);
+    fs.writeFileSync(fd, buffer);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(temp, target);
+  } catch (error) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+    fs.rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
 function registerExportDocument(params: {
   caseId: string;
   folderPath: string;
@@ -196,12 +233,14 @@ function registerExportDocument(params: {
   docType: string;
   summary: string;
   plainText?: string;
+  existingId?: string;
+  existingCreatedAt?: string;
 }): CaseDocument {
   const { caseId, folderPath, fileName, buffer, docType, summary, plainText } = params;
   const ext = path.extname(fileName).toLowerCase();
   const now = new Date().toISOString();
   const record: CaseDocument = {
-    id: `doc_${crypto.randomUUID().slice(0, 8)}`,
+    id: params.existingId || `doc_${crypto.randomUUID().slice(0, 8)}`,
     caseId,
     folderPath,
     fileName,
@@ -223,7 +262,7 @@ function registerExportDocument(params: {
     archiveReason: '由客户工作日志导出 Skill 生成',
     isArchived: true,
     needsReview: false,
-    createdAt: now,
+    createdAt: params.existingCreatedAt || now,
     updatedAt: now
   };
   try {
@@ -270,11 +309,27 @@ export async function exportCaseWorkLogs(params: {
   let wordCreated = false;
   try {
     let wordBuffer: Buffer;
-    if (fs.existsSync(wordPath.absPath)) wordBuffer = fs.readFileSync(wordPath.absPath);
-    else {
+    if (wordDocument) {
+      // 已有登记凭据：必须逐字节核对磁盘原件，绝不盲读被替换/损坏的同名文件。
+      if (!fs.existsSync(wordPath.absPath)) {
+        throw new CaseLogError('原 Word 文件已被移走或删除，已停止导出且不会重新生成', 409, 'WORD_CREDENTIAL_MISSING');
+      }
+      wordBuffer = fs.readFileSync(wordPath.absPath);
+      if (computeSha256(wordBuffer) !== wordDocument.sha256) {
+        throw new CaseLogError('原 Word 文件摘要已变化，已停止导出且不会覆盖', 409, 'WORD_CREDENTIAL_CHANGED');
+      }
+      verifyDocxBuffer(wordBuffer, caseName);
+    } else if (fs.existsSync(wordPath.absPath)) {
+      throw new CaseLogError('目标位置已存在同名 Word 文件但无登记凭据，拒绝盲读或覆盖；请重新生成操作号', 409, 'EXPORT_FILE_CONFLICT');
+    } else {
       wordBuffer = await buildWorkLogDocx(caseName, entries);
-      fs.writeFileSync(wordPath.absPath, wordBuffer);
+      verifyDocxBuffer(wordBuffer, caseName);
+      writeExportFileAtomic(wordPath.absPath, wordBuffer);
       wordCreated = true;
+      const readback = fs.readFileSync(wordPath.absPath);
+      if (computeSha256(readback) !== computeSha256(wordBuffer)) {
+        throw new Error('Word 写入后回读摘要不一致，已停止登记');
+      }
     }
     if (!wordDocument) {
       wordDocument = registerExportDocument({
@@ -294,23 +349,33 @@ export async function exportCaseWorkLogs(params: {
   const timelineName = `${stem}_工作时间轴.jpg`;
   const timelinePath = plannedExportPath(targetDir, timelineName, fixed);
   const timelineExists = fs.existsSync(timelinePath.absPath);
-  if (!timelineDocument || !timelineExists) {
-    let timelineCreated = false;
+  if (timelineDocument && timelineExists) {
+    const existingBuffer = fs.readFileSync(timelinePath.absPath);
+    if (computeSha256(existingBuffer) !== timelineDocument.sha256) {
+      timelineDocument = null;
+      warning = 'Word 已生成；JPG 时间轴未生成：同名时间轴文件与登记凭据不一致，未覆盖';
+    }
+  } else if (timelineExists && !timelineDocument) {
+    warning = 'Word 已生成；JPG 时间轴未生成：同名时间轴文件已存在但无登记凭据，未覆盖';
+  } else {
+    const tempPath = path.join(targetDir, `.${path.basename(timelinePath.absPath)}.${process.pid}.${crypto.randomUUID()}.tmp`);
     try {
-      if (!timelineExists) {
-        await (params.timelineRenderer || renderTimeline)({ caseName, entries, outputPath: timelinePath.absPath });
-        timelineCreated = true;
+      await (params.timelineRenderer || renderTimeline)({ caseName, entries, outputPath: tempPath });
+      const timelineBuffer = fs.readFileSync(tempPath);
+      if (timelineBuffer.length < 4 || timelineBuffer[0] !== 0xff || timelineBuffer[1] !== 0xd8) {
+        throw new Error('时间轴不是有效的 JPEG 文件');
       }
-      const timelineBuffer = fs.readFileSync(timelinePath.absPath);
-      if (timelineBuffer[0] !== 0xff || timelineBuffer[1] !== 0xd8) throw new Error('时间轴不是有效的 JPEG 文件');
-      if (!timelineDocument) timelineDocument = registerExportDocument({
+      fs.renameSync(tempPath, timelinePath.absPath);
+      timelineDocument = registerExportDocument({
         caseId, folderPath: WORK_LOG_EXPORT_FOLDER, fileName: timelinePath.fileName,
-        buffer: timelineBuffer, docType: '客户工作时间轴', summary: `包含 ${entries.length} 条业务工作记录摘要的 JPG 时间轴`
+        buffer: timelineBuffer, docType: '客户工作时间轴', summary: `包含 ${entries.length} 条业务工作记录摘要的 JPG 时间轴`,
+        ...(timelineDocument ? { existingId: timelineDocument.id, existingCreatedAt: timelineDocument.createdAt } : {})
       });
     } catch (error) {
+      fs.rmSync(tempPath, { force: true });
+      // 仅删除本次新建的文档记录；已有登记凭据保留供人工核对。
       if (timelineDocument) deleteDocumentRow(timelineDocument.id);
       timelineDocument = null;
-      if (timelineCreated) fs.rmSync(timelinePath.absPath, { force: true });
       const detail = error instanceof Error ? error.message : String(error);
       warning = `Word 已生成；JPG 时间轴未生成：${detail}`;
     }
@@ -351,25 +416,41 @@ export async function exportTimelineOnly(params: {
   const timelineName = `${stem}_工作时间轴.jpg`;
   const timelinePath = path.join(targetDir, timelineName);
   const existingTimeline = registeredExportDocument(caseId, timelineName);
-  if (existingTimeline && fs.existsSync(timelinePath)) {
+  const timelineExists = fs.existsSync(timelinePath);
+  if (existingTimeline && timelineExists) {
     const data = fs.readFileSync(timelinePath);
-    if (computeSha256(data) === existingTimeline.sha256 && data[0] === 0xff && data[1] === 0xd8) {
+    if (computeSha256(data) === existingTimeline.sha256 && data.length >= 4 && data[0] === 0xff && data[1] === 0xd8) {
       return { wordDocument: existingWordDocument, timelineDocument: existingTimeline, entryCount: entries.length, warning: null };
     }
+    // 已有登记凭据但文件损坏/摘要变化：拒绝覆盖已有文件，交人工核对或重新预览。
+    throw Object.assign(new Error('已有时间轴文件与登记凭据不一致，已停止补图且未覆盖原文件'), {
+      statusCode: 409,
+      code: 'TIMELINE_CREDENTIAL_CHANGED'
+    });
   }
+  if (!existingTimeline && timelineExists) {
+    throw Object.assign(new Error('目标位置已存在同名时间轴文件但无登记凭据，拒绝覆盖或盲读'), {
+      statusCode: 409,
+      code: 'EXPORT_FILE_CONFLICT'
+    });
+  }
+  const tempPath = path.join(targetDir, `.${path.basename(timelinePath)}.${process.pid}.${crypto.randomUUID()}.tmp`);
   try {
-    await (params.timelineRenderer || renderTimeline)({ caseName, entries, outputPath: timelinePath });
-    const timelineBuffer = fs.readFileSync(timelinePath);
+    await (params.timelineRenderer || renderTimeline)({ caseName, entries, outputPath: tempPath });
+    const timelineBuffer = fs.readFileSync(tempPath);
     if (timelineBuffer.length < 4 || timelineBuffer[0] !== 0xff || timelineBuffer[1] !== 0xd8) {
       throw new Error('时间轴不是有效的 JPEG 文件');
     }
+    // 原子替换仅发生在临时文件校验成功之后；失败绝不删除已有 JPG。
+    fs.renameSync(tempPath, timelinePath);
     const timelineDocument = registerExportDocument({
       caseId, folderPath: WORK_LOG_EXPORT_FOLDER, fileName: timelineName,
-      buffer: timelineBuffer, docType: '客户工作时间轴', summary: `包含 ${entries.length} 条业务工作记录摘要的 JPG 时间轴`
+      buffer: timelineBuffer, docType: '客户工作时间轴', summary: `包含 ${entries.length} 条业务工作记录摘要的 JPG 时间轴`,
+      ...(existingTimeline ? { existingId: existingTimeline.id, existingCreatedAt: existingTimeline.createdAt } : {})
     });
     return { wordDocument: existingWordDocument, timelineDocument, entryCount: entries.length, warning: null };
   } catch (error) {
-    fs.rmSync(timelinePath, { force: true });
+    fs.rmSync(tempPath, { force: true });
     const detail = error instanceof Error ? error.message : String(error);
     return {
       wordDocument: existingWordDocument,

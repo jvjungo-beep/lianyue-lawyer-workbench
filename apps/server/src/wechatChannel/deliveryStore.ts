@@ -8,8 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { WechatDeliveryPlan } from '@litigation/shared';
-import { wechatDataRoot } from './store.js';
-import { assertSafeLocalSqliteRoot } from '../nutstoreGuard.js';
+import { assertSafeWechatDataRoot, wechatDataRoot } from './store.js';
 
 const MAX_PLANS = 50;
 
@@ -21,6 +20,8 @@ function ledgerFile(): string {
   return path.join(wechatDataRoot(), 'wechat-deliveries.json');
 }
 
+const VALID_STATES = new Set(['previewed', 'registered', 'accepted', 'rejected', 'unknown']);
+
 function readLedger(): DeliveryLedger {
   let text: string;
   try {
@@ -30,22 +31,47 @@ function readLedger(): DeliveryLedger {
     // 台账读取异常必须 fail-closed，不能退化为空记录绕过未知结果检查。
     throw new Error('微信回发台账读取失败，已停止回发；请检查本机私有存储权限');
   }
-  const raw = JSON.parse(text) as { plans?: unknown };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error('微信回发台账内容损坏，已停止回发；请先人工核对本机台账');
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('微信回发台账结构异常，已停止回发；请先人工核对本机台账');
+  }
+  const candidate = raw as { plans?: unknown };
+  if (!candidate.plans || typeof candidate.plans !== 'object' || Array.isArray(candidate.plans)) {
+    throw new Error('微信回发台账缺少计划清单，已停止回发；请先人工核对本机台账');
+  }
   const plans: Record<string, WechatDeliveryPlan> = {};
-  if (raw.plans && typeof raw.plans === 'object' && !Array.isArray(raw.plans)) {
-    for (const [planId, plan] of Object.entries(raw.plans as Record<string, WechatDeliveryPlan>)) {
-      if (plan && typeof plan === 'object' && typeof plan.planId === 'string') plans[planId] = plan;
+  for (const [planId, value] of Object.entries(candidate.plans as Record<string, unknown>)) {
+    const plan = value as Partial<WechatDeliveryPlan> | null;
+    if (
+      !plan ||
+      typeof plan !== 'object' ||
+      Array.isArray(plan) ||
+      typeof plan.planId !== 'string' ||
+      plan.planId !== planId ||
+      typeof plan.fileId !== 'string' ||
+      (plan.kind !== 'original' && plan.kind !== 'summary') ||
+      typeof plan.fileSha256 !== 'string' ||
+      typeof plan.content !== 'string' ||
+      typeof plan.contentDigest !== 'string' ||
+      typeof plan.expiresAt !== 'string' ||
+      !VALID_STATES.has(String(plan.state))
+    ) {
+      throw new Error('微信回发台账记录结构异常，已停止回发；请先人工核对本机台账');
     }
+    plans[planId] = plan as WechatDeliveryPlan;
   }
   return { plans };
 }
 
 function writeLedger(ledger: DeliveryLedger): void {
   const root = wechatDataRoot();
+  assertSafeWechatDataRoot(root);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  let realRoot = root;
-  try { realRoot = fs.realpathSync(root); } catch { /* use resolved */ }
-  assertSafeLocalSqliteRoot(realRoot);
   const target = ledgerFile();
   const tmp = `${target}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(ledger, null, 2), { mode: 0o600 });

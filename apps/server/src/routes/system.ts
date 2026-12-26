@@ -677,5 +677,8 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   app.get<{ Querystring: { caseId?: string; limit?: string } }>('/api/tasks', async (req) => ({
     tasks: listTasks(req.query.caseId, Number(req.query.limit || 100))
   }));
+  app.get<{ Params: { operationId: string } }>('/api/tasks/by-operation/:operationId', async (req) => ({
+    task: findTaskRunByOperationId(req.params.operationId) || null
+  }));
 
 }

@@ -205,9 +205,12 @@ if (process.env.LITIGATION_MCP_READ_ONLY !== '1') {
 
   const previewClientWorkLogs = async (caseId?: string) => {
     const cid = resolveCaseId(caseId);
-    // 与当前协作模式一致：中央模式必须走 team 快照，不能固定降级为 private。
-    const status = await callLocalApi('/api/team-collab/status').catch(() => null) as { mode?: string } | null;
-    const scope = status?.mode === 'remote' ? 'team' : 'private';
+    // 与当前协作模式一致；状态查询失败必须中止，绝不静默降级为 private。
+    const status = await callLocalApi('/api/team-collab/status') as { mode?: string } | null;
+    if (!status || (status.mode !== 'remote' && status.mode !== 'local')) {
+      throw new Error('无法确认当前协作模式（本机/团队），已停止客户版预览；请先在设置中检查协作状态');
+    }
+    const scope = status.mode === 'remote' ? 'team' : 'private';
     const data = await callLocalApi('/api/team-collab/log-export-preview', {
       method: 'POST',
       body: JSON.stringify({

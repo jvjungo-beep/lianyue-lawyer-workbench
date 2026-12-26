@@ -31,6 +31,8 @@ export async function createRemoteCaseLog(
     sourceDeadlineId?: string | null; logId?: string;
     /** default=默认转换（同源同作者只一次）；new=明确另记一条（按操作号独立）。 */
     intent?: 'default' | 'new';
+    /** 内部记录不可对客：随中央日志保存，客户版导出时过滤。 */
+    clientVisible?: boolean;
   }
 ): Promise<CaseLogEntry> {
   const db = getDb();
@@ -50,6 +52,7 @@ export async function createRemoteCaseLog(
     portableCaseId: portableCase(caseId),
     logDate: input.date,
     content: input.content,
+    ...(input.clientVisible === false ? { clientVisible: false } : {}),
     ...(input.sourceDeadlineId ? {
       sourceReference: digestCollabContent({
         portableCaseId: portableCase(caseId),
@@ -69,6 +72,7 @@ export async function createRemoteCaseLog(
     id: logId, caseId, caseName: local.profile.caseName, date: input.date, content: input.content,
     source: 'manual', ...(input.sourceDeadlineId ? { sourceDeadlineId: input.sourceDeadlineId } : {}),
     authorId: input.authorId ?? null, authorName: null, createdAt: receipt.committedAt,
+    ...(input.clientVisible === false ? { clientVisible: false } : {}),
     revision: receipt.revision || 1, lastSeq: receipt.lastSeq, teamReadOnly: true
   };
 }

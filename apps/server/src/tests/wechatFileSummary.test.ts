@@ -59,7 +59,7 @@ test('下载后返回后台识别任务，不阻塞微信长轮询', async () =>
   assert.ok(result.deferredIntake);
   assert.equal(result.deferredIntake?.fileName, 'invoice.pdf');
   assert.equal(result.deferredIntake?.filePath, filePath);
-  assert.match(result.text, /正在识别文件内容/);
+  assert.match(result.text, /正在后台识别/);
 });
 
 test('确认回执与登记文件都保留摘要', () => {

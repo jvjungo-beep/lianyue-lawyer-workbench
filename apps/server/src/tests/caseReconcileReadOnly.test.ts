@@ -25,6 +25,8 @@ const {
 } = await import('../caseManager.js');
 const { previewCaseDismissalImpact } = await import('../caseDismissalService.js');
 const { registerCasesAndDashboardRoutes } = await import('../routes/casesAndDashboard.js');
+const { registerAllAgentExecutors } = await import('../agentApprovalExecutors.js');
+registerAllAgentExecutors();
 const app = Fastify();
 registerCasesAndDashboardRoutes(app);
 
@@ -333,4 +335,31 @@ test('P0-03 解除排除、移除排除记录与批量移出缺二次确认时�
   });
   assert.equal(bulkRefused.statusCode, 409);
   assert.equal(bulkRefused.json().code, 'DISMISS_CONFIRMATION_REQUIRED');
+});
+
+test('P0-02 重定位映射版本独立递增，旧窗口不能再覆盖新位置', async () => {
+  const parent = path.join(root, 'cases-version');
+  fs.mkdirSync(parent, { recursive: true });
+  const originalDir = path.join(parent, '版本原位置');
+  fs.mkdirSync(originalDir, { recursive: true });
+  const registered = registerExistingCaseFolder({ rootPath: originalDir, caseName: '版本锁合成案', businessCategory: 'civil' });
+  const caseId = registered.profile.caseId;
+  const dirB = path.join(parent, '版本新位置B');
+  const dirC = path.join(parent, '版本新位置C');
+  fs.mkdirSync(dirB, { recursive: true });
+  fs.mkdirSync(dirC, { recursive: true });
+  writePortableCaseMetadata(dirB, registered.profile as never);
+  writePortableCaseMetadata(dirC, registered.profile as never);
+
+  const first = await relocateCaseFolder(caseId, { newPath: dirB, expectedKeyVersion: 1, expectedRootPath: originalDir });
+  assert.equal(first.rootPath, fs.realpathSync(dirB));
+  await assert.rejects(
+    () => relocateCaseFolder(caseId, { newPath: dirC, expectedKeyVersion: 1, expectedRootPath: originalDir }),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'MAPPING_VERSION_CHANGED'
+  );
+  assert.equal(getCaseRow(caseId)?.rootPath, fs.realpathSync(dirB), '旧窗口不得覆盖新位置');
+  const second = await relocateCaseFolder(caseId, { newPath: dirC, expectedKeyVersion: 2, expectedRootPath: dirB });
+  assert.equal(second.rootPath, fs.realpathSync(dirC));
+  const reconciled = await reconcileCaseFolders();
+  assert.equal(reconciled.items.find((item) => item.caseId === caseId)?.mappingVersion, 3);
 });

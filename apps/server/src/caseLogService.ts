@@ -581,6 +581,11 @@ export function convertDeadlineToLogInTx(
     : undefined;
 
   if (!log) {
+    // 乐观锁：原号回放与同一次默认转换的幂等复用之后，任何新写入前统一校验所见版本
+    //（仅记日志、原待办已非 pending 等路径也不得忽略过期版本）。
+    if (expectedUpdatedAt !== target.updatedAt) {
+      throw new CaseLogError('待办事项已在其他窗口更新，请重新核对后再记日志', 409, 'TO_LOG_VERSION_CHANGED');
+    }
     log = addCaseLogInTx(db, caseId, {
       date,
       content,

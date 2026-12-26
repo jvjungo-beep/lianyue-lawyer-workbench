@@ -29,6 +29,7 @@ import {
 } from './caseIdentity.js';
 import {
   ensureCaseIdentityMarker,
+  findCaseIdentityConflictCopies,
   readCaseIdentityMarker
 } from './caseIdentityMarker.js';
 import {
@@ -38,11 +39,14 @@ import {
   legacyProfilePath,
   mergePortableProfile,
   portableIdFromProfile,
+  portableMetadataFileState,
   portableMetadataPath,
   readPortableCaseMetadata,
   writeLegacyCaseProfileFile,
   writePortableCaseMetadata
 } from './casePortableMetadata.js';
+import { isCaseUnderExcludedSyncRoot } from './excludedSyncRoots.js';
+import { canonicalPathForGuard, isIgnoredSyncNoiseFile, listKnownNutstoreRootsForProtection } from './nutstoreGuard.js';
 import {
   deleteCaseDismissal,
   deleteCaseRow,
@@ -1088,6 +1092,16 @@ function findPortableCandidates(parentDir: string, portableId: string): CaseReco
   return found;
 }
 
+function rootsOverlap(first: string, second: string): boolean {
+  const norm = (value: string) => canonicalPathForGuard(value);
+  const a = norm(first);
+  const b = norm(second);
+  const fold = (value: string) => process.platform === 'darwin' || process.platform === 'win32' ? value.toLowerCase() : value;
+  const left = fold(a);
+  const right = fold(b);
+  return left === right || left.startsWith(`${right}${path.sep}`) || right.startsWith(`${left}${path.sep}`);
+}
+
 /** 检查现有目录的身份证据：标识文件非法/冲突、或目录标识与登记不一致时不得判为正常。 */
 function describeDirectoryIdentityIssue(
   caseId: string,
@@ -1097,6 +1111,11 @@ function describeDirectoryIdentityIssue(
 ): string | null {
   const marker = readCaseIdentityMarker(rootPath);
   if (marker.state === 'invalid') return `目录内案件标识文件无法读取（${marker.error}），请人工核对`;
+  const metaState = portableMetadataFileState(rootPath);
+  if (metaState === 'invalid') return '目录内案件元数据 _案件元数据.json 无法读取，请人工核对';
+  if (findCaseIdentityConflictCopies(rootPath).length > 0) {
+    return '目录内存在案件标识冲突副本，请人工核对后再继续';
+  }
   const markerId = marker.state === 'ok' ? marker.marker.portableCaseId : null;
   let diskId: string | null = null;
   try {
@@ -1110,6 +1129,16 @@ function describeDirectoryIdentityIssue(
   const locatedId = markerId || diskId;
   if (expectedPortableId && locatedId && locatedId !== expectedPortableId) {
     return `目录内案件身份（${locatedId}）与本案登记（${expectedPortableId}）不一致，可能已被其他案件占用`;
+  }
+  if (expectedPortableId && !locatedId) {
+    try {
+      const names = fs.readdirSync(rootPath).filter((name) => !isIgnoredSyncNoiseFile(name));
+      if (names.length === 0) {
+        return '已绑定案件的原登记目录当前为空，且找不到本案标识；可能已被替换，请人工定位原目录';
+      }
+    } catch {
+      return '登记目录不可读，请人工核对';
+    }
   }
   return null;
 }
@@ -1128,10 +1157,10 @@ export async function reconcileCaseFolders(): Promise<CaseReconcileResult> {
     const resolved = path.resolve(item.rootPath);
     const lastKnown = { fileCount: item.fileCount, updatedAt: item.updatedAt };
     const portableId = getPortableId(item.id) || undefined;
-    const cacheRow = getDb()
-      .prepare('SELECT key_version FROM case_folder_identity_cache WHERE local_case_id = ?')
-      .get(item.id) as { key_version: number } | undefined;
-    const mappingVersion = cacheRow ? Number(cacheRow.key_version) : 1;
+    const mappingRow = getDb()
+      .prepare('SELECT COALESCE(mapping_version, 1) AS mapping_version FROM cases WHERE id = ?')
+      .get(item.id) as { mapping_version: number } | undefined;
+    const mappingVersion = mappingRow ? Number(mappingRow.mapping_version) : 1;
     const base = { caseId: item.id, name: item.name, rootPath: item.rootPath, portableId, mappingVersion, lastKnown };
 
     const mountRoot = mountRootFor(resolved);
@@ -1161,6 +1190,7 @@ export async function reconcileCaseFolders(): Promise<CaseReconcileResult> {
 
     let rootStat: fs.Stats | null = null;
     try {
+      // 先用 statSync 读取目标（保留既有 IO/权限降级语义），再单独识别目录本身是否软链。
       rootStat = fs.statSync(resolved);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -1175,7 +1205,21 @@ export async function reconcileCaseFolders(): Promise<CaseReconcileResult> {
       }
     }
     if (rootStat) {
-      if (rootStat.isDirectory()) {
+      const overlapping = all.filter((other) => other.id !== item.id && rootsOverlap(resolved, other.rootPath));
+      let isSymlink = false;
+      try { isSymlink = fs.lstatSync(resolved).isSymbolicLink(); } catch { isSymlink = false; }
+      if (isSymlink) {
+        items.push({ ...base, status: 'needs_manual_locate', reason: '登记路径是符号链接，需人工核对真实目录后再继续', candidates: [] });
+      } else if (!rootStat.isDirectory()) {
+        items.push({ ...base, status: 'needs_manual_locate', reason: '登记路径不是目录，请人工定位', candidates: [] });
+      } else if (overlapping.length > 0) {
+        items.push({
+          ...base,
+          status: 'needs_manual_locate',
+          reason: `本机登记中存在一址多案或目录嵌套（与「${overlapping.map((other) => other.name).join('」「')}」重叠），请人工核对`,
+          candidates: []
+        });
+      } else {
         // 目录存在也必须校验身份：可能原案目录已移走，而被别的案件/其他目录占用。
         const identityIssue = describeDirectoryIdentityIssue(item.id, resolved, item.caseNumber || '', portableId);
         if (identityIssue) {
@@ -1183,8 +1227,6 @@ export async function reconcileCaseFolders(): Promise<CaseReconcileResult> {
         } else {
           items.push({ ...base, status: 'ok', reason: '目录正常', candidates: [] });
         }
-      } else {
-        items.push({ ...base, status: 'needs_manual_locate', reason: '登记路径不是目录，请人工定位', candidates: [] });
       }
       continue;
     }
@@ -1242,8 +1284,10 @@ export async function reconcileCaseFolders(): Promise<CaseReconcileResult> {
 
 export interface RelocateCaseFolderInput {
   newPath: string;
-  /** 期望的映射版本；与本机缓存不一致即停止。 */
+  /** 期望的映射版本；与本机不一致即停止。 */
   expectedKeyVersion?: number;
+  /** 预览时所见原路径；提交时若已变化即停止，防止旧窗口覆盖新位置。 */
+  expectedRootPath?: string;
   /** 无标识或标识无法核对时，必须由本人明确指认。 */
   acknowledgeManual?: boolean;
   reason?: string;
@@ -1276,21 +1320,54 @@ export async function relocateCaseFolder(
   }
   const row = getCaseRow(caseId);
   if (!row) throw Object.assign(new Error('案件不存在'), { statusCode: 404 });
+  if (input.expectedRootPath !== undefined && path.resolve(input.expectedRootPath) !== path.resolve(row.rootPath)) {
+    throw Object.assign(new Error('案件目录已在其他窗口被修改，请重新核对后再定位'), {
+      statusCode: 409,
+      code: 'MAPPING_VERSION_CHANGED'
+    });
+  }
   const target = path.resolve(input.newPath);
   let stat: fs.Stats;
   try {
-    stat = fs.statSync(target);
+    stat = fs.lstatSync(target);
   } catch {
     throw Object.assign(new Error(`新目录不存在或不可访问：${input.newPath}`), { statusCode: 400 });
   }
+  if (stat.isSymbolicLink()) {
+    throw Object.assign(new Error('新路径是符号链接，已停止重定位；请直接选择真实目录'), {
+      statusCode: 409,
+      code: 'SYMLINK_NOT_ALLOWED'
+    });
+  }
   if (!stat.isDirectory()) throw Object.assign(new Error('新路径不是目录'), { statusCode: 400 });
-  const real = fs.realpathSync(target);
+  const real = fs.realpathSync.native(target).normalize('NFC');
+  const currentReal = (() => {
+    try { return fs.realpathSync.native(row.rootPath).normalize('NFC'); } catch { return path.resolve(row.rootPath).normalize('NFC'); }
+  })();
+  if (real === currentReal) {
+    throw Object.assign(new Error('新目录与当前登记目录相同，无需重定位'), { statusCode: 400, code: 'SAME_ROOT_PATH' });
+  }
+  if (isCaseUnderExcludedSyncRoot(real)) {
+    throw Object.assign(new Error('新目录位于已排除或受保护的同步根内，已停止重定位'), {
+      statusCode: 409,
+      code: 'EXCLUDED_SYNC_ROOT'
+    });
+  }
+  const realFold = (process.platform === 'darwin' || process.platform === 'win32') ? real.toLowerCase() : real;
+  for (const protectedRoot of listKnownNutstoreRootsForProtection()) {
+    const rootFold = (process.platform === 'darwin' || process.platform === 'win32') ? protectedRoot.toLowerCase() : protectedRoot;
+    if (realFold === rootFold) {
+      throw Object.assign(new Error('不能把案件直接定位到受保护的坚果云顶层同步根本身，请选择其中的具体案件目录'), {
+        statusCode: 409,
+        code: 'PROTECTED_SYNC_ROOT'
+      });
+    }
+  }
 
-  // 一址多案：新目录不能已经是别的案件，也不能包含别的案件根。
+  // 一址多案：新目录不能已经是别的案件，也不能包含别的案件根（统一按真实路径比较）。
   for (const other of listCases()) {
     if (other.id === caseId) continue;
-    const otherRoot = path.resolve(other.rootPath);
-    if (otherRoot === real || otherRoot.startsWith(real + path.sep) || real.startsWith(otherRoot + path.sep)) {
+    if (rootsOverlap(real, other.rootPath)) {
       throw Object.assign(
         new Error(`新目录与已登记案件「${other.name}」重叠（一址多案），已停止重定位`),
         { statusCode: 409, code: 'MULTIPLE_CASES_AT_PATH' }
@@ -1343,20 +1420,24 @@ export async function relocateCaseFolder(
   if (!caseNumberMatched && existingDocs.length > 0) {
     const wanted = new Set(existingDocs.map((doc) => doc.sha256).filter(Boolean));
     const found = new Set<string>();
+    // 全局扫描预算与单文件大小上限，避免大目录/超大文件拖死重定位。
+    let remainingBudget = 600;
+    const MAX_HASH_BYTES = 30 * 1024 * 1024;
     const visit = (dir: string, depth: number): void => {
-      if (found.size >= 1 || depth > 3) return;
+      if (found.size >= 1 || depth > 4 || remainingBudget <= 0) return;
       let entries: fs.Dirent[];
       try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      let budget = 200;
       for (const entry of entries) {
-        if (found.size >= 1 || budget <= 0) break;
-        if (entry.name.startsWith('.')) continue;
+        if (found.size >= 1 || remainingBudget <= 0) break;
+        if (isIgnoredSyncNoiseFile(entry.name) || entry.isSymbolicLink()) continue;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           visit(full, depth + 1);
         } else if (entry.isFile()) {
-          budget -= 1;
+          remainingBudget -= 1;
           try {
+            const fileStat = fs.statSync(full);
+            if (!fileStat.isFile() || fileStat.size > MAX_HASH_BYTES) continue;
             const digest = computeSha256(fs.readFileSync(full));
             if (wanted.has(digest)) { found.add(digest); break; }
           } catch { /* ignore unreadable files */ }
@@ -1367,9 +1448,11 @@ export async function relocateCaseFolder(
     materialMatched = found.size > 0;
   }
   const hasIdentity = Boolean(effectiveId);
-  const needsManualAck = !hasIdentity
-    || (Boolean(caseNumber) && !caseNumberMatched && existingDocs.length > 0 && !materialMatched)
-    || (!caseNumber && existingDocs.length > 0 && !materialMatched);
+  const identityMatched = Boolean(portableId && effectiveId && effectiveId === portableId);
+  const needsManualAck = !hasIdentity || (!identityMatched && (
+    (Boolean(caseNumber) && !caseNumberMatched && existingDocs.length > 0 && !materialMatched)
+    || (!caseNumber && existingDocs.length > 0 && !materialMatched)
+  ));
   if (needsManualAck && input.acknowledgeManual !== true) {
     throw Object.assign(
       new Error(
@@ -1382,18 +1465,6 @@ export async function relocateCaseFolder(
   }
 
   const db = getDb();
-  // 直接读映射缓存表，避免与 folderTagService 形成循环依赖。
-  const cache = db
-    .prepare('SELECT key_version FROM case_folder_identity_cache WHERE local_case_id = ?')
-    .get(caseId) as { key_version: number } | undefined;
-  const currentMappingVersion = cache ? Number(cache.key_version) : 1;
-  if (input.expectedKeyVersion !== currentMappingVersion) {
-    throw Object.assign(
-      new Error(`案件映射版本已变化（期望 ${input.expectedKeyVersion}，当前 ${currentMappingVersion}），请重新核对`),
-      { statusCode: 409, code: 'MAPPING_VERSION_CHANGED' }
-    );
-  }
-
   const count = (sql: string): number => Number((db.prepare(sql).get(caseId) as { n: number } | undefined)?.n || 0);
   const preserved = {
     documents: count('SELECT COUNT(*) AS n FROM documents WHERE case_id = ?'),
@@ -1406,9 +1477,20 @@ export async function relocateCaseFolder(
   const previousRootPath = row.rootPath;
   db.exec('BEGIN IMMEDIATE');
   try {
-    // 条件更新：原路径或映射版本已经变化时整笔回滚，避免两窗口互相覆盖。
-    const changed = db.prepare('UPDATE cases SET root_path = ?, updated_at = ? WHERE id = ? AND root_path = ?')
-      .run(real, new Date().toISOString(), caseId, previousRootPath);
+    // 条件更新：映射版本独立递增，且事务内复核路径未被其他窗口改动。
+    const current = db.prepare('SELECT root_path, COALESCE(mapping_version, 1) AS mapping_version FROM cases WHERE id = ?')
+      .get(caseId) as { root_path: string; mapping_version: number } | undefined;
+    if (!current) throw Object.assign(new Error('案件不存在'), { statusCode: 404 });
+    const currentMappingVersion = Number(current.mapping_version || 1);
+    if (input.expectedKeyVersion !== currentMappingVersion) {
+      throw Object.assign(
+        new Error(`案件映射版本已变化（期望 ${input.expectedKeyVersion}，当前 ${currentMappingVersion}），请重新核对`),
+        { statusCode: 409, code: 'MAPPING_VERSION_CHANGED' }
+      );
+    }
+    const changed = db.prepare(
+      'UPDATE cases SET root_path = ?, mapping_version = COALESCE(mapping_version, 1) + 1, updated_at = ? WHERE id = ? AND root_path = ? AND COALESCE(mapping_version, 1) = ?'
+    ).run(real, new Date().toISOString(), caseId, previousRootPath, currentMappingVersion);
     if (!changed.changes) {
       throw Object.assign(new Error('案件路径已被其他窗口修改，请重新核对'), { statusCode: 409, code: 'MAPPING_VERSION_CHANGED' });
     }
@@ -1417,6 +1499,12 @@ export async function relocateCaseFolder(
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
+  }
+  try {
+    const { closeCaseRuntime } = await import('./dshBridge.js');
+    await closeCaseRuntime(caseId, '案件目录已重新定位，办案引擎将按新目录重建');
+  } catch {
+    // 运行时关闭失败不撤销已提交的重定位；监听仍按新目录重建。
   }
   resetCaseWatcher(caseId, real);
 

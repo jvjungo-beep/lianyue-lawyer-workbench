@@ -65,6 +65,7 @@ async function intake(options: {
     fileName,
     from: 'wx-document-test',
     creds,
+    deferDelivery: false,
     sourceUrl: 'https://example.invalid/doc.pdf',
     extractText: async () => ({
       text: options.text,

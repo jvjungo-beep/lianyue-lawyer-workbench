@@ -261,17 +261,20 @@ export async function finalizeCourtIntakeBatch(params: {
   }
 
   const question = lines.join('\n').slice(0, 1200);
+  // 只有明确要求才允许把识别结果或询问发给联系人；缺省不自动外发（安全默认）。
+  const deliverPrompt = params.deliverPrompt === true;
   const updated: PendingCourtIntakeBatch = {
     ...batch,
     status: 'awaiting_decision',
     targetCaseId,
     targetCaseName,
     candidateCases: candidateCases.length ? candidateCases : undefined,
-    question
+    question,
+    promptDelivered: deliverPrompt
   };
   saveBatches(params.from, activeBatches(params.from).map((item) => (item.id === batch.id ? updated : item)));
 
-  if (params.deliverPrompt === false) return;
+  if (!deliverPrompt) return;
   const send = params.send || sendText;
   try {
     await send({
@@ -532,6 +535,61 @@ function targetFolderFor(
   return resolveSuggestedFolder(standard, item.docType || '法院文书', item.fileName, dirs);
 }
 
+/** 后台识别阶段不写业务待办；真正归档/暂存时按已冻结的识别结果补建庭期、保全与上诉提醒。 */
+function createTodosFromTrackedItem(
+  item: PendingCourtIntakeItem,
+  caseId: string,
+  caseName: string,
+  deps: CourtDecisionDeps,
+  batchId?: string
+): void {
+  const create = deps.createDeadlineFn || createDeadline;
+  const normalizedCaseKey = item.caseNumber ? normalizeCaseNumber(item.caseNumber) : '';
+  const dedupeKey = batchId
+    ? `wechat-batch:${batchId}:${normalizedCaseKey || item.docType || '法院文书'}`
+    : item.standaloneSourceId || `wechat-court:${item.id}`;
+  const safeCreate = (input: Parameters<typeof createDeadline>[0]) => {
+    try {
+      create(input);
+    } catch {
+      // 单项提醒写入失败不阻断其余已识别提醒；原件已入卷，可在工作台核对补齐。
+    }
+  };
+  if (item.hearing?.date) {
+    safeCreate({
+      caseId,
+      eventType: '开庭',
+      title: `开庭：${caseName}`,
+      eventDate: item.hearing.date,
+      eventTime: item.hearing.time || undefined,
+      place: item.hearing.place || undefined,
+      notes: `微信法院短信归档转入：${item.fileName}${item.hearing.quote ? `；原文：${item.hearing.quote}` : ''}`,
+      operationId: `${dedupeKey}:hearing:${item.hearing.date}:case`
+    });
+  }
+  for (const expiry of item.preservationExpiries || []) {
+    safeCreate({
+      caseId,
+      eventType: '保全到期',
+      title: `保全到期：${caseName}`,
+      eventDate: expiry.eventDate,
+      notes: `微信法院短信归档转入：${item.fileName}${expiry.quote ? `；原文：${expiry.quote}` : ''}`,
+      propertySummary: expiry.propertySummary,
+      operationId: `${dedupeKey}:preservation:${expiry.eventDate}:case`
+    });
+  }
+  if (item.appealDeadline?.eventDate) {
+    safeCreate({
+      caseId,
+      eventType: '上诉',
+      title: item.appealDeadline.title || `一审判决上诉期届满：${caseName}`,
+      eventDate: item.appealDeadline.eventDate,
+      notes: `微信法院短信归档转入：${item.fileName}${item.appealDeadline.notes ? `；${item.appealDeadline.notes}` : ''}`,
+      operationId: `${dedupeKey}:appeal:${item.appealDeadline.eventDate}:${item.appealDeadline.receiptDateConfirmed ? 'due' : 'confirm'}:case`
+    });
+  }
+}
+
 function moveStandaloneTodosToCase(
   item: PendingCourtIntakeItem,
   caseId: string,
@@ -539,7 +597,10 @@ function moveStandaloneTodosToCase(
   deps: CourtDecisionDeps,
   batchId?: string
 ): void {
-  if (!item.standaloneSourceId) return;
+  if (!item.standaloneSourceId) {
+    createTodosFromTrackedItem(item, caseId, caseName, deps, batchId);
+    return;
+  }
   const create = deps.createDeadlineFn || createDeadline;
   const completeStandalone = deps.completeStandaloneFn || completeStandaloneTodosBySourceIntakeId;
   const normalizedCaseKey = item.caseNumber ? normalizeCaseNumber(item.caseNumber) : '';
@@ -773,7 +834,13 @@ export async function handlePendingCourtIntakeReply(params: {
   deps?: CourtDecisionDeps;
 }): Promise<{ handled: boolean; text?: string }> {
   const deps = params.deps || {};
-  const batches = activeBatches(params.from);
+  const allBatches = activeBatches(params.from);
+  // 只自动拦截确实问过联系人的批次；未发询问的工作台待预览批次不得吞掉普通聊天，
+  // 但允许用户明确说出「归档/暂未归档/归档到某案」时主动触发归档。
+  let batches = allBatches.filter((batch) => batch.promptDelivered !== false);
+  if (!batches.length && /^(?:归档|暂未归档|放到暂未归档|取消归档|归档到.+|请归档|确认归档)/.test(params.text.trim())) {
+    batches = allBatches.filter((batch) => batch.promptDelivered === false);
+  }
   if (!batches.length) return { handled: false };
 
   // 只处理最新的一批：若最新批次仍在识别，先让用户等它，避免把回复误用到

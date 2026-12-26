@@ -26,6 +26,7 @@ import {
   type UpdatesResult
 } from './ilinkClient.js';
 import {
+  assertSafeWechatDataRoot,
   readState,
   writeState,
   wechatDataRoot,
@@ -207,6 +208,7 @@ function readProcessedMessages(): ProcessedMessageState {
 
 function writeProcessedMessages(state: ProcessedMessageState): void {
   const root = wechatDataRoot();
+  assertSafeWechatDataRoot(root);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const target = processedMessageFile();
   const tmp = `${target}.${process.pid}.tmp`;
@@ -286,14 +288,14 @@ function appendDownloadedFile(
     sha256 = undefined;
   }
   const bindingEpoch = context.bindingEpoch ?? file.sourceBindingEpoch ?? state.credentials?.bindingEpoch;
-  const sourceMessageId = context.messageId || file.sourceMessageId;
-  const sourceContextToken = context.contextToken || file.sourceContextToken;
-  const sourceFrom = from || file.sourceFromUserId || '';
+  const sourceMessageId = (context.messageId || file.sourceMessageId || '').trim() || undefined;
+  const sourceContextToken = (context.contextToken || file.sourceContextToken || '').trim() || undefined;
+  const sourceFrom = (from || file.sourceFromUserId || '').trim();
   // 来源核实必须同时具备：原消息 ID、原会话凭据、绑定代次、文件指纹，且不疑似群聊。
   const currentEpoch = state.credentials?.bindingEpoch;
   const sourceStatus: WechatDeliverySourceStatus = !sourceFrom
     ? 'unverified'
-    : !sha256 || bindingEpoch === undefined || !sourceMessageId || !sourceContextToken
+    : !sha256 || !Number.isInteger(bindingEpoch) || !sourceMessageId || !sourceContextToken
       ? 'unverified'
       : bindingEpoch !== currentEpoch
         ? 'rebinding'
@@ -489,14 +491,17 @@ export async function handleWechatIncomingMessage(
     clientId: message.client_id,
     createTimeMs: message.create_time_ms
   };
+  const state = readState();
+  // 在收到消息的瞬间冻结绑定代次，后续下载耗时期间即使换绑也按接收时的代次判定来源。
+  const epochAtReceive = creds.bindingEpoch ?? state.credentials?.bindingEpoch;
   const sourceContext = {
     messageId: message.message_id !== undefined ? String(message.message_id) : message.client_id,
-    contextToken: message.context_token
+    contextToken: message.context_token,
+    bindingEpoch: epochAtReceive
   };
   const key = dependencies.operationKey || wechatTodoOperationId(text, { fromUserId: from }, messageContext);
   recordReceivedMessage(message, key, text);
   persistWechatConversation(() => setWechatConversationStatus(`in:${key}`, 'processing'));
-  const state = readState();
   state.lastFromUserId = from;
   writeState(state);
 
@@ -602,7 +607,7 @@ export async function handleWechatIncomingMessage(
         if (result.caseId) {
           const found = activeCases.find((item) => item.id === result.caseId);
           if (found) rememberWechatFocusedCase(from, found.id, found.name);
-        } else if (listPendingCourtIntakes(from).some((batch) => batch.status === 'awaiting_decision') && result.text) {
+        } else if (listPendingCourtIntakes(from).some((batch) => batch.status === 'awaiting_decision' && batch.promptDelivered !== false) && result.text) {
           const byId = activeCases.filter((item) => result.text.includes(item.id));
           if (byId.length === 1) {
             rememberWechatFocusedCase(from, byId[0].id, byId[0].name);
@@ -616,7 +621,6 @@ export async function handleWechatIncomingMessage(
       }
       if (result.pendingArchive || result.pendingArchiveBatch?.length || result.downloadedFile || result.downloadedFiles?.length) {
         const next = readState();
-        const epochAtReceive = next.credentials?.bindingEpoch;
         const stampPending = <T extends { sourceMessageId?: string; sourceContextToken?: string; sourceBindingEpoch?: number; sourceFromUserId?: string }>(pending: T): T => ({
           ...pending,
           sourceMessageId: pending.sourceMessageId ?? sourceContext.messageId,
@@ -1126,14 +1130,39 @@ export async function testWechat(): Promise<{ ok: boolean; message: string }> {
   if (!state.lastFromUserId) {
     return { ok: false, message: '尚未收到过微信消息，请先在微信里给助理发一条 /help' };
   }
+  if (looksLikeGroupConversation(state.lastFromUserId)) {
+    return { ok: false, message: '最近会话可能是群聊，无法确认个人会话，已停止发送测试消息' };
+  }
+  // 只向 24 小时内真实处理过的最近发送人发测试消息，避免历史/迁移残留的 lastFromUserId 被冒用。
+  const recent = state.recentResults
+    .map((item) => item as AuditedRecentResult)
+    .reverse()
+    .find((item) => item.fromUserId === state.lastFromUserId
+      && Number.isFinite(Date.parse(item.at))
+      && Date.now() - Date.parse(item.at) <= 24 * 60 * 60 * 1000);
+  if (!recent) {
+    return { ok: false, message: '最近 24 小时没有可核实的本机对话记录，请先给微信助理发送文字消息后再测试' };
+  }
+  const creds = state.credentials;
+  if (!creds) {
+    return { ok: false, message: '微信助理尚未绑定，无法测试连通性' };
+  }
+  const verifiedSource = state.downloadedFiles
+    .slice()
+    .reverse()
+    .find((file) => file.fromUserId === state.lastFromUserId
+      && file.sourceStatus === 'verified'
+      && file.sourceBindingEpoch === creds.bindingEpoch
+      && file.sourceContextToken);
   try {
     await trackedWechatSend(sendText)({
-      baseUrl: state.credentials.baseUrl,
-      botToken: state.credentials.botToken,
+      baseUrl: creds.baseUrl,
+      botToken: creds.botToken,
       to: state.lastFromUserId,
+      contextToken: verifiedSource?.sourceContextToken,
       text: '微信助理连通性测试：这条消息来自本机工作台。'
     });
-    return { ok: true, message: '已向最近一次会话发送测试消息' };
+    return { ok: true, message: '已向最近一次可核实会话发送测试消息' };
   } catch (err) {
     return { ok: false, message: err instanceof Error ? err.message : String(err) };
   }

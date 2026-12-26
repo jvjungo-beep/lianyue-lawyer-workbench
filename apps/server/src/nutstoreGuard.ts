@@ -67,24 +67,67 @@ export function isIgnoredSyncNoiseFile(name: string): boolean {
   return false;
 }
 
+function caseFold(value: string): string {
+  return process.platform === 'darwin' || process.platform === 'win32' ? value.toLowerCase() : value;
+}
+
+/**
+ * 解析真实路径：对尚不存在的目标，向上找到最近存在的祖先做 native realpath，
+ * 再拼回剩余相对段并统一 NFC。避免“先 mkdir 后校验”以及软链/大小写绕过。
+ */
+export function canonicalPathForGuard(targetPath: string): string {
+  const absolute = path.resolve(targetPath);
+  let current = absolute;
+  const tail: string[] = [];
+  while (true) {
+    try {
+      const real = fs.realpathSync.native(current);
+      return path.join(real, ...tail).normalize('NFC');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        // 无权限等异常时保留已解析部分，避免误放行。
+        return absolute.normalize('NFC');
+      }
+      const parent = path.dirname(current);
+      if (parent === current) return absolute.normalize('NFC');
+      tail.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 function pathWithinRoot(targetNfc: string, rootNfc: string): boolean {
   if (!rootNfc) return false;
-  const prefix = rootNfc.endsWith(path.sep) ? rootNfc : `${rootNfc}${path.sep}`;
-  return targetNfc === rootNfc || targetNfc.startsWith(prefix);
+  const target = caseFold(targetNfc);
+  const root = caseFold(rootNfc);
+  const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+  return target === root || target.startsWith(prefix);
 }
 
 function knownNutstoreRoots(options?: NutstoreCheckOptions): string[] {
   if (options?.roots) {
-    return options.roots.filter(Boolean).map((root) => normalizeSyncPathNFC(root));
+    return Array.from(new Set(options.roots.filter(Boolean).flatMap((root) => {
+      const normalized = normalizeSyncPathNFC(root);
+      return [normalized, canonicalPathForGuard(root)];
+    })));
   }
   try {
     const discovered = discoverNutstoreSyncRoots();
-    return discovered.roots
+    return Array.from(new Set(discovered.roots
       .filter((item) => item.kind === 'nutstore')
-      .map((item) => normalizeSyncPathNFC(item.path));
+      .flatMap((item) => {
+        const normalized = normalizeSyncPathNFC(item.path);
+        return [normalized, canonicalPathForGuard(item.path)];
+      })));
   } catch {
     return [];
   }
+}
+
+/** 供案件重定位等模块判断是否试图把案件放到顶层同步根本身。 */
+export function listKnownNutstoreRootsForProtection(options?: NutstoreCheckOptions): string[] {
+  return knownNutstoreRoots(options);
 }
 
 /**
@@ -97,8 +140,9 @@ export function isInsideNutstoreSyncRoot(
   options?: NutstoreCheckOptions
 ): NutstoreCheckResult {
   const normalized = normalizeSyncPathNFC(targetPath);
+  const canonical = canonicalPathForGuard(targetPath);
   for (const root of knownNutstoreRoots(options)) {
-    if (pathWithinRoot(normalized, root)) {
+    if (pathWithinRoot(normalized, root) || pathWithinRoot(canonical, root)) {
       return { inside: true, matchedRoot: root };
     }
   }

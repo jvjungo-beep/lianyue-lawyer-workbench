@@ -8,7 +8,7 @@ const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-contract-review-'
 process.env.CASE_STORAGE_ROOT = storage;
 const { closeAllCaseWatchers, createNewCase } = await import('../caseManager.js');
 const { closeDb, listCases } = await import('../db.js');
-const { listCaseDismissals } = await import('../caseDismissalService.js');
+const { listCaseDismissals, previewCaseDismissalImpact } = await import('../caseDismissalService.js');
 const { cleanupStandaloneContractReviewCases, listStandaloneContractReviewCases } = await import('../contractReviewCleanup.js');
 
 const createdFolders: string[] = [];
@@ -40,7 +40,8 @@ test('合同审查/修改案件可检查并移出，常年顾问容器与合同�
   assert.equal(dryRun.dismissed.length, 0);
   assert.equal(listCases().length, 4, 'dryRun 不得删除登记');
 
-  const applied = await cleanupStandaloneContractReviewCases({ dryRun: false });
+  const confirmations = candidates.map((item) => ({ caseId: item.caseId, impactDigest: previewCaseDismissalImpact(item.caseId).digest, confirmed: true as const }));
+  const applied = await cleanupStandaloneContractReviewCases({ dryRun: false, confirmations });
   assert.equal(applied.dismissed.length, 2);
   assert.equal(applied.failed.length, 0);
   assert.equal(listCases().length, 2);

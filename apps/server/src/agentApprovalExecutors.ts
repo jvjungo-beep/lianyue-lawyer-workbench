@@ -1,9 +1,16 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { registerAgentExecutor } from './agentApprovals.js';
-import { bulkDismissCases, dismissCase, previewCaseDismissalImpact } from './caseDismissalService.js';
+import { bulkDismissCases, dismissCase, previewCaseDismissalImpact, removeDismissal, restoreDismissal } from './caseDismissalService.js';
 import { cancelDailyCaseLogItem, deleteCaseLog } from './caseLogService.js';
 import { executeDeleteCaseTodosLogs } from './caseTodosLogsBatchService.js';
-import { closeCaseWatcher, deleteDocument } from './caseManager.js';
-import { deleteCaseRow, getDb } from './db.js';
+import { closeCaseWatcher, deleteDocument, relocateCaseFolder } from './caseManager.js';
+import { setCaseExcluded } from './caseExclusion.js';
+import { cleanupStandaloneContractReviewCases } from './contractReviewCleanup.js';
+import { getPortableId } from './caseIdentity.js';
+import { readCaseIdentityMarker } from './caseIdentityMarker.js';
+import { resolveDuplicateCaseIdentity, upsertCaseIdentityCache } from './modules/caseManagement/folderTagService.js';
+import { deleteCaseRow, getCaseRow as getCaseRowForExecutor, getDb } from './db.js';
 import { prepareTeamLogsForCaseRemoval } from './modules/teamCollab/teamLogLifecycle.js';
 import { closeCaseRuntime } from './dshBridge.js';
 import { syncLedgerFiles } from './ledgerService.js';
@@ -65,6 +72,84 @@ export function registerAllAgentExecutors(): void {
     }
     syncLedgerFiles();
     return { ok: true };
+  });
+
+  registerAgentExecutor('set_case_excluded', (args: { caseId: string; excluded?: boolean }) => {
+    const profile = setCaseExcluded(args.caseId, Boolean(args.excluded));
+    syncLedgerFiles();
+    return { profile };
+  });
+
+  registerAgentExecutor('restore_case_dismissal', (args: { id: string; addFolderTag?: boolean; confirmed?: boolean }) => {
+    if (args.confirmed !== true) {
+      throw Object.assign(new Error('恢复登记需要本人二次确认'), { statusCode: 409, code: 'CONFIRMATION_REQUIRED' });
+    }
+    const result = restoreDismissal(args.id, { addFolderTag: args.addFolderTag === true });
+    syncLedgerFiles();
+    return result;
+  });
+
+  registerAgentExecutor('remove_case_dismissal', (args: { id: string; confirmed?: boolean }) => {
+    if (args.confirmed !== true) {
+      throw Object.assign(new Error('解除排除需要本人二次确认'), { statusCode: 409, code: 'CONFIRMATION_REQUIRED' });
+    }
+    return { ok: true, removed: removeDismissal(args.id) };
+  });
+
+  registerAgentExecutor('cleanup_contract_review_cases', async (args: {
+    confirmations?: Array<{ caseId?: string; impactDigest?: string; confirmed?: boolean }>;
+  }) => cleanupStandaloneContractReviewCases({ dryRun: false, confirmations: args.confirmations || [] }));
+
+  registerAgentExecutor('resolve_duplicate_case_identity', async (args: {
+    caseId?: string;
+    targetPath: string;
+    resolution: 'reissue_new' | 'relocate_existing';
+    confirmed?: boolean;
+    expectedKeyVersion?: number;
+    expectedRootPath?: string;
+  }) => {
+    if (args.confirmed !== true) {
+      throw Object.assign(new Error('解决重复案件 ID 必须先经过二次确认'), { statusCode: 400 });
+    }
+    if (args.resolution !== 'relocate_existing') {
+      return resolveDuplicateCaseIdentity({
+        caseId: args.caseId,
+        targetPath: args.targetPath,
+        resolution: 'reissue_new',
+        confirmed: true
+      });
+    }
+    if (!args.caseId) throw Object.assign(new Error('重绑现有案件时必须提供 caseId'), { statusCode: 400 });
+    const row = getCaseRowForExecutor(args.caseId);
+    if (!row) throw Object.assign(new Error('原案件不存在'), { statusCode: 404 });
+    const target = path.resolve(args.targetPath);
+    if (fs.existsSync(row.rootPath) && path.resolve(row.rootPath) !== target) {
+      throw Object.assign(new Error('原路径仍存在于磁盘，禁止在两份活目录并存时直接改绑；请先为副本重新生成独立 ID'), {
+        statusCode: 409,
+        code: 'OLD_PATH_STILL_EXISTS'
+      });
+    }
+    const current = getDb().prepare('SELECT COALESCE(mapping_version, 1) AS v FROM cases WHERE id = ?')
+      .get(args.caseId) as { v: number } | undefined;
+    const expectedKeyVersion = typeof args.expectedKeyVersion === 'number'
+      ? args.expectedKeyVersion
+      : Number(current?.v || 1);
+    const relocated = await relocateCaseFolder(args.caseId, {
+      newPath: target,
+      expectedKeyVersion,
+      ...(args.expectedRootPath ? { expectedRootPath: args.expectedRootPath } : {}),
+      acknowledgeManual: true,
+      reason: '解决重复案件标识'
+    });
+    const portableId = relocated.portableId || getPortableId(args.caseId);
+    if (!portableId) throw Object.assign(new Error('目标文件夹缺少有效身份标识'), { statusCode: 400 });
+    const marker = readCaseIdentityMarker(target);
+    upsertCaseIdentityCache(args.caseId, {
+      portableCaseId: portableId,
+      keyVersion: marker.state === 'ok' ? marker.marker.keyVersion : 1,
+      syncState: 'ok'
+    });
+    return { ok: true, resolution: 'relocate_existing', portableCaseId: portableId, rootPath: relocated.rootPath };
   });
 
   registerAgentExecutor('delete_document', (args: { docId: string }) => {

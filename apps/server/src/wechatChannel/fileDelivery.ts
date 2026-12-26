@@ -184,7 +184,7 @@ export function looksLikeGroupConversation(fromUserId: string): boolean {
 }
 
 type SourceCheck =
-  | { ok: true; to: string; bindingEpoch: number }
+  | { ok: true; to: string; bindingEpoch: number; contextToken: string; messageId: string }
   | { ok: false; code: string; message: string };
 
 /** 回发前逐项核实来源：绑定状态、来源证据、绑定代次、会话形态。 */
@@ -195,7 +195,7 @@ function verifyDeliverySource(
   if (!state.credentials) {
     return { ok: false, code: 'WECHAT_NOT_BOUND', message: '微信助理尚未绑定，已停止回发' };
   }
-  const to = file.fromUserId;
+  const to = file.fromUserId?.trim();
   if (!to || file.sourceStatus !== 'verified') {
     const reason =
       file.sourceStatus === 'legacy'
@@ -208,11 +208,14 @@ function verifyDeliverySource(
     return { ok: false, code: 'SOURCE_UNVERIFIED', message: `${reason}，已停止回发；只能在本机查看` };
   }
   // 必要来源证据缺一不可：原消息 ID、原会话凭据、绑定代次、文件指纹。
-  if (!file.sourceMessageId || !file.sourceContextToken || file.sourceBindingEpoch === undefined) {
+  const sourceMessageId = file.sourceMessageId?.trim();
+  const sourceContextToken = file.sourceContextToken?.trim();
+  const fileSha256 = file.sha256?.trim().toLowerCase();
+  if (!sourceMessageId || !sourceContextToken || !fileSha256 || !Number.isInteger(file.sourceBindingEpoch)) {
     return {
       ok: false,
       code: 'SOURCE_UNVERIFIED',
-      message: '来源证据不完整（缺少原消息、会话凭据或绑定代次），已停止回发；只能在本机查看'
+      message: '来源证据不完整（缺少原消息、会话凭据、绑定代次或文件指纹），已停止回发；只能在本机查看'
     };
   }
   if (file.sourceBindingEpoch !== state.credentials.bindingEpoch) {
@@ -229,7 +232,13 @@ function verifyDeliverySource(
       message: '无法确认原会话是个人还是群聊，已停止回发；只能在本机查看'
     };
   }
-  return { ok: true, to, bindingEpoch: state.credentials.bindingEpoch ?? 1 };
+  return {
+    ok: true,
+    to,
+    bindingEpoch: state.credentials.bindingEpoch ?? 1,
+    contextToken: sourceContextToken,
+    messageId: sourceMessageId
+  };
 }
 
 function currentFileDigest(absPath: string): string {
@@ -303,7 +312,7 @@ export async function createWechatDeliveryPreview(
   if (!state.credentials) return { ok: false, code: 'WECHAT_NOT_BOUND', message: '微信助理尚未绑定' };
 
   const digest = currentFileDigest(absPath);
-  if (file.sha256 && file.sha256 !== digest) {
+  if (!file.sha256?.trim() || file.sha256.trim().toLowerCase() !== digest.toLowerCase()) {
     return {
       ok: false,
       code: 'FILE_CHANGED',
@@ -357,9 +366,12 @@ export async function createWechatDeliveryPreview(
         message: '该文件没有本地文字层，已提交后台识别；识别完成后仍需先预览、确认才会回发'
       };
     }
-    updateFileRecord(id, (item) => ({ ...item, summary, sha256: item.sha256 || digest }));
-    // 预览展示的必须是限长后真正会发出去的文本。
-    content = applyWechatTextLimit(`【${file.fileName} 内容摘要】\n${summary}`, SUMMARY_MAX_LENGTH);
+    updateFileRecord(id, (item) => ({ ...item, summary }));
+    // 预览展示的必须是限长后真正会发出去的文本；摘要器重复带标题时不再二次包裹。
+    const summaryBody = summary.startsWith(`【${file.fileName} 内容摘要】`)
+      ? summary.slice(`【${file.fileName} 内容摘要】`.length).trim()
+      : summary;
+    content = applyWechatTextLimit(`【${file.fileName} 内容摘要】\n${summaryBody}`, SUMMARY_MAX_LENGTH);
   }
 
   const now = new Date();
@@ -423,36 +435,71 @@ export async function executeWechatDelivery(
       message: '回发需要本人确认收件人与实际内容'
     };
   }
-  const plan = getWechatDeliveryPlan(planId);
-  if (!plan || plan.fileId !== id || plan.kind !== kind) {
-    return { ok: false, state: 'blocked', code: 'PLAN_NOT_FOUND', message: '回发计划不存在或与当前文件不符，请重新预览' };
-  }
-  if (plan.operationId && plan.operationId !== operationId) {
+  // 台账的读取、冲突判定与登记必须在同一同步段内完成，避免并发双计划同时通过检查。
+  let plan: WechatDeliveryPlan | undefined;
+  try {
+    plan = getWechatDeliveryPlan(planId);
+    if (!plan || plan.fileId !== id || plan.kind !== kind) {
+      return { ok: false, state: 'blocked', code: 'PLAN_NOT_FOUND', message: '回发计划不存在或与当前文件不符，请重新预览' };
+    }
+    if (plan.operationId && plan.operationId !== operationId) {
+      return {
+        ok: false,
+        state: 'blocked',
+        code: 'OPERATION_CONFLICT',
+        message: '该计划已绑定另一个操作号，请重新预览'
+      };
+    }
+    if (plan.state === 'accepted') {
+      return {
+        ok: true,
+        state: 'accepted',
+        planId,
+        operationId,
+        receipt: plan.receipt,
+        message: '该计划此前已由通道受理，本次只核对，未重复发送'
+      };
+    }
+    if (plan.state === 'unknown' || plan.state === 'registered') {
+      return {
+        ok: false,
+        state: 'unknown',
+        planId,
+        operationId,
+        code: 'RESULT_UNKNOWN',
+        message: '上次发送结果未知，已停止自动重发；请先核对通道记录'
+      };
+    }
+    const sameOperation = findWechatDeliveryPlanByOperationId(operationId);
+    if (sameOperation && sameOperation.planId !== planId) {
+      return {
+        ok: false,
+        state: 'blocked',
+        code: 'OPERATION_CONFLICT',
+        message: '该操作号已用于另一份回发计划，请使用原计划核对或换新操作号重新预览'
+      };
+    }
+    const otherActive = listWechatDeliveryPlans().find((item) =>
+      item.planId !== planId &&
+      item.fileId === id &&
+      item.kind === kind &&
+      (item.state === 'unknown' || item.state === 'registered'));
+    if (otherActive) {
+      return {
+        ok: false,
+        state: 'unknown',
+        planId,
+        operationId,
+        code: 'DELIVERY_RESULT_UNKNOWN',
+        message: '该文件已有另一笔结果未知或正在发送的回发，请先按原操作号核对，不能换计划重发'
+      };
+    }
+  } catch (error) {
     return {
       ok: false,
       state: 'blocked',
-      code: 'OPERATION_CONFLICT',
-      message: '该计划已绑定另一个操作号，请重新预览'
-    };
-  }
-  if (plan.state === 'accepted') {
-    return {
-      ok: true,
-      state: 'accepted',
-      planId,
-      operationId,
-      receipt: plan.receipt,
-      message: '该计划此前已由通道受理，本次只核对，未重复发送'
-    };
-  }
-  if (plan.state === 'unknown' || plan.state === 'registered') {
-    return {
-      ok: false,
-      state: 'unknown',
-      planId,
-      operationId,
-      code: 'RESULT_UNKNOWN',
-      message: '上次发送结果未知，已停止自动重发；请先核对通道记录'
+      code: 'DELIVERY_LEDGER_UNREADABLE',
+      message: error instanceof Error ? error.message : '微信回发台账不可读，已停止回发'
     };
   }
   if (Date.parse(plan.expiresAt) < Date.now()) {
@@ -469,7 +516,13 @@ export async function executeWechatDelivery(
   if (source.to !== plan.to) {
     return { ok: false, state: 'blocked', code: 'RECIPIENT_CHANGED', message: '收件人与预览时不一致，请重新预览' };
   }
-  if (currentFileDigest(absPath) !== plan.fileSha256) {
+  if (
+    source.bindingEpoch !== plan.sourceConversation.bindingEpoch ||
+    source.messageId !== plan.sourceConversation.messageId
+  ) {
+    return { ok: false, state: 'blocked', code: 'SOURCE_CHANGED', message: '原会话凭据与预览时不一致，请重新预览' };
+  }
+  if (currentFileDigest(absPath).toLowerCase() !== plan.fileSha256.toLowerCase()) {
     return { ok: false, state: 'blocked', code: 'FILE_CHANGED', message: '文件内容与预览时不一致，请重新预览' };
   }
 
@@ -480,7 +533,16 @@ export async function executeWechatDelivery(
     state: 'registered',
     registeredAt: new Date().toISOString()
   };
-  saveWechatDeliveryPlan(registered);
+  try {
+    saveWechatDeliveryPlan(registered);
+  } catch (error) {
+    return {
+      ok: false,
+      state: 'blocked',
+      code: 'DELIVERY_LEDGER_UNREADABLE',
+      message: error instanceof Error ? error.message : '微信回发台账不可写，已停止回发'
+    };
+  }
 
   try {
     if (kind === 'original') {
@@ -490,6 +552,7 @@ export async function executeWechatDelivery(
         to: plan.to,
         filePath: absPath,
         fileName: file.fileName,
+        contextToken: source.contextToken,
         clientId: `lh_file_${operationId}`
       });
       const accepted = saveWechatDeliveryPlan({
@@ -513,6 +576,7 @@ export async function executeWechatDelivery(
       botToken: state.credentials.botToken,
       to: plan.to,
       text: plan.content,
+      contextToken: source.contextToken,
       maxLength: SUMMARY_MAX_LENGTH,
       clientId: textClientId
     });

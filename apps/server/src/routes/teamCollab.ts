@@ -82,7 +82,7 @@ import {
   startLogBackup,
   verifySelectedLogBackup
 } from '../modules/teamCollab/logBackupRuntime.js';
-import { convertDeadlineToRemoteLog } from '../modules/teamCollab/crossSystemService.js';
+import { convertDeadlineToRemoteLog, reconcileRemoteJournalLog } from '../modules/teamCollab/crossSystemService.js';
 import { confirmLogDeletion } from '../modules/teamCollab/logDeleteService.js';
 import { createClientExportPlan, executeClientExport, retryClientExportTimeline } from '../modules/teamCollab/clientExportService.js';
 import { assignRemoteDailyCaseLog } from '../modules/teamCollab/remoteDailyService.js';
@@ -392,7 +392,14 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
         const readStep = (key: 'log' | 'deadline') => db.prepare(
           'SELECT state,receipt_json,error FROM collab_cross_system_receipts WHERE batch_operation_id=? AND step_key=?'
         ).get(req.params.operationId, key) as { state: string; receipt_json: string | null; error: string | null } | undefined;
-        const logStep = readStep('log');
+        let logStep = readStep('log');
+        let remoteLogState: string | undefined;
+        // 远程转日志断回包后不能只读本地 pending：按原操作号向中央权威回查并回写本地步骤。
+        if (collabMode() === 'remote' && logStep?.state !== 'committed') {
+          const remoteResult = await reconcileRemoteJournalLog(req.params.operationId);
+          remoteLogState = remoteResult.state;
+          logStep = readStep('log');
+        }
         const deadlineStep = readStep('deadline');
         let log: unknown;
         let deadline: unknown;
@@ -401,9 +408,11 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
         let request: Record<string, unknown> = {};
         try { request = JSON.parse(parent.request_json) as Record<string, unknown>; } catch { request = {}; }
         const logCommitted = logStep?.state === 'committed';
+        const authoritativeNotApplied = !logCommitted && remoteLogState === 'not_found';
         return {
           operationId: req.params.operationId,
-          state: logCommitted ? 'committed' : 'unknown',
+          state: logCommitted ? 'committed' : authoritativeNotApplied ? 'not_found' : 'unknown',
+          ...(authoritativeNotApplied ? { canRetry: true, authoritativeNotFound: true } : {}),
           partial: parent.state === 'partial',
           log,
           deadline,
@@ -412,7 +421,7 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
           steps: {
             log: {
               operationId: `${req.params.operationId}:log`,
-              state: logCommitted ? 'committed' : 'unknown',
+              state: logCommitted ? 'committed' : authoritativeNotApplied ? 'not_applied' : 'unknown',
               ...(log && typeof log === 'object' && 'id' in log ? { referenceId: String((log as { id: unknown }).id) } : {})
             },
             deadline: {
@@ -433,10 +442,7 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
       const receipt = db.prepare('SELECT receipt_json FROM local_log_receipts WHERE operation_id=?')
         .get(req.params.operationId) as { receipt_json: string } | undefined;
       if (receipt) return JSON.parse(receipt.receipt_json);
-      const config = readRemoteCollabConfig();
-      const ownerKey = config?.memberUuid || 'local:default';
-      const pending = listRemotePendingOperations(db, ownerKey).find(item => item.operationId === req.params.operationId);
-      if (pending) return { operationId: pending.operationId, state: pending.state === 'committed' ? 'committed' : 'unknown' };
+      // 本机模式不得回查残留的远程待决表，避免旧配置污染本机回执。
       return { operationId: req.params.operationId, state: 'not_found' };
     })
   );

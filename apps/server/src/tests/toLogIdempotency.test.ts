@@ -109,16 +109,18 @@ test('04-B 两窗口默认转换只一条，同号异参拒绝，另记一条与
     () => convertDeadlineToLog(caseId, deadline.id, { ...base, operationId: 'win-3', content: '不同正文' }),
     (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'TO_LOG_DEFAULT_EXISTS'
   );
-  // 明确「另记一条」：新建独立日志，即使正文相同。
+  // 明确「另记一条」：新建独立日志，即使正文相同（使用当前所见版本）。
+  const latestForExtra = getDeadline(deadline.id)!;
   const extra = convertDeadlineToLog(caseId, deadline.id, {
-    ...base, operationId: 'win-4', content: first.log.content, intent: 'new'
+    ...base, expectedUpdatedAt: latestForExtra.updatedAt, operationId: 'win-4', content: first.log.content, intent: 'new'
   });
   assert.notEqual(extra.log.id, first.log.id);
   assert.equal(listCaseLogs(caseId).length, 2);
 
   // 不同作者默认转换合法保留为独立记录。
+  const latestDeadline = getDeadline(deadline.id)!;
   const otherAuthor = convertDeadlineToLog(caseId, deadline.id, {
-    expectedUpdatedAt: deadline.updatedAt,
+    expectedUpdatedAt: latestDeadline.updatedAt,
     date: '2026-12-26',
     authorId: lawyerB,
     completeDeadline: false,
@@ -193,7 +195,7 @@ test('04-C 本机同库失败全回滚、共享总控零写只提示核对、分
 });
 
 
-test('P0-04 已删除的默认转换日志不被静默复用；提供历史核对提示，另记一条可新建', () => {
+test('P0-04 已删除的默认转换日志不被静默复用；提供历史核对提示，另记一条可新建', async () => {
   const deadline = createDeadline({ caseId, eventType: '开庭', title: '已删除日志合成', eventDate: '2026-12-26' });
   const base = {
     expectedUpdatedAt: deadline.updatedAt,
@@ -203,12 +205,13 @@ test('P0-04 已删除的默认转换日志不被静默复用；提供历史核�
   };
   const first = convertDeadlineToLog(caseId, deadline.id, { ...base, operationId: 'deleted-log-1' });
   getDb().prepare('UPDATE case_logs SET local_deleted_revision=1 WHERE id=?').run(first.log.id);
+  const afterDelete = getDeadline(deadline.id)!;
   assert.throws(
-    () => convertDeadlineToLog(caseId, deadline.id, { ...base, operationId: 'deleted-log-2' }),
+    () => convertDeadlineToLog(caseId, deadline.id, { ...base, expectedUpdatedAt: afterDelete.updatedAt, operationId: 'deleted-log-2' }),
     (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'TO_LOG_DELETED_EXISTS'
   );
   const extra = convertDeadlineToLog(caseId, deadline.id, {
-    ...base, content: '另记一条新工作', operationId: 'deleted-log-3', intent: 'new'
+    ...base, expectedUpdatedAt: afterDelete.updatedAt, content: '另记一条新工作', operationId: 'deleted-log-3', intent: 'new'
   });
   assert.notEqual(extra.log.id, first.log.id);
 });

@@ -135,21 +135,34 @@ function isValidIntakeId(intakeId: string): boolean {
 function writeBundleAtomically(bundlePath: string, bundle: StagedBundleOnDisk): void {
   const tmpPath = `${bundlePath}.${crypto.randomUUID()}.tmp`;
   const payload = JSON.stringify(bundle, null, 2);
-  const fd = fs.openSync(tmpPath, 'wx', 0o600);
+  let fd: number | undefined;
   try {
+    fd = fs.openSync(tmpPath, 'wx', 0o600);
     fs.writeFileSync(fd, payload, 'utf-8');
     fs.fsyncSync(fd);
-  } finally {
     fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(tmpPath, bundlePath);
+  } catch (error) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+    // 写盘/回读失败必须清理临时文件，避免遗留半截清单。
+    fs.rmSync(tmpPath, { force: true });
+    throw error;
   }
-  fs.renameSync(tmpPath, bundlePath);
   try {
     const dirFd = fs.openSync(path.dirname(bundlePath), fs.constants.O_RDONLY);
     try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
   } catch { /* directory fsync unsupported on some filesystems */ }
-  // 回读校验清单：无法读回或内容不一致即失败，调用方保留原输入并重试。
+  // 回读校验清单：无法读回或关键字段不一致即失败，调用方保留原输入并重试。
   const readBack = JSON.parse(fs.readFileSync(bundlePath, 'utf-8')) as StagedBundleOnDisk;
-  if (!readBack || readBack.item?.intakeId !== bundle.item.intakeId || readBack.sha256 !== bundle.sha256) {
+  if (!readBack
+    || readBack.item?.intakeId !== bundle.item.intakeId
+    || readBack.sha256 !== bundle.sha256
+    || readBack.rawFileName !== bundle.rawFileName
+    || !Array.isArray(readBack.pages)
+    || readBack.pages.length !== bundle.pages.length) {
     throw new Error('暂存清单回读校验失败');
   }
 }
@@ -669,8 +682,9 @@ ${folderCatalog}
             candidateId: intakeCandidateId(
               'appeal', sha256, 0,
               extractedAppeal.receiptDateConfirmed === false
-                ? `needs_review|${extractedAppeal.title}|${extractedAppeal.baseDate || ''}`
-                : `${extractedAppeal.eventDate}|${extractedAppeal.title}|${extractedAppeal.baseDate || ''}`
+                // 缺实际送达日：候选身份不得包含当天占位日期或含案名的动态标题，隔天重提仍同一候选。
+                ? `needs_review|${extractedAppeal.isCriminal ? 'criminal' : 'civil'}|${extractedAppeal.days}`
+                : `${extractedAppeal.eventDate}|${extractedAppeal.isCriminal ? 'criminal' : 'civil'}|${extractedAppeal.days}|${extractedAppeal.baseDate || ''}`
             )
           }
         : undefined;
@@ -778,20 +792,29 @@ export async function analyzeStagedIntakeFiles(
   if (ids.length === 0) return [];
   const bundles = loadStagedBundles(ids);
   const files: Array<{ filename: string; mimetype: string; buffer: Buffer; staged?: StagedAnalyzeMeta }> = [];
+  const failedItems: IntakeStagedItem[] = [];
   for (const { intakeId, itemDir, bundle } of bundles) {
     if (bundle.item.status === 'committed') continue;
     const rawPath = path.join(itemDir, bundle.rawFileName);
-    if (!fs.lstatSync(rawPath, { throwIfNoEntry: false })?.isFile()) continue;
+    if (!fs.lstatSync(rawPath, { throwIfNoEntry: false })?.isFile()) {
+      failedItems.push({
+        ...bundle.item,
+        status: 'error',
+        errorMessage: '暂存原件已缺失，请重新收件或移除该暂存项'
+      });
+      continue;
+    }
     const buffer = fs.readFileSync(rawPath);
     const digest = bundle.item.contentDigest || bundle.sha256;
     if (digest && computeSha256(buffer) !== digest) {
-      // 原件指纹变化：不静默覆盖，返回错误项让用户重新核对。
+      // 原件指纹变化：不静默覆盖，返回错误项让用户重新核对，绝不把旧 pending_analysis 项返回。
       const changed: IntakeStagedItem = {
         ...bundle.item,
         status: 'error',
         errorMessage: '暂存原件指纹已变化，请重新核对后收件'
       };
       writeBundleAtomically(path.join(itemDir, 'bundle.json'), { ...bundle, item: changed });
+      failedItems.push(changed);
       continue;
     }
     files.push({
@@ -811,11 +834,19 @@ export async function analyzeStagedIntakeFiles(
     });
   }
   const analyzed = await analyzeIntakeFiles({ files, ...options });
+  const attemptedIds = new Set([...files.map((file) => file.staged?.intakeId), ...failedItems.map((item) => item.intakeId)]);
   const changedIds = new Set(bundles
-    .filter((entry) => entry.bundle.item.status === 'pending_analysis' && !files.some((file) => file.staged?.intakeId === entry.intakeId))
+    .filter((entry) => entry.bundle.item.status === 'pending_analysis' && !attemptedIds.has(entry.intakeId))
     .map((entry) => entry.intakeId));
   const changedItems = bundles.filter((entry) => changedIds.has(entry.intakeId)).map((entry) => entry.bundle.item);
-  return [...analyzed, ...changedItems];
+  // 按请求顺序去重返回，避免同一 intakeId 同时出现在错误项和旧项中。
+  const merged = [...analyzed, ...failedItems, ...changedItems];
+  const seen = new Set<string>();
+  return merged.filter((item) => {
+    if (seen.has(item.intakeId)) return false;
+    seen.add(item.intakeId);
+    return true;
+  });
 }
 
 
@@ -903,6 +934,7 @@ export interface IntakeRetryStepOutcome {
 }
 
 const intakeCommitsInProgress = new Set<string>();
+const intakeCommitOperationsInProgress = new Set<string>();
 
 function standaloneIntakeOperationId(
   intakeId: string, sha256: string, type: 'hearing' | 'preservation', date: string, time = '', key = ''
@@ -935,16 +967,23 @@ export function getIntakeCommitOperation(operationId: string): IntakeCommitOpera
 }
 
 export function listPendingIntakeCommitOperations(): IntakeCommitOperationRecord[] {
-  const rows = getDb().prepare('SELECT record_json FROM intake_commit_operations ORDER BY updated_at DESC')
+  const db = getDb();
+  const rows = db.prepare('SELECT record_json FROM intake_commit_operations ORDER BY updated_at DESC')
     .all() as Array<{ record_json: string }>;
   const records: IntakeCommitOperationRecord[] = [];
+  const deadlineState = db.prepare('SELECT status, event_date, deleted_at FROM deadlines WHERE id = ?');
   for (const row of rows) {
     try {
       const parsed = JSON.parse(row.record_json) as IntakeCommitOperationRecord;
       if (!parsed || typeof parsed.operationId !== 'string' || !Array.isArray(parsed.steps)) continue;
-      // 待补办/待核实包含未生效、未知/人工核对步骤，以及已登记但送达日仍待核实的提醒。
-      if (parsed.steps.some((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state)
-        || step.dateStatus === 'needs_review')) {
+      // 待补办/待核实包含未生效、未知/人工核对步骤；已登记的 needs_review 仅在对应待办仍为
+      // 未办结且日期未被人工改掉时才继续提示，避免编辑/办结后横幅永不消退。
+      if (parsed.steps.some((step) => {
+        if (['not_applied', 'needs_review', 'unknown'].includes(step.state)) return true;
+        if (step.dateStatus !== 'needs_review' || step.state === 'not_selected' || !step.refId) return false;
+        const current = deadlineState.get(step.refId) as { status?: string; event_date?: string; deleted_at?: string | null } | undefined;
+        return Boolean(current && !current.deleted_at && current.status === 'pending' && current.event_date === step.date);
+      })) {
         records.push(parsed);
       }
     } catch { /* ignore malformed record */ }
@@ -982,7 +1021,8 @@ async function writeReminderStep(
     actions: []
   };
   if (!reminder.selected) {
-    return { step: { ...base, state: 'not_selected', message: '本次确认未选择登记' } };
+    const { dateStatus: _unusedDateStatus, ...withoutDateStatus } = base;
+    return { step: { ...withoutDateStatus, state: 'not_selected', message: '本次确认未选择登记' } };
   }
   // 旧键历史回查：同一旧键命中多条提醒时无法判断对应对象，要求人工核对。
   const db = getDb();
@@ -1052,6 +1092,11 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       results.push({ intakeId, ok: false, error: '该暂存项正在归档，请等待当前操作完成' });
       continue;
     }
+    const operationId = a.operationId?.trim() || `intake-commit:${intakeId}:${crypto.randomUUID()}`;
+    if (intakeCommitOperationsInProgress.has(operationId)) {
+      results.push({ intakeId, ok: false, error: '该操作号正在归档，请等待当前操作完成', operationId, state: 'not_applied', fileState: 'not_applied', steps: [] });
+      continue;
+    }
     const itemDir = path.join(stagingRoot, intakeId);
     const bundlePath = path.join(itemDir, 'bundle.json');
     if (!fs.existsSync(bundlePath)) {
@@ -1060,7 +1105,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
     }
 
     intakeCommitsInProgress.add(intakeId);
-    const operationId = a.operationId?.trim() || `intake-commit:${intakeId}:${crypto.randomUUID()}`;
+    intakeCommitOperationsInProgress.add(operationId);
+    let commitRecord: IntakeCommitOperationRecord | undefined;
     try {
       const bundle = JSON.parse(fs.readFileSync(bundlePath, 'utf-8')) as StagedBundleOnDisk;
       const rawSrc = path.join(itemDir, bundle.rawFileName);
@@ -1113,12 +1159,19 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       let targetRootPath = '';
 
       if (a.createNewCase) {
-        const cacheKey = `${a.createNewCase.caseNumber || ''}|${a.createNewCase.caseName}`;
-        const cached = createdCaseCache.get(cacheKey);
+        // 同操作号失败重放：沿用首次已创建的案件（记录在 SQLite 回执里），绝不再次新建同名案件。
+        const cached = priorOperation?.caseId ? getCaseRow(priorOperation.caseId) : undefined;
         if (cached) {
-          targetCaseId = cached.caseId;
-          targetCaseName = cached.caseName;
+          targetCaseId = cached.profile.caseId;
+          targetCaseName = cached.profile.caseName;
           targetRootPath = cached.rootPath;
+        } else {
+        const cacheKey = `${a.createNewCase.caseNumber || ''}|${a.createNewCase.caseName}`;
+        const cachedByKey = createdCaseCache.get(cacheKey);
+        if (cachedByKey) {
+          targetCaseId = cachedByKey.caseId;
+          targetCaseName = cachedByKey.caseName;
+          targetRootPath = cachedByKey.rootPath;
         } else {
           const created = createNewCase({
             caseName: a.createNewCase.caseName || path.basename(bundle.item.originalFileName, bundle.item.ext),
@@ -1138,6 +1191,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
             rootPath: targetRootPath
           });
         }
+        }
       } else if (targetCaseId) {
         const row = getCaseRow(targetCaseId);
         if (!row) {
@@ -1156,7 +1210,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       }
 
       const folderPath = a.targetFolderPath || INBOX_FOLDER_PATH;
-      assertValidTargetFolder(targetCaseId, folderPath);
+      assertValidTargetFolder(targetCaseId!, folderPath);
       const caseId = targetCaseId!;
 
       // 冻结提醒计划：每个候选持久化稳定 ID；同案 + 材料指纹 + 类型 + 候选 ID 共同定位。
@@ -1179,8 +1233,8 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
           || intakeCandidateId(
             'appeal', bundle.sha256, 0,
             appeal.receiptDateConfirmed === false
-              ? `needs_review|${appeal.title}|${appeal.baseDate || ''}`
-              : `${appeal.eventDate}|${appeal.title}|${appeal.baseDate || ''}`
+              ? `needs_review|${(appeal as { isCriminal?: boolean }).isCriminal ? 'criminal' : 'civil'}|${appeal.days}`
+              : `${appeal.eventDate}|${(appeal as { isCriminal?: boolean }).isCriminal ? 'criminal' : 'civil'}|${appeal.days}|${appeal.baseDate || ''}`
           ))
         : undefined;
 
@@ -1235,7 +1289,9 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
           kind: 'appeal',
           candidateId: appealCandidateId,
           operationId: `intake-appeal:${caseId}:${bundle.sha256}:${appealCandidateId}`,
-          legacyKey: `intake-appeal:${caseId}:${bundle.sha256}:${appeal.eventDate}`,
+          legacyKey: appeal.receiptDateConfirmed === false
+            ? `intake-appeal:${caseId}:${bundle.sha256}:needs_review`
+            : `intake-appeal:${caseId}:${bundle.sha256}:${appeal.eventDate}`,
           selected: a.confirmAppeal !== false,
           title: appeal.title,
           date: appeal.eventDate,
@@ -1327,6 +1383,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
           message: '内容重复，复用已入卷原件', actions: ['open_document']
         };
         const record = buildRecord(dup.id, dup.folderPath, dup.fileName, fileStep);
+        commitRecord = record;
         saveCommitOperationRecord(record);
         const reminderRun = await runReminders(dup.id, record, fileStep);
         const allSteps = [fileStep, ...reminderRun.steps];
@@ -1409,6 +1466,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         message: '原件写入与登记中，结果待核实', actions: ['retry_file_verify']
       };
       const record = buildRecord(docId, folderPath, finalName, initialFileStep);
+      commitRecord = record;
       // 先登记原操作与冻结计划，再进行文件落地：中断后可按原操作号回查与补办。
       saveCommitOperationRecord(record);
       const outputFd = fs.openSync(finalAbs, 'wx', 0o600);
@@ -1471,55 +1529,90 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       fs.rmSync(itemDir, { recursive: true, force: true });
       results.push(result);
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const failedStep: IntakeCommitStep = {
+        stepId: 'file-1', kind: 'file', state: 'not_applied', message
+      };
+      // 文件写入失败或中途崩溃后把 file-1 明确落为 not_applied，下次同号重放可据此补办。
+      if (commitRecord) {
+        try {
+          commitRecord.steps = commitRecord.steps.map((step) => step.stepId === 'file-1' && step.state === 'unknown' ? failedStep : step);
+          commitRecord.updatedAt = new Date().toISOString();
+          saveCommitOperationRecord(commitRecord);
+        } catch { /* 回执保存失败仍保留原暂存 */ }
+      }
       results.push({
         intakeId: a.intakeId,
         ok: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: message,
         operationId,
+        caseId: commitRecord?.caseId,
+        caseName: commitRecord?.caseName,
+        docId: commitRecord?.docId,
         state: 'not_applied',
         fileState: 'not_applied',
-        steps: [{ stepId: 'file-1', kind: 'file', state: 'not_applied', message: err instanceof Error ? err.message : String(err) }]
+        steps: commitRecord?.steps || [failedStep]
       });
     } finally {
       intakeCommitsInProgress.delete(intakeId);
+      intakeCommitOperationsInProgress.delete(operationId);
     }
   }
 
   return { results };
 }
 
+const intakeRetryLocks = new Map<string, Promise<unknown>>();
+
+function withIntakeRetryLock<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const prior = intakeRetryLocks.get(key) || Promise.resolve();
+  const run = prior.catch(() => undefined).then(work);
+  intakeRetryLocks.set(key, run);
+  void run.finally(() => {
+    if (intakeRetryLocks.get(key) === run) intakeRetryLocks.delete(key);
+  }).catch(() => undefined);
+  return run;
+}
+
+/** 仅对纯同步 SQLite 回执写入开短事务，绝不跨 await 持有写锁。 */
+function saveIntakeRecordShortTx(record: IntakeCommitOperationRecord): void {
+  const db = getDb();
+  const own = !(db as unknown as { isTransaction?: boolean }).isTransaction;
+  if (own) db.exec('BEGIN IMMEDIATE');
+  try {
+    saveCommitOperationRecord(record);
+    if (own) db.exec('COMMIT');
+  } catch (error) {
+    if (own) {
+      try { db.exec('ROLLBACK'); } catch { /* keep original error */ }
+    }
+    throw error;
+  }
+}
+
 /**
  * 单步补办：仅按原 docId 与冻结计划重做确认未生效的一步，不重新入卷、不重做成功项。
  * 共享总控写入结果不明时由调用方转人工核对，绝不自动重发。
+ * 并发安全：按 (operationId, stepId) 进程内串行；绝不跨 await 持有 SQLite 写事务。
  */
 export async function retryIntakeCommitStep(
   operationId: string,
   stepId: string,
   writeDeadline: (input: DeadlineInput) => unknown = createDeadline
 ): Promise<IntakeRetryStepOutcome | undefined> {
-  const db = getDb();
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  return withIntakeRetryLock(`${operationId}:${stepId}`, async () => {
     const record = getIntakeCommitOperation(operationId);
-    if (!record) { db.exec('ROLLBACK'); return undefined; }
+    if (!record) return undefined;
     const index = record.steps.findIndex((step) => step.stepId === stepId);
-    if (index < 0) { db.exec('ROLLBACK'); return undefined; }
+    if (index < 0) return undefined;
     const current = record.steps[index];
     const terminal: IntakeCommitStep['state'][] = ['committed', 'reused', 'already_exists', 'not_selected', 'not_applicable'];
     if (terminal.includes(current.state)) {
-      db.exec('COMMIT');
       return {
         ok: true, operationId, stepId, state: current.state, step: current, steps: record.steps,
         message: current.dateStatus === 'needs_review'
           ? '该提醒已登记，但送达日期仍待核实，请在原提醒中核对实际日期'
           : '该步骤已有确定结果，未重复执行'
-      };
-    }
-    if (current.state === 'unknown') {
-      db.exec('COMMIT');
-      return {
-        ok: false, operationId, stepId, state: 'unknown', step: current, steps: record.steps,
-        message: '该步骤结果未知，仅提供核对，不会自动重发；请人工核对原提醒是否已创建'
       };
     }
     const row = getCaseRow(record.caseId);
@@ -1533,26 +1626,59 @@ export async function retryIntakeCommitStep(
         return false;
       }
     })();
+    // 文件步骤的只读恢复必须在 unknown 判断之前：崩溃可能停在文件登记后、提醒尚未展开。
     if (current.kind === 'file') {
       if (fileShaValid && current.refId === record.docId) {
         const verifiedStep: IntakeCommitStep = {
           ...current, state: 'committed', message: '已入卷并回读校验（原操作恢复）', actions: ['open_document']
         };
-        record.steps = record.steps.map((item, i) => i === index ? verifiedStep : item);
+        const nextSteps = record.steps.map((item, i) => i === index ? verifiedStep : item);
+        // 文件已入卷但提醒步骤尚未展开：按冻结计划补齐为待补办步骤，绝不静默丢失。
+        const existing = new Set(nextSteps.map((item) => item.stepId));
+        for (const reminder of record.reminders) {
+          if (existing.has(reminder.stepId)) continue;
+          nextSteps.push({
+            stepId: reminder.stepId,
+            kind: reminder.kind,
+            state: reminder.selected ? 'not_applied' : 'not_selected',
+            title: reminder.title,
+            date: reminder.date,
+            candidateId: reminder.candidateId,
+            ...(reminder.dateStatus ? { dateStatus: reminder.dateStatus } : {}),
+            message: reminder.selected ? '文件已恢复入卷，提醒待补办' : '本次确认未选择登记',
+            actions: reminder.selected ? ['retry_step'] : []
+          });
+        }
+        record.steps = nextSteps;
+        if (record.result) {
+          record.result.steps = nextSteps;
+          record.result.state = nextSteps.some((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state))
+            ? 'partial'
+            : 'committed';
+        }
         record.updatedAt = new Date().toISOString();
-        saveCommitOperationRecord(record);
-        db.exec('COMMIT');
+        saveIntakeRecordShortTx(record);
         return { ok: true, operationId, stepId, state: 'committed', step: verifiedStep, steps: record.steps };
       }
-      db.exec('COMMIT');
+      if (current.state === 'unknown') {
+        return {
+          ok: false, operationId, stepId, state: 'needs_review', step: current, steps: record.steps,
+          message: '文件步骤结果未知且未核验到已入卷原件，请人工核对，不自动重写文件'
+        };
+      }
       return {
         ok: false, operationId, stepId, state: 'needs_review', step: current, steps: record.steps,
         message: '文件步骤未入卷或原件指纹不一致，请在收件箱重新确认归档，不单独重试文件写入'
       };
     }
+    if (current.state === 'unknown') {
+      return {
+        ok: false, operationId, stepId, state: 'unknown', step: current, steps: record.steps,
+        message: '该步骤结果未知，仅提供核对，不会自动重发；请人工核对原提醒是否已创建'
+      };
+    }
     // 回查原文件：磁盘原件缺失或哈希变化时停止补办提醒，避免给错误内容补记。
     if (!fileShaValid) {
-      db.exec('COMMIT');
       return {
         ok: false, operationId, stepId, state: 'needs_review', step: current, steps: record.steps,
         message: '原入卷文件缺失或指纹已变化，无法补办提醒，请人工核对'
@@ -1560,7 +1686,6 @@ export async function retryIntakeCommitStep(
     }
     const reminder = record.reminders.find((item) => item.stepId === stepId);
     if (!reminder) {
-      db.exec('COMMIT');
       return { ok: false, operationId, stepId, state: 'needs_review', step: current, steps: record.steps, message: '冻结计划中找不到该步骤' };
     }
     const legacyCounts = new Map<string, number>();
@@ -1571,10 +1696,32 @@ export async function retryIntakeCommitStep(
     const nextSteps = record.steps.map((item, i) => i === index ? step : item);
     record.steps = nextSteps;
     record.updatedAt = new Date().toISOString();
-    if (record.result) record.result.steps = nextSteps;
-    saveCommitOperationRecord(record);
-    db.exec('COMMIT');
     const ok = !error && (step.state === 'committed' || step.state === 'already_exists');
+    if (ok) {
+      try {
+        if (reminder.kind === 'hearing' && record.standaloneSource?.hearing) {
+          completeStandaloneTodoByOperationId(standaloneIntakeOperationId(
+            record.intakeId, record.sha256, 'hearing', record.standaloneSource.hearing.date, record.standaloneSource.hearing.time
+          ));
+        } else if (reminder.kind === 'preservation') {
+          completeStandaloneTodoByOperationId(standaloneIntakeOperationId(
+            record.intakeId, record.sha256, 'preservation', reminder.date, '', reminder.candidateId
+          ));
+        }
+      } catch { /* 未立项待办结清失败不撤销已成功提醒 */ }
+    }
+    if (record.result) {
+      record.result.steps = nextSteps;
+      if (ok) {
+        if (reminder.kind === 'hearing') record.result.hearingError = undefined;
+        if (reminder.kind === 'preservation') record.result.preservationError = undefined;
+        if (reminder.kind === 'appeal') record.result.appealError = undefined;
+      }
+      record.result.state = nextSteps.some((item) => ['not_applied', 'needs_review', 'unknown'].includes(item.state))
+        ? 'partial'
+        : 'committed';
+    }
+    saveIntakeRecordShortTx(record);
     return {
       ok,
       operationId,
@@ -1585,10 +1732,7 @@ export async function retryIntakeCommitStep(
       ...(error ? { error } : {}),
       ...(ok ? {} : { message: error || step.message || '该步骤未生效' })
     };
-  } catch (error) {
-    try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
-    throw error;
-  }
+  });
 }
 
 export function discardIntakeItem(intakeId: string): void {

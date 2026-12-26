@@ -130,6 +130,8 @@ export interface PendingCourtIntakeBatch {
   targetCaseName?: string;
   /** 未精确命中案号时，整批联合检索得到的推荐候选案件（编号 1..N）。 */
   candidateCases?: PendingCourtCandidateCase[];
+  /** 是否已通过微信向联系人发出归档询问；未发出的工作台待预览批次不得拦截普通聊天。 */
+  promptDelivered?: boolean;
 }
 
 /** 微信会话最近一次明确锁定的案件（用于「放到这个项目」指代消解）。 */
@@ -198,9 +200,17 @@ export const DEFAULT_WECHAT_CONFIG: WechatChannelConfig = {
 
 export function wechatDataRoot(): string {
   const override = process.env.WECHAT_CHANNEL_DATA_ROOT?.trim();
-  return override
-    ? path.resolve(override.replace(/^~/, os.homedir()))
-    : path.join(os.homedir(), '.litigation-harness');
+  if (!override) return path.join(os.homedir(), '.litigation-harness');
+  if (override === '~') return path.resolve(os.homedir());
+  if (override.startsWith('~/')) return path.resolve(path.join(os.homedir(), override.slice(2)));
+  // 形如 ~otheruser 的路径不擅自展开，交给绝对路径校验拒绝。
+  if (override.startsWith('~')) throw new Error('微信私有数据目录不支持 ~user 写法，请使用绝对路径或 ~/');
+  return path.resolve(override);
+}
+
+/** 微信私有目录写入前统一校验：真实路径与软链均不得落入坚果云同步目录。 */
+export function assertSafeWechatDataRoot(targetRoot = wechatDataRoot()): void {
+  assertSafeLocalSqliteRoot(targetRoot);
 }
 
 export function wechatInboxDir(): string {
@@ -305,10 +315,9 @@ export function readState(): WechatChannelState {
 
 export function writeState(state: WechatChannelState): void {
   const root = wechatDataRoot();
+  // 先做真实路径校验再创建目录，避免校验前已在坚果云中建出目录。
+  assertSafeWechatDataRoot(root);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  let realRoot = root;
-  try { realRoot = fs.realpathSync(root); } catch { /* use resolved */ }
-  assertSafeLocalSqliteRoot(realRoot);
   const target = stateFile();
   const tmp = `${target}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });

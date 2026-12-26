@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { ContractReviewCandidate, ContractReviewCleanupResult } from '@litigation/shared';
 import { listCases } from './db.js';
-import { dismissCase } from './caseDismissalService.js';
+import { dismissCase, previewCaseDismissalImpact } from './caseDismissalService.js';
 import { isStandaloneContractReviewMatter } from './localCaseScanner.js';
 
 /**
@@ -25,7 +25,10 @@ export function listStandaloneContractReviewCases(): ContractReviewCandidate[] {
 }
 
 export async function cleanupStandaloneContractReviewCases(
-  options: { dryRun?: boolean } = {}
+  options: {
+    dryRun?: boolean;
+    confirmations?: Array<{ caseId?: string; impactDigest?: string; confirmed?: boolean }>;
+  } = {}
 ): Promise<ContractReviewCleanupResult> {
   const dryRun = options.dryRun === true;
   const candidates = listStandaloneContractReviewCases();
@@ -38,6 +41,24 @@ export async function cleanupStandaloneContractReviewCases(
     failed: []
   };
   if (dryRun) return result;
+  const byId = new Map((options.confirmations || []).map((item) => [item.caseId || '', item]));
+  // 执行前先逐案核对影响清单摘要：缺确认或清单变化一律整批停止，不清理任何案件。
+  for (const candidate of candidates) {
+    const confirmation = byId.get(candidate.caseId);
+    if (!confirmation || confirmation.confirmed !== true || !confirmation.impactDigest) {
+      throw Object.assign(new Error('合同审查清理必须逐案查看影响清单并二次确认'), {
+        statusCode: 409,
+        code: 'DISMISS_CONFIRMATION_REQUIRED'
+      });
+    }
+    const impact = previewCaseDismissalImpact(candidate.caseId);
+    if (impact.digest !== confirmation.impactDigest) {
+      throw Object.assign(new Error(`案件「${candidate.caseName}」影响清单已变化，请重新确认`), {
+        statusCode: 409,
+        code: 'DISMISS_IMPACT_CHANGED'
+      });
+    }
+  }
 
   for (const candidate of candidates) {
     try {

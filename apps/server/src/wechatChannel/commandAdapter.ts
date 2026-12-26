@@ -26,7 +26,7 @@ import {
   type SmsDownloadedFile
 } from '../smsDelivery.js';
 import type { GlobalAnswerOptions } from './globalAnswer.js';
-import { wechatInboxDir, type PendingArchive } from './store.js';
+import { assertSafeWechatDataRoot, wechatInboxDir, type PendingArchive } from './store.js';
 import {
   handleTeamTodoCommand,
   isWechatHelpRequest,
@@ -252,6 +252,7 @@ async function downloadUrl(url: string): Promise<{ fileName: string; filePath: s
     : rawName;
   const fileName = `${stem.replace(/[^\w\u4e00-\u9fa5.\-]/g, '_').slice(0, 110)}.${ext}`;
   const dir = path.join(wechatInboxDir(), 'incoming');
+  assertSafeWechatDataRoot(dir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const filePath = path.join(dir, `${Date.now()}-${fileName}`);
   fs.writeFileSync(filePath, buffer, { mode: 0o600 });
@@ -271,6 +272,7 @@ function saveCourtDocuments(files: SmsDownloadedFile[]): SavedCourtDocument[] {
     }
   }
   const dir = path.join(wechatInboxDir(), 'incoming');
+  assertSafeWechatDataRoot(dir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stamp = Date.now();
   const usedNames = new Set<string>();
@@ -301,7 +303,7 @@ export async function handleCourtDelivery(
     const filesText = saved.map((file) => `• ${file.fileName}（${(file.size / 1024).toFixed(0)} KB）`).join('\n');
     const prefix = `已通过法院送达专用通道自动下载并保留 ${saved.length} 份 PDF：\n${filesText}${failures}`;
     const hint =
-      '\n\n正在识别整批文书、关联案件并登记默认待办；全部分析完成后会统一询问归档方式（同一短信只问一次）。';
+      '\n\n正在后台识别整批文书、关联案件与期限；识别结果只保存在工作台待预览确认，不会自动发送消息或写入业务待办。';
     // 法院短信按用户要求自动保留，不再先问「确认」；后续只询问整批归档到哪里。
     const confirmed = confirmArchiveBatch(saved.map((file) => ({ ...file, url: link.url })));
     const batchId = `court_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -351,6 +353,7 @@ function assertConfirmableArchive(pending: PendingArchive): void {
 export function confirmArchive(pending: PendingArchive): { text: string; file: ConfirmedFile } {
   assertConfirmableArchive(pending);
   const dir = path.join(wechatInboxDir(), 'confirmed');
+  assertSafeWechatDataRoot(dir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const target = path.join(dir, path.basename(pending.filePath));
   if (fs.existsSync(pending.filePath)) fs.renameSync(pending.filePath, target);
@@ -485,21 +488,29 @@ export async function handleWechatCommand(
     try {
       const downloaded = await (options.downloader || downloadUrl)(url);
       const pending: PendingArchive = { ...downloaded, url };
-      const deferredIntake = {
-        filePath: downloaded.filePath,
-        fileName: downloaded.fileName,
-        url
-      };
-      const hint = '\n\n正在识别文件内容、关联案件并核对可登记的待办，稍后单独把结果发给你。';
+      const hint = '\n\n正在后台识别文件内容、关联案件与期限；识别结果只保存在工作台待预览确认，不会自动发送消息或写入业务待办。';
       if (options.confirmArchive) {
         return {
           text: `已下载 ${downloaded.fileName}（${(downloaded.size / 1024).toFixed(0)} KB）。${hint}\n\n回复「确认」保留，之后可在工作台「微信助理」卡片打开或另存到案卷；回复「取消」丢弃。`,
           pendingArchive: pending,
-          deferredIntake
+          deferredIntake: {
+            filePath: downloaded.filePath,
+            fileName: downloaded.fileName,
+            url
+          }
         };
       }
       const confirmed = confirmArchive(pending);
-      return { text: confirmed.text + hint, downloadedFile: confirmed.file, deferredIntake };
+      // 无确认直留会把文件移动到 confirmed/，后台识别必须使用移动后的真实路径。
+      return {
+        text: confirmed.text + hint,
+        downloadedFile: confirmed.file,
+        deferredIntake: {
+          filePath: confirmed.file.filePath,
+          fileName: confirmed.file.fileName,
+          url
+        }
+      };
     } catch (err) {
       return { text: `归档下载失败：${err instanceof Error ? err.message : String(err)}` };
     }

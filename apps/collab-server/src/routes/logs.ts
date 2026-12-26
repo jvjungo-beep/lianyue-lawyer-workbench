@@ -27,6 +27,7 @@ const createFields = {
   sourceTodoId: stableIdSchema.nullable().optional(),
   sourceReference: stableIdSchema.nullable().optional(),
   sourceDailyItemId: stableIdSchema.nullable().optional(),
+  clientVisible: z.boolean().optional(),
   reason: z.string().max(2000).nullable().optional(),
   // Accepted only for compatibility. Authentication always determines the actual author.
   memberUuid: z.string().uuid().nullable().optional(),

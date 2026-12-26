@@ -283,10 +283,11 @@ export function getEffectiveMineruApiKey(
 
 export function ensureStorageRoot(): void {
   const resolved = path.resolve(expandHome(runtimeConfig.caseStorageRoot));
-  fs.mkdirSync(resolved, { recursive: true });
-  // 真实路径检查：防止经软链或外置路径把主库/暂存/回执写进坚果云同步目录。
+  // 先按真实路径（含最近存在祖先的 realpath.native）校验，再创建目录。
+  assertSafeLocalSqliteRoot(resolved);
+  fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
   let real = resolved;
-  try { real = fs.realpathSync(resolved); } catch { /* fall back to resolved path */ }
+  try { real = fs.realpathSync.native(resolved); } catch { /* fall back to resolved path */ }
   assertSafeLocalSqliteRoot(real);
 }
 
@@ -333,7 +334,8 @@ function isProcessAlive(pid: number): boolean {
  */
 export function acquireStorageRootLock(rootPath = runtimeConfig.caseStorageRoot): () => void {
   const root = path.resolve(expandHome(rootPath));
-  fs.mkdirSync(root, { recursive: true });
+  assertSafeLocalSqliteRoot(root);
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   if (heldStorageRootLocks.has(root)) {
     throw new Error(`当前进程已锁定存储目录：${root}`);
   }
@@ -506,7 +508,9 @@ function stageAtomicSettingsWrite(filePath: string, content: string): string {
 function persistSettingsAtomically(roots: string[], settings: PersistedRuntimeSettings): void {
   const content = `${JSON.stringify(settings, null, 2)}\n`;
   const records = Array.from(new Set(roots.map((root) => path.resolve(root)))).map((root) => {
-    fs.mkdirSync(root, { recursive: true });
+    // 设置文件可能含 API Key：写入前逐目标核验，绝不在坚果云同步目录创建或写入。
+    assertSafeLocalSqliteRoot(root);
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     const filePath = path.join(root, SETTINGS_FILE_NAME);
     return {
       filePath,

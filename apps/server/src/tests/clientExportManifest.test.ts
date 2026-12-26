@@ -244,3 +244,29 @@ test('P0-08 内部记录不进客户版；逐条确认/编辑对客文本；Word
   );
   assert.equal(fs.readdirSync(target).filter((name) => name.endsWith('.docx')).some((name) => name.includes('op-selected-export')), false);
 });
+
+test('P0-06 补图不得回退未筛选日志清单；旧 JPG 存在也必须先核验原 Word', async () => {
+  const plan = await createClientExportPlan({ caseId, scope: 'private', destinationId: `case-client-report:${caseId}` });
+  const ok = await executeClientExport({
+    caseId, planId: plan.planId, operationId: 'op-guard-timeline',
+    confirmedManifestDigest: plan.manifestDigest, confirmedEntries: confirmedFromPlan(plan), timelineRenderer: rendererOk
+  });
+  assert.ok(ok.wordDocument && ok.timelineDocument);
+  const target = path.join(rootPath, WORK_LOG_EXPORT_FOLDER);
+  // 旧 JPG 仍在且摘要匹配，但原 Word 被移走：不得直接返回旧 JPG 成功。
+  fs.rmSync(path.join(target, ok.wordDocument.fileName), { force: true });
+  await assert.rejects(
+    () => retryClientExportTimeline({ caseId, planId: plan.planId, operationId: 'op-guard-timeline', timelineRenderer: rendererOk }),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'WORD_CREDENTIAL_MISSING'
+  );
+  // 历史任务缺少已确认的 selectedLogs：fail-closed，不得回退到 plan.logs（可能含内部记录）。
+  const job = getDb().prepare("SELECT job_id, plan_json FROM collab_jobs WHERE operation_id=? AND kind='client-export'")
+    .get('op-guard-timeline') as { job_id: string; plan_json: string };
+  const jobPlan = JSON.parse(job.plan_json) as Record<string, unknown>;
+  delete jobPlan.selectedLogs;
+  getDb().prepare('UPDATE collab_jobs SET plan_json=? WHERE job_id=?').run(JSON.stringify(jobPlan), job.job_id);
+  await assert.rejects(
+    () => retryClientExportTimeline({ caseId, planId: plan.planId, operationId: 'op-guard-timeline', timelineRenderer: rendererOk }),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'EXPORT_MANIFEST_MISSING'
+  );
+});

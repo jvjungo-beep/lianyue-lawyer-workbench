@@ -7,14 +7,53 @@ import type {
   RemotePendingOperation
 } from '@litigation/shared';
 import { digestCollabContent } from '@litigation/shared';
-import path from 'node:path';
 import { createConsistentSqliteBackup } from '../../dbMigrations.js';
-import { runtimeConfig } from '../../config.js';
 
 let schemaDatabases = new WeakSet<DatabaseSync>();
 
 export function ensureCollabLocalSchema(db: DatabaseSync): void {
   if (schemaDatabases.has(db)) return;
+  const mainFile = (db.prepare('PRAGMA database_list').all() as Array<{ name?: string; file?: string }>)
+    .find((row) => row.name === 'main')?.file || '';
+  const preTables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>)
+    .map((row) => row.name);
+  const preColumns = (name: string) => preTables.includes(name)
+    ? (db.prepare(`PRAGMA table_info(${name})`).all() as Array<{ name: string }>).map((row) => row.name)
+    : [];
+  const preCrossCols = preColumns('collab_cross_system_operations');
+  const preCaseLogCols = preColumns('case_logs');
+  const collabTables = [
+    'local_log_drafts', 'remote_pending_operations', 'remote_sync_state', 'remote_sync_events',
+    'remote_log_cache', 'remote_todo_cache', 'remote_daily_item_receipts', 'local_log_versions',
+    'local_log_receipts', 'collab_jobs', 'collab_confirmations', 'collab_cross_system_operations',
+    'collab_cross_system_receipts'
+  ];
+  const missingCollabTable = collabTables.some((name) => !preTables.includes(name));
+  const missingCrossCols = preCrossCols.length > 0
+    && ['case_id', 'deadline_id', 'author_id', 'intent', 'workspace_key'].some((name) => !preCrossCols.includes(name));
+  const missingCaseLogDeleteCol = preCaseLogCols.length > 0 && !preCaseLogCols.includes('local_deleted_revision');
+  const willMigrate = missingCollabTable || missingCrossCols || missingCaseLogDeleteCol;
+  // 在任何 DDL/ALTER 之前，按真实数据库路径判定并生成可回读备份；备份失败即中止结构升级。
+  if (willMigrate && mainFile && mainFile !== ':memory:') {
+    const hasExistingData = preTables.filter((name) => name !== 'schema_migrations').some((name) => {
+      try {
+        const quoted = `"${name.replace(/"/g, '""')}"`;
+        return Boolean(db.prepare(`SELECT 1 FROM ${quoted} LIMIT 1`).get());
+      } catch {
+        return false;
+      }
+    });
+    if (hasExistingData) {
+      try {
+        createConsistentSqliteBackup(db, mainFile);
+      } catch (error) {
+        throw new Error(`协作表结构升级前备份失败，已中止变更：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+  const ownsTransaction = !(db as unknown as { isTransaction?: boolean }).isTransaction;
+  if (ownsTransaction) db.exec('BEGIN IMMEDIATE');
+  try {
   db.exec(`
     CREATE TABLE IF NOT EXISTS local_log_drafts (
       draft_id TEXT PRIMARY KEY,
@@ -194,20 +233,6 @@ export function ensureCollabLocalSchema(db: DatabaseSync): void {
     );
   `);
   const crossOpsColumns = db.prepare('PRAGMA table_info(collab_cross_system_operations)').all() as Array<{ name: string }>;
-  const crossOpsAdded = !crossOpsColumns.some((column) => column.name === 'case_id');
-  if (crossOpsAdded) {
-    // 既有库新增索引列前先备份，避免结构升级中断留下不可恢复状态。
-    const hasLegacyRows = Boolean(db.prepare('SELECT 1 FROM collab_cross_system_operations LIMIT 1').get());
-    const hasAnyBusinessData = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cases'").get());
-    if (hasLegacyRows || hasAnyBusinessData) {
-      const dbPath = path.join(runtimeConfig.caseStorageRoot, '.litigation-harness.db');
-      try {
-        createConsistentSqliteBackup(db, dbPath);
-      } catch (error) {
-        throw new Error(`协作操作表结构升级前备份失败，已中止变更：${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-  }
   for (const [column, type] of [
     ['case_id', 'TEXT'], ['deadline_id', 'TEXT'], ['author_id', 'TEXT'], ['intent', 'TEXT'], ['workspace_key', 'TEXT']
   ] as const) {
@@ -217,22 +242,28 @@ export function ensureCollabLocalSchema(db: DatabaseSync): void {
   }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_cross_ops_source
     ON collab_cross_system_operations(case_id, deadline_id, intent, workspace_key)`);
-  if (crossOpsAdded) {
-    // 迁移存量行：从 request_json 回填索引列，之后查询不再依赖 LIKE 扫描。
-    const rows = db.prepare('SELECT batch_operation_id, request_json FROM collab_cross_system_operations WHERE case_id IS NULL')
-      .all() as Array<{ batch_operation_id: string; request_json: string }>;
+  // 迁移存量行：从 request_json 回填索引列；远程行保留原 owner_key 到 workspace_key，
+  // 否则历史远程默认转换永远无法按 remote:<workspace>:<member> 命中。
+  const rows = db.prepare('SELECT batch_operation_id, owner_key, request_json FROM collab_cross_system_operations WHERE case_id IS NULL')
+    .all() as Array<{ batch_operation_id: string; owner_key: string; request_json: string }>;
+  if (rows.length > 0) {
     const update = db.prepare(`UPDATE collab_cross_system_operations
       SET case_id=?, deadline_id=?, author_id=?, intent=?, workspace_key=? WHERE batch_operation_id=?`);
     for (const row of rows) {
       try {
         const req = JSON.parse(row.request_json) as {
-          caseId?: string; deadlineId?: string; authorId?: string | null; intent?: string;
+          caseId?: string; deadlineId?: string; authorId?: string | null; intent?: string; workspaceKey?: string;
         };
         if (!req || typeof req.caseId !== 'string' || typeof req.deadlineId !== 'string') continue;
+        const owner = typeof row.owner_key === 'string' ? row.owner_key : '';
+        const workspaceKey = req.workspaceKey
+          || (owner.startsWith('remote:')
+            ? owner
+            : 'local');
         update.run(
           req.caseId, req.deadlineId, req.authorId ?? null,
           req.intent === 'new' ? 'new' : 'default',
-          req.authorId ? `local:${req.authorId}` : `local-legacy`,
+          workspaceKey,
           row.batch_operation_id
         );
       } catch { /* leave unindexed malformed legacy row */ }
@@ -245,7 +276,14 @@ export function ensureCollabLocalSchema(db: DatabaseSync): void {
       db.exec('ALTER TABLE case_logs ADD COLUMN local_deleted_revision INTEGER');
     }
   }
+  if (ownsTransaction) db.exec('COMMIT');
   schemaDatabases.add(db);
+  } catch (error) {
+    if (ownsTransaction) {
+      try { db.exec('ROLLBACK'); } catch { /* rollback failure keeps original error */ }
+    }
+    throw error;
+  }
 }
 
 /** 仅供隔离测试关闭最后一个数据库连接后使用，避免跨临时库复用建表标记。 */
