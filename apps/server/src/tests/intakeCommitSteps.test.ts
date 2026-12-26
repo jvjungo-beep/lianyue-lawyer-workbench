@@ -232,5 +232,76 @@ test('07-C 文件写入失败不建关联提醒；共享总控结果不明由调
   assert.equal(written.length, 0, '文件未落地不得建立任何关联提醒');
   const deadlineCount = (getDb().prepare('SELECT COUNT(*) AS n FROM deadlines WHERE case_id=?').get(profile.caseId) as { n: number }).n;
   assert.equal(deadlineCount, 0);
-  assert.equal(getIntakeCommitOperation('op-fail-file'), undefined, '未写入不保存成功计划');
+  const failedRecord = getIntakeCommitOperation('op-fail-file');
+  assert.ok(failedRecord, '文件写入前先登记原操作，故障后可回查');
+  assert.equal(failedRecord?.steps.find((step) => step.kind === 'file')?.state, 'unknown');
+  assert.equal(failedRecord?.result, undefined);
+
+  // 同操作号换目标必须拒绝，避免重试写入错误案件。
+  const other = createNewCase({ caseName: '另一目标案' });
+  const mismatch = await commitIntakeAssignments([{
+    intakeId: 'intake_fail_file', caseId: other.profile.caseId,
+    targetFolderPath: '04_法院程序文件/03_裁定书与判决书',
+    fileName: '合成判决书.pdf', confirmHearing: true, operationId: 'op-fail-file'
+  }]);
+  assert.equal(mismatch.results[0].ok, false);
+  assert.match(mismatch.results[0].error || '', /操作号|另一次/);
+});
+
+test('P0-07 定位写入结果未知只保留核对不重发；原件指纹变化阻止补办', async () => {
+  const { profile } = createNewCase({ caseName: '未知写入与指纹合成案' });
+  seedJudgmentBundle('intake_pending_checks', profile.caseId, profile.caseName);
+  let appealAttempts = 0;
+  const writer = (input: Record<string, unknown>) => {
+    if (input.eventType === '上诉') {
+      appealAttempts += 1;
+      throw Object.assign(new Error('共享总控请求超时，结果不明'), { statusCode: 503, code: 'ETIMEDOUT' });
+    }
+    return { id: `dl_${String(input.eventType)}` };
+  };
+  const first = await commitIntakeAssignments([{
+    intakeId: 'intake_pending_checks', caseId: profile.caseId,
+    targetFolderPath: '04_法院程序文件/03_裁定书与判决书', fileName: '合成判决书.pdf',
+    confirmHearing: true, confirmPreservation: true, operationId: 'op-unknown-step'
+  }], writer as never);
+  const appealStep = first.results[0].steps?.find((step) => step.kind === 'appeal');
+  assert.equal(appealStep?.state, 'unknown', '超时/5xx 归为结果未知而非确定未执行');
+  const record = getIntakeCommitOperation('op-unknown-step');
+  assert.equal(record?.steps.find((step) => step.kind === 'file')?.state, 'committed');
+  assert.equal(record?.steps.filter((step) => step.state === 'committed').length, 4, '成功步骤已逐项持久化');
+
+  // 未知步骤补办只返回核对，不调用写入器。
+  const retryUnknown = await retryIntakeCommitStep('op-unknown-step', 'appeal-1', writer as never);
+  assert.equal(retryUnknown?.ok, false);
+  assert.equal(retryUnknown?.state, 'unknown');
+  assert.equal(appealAttempts, 1, '未知结果不得自动重发');
+
+  // 确定未生效的步骤，若原件随后被篡改，补办必须停止。
+  const second = createNewCase({ caseName: '指纹变化补办案' });
+  seedJudgmentBundle('intake_tamper_check', second.profile.caseId, second.profile.caseName);
+  let tamperWriterCalls = 0;
+  const definiteFailWriter = (input: Record<string, unknown>) => {
+    if (input.eventType === '上诉') {
+      tamperWriterCalls += 1;
+      throw Object.assign(new Error('参数校验失败（确定未写入）'), { statusCode: 400 });
+    }
+    return { id: `dl2_${String(input.eventType)}` };
+  };
+  const secondCommit = await commitIntakeAssignments([{
+    intakeId: 'intake_tamper_check', caseId: second.profile.caseId,
+    targetFolderPath: '04_法院程序文件/03_裁定书与判决书', fileName: '合成判决书.pdf',
+    confirmHearing: true, confirmPreservation: true, operationId: 'op-tamper-step'
+  }], definiteFailWriter as never);
+  const appealNotApplied = secondCommit.results[0].steps?.find((step) => step.kind === 'appeal');
+  assert.equal(appealNotApplied?.state, 'not_applied');
+  const tamperRecord = getIntakeCommitOperation('op-tamper-step')!;
+  const { getDocument, getCaseRow } = await import('../db.js');
+  const doc = getDocument(tamperRecord.docId);
+  assert.ok(doc);
+  const diskPath = path.join(getCaseRow(second.profile.caseId)!.rootPath, ...doc!.relPath.split('/'));
+  fs.writeFileSync(diskPath, Buffer.from('%PDF-1.7\ntampered\n%%EOF'));
+  const tampered = await retryIntakeCommitStep('op-tamper-step', 'appeal-1', definiteFailWriter as never);
+  assert.equal(tampered?.ok, false);
+  assert.equal(tampered?.state, 'needs_review');
+  assert.equal(tamperWriterCalls, 1, '原件指纹变化后不得再写入提醒');
 });

@@ -56,5 +56,7 @@ test('收件确认与结果逐项展示文件、每项提醒状态与补办入�
   assert.match(source, /补办这一步/);
   assert.match(source, /需补办 \/ 待核实的归档/);
   assert.match(source, /api\.retryIntakeStep\(/);
-  assert.match(source, /operationId: `intake-commit:\$\{it\.intakeId\}:\$\{crypto\.randomUUID\(\)\}`/);
+  assert.match(source, /frozenCommitOperationId\(it,/);
+  assert.match(source, /commitOperationsRef/);
+  assert.match(source, /请在原提醒中核对实际日期/);
 });

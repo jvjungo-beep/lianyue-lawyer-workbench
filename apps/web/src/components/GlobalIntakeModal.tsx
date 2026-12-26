@@ -156,6 +156,8 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const [overrides, setOverrides] = useState<Record<string, ItemOverride>>({});
   const [commitSummary, setCommitSummary] = useState<IntakeResult[] | null>(null);
   const [pendingOperations, setPendingOperations] = useState<PendingIntakeOperation[]>([]);
+  /** 同一归档选择的冻结操作号：重试沿用原号，目标/选择变化才换新号。 */
+  const commitOperationsRef = useRef<Map<string, string>>(new Map());
 
   const [sms, setSms] = useState('');
   const [preparedInitialSmsId, setPreparedInitialSmsId] = useState('');
@@ -414,7 +416,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         : item) : prev);
       setPendingOperations((prev) => prev
         .map((op) => op.operationId === operationId ? { ...op, steps: updateSteps(op.steps) } : op)
-        .filter((op) => op.steps.some((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state))));
+        .filter((op) => op.steps.some((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state) || step.dateStatus === 'needs_review')));
       onNotify(outcome.message || outcome.error || (outcome.ok ? '该步骤已补办成功' : '该步骤仍未完成，请核对'));
     } catch (err) {
       onNotify(`补办失败：${err instanceof Error ? err.message : String(err)}`);
@@ -574,6 +576,22 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     .filter((item) => (item.matchMethod === 'case_number' || item.matchMethod === 'manual') &&
       overrides[item.intakeId]?.caseSelection === item.matchedCaseId && batchEligibleIds.has(item.intakeId))
     .map((item) => item.intakeId);
+  const frozenCommitOperationId = (
+    it: IntakeStagedItem,
+    input: {
+      threadId: string; caseId: string | null; confirmHearing: boolean; confirmPreservation: boolean;
+      targetFolderPath: string; fileName: string; createKey?: string;
+    }
+  ): string => {
+    const key = JSON.stringify([it.intakeId, input.threadId, input.caseId, input.confirmHearing, input.confirmPreservation,
+      input.targetFolderPath, input.fileName, input.createKey || '']);
+    const existing = commitOperationsRef.current.get(key);
+    if (existing) return existing;
+    const operationId = `intake-commit:${it.intakeId}:${crypto.randomUUID()}`;
+    commitOperationsRef.current.set(key, operationId);
+    return operationId;
+  };
+
   const commitItems = async (selectedIds: string[]) => {
     if (busy) return;
     const selection = new Set(selectedIds);
@@ -647,7 +665,14 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           };
           return {
             intakeId: it.intakeId,
-            operationId: `intake-commit:${it.intakeId}:${crypto.randomUUID()}`,
+            operationId: frozenCommitOperationId(it, {
+              threadId: 'default', caseId: null,
+              confirmHearing: action.addTodo && Boolean(it.hearing),
+              confirmPreservation: action.addTodo && Boolean(it.preservationExpiries?.length),
+              targetFolderPath: ov?.targetFolderPath || it.targetFolderPath,
+              fileName: ov?.fileName || it.suggestedFileName,
+              createKey: JSON.stringify(createNewCase)
+            }),
             threadId: 'default',
             confirmHearing: action.addTodo && Boolean(it.hearing),
             confirmPreservation: action.addTodo && Boolean(it.preservationExpiries?.length),
@@ -658,7 +683,13 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         }
         return {
           intakeId: it.intakeId,
-          operationId: `intake-commit:${it.intakeId}:${crypto.randomUUID()}`,
+          operationId: frozenCommitOperationId(it, {
+            threadId: selection === activeCaseId ? activeThreadId : 'default', caseId: selection,
+            confirmHearing: action.addTodo && Boolean(it.hearing),
+            confirmPreservation: action.addTodo && Boolean(it.preservationExpiries?.length),
+            targetFolderPath: ov?.targetFolderPath || it.targetFolderPath,
+            fileName: ov?.fileName || it.suggestedFileName
+          }),
           threadId: selection === activeCaseId ? activeThreadId : 'default',
           confirmHearing: action.addTodo && Boolean(it.hearing),
           confirmPreservation: action.addTodo && Boolean(it.preservationExpiries?.length),
@@ -674,6 +705,10 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         return [...(prev || []).filter((item) => !updated.has(item.intakeId)), ...res.results];
       });
       const completedIds = new Set(res.results.filter((r) => r.ok).map((r) => r.intakeId));
+      for (const key of Array.from(commitOperationsRef.current.keys())) {
+        const parsed = JSON.parse(key) as unknown[];
+        if (typeof parsed[0] === 'string' && completedIds.has(parsed[0])) commitOperationsRef.current.delete(key);
+      }
       setStagedItems((prev) => prev.filter((item) => !completedIds.has(item.intakeId)));
       setBatchIds((prev) => prev.filter((id) => !completedIds.has(id)));
       const affectedIds = Array.from(
@@ -949,7 +984,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                     <span className="text-slate-500">{op.caseName} · {op.folderPath}</span>
                   </div>
                   <div className="text-[11px] text-slate-500">操作号 {op.operationId}</div>
-                  {op.steps.filter((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state)).map((step) => (
+                  {op.steps.filter((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state) || step.dateStatus === 'needs_review').map((step) => (
                     <div key={step.stepId} className="flex flex-wrap items-center justify-between gap-2 rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-900">
                       <span>
                         {INTAKE_KIND_LABEL[step.kind]} · {INTAKE_STEP_STATE_LABEL[step.state]}
@@ -957,14 +992,18 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                         {step.dateStatus === 'needs_review' ? ' · 日期待核实' : ''}
                         {step.message ? ` · ${step.message}` : ''}
                       </span>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void retryIntakeStep(op.operationId, step.stepId)}
-                        className="rounded border border-amber-300 bg-white px-2 py-0.5 cursor-pointer disabled:opacity-45"
-                      >
-                        补办这一步
-                      </button>
+                      {(['not_applied', 'needs_review', 'unknown'].includes(step.state)) ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void retryIntakeStep(op.operationId, step.stepId)}
+                          className="rounded border border-amber-300 bg-white px-2 py-0.5 cursor-pointer disabled:opacity-45"
+                        >
+                          补办这一步
+                        </button>
+                      ) : (
+                        <span className="text-slate-500">请在原提醒中核对实际日期</span>
+                      )}
                     </div>
                   ))}
                 </div>

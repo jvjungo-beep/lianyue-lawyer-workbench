@@ -637,7 +637,12 @@ ${folderCatalog}
             title: extractedAppeal.title,
             notes: extractedAppeal.notes,
             remindBeforeDays: extractedAppeal.remindBeforeDays,
-            candidateId: intakeCandidateId('appeal', sha256, 0, `${extractedAppeal.eventDate}|${extractedAppeal.title}|${extractedAppeal.baseDate || ''}`)
+            candidateId: intakeCandidateId(
+              'appeal', sha256, 0,
+              extractedAppeal.receiptDateConfirmed === false
+                ? `needs_review|${extractedAppeal.title}|${extractedAppeal.baseDate || ''}`
+                : `${extractedAppeal.eventDate}|${extractedAppeal.title}|${extractedAppeal.baseDate || ''}`
+            )
           }
         : undefined;
       const item: IntakeStagedItem = {
@@ -849,6 +854,8 @@ export interface IntakeCommitOperationRecord {
   updatedAt: string;
   steps: IntakeCommitStep[];
   reminders: IntakeCommitPlanReminder[];
+  requestFingerprint?: string;
+  result?: IntakeCommitResultItem;
   standaloneSource?: {
     hearing?: { date: string; time?: string };
     preservation?: Array<{ date: string }>;
@@ -879,27 +886,19 @@ function preservationCandidateKey(expiry: { candidateId?: string; eventDate: str
   return expiry.candidateId || `${expiry.eventDate}|${expiry.propertySummary || ''}|${expiry.quote || ''}`;
 }
 
-function commitOperationsDir(): string {
-  const dir = path.join(getStagingRoot(), '_operations');
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return dir;
-}
-
-function commitOperationPath(operationId: string): string {
-  return path.join(commitOperationsDir(), `${crypto.createHash('sha256').update(operationId).digest('hex')}.json`);
-}
-
-function saveCommitOperationRecord(record: IntakeCommitOperationRecord): void {
-  const target = commitOperationPath(record.operationId);
-  const tmp = `${target}.${crypto.randomUUID()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(record, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, target);
+export function saveCommitOperationRecord(record: IntakeCommitOperationRecord): void {
+  getDb().prepare(`INSERT INTO intake_commit_operations(operation_id, record_json, updated_at)
+    VALUES (?,?,?)
+    ON CONFLICT(operation_id) DO UPDATE SET record_json=excluded.record_json, updated_at=excluded.updated_at`)
+    .run(record.operationId, JSON.stringify(record), record.updatedAt);
 }
 
 export function getIntakeCommitOperation(operationId: string): IntakeCommitOperationRecord | undefined {
+  const row = getDb().prepare('SELECT record_json FROM intake_commit_operations WHERE operation_id=?')
+    .get(operationId) as { record_json: string } | undefined;
+  if (!row) return undefined;
   try {
-    const raw = fs.readFileSync(commitOperationPath(operationId), 'utf-8');
-    const parsed = JSON.parse(raw) as IntakeCommitOperationRecord;
+    const parsed = JSON.parse(row.record_json) as IntakeCommitOperationRecord;
     return parsed && parsed.operationId === operationId ? parsed : undefined;
   } catch {
     return undefined;
@@ -907,22 +906,21 @@ export function getIntakeCommitOperation(operationId: string): IntakeCommitOpera
 }
 
 export function listPendingIntakeCommitOperations(): IntakeCommitOperationRecord[] {
-  const dir = path.join(getStagingRoot(), '_operations');
-  if (!fs.existsSync(dir)) return [];
+  const rows = getDb().prepare('SELECT record_json FROM intake_commit_operations ORDER BY updated_at DESC')
+    .all() as Array<{ record_json: string }>;
   const records: IntakeCommitOperationRecord[] = [];
-  for (const name of fs.readdirSync(dir)) {
-    if (!name.endsWith('.json')) continue;
+  for (const row of rows) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf-8')) as IntakeCommitOperationRecord;
+      const parsed = JSON.parse(row.record_json) as IntakeCommitOperationRecord;
       if (!parsed || typeof parsed.operationId !== 'string' || !Array.isArray(parsed.steps)) continue;
-      if (parsed.steps.some((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state))) {
+      // 待补办/待核实包含未生效、未知/人工核对步骤，以及已登记但送达日仍待核实的提醒。
+      if (parsed.steps.some((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state)
+        || step.dateStatus === 'needs_review')) {
         records.push(parsed);
       }
-    } catch {
-      // 忽略不可读回执文件
-    }
+    } catch { /* ignore malformed record */ }
   }
-  return records.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return records;
 }
 
 function reminderIdFromResult(result: unknown): string | undefined {
@@ -995,9 +993,15 @@ async function writeReminderStep(
     return { step: { ...base, state: 'committed', ...(refId ? { refId } : {}) } };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const statusCode = (error as { statusCode?: number }).statusCode;
+    const code = (error as { code?: string }).code || '';
+    const unknown = (typeof statusCode === 'number' && statusCode >= 500)
+      || /超时|timeout|ECONN|ETIMEDOUT|中断|unknown|结果不明/i.test(message)
+      || ['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND'].includes(code);
+    const state: IntakeCommitStep['state'] = unknown ? 'unknown' : 'not_applied';
     return {
-      step: { ...base, state: 'not_applied', message },
-      error: `${reminder.title}登记失败：${message}`
+      step: { ...base, state, message },
+      error: `${reminder.title}登记${unknown ? '结果待核实' : '失败'}：${message}`
     };
   }
 }
@@ -1041,6 +1045,33 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       if (actualSha !== bundle.sha256) {
         results.push({ intakeId: a.intakeId, ok: false, error: '暂存原件指纹已变化，本次建议单失效，请重新解析', operationId, state: 'not_applied', fileState: 'not_applied', steps: [] });
         continue;
+      }
+      // 同操作号必须对应同一目标与冻结选择；已有结果直接返回，不重复写入。
+      const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        intakeId,
+        caseId: a.caseId || null,
+        createNewCase: a.createNewCase || null,
+        folderPath: a.targetFolderPath || INBOX_FOLDER_PATH,
+        fileName: a.fileName || null,
+        confirmHearing: a.confirmHearing === true,
+        confirmPreservation: a.confirmPreservation === true,
+        confirmAppeal: a.confirmAppeal !== false,
+        threadId: a.threadId || 'default',
+        sha256: bundle.sha256
+      })).digest('hex');
+      const priorOperation = getIntakeCommitOperation(operationId);
+      if (priorOperation) {
+        if (priorOperation.requestFingerprint && priorOperation.requestFingerprint !== requestFingerprint) {
+          results.push({
+            intakeId: a.intakeId, ok: false, operationId, state: 'not_applied', fileState: 'not_applied',
+            error: '该操作号已用于另一次归档请求，请重新确认后使用新操作号', steps: priorOperation.steps
+          });
+          continue;
+        }
+        if (priorOperation.result) {
+          results.push(priorOperation.result);
+          continue;
+        }
       }
 
       if (a.createNewCase && a.threadId && a.threadId !== 'default') {
@@ -1116,7 +1147,12 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       });
       const appealCandidateId = appeal
         ? ((appeal as { candidateId?: string }).candidateId
-          || intakeCandidateId('appeal', bundle.sha256, 0, `${appeal.eventDate}|${appeal.title}|${appeal.baseDate || ''}`))
+          || intakeCandidateId(
+            'appeal', bundle.sha256, 0,
+            appeal.receiptDateConfirmed === false
+              ? `needs_review|${appeal.title}|${appeal.baseDate || ''}`
+              : `${appeal.eventDate}|${appeal.title}|${appeal.baseDate || ''}`
+          ))
         : undefined;
 
       const reminders: IntakeCommitPlanReminder[] = [];
@@ -1186,7 +1222,21 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         });
       }
 
-      const runReminders = async (docId: string): Promise<{ steps: IntakeCommitStep[]; hearingError?: string; preservationError?: string; appealError?: string }> => {
+      const saveRecordProgress = (
+        record: IntakeCommitOperationRecord,
+        fileStep: IntakeCommitStep,
+        reminderSteps: IntakeCommitStep[]
+      ): void => {
+        record.steps = [fileStep, ...reminderSteps];
+        record.updatedAt = new Date().toISOString();
+        saveCommitOperationRecord(record);
+      };
+
+      const runReminders = async (
+        docId: string,
+        record: IntakeCommitOperationRecord,
+        fileStep: IntakeCommitStep
+      ): Promise<{ steps: IntakeCommitStep[]; hearingError?: string; preservationError?: string; appealError?: string }> => {
         const steps: IntakeCommitStep[] = [];
         const errors: Record<'hearing' | 'preservation' | 'appeal', string[]> = { hearing: [], preservation: [], appeal: [] };
         const legacyCounts = new Map<string, number>();
@@ -1195,7 +1245,10 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
           const { step, error } = await writeReminderStep(
             reminder, caseId, writeDeadline, docId, (legacyCounts.get(reminder.legacyKey) || 0) > 1
           );
-          steps.push({ ...step, ...(step.kind === 'file' ? {} : { refId: step.refId ?? docId }) });
+          // 提醒步骤只记录真实提醒 ID，缺失时不拿文档 ID 顶替。
+          steps.push(step);
+          // 每完成一步立即持久化回执，进程中断也不会丢失已成功步骤。
+          saveRecordProgress(record, fileStep, steps);
           if (error) errors[reminder.kind].push(error);
           if (step.state === 'committed' || step.state === 'already_exists') {
             if (reminder.kind === 'hearing' && hearing) {
@@ -1217,45 +1270,39 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         };
       };
 
-      const persistOperation = (docId: string, folder: string, fileName: string, fileStep: IntakeCommitStep, reminderSteps: IntakeCommitStep[]): boolean => {
-        const record: IntakeCommitOperationRecord = {
-          operationId,
-          intakeId,
-          caseId,
-          caseName: targetCaseName,
-          docId,
-          folderPath: folder,
-          fileName,
-          sha256: bundle.sha256,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          steps: [fileStep, ...reminderSteps],
-          reminders,
-          standaloneSource: {
-            ...(hearing ? { hearing: { date: hearing.eventDate, ...(hearing.eventTime ? { time: hearing.eventTime } : {}) } } : {}),
-            preservation: preservationList.map((exp) => ({ date: exp.eventDate }))
-          }
-        };
-        try {
-          saveCommitOperationRecord(record);
-          return true;
-        } catch {
-          return false;
+      const buildRecord = (docId: string, folder: string, fileName: string, fileStep: IntakeCommitStep): IntakeCommitOperationRecord => ({
+        operationId,
+        intakeId,
+        caseId,
+        caseName: targetCaseName,
+        docId,
+        folderPath: folder,
+        fileName,
+        sha256: bundle.sha256,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        steps: [fileStep],
+        reminders,
+        requestFingerprint,
+        standaloneSource: {
+          ...(hearing ? { hearing: { date: hearing.eventDate, ...(hearing.eventTime ? { time: hearing.eventTime } : {}) } } : {}),
+          preservation: preservationList.map((exp) => ({ date: exp.eventDate }))
         }
-      };
+      });
 
       // Dedup check inside target case
       const dup = findDuplicateDocumentOnDisk(caseId, targetRootPath, bundle.sha256);
       if (dup) {
-        const reminderRun = await runReminders(dup.id);
         const fileStep: IntakeCommitStep = {
           stepId: 'file-1', kind: 'file', state: 'reused', refId: dup.id,
           message: '内容重复，复用已入卷原件', actions: ['open_document']
         };
+        const record = buildRecord(dup.id, dup.folderPath, dup.fileName, fileStep);
+        saveCommitOperationRecord(record);
+        const reminderRun = await runReminders(dup.id, record, fileStep);
         const allSteps = [fileStep, ...reminderRun.steps];
-        const saved = persistOperation(dup.id, dup.folderPath, dup.fileName, fileStep, reminderRun.steps);
-        if (saved) fs.rmSync(itemDir, { recursive: true, force: true });
-        results.push({
+        const partial = reminderRun.steps.some((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state));
+        const result: IntakeCommitResultItem = {
           intakeId: a.intakeId,
           ok: true,
           caseId,
@@ -1268,10 +1315,16 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
           preservationError: reminderRun.preservationError,
           appealError: reminderRun.appealError,
           operationId,
-          state: reminderRun.steps.some((step) => step.state === 'not_applied' || step.state === 'needs_review') ? 'partial' : 'committed',
+          state: partial ? 'partial' : 'committed',
           fileState: 'reused',
           steps: allSteps
-        });
+        };
+        record.result = result;
+        saveRecordProgress(record, fileStep, reminderRun.steps);
+        record.updatedAt = new Date().toISOString();
+        saveCommitOperationRecord(record);
+        fs.rmSync(itemDir, { recursive: true, force: true });
+        results.push(result);
         continue;
       }
 
@@ -1322,6 +1375,13 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         metadata: { type: 'normal' },
         createdAt: now
       };
+      const initialFileStep: IntakeCommitStep = {
+        stepId: 'file-1', kind: 'file', state: 'unknown', refId: docId,
+        message: '原件写入与登记中，结果待核实', actions: ['retry_file_verify']
+      };
+      const record = buildRecord(docId, folderPath, finalName, initialFileStep);
+      // 先登记原操作与冻结计划，再进行文件落地：中断后可按原操作号回查与补办。
+      saveCommitOperationRecord(record);
       const outputFd = fs.openSync(finalAbs, 'wx', 0o600);
       try {
         try {
@@ -1349,17 +1409,16 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       }
       caseEvents.emit('case_update', { caseId, type: 'doc_created', docId });
 
-      const reminderRun = await runReminders(docId);
       const fileStep: IntakeCommitStep = {
         stepId: 'file-1', kind: 'file', state: 'committed', refId: docId,
         message: '已入卷并回读校验', actions: ['open_document']
       };
+      // 文件回读登记成功后立即保存文件回执，再逐项办理提醒。
+      saveRecordProgress(record, fileStep, []);
+      const reminderRun = await runReminders(docId, record, fileStep);
       const allSteps = [fileStep, ...reminderRun.steps];
-      const saved = persistOperation(docId, folderPath, finalName, fileStep, reminderRun.steps);
-      // 只有保存了 docId、来源、提醒计划与结果回执后才结束暂存流程；保存失败则保留暂存供核对/补办。
-      if (saved) fs.rmSync(itemDir, { recursive: true, force: true });
-
-      results.push({
+      const partial = reminderRun.steps.some((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state));
+      const result: IntakeCommitResultItem = {
         intakeId: a.intakeId,
         ok: true,
         caseId,
@@ -1371,10 +1430,17 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
         preservationError: reminderRun.preservationError,
         appealError: reminderRun.appealError,
         operationId,
-        state: reminderRun.steps.some((step) => step.state === 'not_applied' || step.state === 'needs_review') ? 'partial' : 'committed',
+        state: partial ? 'partial' : 'committed',
         fileState: 'committed',
         steps: allSteps
-      });
+      };
+      record.result = result;
+      saveRecordProgress(record, fileStep, reminderRun.steps);
+      record.updatedAt = new Date().toISOString();
+      saveCommitOperationRecord(record);
+      // 只有保存了 docId、来源、提醒计划与结果回执后才结束暂存流程；保存失败则保留暂存供核对/补办。
+      fs.rmSync(itemDir, { recursive: true, force: true });
+      results.push(result);
     } catch (err) {
       results.push({
         intakeId: a.intakeId,
@@ -1402,49 +1468,98 @@ export async function retryIntakeCommitStep(
   stepId: string,
   writeDeadline: (input: DeadlineInput) => unknown = createDeadline
 ): Promise<IntakeRetryStepOutcome | undefined> {
-  const record = getIntakeCommitOperation(operationId);
-  if (!record) return undefined;
-  const index = record.steps.findIndex((step) => step.stepId === stepId);
-  if (index < 0) return undefined;
-  const current = record.steps[index];
-  const terminal: IntakeCommitStep['state'][] = ['committed', 'reused', 'already_exists', 'not_selected', 'not_applicable'];
-  if (terminal.includes(current.state)) {
-    return { ok: true, operationId, stepId, state: current.state, step: current, steps: record.steps, message: '该步骤已有确定结果，未重复执行' };
-  }
-  if (current.kind === 'file') {
+  const db = getDb();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const record = getIntakeCommitOperation(operationId);
+    if (!record) { db.exec('ROLLBACK'); return undefined; }
+    const index = record.steps.findIndex((step) => step.stepId === stepId);
+    if (index < 0) { db.exec('ROLLBACK'); return undefined; }
+    const current = record.steps[index];
+    const terminal: IntakeCommitStep['state'][] = ['committed', 'reused', 'already_exists', 'not_selected', 'not_applicable'];
+    if (terminal.includes(current.state)) {
+      db.exec('COMMIT');
+      return {
+        ok: true, operationId, stepId, state: current.state, step: current, steps: record.steps,
+        message: current.dateStatus === 'needs_review'
+          ? '该提醒已登记，但送达日期仍待核实，请在原提醒中核对实际日期'
+          : '该步骤已有确定结果，未重复执行'
+      };
+    }
+    if (current.state === 'unknown') {
+      db.exec('COMMIT');
+      return {
+        ok: false, operationId, stepId, state: 'unknown', step: current, steps: record.steps,
+        message: '该步骤结果未知，仅提供核对，不会自动重发；请人工核对原提醒是否已创建'
+      };
+    }
+    const row = getCaseRow(record.caseId);
+    const doc = getDocument(record.docId);
+    const fileShaValid = (() => {
+      if (!row || !doc || doc.caseId !== record.caseId) return false;
+      try {
+        const abs = path.join(row.rootPath, ...doc.relPath.split('/'));
+        return fs.existsSync(abs) && computeSha256(fs.readFileSync(abs)) === record.sha256;
+      } catch {
+        return false;
+      }
+    })();
+    if (current.kind === 'file') {
+      if (fileShaValid && current.refId === record.docId) {
+        const verifiedStep: IntakeCommitStep = {
+          ...current, state: 'committed', message: '已入卷并回读校验（原操作恢复）', actions: ['open_document']
+        };
+        record.steps = record.steps.map((item, i) => i === index ? verifiedStep : item);
+        record.updatedAt = new Date().toISOString();
+        saveCommitOperationRecord(record);
+        db.exec('COMMIT');
+        return { ok: true, operationId, stepId, state: 'committed', step: verifiedStep, steps: record.steps };
+      }
+      db.exec('COMMIT');
+      return {
+        ok: false, operationId, stepId, state: 'needs_review', step: current, steps: record.steps,
+        message: '文件步骤未入卷或原件指纹不一致，请在收件箱重新确认归档，不单独重试文件写入'
+      };
+    }
+    // 回查原文件：磁盘原件缺失或哈希变化时停止补办提醒，避免给错误内容补记。
+    if (!fileShaValid) {
+      db.exec('COMMIT');
+      return {
+        ok: false, operationId, stepId, state: 'needs_review', step: current, steps: record.steps,
+        message: '原入卷文件缺失或指纹已变化，无法补办提醒，请人工核对'
+      };
+    }
+    const reminder = record.reminders.find((item) => item.stepId === stepId);
+    if (!reminder) {
+      db.exec('COMMIT');
+      return { ok: false, operationId, stepId, state: 'needs_review', step: current, steps: record.steps, message: '冻结计划中找不到该步骤' };
+    }
+    const legacyCounts = new Map<string, number>();
+    for (const item of record.reminders) legacyCounts.set(item.legacyKey, (legacyCounts.get(item.legacyKey) || 0) + 1);
+    const { step, error } = await writeReminderStep(
+      reminder, record.caseId, writeDeadline, record.docId, (legacyCounts.get(reminder.legacyKey) || 0) > 1
+    );
+    const nextSteps = record.steps.map((item, i) => i === index ? step : item);
+    record.steps = nextSteps;
+    record.updatedAt = new Date().toISOString();
+    if (record.result) record.result.steps = nextSteps;
+    saveCommitOperationRecord(record);
+    db.exec('COMMIT');
+    const ok = !error && (step.state === 'committed' || step.state === 'already_exists');
     return {
-      ok: false, operationId, stepId, state: 'needs_review', step: current, steps: record.steps,
-      message: '文件步骤未入卷，请在收件箱重新确认归档，不单独重试文件写入'
+      ok,
+      operationId,
+      stepId,
+      state: step.state,
+      step,
+      steps: nextSteps,
+      ...(error ? { error } : {}),
+      ...(ok ? {} : { message: error || step.message || '该步骤未生效' })
     };
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    throw error;
   }
-  // 回查原文件：原件不在或属于其他案件时停止补办。
-  const doc = getDocument(record.docId);
-  if (!doc || doc.caseId !== record.caseId) {
-    return {
-      ok: false, operationId, stepId, state: 'needs_review', step: current, steps: record.steps,
-      message: '原入卷文件已不在本案，无法补办提醒，请人工核对'
-    };
-  }
-  const reminder = record.reminders.find((item) => item.stepId === stepId);
-  if (!reminder) {
-    return { ok: false, operationId, stepId, state: 'needs_review', step: current, steps: record.steps, message: '冻结计划中找不到该步骤' };
-  }
-  const { step, error } = await writeReminderStep(reminder, record.caseId, writeDeadline, record.docId);
-  const nextSteps = record.steps.map((item, i) => i === index ? step : item);
-  record.steps = nextSteps;
-  record.updatedAt = new Date().toISOString();
-  try { saveCommitOperationRecord(record); } catch { /* 回执失败不改变本次写入结果 */ }
-  const ok = !error && (step.state === 'committed' || step.state === 'already_exists');
-  return {
-    ok,
-    operationId,
-    stepId,
-    state: step.state,
-    step,
-    steps: nextSteps,
-    ...(error ? { error } : {}),
-    ...(ok ? {} : { message: error || step.message || '该步骤未生效' })
-  };
 }
 
 export function discardIntakeItem(intakeId: string): void {

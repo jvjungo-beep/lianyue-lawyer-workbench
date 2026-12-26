@@ -155,6 +155,12 @@ export function getDb(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_deadlines_case ON deadlines(case_id, event_date);
     CREATE INDEX IF NOT EXISTS idx_deadlines_status ON deadlines(status, event_date);
 
+    CREATE TABLE IF NOT EXISTS intake_commit_operations (
+      operation_id TEXT PRIMARY KEY,
+      record_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS task_runs (
       id TEXT PRIMARY KEY,
       case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
