@@ -131,13 +131,12 @@ export function LendingRules({ back }: { back: () => void }) {
     form.cutoff >= '2026-02-28' ? '仅引用 2 月 28 日还本 10,000 元' : '暂计日有效后再判断可引用还款';
 
   return <>
-    <div className="lending-rules-view" hidden={rehearsalOpen}>
-    <header>
+    <header hidden={rehearsalOpen}>
       <button disabled={pending} onClick={back}><ArrowLeft />返回第二／四轮试填</button>
       <b>第五轮 · 民间借贷规则试填</b>
       <small>本机内存　·　固定虚拟合同　·　禁止提交</small>
     </header>
-    <main className="lending-rules">
+    <main className="lending-rules" hidden={rehearsalOpen}>
       <aside className="rule-form" aria-label="规则输入">
         <article className="rule-contract">
           <div><span>固定虚拟合同</span><strong>两笔放款 · 两名共同借款人</strong></div>
@@ -309,7 +308,6 @@ export function LendingRules({ back }: { back: () => void }) {
         <div className="rule-history-slot"><LendingRuleHistory latest={latest} /></div>
       </section>
     </main>
-    </div>
     {rehearsalOpen && <LendingRehearsal rules={rehearsalRules} back={() => setRehearsalOpen(false)} backToOldTrials={back} />}
   </>;
 }

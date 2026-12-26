@@ -11,8 +11,8 @@ import type {
 } from '@litigation/shared';
 import { ArrowLeft, Download, History, RefreshCw, Save, ShieldCheck } from 'lucide-react';
 import { templateCenter } from '../../api';
-import { formatLendingRuleFen } from '../../lendingRules';
-import { RehearsalSnapshot } from './RehearsalSnapshot';
+import { formatLendingRuleFen, hundredthsToMultiple, millionthsToPercent } from '../../lendingRules';
+import { agencies, evidence, RehearsalSnapshot } from './RehearsalSnapshot';
 import {
   buildRehearsalInput,
   canReplayRehearsal,
@@ -78,6 +78,8 @@ export function LendingRehearsal({ rules, back, backToOldTrials }: Props) {
   const [downloading, setDownloading] = useState('');
   const [downloadError, setDownloadError] = useState('');
 
+  const panel = useRef<HTMLElement>(null);
+  const historyPanel = useRef<HTMLElement>(null);
   const mounted = useRef(true);
   const previewAbort = useRef<AbortController | undefined>(undefined);
   const listAbort = useRef<AbortController | undefined>(undefined);
@@ -186,6 +188,7 @@ export function LendingRehearsal({ rules, back, backToOldTrials }: Props) {
 
   function changeScenario(next: RehearsalScenario) {
     if (writeBusy.current) return;
+    panel.current?.scrollTo(0, 0);
     setScenario(next);
     setDecision(current => next === 'changed' && current
       ? { candidateId: current.candidateId, revision: 'r1' }
@@ -221,7 +224,7 @@ export function LendingRehearsal({ rules, back, backToOldTrials }: Props) {
       operation.current = undefined;
       setDetail(record);
       setDetailError('');
-      setWriteNotice(`${rehearsalStatusLabel(record.status)}；已写入一条新的本机虚拟记录。`);
+      setWriteNotice(`${rehearsalStatusLabel(record.status)}；可在本机版本中查看。`);
       void refreshHistory();
     } catch (error) {
       if (mounted.current && writeEpoch.current.isCurrent(epoch)) {
@@ -270,21 +273,25 @@ export function LendingRehearsal({ rules, back, backToOldTrials }: Props) {
       <button disabled={controlsDisabled} onClick={back}><ArrowLeft />返回第五轮规则试填</button>
       <b>来源核对与本机版本</b>
       <small>固定虚拟来源　·　本机非同步记录　·　禁止提交</small>
+      <button onClick={() => panel.current?.scrollTo(0, 0)}>核对来源</button>
+      <button onClick={() => historyPanel.current?.scrollIntoView({ block: 'start' })}>
+        <History />本机版本{history ? '（' + history.items.length + '）' : ''}
+      </button>
       <button className="rehearsal-old-entry" disabled={controlsDisabled} onClick={backToOldTrials}>返回第二／四轮旧试填</button>
     </header>
-    <main className="lending-rehearsal">
+    <main className="lending-rehearsal" ref={panel}>
       <aside className="rehearsal-controls" aria-label="虚拟来源场景">
         <section className="rehearsal-warning">
           <ShieldCheck />
-          <div><b>仅做第 1 步虚拟演练</b><p>不接入真实案卷、名册、OCR 或云端；不能上传文件，也不授予任何事实核验状态。</p></div>
+          <div><b>虚拟试填，禁止提交</b><p>仅使用示例材料和模拟律师名册。选择来源不会改变事实的核验状态。</p></div>
         </section>
         <section className="rehearsal-snapshot">
           <div className="rehearsal-section-title"><small>打开视图时固定</small><h2>第五轮表单快照</h2></div>
           {rules ? <dl>
             <dt>暂计日</dt><dd>{rules.cutoff}</dd>
-            <dt>利率口径</dt><dd>{rules.unit === 'lpr' ? '虚拟 LPR' : `固定${({ year: '年', quarter: '季', month: '月', day: '日' } as const)[rules.unit]}利率`}</dd>
-            <dt>代理</dt><dd>{rules.agency}</dd>
-            <dt>证据</dt><dd>{rules.evidence}</dd>
+            <dt>利率口径</dt><dd>{rules.unit === 'lpr' ? '虚拟 LPR × ' + hundredthsToMultiple(rules.lprFactor) : `固定${({ year: '年', quarter: '季', month: '月', day: '日' } as const)[rules.unit]}利率 ${millionthsToPercent(rules.rate)}%`}</dd>
+            <dt>代理</dt><dd>{agencies[rules.agency]}</dd>
+            <dt>证据</dt><dd>{evidence[rules.evidence]}</dd>
             <dt>保证</dt><dd>{rules.secured ? '有保证对照' : '无担保对照'}</dd>
           </dl> : <p className="rehearsal-form-invalid" role="status">第五轮当前表单无效，不能新建核对；本机历史仍可刷新、查看和下载。</p>}
         </section>
@@ -307,8 +314,10 @@ export function LendingRehearsal({ rules, back, backToOldTrials }: Props) {
             <Save />{writing === 'save' ? '正在保存…' : blocked ? '保存核对记录（当前受阻）' : '生成并保存本机虚拟原稿'}
           </button>
         </div>
-        <p className="rehearsal-persistence-note">预览、切换场景和选择候选均不会保存。只有点击上方按钮，服务端重新核对后才会新增不可变本机记录；受阻和失败记录不提供 Word。</p>
-        {writeNotice && <p className="rehearsal-notice" role="status">{writeNotice}</p>}
+        <p className="rehearsal-persistence-note">预览不会保存。点击保存后生成独立记录，核对未通过时仅保留问题和输入。</p>
+        {writeNotice && <p className="rehearsal-notice" role="status">{writeNotice}
+          <button onClick={() => historyPanel.current?.scrollIntoView({ block: 'start' })}>查看记录</button>
+        </p>}
         {writeError && <p className="rehearsal-alert" role="alert">{writeError}</p>}
         {!input ? <p className="rehearsal-alert">当前表单没有有效快照。可直接查看下方历史，返回第五轮修正后再重新打开本视图。</p>
           : currentPreview && 'error' in currentPreview ? <div className="rehearsal-alert" role="alert">
@@ -320,11 +329,12 @@ export function LendingRehearsal({ rules, back, backToOldTrials }: Props) {
           : <p className="rehearsal-loading" role="status">正在从固定虚拟来源重新核对…</p>}
       </section>
 
-      <section className="rehearsal-history" aria-label="本机虚拟版本">
+      <section className="rehearsal-history" ref={historyPanel} aria-label="本机虚拟版本">
         <div className="rehearsal-history-heading">
           <div><small>每次刷新重新读取</small><h2>本机虚拟版本</h2></div>
           <button disabled={historyLoading} onClick={() => void refreshHistory()}><RefreshCw />{historyLoading ? '正在刷新…' : '刷新本机版本'}</button>
         </div>
+        {writeError && <p className="rehearsal-alert" role="alert">{writeError}</p>}
         {historyError && <p className="rehearsal-alert" role="alert">{historyError}</p>}
         {downloadError && <p className="rehearsal-alert" role="alert">{downloadError}</p>}
         {history?.unavailable ? <p className="rehearsal-alert">另有 {history.unavailable} 条本机记录不可读，未用其他目录或旧预览替代。</p> : null}
@@ -336,7 +346,7 @@ export function LendingRehearsal({ rules, back, backToOldTrials }: Props) {
                 <span className={`rehearsal-status ${item.status}`}>{rehearsalStatusLabel(item.status)}</span>
                 <b>{rehearsalScenarioLabel(item.scenario)} · 截至 {item.cutoff}</b>
                 <small>{createdLabel(item.created)} · 合计 {formatLendingRuleFen(item.totalFen)}</small>
-                <code>{item.id}{item.parent ? `　← ${item.parent}` : ''}</code>
+                <code title={item.id}>版本 {item.id.slice(0, 8)}{item.parent ? ' · 重放自 ' + item.parent.slice(0, 8) : ''}</code>
               </button>
               <div className="rehearsal-version-actions">
                 <button disabled={controlsDisabled || detailLoading === item.id} onClick={() => void readRecord(item.id)}>{detailLoading === item.id ? '读取中…' : '查看详情'}</button>
@@ -348,7 +358,7 @@ export function LendingRehearsal({ rules, back, backToOldTrials }: Props) {
           </div>
           <div className="rehearsal-version-detail">
             {detailError && <p className="rehearsal-alert" role="alert">{detailError}</p>}
-            {!detail && !detailError && <div className="rehearsal-detail-placeholder"><History /><p>选择一条记录查看保存时的完整输入、来源、问题、槽位和版本。历史详情只读，不会替换当前预览。</p></div>}
+            {!detail && !detailError && <div className="rehearsal-detail-placeholder"><History /><p>选择记录，查看当时的输入、来源和核对结果。</p></div>}
             {detail && <RecordDetail record={detail} writing={writing} downloading={downloading === detail.id}
               onDownload={() => void downloadRecord(detail.id)}
               onReplay={() => void writeRecord({ kind: 'replay', id: detail.id })} />}
@@ -369,9 +379,21 @@ function ReviewPanel({ review, input, interactive, disabled, onCandidate, onRevi
   onClearDecision?: () => void;
 }) {
   const factElements = review.elements.filter(element => !isRosterElement(element));
+  if (input.scenario === 'changed' || input.scenario === 'conflict') {
+    factElements.sort((a, b) => Number(b.rowId === 'payment-2') - Number(a.rowId === 'payment-2'));
+  }
   const rosterElements = review.elements.filter(isRosterElement);
   const decisionScenario = input.scenario === 'conflict' || input.scenario === 'changed';
   return <div className="rehearsal-review-body">
+    <section className="rehearsal-rule-check">
+      <div className="rehearsal-block-heading"><div><small>来源、名册与规则逐项核对</small><h3>待核对问题及受影响栏目</h3></div>
+        <b>{review.issues.length ? `${review.issues.length} 项` : '全部通过'}</b></div>
+      {review.issues.length ? review.issues.map((issue, index) => <article key={`${issue.code}-${issue.rowId}-${index}`}>
+        <div><code>{issue.code}</code><b>{issue.message}</b></div>
+        <small>要素 {issue.rowId}　·　槽位 {issue.slots.length ? issue.slots.join('、') : '未指定'}</small>
+      </article>) : <p className="rehearsal-pass">固定虚拟来源、名册、授权与规则核对均未发现阻断问题。</p>}
+    </section>
+
     {decisionScenario && <section className="rehearsal-decision">
       <div><small>两个候选属于同一笔款项，不能相加</small><h3>第二笔放款选择</h3></div>
       <p><b>回单：</b>{input.scenario === 'changed' ? 'r2' : 'r1'} · 40,000 元　　<b>手填：</b>{input.scenario === 'changed' ? 'r2' : 'r1'} · 30,000 元</p>
@@ -389,21 +411,14 @@ function ReviewPanel({ review, input, interactive, disabled, onCandidate, onRevi
         : '尚未选择'}</p>}
     </section>}
 
+    {!decisionScenario && <RuleTotals review={review} />}
     <ElementSection title="账款与事实候选" kicker="逐项保留引用、页码和引文" elements={factElements}
       input={input} interactive={interactive} disabled={disabled} onCandidate={onCandidate} />
+    {decisionScenario && <RuleTotals review={review} />}
     <ElementSection title="律师名册与本案授权" kicker="名册身份不能代替本案授权" elements={rosterElements}
       input={input} interactive={interactive} disabled={disabled} onCandidate={onCandidate} />
 
-    <section className="rehearsal-rule-check">
-      <div className="rehearsal-block-heading"><div><small>来源、名册与规则逐项核对</small><h3>待核对问题及受影响栏目</h3></div>
-        <b>{review.issues.length ? `${review.issues.length} 项` : '全部通过'}</b></div>
-      {review.issues.length ? review.issues.map((issue, index) => <article key={`${issue.code}-${issue.rowId}-${index}`}>
-        <div><code>{issue.code}</code><b>{issue.message}</b></div>
-        <small>要素 {issue.rowId}　·　槽位 {issue.slots.length ? issue.slots.join('、') : '未指定'}</small>
-      </article>) : <p className="rehearsal-pass">固定虚拟来源、名册、授权与规则核对均未发现阻断问题。</p>}
-    </section>
 
-    <RuleTotals review={review} />
   </div>;
 }
 
@@ -474,6 +489,11 @@ function RuleTotals({ review }: { review: RehearsalReview }) {
   </section>;
 }
 
+const versionLabels: Record<string, string> = {
+  template: '模板指纹', rules: '计息规则', renderer: 'Word 排版', mapping: '来源映射',
+  schema: '输入格式', dependencies: '依赖版本',
+};
+
 function RecordDetail({ record, writing, downloading, onDownload, onReplay }: {
   record: RehearsalRecord;
   writing?: 'save' | 'replay';
@@ -491,11 +511,15 @@ function RecordDetail({ record, writing, downloading, onDownload, onReplay }: {
     <dl className="rehearsal-record-meta">
       <dt>父版本</dt><dd>{record.parent || '首次保存'}</dd>
       <dt>暂计日</dt><dd>{record.input.rules.cutoff}</dd>
-      <dt>候选选择</dt><dd>{record.input.decision ? `${record.input.decision.candidateId === 'receipt' ? '回单' : '手填'} · ${record.input.decision.revision}` : '尚未选择'}</dd>
+      <dt>候选选择</dt><dd>{record.input.decision ? `${record.input.decision.candidateId === 'receipt' ? '回单' : '手填'} · ${record.input.decision.revision}` : ['conflict', 'changed'].includes(record.input.scenario) ? '尚未选择' : '无需选择'}</dd>
       <dt>结果指纹</dt><dd>{record.result ? `${record.result.visibleSha256.slice(0, 16)}…` : '无可用原稿'}</dd>
     </dl>
-    <details className="rehearsal-versions"><summary>查看固定版本包</summary><dl>
-      {Object.entries(record.versions).map(([name, version]) => <div key={name}><dt>{name}</dt><dd>{version}</dd></div>)}
+    <details className="rehearsal-versions"><summary>查看模板、规则版本和文件指纹</summary><dl>
+      {Object.entries(record.versions).map(([name, version]) => <div key={name}><dt>{versionLabels[name] ?? name}</dt><dd>{version}</dd></div>)}
+      {record.result && <>
+        <div><dt>文档指纹</dt><dd>{record.result.sha256}</dd></div>
+        <div><dt>内容指纹</dt><dd>{record.result.visibleSha256}</dd></div>
+      </>}
     </dl></details>
     <div className="rehearsal-record-actions">
       {replayable && <button disabled={Boolean(writing) || downloading} onClick={onDownload}><Download />{downloading ? '下载中…' : '下载该历史原稿'}</button>}
@@ -503,7 +527,7 @@ function RecordDetail({ record, writing, downloading, onDownload, onReplay }: {
         <RefreshCw />{writing === 'replay' ? '正在按原版重放…' : '按原版本重放并新建记录'}
       </button>
     </div>
-    <p className="rehearsal-replay-note">重放只提交历史 ID，服务端读取原输入和固定版本后重新核对；不会把下方旧预览当成新结果。</p>
+    <p className="rehearsal-replay-note">重放沿用这份记录的输入与规则。若版本或正文发生变化，将停止提供新稿。</p>
     {!replayable && <p className="rehearsal-alert">该记录没有完整虚拟原稿，只能查看，不能下载或重放。</p>}
     <RehearsalSnapshot record={record} />
     <details className="rehearsal-saved-review"><summary>查看保存时的只读核对详情</summary>

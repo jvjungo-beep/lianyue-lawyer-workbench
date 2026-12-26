@@ -3,10 +3,10 @@ import { formatLendingRuleFen as money, hundredthsToMultiple, millionthsToPercen
 import './rehearsalSnapshot.css';
 
 const units = { year: '年', quarter: '季', month: '月', day: '日' };
-const agencies = {
+export const agencies = {
   shared: '共用代理人', separate: '分别委托', multiple: '多名代理人', none: '明确无代理', unknown: '待核实',
 };
-const evidence = {
+export const evidence = {
   existing: '引用模拟目录', generate: '附模拟目录', absent: '缺少目录', noCount: '回单份数待核', unverified: '放款未核验',
 };
 
@@ -34,7 +34,7 @@ export function RehearsalSnapshot({ record }: { record: RehearsalRecord }) {
     ['证据目录', evidence[r.evidence]],
     ['特殊选项', r.special === 'none' ? '无冲突' : '并选关系待核'],
   ];
-  return <details className="rehearsal-snapshot">
+  return <details className="rehearsal-saved-input">
     <summary>查看保存时的输入与计息明细</summary>
     <dl>{rows.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
     {calc ? <>
