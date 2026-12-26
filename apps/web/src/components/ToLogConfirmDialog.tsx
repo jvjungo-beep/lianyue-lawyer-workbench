@@ -84,6 +84,10 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
 
   const submit = async () => {
     if (busy) return;
+    if (pending) {
+      setError('存在未决请求：请先点「核对结果」，确认已保存或明确未执行前不能重复提交。');
+      return;
+    }
     const trimmed = content.trim();
     if (!trimmed) {
       setError('请填写日志内容');
@@ -168,12 +172,6 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
     }
   };
 
-  const retrySameRequest = () => {
-    // 未决时只按原操作号重新提交同一冻结请求，不新建操作号。
-    if (!pending) return;
-    void submit();
-  };
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4" role="dialog" aria-label="记为日志确认">
       <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 text-xs shadow-xl space-y-3">
@@ -244,6 +242,11 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
           />
         </label>
 
+        {pending && !lookup && (
+          <div role="alert" className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-amber-900">
+            存在未决请求：请先点「核对结果」，确认前不能重复提交；已保留原操作号 {pending.operationId}。
+          </div>
+        )}
         {error && <div role="alert" className="rounded border border-rose-200 bg-rose-50 px-2.5 py-2 text-rose-700">{error}</div>}
         {lookup && (
           <div className={`rounded border px-2.5 py-2 ${lookup.logSaved ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
@@ -280,25 +283,14 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
               核对结果
             </button>
           )}
-          {pending?.state === 'unknown' && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={retrySameRequest}
-              title="按原操作号重试同一冻结请求"
-              className="rounded border border-slate-300 bg-white px-3 py-1.5 cursor-pointer disabled:opacity-50"
-            >
-              重试原请求
-            </button>
-          )}
           <button type="button" onClick={onClose} disabled={busy} className="rounded border border-slate-300 bg-white px-3 py-1.5 cursor-pointer disabled:opacity-50">取消</button>
           <button
             type="button"
             onClick={() => void submit()}
-            disabled={busy || Boolean(result)}
+            disabled={busy || Boolean(result) || Boolean(pending)}
             className="brand-primary px-3 py-1.5 text-white cursor-pointer disabled:opacity-50"
           >
-            {busy ? '正在处理…' : intent === 'new' ? '确认另记一条' : '确认记为日志'}
+            {busy ? '正在处理…' : pending ? '结果待核实' : intent === 'new' ? '确认另记一条' : '确认记为日志'}
           </button>
         </div>
       </div>

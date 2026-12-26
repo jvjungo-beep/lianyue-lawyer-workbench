@@ -191,3 +191,50 @@ test('04-C 本机同库失败全回滚、共享总控零写只提示核对、分
   assert.equal(body.steps.deadline.state, 'skipped');
   assert.equal(body.log.id, logOnly.log.id);
 });
+
+
+test('P0-04 已删除的默认转换日志不被静默复用；提供历史核对提示，另记一条可新建', () => {
+  const deadline = createDeadline({ caseId, eventType: '开庭', title: '已删除日志合成', eventDate: '2026-12-26' });
+  const base = {
+    expectedUpdatedAt: deadline.updatedAt,
+    date: '2026-12-26',
+    authorId: lawyerA,
+    completeDeadline: true
+  };
+  const first = convertDeadlineToLog(caseId, deadline.id, { ...base, operationId: 'deleted-log-1' });
+  getDb().prepare('UPDATE case_logs SET local_deleted_revision=1 WHERE id=?').run(first.log.id);
+  assert.throws(
+    () => convertDeadlineToLog(caseId, deadline.id, { ...base, operationId: 'deleted-log-2' }),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'TO_LOG_DELETED_EXISTS'
+  );
+  const extra = convertDeadlineToLog(caseId, deadline.id, {
+    ...base, content: '另记一条新工作', operationId: 'deleted-log-3', intent: 'new'
+  });
+  assert.notEqual(extra.log.id, first.log.id);
+});
+
+test('P0-05 转日志父操作回执按索引精确查询并按主体/模式隔离', async () => {
+  const deadline = createDeadline({ caseId, eventType: '举证', title: '回执隔离合成', eventDate: '2026-12-26' });
+  convertDeadlineToLog(caseId, deadline.id, {
+    operationId: 'auth-op-1', expectedUpdatedAt: deadline.updatedAt,
+    date: '2026-12-26', content: '回执隔离日志', authorId: lawyerA, completeDeadline: true
+  });
+  const row = getDb().prepare(`SELECT case_id, deadline_id, author_id, intent, workspace_key, owner_key
+    FROM collab_cross_system_operations WHERE batch_operation_id=?`).get('auth-op-1') as Record<string, unknown>;
+  assert.equal(row.case_id, caseId);
+  assert.equal(row.deadline_id, deadline.id);
+  assert.equal(row.author_id, lawyerA);
+  assert.equal(row.intent, 'default');
+  assert.equal(row.workspace_key, 'local');
+  assert.equal(row.owner_key, `local:${lawyerA}`);
+  // 本地模式可回查；伪造远端归属的记录不得返回业务内容。
+  const ok = await app.inject({ method: 'GET', headers: { 'x-litigation-workbench': '1' }, url: '/api/team-collab/operations/auth-op-1' });
+  assert.equal(ok.statusCode, 200);
+  assert.equal(ok.json().steps.log.state, 'committed');
+  getDb().prepare('UPDATE collab_cross_system_operations SET owner_key=? WHERE batch_operation_id=?').run('remote:other-workspace:other-member', 'auth-op-1');
+  const denied = await app.inject({ method: 'GET', headers: { 'x-litigation-workbench': '1' }, url: '/api/team-collab/operations/auth-op-1' });
+  assert.equal(denied.statusCode, 200);
+  assert.equal(denied.json().state, 'not_found');
+  assert.equal(denied.json().log, undefined);
+  assert.equal(denied.json().steps, undefined);
+});

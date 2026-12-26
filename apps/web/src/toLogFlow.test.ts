@@ -84,6 +84,9 @@ test('界面提供首次确认、结果未知只核对与另记一条入口', ()
   assert.match(dialog, /来源/);
   assert.match(dialog, /署名/);
   assert.match(dialog, /发送结果待核实/);
+  assert.match(dialog, /存在未决请求：请先点「核对结果」/);
+  assert.match(dialog, /Boolean\(pending\)/);
+  assert.doesNotMatch(dialog, /重试原请求/);
 
   const view = fs.readFileSync(new URL('./components/CaseTodosView.tsx', import.meta.url), 'utf8');
   const workspace = fs.readFileSync(new URL('./components/CaseTodosLogsWorkspace.tsx', import.meta.url), 'utf8');

@@ -450,7 +450,7 @@ function findExistingDefaultConversion(
     WHERE case_id=? AND source_deadline_id=?
       AND (to_log_intent IS NULL OR to_log_intent='default')
       AND ${authorId ? 'author_id=?' : 'author_id IS NULL'}
-    ORDER BY created_at ASC LIMIT 1`;
+    ORDER BY (local_deleted_revision IS NOT NULL), created_at ASC LIMIT 1`;
   return (authorId
     ? db.prepare(sql).get(caseId, deadlineId, authorId)
     : db.prepare(sql).get(caseId, deadlineId)) as LogRow | undefined;
@@ -566,6 +566,9 @@ export function convertDeadlineToLogInTx(
     ? (() => {
         const existing = findExistingDefaultConversion(db, caseId, deadlineId, authorId);
         if (!existing) return undefined;
+        if (existing.local_deleted_revision) {
+          throw new CaseLogError('该待办原默认日志已删除，请先在历史中核对或恢复；如确需另记请选择「另记一条」', 409, 'TO_LOG_DELETED_EXISTS');
+        }
         if (existing.log_date !== date || existing.content !== content) {
           throw new CaseLogError('该待办已有一条默认转换日志（内容或日期不同），如确需另记请选择「另记一条」', 409, 'TO_LOG_DEFAULT_EXISTS');
         }
@@ -624,10 +627,12 @@ export function convertDeadlineToLogInTx(
   };
   if (!priorJournal) {
     db.prepare(`INSERT INTO collab_cross_system_operations
-      (batch_operation_id,owner_key,request_json,request_fingerprint,state,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?)`)
-      .run(operationId, authorId ? `lawyer:${authorId}` : 'local:anonymous', JSON.stringify(requestSnapshot),
-        fingerprint, deadlineState === 'manual' ? 'partial' : 'committed', now, now);
+      (batch_operation_id,owner_key,request_json,request_fingerprint,state,created_at,updated_at,
+       case_id, deadline_id, author_id, intent, workspace_key)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(operationId, authorId ? `local:${authorId}` : 'local:anonymous', JSON.stringify(requestSnapshot),
+        fingerprint, deadlineState === 'manual' ? 'partial' : 'committed', now, now,
+        caseId, deadlineId, authorId, intent, 'local');
   }
   writeLocalStep(db, operationId, 'log', `${operationId}:log`, 'committed', requestSnapshot, log);
   writeLocalStep(

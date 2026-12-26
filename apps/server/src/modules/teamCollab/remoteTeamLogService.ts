@@ -26,7 +26,12 @@ function shareKeyForCase(caseId: string): string | undefined {
 
 export async function createRemoteCaseLog(
   caseId: string,
-  input: { date: string; content: string; operationId: string; authorId?: string | null; sourceDeadlineId?: string | null; logId?: string }
+  input: {
+    date: string; content: string; operationId: string; authorId?: string | null;
+    sourceDeadlineId?: string | null; logId?: string;
+    /** default=默认转换（同源同作者只一次）；new=明确另记一条（按操作号独立）。 */
+    intent?: 'default' | 'new';
+  }
 ): Promise<CaseLogEntry> {
   const db = getDb();
   const config = configRequired();
@@ -45,7 +50,14 @@ export async function createRemoteCaseLog(
     portableCaseId: portableCase(caseId),
     logDate: input.date,
     content: input.content,
-    ...(input.sourceDeadlineId ? { sourceReference: digestCollabContent({ caseId, sourceDeadlineId: input.sourceDeadlineId }) } : {})
+    ...(input.sourceDeadlineId ? {
+      sourceReference: digestCollabContent({
+        portableCaseId: portableCase(caseId),
+        sourceDeadlineId: input.sourceDeadlineId,
+        authorMemberUuid: config.memberUuid,
+        intent: input.intent === 'new' ? `new:${input.operationId}` : 'default'
+      })
+    } : {})
   };
   const caseShareKey = shareKeyForCase(caseId);
   const receipt = await submitRemoteOperation(db, {

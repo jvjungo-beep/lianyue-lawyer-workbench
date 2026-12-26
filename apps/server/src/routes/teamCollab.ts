@@ -379,9 +379,15 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
       // 待办转日志等跨系统父操作先查本地两步回执：普通日志回执只能证明写日志。
       const db = getDb();
       ensureCollabLocalSchema(db);
-      const parent = db.prepare('SELECT state,request_json FROM collab_cross_system_operations WHERE batch_operation_id=?')
-        .get(req.params.operationId) as { state: string; request_json: string } | undefined;
+      const parent = db.prepare('SELECT state,request_json,owner_key FROM collab_cross_system_operations WHERE batch_operation_id=?')
+        .get(req.params.operationId) as { state: string; request_json: string; owner_key: string } | undefined;
       if (parent) {
+        // 回执验权：换工作区/换成员/切换本机与中央模式时不得读取原主体业务内容。
+        const remoteConfig = collabMode() === 'remote' ? readRemoteCollabConfig() : null;
+        const ownerAllowed = collabMode() === 'remote'
+          ? Boolean(remoteConfig) && parent.owner_key === `remote:${remoteConfig!.workspaceId}:${remoteConfig!.memberUuid}`
+          : parent.owner_key.startsWith('local:') || parent.owner_key.startsWith('lawyer:');
+        if (!ownerAllowed) return { operationId: req.params.operationId, state: 'not_found' };
         const readStep = (key: 'log' | 'deadline') => db.prepare(
           'SELECT state,receipt_json,error FROM collab_cross_system_receipts WHERE batch_operation_id=? AND step_key=?'
         ).get(req.params.operationId, key) as { state: string; receipt_json: string | null; error: string | null } | undefined;

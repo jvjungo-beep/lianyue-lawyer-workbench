@@ -170,7 +170,12 @@ export function ensureCollabLocalSchema(db: DatabaseSync): void {
       request_fingerprint TEXT NOT NULL,
       state TEXT NOT NULL,
       created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      case_id TEXT,
+      deadline_id TEXT,
+      author_id TEXT,
+      intent TEXT,
+      workspace_key TEXT
     );
     CREATE TABLE IF NOT EXISTS collab_cross_system_receipts (
       batch_operation_id TEXT NOT NULL,
@@ -185,6 +190,38 @@ export function ensureCollabLocalSchema(db: DatabaseSync): void {
       FOREIGN KEY(batch_operation_id) REFERENCES collab_cross_system_operations(batch_operation_id)
     );
   `);
+  const crossOpsColumns = db.prepare('PRAGMA table_info(collab_cross_system_operations)').all() as Array<{ name: string }>;
+  const crossOpsAdded = !crossOpsColumns.some((column) => column.name === 'case_id');
+  for (const [column, type] of [
+    ['case_id', 'TEXT'], ['deadline_id', 'TEXT'], ['author_id', 'TEXT'], ['intent', 'TEXT'], ['workspace_key', 'TEXT']
+  ] as const) {
+    if (!crossOpsColumns.some((item) => item.name === column)) {
+      db.exec(`ALTER TABLE collab_cross_system_operations ADD COLUMN ${column} ${type}`);
+    }
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_cross_ops_source
+    ON collab_cross_system_operations(case_id, deadline_id, intent, workspace_key)`);
+  if (crossOpsAdded) {
+    // 迁移存量行：从 request_json 回填索引列，之后查询不再依赖 LIKE 扫描。
+    const rows = db.prepare('SELECT batch_operation_id, request_json FROM collab_cross_system_operations WHERE case_id IS NULL')
+      .all() as Array<{ batch_operation_id: string; request_json: string }>;
+    const update = db.prepare(`UPDATE collab_cross_system_operations
+      SET case_id=?, deadline_id=?, author_id=?, intent=?, workspace_key=? WHERE batch_operation_id=?`);
+    for (const row of rows) {
+      try {
+        const req = JSON.parse(row.request_json) as {
+          caseId?: string; deadlineId?: string; authorId?: string | null; intent?: string;
+        };
+        if (!req || typeof req.caseId !== 'string' || typeof req.deadlineId !== 'string') continue;
+        update.run(
+          req.caseId, req.deadlineId, req.authorId ?? null,
+          req.intent === 'new' ? 'new' : 'default',
+          req.authorId ? `local:${req.authorId}` : `local-legacy`,
+          row.batch_operation_id
+        );
+      } catch { /* leave unindexed malformed legacy row */ }
+    }
+  }
   const caseLogTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_logs'").get();
   if (caseLogTable) {
     const columns = db.prepare('PRAGMA table_info(case_logs)').all() as Array<{ name: string }>;
