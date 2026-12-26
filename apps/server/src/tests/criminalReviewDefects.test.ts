@@ -133,6 +133,31 @@ test('无事实的阅读可以给出原因，无引文分析在成果中显示�
   assert.match(summary, /待核实/);
 });
 
+test('否定事实标题只允许复述无事项检查点的分析，不能掩盖无据事实', async () => {
+  const reason = '本片段仅见封面，无其他事项';
+  for (const mode of ['cover', 'facts', 'assertion', 'missingReason', 'hasFacts']) {
+    const { run, summary } = await runDraft(`虚拟封面说明${mode}`, request => {
+      if (request.purpose === 'read_chunk') {
+        if (mode === 'hasFacts') return readResponse(request);
+        return JSON.stringify({ summary: '合成卷宗封面', keyFacts: [], noFactsReason: mode === 'missingReason' ? undefined : reason });
+      }
+      const sectionType = mode === 'facts' ? 'facts' : 'analysis';
+      const paragraphs = mode === 'assertion' ? [reason, '虚拟甲已签收回单'] : [reason + '。'];
+      return JSON.stringify({ artifacts: ['summary', 'notes', 'evidence', 'defense'].map(kind => ({
+        kind, sections: [{ heading: '未发现关键事实', sectionType, paragraphs, sourceRefs: [] }]
+      })) });
+    });
+    if (mode === 'cover') {
+      assert.equal(run.status, 'completed');
+      assert.match(summary, /未发现关键事实[\s\S]+本片段仅见封面，无其他事项。[\s\S]+待核实/);
+    } else {
+      assert.equal(run.status, 'failed', mode);
+      assert.match(run.error || '', /检查点出处/);
+      assert.doesNotMatch(summary, /虚拟甲已签收回单/);
+    }
+  }
+});
+
 test('同页不同摘录都保留，重复引用仅写一次，独立分析不借用其他段落出处', async () => {
   const { run, summary } = await runDraft('虚拟同页摘录', request => {
     if (request.purpose === 'read_chunk') {

@@ -156,6 +156,7 @@ interface SourceChunk {
 
 interface ReadModelResult {
   summary: string;
+  noFactsReason?: string;
   keyFacts: CriminalReviewFact[];
   evidenceIssues: string[];
   defenseIdeas: string[];
@@ -490,6 +491,7 @@ function parseReadResult(raw: string, file: CriminalReviewRunFile, run: Criminal
   }
   return {
     summary: summary || `无可提取事项，${noFactsReason}`,
+    noFactsReason: !keyFacts.length && noFactsReason ? noFactsReason : undefined,
     keyFacts,
     evidenceIssues: stringArray(parsed.evidenceIssues),
     defenseIdeas: stringArray(parsed.defenseIdeas),
@@ -497,11 +499,20 @@ function parseReadResult(raw: string, file: CriminalReviewRunFile, run: Criminal
   };
 }
 
+function normalizeNoFactsText(text: string): string {
+  return text.normalize('NFKC').replace(/\s+/gu, '').replace(/[。.]$/u, '');
+}
+
+const NO_FACTS_STATEMENT = /^(?:本(?:页|片段|材料))?(?:未发现|未见|无)(?:关键事实|卷载事实|案件事实|事实认定)$/u;
+
 function parseFinalDrafts(raw: string, run: CriminalReviewRunRecord): CriminalReviewArtifactDraft[] {
   const parsed = cleanJson(raw) as Record<string, unknown>;
   if (!Array.isArray(parsed.artifacts)) throw new Error('最终阅卷成果缺少 artifacts 数组');
   const completed = new Set(run.files.filter(file => file.included && file.state === 'completed').map(file => file.path));
-  const hasFacts = run.checkpoints.some(checkpoint => completed.has(checkpoint.path) && checkpoint.keyFacts.length);
+  const checkpoints: ReadModelResult[] = run.checkpoints.filter(checkpoint => completed.has(checkpoint.path));
+  const hasFacts = checkpoints.some(checkpoint => checkpoint.keyFacts.length);
+  const reasons = new Set(checkpoints.map(checkpoint => normalizeNoFactsText(checkpoint.noFactsReason || '')));
+  const allExplained = !hasFacts && checkpoints.length > 0 && !reasons.has('');
   const drafts = parsed.artifacts.map((value): CriminalReviewArtifactDraft => {
     const record = value as Record<string, unknown>;
     const kind = String(record.kind) as CriminalReviewArtifactKind;
@@ -516,7 +527,10 @@ function parseFinalDrafts(raw: string, run: CriminalReviewRunRecord): CriminalRe
       // 兼容未标明章节类型的旧回复。摘要和笔录中的事实不得以无引文分析冒充。
       const factsSection = item.sectionType === 'facts' || /关键事实|卷载事实|案件事实|事实认定/.test(heading);
       const analysis = item.sectionType === 'analysis' || (!item.sectionType && (kind === 'defense' || kind === 'evidence'));
-      if (!refs.length && (factsSection || (hasFacts && !analysis))) {
+      // 仅允许无事项分析复述检查点理由或明确否定。不能只凭否定标题放过新增的事实断言。
+      const noFactsAnalysis = allExplained && item.sectionType === 'analysis' && NO_FACTS_STATEMENT.test(normalizeNoFactsText(heading))
+        && paragraphs.map(normalizeNoFactsText).every(text => reasons.has(text) || NO_FACTS_STATEMENT.test(text));
+      if (!refs.length && ((factsSection && !noFactsAnalysis) || (hasFacts && !analysis))) {
         throw new Error(`${kind} 事实章节缺少已验证的检查点出处：${heading}`);
       }
       const normalized = refs.map((raw) => {
@@ -924,11 +938,7 @@ export class CriminalReviewService {
               chunkCount: chunks.length,
               coverage: chunk.coverage,
               completedAt: this.now().toISOString(),
-              summary: parsed.summary,
-              keyFacts: parsed.keyFacts,
-              evidenceIssues: parsed.evidenceIssues,
-              defenseIdeas: parsed.defenseIdeas,
-              sentencingFactors: parsed.sentencingFactors
+              ...parsed
             };
             run.checkpoints = run.checkpoints.filter((item) => !(item.path === file.path && item.chunkIndex === index + 1));
             run.checkpoints.push(checkpoint);
