@@ -168,6 +168,13 @@ class Redline(unittest.TestCase):
         self.assertLess(notice_index,signature_index)
         self.assertGreater(len(lines)-1,signature_index)
 
+    def test_earlier_signing_lines_do_not_override_later_substantive_clauses(self):
+        src = self.source('服务合同。\n甲方（签字）：甲\n乙方（签字）：乙\n双方应按期核对进度。\n付款后留存单据。')
+        result = self.result(src, 'notice_delivery')
+        out = dr.redline(src, result, self.root / 'later.docx', False)
+        revised = next(r['revised'] for r in result['risks'] if r['id'] == 'notice_delivery')
+        self.assertEqual(parse_any_file(out['path']), parse_any_file(str(src)) + '\n' + revised)
+
     def test_append_after_body_before_contiguous_signature_or_whole_table(self):
         body = '本合同为服务合同。\n甲方：虚构甲\n乙方：虚构乙\n双方按约履行。'
         for tail in ('none', 'paragraphs', 'table', 'mixed', 'unknown'):

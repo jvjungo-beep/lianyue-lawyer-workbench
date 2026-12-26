@@ -62,7 +62,7 @@ def find_append_anchor(blocks):
         if not match:
             # Do not scan through body clauses looking for bare "甲方："
             # labels in the preamble. A broken signing area is ambiguous.
-            if any(_EXPLICIT_SIGNATURE.match(b['text'].strip()) for b in blocks[:index]):
+            if candidate is not None and any(_EXPLICIT_SIGNATURE.match(b['text'].strip()) for b in blocks[:index]):
                 raise ValueError('签署区与正文交错，不能确定追加位置，请核对签署区')
             break
         offset = _cue_start(text, match)
