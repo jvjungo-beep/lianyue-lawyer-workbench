@@ -38,6 +38,19 @@ test('出件前按案件字段核对，仅写本次变动的值并保留当事�
   }
 });
 
+test('向导写档前按名单拆分校验必填人数，刑事只允许一名签约方', () => {
+  const form = {
+    category: 'civil' as const, clientNames: '甲；乙', opponentNames: '丙、丁', causeOfAction: '合成纠纷',
+    stage: '一审', partyType: 'individual' as const, lawyerCount: 1, counselStart: '', counselEnd: '', counselTerm: ''
+  };
+  assert.equal(intakeDocumentError(form), '');
+  assert.match(intakeDocumentError({ ...form, clientNames: '； 、;\n' }), /委托方/);
+  assert.match(intakeDocumentError({ ...form, opponentNames: '；' }), /对方/);
+  const criminal = { ...form, category: 'criminal' as const, causeOfAction: '盗窃罪' };
+  assert.match(intakeDocumentError(criminal), /一人/);
+  assert.equal(intakeDocumentError({ ...criminal, clientNames: '甲' }), '');
+});
+
 test('未填明细时保持旧行为：不产生 parties、不报错', () => {
   assert.equal(isBlankPartyDraft(createPartyDraft('a')), true);
   assert.equal(isBlankPartyDraft(createPartyDraft('b', { name: '  ' })), true);

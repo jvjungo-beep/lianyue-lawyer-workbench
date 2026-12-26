@@ -133,6 +133,39 @@ test('按选中顺序核对预期姓名，名册改名或顺序错误不出件�
   assert.equal(ctx.records().length, 2);
 });
 
+test('两版出件与预检均拒绝空名单和刑事多签约方，保留民事多人及仅填明细', async () => {
+  const criminal = {
+    ...letter, caseType: 'criminal', crime: '盗窃罪', cause: undefined, feeAmount: '8000',
+    clientIdNo: 'TEST-ONE', clientPhone: '13000000009', clientRelationship: '朋友', documentKinds: ['criminal_authorization']
+  };
+  for (const contentVersion of ['legacy', '342']) {
+    const ctx = fixture();
+    for (const [payload, field] of [
+      [{ ...letter, plaintiff: '、 \n；' }, 'plaintiff'], [{ ...letter, defendant: '；' }, 'defendant'],
+      [{ ...criminal, plaintiff: '、' }, 'plaintiff'], [{ ...criminal, defendant: ';' }, 'defendant'],
+      ...['、', ';', '；', '\n'].map((separator) => [{ ...criminal, plaintiff: '合成丙' + separator + '合成戊' }, 'plaintiff'] as const)
+    ] as const) {
+      const input = { ...payload, contentVersion };
+      assert.equal((await ctx.validate(input)).json().issues[0].field, field);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 400, result.body);
+      assert.equal(result.json().fieldPaths[0].field, field);
+    }
+    ctx.untouched();
+    const names = ['合成丙', '合成戊'];
+    for (const input of [
+      { ...letter, contentVersion, plaintiff: names.join('、') },
+      { ...letter, contentVersion, plaintiff: undefined, parties: names.map((name) => ({ name, partyType: 'individual' })) }
+    ]) {
+      assert.equal((await ctx.validate(input)).json().ok, true);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 200, result.body);
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, result.json().files[0].relPath) });
+      for (const name of names) assert.ok(doc.value.includes(name));
+    }
+  }
+});
+
 test('两版仅在出具法定代表人身份证明时要求多位委托方逐人核对，保留单家和仅出所函', async () => {
   const plaintiff = '合成合同管理公司、合成乙公司';
   const parties = plaintiff.split('、').map((name, i) => ({

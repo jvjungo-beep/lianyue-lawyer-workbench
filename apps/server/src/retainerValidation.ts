@@ -142,19 +142,30 @@ export function retainerCaseNoIssue(input: unknown): RetainerFieldIssue | undefi
 /** 仅核对实际写入的事实。342 刑事模板沿用 cause 优先、crime 兼容的取值方式。 */
 export function collectRetainerFactIssues(request: Partial<RetainerGenerateRequest>): RetainerFieldIssue[] {
   const issues: RetainerFieldIssue[] = [];
+  // 与向导建档的 parseIntakePartyNames 一致。空字段和民事逐人明细仍由原有必填、合并规则处理。
+  const partyCount = (value: string) => value.split(/[、;；\n]/).filter((name) => name.trim()).length;
+  const plaintiff = text(request.plaintiff);
+  const clients = partyCount(plaintiff);
+  if (plaintiff && !clients) issues.push(issue('plaintiff', '委托方', '委托方名单不能只有分隔符，请填写真实名称'));
+  if (request.caseType === 'criminal' && clients > 1) {
+    issues.push(issue('plaintiff', '委托方', '刑事签约方只能填写一人，请核对委托人身份'));
+  }
   if (request.caseType === 'legal_counsel') return issues;
+  const defendant = text(request.defendant);
+  if (defendant && !partyCount(defendant)) {
+    const label = request.caseType === 'criminal' ? '犯罪嫌疑人/被告人' : '对方当事人';
+    issues.push(issue('defendant', label, label + '名单不能只有分隔符，请填写真实名称'));
+  }
   const caseNoIssue = retainerCaseNoIssue(request.caseNo);
   if (caseNoIssue) issues.push(caseNoIssue);
   // 公司委托默认全套包含证明。只按向导的名单分隔符识别多人，不从姓名推测主体类型。
   const includesCertificate = request.documentKinds === undefined ||
     (Array.isArray(request.documentKinds) && request.documentKinds.includes('legal_rep_certificate'));
   if (request.caseType === 'civil' && request.partyType === 'organization' && !request.parties?.length &&
-      includesCertificate && text(request.plaintiff).split(/[、;；\n]/).filter((name) => name.trim()).length > 1) {
+      includesCertificate && clients > 1) {
     issues.push(issue('parties', '当事人明细', '多位委托方出具法定代表人身份证明，请按委托方名单预填当事人明细，逐人核对主体类型'));
   }
   if (request.caseType !== 'criminal') return issues;
-  const plaintiff = text(request.plaintiff);
-  const defendant = text(request.defendant);
   const relationship = text(request.clientRelationship);
   if (relationship === '本人' && defendant !== plaintiff) {
     issues.push(issue('clientRelationship', '与被告人关系', '本人委托要求委托人与犯罪嫌疑人/被告人为同一人'));

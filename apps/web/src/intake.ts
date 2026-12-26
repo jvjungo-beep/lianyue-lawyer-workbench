@@ -99,7 +99,7 @@ export function intakeCaseError(input: {
   if ((input.category === 'civil' || input.category === 'criminal') && !input.causeOfAction.trim()) {
     return input.category === 'criminal' ? '刑事辩护必须先填写罪名' : '民事 / 商事诉讼必须先填写案由';
   }
-  if (input.category === 'criminal' && !input.opponentNames.trim()) return '刑事辩护必须先填写犯罪嫌疑人 / 被告人';
+  if (input.category === 'criminal' && !parseIntakePartyNames(input.opponentNames).length) return '刑事辩护必须先填写犯罪嫌疑人 / 被告人';
   if (input.category !== 'non_litigation' && !input.stage.trim()) return '请填写当前阶段；系统不再默认一审';
   return '';
 }
@@ -117,14 +117,17 @@ export function intakeDocumentError(input: {
   counselTerm: string;
 }): string {
   if (!input.lawyerCount) return '请勾选至少一名承办律师';
-  if (!input.clientNames.trim()) return '请填写委托方 / 签约方';
+  const clients = parseIntakePartyNames(input.clientNames);
+  if (!clients.length) return '请填写委托方 / 签约方';
   if (!input.stage.trim()) return '请先在第一步填写当前阶段，不使用默认一审';
   if (input.category === 'civil') {
+    if (!parseIntakePartyNames(input.opponentNames).length) return '请填写对方当事人';
     if (!input.causeOfAction.trim()) return '民事委托手续必须先填写案由';
     if (!input.partyType) return '请选择民事主体类型，不默认个人或公司';
   }
   if (input.category === 'criminal') {
-    if (!input.opponentNames.trim()) return '刑事委托手续必须填写犯罪嫌疑人 / 被告人';
+    if (clients.length !== 1) return '刑事签约方只能填写一人，请核对委托人身份';
+    if (!parseIntakePartyNames(input.opponentNames).length) return '刑事委托手续必须填写犯罪嫌疑人 / 被告人';
     if (!input.causeOfAction.trim()) return '刑事委托手续必须填写罪名';
   }
   if (input.category === 'retainer' && (!input.counselStart || !input.counselEnd || !input.counselTerm.trim())) {
