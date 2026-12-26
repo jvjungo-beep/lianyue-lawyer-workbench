@@ -71,6 +71,21 @@ test('整段身份与金额不自动复用，红旗涵盖同名异角色和不�
   assert(rows.some((r) => r.title === '金额对照' && r.warning));
   assert(rows.some((r) => r.title === '角色变化' && r.warning));
 });
+
+test('手填复合姓名只保留原文供对照，独立案号和正常单位名仍可分享', () => {
+  const lines = ['原告：【姓名】，住所地：【住所地】，金额：【金额】元。', '案号：【案号】'];
+  const a = doc('来源', lines), b = doc('目标', lines);
+  const raw = '甲，住所地：虚拟街';
+  a.values = [raw, '', '888', '001'];
+  const result = share([a, b], 0);
+  assert.equal(result[0].values[0], raw);
+  assert.deepEqual(result[1].values, ['', '', '', '001']);
+  const item = compareDocs(result).find(r => r.title === '原告 · 主体')!.items[0];
+  assert.equal(item.value, raw);
+  assert.equal(item.conflict, '住所地');
+  a.values[0] = '甲，乙科技有限公司';
+  assert.equal(share([a, b], 0)[1].values[0], a.values[0]);
+});
 test('只要已切换整段身份就跳过整行，不把其他案号当本案案号', () => {
   const a = doc('甲', ['申请人：【姓名】', '【原审案号】']),
     b = doc('乙', ['申请人：【姓名】', '【案号】']);

@@ -1,5 +1,6 @@
 import type { Item } from './api/templateCenter';
 import { fieldsFor } from './templateCenter';
+import { nameFieldConflict } from './templateEvidence';
 import { isDraftingDirty } from './drafting';
 export type Content = { values: string[]; parties: Record<string, string[]> };
 export type BatchDoc = Content & { item: Item; lines: string[]; checked: boolean };
@@ -44,13 +45,16 @@ function entries(doc: BatchDoc) {
       (/【[^】]*】\s*元/.test(line) && fields.filter((f) => f.row === row).length === 1);
     const title = identity ? role + ' · 主体' : money ? '金额对照' : label;
     if (!identity && !money && !/案号|法院/.test(label)) return [];
-    const key = whole || money ? '' : reuseKey;
+    const value = (whole ? whole.join('、') : doc.values[index]).trim();
+    const conflict = !whole && nameFieldConflict(fields, index, value);
+    const key = whole || money || conflict ? '' : reuseKey;
     return [
       {
         index,
         title,
         key,
-        value: (whole ? whole.join('、') : doc.values[index]).trim(),
+        value,
+        conflict,
         identity,
         label: money ? label : role,
       },

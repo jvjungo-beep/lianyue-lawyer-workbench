@@ -19,14 +19,30 @@ export function canUseWholePartyLine(line: string) {
   return !!draftingWholePartyRole(line);
 }
 
+type Field = { row: number; label: string; role: string; reuseKey: string };
+const identityDetail = /^(?:性别|民族|出生日期|出生年月日|身份证号(?:码)?|公民身份号码|证件号码|统一社会信用代码|住所地?|住址|地址|联系地址|联系方式|联系电话|电话|法定代表人|负责人)$/;
+
+/** 只认有明确标签的身份信息或同段独立栏位，不按逗号拆人名、单位名。 */
+export function nameFieldConflict(fields: Field[], index: number, value: string) {
+  const field = fields[index];
+  if (!/^(姓名|名称|姓名或名称|姓名或者名称|单位名称|主体全称|主体名称)$/.test(field.label) &&
+      field.label !== field.role + '姓名') return '';
+  for (const [, label] of value.matchAll(/(?:^|[\s，,。；;、])([^\s，,。；;、：:]+)\s*[：:]/g)) {
+    if (identityDetail.test(label) || fields.some(f => f !== field && f.row === field.row && f.label === label))
+      return label;
+  }
+  return '';
+}
+
 /** 按实际填入方式记忆。整段身份借用姓名栏的序号，不能作为单栏值复用。 */
 export function confirmedFieldKey(
-  fields: { row: number; reuseKey: string }[],
+  fields: Field[],
   index: number,
   parties: Record<number, string[]>,
+  value: string,
 ) {
   const { row, reuseKey } = fields[index];
-  if (parties[row] || !reuseKey) return '';
+  if (parties[row] || !reuseKey || nameFieldConflict(fields, index, value)) return '';
   return fields.filter((f) => f.reuseKey === reuseKey).length === 1 ? reuseKey : '';
 }
 

@@ -9,6 +9,7 @@ import {
   rank,
   canUseWholePartyLine,
   confirmedFieldKey,
+  nameFieldConflict,
   type Source,
   type Hit,
 } from '../../templateEvidence';
@@ -232,7 +233,8 @@ export function EvidencePanel({
       for (const old of memory.entries) {
         if (!old.key || memory.entries.some(e => e.key === old.key && e.value !== old.value)) continue;
         const i = fields.findIndex(f => f.reuseKey === old.key);
-        if (i < 0 || fields.filter(f => f.reuseKey === old.key).length !== 1) continue;
+        if (i < 0 || fields.filter(f => f.reuseKey === old.key).length !== 1 || nameFieldConflict(fields, i, old.value))
+          continue;
         const r = await draftingApi.source(scope, old.docId);
         if (r.text !== old.text) continue;
         const source = next.push({ docId: old.docId, text: r.text, name: old.location }) - 1;
@@ -243,7 +245,7 @@ export function EvidencePanel({
       dispatch({ type: 'extract/succeeded', materialKey, hits: rows });
       failedFiles([]);
       reviewed(true);
-      notify('重新核对已登记文字后找到 ' + rows.length + ' 项。不同角色或内容变化的材料已跳过。');
+      notify('重新核对已登记文字后找到 ' + rows.length + ' 项。已跳过角色不符、材料变化或姓名中含其他栏位的内容。');
     });
   }
   function fill() {
@@ -252,9 +254,10 @@ export function EvidencePanel({
     for (const h of checked.filter((h) => h.index < fields.length)) {
       const i = h.index,
         row = fields[i].row;
+      const conflict = nameFieldConflict(fields, i, h.value);
       if (
         identity(i) &&
-        (checked.filter((x) => x.index === i).length > 1 ||
+        (conflict || checked.filter((x) => x.index === i).length > 1 ||
           ps[row] ||
           /公司|企业|中心|事务所|研究所|协会|医院|学校|合作社|银行|[，,]/.test(h.value))
       ) {
@@ -262,6 +265,8 @@ export function EvidencePanel({
           return notify('身份段已有手填内容，请先核对；未覆盖。');
         ps[row] = Array.from(new Set([...(ps[row] || []), h.value]));
       } else {
+        if (conflict)
+          return notify('第 ' + (i + 1) + ' 项含“' + conflict + '”栏，不能作为单一姓名或名称填入。请对照原文逐栏填写，取消勾选该项后可填入其他项。');
         if (ps[row]) return notify('该身份段已改为整段填写，请只选择完整主体描述。');
         if (v[i] && v[i] !== h.value)
           return notify('“' + labels[i] + '”有多个值或已填写。请核对后仅选一个，原稿未改变。');
@@ -272,7 +277,7 @@ export function EvidencePanel({
     if (issue) return notify(issue + '原稿和勾选已保留。');
     for (const h of checked.filter((h) => h.index < fields.length)) {
       const s = sources[h.source];
-      const reuseKey = confirmedFieldKey(fields, h.index, ps);
+      const reuseKey = confirmedFieldKey(fields, h.index, ps, h.value);
       if (
         scope &&
         s.docId &&

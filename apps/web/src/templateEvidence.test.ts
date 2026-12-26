@@ -25,9 +25,22 @@ test('document specific ranking and strict roles', () => {
 test('整段身份不按姓名记忆，逐栏确认的姓名和同次填入的独立字段可复用', () => {
   const fields = fieldsFor(['原告：【姓名】，住所地：【住所地】', '案号：【案号】']);
   const parties = { 0: ['甲，住所地：虚构甲路'] };
-  assert.equal(confirmedFieldKey(fields, 0, parties), '');
-  assert.equal(confirmedFieldKey(fields, 2, parties), '案号');
-  assert.equal(confirmedFieldKey(fields, 0, {}), '原告/姓名');
+  assert.equal(confirmedFieldKey(fields, 0, parties, '甲'), '');
+  assert.equal(confirmedFieldKey(fields, 0, parties, '甲，住所地：虚构甲路'), '');
+  assert.equal(confirmedFieldKey(fields, 2, parties, '001'), '案号');
+  assert.equal(confirmedFieldKey(fields, 0, {}, '甲'), '原告/姓名');
+});
+
+test('姓名夹带独立栏位不能按姓名记忆，带标点的完整单位名和其他栏位不受影响', () => {
+  const fields = fieldsFor(['原告：【姓名】，住所地：【住所地】，金额：【金额】元。']);
+  for (const value of ['甲，住所地：虚拟街', '甲; 住所地 : 虚拟街', '甲\n电话：123', '甲，金额：888元'])
+    assert.equal(confirmedFieldKey(fields, 0, {}, value), '', value);
+  for (const value of ['甲', '甲，乙科技有限公司', '例示公司, Ltd.', '住所地咨询有限公司'])
+    assert.equal(confirmedFieldKey(fields, 0, {}, value), '原告/姓名', value);
+  const pure = fieldsFor(['原告：【姓名】，住所地：【住所地】']);
+  assert.equal(confirmedFieldKey(pure, 1, {}, '虚拟街，电话：123'), '原告/住所地');
+  const single = fieldsFor(['原告：【　】']);
+  assert.equal(confirmedFieldKey(single, 0, {}, '甲，住所地：虚拟街'), '');
 });
 test('证据提取失败保留旧候选、勾选和理由，成功空结果可以明确清空', () => {
   const old: EvidenceReviewState = {

@@ -311,6 +311,7 @@ export function BatchWorkspace({ library, current, close, editor }: Props) {
                   {r.items.map((e) => (
                     <div key={e.doc + '-' + e.index}>
                       {e.doc + 1}　{docs[e.doc].item.name}　{e.label}　<strong>{e.value || '待填写'}</strong>
+                      {e.conflict && <small>姓名或名称中含“{e.conflict}”栏，保留原文供核对，不跨文书复用。</small>}
                     </div>
                   ))}
                 </div>
