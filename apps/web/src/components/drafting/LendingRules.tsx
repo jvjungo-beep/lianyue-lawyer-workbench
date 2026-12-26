@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { LendingRuleInput, LendingRulePreview } from '@litigation/shared';
-import { ArrowLeft, Download, RotateCcw } from 'lucide-react';
+import { ArrowLeft, Download, History, RotateCcw } from 'lucide-react';
 import { templateCenter } from '../../api';
 import {
   DOCX_MIME,
@@ -17,6 +17,7 @@ import {
   type LendingRuleForm,
 } from '../../lendingRules';
 import { LendingRuleHistory } from './LendingRuleHistory';
+import { LendingRehearsal } from './LendingRehearsal';
 import './lendingRules.css';
 
 type Review = { request: LendingRuleInput } & ({ data: LendingRulePreview } | { error: string });
@@ -36,6 +37,8 @@ export function LendingRules({ back }: { back: () => void }) {
   const [pending, setPending] = useState(false);
   const [downloadError, setDownloadError] = useState('');
   const [latest, setLatest] = useState<LatestDownload>();
+  const [rehearsalOpen, setRehearsalOpen] = useState(false);
+  const [rehearsalRules, setRehearsalRules] = useState<LendingRuleInput | null>(null);
   const activeDownload = useRef<AbortController | null>(null);
   const lastDownloadStamp = useRef(0);
   const request = useMemo(() => lendingRuleRequest(form), [form]);
@@ -84,6 +87,11 @@ export function LendingRules({ back }: { back: () => void }) {
     setDownloadError('');
   }
 
+  function openRehearsal() {
+    setRehearsalRules(request ? { ...request } : null);
+    setRehearsalOpen(true);
+  }
+
   async function download() {
     if (!request || !readyToDownloadLendingRules(preview) || activeDownload.current) return;
     const controller = new AbortController();
@@ -123,6 +131,7 @@ export function LendingRules({ back }: { back: () => void }) {
     form.cutoff >= '2026-02-28' ? '仅引用 2 月 28 日还本 10,000 元' : '暂计日有效后再判断可引用还款';
 
   return <>
+    <div className="lending-rules-view" hidden={rehearsalOpen}>
     <header>
       <button disabled={pending} onClick={back}><ArrowLeft />返回第二／四轮试填</button>
       <b>第五轮 · 民间借贷规则试填</b>
@@ -284,9 +293,12 @@ export function LendingRules({ back }: { back: () => void }) {
       <section className="rule-result" aria-label="规则核对结果">
         <div className="rule-result-heading">
           <div><small>确定性核算</small><h2>逐项核对结果</h2></div>
-          <button className="selected" disabled={pending || !readyToDownloadLendingRules(preview)} onClick={download}>
-            <Download />{pending ? '正在生成…' : '下载独立虚拟 Word'}
-          </button>
+          <div className="rule-result-actions">
+            <button disabled={pending} onClick={openRehearsal}><History />来源核对与本机版本</button>
+            <button className="selected" disabled={pending || !readyToDownloadLendingRules(preview)} onClick={download}>
+              <Download />{pending ? '正在生成…' : '下载独立虚拟 Word'}
+            </button>
+          </div>
         </div>
         {downloadError && <p className="rule-alert" role="alert">{downloadError}</p>}
         {!request ? <p className="rule-alert" role="alert">{formIssue || '请恢复默认后重新填写规则。'}</p>
@@ -297,6 +309,8 @@ export function LendingRules({ back }: { back: () => void }) {
         <div className="rule-history-slot"><LendingRuleHistory latest={latest} /></div>
       </section>
     </main>
+    </div>
+    {rehearsalOpen && <LendingRehearsal rules={rehearsalRules} back={() => setRehearsalOpen(false)} backToOldTrials={back} />}
   </>;
 }
 
