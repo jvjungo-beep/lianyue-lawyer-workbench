@@ -193,6 +193,10 @@ test('仅首次抽取兼容旧冲突列表，刷新后不补回已决定项，�
   const first = candidateFixture({ id: 'one' });
   const second = candidateFixture({ id: 'two', value: '（2026）粤01民初2号' });
   const conflicts = [conflictFixture([first, second])];
+  assert.deepEqual(candidatesFromExtraction([first], []), [first]);
+  assert.deepEqual(candidatesFromExtraction([], []), []);
+  const decided = { ...first, status: 'confirmed' as const };
+  assert.deepEqual(candidatesFromExtraction([decided], conflicts), [decided, second]);
   const initial = candidatesFromExtraction([], conflicts);
   assert.equal(initial.length, 2);
   const single = groupCandidatesForReview([second], conflicts);
