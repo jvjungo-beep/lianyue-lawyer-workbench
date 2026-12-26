@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.170`**（律师工作台第一批 01–08 项体验与可靠性改进） · 累计迭代：**170 个版本**（`v0.1` → `v0.170`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.171`**（按 Codex 审查整改第一批 01–08 可靠性问题） · 累计迭代：**171 个版本**（`v0.1` → `v0.171`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.171` | 2026-12-26 | 按 Codex 独立审查整改 9 项 P0 与主要 P1：微信后台不自动外发、来源强校验、目录身份与删除二次确认、转日志幂等与回执隔离、同页保全对象不合并、归档逐步持久化、客户版逐条确认与安全补图、迁移前备份与坚果云隔离、日程/对话/暂存修复。全量测试通过。 | [HANDOVER_v0.171.md](docs/handover/HANDOVER_v0.171.md) |
 | `v0.170` | 2026-12-26 | 实施第一批 01–08 项：微信回发预览确认、目录核对只读与重定位、日程统一投影全展开、转日志幂等与分步回执、粘贴先存本机、对话防清空草稿冻结、收件逐项回执与单步补办、客户版预览清单与单独补时间轴。全量测试通过。 | [HANDOVER_v0.170.md](docs/handover/HANDOVER_v0.170.md) |
 | `v0.169` | 2026-12-26 | [产品体验与可靠性改进 Spec](docs/WORKBENCH_USABILITY_IMPROVEMENT_SPEC.md)与[验收表](docs/WORKBENCH_USABILITY_ACCEPTANCE.md)。21 项需求、63 个专项用例。仅文档，待开发。 | [HANDOVER_v0.169.md](docs/handover/HANDOVER_v0.169.md) |
 | `v0.168` | 2026-12-26 | 模块 7 完整诉请总述、第二轮虚拟填表与开发计划复核。两笔放款、部分还本和连带责任保证，核对诉请与事实。仅文档与测试样张。 | [HANDOVER_v0.168.md](docs/handover/HANDOVER_v0.168.md) |
