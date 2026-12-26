@@ -24,6 +24,7 @@ import {
   convertDeadlineToLog,
   getCaseLog,
   listCaseLogs,
+  listUnassignedCaseLogs,
   listPendingDailyCaseLogs,
   recordDailyCaseLog,
   updateCaseLog
@@ -82,9 +83,12 @@ import {
 import { LogBackupError } from '../modules/teamCollab/logBackup.js';
 import {
   createLogBackupPlan,
+  getLogBackupInventory,
   getLogBackupJob,
   listVerifiedBackupSources,
+  selectLogBackup,
   startLogBackup,
+  verifyLogBackupWithSelection,
   verifySelectedLogBackup
 } from '../modules/teamCollab/logBackupRuntime.js';
 import { convertDeadlineToRemoteLog, reconcileRemoteJournalLog } from '../modules/teamCollab/crossSystemService.js';
@@ -111,6 +115,181 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
   }
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/logs', async (req) => ({
     logs: listCaseLogs(req.params.caseId)
+  }));
+  // R10c：未委托日志（case_id IS NULL）独立入口，禁止与 caseIds 混传、禁止对客；逐条校验归属。
+  function normalizeUnassignedIds(raw: unknown, optional = false): string[] | null {
+    if (raw === undefined && optional) return null;
+    if (!Array.isArray(raw) || raw.length === 0) {
+      throw new RemoteCollabError('必须提供 1 至 100 条未委托日志 ID', 400, 'UNASSIGNED_LOG_IDS_REQUIRED');
+    }
+    if (raw.length > 100) {
+      throw new RemoteCollabError('单次最多核对 100 条未委托日志', 400, 'UNASSIGNED_LOG_LIMIT_EXCEEDED');
+    }
+    const ids = raw.map((item) => (typeof item === 'string' ? item.trim() : ''));
+    if (ids.some((id) => !id)) throw new RemoteCollabError('未委托日志 ID 不能为空', 400, 'UNASSIGNED_LOG_ID_INVALID');
+    if (new Set(ids).size !== ids.length) throw new RemoteCollabError('未委托日志 ID 不得重复', 400, 'UNASSIGNED_LOG_ID_DUPLICATE');
+    return ids;
+  }
+  function assertNoMixedCaseIds(body: Record<string, unknown>): void {
+    const caseIds = body.caseIds;
+    if (caseIds !== undefined && (!Array.isArray(caseIds) || caseIds.length > 0)) {
+      throw new RemoteCollabError('未委托日志接口不得混传 caseIds，必须与案件范围分开', 400, 'MIXED_SCOPE_FORBIDDEN');
+    }
+  }
+  function assertLocalUnassignedMode(): void {
+    if (collabMode() === 'remote') {
+      throw new RemoteCollabError('未委托日志只保存在本机私有库，当前远程团队模式不提供中央回退', 409, 'UNASSIGNED_LOCAL_ONLY');
+    }
+  }
+  function requireUnassignedLogRow(logId: string): { id: string; case_id: string | null; local_deleted_revision: number | null } {
+    const row = getDb().prepare('SELECT id,case_id,local_deleted_revision FROM case_logs WHERE id=?')
+      .get(logId) as { id: string; case_id: string | null; local_deleted_revision: number | null } | undefined;
+    if (!row) throw new RemoteCollabError('未找到该未委托日志', 404, 'NOT_FOUND');
+    if (row.case_id !== null) {
+      throw new RemoteCollabError('禁止把有案日志当作未委托日志访问', 403, 'CASE_SCOPE_VIOLATION');
+    }
+    return row;
+  }
+  function readUnassignedRestorePreview(previewId: string): { preview: { caseId: string | null; logId: string; previewId: string }; ownerKey: string } {
+    const row = getDb().prepare("SELECT plan_json FROM collab_jobs WHERE job_id=? AND kind='log-restore-preview'")
+      .get(previewId) as { plan_json: string } | undefined;
+    if (!row) throw new RemoteCollabError('回退预览不存在或已过期', 404, 'PREVIEW_NOT_FOUND');
+    const plan = JSON.parse(row.plan_json) as { preview?: { caseId?: string | null; logId?: string; previewId?: string } };
+    if (!plan.preview || plan.preview.previewId !== previewId) {
+      throw new RemoteCollabError('回退预览绑定异常', 409, 'PREVIEW_INVALID');
+    }
+    if (plan.preview.caseId !== null) {
+      throw new RemoteCollabError('该回退预览不属于未委托日志', 403, 'CASE_SCOPE_VIOLATION');
+    }
+    return plan as { preview: { caseId: string | null; logId: string; previewId: string }; ownerKey: string };
+  }
+  function wrapRestorePreviewError(error: unknown): never {
+    if (error instanceof RemoteCollabError || error instanceof LocalLogVersionError) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    const statusCode = /不存在|不一致|已变化|已过期|不包含|禁止|不得|来源|缺少|无效|已使用/.test(detail) ? 409 : 400;
+    throw new RemoteCollabError(`回退操作被拒绝：${detail}`, statusCode, 'RESTORE_PREVIEW_REJECTED');
+  }
+
+  app.get('/api/team-collab/unassigned-logs', async (_req, reply) => writeCaseLogs(reply, async () => {
+    assertLocalUnassignedMode();
+    return { logs: listUnassignedCaseLogs() };
+  }));
+  app.get('/api/team-collab/unassigned-logs/deleted', async (_req, reply) => writeCaseLogs(reply, async () => {
+    assertLocalUnassignedMode();
+    return { logs: listDeletedLocalLogs(getDb(), null) };
+  }));
+  app.post<{ Body: { unassignedLogIds?: unknown; caseIds?: unknown } }>(
+    '/api/team-collab/unassigned-logs/versions',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      assertLocalUnassignedMode();
+      const body = (req.body || {}) as Record<string, unknown>;
+      assertNoMixedCaseIds(body);
+      const ids = normalizeUnassignedIds(body.unassignedLogIds)!;
+      const items = ids.map((logId) => {
+        requireUnassignedLogRow(logId);
+        return { logId, versions: listLocalLogVersions(getDb(), null, logId) };
+      });
+      return { items };
+    })
+  );
+  app.post<{ Body: { unassignedLogIds?: unknown; caseIds?: unknown } }>(
+    '/api/team-collab/unassigned-logs/deleted',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      assertLocalUnassignedMode();
+      const body = (req.body || {}) as Record<string, unknown>;
+      assertNoMixedCaseIds(body);
+      const ids = normalizeUnassignedIds(body.unassignedLogIds, true);
+      if (ids) for (const logId of ids) requireUnassignedLogRow(logId);
+      const all = listDeletedLocalLogs(getDb(), null);
+      return { logs: ids ? all.filter((log) => ids.includes(log.logId)) : all };
+    })
+  );
+  app.post<{ Params: { logId: string } }>('/api/team-collab/unassigned-logs/:logId/baseline', async (req, reply) => writeCaseLogs(reply, async () => {
+    assertLocalUnassignedMode();
+    requireUnassignedLogRow(req.params.logId);
+    try {
+      return establishLocalLogBaseline(null, req.params.logId);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new RemoteCollabError(detail, /不存在|不属于|共享/.test(detail) ? 409 : 400, 'BASELINE_FAILED');
+    }
+  }));
+  app.post<{ Body: {
+    logId?: unknown; sourceRevision?: unknown; expectedRevision?: unknown; backupId?: unknown; caseIds?: unknown;
+  } }>('/api/team-collab/unassigned-logs/restore-preview', async (req, reply) => writeCaseLogs(reply, async () => {
+    assertLocalUnassignedMode();
+    const body = (req.body || {}) as Record<string, unknown>;
+    assertNoMixedCaseIds(body);
+    const logId = typeof body.logId === 'string' ? body.logId.trim() : '';
+    if (!logId) throw new RemoteCollabError('缺少未委托日志 ID', 400, 'UNASSIGNED_LOG_ID_REQUIRED');
+    requireUnassignedLogRow(logId);
+    const sourceRevision = Number(body.sourceRevision);
+    const expectedRevision = Number(body.expectedRevision);
+    if (!Number.isInteger(sourceRevision) || sourceRevision < 1 || !Number.isInteger(expectedRevision) || expectedRevision < 1) {
+      throw new RemoteCollabError('来源版本与所见版本必须是正整数', 400, 'REVISION_INVALID');
+    }
+    const backupId = typeof body.backupId === 'string' && body.backupId.trim() ? body.backupId.trim() : undefined;
+    try {
+      const preview = await createLogRestorePreview(getDb(), {
+        caseId: null, logId, sourceRevision, expectedRevision, ...(backupId ? { backupId } : {})
+      });
+      if (preview.caseId !== null) throw new RemoteCollabError('回退预览范围不是未委托日志', 403, 'CASE_SCOPE_VIOLATION');
+      return { preview };
+    } catch (error) {
+      wrapRestorePreviewError(error);
+    }
+  }));
+  app.post<{ Body: { previewId?: unknown; operationId?: unknown; reason?: unknown; userConfirmed?: unknown } }>(
+    '/api/team-collab/unassigned-logs/confirm',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      assertLocalUnassignedMode();
+      const body = (req.body || {}) as Record<string, unknown>;
+      const previewId = typeof body.previewId === 'string' ? body.previewId.trim() : '';
+      const operationId = typeof body.operationId === 'string' ? body.operationId.trim() : '';
+      const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+      if (!previewId || !operationId || !reason) throw new RemoteCollabError('确认必须携带 previewId、操作号和理由', 400, 'CONFIRMATION_FIELDS_REQUIRED');
+      const { preview } = readUnassignedRestorePreview(previewId);
+      requireUnassignedLogRow(preview.logId);
+      try {
+        return {
+          confirmation: await confirmLogRestore(getDb(), {
+            previewId, operationId, reason, userConfirmed: body.userConfirmed === true
+          })
+        };
+      } catch (error) {
+        wrapRestorePreviewError(error);
+      }
+    })
+  );
+  app.post<{ Body: {
+    previewId?: unknown; logId?: unknown; operationId?: unknown; sourceRevision?: unknown; expectedRevision?: unknown;
+    reason?: unknown; confirmationId?: unknown; caseIds?: unknown;
+  } }>('/api/team-collab/unassigned-logs/restore', async (req, reply) => writeCaseLogs(reply, async () => {
+    assertLocalUnassignedMode();
+    const body = (req.body || {}) as Record<string, unknown>;
+    assertNoMixedCaseIds(body);
+    const previewId = typeof body.previewId === 'string' ? body.previewId.trim() : '';
+    const logId = typeof body.logId === 'string' ? body.logId.trim() : '';
+    const operationId = typeof body.operationId === 'string' ? body.operationId.trim() : '';
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    if (!previewId || !logId || !operationId || !reason) throw new RemoteCollabError('执行回退必须携带预览、日志、操作号和理由', 400, 'RESTORE_FIELDS_REQUIRED');
+    const { preview } = readUnassignedRestorePreview(previewId);
+    if (preview.logId !== logId) throw new RemoteCollabError('回退预览与日志不一致', 403, 'PREVIEW_SCOPE_VIOLATION');
+    requireUnassignedLogRow(logId);
+    const sourceRevision = Number(body.sourceRevision);
+    const expectedRevision = Number(body.expectedRevision);
+    if (!Number.isInteger(sourceRevision) || !Number.isInteger(expectedRevision)) {
+      throw new RemoteCollabError('来源版本与所见版本无效', 400, 'REVISION_INVALID');
+    }
+    try {
+      const result = await restoreLogVersion(getDb(), {
+        previewId, logId, operationId, sourceRevision, expectedRevision, reason,
+        ...(typeof body.confirmationId === 'string' && body.confirmationId.trim() ? { confirmationId: body.confirmationId.trim() } : {})
+      });
+      return result;
+    } catch (error) {
+      wrapRestorePreviewError(error);
+    }
   }));
   app.post<{ Params: { caseId: string }; Body: Parameters<typeof addCaseLog>[1] }>('/api/cases/:caseId/logs', async (req, reply) =>
     writeCaseLogs(reply, async () => {
@@ -505,6 +684,23 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     return reply.code(202).send({ job });
   }));
   app.get('/api/team-collab/log-backups/verified-sources', async () => ({ sources: listVerifiedBackupSources() }));
+  app.get('/api/team-collab/log-backups/inventory', async (_req, reply) => writeCaseLogs(reply, async () => ({
+    inventory: await getLogBackupInventory()
+  })));
+  app.post<{ Body: { candidateId?: unknown; sourceBackupId?: unknown; listOnly?: unknown; filePath?: unknown } }>(
+    '/api/team-collab/log-backups/select',
+    async (req, reply) => writeCaseLogs(reply, async () => {
+      const body = (req.body || {}) as Record<string, unknown>;
+      if (body.filePath !== undefined) {
+        throw new LogBackupError('选包必须由本机服务从审批目录候选或既有验包记录取得，不能只提交手填路径', 'BACKUP_SELECTION_REQUIRED', 400);
+      }
+      return selectLogBackup({
+        ...(typeof body.candidateId === 'string' && body.candidateId.trim() ? { candidateId: body.candidateId.trim() } : {}),
+        ...(typeof body.sourceBackupId === 'string' && body.sourceBackupId.trim() ? { sourceBackupId: body.sourceBackupId.trim() } : {}),
+        ...(body.listOnly === true ? { listOnly: true } : {})
+      });
+    })
+  );
   app.get<{ Params: { jobId: string } }>('/api/team-collab/log-backups/:jobId', async (req, reply) =>
     writeCaseLogs(reply, async () => {
       const job = await getLogBackupJob(req.params.jobId);
@@ -512,11 +708,17 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
       return { job };
     })
   );
-  app.post<{ Body: { filePath: string; password: string; approved?: boolean } }>(
+  app.post<{ Body: { selectionId?: unknown; password?: unknown; filePath?: unknown; approved?: unknown } }>(
     '/api/team-collab/log-backups/verify',
     async (req, reply) => writeCaseLogs(reply, async () => {
-      if (req.body.approved !== true) throw new LogBackupError('必须由本机用户明确选择验包文件', 'BACKUP_FILE_NOT_APPROVED', 403);
-      return { backup: await verifySelectedLogBackup(req.body) };
+      const body = (req.body || {}) as Record<string, unknown>;
+      if (typeof body.selectionId !== 'string' || !body.selectionId.trim()) {
+        throw new LogBackupError('验包必须使用本机选包产生的一次性 selectionId，拒绝只传路径和布尔值', 'BACKUP_SELECTION_REQUIRED', 400);
+      }
+      if (typeof body.password !== 'string' || !body.password) {
+        throw new LogBackupError('请输入本次独立恢复凭据', 'BACKUP_PASSWORD_REQUIRED', 400);
+      }
+      return { backup: await verifyLogBackupWithSelection({ selectionId: body.selectionId.trim(), password: body.password }) };
     })
   );
 

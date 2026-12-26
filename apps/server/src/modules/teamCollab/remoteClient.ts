@@ -5,7 +5,7 @@ import {
   persistRemotePendingOperation,
   updateRemotePendingOperation
 } from './localStore.js';
-import { readRemoteCollabConfig, type RemoteCollabConfig } from './remoteConfig.js';
+import { getCollabSyncStatus, readRemoteCollabConfig, type RemoteCollabConfig } from './remoteConfig.js';
 
 export class RemoteCollabError extends Error {
   constructor(
@@ -88,6 +88,8 @@ export async function submitRemoteOperation(
 ): Promise<CollabOperationReceipt> {
   const config = readRemoteCollabConfig();
   if (!config) throw new RemoteCollabError('尚未配置中央协作身份', 503, 'REMOTE_NOT_CONFIGURED');
+  const status = getCollabSyncStatus(db);
+  if (status.degraded) throw new RemoteCollabError('离线或降级状态禁止团队写入及排队，私稿仍保留本机', 503, 'COLLAB_DEGRADED');
   const requestFingerprint = fingerprintCollabRequest({
     actorMemberUuid: config.memberUuid,
     workspaceId: config.workspaceId,

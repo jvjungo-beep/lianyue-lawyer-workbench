@@ -32,7 +32,7 @@ import {
   type TeamTodoStoreSnapshot
 } from './teamTodoStore.js';
 
-const EVENT_TYPES = new Set<TeamTodoEventType>(['completed', 'reopened', 'comment', 'cancelled', 'reassigned']);
+const EVENT_TYPES = new Set<TeamTodoEventType>(['accepted', 'completed', 'reopened', 'comment', 'cancelled', 'reassigned']);
 const ROOT_STATUS = '__team_todo_initial_status__';
 const locks = new Map<string, Promise<void>>();
 
@@ -766,6 +766,14 @@ export async function addTeamTodoEvent(todoId: string, input: AddTeamTodoEventIn
     const canonicalTodoId = currentMaterialized.item.todoId;
     if (normalized.type !== 'comment' && normalized.baseStatusEventId !== (currentMaterialized.statusEventId ?? null)) {
       throw teamTodoError('负责人或状态已变化，请刷新后再确认操作', 409);
+    }
+    if (normalized.type === 'accepted') {
+      if (currentMaterialized.item.assignee !== normalized.operatorPersonKey) {
+        throw teamTodoError('只有当前受派人可以确认接手', 403);
+      }
+      if (currentMaterialized.item.status !== 'pending') {
+        throw teamTodoError('待办已办结或取消，不能再确认接手', 409);
+      }
     }
     if (currentMaterialized.item.status === 'conflict' && normalized.type !== 'comment') {
       throw teamTodoError('该待办存在并发状态冲突，状态待核对；只允许追加评论说明', 409);

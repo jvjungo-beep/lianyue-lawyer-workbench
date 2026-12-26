@@ -78,6 +78,15 @@ export async function addRemoteTeamTodoEvent(todoId: string, input: AddTeamTodoE
   if (input.assigneePersonKey && !assignee) throw new RemoteCollabError('新负责人尚未绑定中央成员 UUID', 400, 'MEMBER_MAPPING_REQUIRED');
   const current = cachedItems(db).find(item => item.todoId === todoId) as (TeamTodoItem & { statusVersion?: number }) | undefined;
   if (!current) throw new RemoteCollabError('本机没有该待办的已核验快照，请先同步', 409, 'SNAPSHOT_REQUIRED');
+  if (input.type === 'accepted') {
+    const currentMember = local.members.find((member) => member.memberUuid === config.memberUuid)?.personKey || config.memberUuid;
+    if (current.assignee !== currentMember && current.assignee !== config.memberUuid) {
+      throw new RemoteCollabError('只有当前受派人可以确认接手', 403, 'NOT_CURRENT_ASSIGNEE');
+    }
+    if (!current.active || current.status !== 'pending') {
+      throw new RemoteCollabError('待办已办结或取消，不能确认接手', 409, 'TODO_NOT_ACTIVE');
+    }
+  }
   const body = {
     operationId: input.operationId,
     epoch,
@@ -86,7 +95,7 @@ export async function addRemoteTeamTodoEvent(todoId: string, input: AddTeamTodoE
     type: input.type,
     ...(input.type !== 'comment' ? {
       baseStatusEventId: input.baseStatusEventId === undefined ? undefined : input.baseStatusEventId,
-      expectedStatusVersion: Number(current.statusVersion || 0)
+      expectedStatusVersion: input.expectedStatusVersion ?? Number(current.statusVersion || 0)
     } : {}),
     ...(input.type === 'comment' ? { comment: input.content } : {}),
     ...(assignee !== undefined ? { assigneeMemberUuid: assignee } : {})
@@ -101,7 +110,7 @@ export async function addRemoteTeamTodoEvent(todoId: string, input: AddTeamTodoE
   return updated || {
     todoId, content: '', recordedBy: config.memberUuid, assignee: assignee || config.memberUuid,
     status: input.type === 'completed' ? 'completed' : input.type === 'cancelled' ? 'cancelled' : 'pending',
-    active: input.type === 'reopened' || input.type === 'comment' || input.type === 'reassigned',
+    active: input.type === 'accepted' || input.type === 'reopened' || input.type === 'comment' || input.type === 'reassigned',
     createdAt: receipt.committedAt, events: [], source: input.type === 'comment' ? 'workbench' : 'workbench', operationId: input.operationId
   };
 }

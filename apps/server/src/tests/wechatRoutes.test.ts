@@ -211,7 +211,7 @@ test('POST /api/wechat/files/:id/send 必须先预览确认，旧入口零发送
     assert.equal(fileMessageCalls, 1);
 
     const lookup = await app.inject({
-      method: 'GET', headers: { 'x-litigation-workbench': '1' },
+      method: 'GET', headers: { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' },
       url: '/api/wechat/deliveries/op-route-original'
     });
     assert.equal(lookup.statusCode, 200);

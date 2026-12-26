@@ -551,7 +551,7 @@ export function validateLogBackupDestination(
   return real;
 }
 
-function validateSelectedFile(filePath: string, options: LogBackupSafetyOptions): string {
+export function validateSelectedFile(filePath: string, options: LogBackupSafetyOptions): string {
   if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) fail('验包文件必须是受控绝对路径', 'INVALID_BACKUP_FILE');
   assertNoLinkComponents(filePath);
   const stat = fs.lstatSync(filePath);

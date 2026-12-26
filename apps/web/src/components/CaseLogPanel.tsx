@@ -920,6 +920,10 @@ export function CaseLogPanel({
       <span>待核实 {pendingEntries.length}</span>
       <span>冲突 {conflict ? 1 : collabStatus.conflictCount}</span>
       <span>最后同步：{lastSyncedAt ? new Date(lastSyncedAt).toLocaleString('zh-CN') : remote ? '尚无' : '不适用（私有保存）'}</span>
+      <span>核权：{remote ? (collabStatus.accessState === 'verified' ? '已验证' : '未验证/待核实') : '仅本机私有'}</span>
+      <span>授权至：{collabStatus.effectiveAuthorizationUntil ? new Date(collabStatus.effectiveAuthorizationUntil).toLocaleString('zh-CN') : remote ? '未知' : '不适用'}</span>
+      <span>中央持久确认：{remote ? (collabStatus.centralDurableConfirmed ? '已确认' : '未确认/未知') : '不适用'}</span>
+      <span>设备版本：{remote ? (collabStatus.deviceVersionConfirmed ? '已确认' : '未知') : '不适用'}</span>
     </div>
     {teamWriteDisabled && <p className="mt-1 text-amber-700">中央当前 degraded/stale 或未配置，团队新增、修改、删除已禁写；草稿仍可保全。</p>}
     {pendingEntries.length > 0 && <div className="mt-1 flex flex-wrap gap-1.5">{pendingEntries.map(([operationId, state]) => <button key={operationId} type="button" disabled={checkingOperation === operationId} onClick={() => void checkPending(operationId)} className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-amber-900 cursor-pointer">回查 {state} · {operationId.slice(0, 28)}</button>)}</div>}

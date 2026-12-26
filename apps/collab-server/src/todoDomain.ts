@@ -4,7 +4,7 @@ import { AppError } from './errors.js';
 import { assertWriteRole, requireCase, requireResourceAction, requireTodoWrite } from './permissions.js';
 import type { WriteContext } from './writer.js';
 
-export type TodoEventType = 'created' | 'completed' | 'reopened' | 'comment' | 'cancelled' | 'reassigned';
+export type TodoEventType = 'created' | 'accepted' | 'completed' | 'reopened' | 'comment' | 'cancelled' | 'reassigned';
 
 export interface TodoRow {
   todo_id: string;
@@ -173,11 +173,21 @@ export async function appendTodoEvent(context: WriteContext, todoId: string, inp
       });
     }
     const valid =
-      (input.type === 'completed' && current.status === 'pending')
+      (input.type === 'accepted' && current.status === 'pending' && current.assignee_member_uuid === context.auth.memberUuid)
+      || (input.type === 'completed' && current.status === 'pending')
       || (input.type === 'cancelled' && current.status === 'pending')
       || (input.type === 'reopened' && current.status !== 'pending')
       || (input.type === 'reassigned' && current.status === 'pending');
+    if (input.type === 'accepted' && current.assignee_member_uuid !== context.auth.memberUuid) {
+      throw new AppError(403, 'FORBIDDEN', 'Only the current assignee can accept this todo.');
+    }
     if (!valid) throw new AppError(409, 'STATUS_CONFLICT', 'The requested status transition is not valid.', { current: todoPayload(current) });
+    if (input.type !== 'reassigned' && input.assigneeMemberUuid !== undefined) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Only reassigned events may carry assigneeMemberUuid.');
+    }
+    if (input.type === 'accepted' && input.comment) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'accepted events must not carry comment text.');
+    }
   }
   if (input.type === 'reassigned') {
     if (input.assigneeMemberUuid === undefined) throw new AppError(400, 'VALIDATION_ERROR', 'reassigned requires an explicit assigneeMemberUuid, including null.');

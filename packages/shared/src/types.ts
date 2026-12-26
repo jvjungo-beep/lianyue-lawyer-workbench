@@ -1288,7 +1288,7 @@ export type TeamTodoSource = 'workbench' | 'wechat';
 export const WECHAT_UNBOUND_PERSON_KEY = 'wechat_unbound';
 export const WECHAT_UNBOUND_PERSON_NAME = '微信发送人';
 export type TeamTodoStatus = 'pending' | 'completed' | 'cancelled' | 'conflict';
-export type TeamTodoEventType = 'completed' | 'reopened' | 'comment' | 'cancelled' | 'reassigned';
+export type TeamTodoEventType = 'accepted' | 'completed' | 'reopened' | 'comment' | 'cancelled' | 'reassigned';
 
 export interface TeamPerson {
   /** 跨设备成员 UUID 的紧凑形式。 */
@@ -1321,6 +1321,9 @@ export interface TeamTodoEvent {
 export interface TeamTodoItem {
   todoId: string;
   content: string;
+  /** 状态版本与当前状态事件：接手确认只推进版本，不办结；改派后需重新确认。 */
+  statusVersion?: number;
+  currentStatusEventId?: string | null;
   /** 记录人与当前负责人均保存 TeamPerson.personKey。 */
   recordedBy: string;
   assignee: string;
@@ -1396,6 +1399,8 @@ export interface AddTeamTodoEventInput {
   assigneePersonKey?: string;
   /** 非评论事件必须显式提供：并发状态传所见事件 ID，初始状态传 null；省略/undefined 返回 409。 */
   baseStatusEventId?: string | null;
+  /** 远程版本竞争校验；省略时客户端按当前快照版本填充。 */
+  expectedStatusVersion?: number;
 }
 
 /** 微信助理（微信 ClawBot / iLink 长轮询）通道状态与配置。 */

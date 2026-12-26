@@ -20,7 +20,10 @@ import type {
   DeadlineRecord,
   LocalLogDraft,
   LocalPendingIntentRecord,
+  LogBackupInventory,
   LogBackupJob,
+  LogBackupSelectionResponse,
+  LogBackupVerificationParts,
   LogExportPreview,
   LogRestorePreview,
   TeamLogAction,
@@ -134,6 +137,7 @@ export interface LogBackupVerification {
   };
   limitations?: string[];
   message?: string;
+  verificationParts?: LogBackupVerificationParts;
 }
 
 export type CollabOperationResult = CollabOperationRecord | CollabOperationReceipt | {
@@ -276,6 +280,47 @@ export const teamCollabApi = {
   }) => req<{ state: 'committed' | 'processing' | 'unknown'; scope: CollabScope; operationId: string; revision?: number }>(
     `/api/cases/${encodeURIComponent(caseId)}/logs/${encodeURIComponent(logId)}/restore`, jsonRequest('POST', input)
   ),
+  // R10c：未委托日志（case_id IS NULL）独立入口，不与 caseIds 混传。
+  listUnassignedCaseLogs: () => req<{ logs: CaseLogEntry[] }>('/api/team-collab/unassigned-logs'),
+  listUnassignedDeletedLogs: () => req<{ logs: CaseLogVersion[] }>('/api/team-collab/unassigned-logs/deleted'),
+  listUnassignedLogVersions: (unassignedLogIds: string[]) =>
+    req<{ items: Array<{ logId: string; versions: CaseLogVersion[] }> }>(
+      '/api/team-collab/unassigned-logs/versions',
+      jsonRequest('POST', { unassignedLogIds })
+    ),
+  establishUnassignedLogBaseline: (logId: string) =>
+    req<{ versions: CaseLogVersion[]; backupPath?: string }>(
+      `/api/team-collab/unassigned-logs/${encodeURIComponent(logId)}/baseline`,
+      { method: 'POST' }
+    ),
+  createUnassignedRestorePreview: (logId: string, input: {
+    sourceRevision: number;
+    expectedRevision: number;
+    backupId?: string;
+  }) => req<{ preview: LogRestorePreview }>(
+    '/api/team-collab/unassigned-logs/restore-preview',
+    jsonRequest('POST', { logId, ...input })
+  ),
+  confirmUnassignedRestore: (input: {
+    previewId: string;
+    operationId: string;
+    reason: string;
+    userConfirmed: true;
+  }) => req<{ confirmation: CollabConfirmation }>(
+    '/api/team-collab/unassigned-logs/confirm',
+    jsonRequest('POST', input)
+  ),
+  restoreUnassignedLog: (logId: string, input: {
+    previewId: string;
+    operationId: string;
+    sourceRevision: number;
+    expectedRevision: number;
+    reason: string;
+    confirmationId?: string;
+  }) => req<{ state: 'committed' | 'processing' | 'unknown'; scope: CollabScope; operationId: string; revision?: number }>(
+    '/api/team-collab/unassigned-logs/restore',
+    jsonRequest('POST', { logId, ...input })
+  ),
   listPendingIntents: (query: { ownerKey: string; caseId?: string; sourceKind?: string; sourceId?: string }) => {
     const params = new URLSearchParams({ ownerKey: query.ownerKey });
     if (query.caseId) params.set('caseId', query.caseId);
@@ -319,13 +364,14 @@ export const teamCollabApi = {
     return 'job' in response ? response.job : response;
   },
   listVerifiedBackupSources: () => req<{ sources: VerifiedBackupSource[] }>('/api/team-collab/log-backups/verified-sources'),
-  verifyLogBackup: async (input: VerifyLogBackupInput): Promise<LogBackupVerification> => {
-    const response = await req<LogBackupVerification | { verification: LogBackupVerification } | { backup: LogBackupVerification }>(
+  getLogBackupInventory: () => req<{ inventory: LogBackupInventory }>('/api/team-collab/log-backups/inventory'),
+  selectLogBackup: (input: { candidateId?: string; sourceBackupId?: string; listOnly?: boolean } = {}) =>
+    req<LogBackupSelectionResponse>('/api/team-collab/log-backups/select', jsonRequest('POST', input)),
+  verifyLogBackup: async (input: { selectionId: string; password: string }): Promise<LogBackupVerification> => {
+    const response = await req<{ backup: LogBackupVerification }>(
       '/api/team-collab/log-backups/verify', jsonRequest('POST', input)
     );
-    if ('verification' in response) return response.verification;
-    if ('backup' in response) return response.backup;
-    return response;
+    return response.backup;
   },
 
   // Team todos: local/private configuration and append-only shared records.

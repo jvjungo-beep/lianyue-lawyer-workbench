@@ -777,3 +777,77 @@ test('独立成员目录绑定仅保存在本机，改名仍识别 UUID，禁止
   await rejectsStatus(createTeamTodo({ recordedByPersonKey: person.personKey, source: 'workbench',
     operationId: 'unsafe-path', content: '检查 C:\\Users\\test\\file.pdf' }), 400);
 });
+
+test('R09 接手确认仅当前受派人可追加 accepted：只推进版本不办结，改派后需重新确认，评论独立保留', async () => {
+  const created = await createTeamTodo({
+    content: 'R09接手确认测试待办',
+    recordedByPersonKey: fixture.zhang.personKey,
+    assigneePersonKey: fixture.zhang.personKey,
+    operationId: 'r09-create-1',
+    source: 'workbench'
+  } as CreateTeamTodoInput);
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'accepted', operatorPersonKey: fixture.li.personKey, operationId: 'r09-li-accept',
+    requireCurrentBase: true, baseStatusEventId: null
+  } as AddTeamTodoEventInput), 403);
+  const accepted = await addTeamTodoEvent(created.todoId, {
+    type: 'accepted', operatorPersonKey: fixture.zhang.personKey, operationId: 'r09-zhang-accept',
+    requireCurrentBase: true, baseStatusEventId: null
+  } as AddTeamTodoEventInput);
+  assert.equal(accepted.status, 'pending');
+  assert.equal(accepted.active, true);
+  assert.equal(accepted.assignee, fixture.zhang.personKey);
+  assert.equal(accepted.events.at(-1)?.type, 'accepted');
+  const acceptedEventId = accepted.events.at(-1)!.eventId;
+  assert.equal(acceptedEventId, latestStatusEvent(accepted));
+
+  // 同一旧 base 的接手/改派竞争：只允许一项成功。
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'accepted', operatorPersonKey: fixture.zhang.personKey, operationId: 'r09-zhang-accept-old-base',
+    requireCurrentBase: true, baseStatusEventId: null
+  } as AddTeamTodoEventInput), 409);
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'reassigned', operatorPersonKey: fixture.zhang.personKey, operationId: 'r09-reassign-old-base',
+    assigneePersonKey: fixture.li.personKey, requireCurrentBase: true, baseStatusEventId: null
+  } as AddTeamTodoEventInput), 409);
+
+  const reassigned = await addTeamTodoEvent(created.todoId, {
+    type: 'reassigned', operatorPersonKey: fixture.zhang.personKey, operationId: 'r09-reassign-li',
+    assigneePersonKey: fixture.li.personKey, requireCurrentBase: true, baseStatusEventId: acceptedEventId
+  } as AddTeamTodoEventInput);
+  assert.equal(reassigned.assignee, fixture.li.personKey);
+  assert.equal(reassigned.status, 'pending');
+  // 改派后旧受派人不能再按旧版本接手；新受派人必须重新确认。
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'accepted', operatorPersonKey: fixture.zhang.personKey, operationId: 'r09-zhang-old-assignee',
+    requireCurrentBase: true, baseStatusEventId: acceptedEventId
+  } as AddTeamTodoEventInput), 409);
+  const reassignedEventId = reassigned.events.at(-1)!.eventId;
+  await rejectsStatus(addTeamTodoEvent(created.todoId, {
+    type: 'accepted', operatorPersonKey: fixture.li.personKey, operationId: 'r09-li-stale-base',
+    requireCurrentBase: true, baseStatusEventId: acceptedEventId
+  } as AddTeamTodoEventInput), 409);
+  const reaccepted = await addTeamTodoEvent(created.todoId, {
+    type: 'accepted', operatorPersonKey: fixture.li.personKey, operationId: 'r09-li-accept-current',
+    requireCurrentBase: true, baseStatusEventId: reassignedEventId
+  } as AddTeamTodoEventInput);
+  assert.equal(reaccepted.assignee, fixture.li.personKey);
+  assert.equal(reaccepted.events.at(-1)?.type, 'accepted');
+
+  // 评论独立追加，不带 base，两人并发评论都保留。
+  const comment1 = await Promise.all([
+    addTeamTodoEvent(created.todoId, {
+      type: 'comment', operatorPersonKey: fixture.zhang.personKey, operationId: 'r09-comment-a', content: '甲评论'
+    } as AddTeamTodoEventInput),
+    addTeamTodoEvent(created.todoId, {
+      type: 'comment', operatorPersonKey: fixture.li.personKey, operationId: 'r09-comment-b', content: '乙评论'
+    } as AddTeamTodoEventInput)
+  ]);
+  const final = comment1[1];
+  assert.deepEqual(
+    final.events.filter((event) => event.type === 'comment').map((event) => event.content).sort(),
+    ['乙评论', '甲评论'].sort()
+  );
+  assert.equal(final.status, 'pending');
+  assert.equal(final.assignee, fixture.li.personKey);
+});

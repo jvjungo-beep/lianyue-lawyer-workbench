@@ -112,6 +112,34 @@ export function getTeamTodoBaseStatusEventId(item: TeamTodoItem): string | undef
   return getLatestTeamTodoStatusEvent(item)?.eventId;
 }
 
+/** 接手只推进状态版本；旧端没有 statusVersion 时按非评论事件数回退显示。 */
+export function getTeamTodoStatusVersion(item: TeamTodoItem): number {
+  if (typeof item.statusVersion === 'number' && Number.isFinite(item.statusVersion)) return item.statusVersion;
+  return item.events.filter((event) => event.type !== 'comment').length;
+}
+
+export type TeamTodoTakeoverState = 'none' | 'unassigned' | 'pending' | 'accepted';
+
+export function getTeamTodoTakeoverState(item: TeamTodoItem): TeamTodoTakeoverState {
+  if (!item.active || item.status !== 'pending') return 'none';
+  if (!item.assignee || item.assignee === 'unassigned') return 'unassigned';
+  const latest = getLatestTeamTodoStatusEvent(item);
+  return latest?.type === 'accepted' ? 'accepted' : 'pending';
+}
+
+export function canAcceptTeamTodo(
+  item: TeamTodoItem,
+  operatorPersonKey: string,
+  localConflictIds?: ReadonlySet<string>
+): boolean {
+  return Boolean(operatorPersonKey)
+    && item.active
+    && item.status === 'pending'
+    && item.assignee === operatorPersonKey
+    && getTeamTodoTakeoverState(item) === 'pending'
+    && !hasTeamTodoConflict(item, localConflictIds);
+}
+
 export function hasTeamTodoConflict(item: TeamTodoItem, localConflictIds?: ReadonlySet<string>): boolean {
   return item.status === 'conflict' || Boolean(localConflictIds?.has(item.todoId));
 }
@@ -310,6 +338,7 @@ export function buildTeamTodoEventRequest(
     request.baseStatusEventId = input.baseStatusEventId === undefined
       ? getTeamTodoBaseStatusEventId(todo) ?? null
       : input.baseStatusEventId;
+    request.expectedStatusVersion = input.expectedStatusVersion ?? getTeamTodoStatusVersion(todo);
   }
   return request;
 }
@@ -409,6 +438,7 @@ export function reuseTeamTodoEventRequest(
 export function getTeamTodoEventLabel(event: TeamTodoEvent): string {
   const labels: Record<string, string> = {
     comment: '回复',
+    accepted: '确认接手',
     completed: '完成待办',
     reopened: '恢复到当前待办',
     cancelled: '取消待办',

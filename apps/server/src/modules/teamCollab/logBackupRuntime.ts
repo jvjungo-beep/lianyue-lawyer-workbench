@@ -1,8 +1,18 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import type { LogBackupJob as PublicLogBackupJob, LogExportPreview } from '@litigation/shared';
+import { createHash, randomUUID } from 'node:crypto';
+import type {
+  LogBackupInventory,
+  LogBackupInventoryFile,
+  LogBackupInventoryGroup,
+  LogBackupJob as PublicLogBackupJob,
+  LogBackupSelection,
+  LogBackupSelectionCandidate,
+  LogBackupSelectionResponse,
+  LogBackupVerificationParts,
+  LogExportPreview
+} from '@litigation/shared';
 import { digestCollabContent } from '@litigation/shared';
 import { getDb } from '../../db.js';
 import { runtimeConfig, WORKSPACE_ROOT } from '../../config.js';
@@ -10,7 +20,9 @@ import { collabMode, readRemoteCollabConfig } from './remoteConfig.js';
 import { ensureCollabLocalSchema, writeCollabLocalTransaction } from './localStore.js';
 import { remoteCollabRequest } from './remoteClient.js';
 import {
+  LogBackupError,
   LogBackupService,
+  validateSelectedFile,
   verifyBackupFile,
   type LogBackupJobRecord,
   type LogBackupLedger,
@@ -276,4 +288,391 @@ export async function verifySelectedLogBackup(input: { filePath: string; passwor
     ...(verified.team ? { team: verified.team } : {})
   });
   return verified;
+}
+
+
+interface StoredBackupSelection extends LogBackupSelection {
+  filePath: string;
+  realPath: string;
+  mtimeMs: number;
+  used: boolean;
+}
+
+interface StoredBackupCandidate {
+  filePath: string;
+  expiresAt: string;
+}
+
+const backupSelections = new Map<string, StoredBackupSelection>();
+const backupCandidates = new Map<string, StoredBackupCandidate>();
+const SELECTION_TTL_MS = 5 * 60_000;
+
+export function resetBackupSelectionsForTest(): void {
+  backupSelections.clear();
+  backupCandidates.clear();
+}
+
+function currentBackupSubject(): string {
+  return readRemoteCollabConfig()?.memberUuid || 'local:default';
+}
+
+function currentBackupScope(): 'private' | 'team' {
+  return collabMode() === 'remote' ? 'team' : 'private';
+}
+
+function pathInsideRoot(realPath: string, realRoot: string): boolean {
+  const rel = path.relative(realRoot, realPath);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function fileSha256Hex(filePath: string): string {
+  return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+function approvedDirectoryCandidates(): LogBackupSelectionCandidate[] {
+  const root = approvedBackupDirectory();
+  const rootReal = fs.realpathSync.native(root);
+  const now = Date.now();
+  for (const [id, candidate] of Array.from(backupCandidates.entries())) {
+    if (Date.parse(candidate.expiresAt) <= now) backupCandidates.delete(id);
+  }
+  const candidates: LogBackupSelectionCandidate[] = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isFile() || entry.name.startsWith('.') || !entry.name.toLowerCase().endsWith('.lhb')) continue;
+    const fullPath = path.join(root, entry.name);
+    try {
+      const stat = fs.lstatSync(fullPath);
+      if (!stat.isFile() || stat.isSymbolicLink()) continue;
+      const validated = validateSelectedFile(fullPath, safety());
+      const real = fs.realpathSync.native(validated);
+      if (!pathInsideRoot(real, rootReal)) continue;
+      const candidateId = `cand_${randomUUID()}`;
+      backupCandidates.set(candidateId, { filePath: fullPath, expiresAt: new Date(now + SELECTION_TTL_MS).toISOString() });
+      candidates.push({
+        candidateId,
+        fileName: entry.name,
+        sizeBytes: stat.size,
+        updatedAt: new Date(stat.mtimeMs).toISOString(),
+        origin: 'approved_private_directory'
+      });
+    } catch {
+      // 不可验证的候选不进入列表；不读取或上传内容。
+    }
+  }
+  return candidates.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/**
+ * R10b：由本机服务选择备份包。无系统选择器时列出已批准私有目录候选；绑定主体、真实路径、大小、摘要与短时一次性 selectionId。
+ * 只返回元数据，不读取包内正文，不写业务库。
+ */
+export async function selectLogBackup(input: {
+  candidateId?: string;
+  sourceBackupId?: string;
+  listOnly?: boolean;
+} = {}): Promise<LogBackupSelectionResponse> {
+  const candidates = approvedDirectoryCandidates();
+  if (input.listOnly || (!input.candidateId && !input.sourceBackupId)) {
+    return {
+      systemPickerAvailable: false,
+      message: '当前服务运行环境没有可用系统文件选择器；已列出批准私有备份目录内的候选包，无需手填路径。',
+      candidates
+    };
+  }
+  let filePath = '';
+  if (input.candidateId) {
+    const candidate = backupCandidates.get(input.candidateId.trim());
+    if (!candidate) throw new LogBackupError('候选备份包已失效，请重新选择', 'BACKUP_SELECTION_CANDIDATE_EXPIRED', 409);
+    if (Date.parse(candidate.expiresAt) <= Date.now()) {
+      backupCandidates.delete(input.candidateId);
+      throw new LogBackupError('候选备份包已过期，请重新选择', 'BACKUP_SELECTION_CANDIDATE_EXPIRED', 409);
+    }
+    filePath = candidate.filePath;
+  } else {
+    const sourceId = input.sourceBackupId!.trim();
+    const source = listVerifiedBackupSources().find((item) => item.backupId === sourceId);
+    if (!source) throw new LogBackupError('未找到该既有验包记录', 'VERIFIED_SOURCE_NOT_FOUND', 404);
+    filePath = source.filePath;
+  }
+  try {
+    const validated = validateSelectedFile(filePath, safety());
+    if (!validated.toLowerCase().endsWith('.lhb')) {
+      throw new LogBackupError('只能选择本机日志备份 .lhb 包', 'INVALID_BACKUP_FILE', 400);
+    }
+    const realPath = fs.realpathSync.native(validated);
+    const stat = fs.lstatSync(filePath);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new LogBackupError('所选对象不是普通备份文件', 'INVALID_BACKUP_FILE', 400);
+    const selectionId = `sel_${randomUUID()}`;
+    const expiresAt = new Date(Date.now() + SELECTION_TTL_MS).toISOString();
+    const sha256 = fileSha256Hex(filePath);
+    const subjectId = currentBackupSubject();
+    const scope = currentBackupScope();
+    const view: LogBackupSelection = {
+      selectionId,
+      fileName: path.basename(filePath),
+      sizeBytes: stat.size,
+      sha256,
+      expiresAt,
+      subjectId,
+      source: scope
+    };
+    backupSelections.set(selectionId, {
+      ...view,
+      filePath,
+      realPath,
+      mtimeMs: stat.mtimeMs,
+      used: false
+    });
+    return {
+      systemPickerAvailable: false,
+      message: '已在本机服务绑定所选备份包（短时一次性）；验证时将再次复核真实路径、大小与摘要。',
+      candidates,
+      selection: view
+    };
+  } catch (error) {
+    if (error instanceof LogBackupError) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new LogBackupError(`无法选择该备份包：${detail}`, 'BACKUP_SELECTION_REJECTED', 400);
+  }
+}
+
+function verificationParts(verified: VerifiedBackup): LogBackupVerificationParts {
+  const logCount = verified.counts?.logCount ?? verified.logs.length;
+  const versionCount = verified.counts?.versionCount ?? verified.logs.reduce((sum, log) => sum + log.versions.length, 0);
+  const deletedCount = verified.counts?.deletedLogCount ?? verified.logs.filter((log) => log.deleted).length;
+  return {
+    integrity: {
+      ok: true,
+      message: `完整性通过：清单 SHA-256 ${verified.manifestSha256.slice(0, 16)}… · 文件 ${verified.fileSize} 字节 · ${verified.entryCount} 个条目`
+    },
+    source: {
+      ok: true,
+      message: `来源：${verified.source === 'team' ? '中央团队快照' : '仅本机私有'} · 主体 ${verified.subjectId}`
+    },
+    versions: {
+      ok: true,
+      message: `版本：日志 ${logCount} 条 · 历史 ${versionCount} 版 · 删除标记 ${deletedCount} 条`
+    },
+    recoverability: {
+      ok: true,
+      requiresOriginalDatabase: true,
+      message: '已验包，仍需恢复原库或重新连接团队；不会自动整包入库，也不能据此声称整机可恢复。'
+    }
+  };
+}
+
+export async function verifyLogBackupWithSelection(input: {
+  selectionId?: string;
+  password?: string;
+}): Promise<VerifiedBackup & { verificationParts: LogBackupVerificationParts }> {
+  const selectionId = typeof input.selectionId === 'string' ? input.selectionId.trim() : '';
+  if (!selectionId) {
+    throw new LogBackupError('验证必须使用本机选包产生的一次性 selectionId，不能只传路径和布尔值', 'BACKUP_SELECTION_REQUIRED', 400);
+  }
+  const stored = backupSelections.get(selectionId);
+  if (!stored) throw new LogBackupError('选包选择不存在、已使用或已过期，请重新选择', 'BACKUP_SELECTION_EXPIRED', 409);
+  backupSelections.delete(selectionId);
+  if (stored.used || Date.parse(stored.expiresAt) <= Date.now()) {
+    throw new LogBackupError('选包选择已过期或已使用，请重新选择', 'BACKUP_SELECTION_EXPIRED', 409);
+  }
+  if (currentBackupSubject() !== stored.subjectId && collabMode() === 'remote') {
+    throw new LogBackupError('协作主体或工作区已变化，请重新选包验证', 'BACKUP_SUBJECT_CHANGED', 409);
+  }
+  let realPath = '';
+  try {
+    realPath = fs.realpathSync.native(validateSelectedFile(stored.filePath, safety()));
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new LogBackupError(`选包后路径校验失败：${detail}`, 'BACKUP_SELECTION_CHANGED', 409);
+  }
+  const stat = fs.lstatSync(stored.filePath);
+  const digest = fileSha256Hex(stored.filePath);
+  if (realPath !== stored.realPath || stat.size !== stored.sizeBytes || digest !== stored.sha256 || stat.mtimeMs !== stored.mtimeMs) {
+    throw new LogBackupError('选包后文件位置、大小、时间或摘要已变化，请重新选择后再验证', 'BACKUP_SELECTION_CHANGED', 409);
+  }
+  const verified = await verifySelectedLogBackup({ filePath: stored.filePath, password: String(input.password || '') });
+  return { ...verified, verificationParts: verificationParts(verified) };
+}
+
+/**
+ * R10a：只读容量盘点，解释每个已验证备份包的保护原因与预计可释放空间。
+ * 不执行任何删除、不移动文件、不解密未知包；未知空间以 null 表示。
+ */
+export async function getLogBackupInventory(): Promise<LogBackupInventory> {
+  const jobs = ledger.listJobs ? await ledger.listJobs() : [];
+  const byBackup = new Map<string, {
+    backupId: string;
+    filePath: string;
+    source: 'private' | 'team';
+    subjectId: string;
+    destinationId: string;
+    destinationDirectory: string;
+    createdAt: string;
+    lastVerifiedAt: string;
+    jobCount: number;
+    reuseKey?: string;
+    expectedSize?: number;
+    counts?: VerifiedBackup['counts'];
+    snapshotAt?: string;
+  }>();
+  for (const job of jobs) {
+    if (job.state !== 'verified' || !job.result?.filePath) continue;
+    const result = job.result;
+    const existing = byBackup.get(result.backupId);
+    const destination = (job as LogBackupJobRecord & { destination?: { destinationId?: string; directory?: string } }).destination;
+    const destinationId = job.destinationId || destination?.destinationId || 'default-private-backup';
+    const destinationDirectory = destination?.directory || '';
+    const createdAt = result.originalGeneratedAt || result.verifiedAt || job.createdAt;
+    const verifiedAt = result.verifiedAt || job.updatedAt;
+    if (!existing) {
+      byBackup.set(result.backupId, {
+        backupId: result.backupId,
+        filePath: result.filePath,
+        source: job.source,
+        subjectId: job.subjectId,
+        destinationId,
+        destinationDirectory,
+        createdAt,
+        lastVerifiedAt: verifiedAt,
+        jobCount: 1,
+        reuseKey: (job as LogBackupJobRecord).reuseKey,
+        expectedSize: result.sizeBytes,
+        counts: job.counts,
+        snapshotAt: job.snapshotAt
+      });
+    } else {
+      existing.jobCount += 1;
+      if (createdAt < existing.createdAt) existing.createdAt = createdAt;
+      if (verifiedAt > existing.lastVerifiedAt) existing.lastVerifiedAt = verifiedAt;
+      if (!existing.reuseKey) existing.reuseKey = (job as LogBackupJobRecord).reuseKey;
+    }
+  }
+  const db = getDb();
+  ensureCollabLocalSchema(db);
+  const receiptRows = db.prepare('SELECT receipt_json FROM local_log_receipts WHERE receipt_json IS NOT NULL').all() as Array<{ receipt_json: string }>;
+  const restoreRefs = new Map<string, number>();
+  for (const row of receiptRows) {
+    try {
+      const parsed = JSON.parse(row.receipt_json) as { backupId?: unknown };
+      if (typeof parsed.backupId === 'string' && parsed.backupId) {
+        restoreRefs.set(parsed.backupId, (restoreRefs.get(parsed.backupId) || 0) + 1);
+      }
+    } catch { /* 旧回执无法解析时不计引用，不推断 */ }
+  }
+
+  const files: LogBackupInventoryFile[] = [];
+  const warnings: string[] = [];
+  for (const item of byBackup.values()) {
+    let status: LogBackupInventoryFile['status'] = 'available';
+    let sizeBytes = item.expectedSize || 0;
+    try {
+      const stat = fs.lstatSync(item.filePath);
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        status = 'changed';
+        warnings.push(`${item.backupId} 的成品路径不是普通文件，已标为需核实。`);
+      } else {
+        sizeBytes = stat.size;
+        if (item.expectedSize && stat.size !== item.expectedSize) {
+          status = 'changed';
+          warnings.push(`${item.backupId} 的成品大小与台账不一致，已标为需核实。`);
+        }
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      status = code === 'ENOENT' ? 'missing' : 'unreadable';
+      warnings.push(`${item.backupId} 的成品文件${status === 'missing' ? '缺失' : '不可读取'}，已标为需核实。`);
+    }
+    const restoreReferences = restoreRefs.get(item.backupId) || 0;
+    const reasons: string[] = [];
+    if (status !== 'available') reasons.push('成品不可完整读取，需保留原件待核实');
+    if (restoreReferences > 0) reasons.push(`已被回退操作引用 ${restoreReferences} 次`);
+    files.push({
+      backupId: item.backupId,
+      filePath: item.filePath,
+      fileName: path.basename(item.filePath),
+      sizeBytes,
+      source: item.source,
+      subjectId: item.subjectId,
+      destinationId: item.destinationId,
+      destinationDirectory: item.destinationDirectory,
+      createdAt: item.createdAt,
+      lastVerifiedAt: item.lastVerifiedAt,
+      reusedCount: Math.max(0, item.jobCount - 1),
+      ...(item.reuseKey ? { reuseKey: item.reuseKey } : {}),
+      protected: true,
+      protectionReasons: reasons,
+      restoreReferences,
+      status,
+      ...(item.counts || item.snapshotAt ? {
+        contentRange: {
+          ...(item.counts?.logCount !== undefined ? { logCount: item.counts.logCount } : {}),
+          ...(item.counts?.versionCount !== undefined ? { versionCount: item.counts.versionCount } : {}),
+          ...(item.counts?.deletedLogCount !== undefined ? { deletedCount: item.counts.deletedLogCount } : {}),
+          ...(item.snapshotAt ? { snapshotAt: item.snapshotAt } : {})
+        }
+      } : {}),
+      contentRangeKnown: Boolean(item.counts || item.snapshotAt)
+    });
+  }
+
+  const groupMap = new Map<string, LogBackupInventoryFile[]>();
+  for (const file of files) {
+    const key = `${file.source}:${file.subjectId}:${file.destinationId}:${file.destinationDirectory}`;
+    const list = groupMap.get(key) || [];
+    list.push(file);
+    groupMap.set(key, list);
+  }
+  const groups: LogBackupInventoryGroup[] = [];
+  for (const [key, groupFiles] of groupMap.entries()) {
+    const sorted = groupFiles.slice().sort((a, b) => b.lastVerifiedAt.localeCompare(a.lastVerifiedAt) || b.createdAt.localeCompare(a.createdAt));
+    const latestTwoKeys = new Set<string>();
+    for (const file of sorted) {
+      if (latestTwoKeys.size >= 2) break;
+      latestTwoKeys.add(file.reuseKey || file.backupId);
+    }
+    for (const file of sorted) {
+      const keyForState = file.reuseKey || file.backupId;
+      if (latestTwoKeys.has(keyForState)) {
+        file.protectionReasons.push('最近两个不同且验证通过的状态之一');
+      } else {
+        file.protectionReasons.push('旧状态仍含独有历史版本或尚未证明有已验替代，继续保留');
+      }
+      file.protected = true;
+    }
+    if (!sorted.some((file) => file.protected)) {
+      for (const file of sorted) file.protected = true;
+    }
+    const unknownGroup = sorted.some((file) => file.status === 'unreadable' || file.status === 'changed');
+    groups.push({
+      key,
+      source: sorted[0].source,
+      subjectId: sorted[0].subjectId,
+      destinationId: sorted[0].destinationId,
+      destinationDirectory: sorted[0].destinationDirectory,
+      files: sorted,
+      protectedCount: sorted.filter((file) => file.protected).length,
+      estimatedReleasableBytes: unknownGroup ? null : 0,
+      reclaimNote: '当前全部已验证状态均受保护（最近两个不同状态、独有历史版本、回退引用或待核实成品）；不提供后台删除，清理入口未启用。'
+    });
+  }
+  const totalBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
+  const unknownBytes = files.some((file) => file.status === 'unreadable' || file.status === 'changed') ? null : 0;
+  return {
+    generatedAt: new Date().toISOString(),
+    backupRoot: approvedBackupDirectory(),
+    totalFiles: files.length,
+    totalBytes,
+    estimatedReleasableBytes: unknownBytes === null ? null : 0,
+    unknownBytes,
+    files,
+    groups,
+    protections: [
+      '最近两个不同且验证通过的状态受保护',
+      '仍含独有历史版本的旧状态受保护',
+      '已被回退操作引用、缺失、损坏或无法验证的成品受保护并标为待核实',
+      '正式日志版本不跟随备份包清理；不执行后台删除或自动清理'
+    ],
+    warnings,
+    cleanupExecution: 'disabled'
+  };
 }

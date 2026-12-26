@@ -4,6 +4,7 @@ import { localDateString, type CaseLogEntry, type CaseSummary, type CollabOperat
 import { api, ApiError } from '../api';
 import { caseLogDraftId, collabDraftOwnerKey, collabScopeForStatus, isCommittedOperation, newLogOperationId, reuseLogOperation, shouldDiscardSubmittedDraft, type LogOperationInput } from '../caseLogRecovery';
 import { SearchableCaseSelect } from './SearchableCaseSelect';
+import { UnassignedLogHistoryPanel } from './UnassignedLogHistoryPanel';
 import { useWorkAuthor } from '../workAuthor';
 import { removePendingDailyCaseLogItem } from '../dailyCaseLogPending';
 import { classifyUniversalInput, routeUniversalInput, type UniversalIntakeRequest } from '../universalInput';
@@ -87,6 +88,35 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   const [stageIntent, setStageIntent] = useState<{
     raw: string; operationId: string; status: 'processing' | 'unknown' | 'failed'; message?: string;
   } | null>(null);
+  const [unassignedHistoryOpen, setUnassignedHistoryOpen] = useState(false);
+  const [unassignedHistoryLogId, setUnassignedHistoryLogId] = useState<string | null>(null);
+  const copyUnassignedHistoryToDraft = (content: string) => {
+    setText((previous) => previous.trim() ? `${previous}\n${content}` : content);
+    setMessage('已复制到草稿输入区：只进入草稿，未改动正式日志。');
+  };
+  const reloadDailyAfterHistory = async () => {
+    try {
+      const data = await api.getDailyCaseLogs(recordDate);
+      setLogs(data.logs);
+      setPending(data.pending);
+    } catch (err) {
+      setError(`刷新每日记录失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  const openUnassignedHistory = (logId?: string) => {
+    setUnassignedHistoryLogId(logId || null);
+    setUnassignedHistoryOpen(true);
+  };
+  const unassignedHistoryPanel = (
+    <UnassignedLogHistoryPanel
+      open={unassignedHistoryOpen}
+      initialLogId={unassignedHistoryLogId}
+      draftText={text}
+      onClose={() => setUnassignedHistoryOpen(false)}
+      onCopyToDraft={copyUnassignedHistoryToDraft}
+      onChanged={reloadDailyAfterHistory}
+    />
+  );
   const draftRef = useRef<LocalLogDraft | null>(null);
   const activeDraftKey = useRef('');
   const draftChain = useRef<Promise<LocalLogDraft | null>>(Promise.resolve(null));
@@ -796,6 +826,11 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
         </div>
 
         <div className="shrink-0 border-t border-[#eff2f6] pt-3">
+          <div className="mb-2 flex justify-end">
+            <button type="button" onClick={() => openUnassignedHistory()} className="rounded border border-[#e3bac4] bg-[#fdf5f7] px-2 py-0.5 text-[11px] text-[#9f1e3a] cursor-pointer">
+              未委托日志历史／已删（空列表也可找回）
+            </button>
+          </div>
           {sortedLogs.length === 0 ? (
             <div className="flex items-center justify-between text-[12px] text-slate-400">
               <span>今日最近记录</span>
@@ -814,7 +849,12 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                       {entry.caseId && activeCaseIds.has(entry.caseId)
                         ? <button type="button" onClick={() => onOpenCase(entry.caseId as string)} className="cursor-pointer font-medium text-[#9f1e3a] hover:underline">{entry.caseName}</button>
                         : <span className="font-medium text-slate-600">{entry.caseName}</span>}
-                      <span className="text-[11px] text-slate-400">{entry.authorName || '未署名'}</span>
+                      <span className="flex items-center gap-2 text-[11px] text-slate-400">
+                        {entry.authorName || '未署名'}
+                        {entry.caseId === null && (
+                          <button type="button" onClick={() => openUnassignedHistory(entry.id)} className="rounded border border-[#e3bac4] px-1.5 py-0.5 text-[#9f1e3a] cursor-pointer">历史／已删</button>
+                        )}
+                      </span>
                     </div>
                     {entry.caseRemoved && <span className="text-[11px] text-slate-500">原案件已移出</span>}
                     <p className="mt-1 whitespace-pre-wrap break-words text-slate-700">{entry.content}</p>
@@ -841,6 +881,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
               ))}
             </div>
           )}
+          {unassignedHistoryPanel}
         </div>
       </section>
     );
@@ -848,7 +889,10 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-4" aria-label="记录日志">
-      <h2 className="flex items-center gap-2 text-[13px] font-semibold text-[#17243a]"><BookOpen className="h-4 w-4 text-[#a61e3c]" />记录日志</h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-[13px] font-semibold text-[#17243a]"><BookOpen className="h-4 w-4 text-[#a61e3c]" />记录日志</h2>
+        <button type="button" onClick={() => openUnassignedHistory()} className="rounded border border-[#e3bac4] bg-[#fdf5f7] px-2 py-0.5 text-[11px] text-[#9f1e3a] cursor-pointer">未委托日志历史／已删</button>
+      </div>
       <form onSubmit={(event) => void record(event)} className="mt-3 space-y-2">
         <textarea aria-label="今天做了什么" value={text} disabled={working || switchingIdentity} onChange={(event) => setText(event.target.value)} rows={3} maxLength={20000} placeholder="今天做了什么？一段话可以记录多个案件，写上案名、案号或双方当事人更容易归类。" className="field-control w-full px-3 py-2 text-xs" />
         <div className="flex flex-wrap items-center gap-3">
@@ -950,12 +994,18 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                 {entry.caseId && activeCaseIds.has(entry.caseId) ? <button type="button" onClick={() => onOpenCase(entry.caseId as string)} className="cursor-pointer font-medium text-[#9f1e3a] hover:underline">{entry.caseName}</button> : <span className="font-medium text-slate-600">{entry.caseName}</span>}
                 {entry.caseRemoved && <span className="ml-2 text-slate-500">原案件已移出</span>}
                 <p className="mt-1 whitespace-pre-wrap break-words text-slate-700">{entry.content}</p>
-                <p className="mt-1 text-[11px] text-slate-400">{entry.authorName || '未署名'}</p>
+                <p className="mt-1 flex items-center gap-2 text-[11px] text-slate-400">
+                  {entry.authorName || '未署名'}
+                  {entry.caseId === null && (
+                    <button type="button" onClick={() => openUnassignedHistory(entry.id)} className="rounded border border-[#e3bac4] px-1.5 py-0.5 text-[#9f1e3a] cursor-pointer">历史／已删</button>
+                  )}
+                </p>
               </li>
             ))}
           </ul>
         </details>
       )}
+      {unassignedHistoryPanel}
     </section>
   );
 }

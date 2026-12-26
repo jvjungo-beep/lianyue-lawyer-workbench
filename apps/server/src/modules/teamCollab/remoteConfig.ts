@@ -223,16 +223,61 @@ export function getCollabSyncStatus(db: DatabaseSync, now = new Date()): CollabS
   ensureCollabLocalSchema(db);
   const mode = collabMode();
   const config = mode === 'remote' ? readRemoteCollabConfig() : null;
-  if (mode !== 'remote') return { mode, configured: true, degraded: false, stale: false, pendingCount: 0, conflictCount: 0 };
-  if (!config) return { mode, configured: false, degraded: true, stale: true, pendingCount: 0, conflictCount: 0, message: '尚未配置本机中央协作身份' };
+  if (mode !== 'remote') {
+    return {
+      mode, configured: true, degraded: false, stale: false, pendingCount: 0, conflictCount: 0,
+      protectionLevel: 'local_private',
+      accessState: 'local_only',
+      directoryWritten: false,
+      pilotAccepted: false,
+      centralDurableConfirmed: false,
+      deviceVersionConfirmed: false,
+      deviceVersionState: 'unknown',
+      takeoverState: 'none',
+      recommendedTakeoverMaxHours: COLLAB_OFFLINE_READ_LIMIT_MS / 3_600_000,
+      receipts: []
+    };
+  }
+  if (!config) {
+    return {
+      mode, configured: false, degraded: true, stale: true, pendingCount: 0, conflictCount: 0,
+      message: '尚未配置本机中央协作身份',
+      protectionLevel: 'unknown', accessState: 'degraded',
+      directoryWritten: false, pilotAccepted: false, centralDurableConfirmed: false,
+      deviceVersionConfirmed: false, deviceVersionState: 'unknown', takeoverState: 'unassigned',
+      recommendedTakeoverMaxHours: COLLAB_OFFLINE_READ_LIMIT_MS / 3_600_000, receipts: []
+    };
+  }
   const state = db.prepare('SELECT * FROM remote_sync_state WHERE instance_key=?')
     .get(remoteInstanceKey(config)) as SyncStateRow | undefined;
   const pending = listRemotePendingOperations(db, config.memberUuid);
   const lastAuthorizedAt = state?.last_authorized_at || undefined;
   const tokenExpiresAt = config.tokenExpiresAt || state?.token_expires_at || undefined;
+  const deploymentEnv = process.env.COLLAB_DEPLOYMENT_READ_UNTIL || '';
+  const deploymentLimitUntil = deploymentEnv && Number.isFinite(Date.parse(deploymentEnv)) ? new Date(deploymentEnv).toISOString() : undefined;
   const offlineDeadline = lastAuthorizedAt ? Date.parse(lastAuthorizedAt) + COLLAB_OFFLINE_READ_LIMIT_MS : 0;
   const tokenDeadline = tokenExpiresAt ? Date.parse(tokenExpiresAt) : Number.POSITIVE_INFINITY;
-  const expired = now.getTime() > Math.min(offlineDeadline, tokenDeadline);
+  const deploymentDeadline = deploymentLimitUntil ? Date.parse(deploymentLimitUntil) : Number.POSITIVE_INFINITY;
+  const effectiveDeadline = Math.min(offlineDeadline, tokenDeadline, deploymentDeadline);
+  const expired = now.getTime() > effectiveDeadline;
+  let caseMappings: NonNullable<CollabSyncStatus['caseMappings']> = [];
+  try {
+    caseMappings = (db.prepare('SELECT local_case_id, portable_id FROM case_identity_bindings ORDER BY updated_at DESC LIMIT 200').all() as Array<{ local_case_id: string; portable_id: string }>)
+      .map((row) => ({ localCaseId: row.local_case_id, portableCaseId: row.portable_id, protectionLevel: 'team_central' }));
+  } catch { caseMappings = []; }
+  let directoryWritten = false;
+  try {
+    // 仅作为目录已写提示；不代表中央已接收。共享目录配置存在且已写日志/待办时为 true，读取失败保持 false。
+    const todoRoot = process.env.TEAM_TODO_ROOT || '';
+    if (todoRoot && fs.existsSync(todoRoot)) directoryWritten = fs.readdirSync(todoRoot).length > 0;
+  } catch { directoryWritten = false; }
+  let pilotAccepted = false;
+  try {
+    const cached = db.prepare('SELECT payload_json FROM remote_todo_cache WHERE workspace_id=? AND member_uuid=? AND payload_json LIKE ? LIMIT 1')
+      .get(config.workspaceId, config.memberUuid, '%\"action\":\"accepted\"%');
+    pilotAccepted = Boolean(cached);
+  } catch { pilotAccepted = false; }
+  const degraded = expired || Boolean(state?.degraded);
   return {
     mode,
     configured: true,
@@ -244,10 +289,27 @@ export function getCollabSyncStatus(db: DatabaseSync, now = new Date()): CollabS
       ...(state.last_synced_at ? { lastSyncedAt: state.last_synced_at } : {}),
       ...(lastAuthorizedAt ? { lastAuthorizedAt } : {}), ...(tokenExpiresAt ? { tokenExpiresAt } : {})
     } : {}),
-    degraded: expired || Boolean(state?.degraded),
-    stale: expired || Boolean(state?.degraded),
+    degraded,
+    stale: degraded,
     pendingCount: pending.filter(item => ['pending', 'sent', 'unknown'].includes(item.state)).length,
     conflictCount: pending.filter(item => item.state === 'conflict').length,
-    ...(expired ? { message: '离线授权或 Token 已过期，旧缓存已隔离' } : state?.message ? { message: state.message } : {})
+    ...(expired ? { message: '离线授权或 Token 已过期，旧缓存已隔离' } : state?.message ? { message: state.message } : {}),
+    protectionLevel: 'team_central',
+    accessState: degraded ? 'degraded' : state ? 'verified' : 'configured_unverified',
+    directoryWritten,
+    pilotAccepted,
+    centralDurableConfirmed: Boolean(state && !degraded),
+    deviceVersionConfirmed: false,
+    deviceVersionState: 'unknown',
+    takeoverState: 'none',
+    ...(effectiveDeadline !== Number.POSITIVE_INFINITY ? { effectiveAuthorizationUntil: new Date(effectiveDeadline).toISOString() } : {}),
+    ...(deploymentLimitUntil ? { deploymentLimitUntil } : {}),
+    ...(tokenExpiresAt ? { credentialExpiresAt: tokenExpiresAt } : {}),
+    recommendedTakeoverMaxHours: COLLAB_OFFLINE_READ_LIMIT_MS / 3_600_000,
+    ...(state ? { watermarkThrough: Number(state.watermark) } : {}),
+    caseMappings,
+    receipts: pending.slice(0, 50).map(item => ({
+      operationId: item.operationId, state: item.state, ...(item.errorCode ? { errorCode: item.errorCode } : {})
+    }))
   };
 }

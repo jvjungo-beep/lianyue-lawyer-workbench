@@ -90,6 +90,7 @@ interface BatchItemRow {
   case_id: string | null;
   case_name: string | null;
   log_created_at: string | null;
+  local_revision?: number | null;
   case_removed?: number;
 }
 
@@ -235,6 +236,16 @@ export function listCaseLogs(caseId?: string, date?: string): CaseLogEntry[] {
   return rows.map(toLog);
 }
 
+export function listUnassignedCaseLogs(): CaseLogEntry[] {
+  const db = getDb();
+  ensureCollabLocalSchema(db);
+  const rows = db.prepare(`SELECT l.*, (SELECT MAX(v.revision) FROM local_log_versions v WHERE v.log_id=l.id) AS local_revision
+    FROM case_logs l
+    WHERE l.case_id IS NULL AND l.local_deleted_revision IS NULL
+    ORDER BY l.log_date DESC, l.created_at DESC, l.rowid DESC`).all() as unknown as LogRow[];
+  return rows.map(toLog);
+}
+
 export function addCaseLogInTx(
   db: DatabaseSync,
   caseId: string,
@@ -268,7 +279,14 @@ export function addCaseLogInTx(
     ) {
       throw new CaseLogError('该操作标识已用于另一条日志（含用途不一致）', 409, 'OPERATION_CONFLICT');
     }
-    return toLog(existing);
+    const existingRevision = db.prepare('SELECT MAX(revision) AS revision FROM local_log_versions WHERE log_id=?')
+      .get(existing.id) as { revision: number | null } | undefined;
+    return toLog({
+      ...existing,
+      ...(existingRevision?.revision !== null && existingRevision?.revision !== undefined
+        ? { local_revision: Number(existingRevision.revision) }
+        : {})
+    });
   }
   const target = requireRegisteredCase(db, caseId);
   const id = randomUUID();
@@ -700,6 +718,7 @@ function toBatch(db: DatabaseSync, row: BatchRow): DailyCaseLogBatch {
       CASE WHEN l.id IS NOT NULL THEN l.case_id ELSE r.local_case_id END AS case_id,
       CASE WHEN l.id IS NOT NULL THEN l.case_name ELSE r.case_name END AS case_name,
       COALESCE(l.created_at,r.updated_at) AS log_created_at,
+      (SELECT MAX(v.revision) FROM local_log_versions v WHERE v.log_id=COALESCE(l.id,r.log_id)) AS local_revision,
       CASE WHEN l.id IS NOT NULL AND l.case_id IS NOT NULL AND c.id IS NULL THEN 1 ELSE 0 END AS case_removed
     FROM daily_case_log_items i LEFT JOIN case_logs l ON l.daily_item_id = i.id
     LEFT JOIN cases c ON c.id = l.case_id
@@ -738,6 +757,7 @@ function toBatch(db: DatabaseSync, row: BatchRow): DailyCaseLogBatch {
           authorId: row.author_id ?? null,
           authorName: row.author_name ?? null,
           createdAt: item.log_created_at,
+          ...(item.local_revision !== null && item.local_revision !== undefined ? { revision: Number(item.local_revision) } : {}),
           ...(item.case_removed ? { historyRetained: true, caseRemoved: true } : {})
         }
       };

@@ -175,7 +175,8 @@ test('工作日志支持原地编辑，删除遵循 UI 直连 vs Agent 二次确
   const agentDelRes = await app.inject({
     method: 'DELETE',
     url: `/api/cases/${caseAId}/logs/${log.id}`,
-    headers: AGENT_NO_BODY_HEADERS
+    headers: AGENT_HEADERS,
+    payload: { expectedRevision: 2, operationId: 'workspace-agent-delete-1' }
   });
   assert.equal(agentDelRes.statusCode, 409);
   const approvalId = agentDelRes.json().approvalId;

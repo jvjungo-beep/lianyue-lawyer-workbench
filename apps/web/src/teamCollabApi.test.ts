@@ -108,7 +108,7 @@ test('客户版先取 plan，备份创建/查询和本机验包接口不集中�
     if (request.url.endsWith('/log-export-preview')) return {
       planId: 'plan-a', scope: 'private', purpose: 'client_report', caseIds: ['case-a'], destinationId: 'dest-a'
     };
-    if (request.url.endsWith('/log-backups/verify')) return { backupId: 'backup-a', verifiedAt: '2026-12-24T00:00:00Z' };
+    if (request.url.endsWith('/log-backups/verify')) return { backup: { backupId: 'backup-a', verifiedAt: '2026-12-24T00:00:00Z' } };
     if (request.url.includes('/log-backups/')) return { job: { jobId: 'job-a', state: 'verifying' } };
     if (request.url.endsWith('/log-backups')) return { jobId: 'job-a', state: 'queued' };
     return { wordDocument: { id: 'doc-a' }, timelineDocument: null, entryCount: 1 };
@@ -120,7 +120,7 @@ test('客户版先取 plan，备份创建/查询和本机验包接口不集中�
     });
     await api.createLogBackup({ operationId: 'backup-op', planId: 'plan-a', scope: 'private', caseIds: ['case-a'], destinationId: 'dest-a', password: 'recovery-password' });
     await api.getLogBackup('job/a');
-    await api.verifyLogBackup({ approved: true, filePath: '/private/backup-a.lhb', password: 'not-uploaded-content' });
+    await api.verifyLogBackup({ selectionId: 'sel-a', password: 'not-uploaded-content' });
   });
   assert.equal(seen[0].url, '/api/team-collab/log-export-preview');
   assert.equal(seen[1].url, '/api/cases/case-a/logs/export');
@@ -132,7 +132,7 @@ test('客户版先取 plan，备份创建/查询和本机验包接口不集中�
   assert.deepEqual(seen[2].body, { operationId: 'backup-op', planId: 'plan-a', scope: 'private', caseIds: ['case-a'], destinationId: 'dest-a', password: 'recovery-password' });
   assert.equal(seen[3].url, '/api/team-collab/log-backups/job%2Fa');
   assert.equal(seen[4].url, '/api/team-collab/log-backups/verify');
-  assert.deepEqual(seen[4].body, { approved: true, filePath: '/private/backup-a.lhb', password: 'not-uploaded-content' });
+  assert.deepEqual(seen[4].body, { selectionId: 'sel-a', password: 'not-uploaded-content' });
   assert.equal(typeof seen[4].body, 'object');
   assert.ok(!(seen[4].body instanceof FormData));
 });

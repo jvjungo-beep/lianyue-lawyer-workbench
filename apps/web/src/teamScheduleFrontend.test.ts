@@ -108,13 +108,15 @@ test('排期非 comment 请求强制当前 base，初始状态显式 null，comm
     content: undefined,
     assigneePersonKey: undefined,
     requireCurrentBase: true,
-    baseStatusEventId: null
+    baseStatusEventId: null,
+    expectedStatusVersion: 0
   });
   const withBase = build!(makeTodo({
     events: [{ eventId: 'event-1', type: 'reassigned', operator: 'p1', operationId: 'event-op', createdAt: '2026-12-21T09:00:00.000Z' }]
   }), { type: 'reassigned', assigneePersonKey: 'p2' }, 'p1', 'operation-2');
   assert.equal(withBase.requireCurrentBase, true);
   assert.equal(withBase.baseStatusEventId, 'event-1');
+  assert.equal(withBase.expectedStatusVersion, 1);
   const comment = build!(makeTodo(), { type: 'comment', content: '补充说明' }, 'p1', 'operation-3');
   assert.equal('requireCurrentBase' in comment, false);
   assert.equal('baseStatusEventId' in comment, false);

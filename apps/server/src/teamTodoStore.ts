@@ -18,7 +18,7 @@ const TODO_ID_PATTERN = /^todo_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
 const EVENT_ID_PATTERN = /^event_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TODO_FILE_PATTERN = /^(todo_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/i;
 const EVENT_FILE_PATTERN = /^(event_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/i;
-const EVENT_TYPES = new Set<TeamTodoEventType>(['completed', 'reopened', 'comment', 'cancelled', 'reassigned']);
+const EVENT_TYPES = new Set<TeamTodoEventType>(['accepted', 'completed', 'reopened', 'comment', 'cancelled', 'reassigned']);
 
 export interface TeamTodoRawRecord {
   item: TeamTodoItem;
