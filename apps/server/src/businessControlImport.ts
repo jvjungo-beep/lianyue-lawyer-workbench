@@ -5,6 +5,7 @@ import path from 'node:path';
 import { strFromU8, unzipSync } from 'fflate';
 import type {
   BusinessControlImportItem,
+  BusinessControlImportValues,
   BusinessControlSourceInfo,
   BusinessControlSyncResult,
   CaseBusinessCategory
@@ -113,18 +114,82 @@ function normalizeCaseOverrides(input: Record<string, string> | undefined): Reco
   return Object.fromEntries(Object.entries(normalized).sort(([left], [right]) => left.localeCompare(right)));
 }
 
-function buildPreviewFingerprint(sourcePath: string, sourceSha256: string, overrides: Record<string, string>, includePast: boolean): string {
+const FINGERPRINT_TABLES = [
+  'cases',
+  'deadlines',
+  'deadline_import_aliases',
+  'deadline_local_overrides',
+  'ledger_bindings',
+  'case_identity_bindings',
+  'case_dismissals'
+] as const;
+
+function stableTableRows(table: string): string[] {
+  try {
+    const rows = getDb().prepare(`SELECT * FROM ${table}`).all() as Array<Record<string, unknown>>;
+    return rows.map((row) => {
+      const ordered: Record<string, unknown> = {};
+      for (const key of Object.keys(row).sort()) ordered[key] = row[key];
+      return JSON.stringify(ordered);
+    }).sort();
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 预演指纹绑定只读副本、日期边界、选项、人工指定与当前授权/映射/台账状态。
+ * 任何案件、本机/可移植 ID、绑定、导入别名或核定字段变化都会使整批预演失效。
+ */
+function buildPreviewFingerprint(
+  sourcePath: string,
+  sourceSha256: string,
+  overrides: Record<string, string>,
+  includePast: boolean,
+  today: string
+): string {
+  const state: Record<string, string[]> = {};
+  for (const table of FINGERPRINT_TABLES) state[table] = stableTableRows(table);
   return crypto.createHash('sha256').update(JSON.stringify({
-    version: 1,
+    version: 2,
     sourcePath: path.resolve(sourcePath),
     sourceSha256,
     caseOverrides: overrides,
-    includePast
+    includePast,
+    today,
+    state
   })).digest('hex');
 }
 
-function stalePreviewError(): never {
-  throw Object.assign(new Error('总控源文件、路径、案件映射或同步选项已变化，请重新预演核对'), { statusCode: 409 });
+function stalePreviewError(detail?: string): never {
+  throw Object.assign(
+    new Error(detail || '总控只读副本、日期边界、案件映射、授权或本地台账已变化，整批预演失效；请重新预演核对后再同步'),
+    { statusCode: 409, code: 'BUSINESS_CONTROL_PREVIEW_STALE' }
+  );
+}
+
+function previewValues(input: {
+  eventType: string;
+  title: string;
+  eventDate: string;
+  eventTime?: string;
+  place?: string;
+  notes?: string;
+  preservationCourt?: string;
+  propertySummary?: string;
+  remindBeforeDays?: number[];
+}): BusinessControlImportValues {
+  return {
+    eventType: input.eventType,
+    title: input.title,
+    eventDate: input.eventDate,
+    ...(input.eventTime ? { eventTime: input.eventTime } : {}),
+    ...(input.place ? { place: input.place } : {}),
+    ...(input.notes ? { notes: input.notes } : {}),
+    ...(input.preservationCourt ? { preservationCourt: input.preservationCourt } : {}),
+    ...(input.propertySummary ? { propertySummary: input.propertySummary } : {}),
+    ...(input.remindBeforeDays ? { remindBeforeDays: [...input.remindBeforeDays] } : {})
+  };
 }
 
 function backupDatabaseBeforeApply(): string {
@@ -737,7 +802,7 @@ export async function importBusinessControlDeadlines(
   const today = localToday();
 
   const { tempDir, copyPath, absSource, sourceSha256 } = copySourceReadOnly(sourcePath);
-  const previewFingerprint = buildPreviewFingerprint(absSource, sourceSha256, caseOverrides, includePast);
+  const previewFingerprint = buildPreviewFingerprint(absSource, sourceSha256, caseOverrides, includePast, today);
   if (apply && options.previewFingerprint !== undefined && options.previewFingerprint !== previewFingerprint) {
     fs.rmSync(tempDir, { recursive: true, force: true });
     stalePreviewError();
@@ -819,9 +884,30 @@ export async function importBusinessControlDeadlines(
     let action: BusinessControlImportItem['action'] = 'created';
     let reason = '';
 
-    if (overrideId && casesById.has(overrideId)) {
-      targetCaseId = overrideId;
-      reason = '人工确认指定目标案件';
+    if (overrideId) {
+      if (casesById.has(overrideId)) {
+        targetCaseId = overrideId;
+        reason = '人工确认指定目标案件';
+      } else {
+        items.push({
+          recordKey: record.recordKey,
+          recordId: record.recordId,
+          caseName: record.caseName,
+          caseno: record.caseno || undefined,
+          eventType: record.eventType,
+          title: record.title,
+          eventDate: record.eventDate,
+          eventTime: record.eventTime,
+          place: record.place,
+          preservationCourt: record.preservationCourt,
+          propertySummary: record.propertySummary,
+          action: 'skipped',
+          needsCaseSelection: true,
+          candidateCaseIds: [],
+          reason: '人工指定的目标案件已不存在、已排除或不可用，请重新选择目标案件（不会自动改选其他案件）'
+        });
+        continue;
+      }
     } else {
       const normalizedSourceNo = record.caseno ? normalizeCaseNumber(record.caseno) : '';
       const pathMatches = record.casePath
@@ -856,8 +942,31 @@ export async function importBusinessControlDeadlines(
       }
 
       if (pathMatches.length === 1) {
-        targetCaseId = pathMatches[0].id;
-        reason = '按唯一卷宗目录匹配';
+        const pathTargetId = pathMatches[0].id;
+        const numberContradictsPath = numberMatches.length > 0 && !numberMatches.some((m) => m.id === pathTargetId);
+        if (numberContradictsPath) {
+          const candidates = Array.from(new Set([...pathMatches, ...numberMatches].map((m) => m.id)));
+          items.push({
+            recordKey: record.recordKey,
+            recordId: record.recordId,
+            caseName: record.caseName,
+            caseno: record.caseno || undefined,
+            eventType: record.eventType,
+            title: record.title,
+            eventDate: record.eventDate,
+            eventTime: record.eventTime,
+            place: record.place,
+            preservationCourt: record.preservationCourt,
+            propertySummary: record.propertySummary,
+            action: 'skipped',
+            needsCaseSelection: true,
+            candidateCaseIds: candidates,
+            reason: `卷宗目录与案号指向不同案件（目录：${pathTargetId}，案号：${numberMatches.map((m) => m.id).join('、')}），请人工选择目标案件`
+          });
+          continue;
+        }
+        targetCaseId = pathTargetId;
+        reason = '按唯一卷宗目录匹配（案号无矛盾）';
       } else if (numberMatches.length === 1) {
         targetCaseId = numberMatches[0].id;
         reason = '按唯一案号匹配';
@@ -940,7 +1049,13 @@ export async function importBusinessControlDeadlines(
             propertySummary: record.propertySummary,
             action: alreadyPreviewed ? 'created' : 'register-and-create',
             reason: alreadyPreviewed ? '登记现有卷宗并导入节点（同批建案）' : '登记现有卷宗并导入节点',
-            targetCaseName: record.caseName
+            targetCaseName: record.caseName,
+            nextValues: previewValues({
+              ...record,
+              remindBeforeDays: record.remindBeforeDays || (/保全|续封/.test(record.eventType)
+                ? [30, 15, 7, 1]
+                : /开庭/.test(record.eventType) ? [7, 1] : [])
+            })
           });
           continue;
         }
@@ -1036,7 +1151,8 @@ export async function importBusinessControlDeadlines(
         eventType: record.eventType, title: record.title, eventDate: record.eventDate, eventTime: record.eventTime, place: record.place,
         preservationCourt: record.preservationCourt, propertySummary: record.propertySummary,
         action: 'existing', reason: preserved.deleted || preserved.deadline.locallyEdited
-          ? '已保留律师本地修改或删除，不被总控同步覆盖' : '相同节点已存在，未重复导入', targetCaseId, targetCaseName
+          ? '已保留律师本地修改或删除，不被总控同步覆盖' : '相同节点已存在，未重复导入', targetCaseId, targetCaseName,
+        previousValues: previewValues(preserved.deadline), nextValues: previewValues(next)
       });
       continue;
     }
@@ -1064,7 +1180,9 @@ export async function importBusinessControlDeadlines(
           action: 'existing',
           reason: '节点已存在，未重复导入',
           targetCaseId,
-          targetCaseName
+          targetCaseName,
+          previousValues: previewValues(imported),
+          nextValues: previewValues(next)
         });
       } else {
         if (apply) {
@@ -1105,7 +1223,9 @@ export async function importBusinessControlDeadlines(
           action: 'updated',
           reason: '按总控当前内容更新原导入节点',
           targetCaseId,
-          targetCaseName
+          targetCaseName,
+          previousValues: previewValues(imported),
+          nextValues: previewValues(next)
         });
       }
       continue;
@@ -1132,8 +1252,18 @@ export async function importBusinessControlDeadlines(
       action,
       reason: reason || '导入新节点',
       targetCaseId,
-      targetCaseName
+      targetCaseName,
+      nextValues: previewValues(next)
     });
+  }
+  const recordsByKey = new Map(records.map((record) => [record.recordKey, record]));
+  for (const item of items) {
+    const sourceRecord = recordsByKey.get(item.recordKey);
+    if (sourceRecord) {
+      item.sourceCasePath = sourceRecord.casePath;
+      item.sourceLabel = sourceRecord.sourceLabel;
+    }
+    if (item.targetCaseId && !item.candidateCaseIds) item.candidateCaseIds = [item.targetCaseId];
   }
   };
 
@@ -1141,6 +1271,12 @@ export async function importBusinessControlDeadlines(
     const db = getDb();
     db.exec('BEGIN IMMEDIATE');
     try {
+      if (options.previewFingerprint !== undefined) {
+        const currentFingerprint = buildPreviewFingerprint(absSource, sourceSha256, caseOverrides, includePast, today);
+        if (currentFingerprint !== options.previewFingerprint) {
+          stalePreviewError('备份已创建，但提交前核对发现只读副本、日期边界、案件映射、授权或本地台账已变化，整批零业务写入；请重新预演逐行核对');
+        }
+      }
       processRecords();
       db.exec('COMMIT');
     } catch (error) {

@@ -109,6 +109,7 @@ export const CaseCommandBar: React.FC<{
   const [running, setRunning] = useState(false);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [cards, setCards] = useState<CommandCard[]>([]);
+  const [cardStorageError, setCardStorageError] = useState('');
   /** 卡片实际归属键：切案首轮渲染时 activeKey 已变而 cards 仍是旧案，禁止把旧卡写入新案键。 */
   const [cardsKey, setCardsKey] = useState('');
   const [clearing, setClearing] = useState(false);
@@ -150,13 +151,22 @@ export const CaseCommandBar: React.FC<{
     setInput(restored?.text || '');
     setAttachDoc(false);
     setRunning(false);
-    // 恢复该会话的未决/失败卡片；页面切走或刷新时仍在运行的卡片标为结果待核实。
-    const storedCards = readStoredCommandCards<CommandCard>(commandCardsKey(activeKey)).map((card) =>
-      card.state === 'running'
-        ? { ...card, state: 'failed' as const, error: '页面已切换或刷新，原请求结果待核实；请点「核实并重试」' }
-        : card);
+    // 恢复该会话的未决/失败卡片；缺主体/错案/错线程的历史卡不得混入当前会话。
+    const storedCards = readStoredCommandCards<CommandCard>(commandCardsKey(activeKey))
+      .filter((card) => card &&
+        typeof card.id === 'string' &&
+        typeof card.operationId === 'string' &&
+        typeof card.text === 'string' &&
+        card.key === activeKey &&
+        card.caseId === caseId &&
+        (card.threadId || 'default') === (threadId || 'default'))
+      .map((card) =>
+        card.state === 'running'
+          ? { ...card, state: 'failed' as const, error: '页面已切换或刷新，原请求结果待核实；请点「核实并重试」' }
+          : card);
     setCardsKey(activeKey);
     setCards(storedCards);
+    setCardStorageError('');
     setConfirmClearChat(false);
     setClearError('');
   }, [caseId, threadId, activeKey]);
@@ -192,13 +202,35 @@ export const CaseCommandBar: React.FC<{
       });
       if (currentKeyRef.current !== card.key) return;
       // 提交时已为下一段开启独立草稿；迟到结果只移除本卡片，绝不清空当前输入。
-      setCards((prev) => prev.filter((item) => item.id !== card.id));
+      setCards((prev) => {
+        const next = prev.filter((item) => item.id !== card.id);
+        writeStoredCommandCards(commandCardsKey(card.key), next);
+        return next;
+      });
+      if (latestInputRef.current === card.rawInput) {
+        clearCommandDraftIfRevision(card.key, card.draftRevision, card.rawInput);
+        if (draftRef.current?.text === card.rawInput) draftRef.current = null;
+        setInput((current) => (current === card.rawInput ? '' : current));
+      }
+      setCardStorageError('');
     } catch (err) {
       if (currentKeyRef.current !== card.key) return;
       const message = err instanceof Error ? err.message : String(err);
-      setCards((prev) => prev.map((item) => (item.id === card.id
-        ? { ...item, state: 'failed', error: message }
-        : item)));
+      setCards((prev) => {
+        const next = prev.map((item) => (item.id === card.id
+          ? { ...item, state: 'failed' as const, error: message }
+          : item));
+        const saved = writeStoredCommandCards(commandCardsKey(card.key), next);
+        if (!saved) {
+          setCardStorageError('失败卡未能写入本机存储：原稿仍保留在输入框或当前卡片中，可复制保存。');
+          // 原键没有留下可恢复卡片时，尽量把原文放回空白输入框，绝不覆盖用户已输入的新段落。
+          if (!latestInputRef.current.trim()) {
+            setInput(card.rawInput);
+            persistDraft(card.rawInput);
+          }
+        }
+        return next;
+      });
     } finally {
       if (currentKeyRef.current === card.key) setRunning(false);
     }
@@ -230,14 +262,17 @@ export const CaseCommandBar: React.FC<{
       draftRevision,
       state: 'running'
     };
-    // 先将第一段冻结为卡片并清空该版本草稿，为下一段开启独立空白草稿。
-    if (latestInputRef.current === raw) {
-      clearCommandDraftIfRevision(activeKey, draftRevision);
+    // 先持久化冻结卡片并读回确认，再只清对应版本的草稿与输入；存储失败时保留原稿可复制。
+    const nextCards = [...cards, card];
+    const cardSaved = writeStoredCommandCards(commandCardsKey(activeKey), nextCards);
+    setAttachDoc(false);
+    setCards(nextCards);
+    setCardStorageError(cardSaved ? '' : '卡片未能写入本机存储：原稿继续保留在输入框，不会丢失。');
+    if (cardSaved && latestInputRef.current === raw) {
+      clearCommandDraftIfRevision(activeKey, draftRevision, raw);
       draftRef.current = null;
       setInput('');
     }
-    setAttachDoc(false);
-    setCards((prev) => [...prev, card]);
     await runCard(card);
   };
 
@@ -427,6 +462,7 @@ export const CaseCommandBar: React.FC<{
           )}
         </div>
         {clearError && <p className="mb-2 text-xs text-rose-700">{clearError}</p>}
+        {cardStorageError && <p role="alert" className="mb-2 text-xs text-amber-800">{cardStorageError}</p>}
 
         {cards.length > 0 && (
           <div className="mb-2 space-y-1.5" aria-label="已提交的请求">

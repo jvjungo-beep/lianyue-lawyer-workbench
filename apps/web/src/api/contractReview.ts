@@ -1,4 +1,5 @@
 import type {
+  ContractReviewConversionPlanView,
   ContractReviewConversionRequest,
   ContractReviewConversionResponse,
   ContractReviewEngine,
@@ -35,6 +36,7 @@ export interface ContractReviewDetailResult {
 export interface TempProjectDetailResult {
   tempProject: TempProjectRecord;
   reviews: ContractReviewRecord[];
+  conversionPlan?: ContractReviewConversionPlanView | null;
 }
 
 async function uploadContractReview(file: File, options: ContractReviewUploadOptions): Promise<{ review: ContractReviewRecord }> {

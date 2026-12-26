@@ -12,6 +12,8 @@ import type {
   RetainerFieldValidationResult,
   RetainerGenerateRequest,
   RetainerGenerateResult,
+  RetainerProfileSyncRequest,
+  RetainerProfileSyncResult,
   RetainerTemplateGenerationRecord,
   RetainerTemplateRegistryReport
 } from '@litigation/shared';
@@ -44,6 +46,12 @@ export const retainerApi = {
     req<{ ok: boolean }>(`/api/lawyers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   generateRetainerDocuments: (caseId: string, payload: Omit<RetainerGenerateRequest, 'caseId'>) =>
     req<RetainerGenerateResult>(`/api/cases/${encodeURIComponent(caseId)}/retainer/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
+  syncRetainerProfile: (caseId: string, payload: RetainerProfileSyncRequest) =>
+    req<RetainerProfileSyncResult>(`/api/cases/${encodeURIComponent(caseId)}/retainer/profile-sync`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)

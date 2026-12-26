@@ -31,6 +31,22 @@ export function parseParties(value: string, current: PartyInfo[]): PartyInfo[] {
     .map((name) => current.find((party) => party.name === name) || { name, aliases: [] });
 }
 
+export function removedPartyNamesFromPatch(
+  profile: CaseProfile,
+  patch: Partial<CaseProfile>
+): Array<{ field: PartyTextField; name: string }> {
+  const removed: Array<{ field: PartyTextField; name: string }> = [];
+  for (const field of ['ourParties', 'opponentParties'] as const) {
+    const next = patch[field];
+    if (!Array.isArray(next)) continue;
+    const nextNames = new Set(next.map((party) => party.name.trim()).filter(Boolean));
+    for (const party of profile[field] || []) {
+      if (!nextNames.has(party.name.trim())) removed.push({ field, name: party.name });
+    }
+  }
+  return removed;
+}
+
 export function makeCaseProfileDraft(profile: CaseProfile): CaseProfileDraft {
   return {
     caseName: profile.caseName,

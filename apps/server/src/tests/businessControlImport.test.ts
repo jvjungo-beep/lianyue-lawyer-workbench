@@ -61,7 +61,7 @@ test('目录优先于重复案号，dry-run 不写入且重复同步不重复建
 });
 
 test('重复表格来源、人工修改与删除后再次同步均不制造重复开庭冲突', async () => {
-  const target = createNewCase({ caseName: '重复导入核对案', caseNumber: '（2026）测888号' });
+  const target = createNewCase({ caseName: '重复导入核对案', caseNumber: '（2026）湘0103民初22274号' });
   const tableA = writeRecords([hearing(target.rootPath, { id: 91, case_id: 'table-source-a', place: '甲法院 第一庭' })]);
   const first = await importBusinessControlDeadlines(tableA, true);
   assert.equal(first.items[0].action, 'created');
@@ -104,7 +104,7 @@ test('重复表格来源、人工修改与删除后再次同步均不制造重�
 });
 
 test('律师手动改期后新来源识别原庭期，同日其他来源事项分别保留', async () => {
-  const target = createNewCase({ caseName: '人工改期与独立事项测试' });
+  const target = createNewCase({ caseName: '人工改期与独立事项测试', caseNumber: '（2026）湘0103民初22274号' });
   const caseId = target.profile.caseId;
   const original = createDeadline({ caseId, eventType: '开庭', title: '手动登记', eventDate: '2026-12-09', eventTime: '10:30' });
   rescheduleDeadline(original.id, '2026-12-10', '11:00', original.updatedAt);

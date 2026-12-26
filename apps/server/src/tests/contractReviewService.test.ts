@@ -279,7 +279,14 @@ test('D-D4 转正：缺 confirm 拒绝；关联已有案件不新建案件并随
   const converted = await app.inject({
     method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`,
     headers: { ...UI_HEADERS, 'content-type': 'application/json' },
-    payload: JSON.stringify({ mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true })
+    payload: JSON.stringify({
+      mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true,
+      artifacts: [
+        { kind: 'original' },
+        { kind: 'redline', reviewId: record.id },
+        { kind: 'clean', reviewId: record.id }
+      ]
+    })
   });
   assert.equal(converted.statusCode, 200, converted.body);
   const conversion = converted.json() as {
@@ -294,7 +301,9 @@ test('D-D4 转正：缺 confirm 拒绝；关联已有案件不新建案件并随
   assert.equal(conversion.artifacts.some((item) => item.kind === 'original'), true);
   assert.equal(conversion.artifacts.some((item) => item.kind === 'redline'), true);
   assert.equal(conversion.artifacts.some((item) => item.kind === 'clean'), true);
-  assert.equal(conversion.artifacts.some((item) => item.kind === 'report'), true);
+  assert.equal(conversion.artifacts.some((item) => item.kind === 'report'), false, '内部底稿 JSON 不得随案转正');
+  assert.equal(conversion.artifacts.length, 3);
+  assert.equal(fs.readdirSync(path.join(targetCase.rootPath, '05_办案工作底稿', '04_合同审查', tempProjectId)).some((name) => name.endsWith('.json')), false);
   for (const artifact of conversion.artifacts) {
     assert.ok(artifact.caseRelPath.startsWith('05_办案工作底稿/04_合同审查/'), artifact.caseRelPath);
     assert.ok(fs.existsSync(path.join(targetCase.rootPath, ...artifact.caseRelPath.split('/'))), artifact.caseRelPath);
@@ -331,7 +340,10 @@ test('D-D4 转正：明确确认后可新建/归入常年顾问容器，审查�
   const converted = await app.inject({
     method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
     headers: { ...UI_HEADERS, 'content-type': 'application/json' },
-    payload: JSON.stringify({ mode: 'new_retainer', caseName: '合成客户常年法律顾问', confirm: true })
+    payload: JSON.stringify({
+      mode: 'new_retainer', caseName: '合成客户常年法律顾问', confirm: true,
+      artifacts: [{ kind: 'original' }, { kind: 'clean', reviewId: record.id }]
+    })
   });
   assert.equal(converted.statusCode, 200, converted.body);
   const body = converted.json() as { caseId: string; caseName: string; mode: string; artifacts: Array<{ kind: string; caseRelPath: string }> };
@@ -377,7 +389,11 @@ test('D-D4 新常法转正恢复：建案后登记未完成，同名重试复用
     fileName: '合成恢复转正合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules', tempProjectName: '恢复转正临时项目', clientName: '合成恢复客户'
   });
   const countBefore = listCases().length;
-  const payload = JSON.stringify({ mode: 'new_retainer', caseName: '合成恢复客户常年法律顾问', confirm: true });
+  const payload = JSON.stringify({
+    mode: 'new_retainer', caseName: '合成恢复客户常年法律顾问', confirm: true,
+    operationId: 'temp-convert-recovery-fixture',
+    artifacts: [{ kind: 'original' }, { kind: 'clean', reviewId: record.id }]
+  });
   const first = await app.inject({
     method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
     headers: { ...UI_HEADERS, 'content-type': 'application/json' }, payload
@@ -414,7 +430,10 @@ test('D-D4 关联已有案件：已从工作台排除的案件不能作为转正
   const refused = await app.inject({
     method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
     headers: { ...UI_HEADERS, 'content-type': 'application/json' },
-    payload: JSON.stringify({ mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true })
+    payload: JSON.stringify({
+      mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true,
+      artifacts: [{ kind: 'original' }]
+    })
   });
   assert.equal(refused.statusCode, 409);
   assert.equal(refused.json().code, 'TEMP_PROJECT_CASE_EXCLUDED');
@@ -443,4 +462,231 @@ test('验收回归：CASE_STORAGE_ROOT 经符号链接/目录连接时，合法�
   } finally {
     runtimeConfig.caseStorageRoot = previousStorageRoot;
   }
+});
+
+test('R13 转正逐件白名单：仅选第二轮清洁版入案一份，内部 JSON/其他轮次零复制，关联既有案不改分类', async () => {
+  const targetCase = createNewCase({
+    caseName: 'R13合成既有案件',
+    businessCategory: 'non_litigation',
+    causeOfAction: '专项非诉'
+  });
+  const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+  const record = await submitContractReview({
+    fileName: 'R13轮次合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules', tempProjectName: 'R13多轮转正临时项目'
+  });
+  const db = getDb();
+  const round2Id = `crev_r13round2_${Date.now()}`;
+  db.prepare(`
+    INSERT INTO contract_reviews
+      (id, temp_project_id, case_id, role, review_mode, contract_type, status, error,
+       original_file_name, original_sha256, report_path, redline_path, clean_path,
+       redline_sha256, clean_sha256, risks_json, skipped_json, report_json, applied, appended, created_at, updated_at)
+    SELECT ?, temp_project_id, NULL, role, review_mode, contract_type, 'succeeded', NULL,
+       original_file_name, original_sha256, report_path, redline_path, clean_path,
+       redline_sha256, clean_sha256, risks_json, skipped_json, report_json, applied, appended, ?, updated_at
+    FROM contract_reviews WHERE id = ?
+  `).run(round2Id, new Date(Date.now() + 1000).toISOString(), record.id);
+
+  const empty = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({ mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true, artifacts: [] })
+  });
+  assert.equal(empty.statusCode, 400);
+  assert.equal(empty.json().code, 'TEMP_PROJECT_ARTIFACTS_REQUIRED');
+
+  const reportForbidden = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({
+      mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true,
+      artifacts: [{ kind: 'report', reviewId: round2Id }]
+    })
+  });
+  assert.equal(reportForbidden.statusCode, 400);
+  assert.equal(reportForbidden.json().code, 'TEMP_PROJECT_ARTIFACT_KIND_FORBIDDEN');
+  assert.equal(fs.existsSync(path.join(targetCase.rootPath, '05_办案工作底稿', '04_合同审查', record.tempProjectId)), false, '被拒绝选择不得预建目标目录');
+
+  const converted = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({
+      mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true,
+      operationId: 'r13-round2-clean-only',
+      artifacts: [{ kind: 'clean', reviewId: round2Id }]
+    })
+  });
+  assert.equal(converted.statusCode, 200, converted.body);
+  const body = converted.json() as {
+    artifacts: Array<{ kind: string; fileName: string; caseRelPath: string; reviewId?: string }>;
+  };
+  assert.equal(body.artifacts.length, 1);
+  assert.equal(body.artifacts[0].kind, 'clean');
+  assert.equal(body.artifacts[0].reviewId, round2Id);
+  const dir = path.join(targetCase.rootPath, '05_办案工作底稿', '04_合同审查', record.tempProjectId);
+  const files = fs.readdirSync(dir);
+  assert.equal(files.length, 1);
+  assert.equal(files[0], body.artifacts[0].fileName);
+  assert.equal(files.some((name) => name.endsWith('.json')), false);
+  assert.equal(files.some((name) => name.includes(record.id)), false, '未选轮次不得复制');
+  const afterCase = listCases().find((item) => item.id === targetCase.profile.caseId);
+  assert.equal(afterCase?.businessCategory, 'non_litigation', '关联既有案件不得改其原分类');
+});
+
+test('N13 转正冻结目标与逐件摘要：中断只列已完成/待补，换乙 409 且乙零写，原号恢复仅一套', async (t) => {
+  const targetCase = makeCase('N13合成原目标案件');
+  const otherCase = makeCase('N13合成换目标案件');
+  const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+  const record = await submitContractReview({
+    fileName: 'N13断点恢复合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules', tempProjectName: 'N13断点恢复临时项目'
+  });
+  const operationId = 'n13-resume-operation';
+  const artifacts = [{ kind: 'original' as const }, { kind: 'clean' as const, reviewId: record.id }];
+  const originalCopy = fs.copyFileSync.bind(fs);
+  let copies = 0;
+  let failSecond = true;
+  t.mock.method(fs, 'copyFileSync', (source: fs.PathLike, destination: fs.PathLike, mode?: number) => {
+    if (failSecond || String(destination).includes('R13') || String(destination).includes('N13')) {
+      copies += 1;
+      if (failSecond && copies === 2) throw Object.assign(new Error('合成第二次复制中断'), { code: 'EIO' });
+    }
+    originalCopy(source, destination, mode);
+  });
+
+  const first = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({
+      mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true,
+      operationId, artifacts
+    })
+  });
+  assert.equal(first.statusCode, 500, first.body);
+  const targetDir = path.join(targetCase.rootPath, '05_办案工作底稿', '04_合同审查', record.tempProjectId);
+  assert.equal(fs.readdirSync(targetDir).length, 1, '中断时只保留已完成第一件');
+
+  const detail = await app.inject({ method: 'GET', url: `/api/temp-projects/${record.tempProjectId}` });
+  assert.equal(detail.statusCode, 200);
+  const detailBody = detail.json() as {
+    conversionPlan: { operationId: string; targetCaseId: string; status: string; files: Array<{ status: string }> };
+  };
+  assert.equal(detailBody.conversionPlan.operationId, operationId);
+  assert.equal(detailBody.conversionPlan.targetCaseId, targetCase.profile.caseId);
+  assert.deepEqual(detailBody.conversionPlan.files.map((file) => file.status), ['completed', 'pending']);
+
+  // 换乙：即使沿用原操作号也 409，乙零写入。
+  const switchTarget = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({
+      mode: 'link_case', caseId: otherCase.profile.caseId, confirm: true,
+      operationId, artifacts
+    })
+  });
+  assert.equal(switchTarget.statusCode, 409);
+  assert.equal(switchTarget.json().code, 'TEMP_PROJECT_CONVERSION_TARGET_LOCKED');
+  assert.equal(fs.existsSync(path.join(otherCase.rootPath, '05_办案工作底稿', '04_合同审查', record.tempProjectId)), false, '换目标不得向乙写入');
+
+  // 换逐件计划：409 且不再写入。
+  const changedPlan = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({
+      mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true,
+      operationId, artifacts: [{ kind: 'clean', reviewId: record.id }]
+    })
+  });
+  assert.equal(changedPlan.statusCode, 409);
+  assert.equal(changedPlan.json().code, 'TEMP_PROJECT_CONVERSION_PLAN_CHANGED');
+  assert.equal(fs.readdirSync(targetDir).length, 1);
+
+  // 原号原计划恢复：只补缺失件，不重拷已完成件。
+  failSecond = false;
+  const copiesBeforeResume = copies;
+  const resumed = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({
+      mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true,
+      operationId, artifacts
+    })
+  });
+  assert.equal(resumed.statusCode, 200, resumed.body);
+  assert.equal(copies - copiesBeforeResume, 1, '只补缺失的第二件，不重拷第一件');
+  assert.equal(fs.readdirSync(targetDir).length, 2);
+
+  const retry = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({
+      mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true,
+      operationId, artifacts
+    })
+  });
+  assert.equal(retry.statusCode, 200);
+  assert.equal(retry.json().alreadyConverted, true);
+  assert.equal(fs.readdirSync(targetDir).length, 2, '重试只保留一套');
+});
+
+test('N13 转正前全批复核：同名异内容整批停止零新写入；源摘要变化标待核实并停止', async (t) => {
+  const targetCase = makeCase('N13同名异内容目标');
+  const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+  const record = await submitContractReview({
+    fileName: 'N13冲突合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules', tempProjectName: 'N13冲突临时项目'
+  });
+  const targetDir = path.join(targetCase.rootPath, '05_办案工作底稿', '04_合同审查', record.tempProjectId);
+  fs.mkdirSync(targetDir, { recursive: true });
+  const conflictingName = '原件_N13冲突合同.docx';
+  fs.writeFileSync(path.join(targetDir, conflictingName), 'already different content', 'utf-8');
+  const conflict = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({
+      mode: 'link_case', caseId: targetCase.profile.caseId, confirm: true,
+      operationId: 'n13-conflict', artifacts: [{ kind: 'original' }, { kind: 'clean', reviewId: record.id }]
+    })
+  });
+  assert.equal(conflict.statusCode, 409, conflict.body);
+  assert.equal(conflict.json().code, 'CONTRACT_CONVERT_CONFLICT');
+  assert.equal(fs.readdirSync(targetDir).length, 1, '预检冲突时其他缺失件不得被写入');
+  assert.equal(conflict.json().conversionPlan.files.some((file: { status: string }) => file.status === 'unverified'), true);
+
+  // 源摘要变化：先制造中断，再修改临时项目源文件，恢复时 409 且标待核实。
+  const target2 = makeCase('N13源变化目标');
+  const record2 = await submitContractReview({
+    fileName: 'N13源变化合同.docx', buffer: contract, role: '甲方', mode: 'full-fix', reviewEngine: 'rules', tempProjectName: 'N13源变化临时项目'
+  });
+  const originalCopy = fs.copyFileSync.bind(fs);
+  let copies = 0;
+  let failSecond = true;
+  t.mock.method(fs, 'copyFileSync', (source: fs.PathLike, destination: fs.PathLike, mode?: number) => {
+    copies += 1;
+    if (failSecond && copies === 2) throw Object.assign(new Error('合成中断'), { code: 'EIO' });
+    originalCopy(source, destination, mode);
+  });
+  const first = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record2.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({
+      mode: 'link_case', caseId: target2.profile.caseId, confirm: true,
+      operationId: 'n13-source-change', artifacts: [{ kind: 'original' }, { kind: 'clean', reviewId: record2.id }]
+    })
+  });
+  assert.equal(first.statusCode, 500, first.body);
+  const tempRow = getDb().prepare('SELECT original_file_path FROM temp_projects WHERE id = ?').get(record2.tempProjectId) as { original_file_path: string };
+  fs.writeFileSync(tempRow.original_file_path, Buffer.concat([fs.readFileSync(tempRow.original_file_path), Buffer.from('changed')]));
+  failSecond = false;
+  const sourceChanged = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record2.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' },
+    payload: JSON.stringify({
+      mode: 'link_case', caseId: target2.profile.caseId, confirm: true,
+      operationId: 'n13-source-change', artifacts: [{ kind: 'original' }, { kind: 'clean', reviewId: record2.id }]
+    })
+  });
+  assert.equal(sourceChanged.statusCode, 409, sourceChanged.body);
+  assert.equal(sourceChanged.json().code, 'CONTRACT_ARTIFACT_CHANGED');
+  const target2Dir = path.join(target2.rootPath, '05_办案工作底稿', '04_合同审查', record2.tempProjectId);
+  assert.equal(fs.readdirSync(target2Dir).length, 1, '源变化后不得补写第二件');
+  assert.equal(sourceChanged.json().conversionPlan.files.some((file: { status: string }) => file.status === 'unverified'), true);
 });

@@ -4,6 +4,7 @@ import { CONTRACT_REVIEW_MODULE } from '../modules/contractReview/index.js';
 import {
   ContractReviewError,
   convertTempProject,
+  getConversionPlan,
   failInterruptedContractReviews,
   getContractReview,
   getContractReviewDownload,
@@ -171,7 +172,11 @@ export function registerContractReviewRoutes(app: FastifyInstance): void {
   app.get<{ Params: { id: string } }>('/api/temp-projects/:id', async (req, reply) => {
     const tempProject = getTempProject(req.params.id);
     if (!tempProject) return reply.code(404).send({ error: '临时项目不存在' });
-    return { tempProject, reviews: listContractReviews({ tempProjectId: tempProject.id }) };
+    return {
+      tempProject,
+      reviews: listContractReviews({ tempProjectId: tempProject.id }),
+      conversionPlan: getConversionPlan(tempProject.id)
+    };
   });
 
   app.post<{ Params: { id: string }; Body: Partial<ContractReviewConversionRequest> }>(
@@ -183,11 +188,21 @@ export function registerContractReviewRoutes(app: FastifyInstance): void {
           mode: body.mode as ContractReviewConversionRequest['mode'],
           caseId: typeof body.caseId === 'string' ? body.caseId : undefined,
           caseName: typeof body.caseName === 'string' ? body.caseName : undefined,
-          confirm: body.confirm as true
+          confirm: body.confirm as true,
+          operationId: typeof body.operationId === 'string' ? body.operationId : undefined,
+          artifacts: Array.isArray(body.artifacts)
+            ? body.artifacts as ContractReviewConversionRequest['artifacts']
+            : (body.artifacts as unknown as ContractReviewConversionRequest['artifacts'])
         });
         return result;
       } catch (error) {
-        if (error instanceof ContractReviewError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+        if (error instanceof ContractReviewError) {
+          return reply.code(error.statusCode).send({
+            error: error.message,
+            code: error.code,
+            ...(error.details || {})
+          });
+        }
         return reply.code(500).send({ error: `临时项目转正失败：${error instanceof Error ? error.message : String(error)}` });
       }
     }

@@ -83,6 +83,7 @@ import {
 } from '../modules/caseManagement/autoReconcileService.js';
 import { syncLedgerFiles } from '../ledgerService.js';
 import { recordManualProfileEditsIfChanged } from '../profileManualEdits.js';
+import { RetainerProfileSyncError, assertPartyRemovalConfirmed } from '../retainerProfileSync.js';
 import { AgentApprovalError, withAgentApproval } from '../agentApprovals.js';
 import {
   completeDeadlineWithNext,
@@ -333,6 +334,22 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     }
     const before = getCaseRow(req.params.caseId);
     if (!before) return reply.code(404).send({ error: '案件不存在' });
+    try {
+      assertPartyRemovalConfirmed(
+        before.profile,
+        patch,
+        (body as Record<string, unknown>).confirmRemovedParties
+      );
+    } catch (error) {
+      if (error instanceof RetainerProfileSyncError) {
+        return reply.code(error.statusCode).send({
+          error: error.message,
+          code: error.code,
+          ...error.details
+        });
+      }
+      throw error;
+    }
     const updated = updateCaseProfile(req.params.caseId, patch);
     if (!updated) return reply.code(404).send({ error: '案件不存在' });
     try {
@@ -747,8 +764,11 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
       caseEvents.emit('case_update', { caseId: '*', type: 'deadline_created' });
       return result;
     } catch (err) {
-      const typed = err as Error & { statusCode?: number };
-      return reply.code(typed.statusCode || 400).send({ error: typed.message || String(err) });
+      const typed = err as Error & { statusCode?: number; code?: string };
+      return reply.code(typed.statusCode || 400).send({
+        error: typed.message || String(err),
+        ...(typed.code ? { code: typed.code } : {})
+      });
     }
   });
   app.post<{Params:{caseId:string}}>('/api/cases/:caseId/bind-ledger', async req => bindLedger(req,req.params.caseId));

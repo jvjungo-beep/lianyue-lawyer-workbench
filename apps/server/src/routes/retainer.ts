@@ -9,6 +9,7 @@ import {
 } from '../lawyerService.js';
 import { generateAgentRetainerDocuments, generateRetainerDocuments, RetainerInputError } from '../retainerService.js';
 import { generateRetainer342Documents } from '../retainer342Service.js';
+import { RetainerProfileSyncError, syncRetainerProfile } from '../retainerProfileSync.js';
 import {
   approveFiling,
   beginStep,
@@ -52,6 +53,21 @@ export function registerRetainerRoutes(app: FastifyInstance): void {
       return await generateRetainerDocuments(body);
     } catch (error) {
       return replyRetainerError(reply, error);
+    }
+  });
+
+  app.post<{ Params: { caseId: string }; Body: unknown }>('/api/cases/:caseId/retainer/profile-sync', async (req, reply) => {
+    try {
+      return await syncRetainerProfile(req.params.caseId, req.body);
+    } catch (error) {
+      if (error instanceof RetainerProfileSyncError) {
+        return reply.code(error.statusCode).send({
+          error: error.message,
+          code: error.code,
+          ...error.details
+        });
+      }
+      throw error;
     }
   });
 

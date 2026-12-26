@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarClock, CheckCircle2, FileSpreadsheet, Loader2, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import type { BusinessControlSourceInfo, BusinessControlSyncResult, CaseSummary } from '@litigation/shared';
 import { api } from '../api';
+import { ApiError } from '../api/client';
 import { SearchableCaseSelect } from './SearchableCaseSelect';
 import { businessControlRequestKey, normalizeBusinessControlOverrides, shouldAcceptBusinessControlPreview } from '../businessControlPreview';
 
@@ -151,9 +152,51 @@ export const BusinessControlSyncModal: React.FC<BusinessControlSyncModalProps> =
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      if (err instanceof ApiError && (err.status === 409 || err.code === 'BUSINESS_CONTROL_PREVIEW_STALE')) {
+        // 指纹失效后立即回到逐行预演，列出最新目标与差异，禁止沿用旧确认写入。
+        invalidatePreview();
+        if (selectedPath.trim()) void runPreview(selectedPath, caseOverrides, includePast);
+      }
     } finally {
       setApplying(false);
     }
+  };
+
+  const candidateLabel = (ids: string[] | undefined) => {
+    if (!ids || ids.length === 0) return '';
+    return ids.map((id) => {
+      const found = cases.find((item) => item.id === id);
+      return found ? `${found.name}${found.caseNumber ? `（${found.caseNumber}）` : ''}` : id;
+    }).join('、');
+  };
+
+  const valueDiffLines = (item: BusinessControlSyncResult['items'][number]) => {
+    const previous = item.previousValues;
+    const next = item.nextValues;
+    if (!previous && !next) return [];
+    const fields: Array<{ key: keyof NonNullable<typeof next>; label: string }> = [
+      { key: 'eventType', label: '类型' },
+      { key: 'title', label: '标题' },
+      { key: 'eventDate', label: '日期' },
+      { key: 'eventTime', label: '时间' },
+      { key: 'place', label: '地点' },
+      { key: 'notes', label: '备注' },
+      { key: 'preservationCourt', label: '保全法院' },
+      { key: 'propertySummary', label: '财产/标的' },
+      { key: 'remindBeforeDays', label: '提醒' }
+    ];
+    const format = (value: unknown) => {
+      if (Array.isArray(value)) return value.length ? `${value.join('/')}天` : '（无）';
+      return value === undefined || value === null || value === '' ? '（空）' : String(value);
+    };
+    const lines: string[] = [];
+    for (const field of fields) {
+      const before = previous ? previous[field.key] : undefined;
+      const after = next ? next[field.key] : undefined;
+      if (JSON.stringify(before ?? null) === JSON.stringify(after ?? null)) continue;
+      lines.push(`${field.label}：${format(before)} → ${format(after)}`);
+    }
+    return lines;
   };
 
   const actionLabel = (action: string) => {
@@ -305,9 +348,25 @@ export const BusinessControlSyncModal: React.FC<BusinessControlSyncModalProps> =
                           {item.place || item.preservationCourt || ''}
                           {item.propertySummary ? ` · ${item.propertySummary}` : ''}
                         </div>
-                        <div className="mt-1 text-[11px] text-slate-600">
-                          {item.targetCaseName ? `匹配案件：${item.targetCaseName}（${item.reason}）` : item.reason}
+                        <div className="mt-1 text-[11px] text-slate-500">
+                          来源：{item.sourceLabel || '总控'} · 行号 #{String(item.recordId)}
+                          {item.sourceCasePath ? ` · ${item.sourceCasePath}` : ''}
                         </div>
+                        <div className="mt-1 text-[11px] text-slate-600">
+                          {item.targetCaseName
+                            ? `最终目标：${item.targetCaseName}（${item.reason}）`
+                            : item.reason}
+                        </div>
+                        {candidateLabel(item.candidateCaseIds) && (
+                          <div className="mt-1 text-[11px] text-slate-500">
+                            候选：{candidateLabel(item.candidateCaseIds)}
+                          </div>
+                        )}
+                        {valueDiffLines(item).length > 0 && (
+                          <div className="mt-1 space-y-0.5 rounded border border-slate-100 bg-slate-50/70 px-2 py-1 text-[10px] text-slate-600">
+                            {valueDiffLines(item).map((line) => <div key={line}>{line}</div>)}
+                          </div>
+                        )}
                       </div>
                       <span className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-medium ${actionClass(item.action)}`}>
                         {actionLabel(item.action)}

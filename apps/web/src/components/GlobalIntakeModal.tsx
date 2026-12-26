@@ -189,6 +189,12 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const [chatMessages, setChatMessages] = useState<IntakeChatEntry[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
+  const [guidanceSelection, setGuidanceSelection] = useState<Record<string, boolean>>({});
+  const [guidanceRenameOnly, setGuidanceRenameOnly] = useState(true);
+  const [guidanceVersions, setGuidanceVersions] = useState<Record<string, string>>({});
+  const guidanceSeq = useRef(0);
+  const overridesRef = useRef(overrides);
+  overridesRef.current = overrides;
   const chatListRef = useRef<HTMLDivElement>(null);
   const [caseFoldersCache, setCaseFoldersCache] = useState<Record<string, string[]>>({});
   const [creatingFolderForItem, setCreatingFolderForItem] = useState<string | null>(null);
@@ -474,10 +480,19 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     void handleAnalyzeFiles(batch);
   };
 
+  const selectedGuidanceItems = stagedItems.filter((it) =>
+    it.status === 'staged' && guidanceSelection[it.intakeId] !== false);
+
   const handleSendGuidance = async () => {
     const text = chatInput.trim();
-    if (!text || chatBusy || busy) return;
+    const selectedItems = selectedGuidanceItems;
+    if (!text || chatBusy || busy || selectedItems.length === 0) return;
+    const selectedIds = selectedItems.map((it) => it.intakeId);
     const history = chatMessages.slice(-10).map((m) => ({ role: m.role, content: m.content }));
+    const seq = ++guidanceSeq.current;
+    const overridesSnapshot = JSON.stringify(overridesRef.current);
+    const allFields = ['suggestedBaseName', 'matchedCaseId', 'targetFolderPath', 'matchReason', 'suggestedNewCase'] as const;
+    const lockOthers = allFields.filter((field) => field !== 'suggestedBaseName');
     setChatMessages((prev) => [...prev, { id: crypto.randomUUID(), role: 'user', content: text }]);
     setChatInput('');
     setChatBusy(true);
@@ -485,17 +500,96 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
       const res = await api.guideIntake({
         message: text,
         history,
-        intakeIds: stagedItems.map((it) => it.intakeId)
+        intakeIds: selectedIds,
+        allowedFields: guidanceRenameOnly ? ['suggestedBaseName'] : [...allFields],
+        lockedFields: guidanceRenameOnly ? [...lockOthers] : [],
+        items: selectedItems.map((it) => ({
+          intakeId: it.intakeId,
+          allowedFields: guidanceRenameOnly ? ['suggestedBaseName'] : [...allFields],
+          lockedFields: guidanceRenameOnly ? [...lockOthers] : [],
+          ...(guidanceVersions[it.intakeId] ? { editVersion: guidanceVersions[it.intakeId] } : {})
+        }))
       });
-      setStagedItems((prev) =>
-        prev.map((it) => res.items.find((next) => next.intakeId === it.intakeId) || it)
-      );
-      const changedIds = new Set(res.applied.map((a) => a.intakeId));
-      const changedItems = res.items.filter((it) => changedIds.has(it.intakeId));
-      if (changedItems.length > 0) {
-        initOverridesForItems(changedItems, true);
-        for (const it of changedItems) {
-          if (it.matchedCaseId) void ensureCaseFoldersLoaded(it.matchedCaseId);
+      if (seq !== guidanceSeq.current) return;
+      if (res.versions) {
+        setGuidanceVersions((prev) => ({ ...prev, ...res.versions }));
+      }
+      const changedIds = new Set((res.appliedChanges || res.applied).map((a) => a.intakeId));
+      const selectedSet = new Set(selectedIds);
+      const staleByManualEdit = JSON.stringify(overridesRef.current) !== overridesSnapshot;
+      if (staleByManualEdit) {
+        // 迟到/越界响应不得覆盖用户在请求期间刚手动修改的案件、目录或文件名。
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: crypto.randomUUID(),
+            role: 'assistant',
+            content: `${res.reply}\n（你在指导期间已手动修改案件/目录/文件名；迟到的 AI 建议未覆盖你的选择，原人工值保持不变。）`,
+            applied: [],
+            rejected: res.rejected
+          }
+        ]);
+        return;
+      }
+      setStagedItems((prev) => prev.map((it) => {
+        if (!selectedSet.has(it.intakeId)) return it;
+        const next = res.items.find((item) => item.intakeId === it.intakeId);
+        return next ? { ...it, ...next } : it;
+      }));
+      const changes = res.appliedChanges || [];
+      if (changes.length > 0) {
+        setOverrides((prev) => {
+          const next = { ...prev };
+          for (const change of changes) {
+            const item = res.items.find((it) => it.intakeId === change.intakeId);
+            const old = next[change.intakeId];
+            if (!item || !old) continue;
+            let updated = { ...old };
+            if (change.fields.suggestedBaseName !== undefined) {
+              updated = { ...updated, fileName: item.suggestedFileName };
+            }
+            if (change.fields.targetFolderPath !== undefined) {
+              updated = {
+                ...updated,
+                targetFolderPath: item.targetFolderPath,
+                suggestedFolderPath: item.targetFolderPath,
+                folderSuggestion: undefined
+              };
+            }
+            if (change.fields.matchedCaseId !== undefined || change.fields.suggestedNewCase !== undefined) {
+              const caseSelection = item.matchedCaseId
+                ? item.matchedCaseId
+                : item.suggestedNewCase ? CREATE_NEW_SENTINEL : '';
+              updated = {
+                ...updated,
+                caseSelection,
+                targetFolderPath: item.targetFolderPath,
+                suggestedFolderPath: item.targetFolderPath,
+                folderSuggestion: undefined,
+                archive: Boolean(item.matchedCaseId),
+                todoAdded: undefined,
+                newCaseName: item.suggestedNewCase?.caseName || updated.newCaseName,
+                newCaseNumber: item.suggestedNewCase?.caseNumber || item.extractedCaseNumber || '',
+                newCourt: item.suggestedNewCase?.court || item.extractedCourt || ''
+              };
+              // 改案使旧确认计划全部失效。
+              for (const key of Array.from(commitOperationsRef.current.keys())) {
+                try {
+                  const parsed = JSON.parse(key) as unknown[];
+                  if (parsed[0] === change.intakeId) commitOperationsRef.current.delete(key);
+                } catch { /* ignore malformed stored key */ }
+              }
+              persistStoredCommitOperations(commitOperationsRef.current);
+            }
+            next[change.intakeId] = updated;
+          }
+          return next;
+        });
+        for (const change of changes) {
+          if (change.fields.matchedCaseId !== undefined) {
+            const item = res.items.find((it) => it.intakeId === change.intakeId);
+            if (item?.matchedCaseId) void ensureCaseFoldersLoaded(item.matchedCaseId);
+          }
         }
       }
       setChatMessages((prev) => [
@@ -508,7 +602,11 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
           rejected: res.rejected
         }
       ]);
+      if (changedIds.size === 0 && res.rejected.length > 0) {
+        onNotify('AI 建议未通过范围校验，人工值保持不变');
+      }
     } catch (err) {
+      if (seq !== guidanceSeq.current) return;
       setChatMessages((prev) => [
         ...prev,
         {
@@ -518,7 +616,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         }
       ]);
     } finally {
-      setChatBusy(false);
+      if (seq === guidanceSeq.current) setChatBusy(false);
     }
   };
 
@@ -1688,6 +1786,34 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                   )}
                 </div>
               )}
+              <div className="space-y-1.5 border-b border-slate-100 px-3.5 py-2 text-[11px] text-slate-600">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-slate-700">仅指导选中材料（未选不发送）</span>
+                  <label className="ml-auto flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={guidanceRenameOnly}
+                      onChange={(e) => setGuidanceRenameOnly(e.target.checked)}
+                      className="accent-[#b42343]"
+                    />
+                    仅允许改文件名（锁定案件/目录/提醒/原文）
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {stagedItems.filter((it) => it.status === 'staged').map((it) => (
+                    <label key={it.intakeId} className={`flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 ${guidanceSelection[it.intakeId] === false ? 'border-slate-200 bg-white text-slate-400' : 'border-[#e3bac4] bg-[#fdf5f7] text-[#9f1e3a]'}`}>
+                      <input
+                        type="checkbox"
+                        checked={guidanceSelection[it.intakeId] !== false}
+                        onChange={(e) => setGuidanceSelection((prev) => ({ ...prev, [it.intakeId]: e.target.checked }))}
+                        className="accent-[#b42343]"
+                      />
+                      {it.originalFileName}
+                    </label>
+                  ))}
+                  {stagedItems.filter((it) => it.status === 'staged').length === 0 && <span className="text-slate-400">暂无可指导的已分析材料</span>}
+                </div>
+              </div>
               <div className="flex items-end gap-2 px-3.5 py-2.5">
                 <textarea
                   aria-label="指导收件箱 AI"
@@ -1712,7 +1838,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleSendGuidance()}
-                  disabled={busy || chatBusy || !chatInput.trim()}
+                  disabled={busy || chatBusy || !chatInput.trim() || selectedGuidanceItems.length === 0}
                   className="brand-primary flex shrink-0 items-center gap-1 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-45 cursor-pointer"
                 >
                   {chatBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}

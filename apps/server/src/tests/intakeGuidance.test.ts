@@ -10,7 +10,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-guidance-'));
 process.env.CASE_STORAGE_ROOT = root;
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
-const { applyIntakeGuidance, applyIntakeGuidanceUpdates } = await import('../intakeEngine.js');
+const { applyIntakeGuidance, applyIntakeGuidanceUpdates, scopeIntakeGuidanceUpdates } = await import('../intakeEngine.js');
 
 after(async () => {
   await closeAllCaseWatchers();
@@ -242,4 +242,37 @@ test('改判案件时只认新目标案件的真实目录，拒绝旧案独有�
   const right = applyIntakeGuidanceUpdates([{ intakeId: id, matchedCaseId: next.profile.caseId, targetFolderPath: '法院文件新目录' }], [id]);
   assert.equal(right.applied.length, 1);
   assert.equal(right.items[0].matchedCaseId, next.profile.caseId);
+});
+
+test('R11 服务端只返回选中材料的允许字段，越界/锁定字段丢弃，空选不调用模型', async () => {
+  seedStagedItem('intake_r11_a');
+  seedStagedItem('intake_r11_b');
+  const scoped = scopeIntakeGuidanceUpdates([
+    { intakeId: 'intake_r11_a', suggestedBaseName: '仅改第一件名称', matchedCaseId: 'case_hack', targetFolderPath: '04_法院程序文件/03_裁定书与判决书' },
+    { intakeId: 'intake_r11_b', suggestedBaseName: '未选第二件也要改' }
+  ], ['intake_r11_a'], [{
+    intakeId: 'intake_r11_a',
+    allowedFields: ['suggestedBaseName'],
+    lockedFields: ['matchedCaseId', 'targetFolderPath', 'matchReason', 'suggestedNewCase']
+  }]);
+  assert.equal(scoped.updates.length, 1);
+  assert.equal(scoped.updates[0].intakeId, 'intake_r11_a');
+  assert.equal(scoped.updates[0].suggestedBaseName, '仅改第一件名称');
+  assert.equal(scoped.updates[0].matchedCaseId, undefined);
+  assert.equal(scoped.updates[0].targetFolderPath, undefined);
+  assert.ok(scoped.rejected.some((item) => item.intakeId === 'intake_r11_a' && /锁定|允许/.test(item.reason)));
+  assert.ok(scoped.rejected.some((item) => item.intakeId === 'intake_r11_b' && /未被选中/.test(item.reason)));
+
+  const applied = applyIntakeGuidanceUpdates(scoped.updates, ['intake_r11_a']);
+  assert.equal(applied.items.find((it) => it.intakeId === 'intake_r11_a')?.suggestedFileName, '仅改第一件名称.pdf');
+  assert.equal(applied.items.find((it) => it.intakeId === 'intake_r11_a')?.matchedCaseId, null);
+  assert.equal(readStagedItem('intake_r11_b').suggestedFileName, '开庭传票.pdf', '未选件完全不变');
+
+  const oldBatch = await applyIntakeGuidance({
+    message: '把两份都改名', history: [], intakeIds: ['intake_r11_a', 'intake_r11_b']
+  });
+  assert.match(oldBatch.reply, /旧客户端未提供允许字段范围，已停用批量指导/);
+  assert.equal(oldBatch.applied.length, 0);
+  const empty = await applyIntakeGuidance({ message: '空选择不应调用模型', history: [], intakeIds: [], items: [] });
+  assert.match(empty.reply, /没有可指导的暂存材料/);
 });

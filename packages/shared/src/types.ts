@@ -429,10 +429,28 @@ export interface IntakeGuidanceUpdate {
   suggestedNewCase?: SuggestedNewCaseInfo;
 }
 
+export type IntakeGuidanceField =
+  | 'suggestedBaseName'
+  | 'matchedCaseId'
+  | 'targetFolderPath'
+  | 'matchReason'
+  | 'suggestedNewCase';
+
+/** R11：逐件允许字段、锁定字段与编辑版；服务端只过滤并返回范围内变更。 */
+export interface IntakeGuidanceItemScope {
+  intakeId: string;
+  allowedFields?: IntakeGuidanceField[];
+  lockedFields?: IntakeGuidanceField[];
+  editVersion?: string;
+}
+
 export interface IntakeGuidanceRequest {
   message: string;
   history: IntakeChatMessage[];
   intakeIds: string[];
+  allowedFields?: IntakeGuidanceField[];
+  lockedFields?: IntakeGuidanceField[];
+  items?: IntakeGuidanceItemScope[];
 }
 
 export interface IntakeGuidanceResponse {
@@ -440,6 +458,10 @@ export interface IntakeGuidanceResponse {
   /** Latest staged items for the requested intakeIds (unchanged ones included). */
   items: IntakeStagedItem[];
   applied: Array<{ intakeId: string; summary: string }>;
+  /** 仅范围内的实际变更字段，供前端逐字段应用，避免整行覆盖人工值。 */
+  appliedChanges?: Array<{ intakeId: string; fields: Partial<IntakeGuidanceUpdate> }>;
+  /** 每份材料的当前编辑版，前端下次请求带回应拒绝迟到/过期响应。 */
+  versions?: Record<string, string>;
   /** Model proposals that failed validation (unknown ids, illegal folders...). */
   rejected: Array<{ intakeId: string; reason: string }>;
 }
@@ -892,6 +914,18 @@ export interface BusinessControlSourceInfo {
   sizeBytes: number;
 }
 
+export interface BusinessControlImportValues {
+  eventType: string;
+  title: string;
+  eventDate: string;
+  eventTime?: string;
+  place?: string;
+  notes?: string;
+  preservationCourt?: string;
+  propertySummary?: string;
+  remindBeforeDays?: number[];
+}
+
 export interface BusinessControlImportItem {
   recordKey: string;
   recordId: number | string;
@@ -911,6 +945,11 @@ export interface BusinessControlImportItem {
   targetCaseId?: string;
   targetCaseName?: string;
   skippedPast?: boolean;
+  /** 预演逐行展示所需：源记录定位、原值/新值，不改变业务语义。 */
+  sourceCasePath?: string;
+  sourceLabel?: string;
+  previousValues?: BusinessControlImportValues;
+  nextValues?: BusinessControlImportValues;
 }
 
 export interface BusinessControlSyncResult {
@@ -1023,6 +1062,54 @@ export interface RetainerGenerateRequest {
   caseNo?: string;
   /** 委托方多当事人逐人结构化事实；提供时以其为准并逐人渲染（民事）。 */
   parties?: RetainerPartyFact[];
+}
+
+export const RETAINER_PROFILE_SYNC_FIELDS = [
+  'ourParties', 'opponentParties', 'thirdParties', 'attorney', 'stage', 'court',
+  'causeOfAction', 'ourPosition', 'businessCategory'
+] as const;
+
+export type RetainerProfileSyncField = typeof RETAINER_PROFILE_SYNC_FIELDS[number];
+
+export interface RetainerProfileSyncChange {
+  field: RetainerProfileSyncField;
+  label: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface RetainerRemovedParty {
+  field: 'ourParties' | 'opponentParties' | 'thirdParties';
+  name: string;
+}
+
+export interface RetainerProfileSyncRequest {
+  /** 稳定操作号：网络断包后重试必须沿用，原号已生效时只返回核实回执，不再写入。 */
+  operationId: string;
+  /** 冻结的原档案版本；只有与当前版本一致且明确授权时才更新所选字段。 */
+  expectedUpdatedAt: string;
+  authorized: boolean;
+  fields: RetainerProfileSyncField[];
+  patch: Partial<Pick<CaseProfile, RetainerProfileSyncField>>;
+  /** 移除自然人/机构前已向用户列明姓名与影响并取得二次确认的姓名集合。 */
+  removedPartiesConfirmed?: string[];
+  /** 关联已生成并读回的文书留痕，便于分列文件/档案回执；不重新产件。 */
+  generatedRecordId?: string;
+}
+
+export interface RetainerProfileSyncResult {
+  ok: boolean;
+  status: 'applied' | 'replayed' | 'conflict';
+  operationId: string;
+  caseId: string;
+  expectedUpdatedAt: string;
+  fields: RetainerProfileSyncField[];
+  changes: RetainerProfileSyncChange[];
+  removedParties: RetainerRemovedParty[];
+  currentUpdatedAt?: string;
+  profile?: CaseProfile;
+  message: string;
+  generatedRecordId?: string;
 }
 
 export interface RetainerGeneratedFile {
@@ -2385,12 +2472,48 @@ export interface TempProjectListResponse {
   tempProjects: TempProjectRecord[];
 }
 
+export type ContractReviewConversionArtifactKind = 'original' | 'redline' | 'clean';
+
+export interface ContractReviewConversionArtifactSelection {
+  kind: ContractReviewConversionArtifactKind;
+  /** 仅 redline/clean 需要；original 不需要 reviewId。 */
+  reviewId?: string;
+}
+
 export interface ContractReviewConversionRequest {
   mode: TempProjectConversionMode;
   caseId?: string;
   caseName?: string;
   /** 必须显式 true：转正二次确认由前端收集后提交；服务端不自动建案或关联。 */
   confirm: true;
+  /** 稳定操作号：断包/重启恢复必须沿用；目标切换会 409 且新目标零写。 */
+  operationId?: string;
+  /** 逐件白名单：仅允许 original/redline/clean；内部底稿 JSON 永不随案带入。 */
+  artifacts: ContractReviewConversionArtifactSelection[];
+}
+
+export interface ContractReviewConversionPlanFile {
+  artifactKey: string;
+  kind: ContractReviewConversionArtifactKind;
+  reviewId?: string;
+  fileName: string;
+  caseRelPath: string;
+  sourceSha256: string;
+  /** pending=待补；completed=已完成/已回读；unverified=待核实（源或目标变化/中断）。 */
+  status: 'pending' | 'completed' | 'unverified';
+}
+
+export interface ContractReviewConversionPlanView {
+  operationId: string;
+  tempProjectId: string;
+  targetCaseId: string;
+  targetCaseName: string;
+  targetRootPath: string;
+  mode: TempProjectConversionMode;
+  status: 'in_progress' | 'completed' | 'failed';
+  files: ContractReviewConversionPlanFile[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ContractReviewConversionResponse {
@@ -2399,7 +2522,15 @@ export interface ContractReviewConversionResponse {
   caseName: string;
   mode: TempProjectConversionMode;
   alreadyConverted: boolean;
-  artifacts: Array<{ kind: 'original' | 'redline' | 'clean' | 'report'; fileName: string; caseRelPath: string }>;
+  artifacts: Array<{
+    kind: ContractReviewConversionArtifactKind | 'report';
+    fileName: string;
+    caseRelPath: string;
+    reviewId?: string;
+    sha256?: string;
+    status?: 'pending' | 'completed' | 'unverified';
+  }>;
+  conversionPlan?: ContractReviewConversionPlanView | null;
 }
 /** 模块 3：本机案件的坚果云汇聚状态。写入共享目录不代表对方已接收。 */
 export interface TeamLogStatus {

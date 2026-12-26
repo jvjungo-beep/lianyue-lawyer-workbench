@@ -8,6 +8,16 @@ import { useWorkAuthor } from '../workAuthor';
 import { removePendingDailyCaseLogItem } from '../dailyCaseLogPending';
 import { classifyUniversalInput, routeUniversalInput, type UniversalIntakeRequest } from '../universalInput';
 
+async function stableTextDigest(text: string): Promise<string> {
+  try {
+    const bytes = new TextEncoder().encode(text);
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return simpleTextDigest(text).padStart(8, '0');
+  }
+}
+
 function simpleTextDigest(text: string): string {
   let hash = 5381;
   for (let index = 0; index < text.length; index += 1) {
@@ -74,6 +84,9 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   const handedOffCourtSmsRef = useRef('');
   const [stagingIntake, setStagingIntake] = useState(false);
   const [stageMessage, setStageMessage] = useState('');
+  const [stageIntent, setStageIntent] = useState<{
+    raw: string; operationId: string; status: 'processing' | 'unknown' | 'failed'; message?: string;
+  } | null>(null);
   const draftRef = useRef<LocalLogDraft | null>(null);
   const activeDraftKey = useRef('');
   const draftChain = useRef<Promise<LocalLogDraft | null>>(Promise.resolve(null));
@@ -88,8 +101,8 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   const activeCaseIds = new Set(activeCases.map((entry) => entry.id));
   const detectedCourtSms = isHero && classifyUniversalInput(text) === 'court_sms';
   const scope = collabScopeForStatus(collabStatus);
-  const ownerKey = author ? collabDraftOwnerKey(author.id, collabStatus) : '';
-  const draftId = ownerKey ? caseLogDraftId(ownerKey, null) : '';
+  const ownerKey = author ? collabDraftOwnerKey(author.id, collabStatus) : 'local:default';
+  const draftId = caseLogDraftId(ownerKey, null);
   activeDraftKey.current = `${ownerKey}:${scope}:${draftId}`;
   const identityKey = `${author?.id || ''}:${ownerKey}:${scope}`;
   if (editorContextRef.current.identityKey === identityKey) {
@@ -102,9 +115,9 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   }
 
   async function persistDailyDraft(snapshot = latestEditor.current): Promise<LocalLogDraft | null> {
-    if (!author || !ownerKey || !snapshot.text.trim() || switchingIdentity) return draftRef.current;
+    if (!ownerKey || !snapshot.text.trim() || switchingIdentity) return draftRef.current;
     const operationDraftKey = `${ownerKey}:${scope}:${draftId}`;
-    const callIdentityKey = `${author.id}:${ownerKey}:${scope}`;
+    const callIdentityKey = `${author?.id || ''}:${ownerKey}:${scope}`;
     if (editorContextRef.current.identityKey && editorContextRef.current.identityKey !== callIdentityKey) return null;
     const usableDraft = () => draftRef.current?.draftId === draftId && draftRef.current.ownerKey === ownerKey && draftRef.current.scope === scope
       ? draftRef.current
@@ -180,7 +193,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       setText('');
       setRecordDate(localDateString());
       setDraftError('');
-      if (!author || !ownerKey) {
+      if (!ownerKey) {
         editorContextRef.current = {
           identityKey: nextKey, authorId: author?.id || '', ownerKey, scope, draftId: '',
           text: '', date: localDateString(), draft: null
@@ -201,7 +214,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
         setText(nextText);
         setRecordDate(nextDate);
         editorContextRef.current = {
-          identityKey: nextKey, authorId: author.id, ownerKey, scope,
+          identityKey: nextKey, authorId: author?.id || '', ownerKey, scope,
           draftId: caseLogDraftId(ownerKey, null), text: nextText, date: nextDate, draft: usable
         };
       } catch (err) {
@@ -222,7 +235,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   }, [author?.id, ownerKey, scope]);
 
   useEffect(() => {
-    if (!author || !text.trim() || stagingIntake || switchingIdentity || handedOffCourtSmsRef.current === text) return;
+    if (!text.trim() || stagingIntake || switchingIdentity || handedOffCourtSmsRef.current === text) return;
     const timer = window.setTimeout(() => {
       // 2 秒内已转交法院短信、正在切换署名或正在提交业务动作时取消本次自动存草稿。
       if (handedOffCourtSmsRef.current || actionLockRef.current || switchingIdentity) return;
@@ -416,21 +429,23 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
     const raw = text;
     if (!raw.trim() || working || stagingIntake || switchingIdentity || actionLockRef.current || (!onOpenIntake && !onOpenStagedIntake)) return;
     actionLockRef.current = true;
+    const digest = await stableTextDigest(raw);
     const prior = stageSubmission.current;
     let operationId = prior && prior.raw === raw ? prior.operationId : '';
     if (!operationId) {
       try {
-        const stored = window.localStorage.getItem(`${STAGE_OP_KEY_PREFIX}${simpleTextDigest(raw)}`);
+        const stored = window.localStorage.getItem(`${STAGE_OP_KEY_PREFIX}${digest}`);
         if (stored) operationId = stored;
       } catch { /* ignore */ }
     }
-    if (!operationId) operationId = newLogOperationId('intake-stage');
-    try { window.localStorage.setItem(`${STAGE_OP_KEY_PREFIX}${simpleTextDigest(raw)}`, operationId); } catch { /* ignore */ }
+    if (!operationId) operationId = `intake-stage:${ownerKey}:${digest.slice(0, 32)}`;
+    try { window.localStorage.setItem(`${STAGE_OP_KEY_PREFIX}${digest}`, operationId); } catch { /* ignore */ }
     stageSubmission.current = { raw, operationId };
     submission.current = null;
     setStagingIntake(true);
     setError('');
     setStageMessage('正在保存…');
+    setStageIntent({ raw, operationId, status: 'processing' });
     try {
       const result = await api.stageIntakeText({ text: raw, operationId });
       // 只清空「仍等于本次提交原文」的编辑框；等待期间的新输入原样保留。
@@ -439,7 +454,8 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       setMessage(`已存本机，待分析：${result.originalFileName}`);
       setError('');
       rememberStagedDigest(raw);
-      try { window.localStorage.removeItem(`${STAGE_OP_KEY_PREFIX}${simpleTextDigest(raw)}`); } catch { /* ignore */ }
+      setStageIntent(null);
+      try { window.localStorage.removeItem(`${STAGE_OP_KEY_PREFIX}${digest}`); } catch { /* ignore */ }
       stageSubmission.current = null;
       // 作为材料收件成功后同步清理服务端日志草稿，避免刷新后同一原文又作为日志草稿恢复。
       const draft = draftRef.current;
@@ -459,16 +475,66 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       if (onOpenStagedIntake) onOpenStagedIntake(result.intakeId);
     } catch (err) {
       setStageMessage('');
+      const message = err instanceof Error ? err.message : String(err);
       // 原件指纹变化属于旧操作号作废：清除本地暂存操作号，允许同一原文重新生成新操作号提交。
       if (err instanceof ApiError && err.code === 'INTAKE_ORIGINAL_CHANGED') {
-        try { window.localStorage.removeItem(`${STAGE_OP_KEY_PREFIX}${simpleTextDigest(raw)}`); } catch { /* ignore */ }
+        try { window.localStorage.removeItem(`${STAGE_OP_KEY_PREFIX}${digest}`); } catch { /* ignore */ }
         stageSubmission.current = null;
+        setStageIntent({ raw, operationId, status: 'failed', message });
+      } else {
+        setStageIntent({ raw, operationId, status: 'unknown', message });
       }
-      setError(`收件保存失败：${err instanceof Error ? err.message : String(err)}；原文仍保留在输入框，可复制或重试保存。`);
+      setError(`收件保存失败：${message}；原文仍保留在输入框，可复制或核对后重试保存。`);
     } finally {
       setStagingIntake(false);
       actionLockRef.current = false;
     }
+  }
+
+  async function verifyStageIntent() {
+    const target = stageIntent;
+    if (!target || stagingIntake || working || actionLockRef.current) return;
+    actionLockRef.current = true;
+    setStagingIntake(true);
+    setStageIntent({ ...target, status: 'processing' });
+    try {
+      const result = await api.stageIntakeText({ text: target.raw, operationId: target.operationId });
+      rememberStagedDigest(target.raw);
+      setText((current) => (current === target.raw ? '' : current));
+      setStageIntent(null);
+      setStageMessage('已存本机，待分析');
+      setMessage(`已核实并找回暂存材料：${result.originalFileName}`);
+      setError('');
+      stageSubmission.current = null;
+      const draft = draftRef.current;
+      if (draft && (draft.content === target.raw || draft.content.trim() === target.raw.trim())) {
+        try {
+          await api.discardLogDraft(draft.draftId, {
+            ownerKey: draft.ownerKey, expectedVersion: draft.version, operationId: result.operationId || target.operationId
+          });
+          draftRef.current = null;
+          setDailyDraft(null);
+        } catch { /* 草稿保留 */ }
+      }
+      if (onOpenStagedIntake) onOpenStagedIntake(result.intakeId);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setStageIntent({ ...target, status: 'unknown', message });
+      setError(`暂存结果仍未核实：${message}；原文保留在本卡片，可复制，不会重复暂存。`);
+    } finally {
+      setStagingIntake(false);
+      actionLockRef.current = false;
+    }
+  }
+
+  function restoreStageIntentToInput() {
+    if (!stageIntent) return;
+    if (latestEditor.current.text.trim() && latestEditor.current.text !== stageIntent.raw) {
+      setMessage('当前编辑框已有其他文字，未覆盖；请先复制旧稿或另开空白稿后再恢复。');
+      return;
+    }
+    setText(stageIntent.raw);
+    setRecordDate(localDateString());
   }
 
   async function assign(batchId: string, itemId: string) {
@@ -538,6 +604,21 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       setMessage('剪贴板不可用：请从旧稿提示中手工选中复制。');
     }
   };
+  const stageIntentCard = stageIntent ? (
+    <div role="status" className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900 space-y-1">
+      <div className="font-medium">材料收件暂存：{stageIntent.status === 'processing' ? '正在保存…' : stageIntent.status === 'failed' ? '保存未完成（原文已保留）' : '结果待核实（可能已落盘）'}</div>
+      <div className="text-[10px] text-amber-800">操作号：{stageIntent.operationId} · 摘要：{simpleTextDigest(stageIntent.raw)}</div>
+      {stageIntent.message && <div>原因：{stageIntent.message}</div>}
+      <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-white p-1.5 text-slate-700">{stageIntent.raw}</pre>
+      <div className="flex flex-wrap gap-2">
+        {stageIntent.status !== 'processing' && (
+          <button type="button" disabled={stagingIntake} onClick={() => void verifyStageIntent()} className="rounded border border-amber-300 bg-white px-2 py-0.5 cursor-pointer disabled:opacity-50">核验暂存结果</button>
+        )}
+        <button type="button" onClick={() => void navigator.clipboard.writeText(stageIntent.raw).catch(() => undefined)} className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700 cursor-pointer">复制原文</button>
+        <button type="button" onClick={restoreStageIntentToInput} className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700 cursor-pointer">恢复到空白稿</button>
+      </div>
+    </div>
+  ) : null;
   const identitySwitchNotice = (
     <>
       {switchingIdentity && <p role="status" className="mt-2 text-xs text-amber-700">正在保存旧身份草稿并切换署名，加载完成前不会自动保存新内容…</p>}
@@ -637,6 +718,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
 
           {!author && <p className="mt-2 text-[11px] text-amber-700">保存工作日志前请在「设置 → 我的署名」中选择记录人；法院短信和材料收件无需署名。</p>}
           {identitySwitchNotice}
+          {stageIntentCard}
           {recoveryStatus}
           {stageMessage && <p role="status" className="mt-2 text-xs text-slate-600">{stageMessage === '正在保存…' ? '正在保存…' : '已存本机，待分析'}</p>}
           {message && <p role="status" className="mt-2 text-xs text-slate-600">{message}</p>}
@@ -787,6 +869,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
         </div>
         {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}
         {identitySwitchNotice}
+        {stageIntentCard}
         {recoveryStatus}
       </form>
       {pending.flatMap((batch) => batch.items.filter((item) => item.status === 'pending').map((item) => {

@@ -99,3 +99,32 @@ test('N03 切换署名先冻结保存旧身份稿并等待新身份加载，不�
   assert.match(effect, /previous\.ownerKey/);
   assert.match(effect, /setSwitchingIdentity\(false\)/);
 });
+
+test('R05 无署名也先存本机草稿，收件失败保留可复制/核验/恢复卡片且操作号确定', () => {
+  const source = fs.readFileSync(new URL('./components/DailyCaseLog.tsx', import.meta.url), 'utf8');
+  assert.match(source, /collabDraftOwnerKey\(author\.id, collabStatus\) : 'local:default'/);
+  assert.match(source, /stableTextDigest/);
+  assert.match(source, /intake-stage:\$\{ownerKey\}/);
+  assert.match(source, /核验暂存结果/);
+  assert.match(source, /复制原文/);
+  assert.match(source, /恢复到空白稿/);
+  assert.match(source, /verifyStageIntent/);
+  assert.match(source, /不会重复暂存/);
+  // 无署名时自动存草稿不能因为 author 为空直接跳过。
+  assert.doesNotMatch(source, /if \(!author \|\| !ownerKey \|\| !snapshot\.text\.trim\(\)/);
+});
+
+test('R11 收件指导按选中材料与允许字段逐字段应用，迟到响应不覆盖人工修改', () => {
+  const source = fs.readFileSync(new URL('./components/GlobalIntakeModal.tsx', import.meta.url), 'utf8');
+  assert.match(source, /仅指导选中材料（未选不发送）/);
+  assert.match(source, /仅允许改文件名（锁定案件\/目录\/提醒\/原文）/);
+  assert.match(source, /allowedFields: guidanceRenameOnly \? \['suggestedBaseName'\] : \[\.\.\.allFields\]/);
+  assert.match(source, /lockedFields:/);
+  assert.match(source, /items: selectedItems\.map/);
+  assert.match(source, /editVersion: guidanceVersions\[it\.intakeId\]/);
+  assert.match(source, /selectedGuidanceItems\.length === 0/);
+  assert.match(source, /迟到的 AI 建议未覆盖你的选择/);
+  assert.match(source, /res\.appliedChanges/);
+  assert.match(source, /commitOperationsRef\.current\.delete\(key\)/);
+  assert.match(source, /if \(seq !== guidanceSeq\.current\) return;/);
+});

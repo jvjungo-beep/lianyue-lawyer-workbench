@@ -16,7 +16,8 @@ import {
   isProfileFieldDirty,
   makeCaseProfileDraft,
   mergeProfileIntoDraft,
-  partyText
+  partyText,
+  removedPartyNamesFromPatch
 } from '../caseProfileAutoSave';
 import type { CaseProfileDraft, ProfileEditableField } from '../caseProfileAutoSave';
 
@@ -62,6 +63,10 @@ export const CaseInfoPanel: React.FC<{
   const [draft, setDraft] = useState<CaseProfileDraft>(() => makeCaseProfileDraft(profile));
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [saveError, setSaveError] = useState('');
+  const [partyRemovalPrompt, setPartyRemovalPrompt] = useState<{
+    fields: ProfileEditableField[];
+    removed: Array<{ field: 'ourParties' | 'opponentParties'; name: string }>;
+  } | null>(null);
 
   const draftRef = useRef(draft);
   const baselineRef = useRef(profile);
@@ -72,6 +77,7 @@ export const CaseInfoPanel: React.FC<{
   const activeCaseId = useRef(profile.caseId);
   const notesTimerRef = useRef<number | null>(null);
   const onProfileUpdatedRef = useRef(onProfileUpdated);
+  const confirmedRemovalRef = useRef<{ caseId: string; signature: string } | null>(null);
   const mountedRef = useRef(true);
   activeCaseId.current = profile.caseId;
   onProfileUpdatedRef.current = onProfileUpdated;
@@ -112,6 +118,8 @@ export const CaseInfoPanel: React.FC<{
     notesTimerRef.current = null;
     setSaveState('idle');
     setSaveError('');
+    setPartyRemovalPrompt(null);
+    confirmedRemovalRef.current = null;
     setEditMessage('');
     setExtracting(false);
     setExtractionMessage('');
@@ -174,6 +182,22 @@ export const CaseInfoPanel: React.FC<{
       return;
     }
 
+    const removedParties = removedPartyNamesFromPatch(baselineRef.current, patch);
+    const removalSignature = removedParties.map((item) => `${item.field}:${item.name}`).sort().join('|');
+    const removalConfirmed = removedParties.length > 0 &&
+      confirmedRemovalRef.current?.caseId === caseId &&
+      confirmedRemovalRef.current.signature === removalSignature;
+    if (removedParties.length > 0 && !removalConfirmed) {
+      // 先停止保存并展示当事人姓名与影响；取消不会改动已保存档案。
+      setPartyRemovalPrompt({ fields, removed: removedParties });
+      setSaveState('pending');
+      setSaveError('');
+      return;
+    }
+    const confirmRemovedParties = removedParties.length > 0
+      ? Array.from(new Set(removedParties.map((item) => item.name)))
+      : undefined;
+
     const token = guardRef.current.begin(caseId);
     const isCurrent = () => activeCaseId.current === token.caseId && guardRef.current.isCurrent(token);
     let failed = false;
@@ -181,7 +205,11 @@ export const CaseInfoPanel: React.FC<{
     setSaveState('saving');
     setSaveError('');
     try {
-      const result = await api.updateCaseProfile(caseId, patch);
+      const result = await api.updateCaseProfile(
+        caseId,
+        patch,
+        confirmRemovedParties ? { confirmRemovedParties } : undefined
+      );
       if (!isCurrent()) return;
       baselineRef.current = result.profile;
       for (const field of fields) {
@@ -190,6 +218,8 @@ export const CaseInfoPanel: React.FC<{
         else dirtyFieldsRef.current.add(field);
       }
       onProfileUpdatedRef.current(result.profile);
+      confirmedRemovalRef.current = null;
+      setPartyRemovalPrompt(null);
       setSaveState(dirtyFieldsRef.current.size ? 'pending' : 'saved');
     } catch (err) {
       if (!isCurrent()) return;
@@ -243,6 +273,39 @@ export const CaseInfoPanel: React.FC<{
     if (notesTimerRef.current !== null) window.clearTimeout(notesTimerRef.current);
     notesTimerRef.current = null;
     requestSave(['notes']);
+  };
+
+  const confirmPartyRemoval = () => {
+    const prompt = partyRemovalPrompt;
+    if (!prompt) return;
+    const caseId = activeCaseId.current;
+    const signature = prompt.removed.map((item) => `${item.field}:${item.name}`).sort().join('|');
+    confirmedRemovalRef.current = { caseId, signature };
+    for (const field of prompt.fields) {
+      if (dirtyFieldsRef.current.has(field)) queuedFieldsRef.current.add(field);
+    }
+    setPartyRemovalPrompt(null);
+    void pumpAutoSave();
+  };
+
+  const cancelPartyRemoval = () => {
+    const prompt = partyRemovalPrompt;
+    if (!prompt) return;
+    const partyFields = new Set<'ourParties' | 'opponentParties'>(prompt.removed.map((item) => item.field));
+    const nextDraft = { ...draftRef.current };
+    for (const field of partyFields) {
+      nextDraft[field] = partyText(baselineRef.current, field);
+      dirtyFieldsRef.current.delete(field);
+      queuedFieldsRef.current.delete(field);
+    }
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
+    for (const field of prompt.fields) {
+      if (!((field === 'ourParties' || field === 'opponentParties') && partyFields.has(field)) && dirtyFieldsRef.current.has(field)) queuedFieldsRef.current.add(field);
+    }
+    setPartyRemovalPrompt(null);
+    if (queuedFieldsRef.current.size) void pumpAutoSave();
+    else setSaveState(dirtyFieldsRef.current.size ? 'pending' : 'saved');
   };
 
   const retrySave = () => requestSave(Array.from(dirtyFieldsRef.current));
@@ -501,6 +564,29 @@ export const CaseInfoPanel: React.FC<{
           </section>
         </div>
       </div>
+
+      {partyRemovalPrompt && (
+        <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-2xl">
+            <h3 className="text-sm font-semibold text-[#9f1e3a]">确认移除当事人</h3>
+            <p className="mt-2 text-xs leading-6 text-slate-600">
+              本次保存会从案件档案移除以下当事人，请核对姓名与影响后再二次确认：
+            </p>
+            <ul className="mt-2 space-y-1 rounded-md border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-900">
+              {partyRemovalPrompt.removed.map((item) => (
+                <li key={`${item.field}:${item.name}`}>· {item.field === 'ourParties' ? '我方当事人' : '对方当事人'}：<b>{item.name}</b></li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs leading-6 text-slate-600">
+              影响：仅移除案件资料中的当事人记录及其别名；不会删除案卷文件、历史日志或已生成文书。取消将保留原名单并丢弃本次未保存的当事人修改。
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={cancelPartyRemoval} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-600 cursor-pointer">取消（保留原名单）</button>
+              <button type="button" onClick={confirmPartyRemoval} className="rounded-md bg-[#9f1e3a] px-3 py-2 text-xs font-medium text-white cursor-pointer">二次确认移除并保存</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {dismissOpen && dismissImpact && (
         <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
