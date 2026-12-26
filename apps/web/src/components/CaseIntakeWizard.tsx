@@ -186,6 +186,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   const [formObservation, setFormObservation] = useState<(IntakeObservationBinding & { formFacts: Record<string, string> }) | null>(null);
   const [pickerMode, setPickerMode] = useState<null | 'caseDir' | 'saveDir'>(null);
   const [restoring, setRestoring] = useState(Boolean(caseId));
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
   /** R-10：当事人明细草稿；全部为空时仍走旧的单一委托方名单（后端回退 plaintiff/defendant）。 */
   const [partyDrafts, setPartyDrafts] = useState<RetainerPartyDraft[]>([]);
   const [partyDraftNotice, setPartyDraftNotice] = useState('');
@@ -253,7 +254,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
         const detail = await api.getCase(caseId);
         if (!active) return;
         setCreated({ caseId, profile: detail.profile, rootPath: detail.rootPath });
-        setForm((previous) => ({ ...previous, ...intakeProfileFields(detail.profile), court: letterAuthority ?? detail.profile.court, saveTargetDir: defaultRetainerTargetDir(detail.rootPath) }));
+        setForm((previous) => ({ ...previous, ...intakeProfileFields(detail.profile), court: letterAuthority ?? detail.profile.court }));
         if (localOnly || !filingAvailable) { setStep(2); return; }
         const latest = await api.kinglexLatestFiling(caseId);
         if (!active) return;
@@ -273,7 +274,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       finally { if (active) setRestoring(false); }
     })();
     return () => { active = false; };
-  }, [open, caseId, applyDraft, onNotify, letterAuthority, localOnly, filingAvailable]);
+  }, [open, caseId, applyDraft, onNotify, letterAuthority, localOnly, filingAvailable, restoreAttempt]);
 
   useEffect(() => {
     if (!open || step < 2) return;
@@ -346,6 +347,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
 
   const handleCreateCase = async () => {
     if (created) { setStep(2); return; }
+    if (caseId) return;
     const validation = intakeCaseError({
       caseName: form.caseName, category: form.businessCategory, causeOfAction: form.causeOfAction,
       stage: form.stage, opponentNames: form.oppPartyName
@@ -365,7 +367,6 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       rememberCaseParentDir(form.caseParentDir);
       const next = { caseId: result.profile.caseId, profile: result.profile, rootPath: result.rootPath };
       setCreated(next);
-      setForm((previous) => ({ ...previous, saveTargetDir: defaultRetainerTargetDir(result.rootPath) }));
       setStep(2);
       await onCaseCreated(result.profile.caseId);
       onNotify('案件已建立；返回上一步不会重复建案');
@@ -458,7 +459,9 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
       const fee = letterOnly || pureRisk ? undefined : resolveFilingFee({ feeMode: filingFeeMode, feeAmount: form.feeAmount, upfrontFee: form.upfrontFee, riskRate: form.riskRate });
       const generatePayload: Omit<RetainerGenerateRequest, 'caseId'> = {
         contentVersion: '342',
-        lawyerIds: selectedLawyerIds, targetDir, caseType: generationCaseType,
+        lawyerIds: selectedLawyerIds, caseType: generationCaseType,
+        // 仅明确自选的目录要求已存在。默认目录由生成服务按需创建。
+        ...(form.saveTargetDir.trim() ? { targetDir } : {}),
         documentKinds: letterOnly ? ['law_firm_letter'] : undefined,
         proceduralTemplateIds: generationCaseType === 'civil' && !letterOnly && proceduralTemplateIds.length ? proceduralTemplateIds : undefined,
         partyType: generationCaseType === 'civil' && requestPartyType ? requestPartyType : undefined,
@@ -892,7 +895,11 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
         </div>}
         <div className="thin-scroll flex-1 space-y-4 overflow-y-auto p-5 text-xs">
           {restoring && <div className="text-slate-500">{filingAvailable ? '正在恢复本案的立案记录…' : '正在恢复本案资料…'}</div>}
-          {!restoring && step === 1 && <>
+          {!restoring && caseId && !created && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-red-700">
+            本案资料加载失败，请重试或关闭向导。
+            <button type="button" className={`${buttonCls} ml-2`} onClick={() => setRestoreAttempt((value) => value + 1)}>重新加载本案</button>
+          </div>}
+          {!restoring && step === 1 && (!caseId || created) && <>
             {created && <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-emerald-700">本案已建立，编号 {created.caseId}。已保留原目录；更正当事人请在第二步进行。</div>}
             <div className="grid grid-cols-2 gap-3">
               <label className={labelCls}>案件名称 *<input aria-label="案件名称" disabled={!!created} value={form.caseName} onChange={(event) => setField('caseName', event.target.value)} className={`mt-1 ${inputCls}`} /></label>
