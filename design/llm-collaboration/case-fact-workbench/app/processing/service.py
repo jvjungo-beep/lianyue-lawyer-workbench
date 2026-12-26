@@ -102,6 +102,19 @@ def _page_text_digest(pages):
     return _sha256_json(payload)
 
 
+def _check_snapshot_page(entry, page_no, page):
+    """旧适配器可能省略来源字段，明确返回的标识必须与冻结快照一致。"""
+    for label, expected, actual in (
+        ("材料", entry["material_id"], page.get("material_id")),
+        ("页号", page_no, page.get("page_no")),
+        ("版本", entry.get("file_version"), page.get("source_version")),
+    ):
+        if expected in (None, "") or actual in (None, ""):
+            continue
+        if str(actual) != str(expected):
+            raise ValueError("第%d页的%s与冻结快照不一致，请重新同步材料" % (page_no, label))
+
+
 def _validate_fragment(fragment, pages):
     if not isinstance(fragment, dict):
         raise FragmentValidationError("MODEL_SCHEMA_ERROR", "模型输出应为 JSON 对象")
@@ -1267,6 +1280,7 @@ class ProcessingService(object):
             pages = []
             for page_no in range(1, page_count + 1):
                 page = provider.get_page(entry["material_id"], page_no)
+                _check_snapshot_page(entry, page_no, page)
                 text = page.get("text")
                 if not isinstance(text, str):
                     text = "" if text is None else str(text)
@@ -1274,7 +1288,7 @@ class ProcessingService(object):
                     {
                         "material_id": entry["material_id"],
                         "name": page.get("name") or entry.get("name"),
-                        "page_no": int(page.get("page_no") or page_no),
+                        "page_no": page_no,
                         "text": text,
                         "preview_url": page.get("preview_url") or "",
                         "source_version": page.get("source_version")
