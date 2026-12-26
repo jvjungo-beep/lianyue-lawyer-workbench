@@ -3,6 +3,34 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { InternalReportView } from './components/InternalReportView';
+import { ContractReviewEdit } from './components/ContractReviewEdit';
+
+test('审查全文和补审共用编辑目标，保留替换前后及纯删除原句', () => {
+  const review = { originalFileName: '合成合同.docx' } as import('@litigation/shared').ContractReviewRecord;
+  const edits = [
+    { action: 'delete', finding_id: 'F1', block_id: 'body/1', target_quote: '删除模板残留。' },
+    { action: 'replace', finding_id: 'F2', block_id: 'body/2', target_quote: '替换前。', revised: '替换后。' },
+    { action: 'append', finding_id: 'F3', revised: '新增一项。' }
+  ];
+  const data = {
+    edits,
+    findings: [
+      { id: 'F1', quote: '主证据与目标不同。', evidence: [
+        { role: 'primary', block_id: 'body/1', quote: '主证据与目标不同。' },
+        { role: 'related', block_id: 'body/3', quote: '已定位关联条款。' }
+      ], related_quotes: [{ block_id: 'body/3', quote: '旧字段避免重复。' }] },
+      { id: 'F2', related_quotes: [{ block_id: 'body/4', quote: '旧版关联条款。' }] }
+    ]
+  };
+  const html = renderToStaticMarkup(React.createElement(InternalReportView, { review, data, onClose: () => {} }));
+  const preview = edits.map(edit => renderToStaticMarkup(React.createElement(ContractReviewEdit, { edit }))).join('');
+  for (const text of ['拟删除条款', '待删除原文', '删除模板残留。', '待替换原文', '替换前。', '替换后。', '新增一项。']) {
+    assert.ok(html.includes(text) && preview.includes(text), text);
+  }
+  assert.match(html, /关联证据（body\/3）「已定位关联条款。」/);
+  assert.match(html, /关联证据（body\/4）「旧版关联条款。」/);
+  assert.doesNotMatch(html, /旧字段避免重复/);
+});
 
 test('InternalReportView 渲染人类可读内部报告：合同地图、发现、拟修订条款、复核与追问', () => {
   const data: Record<string, unknown> = {

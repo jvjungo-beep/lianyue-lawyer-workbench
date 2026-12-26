@@ -407,6 +407,7 @@ class LlmReviewTests(unittest.TestCase):
         self.assertIn('乙方应于设备验收合格后3个工作日内一次性支付全部价款人民币12,000元。', clean_text)
         self.assertIn('删除条款', rw.render_markdown(data))
         self.assertIn('删除目标', rw.render_markdown(data))
+        self.assertIn('替换/删除 2 处、新增 1 处', rw.render_markdown(data))
 
     def test_role_generic_must_ask_stance_and_not_edit(self):
         draft = self.base_draft()
@@ -536,6 +537,12 @@ class LlmReviewTests(unittest.TestCase):
         # related evidence is stored for report/cross-clause traceability only; only replace target enters plan.
         related = [ev for ev in result['findings'][1]['evidence'] if ev['role'] == 'related']
         self.assertEqual(len(related), 1)
+        self.assertIn('G-06a', [gate['id'] for gate in result['gate_profile']['active_gates']])
+        without_related = self.base_draft()
+        for finding in without_related['findings']:
+            finding['related_quotes'] = []
+        profile = self.compile_ok(without_related)['gate_profile']
+        self.assertNotIn('G-06a', [gate['id'] for gate in profile['active_gates']])
         plan = lr.build_revision_plan(str(self.source), result)
         f2 = next(e for e in plan['entries'] if e['risk_id'] == 'F2')
         self.assertEqual(len(f2['edits']), 1)

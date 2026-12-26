@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ContractReviewRecord } from '@litigation/shared';
+import { ContractReviewEdit, reviewActionLabel } from './ContractReviewEdit';
 
 interface InternalReportViewProps {
   review: ContractReviewRecord;
@@ -37,6 +38,11 @@ function txt(value: unknown): string {
   return JSON.stringify(value);
 }
 function txtList(value: unknown): string[] { return arr(value).map(txt).filter(Boolean); }
+
+function relatedEvidence(finding: Record<string, unknown>) {
+  const related = arr(finding.evidence).map(rec).filter(item => item.role === 'related');
+  return related.length ? related : arr(finding.related_quotes).map(rec);
+}
 
 const Section: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
   <section className="rounded-lg border border-slate-200 bg-white px-4 py-3">
@@ -141,10 +147,12 @@ export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, 
                   <span className="font-medium text-slate-900">{txt(f.id)} · {txt(f.title)}</span>
                 </div>
                 <div className="mt-1 text-[11px] text-slate-500">
-                  分类：{txt(f.category)}｜模块：{txt(f.module)}｜问题性质：{ISSUE_LABEL[txt(f.issue_nature)] || txt(f.issue_nature)}｜意见类型：{OPINION_LABEL[txt(f.opinion_type)] || txt(f.opinion_type)}｜行动：{txt(f.action)}｜比对视角：{txtList(f.lenses).join('、') || '未标注'}
+                  分类：{txt(f.category)}｜模块：{txt(f.module)}｜问题性质：{ISSUE_LABEL[txt(f.issue_nature)] || txt(f.issue_nature)}｜意见类型：{OPINION_LABEL[txt(f.opinion_type)] || txt(f.opinion_type)}｜行动：{reviewActionLabel(txt(f.action))}｜比对视角：{txtList(f.lenses).join('、') || '未标注'}
                 </div>
                 {txt(f.quote) && <div className="mt-1 rounded border border-slate-200 bg-white px-2 py-1">主证据（{txtList(f.block_ids).join('、')}）：「{txt(f.quote)}」</div>}
-                {arr(f.related_quotes).length > 0 && <div className="mt-1 text-[11px] text-slate-500">关联证据：{arr(f.related_quotes).map((x, j) => <div key={j}>「{txt(rec(x).quote)}」</div>)}</div>}
+                {relatedEvidence(f).map((item, j) => (
+                  <div key={j} className="mt-1 text-[11px] text-slate-600">关联证据（{txt(item.block_id) || '未标注'}）「{txt(item.quote)}」</div>
+                ))}
                 <div className="mt-1"><b>问题分析：</b>{txt(f.analysis)}</div>
                 <div><b>按现有约定的后果：</b>{txt(f.agreed_consequence)}</div>
                 <div><b>法定/其他法律后果分析（待核验）：</b>{txt(f.statutory_analysis)}</div>
@@ -162,13 +170,7 @@ export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, 
 
           <Section title="三、拟写入合同修订版的条款文本（仅此部分条款文本进入 DOCX，不含分析/分级/方案）">
             {edits.length === 0 && <div className="text-slate-500">本次模型未提出可执行修订（可能仅提示、需补充事实或认为无需修改）；这是有效审查结论，不是审查失败。</div>}
-            {edits.map((e, i) => (
-              <div key={i} className="rounded-md border border-slate-200 bg-white px-3 py-2">
-                <div className="text-[11px] text-slate-500">{txt(e.action)} · finding {txt(e.finding_id)} · block {txt(e.block_id) || '（追加）'}</div>
-                <div className="mt-1 whitespace-pre-wrap font-medium text-slate-800">{txt(e.revised)}</div>
-                {txt(e.reason) && <div className="mt-1 text-[11px] text-slate-500">修订理由（内部）：{txt(e.reason)}</div>}
-              </div>
-            ))}
+            {edits.map((edit, i) => <ContractReviewEdit key={i} edit={edit} />)}
           </Section>
 
           <Section title="四、自我复核（三种换位）、追问、假设与未审事项（内部报告）">

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import type { ContractReviewRecord } from '@litigation/shared';
 import { api } from '../api';
-import type { ContractReviewSupplementPreview } from '../api/contractReview';
+import type { ContractReviewSupplementAnswer, ContractReviewSupplementPreview } from '../api/contractReview';
+import { ContractReviewEdit } from './ContractReviewEdit';
 
 interface SupplementReviewModalProps {
   review: ContractReviewRecord;
@@ -21,7 +22,7 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
   const [loadingData, setLoadingData] = useState(true);
   const [dataError, setDataError] = useState('');
   const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [preview, setPreview] = useState<ContractReviewSupplementPreview | null>(null);
+  const [preview, setPreview] = useState<(ContractReviewSupplementPreview & { submitted: ContractReviewSupplementAnswer[] }) | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState('');
@@ -49,7 +50,7 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
     setBusy(true);
     try {
       const res = await api.previewSupplement(review.id, payload);
-      setPreview(res);
+      setPreview({ ...res, submitted: payload });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -88,6 +89,11 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
         </div>
 
         <div className="space-y-3 px-5 py-4 text-xs leading-6 text-slate-700">
+          {review.tempProjectStatus === 'converted' && (
+            <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
+              本项目已转正。新审查记录将关联同一案件，新增文件仅保存在本机，不会自动写入案卷或更改原交付清单。
+            </div>
+          )}
           {loadingData && <div className="text-slate-500">正在读取原审查的 questions…</div>}
           {dataError && <div className="rounded border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800">读取补参数问题失败：{dataError}</div>}
           {!loadingData && !dataError && questions.length === 0 && (
@@ -108,7 +114,11 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
                     <div className="text-[11px] text-slate-500">为何重要：{txt(q.why_it_matters)}</div>
                     <textarea
                       value={value}
-                      onChange={(event) => setAnswers((current) => ({ ...current, [qid]: event.target.value }))}
+                      disabled={busy || confirming}
+                      onChange={(event) => {
+                        const answer = event.target.value;
+                        setAnswers((current) => ({ ...current, [qid]: answer }));
+                      }}
                       placeholder="填写已确认的事实/参数（例如：验收标准为到货后 3 日内按型号规格验收）"
                       rows={2}
                       className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 focus:border-slate-400 focus:outline-none"
@@ -128,19 +138,26 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
           {preview && (
             <div className="space-y-2">
               <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-[11px] leading-5 text-indigo-900">
-                补参数重审预览（未确认）：{outcomeText} · 替换 {preview.applied} 处 / 新增 {preview.appended} 处 · 未执行 {arr(preview.skipped).length} 项 · 发现 {previewFindings.length} 条 · 已确认参数 {preview.questionsAnswered} 项。
-                <div className="mt-1">确认后会新登记一条 succeeded 审查记录（引用同一临时项目与原合同），原记录/原报告保留不动。</div>
+                补参数重审预览（未确认） · {outcomeText} · 替换/删除 {preview.applied} 处 / 新增 {preview.appended} 处 · 未执行 {arr(preview.skipped).length} 项 · 发现 {previewFindings.length} 条 · 已确认参数 {preview.questionsAnswered} 项。
+                <div className="mt-1">确认后将登记一条新审查记录，保留原记录和原报告。修改答案后需重新生成预览。</div>
+              </div>
+              <div className="rounded-md border border-slate-200 px-3 py-2">
+                <div className="font-medium text-slate-800">本次重审使用的答案</div>
+                {preview.submitted.map(item => {
+                  const question = questions.find(q => q.id === item.question_id);
+                  return (
+                    <div key={item.question_id} className="mt-1">
+                      <div className="text-slate-500">{item.question_id} · {txt(question?.ask || question?.issue)}</div>
+                      <div className="whitespace-pre-wrap break-words">{item.answer}</div>
+                    </div>
+                  );
+                })}
               </div>
               {previewFindings.length === 0 && <div className="text-slate-500">补参数重审后模型仍没有提出需列示的发现；确认与否由你决定。</div>}
               {previewEdits.length > 0 && (
                 <div className="rounded-md border border-slate-200 bg-white px-3 py-2">
                   <div className="mb-1 font-medium text-slate-800">拟写入合同修订版的条款预览（仅此部分进入 DOCX）</div>
-                  {previewEdits.map((edit, i) => (
-                    <div key={i} className="border-t border-slate-100 py-1 first:border-t-0">
-                      <div className="text-[11px] text-slate-500">{txt(edit.action)} · finding {txt(edit.finding_id)} · block {txt(edit.block_id) || '（追加）'}</div>
-                      <div className="whitespace-pre-wrap text-slate-800">{txt(edit.revised)}</div>
-                    </div>
-                  ))}
+                  {previewEdits.map((edit, i) => <ContractReviewEdit key={i} edit={edit} />)}
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-2">

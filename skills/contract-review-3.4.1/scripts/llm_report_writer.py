@@ -145,7 +145,7 @@ def report_lines(result):
             lines.append(f"- C 底线/替代缓释：{options.get('bottom_line', '')}")
     lines.append(f'## 五、拟写入合同修订版的条款文本（{len(edits)} 项可执行编辑；仅此部分条款文本进入 DOCX，分析/理由/方案不进入）')
     if not edits:
-        lines.append('模型未提出可自动写回的文字替换或新增条款；这不等于审查失败。如为 advice_only/no_change，请结合第四部分意见、A/B/C 方案与第六部分追问处理。')
+        lines.append('模型未提出可自动写回的替换、删除或新增条款。如为 advice_only/no_change，请结合第四部分意见、A/B/C 方案与第六部分追问处理。')
     for index, edit in enumerate(edits, 1):
         fid = edit.get('finding_id', '')
         if edit.get('action') == 'replace':
@@ -189,7 +189,8 @@ def report_lines(result):
     clean = emitted.get('clean') if isinstance(emitted, dict) else None
     if red and clean:
         compat = red.get('compatibility') or {}
-        lines += [f"- 修订版：替换 {red.get('applied', 0)} 处、新增 {red.get('appended', 0)} 处；自动写回失败/跳过 {len(red.get('skipped') or [])} 项；回读最终可见文本校验={red.get('readback_verified')}",
+        range_label = '替换/删除' if any(e.get('action') == 'delete' for e in edits) else '替换'
+        lines += [f"- 修订版：{range_label} {red.get('applied', 0)} 处、新增 {red.get('appended', 0)} 处；自动写回失败/跳过 {len(red.get('skipped') or [])} 项；回读最终可见文本校验={red.get('readback_verified')}",
                   f"- 修订版审阅结构：插入修订 {compat.get('insertions', 0)} 处、删除修订 {compat.get('deletions', 0)} 处、批注 {compat.get('comments', 0)} 条；WPS/Word 桌面实测={compat.get('desktop_verified', False)}",
                   f"- 清洁版（接受全部修订并去除批注）：回读校验={clean.get('readback_verified')}；插入修订 {((clean.get('compatibility') or {}).get('insertions', 0))}、删除修订 {((clean.get('compatibility') or {}).get('deletions', 0))}、批注 {((clean.get('compatibility') or {}).get('comments', 0))}"]
         for item in red.get('skipped') or []:

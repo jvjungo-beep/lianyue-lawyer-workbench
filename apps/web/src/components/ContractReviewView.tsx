@@ -26,6 +26,7 @@ import { ApiError } from '../api/client';
 import { contractReviewFileError } from '../contractReviewEntry';
 import type { ContractReviewReportPartMeta, ContractReviewReportPartView } from '../api/contractReview';
 import { InternalReportView } from './InternalReportView';
+import { reviewActionLabel } from './ContractReviewEdit';
 import { SupplementReviewModal } from './SupplementReviewModal';
 
 const RISK_BADGE: Record<string, string> = {
@@ -496,7 +497,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">写回模式</label>
                   <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs leading-5 text-slate-600">
-                    full-fix（唯一可提交模式）：模型对确有必要且可验证的修改提出替换/新增；仅提示、追问或无需修改也是合法审查结论，不强迫制造修订。partial 仅保留历史记录回读。
+                    full-fix（唯一可提交模式）支持替换、删除和新增条款。仅提示、追问或无需修改也是有效审查结论。partial 仅保留历史记录回读。
                   </div>
                 </div>
               </div>
@@ -714,7 +715,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                                   {selected.reviewEngine === 'llm' && risk.issueNature && <span className="text-[10px] text-slate-500">{ISSUE_NATURE_LABEL[risk.issueNature] || risk.issueNature}{risk.opinionType ? ` · ${OPINION_LABEL[risk.opinionType] || risk.opinionType}` : ''}</span>}
                                   {selected.reviewEngine === 'llm' && risk.action && (
                                     <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-500 ring-1 ring-slate-200">
-                                      {risk.action === 'replace' ? '拟替换条款' : risk.action === 'append' ? '拟新增条款' : risk.action === 'advice_only' ? '仅提示/待确认' : risk.action === 'no_change' ? '无需修改' : risk.action}
+                                      {reviewActionLabel(risk.action)}
                                     </span>
                                   )}
                                   {risk.clause?.length ? <span className="text-[10px] text-slate-400">{risk.clause.join('、')}</span> : null}
@@ -834,7 +835,9 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           onConfirmed={async (confirmed) => {
             setSupplementTarget(null);
             setFullReportData(null);
-            notify('补参数重审已确认并写回：已登记新审查记录');
+            notify(confirmed.caseId
+              ? '补审记录已关联案件。转正后新增的补审文件仅保存在本机，原交付清单不变。'
+              : '补参数重审已确认，已登记新审查记录');
             await loadReviews(confirmed.id);
           }}
         />

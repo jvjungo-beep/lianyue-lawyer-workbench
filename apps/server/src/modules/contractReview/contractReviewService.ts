@@ -620,7 +620,7 @@ export async function submitContractReview(input: SubmitContractReviewInput): Pr
     const record = mapReviewRow(row);
     if (engine === 'llm') {
       input.onProgress?.(redlinePath
-        ? `模型主审完成：已按通过工具校验的修订建议写回 ${applied} 处替换、${appended} 处新增，修订版与清洁版回读通过`
+        ? `模型主审完成，已按通过工具校验的修订建议写回 ${applied} 处替换/删除、${appended} 处新增，修订版与清洁版回读通过`
         : '模型主审完成：模型未提出可执行修订（仅意见/追问/无需修改），已生成审查底稿，不伪造修订文件');
     } else {
       input.onProgress?.(`规则筛查完成：已应用 ${applied} 处、追加 ${appended} 处（旧规则路径仅辅助/兼容）`);

@@ -964,7 +964,7 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
     has_append = any(e.get('action') == 'append' for e in edits)
     has_delete = any(e.get('action') == 'delete' for e in edits)
     has_executable_edit = bool(edits) or any(f.get('action') in EDIT_ACTIONS for f in findings)
-    has_related_quotes = any((f.get('related_quotes') or []) for f in findings)
+    has_related_quotes = any(ev['role'] == 'related' for f in findings for ev in f['evidence'])
     outputs_ctx = {
         'priorities': priorities,
         'has_related_quotes': has_related_quotes,
