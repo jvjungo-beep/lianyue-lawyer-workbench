@@ -6,6 +6,10 @@
 
 ---
 
+## v0.169（2026-12-26）— 模块 7 民间借贷离线试填与 SPEC v0.2 评审稿
+
+新增虚拟 Word 下载、缺项冲突校验、第三轮分段计息样张、执行要素和记录设计。1276 项测试及模块 7 回归通过。 工作台仅开放第二轮固定虚拟案情试填。推送须用户手动确认。见[交接](docs/handover/HANDOVER_v0.169.md)。
+
 ## v0.168（2026-12-26）— 模块 7 完整诉请总述、第二轮虚拟填表与开发计划复核
 
 两笔放款、部分还本和连带责任保证，核对诉请与事实。仅文档与测试样张。见[第二轮记录](docs/acceptance/2026-12-26/module7-element-complaint-virtual-test/ROUND2.md)、[并行计划](docs/architecture/MODULE7_PLAN_REVIEW_2026-12-26.md)和[交接](docs/handover/HANDOVER_v0.168.md)。
