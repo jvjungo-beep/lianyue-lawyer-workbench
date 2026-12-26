@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { RetainerGenerateRequest, RetainerGenerateResult, RetainerPartyFact, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
+import type { RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerPartyFact, RetainerTemplateGenerationRecord, RetainerTemplateSnapshot } from '@litigation/shared';
 import { getCaseRow } from './db.js';
-import { collectRetainerSelectionIssues } from './retainerValidation.js';
+import { collectRetainerFactIssues, collectRetainerSelectionIssues } from './retainerValidation.js';
 import { normalizeRetainerParties, registerGeneratedDocs, resolveCaseNo, resolveRetainerLawyers, type RetainerGenerationRequest, RetainerInputError, sanitizedPythonEnv, type GenerateJsonResult } from './retainerService.js';
 import { writeTemplateGenerationRecord } from './templateRegistry.js';
 
@@ -55,6 +55,33 @@ export function getRetainer342TemplateCatalog() {
     ])),
     procedural: MANIFEST.procedural.map(({ id, fileName, category, role }) => ({ id, fileName, category, role }))
   };
+}
+
+/** 在选择字段形状校验通过后，预检和出件按同一目录决定可选文书。 */
+export function selectRetainer342Templates(request: Pick<RetainerGenerateRequest, 'caseType' | 'partyType' | 'documentKinds' | 'proceduralTemplateIds'>) {
+  const { caseType, partyType, documentKinds } = request;
+  const group = caseType === 'legal_counsel' ? '常年法律顾问' : caseType === 'criminal' ? '刑事' : partyType === 'organization' ? '公司委托' : '个人委托';
+  const groupEntries = MANIFEST.groups[group];
+  if (!groupEntries) throw new RetainerInputError('3.4.2 模板组不存在：' + group);
+  const issues: RetainerFieldIssue[] = [];
+  const requested = documentKinds && new Set<string>(documentKinds);
+  const selectedCore = requested ? groupEntries.filter((entry) => requested.has(entry.kind)) : groupEntries;
+  const unknown = documentKinds?.filter((kind) => !groupEntries.some((entry) => entry.kind === kind));
+  if (unknown?.length) {
+    issues.push({ field: 'documentKinds', label: '文书种类', message: '当前模板组不支持的文书种类：' + unknown.join('、') });
+  }
+  const proceduralIds = [...new Set((request.proceduralTemplateIds ?? []).map((id) => id.trim()))];
+  const proceduralEntries: ProceduralEntry[] = [];
+  if (proceduralIds.length && caseType !== 'civil') {
+    issues.push({ field: 'proceduralTemplateIds', label: '程序性文书模板', message: '程序性文书模板仅适用于民事委托' });
+  } else {
+    for (const id of proceduralIds) {
+      const entry = MANIFEST.procedural.find((item) => item.id === id);
+      if (entry) proceduralEntries.push(entry);
+      else issues.push({ field: 'proceduralTemplateIds', label: '程序性文书模板', message: '未知程序性文书模板：' + id });
+    }
+  }
+  return { issues, group, selectedCore, proceduralIds, proceduralEntries };
 }
 
 function text(value: unknown): string {
@@ -167,8 +194,9 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
   if (!row) throw new RetainerInputError('案件不存在');
   if (!fs.existsSync(SCRIPT)) throw new Error('3.4.2 委托文书生成器缺失（vendor/litigation-retainer-generator/generate_342.py）');
   const caseType = request.caseType;
-  const selectionIssues = collectRetainerSelectionIssues(request.contentVersion === undefined ? { ...request, contentVersion: '342' } : request);
-  if (selectionIssues.length) throw new RetainerInputError(selectionIssues[0].message, { fieldPaths: selectionIssues });
+  const input = request.contentVersion === undefined ? { ...request, contentVersion: '342' as const } : request;
+  const issues = [...collectRetainerSelectionIssues(input), ...collectRetainerFactIssues(input)];
+  if (issues.length) throw new RetainerInputError(issues[0].message, { fieldPaths: issues });
   if (request.contentVersion === 'legacy') throw new RetainerInputError('342 生成入口不支持旧模板版本');
   const rawLawyerIds = request.lawyerIds.map((id) => id.trim());
   const lawyers = resolveRetainerLawyers(request);
@@ -230,24 +258,9 @@ export async function generateRetainer342Documents(request: RetainerGenerationRe
   const withoutFee = letterOnly && !hasFee;
   const feeType = normalizeFeeType(withoutFee ? 'fixed' : request.feeType, caseType);
   const feeDesc = withoutFee ? '' : feeDescForRequest(request, feeType, caseType);
-  const group = caseType === 'legal_counsel' ? '常年法律顾问' : caseType === 'criminal' ? '刑事' : partyType === 'organization' ? '公司委托' : '个人委托';
-  const groupEntries = MANIFEST.groups[group];
-  if (!groupEntries) throw new RetainerInputError('3.4.2 模板组不存在：' + group);
-  const allowedKinds = new Set(groupEntries.map((entry) => entry.kind));
-  let selectedCore = groupEntries;
-  if (request.documentKinds !== undefined) {
-    if (!Array.isArray(request.documentKinds) || !request.documentKinds.length) throw new RetainerInputError('请指定当前分支支持的文书种类');
-    const requestedKinds = request.documentKinds.map((kind) => String(kind));
-    const unknownKinds = requestedKinds.filter((kind) => !allowedKinds.has(kind));
-    if (unknownKinds.length) throw new RetainerInputError(`当前模板组不支持的文书种类：${unknownKinds.join('、')}`);
-    selectedCore = groupEntries.filter((entry) => requestedKinds.includes(entry.kind));
-  }
-  const proceduralIds = Array.from(new Set((request.proceduralTemplateIds ?? []).map((id) => id.trim())));
-  if (proceduralIds.length && caseType !== 'civil') throw new RetainerInputError('程序性文书模板仅适用于民事委托');
-  const procMap = new Map(MANIFEST.procedural.map((entry) => [entry.id, entry]));
-  for (const id of proceduralIds) if (!procMap.has(id)) throw new RetainerInputError('未知程序性文书模板：' + id);
-  const proceduralEntries = proceduralIds.map((id) => procMap.get(id)!).filter(Boolean);
-  if (!selectedCore.length && !proceduralEntries.length) throw new RetainerInputError('请至少选择一份文书');
+  const selection = selectRetainer342Templates({ ...request, partyType });
+  if (selection.issues.length) throw new RetainerInputError(selection.issues[0].message, { fieldPaths: selection.issues });
+  const { group, selectedCore, proceduralIds, proceduralEntries } = selection;
   const targetDirInput = text(request.targetDir);
   if (targetDirInput && !path.isAbsolute(targetDirInput)) throw new RetainerInputError('保存位置必须是绝对目录路径，不能按服务进程目录解析相对路径');
   const target = resolveTargetDirectory(row.rootPath, targetDirInput);

@@ -11,7 +11,7 @@ import { caseEvents } from './caseManager.js';
 import { listLawyers, resolveLawyersByIds } from './lawyerService.js';
 import { atomicPublishImmutableFile, normalizeSyncPathNFC } from './nutstoreGuard.js';
 import { getRetainerTemplateRegistryVersion, selectRetainerTemplates, writeTemplateGenerationRecord } from './templateRegistry.js';
-import { collectRetainerFieldIssues } from './retainerValidation.js';
+import { collectRetainerFieldIssues, retainerCaseNoIssue } from './retainerValidation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GENERATE_SCRIPT = path.join(__dirname, '..', 'vendor', 'litigation-retainer-generator', 'generate.py');
@@ -221,22 +221,19 @@ export function normalizeRetainerParties(input: unknown, caseType: string): Reta
   });
 }
 
-function assertCaseNoText(text: string): string {
-  if (text.length > 80 || /[\r\n\0]/.test(text)) throw new RetainerInputError('案件案号包含无效内容或超长');
-  if (!/[0-9]/.test(text)) throw new RetainerInputError('案件案号必须包含数字，如（2026）粤0305民初1234号；不得编造');
-  return text;
-}
-
 /**
  * 案号只来自输入或案件资料（R-10）：显式输入非法直接报错；
  * 案件资料里的历史值不可用（空/占位/明显不是案号）时按缺失处理，文书内留空占位。
  */
 export function resolveCaseNo(explicit: unknown, profileCaseNumber: unknown): string {
   const provided = optionalText(explicit);
-  if (provided) return assertCaseNoText(provided);
+  if (provided) {
+    const error = retainerCaseNoIssue(provided);
+    if (error) throw new RetainerInputError(error.message, { fieldPaths: [error] });
+    return provided;
+  }
   const fallback = optionalText(profileCaseNumber);
-  if (!fallback || fallback.includes('______') || ['待填', '待补充', '待核实', '无'].includes(fallback)) return '';
-  if (fallback.length > 80 || /[\r\n\0]/.test(fallback) || !/[0-9]/.test(fallback)) return '';
+  if (fallback.includes('______') || retainerCaseNoIssue(fallback)) return '';
   return fallback;
 }
 
@@ -445,19 +442,8 @@ export async function generateRetainerDocuments(request: RetainerGenerationReque
     if (cause === '案由' || cause === '民事案件') throw new RetainerInputError('民事案由必须填写真实案由，不能使用占位文字');
   } else if (request.caseType === 'criminal') {
     defendant = requiredText(request.defendant, '犯罪嫌疑人/被告人');
-    // 防止把委托人默认照搬成被告人造假；本人委托是真实常见场景，凭明确的“本人”关系放行。
-    const relationship = optionalText(request.clientRelationship);
-    if (relationship === '本人' && defendant !== plaintiff) {
-      throw new RetainerInputError('本人委托要求委托人与犯罪嫌疑人/被告人为同一人');
-    }
-    if (defendant === plaintiff && relationship !== '本人') {
-      throw new RetainerInputError('刑事犯罪嫌疑人/被告人不能默认等同于委托人，请依据事实分别填写；如确为本人委托，请将「与被告人关系」明确填写为“本人”');
-    }
+    // 罪名与本人关系已在两版共用的事实校验中核对。
     crime = requiredText(request.crime, '涉嫌罪名');
-    const crimeWithoutSuffix = crime.endsWith('罪') ? crime.slice(0, -1) : crime;
-    if (!crimeWithoutSuffix || ['案件', '罪名', '涉嫌罪名', '刑事', '刑事案件', '涉嫌'].includes(crimeWithoutSuffix)) {
-      throw new RetainerInputError('涉嫌罪名必须填写具体真实罪名，不能生成“案件罪”等虚假事实');
-    }
   }
 
   const counselStartDate = optionalText(request.counselStartDate);

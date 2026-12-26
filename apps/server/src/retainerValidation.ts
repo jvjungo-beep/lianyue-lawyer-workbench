@@ -126,23 +126,47 @@ export function collectRetainerSelectionIssues(request: Partial<RetainerGenerate
   return issues;
 }
 
+export function retainerCaseNoIssue(caseNo: string): RetainerFieldIssue | undefined {
+  if (!caseNo) return;
+  if (caseNo.length > 80 || /[\r\n\0]/.test(caseNo)) return issue('caseNo', '案号', '案件案号包含无效内容或超长');
+  if (!/[0-9]/.test(normalizeCaseNumber(caseNo))) return issue('caseNo', '案号', '案件案号必须包含数字，如（2026）粤0305民初1234号；不得编造');
+  const parsed = parseCaseNumber(caseNo);
+  if (!parsed.year || !parsed.courtCode || !parsed.caseType || !parsed.serial) {
+    return issue('caseNo', '案号', '案件案号格式无法识别，请按“（年份）法院代字＋案件类型＋流水号”填写，如（2026）粤0305民初1234号；不得编造');
+  }
+}
+
+/** 仅核对实际写入的事实。342 刑事模板沿用 cause 优先、crime 兼容的取值方式。 */
+export function collectRetainerFactIssues(request: Partial<RetainerGenerateRequest>): RetainerFieldIssue[] {
+  const issues: RetainerFieldIssue[] = [];
+  if (request.caseType === 'legal_counsel') return issues;
+  const caseNoIssue = retainerCaseNoIssue(text(request.caseNo));
+  if (caseNoIssue) issues.push(caseNoIssue);
+  if (request.caseType !== 'criminal') return issues;
+  const plaintiff = text(request.plaintiff);
+  const defendant = text(request.defendant);
+  const relationship = text(request.clientRelationship);
+  if (relationship === '本人' && defendant !== plaintiff) {
+    issues.push(issue('clientRelationship', '与被告人关系', '本人委托要求委托人与犯罪嫌疑人/被告人为同一人'));
+  }
+  if (defendant && defendant === plaintiff && relationship !== '本人') {
+    issues.push(issue('clientRelationship', '与被告人关系', '刑事犯罪嫌疑人/被告人不能默认等同于委托人，请依据事实分别填写；如确为本人委托，请将「与被告人关系」明确填写为“本人”'));
+  }
+  const crime = text(request.contentVersion === '342' ? request.cause || request.crime : request.crime);
+  const crimeWithoutSuffix = crime.endsWith('罪') ? crime.slice(0, -1) : crime;
+  if (isPlaceholder(crimeWithoutSuffix) || ['案件', '罪名', '涉嫌罪名', '刑事', '刑事案件', '涉嫌'].includes(crimeWithoutSuffix)) {
+    issues.push(issue('crime', '涉嫌罪名', '涉嫌罪名必须填写具体真实罪名，不能生成“案件罪”等虚假事实'));
+  }
+  return issues;
+}
+
 /** 生成前收集多个缺项和格式问题，真正生成时保留各版本的适用规则。 */
 export function collectRetainerFieldIssues(input: Partial<RetainerGenerateRequest>): RetainerFieldValidationResult {
   const request = input || {};
   const issues = collectRetainerSelectionIssues(request);
   const add = (item: RetainerFieldIssue) => { issues.push(item); };
   const caseType = request.caseType;
-  const caseNo = text(request.caseNo);
-  if (caseNo) {
-    if (caseNo.length > 80 || /[\r\n\0]/.test(caseNo)) add(issue('caseNo', '案号', '案件案号包含无效内容或超长'));
-    else if (!/[0-9]/.test(normalizeCaseNumber(caseNo))) add(issue('caseNo', '案号', '案件案号必须包含数字，如（2026）粤0305民初1234号；不得编造'));
-    else {
-      const parsedCaseNo = parseCaseNumber(caseNo);
-      if (!parsedCaseNo.year || !parsedCaseNo.courtCode || !parsedCaseNo.caseType || !parsedCaseNo.serial) {
-        add(issue('caseNo', '案号', '案件案号格式无法识别，请按“（年份）法院代字＋案件类型＋流水号”填写，如（2026）粤0305民初1234号；不得编造'));
-      }
-    }
-  }
+  issues.push(...collectRetainerFactIssues(request));
   const parties = Array.isArray(request.parties) ? request.parties : [];
   validateParties(request.parties, caseType || '', add);
   const plaintiff = text(request.plaintiff);
@@ -182,18 +206,6 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
   } else if (caseType === 'criminal') {
     const defendant = text(request.defendant);
     if (isPlaceholder(defendant)) add(issue('defendant', '犯罪嫌疑人/被告人', '犯罪嫌疑人/被告人的姓名不能为空或使用占位内容，必须依据真实案件事实填写'));
-    const relationship = text(request.clientRelationship);
-    if (relationship === '本人' && defendant !== plaintiff) {
-      add(issue('clientRelationship', '与被告人关系', '本人委托要求委托人与犯罪嫌疑人/被告人为同一人'));
-    }
-    if (defendant === plaintiff && relationship !== '本人' && defendant) {
-      add(issue('clientRelationship', '与被告人关系', '刑事犯罪嫌疑人/被告人不能默认等同于委托人，请依据事实分别填写；如确为本人委托，请将「与被告人关系」明确填写为“本人”'));
-    }
-    const crime = text(request.crime);
-    const crimeWithoutSuffix = crime.endsWith('罪') ? crime.slice(0, -1) : crime;
-    if (!crimeWithoutSuffix || ['案件', '罪名', '涉嫌罪名', '刑事', '刑事案件', '涉嫌'].includes(crimeWithoutSuffix)) {
-      add(issue('crime', '涉嫌罪名', '涉嫌罪名必须填写具体真实罪名，不能生成“案件罪”等虚假事实'));
-    }
     if (isPlaceholder(text(request.stage))) add(issue('stage', '代理阶段', '代理阶段不能为空或使用占位内容，必须依据真实案件事实填写'));
     if (!hasFee) add(issue('feeAmount', '律师费', '固定律师费金额不能为空'));
   } else if (caseType === 'legal_counsel') {
@@ -207,12 +219,14 @@ export function collectRetainerFieldIssues(input: Partial<RetainerGenerateReques
     }
     if (!hasFee) add(issue('feeAmount', '律师费', '固定律师费金额不能为空'));
   }
-  if (letterOnly && !hasFee && !court.replace(/[：:]+$/, '').trim()) {
+  if (letterOnly && (request.contentVersion === '342' || !hasFee) && !court.replace(/[：:]+$/, '').trim()) {
     add(issue('court', '办案机关', '请填写办案机关全称，用于律师事务所函抬头'));
   }
 
   // 费用口径校验：复用共享 resolveFilingFee，保证与生成端同一套金额/比例规则。
-  if (caseType && hasFee && !(letterOnly && !hasFee)) {
+  // 342 民事全风险由该版本独立处理，不能套用旧版两种模式的互斥校验。
+  const pureRisk342 = request.contentVersion === '342' && caseType === 'civil' && request.feeType === 'pure-risk';
+  if (caseType && hasFee && !pureRisk342) {
     const feeType = request.feeType || 'fixed';
     if (feeType !== 'fixed' && feeType !== 'semi-risk') {
       add(issue('feeType', '收费类型', '收费类型只能是 fixed 或 semi-risk'));

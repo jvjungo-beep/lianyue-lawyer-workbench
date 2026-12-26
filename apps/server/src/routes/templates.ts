@@ -1,9 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import type { RetainerGenerateRequest } from '@litigation/shared';
 import { getCaseRow } from '../db.js';
-import { getRetainerTemplateRegistryReport, listTemplateGenerationRecords } from '../templateRegistry.js';
+import { getRetainerTemplateRegistryReport, listTemplateGenerationRecords, selectRetainerTemplates } from '../templateRegistry.js';
 import { collectRetainerFieldIssues } from '../retainerValidation.js';
-import { getRetainer342TemplateCatalog } from '../retainer342Service.js';
+import { getRetainer342TemplateCatalog, selectRetainer342Templates } from '../retainer342Service.js';
 
 /**
  * 程序性材料模板治理路由（B0-模块 5）：
@@ -26,8 +26,27 @@ export function registerTemplateRoutes(app: FastifyInstance) {
   app.post<{ Params: { caseId: string }; Body: Partial<RetainerGenerateRequest> }>(
     '/api/cases/:caseId/retainer/validate',
     async (req, reply) => {
-      if (!getCaseRow(req.params.caseId)) return reply.code(404).send({ error: '案件不存在' });
-      return collectRetainerFieldIssues(req.body || {});
+      const row = getCaseRow(req.params.caseId);
+      if (!row) return reply.code(404).send({ error: '案件不存在' });
+      const input = req.body || {};
+      const { issues } = collectRetainerFieldIssues({ ...input, court: input.court ?? row.profile.court });
+      const { caseType, documentKinds, proceduralTemplateIds } = input;
+      const invalidSelection = issues.some(({ field }) =>
+        ['contentVersion', 'caseType', 'partyType', 'parties', 'documentKinds', 'proceduralTemplateIds'].includes(field));
+      if (caseType && !invalidSelection && (documentKinds || proceduralTemplateIds?.length)) {
+        const partyType = input.parties?.length
+          ? (input.parties.some((party) => party.partyType === 'organization') ? 'organization' : 'individual')
+          : input.partyType;
+        if (input.contentVersion === '342') {
+          issues.push(...selectRetainer342Templates({ caseType, partyType, documentKinds, proceduralTemplateIds }).issues);
+        } else {
+          const feeType = input.feeType === 'semi-risk' ? 'semi-risk' : 'fixed';
+          const available = selectRetainerTemplates({ caseType, partyType, feeType });
+          const unknown = documentKinds?.filter((kind) => !available.some((entry) => entry.kind === kind));
+          if (unknown?.length) issues.push({ field: 'documentKinds', label: '文书种类', message: '当前模板组不支持的文书种类：' + unknown.join('、') });
+        }
+      }
+      return { ok: issues.length === 0, issues };
     }
   );
 }

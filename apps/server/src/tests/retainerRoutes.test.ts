@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Fastify from 'fastify';
+import mammoth from 'mammoth';
 import { removeTempDir } from './helpers/winCompat.js';
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'retainer-routes-')));
@@ -13,6 +14,7 @@ const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js'
 const { closeDb, listDocuments } = await import('../db.js');
 const { createLawyer, listLawyers } = await import('../lawyerService.js');
 const { listTemplateGenerationRecords } = await import('../templateRegistry.js');
+const { resolveCaseNo } = await import('../retainerService.js');
 const { registerRetainerRoutes } = await import('../routes/retainer.js');
 const { registerTemplateRoutes } = await import('../routes/templates.js');
 
@@ -36,6 +38,7 @@ function fixture() {
   const records = () => listTemplateGenerationRecords(caseId, rootPath);
   const initialDocs = listDocuments(caseId).length;
   return {
+    rootPath,
     generate: (payload: object) => app.inject({ method: 'POST', url: url + 'generate', payload }),
     validate: (payload: object) => app.inject({ method: 'POST', url: url + 'validate', payload }),
     records,
@@ -116,4 +119,80 @@ test('按选中顺序核对预期姓名，名册改名或顺序错误不出件�
     assert.equal(result.statusCode, 200, result.body);
   }
   assert.equal(ctx.records().length, 2);
+});
+
+test('案号和刑事事实在预检、两版直接出件使用同一门槛，正确本人或非本人均放行', async () => {
+  const ctx = fixture();
+  const validNo = '（2026）粤0305民初1234号';
+  assert.equal(resolveCaseNo(undefined, '临时编号123'), '');
+  assert.equal(resolveCaseNo(undefined, validNo), validNo);
+  assert.throws(() => resolveCaseNo('临时编号123', validNo), /格式无法识别/);
+  const counsel = await ctx.validate({
+    contentVersion: '342', caseType: 'legal_counsel', caseNo: '常法不使用案号', lawyerIds: [lawyer.id],
+    plaintiff: '合成顾问', counselStartDate: '2026-01-01', counselEndDate: '2026-12-31', counselTerm: '一年', feeAmount: '1000'
+  });
+  assert.equal(counsel.json().ok, true, counsel.body);
+  const criminal = {
+    ...letter, caseType: 'criminal', cause: undefined, crime: '盗窃罪', stage: '侦查', clientRelationship: '姐弟',
+    documentKinds: ['meeting_letter'], feeType: 'fixed', feeAmount: '1000', feeDesc: '1000元', detention: '合成看守所'
+  };
+  for (const contentVersion of ['legacy', '342']) {
+    const inputs: Array<[object, string]> = [
+      [{ ...letter, caseNo: '临时编号123', proceduralTemplateIds: contentVersion === '342' ? ['A8'] : undefined }, 'caseNo'],
+      [{ ...criminal, crime: '案件' }, 'crime'],
+      [{ ...criminal, clientRelationship: '本人' }, 'clientRelationship'],
+      [{ ...criminal, defendant: criminal.plaintiff, clientRelationship: '' }, 'clientRelationship']
+    ];
+    if (contentVersion === '342') inputs.push([{ ...criminal, cause: '涉嫌罪名' }, 'crime']);
+    for (const [payload, field] of inputs) {
+      const input = { ...payload, contentVersion };
+      const check = await ctx.validate(input);
+      assert.equal(check.json().issues[0].field, field, check.body);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 400, result.body);
+      assert.equal(result.json().fieldPaths[0].field, field);
+    }
+  }
+  ctx.untouched();
+  for (const patch of [{}, { defendant: criminal.plaintiff, clientRelationship: '本人', cause: criminal.crime, crime: undefined }]) {
+    const input = { ...criminal, ...patch, contentVersion: '342' };
+    const check = await ctx.validate(input);
+    assert.equal(check.json().ok, true, check.body);
+    const result = await ctx.generate(input);
+    assert.equal(result.statusCode, 200, result.body);
+    const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, result.json().files[0].relPath) });
+    assert.match(doc.value, /盗窃罪/);
+  }
+  assert.equal(ctx.records().length, 2);
+});
+
+test('预检复用案内机关与各版本模板目录，显式空机关不回退，重复合法附加模板只出一件', async () => {
+  const ctx = fixture();
+  for (const contentVersion of ['legacy', '342']) {
+    const input = { ...letter, contentVersion, court: undefined };
+    const ok = await ctx.validate(input);
+    assert.equal(ok.json().ok, true, ok.body);
+    const blank = await ctx.validate({ ...input, court: '' });
+    assert.equal(blank.json().issues[0].field, 'court');
+    const otherGroup = await ctx.validate({ ...input, documentKinds: ['meeting_letter'], feeAmount: '1000' });
+    assert.equal(otherGroup.json().issues[0].field, 'documentKinds');
+    const mixed = await ctx.validate({
+      ...input, partyType: undefined, plaintiff: undefined, documentKinds: ['legal_rep_certificate'],
+      parties: [{ name: '合成人', partyType: 'individual' }, { name: '合成组织', partyType: 'organization' }], feeAmount: '1000'
+    });
+    assert.equal(mixed.json().ok, true, mixed.body);
+  }
+  const request = { ...letter, contentVersion: '342', court: undefined, caseNo: '（2026）粤0305民初1234号' };
+  const invalid = { ...request, proceduralTemplateIds: ['X999'] };
+  assert.equal((await ctx.validate(invalid)).json().issues[0].field, 'proceduralTemplateIds');
+  assert.equal((await ctx.generate(invalid)).statusCode, 400);
+  ctx.untouched();
+  const input = { ...request, proceduralTemplateIds: ['A8', 'A8'] };
+  assert.equal((await ctx.validate(input)).json().ok, true);
+  const result = await ctx.generate(input);
+  assert.equal(result.statusCode, 200, result.body);
+  assert.equal(result.json().files.length, 2);
+  const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, result.json().files[0].relPath) });
+  assert.ok(doc.value.includes(letter.court));
+  assert.deepEqual(ctx.records()[0].inputsSnapshot.proceduralTemplateIds, ['A8']);
 });
