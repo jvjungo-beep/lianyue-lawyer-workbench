@@ -25,7 +25,7 @@ export const rehearsalInputSchema = z.object({
 
 // 虚拟样例只有一套可用版本。升级任一部分须更改相应版本号，不用新版本替换旧记录。
 const versions: RehearsalRecord['versions'] = Object.freeze({
-  template: lendingTemplateFingerprint, schema: 'virtual-input-1', mapping: 'virtual-sources-1',
+  template: lendingTemplateFingerprint, schema: 'virtual-input-1', mapping: 'virtual-sources-2',
   rules: 'virtual-lending-5.1', renderer: 'virtual-word-5.1', dependencies: 'fflate-0.8.3',
 });
 type Store = ReturnType<typeof rehearsalStore>;

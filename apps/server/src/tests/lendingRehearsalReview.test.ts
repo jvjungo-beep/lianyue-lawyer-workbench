@@ -76,6 +76,34 @@ test('matched 逐项回读统一虚拟事实、模拟名册、请求、证据与
   }
 });
 
+test('日利率按日直接计算，适用报价以实际末个计息日为界，规则核验与放款核验分开', () => {
+  for (const basis of [360, 365] as const) {
+    const daily = row(review('matched', { unit: 'day', basis }), 'rules');
+    assert.match(daily.candidates[0].value, /按日直接计算/);
+    assert.doesNotMatch(daily.candidates[0].value, /天折算/);
+  }
+  for (const lprReset of [1, 15] as const) {
+    const rules = { unit: 'lpr', lpr: 'missing', lprReset, cutoff: lprReset === 1 ? '2026-04-01' : '2026-04-15' } as const;
+    const missing = review('matched', { ...rules, includeEnd: true });
+    assert.equal(missing.preview.calculation, null);
+    assert.equal(row(missing, 'rules').selected, null);
+    assert.equal(row(missing, 'rules').candidates[0].verified, false);
+    assert.match(row(missing, 'rules').candidates[0].value, /4月报价缺失，无法核算/);
+    const before = review('matched', { ...rules, includeEnd: false });
+    assert.ok(before.preview.calculation);
+    assert.equal(row(before, 'rules').selected, 'selected-rules');
+    assert.match(row(before, 'rules').candidates[0].value, /4月报价缺失，本期未用到/);
+    assert.equal(row(review('missing', { ...rules, includeEnd: false }), 'rules').candidates[0].verified, true);
+  }
+  assert.equal(row(review('matched', { rate: 0, continuing: true }), 'rules').selected, null);
+});
+
+test('多名代理人时标明样例指定联系人，缺名册或授权时不推定', () => {
+  const mode = (scenario: RehearsalScenario) => row(review(scenario, { agency: 'multiple' }), 'agency-mode').candidates[0];
+  assert.match(mode('matched').value, /指定许庚为两名原告的联系人（010-00000002）/);
+  for (const scenario of ['noMandate', 'noRoster'] as const) assert.doesNotMatch(mode(scenario).value, /联系人|010-/);
+});
+
 test('暂计日只列已发生还本，无保证时所有行都不残留 CLM-04', () => {
   const result = review('matched', {
     cutoff: '2026-03-31', secured: false, agency: 'none', fee: false, continuing: false,

@@ -1,3 +1,5 @@
+import type { LendingRuleInput } from '@litigation/shared';
+
 // 同一套虚拟材料供计息、来源核对及 Word 填写使用，不读取案卷或名册。
 interface Tranche {
   tranche: number;
@@ -23,3 +25,11 @@ export const lawyers = Object.freeze([
   Object.freeze({ name: '程己', phone: '010-00000001', power: '一般授权□　特别授权☑ 具体详见授权委托书' }),
   Object.freeze({ name: '许庚', phone: '010-00000002', power: '一般授权☑　特别授权□' }),
 ]);
+
+// 顺序对应两名虚拟原告。多人共同代理时，样例明确指定第二名律师。
+export function plaintiffContacts(mode: LendingRuleInput['agency']) {
+  if (mode === 'shared') return [lawyers[0], lawyers[0]];
+  if (mode === 'separate') return [lawyers[0], lawyers[1]];
+  if (mode === 'multiple') return [lawyers[1], lawyers[1]];
+  return [null, null];
+}

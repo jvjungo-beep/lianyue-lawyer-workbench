@@ -1,4 +1,4 @@
-import { lawyers, maturity, repayments, tranches } from './lendingRuleFixture.js';
+import { maturity, plaintiffContacts, repayments, tranches } from './lendingRuleFixture.js';
 import type {
   LendingRuleCalculation,
   LendingRuleInput,
@@ -166,20 +166,13 @@ function validatePreview(input: LendingRuleInput, preview: LendingRulePreview): 
   return preview as ReadyPreview;
 }
 
-function plaintiffPhones(mode: LendingRuleInput['agency']) {
-  if (mode === 'shared') return [lawyers[0].phone, lawyers[0].phone];
-  if (mode === 'separate') return [lawyers[0].phone, lawyers[1].phone];
-  if (mode === 'multiple') return [lawyers[1].phone, lawyers[1].phone];
-  return ['', ''];
-}
-
 function partyCells(input: LendingRuleInput, preview: ReadyPreview, xml: string) {
   const parties = {
     ...round4Parties,
     guarantors: input.secured ? round4Parties.guarantors : [],
   };
   const expanded = buildLendingParties(xml, parties);
-  const phones = plaintiffPhones(input.agency);
+  const phones = plaintiffContacts(input.agency).map(person => person?.phone ?? '');
   for (let index = 0; index < plaintiffs.length; index++) {
     const key = `1.${index + 3}.2`;
     const lines = expanded.cells[key];

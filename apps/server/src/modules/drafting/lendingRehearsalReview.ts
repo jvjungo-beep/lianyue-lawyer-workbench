@@ -6,7 +6,7 @@ import type {
   RehearsalReview,
 } from '@litigation/shared';
 import { formatFen } from './lendingClaims.js';
-import { lawyers, maturity, repayments, tranches } from './lendingRuleFixture.js';
+import { lawyers, maturity, plaintiffContacts, repayments, tranches } from './lendingRuleFixture.js';
 import { previewLendingRules } from './lendingRulePlan.js';
 
 const AGENCY_SLOTS = ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-07', 'NP-07'];
@@ -205,11 +205,14 @@ function scaled(value: number, scale: number) {
   return fraction ? `${integer}.${fraction}` : integer;
 }
 
-function rulesElement(input: RehearsalInput): RehearsalElement {
+function rulesElement(input: RehearsalInput, calculated: boolean): RehearsalElement {
   const rules = input.rules;
+  const usable = calculated && !(rules.unit !== 'lpr' && rules.rate === 0 && rules.continuing);
   const unitNames = { year: '年利率', quarter: '季利率', month: '月利率', day: '日利率', lpr: '一年期LPR' } as const;
+  const quote = rules.lpr === 'complete' ? '报价完整'
+    : calculated ? '4月报价缺失，本期未用到' : '4月报价缺失，无法核算';
   const rate = rules.unit === 'lpr'
-    ? `${unitNames.lpr}${scaled(rules.lprFactor, 2)}倍；报价${rules.lpr === 'complete' ? '完整' : '缺失'}；当季首月${rules.lprReset ?? '未选'}日生效`
+    ? `${unitNames.lpr}${scaled(rules.lprFactor, 2)}倍；${quote}；首期自1月1日起适用，此后每季首月${rules.lprReset ?? '未选'}日生效`
     : `${unitNames[rules.unit]}${scaled(rules.rate, 4)}%`;
   const candidate: RehearsalCandidate = {
     id: 'selected-rules',
@@ -219,25 +222,25 @@ function rulesElement(input: RehearsalInput): RehearsalElement {
       `尾日${rules.includeEnd ? '计入' : '不计入'}`,
       `还款${rules.reduction === 'same' ? '当日' : '次日'}减本`,
       `抵扣${rules.allocation === 'oldest' ? '先放款' : '后放款'}本金`,
-      `${rules.basis}天折算`,
+      rules.unit === 'day' ? '按日直接计算' : `${rules.basis}天折算`,
       `${rules.rounding === 'segment' ? '逐段' : '汇总'}取分`,
       rate,
     ].join('；'),
-    origin: 'choice', revision: 'r1', verified: true, source: '第五轮虚拟演练选项',
+    origin: 'choice', revision: 'r1', verified: usable, source: '第五轮虚拟演练选项',
   };
   return element(
     'rules',
     '计息与核算选项',
     ['FCT-04', 'FCT-05', 'FCT-07', 'FCT-09', 'FCT-13', 'CLM-02', 'CLM-03', 'CLM-07', 'CLM-08'],
     [candidate],
-    candidate.id,
+    usable ? candidate.id : null,
   );
 }
 
 function agencyElements(input: RehearsalInput) {
   const issues: RehearsalIssue[] = [];
   const modeNames = {
-    shared: '两原告共用一名代理人', separate: '两原告分别委托', multiple: '同一委托人有多名代理人',
+    shared: '两原告共用一名代理人', separate: '两原告分别委托', multiple: '两名原告共同委托多名代理人',
     none: '明确无代理', unknown: '代理情况待核对',
   } as const;
   const modeId = `agency-${input.rules.agency}`;
@@ -291,6 +294,10 @@ function agencyElements(input: RehearsalInput) {
         `第${number}名代理人缺少委托及授权事实，不能推定代理权限。`,
       ));
     }
+  }
+  if (input.rules.agency === 'multiple' && !issues.length) {
+    const designated = plaintiffContacts(input.rules.agency)[0]!;
+    mode.value += `；虚拟样例指定${designated.name}为两名原告的联系人（${designated.phone}）`;
   }
   return { elements, issues };
 }
@@ -402,6 +409,8 @@ const paymentDependencyCodes = new Set([
  */
 export function reviewRehearsal(input: RehearsalInput): RehearsalReview {
   const preview = previewLendingRules(input.rules);
+  // 先核对规则本身，避免清空受阻金额时将完整的报价也误判为缺失。
+  const rules = rulesElement(input, preview.calculation !== null);
   const payment = reviewPayment2(input);
   const agency = agencyElements(input);
   const paymentBlocked = payment.issues.some(issue => paymentDependencyCodes.has(issue.code)) ||
@@ -424,7 +433,7 @@ export function reviewRehearsal(input: RehearsalInput): RehearsalReview {
   if (agency.issues.length) preview.agency = [];
   const elements = [
     ...fixedFactElements(input, payment.element),
-    rulesElement(input),
+    rules,
     ...agency.elements,
     ...claimElements(input, preview),
     evidenceElement(input, !paymentBlocked),
