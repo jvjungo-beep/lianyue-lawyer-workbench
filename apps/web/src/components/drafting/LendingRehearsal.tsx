@@ -15,6 +15,7 @@ import { formatLendingRuleFen, hundredthsToMultiple, millionthsToPercent } from 
 import { agencies, evidence, RehearsalSnapshot } from './RehearsalSnapshot';
 import {
   buildRehearsalInput,
+  candidateDecisionState,
   canReplayRehearsal,
   rehearsalInputKey,
   rehearsalIssueCount,
@@ -337,10 +338,12 @@ export function LendingRehearsal({ rules, back, backToOldTrials }: Props) {
         {writeError && <p className="rehearsal-alert" role="alert">{writeError}</p>}
         {historyError && <p className="rehearsal-alert" role="alert">{historyError}</p>}
         {downloadError && <p className="rehearsal-alert" role="alert">{downloadError}</p>}
-        {history?.unavailable ? <p className="rehearsal-alert">另有 {history.unavailable} 条本机记录不可读，未用其他目录或旧预览替代。</p> : null}
+        {history?.unavailable ? <p className="rehearsal-alert">有 {history.unavailable} 条本机记录不可读，请检查记录及附件是否完整。</p> : null}
         <div className="rehearsal-history-grid">
           <div className="rehearsal-version-list">
-            {!historyLoading && history?.items.length === 0 && <p className="rehearsal-empty">尚未保存任何虚拟记录。</p>}
+            {!historyLoading && !historyError && history?.items.length === 0 && <p className="rehearsal-empty">
+              {history.unavailable ? '暂无可读取的虚拟记录。' : '尚未保存任何虚拟记录。'}
+            </p>}
             {history?.items.map(item => <article key={item.id} className={detail?.id === item.id ? 'active' : ''}>
               <button className="rehearsal-version-main" disabled={controlsDisabled} onClick={() => void readRecord(item.id)}>
                 <span className={`rehearsal-status ${item.status}`}>{rehearsalStatusLabel(item.status)}</span>
@@ -442,23 +445,20 @@ function ElementSection({ title, kicker, elements, input, interactive, disabled,
         <span>槽位 {element.slots.length ? element.slots.join('、') : '未指定'}</span></div>
       <div className="rehearsal-candidates">{element.candidates.map(candidate => {
         const candidateId = candidate.id === 'receipt' || candidate.id === 'manual' ? candidate.id : undefined;
-        const selected = element.selected === candidate.id;
-        const requested = candidateId !== undefined && input.decision?.candidateId === candidateId;
-        const staleDecision = requested && !selected;
+        const state = candidateDecisionState(candidate, element.selected, element.rowId === 'payment-2' ? input.decision : undefined);
         const selectable = Boolean(interactive && candidateId && element.rowId === 'payment-2' &&
           (input.scenario === 'conflict' || input.scenario === 'changed'));
         return <label key={`${candidate.id}-${candidate.revision}`} className={
-          selected ? candidate.verified ? 'selected' : 'pending-selection' : staleDecision ? 'stale-decision' : ''
+          state === 'adopted' ? 'selected' : state === 'pending' ? 'pending-selection' : state === 'stale' ? 'stale-decision' : ''
         }>
           {selectable && <input type="radio" name={`decision-${element.rowId}`} checked={input.decision?.candidateId === candidateId}
             disabled={disabled} onChange={() => candidateId && onCandidate?.(candidateId)} />}
           <span className="rehearsal-candidate-main">
             <span><b>{candidate.value}</b><em>{candidate.revision}</em><em>{originLabels[candidate.origin]}</em>
               <em className={candidate.verified ? 'verified' : 'unverified'}>{candidate.verified ? '已核验' : '未核验'}</em></span>
-            {selected && <strong className={candidate.verified ? 'rehearsal-adopted' : 'rehearsal-pending'}>
-              {candidate.verified ? '已采用' : '已选，待核验'}
-            </strong>}
-            {staleDecision && <strong className="rehearsal-stale">旧决定未采用</strong>}
+            {state === 'adopted' && <strong className="rehearsal-adopted">已采用</strong>}
+            {state === 'pending' && <strong className="rehearsal-pending">已选，待核验，未采用</strong>}
+            {state === 'stale' && <strong className="rehearsal-stale">旧决定未采用</strong>}
             <small>来源：{candidate.source || '未附来源'}　·　{candidate.page === undefined ? '未标页码' : `第 ${candidate.page} 页`}</small>
             <q>{candidate.quote || '未附引文'}</q>
           </span>

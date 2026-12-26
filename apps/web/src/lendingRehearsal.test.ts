@@ -11,6 +11,7 @@ import {
 import { templateCenter } from './api/templateCenter';
 import {
   buildRehearsalInput,
+  candidateDecisionState,
   canReplayRehearsal,
   RehearsalRequestEpoch,
   rehearsalIssueCount,
@@ -52,6 +53,17 @@ test('九个共享场景均有唯一中文名称，表单快照与候选决定�
   assert.deepEqual(buildRehearsalInput(rules, 'matched', { candidateId: 'manual', revision: 'r1' }).decision, undefined);
   assert.deepEqual(buildRehearsalInput(rules, 'changed', { candidateId: 'receipt', revision: 'r2' }).decision,
     { candidateId: 'receipt', revision: 'r2' });
+});
+
+test('当前来源未核验与引用旧修订的决定分别提示，未选的其他候选不继承决定', () => {
+  const decision = { candidateId: 'receipt', revision: 'r1' } as const;
+  const receipt = { id: 'receipt', revision: 'r1', verified: false };
+  assert.equal(candidateDecisionState(receipt, null, decision), 'pending');
+  assert.equal(candidateDecisionState({ ...receipt, revision: 'r2' }, null, decision), 'stale');
+  assert.equal(candidateDecisionState({ ...receipt, verified: true }, 'receipt', decision), 'adopted');
+  assert.equal(candidateDecisionState({ ...receipt, id: 'manual' }, null, decision), 'none');
+  assert.equal(candidateDecisionState(receipt, null), 'none');
+  assert.equal(candidateDecisionState({ ...receipt, id: 'manual' }, 'manual'), 'pending');
 });
 
 test('写操作失败重试复用 UUID，输入或重放来源变化时使用新 UUID', () => {
@@ -137,7 +149,9 @@ test('第五轮入口保留原页面状态，独立视图没有上传或 SuperDo
   const directory = fileURLToPath(new URL('./components/drafting/', import.meta.url));
   const rules = readFileSync(directory + 'LendingRules.tsx', 'utf8');
   const rehearsal = readFileSync(directory + 'LendingRehearsal.tsx', 'utf8');
-  assert.match(rules, /lending-rules-view[^]*hidden=\{rehearsalOpen\}/);
+  assert.match(rules, /<header\b[^>]*hidden=\{rehearsalOpen\}/);
+  assert.match(rules, /<main className="lending-rules"[^>]*hidden=\{rehearsalOpen\}/);
+  assert.match(rules, /rehearsalOpen && <LendingRehearsal rules=\{rehearsalRules\}/);
   assert.match(rules, /来源核对与本机版本/);
   assert.match(rehearsal, /返回第二／四轮旧试填/);
   assert.doesNotMatch(rehearsal, /type=["']file["']|SuperDoc|upload/i);

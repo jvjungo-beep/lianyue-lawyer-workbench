@@ -225,7 +225,7 @@
 .rehearsal-totals summary,
 .rehearsal-versions summary,
 .rehearsal-saved-review > summary { cursor: pointer; font-weight: 650; }
-.rehearsal-totals ol { padding-left: 20px; line-height: 1.65; }
+.rehearsal-totals ol { list-style: none; padding-left: 0; line-height: 1.65; }
 
 .rehearsal-history-heading { padding-bottom: 14px; border-bottom: 1px solid #e1e5eb; }
 .rehearsal-history-grid { display: grid; grid-template-columns: 390px minmax(0, 1fr); gap: 18px; margin-top: 14px; }

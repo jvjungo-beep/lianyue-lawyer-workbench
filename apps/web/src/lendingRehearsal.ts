@@ -1,6 +1,7 @@
 import {
   rehearsalScenarios,
   type LendingRuleInput,
+  type RehearsalCandidate,
   type RehearsalInput,
   type RehearsalRecord,
   type RehearsalReview,
@@ -8,6 +9,17 @@ import {
 } from '@litigation/shared';
 
 export type RehearsalDecision = NonNullable<RehearsalInput['decision']>;
+
+export function candidateDecisionState(
+  candidate: Pick<RehearsalCandidate, 'id' | 'revision' | 'verified'>,
+  selected: string | null,
+  decision?: RehearsalDecision,
+) {
+  const requested = decision?.candidateId === candidate.id;
+  if (requested && decision.revision !== candidate.revision) return 'stale';
+  if (selected === candidate.id) return candidate.verified ? 'adopted' : 'pending';
+  return requested && !candidate.verified ? 'pending' : 'none';
+}
 
 export const rehearsalScenarioOptions = Object.freeze([
   { value: 'matched', label: '来源一致', description: '账款、名册与授权均有唯一且一致的虚拟来源。' },
