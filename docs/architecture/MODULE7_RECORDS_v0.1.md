@@ -4,6 +4,8 @@
 
 v0.177 的[第五轮](../acceptance/2026-12-26/module7-element-complaint-virtual-test/ROUND5.md)只在浏览器当前页面保存输入快照、下载文件和父版关系，退出或刷新后重置。另有[离线验收代码](../../apps/server/src/modules/drafting/lendingRuleVersions.ts)，只在显式指定的私有目录中验证独立保存、读回与失败处理，未接入工作台路由。
 
+本地 v0.181 新增独立的[虚拟演练入口](../acceptance/2026-12-26/module7-element-complaint-virtual-test/REHEARSAL.md)，使用[限定输入和记录结构](../../packages/shared/src/lendingRehearsal.ts)。一次操作一个 UUID，显式保存或重放才落盘，记录与原稿在本机私有目录中一起发布。原入口不变。演练只支持当前一套固定版本，版本或核对结果变化时拒绝重放。第 2 节起的真实案件身份绑定、操作人、历史版本包和人工副本管理仍属设计。
+
 ## 1. 原双金额试填的边界
 
 [试填路由](../../apps/server/src/routes/drafting.ts) 的 `POST /api/drafting/lending-trial` 在未指定场景时只接收以下两个整数，单位为元。第二笔放款限 1 至 80000，已还本金限 1 至 120000，拒绝额外字段。

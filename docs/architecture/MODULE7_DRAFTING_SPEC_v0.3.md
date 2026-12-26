@@ -50,6 +50,8 @@ M7-SPEC-001 · 2026-12-26 · 第 0 步 · **已按 1～10 项答复更新业务�
 
 第三轮是独立参考稿。[旧试填入口](../../apps/server/src/modules/drafting/lendingTrialPlan.ts)保留第二轮无息和第四轮多人有息。v0.177 新增独立的[第五轮规则试填](../acceptance/2026-12-26/module7-element-complaint-virtual-test/ROUND5.md)，验证固定虚拟合同的计息、主张、代理、目录和版本。第二轮缺证据份数的演示会拦截下载，不能据此认定所有真实案件均须录入份数。WPS 实测结果不代表每个字形所用的字体文件已经鉴定，也不代表 Microsoft Word 或打印效果已验收。
 
+本地 v0.181 在第五轮增加[来源核对与本机版本](../acceptance/2026-12-26/module7-element-complaint-virtual-test/REHEARSAL.md)。仅演练固定虚拟事实、模拟名册和授权。可显式保存受阻记录或生成独立原稿，重放时核对版本和内容。原第五轮直接下载及人工副本仍只在当前页面暂存。第 10 项的真实稿件留存和人工副本管理尚未验收。
+
 ## 3. 实施边界
 
 沿用 [v0.1 的业务范围与分期](MODULE7_DRAFTING_SPEC_v0.1.md)和 [v0.2 的输入限制与 P0 验收条件](MODULE7_DRAFTING_SPEC_v0.2.md)。第 4 节更新原有待决状态。第五轮另设接口，未扩大模板授权。
