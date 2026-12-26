@@ -193,6 +193,17 @@ def _party_detail_lines(inp, plaintiff, party_type, legal_rep, legal_rep_positio
     return parties, '；'.join(lines)
 
 
+def _criminal_stages(value):
+    stages = [part.strip().removesuffix('阶段').strip() for part in re.split(r'[、，,；;/]+', value) if part.strip()]
+    legacy._validate_criminal_stages(stages, CONFIG['criminalStages'])
+    return stages
+
+
+def _counsel_term_warning(inp):
+    start, end = legacy._parse_counsel_dates(inp['counsel_start_date'], inp['counsel_end_date'])
+    return legacy._check_counsel_term(start, end, inp['counsel_term'])
+
+
 def normalize_342(inp):
     p = {k: str(inp.get(k) if inp.get(k) is not None else '').strip() for k in [
         'case_type', 'party_type', 'plaintiff', 'defendant', 'cause', 'stage', 'case_no',
@@ -213,7 +224,9 @@ def normalize_342(inp):
         for key, label in [('plaintiff', '委托方'), ('fee_desc', '律师费'), ('counsel_start_date', '顾问服务开始日'), ('counsel_end_date', '顾问服务结束日'), ('counsel_term', '顾问期限')]:
             if not p[key] or '______' in p[key] or p[key] in ('待填', '待补充', '待核实'):
                 fail(label + '不能为空或使用占位内容')
-        legacy._parse_counsel_dates(p['counsel_start_date'], p['counsel_end_date'])
+        warning = _counsel_term_warning(p)
+        if warning:
+            pending.append(warning)
         fi = parse_fee_342(p['fee_desc'], 'fixed')
         reps = {**lawyer_vals, 'YEAR': year, 'CLIENT_NAME': p['plaintiff'], 'COUNSEL_START_DATE': p['counsel_start_date'], 'COUNSEL_END_DATE': p['counsel_end_date'], 'COUNSEL_TERM': p['counsel_term'], 'COUNSEL_FEE_UPPER': fi['upfront'], 'COUNSEL_FEE_SHORT': fi['upfront_short']}
         return {'input': p, 'case_type': case_type, 'party_type': 'organization', 'fee_type': 'fixed', 'fee_info': fi, 'replacements': reps, 'group': '常年法律顾问', 'pending_items': pending}
@@ -234,14 +247,11 @@ def normalize_342(inp):
             continue
         if not p[key]:
             fail(label + '不能为空')
-    stages = [x.strip() for x in re.split(r'[、，,；;/]+', p['stage'].replace('阶段', '')) if x.strip()]
+    stages = _criminal_stages(p['stage']) if case_type == 'criminal' else [
+        x.strip() for x in re.split(r'[、，,；;/]+', p['stage'].replace('阶段', '')) if x.strip()
+    ]
     if not stages:
         fail('代理阶段不能为空')
-    if case_type == 'criminal':
-        allowed = CONFIG.get('criminalStages', [])
-        for st in stages:
-            if st not in allowed:
-                fail('未知刑事阶段：' + st)
     if letter_only:
         fi = {'upfront': '______', 'upfront_short': '______', 'risk_rate': '______', 'risk_rate_num': '______', 'second_instance_fee_short': '______'}
     else:
@@ -486,6 +496,21 @@ def generate_342(inp, out_dir):
 
 
 def main(argv=None):
+    # 预检仅从标准输入接收阶段或顾问期限，不生成文书或临时文件。
+    if (sys.argv[1:] if argv is None else argv) == ['--check-period']:
+        inp = json.load(sys.stdin)
+        try:
+            if inp['case_type'] == 'legal_counsel':
+                _counsel_term_warning(inp)
+            elif inp['version'] == '342':
+                _criminal_stages(inp['stage'])
+            else:
+                legacy._validate_criminal_stages(legacy._normalize_stages(inp['stage']))
+            message = ''
+        except ValueError as exc:
+            message = str(exc)
+        print(json.dumps({'message': message}, ensure_ascii=False))
+        return 0
     parser = argparse.ArgumentParser()
     parser.add_argument('--input', required=True)
     parser.add_argument('--out-dir', required=True)

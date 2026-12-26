@@ -203,6 +203,75 @@ test('两版仅在出具法定代表人身份证明时要求多位委托方逐�
   }
 });
 
+test('刑事阶段预检和生成均拒绝未知、重复和倒序，342 合同与授权期限同序', async () => {
+  const ctx = fixture();
+  const request = {
+    ...letter, caseType: 'criminal', crime: '盗窃罪', cause: undefined, feeAmount: '8000',
+    documentKinds: ['criminal_contract', 'criminal_authorization']
+  };
+  for (const contentVersion of ['342', 'legacy']) {
+    for (const stage of ['二审、一审', '一审、一审', '审理中', '再审；申诉']) {
+      const input = { ...request, contentVersion, stage };
+      const check = await ctx.validate(input);
+      assert.equal(check.json().issues[0]?.field, 'stage', check.body);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 400, result.body);
+      assert.equal(result.json().fieldPaths[0]?.field, 'stage');
+    }
+  }
+  ctx.untouched();
+  const input = { ...request, contentVersion: '342', stage: '一审阶段/二审' };
+  assert.equal((await ctx.validate(input)).json().ok, true);
+  const result = await ctx.generate(input);
+  assert.equal(result.statusCode, 200, result.body);
+  const docs: Record<string, string> = {};
+  for (const file of result.json().files) {
+    docs[file.kind] = (await mammoth.extractRawText({ path: path.join(ctx.rootPath, file.relPath) })).value;
+  }
+  assert.match(docs.criminal_contract, /③④/);
+  assert.match(docs.criminal_authorization, /二审终结/);
+});
+
+test('342 顾问期限沿用自然月与天数的两种止日，明确冲突阻断，无法解析列待确认', async () => {
+  const ctx = fixture();
+  const request = {
+    contentVersion: '342', caseType: 'legal_counsel', lawyerIds: [lawyer.id], plaintiff: '合成顾问甲', feeAmount: '8000',
+    counselStartDate: '2027-01-01', counselEndDate: '2027-12-31', counselTerm: '壹年'
+  };
+  for (const patch of [
+    { counselTerm: '六个月' }, { counselTerm: '十天' }, { counselEndDate: '2026-12-31' },
+    { counselStartDate: '2028-01-31', counselEndDate: '2028-03-01', counselTerm: '一个月' },
+    { counselStartDate: '9999-12-01', counselEndDate: '9999-12-31' }
+  ]) {
+    const input = { ...request, ...patch };
+    const check = await ctx.validate(input);
+    assert.equal(check.json().issues[0]?.field, 'counselTerm', check.body);
+    const result = await ctx.generate(input);
+    assert.equal(result.statusCode, 400, result.body);
+    assert.match(result.json().message, /顾问期限/);
+  }
+  ctx.untouched();
+  for (const patch of [
+    {}, { counselTerm: '约定期间' }, { counselTerm: '十天', counselEndDate: '2027-01-10' },
+    { counselTerm: '十天', counselEndDate: '2027-01-11' },
+    ...['2028-02-28', '2028-02-29'].map((counselEndDate) => ({ counselStartDate: '2028-01-31', counselEndDate, counselTerm: '一个月' }))
+  ]) {
+    const input = { ...request, ...patch };
+    const check = await ctx.validate(input);
+    assert.equal(check.json().ok, true, check.body);
+    const result = await ctx.generate(input);
+    assert.equal(result.statusCode, 200, result.body);
+    const { files, pendingItems, recordId } = result.json();
+    assert.equal(pendingItems.some((item: string) => item.includes('人工确认')), input.counselTerm === '约定期间');
+    const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, files[0].relPath) });
+    const snapshot = ctx.records().find((item) => item.id === recordId)?.inputsSnapshot;
+    for (const key of ['counselStartDate', 'counselEndDate', 'counselTerm'] as const) {
+      assert.ok(doc.value.includes(input[key]));
+      assert.equal(snapshot?.[key], input[key]);
+    }
+  }
+});
+
 test('所函只在案号缺省时回退档案，错误类型不替换，显式和档案全角案号均保留原文', async () => {
   const stored = '（２０２６）粤０３０５民初１２３４号';
   const supplied = '（２０２６）粤０３０５民初００１７号';

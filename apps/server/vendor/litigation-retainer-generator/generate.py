@@ -606,6 +606,14 @@ def _normalize_stages(stage_text: str):
     ]
 
 
+def _validate_criminal_stages(stages, allowed=CRIMINAL_STAGES):
+    if not stages or any(stage not in allowed for stage in stages):
+        raise ValidationError("刑事代理阶段须明确填写侦查、审查起诉、一审、二审、申诉或再审，可用顿号分隔")
+    stage_order = [allowed.index(stage) for stage in stages]
+    if any(current >= following for current, following in zip(stage_order, stage_order[1:])):
+        raise ValidationError("刑事代理阶段须按先后顺序填写，同一阶段只能填写一次")
+
+
 def _case_label(plaintiff: str, defendant: str, cause: str) -> str:
     for suffix in ["有限责任公司", "股份有限公司", "有限公司", "有限合伙"]:
         plaintiff = plaintiff.replace(suffix, "")
@@ -1098,12 +1106,7 @@ def _validate_params(params: dict, *, letter_only=False):
     if case_type not in {"civil", "criminal"}:
         raise ValidationError("案件类型只能是 civil、criminal 或 legal_counsel")
     if case_type == "criminal":
-        stages = _normalize_stages(params["stage"])
-        if not stages or any(stage not in CRIMINAL_STAGES for stage in stages):
-            raise ValidationError("刑事代理阶段须明确填写侦查、审查起诉、一审、二审、申诉或再审，可用顿号分隔")
-        stage_order = [CRIMINAL_STAGES.index(stage) for stage in stages]
-        if any(current >= following for current, following in zip(stage_order, stage_order[1:])):
-            raise ValidationError("刑事代理阶段须按先后顺序填写，同一阶段只能填写一次")
+        _validate_criminal_stages(_normalize_stages(params["stage"]))
         relationship = str(params.get("client_relationship") or "").strip()
         if relationship == "本人" and str(params["defendant"]).strip() != str(params["plaintiff"]).strip():
             raise ValidationError("本人委托要求委托人与犯罪嫌疑人/被告人为同一人")
@@ -1224,6 +1227,8 @@ def _parse_counsel_term(value):
 def _add_months(value: datetime, months: int) -> datetime:
     """按自然月推进日期；目标月没有该日时回退到该月最后一天。"""
     year = value.year + (value.month - 1 + months) // 12
+    if year > datetime.max.year:  # 超出日期范围时，回退日数也无法得到有效日期。
+        raise ValidationError("顾问期限超出可核对的日期范围，请核对后重填")
     month = (value.month - 1 + months) % 12 + 1
     day = value.day
     while True:

@@ -1,4 +1,4 @@
-import { spawnPython } from './pythonRuntime.js';
+import { execFilePython, spawnPython } from './pythonRuntime.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -128,6 +128,28 @@ function feeDescForRequest(request: RetainerGenerateRequest, feeType: 'fixed' | 
   if (risk) return `${risk}%`;
   if (description) return description;
   throw new RetainerInputError('全风险收费必须填写风险比例');
+}
+
+/** 只读预检复用生成器的阶段顺序和顾问期限互核，避免两端分别解释自然月和中文期限。 */
+export function checkRetainerPeriod(input: Partial<RetainerGenerateRequest>): Promise<RetainerFieldIssue | undefined> {
+  const criminal = input.caseType === 'criminal';
+  const facts = criminal
+    ? { case_type: input.caseType, version: input.contentVersion ?? 'legacy', stage: text(input.stage) }
+    : { case_type: input.caseType, counsel_start_date: text(input.counselStartDate), counsel_end_date: text(input.counselEndDate), counsel_term: text(input.counselTerm) };
+  return new Promise((resolve, reject) => {
+    const child = execFilePython([SCRIPT, '--check-period'], { env: sanitizedPythonEnv(), timeout: 15000 }, (error, stdout) => {
+      if (error) return reject(new Error('委托手续阶段或期限预检失败，请检查本机 Python 环境后重试'));
+      try {
+        const { message } = JSON.parse(stdout);
+        if (typeof message !== 'string') throw new Error();
+        resolve(message ? { field: criminal ? 'stage' : 'counselTerm', label: criminal ? '代理阶段' : '顾问期限', message } : undefined);
+      } catch {
+        reject(new Error('未取得阶段或期限核对结果，请重试'));
+      }
+    });
+    child.stdin?.on('error', reject);
+    child.stdin?.end(JSON.stringify(facts));
+  });
 }
 
 function runGenerate342(inputFile: string, outDir: string, cwd: string, timeoutMs = 180000): Promise<GenerateJsonResult> {

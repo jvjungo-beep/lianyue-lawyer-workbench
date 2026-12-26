@@ -3,7 +3,7 @@ import type { RetainerGenerateRequest } from '@litigation/shared';
 import { getCaseRow } from '../db.js';
 import { getRetainerTemplateRegistryReport, listTemplateGenerationRecords, selectRetainerTemplates } from '../templateRegistry.js';
 import { collectRetainerFieldIssues } from '../retainerValidation.js';
-import { getRetainer342TemplateCatalog, selectRetainer342Templates } from '../retainer342Service.js';
+import { checkRetainerPeriod, getRetainer342TemplateCatalog, selectRetainer342Templates } from '../retainer342Service.js';
 
 /**
  * 程序性材料模板治理路由（B0-模块 5）：
@@ -46,9 +46,15 @@ export function registerTemplateRoutes(app: FastifyInstance) {
           if (unknown?.length) issues.push({ field: 'documentKinds', label: '文书种类', message: '当前模板组不支持的文书种类：' + unknown.join('、') });
         }
       }
-      // 向导用预检时的资料核对旧表单，无需再取整份案件、文档及无关字段。
+      if (!issues.length && (caseType === 'criminal' || caseType === 'legal_counsel')) {
+        const problem = await checkRetainerPeriod(input);
+        if (problem) issues.push(problem);
+      }
+      // 向导用预检完成时的资料核对旧表单，无需再取整份案件、文档及无关字段。
       if (input.includeIntakeProfile === true && !issues.length) {
-        const { businessCategory, stage, causeOfAction, caseNumber, court, attorney, ourParties, opponentParties } = row.profile;
+        const current = caseType === 'civil' ? row : getCaseRow(req.params.caseId);
+        if (!current) return reply.code(404).send({ error: '案件不存在' });
+        const { businessCategory, stage, causeOfAction, caseNumber, court, attorney, ourParties, opponentParties } = current.profile;
         return { ok: true, issues, intakeProfile: { businessCategory, stage, causeOfAction, caseNumber, court, attorney, ourParties, opponentParties } };
       }
       return { ok: issues.length === 0, issues };
