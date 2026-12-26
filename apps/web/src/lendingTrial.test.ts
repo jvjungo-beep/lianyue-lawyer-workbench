@@ -45,14 +45,28 @@ test('异常演示仅随第二轮提交，恢复样例移除独立主张与异�
 });
 
 test('仅有完整、无问题且主张和核算相符的结果可下载', () => {
-  const result = { balance: 1, claimed: 1, claims: ['1、示例'], totalFen: 100, summary: '合计1元', issues: [], schedules: [] };
-  assert.ok(readyToDownload(result));
-  assert.equal(readyToDownload(), false);
+  const result = { balance: 1, claimed: 1, claims: ['1、判令偿还', '2、判令保证', '3、判令承担诉费'], totalFen: 100, summary: '合计1元', issues: [], schedules: [] };
+  assert.ok(readyToDownload(result, 'round2'));
+  assert.equal(readyToDownload(undefined, 'round2'), false);
   for (const diff of [{ balance: null }, { claimed: 0 }, { totalFen: null }, { summary: '' }, { claims: [] }]) {
-    assert.equal(readyToDownload({ ...result, ...diff }), false);
+    assert.equal(readyToDownload({ ...result, ...diff }, 'round2'), false);
   }
   for (const code of ['missing', 'invalid', 'conflict', 'difference'] as const) {
-    assert.equal(readyToDownload({ ...result, issues: [{ code, message: '待核对', slots: [] }] }), false);
+    assert.equal(readyToDownload({ ...result, issues: [{ code, message: '待核对', slots: [] }] }, 'round2'), false);
+  }
+});
+
+test('第四轮缺诉请、编号错位或附表残缺时不放行', () => {
+  const segment = { start: '2026-01-01', end: '2026-01-31', baseFen: 100, rateBps: 365, days: 31, amountFen: 0 };
+  const schedule = { title: '借期利息计算表', totalFen: 0, dayBasis: 365, segments: [segment, segment, segment] };
+  const claims = Array.from({ length: 6 }, (_, i) => (i + 1) + '、判令示例');
+  const preview = { balance: 1, claimed: 1, claims, totalFen: 100, summary: '合计1元', issues: [],
+    schedules: [schedule, { ...schedule, title: '逾期利息计算表', segments: [segment, segment] }] };
+  assert.ok(readyToDownload(preview, 'round4'));
+  assert.equal(readyToDownload(preview, 'round2'), false);
+  for (const diff of [{ claims: claims.slice(0, 1) }, { claims: claims.slice().reverse() }, { schedules: [] },
+    { schedules: [schedule, schedule] }]) {
+    assert.equal(readyToDownload({ ...preview, ...diff }, 'round4'), false);
   }
 });
 

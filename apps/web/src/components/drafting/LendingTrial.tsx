@@ -45,7 +45,7 @@ export function LendingTrial({ close }: { close: () => void }) {
   }
 
   async function download() {
-    if (!request || !readyToDownload(preview) || activeDownload.current) return;
+    if (!request || !readyToDownload(preview, form.scenario) || activeDownload.current) return;
     const controller = new AbortController();
     activeDownload.current = controller;
     setPending(true);
@@ -120,7 +120,7 @@ export function LendingTrial({ close }: { close: () => void }) {
       <section>
         <div className="trial-heading">
           <h2>核对结果</h2>
-          <button className="selected" disabled={pending || !readyToDownload(preview)} onClick={download}>
+          <button className="selected" disabled={pending || !readyToDownload(preview, form.scenario)} onClick={download}>
             <Download />{pending ? '正在生成…' : '下载虚拟样张 Word'}
           </button>
         </div>
@@ -129,7 +129,7 @@ export function LendingTrial({ close }: { close: () => void }) {
           : current && 'error' in current ? <>
             <p role="alert">{current.error}</p>
             <button onClick={() => update({ ...form })}>重新核对</button>
-          </> : preview ? <TrialPreview data={preview} /> : <p role="status">正在核对…</p>}
+          </> : preview ? <TrialPreview data={preview} scenario={form.scenario} /> : <p role="status">正在核对…</p>}
       </section>
     </main>
   </>;
@@ -138,7 +138,7 @@ export function LendingTrial({ close }: { close: () => void }) {
 const yuan = (n: number | null) => n === null ? '待核对' : n.toLocaleString('zh-CN', { maximumFractionDigits: 2 }) + ' 元';
 const issueLabels = { missing: '缺项', invalid: '无效值', conflict: '来源冲突', difference: '金额差异' };
 
-function TrialPreview({ data }: { data: LendingTrialPreview }) {
+function TrialPreview({ data, scenario }: { data: LendingTrialPreview; scenario: TrialForm['scenario'] }) {
   return <>
     <div className="trial-amounts" aria-live="polite">
       <dl><dt>核算本金</dt><dd>{yuan(data.balance)}</dd></dl>
@@ -151,7 +151,7 @@ function TrialPreview({ data }: { data: LendingTrialPreview }) {
         <strong>{issueLabels[issue.code]}</strong>　{issue.message}
         <small>涉及字段　{issue.slots.join('、')}</small>
       </div>)}
-    </div> : readyToDownload(data) ? <>
+    </div> : readyToDownload(data, scenario) ? <>
       <h2>诉讼请求总述</h2>
       <ol>{data.claims.map((line, i) => <li key={i}>{line}</li>)}</ol>
       <b>{data.summary}</b>

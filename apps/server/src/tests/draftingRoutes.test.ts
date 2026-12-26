@@ -94,6 +94,10 @@ test('虚拟预览和下载同步校验，不允许案件、外部文本、手�
     assert.match(blocked.json().message, message);
     assert.equal(blocked.headers['content-disposition'], undefined);
   }
+  const combined = (await send({ ...second, variant: 'doubleTotal', claimed: 0 })).json();
+  assert.equal(combined.issues.length, 2);
+  assert.equal(combined.claimed, 0);
+  assert.match(combined.issues[1].message, /保证本金不得重复计入.*150,000元.*为0元/);
   const { unzipSync, strFromU8 } = await import('fflate');
   for (const payload of [fourth, { ...second, variant: 'noAgent' }]) {
     const data = (await send(payload)).json();

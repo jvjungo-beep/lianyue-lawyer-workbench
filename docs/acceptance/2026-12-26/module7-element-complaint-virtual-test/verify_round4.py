@@ -157,6 +157,7 @@ def verify(body):
     facts = "".join(summary("事实与理由", "纠纷涉及的事实与理由"))
     contains("事实总述", facts, *LENDERS, *BORROWERS, "方戊", "连带", "3月31日", "4月20日",
              "1月1日", "2月1日", "2月28日", "4月10日", "140000元", "3.65%", "7.30%")
+    amounts("事实总述", facts, 200000, 120000, 80000, 50000, 10000, principal, term, overdue, fee)
     contains("签订主体", field("签订主体"), *LENDERS, *BORROWERS)
     amounts("借款金额", field("借款金额"), 200000, 200000)
     contains("借款期限", field("借款期限"), "是☑", "2026年1月1日", "3月31日")
@@ -166,6 +167,7 @@ def verify(body):
     amounts("放款", paid, 120000, 80000)
     repaid = field("还款情况")
     contains("还本", repaid, "2月28日", "4月10日", "50000元", "10000元", "已还利息0元")
+    amounts("还本", repaid, 60000, 50000, 10000, 0)
     contains("逾期", field("是否存在逾期还款"), "是☑", "4月1日", "4月20日", "20天")
     contains("保证合同", field("是否签订保证合同"), "是☑", "方戊", "本金", "连带责任保证☑")
     check(field("证据清单") == "详见证据目录", "证据栏应仅写详见证据目录")

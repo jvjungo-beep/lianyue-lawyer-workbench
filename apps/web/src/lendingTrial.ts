@@ -34,7 +34,12 @@ export function trialDefaults(scenario: TrialForm['scenario']): TrialForm {
   return { scenario, second: '80000', paid: '50000', claimed: '' };
 }
 
-export function readyToDownload(preview?: LendingTrialPreview): boolean {
-  return !!preview && preview.issues.length === 0 && preview.balance !== null && preview.balance === preview.claimed
-    && preview.totalFen !== null && preview.claims.length > 0 && !!preview.summary;
+export function readyToDownload(preview: LendingTrialPreview | undefined, scenario: TrialForm['scenario']): boolean {
+  if (!preview || preview.issues.length || preview.balance === null || preview.balance !== preview.claimed ||
+      preview.totalFen === null || !preview.summary.trim()) return false;
+  const fourth = scenario === 'round4';
+  return preview.claims.length === (fourth ? 6 : 3) &&
+    preview.claims.every((line, i) => line.startsWith((i + 1) + '、判令')) &&
+    preview.schedules.length === (fourth ? 2 : 0) &&
+    preview.schedules.every((table, i) => table.segments.length === (i ? 2 : 3));
 }

@@ -59,7 +59,7 @@ function checkRound2(input: LendingTrialRequest) {
     ] : amount(secondPayment)],
     repaid: amount(repaid),
     claimed: supplied === null ? [] : amount(supplied),
-    total: supplied === null ? [] : amount(variant === 'doubleTotal' ? supplied * 2 : supplied),
+    total: supplied === null ? [] : amount(variant === 'doubleTotal' ? supplied + (first + secondPayment - repaid) : supplied),
     clauses: [{ contract: '借款合同', terms: '借期内及逾期均无息', rateClause: true,
       article: variant === 'missingClause' ? undefined : '第三条' }],
     evidence: [{ name: '放款转账回单', count: variant === 'missingCount' ? undefined : 2 }],
