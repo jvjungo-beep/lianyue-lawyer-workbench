@@ -2,9 +2,9 @@
 
 2026-12-26 · 第 0 步讨论稿，供 [开发计划复核](MODULE7_PLAN_REVIEW_2026-12-26.md) 与 [SPEC §5、§8、O-07/08](MODULE7_DRAFTING_SPEC_v0.1.md) 评审。第 1 节说明本轮虚拟试填。第 2 节起均为未来设计，未新增存储、上游读写、正式生成或定稿能力。
 
-## 1. 当前试填的边界
+## 1. 原双金额试填的边界
 
-[试填路由](../../apps/server/src/routes/drafting.ts) 的 `POST /api/drafting/lending-trial` 只接收以下两个整数，单位为元。第二笔放款限 1 至 80000，已还本金限 1 至 120000，拒绝额外字段。
+[试填路由](../../apps/server/src/routes/drafting.ts) 的 `POST /api/drafting/lending-trial` 在未指定场景时只接收以下两个整数，单位为元。第二笔放款限 1 至 80000，已还本金限 1 至 120000，拒绝额外字段。
 
 ```json
 {"secondPayment":80000,"repaid":50000}
@@ -12,7 +12,7 @@
 
 [试填脚本](../../apps/server/src/modules/drafting/lendingTrial.ts) 校验固定候选模板 SHA-256，使用固定虚拟人物和第一笔 120000 元，在内存生成带「虚拟测试，禁止提交」的 DOCX，以附件返回并设置 `Cache-Control: no-store`。用户下载的文件由浏览器保存。服务端不持久化输入、结果或版本，不接收案卷、来源、模板路径和真实案件标识。
 
-本例实付 200000 元，余额 150000 元。试填只有两个可变量，不能独立表达合同约定与律师请求。联动生成另一组虚拟数字，不能算作已验证「只改一笔、保持原诉请并提示差异」。下文 JSON 不能发往该接口。
+本例实付 200000 元，余额 150000 元。旧双金额输入随金额联动。显式指定场景后可独立填写主张本金并核对差异，详见 [SPEC v0.3](MODULE7_DRAFTING_SPEC_v0.3.md) 及[试填输入定义](../../apps/server/src/modules/drafting/lendingTrialPlan.ts)。下文快照 JSON 不能发往试填接口。
 
 ## 2. 拟议输入边界
 

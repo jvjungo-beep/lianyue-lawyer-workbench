@@ -1,5 +1,7 @@
 # 模块 7 文书起草 SPEC v0.2 评审稿
 
+> 第 4 节记录当时的待决状态。后续填写规则和答复清单见 [SPEC v0.3 第 4 节](MODULE7_DRAFTING_SPEC_v0.3.md#4-需要律师确认的问题)。本版保留输入边界、试填证据和 P0 验收条件。
+
 M7-SPEC-001 · 2026-12-26 · 第 0 步 · **待评审，未批准、未冻结。真实案件起草与正式输出均未据此开放。**
 
 本稿对照 [v0.168 交接](../handover/HANDOVER_v0.168.md)、[SPEC v0.1](MODULE7_DRAFTING_SPEC_v0.1.md) 和[计划复核](MODULE7_PLAN_REVIEW_2026-12-26.md)，供居君律师、周海沺律师与开发者逐项决策。现行[模块契约](modules.md)和[工作纪律](../AI_WORK_DISCIPLINE.md)继续生效。候选模板仅限离线验证。
