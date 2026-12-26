@@ -1,5 +1,7 @@
 import { prepareLendingTrial, trialSchema } from '../modules/drafting/lendingTrialPlan.js';
 import { generateLendingTrial } from '../modules/drafting/lendingTrial.js';
+import { lendingRuleSchema, previewLendingRules } from '../modules/drafting/lendingRulePlan.js';
+import { generateLendingRuleWord } from '../modules/drafting/lendingRuleWord.js';
 import { registerStyles } from '../modules/drafting/styleLibrary.js';
 import { registerTemplateCenter } from '../modules/drafting/templateRoutes.js';
 import type { FastifyInstance } from 'fastify';
@@ -64,6 +66,19 @@ export function registerDraftingRoutes(app: FastifyInstance) {
   registerTemplateCenter(app);
   registerStyles(app);
   const base = '/api/drafting/';
+  app.post(base + 'lending-rules/preview', { bodyLimit: 1024 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return previewLendingRules(checked(lendingRuleSchema, req.body));
+  });
+  app.post(base + 'lending-rules', { bodyLimit: 1024 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const input = checked(lendingRuleSchema, req.body);
+    const preview = previewLendingRules(input);
+    if (preview.issues.length) fail(preview.issues.map(issue => issue.message).join(''), 422);
+    const word = generateLendingRuleWord(input, preview);
+    return reply.header('Content-Disposition', 'attachment; filename="virtual-lending-rules.docx"')
+      .type('application/vnd.openxmlformats-officedocument.wordprocessingml.document').send(word);
+  });
   app.post(base + 'lending-trial/preview', { bodyLimit: 1024 }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     return prepareLendingTrial(checked(trialSchema, req.body)).preview;
