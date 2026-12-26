@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.175`**（新增 DeepSeek 官方模型选择、专属 Key 与四档思考等级） · 累计迭代：**175 个版本**（`v0.1` → `v0.175`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.176`**（合并文本与视觉模型设置，Key 随模型来源切换） · 累计迭代：**176 个版本**（`v0.1` → `v0.176`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.176` | 2026-12-26 | 设置页合并文本与视觉模型为单一「模型与 API Key」卡片：选律所模型只填律所 Key、选 DeepSeek 只填 DeepSeek Key；思考档位随来源切换，接口地址/上下文窗口折叠进高级；保存时文本与视觉统一同一模型与 Key。服务端 854、前端 312、协作 29、MCP 4 全通过。 | [HANDOVER_v0.176.md](docs/handover/HANDOVER_v0.176.md) |
 | `v0.175` | 2026-12-26 | 新增 DeepSeek 官方模型选择（`deepseek-flash` / `deepseek-v4-pro`）、默认官方 API `https://api.deepseek.com`、专属 DeepSeek API Key 输入与关闭/低/高/最高四档思考等级；直连 `reasoning_effort` 与 dsh `llm-deepseek.reasoningEffort` 全链路生效，切换档位自动重建会话。服务端 854、前端 311、协作 29、MCP 4 全通过。 | [HANDOVER_v0.175.md](docs/handover/HANDOVER_v0.175.md) |
 | `v0.174` | 2026-12-26 | 清理 Antigravity 剩余建议：日志「不可对客」勾选与内部记录标记、自然语言客户版导出预览直达日志页、本机可逆移出/日志软删轻薄确认、命令栏失败卡合并「核实并重试」、重复备份修复；隔离真机浏览器冒烟通过。服务端 853、前端 310、协作 29、MCP 4 全通过。 | [HANDOVER_v0.174.md](docs/handover/HANDOVER_v0.174.md) |
 | `v0.173` | 2026-12-26 | 按 Antigravity 复审清理 Demo 试用阻断项：恢复首页批量移出弹窗判空、合同清理本机轻薄确认、含引号案名 Word 导出、微信法院短信工作台确认归档与不拦截聊天、保全逗号/归档重放/草稿/UI 小修。服务端 852、前端 309、协作 29、MCP 4 全通过。 | [HANDOVER_v0.173.md](docs/handover/HANDOVER_v0.173.md) |

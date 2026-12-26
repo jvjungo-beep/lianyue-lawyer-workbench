@@ -6,6 +6,10 @@
 
 ---
 
+## v0.176（2026-12-26）— 合并文本与视觉模型设置，API Key 随模型来源切换
+
+设置页去掉独立的「视觉识别模型」区块，把文本与推理模型、视觉识别模型、API Key、思考档位合并为一个「模型与 API Key」卡片：选择律所模型时只显示并保存「律所 API Key」，选择 DeepSeek 时只显示并保存「DeepSeek API Key」，本地/兼容模型显示对应 Key；接口地址与上下文窗口收进「高级：接口地址与上下文窗口」折叠区；保存时文本与视觉统一写为同一模型来源、模型和地址，非律所来源同步同一把 Key 给视觉字段。修正从 DeepSeek 切到 OpenAI 兼容时残留旧模型/地址的问题。验证：`pnpm build` 通过，`pnpm test:all` 服务端 854、前端 312、协作 29、MCP 4、vendor 141、执行计算 1 全通过（1,341 项），module7 PASS；已重启 3090 并核对 `/api/health` 与首页新资源。见[交接](docs/handover/HANDOVER_v0.176.md)。
+
 ## v0.175（2026-12-26）— 新增 DeepSeek 官方模型选择、专属 Key 与四档思考等级
 
 在律所模型网关返回 502 故障后，为工作台补充独立可用的 DeepSeek 官方通道：设置页提供商「DeepSeek（官方 API）」默认调用 `https://api.deepseek.com`，提供 `deepseek-flash`（默认）/ `deepseek-v4-pro` 模型选择、专属 DeepSeek API Key 输入框，以及关闭思考（默认）/ 低 / 高（官方默认强度）/ 最高四档思考等级；设置项 `deepseekReasoningEffort` 纳入服务端校验与 0600 持久化，直连调用发送 `reasoning_effort`（off→none），dsh 内置 `llm-deepseek` 补丁写入 `reasoningEffort` 且纳入路由指纹，切换档位自动重建会话；自定义 DeepSeek 兼容地址保留 `litigation-local` 路由并声明 `compat.thinkingFormat: deepseek`。验证：`pnpm build` 通过，`pnpm test:all` 服务端 854、前端 311、协作 29、MCP 4、vendor 141、执行计算 1 全通过，module7 PASS；dsh `--dump-config` 验证官方与自定义代理补丁可加载；已重启 3090 并核对 `/api/health`、`/api/settings` 与首页资源。见[交接](docs/handover/HANDOVER_v0.175.md)。
