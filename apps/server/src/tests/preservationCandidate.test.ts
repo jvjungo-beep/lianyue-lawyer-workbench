@@ -212,3 +212,15 @@ test('preservation failure does not fail the material commit', async () => {
   assert.equal(res.results[0].ok, true);
   assert.match(res.results[0].preservationError || '', /mock preservation failure/);
 });
+
+test('P0-06 同页同日不同保全对象分别提取，不按页码与日期合并', () => {
+  const text = [
+    '冻结甲公司在上海银行账户内的存款至2027年5月27日。',
+    '查封乙公司名下房产至2027年5月27日。'
+  ].join('\n');
+  const drafts = extractPreservationExpiries([{ pageNumber: 1, text }]);
+  assert.equal(drafts.length, 2, '同日不同对象必须保留两条候选');
+  assert.deepEqual(drafts.map((item) => item.eventDate), ['2027-05-27', '2027-05-27']);
+  assert.deepEqual(drafts.map((item) => item.propertySummary).sort(), ['不动产', '银行存款']);
+  assert.notEqual(drafts[0].quote, drafts[1].quote);
+});

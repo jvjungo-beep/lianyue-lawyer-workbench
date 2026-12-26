@@ -41,23 +41,23 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
   for (const page of pages) {
     const text = page.text || '';
     if (!/查封|冻结|扣押|保全/.test(text)) continue;
-    const propertySummary = classifyProperty(text) || undefined;
-    const preservationCourt = courtFromText(text) || undefined;
+    const pageCourt = courtFromText(text) || undefined;
 
-    const extractLines = (lines: string[]) => {
-      for (const line of lines) {
-        if (PRESERVATION_RELEASED_RE.test(line)) continue;
+    const extractSegments = (segments: string[]) => {
+      for (let index = 0; index < segments.length; index += 1) {
+        const segment = segments[index].trim();
+        if (!segment || PRESERVATION_RELEASED_RE.test(segment)) continue;
         TABLE_ROW_RE.lastIndex = 0;
-        let match: RegExpExecArray | null;
-        while ((match = TABLE_ROW_RE.exec(line)) !== null) {
-          const expiry = toIsoDate(match[4], match[5], match[6]);
-          const implemented = toIsoDate(match[1], match[2], match[3]);
-          // The third column must be a real date later than the implementation
-          // date; this also guards against mis-paired columns.
-          if (!expiry || !implemented || expiry <= implemented) continue;
-          const quote = line.trim();
-          const key = `${page.pageNumber}|${expiry}`;
-          if (seen.has(key)) continue;
+        const hasTableRow = TABLE_ROW_RE.test(segment);
+        TABLE_ROW_RE.lastIndex = 0;
+        if (!hasTableRow && !/查封|冻结|扣押|保全/.test(segment)) continue;
+        const nearby = segments.slice(Math.max(0, index - 3), index).join(' ');
+        const propertySummary = classifyProperty(segment) || classifyProperty(nearby) || undefined;
+        const preservationCourt = courtFromText(segment) || pageCourt;
+        const pushCandidate = (expiry: string, quote: string) => {
+          // 候选身份关联页、对象、引句与日期：同日不同对象分别保留，绝不按日期合并。
+          const key = `${page.pageNumber}|${expiry}|${propertySummary || ''}|${quote.replace(/\s+/g, ' ')}`;
+          if (seen.has(key)) return;
           seen.add(key);
           results.push({
             eventDate: expiry,
@@ -67,32 +67,32 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
             propertySummary,
             preservationCourt
           });
+        };
+
+        TABLE_ROW_RE.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = TABLE_ROW_RE.exec(segment)) !== null) {
+          const expiry = toIsoDate(match[4], match[5], match[6]);
+          const implemented = toIsoDate(match[1], match[2], match[3]);
+          if (!expiry || !implemented || expiry <= implemented) continue;
+          pushCandidate(expiry, segment);
         }
 
         PROSE_RE.lastIndex = 0;
-        while ((match = PROSE_RE.exec(line)) !== null) {
+        while ((match = PROSE_RE.exec(segment)) !== null) {
           const expiry = toIsoDate(match[1], match[2], match[3]);
           if (!expiry) continue;
-          const quote = line.trim();
-          const key = `${page.pageNumber}|${expiry}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          results.push({
-            eventDate: expiry,
-            quote,
-            sourcePage: page.pageNumber,
-            sourceLabel: `第${page.pageNumber}页`,
-            propertySummary,
-            preservationCourt
-          });
+          pushCandidate(expiry, segment);
         }
       }
     };
 
-    extractLines(text.split(/\n/));
+    // 按句读拆分，使同一页同一日期的不同保全对象各自成为独立候选。
+    const clauses = text.split(/[\n。；;，,]/).map((item) => item.trim()).filter(Boolean);
+    extractSegments(clauses);
     // Fallback for PDF-wrapped rows split across lines (only explicit printed dates).
     if (results.every((item) => item.sourcePage !== page.pageNumber)) {
-      extractLines(text.replace(/\s*\n\s*/g, ' ').split(/[。；]/));
+      extractSegments(text.replace(/\s*\n\s*/g, ' ').split(/[。；;，,]/));
     }
   }
   return results;

@@ -869,10 +869,14 @@ export interface IntakeRetryStepOutcome {
 const intakeCommitsInProgress = new Set<string>();
 
 function standaloneIntakeOperationId(
-  intakeId: string, sha256: string, type: 'hearing' | 'preservation', date: string, time = ''
+  intakeId: string, sha256: string, type: 'hearing' | 'preservation', date: string, time = '', key = ''
 ): string {
-  const dateTime = type === 'hearing' ? `${date}:${time}` : date;
+  const dateTime = type === 'hearing' ? `${date}:${time}` : `${date}:${key}`;
   return `intake-standalone:${intakeId}:${sha256}:${type}:${dateTime}`;
+}
+
+function preservationCandidateKey(expiry: { candidateId?: string; eventDate: string; propertySummary?: string; quote?: string }): string {
+  return expiry.candidateId || `${expiry.eventDate}|${expiry.propertySummary || ''}|${expiry.quote || ''}`;
 }
 
 function commitOperationsDir(): string {
@@ -937,7 +941,8 @@ async function writeReminderStep(
   reminder: IntakeCommitPlanReminder,
   caseId: string,
   writeDeadline: (input: DeadlineInput) => unknown,
-  docId?: string
+  docId?: string,
+  legacyAmbiguous = false
 ): Promise<{ step: IntakeCommitStep; error?: string }> {
   const base: IntakeCommitStep = {
     stepId: reminder.stepId,
@@ -960,7 +965,14 @@ async function writeReminderStep(
       step: { ...base, state: 'needs_review', message: '旧键匹配多项提醒，请人工核对，未自动写入' }
     };
   }
-  const existing = findImportedDeadline(reminder.operationId, caseId) || findImportedDeadline(reminder.legacyKey, caseId);
+  const existingNew = findImportedDeadline(reminder.operationId, caseId);
+  const existingLegacy = existingNew ? null : findImportedDeadline(reminder.legacyKey, caseId);
+  if (existingLegacy && legacyAmbiguous) {
+    return {
+      step: { ...base, state: 'needs_review', message: '历史旧键对应多条同日候选，无法确定对象，请人工核对' }
+    };
+  }
+  const existing = existingNew || existingLegacy;
   if (existing) {
     return {
       step: {
@@ -1177,8 +1189,12 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       const runReminders = async (docId: string): Promise<{ steps: IntakeCommitStep[]; hearingError?: string; preservationError?: string; appealError?: string }> => {
         const steps: IntakeCommitStep[] = [];
         const errors: Record<'hearing' | 'preservation' | 'appeal', string[]> = { hearing: [], preservation: [], appeal: [] };
+        const legacyCounts = new Map<string, number>();
+        for (const reminder of reminders) legacyCounts.set(reminder.legacyKey, (legacyCounts.get(reminder.legacyKey) || 0) + 1);
         for (const reminder of reminders) {
-          const { step, error } = await writeReminderStep(reminder, caseId, writeDeadline, docId);
+          const { step, error } = await writeReminderStep(
+            reminder, caseId, writeDeadline, docId, (legacyCounts.get(reminder.legacyKey) || 0) > 1
+          );
           steps.push({ ...step, ...(step.kind === 'file' ? {} : { refId: step.refId ?? docId }) });
           if (error) errors[reminder.kind].push(error);
           if (step.state === 'committed' || step.state === 'already_exists') {
@@ -1188,7 +1204,7 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
               );
             } else if (reminder.kind === 'preservation') {
               completeStandaloneTodoByOperationId(
-                standaloneIntakeOperationId(intakeId, bundle.sha256, 'preservation', reminder.date)
+                standaloneIntakeOperationId(intakeId, bundle.sha256, 'preservation', reminder.date, '', reminder.candidateId)
               );
             }
           }
@@ -1998,17 +2014,18 @@ export function commitIntakeTodoOnly(intakeId: string): {
     }));
   }
 
-  const seenDates = new Set<string>();
+  const seenPreservation = new Set<string>();
   for (const expiry of bundle.item.preservationExpiries || []) {
-    if (seenDates.has(expiry.eventDate)) continue;
-    seenDates.add(expiry.eventDate);
+    const key = preservationCandidateKey(expiry);
+    if (seenPreservation.has(key)) continue;
+    seenPreservation.add(key);
     todos.push(createStandaloneTodo({
       title: `保全到期${expiry.propertySummary ? `（${expiry.propertySummary}）` : ''}`,
       eventDate: expiry.eventDate,
       notes: `来源${expiry.sourceLabel || `第${expiry.sourcePage}页`}：${expiry.quote}；${sourceNote}`,
       source: 'intake',
       sourceIntakeId: intakeId,
-      operationId: standaloneIntakeOperationId(intakeId, bundle.sha256, 'preservation', expiry.eventDate)
+      operationId: standaloneIntakeOperationId(intakeId, bundle.sha256, 'preservation', expiry.eventDate, '', key)
     }));
   }
 
