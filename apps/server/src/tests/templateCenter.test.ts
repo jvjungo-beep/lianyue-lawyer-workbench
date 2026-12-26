@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import mammoth from 'mammoth';
 import { parseTemplate, renderTemplate, installTemplate, library, loadTemplate } from '../modules/drafting/templates.js';
-import { decodeXmlEntities } from '../modules/drafting/xmlText.js';
+import { decodeXmlEntities, scanXmlElementTags } from '../modules/drafting/xmlText.js';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -53,6 +53,28 @@ test('replace natural-person row with multiple verified parties, escape XML and 
   assert.match(xml, /申请人：示例自然人/);
   assert.match(xml, /内部草稿/);
   assert.throws(() => renderTemplate(doc('事实：【内容】'), [''], { '0': ['不准替换'] }));
+});
+
+test('表尾或行尾的自闭合空段不占用栏位索引，逐栏和整段填写均保留原表格', () => {
+  const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const party = '原告：【姓名】，住所地：【住所地】。';
+  for (const inTable of [false, true]) {
+    const withParty = (text: string) => {
+      const first = '<w:tr><w:tc>' + paragraph('首格') + '</w:tc><w:tc><w:p w:rsidR="12345678"/></w:tc></w:tr>';
+      const second = '<w:tr><w:tc>' + paragraph(text) + '</w:tc><w:tc>' + paragraph('末格') + '</w:tc></w:tr>';
+      return '<w:tbl>' + first + (inTable ? second : '') + '</w:tbl>' + (inTable ? '' : paragraph(text));
+    };
+    const xml = `<w:document xmlns:w="${wordNamespace}"><w:body>${withParty(party)}${paragraph('金额：【金额】元')}</w:body></w:document>`;
+    const input = Buffer.from(zipSync({ [key]: strToU8(xml) }));
+    assert.deepEqual(parseTemplate(input), ['首格', party, ...(inTable ? ['末格'] : []), '金额：【金额】元']);
+    for (const whole of [false, true]) {
+      const output = renderTemplate(input, ['甲', '虚拟街', '888'], whole ? { 1: ['乙，住所地：虚拟巷'] } : {});
+      const body = strFromU8(unzipSync(output)[key]);
+      scanXmlElementTags(body);
+      assert.ok(body.includes(withParty(whole ? '原告：乙，住所地：虚拟巷' : '原告：甲，住所地：虚拟街。')));
+      assert.ok(body.includes(paragraph('金额：888元')));
+    }
+  }
 });
 
 test('decodes named, decimal and hexadecimal entities once across Word runs', async () => {

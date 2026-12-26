@@ -14,7 +14,8 @@ import {
 
 const key = 'word/document.xml',
   slot = /【[^【】\n]*】/g;
-const paragraphs = /<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
+// Only paired paragraphs take a row index. A self-closing w:p must not absorb the next cell or row.
+const paragraphs = /<w:p(?:\s(?:[^>"'/]|"[^"]*"|'[^']*')*)?>[\s\S]*?<\/w:p\s*>/g;
 const runs = /(<w:t(?:\s[^>]*?)?>)([^<]*)(<\/w:t>)/g;
 function unpack(data: Buffer) {
   if (data.length > 8 * 1024 * 1024) fail('模板超过 8 MiB');
