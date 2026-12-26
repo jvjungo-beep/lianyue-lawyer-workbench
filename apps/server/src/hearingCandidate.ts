@@ -6,7 +6,8 @@ import { sourceLabel } from './modules/caseAnalysis/sourceLabel.js';
 // 所以先按原文本逐行找，找不到再把页面空白折叠后按句号重试。
 const HEARING_KEYWORD = /开庭|庭审时间|到庭时间|传唤时间|应到时间|应到日期|法庭调查|庭前会议|听证|庭询/;
 const HEARING_NEGATED = /取消|改期|延期|原定|另行通知|已开庭|已于|曾于|举行了|进行了|开庭审理了|审理终结|开庭完毕|休庭/;
-const HEARING_SCHEDULE = /定于|将于|安排于|拟于|开庭时间|庭审时间|到庭时间|传唤时间|应到时间|应到日期|请.{0,20}到庭/;
+const HEARING_SCHEDULE = /定于|将于|安排于|拟于|开庭日期|开庭时间|庭审时间|到庭时间|传唤时间|应到时间|应到日期|请.{0,20}到庭/;
+const ISSUE_DATE = /(?:签发|落款|印发|发出|制发|送达)(?:日期|时间)?[：:\s为]*20\d{2}/;
 const RESCINDED_NEXT = /^(?:本次|该次|此次|上述|本案)?(?:开庭|庭审|庭前会议|听证|庭询|法庭调查)?(?:现已|已|现|决定|予以)*(?:取消|改期|延期|另行通知)/;
 const COMPLETED_HEARING_DOC_RE = /(?:民事|行政|刑事)?(?:判决书|裁定书|调解书|庭审笔录|询问笔录|谈话笔录)/;
 
@@ -29,9 +30,10 @@ function extractFromPages(pages: DocumentPage[]) {
       const context = cleanCjkSpaces(sentence) || sentence;
       if (!HEARING_KEYWORD.test(context) || HEARING_NEGATED.test(context)) continue;
       if (RESCINDED_NEXT.test(cleanCjkSpaces(sentences[index + 1]) || '')) continue;
-      if (/(?:签发|落款|印发|发出|制发|送达日期)/.test(context)) continue;
+      // 日期属于签发栏时排除；明确安排后的“特发出本通知”不改变该日期的性质。
+      if (ISSUE_DATE.test(context)) continue;
       if (!HEARING_SCHEDULE.test(context) &&
-          /开庭通知书|开庭传票|公开开庭审理|本院(?:已|曾)?于.*开庭审理/.test(context)) continue;
+          /签发|落款|印发|发出|制发|送达日期|开庭通知书|开庭传票|公开开庭审理|本院(?:已|曾)?于.*开庭审理/.test(context)) continue;
       const dates = sentence.match(/20\d{2}\s*[-年/.]\s*\d{1,2}\s*[-月/.]\s*\d{1,2}/g);
       if (dates?.length !== 1) continue;
       const [draft] = parseDeadlineByRules(sentence);

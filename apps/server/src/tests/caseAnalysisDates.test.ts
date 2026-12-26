@@ -10,6 +10,10 @@ test('公开开庭按安排语境识别，排除签发、取消和既往叙述',
   const scheduled = '本院定于2027年3月1日9时公开开庭审理本案。';
   assert.equal(hearing(scheduled)?.eventTime, '09:00');
   assert.equal(hearing(scheduled.replace('公开', ''))?.eventDate, '2027-03-01');
+  assert.equal(hearing('本院定于2027年3月1日9时开庭，特发出本通知。')?.eventTime, '09:00');
+  assert.equal(hearing('开庭通知书 开庭日期：2027年3月1日')?.eventDate, '2027-03-01');
+  assert.equal(hearing('开庭时间：2027年3月1日（传票此前已发出）')?.eventDate, '2027-03-01');
+  assert.equal(hearing('开庭时间待定，签发日期：2027年3月1日'), undefined);
   assert.equal(hearing('开庭通知书\n签发日期：2027年3月1日'), undefined);
   assert.equal(hearing('开庭通知书\n2027年3月1日'), undefined);
   assert.equal(hearing('本院于2027年3月1日公开开庭审理本案。'), undefined);
