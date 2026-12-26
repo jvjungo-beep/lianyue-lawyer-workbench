@@ -214,7 +214,10 @@ if (process.env.LITIGATION_MCP_READ_ONLY !== '1') {
         destinationId: `case-client-report:${cid}`
       })
     });
-    return { ...data, needsUserConfirmation: true, notice: '以上为实际对客清单预览，尚未生成文件；请律师在工作台日志页逐条核对并确认后生成，AI 不得代为确认。' };
+    const preview = data && typeof data === 'object' && !Array.isArray(data)
+      ? data as Record<string, unknown>
+      : { preview: data };
+    return { ...preview, needsUserConfirmation: true, notice: '以上为实际对客清单预览，尚未生成文件；请律师在工作台日志页逐条核对并确认后生成，AI 不得代为确认。' };
   };
 
   server.tool(
