@@ -239,6 +239,36 @@ test('引文未逐字命中：进入 rejected、阻挡直写、候选不存引�
   assert.match(candidate.reason || '', /引文未逐字命中/);
 });
 
+test('按角色改分当事人仍核对原字段引文和失败，保留有据成员的来源', async () => {
+  for (const { quote, value, issue } of [
+    { quote: '原告：示例甲公司', value: '示例乙公司', issue: /不对应/ },
+    { quote: '原告：示例甲公司', value: undefined, issue: /不对应/ },
+    { quote: '原告：示例丁公司', value: '示例乙公司', issue: /未逐字命中/ },
+    { quote: '被告：示例乙公司', value: '示例乙公司', issue: undefined }
+  ]) {
+    const { rootPath, profile: { caseId } } = createNewCase({ caseName: '合成角色改分', ourPosition: 'plaintiff' });
+    writeMaterial(rootPath, '起诉状.txt', '原告：示例甲公司。被告：示例乙公司、示例丙公司。');
+    const report = await extractCaseProfileFromMaterials(caseId, async () => extraction({
+      opponentParties: ['示例乙公司', '示例丙公司'],
+      partyRoles: { 示例乙公司: '原告', 示例丙公司: '原告' },
+      evidence: [{ field: 'opponentParties', value, quote }]
+    }));
+    const written = getCaseRow(caseId)?.profile.ourParties.map(party => party.name);
+    if (issue) {
+      assert.ok(!written?.includes('示例乙公司'));
+      const pending = report.candidates.find(item => item.value === '示例乙公司');
+      assert.equal(pending?.field, 'ourParties');
+      assert.match(pending?.reason || '', issue);
+      assert.equal(pending?.quoteVerified, false);
+      if (value) assert.deepEqual(written, ['示例丙公司']);
+      assert.deepEqual(report.sources, []);
+    } else {
+      assert.deepEqual(written, ['示例乙公司', '示例丙公司']);
+      assert.deepEqual(report.sources, [{ field: 'ourParties', source: '起诉状.txt', quote }]);
+    }
+  }
+});
+
 test('当事人角色按 ourPosition 归类，代称进 rejected', async () => {
   const created = createNewCase({ caseName: '管线角色测试案', ourPosition: 'plaintiff' });
   const caseId = created.profile.caseId;

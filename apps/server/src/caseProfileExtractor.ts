@@ -28,7 +28,7 @@ import { parseDocumentForUse } from './documentAccess.js';
 import { createModelClient, getModelRequestDefaults, resolveChatModel } from './modelProvider.js';
 import { selectKeyPages, type ExtractionPage } from './extraction/keyPages.js';
 import { planFieldWindows, type FieldWindow } from './extraction/fieldWindows.js';
-import { verifyQuotes, type VerifiedQuote } from './extraction/quoteVerify.js';
+import { verifyQuotes, type RejectedQuote, type VerifiedQuote } from './extraction/quoteVerify.js';
 import { clusterByCaseNumber, detectConflicts, type CaseNumberClustering, type ClusterMaterial } from './extraction/conflicts.js';
 import {
   isProfileExtractionField,
@@ -452,29 +452,37 @@ function sameScalarValue(left: string, right: string): boolean {
 
 interface ExtractedValue {
   field: ProfileExtractionField;
+  sourceField?: ProfileExtractionField;
   value: string;
 }
 
 /** 只用当前材料窗口的原文，不把提示标题、材料名或同字段的另一取值当作依据。 */
 function valueSupport(
-  { field, value }: ExtractedValue, values: ExtractedValue[], windows: readonly FieldWindow[], quotes: VerifiedQuote[]
+  { field, sourceField = field, value }: ExtractedValue, values: ExtractedValue[], windows: readonly FieldWindow[],
+  quotes: VerifiedQuote[], rejected: RejectedQuote[]
 ) {
   const normalize = field === 'caseNumber' ? normalizeCaseNumber : normalizeCandidateValue;
   const target = normalize(value);
   const window = windows.find(item => normalize(item.text).includes(target));
   const supports = (quote: VerifiedQuote, candidate: string) =>
     (!quote.value?.trim() || normalize(quote.value) === candidate) && normalize(quote.quote).includes(candidate);
-  const fieldQuotes = quotes.filter(quote => quote.field === field);
+  // 角色改分只改变写入位置。按原数组核对引文，仍兼容只在目标字段给引文的提取结果。
+  const evidenceField = quotes.some(quote => quote.field === sourceField) ? sourceField : field;
+  const fieldQuotes = quotes.filter(quote => quote.field === evidenceField);
   const verified = fieldQuotes.find(quote => supports(quote, target));
+  const rejectedAtSource = sourceField !== field && rejected.some(quote =>
+    quote.field === sourceField && (!quote.value?.trim() || normalize(quote.value) === target));
   // 同组其他当事人的引文只归属于对应成员。未单列引文时，仍允许原窗明确支持的值。
   const mismatch = !verified && fieldQuotes.some(quote => {
     const declared = normalize(quote.value ?? '');
     return !values.some(other => {
-      if (other.field !== field || normalize(other.value) === target) return false;
+      const sameGroup = other.sourceField === evidenceField || (evidenceField === field && other.field === field);
+      if (!sameGroup || normalize(other.value) === target) return false;
       return declared ? declared === normalize(other.value) : supports(quote, normalize(other.value));
     });
   });
   const supportIssue = !window ? '原文窗口未包含该候选值，需人工确认'
+    : rejectedAtSource ? '引文未逐字命中原文，需人工确认'
     : mismatch ? '已给引文与该候选值不对应，需人工确认' : undefined;
   return {
     supportIssue,
@@ -615,7 +623,8 @@ export async function extractCaseProfileFromMaterials(
     const planBySource = new Map(plan.plans.map((item) => [item.source, item]));
 
     const extractionContexts: Array<{
-      material: ExtractionMaterial; extraction: CaseProfileExtraction; windows: FieldWindow[]; verified: VerifiedQuote[]
+      material: ExtractionMaterial; extraction: CaseProfileExtraction; windows: FieldWindow[];
+      verified: VerifiedQuote[]; rejectedQuotes: RejectedQuote[]
     }> = [];
     const unverifiedFields = new Set<ProfileExtractionField>();
     let seedCounter = 0;
@@ -668,28 +677,28 @@ export async function extractCaseProfileFromMaterials(
           reason: rejectedQuote.reason
         });
       }
-      extractionContexts.push({ material, extraction, windows: materialPlan.windows, verified });
+      extractionContexts.push({ material, extraction, windows: materialPlan.windows, verified, rejectedQuotes: verification.rejected });
     }
 
     const businessCategory = row.profile.businessCategory || '';
     const blockCaseNumber = BUSINESS_CATEGORY_CASE_NUMBER_BLOCK.has(businessCategory);
     const position = validOurPosition(row.profile.ourPosition);
 
-    for (const { material, extraction, windows, verified } of extractionContexts) {
+    for (const { material, extraction, windows, verified, rejectedQuotes } of extractionContexts) {
       const values: ExtractedValue[] = [];
       for (const field of ['caseNumber', 'court', 'causeOfAction'] as const) {
         if (field === 'caseNumber' && blockCaseNumber) continue;
         const value = cleanText(extraction[field], 240);
         if (value) values.push({ field, value });
       }
-      const pushPartySeed = (field: ProfileExtractionField, rawName: string) => {
+      const pushPartySeed = (field: ProfileExtractionField, rawName: string, sourceField = field) => {
         const name = cleanText(rawName, 80);
         if (!name) return;
         if (isPartyAliasBlacklisted(name)) {
           rejected.push({ field, value: name, source: material.source, reason: '当事人名称为代称（如“上述被告/第三人”），不能作为候选' });
           return;
         }
-        values.push({ field, value: name });
+        values.push({ field, sourceField, value: name });
       };
 
       const roleEntries = buildPartyRoleEntries(extraction.partyRoles);
@@ -724,7 +733,7 @@ export async function extractCaseProfileFromMaterials(
               rejected.push({ field, value: name, source: material.source, reason: `无法识别当事人角色「${role}」` });
               continue;
             }
-            pushPartySeed(mapped, name);
+            pushPartySeed(mapped, name, field);
           } else {
             pushPartySeed(field, name);
           }
@@ -748,13 +757,14 @@ export async function extractCaseProfileFromMaterials(
           rejected.push({ field: arrayField || 'ourParties', value: name, source: material.source, reason: `无法识别当事人角色「${role}」` });
           continue;
         }
-        pushPartySeed(mapped, name);
+        pushPartySeed(mapped, name, arrayField);
       }
       for (const candidate of values) {
-        const support = valueSupport(candidate, values, windows, verified);
+        const support = valueSupport(candidate, values, windows, verified, rejectedQuotes);
         seeds.push({
           tempId: nextTempId(),
-          ...candidate,
+          field: candidate.field,
+          value: candidate.value,
           confidence: cleanConfidence(extraction.confidence),
           source: material.source,
           docId: material.docId,
