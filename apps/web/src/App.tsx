@@ -1394,6 +1394,10 @@ export const App: React.FC = () => {
         requestedSettingsSection={teamTodoSettingsRequested ? 'teamTodos' : undefined}
         onTeamTodosChanged={() => setDashboardRefreshKey((key) => key + 1)}
         onSettingsClosed={() => setTeamTodoSettingsRequested(false)}
+        onCasesChanged={async () => {
+          await refreshCasesList();
+          setDashboardRefreshKey((key) => key + 1);
+        }}
         onGoOverview={() => {
           if (viewMode === 'case' && !confirmLeaveDirtyPreview()) return;
           previewDirtyRef.current = false;
@@ -1479,6 +1483,7 @@ export const App: React.FC = () => {
           onOpenSuspectAudit={() => setSuspectAuditOpen(true)}
           incrementalCandidateCount={incrementalStatus?.pendingCount || 0}
           onOpenIncrementalScan={() => { setLocalScanMode('incremental'); setLocalScanOpen(true); }}
+          onNotify={notify}
           onReconcileCases={async () => {
             const res = await api.reconcileCases();
             setCases(res.cases);

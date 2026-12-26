@@ -28,7 +28,8 @@ import { getIncrementalScanStatus, markIncrementalCandidatesRegistered } from '.
 import { isIgnoredSyncNoiseFile } from '../../nutstoreGuard.js';
 import { triggerLedgerRefresh } from '../../workflowService.js';
 
-const DEFAULT_INTERVAL_MS = 15_000;
+// 默认每 60 分钟自动梳理一次；用户可在设置页或首页「更多工具」随时手动扫描。
+const DEFAULT_INTERVAL_MS = 60 * 60 * 1000;
 const MIN_INTERVAL_MS = 3_000;
 const MAX_SCAN_DEPTH = 6;
 const MAX_FILE_SCAN_BUDGET = 120;

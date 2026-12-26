@@ -13,6 +13,7 @@ const { getCaseRow, listCases, closeDb } = await import('../db.js');
 const { portableMetadataPath } = await import('../casePortableMetadata.js');
 const {
   deriveFolderNamingClassification,
+  getAutoReconcileStatus,
   runAutoCaseReconcileOnce,
   stopAutoCaseReconcile
 } = await import('../modules/caseManagement/autoReconcileService.js');
@@ -23,6 +24,10 @@ after(async () => {
   closeDb();
   fs.rmSync(storage, { recursive: true, force: true });
   fs.rmSync(syncRoot, { recursive: true, force: true });
+});
+
+test('默认自动梳理间隔为 60 分钟，避免频繁遍历已登记案卷', () => {
+  assert.equal(getAutoReconcileStatus().intervalMs, 60 * 60 * 1000);
 });
 
 test('文件夹标识别名映射分类与案件状态，合同审查仍强制归常年顾问', () => {

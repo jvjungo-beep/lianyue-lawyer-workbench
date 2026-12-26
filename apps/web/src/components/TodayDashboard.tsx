@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarClock, Check, ChevronDown, ClipboardList, FilePenLine, FileSpreadsheet, FolderSync, MessageCircle, RefreshCw, ScanSearch, Trash2 } from 'lucide-react';
+import { CalendarClock, Check, ChevronDown, ClipboardList, FilePenLine, FileSpreadsheet, FolderSync, Loader2, MessageCircle, RefreshCw, ScanSearch, Trash2 } from 'lucide-react';
 import type { BulkDismissResult, CaseLogEntry, CaseSummary, DashboardData, DeadlineRecord, StandaloneTodoRecord, TeamTodoOverview } from '@litigation/shared';
 import { ApiError, api } from '../api';
 import { contractReviewFileError } from '../contractReviewEntry';
@@ -46,6 +46,7 @@ interface TodayDashboardProps {
   onOpenCaseFactWorkbench?: () => void;
   /** 例如“5 项进行中 · 1 项待核对”，由外层读取真实 overview 后提供。 */
   teamTodoSummary?: string;
+  onNotify?: (message: string) => void;
   onReconcileCases: () => Promise<{
     checkedCount: number;
     removed: Array<{ id: string; name: string; rootPath: string }>;
@@ -84,6 +85,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   onOpenSyncManager,
   onOpenCaseFactWorkbench,
   teamTodoSummary,
+  onNotify,
   onReconcileCases
 }) => {
   const [data, setData] = useState<DashboardData | null>(null);
@@ -112,6 +114,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const calendarLogRequest = useRef(0);
   const [scheduleTab, setScheduleTab] = useState<'recent' | 'future' | 'standalone'>('recent');
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);
+  const [manualScanRunning, setManualScanRunning] = useState(false);
   const [contractReviewDropActive, setContractReviewDropActive] = useState(false);
   const [contractReviewDropError, setContractReviewDropError] = useState('');
   const [editingDeadline, setEditingDeadline] = useState<DeadlineRecord | null>(null);
@@ -150,6 +153,31 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
     setLoading(false);
   };
   useEffect(() => { void load(); }, [dashboardRefreshKey]);
+
+  const handleManualAutoReconcile = async () => {
+    if (manualScanRunning) return;
+    setMoreToolsOpen(false);
+    setManualScanRunning(true);
+    try {
+      const status = await api.runAutoReconcile();
+      await onCasesChanged?.();
+      await load();
+      const changed = status.lastRunChangeCount || 0;
+      const pending = status.pendingReview.length;
+      const suffix = pending > 0 ? `，${pending} 条待人工核对` : '';
+      const message = changed > 0
+        ? `手动扫描完成：已同步 ${changed} 条案卷变更${suffix}`
+        : `手动扫描完成：未发现需要同步的变更${suffix}`;
+      if (onNotify) onNotify(message);
+      else setSyncNotice(message);
+    } catch (error) {
+      const message = `手动扫描失败：${error instanceof Error ? error.message : String(error)}`;
+      if (onNotify) onNotify(message);
+      else setError(message);
+    } finally {
+      setManualScanRunning(false);
+    }
+  };
 
   useEffect(() => {
     if (!data?.today) return;
@@ -408,6 +436,17 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                       <FilePenLine className="h-3.5 w-3.5 text-[#a61e3c]" />案件事实整理
                     </button>
                   )}
+                  <button
+                    type="button"
+                    disabled={manualScanRunning}
+                    onClick={() => void handleManualAutoReconcile()}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                  >
+                    {manualScanRunning
+                      ? <Loader2 className="h-3.5 w-3.5 animate-spin text-[#a61e3c]" />
+                      : <ScanSearch className="h-3.5 w-3.5 text-[#a61e3c]" />}
+                    {manualScanRunning ? '正在扫描案卷…' : '手动扫描案卷（改名/移动）'}
+                  </button>
                   {onOpenIncrementalScan && incrementalCandidateCount > 0 && (
                     <button
                       type="button"

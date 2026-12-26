@@ -23,6 +23,7 @@ import { CaseDismissalPanel } from './CaseDismissalPanel';
 import { ContractReviewCleanupCard } from './ContractReviewCleanupCard';
 import { CrossMachineSyncCard } from './CrossMachineSyncCard';
 import { WechatAssistantCard } from './WechatAssistantCard';
+import { AutoReconcileCard } from './AutoReconcileCard';
 import { WorkAuthorSettings } from './WorkAuthorSettings';
 import { TeamTodoSettings } from './TeamTodoSettings';
 import { TeamCollabSettings } from './TeamCollabSettings';
@@ -39,9 +40,10 @@ interface SettingsModalProps {
   /** 从团队待办空态进入时直达对应菜单；缺省保持原有模型设置首页。 */
   requestedSection?: 'teamTodos';
   onNotify: (message: string) => void;
+  onCasesChanged?: () => unknown | Promise<unknown>;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, onClose, onUpdated, onOpenTasks, onTeamTodosChanged, requestedSection, onNotify }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, onClose, onUpdated, onOpenTasks, onTeamTodosChanged, requestedSection, onNotify, onCasesChanged }) => {
   const [section, setSection] = useState<SettingsSection>('models');
   const [saving, setSaving] = useState(false);
   const [chatProvider, setChatProvider] = useState<ModelProviderKind>('deepseek');
@@ -500,6 +502,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
 
             {section === 'runtime' && (
               <>
+                <AutoReconcileCard onNotify={onNotify} onCasesChanged={onCasesChanged} />
                 <WechatAssistantCard onNotify={onNotify} />
                 <CrossMachineSyncCard onNotify={onNotify} />
                 <ContractReviewCleanupCard onNotify={onNotify} />
