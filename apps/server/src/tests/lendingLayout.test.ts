@@ -55,6 +55,9 @@ test('多方试填合并六表，逐格保留长地址、空栏、手填线、�
     for (const [p] of row.matchAll(/<w:p>.*?<\/w:p>/gs)) assert.match(p, /<w:keepNext\/>/);
   }
   assert.doesNotMatch(rows[start + 9], /<w:keepNext\/>/);
+  for (const row of rows.slice(-4)) {
+    for (const [p] of row.matchAll(/<w:p>.*?<\/w:p>/gs)) assert.match(p, /<w:keepNext\/>/);
+  }
   assert.match(paragraphs.at(-1)!, />日期：<\/w:t>/);
   for (const [name, data] of Object.entries(files)) {
     if (!name.startsWith('word/') || !name.endsWith('.xml')) continue;

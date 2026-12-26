@@ -55,7 +55,7 @@ function paragraph(value: string, { size = 22, center, keep, warning, indent = '
   return '<w:p><w:pPr>' + (keep ? '<w:keepNext/>' : '') + '<w:keepLines/><w:widowControl w:val="0"/>' +
     // 模板 Normal 关闭了中文标点避头尾，WPS 会把右括号、句号孤立在下一行。
     '<w:kinsoku/><w:autoSpaceDN w:val="0"/>' +
-    `<w:spacing w:before="${before}" w:after="0" w:line="${bold ? 240 : 216}" w:lineRule="auto"/>` +
+    `<w:spacing w:before="${before}" w:after="0" w:line="${bold ? 240 : 206}" w:lineRule="auto"/>` +
     indent + `<w:jc w:val="${center ? 'center' : 'left'}"/></w:pPr>` +
     runs + '</w:p>';
 }
@@ -117,11 +117,14 @@ export function applyLendingLayout(files: Parts): void {
   const claimStart = rows.findIndex(row => text(row) === '诉讼请求');
   const claimEnd = rows.findIndex(row => text(row).startsWith('8. 标的总额'));
   if (claimStart < 0 || claimEnd !== claimStart + 9) throw new Error('候选模板诉请区域不完整');
+  // 让意愿标题、三行调解选项及落款一起流动，避免只剩一行选择题和签名占一页。
+  const mediationStart = rows.findIndex(row => text(row) === '对纠纷解决方式的意愿');
+  if (mediationStart !== rows.length - 4) throw new Error('候选模板调解区域不完整');
   const signIndent = '<w:ind w:left="5680"/>';
   const body = paragraph(title, { size: 40, center: true, keep: true }) +
     paragraph(subject, { size: 28, center: true, keep: true }) +
     paragraph(warning, { warning: true, center: true, keep: true }) +
-    tableStart + rows.map((row, i) => formatRow(row, (i >= claimStart && i < claimEnd) || i === rows.length - 1)).join('') + '</w:tbl>' +
+    tableStart + rows.map((row, i) => formatRow(row, (i >= claimStart && i < claimEnd) || i >= mediationStart)).join('') + '</w:tbl>' +
     paragraph(signature, { indent: signIndent, keep: true, before: 180 }) +
     paragraph(date, { indent: signIndent }) + section;
   files[documentPart] = strToU8(xml.replace(/<w:body>.*?<\/w:body>/s, () => `<w:body>${body}</w:body>`));
