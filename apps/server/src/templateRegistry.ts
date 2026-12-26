@@ -11,6 +11,7 @@ import type {
   RetainerTemplateSnapshot
 } from '@litigation/shared';
 import { getDb } from './db.js';
+import { isIgnoredSyncNoiseFile, isNutstoreConflictFileName } from './nutstoreGuard.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_ROOT = path.resolve(__dirname, '..');
@@ -150,20 +151,38 @@ export function templateGenerationRecordsDir(caseRootPath: string): string {
  * 旧版留痕只读扫描：用于无损回填 SQLite 与 SQLite 不可用时的只读兼容。
  * 损坏的单个 JSON 不阻断其余记录；不删除、不改写旧文件。
  */
-function readLegacyTemplateGenerationRecords(caseId: string, caseRootPath: string): RetainerTemplateGenerationRecord[] {
+function readLegacyTemplateGenerationRecords(caseId: string, caseRootPath: string, warnings: string[]): RetainerTemplateGenerationRecord[] {
   const dir = templateGenerationRecordsDir(caseRootPath);
-  if (!fs.existsSync(dir)) return [];
-  const records: RetainerTemplateGenerationRecord[] = [];
-  for (const name of fs.readdirSync(dir)) {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !fs.existsSync(caseRootPath)) {
+      warnings.push('旧版留痕目录不可读，当前仅展示可用的本机记录');
+    }
+    return [];
+  }
+  const records = new Map<string, RetainerTemplateGenerationRecord>();
+  let conflicts = 0;
+  let unreadable = 0;
+  for (const name of names) {
+    if (isIgnoredSyncNoiseFile(name)) {
+      if (isNutstoreConflictFileName(name)) conflicts++;
+      continue;
+    }
     if (!name.endsWith('.json')) continue;
     try {
       const record = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf-8')) as RetainerTemplateGenerationRecord;
-      if (record && record.caseId === caseId && typeof record.id === 'string') records.push(record);
+      if (record && record.caseId === caseId && typeof record.id === 'string' && !records.has(record.id)) {
+        records.set(record.id, record);
+      }
     } catch {
-      // 损坏的留痕文件不阻断其余记录读取；不做静默删除。
+      unreadable++;
     }
   }
-  return records;
+  if (conflicts) warnings.push(`已跳过 ${conflicts} 份旧版留痕冲突副本，原文件已保留，请核对`);
+  if (unreadable) warnings.push(`有 ${unreadable} 份旧版留痕读取失败，原文件已保留`);
+  return [...records.values()];
 }
 
 function sortTemplateGenerationRecords(records: RetainerTemplateGenerationRecord[]): RetainerTemplateGenerationRecord[] {
@@ -208,8 +227,15 @@ function mapTemplateGenerationRow(row: Record<string, unknown>): RetainerTemplat
 export function importLegacyTemplateGenerationRecords(
   caseId: string,
   caseRootPath: string
-): { imported: number; totalLegacy: number } {
-  const legacy = readLegacyTemplateGenerationRecords(caseId, caseRootPath);
+): { imported: number; totalLegacy: number; warnings?: string[] } {
+  const warnings: string[] = [];
+  const legacy = readLegacyTemplateGenerationRecords(caseId, caseRootPath, warnings);
+  const imported = backfillLegacyRecords(caseId, legacy);
+  return { imported, totalLegacy: legacy.length, ...(warnings.length ? { warnings } : {}) };
+}
+
+function backfillLegacyRecords(caseId: string, legacy: RetainerTemplateGenerationRecord[]): number {
+  if (!legacy.length) return 0;
   const db = getDb();
   const insert = db.prepare(
     `INSERT OR IGNORE INTO template_generation_records (
@@ -238,13 +264,13 @@ export function importLegacyTemplateGenerationRecords(
     try { db.exec('ROLLBACK'); } catch { /* ignore */ }
     throw error;
   }
-  return { imported, totalLegacy: legacy.length };
+  return imported;
 }
 
-export function listTemplateGenerationRecords(caseId: string, caseRootPath: string): RetainerTemplateGenerationRecord[] {
-  const legacy = readLegacyTemplateGenerationRecords(caseId, caseRootPath);
+export function listTemplateGenerationRecords(caseId: string, caseRootPath: string, warnings: string[] = []): RetainerTemplateGenerationRecord[] {
+  const legacy = readLegacyTemplateGenerationRecords(caseId, caseRootPath, warnings);
+  let local: RetainerTemplateGenerationRecord[];
   try {
-    importLegacyTemplateGenerationRecords(caseId, caseRootPath);
     const rows = getDb()
       .prepare(
         `SELECT id, case_id, registry_version, template_snapshot_json, inputs_snapshot_json,
@@ -252,16 +278,21 @@ export function listTemplateGenerationRecords(caseId: string, caseRootPath: stri
            FROM template_generation_records WHERE case_id = ? ORDER BY created_at DESC`
       )
       .all(caseId) as Array<Record<string, unknown>>;
-    const mapped = rows.map(mapTemplateGenerationRow).filter((item): item is RetainerTemplateGenerationRecord => item !== null);
-    // 旧 JSON 未被回填（例如读写竞态）时仍展示，不丢记录。
-    const seen = new Set(mapped.map((item) => item.id));
-    return sortTemplateGenerationRecords([
-      ...mapped,
-      ...legacy.filter((item) => !seen.has(item.id))
-    ]);
+    local = rows.map(mapTemplateGenerationRow).filter((item): item is RetainerTemplateGenerationRecord => item !== null);
+    if (local.length !== rows.length) warnings.push('部分本机留痕无法解析，已跳过并保留原记录');
   } catch {
+    warnings.push('本机留痕读取失败，当前仅展示可用的旧版记录');
     return sortTemplateGenerationRecords(legacy);
   }
+  // 先确定可读结果，再尝试回填。只读数据库或写入失败均不影响当前展示。
+  const seen = new Set(local.map((item) => item.id));
+  const pending = legacy.filter((item) => !seen.has(item.id));
+  try {
+    backfillLegacyRecords(caseId, pending);
+  } catch {
+    warnings.push('旧版留痕回填失败，当前已合并展示可读的本机与旧版记录');
+  }
+  return sortTemplateGenerationRecords([...local, ...pending]);
 }
 
 /**

@@ -57,7 +57,7 @@ export const retainerApi = {
       body: JSON.stringify(payload)
     }),
   listTemplateGenerations: (caseId: string) =>
-    req<{ caseId: string; records: RetainerTemplateGenerationRecord[] }>(`/api/cases/${encodeURIComponent(caseId)}/template-generations`),
+    req<{ caseId: string; records: RetainerTemplateGenerationRecord[]; degraded?: boolean; warnings?: string[] }>(`/api/cases/${encodeURIComponent(caseId)}/template-generations`),
 
   // ─── 金助理立案 ──────────────────────────────────────
   kinglexOpenSession: () => req<KinglexSessionStatus>('/api/kinglex/session/open', { method: 'POST' }),

@@ -18,10 +18,9 @@ export function registerTemplateRoutes(app: FastifyInstance) {
   app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/template-generations', async (req, reply) => {
     const row = getCaseRow(req.params.caseId);
     if (!row) return reply.code(404).send({ error: '案件不存在' });
-    return {
-      caseId: req.params.caseId,
-      records: listTemplateGenerationRecords(req.params.caseId, row.rootPath)
-    };
+    const warnings: string[] = [];
+    const records = listTemplateGenerationRecords(req.params.caseId, row.rootPath, warnings);
+    return { caseId: req.params.caseId, records, ...(warnings.length ? { degraded: true, warnings } : {}) };
   });
 
   app.post<{ Params: { caseId: string }; Body: Partial<RetainerGenerateRequest> }>(

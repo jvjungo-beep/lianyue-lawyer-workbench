@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Fastify from 'fastify';
 import { removeTempDir } from './helpers/winCompat.js';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-template-sqlite-')));
@@ -12,6 +13,7 @@ process.env.KINGLEX_DATA_ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpd
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
 const { closeDb, getDb } = await import('../db.js');
 const { listAppliedMigrations } = await import('../dbMigrations.js');
+const { registerTemplateRoutes } = await import('../routes/templates.js');
 const {
   importLegacyTemplateGenerationRecords,
   listTemplateGenerationRecords,
@@ -105,4 +107,81 @@ test('损坏的旧 JSON 不阻断其它记录与 SQLite 写入', () => {
   const listed = listTemplateGenerationRecords(created.profile.caseId, created.rootPath);
   assert.deepEqual(listed.map((item) => item.id), ['tplgen_legacy_1']);
   assert.ok(fs.existsSync(path.join(legacyDir, 'tplgen_broken.json')), '损坏旧文件保留供排查，不静默删除');
+});
+
+test('旧留痕过滤隐藏文件、锁和同 ID 冲突副本，查询报告冲突且不改动原文件', async (t) => {
+  const { rootPath, profile: { caseId } } = createNewCase({ caseName: '合成留痕冲突案' });
+  const dir = templateGenerationRecordsDir(rootPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const original = legacyRecord(caseId);
+  const copied = { ...original, registryVersion: 'conflict' };
+  for (const [name, record] of [
+    ['a-冲突副本.json', copied], ['z-normal.json', original], ['duplicate.json', original],
+    ['.hidden.json', { ...original, id: 'hidden' }], ['~$lock.json', { ...original, id: 'lock' }],
+    ['other.json', { ...original, id: 'other', caseId: 'another' }]
+  ] as const) fs.writeFileSync(path.join(dir, name), JSON.stringify(record));
+  const app = Fastify();
+  t.after(() => app.close());
+  registerTemplateRoutes(app);
+  const result = (await app.inject({ method: 'GET', url: `/api/cases/${caseId}/template-generations` })).json();
+  assert.equal(result.degraded, true);
+  assert.match(result.warnings.join(''), /1 份.*冲突副本/);
+  assert.deepEqual(result.records, [original]);
+  assert.equal(importLegacyTemplateGenerationRecords(caseId, rootPath).imported, 0);
+  assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath), [original]);
+  assert.equal(fs.readFileSync(path.join(dir, 'a-冲突副本.json'), 'utf8'), JSON.stringify(copied));
+  assert.equal(fs.readdirSync(dir).length, 6);
+});
+
+test('回填遇只读仍合并两种来源，恢复可写后幂等入库', () => {
+  const { rootPath, profile: { caseId } } = createNewCase({ caseName: '合成留痕只读案' });
+  const dir = templateGenerationRecordsDir(rootPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const original = legacyRecord(caseId);
+  const local = writeTemplateGenerationRecord(caseId, rootPath, { ...original, createdAt: '2026-12-20T10:00:00.000Z' });
+  fs.writeFileSync(path.join(dir, 'old.json'), JSON.stringify(original));
+  fs.writeFileSync(path.join(dir, 'existing.json'), JSON.stringify({ ...local, registryVersion: 'old' }));
+  const db = getDb();
+  const warnings: string[] = [];
+  db.exec('PRAGMA query_only=ON');
+  try {
+    assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath, warnings), [local, original]);
+    assert.match(warnings.join(''), /回填失败/);
+  } finally {
+    db.exec('PRAGMA query_only=OFF');
+  }
+  const restored: string[] = [];
+  assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath, restored), [local, original]);
+  assert.deepEqual(restored, []);
+  assert.equal(importLegacyTemplateGenerationRecords(caseId, rootPath).imported, 0);
+});
+
+test('旧目录不可读时仍返回本机记录，目录不存在的正常案件不误报', () => {
+  const { rootPath, profile: { caseId } } = createNewCase({ caseName: '合成留痕旧目录异常案' });
+  const local = writeTemplateGenerationRecord(caseId, rootPath, legacyRecord(caseId));
+  const warnings: string[] = [];
+  assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath, warnings), [local]);
+  assert.deepEqual(warnings, []);
+  const dir = templateGenerationRecordsDir(rootPath);
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  fs.writeFileSync(dir, '合成不可读旧目录');
+  assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath, warnings), [local]);
+  assert.match(warnings.join(''), /旧版留痕目录不可读/);
+});
+
+test('本机留痕表暂不可读时仍展示旧记录，带降级提示且不重复计数', () => {
+  const { rootPath, profile: { caseId } } = createNewCase({ caseName: '合成留痕旧版回退案' });
+  const dir = templateGenerationRecordsDir(rootPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const record = legacyRecord(caseId);
+  for (const name of ['a.json', 'b.json']) fs.writeFileSync(path.join(dir, name), JSON.stringify(record));
+  const warnings: string[] = [];
+  const db = getDb();
+  db.exec('ALTER TABLE template_generation_records RENAME TO template_generation_unavailable');
+  try {
+    assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath, warnings), [record]);
+    assert.match(warnings.join(''), /本机留痕读取失败/);
+  } finally {
+    db.exec('ALTER TABLE template_generation_unavailable RENAME TO template_generation_records');
+  }
 });
