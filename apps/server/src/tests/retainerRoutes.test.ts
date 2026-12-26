@@ -57,6 +57,18 @@ after(async () => {
   await removeTempDir(tmp);
 });
 
+test('向导预检按需回读案件出件字段，不采信表单覆盖值，也不回传其他资料', async () => {
+  const ctx = fixture('（2026）粤0305民初123号');
+  const input = { ...letter, contentVersion: '342', court: '拟改机关' };
+  assert.deepEqual((await ctx.validate(input)).json(), { ok: true, issues: [] });
+  const check = (await ctx.validate({ ...input, includeIntakeProfile: true })).json();
+  assert.deepEqual(check.intakeProfile, {
+    businessCategory: 'civil', stage: '一审', causeOfAction: letter.cause, caseNumber: '（2026）粤0305民初123号',
+    court: letter.court, attorney: '', ourParties: [], opponentParties: []
+  });
+  ctx.untouched();
+});
+
 test('默认主办仅接受布尔值，错误创建和更新都保留原名册，合法切换仍唯一', async () => {
   const before = listLawyers();
   for (const isDefault of ['false', 1, null]) {

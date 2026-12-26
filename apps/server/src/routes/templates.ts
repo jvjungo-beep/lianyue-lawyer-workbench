@@ -23,7 +23,7 @@ export function registerTemplateRoutes(app: FastifyInstance) {
     return { caseId: req.params.caseId, records, ...(warnings.length ? { degraded: true, warnings } : {}) };
   });
 
-  app.post<{ Params: { caseId: string }; Body: Partial<RetainerGenerateRequest> }>(
+  app.post<{ Params: { caseId: string }; Body: Partial<RetainerGenerateRequest> & { includeIntakeProfile?: boolean } }>(
     '/api/cases/:caseId/retainer/validate',
     async (req, reply) => {
       const row = getCaseRow(req.params.caseId);
@@ -45,6 +45,11 @@ export function registerTemplateRoutes(app: FastifyInstance) {
           const unknown = documentKinds?.filter((kind) => !available.some((entry) => entry.kind === kind));
           if (unknown?.length) issues.push({ field: 'documentKinds', label: '文书种类', message: '当前模板组不支持的文书种类：' + unknown.join('、') });
         }
+      }
+      // 向导用预检时的资料核对旧表单，无需再取整份案件、文档及无关字段。
+      if (input.includeIntakeProfile === true && !issues.length) {
+        const { businessCategory, stage, causeOfAction, caseNumber, court, attorney, ourParties, opponentParties } = row.profile;
+        return { ok: true, issues, intakeProfile: { businessCategory, stage, causeOfAction, caseNumber, court, attorney, ourParties, opponentParties } };
       }
       return { ok: issues.length === 0, issues };
     }

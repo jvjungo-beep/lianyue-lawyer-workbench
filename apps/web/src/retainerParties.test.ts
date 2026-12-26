@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { intakeDocumentError, retainerSelectionMatches, selectedRetainerLawyers } from './intake';
+import { intakeDocumentError, planIntakeProfileSync, retainerSelectionMatches, selectedRetainerLawyers, type IntakeProfile } from './intake';
 import {
   RETAINER_PARTY_LIMIT, buildRetainerParties, composeRetainerPartyFields, createPartyDraft,
   criminalClientFieldsFromParties, isBlankPartyDraft, partyDraftNames, partyDraftsFromNames,
@@ -12,6 +12,31 @@ const individual = (id: string, patch: Parameters<typeof createPartyDraft>[1] = 
   createPartyDraft(id, { partyType: 'individual', ...patch });
 const organization = (id: string, patch: Parameters<typeof createPartyDraft>[1] = {}) =>
   createPartyDraft(id, { partyType: 'organization', ...patch });
+
+test('出件前按案件字段核对，仅写本次变动的值并保留当事人最新身份', () => {
+  const base: IntakeProfile = {
+    businessCategory: 'civil', stage: '一审', causeOfAction: '合成纠纷', caseNumber: '案号甲',
+    court: '甲法院', attorney: '甲律师，乙律师', ourParties: [{ name: '甲', aliases: [] }], opponentParties: [{ name: '乙', aliases: [] }]
+  };
+  const form = { court: '甲法院', attorney: '甲律师、乙律师', ourPartyName: '甲', oppPartyName: '乙' };
+  const updatedParty = { name: '甲', aliases: ['甲曾用名'], roleLabel: '申请人' };
+  const latest = { ...base, ourParties: [updatedParty], notes: '另窗备注', updatedAt: '稍后' };
+  const plan = (current: IntakeProfile, edit = {}) => planIntakeProfileSync(base, current, { ...form, ...edit });
+  assert.deepEqual(plan(latest), { conflicts: [], patch: {} });
+  assert.deepEqual(plan(latest, { court: '乙法院' }), { conflicts: [], patch: { court: '乙法院' } });
+  assert.deepEqual(plan({ ...latest, court: '乙法院' }, { court: '乙法院' }), { conflicts: [], patch: {} });
+  assert.deepEqual(plan(latest, { ourPartyName: '甲；丙' }).patch, { ourParties: [updatedParty, { name: '丙', aliases: [] }] });
+  assert.deepEqual(plan({ ...base, attorney: '' }, { attorney: '' }), { conflicts: [], patch: {} });
+  for (const change of [
+    { court: '丙法院' }, { attorney: '丙律师' }, { businessCategory: 'criminal' as const },
+    { ourParties: [] }, { opponentParties: [...base.opponentParties, updatedParty] },
+    { caseNumber: '' }, { stage: '二审' }, { causeOfAction: '其他纠纷' }
+  ]) {
+    const result = plan({ ...base, ...change }, { court: '乙法院' });
+    assert.equal(result.conflicts.length, 1);
+    assert.deepEqual(result.patch, {});
+  }
+});
 
 test('未填明细时保持旧行为：不产生 parties、不报错', () => {
   assert.equal(isBlankPartyDraft(createPartyDraft('a')), true);

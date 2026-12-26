@@ -1,6 +1,7 @@
 import { resolveFilingFee } from '@litigation/shared';
 import type {
   CaseBusinessCategory,
+  CaseProfile,
   FilingDraft,
   LawyerProfile,
   RetainerGenerateResult
@@ -43,6 +44,48 @@ export interface IntakeOpenFormFacts extends Partial<IntakeObservationBinding> {
 
 export function parseIntakePartyNames(value: string): string[] {
   return value.split(/[、;；\n]/).map((name) => name.trim()).filter(Boolean);
+}
+
+export type IntakeProfile = Pick<CaseProfile,
+  'businessCategory' | 'stage' | 'causeOfAction' | 'caseNumber' | 'court' | 'attorney' | 'ourParties' | 'opponentParties'>;
+
+function attorneyNames(value = '') {
+  return value.split(/[、,，;；\n]/).map((item) => item.trim()).filter(Boolean);
+}
+
+/** 只同步向导中有变动的字段。两个窗口已改成同一值时无需写入。 */
+export function planIntakeProfileSync(base: IntakeProfile, latest: IntakeProfile,
+  form: { court: string; attorney: string; ourPartyName: string; oppPartyName: string }) {
+  const conflicts: string[] = [];
+  const patch: Partial<IntakeProfile> = {};
+  if ((base.businessCategory || 'civil') !== (latest.businessCategory || 'civil')) conflicts.push('业务类别');
+  if (base.stage !== latest.stage) conflicts.push('阶段');
+  if (base.causeOfAction !== latest.causeOfAction) conflicts.push('案由或罪名');
+  if (base.caseNumber !== latest.caseNumber) conflicts.push('案号');
+
+  function needsWrite(label: string, before: string, current: string, desired: string) {
+    if (current === desired) return false;
+    if (current === before) return true;
+    conflicts.push(label);
+    return false;
+  }
+  const court = form.court.trim();
+  if (needsWrite('办案机关', base.court.trim(), latest.court.trim(), court)) patch.court = court;
+  const lawyers = (value?: string) => attorneyNames(value).join('、');
+  if (needsWrite('承办律师', lawyers(base.attorney), lawyers(latest.attorney), lawyers(form.attorney))) patch.attorney = form.attorney.trim();
+  const names = (parties: CaseProfile['ourParties']) => JSON.stringify(parties.map((party) => party.name.trim()));
+  for (const field of ['ourParties', 'opponentParties'] as const) {
+    const clients = field === 'ourParties';
+    const desired = parseIntakePartyNames(clients ? form.ourPartyName : form.oppPartyName);
+    if (!needsWrite(clients ? '委托方' : '对方当事人', names(base[field]), names(latest[field]), JSON.stringify(desired))) continue;
+    // 增减名单时，保留仍在名单内的同名当事人在最新资料中的别名与身份。
+    const remaining = [...latest[field]];
+    patch[field] = desired.map((name) => {
+      const index = remaining.findIndex((party) => party.name.trim() === name);
+      return index < 0 ? { name, aliases: [] } : remaining.splice(index, 1)[0];
+    });
+  }
+  return { conflicts, patch: conflicts.length ? {} : patch };
 }
 
 export function intakeCaseError(input: {
@@ -109,7 +152,7 @@ export function intakeFeeError(input: {
 
 /** 恢复名册时只允许唯一精确匹配；重名、未匹配、重复或超额都报错，不回落默认、不截断。 */
 export function resolveSelectedLawyerIds(attorney: string, lawyers: LawyerProfile[]): string[] {
-  const names = attorney.split(/[、,，;；\n]/).map((item) => item.trim()).filter(Boolean);
+  const names = attorneyNames(attorney);
   if (!names.length) {
     const defaults = lawyers.filter((lawyer) => lawyer.isDefault);
     if (defaults.length > 1) throw new Error('名册存在多个默认律师，请先修正默认设置');

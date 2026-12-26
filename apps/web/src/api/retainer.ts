@@ -16,6 +16,7 @@ import type {
   RetainerTemplateRegistryReport
 } from '@litigation/shared';
 import { req } from './client';
+import type { IntakeProfile } from '../intake';
 
 export interface Retainer342TemplateCatalog {
   contentVersion: '342';
@@ -50,8 +51,8 @@ export const retainerApi = {
     }),
   getRetainerTemplateRegistry: () => req<RetainerTemplateRegistryReport>('/api/retainer-templates'),
   getRetainer342TemplateCatalog: () => req<Retainer342TemplateCatalog>('/api/retainer-templates/342'),
-  validateRetainerRequest: (caseId: string, payload: Partial<RetainerGenerateRequest>) =>
-    req<RetainerFieldValidationResult>(`/api/cases/${encodeURIComponent(caseId)}/retainer/validate`, {
+  validateRetainerRequest: (caseId: string, payload: Partial<RetainerGenerateRequest> & { includeIntakeProfile?: boolean }) =>
+    req<RetainerFieldValidationResult & { intakeProfile?: IntakeProfile }>(`/api/cases/${encodeURIComponent(caseId)}/retainer/validate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
