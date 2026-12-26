@@ -1,6 +1,8 @@
 # 模块 7 输入快照与生成记录 v0.1
 
-2026-12-26 · 第 0 步讨论稿，供 [开发计划复核](MODULE7_PLAN_REVIEW_2026-12-26.md) 与 [SPEC §5、§8、O-07/08](MODULE7_DRAFTING_SPEC_v0.1.md) 评审。第 1 节说明本轮虚拟试填。第 2 节起均为未来设计，未新增存储、上游读写、正式生成或定稿能力。
+2026-12-26 · 第 0 步讨论稿，供 [开发计划复核](MODULE7_PLAN_REVIEW_2026-12-26.md) 与 [SPEC §5、§8、O-07/08](MODULE7_DRAFTING_SPEC_v0.1.md) 评审。第 1 节说明本轮虚拟试填。第 2 节起为拟议的案件记录设计，尚未部署。
+
+v0.177 的[第五轮](../acceptance/2026-12-26/module7-element-complaint-virtual-test/ROUND5.md)只在浏览器当前页面保存输入快照、下载文件和父版关系，退出或刷新后重置。另有[离线验收代码](../../apps/server/src/modules/drafting/lendingRuleVersions.ts)，只在显式指定的私有目录中验证独立保存、读回与失败处理，未接入工作台路由。
 
 ## 1. 原双金额试填的边界
 
