@@ -1097,6 +1097,12 @@ export async function commitIntakeAssignments(assignments: IntakeCommitAssignmen
       results.push({ intakeId, ok: false, error: '该操作号正在归档，请等待当前操作完成', operationId, state: 'not_applied', fileState: 'not_applied', steps: [] });
       continue;
     }
+    // 成功归档后暂存目录会被清理；回包丢失后同号重试必须先返回原回执，而不是误报“暂存过期”。
+    const priorCompleted = getIntakeCommitOperation(operationId);
+    if (priorCompleted?.result) {
+      results.push(priorCompleted.result);
+      continue;
+    }
     const itemDir = path.join(stagingRoot, intakeId);
     const bundlePath = path.join(itemDir, 'bundle.json');
     if (!fs.existsSync(bundlePath)) {
@@ -1600,7 +1606,8 @@ export async function retryIntakeCommitStep(
   stepId: string,
   writeDeadline: (input: DeadlineInput) => unknown = createDeadline
 ): Promise<IntakeRetryStepOutcome | undefined> {
-  return withIntakeRetryLock(`${operationId}:${stepId}`, async () => {
+  // 同一归档操作的不同步骤共享一把锁，避免并发补办互相覆盖 record_json。
+  return withIntakeRetryLock(operationId, async () => {
     const record = getIntakeCommitOperation(operationId);
     if (!record) return undefined;
     const index = record.steps.findIndex((step) => step.stepId === stepId);

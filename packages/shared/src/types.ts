@@ -1435,6 +1435,37 @@ export interface WechatDeliveryExecuteResponse {
   code?: string;
 }
 
+export interface WechatPendingCourtItem {
+  id: string;
+  fileName: string;
+  status: 'analyzing' | 'ready' | 'failed' | 'done';
+  docType?: string;
+  caseNumber?: string;
+  summary?: string;
+  matchedCaseId?: string;
+  matchedCaseName?: string;
+  caseNumberExact?: boolean;
+  suggestedFolderPath?: string;
+  todoTitles?: string[];
+  hearing?: { date: string; time?: string; place?: string } | null;
+  preservationExpiries?: Array<{ eventDate: string; propertySummary?: string }>;
+  appealDeadline?: { eventDate: string; title?: string } | null;
+  error?: string;
+}
+
+export interface WechatPendingCourtBatch {
+  id: string;
+  fromUserId: string;
+  createdAt: string;
+  status: 'analyzing' | 'awaiting_decision' | 'done';
+  promptDelivered?: boolean;
+  targetCaseId?: string;
+  targetCaseName?: string;
+  candidateCases?: Array<{ caseId: string; caseName: string; caseNumber?: string; reasons?: string[] }>;
+  question?: string;
+  items: WechatPendingCourtItem[];
+}
+
 export interface WechatChannelStatus {
   enabled: boolean;
   state: WechatChannelStateKind;
@@ -1453,6 +1484,8 @@ export interface WechatChannelStatus {
   recentResults: WechatRecentResult[];
   /** 最近确认保留的下载文件（不含本机绝对路径，前端通过接口访问）。 */
   downloadedFiles: WechatDownloadedFile[];
+  /** 后台识别完成、等待律师在工作台确认归档的法院文书批次（不含本机绝对路径）。 */
+  pendingCourtIntakes?: WechatPendingCourtBatch[];
   config: WechatChannelConfig;
 }
 

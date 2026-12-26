@@ -376,3 +376,24 @@ test('P0-05/P0-07 文件步骤崩溃后可只读核验恢复并展开提醒；�
     .get(asyncProfile.caseId, '开庭') as { n: number };
   assert.equal(rows.n, 1, '并发补办只产生一条开庭提醒');
 });
+
+test('B2 归档成功且暂存已清理后，同操作号重试直接返回原回执而不误报过期', async () => {
+  const { profile } = createNewCase({ caseName: '回包丢失重放合成案' });
+  seedJudgmentBundle('intake_replay_1', profile.caseId, profile.caseName);
+  const assignment = {
+    intakeId: 'intake_replay_1',
+    caseId: profile.caseId,
+    targetFolderPath: '04_法院程序文件/03_裁定书与判决书',
+    fileName: '合成判决书.pdf',
+    confirmHearing: true,
+    confirmPreservation: true,
+    operationId: 'op-replay-after-cleanup'
+  };
+  const first = await commitIntakeAssignments([assignment]);
+  assert.equal(first.results[0].ok, true, first.results[0].error);
+  assert.equal(fs.existsSync(path.join(runtimeConfig.caseStorageRoot, '.intake_staging', 'intake_replay_1')), false);
+  const replay = await commitIntakeAssignments([assignment]);
+  assert.equal(replay.results[0].ok, true, replay.results[0].error);
+  assert.equal(replay.results[0].docId, first.results[0].docId);
+  assert.equal(replay.results[0].operationId, 'op-replay-after-cleanup');
+});

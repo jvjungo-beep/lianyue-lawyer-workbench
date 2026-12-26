@@ -65,7 +65,7 @@ import {
   rescheduleStandaloneTodo
 } from '../standaloneTodoService.js';
 import { findWechatCourtSource } from '../wechatChannel/courtSources.js';
-import { archiveStandaloneWechatTodo, recommendWechatCourtArchive } from '../wechatChannel/courtArchive.js';
+import { archivePendingCourtIntakeFromWorkbench, archiveStandaloneWechatTodo, recommendWechatCourtArchive } from '../wechatChannel/courtArchive.js';
 import { listWechatConversations } from '../wechatChannel/conversation.js';
 import QRCode from 'qrcode';
 import {
@@ -194,6 +194,20 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
       return reply.code(503).send({ error: err instanceof Error ? err.message : '微信回发台账不可读', code: 'DELIVERY_LEDGER_UNREADABLE' });
     }
   });
+  app.post<{ Params: { batchId: string }; Body: { caseId?: string } }>(
+    '/api/wechat/court-intakes/:batchId/archive',
+    async (req, reply) => {
+      if (req.headers['x-litigation-direct-user'] !== '1') {
+        return reply.code(403).send({ ok: false, message: '法院文书归档确认只能由本机律师在工作台操作' });
+      }
+      const result = await archivePendingCourtIntakeFromWorkbench({
+        batchId: req.params.batchId,
+        caseId: req.body?.caseId
+      });
+      if (!result.ok) reply.code(409);
+      return result;
+    }
+  );
   app.post<{ Params: { id: string }; Body: { caseId?: string } }>(
     '/api/wechat/files/:id/save',
     async (req, reply): Promise<SaveWechatFileResult | { error: string }> => {

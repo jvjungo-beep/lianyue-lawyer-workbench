@@ -111,7 +111,8 @@ function splitPreservationClauses(text: string): string[] {
     for (let index = 1; index < tokens.length; index += 2) {
       const separator = tokens[index];
       const next = tokens[index + 1] || '';
-      if (/^\s*(?:本院|依法|现)?\s*(?:续封|轮候查封|查封|冻结|扣押|保全)/.test(next)) {
+      // 只在后段出现新的保全动作时拆逗号；排除「查封期限/期间/到期/止」这类同一动作的补充说明。
+      if (/^\s*(?:本院|依法|现)?\s*(?:并|同时|另|继续)?\s*(?:续封|轮候查封|查封|冻结|扣押|保全)(?!期限|期间|到期|止)/.test(next)) {
         if (current.trim()) result.push(current.trim());
         current = next;
       } else {

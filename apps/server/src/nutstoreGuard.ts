@@ -146,11 +146,13 @@ export function isInsideNutstoreSyncRoot(
       return { inside: true, matchedRoot: root };
     }
   }
-  const segments = normalized.split(path.sep).filter(Boolean);
-  const nutstoreIndex = segments.findIndex((seg) => seg.toLowerCase() === 'nutstore files');
-  if (nutstoreIndex >= 0) {
-    const matchedRoot = `${path.sep}${segments.slice(0, nutstoreIndex + 1).join(path.sep)}`;
-    return { inside: true, matchedRoot };
+  for (const candidate of [normalized, canonical]) {
+    const segments = candidate.split(path.sep).filter(Boolean);
+    const nutstoreIndex = segments.findIndex((seg) => seg.toLowerCase() === 'nutstore files');
+    if (nutstoreIndex >= 0) {
+      const matchedRoot = `${path.sep}${segments.slice(0, nutstoreIndex + 1).join(path.sep)}`;
+      return { inside: true, matchedRoot };
+    }
   }
   return { inside: false };
 }

@@ -18,12 +18,13 @@ const {
 } = await import('../wechatChannel/documentIntake.js');
 const {
   appendCourtIntakeBatch,
+  archivePendingCourtIntakeFromWorkbench,
   finalizeCourtIntakeBatch,
   handlePendingCourtIntakeReply,
   listPendingCourtIntakes
 } = await import('../wechatChannel/courtArchive.js');
 const { readState, writeState, wechatInboxDir } = await import('../wechatChannel/store.js');
-const { handleWechatIncomingMessage } = await import('../wechatChannel/service.js');
+const { getWechatStatus, handleWechatIncomingMessage } = await import('../wechatChannel/service.js');
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
 const { closeDb } = await import('../db.js');
 const { updateRuntimeSettings, getPublicSettings, isUnarchivedFolderPath } = await import('../config.js');
@@ -531,4 +532,44 @@ test('P0-01/P1-1 工作台待预览批次不吞普通聊天，显式归档时从
   assert.equal(createdDeadlines.length, 1, '无未立项待办时仍须从冻结识别结果补建开庭提醒');
   assert.equal(createdDeadlines[0].eventType, '开庭');
   assert.equal(createdDeadlines[0].eventDate, '2027-02-01');
+});
+
+
+test('A4 工作台待确认批次暴露到微信状态，确认归档后补建期限提醒', async () => {
+  resetPending();
+  const created = createNewCase({ caseName: '工作台法院批次确认案' });
+  const caseId = created.profile.caseId;
+  appendCourtIntakeBatch('wx-workbench-user', batch('b-workbench', [readyItem({
+    id: 'wb-1',
+    fileName: 'wb.pdf',
+    filePath: path.join(tmpRoot, 'wb.pdf'),
+    status: 'ready',
+    hearing: { date: '2027-03-01', time: '09:00', place: '第一法庭', quote: '定于2027年3月1日9时开庭' }
+  })], {
+    status: 'awaiting_decision',
+    promptDelivered: false,
+    targetCaseId: caseId,
+    targetCaseName: created.profile.caseName
+  }));
+  const status = getWechatStatus();
+  assert.ok(status.pendingCourtIntakes?.some((entry) => entry.id === 'b-workbench' && entry.promptDelivered === false));
+  const createdDeadlines: Array<Record<string, unknown>> = [];
+  const archived: string[] = [];
+  const result = await archivePendingCourtIntakeFromWorkbench({ batchId: 'b-workbench' }, {
+    archiveFile: (async (input: { caseId: string; fileName?: string }) => {
+      archived.push(input.caseId);
+      return { caseId: input.caseId, relPath: `法院文件/${input.fileName}` };
+    }) as never,
+    createDeadlineFn: ((input: Record<string, unknown>) => {
+      createdDeadlines.push(input);
+      return { id: `dl_${createdDeadlines.length}` };
+    }) as never,
+    listCaseDirectoriesFn: () => ['法院文件']
+  });
+  assert.equal(result.ok, true, result.message);
+  assert.deepEqual(archived, [caseId]);
+  assert.equal(createdDeadlines.length, 1);
+  assert.equal(createdDeadlines[0].eventType, '开庭');
+  assert.equal(createdDeadlines[0].eventDate, '2027-03-01');
+  assert.equal(listPendingCourtIntakes('wx-workbench-user').length, 0);
 });

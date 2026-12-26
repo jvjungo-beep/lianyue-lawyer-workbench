@@ -179,6 +179,7 @@ export async function appendLogVersion(options: {
     sourceTodoId: current.source_todo_id,
     sourceReference: current.source_reference,
     sourceDailyItemId: current.source_daily_item_id,
+    clientVisible: current.client_visible !== false,
     reason: options.reason ?? null,
     sourceRevision: options.sourceRevision ?? null,
     sourceDigest: options.sourceDigest ?? null

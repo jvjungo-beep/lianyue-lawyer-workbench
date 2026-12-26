@@ -252,3 +252,20 @@ test('P0-04 表格同日同类不同账户分别保留，不按日期与“银�
   assert.deepEqual(drafts.map((item) => item.eventDate), ['2027-05-27', '2027-05-27']);
   assert.notEqual(drafts[0].quote, drafts[1].quote);
 });
+
+
+test('B1 逗号后是同一保全动作的期限说明时不拆分，并支持“并查封”并列对象', () => {
+  const commaExpiry = extractPreservationExpiries([{
+    pageNumber: 1,
+    text: '本院冻结被申请人账户存款，冻结期限至2027年5月27日。'
+  }]);
+  assert.equal(commaExpiry.length, 1);
+  assert.equal(commaExpiry[0].eventDate, '2027-05-27');
+  assert.equal(commaExpiry[0].propertySummary, '银行存款', '对象信息不得被逗号后的“冻结期限”拆丢');
+  const parallel = extractPreservationExpiries([{
+    pageNumber: 1,
+    text: '冻结甲公司存款至2027年5月27日，并查封乙公司房产至2027年6月1日。'
+  }]);
+  assert.equal(parallel.length, 2);
+  assert.deepEqual(parallel.map((item) => item.propertySummary).sort(), ['不动产', '银行存款']);
+});

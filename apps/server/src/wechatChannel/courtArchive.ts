@@ -970,6 +970,48 @@ export function listPendingCourtIntakes(from: string): PendingCourtIntakeBatch[]
   return activeBatches(from);
 }
 
+/**
+ * 工作台确认归档：后台识别结果默认仅在待预览批次中，不向联系人自动外发询问。
+ * 律师在工作台看到识别出的庭期/保全/上诉后，确认目标案件即直接归档并补建提醒。
+ */
+export async function archivePendingCourtIntakeFromWorkbench(params: {
+  batchId: string;
+  caseId?: string;
+}, deps: CourtDecisionDeps = {}): Promise<{ ok: boolean; message: string }> {
+  const state = readState();
+  let owner = '';
+  let batch: PendingCourtIntakeBatch | undefined;
+  for (const [from, batches] of Object.entries(state.pendingCourtIntakes || {})) {
+    const found = batches.find((item) => item.id === params.batchId);
+    if (found) {
+      owner = from;
+      batch = found;
+      break;
+    }
+  }
+  if (!batch) return { ok: false, message: '找不到待确认的法院文书批次（可能已处理）' };
+  if (batch.status === 'analyzing' || batch.items.some((item) => item.status === 'analyzing')) {
+    return { ok: false, message: '法院文书仍在识别中，请稍候再确认归档' };
+  }
+  if (!batch.items.some((item) => item.status !== 'done')) {
+    return { ok: false, message: '该批文书已全部处理' };
+  }
+  const caseId = (params.caseId || batch.targetCaseId || '').trim();
+  if (!caseId) {
+    return { ok: false, message: '该批文书尚未匹配到确定案件，请先选择候选案件或在工作台归入案件' };
+  }
+  const row = getCaseRow(caseId);
+  if (!row || row.profile.excluded) {
+    return { ok: false, message: '目标案件不存在或已从看板移出' };
+  }
+  try {
+    const result = await archiveBatch(owner, batch, row.profile.caseId, row.profile.caseName, deps);
+    return { ok: result.ok, message: result.text };
+  } catch (error) {
+    return { ok: false, message: `归档失败：${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
 /** 服务重启后清理卡在 analyzing 状态的旧批次，避免永久拦截发送者普通消息。 */
 export function reconcileStaleCourtIntakes(): void {
   const state = readState();
@@ -990,7 +1032,7 @@ export function reconcileStaleCourtIntakes(): void {
           : item
       );
       if (fixedItems.some((item) => item.status === 'ready')) {
-        updated.push({ ...batch, status: 'awaiting_decision', items: fixedItems });
+        updated.push({ ...batch, status: 'awaiting_decision', promptDelivered: batch.promptDelivered ?? false, items: fixedItems });
       }
     }
     if (updated.length > 0) nextMap[from] = updated.slice(-10);

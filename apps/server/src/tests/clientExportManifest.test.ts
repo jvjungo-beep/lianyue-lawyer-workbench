@@ -270,3 +270,20 @@ test('P0-06 补图不得回退未筛选日志清单；旧 JPG 存在也必须先
     (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'EXPORT_MANIFEST_MISSING'
   );
 });
+
+
+test('A3 案名含双引号与单引号时客户版 Word 导出回读仍通过', async () => {
+  const quoted = createNewCase({ caseName: '甲"乙\'丙案件' });
+  addCaseLog(quoted.profile.caseId, {
+    date: '2026-12-20', content: '核对合同条款并提交法院。', operationId: 'quoted-log-1', authorId: lawyerId
+  });
+  const plan = await createClientExportPlan({
+    caseId: quoted.profile.caseId, scope: 'private', destinationId: `case-client-report:${quoted.profile.caseId}`
+  });
+  const result = await executeClientExport({
+    caseId: quoted.profile.caseId, planId: plan.planId, operationId: 'op-quoted-case',
+    confirmedManifestDigest: plan.manifestDigest, confirmedEntries: confirmedFromPlan(plan), timelineRenderer: rendererOk
+  });
+  assert.ok(result.wordDocument);
+  assert.equal(result.state, 'committed');
+});

@@ -345,6 +345,45 @@ export function getWechatStatus(): WechatChannelStatus {
       .slice()
       .reverse()
       .map(({ filePath: _filePath, sourceContextToken: _sourceContextToken, ...rest }) => rest),
+    pendingCourtIntakes: Object.entries(state.pendingCourtIntakes || {}).flatMap(([fromUserId, batches]) =>
+      batches
+        .filter((batch) => batch.status !== 'done')
+        .map((batch) => ({
+          id: batch.id,
+          fromUserId,
+          createdAt: batch.createdAt,
+          status: batch.status,
+          ...(batch.promptDelivered !== undefined ? { promptDelivered: batch.promptDelivered } : {}),
+          ...(batch.targetCaseId ? { targetCaseId: batch.targetCaseId } : {}),
+          ...(batch.targetCaseName ? { targetCaseName: batch.targetCaseName } : {}),
+          ...(batch.candidateCases?.length ? {
+            candidateCases: batch.candidateCases.map((candidate) => ({
+              caseId: candidate.caseId,
+              caseName: candidate.caseName,
+              ...(candidate.caseNumber ? { caseNumber: candidate.caseNumber } : {}),
+              ...(candidate.reasons?.length ? { reasons: candidate.reasons } : {})
+            }))
+          } : {}),
+          ...(batch.question ? { question: batch.question } : {}),
+          items: batch.items.map((item) => ({
+            id: item.id,
+            fileName: item.fileName,
+            status: item.status,
+            ...(item.docType ? { docType: item.docType } : {}),
+            ...(item.caseNumber ? { caseNumber: item.caseNumber } : {}),
+            ...(item.summary ? { summary: item.summary } : {}),
+            ...(item.matchedCaseId ? { matchedCaseId: item.matchedCaseId } : {}),
+            ...(item.matchedCaseName ? { matchedCaseName: item.matchedCaseName } : {}),
+            ...(item.caseNumberExact !== undefined ? { caseNumberExact: item.caseNumberExact } : {}),
+            ...(item.suggestedFolderPath ? { suggestedFolderPath: item.suggestedFolderPath } : {}),
+            ...(item.todoTitles?.length ? { todoTitles: item.todoTitles } : {}),
+            ...(item.hearing ? { hearing: item.hearing } : {}),
+            ...(item.preservationExpiries?.length ? { preservationExpiries: item.preservationExpiries } : {}),
+            ...(item.appealDeadline ? { appealDeadline: item.appealDeadline } : {}),
+            ...(item.error ? { error: item.error } : {})
+          }))
+        }))
+    ),
     config: state.config
   };
   return status;
@@ -665,6 +704,8 @@ export async function handleWechatIncomingMessage(
                 id: batchId,
                 createdAt: new Date().toISOString(),
                 status: 'analyzing' as const,
+                // 后台识别不会向联系人发送询问；识别期间不得拦截普通聊天。
+                promptDelivered: false,
                 sourceUrl: group[0]?.url,
                 items: group.map((deferred) => ({
                   id: `court_${crypto.randomUUID().slice(0, 8)}`,

@@ -199,7 +199,12 @@ function verifyDocxBuffer(buffer: Buffer, caseName: string): void {
   const doc = files['word/document.xml'];
   if (!doc || doc.length < 100) throw new Error('Word 回读校验失败：缺少 word/document.xml');
   const xml = Buffer.from(doc).toString('utf8');
-  const escapedName = caseName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const escapedName = caseName
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
   if (!xml.includes('<w:document') || !xml.includes('</w:body>') || !xml.includes(escapedName)) {
     throw new Error('Word 回读校验失败：document.xml 结构或案名内容不完整');
   }
@@ -373,8 +378,7 @@ export async function exportCaseWorkLogs(params: {
       });
     } catch (error) {
       fs.rmSync(tempPath, { force: true });
-      // 仅删除本次新建的文档记录；已有登记凭据保留供人工核对。
-      if (timelineDocument) deleteDocumentRow(timelineDocument.id);
+      // 补图失败不得删除既有已登记时间轴行；仅供人工核对。
       timelineDocument = null;
       const detail = error instanceof Error ? error.message : String(error);
       warning = `Word 已生成；JPG 时间轴未生成：${detail}`;

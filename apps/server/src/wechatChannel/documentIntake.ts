@@ -40,6 +40,7 @@ import { createStandaloneTodo } from '../standaloneTodoService.js';
 import { createDeadline } from '../workflowService.js';
 import { sendText } from './ilinkClient.js';
 import {
+  assertSafeWechatDataRoot,
   readState,
   wechatInboxDir,
   writeState,
@@ -180,6 +181,7 @@ function mimeForExt(ext: string): string {
 
 function copyToTemp(filePath: string, fileName: string): string {
   const dir = path.join(wechatInboxDir(), 'intake');
+  assertSafeWechatDataRoot(dir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const target = path.join(dir, `${crypto.randomUUID().slice(0, 8)}-${path.basename(fileName)}`);
   fs.copyFileSync(filePath, target);

@@ -247,21 +247,32 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   app.post('/api/cases/contract-review/cleanup', async (req, reply) => {
     const body = (req.body || {}) as {
       dryRun?: boolean;
+      confirmed?: boolean;
       confirmations?: Array<{ caseId?: string; impactDigest?: string; confirmed?: boolean }>;
     };
     const dryRun = body.dryRun === true;
     try {
       if (dryRun) return await cleanupStandaloneContractReviewCases({ dryRun: true });
-      const confirmations = Array.isArray(body.confirmations) ? body.confirmations : [];
-      if (confirmations.length === 0) {
-        return reply.code(409).send({ error: '合同审查清理必须逐案查看影响清单并二次确认', code: 'DISMISS_CONFIRMATION_REQUIRED' });
+      const directUser = req.headers['x-litigation-direct-user'] === '1';
+      let confirmations = Array.isArray(body.confirmations) ? body.confirmations : [];
+      // 本机 UI 直连的合同审查移出只清理平台登记、不动任何案卷文件且可恢复：
+      // 前端只需一次明确确认；服务端按当前清单生成冻结摘要，不再要求前端防并发拉摘要。
+      if (confirmations.length === 0 && directUser && body.confirmed === true) {
+        confirmations = listStandaloneContractReviewCases().map((candidate) => ({
+          caseId: candidate.caseId,
+          impactDigest: previewCaseDismissalImpact(candidate.caseId).digest,
+          confirmed: true
+        }));
+      }
+      if (confirmations.length === 0 && listStandaloneContractReviewCases().length > 0) {
+        return reply.code(409).send({ error: '合同审查清理需要先确认移出对象', code: 'DISMISS_CONFIRMATION_REQUIRED' });
       }
       return await withAgentApproval({
         tool: 'cleanup_contract_review_cases',
         sessionKind: 'mcp',
         args: { confirmations },
         risk: 'high',
-        userDirect: req.headers['x-litigation-direct-user'] === '1',
+        userDirect: directUser,
         precheck: () => {
           const byId = new Map(confirmations.map((item) => [item.caseId || '', item]));
           for (const candidate of listStandaloneContractReviewCases()) {

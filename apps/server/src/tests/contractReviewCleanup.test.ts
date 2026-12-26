@@ -62,3 +62,26 @@ test('合同审查/修改案件可检查并移出，常年顾问容器与合同�
     }
   }
 });
+
+
+test('A2 本机 UI 直连合同审查清理只需一次确认即可执行', async () => {
+  const review = createCase('某客户合同审核清理测试');
+  const Fastify = (await import('fastify')).default;
+  const { registerCasesAndDashboardRoutes } = await import('../routes/casesAndDashboard.js');
+  const { registerAllAgentExecutors } = await import('../agentApprovalExecutors.js');
+  registerAllAgentExecutors();
+  const app = Fastify();
+  registerCasesAndDashboardRoutes(app);
+  try {
+    const res = await app.inject({
+      method: 'POST', url: '/api/cases/contract-review/cleanup',
+      headers: { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' },
+      payload: { dryRun: false, confirmed: true }
+    });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.equal(res.json().dismissed.some((item: { caseId: string }) => item.caseId === review), true);
+    assert.equal(listCases().some((item) => item.id === review), false);
+  } finally {
+    await app.close();
+  }
+});
