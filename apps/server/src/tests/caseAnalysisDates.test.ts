@@ -64,8 +64,23 @@ test('同页完整项和换行项均保留，表格按各自财产取明示到�
   assert.deepEqual(expiries(a + '\n' + table).map(e => e.eventDate), ['2027-01-01', '2029-02-01']);
 });
 
+test('保全明示起止期只续接本条未完日期，不拼接下一财产或下一句', () => {
+  const bank = '冻结银行存款，期限自2026年1月1日\n起至2027年1月1日。';
+  const house = '查封房屋，期限自\n2026年1月1日至2028年1月1日。';
+  for (const wording of [house, house.replace('自\n', '\n自')]) {
+    assert.deepEqual(expiries(bank + '\n' + wording).map(e => [e.eventDate, e.propertySummary]), [
+      ['2027-01-01', '银行存款'], ['2028-01-01', '不动产']
+    ]);
+  }
+  const start = '查封房屋，期限自2026年1月1日';
+  assert.deepEqual(expiries(start + '。\n起至2028年1月1日。'), []);
+  assert.deepEqual(expiries(start + '\n车辆起至2028年1月1日。'), []);
+  assert.deepEqual(expiries(start + '\n冻结银行存款，期限至2027年1月1日。').map(e => e.propertySummary), ['银行存款']);
+  assert.equal(expiries('查封房屋，期限至2028年1月1日，请补交材料。')[0]?.eventDate, '2028-01-01');
+});
+
 test('保全候选排除程序性日期和期限推算，定位保留文本行段', () => {
-  for (const text of ['保全申请材料的补交期限延长至2027年4月1日。', '冻结银行存款，期限一年。', '冻结期限至2027年2月30日。']) {
+  for (const text of ['补交保全申请材料的期限延长至2027年4月1日。', '保全申请材料的补交期限延长至2027年4月1日。', '冻结银行存款，期限一年。', '冻结期限至2027年2月30日。']) {
     assert.deepEqual(expiries(text), []);
   }
   const page = { pageNumber: 2, text: '查封房屋，期限至2027年5月2日。' };
