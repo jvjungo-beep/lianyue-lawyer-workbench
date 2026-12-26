@@ -22,9 +22,15 @@ test('虚拟试填同一输入两次生成与人工另存分开，父版和输�
 });
 
 test('人工副本保留标题和虚拟标记，内部草稿和试填标记不可互换', () => {
-  const source = '<w:t>民事起诉状</w:t><w:t>（民间借贷纠纷）</w:t><w:t>虚拟测试，</w:t><w:t>禁止提交</w:t>';
+  const source = '<w:p><w:t>民事起诉状</w:t></w:p><w:p><w:t>（民间借贷纠纷）</w:t></w:p>' +
+    '<w:p><w:t>虚拟测试，</w:t><w:t>禁止提交</w:t></w:p><w:tbl/>';
   checkRuleMark(source);
   assert.throws(() => checkRuleMark(source.replace('禁止提交', '')), /标记/);
+  for (const replacement of ['<w:vanish/>', '<w:webHidden/>', '<w:del/>', '<w:moveFrom/>']) {
+    assert.throws(() => checkRuleMark(source.replace('<w:t>禁止', replacement + '<w:t>禁止')), /标记/);
+  }
+  assert.throws(() => checkRuleMark(source.replace('禁止提交', '禁止提交已撤销')), /标记/);
+  assert.throws(() => checkRuleMark(source.replace(/w:t\b/g, 'w:delText')), /标记/);
   assert.throws(() => checkRuleMark('内部草稿 不得对外发送'), /标记/);
   assert.throws(() => checkDraftMark(source), /内部草稿/);
 });

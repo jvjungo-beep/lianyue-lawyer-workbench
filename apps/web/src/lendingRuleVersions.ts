@@ -22,8 +22,13 @@ export function recordRuleVersion(
 }
 
 export function checkRuleMark(xml: string) {
-  const text = xml.replace(/<[^>]+>/g, '').replace(/\s/g, '');
-  if (!text.startsWith('民事起诉状（民间借贷纠纷）虚拟测试，禁止提交')) {
+  // 本模板的三段标题独立于表格。只接受正文文首的可见文字，修订痕迹不能代替警示。
+  const header = xml.split(/<w:tbl\b/, 1)[0].replace(/<!--[\s\S]*?-->/g, '');
+  const lines = [...header.matchAll(/<w:p\b[^>]*?(?<!\/)>(.*?)<\/w:p>/gs)].map(([, p]) =>
+    [...p.matchAll(/<w:t\b[^>]*?(?<!\/)>(.*?)<\/w:t>/gs)].map(m => m[1]).join('').replace(/\s/g, ''),
+  ).filter(Boolean);
+  if (/<w:(?:del|delText|moveFrom|vanish|webHidden|specVanish|instrText|txbxContent)\b/.test(header) ||
+      lines[0] !== '民事起诉状' || lines[1] !== '（民间借贷纠纷）' || lines[2] !== '虚拟测试，禁止提交') {
     throw Error('请保留民间借贷起诉状标题和“虚拟测试，禁止提交”标记。');
   }
 }
