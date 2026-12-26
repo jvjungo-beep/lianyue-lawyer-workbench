@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.174`**（继续清理 Antigravity 剩余建议并完成隔离真机冒烟） · 累计迭代：**174 个版本**（`v0.1` → `v0.174`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.175`**（本地整合工作台与模块 7，未推送） · 累计迭代：**175 个版本**（`v0.1` → `v0.175`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.175` | 2026-12-26 | 整合远端 v0.174 与模块 7 [离线试填](docs/handover/MODULE7_LOCAL_v0.169.md)、[多人计息试填](docs/handover/MODULE7_LOCAL_v0.170.md)，保留双方历史。SPEC v0.3 登记十项评审答复。1,383 项测试及模块 7 回归通过。仅本地交付。 | [HANDOVER_v0.175.md](docs/handover/HANDOVER_v0.175.md) |
 | `v0.174` | 2026-12-26 | 清理 Antigravity 剩余建议：日志「不可对客」勾选与内部记录标记、自然语言客户版导出预览直达日志页、本机可逆移出/日志软删轻薄确认、命令栏失败卡合并「核实并重试」、重复备份修复；隔离真机浏览器冒烟通过。服务端 853、前端 310、协作 29、MCP 4 全通过。 | [HANDOVER_v0.174.md](docs/handover/HANDOVER_v0.174.md) |
 | `v0.173` | 2026-12-26 | 按 Antigravity 复审清理 Demo 试用阻断项：恢复首页批量移出弹窗判空、合同清理本机轻薄确认、含引号案名 Word 导出、微信法院短信工作台确认归档与不拦截聊天、保全逗号/归档重放/草稿/UI 小修。服务端 852、前端 309、协作 29、MCP 4 全通过。 | [HANDOVER_v0.173.md](docs/handover/HANDOVER_v0.173.md) |
 | `v0.172` | 2026-12-26 | 按 Antigravity 独立审查整改 P0/P1/P2：微信回发统一执行边界与后台安全默认、批次不劫持聊天且归档补建待办；案卷版本锁与批量确认；转日志权威回查与回填；保全/归档/暂存/客户版/坚果云隔离/日程/命令栏修复。服务端 847、前端 307、协作 29、MCP 4 全通过。 | [HANDOVER_v0.172.md](docs/handover/HANDOVER_v0.172.md) |
