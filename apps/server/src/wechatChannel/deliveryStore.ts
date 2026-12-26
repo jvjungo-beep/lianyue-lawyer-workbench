@@ -21,18 +21,22 @@ function ledgerFile(): string {
 }
 
 function readLedger(): DeliveryLedger {
+  let text: string;
   try {
-    const raw = JSON.parse(fs.readFileSync(ledgerFile(), 'utf8')) as { plans?: unknown };
-    const plans: Record<string, WechatDeliveryPlan> = {};
-    if (raw.plans && typeof raw.plans === 'object' && !Array.isArray(raw.plans)) {
-      for (const [planId, plan] of Object.entries(raw.plans as Record<string, WechatDeliveryPlan>)) {
-        if (plan && typeof plan === 'object' && typeof plan.planId === 'string') plans[planId] = plan;
-      }
-    }
-    return { plans };
-  } catch {
-    return { plans: {} };
+    text = fs.readFileSync(ledgerFile(), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { plans: {} };
+    // 台账读取异常必须 fail-closed，不能退化为空记录绕过未知结果检查。
+    throw new Error('微信回发台账读取失败，已停止回发；请检查本机私有存储权限');
   }
+  const raw = JSON.parse(text) as { plans?: unknown };
+  const plans: Record<string, WechatDeliveryPlan> = {};
+  if (raw.plans && typeof raw.plans === 'object' && !Array.isArray(raw.plans)) {
+    for (const [planId, plan] of Object.entries(raw.plans as Record<string, WechatDeliveryPlan>)) {
+      if (plan && typeof plan === 'object' && typeof plan.planId === 'string') plans[planId] = plan;
+    }
+  }
+  return { plans };
 }
 
 function writeLedger(ledger: DeliveryLedger): void {

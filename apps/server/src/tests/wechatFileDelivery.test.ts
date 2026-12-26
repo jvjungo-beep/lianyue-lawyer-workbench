@@ -365,7 +365,7 @@ test('发送原件只回到已核实的文件来源会话，失败不返回成�
   state.downloadedFiles = [{
     id: 'manual-original', fileName: 'manual-original.pdf', filePath: abs, size: PDF.length,
     downloadedAt: new Date().toISOString(), sourceUrl: '', fromUserId: 'wx-original-owner',
-    sourceStatus: 'verified', sourceMessageId: '9100', sourceBindingEpoch: 1,
+    sourceStatus: 'verified', sourceMessageId: '9100', sourceContextToken: 'ctx-9100', sourceBindingEpoch: 1,
     sha256: createHash('sha256').update(fs.readFileSync(abs)).digest('hex')
   }];
   writeState(state);

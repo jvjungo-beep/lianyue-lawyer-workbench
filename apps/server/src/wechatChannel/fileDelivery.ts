@@ -30,6 +30,7 @@ import { runDocumentIntake } from './documentIntake.js';
 import {
   findWechatDeliveryPlanByOperationId,
   getWechatDeliveryPlan,
+  listWechatDeliveryPlans,
   saveWechatDeliveryPlan
 } from './deliveryStore.js';
 import { buildFileSummary } from './fileSummary.js';
@@ -206,6 +207,14 @@ function verifyDeliverySource(
             : '找不到这份文件的原会话';
     return { ok: false, code: 'SOURCE_UNVERIFIED', message: `${reason}，已停止回发；只能在本机查看` };
   }
+  // 必要来源证据缺一不可：原消息 ID、原会话凭据、绑定代次、文件指纹。
+  if (!file.sourceMessageId || !file.sourceContextToken || file.sourceBindingEpoch === undefined) {
+    return {
+      ok: false,
+      code: 'SOURCE_UNVERIFIED',
+      message: '来源证据不完整（缺少原消息、会话凭据或绑定代次），已停止回发；只能在本机查看'
+    };
+  }
   if (file.sourceBindingEpoch !== state.credentials.bindingEpoch) {
     return {
       ok: false,
@@ -299,6 +308,25 @@ export async function createWechatDeliveryPreview(
       ok: false,
       code: 'FILE_CHANGED',
       message: '文件内容与接收时不一致，已停止回发；请重新核对来源'
+    };
+  }
+  // 跨计划检查同一外发意图：存在正在处理或结果未知的回发时不得重新预览绕过。
+  let existingUnknown: ReturnType<typeof listWechatDeliveryPlans>[number] | undefined;
+  try {
+    existingUnknown = listWechatDeliveryPlans().find((item) =>
+      item.fileId === id && item.kind === kind && (item.state === 'unknown' || item.state === 'registered'));
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'DELIVERY_LEDGER_UNREADABLE',
+      message: error instanceof Error ? error.message : '微信回发台账不可读，已停止回发'
+    };
+  }
+  if (existingUnknown) {
+    return {
+      ok: false,
+      code: 'DELIVERY_RESULT_UNKNOWN',
+      message: '该文件上一次回发结果未知或正在发送，请先按原操作号核对，不能重新预览发送'
     };
   }
 
@@ -479,18 +507,21 @@ export async function executeWechatDelivery(
         message: `原件 ${file.fileName} 已由微信通道受理（不代表对方已阅读）`
       };
     }
+    const textClientId = `lh_text_${operationId}`;
     await trackedWechatSend(deps.sendText || sendText)({
       baseUrl: state.credentials.baseUrl,
       botToken: state.credentials.botToken,
       to: plan.to,
       text: plan.content,
       maxLength: SUMMARY_MAX_LENGTH,
-      clientId: `lh_text_${operationId}`
+      clientId: textClientId
     });
     const accepted = saveWechatDeliveryPlan({
       ...registered,
       state: 'accepted',
-      acceptedAt: new Date().toISOString()
+      acceptedAt: new Date().toISOString(),
+      // 文本通道不返回独立消息号时记录本次幂等 clientId 作为通道回执凭据。
+      receipt: { channel: 'ilink', messageId: textClientId }
     });
     return {
       ok: true,

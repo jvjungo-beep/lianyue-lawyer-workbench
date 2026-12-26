@@ -48,6 +48,11 @@ export interface PendingArchive {
   summary?: string;
   /** 后台识别出的法院文书结果（待确认归档也要带上）。 */
   documentAnalysis?: DocumentAnalysis;
+  /** 接收该文件时的不可变来源证据：延迟确认不得使用确认消息的上下文。 */
+  sourceMessageId?: string;
+  sourceContextToken?: string;
+  sourceBindingEpoch?: number;
+  sourceFromUserId?: string;
 }
 
 /** 法院短信整批归档决策中的单份文书。 */

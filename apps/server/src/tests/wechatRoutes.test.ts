@@ -174,7 +174,7 @@ test('POST /api/wechat/files/:id/send 必须先预览确认，旧入口零发送
     state.downloadedFiles = [{
       id: 'route-file', fileName: 'route-original.pdf', filePath,
       size: fs.statSync(filePath).size, downloadedAt: new Date().toISOString(), sourceUrl: '',
-      fromUserId: 'wx-route-recipient', sourceStatus: 'verified', sourceMessageId: '9200',
+      fromUserId: 'wx-route-recipient', sourceStatus: 'verified', sourceMessageId: '9200', sourceContextToken: 'ctx-9200',
       sourceBindingEpoch: 1, sha256: createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
     }];
     writeState(state);

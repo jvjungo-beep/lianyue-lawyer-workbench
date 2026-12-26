@@ -885,7 +885,10 @@ export async function runDocumentIntake(
       fileName: params.fileName,
       caseLabel: appealCaseLabel
     });
-    const outcome = await writeTodos(params, structure, matched, hearingDate, hearingTime, expiryDate, appealDeadline);
+    // 识别阶段默认只产出结果；预览/待确认路径禁止顺带创建待办等业务写入。
+    const outcome: TodoOutcome = params.deferDelivery
+      ? { todoIds: [], pendingNotes: structure ? [] : [], created: [], titles: [], specs: [] }
+      : await writeTodos(params, structure, matched, hearingDate, hearingTime, expiryDate, appealDeadline);
     const standardFolder = standardFolderForDocType(structure.docType);
     let suggestedFolderPath: string | undefined;
     if (matched.unique) {

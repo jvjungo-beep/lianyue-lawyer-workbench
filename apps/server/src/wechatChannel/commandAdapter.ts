@@ -330,6 +330,10 @@ export interface ConfirmedFile {
   url: string;
   summary?: string;
   documentAnalysis?: DocumentAnalysis;
+  sourceMessageId?: string;
+  sourceContextToken?: string;
+  sourceBindingEpoch?: number;
+  sourceFromUserId?: string;
 }
 
 function summaryBlock(summary?: string): string {
@@ -358,6 +362,10 @@ export function confirmArchive(pending: PendingArchive): { text: string; file: C
       filePath: target,
       size,
       url: pending.url,
+      ...(pending.sourceMessageId ? { sourceMessageId: pending.sourceMessageId } : {}),
+      ...(pending.sourceContextToken ? { sourceContextToken: pending.sourceContextToken } : {}),
+      ...(pending.sourceBindingEpoch !== undefined ? { sourceBindingEpoch: pending.sourceBindingEpoch } : {}),
+      ...(pending.sourceFromUserId ? { sourceFromUserId: pending.sourceFromUserId } : {}),
       summary: pending.summary,
       documentAnalysis: pending.documentAnalysis
     }

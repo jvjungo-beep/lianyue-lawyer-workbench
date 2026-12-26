@@ -400,15 +400,17 @@ test('service 入口：同一批 deferred intake 只发一条汇总问题', asyn
     }
   );
   const deadline = Date.now() + 3000;
-  while (Date.now() < deadline && !sent.some((text) => text.includes('回复「归档」'))) {
+  while (Date.now() < deadline && listPendingCourtIntakes('wx-service')[0]?.status !== 'awaiting_decision') {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   assert.equal(intakeCalls, 2);
-  assert.equal(sent.filter((text) => text.includes('回复「归档」')).length, 1, '整批只问一次');
+  // P0-01 整改：后台识别完成不自动向联系人发送识别结果/提问，只落待决策批次，等待工作台预览确认。
+  assert.equal(sent.filter((text) => text.includes('回复「归档」')).length, 0, '后台识别不得自动外发');
   const pending = listPendingCourtIntakes('wx-service');
   assert.equal(pending.length, 1);
   assert.equal(pending[0].items.length, 2);
   assert.equal(pending[0].items.every((item) => item.status === 'ready'), true);
+  assert.equal(pending[0].status, 'awaiting_decision');
 });
 
 test('真实落盘：归档到案件指定目录、暂存到设置目录并更新下载记录', async () => {

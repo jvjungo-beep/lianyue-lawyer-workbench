@@ -72,6 +72,7 @@ function registerVerifiedFile(id: string, abs: string, from: string, epoch = 1) 
       fromUserId: from,
       sourceStatus: 'verified' as const,
       sourceMessageId: '9001',
+      sourceContextToken: 'ctx-9001',
       sourceBindingEpoch: epoch,
       sha256: sha256(fs.readFileSync(abs))
     }

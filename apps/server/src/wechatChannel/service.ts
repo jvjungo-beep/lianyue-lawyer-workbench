@@ -271,9 +271,13 @@ function appendDownloadedFile(
     url: string;
     summary?: string;
     documentAnalysis?: DocumentAnalysis;
+    sourceMessageId?: string;
+    sourceContextToken?: string;
+    sourceBindingEpoch?: number;
+    sourceFromUserId?: string;
   },
   from: string,
-  context: { messageId?: string; contextToken?: string } = {}
+  context: { messageId?: string; contextToken?: string; bindingEpoch?: number } = {}
 ): void {
   let sha256: string | undefined;
   try {
@@ -281,14 +285,21 @@ function appendDownloadedFile(
   } catch {
     sha256 = undefined;
   }
-  const bindingEpoch = state.credentials?.bindingEpoch;
-  const sourceStatus: WechatDeliverySourceStatus = !from
+  const bindingEpoch = context.bindingEpoch ?? file.sourceBindingEpoch ?? state.credentials?.bindingEpoch;
+  const sourceMessageId = context.messageId || file.sourceMessageId;
+  const sourceContextToken = context.contextToken || file.sourceContextToken;
+  const sourceFrom = from || file.sourceFromUserId || '';
+  // 来源核实必须同时具备：原消息 ID、原会话凭据、绑定代次、文件指纹，且不疑似群聊。
+  const currentEpoch = state.credentials?.bindingEpoch;
+  const sourceStatus: WechatDeliverySourceStatus = !sourceFrom
     ? 'unverified'
-    : !sha256 || bindingEpoch === undefined
+    : !sha256 || bindingEpoch === undefined || !sourceMessageId || !sourceContextToken
       ? 'unverified'
-      : looksLikeGroupConversation(from)
-        ? 'ambiguous'
-        : 'verified';
+      : bindingEpoch !== currentEpoch
+        ? 'rebinding'
+        : looksLikeGroupConversation(sourceFrom)
+          ? 'ambiguous'
+          : 'verified';
   state.downloadedFiles = [
     ...state.downloadedFiles,
     {
@@ -298,12 +309,12 @@ function appendDownloadedFile(
       size: file.size,
       downloadedAt: new Date().toISOString(),
       sourceUrl: file.url,
-      fromUserId: from || undefined,
+      fromUserId: sourceFrom || undefined,
       summary: file.summary || undefined,
       documentAnalysis: file.documentAnalysis,
       sourceStatus,
-      sourceMessageId: context.messageId,
-      sourceContextToken: context.contextToken,
+      sourceMessageId,
+      sourceContextToken,
       sourceBindingEpoch: bindingEpoch,
       sha256
     }
@@ -522,7 +533,11 @@ export async function handleWechatIncomingMessage(
       ].join('\n');
       const next = readState();
       next.pendingArchiveBatches = Object.fromEntries(Object.entries(next.pendingArchiveBatches).filter(([owner]) => owner !== from));
-      for (const item of confirmed) appendDownloadedFile(next, item.file, from, sourceContext);
+      for (const item of confirmed) appendDownloadedFile(next, item.file, from, {
+        messageId: item.file.sourceMessageId,
+        contextToken: item.file.sourceContextToken,
+        bindingEpoch: item.file.sourceBindingEpoch
+      });
       writeState(next);
     } catch (err) {
       resultText = `确认保留失败：${err instanceof Error ? err.message : String(err)}`;
@@ -539,7 +554,11 @@ export async function handleWechatIncomingMessage(
       resultText = confirmed.text;
       const next = readState();
       next.pendingArchives = Object.fromEntries(Object.entries(next.pendingArchives).filter(([owner]) => owner !== from));
-      appendDownloadedFile(next, confirmed.file, from, sourceContext);
+      appendDownloadedFile(next, confirmed.file, from, {
+        messageId: confirmed.file.sourceMessageId,
+        contextToken: confirmed.file.sourceContextToken,
+        bindingEpoch: confirmed.file.sourceBindingEpoch
+      });
       writeState(next);
     } catch (err) {
       resultText = `确认保留失败：${err instanceof Error ? err.message : String(err)}`;
@@ -597,15 +616,23 @@ export async function handleWechatIncomingMessage(
       }
       if (result.pendingArchive || result.pendingArchiveBatch?.length || result.downloadedFile || result.downloadedFiles?.length) {
         const next = readState();
+        const epochAtReceive = next.credentials?.bindingEpoch;
+        const stampPending = <T extends { sourceMessageId?: string; sourceContextToken?: string; sourceBindingEpoch?: number; sourceFromUserId?: string }>(pending: T): T => ({
+          ...pending,
+          sourceMessageId: pending.sourceMessageId ?? sourceContext.messageId,
+          sourceContextToken: pending.sourceContextToken ?? sourceContext.contextToken,
+          sourceBindingEpoch: pending.sourceBindingEpoch ?? epochAtReceive,
+          sourceFromUserId: pending.sourceFromUserId ?? (from || undefined)
+        });
         if (result.pendingArchive) {
           next.pendingArchiveBatches = Object.fromEntries(Object.entries(next.pendingArchiveBatches).filter(([owner]) => owner !== from));
-          next.pendingArchives = Object.fromEntries([...Object.entries(next.pendingArchives).filter(([owner]) => owner !== from), [from, result.pendingArchive]]);
+          next.pendingArchives = Object.fromEntries([...Object.entries(next.pendingArchives).filter(([owner]) => owner !== from), [from, stampPending(result.pendingArchive)]]);
         }
         if (result.pendingArchiveBatch?.length) {
           next.pendingArchives = Object.fromEntries(Object.entries(next.pendingArchives).filter(([owner]) => owner !== from));
           next.pendingArchiveBatches = Object.fromEntries([
             ...Object.entries(next.pendingArchiveBatches).filter(([owner]) => owner !== from),
-            [from, result.pendingArchiveBatch]
+            [from, result.pendingArchiveBatch.map(stampPending)]
           ]);
         }
         if (result.downloadedFile) appendDownloadedFile(next, result.downloadedFile, from, sourceContext);
@@ -659,7 +686,9 @@ export async function handleWechatIncomingMessage(
                   send,
                   batchId: deferred.batchId,
                   trackDecision: deferred.trackDecision,
-                  ensureProcessingTodo: deferred.trackDecision
+                  // 后台识别阶段默认禁止外发与业务写入；结果等待律师在工作台预览确认。
+                  deferDelivery: true,
+                  ensureProcessingTodo: false
                 });
                 if (deferred.trackDecision && deferred.batchId) {
                   if (result.tracked) {
@@ -687,7 +716,7 @@ export async function handleWechatIncomingMessage(
             }
             if (batchId) {
               try {
-                await finalizeCourtIntakeBatch({ from, batchId, creds, send });
+                await finalizeCourtIntakeBatch({ from, batchId, creds, send, deliverPrompt: false });
               } catch (err) {
                 lastError = `法院文书归档询问失败：${err instanceof Error ? err.message : String(err)}`;
               }

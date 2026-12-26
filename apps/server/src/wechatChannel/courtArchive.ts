@@ -138,6 +138,8 @@ export async function finalizeCourtIntakeBatch(params: {
   batchId: string;
   creds: WechatCredentials;
   send?: typeof sendText;
+  /** 是否自动把识别结果/提问发给联系人；服务入口显式传 false，默认仅在直接调用时发送。 */
+  deliverPrompt?: boolean;
   deps?: CourtDecisionDeps;
 }): Promise<void> {
   const deps = params.deps || {};
@@ -269,6 +271,7 @@ export async function finalizeCourtIntakeBatch(params: {
   };
   saveBatches(params.from, activeBatches(params.from).map((item) => (item.id === batch.id ? updated : item)));
 
+  if (params.deliverPrompt === false) return;
   const send = params.send || sendText;
   try {
     await send({
