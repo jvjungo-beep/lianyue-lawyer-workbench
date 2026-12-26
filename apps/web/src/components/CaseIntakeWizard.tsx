@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CheckCircle2, Gavel, ShieldCheck, X } from 'lucide-react';
 import type {
   CaseBusinessCategory,
@@ -37,7 +37,7 @@ import {
   generatedDirectory, generatedFilePath, generationInputFingerprint, intakeCaseError, intakeDocumentError,
   intakeFeeError, legalAidEvidenceFromOpenForm, manualPartyMatchError, manualPartyReference, observedPartyDefaults,
   oneTimeConditionFromDraft, parseIntakePartyNames,
-  resolveSelectedLawyerIds, restorePartyMatches,
+  resolveSelectedLawyerIds, restorePartyMatches, retainerSelectionMatches, selectedRetainerLawyers,
   type IntakeObservationBinding, type IntakeObservedParties, type IntakePartyMatch, type IntakePartyRole, type IntakePartyType
 } from '../intake';
 import { CaseIntakeFeeFields, type CaseIntakeFeeField, type CaseIntakeFeeType } from './CaseIntakeFeeFields';
@@ -161,6 +161,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
    */
   const [genError, setGenError] = useState<RetainerGenerationErrorInfo | null>(null);
   const [genFingerprint, setGenFingerprint] = useState('');
+  const pendingGeneration = useRef<{ stale: boolean } | null>(null);
   const [session, setSession] = useState<KinglexSessionStatus | null>(null);
   const [sessionAutoTried, setSessionAutoTried] = useState(false);
   const [prep, setPrep] = useState<KinglexPrepareResult | null>(null);
@@ -239,6 +240,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
 
   useEffect(() => {
     if (!open) return;
+    pendingGeneration.current = null;
     setStep(1); setBusy(false); setForm(initialForm()); setCreated(null); setLawyers([]); setSelectedLawyerIds([]);
     setGenResult(null); setGenError(null); setGenFingerprint(''); setSession(null); setSessionAutoTried(false); setPrep(null); setProgress(null); setReviewedFingerprint(''); setFormMessage(''); setConflictResult(''); setCheckedConflictParties('');
     setPartyMatches([]); setObservedParties(null); setConfirmedFinalFormSummary(''); setLegalAidDisabled(false);
@@ -278,12 +280,17 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
 
   useEffect(() => {
     if (!open || step < 2) return;
+    let active = true;
     api.listLawyers().then((list) => {
+      if (!active) return;
       setLawyers(list);
       const restoredIds = resolveSelectedLawyerIds(created?.profile.attorney || form.attorney, list);
       setSelectedLawyerIds((previous) => previous.length ? previous : restoredIds);
-    }).catch((error) => onNotify(`律师名册加载失败：${error instanceof Error ? error.message : String(error)}`));
-    api.getRetainer342TemplateCatalog().then((catalog) => setProceduralTemplates(catalog.procedural)).catch((error) => onNotify(`3.4.2 程序性文书模板目录加载失败：${error instanceof Error ? error.message : String(error)}`));
+    }).catch((error) => { if (active) onNotify(`律师名册加载失败：${error instanceof Error ? error.message : String(error)}`); });
+    api.getRetainer342TemplateCatalog().then((catalog) => {
+      if (active) setProceduralTemplates(catalog.procedural);
+    }).catch((error) => { if (active) onNotify(`3.4.2 程序性文书模板目录加载失败：${error instanceof Error ? error.message : String(error)}`); });
+    return () => { active = false; };
   }, [open, step, created?.caseId, onNotify]);
 
   useEffect(() => {
@@ -323,20 +330,75 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     if (path) setField('categoryPath', path);
   }, [created, step, form.categoryPath, setField]);
 
-  const currentGenFingerprint = generationInputFingerprint({
-    caseId: created?.caseId || '', caseType: generationCaseType,
-    clients: form.ourPartyName, opponents: form.oppPartyName,
-    cause: created?.profile.causeOfAction || '', stage: created?.profile.stage || '', court: form.court,
-    lawyerIds: selectedLawyerIds, saveTargetDir: form.saveTargetDir,
-    caseNo: partyCompose.caseNo ?? '', parties: partyFacts,
-    partyType: effectivePartyType, feeType: form.feeType, feeAmount: form.feeAmount, secondInstanceFee: form.secondInstanceFee,
-    upfrontFee: form.upfrontFee, riskRate: form.riskRate,
-    counselStart: form.counselStart, counselEnd: form.counselEnd, counselTerm: form.counselTerm,
-    legalRep: form.legalRep, legalRepPosition: form.legalRepPosition,
-    clientIdNo: form.clientIdNo, clientPhone: form.clientPhone,
-    clientRelationship: form.clientRelationship, detention: form.detention,
-    proceduralTemplateIds, contentVersion: '342'
-  });
+  const selectedLawyers = selectedRetainerLawyers(selectedLawyerIds, lawyers);
+  // 预检、生成和结果判定复用同一份请求，包含明细补齐后的刑事字段。
+  const prepareGeneration = () => {
+    if (!created || !generationCaseType) return { error: '请先建立案件并选择案件类型' };
+    if (partyErrors.length) return { error: partyErrors[0] };
+    const validation = intakeDocumentError({
+      category: form.businessCategory, clientNames: form.ourPartyName, opponentNames: form.oppPartyName,
+      causeOfAction: created.profile.causeOfAction, stage: created.profile.stage, partyType: effectivePartyType,
+      lawyerCount: selectedLawyerIds.length, counselStart: form.counselStart, counselEnd: form.counselEnd, counselTerm: form.counselTerm
+    });
+    if (letterOnly && !form.court.trim().replace(/[：:]+$/, '').trim()) return { error: '请填写办案机关全称，用于律师事务所函抬头' };
+    const pureRisk = generationCaseType === 'civil' && form.feeType === 'pure-risk';
+    const feeValidation = letterOnly ? '' : pureRisk ? pureRiskFeeError(form.riskRate) : intakeFeeError({ feeMode: filingFeeMode, feeAmount: form.feeAmount, upfrontFee: form.upfrontFee, riskRate: form.riskRate });
+    if (validation || feeValidation) return { error: validation || feeValidation };
+    try {
+      const targetDir = confirmedSaveTarget(created.rootPath, form.saveTargetDir);
+      const fee = letterOnly || pureRisk ? undefined : resolveFilingFee({ feeMode: filingFeeMode, feeAmount: form.feeAmount, upfrontFee: form.upfrontFee, riskRate: form.riskRate });
+      const payload: Omit<RetainerGenerateRequest, 'caseId'> & { expectedLawyerNames: string[] } = {
+        contentVersion: '342',
+        lawyerIds: selectedLawyerIds, caseType: generationCaseType,
+        expectedLawyerNames: selectedLawyers.map((lawyer) => lawyer?.name ?? ''),
+        // 仅明确自选的目录要求已存在。默认目录由生成服务按需创建。
+        ...(form.saveTargetDir.trim() ? { targetDir } : {}),
+        documentKinds: letterOnly ? ['law_firm_letter'] : undefined,
+        proceduralTemplateIds: generationCaseType === 'civil' && !letterOnly && proceduralTemplateIds.length ? proceduralTemplateIds : undefined,
+        partyType: generationCaseType === 'civil' && effectivePartyType ? effectivePartyType : undefined,
+        feeType: generationCaseType === 'civil' ? form.feeType : undefined,
+        feeAmount: !letterOnly && !pureRisk && filingFeeMode === 'fixed' ? form.feeAmount : undefined,
+        secondInstanceFee: generationCaseType === 'civil' && !letterOnly && form.feeType === 'fixed' ? form.secondInstanceFee.trim() || undefined : undefined,
+        upfrontFee: !pureRisk && filingFeeMode === 'risk' ? fee?.upfrontFee : undefined,
+        riskRate: generationCaseType === 'civil' && form.feeType === 'semi-risk' ? fee?.riskRate : pureRisk ? form.riskRate.trim() : undefined,
+        // 有逐人明细时 plaintiff 必须等于逐人姓名按顿号合并，否则服务端会判为不一致而拒绝。
+        plaintiff: partyCompose.plaintiff || form.ourPartyName.trim(),
+        defendant: form.oppPartyName.trim(),
+        // 真实案号只来自案件资料；缺失时不传，由服务端留空占位，绝不编造。
+        caseNo: partyCompose.caseNo,
+        parties: partyCompose.parties,
+        crime: generationCaseType === 'criminal' ? created.profile.causeOfAction : undefined,
+        cause: generationCaseType === 'civil' ? created.profile.causeOfAction : undefined,
+        feeDesc: fee?.feeDesc ?? '', stage: created.profile.stage, court: form.court.trim() || undefined,
+        // 有逐人明细时法定代表人以逐人事实为准（服务端取首位组织当事人的明细），不再用旧的单一全局字段覆盖。
+        legalRep: generationCaseType === 'civil' && effectivePartyType === 'organization' && !partyCompose.parties ? form.legalRep.trim() : undefined,
+        legalRepPosition: generationCaseType === 'civil' && effectivePartyType === 'organization' && !partyCompose.parties ? form.legalRepPosition.trim() : undefined,
+        // 刑事不接收 parties。仅从唯一匹配签约方的自然人明细补位。
+        clientIdNo: generationCaseType === 'criminal' ? partyCompose.clientIdNo : undefined,
+        clientPhone: generationCaseType === 'criminal' ? form.clientPhone.trim() : undefined,
+        clientRelationship: generationCaseType === 'criminal' ? partyCompose.clientRelationship : undefined,
+        detention: generationCaseType === 'criminal' ? form.detention.trim() : undefined,
+        counselStartDate: generationCaseType === 'legal_counsel' ? form.counselStart : undefined,
+        counselEndDate: generationCaseType === 'legal_counsel' ? form.counselEnd : undefined,
+        counselTerm: generationCaseType === 'legal_counsel' ? form.counselTerm.trim() : undefined
+      };
+      return { payload };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  };
+  const prepared = prepareGeneration();
+  const currentGenFingerprint = prepared.payload ? generationInputFingerprint({
+    caseId: created?.caseId, payload: prepared.payload, selectedLawyers,
+    // 保留原始金额输入，编辑后即使换算值相同也须重新确认。
+    feeAmount: form.feeAmount, secondInstanceFee: form.secondInstanceFee, upfrontFee: form.upfrontFee, riskRate: form.riskRate
+  }) : '';
+  useLayoutEffect(() => {
+    setGenError(null);
+    return () => {
+      if (pendingGeneration.current) pendingGeneration.current.stale = true;
+    };
+  }, [currentGenFingerprint, open, step, caseId]);
   const activeGenResult = currentGenerationResult(genResult, genFingerprint, currentGenFingerprint);
   useEffect(() => {
     if (genResult && !activeGenResult) {
@@ -389,13 +451,14 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   };
 
   /** 当事人与承办律师只有这一处 PATCH，文书生成和进入准备单共同复用。 */
-  const syncIntakeProfile = async (attorneyOverride?: string) => {
+  const syncIntakeProfile = async (attorneyOverride?: string, isCurrent = () => true) => {
     if (!created) throw new Error('请先建立案件');
     const attorney = (attorneyOverride ?? form.attorney).trim();
     const updated = await api.updateCaseProfile(created.caseId, {
       ourParties: parseParties(form.ourPartyName, created.profile.ourParties),
       opponentParties: parseParties(form.oppPartyName, created.profile.opponentParties), attorney, court: form.court.trim()
     });
+    if (!isCurrent()) return;
     const next = { ...created, profile: updated.profile };
     setCreated(next);
     setForm((previous) => ({ ...previous, attorney }));
@@ -432,77 +495,52 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
   };
 
   const handleGenerate = async () => {
-    if (!created || busy || !generationCaseType) return;
-    // R-10：先拦住非法逐人事实，避免把多人/缺证件静默降级成单一 plaintiff 字符串。
-    const freshCompose = composeRetainerPartyFields({
-      caseType: generationCaseType, drafts: partyDrafts,
-      declaredClientNames: parseIntakePartyNames(form.ourPartyName), declaredPartyType: form.partyType,
-      caseNumber: caseNoValue, legacyClientIdNo: form.clientIdNo, legacyClientRelationship: form.clientRelationship
-    });
-    if (freshCompose.errors.length) { onNotify(freshCompose.errors[0]); return; }
-    const requestPartyType: IntakePartyType = freshCompose.partyType ?? form.partyType;
-    const validation = intakeDocumentError({
-      category: form.businessCategory, clientNames: form.ourPartyName, opponentNames: form.oppPartyName,
-      causeOfAction: created.profile.causeOfAction, stage: created.profile.stage, partyType: requestPartyType,
-      lawyerCount: selectedLawyerIds.length, counselStart: form.counselStart, counselEnd: form.counselEnd, counselTerm: form.counselTerm
-    });
-    if (letterOnly && !form.court.trim().replace(/[：:]+$/, '').trim()) { onNotify('请填写办案机关全称，用于律师事务所函抬头'); return; }
-    const pureRisk = generationCaseType === 'civil' && form.feeType === 'pure-risk';
-    const feeValidation = letterOnly ? '' : pureRisk ? pureRiskFeeError(form.riskRate) : intakeFeeError({ feeMode: filingFeeMode, feeAmount: form.feeAmount, upfrontFee: form.upfrontFee, riskRate: form.riskRate });
-    if (validation || feeValidation) { onNotify(validation || feeValidation); return; }
-    setBusy(true);
+    if (!created || busy || pendingGeneration.current || !generationCaseType) return;
+    setGenResult(null);
+    setGenFingerprint('');
     setGenError(null);
+    const { payload } = prepared;
+    if (!payload) { onNotify(prepared.error); return; }
+    const attempt = { stale: false };
+    pendingGeneration.current = attempt;
+    const isCurrent = () => pendingGeneration.current === attempt && !attempt.stale;
+    setBusy(true);
     try {
-      const targetDir = confirmedSaveTarget(created.rootPath, form.saveTargetDir);
-      const selectedAttorney = selectedLawyerIds.map((id) => lawyers.find((lawyer) => lawyer.id === id)?.name || '').filter(Boolean).join('、');
-      const synced = await syncIntakeProfile(selectedAttorney);
-      const fee = letterOnly || pureRisk ? undefined : resolveFilingFee({ feeMode: filingFeeMode, feeAmount: form.feeAmount, upfrontFee: form.upfrontFee, riskRate: form.riskRate });
-      const generatePayload: Omit<RetainerGenerateRequest, 'caseId'> = {
-        contentVersion: '342',
-        lawyerIds: selectedLawyerIds, caseType: generationCaseType,
-        // 仅明确自选的目录要求已存在。默认目录由生成服务按需创建。
-        ...(form.saveTargetDir.trim() ? { targetDir } : {}),
-        documentKinds: letterOnly ? ['law_firm_letter'] : undefined,
-        proceduralTemplateIds: generationCaseType === 'civil' && !letterOnly && proceduralTemplateIds.length ? proceduralTemplateIds : undefined,
-        partyType: generationCaseType === 'civil' && requestPartyType ? requestPartyType : undefined,
-        feeType: generationCaseType === 'civil' ? form.feeType : undefined,
-        feeAmount: !letterOnly && !pureRisk && filingFeeMode === 'fixed' ? form.feeAmount : undefined,
-        secondInstanceFee: generationCaseType === 'civil' && !letterOnly && form.feeType === 'fixed' ? form.secondInstanceFee.trim() || undefined : undefined,
-        upfrontFee: !pureRisk && filingFeeMode === 'risk' ? fee?.upfrontFee : undefined,
-        riskRate: generationCaseType === 'civil' && form.feeType === 'semi-risk' ? fee?.riskRate : pureRisk ? form.riskRate.trim() : undefined,
-        // 有逐人明细时 plaintiff 必须等于逐人姓名按顿号合并，否则服务端会判为不一致而拒绝。
-        plaintiff: freshCompose.plaintiff || form.ourPartyName.trim(),
-        defendant: form.oppPartyName.trim(),
-        // 真实案号只来自案件资料；缺失时不传，由服务端留空占位，绝不编造。
-        caseNo: freshCompose.caseNo,
-        parties: freshCompose.parties,
-        crime: generationCaseType === 'criminal' ? synced.profile.causeOfAction : undefined,
-        cause: generationCaseType === 'civil' ? synced.profile.causeOfAction : undefined,
-        feeDesc: fee?.feeDesc ?? '', stage: synced.profile.stage, court: synced.profile.court || undefined,
-        // 有逐人明细时法定代表人以逐人事实为准（服务端取首位组织当事人的明细），不再用旧的单一全局字段覆盖。
-        legalRep: generationCaseType === 'civil' && requestPartyType === 'organization' && !freshCompose.parties ? form.legalRep.trim() : undefined,
-        legalRepPosition: generationCaseType === 'civil' && requestPartyType === 'organization' && !freshCompose.parties ? form.legalRepPosition.trim() : undefined,
-        // 刑事不接收 parties。仅从唯一匹配签约方的自然人明细补位。
-        clientIdNo: generationCaseType === 'criminal' ? freshCompose.clientIdNo : undefined,
-        clientPhone: generationCaseType === 'criminal' ? form.clientPhone.trim() : undefined,
-        clientRelationship: generationCaseType === 'criminal' ? freshCompose.clientRelationship : undefined,
-        detention: generationCaseType === 'criminal' ? form.detention.trim() : undefined,
-        counselStartDate: generationCaseType === 'legal_counsel' ? form.counselStart : undefined,
-        counselEndDate: generationCaseType === 'legal_counsel' ? form.counselEnd : undefined,
-        counselTerm: generationCaseType === 'legal_counsel' ? form.counselTerm.trim() : undefined
-      };
-      const result = await api.generateRetainerDocuments(created.caseId, generatePayload);
+      const check = await api.validateRetainerRequest(created.caseId, payload);
+      if (!isCurrent()) return;
+      if (!check.ok) throw Object.assign(new Error(check.issues[0]?.message || '请核对委托手续资料'), { fieldPaths: check.issues });
+
+      const roster = await api.listLawyers();
+      if (!isCurrent()) return;
+      if (!retainerSelectionMatches(selectedLawyers, roster)) {
+        setLawyers(roster);
+        setSelectedLawyerIds([]);
+        onNotify('选中律师的名册信息已变更，请核对后重新勾选');
+        return;
+      }
+      const synced = await syncIntakeProfile(payload.expectedLawyerNames.join('、'), isCurrent);
+      if (!synced || !isCurrent()) return;
+      if (synced.profile.stage !== created.profile.stage || synced.profile.causeOfAction !== created.profile.causeOfAction ||
+        synced.profile.caseNumber !== created.profile.caseNumber || synced.profile.court !== form.court.trim()) {
+        onNotify('案件资料已变更，请核对后重新生成');
+        return;
+      }
+      const result = await api.generateRetainerDocuments(created.caseId, payload);
+      if (!isCurrent()) return;
       setGenFingerprint(currentGenFingerprint);
       setGenResult(result);
-      setGenError(null);
       onNotify(result.success ? `已生成 ${result.files.length} 份文书` : '生成未成功，请核对错误');
     } catch (error) {
-      // V-01：缺槽是业务错误而不是「系统错误」，必须把模板名与缺失清单原样展示出来。
+      if (!isCurrent()) return;
       const info = describeRetainerGenerationError(error);
       setGenError(info);
       onNotify(info.kind === 'template_slot_missing' ? info.message : `生成失败：${info.message}`);
+    } finally {
+      if (pendingGeneration.current === attempt) {
+        pendingGeneration.current = null;
+        setBusy(false);
+      }
     }
-    finally { setBusy(false); }
   };
 
   const goToFiling = async () => {

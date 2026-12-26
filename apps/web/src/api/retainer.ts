@@ -42,7 +42,7 @@ export const retainerApi = {
     }),
   deleteLawyer: (id: string) =>
     req<{ ok: boolean }>(`/api/lawyers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  generateRetainerDocuments: (caseId: string, payload: Omit<RetainerGenerateRequest, 'caseId'>) =>
+  generateRetainerDocuments: (caseId: string, payload: Omit<RetainerGenerateRequest, 'caseId'> & { expectedLawyerNames?: string[] }) =>
     req<RetainerGenerateResult>(`/api/cases/${encodeURIComponent(caseId)}/retainer/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

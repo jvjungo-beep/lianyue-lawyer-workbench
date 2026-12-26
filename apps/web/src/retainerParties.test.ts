@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { intakeDocumentError } from './intake';
+import { intakeDocumentError, retainerSelectionMatches, selectedRetainerLawyers } from './intake';
 import {
   RETAINER_PARTY_LIMIT, buildRetainerParties, composeRetainerPartyFields, createPartyDraft,
   criminalClientFieldsFromParties, isBlankPartyDraft, partyDraftNames, partyDraftsFromNames,
@@ -265,5 +265,21 @@ test('向导在更新资料前拦截倒序常法日期，允许同日与正序',
   assert.match(intakeDocumentError({ ...base, counselEnd: '2026-04-30' }), /结束日不得早于开始日/);
   for (const counselEnd of ['2026-05-01', '2026-05-02']) {
     assert.equal(intakeDocumentError({ ...base, counselEnd }), '');
+  }
+});
+
+test('名册复核按选中顺序和出件字段进行，姓名、职务、电话变化或缺人时要求重新选择', () => {
+  const roster = ['合成甲', '合成乙', '合成丙'].map((name, index) => ({
+    id: 'lawyer_' + index, name, title: '律师' as const, phone: 'TEST-' + index,
+    sortOrder: index, isDefault: !index, createdAt: '', updatedAt: ''
+  }));
+  const [first, second, other] = roster;
+  const selected = selectedRetainerLawyers([second.id, first.id], roster);
+  assert.deepEqual(selected.map((item) => item?.name), [second.name, first.name]);
+  assert.equal(retainerSelectionMatches(selected, [{ ...other, name: '合成丁' }, { ...second, sortOrder: 10 }, first]), true);
+  assert.equal(retainerSelectionMatches(selected, [second, other]), false);
+  assert.equal(retainerSelectionMatches(selectedRetainerLawyers(['missing'], roster), roster), false);
+  for (const patch of [{ name: '已更名' }, { title: '实习律师' as const }, { phone: 'TEST-NEW' }]) {
+    assert.equal(retainerSelectionMatches(selected, [first, { ...second, ...patch }, other]), false);
   }
 });

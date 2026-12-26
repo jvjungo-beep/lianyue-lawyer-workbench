@@ -126,6 +126,22 @@ export function resolveSelectedLawyerIds(attorney: string, lawyers: LawyerProfil
   return ids;
 }
 
+/** 仅比较参与出件的律师资料，按勾选顺序保留缺失位置，不依赖名册排序。 */
+export function selectedRetainerLawyers(ids: string[], roster: LawyerProfile[]) {
+  return ids.map((id) => {
+    const row = roster.find((lawyer) => lawyer.id === id);
+    return row && { id, name: row.name, title: row.title, phone: row.phone };
+  });
+}
+
+export function retainerSelectionMatches(selected: ReturnType<typeof selectedRetainerLawyers>, roster: LawyerProfile[]): boolean {
+  return selected.every((lawyer) => {
+    if (!lawyer) return false;
+    const latest = roster.find((row) => row.id === lawyer.id);
+    return latest?.name === lawyer.name && latest.title === lawyer.title && latest.phone === lawyer.phone;
+  });
+}
+
 export function defaultRetainerTargetDir(caseRoot: string): string {
   const root = caseRoot.trim().replace(/[\\/]+$/, '');
   return root ? `${root}/01_基础信息与代理手续/01_委托合同与授权委托书` : '';
