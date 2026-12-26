@@ -392,6 +392,37 @@ test('M4 转正预检全批版本和同名目标，离线不建根，随案底�
   assert.equal(fs.readdirSync(firstDir).length, 1);
 });
 
+test('M4 长文件名随案发布保留完整字符、版别和扩展名，原始登记不变', async () => {
+  const buffer = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为北京。']);
+  const names = ['a'.repeat(218) + '.docx', '合'.repeat(52) + '😀' + '同'.repeat(14) + '.DOCX'];
+  for (const [index, fileName] of names.entries()) {
+    const record = await submitContractReview({ fileName, buffer, role: '甲方', mode: 'full-fix', reviewEngine: 'rules' });
+    const result = await app.inject({
+      method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+      headers: UI_HEADERS, payload: { mode: 'new_retainer', caseName: '合成长名转正' + index, confirm: true }
+    });
+    assert.equal(result.statusCode, 200, result.body);
+    const { tempProject, caseId, artifacts } = result.json() as import('@litigation/shared').ContractReviewConversionResponse;
+    assert.equal(tempProject.originalFileName, fileName);
+    const target = getCaseRow(caseId)!.rootPath;
+    const suffixes = { original: path.extname(fileName), redline: '_审查修订版.docx', clean: '_审查清洁版.docx', report: '_审查底稿.json' };
+    assert.equal(artifacts.length, 4);
+    for (const item of artifacts) {
+      assert.ok(item.fileName.endsWith(suffixes[item.kind]));
+      assert.equal(Buffer.from(item.fileName).toString(), item.fileName);
+      assert.ok(Buffer.byteLength(`.${item.fileName}.2147483647.${crypto.randomUUID()}.tmp`) <= 255);
+      const bytes = fs.readFileSync(path.join(target, item.caseRelPath));
+      if (item.kind === 'original') assert.deepEqual(bytes, buffer);
+      if (item.kind === 'report') {
+        const emitted = JSON.parse(bytes.toString()).data.emitted;
+        for (const kind of ['redline', 'clean']) {
+          assert.equal(emitted[kind].path, artifacts.find(a => a.kind === kind)?.caseRelPath);
+        }
+      }
+    }
+  }
+});
+
 test('M4 缺少可选成果仍可转正，实际清单不声称复制了缺件', async () => {
   const target = makeCase('只复制原件合成目标');
   const record = await submitContractReview({

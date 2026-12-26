@@ -1017,6 +1017,23 @@ interface TransferFile {
   reportBytes?: Buffer;
 }
 
+// N5 publishes via .<name>.<pid>.<uuid>.tmp. Reserve ten PID digits so retries
+// choose the same name in any process, even at the 255-byte component limit.
+const TRANSFER_NAME_BYTES = 255 - (3 + 10 + 36 + 4);
+
+function transferFileName(stem: string, suffix: string): string {
+  const name = normalizeSyncNameNFC(stem + suffix);
+  if (Buffer.byteLength(name) <= TRANSFER_NAME_BYTES) return name;
+  let remaining = TRANSFER_NAME_BYTES - Buffer.byteLength(suffix);
+  let shortened = '';
+  for (const char of name.slice(0, -suffix.length)) {
+    remaining -= Buffer.byteLength(char);
+    if (remaining < 0) break;
+    shortened += char;
+  }
+  return shortened + suffix;
+}
+
 /** Rewrite only machine references in the case copy, never the local report or user text. */
 function portableReport(bytes: Buffer, paths: { redline: string; clean: string }): Buffer {
   const envelope = JSON.parse(bytes.toString('utf8'));
@@ -1039,25 +1056,25 @@ function prepareTransferFiles(project: TempProjectRow, reviews: ReviewRow[]): Tr
   const files: TransferFile[] = [];
   const relDir = `05_办案工作底稿/04_合同审查/${project.id}`;
   function add(
-    kind: ConversionArtifact['kind'], name: string, sourcePath: string, expected?: string,
+    kind: ConversionArtifact['kind'], fileName: string, sourcePath: string, expected?: string,
     paths?: { redline: string; clean: string }
   ): string {
     // FR-4-07-04: only the original is mandatory. A changed file is not a missing one.
     if (kind !== 'original' && (!sourcePath || !fs.existsSync(sourcePath))) return '';
-    const fileName = normalizeSyncNameNFC(name);
     const artifact = { kind, fileName, caseRelPath: `${relDir}/${fileName}` };
     const source = readReviewArtifact(sourcePath, expected, kind === 'original');
     const reportBytes = paths ? portableReport(source.bytes, paths) : undefined;
     files.push({ artifact, sourcePath, digest: reportBytes ? sha256(reportBytes) : source.sha256, reportBytes });
     return artifact.caseRelPath;
   }
-  add('original', '原件_' + safeFileComponent(project.original_file_name), project.original_file_path, project.original_sha256);
+  const original = path.parse(safeFileComponent(project.original_file_name));
+  add('original', transferFileName('原件_' + original.name, original.ext), project.original_file_path, project.original_sha256);
   for (const review of reviews) {
     if (review.status !== 'succeeded') continue;
     const prefix = review.id + '_' + safeStem(review.original_file_name);
-    const redline = add('redline', prefix + '_审查修订版.docx', review.redline_path, review.redline_sha256);
-    const clean = add('clean', prefix + '_审查清洁版.docx', review.clean_path, review.clean_sha256);
-    add('report', prefix + '_审查底稿.json', review.report_path, storedReportSha(review), { redline, clean });
+    const redline = add('redline', transferFileName(prefix, '_审查修订版.docx'), review.redline_path, review.redline_sha256);
+    const clean = add('clean', transferFileName(prefix, '_审查清洁版.docx'), review.clean_path, review.clean_sha256);
+    add('report', transferFileName(prefix, '_审查底稿.json'), review.report_path, storedReportSha(review), { redline, clean });
   }
   return files;
 }
