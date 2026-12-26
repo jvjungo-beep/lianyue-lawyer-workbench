@@ -985,7 +985,7 @@ export async function extractCaseProfileFromMaterials(
     }
 
     const directCount = updatedFields.length;
-    const pendingCount = deferredSeeds.length;
+    const pendingCount = [...storedById.values()].filter(view => view.status === 'pending').length;
     const message = directCount > 0 && pendingCount > 0
       ? `已根据 ${modelMaterials.length} 份材料补充 ${directCount} 项概况，另有 ${pendingCount} 条候选待确认`
       : directCount > 0

@@ -9,7 +9,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-profile-candidates-'
 process.env.CASE_STORAGE_ROOT = root;
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
-const { closeDb, getCaseRow } = await import('../db.js');
+const { closeDb, getCaseRow, getDb } = await import('../db.js');
 const {
   acceptProfileCandidate,
   computeProfileCandidateDedupeKey,
@@ -75,6 +75,31 @@ test('候选去重与 upsert：同字段同归一值不新增行，且不重置�
     { field: 'notAField', value: 'x' },
     { field: 'court', value: '   ' }
   ]), []);
+});
+
+test('未登记的同页同值按来源区分，旧键只复用同一来源的决定', () => {
+  const { profile: { caseId } } = createNewCase({ caseName: '虚构磁盘材料来源' });
+  const value = { field: 'court' as const, value: '示例法院', sourceKind: 'disk_preview', page: 2, confidence: 0.4 };
+  const item = { ...value, source: '卷/甲.txt', quote: '甲交示例法院' };
+  const [first] = upsertProfileCandidates(caseId, [item]);
+  const old = computeProfileCandidateDedupeKey(value);
+  assert.notEqual(first.dedupeKey, old);
+  // 模拟旧记录的空 docId 键和已驳回状态。
+  getDb().prepare('UPDATE case_profile_candidates SET dedupe_key = ? WHERE case_id = ? AND id = ?').run(old, caseId, first.id);
+  const rejected = rejectProfileCandidate(caseId, first.id)!;
+  const [second, same] = upsertProfileCandidates(caseId, [
+    { ...value, source: '卷/乙.txt', quote: '乙交示例法院' },
+    { ...item, source: '卷\\甲.txt', quote: '甲新交示例法院', locatorType: 'line_range' }
+  ]);
+  assert.equal(same.id, first.id);
+  assert.equal(same.status, 'rejected');
+  assert.equal(same.decidedAt, rejected.decidedAt);
+  assert.deepEqual([same.source, same.quote, same.locatorType], ['卷/甲.txt', '甲新交示例法院', 'line_range']);
+  assert.notEqual(second.id, same.id);
+  assert.equal(second.status, 'pending');
+  assert.deepEqual([second.source, second.quote], ['卷/乙.txt', '乙交示例法院']);
+  assert.equal(upsertProfileCandidates(caseId, [{ ...value, source: '卷/./乙.txt' }])[0].id, second.id);
+  assert.equal(listProfileCandidates(caseId).length, 2);
 });
 
 test('列表按字段顺序与置信度排序，confirmed 与 accepted 同义', () => {

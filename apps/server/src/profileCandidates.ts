@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import {
   PROFILE_EXTRACTION_FIELDS,
   PROFILE_FIELD_LABELS,
@@ -120,17 +121,22 @@ function cleanPage(value: unknown): number {
   return Math.max(0, Math.trunc(num));
 }
 
+function sourcePath(value?: string): string {
+  return value ? path.posix.normalize(value.replace(/\\/g, '/')).normalize('NFC') : '';
+}
+
 export function computeProfileCandidateDedupeKey(input: {
   field: ProfileExtractionField;
   value: string;
   docId?: string;
+  source?: string;
   page?: number;
   sourceKind?: string;
 }): string {
   const payload = [
     input.field,
     normalizeCandidateValue(input.value),
-    input.docId ?? '',
+    input.docId || (input.source ? `path:${sourcePath(input.source)}` : ''),
     String(cleanPage(input.page)),
     input.sourceKind ?? ''
   ].join('|');
@@ -214,11 +220,11 @@ export function upsertProfileCandidates(
          value = excluded.value,
          quote = excluded.quote,
          confidence = excluded.confidence,
-         doc_id = CASE WHEN case_profile_candidates.doc_id = '' THEN excluded.doc_id ELSE case_profile_candidates.doc_id END,
-         page_number = CASE WHEN case_profile_candidates.page_number = 0 THEN excluded.page_number ELSE case_profile_candidates.page_number END,
-         locator_type = CASE WHEN case_profile_candidates.locator_type = '' THEN excluded.locator_type ELSE case_profile_candidates.locator_type END,
-         source_kind = CASE WHEN case_profile_candidates.source_kind = '' THEN excluded.source_kind ELSE case_profile_candidates.source_kind END,
-         source = CASE WHEN case_profile_candidates.source = '' THEN excluded.source ELSE case_profile_candidates.source END,
+         doc_id = excluded.doc_id,
+         page_number = excluded.page_number,
+         locator_type = excluded.locator_type,
+         source_kind = excluded.source_kind,
+         source = COALESCE(NULLIF(excluded.source, ''), case_profile_candidates.source),
          note = COALESCE(excluded.note, case_profile_candidates.note)`
     );
     const select = db.prepare('SELECT * FROM case_profile_candidates WHERE case_id = ? AND dedupe_key = ?');
@@ -227,8 +233,10 @@ export function upsertProfileCandidates(
       const field = raw.field;
       const value = cleanText(raw.value, PARTY_FIELDS.has(field) ? MAX_PARTY_VALUE_CHARS : MAX_VALUE_CHARS);
       if (!value) continue;
-      const source = cleanText(raw.source, 400);
-      const docId = resolveDocId(caseId, cleanText(raw.docId, 200), source);
+      // 磁盘补读已经按相对路径查过登记，不能再按同名文件猜测另一目录的 docId。
+      const rawSource = typeof raw.source === 'string' ? raw.source.replace(/\\/g, '/') : '';
+      const source = rawSource.replace(/[\x00-\x1F]+/g, ' ').slice(0, 400);
+      const docId = resolveDocId(caseId, cleanText(raw.docId, 200), raw.sourceKind === 'disk_preview' ? '' : source);
       const page = cleanPage(raw.page);
       const locatorType = cleanText(raw.locatorType, 40) || 'physical_page';
       const sourceKind = cleanText(raw.sourceKind, 60);
@@ -237,7 +245,14 @@ export function upsertProfileCandidates(
       const quote = confidence > 0 ? cleanText(raw.quote, 400) : '';
       const noteText = cleanText(raw.note ?? raw.reason ?? '', 300);
       const note = noteText || null;
-      const dedupeKey = computeProfileCandidateDedupeKey({ field, value, docId, page, sourceKind });
+      const identity = { field, value, docId, page, sourceKind };
+      let dedupeKey = computeProfileCandidateDedupeKey({ ...identity, source: rawSource });
+      if (!docId && rawSource) {
+        // 旧键没有路径。只在原记录与本次来源一致时沿用原 id 和人工决定，不批量重写旧数据。
+        const legacyKey = computeProfileCandidateDedupeKey(identity);
+        const legacy = select.get(caseId, legacyKey) as CandidateRow | undefined;
+        if (legacy && sourcePath(legacy.source) === sourcePath(rawSource)) dedupeKey = legacyKey;
+      }
       const now = new Date().toISOString();
       insert.run(
         `cand_${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`,

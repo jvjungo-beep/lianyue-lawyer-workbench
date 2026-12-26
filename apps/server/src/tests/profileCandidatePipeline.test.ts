@@ -71,6 +71,24 @@ test('六段管线：本地材料直写六字段并记录核验引文，响应�
   assert.match(report.message, /补充 5 项概况/);
 });
 
+test('两份未登记材料的相同法院逐份保留出处，数量与实际待确认列表一致', async () => {
+  const created = createNewCase({ caseName: '虚构同值来源测试' });
+  for (const name of ['甲', '乙']) {
+    writeMaterial(created.rootPath, `卷/${name}起诉状.txt`, `民事起诉状\n原告：${name}公司\n此致示例人民法院`);
+  }
+  const report = await extractCaseProfileFromMaterials(created.profile.caseId, async ({ materials }) => ({
+    court: '示例人民法院', confidence: 0.3,
+    evidence: [{ field: 'court', quote: `原告：${materials.includes('甲公司') ? '甲' : '乙'}公司 此致示例人民法院` }]
+  }));
+  assert.match(report.message, /2 条候选待确认/);
+  assert.equal(report.candidates.length, 2);
+  for (const candidate of report.candidates) {
+    assert.equal(candidate.quoteVerified, true);
+    const content = fs.readFileSync(path.join(created.rootPath, candidate.source), 'utf8');
+    assert.ok(content.replace(/\s/g, '').includes(candidate.quote.replace(/\s/g, '')));
+  }
+});
+
 test('低置信度只生成候选不直写，候选附待确认原因', async () => {
   const created = createNewCase({ caseName: '管线低置信测试案' });
   const caseId = created.profile.caseId;
