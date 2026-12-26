@@ -623,13 +623,13 @@ test('下载名按完整字符截断，八十位边界两侧均可编码', async
   }
 });
 
-async function supplementFixture(fileName: string) {
+async function supplementFixture(fileName: string, answer = '验收期限为七日。') {
   __setContractReviewCompletionForTests(async () => draftText(baseDraft()));
   const review = await submitContractReview({ fileName, buffer: await makeContract(), role: '乙方', mode: 'full-fix' });
   const url = `/api/contract-reviews/${review.id}`;
   const response = await app.inject({
     method: 'POST', url: url + '/supplement-preview', headers: UI_HEADERS,
-    payload: { answers: [{ question_id: 'Q1', answer: '验收期限为七日。' }] }
+    payload: { answers: [{ question_id: 'Q1', answer }] }
   });
   assert.equal(response.statusCode, 200, response.body);
   const preview = response.json();
@@ -640,6 +640,22 @@ async function supplementFixture(fileName: string) {
   });
   return { review, preview, dir, confirm };
 }
+
+test('补审确认仅遮蔽落库底稿的问答副本，保留来源和私有输入', async () => {
+  const raw = '联系10000000000，编号00000000000000000X，账号００００００００００００００００。';
+  const { review, preview, dir, confirm } = await supplementFixture('补审遮蔽.docx', raw);
+  const response = await confirm();
+  assert.equal(response.statusCode, 200, response.body);
+  const row = getDb().prepare('SELECT report_json FROM contract_reviews WHERE id = ?').get(response.json().review.id);
+  const { supplement } = JSON.parse(String(row?.report_json));
+  assert.equal(supplement.source_review_id, review.id);
+  assert.equal(supplement.preview_id, preview.previewId);
+  const [input] = JSON.parse(fs.readFileSync(path.join(dir, 'supplement_answers.json'), 'utf8'));
+  assert.equal(input.answer, raw);
+  assert.deepEqual(supplement.answers, [{
+    ...input, answer: '联系100****0000，编号000***********000X，账号００００********００００。'
+  }]);
+});
 
 test('编号脱敏不改内部取件位置，确认和下载核对登记的每份文件', async () => {
   const { review, preview, dir, confirm } = await supplementFixture('编号10000000000.docx');

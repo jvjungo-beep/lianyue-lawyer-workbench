@@ -929,6 +929,14 @@ export async function previewSupplementReview(reviewId: string, answers: unknown
   };
 }
 
+/** 与技能 privacy.py 的 mask_sensitive 保持一致，仅用于底稿中追加的问答文本。 */
+function maskSupplementText(text: string): string {
+  return text
+    .replace(/(?<!\p{Nd})(\p{Nd}{3})\p{Nd}{10,11}(\p{Nd}{3}[\p{Nd}Xx])(?![\p{Nd}Xx])/gu, '$1***********$2')
+    .replace(/(?<!\p{Nd})(1\p{Nd}{2})\p{Nd}{4}(\p{Nd}{4})(?!\p{Nd})/gu, '$1****$2')
+    .replace(/(?<!\p{Nd})(\p{Nd}{4})\p{Nd}{8,11}(\p{Nd}{4})(?!\p{Nd})/gu, '$1********$2');
+}
+
 /** 确认补参数重审预览并写回：新登记一条同临时项目的 succeeded 审查记录，不改原记录。 */
 export function confirmSupplementPreview(reviewId: string, previewId: string): ContractReviewRecord {
   const row = getReviewRow(reviewId);
@@ -971,10 +979,16 @@ export function confirmSupplementPreview(reviewId: string, previewId: string): C
   const now = nowIso();
   const contractType = String(data.contract_type || row.contract_type || '').trim();
   const risks = mapRiskSummaries(data.risks);
+  const answers = Array.isArray(meta.answers) ? meta.answers.map(item => ({
+    question_id: item.question_id,
+    issue: maskSupplementText(item.issue || ''),
+    ask: maskSupplementText(item.ask || ''),
+    answer: maskSupplementText(item.answer || '')
+  })) : [];
   const reportForStorage = {
     ...data,
     workbench: validation.workbench,
-    supplement: { source_review_id: reviewId, preview_id: previewId, answers: meta.answers || [], confirmed_at: now }
+    supplement: { source_review_id: reviewId, preview_id: previewId, answers, confirmed_at: now }
   };
   db.exec('BEGIN IMMEDIATE');
   try {
