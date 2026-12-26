@@ -12,8 +12,8 @@ _HEADING_START = r'(?:^|[\n。！？；;])[ \t]*[（(]?[ \t]*'
 _HEADING_END = r'(?=[ \t]*(?:[）)：:。；;\n]|$))'
 # Only a section marker can cut off later paragraphs. "以下条款经双方签署后生效" is body text.
 _SECTION_TRANSITIONS = [
-    re.compile(_HEADING_START + r'以下(?:为|是|系)(?:本合同|本协议)?(?:双方|各方)?' + _SIGNING
-               + r'(?:页|区|部分)?' + _HEADING_END),
+    re.compile(_HEADING_START + r'以下[为是系]?(?:本合同|本协议)?(?:双方|各方)?' + _SIGNING
+               + r'(?:页|区|部分)?(?:[，,][ \t]*无正文)?' + _HEADING_END),
     re.compile(_HEADING_START + _SIGNING + r'(?:页|区)' + _HEADING_END),
     re.compile(_HEADING_START + r'以下无正文(?:[，,]|' + _HEADING_END + ')'),
     re.compile(_HEADING_START + r'以上(?:为|是|系)(?:本合同|本协议)?(?:标准条款|合同正文|正文)(?:部分)?'
