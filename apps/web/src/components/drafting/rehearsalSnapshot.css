@@ -1,0 +1,19 @@
+.rehearsal-snapshot {
+  margin-block: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.rehearsal-snapshot summary { cursor: pointer; color: #175b5b; font-weight: 600; }
+.rehearsal-snapshot dl { display: block; margin-block: 8px; }
+.rehearsal-snapshot dl > div {
+  display: grid;
+  grid-template-columns: 6em minmax(0, 1fr);
+  padding-block: 4px;
+  border-bottom: 1px solid #e2e9ea;
+}
+.rehearsal-snapshot dt, .rehearsal-snapshot span { color: #50636b; }
+.rehearsal-snapshot dd, .rehearsal-snapshot h4 { margin: 0; }
+.rehearsal-snapshot ol { display: grid; gap: 8px; margin-block: 8px; padding: 0; }
+.rehearsal-snapshot li { display: grid; background: #f2f7f7; padding: 8px 12px; border-radius: 6px; }
