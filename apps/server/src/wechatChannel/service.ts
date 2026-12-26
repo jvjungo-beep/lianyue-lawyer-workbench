@@ -37,7 +37,10 @@ import {
   importLegacyWechatConversations, persistWechatConversation, recoverInterruptedWechatConversations,
   saveWechatConversation, setWechatConversationStatus, trackedWechatFileSend, trackedWechatSend
 } from './conversation.js';
-import { confirmArchive, confirmArchiveBatch, discardArchive, handleWechatCommand } from './commandAdapter.js';
+import {
+  confirmArchive, confirmArchiveBatch, discardArchive, handleWechatCommand,
+  type ConfirmedFile
+} from './commandAdapter.js';
 import {
   appendCourtIntakeBatch,
   finalizeCourtIntakeBatch,
@@ -52,6 +55,7 @@ import { listCases } from '../db.js';
 import type { AgentPresentedFile } from '../dshBridge.js';
 import { runDocumentIntake } from './documentIntake.js';
 import { looksLikeGroupConversation, reconcileWechatFiles } from './fileDelivery.js';
+import { resolvePrivateWechatOriginal } from './courtSources.js';
 import {
   wechatTodoOperationId,
   type TeamPersonLike,
@@ -559,6 +563,8 @@ export async function handleWechatIncomingMessage(
   let todoId: string | undefined;
   let processingError: string | undefined;
   let presentedFiles: AgentPresentedFile[] = [];
+  /** 法院短信本次下载成功的 PDF：登记来源后直接以文件消息发回当前微信聊天。 */
+  let courtFilesToSend: ConfirmedFile[] = [];
 
   // 法院短信整批归档决策优先于普通指令：同一条短信只问一次，回复
   // 「归档 / 暂未归档 / 归档到某案 / 取消」在这里统一执行。斜杠指令不拦截。
@@ -681,6 +687,7 @@ export async function handleWechatIncomingMessage(
         if (result.downloadedFile) appendDownloadedFile(next, result.downloadedFile, from, sourceContext);
         for (const file of result.downloadedFiles || []) appendDownloadedFile(next, file, from, sourceContext);
         writeState(next);
+        if (result.downloadedFiles?.length) courtFilesToSend = result.downloadedFiles;
       }
       const deferredIntakes = result.deferredIntakes?.length
         ? result.deferredIntakes
@@ -775,8 +782,67 @@ export async function handleWechatIncomingMessage(
     }
   }
 
-  let fileDelivered: boolean | undefined;
-  let fileDeliveryError: string | undefined;
+  let courtFileDelivered: boolean | undefined;
+  let courtFileDeliveryError: string | undefined;
+  if (courtFilesToSend.length) {
+    const deliverFile = trackedWechatFileSend(dependencies.sendFile || sendIlinkFile);
+    const lines: string[] = [];
+    const errors: string[] = [];
+    let sentCount = 0;
+    const currentCreds = readState().credentials;
+    const bindingChanged = Boolean(currentCreds) && (
+      currentCreds!.botToken !== creds.botToken ||
+      (currentCreds!.bindingEpoch ?? 1) !== (creds.bindingEpoch ?? currentCreds!.bindingEpoch ?? 1)
+    );
+    const blockedReason = looksLikeGroupConversation(from)
+      ? '无法确认当前会话是个人聊天，未自动发送 PDF'
+      : bindingChanged
+        ? '微信绑定已更换，未自动发送 PDF'
+        : '';
+    if (blockedReason) {
+      for (const file of courtFilesToSend) lines.push(`• ${path.basename(file.fileName || file.filePath)}：${blockedReason}`);
+      courtFileDelivered = false;
+      courtFileDeliveryError = blockedReason;
+      resultText = `${resultText}\n\n【PDF 原件发送到微信窗口】0/${courtFilesToSend.length} 份成功\n${lines.join('\n')}`;
+      lastError = `微信法院 PDF 自动发送失败：${blockedReason}`;
+    } else {
+      for (const file of courtFilesToSend) {
+        const fileName = path.basename(file.fileName || file.filePath);
+        // 同一条消息重放沿用同一 client_id，避免重复发出同一份 PDF。
+        const clientId = `lh_court_file_${crypto.createHash('sha256').update(`${key}:${path.resolve(file.filePath)}`).digest('hex').slice(0, 24)}`;
+        try {
+          const safePath = resolvePrivateWechatOriginal(file.filePath);
+          const sent = await deliverFile({
+            baseUrl: creds.baseUrl,
+            botToken: creds.botToken,
+            to: from,
+            filePath: safePath,
+            fileName,
+            contextToken: message.context_token,
+            clientId
+          });
+          sentCount += 1;
+          lines.push(`• ${fileName}：已发送（消息 ${sent.messageId}）`);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          errors.push(`${fileName}：${reason}`);
+          lines.push(`• ${fileName}：发送失败：${reason}`);
+        }
+      }
+      courtFileDelivered = sentCount === courtFilesToSend.length;
+      courtFileDeliveryError = errors.length ? errors.join('；') : undefined;
+      resultText = [
+        resultText,
+        '',
+        `【PDF 原件发送到微信窗口】${sentCount}/${courtFilesToSend.length} 份成功`,
+        ...lines
+      ].join('\n');
+      if (courtFileDeliveryError) lastError = `微信法院 PDF 自动发送失败：${courtFileDeliveryError}`;
+    }
+  }
+
+  let fileDelivered: boolean | undefined = courtFileDelivered;
+  let fileDeliveryError: string | undefined = courtFileDeliveryError;
   if (presentedFiles.length) {
     const deliverFile = trackedWechatFileSend(dependencies.sendFile || sendIlinkFile);
     const lines: string[] = [];
@@ -803,14 +869,22 @@ export async function handleWechatIncomingMessage(
         lines.push(`• ${fileName}：附件发送失败：${message}`);
       }
     }
-    fileDelivered = sentCount === presentedFiles.length;
-    fileDeliveryError = errors.length ? errors.join('；') : undefined;
+    const presentedDelivered = sentCount === presentedFiles.length;
+    const presentedError = errors.length ? errors.join('；') : undefined;
+    if (courtFileDelivered !== undefined) {
+      fileDelivered = courtFileDelivered && presentedDelivered;
+      fileDeliveryError = [courtFileDeliveryError, presentedError].filter(Boolean).join('；') || undefined;
+    } else {
+      fileDelivered = presentedDelivered;
+      fileDeliveryError = presentedError;
+    }
     const modelText = resultText.trim();
-    resultText = [
+    const presentedLines = [
       `【微信附件实际发送结果】${sentCount}/${presentedFiles.length} 份成功`,
       ...lines
     ].join('\n');
     // 失败时丢弃模型自行宣称的“已发送”，只保留宿主真实结果。
+    resultText = courtFilesToSend.length ? `${resultText}\n\n${presentedLines}` : presentedLines;
     if (fileDelivered && modelText) resultText += `\n\n【文件处理说明】\n${modelText}`;
     if (fileDeliveryError) lastError = `微信附件发送失败：${fileDeliveryError}`;
   }

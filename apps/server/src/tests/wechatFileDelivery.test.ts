@@ -417,3 +417,176 @@ test('发送原件只回到已核实的文件来源会话，失败不返回成�
   assert.match(refused.message || '', /已停止回发/);
   assert.equal(called, false, '来源不明时不得调用 iLink');
 });
+
+test('法院短信下载的 PDF 自动发送到当前微信窗口，并留下独立附件审计', async () => {
+  const dir = path.join(wechatInboxDir(), 'confirmed');
+  fs.mkdirSync(dir, { recursive: true });
+  const first = path.join(dir, 'court-auto-1.pdf');
+  const second = path.join(dir, 'court-auto-2.pdf');
+  fs.writeFileSync(first, PDF);
+  fs.writeFileSync(second, PDF);
+  const state = readState();
+  state.credentials = { ...testCredentials(), bindingEpoch: 1 };
+  state.lastBindingEpoch = 1;
+  writeState(state);
+  const sentTexts: string[] = [];
+  const media: SendFileParams[] = [];
+  const creds = { ...testCredentials(), bindingEpoch: 1 };
+  const outcome = await handleWechatIncomingMessage(
+    textMessage('【法院】文书送达，请查收 https://zxfw.court.gov.cn/zxfw/#/x?qdbh=Q&sdbh=S&sdsin=K', 9501, 'wx-court-auto'),
+    creds,
+    {
+      operationKey: 'court-auto-op-1',
+      sendText: async (params) => { sentTexts.push(params.text); },
+      handleCommand: async () => ({
+        text: '已通过法院送达专用通道自动下载并保留 2 份 PDF：\n• court-auto-1.pdf\n• court-auto-2.pdf',
+        downloadedFiles: [
+          { fileName: 'court-auto-1.pdf', filePath: first, size: PDF.length, url: 'https://zxfw.court.gov.cn/sms' },
+          { fileName: 'court-auto-2.pdf', filePath: second, size: PDF.length, url: 'https://zxfw.court.gov.cn/sms' }
+        ]
+      }),
+      sendFile: async (params) => {
+        media.push(params);
+        return { messageId: `media-court-${media.length}`, filekey: `file-key-${media.length}` };
+      }
+    }
+  );
+  assert.equal(outcome?.delivered, true);
+  assert.equal(outcome?.fileDelivered, true);
+  assert.equal(outcome?.fileDeliveryError, undefined);
+  assert.equal(media.length, 2, '下载后的每份 PDF 必须真实发送为文件消息');
+  assert.deepEqual(media.map((item) => item.to), ['wx-court-auto', 'wx-court-auto']);
+  assert.deepEqual(media.map((item) => item.contextToken), ['ctx-9501', 'ctx-9501']);
+  assert.deepEqual(media.map((item) => item.fileName), ['court-auto-1.pdf', 'court-auto-2.pdf']);
+  assert.ok(media.every((item) => item.clientId?.startsWith('lh_court_file_')));
+  assert.equal(new Set(media.map((item) => item.clientId)).size, 2, '不同文件使用不同幂等键');
+  const expectedId = `lh_court_file_${createHash('sha256').update(`court-auto-op-1:${path.resolve(first)}`).digest('hex').slice(0, 24)}`;
+  assert.equal(media[0].clientId, expectedId, '同一消息重放沿用同一客户端消息号');
+  assert.match(outcome?.resultText || '', /PDF 原件发送到微信窗口】2\/2 份成功/);
+  assert.match(outcome?.resultText || '', /court-auto-1\.pdf：已发送（消息 media-court-1）/);
+  assert.match(outcome?.resultText || '', /court-auto-2\.pdf：已发送（消息 media-court-2）/);
+  assert.match(outcome?.resultText || '', /自动下载并保留 2 份 PDF/);
+  assert.equal(sentTexts.length, 2, '受理提示与最终回执仍分别发送');
+  const audit = listWechatConversations(Number.MAX_SAFE_INTEGER, '[附件]').entries;
+  assert.ok(audit.some((entry) => entry.sender === 'wx-court-auto' && entry.text === '[附件] court-auto-1.pdf' && entry.status === 'sent'));
+  assert.ok(audit.some((entry) => entry.sender === 'wx-court-auto' && entry.text === '[附件] court-auto-2.pdf' && entry.status === 'sent'));
+  const stored = readState().downloadedFiles.filter((item) => item.fileName.startsWith('court-auto-')).slice(-2);
+  assert.equal(stored.length, 2);
+  assert.ok(stored.every((item) => item.sourceStatus === 'verified' && item.sourceMessageId === '9501' && item.sourceContextToken === 'ctx-9501'));
+});
+
+test('法院 PDF 自动发送失败时如实告知，不冒充成功', async () => {
+  const dir = path.join(wechatInboxDir(), 'confirmed');
+  fs.mkdirSync(dir, { recursive: true });
+  const first = path.join(dir, 'court-fail-1.pdf');
+  const second = path.join(dir, 'court-fail-2.pdf');
+  fs.writeFileSync(first, PDF);
+  fs.writeFileSync(second, PDF);
+  const state = readState();
+  state.credentials = { ...testCredentials(), bindingEpoch: 1 };
+  state.lastBindingEpoch = 1;
+  writeState(state);
+  let attempts = 0;
+  const outcome = await handleWechatIncomingMessage(
+    textMessage('法院短信', 9502, 'wx-court-fail'),
+    { ...testCredentials(), bindingEpoch: 1 },
+    {
+      sendText: async () => undefined,
+      handleCommand: async () => ({
+        text: '已自动下载并保留 2 份 PDF',
+        downloadedFiles: [
+          { fileName: 'court-fail-1.pdf', filePath: first, size: PDF.length, url: 'https://zxfw.court.gov.cn/sms' },
+          { fileName: 'court-fail-2.pdf', filePath: second, size: PDF.length, url: 'https://zxfw.court.gov.cn/sms' }
+        ]
+      }),
+      sendFile: async () => {
+        attempts += 1;
+        if (attempts === 2) throw new Error('模拟 iLink 附件拒绝');
+        return { messageId: 'media-fail-1', filekey: 'file-key-fail-1' };
+      }
+    }
+  );
+  assert.equal(attempts, 2);
+  assert.equal(outcome?.delivered, true);
+  assert.equal(outcome?.fileDelivered, false);
+  assert.match(outcome?.fileDeliveryError || '', /court-fail-2\.pdf：模拟 iLink 附件拒绝/);
+  assert.match(outcome?.resultText || '', /1\/2 份成功/);
+  assert.match(outcome?.resultText || '', /court-fail-2\.pdf：发送失败：模拟 iLink 附件拒绝/);
+  const audit = listWechatConversations(Number.MAX_SAFE_INTEGER, '[附件]').entries;
+  assert.ok(audit.some((entry) => entry.sender === 'wx-court-fail' && entry.text === '[附件] court-fail-1.pdf' && entry.status === 'sent'));
+  assert.ok(audit.some((entry) => entry.sender === 'wx-court-fail' && entry.text === '[附件] court-fail-2.pdf' && entry.status === 'failed' && entry.error?.includes('模拟 iLink 附件拒绝')));
+});
+
+test('疑似群聊会话不自动发送法院 PDF', async () => {
+  const dir = path.join(wechatInboxDir(), 'confirmed');
+  fs.mkdirSync(dir, { recursive: true });
+  const abs = path.join(dir, 'court-group.pdf');
+  fs.writeFileSync(abs, PDF);
+  let mediaCalls = 0;
+  const outcome = await handleWechatIncomingMessage(
+    textMessage('法院短信', 9503, 'wx-group-user'),
+    testCredentials(),
+    {
+      sendText: async () => undefined,
+      handleCommand: async () => ({
+        text: '已自动下载并保留 1 份 PDF',
+        downloadedFiles: [{ fileName: 'court-group.pdf', filePath: abs, size: PDF.length, url: 'https://zxfw.court.gov.cn/sms' }]
+      }),
+      sendFile: async () => {
+        mediaCalls += 1;
+        return { messageId: 'must-not-send', filekey: 'must-not-send' };
+      }
+    }
+  );
+  assert.equal(mediaCalls, 0, '无法确认是否个人会话时不得自动发附件');
+  assert.equal(outcome?.fileDelivered, false);
+  assert.match(outcome?.resultText || '', /0\/1 份成功/);
+  assert.match(outcome?.resultText || '', /无法确认当前会话是个人聊天/);
+});
+
+test('法院短信 PDF 发送后的文字回执重放不重复发附件', async () => {
+  const dir = path.join(wechatInboxDir(), 'confirmed');
+  fs.mkdirSync(dir, { recursive: true });
+  const abs = path.join(dir, 'court-replay.pdf');
+  fs.writeFileSync(abs, PDF);
+  const state = readState();
+  state.credentials = { ...testCredentials(), bindingEpoch: 1 };
+  state.lastBindingEpoch = 1;
+  writeState(state);
+  let commandCalls = 0;
+  let mediaCalls = 0;
+  let finalTextAttempts = 0;
+  const message = textMessage('法院短信重放测试', 9504, 'wx-court-replay');
+  const update = { msgs: [message], getUpdatesBuf: 'buf-court-replay' };
+  const options = {
+    handleCommand: async () => {
+      commandCalls += 1;
+      return {
+        text: '已自动下载并保留 1 份 PDF',
+        downloadedFiles: [{ fileName: 'court-replay.pdf', filePath: abs, size: PDF.length, url: 'https://zxfw.court.gov.cn/sms' }]
+      };
+    },
+    sendFile: async () => {
+      mediaCalls += 1;
+      return { messageId: 'media-court-replay-1', filekey: 'file-key-court-replay' };
+    },
+    sendText: async (params: { text: string }) => {
+      if (!params.text.includes('PDF 原件发送到微信窗口')) return;
+      finalTextAttempts += 1;
+      if (finalTextAttempts === 1) throw new Error('模拟最终文字网络中断');
+    }
+  };
+  await assert.rejects(processWechatUpdateBatch(update, { ...testCredentials(), bindingEpoch: 1 }, options), /最终文字网络中断/);
+  assert.equal(commandCalls, 1);
+  assert.equal(mediaCalls, 1);
+  await processWechatUpdateBatch(update, { ...testCredentials(), bindingEpoch: 1 }, options);
+  assert.equal(commandCalls, 1, '重放不重新下载或执行指令');
+  assert.equal(mediaCalls, 1, '重放不重复发法院 PDF 附件');
+  assert.equal(finalTextAttempts, 2, '只补发文字回执');
+  const stored = JSON.parse(fs.readFileSync(path.join(tmpRoot, 'wechat-processed-messages.json'), 'utf8')) as {
+    results: Record<string, { fromUserId: string; delivered: boolean; fileDelivered?: boolean }>;
+  };
+  const record = Object.values(stored.results).find((item) => item.fromUserId === 'wx-court-replay');
+  assert.equal(record?.delivered, true);
+  assert.equal(record?.fileDelivered, true);
+});
