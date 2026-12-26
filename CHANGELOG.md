@@ -6,6 +6,10 @@
 
 ---
 
+## v0.170（2026-12-26）— 律师工作台第一批 01–08 项体验与可靠性改进
+
+按 [改进 Spec](docs/WORKBENCH_USABILITY_IMPROVEMENT_SPEC.md) 实施第一批八项：微信摘要/原件回发改为预览、确认、操作号与回执；检查案卷目录改只读并支持重新定位与独立移出二次确认；日程统一投影并展开同日全部事项；待办转日志只记一次并分列日志/办结回执；粘贴材料先存本机再清空；对话迟到结果不清空新输入并冻结请求卡；收件文件与每项提醒逐项回执及单步补办；客户版预览实际清单并支持 Word/JPG 分列及单独补时间轴。验证：`pnpm build` 通过，`pnpm test:all` 服务端 822、前端 301、协作 29、MCP 4、vendor 141、执行计算 1 全通过，module7 PASS；已重启 3090。人工验收表中的逐项桌面/双机/恢复演练仍待执行。见[交接](docs/handover/HANDOVER_v0.170.md)。
+
 ## v0.169（2026-12-26）— 产品体验与可靠性改进 Spec v1.0 评审稿
 
 [改进规范](docs/WORKBENCH_USABILITY_IMPROVEMENT_SPEC.md)将复评结果拆为三批 21 项，覆盖外发、案卷、排期、日志防重、备份与回退、专业办理及首次使用。[配套验收表](docs/WORKBENCH_USABILITY_ACCEPTANCE.md)列出 63 个专项用例、4 个贯穿场景和 7 个用户观察任务。仅文档，功能及验收均待实施。见[交接](docs/handover/HANDOVER_v0.169.md)。
