@@ -3,11 +3,13 @@ import type { LendingTrialPreview, LendingTrialRequest } from '@litigation/share
 import { ArrowLeft, Download } from 'lucide-react';
 import { templateCenter } from '../../api';
 import { readyToDownload, trialDefaults, trialRequest, type TrialForm } from '../../lendingTrial';
+import { LendingRules } from './LendingRules';
 import './lendingTrial.css';
 
 type Review = { request: LendingTrialRequest } & ({ data: LendingTrialPreview } | { error: string });
 
 export function LendingTrial({ close }: { close: () => void }) {
+  const [rules, showRules] = useState(false);
   const [form, setForm] = useState(() => trialDefaults('round2'));
   const [review, setReview] = useState<Review>();
   const [pending, setPending] = useState(false);
@@ -20,7 +22,7 @@ export function LendingTrial({ close }: { close: () => void }) {
   const current = review?.request === request ? review : undefined;
   const preview = current && 'data' in current ? current.data : undefined;
   useEffect(() => {
-    if (!request) return;
+    if (rules || !request) return;
     const controller = new AbortController();
     const { signal } = controller;
     const timer = window.setTimeout(async () => {
@@ -35,7 +37,7 @@ export function LendingTrial({ close }: { close: () => void }) {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [request]);
+  }, [request, rules]);
 
   useEffect(() => () => activeDownload.current?.abort(), []);
 
@@ -67,10 +69,13 @@ export function LendingTrial({ close }: { close: () => void }) {
     }
   }
 
+  if (rules) return <LendingRules back={() => showRules(false)} />;
+
   return <>
     <header>
       <button disabled={pending} onClick={close}><ArrowLeft />返回文书起草</button>
       <b>民间借贷纠纷 · 要素式起诉状</b>
+      <button disabled={pending} onClick={() => showRules(true)}>第五轮 · 规则试填</button>
       <small>本机试填　·　虚拟数据　·　不得提交</small>
     </header>
     <main className="lending-trial">
