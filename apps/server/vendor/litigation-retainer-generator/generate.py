@@ -12,6 +12,7 @@ import re
 import shutil
 import sys
 import tempfile
+import unicodedata
 import zipfile
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
@@ -983,11 +984,12 @@ def _slot_needles(value: str) -> list:
 def _verify_output(files: dict, params: dict, expected_names=None, slot_values: dict = None) -> list:
     errors = []
     profile = _profile_for(params["case_type"], params["party_type"], params["fee_type"])
-    expected = set(_output_names_for_profile(profile) if expected_names is None else expected_names)
+    planned = _output_names_for_profile(profile) if expected_names is None else expected_names
+    expected = set(planned)
     actual = set(files)
-    if expected != actual:
+    if expected != actual or len(planned) != len(files):
         errors.append(
-            f"生成文件清单不完整：应有{len(expected)}份，实际{len(actual)}份；"
+            f"生成文件清单不完整：应有{len(planned)}份，实际{len(actual)}份；"
             f"缺少{sorted(expected - actual) or '无'}；多出{sorted(actual - expected) or '无'}"
         )
     for name, path in files.items():
@@ -1589,6 +1591,27 @@ def _params_from_intake(intake: dict, output_base, options=None) -> tuple:
     return params, bool(intake.get("case_folder"))
 
 
+def certificate_outputs(base_name: str, organizations: list):
+    """两版共用逐组织证明的事实和批内命名，截短名称不得覆盖另一份证明。"""
+    used = set()
+    for party in organizations:
+        name = base_name
+        if len(organizations) > 1:
+            stem = f"{Path(base_name).stem}（{sanitize_path_component(party['name'], 30)}）"
+            name = f"{stem}.docx"
+            index = 1
+            while unicodedata.normalize("NFC", name).casefold() in used:
+                index += 1
+                name = f"{stem}（{index}）.docx"
+            used.add(unicodedata.normalize("NFC", name).casefold())
+        yield name, {
+            "PLAINTIFF": party["name"],
+            "LEGAL_REP": party["legal_rep"] or "______",
+            "LEGAL_REP_POSITION": party["legal_rep_position"] or "______",
+            "CREDIT_CODE": party["credit_code"] or "______",
+        }
+
+
 def _output_plan(profile: str, templates: list, params: dict) -> list:
     """展开输出文件计划：组织当事人不止一位时，法定代表人身份证明逐人各出一份。"""
     org_parties = [party for party in _resolve_parties(params) if party["party_type"] == "organization"]
@@ -1599,16 +1622,8 @@ def _output_plan(profile: str, templates: list, params: dict) -> list:
         if kind != "legal_rep_certificate" or not org_parties:
             plan.append((template, base_name, {}, kind))
             continue
-        for party in org_parties:
-            output_name = base_name if len(org_parties) == 1 else (
-                f"03法定代表人身份证明（{sanitize_path_component(party['name'], 30)}）.docx"
-            )
-            overrides = {
-                "{{PLAINTIFF}}": party["name"],
-                "{{LEGAL_REP}}": party["legal_rep"] or "______",
-                "{{LEGAL_REP_POSITION}}": party["legal_rep_position"] or "______",
-                "{{CREDIT_CODE}}": party["credit_code"] or "______",
-            }
+        for output_name, fields in certificate_outputs(base_name, org_parties):
+            overrides = {"{{" + key + "}}": value for key, value in fields.items()}
             plan.append((template, output_name, overrides, kind))
     return plan
 

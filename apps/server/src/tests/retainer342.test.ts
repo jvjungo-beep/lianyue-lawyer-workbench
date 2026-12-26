@@ -69,6 +69,61 @@ after(async () => {
   if (process.env.KINGLEX_DATA_ROOT) await removeTempDir(process.env.KINGLEX_DATA_ROOT);
 });
 
+test('多组织身份证明按明细逐件绑定，长同前缀与调换顺序均不串件', async () => {
+  const organizations = ['甲', '乙'].map((tag) => ({
+    name: '合成组织'.repeat(8) + tag, partyType: 'organization' as const,
+    creditCode: 'TEST-' + tag, legalRep: '代表' + tag, legalRepPosition: '职务' + tag
+  }));
+  for (const ordered of [organizations, [...organizations].reverse(), organizations.slice(0, 1)]) {
+    const created = newCase();
+    const caseId = created.profile.caseId;
+    const parties = [{ name: '合成个人', partyType: 'individual' as const }, ...ordered];
+    const result = await generateRetainer342Documents({
+      ...baseRequest(caseId), partyType: 'organization', parties,
+      plaintiff: parties.map((party) => party.name).join('、'), documentKinds: ['legal_rep_certificate']
+    });
+    assert.equal(result.files.length, ordered.length);
+    assert.equal(new Set(result.files.map((file) => file.relPath)).size, ordered.length);
+    assert.equal(result.templateSnapshot?.length, 1);
+    assert.equal(listTemplateGenerationRecords(caseId, created.rootPath)[0].outputFiles.length, ordered.length);
+    if (ordered.length === 1) assert.equal(result.files[0].fileName, '3 法定代表人身份证明.docx');
+    for (const [index, file] of result.files.entries()) {
+      const text = await textOf(path.join(created.rootPath, file.relPath));
+      const org = ordered[index];
+      for (const value of [org.name, org.creditCode, org.legalRep, org.legalRepPosition]) assert.ok(text.includes(value), value);
+      assert.ok(!text.includes('合成个人') && !text.includes(organizations.find((item) => item !== org)!.creditCode));
+    }
+  }
+});
+
+test('常法拒绝倒序日期且保留同日与正序输入', async () => {
+  const created = newCase('retainer');
+  const request: RetainerGenerateRequest = {
+    ...baseRequest(created.profile.caseId), caseType: 'legal_counsel', partyType: undefined, secondInstanceFee: '',
+    counselStartDate: '2026-10-15', counselEndDate: '2026-10-14', counselTerm: '约定期间'
+  };
+  await assert.rejects(generateRetainer342Documents(request), /结束日不得早于开始日/);
+  assert.equal(listTemplateGenerationRecords(request.caseId, created.rootPath).length, 0);
+  for (const end of ['2026-10-15', '2026-10-16']) {
+    const result = await generateRetainer342Documents({ ...request, counselEndDate: end });
+    assert.ok((await textOf(path.join(created.rootPath, result.files[0].relPath))).includes(end));
+  }
+});
+
+test('会见信按实际选择与监管场所缺失提示待补', async () => {
+  const created = newCase('criminal');
+  const request: RetainerGenerateRequest = {
+    ...baseRequest(created.profile.caseId), caseType: 'criminal', partyType: undefined, secondInstanceFee: '',
+    cause: '盗窃罪', stage: '侦查', documentKinds: ['meeting_letter']
+  };
+  const missing = await generateRetainer342Documents(request);
+  assert.ok(missing.pendingItems.some((item) => item.includes('监管场所')));
+  assert.match(await textOf(path.join(created.rootPath, missing.files[0].relPath)), /______看守所/);
+  const filled = await generateRetainer342Documents({ ...request, detention: '合成看守所' });
+  const other = await generateRetainer342Documents({ ...request, documentKinds: ['client_checklist_criminal'] });
+  for (const result of [filled, other]) assert.ok(!result.pendingItems.some((item) => item.includes('监管场所')));
+});
+
 test('3.4.2 小闭环：名册律师(单人选)→个人委托+风险告知书+A1→登记与留痕', async () => {
   const created = newCase();
   const caseId = created.profile.caseId;

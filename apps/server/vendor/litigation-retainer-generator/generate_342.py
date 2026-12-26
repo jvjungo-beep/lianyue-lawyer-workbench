@@ -213,6 +213,7 @@ def normalize_342(inp):
         for key, label in [('plaintiff', '委托方'), ('fee_desc', '律师费'), ('counsel_start_date', '顾问服务开始日'), ('counsel_end_date', '顾问服务结束日'), ('counsel_term', '顾问期限')]:
             if not p[key] or '______' in p[key] or p[key] in ('待填', '待补充', '待核实'):
                 fail(label + '不能为空或使用占位内容')
+        legacy._parse_counsel_dates(p['counsel_start_date'], p['counsel_end_date'])
         fi = parse_fee_342(p['fee_desc'], 'fixed')
         reps = {**lawyer_vals, 'YEAR': year, 'CLIENT_NAME': p['plaintiff'], 'COUNSEL_START_DATE': p['counsel_start_date'], 'COUNSEL_END_DATE': p['counsel_end_date'], 'COUNSEL_TERM': p['counsel_term'], 'COUNSEL_FEE_UPPER': fi['upfront'], 'COUNSEL_FEE_SHORT': fi['upfront_short']}
         return {'input': p, 'case_type': case_type, 'party_type': 'organization', 'fee_type': 'fixed', 'fee_info': fi, 'replacements': reps, 'group': '常年法律顾问', 'pending_items': pending}
@@ -255,7 +256,8 @@ def normalize_342(inp):
             else:
                 pending.append('二审阶段律师费未填写，已在文书中留空待补')
     parties, party_details = _party_detail_lines(inp, p['plaintiff'], party_type, p['legal_rep'], p['legal_rep_position'])
-    org_party = next((x for x in parties if x['party_type'] == 'organization'), None)
+    organizations = [x for x in parties if x['party_type'] == 'organization']
+    org_party = organizations[0] if organizations else None
     credit_code = (org_party or {}).get('credit_code') or '______'
     cause = re.sub(r'纠纷$', '', p['cause'])
     crime = re.sub(r'^涉嫌\s*', '', p['cause'])
@@ -291,7 +293,7 @@ def normalize_342(inp):
         'STAGE_DESC': last + ('阶段' if last in ('侦查', '审查起诉') else '') + '终结',
     }
     group = '刑事' if case_type == 'criminal' else ('公司委托' if party_type == 'organization' else '个人委托')
-    return {'input': p, 'case_type': case_type, 'party_type': party_type, 'fee_type': fee_type, 'fee_info': fi, 'replacements': reps, 'group': group, 'pending_items': pending}
+    return {'input': p, 'case_type': case_type, 'party_type': party_type, 'fee_type': fee_type, 'fee_info': fi, 'replacements': reps, 'group': group, 'pending_items': pending, 'organizations': organizations}
 
 
 def _set_paragraph_text(p, text):
@@ -425,7 +427,6 @@ def _assert_no_placeholders(out_path):
 
 def generate_342(inp, out_dir):
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     norm = normalize_342(inp)
     group = norm['group']
     group_entries = MANIFEST['groups'][group]
@@ -443,16 +444,28 @@ def generate_342(inp, out_dir):
     for pid in proc_ids:
         if pid not in proc_map:
             fail('未知程序性文书模板：' + str(pid))
+    if any(entry['kind'] == 'meeting_letter' for entry in selected) and legacy._is_placeholder(norm['input']['detention']):
+        norm['pending_items'].append('补充监管场所后再出具会见信正式签署版')
+    out_dir.mkdir(parents=True, exist_ok=True)
     files = {}
     manifest = {}
     for entry in selected:
         tpl = ASSETS / entry['relativePath']
-        out = out_dir / entry['fileName']
         is_civil_contract = entry['kind'] in ('civil_contract', 'civil_contract_org') and norm['case_type'] == 'civil'
-        _fill_zip(tpl, out, norm['replacements'], norm['fee_type'] if is_civil_contract else None, is_civil_contract)
-        _assert_no_placeholders(out)
-        files[entry['fileName']] = str(out)
-        manifest[entry['fileName']] = {'kind': entry['kind'], 'role': entry['role'], 'path': str(out)}
+        outputs = [(entry['fileName'], norm['replacements'])]
+        if entry['kind'] == 'legal_rep_certificate':
+            outputs = [
+                (name, {**norm['replacements'], **fields, 'ORG_PARTY_NAME': fields['PLAINTIFF']})
+                for name, fields in legacy.certificate_outputs(entry['fileName'], norm['organizations'])
+            ]
+            if not outputs or len({name for name, _ in outputs}) != len(norm['organizations']):
+                fail('法定代表人身份证明与组织当事人数量不一致')
+        for name, replacements in outputs:
+            out = out_dir / name
+            _fill_zip(tpl, out, replacements, norm['fee_type'] if is_civil_contract else None, is_civil_contract)
+            _assert_no_placeholders(out)
+            files[name] = str(out)
+            manifest[name] = {'kind': entry['kind'], 'role': entry['role'], 'path': str(out)}
     for pid in proc_ids:
         entry = proc_map[pid]
         tpl = ASSETS / entry['relativePath']
