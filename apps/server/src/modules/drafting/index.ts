@@ -6,6 +6,9 @@ import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate';
 import { assertSafeLocalSqliteRoot, atomicPublishImmutableFile } from '../../nutstoreGuard.js';
 
 export const DRAFTING_MODULE = 'drafting' as const;
+export function materialExcerpt(text: string) {
+  return text.length > 25000 ? text.slice(0, 24900) + '\n〔仅展示前段，须核对原件〕' : text;
+}
 export function fail(message: string, statusCode = 400): never {
   throw Object.assign(new Error(message), { statusCode });
 }

@@ -16,7 +16,7 @@ import { getCaseRow, getDocument, getDocumentPages, listDocuments } from '../db.
 import { parseDocumentForUse } from '../documentAccess.js';
 import { QWEN_REASONING_EFFORTS } from '@litigation/shared';
 import { resolveChatModel, createModelClient, getModelRequestDefaults, MODEL_TASK_TIMEOUT_MS } from '../modelProvider.js';
-import { draftStore, internalWord, privateDir, fail } from '../modules/drafting/index.js';
+import { draftStore, internalWord, materialExcerpt, privateDir, fail } from '../modules/drafting/index.js';
 
 const scope = z.string().max(180);
 const key = z.object({ scope, id: z.string().uuid(), version: z.number().int().nonnegative() });
@@ -63,7 +63,7 @@ function excerpt(pages: { pageNumber: number; text: string }[]) {
     .map((p) => '〔第 ' + p.pageNumber + ' 页〕 ' + p.text)
     .join('\n');
   if (!full) fail('无可用文字层，请先在案卷中完成识别或手动填写。');
-  return full.length > 25000 ? full.slice(0, 24900) + '\n〔仅展示前段，须核对原件〕' : full;
+  return materialExcerpt(full);
 }
 function registerLendingRehearsal(app: FastifyInstance) {
   const base = '/api/drafting/lending-rehearsal/';

@@ -5,7 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { unzipSync, strFromU8 } from 'fflate';
 import { randomUUID } from 'node:crypto';
-import { draftStore, internalWord } from '../modules/drafting/index.js';
+import { draftStore, internalWord, materialExcerpt } from '../modules/drafting/index.js';
+
+test('材料与旧 DOC 转换结果仅在超长时标明截断，提示包含在摘录上限内', () => {
+  const exact = '甲'.repeat(25000);
+  assert.equal(materialExcerpt(exact), exact);
+  const excerpt = materialExcerpt(exact + '尾');
+  assert.equal(excerpt, '甲'.repeat(24900) + '\n〔仅展示前段，须核对原件〕');
+  assert.ok(excerpt.length <= 25000);
+});
 
 test('draft versions are immutable, reject stale edits and isolate case scopes', () => {
   const root = mkdtempSync(join(tmpdir(), 'ly-letter-'));

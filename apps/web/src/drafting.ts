@@ -12,14 +12,26 @@ export function applySuggestion(current: string, p: Suggestion) {
     throw Error('原文已变，请重新选择');
   return current.slice(0, p.from) + p.text + current.slice(p.to);
 }
+function includesFigure(text: string, value: string) {
+  if (!value) return false;
+  for (let i = text.indexOf(value); i >= 0; i = text.indexOf(value, i + 1)) {
+    const before = text.slice(Math.max(0, i - 2), i);
+    const after = text.slice(i + value.length, i + value.length + 2);
+    if (/^[0-9０-９]/.test(value) && /[0-9０-９][.．]?$/.test(before)) continue;
+    if (/^\d{3}(?:\.|$)/.test(value) && /\d[,，]$/.test(before)) continue;
+    if (/[0-9０-９]$/.test(value) && /^[.．]?[0-9０-９]/.test(after)) continue;
+    return true;
+  }
+  return false;
+}
 export function reviewIssues(text: string, sender: string, recipient: string, amount: string, term: string) {
-  return [
-    [sender, '委托人'],
-    [recipient, '收函人'],
-    [amount, '金额'],
-    [term, '期限'],
-  ]
-    .filter(([v]) => !v || !text.includes(v))
+  return ([
+    [sender && text.includes(sender), '委托人'],
+    [recipient && text.includes(recipient), '收函人'],
+    [includesFigure(text, amount), '金额'],
+    [includesFigure(text, term), '期限'],
+  ] as const)
+    .filter(([found]) => !found)
     .map(([, k]) => k);
 }
 export function protectedAfterEdit(before: string, after: string, prior: string[]) {

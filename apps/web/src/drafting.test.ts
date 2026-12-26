@@ -14,6 +14,17 @@ test('only patch original selection and reject stale suggestion', () => {
 test('missing figures are visible before review', () => {
   assert.ok(reviewIssues('未经确认', '甲', '乙', '100.00', '五个工作日').length);
 });
+test('复核金额和期限按完整数字匹配，允许后文出现正确值及中文期限', () => {
+  const check = (body: string, term = '5日') => reviewIssues('甲乙' + body, '甲', '乙', '100.00', term);
+  assert.deepEqual(check('1100.00元，15日内'), ['金额', '期限']);
+  assert.deepEqual(check('1,100.00元，5日内'), ['金额']);
+  assert.deepEqual(check('100.001元，5日内'), ['金额']);
+  assert.deepEqual(check('100.00元，1.5日内'), ['期限']);
+  assert.deepEqual(check('100.00元，50日内', '5'), ['期限']);
+  assert.deepEqual(check('1100.00元中100.00元应在5日内支付'), []);
+  assert.deepEqual(check('100.00元，五个工作日内', '五个工作日'), []);
+  assert.deepEqual(reviewIssues('甲100.00元，5日', '甲', '乙', '100.00', '5日'), ['收函人']);
+});
 test('manual paragraph stays untouched on whole-letter suggestions', async () => {
   const { mergeLines, protectedAfterEdit } = await import('./drafting');
   assert.deepEqual(protectedAfterEdit('甲\n乙', '甲\n新乙', []), ['新乙']);
