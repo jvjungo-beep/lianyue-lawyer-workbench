@@ -11,7 +11,7 @@ import { createConsistentSqliteBackup } from '../../dbMigrations.js';
 
 let schemaDatabases = new WeakSet<DatabaseSync>();
 
-export function ensureCollabLocalSchema(db: DatabaseSync): void {
+export function ensureCollabLocalSchema(db: DatabaseSync, options: { skipBackup?: boolean } = {}): void {
   if (schemaDatabases.has(db)) return;
   const mainFile = (db.prepare('PRAGMA database_list').all() as Array<{ name?: string; file?: string }>)
     .find((row) => row.name === 'main')?.file || '';
@@ -34,7 +34,7 @@ export function ensureCollabLocalSchema(db: DatabaseSync): void {
   const missingCaseLogDeleteCol = preCaseLogCols.length > 0 && !preCaseLogCols.includes('local_deleted_revision');
   const willMigrate = missingCollabTable || missingCrossCols || missingCaseLogDeleteCol;
   // 在任何 DDL/ALTER 之前，按真实数据库路径判定并生成可回读备份；备份失败即中止结构升级。
-  if (willMigrate && mainFile && mainFile !== ':memory:') {
+  if (willMigrate && !options.skipBackup && mainFile && mainFile !== ':memory:') {
     const hasExistingData = preTables.filter((name) => name !== 'schema_migrations').some((name) => {
       try {
         const quoted = `"${name.replace(/"/g, '""')}"`;

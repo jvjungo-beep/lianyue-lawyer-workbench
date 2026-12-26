@@ -55,7 +55,7 @@ test('草稿按用户、案件与会话隔离，每次输入递增版本，旧�
   }
 });
 
-test('命令栏迟到结果只清同版本输入，失败卡支持展开/复制/核实/重试且不覆盖新输入', () => {
+test('命令栏迟到结果只清同版本输入，失败卡支持展开/复制/核实并重试且不覆盖新输入', () => {
   const source = fs.readFileSync(new URL('./components/CaseCommandBar.tsx', import.meta.url), 'utf8');
   assert.match(source, /clearCommandDraftIfRevision\(activeKey, draftRevision\)/);
   assert.match(source, /迟到结果只移除本卡片，绝不清空当前输入/);
@@ -67,8 +67,7 @@ test('命令栏迟到结果只清同版本输入，失败卡支持展开/复制/
   assert.match(source, /本次请求未完成/);
   assert.match(source, /展开/);
   assert.match(source, /复制/);
-  assert.match(source, /重试/);
-  assert.match(source, /核实/);
+  assert.match(source, /核实并重试/);
   assert.match(source, /operationId: `cmd:\$\{crypto\.randomUUID\(\)\}`/);
   assert.match(source, /切案或切会话/);
   assert.match(source, /commandDraftKey\(ownerKey, caseId, threadId\)/);
@@ -80,8 +79,12 @@ test('命令栏迟到结果只清同版本输入，失败卡支持展开/复制/
   assert.match(source, /const \[deepThinking, setDeepThinking\] = useState\(false\)/);
 });
 
-test('A5 命令卡核实直接按操作号查任务，不走团队协作操作查询（远程不 403）', () => {
+test('A5 命令卡核实并重试直接按操作号查任务，未启动才换新号重发，不走团队协作操作查询（远程不 403）', () => {
   const source = fs.readFileSync(new URL('./components/CaseCommandBar.tsx', import.meta.url), 'utf8');
   assert.match(source, /api\.getTaskByOperation\(card\.operationId\)/);
+  assert.match(source, /operationId: `cmd:\$\{crypto\.randomUUID\(\)\}`/);
+  assert.match(source, /taskStarted: true/);
+  assert.match(source, /核实并重试/);
+  assert.doesNotMatch(source, /resendAsNew|verifyCard|retryCard/);
   assert.doesNotMatch(source, /getCollabOperation\(card\.operationId\)/);
 });

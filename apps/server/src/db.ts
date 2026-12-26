@@ -501,7 +501,7 @@ export function getDb(): DatabaseSync {
   `);
 
   // 协作本地表结构在启动时统一初始化（含旧库升级前备份），避免首次业务调用处于事务中才升级。
-  ensureCollabLocalSchema(db);
+  ensureCollabLocalSchema(db, { skipBackup: preChangeBackupCreated });
   dbInstance = db;
   return db;
 }

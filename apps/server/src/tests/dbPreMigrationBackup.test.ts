@@ -40,7 +40,7 @@ test('既有库缺本轮列或表时，变更前 VACUUM INTO 备份且结构升�
   const db = getDb();
   const backupDir = path.join(root, '_同步记录', 'db-backups');
   const backups = fs.readdirSync(backupDir).filter((name) => name.startsWith('pre-migration-') && name.endsWith('.db'));
-  assert.ok(backups.length >= 1, '应先生成变更前备份');
+  assert.equal(backups.length, 1, '同一次启动升级只生成一份变更前备份，不重复备份');
   let foundLegacyBackup = false;
   for (const name of backups) {
     const backupDb = new DatabaseSync(path.join(backupDir, name));
