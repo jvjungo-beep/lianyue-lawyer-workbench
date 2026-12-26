@@ -1,4 +1,4 @@
-import type { DraftingTemplateDocType } from '@litigation/shared';
+import type { DraftingTemplateDocType, LendingTrialPreview, LendingTrialRequest } from '@litigation/shared';
 import { req, reqBlob } from './client';
 const base = '/api/drafting/templates';
 export type Item = {
@@ -8,7 +8,26 @@ export type Item = {
   count: number;
   docType: DraftingTemplateDocType;
 };
+const trialUrl = '/api/drafting/lending-trial';
+function trialPost(input: LendingTrialRequest, signal?: AbortSignal): RequestInit {
+  return {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+    signal,
+  };
+}
+
 export const templateCenter = {
+  previewLendingTrial: (input: LendingTrialRequest, signal: AbortSignal) =>
+    req<LendingTrialPreview>(trialUrl + '/preview', trialPost(input, signal)),
+  lendingTrial: async (input: LendingTrialRequest, signal?: AbortSignal) => {
+    const file = await reqBlob(trialUrl, trialPost(input, signal));
+    if (!file.size || file.type.split(';')[0] !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+      throw new Error('未收到有效的 Word 样张，请重新核对。');
+    }
+    return file;
+  },
   list: () => req<Item[]>(base),
   read: (id: string) => req<{ lines: string[] }>(base + '/' + id),
   add(file: File, category: string, docType?: DraftingTemplateDocType) {
