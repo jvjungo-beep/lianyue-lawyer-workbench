@@ -4,6 +4,7 @@ import type {
   IntakeStagedItem,
   IntakeGuidanceRequest,
   IntakeGuidanceResponse,
+  IntakeStageResult,
   SmsIntakeResponse,
   StandaloneTodoRecord,
   StandaloneTodoDocument,
@@ -98,7 +99,28 @@ export const intakeApi = {
     });
   },
 
+  // 粘贴材料先存本机（只落盘原文并回读校验，不触发模型/OCR）
+  stageIntakeText: (payload: { text: string; operationId: string; sourceName?: string }) =>
+    req<IntakeStageResult>('/api/intake/stage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
   // Global Cross-Case Intake
+  analyzeStagedIntake: (
+    intakeIds: string[],
+    options: { mode: 'auto' | 'manual'; manualCaseId?: string; forceMineru?: boolean }
+  ) =>
+    req<{ items: IntakeStagedItem[] }>('/api/intake/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        intakeIds,
+        mode: options.mode,
+        manualCaseId: options.manualCaseId,
+        forceMineru: options.forceMineru ?? false
+      })
+    }),
   analyzeIntake: async (
     files: File[],
     options: { mode: 'auto' | 'manual'; manualCaseId?: string; forceMineru?: boolean }

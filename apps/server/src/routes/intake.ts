@@ -40,6 +40,7 @@ import { classifyAndArchiveDocument } from '../archiveEngine.js';
 import {
   analyzeIntakeFiles,
   applyIntakeGuidance,
+  analyzeStagedIntakeFiles,
   clearIntakeItems,
   commitIntakeAssignments,
   commitIntakeTodoOnly,
@@ -48,6 +49,7 @@ import {
   listStagedIntakeItems,
   openStagedIntakeOriginal,
   processSmsIntake,
+  stageIntakeText,
   type IntakeCommitAssignment
 } from '../intakeEngine.js';
 import {
@@ -545,7 +547,54 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
     return sendIntakeOriginal(reply, original);
   });
 
+  // 粘贴材料先存本机：只落盘原文并回读校验，不触发模型、OCR、自动归档或创建日志。
+  app.post<{ Body: { text?: string; operationId?: string; sourceName?: string } }>(
+    '/api/intake/stage',
+    async (req, reply) => {
+      const body = (req.body || {}) as { text?: string; operationId?: string; sourceName?: string };
+      if (typeof body.text !== 'string' || body.text.length === 0) {
+        return reply.code(400).send({ error: '请先粘贴需要收件的材料原文' });
+      }
+      try {
+        return stageIntakeText({
+          text: body.text,
+          operationId: body.operationId,
+          sourceName: body.sourceName
+        });
+      } catch (error) {
+        const status = (error as { statusCode?: number }).statusCode || 500;
+        return reply.code(status).send({
+          error: error instanceof Error ? error.message : String(error),
+          ...((error as { code?: string }).code ? { code: (error as { code?: string }).code } : {})
+        });
+      }
+    }
+  );
+
   app.post('/api/intake/analyze', async (req, reply) => {
+    // 已暂存材料按 ID 分析：复用同一份原件，不再上传；保留原 multipart 上传入口。
+    if (String(req.headers['content-type'] || '').includes('application/json')) {
+      const body = (req.body || {}) as {
+        intakeId?: string;
+        intakeIds?: string[];
+        mode?: string;
+        manualCaseId?: string;
+        forceMineru?: boolean;
+      };
+      const ids = [
+        ...(Array.isArray(body.intakeIds) ? body.intakeIds.map(String) : []),
+        ...(body.intakeId ? [String(body.intakeId)] : [])
+      ].filter(Boolean);
+      if (ids.length === 0) {
+        return reply.code(400).send({ error: '请指定要分析的暂存材料编号' });
+      }
+      const items = await analyzeStagedIntakeFiles(ids, {
+        mode: body.mode === 'manual' ? 'manual' : 'auto',
+        manualCaseId: body.manualCaseId?.trim() || undefined,
+        forceMineru: body.forceMineru === true
+      });
+      return { items };
+    }
     const uploadedFiles: Array<{ filename: string; mimetype: string; buffer: Buffer }> = [];
     let mode: 'auto' | 'manual' = 'auto';
     let manualCaseId = '';

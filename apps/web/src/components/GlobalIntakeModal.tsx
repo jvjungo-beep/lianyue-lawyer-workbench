@@ -339,6 +339,28 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     }
   };
 
+  /** 分析已暂存材料：按 intakeId 复用同一份原件，不再重新上传。 */
+  const handleAnalyzeStaged = async (intakeId: string) => {
+    if (analyzing) return;
+    setAnalyzing(true);
+    setCommitSummary(null);
+    try {
+      const res = await api.analyzeStagedIntake([intakeId], {
+        mode,
+        manualCaseId: mode === 'manual' ? manualCaseId : undefined,
+        forceMineru
+      });
+      setStagedItems((prev) => prev.map((item) => res.items.find((next) => next.intakeId === item.intakeId) || item));
+      initOverridesForItems(res.items);
+      const caseIds = new Set(res.items.flatMap((item) => item.matchedCaseId ? [item.matchedCaseId] : []));
+      await Promise.all([...caseIds].map(ensureCaseFoldersLoaded));
+    } catch (err) {
+      onNotify(`解析识别失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
   const queueFiles = (files: File[]) => {
     if (files.length > 0) setPendingFiles((prev) => [...prev, ...files]);
   };
@@ -917,6 +939,63 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
               </div>
 
               {stagedItems.map((it) => {
+                if (it.status === 'pending_analysis' || it.status === 'error') {
+                  const sourceLabel = it.source === 'paste' ? '粘贴' : it.source === 'sms' ? '法院短信' : it.source === 'wechat' ? '微信' : '上传';
+                  return (
+                    <div
+                      key={it.intakeId}
+                      id={`staged-${it.intakeId}`}
+                      tabIndex={it.intakeId === focusIntakeId ? -1 : undefined}
+                      className={`rounded-xl border bg-white p-3.5 space-y-2 text-xs shadow-2xs ${it.intakeId === focusIntakeId ? 'border-[#b42343]' : 'border-slate-200'}`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-slate-900 truncate">{it.originalFileName}</span>
+                            <span className={`rounded px-1.5 py-0.5 text-[11px] ${it.status === 'error' ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-800'}`}>
+                              {it.status === 'error' ? '解析失败（原件已保留）' : '已存本机，待分析'}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                            <span>原始名称：{it.sourceName || it.originalFileName}</span>
+                            <span>来源：{sourceLabel}</span>
+                            <span>时间：{it.createdAt ? new Date(it.createdAt).toLocaleString('zh-CN', { hour12: false }) : '—'}</span>
+                            <span>分析状态：{it.status === 'error' ? '解析失败' : '尚未分析'}</span>
+                          </div>
+                          {it.status === 'error' && it.errorMessage && (
+                            <div className="text-[11px] text-rose-700">失败原因：{it.errorMessage}</div>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <a href={`/api/intake/${encodeURIComponent(it.intakeId)}/raw`} target="_blank" rel="noreferrer"
+                            className="text-[11px] font-medium text-blue-700 underline underline-offset-2">查看原件</a>
+                          {confirmDiscardId === it.intakeId ? (
+                            <span className="inline-flex items-center gap-1">
+                              <button type="button" disabled={busy} onClick={() => setConfirmDiscardId(null)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 cursor-pointer">取消</button>
+                              <button type="button" disabled={busy} onClick={() => void handleRemoveStaged(it.intakeId)} className="rounded bg-rose-700 px-1.5 py-0.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-40">确认移除</button>
+                            </span>
+                          ) : (
+                            <button onClick={() => setConfirmDiscardId(it.intakeId)} title="移除此条" disabled={busy} className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0">
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={analyzing || busy}
+                          onClick={() => void handleAnalyzeStaged(it.intakeId)}
+                          className="brand-primary flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-45"
+                        >
+                          {analyzing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                          {it.status === 'error' ? '重试分析' : '预览后开始分析'}
+                        </button>
+                        <span className="text-[11px] text-slate-400">分析前可先查看原件；不会自动调用模型或 OCR</span>
+                      </div>
+                    </div>
+                  );
+                }
                 const ov = overrides[it.intakeId];
                 const isNewCase = ov?.caseSelection === CREATE_NEW_SENTINEL;
                 const hasTargetCase = isNewCase || cases.some((entry) => entry.id === ov?.caseSelection);
@@ -1068,11 +1147,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                             : '请选择归档或添加待办'}
                       </button>
                     </>}
-                    {it.status === 'error' ? (
-                      <div className="p-2 rounded bg-rose-50 text-rose-700 text-[11px]">
-                        解析出错：{it.errorMessage}
-                      </div>
-                    ) : archiveChecked ? (
+                    {archiveChecked ? (
                       <div className="p-2.5 rounded-lg bg-stone-50 border border-slate-200/80 space-y-2">
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                           <div>

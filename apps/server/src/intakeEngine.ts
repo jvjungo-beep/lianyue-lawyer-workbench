@@ -20,6 +20,7 @@ import {
   type IntakeGuidanceResponse,
   type IntakeGuidanceUpdate,
   type IntakeStagedItem,
+  type IntakeStageResult,
   type SmsIntakeResponse,
   type SuggestedNewCaseInfo
 } from '@litigation/shared';
@@ -209,8 +210,140 @@ export function deterministicPreMatch(
   return partyMatches[0] || null;
 }
 
+function writeFileDurably(target: string, buffer: Buffer): void {
+  const fd = fs.openSync(target, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, buffer);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function localDateSlug(): string {
+  const now = new Date();
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+function findStagedByOperationId(operationId: string): LoadedStagedBundle | undefined {
+  const stagingRoot = getStagingRoot();
+  const ids = fs.readdirSync(stagingRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith('intake_'))
+    .map((entry) => entry.name);
+  return loadStagedBundles(ids).find((entry) => entry.bundle.item?.operationId === operationId);
+}
+
+function stageResultFor(bundle: StagedBundleOnDisk): IntakeStageResult {
+  return {
+    intakeId: bundle.item.intakeId,
+    operationId: bundle.item.operationId || '',
+    contentDigest: bundle.item.contentDigest || bundle.sha256,
+    state: 'pending_analysis',
+    originalFileName: bundle.item.originalFileName,
+    createdAt: bundle.item.createdAt || new Date().toISOString()
+  };
+}
+
+/**
+ * 粘贴材料暂存：只把原文按原字节落盘并回读校验，不触发模型、OCR、自动归档或创建日志。
+ * 同一操作号重试返回原暂存项；同号异内容拒绝。
+ */
+export function stageIntakeText(input: {
+  text: string;
+  sourceName?: string;
+  operationId?: string;
+}): IntakeStageResult {
+  if (typeof input.text !== 'string' || input.text.length === 0) {
+    throw Object.assign(new Error('请先粘贴需要收件的材料原文'), { statusCode: 400 });
+  }
+  const operationId = (input.operationId || '').trim();
+  if (!operationId) {
+    throw Object.assign(new Error('暂存材料必须携带操作号'), { statusCode: 400, code: 'INTAKE_OPERATION_REQUIRED' });
+  }
+  const buffer = Buffer.from(input.text, 'utf8');
+  const digest = computeSha256(buffer);
+  const prior = findStagedByOperationId(operationId);
+  if (prior) {
+    const priorDigest = prior.bundle.item.contentDigest || prior.bundle.sha256;
+    if (priorDigest !== digest) {
+      throw Object.assign(new Error('同一操作号已用于不同的材料原文'), { statusCode: 409, code: 'INTAKE_OPERATION_CONFLICT' });
+    }
+    return stageResultFor(prior.bundle);
+  }
+
+  const stale = () => Date.now();
+  const stagingRoot = getStagingRoot();
+  const intakeId = `intake_${crypto.randomUUID().slice(0, 8)}`;
+  const itemDir = path.join(stagingRoot, intakeId);
+  fs.mkdirSync(itemDir, { recursive: true, mode: 0o700 });
+  const baseName = sanitizeSegment(path.basename(input.sourceName || `粘贴材料-${localDateSlug()}`), '粘贴材料');
+  const fileName = baseName.toLowerCase().endsWith('.txt') ? baseName : `${baseName}.txt`;
+  const rawPath = path.join(itemDir, fileName);
+  try {
+    writeFileDurably(rawPath, buffer);
+    // 回读校验：只有可读回且原字节一致才允许调用方清空原输入。
+    const readBack = fs.readFileSync(rawPath);
+    if (computeSha256(readBack) !== digest) throw new Error('原文回读校验失败');
+    const createdAt = new Date().toISOString();
+    const item: IntakeStagedItem = {
+      intakeId,
+      originalFileName: fileName,
+      ext: '.txt',
+      sizeBytes: buffer.length,
+      pageCount: 0,
+      extractedCaseNumber: '',
+      extractedCourt: '',
+      extractedParties: [],
+      extractedCauseOfAction: '',
+      docType: '待分析材料',
+      docDate: '',
+      summary: '已存本机，待分析（原文按原字节保存，未触发模型或 OCR）',
+      suggestedFileName: path.basename(fileName, '.txt'),
+      matchedCaseId: null,
+      matchedCaseName: null,
+      matchConfidence: 0,
+      matchReason: '已存本机，待分析',
+      matchMethod: 'none',
+      targetFolderPath: INBOX_FOLDER_PATH,
+      status: 'pending_analysis',
+      createdAt,
+      source: 'paste',
+      sourceName: input.sourceName || fileName,
+      operationId,
+      contentDigest: digest,
+      rawTextPreserved: true
+    };
+    const bundle: StagedBundleOnDisk = {
+      item,
+      rawFileName: fileName,
+      mimeType: 'text/plain; charset=utf-8',
+      sha256: digest,
+      pages: []
+    };
+    writeBundleAtomically(path.join(itemDir, 'bundle.json'), bundle);
+    void stale;
+    return stageResultFor(bundle);
+  } catch (error) {
+    // 写盘或回读失败：清理本次半成品并抛出，调用方保留原输入。
+    fs.rmSync(itemDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export interface StagedAnalyzeMeta {
+  intakeId: string;
+  rawFileName: string;
+  rawPath: string;
+  createdAt?: string;
+  source?: IntakeStagedItem['source'];
+  sourceName?: string;
+  operationId?: string;
+  contentDigest?: string;
+}
+
 export async function analyzeIntakeFiles(params: {
-  files: Array<{ filename: string; mimetype: string; buffer: Buffer }>;
+  files: Array<{ filename: string; mimetype: string; buffer: Buffer; staged?: StagedAnalyzeMeta }>;
   mode: 'auto' | 'manual';
   manualCaseId?: string;
   forceMineru?: boolean;
@@ -232,14 +365,16 @@ export async function analyzeIntakeFiles(params: {
   const results: IntakeStagedItem[] = [];
 
   for (const file of files) {
-    const intakeId = `intake_${crypto.randomUUID().slice(0, 8)}`;
+    const staged = file.staged;
+    const intakeId = staged?.intakeId || `intake_${crypto.randomUUID().slice(0, 8)}`;
     const itemDir = path.join(stagingRoot, intakeId);
-    fs.mkdirSync(itemDir, { recursive: true });
+    if (!staged) fs.mkdirSync(itemDir, { recursive: true });
+    const metaCreatedAt = staged?.createdAt || new Date().toISOString();
 
     const ext = path.extname(file.filename).toLowerCase();
-    const safeOrigName = sanitizeSegment(path.basename(file.filename, ext), '材料') + ext;
-    const rawPath = path.join(itemDir, safeOrigName);
-    fs.writeFileSync(rawPath, file.buffer);
+    const safeOrigName = staged?.rawFileName || (sanitizeSegment(path.basename(file.filename, ext), '材料') + ext);
+    const rawPath = staged?.rawPath || path.join(itemDir, safeOrigName);
+    if (!staged) writeFileDurably(rawPath, file.buffer);
     const sha256 = computeSha256(file.buffer);
 
     try {
@@ -487,7 +622,13 @@ ${folderCatalog}
         matchMethod,
         targetFolderPath: extracted.targetFolderPath,
         suggestedNewCase: extracted.suggestedNewCase,
-        status: 'staged'
+        status: 'staged',
+        createdAt: metaCreatedAt,
+        source: staged?.source || 'upload',
+        sourceName: staged?.sourceName || file.filename,
+        ...(staged?.operationId ? { operationId: staged.operationId } : {}),
+        ...(staged?.contentDigest ? { contentDigest: staged.contentDigest } : {}),
+        ...(staged?.source === 'paste' ? { rawTextPreserved: true } : {})
       };
 
       const bundle: StagedBundleOnDisk = {
@@ -500,14 +641,14 @@ ${folderCatalog}
       writeBundleAtomically(path.join(itemDir, 'bundle.json'), bundle);
       results.push(item);
     } catch (err) {
-      fs.rmSync(itemDir, { recursive: true, force: true });
+      // 解析失败不得连同已落盘的原字节一起删除：保留原件与错误记录，便于逐份重试或移除。
       const errMsg = err instanceof Error ? err.message : String(err);
-      results.push({
+      const failedItem: IntakeStagedItem = {
         intakeId,
         originalFileName: file.filename,
         ext,
         sizeBytes: file.buffer.length,
-        pageCount: 1,
+        pageCount: 0,
         extractedCaseNumber: '',
         extractedCourt: '',
         extractedParties: [],
@@ -523,13 +664,81 @@ ${folderCatalog}
         matchMethod: 'none',
         targetFolderPath: INBOX_FOLDER_PATH,
         status: 'error',
-        errorMessage: errMsg
-      });
+        errorMessage: errMsg,
+        createdAt: metaCreatedAt,
+        source: staged?.source || 'upload',
+        sourceName: staged?.sourceName || file.filename,
+        ...(staged?.operationId ? { operationId: staged.operationId } : {}),
+        ...(staged?.contentDigest ? { contentDigest: staged.contentDigest } : {}),
+        ...(staged?.source === 'paste' ? { rawTextPreserved: true } : {})
+      };
+      try {
+        writeBundleAtomically(path.join(itemDir, 'bundle.json'), {
+          item: failedItem,
+          rawFileName: safeOrigName,
+          mimeType: file.mimetype || 'application/octet-stream',
+          sha256,
+          pages: []
+        });
+      } catch {
+        // 连错误清单都写不下时至少保留原件目录
+      }
+      results.push(failedItem);
     }
   }
 
   return results;
 }
+
+/** 按已暂存 ID 分析：复用同一份原件，不重新上传、不新建暂存项。 */
+export async function analyzeStagedIntakeFiles(
+  intakeIds: string[],
+  options: { mode: 'auto' | 'manual'; manualCaseId?: string; forceMineru?: boolean }
+): Promise<IntakeStagedItem[]> {
+  const ids = Array.from(new Set(intakeIds.map((id) => path.basename(String(id || ''))).filter(Boolean)));
+  if (ids.length === 0) return [];
+  const bundles = loadStagedBundles(ids);
+  const files: Array<{ filename: string; mimetype: string; buffer: Buffer; staged?: StagedAnalyzeMeta }> = [];
+  for (const { intakeId, itemDir, bundle } of bundles) {
+    if (bundle.item.status === 'committed') continue;
+    const rawPath = path.join(itemDir, bundle.rawFileName);
+    if (!fs.lstatSync(rawPath, { throwIfNoEntry: false })?.isFile()) continue;
+    const buffer = fs.readFileSync(rawPath);
+    const digest = bundle.item.contentDigest || bundle.sha256;
+    if (digest && computeSha256(buffer) !== digest) {
+      // 原件指纹变化：不静默覆盖，返回错误项让用户重新核对。
+      const changed: IntakeStagedItem = {
+        ...bundle.item,
+        status: 'error',
+        errorMessage: '暂存原件指纹已变化，请重新核对后收件'
+      };
+      writeBundleAtomically(path.join(itemDir, 'bundle.json'), { ...bundle, item: changed });
+      continue;
+    }
+    files.push({
+      filename: bundle.item.originalFileName,
+      mimetype: bundle.mimeType || 'application/octet-stream',
+      buffer,
+      staged: {
+        intakeId,
+        rawFileName: bundle.rawFileName,
+        rawPath,
+        createdAt: bundle.item.createdAt,
+        source: bundle.item.source,
+        sourceName: bundle.item.sourceName,
+        operationId: bundle.item.operationId,
+        contentDigest: bundle.item.contentDigest
+      }
+    });
+  }
+  const analyzed = await analyzeIntakeFiles({ files, ...options });
+  const changedIds = new Set(bundles
+    .filter((entry) => entry.bundle.item.status === 'pending_analysis' && !files.some((file) => file.staged?.intakeId === entry.intakeId))
+    .map((entry) => entry.intakeId));
+  const changedItems = bundles.filter((entry) => changedIds.has(entry.intakeId)).map((entry) => entry.bundle.item);
+  return [...analyzed, ...changedItems];
+}
+
 
 export interface IntakeCommitAssignment {
   confirmHearing?: boolean;
@@ -982,7 +1191,8 @@ export function getStagedIntakeItem(intakeId: string): IntakeStagedItem | undefi
 }
 
 function stagedOriginalPath({ intakeId, itemDir, bundle }: LoadedStagedBundle): string | undefined {
-  if (bundle.item?.intakeId !== intakeId || bundle.item.status !== 'staged' ||
+  // 待分析、已暂存与解析失败项均保留可读原件；失败与待分析不再静默消失。
+  if (bundle.item?.intakeId !== intakeId || !['pending_analysis', 'staged', 'error'].includes(bundle.item.status) ||
       typeof bundle.rawFileName !== 'string' || path.basename(bundle.rawFileName) !== bundle.rawFileName) return;
   const absolute = path.join(itemDir, bundle.rawFileName);
   return fs.lstatSync(absolute, { throwIfNoEntry: false })?.isFile() ? absolute : undefined;

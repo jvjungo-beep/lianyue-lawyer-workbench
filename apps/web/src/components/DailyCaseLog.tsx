@@ -12,11 +12,13 @@ interface DailyCaseLogProps {
   cases: CaseSummary[];
   onOpenCase: (caseId: string) => void;
   onOpenIntake?: (request: UniversalIntakeRequest) => void;
+  /** 粘贴材料已存本机后打开收件箱定位到该暂存项。 */
+  onOpenStagedIntake?: (intakeId: string) => void;
   /** 首页主视觉模式：更宽松的输入体验、顶部红色强调线与精简今日记录预览。 */
   variant?: 'default' | 'hero';
 }
 
-export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'default' }: DailyCaseLogProps) {
+export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedIntake, variant = 'default' }: DailyCaseLogProps) {
   const isHero = variant === 'hero';
   const author = useWorkAuthor();
   const [text, setText] = useState('');
@@ -35,6 +37,9 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
   const [pendingOperationId, setPendingOperationId] = useState('');
   const [pendingState, setPendingState] = useState<CollabOperationState>('unknown');
   const submission = useRef<LogOperationInput | null>(null);
+  const stageSubmission = useRef<{ raw: string; operationId: string } | null>(null);
+  const [stagingIntake, setStagingIntake] = useState(false);
+  const [stageMessage, setStageMessage] = useState('');
   const draftRef = useRef<LocalLogDraft | null>(null);
   const activeDraftKey = useRef('');
   const draftChain = useRef<Promise<LocalLogDraft | null>>(Promise.resolve(null));
@@ -254,14 +259,37 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
     }
   }
 
-  function sendMaterial() {
+  /**
+   * 作为材料收件：先把原文按原字节暂存本机并回读校验，收到可读回执后才清空提交版本。
+   * 期间新输入不被清空；写盘失败或回读失败保留原输入；同一原文重试复用原操作号。
+   */
+  async function sendMaterial() {
     const raw = text;
-    if (!raw.trim() || working || !onOpenIntake) return;
-    onOpenIntake({ kind: 'text-material', text: raw });
-    setText('');
+    if (!raw.trim() || working || stagingIntake || (!onOpenIntake && !onOpenStagedIntake)) return;
+    const prior = stageSubmission.current;
+    const operationId = prior && prior.raw === raw
+      ? prior.operationId
+      : newLogOperationId('intake-stage');
+    stageSubmission.current = { raw, operationId };
     submission.current = null;
+    setStagingIntake(true);
     setError('');
-    setMessage('已作为文本材料送入收件箱，请在待分析清单中确认开始分析。');
+    setStageMessage('正在保存…');
+    try {
+      const result = await api.stageIntakeText({ text: raw, operationId });
+      // 只清空「仍等于本次提交原文」的编辑框；等待期间的新输入原样保留。
+      setText((current) => (current === raw ? '' : current));
+      setStageMessage('已存本机，待分析');
+      setMessage(`已存本机，待分析：${result.originalFileName}`);
+      setError('');
+      stageSubmission.current = null;
+      if (onOpenStagedIntake) onOpenStagedIntake(result.intakeId);
+    } catch (err) {
+      setStageMessage('');
+      setError(`收件保存失败：${err instanceof Error ? err.message : String(err)}；原文仍保留在输入框，可复制或重试保存。`);
+    } finally {
+      setStagingIntake(false);
+    }
   }
 
   async function assign(batchId: string, itemId: string) {
@@ -384,12 +412,12 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
                 {onOpenIntake && (
                   <button
                     type="button"
-                    disabled={working || !text.trim()}
-                    onClick={sendMaterial}
+                    disabled={working || stagingIntake || !text.trim()}
+                    onClick={() => void sendMaterial()}
                     className="btn-secondary flex h-9 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium disabled:opacity-50"
                   >
                     <Inbox className="h-3.5 w-3.5" />
-                    作为材料收件
+                    {stagingIntake ? '正在保存…' : '作为材料收件'}
                   </button>
                 )}
                 <button
@@ -406,6 +434,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
 
           {!author && <p className="mt-2 text-[11px] text-amber-700">保存工作日志前请在「设置 → 我的署名」中选择记录人；法院短信和材料收件无需署名。</p>}
           {recoveryStatus}
+          {stageMessage && <p role="status" className="mt-2 text-xs text-slate-600">{stageMessage === '正在保存…' ? '正在保存…' : '已存本机，待分析'}</p>}
           {message && <p role="status" className="mt-2 text-xs text-slate-600">{message}</p>}
           {error && <p role="alert" className="mt-2 text-xs text-rose-700">{error}</p>}
 
@@ -538,6 +567,16 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, variant = 'defau
         <textarea aria-label="今天做了什么" value={text} disabled={working} onChange={(event) => setText(event.target.value)} rows={3} maxLength={20000} placeholder="今天做了什么？一段话可以记录多个案件，写上案名、案号或双方当事人更容易归类。" className="field-control w-full px-3 py-2 text-xs" />
         <div className="flex flex-wrap items-center gap-3">
           <button type="submit" disabled={working || !text.trim() || !author || currentOperationPending} className="brand-primary cursor-pointer px-3 py-1.5 text-xs text-white disabled:opacity-50">{working ? '处理中…' : currentOperationPending ? '待核实' : '识别并记录'}</button>
+          {(onOpenIntake || onOpenStagedIntake) && (
+            <button
+              type="button"
+              disabled={working || stagingIntake || !text.trim()}
+              onClick={() => void sendMaterial()}
+              className="btn-secondary cursor-pointer px-3 py-1.5 text-xs disabled:opacity-50"
+            >
+              {stagingIntake ? '正在保存…' : '作为材料收件'}
+            </button>
+          )}
           <span className="text-[11px] text-slate-500">记录人：<strong className={`font-medium ${author ? 'text-slate-800' : 'text-amber-700'}`}>{author?.name || '未设置'}</strong></span>
           {!author && <span className="text-[11px] text-amber-700">请先在「设置 → 我的署名」中选择</span>}
           {message && <p role="status" className="text-xs text-slate-600">{message}</p>}

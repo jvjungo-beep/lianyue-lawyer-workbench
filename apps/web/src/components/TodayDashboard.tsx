@@ -550,7 +550,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
 
         {/* 上层主视觉：左 60% 高频「记录工作日志」Hero + 右 40% 紧凑「日程与待办」 */}
         <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1.56fr)_minmax(350px,1fr)]">
-          <DailyCaseLog variant="hero" cases={cases} onOpenCase={(caseId) => onEnterCase(caseId, 'logs')} onOpenIntake={onOpenUniversalIntake} />
+          <DailyCaseLog variant="hero" cases={cases} onOpenCase={(caseId) => onEnterCase(caseId, 'logs')} onOpenIntake={onOpenUniversalIntake} onOpenStagedIntake={onOpenIntakeItem} />
 
           <section
             id="key-schedule-calendar"
