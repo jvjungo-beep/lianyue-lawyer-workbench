@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.169`**（模块 7 民间借贷离线试填与 SPEC v0.2 评审稿） · 累计迭代：**169 个版本**（`v0.1` → `v0.169`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.170`**（模块 7 民间借贷多人有息试填与分段计息附表） · 累计迭代：**170 个版本**（`v0.1` → `v0.170`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.170` | 2026-12-26 | 模块 7 民间借贷多人有息试填与分段计息附表。工作台核对独立主张和来源冲突，Word 集中列明六项诉请。默认样例暂计 146,977 元，WPS 实测 6 页。 | [HANDOVER_v0.170.md](docs/handover/HANDOVER_v0.170.md) |
 | `v0.169` | 2026-12-26 | 模块 7 民间借贷离线试填与 SPEC v0.2 评审稿。新增虚拟 Word 下载、缺项冲突校验、第三轮分段计息样张、执行要素和记录设计。1276 项测试及模块 7 回归通过。 | [HANDOVER_v0.169.md](docs/handover/HANDOVER_v0.169.md) |
 | `v0.168` | 2026-12-26 | 模块 7 完整诉请总述、第二轮虚拟填表与开发计划复核。两笔放款、部分还本和连带责任保证，核对诉请与事实。仅文档与测试样张。 | [HANDOVER_v0.168.md](docs/handover/HANDOVER_v0.168.md) |
 | `v0.167` | 2026-12-26 | 模块 7 民间借贷候选模板离线核对。32 个变化格逐项对照、52 个未变格复核、13 项待决问题及 3 例模拟错误定位。仅文档，未改 Word 或业务代码。 | [HANDOVER_v0.167.md](docs/handover/HANDOVER_v0.167.md) |
