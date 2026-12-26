@@ -17,6 +17,7 @@ import {
   buildRehearsalInput,
   candidateDecisionState,
   canReplayRehearsal,
+  decisionForScenario,
   rehearsalInputKey,
   rehearsalIssueCount,
   type RehearsalDecision,
@@ -191,9 +192,7 @@ export function LendingRehearsal({ rules, back, backToOldTrials }: Props) {
     if (writeBusy.current) return;
     panel.current?.scrollTo(0, 0);
     setScenario(next);
-    setDecision(current => next === 'changed' && current
-      ? { candidateId: current.candidateId, revision: 'r1' }
-      : undefined);
+    setDecision(current => decisionForScenario(scenario, next, current));
   }
 
   function chooseCandidate(candidateId: RehearsalDecision['candidateId']) {

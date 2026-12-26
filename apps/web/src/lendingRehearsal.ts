@@ -10,6 +10,16 @@ import {
 
 export type RehearsalDecision = NonNullable<RehearsalInput['decision']>;
 
+export function decisionForScenario(
+  from: RehearsalScenario,
+  to: RehearsalScenario,
+  decision?: RehearsalDecision,
+): RehearsalDecision | undefined {
+  if (from === to) return decision;
+  // 只有切入「来源已变更」时才演示原决定失效。
+  return to === 'changed' && decision ? { candidateId: decision.candidateId, revision: 'r1' } : undefined;
+}
+
 export function candidateDecisionState(
   candidate: Pick<RehearsalCandidate, 'id' | 'revision' | 'verified'>,
   selected: string | null,

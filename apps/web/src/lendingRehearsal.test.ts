@@ -13,6 +13,7 @@ import {
   buildRehearsalInput,
   candidateDecisionState,
   canReplayRehearsal,
+  decisionForScenario,
   RehearsalRequestEpoch,
   rehearsalIssueCount,
   rehearsalScenarioOptions,
@@ -53,6 +54,17 @@ test('九个共享场景均有唯一中文名称，表单快照与候选决定�
   assert.deepEqual(buildRehearsalInput(rules, 'matched', { candidateId: 'manual', revision: 'r1' }).decision, undefined);
   assert.deepEqual(buildRehearsalInput(rules, 'changed', { candidateId: 'receipt', revision: 'r2' }).decision,
     { candidateId: 'receipt', revision: 'r2' });
+});
+
+test('重选当前场景保留决定，真正换场景时旧决定仍需重选', () => {
+  const old = { candidateId: 'receipt', revision: 'r1' } as const;
+  const current = { candidateId: 'receipt', revision: 'r2' } as const;
+  assert.equal(decisionForScenario('changed', 'changed', current), current);
+  assert.equal(decisionForScenario('conflict', 'conflict', old), old);
+  assert.deepEqual(decisionForScenario('conflict', 'changed', old), old);
+  assert.equal(decisionForScenario('changed', 'conflict', current), undefined);
+  assert.equal(decisionForScenario('conflict', 'matched', old), undefined);
+  assert.equal(decisionForScenario('matched', 'changed'), undefined);
 });
 
 test('当前来源未核验与引用旧修订的决定分别提示，未选的其他候选不继承决定', () => {
