@@ -1,6 +1,7 @@
 import { DraftAudit } from './DraftAudit';
 import { Compare, DraftingVisibility, Presets } from './Revision';
 import { FileTarget, guardFileDrop } from './FileTarget';
+import { extractDraftingSourceMeta, sourceExcerptSummary, sourceExcerptWarning, type DraftingSourceMeta } from '../../sourceExcerpt';
 import { PersonalStyle } from './PersonalStyle';
 import { ReferenceStyle } from './ReferenceStyle';
 import React, { useState, useEffect, useRef } from 'react';
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { CaseProfile, LawyerProfile } from '@litigation/shared';
 import { api, draftingApi as service } from '../../api';
+import { ApiError } from '../../api/client';
 import {
   blankLetter,
   balance,
@@ -154,12 +156,65 @@ function Editor({
     const value = latest.current;
     const session = saveSession.current;
     const draftScope = scope;
+    const expectedJson = JSON.stringify(value);
     const task = queue.current.then(async () => {
-      await saveLetterSession(session, value, draftScope, service.save);
-      if (saveSession.current === session && latest.current === value) status('已保存 · V' + session.version);
+      try {
+        await saveLetterSession(session, value, draftScope, service.save);
+      } catch (saveError) {
+        if (saveError instanceof ApiError && saveError.status === 409) {
+          // 旧窗口版本冲突：不覆盖原稿，把当前稿另存为独立新草稿并读回，两份都保留。
+          const newId = crypto.randomUUID();
+          try {
+            const copied = await service.save(draftScope, newId, 0, value);
+            const readback = await service.read(draftScope, newId, copied.version);
+            if (JSON.stringify(readback.data) !== expectedJson) throw new Error('另存新稿后回读内容不一致');
+            if (saveSession.current === session) {
+              saveSession.current = { id: newId, version: copied.version, last: value };
+              if (latest.current === value) status('版本冲突：当前稿已另存为新草稿 · 本机已保存 · V' + copied.version);
+              error('原稿已被其他窗口更新，未覆盖旧版；已将当前文字另存为新草稿并读回核对，两份均保留。');
+            }
+            return;
+          } catch (copyError) {
+            throw new Error('版本冲突且另存新草稿失败：' + errorText(copyError) + '；请先复制或下载当前文字，勿关闭页面。');
+          }
+        }
+        if (saveError instanceof ApiError && (saveError.status === 0 || saveError.status >= 500)) {
+          // 保存回包丢失：先按草稿 ID 与版本读回核实，不直接覆盖或伪报失败。
+          try {
+            const draftList = await service.list(draftScope);
+            const latestVersion = draftList.items.find((entry) => entry.id === session.id)?.version;
+            if (latestVersion && latestVersion > session.version) {
+              const readback = await service.read(draftScope, session.id, latestVersion);
+              if (JSON.stringify(readback.data) === expectedJson) {
+                session.version = latestVersion;
+                session.last = value;
+                if (latest.current === value) status('丢包后已按版本读回核实 · 本机已保存 · V' + latestVersion);
+                return;
+              }
+            }
+          } catch { /* 无法核实则保持待核实，不伪报 */ }
+          error('保存回包丢失，结果待核实：当前文字仍保留；请先在「草稿与版本」按 ID 与版本读回核对，不要直接覆盖。');
+          throw saveError;
+        }
+        throw saveError;
+      }
+      // 正常回包后，按 ID 与版本重新读回正文摘要，确认一致才显示「本机已保存」。
+      try {
+        const readback = await service.read(draftScope, session.id, session.version);
+        if (JSON.stringify(readback.data) !== expectedJson) {
+          if (saveSession.current === session) status('保存后回读不一致，待核实 · V' + session.version);
+          error('保存后按 ID 与版本读回内容不一致；当前文字仍保留，请核对草稿历史，不视为已保存。');
+          return;
+        }
+      } catch (readError) {
+        if (saveSession.current === session) status('保存后回读失败，待核实 · V' + session.version);
+        error('保存后无法按 ID 与版本读回核实：' + errorText(readError) + '；当前文字仍保留，请勿直接覆盖。');
+        return;
+      }
+      if (saveSession.current === session && latest.current === value) status('本机已保存（已读回核对） · V' + session.version);
     });
     queue.current = task.catch(() => {
-      if (saveSession.current === session) status('未保存，请保留当前页面');
+      if (saveSession.current === session) status('保存结果待核实，请保留当前页面');
     });
     return task;
   }
@@ -222,11 +277,26 @@ function Editor({
     previewVersion(undefined);
     expand(false);
   }
-  function material(name: string, text: string) {
+  function material(name: string, text: string, meta?: DraftingSourceMeta, docId?: string) {
     if (latest.current.sources.length >= 12) throw Error('本次最多选择 12 份材料');
     if (latest.current.sources.some((s) => s.name === name && s.text === text)) throw Error('已选择相同材料');
     setAnalysis('');
-    change({ sources: [...latest.current.sources, { name, text }] });
+    change({ sources: [...latest.current.sources, { name, text, ...(docId ? { docId } : {}), ...(meta ? { meta } : {}) }] });
+  }
+  function rereadMaterial(index: number, range: 'head' | 'tail') {
+    const source = d.sources[index];
+    if (!source?.docId || !scope) return;
+    run('校验原件', async () => {
+      const r = await service.source(scope, source.docId!, {
+        range,
+        ...(source.meta?.sourceSha256 ? { expectedSourceSha256: source.meta.sourceSha256 } : {})
+      });
+      const next = d.sources.map((item, i) => i === index
+        ? { ...item, text: r.text, meta: extractDraftingSourceMeta(r) }
+        : item);
+      setAnalysis('');
+      change({ sources: next });
+    });
   }
   function edit(body: string) {
     change({ body, protectedLines: protectedAfterEdit(d.body, body, d.protectedLines) });
@@ -245,7 +315,10 @@ function Editor({
       !window.confirm(
         '将把' +
           (mode === 'extract'
-            ? '左栏全部已选材料的文字'
+            ? '左栏全部已选材料的文字（合计 ' + d.sources.reduce((sum, source) => sum + Array.from(source.text).length, 0) + ' 字）\n' +
+              d.sources.map((s) => s.name + '（' + Array.from(s.text).length + '字）· ' + sourceExcerptSummary(s.meta) +
+                (sourceExcerptWarning(s.meta) ? ' · 警告：' + sourceExcerptWarning(s.meta) : '')).join('\n') +
+              '\n实际请求仅含当前片段正文，不混入范围提示。'
             : mode === 'compose'
               ? '已核对的发函信息及事实'
               : range
@@ -448,7 +521,7 @@ function Editor({
                     throw Error('本次最多选择 12 份材料，请减少文件数量');
                   for (const file of files) {
                     const r = await service.upload(file);
-                    material(file.name, r.text);
+                    material(file.name, r.text, extractDraftingSourceMeta(r));
                   }
                 })
               }
@@ -466,9 +539,10 @@ function Editor({
                 onChange={(e) => {
                   const doc = meta?.docs.find((a) => a.id === e.target.value);
                   if (doc)
-                    run('读取材料', async () =>
-                      material(doc.name, (await service.source(scope, doc.id)).text),
-                    );
+                    run('读取材料', async () => {
+                      const r = await service.source(scope, doc.id);
+                      material(doc.name, r.text, extractDraftingSourceMeta(r), doc.id);
+                    });
                 }}
               >
                 <option value="">＋ 从本案选入已解析材料</option>
@@ -480,9 +554,17 @@ function Editor({
               </select>
             )}
             <h3>已选材料 · {d.sources.length}</h3>
+            {d.sources.length > 0 && <p className="lw-material-budget">已选 {d.sources.length} 份材料 · 实际片段合计 {d.sources.reduce((sum, source) => sum + Array.from(source.text).length, 0)} 字；总预算 50,000 字。</p>}
             {d.sources.map((s, i) => (
               <details key={i}>
-                <summary>{s.name}</summary>
+                <summary>{s.name} · {Array.from(s.text).length} 字 · {s.meta ? (s.meta.range === 'tail' ? '尾段' : '前段') : '旧版无范围信息'}</summary>
+                <p>{sourceExcerptSummary(s.meta)}</p>
+                {sourceExcerptWarning(s.meta) && <p role="alert">警告：{sourceExcerptWarning(s.meta)}</p>}
+                {s.docId && scope && (
+                  <button type="button" onClick={() => rereadMaterial(i, s.meta?.range === 'tail' ? 'head' : 'tail')}>
+                    {s.meta?.range === 'tail' ? '校验原件摘要并改选前段' : '校验原件摘要并改选尾段'}
+                  </button>
+                )}
                 <pre>{s.text}</pre>
                 <button
                   onClick={() => {

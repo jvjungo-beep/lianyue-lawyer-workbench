@@ -15,6 +15,7 @@ import type { fieldsFor } from '../../templateCenter';
 
 import { categories, category } from '../../evidenceReview';
 import { EvidenceReview } from './EvidenceReview';
+import { extractDraftingSourceMeta, sourceExcerptSummary, sourceExcerptWarning } from '../../sourceExcerpt';
 type Input = { kind?: string; name: string; docId?: string; file?: File; selected: boolean; autoListed?: boolean };
 type Saved = Omit<Hit, 'source' | 'index'> & { key: string; docId: string; text: string };
 export type Memory = { scope: string; entries: Saved[] };
@@ -177,7 +178,7 @@ export function EvidencePanel({
       for (const x of selected) {
         try {
           const r = x.docId ? await draftingApi.source(scope, x.docId) : await draftingApi.upload(x.file!);
-          next.push({ name: x.name, text: r.text, docId: x.docId });
+          next.push({ name: x.name, text: r.text, docId: x.docId, meta: extractDraftingSourceMeta(r) });
         } catch {
           failed.push(x.name);
         }
@@ -191,6 +192,9 @@ export function EvidencePanel({
           ' 份。' +
           (failed.length
             ? '缺少文字层或读取失败：' + failed.join('、') + '。请先单独识别或改用文字材料。'
+            : '') +
+          (next.some((item) => sourceExcerptWarning(item.meta))
+            ? ' 存在截断或缺文字页，请查看每份材料范围提示并确认是否改选尾段。'
             : ''),
       );
     });
@@ -205,13 +209,18 @@ export function EvidencePanel({
           ? lines[fields[index].row]
           : '提取与本申请相关的事实原句，每条单列，不直接填表',
       })),
-      材料: sources.map((s, source) => ({ source, text: s.text })),
+      材料: sources.map((s) => ({ source: s.name, text: s.text })),
     });
     if (text.length > 50000) return notify('所选内容超过模型输入上限，请减少材料或摘录重点段落。');
+    const materialChars = sources.reduce((sum, source) => sum + Array.from(source.text).length, 0);
     if (
       !confirm(
         '将发送模板字段及以下文字至已配置的文本模型，可能使用云端。请确认已获授权：\n' +
-          sources.map((s) => s.name + '（' + s.text.length + '字）').join('\n'),
+          sources.map((s) => s.name + '（' + Array.from(s.text).length + '字）' +
+            (s.meta ? ' · ' + sourceExcerptSummary(s.meta) : ' · 旧版材料缺少范围信息，须重新确认') +
+            (sourceExcerptWarning(s.meta) ? ' · 警告：' + sourceExcerptWarning(s.meta) : '')
+          ).join('\n') +
+          '\n本次材料合计 ' + materialChars + ' 字；实际请求正文仅包含当前所选片段，不混入范围提示。',
       )
     )
       return;
@@ -311,6 +320,21 @@ export function EvidencePanel({
       });
     }, () => dispatch({ type: 'reason/failed' }));
   }
+  function rereadSource(index: number, range: 'head' | 'tail') {
+    const source = sources[index];
+    if (!source?.docId) return;
+    run(async () => {
+      const r = await draftingApi.source(scope, source.docId!, {
+        range,
+        ...(source.meta?.sourceSha256 ? { expectedSourceSha256: source.meta.sourceSha256 } : {})
+      });
+      const next = sources.map((item, i) => i === index
+        ? { ...item, text: r.text, meta: extractDraftingSourceMeta(r) }
+        : item);
+      dispatch({ type: 'materials/changed', materialKey: evidenceMaterialKey(next), sources: next });
+      notify('已按原件摘要校验并改选' + (range === 'tail' ? '尾段' : '前段') + '；请核对范围与遗漏页。');
+    });
+  }
   return (
     <details className="tc-evidence" open>
       <summary>从材料智能填写</summary>
@@ -404,11 +428,19 @@ export function EvidencePanel({
         {scope && memory.scope === scope && memory.entries.length > 0 && (
           <button onClick={reuse}>复用本案已确认信息</button>
         )}
+        {sources.length > 0 && <p role="status" className="ev-source-budget">已选 {sources.length} 份材料 · 实际片段合计 {sources.reduce((sum, item) => sum + Array.from(item.text).length, 0)} 字；每份范围、缺文字页与截断提示分列如下。</p>}
         {sources.map((s, i) => (
           <details key={i}>
             <summary>
-              {s.name} · {s.text.length} 字
+              {s.name} · {Array.from(s.text).length} 字 · {s.meta ? (s.meta.range === 'tail' ? '尾段' : '前段') : '旧版无范围信息'}
             </summary>
+            <p className="ev-source-meta">{sourceExcerptSummary(s.meta)}</p>
+            {sourceExcerptWarning(s.meta) && <p role="alert" className="ev-source-warning">警告：{sourceExcerptWarning(s.meta)}</p>}
+            {s.docId && scope && (
+              <button type="button" onClick={() => rereadSource(i, s.meta?.range === 'tail' ? 'head' : 'tail')}>
+                {s.meta?.range === 'tail' ? '校验原件摘要并改选前段' : '校验原件摘要并改选尾段'}
+              </button>
+            )}
             <pre>{s.text}</pre>
           </details>
         ))}

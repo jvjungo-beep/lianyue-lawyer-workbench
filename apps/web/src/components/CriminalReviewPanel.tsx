@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { BookOpenCheck, Brain, FileText, Loader2, Play, RotateCcw, Square, X } from 'lucide-react';
-import type { CriminalReviewOperationView, QwenReasoningEffort } from '@litigation/shared';
+import type { CriminalReviewOperationView, CriminalReviewRunRecord, QwenReasoningEffort } from '@litigation/shared';
 import { requestCriminalReviewWhenSelected } from '../criminalReviewSelection';
 
 export interface CriminalReviewPanelProps {
@@ -14,6 +14,21 @@ export interface CriminalReviewPanelProps {
   onCancel: () => Promise<void>;
   onAbandon?: () => Promise<void>;
   onResume: (reasoningEffort?: QwenReasoningEffort) => Promise<void>;
+}
+
+function coverageSummary(run: CriminalReviewRunRecord): string {
+  const included = run.files.filter((file) => file.included);
+  const pageOf = (file: CriminalReviewRunRecord['files'][number]) => Number.isFinite(file.pageCount) && Number(file.pageCount) > 0 ? Number(file.pageCount) : 0;
+  const selectedKnownPages = included.reduce((sum, file) => sum + pageOf(file), 0);
+  const completedPages = included.filter((file) => file.state === 'completed').reduce((sum, file) => sum + pageOf(file), 0);
+  const unreadPages = included.filter((file) => file.state === 'pending' || file.state === 'reading').reduce((sum, file) => sum + pageOf(file), 0);
+  const failedPages = included.filter((file) => file.state === 'failed').reduce((sum, file) => sum + pageOf(file), 0);
+  const outOfScopePages = run.files.filter((file) => !file.included).reduce((sum, file) => sum + pageOf(file), 0);
+  const unknownPageFiles = included.filter((file) => pageOf(file) === 0).length;
+  const legacyUnanchored = run.checkpoints.reduce((sum, checkpoint) => sum + checkpoint.keyFacts.filter((fact) =>
+    !Array.isArray(fact.sourceRefs) || fact.sourceRefs.some((ref) => typeof ref.quote !== 'string' || !ref.quote.trim())
+  ).length, 0);
+  return `页面覆盖：选中已知总页 ${selectedKnownPages} 页；已读 ${completedPages} 页；未读 ${unreadPages} 页；失败 ${failedPages} 页；范围外 ${outOfScopePages} 页；未知页数 ${unknownPageFiles} 份（不报比例）；旧版无原文锚点待核实 ${legacyUnanchored} 条。`;
 }
 
 const RESUMABLE = new Set(['paused', 'cancelled', 'failed', 'interrupted']);
@@ -245,6 +260,11 @@ export const CriminalReviewPanel: React.FC<CriminalReviewPanelProps> = ({
       )}
 
       {(operation.error || notice) && <div role="alert" className="mt-2 rounded border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] text-rose-700">{operation.error || notice}</div>}
+      {operation.run && (
+        <div data-testid="criminal-review-coverage" className="mt-2 rounded border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] text-slate-700">
+          {coverageSummary(operation.run)}
+        </div>
+      )}
       {operation.status === 'completed' && operation.run && (
         <div className="mt-2 text-[11px] text-emerald-700">
           本批次已生成 {operation.run.artifacts.length} 份 MD；实际覆盖 {operation.run.progress.completed}/{operation.run.progress.total} 份。未读、失败和扫描件已在成果首页披露。

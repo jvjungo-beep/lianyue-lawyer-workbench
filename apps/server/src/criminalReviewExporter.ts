@@ -5,6 +5,7 @@ import {
   CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES,
   type CriminalReviewArtifactKind,
   type CriminalReviewArtifactRecord,
+  type CriminalReviewRunFile,
   type CriminalReviewRunRecord,
   type CriminalReviewSourceRef
 } from '@litigation/shared';
@@ -242,10 +243,36 @@ function completedFiles(run: CriminalReviewRunRecord) {
   return run.files.filter((file) => file.included && file.state === 'completed');
 }
 
+export interface CriminalReviewCoverageSummary {
+  selectedKnownPages: number;
+  completedPages: number;
+  unreadPages: number;
+  failedPages: number;
+  outOfScopePages: number;
+  unknownPageFiles: number;
+  legacyUnanchoredItems: number;
+}
+
+export function buildCriminalReviewCoverage(run: CriminalReviewRunRecord): CriminalReviewCoverageSummary {
+  const included = run.files.filter((file) => file.included);
+  const pageOf = (file: CriminalReviewRunFile) => Number.isFinite(file.pageCount) && Number(file.pageCount) > 0 ? Number(file.pageCount) : 0;
+  const selectedKnownPages = included.reduce((sum, file) => sum + pageOf(file), 0);
+  const completedPages = included.filter((file) => file.state === 'completed').reduce((sum, file) => sum + pageOf(file), 0);
+  const failedPages = included.filter((file) => file.state === 'failed').reduce((sum, file) => sum + pageOf(file), 0);
+  const unreadPages = included.filter((file) => file.state === 'pending' || file.state === 'reading').reduce((sum, file) => sum + pageOf(file), 0);
+  const outOfScopePages = run.files.filter((file) => !file.included).reduce((sum, file) => sum + pageOf(file), 0);
+  const unknownPageFiles = included.filter((file) => pageOf(file) === 0).length;
+  const legacyUnanchoredItems = run.checkpoints.reduce((sum, checkpoint) => sum + checkpoint.keyFacts.filter((fact) =>
+    !Array.isArray(fact.sourceRefs) || fact.sourceRefs.some((ref) => typeof ref.quote !== 'string' || !ref.quote.trim())
+  ).length, 0);
+  return { selectedKnownPages, completedPages, unreadPages, failedPages, outOfScopePages, unknownPageFiles, legacyUnanchoredItems };
+}
+
 function coverageMarkdown(run: CriminalReviewRunRecord): string[] {
   const completed = completedFiles(run);
   const unread = run.files.filter((file) => file.state !== 'completed');
   const partial = unread.length > 0 || run.status !== 'completed';
+  const coverage = buildCriminalReviewCoverage(run);
   return [
     `> **${partial ? '阶段性 / 部分文件阅卷成果' : '本冻结批次完整阅卷成果'}**：仅覆盖本文件列明且实际完成的 PDF；不代表全案、所在文件夹或范围外材料已阅。阅卷笔录为律师内部工作底稿。`,
     '',
@@ -255,6 +282,8 @@ function coverageMarkdown(run: CriminalReviewRunRecord): string[] {
     `- 范围 SHA256：${run.scopeSnapshot.scopeHash}`,
     `- 冻结选择：${run.scopeSnapshot.sourceRelativePaths.length} 份具体 PDF`,
     `- 实际完成：${completed.length} 份；未完成 / 未纳入：${unread.length} 份`,
+    `- 页面覆盖：选中已知总页 ${coverage.selectedKnownPages} 页；已读 ${coverage.completedPages} 页；未读 ${coverage.unreadPages} 页；失败 ${coverage.failedPages} 页；范围外 ${coverage.outOfScopePages} 页；未知页数 ${coverage.unknownPageFiles} 份（不报比例）`,
+    `- 旧版无原文锚点待核实：${coverage.legacyUnanchoredItems} 条（未核实不得作为正式依据）`,
     `- 批次状态：${run.status}`,
     '',
     '### 已实际阅读',

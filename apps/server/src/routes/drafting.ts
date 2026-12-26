@@ -1,6 +1,7 @@
 import { registerStyles } from '../modules/drafting/styleLibrary.js';
 import { registerTemplateCenter } from '../modules/drafting/templateRoutes.js';
 import type { FastifyInstance } from 'fastify';
+import crypto from 'node:crypto';
 import { z } from 'zod';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,6 +11,7 @@ import { parseDocumentForUse } from '../documentAccess.js';
 import { QWEN_REASONING_EFFORTS } from '@litigation/shared';
 import { resolveChatModel, createModelClient, getModelRequestDefaults, MODEL_TASK_TIMEOUT_MS } from '../modelProvider.js';
 import { draftStore, internalWord, privateDir, fail } from '../modules/drafting/index.js';
+import { buildDraftingSourceExcerpt, type DraftingSourceRange } from '../modules/drafting/sourceExcerpt.js';
 
 const scope = z.string().max(180);
 const key = z.object({ scope, id: z.string().uuid(), version: z.number().int().nonnegative() });
@@ -50,13 +52,8 @@ function template() {
   if (!fs.lstatSync(file).isFile()) fail('模板路径异常');
   return fs.readFileSync(file);
 }
-function excerpt(pages: { pageNumber: number; text: string }[]) {
-  const full = pages
-    .filter((p) => p.text.trim())
-    .map((p) => '〔第 ' + p.pageNumber + ' 页〕 ' + p.text)
-    .join('\n');
-  if (!full) fail('无可用文字层，请先在案卷中完成识别或手动填写。');
-  return full.length > 25000 ? full.slice(0, 24900) + '\n〔仅展示前段，须核对原件〕' : full;
+function parseSourceRange(raw: unknown): DraftingSourceRange | undefined {
+  return raw === 'tail' ? 'tail' : raw === 'head' ? 'head' : undefined;
 }
 export function registerDraftingRoutes(app: FastifyInstance) {
   registerTemplateCenter(app);
@@ -98,9 +95,24 @@ export function registerDraftingRoutes(app: FastifyInstance) {
     };
   });
   app.post(base + 'source', async (req) => {
-    const v = checked(z.object({ scope, docId: text }), req.body);
-    if (!v.scope || getDocument(v.docId)?.caseId !== v.scope) fail('材料不属于当前案件', 403);
-    return { text: excerpt(getDocumentPages(v.docId)) };
+    const v = checked(z.object({
+      scope,
+      docId: text,
+      range: z.enum(['head', 'tail']).optional(),
+      limit: z.number().int().min(100).max(50000).optional(),
+      expectedSourceSha256: z.string().max(128).optional()
+    }), req.body);
+    const doc = getDocument(v.docId);
+    if (!v.scope || doc?.caseId !== v.scope) fail('材料不属于当前案件', 403);
+    if (v.expectedSourceSha256 && doc.sha256 !== v.expectedSourceSha256) {
+      fail('原件摘要已变化，请重新选择原件并核对范围。', 409);
+    }
+    return buildDraftingSourceExcerpt(getDocumentPages(v.docId), {
+      ...(v.range ? { range: v.range } : {}),
+      ...(v.limit ? { limit: v.limit } : {}),
+      sourceSha256: doc.sha256,
+      sourceName: doc.fileName
+    });
   });
   app.post(base + 'upload', async (req) => {
     const part = await req.file({ limits: { fileSize: 12 * 1024 * 1024 } });
@@ -111,7 +123,8 @@ export function registerDraftingRoutes(app: FastifyInstance) {
     try {
       const fileName = 'source' + ext,
         absPath = path.join(dir, fileName);
-      fs.writeFileSync(absPath, await part.toBuffer(), { mode: 0o600 });
+      const buffer = await part.toBuffer();
+      fs.writeFileSync(absPath, buffer, { mode: 0o600 });
       const parsed = await parseDocumentForUse('preview', {
         absPath,
         ext,
@@ -119,7 +132,18 @@ export function registerDraftingRoutes(app: FastifyInstance) {
         mimeType: part.mimetype,
         cacheDir: dir,
       });
-      return { text: excerpt(parsed.pages) };
+      const query = (req.query || {}) as { range?: unknown; limit?: unknown; expectedSourceSha256?: unknown };
+      const sourceSha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+      if (typeof query.expectedSourceSha256 === 'string' && query.expectedSourceSha256 && query.expectedSourceSha256 !== sourceSha256) {
+        fail('原件摘要已变化，请重新选择原件并核对范围。', 409);
+      }
+      const rawLimit = typeof query.limit === 'string' ? Number(query.limit) : undefined;
+      return buildDraftingSourceExcerpt(parsed.pages, {
+        ...(parseSourceRange(query.range) ? { range: parseSourceRange(query.range)! } : {}),
+        ...(rawLimit && Number.isFinite(rawLimit) ? { limit: rawLimit } : {}),
+        sourceSha256,
+        sourceName: part.filename
+      });
     } finally {
       // This directory contains only ephemeral parser buffers created by this request.
       fs.rmSync(dir, { recursive: true, force: true });

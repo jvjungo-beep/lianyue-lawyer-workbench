@@ -5,7 +5,8 @@ import { api, ApiError } from '../api';
 import { caseLogDraftId, collabDraftOwnerKey, collabScopeForStatus, isCommittedOperation, newLogOperationId, reuseLogOperation, shouldDiscardSubmittedDraft, type LogOperationInput } from '../caseLogRecovery';
 import { SearchableCaseSelect } from './SearchableCaseSelect';
 import { UnassignedLogHistoryPanel } from './UnassignedLogHistoryPanel';
-import { useWorkAuthor } from '../workAuthor';
+import { useWorkAuthor, writeWorkAuthor } from '../workAuthor';
+import type { LawyerProfile } from '@litigation/shared';
 import { removePendingDailyCaseLogItem } from '../dailyCaseLogPending';
 import { classifyUniversalInput, routeUniversalInput, type UniversalIntakeRequest } from '../universalInput';
 
@@ -90,6 +91,52 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   } | null>(null);
   const [unassignedHistoryOpen, setUnassignedHistoryOpen] = useState(false);
   const [unassignedHistoryLogId, setUnassignedHistoryLogId] = useState<string | null>(null);
+  const [authorPanelOpen, setAuthorPanelOpen] = useState(false);
+  const [authorLawyers, setAuthorLawyers] = useState<LawyerProfile[]>([]);
+  const [authorLoading, setAuthorLoading] = useState(false);
+  const [authorPanelError, setAuthorPanelError] = useState('');
+  const [newAuthorName, setNewAuthorName] = useState('');
+  const [newAuthorPhone, setNewAuthorPhone] = useState('');
+  const [newAuthorBusy, setNewAuthorBusy] = useState(false);
+  const openAuthorPicker = async () => {
+    if (authorPanelOpen) { setAuthorPanelOpen(false); return; }
+    setAuthorPanelOpen(true);
+    setAuthorPanelError('');
+    setAuthorLoading(true);
+    try {
+      setAuthorLawyers(await api.listLawyers());
+    } catch (err) {
+      setAuthorPanelError(`律师名册读取失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setAuthorLoading(false);
+    }
+  };
+  const chooseAuthor = (lawyer: LawyerProfile) => {
+    writeWorkAuthor({ id: lawyer.id, name: lawyer.name });
+    setAuthorPanelOpen(false);
+    setAuthorPanelError('');
+    setMessage(`已就地为后续工作日志署名「${lawyer.name}」；当前原文保持不变，可继续记录。`);
+  };
+  const createAuthor = async () => {
+    if (newAuthorBusy) return;
+    const name = newAuthorName.trim();
+    if (!name) { setAuthorPanelError('请输入律师姓名'); return; }
+    setNewAuthorBusy(true);
+    setAuthorPanelError('');
+    try {
+      const lawyer = await api.createLawyer({ name, phone: newAuthorPhone.trim(), title: '律师' });
+      setAuthorLawyers((current) => [...current, lawyer]);
+      setNewAuthorName('');
+      setNewAuthorPhone('');
+      writeWorkAuthor({ id: lawyer.id, name: lawyer.name });
+      setAuthorPanelOpen(false);
+      setMessage(`已新增并选择署名律师「${lawyer.name}」；当前原文保持不变，可继续记录。`);
+    } catch (err) {
+      setAuthorPanelError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setNewAuthorBusy(false);
+    }
+  };
   const copyUnassignedHistoryToDraft = (content: string) => {
     setText((previous) => previous.trim() ? `${previous}\n${content}` : content);
     setMessage('已复制到草稿输入区：只进入草稿，未改动正式日志。');
@@ -664,6 +711,30 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       )}
     </>
   );
+  const inlineAuthorPanel = authorPanelOpen ? (
+    <div className="mt-2 rounded-lg border border-[#e3bac4] bg-[#fdf5f7] p-3 text-[11px]" data-testid="daily-inline-author-panel">
+      <div className="flex items-center justify-between gap-2">
+        <strong className="text-slate-800">就地选择或新增署名律师</strong>
+        <button type="button" onClick={() => setAuthorPanelOpen(false)} className="rounded border border-slate-200 bg-white px-2 py-0.5 text-slate-500 cursor-pointer">关闭（保留原稿）</button>
+      </div>
+      <p className="mt-1 text-slate-500">复用律师名册；同名按稳定 ID（末位编号）区分。选择或关闭都不会清空当前输入框原文。</p>
+      {authorLoading && <p className="mt-2 text-slate-500">正在读取律师名册…</p>}
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {authorLawyers.map((lawyer) => (
+          <button key={lawyer.id} type="button" onClick={() => chooseAuthor(lawyer)} className={`rounded border px-2 py-1 cursor-pointer ${author?.id === lawyer.id ? 'border-[#a61e3c] bg-white text-[#9f1e3a]' : 'border-slate-300 bg-white text-slate-700'}`}>
+            {lawyer.name} · {lawyer.title} · #{lawyer.id.slice(-6)}
+          </button>
+        ))}
+        {!authorLoading && authorLawyers.length === 0 && <span className="text-slate-500">名册暂无律师，可在右侧新增。</span>}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <input aria-label="新增署名律师姓名" value={newAuthorName} onChange={(event) => setNewAuthorName(event.target.value)} placeholder="新增律师姓名" className="field-control min-w-32 px-2 py-1 text-[11px]" />
+        <input aria-label="新增署名律师电话" value={newAuthorPhone} onChange={(event) => setNewAuthorPhone(event.target.value)} placeholder="电话（可选）" className="field-control min-w-28 px-2 py-1 text-[11px]" />
+        <button type="button" disabled={newAuthorBusy} onClick={() => void createAuthor()} className="btn-secondary px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-50">{newAuthorBusy ? '新增中…' : '新增并设为署名'}</button>
+      </div>
+      {authorPanelError && <p role="alert" className="mt-1 text-rose-700">{authorPanelError}</p>}
+    </div>
+  ) : null;
   const recoveryStatus = <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]" data-testid="daily-log-recovery-status">
     {dailyDraft && <span role="status" className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-blue-800">本机草稿 v{dailyDraft.version} · {new Date(dailyDraft.updatedAt).toLocaleString('zh-CN')} · 仅本机，提交状态需核对</span>}
     {pendingOperationId && <span role="status" className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-900">待核实（{pendingState}） · {pendingOperationId}</span>}
@@ -689,9 +760,9 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                 <p className="mt-0.5 text-[12px] text-slate-500">记录工作、粘贴法院短信或材料原文；法院通知会自动转入收件箱</p>
               </div>
             </div>
-            <span className={`shrink-0 rounded-full border px-3 py-1 text-[12px] ${author ? 'border-[#e6eaf0] bg-[#f5f7fa] text-[#526071]' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
-              记录人：{author?.name || '未设置'}
-            </span>
+            <button type="button" onClick={() => void openAuthorPicker()} className={`shrink-0 rounded-full border px-3 py-1 text-[12px] cursor-pointer ${author ? 'border-[#e6eaf0] bg-[#f5f7fa] text-[#526071]' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+              记录人：{author?.name || '未设置'} · 就地设置
+            </button>
           </div>
 
           <form onSubmit={(event) => void record(event)} className="flex flex-none flex-col rounded-xl border border-[#e2c5ce] bg-[#fafbfc] px-4 py-3.5 transition-colors focus-within:bg-white">
@@ -746,7 +817,8 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
             </div>
           </form>
 
-          {!author && <p className="mt-2 text-[11px] text-amber-700">保存工作日志前请在「设置 → 我的署名」中选择记录人；法院短信和材料收件无需署名。</p>}
+          {!author && !authorPanelOpen && <p className="mt-2 text-[11px] text-amber-700">保存工作日志前请选择署名（可就地选择或新增，无需离开本页）；法院短信和材料收件无需署名。<button type="button" onClick={() => void openAuthorPicker()} className="ml-1 underline cursor-pointer">就地选择或新增署名</button></p>}
+          {inlineAuthorPanel}
           {identitySwitchNotice}
           {stageIntentCard}
           {recoveryStatus}
@@ -908,13 +980,14 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
             </button>
           )}
           <span className="text-[11px] text-slate-500">记录人：<strong className={`font-medium ${author ? 'text-slate-800' : 'text-amber-700'}`}>{author?.name || '未设置'}</strong></span>
-          {!author && <span className="text-[11px] text-amber-700">请先在「设置 → 我的署名」中选择</span>}
+          {!author && !authorPanelOpen && <button type="button" onClick={() => void openAuthorPicker()} className="text-[11px] text-amber-700 underline cursor-pointer">就地选择或新增署名</button>}
           {message && <p role="status" className="text-xs text-slate-600">{message}</p>}
         </div>
         {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}
         {identitySwitchNotice}
         {stageIntentCard}
         {recoveryStatus}
+        {inlineAuthorPanel}
       </form>
       {pending.flatMap((batch) => batch.items.filter((item) => item.status === 'pending').map((item) => {
         const suggested = new Set(item.candidates.map((candidate) => candidate.caseId));

@@ -550,6 +550,8 @@ function normalizeProfileObject(caseId: string, parsed: Partial<CaseProfile> | n
     workStatusManuallySet: typeof value.workStatusManuallySet === 'boolean' ? value.workStatusManuallySet : undefined,
     closedDate: typeof value.closedDate === 'string' ? value.closedDate : undefined,
     workingRootPath: typeof value.workingRootPath === 'string' ? value.workingRootPath : undefined,
+    archiveNo: typeof value.archiveNo === 'string' ? value.archiveNo : undefined,
+    archivedAt: typeof value.archivedAt === 'string' ? value.archivedAt : undefined,
     ourParties: Array.isArray(value.ourParties) ? value.ourParties : [],
     opponentParties: Array.isArray(value.opponentParties) ? value.opponentParties : [],
     thirdParties: Array.isArray(value.thirdParties) ? value.thirdParties : [],

@@ -3,6 +3,7 @@ import { styleInstruction } from '../referenceStyle';
 import { req, reqBlob } from './client';
 import type { QwenReasoningEffort } from '@litigation/shared';
 import type { Letter } from '../drafting';
+import type { DraftingSourceResponse } from '../sourceExcerpt';
 export type Entry = { id: string; version: number; title: string; time: string };
 const base = '/api/drafting/';
 function post<T>(op: string, data: unknown) {
@@ -19,12 +20,18 @@ export const draftingApi = {
     post<{ time: string; data: Letter }>('read', { scope, id, version }),
   save: (scope: string, id: string, version: number, data: Letter) =>
     post<{ version: number }>('save', { scope, id, version, data }),
-  source: (scope: string, docId: string) => post<{ text: string }>('source', { scope, docId }),
-  upload: (file: File) => {
+  source: (scope: string, docId: string, options?: { range?: 'head' | 'tail'; expectedSourceSha256?: string }) =>
+    post<DraftingSourceResponse>('source', {
+      scope, docId,
+      ...(options?.range ? { range: options.range } : {}),
+      ...(options?.expectedSourceSha256 ? { expectedSourceSha256: options.expectedSourceSha256 } : {})
+    }),
+  upload: (file: File, options?: { range?: 'head' | 'tail' }) => {
     if (/\.doc$/i.test(file.name)) return styleApi.legacy(file);
     const body = new FormData();
     body.append('file', file);
-    return req<{ text: string }>(base + 'upload', { method: 'POST', body });
+    const query = options?.range ? `?range=${encodeURIComponent(options.range)}` : '';
+    return req<DraftingSourceResponse>(base + 'upload' + query, { method: 'POST', body });
   },
   assist: (
     mode: 'audit' | 'learn' | 'compose' | 'fields' | 'grounds' | 'extract' | 'rewrite',

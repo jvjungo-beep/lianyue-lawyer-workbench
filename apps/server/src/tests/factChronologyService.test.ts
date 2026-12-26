@@ -542,3 +542,70 @@ test('单批事实治理：复核后来源发生变化则摘要过期，拒绝�
   );
   assert.equal(getFactChronologyView(caseId).batches[0].reviewed, false);
 });
+
+test('R16/N16 识别尝试按 attemptId 持久记录：502 失败保留，重试成功标记已恢复，未授权零外呼零尝试', async () => {
+  const created = createNewCase({ caseName: '合成尝试持久化测试案', causeOfAction: '买卖合同纠纷' });
+  const caseId = created.profile.caseId;
+  const relPath = '06_待确认收件箱/待人工复核归档/合成尝试测试.pdf';
+  const sourcePath = path.join(created.rootPath, ...relPath.split('/'));
+  await makePdf(sourcePath, 2);
+  const registered = await registerCaseFile(caseId, relPath, { previewOnly: true });
+
+  let parseCalls = 0;
+  const blocked = await runFactChronologyForDocument(caseId, registered.document.id, {
+    parseDocument: (async () => { parseCalls += 1; throw new Error('不应调用 OCR'); }) as never,
+    classifier: null
+  });
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(parseCalls, 0, '未获授权或模型禁用时不得调用 OCR');
+  assert.equal((getFactChronologyView(caseId).attempts || []).length, 0, '授权通过前不登记识别尝试');
+
+  const failing = await runFactChronologyForDocument(caseId, registered.document.id, {
+    parseDocument: (async () => { parseCalls += 1; throw new Error('合成网关 502'); }) as never,
+    classifier: async () => '{}'
+  }).then(() => null, (error) => error as Error);
+  assert.ok(failing);
+  assert.match(failing.message, /502/);
+  const afterFail = getFactChronologyView(caseId).attempts || [];
+  assert.equal(afterFail.length, 1);
+  const failedAttempt = afterFail[0];
+  assert.match(failedAttempt.attemptId, /^fact_[a-f0-9]{16}$/);
+  assert.equal(failedAttempt.status, 'failed');
+  assert.match(failedAttempt.message || '', /502/);
+
+  // 模拟列表刷新只读取 view：失败尝试仍按原 attemptId 保留。
+  const refreshed = getFactChronologyView(caseId);
+  assert.equal(refreshed.attempts?.[0].attemptId, failedAttempt.attemptId);
+
+  const fakeParse = async () => ({
+    pages: [
+      { pageNumber: 1, text: '补充协议\n签约日期：2024年5月21日\n甲方：合成甲\n乙方：合成乙', locatorType: 'physical_page' as const },
+      { pageNumber: 2, text: '第一条 合成乙应于2024年5月25日前向合成甲支付60000元。', locatorType: 'physical_page' as const }
+    ],
+    pageCount: 2,
+    parseMethod: 'mineru_ocr' as const,
+    parseStatus: 'ready' as const,
+    visualNotes: '合成 PRO 4000 OCR（测试注入）'
+  });
+  const classifier = async (messages: Array<{ role: string; content: string }>) => {
+    const prompt = messages[1].content;
+    const blockIds = Array.from(new Set(prompt.match(/B\d{6}/g) || []));
+    return buildModelOutput(blockIds);
+  };
+  const success = await runFactChronologyForDocument(caseId, registered.document.id, {
+    parseDocument: fakeParse as never,
+    classifier,
+    maxAttempts: 1
+  });
+  assert.equal(success.ok, true, success.message || JSON.stringify(success.validation));
+  const afterSuccess = getFactChronologyView(caseId).attempts || [];
+  assert.equal(afterSuccess.length, 2);
+  const latest = afterSuccess[0];
+  assert.notEqual(latest.attemptId, failedAttempt.attemptId);
+  assert.equal(latest.status, 'completed');
+  assert.equal(latest.recovered, true);
+  assert.equal(latest.retriedFromAttemptId, failedAttempt.attemptId);
+  assert.equal(latest.totalPages, 2);
+  assert.deepEqual(latest.pageRange, { from: 1, to: 2 });
+  assert.equal(afterSuccess.some((item) => item.attemptId === failedAttempt.attemptId && item.status === 'failed'), true, '旧失败尝试必须保留');
+});

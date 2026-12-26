@@ -68,14 +68,14 @@ export function resolveStoredCaseProfile(profile: CaseProfile, rootPath: string)
   if (inherited.workStatus) merged.workStatus = inherited.workStatus;
   if (inherited.source) merged.workStatusManuallySet = false;
   const resolved = resolveWorkStatusForPath(merged, rootPath);
-  // 真实归档从未上线，现存 archived 只能是旧按钮留下的误标，只读恢复为待归档。
-  merged.workStatus = resolved === 'archived' ? 'pending_archive' : resolved;
+  // 只有带正式归档编号与时间的记录才保留 archived；旧按钮遗留的误标仍只读恢复为待归档。
+  merged.workStatus = resolved === 'archived' && !(merged.archiveNo && merged.archivedAt) ? 'pending_archive' : resolved;
   return merged;
 }
 
 /** 兼容旧调用：只返回状态，但读取的仍是同一份可移植元数据。 */
 export function resolveStoredWorkStatus(
-  profile: Pick<CaseProfile, 'businessCategory' | 'workStatus' | 'stage' | 'workStatusManuallySet'>,
+  profile: Pick<CaseProfile, 'businessCategory' | 'workStatus' | 'stage' | 'workStatusManuallySet' | 'archiveNo' | 'archivedAt'>,
   rootPath: string
 ): CaseWorkStatus {
   let merged = { ...profile };
@@ -93,7 +93,7 @@ export function resolveStoredWorkStatus(
     };
   }
   const resolved = resolveWorkStatusForPath(merged, rootPath);
-  return resolved === 'archived' ? 'pending_archive' : resolved;
+  return resolved === 'archived' && !(merged.archiveNo && merged.archivedAt) ? 'pending_archive' : resolved;
 }
 
 function cleanValue(value: string): string {

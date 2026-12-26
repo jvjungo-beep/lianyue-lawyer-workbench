@@ -43,7 +43,7 @@ export function WorkAuthorSettings({ onNotify }: { onNotify: (message: string) =
           className="select-control mt-1.5 w-full px-3 py-2 text-xs"
         >
           <option value="">请选择名册中的律师</option>
-          {lawyers.map((lawyer) => <option key={lawyer.id} value={lawyer.id}>{lawyer.name}（{lawyer.title}）</option>)}
+          {lawyers.map((lawyer) => <option key={lawyer.id} value={lawyer.id}>{lawyer.name}（{lawyer.title} · #{lawyer.id.slice(-6)}）</option>)}
         </select>
       </label>
       {loading && <p className="text-xs text-slate-400">正在读取律师名册…</p>}

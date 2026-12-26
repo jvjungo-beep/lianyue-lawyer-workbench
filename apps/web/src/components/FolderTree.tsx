@@ -505,7 +505,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         </div>
         <div className="relative mt-3">
           <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8391a7]" />
-          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索真实目录和文件" aria-label="搜索真实目录和文件" className="folder-search h-9 w-full rounded-md pl-8 pr-3 text-[11px] focus:outline-none" />
+          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜文件名或目录" aria-label="搜文件名或目录" className="folder-search h-9 w-full rounded-md pl-8 pr-3 text-[11px] focus:outline-none" />
         </div>
         {creatingUnder === '' && (
           <form onSubmit={handleCreateFolder} className="mt-2.5 flex items-center gap-1">
@@ -535,7 +535,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         )}
         {loading && <div className="px-3 py-3 text-[11px] text-slate-400">正在读取真实目录…</div>}
         {error && <div className="mb-2 rounded-md bg-rose-50 px-3 py-2 text-[11px] leading-5 text-rose-700">{error}</div>}
-        {!loading && !visibleFiles.length && <div className="px-3 py-8 text-center text-[11px] text-slate-400">{search ? '没有匹配的文件' : '本案目录暂无文件'}</div>}
+        {!loading && !visibleFiles.length && <div className="px-3 py-8 text-center text-[11px] text-slate-400">{search ? '仅按文件名或目录名检索：没有匹配项（不会检索正文，正文含词也不代表无命中）' : '本案目录暂无文件，可在上方选择文件，或从收件箱归档材料'}</div>}
         {renderNodes(visibleFiles)}
       </div>
       <div className="flex shrink-0 items-center gap-2 border-t border-[#dce1e9] bg-white px-3 py-2.5 text-[10px] text-slate-500">

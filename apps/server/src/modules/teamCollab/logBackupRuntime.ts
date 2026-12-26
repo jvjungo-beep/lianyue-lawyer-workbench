@@ -208,13 +208,23 @@ export async function createLogBackupPlan(input: {
   const exclusions = Object.entries(snapshot.exclusions?.reduce((map, item) => map.set(item.kind, (map.get(item.kind) || 0) + 1), new Map<string, number>()) || [])
     .map(([code, count]) => ({ code, count, message: `${count} 项未纳入：${code}` }));
   const estimatedBytes = snapshot.logs.reduce((sum, log) => sum + log.versions.reduce((inner, version) => inner + Buffer.byteLength(version.content || ''), 0), 0) + 64 * 1024;
+  let availableBytes: number | null = null;
+  try {
+    const stat = fs.statfsSync(destinationDirectory);
+    const free = Number(stat.bavail) * Number(stat.bsize);
+    if (Number.isFinite(free)) availableBytes = free;
+  } catch { availableBytes = null; }
+  const existingJobs = ledger.listJobs ? await ledger.listJobs() : [];
+  const newOldCoexist = existingJobs.some((job) => job.state === 'verified' && job.source === input.scope && job.subjectId === subjectId
+    && job.destinationId === destinationId);
   return {
     planId, scope: input.scope, purpose: 'log_backup', caseIds: scope.caseIds,
     ...(scope.unassignedLogIds.length ? { unassignedLogIds: scope.unassignedLogIds } : {}),
     destinationId, destinationLabel: destinationDirectory, snapshotId: snapshot.snapshotId,
     ...(snapshot.team ? { watermark: snapshot.team.H } : {}), capturedAt: snapshot.snapshotAt,
     expiresAt: stored.expiresAt, entryCount: snapshot.logs.length, versionCount, deletedCount,
-    estimatedBytes, exclusions, manifestDigest: stored.snapshotDigest
+    estimatedBytes, estimatedPeakBytes: estimatedBytes * 2 + 16 * 1024 * 1024,
+    availableBytes, newOldCoexist, exclusions, manifestDigest: stored.snapshotDigest
   };
 }
 

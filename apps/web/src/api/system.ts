@@ -31,7 +31,11 @@ export const systemApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch)
     }),
-  testMineru: () => req<{ ok: boolean; tools?: string[]; message: string }>('/api/settings/test-mineru', { method: 'POST' }),
+  testMineru: (mineruApiKey?: string) => req<{ ok: boolean; tools?: string[]; message: string }>('/api/settings/test-mineru', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(mineruApiKey ? { mineruApiKey } : {})
+  }),
 
   revealCaseFolder: (caseId: string) =>
     req<{ ok: boolean; path?: string }>(`/api/cases/${encodeURIComponent(caseId)}/reveal`, { method: 'POST' }),
@@ -303,7 +307,13 @@ export const systemApi = {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decidedBy, reason })
     }),
 
-  listTasks: (caseId?: string) => req<{ tasks: TaskRunRecord[] }>(`/api/tasks${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`),
+  listTasks: (caseId?: string, sinceSeq?: number) => {
+    const params = new URLSearchParams();
+    if (caseId) params.set('caseId', caseId);
+    if (sinceSeq !== undefined) params.set('sinceSeq', String(sinceSeq));
+    const query = params.toString();
+    return req<{ tasks: TaskRunRecord[]; serverSeq?: number }>(`/api/tasks${query ? `?${query}` : ''}`);
+  },
   getTaskByOperation: (operationId: string) =>
     req<{ task: TaskRunRecord | null }>(`/api/tasks/by-operation/${encodeURIComponent(operationId)}`)
 };

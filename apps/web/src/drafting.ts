@@ -47,7 +47,7 @@ export const blankLetter = () => ({
   term: '',
   tone: '正式催告',
   body: '',
-  sources: [] as { name: string; text: string }[],
+  sources: [] as { name: string; text: string; docId?: string; meta?: import('./sourceExcerpt').DraftingSourceMeta }[],
   protectedLines: [] as string[],
   confirmed: false,
 });

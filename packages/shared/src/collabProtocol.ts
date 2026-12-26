@@ -259,6 +259,10 @@ export interface LogExportPreview {
   versionCount?: number;
   deletedCount?: number;
   estimatedBytes: number;
+  /** R10a：生成与验包峰值、可用余量及新旧包并存提示；无法获取容量时为 null/未知。 */
+  estimatedPeakBytes?: number;
+  availableBytes?: number | null;
+  newOldCoexist?: boolean;
   exclusions: Array<{ code: string; count: number; message: string }>;
   manifestDigest: string;
   /** 客户版预览逐项展示：案名案号、来源、日期范围、逐条实际对客文本、疑似重复项与格式。 */

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import { api } from '../api';
-import { PROFILE_FIELD_LABELS, type CaseDismissalImpact, type CaseProfile, type CaseWorkStatus, type DeadlineRecord, type PartyPosition, type ProfileCandidate, type ProfileConflict } from '@litigation/shared';
+import { PROFILE_FIELD_LABELS, type CaseArchiveChecklist, type CaseArchivePreview, type CaseArchiveRecord, type CaseDismissalImpact, type CaseProfile, type CaseWorkStatus, type DeadlineRecord, type PartyPosition, type ProfileCandidate, type ProfileConflict } from '@litigation/shared';
 import { ProfileCandidateReview, RejectedCandidatesToggle, type CandidateOverwritePrompt } from './ProfileCandidateReview';
 import {
   acceptCandidateAndRefresh,
@@ -24,7 +24,7 @@ import type { CaseProfileDraft, ProfileEditableField } from '../caseProfileAutoS
 const FIELD_LABELS: Record<string, string> = {
   caseNumber: '案号', court: '法院', causeOfAction: '案由', ourParties: '我方当事人', opponentParties: '对方当事人', thirdParties: '第三人'
 };
-const STATUS_LABELS: Record<Exclude<CaseWorkStatus, 'archived'>, string> = { active: '在办', preparing: '准备立案', pending_archive: '结案待归档' };
+const STATUS_LABELS: Record<CaseWorkStatus, string> = { active: '在办', preparing: '准备立案', pending_archive: '结案待归档', archived: '已归档' };
 const INPUT_CLASS = 'field-control mt-1 w-full rounded-md border border-slate-200 bg-white px-2.5 py-2 text-[13px] text-slate-800 focus:border-slate-400 focus:outline-none';
 type SaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 
@@ -67,6 +67,16 @@ export const CaseInfoPanel: React.FC<{
     fields: ProfileEditableField[];
     removed: Array<{ field: 'ourParties' | 'opponentParties'; name: string }>;
   } | null>(null);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [archiveError, setArchiveError] = useState('');
+  const [archiveMessage, setArchiveMessage] = useState('');
+  const [archiveChecklist, setArchiveChecklist] = useState<CaseArchiveChecklist | null>(null);
+  const [archiveLatest, setArchiveLatest] = useState<CaseArchiveRecord | null>(null);
+  const [archivePreview, setArchivePreview] = useState<CaseArchivePreview | null>(null);
+  const [archiveConfirmed, setArchiveConfirmed] = useState(false);
+  const [archiveReason, setArchiveReason] = useState('');
 
   const draftRef = useRef(draft);
   const baselineRef = useRef(profile);
@@ -120,6 +130,8 @@ export const CaseInfoPanel: React.FC<{
     setSaveError('');
     setPartyRemovalPrompt(null);
     confirmedRemovalRef.current = null;
+    setArchiveOpen(false); setArchivePreview(null); setArchiveConfirmed(false); setArchiveReason('');
+    setArchiveError(''); setArchiveMessage(''); setArchiveChecklist(null); setArchiveLatest(null);
     setEditMessage('');
     setExtracting(false);
     setExtractionMessage('');
@@ -308,6 +320,93 @@ export const CaseInfoPanel: React.FC<{
     else setSaveState(dirtyFieldsRef.current.size ? 'pending' : 'saved');
   };
 
+  const openArchive = async () => {
+    setArchiveOpen(true);
+    setArchiveLoading(true);
+    setArchiveError('');
+    setArchiveMessage('');
+    setArchivePreview(null);
+    setArchiveConfirmed(false);
+    setArchiveReason('');
+    try {
+      const result = await api.getCaseArchive(profile.caseId);
+      setArchiveChecklist(result.checklist);
+      setArchiveLatest(result.latestArchive);
+    } catch (err) {
+      setArchiveError(`读取归档清单失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setArchiveLoading(false);
+    }
+  };
+
+  const previewArchive = async () => {
+    if (!archiveChecklist || archiveBusy) return;
+    setArchiveBusy(true);
+    setArchiveError('');
+    setArchiveMessage('');
+    try {
+      const result = await api.previewCaseArchive(profile.caseId, archiveChecklist.checklistDigest);
+      setArchivePreview(result.preview);
+      setArchiveChecklist(result.preview.checklist);
+      setArchiveConfirmed(false);
+      setArchiveMessage('已生成归档预览；请核对清单版本与全部文件摘要后再二次确认。');
+    } catch (err) {
+      setArchiveError(err instanceof Error ? err.message : String(err));
+      await openArchive();
+    } finally {
+      setArchiveBusy(false);
+    }
+  };
+
+  const confirmArchive = async () => {
+    if (!archivePreview || !archiveConfirmed || archiveBusy) return;
+    setArchiveBusy(true);
+    setArchiveError('');
+    try {
+      const result = await api.confirmCaseArchive(profile.caseId, {
+        previewId: archivePreview.previewId,
+        operationId: crypto.randomUUID(),
+        checklistDigest: archivePreview.checklistDigest,
+        confirmed: true
+      });
+      setArchiveLatest(result.record);
+      onProfileUpdatedRef.current(result.profile);
+      setArchivePreview(null);
+      setArchiveConfirmed(false);
+      setArchiveMessage(`已正式归档：编号 ${result.archiveNo}，位置 ${result.record.location}；材料未搬移、任务未代办结。`);
+      await openArchive();
+    } catch (err) {
+      setArchiveError(`正式归档失败：${err instanceof Error ? err.message : String(err)}；材料与状态保持不变。`);
+    } finally {
+      setArchiveBusy(false);
+    }
+  };
+
+  const reopenArchive = async () => {
+    if (!archiveLatest || archiveLatest.status !== 'archived' || !archiveReason.trim() || archiveBusy) return;
+    if (!archiveConfirmed) { setArchiveError('重开前请勾选确认保留旧归档快照只读'); return; }
+    setArchiveBusy(true);
+    setArchiveError('');
+    try {
+      const result = await api.reopenCaseArchive(profile.caseId, {
+        operationId: crypto.randomUUID(),
+        archiveNo: archiveLatest.archiveNo,
+        reason: archiveReason.trim(),
+        confirmed: true
+      });
+      setArchiveLatest(result.record);
+      onProfileUpdatedRef.current(result.profile);
+      setArchiveConfirmed(false);
+      setArchiveReason('');
+      setArchiveMessage(`已重开案件：归档 ${result.archiveNo} 已标记为已重开，旧快照只读保留。`);
+      await openArchive();
+    } catch (err) {
+      setArchiveError(`重开失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setArchiveBusy(false);
+    }
+  };
+
   const retrySave = () => requestSave(Array.from(dirtyFieldsRef.current));
 
   const runExtraction = useCallback(async () => {
@@ -449,9 +548,10 @@ export const CaseInfoPanel: React.FC<{
               <p className="mt-1 text-xs text-slate-400">字段始终可编辑；文本失焦保存，备注输入停止 800ms 后保存</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <select aria-label="案件状态" value={profile.workStatus || 'active'} disabled={statusSaving} onChange={(event) => void changeStatus(event.target.value as Exclude<CaseWorkStatus, 'archived'>)} className="select-control rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-700">
-                {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              <select aria-label="案件状态" value={profile.workStatus || 'active'} disabled={statusSaving || profile.workStatus === 'archived'} onChange={(event) => void changeStatus(event.target.value as Exclude<CaseWorkStatus, 'archived'>)} className="select-control rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-700">
+                {Object.entries(STATUS_LABELS).filter(([value]) => value !== 'archived' || profile.workStatus === 'archived').map(([value, label]) => <option key={value} value={value} disabled={value === 'archived'}>{label}</option>)}
               </select>
+              <button type="button" onClick={() => void openArchive()} className="rounded-md border border-[#e7c9d2] bg-white px-3 py-2 text-xs font-medium text-[#a61e3c] hover:bg-[#fdf5f7] cursor-pointer">{profile.workStatus === 'archived' ? '归档记录／重开' : '正式归档核对'}</button>
               {profile.businessCategory !== 'non_litigation' && <button type="button" onClick={onGenerateRetainer} className="brand-primary px-3 py-2 text-xs text-white cursor-pointer">生成委托手续</button>}
               {kinglexEnabled && <button type="button" onClick={onOpenFiling} className="rounded-md border border-[#e7c9d2] bg-white px-3 py-2 text-xs font-medium text-[#a61e3c] hover:bg-[#fdf5f7] cursor-pointer">金助理立案 / 继续办理</button>}
               <button type="button" onClick={() => void runExtraction()} disabled={extracting} className="flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:border-[#a61e3c] hover:text-[#a61e3c] disabled:opacity-50 cursor-pointer">
@@ -493,6 +593,11 @@ export const CaseInfoPanel: React.FC<{
             <div className="sm:col-span-2"><span className="text-slate-500">本地案卷</span><div className="mt-1 break-all font-mono text-xs leading-5 text-slate-500">{rootPath}</div></div>
           </div>
 
+          {(profile.archiveNo || profile.archivedAt) && (
+            <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+              正式归档：编号 {profile.archiveNo || '未知'} · 时间 {profile.archivedAt ? new Date(profile.archivedAt).toLocaleString('zh-CN') : '未知'} · 目录位置未搬移
+            </div>
+          )}
           {(editMessage || extractionMessage) && (
             <div className="mt-4 space-y-1 rounded-md bg-stone-50 px-3 py-2 text-xs leading-5 text-slate-500">
               {editMessage && <p role="status">{editMessage}</p>}
@@ -564,6 +669,95 @@ export const CaseInfoPanel: React.FC<{
           </section>
         </div>
       </div>
+
+      {archiveOpen && (
+        <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <div className="flex items-start justify-between border-b border-slate-100 px-4 py-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">正式归档核对 · 只读清单与重开</h3>
+                <p className="mt-0.5 text-[11px] text-slate-500">正式归档不会搬移案卷、办结任务、删除日志或补写日期；只追加归档编号、时间、责任人、位置与清单摘要。</p>
+              </div>
+              <button type="button" onClick={() => setArchiveOpen(false)} className="rounded p-1 text-slate-400 hover:bg-slate-100 cursor-pointer">关闭</button>
+            </div>
+            <div className="thin-scroll flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+              {archiveError && <div role="alert" className="rounded border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] text-rose-800">{archiveError}</div>}
+              {archiveMessage && <div role="status" className="rounded border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] text-emerald-900">{archiveMessage}</div>}
+              {archiveLoading && <p className="text-slate-500">正在读取只读归档清单…</p>}
+              {archiveChecklist && (
+                <>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] leading-5">
+                    <div><strong>案件：</strong>{archiveChecklist.caseName} · {archiveChecklist.caseNumber || '未填案号'} · 状态 {STATUS_LABELS[archiveChecklist.workStatus]}</div>
+                    <div><strong>责任人：</strong>{archiveChecklist.responsibleAttorney || '未填写'}</div>
+                    <div><strong>位置：</strong><span className="break-all">{archiveChecklist.archiveLocation}</span></div>
+                    <div><strong>清单摘要：</strong><span className="font-mono">{archiveChecklist.checklistDigest.slice(0, 16)}…</span> · 生成 {new Date(archiveChecklist.generatedAt).toLocaleString('zh-CN')}</div>
+                    <div><strong>归档结论：</strong>{archiveChecklist.ready ? '可进入预览确认' : '存在阻断项，禁止确认'}</div>
+                  </div>
+
+                  <div className="rounded border border-slate-200 p-2.5">
+                    <div className="font-medium text-slate-700">未结项 / 缺件 / 日志未决 / 交付件</div>
+                    {archiveChecklist.blockers.length > 0 && (
+                      <ul className="mt-1 list-disc pl-4 text-rose-700">
+                        {archiveChecklist.blockers.map((item) => <li key={item.code}>{item.message}</li>)}
+                      </ul>
+                    )}
+                    {archiveChecklist.blockers.length === 0 && <div className="mt-1 text-emerald-700">无阻断项（待办、材料、日志草稿与目录状态均通过）</div>}
+                    {archiveChecklist.warnings.length > 0 && (
+                      <ul className="mt-1 list-disc pl-4 text-amber-800">
+                        {archiveChecklist.warnings.map((item) => <li key={item.code}>{item.message}</li>)}
+                      </ul>
+                    )}
+                    <div className="mt-1 text-slate-600">交付件 / 已登记材料：{archiveChecklist.deliverables.length} 份；文件清单与摘要已随预览冻结。</div>
+                    {archiveChecklist.deliverables.length > 0 && (
+                      <ul className="mt-1 max-h-32 overflow-y-auto text-[11px] text-slate-600">
+                        {archiveChecklist.deliverables.map((item) => <li key={item.documentId} className="break-all">· {item.relPath || item.fileName} · {item.sha256.slice(0, 12)}…</li>)}
+                      </ul>
+                    )}
+                  </div>
+
+                  {archiveLatest && (
+                    <div className="rounded border border-slate-200 p-2.5 text-[11px]">
+                      <div className="font-medium text-slate-700">最近归档记录（旧快照只读）</div>
+                      <div>编号 {archiveLatest.archiveNo} · 状态 {archiveLatest.status === 'archived' ? '已归档' : '已重开'} · 时间 {new Date(archiveLatest.createdAt).toLocaleString('zh-CN')} · 位置 {archiveLatest.location}</div>
+                      {archiveLatest.reopenedAt && <div>重开时间 {new Date(archiveLatest.reopenedAt).toLocaleString('zh-CN')} · 理由：{archiveLatest.reopenReason}</div>}
+                      {archiveLatest.status === 'archived' && profile.workStatus === 'archived' && (
+                        <div className="mt-2 space-y-1.5">
+                          <input value={archiveReason} onChange={(event) => setArchiveReason(event.target.value)} placeholder="重开理由（必填）" className="field-control w-full px-2 py-1 text-[11px]" />
+                          <label className="flex items-center gap-1.5 text-slate-600">
+                            <input type="checkbox" checked={archiveConfirmed} onChange={(event) => setArchiveConfirmed(event.target.checked)} />
+                            确认重开案件并保留旧归档快照只读
+                          </label>
+                          <button type="button" disabled={archiveBusy || !archiveReason.trim() || !archiveConfirmed} onClick={() => void reopenArchive()} className="btn-secondary px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-50">重开案件</button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {profile.workStatus !== 'archived' && (
+                    <div className="rounded border border-slate-200 p-2.5">
+                      <div className="font-medium text-slate-700">归档预览与确认</div>
+                      {!archivePreview && (
+                        <button type="button" disabled={archiveBusy || !archiveChecklist.ready} onClick={() => void previewArchive()} className="brand-primary mt-1.5 px-3 py-1.5 text-[11px] text-white cursor-pointer disabled:opacity-50">预览正式归档（固定清单版本）</button>
+                      )}
+                      {archivePreview && (
+                        <div className="mt-1.5 space-y-1.5 text-[11px]">
+                          <div>预览：<span className="font-mono">{archivePreview.previewId}</span> · 过期 {new Date(archivePreview.expiresAt).toLocaleString('zh-CN')}</div>
+                          <div>确认前将再次复核目标目录、授权、清单版本与全部真实文件摘要；任何变化会停止并需重新预览。</div>
+                          <label className="flex items-center gap-1.5 text-slate-600">
+                            <input type="checkbox" checked={archiveConfirmed} onChange={(event) => setArchiveConfirmed(event.target.checked)} />
+                            我已按归档编号流程核对清单并确认正式归档
+                          </label>
+                          <button type="button" disabled={archiveBusy || !archiveConfirmed} onClick={() => void confirmArchive()} className="brand-primary px-3 py-1.5 text-[11px] text-white cursor-pointer disabled:opacity-50">二次确认并正式归档</button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {partyRemovalPrompt && (
         <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">

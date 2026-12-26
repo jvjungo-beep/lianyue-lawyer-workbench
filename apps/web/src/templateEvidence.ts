@@ -1,4 +1,5 @@
-export type Source = { name: string; text: string; docId?: string };
+import type { DraftingSourceMeta } from './sourceExcerpt';
+export type Source = { name: string; text: string; docId?: string; meta?: DraftingSourceMeta };
 export type Hit = { index: number; value: string; quote: string; location: string; source: number };
 export const TEMPLATE_PARTY_ROLES = ['申请人', '被申请人', '原告', '被告', '上诉人', '被上诉人', '申请执行人', '被执行人'] as const;
 const roleNames = [...TEMPLATE_PARTY_ROLES].sort((a, b) => b.length - a.length).join('|');

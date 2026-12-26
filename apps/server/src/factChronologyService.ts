@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  FactChronologyAttempt,
   FactChronologyBatchView,
   FactChronologyEvent,
   FactChronologyExcerpt,
@@ -219,6 +220,32 @@ function parseAnchors(text: string): number[] {
   return pages;
 }
 
+function factAttemptsPath(caseId: string): string {
+  return path.join(factBaseDir(), '.attempts', `${caseId}.json`);
+}
+
+export function listFactChronologyAttempts(caseId: string): FactChronologyAttempt[] {
+  const raw = readJson<FactChronologyAttempt[]>(factAttemptsPath(caseId), []);
+  return Array.isArray(raw)
+    ? raw.filter((item) => item && typeof item.attemptId === 'string' && typeof item.documentId === 'string')
+      .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))
+    : [];
+}
+
+function saveFactChronologyAttempt(caseId: string, attempt: FactChronologyAttempt): void {
+  const attempts = listFactChronologyAttempts(caseId).filter((item) => item.attemptId !== attempt.attemptId);
+  attempts.push(attempt);
+  attempts.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
+  // 仅保留最近 200 次尝试，避免无限增长；旧失败仍可在保留范围内按 attemptId 追溯。
+  writeJson(factAttemptsPath(caseId), attempts.slice(0, 200));
+}
+
+function updateFactChronologyAttempt(caseId: string, attemptId: string, patch: Partial<FactChronologyAttempt>): void {
+  const current = listFactChronologyAttempts(caseId).find((item) => item.attemptId === attemptId);
+  if (!current) return;
+  saveFactChronologyAttempt(caseId, { ...current, ...patch });
+}
+
 /**
  * 对一份已登记 PDF 执行：PRO 4000 强制 OCR → 新 skill 批次 → import-text → 抽取 worker → 候选 render。
  * 原文件只读；skill 案件目录位于本机私有 CASE_STORAGE_ROOT/.litigation_index。
@@ -253,6 +280,21 @@ export async function runFactChronologyForDocument(
         message: `${modelPreflight.blockedMessage || '模型通道不可用'}；未发起任何外部 OCR 或模型请求`
       };
     }
+    const previousFailed = listFactChronologyAttempts(caseId)
+      .find((item) => item.documentId === documentId && item.status === 'failed');
+    const attempt: FactChronologyAttempt = {
+      attemptId: `fact_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      documentId,
+      documentName: doc.fileName || path.basename(sourceAbs),
+      sourceSha256: sourceShaBefore,
+      status: 'running',
+      startedAt: new Date().toISOString(),
+      ...(previousFailed ? { retriedFromAttemptId: previousFailed.attemptId } : {})
+    };
+    saveFactChronologyAttempt(caseId, attempt);
+    let observedTotalPages: number | undefined;
+    let observedAnchorPages: number[] = [];
+    try {
     const caseDir = await ensureSkillCaseDir(caseId);
     const cacheDir = path.join(factBaseDir(), '.ocr-cache', caseId);
     fs.mkdirSync(cacheDir, { recursive: true });
@@ -302,6 +344,15 @@ export async function runFactChronologyForDocument(
       }
     }
 
+    observedTotalPages = expectedPages;
+    observedAnchorPages = [...anchorPages].sort((a, b) => a - b);
+    updateFactChronologyAttempt(caseId, attempt.attemptId, {
+      status: 'ocr_completed',
+      totalPages: expectedPages,
+      pageRange: observedAnchorPages.length ? { from: observedAnchorPages[0], to: observedAnchorPages[observedAnchorPages.length - 1] } : null,
+      coveredPages: observedAnchorPages,
+      message: 'OCR 完成，正在抽取事实候选；尚未完成核实。'
+    });
     const { batchDir, batchFolder, batchId } = await createBatchFolder(caseDir);
     const originalName = safeInputName(doc.fileName);
     const batchOriginalDir = path.join(batchDir, 'input', '原件');
@@ -394,13 +445,21 @@ export async function runFactChronologyForDocument(
     };
     writeJson(metaPath, metaWithWorker);
     if (workerResult.status === 'blocked') {
+      updateFactChronologyAttempt(caseId, attempt.attemptId, {
+        status: 'failed', finishedAt: new Date().toISOString(), failedPages: observedAnchorPages,
+        message: workerResult.message || '模型通道不可用，未发起外呼'
+      });
       return { ok: false, status: 'blocked', message: workerResult.message || '模型通道不可用，未发起外呼', validation: workerResult.validation as FactChronologyValidationView | undefined };
     }
     if (workerResult.status !== 'succeeded') {
+      const message = workerResult.message || workerResult.errors.join('；') || '事实抽取校验失败';
+      updateFactChronologyAttempt(caseId, attempt.attemptId, {
+        status: 'failed', finishedAt: new Date().toISOString(), failedPages: observedAnchorPages, message
+      });
       return {
         ok: false,
         status: 'failed',
-        message: workerResult.message || workerResult.errors.join('；') || '事实抽取校验失败',
+        message,
         validation: workerResult.validation
       };
     }
@@ -420,7 +479,28 @@ export async function runFactChronologyForDocument(
     const full = getFactChronologyView(caseId);
     const batch = full.batches.find((item) => item.batchFolder === batchFolder);
     if (!batch) throw new FactChronologyError('事实候选已生成但读取失败', 500);
-    return { ok: batch.status === 'ready' || batch.status === 'partial', status: batch.status === 'ready' || batch.status === 'partial' ? batch.status : 'failed', batch, validation: batch.validation, message: batch.error };
+    const resultOk = batch.status === 'ready' || batch.status === 'partial';
+    updateFactChronologyAttempt(caseId, attempt.attemptId, {
+      status: resultOk ? (batch.status === 'partial' ? 'partial' : 'completed') : 'failed',
+      finishedAt: new Date().toISOString(),
+      totalPages: observedTotalPages,
+      pageRange: observedAnchorPages.length ? { from: observedAnchorPages[0], to: observedAnchorPages[observedAnchorPages.length - 1] } : null,
+      coveredPages: resultOk ? observedAnchorPages : [],
+      failedPages: resultOk ? [] : observedAnchorPages,
+      ...(resultOk && attempt.retriedFromAttemptId ? { recovered: true } : {}),
+      message: batch.error || (resultOk ? '候选已生成，等待律师核实；未核实前不得作为正式依据。' : '抽取未完成')
+    });
+    return { ok: resultOk, status: batch.status === 'ready' || batch.status === 'partial' ? batch.status : 'failed', batch, validation: batch.validation, message: batch.error };
+    } catch (error) {
+      updateFactChronologyAttempt(caseId, attempt.attemptId, {
+        status: 'failed',
+        finishedAt: new Date().toISOString(),
+        ...(observedTotalPages ? { totalPages: observedTotalPages } : {}),
+        ...(observedAnchorPages.length ? { failedPages: observedAnchorPages } : {}),
+        message: error instanceof Error ? error.message : String(error)
+      });
+      throw error;
+    }
   });
 }
 
@@ -584,6 +664,7 @@ export function getFactChronologyView(caseId: string): FactChronologyResponse {
     caseId,
     status: latest ? latest.status : 'not_started',
     ...(latest ? { latestBatchFolder: latest.batchFolder } : {}),
-    batches
+    batches,
+    attempts: listFactChronologyAttempts(caseId)
   };
 }

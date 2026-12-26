@@ -47,6 +47,9 @@ export interface CaseProfile {
   workStatusManuallySet?: boolean;
   closedDate?: string;
   workingRootPath?: string;
+  /** 正式归档编号与时间；旧按钮遗留的无编号 archived 不会被当作正式归档。 */
+  archiveNo?: string;
+  archivedAt?: string;
   ourParties: PartyInfo[];
   opponentParties: PartyInfo[];
   thirdParties: PartyInfo[];
@@ -54,6 +57,57 @@ export interface CaseProfile {
   autoArchiveThreshold: number;
   notes?: string;
   updatedAt: string;
+}
+
+export interface CaseArchiveChecklist {
+  caseId: string;
+  caseName: string;
+  caseNumber: string;
+  workStatus: CaseWorkStatus;
+  closedDate?: string;
+  responsibleAttorney?: string;
+  archiveLocation: string;
+  generatedAt: string;
+  checklistDigest: string;
+  ready: boolean;
+  blockers: Array<{ code: string; message: string }>;
+  warnings: Array<{ code: string; message: string }>;
+  deliverables: Array<{ documentId: string; fileName: string; relPath: string; sha256: string; sizeBytes: number }>;
+  snapshot: {
+    rootPath: string;
+    profileUpdatedAt: string;
+    files: Array<{ documentId: string; relPath: string; sha256: string; sizeBytes: number; exists: boolean; digestMatches: boolean }>;
+  };
+}
+
+export interface CaseArchivePreview {
+  previewId: string;
+  caseId: string;
+  checklistDigest: string;
+  expiresAt: string;
+  checklist: CaseArchiveChecklist;
+}
+
+export interface CaseArchiveRecord {
+  archiveNo: string;
+  caseId: string;
+  checklistDigest: string;
+  location: string;
+  snapshot: CaseArchiveChecklist['snapshot'];
+  createdAt: string;
+  status: 'archived' | 'reopened';
+  reopenedAt?: string;
+  reopenReason?: string;
+}
+
+export interface CaseArchiveConfirmResult {
+  caseId: string;
+  archiveNo: string;
+  archivedAt: string;
+  checklistDigest: string;
+  record: CaseArchiveRecord;
+  profile: CaseProfile;
+  replayed?: boolean;
 }
 
 export interface CaseMetadataIssue {
@@ -623,6 +677,14 @@ export interface TaskRunRecord {
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
+  /** R20 任务中心投影：按原线程/审批/成果回查，不跳相邻会话。 */
+  taskId?: string;
+  approvalId?: string;
+  artifactIds?: string[];
+  progressUpdatedAt?: string;
+  eventSeq?: number;
+  allowedActions?: Array<'cancel' | 'approve' | 'reject' | 'retry' | 'view_origin' | 'view_only'>;
+  locationState?: 'exact' | 'legacy_readonly';
 }
 
 export type StandaloneTodoStatus = 'pending' | 'done' | 'cancelled';
@@ -2315,11 +2377,30 @@ export interface FactChronologyBatchView {
   error?: string;
 }
 
+export interface FactChronologyAttempt {
+  attemptId: string;
+  documentId: string;
+  documentName: string;
+  sourceSha256: string;
+  status: 'running' | 'ocr_completed' | 'completed' | 'partial' | 'failed';
+  startedAt: string;
+  finishedAt?: string;
+  totalPages?: number;
+  pageRange?: { from: number; to: number } | null;
+  coveredPages?: number[];
+  unreadPages?: number[];
+  failedPages?: number[];
+  message?: string;
+  retriedFromAttemptId?: string;
+  recovered?: boolean;
+}
+
 export interface FactChronologyResponse {
   caseId: string;
   status: FactChronologyStatus;
   latestBatchFolder?: string;
   batches: FactChronologyBatchView[];
+  attempts?: FactChronologyAttempt[];
 }
 
 /** 工作台事实复核：固定确认语与逐项清单；服务端拒绝任何未全选的复核请求。 */

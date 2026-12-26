@@ -183,6 +183,10 @@ export function mergePortableProfile(base: CaseProfile, disk: Partial<CaseProfil
   if (excludedAt !== undefined) next.excludedAt = excludedAt || undefined;
   const closedDate = text(disk.closedDate);
   if (closedDate !== undefined) next.closedDate = closedDate || undefined;
+  const archiveNo = text(disk.archiveNo);
+  if (archiveNo !== undefined) next.archiveNo = archiveNo || undefined;
+  const archivedAt = text(disk.archivedAt);
+  if (archivedAt !== undefined) next.archivedAt = archivedAt || undefined;
   if (disk.templateKey && Object.prototype.hasOwnProperty.call(LITIGATION_TEMPLATES, disk.templateKey)) {
     next.templateKey = disk.templateKey as LitigationTemplateKey;
   }

@@ -50,6 +50,7 @@ import {
   markIncrementalCandidatesRegistered
 } from '../incrementalCaseScanner.js';
 import { bulkUpdateCaseWorkStatus, updateCaseWorkStatus } from '../caseStatus.js';
+import { CaseArchiveError, confirmCaseArchive, getCaseArchiveChecklist, getLatestCaseArchive, previewCaseArchive, reopenCaseArchive } from '../caseArchiveService.js';
 import { setCaseExcluded } from '../caseExclusion.js';
 import { exportPortableMetadata, rebuildPortableMetadata } from '../portableIndexService.js';
 import { discoverNutstoreSyncRoots } from '../nutstoreRoots.js';
@@ -368,6 +369,53 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
     if (updated.profile.workStatus !== 'pending_archive') syncLedgerFiles();
     return updated;
   });
+  // R21：正式归档只读清单 → 预览 → 二次确认 → 按号重开；旧快照只读。
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/formal-archive', async (req, reply) => {
+    try {
+      return { checklist: getCaseArchiveChecklist(req.params.caseId), latestArchive: getLatestCaseArchive(req.params.caseId) };
+    } catch (error) {
+      if (error instanceof CaseArchiveError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      throw error;
+    }
+  });
+  app.post<{ Params: { caseId: string }; Body: { checklistDigest?: string } }>('/api/cases/:caseId/formal-archive/preview', async (req, reply) => {
+    if (req.headers['x-litigation-direct-user'] !== '1') return reply.code(403).send({ error: '归档预览只能由本机律师操作', code: 'DIRECT_USER_REQUIRED' });
+    try {
+      return { preview: previewCaseArchive(req.params.caseId, { checklistDigest: typeof req.body?.checklistDigest === 'string' ? req.body.checklistDigest : undefined }) };
+    } catch (error) {
+      if (error instanceof CaseArchiveError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      throw error;
+    }
+  });
+  app.post<{ Params: { caseId: string }; Body: { previewId?: string; operationId?: string; checklistDigest?: string; confirmed?: boolean } }>(
+    '/api/cases/:caseId/formal-archive/confirm',
+    async (req, reply) => {
+      if (req.headers['x-litigation-direct-user'] !== '1') return reply.code(403).send({ error: '正式归档只能由本机律师操作', code: 'DIRECT_USER_REQUIRED' });
+      try {
+        const result = confirmCaseArchive(req.params.caseId, req.body || {});
+        caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'case_archived' });
+        return result;
+      } catch (error) {
+        if (error instanceof CaseArchiveError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+        throw error;
+      }
+    }
+  );
+  app.post<{ Params: { caseId: string }; Body: { operationId?: string; archiveNo?: string; reason?: string; confirmed?: boolean } }>(
+    '/api/cases/:caseId/formal-archive/reopen',
+    async (req, reply) => {
+      if (req.headers['x-litigation-direct-user'] !== '1') return reply.code(403).send({ error: '重开案件只能由本机律师操作', code: 'DIRECT_USER_REQUIRED' });
+      try {
+        const result = reopenCaseArchive(req.params.caseId, req.body || {});
+        caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'case_reopened' });
+        return result;
+      } catch (error) {
+        if (error instanceof CaseArchiveError) return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+        throw error;
+      }
+    }
+  );
+
   app.post<{ Body: { caseIds?: string[]; workStatus?: 'pending_archive' } }>('/api/cases/bulk-status', async (req, reply) => {
     try {
       return bulkUpdateCaseWorkStatus(Array.isArray(req.body?.caseIds) ? req.body.caseIds : [], req.body?.workStatus || 'pending_archive');

@@ -115,6 +115,25 @@ export const casesAndDashboardApi = {
   createDemoCase: () => req<{ profile: CaseProfile; rootPath: string }>('/api/cases/demo', { method: 'POST' }),
   getCase: (caseId: string) =>
     req<{ profile: CaseProfile; rootPath: string; documents: CaseDocument[] }>(`/api/cases/${encodeURIComponent(caseId)}`),
+  getCaseArchive: (caseId: string) =>
+    req<{ checklist: import('@litigation/shared').CaseArchiveChecklist; latestArchive: import('@litigation/shared').CaseArchiveRecord | null }>(
+      `/api/cases/${encodeURIComponent(caseId)}/formal-archive`
+    ),
+  previewCaseArchive: (caseId: string, checklistDigest: string) =>
+    req<{ preview: import('@litigation/shared').CaseArchivePreview }>(
+      `/api/cases/${encodeURIComponent(caseId)}/formal-archive/preview`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ checklistDigest }) }
+    ),
+  confirmCaseArchive: (caseId: string, input: { previewId: string; operationId: string; checklistDigest: string; confirmed: true }) =>
+    req<import('@litigation/shared').CaseArchiveConfirmResult>(
+      `/api/cases/${encodeURIComponent(caseId)}/formal-archive/confirm`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
+    ),
+  reopenCaseArchive: (caseId: string, input: { operationId: string; archiveNo: string; reason: string; confirmed: true }) =>
+    req<import('@litigation/shared').CaseArchiveConfirmResult>(
+      `/api/cases/${encodeURIComponent(caseId)}/formal-archive/reopen`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
+    ),
   updateCaseProfile: (caseId: string, patch: Partial<CaseProfile>, options?: { confirmRemovedParties?: string[] }) =>
     req<{ profile: CaseProfile }>(`/api/cases/${encodeURIComponent(caseId)}/profile`, {
       method: 'PATCH',

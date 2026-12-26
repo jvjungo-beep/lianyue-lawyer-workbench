@@ -72,7 +72,7 @@ import {
   withAgentApproval,
   type AgentApprovalStatus
 } from '../agentApprovals.js';
-import { createTaskRun, findTaskRunByOperationId, finishTaskRun, listTasks } from '../workflowService.js';
+import { createTaskRun, findTaskRunByOperationId, finishTaskRun, listTasks, listTaskCenterRecords } from '../workflowService.js';
 import { describeActualModel, resolveChatModel } from '../modelProvider.js';
 
 /** Layer 0：系统健康、台账、设置、模板、通用文件/预览/编辑、审批中心、技能与 AI 对话路由。 */
@@ -108,7 +108,10 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     return updateRuntimeSettings(body as Parameters<typeof updateRuntimeSettings>[0]);
   });
 
-  app.post('/api/settings/test-mineru', async () => testMineruConnection());
+  app.post('/api/settings/test-mineru', async (req) => {
+    const body = (req.body || {}) as { mineruApiKey?: unknown };
+    return testMineruConnection(typeof body.mineruApiKey === 'string' ? body.mineruApiKey : undefined);
+  });
 
   app.get('/api/templates', async () => ({ templates: LITIGATION_TEMPLATES }));
 
@@ -677,8 +680,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
   });
 
 
-  app.get<{ Querystring: { caseId?: string; limit?: string } }>('/api/tasks', async (req) => ({
-    tasks: listTasks(req.query.caseId, Number(req.query.limit || 100))
+  app.get<{ Querystring: { caseId?: string; limit?: string; sinceSeq?: string } }>('/api/tasks', async (req) => ({
+    tasks: listTaskCenterRecords(
+      req.query.caseId,
+      Number(req.query.limit || 100),
+      req.query.sinceSeq !== undefined && Number.isFinite(Number(req.query.sinceSeq)) ? Number(req.query.sinceSeq) : undefined
+    ),
+    serverSeq: Date.now()
   }));
   app.get<{ Params: { operationId: string } }>('/api/tasks/by-operation/:operationId', async (req) => ({
     task: findTaskRunByOperationId(req.params.operationId) || null

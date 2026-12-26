@@ -169,6 +169,7 @@ export function LogBackupSettings({ onNotify }: { onNotify?: (message: string) =
         <button type="button" disabled={selecting} onClick={() => void loadCandidates()} className="btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-40"><RefreshCw className="h-3 w-3" />刷新批准目录候选</button>
       </div>
       <p className="mt-1 text-[11px] leading-5 text-slate-500">{selectionMessage || '无需手填路径：由本机服务列出批准私有备份目录候选或复用既有验包记录。'}</p>
+      <p className="mt-1 text-[10px] leading-4 text-slate-500">一键备份本机日志与案件日志页共用同一流程：固定范围预览、独立恢复凭据、同盘风险提示、隔离验包；本设置页提供只读盘点与验包，不后台删除。</p>
       {candidates.length > 0 && (
         <div className="mt-2 space-y-1" aria-label="批准目录备份包候选">
           {candidates.map((candidate) => (
