@@ -6,6 +6,18 @@ import {
 } from '@litigation/shared';
 export type Sample = { topic: string; phrases: string[]; fingerprint: string };
 export type Profile = { enabled: boolean; phrases: string[]; samples: Sample[] };
+export type StylePreview = { version: number; profile: Profile };
+
+/** 下拉框与可恢复画像只认同一次成功读取。清空后即使读取失败，也能直接重选该版本。 */
+export async function loadStylePreview(
+  version: number,
+  read: (version: number) => Promise<{ profile: Profile }>,
+  view: (preview?: StylePreview) => void,
+) {
+  view(undefined);
+  if (version) view({ version, profile: (await read(version)).profile });
+}
+
 export const empty = (): Profile => ({ enabled: true, phrases: [], samples: [] });
 export function category(s: string) {
   if (/撤回反诉/.test(s)) return '撤回反诉';

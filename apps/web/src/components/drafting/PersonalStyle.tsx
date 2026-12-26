@@ -13,8 +13,10 @@ import {
   isPersonalStyleDirty,
   isSafePersonalStyleText,
   safePersonalStyleCandidates,
+  loadStylePreview,
   type Profile,
   type Sample,
+  type StylePreview,
 } from '../../personalStyle';
 import {
   ensureStyleAuthor,
@@ -231,7 +233,7 @@ function Library({
     [proposed, propose] = useState<string[]>([]),
     [text, write] = useState(''),
     [enabled, toggle] = useState(true),
-    [older, view] = useState<Profile>(),
+    [older, view] = useState<StylePreview>(),
     [paused, pause] = useState(false);
   const current = useRef(true);
   const running = useRef(false);
@@ -605,11 +607,10 @@ function Library({
         <>
           <select
             aria-label="历史风格"
-            defaultValue=""
+            value={older?.version ?? ''}
             onChange={(e) => {
               const n = Number(e.target.value);
-              if (!n) return view(undefined);
-              run(async () => view((await styleApi.read(owner, kind, n)).profile));
+              run(() => loadStylePreview(n, v => styleApi.read(owner, kind, v), view));
             }}
           >
             <option value="">查看历史版本</option>
@@ -621,14 +622,14 @@ function Library({
           </select>
           {older && (
             <>
-              <pre>{older.phrases.join('\n')}</pre>
+              <pre>{older.profile.phrases.join('\n')}</pre>
               <button
                 onClick={() =>
                   run(async () => {
-                    if (!confirm('将历史风格另存为新版本？')) return;
+                    if (!confirm('将历史风格 V' + older.version + ' 另存为新版本？')) return;
                     ensureOwner();
-                    const r = await styleApi.save(owner, kind, version, older);
-                    open(older, r.latest);
+                    const r = await styleApi.save(owner, kind, version, older.profile);
+                    open(older.profile, r.latest);
                   })
                 }
               >

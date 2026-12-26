@@ -1,7 +1,30 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as personalStyleModel from './personalStyle';
-import { features, buildStyle, clean, category, isSafePersonalStyleText, safePersonalStyleCandidates } from './personalStyle';
+import {
+  features, buildStyle, clean, category, isSafePersonalStyleText, safePersonalStyleCandidates,
+  loadStylePreview, type StylePreview,
+} from './personalStyle';
+
+test('历史风格切换时立即撤下旧预览，读取失败后可重选同版，恢复来源与画像绑定', async () => {
+  let preview: StylePreview | undefined;
+  const view = (next?: StylePreview) => { preview = next; };
+  const read = async (version: number) => ({
+    latest: 3,
+    profile: { enabled: true, phrases: [version === 1 ? '特此函告' : '综上所述'], samples: [] },
+  });
+  await loadStylePreview(1, read, view);
+  assert.deepEqual(preview, { version: 1, profile: (await read(1)).profile });
+  const failed = loadStylePreview(2, async () => { throw Error('读取失败'); }, view);
+  assert.equal(preview, undefined);
+  await assert.rejects(failed, /读取失败/);
+  assert.equal(preview, undefined);
+  await loadStylePreview(2, read, view);
+  assert.deepEqual(preview, { version: 2, profile: (await read(2)).profile });
+  await loadStylePreview(0, read, view);
+  assert.equal(preview, undefined);
+});
+
 test('no identifying digits in proposed phrases, disabled profile stays empty', () => {
   const t = '根据委托人提供的证据材料及陈述，事实如下。示例公司应当支付938432元。';
   assert.ok(features(t).some((s) => s.includes('根据委托人')));
