@@ -16,3 +16,4 @@ export * from './collabProtocol.js';
 export * from './caseFolderTag.js';
 export * from './lendingTrial.js';
 export * from './lendingRules.js';
+export * from './lendingRehearsal.js';
