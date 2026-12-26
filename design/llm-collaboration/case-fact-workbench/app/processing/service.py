@@ -108,6 +108,7 @@ def _check_snapshot_page(entry, page_no, page):
     """旧适配器可能省略来源字段，明确返回的标识必须与冻结快照一致。"""
     for label, expected, actual in (
         ("材料", entry["material_id"], page.get("material_id")),
+        ("文件名", entry.get("name"), page.get("name")),
         ("页号", page_no, page.get("page_no")),
         ("版本", entry.get("file_version"), page.get("source_version")),
     ):

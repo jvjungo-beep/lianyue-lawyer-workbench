@@ -167,6 +167,20 @@ class ProcessingSources(unittest.TestCase):
         self.assertNotIn("A.txt", markdown)
         self.assertIn("新名称.txt", markdown)
 
+    def test_rename_between_snapshot_and_page_read_requires_resync(self):
+        frozen = self.service.start_for_case(CASE)
+        self.provider._materials["A"]["name"] = "改名后.txt"
+        result = self.run_job(frozen)
+        self.assertEqual(result["units"][0]["error_code"], "MATERIAL_READ_ERROR")
+        self.assertIn("重新同步", result["units"][0]["error_message"])
+        self.assertEqual(self.gateway.calls, [])
+        self.assertEqual(self.sync()["job"]["state"], "completed")
+        tables, markdown = self.tables_and_markdown()
+        self.assertEqual(self.gateway.calls[0]["materials"][0]["name"], "改名后.txt")
+        self.assertEqual(tables["events"][0]["sources"][0]["name"], "改名后.txt")
+        self.assertIn("改名后.txt 第1页", markdown)
+        self.assertNotIn("A.txt", markdown)
+
     def test_pending_metadata_tracks_latest_parties_without_changing_frozen_job(self):
         job = self.service.start_for_case(CASE)
         self.service.pause_job(job["job_id"])
@@ -270,3 +284,4 @@ class ProcessingSources(unittest.TestCase):
         pages = self.gateway.calls[0]["materials"][0]["pages"]
         self.assertEqual([page["page_no"] for page in pages], [1, 2])
         self.assertEqual(pages[1]["source_version"], "v1")
+        self.assertEqual(self.tables_and_markdown()[0]["events"][0]["sources"][0]["name"], "A.txt")
