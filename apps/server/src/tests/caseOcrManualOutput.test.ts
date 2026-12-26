@@ -23,6 +23,39 @@ interface ManifestEntryWithOutputProtection {
   status: string;
 }
 
+test('无登记同名文件、识别失败后重试和旧清单无摘要均不覆盖人工文件', async () => {
+  const { rootPath, profile } = createNewCase({ caseName: '虚构旧文件保护' });
+  const source = '卷/甲.pdf';
+  const existing = 'OCR_Markdown/卷/甲.md';
+  fs.mkdirSync(path.join(rootPath, '卷'), { recursive: true });
+  fs.mkdirSync(path.dirname(path.join(rootPath, existing)), { recursive: true });
+  fs.writeFileSync(path.join(rootPath, source), 'v1');
+  fs.writeFileSync(path.join(rootPath, existing), '原有笔记');
+  const options = { folderRelPath: '卷', selectedPaths: [source], retryFailed: true };
+  const failed = await runCaseIncrementalOcr(profile.caseId, options, {
+    parsePdf: async () => { throw new Error('模拟中断'); }
+  });
+  assert.equal(failed.run?.failedCount, 1);
+  const run = () => runCaseIncrementalOcr(profile.caseId, options, {
+    parsePdf: async (buffer) => ({ markdown: buffer.toString(), pageCount: 1 })
+  });
+  const first = await run();
+  assert.equal(fs.readFileSync(path.join(rootPath, existing), 'utf8'), '原有笔记');
+  const current = first.summary.entries[0].outputRelPath;
+  assert.notEqual(current, existing);
+  const manifestPath = path.join(rootPath, OCR_MANIFEST_REL);
+  const oldManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  delete oldManifest.entries[0].outputSha256;
+  delete oldManifest.entries[0].ctimeMs;
+  fs.writeFileSync(manifestPath, JSON.stringify(oldManifest));
+  assert.equal((await run()).run, null, '旧清单来源头匹配时保留可读状态');
+  fs.appendFileSync(path.join(rootPath, current), '\n人工记录');
+  fs.writeFileSync(path.join(rootPath, source), 'v2');
+  const updated = await run();
+  assert.notEqual(updated.summary.entries[0].outputRelPath, current);
+  assert.match(fs.readFileSync(path.join(rootPath, current), 'utf8'), /人工记录/);
+});
+
 test('人工修改 OCR MD 后再次转换保留人工版并生成系统更新版，manifest 指向真实新文件', async () => {
   const { rootPath, profile } = createNewCase({ caseName: '虚拟OCR人工版本保护' });
   const sourceRelPath = '证据/扫描.pdf';

@@ -27,6 +27,7 @@ import {
 } from '@litigation/shared';
 import { getCaseRow, listDocuments, saveDocumentPages, upsertDocument } from './db.js';
 import { caseEvents } from './caseManager.js';
+import { isIgnoredSyncNoiseFile } from './nutstoreGuard.js';
 import { splitPlainTextByLines, type ParsedDocumentResult } from './docParser.js';
 import { parseDocumentForUse } from './documentAccess.js';
 import { createModelClient, describeActualModel, getModelRequestDefaults, MODEL_TASK_TIMEOUT_MS, resolveChatModel } from './modelProvider.js';
@@ -183,6 +184,9 @@ function normalizeExactPdfPaths(input: unknown): string[] {
   if (!Array.isArray(input) || !input.length) throw new Error('请先在左栏勾选至少一份具体 PDF 文件');
   const paths = input.map((relPath) => {
     validateReviewRelativePath(relPath);
+    if (relPath.split('/').some(isIgnoredSyncNoiseFile)) {
+      throw new Error(`临时文件或冲突副本不可用于阅卷，请重新选择：${relPath}`);
+    }
     if (!/\.pdf$/i.test(relPath)) throw new Error(`刑事阅卷只接受具体 PDF 文件，不接受目录或其他格式：${relPath}`);
     return relPath;
   });

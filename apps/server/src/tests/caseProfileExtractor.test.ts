@@ -16,6 +16,23 @@ after(async () => {
   await removeTempDir(root);
 });
 
+test('概况磁盘补读跳过临时文件和冲突目录', async () => {
+  const created = createNewCase({ caseName: '虚构噪音材料' });
+  for (const rel of ['卷/~$合同.txt', '卷/资料（冲突副本）/起诉状.txt']) {
+    const file = path.join(created.rootPath, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '此致示例法院');
+  }
+  let calls = 0;
+  const result = await extractCaseProfileFromMaterials(created.profile.caseId, async () => {
+    calls++;
+    return { confidence: 1, court: '示例法院' };
+  });
+  assert.equal(calls, 0);
+  assert.equal(result.sourceDocumentCount, 0);
+  assert.deepEqual(result.updatedFields, []);
+});
+
 test('概况从本地案卷补读并只填写空缺字段', async () => {
   const created = createNewCase({ caseName: '星辰运输合同审核', caseNumber: '', court: '', causeOfAction: '' });
   const caseId = created.profile.caseId;

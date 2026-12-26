@@ -140,6 +140,9 @@ test('预检零模型零 OCR，三选二精确范围、路径/类别/符号链�
     runOcr: async () => { ocrCalls += 1; throw new Error('不应调用 OCR'); }
   });
   const preflight = await service.preflight(profile.caseId, [scan, readable, readable]);
+  for (const noise of ['卷宗/~$临时.pdf', '卷宗/冲突副本/甲.pdf']) {
+    await assert.rejects(service.preflight(profile.caseId, [noise]), /临时文件或冲突副本/);
+  }
   assert.deepEqual(preflight.sourceRelativePaths, [readable, scan].sort((a, b) => a.localeCompare(b, 'zh-CN')));
   assert.deepEqual(preflight.readable.map((file) => file.path), [readable]);
   assert.deepEqual(preflight.needsOcr.map((file) => file.path), [scan]);

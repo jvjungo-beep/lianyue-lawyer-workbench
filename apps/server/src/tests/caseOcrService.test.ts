@@ -107,6 +107,44 @@ test('所选目录仅显示自身和子树，转换勾选项，保留其他目�
   assert.deepEqual(readManifest(caseRoot).entries.find((entry) => entry.sourceRelPath === sibling), siblingEntry);
 });
 
+test('只转其他 PDF 不会把旧输出误认作新版，等长且保持时间也重核所选来源', async () => {
+  const { rootPath, profile: { caseId } } = createNewCase({ caseName: '虚构增量核对' });
+  const a = '卷/甲.pdf';
+  const b = '卷/乙.pdf';
+  const original = writePdf(rootPath, a, 'v1');
+  writePdf(rootPath, b);
+  const run = (selected: string) => runCaseIncrementalOcr(caseId, { folderRelPath: '卷', selectedPaths: [selected] }, {
+    parsePdf: async (buffer) => ({ markdown: buffer.toString(), pageCount: 1 })
+  });
+  await run(a);
+  const stamp = new Date('2026-01-02T00:00:00Z');
+  writePdf(rootPath, a, 'v2-expanded');
+  fs.utimesSync(original, stamp, stamp);
+  await run(b);
+  const status = () => getCaseOcrStatus(caseId, '卷').entries.find(e => e.sourceRelPath === a)?.status;
+  assert.equal(status(), 'pending_updated');
+  assert.equal((await run(b)).run, null);
+  assert.equal(status(), 'pending_updated');
+  assert.equal((await run(a)).run?.convertedCount, 1);
+  assert.equal(status(), 'done');
+  writePdf(rootPath, a, 'v3-expanded');
+  fs.utimesSync(original, stamp, stamp);
+  assert.equal((await run(a)).run?.convertedCount, 1);
+  assert.match(fs.readFileSync(path.join(rootPath, OCR_OUTPUT_DIR, '卷/甲.md'), 'utf8'), /v3-expanded/);
+  assert.equal((await run(a)).run, null);
+});
+
+test('同步噪音与冲突副本的整个路径段都排除，明确选择时返回原因', async () => {
+  const { rootPath, profile: { caseId } } = createNewCase({ caseName: '虚构过滤测试' });
+  const noise = ['卷/~$临时.pdf', '卷/样本（冲突副本）.pdf', '卷/目录（冲突副本）/甲.pdf', '卷/临时.partial/乙.pdf'];
+  for (const rel of [...noise, '卷/正常.pdf']) writePdf(rootPath, rel);
+  assert.deepEqual(getCaseOcrStatus(caseId, '卷').entries.map(e => e.sourceRelPath), ['卷/正常.pdf']);
+  for (const rel of noise) {
+    await assert.rejects(runCaseIncrementalOcr(caseId, { folderRelPath: '卷', selectedPaths: [rel] }, fakeParser([])), /临时文件|冲突副本/);
+    assert.ok(fs.existsSync(path.join(rootPath, rel)));
+  }
+});
+
 test('拒绝空选择、越界目录和失效文件，失败项需勾选并显式允许重试', async () => {
   const { rootPath: caseRoot, profile: { caseId } } = createNewCase({ caseName: '选择边界OCR测试' });
   const folderRelPath = '证据';

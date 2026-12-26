@@ -11,12 +11,15 @@ import { getCaseRow } from './db.js';
 import { caseEvents } from './caseManager.js';
 import { runtimeConfig } from './config.js';
 import { getOcrGatewayApiKey, parsePdfWithMineru } from './mineruClient.js';
+import { isIgnoredSyncNoiseFile } from './nutstoreGuard.js';
 
 export const OCR_OUTPUT_DIR = 'OCR_Markdown';
 export const OCR_MANIFEST_REL = `${OCR_OUTPUT_DIR}/.ocr-manifest.json`;
 export const OCR_LOG_REL = `${OCR_OUTPUT_DIR}/_OCR识别日志.md`;
 
 type ProtectedCaseOcrFileEntry = CaseOcrFileEntry & {
+  /** An observation hint only. Selected PDFs are always rehashed. */
+  ctimeMs?: number;
   /** SHA of the last system-written MD at outputRelPath. */
   outputSha256?: string;
   /** A human-edited prior output retained in place instead of being overwritten. */
@@ -99,9 +102,9 @@ function validateSourcePath(relPath: unknown): string {
     throw new Error('请选择案卷内的具体文件夹或 PDF 文件');
   }
   const segments = relPath.split('/');
-  if (segments.some((segment) => !segment || segment.startsWith('.')) ||
+  if (segments.some(isIgnoredSyncNoiseFile) ||
       segments[0].toLowerCase() === OCR_OUTPUT_DIR.toLowerCase()) {
-    throw new Error('不能选择根目录、隐藏目录或 OCR 输出目录中的路径');
+    throw new Error('不能选择根目录、隐藏目录、临时文件、冲突副本或 OCR 输出目录中的路径');
   }
   return relPath;
 }
@@ -170,6 +173,7 @@ interface ScannedPdfFile {
   outputRelPath: string;
   sizeBytes: number;
   mtimeMs: number;
+  ctimeMs: number;
 }
 
 function scanCasePdfFiles(rootPath: string, folderRelPath: string): ScannedPdfFile[] {
@@ -179,7 +183,7 @@ function scanCasePdfFiles(rootPath: string, folderRelPath: string): ScannedPdfFi
     const entries = fs.readdirSync(directory.absPath, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name.includes('\\') || entry.isSymbolicLink()) continue;
+      if (isIgnoredSyncNoiseFile(entry.name) || entry.name.includes('\\') || entry.isSymbolicLink()) continue;
       const childRel = relDir ? `${relDir}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         walk(childRel);
@@ -190,7 +194,8 @@ function scanCasePdfFiles(rootPath: string, folderRelPath: string): ScannedPdfFi
           sourceRelPath: childRel,
           outputRelPath: toOutputMdRelPath(childRel),
           sizeBytes: pdf.stat.size,
-          mtimeMs: Math.round(pdf.stat.mtimeMs)
+          mtimeMs: Math.round(pdf.stat.mtimeMs),
+          ctimeMs: pdf.stat.ctimeMs
         });
       }
     }
@@ -395,13 +400,23 @@ function buildStatusSummary(
   };
 }
 
+/** The MD header records the source actually converted, even after later scans. */
+function convertedSourceSha(buffer: Buffer, sourceRelPath: string): string | undefined {
+  const end = buffer.indexOf(10);
+  const header = buffer.toString('utf8', 0, end < 0 ? buffer.length : end).trimEnd();
+  const prefix = `<!-- OCR_SOURCE: ${sourceRelPath} | SHA256: `;
+  if (!header.startsWith(prefix) || !header.endsWith('-->')) return undefined;
+  return /^([a-f0-9]{64}) \| PAGES: /.exec(header.slice(prefix.length))?.[1];
+}
+
 function computeReconciledEntries(
   rootPath: string,
   folderRelPath: string,
   manifest: StoredManifest,
   scanned: ScannedPdfFile[],
   nowIso: string,
-  preserveUnselected = false
+  preserveUnselected = false,
+  selectedPaths?: ReadonlySet<string>
 ): ProtectedCaseOcrFileEntry[] {
   const existingMap = new Map(manifest.entries.map((e) => [e.sourceRelPath, e]));
   const hasPriorRuns = manifest.runs.length > 0 || manifest.entries.some((e) => e.status === 'done');
@@ -412,17 +427,15 @@ function computeReconciledEntries(
     seenPaths.add(file.sourceRelPath);
     const prev = existingMap.get(file.sourceRelPath);
     const sha256 =
-      prev && prev.sizeBytes === file.sizeBytes && prev.mtimeMs === file.mtimeMs && prev.sha256
+      !selectedPaths?.has(file.sourceRelPath) && prev && prev.sizeBytes === file.sizeBytes &&
+      prev.mtimeMs === file.mtimeMs && prev.ctimeMs === file.ctimeMs && prev.sha256
         ? prev.sha256
         : computeBufferSha256(readCaseFile(rootPath, file.sourceRelPath).buffer);
 
     if (!prev) {
       nextEntries.push({
-        sourceRelPath: file.sourceRelPath,
-        outputRelPath: file.outputRelPath,
+        ...file,
         sha256,
-        sizeBytes: file.sizeBytes,
-        mtimeMs: file.mtimeMs,
         firstSeenAt: nowIso,
         batchKind: hasPriorRuns ? 'incremental' : 'initial',
         status: 'pending_new'
@@ -433,58 +446,29 @@ function computeReconciledEntries(
     // outputRelPath is the current system version, not necessarily the legacy
     // canonical path. A prior human-edited canonical file remains untouched.
     const outputRelPath = prev.outputRelPath || file.outputRelPath;
+    const entry = { ...prev, ...file, sha256, outputRelPath, removedFromSource: false };
     const output = inspectCasePath(rootPath, outputRelPath, 'file', 'allow');
-    let outputSha256 = prev.outputSha256;
-    let outputModified = false;
-    if (output) {
-      const currentOutputSha = computeBufferSha256(readCaseFile(rootPath, outputRelPath).buffer);
-      if (!outputSha256) outputSha256 = currentOutputSha; // safe migration for old manifests
-      else outputModified = outputSha256 !== currentOutputSha;
-    }
-
-    if ((prev.status === 'done' || prev.status === 'pending_missing_output' || prev.status === 'pending_updated') && prev.sha256 === sha256) {
-      nextEntries.push({
-        ...prev,
-        outputRelPath,
-        outputSha256,
-        sizeBytes: file.sizeBytes,
-        mtimeMs: file.mtimeMs,
-        removedFromSource: false,
-        batchKind: outputModified ? 'updated' : prev.batchKind,
-        status: !output ? 'pending_missing_output' : outputModified ? 'pending_updated' : 'done',
-        error: !output
-          ? '目标 MD 文件缺失，需重新生成'
-          : outputModified
-            ? '输出 MD 已人工修改；再次转换将保留人工版并生成系统更新版本'
-            : undefined
-      });
+    if (prev.status === 'failed' && prev.sha256 === sha256) {
+      nextEntries.push(entry); // unchanged failures require explicit retry
       continue;
     }
-
-    if (prev.sha256 !== sha256) {
-      const wasConverted = Boolean(prev.lastOcrAt) || prev.status === 'done' || Boolean(outputSha256);
-      nextEntries.push({
-        ...prev,
-        outputRelPath,
-        outputSha256,
-        sha256,
-        sizeBytes: file.sizeBytes,
-        mtimeMs: file.mtimeMs,
-        removedFromSource: false,
-        batchKind: wasConverted ? 'updated' : prev.batchKind,
-        status: wasConverted ? 'pending_updated' : 'pending_new',
-        error: outputModified ? 'PDF 与输出 MD 均已变化；原人工输出将保留' : undefined
-      });
+    if (!prev.lastOcrAt && !prev.outputSha256 && (prev.status === 'pending_new' || prev.status === 'failed')) {
+      nextEntries.push({ ...entry, status: 'pending_new', error: undefined });
       continue;
     }
-
+    if (!output) {
+      nextEntries.push({ ...entry, status: 'pending_missing_output', error: '目标 MD 文件缺失，需重新生成' });
+      continue;
+    }
+    const bytes = readCaseFile(rootPath, outputRelPath).buffer;
+    const modified = prev.outputSha256 && prev.outputSha256 !== computeBufferSha256(bytes);
+    const outdated = convertedSourceSha(bytes, file.sourceRelPath) !== sha256;
     nextEntries.push({
-      ...prev,
-      outputRelPath,
-      outputSha256,
-      sizeBytes: file.sizeBytes,
-      mtimeMs: file.mtimeMs,
-      removedFromSource: false
+      ...entry,
+      batchKind: modified || outdated ? 'updated' : entry.batchKind,
+      status: modified || outdated ? 'pending_updated' : 'done',
+      error: modified ? '输出 MD 已人工修改；再次转换将保留人工版并生成系统更新版本'
+        : outdated ? 'PDF 与上次识别的来源不一致，需重新识别' : undefined
     });
   }
 
@@ -538,14 +522,10 @@ function nextSystemUpdatePath(rootPath: string, outputRelPath: string, nowIso: s
 function protectHumanModifiedOutput(rootPath: string, entry: ProtectedCaseOcrFileEntry, nowIso: string): void {
   const current = inspectCasePath(rootPath, entry.outputRelPath, 'file', 'allow');
   if (!current) return;
-  const currentSha = computeBufferSha256(readCaseFile(rootPath, entry.outputRelPath).buffer);
-  if (!entry.outputSha256) {
-    // Legacy manifests predate output hashes. Adopt the existing bytes as the
-    // baseline rather than falsely labelling them as a human modification.
-    entry.outputSha256 = currentSha;
-    return;
-  }
-  if (entry.outputSha256 === currentSha) return;
+  const bytes = readCaseFile(rootPath, entry.outputRelPath).buffer;
+  // Legacy output without a recorded checksum can be read, but not claimed for overwrite.
+  if (entry.outputSha256 && entry.outputSha256 === computeBufferSha256(bytes) &&
+      convertedSourceSha(bytes, entry.sourceRelPath)) return;
   const preserved = entry.outputRelPath;
   entry.preservedManualRelPath = preserved;
   entry.outputRelPath = nextSystemUpdatePath(rootPath, preserved, nowIso);
@@ -590,7 +570,7 @@ export async function runCaseIncrementalOcr(
     inspectOutputRecords(rootPath);
     const manifest = readManifest(rootPath, caseId);
     const hadAnyCompleted = manifest.runs.some((r) => r.convertedCount > 0) || manifest.entries.some((e) => e.status === 'done');
-    manifest.entries = computeReconciledEntries(rootPath, folderRelPath, manifest, scanned, startedAt, options.restrictToSelectedPaths === true);
+    manifest.entries = computeReconciledEntries(rootPath, folderRelPath, manifest, scanned, startedAt, options.restrictToSelectedPaths === true, selectedPaths);
 
     const pendingEntries = manifest.entries.filter((entry) => selectedPaths.has(entry.sourceRelPath) &&
       entry.status !== 'done' && (entry.status !== 'failed' || options.retryFailed === true));

@@ -21,6 +21,7 @@ import {
   validateCaseNumberWithCourt
 } from '@litigation/shared';
 import { getCaseRow, getDocumentPages, listDocuments } from './db.js';
+import { isIgnoredSyncNoiseFile } from './nutstoreGuard.js';
 import { updateCaseProfile } from './caseManager.js';
 import { parseDocumentForUse } from './documentAccess.js';
 import { createModelClient, getModelRequestDefaults, resolveChatModel } from './modelProvider.js';
@@ -181,7 +182,7 @@ function collectDiskCandidates(rootPath: string): Array<{ name: string; absPath:
     let entries: fs.Dirent[];
     try { entries = fs.readdirSync(directory, { withFileTypes: true }); } catch { return; }
     for (const entry of entries) {
-      if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+      if (entry.isSymbolicLink() || isIgnoredSyncNoiseFile(entry.name)) continue;
       if (candidates.length >= 80) break;
       const absPath = path.join(directory, entry.name);
       if (entry.isDirectory()) {
@@ -226,7 +227,9 @@ async function gatherMaterials(
   rootPath: string,
   warnings: string[]
 ): Promise<{ materials: ExtractionMaterial[]; truncated: boolean }> {
-  const docs = prioritizeDocuments(listDocuments(caseId));
+  const docs = prioritizeDocuments(listDocuments(caseId).filter((doc) =>
+    !doc.relPath.split(/[\\/]/).some(isIgnoredSyncNoiseFile)
+  ));
   const docByRel = new Map<string, CaseDocument>();
   for (const doc of docs) docByRel.set(doc.relPath.replace(/\\/g, '/'), doc);
   const materials: ExtractionMaterial[] = [];
