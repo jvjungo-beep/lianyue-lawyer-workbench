@@ -13,7 +13,12 @@ import { isUnarchivedFolderPath, isUnmountedMacVolume, runtimeConfig } from '../
 import { getCaseRow, getDb, saveCaseRow, updateCaseRootPath } from '../../db.js';
 import { applyBusinessCategoryRules } from '../../businessCategoryRules.js';
 import { getPortableId } from '../../caseIdentity.js';
-import { hasExplicitClosedCaseMarker } from '../../caseSummary.js';
+import {
+  hasExplicitActiveCaseMarker,
+  hasExplicitClosedCaseMarker,
+  hasExplicitUnacceptedCaseMarker,
+  STAGE_BY_CATEGORY
+} from '../../caseFolderMarkers.js';
 import { caseEvents, persistCaseProfile, resetCaseWatcher } from '../../caseManager.js';
 import { readCaseIdentityMarker } from '../../caseIdentityMarker.js';
 import {
@@ -53,9 +58,6 @@ const SKIP_DIR_NAMES = new Set([
 const TAG_CHARS = '民事|行政|刑事|常法|法顾|非诉|专项|破产';
 const OWN_CATEGORY_TAG_RE = new RegExp(`【(${TAG_CHARS})】`, 'gu');
 const ANY_TAG_RE = /【[^】]+】/gu;
-const UNACCEPTED_CASE_RE = /【(?:未收案|待收案)】|[（(](?:未收案|待收案)[）)]/u;
-const ACTIVE_CASE_RE = /【(?:在办|办理中)】|[（(](?:在办|办理中)[）)]/u;
-
 const CATEGORY_BY_TAG: Record<string, CaseBusinessCategory> = {
   '【民事】': 'civil',
   '【行政】': 'civil',
@@ -65,14 +67,6 @@ const CATEGORY_BY_TAG: Record<string, CaseBusinessCategory> = {
   '【非诉】': 'non_litigation',
   '【专项】': 'non_litigation',
   '【破产】': 'bankruptcy'
-};
-
-const STAGE_BY_CATEGORY: Record<CaseBusinessCategory, string> = {
-  civil: '诉讼/仲裁',
-  criminal: '刑事程序',
-  retainer: '常年法律顾问',
-  non_litigation: '专项非诉服务',
-  bankruptcy: '破产管理/清算'
 };
 
 interface CaseRow {
@@ -185,20 +179,26 @@ export function deriveFolderNamingClassification(
     category = applyBusinessCategoryRules(own.category, [profile.caseName, path.basename(rootPath)]);
   }
   const closed = hasExplicitClosedCaseMarker(rootPath);
+  const hasUnaccepted = hasExplicitUnacceptedCaseMarker(rootPath);
+  const hasActive = hasExplicitActiveCaseMarker(rootPath);
   let stage: string | undefined;
   let workStatus: CaseWorkStatus | undefined;
-  const hasUnaccepted = rootPath.split(/[\\/]/).some((segment) => UNACCEPTED_CASE_RE.test(segment.normalize('NFC')));
-  const hasActive = rootPath.split(/[\\/]/).some((segment) => ACTIVE_CASE_RE.test(segment.normalize('NFC')));
   if (closed) {
+    // 母文件夹标记优先于人工状态：已结案容器下的所有子文件夹都是结案待归档。
     stage = '已结案';
     workStatus = 'pending_archive';
+  } else if (hasUnaccepted) {
+    // 未收案母文件夹下的所有子文件夹都应准备立案，不能被人工状态或旧元数据留作在办。
+    if (profile.stage === '已结案') {
+      stage = STAGE_BY_CATEGORY[category || profile.businessCategory || 'civil'] || '诉讼/仲裁';
+    }
+    workStatus = 'preparing';
   } else if (profile.stage === '已结案') {
     stage = STAGE_BY_CATEGORY[category || profile.businessCategory || 'civil'] || '诉讼/仲裁';
-    workStatus = profile.workStatusManuallySet ? undefined : (hasUnaccepted ? 'preparing' : 'active');
+    workStatus = profile.workStatusManuallySet ? undefined : 'active';
   } else if (!profile.workStatusManuallySet) {
-    if (hasUnaccepted) workStatus = 'preparing';
-    else if (hasActive) workStatus = 'active';
-    else if (profile.workStatus === 'pending_archive') workStatus = 'active';
+    if (hasActive) workStatus = 'active';
+    else if (profile.workStatus === 'pending_archive' || profile.workStatus === 'preparing') workStatus = 'active';
   }
   return {
     ...(category ? { category } : {}),
@@ -221,6 +221,12 @@ function applyClassification(profile: CaseProfile, rootPath: string): { changed:
   }
   if (next.workStatus && profile.workStatus !== next.workStatus) {
     profile.workStatus = next.workStatus;
+    changed = true;
+  }
+  // 已结案/未收案母文件夹决定的状态不是人工状态；清掉旧人工标记，
+  // 以便案卷移出母文件夹后能按新目录自动恢复在办。
+  if ((hasExplicitClosedCaseMarker(rootPath) || hasExplicitUnacceptedCaseMarker(rootPath)) && profile.workStatusManuallySet) {
+    profile.workStatusManuallySet = false;
     changed = true;
   }
   return { changed, warnings: next.warnings };
@@ -459,7 +465,8 @@ function caseHasNamingMarkers(rootPath: string): boolean {
   const name = path.basename(rootPath).normalize('NFC');
   return parseAutoCategoryTag(name).tags.length > 0
     || hasExplicitClosedCaseMarker(rootPath)
-    || rootPath.split(/[\\/]/).some((segment) => UNACCEPTED_CASE_RE.test(segment.normalize('NFC')) || ACTIVE_CASE_RE.test(segment.normalize('NFC')));
+    || hasExplicitUnacceptedCaseMarker(rootPath)
+    || hasExplicitActiveCaseMarker(rootPath);
 }
 
 function updateProfileFromFolderNaming(
@@ -479,9 +486,32 @@ function updateProfileFromFolderNaming(
   if (!current) return null;
   const profile: CaseProfile = { ...current.profile };
   const classification = applyClassification(profile, targetPath);
-  if (!relocated && !classification.changed) return null;
+  // 母文件夹标记已由读取层生效时旧磁盘元数据可能仍写着在办/待归档；
+  // 只要磁盘与已解析结果不一致，就借自动梳理把 DB 与磁盘元数据一并校正。
+  const markerForced = hasExplicitClosedCaseMarker(targetPath) || hasExplicitUnacceptedCaseMarker(targetPath);
+  const diskProfile = markerForced ? readPortableCaseMetadata(targetPath)?.profile : undefined;
+  const diskNeedsSync = Boolean(diskProfile && (
+    diskProfile.stage !== profile.stage
+    || diskProfile.workStatus !== profile.workStatus
+    || Boolean(diskProfile.workStatusManuallySet) !== Boolean(profile.workStatusManuallySet)
+  ));
+  // 没有磁盘元数据的旧案卷也要把母文件夹标记写入 DB 镜像，避免原始行仍保留在办/旧阶段。
+  const rawRow = markerForced
+    ? getDb().prepare('SELECT stage, profile_json FROM cases WHERE id = ?').get(caseId) as { stage?: string; profile_json?: string } | undefined
+    : undefined;
+  let rawProfile: Record<string, unknown> = {};
+  if (rawRow?.profile_json) {
+    try { rawProfile = JSON.parse(rawRow.profile_json) as Record<string, unknown>; } catch { rawProfile = {}; }
+  }
+  const rawWorkStatus = typeof rawProfile.workStatus === 'string' ? rawProfile.workStatus : undefined;
+  const dbNeedsSync = Boolean(rawRow && markerForced && (
+    rawRow.stage !== profile.stage
+    || (rawWorkStatus !== undefined && rawWorkStatus !== profile.workStatus)
+    || (rawProfile.workStatusManuallySet === true && !profile.workStatusManuallySet)
+  ));
+  if (!relocated && !classification.changed && !diskNeedsSync && !dbNeedsSync) return null;
   if (classification.warnings.length) options.runWarnings.push(...classification.warnings.map((warning) => `${profile.caseName}：${warning}`));
-  if (relocated || classification.changed) {
+  if (relocated || classification.changed || diskNeedsSync || dbNeedsSync) {
     saveCaseRow(profile, targetPath, false);
     if (fs.existsSync(portableMetadataPath(targetPath)) || fs.existsSync(legacyProfilePath(targetPath))) {
       try {

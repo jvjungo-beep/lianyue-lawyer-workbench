@@ -39,6 +39,7 @@ import {
 import { discoverBusinessControlSources, importBusinessControlDeadlines } from '../businessControlImport.js';
 import { browseFolders, createSubfolder, pickFolderNative } from '../folderPicker.js';
 import { isClosedCaseName, scanLocalCasesWithAi } from '../localCaseScanner.js';
+import { hasExplicitClosedCaseMarker } from '../caseFolderMarkers.js';
 import { applyBusinessCategoryRules, isStandaloneContractReviewMatter } from '../businessCategoryRules.js';
 import {
   getIncrementalScanStatus,
@@ -1080,7 +1081,7 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
             throw new Error('合同审查、合同审核或协议审查不是独立案件，请归入常年顾问项目后再登记');
           }
           const cat = applyBusinessCategoryRules(requested, labelTexts);
-          const closed = item.closed === true || isClosedCaseName(path.resolve(String(item.absPath || '')));
+          const closed = item.closed === true || isClosedCaseName(path.resolve(String(item.absPath || ''))) || hasExplicitClosedCaseMarker(path.resolve(String(item.absPath || '')));
           const res = registerExistingCaseFolder({
             rootPath: item.absPath,
             caseName: item.caseName,

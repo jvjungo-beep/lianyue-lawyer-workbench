@@ -58,6 +58,16 @@ test('文件夹标识别名映射分类与案件状态，合同审查仍强制�
   const falsePositive = deriveFolderNamingClassification(base, '/root/合成保存后冻结案');
   assert.equal(falsePositive.stage, undefined);
   assert.equal(falsePositive.workStatus, undefined);
+
+  const manualBase = { ...base, workStatusManuallySet: true };
+  const forcedUnaccepted = deriveFolderNamingClassification(manualBase, '/root/【未收案】/分组/子文件夹/某案');
+  assert.equal(forcedUnaccepted.workStatus, 'preparing');
+  const forcedClosed = deriveFolderNamingClassification(manualBase, '/root/【已结案】/分组/子文件夹/某案');
+  assert.equal(forcedClosed.stage, '已结案');
+  assert.equal(forcedClosed.workStatus, 'pending_archive');
+  const shorthandClosed = deriveFolderNamingClassification(manualBase, '/root/【常法】某项目/【已结】某案/子文件夹');
+  assert.equal(shorthandClosed.stage, '已结案');
+  assert.equal(shorthandClosed.workStatus, 'pending_archive');
 });
 
 test('已登记案卷被移动并改标识后自动重定位，同步分类与结案阶段及元数据', async () => {
@@ -125,6 +135,79 @@ test('仅移入【已结案】容器而分类不变时，也持久化已结案�
   const meta = JSON.parse(fs.readFileSync(portableMetadataPath(newPath), 'utf-8')) as Record<string, unknown>;
   assert.equal(meta.stage, '已结案');
   assert.equal(meta.workStatus, 'pending_archive');
+});
+
+test('未收案母文件夹下的子文件夹同步旧元数据并清除人工在办/待归档状态', async () => {
+  const created = createNewCase({ caseName: '未收案子文件夹元数据同步测试案', businessCategory: 'civil', parentDir: syncRoot });
+  const caseId = created.profile.caseId;
+  const unacceptedRoot = path.join(syncRoot, '【未收案】', '民事分组');
+  fs.mkdirSync(unacceptedRoot, { recursive: true });
+  const newPath = path.join(unacceptedRoot, path.basename(created.rootPath));
+  fs.renameSync(created.rootPath, newPath);
+  // 模拟旧电脑或旧登记留下的陈旧元数据：人工待归档、stage 已结案、旧 caseId。
+  const metaPath = portableMetadataPath(newPath);
+  const raw = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as Record<string, unknown>;
+  raw.caseId = 'case_oldold00';
+  raw.workStatus = 'pending_archive';
+  raw.workStatusManuallySet = true;
+  raw.stage = '已结案';
+  fs.writeFileSync(metaPath, JSON.stringify(raw, null, 2), 'utf-8');
+
+  const result = await runAutoCaseReconcileOnce({ roots: [syncRoot] });
+  assert.ok(result.changes.some((item) => item.caseId === caseId), '应记录元数据校正变更');
+  const row = getCaseRow(caseId);
+  assert.equal(row?.profile.workStatus, 'preparing');
+  assert.equal(row?.profile.workStatusManuallySet, false);
+  assert.equal(row?.profile.stage, '诉讼/仲裁');
+  assert.equal(listCases().find((item) => item.id === caseId)?.workStatus, 'preparing');
+  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as Record<string, unknown>;
+  assert.equal(meta.caseId, caseId);
+  assert.equal(meta.workStatus, 'preparing');
+  assert.equal(meta.workStatusManuallySet, false);
+  assert.equal(meta.stage, '诉讼/仲裁');
+});
+
+test('已结案母文件夹下的子文件夹强制结案待归档并校正旧人工在办元数据', async () => {
+  const created = createNewCase({ caseName: '已结案子文件夹人工在办校正测试案', businessCategory: 'civil', parentDir: syncRoot });
+  const caseId = created.profile.caseId;
+  const closedRoot = path.join(syncRoot, '【已结案】', '旧案分组');
+  fs.mkdirSync(closedRoot, { recursive: true });
+  const newPath = path.join(closedRoot, path.basename(created.rootPath));
+  fs.renameSync(created.rootPath, newPath);
+  const metaPath = portableMetadataPath(newPath);
+  const raw = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as Record<string, unknown>;
+  raw.workStatus = 'active';
+  raw.workStatusManuallySet = true;
+  fs.writeFileSync(metaPath, JSON.stringify(raw, null, 2), 'utf-8');
+
+  const result = await runAutoCaseReconcileOnce({ roots: [syncRoot] });
+  assert.ok(result.changes.some((item) => item.caseId === caseId));
+  const row = getCaseRow(caseId);
+  assert.equal(row?.profile.stage, '已结案');
+  assert.equal(row?.profile.workStatus, 'pending_archive');
+  assert.equal(row?.profile.workStatusManuallySet, false);
+  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as Record<string, unknown>;
+  assert.equal(meta.stage, '已结案');
+  assert.equal(meta.workStatus, 'pending_archive');
+  assert.equal(meta.workStatusManuallySet, false);
+});
+
+test('移出未收案母文件夹后自动恢复为在办', async () => {
+  const created = createNewCase({ caseName: '移出未收案恢复在办测试案', businessCategory: 'civil', parentDir: syncRoot });
+  const caseId = created.profile.caseId;
+  const originalName = path.basename(created.rootPath);
+  const unacceptedRoot = path.join(syncRoot, '【未收案】');
+  fs.mkdirSync(unacceptedRoot, { recursive: true });
+  const movedIn = path.join(unacceptedRoot, originalName);
+  fs.renameSync(created.rootPath, movedIn);
+  await runAutoCaseReconcileOnce({ roots: [syncRoot] });
+  assert.equal(getCaseRow(caseId)?.profile.workStatus, 'preparing');
+
+  const movedOut = path.join(syncRoot, originalName);
+  fs.renameSync(movedIn, movedOut);
+  const result = await runAutoCaseReconcileOnce({ roots: [syncRoot] });
+  assert.ok(result.changes.some((item) => item.caseId === caseId));
+  assert.equal(getCaseRow(caseId)?.profile.workStatus, 'active');
 });
 
 test('移动后找不到唯一位置时不修改登记并进入待人工核对', async () => {

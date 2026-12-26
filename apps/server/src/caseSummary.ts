@@ -3,6 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { CaseProfile, CaseWorkStatus } from '@litigation/shared';
 import { hasNotACaseMarker, mergePortableProfile, readPortableCaseMetadata } from './casePortableMetadata.js';
+import {
+  hasExplicitClosedCaseMarker,
+  hasExplicitUnacceptedCaseMarker,
+  resolveInheritedFolderStatus
+} from './caseFolderMarkers.js';
+
+export { hasExplicitClosedCaseMarker, hasExplicitUnacceptedCaseMarker } from './caseFolderMarkers.js';
 
 export const WORK_STATUS_LABELS: Record<CaseWorkStatus, string> = {
   preparing: '准备立案',
@@ -30,9 +37,12 @@ export function isClosedCaseName(casePath: string): boolean {
 }
 
 export function resolveWorkStatusForPath(
-  profile: Pick<CaseProfile, 'workStatus' | 'stage' | 'workStatusManuallySet'>,
+  profile: Pick<CaseProfile, 'businessCategory' | 'workStatus' | 'stage' | 'workStatusManuallySet'>,
   rootPath: string
 ): CaseWorkStatus {
+  // 母文件夹的明确标记优先于人工状态标记与磁盘旧状态，避免已结案/未收案子文件夹被当作在办。
+  if (hasExplicitClosedCaseMarker(rootPath)) return 'pending_archive';
+  if (hasExplicitUnacceptedCaseMarker(rootPath)) return 'preparing';
   const current = normalizeWorkStatus(profile);
   if (current !== 'archived' && !profile.workStatusManuallySet && isClosedCaseName(rootPath)) {
     return 'pending_archive';
@@ -44,24 +54,19 @@ export function resolveWorkStatusForPath(
  * 案卷内可移植元数据/旧 case_profile.json 优先于 SQLite 镜像。
  * 同时合并状态、分类、承办人、排除等字段，作为跨机同步的唯一事实入口。
  */
-/** 仅识别明确的结案目录标记，避免把「冻结案」等案名子串误判为已结案。 */
-export function hasExplicitClosedCaseMarker(casePath: string): boolean {
-  return casePath.split(/[\\/]/).some((segment) => {
-    const s = segment.normalize('NFC').trim();
-    if (!s) return false;
-    if (/【已?结案】|[（(]已结案[）)]/.test(s)) return true;
-    return /^(?:已结案|结案归档|\d{4}年结案归档)$/.test(s);
-  });
-}
 
 export function resolveStoredCaseProfile(profile: CaseProfile, rootPath: string): CaseProfile {
   const disk = readPortableCaseMetadata(rootPath);
   const merged = mergePortableProfile(profile, disk?.profile);
   // 旧案卷可能只有 _并非案件项目.md，没有元数据 JSON。
   if (!disk && hasNotACaseMarker(rootPath)) merged.excluded = true;
-  // 移入「已结案」目录（或带明确结案标记）即视为已结案件：阶段同步为已结案，
-  // 并归入结案待归档序列；明确否定的「未结案/待结案」及普通案名子串不受影响。
-  if (hasExplicitClosedCaseMarker(rootPath)) merged.stage = '已结案';
+  // 母文件夹的明确结案/未收案标记优先于磁盘旧元数据和人工状态：
+  // 已结案目录下所有子文件夹阶段为已结案、状态为结案待归档；未收案目录下所有子文件夹为准备立案。
+  // 明确否定的「未结案/待结案」及普通案名子串不受影响。
+  const inherited = resolveInheritedFolderStatus(merged, rootPath);
+  if (inherited.stage) merged.stage = inherited.stage;
+  if (inherited.workStatus) merged.workStatus = inherited.workStatus;
+  if (inherited.source) merged.workStatusManuallySet = false;
   const resolved = resolveWorkStatusForPath(merged, rootPath);
   // 真实归档从未上线，现存 archived 只能是旧按钮留下的误标，只读恢复为待归档。
   merged.workStatus = resolved === 'archived' ? 'pending_archive' : resolved;
@@ -70,7 +75,7 @@ export function resolveStoredCaseProfile(profile: CaseProfile, rootPath: string)
 
 /** 兼容旧调用：只返回状态，但读取的仍是同一份可移植元数据。 */
 export function resolveStoredWorkStatus(
-  profile: Pick<CaseProfile, 'workStatus' | 'stage' | 'workStatusManuallySet'>,
+  profile: Pick<CaseProfile, 'businessCategory' | 'workStatus' | 'stage' | 'workStatusManuallySet'>,
   rootPath: string
 ): CaseWorkStatus {
   let merged = { ...profile };

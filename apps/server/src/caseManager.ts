@@ -22,6 +22,7 @@ import { ensureStorageRoot, runtimeConfig } from './config.js';
 import { readConfirmedAttorney } from './caseAttorney.js';
 import { isClosedCaseName, syncCaseProfileToSummary } from './caseSummary.js';
 import { applyBusinessCategoryRules } from './businessCategoryRules.js';
+import { applyInheritedFolderStatus } from './caseFolderMarkers.js';
 import {
   ensureCaseIdentityBinding,
   findCaseByPortableId,
@@ -288,6 +289,7 @@ export function createNewCase(input: {
     if (input.stage === '已结案' || isClosedCaseName(rootPath)) {
       profile.workStatus = 'pending_archive';
     }
+    applyInheritedFolderStatus(profile, rootPath);
     ensureCaseFolders(rootPath, templateKey);
     writeCaseProfileFile(rootPath, profile);
     ensureCaseIdentityMarker(rootPath, { portableCaseId: caseId, initialCategory: resolvedCategory });
@@ -327,6 +329,7 @@ export function updateCaseProfile(caseId: string, patch: Partial<CaseProfile>): 
     updated.businessCategory || 'civil',
     [updated.caseName, path.basename(existing.rootPath)]
   );
+  applyInheritedFolderStatus(updated, existing.rootPath);
   persistCaseProfile(existing.rootPath, { ...updated, caseId: portableId });
   syncCaseProfileToSummary(existing.rootPath, updated);
   saveCaseRow(updated, existing.rootPath, false);
@@ -400,12 +403,13 @@ export function registerExistingCaseFolder(input: {
         profile.businessCategory || input.businessCategory,
         [profile.caseName, path.basename(normalizedRoot)]
       );
+      const inheritedStatus = applyInheritedFolderStatus(profile, rootPath);
       if (overrodeExclusion) {
         profile.excluded = false;
         profile.excludedAt = undefined;
       }
       if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
-      if (disk?.profile || overrodeExclusion) saveCaseRow(profile, rootPath, false);
+      if (disk?.profile || overrodeExclusion || inheritedStatus.changed) saveCaseRow(profile, rootPath, false);
       return { existed: true, rootPath, profile, overrodeExclusion };
     }
   }
@@ -426,12 +430,13 @@ export function registerExistingCaseFolder(input: {
           profile.businessCategory || input.businessCategory,
           [profile.caseName, path.basename(normalizedRoot)]
         );
+        const inheritedStatus = applyInheritedFolderStatus(profile, existingRow.rootPath);
         if (overrodeExclusion) {
           profile.excluded = false;
           profile.excludedAt = undefined;
         }
         if (pendingDismissal) deleteCaseDismissal(pendingDismissal.id);
-        if (disk?.profile || overrodeExclusion) saveCaseRow(profile, existingRow.rootPath, false);
+        if (disk?.profile || overrodeExclusion || inheritedStatus.changed) saveCaseRow(profile, existingRow.rootPath, false);
         db.exec('RELEASE SAVEPOINT reg_case_existing');
       } catch (err) {
         db.exec('ROLLBACK TO SAVEPOINT reg_case_existing');
@@ -484,6 +489,7 @@ export function registerExistingCaseFolder(input: {
     profile.businessCategory || input.businessCategory,
     [profile.caseName, path.basename(normalizedRoot)]
   );
+  const inheritedStatus = applyInheritedFolderStatus(profile, normalizedRoot);
   if (overrodeExclusion) {
     profile.excluded = false;
     profile.excludedAt = undefined;
@@ -504,7 +510,7 @@ export function registerExistingCaseFolder(input: {
   // 新案卷没有元数据时写一份，另一台电脑扫描时才能复用同一身份；
   // 已有但损坏的文件不在这里覆盖，交给导出/重建报告处理。
   const metadataExists = fs.existsSync(portableMetadataPath(normalizedRoot));
-  if (!metadataExists || (disk && !diskPortableId)) {
+  if (!metadataExists || (disk && (!diskPortableId || inheritedStatus.changed))) {
     try { writePortableCaseMetadata(normalizedRoot, { ...profile, caseId: getPortableId(caseId) || caseId }); }
     catch (error) {
       console.warn(`[case] 案卷元数据写入失败（登记已成功）：${normalizedRoot} ${error instanceof Error ? error.message : String(error)}`);
