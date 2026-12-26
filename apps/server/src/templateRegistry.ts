@@ -172,10 +172,22 @@ function readLegacyTemplateGenerationRecords(caseId: string, caseRootPath: strin
     }
     if (!name.endsWith('.json')) continue;
     try {
-      const record = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf-8')) as RetainerTemplateGenerationRecord;
-      if (record && record.caseId === caseId && typeof record.id === 'string' && !records.has(record.id)) {
-        records.set(record.id, record);
+      const record = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf-8')) as Partial<RetainerTemplateGenerationRecord> | null;
+      if (record?.caseId !== caseId) continue;
+      const { id, templateSnapshot, inputsSnapshot, outputFiles, createdAt } = record;
+      // 坏项不能先占用同 ID。只核对必要结构，不限定历史时间格式或快照内部字段。
+      if (typeof id !== 'string' || !id.trim() || typeof createdAt !== 'string' || !createdAt.trim() ||
+          !Array.isArray(templateSnapshot) || !Array.isArray(outputFiles) ||
+          !inputsSnapshot || typeof inputsSnapshot !== 'object' || Array.isArray(inputsSnapshot)) {
+        unreadable++;
+        continue;
       }
+      if (records.has(id)) continue;
+      records.set(id, {
+        id, caseId, registryVersion: String(record.registryVersion || ''),
+        templateSnapshot, inputsSnapshot, outputFiles,
+        batchDirRelPath: String(record.batchDirRelPath || ''), createdAt
+      });
     } catch {
       unreadable++;
     }
@@ -250,12 +262,12 @@ function backfillLegacyRecords(caseId: string, legacy: RetainerTemplateGeneratio
       const result = insert.run(
         record.id,
         caseId,
-        String(record.registryVersion || ''),
-        JSON.stringify(Array.isArray(record.templateSnapshot) ? record.templateSnapshot : []),
-        JSON.stringify(record.inputsSnapshot && typeof record.inputsSnapshot === 'object' ? record.inputsSnapshot : {}),
-        JSON.stringify(Array.isArray(record.outputFiles) ? record.outputFiles : []),
-        String(record.batchDirRelPath || ''),
-        String(record.createdAt || new Date().toISOString())
+        record.registryVersion,
+        JSON.stringify(record.templateSnapshot),
+        JSON.stringify(record.inputsSnapshot),
+        JSON.stringify(record.outputFiles),
+        record.batchDirRelPath,
+        record.createdAt
       );
       if (Number(result.changes) > 0) imported += 1;
     }

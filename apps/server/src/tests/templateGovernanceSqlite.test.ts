@@ -109,6 +109,37 @@ test('损坏的旧 JSON 不阻断其它记录与 SQLite 写入', () => {
   assert.ok(fs.existsSync(path.join(legacyDir, 'tplgen_broken.json')), '损坏旧文件保留供排查，不静默删除');
 });
 
+test('旧留痕先核对容器与时间再去重，坏项不占同 ID，首读与回填后记录一致', async (t) => {
+  const { rootPath, profile: { caseId } } = createNewCase({ caseName: '合成留痕字段异常案' });
+  const dir = templateGenerationRecordsDir(rootPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const valid = { ...legacyRecord(caseId), id: 'tplgen_valid' };
+  const compatible = {
+    id: 'tplgen_compatible', caseId, templateSnapshot: [], inputsSnapshot: {}, outputFiles: [],
+    createdAt: '2025/12/01 10:00:00'
+  };
+  const originals = [
+    { ...valid, outputFiles: '损坏' }, valid,
+    { caseId, id: 'tplgen_incomplete' },
+    { ...valid, id: 'tplgen_templates', templateSnapshot: {} },
+    { ...valid, id: 'tplgen_inputs', inputsSnapshot: [] },
+    { ...valid, id: 'tplgen_no_time', createdAt: ' ' },
+    compatible
+  ].map((item) => JSON.stringify(item));
+  originals.forEach((data, i) => fs.writeFileSync(path.join(dir, i + '.json'), data));
+  const app = Fastify();
+  t.after(() => app.close());
+  registerTemplateRoutes(app);
+  const list = async () => (await app.inject({ method: 'GET', url: `/api/cases/${caseId}/template-generations` })).json();
+  const first = await list();
+  assert.equal(first.degraded, true);
+  assert.match(first.warnings.join(''), /5 份旧版留痕读取失败/);
+  assert.deepEqual(first.records, [valid, { ...compatible, registryVersion: '', batchDirRelPath: '' }]);
+  assert.deepEqual(await list(), first);
+  assert.deepEqual(importLegacyTemplateGenerationRecords(caseId, rootPath), { imported: 0, totalLegacy: 2, warnings: first.warnings });
+  originals.forEach((data, i) => assert.equal(fs.readFileSync(path.join(dir, i + '.json'), 'utf8'), data));
+});
+
 test('旧留痕过滤隐藏文件、锁和同 ID 冲突副本，查询报告冲突且不改动原文件', async (t) => {
   const { rootPath, profile: { caseId } } = createNewCase({ caseName: '合成留痕冲突案' });
   const dir = templateGenerationRecordsDir(rootPath);
