@@ -7,6 +7,14 @@ export function balance(total: string, paid: string) {
   return n >= 0 ? (n / 100).toFixed(2) : null;
 }
 export type Suggestion = { base: string; from: number; to: number; text: string };
+export const LETTER_BODY_LIMIT = 50000;
+export function letterSuggestionIssue({ base, from, to, text }: Suggestion) {
+  const length = base.length - (to - from) + text.length;
+  return length > LETTER_BODY_LIMIT
+    ? '接受后正文共 ' + length + ' 字，上限为 ' + LETTER_BODY_LIMIT + ' 字，超出 ' +
+      (length - LETTER_BODY_LIMIT) + ' 字。请调整要求后重新获取建议。'
+    : '';
+}
 export function applySuggestion(current: string, p: Suggestion) {
   if (current !== p.base || p.from < 0 || p.to > current.length || p.from >= p.to)
     throw Error('原文已变，请重新选择');

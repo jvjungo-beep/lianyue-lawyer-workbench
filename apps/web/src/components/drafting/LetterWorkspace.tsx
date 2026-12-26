@@ -22,6 +22,8 @@ import {
   balance,
   compose,
   applySuggestion,
+  letterSuggestionIssue,
+  LETTER_BODY_LIMIT,
   letterConflictDetails,
   letterFactIssue,
   LETTER_FACT_LIMIT,
@@ -91,6 +93,7 @@ function Editor({
   const mounted = useRef(true);
   const amount = balance(d.total, d.paid);
   const factIssue = letterFactIssue(d.facts);
+  const suggestionIssue = suggest && letterSuggestionIssue(suggest);
   const saveDisabled = !!busy || !!conflict || !!factIssue;
   const ready = !!(
     !factIssue &&
@@ -644,7 +647,7 @@ function Editor({
                 aria-label="律师函正文"
                 ref={area}
                 value={d.body}
-                maxLength={50000}
+                maxLength={LETTER_BODY_LIMIT}
                 onChange={(e) => edit(e.target.value)}
                 placeholder="可直接在此输入正文，或核对左侧信息后起草。标题与内部标记由系统添加。"
               />
@@ -810,8 +813,10 @@ function Editor({
                 {suggest && (
                   <>
                     <Compare before={suggest.base.slice(suggest.from, suggest.to)} after={suggest.text} />
+                    {suggestionIssue && <p role="alert">{suggestionIssue}</p>}
                     <div className="lw-row">
                       <button
+                        disabled={!!suggestionIssue}
                         onClick={() => {
                           if (!original) remember(d.body);
                           edit(applySuggestion(d.body, suggest));

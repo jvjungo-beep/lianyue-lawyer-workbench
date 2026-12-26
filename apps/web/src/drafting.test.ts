@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { balance, applySuggestion, reviewIssues } from './drafting';
+import { balance, applySuggestion, letterSuggestionIssue, reviewIssues } from './drafting';
 test('exact cents and no invalid amounts', () => {
   assert.equal(balance('30000', '10000'), '20000.00');
   assert.equal(balance('0.30', '0.10'), '0.20');
@@ -10,6 +10,17 @@ test('only patch original selection and reject stale suggestion', () => {
   const change = { base: 'a b c', from: 2, to: 3, text: 'B' };
   assert.equal(applySuggestion('a b c', change), 'a B c');
   assert.throws(() => applySuggestion('d b c', change));
+});
+test('律师函按合并后的正文长度判断是否能接受修订，正好五万字仍可应用', () => {
+  const suggestion = { base: '甲'.repeat(50000), from: 10, to: 11, text: '乙方' };
+  assert.match(letterSuggestionIssue(suggestion), /50001.*50000.*超出 1 字/);
+  assert.match(letterSuggestionIssue({ ...suggestion, text: '乙方代表' }), /50003.*超出 3 字/);
+  assert.equal(suggestion.base.length, 50000);
+  assert.equal(suggestion.text, '乙方');
+  const exact = { ...suggestion, to: 12 };
+  assert.equal(letterSuggestionIssue(exact), '');
+  assert.equal(applySuggestion(exact.base, exact).length, 50000);
+  assert.equal(letterSuggestionIssue({ ...suggestion, base: suggestion.base.slice(1) }), '');
 });
 test('missing figures are visible before review', () => {
   assert.ok(reviewIssues('未经确认', '甲', '乙', '100.00', '五个工作日').length);
