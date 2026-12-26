@@ -71,7 +71,7 @@ import {
   withAgentApproval,
   type AgentApprovalStatus
 } from '../agentApprovals.js';
-import { createTaskRun, finishTaskRun, listTasks } from '../workflowService.js';
+import { createTaskRun, findTaskRunByOperationId, finishTaskRun, listTasks } from '../workflowService.js';
 import { describeActualModel, resolveChatModel } from '../modelProvider.js';
 
 /** Layer 0：系统健康、台账、设置、模板、通用文件/预览/编辑、审批中心、技能与 AI 对话路由。 */
@@ -491,6 +491,9 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       referencedDocIds?: string[];
       externalReferences?: string[];
       reasoningEffort?: QwenReasoningEffort;
+      draftId?: string;
+      draftRevision?: number;
+      operationId?: string;
     };
     const requestedEffort = QWEN_REASONING_EFFORTS.includes(body.reasoningEffort as QwenReasoningEffort)
       ? body.reasoningEffort
@@ -503,6 +506,28 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       return reply.code(400).send({ error: '对话线程不存在、已删除或不属于当前案件/频道' });
     }
 
+    const operationId = typeof body.operationId === 'string' ? body.operationId.trim() : '';
+    // 已启动任务后重试：先找原任务并返回其 ID，不重复执行写工具。
+    if (operationId) {
+      const existingTask = findTaskRunByOperationId(operationId);
+      if (existingTask) {
+        return reply.code(409).send({
+          error: '原任务已启动，请到任务中心或原会话核对结果，不会重复执行',
+          code: 'OPERATION_ALREADY_STARTED',
+          taskId: existingTask.id,
+          caseId: existingTask.caseId,
+          threadId: existingTask.threadId,
+          status: existingTask.status
+        });
+      }
+    }
+    const clientContext = {
+      ...(typeof body.draftId === 'string' && body.draftId ? { draftId: body.draftId } : {}),
+      ...(typeof body.draftRevision === 'number' ? { draftRevision: body.draftRevision } : {}),
+      ...(operationId ? { operationId } : {}),
+      ...(Array.isArray(body.referencedDocIds) ? { referencedDocIds: body.referencedDocIds } : {}),
+      threadId
+    };
     const userMsg: ChatMessageRecord = {
       id: `msg_${crypto.randomUUID().slice(0, 8)}`,
       caseId,
@@ -511,6 +536,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       role: 'user',
       skillId: body.skillId,
       content: userText,
+      ...(Object.keys(clientContext).length > 0 ? { metadata: { type: 'normal' as const, clientContext } } : {}),
       createdAt: new Date().toISOString()
     };
     insertChatMessage(userMsg);
@@ -545,7 +571,9 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       title: userText.slice(0, 80),
       skillId: body.skillId,
       inputSummary: userText.slice(0, 500),
-      modelLabel: actualModelLabel
+      modelLabel: actualModelLabel,
+      ...(threadId && threadId !== 'default' ? { threadId } : {}),
+      ...(operationId ? { operationId } : {})
     });
     const disconnectController = new AbortController();
     reply.raw.once('close', () => {

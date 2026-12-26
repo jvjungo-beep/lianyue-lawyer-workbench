@@ -346,6 +346,13 @@ export function getDb(): DatabaseSync {
   }
 
   {
+    const columns = db.prepare('PRAGMA table_info(task_runs)').all() as Array<{ name: string }>;
+    if (!columns.some((item) => item.name === 'thread_id')) db.exec('ALTER TABLE task_runs ADD COLUMN thread_id TEXT');
+    if (!columns.some((item) => item.name === 'operation_id')) db.exec('ALTER TABLE task_runs ADD COLUMN operation_id TEXT');
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_task_runs_operation ON task_runs(operation_id) WHERE operation_id IS NOT NULL');
+  }
+
+  {
     const columns = db.prepare('PRAGMA table_info(case_logs)').all() as Array<{ name: string }>;
     if (!columns.some((item) => item.name === 'to_log_intent')) {
       db.exec('ALTER TABLE case_logs ADD COLUMN to_log_intent TEXT');

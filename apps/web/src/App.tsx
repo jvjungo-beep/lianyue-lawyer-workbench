@@ -682,7 +682,8 @@ export const App: React.FC = () => {
     referencedDocIds: string[],
     skillOverride?: string,
     threadId?: string,
-    reasoningEffort?: QwenReasoningEffort
+    reasoningEffort?: QwenReasoningEffort,
+    clientContext?: { caseId: string; threadId?: string; draftId?: string; draftRevision?: number; operationId?: string; referencedDocIds?: string[] }
   ) => {
     if (threadSwitchingRef.current) await threadSwitchingRef.current;
     if (!currentCaseId || isStreaming || threadMutationRef.current) return;
@@ -727,7 +728,10 @@ export const App: React.FC = () => {
           skillId: effectiveSkillId,
           referencedDocIds,
           externalReferences,
-          ...(reasoningEffort ? { reasoningEffort } : {})
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(clientContext?.draftId ? { draftId: clientContext.draftId } : {}),
+          ...(typeof clientContext?.draftRevision === 'number' ? { draftRevision: clientContext.draftRevision } : {}),
+          ...(clientContext?.operationId ? { operationId: clientContext.operationId } : {})
         },
         {
           onStart: (taskId) => { if (isCurrentRequest()) setActiveTaskId(taskId); },
@@ -1195,7 +1199,11 @@ export const App: React.FC = () => {
     setIntakeWizardOpen(true);
   };
 
-  const handleCaseCommand = async (text: string, options?: { referencedDocIds?: string[]; reasoningEffort?: QwenReasoningEffort }) => {
+  const handleCaseCommand = async (text: string, options?: {
+    referencedDocIds?: string[];
+    reasoningEffort?: QwenReasoningEffort;
+    clientContext?: { caseId: string; threadId?: string; draftId?: string; draftRevision?: number; operationId?: string; referencedDocIds?: string[] };
+  }) => {
     if (threadSwitchingRef.current) await threadSwitchingRef.current;
     if (!currentCaseId || isStreaming || threadMutationRef.current) return;
     const caseId = currentCaseId;
@@ -1205,7 +1213,14 @@ export const App: React.FC = () => {
     setRoutingCommandCaseId(caseId);
     setRoutingStartedAt(Date.now());
     try {
-      const route = await api.routeCaseCommand(caseId, text);
+      const route = await api.routeCaseCommand(caseId, text, options?.clientContext ? {
+        threadId: options.clientContext.threadId,
+        draftId: options.clientContext.draftId,
+        draftRevision: options.clientContext.draftRevision,
+        operationId: options.clientContext.operationId,
+        referencedDocIds: options.clientContext.referencedDocIds,
+        reasoningEffort: options?.reasoningEffort
+      } : undefined);
       if (!request.isCurrent()) return;
       if (route.kind === 'criminal-review') {
         if (currentProfile?.businessCategory !== 'criminal') {
@@ -1269,9 +1284,11 @@ export const App: React.FC = () => {
         : skillId === 'doc-deep-read' && selectedDocId
           ? [selectedDocId]
           : [];
-      await handleSendChat(text, refs, skillId, commandThreadId, options?.reasoningEffort);
+      await handleSendChat(text, refs, skillId, commandThreadId, options?.reasoningEffort, options?.clientContext);
     } catch (err) {
       if (request.isCurrent()) notify(`指令办理失败：${err instanceof Error ? err.message : String(err)}`);
+      // 抛回命令栏形成失败卡：保留冻结原文，不写回输入框，供展开/复制/核实/重试。
+      throw err;
     } finally {
       if (request.isCurrent()) {
         setRoutingCommandCaseId((prev) => (prev === caseId ? null : prev));
@@ -1624,6 +1641,7 @@ export const App: React.FC = () => {
                 />
                 <CaseCommandBar
                   caseId={currentCaseId}
+                  threadId={activeThreadId}
                   onCommand={handleCaseCommand}
                   hideClearButton
                   prefillRequest={composerPrefill}

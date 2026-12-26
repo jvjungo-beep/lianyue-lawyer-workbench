@@ -181,6 +181,9 @@ export const systemApi = {
       referencedDocIds?: string[];
       externalReferences?: string[];
       reasoningEffort?: QwenReasoningEffort;
+      draftId?: string;
+      draftRevision?: number;
+      operationId?: string;
     },
     handlers: {
       onStart?: (taskId: string) => void;

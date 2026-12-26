@@ -183,10 +183,17 @@ export const casesAndDashboardApi = {
 
   // Global dashboard, matter deadlines and persisted task runs.
   getDashboard: () => req<DashboardData>('/api/dashboard'),
-  routeCaseCommand: (caseId: string, command: string) => req<CaseCommandRoute>(`/api/cases/${encodeURIComponent(caseId)}/route-command`, {
+  routeCaseCommand: (caseId: string, command: string, context?: {
+    threadId?: string;
+    draftId?: string;
+    draftRevision?: number;
+    operationId?: string;
+    referencedDocIds?: string[];
+    reasoningEffort?: string;
+  }) => req<CaseCommandRoute>(`/api/cases/${encodeURIComponent(caseId)}/route-command`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ command })
+    body: JSON.stringify({ command, ...(context || {}) })
   }),
   parseDeadlineCommand: (caseId: string, command: string) => req<DeadlineParseResult>(`/api/cases/${encodeURIComponent(caseId)}/deadlines/parse`, {
     method: 'POST',

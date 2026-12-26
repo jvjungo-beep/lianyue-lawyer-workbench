@@ -251,6 +251,14 @@ export interface ChatMessageRecord {
     engineUsed?: 'dsh' | 'direct';
     modelLabel?: string;
     pendingApprovals?: ChatPendingApprovalSummary[];
+    /** 请求与结果关联的草稿、引用与操作号，供迟到结果只标记捕获版本。 */
+    clientContext?: {
+      draftId?: string;
+      draftRevision?: number;
+      operationId?: string;
+      referencedDocIds?: string[];
+      threadId?: string;
+    };
   };
   createdAt: string;
 }
@@ -533,6 +541,9 @@ export interface TaskRunRecord {
   outputSummary?: string;
   errorMessage?: string;
   modelLabel?: string;
+  /** 关联会话与操作号：任务中心回到原会话、重试先找原任务，不重复执行。 */
+  threadId?: string;
+  operationId?: string;
   createdAt: string;
   updatedAt: string;
   completedAt?: string;

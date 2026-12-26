@@ -94,6 +94,8 @@ function mapTask(row: Record<string, unknown>): TaskRunRecord {
     outputSummary: row.output_summary ? String(row.output_summary) : undefined,
     errorMessage: row.error_message ? String(row.error_message) : undefined,
     modelLabel: row.model_label ? String(row.model_label) : undefined,
+    ...(row.thread_id ? { threadId: String(row.thread_id) } : {}),
+    ...(row.operation_id ? { operationId: String(row.operation_id) } : {}),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     completedAt: row.completed_at ? String(row.completed_at) : undefined
@@ -482,16 +484,26 @@ export function createTaskRun(input: {
   skillId?: string;
   inputSummary?: string;
   modelLabel?: string;
+  threadId?: string;
+  operationId?: string;
 }): TaskRunRecord {
   if (!getCaseRow(input.caseId)) throw new Error('案件不存在');
   const id = `task_${crypto.randomUUID().slice(0, 10)}`;
   const now = nowIso();
   getDb().prepare(`INSERT INTO task_runs (
-    id, case_id, title, skill_id, status, input_summary, model_label, created_at, updated_at
-  ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?)`)
-    .run(id, input.caseId, input.title.trim() || '办案任务', input.skillId || null, input.inputSummary || null, input.modelLabel || null, now, now);
+    id, case_id, title, skill_id, status, input_summary, model_label, thread_id, operation_id, created_at, updated_at
+  ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)`)
+    .run(id, input.caseId, input.title.trim() || '办案任务', input.skillId || null, input.inputSummary || null,
+      input.modelLabel || null, input.threadId || null, input.operationId || null, now, now);
   const row = getDb().prepare('SELECT * FROM task_runs WHERE id = ?').get(id) as Record<string, unknown>;
   return mapTask(row);
+}
+
+/** 重试前先找原任务：同一操作号已有任务时不得重复执行。 */
+export function findTaskRunByOperationId(operationId: string): TaskRunRecord | undefined {
+  if (!operationId) return undefined;
+  const row = getDb().prepare('SELECT * FROM task_runs WHERE operation_id = ?').get(operationId) as Record<string, unknown> | undefined;
+  return row ? mapTask(row) : undefined;
 }
 
 export function finishTaskRun(
