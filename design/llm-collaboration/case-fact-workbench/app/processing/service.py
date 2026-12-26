@@ -7,6 +7,7 @@ import re
 import sqlite3
 import threading
 import time
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -238,6 +239,30 @@ def _namespace_fragment(fragment, prefix):
         copied["actions"] = actions
         result["events"].append(copied)
     return result
+
+
+def _sort_dated_events(events):
+    """只在有完整日历日期的原位置间稳定排序，保留其余时间描述和位置。"""
+    indices, dated = [], []
+    for index, event in enumerate(events):
+        value = event["time"].strip()
+        match = re.fullmatch(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", value)
+        if match:
+            year, month, day = match.groups()
+        else:
+            match = re.fullmatch(r"(\d{4})\s*([-./])\s*(\d{1,2})\s*\2\s*(\d{1,2})", value)
+            if not match:
+                continue
+            year, _, month, day = match.groups()
+        try:
+            when = date(int(year), int(month), int(day))
+        except ValueError:
+            continue
+        indices.append(index)
+        dated.append((when, event))
+    dated.sort(key=lambda item: item[0])
+    for index, (_, event) in zip(indices, dated):
+        events[index] = event
 
 
 def _source_records(value):
@@ -1718,6 +1743,7 @@ class ProcessingService(object):
                 "cache": None,
                 "revision": None,
             }
+        _sort_dated_events(merged["events"])
         duplicate_person_notes = _duplicate_person_notes(merged)
 
         try:

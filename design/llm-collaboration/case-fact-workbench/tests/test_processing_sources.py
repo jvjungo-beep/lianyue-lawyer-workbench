@@ -69,6 +69,40 @@ class ProcessingSources(unittest.TestCase):
         self.assertTrue(json.loads((root / "check_result.json").read_text(encoding="utf-8"))["passed"])
         return tables, (root / "tables.md").read_text(encoding="utf-8")
 
+    def test_both_outputs_sort_full_dates_across_materials_and_keep_same_day_order(self):
+        self.sync()
+        self.provider.add("B", ["2026年6月1日 补充", "2025年2月1日 最早"])
+        self.assertEqual(self.sync()["job"]["state"], "completed")
+        tables, markdown = self.tables_and_markdown()
+        expected = ["2025年2月1日", "2026年6月1日", "2026年6月1日", "2026年6月2日"]
+        self.assertEqual([e["time"] for e in tables["events"]], expected)
+        self.assertEqual([e["sources"][0]["name"] for e in tables["events"]],
+                         ["B.txt", "A.txt", "B.txt", "A.txt"])
+        rows = [line for line in markdown.splitlines() if line.startswith("| 20")]
+        self.assertEqual([row.split("|")[1].strip() for row in rows], expected)
+        self.assertIn("A.txt 第1页", rows[1])
+        self.assertIn("B.txt 第1页", rows[2])
+        self.assertTrue(tables["people"][2]["actions"][0].startswith("2025年2月1日"))
+
+    def test_sort_leaves_relative_partial_invalid_and_deadline_text_in_place(self):
+        times = ["2026-10-02", "次日", "2026年3月", "2026年2月30日", "2026年1月1日前", "2025 年 8 月 3 日"]
+        self.provider.add("A", [t + " 记载" for t in times])
+        generate = self.gateway.generate
+
+        def with_times(request):
+            draft = generate(request)
+            for event, value in zip(draft["events"], times):
+                event["time"] = value
+            return draft
+
+        with patch.object(self.gateway, "generate", with_times):
+            self.assertEqual(self.sync()["job"]["state"], "completed")
+        tables, markdown = self.tables_and_markdown()
+        expected = [times[-1], *times[1:-1], times[0]]
+        self.assertEqual([e["time"] for e in tables["events"]], expected)
+        self.assertEqual([line.split("|")[1].strip() for line in markdown.splitlines()
+                          if line.startswith(("| 20", "| 次日"))], expected)
+
     def sync_with_locator(self, locator):
         generate = self.gateway.generate
 
