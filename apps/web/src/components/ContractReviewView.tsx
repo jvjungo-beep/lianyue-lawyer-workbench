@@ -24,6 +24,7 @@ import type {
 import { api } from '../api';
 import { ApiError } from '../api/client';
 import { contractReviewFileError } from '../contractReviewEntry';
+import { createReviewRequests } from '../contractReviewState';
 import type { ContractReviewReportPartMeta, ContractReviewReportPartView } from '../api/contractReview';
 import { InternalReportView } from './InternalReportView';
 import { reviewActionLabel } from './ContractReviewEdit';
@@ -225,45 +226,52 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   const [reportPartView, setReportPartView] = useState<ContractReviewReportPartView | null>(null);
   const [reportPartBusy, setReportPartBusy] = useState(false);
   const [reportPartError, setReportPartError] = useState('');
-  const [fullReportData, setFullReportData] = useState<Record<string, unknown> | null>(null);
+  const [fullReportData, setFullReportData] = useState<{ reviewId: string; data: Record<string, unknown>; sha256: string } | null>(null);
   const [fullReportLoading, setFullReportLoading] = useState(false);
   const [fullReportError, setFullReportError] = useState('');
   const [supplementTarget, setSupplementTarget] = useState<ContractReviewRecord | null>(null);
   const [loadingList, setLoadingList] = useState(false);
+  const [listError, setListError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [submitMessage, setSubmitMessage] = useState('');
   const [convertTarget, setConvertTarget] = useState<ContractReviewRecord | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [requests] = useState(createReviewRequests);
 
-  const loadReviews = useCallback(async (focusId?: string) => {
+  const selectReview = useCallback((review: ContractReviewRecord | null) => {
+    if (requests.select(review?.id)) {
+      setReportPartManifest([]);
+      setReportPartView(null);
+      setReportPartError('');
+      setReportPartBusy(false);
+      setFullReportData(null);
+      setFullReportError('');
+      setFullReportLoading(false);
+      setSubmitMessage('');
+    }
+    setSelected(review);
+  }, [requests]);
+
+  const loadReviews = useCallback(async () => {
+    const current = requests.begin('history');
     setLoadingList(true);
+    setListError('');
     try {
       const result = await api.listContractReviews();
+      if (!current()) return;
       setReviews(result.reviews);
-      setSelected((current) => {
-        const wantedId = focusId || current?.id;
-        if (!wantedId) return result.reviews[0] || null;
-        return result.reviews.find((item) => item.id === wantedId) || result.reviews[0] || null;
-      });
+      selectReview(result.reviews.find(item => item.id === requests.selectedId) || result.reviews[0] || null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (current()) setListError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingList(false);
+      if (current()) setLoadingList(false);
     }
-  }, []);
+  }, [requests, selectReview]);
 
   useEffect(() => {
     void loadReviews();
   }, [loadReviews]);
-
-  useEffect(() => {
-    setReportPartManifest([]);
-    setReportPartView(null);
-    setReportPartError('');
-    setFullReportData(null);
-    setFullReportError('');
-  }, [selected?.id]);
 
   useEffect(() => {
     if (!initialFile) return;
@@ -278,35 +286,40 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
     const found = reviews.find((item) => item.id === id);
     if (!found) return;
     setError('');
-    setSelected(found);
+    selectReview(found);
   };
 
   const loadReportPartIndex = useCallback(async () => {
     if (!selected) return;
+    const current = requests.begin('parts', selected.id);
     setReportPartBusy(true);
     setReportPartError('');
+    setReportPartView(null);
     try {
       const result = await api.getReportManifest(selected.id);
-      setReportPartManifest(result.manifest.parts || []);
+      if (current()) setReportPartManifest(result.manifest.parts || []);
     } catch (err) {
-      setReportPartError(err instanceof Error ? err.message : String(err));
+      if (current()) setReportPartError(err instanceof Error ? err.message : String(err));
     } finally {
-      setReportPartBusy(false);
+      if (current()) setReportPartBusy(false);
     }
-  }, [selected]);
+  }, [requests, selected]);
 
   const openReportPart = useCallback(async (index: number) => {
     if (!selected) return;
+    const current = requests.begin('parts', selected.id);
     setReportPartBusy(true);
     setReportPartError('');
+    setReportPartView(null);
     try {
-      setReportPartView(await api.getReportPart(selected.id, index));
+      const part = await api.getReportPart(selected.id, index);
+      if (current()) setReportPartView(part);
     } catch (err) {
-      setReportPartError(err instanceof Error ? err.message : String(err));
+      if (current()) setReportPartError(err instanceof Error ? err.message : String(err));
     } finally {
-      setReportPartBusy(false);
+      if (current()) setReportPartBusy(false);
     }
-  }, [selected]);
+  }, [requests, selected]);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -336,7 +349,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
         tempProjectName: tempProjectName.trim() || undefined,
         clientName: clientName.trim() || undefined
       });
-      setSelected(result.review);
+      selectReview(result.review);
       setReviews((current) => [result.review, ...current.filter((item) => item.id !== result.review.id)]);
       if (result.review.reviewEngine === 'llm') {
         if (result.review.redlineAvailable) {
@@ -351,13 +364,17 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
         notify('旧规则筛查完成：修订底稿已生成');
       }
       setFile(null);
+      setRole('');
+      setContractType('');
+      setTempProjectName('');
+      setClientName('');
       if (fileInputRef.current) fileInputRef.current.value = '';
-      void loadReviews(result.review.id);
+      void loadReviews();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setError(message);
       if (err instanceof ApiError && err.details.review && typeof err.details.review === 'object') {
-        setSelected(err.details.review as ContractReviewRecord);
+        selectReview(err.details.review as ContractReviewRecord);
       }
       await loadReviews();
     } finally {
@@ -366,17 +383,18 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
   };
 
   const openFullReport = useCallback(async (id: string) => {
+    const current = requests.begin('full', id);
     setFullReportLoading(true);
     setFullReportError('');
     try {
       const result = await api.getReportData(id);
-      setFullReportData(result.data);
+      if (current()) setFullReportData({ reviewId: id, data: result.data, sha256: result.sha256 });
     } catch (err) {
-      setFullReportError(err instanceof Error ? err.message : String(err));
+      if (current()) setFullReportError(err instanceof Error ? err.message : String(err));
     } finally {
-      setFullReportLoading(false);
+      if (current()) setFullReportLoading(false);
     }
-  }, []);
+  }, [requests]);
 
   const renderDownloads = (review: ContractReviewRecord) => (
     <div className="flex flex-wrap gap-2">
@@ -476,7 +494,11 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                   ref={fileInputRef}
                   type="file"
                   accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                  onChange={(event) => setFile(event.target.files?.[0] || null)}
+                  onChange={(event) => {
+                    setFile(event.target.files?.[0] || null);
+                    setError('');
+                    setSubmitMessage('');
+                  }}
                   disabled={submitting}
                   className="block w-full cursor-pointer rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 file:mr-2 file:cursor-pointer file:rounded file:border-0 file:bg-white file:px-2 file:py-1 file:text-xs file:text-slate-700"
                 />
@@ -588,6 +610,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           </form>
 
           <div className="min-w-0 space-y-4">
+            {listError && <div className="text-xs text-rose-700" role="alert">审查历史加载失败　{listError}</div>}
             <section className="rounded-xl border border-slate-200 bg-white p-4">
               {!selected ? (
                 <div className="px-3 py-10 text-center">
@@ -730,18 +753,18 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
 
                       {selected.reviewEngine === 'llm' && selected.status === 'succeeded' && (
                         <details className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
-                          <summary className="cursor-pointer font-medium">内部报告分节加载（按需；完整底稿仍可整份下载）</summary>
+                          <summary className="cursor-pointer font-medium">内部报告分节加载（按需）</summary>
                           <div className="mt-2 flex flex-wrap items-center gap-2">
                             <button type="button" onClick={() => void loadReportPartIndex()} disabled={reportPartBusy} className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-50">
                               {reportPartBusy ? '加载中…' : '加载分节目录'}
                             </button>
-                            {reportPartManifest.length > 0 && <span className="text-[11px] text-slate-400">共 {reportPartManifest.length} 节；合并后与完整底稿一致</span>}
+                            {reportPartManifest.length > 0 && <span className="text-[11px] text-slate-500">共 {reportPartManifest.length} 节。摘要取自生成时的清单，本次未重新校验节内容。</span>}
                           </div>
                           {reportPartError && <div className="mt-1 text-[11px] text-rose-700">{reportPartError}</div>}
                           {reportPartManifest.length > 0 && (
                             <div className="mt-2 flex flex-wrap gap-1.5">
                               {reportPartManifest.map((part) => (
-                                <button key={part.part_id} type="button" onClick={() => void openReportPart(part.index)} className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 cursor-pointer" title={part.content_sha256 ? `SHA-256 ${part.content_sha256.slice(0, 16)}…` : undefined}>
+                                <button key={part.part_id} type="button" onClick={() => void openReportPart(part.index)} className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 cursor-pointer" title={part.content_sha256 ? `清单 SHA-256（未复核） ${part.content_sha256}` : undefined}>
                                   {part.index}. {part.title || part.scope}
                                 </button>
                               ))}
@@ -749,7 +772,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
                           )}
                           {reportPartView && (
                             <div className="mt-2">
-                              <div className="text-[11px] text-slate-500">第 {reportPartView.part.index} 节 · {reportPartView.part.scope} · {reportPartView.part.title || ''} · 内容指纹 {String(reportPartView.part.content_sha256 || '').slice(0, 16)}…</div>
+                              <div className="break-all text-[11px] text-slate-500">第 {reportPartView.part.index} 节 · {reportPartView.part.scope} · {reportPartView.part.title || ''} · 清单 SHA-256（未复核） {reportPartView.part.content_sha256 || '—'}</div>
                               <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded border border-slate-200 bg-white p-2 text-[10px] leading-4 text-slate-600">{JSON.stringify(reportPartView.payload, null, 2)}</pre>
                             </div>
                           )}
@@ -834,17 +857,17 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           onClose={() => setSupplementTarget(null)}
           onConfirmed={async (confirmed) => {
             setSupplementTarget(null);
-            setFullReportData(null);
+            selectReview(confirmed);
             notify(confirmed.caseId
               ? '补审记录已关联案件。转正后新增的补审文件仅保存在本机，原交付清单不变。'
               : '补参数重审已确认，已登记新审查记录');
-            await loadReviews(confirmed.id);
+            await loadReviews();
           }}
         />
       )}
 
-      {fullReportData && selected && (
-        <InternalReportView review={selected} data={fullReportData} onClose={() => setFullReportData(null)} />
+      {fullReportData && selected && fullReportData.reviewId === selected.id && (
+        <InternalReportView review={selected} data={fullReportData.data} reportSha256={fullReportData.sha256} onClose={() => setFullReportData(null)} />
       )}
 
       {convertTarget && (
@@ -853,7 +876,7 @@ export const ContractReviewView: React.FC<ContractReviewViewProps> = ({ cases, o
           cases={cases}
           onClose={() => setConvertTarget(null)}
           onConverted={async () => {
-            await loadReviews(convertTarget.id);
+            await loadReviews();
             await Promise.resolve(onCasesChanged?.()).catch(() => {});
           }}
           notify={notify}

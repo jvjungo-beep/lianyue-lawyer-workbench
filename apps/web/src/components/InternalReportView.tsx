@@ -5,6 +5,7 @@ import { ContractReviewEdit, reviewActionLabel } from './ContractReviewEdit';
 interface InternalReportViewProps {
   review: ContractReviewRecord;
   data: Record<string, unknown>;
+  reportSha256?: string;
   onClose: () => void;
 }
 
@@ -56,7 +57,7 @@ const SubTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 );
 
 /** 人类可读内部审查报告全文（只读；数据来自已脱敏的审查底稿 data）。 */
-export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, data, onClose }) => {
+export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, data, reportSha256, onClose }) => {
   const cu = rec(data.contract_understanding);
   const reviewer = rec(data.reviewer);
   const gateProfile = rec(data.gate_profile);
@@ -89,7 +90,9 @@ export const InternalReportView: React.FC<InternalReportViewProps> = ({ review, 
             <span>立场：{txt(data.role)}</span>
             <span>模式：{txt(data.review_mode)}</span>
             <span>生效尺度：{txt(data.effective_scale) || '—'}</span>
-            <span>底稿 SHA-256：{txt(data.source_file_sha256).slice(0, 16)}…</span>
+            <span className="break-all">底稿 SHA-256　{reportSha256 || '未提供'}</span>
+            <span className="break-all">原件 SHA-256　{txt(data.source_file_sha256) || '未提供'}</span>
+            <span className="break-all">正文 SHA-256　{txt(data.source_text_sha256) || '未提供'}</span>
           </div>
           {txt(data.disclaimer) && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-900">
