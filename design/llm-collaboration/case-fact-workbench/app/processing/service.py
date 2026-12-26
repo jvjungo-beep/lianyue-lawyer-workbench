@@ -118,6 +118,20 @@ def _check_snapshot_page(entry, page_no, page):
             raise ValueError("第%d页的%s与冻结快照不一致，请重新同步材料" % (page_no, label))
 
 
+def _citation_page_number(token):
+    """仅识别阿拉伯页号和常见的一至九十九页，不猜测其他中文写法。"""
+    if token.isdecimal():
+        return int(token)
+    digits = "一二三四五六七八九"
+    if len(token) == 1 and token in digits:
+        return digits.index(token) + 1
+    match = re.fullmatch(r"([二三四五六七八九]?)十([一二三四五六七八九]?)", token)
+    if not match:
+        return None
+    tens, ones = match.groups()
+    return 10 * (digits.index(tens or "一") + 1) + (digits.index(ones) + 1 if ones else 0)
+
+
 def _citation_page(key, record, pages):
     if not isinstance(record, dict):
         raise FragmentValidationError("CITATION_ERROR", "来源 %s 应为定位对象" % key)
@@ -132,9 +146,16 @@ def _citation_page(key, record, pages):
     # 每个模型单元只处理一份材料。文件名可能自带“第几页”，不能当成引用位置。
     name = matches[0].get("name")
     position = locator.replace(name, "", 1) if name else locator
-    numbers = {
-        int(number) for number in re.findall(r"第\s*(\d+)\s*页", position)
-    }
+    # “第1/2页”的分母是总页数；范围或多个标注不能代替唯一页码。
+    page_token = r"[\d零〇一二三四五六七八九十百千]+"
+    numbers = set()
+    for number, separator, end in re.findall(
+        rf"(?:第|^)\s*({page_token})(?:\s*([/／~～—–至到-])\s*第?\s*({page_token}))?\s*页", position
+    ):
+        page_no = _citation_page_number(number)
+        if not page_no or (end and separator not in ("/", "／")):
+            raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注页码无法唯一核实" % key)
+        numbers.add(page_no)
     numbers.update(int(number) for number in re.findall(
         r"(?<![A-Za-z0-9])(?:p(?:age)?\.?|页码[：:]?)\s*(\d+)(?!\d)", position, re.I
     ))

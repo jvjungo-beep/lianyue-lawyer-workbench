@@ -115,7 +115,10 @@ class ProcessingSources(unittest.TestCase):
             return self.sync()
 
     def test_wrong_page_is_a_citation_error_before_publishing(self):
-        for index, locator in enumerate(("A.txt 第2页", "A.txt 第 2 页", "A.txt P2")):
+        for index, locator in enumerate((
+            "A.txt 第2页", "A.txt 第 2 页", "A.txt P2", "A.txt 第二页", "A.txt 第2/2页",
+            "A.txt 第2～3页", "A.txt 第1至2页", "A.txt 2页", "A.txt 第1页、第二页",
+        )):
             with self.subTest(locator=locator):
                 self.provider.add("A", ["2026年6月1日 签收", "第二页"], "v%d" % index)
                 result = self.sync_with_locator(locator)
@@ -135,11 +138,14 @@ class ProcessingSources(unittest.TestCase):
         self.assertEqual(tables["events"][0]["sources"][0]["page_no"], 2)
         self.assertIn("第1页摘录.txt 第2页", markdown)
 
-    def test_unique_quote_allows_nonpage_locator(self):
-        self.assertEqual(self.sync_with_locator("A.txt 签收段")["job"]["state"], "completed")
-        tables, markdown = self.tables_and_markdown()
-        self.assertEqual(tables["events"][0]["sources"][0]["page_no"], 1)
-        self.assertIn("A.txt 签收段", markdown)
+    def test_unique_quote_allows_nonpage_and_matching_page_locators(self):
+        for index, locator in enumerate(("A.txt 签收段", "A.txt 第一页", "A.txt 第1/2页", "A.txt 第1页（共2页）")):
+            with self.subTest(locator=locator):
+                self.provider.add("A", ["签收", "寄出"], "v%d" % index)
+                self.assertEqual(self.sync_with_locator(locator)["job"]["state"], "completed")
+                tables, markdown = self.tables_and_markdown()
+                self.assertEqual(tables["events"][0]["sources"][0]["page_no"], 1)
+                self.assertIn(locator, markdown)
 
     def test_party_only_change_recomputes_but_scan_progress_does_not(self):
         first = self.sync()["job"]
