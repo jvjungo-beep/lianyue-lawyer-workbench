@@ -193,7 +193,7 @@ function toLog(row: LogRow): CaseLogEntry {
     authorName: row.author_name ?? null,
     createdAt: row.created_at,
     ...(row.local_deleted_revision ? { deleted: true } : {}),
-    clientVisible: row.client_visible === 0 ? false : true
+    ...(row.client_visible === 0 ? { clientVisible: false } : {})
   };
   if (row.case_removed) {
     return { ...log, historyRetained: true, caseRemoved: true } as CaseLogEntry & { historyRetained: true; caseRemoved: true };
@@ -281,7 +281,7 @@ export function addCaseLogInTx(
     ...(sourceDeadlineId ? { sourceDeadlineId } : {}),
     authorId: author?.id ?? null,
     authorName: author?.name ?? null,
-    clientVisible: clientVisible === false ? false : true,
+    ...(clientVisible === false ? { clientVisible: false } : {}),
     createdAt
   };
 }
