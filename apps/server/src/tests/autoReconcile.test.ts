@@ -223,3 +223,120 @@ test('移动后找不到唯一位置时不修改登记并进入待人工核对',
     fs.rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test('N02 重复标识多候选不按材料数择优，自动和手动两遍零改根', async () => {
+  const created = createNewCase({ caseName: '重复标识歧义测试案', businessCategory: 'civil', parentDir: syncRoot });
+  const caseId = created.profile.caseId;
+  const originalMarker = fs.readFileSync(path.join(created.rootPath, '_案件标识.md'));
+  const originalMeta = fs.readFileSync(path.join(created.rootPath, '_案件元数据.json'));
+  fs.rmSync(created.rootPath, { recursive: true, force: true });
+  const candidates = Array.from({ length: 2 }, (_, index) => {
+    const dir = path.join(syncRoot, `歧义候选-${index}-${Date.now()}`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '_案件标识.md'), originalMarker);
+    fs.writeFileSync(path.join(dir, '_案件元数据.json'), originalMeta);
+    const fileCount = index === 0 ? 3 : 9;
+    for (let i = 0; i < fileCount; i += 1) fs.writeFileSync(path.join(dir, `材料-${i}.txt`), `合成材料 ${i}`);
+    return dir;
+  });
+  const before = getCaseRow(caseId);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const result = await runAutoCaseReconcileOnce({ roots: [syncRoot] });
+    assert.equal(result.changes.some((item) => item.caseId === caseId && item.newPath), false);
+    const pending = result.pendingReview.find((item) => item.caseId === caseId);
+    assert.ok(pending);
+    assert.match(pending?.reason || '', /重复标识|多个候选|无法自动/);
+    assert.ok((pending?.candidates || []).length >= 2);
+    assert.equal(getCaseRow(caseId)?.rootPath, created.rootPath);
+    assert.equal(getCaseRow(caseId)?.profile.businessCategory, before?.profile.businessCategory);
+  }
+  for (const dir of candidates) assert.ok(fs.existsSync(dir), '候选目录不得被自动搬移或清理');
+});
+
+test('N02 同名目录标识属于乙时不得自动认作甲，仅待核对', async () => {
+  const caseA = createNewCase({ caseName: '失联甲案 N02', businessCategory: 'civil', parentDir: syncRoot });
+  const caseB = createNewCase({ caseName: '同名目录乙案 N02', businessCategory: 'criminal', parentDir: syncRoot });
+  const caseAId = caseA.profile.caseId;
+  const oldBase = path.basename(caseA.rootPath);
+  fs.rmSync(caseA.rootPath, { recursive: true, force: true });
+  // 甲原目录失联；另一个不同位置的同名目录携带乙案标识，绝不能自动把甲改根到这里。
+  const foreignParent = path.join(syncRoot, `其他分组-${Date.now()}`);
+  fs.mkdirSync(foreignParent, { recursive: true });
+  const foreignSameName = path.join(foreignParent, oldBase);
+  fs.mkdirSync(foreignSameName, { recursive: true });
+  fs.copyFileSync(path.join(caseB.rootPath, '_案件标识.md'), path.join(foreignSameName, '_案件标识.md'));
+  fs.copyFileSync(path.join(caseB.rootPath, '_案件元数据.json'), path.join(foreignSameName, '_案件元数据.json'));
+  const result = await runAutoCaseReconcileOnce({ roots: [syncRoot] });
+  assert.equal(result.changes.some((item) => item.caseId === caseAId && item.newPath), false);
+  assert.ok(result.pendingReview.some((item) => item.caseId === caseAId));
+  assert.equal(getCaseRow(caseAId)?.rootPath, caseA.rootPath);
+  assert.equal(getCaseRow(caseAId)?.profile.businessCategory, 'civil');
+  // 已登记路径被另一案标识占用（无权限/占位/身份冲突）同样只待核对，不覆盖另一案元数据。
+  const caseC = createNewCase({ caseName: '占位身份冲突丙案 N02', businessCategory: 'civil', parentDir: syncRoot });
+  fs.rmSync(caseC.rootPath, { recursive: true, force: true });
+  fs.mkdirSync(caseC.rootPath, { recursive: true });
+  fs.copyFileSync(path.join(caseB.rootPath, '_案件标识.md'), path.join(caseC.rootPath, '_案件标识.md'));
+  fs.copyFileSync(path.join(caseB.rootPath, '_案件元数据.json'), path.join(caseC.rootPath, '_案件元数据.json'));
+  const beforeMeta = fs.readFileSync(path.join(caseC.rootPath, '_案件元数据.json'), 'utf-8');
+  const second = await runAutoCaseReconcileOnce({ roots: [syncRoot] });
+  assert.ok(second.pendingReview.some((item) => item.caseId === caseC.profile.caseId && /身份|标识/.test(item.reason)));
+  assert.equal(fs.readFileSync(path.join(caseC.rootPath, '_案件元数据.json'), 'utf-8'), beforeMeta);
+});
+
+test('N02 无权限与占位异常只列待核对，不修改登记', async () => {
+  const restrictedParent = path.join(syncRoot, `无权限父目录-${Date.now()}`);
+  fs.mkdirSync(restrictedParent, { recursive: true });
+  const restricted = createNewCase({ caseName: '无权限拦截测试案 N02', businessCategory: 'civil', parentDir: restrictedParent });
+  fs.chmodSync(restrictedParent, 0o000);
+  try {
+    const result = await runAutoCaseReconcileOnce({ roots: [syncRoot] });
+    const pending = result.pendingReview.find((item) => item.caseId === restricted.profile.caseId);
+    assert.ok(pending);
+    assert.match(pending?.reason || '', /无权限/);
+    assert.equal(result.changes.some((item) => item.caseId === restricted.profile.caseId), false);
+    assert.equal(getCaseRow(restricted.profile.caseId)?.rootPath, restricted.rootPath);
+  } finally {
+    fs.chmodSync(restrictedParent, 0o755);
+  }
+  const placeholder = createNewCase({ caseName: '占位文件测试案 N02', businessCategory: 'civil', parentDir: syncRoot });
+  fs.rmSync(placeholder.rootPath, { recursive: true, force: true });
+  fs.writeFileSync(placeholder.rootPath, '占位');
+  try {
+    const result = await runAutoCaseReconcileOnce({ roots: [syncRoot] });
+    const pending = result.pendingReview.find((item) => item.caseId === placeholder.profile.caseId);
+    assert.ok(pending);
+    assert.match(pending?.reason || '', /占位|非目录/);
+    assert.equal(getCaseRow(placeholder.profile.caseId)?.rootPath, placeholder.rootPath);
+  } finally {
+    fs.rmSync(placeholder.rootPath, { force: true });
+  }
+});
+
+test('N02 扫描未完成时零改根；完整扫描后仅按映射版本更新一次且旧 ID 引用保留', async () => {
+  const created = createNewCase({ caseName: '扫描完成后重定位 N02', businessCategory: 'civil', parentDir: syncRoot });
+  const caseId = created.profile.caseId;
+  const newPath = path.join(syncRoot, `新位置-${path.basename(created.rootPath)}`);
+  fs.renameSync(created.rootPath, newPath);
+  const missingRoot = path.join(syncRoot, `不存在扫描根-${Date.now()}`);
+  const incomplete = await runAutoCaseReconcileOnce({ roots: [syncRoot, missingRoot] });
+  assert.equal(incomplete.changes.some((item) => item.caseId === caseId && item.newPath), false, '扫描未完成时不得自动改根');
+  const pending = incomplete.pendingReview.find((item) => item.caseId === caseId);
+  assert.ok(pending);
+  assert.match(pending?.reason || '', /扫描未完成/);
+  assert.equal(getCaseRow(caseId)?.rootPath, created.rootPath);
+
+  const first = await runAutoCaseReconcileOnce({ roots: [syncRoot] });
+  const change = first.changes.find((item) => item.caseId === caseId && item.newPath === newPath);
+  assert.ok(change);
+  assert.equal(getCaseRow(caseId)?.rootPath, newPath);
+  assert.equal((getCaseRow(caseId)?.profile as unknown as { caseId: string }).caseId, caseId);
+  const mappingAfterFirst = (await import('../db.js')).getDb()
+    .prepare('SELECT COALESCE(mapping_version, 1) AS v FROM cases WHERE id=?').get(caseId) as { v: number };
+  assert.equal(Number(mappingAfterFirst.v), 2, '自动重定位成功时映射版本递增一次');
+  const second = await runAutoCaseReconcileOnce({ roots: [syncRoot] });
+  assert.equal(second.changes.some((item) => item.caseId === caseId), false, '同一案件 ID 不重复更新');
+  const mappingAfterSecond = (await import('../db.js')).getDb()
+    .prepare('SELECT COALESCE(mapping_version, 1) AS v FROM cases WHERE id=?').get(caseId) as { v: number };
+  assert.equal(Number(mappingAfterSecond.v), 2);
+  assert.equal(listCases().find((item) => item.id === caseId)?.rootPath, newPath, '旧引用仍使用同一案件 ID 可查');
+});

@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, RefreshCw, Send, Smartphone, Unlink } from 'lucide-react';
 import type {
   CaseSummary,
-  WechatChannelConfig,
-  WechatChannelStatus,
+  WechatCourtDeliverySummary,
   WechatDeliveryKind,
-  WechatDeliveryPlan
+  WechatDeliveryPlan,
+  WechatDeliverySummary,
+  WechatChannelConfig,
+  WechatChannelStatus
 } from '@litigation/shared';
 import { api } from '../api';
 
@@ -31,6 +33,22 @@ function formatTime(value?: string): string {
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('zh-CN', { hour12: false });
 }
 
+const COURT_DELIVERY_LABEL: Record<WechatCourtDeliverySummary['state'], string> = {
+  registered: '处理中／待核实',
+  accepted: '已受理（不代表对方已阅读）',
+  unknown: '结果待核实',
+  rejected: '未发送（通道明确拒绝）',
+  blocked: '未发送'
+};
+
+function manualDeliveryLabel(delivery: WechatDeliverySummary): string {
+  if (delivery.state === 'accepted') return `通道已受理（消息 ${delivery.receipt?.messageId || '已记录'}，不代表对方已阅读）`;
+  if (delivery.state === 'unknown' || delivery.state === 'registered') return '结果待核实';
+  if (delivery.state === 'rejected') return '通道已拒绝（未发出）';
+  if (delivery.state === 'previewed') return '仅预览，尚未发送';
+  return delivery.state;
+}
+
 export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNotify }) => {
   const [status, setStatus] = useState<WechatChannelStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -44,6 +62,8 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
     state: string;
     message: string;
     operationId: string;
+    fileId?: string;
+    kind?: WechatDeliveryKind;
   } | null>(null);
   /** 一次意图一个操作号：预览生成时固化，重试沿用同一号。 */
   const [deliveryOperationId, setDeliveryOperationId] = useState('');
@@ -117,17 +137,61 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
     }
   };
 
-  /** 第一步：只生成一次性计划，确认前不产生任何外发。 */
-  const openDeliveryPreview = async (id: string, kind: WechatDeliveryKind) => {
+  /**
+   * 第一步：先按当前主体、绑定代次、原会话、fileId、kind 查最近意图；未决/已受理只核对，确认前零外发。
+   * forceNew 仅在已受理回执后由用户独立点击「再次发送」使用，仍会进入新的预览确认。
+   */
+  const openDeliveryPreview = async (id: string, kind: WechatDeliveryKind, options: { forceNew?: boolean } = {}) => {
     setBusy(true);
     setDeliveryResult(null);
     setBlocked(null);
     try {
+      if (!options.forceNew) {
+        const found = await api.wechatDeliveryFind(id, kind);
+        if (!found.ok) {
+          setPreview(null);
+          setBlocked({ fileId: id, kind, code: found.code, message: found.message || '无法核对原回发记录' });
+          return;
+        }
+        if (found.plan && (found.plan.state === 'unknown' || found.plan.state === 'registered')) {
+          setPreview(null);
+          setDeliveryResult({
+            state: found.plan.state,
+            message: found.plan.state === 'unknown'
+              ? '上次回发结果未知，已停止自动重发；请先人工核对微信记录'
+              : '上次回发正在处理或尚未确认，请先核对结果',
+            operationId: found.plan.operationId || '',
+            fileId: id,
+            kind
+          });
+          return;
+        }
+        if (found.plan && found.plan.state === 'accepted') {
+          setPreview(null);
+          setDeliveryResult({
+            state: 'accepted',
+            message: `通道已受理（消息 ${found.plan.receipt?.messageId || '已记录'}，不代表对方已阅读）；如确需再次发送，请点击「再次发送」重新预览并确认。`,
+            operationId: found.plan.operationId || '',
+            fileId: id,
+            kind
+          });
+          return;
+        }
+      }
       const result = await api.wechatDeliveryPreview(id, kind);
       if (result.ok && result.plan) {
         setPreview(result.plan);
         setBlocked(null);
         setDeliveryOperationId(`wechat-delivery-${result.plan.planId}`);
+      } else if (result.existing) {
+        setPreview(null);
+        setDeliveryResult({
+          state: result.existing.state,
+          message: result.message || '原回发意图仍在处理中，请先核对结果',
+          operationId: result.existing.operationId || '',
+          fileId: id,
+          kind
+        });
       } else {
         setPreview(null);
         setBlocked({ fileId: id, kind, code: result.code, message: result.message || '已停止回发' });
@@ -150,7 +214,13 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
         operationId: deliveryOperationId,
         confirmed: true
       });
-      setDeliveryResult({ state: result.state, message: result.message, operationId: deliveryOperationId });
+      setDeliveryResult({
+        state: result.state,
+        message: result.message,
+        operationId: deliveryOperationId,
+        fileId: preview.fileId,
+        kind: preview.kind
+      });
       if (result.state === 'accepted' || result.state === 'rejected') setPreview(null);
       onNotify(result.message);
       await refresh();
@@ -174,11 +244,13 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
         state: plan.state,
         message:
           plan.state === 'accepted'
-            ? '通道已受理（不代表对方已阅读）'
-            : plan.state === 'unknown'
+            ? `通道已受理（消息 ${plan.receipt?.messageId || '已记录'}，不代表对方已阅读）`
+            : plan.state === 'unknown' || plan.state === 'registered'
               ? '仍无法确认是否发出；已停止自动重发，请人工核对微信记录'
               : '该计划尚未执行',
-        operationId
+        operationId,
+        fileId: plan.fileId,
+        kind: plan.kind
       });
     } catch (err) {
       onNotify(`核对失败：${err instanceof Error ? err.message : String(err)}`);
@@ -514,6 +586,58 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
                   {Math.max(1, Math.round(item.size / 1024))} KB · {formatTime(item.downloadedAt)}
                 </span>
               </div>
+              <div className="break-all text-[10px] text-slate-500">
+                来源会话：{item.fromUserId || '未记录'} · 原消息：{item.sourceMessageId || '未记录'} · 绑定代次：{item.sourceBindingEpoch ?? '未知'}
+              </div>
+              {item.courtDelivery && (
+                <div className={`rounded border px-2 py-1 text-[10px] ${item.courtDelivery.state === 'accepted' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : item.courtDelivery.state === 'blocked' || item.courtDelivery.state === 'rejected' ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+                  法院 PDF 自动发回：{COURT_DELIVERY_LABEL[item.courtDelivery.state]}
+                  {item.courtDelivery.messageId ? ` · 消息 ${item.courtDelivery.messageId}` : ''}
+                  {item.courtDelivery.reason ? ` · ${item.courtDelivery.reason}` : ''}
+                  <span className="ml-1 font-mono text-slate-500">意图 {item.courtDelivery.intentId.slice(0, 12)}</span>
+                </div>
+              )}
+              {(['original', 'summary'] as const).map((kind) => {
+                const delivery = item.latestDeliveries?.[kind];
+                if (!delivery) return null;
+                return (
+                  <div key={kind} className="rounded border border-slate-200 bg-white px-2 py-1 text-[10px] text-slate-600">
+                    <span className="font-medium text-slate-700">{kind === 'original' ? '原件回发' : '摘要回发'}：</span>
+                    {manualDeliveryLabel(delivery)}
+                    {delivery.operationId ? <span className="ml-1 font-mono text-slate-500">操作号 {delivery.operationId}</span> : null}
+                    {delivery.state === 'accepted' && delivery.operationId && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void openDeliveryPreview(item.id, kind, { forceNew: true })}
+                        className="ml-2 rounded border border-[#e3bac4] bg-[#fdf5f7] px-1.5 py-0.5 text-[10px] text-[#9f1e3a] cursor-pointer disabled:opacity-50"
+                      >
+                        再次发送
+                      </button>
+                    )}
+                    {(delivery.state === 'unknown' || delivery.state === 'registered') && delivery.operationId && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void verifyDelivery(delivery.operationId!)}
+                        className="ml-2 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-900 cursor-pointer disabled:opacity-50"
+                      >
+                        核对结果（不重发）
+                      </button>
+                    )}
+                    {delivery.state === 'rejected' && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void openDeliveryPreview(item.id, kind)}
+                        className="ml-2 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] text-slate-700 cursor-pointer disabled:opacity-50"
+                      >
+                        重新预览
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
               {item.summary && (
                 <details className="text-slate-600">
                   <summary className="cursor-pointer">文件内容摘要</summary>
@@ -651,7 +775,7 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
           <div className="text-slate-600">{deliveryResult.message}</div>
           <div className="flex items-center gap-2">
             <span className="font-mono text-slate-500">操作号 {deliveryResult.operationId}</span>
-            {deliveryResult.state === 'unknown' && (
+            {(deliveryResult.state === 'unknown' || deliveryResult.state === 'registered') && deliveryResult.operationId && (
               <button
                 type="button"
                 disabled={busy}
@@ -659,6 +783,16 @@ export const WechatAssistantCard: React.FC<WechatAssistantCardProps> = ({ onNoti
                 className="px-2 py-1 rounded border border-slate-300 bg-white cursor-pointer"
               >
                 核对结果（不重发）
+              </button>
+            )}
+            {deliveryResult.state === 'accepted' && deliveryResult.fileId && deliveryResult.kind && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void openDeliveryPreview(deliveryResult.fileId!, deliveryResult.kind!, { forceNew: true })}
+                className="px-2 py-1 rounded border border-[#e3bac4] bg-white text-[#9f1e3a] cursor-pointer disabled:opacity-50"
+              >
+                再次发送（需重新预览确认）
               </button>
             )}
           </div>

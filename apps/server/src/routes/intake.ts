@@ -79,7 +79,8 @@ import {
 import {
   createWechatDeliveryPreview,
   executeWechatDelivery,
-  getWechatDeliveryByOperationId,
+  findWechatDeliveryForFile,
+  getAuthorizedWechatDeliveryByOperationId,
   previewWechatFile,
   saveWechatFileToCase,
   type SaveWechatFileResult
@@ -184,15 +185,40 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
     '/api/wechat/files/:id/send',
     async (req, reply) => executeDelivery(req.params.id, 'original', req.body, req.headers['x-litigation-direct-user'] === '1', reply)
   );
-  // 按操作号只核对回执，不触发任何发送。
-  app.get<{ Params: { operationId: string } }>('/api/wechat/deliveries/:operationId', async (req, reply) => {
-    try {
-      const plan = getWechatDeliveryByOperationId(req.params.operationId);
-      if (!plan) return reply.code(404).send({ error: '没有这个操作号的回发记录' });
-      return { plan };
-    } catch (err) {
-      return reply.code(503).send({ error: err instanceof Error ? err.message : '微信回发台账不可读', code: 'DELIVERY_LEDGER_UNREADABLE' });
+  // 受权对象查询：页面重开/重开文件后按当前主体、绑定代次、原会话、fileId、kind 找回最近意图。
+  app.get<{ Params: { id: string }; Querystring: { kind?: string } }>(
+    '/api/wechat/files/:id/deliveries',
+    async (req, reply) => {
+      if (req.headers['x-litigation-direct-user'] !== '1') {
+        return reply.code(403).send({ ok: false, code: 'DIRECT_USER_REQUIRED', message: '回发核对只能由本机律师在界面发起' });
+      }
+      const kind = req.query.kind === 'original' ? 'original' : req.query.kind === 'summary' ? 'summary' : null;
+      if (!kind) return reply.code(400).send({ ok: false, code: 'KIND_REQUIRED', message: '请选择要核对的内容（摘要或原件）' });
+      try {
+        const result = findWechatDeliveryForFile(req.params.id, kind);
+        if (!result.ok) reply.code(result.code === 'DELIVERY_LEDGER_UNREADABLE' ? 503 : 409);
+        return result;
+      } catch (err) {
+        return reply.code(503).send({
+          ok: false,
+          code: 'DELIVERY_LEDGER_UNREADABLE',
+          error: err instanceof Error ? err.message : '微信回发台账不可读',
+          message: err instanceof Error ? err.message : '微信回发台账不可读'
+        });
+      }
     }
+  );
+  // 按原操作号只核对回执，不触发任何发送；换绑/错对象/来源不明不返回正文。
+  app.get<{ Params: { operationId: string } }>('/api/wechat/deliveries/:operationId', async (req, reply) => {
+    if (req.headers['x-litigation-direct-user'] !== '1') {
+      return reply.code(403).send({ ok: false, code: 'DIRECT_USER_REQUIRED', message: '回发核对只能由本机律师在界面发起' });
+    }
+    const result = getAuthorizedWechatDeliveryByOperationId(req.params.operationId);
+    if (!result.ok) {
+      reply.code(result.code === 'DELIVERY_LEDGER_UNREADABLE' ? 503 : result.code === 'NOT_FOUND' ? 404 : 409);
+      return { ok: false, code: result.code, message: result.message, error: result.message };
+    }
+    return { plan: result.plan };
   });
   app.post<{ Params: { batchId: string }; Body: { caseId?: string } }>(
     '/api/wechat/court-intakes/:batchId/archive',

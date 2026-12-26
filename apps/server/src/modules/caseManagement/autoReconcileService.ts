@@ -10,7 +10,7 @@ import type {
   CaseWorkStatus
 } from '@litigation/shared';
 import { isUnarchivedFolderPath, isUnmountedMacVolume, runtimeConfig } from '../../config.js';
-import { getCaseRow, getDb, saveCaseRow, updateCaseRootPath } from '../../db.js';
+import { getCaseRow, getDb, saveCaseRow } from '../../db.js';
 import { applyBusinessCategoryRules } from '../../businessCategoryRules.js';
 import { getPortableId } from '../../caseIdentity.js';
 import {
@@ -76,6 +76,7 @@ interface CaseRow {
   stage: string;
   root_path: string;
   profile_json: string | null;
+  mapping_version?: number | null;
 }
 
 interface DirRecord {
@@ -90,6 +91,9 @@ interface DirectoryIndex {
   baseExact: Map<string, string[]>;
   baseNorm: Map<string, string[]>;
   identity: Map<string, string[]>;
+  pathIdentities: Map<string, string[]>;
+  identityConflicts: Map<string, string>;
+  incompleteReasons: string[];
 }
 
 interface AutoReconcileRunResult {
@@ -234,7 +238,7 @@ function applyClassification(profile: CaseProfile, rootPath: string): { changed:
 
 function rawCaseRows(): CaseRow[] {
   return getDb()
-    .prepare('SELECT id, name, business_category, stage, root_path, profile_json FROM cases ORDER BY id')
+    .prepare('SELECT id, name, business_category, stage, root_path, profile_json, COALESCE(mapping_version, 1) AS mapping_version FROM cases ORDER BY id')
     .all() as unknown as CaseRow[];
 }
 
@@ -262,44 +266,54 @@ function deriveKnownRoot(targetPath: string): string | null {
   return null;
 }
 
-function resolveSearchRoots(oldPaths: string[], explicitRoots?: string[]): string[] {
+function resolveSearchRoots(oldPaths: string[], explicitRoots?: string[]): { roots: string[]; incompleteReasons: string[] } {
   const roots = new Set<string>();
-  const add = (raw: string | undefined) => {
+  const incompleteReasons: string[] = [];
+  const add = (raw: string | undefined, label: string) => {
     if (!raw) return;
     const resolved = path.resolve(raw);
     if (isScanRootExcluded(resolved)) return;
     try {
-      if (fs.statSync(resolved).isDirectory()) roots.add(resolved);
-    } catch {
-      // Offline or unavailable root: skip it safely.
+      const stat = fs.statSync(resolved);
+      if (!stat.isDirectory()) {
+        incompleteReasons.push(`${label}不是目录：${resolved}`);
+        return;
+      }
+      roots.add(resolved);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code || '';
+      incompleteReasons.push(code === 'EACCES' || code === 'EPERM'
+        ? `${label}无权限读取：${resolved}`
+        : `${label}不可用（${code || (error instanceof Error ? error.message : String(error))}）：${resolved}`);
     }
   };
   if (explicitRoots?.length) {
-    for (const root of explicitRoots) add(root);
+    for (const root of explicitRoots) add(root, '指定扫描目录');
   } else {
     try {
-      for (const root of getIncrementalScanStatus().config.roots) add(root);
+      for (const root of getIncrementalScanStatus().config.roots) add(root, '扫描配置目录');
     } catch {
-      // Scanner state unreadable: fall through to discovery.
+      incompleteReasons.push('扫描配置目录不可读');
     }
     try {
       for (const entry of discoverNutstoreSyncRoots({ storageRoot: runtimeConfig.caseStorageRoot }).roots) {
-        if (entry.available) add(entry.path);
+        if (entry.available) add(entry.path, '同步目录');
       }
     } catch {
-      // Nutstore discovery failure must not block automatic reconciliation.
+      incompleteReasons.push('同步目录探测不可用');
     }
-    add(runtimeConfig.caseStorageRoot);
+    add(runtimeConfig.caseStorageRoot, '案卷根目录');
   }
   for (const oldPath of oldPaths) {
     const known = deriveKnownRoot(oldPath);
-    if (known) add(known);
+    if (known) add(known, '原案卷所在同步根');
   }
-  return Array.from(roots);
+  return { roots: Array.from(roots), incompleteReasons: Array.from(new Set(incompleteReasons)) };
 }
 
 function collectDirectoryIndex(roots: string[]): DirectoryIndex {
   const records: DirRecord[] = [];
+  const incompleteReasons: string[] = [];
   const visited = new Set<string>();
   const queue = roots.map((root) => ({ dir: root, depth: 0, root }));
   while (queue.length > 0) {
@@ -308,7 +322,11 @@ function collectDirectoryIndex(roots: string[]): DirectoryIndex {
     let real: string;
     try {
       real = fs.realpathSync(current.dir);
-    } catch {
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code || '';
+      incompleteReasons.push(code === 'EACCES' || code === 'EPERM'
+        ? `无权限读取目录：${current.dir}`
+        : `目录不可读取（${code || (error instanceof Error ? error.message : String(error))}）：${current.dir}`);
       continue;
     }
     if (visited.has(real)) continue;
@@ -318,7 +336,11 @@ function collectDirectoryIndex(roots: string[]): DirectoryIndex {
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(real, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code || '';
+      incompleteReasons.push(code === 'EACCES' || code === 'EPERM'
+        ? `无权限读取目录：${displayDir}`
+        : `目录不可读取（${code || (error instanceof Error ? error.message : String(error))}）：${displayDir}`);
       continue;
     }
     if (current.depth > 0) {
@@ -335,6 +357,8 @@ function collectDirectoryIndex(roots: string[]): DirectoryIndex {
   const baseExact = new Map<string, string[]>();
   const baseNorm = new Map<string, string[]>();
   const identity = new Map<string, string[]>();
+  const pathIdentities = new Map<string, string[]>();
+  const identityConflicts = new Map<string, string>();
   const push = (map: Map<string, string[]>, key: string, abs: string) => {
     if (!key) return;
     const list = map.get(key);
@@ -347,17 +371,39 @@ function collectDirectoryIndex(roots: string[]): DirectoryIndex {
     const base = path.basename(record.abs).normalize('NFC');
     push(baseExact, base, record.abs);
     push(baseNorm, stripTags(base), record.abs);
+    const ids = new Set<string>();
+    const problems: string[] = [];
     if (record.entries.includes('_案件标识.md')) {
       const marker = readCaseIdentityMarker(record.abs);
-      if (marker.state === 'ok') push(identity, marker.marker.portableCaseId, record.abs);
+      if (marker.state === 'ok') ids.add(marker.marker.portableCaseId);
+      else if (marker.state === 'invalid') problems.push(`案件标识异常：${marker.error}`);
     }
     if (record.entries.includes('_案件元数据.json')) {
       const meta = readPortableCaseMetadata(record.abs);
-      const pid = portableIdFromProfile(meta?.profile);
-      if (pid) push(identity, pid, record.abs);
+      if (meta === null) {
+        problems.push('案件元数据损坏或不可读');
+      } else {
+        const pid = portableIdFromProfile(meta.profile);
+        if (pid) ids.add(pid);
+      }
+    }
+    const idList = Array.from(ids);
+    if (problems.length > 0) {
+      identityConflicts.set(record.abs, problems.join('；'));
+    } else if (idList.length > 1) {
+      identityConflicts.set(record.abs, `目录内案件标识与元数据身份不一致（${idList.join(' / ')}）`);
+    } else if (idList.length === 1) {
+      pathIdentities.set(record.abs, idList);
+      push(identity, idList[0], record.abs);
+    } else {
+      pathIdentities.set(record.abs, []);
     }
   }
-  return { records, canonical, baseExact, baseNorm, identity };
+  return {
+    records, canonical, baseExact, baseNorm, identity,
+    pathIdentities, identityConflicts,
+    incompleteReasons: Array.from(new Set(incompleteReasons))
+  };
 }
 
 function countFilesBounded(rootDir: string, budget = MAX_FILE_SCAN_BUDGET): number {
@@ -413,19 +459,11 @@ function pickUniqueTarget(
     .filter((candidate) => usableTarget(candidate, registeredPaths, oldPath));
   if (valid.length === 0) return {};
   if (valid.length === 1) return { path: valid[0] };
-  const scored = valid.map((candidate) => ({ candidate, score: directoryScore(candidate) }))
-    .sort((left, right) =>
-      right.score.weight - left.score.weight
-      || right.score.hasMeta - left.score.hasMeta
-      || right.score.files - left.score.files);
-  const [first, second] = scored;
-  if (first.score.files > 0 && (
-    first.score.weight > second.score.weight
-    || (first.score.weight === second.score.weight && first.score.files > second.score.files)
-  )) {
-    return { path: first.candidate };
-  }
-  return { reason: '找到多个候选目录，无法自动确定新位置', candidates: valid.slice(0, 5) };
+  // 材料数量只作人工提示，绝不按文件数在多个候选之间择优自动改根。
+  return {
+    reason: `存在 ${valid.length} 个候选目录（重复标识或同名歧义），无法自动确定新位置，已进入待核对`,
+    candidates: valid.slice(0, 5)
+  };
 }
 
 function locateMovedCase(
@@ -435,30 +473,67 @@ function locateMovedCase(
   registeredPaths: Set<string>
 ): { path?: string; reason?: string; candidates?: string[] } {
   const oldPath = path.resolve(row.root_path);
-  const identityKeys = [row.id, getPortableId(row.id)].filter((value): value is string => Boolean(value));
+  const identityKeys = Array.from(new Set([row.id, getPortableId(row.id)].filter((value): value is string => Boolean(value))));
+  if (identityKeys.length === 0) {
+    return { reason: '登记缺少可核实的案件身份标识，需人工比对案号与原件后指认' };
+  }
   for (const key of identityKeys) {
     const result = pickUniqueTarget(index.identity.get(key) || [], registeredPaths, oldPath);
     if (result.path) return { path: result.path };
     if (result.reason) return result;
   }
+  // 旧无标识/同名目录仅列候选提示，必须人工比对案号与原件后指认，不自动改根。
+  const suggestionSet = new Set<string>();
   const oldRoot = roots.find((root) => oldPath === root || oldPath.startsWith(root + path.sep));
   if (oldRoot) {
     const key = canonicalSegments(oldPath, oldRoot);
-    if (key) {
-      const result = pickUniqueTarget(index.canonical.get(key) || [], registeredPaths, oldPath);
-      if (result.path) return { path: result.path };
-      if (result.reason) return result;
-    }
+    if (key) for (const candidate of index.canonical.get(key) || []) suggestionSet.add(candidate);
   }
   const oldBase = path.basename(oldPath).normalize('NFC');
   for (const key of [oldBase, stripTags(oldBase)]) {
     if (!key) continue;
     const map = key === oldBase ? index.baseExact : index.baseNorm;
-    const result = pickUniqueTarget(map.get(key) || [], registeredPaths, oldPath);
-    if (result.path) return { path: result.path };
-    if (result.reason) return result;
+    for (const candidate of map.get(key) || []) suggestionSet.add(candidate);
   }
-  return { reason: '未找到唯一的新目录位置' };
+  const suggestions = Array.from(suggestionSet).map((candidate) => path.resolve(candidate)).filter((candidate) => {
+    if (!usableTarget(candidate, registeredPaths, oldPath)) return false;
+    if (index.identityConflicts.has(candidate)) return false;
+    const ids = index.pathIdentities.get(candidate) || [];
+    // 若候选带有身份标识，必须与当前案件身份一致；不能把另一案的目录当成候选。
+    if (ids.length > 0 && !ids.some((id) => identityKeys.includes(id))) return false;
+    return true;
+  });
+  if (suggestions.length > 0) {
+    return {
+      reason: '未找到唯一可核实的案件身份标识，需人工比对案号与原件后指认（不会自动改根）',
+      candidates: suggestions.slice(0, 5)
+    };
+  }
+  return { reason: '未找到唯一可核实的案件身份标识，已进入待人工核对' };
+}
+
+function checkExistingRootIdentity(row: CaseRow): { ok: boolean; reason?: string } {
+  const expected = Array.from(new Set([row.id, getPortableId(row.id)].filter((value): value is string => Boolean(value))));
+  const marker = readCaseIdentityMarker(row.root_path);
+  if (marker.state === 'ok') {
+    if (expected.includes(marker.marker.portableCaseId)) return { ok: true };
+    return {
+      ok: false,
+      reason: `当前目录案件标识属于另一案件（${marker.marker.portableCaseId}），与登记不一致，保留登记并等待人工核对`
+    };
+  }
+  if (marker.state === 'invalid') {
+    return { ok: false, reason: `当前目录案件标识损坏（${marker.error}），保留登记并等待人工核对` };
+  }
+  const meta = readPortableCaseMetadata(row.root_path);
+  const metaId = portableIdFromProfile(meta?.profile);
+  if (metaId && !expected.includes(metaId)) {
+    return {
+      ok: false,
+      reason: `当前目录案件元数据身份属于另一案件（${metaId}），与登记不一致，保留登记并等待人工核对`
+    };
+  }
+  return { ok: true };
 }
 
 function caseHasNamingMarkers(rootPath: string): boolean {
@@ -472,18 +547,28 @@ function caseHasNamingMarkers(rootPath: string): boolean {
 function updateProfileFromFolderNaming(
   caseId: string,
   targetPath: string,
-  options: { runWarnings: string[] }
-): AutoReconcileChange | null {
+  options: { runWarnings: string[]; expectedMappingVersion?: number }
+): { change: AutoReconcileChange | null; pendingReason?: string } {
   const before = getCaseRow(caseId);
-  if (!before) return null;
+  if (!before) return { change: null, pendingReason: '案件登记已不存在，未自动重定位' };
   const oldPath = before.rootPath;
   const oldCategory = before.profile.businessCategory;
   const oldStage = before.profile.stage;
   const oldWorkStatus = before.profile.workStatus;
   const relocated = path.resolve(oldPath) !== path.resolve(targetPath);
-  if (relocated) updateCaseRootPath(caseId, targetPath);
+  if (relocated) {
+    // 先锁定原路径与映射版本再更新根目录，避免另一窗口刚重定位后被覆盖。
+    const expectedMappingVersion = options.expectedMappingVersion ?? 1;
+    const updated = getDb().prepare(
+      `UPDATE cases SET root_path = ?, mapping_version = COALESCE(mapping_version, 1) + 1, updated_at = ?
+       WHERE id = ? AND root_path = ? AND COALESCE(mapping_version, 1) = ?`
+    ).run(targetPath, new Date().toISOString(), caseId, oldPath, expectedMappingVersion);
+    if (Number(updated.changes) !== 1) {
+      return { change: null, pendingReason: '案件位置或映射版本已被其他窗口修改，未自动重定位' };
+    }
+  }
   const current = getCaseRow(caseId);
-  if (!current) return null;
+  if (!current) return { change: null, pendingReason: '案件登记已不存在，未自动重定位' };
   const profile: CaseProfile = { ...current.profile };
   const classification = applyClassification(profile, targetPath);
   // 母文件夹标记已由读取层生效时旧磁盘元数据可能仍写着在办/待归档；
@@ -509,7 +594,7 @@ function updateProfileFromFolderNaming(
     || (rawWorkStatus !== undefined && rawWorkStatus !== profile.workStatus)
     || (rawProfile.workStatusManuallySet === true && !profile.workStatusManuallySet)
   ));
-  if (!relocated && !classification.changed && !diskNeedsSync && !dbNeedsSync) return null;
+  if (!relocated && !classification.changed && !diskNeedsSync && !dbNeedsSync) return { change: null };
   if (classification.warnings.length) options.runWarnings.push(...classification.warnings.map((warning) => `${profile.caseName}：${warning}`));
   if (relocated || classification.changed || diskNeedsSync || dbNeedsSync) {
     saveCaseRow(profile, targetPath, false);
@@ -533,25 +618,47 @@ function updateProfileFromFolderNaming(
     ...(oldWorkStatus !== after?.profile.workStatus ? { oldWorkStatus, newWorkStatus: after?.profile.workStatus } : {})
   };
   caseEvents.emit('case_update', { ...change, caseId, type: 'case_auto_reconciled' });
-  return change;
+  return { change };
 }
 
 async function performAutoReconcile(options: { roots?: string[]; dryRun?: boolean } = {}): Promise<AutoReconcileRunResult> {
-  const started = Date.now();
   const rows = rawCaseRows();
   const registeredPaths = new Set<string>(rows.map((row) => path.resolve(row.root_path)));
-  const missingRows = rows.filter((row) => {
-    if (isRowExcluded(row)) return false;
-    if (isCaseUnderExcludedSyncRoot(row.root_path)) return false;
+  const rowStates = new Map<string, { kind: 'exists' | 'missing' | 'problem'; reason?: string }>();
+  const missingRows: CaseRow[] = [];
+  for (const row of rows) {
+    if (isRowExcluded(row)) continue;
+    if (isCaseUnderExcludedSyncRoot(row.root_path)) continue;
     try {
-      return !fs.statSync(row.root_path).isDirectory();
-    } catch {
-      return true;
+      const stat = fs.statSync(row.root_path);
+      if (!stat.isDirectory()) {
+        rowStates.set(row.id, { kind: 'problem', reason: '登记路径是占位文件或非目录，保留登记并等待人工核对' });
+        continue;
+      }
+      rowStates.set(row.id, { kind: 'exists' });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code || '';
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        rowStates.set(row.id, { kind: 'missing' });
+        missingRows.push(row);
+      } else {
+        rowStates.set(row.id, {
+          kind: 'problem',
+          reason: code === 'EACCES' || code === 'EPERM'
+            ? '登记目录无权限读取，保留登记并等待人工核对'
+            : `登记目录读取异常（${code || (error instanceof Error ? error.message : String(error))}），保留登记并等待人工核对`
+        });
+      }
     }
-  }).filter((row) => !isUnmountedMacVolume(row.root_path));
+  }
 
-  const roots = resolveSearchRoots(missingRows.map((row) => row.root_path), options.roots);
+  const resolvedRoots = resolveSearchRoots(missingRows.map((row) => row.root_path), options.roots);
+  const roots = resolvedRoots.roots;
   const index = missingRows.length > 0 ? collectDirectoryIndex(roots) : null;
+  const incompleteReasons = Array.from(new Set([
+    ...resolvedRoots.incompleteReasons,
+    ...(index?.incompleteReasons || [])
+  ]));
   const changes: AutoReconcileChange[] = [];
   const pendingReview: AutoReconcilePendingItem[] = [];
   const runWarnings: string[] = [];
@@ -560,21 +667,47 @@ async function performAutoReconcile(options: { roots?: string[]; dryRun?: boolea
   for (const row of rows) {
     if (isRowExcluded(row)) continue;
     if (isCaseUnderExcludedSyncRoot(row.root_path)) continue;
-    let exists = false;
-    try { exists = fs.statSync(row.root_path).isDirectory(); } catch { exists = false; }
-    if (exists) {
+    const state = rowStates.get(row.id);
+    if (!state) continue;
+    if (state.kind === 'exists') {
+      const identityCheck = checkExistingRootIdentity(row);
+      if (!identityCheck.ok) {
+        pendingReview.push({
+          caseId: row.id,
+          caseName: row.name,
+          rootPath: row.root_path,
+          reason: identityCheck.reason || '当前目录身份与登记不一致，保留登记并等待人工核对'
+        });
+        continue;
+      }
       if (!caseHasNamingMarkers(row.root_path)) continue;
       if (options.dryRun) continue;
-      const change = updateProfileFromFolderNaming(row.id, row.root_path, { runWarnings });
-      if (change) changes.push(change);
+      const outcome = updateProfileFromFolderNaming(row.id, row.root_path, { runWarnings });
+      if (outcome.change) changes.push(outcome.change);
+      else if (outcome.pendingReason) {
+        pendingReview.push({ caseId: row.id, caseName: row.name, rootPath: row.root_path, reason: outcome.pendingReason });
+      }
       continue;
     }
     if (isUnmountedMacVolume(row.root_path)) {
-      pendingReview.push({ caseId: row.id, caseName: row.name, rootPath: row.root_path, reason: '外置卷未挂载，保留登记并等待恢复' });
+      pendingReview.push({ caseId: row.id, caseName: row.name, rootPath: row.root_path, reason: '外置卷未挂载（失联），保留登记并等待恢复' });
+      continue;
+    }
+    if (state.kind === 'problem') {
+      pendingReview.push({ caseId: row.id, caseName: row.name, rootPath: row.root_path, reason: state.reason || '登记目录读取异常，待人工核对' });
       continue;
     }
     if (!index) {
-      pendingReview.push({ caseId: row.id, caseName: row.name, rootPath: row.root_path, reason: '没有可用的扫描目录' });
+      pendingReview.push({ caseId: row.id, caseName: row.name, rootPath: row.root_path, reason: '没有可用且完整的扫描目录，扫描未完成' });
+      continue;
+    }
+    if (incompleteReasons.length > 0) {
+      pendingReview.push({
+        caseId: row.id,
+        caseName: row.name,
+        rootPath: row.root_path,
+        reason: `扫描未完成（${incompleteReasons[0]}），保留登记并等待完整扫描后再核对`
+      });
       continue;
     }
     const located = locateMovedCase(row, roots, index, registeredPaths);
@@ -598,12 +731,23 @@ async function performAutoReconcile(options: { roots?: string[]; dryRun?: boolea
       });
       continue;
     }
-    const change = updateProfileFromFolderNaming(row.id, located.path, { runWarnings });
-    if (change) {
-      changes.push(change);
+    const outcome = updateProfileFromFolderNaming(row.id, located.path, {
+      runWarnings,
+      expectedMappingVersion: Number(row.mapping_version || 1)
+    });
+    if (outcome.change) {
+      changes.push(outcome.change);
       relocatedTargets.push(located.path);
       registeredPaths.delete(path.resolve(row.root_path));
       registeredPaths.add(path.resolve(located.path));
+    } else {
+      pendingReview.push({
+        caseId: row.id,
+        caseName: row.name,
+        rootPath: row.root_path,
+        reason: outcome.pendingReason || '自动重定位未完成，保留登记并等待人工核对',
+        candidates: [located.path]
+      });
     }
   }
 

@@ -1382,6 +1382,23 @@ export type WechatDeliverySourceStatus =
   | 'rebinding'
   | 'ambiguous';
 
+/** 法院短信 PDF 自动发送的逐件状态：发送前登记，后件不得越过未知项。 */
+export type WechatCourtDeliveryState = 'registered' | 'accepted' | 'unknown' | 'rejected' | 'blocked';
+export interface WechatCourtDeliverySummary {
+  intentId: string;
+  fileId?: string;
+  fileName: string;
+  state: WechatCourtDeliveryState;
+  operationKey?: string;
+  sourceMessageId?: string;
+  bindingEpoch?: number;
+  messageId?: string;
+  registeredAt?: string;
+  acceptedAt?: string;
+  updatedAt: string;
+  reason?: string;
+}
+
 /** 微信助理下载并确认保留的文件，可在工作台打开或另存到案卷。 */
 export interface WechatDownloadedFile {
   id: string;
@@ -1412,6 +1429,10 @@ export interface WechatDownloadedFile {
     reason?: string;
     updatedAt: string;
   };
+  /** 法院短信自动发回逐件状态（不含正文/绝对路径/会话凭据）。 */
+  courtDelivery?: WechatCourtDeliverySummary;
+  /** 本机手动回发最近一次意图摘要，供页面重开后核对（不含正文/凭据）。 */
+  latestDeliveries?: Partial<Record<WechatDeliveryKind, WechatDeliverySummary>>;
 }
 
 export type WechatDeliveryKind = 'summary' | 'original';
@@ -1456,9 +1477,39 @@ export interface WechatDeliveryPlan {
   error?: string;
 }
 
+/** 对象查询/重开核对返回的最小回执摘要，不暴露正文或会话凭据。 */
+export interface WechatDeliverySummary {
+  planId: string;
+  operationId?: string;
+  kind: WechatDeliveryKind;
+  fileId: string;
+  fileName: string;
+  fileSha256: string;
+  state: WechatDeliveryState;
+  to: string;
+  sourceConversation: WechatDeliveryPlan['sourceConversation'];
+  sendMethod: 'text' | 'file';
+  createdAt: string;
+  expiresAt: string;
+  registeredAt?: string;
+  acceptedAt?: string;
+  receipt?: { channel: 'ilink'; messageId?: string };
+  error?: string;
+}
+
+export interface WechatDeliveryFindResponse {
+  ok: boolean;
+  plan?: WechatDeliverySummary;
+  /** 阻断或台账不可读时给用户看的原因。 */
+  message?: string;
+  code?: string;
+}
+
 export interface WechatDeliveryPreviewResponse {
   ok: boolean;
   plan?: WechatDeliveryPlan;
+  /** 已存在未决/已受理意图时的最小回执摘要（不包含正文）。 */
+  existing?: WechatDeliverySummary;
   /** 阻断或需要等待时给用户看的原因。 */
   message?: string;
   code?: string;
