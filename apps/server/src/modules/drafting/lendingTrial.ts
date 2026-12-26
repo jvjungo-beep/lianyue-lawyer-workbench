@@ -9,12 +9,13 @@ import { prepareLendingTrial, trialSchema, type TrialInput } from './lendingTria
 import { encodeXmlText } from './xmlText.js';
 
 const template = new URL('../../../vendor/element-complaint-pipeline/skill/element-complaint-pipeline/assets/02-民间借贷纠纷民事起诉状.docx', import.meta.url);
-const fingerprint = 'a082c286ecf2aff3f641047778d221ef1314b3a337669145dcf8f3d711a28fdb';
+export const lendingTemplateFingerprint = 'a082c286ecf2aff3f641047778d221ef1314b3a337669145dcf8f3d711a28fdb';
+export type LendingDocumentParts = Record<string, Uint8Array>;
 
 type Plan = NonNullable<ReturnType<typeof prepareLendingTrial>['plan']>;
 const yuan = (n: number) => formatFen(n * 100) + '元';
 
-const common = {
+export const lendingCommonCells = {
   '3.13.2': ['有□                合同条款及内容：', '无☑'],
   '3.14.2': ['是□    保全法院：              保全时间：', '保全案号：', '否☑', '（如申请诉讼保全，请另行提交诉讼保全申请及相关材料）'],
   '4.12.2': ['是□    签订时间：', '否☑'],
@@ -87,7 +88,7 @@ function round4Facts({ secondPayment, repaid }: TrialInput, plan: Plan) {
 }
 
 // 仅填已锁定原件中的坐标。两处总述保留提示，重排在填值完成后进行。
-function fillDocument(xml: string, cells: Record<string, string[]>) {
+export function fillLendingDocument(xml: string, cells: Record<string, string[]>) {
   let table = 0;
   let filled = 0;
   const result = xml.replace(/<w:tbl\b.*?<\/w:tbl>/gs, block => {
@@ -109,6 +110,29 @@ function fillDocument(xml: string, cells: Record<string, string[]>) {
   return result.replace('（民间借贷纠纷）</w:t>', '（民间借贷纠纷）</w:t><w:br/><w:t>虚拟测试，禁止提交</w:t>');
 }
 
+/** 只读取并校验已锁定的候选模板，不接受调用方传入模板或路径。 */
+export function loadLendingDocumentTemplate(): LendingDocumentParts {
+  const source = readFileSync(template);
+  if (createHash('sha256').update(source).digest('hex') !== lendingTemplateFingerprint) {
+    throw new Error('候选模板版本不符');
+  }
+  return unzipSync(source);
+}
+
+/** 统一连续表格、宋体、元数据清理和确定性打包；附页须为已转义的受控 OOXML。 */
+export function packageLendingDocument(files: LendingDocumentParts, appendix = ''): Buffer {
+  const main = 'word/document.xml';
+  applyLendingLayout(files);
+  if (appendix) {
+    files[main] = strToU8(strFromU8(files[main]).replace('<w:sectPr>', () => appendix + '<w:sectPr>'));
+  }
+  // 候选稿的 WPS 文档标识不继承到虚拟副本。
+  files['word/settings.xml'] = strToU8(strFromU8(files['word/settings.xml']).replace(/<w:docVars>.*?<\/w:docVars>/s, ''));
+  files['docProps/core.xml'] = strToU8('<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"/>');
+  files['docProps/custom.xml'] = strToU8('<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"/>');
+  return Buffer.from(zipSync(files, { mtime: new Date(2026, 11, 26) }));
+}
+
 export function generateLendingTrial(input: TrialInput): Buffer {
   const parsed = trialSchema.safeParse(input);
   if (!parsed.success) {
@@ -117,21 +141,11 @@ export function generateLendingTrial(input: TrialInput): Buffer {
   }
   const { plan, preview } = prepareLendingTrial(parsed.data);
   if (!plan) throw Object.assign(new Error(preview.issues.map(i => i.message).join('') || '请重新核对输入'), { statusCode: 422 });
-  const source = readFileSync(template);
-  if (createHash('sha256').update(source).digest('hex') !== fingerprint) throw new Error('候选模板版本不符');
-  const files = unzipSync(source);
+  const files = loadLendingDocumentTemplate();
   const main = 'word/document.xml';
   const expanded = buildLendingParties(strFromU8(files[main]), plan.parties);
   const facts = parsed.data.scenario === 'round4' ? round4Facts(input, plan) : round2Facts(input, plan);
-  files[main] = strToU8(fillDocument(expanded.xml, { ...common, ...expanded.cells, ...plan.cells, ...facts }));
-  applyLendingLayout(files);
-  if (plan.schedules.length) {
-    const appendix = renderScheduleAppendix(plan.schedules);
-    files[main] = strToU8(strFromU8(files[main]).replace('<w:sectPr>', () => appendix + '<w:sectPr>'));
-  }
-  // 候选稿的 WPS 文档标识不继承到虚拟副本。
-  files['word/settings.xml'] = strToU8(strFromU8(files['word/settings.xml']).replace(/<w:docVars>.*?<\/w:docVars>/s, ''));
-  files['docProps/core.xml'] = strToU8('<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"/>');
-  files['docProps/custom.xml'] = strToU8('<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"/>');
-  return Buffer.from(zipSync(files, { mtime: new Date(2026, 11, 26) }));
+  files[main] = strToU8(fillLendingDocument(expanded.xml, { ...lendingCommonCells, ...expanded.cells, ...plan.cells, ...facts }));
+  const appendix = plan.schedules.length ? renderScheduleAppendix(plan.schedules) : '';
+  return packageLendingDocument(files, appendix);
 }
