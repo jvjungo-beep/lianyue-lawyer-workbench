@@ -523,6 +523,18 @@ test('D-D4 新常法转正恢复：建案后登记未完成，同名重试复用
   assert.match(mismatch.json().error, /旧版.*中断.*已建.*容器.*当事人.*随案副本/);
   assert.equal(listCases().length, countBefore + 1);
 
+  updateCaseProfile(firstBody.caseId, { excluded: true });
+  const excluded = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: { ...UI_HEADERS, 'content-type': 'application/json' }, payload
+  });
+  assert.equal(excluded.statusCode, 409);
+  assert.equal(excluded.json().code, 'TEMP_PROJECT_CASE_EXCLUDED');
+  assert.equal(getCaseRow(firstBody.caseId)?.profile.excluded, true);
+  assert.equal(getDb().prepare('SELECT status FROM temp_projects WHERE id = ?').get(record.tempProjectId)?.status, 'active');
+  assert.equal(getDb().prepare('SELECT case_id FROM contract_reviews WHERE id = ?').get(record.id)?.case_id, null);
+  updateCaseProfile(firstBody.caseId, { excluded: false });
+
   const retry = await app.inject({
     method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
     headers: { ...UI_HEADERS, 'content-type': 'application/json' }, payload

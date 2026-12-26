@@ -1186,26 +1186,17 @@ export async function convertTempProject(
   }
 
   const files = prepareTransferFiles(row, reviews);
-  let targetCaseId = '';
-  let targetCaseName = '';
-  let targetRootPath = '';
-  let createdNewRetainer = false;
+  let target: ReturnType<typeof getCaseRow>;
   if (mode === 'link_case') {
     const caseId = (request.caseId || '').trim();
     if (!caseId) throw new ContractReviewError('关联已有案件时必须选择案件', 400, 'TEMP_PROJECT_CASE_REQUIRED');
-    const target = getCaseRow(caseId);
+    target = getCaseRow(caseId);
     if (!target) throw new ContractReviewError('所选正式案件不存在', 404, 'TEMP_PROJECT_CASE_NOT_FOUND');
-    if (target.profile.excluded) {
-      throw new ContractReviewError('所选案件已从工作台排除，不能作为合同审查转正目标；请先恢复案件或选择其他正式案件', 409, 'TEMP_PROJECT_CASE_EXCLUDED');
-    }
-    targetCaseId = caseId;
-    targetCaseName = target.profile.caseName;
-    targetRootPath = target.rootPath;
   } else {
     const caseName = (request.caseName || row.name || '').trim().slice(0, 120);
     if (!caseName) throw new ContractReviewError('新建常年顾问容器需要案件/容器名称', 400, 'TEMP_PROJECT_NAME_REQUIRED');
     try {
-      const created = createNewCase({
+      target = createNewCase({
         caseName,
         businessCategory: 'retainer',
         causeOfAction: '常年法律顾问',
@@ -1216,18 +1207,19 @@ export async function convertTempProject(
         // 若建案成功但后续复制/登记失败，同一临时项目的同名重试会复用原容器而不重复建案。
         operationId: `contract-review-temp-convert:${tempProjectId}:new_retainer`
       });
-      targetCaseId = created.profile.caseId;
-      targetCaseName = created.profile.caseName;
-      targetRootPath = created.rootPath;
-      createdNewRetainer = true;
     } catch (error) {
       const hint = (error as { statusCode?: number })?.statusCode === 409 ? '。' + TRANSFER_CONFLICT_HINT : '';
       throw new ContractReviewError(`新建常年顾问容器失败：${error instanceof Error ? error.message : String(error)}${hint}`, 409, 'TEMP_PROJECT_CREATE_CASE_FAILED');
     }
   }
 
+  // 同名重试也可能命中建案后已被排除的容器，发布前与显式关联共用检查。
+  if (target.profile.excluded) {
+    throw new ContractReviewError('所选案件已从工作台排除，不能作为合同审查转正目标；请先恢复案件或选择其他正式案件', 409, 'TEMP_PROJECT_CASE_EXCLUDED');
+  }
+  const { caseId: targetCaseId, caseName: targetCaseName } = target.profile;
   try {
-    publishTransferFiles(targetRootPath, files);
+    publishTransferFiles(target.rootPath, files);
     const artifacts = files.map(file => file.artifact);
 
     const convertedAt = nowIso();
@@ -1278,7 +1270,7 @@ export async function convertTempProject(
     }
     if (error instanceof ContractReviewError && error.statusCode < 500) throw error;
     const detail = error instanceof Error ? error.message : String(error);
-    const retryHint = createdNewRetainer
+    const retryHint = mode === 'new_retainer'
       ? '已创建常年顾问容器但转正尚未完成；请用相同的 new_retainer 模式与容器名称重试，将复用原容器而不会重复建案。'
       : '请修正冲突后重试，已存在的同摘要文件不会覆盖。';
     throw new ContractReviewError(`转正失败（${detail}）。${retryHint}`, 500, 'TEMP_PROJECT_CONVERT_FAILED');
