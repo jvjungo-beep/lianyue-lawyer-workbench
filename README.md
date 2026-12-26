@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.178`**（工作台自动识别案卷改名移动并按命名归类与判断阶段） · 累计迭代：**178 个版本**（`v0.1` → `v0.178`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.179`**（案卷自动梳理每 60 分钟扫描并新增手动扫描） · 累计迭代：**179 个版本**（`v0.1` → `v0.179`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.179` | 2026-12-26 | 自动案卷梳理默认间隔从每 15 秒改为每 60 分钟（启动后先执行一次），设置 → 本机环境新增状态与「手动扫描」卡片，首页「更多工具」新增手动扫描快捷入口；保留状态/手动扫描 API，扫描后自动刷新台账。服务端 861、前端 312、协作 29、MCP 4 全通过。 | [HANDOVER_v0.179.md](docs/handover/HANDOVER_v0.179.md) |
 | `v0.178` | 2026-12-26 | 新增后台自动案卷梳理：每 15 秒检测已登记案卷文件夹改名/移动并自动重定位，按文件夹标记同步民事/行政/刑事/常法/非诉/破产分类与未收案/在办/已结案阶段；歧义保留待人工核对，前端自动刷新台账。首轮同步 17 条未收案状态。服务端 860、前端 312、协作 29、MCP 4 全通过。 | [HANDOVER_v0.178.md](docs/handover/HANDOVER_v0.178.md) |
 | `v0.177` | 2026-12-26 | 显式结案目录（`【已结案】` 等）自动归类为 `已结案` + `pending_archive`，不误判 `【未结案】` / 冻结案；清理 10 条重复旧登记并迁移孟婷/王嘉案号机关，台账 511 案、0 条失效路径、101 条结案目录案件全部归入结案序列。服务端 855、前端 312、协作 29、MCP 4 全通过。 | [HANDOVER_v0.177.md](docs/handover/HANDOVER_v0.177.md) |
 | `v0.176` | 2026-12-26 | 设置页合并文本与视觉模型为单一「模型与 API Key」卡片：选律所模型只填律所 Key、选 DeepSeek 只填 DeepSeek Key；思考档位随来源切换，接口地址/上下文窗口折叠进高级；保存时文本与视觉统一同一模型与 Key。服务端 854、前端 312、协作 29、MCP 4 全通过。 | [HANDOVER_v0.176.md](docs/handover/HANDOVER_v0.176.md) |
