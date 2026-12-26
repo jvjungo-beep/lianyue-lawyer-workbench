@@ -1,14 +1,19 @@
 import React from 'react';
 import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react';
-import type { CaseLogEntry, DeadlineRecord } from '@litigation/shared';
-import { isConfirmedHearingScheduleItem, isPreservationExpiryScheduleItem } from '../dashboardReview';
+import type { CaseLogEntry } from '@litigation/shared';
 import { buildScheduleMonthCells, shiftScheduleMonth } from '../scheduleCalendar';
+import { splitCellEntries, type ScheduleEntry } from '../scheduleProjection';
 
 interface DashboardMiniCalendarProps {
   monthAnchor: Date;
   today: string;
   selectedDate: string | null;
-  itemsByDate: Map<string, DeadlineRecord[]>;
+  /** 统一投影后的当天全部事项（含开庭、保全到期、普通待办与团队任务）。 */
+  itemsByDate: Map<string, ScheduleEntry[]>;
+  /** 无日期事项：列在「日期待核实」，不静默隐藏。 */
+  undatedItems?: ScheduleEntry[];
+  /** 来源缺口提示：有缺口时不宣称「今天没有安排」。 */
+  sourceNotice?: string;
   caseMap: Map<string, string>;
   logs: CaseLogEntry[];
   logsLoading: boolean;
@@ -30,11 +35,17 @@ function selectedDateLabel(date: string): { date: string; weekday: string } {
   };
 }
 
+function entryAriaLabel(entry: ScheduleEntry): string {
+  return `打开事项：${entry.kindLabel} ${entry.title}`;
+}
+
 export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
   monthAnchor,
   today,
   selectedDate,
   itemsByDate,
+  undatedItems = [],
+  sourceNotice = '',
   caseMap,
   logs,
   logsLoading,
@@ -44,9 +55,45 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
   onBack,
   onEnterCase
 }) => {
+  const openEntry = (entry: ScheduleEntry) => {
+    if (entry.caseId) onEnterCase(entry.caseId, 'deadlines', entry.deadline?.id);
+  };
+
   if (selectedDate) {
     const items = itemsByDate.get(selectedDate) || [];
+    const timed = items.filter((entry) => entry.time);
+    const untimed = items.filter((entry) => !entry.time);
     const label = selectedDateLabel(selectedDate);
+    const renderEntry = (entry: ScheduleEntry) => (
+      <button
+        key={entry.id}
+        type="button"
+        onClick={() => openEntry(entry)}
+        disabled={!entry.caseId}
+        className="block w-full cursor-pointer rounded-lg border border-[#eadde1] bg-white px-2.5 py-2 text-left hover:border-[#d9aab7] hover:bg-[#fff7f9] disabled:cursor-default"
+        aria-label={entryAriaLabel(entry)}
+      >
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] font-semibold tabular-nums text-[#b42343]">{entry.time || '时间待定'}</span>
+          <span className={`rounded px-1.5 py-0.5 text-[9px] ${
+            entry.kind === 'preservation'
+              ? 'bg-amber-50 text-amber-700'
+              : entry.kind === 'team_todo'
+                ? 'bg-slate-100 text-slate-700'
+                : 'bg-[#f9edf0] text-[#9f1e3a]'
+          }`}>
+            {entry.kindLabel}
+          </span>
+          {entry.needsReview && <span className="rounded bg-amber-100 px-1 text-[9px] text-amber-800">待核实</span>}
+          <span className="ml-auto max-w-[120px] truncate text-[9px] text-slate-400">{caseMap.get(entry.caseId || '') || entry.caseName || '案件'}</span>
+        </div>
+        <div className="mt-1 truncate text-[11px] font-medium text-[#26344a]">{entry.title}</div>
+        <div className="mt-0.5 truncate text-[9.5px] text-slate-400">
+          {[entry.owner, entry.deadline?.place].filter(Boolean).join(' · ') || '承办人待定'}
+        </div>
+      </button>
+    );
+
     return (
       <section
         aria-label={`${selectedDate} 当天事项与工作日志`}
@@ -63,47 +110,34 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
           </button>
           <div className="mt-1.5 flex items-baseline justify-between gap-3">
             <h3 className="font-serif text-[19px] font-semibold text-[#17243a]">{label.date}</h3>
-            <span className="text-[10px] text-[#9a7d85]">{items.length} 项关键事项 · {logs.length} 条日志</span>
+            <span className="text-[10px] text-[#9a7d85]">{items.length} 项安排 · {logs.length} 条日志</span>
           </div>
           <p className="mt-0.5 text-[10px] text-slate-400">{label.weekday}</p>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto thin-scroll px-3 py-2.5">
+          {sourceNotice && (
+            <p role="alert" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10.5px] text-amber-900">
+              {sourceNotice}
+            </p>
+          )}
           <div className="mb-1.5 flex items-center justify-between">
-            <h4 className="text-[10.5px] font-semibold text-[#5b4650]">开庭与保全到期</h4>
-            <span className="text-[9px] text-slate-400">仅显示当天</span>
+            <h4 className="text-[10.5px] font-semibold text-[#5b4650]">当日全部事项</h4>
+            <span className="text-[9px] text-slate-400">开庭 / 保全到期 / 待办 / 团队任务</span>
           </div>
           {items.length === 0 ? (
             <p className="rounded-lg border border-dashed border-[#eadde1] bg-white px-2 py-2.5 text-center text-[10.5px] text-slate-400">
-              当天没有待办理的开庭或保全到期事项
+              {sourceNotice ? '有来源未读取，暂无法确认当天是否还有其他安排' : '当天没有待办理的开庭或保全到期事项'}
             </p>
           ) : (
             <div className="space-y-1.5">
-              {items.map((item) => {
-                const hearing = isConfirmedHearingScheduleItem(item);
-                const preservation = isPreservationExpiryScheduleItem(item);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onEnterCase(item.caseId, 'deadlines', item.id)}
-                    className="block w-full cursor-pointer rounded-lg border border-[#eadde1] bg-white px-2.5 py-2 text-left hover:border-[#d9aab7] hover:bg-[#fff7f9]"
-                    aria-label={`打开事项：${item.title}`}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-semibold tabular-nums text-[#b42343]">{item.eventTime || '时间待定'}</span>
-                      <span className={`rounded px-1.5 py-0.5 text-[9px] ${preservation && !hearing ? 'bg-amber-50 text-amber-700' : 'bg-[#f9edf0] text-[#9f1e3a]'}`}>
-                        {hearing ? '开庭' : '保全到期'}
-                      </span>
-                      <span className="ml-auto max-w-[120px] truncate text-[9px] text-slate-400">{caseMap.get(item.caseId) || '案件'}</span>
-                    </div>
-                    <div className="mt-1 truncate text-[11px] font-medium text-[#26344a]">{item.title}</div>
-                    {(item.place || item.owner) && (
-                      <div className="mt-0.5 truncate text-[9.5px] text-slate-400">{[item.place, item.owner].filter(Boolean).join(' · ')}</div>
-                    )}
-                  </button>
-                );
-              })}
+              {timed.map(renderEntry)}
+              {untimed.length > 0 && (
+                <>
+                  <h5 className="pt-1 text-[10px] font-semibold text-[#5b4650]">时间待定</h5>
+                  {untimed.map(renderEntry)}
+                </>
+              )}
             </div>
           )}
 
@@ -176,6 +210,7 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
           const items = itemsByDate.get(cell.iso) || [];
           const selected = selectedDate === cell.iso;
           const isToday = today === cell.iso;
+          const { visible, remaining } = splitCellEntries(items, 2);
           return (
             <button
               key={cell.iso}
@@ -185,22 +220,48 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
               onClick={() => onSelectDate(cell.iso)}
               aria-pressed={selected}
               aria-label={items.length
-                ? `${cell.iso}，${items.length} 项开庭或保全到期事项；点击查看当天事项与日志`
+                ? `${cell.iso}，${items.length} 项安排${remaining > 0 ? `，另有 ${remaining} 项` : ''}；点击查看当天事项与日志`
                 : `${cell.iso}；点击查看当天事项与日志`}
-              className={`relative flex min-h-0 cursor-pointer flex-col items-center rounded-md pt-0.5 transition-colors ${
+              className={`relative flex min-h-0 cursor-pointer flex-col items-stretch overflow-hidden rounded-md px-0.5 pt-0.5 transition-colors ${
                 selected ? 'bg-[#fff1f4] shadow-[inset_0_0_0_1px_#c45b70]' : 'hover:bg-[#faf3f5]'
               }`}
             >
-              <span className={`text-[10px] leading-4 tabular-nums ${isToday ? 'font-bold text-[#b42343]' : 'text-slate-600'}`}>{cell.dayNum}</span>
-              {items.length > 0 && <span data-calendar-dot="true" aria-hidden="true" className="mt-0.5 h-1 w-1 rounded-full bg-[#b42343]" />}
+              <span className={`self-center text-[10px] leading-4 tabular-nums ${isToday ? 'font-bold text-[#b42343]' : 'text-slate-600'}`}>{cell.dayNum}</span>
+              {visible.map((entry) => (
+                <span key={entry.id} className="block truncate text-left text-[8px] leading-3 text-[#7a5662]">
+                  {entry.time || '待定'} {entry.kindLabel} {entry.title}
+                </span>
+              ))}
+              {remaining > 0 && (
+                <span data-calendar-more="true" className="block text-left text-[8px] font-medium leading-3 text-[#b42343]">
+                  另有 {remaining} 项
+                </span>
+              )}
             </button>
           );
         })}
       </div>
+      {undatedItems.length > 0 && (
+        <div className="shrink-0 border-t border-[#f0f2f5] px-2 py-1 text-[9px] text-amber-800">
+          <span className="font-semibold">日期待核实 {undatedItems.length} 项</span>
+          {undatedItems.slice(0, 2).map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              disabled={!entry.caseId}
+              onClick={() => openEntry(entry)}
+              className="ml-1 underline disabled:no-underline cursor-pointer"
+            >
+              {entry.title}
+            </button>
+          ))}
+          {undatedItems.length > 2 && <span> 等</span>}
+        </div>
+      )}
       <div className="flex h-7 shrink-0 items-center justify-between border-t border-[#f0f2f5] px-2.5 text-[9px] text-slate-400">
-        <span className="inline-flex items-center gap-1"><i className="h-1 w-1 rounded-full bg-[#b42343]" />开庭 / 保全到期</span>
-        <span>点击日期查看当天</span>
+        <span className="inline-flex items-center gap-1"><i className="h-1 w-1 rounded-full bg-[#b42343]" />开庭 / 保全到期 / 待办 / 团队任务</span>
+        <span>点击日期或回车查看当天</span>
       </div>
     </section>
   );
-}
+};

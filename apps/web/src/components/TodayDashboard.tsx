@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarClock, Check, ChevronDown, ClipboardList, FilePenLine, FileSpreadsheet, FolderSync, MessageCircle, RefreshCw, ScanSearch, Trash2 } from 'lucide-react';
-import type { BulkDismissResult, CaseLogEntry, CaseSummary, DashboardData, DeadlineRecord, StandaloneTodoRecord } from '@litigation/shared';
+import type { BulkDismissResult, CaseLogEntry, CaseSummary, DashboardData, DeadlineRecord, StandaloneTodoRecord, TeamTodoOverview } from '@litigation/shared';
 import { ApiError, api } from '../api';
 import { contractReviewFileError } from '../contractReviewEntry';
-import { getOverduePendingItems, getPendingReviewCases, getSameDayHearingConflicts, isHearingScheduleItem } from '../dashboardReview';
+import { getOverduePendingItems, getPendingReviewCases, isHearingScheduleItem } from '../dashboardReview';
 import { filterMainCaseListByStatus } from '../mainCaseList';
 import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
 import { BusinessControlSyncModal } from './BusinessControlSyncModal';
@@ -15,7 +15,8 @@ import { StandaloneTodoDocumentModal } from './StandaloneTodoDocumentModal';
 import { TeamSchedulePage } from './TeamSchedulePage';
 import { WechatConversationModal } from './WechatConversationModal';
 import { DashboardMiniCalendar } from './DashboardMiniCalendar';
-import { getDashboardScheduleItems, groupCriticalScheduleItems } from '../scheduleCalendar';
+import { getDashboardScheduleItems } from '../scheduleCalendar';
+import { getSameDayGroups, getTimeOverlapGroups, projectSchedule } from '../scheduleProjection';
 
 import type { LegacyCaseWorkspaceTab } from '../caseWorkspace';
 import type { UniversalIntakeRequest } from '../universalInput';
@@ -88,6 +89,10 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [teamOverview, setTeamOverview] = useState<TeamTodoOverview | null>(null);
+  const [teamError, setTeamError] = useState('');
+  const [dashboardUpdatedAt, setDashboardUpdatedAt] = useState('');
+  const [teamUpdatedAt, setTeamUpdatedAt] = useState('');
   const [syncOpen, setSyncOpen] = useState(false);
   const [syncNotice, setSyncNotice] = useState('');
   const [pendingReviewOpen, setPendingReviewOpen] = useState(false);
@@ -118,13 +123,26 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const load = async () => {
     setLoading(true);
     setError('');
-    try {
-      setData(await api.getDashboard());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
+    // 同一查询时点拉取两份来源，供统一投影使用。
+    const startedAt = new Date().toISOString();
+    const [dashboardResult, teamResult] = await Promise.allSettled([
+      api.getDashboard(),
+      api.getTeamTodoOverview()
+    ]);
+    if (dashboardResult.status === 'fulfilled') {
+      setData(dashboardResult.value);
+      setDashboardUpdatedAt(startedAt);
+    } else {
+      setError(dashboardResult.reason instanceof Error ? dashboardResult.reason.message : String(dashboardResult.reason));
     }
+    if (teamResult.status === 'fulfilled') {
+      setTeamOverview(teamResult.value);
+      setTeamUpdatedAt(startedAt);
+      setTeamError('');
+    } else {
+      setTeamError(teamResult.reason instanceof Error ? teamResult.reason.message : String(teamResult.reason));
+    }
+    setLoading(false);
   };
   useEffect(() => { void load(); }, [dashboardRefreshKey]);
 
@@ -212,16 +230,34 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const todayItems = data ? (data.upcomingDeadlines || []).filter((item) => item.eventDate === today) : [];
   const futureItems = data ? (data.upcomingDeadlines || []).filter((item) => item.eventDate > today) : [];
   const backlog = getOverduePendingItems(data?.overdueItems || [], today);
-  const sameDay = getSameDayHearingConflicts(data?.hearingSchedule || [], today);
   const standaloneTodos = data?.standaloneTodos || [];
+  // 统一投影：首页月历、摘要与团队排期共用，ID 集合一致。
+  const schedule = useMemo(() => projectSchedule({
+    deadlines: getDashboardScheduleItems(data),
+    teamTodos: teamOverview?.activeItems || [],
+    members: teamOverview?.members || [],
+    caseMap,
+    today,
+    deadlineStatus: {
+      ok: !error,
+      error: error || undefined,
+      updatedAt: dashboardUpdatedAt || undefined
+    },
+    teamStatus: {
+      ok: !teamError,
+      error: teamError || undefined,
+      updatedAt: teamUpdatedAt || undefined
+    }
+  }), [data, teamOverview, caseMap, today, error, teamError, dashboardUpdatedAt, teamUpdatedAt]);
+  const sameDayGroups = useMemo(() => getSameDayGroups(schedule), [schedule]);
+  const timeOverlapGroups = useMemo(() => getTimeOverlapGroups(schedule), [schedule]);
+  const sameDay = sameDayGroups;
   const recentSchedule = useMemo(() => {
     const merged = [...backlog, ...todayItems, ...futureItems];
     return merged.slice(0, 5);
   }, [backlog, todayItems, futureItems]);
-  const calendarItemsByDate = useMemo(
-    () => groupCriticalScheduleItems(getDashboardScheduleItems(data)),
-    [data]
-  );
+  const recentScheduleTotal = backlog.length + todayItems.length + futureItems.length;
+  const todayEntryCount = (schedule.byDate.get(today) || []).length;
 
   const scheduleRows: Array<
     | { kind: 'deadline'; item: DeadlineRecord }
@@ -246,6 +282,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           cases={cases}
           dashboardData={data}
           loadingDashboard={loading}
+          initialTeamOverview={teamOverview || undefined}
           onBack={() => setScheduleDetailOpen(false)}
           onEnterCase={(caseId, tab, deadlineId) => {
             setScheduleDetailOpen(false);
@@ -317,7 +354,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 }}
                 className="cursor-pointer hover:text-[#17243a]"
               >
-                同日庭期<strong className={`ml-1 font-semibold tabular-nums ${sameDay.length > 0 ? 'text-[#b42343]' : 'text-[#17243a]'}`}>{data && !error ? sameDay.length : '—'}</strong>
+                同日多场 / 时间相同<strong className={`ml-1 font-semibold tabular-nums ${(sameDay.length + timeOverlapGroups.length) > 0 ? 'text-[#b42343]' : 'text-[#17243a]'}`}>{data && !error ? sameDay.length + timeOverlapGroups.length : '—'}</strong>
               </button>
             </div>
           </div>
@@ -420,12 +457,42 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
           </div>
         )}
         {error && <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div>}
-        {sameDay.length > 0 && (
-          <section id="same-day" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs">
-            {sameDay.map((group) => (
-              <div key={group[0].eventDate} className="mb-1.5 last:mb-0">
-                <strong>{group[0].eventDate} · {group.some((item, index) => item.eventTime && group.some((other, otherIndex) => index !== otherIndex && other.eventTime === item.eventTime)) ? '开庭时间重合' : '同日庭期，请核对行程'}</strong>
-                {group.map((item) => <button className="ml-3 underline cursor-pointer" key={item.id} onClick={() => onEnterCase(item.caseId, 'deadlines', item.id)}>{item.eventTime || '时间待核'} {caseMap.get(item.caseId)} {item.place}</button>)}
+        {schedule.gapNotices.length > 0 && (
+          <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+            {schedule.gapNotices.map((notice) => <div key={notice}>{notice}</div>)}
+            <div className="mt-1 text-[11px]">存在来源缺口，不能据此认定“今天没有安排”。</div>
+          </div>
+        )}
+        {sameDayGroups.length > 0 && (
+          <section id="same-day" aria-label="同日多场" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs">
+            <div className="mb-1 font-medium text-slate-800">同日多场（同一天多项安排）</div>
+            {sameDayGroups.map((group) => (
+              <div key={group.date} className="mb-1.5 last:mb-0">
+                <strong>{group.date} · 共 {group.entries.length} 项</strong>
+                {group.entries.map((entry) => (
+                  <button
+                    className="ml-3 underline cursor-pointer"
+                    key={entry.id}
+                    onClick={() => entry.caseId && onEnterCase(entry.caseId, 'deadlines', entry.deadline?.id)}
+                  >{entry.time || '时间待定'} {entry.caseName} {entry.kindLabel} {entry.title}</button>
+                ))}
+              </div>
+            ))}
+          </section>
+        )}
+        {timeOverlapGroups.length > 0 && (
+          <section id="time-overlap" aria-label="已知时间相同" className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-700">
+            <div className="mb-1 font-medium text-slate-800">已知时间相同（仅按明确开始时刻提示，不推断实际冲突）</div>
+            {timeOverlapGroups.map((group) => (
+              <div key={`${group.date}-${group.time}`} className="mb-1.5 last:mb-0">
+                <strong>{group.date} {group.time} · {group.entries.length} 项</strong>
+                {group.entries.map((entry) => (
+                  <button
+                    className="ml-3 underline cursor-pointer"
+                    key={entry.id}
+                    onClick={() => entry.caseId && onEnterCase(entry.caseId, 'deadlines', entry.deadline?.id)}
+                  >{entry.caseName} {entry.kindLabel} {entry.title}</button>
+                ))}
               </div>
             ))}
           </section>
@@ -493,7 +560,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
             <div className="mb-3 flex items-center justify-between gap-3">
               <div>
                 <h2 className="text-[15.5px] font-semibold text-[#17243a]">本月关键日程</h2>
-                <p className="mt-1 text-[11px] text-slate-400">只提示开庭与保全到期</p>
+                <p className="mt-1 text-[11px] text-slate-400">同日全部事项（开庭、保全到期、待办与团队任务），超出两行显示另有数量</p>
               </div>
               <span className="inline-flex items-center gap-1.5 text-[10px] text-slate-400"><i className="h-1.5 w-1.5 rounded-full bg-[#b42343]" />有事项</span>
             </div>
@@ -502,7 +569,9 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 monthAnchor={calendarMonthAnchor}
                 today={today}
                 selectedDate={selectedCalendarDate}
-                itemsByDate={calendarItemsByDate}
+                itemsByDate={schedule.byDate}
+                undatedItems={schedule.undated}
+                sourceNotice={schedule.gapNotices.join('；')}
                 caseMap={caseMap}
                 logs={calendarLogs}
                 logsLoading={calendarLogsLoading}
@@ -536,7 +605,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
 
             <div className="mb-1.5 flex items-center gap-5 border-b border-[#edf0f5]" role="tablist" aria-label="日程与待办筛选">
               {([
-                ['recent', '近期', recentSchedule.length],
+                ['recent', '近期', recentScheduleTotal],
                 ['future', '未来事项', futureItems.length],
                 ['standalone', '未立项', standaloneTodos.length]
               ] as const).map(([key, label, count]) => {
@@ -562,6 +631,12 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
               })}
             </div>
 
+            {scheduleTab !== 'standalone' && recentScheduleTotal > 5 && (
+              <div className="mt-2 text-[11px] text-slate-500">
+                摘要显示前 {scheduleTab === 'future' ? Math.min(5, futureItems.length) : 5} 项，另有 {Math.max(0, (scheduleTab === 'future' ? futureItems.length : recentScheduleTotal) - 5)} 项 · 今日共 {todayEntryCount} 项
+                <button type="button" onClick={() => setScheduleDetailOpen(true)} className="ml-2 text-[#9f1e3a] hover:underline cursor-pointer">展开全部 →</button>
+              </div>
+            )}
             {operationError && <div role="alert" className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11.5px] text-rose-700">{operationError}</div>}
             {operationMessage && <div role="status" className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11.5px] text-emerald-800">{operationMessage}</div>}
 
@@ -572,7 +647,7 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
                 <div className="col-span-full py-10 text-center text-xs text-rose-600">读取失败，请在「更多工具」中刷新重试</div>
               ) : scheduleRows.length === 0 ? (
                 <div className="col-span-full flex flex-col items-center justify-center gap-2 py-10 text-center text-xs text-slate-400">
-                  <span>{scheduleTab === 'standalone' ? '暂无未立项待办' : scheduleTab === 'future' ? '暂无已登记的未来事项' : '近期暂无待办节点'}</span>
+                  <span>{scheduleTab === 'standalone' ? '暂无未立项待办' : schedule.hasGap ? '有来源未读取，暂无法确认是否还有安排' : scheduleTab === 'future' ? '暂无已登记的未来事项' : '近期暂无待办节点'}</span>
                   {scheduleTab !== 'standalone' && (
                     <button
                       type="button"

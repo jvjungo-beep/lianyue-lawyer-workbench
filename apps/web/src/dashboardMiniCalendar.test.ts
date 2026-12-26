@@ -12,6 +12,7 @@ import {
   toScheduleIsoDate
 } from './scheduleCalendar';
 import { isConfirmedHearingScheduleItem, isPreservationExpiryScheduleItem } from './dashboardReview';
+import { projectSchedule } from './scheduleProjection';
 import { api } from './api';
 
 function deadline(patch: Partial<DeadlineRecord>): DeadlineRecord {
@@ -36,12 +37,18 @@ function renderCalendar(options: {
   logs?: CaseLogEntry[];
   logsLoading?: boolean;
   logsError?: string;
+  sourceNotice?: string;
 } = {}) {
-  const items = options.items || [];
+  const caseMap = new Map([['case-1', '某合同纠纷'], ['case-2', '乙案'], ['case-3', '丙案']]);
+  const projection = projectSchedule({
+    deadlines: options.items || [], teamTodos: [], members: [], caseMap, today: '2026-12-23'
+  });
   return renderToStaticMarkup(React.createElement(DashboardMiniCalendar, {
     monthAnchor: new Date(2026, 11, 1), today: '2026-12-23',
     selectedDate: options.selectedDate ?? null,
-    itemsByDate: groupCriticalScheduleItems(items), caseMap: new Map([['case-1', '某合同纠纷']]),
+    itemsByDate: projection.byDate, undatedItems: projection.undated,
+    sourceNotice: options.sourceNotice || '',
+    caseMap,
     logs: options.logs || [], logsLoading: options.logsLoading || false,
     logsError: options.logsError || '', onMonthChange: () => {}, onSelectDate: () => {},
     onBack: () => {}, onEnterCase: () => {}
@@ -100,19 +107,28 @@ test('月历只合并 overdueItems 与 upcomingDeadlines，不重复拼接 heari
   assert.deepEqual(getDashboardScheduleItems(data).map((item) => item.id), ['past', 'future']);
 });
 
-test('迷你月历同日多事项仍只渲染一个圆点，日期格子不泄露任务标题', () => {
-  const html = renderCalendar({ items: [
-    deadline({ id: 'hearing-1', eventType: '开庭', title: '九点半开庭', eventTime: '09:30' }),
-    deadline({ id: 'hearing-2', eventType: '庭前会议', title: '庭前会议', eventTime: '10:30' }),
-    deadline({ id: 'preservation', eventType: '保全到期', title: '保全到期', eventDate: '2026-12-24' })
-  ] });
+test('03-A 同日三场庭期月格显示两条并提示另有 1 项，点击后全数展开', () => {
+  const items = [
+    deadline({ id: 'hearing-1', caseId: 'case-1', eventType: '开庭', title: '甲案开庭', eventTime: '09:00' }),
+    deadline({ id: 'hearing-2', caseId: 'case-2', eventType: '开庭', title: '乙案开庭', eventTime: '10:00' }),
+    deadline({ id: 'hearing-3', caseId: 'case-3', eventType: '开庭', title: '丙案开庭', eventTime: '14:30' })
+  ];
+  const html = renderCalendar({ items });
   const day22 = html.match(/<button[^>]*data-schedule-date="2026-12-22"[\s\S]*?<\/button>/)?.[0] || '';
-  assert.equal((day22.match(/data-calendar-dot="true"/g) || []).length, 1);
-  assert.match(day22, /2 项开庭或保全到期事项/);
-  assert.doesNotMatch(day22, /九点半开庭|庭前会议/);
+  assert.match(day22, /09:00 开庭 甲案开庭/);
+  assert.match(day22, /10:00 开庭 乙案开庭/);
+  assert.doesNotMatch(day22, /丙案开庭/, '第三条不挤进月格');
+  assert.match(day22, /另有 1 项/);
+  assert.match(day22, /3 项安排，另有 1 项/);
+  assert.match(day22, /<button/, '日期格是原生按钮，键盘回车即可展开');
+
+  const expanded = renderCalendar({ items, selectedDate: '2026-12-22' });
+  assert.match(expanded, /甲案开庭/);
+  assert.match(expanded, /乙案开庭/);
+  assert.match(expanded, /丙案开庭/);
+  assert.match(expanded, /3 项安排/);
   assert.match(html, /aria-label="上月"/);
   assert.match(html, /aria-label="下月"/);
-  assert.doesNotMatch(html, /提交保全申请/);
 });
 
 test('点击后的 SSR 当天视图同时显示关键事项和真实工作日志，并提供返回', () => {
@@ -127,7 +143,7 @@ test('点击后的 SSR 当天视图同时显示关键事项和真实工作日志
   assert.match(html, /第二法庭/);
   assert.match(html, /核对开庭材料并联系承办法官/);
   assert.match(html, /张律师/);
-  assert.match(html, /aria-label="打开事项：开庭审理"/);
+  assert.match(html, /aria-label="打开事项：开庭 开庭审理"/);
   assert.match(html, /aria-label="打开日志所属案件：某合同纠纷"/);
   assert.doesNotMatch(html, /data-schedule-date=/, '当天视图不继续渲染月历格子');
 });
@@ -136,6 +152,10 @@ test('当天空状态与日志读取错误均如实展示', () => {
   const empty = renderCalendar({ selectedDate: '2026-12-22' });
   assert.match(empty, /当天没有待办理的开庭或保全到期事项/);
   assert.match(empty, /当天暂无已登记工作日志/);
+  const gap = renderCalendar({ selectedDate: '2026-12-22', sourceNotice: '缺少「团队任务」来源' });
+  assert.match(gap, /缺少「团队任务」来源/);
+  assert.match(gap, /暂无法确认当天是否还有其他安排/);
+  assert.doesNotMatch(gap, /当天没有待办理的开庭或保全到期事项/);
   const failed = renderCalendar({ selectedDate: '2026-12-22', logsError: '当日日志读取失败：模拟错误' });
   assert.match(failed, /role="alert"/);
   assert.match(failed, /模拟错误/);

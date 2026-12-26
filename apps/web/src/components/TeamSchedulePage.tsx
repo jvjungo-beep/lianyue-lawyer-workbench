@@ -45,6 +45,7 @@ import {
 } from '../teamTodo';
 import { isTeamTodoConflictError } from '../teamTodoApi';
 import { buildScheduleMonthCells } from '../scheduleCalendar';
+import { projectSchedule, splitCellEntries, type ScheduleEntry } from '../scheduleProjection';
 
 type ScheduleViewMode = 'people' | 'week' | 'month';
 type ScheduleTypeFilter = 'all' | 'hearing_preservation' | 'team';
@@ -111,6 +112,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   const [showEmptyLanes, setShowEmptyLanes] = useState(false);
   const [weekAnchor, setWeekAnchor] = useState<Date>(() => new Date());
   const [monthAnchor, setMonthAnchor] = useState<Date>(() => new Date());
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [teamOverview, setTeamOverview] = useState<TeamTodoOverview | null>(initialTeamOverview ?? null);
   const [teamLoading, setTeamLoading] = useState(!initialTeamOverview);
   const [errorChannels, setErrorChannels] = useState<TeamScheduleErrorChannels>(
@@ -181,6 +183,31 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     return [...overdue, ...upcoming];
   }, [dashboardData]);
 
+  // 与首页月历、摘要共用同一统一投影（来源+稳定 ID，纯日期/带时区时刻分开归日）。
+  const scheduleProjection = useMemo(() => projectSchedule({
+    deadlines: allDeadlines,
+    teamTodos: teamOverview?.activeItems || [],
+    members: teamOverview?.members || [],
+    caseMap,
+    today,
+    deadlineStatus: {
+      ok: Boolean(dashboardData) || loadingDashboard,
+      error: !dashboardData && !loadingDashboard ? '未读取到案卷日程' : undefined
+    },
+    teamStatus: {
+      ok: Boolean(teamOverview) && !teamError,
+      error: teamError || undefined
+    }
+  }), [allDeadlines, teamOverview, caseMap, today, dashboardData, loadingDashboard, teamError]);
+
+  const entryMatchesTypeFilter = useCallback((entry: ScheduleEntry): boolean => {
+    if (typeFilter === 'all') return true;
+    if (typeFilter === 'hearing_preservation') {
+      return entry.source === 'deadline' && Boolean(entry.deadline) && isKeyMilestone(entry.deadline!);
+    }
+    return entry.source === 'team';
+  }, [typeFilter]);
+
   const keyMilestones = useMemo(() => {
     const base = new Date(`${today}T00:00:00`);
     base.setDate(base.getDate() + 30);
@@ -201,7 +228,9 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
         || teamTodoColumnKey(a).localeCompare(teamTodoColumnKey(b)));
     const hasItems = (col: typeof deduped[number]) => {
       const hasTodo = typeFilter !== 'hearing_preservation' && col.items.length > 0;
-      const hasDeadline = typeFilter !== 'team' && allDeadlines.some((d) => d.owner && col.name.includes(d.owner));
+      // 成员归属按稳定标识精确匹配，不再按「姓名包含关系」串人。
+      const hasDeadline = typeFilter !== 'team'
+        && scheduleProjection.entries.some((entry) => entry.source === 'deadline' && entry.ownerKey === `member:${teamTodoColumnKey(col)}`);
       return hasTodo || hasDeadline;
     };
     const nonEmpty = deduped.filter(hasItems);
@@ -214,7 +243,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
       emptyCount,
       unassigned
     };
-  }, [teamOverview, showEmptyLanes, typeFilter, allDeadlines]);
+  }, [teamOverview, showEmptyLanes, typeFilter, scheduleProjection]);
 
   const operatorKey = getAvailableTeamTodoOperator(teamOverview);
   const degraded = teamOverview ? hasTeamTodoDirectoryDegradation(teamOverview) : false;
@@ -357,46 +386,53 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   // Deadlines grouped by attorney (fallback when team todo root is unconfigured)
   const deadlineLanes = useMemo(() => {
     const map = new Map<string, DeadlineRecord[]>();
-    for (const item of allDeadlines) {
-      if (typeFilter === 'hearing_preservation' && !isKeyMilestone(item)) continue;
+    for (const entry of scheduleProjection.entries) {
+      if (entry.source !== 'deadline' || !entry.deadline) continue;
+      if (typeFilter === 'hearing_preservation' && !isKeyMilestone(entry.deadline)) continue;
       if (typeFilter === 'team') continue;
-      const lane = item.owner?.trim() || '待指派承办人';
+      // 用稳定归属键分泳道：匹配到成员用成员显示名，未匹配/同名歧义统一进「待核对」。
+      const lane = entry.ownerState === 'matched'
+        ? entry.owner
+        : entry.ownerState === 'unassigned'
+          ? '待分配'
+          : '待核对';
       const list = map.get(lane) || [];
-      list.push(item);
+      list.push(entry.deadline);
       map.set(lane, list);
     }
-    return Array.from(map.entries()).sort((a, b) => (a[0] === '待指派承办人' ? 1 : b[0] === '待指派承办人' ? -1 : b[1].length - a[1].length));
-  }, [allDeadlines, typeFilter]);
+    return Array.from(map.entries()).sort((a, b) => {
+      const rank = (name: string) => (name === '待分配' ? 2 : name === '待核对' ? 1 : 0);
+      return rank(a[0]) - rank(b[0]) || b[1].length - a[1].length;
+    });
+  }, [scheduleProjection, typeFilter]);
 
-  // Week timeline data
+  // Week timeline data：统一投影按业务时区归日，纯日期与带时区时刻分轨处理。
   const weekDays = useMemo(() => {
     const start = startOfWeek(weekAnchor);
     const labels = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
     return Array.from({ length: 7 }, (_, i) => {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
       const iso = toIsoDate(d);
-      const dayDeadlines = typeFilter === 'team'
-        ? []
-        : allDeadlines.filter((item) => item.eventDate === iso && (typeFilter === 'all' || isKeyMilestone(item)));
-      const dayTodos = typeFilter === 'hearing_preservation'
-        ? []
-        : (teamOverview?.activeItems || []).filter((item) => (item.dueAt || '').slice(0, 10) === iso);
+      const dayEntries = (scheduleProjection.byDate.get(iso) || []).filter(entryMatchesTypeFilter);
+      const dayDeadlines = dayEntries.filter((entry) => entry.deadline).map((entry) => entry.deadline!);
+      const dayTodos = dayEntries.filter((entry) => entry.todo).map((entry) => entry.todo!);
       return { iso, label: labels[i], day: `${d.getMonth() + 1}/${d.getDate()}`, deadlines: dayDeadlines, todos: dayTodos };
     });
-  }, [weekAnchor, allDeadlines, teamOverview, typeFilter]);
+  }, [weekAnchor, scheduleProjection, entryMatchesTypeFilter]);
 
-  // Month grid data：与首页迷你月历共用本地时区、周一起始的月格算法。
+  // Month grid data：与首页迷你月历共用同一投影、本地时区与周一起始的月格算法。
   const monthCells = useMemo(() => buildScheduleMonthCells(monthAnchor).map((cell) => {
     if (!cell) return null;
     const { iso, dayNum } = cell;
-    const dayDeadlines = typeFilter === 'team'
-      ? []
-      : allDeadlines.filter((item) => item.eventDate === iso && (typeFilter === 'all' || isKeyMilestone(item)));
-    const dayTodos = typeFilter === 'hearing_preservation'
-      ? []
-      : (teamOverview?.activeItems || []).filter((item) => (item.dueAt || '').slice(0, 10) === iso);
-    return { iso, dayNum, deadlines: dayDeadlines, todos: dayTodos };
-  }), [monthAnchor, allDeadlines, teamOverview, typeFilter]);
+    const entries = (scheduleProjection.byDate.get(iso) || []).filter(entryMatchesTypeFilter);
+    const dayDeadlines = entries.filter((entry) => entry.deadline).map((entry) => entry.deadline!);
+    const dayTodos = entries.filter((entry) => entry.todo).map((entry) => entry.todo!);
+    return { iso, dayNum, deadlines: dayDeadlines, todos: dayTodos, entries };
+  }), [monthAnchor, scheduleProjection, entryMatchesTypeFilter]);
+  const undatedEntries = useMemo(
+    () => scheduleProjection.undated.filter(entryMatchesTypeFilter),
+    [scheduleProjection, entryMatchesTypeFilter]
+  );
 
   const weekLabel = `${weekDays[0]?.day} — ${weekDays[6]?.day}`;
   const monthLabel = `${monthAnchor.getFullYear()}年${monthAnchor.getMonth() + 1}月`;
@@ -405,6 +441,29 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     const colors = ['bg-[#17243a]', 'bg-[#0369a1]', 'bg-[#047857]', 'bg-[#6d28d9]', 'bg-[#b42343]'];
     return colors[idx % colors.length];
   };
+
+  const openScheduleEntry = (entry: ScheduleEntry) => {
+    if (entry.caseId) onEnterCase(entry.caseId, 'deadlines', entry.deadline?.id);
+  };
+
+  const renderDayEntry = (entry: ScheduleEntry) => (
+    <button
+      key={entry.id}
+      type="button"
+      disabled={!entry.caseId}
+      onClick={() => openScheduleEntry(entry)}
+      className="flex w-full items-start justify-between gap-2 rounded border border-slate-200 bg-white px-2 py-1.5 text-left text-[11.5px] hover:border-[#d9aab7] cursor-pointer disabled:cursor-default"
+    >
+      <span className="min-w-0">
+        <span className="font-medium tabular-nums text-[#b42343]">{entry.time || '时间待定'}</span>
+        <span className="ml-1.5 rounded bg-[#f9edf0] px-1 text-[10px] text-[#9f1e3a]">{entry.kindLabel}</span>
+        {entry.needsReview && <span className="ml-1 rounded bg-amber-100 px-1 text-[10px] text-amber-800">待核实</span>}
+        <span className="ml-1.5 text-slate-800">{entry.title}</span>
+        <span className="block text-[10.5px] text-slate-500">{entry.caseName} · 承办人：{entry.owner}</span>
+      </span>
+      {entry.overdue && <span className="shrink-0 text-[10px] text-rose-600">逾期</span>}
+    </button>
+  );
 
   return (
     <div className="flex-1 overflow-y-auto thin-scroll bg-[#f6f7f9]">
@@ -591,7 +650,12 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                   const isDropTarget = dragOverKey === columnKey;
                   const memberDeadlines = typeFilter === 'team'
                     ? []
-                    : allDeadlines.filter((d) => d.owner && col.name.includes(d.owner));
+                    : scheduleProjection.entries
+                        .filter((entry) => entry.source === 'deadline'
+                          && Boolean(entry.deadline)
+                          && entry.ownerKey === `member:${columnKey}`
+                          && (typeFilter === 'all' || isKeyMilestone(entry.deadline!)))
+                        .map((entry) => entry.deadline!);
                   return (
                     <div
                       key={columnKey}
@@ -867,7 +931,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
           </section>
         )}
 
-        {/* 主视图 3：月历视图 */}
+        {/* 主视图 3：月历视图（统一投影：每格两条 + 另有 N 项，可点击或用键盘展开当天全部） */}
         {viewMode === 'month' && (
           <section className="space-y-3">
             <div className="flex items-center justify-end gap-2">
@@ -875,6 +939,40 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
               <span className="min-w-[100px] text-center text-xs font-semibold text-[#17243a] tabular-nums">{monthLabel}</span>
               <button type="button" onClick={() => setMonthAnchor((d) => new Date(d.getFullYear(), d.getMonth() + 1, 1))} className="btn-secondary flex h-8 items-center gap-1 px-2.5 text-xs cursor-pointer">下月<ChevronRight className="h-3.5 w-3.5" /></button>
             </div>
+            {scheduleProjection.gapNotices.length > 0 && (
+              <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11.5px] text-amber-900">
+                {scheduleProjection.gapNotices.join('；')}。存在来源缺口，不能据此认定当天没有安排。
+              </div>
+            )}
+            {selectedDay && (
+              <div className="rounded-xl border border-[#e3bac4] bg-white p-3 space-y-2" aria-label={`${selectedDay} 当天全部事项`}>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-[#17243a]">
+                    {selectedDay} · 全部事项（{(scheduleProjection.byDate.get(selectedDay) || []).filter(entryMatchesTypeFilter).length} 项）
+                  </h3>
+                  <button type="button" onClick={() => setSelectedDay(null)} className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] cursor-pointer">返回月历</button>
+                </div>
+                {(() => {
+                  const entries = (scheduleProjection.byDate.get(selectedDay) || []).filter(entryMatchesTypeFilter);
+                  const timed = entries.filter((entry) => entry.time);
+                  const untimed = entries.filter((entry) => !entry.time);
+                  if (!entries.length) {
+                    return <div className="text-[11px] text-slate-400">{scheduleProjection.hasGap ? '有来源未读取，暂无法确认当天是否还有其他安排' : '当天没有安排'}</div>;
+                  }
+                  return (
+                    <div className="space-y-1.5">
+                      {timed.map(renderDayEntry)}
+                      {untimed.length > 0 && (
+                        <>
+                          <h4 className="pt-1 text-[11px] font-semibold text-slate-600">时间待定</h4>
+                          {untimed.map(renderDayEntry)}
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
             <div className="overflow-hidden rounded-xl border border-[#e6e9f0] bg-white">
               <div className="grid grid-cols-7 border-b border-[#edf0f5] bg-[#fafbfc] text-center text-xs font-medium text-slate-500">
                 {['一', '二', '三', '四', '五', '六', '日'].map((w) => (
@@ -882,37 +980,53 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                 ))}
               </div>
               <div className="grid grid-cols-7 divide-x divide-y divide-[#edf0f5]">
-                {monthCells.map((cell, i) => (
-                  <div key={i} className={`min-h-[100px] p-2 ${cell ? (cell.iso === today ? 'bg-[#fff9fa]' : 'bg-white') : 'bg-[#fafbfc]'}`}>
-                    {cell && (
+                {monthCells.map((cell, i) => {
+                  if (!cell) return <div key={i} className="min-h-[100px] bg-[#fafbfc] p-2" />;
+                  const { visible, remaining } = splitCellEntries(cell.entries, 2);
+                  return (
+                    <div key={i} className={`min-h-[100px] p-2 ${cell.iso === today ? 'bg-[#fff9fa]' : 'bg-white'}`}>
                       <div className="space-y-1">
-                        <div className={`text-right text-[11.5px] tabular-nums ${cell.iso === today ? 'font-bold text-[#b42343]' : 'text-slate-500'}`}>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedDay(cell.iso)}
+                          aria-label={`${cell.iso}，${cell.entries.length} 项安排；展开当天全部事项`}
+                          className={`block w-full rounded text-right text-[11.5px] tabular-nums cursor-pointer hover:underline ${cell.iso === today ? 'font-bold text-[#b42343]' : 'text-slate-500'}`}
+                        >
                           {cell.dayNum}
-                        </div>
-                        {cell.deadlines.slice(0, 2).map((d) => (
+                        </button>
+                        {visible.map((entry) => (
                           <button
-                            key={d.id}
+                            key={entry.id}
                             type="button"
-                            onClick={() => onEnterCase(d.caseId, 'deadlines', d.id)}
-                            className="block w-full truncate rounded bg-[#f9edf0] px-1.5 py-0.5 text-left text-[10.5px] font-medium text-[#9f1e3a] hover:bg-[#f4e1e6] cursor-pointer"
+                            disabled={!entry.caseId}
+                            onClick={() => (entry.caseId ? openScheduleEntry(entry) : setSelectedDay(cell.iso))}
+                            className="block w-full truncate rounded bg-[#f9edf0] px-1.5 py-0.5 text-left text-[10.5px] font-medium text-[#9f1e3a] hover:bg-[#f4e1e6] cursor-pointer disabled:cursor-default"
                           >
-                            {d.eventTime ? `${d.eventTime} ` : ''}{d.title}
+                            {entry.time || '待定'} · {entry.kindLabel} · {entry.title}
                           </button>
                         ))}
-                        {cell.todos.slice(0, 1).map((t) => (
-                          <div key={t.todoId} className="truncate rounded bg-slate-100 px-1.5 py-0.5 text-[10.5px] text-slate-700">
-                            {t.content}
-                          </div>
-                        ))}
-                        {cell.deadlines.length + cell.todos.length > 3 && (
-                          <div className="text-[10px] text-slate-400">+{cell.deadlines.length + cell.todos.length - 3} 项</div>
+                        {remaining > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedDay(cell.iso)}
+                            aria-label={`展开 ${cell.iso} 另有 ${remaining} 项`}
+                            className="block w-full text-left text-[10px] font-medium text-[#b42343] hover:underline cursor-pointer"
+                          >
+                            另有 {remaining} 项
+                          </button>
                         )}
                       </div>
-                    )}
-                  </div>
-                ))}
+                    </div>
+                  );
+                })}
               </div>
             </div>
+            {undatedEntries.length > 0 && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11.5px] text-amber-900 space-y-1.5">
+                <div className="font-semibold">日期待核实（{undatedEntries.length} 项，无日期不静默隐藏）</div>
+                <div className="space-y-1">{undatedEntries.map(renderDayEntry)}</div>
+              </div>
+            )}
           </section>
         )}
 
