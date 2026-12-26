@@ -69,6 +69,44 @@ class ProcessingSources(unittest.TestCase):
         self.assertTrue(json.loads((root / "check_result.json").read_text(encoding="utf-8"))["passed"])
         return tables, (root / "tables.md").read_text(encoding="utf-8")
 
+    def sync_with_locator(self, locator):
+        generate = self.gateway.generate
+
+        def with_locator(request):
+            draft = generate(request)
+            draft["sources"]["S1"]["locator"] = locator
+            return draft
+
+        with patch.object(self.gateway, "generate", with_locator):
+            return self.sync()
+
+    def test_wrong_page_is_a_citation_error_before_publishing(self):
+        for index, locator in enumerate(("A.txt 第2页", "A.txt 第 2 页", "A.txt P2")):
+            with self.subTest(locator=locator):
+                self.provider.add("A", ["2026年6月1日 签收", "第二页"], "v%d" % index)
+                result = self.sync_with_locator(locator)
+                self.assertEqual(result["units"][1]["error_code"], "CITATION_ERROR")
+                self.assertEqual(result["job"]["state"], "partial_failed")
+                self.assertFalse(list((self.root / "artifacts").glob("*/*/tables.md")))
+
+    def test_repeated_quote_needs_a_page_and_explicit_page_disambiguates(self):
+        self.provider.add("A", ["重复摘录", "重复摘录"])
+        failed = self.sync_with_locator("A.txt 签收段")
+        self.assertEqual(failed["units"][1]["error_code"], "CITATION_ERROR")
+        self.assertIn("多页", failed["units"][1]["error_message"])
+        self.provider.add("A", ["重复摘录", "重复摘录"], "v2")
+        self.provider._materials["A"]["name"] = "第1页摘录.txt"
+        self.assertEqual(self.sync_with_locator("第1页摘录.txt 第2页")["job"]["state"], "completed")
+        tables, markdown = self.tables_and_markdown()
+        self.assertEqual(tables["events"][0]["sources"][0]["page_no"], 2)
+        self.assertIn("第1页摘录.txt 第2页", markdown)
+
+    def test_unique_quote_allows_nonpage_locator(self):
+        self.assertEqual(self.sync_with_locator("A.txt 签收段")["job"]["state"], "completed")
+        tables, markdown = self.tables_and_markdown()
+        self.assertEqual(tables["events"][0]["sources"][0]["page_no"], 1)
+        self.assertIn("A.txt 签收段", markdown)
+
     def test_party_only_change_recomputes_but_scan_progress_does_not(self):
         first = self.sync()["job"]
         self.provider.case.update(scanned_files=5, change_cursor="progress")

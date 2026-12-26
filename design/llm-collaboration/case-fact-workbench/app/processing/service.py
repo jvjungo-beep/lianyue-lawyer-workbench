@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -115,6 +116,35 @@ def _check_snapshot_page(entry, page_no, page):
             raise ValueError("第%d页的%s与冻结快照不一致，请重新同步材料" % (page_no, label))
 
 
+def _citation_page(key, record, pages):
+    if not isinstance(record, dict):
+        raise FragmentValidationError("CITATION_ERROR", "来源 %s 应为定位对象" % key)
+    locator = record.get("locator")
+    quote = record.get("quote")
+    if not _valid_text(locator) or not _valid_text(quote):
+        raise FragmentValidationError("CITATION_ERROR", "来源 %s 缺少定位或引文" % key)
+    matches = [page for page in pages if quote in page.get("text", "")]
+    if not matches:
+        raise FragmentValidationError("CITATION_ERROR", "来源 %s 引文未命中原文" % key)
+
+    # 每个模型单元只处理一份材料。文件名可能自带“第几页”，不能当成引用位置。
+    name = matches[0].get("name")
+    position = locator.replace(name, "", 1) if name else locator
+    numbers = {
+        int(number) for number in re.findall(r"第\s*(\d+)\s*页", position)
+    }
+    numbers.update(int(number) for number in re.findall(
+        r"(?<![A-Za-z0-9])(?:p(?:age)?\.?|页码[：:]?)\s*(\d+)(?!\d)", position, re.I
+    ))
+    if numbers:
+        matches = [page for page in matches if page.get("page_no") in numbers]
+        if not matches or len(numbers) != 1:
+            raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注页码与引文不符或不唯一" % key)
+    if len(matches) != 1:
+        raise FragmentValidationError("CITATION_ERROR", "来源 %s 引文命中多页，请明确页码" % key)
+    return matches[0]
+
+
 def _validate_fragment(fragment, pages):
     if not isinstance(fragment, dict):
         raise FragmentValidationError("MODEL_SCHEMA_ERROR", "模型输出应为 JSON 对象")
@@ -128,24 +158,14 @@ def _validate_fragment(fragment, pages):
     if not isinstance(events, list) or not events:
         raise FragmentValidationError("MODEL_SCHEMA_ERROR", "缺少 events")
 
-    page_texts = [page.get("text", "") for page in pages]
     for key, value in sources.items():
         if not _valid_text(key):
             raise FragmentValidationError("MODEL_SCHEMA_ERROR", "来源键无效")
-        records = value if isinstance(value, list) else [value]
+        records = _source_records(value)
         if not records:
             raise FragmentValidationError("MODEL_SCHEMA_ERROR", "来源 %s 缺少定位" % key)
         for record in records:
-            if not isinstance(record, dict):
-                raise FragmentValidationError("CITATION_ERROR", "来源 %s 应为定位对象" % key)
-            locator = record.get("locator")
-            quote = record.get("quote")
-            if not _valid_text(locator) or not _valid_text(quote):
-                raise FragmentValidationError("CITATION_ERROR", "来源 %s 缺少定位或引文" % key)
-            if not any(quote in text for text in page_texts):
-                raise FragmentValidationError(
-                    "CITATION_ERROR", "来源 %s 引文未命中原文" % key
-                )
+            _citation_page(key, record, pages)
 
     for key, person in people.items():
         if not _valid_text(key) or not isinstance(person, dict):
@@ -225,41 +245,15 @@ def _source_records(value):
 
 
 def _resolve_sources(draft, prepared_by_material, key_materials):
-    all_pages = []
-    for material_id in sorted(prepared_by_material):
-        all_pages.extend(prepared_by_material[material_id])
     resolved = {}
     for key, value in (draft.get("sources") or {}).items():
         material_id = key_materials.get(key)
-        candidate_pages = prepared_by_material.get(material_id) or all_pages
+        candidate_pages = prepared_by_material.get(material_id, [])
         records = []
         seen = set()
         for raw in _source_records(value):
-            if not isinstance(raw, dict):
-                raise FragmentValidationError("CITATION_ERROR", "来源 %s 结构错误" % key)
-            locator = raw.get("locator")
-            quote = raw.get("quote")
-            if not _valid_text(locator) or not _valid_text(quote):
-                raise FragmentValidationError("CITATION_ERROR", "来源 %s 缺少定位或引文" % key)
-            matches = [page for page in candidate_pages if quote in page.get("text", "")]
-            if not matches:
-                matches = [page for page in all_pages if quote in page.get("text", "")]
-            if not matches:
-                raise FragmentValidationError(
-                    "CITATION_ERROR", "来源 %s 引文未命中原文" % key
-                )
-
-            def score(page):
-                page_name = page.get("name") or ""
-                page_no = page.get("page_no")
-                value_score = 0
-                if page_name and page_name in locator:
-                    value_score += 2
-                if page_no is not None and ("第%s页" % page_no) in locator:
-                    value_score += 1
-                return value_score
-
-            page = sorted(matches, key=score, reverse=True)[0]
+            page = _citation_page(key, raw, candidate_pages)
+            quote = raw["quote"]
             fingerprint = (
                 page.get("material_id"),
                 page.get("page_no"),
