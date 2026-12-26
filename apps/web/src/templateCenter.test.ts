@@ -100,6 +100,19 @@ test('单份预填和材料复用对其他案件的限定词使用相同判断�
   assert.deepEqual(fields.map(f => f.reuseKey), ['案号', '', '', '', '', '', '', '法院全称', '案号']);
 });
 
+test('后置限定只管当前槽，原审或另案字段不参与本案预填和材料复用', () => {
+  const profile = { caseNumber: '本案号', court: '本院' };
+  for (const line of ['案号：（【案号】）（另案）', '【案号】为原审案号', '【法院全称】为原审法院', '另案：原告：【姓名】']) {
+    const [field] = fieldsFor([line], profile);
+    assert.equal(field.value, '', line);
+    assert.equal(field.reuseKey, '', line);
+  }
+  for (const separator of ['，', ' ']) {
+    const pair = fieldsFor(['法院：【法院全称】（另案）' + separator + '案号：【案号】（本案）'], profile);
+    assert.deepEqual(pair.map((f) => [f.value, f.reuseKey]), [['', ''], ['本案号', '案号']]);
+  }
+});
+
 test('空白主体推断不误判签名行，并保留证件、日期、案号和法院推断', () => {
   const fields = fieldsFor(
     [

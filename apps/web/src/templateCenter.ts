@@ -41,10 +41,15 @@ export function styleKind(item: Pick<Item, 'id' | 'name' | 'docType'>): string {
 
 /** 只识别槽位所属的明确语境。同一行可以分别有本案和另案字段。 */
 function currentCaseSlot(before: string, after: string) {
-  const clause = before.split(/[；;。]/).at(-1)!.replace(/【[^【】]*】/g, '').replace(/\s/g, '');
-  const context = clause.match(/本案|当前案|原审|一审|二审|另案|他案|前案|原案|关联案|其他案/g)?.at(-1);
-  if (context && context !== '本案' && context !== '当前案') return false;
-  return !/^\s*[（(]\s*(?:原审|一审|二审|另案|他案|前案|原案|关联案|其他案)/.test(after);
+  const otherCase = /原审|一审|二审|另案|他案|前案|原案|关联案|其他案/;
+  const previous = before.lastIndexOf('】');
+  const local = before.slice(previous + 1).replace(/\s/g, '');
+  // 前一槽紧跟的括注属于前一槽，即便两栏之间没有逗号。
+  const prefix = previous === -1 ? local : local.replace(/^[）)]?[（(][^）)]*[）)]/, '');
+  if (otherCase.test(prefix.split(/[；;。，,]|本案|当前案/).at(-1)!)) return false;
+  // 兼容“（【案号】）（另案）”和“【案号】为原审案号”，不跨到下一栏。
+  const suffix = after.match(/^\s*[）)]?\s*(?:[（(]|为|是)\s*/);
+  return !suffix || after.slice(suffix[0].length).search(otherCase) !== 0;
 }
 
 export function fieldsFor(lines: string[], profile?: { caseNumber: string; court: string } | null) {
@@ -75,11 +80,12 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
               : role
                 ? role + '姓名'
                 : '待填写');
-      const caseField = (label === '案号' || label === '法院全称') && currentCaseSlot(before, after);
+      const currentCase = currentCaseSlot(before, after);
+      const caseField = (label === '案号' || label === '法院全称') && currentCase;
       let value = caseField ? (label === '法院全称' ? profile?.court : profile?.caseNumber) : '';
       if (label === '案号' && before.endsWith('（') && after.startsWith('）'))
         value = value?.replace(/^（(.+)）$/, '$1');
-      const partyField = role && (isName || hint === '住所地' || hint === role + '姓名');
+      const partyField = currentCase && role && (isName || hint === '住所地' || hint === role + '姓名');
       const reuseKey = caseField ? label : partyField ? role + '/' + hint : '';
       return { row, label: hint, value: value || '', role, reuseKey };
     });
