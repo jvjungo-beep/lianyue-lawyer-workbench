@@ -2,6 +2,9 @@ import { prepareLendingTrial, trialSchema } from '../modules/drafting/lendingTri
 import { generateLendingTrial } from '../modules/drafting/lendingTrial.js';
 import { lendingRuleSchema, previewLendingRules } from '../modules/drafting/lendingRulePlan.js';
 import { generateLendingRuleWord } from '../modules/drafting/lendingRuleWord.js';
+import { readRehearsalWord, rehearsalInputSchema, runRehearsal } from '../modules/drafting/lendingRehearsal.js';
+import { reviewRehearsal } from '../modules/drafting/lendingRehearsalReview.js';
+import { rehearsalStore } from '../modules/drafting/lendingRehearsalStore.js';
 import { registerStyles } from '../modules/drafting/styleLibrary.js';
 import { registerTemplateCenter } from '../modules/drafting/templateRoutes.js';
 import type { FastifyInstance } from 'fastify';
@@ -62,9 +65,51 @@ function excerpt(pages: { pageNumber: number; text: string }[]) {
   if (!full) fail('无可用文字层，请先在案卷中完成识别或手动填写。');
   return full.length > 25000 ? full.slice(0, 24900) + '\n〔仅展示前段，须核对原件〕' : full;
 }
+function registerLendingRehearsal(app: FastifyInstance) {
+  const base = '/api/drafting/lending-rehearsal/';
+  const id = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  const key = z.object({ id }).strict();
+  const save = z.object({ operationId: id, input: rehearsalInputSchema }).strict();
+  const replay = z.object({ operationId: id, id }).strict();
+  // 沿用本次服务已观察到的目录身份。两次请求之间原目录失联或被替换时拒绝新写。
+  let current: { root: string; store: ReturnType<typeof rehearsalStore> } | undefined;
+  function store() {
+    const root = runtimeConfig.caseStorageRoot;
+    if (current?.root !== root) current = { root, store: rehearsalStore(root) };
+    return current.store;
+  }
+  for (const action of ['preview', 'save', 'replay', 'list', 'read', 'word'] as const) {
+    app.post(base + action, { bodyLimit: 2048 }, async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      try {
+        switch (action) {
+          case 'preview': return reviewRehearsal(checked(rehearsalInputSchema, req.body));
+          case 'list':
+            checked(z.object({}).strict(), req.body);
+            return store().list();
+          case 'read': return store().read(checked(key, req.body).id).record;
+          case 'save': return runRehearsal(store(), checked(save, req.body));
+          case 'replay': return runRehearsal(store(), checked(replay, req.body));
+          case 'word': {
+            const { id } = checked(key, req.body);
+            const bytes = readRehearsalWord(store(), id);
+            return reply.header('Content-Disposition', 'attachment; filename="virtual-rehearsal-' + id + '.docx"')
+              .type('application/vnd.openxmlformats-officedocument.wordprocessingml.document').send(bytes);
+          }
+        }
+      } catch (error) {
+        const status = (error as { statusCode?: number }).statusCode;
+        if (status === 400 || status === 404 || status === 409 || status === 422) throw error;
+        if (action === 'preview') fail('虚拟来源核对失败，请重新核对。', 500);
+        fail('本机版本目录不可用或记录校验失败，请检查原存储位置。', 503);
+      }
+    });
+  }
+}
 export function registerDraftingRoutes(app: FastifyInstance) {
   registerTemplateCenter(app);
   registerStyles(app);
+  registerLendingRehearsal(app);
   const base = '/api/drafting/';
   app.post(base + 'lending-rules/preview', { bodyLimit: 1024 }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
