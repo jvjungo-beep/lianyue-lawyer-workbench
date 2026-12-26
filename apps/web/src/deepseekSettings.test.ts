@@ -22,3 +22,17 @@ test('设置页支持 DeepSeek 官方模型选择、专属 API Key 与四档思�
   assert.match(settings, /<option value="max">最高/);
   assert.match(settings, /deepseekReasoningEffort,/);
 });
+
+test('设置页文本与视觉模型合并为一个模型选择，Key 随模型来源切换', () => {
+  const settings = readSource('./components/SettingsModal.tsx');
+  assert.match(settings, /模型与 API Key/);
+  assert.match(settings, /模型来源/);
+  assert.match(settings, /律所 API Key/);
+  assert.match(settings, /visionProvider: chatProvider/);
+  assert.match(settings, /visionModel: chatModel/);
+  assert.match(settings, /visionBaseUrl: chatBaseUrl/);
+  // 不再单独展示视觉模型区块，也不再把两套 Key 同时铺在页面上。
+  assert.doesNotMatch(settings, /视觉识别模型/);
+  assert.doesNotMatch(settings, /selectVisionProvider/);
+  assert.doesNotMatch(settings, /showLawFirmSettings/);
+});

@@ -51,10 +51,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
   const [qwenReasoningEffort, setQwenReasoningEffort] = useState<QwenReasoningEffort>('off');
   const [deepseekReasoningEffort, setDeepseekReasoningEffort] = useState<DeepSeekReasoningEffort>(DEFAULT_DEEPSEEK_REASONING_EFFORT);
   const [chatKey, setChatKey] = useState('');
-  const [visionProvider, setVisionProvider] = useState<ModelProviderKind>('deepseek');
-  const [visionModel, setVisionModel] = useState('');
-  const [visionBaseUrl, setVisionBaseUrl] = useState('');
-  const [visionKey, setVisionKey] = useState('');
   const [lawFirmKey, setLawFirmKey] = useState('');
   const [allowCloud, setAllowCloud] = useState(true);
   const [mineruKey, setMineruKey] = useState('');
@@ -82,13 +78,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     setChatContextWindow(String(settings?.chatContextWindow || 262144));
     setQwenReasoningEffort(settings?.qwenReasoningEffort || 'off');
     setDeepseekReasoningEffort(settings?.deepseekReasoningEffort || DEFAULT_DEEPSEEK_REASONING_EFFORT);
-    setVisionProvider(settings?.visionProvider || 'law-firm-extranet');
-    setVisionModel(settings?.visionModel || 'hy4.1-flash');
-    setVisionBaseUrl(settings?.visionBaseUrl || 'https://47.107.140.75:9443/v1');
     setAllowCloud(settings?.allowCloudModels ?? true);
     setUnarchivedFolder(settings?.unarchivedFolderPath || '');
     setChatKey('');
-    setVisionKey('');
     setLawFirmKey('');
     setMineruKey('');
     setTestMessage(null);
@@ -112,29 +104,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
       setChatContextWindow(String(keepDeepSeek && settings?.chatContextWindow ? settings.chatContextWindow : DEFAULT_DEEPSEEK_CONTEXT_WINDOW));
       return;
     }
-    if (isLawFirmModelProvider(chatProvider) || LAW_FIRM_MODEL_PRESETS.some((p) => p.openAIBaseUrl === chatBaseUrl)) {
-      setChatModel(settings?.chatProvider === 'openai-compatible' ? settings.chatModel : '');
-      setChatBaseUrl(settings?.chatProvider === 'openai-compatible' ? settings.chatBaseUrl : '');
-    }
-  };
-
-  const selectVisionProvider = (provider: ModelProviderKind) => {
-    setVisionProvider(provider);
-    const preset = getLawFirmModelPreset(provider);
-    if (preset) {
-      setVisionModel(preset.model);
-      setVisionBaseUrl(preset.openAIBaseUrl);
-      return;
-    }
-    if (provider === 'deepseek') {
-      setVisionModel(settings?.visionProvider === 'deepseek' && settings.visionModel ? settings.visionModel : DEFAULT_DEEPSEEK_MODEL);
-      setVisionBaseUrl(settings?.visionProvider === 'deepseek' && settings.visionBaseUrl ? settings.visionBaseUrl : DEEPSEEK_OFFICIAL_BASE_URL);
-      return;
-    }
-    if (isLawFirmModelProvider(visionProvider) || LAW_FIRM_MODEL_PRESETS.some((p) => p.openAIBaseUrl === visionBaseUrl)) {
-      setVisionModel(settings?.visionProvider === 'openai-compatible' ? settings.visionModel : '');
-      setVisionBaseUrl(settings?.visionProvider === 'openai-compatible' ? settings.visionBaseUrl : '');
-    }
+    const keepOpenAI = settings?.chatProvider === 'openai-compatible';
+    setChatModel(keepOpenAI && settings?.chatModel ? settings.chatModel : '');
+    setChatBaseUrl(keepOpenAI && settings?.chatBaseUrl ? settings.chatBaseUrl : '');
+    setChatContextWindow(String(keepOpenAI && settings?.chatContextWindow ? settings.chatContextWindow : 262144));
   };
 
   const selectDeepSeekModel = (value: string) => {
@@ -151,6 +124,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     e?.preventDefault();
     setSaving(true);
     try {
+      const usesLawFirm = isLawFirmModelProvider(chatProvider);
+      const enteredKey = usesLawFirm ? lawFirmKey.trim() : chatKey.trim();
       const updated = await api.updateSettings({
         chatProvider,
         chatModel,
@@ -158,20 +133,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
         chatContextWindow: Math.floor(Number(chatContextWindow)) || undefined,
         qwenReasoningEffort,
         deepseekReasoningEffort,
-        chatApiKey: chatKey || undefined,
-        visionProvider,
-        visionModel,
-        visionBaseUrl,
-        visionApiKey: visionKey || undefined,
-        lawFirmApiKey: lawFirmKey || undefined,
+        chatApiKey: usesLawFirm ? undefined : enteredKey || undefined,
+        lawFirmApiKey: usesLawFirm ? enteredKey || undefined : undefined,
+        // 文本推理与视觉识别统一使用同一模型与同一 Key，避免用户重复配置。
+        visionProvider: chatProvider,
+        visionModel: chatModel,
+        visionBaseUrl: chatBaseUrl,
+        visionApiKey: !usesLawFirm && enteredKey ? enteredKey : undefined,
         allowCloudModels: allowCloud,
         mineruApiKey: mineruKey || undefined,
         unarchivedFolderPath: unarchivedFolder.trim()
       });
       onUpdated(updated);
-      const savedLawFirmKey = lawFirmKey.trim();
+      const savedLawFirmKey = usesLawFirm ? enteredKey : '';
       setChatKey('');
-      setVisionKey('');
       setLawFirmKey('');
       setMineruKey('');
       if (savedLawFirmKey.length >= 32) {
@@ -224,9 +199,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
     { key: 'runtime', label: '本机环境', hint: '存储、微信助理与后台记录' }
   ] as const;
   const chatUsesDeepSeek = chatProvider === 'deepseek';
-  const showLawFirmSettings = isLawFirmModelProvider(chatProvider) || isLawFirmModelProvider(visionProvider);
-  const showChatKeyInput = !isLawFirmModelProvider(chatProvider);
-  const primaryKeyConfigured = isLawFirmModelProvider(chatProvider)
+  const chatUsesLawFirm = isLawFirmModelProvider(chatProvider);
+  const primaryKeyConfigured = chatUsesLawFirm
     ? Boolean(settings?.hasLawFirmKey)
     : Boolean(settings?.hasChatKey);
   const selectedDeepSeekPreset = getDeepSeekModelPreset(chatModel);
@@ -272,13 +246,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                         <KeyRound className="h-4 w-4" />
                       </span>
                       <div>
-                        <h4 className="font-semibold text-[#17243a]">第一步：填写 API Key</h4>
+                        <h4 className="font-semibold text-[#17243a]">模型与 API Key</h4>
                         <p className="text-[11px] text-slate-600 mt-0.5">
                           {chatUsesDeepSeek
-                            ? '填入 DeepSeek 官方 API Key 即可使用，默认调用官方接口 https://api.deepseek.com；Key 只保存在本机私有设置。'
-                            : showLawFirmSettings
-                              ? '填好后自动同时用于千问文本、图片视觉、扫描件 OCR 与阿里云协作日志鉴权，无需多处重复填写。'
-                              : '填好大模型 Key 后，视觉模型与扫描件 OCR 默认自动沿用此 Key；如需单独指定可再覆盖。'}
+                            ? '选择 DeepSeek 后只需填入 DeepSeek 的 API Key；文本推理与图片识别统一使用该模型，默认调用官方接口 https://api.deepseek.com。'
+                            : chatUsesLawFirm
+                              ? '选择律所模型后填入律所的 API Key；文本推理、图片识别与 OCR 统一沿用。'
+                              : '选择 OpenAI 兼容或本地模型；本地模型 Key 可留空，文本推理与图片识别统一使用该模型。'}
                         </p>
                       </div>
                     </div>
@@ -293,37 +267,78 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                     </span>
                   </div>
 
-                  {showChatKeyInput && (
-                    <label className="block">
-                      <span className="font-medium text-slate-800">{chatUsesDeepSeek ? 'DeepSeek API Key' : '大模型 API Key（本地模型可留空）'}</span>
-                      <input
-                        type="password"
-                        value={chatKey}
-                        onChange={(e) => setChatKey(e.target.value)}
-                        placeholder={
-                          chatUsesDeepSeek
-                            ? (settings?.hasChatKey ? '已保存大模型 Key（若此前用于其他模型请填新 DeepSeek Key 覆盖）' : '请粘贴 DeepSeek 官方 API Key（sk-...）')
-                            : (settings?.hasChatKey ? '已保存（默认同步沿用于视觉与扫描件 OCR），输入新值覆盖' : '请在此粘贴你的大模型 API Key')
-                        }
-                        autoComplete="off"
-                        className="mt-1.5 w-full rounded-md border border-[#d7b4be] bg-white px-3 py-2.5 font-mono text-xs text-slate-900 focus:border-[#b42343] focus:outline-none"
-                      />
-                      {chatUsesDeepSeek && (
-                        <span className="mt-1 block text-[11px] leading-5 text-slate-500">仅用于 DeepSeek 文本模型；未单独配置 OCR Key 时，视觉与扫描件 OCR 默认沿用此 Key。</span>
-                      )}
+                  <div className="grid grid-cols-2 gap-3">
+                    <label>
+                      模型来源
+                      <select
+                        aria-label="模型来源"
+                        value={chatProvider}
+                        onChange={(e) => selectChatProvider(e.target.value as ModelProviderKind)}
+                        className="mt-1 w-full p-2 rounded border border-slate-200 bg-white"
+                      >
+                        <option value="deepseek">DeepSeek（官方 API）</option>
+                        {LAW_FIRM_MODEL_PRESETS.map((preset) => (
+                          <option key={preset.provider} value={preset.provider}>{preset.label}</option>
+                        ))}
+                        <option value="openai-compatible">OpenAI 兼容／本地模型</option>
+                      </select>
                     </label>
-                  )}
-                  {showLawFirmSettings && (
+                    {chatUsesDeepSeek ? (
+                      <label>
+                        DeepSeek 模型
+                        <select
+                          aria-label="DeepSeek 模型"
+                          value={selectedDeepSeekPreset ? chatModel : '__custom__'}
+                          onChange={(e) => selectDeepSeekModel(e.target.value)}
+                          className="mt-1 w-full p-2 rounded border border-slate-200 bg-white font-mono"
+                        >
+                          {DEEPSEEK_MODEL_PRESETS.map((preset) => (
+                            <option key={preset.id} value={preset.id}>{preset.label}（{preset.id}）</option>
+                          ))}
+                          <option value="__custom__">自定义模型…</option>
+                        </select>
+                      </label>
+                    ) : (
+                      <label>
+                        模型名称
+                        <input value={chatModel} onChange={(e) => setChatModel(e.target.value)} className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" />
+                      </label>
+                    )}
+                    {isCustomDeepSeekModel && (
+                      <label className="col-span-2">
+                        自定义模型 ID
+                        <input value={chatModel} onChange={(e) => setChatModel(e.target.value)} placeholder="例如 deepseek-flash" className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" />
+                      </label>
+                    )}
+                  </div>
+
+                  {chatUsesLawFirm ? (
                     <label className="block">
-                      <span className="font-medium text-slate-800">{isLawFirmModelProvider(chatProvider) ? '大模型 / 视觉 / OCR 统一 API Key' : '律所模型 / OCR 统一 API Key'}</span>
+                      <span className="font-medium text-slate-800">律所 API Key</span>
                       <input
                         type="password"
                         value={lawFirmKey}
                         onChange={(e) => setLawFirmKey(e.target.value)}
                         placeholder={
                           settings?.hasLawFirmKey
-                            ? '已保存（同步用于千问文本、图片识别与 OCR），输入新值覆盖'
-                            : '请在此粘贴你的个人 API Key'
+                            ? '已保存律所 Key（同步用于文本、图片识别与 OCR），输入新值覆盖'
+                            : '请粘贴你的律所 API Key'
+                        }
+                        autoComplete="off"
+                        className="mt-1.5 w-full rounded-md border border-[#d7b4be] bg-white px-3 py-2.5 font-mono text-xs text-slate-900 focus:border-[#b42343] focus:outline-none"
+                      />
+                    </label>
+                  ) : (
+                    <label className="block">
+                      <span className="font-medium text-slate-800">{chatUsesDeepSeek ? 'DeepSeek API Key' : '模型 API Key（本地模型可留空）'}</span>
+                      <input
+                        type="password"
+                        value={chatKey}
+                        onChange={(e) => setChatKey(e.target.value)}
+                        placeholder={
+                          chatUsesDeepSeek
+                            ? (settings?.hasChatKey ? '已保存 DeepSeek Key，输入新值覆盖' : '请粘贴 DeepSeek 官方 API Key（sk-...）')
+                            : (settings?.hasChatKey ? '已保存 API Key，输入新值覆盖' : '请粘贴你的模型 API Key（本地模型可留空）')
                         }
                         autoComplete="off"
                         className="mt-1.5 w-full rounded-md border border-[#d7b4be] bg-white px-3 py-2.5 font-mono text-xs text-slate-900 focus:border-[#b42343] focus:outline-none"
@@ -331,87 +346,88 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
                     </label>
                   )}
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                    <span>
-                      当前扫描件 OCR 密钥状态：
-                      {settings?.hasSeparateMineruKey
-                        ? '已单独配置 OCR Key（优先级高于大模型 Key）'
-                        : settings?.hasMineruKey
-                          ? '自动沿用上方大模型 Key'
-                          : '待填写（填写上方 Key 即自动生效）'}
-                    </span>
-                  </div>
-                </section>
-
-                <section className="rounded-lg border border-slate-200 p-4 space-y-3">
-                  <div><h4 className="font-semibold text-slate-900">文本与推理模型</h4><p className="text-[11px] text-slate-500 mt-1">用于案卷分析、归档分类和工具调用。所有提供商统一由 DeepSeek Harness 内核调度；上下文窗口用于内核按真实容量自动压缩早期对话。</p></div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <label>提供商<select value={chatProvider} onChange={(e) => selectChatProvider(e.target.value as ModelProviderKind)} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white"><option value="deepseek">DeepSeek（官方 API）</option><option value="openai-compatible">OpenAI 兼容／本地模型</option>{LAW_FIRM_MODEL_PRESETS.map((preset) => <option key={preset.provider} value={preset.provider}>{preset.label}</option>)}</select></label>
-                    {chatUsesDeepSeek ? (
-                      <label>DeepSeek 模型<select aria-label="DeepSeek 模型" value={selectedDeepSeekPreset ? chatModel : '__custom__'} onChange={(e) => selectDeepSeekModel(e.target.value)} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white font-mono">{DEEPSEEK_MODEL_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}（{preset.id}）</option>)}<option value="__custom__">自定义模型…</option></select></label>
-                    ) : (
-                      <label>模型名称<input value={chatModel} onChange={(e) => setChatModel(e.target.value)} className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
-                    )}
-                    {isCustomDeepSeekModel && (
-                      <label className="col-span-2">自定义模型 ID<input value={chatModel} onChange={(e) => setChatModel(e.target.value)} placeholder="例如 deepseek-flash" className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
-                    )}
-                    <label>上下文窗口（tokens）<input value={chatContextWindow} onChange={(e) => setChatContextWindow(e.target.value)} inputMode="numeric" placeholder={chatUsesDeepSeek ? '1000000' : '262144'} className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
-                    <label>{chatUsesDeepSeek ? '接口地址（默认官方 API）' : 'OpenAI 接口地址'}<input value={chatBaseUrl} onChange={(e) => setChatBaseUrl(e.target.value)} placeholder={chatUsesDeepSeek ? DEEPSEEK_OFFICIAL_BASE_URL : 'http://127.0.0.1:11434/v1'} className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
-                  </div>
                   {chatUsesDeepSeek && (
-                    <p className="text-[11px] leading-5 text-slate-500">
-                      默认调用 DeepSeek 官方 API（<span className="font-mono">{DEEPSEEK_OFFICIAL_BASE_URL}</span>）；可选 <span className="font-mono">deepseek-flash</span>（默认，快速）或 <span className="font-mono">deepseek-v4-pro</span>（旗舰），上下文 1,000,000 tokens。仅使用官方接口时地址无需修改。
-                    </p>
-                  )}
-                </section>
-                {chatUsesDeepSeek && (
-                  <section className="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-3">
-                    <div><h4 className="font-semibold text-slate-900">DeepSeek 思考等级</h4><p className="text-[11px] leading-5 text-slate-500 mt-1">DeepSeek 官方模型支持关闭、低、高、最高四档思考强度；同时作用于直连调用与 dsh 办案内核、工作流和微信主 Agent。切换后后续任务自动使用新档位。</p></div>
-                    <label className="block rounded-md border border-slate-200 bg-white p-3">
+                    <label className="block rounded-md border border-[#e7c9d2] bg-white p-3">
                       <span className="font-medium text-slate-800">思考等级</span>
-                      <select aria-label="DeepSeek 思考档位" value={deepseekReasoningEffort} onChange={(e) => setDeepseekReasoningEffort(e.target.value as DeepSeekReasoningEffort)} className="mt-1.5 w-full rounded border border-slate-200 bg-white p-2 text-xs">
+                      <select
+                        aria-label="DeepSeek 思考档位"
+                        value={deepseekReasoningEffort}
+                        onChange={(e) => setDeepseekReasoningEffort(e.target.value as DeepSeekReasoningEffort)}
+                        className="mt-1.5 w-full rounded border border-slate-200 bg-white p-2 text-xs"
+                      >
                         <option value="off">关闭思考（默认，响应更快）</option>
                         <option value="low">低（轻量思考）</option>
                         <option value="high">高（DeepSeek 官方默认强度）</option>
                         <option value="max">最高（深度思考，较慢）</option>
                       </select>
-                      <span className="mt-1.5 block text-[11px] leading-5 text-slate-500">请求时映射为 DeepSeek 官方 <span className="font-mono">reasoning_effort</span>：关闭= none，低= low，高= high，最高= max。复杂案卷推理或文书撰写建议选择「高」或「最高」。</span>
+                      <span className="mt-1.5 block text-[11px] leading-5 text-slate-500">
+                        对应 DeepSeek 官方 <span className="font-mono">reasoning_effort</span>：关闭 = none、低 = low、高 = high、最高 = max；同时作用于直连调用与办案内核、工作流和微信助手。
+                      </span>
                     </label>
-                  </section>
-                )}
-                <section className="rounded-lg border border-slate-200 p-4 space-y-3">
-                  <div><h4 className="font-semibold text-slate-900">视觉识别模型</h4><p className="text-[11px] text-slate-500 mt-1">用于扫描 PDF 前两页快速归档、微信截图和图片材料。图片以实际内容发送。</p></div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <label>提供商<select value={visionProvider} onChange={(e) => selectVisionProvider(e.target.value as ModelProviderKind)} className="mt-1 w-full p-2 rounded border border-slate-200 bg-white"><option value="deepseek">DeepSeek 视觉</option><option value="openai-compatible">本地／千问兼容视觉</option>{LAW_FIRM_MODEL_PRESETS.map((preset) => <option key={preset.provider} value={preset.provider}>{preset.label}</option>)}</select></label>
-                    <label>模型名称<input value={visionModel} onChange={(e) => setVisionModel(e.target.value)} placeholder="填写实际视觉模型 ID" className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
-                    <label className="col-span-2">OpenAI 接口地址<input value={visionBaseUrl} onChange={(e) => setVisionBaseUrl(e.target.value)} placeholder="本地视觉地址或千问兼容接口" className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>
-                    {!isLawFirmModelProvider(visionProvider) && <label className="col-span-2">单独视觉 API Key（可选，留空自动沿用上方大模型 Key）<input type="password" value={visionKey} onChange={(e) => setVisionKey(e.target.value)} placeholder={settings?.hasVisionKey ? '已就绪（留空沿用大模型 Key），输入新值覆盖' : '留空将沿用上方大模型 Key'} className="mt-1 w-full p-2 rounded border border-slate-200 font-mono" /></label>}
-                  </div>
-                </section>
-                {showLawFirmSettings && (
-                  <section className="rounded-lg border border-slate-200 bg-stone-50 p-4 space-y-3">
-                    <div><h4 className="font-semibold text-slate-900">律所模型思考与接口</h4><p className="text-[11px] leading-5 text-slate-500 mt-1">上下文 262144 tokens，最大输出 16384 tokens。思考开关同时作用于直连、视觉识别及 dsh 网页办案、工作流和微信主 Agent；不同人员请勿共享 Key。</p></div>
-                    <label className="block rounded-md border border-slate-200 bg-white p-3">
+                  )}
+                  {chatUsesLawFirm && (
+                    <label className="block rounded-md border border-[#e7c9d2] bg-white p-3">
                       <span className="font-medium text-slate-800">思考档位</span>
-                      <select aria-label="模型思考档位" value={qwenReasoningEffort} onChange={(e) => setQwenReasoningEffort(e.target.value as QwenReasoningEffort)} className="mt-1.5 w-full rounded border border-slate-200 bg-white p-2 text-xs">
+                      <select
+                        aria-label="模型思考档位"
+                        value={qwenReasoningEffort}
+                        onChange={(e) => setQwenReasoningEffort(e.target.value as QwenReasoningEffort)}
+                        className="mt-1.5 w-full rounded border border-slate-200 bg-white p-2 text-xs"
+                      >
                         <option value="off">关闭思考（HY4.1 flash 默认，推荐）</option>
                         <option value="low">低（日常事务）</option>
                         <option value="medium">中（多步核对）</option>
                         <option value="high">高（深度思考，较慢）</option>
                       </select>
-                      <span className="mt-1.5 block text-[11px] leading-5 text-slate-500">HY4.1 flash 默认关闭思考（no_think），响应更快；复杂任务可临时切到高档开启深度思考。切换后，后续 dsh 任务自动使用新档位。</span>
+                      <span className="mt-1.5 block text-[11px] leading-5 text-slate-500">
+                        HY4.1 flash 默认关闭思考（no_think），响应更快；复杂任务可切到高档开启深度思考。切换后后续任务自动使用新档位。
+                      </span>
                     </label>
-                    <div className="space-y-2 text-[11px] text-slate-600">
-                      {LAW_FIRM_MODEL_PRESETS.map((preset) => (
-                        <div key={preset.provider} className="rounded border border-slate-200 bg-white p-2.5 space-y-1">
-                          <div className="font-medium text-slate-800">{preset.label} · <span className="font-mono">{preset.model}</span></div>
-                          <div className="font-mono break-all">OpenAI：{preset.openAIBaseUrl}</div>
-                          <div className="font-mono break-all">Anthropic SDK：{preset.anthropicBaseUrl}</div>
-                        </div>
-                      ))}
+                  )}
+
+                  <details className="rounded-lg border border-slate-200 bg-white/70 p-3 text-xs">
+                    <summary className="cursor-pointer font-medium text-slate-700">高级：接口地址与上下文窗口</summary>
+                    <div className="mt-3 grid grid-cols-2 gap-3">
+                      <label>
+                        上下文窗口（tokens）
+                        <input
+                          value={chatContextWindow}
+                          onChange={(e) => setChatContextWindow(e.target.value)}
+                          inputMode="numeric"
+                          placeholder={chatUsesDeepSeek ? '1000000' : '262144'}
+                          className="mt-1 w-full p-2 rounded border border-slate-200 font-mono"
+                        />
+                      </label>
+                      <label>
+                        接口地址
+                        <input
+                          value={chatBaseUrl}
+                          onChange={(e) => setChatBaseUrl(e.target.value)}
+                          placeholder={chatUsesDeepSeek ? DEEPSEEK_OFFICIAL_BASE_URL : 'http://127.0.0.1:11434/v1'}
+                          className="mt-1 w-full p-2 rounded border border-slate-200 font-mono"
+                        />
+                      </label>
                     </div>
-                  </section>
-                )}
+                    <p className="mt-2 text-[11px] leading-5 text-slate-500">
+                      {chatUsesDeepSeek
+                        ? `默认官方地址 ${DEEPSEEK_OFFICIAL_BASE_URL}，一般无需修改；仅使用自定义代理时才改动。`
+                        : chatUsesLawFirm
+                          ? `当前律所预设模型 ${chatModel || 'hy4.1-flash'}；接口地址由预设自动带出，一般无需修改。`
+                          : '本地或第三方 OpenAI 兼容接口请填写实际地址。'}
+                    </p>
+                  </details>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span>
+                      当前扫描件 OCR 密钥状态：
+                      {settings?.hasSeparateMineruKey
+                        ? '已单独配置 OCR Key（优先级高于上方 Key）'
+                        : settings?.hasMineruKey
+                          ? '自动沿用上方 API Key'
+                          : '待填写（填写上方 Key 即自动生效）'}
+                    </span>
+                  </div>
+                </section>
                 <label className="rounded-lg border border-amber-200 bg-amber-50 p-4 flex items-start gap-3 cursor-pointer">
                   <input type="checkbox" checked={allowCloud} onChange={(e) => setAllowCloud(e.target.checked)} className="mt-0.5 accent-[#b42343]" />
                   <span><span className="font-semibold text-slate-900">允许云端模型与远程 OCR</span><span className="block text-[11px] text-slate-600 mt-1">关闭后，云端文本、视觉和远程 OCR 调用都会被服务端阻止。请同时把文本和视觉接口切换为本地或内网地址。</span></span>
