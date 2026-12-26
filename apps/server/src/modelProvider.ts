@@ -1,5 +1,12 @@
 import OpenAI from 'openai';
-import { getLawFirmModelPreset, isHy41FlashModel, isLawFirmModelProvider, type ModelProviderKind, type QwenReasoningEffort } from '@litigation/shared';
+import {
+  getLawFirmModelPreset,
+  isHy41FlashModel,
+  isLawFirmModelProvider,
+  type DeepSeekReasoningEffort,
+  type ModelProviderKind,
+  type QwenReasoningEffort
+} from '@litigation/shared';
 import { getEffectiveChatApiKey, runtimeConfig } from './config.js';
 import { isLoopbackHostname } from './localApiGuard.js';
 
@@ -16,8 +23,18 @@ export interface ResolvedModelConfig {
   apiKey: string;
   isLocal: boolean;
   label: string;
-  /** 仅律所 Qwen 预设携带工作台选定的思考档位。 */
+  /** 律所 Qwen 预设携带工作台选定的思考档位。 */
   reasoningEffort?: QwenReasoningEffort;
+  /** DeepSeek 官方模型携带工作台选定的思考档位（off/low/high/max）。 */
+  deepseekReasoningEffort?: DeepSeekReasoningEffort;
+}
+
+/** 把界面的两档/四档覆盖映射到 DeepSeek 官方档位（medium 兼容映射为 high）。 */
+export function mapReasoningEffortToDeepSeek(effort: QwenReasoningEffort | undefined): DeepSeekReasoningEffort {
+  if (!effort) return runtimeConfig.deepseekReasoningEffort;
+  if (effort === 'off') return 'off';
+  if (effort === 'low') return 'low';
+  return 'high';
 }
 
 export function isLocalEndpoint(baseUrl: string): boolean {
@@ -55,7 +72,11 @@ export function resolveChatModel(effortOverride?: QwenReasoningEffort): Resolved
     apiKey: getEffectiveChatApiKey({ ...runtimeConfig, chatProvider: provider }),
     isLocal: isLocalEndpoint(runtimeConfig.chatBaseUrl),
     label: providerLabel(provider, 'chat'),
-    ...(getLawFirmModelPreset(provider) ? { reasoningEffort: effortOverride ?? runtimeConfig.qwenReasoningEffort } : {})
+    ...(getLawFirmModelPreset(provider)
+      ? { reasoningEffort: effortOverride ?? runtimeConfig.qwenReasoningEffort }
+      : provider === 'deepseek'
+        ? { deepseekReasoningEffort: mapReasoningEffortToDeepSeek(effortOverride) }
+        : {})
   };
   assertPrivacyAllowed(config);
   return config;
@@ -73,7 +94,11 @@ export function resolveVisionModel(): ResolvedModelConfig {
       : (runtimeConfig.visionApiKey.trim() || runtimeConfig.chatApiKey.trim()),
     isLocal: isLocalEndpoint(runtimeConfig.visionBaseUrl),
     label: providerLabel(provider, 'vision'),
-    ...(getLawFirmModelPreset(provider) ? { reasoningEffort: runtimeConfig.qwenReasoningEffort } : {})
+    ...(getLawFirmModelPreset(provider)
+      ? { reasoningEffort: runtimeConfig.qwenReasoningEffort }
+      : provider === 'deepseek'
+        ? { deepseekReasoningEffort: runtimeConfig.deepseekReasoningEffort }
+        : {})
   };
   assertPrivacyAllowed(config);
   return config;
@@ -96,7 +121,18 @@ export function getModelRequestDefaults(config: ResolvedModelConfig): {
   chat_template_kwargs?: { reasoning_effort?: 'no_think' | 'high'; enable_thinking?: boolean };
 } {
   const preset = getLawFirmModelPreset(config.provider);
-  if (!preset) return { model: config.model };
+  if (!preset) {
+    if (config.provider === 'deepseek') {
+      const effort = config.deepseekReasoningEffort ?? 'off';
+      // DeepSeek 官方 API 接受 none/low/high/max；OpenAI SDK 4.x 类型定义尚未包含 none/max，
+      // 这里按 SDK 兼容类型声明，运行时按原字符串序列化发送。
+      return {
+        model: config.model,
+        reasoning_effort: (effort === 'off' ? 'none' : effort) as unknown as Exclude<QwenReasoningEffort, 'off'>
+      };
+    }
+    return { model: config.model };
+  }
   const effort = config.reasoningEffort ?? preset.defaultReasoningEffort;
   if (isHy41FlashModel(config.model)) {
     return {
@@ -139,8 +175,10 @@ export interface DshRoutePlan {
   /** 传给 dsh SDK 的 provider 路由：deepseek-official 或 litigation-local。 */
   provider: string;
   model: string;
-  /** 每次请求的输出上限（律所预设 16384，其余 8192）。 */
+  /** 每次请求的输出上限（律所预设 16384，DeepSeek 官方 65536，其余 8192）。 */
   maxTokens: number;
+  /** DeepSeek 官方路由的思考档位（写入 dsh llm-deepseek.reasoningEffort）。 */
+  deepseekReasoningEffort?: DeepSeekReasoningEffort;
   /** 非 DeepSeek 官方时需要在 cordis patch 中声明的 pi-ai 路由。 */
   localRoute?: {
     baseURL: string;
@@ -151,6 +189,8 @@ export interface DshRoutePlan {
     maxTokens: number;
     /** pi-ai provider 默认档位；模型同时声明映射。 */
     reasoningEffort?: QwenReasoningEffort;
+    /** DeepSeek 兼容端点思考档位（pi-ai compat.thinkingFormat=deepseek + reasoningEfforts）。 */
+    deepseekReasoning?: DeepSeekReasoningEffort;
     /** HY4.1 flash 等模板控制思考的模型，通过 chat_template_kwargs.reasoning_effort 下发。 */
     chatTemplateReasoning?: { off: string; high: string };
   };
@@ -185,10 +225,32 @@ export function resolveDshRoutePlan(effortOverride?: QwenReasoningEffort): DshRo
   // A custom address (including a DeepSeek-labelled local proxy) must retain its
   // exact URL through pi-ai instead of silently sending data to the cloud.
   if (chat.provider === 'deepseek' && isOfficialDeepSeekBaseUrl(chat.baseUrl)) {
-    return { provider: 'deepseek-official', model: chat.model, maxTokens: 8192 };
+    return {
+      provider: 'deepseek-official',
+      model: chat.model,
+      // DeepSeek 思考模式默认输出上限 64K；避免沿用旧 8K 上限导致高/最高档思考被截断。
+      maxTokens: 65536,
+      deepseekReasoningEffort: chat.deepseekReasoningEffort ?? 'off'
+    };
   }
   const preset = getLawFirmModelPreset(chat.provider);
   const maxTokens = preset?.maxOutputTokens ?? 8192;
+  if (chat.provider === 'deepseek') {
+    return {
+      provider: DSH_LOCAL_PROVIDER_ROUTE,
+      model: chat.model,
+      maxTokens,
+      localRoute: {
+        baseURL: chat.baseUrl,
+        api: 'openai-completions',
+        input: ['text'],
+        apiKeyEnv: DSH_LOCAL_KEY_ENV,
+        contextWindow: runtimeConfig.chatContextWindow,
+        maxTokens,
+        deepseekReasoning: chat.deepseekReasoningEffort ?? 'off'
+      }
+    };
+  }
   const hy41 = isHy41FlashModel(chat.model);
   if (hy41) {
     const hyEffort: QwenReasoningEffort = chat.reasoningEffort === 'high' ? 'high' : 'off';

@@ -6,10 +6,15 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 import {
+  DEEPSEEK_OFFICIAL_BASE_URL,
+  DEEPSEEK_REASONING_EFFORTS,
+  DEFAULT_DEEPSEEK_MODEL,
+  DEFAULT_DEEPSEEK_REASONING_EFFORT,
   getLawFirmModelPreset,
   isLawFirmModelProvider,
   QWEN_REASONING_EFFORTS,
   type CourtIntakeSettings,
+  type DeepSeekReasoningEffort,
   type ModelProviderKind,
   type QwenReasoningEffort,
   type RuntimeSettingsPublic
@@ -32,6 +37,8 @@ export interface RuntimeConfig {
   chatContextWindow: number;
   /** 律所 Qwen 直连与 dsh 共用的思考档位。 */
   qwenReasoningEffort: QwenReasoningEffort;
+  /** DeepSeek 官方模型思考档位（off/low/high/max）。 */
+  deepseekReasoningEffort: DeepSeekReasoningEffort;
   visionProvider: ModelProviderKind;
   visionApiKey: string;
   visionBaseUrl: string;
@@ -198,8 +205,8 @@ const initialChatConnection = resolveInitialModelConnection({
   overrideBaseUrl: overrides.chatBaseUrl ?? overrides.deepseekBaseUrl,
   envModel: process.env.DEEPSEEK_MODEL,
   envBaseUrl: process.env.DEEPSEEK_BASE_URL,
-  fallbackModel: 'deepseek-flash',
-  fallbackBaseUrl: 'https://api.deepseek.com'
+  fallbackModel: DEFAULT_DEEPSEEK_MODEL,
+  fallbackBaseUrl: DEEPSEEK_OFFICIAL_BASE_URL
 });
 const initialVisionConnection = resolveInitialModelConnection({
   provider: initialVisionProvider,
@@ -231,6 +238,16 @@ const initialQwenReasoningEffort =
   normalizeQwenReasoningEffort(process.env.QWEN_REASONING_EFFORT) ??
   'off';
 
+function normalizeDeepSeekReasoningEffort(value: unknown): DeepSeekReasoningEffort | undefined {
+  return DEEPSEEK_REASONING_EFFORTS.includes(value as DeepSeekReasoningEffort)
+    ? value as DeepSeekReasoningEffort
+    : undefined;
+}
+const initialDeepSeekReasoningEffort =
+  normalizeDeepSeekReasoningEffort(overrides.deepseekReasoningEffort) ??
+  normalizeDeepSeekReasoningEffort(process.env.DEEPSEEK_REASONING_EFFORT) ??
+  DEFAULT_DEEPSEEK_REASONING_EFFORT;
+
 export const runtimeConfig: RuntimeConfig = {
   port: Number(process.env.PORT || 3090),
   chatProvider: initialChatProvider,
@@ -239,6 +256,7 @@ export const runtimeConfig: RuntimeConfig = {
   chatModel: initialChatConnection.model,
   chatContextWindow: initialChatContextWindow,
   qwenReasoningEffort: initialQwenReasoningEffort,
+  deepseekReasoningEffort: initialDeepSeekReasoningEffort,
   visionProvider: initialVisionProvider,
   visionApiKey: overrides.visionApiKey ?? initialChatKey,
   visionBaseUrl: initialVisionConnection.baseUrl.replace(/\/+$/, ''),
@@ -434,6 +452,7 @@ export const runtimeSettingsPatchSchema = z.object({
   chatModel: z.string().optional(),
   chatContextWindow: z.number().finite().int().min(8192).optional(),
   qwenReasoningEffort: z.enum(QWEN_REASONING_EFFORTS).optional(),
+  deepseekReasoningEffort: z.enum(DEEPSEEK_REASONING_EFFORTS).optional(),
   visionProvider: providerSchema.optional(),
   visionApiKey: z.string().optional(),
   visionBaseUrl: z.string().optional(),
@@ -460,6 +479,7 @@ const persistedRuntimeSettingsSchema = z.object({
   chatModel: z.string().trim().min(1),
   chatContextWindow: z.number().finite().int().min(8192),
   qwenReasoningEffort: z.enum(QWEN_REASONING_EFFORTS),
+  deepseekReasoningEffort: z.enum(DEEPSEEK_REASONING_EFFORTS),
   visionProvider: providerSchema,
   visionApiKey: z.string(),
   visionBaseUrl: httpUrlSchema,
@@ -558,6 +578,7 @@ export function getPublicSettings(): RuntimeSettingsPublic & CourtIntakeSettings
     chatBaseUrl: runtimeConfig.chatBaseUrl,
     chatContextWindow: runtimeConfig.chatContextWindow,
     qwenReasoningEffort: runtimeConfig.qwenReasoningEffort,
+    deepseekReasoningEffort: runtimeConfig.deepseekReasoningEffort,
     hasChatKey: isLawFirmModelProvider(runtimeConfig.chatProvider)
       ? Boolean(runtimeConfig.lawFirmApiKey)
       : Boolean(runtimeConfig.chatApiKey),
@@ -622,6 +643,7 @@ export function updateRuntimeSettings(input: unknown): RuntimeSettingsPublic {
   }
   if (patch.chatContextWindow !== undefined) candidate.chatContextWindow = patch.chatContextWindow;
   if (patch.qwenReasoningEffort !== undefined) candidate.qwenReasoningEffort = patch.qwenReasoningEffort;
+  if (patch.deepseekReasoningEffort !== undefined) candidate.deepseekReasoningEffort = patch.deepseekReasoningEffort;
   if (patch.visionProvider !== undefined) candidate.visionProvider = patch.visionProvider;
   if (patch.visionApiKey !== undefined && patch.visionApiKey.trim()) candidate.visionApiKey = patch.visionApiKey.trim();
   if (patch.visionBaseUrl !== undefined && patch.visionBaseUrl.trim()) {
@@ -667,6 +689,7 @@ export function updateRuntimeSettings(input: unknown): RuntimeSettingsPublic {
     chatModel: candidate.chatModel,
     chatContextWindow: candidate.chatContextWindow,
     qwenReasoningEffort: candidate.qwenReasoningEffort,
+    deepseekReasoningEffort: candidate.deepseekReasoningEffort,
     visionProvider: candidate.visionProvider,
     visionApiKey: candidate.visionApiKey,
     visionBaseUrl: candidate.visionBaseUrl,

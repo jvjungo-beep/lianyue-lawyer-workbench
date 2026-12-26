@@ -234,11 +234,47 @@ test('buildLegalPatchYaml 为 Qwen 声明思考档位、真实上下文窗口及
   const deepseekYaml = buildLegalPatchYaml(caseId, {
     provider: 'deepseek-official',
     model: 'deepseek-flash',
-    maxTokens: 8192
+    maxTokens: 8192,
+    deepseekReasoningEffort: 'off'
   });
   assert.doesNotMatch(deepseekYaml, /llm-pi-ai/);
   assert.doesNotMatch(deepseekYaml, /reasoningEfforts|reasoning: (?:low|medium|high)/);
+  assert.match(deepseekYaml, /- id: llm-deepseek\n  config:\n    reasoningEffort: off/);
   assert.match(deepseekYaml, /litigation-legal-mcp/);
+
+  const deepseekMaxYaml = buildLegalPatchYaml(caseId, {
+    provider: 'deepseek-official',
+    model: 'deepseek-v4-pro',
+    maxTokens: 8192,
+    deepseekReasoningEffort: 'max'
+  });
+  assert.match(deepseekMaxYaml, /- id: llm-deepseek\n  config:\n    reasoningEffort: max/);
+
+  const deepseekReadOnlyYaml = buildLegalPatchYaml(caseId, {
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    maxTokens: 8192,
+    deepseekReasoningEffort: 'high'
+  }, true);
+  assert.match(deepseekReadOnlyYaml, /- id: llm-deepseek\n  config:\n    reasoningEffort: high/);
+
+  const deepseekProxyYaml = buildLegalPatchYaml(caseId, {
+    provider: 'litigation-local',
+    model: 'deepseek-v4-pro',
+    maxTokens: 8192,
+    localRoute: {
+      baseURL: 'https://deepseek-proxy.example/v1',
+      api: 'openai-completions',
+      input: ['text'],
+      apiKeyEnv: 'LITIGATION_LOCAL_MODEL_API_KEY',
+      contextWindow: 1000000,
+      maxTokens: 8192,
+      deepseekReasoning: 'high'
+    }
+  });
+  assert.match(deepseekProxyYaml, /reasoning: high/);
+  assert.match(deepseekProxyYaml, /thinkingFormat: deepseek/);
+  assert.match(deepseekProxyYaml, /reasoningEfforts:\n\s+off:\n\s+low: low\n\s+high: high\n\s+max: max/);
 });
 
 test('runAgentTurn rejects immediately when cloud models are disabled even on dsh+deepseek', async () => {

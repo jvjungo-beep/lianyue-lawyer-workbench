@@ -111,6 +111,9 @@ test('设置 PATCH 严格拒绝未知字段、错误类型和非法候选，内�
     { qwenReasoningEffort: 'none' },
     { qwenReasoningEffort: 'invalid' },
     { qwenReasoningEffort: 1 },
+    { deepseekReasoningEffort: 'medium' },
+    { deepseekReasoningEffort: 'invalid' },
+    { deepseekReasoningEffort: 1 },
     { allowCloudModels: 'false' }
   ]) {
     assert.throws(() => updateRuntimeSettings(patch));
@@ -118,6 +121,7 @@ test('设置 PATCH 严格拒绝未知字段、错误类型和非法候选，内�
     assert.equal(runtimeConfig.mineruTier, before.mineruTier);
     assert.equal(runtimeConfig.allowCloudModels, before.allowCloudModels);
     assert.equal(runtimeConfig.qwenReasoningEffort, before.qwenReasoningEffort);
+    assert.equal(runtimeConfig.deepseekReasoningEffort, before.deepseekReasoningEffort);
   }
 
   runtimeConfig.mineruTier = 'broken-existing-state' as typeof runtimeConfig.mineruTier;
@@ -127,14 +131,16 @@ test('设置 PATCH 严格拒绝未知字段、错误类型和非法候选，内�
 });
 
 test('设置候选成功落盘后原子替换，权限为 0600 且无临时残留', () => {
-  const result = updateRuntimeSettings({ chatModel: 'atomic-model', chatContextWindow: 131072, qwenReasoningEffort: 'high' });
+  const result = updateRuntimeSettings({ chatModel: 'atomic-model', chatContextWindow: 131072, qwenReasoningEffort: 'high', deepseekReasoningEffort: 'max' });
   assert.equal(result.chatModel, 'atomic-model');
   assert.equal(result.qwenReasoningEffort, 'high');
+  assert.equal(result.deepseekReasoningEffort, 'max');
   const file = path.join(runtimeConfig.caseStorageRoot, '.litigation-harness-settings.json');
   const saved = JSON.parse(fs.readFileSync(file, 'utf-8'));
   assert.equal(saved.chatModel, 'atomic-model');
   assert.equal(saved.chatContextWindow, 131072);
   assert.equal(saved.qwenReasoningEffort, 'high');
+  assert.equal(saved.deepseekReasoningEffort, 'max');
   assertPrivateFile(file, root);
   assert.equal(fs.readdirSync(root).some((name) => name.includes('.tmp')), false);
 });

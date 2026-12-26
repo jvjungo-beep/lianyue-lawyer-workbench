@@ -265,6 +265,8 @@ export interface ChatMessageRecord {
 
 export type ModelProviderKind = 'deepseek' | 'openai-compatible' | 'law-firm-intranet' | 'law-firm-extranet';
 export type QwenReasoningEffort = 'off' | 'low' | 'medium' | 'high';
+/** DeepSeek 官方模型思考档位：off 关闭思考，low/high/max 为思考强度。 */
+export type DeepSeekReasoningEffort = 'off' | 'low' | 'high' | 'max';
 
 export interface RuntimeSettingsPublic {
   // Legacy DeepSeek fields retained for existing clients.
@@ -278,6 +280,8 @@ export interface RuntimeSettingsPublic {
   chatContextWindow: number;
   /** 律所 Qwen 直连与 dsh 共用的思考档位。 */
   qwenReasoningEffort: QwenReasoningEffort;
+  /** DeepSeek 官方模型的思考档位（off/low/high/max），默认 off。 */
+  deepseekReasoningEffort: DeepSeekReasoningEffort;
   hasChatKey: boolean;
   visionProvider: ModelProviderKind;
   visionModel: string;

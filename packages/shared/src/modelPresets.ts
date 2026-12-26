@@ -1,6 +1,39 @@
-import type { ModelProviderKind, QwenReasoningEffort } from './types.js';
+import type { DeepSeekReasoningEffort, ModelProviderKind, QwenReasoningEffort } from './types.js';
 
 export const QWEN_REASONING_EFFORTS = ['off', 'low', 'medium', 'high'] as const satisfies readonly QwenReasoningEffort[];
+
+/** DeepSeek 官方 API 接受 none/low/high/max；off 在请求层映射为 reasoning_effort=none。 */
+export const DEEPSEEK_REASONING_EFFORTS = ['off', 'low', 'high', 'max'] as const satisfies readonly DeepSeekReasoningEffort[];
+export const DEEPSEEK_OFFICIAL_BASE_URL = 'https://api.deepseek.com';
+export const DEFAULT_DEEPSEEK_MODEL = 'deepseek-flash';
+export const DEFAULT_DEEPSEEK_CONTEXT_WINDOW = 1000000;
+export const DEFAULT_DEEPSEEK_REASONING_EFFORT: DeepSeekReasoningEffort = 'off';
+
+export interface DeepSeekModelPreset {
+  id: string;
+  label: string;
+  description: string;
+  contextWindowTokens: number;
+}
+
+export const DEEPSEEK_MODEL_PRESETS: readonly DeepSeekModelPreset[] = [
+  {
+    id: DEFAULT_DEEPSEEK_MODEL,
+    label: 'DeepSeek Flash（默认）',
+    description: '响应快，适合日常对话、归档与分类',
+    contextWindowTokens: DEFAULT_DEEPSEEK_CONTEXT_WINDOW
+  },
+  {
+    id: 'deepseek-v4-pro',
+    label: 'DeepSeek V4 Pro',
+    description: '旗舰模型，适合复杂案卷推理与文书撰写',
+    contextWindowTokens: DEFAULT_DEEPSEEK_CONTEXT_WINDOW
+  }
+] as const;
+
+export function getDeepSeekModelPreset(model: string): DeepSeekModelPreset | undefined {
+  return DEEPSEEK_MODEL_PRESETS.find((preset) => preset.id === model.trim());
+}
 
 export interface LawFirmModelPreset {
   provider: Extract<ModelProviderKind, 'law-firm-intranet' | 'law-firm-extranet'>;

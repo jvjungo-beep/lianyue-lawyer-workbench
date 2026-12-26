@@ -94,9 +94,56 @@ test('律所 HY4.1 flash 默认关闭思考（no_think），高档走 high；旧
   }
 });
 
-test('既有模型请求不追加律所专用参数', () => {
-  assert.deepEqual(getModelRequestDefaults(modelConfig('deepseek')), { model: 'deepseek-flash' });
+test('DeepSeek 请求按思考档位发送 reasoning_effort，其他兼容模型不追加律所专用参数', () => {
+  assert.deepEqual(getModelRequestDefaults(modelConfig('deepseek')), {
+    model: 'deepseek-flash',
+    reasoning_effort: 'none'
+  });
+  for (const [deepseekReasoningEffort, wire] of [
+    ['off', 'none'],
+    ['low', 'low'],
+    ['high', 'high'],
+    ['max', 'max']
+  ] as const) {
+    assert.deepEqual(
+      getModelRequestDefaults({ ...modelConfig('deepseek'), deepseekReasoningEffort }),
+      { model: 'deepseek-flash', reasoning_effort: wire }
+    );
+  }
   assert.deepEqual(getModelRequestDefaults(modelConfig('openai-compatible')), { model: 'deepseek-flash' });
+});
+
+test('DeepSeek 思考档位来自工作台设置，单次请求覆盖映射为关闭/低/高', () => {
+  const snapshot = { ...runtimeConfig };
+  try {
+    Object.assign(runtimeConfig, {
+      allowCloudModels: true,
+      chatProvider: 'deepseek',
+      chatBaseUrl: 'https://api.deepseek.com',
+      chatModel: 'deepseek-v4-pro',
+      chatApiKey: 'chat-only',
+      deepseekReasoningEffort: 'max'
+    });
+    assert.equal(resolveChatModel().deepseekReasoningEffort, 'max');
+    assert.deepEqual(getModelRequestDefaults(resolveChatModel()), {
+      model: 'deepseek-v4-pro',
+      reasoning_effort: 'max'
+    });
+    assert.equal(resolveChatModel('off').deepseekReasoningEffort, 'off');
+    assert.equal(resolveChatModel('low').deepseekReasoningEffort, 'low');
+    assert.equal(resolveChatModel('medium').deepseekReasoningEffort, 'high');
+    assert.equal(resolveChatModel('high').deepseekReasoningEffort, 'high');
+    assert.equal(resolveDshRoutePlan().deepseekReasoningEffort, 'max');
+    assert.equal(resolveDshRoutePlan('off').deepseekReasoningEffort, 'off');
+
+    runtimeConfig.chatBaseUrl = 'https://deepseek-proxy.example/v1';
+    const proxyPlan = resolveDshRoutePlan();
+    assert.equal(proxyPlan.provider, DSH_LOCAL_PROVIDER_ROUTE);
+    assert.equal(proxyPlan.localRoute?.deepseekReasoning, 'max');
+    assert.equal(proxyPlan.localRoute?.api, 'openai-completions');
+  } finally {
+    Object.assign(runtimeConfig, snapshot);
+  }
 });
 
 test('本地与 RFC1918 内网地址识别正确', () => {
@@ -166,7 +213,8 @@ test('本地与内网模型映射为 dsh 的 litigation-local 路由并声明真
     chatBaseUrl: runtimeConfig.chatBaseUrl,
     chatModel: runtimeConfig.chatModel,
     chatContextWindow: runtimeConfig.chatContextWindow,
-    qwenReasoningEffort: runtimeConfig.qwenReasoningEffort
+    qwenReasoningEffort: runtimeConfig.qwenReasoningEffort,
+    deepseekReasoningEffort: runtimeConfig.deepseekReasoningEffort
   };
   try {
     runtimeConfig.allowCloudModels = true;
@@ -175,10 +223,12 @@ test('本地与内网模型映射为 dsh 的 litigation-local 路由并声明真
     runtimeConfig.chatProvider = 'deepseek';
     runtimeConfig.chatBaseUrl = 'https://api.deepseek.com';
     runtimeConfig.chatModel = 'deepseek-flash';
+    runtimeConfig.deepseekReasoningEffort = 'off';
     assert.deepEqual(resolveDshRoutePlan(), {
       provider: 'deepseek-official',
       model: 'deepseek-flash',
-      maxTokens: 8192
+      maxTokens: 65536,
+      deepseekReasoningEffort: 'off'
     });
 
     runtimeConfig.chatProvider = 'law-firm-intranet';
@@ -250,6 +300,7 @@ test('本地与内网模型映射为 dsh 的 litigation-local 路由并声明真
     runtimeConfig.chatModel = snapshot.chatModel;
     runtimeConfig.chatContextWindow = snapshot.chatContextWindow;
     runtimeConfig.qwenReasoningEffort = snapshot.qwenReasoningEffort;
+    runtimeConfig.deepseekReasoningEffort = snapshot.deepseekReasoningEffort;
   }
 });
 
@@ -382,6 +433,7 @@ test('DeepSeek 仅精确官方白名单走内置适配器，自定义地址保�
       assert.equal(plan.provider, DSH_LOCAL_PROVIDER_ROUTE);
       assert.equal(plan.localRoute?.baseURL, custom);
       assert.equal(plan.localRoute?.contextWindow, 131072);
+      assert.equal(plan.localRoute?.deepseekReasoning, 'off');
     }
 
     runtimeConfig.allowCloudModels = false;
