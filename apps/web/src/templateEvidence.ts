@@ -18,6 +18,18 @@ export function roleBefore(line: string, offset: number) {
 export function canUseWholePartyLine(line: string) {
   return !!draftingWholePartyRole(line);
 }
+
+/** 按实际填入方式记忆。整段身份借用姓名栏的序号，不能作为单栏值复用。 */
+export function confirmedFieldKey(
+  fields: { row: number; reuseKey: string }[],
+  index: number,
+  parties: Record<number, string[]>,
+) {
+  const { row, reuseKey } = fields[index];
+  if (parties[row] || !reuseKey) return '';
+  return fields.filter((f) => f.reuseKey === reuseKey).length === 1 ? reuseKey : '';
+}
+
 export function rank(name: string, file: string) {
   const patterns = [
     /起诉状|受理通知|传票|身份证|营业执照/,

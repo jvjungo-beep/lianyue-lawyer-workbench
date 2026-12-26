@@ -8,6 +8,7 @@ import {
   isEvidencePanelDirty,
   rank,
   canUseWholePartyLine,
+  confirmedFieldKey,
   type Source,
   type Hit,
 } from '../../templateEvidence';
@@ -271,13 +272,12 @@ export function EvidencePanel({
     if (issue) return notify(issue + '原稿和勾选已保留。');
     for (const h of checked.filter((h) => h.index < fields.length)) {
       const s = sources[h.source];
-      const { reuseKey } = fields[h.index];
+      const reuseKey = confirmedFieldKey(fields, h.index, ps);
       if (
         scope &&
         s.docId &&
         memory.scope === scope &&
         reuseKey &&
-        fields.filter(f => f.reuseKey === reuseKey).length === 1 &&
         !memory.entries.some((e) => e.key === reuseKey && e.value === h.value && e.text === s.text)
       ) {
         memory.entries.push({

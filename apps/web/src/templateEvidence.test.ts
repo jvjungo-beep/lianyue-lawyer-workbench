@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { evidence, rank, grouped, roleAt, evidenceReviewReducer, type EvidenceReviewState } from './templateEvidence';
+import {
+  evidence, rank, grouped, roleAt, confirmedFieldKey, evidenceReviewReducer, type EvidenceReviewState,
+} from './templateEvidence';
+import { fieldsFor } from './templateCenter';
 const src = [{ name: '材料', text: '〔第 2 页〕 甲公司与乙公司，案号001，备选号002' }];
 test('reject invented quotes and ungrounded values, never copy guessed dates', () => {
   const rows = [
@@ -18,6 +21,13 @@ test('document specific ranking and strict roles', () => {
   assert.ok(rank('撤回起诉', '和解协议.pdf') > rank('撤回起诉', '其他.pdf'));
   assert.equal(roleAt('被申请人：【姓名】'), '被申请人');
   assert.equal(roleAt('申请人（签名或者盖章）'), '');
+});
+test('整段身份不按姓名记忆，逐栏确认的姓名和同次填入的独立字段可复用', () => {
+  const fields = fieldsFor(['原告：【姓名】，住所地：【住所地】', '案号：【案号】']);
+  const parties = { 0: ['甲，住所地：虚构甲路'] };
+  assert.equal(confirmedFieldKey(fields, 0, parties), '');
+  assert.equal(confirmedFieldKey(fields, 2, parties), '案号');
+  assert.equal(confirmedFieldKey(fields, 0, {}), '原告/姓名');
 });
 test('证据提取失败保留旧候选、勾选和理由，成功空结果可以明确清空', () => {
   const old: EvidenceReviewState = {
