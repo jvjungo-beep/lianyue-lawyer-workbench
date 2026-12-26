@@ -6,6 +6,10 @@
 
 ---
 
+## v0.169（2026-12-26）— 产品体验与可靠性改进 Spec v1.0 评审稿
+
+[改进规范](docs/WORKBENCH_USABILITY_IMPROVEMENT_SPEC.md)将复评结果拆为三批 21 项，覆盖外发、案卷、排期、日志防重、备份与回退、专业办理及首次使用。[配套验收表](docs/WORKBENCH_USABILITY_ACCEPTANCE.md)列出 63 个专项用例、4 个贯穿场景和 7 个用户观察任务。仅文档，功能及验收均待实施。见[交接](docs/handover/HANDOVER_v0.169.md)。
+
 ## v0.168（2026-12-26）— 模块 7 完整诉请总述、第二轮虚拟填表与开发计划复核
 
 两笔放款、部分还本和连带责任保证，核对诉请与事实。仅文档与测试样张。见[第二轮记录](docs/acceptance/2026-12-26/module7-element-complaint-virtual-test/ROUND2.md)、[并行计划](docs/architecture/MODULE7_PLAN_REVIEW_2026-12-26.md)和[交接](docs/handover/HANDOVER_v0.168.md)。
