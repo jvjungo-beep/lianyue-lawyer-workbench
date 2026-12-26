@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   assertCollabTextLength,
   COLLAB_MAX_LOG_CODEPOINTS,
+  digestCollabContent,
   localDateString,
   UNENGAGED_CASE_NAME
 } from '@litigation/shared';
@@ -13,6 +14,8 @@ import type {
   CaseProfile,
   ConvertDeadlineToLogInput,
   ConvertDeadlineToLogResult,
+  ConvertDeadlineToLogStep,
+  ConvertDeadlineToLogSteps,
   DailyCaseLogBatch,
   DailyCaseLogItem,
   DeadlineRecord
@@ -232,10 +235,17 @@ export function listCaseLogs(caseId?: string, date?: string): CaseLogEntry[] {
 export function addCaseLogInTx(
   db: DatabaseSync,
   caseId: string,
-  input: { date: string; content: string; operationId: string; authorId?: string | null; sourceDeadlineId?: string | null }
+  input: {
+    date: string;
+    content: string;
+    operationId: string;
+    authorId?: string | null;
+    sourceDeadlineId?: string | null;
+    toLogIntent?: 'default' | 'new' | null;
+  }
 ): CaseLogEntry {
   if (!input || typeof input !== 'object') throw new CaseLogError('请提供日志内容');
-  const { date, content, operationId, authorId, sourceDeadlineId } = input;
+  const { date, content, operationId, authorId, sourceDeadlineId, toLogIntent } = input;
   ensureCollabLocalSchema(db);
   requireId(caseId);
   requireId(operationId);
@@ -253,9 +263,9 @@ export function addCaseLogInTx(
   const target = requireRegisteredCase(db, caseId);
   const id = randomUUID();
   const createdAt = new Date().toISOString();
-  db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, operation_id, source_deadline_id, author_id, author_name, created_at)
-    VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?)`)
-    .run(id, caseId, target.caseName, date, content, operationId, sourceDeadlineId ?? null, author?.id ?? null, author?.name ?? null, createdAt);
+  db.prepare(`INSERT INTO case_logs (id, case_id, case_name, log_date, content, source, operation_id, source_deadline_id, author_id, author_name, to_log_intent, created_at)
+    VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?, ?)`)
+    .run(id, caseId, target.caseName, date, content, operationId, sourceDeadlineId ?? null, author?.id ?? null, author?.name ?? null, toLogIntent ?? null, createdAt);
   recordNewLocalLogInTx(db, id, author?.id || 'local:default', operationId);
   queueChange(db, id, 'create');
   return {
@@ -394,6 +404,80 @@ export function formatDeadlineAsLogContent(deadline: Pick<DeadlineRecord, 'title
   return parts.join('；');
 }
 
+interface LocalToLogJournalRow {
+  request_json: string;
+  request_fingerprint: string;
+}
+
+interface LocalStepRow {
+  state: string;
+  receipt_json: string | null;
+  error: string | null;
+}
+
+function readLocalStep(db: DatabaseSync, batchId: string, step: 'log' | 'deadline'): LocalStepRow | undefined {
+  return db.prepare('SELECT state,receipt_json,error FROM collab_cross_system_receipts WHERE batch_operation_id=? AND step_key=?')
+    .get(batchId, step) as LocalStepRow | undefined;
+}
+
+function writeLocalStep(
+  db: DatabaseSync,
+  batchId: string,
+  step: 'log' | 'deadline',
+  operationId: string,
+  state: ConvertDeadlineToLogStep['state'],
+  request: unknown,
+  receipt?: unknown,
+  error?: string
+): void {
+  db.prepare(`INSERT INTO collab_cross_system_receipts
+    (batch_operation_id,step_key,operation_id,state,request_json,receipt_json,error,updated_at)
+    VALUES (?,?,?,?,?,?,?,?)
+    ON CONFLICT(batch_operation_id,step_key) DO UPDATE SET state=excluded.state,
+      receipt_json=excluded.receipt_json,error=excluded.error,updated_at=excluded.updated_at`)
+    .run(batchId, step, operationId, state, JSON.stringify(request),
+      receipt === undefined ? null : JSON.stringify(receipt), error || null, new Date().toISOString());
+}
+
+/** 查找同主体、同来源、同待办的默认转换日志（历史 to_log_intent 为空视为默认）。 */
+function findExistingDefaultConversion(
+  db: DatabaseSync,
+  caseId: string,
+  deadlineId: string,
+  authorId: string | null
+): LogRow | undefined {
+  const sql = `SELECT * FROM case_logs
+    WHERE case_id=? AND source_deadline_id=?
+      AND (to_log_intent IS NULL OR to_log_intent='default')
+      AND ${authorId ? 'author_id=?' : 'author_id IS NULL'}
+    ORDER BY created_at ASC LIMIT 1`;
+  return (authorId
+    ? db.prepare(sql).get(caseId, deadlineId, authorId)
+    : db.prepare(sql).get(caseId, deadlineId)) as LogRow | undefined;
+}
+
+function findExistingJournal(db: DatabaseSync, batchId: string): LocalToLogJournalRow | undefined {
+  return db.prepare('SELECT request_json,request_fingerprint FROM collab_cross_system_operations WHERE batch_operation_id=?')
+    .get(batchId) as LocalToLogJournalRow | undefined;
+}
+
+function buildSteps(
+  batchId: string,
+  logStep: ConvertDeadlineToLogStep,
+  deadlineStep: ConvertDeadlineToLogStep
+): ConvertDeadlineToLogSteps {
+  return {
+    log: { ...logStep, operationId: logStep.operationId || `${batchId}:log` },
+    deadline: { ...deadlineStep, operationId: deadlineStep.operationId || `${batchId}:deadline` }
+  };
+}
+
+/**
+ * 待办转日志（本机或跨系统）：
+ * - 一次意图一个操作号：原号回放先查已有回执，再判断当前待办版本，避免把自己的成功误判为冲突；
+ * - 默认转换按 主体 + 来源 + 待办 协调并发，同作者同待办只记一次；明确「另记一条」才新增；
+ * - 本机日志与办结同事务提交，任一步失败整体回滚；共享总控绝不写入，只提示人工核对。
+ */
 export function convertDeadlineToLogInTx(
   db: DatabaseSync,
   caseId: string,
@@ -404,39 +488,168 @@ export function convertDeadlineToLogInTx(
   requireId(caseId);
   requireId(deadlineId);
   requireRegisteredCase(db, caseId);
+  ensureCollabLocalSchema(db);
 
   const target = sharedDeadline ?? getDeadline(deadlineId);
   if (!target) throw new CaseLogError('待办事项不存在或已删除', 404);
   if (target.caseId !== caseId) {
     throw new CaseLogError('禁止跨案操作其他案件的待办事项', 403, 'CASE_SCOPE_VIOLATION');
   }
+  const operationId = input.operationId?.trim();
+  if (!operationId) {
+    throw new CaseLogError('转日志必须先登记操作号（一次意图一个操作号）', 400, 'TO_LOG_OPERATION_REQUIRED');
+  }
+  const intent = input.intent === 'new' ? 'new' : 'default';
 
   const date = input.date || localDateString();
   const content = (input.content ?? formatDeadlineAsLogContent(target)).trim();
-  const operationId = input.operationId || `deadline-to-log:${deadlineId}:${randomUUID()}`;
+  const completeRequested = input.completeDeadline !== false;
+  const author = resolveAuthor(db, input.authorId ?? null);
+  const authorId = author?.id ?? null;
+  const expectedUpdatedAt = input.expectedUpdatedAt?.trim();
+  if (!expectedUpdatedAt) {
+    throw new CaseLogError('转日志必须携带所见待办版本（expectedUpdatedAt）', 409, 'TO_LOG_VERSION_REQUIRED');
+  }
 
-  const log = addCaseLogInTx(db, caseId, {
+  const requestSnapshot = {
+    caseId,
+    deadlineId,
     date,
     content,
-    operationId,
-    authorId: input.authorId ?? null,
-    sourceDeadlineId: deadlineId
-  });
+    authorId,
+    completeDeadline: completeRequested,
+    expectedUpdatedAt,
+    intent,
+    shared: Boolean(sharedDeadline)
+  };
+  const fingerprint = digestCollabContent(requestSnapshot);
 
-  let updatedDeadline = target;
-  let completed = false;
-  if (!sharedDeadline && input.completeDeadline !== false && target.status === 'pending') {
-    const expected = input.expectedUpdatedAt || target.updatedAt;
-    try {
-      updatedDeadline = setDeadlineStatusInTx(deadlineId, 'done', target.result, expected);
-      completed = true;
-    } catch (error) {
-      const typed = error as Error & { statusCode?: number };
-      throw new CaseLogError(typed.message || String(error), (typed.statusCode as 400 | 404 | 409) || 409);
+  // 原号回放：同一操作号只认同一请求，已有回执直接返回，不再重做。
+  const priorJournal = findExistingJournal(db, operationId);
+  if (priorJournal) {
+    if (priorJournal.request_fingerprint !== fingerprint) {
+      throw new CaseLogError('该操作号已用于另一次转日志请求', 409, 'TO_LOG_OPERATION_CONFLICT');
+    }
+    const logStep = readLocalStep(db, operationId, 'log');
+    const deadlineStep = readLocalStep(db, operationId, 'deadline');
+    if (logStep?.state === 'committed' && logStep.receipt_json) {
+      const log = JSON.parse(logStep.receipt_json) as CaseLogEntry;
+      const deadline = deadlineStep?.receipt_json
+        ? JSON.parse(deadlineStep.receipt_json) as DeadlineRecord
+        : target;
+      const completed = Boolean(deadlineStep?.receipt_json && deadline.status === 'done');
+      const warning = deadlineStep?.error || undefined;
+      return {
+        log,
+        deadline,
+        completed,
+        ...(warning ? { completionWarning: warning } : {}),
+        operationId,
+        state: warning && !completed ? 'partial' : 'committed',
+        steps: buildSteps(
+          operationId,
+          { operationId: `${operationId}:log`, state: 'committed', referenceId: log.id },
+          {
+            operationId: `${operationId}:deadline`,
+            state: (deadlineStep?.state as ConvertDeadlineToLogStep['state']) || 'skipped',
+            referenceId: deadline.id,
+            ...(warning ? { message: warning } : {})
+          }
+        )
+      };
     }
   }
 
-  return { log, deadline: updatedDeadline, completed };
+  // 默认转换协调：同作者同来源同待办已在默认转换中记过，则复用原日志；
+  // 只有明确「另记一条」（intent=new）才允许新增独立日志。
+  let log = intent === 'default'
+    ? (() => {
+        const existing = findExistingDefaultConversion(db, caseId, deadlineId, authorId);
+        if (!existing) return undefined;
+        if (existing.log_date !== date || existing.content !== content) {
+          throw new CaseLogError('该待办已有一条默认转换日志（内容或日期不同），如确需另记请选择「另记一条」', 409, 'TO_LOG_DEFAULT_EXISTS');
+        }
+        return toLog(existing);
+      })()
+    : undefined;
+
+  if (!log) {
+    log = addCaseLogInTx(db, caseId, {
+      date,
+      content,
+      operationId,
+      authorId,
+      sourceDeadlineId: deadlineId,
+      toLogIntent: intent
+    });
+  }
+
+  // 日志回执先写，随后执行选定步骤：办结或跳过/人工核对。
+  let updatedDeadline = target;
+  let completed = false;
+  let deadlineState: ConvertDeadlineToLogStep['state'] = 'skipped';
+  let deadlineMessage: string | undefined;
+
+  if (!completeRequested) {
+    deadlineState = 'skipped';
+    deadlineMessage = '按请求仅记日志，未变更原待办';
+  } else if (sharedDeadline) {
+    deadlineState = 'manual';
+    deadlineMessage = '日志已保存；共享总控缺少同写条件校验、幂等回执和权威回查，原待办请人工核对，未发出覆盖写请求';
+  } else if (target.status === 'pending') {
+    try {
+      updatedDeadline = setDeadlineStatusInTx(deadlineId, 'done', target.result, expectedUpdatedAt);
+      completed = true;
+      deadlineState = 'committed';
+    } catch (error) {
+      const typed = error as Error & { statusCode?: number };
+      // 本机同库：任一步失败整体回滚（抛出后事务 ROLLBACK，日志不会留下）。
+      throw new CaseLogError(typed.message || String(error), (typed.statusCode as 400 | 404 | 409) || 409);
+    }
+  } else if (target.status === 'done') {
+    completed = true;
+    deadlineState = 'committed';
+  } else {
+    deadlineState = 'skipped';
+    deadlineMessage = '原待办已取消，未变更其状态';
+  }
+
+  const now = new Date().toISOString();
+  const logStepReceipt: ConvertDeadlineToLogStep = { operationId: `${operationId}:log`, state: 'committed', referenceId: log.id };
+  const deadlineStepReceipt: ConvertDeadlineToLogStep = {
+    operationId: `${operationId}:deadline`,
+    state: deadlineState,
+    referenceId: updatedDeadline.id,
+    ...(deadlineMessage ? { message: deadlineMessage } : {})
+  };
+  if (!priorJournal) {
+    db.prepare(`INSERT INTO collab_cross_system_operations
+      (batch_operation_id,owner_key,request_json,request_fingerprint,state,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?)`)
+      .run(operationId, authorId ? `lawyer:${authorId}` : 'local:anonymous', JSON.stringify(requestSnapshot),
+        fingerprint, deadlineState === 'manual' ? 'partial' : 'committed', now, now);
+  }
+  writeLocalStep(db, operationId, 'log', `${operationId}:log`, 'committed', requestSnapshot, log);
+  writeLocalStep(
+    db,
+    operationId,
+    'deadline',
+    `${operationId}:deadline`,
+    deadlineState,
+    { deadlineId, expectedUpdatedAt, complete: completeRequested },
+    deadlineState === 'committed' ? updatedDeadline : null,
+    deadlineMessage
+  );
+
+  return {
+    log,
+    deadline: updatedDeadline,
+    completed,
+    ...(deadlineMessage && deadlineState !== 'skipped' ? { completionWarning: deadlineMessage } : {}),
+    operationId,
+    state: deadlineState === 'manual' ? 'partial' : 'committed',
+    steps: buildSteps(operationId, logStepReceipt, deadlineStepReceipt)
+  };
 }
 
 export function convertDeadlineToLog(

@@ -299,7 +299,8 @@ export function getDb(): DatabaseSync {
     ['daily_case_log_batches', 'author_id'],
     ['daily_case_log_batches', 'author_name'],
     ['case_logs', 'author_id'],
-    ['case_logs', 'author_name']
+    ['case_logs', 'author_name'],
+    ['case_logs', 'to_log_intent']
   ] as const) {
     const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
     if (!columns.some((item) => item.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
@@ -325,6 +326,7 @@ export function getDb(): DatabaseSync {
           daily_item_id TEXT UNIQUE REFERENCES daily_case_log_items(id),
           author_id TEXT,
           author_name TEXT,
+          to_log_intent TEXT,
           created_at TEXT NOT NULL,
           CHECK ((source = 'manual' AND operation_id IS NOT NULL AND daily_item_id IS NULL)
               OR (source = 'daily' AND operation_id IS NULL AND daily_item_id IS NOT NULL))
@@ -340,6 +342,13 @@ export function getDb(): DatabaseSync {
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
+    }
+  }
+
+  {
+    const columns = db.prepare('PRAGMA table_info(case_logs)').all() as Array<{ name: string }>;
+    if (!columns.some((item) => item.name === 'to_log_intent')) {
+      db.exec('ALTER TABLE case_logs ADD COLUMN to_log_intent TEXT');
     }
   }
 

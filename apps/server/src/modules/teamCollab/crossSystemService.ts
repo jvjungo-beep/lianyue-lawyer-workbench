@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ConvertDeadlineToLogInput, ConvertDeadlineToLogResult, DeadlineRecord } from '@litigation/shared';
 import { digestCollabContent, localDateString } from '@litigation/shared';
 import { getDb } from '../../db.js';
-import { formatDeadlineAsLogContent } from '../../caseLogService.js';
+import { CaseLogError, formatDeadlineAsLogContent } from '../../caseLogService.js';
 import { getDeadline, setDeadlineStatusInTx, triggerLedgerRefresh } from '../../workflowService.js';
 import { ensureCollabLocalSchema, writeCollabLocalTransaction } from './localStore.js';
 import { createRemoteCaseLog } from './remoteTeamLogService.js';
@@ -17,6 +17,7 @@ interface JournalRequest {
   expectedUpdatedAt: string;
   logId: string;
   shared: boolean;
+  intent?: 'default' | 'new';
   deadlineSnapshot: DeadlineRecord;
 }
 
@@ -52,27 +53,35 @@ function prepareJournal(
 ): { batchId: string; request: JournalRequest } {
   const db = getDb();
   ensureCollabLocalSchema(db);
-  const batchId = input.operationId || randomUUID();
+  const batchId = input.operationId?.trim();
+  if (!batchId) throw new CaseLogError('转日志必须先登记操作号（一次意图一个操作号）', 400, 'TO_LOG_OPERATION_REQUIRED');
   const prior = db.prepare('SELECT * FROM collab_cross_system_operations WHERE batch_operation_id=?')
     .get(batchId) as { request_json: string; request_fingerprint: string } | undefined;
   const priorRequest = prior ? JSON.parse(prior.request_json) as JournalRequest : undefined;
   const target = sharedDeadline || getDeadline(deadlineId) || priorRequest?.deadlineSnapshot;
-  if (!target || target.caseId !== caseId) throw new Error('待办不存在或不属于当前案件');
+  if (!target || target.caseId !== caseId) throw new CaseLogError('待办不存在或不属于当前案件', 404);
+  const expectedUpdatedAt = input.expectedUpdatedAt?.trim() || priorRequest?.expectedUpdatedAt;
+  if (!expectedUpdatedAt) {
+    throw new CaseLogError('转日志必须携带所见待办版本（expectedUpdatedAt）', 409, 'TO_LOG_VERSION_REQUIRED');
+  }
   const fingerprintInput = {
     caseId, deadlineId,
     date: input.date || priorRequest?.date || localDateString(),
     content: input.content !== undefined ? input.content : priorRequest?.content ?? formatDeadlineAsLogContent(target),
     authorId: input.authorId ?? priorRequest?.authorId ?? null,
     completeDeadline: input.completeDeadline !== undefined ? input.completeDeadline : priorRequest?.completeDeadline ?? true,
-    expectedUpdatedAt: input.expectedUpdatedAt || priorRequest?.expectedUpdatedAt || target.updatedAt,
-    shared: priorRequest?.shared ?? Boolean(sharedDeadline)
+    expectedUpdatedAt,
+    shared: priorRequest?.shared ?? Boolean(sharedDeadline),
+    intent: input.intent === 'new' ? 'new' : priorRequest?.intent || 'default'
   };
   const fingerprint = digestCollabContent(fingerprintInput);
   return writeCollabLocalTransaction(db, () => {
     const existing = db.prepare('SELECT * FROM collab_cross_system_operations WHERE batch_operation_id=?')
       .get(batchId) as { request_json: string; request_fingerprint: string } | undefined;
     if (existing) {
-      if (existing.request_fingerprint !== fingerprint) throw new Error('同一批次操作号已用于不同请求');
+      if (existing.request_fingerprint !== fingerprint) {
+        throw new CaseLogError('同一批次操作号已用于不同请求', 409, 'TO_LOG_OPERATION_CONFLICT');
+      }
       return { batchId, request: JSON.parse(existing.request_json) as JournalRequest };
     }
     const request: JournalRequest = {
@@ -84,7 +93,8 @@ function prepareJournal(
     db.prepare(`INSERT INTO collab_cross_system_operations
       (batch_operation_id,owner_key,request_json,request_fingerprint,state,created_at,updated_at)
       VALUES (?,?,?,?, 'pending',?,?)`)
-      .run(batchId, 'local-cross-system', JSON.stringify(request), fingerprint, now, now);
+      .run(batchId, fingerprintInput.authorId ? `lawyer:${fingerprintInput.authorId}` : 'local-cross-system',
+        JSON.stringify(request), fingerprint, now, now);
     saveStep(batchId, 'log', `${batchId}:log`, 'pending', {
       logId: request.logId, date: request.date, content: request.content
     });
@@ -95,19 +105,101 @@ function prepareJournal(
   });
 }
 
+/** 查找同主体、同来源、同待办的默认转换记录（仅 intent=default）。 */
+function findDefaultJournal(
+  caseId: string,
+  deadlineId: string,
+  input: ConvertDeadlineToLogInput,
+  targetContent: string,
+  targetDate: string,
+  authorId: string | null
+): { batchId: string; request: JournalRequest; deadlineStep: { state: string } | undefined } | null {
+  const db = getDb();
+  const rows = db.prepare(`SELECT batch_operation_id, request_json FROM collab_cross_system_operations
+    WHERE request_json LIKE ? ORDER BY created_at ASC LIMIT 50`)
+    .all(`%${deadlineId}%`) as Array<{ batch_operation_id: string; request_json: string }>;
+  for (const row of rows) {
+    let request: JournalRequest & { intent?: string };
+    try {
+      request = JSON.parse(row.request_json) as JournalRequest & { intent?: string };
+    } catch {
+      continue;
+    }
+    if (request.caseId !== caseId || request.deadlineId !== deadlineId) continue;
+    if ((request.intent || 'default') !== 'default') continue;
+    if ((request.authorId ?? null) !== authorId) continue;
+    if (request.date !== targetDate || request.content !== targetContent) continue;
+    return {
+      batchId: row.batch_operation_id,
+      request,
+      deadlineStep: existingStep(row.batch_operation_id, 'deadline')
+    };
+  }
+  return null;
+}
+
 export async function convertDeadlineToRemoteLog(
   caseId: string,
   deadlineId: string,
   input: ConvertDeadlineToLogInput,
   sharedDeadline?: DeadlineRecord
 ): Promise<ConvertDeadlineToLogResult & { batchOperationId: string }> {
-  const { batchId, request } = prepareJournal(caseId, deadlineId, input, sharedDeadline);
+  const target = sharedDeadline || getDeadline(deadlineId);
+  if (!target) throw new CaseLogError('待办不存在或不属于当前案件', 404);
+  if (target.caseId !== caseId) throw new CaseLogError('禁止跨案操作其他案件的待办事项', 403, 'CASE_SCOPE_VIOLATION');
+  const operationId = input.operationId?.trim();
+  if (!operationId) throw new CaseLogError('转日志必须先登记操作号（一次意图一个操作号）', 400, 'TO_LOG_OPERATION_REQUIRED');
+  if (!input.expectedUpdatedAt?.trim()) {
+    throw new CaseLogError('转日志必须携带所见待办版本（expectedUpdatedAt）', 409, 'TO_LOG_VERSION_REQUIRED');
+  }
+  const intent = input.intent === 'new' ? 'new' : 'default';
+  const targetDate = input.date || localDateString();
+  const targetContent = (input.content ?? formatDeadlineAsLogContent(target)).trim();
+  const authorId = input.authorId ?? null;
+  const priorSame = existingStep(operationId, 'log')
+    ? getDb().prepare('SELECT request_json FROM collab_cross_system_operations WHERE batch_operation_id=?')
+        .get(operationId) as { request_json: string } | undefined
+    : undefined;
+  let reuseLogId: string | undefined;
+
+  // 默认转换协调：同主体、同来源、同待办已有默认记录时复用，不重复写中央日志。
+  // 仅当此前办结步骤冲突且本次明确携带了新的所见版本，才允许只补办结步骤。
+  if (intent === 'default') {
+    const existingDefault = findDefaultJournal(caseId, deadlineId, input, targetContent, targetDate, authorId);
+    if (existingDefault && existingDefault.batchId !== operationId) {
+      const conflictRetry = existingDefault.deadlineStep?.state === 'conflict'
+        && input.expectedUpdatedAt.trim() !== existingDefault.request.expectedUpdatedAt
+        && input.completeDeadline !== false;
+      if (!conflictRetry) {
+        // 同一次默认转换：复用原操作，返回其已有回执。
+        const reused = await executeRemoteJournal(existingDefault.batchId, existingDefault.request);
+        return reused;
+      }
+      reuseLogId = existingDefault.request.logId;
+    }
+  }
+
+  const { batchId, request } = prepareJournal(caseId, deadlineId, { ...input, intent }, sharedDeadline);
+  const priorRequest = priorSame ? JSON.parse(priorSame.request_json) as JournalRequest : undefined;
+  return executeRemoteJournal(batchId, request, { reuseLogId: reuseLogId || priorRequest?.logId });
+}
+
+async function executeRemoteJournal(
+  batchId: string,
+  request: JournalRequest,
+  options: { reuseLogId?: string } = {}
+): Promise<ConvertDeadlineToLogResult & { batchOperationId: string }> {
+  const deadlineId = request.deadlineId;
   let logStep = existingStep(batchId, 'log');
   let log: ConvertDeadlineToLogResult['log'];
   if (logStep?.state === 'committed' && logStep.receipt_json) {
     log = JSON.parse(logStep.receipt_json);
   } else {
-    log = await createRemoteCaseLog(caseId, {
+    // 复用默认记录已有的中央日志（例如只补办结步骤时），不重复创建。
+    const reusedStep = options.reuseLogId
+      ? findCommittedLogByLogId(options.reuseLogId)
+      : undefined;
+    log = reusedStep || await createRemoteCaseLog(request.caseId, {
       logId: request.logId,
       date: request.date,
       content: request.content,
@@ -121,19 +213,33 @@ export async function convertDeadlineToRemoteLog(
     logStep = existingStep(batchId, 'log');
   }
 
-  let deadline = sharedDeadline || getDeadline(deadlineId) || request.deadlineSnapshot;
+  let deadline = request.deadlineSnapshot;
+  try {
+    deadline = getDeadline(deadlineId) || request.deadlineSnapshot;
+  } catch {
+    deadline = request.deadlineSnapshot;
+  }
   let completed = false;
   let warning: string | undefined;
+  let deadlineState: 'committed' | 'skipped' | 'manual' | 'conflict' = 'skipped';
   const deadlineStep = existingStep(batchId, 'deadline');
   if (!request.completeDeadline) {
     warning = '日志已同步；按请求保留原待办';
+    deadlineState = 'skipped';
     writeCollabLocalTransaction(getDb(), () => saveStep(batchId, 'deadline', `${batchId}:deadline`, 'skipped', request, null));
   } else if (request.shared) {
     warning = '日志已同步；共享总控缺少条件写、幂等回执和权威回查，原待办请人工核对，未发出写请求';
+    deadlineState = 'manual';
     writeCollabLocalTransaction(getDb(), () => saveStep(batchId, 'deadline', `${batchId}:deadline`, 'manual', request, null, warning));
   } else if (deadlineStep?.state === 'committed' && deadlineStep.receipt_json) {
     deadline = JSON.parse(deadlineStep.receipt_json);
     completed = deadline.status === 'done';
+    deadlineState = 'committed';
+  } else if (deadline.status !== 'pending') {
+    // 已办结/已取消：不覆盖状态；已办结视为完成，取消则明确提示。
+    completed = deadline.status === 'done';
+    deadlineState = completed ? 'committed' : 'skipped';
+    if (!completed) warning = '日志已同步；原待办已取消，未变更其状态';
   } else {
     const db = getDb();
     db.exec('BEGIN IMMEDIATE');
@@ -142,17 +248,47 @@ export async function convertDeadlineToRemoteLog(
       saveStep(batchId, 'deadline', `${batchId}:deadline`, 'committed', request, deadline);
       db.exec('COMMIT');
       completed = deadline.status === 'done';
+      deadlineState = 'committed';
       triggerLedgerRefresh();
     } catch (error) {
       db.exec('ROLLBACK');
       warning = `日志已同步，原待办未办结：${error instanceof Error ? error.message : String(error)}`;
+      deadlineState = 'conflict';
       writeCollabLocalTransaction(getDb(), () => saveStep(batchId, 'deadline', `${batchId}:deadline`, 'conflict', request, null, warning));
     }
   }
   getDb().prepare('UPDATE collab_cross_system_operations SET state=?,updated_at=? WHERE batch_operation_id=?')
-    .run(completed || !request.completeDeadline || request.shared ? 'committed' : 'partial', new Date().toISOString(), batchId);
+    .run(deadlineState === 'manual' || deadlineState === 'conflict' ? 'partial' : 'committed', new Date().toISOString(), batchId);
+  const deadlineStepResolved: ConvertDeadlineToLogResult['steps'] = {
+    log: { operationId: `${batchId}:log`, state: 'committed', referenceId: log.id },
+    deadline: {
+      operationId: `${batchId}:deadline`,
+      state: deadlineState,
+      referenceId: deadline.id,
+      ...(warning ? { message: warning } : {})
+    }
+  };
   return {
     log, deadline, completed, batchOperationId: batchId,
+    operationId: batchId,
+    state: deadlineState === 'manual' || deadlineState === 'conflict' ? 'partial' : 'committed',
+    steps: deadlineStepResolved,
     ...(warning ? { completionWarning: warning } : {})
   };
+}
+
+/** 在本地跨系统回执里按 logId 找到已提交的中央日志，供只补办结步骤时复用。 */
+function findCommittedLogByLogId(logId: string): ConvertDeadlineToLogResult['log'] | undefined {
+  const rows = getDb().prepare(`SELECT receipt_json FROM collab_cross_system_receipts
+    WHERE step_key='log' AND state='committed' AND receipt_json IS NOT NULL ORDER BY updated_at DESC LIMIT 100`)
+    .all() as Array<{ receipt_json: string }>;
+  for (const row of rows) {
+    try {
+      const log = JSON.parse(row.receipt_json) as ConvertDeadlineToLogResult['log'];
+      if (log && log.id === logId) return log;
+    } catch {
+      // ignore malformed legacy row
+    }
+  }
+  return undefined;
 }

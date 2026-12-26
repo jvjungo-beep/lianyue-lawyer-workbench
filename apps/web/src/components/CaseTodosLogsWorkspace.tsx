@@ -23,6 +23,7 @@ import { useWorkAuthor } from '../workAuthor';
 import { AiThinkingIndicator } from './AiThinkingIndicator';
 import { CaseLogPanel } from './CaseLogPanel';
 import { DeadlinesPanel } from './DeadlinesPanel';
+import { ToLogConfirmDialog } from './ToLogConfirmDialog';
 
 const AUTO_COMPLETE_STORAGE_KEY = 'litigation.todos-logs.auto-complete-on-drop.v1';
 
@@ -79,6 +80,7 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
   const [localRefreshKey, setLocalRefreshKey] = useState(0);
   const [loadedLogs, setLoadedLogs] = useState<CaseLogEntry[]>([]);
   const [autoCompleteOnDrop, setAutoCompleteOnDrop] = useState<boolean>(readAutoCompletePref);
+  const [toLogTarget, setToLogTarget] = useState<DeadlineRecord | null>(null);
 
   // Top-level AI supervisor dialog state (strictly isolated to channel = 'todos_logs')
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
@@ -167,27 +169,21 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
     return set;
   }, [loadedLogs]);
 
-  const convertDeadline = useCallback(async (deadlineId: string, deadlineTitle?: string) => {
-    try {
-      const res = await api.convertDeadlineToLog(caseId, deadlineId, {
-        authorId: author?.id ?? null,
-        completeDeadline: autoCompleteOnDrop
-      });
-      if (activeCaseRef.current !== caseId) return;
-      triggerBothRefresh();
-      onNotify(
-        res.completed
-          ? `已将「${deadlineTitle || res.deadline.title}」转为办案日志并自动办结`
-          : `已将「${deadlineTitle || res.deadline.title}」记入办案日志`
-      );
-    } catch (err) {
-      onNotify(`转日志失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  }, [caseId, author?.id, autoCompleteOnDrop, triggerBothRefresh, onNotify]);
+  // 首次点击/拖放只打开确认：明确日期、内容、署名、来源与是否同时办结。
+  const handleConvertButton = useCallback((deadline: DeadlineRecord) => {
+    setToLogTarget(deadline);
+  }, []);
 
-  const handleConvertButton = useCallback(async (deadline: DeadlineRecord) => {
-    await convertDeadline(deadline.id, deadline.title);
-  }, [convertDeadline]);
+  const handleDropDeadline = useCallback(async (deadlineId: string) => {
+    try {
+      const snapshot = await api.getTodosLogsSnapshot(caseId);
+      const target = snapshot.deadlines.find((item) => item.id === deadlineId);
+      if (target) setToLogTarget(target);
+      else onNotify('未找到该待办，请刷新后重试');
+    } catch (err) {
+      onNotify(`读取待办失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [caseId, onNotify]);
 
   const handleSend = async (customText?: string) => {
     const text = (customText ?? input).trim();
@@ -609,7 +605,7 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
           refreshKey={combinedRefreshKey}
           onDocumentsChanged={onDocumentsChanged}
           onPreviewDocument={onPreviewDocument}
-          onDropDeadlineId={(deadlineId) => convertDeadline(deadlineId)}
+          onDropDeadlineId={(deadlineId) => handleDropDeadline(deadlineId)}
           autoCompleteOnDrop={autoCompleteOnDrop}
           onToggleAutoCompleteOnDrop={toggleAutoCompleteOnDrop}
           onLogsLoaded={setLoadedLogs}
@@ -617,6 +613,20 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
           onNotify={onNotify}
         />
       </div>
+      {toLogTarget && (
+        <ToLogConfirmDialog
+          caseId={caseId}
+          caseName={caseName}
+          deadline={toLogTarget}
+          author={author}
+          converted={convertedDeadlineIds.has(toLogTarget.id)}
+          existingLogs={loadedLogs.filter((log) => log.sourceDeadlineId === toLogTarget.id)}
+          onClose={() => setToLogTarget(null)}
+          onCompleted={() => triggerBothRefresh()}
+          onNotify={onNotify}
+        />
+      )}
+
     </div>
   );
 };

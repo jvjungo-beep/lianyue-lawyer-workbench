@@ -1,0 +1,307 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { CaseLogEntry, ConvertDeadlineToLogResult, DeadlineRecord } from '@litigation/shared';
+import { api } from '../api';
+import { toScheduleIsoDate } from '../scheduleCalendar';
+import {
+  buildToLogRequest,
+  clearToLogPending,
+  formatDeadlineAsLogContent,
+  interpretToLogLookup,
+  isUnknownToLogError,
+  readToLogPending,
+  saveToLogPending,
+  type ToLogLookupView,
+  type ToLogPendingRecord
+} from '../toLogFlow';
+
+export interface ToLogConfirmDialogProps {
+  caseId: string;
+  caseName: string;
+  deadline: DeadlineRecord;
+  author: { id: string; name: string } | null;
+  /** 是否已有同源日志（已转记录/已有待核实记录）。 */
+  converted: boolean;
+  existingLogs: CaseLogEntry[];
+  initialIntent?: 'default' | 'new';
+  onClose: () => void;
+  onCompleted: (result: ConvertDeadlineToLogResult) => void;
+  onNotify: (message: string) => void;
+  onViewLog?: (logId: string) => void;
+}
+
+/**
+ * 「记为日志」首次确认：明确日期、内容、署名、来源与是否同时办结。
+ * 一次意图一个操作号；结果未知只提供「核对结果」，不重发、不自动改写原输入。
+ */
+export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
+  caseId,
+  caseName,
+  deadline,
+  author,
+  converted,
+  existingLogs,
+  initialIntent,
+  onClose,
+  onCompleted,
+  onNotify,
+  onViewLog
+}) => {
+  const [intent, setIntent] = useState<'default' | 'new'>(initialIntent || (converted ? 'new' : 'default'));
+  const [date, setDate] = useState(() => toScheduleIsoDate(new Date()));
+  const [content, setContent] = useState(() => formatDeadlineAsLogContent(deadline));
+  const [completeDeadline, setCompleteDeadline] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<ConvertDeadlineToLogResult | null>(null);
+  const [lookup, setLookup] = useState<ToLogLookupView | null>(null);
+  const [pending, setPending] = useState<ToLogPendingRecord | null>(() => readToLogPending(caseId, deadline.id));
+  const requestIdentity = useRef<{ key: string; operationId: string } | null>(null);
+
+  const draftKey = useMemo(
+    () => JSON.stringify([intent, date, content, completeDeadline, author?.id ?? null, deadline.updatedAt]),
+    [intent, date, content, completeDeadline, author?.id, deadline.updatedAt]
+  );
+  // 同一请求重试复用操作号；内容、日期、意图、署名或所见版本改变后必须换新操作号。
+  if (!requestIdentity.current || requestIdentity.current.key !== draftKey) {
+    const sameAsPending = Boolean(pending
+      && pending.request.date === date
+      && pending.request.content === content.trim()
+      && pending.request.completeDeadline === completeDeadline
+      && pending.request.authorId === (author?.id ?? null)
+      && pending.request.expectedUpdatedAt === deadline.updatedAt
+      && pending.request.intent === intent);
+    const existing = sameAsPending ? pending!.operationId : '';
+    requestIdentity.current = {
+      key: draftKey,
+      operationId: existing || `to-log:${crypto.randomUUID()}`
+    };
+  }
+
+  useEffect(() => {
+    const restored = readToLogPending(caseId, deadline.id);
+    if (restored) setPending(restored);
+  }, [caseId, deadline.id]);
+
+  const submit = async () => {
+    if (busy) return;
+    const trimmed = content.trim();
+    if (!trimmed) {
+      setError('请填写日志内容');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setLookup(null);
+    const baseRequest = buildToLogRequest({
+      date,
+      content: trimmed,
+      completeDeadline,
+      authorId: author?.id ?? null,
+      expectedUpdatedAt: deadline.updatedAt,
+      intent
+    });
+    // 操作号以本次冻结的请求为准，同一请求重试沿用同一号。
+    const operationId = requestIdentity.current?.key === draftKey
+      ? requestIdentity.current.operationId
+      : baseRequest.operationId;
+    const request = { ...baseRequest, operationId };
+    const record: ToLogPendingRecord = {
+      operationId,
+      request: {
+        date: request.date || date,
+        content: trimmed,
+        completeDeadline,
+        authorId: author?.id ?? null,
+        expectedUpdatedAt: deadline.updatedAt,
+        intent
+      },
+      state: 'processing',
+      createdAt: new Date().toISOString()
+    };
+    saveToLogPending(caseId, deadline.id, record);
+    setPending(record);
+    try {
+      const res = await api.convertDeadlineToLog(caseId, deadline.id, { ...request, operationId });
+      clearToLogPending(caseId, deadline.id);
+      setPending(null);
+      setResult(res);
+      onNotify(
+        res.completionWarning
+          ? `日志已保存；${res.completionWarning}`
+          : res.completed
+            ? `已将「${deadline.title}」记为日志并办结原待办`
+            : `已将「${deadline.title}」记为日志`
+      );
+      onCompleted(res);
+    } catch (err) {
+      if (isUnknownToLogError(err)) {
+        const unknownState: ToLogPendingRecord = { ...record, state: 'unknown' };
+        saveToLogPending(caseId, deadline.id, unknownState);
+        setPending(unknownState);
+        setError('发送结果待核实：可能已经保存。请点「核对结果」，不要重复提交。');
+      } else {
+        clearToLogPending(caseId, deadline.id);
+        setPending(null);
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const recheck = async () => {
+    if (!pending) return;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await api.getCollabOperation(pending.operationId);
+      const view = interpretToLogLookup(response);
+      setLookup(view);
+      if (view.logSaved) {
+        if (!view.partial) clearToLogPending(caseId, deadline.id);
+        setPending(view.partial ? pending : null);
+      }
+    } catch (err) {
+      setError(`核对失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const retrySameRequest = () => {
+    // 未决时只按原操作号重新提交同一冻结请求，不新建操作号。
+    if (!pending) return;
+    void submit();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4" role="dialog" aria-label="记为日志确认">
+      <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 text-xs shadow-xl space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-[#17243a]">{intent === 'new' ? '另记一条' : '记为日志'}</h3>
+          <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-700 cursor-pointer">关闭</button>
+        </div>
+
+        <div className="rounded-md bg-stone-50 p-3 space-y-1 leading-5 text-slate-600">
+          <div><span className="text-slate-400">案件</span> · {caseName}</div>
+          <div><span className="text-slate-400">来源</span> · 待办「{deadline.title}」（{deadline.eventType} · {deadline.eventDate}{deadline.eventTime ? ` ${deadline.eventTime}` : ''}）</div>
+          <div><span className="text-slate-400">署名</span> · {author?.name || '未署名'}</div>
+        </div>
+
+        {(converted || pending) && intent === 'default' ? (
+          <div className="rounded-md border border-amber-200 bg-amber-50 p-2.5 text-amber-900 space-y-1.5">
+            <div>该待办已有转日志记录或待核实请求。默认转换只会保留一条；如另有实际工作，请选择「另记一条」。</div>
+            {existingLogs.length > 0 && (
+              <div className="space-y-1">
+                <div className="font-medium">现有记录：</div>
+                {existingLogs.slice(0, 3).map((log) => (
+                  <div key={log.id} className="rounded bg-white/70 px-2 py-1">
+                    {log.date} · {log.authorName || '未署名'} · {log.content.slice(0, 60)}
+                    {onViewLog && <button type="button" onClick={() => onViewLog(log.id)} className="ml-2 underline cursor-pointer">查看日志</button>}
+                  </div>
+                ))}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setIntent('new')}
+              className="rounded border border-amber-300 bg-white px-2 py-1 cursor-pointer"
+            >
+              另记一条
+            </button>
+          </div>
+        ) : intent === 'new' && existingLogs.length > 0 ? (
+          <div className="rounded-md border border-slate-200 bg-slate-50 p-2.5 space-y-1">
+            <div className="font-medium text-slate-700">现有记录（另记一条会新建独立日志，不覆盖以上记录）</div>
+            {existingLogs.slice(0, 3).map((log) => (
+              <div key={log.id} className="text-slate-600">{log.date} · {log.authorName || '未署名'} · {log.content.slice(0, 60)}</div>
+            ))}
+          </div>
+        ) : null}
+
+        <div className="grid grid-cols-2 gap-3">
+          <label className="text-slate-600">
+            日志日期
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="mt-1 w-full rounded border border-slate-200 px-2 py-1.5" />
+          </label>
+          <label className="flex items-start gap-2 pt-5 text-slate-600 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={completeDeadline}
+              onChange={(e) => setCompleteDeadline(e.target.checked)}
+              className="mt-0.5 accent-[#b42343]"
+            />
+            <span>同时办结原待办{deadline.status !== 'pending' ? '（原待办已非待办状态）' : ''}</span>
+          </label>
+        </div>
+        <label className="block text-slate-600">
+          日志内容（可修改）
+          <textarea
+            rows={4}
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            className="mt-1 w-full rounded border border-slate-200 px-2.5 py-2 leading-5"
+          />
+        </label>
+
+        {error && <div role="alert" className="rounded border border-rose-200 bg-rose-50 px-2.5 py-2 text-rose-700">{error}</div>}
+        {lookup && (
+          <div className={`rounded border px-2.5 py-2 ${lookup.logSaved ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
+            {lookup.message}
+            {lookup.logSaved && onViewLog && lookup.logId && (
+              <button type="button" onClick={() => onViewLog(lookup.logId!)} className="ml-2 underline cursor-pointer">查看日志</button>
+            )}
+            {lookup.warning && <div className="mt-1">{lookup.warning}</div>}
+          </div>
+        )}
+        {result && (
+          <div className="rounded border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-emerald-800 space-y-1">
+            <div>
+              {result.completionWarning
+                ? `日志已保存；${result.completionWarning}`
+                : result.completed
+                  ? '日志已保存，原待办已办结。'
+                  : '日志已保存；原待办按选择保留。'}
+            </div>
+            {onViewLog && (
+              <button type="button" onClick={() => onViewLog(result.log.id)} className="underline cursor-pointer">查看日志</button>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {pending && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void recheck()}
+              className="rounded border border-slate-300 bg-white px-3 py-1.5 cursor-pointer disabled:opacity-50"
+            >
+              核对结果
+            </button>
+          )}
+          {pending?.state === 'unknown' && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={retrySameRequest}
+              title="按原操作号重试同一冻结请求"
+              className="rounded border border-slate-300 bg-white px-3 py-1.5 cursor-pointer disabled:opacity-50"
+            >
+              重试原请求
+            </button>
+          )}
+          <button type="button" onClick={onClose} disabled={busy} className="rounded border border-slate-300 bg-white px-3 py-1.5 cursor-pointer disabled:opacity-50">取消</button>
+          <button
+            type="button"
+            onClick={() => void submit()}
+            disabled={busy || Boolean(result)}
+            className="brand-primary px-3 py-1.5 text-white cursor-pointer disabled:opacity-50"
+          >
+            {busy ? '正在处理…' : intent === 'new' ? '确认另记一条' : '确认记为日志'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

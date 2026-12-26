@@ -83,7 +83,7 @@ beforeEach(async () => {
   caseBId = caseB.profile.caseId;
 });
 
-test('待办可随时转为日志：支持默认自动办结、保留原待办及已办结待办再转日志', async () => {
+test('待办转日志：默认自动办结、仅记日志保留原待办、明确另记一条才新增日志', async () => {
   const dlPending = createDeadline({
     caseId: caseAId,
     eventType: '开庭',
@@ -105,7 +105,10 @@ test('待办可随时转为日志：支持默认自动办结、保留原待办�
     method: 'POST',
     url: `/api/cases/${caseAId}/deadlines/${dlPending.id}/to-log`,
     headers: UI_HEADERS,
-    payload: { authorId: lawyerId, date: '2026-12-10' }
+    payload: {
+      authorId: lawyerId, date: '2026-12-10',
+      operationId: 'to-log-test-1', expectedUpdatedAt: dlPending.updatedAt
+    }
   });
   assert.equal(res1.statusCode, 200);
   const body1 = res1.json();
@@ -121,7 +124,11 @@ test('待办可随时转为日志：支持默认自动办结、保留原待办�
     method: 'POST',
     url: `/api/cases/${caseAId}/deadlines/${dlKeep.id}/to-log`,
     headers: UI_HEADERS,
-    payload: { authorId: lawyerId, date: '2026-12-11', completeDeadline: false, content: '已整理部分证据清单草稿' }
+    payload: {
+      authorId: lawyerId, date: '2026-12-11', completeDeadline: false,
+      content: '已整理部分证据清单草稿',
+      operationId: 'to-log-test-2', expectedUpdatedAt: dlKeep.updatedAt
+    }
   });
   assert.equal(res2.statusCode, 200);
   const body2 = res2.json();
@@ -134,7 +141,10 @@ test('待办可随时转为日志：支持默认自动办结、保留原待办�
     method: 'POST',
     url: `/api/cases/${caseAId}/deadlines/${dlPending.id}/to-log`,
     headers: UI_HEADERS,
-    payload: { authorId: lawyerId, date: '2026-12-10', content: '庭审后与承办法官沟通补交代理词' }
+    payload: {
+      authorId: lawyerId, date: '2026-12-10', content: '庭审后与承办法官沟通补交代理词',
+      operationId: 'to-log-test-3', intent: 'new', expectedUpdatedAt: body1.deadline.updatedAt
+    }
   });
   assert.equal(res3.statusCode, 200);
   assert.equal(listCaseLogs(caseAId).length, 3);

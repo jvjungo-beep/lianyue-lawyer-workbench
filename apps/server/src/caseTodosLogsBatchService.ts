@@ -18,6 +18,8 @@ import {
 } from './caseLogService.js';
 import { getCaseRow, getDb } from './db.js';
 import { currentLocalLogRevision } from './modules/teamCollab/localLogVersions.js';
+import { stableOperationUuid } from './modules/teamCollab/operationIds.js';
+import { formatDeadlineAsLogContent } from './caseLogService.js';
 import {
   completeDeadlineWithNextInTx,
   createDeadlineInTx,
@@ -239,13 +241,26 @@ export function applyCaseTodosLogsBatch(
         case 'convert_deadline_to_log': {
           const current = assertOwnedDeadline(caseId, op.deadlineId);
           const authorId = op.authorId !== undefined ? op.authorId : (options?.defaultAuthorId ?? null);
+          // 批量里的稳定子号：缺省按 主体+来源+待办+内容+所见版本 派生，重试复用同一号。
+          const operationId = op.operationId || stableOperationUuid([
+            'batch-convert-deadline-to-log',
+            caseId,
+            op.deadlineId,
+            authorId ?? 'anonymous',
+            op.date || '',
+            (op.content ?? formatDeadlineAsLogContent(current)).trim(),
+            String(op.completeDeadline !== false),
+            op.expectedUpdatedAt || current.updatedAt,
+            op.intent || 'default'
+          ].join('|'));
           const converted = convertDeadlineToLogInTx(db, caseId, op.deadlineId, {
             date: op.date,
             content: op.content,
             authorId,
             completeDeadline: op.completeDeadline,
             expectedUpdatedAt: op.expectedUpdatedAt || current.updatedAt,
-            operationId: op.operationId
+            operationId,
+            intent: op.intent
           });
           if (converted.completed) touchedDeadlines = true;
           applied.push({

@@ -298,8 +298,9 @@ if (process.env.LITIGATION_MCP_READ_ONLY !== '1') {
       content: z.string().optional().describe('日志正文，不传则由待办自动生成干净客户可读文本'),
       authorId: z.string().nullable().optional(),
       completeDeadline: z.boolean().optional().describe('是否同步办结原待办，默认 true'),
-      expectedUpdatedAt: z.string().optional(),
-      operationId: z.string().optional()
+      expectedUpdatedAt: z.string().describe('必填：写入日志前所见待办的 updatedAt，用于条件写'),
+      operationId: z.string().describe('必填：一次意图一个操作号，重试沿用同一号'),
+      intent: z.enum(['default', 'new']).optional().describe('default=默认转换（同源只记一次）；new=明确另记一条')
     })
   ]);
 

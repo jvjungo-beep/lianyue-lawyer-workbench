@@ -339,10 +339,27 @@ export interface IntakeStagedItem {
   matchMethod: 'case_number' | 'parties' | 'manual' | 'llm' | 'none';
   targetFolderPath: string;
   suggestedNewCase?: SuggestedNewCaseInfo;
-  status: 'staged' | 'committed' | 'error';
+  status: 'pending_analysis' | 'staged' | 'committed' | 'error';
   committedCaseId?: string;
   committedDocId?: string;
   errorMessage?: string;
+  /** 以下为暂存元数据：重开收件箱显示原始名称、时间、来源与分析状态。 */
+  createdAt?: string;
+  source?: 'paste' | 'upload' | 'sms' | 'wechat';
+  sourceName?: string;
+  operationId?: string;
+  contentDigest?: string;
+  /** 原文已按原字节留存本机，分析使用规范化副本，不覆盖原字节。 */
+  rawTextPreserved?: boolean;
+}
+
+export interface IntakeStageResult {
+  intakeId: string;
+  operationId: string;
+  contentDigest: string;
+  state: 'pending_analysis';
+  originalFileName: string;
+  createdAt: string;
 }
 
 
@@ -1726,8 +1743,25 @@ export interface ConvertDeadlineToLogInput {
   content?: string;
   authorId?: string | null;
   completeDeadline?: boolean;
+  /** 所见待办版本：首次请求必须携带，服务端据此做条件写。 */
   expectedUpdatedAt?: string;
+  /** 一次意图一个操作号：重试沿用同一号。 */
   operationId?: string;
+  /** default：默认转换（同主体同来源只记一次）；new：明确另记一条。缺省按 default。 */
+  intent?: 'default' | 'new';
+}
+
+/** 分步回执状态：日志与办结分别确认，结果不明时只核对不重做。 */
+export interface ConvertDeadlineToLogStep {
+  operationId: string;
+  state: 'committed' | 'skipped' | 'conflict' | 'manual' | 'not_applied' | 'unknown';
+  referenceId?: string;
+  message?: string;
+}
+
+export interface ConvertDeadlineToLogSteps {
+  log: ConvertDeadlineToLogStep;
+  deadline: ConvertDeadlineToLogStep;
 }
 
 export interface ConvertDeadlineToLogResult {
@@ -1736,6 +1770,11 @@ export interface ConvertDeadlineToLogResult {
   completed: boolean;
   /** 跨系统步骤未能安全办结时给出明确人工核对提示，不伪报整批成功。 */
   completionWarning?: string;
+  /** 本次操作号（默认转换协调后可能与客户端请求号一致，重试按此号回查）。 */
+  operationId?: string;
+  /** committed=所有选定步骤已有凭据；partial=日志已保存但办结未生效/待核对。 */
+  state?: 'committed' | 'partial';
+  steps?: ConvertDeadlineToLogSteps;
 }
 
 export interface CaseLogUpdateInput {
@@ -1816,6 +1855,7 @@ export type CaseTodosLogsBatchOperation =
       completeDeadline?: boolean;
       expectedUpdatedAt?: string;
       operationId?: string;
+      intent?: 'default' | 'new';
     }
   | {
       op: 'create_log';

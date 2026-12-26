@@ -596,11 +596,11 @@ export const DeadlinesPanel: React.FC<DeadlinesPanelProps> = ({
                       type="button"
                       disabled={convertingId === d.id}
                       onClick={() => void triggerConvert(d)}
-                      title="将该待办转为右侧工作日志"
+                      title={isConverted ? '该待办已有日志；如另有实际工作可另记一条' : '先确认日期、内容与是否同时办结，再记为工作日志'}
                       className="flex items-center gap-1 rounded border border-[#e7c9d2] bg-[#fdf7f8] px-2 py-1 text-[11px] font-medium text-[#9f1e3a] hover:bg-[#f9edf0] disabled:opacity-50 cursor-pointer"
                     >
                       <ArrowRight className="h-3 w-3" />
-                      {convertingId === d.id ? '转换中…' : '转日志'}
+                      {convertingId === d.id ? '处理中…' : isConverted ? '另记一条' : '记为日志'}
                     </button>
                   )}
                   <button type="button" onClick={() => { setEditing(d); setMove(undefined); setExpandedActionId(null); }} title="修改或删除待办" aria-label={`修改 ${d.title}`} className="rounded border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 cursor-pointer"><Pencil className="h-3 w-3" /></button>

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Loader2, Send, ShieldAlert, Sparkles, X } from 'lucide-react';
-import type { ChatMessageRecord, DeadlineParseResult, DeadlineRecord } from '@litigation/shared';
+import type { CaseLogEntry, ChatMessageRecord, DeadlineParseResult, DeadlineRecord } from '@litigation/shared';
 import { api } from '../api';
 import { renderMarkdownWithCitationsHtml } from '../chatMarkdown';
 import { resetChatStreaming } from '../chatStreamLifecycle';
@@ -8,6 +8,7 @@ import { requestChatCancellation } from '../chatCancellation';
 import { useWorkAuthor } from '../workAuthor';
 import { AiThinkingIndicator } from './AiThinkingIndicator';
 import { DeadlinesPanel } from './DeadlinesPanel';
+import { ToLogConfirmDialog } from './ToLogConfirmDialog';
 
 const QUICK_TODO_PROMPTS = [
   { id: 'audit-case-todos', label: '核对材料补全待办', prompt: '核对本案已有案卷材料与当前待办列表，列出漏记的重要时间节点或需要补充的待办事项；如日期明确可直接批量补充。' },
@@ -41,6 +42,8 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
   const author = useWorkAuthor();
   const [localRefresh, setLocalRefresh] = useState(0);
   const [convertedIds, setConvertedIds] = useState<Set<string>>(new Set());
+  const [caseLogs, setCaseLogs] = useState<CaseLogEntry[]>([]);
+  const [toLogTarget, setToLogTarget] = useState<DeadlineRecord | null>(null);
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
   const [input, setInput] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -74,6 +77,7 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
       const set = new Set<string>();
       for (const l of logsRes.logs) if (l.sourceDeadlineId) set.add(l.sourceDeadlineId);
       setConvertedIds(set);
+      setCaseLogs(logsRes.logs);
       setMessages(msgRes.messages.filter((m) => m.caseId === caseId));
     } catch (error) {
       if (activeCaseRef.current === caseId && readToken === metaReadSeqRef.current) {
@@ -107,24 +111,10 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
     if (visible) void loadMeta();
   }, [caseId, visible, refreshKey, localRefresh, loadMeta]);
 
-  const handleConvert = useCallback(async (deadline: DeadlineRecord) => {
-    try {
-      const res = await api.convertDeadlineToLog(caseId, deadline.id, {
-        authorId: author?.id ?? null,
-        completeDeadline: true
-      });
-      if (activeCaseRef.current !== caseId) return;
-      setLocalRefresh((n) => n + 1);
-      onDataChanged();
-      onNotify(
-        res.completed
-          ? `已将「${deadline.title}」转为办案日志并同步办结`
-          : `已将「${deadline.title}」记入办案日志`
-      );
-    } catch (err) {
-      onNotify(`转日志失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  }, [caseId, author?.id, onDataChanged, onNotify]);
+  // 首次点击只打开确认：明确日期、内容、署名、来源与是否同时办结。
+  const handleConvert = useCallback((deadline: DeadlineRecord) => {
+    setToLogTarget(deadline);
+  }, []);
 
   const handleSend = async (customText?: string) => {
     const text = (customText ?? input).trim();
@@ -384,10 +374,26 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
           />
           <footer className="flex items-center justify-between border-t border-[#edf0f4] bg-[#fafbfc] px-4 py-2 text-[11px] text-slate-400">
             <span>这里仅展示当前案件待办；跨案总览请点顶部「工作台」</span>
-            <span>点击「转日志」同步办结并记入本案工作日志</span>
+            <span>点击「记为日志」先确认内容与是否同时办结，再记入本案工作日志</span>
           </footer>
         </div>
       </div>
+      {toLogTarget && (
+        <ToLogConfirmDialog
+          caseId={caseId}
+          caseName={caseName}
+          deadline={toLogTarget}
+          author={author}
+          converted={convertedIds.has(toLogTarget.id)}
+          existingLogs={caseLogs.filter((log) => log.sourceDeadlineId === toLogTarget.id)}
+          onClose={() => setToLogTarget(null)}
+          onCompleted={() => {
+            setLocalRefresh((n) => n + 1);
+            onDataChanged();
+          }}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 };

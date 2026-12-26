@@ -63,6 +63,7 @@ import { RemoteCollabError, queryRemoteOperation, remoteCollabRequest } from '..
 import { LocalLogVersionError, listDeletedLocalLogs, listLocalLogVersions, currentLocalLogRevision } from '../modules/teamCollab/localLogVersions.js';
 import {
   discardSubmittedLocalLogDraft,
+  ensureCollabLocalSchema,
   getLocalLogDraft,
   listLocalLogDrafts,
   listRemotePendingOperations,
@@ -352,13 +353,59 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
   );
   app.get<{ Params: { operationId: string } }>('/api/team-collab/operations/:operationId', async (req, reply) =>
     writeCaseLogs(reply, async () => {
-      if (collabMode() === 'remote') return queryRemoteOperation(getDb(), req.params.operationId);
-      const receipt = getDb().prepare('SELECT receipt_json FROM local_log_receipts WHERE operation_id=?')
+      // 待办转日志等跨系统父操作先查本地两步回执：普通日志回执只能证明写日志。
+      const db = getDb();
+      ensureCollabLocalSchema(db);
+      const parent = db.prepare('SELECT state,request_json FROM collab_cross_system_operations WHERE batch_operation_id=?')
+        .get(req.params.operationId) as { state: string; request_json: string } | undefined;
+      if (parent) {
+        const readStep = (key: 'log' | 'deadline') => db.prepare(
+          'SELECT state,receipt_json,error FROM collab_cross_system_receipts WHERE batch_operation_id=? AND step_key=?'
+        ).get(req.params.operationId, key) as { state: string; receipt_json: string | null; error: string | null } | undefined;
+        const logStep = readStep('log');
+        const deadlineStep = readStep('deadline');
+        let log: unknown;
+        let deadline: unknown;
+        try { log = logStep?.receipt_json ? JSON.parse(logStep.receipt_json) : undefined; } catch { log = undefined; }
+        try { deadline = deadlineStep?.receipt_json ? JSON.parse(deadlineStep.receipt_json) : undefined; } catch { deadline = undefined; }
+        let request: Record<string, unknown> = {};
+        try { request = JSON.parse(parent.request_json) as Record<string, unknown>; } catch { request = {}; }
+        const logCommitted = logStep?.state === 'committed';
+        return {
+          operationId: req.params.operationId,
+          state: logCommitted ? 'committed' : 'unknown',
+          partial: parent.state === 'partial',
+          log,
+          deadline,
+          completed: deadlineStep?.state === 'committed',
+          completionWarning: deadlineStep?.error || undefined,
+          steps: {
+            log: {
+              operationId: `${req.params.operationId}:log`,
+              state: logCommitted ? 'committed' : 'unknown',
+              ...(log && typeof log === 'object' && 'id' in log ? { referenceId: String((log as { id: unknown }).id) } : {})
+            },
+            deadline: {
+              operationId: `${req.params.operationId}:deadline`,
+              state: deadlineStep?.state || 'unknown',
+              ...(deadlineStep?.error ? { message: deadlineStep.error } : {})
+            }
+          },
+          request: {
+            caseId: request.caseId,
+            deadlineId: request.deadlineId,
+            date: request.date,
+            content: request.content
+          }
+        };
+      }
+      if (collabMode() === 'remote') return queryRemoteOperation(db, req.params.operationId);
+      const receipt = db.prepare('SELECT receipt_json FROM local_log_receipts WHERE operation_id=?')
         .get(req.params.operationId) as { receipt_json: string } | undefined;
       if (receipt) return JSON.parse(receipt.receipt_json);
       const config = readRemoteCollabConfig();
       const ownerKey = config?.memberUuid || 'local:default';
-      const pending = listRemotePendingOperations(getDb(), ownerKey).find(item => item.operationId === req.params.operationId);
+      const pending = listRemotePendingOperations(db, ownerKey).find(item => item.operationId === req.params.operationId);
       if (pending) return { operationId: pending.operationId, state: pending.state === 'committed' ? 'committed' : 'unknown' };
       return { operationId: req.params.operationId, state: 'not_found' };
     })
