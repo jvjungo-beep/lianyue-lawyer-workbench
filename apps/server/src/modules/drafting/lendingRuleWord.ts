@@ -221,12 +221,6 @@ function mainClaimCells(input: LendingRuleInput, preview: ReadyPreview) {
   };
 }
 
-function rateDetails(input: LendingRuleInput, calculation: LendingRuleCalculation) {
-  if (input.unit !== 'lpr') return calculation.rateLabel;
-  const applied = [...new Set(calculation.rows.map(row => row.rateLabel))];
-  return `${calculation.rateLabel}；本次实际计息分段：${applied.join('；')}`;
-}
-
 function factCells(input: LendingRuleInput, preview: ReadyPreview) {
   const calc = preview.calculation;
   const cutoff = dateText(input.cutoff);
@@ -236,9 +230,9 @@ function factCells(input: LendingRuleInput, preview: ReadyPreview) {
     ...(laterPayment ? ['2026年4月10日明确归还本金10,000元'] : []),
   ];
   const repaidFen = laterPayment ? 2_000_000 : 1_000_000;
-  const reduction = input.reduction === 'same' ? '还本当日调减计息本金' : '还本次日调减计息本金';
-  const allocation = input.allocation === 'oldest' ? '按放款先后顺序抵扣本金' : '按放款倒序抵扣本金';
-  const boundaries = `${input.includeStart ? '含' : '不含'}各笔起息首日，${input.includeEnd ? '含' : '不含'}暂计截止日，内部边界不重复计日`;
+  const reduction = input.reduction === 'same' ? '还本当日减本' : '还本次日减本';
+  const allocation = input.allocation === 'oldest' ? '先抵首笔' : '先抵第二笔';
+  const boundaries = `${input.includeStart ? '含' : '不含'}各笔起息首日，${input.includeEnd ? '含' : '不含'}暂计截止日`;
   const guarantee = input.secured ? `；${guarantor}仅对剩余本金承担连带保证责任` : '';
   const feeFacts = [
     ...(input.fee ? ['两原告主张律师费2,000元'] : []),
@@ -254,13 +248,13 @@ function factCells(input: LendingRuleInput, preview: ReadyPreview) {
     '4.2.1': [
       `2026年1月1日，两原告${plaintiffs.join('、')}与两借款人${borrowers.join('、')}签订《借款合同》，约定借款总额120,000元，于2026年3月31日到期，借期与逾期适用同一计息规则${guarantee}。`,
       `两原告于2026年1月1日放款80,000元、2月1日放款40,000元；两借款人${repaymentFacts.join('，')}。上述还款均只抵扣本金，${allocation}，${reduction}。`,
-      `本案${rateDetails(input, calc)}，${input.unit === 'day' ? '按日利率直接计算' : `按一年${input.basis}天折算`}，${boundaries}。${requestSummary}`,
+      `本案${calc.rateLabel}计息，${input.unit === 'day' ? '按日利率直接计算' : `按一年${input.basis}天折算`}，${boundaries}。${requestSummary}`,
     ],
-    '4.3.2': [`2026年1月1日，各方签订《借款合同》；约定内容见本表各项。${input.secured ? '同日签订《保证合同》。' : ''}`],
+    '4.3.2': [`2026年1月1日签订《借款合同》。${input.secured ? '同日签订《保证合同》。' : ''}`],
     '4.4.2': [`出借人：${plaintiffs.join('、')}`, `借款人：${borrowers.join('、')}`],
     '4.5.2': ['约定：120,000元', '实际提供：120,000元', '提供方式：现金□　转账☑　其他：'],
     '4.6.2': [calc.matured ? '是否到期：是☑　否□' : '是否到期：是□　否☑', '约定期限：2026年1月1日起至2026年3月31日止'],
-    '4.7.2': [`利率☑ ${rateDetails(input, calc)}（借期与逾期统一适用）`],
+    '4.7.2': [`利率☑ ${calc.rateLabel}（借期与逾期相同）${input.unit === 'lpr' ? '，各期报价及生效日详见附表一。' : ''}`],
     '4.8.2': ['2026年1月1日，80,000元；2026年2月1日，40,000元。'],
     '4.9.2': ['到期一次性还本付息☑', '按月计息、到期一次性还本□　按季计息、到期一次性还本□',
       '按年计息、到期一次性还本□', `其他：允许提前部分还本；${allocation}；${reduction}。`],
@@ -269,12 +263,12 @@ function factCells(input: LendingRuleInput, preview: ReadyPreview) {
     '4.13.2': input.secured ? [`担保人：${guarantor}`, '担保物：'] : ['担保人：', '担保物：'],
     '5.2.2': input.secured ? [
       `是☑　签订时间：2026年1月1日　保证人：${guarantor}`,
-      `主要内容：${guarantor}仅对${borrowers.join('、')}的剩余本金承担连带保证责任，不含利息和费用。`,
+      `主要内容：仅就尚欠本金承担连带保证责任，不含利息和费用。`,
       '保证方式：一般保证□　连带责任保证☑', '否□',
     ] : ['是□　签订时间：　保证人：', '主要内容：', '保证方式：一般保证□　连带责任保证□', '否☑'],
     '5.4.2': [feeFacts.length ? feeFacts.join('；') + '。' : ''],
     '5.5.2': [
-      `合同约定：借款金额、交付、期限、还本方式以及借期与逾期统一适用的计息规则${input.secured ? '；保证责任仅覆盖剩余本金' : ''}${input.fee ? '；律师费项目按明确主张处理' : ''}。`,
+      `合同约定：《借款合同》约定借款期限、还本及计息方式。${input.secured ? '《保证合同》仅担保剩余本金。' : ''}`,
       '法律规定：',
     ],
     '5.6.2': ['详见证据目录'],
@@ -311,6 +305,12 @@ function tableShell(widths: number[], rows: string) {
     `</w:tblPr><w:tblGrid>${grid}</w:tblGrid>${rows}</w:tbl>`;
 }
 
+// 报价日和生效日已逐一列在附表说明。表内分两行写清倍数和折算后的年利率。
+function rateLines(value: string) {
+  const lpr = /^按[0-9-]+一年期LPR ([0-9.]+%)的([0-9.]+)倍（自[0-9-]+生效，年利率([0-9.]+%)）$/.exec(value);
+  return lpr ? [`LPR ${lpr[1]} × ${lpr[2]}`, `年利率 ${lpr[3]}`] : [value];
+}
+
 function tableRow(widths: number[], values: string[], kind: 'header' | 'detail' | 'total') {
   const header = kind === 'header';
   const total = kind === 'total';
@@ -319,10 +319,12 @@ function tableRow(widths: number[], values: string[], kind: 'header' | 'detail' 
     const width = total ? (index === 0
       ? widths.slice(0, -1).reduce((sum, current) => sum + current, 0)
       : widths.at(-1)!) : widths[index];
-    const align = header ? 'center' : index >= (total ? 1 : 4) ? 'right' : 'center';
+    const rate = kind === 'detail' && index === 6;
+    const lines = rate ? rateLines(value) : [value];
+    const align = header || rate ? 'center' : index >= (total ? 1 : 4) ? 'right' : 'center';
     return `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>` +
       (span > 1 ? `<w:gridSpan w:val="${span}"/>` : '') + '<w:vAlign w:val="center"/></w:tcPr>' +
-      appendixParagraph(value, { bold: header || total, align, keep: header }) + '</w:tc>';
+      lines.map(line => appendixParagraph(line, { bold: header || total, align, keep: header })).join('') + '</w:tc>';
   }).join('');
   return '<w:tr><w:trPr><w:cantSplit/>' + (header ? '<w:tblHeader/>' : '') + '</w:trPr>' + cells + '</w:tr>';
 }
@@ -351,7 +353,7 @@ function evidenceAppendix(lines: string[]) {
   const header = tableRow(widths, ['序号', '证据名称、份数及证明目的'], 'header');
   const details = lines.map((line, index) => tableRow(widths, [String(index + 1), line], 'detail')).join('');
   return appendixParagraph('证据目录', { size: 28, bold: true, align: 'center', keep: true, page: true }) +
-    appendixParagraph('虚拟测试，禁止提交。正文固定引用“详见证据目录”。', { size: 18, align: 'center', keep: true }) +
+    appendixParagraph('虚拟测试，禁止提交。', { size: 18, align: 'center', keep: true }) +
     tableShell(widths, header + details);
 }
 

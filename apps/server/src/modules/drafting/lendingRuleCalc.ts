@@ -264,7 +264,7 @@ function calculationNotes(
     const applied = ['2026-01-01一年期LPR 3.00%', ...(rows.some(row => row.start >= resetDate)
       ? [`2026-04-01一年期LPR 3.10%（自${resetDate}生效）`] : [])];
     const resetDay = input.lprReset === 15 ? 15 : 1;
-    notes.push(`${claimRateLabel(input)}；初始报价自1月1日起适用，此后虚拟一年期LPR报价按每季度首月${resetDay}日重定价生效，本次实际适用${applied.join('、')}，按每年${input.basis}天折算。`);
+    notes.push(`${claimRateLabel(input)}；初始报价自1月1日起适用，此后虚拟一年期LPR报价按每季度首月${resetDay}日重定价生效，适用${applied.join('、')}，年按${input.basis}天。`);
   } else if (input.unit === 'day') {
     notes.push(`${claimRateLabel(input)}，直接按实际计息天数相乘；已记录所选${input.basis}天口径，但日利率不据此再次换算。`);
   } else {

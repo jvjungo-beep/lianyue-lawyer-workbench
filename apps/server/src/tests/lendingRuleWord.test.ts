@@ -213,6 +213,9 @@ test('LPR 在4月15日重定价时，只写截止日前实际使用的1月报价
   const xml = documentXml(generateLendingRuleWord(lprInput, actual)).xml;
   assert.match(xml, /2026-01-01一年期LPR 3\.00%/);
   assert.doesNotMatch(xml, /3\.10%|2026-04-01一年期LPR/);
+  const [main, sheet] = xml.match(/<w:tbl>.*?<\/w:tbl>/gs)!;
+  assert.match(text(main), /各期报价及生效日详见附表一/);
+  assert.match(text(sheet), /LPR 3\.00% × 1\.00年利率 3\.00%/);
   const notes = Array.from(xml.matchAll(/<w:p\b.*?<\/w:p>/gs), ([paragraph]) => text(paragraph))
     .filter(line => line.includes('一年期LPR') || line.startsWith('2026-01-01放款'));
   assert.ok(notes.length >= 2);
