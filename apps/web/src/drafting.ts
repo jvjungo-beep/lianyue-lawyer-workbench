@@ -36,8 +36,9 @@ export function reviewIssues(text: string, sender: string, recipient: string, am
 }
 export function protectedAfterEdit(before: string, after: string, prior: string[]) {
   const old = before.split('\n');
+  const protectedSet = new Set(prior);
   return [
-    ...new Set(after.split('\n').filter((line, i) => line && (prior.includes(line) || old[i] !== line))),
+    ...new Set(after.split('\n').filter((line, i) => line && (protectedSet.has(line) || old[i] !== line))),
   ];
 }
 export function mergeLines(base: string, next: string, locked: string[]) {
@@ -45,7 +46,14 @@ export function mergeLines(base: string, next: string, locked: string[]) {
   const old = base.split('\n'),
     lines = next.split('\n');
   if (old.length !== lines.length) throw Error('建议改变了段落结构，为保护手改内容，请改用选段反馈。');
-  return old.map((line, i) => (locked.includes(line) ? line : lines[i])).join('\n');
+  const protectedSet = new Set(locked);
+  return old.map((line, i) => (protectedSet.has(line) ? line : lines[i])).join('\n');
+}
+export const LETTER_FACT_LIMIT = 30000;
+export function letterFactIssue(facts: string) {
+  return facts.length > LETTER_FACT_LIMIT
+    ? '事实与依据共 ' + facts.length + ' 字，最多 ' + LETTER_FACT_LIMIT + ' 字。请缩短后再保存。'
+    : '';
 }
 export const blankLetter = () => ({
   sender: '',

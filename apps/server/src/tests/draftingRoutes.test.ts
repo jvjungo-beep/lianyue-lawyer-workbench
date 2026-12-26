@@ -21,6 +21,32 @@ test('temporary draft API preserves prior versions, blocks formal export and una
   await app.close();
 });
 
+test('手改保护行覆盖合法正文，保存读回完整，超限事实或脱离正文的扩展保护行仍受限', async (t) => {
+  process.env.CASE_STORAGE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'letters-limits-'));
+  const { registerDraftingRoutes } = await import('../routes/drafting.js');
+  const app = Fastify();
+  t.after(() => app.close());
+  registerDraftingRoutes(app);
+  const post = (name: string, payload: object) =>
+    app.inject({ method: 'POST', url: '/api/drafting/' + name, payload });
+  const many = Array.from({ length: 1001 }, (_, i) => '段落' + i);
+  for (const protectedLines of [many, ['甲'.repeat(30001)], ['乙'.repeat(50000)]]) {
+    const data = { body: protectedLines.join('\n'), protectedLines, facts: '事'.repeat(30000) };
+    const key = { scope: '', id: randomUUID() };
+    assert.equal((await post('save', { ...key, version: 0, data })).statusCode, 200);
+    assert.deepEqual((await post('read', { ...key, version: 1 })).json().data, data);
+  }
+  for (const data of [
+    { body: '甲'.repeat(50001) },
+    { body: '甲', facts: '事'.repeat(30001) },
+    { body: '甲', protectedLines: ['甲'.repeat(30001)] },
+    { body: many.join('\n'), protectedLines: [...many, many[0]] },
+    { body: '无关', protectedLines: many },
+  ]) {
+    assert.equal((await post('save', { scope: '', id: randomUUID(), version: 0, data })).statusCode, 400);
+  }
+});
+
 test('虚拟试填只接受两项金额，隔离当前案件和正式输出', async (t) => {
   process.env.CASE_STORAGE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'lending-api-'));
   const { registerDraftingRoutes } = await import('../routes/drafting.js');

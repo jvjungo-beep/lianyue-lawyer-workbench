@@ -22,6 +22,8 @@ import {
   balance,
   compose,
   applySuggestion,
+  letterFactIssue,
+  LETTER_FACT_LIMIT,
   protectedAfterEdit,
   mergeLines,
   reviewIssues,
@@ -86,7 +88,10 @@ function Editor({
   const aiOperation = useRef(new RevisionOperationGuard());
   const mounted = useRef(true);
   const amount = balance(d.total, d.paid);
+  const factIssue = letterFactIssue(d.facts);
+  const saveDisabled = !!busy || !!conflict || !!factIssue;
   const ready = !!(
+    !factIssue &&
     d.sender.trim() &&
     d.recipient.trim() &&
     d.sender.trim() !== d.recipient.trim() &&
@@ -152,10 +157,12 @@ function Editor({
     verify(false);
     propose(undefined);
     select(undefined);
-    status(conflict ? '版本冲突，修改未保存' : '等待保存');
+    status(conflict ? '版本冲突，修改未保存' : letterFactIssue(next.facts) ? '事实超限，未保存' : '等待保存');
   }
   function save() {
     const value = latest.current;
+    const issue = letterFactIssue(value.facts);
+    if (issue) return Promise.reject(new Error(issue));
     const session = saveSession.current;
     const draftScope = scope;
     const task = queue.current.then(async () => {
@@ -168,10 +175,10 @@ function Editor({
     return task;
   }
   useEffect(() => {
-    if (conflict || d === saveSession.current.last) return;
+    if (conflict || factIssue || d === saveSession.current.last) return;
     const t = setTimeout(() => save().catch((e) => error(errorText(e))), 1200);
     return () => clearTimeout(t);
-  }, [d, conflict]);
+  }, [d, conflict, factIssue]);
   async function run(label: string, fn: () => Promise<void>) {
     const token = inFlightRef.current.begin();
     if (token === null) return;
@@ -364,7 +371,7 @@ function Editor({
       aria-label="律师函起草"
     >
       <header>
-        <button onClick={() => leave(close)} disabled={!!busy || !!conflict}>
+        <button onClick={() => leave(close)} disabled={saveDisabled}>
           <ChevronLeft />
           工作台
         </button>
@@ -372,23 +379,24 @@ function Editor({
         <span className="lw-tag">内部草稿</span>
         <small>{busy || saved}</small>
         <div style={{ flex: 1 }} />
-        <button disabled={!!busy || !!conflict} onClick={() => leave(() => reset(blankLetter()))}>
+        <button disabled={saveDisabled} onClick={() => leave(() => reset(blankLetter()))}>
           新建草稿
         </button>
-        <button disabled={!!busy} onClick={toggleHistory}>
+        <button disabled={!!busy || (!!factIssue && !conflict)} onClick={toggleHistory}>
           <History />
           草稿与版本
         </button>
-        <button disabled={!!busy || !!conflict} onClick={() => run('保存中', save)}>
+        <button disabled={saveDisabled} onClick={() => run('保存中', save)}>
           保存
         </button>
       </header>
       {conflict && (
         <div className="lw-error" role="alert">
           其他窗口已保存新版。可在“草稿与版本”只读核对，另存会保留本窗口的正文、表单和材料。
-          <button disabled={!!busy} onClick={saveCopy}>将当前修改另存为新稿</button>
+          <button disabled={!!busy || !!factIssue} onClick={saveCopy}>将当前修改另存为新稿</button>
         </div>
       )}
+      {factIssue && <div className="lw-error" role="alert">{factIssue}</div>}
       {err && err !== conflict?.message && (
         <div className="lw-error" role="alert">
           {err}
@@ -450,7 +458,7 @@ function Editor({
             </h2>
             <select
               aria-label="起草范围"
-              disabled={!!conflict}
+              disabled={saveDisabled}
               value={scope}
               onChange={(e) => {
                 const val = e.target.value;
@@ -556,7 +564,11 @@ function Editor({
                 <pre>{analysis}</pre>
                 <button
                   onClick={() => {
-                    change({ facts: [d.facts, analysis].filter(Boolean).join('\n') });
+                    const facts = [d.facts, analysis].filter(Boolean).join('\n');
+                    if (facts.length > LETTER_FACT_LIMIT)
+                      return error('追加后事实与依据将超过 ' + LETTER_FACT_LIMIT + ' 字，已保留原文和摘录。');
+                    error('');
+                    change({ facts });
                     showReview(false);
                     setAnalysis('');
                   }}
@@ -583,7 +595,7 @@ function Editor({
                 反馈选段
               </button>
               <button
-                disabled={!d.body.trim() || !!suggest || !!conflict}
+                disabled={!d.body.trim() || !!suggest || saveDisabled}
                 onClick={() =>
                   run('加载模板', async () => {
                     await save();
@@ -600,7 +612,7 @@ function Editor({
               <button onClick={() => expand(!focus)}>{focus ? '返回三栏' : '专注编辑'}</button>
               <button
                 className="lw-primary"
-                disabled={!d.body.trim() || !!suggest || !!conflict}
+                disabled={!d.body.trim() || !!suggest || saveDisabled}
                 onClick={() =>
                   run('导出中', async () => {
                     await save();
@@ -661,9 +673,11 @@ function Editor({
                   <textarea
                     rows={5}
                     value={d.facts}
+                    aria-invalid={!!factIssue}
                     placeholder="填写履行情况、原文出处及付款归属"
                     onChange={(e) => change({ facts: e.target.value })}
                   />
+                  <small>{d.facts.length} / {LETTER_FACT_LIMIT} 字</small>
                 </label>
                 {field('firm', '律所全称')}
                 <label>

@@ -20,11 +20,12 @@ import { draftStore, internalWord, materialExcerpt, privateDir, fail } from '../
 
 const scope = z.string().max(180);
 const key = z.object({ scope, id: z.string().uuid(), version: z.number().int().nonnegative() });
-const body = z.string().trim().min(1).max(50000);
+const letterBodyLimit = 50000;
+const body = z.string().trim().min(1).max(letterBodyLimit);
 const text = z.string().max(30000);
 const draft = z
   .object({
-    body: z.string().max(50000),
+    body: z.string().max(letterBodyLimit),
     sender: text,
     recipient: text,
     total: text,
@@ -36,12 +37,20 @@ const draft = z
     date: text,
     tone: text,
     sources: z.array(z.object({ name: text, text })).max(12),
-    protectedLines: z.array(text).max(1000),
+    // 每条非空保护行至少一个字符，行间至少一个换行符。
+    protectedLines: z.array(z.string().max(letterBodyLimit)).max(Math.ceil(letterBodyLimit / 2)),
     confirmed: z.boolean(),
   })
   .partial()
   .required({ body: true })
-  .strict();
+  .strict()
+  .refine(({ body, protectedLines }) => {
+    // 保持旧请求兼容。只为实际正文中不重复的完整手改行扩展容量。
+    if (!protectedLines || (protectedLines.length <= 1000 && protectedLines.every(line => line.length <= 30000)))
+      return true;
+    const lines = new Set(body.split('\n'));
+    return protectedLines.every(line => line.length > 0 && lines.delete(line));
+  });
 function checked<T extends z.ZodTypeAny>(schema: T, data: unknown): z.output<T> {
   const result = schema.safeParse(data);
   if (!result.success) fail('请检查输入、材料大小或请求类型');

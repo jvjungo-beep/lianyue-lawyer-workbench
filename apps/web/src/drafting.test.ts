@@ -31,6 +31,19 @@ test('manual paragraph stays untouched on whole-letter suggestions', async () =>
   assert.equal(mergeLines('甲\n新乙', '乙\n被改', ['新乙']), '乙\n新乙');
   assert.throws(() => mergeLines('甲\n乙', '甲', ['乙']));
 });
+test('多段和长段手改均完整保护，事实超限时精确提示', async () => {
+  const { mergeLines, protectedAfterEdit, letterFactIssue } = await import('./drafting');
+  const rows = Array.from({ length: 1001 }, (_, i) => '段落' + i);
+  const body = rows.join('\n');
+  assert.deepEqual(protectedAfterEdit('', body, []), rows);
+  assert.deepEqual(protectedAfterEdit(body, body, rows), rows);
+  assert.equal(mergeLines(body, rows.map(() => '改').join('\n'), rows), body);
+  const long = '甲'.repeat(50000);
+  assert.deepEqual(protectedAfterEdit('', long, []), [long]);
+  assert.equal(letterFactIssue('甲'.repeat(30000)), '');
+  assert.match(letterFactIssue('甲'.repeat(30001)), /事实与依据.*30001.*30000/);
+});
+
 test('formatted copies cannot silently lose draft warning', async () => {
   const { checkDraftMark } = await import('./drafting');
   assert.throws(() => checkDraftMark('<w:t>律师函</w:t>'));
