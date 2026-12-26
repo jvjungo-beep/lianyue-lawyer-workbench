@@ -149,6 +149,8 @@ test('否定事实标题只允许复述无事项检查点的分析，不能掩�
     });
     if (mode === 'cover') {
       assert.equal(run.status, 'completed');
+      assert.equal(run.checkpoints[0].summary, `合成卷宗封面\n无可提取事项，${reason}`);
+      assert.ok(!('noFactsReason' in run.checkpoints[0]));
       assert.match(summary, /未发现关键事实[\s\S]+本片段仅见封面，无其他事项。[\s\S]+待核实/);
     } else {
       assert.equal(run.status, 'failed', mode);

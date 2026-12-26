@@ -156,7 +156,6 @@ interface SourceChunk {
 
 interface ReadModelResult {
   summary: string;
-  noFactsReason?: string;
   keyFacts: CriminalReviewFact[];
   evidenceIssues: string[];
   defenseIdeas: string[];
@@ -489,9 +488,10 @@ function parseReadResult(raw: string, file: CriminalReviewRunFile, run: Criminal
     const key = locatorKey(ref as CriminalReviewSourceRef & { locatorType: 'physical_page' | 'line_range' });
     if (!allowedLocators.has(key)) throw new Error(`模型出处不在当前阅读片段覆盖范围内：${key}`);
   }
+  // 沿用旧检查点的说明格式，原摘要和明确理由并存时两者均保留。
+  const explanation = !keyFacts.length && noFactsReason ? `无可提取事项，${noFactsReason}` : '';
   return {
-    summary: summary || `无可提取事项，${noFactsReason}`,
-    noFactsReason: !keyFacts.length && noFactsReason ? noFactsReason : undefined,
+    summary: [summary, explanation].filter(Boolean).join('\n'),
     keyFacts,
     evidenceIssues: stringArray(parsed.evidenceIssues),
     defenseIdeas: stringArray(parsed.defenseIdeas),
@@ -509,9 +509,10 @@ function parseFinalDrafts(raw: string, run: CriminalReviewRunRecord): CriminalRe
   const parsed = cleanJson(raw) as Record<string, unknown>;
   if (!Array.isArray(parsed.artifacts)) throw new Error('最终阅卷成果缺少 artifacts 数组');
   const completed = new Set(run.files.filter(file => file.included && file.state === 'completed').map(file => file.path));
-  const checkpoints: ReadModelResult[] = run.checkpoints.filter(checkpoint => completed.has(checkpoint.path));
+  const checkpoints = run.checkpoints.filter(checkpoint => completed.has(checkpoint.path));
   const hasFacts = checkpoints.some(checkpoint => checkpoint.keyFacts.length);
-  const reasons = new Set(checkpoints.map(checkpoint => normalizeNoFactsText(checkpoint.noFactsReason || '')));
+  const reasons = new Set(checkpoints.map(checkpoint =>
+    normalizeNoFactsText(checkpoint.summary.match(/(?:^|\n)无可提取事项，(.+)$/su)?.[1] || '')));
   const allExplained = !hasFacts && checkpoints.length > 0 && !reasons.has('');
   const drafts = parsed.artifacts.map((value): CriminalReviewArtifactDraft => {
     const record = value as Record<string, unknown>;
@@ -938,7 +939,11 @@ export class CriminalReviewService {
               chunkCount: chunks.length,
               coverage: chunk.coverage,
               completedAt: this.now().toISOString(),
-              ...parsed
+              summary: parsed.summary,
+              keyFacts: parsed.keyFacts,
+              evidenceIssues: parsed.evidenceIssues,
+              defenseIdeas: parsed.defenseIdeas,
+              sentencingFactors: parsed.sentencingFactors
             };
             run.checkpoints = run.checkpoints.filter((item) => !(item.path === file.path && item.chunkIndex === index + 1));
             run.checkpoints.push(checkpoint);
