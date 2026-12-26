@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { intakeDocumentError } from './intake';
 import {
   RETAINER_PARTY_LIMIT, buildRetainerParties, composeRetainerPartyFields, createPartyDraft,
   criminalClientFieldsFromParties, isBlankPartyDraft, partyDraftNames, partyDraftsFromNames,
@@ -227,14 +228,42 @@ test('刑事与常年顾问不提交 parties；刑事按明细补位且旧字段
   assert.equal(counsel.plaintiff, '');
 });
 
-test('刑事委托用首位自然人明细补位证件号与关系', () => {
-  const parties = buildRetainerParties([
-    organization('p1', { name: '云帆公司', creditCode: '91440300MA5F1234XK', legalRep: '李四' }),
-    individual('p2', { name: '张三', idNo: '440301199001011234', relationship: '父子' })
-  ]).parties;
-  assert.deepEqual(criminalClientFieldsFromParties(parties), { clientIdNo: '440301199001011234', clientRelationship: '父子' });
-  assert.deepEqual(criminalClientFieldsFromParties([]), {});
-  assert.deepEqual(criminalClientFieldsFromParties(buildRetainerParties([individual('p1', { name: '王五' })]).parties), {
-    clientIdNo: undefined, clientRelationship: undefined
-  });
+test('刑事按签约方精确补缺，其他人的明细、组织、多人签约与重名均不能代填', () => {
+  const other = individual('p1', { name: '合成乙', idNo: 'TEST-B', relationship: '兄弟' });
+  const signer = individual('p2', { name: '合成甲', idNo: 'TEST-A', relationship: '姐弟' });
+  const org = organization('p3', { name: '合成甲', creditCode: 'TEST-ORG', legalRep: '合成丙', relationship: '其他' });
+  const base = {
+    caseType: 'criminal' as const, drafts: [other, signer], declaredClientNames: ['合成甲'], declaredPartyType: '' as const, caseNumber: ''
+  };
+  for (const drafts of [[other, signer], [signer, other]]) {
+    const result = composeRetainerPartyFields({ ...base, drafts, legacyClientIdNo: 'DIRECT' });
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.clientIdNo, 'DIRECT');
+    assert.equal(result.clientRelationship, '姐弟');
+    assert.equal(composeRetainerPartyFields({ ...base, drafts }).clientIdNo, 'TEST-A');
+  }
+  for (const patch of [{ drafts: [other] }, { drafts: [org] }, { declaredClientNames: ['合成甲', '合成乙'] }, { drafts: [signer, signer] }]) {
+    const result = composeRetainerPartyFields({ ...base, ...patch });
+    assert.ok(result.errors.length);
+    assert.equal(result.clientIdNo, undefined);
+    assert.equal(result.clientRelationship, undefined);
+  }
+  const parties = buildRetainerParties([signer]).parties;
+  assert.equal(criminalClientFieldsFromParties([...parties, ...parties], ['合成甲']), undefined);
+  const direct = composeRetainerPartyFields({ ...base, drafts: [other], legacyClientIdNo: 'DIRECT', legacyClientRelationship: '亲属' });
+  assert.deepEqual(direct.errors, []);
+  assert.equal(direct.clientIdNo, 'DIRECT');
+  assert.equal(direct.clientRelationship, '亲属');
+  assert.deepEqual(composeRetainerPartyFields({ ...base, drafts: [] }).errors, []);
+});
+
+test('向导在更新资料前拦截倒序常法日期，允许同日与正序', () => {
+  const base = {
+    category: 'retainer' as const, clientNames: '合成甲', opponentNames: '', causeOfAction: '', stage: '常法',
+    partyType: '' as const, lawyerCount: 1, counselStart: '2026-05-01', counselTerm: '合成期限'
+  };
+  assert.match(intakeDocumentError({ ...base, counselEnd: '2026-04-30' }), /结束日不得早于开始日/);
+  for (const counselEnd of ['2026-05-01', '2026-05-02']) {
+    assert.equal(intakeDocumentError({ ...base, counselEnd }), '');
+  }
 });

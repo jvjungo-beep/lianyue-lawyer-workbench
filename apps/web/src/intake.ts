@@ -87,6 +87,9 @@ export function intakeDocumentError(input: {
   if (input.category === 'retainer' && (!input.counselStart || !input.counselEnd || !input.counselTerm.trim())) {
     return '常年法律顾问必须填写服务起止日期和顾问期限';
   }
+  if (input.category === 'retainer' && input.counselEnd < input.counselStart) {
+    return '顾问服务结束日不得早于开始日';
+  }
   return '';
 }
 

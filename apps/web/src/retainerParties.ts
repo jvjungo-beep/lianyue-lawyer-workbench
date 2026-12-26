@@ -238,9 +238,17 @@ export function composeRetainerPartyFields(input: RetainerPartyComposeInput): Re
   const caseNo = usableCaseNo(input.caseNumber);
   if (input.caseType !== 'legal_counsel' && caseNo) result.caseNo = caseNo;
   if (input.caseType === 'criminal') {
-    const fallback = criminalClientFieldsFromParties(build.parties);
-    result.clientIdNo = input.legacyClientIdNo?.trim() || fallback.clientIdNo;
-    result.clientRelationship = input.legacyClientRelationship?.trim() || fallback.clientRelationship;
+    result.clientIdNo = optionalFact(input.legacyClientIdNo ?? '');
+    result.clientRelationship = optionalFact(input.legacyClientRelationship ?? '');
+    if (build.parties.length && (!result.clientIdNo || !result.clientRelationship)) {
+      const fallback = criminalClientFieldsFromParties(build.parties, input.declaredClientNames);
+      if (!fallback) {
+        result.errors.push('请核对刑事签约方与当事人明细。仅能从唯一同名的自然人明细补填证件号和关系，也可直接填写这两项。');
+      } else {
+        result.clientIdNo ??= fallback.clientIdNo;
+        result.clientRelationship ??= fallback.clientRelationship;
+      }
+    }
     return result;
   }
   if (input.caseType !== 'civil') return result;
@@ -260,11 +268,12 @@ export function composeRetainerPartyFields(input: RetainerPartyComposeInput): Re
  * 刑事委托服务端只收单一委托方字段、不接受 parties，
  * 因此明细里的证件号与关系只在旧字段留空时补位，界面上同步展示补位结果。
  */
-export function criminalClientFieldsFromParties(parties: RetainerPartyFact[]): {
+export function criminalClientFieldsFromParties(parties: RetainerPartyFact[], clientNames: string[]): {
   clientIdNo?: string;
   clientRelationship?: string;
-} {
-  const first = parties.find((party) => party.partyType === 'individual') || parties[0];
-  if (!first) return {};
-  return { clientIdNo: first.idNo, clientRelationship: first.relationship };
+} | undefined {
+  if (clientNames.length !== 1) return;
+  const matches = parties.filter((party) => party.partyType === 'individual' && party.name === clientNames[0].trim());
+  if (matches.length !== 1) return;
+  return { clientIdNo: matches[0].idNo, clientRelationship: matches[0].relationship };
 }

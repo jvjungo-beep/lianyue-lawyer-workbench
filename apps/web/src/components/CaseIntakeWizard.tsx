@@ -410,9 +410,11 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     setPartyDraftNotice('');
     setPartyDrafts((previous) => previous.map((draft) => (draft.id === id ? { ...draft, ...patch } : draft)));
   };
-  const removePartyDraft = (id: string) => {
+  const removePartyDraft = (draft: RetainerPartyDraft, position: number) => {
+    const name = draft.name.trim();
+    if (!window.confirm(`确认删除第 ${position} 位当事人${name ? '“' + name + '”' : ''}的本次填写明细吗？`)) return;
     setPartyDraftNotice('');
-    setPartyDrafts((previous) => previous.filter((draft) => draft.id !== id));
+    setPartyDrafts((previous) => previous.filter((item) => item.id !== draft.id));
   };
   const prefillPartyDrafts = () => {
     const names = parseIntakePartyNames(form.ourPartyName);
@@ -477,7 +479,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
         // 有逐人明细时法定代表人以逐人事实为准（服务端取首位组织当事人的明细），不再用旧的单一全局字段覆盖。
         legalRep: generationCaseType === 'civil' && requestPartyType === 'organization' && !freshCompose.parties ? form.legalRep.trim() : undefined,
         legalRepPosition: generationCaseType === 'civil' && requestPartyType === 'organization' && !freshCompose.parties ? form.legalRepPosition.trim() : undefined,
-        // 刑事不接收 parties：旧字段留空时用明细首位自然人的证件号与关系补位，界面同步展示。
+        // 刑事不接收 parties。仅从唯一匹配签约方的自然人明细补位。
         clientIdNo: generationCaseType === 'criminal' ? freshCompose.clientIdNo : undefined,
         clientPhone: generationCaseType === 'criminal' ? form.clientPhone.trim() : undefined,
         clientRelationship: generationCaseType === 'criminal' ? freshCompose.clientRelationship : undefined,
@@ -856,7 +858,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
     const position = index + 1;
     const isOrganization = draft.partyType === 'organization';
     return <div key={draft.id} className="rounded border border-slate-200 bg-white p-2">
-      <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500"><span>第 {position} 位当事人</span><button type="button" onClick={() => removePartyDraft(draft.id)} className={buttonCls}>删除本行</button></div>
+      <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500"><span>第 {position} 位当事人</span><button type="button" onClick={() => removePartyDraft(draft, position)} className={buttonCls}>删除本行</button></div>
       <div className="grid grid-cols-4 gap-2">
         <label className={labelCls}>主体类型 *<select aria-label={`第${position}位当事人主体类型`} value={draft.partyType} onChange={(event) => patchPartyDraft(draft.id, { partyType: event.target.value as RetainerPartyDraft['partyType'] })} className={`mt-1 ${inputCls}`}><option value="">请选择</option><option value="individual">个人</option><option value="organization">组织 / 公司</option></select></label>
         <label className={labelCls}>{isOrganization ? '名称' : '姓名'} *<input aria-label={`第${position}位当事人姓名`} value={draft.name} onChange={(event) => patchPartyDraft(draft.id, { name: event.target.value })} placeholder="一人一行，不得含顿号等分隔符" className={`mt-1 ${inputCls}`} /></label>
@@ -928,7 +930,7 @@ export const CaseIntakeWizard: React.FC<WizardProps> = ({ open, onClose, onCaseC
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <div className="font-semibold text-slate-800">当事人明细（可选，逐人结构化）</div>
-                  <div className="mt-1 text-[11px] text-slate-500">{generationCaseType === 'civil' ? '填写后按逐人事实提交 parties 与案件真实案号：每人各自的主体类型、证件/信用代码、法定代表人与关系；不填则沿用上方委托方名单（旧行为）。' : '刑事委托服务端只接收单一委托人：明细用于逐人核对，旧字段留空时用首位自然人的身份证号与关系补位；不填则沿用旧字段。'}</div>
+                  <div className="mt-1 text-[11px] text-slate-500">{generationCaseType === 'civil' ? '填写后按逐人事实提交 parties 与案件真实案号：每人各自的主体类型、证件/信用代码、法定代表人与关系；不填则沿用上方委托方名单（旧行为）。' : '刑事委托只接收一位签约方。未直接填写的证件号和关系，仅从姓名与签约方唯一匹配的自然人明细补填。'}</div>
                 </div>
                 <div className="flex gap-2">
                   {!filledPartyDrafts(partyDrafts).length && <button type="button" onClick={prefillPartyDrafts} className={buttonCls}>按委托方名单预填</button>}
