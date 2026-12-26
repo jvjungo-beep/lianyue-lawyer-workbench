@@ -143,7 +143,10 @@ test('案号和刑事事实在预检、两版直接出件使用同一门槛，�
       [{ ...criminal, clientRelationship: '本人' }, 'clientRelationship'],
       [{ ...criminal, defendant: criminal.plaintiff, clientRelationship: '' }, 'clientRelationship']
     ];
-    if (contentVersion === '342') inputs.push([{ ...criminal, cause: '涉嫌罪名' }, 'crime']);
+    if (contentVersion === '342') inputs.push(
+      [{ ...criminal, cause: '涉嫌罪名' }, 'crime'],
+      [{ ...criminal, crime: '涉嫌案件' }, 'crime']
+    );
     for (const [payload, field] of inputs) {
       const input = { ...payload, contentVersion };
       const check = await ctx.validate(input);
@@ -154,7 +157,7 @@ test('案号和刑事事实在预检、两版直接出件使用同一门槛，�
     }
   }
   ctx.untouched();
-  for (const patch of [{}, { defendant: criminal.plaintiff, clientRelationship: '本人', cause: criminal.crime, crime: undefined }]) {
+  for (const patch of [{}, { defendant: criminal.plaintiff, clientRelationship: '本人', cause: '涉嫌盗窃罪', crime: undefined }]) {
     const input = { ...criminal, ...patch, contentVersion: '342' };
     const check = await ctx.validate(input);
     assert.equal(check.json().ok, true, check.body);

@@ -152,7 +152,10 @@ export function collectRetainerFactIssues(request: Partial<RetainerGenerateReque
   if (defendant && defendant === plaintiff && relationship !== '本人') {
     issues.push(issue('clientRelationship', '与被告人关系', '刑事犯罪嫌疑人/被告人不能默认等同于委托人，请依据事实分别填写；如确为本人委托，请将「与被告人关系」明确填写为“本人”'));
   }
-  const crime = text(request.contentVersion === '342' ? request.cause || request.crime : request.crime);
+  // generate_342.py 会先去掉“涉嫌”前缀再补“罪”，需校验最终写入的罪名。
+  const crime = request.contentVersion === '342'
+    ? text(request.cause || request.crime).replace(/^涉嫌\s*/, '')
+    : text(request.crime);
   const crimeWithoutSuffix = crime.endsWith('罪') ? crime.slice(0, -1) : crime;
   if (isPlaceholder(crimeWithoutSuffix) || ['案件', '罪名', '涉嫌罪名', '刑事', '刑事案件', '涉嫌'].includes(crimeWithoutSuffix)) {
     issues.push(issue('crime', '涉嫌罪名', '涉嫌罪名必须填写具体真实罪名，不能生成“案件罪”等虚假事实'));
