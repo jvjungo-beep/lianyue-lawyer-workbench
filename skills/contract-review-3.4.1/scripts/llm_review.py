@@ -760,7 +760,8 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         if priority == 'red' and issue_nature == 'legality' and not candidates:
             errors.append(f'{path}.legal_basis_candidates: priority=red 且 issue_nature=legality 必须给出至少一条候选法律/标准依据（待核验）')
         recommendation = need_str(item.get('recommendation'), path + '.recommendation', max_len=4000)
-        if mode == 'full-fix' and action == 'advice_only' and not recommendation.startswith('不写回原因'):
+        if (mode == 'full-fix' and action == 'advice_only'
+                and not re.match(r'不写回原因\s*[:：].*[^\W_]', recommendation, re.DOTALL)):
             errors.append(f'{path}.recommendation: full-fix 模式下 advice_only 必须在开头写「不写回原因：…」，说明为何确需提示/待当事人决定且不能写成 replace/append/delete（不得只把可执行改法留在 options/recommendation 里）')
         raw_options = item.get('options')
         if not isinstance(raw_options, dict):
@@ -829,7 +830,9 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         if finding['action'] != action:
             errors.append(f'{path}.action: 与 finding“{fid}”的 action“{finding["action"]}”不一致')
         is_delete = action == 'delete'
-        revised = '' if is_delete else need_str(item.get('revised'), path + '.revised', max_len=MAX_REVISED_CHARS)
+        revised = need_str(item.get('revised'), path + '.revised', required=not is_delete, max_len=MAX_REVISED_CHARS)
+        if is_delete and revised:
+            errors.append(f'{path}.revised: delete 不得填写替换文字；如需保留新条款，请改用 replace 并同步调整 finding')
         if revised and PLACEHOLDER.search(revised):
             errors.append(f'{path}.revised: 可执行修订不得包含【…】或连续下划线等占位符；缺失事实请改为 advice_only 并在 questions 中追问')
         if revised:
@@ -861,6 +864,8 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
                     if not _boundary_ok(block['text'], idx, target):
                         errors.append(f'{path}.target_quote: 替换目标必须是完整句段（从段首/句末标点之后开始，到句末标点或段尾结束），不能只改半句或短语')
             if action == 'replace':
+                if target and revised == target:
+                    errors.append(f'{path}.revised: replace 与目标原文相同；请提供有效改动，或改用 no_change 并移除该编辑')
                 edit = {'finding_id': fid, 'action': 'replace', 'block_id': bid, 'start': idx,
                         'end': (idx + len(target)) if idx >= 0 else -1, 'target_quote': target,
                         'text_sha256': text_hash(target) if target else '', 'revised': revised, 'reason': reason}

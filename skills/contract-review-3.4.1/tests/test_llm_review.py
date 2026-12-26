@@ -361,6 +361,22 @@ class LlmReviewTests(unittest.TestCase):
         joined = self.assert_invalid(draft, '不写回原因')
         self.assertIn('advice_only', joined)
         self.assertIn('不能写成 replace/append/delete', joined)
+        for empty in ('不写回原因', '不写回原因：  ', '不写回原因:…'):
+            draft['findings'][0]['recommendation'] = empty
+            self.assert_invalid(draft, '不写回原因')
+        draft['findings'][0]['recommendation'] = '不写回原因: 尚需确认交付地点。'
+        self.compile_ok(draft)
+
+    def test_invalid_actions_must_be_corrected_before_writeback(self):
+        draft = self.base_draft()
+        edit = draft['edits'][0]
+        edit['revised'] = edit['target_quote']
+        self.assert_invalid(draft, 'replace 与目标原文相同')
+        draft['findings'][0]['action'] = edit['action'] = 'delete'
+        edit['revised'] = '需另行确认付款日期。'
+        self.assert_invalid(draft, 'delete 不得填写替换文字')
+        edit['revised'] = '  '
+        self.assertNotIn('revised', self.compile_ok(draft)['edits'][0])
 
     def test_delete_action_removes_target_sentence_with_real_tracked_deletion(self):
         draft = self.base_draft()
