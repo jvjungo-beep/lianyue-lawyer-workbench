@@ -385,11 +385,10 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
 
   // Deadlines grouped by attorney (fallback when team todo root is unconfigured)
   const deadlineLanes = useMemo(() => {
-    const map = new Map<string, DeadlineRecord[]>();
+    const map = new Map<string, ScheduleEntry[]>();
     for (const entry of scheduleProjection.entries) {
-      if (entry.source !== 'deadline' || !entry.deadline) continue;
-      if (typeFilter === 'hearing_preservation' && !isKeyMilestone(entry.deadline)) continue;
-      if (typeFilter === 'team') continue;
+      if (entry.source !== 'deadline') continue;
+      if (!entryMatchesTypeFilter(entry)) continue;
       // 用稳定归属键分泳道：匹配到成员用成员显示名，未匹配/同名歧义统一进「待核对」。
       const lane = entry.ownerState === 'matched'
         ? entry.owner
@@ -397,14 +396,14 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
           ? '待分配'
           : '待核对';
       const list = map.get(lane) || [];
-      list.push(entry.deadline);
+      list.push(entry);
       map.set(lane, list);
     }
     return Array.from(map.entries()).sort((a, b) => {
       const rank = (name: string) => (name === '待分配' ? 2 : name === '待核对' ? 1 : 0);
       return rank(a[0]) - rank(b[0]) || b[1].length - a[1].length;
     });
-  }, [scheduleProjection, typeFilter]);
+  }, [scheduleProjection, entryMatchesTypeFilter]);
 
   // Week timeline data：统一投影按业务时区归日，纯日期与带时区时刻分轨处理。
   const weekDays = useMemo(() => {
@@ -414,9 +413,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
       const iso = toIsoDate(d);
       const dayEntries = (scheduleProjection.byDate.get(iso) || []).filter(entryMatchesTypeFilter);
-      const dayDeadlines = dayEntries.filter((entry) => entry.deadline).map((entry) => entry.deadline!);
-      const dayTodos = dayEntries.filter((entry) => entry.todo).map((entry) => entry.todo!);
-      return { iso, label: labels[i], day: `${d.getMonth() + 1}/${d.getDate()}`, deadlines: dayDeadlines, todos: dayTodos };
+      return { iso, label: labels[i], day: `${d.getMonth() + 1}/${d.getDate()}`, entries: dayEntries };
     });
   }, [weekAnchor, scheduleProjection, entryMatchesTypeFilter]);
 
@@ -431,6 +428,13 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
   }), [monthAnchor, scheduleProjection, entryMatchesTypeFilter]);
   const undatedEntries = useMemo(
     () => scheduleProjection.undated.filter(entryMatchesTypeFilter),
+    [scheduleProjection, entryMatchesTypeFilter]
+  );
+  /** 人员视图右侧池：未分配或归属待核对的案件庭期/提醒，绝不因没有承办人列而消失。 */
+  const poolDeadlineEntries = useMemo(
+    () => scheduleProjection.entries.filter((entry) => entry.source === 'deadline'
+      && (entry.ownerKey === 'unassigned' || entry.ownerKey === 'needs_review')
+      && entryMatchesTypeFilter(entry)),
     [scheduleProjection, entryMatchesTypeFilter]
   );
 
@@ -595,6 +599,17 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
             {teamOverview?.issues.map((issue, index) => <p key={`${issue.code}-${issue.todoId || index}`} className="mt-1">{issue.message}</p>)}
           </div>
         )}
+        {scheduleProjection.gapNotices.length > 0 && (
+          <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+            {scheduleProjection.gapNotices.join('；')}。存在来源缺口，不能据此认定当天没有安排。
+          </div>
+        )}
+        {undatedEntries.length > 0 && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11.5px] text-amber-900 space-y-1.5">
+            <div className="font-semibold">日期待核实（{undatedEntries.length} 项，无日期不静默隐藏）</div>
+            <div className="space-y-1">{undatedEntries.map(renderDayEntry)}</div>
+          </div>
+        )}
 
         {/* 近期关键庭期 / 保全横条 */}
         <section className="flex flex-wrap items-center gap-5 rounded-xl border border-[#e6e9f0] bg-white px-5 py-3.5">
@@ -654,14 +669,11 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                 {groupedTeam.columns.map((col, idx) => {
                   const columnKey = teamTodoColumnKey(col);
                   const isDropTarget = dragOverKey === columnKey;
-                  const memberDeadlines = typeFilter === 'team'
+                  const memberEntries = typeFilter === 'team'
                     ? []
-                    : scheduleProjection.entries
-                        .filter((entry) => entry.source === 'deadline'
-                          && Boolean(entry.deadline)
-                          && entry.ownerKey === `member:${columnKey}`
-                          && (typeFilter === 'all' || isKeyMilestone(entry.deadline!)))
-                        .map((entry) => entry.deadline!);
+                    : scheduleProjection.entries.filter((entry) => entry.source === 'deadline'
+                      && entry.ownerKey === `member:${columnKey}`
+                      && entryMatchesTypeFilter(entry));
                   return (
                     <div
                       key={columnKey}
@@ -690,7 +702,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                           </div>
                         </div>
                         <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
-                          {col.items.length + memberDeadlines.length} 项
+                          {col.items.length + memberEntries.length} 项
                         </span>
                       </div>
 
@@ -735,23 +747,23 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                         </article>
                       ))}
 
-                      {memberDeadlines.map((d) => (
+                      {memberEntries.map((entry) => (
                         <button
-                          key={d.id}
+                          key={entry.id}
                           type="button"
-                          onClick={() => onEnterCase(d.caseId, 'deadlines', d.id)}
+                          onClick={() => openScheduleEntry(entry)}
                           className={`w-full rounded-xl border border-[#e4e8ef] bg-white p-3.5 text-left shadow-[0_1px_3px_rgba(23,36,58,0.03)] hover:border-[#d8aaba] cursor-pointer space-y-1.5 ${
-                            d.eventDate < today ? 'border-l-[3px] border-l-rose-600' : ''
+                            entry.overdue ? 'border-l-[3px] border-l-rose-600' : ''
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span className={`rounded px-2 py-0.5 font-medium ${d.eventDate < today ? 'bg-rose-50 text-rose-700' : 'bg-[#f9edf0] text-[#9f1e3a]'}`}>
-                              {d.eventDate < today ? '逾期' : d.eventType}
+                            <span className={`rounded px-2 py-0.5 font-medium ${entry.overdue ? 'bg-rose-50 text-rose-700' : 'bg-[#f9edf0] text-[#9f1e3a]'}`}>
+                              {entry.overdue ? '逾期' : entry.kindLabel}
                             </span>
-                            <span className="text-slate-400 tabular-nums">{d.eventDate}{d.eventTime ? ` ${d.eventTime}` : ''}</span>
+                            <span className="text-slate-400 tabular-nums">{entry.date || '日期待核实'}{entry.time ? ` ${entry.time}` : ''}</span>
                           </div>
-                          <div className="text-[13px] font-medium text-[#17243a]">{d.title}</div>
-                          <div className="truncate text-[11.5px] text-slate-500">{caseMap.get(d.caseId) || d.caseId}</div>
+                          <div className="text-[13px] font-medium text-[#17243a]">{entry.title}</div>
+                          <div className="truncate text-[11.5px] text-slate-500">{entry.caseName}</div>
                         </button>
                       ))}
 
@@ -779,9 +791,27 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                       </div>
                     </div>
                     <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
-                      {groupedTeam.unassigned.length + standaloneTodos.length} 项
+                      {groupedTeam.unassigned.length + standaloneTodos.length + poolDeadlineEntries.length} 项
                     </span>
                   </div>
+
+                  {poolDeadlineEntries.map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => openScheduleEntry(entry)}
+                      className={`w-full rounded-xl border border-[#ebdcb8] bg-white p-3.5 text-left hover:border-[#d8aaba] cursor-pointer space-y-1.5 ${entry.overdue ? 'border-l-[3px] border-l-rose-600' : ''}`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="rounded bg-amber-50 px-2 py-0.5 font-medium text-amber-800">
+                          案件{entry.ownerState === 'unassigned' ? '待分配' : '归属待核实'}
+                        </span>
+                        <span className="text-slate-400 tabular-nums">{entry.date || '日期待核实'}{entry.time ? ` ${entry.time}` : ''}</span>
+                      </div>
+                      <div className="text-[13px] font-medium text-[#17243a]">{entry.title}</div>
+                      <div className="truncate text-[11.5px] text-slate-500">{entry.caseName} · {entry.kindLabel}{entry.overdue ? ' · 逾期' : ''}</div>
+                    </button>
+                  ))}
 
                   {standaloneTodos.map((todo) => (
                     <article key={todo.id} className="rounded-xl border border-[#ebdcb8] bg-white p-3.5 space-y-2">
@@ -819,7 +849,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                     </article>
                   ))}
 
-                  {standaloneTodos.length === 0 && groupedTeam.unassigned.length === 0 && (
+                  {standaloneTodos.length === 0 && groupedTeam.unassigned.length === 0 && poolDeadlineEntries.length === 0 && (
                     <div className="rounded-lg border border-dashed border-[#e2cfa9] bg-white/60 py-8 text-center text-xs text-slate-400">
                       暂无待分配事项
                     </div>
@@ -850,23 +880,23 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                         </div>
                         <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">{items.length} 项</span>
                       </div>
-                      {items.map((d) => (
+                      {items.map((entry) => (
                         <button
-                          key={d.id}
+                          key={entry.id}
                           type="button"
-                          onClick={() => onEnterCase(d.caseId, 'deadlines', d.id)}
+                          onClick={() => openScheduleEntry(entry)}
                           className={`w-full rounded-xl border border-[#e4e8ef] bg-white p-3.5 text-left hover:border-[#d8aaba] cursor-pointer space-y-1.5 ${
-                            d.eventDate < today ? 'border-l-[3px] border-l-rose-600' : ''
+                            entry.overdue ? 'border-l-[3px] border-l-rose-600' : ''
                           }`}
                         >
                           <div className="flex items-center justify-between text-[11px]">
-                            <span className={`rounded px-2 py-0.5 font-medium ${d.eventDate < today ? 'bg-rose-50 text-rose-700' : 'bg-[#f9edf0] text-[#9f1e3a]'}`}>
-                              {d.eventDate < today ? '逾期' : d.eventType}
+                            <span className={`rounded px-2 py-0.5 font-medium ${entry.overdue ? 'bg-rose-50 text-rose-700' : 'bg-[#f9edf0] text-[#9f1e3a]'}`}>
+                              {entry.overdue ? '逾期' : entry.kindLabel}
                             </span>
-                            <span className="text-slate-400 tabular-nums">{d.eventDate}{d.eventTime ? ` ${d.eventTime}` : ''}</span>
+                            <span className="text-slate-400 tabular-nums">{entry.date || '日期待核实'}{entry.time ? ` ${entry.time}` : ''}</span>
                           </div>
-                          <div className="text-[13px] font-medium text-[#17243a]">{d.title}</div>
-                          <div className="truncate text-[11.5px] text-slate-500">{caseMap.get(d.caseId) || d.caseId}</div>
+                          <div className="text-[13px] font-medium text-[#17243a]">{entry.title}</div>
+                          <div className="truncate text-[11.5px] text-slate-500">{entry.caseName} · 承办人：{entry.owner}</div>
                         </button>
                       ))}
                     </div>
@@ -913,22 +943,11 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                       <span className={`text-xs font-semibold ${isToday ? 'text-[#b42343]' : 'text-[#17243a]'}`}>{day.label}</span>
                       <span className={`text-xs tabular-nums ${isToday ? 'font-semibold text-[#b42343]' : 'text-slate-400'}`}>{day.day}</span>
                     </div>
-                    {day.deadlines.map((d) => (
-                      <button
-                        key={d.id}
-                        type="button"
-                        onClick={() => onEnterCase(d.caseId, 'deadlines', d.id)}
-                        className="w-full rounded-lg border border-[#e7c9d2] bg-[#fdf6f8] p-2 text-left text-[11.5px] hover:bg-[#f9edf0] cursor-pointer"
-                      >
-                        <div className="font-medium text-[#17243a] line-clamp-2">{d.title}</div>
-                        <div className="mt-1 truncate text-[11px] text-[#9f1e3a]">{d.eventTime || d.eventType}</div>
-                      </button>
-                    ))}
-                    {day.todos.map((t) => (
-                      <div key={t.todoId} className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-[11.5px] text-slate-700">
-                        <div className="line-clamp-2 font-medium">{t.content}</div>
-                        <div className="mt-1 text-[11px] text-slate-400">{teamTodoMemberName(teamOverview?.members || [], t.assignee)}</div>
-                      </div>
+                    {day.entries.length === 0 && (
+                      <div className="text-[11px] text-slate-400">{scheduleProjection.hasGap ? '有来源未读取，暂无法确认当天是否还有其他安排' : '当天没有安排'}</div>
+                    )}
+                    {day.entries.map((entry) => (
+                      <div key={entry.id}>{renderDayEntry(entry)}</div>
                     ))}
                   </div>
                 );
@@ -945,11 +964,6 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
               <span className="min-w-[100px] text-center text-xs font-semibold text-[#17243a] tabular-nums">{monthLabel}</span>
               <button type="button" onClick={() => setMonthAnchor((d) => new Date(d.getFullYear(), d.getMonth() + 1, 1))} className="btn-secondary flex h-8 items-center gap-1 px-2.5 text-xs cursor-pointer">下月<ChevronRight className="h-3.5 w-3.5" /></button>
             </div>
-            {scheduleProjection.gapNotices.length > 0 && (
-              <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11.5px] text-amber-900">
-                {scheduleProjection.gapNotices.join('；')}。存在来源缺口，不能据此认定当天没有安排。
-              </div>
-            )}
             {selectedDay && (
               <div className="rounded-xl border border-[#e3bac4] bg-white p-3 space-y-2" aria-label={`${selectedDay} 当天全部事项`}>
                 <div className="flex items-center justify-between">
@@ -1027,12 +1041,6 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                 })}
               </div>
             </div>
-            {undatedEntries.length > 0 && (
-              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11.5px] text-amber-900 space-y-1.5">
-                <div className="font-semibold">日期待核实（{undatedEntries.length} 项，无日期不静默隐藏）</div>
-                <div className="space-y-1">{undatedEntries.map(renderDayEntry)}</div>
-              </div>
-            )}
           </section>
         )}
 

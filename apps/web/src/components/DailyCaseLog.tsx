@@ -66,6 +66,10 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   const [pendingState, setPendingState] = useState<CollabOperationState>('unknown');
   const submission = useRef<LogOperationInput | null>(null);
   const stageSubmission = useRef<{ raw: string; operationId: string } | null>(null);
+  /** 同步互斥锁：防止按钮点击与快捷键在两个 React 状态更新之间并发双写。 */
+  const actionLockRef = useRef(false);
+  /** 已转交收件箱、等待受理回调的法院短信原文；等待期间不自动保存为日志草稿。 */
+  const handedOffCourtSmsRef = useRef('');
   const [stagingIntake, setStagingIntake] = useState(false);
   const [stageMessage, setStageMessage] = useState('');
   const draftRef = useRef<LocalLogDraft | null>(null);
@@ -143,14 +147,14 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   }, [author?.id, ownerKey, scope]);
 
   useEffect(() => {
-    if (!author || !text.trim()) return;
+    if (!author || !text.trim() || stagingIntake || handedOffCourtSmsRef.current === text) return;
     const timer = window.setTimeout(() => {
       void persistDailyDraft().then(() => setDraftError('')).catch((err) => setDraftError(`本机草稿保存失败：${err instanceof Error ? err.message : String(err)}`));
     }, 2000);
     return () => window.clearTimeout(timer);
-    // persistDailyDraft 读取最新 ref；只由输入和身份变化触发防抖。
+    // persistDailyDraft 读取最新 ref；只由输入和身份变化触发防抖，暂存/转交期间停止自动保存。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [text, recordDate, author?.id, ownerKey, scope]);
+  }, [text, recordDate, author?.id, ownerKey, scope, stagingIntake]);
 
   useEffect(() => () => {
     if (latestEditor.current.text.trim()) void persistDailyDraft(latestEditor.current).catch(() => undefined);
@@ -236,56 +240,87 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
     }
   }
 
+  async function clearHandedOffCourtSms(raw: string): Promise<void> {
+    handedOffCourtSmsRef.current = '';
+    setText((current) => (current === raw ? '' : current));
+    rememberStagedDigest(raw);
+    setMessage('法院短信已由收件箱受理，原文已从记日志输入框移除。');
+    const draft = draftRef.current;
+    if (draft && draft.content.trim() === raw.trim()) {
+      try {
+        await api.discardLogDraft(draft.draftId, {
+          ownerKey: draft.ownerKey,
+          expectedVersion: draft.version,
+          operationId: `court-sms-handoff:${simpleTextDigest(raw)}`
+        });
+        draftRef.current = null;
+        setDailyDraft(null);
+      } catch (err) {
+        setDraftError(`法院短信已受理，但对应日志草稿清理失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
   async function record(event: React.FormEvent) {
     event.preventDefault();
     const raw = text;
-    if (!raw.trim() || working || stagingIntake) return;
-    const route = routeUniversalInput(raw, Boolean(author));
-    if (route.kind === 'intake' && onOpenIntake) {
-      // 路由判空可使用 trim，但交给收件链的必须是用户原文（含 CRLF 与首尾空白）。
-      // 不在此处立即清空输入：保留到收件箱明确受理，避免先清空后丢稿。
-      onOpenIntake({ ...route.request, text: raw });
-      submission.current = null;
-      setError('');
-      setMessage('已识别为法院短信，正在收件箱中处理；确认受理后再清空输入，原文不会重复写入工作日志。');
-      return;
-    }
-    if (!author) return;
-    const operation = reuseLogOperation(submission.current, {
-      date: recordDate,
-      content: raw,
-      authorId: author.id
-    }, () => newLogOperationId('daily'));
-    if (pendingOperationId === operation.operationId && !['not_found', 'rejected'].includes(pendingState)) {
-      setError('该原文已有操作待核实，请先回查原操作号；修改后的新输入会生成独立操作。');
-      return;
-    }
-    submission.current = operation;
-    setWorking(true);
-    setError('');
-    setMessage('');
+    if (!raw.trim() || working || stagingIntake || actionLockRef.current) return;
+    actionLockRef.current = true;
     try {
-      const draft = await persistDailyDraft({ text: raw, date: operation.date });
-      if (!draft) throw new Error('提交前本机草稿未能落盘');
-      const batch = await api.recordDailyCaseLog({
-        date: operation.date,
-        text: operation.content,
-        operationId: operation.operationId,
-        authorId: operation.authorId
-      });
-      await finishDailyOperation(operation, batch);
-    } catch (err) {
-      const uncertain = !(err instanceof ApiError) || err.status === 0 || err.status >= 500;
-      if (uncertain) {
-        setPendingOperationId(operation.operationId);
-        setPendingState('unknown');
-        setError(`记录结果待核实：${err instanceof Error ? err.message : String(err)}；原文和固定操作号已保留，请先回查，不会自动重发。`);
-      } else {
-        if (pendingOperationId === operation.operationId) setPendingOperationId('');
-        setError(`记录失败：${err instanceof Error ? err.message : String(err)}；原文与草稿仍保留。`);
+      const route = routeUniversalInput(raw, Boolean(author));
+      if (route.kind === 'intake' && onOpenIntake) {
+        // 路由判空可使用 trim，但交给收件链的必须是用户原文（含 CRLF 与首尾空白）。
+        // 不在此处立即清空输入：保留到收件箱明确受理回调，避免先清空后丢稿；等待期间不自动存草稿。
+        submission.current = null;
+        handedOffCourtSmsRef.current = raw;
+        onOpenIntake({
+          ...route.request,
+          text: raw,
+          onAccepted: () => { void clearHandedOffCourtSms(raw); }
+        });
+        setError('');
+        setMessage('已识别为法院短信，正在收件箱中处理；确认受理后自动清空输入，原文不会重复写入工作日志。');
+        return;
+      }
+      if (!author) return;
+      const operation = reuseLogOperation(submission.current, {
+        date: recordDate,
+        content: raw,
+        authorId: author.id
+      }, () => newLogOperationId('daily'));
+      if (pendingOperationId === operation.operationId && !['not_found', 'rejected'].includes(pendingState)) {
+        setError('该原文已有操作待核实，请先回查原操作号；修改后的新输入会生成独立操作。');
+        return;
+      }
+      submission.current = operation;
+      setWorking(true);
+      setError('');
+      setMessage('');
+      try {
+        const draft = await persistDailyDraft({ text: raw, date: operation.date });
+        if (!draft) throw new Error('提交前本机草稿未能落盘');
+        const batch = await api.recordDailyCaseLog({
+          date: operation.date,
+          text: operation.content,
+          operationId: operation.operationId,
+          authorId: operation.authorId
+        });
+        await finishDailyOperation(operation, batch);
+      } catch (err) {
+        const uncertain = !(err instanceof ApiError) || err.status === 0 || err.status >= 500;
+        if (uncertain) {
+          setPendingOperationId(operation.operationId);
+          setPendingState('unknown');
+          setError(`记录结果待核实：${err instanceof Error ? err.message : String(err)}；原文和固定操作号已保留，请先回查，不会自动重发。`);
+        } else {
+          if (pendingOperationId === operation.operationId) setPendingOperationId('');
+          setError(`记录失败：${err instanceof Error ? err.message : String(err)}；原文与草稿仍保留。`);
+        }
+      } finally {
+        setWorking(false);
       }
     } finally {
-      setWorking(false);
+      actionLockRef.current = false;
     }
   }
 
@@ -295,7 +330,8 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
    */
   async function sendMaterial() {
     const raw = text;
-    if (!raw.trim() || working || stagingIntake || (!onOpenIntake && !onOpenStagedIntake)) return;
+    if (!raw.trim() || working || stagingIntake || actionLockRef.current || (!onOpenIntake && !onOpenStagedIntake)) return;
+    actionLockRef.current = true;
     const prior = stageSubmission.current;
     let operationId = prior && prior.raw === raw ? prior.operationId : '';
     if (!operationId) {
@@ -321,12 +357,33 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       rememberStagedDigest(raw);
       try { window.localStorage.removeItem(`${STAGE_OP_KEY_PREFIX}${simpleTextDigest(raw)}`); } catch { /* ignore */ }
       stageSubmission.current = null;
+      // 作为材料收件成功后同步清理服务端日志草稿，避免刷新后同一原文又作为日志草稿恢复。
+      const draft = draftRef.current;
+      if (draft && (draft.content === raw || draft.content.trim() === raw.trim())) {
+        try {
+          await api.discardLogDraft(draft.draftId, {
+            ownerKey: draft.ownerKey,
+            expectedVersion: draft.version,
+            operationId: result.operationId || operationId
+          });
+          draftRef.current = null;
+          setDailyDraft(null);
+        } catch (err) {
+          setDraftError(`材料已存本机，但对应日志草稿清理失败：${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       if (onOpenStagedIntake) onOpenStagedIntake(result.intakeId);
     } catch (err) {
       setStageMessage('');
+      // 原件指纹变化属于旧操作号作废：清除本地暂存操作号，允许同一原文重新生成新操作号提交。
+      if (err instanceof ApiError && err.code === 'INTAKE_ORIGINAL_CHANGED') {
+        try { window.localStorage.removeItem(`${STAGE_OP_KEY_PREFIX}${simpleTextDigest(raw)}`); } catch { /* ignore */ }
+        stageSubmission.current = null;
+      }
       setError(`收件保存失败：${err instanceof Error ? err.message : String(err)}；原文仍保留在输入框，可复制或重试保存。`);
     } finally {
       setStagingIntake(false);
+      actionLockRef.current = false;
     }
   }
 

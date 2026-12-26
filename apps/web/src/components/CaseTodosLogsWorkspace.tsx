@@ -623,6 +623,7 @@ export const CaseTodosLogsWorkspace: React.FC<CaseTodosLogsWorkspaceProps> = ({
           existingLogs={loadedLogs.filter((log) => log.sourceDeadlineId === toLogTarget.id)}
           onClose={() => setToLogTarget(null)}
           onCompleted={() => triggerBothRefresh()}
+          onRefreshed={() => triggerBothRefresh()}
           onNotify={onNotify}
         />
       )}

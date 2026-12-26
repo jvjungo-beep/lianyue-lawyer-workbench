@@ -198,3 +198,10 @@ test('首页、周视图与月视图共用同一统一投影，月格可展开�
   // 存在来源缺口时不宣称“今天没有安排”。
   assert.match(home, /不能据此认定“今天没有安排”/);
 });
+
+test('P1-06 无时区 ISO 时间按业务时区（Asia/Shanghai）解析，不受宿主时区影响', () => {
+  assert.equal(businessDateOf('2026-12-26T23:30:00'), '2026-12-26');
+  assert.equal(businessTimeOf('2026-12-26T23:30:00'), '23:30');
+  assert.equal(businessDateOf('2026-12-26T23:30:00+08:00'), '2026-12-26');
+  assert.equal(businessTimeOf('2026-12-26T15:30:00Z'), '23:30');
+});

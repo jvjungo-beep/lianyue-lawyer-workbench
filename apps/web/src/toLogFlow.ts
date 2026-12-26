@@ -95,6 +95,8 @@ export interface ToLogLookupView {
   logSaved: boolean;
   deadlineDone: boolean;
   partial: boolean;
+  /** 权威端明确证明未执行（not_found），可解除本机 pending 后按原请求重新提交。 */
+  canRetry: boolean;
   message: string;
   logId?: string;
   warning?: string;
@@ -118,10 +120,12 @@ export function interpretToLogLookup(response: unknown): ToLogLookupView {
     const logSaved = logStep.state === 'committed';
     const deadlineDone = deadlineStep?.state === 'committed';
     const warning = record.completionWarning || deadlineStep?.message || undefined;
+    const canRetry = !logSaved && (record.state === 'not_found' || (record as { authoritativeNotFound?: boolean }).authoritativeNotFound === true);
     return {
       logSaved,
       deadlineDone,
       partial: Boolean(record.partial) || (logSaved && !deadlineDone && deadlineStep?.state === 'manual') || deadlineStep?.state === 'conflict',
+      canRetry,
       message: logSaved
         ? deadlineDone
           ? '日志已保存，原待办已办结。'
@@ -130,16 +134,27 @@ export function interpretToLogLookup(response: unknown): ToLogLookupView {
             : deadlineStep?.state === 'skipped'
               ? '日志已保存；按请求未变更原待办。'
               : '日志已保存，办结结果待核实。'
-        : '尚未查到已保存的日志回执，不会自动重发。',
+        : canRetry
+          ? '权威记录显示该请求尚未执行，可解除未决后重新提交。'
+          : '尚未查到已保存的日志回执，不会自动重发。',
       logId: logStep.referenceId || record.log?.id,
       warning
     };
   }
   if (record.state === 'committed') {
     const id = (record as { log?: { id?: string }; logId?: string }).log?.id || (record as { logId?: string }).logId;
-    return { logSaved: true, deadlineDone: false, partial: false, message: '已查到写日志回执。', logId: id };
+    return { logSaved: true, deadlineDone: false, partial: false, canRetry: false, message: '已查到写日志回执。', logId: id };
   }
-  return { logSaved: false, deadlineDone: false, partial: false, message: '尚未查到回执；不会自动重发，请稍后再核对。' };
+  if (record.state === 'not_found' || (record as { authoritativeNotFound?: boolean }).authoritativeNotFound === true) {
+    return {
+      logSaved: false,
+      deadlineDone: false,
+      partial: false,
+      canRetry: true,
+      message: '权威记录显示该请求尚未执行，可解除未决后重新提交。'
+    };
+  }
+  return { logSaved: false, deadlineDone: false, partial: false, canRetry: false, message: '尚未查到回执；不会自动重发，请稍后再核对。' };
 }
 
 /** 是否属于结果未知（网络/5xx），只有这类才保留未决并只给「核对结果」。 */

@@ -94,12 +94,22 @@ function normalizeText(value: string): string {
   return value.normalize('NFC').trim();
 }
 
+/** 无时区 ISO 字符串按工作台业务时区（当前固定 Asia/Shanghai）解释，而非宿主本地时区。 */
+function parseBusinessInstant(raw: string, timeZone: string): number {
+  const naive = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/.test(raw);
+  if (naive) {
+    if (timeZone === WORKBENCH_BUSINESS_TIME_ZONE) return Date.parse(`${raw.replace(' ', 'T')}+08:00`);
+    return Date.parse(`${raw.replace(' ', 'T')}Z`);
+  }
+  return Date.parse(raw);
+}
+
 /** 纯日期按原业务日；带时区的时刻按工作台业务时区归日。 */
 export function businessDateOf(value: string | undefined, timeZone = WORKBENCH_BUSINESS_TIME_ZONE): string | null {
   const raw = (value || '').trim();
   if (!raw) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
-  const epoch = Date.parse(raw);
+  const epoch = parseBusinessInstant(raw, timeZone);
   if (!Number.isFinite(epoch)) return null;
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -122,7 +132,7 @@ export function businessDateOf(value: string | undefined, timeZone = WORKBENCH_B
 export function businessTimeOf(value: string | undefined, timeZone = WORKBENCH_BUSINESS_TIME_ZONE): string | null {
   const raw = (value || '').trim();
   if (!raw || /^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
-  const epoch = Date.parse(raw);
+  const epoch = parseBusinessInstant(raw, timeZone);
   if (!Number.isFinite(epoch)) return null;
   try {
     const parts = new Intl.DateTimeFormat('en-GB', {

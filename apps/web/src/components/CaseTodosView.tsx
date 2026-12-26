@@ -391,6 +391,10 @@ export const CaseTodosView: React.FC<CaseTodosViewProps> = ({
             setLocalRefresh((n) => n + 1);
             onDataChanged();
           }}
+          onRefreshed={() => {
+            setLocalRefresh((n) => n + 1);
+            onDataChanged();
+          }}
           onNotify={onNotify}
         />
       )}

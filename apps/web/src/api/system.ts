@@ -261,7 +261,16 @@ export const systemApi = {
           }
         }
       }
-      if (!terminal && !signal?.aborted) {
+      // 分片/读流间被取消时 signal 已 aborted，必须返回 cancelled/aborted，
+      // 不能落到下方默认 outcome:'done'。
+      if (signal?.aborted && !terminal) {
+        if (signal.reason === CHAT_CANCEL_REQUEST_FAILED || signal.reason === CHAT_CASE_ACTIVATION_ABORT) {
+          return { outcome: 'aborted' };
+        }
+        handlers.onCancelled?.('已停止本次处理');
+        return { outcome: 'cancelled' };
+      }
+      if (!terminal) {
         reportError('处理连接已中断，未收到完成结果；请刷新后核对任务状态，不要重复提交');
         return { outcome: 'interrupted', error: lastError };
       }
@@ -294,5 +303,7 @@ export const systemApi = {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decidedBy, reason })
     }),
 
-  listTasks: (caseId?: string) => req<{ tasks: TaskRunRecord[] }>(`/api/tasks${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`)
+  listTasks: (caseId?: string) => req<{ tasks: TaskRunRecord[] }>(`/api/tasks${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`),
+  getTaskByOperation: (operationId: string) =>
+    req<{ task: TaskRunRecord | null }>(`/api/tasks/by-operation/${encodeURIComponent(operationId)}`)
 };

@@ -34,7 +34,7 @@ interface GlobalIntakeModalProps {
   initialManualCaseId?: string;
   initialFiles?: File[];
   focusIntakeId?: string;
-  initialSms?: { requestId: string; text: string; autoProcess: boolean };
+  initialSms?: { requestId: string; text: string; autoProcess: boolean; onAccepted?: () => void };
   activeCaseId?: string | null;
   activeThreadId?: string;
   onClose: () => void;
@@ -44,6 +44,31 @@ interface GlobalIntakeModalProps {
 }
 
 const CREATE_NEW_SENTINEL = '__CREATE_NEW_CASE__';
+const COMMIT_OPERATIONS_STORAGE_KEY = 'litigation.intake.commitOperations.v1';
+
+function loadStoredCommitOperations(): Map<string, string> {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(COMMIT_OPERATIONS_STORAGE_KEY) || '[]') as unknown;
+    if (!Array.isArray(raw)) return new Map();
+    return new Map(raw.filter((entry): entry is [string, string] => Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string'));
+  } catch {
+    return new Map();
+  }
+}
+
+function persistStoredCommitOperations(map: Map<string, string>): void {
+  try {
+    if (map.size === 0) window.localStorage.removeItem(COMMIT_OPERATIONS_STORAGE_KEY);
+    else window.localStorage.setItem(COMMIT_OPERATIONS_STORAGE_KEY, JSON.stringify(Array.from(map.entries())));
+  } catch {
+    // 本机存储不可用时仍保留内存映射
+  }
+}
+
+function stepNeedsAttention(step: IntakeCommitStep): boolean {
+  if (['not_applied', 'needs_review', 'unknown'].includes(step.state)) return true;
+  return step.dateStatus === 'needs_review' && step.state !== 'not_selected' && step.state !== 'not_applicable';
+}
 
 const INTAKE_STEP_STATE_LABEL: Record<IntakeCommitStep['state'], string> = {
   committed: '已登记',
@@ -157,7 +182,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
   const [commitSummary, setCommitSummary] = useState<IntakeResult[] | null>(null);
   const [pendingOperations, setPendingOperations] = useState<PendingIntakeOperation[]>([]);
   /** 同一归档选择的冻结操作号：重试沿用原号，目标/选择变化才换新号。 */
-  const commitOperationsRef = useRef<Map<string, string>>(new Map());
+  const commitOperationsRef = useRef<Map<string, string>>(loadStoredCommitOperations());
 
   const [sms, setSms] = useState('');
   const [preparedInitialSmsId, setPreparedInitialSmsId] = useState('');
@@ -319,7 +344,13 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     void api.listStagedIntake(controller.signal).then(async (res) => {
       if (controller.signal.aborted) return;
       initOverridesForItems(res.items, false, new Set(res.todoAddedIds));
-      setStagedItems((prev) => [...res.items, ...prev.filter((item) => item.status === 'error')]);
+      // 服务端现已返回错误项：按 intakeId 去重合并，避免每次重开把错误卡片指数倍增。
+      setStagedItems((prev) => {
+        const merged = new Map<string, IntakeStagedItem>();
+        for (const item of prev) if (item.status === 'error') merged.set(item.intakeId, item);
+        for (const item of res.items) merged.set(item.intakeId, item);
+        return Array.from(merged.values());
+      });
       const caseIds = new Set(res.items.flatMap((item) => item.matchedCaseId ? [item.matchedCaseId] : []));
       await Promise.all([...caseIds].map(ensureCaseFoldersLoaded));
     }).catch((error) => {
@@ -404,19 +435,22 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     setCommitting(true);
     try {
       const outcome = await api.retryIntakeStep(operationId, stepId);
-      const updateSteps = (steps?: IntakeCommitStep[]) => (steps || []).map((step) => step.stepId === stepId && outcome.step ? outcome.step : step);
+      const updateSteps = (steps?: IntakeCommitStep[]) => outcome.steps?.length
+        ? outcome.steps
+        : (steps || []).map((step) => step.stepId === stepId && outcome.step ? outcome.step : step);
+      const stateOfSteps = (steps?: IntakeCommitStep[]): 'committed' | 'partial' =>
+        (steps || []).some((step) => stepNeedsAttention(step)) ? 'partial' : 'committed';
       setCommitSummary((prev) => prev ? prev.map((item) => item.operationId === operationId
         ? {
             ...item,
             steps: updateSteps(item.steps),
-            state: item.steps?.some((step) => (step.stepId === stepId ? outcome.step : step)?.state === 'not_applied' || (step.stepId === stepId ? outcome.step : step)?.state === 'needs_review')
-              ? 'partial'
-              : item.state
+            // 补办最后一项成功后总态必须回到 committed，不再永久卡在 partial。
+            state: stateOfSteps(updateSteps(item.steps))
           }
         : item) : prev);
       setPendingOperations((prev) => prev
         .map((op) => op.operationId === operationId ? { ...op, steps: updateSteps(op.steps) } : op)
-        .filter((op) => op.steps.some((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state) || step.dateStatus === 'needs_review')));
+        .filter((op) => op.steps.some(stepNeedsAttention)));
       onNotify(outcome.message || outcome.error || (outcome.ok ? '该步骤已补办成功' : '该步骤仍未完成，请核对'));
     } catch (err) {
       onNotify(`补办失败：${err instanceof Error ? err.message : String(err)}`);
@@ -495,6 +529,10 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     setCommitSummary(null);
     try {
       const res = await api.processSmsIntake(text);
+      // 服务端已受理（落库/暂存或自动归档）后才通知原输入框清理原文与草稿。
+      if (providedText && initialSms && providedText.trim() === initialSms.text.trim() && initialSms.onAccepted) {
+        try { initialSms.onAccepted(); } catch { /* 回调失败不影响收件结果 */ }
+      }
       if (res.items.length > 0) {
         setStagedItems((prev) => [...prev, ...res.items]);
         initOverridesForItems(res.items);
@@ -589,6 +627,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
     if (existing) return existing;
     const operationId = `intake-commit:${it.intakeId}:${crypto.randomUUID()}`;
     commitOperationsRef.current.set(key, operationId);
+    persistStoredCommitOperations(commitOperationsRef.current);
     return operationId;
   };
 
@@ -709,6 +748,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
         const parsed = JSON.parse(key) as unknown[];
         if (typeof parsed[0] === 'string' && completedIds.has(parsed[0])) commitOperationsRef.current.delete(key);
       }
+      persistStoredCommitOperations(commitOperationsRef.current);
       setStagedItems((prev) => prev.filter((item) => !completedIds.has(item.intakeId)));
       setBatchIds((prev) => prev.filter((id) => !completedIds.has(id)));
       const affectedIds = Array.from(
@@ -984,7 +1024,7 @@ export const GlobalIntakeModal: React.FC<GlobalIntakeModalProps> = ({
                     <span className="text-slate-500">{op.caseName} · {op.folderPath}</span>
                   </div>
                   <div className="text-[11px] text-slate-500">操作号 {op.operationId}</div>
-                  {op.steps.filter((step) => ['not_applied', 'needs_review', 'unknown'].includes(step.state) || step.dateStatus === 'needs_review').map((step) => (
+                  {op.steps.filter(stepNeedsAttention).map((step) => (
                     <div key={step.stepId} className="flex flex-wrap items-center justify-between gap-2 rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-900">
                       <span>
                         {INTAKE_KIND_LABEL[step.kind]} · {INTAKE_STEP_STATE_LABEL[step.state]}

@@ -150,12 +150,12 @@ test('点击后的 SSR 当天视图同时显示关键事项和真实工作日志
 
 test('当天空状态与日志读取错误均如实展示', () => {
   const empty = renderCalendar({ selectedDate: '2026-12-22' });
-  assert.match(empty, /当天没有待办理的开庭或保全到期事项/);
+  assert.match(empty, /当天没有待办理的待办、庭期或团队任务/);
   assert.match(empty, /当天暂无已登记工作日志/);
   const gap = renderCalendar({ selectedDate: '2026-12-22', sourceNotice: '缺少「团队任务」来源' });
   assert.match(gap, /缺少「团队任务」来源/);
   assert.match(gap, /暂无法确认当天是否还有其他安排/);
-  assert.doesNotMatch(gap, /当天没有待办理的开庭或保全到期事项/);
+  assert.doesNotMatch(gap, /当天没有待办理的待办、庭期或团队任务/);
   const failed = renderCalendar({ selectedDate: '2026-12-22', logsError: '当日日志读取失败：模拟错误' });
   assert.match(failed, /role="alert"/);
   assert.match(failed, /模拟错误/);

@@ -25,6 +25,8 @@ export interface ToLogConfirmDialogProps {
   initialIntent?: 'default' | 'new';
   onClose: () => void;
   onCompleted: (result: ConvertDeadlineToLogResult) => void;
+  /** 回查确认日志已保存后刷新父级列表（不伪造完整结果对象）。 */
+  onRefreshed?: () => void;
   onNotify: (message: string) => void;
   onViewLog?: (logId: string) => void;
 }
@@ -43,6 +45,7 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
   initialIntent,
   onClose,
   onCompleted,
+  onRefreshed,
   onNotify,
   onViewLog
 }) => {
@@ -162,8 +165,14 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
       const view = interpretToLogLookup(response);
       setLookup(view);
       if (view.logSaved) {
-        if (!view.partial) clearToLogPending(caseId, deadline.id);
-        setPending(view.partial ? pending : null);
+        // 日志已有权威回执即解除本机未决锁（办结冲突/人工核对由 lookup 警示呈现），并刷新列表。
+        clearToLogPending(caseId, deadline.id);
+        setPending(null);
+        onRefreshed?.();
+      } else if (view.canRetry) {
+        // 只有权威端明确 not_found 才解除 pending；原操作号保留，用户可重新提交同一请求。
+        clearToLogPending(caseId, deadline.id);
+        setPending(null);
       }
     } catch (err) {
       setError(`核对失败：${err instanceof Error ? err.message : String(err)}`);
@@ -202,8 +211,9 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
             )}
             <button
               type="button"
+              disabled={Boolean(pending)}
               onClick={() => setIntent('new')}
-              className="rounded border border-amber-300 bg-white px-2 py-1 cursor-pointer"
+              className="rounded border border-amber-300 bg-white px-2 py-1 cursor-pointer disabled:opacity-50"
             >
               另记一条
             </button>
@@ -217,15 +227,17 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
           </div>
         ) : null}
 
+        <fieldset disabled={Boolean(pending)} className="space-y-3 disabled:opacity-70">
         <div className="grid grid-cols-2 gap-3">
           <label className="text-slate-600">
             日志日期
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="mt-1 w-full rounded border border-slate-200 px-2 py-1.5" />
+            <input type="date" value={date} disabled={Boolean(pending)} onChange={(e) => setDate(e.target.value)} className="mt-1 w-full rounded border border-slate-200 px-2 py-1.5" />
           </label>
           <label className="flex items-start gap-2 pt-5 text-slate-600 cursor-pointer">
             <input
               type="checkbox"
               checked={completeDeadline}
+              disabled={Boolean(pending)}
               onChange={(e) => setCompleteDeadline(e.target.checked)}
               className="mt-0.5 accent-[#b42343]"
             />
@@ -237,10 +249,12 @@ export const ToLogConfirmDialog: React.FC<ToLogConfirmDialogProps> = ({
           <textarea
             rows={4}
             value={content}
+            disabled={Boolean(pending)}
             onChange={(e) => setContent(e.target.value)}
             className="mt-1 w-full rounded border border-slate-200 px-2.5 py-2 leading-5"
           />
         </label>
+        </fieldset>
 
         {pending && !lookup && (
           <div role="alert" className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-amber-900">

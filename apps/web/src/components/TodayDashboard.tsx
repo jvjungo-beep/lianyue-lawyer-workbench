@@ -6,6 +6,7 @@ import { contractReviewFileError } from '../contractReviewEntry';
 import { getOverduePendingItems, getPendingReviewCases, isHearingScheduleItem } from '../dashboardReview';
 import { filterMainCaseListByStatus } from '../mainCaseList';
 import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
+import type { BulkDismissConfirmation } from '../api/casesAndDashboard';
 import { BusinessControlSyncModal } from './BusinessControlSyncModal';
 import { CaseCardGrid } from './CaseCardGrid';
 import { DailyCaseLog } from './DailyCaseLog';
@@ -16,7 +17,7 @@ import { TeamSchedulePage } from './TeamSchedulePage';
 import { WechatConversationModal } from './WechatConversationModal';
 import { DashboardMiniCalendar } from './DashboardMiniCalendar';
 import { getDashboardScheduleItems } from '../scheduleCalendar';
-import { getSameDayGroups, getTimeOverlapGroups, projectSchedule } from '../scheduleProjection';
+import { businessDateOf, getSameDayGroups, getTimeOverlapGroups, projectSchedule } from '../scheduleProjection';
 
 import type { LegacyCaseWorkspaceTab } from '../caseWorkspace';
 import type { UniversalIntakeRequest } from '../universalInput';
@@ -35,7 +36,7 @@ interface TodayDashboardProps {
   onOpenContractReview?: (file?: File) => void;
   onOpenManualRegister?: () => void;
   onOpenSuspectAudit: () => void;
-  onBulkDismiss?: (caseIds: string[]) => Promise<BulkDismissResult>;
+  onBulkDismiss?: (confirmations: BulkDismissConfirmation[]) => Promise<BulkDismissResult>;
   onBulkClose?: (caseIds: string[]) => Promise<BulkUpdateCaseWorkStatusResult>;
   onCasesChanged?: () => unknown | Promise<unknown>;
   incrementalCandidateCount?: number;
@@ -99,7 +100,12 @@ export const TodayDashboard: React.FC<TodayDashboardProps> = ({
   const [todoDocument, setTodoDocument] = useState<StandaloneTodoRecord>();
   const [wechatHistoryOpen, setWechatHistoryOpen] = useState(false);
   const [scheduleDetailOpen, setScheduleDetailOpen] = useState(false);
-  const [calendarMonthAnchor, setCalendarMonthAnchor] = useState<Date | null>(null);
+  const [calendarMonthAnchor, setCalendarMonthAnchor] = useState<Date | null>(() => {
+    // 以业务时区当前月初始化：即使首屏 dashboard 读取失败，迷你月历仍应显示。
+    const iso = businessDateOf(new Date().toISOString());
+    const [year, month] = (iso || '').split('-').map(Number);
+    return year && month ? new Date(year, month - 1, 1) : new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  });
   const [selectedCalendarDate, setSelectedCalendarDate] = useState<string | null>(null);
   const [calendarLogs, setCalendarLogs] = useState<CaseLogEntry[]>([]);
   const [calendarLogsLoading, setCalendarLogsLoading] = useState(false);

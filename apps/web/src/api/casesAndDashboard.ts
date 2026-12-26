@@ -42,6 +42,12 @@ import type {
 import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
 import { req } from './client';
 
+export interface BulkDismissConfirmation {
+  caseId: string;
+  impactDigest: string;
+  confirmed: true;
+}
+
 /** 模块 2：案件扫描与管理（台账 CRUD、跨机元数据、排除清理、总控同步、首页看板、期限与本地/增量扫描）。 */
 export const casesAndDashboardApi = {
   // Cases
@@ -60,7 +66,7 @@ export const casesAndDashboardApi = {
   /** 重新定位案卷目录：先核对标识（无标识旧案需本人明确指认），保留原 ID 与引用。 */
   relocateCase: (
     caseId: string,
-    payload: { newPath: string; expectedKeyVersion: number; acknowledgeManual?: boolean; reason?: string }
+    payload: { newPath: string; expectedKeyVersion: number; expectedRootPath?: string; acknowledgeManual?: boolean; reason?: string }
   ) =>
     req<RelocateCaseResult>(`/api/cases/${encodeURIComponent(caseId)}/relocate`, {
       method: 'POST',
@@ -178,19 +184,19 @@ export const casesAndDashboardApi = {
       body: JSON.stringify({ id, confirmed })
     }),
   auditSuspectCases: () => req<SuspectCaseAudit>('/api/case-audit/suspects'),
-  bulkDismissCases: async (caseIds: string[]) => {
-    // 逐案取当前影响清单并二次确认：清单变化即失效，服务端再次核对。
-    const impacts = await Promise.all(caseIds.map((caseId) => casesAndDashboardApi.previewDismissImpact(caseId)));
+  /** 批量移出只提交确认页已冻结的逐案影响摘要；不得在提交函数里临时代拉并自动确认。 */
+  bulkDismissCases: (confirmations: BulkDismissConfirmation[]) => {
+    if (!Array.isArray(confirmations) || confirmations.length === 0) {
+      return Promise.reject(new Error('批量移出必须先逐案查看影响清单并二次确认'));
+    }
+    const complete = confirmations.every((item) => item.confirmed === true && item.caseId && item.impactDigest);
+    if (!complete) return Promise.reject(new Error('批量移出缺少已确认的影响清单摘要'));
     return req<BulkDismissResult>('/api/case-audit/bulk-dismiss', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        caseIds,
-        confirmations: impacts.map((impact) => ({
-          caseId: impact.caseId,
-          impactDigest: impact.digest,
-          confirmed: true
-        }))
+        caseIds: confirmations.map((item) => item.caseId),
+        confirmations
       })
     });
   },

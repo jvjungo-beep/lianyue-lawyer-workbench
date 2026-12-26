@@ -128,7 +128,7 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
           </div>
           {items.length === 0 ? (
             <p className="rounded-lg border border-dashed border-[#eadde1] bg-white px-2 py-2.5 text-center text-[10.5px] text-slate-400">
-              {sourceNotice ? '有来源未读取，暂无法确认当天是否还有其他安排' : '当天没有待办理的开庭或保全到期事项'}
+              {sourceNotice ? '有来源未读取，暂无法确认当天是否还有其他安排' : '当天没有待办理的待办、庭期或团队任务'}
             </p>
           ) : (
             <div className="space-y-1.5">
@@ -244,6 +244,7 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
       </div>
       {undatedItems.length > 0 && (
         <div className="shrink-0 border-t border-[#f0f2f5] px-2 py-1 text-[9px] text-amber-800">
+          <div className={allUndated ? 'max-h-20 overflow-y-auto thin-scroll' : ''}>
           <span className="font-semibold">日期待核实 {undatedItems.length} 项</span>
           {(allUndated ? undatedItems : undatedItems.slice(0, 2)).map((entry) => (
             <button
@@ -256,6 +257,7 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
               {entry.title}
             </button>
           ))}
+          </div>
           {undatedItems.length > 2 && (
             <button
               type="button"

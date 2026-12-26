@@ -194,3 +194,17 @@ test('mutation 使旧轮询失效，新读取仍保留独立代际', () => {
   guard.invalidateReads();
   assert.equal(guard.isCurrent(authoritativeRefresh), false);
 });
+
+test('P1-06 人员视图消费统一投影并展示待分配/待核对案件事项，三视图共享缺口与无日期区', async () => {
+  const fs = await import('node:fs');
+  const page = fs.readFileSync(new URL('./components/TeamSchedulePage.tsx', import.meta.url), 'utf8');
+  assert.match(page, /poolDeadlineEntries/);
+  assert.match(page, /案件.*?待分配|归属待核实/s);
+  assert.match(page, /entry\.overdue/);
+  assert.match(page, /scheduleProjection\.gapNotices\.length > 0/);
+  assert.match(page, /日期待核实（\{undatedEntries\.length\} 项/);
+  const calendar = fs.readFileSync(new URL('./components/DashboardMiniCalendar.tsx', import.meta.url), 'utf8');
+  assert.match(calendar, /max-h-20 overflow-y-auto/);
+  const today = fs.readFileSync(new URL('./components/TodayDashboard.tsx', import.meta.url), 'utf8');
+  assert.match(today, /businessDateOf\(new Date\(\)\.toISOString\(\)\)/);
+});

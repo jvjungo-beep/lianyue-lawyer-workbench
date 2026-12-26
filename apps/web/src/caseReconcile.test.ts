@@ -81,3 +81,35 @@ test('界面用语为「检查案卷目录」，结果面板展示状态、候�
   assert.match(info, /onDismissCase\(\{ impactDigest: dismissImpact\.digest \}\)/);
   assert.match(info, /是否改名/);
 });
+
+test('P0-02 批量移出只提交确认页冻结的逐案摘要，弹窗先展示影响清单再确认', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; body?: unknown }> = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+    return Response.json({ dismissed: [], skipped: [] });
+  };
+  try {
+    await api.bulkDismissCases([{ caseId: 'case_1', impactDigest: 'digest-frozen', confirmed: true }]);
+    await assert.rejects(
+      () => (api.bulkDismissCases as unknown as (items: unknown[]) => Promise<unknown>)([]),
+      /二次确认/
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(calls.length, 1, '提交函数不得临时代拉影响清单');
+  assert.equal(calls[0].url, '/api/case-audit/bulk-dismiss');
+  assert.deepEqual(calls[0].body, {
+    caseIds: ['case_1'],
+    confirmations: [{ caseId: 'case_1', impactDigest: 'digest-frozen', confirmed: true }]
+  });
+  const bulkModal = fs.readFileSync(new URL('./components/BulkCaseActionModal.tsx', import.meta.url), 'utf8');
+  assert.match(bulkModal, /api\.previewDismissImpact/);
+  assert.match(bulkModal, /impactDigest: impactsById\.get\(item\.id\)!\.digest/);
+  assert.match(bulkModal, /正在读取每案最新影响清单/);
+  const suspectModal = fs.readFileSync(new URL('./components/SuspectDismissModal.tsx', import.meta.url), 'utf8');
+  assert.match(suspectModal, /previewSelected/);
+  assert.match(suspectModal, /api\.previewDismissImpact\(caseId\)/);
+  assert.match(suspectModal, /impactDigest: impact\.digest/);
+});

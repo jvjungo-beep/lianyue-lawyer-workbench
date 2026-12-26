@@ -56,8 +56,12 @@ test('作为材料收件先保存后清空提交版本，等待期间的新输�
   assert.match(source, /已存本机，待分析/);
   assert.match(source, /收件保存失败/);
   assert.match(source, /原文仍保留在输入框/);
-  // 先拿回执再清空：stageIntakeText 的调用在 setText 清空之前。
-  assert.ok(source.indexOf('api.stageIntakeText') < source.indexOf("setText((current) => (current === raw ? '' : current))"));
+  // 先拿回执再清空：在 sendMaterial 函数体内 stageIntakeText 的调用位于清空输入之前。
+  const sendMaterialSource = source.slice(source.indexOf('async function sendMaterial'));
+  assert.ok(sendMaterialSource.indexOf('api.stageIntakeText') < sendMaterialSource.indexOf("setText((current) => (current === raw ? '' : current))"));
+  assert.match(source, /api\.discardLogDraft/);
+  assert.match(source, /INTAKE_ORIGINAL_CHANGED/);
+  assert.match(source, /actionLockRef/);
 
   const html = renderToStaticMarkup(React.createElement(DailyCaseLog, {
     cases: [], onOpenCase: () => {}, onOpenStagedIntake: () => {}

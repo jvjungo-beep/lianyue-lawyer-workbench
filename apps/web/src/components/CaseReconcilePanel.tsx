@@ -49,6 +49,7 @@ export const CaseReconcilePanel: React.FC<ReconcilePanelProps> = ({
       await api.relocateCase(item.caseId, {
         newPath,
         expectedKeyVersion: item.mappingVersion ?? 1,
+        expectedRootPath: item.rootPath,
         acknowledgeManual: acknowledgeManual || undefined
       });
       setPendingAck(null);

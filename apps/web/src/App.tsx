@@ -178,7 +178,7 @@ export const App: React.FC = () => {
     manualCaseId?: string;
     initialFiles?: File[];
     focusIntakeId?: string;
-    initialSms?: { requestId: string; text: string; autoProcess: boolean };
+    initialSms?: { requestId: string; text: string; autoProcess: boolean; onAccepted?: () => void };
   }>({ mode: 'auto' });
 
   const [uploading, setUploading] = useState<boolean>(false);
@@ -683,14 +683,17 @@ export const App: React.FC = () => {
     skillOverride?: string,
     threadId?: string,
     reasoningEffort?: QwenReasoningEffort,
-    clientContext?: { caseId: string; threadId?: string; draftId?: string; draftRevision?: number; operationId?: string; referencedDocIds?: string[] }
+    clientContext?: { caseId: string; threadId?: string; draftId?: string; draftRevision?: number; operationId?: string; referencedDocIds?: string[] },
+    frozenExternalRefs?: ExternalFileRef[]
   ) => {
     if (threadSwitchingRef.current) await threadSwitchingRef.current;
-    if (!currentCaseId || isStreaming || threadMutationRef.current) return;
+    if (!currentCaseId) throw new Error('当前未选择案件，未发送本次指令');
+    if (isStreaming || threadMutationRef.current) throw new Error('当前已有请求正在办理，请等待完成或先停止后再发送');
     const activation = threadRequest(currentCaseId, threadId || activeThreadRef.current);
-    if (!activation) return;
+    if (!activation) throw new Error('当前案件或会话已切换，未发送本次指令；请回到原会话重试');
     const caseId = currentCaseId;
-    const externalReferences = formatExternalRefs(externalRefsRef.current);
+    // 重试/迟到卡片使用冻结引用；首次发送才读取当前外部引用。
+    const externalReferences = formatExternalRefs(frozenExternalRefs ?? externalRefsRef.current);
     setExternalRefsSynced([]);
     const effectiveSkillId = skillOverride || activeSkillId;
     const requestId = ++chatRequestRef.current;
@@ -1188,7 +1191,7 @@ export const App: React.FC = () => {
     manualCaseId?: string;
     initialFiles?: File[];
     focusIntakeId?: string;
-    initialSms?: { requestId: string; text: string; autoProcess: boolean };
+    initialSms?: { requestId: string; text: string; autoProcess: boolean; onAccepted?: () => void };
   }) => {
     setIntakePreset(preset || { mode: 'auto' });
     setIntakeOpen(true);
@@ -1204,15 +1207,17 @@ export const App: React.FC = () => {
 
   const handleCaseCommand = async (text: string, options?: {
     referencedDocIds?: string[];
+    externalReferences?: ExternalFileRef[];
     reasoningEffort?: QwenReasoningEffort;
     clientContext?: { caseId: string; threadId?: string; draftId?: string; draftRevision?: number; operationId?: string; referencedDocIds?: string[] };
   }) => {
     if (threadSwitchingRef.current) await threadSwitchingRef.current;
-    if (!currentCaseId || isStreaming || threadMutationRef.current) return;
+    if (!currentCaseId) throw new Error('当前未选择案件，未提交指令');
+    if (isStreaming || threadMutationRef.current) throw new Error('当前已有请求正在办理，请等待完成或先停止后再提交');
     const caseId = currentCaseId;
     const commandThreadId = activeThreadRef.current;
     const request = caseRequest(caseId);
-    if (!request) return;
+    if (!request) throw new Error('当前案件已切换或失效，未提交本次指令');
     setRoutingCommandCaseId(caseId);
     setRoutingStartedAt(Date.now());
     try {
@@ -1291,7 +1296,7 @@ export const App: React.FC = () => {
         : skillId === 'doc-deep-read' && selectedDocId
           ? [selectedDocId]
           : [];
-      await handleSendChat(text, refs, skillId, commandThreadId, options?.reasoningEffort, options?.clientContext);
+      await handleSendChat(text, refs, skillId, commandThreadId, options?.reasoningEffort, options?.clientContext, options?.externalReferences);
     } catch (err) {
       if (request.isCurrent()) notify(`指令办理失败：${err instanceof Error ? err.message : String(err)}`);
       // 抛回命令栏形成失败卡：保留冻结原文，不写回输入框，供展开/复制/核实/重试。
@@ -1432,7 +1437,7 @@ export const App: React.FC = () => {
           dashboardRefreshKey={dashboardRefreshKey}
           onEnterCase={(id, tab, deadlineId) => loadCaseDetail(id, { tab, deadlineId })}
           onEnterPendingReviewCase={(id, docId) => loadCaseDetail(id, { tab: 'assistant', focusDocId: docId, focusInbox: !docId })}
-          onBulkDismiss={(caseIds) => api.bulkDismissCases(caseIds)}
+          onBulkDismiss={(confirmations) => api.bulkDismissCases(confirmations)}
           onBulkClose={(caseIds) => api.bulkCloseCases(caseIds)}
           onCasesChanged={refreshCasesList}
           onOpenIntakeItem={(focusIntakeId) => openGlobalIntake({ mode: 'auto', focusIntakeId })}
@@ -1440,7 +1445,7 @@ export const App: React.FC = () => {
             if (request.kind === 'court-sms') {
               openGlobalIntake({
                 mode: 'auto',
-                initialSms: { requestId: crypto.randomUUID(), text: request.text, autoProcess: true }
+                initialSms: { requestId: crypto.randomUUID(), text: request.text, autoProcess: true, onAccepted: request.onAccepted }
               });
               return;
             }

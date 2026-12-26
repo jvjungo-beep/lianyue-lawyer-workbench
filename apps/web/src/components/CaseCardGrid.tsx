@@ -19,6 +19,7 @@ import type { BulkUpdateCaseWorkStatusResult } from '../bulkCaseActions';
 import { BulkCaseActionModal } from './BulkCaseActionModal';
 import { CaseReconcilePanel } from './CaseReconcilePanel';
 import type { BulkCaseAction, BulkCaseActionResult } from './BulkCaseActionModal';
+import type { BulkDismissConfirmation } from '../api/casesAndDashboard';
 
 export interface CaseCardGridProps {
   cases: CaseSummary[];
@@ -29,7 +30,7 @@ export interface CaseCardGridProps {
   onOpenManualRegister?: () => void;
   onOpenSuspectAudit: () => void;
   onOpenIncrementalScan: () => void;
-  onBulkDismiss?: (caseIds: string[]) => Promise<BulkDismissResult>;
+  onBulkDismiss?: (confirmations: BulkDismissConfirmation[]) => Promise<BulkDismissResult>;
   onBulkClose?: (caseIds: string[]) => Promise<BulkUpdateCaseWorkStatusResult>;
   onCasesChanged?: () => unknown | Promise<unknown>;
   onReconcileCases: () => Promise<{
@@ -199,10 +200,11 @@ export const CaseCardGrid: React.FC<CaseCardGridProps> = ({
     setBulkAction(action);
   };
 
-  const executeBulkAction = async (): Promise<BulkCaseActionResult> => {
+  const executeBulkAction = async (confirmations?: BulkDismissConfirmation[]): Promise<BulkCaseActionResult> => {
     const ids = bulkActionCases.map((item) => item.id);
     if (bulkAction === 'dismiss') {
-      return onBulkDismiss ? await onBulkDismiss(ids) : await api.bulkDismissCases(ids);
+      if (!confirmations?.length) throw new Error('批量移出必须先逐案查看影响清单并二次确认');
+      return onBulkDismiss ? await onBulkDismiss(confirmations) : await api.bulkDismissCases(confirmations);
     }
     if (bulkAction === 'close' && onBulkClose) return await onBulkClose(ids);
     throw new Error('批量操作尚未接入');

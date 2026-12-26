@@ -69,10 +69,14 @@ export const TEAM_TODO_SETTINGS_CHANGED_EVENT = 'litigation:team-todo-settings-c
 export function teamTodoMemberName(members: TeamPerson[], personKey?: string | null): string {
   if (!personKey) return '未指定';
   if (personKey === WECHAT_UNBOUND_PERSON_KEY) return WECHAT_UNBOUND_PERSON_NAME;
-  return members.find((item) => item.personKey === personKey)?.name
-    || members.find((item) => item.memberUuid === personKey)?.name
-    || members.find((item) => item.aliases?.includes(personKey))?.name
-    || personKey;
+  const idMatches = members.filter((item) => item.personKey === personKey || item.memberUuid === personKey);
+  if (idMatches.length === 1) return idMatches[0].name;
+  if (idMatches.length > 1) return `${personKey}（同名待核对）`;
+  // 旧别名/姓名只在唯一精确命中时归人；共享别名显示待核对，不取首个成员。
+  const aliasMatches = members.filter((item) => item.aliases?.includes(personKey) || item.name === personKey);
+  if (aliasMatches.length === 1) return aliasMatches[0].name;
+  if (aliasMatches.length > 1) return `${personKey}（同名待核对）`;
+  return personKey;
 }
 
 function compareInstants(left: string, right: string): number {

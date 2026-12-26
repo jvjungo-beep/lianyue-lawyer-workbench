@@ -61,3 +61,11 @@ test('预览实际清单逐项展示并把生成与发送分开，补图不影�
   assert.match(mcp, /AI 不得代为确认/);
   assert.match(mcp, /preview_case_work_logs/);
 });
+
+test('P0-06/P1-07 备份预览不显示对客文本区块，改选对客清单后换新操作号', () => {
+  const source = fs.readFileSync(new URL('./components/CaseLogExportControls.tsx', import.meta.url), 'utf8');
+  assert.match(source, /plan\.purpose === 'client_report'/);
+  assert.match(source, /clientOperation\.current = ''/);
+  const mcp = fs.readFileSync(new URL('../../../packages/legal-mcp/src/index.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(mcp, /\/api\/team-collab\/status'\)\.catch\(\(\) => null\)/);
+});

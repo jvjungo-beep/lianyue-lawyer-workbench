@@ -72,3 +72,23 @@ test('streamChat abort is cancellation, not a second model attempt or an error',
     globalThis.fetch = originalFetch;
   }
 });
+
+test('streamChat 在分片之间被取消时不得误报 done，必须返回 cancelled', async () => {
+  const originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  globalThis.fetch = async () => sseResponse([
+    'event: status\ndata: {"message":"正在处理"}\n\n',
+    'event: done\ndata: {"message":{"id":"m1"}}\n\n'
+  ]);
+  try {
+    let cancelled = '';
+    const outcome = await api.streamChat('case_test', { message: '分片中断测试' }, {
+      onStatus: () => { controller.abort(); },
+      onCancelled: (message) => { cancelled = message || ''; }
+    }, controller.signal);
+    assert.equal(outcome.outcome, 'cancelled');
+    assert.match(cancelled, /已停止/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

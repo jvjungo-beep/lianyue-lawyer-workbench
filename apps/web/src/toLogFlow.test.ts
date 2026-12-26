@@ -26,7 +26,8 @@ test('转日志首次确认文案与后台一致，分步回执区分日志与�
 
   const missing = interpretToLogLookup({ operationId: 'op-x', state: 'not_found' });
   assert.equal(missing.logSaved, false);
-  assert.match(missing.message, /不会自动重发/);
+  assert.equal(missing.canRetry, true);
+  assert.match(missing.message, /重新提交/);
 
   assert.equal(isUnknownToLogError(new Error('network')), true);
   assert.equal(isUnknownToLogError({ status: 0 }), true);

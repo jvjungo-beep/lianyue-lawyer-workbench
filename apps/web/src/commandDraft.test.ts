@@ -60,7 +60,9 @@ test('命令栏迟到结果只清同版本输入，失败卡支持展开/复制/
   assert.match(source, /clearCommandDraftIfRevision\(activeKey, draftRevision\)/);
   assert.match(source, /迟到结果只移除本卡片，绝不清空当前输入/);
   assert.match(source, /readStoredCommandCards<CommandCard>/);
-  assert.match(source, /writeStoredCommandCards\(commandCardsKey\(activeKey\), cards\)/);
+  assert.match(source, /writeStoredCommandCards\(commandCardsKey\(cardsKey\), cards\)/);
+  assert.match(source, /cardsKey !== activeKey/);
+  assert.match(source, /verifiedNotFound/);
   assert.match(source, /setCards\(\(prev\) => prev\.filter\(\(item\) => item\.id !== card\.id\)\)/);
   assert.match(source, /本次请求未完成/);
   assert.match(source, /展开/);

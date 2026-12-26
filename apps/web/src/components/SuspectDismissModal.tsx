@@ -1,7 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Loader2, ScanSearch, ShieldCheck, X } from 'lucide-react';
-import type { SuspectCaseAudit, SuspectCaseGroup, SuspectCaseItem } from '@litigation/shared';
+import type { CaseDismissalImpact, SuspectCaseAudit, SuspectCaseGroup, SuspectCaseItem } from '@litigation/shared';
 import { api } from '../api';
+
+interface DismissConfirmation {
+  caseId: string;
+  impactDigest: string;
+  confirmed: true;
+}
 
 interface SuspectDismissModalProps {
   open: boolean;
@@ -31,6 +37,8 @@ export const SuspectDismissModal: React.FC<SuspectDismissModalProps> = ({ open, 
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [step, setStep] = useState<'select' | 'confirm' | 'done'>('select');
   const [busy, setBusy] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [impacts, setImpacts] = useState<CaseDismissalImpact[]>([]);
   const [result, setResult] = useState<{ dismissed: number; skipped: number } | null>(null);
 
   useEffect(() => {
@@ -40,6 +48,7 @@ export const SuspectDismissModal: React.FC<SuspectDismissModalProps> = ({ open, 
     setGroup('all');
     setStep('select');
     setResult(null);
+    setImpacts([]);
     setLoading(true);
     api.auditSuspectCases()
       .then(setAudit)
@@ -68,11 +77,31 @@ export const SuspectDismissModal: React.FC<SuspectDismissModalProps> = ({ open, 
     });
   };
 
+  const previewSelected = async () => {
+    if (!selectedIds.length || previewing) return;
+    setPreviewing(true);
+    try {
+      // 进入确认步时读取每案最新影响清单并冻结摘要；提交时只发送这份冻结摘要。
+      const list = await Promise.all(selectedIds.map((caseId) => api.previewDismissImpact(caseId)));
+      setImpacts(list);
+      setStep('confirm');
+    } catch (err) {
+      onNotify(`读取影响清单失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally { setPreviewing(false); }
+  };
+
   const confirmDismiss = async () => {
     if (!selectedIds.length) return;
+    if (!impacts.length || !selectedIds.every((caseId) => impacts.some((item) => item.caseId === caseId))) {
+      onNotify('影响清单尚未读取完整，请返回重选后重新预览');
+      return;
+    }
     setBusy(true);
     try {
-      const res = await api.bulkDismissCases(selectedIds);
+      const confirmations: DismissConfirmation[] = impacts
+        .filter((impact) => selectedIds.includes(impact.caseId))
+        .map((impact) => ({ caseId: impact.caseId, impactDigest: impact.digest, confirmed: true as const }));
+      const res = await api.bulkDismissCases(confirmations);
       setResult({ dismissed: res.dismissed.length, skipped: res.skipped.length });
       setStep('done');
       onNotify(`已移出 ${res.dismissed.length} 个疑似误扫目录：平台登记已清理，电脑上的文件夹与文件未做任何改动`);
@@ -158,11 +187,11 @@ export const SuspectDismissModal: React.FC<SuspectDismissModalProps> = ({ open, 
                 <button type="button" onClick={onClose} className="cursor-pointer rounded-md border border-slate-200 bg-white px-3 py-1.5 text-[11px] text-slate-600 hover:bg-slate-50">取消</button>
                 <button
                   type="button"
-                  disabled={!selectedIds.length}
-                  onClick={() => setStep('confirm')}
+                  disabled={!selectedIds.length || previewing}
+                  onClick={() => void previewSelected()}
                   className="rounded-md bg-[#9f1e3a] px-3 py-1.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-45"
                 >
-                  预览并移出所选（{selectedIds.length}）
+                  {previewing ? '正在读取影响清单…' : `预览并移出所选（${selectedIds.length}）`}
                 </button>
               </div>
             </div>
@@ -183,19 +212,22 @@ export const SuspectDismissModal: React.FC<SuspectDismissModalProps> = ({ open, 
                 </div>
               </div>
               <div className="mt-3 space-y-1">
-                {audit?.items
-                  .filter((item) => selected[item.caseId])
-                  .map((item) => (
-                    <div key={item.caseId} className="rounded border border-slate-200 px-3 py-1.5">
-                      <div className="text-[11px] font-medium text-slate-800">{item.name}</div>
-                      <div className="break-all font-mono text-[10px] text-slate-400">{item.rootPath}</div>
+                {impacts.filter((impact) => selectedIds.includes(impact.caseId)).map((impact) => (
+                  <div key={impact.caseId} className="rounded border border-slate-200 px-3 py-2">
+                    <div className="text-[11px] font-medium text-slate-800">{impact.caseName}{impact.caseNumber ? `（${impact.caseNumber}）` : ''}</div>
+                    <div className="break-all font-mono text-[10px] text-slate-400">{impact.rootPath}</div>
+                    <div className="mt-1 text-[10px] leading-5 text-slate-600">
+                      材料 {impact.counts.documents} 份 · 待办 {impact.counts.deadlines} 项 · 日志 {impact.counts.logs} 条
+                      {impact.willRename && <span className="ml-2 text-amber-700">将更名为 {impact.newFolderName || '规范名称'}</span>}
+                      {impact.effects.length > 0 && <ul className="mt-0.5 list-disc pl-4">{impact.effects.map((effect, i) => <li key={i}>{effect}</li>)}</ul>}
                     </div>
-                  ))}
+                  </div>
+                ))}
               </div>
             </div>
             <div className="flex shrink-0 items-center justify-end gap-2 border-t border-slate-100 px-4 py-3">
-              <button type="button" onClick={() => setStep('select')} disabled={busy} className="cursor-pointer rounded-md border border-slate-200 bg-white px-3 py-1.5 text-[11px] text-slate-600 hover:bg-slate-50 disabled:opacity-50">返回重选</button>
-              <button type="button" onClick={() => void confirmDismiss()} disabled={busy} className="rounded-md bg-[#9f1e3a] px-3 py-1.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-50">
+              <button type="button" onClick={() => { setImpacts([]); setStep('select'); }} disabled={busy} className="cursor-pointer rounded-md border border-slate-200 bg-white px-3 py-1.5 text-[11px] text-slate-600 hover:bg-slate-50 disabled:opacity-50">返回重选</button>
+              <button type="button" onClick={() => void confirmDismiss()} disabled={busy || !impacts.length} className="rounded-md bg-[#9f1e3a] px-3 py-1.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-50">
                 {busy ? '正在移出…' : `确认移出 ${selectedIds.length} 个目录`}
               </button>
             </div>

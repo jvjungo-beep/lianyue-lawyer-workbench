@@ -40,7 +40,7 @@ function PlanDetails({ plan, scope, clientSelection, onClientSelectionChange }: 
     <p><strong>快照：</strong>{new Date(plan.capturedAt).toLocaleString('zh-CN')} · 计划 {plan.planId}{plan.watermark !== undefined ? ` · H=${plan.watermark}` : ''} · 有效至 {new Date(plan.expiresAt).toLocaleString('zh-CN')}</p>
     {plan.exclusions.length > 0 && <div className="rounded bg-amber-50 p-2 text-amber-900"><strong>排除项：</strong>{plan.exclusions.map((item, index) => <p key={`${item.code}-${index}`}>{item.message}（{item.count}）</p>)}</div>}
     {(plan.suspectedDuplicates || []).length > 0 && <div className="rounded bg-rose-50 p-2 text-rose-800"><strong>疑似重复（导出前请逐条确认）：</strong>{(plan.suspectedDuplicates || []).map((item) => <p key={item.logIds.join(',')}>{item.date} · {item.message}</p>)}</div>}
-    <div className="rounded border border-slate-200 bg-slate-50 p-2">
+    {plan.purpose === 'client_report' && <div className="rounded border border-slate-200 bg-slate-50 p-2">
       <div className="font-medium text-slate-700">逐条实际对客文本（默认仅含明确可对客内容，不含署名、历史、撤销项与内部批注；疑似重复或用途不明条目默认不选，请逐条确认或修改对客文本）：</div>
       {(plan.entries || []).length === 0 ? <p className="text-slate-400">没有可对客内容</p> : (
         <div className="mt-1 max-h-56 space-y-1.5 overflow-auto">
@@ -92,7 +92,7 @@ function PlanDetails({ plan, scope, clientSelection, onClientSelectionChange }: 
           })}
         </div>
       )}
-    </div>
+    </div>}
   </div>;
 }
 
@@ -331,7 +331,11 @@ export function CaseLogExportControls({
 
     {clientPlan && <section className="rounded-lg border border-slate-200 bg-slate-50 p-2.5" aria-label="客户版导出预览">
       <div className="flex items-center justify-between gap-2"><strong>导出客户版 · 只读计划预览</strong><button type="button" onClick={() => setClientPlan(null)} className="text-slate-400 cursor-pointer">关闭</button></div>
-      <PlanDetails plan={clientPlan} scope={scope} clientSelection={clientSelection} onClientSelectionChange={setClientSelection} />
+      <PlanDetails plan={clientPlan} scope={scope} clientSelection={clientSelection} onClientSelectionChange={(next) => {
+        // 对客清单改选后必须换新操作号；原操作号绑定旧确认清单，二次提交会冲突。
+        clientOperation.current = '';
+        setClientSelection(next);
+      }} />
       <div className="mt-2 flex justify-end"><button type="button" disabled={Boolean(busy)} onClick={() => void executeClient()} className="brand-primary px-3 py-1.5 text-[11px] text-white cursor-pointer disabled:opacity-45">{busy === 'client-run' ? '正在按固定计划生成…' : '确认范围并生成客户版'}</button></div>
     </section>}
 

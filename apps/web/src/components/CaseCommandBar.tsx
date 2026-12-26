@@ -35,6 +35,8 @@ interface CommandCard {
   rawInput: string;
   text: string;
   refs: string[];
+  /** 冻结本次提交时附带的外部文件引用，失败重试不丢失也不改吃当前最新引用。 */
+  externalRefs?: ExternalFileRef[];
   reasoningEffort: QwenReasoningEffort;
   operationId: string;
   draftKey: string;
@@ -43,6 +45,8 @@ interface CommandCard {
   state: 'running' | 'failed' | 'done';
   error?: string;
   verify?: string;
+  /** 权威回查确认没有对应任务后才允许换新操作号重发。 */
+  verifiedNotFound?: boolean;
   expanded?: boolean;
 }
 
@@ -52,6 +56,7 @@ export const CaseCommandBar: React.FC<{
   threadId?: string;
   onCommand: (text: string, options?: {
     referencedDocIds?: string[];
+    externalReferences?: ExternalFileRef[];
     reasoningEffort?: QwenReasoningEffort;
     clientContext?: CommandClientContext;
   }) => Promise<void>;
@@ -101,6 +106,8 @@ export const CaseCommandBar: React.FC<{
   const [input, setInput] = useState('');
   const [running, setRunning] = useState(false);
   const [cards, setCards] = useState<CommandCard[]>([]);
+  /** 卡片实际归属键：切案首轮渲染时 activeKey 已变而 cards 仍是旧案，禁止把旧卡写入新案键。 */
+  const [cardsKey, setCardsKey] = useState('');
   const [clearing, setClearing] = useState(false);
   const [confirmClearChat, setConfirmClearChat] = useState(false);
   const [clearError, setClearError] = useState('');
@@ -145,13 +152,15 @@ export const CaseCommandBar: React.FC<{
       card.state === 'running'
         ? { ...card, state: 'failed' as const, error: '页面已切换或刷新，原请求结果待核实；请点核实或重试' }
         : card);
+    setCardsKey(activeKey);
     setCards(storedCards);
     setConfirmClearChat(false);
     setClearError('');
   }, [caseId, threadId, activeKey]);
   useEffect(() => {
-    writeStoredCommandCards(commandCardsKey(activeKey), cards);
-  }, [cards, activeKey]);
+    if (!cardsKey || cardsKey !== activeKey) return;
+    writeStoredCommandCards(commandCardsKey(cardsKey), cards);
+  }, [cards, cardsKey, activeKey]);
   useEffect(() => setAttachDoc(false), [selectedDoc?.id]);
   useEffect(() => {
     if (!prefillRequest?.text) return;
@@ -167,6 +176,7 @@ export const CaseCommandBar: React.FC<{
     try {
       await onCommand(card.text, {
         ...(card.refs.length ? { referencedDocIds: card.refs } : {}),
+        ...(card.externalRefs?.length ? { externalReferences: card.externalRefs } : {}),
         reasoningEffort: card.reasoningEffort,
         clientContext: {
           caseId: card.caseId,
@@ -209,6 +219,7 @@ export const CaseCommandBar: React.FC<{
       rawInput: raw,
       text,
       refs,
+      ...(externalRefs.length ? { externalRefs: externalRefs.map((ref) => ({ ...ref })) } : {}),
       reasoningEffort,
       operationId: `cmd:${crypto.randomUUID()}`,
       draftKey: activeKey,
@@ -233,6 +244,26 @@ export const CaseCommandBar: React.FC<{
     await runCard(card);
   };
 
+  const removeCard = (cardId: string) => {
+    setCards((prev) => prev.filter((item) => item.id !== cardId));
+  };
+
+  /** 只有权威核实确认原操作号没有启动任务后，才允许换新操作号重新提交同一段文字。 */
+  const resendAsNew = async (card: CommandCard) => {
+    if (running || !card.verifiedNotFound) return;
+    const next: CommandCard = {
+      ...card,
+      id: `cmd-card-${crypto.randomUUID()}`,
+      operationId: `cmd:${crypto.randomUUID()}`,
+      state: 'running',
+      error: undefined,
+      verify: undefined,
+      verifiedNotFound: undefined
+    };
+    setCards((prev) => [...prev, next]);
+    await runCard(next);
+  };
+
   const copyCard = async (card: CommandCard) => {
     try {
       await navigator.clipboard.writeText(card.text);
@@ -242,23 +273,31 @@ export const CaseCommandBar: React.FC<{
   };
 
   const verifyCard = async (card: CommandCard) => {
+    const stillCurrent = () => currentKeyRef.current === card.key;
     try {
       const result = await api.getCollabOperation(card.operationId);
       const state = 'state' in result && typeof result.state === 'string' ? result.state : 'unknown';
       let message = state === 'not_found'
         ? '未找到该操作号的回执；如任务已启动，请到任务中心核对，不会重复执行。'
         : `操作号状态：${state}`;
+      let verifiedNotFound = false;
       if (state === 'not_found') {
         try {
-          const { tasks } = await api.listTasks(card.caseId);
-          const task = tasks.find((item) => item.operationId === card.operationId);
+          // 按操作号精确回查任务，不受任务列表 100 条上限影响。
+          const { task } = await api.getTaskByOperation(card.operationId);
           if (task) message = `已启动任务 ${task.id}（${task.status}），请到任务中心或原会话核对，不会重复执行。`;
+          else {
+            verifiedNotFound = true;
+            message = '权威回查确认原操作号未启动任务；可关闭本卡，或用新操作号重新提交同一段文字。';
+          }
         } catch { /* keep generic message */ }
       }
-      setCards((prev) => prev.map((item) => (item.id === card.id ? { ...item, verify: message } : item)));
+      if (!stillCurrent()) return;
+      setCards((prev) => prev.map((item) => (item.id === card.id ? { ...item, verify: message, verifiedNotFound } : item)));
     } catch (err) {
+      if (!stillCurrent()) return;
       setCards((prev) => prev.map((item) => (item.id === card.id
-        ? { ...item, verify: `核实失败：${err instanceof Error ? err.message : String(err)}` }
+        ? { ...item, verify: `核实失败：${err instanceof Error ? err.message : String(err)}`, verifiedNotFound: false }
         : item)));
     }
   };
@@ -326,6 +365,7 @@ export const CaseCommandBar: React.FC<{
               onClick={() => {
                 if ('requireDoc' in item && item.requireDoc && selectedDoc) setAttachDoc(true);
                 setInput(item.prompt);
+                persistDraft(item.prompt);
                 inputRef.current?.focus();
               }}
               className="rounded-md border border-[#dfe4eb] bg-[#fafbfc] px-2.5 py-1.5 text-xs text-[#52647c] hover:border-[#e2bdc8] hover:bg-[#f9edf0] hover:text-[#9f1e3a] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
@@ -420,6 +460,10 @@ export const CaseCommandBar: React.FC<{
                       <>
                         <button type="button" disabled={running} onClick={() => void retryCard(card)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer disabled:opacity-45">重试</button>
                         <button type="button" onClick={() => void verifyCard(card)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer">核实</button>
+                        {card.verifiedNotFound && (
+                          <button type="button" disabled={running} onClick={() => void resendAsNew(card)} className="rounded border border-[#e2bdc8] bg-[#f9edf0] px-1.5 py-0.5 font-medium text-[#9f1e3a] cursor-pointer disabled:opacity-45">新号重发</button>
+                        )}
+                        <button type="button" disabled={running} onClick={() => removeCard(card.id)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 cursor-pointer disabled:opacity-45">关闭</button>
                       </>
                     )}
                   </span>

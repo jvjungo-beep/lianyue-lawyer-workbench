@@ -230,3 +230,13 @@ test('目录 degraded 有独立标识，正文上限前后端统一为 4000', ()
     ...overview([]), issues: [{ code: 'todo_root_unavailable', message: '模拟目录离线' }]
   }), true);
 });
+
+test('P1-06 共享别名不再取首个成员，显示待核对而非静默归人', () => {
+  const shared: TeamPerson[] = [
+    { personKey: 'p1', name: '张律师', aliases: ['张律'], workLogFolder: '/z', available: true },
+    { personKey: 'p2', name: '张律师二', aliases: ['张律'], workLogFolder: '/l', available: true }
+  ];
+  assert.match(teamTodoMemberName(shared, '张律'), /同名待核对/);
+  assert.equal(teamTodoMemberName(shared, 'p1'), '张律师');
+  assert.equal(teamTodoMemberName(members, '李律师'), '李律师');
+});

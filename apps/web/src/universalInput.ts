@@ -3,6 +3,8 @@ export type UniversalInputKind = 'court_sms' | 'work_log';
 export interface UniversalIntakeRequest {
   kind: 'court-sms' | 'text-material';
   text: string;
+  /** 收件箱确认受理法院短信后的回调：用于清空已转交的输入框并清理草稿。 */
+  onAccepted?: () => void;
 }
 
 export type UniversalInputRoute =
