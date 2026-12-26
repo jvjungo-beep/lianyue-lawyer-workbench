@@ -68,7 +68,7 @@ function seedUnbound(caseId: string, name: string, rootPath: string) {
   );
 }
 
-function addDocument(caseId: string, id: string) {
+function addDocument(caseId: string, id: string, sha = id) {
   const now = new Date().toISOString();
   upsertDocument({
     id,
@@ -80,7 +80,7 @@ function addDocument(caseId: string, id: string) {
     ext: '.pdf',
     mimeType: 'application/pdf',
     sizeBytes: 12,
-    sha256: id,
+    sha256: sha,
     pageCount: 1,
     parseStatus: 'ok',
     createdAt: now,
@@ -215,7 +215,13 @@ test('02-C 重新定位保留原 ID 与旧材料链接；标识冲突与一址�
   fs.mkdirSync(originalDir, { recursive: true });
   const registered = registerExistingCaseFolder({ rootPath: originalDir, caseName: '重定位案', businessCategory: 'civil' });
   const caseId = registered.profile.caseId;
-  addDocument(caseId, 'doc-relocate');
+  const materialDir = path.join(originalDir, '01_起诉材料');
+  fs.mkdirSync(materialDir, { recursive: true });
+  const materialPath = path.join(materialDir, 'doc-relocate.pdf');
+  const materialBytes = Buffer.from('%PDF-1.7\nrelocate-material\n%%EOF');
+  fs.writeFileSync(materialPath, materialBytes);
+  const materialSha = (await import('../caseManager.js')).computeSha256(materialBytes);
+  addDocument(caseId, 'doc-relocate', materialSha);
   const newDir = path.join(parent, '新位置');
   fs.renameSync(originalDir, newDir);
 
@@ -228,19 +234,19 @@ test('02-C 重新定位保留原 ID 与旧材料链接；标识冲突与一址�
   fs.mkdirSync(mismatchDir, { recursive: true });
   writePortableCaseMetadata(mismatchDir, { ...registered.profile, caseId: 'case_abcdef012345' } as never);
   await assert.rejects(
-    () => relocateCaseFolder(caseId, { newPath: mismatchDir }),
+    () => relocateCaseFolder(caseId, { newPath: mismatchDir, expectedKeyVersion: 1 }),
     (error: { code?: string }) => error.code === 'IDENTITY_MISMATCH'
   );
 
   // 一址多案：目标目录已是别的案件。
   await assert.rejects(
-    () => relocateCaseFolder(caseId, { newPath: foreignDir }),
+    () => relocateCaseFolder(caseId, { newPath: foreignDir, expectedKeyVersion: 1 }),
     (error: { code?: string }) => error.code === 'MULTIPLE_CASES_AT_PATH'
   );
   assert.equal(getCaseRow(caseId)?.rootPath, originalDir, '失败的预演不得改变登记');
 
   // 取消（不调用）无变化；确认后仍是原 ID，旧材料链接可用。
-  const relocated = await relocateCaseFolder(caseId, { newPath: newDir });
+  const relocated = await relocateCaseFolder(caseId, { newPath: newDir, expectedKeyVersion: 1 });
   assert.equal(relocated.caseId, caseId);
   assert.equal(relocated.rootPath, fs.realpathSync(newDir));
   assert.equal(relocated.preserved.documents, 1);
@@ -270,4 +276,61 @@ test('02-C 重新定位保留原 ID 与旧材料链接；标识冲突与一址�
   // 清单变化后旧摘要失效。
   addDocument(caseId, 'doc-relocate-2');
   assert.notEqual(previewCaseDismissalImpact(caseId).digest, impact.digest);
+});
+
+
+test('P0-03 登记目录被他人身份占用不得判为正常；缺失或过期映射版本拒绝重定位', async () => {
+  const parent = path.join(root, 'cases');
+  const caseDir = path.join(parent, '原甲案目录');
+  fs.mkdirSync(caseDir, { recursive: true });
+  const registered = registerExistingCaseFolder({ rootPath: caseDir, caseName: '原甲案', businessCategory: 'civil' });
+  const caseId = registered.profile.caseId;
+  const reconciled = await reconcileCaseFolders();
+  assert.equal(reconciled.items.find((item) => item.caseId === caseId)?.status, 'ok');
+
+  // 原甲案目录被另一身份目录占用（例如甲案目录移走、乙案恰好复用原路径）。
+  const foreignDir = path.join(parent, '乙案目录');
+  fs.mkdirSync(foreignDir, { recursive: true });
+  writePortableCaseMetadata(foreignDir, { ...registered.profile, caseId: 'case_abcdef012345' } as never);
+  fs.rmSync(caseDir, { recursive: true, force: true });
+  fs.renameSync(foreignDir, caseDir);
+
+  const after = await reconcileCaseFolders();
+  const item = after.items.find((entry) => entry.caseId === caseId);
+  assert.equal(item?.status, 'needs_manual_locate');
+  assert.match(item?.reason || '', /身份|不一致|占用/);
+  assert.equal(typeof item?.mappingVersion, 'number');
+
+  const targetDir = path.join(parent, '合法新目录');
+  fs.mkdirSync(targetDir, { recursive: true });
+  writePortableCaseMetadata(targetDir, registered.profile as never);
+  await assert.rejects(
+    () => relocateCaseFolder(caseId, { newPath: targetDir } as never),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'MAPPING_VERSION_REQUIRED'
+  );
+  await assert.rejects(
+    () => relocateCaseFolder(caseId, { newPath: targetDir, expectedKeyVersion: 99 }),
+    (error: { statusCode?: number; code?: string }) => error.statusCode === 409 && error.code === 'MAPPING_VERSION_CHANGED'
+  );
+  const ok = await relocateCaseFolder(caseId, { newPath: targetDir, expectedKeyVersion: 1 });
+  assert.equal(ok.rootPath, fs.realpathSync(targetDir));
+});
+
+test('P0-03 解除排除、移除排除记录与批量移出缺二次确认时零写入', async () => {
+  const headers = { 'x-litigation-workbench': '1', 'x-litigation-direct-user': '1' };
+  const restoreRefused = await app.inject({
+    method: 'POST', url: '/api/case-dismissals/restore', headers, payload: { id: 'any', confirmed: false }
+  });
+  assert.equal(restoreRefused.statusCode, 409);
+  assert.equal(restoreRefused.json().code, 'CONFIRMATION_REQUIRED');
+  const removeRefused = await app.inject({
+    method: 'POST', url: '/api/case-dismissals/remove', headers, payload: { id: 'any', confirmed: false }
+  });
+  assert.equal(removeRefused.statusCode, 409);
+  assert.equal(removeRefused.json().code, 'CONFIRMATION_REQUIRED');
+  const bulkRefused = await app.inject({
+    method: 'POST', url: '/api/case-audit/bulk-dismiss', headers, payload: { caseIds: ['case_any'] }
+  });
+  assert.equal(bulkRefused.statusCode, 409);
+  assert.equal(bulkRefused.json().code, 'DISMISS_CONFIRMATION_REQUIRED');
 });

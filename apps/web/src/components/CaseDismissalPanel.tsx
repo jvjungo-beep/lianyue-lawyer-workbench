@@ -13,6 +13,7 @@ export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmReleaseId, setConfirmReleaseId] = useState<string | null>(null);
+  const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
   const [syncingMarkers, setSyncingMarkers] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -31,7 +32,7 @@ export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify
   const restore = async (item: CaseDismissal) => {
     setBusyId(item.id);
     try {
-      const res = await api.restoreCaseDismissal(item.id);
+      const res = await api.restoreCaseDismissal(item.id, true);
       onNotify(`已恢复登记「${res.caseName}」${res.existed ? '（此前已登记，未重复建案）' : ''}`);
       await refresh();
     } catch (err) {
@@ -65,7 +66,7 @@ export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify
   const release = async (item: CaseDismissal) => {
     setBusyId(item.id);
     try {
-      await api.removeCaseDismissal(item.id);
+      await api.removeCaseDismissal(item.id, true);
       setConfirmReleaseId((prev) => (prev === item.id ? null : prev));
       onNotify(`已解除排除「${item.caseName}」：下次扫描可以重新发现该目录`);
       await refresh();
@@ -118,14 +119,35 @@ export const CaseDismissalPanel: React.FC<CaseDismissalPanelProps> = ({ onNotify
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={busyId === item.id}
-                    onClick={() => void restore(item)}
-                    className="flex items-center gap-1 rounded-md border border-[#e7c9d2] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#a61e3c] cursor-pointer hover:bg-[#fdf5f7] disabled:opacity-50"
-                  >
-                    <RotateCcw className="h-3 w-3" />恢复登记
-                  </button>
+                  {confirmRestoreId === item.id ? (
+                    <span className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busyId === item.id}
+                        onClick={() => setConfirmRestoreId(null)}
+                        className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[11px] text-slate-500 cursor-pointer hover:bg-slate-50"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === item.id}
+                        onClick={() => { setConfirmRestoreId(null); void restore(item); }}
+                        className="rounded-md bg-[#9f1e3a] px-2.5 py-1.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-50"
+                      >
+                        确认恢复
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busyId === item.id}
+                      onClick={() => setConfirmRestoreId(item.id)}
+                      className="flex items-center gap-1 rounded-md border border-[#e7c9d2] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#a61e3c] cursor-pointer hover:bg-[#fdf5f7] disabled:opacity-50"
+                    >
+                      <RotateCcw className="h-3 w-3" />恢复登记
+                    </button>
+                  )}
                   {confirmReleaseId === item.id ? (
                     <span className="flex items-center gap-1.5">
                       <button

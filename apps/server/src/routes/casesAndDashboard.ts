@@ -322,16 +322,24 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   });
 
 
-  app.delete<{ Params: { caseId: string } }>('/api/cases/:caseId', async (req) => {
-    await withAgentApproval({
-      tool: 'delete_case',
-      sessionKind: 'mcp',
-      sessionKey: req.params.caseId,
-      args: { caseId: req.params.caseId },
-      userDirect: req.headers['x-litigation-direct-user'] === '1'
-    });
-    return { ok: true };
-  });
+  app.delete<{ Params: { caseId: string }; Body?: { confirmed?: boolean; impactDigest?: string } }>(
+    '/api/cases/:caseId',
+    async (req, reply) => {
+      const impactDigest = req.body?.impactDigest?.trim();
+      if (req.body?.confirmed !== true || !impactDigest) {
+        return reply.code(409).send({ error: '删除案件登记需要先查看影响清单并二次确认', code: 'DISMISS_CONFIRMATION_REQUIRED' });
+      }
+      // 影响清单核对在审批执行器内完成：已批准的重放直接返回原结果，不重复删除。
+      await withAgentApproval({
+        tool: 'delete_case',
+        sessionKind: 'mcp',
+        sessionKey: req.params.caseId,
+        args: { caseId: req.params.caseId, confirmed: true, impactDigest },
+        userDirect: req.headers['x-litigation-direct-user'] === '1'
+      });
+      return { ok: true };
+    }
+  );
 
   // ─── 平台排除清单：人工确认「这不是案件」，只删登记、物理文件夹零改动 ──────
   // 独立移出入口：先取影响清单，再带同一份摘要二次确认；清单变化即失效。
@@ -381,8 +389,11 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   app.get('/api/case-dismissals', async () => listCaseDismissals());
   app.post<{ Body: { dryRun?: boolean } }>('/api/case-dismissals/write-portable-markers', async (req) =>
     backfillPortableDismissalMarkers({ dryRun: req.body?.dryRun === true }));
-  app.post<{ Body: { id?: string; addFolderTag?: boolean } }>('/api/case-dismissals/restore', async (req, reply) => {
+  app.post<{ Body: { id?: string; addFolderTag?: boolean; confirmed?: boolean } }>('/api/case-dismissals/restore', async (req, reply) => {
     if (!req.body?.id) return reply.code(400).send({ error: '缺少排除记录 id' });
+    if (req.body?.confirmed !== true) {
+      return reply.code(409).send({ error: '恢复登记需要本人二次确认', code: 'CONFIRMATION_REQUIRED' });
+    }
     try {
       return restoreDismissal(req.body.id, { addFolderTag: req.body.addFolderTag === true });
     } catch (error) {
@@ -507,21 +518,41 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
   });
   // 疑似误扫批量核查：只读审计 + 批量移出（与单案同一套「只删登记、物理文件夹零改动」逻辑）
   app.get('/api/case-audit/suspects', async () => auditSuspectCases());
-  app.post<{ Body: { caseIds?: string[] } }>('/api/case-audit/bulk-dismiss', async (req, reply) => {
+  app.post<{
+    Body: { caseIds?: string[]; confirmations?: Array<{ caseId?: string; impactDigest?: string; confirmed?: boolean }> };
+  }>('/api/case-audit/bulk-dismiss', async (req, reply) => {
+    const caseIds = Array.isArray(req.body?.caseIds) ? req.body.caseIds : [];
+    if (caseIds.length === 0) return reply.code(400).send({ error: '没有要移出的案件' });
+    const confirmations = Array.isArray(req.body?.confirmations) ? req.body.confirmations : [];
+    const byId = new Map(confirmations.map((item) => [item.caseId || '', item]));
     try {
+      for (const caseId of caseIds) {
+        const confirmation = byId.get(caseId);
+        if (!confirmation || confirmation.confirmed !== true || !confirmation.impactDigest) {
+          return reply.code(409).send({ error: '批量移出必须逐案查看影响清单并二次确认', code: 'DISMISS_CONFIRMATION_REQUIRED' });
+        }
+        const impact = previewCaseDismissalImpact(caseId);
+        if (impact.digest !== confirmation.impactDigest) {
+          return reply.code(409).send({ error: '影响清单已变化，请重新查看并确认', code: 'DISMISS_IMPACT_CHANGED' });
+        }
+      }
       return await withAgentApproval({
         tool: 'bulk_dismiss_cases',
         sessionKind: 'mcp',
-        args: { caseIds: Array.isArray(req.body?.caseIds) ? req.body.caseIds : [] },
+        args: { caseIds, confirmations },
         userDirect: req.headers['x-litigation-direct-user'] === '1'
       });
     } catch (error) {
       if (error instanceof AgentApprovalError) throw error;
-      return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
+      const status = (error as { statusCode?: number }).statusCode || 400;
+      return reply.code(status).send({ error: error instanceof Error ? error.message : String(error), ...((error as { code?: string }).code ? { code: (error as { code?: string }).code } : {}) });
     }
   });
-  app.post<{ Body: { id?: string } }>('/api/case-dismissals/remove', async (req, reply) => {
+  app.post<{ Body: { id?: string; confirmed?: boolean } }>('/api/case-dismissals/remove', async (req, reply) => {
     if (!req.body?.id) return reply.code(400).send({ error: '缺少排除记录 id' });
+    if (req.body?.confirmed !== true) {
+      return reply.code(409).send({ error: '解除排除需要本人二次确认', code: 'CONFIRMATION_REQUIRED' });
+    }
     try {
       return { ok: true, removed: removeDismissal(req.body.id) };
     } catch (error) {

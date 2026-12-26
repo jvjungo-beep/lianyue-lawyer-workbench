@@ -1014,6 +1014,7 @@ export interface CaseReconcileItem {
   name: string;
   rootPath: string;
   portableId?: string;
+  mappingVersion: number;
   status: CaseReconcileStatus;
   reason: string;
   candidates: CaseReconcileCandidate[];
@@ -1087,6 +1088,32 @@ function findPortableCandidates(parentDir: string, portableId: string): CaseReco
   return found;
 }
 
+/** 检查现有目录的身份证据：标识文件非法/冲突、或目录标识与登记不一致时不得判为正常。 */
+function describeDirectoryIdentityIssue(
+  caseId: string,
+  rootPath: string,
+  caseNumber: string,
+  expectedPortableId?: string
+): string | null {
+  const marker = readCaseIdentityMarker(rootPath);
+  if (marker.state === 'invalid') return `目录内案件标识文件无法读取（${marker.error}），请人工核对`;
+  const markerId = marker.state === 'ok' ? marker.marker.portableCaseId : null;
+  let diskId: string | null = null;
+  try {
+    diskId = portableIdFromProfile(readPortableCaseMetadata(rootPath)?.profile);
+  } catch {
+    diskId = null;
+  }
+  if (markerId && diskId && markerId !== diskId) {
+    return '目录内案件标识文件与案件元数据身份冲突，请人工核对';
+  }
+  const locatedId = markerId || diskId;
+  if (expectedPortableId && locatedId && locatedId !== expectedPortableId) {
+    return `目录内案件身份（${locatedId}）与本案登记（${expectedPortableId}）不一致，可能已被其他案件占用`;
+  }
+  return null;
+}
+
 /**
  * 检查案卷目录：只读核对，逐案给出状态、原因与候选。
  * 任何情况下都不删除登记、不改名、不重建空案；未绑定可移植标识的旧案同样保留。
@@ -1101,7 +1128,11 @@ export async function reconcileCaseFolders(): Promise<CaseReconcileResult> {
     const resolved = path.resolve(item.rootPath);
     const lastKnown = { fileCount: item.fileCount, updatedAt: item.updatedAt };
     const portableId = getPortableId(item.id) || undefined;
-    const base = { caseId: item.id, name: item.name, rootPath: item.rootPath, portableId, lastKnown };
+    const cacheRow = getDb()
+      .prepare('SELECT key_version FROM case_folder_identity_cache WHERE local_case_id = ?')
+      .get(item.id) as { key_version: number } | undefined;
+    const mappingVersion = cacheRow ? Number(cacheRow.key_version) : 1;
+    const base = { caseId: item.id, name: item.name, rootPath: item.rootPath, portableId, mappingVersion, lastKnown };
 
     const mountRoot = mountRootFor(resolved);
     if (mountRoot) {
@@ -1145,7 +1176,13 @@ export async function reconcileCaseFolders(): Promise<CaseReconcileResult> {
     }
     if (rootStat) {
       if (rootStat.isDirectory()) {
-        items.push({ ...base, status: 'ok', reason: '目录正常', candidates: [] });
+        // 目录存在也必须校验身份：可能原案目录已移走，而被别的案件/其他目录占用。
+        const identityIssue = describeDirectoryIdentityIssue(item.id, resolved, item.caseNumber || '', portableId);
+        if (identityIssue) {
+          items.push({ ...base, status: 'needs_manual_locate', reason: identityIssue, candidates: [] });
+        } else {
+          items.push({ ...base, status: 'ok', reason: '目录正常', candidates: [] });
+        }
       } else {
         items.push({ ...base, status: 'needs_manual_locate', reason: '登记路径不是目录，请人工定位', candidates: [] });
       }
@@ -1219,6 +1256,7 @@ export interface RelocateCaseFolderResult {
   rootPath: string;
   portableId?: string;
   caseNumberMatched: boolean;
+  materialMatched?: boolean;
   /** 重定位后原样保留的关联数量，用于证明本机 ID 与引用未变。 */
   preserved: { documents: number; deadlines: number; logs: number; chatMessages: number; tasks: number };
   watcherReset: boolean;
@@ -1233,6 +1271,9 @@ export async function relocateCaseFolder(
   caseId: string,
   input: RelocateCaseFolderInput
 ): Promise<RelocateCaseFolderResult> {
+  if (typeof input.expectedKeyVersion !== 'number' || !Number.isFinite(input.expectedKeyVersion)) {
+    throw Object.assign(new Error('重新定位必须携带所见映射版本'), { statusCode: 409, code: 'MAPPING_VERSION_REQUIRED' });
+  }
   const row = getCaseRow(caseId);
   if (!row) throw Object.assign(new Error('案件不存在'), { statusCode: 404 });
   const target = path.resolve(input.newPath);
@@ -1266,6 +1307,12 @@ export async function relocateCaseFolder(
   } catch {
     diskId = null;
   }
+  if (markerId && diskId && markerId !== diskId) {
+    throw Object.assign(
+      new Error('新目录的案件标识文件与案件元数据身份冲突，已停止重定位'),
+      { statusCode: 409, code: 'IDENTITY_MISMATCH' }
+    );
+  }
   const effectiveId = markerId || diskId;
   if (portableId && effectiveId && effectiveId !== portableId) {
     throw Object.assign(
@@ -1280,7 +1327,7 @@ export async function relocateCaseFolder(
     );
   }
 
-  // 无标识旧案：比对案号；不匹配时必须本人明确指认。
+  // 无标识旧案：比对案号及已有材料指纹；无有效证据时必须本人明确指认。
   let caseNumberMatched = false;
   const caseNumber = row.profile.caseNumber?.trim();
   if (caseNumber) {
@@ -1291,13 +1338,44 @@ export async function relocateCaseFolder(
       caseNumberMatched = false;
     }
   }
-  const needsManualAck = !portableId || !effectiveId || (Boolean(caseNumber) && !caseNumberMatched);
+  let materialMatched = false;
+  const existingDocs = listDocuments(caseId);
+  if (!caseNumberMatched && existingDocs.length > 0) {
+    const wanted = new Set(existingDocs.map((doc) => doc.sha256).filter(Boolean));
+    const found = new Set<string>();
+    const visit = (dir: string, depth: number): void => {
+      if (found.size >= 1 || depth > 3) return;
+      let entries: fs.Dirent[];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      let budget = 200;
+      for (const entry of entries) {
+        if (found.size >= 1 || budget <= 0) break;
+        if (entry.name.startsWith('.')) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          visit(full, depth + 1);
+        } else if (entry.isFile()) {
+          budget -= 1;
+          try {
+            const digest = computeSha256(fs.readFileSync(full));
+            if (wanted.has(digest)) { found.add(digest); break; }
+          } catch { /* ignore unreadable files */ }
+        }
+      }
+    };
+    visit(real, 0);
+    materialMatched = found.size > 0;
+  }
+  const hasIdentity = Boolean(effectiveId);
+  const needsManualAck = !hasIdentity
+    || (Boolean(caseNumber) && !caseNumberMatched && existingDocs.length > 0 && !materialMatched)
+    || (!caseNumber && existingDocs.length > 0 && !materialMatched);
   if (needsManualAck && input.acknowledgeManual !== true) {
     throw Object.assign(
       new Error(
-        !portableId || !effectiveId
+        !hasIdentity
           ? '无法用案件标识核对新目录，需本人明确指认后才能重定位'
-          : '新目录内未找到本案案号，需本人明确指认后才能重定位'
+          : '新目录内未找到与本案匹配的案号或已有材料指纹，需本人明确指认后才能重定位'
       ),
       { statusCode: 409, code: 'MANUAL_ACK_REQUIRED' }
     );
@@ -1308,9 +1386,10 @@ export async function relocateCaseFolder(
   const cache = db
     .prepare('SELECT key_version FROM case_folder_identity_cache WHERE local_case_id = ?')
     .get(caseId) as { key_version: number } | undefined;
-  if (input.expectedKeyVersion !== undefined && cache && Number(cache.key_version) !== input.expectedKeyVersion) {
+  const currentMappingVersion = cache ? Number(cache.key_version) : 1;
+  if (input.expectedKeyVersion !== currentMappingVersion) {
     throw Object.assign(
-      new Error(`案件映射版本已变化（期望 ${input.expectedKeyVersion}，当前 ${cache.key_version}），请重新核对`),
+      new Error(`案件映射版本已变化（期望 ${input.expectedKeyVersion}，当前 ${currentMappingVersion}），请重新核对`),
       { statusCode: 409, code: 'MAPPING_VERSION_CHANGED' }
     );
   }
@@ -1325,12 +1404,19 @@ export async function relocateCaseFolder(
   };
 
   const previousRootPath = row.rootPath;
-  if (portableId && effectiveId === portableId) {
-    // 标识一致：只更新路径与监听，不改绑定。
-    updateCaseRootPath(caseId, real);
-  } else {
-    updateCaseRootPath(caseId, real);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    // 条件更新：原路径或映射版本已经变化时整笔回滚，避免两窗口互相覆盖。
+    const changed = db.prepare('UPDATE cases SET root_path = ?, updated_at = ? WHERE id = ? AND root_path = ?')
+      .run(real, new Date().toISOString(), caseId, previousRootPath);
+    if (!changed.changes) {
+      throw Object.assign(new Error('案件路径已被其他窗口修改，请重新核对'), { statusCode: 409, code: 'MAPPING_VERSION_CHANGED' });
+    }
     if (!portableId && effectiveId) ensureCaseIdentityBinding(caseId, effectiveId);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
   }
   resetCaseWatcher(caseId, real);
 
@@ -1341,6 +1427,7 @@ export async function relocateCaseFolder(
     rootPath: real,
     portableId: portableId || effectiveId || undefined,
     caseNumberMatched,
+    materialMatched,
     preserved,
     watcherReset: true
   };

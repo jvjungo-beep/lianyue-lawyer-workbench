@@ -30,9 +30,27 @@ export function registerAllAgentExecutors(): void {
     return dismissCase(args.caseId);
   });
 
-  registerAgentExecutor('bulk_dismiss_cases', (args: { caseIds: string[] }) => bulkDismissCases(args.caseIds));
+  registerAgentExecutor('bulk_dismiss_cases', (args: { caseIds: string[]; confirmations?: Array<{ caseId?: string; impactDigest?: string; confirmed?: boolean }> }) => {
+    const byId = new Map((args.confirmations || []).map((item) => [item.caseId || '', item]));
+    for (const caseId of args.caseIds || []) {
+      const confirmation = byId.get(caseId);
+      if (!confirmation || confirmation.confirmed !== true || !confirmation.impactDigest) {
+        throw Object.assign(new Error('批量移出必须逐案查看影响清单并二次确认'), { statusCode: 409, code: 'DISMISS_CONFIRMATION_REQUIRED' });
+      }
+      if (previewCaseDismissalImpact(caseId).digest !== confirmation.impactDigest) {
+        throw Object.assign(new Error('影响清单已变化，请重新查看并确认'), { statusCode: 409, code: 'DISMISS_IMPACT_CHANGED' });
+      }
+    }
+    return bulkDismissCases(args.caseIds);
+  });
 
-  registerAgentExecutor('delete_case', async (args: { caseId: string }) => {
+  registerAgentExecutor('delete_case', async (args: { caseId: string; impactDigest?: string; confirmed?: boolean }) => {
+    if (args.confirmed !== true || !args.impactDigest) {
+      throw Object.assign(new Error('删除案件登记需要先查看影响清单并二次确认'), { statusCode: 409, code: 'DISMISS_CONFIRMATION_REQUIRED' });
+    }
+    if (previewCaseDismissalImpact(args.caseId).digest !== args.impactDigest) {
+      throw Object.assign(new Error('影响清单已变化，请重新查看并确认'), { statusCode: 409, code: 'DISMISS_IMPACT_CHANGED' });
+    }
     await closeCaseRuntime(args.caseId);
     await closeCaseWatcher(args.caseId);
     const db = getDb();

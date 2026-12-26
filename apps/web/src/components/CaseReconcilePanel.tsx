@@ -46,7 +46,11 @@ export const CaseReconcilePanel: React.FC<ReconcilePanelProps> = ({
     setBusyCaseId(item.caseId);
     setErrorByCase((current) => ({ ...current, [item.caseId]: '' }));
     try {
-      await api.relocateCase(item.caseId, { newPath, acknowledgeManual: acknowledgeManual || undefined });
+      await api.relocateCase(item.caseId, {
+        newPath,
+        expectedKeyVersion: item.mappingVersion ?? 1,
+        acknowledgeManual: acknowledgeManual || undefined
+      });
       setPendingAck(null);
       await onRelocated();
     } catch (err) {

@@ -19,7 +19,7 @@ test('检查案卷目录调用只读核对接口，重新定位带新路径与�
   };
   try {
     await api.reconcileCases();
-    await api.relocateCase('case_1', { newPath: '/new/dir', acknowledgeManual: true });
+    await api.relocateCase('case_1', { newPath: '/new/dir', expectedKeyVersion: 1, acknowledgeManual: true });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -28,7 +28,7 @@ test('检查案卷目录调用只读核对接口，重新定位带新路径与�
     {
       url: '/api/cases/case_1/relocate',
       method: 'POST',
-      body: { newPath: '/new/dir', acknowledgeManual: true }
+      body: { newPath: '/new/dir', expectedKeyVersion: 1, acknowledgeManual: true }
     }
   ]);
 });

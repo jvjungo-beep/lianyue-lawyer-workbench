@@ -60,7 +60,7 @@ export const casesAndDashboardApi = {
   /** 重新定位案卷目录：先核对标识（无标识旧案需本人明确指认），保留原 ID 与引用。 */
   relocateCase: (
     caseId: string,
-    payload: { newPath: string; expectedKeyVersion?: number; acknowledgeManual?: boolean; reason?: string }
+    payload: { newPath: string; expectedKeyVersion: number; acknowledgeManual?: boolean; reason?: string }
   ) =>
     req<RelocateCaseResult>(`/api/cases/${encodeURIComponent(caseId)}/relocate`, {
       method: 'POST',
@@ -139,8 +139,12 @@ export const casesAndDashboardApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ excluded })
     }),
-  deleteCase: (caseId: string) =>
-    req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' }),
+  deleteCase: (caseId: string, payload: { impactDigest: string; confirmed: true }) =>
+    req<{ ok: boolean }>(`/api/cases/${encodeURIComponent(caseId)}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }),
   // 人工确认「这不是案件」：必须带影响清单摘要与二次确认，只删平台登记，物理文件夹零改动
   dismissCase: (caseId: string, payload: { impactDigest: string; confirmed: true }) =>
     req<{
@@ -162,24 +166,34 @@ export const casesAndDashboardApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     }),
-  restoreCaseDismissal: (id: string) =>
+  restoreCaseDismissal: (id: string, confirmed: true) =>
     req<{ ok: boolean; caseId: string; caseName: string; rootPath: string; existed: boolean }>(
       '/api/case-dismissals/restore',
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, confirmed }) }
     ),
-  removeCaseDismissal: (id: string) =>
+  removeCaseDismissal: (id: string, confirmed: true) =>
     req<{ ok: boolean; removed: CaseDismissal }>('/api/case-dismissals/remove', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id })
+      body: JSON.stringify({ id, confirmed })
     }),
   auditSuspectCases: () => req<SuspectCaseAudit>('/api/case-audit/suspects'),
-  bulkDismissCases: (caseIds: string[]) =>
-    req<BulkDismissResult>('/api/case-audit/bulk-dismiss', {
+  bulkDismissCases: async (caseIds: string[]) => {
+    // 逐案取当前影响清单并二次确认：清单变化即失效，服务端再次核对。
+    const impacts = await Promise.all(caseIds.map((caseId) => casesAndDashboardApi.previewDismissImpact(caseId)));
+    return req<BulkDismissResult>('/api/case-audit/bulk-dismiss', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ caseIds })
-    }),
+      body: JSON.stringify({
+        caseIds,
+        confirmations: impacts.map((impact) => ({
+          caseId: impact.caseId,
+          impactDigest: impact.digest,
+          confirmed: true
+        }))
+      })
+    });
+  },
 
   // Global dashboard, matter deadlines and persisted task runs.
   getDashboard: () => req<DashboardData>('/api/dashboard'),

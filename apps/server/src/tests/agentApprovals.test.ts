@@ -116,8 +116,17 @@ test('路由集成：agent 通道删除案件需审批，批准后删除；人�
   const caseId = created.profile.caseId;
   const headers = { host: '127.0.0.1:3090', 'x-litigation-workbench': '1' };
 
-  // agent 通道（无 Direct-User 头）：409 APPROVAL_REQUIRED，案件仍在
-  const blocked = await app.inject({ method: 'DELETE', url: `/api/cases/${caseId}`, headers });
+  const workbenchHeaders = { ...headers, 'x-litigation-workbench': '1' };
+  const impactRes = await app.inject({ method: 'GET', url: `/api/cases/${caseId}/dismiss-impact`, headers: workbenchHeaders });
+  const payload = { confirmed: true, impactDigest: impactRes.json().digest };
+
+  // 无二次确认：409 且不产审批单/不写入
+  const unconfirmed = await app.inject({ method: 'DELETE', url: `/api/cases/${caseId}`, headers: workbenchHeaders });
+  assert.equal(unconfirmed.statusCode, 409);
+  assert.equal(countPendingAgentApprovals(), 0);
+
+  // agent 通道（无 Direct-User 头）：带确认后 409 APPROVAL_REQUIRED，案件仍在
+  const blocked = await app.inject({ method: 'DELETE', url: `/api/cases/${caseId}`, headers: workbenchHeaders, payload });
   assert.equal(blocked.statusCode, 409);
   const blockedBody = blocked.json();
   assert.equal(blockedBody.code, 'APPROVAL_REQUIRED');
@@ -130,20 +139,28 @@ test('路由集成：agent 通道删除案件需审批，批准后删除；人�
   const approved = await app.inject({
     method: 'POST',
     url: `/api/agent-approvals/${pending.id}/approve`,
-    headers,
+    headers: workbenchHeaders,
     payload: { decidedBy: '测试律师' }
   });
   assert.equal(approved.statusCode, 200);
-  const again = await app.inject({ method: 'DELETE', url: `/api/cases/${caseId}`, headers });
-  // 已批准且已执行：同指纹幂等返回结果，不再重复删除（deleteCaseRow 幂等，ok:true）
+  const again = await app.inject({ method: 'DELETE', url: `/api/cases/${caseId}`, headers: workbenchHeaders, payload });
+  // 已批准且已执行：同指纹幂等返回结果，不再重复删除
   assert.equal(again.statusCode, 200);
 
-  // 人工直连：直接删除，不建审批单
+  // 人工直连：同样必须带确认 + 影响清单摘要
   const second = createNewCase({ caseName: '人工直连删除案' });
+  const secondImpact = await app.inject({ method: 'GET', url: `/api/cases/${second.profile.caseId}/dismiss-impact`, headers: workbenchHeaders });
+  const directUnconfirmed = await app.inject({
+    method: 'DELETE',
+    url: `/api/cases/${second.profile.caseId}`,
+    headers: { ...workbenchHeaders, 'x-litigation-direct-user': '1' }
+  });
+  assert.equal(directUnconfirmed.statusCode, 409);
   const direct = await app.inject({
     method: 'DELETE',
     url: `/api/cases/${second.profile.caseId}`,
-    headers: { ...headers, 'x-litigation-direct-user': '1' }
+    headers: { ...workbenchHeaders, 'x-litigation-direct-user': '1' },
+    payload: { confirmed: true, impactDigest: secondImpact.json().digest }
   });
   assert.equal(direct.statusCode, 200);
   assert.equal(countPendingAgentApprovals(), 0);

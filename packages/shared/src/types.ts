@@ -1475,6 +1475,8 @@ export interface CaseReconcileItem {
   name: string;
   rootPath: string;
   portableId?: string;
+  /** 映射版本：重定位时必须回传，防止两窗口互相覆盖。 */
+  mappingVersion?: number;
   status: CaseReconcileStatus;
   reason: string;
   candidates: CaseReconcileCandidate[];
@@ -1503,6 +1505,7 @@ export interface RelocateCaseResult {
   rootPath: string;
   portableId?: string;
   caseNumberMatched: boolean;
+  materialMatched?: boolean;
   preserved: { documents: number; deadlines: number; logs: number; chatMessages: number; tasks: number };
   watcherReset: boolean;
 }
