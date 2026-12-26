@@ -330,6 +330,45 @@ test('同目录隐藏文件刷盘后排他发布，中途失败会回滚本批�
   assert.deepEqual(fs.readdirSync(target).filter((name) => /\.(docx|tmp)$/.test(name)), []);
 });
 
+test('发布后清理失败提示核对实际目标，只回滚本批可确认的文件和索引', (t) => {
+  const { rootPath, profile } = newCase();
+  const target = (name: string) => path.join(rootPath, name);
+  const source = path.join(root, 'synthetic-source');
+  const replacement = path.join(root, 'synthetic-replacement');
+  fs.writeFileSync(source, '本批');
+  fs.writeFileSync(replacement, '其他同名稿');
+  fs.writeFileSync(target('所函.docx'), '原稿');
+  const unlink = fs.unlinkSync.bind(fs);
+  let injected = false;
+  t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
+    if (!injected && path.basename(String(file)).startsWith('.所函（2）.docx.')) {
+      injected = true;
+      assert.ok(fs.existsSync(target('所函（2）.docx')));
+      // 模拟同名替换和原地编辑，只有未改动的证明仍可回滚。
+      fs.renameSync(replacement, target('清单.docx'));
+      fs.writeFileSync(target('委托.docx'), '已编辑的稿件');
+      throw Object.assign(new Error('合成清理失败'), { code: 'EBUSY' });
+    }
+    unlink(file);
+  });
+  const files = { '清单.docx': source, '委托.docx': source, '证明.docx': source, '所函.docx': source };
+  assert.throws(() => registerGeneratedDocs(profile.caseId, rootPath, '', true, { success: true, files }), (error) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /核对保存目录/);
+    assert.ok(error.message.includes(rootPath) && error.message.includes('所函（2）.docx'));
+    assert.ok(error.message.includes('清单.docx') && error.message.includes('合成清理失败'));
+    assert.doesNotMatch(error.message, /本批新增文件与索引已回滚/);
+    return true;
+  });
+  assert.equal(injected, true);
+  assert.equal(listDocuments(profile.caseId).length, 0);
+  assert.equal(fs.existsSync(target('证明.docx')), false);
+  assert.equal(fs.readFileSync(target('清单.docx'), 'utf8'), '其他同名稿');
+  assert.equal(fs.readFileSync(target('委托.docx'), 'utf8'), '已编辑的稿件');
+  assert.equal(fs.readFileSync(target('所函.docx'), 'utf8'), '原稿');
+  assert.equal(fs.readFileSync(target('所函（2）.docx'), 'utf8'), '本批');
+});
+
 test('案外交付按 NFC 避让同名，目标失联时不重建目录', () => {
   const dir = fs.mkdtempSync(path.join(root, 'synthetic-delivery-'));
   const source = path.join(dir, 'source');

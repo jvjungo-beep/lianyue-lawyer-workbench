@@ -283,7 +283,13 @@ function resolveRetainerFee(request: RetainerGenerationRequest): ResolvedRetaine
   return fee;
 }
 
-function uniqueTargetFile(dirAbs: string, fileName: string, sourceAbs: string): string {
+class RetainerPublishError extends Error {
+  constructor(readonly target: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
+function uniqueTargetFile(dirAbs: string, fileName: string, sourceAbs: string) {
   if (!fileName || path.basename(fileName) !== fileName || fileName === '.' || fileName === '..') {
     throw new Error(`生成器返回了非法文件名：${fileName}`);
   }
@@ -300,10 +306,11 @@ function uniqueTargetFile(dirAbs: string, fileName: string, sourceAbs: string): 
     const candidate = normalizeSyncPathNFC(path.join(dir, candidateName));
     try {
       atomicPublishImmutableFile(candidate, data);
-      return candidate;
+      return { file: candidate, stat: fs.lstatSync(candidate) };
     } catch (error) {
       if ((error as { statusCode?: number }).statusCode === 409) continue;
-      throw error;
+      // 建立正式链接后清理临时名也可能抛错。仅保留待核对的路径，不认作已发布。
+      throw new RetainerPublishError(candidate, error);
     }
   }
   throw new Error(`同名文件过多，无法自动命名：${fileName}`);
@@ -317,17 +324,17 @@ export function registerGeneratedDocs(
   result: GenerateJsonResult
 ): RetainerGeneratedFile[] {
   const registered: RetainerGeneratedFile[] = [];
-  const newFiles: string[] = [];
+  const attemptedFiles: Array<{ file: string; stat?: fs.Stats }> = [];
   const newDocIds: string[] = [];
   const newDocs: CaseDocument[] = [];
   try {
     const entries = Object.entries(result.files || {});
     if (!entries.length) throw new Error('生成器未返回任何文件');
     for (const [fileName, absPath] of entries) {
-      const finalAbs = uniqueTargetFile(targetDirAbs, fileName, absPath);
-      newFiles.push(finalAbs);
+      const published = uniqueTargetFile(targetDirAbs, fileName, absPath);
+      attemptedFiles.push(published);
+      const { file: finalAbs, stat } = published;
       const finalName = path.basename(finalAbs);
-      const stat = fs.statSync(finalAbs);
       const sha256 = crypto.createHash('sha256').update(fs.readFileSync(finalAbs)).digest('hex');
       const meta = result.manifest?.[fileName];
       // 选择案件根目录时 targetRelDir===''，仍是案内文件，relPath 应仅为文件名。
@@ -367,19 +374,30 @@ export function registerGeneratedDocs(
     return registered;
   } catch (error) {
     const rollbackErrors: string[] = [];
+    if (error instanceof RetainerPublishError) attemptedFiles.push({ file: error.target });
     for (const docId of [...newDocIds].reverse()) {
       try { deleteDocumentRow(docId); } catch (rollbackError) {
         rollbackErrors.push(`索引 ${docId}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
       }
     }
-    for (const file of [...newFiles].reverse()) {
-      try { fs.rmSync(file, { force: true }); } catch (rollbackError) {
+    for (const { file, stat } of attemptedFiles.reverse()) {
+      try {
+        const current = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (!current) continue;
+        // 只有发布已确认、且仍是当时那份文件才回滚。不能按同名删除后来替换的稿件。
+        if (!stat?.ino || !current.isFile() || current.ino !== stat.ino || current.dev !== stat.dev ||
+            current.size !== stat.size || current.mtimeMs !== stat.mtimeMs) {
+          rollbackErrors.push(`无法确认“${path.basename(file)}”的归属，已保留`);
+          continue;
+        }
+        fs.rmSync(file, { force: true });
+      } catch (rollbackError) {
         rollbackErrors.push(`文件 ${file}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
       }
     }
     const message = error instanceof Error ? error.message : String(error);
     if (rollbackErrors.length) {
-      throw new Error(`委托手续保存失败，且以下项目未能回滚：${rollbackErrors.join('；')}。原始错误：${message}`);
+      throw new Error(`委托手续保存失败，无法确认全部回滚。请先核对保存目录“${targetDirAbs}”。${rollbackErrors.join('。')}。原始错误：${message}`);
     }
     throw new Error(`委托手续保存失败，本批新增文件与索引已回滚：${message}`);
   }
