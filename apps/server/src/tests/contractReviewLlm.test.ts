@@ -702,14 +702,18 @@ test('M4 随案底稿保留已有的文件名遮蔽且两版相对引用可读�
     assert.equal(result.statusCode, 200, result.body);
     const { artifacts } = result.json() as import('@litigation/shared').ContractReviewConversionResponse;
     assert.equal(artifacts.find(item => item.kind === 'original')?.fileName, '原件_' + fileName);
-    const report = artifacts.find(item => item.kind === 'report')!;
+    const report = artifacts.find(item => item.kind === 'report');
+    assert.ok(report);
     const portable = fs.readFileSync(path.join(target.rootPath, report.caseRelPath), 'utf8');
     assert.doesNotMatch(portable, /10000000000/);
     const prefix = masked ? record.id : record.id + '_' + stem;
     assert.equal(report.fileName, prefix + '_审查底稿.json');
+    const emitted = JSON.parse(portable).data.emitted;
     for (const kind of ['redline', 'clean'] as const) {
-      const rel = JSON.parse(portable).data.emitted[kind].path;
-      assert.equal(rel, artifacts.find(item => item.kind === kind)?.caseRelPath);
+      const artifact = artifacts.find(item => item.kind === kind);
+      assert.ok(artifact);
+      const rel = emitted[kind].path;
+      assert.equal(rel, artifact.caseRelPath);
       assert.equal(path.basename(rel), prefix + (kind === 'redline' ? '_审查修订版.docx' : '_审查清洁版.docx'));
       const bytes = fs.readFileSync(path.join(target.rootPath, rel));
       assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), kind === 'redline' ? record.redlineSha256 : record.cleanSha256);
