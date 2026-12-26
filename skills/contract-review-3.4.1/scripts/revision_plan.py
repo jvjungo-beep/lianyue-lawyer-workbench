@@ -7,21 +7,31 @@ _PARTY_SIGNATURE = (
     r'(?:甲方|乙方|借款人|贷款人|卖方|买方|出卖人|买受人|出租人|承租人|'
     r'发包人|承包人|发包方|承包方|委托方|受托方|委托人|受托人|采购方|供应方|定作人|承揽人)'
 )
+_SIGNING = r'(?:签约|签署|签字(?:[或并/]?盖章)?|签名|签章|盖章)'
+_HEADING_START = r'(?:^|[\n。！？；;])[ \t]*[（(]?[ \t]*'
+_HEADING_END = r'(?=[ \t]*(?:[）)：:。；;\n]|$))'
+# Only a section marker can cut off later paragraphs. "以下条款经双方签署后生效" is body text.
 _SECTION_TRANSITIONS = [
-    # Section-opening cues.  They must start the block or follow a sentence
-    # boundary so ordinary "以下称甲方" phrases in the preamble are not anchors.
-    re.compile(r'(?:^|[\n。！？；;])[ \t]*[（(]?\s*以下(?:为|是|系)?[^。\n]{0,30}(?:签约|签署|签字|签章|盖章)[^。\n]{0,12}[）)]?'),
-    re.compile(r'(?:^|[\n。！？；;])[ \t]*[（(]?\s*以上(?:为|是|系)[^。\n]{0,40}(?:标准条款|合同正文)[^。\n]{0,40}'),
+    re.compile(_HEADING_START + r'以下(?:为|是|系)(?:本合同|本协议)?(?:双方|各方)?' + _SIGNING
+               + r'(?:页|区|部分)?' + _HEADING_END),
+    re.compile(_HEADING_START + _SIGNING + r'(?:页|区)' + _HEADING_END),
+    re.compile(_HEADING_START + r'以下无正文(?:[，,]|' + _HEADING_END + ')'),
+    re.compile(_HEADING_START + r'以上(?:为|是|系)(?:本合同|本协议)?(?:标准条款|合同正文|正文)(?:部分)?'
+               + r'(?:[，,]\s*以下|' + _HEADING_END + ')'),
 ]
+_EXPLICIT_SIGNATURE = re.compile(r'^\s*' + _PARTY_SIGNATURE + r'\s*[（(]\s*' + _SIGNING
+                                 + r'\s*[）)]\s*(?:[:：]|[＿_—\-\s]*$)')
 _SIGNATURE_PATTERNS = _SECTION_TRANSITIONS + [
+    _EXPLICIT_SIGNATURE,  # Standalone seal labels need no colon, including in a table cell.
     re.compile(r'(?:^|[\n。！？；;])[ \t]*' + _PARTY_SIGNATURE +
                r'\s*(?:[（(][^）)\n]{0,30}[）)])?\s*[:：]'),
     re.compile(r'(?:^|[\n。！？；;])[ \t]*(?:签署|签订|签约)日期\s*[:：]?'),
     re.compile(r'(?:^|[\n。！？；;])[ \t]*(?:签字|签章|盖章)(?:\s*/\s*(?:签字|签章|盖章))?\s*[:：]'),
 ]
 _DATE_ONLY = re.compile(r'^[＿_—\-\s]*(?:\d{4}\s*)?年[＿_—\-\s]*(?:\d{1,2}\s*)?月[＿_—\-\s]*(?:\d{1,2}\s*)?日[ \t]*$')
-_SIGNATURE_DETAIL = re.compile(r'^\s*(?:经办人|法定代表人|授权代表|委托代理人|签署人|签约代表|签订地点|签署地点|日期)\s*[:：]')
-_EXPLICIT_SIGNATURE = re.compile(_PARTY_SIGNATURE + r'\s*[（(][^）)\n]*(?:签章|签字|盖章|签署)')
+_SIGNATURE_DETAIL = re.compile(r'^\s*(?:经办人|法定代表人|授权代表|委托代理人|签署人|签约代表|签订地点|签署地点|'
+                               r'日期|联系人|联系电话|电话|电子邮箱|通讯地址)\s*[:：]')
+_UNCLASSIFIED_FIELD = re.compile(r'^\s*[^:：。！？；;\n]{1,12}[:：][^。！？；;\n]*$')
 
 
 def _signature_match(text):
@@ -62,7 +72,13 @@ def find_append_anchor(blocks):
         if not match:
             # Do not scan through body clauses looking for bare "甲方："
             # labels in the preamble. A broken signing area is ambiguous.
-            if candidate is not None and any(_EXPLICIT_SIGNATURE.match(b['text'].strip()) for b in blocks[:index]):
+            if blocks[index].get('in_table'):
+                table = blocks[index]['block_id'].split('/', 2)[1]
+                if any(b['block_id'].startswith(f'body/{table}/') and _EXPLICIT_SIGNATURE.match(b['text'])
+                       for b in blocks[:index]):
+                    raise ValueError('签署表格与正文混排，不能确定追加位置，请核对签署区')
+            if ((candidate is not None or _UNCLASSIFIED_FIELD.match(text))
+                    and any(_EXPLICIT_SIGNATURE.match(b['text']) for b in blocks[:index])):
                 raise ValueError('签署区与正文交错，不能确定追加位置，请核对签署区')
             break
         offset = _cue_start(text, match)

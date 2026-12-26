@@ -175,23 +175,42 @@ class Redline(unittest.TestCase):
         revised = next(r['revised'] for r in result['risks'] if r['id'] == 'notice_delivery')
         self.assertEqual(parse_any_file(out['path']), parse_any_file(str(src)) + '\n' + revised)
 
+    def test_transition_requires_a_heading_not_a_clause_about_signing(self):
+        body = ['服务合同', '甲方：虚构甲', '乙方：虚构乙', '以下条款经双方签署后生效。',
+                '甲方按时交付。', '以下资料须由双方签字确认。', '乙方按时付款。']
+        for tail in (['以下为签署页', '甲方（签字）：', '乙方（签字）：', '附件：清单。'],
+                     ['甲方（盖章）', '乙方（盖章）', '签署日期：2026年12月22日'],
+                     ['甲方（盖章）：', '联系人：甲', '乙方（盖章）：', '联系人：乙']):
+            with self.subTest(tail=tail):
+                src = self.source('\n'.join(body + tail))
+                plan = build_revision_plan(src, self.result(src, 'notice_delivery'))
+                anchor = next(e['edits'][0]['anchor'] for e in plan['entries'] if e['risk_id'] == 'notice_delivery')
+                self.assertEqual((anchor['block_id'], anchor['offset']), (f'body/{len(body)}', 0))
+
     def test_append_after_body_before_contiguous_signature_or_whole_table(self):
         body = '本合同为服务合同。\n甲方：虚构甲\n乙方：虚构乙\n双方按约履行。'
-        for tail in ('none', 'paragraphs', 'table', 'mixed', 'unknown'):
+        tables = {
+            'table': ('甲方（签章）：', '乙方（签章）：'),
+            'no_colon': ('甲方（盖章）', '乙方（盖章）'),
+            'mixed': ('另行约定的条款。', '乙方（签章）：'),
+            'mixed_end': ('甲方（盖章）', '另行约定的条款。'),
+        }
+        for tail in ('none', 'paragraphs', 'unknown', 'unknown_field', *tables):
             with self.subTest(tail=tail):
                 src = self.source(body)
                 doc = Document(src)
-                if tail in ('paragraphs', 'unknown'):
+                if tail in ('paragraphs', 'unknown', 'unknown_field'):
                     doc.add_paragraph('甲方（签章）：')
-                    doc.add_paragraph('经办人：虚构经办' if tail == 'paragraphs' else '另附一项说明。')
+                    doc.add_paragraph('另附一项说明。' if tail == 'unknown' else '经办人：虚构经办')
                     doc.add_paragraph('乙方（签章）：')
-                if tail in ('table', 'mixed'):
+                    if tail == 'unknown_field':
+                        doc.add_paragraph('另附项目：待确认')
+                if tail in tables:
                     table = doc.add_table(rows=1, cols=2)
-                    table.cell(0, 0).text = '甲方（签章）：' if tail == 'table' else '另行约定的条款。'
-                    table.cell(0, 1).text = '乙方（签章）：'
+                    table.cell(0, 0).text, table.cell(0, 1).text = tables[tail]
                 doc.save(src)
                 result = self.result(src, 'notice_delivery')
-                if tail in ('mixed', 'unknown'):
+                if tail in ('mixed', 'mixed_end', 'unknown', 'unknown_field'):
                     with self.assertRaisesRegex(ValueError, '不能确定追加位置'):
                         build_revision_plan(src, result)
                     continue
@@ -200,7 +219,7 @@ class Redline(unittest.TestCase):
                 dr.redline(src, result, target, False)
                 paragraphs = [p.text for p in Document(target).paragraphs]
                 self.assertEqual(paragraphs[:5], body.splitlines() + [revised])
-                if tail == 'table':
+                if tail in tables:
                     self.assertEqual(Document(target).paragraphs[4]._p.getnext().tag, qn('w:tbl'))
 
     def test_F03_append_anchor_split_inside_paragraph_preserves_replacement(self):
