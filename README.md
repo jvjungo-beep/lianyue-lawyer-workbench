@@ -4,10 +4,11 @@
 
 ## 发布记录（Releases）
 
-当前工作区版本：**`v0.174`**（继续清理 Antigravity 剩余建议并完成隔离真机冒烟） · 累计迭代：**174 个版本**（`v0.1` → `v0.174`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
+当前工作区版本：**`v0.175`**（新增 DeepSeek 官方模型选择、专属 Key 与四档思考等级） · 累计迭代：**175 个版本**（`v0.1` → `v0.175`） · [GitHub Releases](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/releases) · [完整更新日志](CHANGELOG.md) · [全部提交记录](https://github.com/jvjungo-beep/lianyue-lawyer-workbench/commits/main)
 
 | 版本 | 日期 | 发布内容摘要 | 详细记录 |
 | :--- | :--- | :--- | :--- |
+| `v0.175` | 2026-12-26 | 新增 DeepSeek 官方模型选择（`deepseek-flash` / `deepseek-v4-pro`）、默认官方 API `https://api.deepseek.com`、专属 DeepSeek API Key 输入与关闭/低/高/最高四档思考等级；直连 `reasoning_effort` 与 dsh `llm-deepseek.reasoningEffort` 全链路生效，切换档位自动重建会话。服务端 854、前端 311、协作 29、MCP 4 全通过。 | [HANDOVER_v0.175.md](docs/handover/HANDOVER_v0.175.md) |
 | `v0.174` | 2026-12-26 | 清理 Antigravity 剩余建议：日志「不可对客」勾选与内部记录标记、自然语言客户版导出预览直达日志页、本机可逆移出/日志软删轻薄确认、命令栏失败卡合并「核实并重试」、重复备份修复；隔离真机浏览器冒烟通过。服务端 853、前端 310、协作 29、MCP 4 全通过。 | [HANDOVER_v0.174.md](docs/handover/HANDOVER_v0.174.md) |
 | `v0.173` | 2026-12-26 | 按 Antigravity 复审清理 Demo 试用阻断项：恢复首页批量移出弹窗判空、合同清理本机轻薄确认、含引号案名 Word 导出、微信法院短信工作台确认归档与不拦截聊天、保全逗号/归档重放/草稿/UI 小修。服务端 852、前端 309、协作 29、MCP 4 全通过。 | [HANDOVER_v0.173.md](docs/handover/HANDOVER_v0.173.md) |
 | `v0.172` | 2026-12-26 | 按 Antigravity 独立审查整改 P0/P1/P2：微信回发统一执行边界与后台安全默认、批次不劫持聊天且归档补建待办；案卷版本锁与批量确认；转日志权威回查与回填；保全/归档/暂存/客户版/坚果云隔离/日程/命令栏修复。服务端 847、前端 307、协作 29、MCP 4 全通过。 | [HANDOVER_v0.172.md](docs/handover/HANDOVER_v0.172.md) |
@@ -190,7 +191,7 @@
 - **可信材料定位**：PDF 使用真实物理页并支持上下连续滚动、懒渲染与页码跳转；扫描 PDF 由 MinerU 逐页 OCR，Word 优先通过本地 LibreOffice 固定版式取得页码，TXT／MD 使用真实行号。
 - **跨案投递防错**：案号或当事人多案命中时不自动选择；未明确分配的材料不会默认进入首个案件；提交时复核原件 SHA-256、目标案件和合法目录。
 - **异构材料解析**：Word、旧版 `.doc`／`.wps`、PDF、扫描件、图片和微信截图分层处理。文本、归档与视觉模型可以分别配置。
-- **模型与隐私二级设置**：支持 DeepSeek 云端、OpenAI 兼容本地模型及后续千问兼容接口；关闭云端许可后，服务端同时阻止云端文本、视觉与 MinerU。
+- **模型与隐私二级设置**：支持 DeepSeek 官方 API（默认 `deepseek-flash`，可选 `deepseek-v4-pro`，可调关闭/低/高/最高四档思考等级并填写专属 Key）、OpenAI 兼容本地模型及律所 Qwen 内网／外网预设；关闭云端许可后，服务端同时阻止云端文本、视觉与 MinerU。
 - **节点与任务闭环**：节点新增、结果必填回填、取消、下一节点事务派生；AI 运行保存实际模型、状态、输入与结果摘要。
 - **单案统一工作页**：待办、办案记录和案件资料在同一页面。左侧浏览真实目录和办案产物，右侧预览原件，可从证据角标跳到材料定位。
 - **Word 快速预览与轻量编辑**：docx-preview 按需加载，支持 ZIP 校验、异常嵌套 run 展平、分页和图片内联。SuperDoc 支持常用格式微调、仿宋、保存前备份及索引同步，复杂排版可用 WPS／Word。
@@ -228,8 +229,9 @@ pnpm test
 
 右上角设置 → **模型与隐私**：
 
-- 文本与推理模型：DeepSeek 云端、OpenAI 兼容接口，或律所 Qwen 内网／外网预设。
-- 律所预设自动使用 `qwen3.8-flash` 与对应接口；独立个人 Key 不覆盖旧模型 Key。
+- 文本与推理模型：DeepSeek 官方 API、OpenAI 兼容接口，或律所 Qwen 内网／外网预设。
+- DeepSeek 官方：默认接口 `https://api.deepseek.com`，提供 `deepseek-flash`（默认）/ `deepseek-v4-pro` 模型选择、专属 DeepSeek API Key 输入框与关闭思考（默认）/ 低 / 高 / 最高四档思考等级；Key 仅保存在本机 `0600` 设置文件，不写入坚果云。
+- 律所预设自动使用 `hy4.1-flash` 与对应接口；独立个人 Key 不覆盖旧模型 Key。
 - 非 DeepSeek 文本提供商自动使用通用工具运行时；DSH 仅承担 DeepSeek 官方模型路径。
 - 扫描件 OCR：Pro 4000 MinerU 是独立远程 OCR 通道，不是本地视觉模型。
 - 律所 Qwen 图片识别使用已实测通过的 OpenAI Responses `input_image` 通道，并显式携带 `detail: auto`；其他视觉提供商仍使用 Chat Completions。
