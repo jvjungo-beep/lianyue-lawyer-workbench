@@ -38,6 +38,71 @@ test('虚拟试填只接受两项金额，隔离当前案件和正式输出', as
   assert.match(String(res.headers['content-type']), /wordprocessingml/);
   const { unzipSync, strFromU8 } = await import('fflate');
   const xml = strFromU8(unzipSync(res.rawPayload)['word/document.xml']);
-  assert.match(xml, /130000/);
+  assert.match(xml, /130,000元/);
   assert.match(xml, /虚拟/);
+});
+
+test('虚拟预览和下载同步校验，不允许案件、外部文本、手工计息参数和跨场景字段', async (t) => {
+  process.env.CASE_STORAGE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'lending-review-'));
+  const { registerDraftingRoutes } = await import('../routes/drafting.js');
+  const app = Fastify();
+  t.after(() => app.close());
+  registerDraftingRoutes(app);
+  const send = (payload: object, preview = true) => app.inject({
+    method: 'POST', url: '/api/drafting/lending-trial' + (preview ? '/preview' : ''), payload,
+  });
+  const amounts = { secondPayment: 80000, repaid: 50000 };
+  const second = { ...amounts, scenario: 'round2' };
+  const fourth = { ...amounts, scenario: 'round4' };
+  for (const invalid of [
+    { ...amounts, claimed: 150000 }, { ...fourth, variant: 'noAgent' }, { ...fourth, rateBps: 999 },
+    { ...fourth, repaid: 100001 }, { ...fourth, formal: false }, { ...fourth, parties: [] },
+    { ...second, variant: 'other' }, { ...second, caseId: 'test' }, { ...second, text: 'x' },
+    { ...second, claimed: null }, { ...second, claimed: '0' }, { ...second, claimed: 200001 },
+    { ...second, scenario: 'round3' }, { ...second, claimed: 0.1 },
+  ]) {
+    for (const preview of [true, false]) assert.equal((await send(invalid, preview)).statusCode, 400);
+  }
+  for (const [payload, message] of [
+    [{ ...second, variant: 'missingClause' }, /缺少条号/],
+    [{ ...second, variant: 'missingCount' }, /缺少份数/],
+    [{ ...second, variant: 'unknownAgency' }, /委托代理/],
+    [{ ...second, variant: 'doubleTotal' }, /300,000元.*150,000元/],
+    [{ ...second, variant: 'conflict' }, /转账回单.*80,000元.*借款台账.*70,000元/],
+    [{ ...second, secondPayment: 70000, claimed: 150000 }, /150,000元.*140,000元.*10,000元/],
+    [{ ...second, repaid: 60000, claimed: 150000 }, /150,000元.*140,000元.*10,000元/],
+    [{ ...fourth, claimed: 150000 }, /150,000元.*140,000元/],
+    [{ ...fourth, claimed: 0 }, /为0元.*140,000元/],
+  ] as const) {
+    const res = await send(payload);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers['cache-control'], 'no-store');
+    const data = res.json();
+    assert.equal(data.issues.length, 1);
+    assert.match(data.issues[0].message, message);
+    assert.ok(data.issues[0].slots.length);
+    assert.equal(data.totalFen, null);
+    assert.deepEqual(data.claims, []);
+    assert.deepEqual(data.schedules, []);
+    if ('claimed' in payload) assert.equal(data.claimed, payload.claimed);
+    if (data.issues[0].code === 'conflict') {
+      assert.equal(data.balance, null);
+      assert.equal(data.claimed, null);
+    }
+    const blocked = await send(payload, false);
+    assert.equal(blocked.statusCode, 422);
+    assert.match(blocked.json().message, message);
+    assert.equal(blocked.headers['content-disposition'], undefined);
+  }
+  const { unzipSync, strFromU8 } = await import('fflate');
+  for (const payload of [fourth, { ...second, variant: 'noAgent' }]) {
+    const data = (await send(payload)).json();
+    const res = await send(payload, false);
+    assert.equal(res.statusCode, 200);
+    const xml = strFromU8(unzipSync(res.rawPayload)['word/document.xml']);
+    assert.deepEqual(data.issues, []);
+    assert.doesNotMatch(xml, /周丁|010-00000000|示例律师事务所/);
+    for (const line of [...data.claims, data.summary]) assert.ok(xml.includes(line));
+    assert.equal(data.totalFen, payload === fourth ? 14697700 : 15000000);
+  }
 });

@@ -1,3 +1,4 @@
+import { prepareLendingTrial, trialSchema } from '../modules/drafting/lendingTrialPlan.js';
 import { generateLendingTrial } from '../modules/drafting/lendingTrial.js';
 import { registerStyles } from '../modules/drafting/styleLibrary.js';
 import { registerTemplateCenter } from '../modules/drafting/templateRoutes.js';
@@ -63,15 +64,16 @@ export function registerDraftingRoutes(app: FastifyInstance) {
   registerTemplateCenter(app);
   registerStyles(app);
   const base = '/api/drafting/';
+  app.post(base + 'lending-trial/preview', { bodyLimit: 1024 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return prepareLendingTrial(checked(trialSchema, req.body)).preview;
+  });
   app.post(base + 'lending-trial', { bodyLimit: 1024 }, async (req, reply) => {
-    const input = checked(z.object({
-      secondPayment: z.number().int().min(1).max(80000),
-      repaid: z.number().int().min(1).max(120000),
-    }).strict(), req.body);
-    return reply.header('Cache-Control', 'no-store')
-      .header('Content-Disposition', 'attachment; filename="virtual-lending-trial.docx"')
+    reply.header('Cache-Control', 'no-store');
+    const word = generateLendingTrial(checked(trialSchema, req.body));
+    return reply.header('Content-Disposition', 'attachment; filename="virtual-lending-trial.docx"')
       .type('application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-      .send(generateLendingTrial(input));
+      .send(word);
   });
   app.post(base + 'list', async (req) => {
     const id = checked(z.object({ scope }), req.body).scope;
