@@ -357,6 +357,7 @@ test('M4 转正预检全批版本和同名目标，离线不建根，随案底�
   const refused = await convert(first.profile.caseId);
   assert.equal(refused.statusCode, 409);
   assert.equal(refused.json().code, 'CONTRACT_CONVERT_CONFLICT');
+  assert.match(refused.json().error, /旧版.*中断.*已建.*容器.*随案副本/);
   assert.deepEqual(fs.readdirSync(firstDir).map(name => name.normalize('NFC')), [conflict]);
   assert.equal(fs.readFileSync(path.join(firstDir, conflict), 'utf8'), '已有底稿');
 
@@ -512,6 +513,15 @@ test('D-D4 新常法转正恢复：建案后登记未完成，同名重试复用
        conversion_mode = NULL, converted_artifacts_json = '[]', converted_at = NULL WHERE id = ?`
   ).run(record.tempProjectId);
   getDb().prepare('UPDATE contract_reviews SET case_id = NULL WHERE temp_project_id = ?').run(record.tempProjectId);
+
+  const mismatch = await app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`, headers: UI_HEADERS,
+    payload: { mode: 'new_retainer', caseName: '中断后参数已变化', confirm: true }
+  });
+  assert.equal(mismatch.statusCode, 409);
+  assert.equal(mismatch.json().code, 'TEMP_PROJECT_CREATE_CASE_FAILED');
+  assert.match(mismatch.json().error, /旧版.*中断.*已建.*容器.*当事人.*随案副本/);
+  assert.equal(listCases().length, countBefore + 1);
 
   const retry = await app.inject({
     method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,

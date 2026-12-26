@@ -1084,11 +1084,13 @@ function prepareTransferFiles(project: TempProjectRow, reviews: ReviewRow[]): Tr
   return files;
 }
 
+const TRANSFER_CONFLICT_HINT = '如果旧版转正曾中断，请先核对已建的常年顾问容器、当事人和已有随案副本，避免反复同名重试。';
+
 function transferTargetExists(target: string, digest: string): boolean {
   const stat = fs.lstatSync(target, { throwIfNoEntry: false });
   if (!stat) return false;
   if (!stat.isFile() || sha256File(target) !== digest) {
-    throw new ContractReviewError('目标案件目录已有不同内容的同名文件，拒绝覆盖：' + path.basename(target), 409, 'CONTRACT_CONVERT_CONFLICT');
+    throw new ContractReviewError(`目标案件目录已有不同内容的同名文件，拒绝覆盖：${path.basename(target)}。${TRANSFER_CONFLICT_HINT}`, 409, 'CONTRACT_CONVERT_CONFLICT');
   }
   return true;
 }
@@ -1219,7 +1221,8 @@ export async function convertTempProject(
       targetRootPath = created.rootPath;
       createdNewRetainer = true;
     } catch (error) {
-      throw new ContractReviewError(`新建常年顾问容器失败：${error instanceof Error ? error.message : String(error)}`, 409, 'TEMP_PROJECT_CREATE_CASE_FAILED');
+      const hint = (error as { statusCode?: number })?.statusCode === 409 ? '。' + TRANSFER_CONFLICT_HINT : '';
+      throw new ContractReviewError(`新建常年顾问容器失败：${error instanceof Error ? error.message : String(error)}${hint}`, 409, 'TEMP_PROJECT_CREATE_CASE_FAILED');
     }
   }
 
