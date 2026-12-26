@@ -1,0 +1,16 @@
+.rule-history {
+  border-top: 1px solid #e6e8ed;
+  margin-top: 16px;
+  padding-top: 12px;
+}
+.rule-history > summary { cursor: pointer; font-weight: 600; }
+.rule-history-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  border-top: 1px solid #edf0f3;
+}
+.rule-history-row > div { flex: 1; font-variant-numeric: tabular-nums; }
+.rule-history-row small { display: block; margin-top: 4px; color: #55657b; }
+.rule-history-row button { white-space: nowrap; }

@@ -14,6 +14,10 @@
 
 在律所模型网关返回 502 故障后，为工作台补充独立可用的 DeepSeek 官方通道：设置页提供商「DeepSeek（官方 API）」默认调用 `https://api.deepseek.com`，提供 `deepseek-flash`（默认）/ `deepseek-v4-pro` 模型选择、专属 DeepSeek API Key 输入框，以及关闭思考（默认）/ 低 / 高（官方默认强度）/ 最高四档思考等级；设置项 `deepseekReasoningEffort` 纳入服务端校验与 0600 持久化，直连调用发送 `reasoning_effort`（off→none），dsh 内置 `llm-deepseek` 补丁写入 `reasoningEffort` 且纳入路由指纹，切换档位自动重建会话；自定义 DeepSeek 兼容地址保留 `litigation-local` 路由并声明 `compat.thinkingFormat: deepseek`。验证：`pnpm build` 通过，`pnpm test:all` 服务端 854、前端 311、协作 29、MCP 4、vendor 141、执行计算 1 全通过，module7 PASS；dsh `--dump-config` 验证官方与自定义代理补丁可加载；已重启 3090 并核对 `/api/health`、`/api/settings` 与首页资源。见[交接](docs/handover/HANDOVER_v0.175.md)。
 
+## 模块 7 原本地 v0.175（2026-12-26）— 工作台版本整合与模块 7 十项评审答复
+
+整合远端 v0.174 与模块 7 [离线试填](docs/handover/MODULE7_LOCAL_v0.169.md)、[多人计息试填](docs/handover/MODULE7_LOCAL_v0.170.md)，保留双方历史。SPEC v0.3 登记十项评审答复。1,383 项测试及模块 7 回归通过。仅本地交付。 两处同名标签已按远端对齐，原本地对象另存。[十项答复](docs/architecture/MODULE7_DRAFTING_SPEC_v0.3.md#4-十项答复与实施条件)明确标的总额、计算选项、代理、证据目录、签署与留存要求。真实起草仍未开放。见[交接](docs/handover/MODULE7_LOCAL_v0.175.md)。
+
 ## v0.174（2026-12-26）— 继续清理 Antigravity 剩余建议并完成隔离真机冒烟
 
 补齐办案日志「不可对客」勾选入口与内部记录标记；自然语言客户版导出拿到预览计划后直接带到日志页展开逐条确认，并限制紧凑侧栏导出面板高度避免挤出时间线；本机直连可逆移出/批量移出与单人日志软删改为一次弹窗二次确认（服务端按当前清单生成摘要，个人日志保留版本与恢复历史），Agent/MCP 与远程协作仍保留摘要/审批/一次性确认令牌；命令栏失败卡合并为单一「核实并重试」；`ensureCollabLocalSchema` 跳过重复备份避免一次升级生成两份快照。验证：`pnpm build` 通过，`pnpm test:all` 服务端 853、前端 310、协作 29、MCP 4、vendor 141、执行计算 1 全通过，module7 PASS；隔离新库真实浏览器冒烟 5 项通过（首页、目录核对、内部日志预览排除、含引号案名客户版 Word、本机日志软删），已重启 3090。见[交接](docs/handover/HANDOVER_v0.174.md)。

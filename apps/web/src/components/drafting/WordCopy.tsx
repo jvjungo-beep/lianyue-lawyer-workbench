@@ -2,10 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import { SuperDoc } from 'superdoc';
 import JSZip from 'jszip';
 import { checkDraftMark } from '../../drafting';
+import { checkRuleMark } from '@litigation/shared';
 import 'superdoc/style.css';
 import '../SuperDocEditor.css';
 
-export default function WordCopy({ file, close }: { file: File; close: () => void }) {
+export default function WordCopy({ file, close, onTrialCopy }: {
+  file: File; close: () => void; onTrialCopy?: (copy: File) => void;
+}) {
   const host = useRef<HTMLDivElement>(null),
     bar = useRef<HTMLDivElement>(null),
     editor = useRef<SuperDoc | null>(null);
@@ -70,11 +73,17 @@ export default function WordCopy({ file, close }: { file: File; close: () => voi
     try {
       const blob = await editor.current.export({ triggerDownload: false, exportedName: file.name.slice(0,-5) });
       const zip = await JSZip.loadAsync(blob);
-      checkDraftMark(await zip.file('word/document.xml')!.async('string'));
+      const xml = await zip.file('word/document.xml')!.async('string');
+      if (onTrialCopy) checkRuleMark(xml);
+      else checkDraftMark(xml);
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = file.name.slice(0,-5)+'-排版-' + Date.now() + '.docx';
+      const name = onTrialCopy ? '虚拟测试-禁止提交-民间借贷-人工排版-' + crypto.randomUUID() + '.docx'
+        : file.name.slice(0,-5)+'-排版-' + Date.now() + '.docx';
+      const copy = new File([blob], name, { type: file.type });
+      a.href = URL.createObjectURL(copy);
+      a.download = name;
       a.click();
+      onTrialCopy?.(copy);
       setTimeout(() => URL.revokeObjectURL(a.href), 30000);
       if (revision === edits.current) setDirty(false);
     } catch (e) {
@@ -96,7 +105,9 @@ export default function WordCopy({ file, close }: { file: File; close: () => voi
           ← 返回起草
         </button>
         <strong>Word 排版副本</strong>
-        <span className="text-slate-500">此处修改只保留在下载的副本中，原草稿不变。</span>
+        <span className="text-slate-500">{onTrialCopy
+          ? '虚拟测试，禁止提交。人工排版另存为未复核副本，原稿不变。'
+          : '此处修改只保留在下载的副本中，原草稿不变。'}</span>
         <button
           className="ml-auto rounded-md bg-[#941f3c] px-4 py-2 text-white disabled:opacity-50 cursor-pointer"
           disabled={!ready || busy}
