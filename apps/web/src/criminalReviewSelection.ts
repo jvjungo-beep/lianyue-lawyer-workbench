@@ -3,43 +3,37 @@ import type { CaseFileNode } from '@litigation/shared';
 export const CRIMINAL_REVIEW_OUTPUT_ROOT = '05_办案工作底稿/刑事阅卷';
 export const OCR_OUTPUT_ROOT = 'OCR_Markdown';
 
-function normalizedPath(path: string): string {
-  return path.trim().replace(/^\/+|\/+$/g, '');
-}
-
 export function isCriminalReviewSourcePath(path: string): boolean {
   if (typeof path !== 'string' || !path || /[\\\0]/.test(path) || path.startsWith('/') || /^[a-z]:/i.test(path)) return false;
-  const normalized = normalizedPath(path);
-  const segments = normalized.split('/');
+  const segments = path.split('/');
   if (segments.some((segment) => !segment || segment === '.' || segment === '..' || segment.startsWith('.'))) return false;
-  return /\.pdf$/i.test(normalized) && !isExcludedCriminalReviewPath(normalized);
+  return /\.pdf$/i.test(path) && !isExcludedCriminalReviewPath(path);
 }
 
 export function isExcludedCriminalReviewPath(path: string): boolean {
-  const normalized = normalizedPath(path).toLowerCase();
+  const normalized = path.toLowerCase();
   const excludedRoots = [CRIMINAL_REVIEW_OUTPUT_ROOT, OCR_OUTPUT_ROOT].map((value) => value.toLowerCase());
   return excludedRoots.some((root) => normalized === root || normalized.startsWith(`${root}/`));
 }
 
 /** Exact files only. A selected path never authorizes its parent or siblings. */
 export function normalizeCriminalReviewSelection(paths: readonly string[]): string[] {
-  return [...new Set(paths.filter(isCriminalReviewSourcePath).map(normalizedPath))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  return [...new Set(paths.filter(isCriminalReviewSourcePath))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
 }
 
 export function toggleCriminalReviewFile(path: string, selectedPaths: readonly string[]): string[] {
   if (!isCriminalReviewSourcePath(path)) return normalizeCriminalReviewSelection(selectedPaths);
-  const normalized = normalizedPath(path);
   const selected = normalizeCriminalReviewSelection(selectedPaths);
-  return selected.includes(normalized)
-    ? selected.filter((item) => item !== normalized)
-    : normalizeCriminalReviewSelection([...selected, normalized]);
+  return selected.includes(path)
+    ? selected.filter((item) => item !== path)
+    : normalizeCriminalReviewSelection([...selected, path]);
 }
 
 export function collectCriminalReviewPdfPaths(nodes: readonly CaseFileNode[]): Set<string> {
   const result = new Set<string>();
   const visit = (items: readonly CaseFileNode[]) => {
     for (const node of items) {
-      if (node.kind === 'file' && isCriminalReviewSourcePath(node.relPath)) result.add(normalizedPath(node.relPath));
+      if (node.kind === 'file' && isCriminalReviewSourcePath(node.relPath)) result.add(node.relPath);
       if (node.children?.length) visit(node.children);
     }
   };

@@ -41,6 +41,19 @@ test('规范化去重排序并拒绝越界、非 PDF、成果和 OCR 输出', ()
   ].sort());
 });
 
+test('同目录的前导空格属于文件名，勾选、保留及请求均不静默换卷', async () => {
+  const names = [' 甲.pdf', '甲.pdf'];
+  const nodes = names.map(name => ({ name, relPath: name, kind: 'file' as const }));
+  const selected = toggleCriminalReviewFile(names[0], []);
+  assert.deepEqual(selected, [' 甲.pdf']);
+  assert.equal(normalizeCriminalReviewSelection(names).length, 2);
+  assert.deepEqual(retainValidCriminalReviewSelection(selected, nodes.slice(1)), []);
+  assert.deepEqual(normalizeCriminalReviewSelection(['甲.pdf/', '甲.pdf ']), []);
+  await requestCriminalReviewWhenSelected(retainValidCriminalReviewSelection(selected, nodes), async paths => {
+    assert.deepEqual(paths, [' 甲.pdf']);
+  });
+});
+
 test('刷新按完整树保留有效选择，搜索不可见和删除有不同结果', () => {
   const selected = ['卷宗/侦查卷/一.pdf', '法院卷.pdf'];
   const searchVisibleOnly: CaseFileNode[] = [{ name: '法院卷.pdf', relPath: '法院卷.pdf', kind: 'file', ext: '.pdf' }];

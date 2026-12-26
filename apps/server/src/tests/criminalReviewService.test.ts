@@ -212,6 +212,14 @@ test('只有路径和 SHA 均匹配的台账 OCR MD 可读，不靠同名猜测'
   assert.equal(after.readable[0].textLineCount, 2);
 
   const stored = JSON.parse(fs.readFileSync(path.join(rootPath, OCR_MANIFEST_REL), 'utf-8'));
+  stored.entries[0].outputSha256 = sha256(fs.readFileSync(outputAbs));
+  fs.writeFileSync(path.join(rootPath, OCR_MANIFEST_REL), JSON.stringify(stored));
+  assert.equal((await service.preflight(profile.caseId, [relPath])).readable.length, 1);
+  fs.appendFileSync(outputAbs, '\n人工补注');
+  const edited = await service.preflight(profile.caseId, [relPath]);
+  assert.equal(edited.readable.length, 0);
+  assert.match(edited.failed[0].reason, /内容已修改.*核实/);
+  assert.match(fs.readFileSync(outputAbs, 'utf8'), /人工补注/);
   stored.entries[0].sha256 = '0'.repeat(64);
   fs.writeFileSync(path.join(rootPath, OCR_MANIFEST_REL), JSON.stringify(stored));
   const wrongSha = await service.preflight(profile.caseId, [relPath]);
@@ -291,6 +299,34 @@ test('OCR 仅处理确认子集，多目录和根目录分组串行，完成后�
   await assert.rejects(service.runOcr(profile.caseId, { sourceRelativePaths: files, ocrPaths: [] }));
 });
 
+test('待预检与运行中均只复用实际纳入集合相同的批次', async () => {
+  const { rootPath, profile: { caseId } } = virtualCase('虚构阅卷子集');
+  const sources = [' 甲.pdf', '甲.pdf'];
+  sources.forEach((p) => writePdf(rootPath, p));
+  let release!: () => void;
+  const barrier = new Promise<void>(resolve => { release = resolve; });
+  const model = immediateModel();
+  const service = new CriminalReviewService({
+    parseNativePdf: nativeParser(),
+    model: { complete: async request => { await barrier; return model.complete(request); } }
+  });
+  const start = (selectedReadablePaths?: string[]) =>
+    service.start(caseId, { sourceRelativePaths: sources, selectedReadablePaths });
+  try {
+    const first = start([sources[0]]);
+    const pendingConflict = assert.rejects(start([sources[1]]), /不同可读文件子集/);
+    const run = (await first).run!;
+    await pendingConflict;
+    assert.deepEqual(run.files.filter(f => f.included).map(f => f.path), [' 甲.pdf']);
+    assert.equal((await start([sources[0]])).run?.runId, run.runId);
+    await assert.rejects(start(), /不同可读文件子集/);
+    await assert.rejects(start([sources[1]]), /不同可读文件子集/);
+  } finally {
+    release();
+    await service.close();
+  }
+});
+
 test('重复启动不建第二批，取消与续阅保留 runId，四份 MD、快照和人工修改保护有效', async () => {
   const { rootPath, profile } = virtualCase('阅卷运行恢复测试');
   const sources = ['卷宗/起诉书.pdf', '卷宗/证言.pdf'];
@@ -317,6 +353,8 @@ test('重复启动不建第二批，取消与续阅保留 runId，四份 MD、�
   const started = await service.start(profile.caseId, { sourceRelativePaths: sources }, (progress) => progressEvents.push(`${progress.completed}/${progress.total}:${progress.action}`));
   const duplicate = await service.start(profile.caseId, { sourceRelativePaths: sources });
   assert.equal(started.run?.runId, duplicate.run?.runId);
+  const all = await service.start(profile.caseId, { sourceRelativePaths: sources, selectedReadablePaths: [...sources].reverse() });
+  assert.equal(started.run?.runId, all.run?.runId);
   assert.equal(started.run?.scopeSnapshot.sourceRelativePaths.length, 2);
   assert.throws(() => service.start(profile.caseId, { sourceRelativePaths: [sources[0]] }), /不同文件快照/);
   await enteredPromise;

@@ -56,6 +56,16 @@ interface CaseRow {
   profile: CaseProfile;
 }
 
+interface ReviewOcrEntry {
+  sourceRelPath: string;
+  outputRelPath: string;
+  sha256: string;
+  outputSha256?: string;
+  status: string;
+  pageCount?: number;
+  removedFromSource?: boolean;
+}
+
 export interface CriminalReviewModelRequest {
   purpose: 'read_chunk' | 'final_synthesis';
   system: string;
@@ -307,17 +317,20 @@ function registerMarkdownArtifacts(caseId: string, rootPath: string, run: Crimin
   caseEvents.emit('case_update', { caseId, type: 'doc_created', fileName: '刑事阅卷成果' });
 }
 
+function includedReadablePaths(readable: Set<string>, selectedPaths?: string[]): Set<string> {
+  if (selectedPaths === undefined) return readable;
+  if (!Array.isArray(selectedPaths)) throw new Error('selectedReadablePaths 必须是文件路径数组');
+  const selected = new Set(selectedPaths);
+  if (selected.size !== selectedPaths.length) throw new Error('续读文件清单存在重复路径');
+  for (const relPath of selected) {
+    if (!readable.has(relPath)) throw new Error(`所选可读文件不在本次预检 readable 子集中：${relPath}`);
+  }
+  return selected;
+}
+
 function makeRunFiles(preflight: CriminalReviewPreflight, selectedReadablePaths?: string[]): CriminalReviewRunFile[] {
   const readable = new Map(preflight.readable.map((file) => [file.path, file]));
-  if (selectedReadablePaths !== undefined) {
-    if (!Array.isArray(selectedReadablePaths)) throw new Error('selectedReadablePaths 必须是文件路径数组');
-    const selected = new Set(selectedReadablePaths);
-    if (selected.size !== selectedReadablePaths.length) throw new Error('续读文件清单存在重复路径');
-    for (const relPath of selected) {
-      if (!preflight.sourceRelativePaths.includes(relPath) || !readable.has(relPath)) throw new Error(`所选可读文件不在本次预检 readable 子集中：${relPath}`);
-    }
-  }
-  const includedPaths = new Set(selectedReadablePaths === undefined ? preflight.readable.map((file) => file.path) : selectedReadablePaths);
+  const includedPaths = includedReadablePaths(new Set(readable.keys()), selectedReadablePaths);
   const issues = new Map<string, CriminalReviewPreflightIssue>();
   const issueStatuses = new Map<string, CriminalReviewRunFile['preflightStatus']>();
   for (const [status, entries] of [
@@ -522,10 +535,10 @@ export class CriminalReviewService {
     return listDocuments(caseId);
   }
 
-  private readOcrManifest(rootPath: string): Array<{ sourceRelPath: string; outputRelPath: string; sha256: string; status: string; pageCount?: number; removedFromSource?: boolean }> {
+  private readOcrManifest(rootPath: string): ReviewOcrEntry[] {
     if (!inspectReviewCasePath(rootPath, OCR_MANIFEST_REL, 'file', 'allow')) return [];
     try {
-      const parsed = JSON.parse(readReviewCaseFile(rootPath, OCR_MANIFEST_REL).buffer.toString('utf-8')) as { entries?: Array<{ sourceRelPath: string; outputRelPath: string; sha256: string; status: string; pageCount?: number; removedFromSource?: boolean }> };
+      const parsed = JSON.parse(readReviewCaseFile(rootPath, OCR_MANIFEST_REL).buffer.toString('utf-8')) as { entries?: ReviewOcrEntry[] };
       return Array.isArray(parsed.entries) ? parsed.entries : [];
     } catch {
       return [];
@@ -589,6 +602,10 @@ export class CriminalReviewService {
           validateReviewRelativePath(reliable.outputRelPath);
           if (!reliable.outputRelPath.toLowerCase().startsWith('ocr_markdown/')) throw new Error('OCR 输出不在受控目录');
           const output = readReviewCaseFile(rootPath, reliable.outputRelPath);
+          const outputSha = sha256(output.buffer);
+          if (reliable.outputSha256 && reliable.outputSha256 !== outputSha) {
+            throw new Error('OCR MD 内容已修改，请核实编辑版或重新生成后再预检');
+          }
           const body = ocrBody(output.buffer.toString('utf-8'), relPath, digest);
           if (!body) throw new Error('OCR MD 来源头与 PDF 路径或 SHA 不匹配');
           const lines = body.replace(/\r\n/g, '\n').split('\n');
@@ -599,7 +616,7 @@ export class CriminalReviewService {
             coverage: `可靠台账关联 OCR 文本行 1-${lines.length}，不得冒充原卷纸张页码`,
             textSource: 'ocr_markdown',
             ocrPath: reliable.outputRelPath,
-            ocrSha256: sha256(output.buffer),
+            ocrSha256: outputSha,
             textLineCount: lines.length,
             textCharCount: body.replace(/\s+/g, '').length
           });
@@ -631,7 +648,17 @@ export class CriminalReviewService {
       }
       if (active.kind !== 'review') throw new Error('本案 OCR 操作运行中，不能并发启动阅卷');
       if (JSON.stringify(requested) !== JSON.stringify(active.sourcePaths)) throw new Error('本案已有不同文件快照的阅卷批次在运行');
-      return active.ready;
+      // 待预检操作尚无可读集。等其冻结，再判定省略子集与显式全选是否等价。
+      return active.ready.then((result) => {
+        if (!result.run) return result;
+        const files = result.run.files;
+        const readable = new Set(files.filter((file) => file.preflightStatus === 'readable').map((file) => file.path));
+        const selected = includedReadablePaths(readable, request.selectedReadablePaths);
+        if (files.some((file) => selected.has(file.path) !== file.included)) {
+          throw new Error('本案已有不同可读文件子集的阅卷批次在运行');
+        }
+        return result;
+      });
     }
     const operation = this.createReviewOperation(caseId, requested, onProgress, normalizeCriminalReasoningEffort(request.reasoningEffort));
     operation.completion = this.runReviewOperation(operation, { ...request, sourceRelativePaths: requested });
