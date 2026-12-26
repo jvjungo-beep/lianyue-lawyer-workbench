@@ -5,12 +5,15 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 from pathlib import Path
+from xml.etree import ElementTree
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from docx import Document
 from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
+from docx.shared import Cm
 import risk_engine as e
 import docx_redliner as dr
 from document_model import file_hash,text_hash,docx_blocks
@@ -110,6 +113,30 @@ class Redline(unittest.TestCase):
         self.assertEqual(out['applied'],0); self.assertTrue(out['skipped'])
         self.assertEqual(parse_any_file(out['path']),parse_any_file(str(src)))
 
+    def test_tab_stop_is_not_text_and_does_not_shift_the_next_sentence(self):
+        first, old, last = '按期交货。', '乙方对任何损失概不负责。', '保留条款独立生效。'
+        src = self.source(first + old + last + '\n真实\t制表符')
+        doc = Document(src)
+        doc.paragraphs[0].paragraph_format.tab_stops.add_tab_stop(Cm(2))
+        doc.save(src)
+        self.assertEqual(parse_any_file(str(src)), first + old + last + '\n真实\t制表符')
+        result = self.result(src)
+        revised = next(r['revised'] for r in result['risks'] if r['id'] == 'excessive_exemption')
+        both = dr.emit_versions(src, result, self.root)
+        for kind in ('redline', 'clean'):
+            with zipfile.ZipFile(both[kind]['path']) as z:
+                xml = ElementTree.fromstring(z.read('word/document.xml'))
+            para = next(xml.iter(qn('w:p')))
+            self.assertEqual(''.join(t.text for t in para.iter(qn('w:t'))), first + revised + last)
+            self.assertEqual(''.join(t.text for t in para.iter(qn('w:delText'))), old if kind == 'redline' else '')
+
+        # Even if a future splitter drifts, never publish a different deletion.
+        align = dr._align_run_boundary
+        with patch.object(dr, '_align_run_boundary', lambda p, a, b: align(p, a + 1, b + 1)):
+            with self.assertRaisesRegex(ValueError, '待删除原文指纹'):
+                dr.redline(src, result, self.root / 'drift.docx')
+        self.assertFalse((self.root / 'drift.docx').exists())
+
     def test_F03_table_order(self):
         src=self.root/'table.docx'; d=Document(); d.add_paragraph('第一条')
         d.add_table(rows=1,cols=1).cell(0,0).text='第二条'; d.add_paragraph('第三条'); d.save(src)
@@ -140,6 +167,34 @@ class Redline(unittest.TestCase):
         signature_index=next(i for i,line in enumerate(lines) if line.startswith('甲方：'))
         self.assertLess(notice_index,signature_index)
         self.assertGreater(len(lines)-1,signature_index)
+
+    def test_append_after_body_before_contiguous_signature_or_whole_table(self):
+        body = '本合同为服务合同。\n甲方：虚构甲\n乙方：虚构乙\n双方按约履行。'
+        for tail in ('none', 'paragraphs', 'table', 'mixed', 'unknown'):
+            with self.subTest(tail=tail):
+                src = self.source(body)
+                doc = Document(src)
+                if tail in ('paragraphs', 'unknown'):
+                    doc.add_paragraph('甲方（签章）：')
+                    doc.add_paragraph('经办人：虚构经办' if tail == 'paragraphs' else '另附一项说明。')
+                    doc.add_paragraph('乙方（签章）：')
+                if tail in ('table', 'mixed'):
+                    table = doc.add_table(rows=1, cols=2)
+                    table.cell(0, 0).text = '甲方（签章）：' if tail == 'table' else '另行约定的条款。'
+                    table.cell(0, 1).text = '乙方（签章）：'
+                doc.save(src)
+                result = self.result(src, 'notice_delivery')
+                if tail in ('mixed', 'unknown'):
+                    with self.assertRaisesRegex(ValueError, '不能确定追加位置'):
+                        build_revision_plan(src, result)
+                    continue
+                revised = next(r['revised'] for r in result['risks'] if r['id'] == 'notice_delivery')
+                target = self.root / f'{tail}.docx'
+                dr.redline(src, result, target, False)
+                paragraphs = [p.text for p in Document(target).paragraphs]
+                self.assertEqual(paragraphs[:5], body.splitlines() + [revised])
+                if tail == 'table':
+                    self.assertEqual(Document(target).paragraphs[4]._p.getnext().tag, qn('w:tbl'))
 
     def test_F03_append_anchor_split_inside_paragraph_preserves_replacement(self):
         src=self.source('本合同为买卖合同。买方对此概不负责。卖方：____ 买方：____')
@@ -262,7 +317,11 @@ class Redline(unittest.TestCase):
         tcPr=table.cell(1,1)._tc.get_or_add_tcPr()
         cell_del=OxmlElement('w:cellDel'); cell_del.set(qn('w:id'),'502'); cell_del.set(qn('w:author'),'原审阅人'); tcPr.append(cell_del)
         d.save(src)
+        self.assertEqual(parse_any_file(str(src)).splitlines()[2:], ['表头A','表头B','正常格'])
+        self.assertEqual(_parse_docx(str(src), 'original').splitlines()[-3:], ['删除格','删除整行','行二'])
         r=self.result(src); out=dr.redline(str(src),r,str(self.root/'clean.docx'),False)
+        tracked = dr.redline(str(src), r, str(self.root / 'tracked.docx'), True)
+        self.assertEqual(parse_any_file(tracked['path']), parse_any_file(out['path']))
         self.assertEqual(out['applied'],1)
         revised=next(x['revised'] for x in r['risks'] if x['id']=='excessive_exemption')
         self.assertEqual(parse_any_file(out['path']),'\n'.join([revised,'保留内容。','表头A','表头B','正常格']))

@@ -7,17 +7,21 @@ _PARTY_SIGNATURE = (
     r'(?:甲方|乙方|借款人|贷款人|卖方|买方|出卖人|买受人|出租人|承租人|'
     r'发包人|承包人|发包方|承包方|委托方|受托方|委托人|受托人|采购方|供应方|定作人|承揽人)'
 )
-_SIGNATURE_PATTERNS = [
+_SECTION_TRANSITIONS = [
     # Section-opening cues.  They must start the block or follow a sentence
     # boundary so ordinary "以下称甲方" phrases in the preamble are not anchors.
     re.compile(r'(?:^|[\n。！？；;])[ \t]*[（(]?\s*以下(?:为|是|系)?[^。\n]{0,30}(?:签约|签署|签字|签章|盖章)[^。\n]{0,12}[）)]?'),
     re.compile(r'(?:^|[\n。！？；;])[ \t]*[（(]?\s*以上(?:为|是|系)[^。\n]{0,40}(?:标准条款|合同正文)[^。\n]{0,40}'),
+]
+_SIGNATURE_PATTERNS = _SECTION_TRANSITIONS + [
     re.compile(r'(?:^|[\n。！？；;])[ \t]*' + _PARTY_SIGNATURE +
                r'\s*(?:[（(][^）)\n]{0,30}[）)])?\s*[:：]'),
     re.compile(r'(?:^|[\n。！？；;])[ \t]*(?:签署|签订|签约)日期\s*[:：]?'),
     re.compile(r'(?:^|[\n。！？；;])[ \t]*(?:签字|签章|盖章)(?:\s*/\s*(?:签字|签章|盖章))?\s*[:：]'),
 ]
 _DATE_ONLY = re.compile(r'^[＿_—\-\s]*(?:\d{4}\s*)?年[＿_—\-\s]*(?:\d{1,2}\s*)?月[＿_—\-\s]*(?:\d{1,2}\s*)?日[ \t]*$')
+_SIGNATURE_DETAIL = re.compile(r'^\s*(?:经办人|法定代表人|授权代表|委托代理人|签署人|签约代表|签订地点|签署地点|日期)\s*[:：]')
+_EXPLICIT_SIGNATURE = re.compile(_PARTY_SIGNATURE + r'\s*[（(][^）)\n]*(?:签章|签字|盖章|签署)')
 
 
 def _signature_match(text):
@@ -45,24 +49,37 @@ def find_append_anchor(blocks):
     Returns an evidence-bound anchor.  If no signature or attachment transition
     exists, the only safe fallback is the very end of the document.
     """
-    candidates = []
-    seen_tail = False
-    for index in range(len(blocks) - 1, -1, -1):
-        block = blocks[index]
-        text = block['text']
-        if not text.strip():
+    blocks = [b for b in blocks if b['text'].strip()]
+    # Explicit transitions end the main body even when attachments follow.
+    end = next((i for i, b in enumerate(blocks)
+                if any(p.search(b['text']) for p in _SECTION_TRANSITIONS)), len(blocks) - 1)
+    candidate = None
+    for index in range(end, -1, -1):
+        text = blocks[index]['text']
+        if _SIGNATURE_DETAIL.match(text):
             continue
         match = _signature_match(text)
-        if match:
-            seen_tail = True
-            candidates.append((index, _cue_start(text, match)))
-            continue
-        if seen_tail:
+        if not match:
+            # Do not scan through body clauses looking for bare "甲方："
+            # labels in the preamble. A broken signing area is ambiguous.
+            if any(_EXPLICIT_SIGNATURE.match(b['text'].strip()) for b in blocks[:index]):
+                raise ValueError('签署区与正文交错，不能确定追加位置，请核对签署区')
             break
-    if not candidates:
+        offset = _cue_start(text, match)
+        candidate = (index, offset if text[:offset].strip() else 0)
+        if candidate[1]:
+            break  # Inline signature after the final substantive sentence.
+    if candidate is None:
         return {'kind': 'document_end'}
-    index, offset = min(candidates, key=lambda item: (item[0], item[1]))
+    index, offset = candidate
     block = blocks[index]
+    if index == 0 and not offset:
+        raise ValueError('签署区前缺少可辨认的正文，不能确定追加位置')
+    if block.get('in_table'):
+        # The whole top-level table must start here, with no earlier body cells.
+        table_path = block['block_id'].split('/', 2)[1]
+        if offset or (index and blocks[index-1]['block_id'].startswith(f'body/{table_path}/')):
+            raise ValueError('签署表格与正文混排，不能确定追加位置，请核对签署区')
     suffix = block['text'][offset:]
     return {
         'kind': 'before_text',
@@ -137,6 +154,10 @@ def build_revision_plan(source, result):
         entries.append({'risk_id':risk['id'],'status':'needs_review' if issues else 'ready',
                         'reasons':issues,'edits':edits,'revised':revised,
                         'revision_source':risk.get('revision_source',{}),'reviewed':False})
+    # The preview lists edits, not findings. Range edits are still applied by
+    # descending source position in the writer; appends keep this exact order.
+    edit_order = {edit['finding_id']: i for i, edit in enumerate(result.get('edits', []))}
+    entries.sort(key=lambda entry: edit_order.get(entry['risk_id'], len(edit_order)))
     return {'schema_version':'2.0','source_file_sha256':digest,'source_text_sha256':text_hash(text),
             'review_mode':result['review_mode'],'entries':entries}
 

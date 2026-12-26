@@ -15,6 +15,28 @@ def file_hash(path):
     return digest.hexdigest()
 
 
+def word_local(el):
+    """WordprocessingML local name (including strict XML), or '' for other elements."""
+    tag = el.tag
+    if not isinstance(tag, str) or not tag.startswith('{'):
+        return ''
+    namespace, _, local = tag[1:].partition('}')
+    if namespace == 'http://schemas.openxmlformats.org/wordprocessingml/2006/main' or namespace.endswith('/wordprocessingml/main'):
+        return local
+    return ''
+
+
+_DELETION_MARKERS = {'tr': ('trPr', 'del'), 'tc': ('tcPr', 'cellDel')}
+
+
+def deleted_table_item(node):
+    """The deletion marker lives in the row/cell properties, outside its text."""
+    marker = _DELETION_MARKERS.get(word_local(node))
+    return bool(marker and any(word_local(child) == marker[1]
+                               for props in node if word_local(props) == marker[0]
+                               for child in props))
+
+
 def visible_text(element, view='final'):
     from docx.oxml.ns import qn
     if view not in ('final', 'original'):
@@ -22,7 +44,10 @@ def visible_text(element, view='final'):
     excluded = {'del', 'moveFrom'} if view == 'final' else {'ins', 'moveTo'}
     def walk(node):
         local = node.tag.rsplit('}', 1)[-1]
-        if local in excluded or local in {'txbxContent', 'instrText'}:
+        # A paragraph tab stop (pPr/tabs/tab) is not a body tab (r/tab).
+        if local in excluded or local in {'pPr', 'rPr', 'txbxContent', 'instrText'}:
+            return ''
+        if view == 'final' and local in ('tr', 'tc') and deleted_table_item(node):
             return ''
         if node.tag == qn('w:t') or (view == 'original' and node.tag == qn('w:delText')):
             return node.text or ''
@@ -37,10 +62,12 @@ def visible_text(element, view='final'):
 def docx_blocks(doc, view='final'):
     from docx.oxml.ns import qn
     blocks = []
-    def walk(node, path, in_table=False, excluded=False):
+    def walk(node, path, in_table=False):
         local = node.tag.rsplit('}', 1)[-1]
         skip = {'del', 'moveFrom'} if view == 'final' else {'ins', 'moveTo'}
         if local in skip or local == 'txbxContent':
+            return
+        if view == 'final' and local in ('tr', 'tc') and deleted_table_item(node):
             return
         if node.tag == qn('w:p'):
             text = visible_text(node, view)

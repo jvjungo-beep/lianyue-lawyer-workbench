@@ -12,12 +12,11 @@ from datetime import datetime, timezone
 
 from docx import Document
 from docx.oxml.ns import qn
-from document_model import text_hash
+from document_model import deleted_table_item, text_hash, word_local as _w_local
 
 _AUTHOR = "合同审查AI"
 _RT_COMMENTS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
 _CT_COMMENTS = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
-_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 _IDS = {"next": 9000}  # w:id 计数器（每次写回从文档已有最大 ID 继续）
 
@@ -271,17 +270,6 @@ def _ensure_track_changes(doc, with_comments=True):
     configure_review(doc,with_comments)
 
 
-def _w_local(el):
-    """WordprocessingML local name, or '' for elements in another namespace."""
-    tag = el.tag
-    if not isinstance(tag, str) or not tag.startswith('{'):
-        return ''
-    namespace, _, local = tag[1:].partition('}')
-    if not (namespace == _W_NS or namespace.endswith('/wordprocessingml/main')):
-        return ''
-    return local
-
-
 def _word_xml_roots(doc):
     """Yield (root, generic_part) for every WordprocessingML XML part in the package.
 
@@ -359,24 +347,10 @@ def _accept_revisions_in_root(root):
     children into the surrounding paragraph. Property-change history is dropped while
     the current (outer) properties remain. Tracked-deleted table rows/cells are removed.
     """
-    # Tracked row deletion: <w:trPr><w:del .../></w:trPr>. Must run before generic w:del removal.
+    # Apply the same final view as the prompt before generic marker removal.
     for el in list(root.iter()):
-        if _w_local(el) != 'del':
-            continue
-        parent = el.getparent()
-        if parent is not None and _w_local(parent) == 'trPr':
-            row = parent.getparent()
-            if row is not None and _w_local(row) == 'tr' and row.getparent() is not None:
-                row.getparent().remove(row)
-    # Tracked cell deletion: <w:tcPr><w:cellDel .../></w:tcPr>.
-    for el in list(root.iter()):
-        if _w_local(el) != 'cellDel':
-            continue
-        parent = el.getparent()
-        if parent is not None and _w_local(parent) == 'tcPr':
-            cell = parent.getparent()
-            if cell is not None and _w_local(cell) == 'tc' and cell.getparent() is not None:
-                cell.getparent().remove(cell)
+        if deleted_table_item(el) and el.getparent() is not None:
+            el.getparent().remove(el)
 
     # Document-order pass: unwrap kept content, remove deleted content / change history / markers.
     for el in list(root.iter()):
@@ -564,7 +538,14 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
             continue
         block=by_id[anchor['block_id']]
         offset=anchor['offset']
-        successor=_split_paragraph_at(Paragraph(block['element'],doc._body),offset)
+        if block['in_table']:
+            successor = next(block['element'].iterancestors(qn('w:tbl')), None)
+            if offset or successor is None or successor.getparent() is not doc.element.body:
+                raise ValueError('签署表格不在正文一级，不能安全追加条款，未发布文件')
+        elif block['element'].getparent() is not doc.element.body:
+            raise ValueError('签署段落不在正文一级，不能安全追加条款，未发布文件')
+        else:
+            successor=_split_paragraph_at(Paragraph(block['element'],doc._body),offset)
         if successor is None:
             successor=block['element'].getnext()
         successors[key]=successor
@@ -572,8 +553,8 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
         block=by_id[edit['block_id']]
         para=Paragraph(block['element'],doc._body)
         covered=_align_run_boundary(para,edit['start'],edit['end'])
-        if not covered:
-            raise ValueError('编辑边界对齐失败，未发布文件')
+        if not covered or text_hash(''.join(_run_text(run) for run in covered)) != edit['text_sha256']:
+            raise ValueError('编辑边界对齐失败或待删除原文指纹不匹配，未发布文件')
         if edit['action']=='delete':
             deleted=_wrap_del_only(para,covered)
             if with_comments:

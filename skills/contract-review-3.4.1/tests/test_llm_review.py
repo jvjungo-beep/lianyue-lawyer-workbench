@@ -309,6 +309,16 @@ class LlmReviewTests(unittest.TestCase):
         self.assertNotIn('规则筛查', md)
         self.assertEqual(data['reviewer']['label'], '测试模型桩')
 
+    def test_append_order_follows_preview_even_if_findings_are_reversed(self):
+        draft = self.base_draft()
+        draft['findings'].append(dict(draft['findings'][2], id='F6'))
+        draft['edits'].insert(0, dict(draft['edits'][2], finding_id='F6', revised='双方各留存一份签收单。'))
+        result = lr.review_contract(self.source, draft, '乙方', out_path=self.root / 'out' / 'report.json', emit_docx=True)
+        self.assertTrue(result['success'], result.get('errors'))
+        expected = [e['revised'] for e in draft['edits'] if e['action'] == 'append']
+        clean = Document(result['emitted']['clean']['path'])
+        self.assertEqual([p.text for p in clean.paragraphs if p.text in expected], expected)
+
     def test_append_only_is_valid_tracked_revision_without_forced_deletion(self):
         draft = self.base_draft()
         draft['findings'] = [f for f in draft['findings'] if f['id'] == 'F3']
