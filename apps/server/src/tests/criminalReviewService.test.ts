@@ -196,7 +196,7 @@ test('只有路径和 SHA 均匹配的台账 OCR MD 可读，不靠同名猜测'
   const outputRelPath = 'OCR_Markdown/卷宗/扫描.md';
   const outputAbs = path.join(rootPath, outputRelPath);
   fs.mkdirSync(path.dirname(outputAbs), { recursive: true });
-  fs.writeFileSync(outputAbs, `<!-- OCR_SOURCE: ${relPath} | SHA256: ${digest} | PAGES: 1 | OCR_AT: 虚拟 -->\n\n第一行虚拟证言\n第二行虚拟内容`);
+  fs.writeFileSync(outputAbs, `<!-- OCR_SOURCE: ${relPath} | SHA256: ${digest} | PAGES: 1 | OCR_AT: 虚拟 -->\r\n \r\n\r\n第一行虚拟证言。被告人于某日到案。\r\n第二行虚拟内容`);
   const service = new CriminalReviewService({ parseNativePdf: nativeParser(new Set(['扫描.pdf'])), model: immediateModel() });
 
   const before = await service.preflight(profile.caseId, [relPath]);
@@ -210,6 +210,17 @@ test('只有路径和 SHA 均匹配的台账 OCR MD 可读，不靠同名猜测'
   assert.equal(after.readable[0].textSource, 'ocr_markdown');
   assert.equal(after.readable[0].ocrPath, outputRelPath);
   assert.equal(after.readable[0].textLineCount, 2);
+  assert.match(after.readable[0].coverage, /行 4-5/);
+  await service.start(profile.caseId, { sourceRelativePaths: [relPath] });
+  const completed = await waitForRun(service, profile.caseId, run => run.status === 'completed');
+  const ref = completed.checkpoints[0].keyFacts[0].sourceRefs[0];
+  assert.deepEqual([ref.startLine, ref.endLine], [4, 5]);
+  assert.match(fs.readFileSync(path.join(rootPath, completed.artifactFiles.summary!), 'utf8'), /扫描.md 行 4-5｜原文摘录/);
+  const relative = { ...ref, startLine: 1, endLine: 2 };
+  assert.throws(() => assertCriminalReviewSourceRefs([relative], completed), /超出真实文本/);
+  const legacy = structuredClone(completed);
+  Reflect.deleteProperty(legacy.files[0], 'ocrFirstLine');
+  assert.doesNotThrow(() => assertCriminalReviewSourceRefs([relative], legacy));
 
   const stored = JSON.parse(fs.readFileSync(path.join(rootPath, OCR_MANIFEST_REL), 'utf-8'));
   stored.entries[0].outputSha256 = sha256(fs.readFileSync(outputAbs));
@@ -390,6 +401,9 @@ test('重复启动不建第二批，取消与续阅保留 runId，四份 MD、�
   assert.notEqual(newSummary.relPath, summaryPath);
   assert.match(fs.readFileSync(summaryAbs, 'utf-8'), /人工批注：不得覆盖/);
   assert.equal(fs.readFileSync(path.join(rootPath, newSummary.relPath), 'utf-8').includes('人工批注：不得覆盖'), false);
+  const defense = fs.readFileSync(path.join(rootPath, completed.artifactFiles.defense!), 'utf8');
+  assert.match(defense, /待核实/);
+  assert.doesNotMatch(defense, /原文摘录/);
   assert.equal(fs.readFileSync(path.join(outputDir, 'scope.json'), 'utf-8'), scopeBefore, 'scope 快照不可变');
   for (const relPath of sources) assert.equal(sha256(fs.readFileSync(path.join(rootPath, relPath))), originalSha.get(relPath));
 

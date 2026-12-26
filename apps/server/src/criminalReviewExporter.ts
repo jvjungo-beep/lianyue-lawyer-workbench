@@ -5,6 +5,7 @@ import {
   CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES,
   type CriminalReviewArtifactKind,
   type CriminalReviewArtifactRecord,
+  type CriminalReviewRunFile,
   type CriminalReviewRunRecord,
   type CriminalReviewSourceRef
 } from '@litigation/shared';
@@ -202,9 +203,19 @@ export function initializeCriminalReviewRun(rootPath: string, run: CriminalRevie
   saveCriminalReviewRun(rootPath, run);
 }
 
-function sourceRefLabel(ref: CriminalReviewSourceRef): string {
+// 新快照额外保留正文第一行在 MD 中的位置。旧检查点的正文相对行号保持原义。
+export function ocrFirstLine(file?: CriminalReviewRunFile): number | undefined {
+  if (!file || !('ocrFirstLine' in file)) return undefined;
+  const value = file.ocrFirstLine;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined;
+}
+
+function sourceRefLabel(ref: CriminalReviewSourceRef, run: CriminalReviewRunRecord): string {
   if (ref.locatorType === 'physical_page') return `${ref.path}｜原 PDF 物理页 P${ref.pageNumber}`;
-  if (ref.locatorType === 'line_range') return `${ref.path}｜关联 OCR 文本 ${ref.ocrPath} 行 ${ref.startLine}-${ref.endLine}`;
+  if (ref.locatorType === 'line_range') {
+    const lineLabel = ocrFirstLine(run.files.find(file => file.path === ref.path)) ? '行' : '正文相对行';
+    return `${ref.path}｜关联 OCR 文本 ${ref.ocrPath} ${lineLabel} ${ref.startLine}-${ref.endLine}`;
+  }
   return `${ref.path}｜文档结构位置`;
 }
 
@@ -226,9 +237,10 @@ export function assertCriminalReviewSourceRefs(
       }
       if (ref.startLine !== undefined || ref.endLine !== undefined || ref.ocrPath !== undefined) throw new Error('物理页出处不得混入 OCR 行号');
     } else if (ref.locatorType === 'line_range') {
+      const first = ocrFirstLine(file) ?? 1;
       if (file.textSource !== 'ocr_markdown' || ref.ocrPath !== file.ocrPath ||
           !Number.isInteger(ref.startLine) || !Number.isInteger(ref.endLine) ||
-          !ref.startLine || !ref.endLine || ref.startLine < 1 || ref.endLine < ref.startLine || ref.endLine > (file.textLineCount || 0)) {
+          !ref.startLine || !ref.endLine || ref.startLine < first || ref.endLine < ref.startLine || ref.endLine >= first + (file.textLineCount || 0)) {
         throw new Error(`OCR 行号出处无效或超出真实文本：${ref.path}`);
       }
       if (ref.pageNumber !== undefined) throw new Error('OCR 文本行号不得伪装成原卷物理页码');
@@ -268,10 +280,12 @@ function coverageMarkdown(run: CriminalReviewRunRecord): string[] {
   ];
 }
 
-function renderSourceRefs(refs: readonly CriminalReviewSourceRef[]): string[] {
-  if (!refs.length) return [];
-  const unique = [...new Map(refs.map((ref) => [`${ref.path}|${ref.locatorType}|${ref.pageNumber}|${ref.startLine}|${ref.endLine}`, ref])).values()];
-  return ['', '**出处**', ...unique.map((ref) => `- ${sourceRefLabel(ref)}${ref.quote ? `｜原文摘录：${ref.quote}` : ''}`)];
+function renderSourceRefs(refs: readonly CriminalReviewSourceRef[], run: CriminalReviewRunRecord): string[] {
+  if (!refs.length) return ['', '> 待核实，本节没有已核对的原文出处。'];
+  const unique = new Map(refs.map((ref) => [JSON.stringify([
+    ref.path, ref.docId, ref.sha256, ref.locatorType, ref.pageNumber, ref.ocrPath, ref.startLine, ref.endLine, ref.quote
+  ]), ref]));
+  return ['', '**出处**', ...[...unique.values()].map((ref) => `- ${sourceRefLabel(ref, run)}｜原文摘录：${ref.quote}`)];
 }
 
 function renderArtifact(rootPath: string, run: CriminalReviewRunRecord, draft: CriminalReviewArtifactDraft): string {
@@ -286,7 +300,7 @@ function renderArtifact(rootPath: string, run: CriminalReviewRunRecord, draft: C
       `## ${section.heading.trim()}`,
       '',
       ...section.paragraphs.map((paragraph) => paragraph.trim()).filter(Boolean),
-      ...renderSourceRefs(section.sourceRefs || []),
+      ...renderSourceRefs(section.sourceRefs || [], run),
       ''
     ])
   ].join('\n');
@@ -331,10 +345,13 @@ export function exportCriminalReviewArtifacts(
 ): CriminalReviewArtifactRecord[] {
   if (!completedFiles(run).length) throw new Error('没有实际完成阅读的文件，不能生成空阅卷成果');
   const byKind = new Map(drafts.map((draft) => [draft.kind, draft]));
+  const kinds = Object.keys(CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES) as CriminalReviewArtifactKind[];
+  if (drafts.length !== kinds.length || byKind.size !== drafts.length || kinds.some(kind => !byKind.get(kind)?.sections.length)) {
+    throw new Error('最终成果必须恰好包含四种非空 MD 类型，每种只能出现一次');
+  }
   const records: CriminalReviewArtifactRecord[] = [];
-  for (const kind of Object.keys(CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES) as CriminalReviewArtifactKind[]) {
-    const draft = byKind.get(kind);
-    if (!draft || !draft.sections.length) throw new Error(`模型成果缺少 ${CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES[kind]}`);
+  for (const kind of kinds) {
+    const draft = byKind.get(kind)!;
     const markdown = renderArtifact(rootPath, run, draft);
     const written = writeProtectedMarkdown(rootPath, run, kind, CRIMINAL_REVIEW_ARTIFACT_FILE_NAMES[kind], markdown);
     run.artifactFiles[kind] = written.relPath;
@@ -395,10 +412,11 @@ export function fallbackCriminalReviewArtifactDrafts(run: CriminalReviewRunRecor
   return [
     { kind: 'summary', sections: [{ heading: '阶段性阅卷摘要', paragraphs: summaries.length ? summaries : ['尚无可用摘要。'], sourceRefs: refs }] },
     { kind: 'notes', sections: [{ heading: '已保存检查点', paragraphs: facts.length ? facts : summaries, sourceRefs: refs }] },
-    { kind: 'evidence', sections: [{ heading: '证据问题与待核事项', paragraphs: issues.length ? issues : ['尚未形成证据问题结论，需继续阅卷。'], sourceRefs: refs }] },
+    // 检查点只为事实记录了逐项出处，分析意见不能沿用全部事实的引文。
+    { kind: 'evidence', sections: [{ heading: '证据问题与待核事项', paragraphs: issues.length ? issues : ['尚未形成证据问题结论，需继续阅卷。'] }] },
     { kind: 'defense', sections: [
-      { heading: '候选辩护要点（待律师核验）', paragraphs: defenses.length ? defenses : ['尚未形成候选辩护要点。'], sourceRefs: refs },
-      { heading: '量刑情节（待律师核验）', paragraphs: sentencing.length ? sentencing : ['尚未形成量刑情节结论。'], sourceRefs: refs }
+      { heading: '候选辩护要点（待律师核验）', paragraphs: defenses.length ? defenses : ['尚未形成候选辩护要点。'] },
+      { heading: '量刑情节（待律师核验）', paragraphs: sentencing.length ? sentencing : ['尚未形成量刑情节结论。'] }
     ] }
   ];
 }

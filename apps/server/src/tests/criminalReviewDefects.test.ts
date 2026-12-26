@@ -77,6 +77,83 @@ async function waitFor(run: () => CriminalReviewRunRecord | null, predicate: (ru
   throw new Error(`等待状态超时：${JSON.stringify(run())}`);
 }
 
+async function runDraft(name: string, reply: (request: CriminalReviewModelRequest) => string) {
+  const f = fixture(name);
+  const svc = service({
+    parseNativePdf: async () => ({
+      pageCount: 1, parseMethod: 'native_pdf',
+      pages: [{ pageNumber: 1, text: longText('同页另一摘录'), locatorType: 'physical_page' }]
+    }),
+    model: { complete: async request => ({ modelLabel: 'mock', text: reply(request) }) }
+  });
+  await svc.start(f.profile.caseId, { sourceRelativePaths: [f.relPath] });
+  const run = await waitFor(() => svc.status(f.profile.caseId).run, r => r.status === 'completed' || r.status === 'failed');
+  const summary = run.artifactFiles.summary ? fs.readFileSync(path.join(f.rootPath, run.artifactFiles.summary), 'utf8') : '';
+  return { run, summary };
+}
+
+test('空阅读或仅引用提示标签不能形成已读检查点', async () => {
+  for (const empty of [true, false]) {
+    const { run } = await runDraft(`虚拟空阅读${empty}`, request =>
+      empty ? '{}' : readResponse(request, {}, '[原PDF物理页P1]'));
+    assert.equal(run.status, 'failed');
+    assert.match(run.files[0].reason || '', empty ? /缺少摘要/ : /原文摘录/);
+    assert.equal(run.checkpoints.length, 0);
+    assert.equal(run.artifacts.length, 0);
+  }
+});
+
+test('无据关键事实、重复或缺失成果类型均不能发布为完整成果', async () => {
+  for (const mode of ['bare', 'duplicate', 'missing']) {
+    const { run, summary } = await runDraft(`虚拟成果校验${mode}`, request => {
+      if (request.purpose === 'read_chunk') return readResponse(request);
+      const result = JSON.parse(finalResponse(request));
+      if (mode === 'bare') {
+        result.artifacts[0].sections = [{ heading: '关键事实', paragraphs: ['虚构无据断言'], sourceRefs: [] }];
+      } else if (mode === 'duplicate') result.artifacts.push(result.artifacts[0]);
+      else result.artifacts.pop();
+      return JSON.stringify(result);
+    });
+    assert.equal(run.status, 'failed');
+    assert.match(run.error || '', mode === 'bare' ? /检查点出处/ : /四种/);
+    assert.match(summary, /阶段性 \/ 部分文件/);
+    assert.doesNotMatch(summary, /虚构无据断言|本冻结批次完整/);
+  }
+});
+
+test('无事实的阅读可以给出原因，无引文分析在成果中显示待核实', async () => {
+  const { run, summary } = await runDraft('虚拟无事实阅读', request => {
+    if (request.purpose === 'read_chunk') return JSON.stringify({ noFactsReason: '本页仅为封面', keyFacts: [] });
+    return JSON.stringify({ artifacts: ['summary', 'notes', 'evidence', 'defense'].map(kind => ({
+      kind, sections: [{ heading: '无事项说明', sectionType: 'analysis', paragraphs: ['本页仅为封面'], sourceRefs: [] }]
+    })) });
+  });
+  assert.equal(run.status, 'completed');
+  assert.match(run.checkpoints[0].summary, /封面/);
+  assert.match(summary, /待核实/);
+});
+
+test('同页不同摘录都保留，重复引用仅写一次，独立分析不借用其他段落出处', async () => {
+  const { run, summary } = await runDraft('虚拟同页摘录', request => {
+    if (request.purpose === 'read_chunk') {
+      const result = JSON.parse(readResponse(request));
+      const refs = result.keyFacts[0].sourceRefs;
+      refs.push({ ...refs[0], quote: '同页另一摘录' });
+      return JSON.stringify(result);
+    }
+    const result = JSON.parse(finalResponse(request));
+    const refs = JSON.parse(request.user).checkpoints[0].keyFacts[0].sourceRefs;
+    const sections = result.artifacts[0].sections;
+    sections[0].sourceRefs = [...refs, refs[0]];
+    sections.push({ heading: '分析', sectionType: 'analysis', paragraphs: ['需补查'], sourceRefs: [] });
+    return JSON.stringify(result);
+  });
+  assert.equal(run.status, 'completed');
+  assert.equal(summary.match(/原文摘录：共同原文。/g)?.length, 1);
+  assert.equal(summary.match(/原文摘录：同页另一摘录/g)?.length, 1);
+  assert.match(summary, /需补查\s+> 待核实/);
+});
+
 test('混合文字/扫描 PDF 任一低文本页都触发 OCR 披露，不用全卷平均值掩盖', async () => {
   const f = fixture('虚拟混合PDF预检');
   const svc = service({
