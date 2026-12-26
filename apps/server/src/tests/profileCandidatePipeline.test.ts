@@ -11,6 +11,7 @@ process.env.CASE_STORAGE_ROOT = root;
 
 const { createNewCase, closeAllCaseWatchers } = await import('../caseManager.js');
 const { closeDb, getCaseRow } = await import('../db.js');
+const { registerCaseFile } = await import('../wordEditor.js');
 const { extractCaseProfileFromMaterials } = await import('../caseProfileExtractor.js');
 const {
   acceptProfileCandidate,
@@ -87,6 +88,22 @@ test('两份未登记材料的相同法院逐份保留出处，数量与实际�
     const content = fs.readFileSync(path.join(created.rootPath, candidate.source), 'utf8');
     assert.ok(content.replace(/\s/g, '').includes(candidate.quote.replace(/\s/g, '')));
   }
+});
+
+test('案号聚类保留已登记来源，根目录未登记材料不借用子卷同名文档 ID', async () => {
+  const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成案号来源' });
+  writeMaterial(rootPath, '子卷/起诉状.txt', '民事起诉状，原告甲公司');
+  await registerCaseFile(caseId, '子卷/起诉状.txt', { previewOnly: true });
+  writeMaterial(rootPath, '起诉状.txt', '本案案号：（2026）沪0115民初123号。');
+  writeMaterial(rootPath, '传票.txt', '本案案号：（2026）沪0115民初456号。');
+  const registered = await registerCaseFile(caseId, '传票.txt', { previewOnly: true });
+  await extractCaseProfileFromMaterials(caseId, async () => extraction({}));
+  const clusters = listProfileCandidates(caseId, 'pending').filter(item => item.sourceKind === 'case_number_cluster');
+  assert.equal(clusters.length, 2);
+  const local = clusters.find(item => item.source === '起诉状.txt');
+  assert.equal(local?.docId, '');
+  assert.match(local?.quote || '', /123号/);
+  assert.equal(clusters.find(item => item.source === '传票.txt')?.docId, registered.document.id);
 });
 
 test('候选与引文逐值绑定，原窗支持但未单列引文的成员仍可直写', async () => {

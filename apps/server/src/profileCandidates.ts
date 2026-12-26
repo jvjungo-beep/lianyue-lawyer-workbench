@@ -251,13 +251,14 @@ export function upsertProfileCandidates(
       const field = raw.field;
       const value = cleanText(raw.value, PARTY_FIELDS.has(field) ? MAX_PARTY_VALUE_CHARS : MAX_VALUE_CHARS);
       if (!value) continue;
-      // 磁盘补读已经按相对路径查过登记，不能再按同名文件猜测另一目录的 docId。
+      // 磁盘补读及其案号聚类均已按材料路径查过登记，不能再按同名文件猜测另一目录的 docId。
       const rawSource = typeof raw.source === 'string' ? raw.source.replace(/\\/g, '/') : '';
       const source = rawSource.replace(/[\x00-\x1F]+/g, ' ').slice(0, 400);
-      const docId = resolveDocId(caseId, cleanText(raw.docId, 200), raw.sourceKind === 'disk_preview' ? '' : source);
+      const sourceKind = cleanText(raw.sourceKind, 60);
+      const resolved = sourceKind === 'disk_preview' || sourceKind === 'case_number_cluster';
+      const docId = resolveDocId(caseId, cleanText(raw.docId, 200), resolved ? '' : source);
       const page = cleanPage(raw.page);
       const locatorType = storedLocator(raw);
-      const sourceKind = cleanText(raw.sourceKind, 60);
       const confidence = cleanConfidence(raw.confidence);
       // 不变量：引文未逐字命中就没有可信引文，落库为 confidence=0 且 quote 空串。
       const quote = confidence > 0 ? cleanText(raw.quote, 400) : '';
