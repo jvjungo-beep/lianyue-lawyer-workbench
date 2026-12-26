@@ -10,7 +10,7 @@ import { FileTarget, guardFileDrop } from './FileTarget';
 import { PersonalStyle } from './PersonalStyle';
 import { ReferenceStyle } from './ReferenceStyle';
 import { EvidencePanel, type Memory } from './EvidencePanel';
-import { canUseWholePartyLine, roleAt } from '../../templateEvidence';
+import { draftingWholePartyRole } from '@litigation/shared';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FileText, ArrowLeft, Download, Upload, Search } from 'lucide-react';
@@ -369,7 +369,7 @@ export function Fill({
   const required = true;
   const [parties, replaceParties] = useState<Record<string, string[]>>(() =>
     Object.fromEntries(
-      Object.entries(batch?.parties ?? {}).filter(([row]) => canUseWholePartyLine(lines[Number(row)] || '')),
+      Object.entries(batch?.parties ?? {}).filter(([row]) => draftingWholePartyRole(lines[Number(row)] || '')),
     ),
   );
   const missing =
@@ -577,8 +577,8 @@ export function Fill({
           <div ref={sheet} className="tc-sheet">
             <small>按原文填写 · 表格按单元格顺序显示 · 最终版式请看 Word</small>
             {lines.map((line, row) => {
-              const role = roleAt(line);
-              const wholeParties = canUseWholePartyLine(line) ? parties[row] : undefined;
+              const role = draftingWholePartyRole(line);
+              const wholeParties = role ? parties[row] : undefined;
               if (wholeParties) {
                 cursor += fields.filter((f) => f.row === row).length;
                 return (
@@ -625,7 +625,7 @@ export function Fill({
               }
               return (
                 <div key={row} className="tc-line">
-                  {role && canUseWholePartyLine(line) && (
+                  {role && (
                     <div>
                       <button
                         disabled={locked}

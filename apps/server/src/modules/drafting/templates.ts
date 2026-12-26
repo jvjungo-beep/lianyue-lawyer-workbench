@@ -6,6 +6,7 @@ import { privateDir, fail } from './index.js';
 import { atomicPublishImmutableFile } from '../../nutstoreGuard.js';
 import { assertValidXml10Text, decodeXmlEntities, encodeXmlText, scanXmlElementTags } from './xmlText.js';
 import {
+  draftingWholePartyRole,
   inferDraftingTemplateDocType,
   isDraftingTemplateDocType,
   type DraftingTemplateDocType,
@@ -15,7 +16,6 @@ const key = 'word/document.xml',
   slot = /【[^【】\n]*】/g;
 const paragraphs = /<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
 const runs = /(<w:t(?:\s[^>]*?)?>)([^<]*)(<\/w:t>)/g;
-const roleSlot = /(申请执行人|被申请人|被上诉人|被执行人|申请人|上诉人|原告|被告)[：:]\s*【[^【】\n]*】/g;
 function unpack(data: Buffer) {
   if (data.length > 8 * 1024 * 1024) fail('模板超过 8 MiB');
   let size = 0;
@@ -112,14 +112,8 @@ export function renderTemplate(data: Buffer, values: string[], parties: Record<s
     }));
     const names = parties[String(++row)];
     if (names) {
-      const roleMatches = [...line(p).matchAll(roleSlot)];
-      const role = roleMatches.length === 1 && roleMatches[0].index === 0 ? roleMatches[0][1] : undefined;
-      if (
-        !role ||
-        !names.length ||
-        names.some((x) => !x.trim()) ||
-        /[，。；](?:被申请人|被告)[：:]/.test(line(p))
-      )
+      const role = draftingWholePartyRole(line(p));
+      if (!role || !names.length || names.some((x) => !x.trim()))
         fail('身份段不适合整段替换');
       used++;
       const style = p.match(/<w:pPr>[\s\S]*?<\/w:pPr>/)?.[0] || '';

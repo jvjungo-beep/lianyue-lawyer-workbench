@@ -297,6 +297,22 @@ test('多角色槽位身份段不得被 parties 整段替换而丢失其他角�
     assert.throws(() => renderTemplate(doc(text), ['甲', '乙'], { '0': ['甲', '甲二'] }), status400, text);
 });
 
+test('整段身份不能掩盖非身份栏、重复角色或不确定内容，逐栏填写保留金额与空位', () => {
+  const mixed = '原告：【姓名】，申请金额：【金额】元。';
+  for (const text of [mixed, '原告：【姓名】、原告：【姓名】', '原告 ：【姓名】', '原告：【金额】',
+    '原告：【姓名】，其他事项', '原告：【姓名】，委托代理人：【姓名】', '原告：【姓名】，住所地：【电话】']) {
+    const values = Array.from(text.matchAll(/【/g), () => '');
+    assert.throws(() => renderTemplate(doc(text), values, { 0: ['甲'] }), status400, text);
+  }
+  for (const value of ['', '123']) {
+    const xml = strFromU8(unzipSync(renderTemplate(doc(mixed), ['甲', value]))[key]);
+    assert.ok(xml.includes('原告：甲，申请金额：' + (value || '【金额】') + '元。'));
+  }
+  const pure = doc('原告：【姓名】，住所地：【住所地】，身份证号码：【　】。');
+  const xml = strFromU8(unzipSync(renderTemplate(pure, ['', '', ''], { 0: ['甲', '乙'] }))[key]);
+  assert.match(xml, /原告：甲.*原告：乙/);
+});
+
 test('单一长角色前缀的完整身份段继续支持多方当事人整段替换', () => {
   for (const role of ['申请执行人', '被申请人', '被上诉人']) {
     const out = renderTemplate(doc(`${role}：【　】`), [''], { '0': ['甲', '乙'] });

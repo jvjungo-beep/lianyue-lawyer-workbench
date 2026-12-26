@@ -1,4 +1,4 @@
-import { roleAt } from './templateEvidence';
+import { draftingWholePartyRole } from '@litigation/shared';
 export type Finding = { index: number; quote: string; reason: string };
 export function paragraphs(lines: string[], values: string[], parties: Record<string, string[]>) {
   let i = 0;
@@ -7,8 +7,9 @@ export function paragraphs(lines: string[], values: string[], parties: Record<st
       const v = values[i++];
       return v?.trim() ? v : m;
     });
-    return parties[row]
-      ? parties[row].map((x) => roleAt(line) + '：' + (x.trim() || '【身份待补】')).join('\n')
+    const role = parties[row] && draftingWholePartyRole(line);
+    return role
+      ? parties[row].map((x) => role + '：' + (x.trim() || '【身份待补】')).join('\n')
       : filled;
   });
 }

@@ -105,6 +105,23 @@ test('Fill SSR 对无分隔或“及”连接的相邻多角色同样禁止整�
   }
 });
 
+test('Fill 整段入口和核对文本都保留混合段的非身份字段', async () => {
+  const { paragraphs } = await import('./draftAudit');
+  const template = item('other', '虚构文书');
+  const mixed = '原告：【姓名】，申请金额：【金额】元。';
+  const batch = { item: template, lines: [mixed], values: ['甲', ''], parties: { 0: ['历史身份'] }, checked: false };
+  const html = await renderFill(template, [mixed], { batch });
+  assert.match(html, /aria-label="金额 2"/);
+  assert.match(html, /尚余 1 项/);
+  assert.deepEqual(paragraphs([mixed], batch.values, batch.parties), ['原告：甲，申请金额：【金额】元。']);
+  for (const line of [mixed, '原告：【姓名】、原告：【姓名】', '原告 ：【姓名】', '原告：【金额】',
+    '原告：【姓名】，其他事项', '原告：【姓名】，委托代理人：【姓名】']) {
+    assert.doesNotMatch(await renderFill(template, [line]), /单位 \/ 多主体整段填写/, line);
+  }
+  assert.match(await renderFill(template, ['原告：【姓名】，住所地：【住所地】，身份证号码：【　】。']),
+    /单位 \/ 多主体整段填写/);
+});
+
 test('Fill 生成 pending 时锁定主体、材料、两类风格与核对框，普通字段保持禁用', async () => {
   const lines = ['原告：【　】', '事实与理由：【　】'];
   const template = item('other', '民事起诉状');
