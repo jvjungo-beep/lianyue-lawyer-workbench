@@ -590,3 +590,40 @@ test('法院短信 PDF 发送后的文字回执重放不重复发附件', async 
   assert.equal(record?.delivered, true);
   assert.equal(record?.fileDelivered, true);
 });
+
+test('下载期间微信换绑后不自动发送法院 PDF', async () => {
+  const dir = path.join(wechatInboxDir(), 'confirmed');
+  fs.mkdirSync(dir, { recursive: true });
+  const abs = path.join(dir, 'court-rebound.pdf');
+  fs.writeFileSync(abs, PDF);
+  const state = readState();
+  state.credentials = { ...testCredentials(), bindingEpoch: 1 };
+  state.lastBindingEpoch = 1;
+  writeState(state);
+  let mediaCalls = 0;
+  const outcome = await handleWechatIncomingMessage(
+    textMessage('法院短信', 9505, 'wx-court-rebound'),
+    { ...testCredentials(), bindingEpoch: 1 },
+    {
+      sendText: async () => undefined,
+      handleCommand: async () => {
+        const next = readState();
+        next.credentials = { ...testCredentials(), botToken: 'rebound-token', bindingEpoch: 2 };
+        next.lastBindingEpoch = 2;
+        writeState(next);
+        return {
+          text: '已自动下载并保留 1 份 PDF',
+          downloadedFiles: [{ fileName: 'court-rebound.pdf', filePath: abs, size: PDF.length, url: 'https://zxfw.court.gov.cn/sms' }]
+        };
+      },
+      sendFile: async () => {
+        mediaCalls += 1;
+        return { messageId: 'must-not-send', filekey: 'must-not-send' };
+      }
+    }
+  );
+  assert.equal(mediaCalls, 0, '绑定代次已变化时不得使用旧会话自动发附件');
+  assert.equal(outcome?.fileDelivered, false);
+  assert.match(outcome?.resultText || '', /0\/1 份成功/);
+  assert.match(outcome?.resultText || '', /微信绑定已更换/);
+});
