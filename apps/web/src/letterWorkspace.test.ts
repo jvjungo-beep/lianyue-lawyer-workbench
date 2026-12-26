@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RevisionOperationGuard, runRevisionOperation } from './revision';
 import * as revisionModel from './revision';
-import { blankLetter, isDraftingDirty, type Letter } from './drafting';
+import { blankLetter, isDraftingDirty, saveLetterCopy, saveLetterSession, type Letter, type LetterSaveSession } from './drafting';
 import * as draftingModel from './drafting';
 
 test('Letter inFlightRef 同步拒绝重入，旧 finally 不得解锁新请求', () => {
@@ -58,6 +58,43 @@ test('deferred 保存途中 reset 后旧正文只写原 ID，旧响应不更新�
   assert.equal(oldSession.version, 8);
   assert.equal(oldSession.last, oldValue);
   assert.deepEqual(currentSession, { id: '新稿-ID', version: 0, last: blankLetter() });
+});
+
+test('草稿冲突会阻止排队的过期写入，另存失败不改旧会话，成功后仅写新稿', async () => {
+  const original = { ...blankLetter(), body: '初稿' };
+  const session: LetterSaveSession = { id: '旧稿', version: 1, last: original };
+  const edited = { ...original, body: '手改', protectedLines: ['手改'], facts: '虚构', confirmed: true };
+  const calls: [string, string, number][] = [];
+  const write = async (scope: string, id: string, version: number) => {
+    calls.push([scope, id, version]);
+    if (id === session.id) throw Object.assign(Error('旧版本'), { status: 409 });
+    return { version: version + 1 };
+  };
+  await assert.rejects(saveLetterSession(session, edited, '甲', write), /旧版本/);
+  await assert.rejects(saveLetterSession(session, { ...edited }, '甲', write), /旧版本/);
+  assert.deepEqual(calls, [['甲', '旧稿', 1]]);
+  await assert.rejects(saveLetterCopy(edited, '甲', async () => { throw Error('暂时不可写'); }), /不可写/);
+  assert.equal(session.last, original);
+  assert.equal(session.version, 1);
+  assert.equal(edited.confirmed, true);
+  const copy = await saveLetterCopy(edited, '甲', write);
+  assert.notEqual(copy.id, session.id);
+  assert.deepEqual(copy.last, { ...edited, confirmed: false });
+  await saveLetterSession(copy, { ...edited, body: '新稿续写' }, '甲', write);
+  assert.deepEqual(calls.slice(1), [['甲', copy.id, 0], ['甲', copy.id, 1]]);
+  assert.equal(copy.version, 2);
+});
+
+test('保存失败不是版本冲突时，原会话可以重试', async () => {
+  const session: LetterSaveSession = { id: '草稿', version: 1, last: blankLetter() };
+  const edited = { ...blankLetter(), body: '修改' };
+  await assert.rejects(saveLetterSession(session, edited, '', async () => {
+    throw Object.assign(Error('临时错误'), { status: 503 });
+  }), /临时错误/);
+  assert.equal(session.conflict, undefined);
+  await saveLetterSession(session, edited, '', async () => ({ version: 2 }));
+  assert.equal(session.last, edited);
+  assert.equal(session.version, 2);
 });
 
 test('独立新稿仅与完整 blankLetter 相同才 clean，其他表单字段非空均为 dirty', () => {

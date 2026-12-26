@@ -69,19 +69,34 @@ export function isBlankLetter(value: Letter): boolean {
   return JSON.stringify({ ...blank, ...value }) === JSON.stringify(blank);
 }
 
-export type LetterSaveSession = { id: string; version: number; last: Letter };
+export type LetterSaveSession = { id: string; version: number; last: Letter; conflict?: Error };
+type WriteLetter = (scope: string, id: string, version: number, value: Letter) => Promise<{ version: number }>;
 
 /** The captured session is the save generation; reset never retargets an already queued write. */
 export async function saveLetterSession(
   session: LetterSaveSession,
   value: Letter,
   scope: string,
-  write: (scope: string, id: string, version: number, value: Letter) => Promise<{ version: number }>,
+  write: WriteLetter,
 ): Promise<void> {
+  if (session.conflict) throw session.conflict;
   if (session.last === value) return;
-  const response = await write(scope, session.id, session.version, value);
-  session.version = response.version;
-  session.last = value;
+  try {
+    const response = await write(scope, session.id, session.version, value);
+    session.version = response.version;
+    session.last = value;
+  } catch (error) {
+    // 同一旧版本的排队请求不能继续写，也不能自行升级期望版本。
+    if (error instanceof Error && 'status' in error && error.status === 409) session.conflict = error;
+    throw error;
+  }
+}
+
+export async function saveLetterCopy(value: Letter, scope: string, write: WriteLetter): Promise<LetterSaveSession> {
+  const id = crypto.randomUUID();
+  const last = { ...value, confirmed: false };
+  const { version } = await write(scope, id, 0, last);
+  return { id, version, last };
 }
 
 export function compose(d: Letter) {

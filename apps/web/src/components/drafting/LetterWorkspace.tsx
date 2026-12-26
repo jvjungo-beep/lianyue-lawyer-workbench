@@ -27,6 +27,7 @@ import {
   reviewIssues,
   isDraftingDirty,
   isBlankLetter,
+  saveLetterCopy,
   saveLetterSession,
   type Letter,
   type LetterSaveSession,
@@ -78,6 +79,7 @@ function Editor({
   const [rewriteDeepThinking, setRewriteDeepThinking] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const saveSession = useRef<LetterSaveSession>({ id: crypto.randomUUID(), version: 0, last: d });
+  const conflict = saveSession.current.conflict;
   const queue = useRef(Promise.resolve()),
     latest = useRef(d);
   const inFlightRef = useRef(new LatestOperationLock());
@@ -111,7 +113,9 @@ function Editor({
     personalStyleDirty: personalDirty,
   });
   async function refresh() {
-    setMeta(await service.list(scope));
+    const result = await service.list(scope);
+    setMeta(result);
+    return result;
   }
   useEffect(() => {
     mounted.current = true;
@@ -148,7 +152,7 @@ function Editor({
     verify(false);
     propose(undefined);
     select(undefined);
-    status('等待保存');
+    status(conflict ? '版本冲突，修改未保存' : '等待保存');
   }
   function save() {
     const value = latest.current;
@@ -159,15 +163,15 @@ function Editor({
       if (saveSession.current === session && latest.current === value) status('已保存 · V' + session.version);
     });
     queue.current = task.catch(() => {
-      if (saveSession.current === session) status('未保存，请保留当前页面');
+      if (saveSession.current === session) status(session.conflict ? '版本冲突，修改未保存' : '未保存，请保留当前页面');
     });
     return task;
   }
   useEffect(() => {
-    if (d === saveSession.current.last) return;
+    if (conflict || d === saveSession.current.last) return;
     const t = setTimeout(() => save().catch((e) => error(errorText(e))), 1200);
     return () => clearTimeout(t);
-  }, [d]);
+  }, [d, conflict]);
   async function run(label: string, fn: () => Promise<void>) {
     const token = inFlightRef.current.begin();
     if (token === null) return;
@@ -304,6 +308,45 @@ function Editor({
       previewVersion({ ...v, id: key, version: n });
     });
   }
+  function toggleHistory() {
+    if (history) return showHistory(false);
+    run('读取记录', async () => {
+      const session = saveSession.current;
+      if (!session.conflict) {
+        try {
+          await save();
+        } catch (err) {
+          if (!session.conflict) throw err;
+        }
+      }
+      const { items } = await refresh();
+      const newest = session.conflict && items.find(item => item.id === session.id);
+      if (newest) {
+        const v = await service.read(scope, newest.id, newest.version);
+        previewVersion({ ...v, id: newest.id, version: newest.version });
+      } else previewVersion(undefined);
+      showHistory(true);
+    });
+  }
+  function saveCopy() {
+    run('另存中', async () => {
+      await queue.current;
+      const session = saveSession.current;
+      if (!session.conflict) return;
+      const value = latest.current;
+      const copy = await saveLetterCopy(value, scope, service.save);
+      if (!mounted.current || session !== saveSession.current) return;
+      saveSession.current = copy;
+      if (latest.current === value) {
+        latest.current = copy.last;
+        set(copy.last);
+      }
+      verify(false);
+      status('已另存为新稿 · V' + copy.version);
+      showHistory(false);
+      previewVersion(undefined);
+    });
+  }
   return (
     <>
       {word && (
@@ -321,7 +364,7 @@ function Editor({
       aria-label="律师函起草"
     >
       <header>
-        <button onClick={() => leave(close)} disabled={!!busy}>
+        <button onClick={() => leave(close)} disabled={!!busy || !!conflict}>
           <ChevronLeft />
           工作台
         </button>
@@ -329,28 +372,24 @@ function Editor({
         <span className="lw-tag">内部草稿</span>
         <small>{busy || saved}</small>
         <div style={{ flex: 1 }} />
-        <button disabled={!!busy} onClick={() => leave(() => reset(blankLetter()))}>
+        <button disabled={!!busy || !!conflict} onClick={() => leave(() => reset(blankLetter()))}>
           新建草稿
         </button>
-        <button
-          disabled={!!busy}
-          onClick={() =>
-            run('读取记录', async () => {
-              await save();
-              await refresh();
-              previewVersion(undefined);
-              showHistory(!history);
-            })
-          }
-        >
+        <button disabled={!!busy} onClick={toggleHistory}>
           <History />
           草稿与版本
         </button>
-        <button disabled={!!busy} onClick={() => run('保存中', save)}>
+        <button disabled={!!busy || !!conflict} onClick={() => run('保存中', save)}>
           保存
         </button>
       </header>
-      {err && (
+      {conflict && (
+        <div className="lw-error" role="alert">
+          其他窗口已保存新版。可在“草稿与版本”只读核对，另存会保留本窗口的正文、表单和材料。
+          <button disabled={!!busy} onClick={saveCopy}>将当前修改另存为新稿</button>
+        </div>
+      )}
+      {err && err !== conflict?.message && (
         <div className="lw-error" role="alert">
           {err}
           <button onClick={() => error('')}>关闭提示</button>
@@ -383,14 +422,21 @@ function Editor({
               <pre>
                 {preview.data.body || preview.data.facts || preview.data.recipient || '仅保存了表单资料'}
               </pre>
-              <div className="lw-row">
+              {conflict ? (
+                <>
+                  <h3>本窗口尚未保存的内容</h3>
+                  <pre>{d.body || d.facts || d.recipient || '仅填写了表单资料'}</pre>
+                </>
+              ) : (
+                <div className="lw-row">
                   <button onClick={() => leave(() => reset({ ...preview.data, confirmed: false }))}>恢复为独立新稿</button>
-                {meta?.items.find((a) => a.id === preview.id)?.version === preview.version && (
-                  <button className="lw-primary" onClick={() => leave(() => reset(preview.data, preview))}>
-                    继续编辑此稿
-                  </button>
-                )}
-              </div>
+                  {meta?.items.find((a) => a.id === preview.id)?.version === preview.version && (
+                    <button className="lw-primary" onClick={() => leave(() => reset(preview.data, preview))}>
+                      继续编辑此稿
+                    </button>
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>
@@ -404,6 +450,7 @@ function Editor({
             </h2>
             <select
               aria-label="起草范围"
+              disabled={!!conflict}
               value={scope}
               onChange={(e) => {
                 const val = e.target.value;
@@ -536,7 +583,7 @@ function Editor({
                 反馈选段
               </button>
               <button
-                disabled={!d.body.trim() || !!suggest}
+                disabled={!d.body.trim() || !!suggest || !!conflict}
                 onClick={() =>
                   run('加载模板', async () => {
                     await save();
@@ -553,7 +600,7 @@ function Editor({
               <button onClick={() => expand(!focus)}>{focus ? '返回三栏' : '专注编辑'}</button>
               <button
                 className="lw-primary"
-                disabled={!d.body.trim() || !!suggest}
+                disabled={!d.body.trim() || !!suggest || !!conflict}
                 onClick={() =>
                   run('导出中', async () => {
                     await save();
