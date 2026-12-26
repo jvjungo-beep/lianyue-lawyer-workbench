@@ -42,10 +42,12 @@ test('撤销只回指对应庭期，改期只采用明确给出的新日期和�
   assert.equal(hearing(cancelled), undefined);
   for (const tail of ['并将另行通知。', '（以新通知为准）。', '！']) {
     assert.equal(hearing(scheduled + '本次开庭已取消' + tail), undefined);
+    assert.equal(hearing(scheduled + '因故取消本次开庭' + tail), undefined);
   }
   assert.equal(hearing(cancelled + '现定于2027年4月8日另行开庭。')?.eventDate, '2027-04-08');
   assert.equal(hearing(scheduled + '因故取消本次听证。')?.eventDate, '2027-03-01');
   assert.equal(hearing(scheduled + '取消提交材料的要求。')?.eventDate, '2027-03-01');
+  assert.equal(hearing(scheduled + '因故取消本次开庭材料的提交要求。')?.eventDate, '2027-03-01');
   const original = '原定于2027年3月1日9时开庭，现改期至';
   const changed = hearing(original + '2027年4月8日14时开庭。');
   assert.equal(changed?.eventDate, '2027-04-08');
