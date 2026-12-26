@@ -803,11 +803,22 @@ export function registerIntakeRoutes(app: FastifyInstance): void {
     }
   );
 
-  app.delete('/api/intake', async () => clearIntakeItems());
-
-  app.delete<{ Params: { intakeId: string } }>('/api/intake/:intakeId', async (req) => {
-    discardIntakeItem(req.params.intakeId);
-    return { ok: true };
+  app.delete<{ Querystring: { confirmed?: string } }>('/api/intake', async (req, reply) => {
+    if (req.query?.confirmed !== 'true') {
+      return reply.code(409).send({ error: '清空收件箱暂存需要本人二次确认', code: 'CONFIRMATION_REQUIRED' });
+    }
+    return clearIntakeItems();
   });
+
+  app.delete<{ Params: { intakeId: string }; Querystring: { confirmed?: string } }>(
+    '/api/intake/:intakeId',
+    async (req, reply) => {
+      if (req.query?.confirmed !== 'true') {
+        return reply.code(409).send({ error: '移除暂存材料需要本人二次确认', code: 'CONFIRMATION_REQUIRED' });
+      }
+      discardIntakeItem(req.params.intakeId);
+      return { ok: true };
+    }
+  );
 
 }

@@ -720,7 +720,7 @@ export const App: React.FC = () => {
     setStreamingTools([]);
 
     try {
-      await api.streamChat(
+      const streamOutcome = await api.streamChat(
         caseId,
         {
           message: text,
@@ -772,6 +772,9 @@ export const App: React.FC = () => {
         },
         controller.signal
       );
+      if (streamOutcome.outcome === 'error' || streamOutcome.outcome === 'interrupted') {
+        throw new Error(streamOutcome.error || '本次办理未完成，请核对任务状态，不会自动重复执行');
+      }
     } finally {
       if (isCurrentRequest()) {
         setIsStreaming(false);

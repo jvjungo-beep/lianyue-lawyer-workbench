@@ -8,6 +8,34 @@ import { useWorkAuthor } from '../workAuthor';
 import { removePendingDailyCaseLogItem } from '../dailyCaseLogPending';
 import { classifyUniversalInput, routeUniversalInput, type UniversalIntakeRequest } from '../universalInput';
 
+function simpleTextDigest(text: string): string {
+  let hash = 5381;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = ((hash << 5) + hash + text.charCodeAt(index)) >>> 0;
+  }
+  return hash.toString(16);
+}
+
+const STAGED_TEXT_MARKER_KEY = 'litigation.stagedTextDigests.v1';
+const STAGE_OP_KEY_PREFIX = 'litigation.intakeStageOp.v1:';
+
+function readStagedDigests(): string[] {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(STAGED_TEXT_MARKER_KEY) || '[]') as unknown;
+    return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberStagedDigest(text: string): void {
+  try {
+    const digest = simpleTextDigest(text);
+    const next = [digest, ...readStagedDigests().filter((item) => item !== digest)].slice(0, 20);
+    window.localStorage.setItem(STAGED_TEXT_MARKER_KEY, JSON.stringify(next));
+  } catch { /* ignore */ }
+}
+
 interface DailyCaseLogProps {
   cases: CaseSummary[];
   onOpenCase: (caseId: string) => void;
@@ -102,6 +130,8 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       if (!active) return;
       const restored = drafts.find((draft) => draft.caseId === null && !draft.logId && draft.scope === scope);
       if (!restored) return;
+      // 已作为材料收件的原文不再作为日志草稿恢复，避免刷新后重复出现在记日志输入框。
+      if (readStagedDigests().includes(simpleTextDigest(restored.content))) return;
       draftRef.current = restored;
       setDailyDraft(restored);
       setText((current) => current ? current : restored.content);
@@ -209,15 +239,15 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
   async function record(event: React.FormEvent) {
     event.preventDefault();
     const raw = text;
-    if (!raw.trim() || working) return;
+    if (!raw.trim() || working || stagingIntake) return;
     const route = routeUniversalInput(raw, Boolean(author));
     if (route.kind === 'intake' && onOpenIntake) {
       // 路由判空可使用 trim，但交给收件链的必须是用户原文（含 CRLF 与首尾空白）。
+      // 不在此处立即清空输入：保留到收件箱明确受理，避免先清空后丢稿。
       onOpenIntake({ ...route.request, text: raw });
-      setText('');
       submission.current = null;
       setError('');
-      setMessage('已识别为法院短信，正在收件箱中处理；原文不会重复写入工作日志。');
+      setMessage('已识别为法院短信，正在收件箱中处理；确认受理后再清空输入，原文不会重复写入工作日志。');
       return;
     }
     if (!author) return;
@@ -267,9 +297,15 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
     const raw = text;
     if (!raw.trim() || working || stagingIntake || (!onOpenIntake && !onOpenStagedIntake)) return;
     const prior = stageSubmission.current;
-    const operationId = prior && prior.raw === raw
-      ? prior.operationId
-      : newLogOperationId('intake-stage');
+    let operationId = prior && prior.raw === raw ? prior.operationId : '';
+    if (!operationId) {
+      try {
+        const stored = window.localStorage.getItem(`${STAGE_OP_KEY_PREFIX}${simpleTextDigest(raw)}`);
+        if (stored) operationId = stored;
+      } catch { /* ignore */ }
+    }
+    if (!operationId) operationId = newLogOperationId('intake-stage');
+    try { window.localStorage.setItem(`${STAGE_OP_KEY_PREFIX}${simpleTextDigest(raw)}`, operationId); } catch { /* ignore */ }
     stageSubmission.current = { raw, operationId };
     submission.current = null;
     setStagingIntake(true);
@@ -282,6 +318,8 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       setStageMessage('已存本机，待分析');
       setMessage(`已存本机，待分析：${result.originalFileName}`);
       setError('');
+      rememberStagedDigest(raw);
+      try { window.localStorage.removeItem(`${STAGE_OP_KEY_PREFIX}${simpleTextDigest(raw)}`); } catch { /* ignore */ }
       stageSubmission.current = null;
       if (onOpenStagedIntake) onOpenStagedIntake(result.intakeId);
     } catch (err) {
@@ -422,7 +460,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
                 )}
                 <button
                   type="submit"
-                  disabled={working || !text.trim() || currentOperationPending || (!author && !detectedCourtSms) || (detectedCourtSms && !onOpenIntake)}
+                  disabled={working || stagingIntake || !text.trim() || currentOperationPending || (!author && !detectedCourtSms) || (detectedCourtSms && !onOpenIntake)}
                   className="brand-primary flex h-9 cursor-pointer items-center gap-1.5 rounded-lg px-4 text-[13px] font-semibold text-white shadow-[0_3px_10px_rgba(180,35,67,0.22)] disabled:opacity-50"
                 >
                   <Send className="h-3.5 w-3.5" />
@@ -566,7 +604,7 @@ export function DailyCaseLog({ cases, onOpenCase, onOpenIntake, onOpenStagedInta
       <form onSubmit={(event) => void record(event)} className="mt-3 space-y-2">
         <textarea aria-label="今天做了什么" value={text} disabled={working} onChange={(event) => setText(event.target.value)} rows={3} maxLength={20000} placeholder="今天做了什么？一段话可以记录多个案件，写上案名、案号或双方当事人更容易归类。" className="field-control w-full px-3 py-2 text-xs" />
         <div className="flex flex-wrap items-center gap-3">
-          <button type="submit" disabled={working || !text.trim() || !author || currentOperationPending} className="brand-primary cursor-pointer px-3 py-1.5 text-xs text-white disabled:opacity-50">{working ? '处理中…' : currentOperationPending ? '待核实' : '识别并记录'}</button>
+          <button type="submit" disabled={working || stagingIntake || !text.trim() || !author || currentOperationPending} className="brand-primary cursor-pointer px-3 py-1.5 text-xs text-white disabled:opacity-50">{working ? '处理中…' : currentOperationPending ? '待核实' : '识别并记录'}</button>
           {(onOpenIntake || onOpenStagedIntake) && (
             <button
               type="button"

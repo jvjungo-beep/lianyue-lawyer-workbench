@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react';
 import type { CaseLogEntry } from '@litigation/shared';
 import { buildScheduleMonthCells, shiftScheduleMonth } from '../scheduleCalendar';
@@ -55,6 +55,7 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
   onBack,
   onEnterCase
 }) => {
+  const [allUndated, setAllUndated] = useState(false);
   const openEntry = (entry: ScheduleEntry) => {
     if (entry.caseId) onEnterCase(entry.caseId, 'deadlines', entry.deadline?.id);
   };
@@ -244,7 +245,7 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
       {undatedItems.length > 0 && (
         <div className="shrink-0 border-t border-[#f0f2f5] px-2 py-1 text-[9px] text-amber-800">
           <span className="font-semibold">日期待核实 {undatedItems.length} 项</span>
-          {undatedItems.slice(0, 2).map((entry) => (
+          {(allUndated ? undatedItems : undatedItems.slice(0, 2)).map((entry) => (
             <button
               key={entry.id}
               type="button"
@@ -255,7 +256,15 @@ export const DashboardMiniCalendar: React.FC<DashboardMiniCalendarProps> = ({
               {entry.title}
             </button>
           ))}
-          {undatedItems.length > 2 && <span> 等</span>}
+          {undatedItems.length > 2 && (
+            <button
+              type="button"
+              onClick={() => setAllUndated((value) => !value)}
+              className="ml-1 underline cursor-pointer"
+            >
+              {allUndated ? '收起' : `展开全部 ${undatedItems.length} 项`}
+            </button>
+          )}
         </div>
       )}
       <div className="flex h-7 shrink-0 items-center justify-between border-t border-[#f0f2f5] px-2.5 text-[9px] text-slate-400">

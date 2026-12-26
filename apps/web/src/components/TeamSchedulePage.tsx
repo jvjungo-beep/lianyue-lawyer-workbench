@@ -442,6 +442,12 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
     return colors[idx % colors.length];
   };
 
+  const todoDueLabel = (todo: TeamTodoItem): string => {
+    const entry = scheduleProjection.entries.find((item) => item.source === 'team' && item.rawId === todo.todoId);
+    if (entry?.date) return entry.time ? `${entry.date} ${entry.time}` : entry.date;
+    return todo.dueAt || todo.createdAt.slice(5, 10);
+  };
+
   const openScheduleEntry = (entry: ScheduleEntry) => {
     if (entry.caseId) onEnterCase(entry.caseId, 'deadlines', entry.deadline?.id);
   };
@@ -703,7 +709,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                             <span className="rounded bg-[#f5f7fa] px-2 py-0.5 font-medium text-slate-600">
                               {getTeamTodoSourceLabel(todo)}
                             </span>
-                            <span className="text-slate-400 tabular-nums">{todo.dueAt ? todo.dueAt.slice(0, 10) : todo.createdAt.slice(5, 10)}</span>
+                            <span className="text-slate-400 tabular-nums">{todoDueLabel(todo)}</span>
                           </div>
                           <p className="text-[13px] font-medium leading-5 text-[#17243a]">{todo.content}</p>
                           {todo.caseNameSnapshot && (
@@ -807,7 +813,7 @@ export const TeamSchedulePage: React.FC<TeamSchedulePageProps> = ({
                     >
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="rounded bg-[#f5f7fa] px-2 py-0.5 text-slate-600">{getTeamTodoSourceLabel(todo)}</span>
-                        <span className="text-slate-400 tabular-nums">{todo.dueAt || todo.createdAt.slice(5, 10)}</span>
+                        <span className="text-slate-400 tabular-nums">{todoDueLabel(todo)}</span>
                       </div>
                       <p className="text-[13px] font-medium text-[#17243a]">{todo.content}</p>
                     </article>

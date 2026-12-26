@@ -179,9 +179,11 @@ export function groupTeamTodosByAssignee(
   for (const item of items) {
     if (!isTeamTodoCurrent(item, localConflictIds)) continue;
     const key = item.assignee || '';
-    const member = members.find((candidate) => candidate.personKey === key)
-      || members.find((candidate) => candidate.memberUuid === key)
-      || members.find((candidate) => candidate.aliases?.includes(key));
+    const idMatches = members.filter((candidate) => candidate.personKey === key || candidate.memberUuid === key);
+    const aliasMatches = idMatches.length === 0
+      ? members.filter((candidate) => candidate.aliases?.includes(key))
+      : [];
+    const member = idMatches.length === 1 ? idMatches[0] : aliasMatches.length === 1 ? aliasMatches[0] : undefined;
     const columnKey = member ? member.memberUuid?.trim() || member.personKey : key;
     if (!columns.has(columnKey)) {
       columns.set(columnKey, { personKey: key, name: teamTodoMemberName(members, key), items: [] });

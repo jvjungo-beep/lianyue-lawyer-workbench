@@ -6,11 +6,14 @@ import { CASE_QUICK_COMMANDS } from '../caseWorkspace';
 import { CriminalReviewPanel } from './CriminalReviewPanel';
 import {
   clearCommandDraftIfRevision,
+  commandCardsKey,
   commandDraftId,
   commandDraftKey,
   commandDraftOwnerKey,
   readCommandDraft,
+  readStoredCommandCards,
   writeCommandDraft,
+  writeStoredCommandCards,
   type CommandDraft
 } from '../commandDraft';
 import { api } from '../api';
@@ -137,10 +140,18 @@ export const CaseCommandBar: React.FC<{
     setInput(restored?.text || '');
     setAttachDoc(false);
     setRunning(false);
-    setCards([]);
+    // 恢复该会话的未决/失败卡片；页面切走或刷新时仍在运行的卡片标为结果待核实。
+    const storedCards = readStoredCommandCards<CommandCard>(commandCardsKey(activeKey)).map((card) =>
+      card.state === 'running'
+        ? { ...card, state: 'failed' as const, error: '页面已切换或刷新，原请求结果待核实；请点核实或重试' }
+        : card);
+    setCards(storedCards);
     setConfirmClearChat(false);
     setClearError('');
   }, [caseId, threadId, activeKey]);
+  useEffect(() => {
+    writeStoredCommandCards(commandCardsKey(activeKey), cards);
+  }, [cards, activeKey]);
   useEffect(() => setAttachDoc(false), [selectedDoc?.id]);
   useEffect(() => {
     if (!prefillRequest?.text) return;
@@ -167,13 +178,7 @@ export const CaseCommandBar: React.FC<{
         }
       });
       if (currentKeyRef.current !== card.key) return;
-      // 旧结果只能标记捕获的草稿版本已提交；用户后来输入的新段落不得被清空。
-      if (latestInputRef.current === card.rawInput) {
-        clearCommandDraftIfRevision(card.draftKey, card.draftRevision);
-        draftRef.current = null;
-        setInput('');
-        setAttachDoc(false);
-      }
+      // 提交时已为下一段开启独立草稿；迟到结果只移除本卡片，绝不清空当前输入。
       setCards((prev) => prev.filter((item) => item.id !== card.id));
     } catch (err) {
       if (currentKeyRef.current !== card.key) return;
@@ -211,6 +216,13 @@ export const CaseCommandBar: React.FC<{
       draftRevision,
       state: 'running'
     };
+    // 先将第一段冻结为卡片并清空该版本草稿，为下一段开启独立空白草稿。
+    if (latestInputRef.current === raw) {
+      clearCommandDraftIfRevision(activeKey, draftRevision);
+      draftRef.current = null;
+      setInput('');
+    }
+    setAttachDoc(false);
     setCards((prev) => [...prev, card]);
     await runCard(card);
   };
@@ -233,9 +245,16 @@ export const CaseCommandBar: React.FC<{
     try {
       const result = await api.getCollabOperation(card.operationId);
       const state = 'state' in result && typeof result.state === 'string' ? result.state : 'unknown';
-      const message = state === 'not_found'
+      let message = state === 'not_found'
         ? '未找到该操作号的回执；如任务已启动，请到任务中心核对，不会重复执行。'
         : `操作号状态：${state}`;
+      if (state === 'not_found') {
+        try {
+          const { tasks } = await api.listTasks(card.caseId);
+          const task = tasks.find((item) => item.operationId === card.operationId);
+          if (task) message = `已启动任务 ${task.id}（${task.status}），请到任务中心或原会话核对，不会重复执行。`;
+        } catch { /* keep generic message */ }
+      }
       setCards((prev) => prev.map((item) => (item.id === card.id ? { ...item, verify: message } : item)));
     } catch (err) {
       setCards((prev) => prev.map((item) => (item.id === card.id

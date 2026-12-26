@@ -206,8 +206,8 @@ export const intakeApi = {
   listStagedIntake: (signal?: AbortSignal) =>
     req<{ items: IntakeStagedItem[]; todoAddedIds: string[] }>('/api/intake/staged', { signal }),
   discardIntake: (intakeId: string) =>
-    req<{ ok: boolean }>(`/api/intake/${encodeURIComponent(intakeId)}`, { method: 'DELETE' }),
-  clearIntake: () => req<{ cleared: number }>('/api/intake', { method: 'DELETE' }),
+    req<{ ok: boolean }>(`/api/intake/${encodeURIComponent(intakeId)}?confirmed=true`, { method: 'DELETE' }),
+  clearIntake: () => req<{ cleared: number }>('/api/intake?confirmed=true', { method: 'DELETE' }),
   guideIntake: (payload: IntakeGuidanceRequest) =>
     req<IntakeGuidanceResponse>('/api/intake/guidance', {
       method: 'POST',

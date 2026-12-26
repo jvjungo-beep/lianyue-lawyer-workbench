@@ -134,8 +134,24 @@ function isValidIntakeId(intakeId: string): boolean {
 
 function writeBundleAtomically(bundlePath: string, bundle: StagedBundleOnDisk): void {
   const tmpPath = `${bundlePath}.${crypto.randomUUID()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(bundle, null, 2), 'utf-8');
+  const payload = JSON.stringify(bundle, null, 2);
+  const fd = fs.openSync(tmpPath, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, payload, 'utf-8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(tmpPath, bundlePath);
+  try {
+    const dirFd = fs.openSync(path.dirname(bundlePath), fs.constants.O_RDONLY);
+    try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+  } catch { /* directory fsync unsupported on some filesystems */ }
+  // 回读校验清单：无法读回或内容不一致即失败，调用方保留原输入并重试。
+  const readBack = JSON.parse(fs.readFileSync(bundlePath, 'utf-8')) as StagedBundleOnDisk;
+  if (!readBack || readBack.item?.intakeId !== bundle.item.intakeId || readBack.sha256 !== bundle.sha256) {
+    throw new Error('暂存清单回读校验失败');
+  }
 }
 
 function escapeRegExp(text: string): string {
@@ -271,6 +287,19 @@ export function stageIntakeText(input: {
     const priorDigest = prior.bundle.item.contentDigest || prior.bundle.sha256;
     if (priorDigest !== digest) {
       throw Object.assign(new Error('同一操作号已用于不同的材料原文'), { statusCode: 409, code: 'INTAKE_OPERATION_CONFLICT' });
+    }
+    // 同号重试必须重新读取原件：原件缺失或指纹变化时禁止返回「已保存」。
+    const priorRawPath = path.join(getStagingRoot(), prior.intakeId, prior.bundle.rawFileName);
+    let priorActual = '';
+    try {
+      priorActual = computeSha256(fs.readFileSync(priorRawPath));
+    } catch {
+      priorActual = '';
+    }
+    if (priorActual !== priorDigest) {
+      throw Object.assign(new Error('暂存原件已丢失或内容指纹变化，不能返回已保存，请重新核对后收件'), {
+        statusCode: 409, code: 'INTAKE_ORIGINAL_CHANGED'
+      });
     }
     return stageResultFor(prior.bundle);
   }

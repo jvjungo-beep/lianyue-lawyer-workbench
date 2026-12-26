@@ -115,3 +115,32 @@ export function commandDraftOwnerKey(): string {
   // 未署名使用独立空间，不自动归给下一位登录者。
   return 'unattributed';
 }
+
+
+export function commandCardsKey(draftKey: string): string {
+  return `litigation.commandCards.v2:${draftKey}`;
+}
+
+export function readStoredCommandCards<T>(key: string): T[] {
+  const storage = safeStorage();
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed as T[] : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeStoredCommandCards<T>(key: string, cards: T[]): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    if (cards.length === 0) storage.removeItem(key);
+    else storage.setItem(key, JSON.stringify(cards));
+  } catch {
+    // ignore storage errors
+  }
+}

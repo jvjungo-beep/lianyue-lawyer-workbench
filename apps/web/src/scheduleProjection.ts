@@ -151,29 +151,35 @@ function validClock(value?: string | null): string | null {
  */
 export function buildMemberIndex(members: TeamPerson[]): {
   byPersonKey: Map<string, { key: string; name: string }>;
+  byId: Map<string, { keys: string[]; names: string[] }>;
   byName: Map<string, { keys: string[]; names: string[] }>;
 } {
   const byPersonKey = new Map<string, { key: string; name: string }>();
+  const byId = new Map<string, { keys: string[]; names: string[] }>();
   const byName = new Map<string, { keys: string[]; names: string[] }>();
+  const addLookup = (map: Map<string, { keys: string[]; names: string[] }>, raw: string, key: string, name: string) => {
+    const value = normalizeText(raw);
+    if (!value) return;
+    const entry = map.get(value) || { keys: [], names: [] };
+    if (!entry.keys.includes(key)) {
+      entry.keys.push(key);
+      entry.names.push(name);
+    }
+    map.set(value, entry);
+  };
   for (const member of members) {
     const key = member.memberUuid?.trim() || member.personKey;
     if (!key) continue;
     byPersonKey.set(member.personKey, { key, name: member.name });
     if (member.memberUuid) byPersonKey.set(member.memberUuid, { key, name: member.name });
+    addLookup(byId, member.personKey, key, member.name);
+    if (member.memberUuid) addLookup(byId, member.memberUuid, key, member.name);
     for (const alias of member.aliases || []) {
-      if (alias) byPersonKey.set(alias, { key, name: member.name });
+      addLookup(byName, alias, key, member.name);
     }
-    const names = new Set([member.name, ...(member.aliases || [])].map(normalizeText).filter(Boolean));
-    for (const name of names) {
-      const entry = byName.get(name) || { keys: [], names: [] };
-      if (!entry.keys.includes(key)) {
-        entry.keys.push(key);
-        entry.names.push(member.name);
-      }
-      byName.set(name, entry);
-    }
+    addLookup(byName, member.name, key, member.name);
   }
-  return { byPersonKey, byName };
+  return { byPersonKey, byId, byName };
 }
 
 type MemberIndex = ReturnType<typeof buildMemberIndex>;
@@ -200,8 +206,13 @@ function resolveTodoAssignee(
 ): { key: string; name: string; state: ScheduleOwnerState } {
   const raw = normalizeText(assignee || '');
   if (!raw) return { key: 'unassigned', name: '待分配', state: 'unassigned' };
-  const hit = index.byPersonKey.get(raw);
-  if (hit) return { key: `member:${hit.key}`, name: hit.name, state: 'matched' };
+  // 稳定 ID（personKey/memberUuid）优先且必须唯一；旧别名/姓名共享时不得按首个成员归人。
+  const idHit = index.byId.get(raw);
+  if (idHit && idHit.keys.length === 1) return { key: `member:${idHit.keys[0]}`, name: idHit.names[0], state: 'matched' };
+  if (idHit && idHit.keys.length > 1) return { key: 'needs_review', name: `${raw}（同名待核对）`, state: 'ambiguous' };
+  const nameHit = index.byName.get(raw);
+  if (nameHit && nameHit.keys.length === 1) return { key: `member:${nameHit.keys[0]}`, name: nameHit.names[0], state: 'matched' };
+  if (nameHit && nameHit.keys.length > 1) return { key: 'needs_review', name: `${raw}（同名待核对）`, state: 'ambiguous' };
   return { key: 'needs_review', name: `${raw}（待核对）`, state: 'unmatched' };
 }
 

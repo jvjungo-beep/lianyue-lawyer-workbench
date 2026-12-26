@@ -195,14 +195,17 @@ export const systemApi = {
       onError?: (err: string) => void;
     },
     signal?: AbortSignal
-  ) => {
+  ): Promise<{ outcome: 'done' | 'cancelled' | 'error' | 'interrupted' | 'aborted'; error?: string }> => {
     let terminal = false;
     let errorReported = false;
+    let lastError = '';
     const reportError = (message: string) => {
+      lastError = message;
       if (errorReported) return;
       errorReported = true;
       handlers.onError?.(message);
     };
+    let terminalOutcome: 'done' | 'cancelled' | 'error' | null = null;
     try {
       const res = await fetch(`/api/cases/${encodeURIComponent(caseId)}/chat`, {
         method: 'POST',
@@ -245,24 +248,36 @@ export const systemApi = {
           else if (eventName === 'heartbeat') handlers.onStatus?.(String(parsed.message || '办案引擎仍在运行，可点击停止'));
           else if (eventName === 'done') {
             terminal = true;
+            terminalOutcome = 'done';
             await handlers.onDone?.(parsed.message as ChatMessageRecord);
           } else if (eventName === 'cancelled') {
             terminal = true;
+            terminalOutcome = 'cancelled';
             handlers.onCancelled?.(String(parsed.message || '已停止本次处理'));
           } else if (eventName === 'error') {
             terminal = true;
+            terminalOutcome = 'error';
             reportError(String(parsed.error || '未知错误'));
           }
         }
       }
-      if (!terminal && !signal?.aborted) throw new Error('处理连接已中断，未收到完成结果；请刷新后核对任务状态，不要重复提交');
+      if (!terminal && !signal?.aborted) {
+        reportError('处理连接已中断，未收到完成结果；请刷新后核对任务状态，不要重复提交');
+        return { outcome: 'interrupted', error: lastError };
+      }
+      if (terminalOutcome === 'error') return { outcome: 'error', error: lastError };
+      if (terminalOutcome === 'cancelled') return { outcome: 'cancelled' };
+      return { outcome: 'done' };
     } catch (error) {
       if (signal?.aborted) {
-        if (signal.reason === CHAT_CANCEL_REQUEST_FAILED || signal.reason === CHAT_CASE_ACTIVATION_ABORT) return;
+        if (signal.reason === CHAT_CANCEL_REQUEST_FAILED || signal.reason === CHAT_CASE_ACTIVATION_ABORT) {
+          return { outcome: 'aborted' };
+        }
         handlers.onCancelled?.('已停止本次处理');
-        return;
+        return { outcome: 'cancelled' };
       }
       reportError(error instanceof Error ? error.message : String(error));
+      return { outcome: 'error', error: lastError };
     }
   },
   cancelTask: (taskId: string) => req<{ ok: boolean; status?: string; message?: string }>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' }),

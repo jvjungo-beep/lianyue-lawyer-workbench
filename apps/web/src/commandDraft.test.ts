@@ -57,8 +57,10 @@ test('草稿按用户、案件与会话隔离，每次输入递增版本，旧�
 
 test('命令栏迟到结果只清同版本输入，失败卡支持展开/复制/核实/重试且不覆盖新输入', () => {
   const source = fs.readFileSync(new URL('./components/CaseCommandBar.tsx', import.meta.url), 'utf8');
-  assert.match(source, /latestInputRef\.current === card\.rawInput/);
-  assert.match(source, /clearCommandDraftIfRevision\(card\.draftKey, card\.draftRevision\)/);
+  assert.match(source, /clearCommandDraftIfRevision\(activeKey, draftRevision\)/);
+  assert.match(source, /迟到结果只移除本卡片，绝不清空当前输入/);
+  assert.match(source, /readStoredCommandCards<CommandCard>/);
+  assert.match(source, /writeStoredCommandCards\(commandCardsKey\(activeKey\), cards\)/);
   assert.match(source, /setCards\(\(prev\) => prev\.filter\(\(item\) => item\.id !== card\.id\)\)/);
   assert.match(source, /本次请求未完成/);
   assert.match(source, /展开/);
