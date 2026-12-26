@@ -213,6 +213,23 @@ test('仅首次抽取兼容旧冲突列表，刷新后不补回已决定项，�
   }
 });
 
+test('处理唯一异值后保留同值的两个来源，清除当前冲突提示且恢复异值后重新并列', () => {
+  const reason = '不同材料/来源取值不一致，需人工确认；置信度不足';
+  const a = candidateFixture({ id: 'a', value: '（2026）粤A1号', reason });
+  const b = candidateFixture({ id: 'b', value: '(2026) 粤a1号', source: '裁定书.md', reason });
+  const other = candidateFixture({ id: 'other', value: '(2026)粤A2号' });
+  const conflicts = [conflictFixture([a, b, other])];
+  const same = groupCandidatesForReview([a, b], conflicts);
+  assert.equal(same[0].entries.length, 2);
+  assert.equal(same[0].message, undefined);
+  assert.ok(same[0].entries.every(e => !e.conflictId && !e.sideBySide && e.reason === '置信度不足'));
+  const html = renderReview(same);
+  assert.doesNotMatch(html, /取值不一致|candidate-conflict-message|side-by-side/);
+  assert.ok(html.includes('起诉状.md') && html.includes('裁定书.md'));
+  assert.equal(groupCandidatesForReview([a, { ...other, value: a.value }], conflicts)[0].conflictId, undefined);
+  assert.match(renderReview(groupCandidatesForReview([a, b, other], conflicts)), /side-by-side/);
+});
+
 test('非冲突字段按字段堆叠，多当事人候选不强制并排；页码缺失写明未定位', () => {
   const plaintiffA = candidateFixture({ id: 'p_a', field: 'ourParties', value: '甲公司', page: 1, quote: '原告：甲公司' });
   const plaintiffB = candidateFixture({ id: 'p_b', field: 'ourParties', value: '丙公司', page: 3, quote: '原告：丙公司' });

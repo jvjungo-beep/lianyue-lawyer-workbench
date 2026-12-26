@@ -119,12 +119,20 @@ export function groupCandidatesForReview(
 ): CandidateReviewGroup[] {
   const conflictByCandidateId = new Map<string, ProfileConflict>();
   const conflictByField = new Map<ProfileExtractionField, ProfileConflict>();
-  const pendingIds = new Set(candidates.filter(candidate => candidate.status === 'pending').map(candidate => candidate.id));
+  const pendingById = new Map(candidates.filter(candidate => candidate.status === 'pending').map(candidate => [candidate.id, candidate]));
+  const resolvedIds = new Set<string>();
   for (const conflict of conflicts) {
-    const pending = conflict.candidates.filter(candidate => pendingIds.has(candidate.id));
-    if (pending.length < 2) continue;
-    const current = pending.length === conflict.candidates.length ? conflict : {
-      ...conflict, candidates: pending, message: `${PROFILE_FIELD_LABELS[conflict.field]}仍有 ${pending.length} 条冲突候选待确认`
+    const pending = conflict.candidates.map(candidate => pendingById.get(candidate.id))
+      .filter((candidate): candidate is ProfileCandidate => candidate?.field === conflict.field);
+    // 与服务端 detectConflicts 一致，多个来源可以指向同一取值。
+    const values = new Set(pending.map(candidate => candidate.value.normalize('NFKC').replace(/\s+/g, '').toLowerCase()).filter(Boolean));
+    if (values.size < 2) {
+      for (const candidate of pending) resolvedIds.add(candidate.id);
+      continue;
+    }
+    const current = pending.length === conflict.candidates.length &&
+      pending.every((candidate, index) => candidate.value === conflict.candidates[index].value) ? conflict : {
+      ...conflict, candidates: pending, message: `${PROFILE_FIELD_LABELS[conflict.field]}仍有 ${values.size} 个不同取值待确认`
     };
     conflictByField.set(conflict.field, current);
     for (const candidate of pending) conflictByCandidateId.set(candidate.id, current);
@@ -134,7 +142,11 @@ export function groupCandidatesForReview(
   for (const candidate of candidates) {
     if (candidate.status !== 'pending') continue;
     const conflict = conflictByCandidateId.get(candidate.id);
-    entriesById.set(candidate.id, toReviewEntry(candidate, conflict, Boolean(conflict)));
+    const entry = toReviewEntry(candidate, conflict, Boolean(conflict));
+    if (!conflict && resolvedIds.has(candidate.id)) {
+      entry.reason = entry.reason?.split('；').filter(item => item !== '不同材料/来源取值不一致，需人工确认').join('；') || undefined;
+    }
+    entriesById.set(candidate.id, entry);
   }
 
   const fieldOrder = new Map<ProfileExtractionField, number>(
