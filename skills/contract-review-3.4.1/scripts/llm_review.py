@@ -17,7 +17,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from document_model import docx_snapshot, load_docx, text_hash, file_hash
+from document_model import SourceVersionMismatch, docx_snapshot, load_docx, text_hash, file_hash
 from long_contract import build_document_manifest, manifest_consistency_errors, validate_segment_result
 from llm_report_writer import render_markdown as render_llm_markdown
 from privacy import sanitize
@@ -84,9 +84,11 @@ def _read_blocks(source_file):
     return blocks, text
 
 
-def _read_source(source_file):
-    stream, digest = docx_snapshot(source_file)
+def _read_source(source_file, expected_version=None):
+    stream, digest = docx_snapshot(source_file, expected_version)
     blocks, text = _read_blocks(stream)
+    if expected_version is not None and expected_version.get('source_text_sha256') != text_hash(text):
+        raise SourceVersionMismatch('合同正文版本不一致，需重新审查')
     return blocks, text, digest
 
 
@@ -167,14 +169,15 @@ def _protocol_system_text():
     return protocol + '\n\n---\n\n# 附：审查方法手册（必须结合实际判断，不得机械套用）\n\n' + methodology
 
 
-class SourceVersionMismatch(ValueError):
-    """The parsed DOCX no longer matches the version used for segmentation."""
+def _version_error(exc):
+    return {'success': False, 'stage': 'error', 'code': 'CONTRACT_SOURCE_CHANGED',
+            'errors': [str(exc)], 'error': str(exc)}
 
 
-def _load_manifest_for_source(source_file, manifest_path):
+def _load_manifest_for_source(source_file, manifest_path, expected_version=None):
     source = Path(source_file)
     manifest = json.loads(Path(manifest_path).read_text(encoding='utf-8-sig'))
-    blocks, text, source_digest = _read_source(source)
+    blocks, text, source_digest = _read_source(source, expected_version)
     if (manifest.get('source_file_sha256') != source_digest
             or manifest.get('source_text_sha256') != text_hash(text)):
         raise SourceVersionMismatch('document_manifest 与当前合同原件/正文指纹不一致，拒绝使用')
@@ -383,9 +386,9 @@ def build_synthesis_prompt(source_file, role='通用', mode='full-fix', type_hin
     }
 
 
-def validate_segment_draft(source_file, manifest_path, segment_index, draft_path):
+def validate_segment_draft(source_file, manifest_path, segment_index, draft_path, expected_version=None):
     try:
-        manifest, blocks = _load_manifest_for_source(source_file, manifest_path)
+        manifest, blocks = _load_manifest_for_source(source_file, manifest_path, expected_version)
         segments = manifest.get('segments') or []
         idx = int(segment_index)
         if idx < 1 or idx > len(segments):
@@ -399,6 +402,8 @@ def validate_segment_draft(source_file, manifest_path, segment_index, draft_path
         if errors:
             return {'success': False, 'stage': 'validation', 'errors': errors}
         return {'success': True}
+    except SourceVersionMismatch as exc:
+        return _version_error(exc)
     except Exception as exc:
         return {'success': False, 'stage': 'error', 'errors': [str(exc)]}
 
@@ -465,7 +470,7 @@ def _contract_text_leaks(text):
     return _dedupe(hits)
 
 
-def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', requested_scale='auto', accepted_scale=None, gate_out=None):
+def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', requested_scale='auto', accepted_scale=None, gate_out=None, expected_version=None):
     """Validate a methodology-guided LLM draft against real DOCX blocks.
 
     Returns (result, errors). Gates enforce traceable structure (contract map,
@@ -477,13 +482,15 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         return None, ['role 必须是 甲方、乙方 或 通用']
     if mode not in MODES:
         return None, ['LLM 主审仅支持 full-fix 或 risk-only']
-    if not isinstance(raw, dict):
-        return None, ['模型输出顶层必须是 JSON 对象']
     source = Path(source_file)
     try:
-        blocks, text, source_digest = _read_source(source)
+        blocks, text, source_digest = _read_source(source, expected_version)
+    except SourceVersionMismatch:
+        raise
     except Exception as exc:
         return None, [f'无法读取送审 DOCX：{exc}']
+    if not isinstance(raw, dict):
+        return None, ['模型输出顶层必须是 JSON 对象']
     by_id = {b['block_id']: b for b in blocks}
     facts = compute_structure_facts(blocks)
     ordinal_by_id = {b['block_id']: i for i, b in enumerate(blocks, 1)}
@@ -1121,6 +1128,8 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
     if mode != 'risk-only':
         try:
             plan = build_revision_plan(str(source), result)
+        except SourceVersionMismatch:
+            raise
         except Exception as exc:
             return None, [f'修订计划校验失败：{exc}']
         bad = [e for e in plan.get('entries', []) if e.get('status') != 'ready']
@@ -1132,9 +1141,13 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
     return result, []
 
 
-def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', out_path=None, emit_docx=False, requested_scale='auto', accepted_scale=None, manifest_path=None):
+def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', out_path=None, emit_docx=False, requested_scale='auto', accepted_scale=None, manifest_path=None, expected_version=None):
     gate_out = {}
-    result, errors = compile_draft(source_file, raw, role, mode, reviewer_label, requested_scale, accepted_scale, gate_out)
+    try:
+        result, errors = compile_draft(source_file, raw, role, mode, reviewer_label, requested_scale,
+                                       accepted_scale, gate_out, expected_version)
+    except SourceVersionMismatch as exc:
+        return _version_error(exc)
     if errors:
         failure = {'success': False, 'stage': 'validation', 'errors': errors}
         if gate_out.get('effective_scale'):
@@ -1143,7 +1156,9 @@ def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', 
         return failure
     if manifest_path:
         try:
-            _manifest, _manifest_blocks = _load_manifest_for_source(source_file, manifest_path)
+            _manifest, _manifest_blocks = _load_manifest_for_source(source_file, manifest_path, expected_version)
+        except SourceVersionMismatch as exc:
+            return _version_error(exc)
         except Exception as exc:
             return {'success': False, 'stage': 'validation', 'errors': [str(exc)]}
         result['document_manifest'] = _manifest
@@ -1182,7 +1197,7 @@ def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', 
                 write_text(md_temporary, render_llm_markdown(report_result))
                 staged[str(out_dir / '审查底稿.md')] = md_temporary
             if file_hash(str(source)) != result['source_file_sha256']:
-                raise ValueError('生成期间输入文件发生变化，未发布产物')
+                raise SourceVersionMismatch('生成期间输入文件发生变化，未发布产物')
             publish_bundle(staged, [str(source)])
     else:
         if not executable:
@@ -1192,7 +1207,7 @@ def review_contract(source_file, raw, role, mode='full-fix', reviewer_label='', 
         payload = json.dumps({'success': True, 'data': report_result}, ensure_ascii=False, indent=2)
         if report_target:
             if file_hash(str(source)) != result['source_file_sha256']:
-                raise ValueError('生成期间输入文件发生变化，未发布产物')
+                raise SourceVersionMismatch('生成期间输入文件发生变化，未发布产物')
             out_dir = Path(report_target).parent
             out_dir.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix='contract-review-llm-') as td:
@@ -1260,7 +1275,14 @@ def main(argv=None):
     sv.add_argument('--manifest', required=True)
     sv.add_argument('--segment-index', dest='segment_index', type=int, required=True)
     sv.add_argument('--draft', required=True)
+    for parser in (r, sv):
+        parser.add_argument('--expected-version', nargs=2, metavar=('FILE_SHA256', 'TEXT_SHA256'),
+                            help='本次送审原件与正文的 SHA-256，须与校验所读版本一致')
     args = ap.parse_args(argv)
+    expected_version = None
+    if getattr(args, 'expected_version', None):
+        expected_version = {'source_file_sha256': args.expected_version[0],
+                            'source_text_sha256': args.expected_version[1]}
     try:
         if args.command == 'manifest':
             source = Path(args.file)
@@ -1279,7 +1301,7 @@ def main(argv=None):
             print(json.dumps(out, ensure_ascii=False))
             return 0
         if args.command == 'segment-validate':
-            verdict = validate_segment_draft(args.file, args.manifest, args.segment_index, args.draft)
+            verdict = validate_segment_draft(args.file, args.manifest, args.segment_index, args.draft, expected_version)
             print(json.dumps(verdict, ensure_ascii=False))
             return 0 if verdict.get('success') else 1
         if args.command == 'prompt':
@@ -1290,15 +1312,17 @@ def main(argv=None):
         try:
             raw = _extract_json(raw_text)
         except Exception as exc:
+            if expected_version:
+                _read_source(args.file, expected_version)
             print(json.dumps({'success': False, 'stage': 'parse', 'errors': [f'模型输出不是合法 JSON：{exc}']}, ensure_ascii=False))
             return 1
-        summary = review_contract(args.file, raw, args.role, args.mode, args.reviewer_label, args.out, args.emit_docx, args.review_scale, args.accepted_scale, getattr(args, 'manifest', None))
+        summary = review_contract(args.file, raw, args.role, args.mode, args.reviewer_label, args.out, args.emit_docx,
+                                  args.review_scale, args.accepted_scale, args.manifest, expected_version)
         print(json.dumps(sanitize(summary), ensure_ascii=False))
         return 0 if summary.get('success') else 1
     except Exception as exc:
-        failure = {'success': False, 'stage': 'error', 'error': str(exc)}
-        if isinstance(exc, SourceVersionMismatch):
-            failure['code'] = 'CONTRACT_SOURCE_CHANGED'
+        failure = _version_error(exc) if isinstance(exc, SourceVersionMismatch) else {
+            'success': False, 'stage': 'error', 'error': str(exc)}
         print(json.dumps(sanitize(failure), ensure_ascii=False))
         return 1
 

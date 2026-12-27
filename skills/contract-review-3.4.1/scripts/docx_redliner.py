@@ -471,15 +471,13 @@ def _anchor_state(anchor, by_id):
 def redline(source_docx, result, out_path, with_comments=True, plan=None):
     from pathlib import Path
     from docx.text.paragraph import Paragraph
-    from document_model import docx_blocks, docx_snapshot, file_hash, visible_text, text_hash
+    from document_model import SourceVersionMismatch, docx_blocks, docx_snapshot, file_hash, visible_text, text_hash
     from revision_plan import validate_plan
     from safe_io import atomic_output, check_output
     from privacy import sanitize
     check_output(out_path,[source_docx])
     plan=validate_plan(source_docx,result,plan)
-    stream, source_digest = docx_snapshot(source_docx)
-    if source_digest != plan['source_file_sha256']:
-        raise ValueError('源文件与修订计划不一致，未发布文件')
+    stream, source_digest = docx_snapshot(source_docx, plan)
     doc=Document(stream)
     blocks=docx_blocks(doc)
     by_id={b['block_id']:b for b in blocks}
@@ -607,7 +605,7 @@ def redline(source_docx, result, out_path, with_comments=True, plan=None):
         from wps_compat import validate_review_package
         compatibility=validate_review_package(temporary,[cid for cid,_ in comments],with_comments)
         if file_hash(source_docx)!=source_digest:
-            raise ValueError('源文件在写回期间被更改，未发布文件')
+            raise SourceVersionMismatch('源文件在写回期间被更改，未发布文件')
     return sanitize({'path':str(Path(out_path).resolve()),'applied':len(replacements)+len(deletions),'appended':len(additions),
                      'skipped':skipped,'source_sha256':source_digest,'output_sha256':file_hash(out_path),
                      'readback_verified':True,'compatibility':compatibility,'plan':plan})

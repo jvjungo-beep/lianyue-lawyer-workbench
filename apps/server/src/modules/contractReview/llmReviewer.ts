@@ -119,12 +119,16 @@ interface ReviewVersion {
   textSha: string;
 }
 
+function sourceChanged(): ContractReviewModelError {
+  return new ContractReviewModelError('审查输入与登记原件或正文版本不一致，请重新审查', 409, 'CONTRACT_SOURCE_CHANGED');
+}
+
 function verifyReviewVersion(value: unknown, fileSha: string, textSha?: string): ReviewVersion {
   const source = value as Record<string, unknown> | null;
   const actualTextSha = source?.source_text_sha256;
   if (source?.source_file_sha256 !== fileSha || typeof actualTextSha !== 'string' ||
       !/^[a-f0-9]{64}$/.test(actualTextSha) || (textSha !== undefined && actualTextSha !== textSha)) {
-    throw new ContractReviewModelError('审查输入与登记原件或正文版本不一致，请重新审查', 409, 'CONTRACT_SOURCE_CHANGED');
+    throw sourceChanged();
   }
   return { fileSha, textSha: actualTextSha };
 }
@@ -208,12 +212,15 @@ function applySupplementContext(messages: ReviewChatMessage[], supplementPath?: 
 async function runPythonCapture(args: string[], timeoutMs: number, maxBuffer = 64 * 1024 * 1024): Promise<{
   parsed: Record<string, unknown> | null; processError: string;
 }> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     try {
       execFilePython(args, { cwd: CONTRACT_SKILL_ROOT, timeout: timeoutMs, maxBuffer, env: pythonEnv() }, (error, stdout) => {
+        // An input conflict must never become a correction request to the model.
+        const parsed = parseTrailingJson(stdout);
+        if (parsed?.code === 'CONTRACT_SOURCE_CHANGED') return reject(sourceChanged());
         const processError = !error ? '' : error.killed ? '审查进程超时或已终止'
           : '审查进程异常退出' + (error.code ? `（${error.code}）` : '');
-        resolve({ parsed: parseTrailingJson(stdout), processError });
+        resolve({ parsed, processError });
       });
     } catch {
       resolve({ parsed: null, processError: '无法启动审查进程' });
@@ -231,9 +238,6 @@ async function getDocumentManifest(sourcePath: string): Promise<Record<string, u
 
 async function buildPythonPromptMessages(args: string[], what: string, version: ReviewVersion | undefined, maxBuffer?: number): Promise<ReviewChatMessage[]> {
   const { parsed, processError } = await runPythonCapture(args, 30_000, maxBuffer);
-  if (parsed?.code === 'CONTRACT_SOURCE_CHANGED') {
-    throw new ContractReviewModelError('原件与分段清单版本不一致，请重新审查', 409, 'CONTRACT_SOURCE_CHANGED');
-  }
   if (processError || !parsed || parsed.success === false || !Array.isArray(parsed.messages)) {
     throw new ContractReviewModelError('准备' + what + '失败：' + failureDetail(parsed, processError || '技能未返回有效消息'), 500, 'CONTRACT_LLM_PREPARE_FAILED');
   }
@@ -261,8 +265,11 @@ async function buildSynthesisPromptMessages(input: RunContractReviewModelInput, 
   return buildPythonPromptMessages(args, '合同全局合议消息', version);
 }
 
-async function validateSegmentDraftViaSkill(sourcePath: string, manifestPath: string, index: number, draftPath: string): Promise<Record<string, unknown> | null> {
-  const capture = await runPythonCapture(['-B', LLM_REVIEW_SCRIPT, 'segment-validate', '--file', sourcePath, '--manifest', manifestPath, '--segment-index', String(index), '--draft', draftPath], 60_000);
+async function validateSegmentDraftViaSkill(sourcePath: string, manifestPath: string, index: number, draftPath: string, version: ReviewVersion): Promise<Record<string, unknown> | null> {
+  const capture = await runPythonCapture([
+    '-B', LLM_REVIEW_SCRIPT, 'segment-validate', '--file', sourcePath, '--manifest', manifestPath,
+    '--segment-index', String(index), '--draft', draftPath, '--expected-version', version.fileSha, version.textSha
+  ], 60_000);
   return capture.parsed;
 }
 
@@ -296,7 +303,7 @@ async function runSegmentMapStage(input: RunContractReviewModelInput, reviewScal
       raw = typeof response === 'string' ? response : '';
       const draftFile = path.join(segDir, segId + '.draft.json');
       fs.writeFileSync(draftFile, raw, 'utf8');
-      const verdict = await validateSegmentDraftViaSkill(input.sourcePath, manifestPath, idx, draftFile);
+      const verdict = await validateSegmentDraftViaSkill(input.sourcePath, manifestPath, idx, draftFile, version);
       if (verdict && verdict.success === true) {
         parsed = parseLooseJson(raw);
         if (parsed) break;
@@ -363,6 +370,7 @@ export async function runContractReviewModel(input: RunContractReviewModelInput)
     const args = [
       '-B', LLM_REVIEW_SCRIPT, 'review',
       '--file', input.sourcePath,
+      '--expected-version', version.fileSha, version.textSha,
       '--role', input.role,
       '--mode', input.mode,
       '--draft', input.draftPath,

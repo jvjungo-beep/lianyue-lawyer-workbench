@@ -18,16 +18,23 @@ def file_hash(path):
     return digest.hexdigest()
 
 
-def docx_snapshot(path):
+class SourceVersionMismatch(ValueError):
+    """The input no longer matches the version used for review."""
+
+
+def docx_snapshot(path, expected_version=None):
     """Parse and fingerprint the same bytes, even if the source path changes."""
     data = Path(path).read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if expected_version is not None and expected_version.get('source_file_sha256') != digest:
+        raise SourceVersionMismatch('原文件已改变，需重新审查 [F02]')
     stream = BytesIO(data)
     # python-docx only checks the ZIP container up front for filename inputs.
     if not is_zipfile(stream):
         from docx.opc.exceptions import PackageNotFoundError
         raise PackageNotFoundError('Package not found（合同文件不是有效的 DOCX 包）')
     stream.seek(0)
-    return stream, hashlib.sha256(data).hexdigest()
+    return stream, digest
 
 
 def word_local(el):

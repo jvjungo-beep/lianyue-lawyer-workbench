@@ -865,6 +865,38 @@ test('登记后换件不得将另一版清单或短合同正文送给模型', as
   assert.ok(messages[1].content.includes(textSha));
 });
 
+test('全文、分段及合议校验换件立即冲突，不把错版反馈给模型', async () => {
+  const changed = await makeContract(['另一版本的交付期为35日。']);
+  for (const step of ['全文', '分段', '合议']) {
+    const fileName = '校验换件-' + step + '.docx';
+    const lines = step === '全文' ? LINES : [...LINES, ...Array.from({ length: 70 }, (_, i) => '补充约定第' + i + '项。')];
+    const original = await makeContract(lines);
+    let file = '';
+    const calls: string[] = [];
+    __setContractReviewCompletionForTests(async (messages) => {
+      const segId = messages[1].content.match(/- segment_id：(seg-\d+)；/)?.[1];
+      calls.push(segId || '全文校验');
+      if (file) {
+        fs.writeFileSync(file, original);
+      } else if (step === '分段' || !segId) {
+        const row = getDb().prepare('SELECT original_file_path FROM temp_projects WHERE original_file_name = ?').get(fileName);
+        file = String(row?.original_file_path);
+        fs.writeFileSync(file, changed);
+      }
+      if (segId) return JSON.stringify({ segment_id: segId, segment_summary: '分段摘要', findings: [], edits: [], questions: [] });
+      return draftText(baseDraft());
+    });
+    try {
+      await assert.rejects(submitContractReview({ fileName, buffer: original, role: '乙方', mode: 'full-fix' }),
+        { code: 'CONTRACT_SOURCE_CHANGED', statusCode: 409 });
+      assert.ok(file);
+      assert.deepEqual(calls, step === '分段' ? ['seg-01'] : step === '合议' ? ['seg-01', 'seg-02', '全文校验'] : ['全文校验']);
+    } finally {
+      if (file) fs.writeFileSync(file, original);
+    }
+  }
+});
+
 test('原件变化时即便没有可执行编辑也不得登记成功', async () => {
   const draft = baseDraft();
   draft.findings = (draft.findings as Array<Record<string, unknown>>).filter((f) => f.id === 'F4');

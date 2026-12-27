@@ -1,6 +1,6 @@
 """Evidence and edit targets are separate. No substring guessing (F02/F10/F11)."""
 import re
-from document_model import check_paragraph_break, docx_snapshot, load_docx, text_hash
+from document_model import SourceVersionMismatch, check_paragraph_break, docx_snapshot, load_docx, text_hash
 
 
 _PARTY_SIGNATURE = (
@@ -124,7 +124,7 @@ def find_append_anchor(blocks):
 def build_revision_plan(source, result):
     if result.get('review_mode') not in ('full-fix','partial'):
         raise ValueError('仅风险提示或未指定模式的结果不得写回 [F10]')
-    stream, digest = docx_snapshot(source)
+    stream, digest = docx_snapshot(source, result if 'source_file_sha256' in result else None)
     _, blocks = load_docx(stream)
     if any(risk.get('fix_scope') == 'in' for risk in result.get('risks', [])):
         # A clean copy would drop the marker without merging, even for an append elsewhere.
@@ -133,9 +133,7 @@ def build_revision_plan(source, result):
     blocks = [b for b in blocks if b['text'].strip()]
     text = '\n'.join(b['text'] for b in blocks)
     if result.get('source_text_sha256') != text_hash(text):
-        raise ValueError('结果与原文文本指纹不匹配，需重新审查 [F02]')
-    if result.get('source_file_sha256', digest) != digest:
-        raise ValueError('原文件已改变，需重新审查 [F02]')
+        raise SourceVersionMismatch('结果与原文文本指纹不匹配，需重新审查 [F02]')
     offsets=[]; start=0
     for b in blocks:
         offsets.append((start,start+len(b['text']),b))

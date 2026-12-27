@@ -882,6 +882,38 @@ class LlmReviewTests(unittest.TestCase):
         path.write_text(json.dumps(manifest, ensure_ascii=False), encoding='utf-8')
         return blocks, text, manifest, path
 
+    def test_validation_checks_the_version_of_the_snapshot_before_feedback(self):
+        _, _, manifest, path = self._manifest_fixture()
+        draft = self.root / 'draft.json'
+        draft.write_text('{}', encoding='utf-8')
+        out = self.root / 'out' / 'report.json'
+        original = self.source.read_bytes()
+        other = self.root / 'other.docx'
+        doc = Document()
+        doc.add_paragraph('另一版本的交付期为35日。')
+        doc.save(other)
+        read = Path.read_bytes
+
+        def swapped(file):
+            return read(other) if file == self.source else read(file)
+
+        def check(version):
+            full = lr.review_contract(self.source, self.base_draft(), '乙方', out_path=out,
+                                      emit_docx=True, expected_version=version)
+            segment = lr.validate_segment_draft(self.source, path, 1, draft, expected_version=version)
+            for verdict in (full, segment):
+                self.assertFalse(verdict['success'])
+                self.assertEqual(verdict.get('code'), 'CONTRACT_SOURCE_CHANGED', verdict)
+                self.assertEqual(verdict['stage'], 'error')
+            self.assertFalse(out.exists())
+
+        with patch.object(Path, 'read_bytes', swapped):
+            check(manifest)
+        self.assertEqual(self.source.read_bytes(), original)
+        check(dict(manifest, source_text_sha256='0' * 64))
+        self.assertEqual(lr.validate_segment_draft(self.source, path, 1, draft, expected_version=manifest)['stage'],
+                         'validation')
+
     def test_document_manifest_partitions_blocks_without_loss(self):
         blocks, text, manifest, path = self._manifest_fixture()
         by_id = {b['block_id']: b for b in blocks}
@@ -1016,6 +1048,7 @@ class LlmReviewTests(unittest.TestCase):
         bad_summary = lr.review_contract(str(self.source), draft, '乙方', 'full-fix', '测试模型桩', str(out2), True, 'auto', None, str(bad_path))
         self.assertFalse(bad_summary['success'])
         self.assertIn('document_manifest', '\n'.join(bad_summary.get('errors', [])))
+        self.assertEqual(bad_summary.get('code'), 'CONTRACT_SOURCE_CHANGED')
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
