@@ -368,12 +368,22 @@ function isRange(value: string): boolean {
   return false;
 }
 
+// 数字日期内部的短横线和日期之间的连接符都不表示比例区间。
+// 只折叠完整且确实存在的年月日，不吞掉日期前后的数值、附注或比例端点。
+const calendarDate = /(?<![\d./])([1-9]\d{3})([./\p{Pd}])(\d{1,2})\2(\d{1,2})(?!\d|[./]\d)/gu;
+
+function calendarBoundary(value: string, year: string, _separator: string, month: string, day: string): string {
+  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+  return date.getUTCFullYear() === Number(year) && date.getUTCMonth() === Number(month) - 1 &&
+    date.getUTCDate() === Number(day) ? '日' : value;
+}
+
 function hasRiskRange(text: string): boolean {
   if (!rangeConnector.test(text)) return false;
   // 从内到外检查每层附注。数值分组保留端点，文字附注不隔断区间，也不吞掉其中的比例。
   const stack: { prefix: string; quote: string }[] = [];
   let part = '';
-  for (const c of text.replace(comparison, '=')) {
+  for (const c of text.replace(calendarDate, calendarBoundary).replace(comparison, '=')) {
     const quote = c === '"' || c === "'";
     if (/[\p{Ps}\p{Pi}<]/u.test(c) || (quote && stack.at(-1)?.quote !== c)) {
       stack.push({ prefix: part, quote: quote ? c : '' });
