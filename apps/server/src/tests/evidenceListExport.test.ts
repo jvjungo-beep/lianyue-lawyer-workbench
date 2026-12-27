@@ -450,3 +450,45 @@ test('移动登记件后只拦截涉及旧路径的清单，重选、手填和�
   assert.equal(restored.statusCode, 200, restored.body);
   assert.deepEqual(restored.json().entries.map((entry: { relPath: string }) => entry.relPath), [oldRel]);
 });
+
+test('M6-50 混合条目的省略页数取本案当前登记，手工覆盖限于指定版', async () => {
+  const { caseId, rootPath, ids } = seedCaseWithDocuments('合成清单登记页数', [
+    { folderPath: OUR_EVIDENCE_FOLDER, fileName: '乙回单.txt', pageCount: 2 }
+  ]);
+  const original = listDocuments(caseId).find(doc => doc.id === ids[0])!;
+  const current = { ...original, pageCount: 3 };
+  upsertDocument(current);
+  const manual = { name: '手填', purpose: '合成', pageCount: '3.8' };
+  const item = { name: '登记回单', docId: original.id, purpose: '合成' };
+  const send = (fields: object) => exportEvidenceList(caseId, { entries: [manual, { ...item, ...fields }] });
+  const check = async (response: Awaited<ReturnType<typeof send>>, pages: number) => {
+    assert.equal(response.statusCode, 200, response.body);
+    const { document, entries } = response.json();
+    assert.deepEqual(entries.map((e: { pageCount: number }) => e.pageCount), [1, pages]);
+    assert.equal(entries[1].relPath, original.relPath);
+    const word = await readDocxText(path.join(rootPath, document.relPath));
+    assert.match(word, new RegExp('登记回单\\s+我方｜复印件（核对原件）\\s+' + pages + '\\s+合成'));
+    assert.ok(getDocumentPages(document.id)[0].text.includes(`| ${pages}页 | 合成 | ${original.relPath}`));
+  };
+  await check(await send({}), 3);
+  await check(await send({ pageCount: '3', relPath: original.relPath }), 3);
+  const before = listDocuments(caseId).length;
+  const stale = await send({ pageCount: 2 });
+  assert.equal(stale.statusCode, 409);
+  const { pageCount, version } = stale.json().currentRegistration;
+  assert.equal(pageCount, 3);
+  assert.ok(version);
+  const other = seedCaseWithDocuments('他案', [{ folderPath: OUR_EVIDENCE_FOLDER, fileName: '乙回单.txt' }]);
+  for (const fields of [{ docId: other.ids[0] }, { relPath: '他处/乙回单.txt' }, { pageCount: 1.5, pageCountOverrideFor: version }]) {
+    assert.equal((await send(fields)).statusCode, 400);
+  }
+  assert.equal(listDocuments(caseId).length, before);
+  const override = { pageCount: 2, pageCountOverrideFor: version };
+  await check(await send(override), 2);
+  upsertDocument({ ...current, pageCount: 4 });
+  const changed = await send(override);
+  assert.equal(changed.statusCode, 409);
+  assert.equal(changed.json().currentRegistration.pageCount, 4);
+  assert.notEqual(changed.json().currentRegistration.version, version);
+  await check(await send({}), 4);
+});

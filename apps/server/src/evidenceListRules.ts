@@ -87,6 +87,8 @@ export interface EvidenceListEntryInput {
   source?: string;
   sourceForm?: string;
   pageCount?: number | string;
+  /** 仅手工覆盖登记件页数时传入，取自上一次 409 中的 currentRegistration.version。 */
+  pageCountOverrideFor?: string;
   purpose?: string;
   relPath?: string;
   docId?: string;
@@ -201,9 +203,13 @@ export function evidencePageCount(doc: EvidenceSourceDoc): number {
   return normalizePageCount(doc.pageCount);
 }
 
+export function explicitPageCount(value: unknown): number | undefined {
+  const parsed = typeof value === 'string' ? Number(value) : value;
+  return typeof parsed === 'number' && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 function normalizePageCount(value: number | string | undefined): number {
-  const parsed = typeof value === 'number' ? value : Number(value);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 1;
+  return explicitPageCount(value) ?? 1;
 }
 
 /** 证明目的归一：合法摘要直接用，机械文案或空值给出明确的律师占位。 */
