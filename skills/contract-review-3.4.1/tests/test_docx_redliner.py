@@ -410,6 +410,44 @@ class Redline(unittest.TestCase):
                                     for n in p.iter()) for p in xml.iter(qn('w:p'))]
                     self.assertEqual(rows, [body, notice] + tail)
 
+    def test_signed_names_and_short_dates_stay_in_one_tail_in_both_versions(self):
+        body = '本合同为服务合同。甲方应于签署后两日内交付。'
+        left, right = '甲方（盖章）', '乙方（盖章）'
+        date = '日期：2026年12月27日'
+        pairs = [
+            ([], [left + '　' + right + '　' + date]),
+            ([], [date, left, right]),
+            ([], [left + '；' + right + '：合成乙公司', '签署' + date]),
+            ([], [left + '\n' + right + '\n日期：____年__月__日']),
+            ([], [left + ' 合成甲公司　' + right + ' 合成乙公司', '签署' + date]),
+            ([], [left + '：合成甲公司', '法定代表人（签字）：____',
+                  right + '：合成乙公司', '法定代表人（签字）：____']),
+            ([], ['日期: 2026/12/27；签署地点：合成区', '授权代表（签名）：合成人',
+                  '采购方（签章） 合成（设备、服务）有限公司；供应方（签字）：合成乙']),
+            ([], ['委托方（签字）：合成甲\t受托方（签字） 合成乙', '日期：____年__月__日']),
+            (['乙方（盖章）后应在三日内提交证明。'], [left, right]),
+            (['日期：2026年12月27日起计算交付期限。'], [left, right]),
+            (['签署日期：2026年12月27日。双方应另行确认。'], [left, right]),
+            (['日期以实际交货日为准。'], []),
+        ]
+        for i, (clauses, fields) in enumerate(pairs):
+            with self.subTest(clauses=clauses, fields=fields):
+                src = self.root / f'named-{i}.docx'
+                doc = Document()
+                for line in [body] + clauses + fields:
+                    doc.add_paragraph(line)
+                doc.save(src)
+                result = self.result(src, 'notice_delivery')
+                notice = next(r['revised'] for r in result['risks'] if r['id'] == 'notice_delivery')
+                outputs = dr.emit_versions(src, result, self.root)
+                for kind in ('redline', 'clean'):
+                    with zipfile.ZipFile(outputs[kind]['path']) as archive:
+                        xml = ElementTree.fromstring(archive.read('word/document.xml'))
+                    separators = {qn('w:br'): '\n', qn('w:tab'): '\t'}
+                    rows = [''.join(n.text if n.tag == qn('w:t') else separators.get(n.tag, '')
+                                    for n in p.iter()) for p in xml.iter(qn('w:p'))]
+                    self.assertEqual(rows, [body] + clauses + [notice] + fields)
+
     def test_complex_signature_can_be_preceded_but_not_split(self):
         for index, separator in enumerate(('\t', '\n')):
             seal = '甲方（盖章）：' + separator + '乙方（盖章）：'
