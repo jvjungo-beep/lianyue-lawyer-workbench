@@ -60,8 +60,20 @@ def validate_report_text(text):
     return sizes
 
 
+_DATE_WIDTH = str.maketrans("０１２３４５６７８９－／．：Ｔｔ—–‐‑−", "0123456789-/.:Tt-----")
 _NUMERIC_DAY = re.compile(r"(\d{4})\s*([-./])\s*(\d{1,2})\s*\2\s*(\d{1,2})")
-_DATE_PAIR = re.compile(r"(\d{4}[-./]\d{1,2}[-./]\d{1,2})-(?=\d{4}[-./]\d{1,2}[-./]\d{1,2})")
+_NUMERIC_DATE = re.compile(r"(\d{4})\s*([-./])\s*(\d{1,2})(?:\s*\2\s*(\d{1,2})(?!\d))?")
+# 只有两侧都是日期时，短横线才不属于编号。也允许单侧空格、年月或带时刻的端点。
+_DATE_ENDPOINT = r"\d{4}\s*(?:年(?:\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?)?|[-./]\s*\d{1,2}(?:\s*[-./]\s*\d{1,2})?)"
+_DAY_PERIOD = r"(?:凌晨|清晨|早晨|早上|早间|早|上午|中午|午后|下午|傍晚|晚上|晚间|晚|夜间|夜里|夜)"
+_DATE_TIME = (
+    r"(?:[Tt]?\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?|"
+    r"[\d零〇一二两三四五六七八九十]{1,3}\s*[时点](?:\s*[\d零〇一二三四五六七八九十半刻分秒]+)?)"
+)
+_DATE_PAIR = re.compile(
+    rf"({_DATE_ENDPOINT}(?:\s*(?:{_DAY_PERIOD}|当天|当日))?(?:\s*{_DATE_TIME})?)"
+    rf"\s*-\s*(?={_DATE_ENDPOINT}(?!\d))"
+)
 
 
 def _calendar_day(year, month, day):
@@ -72,17 +84,19 @@ def _calendar_day(year, month, day):
 
 
 def _explicit_years(text):
-    # 中文叙述可以直接贴着日期。只排除明确的编号上下文，区间两端各自核年。
-    text = _DATE_PAIR.sub(r"\1至", text)
+    # 只折算日期检测副本。原文命中仍须逐字相同，不把材料名、定位或编号当依据。
+    text = _DATE_PAIR.sub(r"\1至", text.translate(_DATE_WIDTH))
     yield from re.findall(r"(?<!\d)(\d{4})\s*年", text)
-    for match in _NUMERIC_DAY.finditer(text):
+    for match in _NUMERIC_DATE.finditer(text):
         before, after = text[:match.start()], text[match.end():]
-        if re.search(r"(?:[A-Za-z0-9_./-]|(?:编号|案号|单号|文号|序号|流水号)\s*[:：]?\s*)$", before):
+        if re.search(r"(?:[A-Za-z0-9_./-]|(?:编号|案号|单号|文号|序号|流水号)\s*:?\s*)$", before):
             continue
-        if re.match(r"(?!T\d{1,2}:)(?:[A-Za-z0-9_]|[-./]\d)", after):
+        if re.match(r"(?![Tt]\d{1,2}:)(?:[A-Za-z0-9_]|[-./]\d)", after):
             continue
         year, _, month, day = match.groups()
-        if _calendar_day(year, month, day):
+        if not day and (re.search(r"[￥¥$]\s*$", before) or re.match(r"\s*(?:[万亿]?[元圆]|%|％)", after)):
+            continue
+        if _calendar_day(year, month, day or 1):
             yield year
 
 

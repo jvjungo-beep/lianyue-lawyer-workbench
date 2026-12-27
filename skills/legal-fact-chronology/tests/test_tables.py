@@ -95,6 +95,26 @@ class Tables(unittest.TestCase):
             render_records(self.data, self.text)
         self.assertIn(event["time"], render_records(self.data, self.text + "另一出处记载2025/6/1当天"))
 
+    def test_month_width_and_range_endpoints_preserve_quote_boundaries(self):
+        event = self.data["events"][0]
+        for time in ("2026/6/1 -2025/4/3", "2025-04-03- 2026-06-01", "２０２５／０４／０３",
+                     "2025-04-03T09：30", "2026年6月1日-2025-04", "2026.6.1 早-2025.04.03午后",
+                     "2026-06-01晚 -2025-04-03早", "2026年6月1日上午九时十分-2025/04/03", "2025-04", "２０２５年４月"):
+            event["time"] = time
+            with self.subTest(time=time), self.assertRaisesRegex(ValueError, "2025 年依据"):
+                render_records(self.data, self.text)
+        event["time"] = "２０２５-０４-０３"
+        source = self.data["sources"]["A"]
+        for quote in ("编号：2025-04", "流水号2025/04/03", "A2025-04", "2025.04元", "2025-04-03-001"):
+            source["quote"] = quote
+            with self.subTest(quote=quote), self.assertRaisesRegex(ValueError, "2025 年依据"):
+                render_records(self.data, self.text + quote)
+        for quote in ("签收于2025-04。", "２０２５年４月", "2025/4/3T09：30"):
+            source["quote"] = quote
+            self.assertIn(event["time"], render_records(self.data, self.text + quote))
+        with self.assertRaisesRegex(ValueError, "引文未命中"):
+            render_records(self.data, self.text + "2025/4/3T09:30")
+
     def test_spaced_year_still_requires_matching_source_and_exact_quote(self):
         event = self.data["events"][0]
         event["time"] = "2025 年6月1日"
