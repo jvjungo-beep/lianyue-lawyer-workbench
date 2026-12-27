@@ -23,7 +23,7 @@ export function docTypeOf(item: Pick<Item, 'docType'>): DraftingTemplateDocType 
 /** 只在新建时读取。等模板全部就绪，再用同一份最新案件概况初始化整批稿件。 */
 export async function readDraftInputs(
   items: Item[],
-  caseId: string | undefined,
+  current: CaseProfile | null,
   readTemplate: (id: string) => Promise<{ lines: string[] }>,
   getCase: (id: string) => Promise<{ profile: CaseProfile }>,
 ) {
@@ -32,7 +32,10 @@ export async function readDraftInputs(
   ).catch((e) => {
     throw Error('模板读取失败，请检查本机模板库后重试。' + (e instanceof Error ? e.message : ''));
   });
-  if (!caseId) return { templates, profile: null };
+  // 仅本案预填栏依赖新概况。其他模板仍在原案中填写、选材，不因概况暂不可读而受阻。
+  if (!current || !templates.some(({ lines }) => fieldsFor(lines).some(f => f.caseField)))
+    return { templates, profile: current };
+  const { caseId } = current;
   try {
     const { profile } = await getCase(caseId);
     if (profile?.caseId !== caseId || typeof profile.court !== 'string' || typeof profile.caseNumber !== 'string')
@@ -133,7 +136,7 @@ export function fieldsFor(lines: string[], profile?: { caseNumber: string; court
         value = value?.replace(/^（(.+)）$/, '$1');
       const partyField = currentCase && role && (isName || hint === '住所地' || hint === role + '姓名');
       const reuseKey = caseField ? label : partyField ? role + '/' + hint : '';
-      return { row, label: hint, value: value || '', role, reuseKey };
+      return { row, label: hint, value: value || '', role, reuseKey, caseField };
     });
   });
   for (const field of fields) {

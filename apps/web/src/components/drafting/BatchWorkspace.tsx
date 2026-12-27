@@ -105,7 +105,7 @@ export function BatchWorkspace({ library, current, close, editor }: Props) {
       await runRevisionOperation(
         operation.current,
         async () => {
-          const { templates, profile } = await readDraftInputs(choices, current?.caseId, api.read, workbench.getCase);
+          const { templates, profile } = await readDraftInputs(choices, current, api.read, workbench.getCase);
           return templates.map(({ item, lines }) => batchDoc(item, lines, profile));
         },
         update,

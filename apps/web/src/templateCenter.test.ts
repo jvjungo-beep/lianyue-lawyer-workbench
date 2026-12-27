@@ -14,25 +14,26 @@ test('单稿与同批新稿各读一次同案概况，清空后不回填旧值�
   const lines = ['法院：【法院全称】', '案号：【案号】'];
   const read = async () => ({ lines });
   let latest = { caseId: '案甲', court: '甲院', caseNumber: '甲号' } as CaseProfile;
+  const opened = latest;
   let reads = 0;
   const getCase = async (id: string) => {
     assert.equal(id, '案甲');
     reads++;
     return { profile: latest };
   };
-  const single = await readDraftInputs([a], '案甲', read, getCase);
+  const single = await readDraftInputs([a], opened, read, getCase);
   assert.deepEqual(fieldsFor(single.templates[0].lines, single.profile).map(f => f.value), ['甲院', '甲号']);
   latest = { ...latest, court: '新院', caseNumber: '新号' };
-  const batch = await readDraftInputs([a, b], '案甲', read, getCase);
+  const batch = await readDraftInputs([a, b], opened, read, getCase);
   const docs = batch.templates.map(t => batchDoc(t.item, t.lines, batch.profile));
   assert.deepEqual(docs.map(d => d.values), [['新院', '新号'], ['新院', '新号']]);
   assert.equal(reads, 2);
   docs[0].values[0] = '手填';
   latest = { ...latest, court: '', caseNumber: '' };
-  const cleared = await readDraftInputs([a], '案甲', read, getCase);
+  const cleared = await readDraftInputs([a], opened, read, getCase);
   assert.deepEqual(fieldsFor(lines, cleared.profile).map(f => f.value), ['', '']);
   assert.deepEqual(docs.map(d => d.values), [['手填', '新号'], ['新院', '新号']]);
-  assert.equal((await readDraftInputs([a, b], undefined, read, getCase)).profile, null);
+  assert.equal((await readDraftInputs([a, b], null, read, getCase)).profile, null);
   assert.equal(reads, 3);
 });
 
@@ -45,12 +46,39 @@ test('概况不可读、串案或缺项时整批不创建，重新读取成功�
     async () => ({ profile: { ...profile, caseId: '别案' } }),
     async () => ({ profile: { caseId: '本案' } as CaseProfile }),
   ]) {
-    await assert.rejects(readDraftInputs(choices, '本案', read, getCase), /最新概况.*未创建新稿.*重试/);
+    await assert.rejects(readDraftInputs(choices, profile, read, getCase), /最新概况.*未创建新稿.*重试/);
   }
-  const retry = await readDraftInputs(choices, '本案', read, async () => ({ profile }));
+  const retry = await readDraftInputs(choices, profile, read, async () => ({ profile }));
   assert.equal(retry.profile?.caseNumber, '新案号');
-  await assert.rejects(readDraftInputs(choices, '本案', async () => { throw Error('原件失效'); },
+  await assert.rejects(readDraftInputs(choices, profile, async () => { throw Error('原件失效'); },
     async () => ({ profile })), /模板读取失败.*重试.*原件失效/);
+});
+
+test('无本案预填栏时保留原案件作用域且不请求概况，混合批次仅在需要时读取一次', async () => {
+  const current = { caseId: '甲', caseName: '合成案', court: '旧院', caseNumber: '旧号' } as CaseProfile;
+  const a = item('other', '金额', 'a'), b = item('other', '原审', 'b'), c = item('other', '本案', 'c');
+  const read = async (id: string) => ({
+    lines: id === 'a' ? ['【金额】元', '地址：【送达地址】'] :
+      id === 'b' ? ['原审（法院：【法院全称】，案号：【案号】）', '【案号】（系另案案号）'] : ['本案法院：【法院全称】'],
+  });
+  let calls = 0;
+  const failed = async () => { calls++; throw Error('概况暂不可用'); };
+  for (const group of [[a], [b], [a, b]]) {
+    const { templates, profile } = await readDraftInputs(group, current, read, failed);
+    assert.equal(profile, current);
+    assert.equal(templates.length, group.length);
+    for (const t of templates) assert(fieldsFor(t.lines, profile).every(f => !f.value));
+  }
+  assert.equal(calls, 0);
+  await assert.rejects(readDraftInputs([a, b, c], current, read, failed), /最新概况.*重试/);
+  assert.equal(calls, 1);
+  const retry = await readDraftInputs([a, b, c], current, read, async () => {
+    calls++;
+    return { profile: { ...current, court: '新院' } };
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(retry.templates.map(t => fieldsFor(t.lines, retry.profile).map(f => f.value)),
+    [['', ''], ['', '', ''], ['新院']]);
 });
 
 test('separate withdrawal, counterclaim and pre-action applications', () => {

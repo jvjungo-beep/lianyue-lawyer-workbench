@@ -97,7 +97,7 @@ function ScopedTemplates({ current, close }: Props) {
     busy(true);
     notify('');
     try {
-      const { templates, profile } = await readDraftInputs([item], current?.caseId, api.read, workbench.getCase);
+      const { templates, profile } = await readDraftInputs([item], current, api.read, workbench.getCase);
       open({ ...templates[0], current: profile });
     } catch (e) {
       notify(message(e));
