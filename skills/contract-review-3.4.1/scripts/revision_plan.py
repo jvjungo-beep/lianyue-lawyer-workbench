@@ -36,7 +36,14 @@ _DATE_VALUE = re.compile(r'(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|'
 _FIELD_VALUE = re.compile(r'(?:[^。．.！？；;，,、：:（）()\n]|[（(][^（）()\n]*[）)])+')
 _FIELD_GAP = re.compile(r'[＿_—\-\s。．.；;，,、]*')
 _ORGANISATION = re.compile(r'(?:公司|企业|事务所|合作社|中心|协会|银行|商行|集团|工厂|学校|医院)$')
-_CLAUSE_AFTER_SEAL = re.compile(r'(?:后|前|时|之日|生效|应当|应于|须|需|方可|即[可应生])')
+_SIGNER_NAME = re.compile(r'(?:[\u3400-\u9fff]{2,4}|[\u3400-\u9fff]{1,8}(?:[·•][\u3400-\u9fff]{1,8})+'
+                          r"|[A-Za-z][A-Za-z'-]*|[甲乙某])")
+_FINAL_DATE = re.compile(_DATE_VALUE.pattern + r'$')
+# Even a four-character predicate can look like a name. Preserve clauses
+# about timing, legal effect and a party's rights or obligations.
+_CLAUSE_AFTER_SEAL = re.compile(
+    r'(?:后|前|时|之日|即[为可应生视]|(?:合同|协议)?(?:生效|有效|失效|无效)'
+    r'|视为|表示|表明|确认|同意|承诺|[有无]权|应[当于在]|须|需|方可|不得|不再|仍应)')
 _SIGNATURE_PATTERNS = _SECTION_TRANSITIONS + [
     re.compile(_FIELD_START + _PARTY_SIGNATURE +
                r'\s*(?:[（(][^）)\n]{0,30}[）)])?\s*[:：]'),
@@ -49,15 +56,22 @@ _UNCLASSIFIED_FIELD = re.compile(r'^\s*[^:：。！？；;\n]{1,12}[:：][^。�
 def _field_value(label, raw):
     """Validate the entire space between labels, including empty signature lines."""
     value = raw.strip().strip('＿_—-。．.；;，,、').strip()
-    if not value or _DATE_VALUE.fullmatch(value):
+    # A bare date can close the last filled signature field.
+    date = _FINAL_DATE.search(value)
+    if date:
+        value = value[:date.start()].rstrip(' \t　；;，,、')
+    if not value:
         return True
     if not _FIELD_VALUE.fullmatch(value):
         return False
     if label.group().endswith(('：', ':')):
         return True
-    # Without a colon, require a distinct name slot or an identifiable entity.
-    # Spaces before a continuation such as “后应交付” do not end the clause.
-    return not _CLAUSE_AFTER_SEAL.match(value) and (raw[0].isspace() or bool(_ORGANISATION.search(value)))
+    # Validate an unlabelled value as a whole. Spacing distinguishes neither
+    # a person's name from a company nor a field from a substantive clause.
+    compact = re.sub(r'\s+', '', value)
+    if _CLAUSE_AFTER_SEAL.match(compact):
+        return False
+    return bool(_ORGANISATION.search(compact) or _SIGNER_NAME.fullmatch(compact))
 
 
 def _signing_fields(text, *, require_seal=False, include_details=False):
