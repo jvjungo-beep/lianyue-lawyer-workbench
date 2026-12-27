@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { changedLawyerFields } from './components/LawyerRosterPanel';
+import { afterLawyerCreated, changedLawyerFields } from './components/LawyerRosterPanel';
 import { confirmedIntakeProfilePatch, intakeDocumentError, intakePartyText, parseIntakePartyNames, planIntakeProfileSync, resolveSelectedLawyerIds, retainerSelectionMatches, selectedRetainerLawyers, type IntakeProfile } from './intake';
 import {
   RETAINER_PARTY_LIMIT, buildRetainerParties, composeRetainerPartyFields, createPartyDraft,
@@ -369,6 +369,15 @@ test('向导在更新资料前拦截倒序常法日期，允许同日与正序',
   assert.match(intakeDocumentError({ ...base, counselEnd: '2026-04-30' }), /结束日不得早于开始日/);
   for (const counselEnd of ['2026-05-01', '2026-05-02']) {
     assert.equal(intakeDocumentError({ ...base, counselEnd }), '');
+  }
+});
+
+test('M5-37 新增响应只清理本次草稿，后填任意字段及改回同值均保留', () => {
+  const sent = { name: '合成甲', phone: '00001', title: '律师' as const, isDefault: false };
+  assert.deepEqual(afterLawyerCreated(sent, sent), { ...sent, name: '', phone: '' });
+  for (const patch of [{ name: '合成乙' }, { phone: '00002' }, { title: '实习律师' as const }, { isDefault: true }, {}]) {
+    const later = { ...sent, ...patch };
+    assert.equal(afterLawyerCreated(later, sent), later);
   }
 });
 
