@@ -19,9 +19,11 @@ import {
 } from '@litigation/shared';
 import { runtimeConfig, WORKSPACE_ROOT } from '../../config.js';
 import { getCaseRow, getDb } from '../../db.js';
+import { verifyCaseDirectory, type CaseDirectoryCheck } from '../../caseDirectoryGuard.js';
 import { createNewCase } from '../../caseManager.js';
 import {
-  assertSafeLocalSqliteRoot, atomicPublishImmutableFile, normalizeSyncNameNFC, normalizeSyncPathNFC
+  assertSafeLocalSqliteRoot, atomicPublishImmutableFile, isIgnoredSyncNoiseFile, isNutstoreConflictFileName,
+  normalizeSyncNameNFC, normalizeSyncPathNFC
 } from '../../nutstoreGuard.js';
 import { MODEL_TASK_TIMEOUT_MS } from '../../modelProvider.js';
 import { execPythonAsync } from '../../pythonRuntime.js';
@@ -340,9 +342,7 @@ export function listContractReviews(filters: { caseId?: string; tempProjectId?: 
 }
 
 function mapTempProjectRow(row: TempProjectRow): TempProjectRecord {
-  const artifacts = parseJson<Array<{ kind: 'original' | 'redline' | 'clean' | 'report'; fileName: string; caseRelPath: string }>>(
-    row.converted_artifacts_json, []
-  );
+  const artifacts = mapConversionArtifacts(parseJson(row.converted_artifacts_json, []));
   return {
     id: row.id,
     name: row.name,
@@ -1111,9 +1111,13 @@ function portableReport(envelope: unknown): Buffer {
   }, 2));
 }
 
+function transferFolder(projectId: string): string {
+  return `05_办案工作底稿/04_合同审查/${projectId}`;
+}
+
 function prepareTransferFiles(project: TempProjectRow, reviews: ReviewRow[]): TransferFile[] {
   const files: TransferFile[] = [];
-  const relDir = `05_办案工作底稿/04_合同审查/${project.id}`;
+  const relDir = transferFolder(project.id);
   function artifactFor(kind: ConversionArtifact['kind'], fileName: string): ConversionArtifact {
     return { kind, fileName, caseRelPath: `${relDir}/${fileName}` };
   }
@@ -1159,27 +1163,153 @@ function transferTargetExists(target: string, digest: string): boolean {
   return true;
 }
 
-function publishTransferFiles(root: string, files: TransferFile[]): void {
-  const caseRoot = normalizeSyncPathNFC(root);
-  if (!root.trim() || !fs.statSync(caseRoot, { throwIfNoEntry: false })?.isDirectory()) {
-    throw new ContractReviewError('目标案件根目录不可用，请恢复目录或挂载后重试', 409, 'TEMP_PROJECT_CASE_OFFLINE');
-  }
-  // Check the complete batch before publishing the first file. A concurrent
-  // publisher can still win a race, so N5 exclusive publication remains required.
-  const pending = files.map(file => ({ file, target: path.join(caseRoot, file.artifact.caseRelPath) }))
-    .filter(({ file, target }) => !transferTargetExists(target, file.digest));
-  for (const { file, target } of pending) {
-    // Keep only transformed reports in memory. Recheck each binary as it is read for publication.
-    const bytes = file.reportBytes ?? readReviewArtifact(file.sourcePath, file.digest, file.artifact.kind === 'original').bytes;
-    try {
-      atomicPublishImmutableFile(target, bytes);
-    } catch (error) {
-      if ((error as { statusCode?: number }).statusCode !== 409) throw error;
-      if (transferTargetExists(target, file.digest)) continue;
-      throw new ContractReviewError('目标案件文件状态发生变化，请重试', 409, 'CONTRACT_CONVERT_CONFLICT');
+function checkedDirectory(caseId: string, options: CaseDirectoryCheck) {
+  try {
+    const checked = verifyCaseDirectory(caseId, options);
+    if (!checked.targetInsideCase || (options.targetDir &&
+        normalizeSyncPathNFC(checked.targetPath) !== normalizeSyncPathNFC(options.targetDir))) {
+      throw new ContractReviewError('随案位置发生跳转，请重新核对案卷目录', 409, 'CASE_DIRECTORY_CONFLICT');
     }
-    if (sha256File(target) !== file.digest) throw new ContractReviewError('转交文件复制后摘要不一致', 500, 'CONTRACT_COPY_VERIFY_FAILED');
+    return checked;
+  } catch (error) {
+    if (error instanceof ContractReviewError) throw error;
+    const { code, statusCode } = error as { code?: string; statusCode?: number };
+    throw new ContractReviewError((error as Error).message, statusCode || 409, code || 'CASE_DIRECTORY_CONFLICT');
   }
+}
+
+function transferBatch(caseId: string, projectId: string, expected?: string) {
+  const { rootReal, directoryToken } = checkedDirectory(caseId, { expectedDirectory: expected });
+  const relative = transferFolder(projectId);
+  const dir = path.join(rootReal, relative);
+  const check = (targetDir: string, expectedTarget?: string) =>
+    checkedDirectory(caseId, { expectedDirectory: directoryToken, targetDir, expectedTarget });
+  let token = check(dir).targetToken;
+  const recheck = () => check(dir, token);
+  const undo: Array<() => void> = [];
+  let uncertain = false;
+
+  function targetOf(artifact: ConversionArtifact) {
+    const name = artifact.fileName;
+    if (!name || /[/\\]/.test(name) || name === '..' || isIgnoredSyncNoiseFile(name)
+        || artifact.caseRelPath !== relative + '/' + name) {
+      throw new ContractReviewError('随案清单位置异常或含冲突副本，请人工核对', 409, 'CONTRACT_CONVERT_CONFLICT');
+    }
+    return path.join(dir, name);
+  }
+
+  function checkConflicts(files: { artifact: ConversionArtifact }[]) {
+    if (!fs.existsSync(dir)) return;
+    const conflicts = fs.readdirSync(dir).filter(isNutstoreConflictFileName).map(normalizeSyncNameNFC);
+    if (files.some(({ artifact }) => conflicts.some(name => name.startsWith(path.parse(artifact.fileName).name)))) {
+      throw new ContractReviewError('发现本批附件的冲突副本，已保留，请核对后重试', 409, 'CONTRACT_CONVERT_CONFLICT');
+    }
+  }
+
+  function verifyFiles(files: { artifact: ConversionArtifact; digest: string }[]) {
+    recheck();
+    checkConflicts(files);
+    for (const { artifact, digest } of files) {
+      if (!digest || !transferTargetExists(targetOf(artifact), digest)) {
+        throw new ContractReviewError('随案附件缺失或缺少可核对的摘要，请核对原转正清单及案卷', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
+      }
+    }
+    recheck();
+  }
+
+  function publish(files: TransferFile[]) {
+    recheck();
+    checkConflicts(files);
+    const pending = files.map(file => ({ file, target: targetOf(file.artifact) }))
+      .filter(({ file, target }) => !transferTargetExists(target, file.digest));
+    let parent = rootReal;
+    // Only undo directories created by this batch, still bound and empty.
+    for (const part of relative.split('/')) {
+      parent = path.join(parent, part);
+      const folder = parent;
+      recheck();
+      if (!fs.lstatSync(folder, { throwIfNoEntry: false })) {
+        fs.mkdirSync(folder);
+        uncertain = true;
+        const created = check(folder).targetToken;
+        undo.push(() => {
+          check(folder, created);
+          fs.rmdirSync(folder);
+        });
+        uncertain = false;
+      }
+      token = recheck().targetToken;
+    }
+    for (const { file, target } of pending) {
+      const bytes = file.reportBytes ?? readReviewArtifact(file.sourcePath, file.digest, file.artifact.kind === 'original').bytes;
+      recheck();
+      try {
+        atomicPublishImmutableFile(target, bytes);
+      } catch (error) {
+        if ((error as { statusCode?: number }).statusCode !== 409) {
+          uncertain = true;
+          recheck();
+          uncertain = !!fs.lstatSync(target, { throwIfNoEntry: false });
+          throw error;
+        }
+        recheck();
+        if (transferTargetExists(target, file.digest)) continue;
+        throw new ContractReviewError('目标案件文件状态发生变化，请重试', 409, 'CONTRACT_CONVERT_CONFLICT');
+      }
+      uncertain = true;
+      recheck();
+      const created = fs.lstatSync(target, { bigint: true });
+      undo.push(() => {
+        recheck();
+        const stat = fs.lstatSync(target, { bigint: true });
+        if (stat.dev !== created.dev || stat.ino !== created.ino || stat.ctimeNs !== created.ctimeNs ||
+            !transferTargetExists(target, file.digest)) throw new Error('随案文件已改变');
+        recheck();
+        fs.unlinkSync(target);
+      });
+      uncertain = false;
+    }
+    verifyFiles(files);
+  }
+
+  function rollback() {
+    for (const revert of undo.reverse()) {
+      try { revert(); } catch { uncertain = true; }
+    }
+    return !uncertain;
+  }
+  return { directoryToken, publish, verifyFiles, rollback };
+}
+
+/** Recheck the actual historical delivery. Later supplements are not part of that batch. */
+function completedTransfer(row: TempProjectRow, mode: TempProjectConversionMode, requestedTarget: string,
+                           expectedDirectory?: string): ContractReviewConversionResponse {
+  const caseId = row.converted_case_id;
+  if (!caseId || (row.conversion_mode && row.conversion_mode !== mode) ||
+      (mode === 'link_case' ? caseId : row.converted_case_name) !== requestedTarget) {
+    throw new ContractReviewError('该临时项目已按另一种方式或目标转正，不能重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
+  }
+  const batch = transferBatch(caseId, row.id, expectedDirectory);
+  const stored = parseJson<Array<ConversionArtifact & { sha256?: string }>>(row.converted_artifacts_json, []);
+  const artifacts = mapConversionArtifacts(stored);
+  if (!Array.isArray(stored) || artifacts.length !== stored.length ||
+      artifacts.filter(item => item.kind === 'original').length !== 1 ||
+      new Set(artifacts.map(item => item.caseRelPath)).size !== artifacts.length) {
+    throw new ContractReviewError('历史随案清单不完整，请核对原转正记录', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
+  }
+  const reviews = getDb().prepare('SELECT * FROM contract_reviews WHERE temp_project_id = ?').all(row.id) as ReviewRow[];
+  if (!reviews.some(review => review.status === 'succeeded') || reviews.some(review => review.case_id !== caseId)) {
+    throw new ContractReviewError('审查登记与原转正案件不一致，请人工核对', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
+  }
+  // Old manifests have no per-file digest. Reconstruct their portable copy
+  // from the retained originals only when the original evidence is available.
+  const legacy = stored.some(item => item.sha256 === undefined) ? prepareTransferFiles(row, reviews) : [];
+  batch.verifyFiles(artifacts.map((artifact, index) => ({
+    artifact, digest: stored[index].sha256 ?? legacy.find(file => file.artifact.kind === artifact.kind &&
+      file.artifact.caseRelPath === artifact.caseRelPath)?.digest ?? ''
+  })));
+  return { tempProject: mapTempProjectRow(row), caseId, caseName: row.converted_case_name,
+    mode, alreadyConverted: true, artifacts };
 }
 
 function mapConversionArtifacts(raw: unknown): ContractReviewConversionResponse['artifacts'] {
@@ -1220,30 +1350,9 @@ export async function convertTempProject(
     ? request.caseId?.trim()
     : checkedProjectName(request.caseName ?? row.name, 'retainer');
   if (!requestedTarget) throw new ContractReviewError('关联已有案件时必须选择案件', 400, 'TEMP_PROJECT_CASE_REQUIRED');
-  const storedArtifacts = mapConversionArtifacts(parseJson<unknown[]>(row.converted_artifacts_json, []));
+  const expected = mode === 'link_case' ? request.expectedDirectory : undefined;
   const db = getDb();
-
-  if (row.status === 'converted') {
-    const storedMode = row.conversion_mode === 'link_case' || row.conversion_mode === 'new_retainer' ? row.conversion_mode : null;
-    if (storedMode && storedMode !== mode) {
-      throw new ContractReviewError('该临时项目已按另一种方式转正，不能再次转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
-    }
-    if (mode === 'link_case' && requestedTarget !== row.converted_case_id) {
-      throw new ContractReviewError('该临时项目已关联其他案件，不能重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
-    }
-    if (mode === 'new_retainer' && requestedTarget !== row.converted_case_name) {
-      throw new ContractReviewError('该临时项目已归入其他常法容器，不能按另一个名称重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
-    }
-    if (!row.converted_case_id) throw new ContractReviewError('临时项目已标记转正但缺少关联案件', 500);
-    return {
-      tempProject: mapTempProjectRow(row),
-      caseId: row.converted_case_id,
-      caseName: row.converted_case_name,
-      mode: storedMode || mode,
-      alreadyConverted: true,
-      artifacts: storedArtifacts
-    };
-  }
+  if (row.status === 'converted') return completedTransfer(row, mode, requestedTarget, expected);
 
   const reviews = db.prepare('SELECT * FROM contract_reviews WHERE temp_project_id = ? ORDER BY created_at ASC').all(tempProjectId) as ReviewRow[];
   if (!reviews.some((review) => review.status === 'succeeded')) {
@@ -1278,26 +1387,52 @@ export async function convertTempProject(
   if (target.profile.excluded) {
     throw new ContractReviewError('所选案件已从工作台排除，不能作为合同审查转正目标；请先恢复案件或选择其他正式案件', 409, 'TEMP_PROJECT_CASE_EXCLUDED');
   }
-  const { caseId: targetCaseId, caseName: targetCaseName } = target.profile;
+  if (!fs.statSync(target.rootPath, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new ContractReviewError('目标案件根目录不可用，请恢复目录或挂载后重试', 409, 'TEMP_PROJECT_CASE_OFFLINE');
+  }
+  const targetCaseId = mode === 'link_case' ? requestedTarget : target.profile.caseId;
+  const targetCaseName = target.profile.caseName;
+  const batch = transferBatch(targetCaseId, row.id, expected);
+  const artifacts = files.map(file => file.artifact);
+  const manifest = files.map(file => ({ ...file.artifact, sha256: file.digest }));
   try {
-    publishTransferFiles(target.rootPath, files);
-    const artifacts = files.map(file => file.artifact);
-
     const convertedAt = nowIso();
     db.exec('BEGIN IMMEDIATE');
     try {
+      // Serialize competing targets before creating the first directory or file.
+      const current = db.prepare('SELECT status FROM temp_projects WHERE id = ?').get(row.id);
+      if (current?.status !== 'active') {
+        throw new ContractReviewError('临时项目状态已变化，不能重复转正', 409, 'TEMP_PROJECT_STATE_CHANGED');
+      }
+      const count = db.prepare('SELECT COUNT(*) AS n FROM contract_reviews WHERE temp_project_id = ?').get(row.id);
+      if (count?.n !== reviews.length) {
+        throw new ContractReviewError('审查记录已变化，请刷新后核对随案清单', 409, 'CONTRACT_CONVERT_CONFLICT');
+      }
+      batch.publish(files);
       const changed = db.prepare(
         `UPDATE temp_projects SET status = 'converted', converted_case_id = ?, converted_case_name = ?,
            conversion_mode = ?, converted_artifacts_json = ?, converted_at = ?, updated_at = ?
          WHERE id = ? AND status = 'active'`
-      ).run(targetCaseId, targetCaseName, mode, JSON.stringify(artifacts), convertedAt, convertedAt, tempProjectId);
+      ).run(targetCaseId, targetCaseName, mode, JSON.stringify(manifest), convertedAt, convertedAt, tempProjectId);
       if (Number(changed.changes) !== 1) {
         throw new ContractReviewError('临时项目状态已变化，不能重复转正', 409, 'TEMP_PROJECT_STATE_CHANGED');
       }
-      db.prepare('UPDATE contract_reviews SET case_id = ?, updated_at = ? WHERE temp_project_id = ?').run(targetCaseId, convertedAt, tempProjectId);
+      const linked = db.prepare('UPDATE contract_reviews SET case_id = ?, updated_at = ? WHERE temp_project_id = ?').run(targetCaseId, convertedAt, tempProjectId);
+      if (Number(linked.changes) !== reviews.length) {
+        throw new ContractReviewError('审查记录未完整关联，请核对临时项目', 409, 'CONTRACT_CONVERT_CONFLICT');
+      }
+      batch.verifyFiles(files);
       db.exec('COMMIT');
     } catch (error) {
-      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+      // Keep the write lock while undoing our own additions. Never follow a
+      // replaced target or remove pre-existing files, even with equal bytes.
+      const restored = db.isTransaction && batch.rollback();
+      if (db.isTransaction) db.exec('ROLLBACK');
+      if (!restored) {
+        const detail = error instanceof ContractReviewError ? error.message : '随案发布或登记中断';
+        throw new ContractReviewError(`${detail}。无法确认本批新增内容可安全撤回，已保留待核对，请检查原目录和转正登记。`,
+          error instanceof ContractReviewError ? error.statusCode : 500, 'CONTRACT_TRANSFER_VERIFY_REQUIRED');
+      }
       throw error;
     }
 
@@ -1313,24 +1448,16 @@ export async function convertTempProject(
     };
   } catch (error) {
     if (isTempProjectStateChangedError(error)) {
-      const latest = getTempProject(tempProjectId);
-      if (latest?.status === 'converted' && latest.convertedCaseId) {
-        const latestTarget = mode === 'link_case' ? latest.convertedCaseId : latest.convertedCaseName;
-        if (latest.conversionMode !== mode || latestTarget !== requestedTarget) {
-          throw new ContractReviewError('该临时项目已按另一种方式或目标转正，不能重复转正', 409, 'TEMP_PROJECT_ALREADY_CONVERTED');
-        }
-        return {
-          tempProject: latest,
-          caseId: latest.convertedCaseId,
-          caseName: latest.convertedCaseName || targetCaseName,
-          mode: latest.conversionMode || mode,
-          alreadyConverted: true,
-          artifacts: latest.convertedArtifacts || []
-        };
+      const latest = db.prepare(
+        `SELECT tp.*, (SELECT COUNT(*) FROM contract_reviews cr WHERE cr.temp_project_id = tp.id) AS review_count
+         FROM temp_projects tp WHERE tp.id = ?`
+      ).get(tempProjectId) as TempProjectRow | undefined;
+      if (latest?.status === 'converted') {
+        return completedTransfer(latest, mode, requestedTarget, batch.directoryToken);
       }
       throw new ContractReviewError('临时项目状态已变化，请刷新后重试', 409, 'TEMP_PROJECT_STATE_CHANGED');
     }
-    if (error instanceof ContractReviewError && error.statusCode < 500) throw error;
+    if (error instanceof ContractReviewError && (error.statusCode < 500 || error.code === 'CONTRACT_TRANSFER_VERIFY_REQUIRED')) throw error;
     const detail = error instanceof Error ? error.message : String(error);
     const retryHint = mode === 'new_retainer'
       ? '已创建常年顾问容器但转正尚未完成；请用相同的 new_retainer 模式与容器名称重试，将复用原容器而不会重复建案。'

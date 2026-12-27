@@ -14,9 +14,9 @@ process.env.KINGLEX_DATA_ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpd
 
 const { createApp } = await import('../index.js');
 const { createNewCase, closeAllCaseWatchers, updateCaseProfile } = await import('../caseManager.js');
-const { closeDb, getCaseRow, getDb, listCases } = await import('../db.js');
+const { closeDb, getCaseRow, getDb, listCases, updateCaseRootPath } = await import('../db.js');
 const { listAppliedMigrations } = await import('../dbMigrations.js');
-const { ContractReviewError, failInterruptedContractReviews, submitContractReview } = await import('../modules/contractReview/contractReviewService.js');
+const { ContractReviewError, convertTempProject, failInterruptedContractReviews, submitContractReview } = await import('../modules/contractReview/contractReviewService.js');
 const { runtimeConfig } = await import('../config.js');
 
 const app = await createApp();
@@ -320,6 +320,96 @@ test('D-D4 转正：缺 confirm 拒绝；关联已有案件不新建案件并随
     payload: JSON.stringify({ mode: 'link_case', caseId: otherCase.profile.caseId, confirm: true })
   });
   assert.equal(conflict.statusCode, 409);
+});
+
+test('M4-37 换案与旧选案快照拒绝，重选只投正确案卷，既有清单须核对实件', async () => {
+  const a = makeCase('转正换址甲'), b = makeCase('转正换址乙');
+  const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为合成市。']);
+  const upload = await uploadReview(contract, { role: '甲方' });
+  assert.equal(upload.statusCode, 201, upload.body);
+  const record = upload.json().review;
+  const caseId = a.profile.caseId;
+  const choose = async () => (await app.inject({ method: 'GET', url: '/api/cases/' + caseId + '/directory' })).json().directoryToken;
+  const convert = (expectedDirectory?: string) => app.inject({
+    method: 'POST', url: `/api/temp-projects/${record.tempProjectId}/convert`,
+    headers: UI_HEADERS, payload: { mode: 'link_case', caseId, expectedDirectory, confirm: true }
+  });
+  const token = await choose();
+  assert.ok(token);
+  const moved = a.rootPath + '-搬迁';
+  fs.renameSync(a.rootPath, moved);
+  fs.renameSync(b.rootPath, a.rootPath);
+  const wrong = fs.readdirSync(a.rootPath, { recursive: true });
+  assert.equal((await convert()).statusCode, 409);
+  assert.equal((await convert(token)).statusCode, 409);
+  updateCaseRootPath(caseId, moved);
+  updateCaseRootPath(b.profile.caseId, a.rootPath);
+  assert.equal((await convert(token)).statusCode, 409);
+  assert.equal(getDb().prepare('SELECT case_id FROM contract_reviews WHERE id=?').get(record.id)?.case_id, null);
+  const fresh = await choose();
+  const both = await Promise.all([convert(fresh), convert(fresh)]);
+  for (const result of both) assert.equal(result.statusCode, 200, result.body);
+  assert.deepEqual(both.map(r => r.json().alreadyConverted).sort(), [false, true]);
+  const { artifacts } = both[0].json();
+  assert.equal(artifacts.length, 4);
+  for (const item of artifacts) assert.ok(fs.existsSync(path.join(moved, item.caseRelPath)));
+  assert.deepEqual(fs.readdirSync(a.rootPath, { recursive: true }), wrong);
+  const file = path.join(moved, artifacts[1].caseRelPath);
+  fs.renameSync(file, file + '.moved');
+  assert.equal((await convert(fresh)).statusCode, 409);
+  // Legacy, digest-less manifest: an absent target is not a complete delivery either.
+  getDb().prepare('UPDATE temp_projects SET converted_artifacts_json=? WHERE id=?').run(JSON.stringify(artifacts), record.tempProjectId);
+  assert.equal((await convert()).statusCode, 409);
+  fs.renameSync(file + '.moved', file);
+  assert.equal((await convert()).json().alreadyConverted, true);
+  assert.equal(getDb().prepare('SELECT case_id FROM contract_reviews WHERE id=?').get(record.id)?.case_id, caseId);
+});
+
+test('M4-37 竞争后不盲返成功，登记失败只撤回本批未变新增件', async () => {
+  const db = getDb();
+  const target = makeCase('转正登记');
+  const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为合成市。']);
+  const upload = await uploadReview(contract, { role: '甲方' });
+  assert.equal(upload.statusCode, 201, upload.body);
+  const { tempProjectId, id } = upload.json().review;
+  const dir = path.join(target.rootPath, '05_办案工作底稿', '04_合同审查', tempProjectId);
+  fs.mkdirSync(dir, { recursive: true });
+  const existing = path.join(dir, '原件_contract.docx');
+  fs.writeFileSync(existing, contract);
+  const ino = fs.statSync(existing).ino;
+  const payload = { mode: 'link_case', caseId: target.profile.caseId, confirm: true } as const;
+  const convert = () => app.inject({ method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`, headers: UI_HEADERS, payload });
+  db.exec("CREATE TEMP TRIGGER refuse_link BEFORE UPDATE OF case_id ON contract_reviews BEGIN SELECT RAISE(ABORT, '模拟登记失败'); END");
+  try {
+    const failed = await convert();
+    assert.equal(failed.statusCode, 500, failed.body);
+  } finally {
+    db.exec('DROP TRIGGER refuse_link');
+  }
+  assert.deepEqual(fs.readdirSync(dir), [path.basename(existing)]);
+  assert.equal(fs.statSync(existing).ino, ino);
+  assert.deepEqual(fs.readFileSync(existing), contract);
+  assert.equal(db.prepare('SELECT case_id FROM contract_reviews WHERE id=?').get(id)?.case_id, null);
+  const exec = db.exec;
+  let winner: ReturnType<typeof convertTempProject> | undefined;
+  db.exec = (sql: string) => {
+    if (sql === 'BEGIN IMMEDIATE') {
+      // A second conversion commits between the first read and acquisition of the write lock.
+      db.exec = exec;
+      winner = convertTempProject(tempProjectId, payload);
+      fs.renameSync(existing, existing + '.missing');
+    }
+    return exec.call(db, sql);
+  };
+  try {
+    const result = await convert();
+    assert.equal(result.statusCode, 409, result.body);
+    assert.equal(result.json().code, 'CONTRACT_TRANSFER_INCOMPLETE');
+    assert.equal((await winner)?.alreadyConverted, false);
+    assert.equal(fs.existsSync(existing), false);
+  } finally {
+    db.exec = exec;
+  }
 });
 
 test('M4 转正预检全批版本和同名目标，离线不建根，随案底稿只保留相对位置', async () => {
