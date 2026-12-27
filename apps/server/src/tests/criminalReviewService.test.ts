@@ -663,6 +663,71 @@ test('服务重启遗留 running 标 interrupted，续阅沿用原冻结批次',
   assert.equal(completed.artifacts.length, 4);
 });
 
+test('M6-48 直接另启和先查状态均同步旧中断批次的两过程页，保留手改与检查点', async () => {
+  const { saveCriminalReviewRun, writeCriminalReviewProcessFiles } = await import('../criminalReviewExporter.js');
+  for (const how of ['direct', 'status', 'edited']) {
+    const { rootPath, profile: { caseId } } = virtualCase('中断恢复' + how);
+    const source = '卷宗/材料.pdf';
+    writePdf(rootPath, source);
+    const service = () => new CriminalReviewService({ parseNativePdf: nativeParser(), model: immediateModel() });
+    const seed = service();
+    const request = { sourceRelativePaths: [source] };
+    await seed.start(caseId, request);
+    const prior = await waitForRun(seed, caseId, r => r.status === 'completed');
+    const read = (rel: string) => fs.readFileSync(path.join(rootPath, rel), 'utf8');
+    const frozen = [prior.outputDir + '/source-sha.json', prior.outputDir + '/scope.json', ...prior.artifacts.map(a => a.relPath)];
+    const immutable = frozen.map(read);
+    // 模拟已登记批次在下次汇总前进程退出，磁盘仍是 running。
+    prior.status = 'running';
+    prior.progress.action = '正在汇总';
+    writeCriminalReviewProcessFiles(rootPath, prior);
+    saveCriminalReviewRun(rootPath, prior);
+    const original = prior.generatedFilePaths.progress;
+    if (how === 'edited') fs.appendFileSync(path.join(rootPath, original), '人工补记');
+    const saved = read(original);
+    const next = service();
+    if (how === 'direct') {
+      // 让第二份过程页登记失败，先登记的第一页、指针和旧状态也必须回到启动前。
+      const snapshot = () => ({
+        disk: allFiles(rootPath).sort().map(p => [p, sha256(fs.readFileSync(p))]),
+        docs: listDocuments(caseId).map(doc => [doc, getDocumentPages(doc.id)])
+      });
+      const before = snapshot();
+      getDb().exec(`CREATE TEMP TRIGGER fail_review_progress BEFORE INSERT ON documents
+        WHEN NEW.file_name = '_阅卷进度.md' BEGIN SELECT RAISE(ABORT, '模拟旧页登记失败'); END`);
+      try { await assert.rejects(next.start(caseId, request), /模拟旧页登记失败/); }
+      finally { getDb().exec('DROP TRIGGER fail_review_progress'); }
+      assert.deepEqual(snapshot(), before);
+      assert.equal(next.hasActiveOperation(caseId), false);
+    }
+    if (how === 'status') assert.equal(next.status(caseId).run?.status, 'interrupted');
+    await next.start(caseId, request);
+    const active = await waitForRun(next, caseId, r => r.status === 'completed');
+    assert.notEqual(active.runId, prior.runId);
+    assert.equal(service().status(caseId).run?.runId, active.runId);
+    const old = JSON.parse(read(prior.outputDir + '/_run.json')) as CriminalReviewRunRecord;
+    assert.equal(old.status, 'interrupted');
+    assert.deepEqual(old.checkpoints, prior.checkpoints);
+    assert.deepEqual(frozen.map(read), immutable);
+    for (const key of ['progress', 'inventory']) {
+      const rel = old.generatedFilePaths[key];
+      const page = read(rel);
+      assert.match(page, /状态：interrupted/);
+      assert.doesNotMatch(page, /状态：running|正在汇总/);
+      assert.equal(sha256(page), old.generatedSha256[rel]);
+      if (how === 'edited' && key === 'progress') {
+        assert.notEqual(rel, original);
+        assert.equal(read(original), saved);
+        assert.match(rel, /系统更新/);
+      } else {
+        const doc = listDocuments(caseId).find(d => d.relPath === rel)!;
+        assert.equal(doc.sha256, sha256(page));
+        assert.match(getDocumentPages(doc.id).map(p => p.text).join(''), /状态：interrupted/);
+      }
+    }
+  }
+});
+
 test('M6-48 汇总等待、异常和取消均核对冻结件，旧稿不发布，其他检查点可续用', async () => {
   for (const mode of ['success', 'throw', 'cancel', 'missing', 'ocr']) {
     const { rootPath, profile: { caseId } } = virtualCase('合成汇总' + mode);

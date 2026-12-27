@@ -239,7 +239,36 @@ function prepareReviewDirectory(root: string, rel: string, created: Map<string, 
   });
 }
 
-export function initializeCriminalReviewRun(rootPath: string, run: CriminalReviewRunRecord): void {
+type RefreshProcessPages = (run: CriminalReviewRunRecord) => void;
+
+/** 状态查询与直接另启共用中断记录。新批接管指针失败或旧登记失败，都撤回本次过程页更新。 */
+export function recoverInterruptedReview(
+  root: string, previous: CriminalReviewRunRecord, refresh?: RefreshProcessPages, next?: CriminalReviewRunRecord
+): void {
+  const journal: PublishedWrite[] = [];
+  previous.status = 'interrupted';
+  previous.error = next ? '启动新批次前发现遗留运行，已按中断处理；请核对原批次检查点与成果'
+    : '服务重启后发现的遗留运行已标记中断；已完成检查点保留，可从同一冻结快照续阅';
+  previous.updatedAt = new Date().toISOString();
+  previous.progress = {
+    completed: previous.files.filter(f => f.included && f.state === 'completed').length,
+    total: previous.files.filter(f => f.included).length,
+    action: next ? '遗留运行已中断，已另启新批次' : '遗留运行已中断，可续阅',
+    updatedAt: previous.updatedAt
+  };
+  try {
+    writeCriminalReviewProcessFiles(root, previous, journal);
+    atomicWriteReviewFile(root, runStateRel(previous), JSON.stringify(previous, null, 2) + '\n', journal);
+    if (next) saveCriminalReviewRun(root, next, journal);
+    refresh?.(previous);
+  } catch (error) {
+    const retained = undoPublishedWrites(root, journal);
+    if (retained.length) throw new Error(`${error instanceof Error ? error.message : error}；旧批次有变动，请核对：${retained.join('、')}`, { cause: error });
+    throw error;
+  }
+}
+
+export function initializeCriminalReviewRun(rootPath: string, run: CriminalReviewRunRecord, refresh?: RefreshProcessPages): void {
   assertOutputDir(run.outputDir);
   const scopeRel = `${run.outputDir}/scope.json`;
   const shaRel = `${run.outputDir}/source-sha.json`;
@@ -263,13 +292,8 @@ export function initializeCriminalReviewRun(rootPath: string, run: CriminalRevie
       ocrPath: file.ocrPath,
       ocrSha256: file.ocrSha256
     })), null, 2)}\n`, journal, null);
-    if (previous?.status === 'running') {
-      previous.status = 'interrupted';
-      previous.error = '启动新批次前发现遗留运行，已按中断处理；请从原批次续阅或核对成果';
-      previous.updatedAt = new Date().toISOString();
-      atomicWriteReviewFile(rootPath, runStateRel(previous), JSON.stringify(previous, null, 2) + '\n', journal);
-    }
-    saveCriminalReviewRun(rootPath, run, journal);
+    if (previous?.status === 'running') recoverInterruptedReview(rootPath, previous, refresh, run);
+    else saveCriminalReviewRun(rootPath, run, journal);
   } catch (error) {
     const retained = undoPublishedWrites(rootPath, journal);
     // 仅撤销这次建的、仍是同一实体的空目录，绝不遍历删除内容。
