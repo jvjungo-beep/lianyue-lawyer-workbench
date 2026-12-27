@@ -150,7 +150,9 @@ class ProcessingSources(unittest.TestCase):
     def test_dated_clock_sort_is_stable_by_day_and_does_not_parse_periods(self):
         times = ["2026年5月4日 09:00", "翌日", "2025年4月3日9时15分",
                  "2025-04-03 08:00", "2024年6月1日 09:00至11:00", "2024年6月1日 24:00",
-                 "2024-06-01 09:60", "2025年4月3日8时", "2024-03-01T10:30"]
+                 "2024-06-01 09:60", "2025年4月3日8时", "2024-03-01T10:30",
+                 "2023年5月1日下午3点30分", "2023-05-01上午09:30", "2022年3月2日 上午 9 时 30 分",
+                 "2021年3月2日上午9点至11点", "2020年4月2日至2021年5月1日"]
         self.provider.add("A", [t + " 记载" for t in times])
         generate = self.gateway.generate
 
@@ -163,12 +165,14 @@ class ProcessingSources(unittest.TestCase):
         with patch.object(self.gateway, "generate", with_times):
             self.assertEqual(self.sync()["job"]["state"], "completed")
         tables, markdown = self.tables_and_markdown()
-        expected = [times[i] for i in (8, 1, 2, 3, 4, 5, 6, 7, 0)]
+        expected = [times[i] for i in (11, 1, 9, 10, 4, 5, 6, 8, 2, 3, 7, 0, 12, 13)]
         self.assertEqual([e["time"] for e in tables["events"]], expected)
-        self.assertEqual([row.split("|")[1].strip() for row in markdown.splitlines()
-                          if row.startswith(("| 20", "| 翌"))], expected)
         self.service.review_revision(tables["revision_id"], "合成复核", True)
-        self.assertEqual(self.service.get_export(CASE)["markdown"], markdown)
+        downloaded = self.service.get_export(CASE)["markdown"]
+        self.assertEqual(downloaded, markdown)
+        chronology = downloaded.split("## 案情大事记", 1)[1]
+        self.assertEqual([row.split("|")[1].strip() for row in chronology.splitlines()
+                          if row.startswith(("| 20", "| 翌"))], expected)
 
     def test_sort_leaves_relative_partial_invalid_and_deadline_text_in_place(self):
         times = ["2026-10-02", "次日", "2026年3月", "2026年2月30日", "2026年1月1日前", "2025 年 8 月 3 日"]

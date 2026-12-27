@@ -385,25 +385,31 @@ def _namespace_fragment(fragment, prefix):
     return result
 
 
+_DAY_PERIOD = r"(?:凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚|夜间)"
+_SINGLE_CLOCK = re.compile(
+    rf"(?:(?<=日)\s*|\s+|T|(?={_DAY_PERIOD}))(?:{_DAY_PERIOD}\s*)?"
+    r"(?:[01]?\d|2[0-3])(?:\s*[:：]\s*[0-5]\d|\s*[时点](?:\s*[0-5]?\d\s*分)?)$"
+)
+
+
+def _event_day(value):
+    # 仅去掉一个明确时刻。日期或时刻区间、相对时间、无效日期均不选取其中一天。
+    value = _SINGLE_CLOCK.sub("", value.strip())
+    match = re.fullmatch(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", value)
+    if match:
+        return _calendar_day(*match.groups())
+    match = _NUMERIC_DAY.fullmatch(value)
+    if match:
+        return _calendar_day(match[1], match[3], match[4])
+    return None
+
+
 def _sort_dated_events(events):
     """只在有完整日历日期的原位置间稳定排序，保留其余时间描述和位置。"""
     indices, dated = [], []
-    clock = r"(?:[01]?[0-9]|2[0-3])(?:\s*[:：]\s*[0-5][0-9]|\s*时(?:\s*[0-5]?[0-9]\s*分)?)"
     for index, event in enumerate(events):
-        value = event["time"].strip()
-        # 单个明确时分仅用于辨认日期，不作为同日排序依据。
-        value = re.sub(r"(?:(?<=日)\s*|\s+|T)" + clock + r"$", "", value)
-        match = re.fullmatch(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", value)
-        if match:
-            year, month, day = match.groups()
-        else:
-            match = re.fullmatch(r"(\d{4})\s*([-./])\s*(\d{1,2})\s*\2\s*(\d{1,2})", value)
-            if not match:
-                continue
-            year, _, month, day = match.groups()
-        try:
-            when = date(int(year), int(month), int(day))
-        except ValueError:
+        when = _event_day(event["time"])
+        if when is None:
             continue
         indices.append(index)
         dated.append((when, event))
