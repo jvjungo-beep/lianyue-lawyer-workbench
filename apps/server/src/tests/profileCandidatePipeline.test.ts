@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PDFDocument } from 'pdf-lib';
 import type { CaseProfileExtraction } from '../caseProfileExtractor.js';
 import { removeTempDir } from './helpers/winCompat.js';
 
@@ -13,10 +14,12 @@ process.env.CASE_STORAGE_ROOT = root;
 const { createNewCase, closeAllCaseWatchers, updateCaseProfile } = await import('../caseManager.js');
 const { closeDb, getCaseRow, getDb, updateSinglePageText } = await import('../db.js');
 const { registerCaseFile } = await import('../wordEditor.js');
+const { runCaseIncrementalOcr } = await import('../caseOcrService.js');
 const { extractCaseProfileFromMaterials } = await import('../caseProfileExtractor.js');
 const {
   acceptProfileCandidate,
   listProfileCandidates,
+  listProfileCandidateViews,
   rejectProfileCandidate,
   reopenProfileCandidate,
   writeProfileFieldManualEdits
@@ -256,6 +259,49 @@ test('换件、重新登记或校对正文会使本轮旧取材失效，含无�
     assert.deepEqual(report.candidates, []);
     assert.equal(getCaseRow(caseId)?.profile.court, '');
     assert.equal(getCaseRow(caseId)?.profile.caseNumber, '');
+  }
+});
+
+test('概况核对自动稿对应的源 PDF，换件后不直写或采纳，独立人工稿仍可读', async () => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const old = await pdf.save();
+  pdf.addPage();
+  const next = await pdf.save();
+  for (const when of ['before', 'registered', 'during', 'accept', 'manual']) {
+    const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成自动稿' + when });
+    const source = '卷/受理通知书.pdf';
+    const original = path.join(rootPath, source);
+    fs.mkdirSync(path.dirname(original), { recursive: true });
+    fs.writeFileSync(original, old);
+    const court = '合成甲区人民法院';
+    const ocr = await runCaseIncrementalOcr(caseId, { folderRelPath: '卷', selectedPaths: [source] }, {
+      parsePdf: async () => ({ markdown: '受理通知书。' + court, pageCount: 1 })
+    });
+    const md = ocr.summary.entries[0].outputRelPath;
+    if (when === 'registered' || when === 'accept') await registerCaseFile(caseId, md, { previewOnly: true });
+    if (when === 'manual') fs.appendFileSync(path.join(rootPath, md), '\n人工核对版');
+    if (when !== 'during' && when !== 'accept') fs.writeFileSync(original, next);
+    let calls = 0;
+    const report = await extractCaseProfileFromMaterials(caseId, async ({ materials }) => {
+      if (!materials.includes(court)) return {};
+      calls++;
+      if (when === 'during') fs.writeFileSync(original, next);
+      return extraction({ court, confidence: when === 'accept' ? 0.3 : 0.95, evidence: [{ field: 'court', quote: court }] });
+    });
+    assert.equal(calls, ['before', 'registered'].includes(when) ? 0 : 1, when);
+    assert.equal(report.profile.court, when === 'manual' ? court : '', when);
+    assert.equal(report.candidates.length, when === 'accept' ? 1 : 0, when);
+    if (when === 'accept') {
+      const candidate = report.candidates[0];
+      assert.equal(candidate.quoteVerified, true);
+      fs.writeFileSync(original, next);
+      assert.equal(listProfileCandidateViews(caseId)[0].quoteVerified, false);
+      assert.equal(acceptProfileCandidate(caseId, candidate.id).ok, false);
+      assert.equal(getCaseRow(caseId)?.profile.court, '');
+      fs.writeFileSync(original, old);
+      assert.equal(acceptProfileCandidate(caseId, candidate.id).ok, true);
+    }
   }
 });
 

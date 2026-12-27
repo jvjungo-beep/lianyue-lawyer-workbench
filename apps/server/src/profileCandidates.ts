@@ -382,7 +382,7 @@ function candidateSourceIssue(candidate: StoredProfileCandidate, cache?: SourceC
   const cacheKey = !legacyDisk && doc && doc.sizeBytes > MAX_PROFILE_DISK_BYTES ? `${doc.id}\0${key}` : key;
   const disk = legacyDisk ? 'text' : cache?.diskPaths?.get(cacheKey);
   const version = cache?.files.has(cacheKey) ? cache.files.get(cacheKey)
-    : profileSourceVersion(row.rootPath, relPath, disk ? undefined : doc, cache ? basis : undefined, disk === 'text');
+    : profileSourceVersion(caseId, row.rootPath, relPath, disk ? undefined : doc, cache ? basis : undefined, disk === 'text');
   cache?.files.set(cacheKey, version);
   if (!version || (doc && (sourcePath(doc.relPath) !== key || doc.sha256 !== version.sha))) return changed;
   const registeredPage = doc && pageNumber > 0 && sourceKind !== 'disk_preview'
@@ -390,7 +390,11 @@ function candidateSourceIssue(candidate: StoredProfileCandidate, cache?: SourceC
       .get(caseId, docId, pageNumber)?.text : undefined;
   const text = legacyDisk ? version.pages?.[pageNumber - 1]?.text
     : typeof registeredPage === 'string' ? registeredPage : undefined;
-  if (basis && (version.sha !== basis.sha || candidateBasis(version, text, field, row.profile.ourPosition).context !== basis.context)) {
+  // 旧候选上下文只含登记页和诉讼地位，仍先通过上面的源 PDF 校验。
+  const matchesContext = (snapshot: ProfileSourceSnapshot) =>
+    candidateBasis(snapshot, text, field, row.profile.ourPosition).context === basis?.context;
+  const contextChanged = basis && !matchesContext(version) && !(version.ocr && matchesContext({ ...version, ocr: undefined }));
+  if (basis && (version.sha !== basis.sha || contextChanged)) {
     return PARTY_FIELDS.has(field) ? '材料或我方诉讼地位已变更，请核对后重新提取当事人' : changed;
   }
   if (legacyDisk || (doc && sourceKind !== 'disk_preview' && pageNumber > 0)) {

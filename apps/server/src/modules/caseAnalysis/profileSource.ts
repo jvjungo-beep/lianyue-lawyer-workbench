@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
-import type { CaseDocument, DocumentPage, PartyPosition, ProfileExtractionField } from '@litigation/shared';
+import type { CaseDocument, CaseOcrFileEntry, DocumentPage, PartyPosition, ProfileExtractionField } from '@litigation/shared';
 import { inspectSafeCasePath, readSafeCaseFile } from '../../caseFiles.js';
+import { convertedSourceSha, OCR_MANIFEST_REL, OCR_OUTPUT_DIR } from '../../caseOcrService.js';
+import { isIgnoredSyncNoiseFile } from '../../nutstoreGuard.js';
 import { splitPlainTextByLines } from '../../docParser.js';
 
 export const MAX_PROFILE_DISK_BYTES = 20 * 1024 * 1024;
-export interface ProfileSourceVersion { sha: string; stamp: string }
+interface OcrOrigin { path: string; sha: string; stamp: string }
+export interface ProfileSourceVersion { sha: string; stamp: string; ocr?: OcrOrigin }
 export interface ProfileSourceSnapshot extends ProfileSourceVersion { pages?: DocumentPage[] }
 export interface CandidateBasis extends ProfileSourceVersion { context: string }
 
@@ -13,23 +16,52 @@ export function fileStamp(stat: Stats): string {
   return createHash('sha256').update([stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':')).digest('hex');
 }
 
-/** 文件状态未变时可沿用上次摘要。同步只改了文件时间时，以复读后的字节为准。 */
+/** 只认本案清单指向、输出字节未改且有来源头的机器稿。概况核对不扫描案卷或回写 OCR 台账。 */
+function profileOcrOrigin(
+  caseId: string, rootPath: string, source: string, output: Buffer, sha: string, previous?: OcrOrigin
+): OcrOrigin | undefined {
+  if (!inspectSafeCasePath(rootPath, OCR_MANIFEST_REL, 'file', 'allow')) return;
+  const manifest = JSON.parse(readSafeCaseFile(rootPath, OCR_MANIFEST_REL).buffer.toString('utf8')) as {
+    caseId: string; entries: Array<CaseOcrFileEntry & { outputSha256?: string }>;
+  };
+  if (manifest?.caseId !== caseId || !Array.isArray(manifest.entries)) return;
+  const entry = manifest.entries.find(item =>
+    typeof item?.outputRelPath === 'string' && item.outputRelPath.normalize('NFC') === source.normalize('NFC') &&
+    item.outputSha256 === sha);
+  if (!entry) return;
+  const path = entry.sourceRelPath;
+  const expected = convertedSourceSha(output, path);
+  if (!expected || entry.status !== 'done' || entry.removedFromSource || entry.sha256 !== expected ||
+      !/\.pdf$/i.test(path) || path.split('/').some(isIgnoredSyncNoiseFile)) {
+    throw new Error('OCR 文本与源件记录不一致');
+  }
+  const stamp = fileStamp(inspectSafeCasePath(rootPath, path, 'file')!.stat);
+  if (previous?.path !== path || previous.sha !== expected || previous.stamp !== stamp) {
+    if (readSafeCaseFile(rootPath, path).sourceSha !== expected) throw new Error('OCR 源件已变更');
+  }
+  return { path, sha: expected, stamp };
+}
+
+/** 文件状态未变时可沿用上次摘要。OCR 文本还须核对生成时的 PDF。 */
 export function profileSourceVersion(
-  rootPath: string, source: string, doc?: CaseDocument, previous?: ProfileSourceVersion, readText = false
+  caseId: string, rootPath: string, source: string, doc?: CaseDocument, previous?: ProfileSourceVersion, readText = false
 ): ProfileSourceSnapshot | undefined {
   try {
     if (doc && doc.relPath.replace(/\\/g, '/').normalize('NFC') !== source.normalize('NFC')) return;
     const stat = inspectSafeCasePath(rootPath, source, 'file')!.stat;
     if (doc ? stat.size !== doc.sizeBytes : stat.size > MAX_PROFILE_DISK_BYTES) return;
     const stamp = fileStamp(stat);
-    if (!readText && previous?.stamp === stamp) {
+    const checkOcr = source.startsWith(`${OCR_OUTPUT_DIR}/`) && /\.md$/i.test(source);
+    if (!checkOcr && !readText && previous?.stamp === stamp) {
       return doc && previous.sha !== doc.sha256 ? undefined : { sha: previous.sha, stamp };
     }
     const snapshot = readSafeCaseFile(rootPath, source);
     const sha = snapshot.sourceSha;
     if (doc && sha !== doc.sha256) return;
-    if (readText) return { sha, stamp, pages: splitPlainTextByLines(snapshot.buffer.toString('utf-8')) };
-    return { sha, stamp };
+    const ocr = checkOcr ? profileOcrOrigin(caseId, rootPath, source, snapshot.buffer, sha, previous?.ocr) : undefined;
+    if (previous?.ocr && !ocr) return;
+    if (readText) return { sha, stamp, ocr, pages: splitPlainTextByLines(snapshot.buffer.toString('utf-8')) };
+    return { sha, stamp, ocr };
   } catch {
     return;
   }
@@ -45,6 +77,8 @@ export function partyGrouping(field: ProfileExtractionField, position: PartyPosi
 export function candidateBasis(
   version: ProfileSourceVersion, pageText: string | undefined, field: ProfileExtractionField, position: PartyPosition
 ): CandidateBasis {
-  const context = createHash('sha256').update(JSON.stringify([pageText, partyGrouping(field, position)])).digest('hex');
+  const inputs = [pageText, partyGrouping(field, position)];
+  if (version.ocr) inputs.push(version.ocr.path.normalize('NFC'), version.ocr.sha);
+  const context = createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
   return { ...version, context };
 }

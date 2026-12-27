@@ -401,7 +401,7 @@ function buildStatusSummary(
 }
 
 /** The MD header records the source actually converted, even after later scans. */
-function convertedSourceSha(buffer: Buffer, sourceRelPath: string): string | undefined {
+export function convertedSourceSha(buffer: Buffer, sourceRelPath: string): string | undefined {
   const end = buffer.indexOf(10);
   const header = buffer.toString('utf8', 0, end < 0 ? buffer.length : end).trimEnd();
   const prefix = `<!-- OCR_SOURCE: ${sourceRelPath} | SHA256: `;

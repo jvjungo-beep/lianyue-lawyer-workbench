@@ -226,7 +226,7 @@ function profileOutputFilter(caseId: string, rootPath: string) {
     const digests = outputs.get(key);
     if (!digests) return false;
     // 登记页对应登记时的版本。补读同一路径时按当前文件判断，允许独立新稿。
-    const sha = registeredSha ?? profileSourceVersion(rootPath, source)?.sha;
+    const sha = registeredSha ?? profileSourceVersion(caseId, rootPath, source)?.sha;
     return !!sha && digests.has(sha.toLowerCase());
   };
 }
@@ -320,7 +320,7 @@ async function gatherMaterials(
     materials.push({
       key: doc.id,
       docId: doc.id,
-      version: doc.parseStatus === 'ready' ? profileSourceVersion(rootPath, source, doc) : undefined,
+      version: doc.parseStatus === 'ready' ? profileSourceVersion(caseId, rootPath, source, doc) : undefined,
       source,
       fileName: doc.originalFileName || doc.fileName,
       docType: doc.docType,
@@ -356,7 +356,7 @@ async function gatherMaterials(
           warnings.push(`材料「${source}」未读到本地文本层，已跳过（未调用 OCR/视觉）`);
           continue;
         }
-        const version = profileSourceVersion(rootPath, source, matchedDoc);
+        const version = profileSourceVersion(caseId, rootPath, source, matchedDoc);
         if (version && isOutput(source, version.sha)) continue;
         const kind = classifyDocumentKind({
           docType: matchedDoc?.docType,
@@ -390,7 +390,7 @@ function sourceStillCurrent(caseId: string, rootPath: string, material: Extracti
   if (!material.version) return false;
   const doc = material.docId ? getDocument(material.docId) : undefined;
   if (material.docId && doc?.caseId !== caseId) return false;
-  const version = profileSourceVersion(rootPath, material.source, doc ?? undefined, material.version);
+  const version = profileSourceVersion(caseId, rootPath, material.source, doc ?? undefined, material.version);
   if (version?.sha !== material.version.sha) return false;
   material.version = version;
   if (material.fromDisk) return true;
