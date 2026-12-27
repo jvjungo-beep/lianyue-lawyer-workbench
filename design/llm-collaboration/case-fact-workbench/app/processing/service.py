@@ -147,6 +147,10 @@ def _citation_page(key, record, pages, material_names):
     name = matches[0].get("name")
     position = locator.strip()
     if name:
+        # 明示的文件名也可能在页码之后，须与引文所在材料一致。
+        for label in re.finditer(r'文件名\s*[:：]\s*["“《「]?', position):
+            if not re.match(re.escape(name) + r"(?=$|[^\w.]|第|\d+页|[Pp]\.?\d)", position[label.end():]):
+                raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
         # 以本卷完整名称为准。长名先匹配，不能把“补交收据.txt”认作“收据.txt”。
         names = {item for item in material_names if item and item in position}
         names.add(name)
@@ -158,7 +162,7 @@ def _citation_page(key, record, pages, material_names):
             # 文件名前可有中文说明，文件名后可紧接页号。两侧分别识别原有页码格式。
             position = "\n".join(part.lstrip(" \t\r\n　:：,，、;；|｜") for part in position.split(name))
         if name not in locator:
-            # 未入卷的名称只认开头的文件标注，不能把段落说明中的编号或网址当作另一材料。
+            # 未明示文件名时只认开头的文件标注，不能把段落说明中的编号或网址当作另一材料。
             if re.match(r"\S+\.[a-zA-Z][a-zA-Z0-9]+(?=$|\s|第|[:：,，、;；|｜])", position):
                 raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
             locator = "%s %s" % (name, locator)
