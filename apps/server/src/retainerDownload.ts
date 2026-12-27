@@ -4,10 +4,11 @@ import type { CaseDocument, RetainerGeneratedFile, RetainerTemplateGenerationRec
 import { verifyCaseDirectory } from './caseDirectoryGuard.js';
 import { inspectSafeCasePath, readSafeCaseFile } from './caseFiles.js';
 import { getDb, getDocument } from './db.js';
-import { listTemplateGenerationRecords, templateGenerationRecordsDir } from './templateRegistry.js';
+import { readLegacyTemplateGenerationRecords, templateGenerationRecordsDir } from './templateRegistry.js';
 
 type Output = RetainerGeneratedFile & { sha256?: string };
 type Evidence = { case_id: string; rel_path: string; sha256: string };
+const documentLink = /^\/api\/documents\/(doc_(?:retainer_)?[a-f0-9]{8})\/raw\?download=1$/;
 const oldLink = /^\/api\/documents\/(doc_[a-f0-9]{8})\/raw\?download=1$/;
 const pathKey = (value: string) => value.replaceAll('\\', '/').normalize('NFC');
 
@@ -75,33 +76,44 @@ function historicalArray(json: unknown): unknown[] {
   return [];
 }
 
-// 首次取旧号不能依赖已经打开过历史列表。展示字段缺失不抹掉同案登记的链接或版本。
-// 空清单只能由批次目录、原模板名和角色共同提示需要保护，不能据此持久认领旧号。
+// 先独立核对登记与同案模板，不用输出清单是否为空来决定是否保护。
+// 仅有模板线索时防止错取，不据此持久认领；能确认本批实际属于另一文档时保留普通读取。
 function localSource(doc: CaseDocument, link: string) {
   let exact = false, protect = false;
   const rows = getDb().prepare(`SELECT output_files_json, template_snapshot_json, batch_dir_rel_path
     FROM template_generation_records WHERE case_id=?`).all(doc.caseId);
   for (const row of rows) {
-    const outputs = historicalArray(row.output_files_json);
-    let partial = !outputs.length;
-    for (const item of outputs) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) { partial = true; continue; }
+    const templateMatches = doc.docType && doc.parseMethod === 'manual' &&
+      pathKey(String(row.batch_dir_rel_path)) === pathKey(doc.folderPath) &&
+      historicalArray(row.template_snapshot_json).some(item => {
+        if (!item || typeof item !== 'object') return false;
+        const { fileName, role } = item as Record<string, unknown>;
+        return typeof fileName === 'string' && pathKey(fileName) === pathKey(doc.originalFileName) && role === doc.docType;
+      });
+    let elsewhere = false, unresolved = false;
+    for (const item of historicalArray(row.output_files_json)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
       const { downloadUrl, relPath, sha256 } = item as Record<string, unknown>;
       const samePath = typeof relPath === 'string' && pathKey(relPath) === pathKey(doc.relPath);
-      const sameHash = typeof sha256 === 'string' && sha256.toLowerCase() === doc.sha256.toLowerCase();
+      const digest = typeof sha256 === 'string' && /^[a-f0-9]{64}$/i.test(sha256) ? sha256.toLowerCase() : undefined;
       if (downloadUrl === link) {
-        if (!samePath || (sha256 != null && !sameHash)) changed();
+        if ((relPath && !samePath) || (digest && digest !== doc.sha256.toLowerCase())) changed();
         exact = true;
-      } else if (!downloadUrl && samePath && sameHash) protect = true;
-      if (typeof relPath !== 'string') partial = true;
+        continue;
+      }
+      if (!samePath) continue;
+      // 仅同名、同路径乃至同字节的另一登记，不是该链接指向的输出。坏链接不能消除批次线索。
+      const otherId = typeof downloadUrl === 'string' && documentLink.exec(downloadUrl)?.[1];
+      const other = otherId && getDocument(otherId);
+      if (other && other.caseId === doc.caseId && pathKey(other.relPath) === pathKey(doc.relPath) &&
+          digest === other.sha256.toLowerCase()) {
+        elsewhere = true;
+        continue;
+      }
+      unresolved = true;
+      if (digest === doc.sha256.toLowerCase()) protect = true;
     }
-    if (partial && doc.docType && doc.parseMethod === 'manual' &&
-        pathKey(String(row.batch_dir_rel_path)) === pathKey(doc.folderPath) &&
-        historicalArray(row.template_snapshot_json).some(item => {
-          if (!item || typeof item !== 'object') return false;
-          const { fileName, role } = item as Record<string, unknown>;
-          return typeof fileName === 'string' && pathKey(fileName) === pathKey(doc.originalFileName) && role === doc.docType;
-        })) protect = true;
+    if (templateMatches && (!elsewhere || unresolved)) protect = true;
   }
   return { exact, protect };
 }
@@ -128,7 +140,8 @@ export function readRetainerDownload(doc: CaseDocument, rootPath: string): Buffe
     if (!known) return;
     changed();
   }
-  const outputs = hasLegacy ? listTemplateGenerationRecords(doc.caseId, rootPath, [], { backfill: false })
+  // 展示以同号本机行为先，可能只补了摘要。下载须单独核对未被展示的旧 JSON 精确链接。
+  const outputs = hasLegacy ? readLegacyTemplateGenerationRecords(doc.caseId, rootPath, [])
     .flatMap((record) => record.outputFiles as Output[]).filter((item) => item.relPath && item.downloadUrl === link) : [];
   if (!known && !outputs.length) return;
   if (outputs.some((output) => !matches(doc, output))) changed();

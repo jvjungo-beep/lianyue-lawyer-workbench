@@ -216,7 +216,7 @@ function readableTemplateRecord(record: Record<string, unknown>): CheckedRecord 
  * 旧版留痕只读扫描：用于无损回填 SQLite 与 SQLite 不可用时的只读兼容。
  * 损坏的单个 JSON 不阻断其余记录；不删除、不改写旧文件。
  */
-function readLegacyTemplateGenerationRecords(caseId: string, caseRootPath: string, warnings: string[]): RetainerTemplateGenerationRecord[] {
+export function readLegacyTemplateGenerationRecords(caseId: string, caseRootPath: string, warnings: string[]): RetainerTemplateGenerationRecord[] {
   const dir = templateGenerationRecordsDir(caseRootPath);
   let names: string[];
   try {
