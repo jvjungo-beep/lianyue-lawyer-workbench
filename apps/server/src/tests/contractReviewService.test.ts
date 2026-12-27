@@ -416,7 +416,7 @@ test('M4-37 撤回时原件读后或移走时同名稿接手，保留两稿并�
   const db = getDb();
   const contract = await makeContract(['本合同为服务合同。', '乙方对任何损失概不负责。', '交货地点为合成市。']);
   const { readFileSync, renameSync } = fs;
-  for (const phase of ['read', 'move', 'same']) {
+  for (const phase of ['read', 'move', 'same', 'publish']) {
     const a = makeCase('撤回甲' + phase), b = makeCase('撤回乙' + phase);
     const upload = await uploadReview(contract, { role: '甲方' });
     assert.equal(upload.statusCode, 201, upload.body);
@@ -425,17 +425,22 @@ test('M4-37 撤回时原件读后或移走时同名稿接手，保留两稿并�
     const dir = path.join(a.rootPath, '05_办案工作底稿', '04_合同审查', tempProjectId);
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, name), other = path.join(b.rootPath, name);
-    const peer = phase === 'same' ? contract : await makeContract(['乙案另稿']);
+    const peer = ['same', 'publish'].includes(phase) ? contract : await makeContract(['乙案另稿']);
     fs.writeFileSync(other, peer);
     let hits = 0, rollingBack = false;
     function replace(source: unknown) {
-      if (!rollingBack || hits || typeof source !== 'string' || path.basename(source) !== name) return;
+      if ((!rollingBack && phase !== 'publish') || hits || typeof source !== 'string' || path.basename(source) !== name) return;
       assert.equal(fs.statSync(path.dirname(source)).ino, fs.statSync(dir).ino);
       assert.deepEqual(readFileSync(file), contract);
       hits++;
       renameSync(file, file + '.batch');
       fs.linkSync(other, file);
     }
+    const link = fs.linkSync;
+    t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) => {
+      link(from, to);
+      if (phase === 'publish') replace(to);
+    });
     db.function('interrupt_' + phase, () => { rollingBack = true; return 1; });
     db.exec(`CREATE TEMP TRIGGER interrupt_link BEFORE UPDATE OF case_id ON contract_reviews
       BEGIN SELECT interrupt_${phase}(); SELECT RAISE(ABORT, '登记中断'); END`);
@@ -452,6 +457,7 @@ test('M4-37 撤回时原件读后或移走时同名稿接手，保留两稿并�
       const result = await app.inject({ method: 'POST', url: `/api/temp-projects/${tempProjectId}/convert`,
         headers: UI_HEADERS, payload: { mode: 'link_case', caseId: a.profile.caseId, confirm: true } });
       assert.equal(hits, 1, phase);
+      assert.equal(rollingBack, phase !== 'publish');
       assert.equal(result.statusCode, 500);
       assert.equal(result.json().code, 'CONTRACT_TRANSFER_VERIFY_REQUIRED');
       assert.match(result.json().error, /核对.*原目录.*转正登记/);

@@ -1209,6 +1209,7 @@ function transferBatch(caseId: string, projectId: string, expected?: string) {
     }
   }
 
+  const published = new Map<string, fs.BigIntStats>();
   function verifyFiles(files: { artifact: ConversionArtifact; digest: string }[]) {
     recheck();
     if (!fs.existsSync(dir)) {
@@ -1217,7 +1218,15 @@ function transferBatch(caseId: string, projectId: string, expected?: string) {
     withVerifiedSyncDirectory(dir, recheck, stable => {
       checkConflicts(stable, files);
       for (const { artifact, digest } of files) {
-        const bytes = digest && readTransferTarget(targetOf(artifact, stable), digest);
+        const target = targetOf(artifact, stable);
+        const bytes = digest && readTransferTarget(target, digest);
+        const receipt = published.get(artifact.caseRelPath);
+        if (receipt) {
+          const current = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
+          if (!current?.isFile() || syncFileIdentity(current) !== syncFileIdentity(receipt) || current.ctimeNs !== receipt.ctimeNs) {
+            throw new ContractReviewError('本批随案文件已换主，请核对原目录', 409, 'CONTRACT_CONVERT_CONFLICT');
+          }
+        }
         if (!bytes) {
           throw new ContractReviewError('随案附件缺失或缺少可核对的摘要，请核对原转正清单及案卷', 409, 'CONTRACT_TRANSFER_INCOMPLETE');
         }
@@ -1268,8 +1277,9 @@ function transferBatch(caseId: string, projectId: string, expected?: string) {
       recheck();
       const inTarget = <T>(run: (filePath: string) => T) =>
         withVerifiedSyncDirectory(dir, recheck, stable => run(targetOf(file.artifact, stable)));
+      let created: fs.BigIntStats;
       try {
-        atomicPublishImmutableFile(targetOf(file.artifact), bytes, recheck);
+        created = atomicPublishImmutableFile(targetOf(file.artifact), bytes, recheck);
       } catch (error) {
         if (error instanceof ContractReviewError || (error as { code?: string }).code === 'IMMUTABLE_PUBLISH_UNCERTAIN') {
           uncertain = true;
@@ -1284,7 +1294,7 @@ function transferBatch(caseId: string, projectId: string, expected?: string) {
         throw new ContractReviewError('目标案件文件状态发生变化，请重试', 409, 'CONTRACT_CONVERT_CONFLICT');
       }
       uncertain = true;
-      const created = inTarget(target => fs.lstatSync(target, { bigint: true }));
+      published.set(file.artifact.caseRelPath, created);
       undo.push(() => {
         inTarget(target => {
           const stat = fs.lstatSync(target, { bigint: true });
