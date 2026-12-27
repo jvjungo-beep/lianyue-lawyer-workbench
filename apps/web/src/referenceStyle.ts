@@ -19,6 +19,12 @@ const patterns: [RegExp, string][] = [
 ];
 const rhythm = ['多用短句，每句突出一项事实', '采用复句衔接条件、依据和结论', '长短句交替，保持论述紧凑'];
 const safe = new Set([...patterns.map(([, s]) => s), ...rhythm]);
+
+export function styleExcerptNotice(text: string, position: number) {
+  const notice = '仅展示前段，须核对原件';
+  return text.endsWith('\n〔' + notice + '〕') ? '第' + position + '份' + notice + '。后段未参与分析。' : '';
+}
+
 export function detectStyle(text: string) {
   const clean = text.replace(/〔第 \d+ 页〕/g, '').trim();
   if (clean.length < 20) return [];

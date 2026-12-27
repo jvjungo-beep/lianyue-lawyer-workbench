@@ -1,4 +1,5 @@
 import { learned, prioritize, examples } from '../../styleLearning';
+import { styleExcerptNotice } from '../../referenceStyle';
 import { FileTarget } from './FileTarget';
 import React, { useState, useEffect, useRef } from 'react';
 import { styleApi, draftingApi } from '../../api';
@@ -347,6 +348,7 @@ function Library({
   async function analyze() {
     const next = [...samples],
       errors: string[] = [];
+    let excerptNotice = '';
     for (const i of picked) {
       const f = files[i];
       if (!current.current) return;
@@ -359,6 +361,7 @@ function Library({
         const { text } = await (/\.doc$/i.test(f.name)
           ? styleApi.legacy(f)
           : draftingApi.upload(new File([f], 'sample.' + f.name.split('.').pop(), { type: f.type })));
+        excerptNotice += styleExcerptNotice(text, i + 1);
         const tags = safePersonalStyleCandidates(features(text));
         if (!tags.length) throw Error();
         next.push({ fingerprint, topic: topic(text), phrases: tags });
@@ -372,6 +375,7 @@ function Library({
       '待确认 ' +
         next.length +
         ' 份，重复样本自动跳过。' +
+        excerptNotice +
         (errors.length ? '未读出可用写法：' + errors.join('、') : ''),
     );
   }
