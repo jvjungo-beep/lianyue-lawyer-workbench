@@ -153,13 +153,30 @@ _CHINESE_PAGES = re.compile(
     rf"(?:第|^)\s*({_PAGE_TOKEN}(?:\s*(?:页\s*)?{_PAGE_SEPARATOR}\s*第?\s*{_PAGE_TOKEN})*)"
     rf"(?:\s*/\s*{_PAGE_TOKEN})?\s*页", re.M
 )
-_LABELLED_PAGES = re.compile(
-    rf"(?<![A-Za-z0-9])(?:p(?:age)?\.?|页码)\s*:?\s*"
-    # 括注前仍是页号。后接“号”“年”的数字属于编号或日期，空格不改变其含义。
-    rf"(\d+(?:\s*{_PAGE_SEPARATOR}\s*\d+(?!\s*[号年])"
-    rf"(?=$|[\s、,。;；()（）页]|{_PAGE_SEPARATOR}))*)(?![A-Za-z0-9])",
-    re.I,
+_PAGE_LABEL = r"(?:p(?:age)?\.?|页码)\s*:?\s*"
+_LABELLED_PAGES = re.compile(rf"(?<![A-Za-z0-9]){_PAGE_LABEL}(\d+)(?![A-Za-z0-9])", re.I)
+_PAGE_TAIL = re.compile(
+    rf"\s*(?:页\s*)?({_PAGE_SEPARATOR})\s*(第|{_PAGE_LABEL})?\s*({_PAGE_TOKEN})", re.I
 )
+
+
+def _page_expression(position, match):
+    """逐项消费连续页号，不让末项后的标点或说明使匹配退回首项。"""
+    end = match.end()
+    while True:
+        tail = _PAGE_TAIL.match(position, end)
+        if not tail:
+            break
+        separator, label, number = tail.groups()
+        if separator in "、,及和" and (not label or label == "第"):
+            # 并列符之后明确另起的日期、编号或金额说明不属于页号。
+            suffix = position[tail.end():]
+            if re.match(r"\s*(?:[号年月日段条款项元]|[万千]元)", suffix):
+                break
+            if len(number) == 4 and re.match(r"\s*([-./])\s*\d{1,2}\s*\1\s*\d{1,2}(?!\d)", suffix):
+                break
+        end = tail.end()
+    return match[1] + position[match.end():end], end
 
 
 def _citation_page(key, record, pages, material_names):
@@ -209,14 +226,15 @@ def _citation_page(key, record, pages, material_names):
     last_page_end = 0
     for pattern in (_CHINESE_PAGES, _LABELLED_PAGES):
         for match in pattern.finditer(position):
-            if re.search(r"[~—–至到-]", match[1]):
+            expression, end = _page_expression(position, match)
+            if re.search(r"[~—–至到-]", expression):
                 raise _CitationMismatch("来源 %s 标注页码无法唯一核实" % key)
-            for token in re.findall(_PAGE_TOKEN, match[1]):
+            for token in re.findall(_PAGE_TOKEN, expression):
                 page_no = _citation_page_number(token)
                 if not page_no:
                     raise _CitationMismatch("来源 %s 标注页码无法唯一核实" % key)
                 numbers.add(page_no)
-            last_page_end = max(last_page_end, match.end())
+            last_page_end = max(last_page_end, end)
     if mention:
         # 本件和页码后的连续说明须连同另件名命中引文。另件后再标页码时该区间为空。
         item, before = mention
