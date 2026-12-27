@@ -1,5 +1,10 @@
 import type { ContractReviewConversionResponse, ContractReviewRecord } from '@litigation/shared';
 
+export function supplementAnswers(ids: string[], answers: ReadonlyMap<string, string>) {
+  return ids.map(question_id => ({ question_id, answer: answers.get(question_id)?.trim() || '' }))
+    .filter(item => item.answer.length > 0);
+}
+
 type ArtifactKind = ContractReviewConversionResponse['artifacts'][number]['kind'];
 const FILE_LABELS: Record<ArtifactKind, string> = {
   original: '原件', redline: '修订版', clean: '清洁版', report: '底稿 JSON'

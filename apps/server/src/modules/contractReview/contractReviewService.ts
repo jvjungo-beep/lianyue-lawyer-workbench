@@ -858,6 +858,20 @@ function supplementPreviewDir(reviewRow: ReviewRow, previewId: string): string {
   return path.join(path.dirname(reviewRow.report_path), 'supplement_previews', previewId);
 }
 
+/** Older reports may contain distinct IDs masked to the same published value. */
+function supplementQuestions(report: Record<string, unknown>) {
+  const byId = new Map<string, Record<string, unknown>>();
+  const questions = Array.isArray(report.questions) ? report.questions : [];
+  for (const question of questions) {
+    const id = typeof question?.id === 'string' ? question.id.trim() : '';
+    if (!id || byId.has(id)) {
+      throw new ContractReviewError('底稿问题编号缺失或重复，无法确定答案归属，请重新审查', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
+    }
+    byId.set(id, question);
+  }
+  return byId;
+}
+
 /** 逐项补参数后的“补参数重审预览”：不登记新审查、不改原报告；结果留在私有 preview 目录。 */
 export async function previewSupplementReview(reviewId: string, answers: unknown): Promise<SupplementPreviewView> {
   const row = getReviewRow(reviewId);
@@ -866,10 +880,8 @@ export async function previewSupplementReview(reviewId: string, answers: unknown
   }
   const reportMeta = parseJson<Record<string, unknown>>(row.report_json, {});
   if (reportMeta.review_engine !== 'llm') throw new ContractReviewError('仅 LLM 主审记录支持补参数重审', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
-  const questions = Array.isArray(reportMeta.questions) ? reportMeta.questions as Array<Record<string, unknown>> : [];
-  if (!questions.length) throw new ContractReviewError('该审查没有待确认 questions，无需补参数重审', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
-  const questionById = new Map<string, Record<string, unknown>>();
-  for (const q of questions) { const qid = typeof q.id === 'string' ? q.id.trim() : ''; if (qid) questionById.set(qid, q); }
+  const questionById = supplementQuestions(reportMeta);
+  if (!questionById.size) throw new ContractReviewError('该审查没有待确认 questions，无需补参数重审', 409, 'CONTRACT_SUPPLEMENT_UNAVAILABLE');
   const rawAnswers = Array.isArray(answers) ? answers as Array<Record<string, unknown>> : [];
   if (!rawAnswers.length) throw new ContractReviewError('至少填写一项补参数答案', 400, 'CONTRACT_SUPPLEMENT_INVALID');
   const byId = new Map<string, { question_id: string; issue: string; ask: string; answer: string }>();
@@ -970,6 +982,8 @@ export function confirmSupplementPreview(reviewId: string, previewId: string): C
   // Retries can succeed even if the preview metadata was lost after registration.
   const existing = confirmed();
   if (existing) return existing;
+  // A preview created before the ID check must not confirm an ambiguous answer.
+  supplementQuestions(parseJson<Record<string, unknown>>(row.report_json, {}));
   const metaPath = path.join(previewDir, 'preview_meta.json');
   if (!fs.existsSync(metaPath)) throw new ContractReviewError('补参数预览不存在或已失效', 404, 'CONTRACT_ARTIFACT_MISSING');
   const meta = parseJson<Record<string, unknown>>(fs.readFileSync(metaPath, 'utf-8'), {});

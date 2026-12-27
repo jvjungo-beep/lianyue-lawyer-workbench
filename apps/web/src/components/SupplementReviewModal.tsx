@@ -3,6 +3,7 @@ import type { ContractReviewRecord } from '@litigation/shared';
 import { api } from '../api';
 import type { ContractReviewSupplementAnswer, ContractReviewSupplementPreview } from '../api/contractReview';
 import { ContractReviewEdit } from './ContractReviewEdit';
+import { supplementAnswers } from '../contractReviewState';
 
 interface SupplementReviewModalProps {
   review: ContractReviewRecord;
@@ -21,7 +22,7 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
   const [reportData, setReportData] = useState<Record<string, unknown> | null>(null);
   const [loadingData, setLoadingData] = useState(true);
   const [dataError, setDataError] = useState('');
-  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [answers, setAnswers] = useState(() => new Map<string, string>());
   const [preview, setPreview] = useState<(ContractReviewSupplementPreview & { submitted: ContractReviewSupplementAnswer[] }) | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -29,7 +30,7 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
 
   useEffect(() => {
     let cancelled = false;
-    setLoadingData(true); setDataError(''); setReportData(null); setPreview(null); setAnswers({}); setError('');
+    setLoadingData(true); setDataError(''); setReportData(null); setPreview(null); setAnswers(new Map()); setError('');
     api.getReportData(review.id)
       .then((res) => { if (!cancelled) setReportData(res.data); })
       .catch((err) => { if (!cancelled) setDataError(err instanceof Error ? err.message : String(err)); })
@@ -37,15 +38,14 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
     return () => { cancelled = true; };
   }, [review.id]);
 
-  const questions = arr(reportData?.questions).map(rec).filter((q) => txt(q.id));
-  const filled = questions.filter((q) => (answers[txt(q.id)] || '').trim().length > 0).length;
-  const canPreview = filled > 0 && !busy && !confirming;
+  const questions = arr(reportData?.questions).map(rec);
+  const ids = questions.map(q => typeof q.id === 'string' ? q.id.trim() : '');
+  const invalidIds = ids.includes('') || new Set(ids).size !== ids.length;
+  const payload = invalidIds ? [] : supplementAnswers(ids, answers);
+  const canPreview = payload.length > 0 && !busy && !confirming;
 
   const runPreview = async () => {
     setError('');
-    const payload = questions
-      .map((q) => ({ question_id: txt(q.id), answer: (answers[txt(q.id)] || '').trim() }))
-      .filter((item) => item.answer.length > 0);
     if (!payload.length) { setError('请至少填写一项待确认事实后再生成预览。'); return; }
     setBusy(true);
     try {
@@ -99,14 +99,15 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
           {!loadingData && !dataError && questions.length === 0 && (
             <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">本次审查没有 questions 待确认项，无需补参数重审。可回到“查看内部审查报告全文”查看原底稿。</div>
           )}
-          {questions.length > 0 && !preview && (
+          {invalidIds && <div role="alert" className="text-rose-800">底稿问题编号缺失或重复，无法确定答案归属，请重新审查。</div>}
+          {questions.length > 0 && !invalidIds && !preview && (
             <>
               <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-900">
                 模型不得编造未知事实。下面每项来自原底稿的 questions；请填写律师/委托人确认的真实值。填写后将带上这些事实重审，模型可以据此把 advice_only 升级为可执行修订。
               </div>
-              {questions.map((q) => {
-                const qid = txt(q.id);
-                const value = answers[qid] || '';
+              {questions.map((q, i) => {
+                const qid = ids[i];
+                const value = answers.get(qid) || '';
                 return (
                   <div key={qid} className="rounded-md border border-slate-200 bg-slate-50/60 px-3 py-2">
                     <div className="font-medium text-slate-800">{qid} · {txt(q.issue)}</div>
@@ -117,7 +118,7 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
                       disabled={busy || confirming}
                       onChange={(event) => {
                         const answer = event.target.value;
-                        setAnswers((current) => ({ ...current, [qid]: answer }));
+                        setAnswers(current => new Map(current).set(qid, answer));
                       }}
                       placeholder="填写已确认的事实/参数（例如：验收标准为到货后 3 日内按型号规格验收）"
                       rows={2}
@@ -130,7 +131,7 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
                 <button type="button" onClick={() => void runPreview()} disabled={!canPreview} className="rounded-md bg-[#a61e3c] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#8e1833] disabled:opacity-50 cursor-pointer">
                   {busy ? '模型按确认事实重审中…' : '生成补参数重审预览'}
                 </button>
-                <span className="text-[11px] text-slate-400">已填写 {filled}/{questions.length} 项 · 预览前不会改动任何文件或记录</span>
+                <span className="text-[11px] text-slate-400">已填写 {payload.length}/{questions.length} 项 · 预览前不会改动任何文件或记录</span>
               </div>
             </>
           )}
@@ -144,7 +145,7 @@ export const SupplementReviewModal: React.FC<SupplementReviewModalProps> = ({ re
               <div className="rounded-md border border-slate-200 px-3 py-2">
                 <div className="font-medium text-slate-800">本次重审使用的答案</div>
                 {preview.submitted.map(item => {
-                  const question = questions.find(q => q.id === item.question_id);
+                  const question = questions[ids.indexOf(item.question_id)];
                   return (
                     <div key={item.question_id} className="mt-1">
                       <div className="text-slate-500">{item.question_id} · {txt(question?.ask || question?.issue)}</div>

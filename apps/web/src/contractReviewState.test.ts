@@ -1,7 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ContractReviewConversionResponse, ContractReviewRecord } from '@litigation/shared';
-import { createReviewRequests, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, reviewAfterConversion, transferSummary } from './contractReviewState';
+import { createReviewRequests, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, reviewAfterConversion, supplementAnswers, transferSummary } from './contractReviewState';
+
+test('补审答案只认实际填写的编号，原型同名编号可填写、调序与清空', () => {
+  const ids = ['constructor', 'toString', 'Q2'];
+  const answers = new Map<string, string>();
+  assert.deepEqual(supplementAnswers(ids, answers), []);
+  answers.set('toString', ' 五日内 ');
+  assert.deepEqual(supplementAnswers(ids, answers), [{ question_id: 'toString', answer: '五日内' }]);
+  answers.set('constructor', '三日内');
+  answers.set('toString', '  ');
+  assert.deepEqual(supplementAnswers([...ids].reverse(), answers), [{ question_id: 'constructor', answer: '三日内' }]);
+});
 
 test('按转正响应同步已载的同项目记录，保留其他项目的选择', () => {
   const original = { id: 'first', tempProjectId: 'P', tempProjectStatus: 'active', caseId: null } as ContractReviewRecord;

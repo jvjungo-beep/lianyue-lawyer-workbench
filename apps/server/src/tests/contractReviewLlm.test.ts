@@ -700,6 +700,42 @@ async function supplementFixture(fileName: string, answer = '验收期限为七�
   return { review, preview, dir, confirm };
 }
 
+test('脱敏改写问题编号时要求重答，旧报告重复编号阻止补审和未确认的历史预览', async () => {
+  let calls = 0;
+  __setContractReviewCompletionForTests(async messages => {
+    calls++;
+    const draft = baseDraft();
+    if (calls === 1) {
+      const q = (draft.questions as Record<string, unknown>[])[0];
+      draft.questions = [{ ...q, id: 'Q10011110000' }, { ...q, id: 'Q10022220000', issue: '交付' }];
+    } else {
+      assert.match(messages.at(-1)!.content, /questions\[0\]\.id.*脱敏/);
+    }
+    return draftText(draft);
+  });
+  const review = await submitContractReview({ fileName: '改正编号.docx', buffer: await makeContract(), role: '乙方', mode: 'full-fix' });
+  assert.equal(calls, 2);
+  const report = await app.inject({ method: 'GET', url: `/api/contract-reviews/${review.id}/download?kind=report` });
+  assert.equal(report.statusCode, 200);
+  assert.deepEqual(report.json().data.questions.map((q: { id: string }) => q.id), ['Q1']);
+
+  const fixture = await supplementFixture('重复编号.docx');
+  const db = getDb();
+  const meta = JSON.parse(String(db.prepare('SELECT report_json FROM contract_reviews WHERE id = ?').get(fixture.review.id)?.report_json));
+  meta.questions = ['付款', '交付'].map(issue => ({ id: 'Q100****0000', issue, ask: issue + '期限？' }));
+  db.prepare('UPDATE contract_reviews SET report_json = ? WHERE id = ?').run(JSON.stringify(meta), fixture.review.id);
+  __setContractReviewCompletionForTests(null);
+  const preview = await app.inject({
+    method: 'POST', url: `/api/contract-reviews/${fixture.review.id}/supplement-preview`, headers: UI_HEADERS,
+    payload: { answers: [{ question_id: 'Q100****0000', answer: '五日内' }] }
+  });
+  for (const response of [preview, await fixture.confirm()]) {
+    assert.equal(response.statusCode, 409, response.body);
+    assert.match(response.json().error, /问题编号.*重复/);
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS cnt FROM contract_reviews WHERE temp_project_id = ?').get(fixture.review.tempProjectId)?.cnt, 1);
+});
+
 test('补审确认仅遮蔽落库底稿的问答副本，保留来源和私有输入', async () => {
   const raw = '联系10000000000，编号00000000000000000X，账号００００００００００００００００。';
   const { review, preview, dir, confirm } = await supplementFixture('补审遮蔽.docx', raw);

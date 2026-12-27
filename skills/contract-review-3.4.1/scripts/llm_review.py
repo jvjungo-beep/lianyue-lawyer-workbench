@@ -699,6 +699,9 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
         elif fid in findings_by_id:
             errors.append(f'{path}.id: 与前面的 finding 标识“{fid}”重复')
             fid = f'_dup_{i}'
+        elif sanitize(fid) != fid:
+            # Edits and questions must still name the same finding in the published report.
+            errors.append(f'{path}.id: 标识会被脱敏改写，请改用 F1 等简短唯一编号并同步修改所有引用')
         priority = enum_value(item.get('priority'), path + '.priority', PRIORITIES, 'red、orange、yellow 或 blue（红/橙/黄/蓝风险分级）')
         module = enum_value(item.get('module'), path + '.module', FINDING_MODULES, '交易主体、交易内容、交易方式、问题处理或整体')
         issue_nature = enum_value(item.get('issue_nature'), path + '.issue_nature', ISSUE_NATURES, 'legality、imbalance、clarity、structure、evidence 或 language')
@@ -938,6 +941,8 @@ def compile_draft(source_file, raw, role, mode='full-fix', reviewer_label='', re
             errors.append(f'{path}.id: 必须是以字母开头的唯一标识（如 Q1）')
             qid = f'Q{i + 1}'
         qid = qid.strip()
+        if sanitize(qid) != qid:
+            errors.append(f'{path}.id: 问题标识会被脱敏改写，请改用 Q1 等简短唯一编号')
         if qid in seen_q:
             errors.append(f'{path}.id: 问题标识“{qid}”重复')
         seen_q.add(qid)

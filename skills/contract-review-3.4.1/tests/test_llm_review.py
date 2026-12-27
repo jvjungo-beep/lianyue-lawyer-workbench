@@ -215,6 +215,26 @@ class LlmReviewTests(unittest.TestCase):
         self.assertEqual(self.prompt['context']['block_count'], len(PARAS))
         self.assertNotIn('risk_engine', json.dumps(self.prompt, ensure_ascii=False))
 
+    def test_published_ids_and_references_must_survive_masking(self):
+        d = self.base_draft()
+        d['questions'] = [dict(d['questions'][0], id=qid) for qid in ('Q10011110000', 'Q10022220000')]
+        for items in (d['questions'], list(reversed(d['questions']))):
+            result, errors = lr.compile_draft(self.source, dict(d, questions=items), '乙方')
+            self.assertIsNone(result)
+            self.assertTrue(any('questions[0].id' in e and '脱敏' in e for e in errors))
+            self.assertNotIn('10011110000', str(errors))
+        d = self.base_draft()
+        for i, fid in enumerate(('F10011110000', 'F10022220000')):
+            d['findings'][i]['id'] = fid
+            d['edits'][i]['finding_id'] = fid
+            d['questions'][0]['related_finding_ids'].append(fid)
+        result, errors = lr.compile_draft(self.source, d, '乙方')
+        self.assertIsNone(result)
+        self.assertTrue(any('findings[0].id' in e and '引用' in e for e in errors))
+        d = self.base_draft()
+        d['questions'] = [dict(d['questions'][0], id=qid) for qid in ('constructor', 'toString')]
+        self.assertEqual(lr.sanitize(self.compile_ok(d))['questions'], d['questions'])
+
     def test_compile_maps_llm_findings_to_verified_evidence_and_plan(self):
         result = self.compile_ok()
         self.assertEqual(result['review_engine'], 'llm')
