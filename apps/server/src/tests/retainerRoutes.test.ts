@@ -155,6 +155,7 @@ test('两版出件与预检均拒绝空名单和刑事多签约方，保留民�
     const names = ['合成丙', '合成戊'];
     for (const input of [
       { ...letter, contentVersion, plaintiff: names.join('、') },
+      { ...letter, contentVersion, plaintiff: names.join('\r\n') },
       { ...letter, contentVersion, plaintiff: undefined, parties: names.map((name) => ({ name, partyType: 'individual' })) }
     ]) {
       assert.equal((await ctx.validate(input)).json().ok, true);
@@ -177,6 +178,20 @@ test('两版仅在出具法定代表人身份证明时要求多位委托方逐�
       ...letter, contentVersion, partyType: 'organization', plaintiff, legalRep: '全局代表',
       feeType: 'fixed', feeAmount: '1000', documentKinds: ['legal_rep_certificate']
     };
+    for (const separator of ['\n', '\r\n']) {
+      const name = plaintiff.replace('、', separator);
+      const input = {
+        ...payload, plaintiff: separator === '\n' ? name : undefined, parties: [{ ...parties[0], name, legalRep: '' }],
+        documentKinds: ['civil_authorization_org', 'legal_rep_certificate']
+      };
+      const check = await ctx.validate(input);
+      assert.equal(check.json().issues[0]?.field, 'parties', check.body);
+      assert.match(check.json().issues[0].message, /分隔符/);
+      const result = await ctx.generate(input);
+      assert.equal(result.statusCode, 400, result.body);
+      assert.equal(result.json().fieldPaths[0].field, 'parties');
+      assert.match(result.json().message, /分隔符/);
+    }
     for (const input of [payload, { ...payload, documentKinds: undefined, parties: [], plaintiff: plaintiff.replace('、', '；') }]) {
       const check = await ctx.validate(input);
       assert.equal(check.json().issues[0]?.field, 'parties', check.body);

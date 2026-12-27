@@ -51,6 +51,12 @@ function issue(field: string, label: string, message: string): RetainerFieldIssu
   return { field, label, message };
 }
 
+export function partyNameSeparatorIssue(name: string, position: number): RetainerFieldIssue | undefined {
+  if (/[、，,；;/／\\|\r\n]/.test(name)) {
+    return issue('parties', `第 ${position} 位当事人姓名`, `第 ${position} 位当事人姓名不能包含分隔符，请逐人结构化后再生成`);
+  }
+}
+
 function validateParties(input: unknown, caseType: string, add: (item: RetainerFieldIssue) => void): void {
   if (input === undefined || input === null) return;
   if (!Array.isArray(input)) {
@@ -73,7 +79,8 @@ function validateParties(input: unknown, caseType: string, add: (item: RetainerF
     const record = item as Record<string, unknown>;
     const name = text(record.name);
     if (isPlaceholder(name)) add(issue('parties', `第 ${position} 位当事人姓名`, `第 ${position} 位当事人姓名不能为空或使用占位内容`));
-    if (name && /[、，,；;/／\\|]/.test(name)) add(issue('parties', `第 ${position} 位当事人姓名`, `第 ${position} 位当事人姓名不能包含分隔符，请逐人结构化后再生成`));
+    const separatorIssue = partyNameSeparatorIssue(name, position);
+    if (separatorIssue) add(separatorIssue);
     if (name && seen.has(name)) add(issue('parties', `第 ${position} 位当事人姓名`, `当事人姓名重复：${name}，请核对后重试`));
     if (name) seen.add(name);
     if (record.partyType !== 'individual' && record.partyType !== 'organization') {

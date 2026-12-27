@@ -162,12 +162,14 @@ def _get_any(obj, *keys):
 def _party_detail_lines(inp, plaintiff, party_type, legal_rep, legal_rep_position):
     raw = inp.get('parties') or []
     parties = []
-    for item in raw:
+    for index, item in enumerate(raw, 1):
         if not isinstance(item, dict):
             continue
+        name = _get_any(item, 'name')
+        legacy._validate_party_name_line_breaks(name, index)
         pt = _get_any(item, 'partyType', 'party_type') or 'individual'
         parties.append({
-            'name': _get_any(item, 'name'),
+            'name': name,
             'party_type': pt,
             'id_no': _get_any(item, 'idNo', 'id_no'),
             'credit_code': _get_any(item, 'creditCode', 'credit_code'),

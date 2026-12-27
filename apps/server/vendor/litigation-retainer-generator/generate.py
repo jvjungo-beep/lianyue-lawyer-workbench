@@ -631,6 +631,11 @@ def _optional_fact(value) -> str:
     return text
 
 
+def _validate_party_name_line_breaks(name: str, index: int) -> None:
+    if "\n" in name or "\r" in name:
+        raise ValidationError(f"第 {index} 位当事人姓名不能包含分隔符「换行」，请逐人结构化后再生成")
+
+
 def _normalize_party_facts(values) -> list:
     """逐人校验并规范化当事人事实；姓名逐人保留，用分隔符合并姓名一律报错。"""
     if values in (None, "", []):
@@ -645,6 +650,7 @@ def _normalize_party_facts(values) -> list:
         name = str(item.get("name") or "").strip()
         if _is_placeholder(name):
             raise ValidationError(f"第 {index} 位当事人姓名不能为空或使用占位内容")
+        _validate_party_name_line_breaks(name, index)
         for separator in ("、", "，", ",", "；", ";", "/", "\\"):
             if separator in name:
                 raise ValidationError(

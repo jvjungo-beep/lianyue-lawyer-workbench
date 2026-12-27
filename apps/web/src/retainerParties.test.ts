@@ -94,7 +94,7 @@ test('全部个人时主体类型为 individual，空凭证不伪造默认值', 
 });
 
 test('姓名含分隔符时报明确错误，并阻断提交', () => {
-  for (const name of ['张三、李四', '张三,李四', '张三；李四', '张三/李四', '张三|李四']) {
+  for (const name of ['张三、李四', '张三,李四', '张三；李四', '张三/李四', '张三|李四', '张三\n李四', '张三\r\n李四']) {
     const errors = validateRetainerPartyDrafts([individual('p1', { name })]);
     assert.equal(errors.length, 1, name);
     assert.match(errors[0], /分隔符/);

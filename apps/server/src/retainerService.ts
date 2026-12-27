@@ -11,7 +11,7 @@ import { caseEvents } from './caseManager.js';
 import { listLawyers, resolveLawyersByIds } from './lawyerService.js';
 import { atomicPublishImmutableFile, normalizeSyncPathNFC } from './nutstoreGuard.js';
 import { getRetainerTemplateRegistryVersion, selectRetainerTemplates, writeTemplateGenerationRecord } from './templateRegistry.js';
-import { collectRetainerFieldIssues, retainerCaseNoIssue } from './retainerValidation.js';
+import { collectRetainerFieldIssues, partyNameSeparatorIssue, retainerCaseNoIssue } from './retainerValidation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GENERATE_SCRIPT = path.join(__dirname, '..', 'vendor', 'litigation-retainer-generator', 'generate.py');
@@ -180,7 +180,6 @@ function optionalFact(value: unknown, label: string): string {
 }
 
 const RETAINER_PARTY_LIMIT = 10;
-const PARTY_NAME_SEPARATORS = /[、，,；;/／\\|]/;
 
 /**
  * 逐人校验多当事人事实（R-10）：一条当事人一个对象，姓名不丢不并。
@@ -200,9 +199,8 @@ export function normalizeRetainerParties(input: unknown, caseType: string): Reta
     }
     const record = item as Record<string, unknown>;
     const name = requiredText(record.name, `第 ${position} 位当事人姓名`);
-    if (PARTY_NAME_SEPARATORS.test(name)) {
-      throw new RetainerInputError(`第 ${position} 位当事人姓名不能包含分隔符，请逐人结构化后再生成`);
-    }
+    const separatorIssue = partyNameSeparatorIssue(name, position);
+    if (separatorIssue) throw new RetainerInputError(separatorIssue.message, { fieldPaths: [separatorIssue] });
     if (seen.has(name)) throw new RetainerInputError(`当事人姓名重复：${name}，请核对后重试`);
     seen.add(name);
     const partyType = record.partyType;

@@ -40,7 +40,7 @@ export interface RetainerPartiesBuildResult {
 /** 与服务端 retainerService 的上限保持一致，避免前端超限后才被拒绝。 */
 export const RETAINER_PARTY_LIMIT = 10;
 /** 与服务端一致：当事人姓名中出现分隔符即视为把多人并成一条。 */
-export const PARTY_NAME_SEPARATORS = /[、，,；;/／\\|]/;
+export const PARTY_NAME_SEPARATORS = /[、，,；;/／\\|\r\n]/;
 /** 证件、信用代码、法定代表人与关系等可选事实的服务端长度上限。 */
 export const RETAINER_PARTY_FACT_LIMIT = 60;
 
