@@ -138,6 +138,29 @@ test('M7-22 并列第二人继承同一案件范围，不因逗号将外案人�
   assert.deepEqual(compareDocs([pair]).find(r => r.title === '被告 · 主体')?.items.map(e => e.value), ['丙']);
 });
 
+test('M7-22 性别、序次、重复角色均逐人展示，双向隔离单人栏并保留下一个角色', () => {
+  for (const names of [
+    '原告：【姓名】（男）、【姓名】（女）以及【姓名】',
+    '原告：【姓名】（自然人）以及（自然人，女）【姓名】、（三）【姓名】',
+    '原告：（一）【姓名】、（二）【姓名】以及（男）姓名：【姓名】',
+    '原告一：【姓名】、原告二：【姓名】及原告（三）：【姓名】',
+    '原告：【姓名】（自然人）以及另一原告：【姓名】与共同原告：【姓名】',
+    '第一原告：【姓名】、第二原告：【姓名】及第三原告：【姓名】',
+  ]) {
+    const lines = [names + '，委托代理人：【姓名】，被告：【姓名】', '【案号】'];
+    const multi = doc('多人', lines), one = doc('单人', ['原告：【姓名】', '被告：【姓名】', '【案号】']);
+    multi.values = ['甲', '乙', '丙', '代理人', '丁', '本号'];
+    const people = compareDocs([multi]).find(row => row.title === '原告 · 主体')?.items;
+    assert.deepEqual(people?.map(e => e.value), ['甲', '乙', '丙'], names);
+    assert(people?.every(e => !e.key && e.reuseNote));
+    assert.deepEqual(share([multi, one], 0)[1].values, ['', '丁', '本号']);
+    one.values = ['戊', '己', '本号'];
+    const target = doc('空栏', lines);
+    target.values[1] = '手填';
+    assert.deepEqual(share([one, target], 0)[1].values, ['', '手填', '', '', '己', '本号']);
+  }
+});
+
 test('M7-22 相邻名称可带本案注记和明示栏名，分号或斜线不能证明唯一主体', () => {
   for (const line of [
     '原告：【姓名】（本案）、【单位名称】（本案）',

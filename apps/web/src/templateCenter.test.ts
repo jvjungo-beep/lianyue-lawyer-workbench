@@ -131,7 +131,8 @@ test('M7-21 至 24 旧来源先核对原文与原栏，再匹配目标角色、�
   }
   const good = { lines: ['申请人：【姓名】'], index: 0 };
   assert(confirmedSourceMatches({ ...source, origin: good }, source.text, target, 0));
-  for (const lines of [['被\n申请人：【姓名】'], ['申请人：【姓名】以及【单位名称】'], ['申请人：【姓名】（即另案）']]) {
+  for (const lines of [['被\n申请人：【姓名】'], ['申请人：【姓名】以及【单位名称】'], ['申请人：【姓名】（即另案）'],
+    ['申请人：【姓名】（男）以及【姓名】'], ['申请人：【姓名】、（二）【姓名】'], ['申请人：【姓名】、申请人二：【姓名】']]) {
     assert(!confirmedSourceMatches({ ...source, origin: { lines, index: 0 } }, source.text, target, 0));
     assert(!confirmedSourceMatches({ ...source, origin: good }, source.text, fieldsFor(lines), 0));
   }

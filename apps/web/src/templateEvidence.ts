@@ -3,20 +3,24 @@ import { DRAFTING_PARTY_ROLES, DRAFTING_PARTY_ROLE_PATTERN, draftingRoleText, dr
 export type Source = { name: string; text: string; docId?: string };
 export type Hit = { index: number; value: string; quote: string; location: string; source: number };
 export const TEMPLATE_PARTY_ROLES = DRAFTING_PARTY_ROLES;
-const identityKind = '(?:自然人|法人|非法人组织|男|女)';
-const partyNote = '(?:[（(]\\s*' + identityKind + '(?:\\s*[,，、]\\s*' + identityKind + ')*\\s*[）)]\\s*)*';
 const numeral = '[一二三四五六七八九十百零〇0-9０-９]{1,6}';
-const ordinal = '(?:[（(]\\s*' + numeral + '\\s*[）)]|' + numeral + '[、.．])\\s*';
+const numberNote = '[（(]\\s*' + numeral + '\\s*[）)]';
+const identityKind = '(?:自然人|法人|非法人组织|男|女)';
+const identityNote = '[（(]\\s*' + identityKind + '(?:\\s*[,，、]\\s*' + identityKind + ')*\\s*[）)]';
+// 可移动到连接词任一侧的人员标注。保留其他括注，防止跨过代理人或说明文字。
+const partyNote = '(?:(?:' + identityNote + '|' + numberNote + ')\\s*)*';
+const rolePrefix = '(?:(?:' + numberNote + '|' + numeral + '[、.．]|第' + numeral + '名?|另一名?|共同)\\s*)?';
+const roleNumber = '(?:第?' + numeral + '\\s*)?';
 const nameLabels = '姓名|名称|姓名或名称|姓名或者名称|单位名称|主体全称|主体名称';
 const nameLabel = new RegExp('^(?:' + nameLabels + ')$');
 const labelPrefix = '(?:(' + nameLabels + ')\\s*[：:]\\s*)?';
 // 序号是角色的边界。角色后的标注和姓名栏名是格式，不应让“被申请人姓名”丢失角色。
-const roleHead = '(?:' + ordinal + ')?(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*' + partyNote
+const roleHead = rolePrefix + '(' + DRAFTING_PARTY_ROLE_PATTERN + ')\\s*' + roleNumber + partyNote
   + '(?:(' + nameLabels + ')\\s*[：:]\\s*|[：:]\\s*' + partyNote + labelPrefix + ')';
 const leadingRole = new RegExp('^' + roleHead + '【');
 const adjacentRole = new RegExp(roleHead + '$');
 const connector = '(?:[、，,]?(?:以及|及|与|和)|[、，,])';
-const afterParty = new RegExp('】' + partyNote + connector + '?' + partyNote + '$');
+const afterParty = new RegExp('】' + partyNote + '(?:' + connector + partyNote + ')?$');
 const parallelName = new RegExp('^' + partyNote + '(?:' + connector + '|[；;／/])' + partyNote + labelPrefix + '$');
 
 // 只检查两个相邻占位之间的连接词和身份短注，代理人、一般说明和独立栏位均会中断。
