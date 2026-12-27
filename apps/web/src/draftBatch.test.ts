@@ -233,6 +233,33 @@ test('M7-21 已填案号的完整限定留在原稿，明确本案年份、机�
   assert.deepEqual(share([source, scoped], 0)[1].values, ['', source.values[0], '合成法院', '']);
 });
 
+test('M7-21 无槽说明后的另案标注同时约束批量来源和目标，只补独立本案栏', () => {
+  const line = '案号：【案号】（法院收件），（案号系另案）';
+  const local = doc('本案', ['案号：【案号】']), foreign = doc('另案', [line]);
+  local.values = ['本号'];
+  assert.deepEqual(share([local, foreign], 0)[1].values, ['']);
+  foreign.values = ['外号'];
+  const [original, other] = share([foreign, doc('本案空', local.lines)], 0);
+  assert.deepEqual(original.values, ['外号']);
+  assert.deepEqual(other.values, ['']);
+  const pair = doc('混合', [line + '，本案案号：【案号】']);
+  assert.deepEqual(share([local, pair], 0)[1].values, ['', '本号']);
+  pair.values = ['外号', '手填本号'];
+  assert.deepEqual(share([local, pair], 0)[1].values, pair.values);
+});
+
+test('M7-21 手填当前案案号可分享，前案与当前案的原审法院仅保留原稿', () => {
+  const lines = ['案号：【案号】', '法院：【法院全称】'];
+  const source = doc('手填', lines);
+  for (const [suffix, ok] of [['为当前案案号', true], ['系当前案的案号', true], ['为前案案号', false]] as const) {
+    const original = ['（2025）合成号' + suffix, '合成院（当前案原审法院）'];
+    source.values = [...original];
+    const [a, b] = share([source, doc('空白', lines)], 0);
+    assert.deepEqual(a.values, original);
+    assert.deepEqual(b.values, [ok ? original[0] : '', ''], suffix);
+  }
+});
+
 test('制表符隔开“被”字的完整身份只与同一角色分享姓名', () => {
   for (const role of ['申请人', '上诉人']) {
     const other = doc('另一方', [role + '：【姓名】']);

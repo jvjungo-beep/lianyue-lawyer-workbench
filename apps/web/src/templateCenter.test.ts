@@ -225,6 +225,35 @@ test('M7-21 相邻括注逐分句判定所指栏，纯异案免读且旧材料�
       from === good && to === good);
 });
 
+test('M7-20/21 说明提及其他栏不结束后注，纯异案免读，混合稿只预填独立本案栏', async () => {
+  const old = { caseId: '合成', court: '旧院', caseNumber: '旧号' } as CaseProfile;
+  const a = item('other', '案号', 'a'), b = item('other', '法院', 'b'), c = item('other', '本案', 'c');
+  const number = '案号：【案号】（法院收件），（案号系另案）';
+  const rows: Record<string, string[]> = {
+    a: [number, '【案号】(法院收件,本栏即前案案号)', '【案号】（法院核对（副本））；本栏系原审案号'],
+    b: ['法院：【法院全称】（案号待核）；(法院全称系原审)', '申请人：【姓名】（法院收件）（本栏系另案申请人）'],
+    c: [number + '，本案案号：【案号】', '【案号】（法院收件）；（原审）法院：【法院全称】',
+      '【法院全称】（案号待核）（另案案号：【案号】）'],
+  };
+  const read = async (id: string) => ({ lines: rows[id] });
+  let calls = 0;
+  const unavailable = async () => { calls++; throw Error('503'); };
+  for (const group of [[a], [a, b]]) {
+    const { templates, profile } = await readDraftInputs(group, old, read, unavailable);
+    for (const t of templates)
+      assert(fieldsFor(t.lines, profile).every(f => !f.value && !f.caseField && !f.reuseKey && f.reuseNote));
+  }
+  assert.equal(calls, 0);
+  await assert.rejects(readDraftInputs([a, b, c], old, read, unavailable), /重试/);
+  assert.equal(calls, 1);
+  const retry = await readDraftInputs([a, b, c], old, read, async () => {
+    calls++;
+    return { profile: { ...old, court: '新院', caseNumber: '新号' } };
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(batchDoc(c, retry.templates[2].lines, retry.profile).values, ['', '新号', '新号', '', '新院', '']);
+});
+
 test('M7-21 分隔符后带自己栏名的限定只管下一栏，不遮盖或恢复前栏', () => {
   const profile = { caseNumber: '本号', court: '本院' };
   for (const [line, expected] of [
@@ -234,6 +263,11 @@ test('M7-21 分隔符后带自己栏名的限定只管下一栏，不遮盖或�
     ['【案号】（已结），（案号系另案），法院：【法院全称】', ['', '本院']],
     ['【案号】（已结），（案号系另案），本案案号：【案号】', ['', '本号']],
     ['【案号】，（案号系另案），法院：【法院全称】', ['', '本院']],
+    ['【案号】（法院收件），（案号系另案）及法院：【法院全称】', ['', '本院']],
+    ['【案号】（法院收件），（原审）法院：【法院全称】', ['本号', '']],
+    ['【案号】（法院收件）；（原审）【法院全称】', ['本号', '']],
+    ['【法院全称】（案号待核），（另案案号）：【案号】', ['本院', '']],
+    ['【法院全称】（案号待核），（法院系原审），本案法院：【法院全称】', ['', '本院']],
   ] as const) assert.deepEqual(fieldsFor([line], profile).map(f => f.value), expected, line);
 });
 
