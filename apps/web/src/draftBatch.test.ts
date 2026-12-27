@@ -86,6 +86,26 @@ test('手填复合姓名只保留原文供对照，独立案号和正常单位�
   a.values[0] = '甲，乙科技有限公司';
   assert.equal(share([a, b], 0)[1].values[0], a.values[0]);
 });
+
+test('跨稿复用姓名也核对目标稿独有的同段栏位，只跳过冲突值', () => {
+  const source = doc('来源', ['原告：【姓名】，住所地：【住所地】，申请金额：【金额】元。', '案号：【案号】']);
+  const target = doc('目标', ['合成文书乙', '原告：【姓名】，送达地址：【送达地址】，金额：【金额】元。']);
+  const other = doc('含案号', [...target.lines, '案号：【案号】']);
+  const raw = '甲，送达地址：虚拟街';
+  source.values = [raw, '虚拟街乙', '888', '合成001'];
+  target.checked = true;
+  other.values[1] = '手填地址';
+  const result = share([source, target, other], 0);
+  assert.equal(result[0].values[0], raw);
+  assert.deepEqual(result[1].values, ['', '', '']);
+  assert.equal(result[1].checked, true);
+  assert.deepEqual(result[2].values, ['', '手填地址', '', '合成001']);
+  for (const name of ['甲', '甲，乙科技有限公司']) {
+    source.values[0] = name;
+    assert.deepEqual(share([source, target], 0)[1].values, [name, '', '']);
+  }
+});
+
 test('只要已切换整段身份就跳过整行，不把其他案号当本案案号', () => {
   const a = doc('甲', ['申请人：【姓名】', '【原审案号】']),
     b = doc('乙', ['申请人：【姓名】', '【案号】']);

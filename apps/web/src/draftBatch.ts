@@ -33,8 +33,7 @@ export async function generateBatchFiles(
 export function batchDoc(item: Item, lines: string[], current: Parameters<typeof fieldsFor>[1]): BatchDoc {
   return { item, lines, values: fieldsFor(lines, current).map((f) => f.value), parties: {}, checked: false };
 }
-function entries(doc: BatchDoc) {
-  const fields = fieldsFor(doc.lines);
+function entries(doc: BatchDoc, fields = fieldsFor(doc.lines)) {
   return fields.flatMap(({ row, label, role, reuseKey }, index) => {
     const line = doc.lines[row],
       whole = doc.parties[row];
@@ -65,13 +64,15 @@ export function share(docs: BatchDoc[], source: number) {
   const from = entries(docs[source]);
   return docs.map((doc, i) => {
     if (i === source) return doc;
-    const target = entries(doc),
+    const fields = fieldsFor(doc.lines),
+      target = entries(doc, fields),
       values = [...doc.values];
     let changed = false;
     for (const f of target) {
       if (!f.key || f.value || target.filter((t) => t.key === f.key).length !== 1) continue;
       const match = from.filter((t) => t.key === f.key);
       if (match.length !== 1 || !match[0].value) continue;
+      if (nameFieldConflict(fields, f.index, match[0].value)) continue;
       values[f.index] = match[0].value;
       changed = true;
     }
