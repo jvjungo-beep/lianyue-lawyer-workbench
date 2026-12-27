@@ -421,6 +421,32 @@ class Redline(unittest.TestCase):
         self.assertEqual(out['clean']['compatibility']['deletions'],0)
         self.assertFalse(out['clean']['compatibility']['tracking_enabled'])
 
+    def test_only_current_paragraph_mark_deletions_require_a_merge(self):
+        src = self.source('乙方对任何损失概不负责。\n保留内容。')
+        doc = Document(src)
+        para = doc.paragraphs[1]._p
+        props = OxmlElement('w:rPr')
+        props.append(OxmlElement('w:del'))
+        old = OxmlElement('w:pPrChange')
+        old_props = OxmlElement('w:pPr')
+        old_props.append(props)
+        old.append(old_props)
+        para.get_or_add_pPr().append(old)
+        deleted = OxmlElement('w:del')
+        run = OxmlElement('w:r')
+        text = OxmlElement('w:delText')
+        text.text = '旧删除内容'
+        run.append(text)
+        deleted.append(run)
+        para.append(deleted)
+        doc.save(src)
+        out = dr.emit_versions(src, self.result(src), self.root)
+        self.assertEqual(out['clean']['applied'], 1)
+        self.assertEqual(Document(out['clean']['path']).paragraphs[1].text, '保留内容。')
+        para.get_or_add_pPr().append(copy.deepcopy(props))
+        with self.assertRaisesRegex(ValueError, '已删除的段落标记'):
+            dr._accept_revisions_in_root(doc.element)
+
     def test_clean_accepts_tracked_deleted_table_row_and_cell(self):
         src=self.source('乙方对任何损失概不负责。\n保留内容。')
         d=Document(src); table=d.add_table(rows=3,cols=2)

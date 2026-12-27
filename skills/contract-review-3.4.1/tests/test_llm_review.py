@@ -216,6 +216,33 @@ class LlmReviewTests(unittest.TestCase):
         self.assertEqual(self.prompt['context']['block_count'], len(PARAS))
         self.assertNotIn('risk_engine', json.dumps(self.prompt, ensure_ascii=False))
 
+    def test_deleted_paragraph_mark_blocks_half_sentence_delete_and_append_only(self):
+        doc = Document(self.source)
+        doc.paragraphs[7].text = '除非甲方未按时交货，'
+        props = OxmlElement('w:rPr')
+        props.append(OxmlElement('w:del'))
+        doc.paragraphs[7]._p.get_or_add_pPr().append(props)
+        doc.save(self.source)
+        for action in ('delete', 'append', 'advice_only'):
+            with self.subTest(action=action):
+                d = self.base_draft()
+                i = {'delete': 0, 'append': 2, 'advice_only': 3}[action]
+                d['findings'] = [dict(d['findings'][i], action=action)]
+                d['edits'] = [] if action == 'advice_only' else [dict(d['edits'][i], action=action)]
+                if action == 'delete':
+                    d['edits'][0].pop('revised')
+                d['questions'] = []
+                out = self.root / action / 'report.json'
+                result = lr.review_contract(self.source, d, '乙方', out_path=out, emit_docx=True)
+                if action == 'advice_only':
+                    self.assertEqual(result.get('outcome'), 'no_revisions', result)
+                    self.assertTrue(out.exists())
+                else:
+                    self.assertFalse(result['success'])
+                    self.assertIn('已删除的段落标记', str(result['errors']))
+                    self.assertFalse(out.exists())
+                self.assertFalse(list(out.parent.glob('*.docx')))
+
     def test_no_break_hyphen_in_prompt_evidence_and_complex_target(self):
         doc = Document(self.source)
         para = doc.paragraphs[3].clear()

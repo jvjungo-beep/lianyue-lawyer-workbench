@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from docx import Document
 from docx.oxml.ns import qn
-from document_model import deleted_table_item, run_hidden, text_hash, word_local as _w_local
+from document_model import check_paragraph_break, deleted_table_item, run_hidden, text_hash, word_local as _w_local
 
 _AUTHOR = "合同审查AI"
 _RT_COMMENTS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
@@ -357,7 +357,10 @@ def _accept_revisions_in_root(root):
         if el.getparent() is None:
             continue
         name = _w_local(el)
-        if name in _REVISION_UNWRAP_TAGS:
+        if name == 'p' and root in el.iterancestors():
+            # Includes story parts outside the main body. Skip already discarded ancestors.
+            check_paragraph_break(el)
+        elif name in _REVISION_UNWRAP_TAGS:
             parent = el.getparent()
             index = parent.index(el)
             for child in list(el):
