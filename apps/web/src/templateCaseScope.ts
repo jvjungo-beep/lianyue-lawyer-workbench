@@ -2,7 +2,10 @@ const otherCase = /原审|一审|二审|另案|他案|前案|原案|关联案|�
 const noteSeparator = /[，,、；;。．.／/]/;
 export const caseWord = '(?:本案|当前案|' + otherCase.source + ')';
 const scopeTokens = new RegExp(caseWord, 'g');
-const bareScope = new RegExp('^' + caseWord + '$');
+// 分隔后“（原审）法院：”是下一栏的开头，“（案号系另案）”仍是前栏说明。
+const fieldName = '(?:案号|法院全称|法院)';
+const nextField = new RegExp('^[（(]' + caseWord + fieldName + '?[）)][^，,。；;：:【】（）()]*[：:【]');
+const namedField = new RegExp('^' + caseWord + '?' + fieldName + '[：:](.+)$');
 const assertion = /(?:本栏|此处|该栏|所填|该|此)?(?:案号|法院全称|法院)?(?:即为|即是|即指|即|为|是|系|属于)/;
 const startsAssertion = new RegExp('^' + assertion.source);
 // 值内没有占位符指明分界。只从紧接案别的判断句起读，不按“另案”字样截断名称。
@@ -43,13 +46,18 @@ function caseAfterSlot(after: string, label: string): boolean | undefined {
     if (ch && !closing && !/[；;。，,／/]/.test(ch) && (grouped || !/[及与和、]/.test(ch))) continue;
     const note = text.slice(begin, end).replace(/[（()）]/g, '');
     // “……，（原审）法院：”已另起一栏，不能让其前缀反过来改变上一栏的归属。
-    if (separated && closing && bareScope.test(note) && /^[^，,。；;：:【】（）()]+[：:【]/.test(text.slice(end + 1))) return;
+    if (separated && closing && nextField.test(text.slice(begin - 1))) return;
     // 无括号时只认紧随字段的判断句，不能把下一个分句视为后注。
     if (!grouped && !startsAssertion.test(note)) return;
+    // 材料里的实填栏没有占位，区分“法院：某院”和“案号：系另案”。
+    const value = namedField.exec(note)?.[1];
+    if (value && !startsAssertion.test(value) && noteScope(value) === undefined) return;
+    // 提及其他栏的说明（如“法院收件”）只跳过本句，后续仍可能明确限定当前栏。
     const fields = note.match(/案号|法院/g);
-    if (fields && !fields.some(field => label.startsWith(field))) return;
-    const scope = noteScope(note);
-    if (scope !== undefined) return scope;
+    if (!fields || fields.some(field => label.startsWith(field))) {
+      const scope = noteScope(note);
+      if (scope !== undefined) return scope;
+    }
     if (!grouped) return;
     if (closing) {
       // 说明、抄件等括注之间可有标点，后续仍须是括注或明确判断句。
@@ -73,9 +81,11 @@ export function currentCaseSlot(before: string, after: string, label: string) {
   const between = /【】[（(]([^（）()]*)[）)](?:法院全称|法院|案号)[：:]?$/.exec(prefix);
   if (between && otherCase.exec(between[1])?.[0] === between[1]) return false;
   const scopes: { outer: boolean; suffix: boolean; hasSlot: boolean }[] = [];
-  let current = true, afterSlot = false, outer = true;
+  const toSlot = prefix + '【';
+  let current = true, afterSlot = false, outer = true, offset = 0;
   for (const part of prefix.split(/([（()）；;。，,／/]|【】)/)) {
     if (!part) continue;
+    offset += part.length;
     if (part === '（' || part === '(') {
       scopes.push({ outer, suffix: afterSlot, hasSlot: false });
     } else if (part === '）' || part === ')') {
@@ -96,6 +106,11 @@ export function currentCaseSlot(before: string, after: string, label: string) {
       if (group) group.hasSlot = true;
     } else if (/[；;。，,／/]/.test(part)) {
       if (!scopes.length) current = true;
+      // 后注之间有标点仍须恢复前栏的外层作用域，以免污染紧随其后的独立栏。
+      if (afterSlot && !nextField.test(toSlot.slice(offset))) {
+        outer = current;
+        continue;
+      }
     } else {
       const previous = current;
       const clauses = part.split(/本案|当前案/);
