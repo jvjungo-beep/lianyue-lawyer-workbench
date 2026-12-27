@@ -979,6 +979,76 @@ test('M5-27、33 旧链接按已展示的同号补件保护，换案和等长换
   }
 });
 
+test('M5-27 升级后首次读取旧号，无需先列表，失败不认领，恢复原件后下载和预览均可用', async (t) => {
+  const { default: Fastify } = await import('fastify');
+  const { registerSystemRoutes } = await import('../routes/system.js');
+  const { templateGenerationRecordsDir } = await import('../templateRegistry.js');
+  const app = Fastify();
+  t.after(() => app.close());
+  registerSystemRoutes(app);
+  const db = getDb();
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    for (const mode of ['no-url', 'bad-role', 'empty', 'broken', 'no-trace']) {
+      const { profile: { caseId }, rootPath } = newCase();
+      const other = newCase().rootPath;
+      const [file] = (await generate({ ...civilRequest(caseId), documentKinds: ['law_firm_letter'] })).files;
+      const [doc] = listDocuments(caseId);
+      const [batch] = listTemplateGenerationRecords(caseId, rootPath);
+      const id = doc.id.replace('doc_retainer_', 'doc_');
+      const url = file.downloadUrl!.replace(doc.id, id);
+      const item = { ...batch.outputFiles[0], downloadUrl: url };
+      const local = mode === 'no-url' ? [{ ...item, downloadUrl: undefined }] :
+        mode === 'bad-role' ? [{ ...item, role: '' }] : mode === 'broken' ? [null] : [];
+      db.prepare('UPDATE documents SET id=? WHERE id=?').run(id, doc.id);
+      db.prepare('UPDATE template_generation_records SET output_files_json=? WHERE id=?').run(JSON.stringify(local), batch.id);
+      const old = path.join(templateGenerationRecordsDir(rootPath), 'old.json');
+      const record = JSON.stringify({ ...batch, outputFiles: [item] });
+      if (mode === 'no-trace') {
+        // 精确同名、同分类登记，彻底没有手续来源时仍按普通文档处理。
+        db.prepare('DELETE FROM template_generation_records WHERE id=?').run(batch.id);
+      } else {
+        fs.mkdirSync(path.dirname(old), { recursive: true });
+        fs.writeFileSync(old, record);
+      }
+      const original = path.join(rootPath, file.relPath);
+      const bytes = fs.readFileSync(original);
+      const peer = path.join(other, file.relPath);
+      fs.mkdirSync(path.dirname(peer), { recursive: true });
+      const replaced = Buffer.alloc(bytes.length, 65);
+      fs.writeFileSync(peer, replaced);
+      const saved = () => db.prepare('SELECT * FROM retainer_download_evidence WHERE document_id=?').all(id);
+      const routes = [url, url.split('?')[0], '/api/documents/' + id + '/docx-preview'];
+      if (mode !== 'no-trace') {
+        fs.renameSync(rootPath, rootPath + '-甲');
+        fs.renameSync(other, rootPath);
+        for (const route of routes) {
+          const result = await app.inject({ url: route });
+          assert.equal(result.statusCode, 409, mode + route);
+          assert.match(result.json().message, /重新定位/);
+          assert.deepEqual(saved(), []);
+        }
+        fs.renameSync(rootPath, other);
+        fs.renameSync(rootPath + '-甲', rootPath);
+      }
+      fs.writeFileSync(original, replaced);
+      for (const route of routes) {
+        const result = await app.inject({ url: route });
+        if (mode === 'no-trace') assert.deepEqual(result.rawPayload, replaced);
+        else assert.equal(result.statusCode, 409, mode + route);
+        assert.deepEqual(saved(), []);
+      }
+      fs.writeFileSync(original, bytes);
+      for (const route of routes) assert.deepEqual((await app.inject({ url: route })).rawPayload, bytes);
+      assert.deepEqual(fs.readFileSync(peer), replaced);
+      if (mode === 'no-trace') assert.deepEqual(saved(), []);
+      else {
+        assert.equal(fs.readFileSync(old, 'utf8'), record);
+        assert.equal(db.prepare('SELECT output_files_json FROM template_generation_records WHERE id=?').get(batch.id)?.output_files_json, JSON.stringify(local));
+      }
+    }
+  }
+});
+
 test('M5-33 旧链接只读取材不回填，依据暂不可保存须提示，直接取件后也不退化成普通读取', async (t) => {
   const { default: Fastify } = await import('fastify');
   const { registerSystemRoutes } = await import('../routes/system.js');

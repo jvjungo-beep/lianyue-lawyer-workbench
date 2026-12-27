@@ -67,15 +67,52 @@ export function prepareRetainerDownloads(records: RetainerTemplateGenerationReco
   if (unavailable) warnings.push('部分旧手续下载依据无法核实或保存，已保留历史明细，请核对原件与本机登记后重试');
 }
 
+function historicalArray(json: unknown): unknown[] {
+  try {
+    const items: unknown = JSON.parse(String(json));
+    if (Array.isArray(items)) return items;
+  } catch { /* 清单损坏时仍可核对本批的模板快照。 */ }
+  return [];
+}
+
+// 首次取旧号不能依赖已经打开过历史列表。展示字段缺失不抹掉同案登记的链接或版本。
+// 空清单只能由批次目录、原模板名和角色共同提示需要保护，不能据此持久认领旧号。
+function localSource(doc: CaseDocument, link: string) {
+  let exact = false, protect = false;
+  const rows = getDb().prepare(`SELECT output_files_json, template_snapshot_json, batch_dir_rel_path
+    FROM template_generation_records WHERE case_id=?`).all(doc.caseId);
+  for (const row of rows) {
+    const outputs = historicalArray(row.output_files_json);
+    let partial = !outputs.length;
+    for (const item of outputs) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) { partial = true; continue; }
+      const { downloadUrl, relPath, sha256 } = item as Record<string, unknown>;
+      const samePath = typeof relPath === 'string' && pathKey(relPath) === pathKey(doc.relPath);
+      const sameHash = typeof sha256 === 'string' && sha256.toLowerCase() === doc.sha256.toLowerCase();
+      if (downloadUrl === link) {
+        if (!samePath || (sha256 != null && !sameHash)) changed();
+        exact = true;
+      } else if (!downloadUrl && samePath && sameHash) protect = true;
+      if (typeof relPath !== 'string') partial = true;
+    }
+    if (partial && doc.docType && doc.parseMethod === 'manual' &&
+        pathKey(String(row.batch_dir_rel_path)) === pathKey(doc.folderPath) &&
+        historicalArray(row.template_snapshot_json).some(item => {
+          if (!item || typeof item !== 'object') return false;
+          const { fileName, role } = item as Record<string, unknown>;
+          return typeof fileName === 'string' && pathKey(fileName) === pathKey(doc.originalFileName) && role === doc.docType;
+        })) protect = true;
+  }
+  return { exact, protect };
+}
+
 export function readRetainerDownload(doc: CaseDocument, rootPath: string): Buffer | undefined {
   const marked = /^doc_retainer_[a-f0-9]{8}$/.test(doc.id);
   if (!marked && (doc.ext.toLowerCase() !== '.docx' || !/^doc_[a-f0-9]{8}$/.test(doc.id))) return;
   const link = '/api/documents/' + encodeURIComponent(doc.id) + '/raw?download=1';
-  const find = (localOnly: boolean) => listTemplateGenerationRecords(doc.caseId, rootPath, [], { localOnly, backfill: false })
-    .flatMap((record) => record.outputFiles as Output[]).filter((item) => item.relPath && item.downloadUrl === link);
-  const local = find(true);
+  const local = localSource(doc, link);
   const saved = marked ? undefined : lookup(doc);
-  const known = marked || !!saved || local.length > 0;
+  const known = marked || !!saved || local.exact || local.protect;
   // 可能直接打开升级前收藏的链接。只在可信案卷内查旧 JSON，不按名称或同路径猜测普通文档。
   const hasLegacy = !marked && fs.existsSync(templateGenerationRecordsDir(rootPath));
   if (!known && !hasLegacy) return;
@@ -91,10 +128,10 @@ export function readRetainerDownload(doc: CaseDocument, rootPath: string): Buffe
     if (!known) return;
     changed();
   }
-  const outputs = hasLegacy ? find(false) : local;
+  const outputs = hasLegacy ? listTemplateGenerationRecords(doc.caseId, rootPath, [], { backfill: false })
+    .flatMap((record) => record.outputFiles as Output[]).filter((item) => item.relPath && item.downloadUrl === link) : [];
   if (!known && !outputs.length) return;
   if (outputs.some((output) => !matches(doc, output))) changed();
-  if (!marked && (saved || !local.length)) remember(doc);
   if (inspectSafeCasePath(rootPath, doc.relPath, 'file')?.stat.size !== doc.sizeBytes) changed();
   // 返回核过摘要的同一份字节，不能验完再按原路径打开一次。
   const file = readSafeCaseFile(rootPath, doc.relPath);
@@ -102,5 +139,7 @@ export function readRetainerDownload(doc: CaseDocument, rootPath: string): Buffe
     targetDir, expectedDirectory: checked.directoryToken, expectedTarget: checked.targetToken
   });
   if (file.sourceSha !== doc.sha256.toLowerCase()) changed();
+  // 校验目录和实际字节后才可记住从旧 JSON 找回的精确链接。失败的首次打开不产生依据。
+  if (!marked && (saved || (!local.exact && outputs.length))) remember(doc);
   return file.buffer;
 }
