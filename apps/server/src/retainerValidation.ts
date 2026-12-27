@@ -316,6 +316,12 @@ const explicitPercent = new RegExp(
   '百分之:?(' + riskValue + ')(?![\\d零一二三四五六七八九十百千万萬亿億点]|[.,/~～至到—–-][\\d零一二三四五六七八九十百]|[eE][+-]?\\d)' +
   '|(?<![+\\-负\\d./零一二三四五六七八九十百千万萬亿億点]|\\d,|\\d[eE])(' + riskValue + ')%', 'g');
 
+// 区间可能只写一次单位，连接符可重复或夹着限额说明。分别检查比例两侧相邻的端点，
+// 不改写原数字、正负号或括号，也不把独立的付款期次和到账天数当成另一比例。
+const rangeConnector = /[至到~〜—–−―‐‑‒…-]+(?:最高|最低|最多|最少|至多|至少|上限|下限|封顶|不超过|不高于|不低于|为|约|含|:|\()*/;
+const lowerEndpoint = new RegExp(/[\d零一二三四五六七八九十百]\)?%?\)?/.source + rangeConnector.source + '$');
+const upperEndpoint = new RegExp(/^\)?/.source + rangeConnector.source + /(?:百分之:?)?\(?[\d零一二三四五六七八九十百]/.source);
+
 /** 不从描述反推结构化比例；文字可不同，所有明确比例都须与已核实的比例相等。 */
 function pureRiskDescriptionMatches(description: string, percent: number): boolean {
   const compact = description.replace(/\s+/g, '')
@@ -325,10 +331,7 @@ function pureRiskDescriptionMatches(description: string, percent: number): boole
   const normalized = Array.from(compact, (c) => riskNumerals[c] ?? c).join('');
   let matches = true;
   const remaining = normalized.replace(explicitPercent, (match: string, after: string, before: string, offset: number) => {
-    // “3 至 5%”的单位只出现在上界，“百分之五至（七）”则只出现在下界。
-    // 只核对紧邻比例的区间端点，保留“第 1 至 3 期按 5%”等独立数字。
-    if (/[\d零一二三四五六七八九十百)]%?\)?[至到~〜—–−-]\(?$/.test(normalized.slice(0, offset)) ||
-        /^\)?[至到~〜—–−-]\(?(?:百分之:?)?\(?[\d零一二三四五六七八九十百]/.test(normalized.slice(offset + match.length))) {
+    if (lowerEndpoint.test(normalized.slice(0, offset)) || upperEndpoint.test(normalized.slice(offset + match.length))) {
       matches = false;
     }
     const value = String(after || before).replace(/[()]/g, '');
