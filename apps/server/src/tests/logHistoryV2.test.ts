@@ -187,48 +187,84 @@ test('M2.3 错回执进入待核实；二次确认取消零写；删除 409 冲�
     assert.equal(checked.errorCode, 'RECEIPT_MISMATCH');
     sim.operationOverride.delete(opId);
 
-    // 删除二次确认取消（含伪造的直连请求头）零写入、零确认签发。
-    const beforeDeleteRequests = sim.requests.length;
+    // P0-4：删除预览凭证绑定对象与版本；仅凭 userConfirmed 或伪造直连头不能代签删除。
     const deleteLogId = 'hist-log-1';
-    const cancel = await app.inject({
+    const deletePreview = await app.inject({
+      method: 'POST', url: `/api/team-collab/v2/logs/${deleteLogId}/delete-preview`,
+      headers: { 'x-litigation-direct-user': '1' },
+      payload: { profileId, expectedRevision: 1 }
+    });
+    assert.equal(deletePreview.statusCode, 200, deletePreview.body);
+    assert.equal(deletePreview.json().preview.revision, 1);
+    assert.equal(deletePreview.json().preview.content, '历史正文-v1');
+    // 取消二次确认：不发送删除请求，中央写请求数为零。
+    const beforeDeleteRequests = sim.requests.filter((req) => req.method === 'POST' && req.path.endsWith('/delete')).length;
+    const forgetPreview = await app.inject({
       method: 'POST', url: `/api/team-collab/v2/logs/${deleteLogId}/delete`,
       headers: { 'x-litigation-direct-user': '1' },
-      payload: { profileId, expectedRevision: 1, reason: '取消的删除', operationId: `del-cancel-${randomUUID()}` }
+      payload: { profileId, expectedRevision: 1, reason: '取消的删除', operationId: `del-cancel-${randomUUID()}`, userConfirmed: true }
     });
-    assert.equal(cancel.statusCode, 400, cancel.body);
-    assert.equal(cancel.json().code, 'CONFIRMATION_REQUIRED');
-    assert.equal(sim.requests.length, beforeDeleteRequests, '取消二次确认不得触达中央');
+    assert.equal(forgetPreview.statusCode, 400, forgetPreview.body);
+    const missingToken = await app.inject({
+      method: 'POST', url: `/api/team-collab/v2/logs/${deleteLogId}/delete`,
+      headers: { 'x-litigation-direct-user': '1' },
+      payload: { profileId, expectedRevision: 1, reason: '缺少预览凭证', operationId: `del-cancel-${randomUUID()}` }
+    });
+    assert.equal(missingToken.statusCode, 403, missingToken.body);
+    assert.equal(missingToken.json().code, 'PREVIEW_REQUIRED');
+    assert.equal(sim.requests.filter((req) => req.method === 'POST' && req.path.endsWith('/delete')).length, beforeDeleteRequests);
     assert.equal(sim.getLog(deleteLogId)!.deleted, false);
 
-    // 确认后按错误所见版本删除：中央 409 REVISION_CONFLICT，原稿与删除状态不变。
-    sim.seedLog; // no-op reference
-    const staleDelete = await app.inject({
-      method: 'POST', url: `/api/team-collab/v2/logs/${deleteLogId}/delete`,
-      headers: { 'x-litigation-direct-user': '1' },
-      payload: { profileId, expectedRevision: 9, reason: '过期版本删除', operationId: `del-stale-${randomUUID()}`, userConfirmed: true }
+    // 错误所见版本的删除预览：中央当前版本不符 409 REVISION_CONFLICT，不签发删除凭证或删除。
+    const stalePreview = await app.inject({
+      method: 'POST', url: `/api/team-collab/v2/logs/${deleteLogId}/delete-preview`,
+      payload: { profileId, expectedRevision: 9 }
     });
-    // 确认签发本身会校验版本并返回 409，或删除返回冲突；两种情况都不得删除。
-    assert.ok([200, 409].includes(staleDelete.statusCode), staleDelete.body);
-    if (staleDelete.statusCode === 200) {
-      assert.equal(staleDelete.json().outbox.state, 'conflict');
-      assert.equal(staleDelete.json().outbox.errorCode, 'REVISION_CONFLICT');
-    }
+    assert.equal(stalePreview.statusCode, 409, stalePreview.body);
+    assert.equal(stalePreview.json().code, 'REVISION_CONFLICT');
     assert.equal(sim.getLog(deleteLogId)!.deleted, false, '过期版本删除不得生效');
 
-    // 清稿必须显式二次确认。
+    // 重复使用同一删除预览凭证必须拒绝（一次性）。
+    const usedOnce = await app.inject({
+      method: 'POST', url: `/api/team-collab/v2/logs/${deleteLogId}/delete`,
+      payload: {
+        profileId, expectedRevision: 1, reason: '第一次故意失败', operationId: `del-bad-${randomUUID()}`,
+        previewToken: deletePreview.json().previewToken
+      }
+    });
+    // 原因缺失/确认签发失败不产生删除；此处仍携带有效凭证，可能 200 或 409，但必须只消费一次。
+    assert.ok([200, 409].includes(usedOnce.statusCode), usedOnce.body);
+    const reused = await app.inject({
+      method: 'POST', url: `/api/team-collab/v2/logs/${deleteLogId}/delete`,
+      payload: {
+        profileId, expectedRevision: 1, reason: '重复凭证', operationId: `del-dup-${randomUUID()}`,
+        previewToken: deletePreview.json().previewToken
+      }
+    });
+    assert.equal(reused.statusCode, 409, reused.body);
+    assert.equal(reused.json().code, 'PREVIEW_CONSUMED');
+
+    // 清稿必须绑定工作台清稿预览凭证。
     const key = getProfileKey(profileId);
     saveDraftV2(db, key, {
       profileId, draftId: 'clear-draft', caseId, date: '2026-12-24', content: '待清稿草稿'
     });
+    const clearPreview = await app.inject({
+      method: 'POST', url: '/api/team-collab/v2/drafts/clear-draft/clear-preview',
+      payload: { profileId }
+    });
+    assert.equal(clearPreview.statusCode, 200, clearPreview.body);
+    assert.equal(clearPreview.json().preview.content, '待清稿草稿');
     const clearCancel = await app.inject({
       method: 'DELETE', url: '/api/team-collab/v2/drafts/clear-draft',
-      payload: { profileId, expectedVersion: 1, userConfirmed: false }
+      payload: { profileId, expectedVersion: 1 }
     });
-    assert.equal(clearCancel.statusCode, 400, clearCancel.body);
+    assert.equal(clearCancel.statusCode, 403, clearCancel.body);
+    assert.equal(clearCancel.json().code, 'PREVIEW_REQUIRED');
     assert.ok(getDraftV2(db, key, profileId, 'clear-draft'), '取消清稿不得删除草稿');
     const cleared = await app.inject({
       method: 'DELETE', url: '/api/team-collab/v2/drafts/clear-draft',
-      payload: { profileId, expectedVersion: 1, userConfirmed: true }
+      payload: { profileId, expectedVersion: 1, previewToken: clearPreview.json().previewToken }
     });
     assert.equal(cleared.statusCode, 200, cleared.body);
     assert.equal(getDraftV2(db, key, profileId, 'clear-draft'), null);
@@ -257,14 +293,23 @@ test('M2.3 同一历史版本两台设备竞争恢复只成功一次；空列表
     });
     assert.equal(preview.statusCode, 200, preview.body);
     assert.equal(preview.json().preview.sourceDigest, sourceDigest);
+    assert.ok(preview.json().previewToken);
 
-    const requestRestore = async (device: typeof device1) => app.inject({
-      method: 'POST', url: '/api/team-collab/v2/logs/restore-log-1/restore',
-      payload: {
-        profileId: device.profile.profileId, expectedRevision: 2, sourceRevision: 1,
-        sourceDigest, reason: '回到 v1 已确认正文', operationId: `restore-${randomUUID()}`
-      }
-    });
+    const requestRestore = async (device: typeof device1) => {
+      const previewForDevice = await app.inject({
+        method: 'POST', url: '/api/team-collab/v2/logs/restore-log-1/restore-preview',
+        payload: { profileId: device.profile.profileId, expectedRevision: 2, sourceRevision: 1 }
+      });
+      assert.equal(previewForDevice.statusCode, 200, previewForDevice.body);
+      return app.inject({
+        method: 'POST', url: '/api/team-collab/v2/logs/restore-log-1/restore',
+        payload: {
+          profileId: device.profile.profileId, expectedRevision: 2, sourceRevision: 1,
+          sourceDigest, reason: '回到 v1 已确认正文', operationId: `restore-${randomUUID()}`,
+          previewToken: previewForDevice.json().previewToken
+        }
+      });
+    };
     const [first, second] = await Promise.all([requestRestore(device1), requestRestore(device2)]);
     assert.equal(first.statusCode, 200, first.body);
     assert.equal(second.statusCode, 200, second.body);

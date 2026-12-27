@@ -424,11 +424,18 @@ function assertEventPageShape(page: WorkLogV2EventPage): void {
     if (declared.some((count) => count !== declared[0]) || group.length !== declared[0]) {
       throw new WorkLogV2Error('同一中央事务的可见事件不完整', 409, 'EVENT_TRANSACTION_INVALID');
     }
+    // P1-1：同事务尾部可能有隐藏事件，transactionLastSeq 是全局事务末序号，可大于可见子集末序号。
+    const firstTransactionLastSeq = group[0]!.transactionLastSeq;
+    if (firstTransactionLastSeq === undefined
+      || group.some((event) => event.transactionLastSeq !== firstTransactionLastSeq)
+      || firstTransactionLastSeq < group.at(-1)!.seq) {
+      throw new WorkLogV2Error('中央事务末序号不一致或早于可见事件，游标停止推进', 409, 'EVENT_TRANSACTION_INVALID');
+    }
     const complete = group.every((event, index) => event.visibleTransactionComplete === true
       && event.visibleTransactionIndex === index + 1
       && event.visibleTransactionFirstSeq === group[0]!.seq
       && event.visibleTransactionLastSeq === group.at(-1)!.seq
-      && event.transactionLastSeq === group.at(-1)!.seq);
+      && event.transactionLastSeq! >= event.visibleTransactionLastSeq!);
     if (!complete) throw new WorkLogV2Error('中央可见事务边界不完整，游标停止推进', 409, 'EVENT_TRANSACTION_INVALID');
   }
 }

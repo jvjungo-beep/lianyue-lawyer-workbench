@@ -239,3 +239,21 @@ export function mapDraftToView(draft: WorkLogV2Draft): PersonalLogDraftView {
     version: draft.version
   };
 }
+
+
+/** P1-8：统一归一化中央 409 details.current（logDate -> date）供三方对照使用。 */
+export function normalizeLogV2ConflictCurrent(raw: Record<string, unknown> | null | undefined): {
+  date: string; content: string; revision: number; deleted: boolean;
+} | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const revision = Number(raw.revision);
+  if (!Number.isInteger(revision) || revision < 1) return null;
+  const date = typeof raw.logDate === 'string' ? raw.logDate : typeof raw.date === 'string' ? raw.date : '';
+  if (!date) return null;
+  return {
+    date,
+    content: typeof raw.content === 'string' ? raw.content : '',
+    revision,
+    deleted: raw.deleted === true
+  };
+}

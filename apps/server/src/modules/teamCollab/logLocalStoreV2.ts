@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   WORK_LOG_DEFAULT_FEATURE_FLAGS, WORK_LOG_FEATURE_FLAGS,
@@ -57,7 +57,7 @@ export function ensureLogLocalSchemaV2(db: DatabaseSync, options: { skipBackup?:
   const requiredTables = [
     'log_profiles_v2', 'log_case_links_v2', 'log_drafts_v2', 'log_outbox_v2', 'log_sync_v2',
     'log_projection_v2', 'log_sync_events_v2', 'log_sync_stage_v2', 'log_authority_v2',
-    'case_log_authority_v2'
+    'case_log_authority_v2', 'workbench_v2_previews'
   ];
   const missing = requiredTables.some((name) => !preTables.includes(name));
   if (missing && !options.skipBackup && mainFile && mainFile !== ':memory:') {
@@ -139,6 +139,7 @@ export function ensureLogLocalSchemaV2(db: DatabaseSync, options: { skipBackup?:
         request_fingerprint TEXT NOT NULL,
         state TEXT NOT NULL CHECK(state IN ('queued_local','sending','unknown','committed','rejected','conflict','not_found')),
         receipt_ciphertext TEXT,
+        conflict_ciphertext TEXT,
         error_code TEXT,
         attempt_count INTEGER NOT NULL DEFAULT 0,
         next_retry_at TEXT,
@@ -228,7 +229,26 @@ export function ensureLogLocalSchemaV2(db: DatabaseSync, options: { skipBackup?:
         updated_at TEXT NOT NULL,
         PRIMARY KEY(profile_id, portable_case_id)
       );
+      CREATE TABLE IF NOT EXISTS workbench_v2_previews (
+        preview_id TEXT PRIMARY KEY,
+        token_hash TEXT NOT NULL UNIQUE,
+        profile_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        expected_revision INTEGER,
+        payload_json TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        consumed_at TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_workbench_v2_previews_profile
+        ON workbench_v2_previews(profile_id, action, target_id, created_at DESC);
     `);
+    // 旧库增量补列：冲突时保存中央 409 current 加密快照，供前端三方对照。
+    const outboxColumns = (db.prepare('PRAGMA table_info(log_outbox_v2)').all() as Array<{ name: string }>).map((col) => col.name);
+    if (!outboxColumns.includes('conflict_ciphertext')) {
+      db.exec('ALTER TABLE log_outbox_v2 ADD COLUMN conflict_ciphertext TEXT');
+    }
     if (ownsTransaction) db.exec('COMMIT');
     schemaDatabasesV2.add(db);
   } catch (error) {
@@ -553,6 +573,7 @@ interface OutboxRow {
   request_fingerprint: string;
   state: WorkLogOutboxRecordV2['state'];
   receipt_ciphertext: string | null;
+  conflict_ciphertext: string | null;
   error_code: string | null;
   attempt_count: number;
   next_retry_at: string | null;
@@ -565,13 +586,15 @@ interface OutboxRow {
 export interface OutboxInternalRow extends OutboxRow {
   request: Record<string, unknown>;
   receipt: Record<string, unknown> | null;
+  conflictCurrent: Record<string, unknown> | null;
 }
 
 function outboxInternal(key: Buffer, row: OutboxRow): OutboxInternalRow {
   return {
     ...row,
     request: JSON.parse(decryptV2Field(key, row.request_ciphertext)) as Record<string, unknown>,
-    receipt: row.receipt_ciphertext ? JSON.parse(decryptV2Field(key, row.receipt_ciphertext)) as Record<string, unknown> : null
+    receipt: row.receipt_ciphertext ? JSON.parse(decryptV2Field(key, row.receipt_ciphertext)) as Record<string, unknown> : null,
+    conflictCurrent: row.conflict_ciphertext ? JSON.parse(decryptV2Field(key, row.conflict_ciphertext)) as Record<string, unknown> : null
   };
 }
 
@@ -590,7 +613,8 @@ function outboxPublic(key: Buffer, row: OutboxRow): WorkLogOutboxRecordV2 {
     ...(row.next_retry_at ? { nextRetryAt: row.next_retry_at } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    ...(internal.receipt ? { receipt: internal.receipt as any } : {})
+    ...(internal.receipt ? { receipt: internal.receipt as any } : {}),
+    ...(internal.conflictCurrent ? { conflictCurrent: internal.conflictCurrent } : {})
   };
 }
 
@@ -666,6 +690,7 @@ export function updateOutboxV2(db: DatabaseSync, key: Buffer, profileId: string,
   state?: WorkLogOutboxRecordV2['state'];
   errorCode?: string | null;
   receipt?: Record<string, unknown> | null;
+  conflictCurrent?: Record<string, unknown> | null;
   attemptCount?: number;
   nextRetryAt?: string | null;
   leaseUntil?: string | null;
@@ -679,11 +704,13 @@ export function updateOutboxV2(db: DatabaseSync, key: Buffer, profileId: string,
     const now = patch.now || new Date().toISOString();
     db.prepare(`UPDATE log_outbox_v2 SET
       state=COALESCE(?,state), error_code=COALESCE(?,error_code), receipt_ciphertext=COALESCE(?,receipt_ciphertext),
+      conflict_ciphertext=COALESCE(?,conflict_ciphertext),
       attempt_count=COALESCE(?,attempt_count), next_retry_at=?, lease_until=?, sender_token=?,
       updated_at=? WHERE profile_id=? AND operation_id=?`)
       .run(
         patch.state ?? null, patch.errorCode ?? null,
         patch.receipt !== undefined ? (patch.receipt ? encryptV2Field(key, JSON.stringify(patch.receipt)) : null) : null,
+        patch.conflictCurrent !== undefined ? (patch.conflictCurrent ? encryptV2Field(key, JSON.stringify(patch.conflictCurrent)) : null) : null,
         patch.attemptCount ?? null, patch.nextRetryAt ?? null, patch.leaseUntil ?? null,
         patch.senderToken ?? null, now, profileId, operationId
       );
@@ -873,4 +900,73 @@ export function profileHasCommittedLogsV2(db: DatabaseSync, profileId: string): 
       .get(profileId) as { count?: number } | undefined;
     return Number(row?.count ?? 0);
   } catch { return 0; }
+}
+
+
+// ─── 工作台交互预览凭证（一次性，绑定动作与对象版本） ─────────────────────
+export interface WorkbenchV2PreviewInput {
+  profileId: string;
+  action: string;
+  targetId: string;
+  expectedRevision?: number | null;
+  payload?: Record<string, unknown>;
+  ttlMs?: number;
+  now?: Date;
+}
+
+export function createWorkbenchV2Preview(db: DatabaseSync, input: WorkbenchV2PreviewInput): {
+  previewId: string; previewToken: string; expiresAt: string;
+} {
+  ensureLogLocalSchemaV2(db);
+  const previewId = randomUUID();
+  const previewToken = randomBytes(32).toString('base64url');
+  const tokenHash = createHash('sha256').update(previewToken, 'utf8').digest('hex');
+  const now = input.now ?? new Date();
+  const expiresAt = new Date(now.getTime() + (input.ttlMs ?? 5 * 60_000)).toISOString();
+  writeLogLocalTransaction(db, () => {
+    db.prepare(`INSERT INTO workbench_v2_previews(
+      preview_id, token_hash, profile_id, action, target_id, expected_revision,
+      payload_json, expires_at, created_at
+    ) VALUES (?,?,?,?,?,?,?,?,?)`).run(
+      previewId, tokenHash, input.profileId, input.action, input.targetId,
+      input.expectedRevision ?? null, JSON.stringify(input.payload ?? {}), expiresAt, now.toISOString()
+    );
+  });
+  return { previewId, previewToken, expiresAt };
+}
+
+export function consumeWorkbenchV2Preview(db: DatabaseSync, input: {
+  profileId: string; previewToken: string; action: string; targetId: string;
+  expectedRevision?: number | null; now?: Date;
+}): Record<string, unknown> {
+  ensureLogLocalSchemaV2(db);
+  if (typeof input.previewToken !== 'string' || input.previewToken.length < 20) {
+    throw new WorkLogV2Error('缺少有效的工作台预览凭证，请先打开预览并确认', 403, 'PREVIEW_INVALID');
+  }
+  const tokenHash = createHash('sha256').update(input.previewToken, 'utf8').digest('hex');
+  const now = input.now ?? new Date();
+  return writeLogLocalTransaction(db, () => {
+    const row = db.prepare('SELECT * FROM workbench_v2_previews WHERE token_hash=?').get(tokenHash) as {
+      preview_id: string; profile_id: string; action: string; target_id: string;
+      expected_revision: number | null; payload_json: string; expires_at: string;
+      consumed_at: string | null;
+    } | undefined;
+    if (!row || row.profile_id !== input.profileId || row.action !== input.action
+      || row.target_id !== input.targetId) {
+      throw new WorkLogV2Error('预览凭证与当前对象或动作不匹配', 403, 'PREVIEW_INVALID');
+    }
+    if (input.expectedRevision !== undefined && input.expectedRevision !== null
+      && Number(row.expected_revision) !== Number(input.expectedRevision)) {
+      throw new WorkLogV2Error('所见版本已变化，请重新打开预览并确认', 409, 'PREVIEW_STALE');
+    }
+    if (row.consumed_at) throw new WorkLogV2Error('预览凭证已使用，请重新预览', 409, 'PREVIEW_CONSUMED');
+    if (Date.parse(row.expires_at) <= now.getTime()) {
+      throw new WorkLogV2Error('预览凭证已过期，请重新预览', 410, 'PREVIEW_EXPIRED');
+    }
+    const updated = db.prepare('UPDATE workbench_v2_previews SET consumed_at=? WHERE preview_id=? AND consumed_at IS NULL')
+      .run(now.toISOString(), row.preview_id);
+    if (Number(updated.changes) !== 1) throw new WorkLogV2Error('预览凭证已被使用', 409, 'PREVIEW_CONSUMED');
+    try { return JSON.parse(row.payload_json) as Record<string, unknown>; }
+    catch { throw new WorkLogV2Error('预览凭证内容损坏', 500, 'PREVIEW_INVALID'); }
+  });
 }

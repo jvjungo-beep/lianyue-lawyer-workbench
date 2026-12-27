@@ -234,6 +234,8 @@ export interface WorkLogOutboxRecordV2 {
   createdAt: string;
   updatedAt: string;
   receipt?: WorkLogV2Receipt;
+  /** 409 冲突时中央返回的当前版快照（仅内存/本机加密保存，用于三方对照）。 */
+  conflictCurrent?: Record<string, unknown>;
 }
 
 export interface WorkLogV2ConfirmRequest {

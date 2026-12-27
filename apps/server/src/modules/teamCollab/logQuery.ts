@@ -7,6 +7,8 @@ import {
 } from './logLocalStoreV2.js';
 import { getProfileKey, requireWorkLogProfileRow } from './logProfiles.js';
 import { assertWorkLogProfileReadableV2 } from './logSyncV2.js';
+import { v2TakeoverPortableCaseId } from './logAuthorityV2.js';
+export { v2TakeoverPortableCaseId } from './logAuthorityV2.js';
 
 const OWNER_ACTIONS: WorkLogActionV2[] = [
   'read', 'append', 'edit', 'delete', 'restore', 'history', 'view_deleted',
@@ -189,14 +191,8 @@ export function listProjectedDeletedLogsV2(
 /** 旧本机日志写入口的接管检查：已切到个人空间同步的案件禁止再经旧路径写入。 */
 export function assertLocalCaseLogWritableV2(db: DatabaseSync, localCaseId: string): void {
   ensureLogLocalSchemaV2(db);
-  const binding = db.prepare('SELECT portable_id FROM case_identity_bindings WHERE local_case_id=?')
-    .get(localCaseId) as { portable_id: string } | undefined;
-  const portableId = binding?.portable_id;
-  if (!portableId) return;
-  const authority = db.prepare(
-    "SELECT 1 FROM case_log_authority_v2 WHERE portable_case_id=? AND authority IN ('personal_sync','team_sync') LIMIT 1"
-  ).get(portableId);
-  if (authority) {
+  const portableId = v2TakeoverPortableCaseId(db, localCaseId);
+  if (portableId) {
     throw new WorkLogV2Error('该案件已启用个人空间同步，旧本机日志写入口已冻结，请使用新版协议', 426, 'CLIENT_UPGRADE_REQUIRED');
   }
 }
@@ -211,27 +207,6 @@ export function recordProjectedAuthorityV2(db: DatabaseSync, profileId: string, 
   recordAuthorityV2(db, { profileId, logId, portableCaseId, authority: 'personal_sync' });
 }
 
-export function v2TakeoverPortableCaseId(db: DatabaseSync, localCaseId: string): string | null {
-  ensureLogLocalSchemaV2(db);
-  const binding = db.prepare('SELECT portable_id FROM case_identity_bindings WHERE local_case_id=?')
-    .get(localCaseId) as { portable_id: string } | undefined;
-  if (binding?.portable_id) {
-    const authority = db.prepare(
-      "SELECT 1 FROM case_log_authority_v2 WHERE portable_case_id=? AND authority IN ('personal_sync','team_sync') LIMIT 1"
-    ).get(binding.portable_id);
-    if (authority) return binding.portable_id;
-  }
-  // 也认本机用户确认过的 V2 案件映射，避免未写 _案件标识.md 的隔离夹具漏判接管。
-  const linked = db.prepare(`
-    SELECT l.portable_case_id AS portable_id FROM log_case_links_v2 l
-    JOIN case_log_authority_v2 a ON a.portable_case_id = l.portable_case_id
-    WHERE l.local_case_id=? AND l.confirmed=1 AND a.authority IN ('personal_sync','team_sync')
-    ORDER BY l.updated_at DESC LIMIT 1
-  `).get(localCaseId) as { portable_id: string } | undefined;
-  return linked?.portable_id ?? null;
-}
-
-/** 旧导出 / 备份 / Agent / MCP 入口：个人空间同步接管的案件默认不给 V2 正文。 */
 export function assertCaseNotV2LegacyExport(db: DatabaseSync, localCaseId: string): void {
   if (v2TakeoverPortableCaseId(db, localCaseId)) {
     throw new WorkLogV2Error(

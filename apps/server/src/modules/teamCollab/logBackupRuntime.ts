@@ -252,6 +252,7 @@ export async function startLogBackup(input: {
   unassignedLogIds?: string[]; destinationId: string; password: string;
 }): Promise<PublicLogBackupJob> {
   const plan = storedPlan(input.planId);
+  for (const caseId of plan.scope.caseIds) assertCaseNotV2LegacyExport(getDb(), caseId);
   const scope = normalizeScope(input.caseIds, input.unassignedLogIds);
   if (plan.source !== input.scope || plan.destinationId !== input.destinationId || JSON.stringify(plan.scope) !== JSON.stringify(scope)) {
     throw new Error('备份执行参数与预览不一致');

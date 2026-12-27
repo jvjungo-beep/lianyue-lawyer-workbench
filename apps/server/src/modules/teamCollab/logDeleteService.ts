@@ -8,6 +8,7 @@ import { submitRemoteOperation } from './remoteClient.js';
 import { getCaseLog } from '../../caseLogService.js';
 import { currentLocalLogRevision, ensureLocalLogBaselineInTx, LocalLogVersionError } from './localLogVersions.js';
 import { writeCollabLocalTransaction } from './localStore.js';
+import { assertLogNotTakenOverByV2 } from './logAuthorityV2.js';
 
 export async function confirmLogDeletion(
   db: DatabaseSync,
@@ -18,6 +19,7 @@ export async function confirmLogDeletion(
 ): Promise<CollabConfirmation> {
   if (!input.userConfirmed) throw new Error('必须完成实际二次确认');
   if (!input.reason.trim()) throw new Error('删除原因不能为空');
+  if (collabMode() !== 'remote') assertLogNotTakenOverByV2(db, input.logId, input.caseId);
   if (collabMode() === 'remote') {
     const config = readRemoteCollabConfig();
     if (!config) throw new Error('尚未配置中央协作身份');

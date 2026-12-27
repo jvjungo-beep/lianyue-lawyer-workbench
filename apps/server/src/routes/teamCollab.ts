@@ -1,8 +1,9 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import {
   localDateString,
   digestCollabContent,
+  canonicalizeCollabJson,
   type TeamLogAction,
   type CaseLogUpdateInput,
   type CaseTodosLogsBatchOperation,
@@ -100,7 +101,7 @@ import { establishLocalLogBaseline } from '../modules/teamCollab/localBaselineSe
 import {
   WorkLogV2Error, ensureLogLocalSchemaV2, getProfilePublicV2, getSyncStateV2,
   getDraftV2, listDraftsV2, saveDraftV2, discardDraftV2, discardSubmittedDraftV2,
-  upsertCaseLinkV2
+  upsertCaseLinkV2, createWorkbenchV2Preview, consumeWorkbenchV2Preview
 } from '../modules/teamCollab/logLocalStoreV2.js';
 import {
   bindWorkLogProfileFromCentral, getWorkLogProfileStatusV2, syncWorkLogProfileV2
@@ -1080,6 +1081,13 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     if (!content.trim()) throw new WorkLogV2Error('日志正文不能为空', 400, 'VALIDATION_ERROR');
     if (Array.from(content).length > 20_000) throw new WorkLogV2Error('日志正文超过 20000 个 Unicode 码点', 413, 'BODY_TOO_LARGE');
   }
+  function requireV2PreviewToken(body: Record<string, unknown>): string {
+    const token = body.previewToken;
+    if (typeof token !== 'string' || token.length < 20) {
+      throw new WorkLogV2Error('必须绑定工作台交互预览凭证，请先在界面打开对象预览并确认', 403, 'PREVIEW_REQUIRED');
+    }
+    return token;
+  }
   function requireV2ProfileId(body: Record<string, unknown>): string {
     const profileId = requireV2String(body, 'profileId');
     requireWorkLogProfileRow(getDb(), profileId);
@@ -1171,7 +1179,34 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     const found = findProjectedLogV2(getDb(), profileId, req.params.logId);
     if (!found) throw new WorkLogV2Error('未找到该个人空间日志', 404, 'NOT_FOUND');
     const profile = getProfilePublicV2(getDb(), profileId)!;
-    return { log: found.payload, allowedActions: projectedActions(profile.featureFlags) };
+    const payload = found.payload;
+    const logDate = typeof payload.logDate === 'string'
+      ? payload.logDate
+      : typeof payload.date === 'string'
+        ? payload.date
+        : (found.row.log_date ?? '');
+    const content = typeof payload.content === 'string' ? payload.content : '';
+    const logId = typeof payload.logId === 'string' ? payload.logId : found.row.log_id;
+    // 统一响应为前端 WorkLogV2ClientLog 契约：logDate -> date，并保留 revision/deleted 等字段。
+    const clientLog = {
+      id: logId,
+      logId,
+      caseId: null,
+      portableCaseId: typeof payload.portableCaseId === 'string' ? payload.portableCaseId : found.row.portable_case_id,
+      caseName: typeof payload.caseName === 'string' ? payload.caseName : '',
+      date: logDate,
+      content,
+      authorId: null,
+      authorName: null,
+      ...(typeof payload.authorMemberUuid === 'string' ? { authorMemberUuid: payload.authorMemberUuid } : {}),
+      revision: Number(payload.revision ?? found.row.revision),
+      deleted: payload.deleted === true || found.row.deleted === 1,
+      audience: 'personal' as const,
+      clientVisible: payload.clientVisible === true,
+      source: 'personal_sync' as const,
+      lastSeq: Number(payload.lastSeq ?? found.row.last_seq)
+    };
+    return { log: clientLog, allowedActions: projectedActions(profile.featureFlags) };
   }));
 
   app.post('/api/team-collab/v2/logs', async (req, reply) => writeCaseLogs(reply, async () => {
@@ -1237,23 +1272,61 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     }
     const logId = req.params.logId;
     if (!/^[A-Za-z0-9._:-]{1,160}$/.test(logId)) throw new WorkLogV2Error('日志标识无效', 400, 'VALIDATION_ERROR');
-    return workLogV2Request(profileId, {
+    const central = await workLogV2Request<{ preview: Record<string, unknown> }>(profileId, {
       method: 'POST',
       path: `/v2/workspaces/${encodeURIComponent(profile.workspaceId)}/logs/${encodeURIComponent(logId)}/restore-preview`,
       body: { protocolVersion: 2, expectedRevision, sourceRevision }
     });
+    const preview = central.preview;
+    const token = createWorkbenchV2Preview(getDb(), {
+      profileId, action: 'restore_log', targetId: logId, expectedRevision,
+      payload: {
+        sourceRevision, sourceDigest: preview.sourceDigest, expectedRevision,
+        currentDeleted: preview.currentDeleted === true
+      }
+    });
+    return { preview, previewToken: token.previewToken, previewExpiresAt: token.expiresAt };
+  }));
+
+  app.post<{ Params: { logId: string } }>('/api/team-collab/v2/logs/:logId/delete-preview', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, ['profileId', 'expectedRevision']);
+    const profileId = requireV2ProfileId(body);
+    const profile = getProfilePublicV2(getDb(), profileId)!;
+    const expectedRevision = Number(body.expectedRevision);
+    if (!Number.isInteger(expectedRevision) || expectedRevision < 1) throw new WorkLogV2Error('缺少所见版本', 400, 'VERSION_REQUIRED');
+    const logId = req.params.logId;
+    if (!/^[A-Za-z0-9._:-]{1,160}$/.test(logId)) throw new WorkLogV2Error('日志标识无效', 400, 'VALIDATION_ERROR');
+    const central = await workLogV2Request<{ log: Record<string, unknown> }>(profileId, {
+      method: 'GET',
+      path: `/v2/workspaces/${encodeURIComponent(profile.workspaceId)}/logs/${encodeURIComponent(logId)}`
+    });
+    const log = central.log;
+    if (Number(log.revision) !== expectedRevision) {
+      throw new WorkLogV2Error('日志版本已变化，请刷新后重新预览删除', 409, 'REVISION_CONFLICT', { current: log });
+    }
+    const preview = {
+      logId, date: log.logDate, content: log.content, revision: Number(log.revision),
+      clientVisible: log.clientVisible === true, caseName: log.caseName ?? null,
+      portableCaseId: log.portableCaseId ?? null
+    };
+    const token = createWorkbenchV2Preview(getDb(), {
+      profileId, action: 'delete_log', targetId: logId, expectedRevision, payload: { logId, expectedRevision }
+    });
+    return { preview, previewToken: token.previewToken, previewExpiresAt: token.expiresAt };
   }));
 
   app.post<{ Params: { logId: string } }>('/api/team-collab/v2/logs/:logId/delete', async (req, reply) => writeCaseLogs(reply, async () => {
-    const body = assertV2Keys(req.body, ['profileId', 'expectedRevision', 'reason', 'operationId', 'userConfirmed']);
-    if (body.userConfirmed !== true) {
-      throw new WorkLogV2Error('删除日志必须由用户明确二次确认，禁止凭请求头或代理代点', 400, 'CONFIRMATION_REQUIRED');
-    }
+    const body = assertV2Keys(req.body, ['profileId', 'expectedRevision', 'reason', 'operationId', 'previewToken']);
     const profileId = requireV2ProfileId(body);
     const expectedRevision = Number(body.expectedRevision);
     if (!Number.isInteger(expectedRevision) || expectedRevision < 1) throw new WorkLogV2Error('缺少所见版本', 400, 'VERSION_REQUIRED');
     const reason = requireV2String(body, 'reason');
     const operationId = typeof body.operationId === 'string' && body.operationId.trim() ? body.operationId.trim() : randomUUID();
+    // 必须绑定工作台交互预览凭证（一次性）；仅凭 JSON 布尔值不能代签中央确认。
+    consumeWorkbenchV2Preview(getDb(), {
+      profileId, previewToken: requireV2PreviewToken(body),
+      action: 'delete_log', targetId: req.params.logId, expectedRevision
+    });
     const confirmation = await createWorkLogDeleteConfirmationV2(getDb(), profileId, {
       targetOperationId: operationId, logId: req.params.logId, expectedRevision, reason
     });
@@ -1267,7 +1340,7 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
   app.post<{ Params: { logId: string } }>('/api/team-collab/v2/logs/:logId/restore', async (req, reply) => writeCaseLogs(reply, async () => {
     const body = assertV2Keys(req.body, [
       'profileId', 'expectedRevision', 'sourceRevision', 'sourceDigest', 'reason',
-      'operationId', 'requiresDeletedConfirmation', 'userConfirmed'
+      'operationId', 'previewToken'
     ]);
     const profileId = requireV2ProfileId(body);
     const expectedRevision = Number(body.expectedRevision);
@@ -1279,11 +1352,16 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     if (!/^[a-f0-9]{64}$/.test(sourceDigest)) throw new WorkLogV2Error('来源摘要无效', 400, 'VALIDATION_ERROR');
     const reason = requireV2String(body, 'reason');
     const operationId = typeof body.operationId === 'string' && body.operationId.trim() ? body.operationId.trim() : randomUUID();
+    const previewPayload = consumeWorkbenchV2Preview(getDb(), {
+      profileId, previewToken: requireV2PreviewToken(body),
+      action: 'restore_log', targetId: req.params.logId, expectedRevision
+    });
+    if (Number(previewPayload.sourceRevision) !== sourceRevision
+      || previewPayload.sourceDigest !== sourceDigest) {
+      throw new WorkLogV2Error('恢复来源与工作台预览凭证不一致，请重新预览', 409, 'PREVIEW_STALE');
+    }
     let confirmationId: string | undefined;
-    if (body.requiresDeletedConfirmation === true) {
-      if (body.userConfirmed !== true) {
-        throw new WorkLogV2Error('恢复已删除日志必须由用户明确二次确认', 400, 'CONFIRMATION_REQUIRED');
-      }
+    if (previewPayload.currentDeleted === true) {
       const confirmation = await createWorkLogRestoreConfirmationV2(getDb(), profileId, {
         targetOperationId: operationId, logId: req.params.logId, expectedRevision,
         sourceRevision, sourceDigest, reason
@@ -1355,19 +1433,36 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
     return { draft };
   }));
 
+  app.post<{ Params: { draftId: string } }>('/api/team-collab/v2/drafts/:draftId/clear-preview', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, ['profileId']);
+    const profileId = requireV2ProfileId(body);
+    const key = getProfileKey(profileId);
+    const draft = getDraftV2(getDb(), key, profileId, req.params.draftId);
+    if (!draft) throw new WorkLogV2Error('未找到该本机草稿', 404, 'DRAFT_NOT_FOUND');
+    const token = createWorkbenchV2Preview(getDb(), {
+      profileId, action: 'draft_clear', targetId: req.params.draftId, expectedRevision: draft.version,
+      payload: { draftId: draft.draftId, version: draft.version, date: draft.date, operationId: draft.operationId ?? null }
+    });
+    return {
+      preview: { draftId: draft.draftId, version: draft.version, date: draft.date, content: draft.content, updatedAt: draft.updatedAt },
+      previewToken: token.previewToken, previewExpiresAt: token.expiresAt
+    };
+  }));
+
   app.delete<{ Params: { draftId: string } }>('/api/team-collab/v2/drafts/:draftId', async (req, reply) => writeCaseLogs(reply, async () => {
-    const body = assertV2Keys(req.body, ['profileId', 'expectedVersion', 'userConfirmed', 'operationId']);
+    const body = assertV2Keys(req.body, ['profileId', 'expectedVersion', 'operationId', 'previewToken']);
     const profileId = requireV2ProfileId(body);
     const expectedVersion = Number(body.expectedVersion);
     if (!Number.isInteger(expectedVersion) || expectedVersion < 1) throw new WorkLogV2Error('缺少草稿所见版本', 400, 'VERSION_REQUIRED');
     const key = getProfileKey(profileId);
+    consumeWorkbenchV2Preview(getDb(), {
+      profileId, previewToken: requireV2PreviewToken(body),
+      action: 'draft_clear', targetId: req.params.draftId, expectedRevision: expectedVersion
+    });
     if (typeof body.operationId === 'string' && body.operationId) {
       const cleared = discardSubmittedDraftV2(getDb(), key, profileId, req.params.draftId, expectedVersion, body.operationId);
       if (!cleared) throw new WorkLogV2Error('草稿已变化或不属于当前分区，未删除', 409, 'DRAFT_VERSION_CONFLICT');
       return { ok: true };
-    }
-    if (body.userConfirmed !== true) {
-      throw new WorkLogV2Error('清理草稿必须列出对象并二次确认', 400, 'CONFIRMATION_REQUIRED');
     }
     const cleared = discardDraftV2(getDb(), profileId, req.params.draftId, expectedVersion);
     if (!cleared) throw new WorkLogV2Error('草稿已变化或不属于当前分区，未删除', 409, 'DRAFT_VERSION_CONFLICT');
@@ -1430,6 +1525,80 @@ export function registerTeamCollabRoutes(app: FastifyInstance): void {
       caseEvents.emit('case_update', { caseId: req.params.caseId, type: 'doc_created', docId: result.timelineDocument.id });
     }
     return result;
+  }));
+
+
+
+  // ─── P0-3 V2 设备列表与真实客户端吊销（工作台会话 + 预览凭证 + 会话令牌签名） ──
+  app.get<{ Params: { profileId: string } }>('/api/team-collab/v2/profiles/:profileId/devices', async (req, reply) => writeCaseLogs(reply, async () => {
+    requireWorkLogProfileRow(getDb(), req.params.profileId);
+    const profile = getProfilePublicV2(getDb(), req.params.profileId)!;
+    return workLogV2Request(req.params.profileId, {
+      method: 'GET',
+      path: `/v2/workspaces/${encodeURIComponent(profile.workspaceId)}/devices`
+    });
+  }));
+
+  app.post<{ Params: { profileId: string; deviceId: string } }>('/api/team-collab/v2/profiles/:profileId/devices/:deviceId/revoke-preview', async (req, reply) => writeCaseLogs(reply, async () => {
+    const profileId = req.params.profileId;
+    requireWorkLogProfileRow(getDb(), profileId);
+    const profile = getProfilePublicV2(getDb(), profileId)!;
+    const list = await workLogV2Request<{ devices: Array<Record<string, unknown>> }>(profileId, {
+      method: 'GET',
+      path: `/v2/workspaces/${encodeURIComponent(profile.workspaceId)}/devices`
+    });
+    const device = list.devices.find((item) => item.deviceId === req.params.deviceId);
+    if (!device) throw new WorkLogV2Error('设备会话不存在', 404, 'NOT_FOUND');
+    if (device.revokedAt) throw new WorkLogV2Error('该设备会话已被吊销', 409, 'STATUS_CONFLICT');
+    const sessionRevision = Number(device.sessionRevision);
+    if (!Number.isInteger(sessionRevision) || sessionRevision < 1) {
+      throw new WorkLogV2Error('设备会话版本无效', 409, 'REVISION_CONFLICT');
+    }
+    const preview = {
+      deviceId: req.params.deviceId, deviceLabel: device.deviceLabel ?? null,
+      sessionRevision, issuedAt: device.issuedAt ?? null, expiresAt: device.expiresAt ?? null,
+      isCurrent: device.current === true, revokedAt: device.revokedAt ?? null
+    };
+    const token = createWorkbenchV2Preview(getDb(), {
+      profileId, action: 'revoke_device', targetId: req.params.deviceId,
+      expectedRevision: sessionRevision, payload: preview
+    });
+    return { preview, previewToken: token.previewToken, previewExpiresAt: token.expiresAt };
+  }));
+
+  app.post<{ Params: { profileId: string; deviceId: string } }>('/api/team-collab/v2/profiles/:profileId/devices/:deviceId/revoke', async (req, reply) => writeCaseLogs(reply, async () => {
+    const body = assertV2Keys(req.body, ['expectedRevision', 'reason', 'previewToken', 'operationId']);
+    const profileId = req.params.profileId;
+    requireWorkLogProfileRow(getDb(), profileId);
+    const profile = getProfilePublicV2(getDb(), profileId)!;
+    const expectedRevision = Number(body.expectedRevision);
+    if (!Number.isInteger(expectedRevision) || expectedRevision < 1) throw new WorkLogV2Error('缺少设备会话版本', 400, 'VERSION_REQUIRED');
+    consumeWorkbenchV2Preview(getDb(), {
+      profileId, previewToken: requireV2PreviewToken(body),
+      action: 'revoke_device', targetId: req.params.deviceId, expectedRevision
+    });
+    const credential = getProfileCredential(profileId);
+    const tokenHash = createHash('sha256').update(credential.token, 'utf8').digest('hex');
+    const confirmedAt = new Date().toISOString();
+    const acknowledgement = 'CONFIRM';
+    const kind = 'member_session_double_check' as const;
+    const proof = createHmac('sha256', tokenHash).update(canonicalizeCollabJson({
+      confirmationProofVersion: 2, action: 'revoke_device', kind,
+      workspaceId: profile.workspaceId, memberUuid: profile.memberUuid,
+      deviceId: req.params.deviceId, expectedRevision, confirmedAt, acknowledgement
+    }), 'utf8').digest('hex');
+    const operationId = typeof body.operationId === 'string' && body.operationId.trim()
+      ? body.operationId.trim() : `revoke-${randomUUID()}`;
+    const result = await workLogV2Request<Record<string, unknown>>(profileId, {
+      method: 'POST',
+      path: `/v2/workspaces/${encodeURIComponent(profile.workspaceId)}/devices/${encodeURIComponent(req.params.deviceId)}/revoke`,
+      operationId,
+      body: { operationId, expectedRevision, confirmation: { kind, acknowledgement, confirmedAt, proof } }
+    });
+    if (req.params.deviceId === profile.deviceId) {
+      // 吊销当前设备后本机凭据立即失效，后续请求将由中央拒绝。
+    }
+    return { revoked: true, result };
   }));
 
 

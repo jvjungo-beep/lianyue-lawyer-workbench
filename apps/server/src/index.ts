@@ -98,7 +98,7 @@ export async function createApp() {
   await app.register(cors, {
     delegator: (req, callback) => callback(null, {
       origin: Boolean(req.headers.origin && isWorkbenchOrigin(req.headers.origin, req.headers.host)),
-      allowedHeaders: ['Content-Type', 'X-Litigation-Workbench', 'X-Source-Sha'],
+      allowedHeaders: ['Content-Type', 'X-Litigation-Workbench', 'X-Litigation-Workbench-Session', 'X-Source-Sha'],
       exposedHeaders: ['X-Source-Sha']
     })
   });

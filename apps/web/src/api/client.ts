@@ -94,15 +94,45 @@ export const CHAT_CANCEL_REQUEST_FAILED = 'chat-cancel-request-failed';
 export const CHAT_CASE_ACTIVATION_ABORT = 'chat-case-activation';
 export const CHAT_CANCEL_CONFIRMED = 'chat-cancel-confirmed';
 
-const workbenchHeaders = (init?: RequestInit) => ({
+let workbenchSessionToken = '';
+
+/** 仅测试或受控启动设置：令牌只存内存，不写 localStorage/sessionStorage。 */
+export function setWorkbenchSessionToken(token: string): void {
+  workbenchSessionToken = token;
+}
+
+export function getWorkbenchSessionTokenForClient(): string {
+  return workbenchSessionToken;
+}
+
+export async function ensureWorkbenchSessionToken(): Promise<string> {
+  if (workbenchSessionToken) return workbenchSessionToken;
+  if (typeof window === 'undefined') return '';
+  try {
+    const res = await fetch(`${BASE}/api/workbench/session`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    if (!res.ok) return '';
+    const body = await res.json() as { token?: unknown };
+    if (typeof body.token === 'string' && body.token.length >= 20) workbenchSessionToken = body.token;
+  } catch { /* 页面初始化失败时 V2 接口将以缺令牌拒绝，不降级为静态头 */ }
+  return workbenchSessionToken;
+}
+
+function isV2WorkbenchUrl(url: string): boolean {
+  return url.startsWith('/api/team-collab/v2/')
+    || /^\/api\/cases\/[^/]+\/logs\/export-v2(?:\/timeline)?$/.test(url);
+}
+
+const workbenchHeaders = (init?: RequestInit, sessionToken?: string) => ({
   'X-Litigation-Workbench': '1',
   'X-Litigation-Direct-User': '1',
+  ...(sessionToken ? { 'X-Litigation-Workbench-Session': sessionToken } : {}),
   ...(init?.headers || {}),
 });
 
 async function request(url: string, init?: RequestInit): Promise<Response> {
   try {
-    return await fetch(`${BASE}${url}`, { ...init, headers: workbenchHeaders(init) });
+    const sessionToken = isV2WorkbenchUrl(url) ? await ensureWorkbenchSessionToken() : undefined;
+    return await fetch(`${BASE}${url}`, { ...init, headers: workbenchHeaders(init, sessionToken) });
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error;
     // Fetch rejections may contain upstream URLs, credentials or implementation details.

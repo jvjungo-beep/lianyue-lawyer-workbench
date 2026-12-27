@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { api } from './api';
+import { setWorkbenchSessionToken } from './api/client';
 
 test('客户版导出带已确认清单摘要，补生成时间轴单独调用时间轴接口', async () => {
   const originalFetch = globalThis.fetch;
@@ -77,10 +78,15 @@ test('P0-06/P1-07 备份预览不显示对客文本区块，改选对客清单�
 
 
 test('M2.4 个人空间 V2 导出 API 与界面边界：预览/生成/补图分开、默认不对客、不含内部标记', async () => {
+  setWorkbenchSessionToken('synthetic-workbench-session-token-0123456789');
   const originalFetch = globalThis.fetch;
-  const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+  const calls: Array<{ url: string; method: string; body?: unknown; headers?: Record<string, string> }> = [];
   globalThis.fetch = async (input, init) => {
-    calls.push({ url: String(input), method: init?.method || 'GET', body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+    calls.push({
+      url: String(input), method: init?.method || 'GET',
+      body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+      headers: (init?.headers || {}) as Record<string, string>
+    });
     if (String(input).endsWith('/api/team-collab/v2/log-export-preview')) {
       return Response.json({ plan: { planId: 'v2-plan', manifestDigest: 'digest-v2', entryCount: 1, entries: [] } });
     }
@@ -106,13 +112,22 @@ test('M2.4 个人空间 V2 导出 API 与界面边界：预览/生成/补图分�
   assert.equal((calls[0]!.body as { profileId: string }).profileId, 'profile-a');
   assert.equal((calls[1]!.body as { confirmedManifestDigest: string }).confirmedManifestDigest, 'digest-v2');
   assert.equal((calls[1]!.body as { confirmedEntries: unknown[] }).confirmedEntries.length, 1);
+  assert.equal(calls.every((call) => call.headers?.['X-Litigation-Workbench-Session'] === 'synthetic-workbench-session-token-0123456789'), true,
+    'P0-4：V2 导出 API 必须携带本进程工作台会话令牌');
 
   const controls = fs.readFileSync(new URL('./components/CaseLogExportControls.tsx', import.meta.url), 'utf8');
   assert.match(controls, /个人空间 V2 日志默认不对客/);
   assert.match(controls, /已改为不可对客后旧计划立即失效/);
+  // P2-5：按钮在存在 V2 分区时实际调用 V2 预览/生成/补图接口，而非仅文案提示。
+  assert.match(controls, /previewWorkLogV2Export/);
+  assert.match(controls, /executeWorkLogV2Export/);
+  assert.match(controls, /retryWorkLogV2ExportTimeline/);
+  assert.match(controls, /\.lhb 新格式打包尚未实施/);
   const backup = fs.readFileSync(new URL('./components/LogBackupSettings.tsx', import.meta.url), 'utf8');
   assert.match(backup, /个人空间 V2 备份须同时具备 read、history、view_deleted、log_backup 权限/);
   assert.match(backup, /清单不含凭据、草稿、未决与原始整批/);
+  assert.match(backup, /V2 备份清单预览请在该案件/);
+  assert.match(backup, /\.lhb 新格式打包尚未实施/);
   const sharedMcp = fs.readFileSync(new URL('../../../packages/legal-mcp/src/index.ts', import.meta.url), 'utf8');
   assert.match(sharedMcp, /AI 不得代为确认/);
   assert.doesNotMatch(controls, /内部测试标记/);

@@ -919,6 +919,7 @@ export function CaseLogPanel({
   const lastSyncedAt = collabStatus.lastSyncedAt || Object.values(syncedReceipts).sort((a, b) => b.at.localeCompare(a.at))[0]?.at;
 
   const exportControls = <CaseLogExportControls
+    personalV2ProfileId={effectivePersonalV2?.profileId}
     caseId={caseId}
     caseName={view.timeline[0]?.caseName}
     scope={scope}

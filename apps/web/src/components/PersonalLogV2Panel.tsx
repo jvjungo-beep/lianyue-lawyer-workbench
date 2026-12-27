@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
-  WorkLogOutboxRecordV2, WorkLogProfileInfo, WorkLogProfileStatus, WorkLogV2ClientLog, WorkLogV2Draft
+  CaseLogVersion, LogRestorePreview, WorkLogOutboxRecordV2, WorkLogProfileInfo,
+  WorkLogProfileStatus, WorkLogV2ClientLog, WorkLogV2Draft
 } from '@litigation/shared';
 import { api } from '../api';
 import {
   applyOperationErrorV2, buildThreeWayComparison, classifyWorkLogReceiptV2, createPersonalLogState,
-  mapDraftToView, resolveThreeWayChoice, shouldDiscardPersonalDraftV2, switchPersonalProfile,
+  mapDraftToView, normalizeLogV2ConflictCurrent, resolveThreeWayChoice, shouldDiscardPersonalDraftV2, switchPersonalProfile,
   validatePersonalDeleteConfirmation, verifyWorkLogReceiptV2,
   type PersonalLogAudienceChoice, type PersonalLogViewState, type ThreeWayComparison, type ThreeWaySource
 } from '../logPersonalV2';
@@ -64,8 +65,20 @@ export function PersonalLogV2Panel({
   const [choiceContent, setChoiceContent] = useState<ThreeWaySource>('local');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [confirmClearDraft, setConfirmClearDraft] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<{ log: WorkLogV2ClientLog; reason: string; confirmed: boolean } | null>(null);
+  const [confirmClearDraft, setConfirmClearDraft] = useState<{ draftId: string; previewToken: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    log: WorkLogV2ClientLog; previewToken: string; previewExpiresAt: string; reason: string; confirmed: boolean;
+  } | null>(null);
+  const [historyState, setHistoryState] = useState<{
+    logId: string; date: string; revision: number; deleted: boolean; versions: CaseLogVersion[];
+    sourceRevision: number | null; preview: LogRestorePreview | null; previewToken: string;
+    reason: string; loading: boolean; error: string;
+  } | null>(null);
+  const [deletedLogs, setDeletedLogs] = useState<Array<{ logId: string; logDate: string; deletionRevision: number }>>([]);
+  const [showDeleted, setShowDeleted] = useState(false);
+  const [devices, setDevices] = useState<Array<{ deviceId: string; deviceLabel?: string | null; sessionRevision: number; expiresAt?: string; revokedAt?: string | null; current?: boolean }>>([]);
+  const [showDevices, setShowDevices] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState<{ deviceId: string; label: string; sessionRevision: number; previewToken: string; reason: string } | null>(null);
   const operationRef = useRef<{ content: string; date: string; clientVisible: boolean; operationId: string } | null>(null);
   const profile = profiles.find((item) => item.profileId === profileId);
   const draftId = useMemo(() => caseLogDraftId(`v2:${profileId}`, localCaseId ?? null), [profileId, localCaseId]);
@@ -168,10 +181,17 @@ export function PersonalLogV2Panel({
       } else if (result.outbox.state === 'conflict' && result.outbox.errorCode === 'REVISION_CONFLICT' && editing) {
         const opened = { date: editing.date, content: editing.content, revision: editing.revision };
         const local = { date, content };
-        const latest = await api.getWorkLogV2Log(profileId, editing.logId).catch(() => null);
-        const current = latest?.log
-          ? { date: latest.log.date, content: latest.log.content, revision: latest.log.revision }
-          : { date: opened.date, content: opened.content, revision: editing.revision + 1 };
+        // P1-8：优先消费中央 409 details.current（本机加密保存），缺失时才回查最新投影。
+        const conflictCurrent = normalizeLogV2ConflictCurrent(result.outbox.conflictCurrent);
+        let current: { date: string; content: string; revision: number; deleted?: boolean };
+        if (conflictCurrent) {
+          current = conflictCurrent;
+        } else {
+          const latest = await api.getWorkLogV2Log(profileId, editing.logId).catch(() => null);
+          current = latest?.log
+            ? { date: latest.log.date, content: latest.log.content, revision: latest.log.revision, deleted: latest.log.deleted }
+            : { date: opened.date, content: opened.content, revision: editing.revision + 1 };
+        }
         setComparison(buildThreeWayComparison({ opened, localDraft: local, current }));
       } else {
         onNotify?.(`保存结果：${statusLabel(result.outbox)}`);
@@ -207,8 +227,22 @@ export function PersonalLogV2Panel({
     onNotify?.('已按当前版为基线整理合并稿，请再次核对后保存为新版本');
   };
 
-  const requestDelete = (log: WorkLogV2ClientLog) => {
-    setDeleteTarget({ log, reason: '', confirmed: false });
+  const requestDelete = async (log: WorkLogV2ClientLog) => {
+    try {
+      const preview = await api.previewWorkLogV2Delete(profileId, log.id, log.revision);
+      setDeleteTarget({
+        log: {
+          ...log,
+          date: preview.preview.date,
+          content: preview.preview.content,
+          revision: preview.preview.revision,
+          clientVisible: preview.preview.clientVisible
+        },
+        previewToken: preview.previewToken,
+        previewExpiresAt: preview.previewExpiresAt,
+        reason: '', confirmed: false
+      });
+    } catch (err) { setError(errorMessage(err)); }
   };
 
   const executeDelete = async () => {
@@ -227,7 +261,7 @@ export function PersonalLogV2Panel({
       const result = await api.deleteWorkLogV2Log(profileId, deleteTarget.log.id, {
         expectedRevision: deleteTarget.log.revision,
         reason: deleteTarget.reason,
-        userConfirmed: true
+        previewToken: deleteTarget.previewToken
       });
       setOutbox((list) => [result.outbox, ...list.filter((item) => item.operationId !== result.outbox.operationId)]);
       setDeleteTarget(null);
@@ -236,8 +270,11 @@ export function PersonalLogV2Panel({
   };
 
   const clearDraft = async (draft: WorkLogV2Draft) => {
-    if (confirmClearDraft !== draft.draftId) {
-      setConfirmClearDraft(draft.draftId);
+    if (!confirmClearDraft || confirmClearDraft.draftId !== draft.draftId) {
+      try {
+        const preview = await api.previewWorkLogV2DraftClear(profileId, draft.draftId);
+        setConfirmClearDraft({ draftId: draft.draftId, previewToken: preview.previewToken });
+      } catch (err) { setError(errorMessage(err)); }
       return;
     }
     const committed = outbox.find((item) => item.state === 'committed' && shouldDiscardPersonalDraftV2(mapDraftToView(draft), {
@@ -245,11 +282,91 @@ export function PersonalLogV2Panel({
     }));
     try {
       await api.discardWorkLogV2Draft(profileId, draft.draftId, {
-        expectedVersion: draft.version, userConfirmed: true,
+        expectedVersion: draft.version, previewToken: confirmClearDraft.previewToken,
         ...(committed ? { operationId: committed.operationId } : {})
       });
       setDrafts((list) => list.filter((item) => item.draftId !== draft.draftId));
       setConfirmClearDraft(null);
+    } catch (err) { setError(errorMessage(err)); }
+  };
+
+  const openHistory = async (logId: string, date: string, revision: number, deleted: boolean) => {
+    setHistoryState({ logId, date, revision, deleted, versions: [], sourceRevision: null, preview: null, previewToken: '', reason: '', loading: true, error: '' });
+    try {
+      const result = await api.listWorkLogV2Versions(profileId, logId, { limit: 100 });
+      setHistoryState((current) => current && current.logId === logId
+        ? { ...current, versions: result.versions, loading: false }
+        : current);
+    } catch (err) {
+      setHistoryState((current) => current ? { ...current, loading: false, error: errorMessage(err) } : current);
+    }
+  };
+
+  const previewHistoryRestore = async () => {
+    if (!historyState || historyState.sourceRevision === null) return;
+    try {
+      const result = await api.previewWorkLogV2Restore(profileId, historyState.logId, {
+        expectedRevision: historyState.revision, sourceRevision: historyState.sourceRevision
+      });
+      setHistoryState({ ...historyState, preview: result.preview, previewToken: result.previewToken, error: '' });
+    } catch (err) {
+      setHistoryState({ ...historyState, error: errorMessage(err) });
+    }
+  };
+
+  const executeHistoryRestore = async () => {
+    if (!historyState?.preview || !historyState.previewToken || !historyState.reason.trim()) return;
+    try {
+      const result = await api.restoreWorkLogV2Log(profileId, historyState.logId, {
+        expectedRevision: historyState.preview.expectedRevision,
+        sourceRevision: historyState.preview.sourceRevision,
+        sourceDigest: historyState.preview.sourceDigest,
+        reason: historyState.reason,
+        previewToken: historyState.previewToken
+      });
+      setOutbox((list) => [result.outbox, ...list.filter((item) => item.operationId !== result.outbox.operationId)]);
+      setHistoryState(null);
+      onNotify?.(`恢复结果：${statusLabel(result.outbox)}`);
+    } catch (err) {
+      setHistoryState({ ...historyState, error: errorMessage(err) });
+    }
+  };
+
+  const loadDeleted = async () => {
+    const portable = portableCaseId || logs[0]?.portableCaseId;
+    if (!portable) { setError('缺少跨机案件标识，无法列出已删除日志'); return; }
+    try {
+      const result = await api.listWorkLogV2Deleted(profileId, portable);
+      setDeletedLogs(result.logs);
+      setShowDeleted(true);
+    } catch (err) { setError(errorMessage(err)); }
+  };
+
+  const loadDevices = async () => {
+    try {
+      const result = await api.listWorkLogV2Devices(profileId);
+      setDevices(result.devices);
+      setShowDevices(true);
+    } catch (err) { setError(errorMessage(err)); }
+  };
+
+  const previewRevokeDevice = async (deviceId: string, label: string) => {
+    try {
+      const result = await api.previewWorkLogV2DeviceRevoke(profileId, deviceId);
+      setRevokeTarget({ deviceId, label, sessionRevision: result.preview.sessionRevision, previewToken: result.previewToken, reason: '' });
+    } catch (err) { setError(errorMessage(err)); }
+  };
+
+  const executeRevokeDevice = async () => {
+    if (!revokeTarget || !revokeTarget.reason.trim()) return;
+    try {
+      await api.revokeWorkLogV2Device(profileId, revokeTarget.deviceId, {
+        expectedRevision: revokeTarget.sessionRevision, reason: revokeTarget.reason,
+        previewToken: revokeTarget.previewToken
+      });
+      setRevokeTarget(null);
+      await loadDevices();
+      onNotify?.('设备会话已吊销');
     } catch (err) { setError(errorMessage(err)); }
   };
 
@@ -281,6 +398,8 @@ export function PersonalLogV2Panel({
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
         <button type="button" onClick={() => void load()} disabled={loading} className="btn-secondary px-2 py-1 cursor-pointer">{loading ? '刷新中…' : '刷新'}</button>
         <button type="button" onClick={() => void api.syncWorkLogV2(profileId).then(load).then(() => onNotify?.('已完成同步')).catch((err) => setError(errorMessage(err)))} className="btn-secondary px-2 py-1 cursor-pointer">立即同步</button>
+        <button type="button" onClick={() => void loadDeleted()} className="btn-secondary px-2 py-1 cursor-pointer">已删除</button>
+        <button type="button" onClick={() => void loadDevices()} className="btn-secondary px-2 py-1 cursor-pointer">设备管理</button>
         {state.frozenDrafts.length > 0 && <span className="text-amber-700">已冻结旧分区原稿 {state.frozenDrafts.length} 份（仍归原分区）</span>}
       </div>
       <p className="text-[11px] text-slate-500">
@@ -332,7 +451,7 @@ export function PersonalLogV2Panel({
                 setEditing(draft.logId ? { logId: draft.logId, revision: draft.baseRevision ?? 1, date: draft.date, content: draft.content, clientVisible: draft.clientVisible } : null);
               }} className="min-w-0 flex-1 truncate text-left cursor-pointer">{draft.date} · {draft.content}</button>
               <button type="button" onClick={() => void clearDraft(draft)} className="shrink-0 rounded border border-rose-200 px-1.5 py-0.5 text-rose-700 cursor-pointer">
-                {confirmClearDraft === draft.draftId ? '再次点击确认清理草稿' : '清理草稿'}
+                {confirmClearDraft?.draftId === draft.draftId ? '再次点击确认清理草稿' : '清理草稿'}
               </button>
             </div>
           ))}
@@ -347,7 +466,8 @@ export function PersonalLogV2Panel({
                 <span>{log.date} · 第 {log.revision} 版{log.clientVisible ? ' · 可对客' : ' · 默认不对客'}</span>
                 <div className="flex gap-1">
                   <button type="button" onClick={() => { setEditing({ logId: log.id, revision: log.revision, date: log.date, content: log.content, clientVisible: log.clientVisible }); setContent(log.content); setDate(log.date); setClientVisible(log.clientVisible); }} className="rounded border border-slate-200 px-1.5 py-0.5 cursor-pointer">编辑</button>
-                  <button type="button" onClick={() => requestDelete(log)} className="rounded border border-rose-200 px-1.5 py-0.5 text-rose-700 cursor-pointer">删除…</button>
+                  <button type="button" onClick={() => void openHistory(log.id, log.date, log.revision, false)} className="rounded border border-slate-200 px-1.5 py-0.5 cursor-pointer">历史/恢复</button>
+                  <button type="button" onClick={() => void requestDelete(log)} className="rounded border border-rose-200 px-1.5 py-0.5 text-rose-700 cursor-pointer">删除…</button>
                 </div>
               </div>
               <p className="whitespace-pre-wrap break-words text-slate-700">{log.content}</p>
@@ -377,6 +497,61 @@ export function PersonalLogV2Panel({
               )}
             </div>
           ))}
+        </div>
+      )}
+      {showDeleted && (
+        <div className="space-y-1 text-[11px]">
+          <div className="flex items-center justify-between"><p className="font-medium text-slate-600">已删除日志（仅元数据，不含正文）</p><button type="button" onClick={() => setShowDeleted(false)} className="btn-secondary px-1.5 py-0.5 cursor-pointer">收起</button></div>
+          {deletedLogs.length === 0 && <p className="text-slate-500">本案暂无已删除日志</p>}
+          {deletedLogs.map((item) => (
+            <div key={item.logId} className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2 py-1">
+              <span>{item.logDate} · 删除标记第 {item.deletionRevision} 版</span>
+              <button type="button" onClick={() => void openHistory(item.logId, item.logDate, item.deletionRevision, true)} className="rounded border border-slate-200 px-1.5 py-0.5 cursor-pointer">恢复预览…</button>
+            </div>
+          ))}
+        </div>
+      )}
+      {historyState && (
+        <div className="rounded-lg border border-slate-300 bg-white p-2 text-[11px] space-y-1">
+          <div className="flex items-center justify-between"><p className="font-medium text-slate-700">版本历史 · {historyState.logId}（当前第 {historyState.revision} 版{historyState.deleted ? ' · 已删除' : ''}）</p><button type="button" onClick={() => setHistoryState(null)} className="btn-secondary px-1.5 py-0.5 cursor-pointer">关闭</button></div>
+          {historyState.loading && <p className="text-slate-500">正在读取历史…</p>}
+          {historyState.error && <p role="alert" className="text-rose-700">{historyState.error}</p>}
+          {historyState.versions.map((version) => (
+            <label key={version.revision} className="flex items-start gap-1.5 rounded border border-slate-200 p-1.5">
+              <input type="radio" name={`history-${historyState.logId}`} disabled={version.deleted} checked={historyState.sourceRevision === version.revision} onChange={() => setHistoryState({ ...historyState, sourceRevision: version.revision, preview: null, previewToken: '' })} />
+              <span className="min-w-0"><strong>第 {version.revision} 版 · {version.date}{version.deleted ? ' · 删除标记' : ''}</strong><span className="block whitespace-pre-wrap break-words text-slate-600">{version.deleted ? '（删除标记）' : version.content}</span></span>
+            </label>
+          ))}
+          {historyState.versions.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" disabled={historyState.sourceRevision === null} onClick={() => void previewHistoryRestore()} className="btn-secondary px-2 py-0.5 cursor-pointer">恢复预览</button>
+              {historyState.preview && (
+                <>
+                  <span>来源第 {historyState.preview.sourceRevision} 版，变更：{historyState.preview.changedFields.join('/')}{historyState.preview.requiresDeletedConfirmation ? '（需二次确认恢复已删）' : ''}</span>
+                  <input aria-label="恢复原因" value={historyState.reason} onChange={(event) => setHistoryState({ ...historyState, reason: event.target.value })} placeholder="填写恢复原因" className="field-control px-2 py-0.5" />
+                  <button type="button" disabled={!historyState.reason.trim() || !historyState.previewToken} onClick={() => void executeHistoryRestore()} className="brand-primary px-2 py-0.5 text-white cursor-pointer">确认恢复</button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {showDevices && (
+        <div className="space-y-1 text-[11px]">
+          <div className="flex items-center justify-between"><p className="font-medium text-slate-600">设备会话（丢机停权）</p><button type="button" onClick={() => setShowDevices(false)} className="btn-secondary px-1.5 py-0.5 cursor-pointer">收起</button></div>
+          {devices.map((device) => (
+            <div key={device.deviceId} className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2 py-1">
+              <span>{device.deviceId}{device.current ? '（当前设备）' : ''} · {device.revokedAt ? '已吊销' : `到期 ${device.expiresAt ? new Date(device.expiresAt).toLocaleString('zh-CN') : '未知'}`}</span>
+              {!device.revokedAt && <button type="button" onClick={() => void previewRevokeDevice(device.deviceId, device.deviceLabel || device.deviceId)} className="rounded border border-rose-200 px-1.5 py-0.5 text-rose-700 cursor-pointer">吊销…</button>}
+            </div>
+          ))}
+          {revokeTarget && (
+            <div className="rounded border border-rose-300 bg-rose-50 p-2 space-y-1">
+              <p className="text-rose-800">即将吊销设备 {revokeTarget.label}（会话版本 {revokeTarget.sessionRevision}）；该设备后续请求将立即被中央拒绝。</p>
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={revokeTarget.reason.trim().length > 0} onChange={(event) => setRevokeTarget({ ...revokeTarget, reason: event.target.checked ? '用户确认吊销丢失设备' : '' })} /><span>我已核对该设备并确认吊销</span></label>
+              <div className="flex justify-end gap-1.5"><button type="button" onClick={() => setRevokeTarget(null)} className="btn-secondary px-2 py-0.5 cursor-pointer">取消</button><button type="button" disabled={!revokeTarget.reason.trim()} onClick={() => void executeRevokeDevice()} className="rounded bg-rose-700 px-2 py-0.5 text-white disabled:opacity-50 cursor-pointer">确认吊销</button></div>
+            </div>
+          )}
         </div>
       )}
     </section>

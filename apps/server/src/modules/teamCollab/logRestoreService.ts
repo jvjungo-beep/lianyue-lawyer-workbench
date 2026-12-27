@@ -8,6 +8,7 @@ import { portableCase } from './cases.js';
 import { verifiedBackupForRestore } from './logBackupRuntime.js';
 import { remoteCollabRequest, RemoteCollabError, submitRemoteOperation } from './remoteClient.js';
 import { createCollabJob, ensureCollabLocalSchema, writeCollabLocalTransaction } from './localStore.js';
+import { assertLogNotTakenOverByV2 } from './logAuthorityV2.js';
 import { listLocalLogVersions, restoreLocalLogVersionInTx, LocalLogVersionError } from './localLogVersions.js';
 
 function requireConfig() {
@@ -102,6 +103,7 @@ export async function createLogRestorePreview(
 ): Promise<LogRestorePreview> {
   ensureCollabLocalSchema(db);
   if (collabMode() !== 'remote') {
+    assertLogNotTakenOverByV2(db, input.logId, input.caseId);
     const outboxTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_log_outbox'").get();
     const shared = outboxTable ? db.prepare('SELECT 1 FROM team_log_outbox WHERE log_id=? LIMIT 1').get(input.logId) : null;
     if (shared) throw new Error('该日志已进入旧团队共享，不能通过私有入口回退');
@@ -142,6 +144,7 @@ export async function confirmLogRestore(
   if (!input.userConfirmed) throw new Error('必须完成实际二次确认');
   if (!input.reason.trim()) throw new Error('回退原因不能为空');
   const { preview, ownerKey } = readPreview(db, input.previewId);
+  if (collabMode() !== 'remote') assertLogNotTakenOverByV2(db, preview.logId, preview.caseId);
   if (Date.parse(preview.expiresAt) <= Date.now()) throw new Error('回退预览已过期，请重新核对');
   if (collabMode() === 'remote' && preview.currentDeleted) {
     const config = requireConfig();
@@ -199,6 +202,7 @@ export async function restoreLogVersion(
   }
 ): Promise<{ state: 'committed'; scope: 'private' | 'team'; operationId: string; revision?: number }> {
   const { preview, ownerKey } = readPreview(db, input.previewId);
+  if (collabMode() !== 'remote') assertLogNotTakenOverByV2(db, preview.logId, preview.caseId);
   if (input.logId && input.logId !== preview.logId) {
     throw new LocalLogVersionError('回退预览与日志不一致', 403, 'PREVIEW_SCOPE_VIOLATION');
   }

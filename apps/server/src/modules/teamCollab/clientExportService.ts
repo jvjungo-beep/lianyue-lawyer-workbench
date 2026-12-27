@@ -8,6 +8,7 @@ import { resolveSafeCasePath } from '../../caseManager.js';
 import { listCaseLogs } from '../../caseLogService.js';
 import { exportCaseWorkLogs, exportTimelineOnly, WORK_LOG_EXPORT_FOLDER } from '../../caseLogExporter.js';
 import { collabMode, readRemoteCollabConfig } from './remoteConfig.js';
+import { isInsideNutstoreSyncRoot } from '../../nutstoreGuard.js';
 import { RemoteCollabError, remoteCollabRequest } from './remoteClient.js';
 import { portableCase } from './cases.js';
 import { createCollabJob, ensureCollabLocalSchema } from './localStore.js';
@@ -316,6 +317,7 @@ export async function executeClientExport(input: {
   timelineRenderer?: Parameters<typeof exportCaseWorkLogs>[0]['timelineRenderer'];
 }): Promise<CaseWorkLogExportResult> {
   const db = getDb();
+  assertCaseNotV2LegacyExport(db, input.caseId);
   if (!input.confirmedManifestDigest) {
     throw new RemoteCollabError('生成客户版前必须确认已预览的实际清单', 400, 'EXPORT_MANIFEST_REQUIRED');
   }
@@ -385,6 +387,7 @@ export async function retryClientExportTimeline(input: {
   timelineRenderer?: Parameters<typeof exportCaseWorkLogs>[0]['timelineRenderer'];
 }): Promise<CaseWorkLogExportResult> {
   const db = getDb();
+  assertCaseNotV2LegacyExport(db, input.caseId);
   const plan = readPlan(input.planId);
   if (plan.caseId !== input.caseId) throw new RemoteCollabError('客户版计划与当前案件不一致', 409, 'EXPORT_SCOPE_CHANGED');
   const currentRoot = currentCaseRootForPlan(plan);
@@ -447,6 +450,16 @@ export async function retryClientExportTimeline(input: {
 
 
 // ─── M2.4 个人空间 V2 客户版导出：中央先过滤、清单绑定版本与对客许可 ───────────────
+/** P2-3：首版客户版成品仅允许写入非同步本机目录，禁止直接落入坚果云等同步根。 */
+export function assertV2ExportDestinationSafe(rootPath: string): void {
+  const check = isInsideNutstoreSyncRoot(rootPath);
+  if (check.inside) {
+    throw new RemoteCollabError(
+      '客户版导出落点位于坚果云/同步目录（首版仅允许非同步本机目录），请改用本机私有落点后重新预览',
+      409, 'EXPORT_DESTINATION_SYNCED_CONFLICT', { matchedRoot: check.matchedRoot }
+    );
+  }
+}
 interface ClientPlanV2 {
   planId: string;
   profileId: string;
@@ -603,6 +616,7 @@ export async function createV2ClientExportPlan(input: {
     teamReadOnly: true, clientVisible: true
   })).sort((left, right) => left.date.localeCompare(right.date) || left.id.localeCompare(right.id));
   const manifestDigest = digestCollabContent(logs);
+  assertV2ExportDestinationSafe(local.rootPath);
   let realRootPath = '';
   try { realRootPath = fs.realpathSync.native(local.rootPath); }
   catch { throw new RemoteCollabError('案件目录当前不可访问，无法预览客户版导出', 409, 'EXPORT_DESTINATION_CHANGED'); }
@@ -720,6 +734,7 @@ export async function executeV2ClientExport(input: {
   }
   const local = getCaseRow(plan.caseId);
   if (!local) throw new RemoteCollabError('案件不存在或已移出平台', 404, 'CASE_NOT_FOUND');
+  assertV2ExportDestinationSafe(local.rootPath);
   let real = '';
   try { real = fs.realpathSync.native(local.rootPath); } catch { real = ''; }
   if (!real || real !== plan.realRootPath) {

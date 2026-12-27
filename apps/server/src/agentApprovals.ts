@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { getDb } from './db.js';
 import { ensureLogLocalSchemaV2, isLogTakenOverByV2 } from './modules/teamCollab/logLocalStoreV2.js';
+import { v2TakeoverPortableCaseId } from './modules/teamCollab/logAuthorityV2.js';
 
 export type AgentRiskLevel = 'low' | 'medium' | 'high' | 'critical';
 export type AgentApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
@@ -145,11 +146,7 @@ function assertV2AgentBoundary(tool: string, args: unknown): void {
     );
   }
   if (tool === 'delete_case_todos_logs' && typeof record.caseId === 'string') {
-    const binding = db.prepare('SELECT portable_id FROM case_identity_bindings WHERE local_case_id=?')
-      .get(record.caseId) as { portable_id: string } | undefined;
-    if (binding?.portable_id && db.prepare(
-      "SELECT 1 FROM case_log_authority_v2 WHERE portable_case_id=? AND authority IN ('personal_sync','team_sync') LIMIT 1"
-    ).get(binding.portable_id)) {
+    if (v2TakeoverPortableCaseId(db, record.caseId)) {
       throw new AgentApprovalError(
         '个人空间同步案件的日志删除未开放 Agent/批量入口，请在桌面端逐条确认', 'APPROVAL_REJECTED', null, 'high'
       );

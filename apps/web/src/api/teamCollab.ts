@@ -452,18 +452,23 @@ export const teamCollabApi = {
     `/api/team-collab/v2/logs/${encodeURIComponent(logId)}`, jsonRequest('PATCH', input)
   ),
   previewWorkLogV2Restore: (profileId: string, logId: string, input: { expectedRevision: number; sourceRevision: number }) =>
-    req<{ preview: LogRestorePreview }>(
+    req<{ preview: LogRestorePreview; previewToken: string; previewExpiresAt: string }>(
       `/api/team-collab/v2/logs/${encodeURIComponent(logId)}/restore-preview`,
       jsonRequest('POST', { profileId, ...input })
     ),
+  previewWorkLogV2Delete: (profileId: string, logId: string, expectedRevision: number) =>
+    req<{ preview: { logId: string; date: string; content: string; revision: number; clientVisible: boolean; caseName: string | null }; previewToken: string; previewExpiresAt: string }>(
+      `/api/team-collab/v2/logs/${encodeURIComponent(logId)}/delete-preview`,
+      jsonRequest('POST', { profileId, expectedRevision })
+    ),
   deleteWorkLogV2Log: (profileId: string, logId: string, input: {
-    expectedRevision: number; reason: string; operationId?: string; userConfirmed: boolean;
+    expectedRevision: number; reason: string; operationId?: string; previewToken: string;
   }) => req<{ outbox: WorkLogOutboxRecordV2; confirmation: { expiresAt?: string } }>(
     `/api/team-collab/v2/logs/${encodeURIComponent(logId)}/delete`, jsonRequest('POST', { profileId, ...input })
   ),
   restoreWorkLogV2Log: (profileId: string, logId: string, input: {
     expectedRevision: number; sourceRevision: number; sourceDigest: string; reason: string;
-    operationId?: string; requiresDeletedConfirmation?: boolean; userConfirmed?: boolean;
+    operationId?: string; previewToken: string;
   }) => req<{ outbox: WorkLogOutboxRecordV2 }>(
     `/api/team-collab/v2/logs/${encodeURIComponent(logId)}/restore`, jsonRequest('POST', { profileId, ...input })
   ),
@@ -484,11 +489,30 @@ export const teamCollabApi = {
   }) => req<{ draft: WorkLogV2Draft }>(
     `/api/team-collab/v2/drafts/${encodeURIComponent(draftId)}`, jsonRequest('PUT', { profileId, ...input })
   ),
+  previewWorkLogV2DraftClear: (profileId: string, draftId: string) =>
+    req<{ preview: { draftId: string; version: number; date: string; content: string; updatedAt: string }; previewToken: string; previewExpiresAt: string }>(
+      `/api/team-collab/v2/drafts/${encodeURIComponent(draftId)}/clear-preview`, jsonRequest('POST', { profileId })
+    ),
   discardWorkLogV2Draft: (profileId: string, draftId: string, input: {
-    expectedVersion: number; userConfirmed?: boolean; operationId?: string;
+    expectedVersion: number; previewToken: string; operationId?: string;
   }) => req<{ ok: boolean }>(
     `/api/team-collab/v2/drafts/${encodeURIComponent(draftId)}`,
     { method: 'DELETE', headers: jsonHeaders, body: JSON.stringify({ profileId, ...input }) }
+  ),
+  listWorkLogV2Devices: (profileId: string) =>
+    req<{ devices: Array<{ deviceId: string; deviceLabel?: string | null; sessionRevision: number; issuedAt?: string; expiresAt?: string; revokedAt?: string | null; current?: boolean }> }>(
+      `/api/team-collab/v2/profiles/${encodeURIComponent(profileId)}/devices`
+    ),
+  previewWorkLogV2DeviceRevoke: (profileId: string, deviceId: string) =>
+    req<{ preview: { deviceId: string; deviceLabel?: string | null; sessionRevision: number; isCurrent?: boolean; expiresAt?: string | null }; previewToken: string; previewExpiresAt: string }>(
+      `/api/team-collab/v2/profiles/${encodeURIComponent(profileId)}/devices/${encodeURIComponent(deviceId)}/revoke-preview`,
+      jsonRequest('POST', {})
+    ),
+  revokeWorkLogV2Device: (profileId: string, deviceId: string, input: {
+    expectedRevision: number; reason: string; previewToken: string; operationId?: string;
+  }) => req<{ revoked: boolean; result: Record<string, unknown> }>(
+    `/api/team-collab/v2/profiles/${encodeURIComponent(profileId)}/devices/${encodeURIComponent(deviceId)}/revoke`,
+    jsonRequest('POST', input)
   ),
   previewWorkLogV2Export: (input: {
     profileId: string; purpose: 'client_report' | 'log_backup'; destinationId: string;

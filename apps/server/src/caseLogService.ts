@@ -22,9 +22,10 @@ import type {
 } from '@litigation/shared';
 import { getDb } from './db.js';
 import { ensureCollabLocalSchema } from './modules/teamCollab/localStore.js';
+import { ensureLogLocalSchemaV2 } from './modules/teamCollab/logLocalStoreV2.js';
 import {
-  WorkLogV2Error, ensureLogLocalSchemaV2, isLogTakenOverByV2
-} from './modules/teamCollab/logLocalStoreV2.js';
+  assertCaseNotTakenOverByV2, assertLogNotTakenOverByV2
+} from './modules/teamCollab/logAuthorityV2.js';
 import { collabMode } from './modules/teamCollab/remoteConfig.js';
 import {
   currentLocalLogRevision,
@@ -147,18 +148,14 @@ function resolveAuthor(db: DatabaseSync, authorId?: string | null): LogAuthor | 
 
 function assertLocalLogNotTakenOverV2(db: DatabaseSync, caseId: string | null, logId?: string | null): void {
   ensureLogLocalSchemaV2(db);
-  const takenOver = (logId && isLogTakenOverByV2(db, logId))
-    || (() => {
-      if (!caseId) return false;
-      const binding = db.prepare('SELECT portable_id FROM case_identity_bindings WHERE local_case_id=?')
-        .get(caseId) as { portable_id: string } | undefined;
-      if (!binding?.portable_id) return false;
-      return Boolean(db.prepare(
-        "SELECT 1 FROM case_log_authority_v2 WHERE portable_case_id=? AND authority IN ('personal_sync','team_sync') LIMIT 1"
-      ).get(binding.portable_id));
-    })();
-  if (takenOver) {
-    throw new CaseLogError('该案件或日志已启用个人空间同步，旧本机日志入口已冻结，请使用新版协议', 426, 'CLIENT_UPGRADE_REQUIRED');
+  try {
+    if (logId) assertLogNotTakenOverByV2(db, logId, caseId);
+    else assertCaseNotTakenOverByV2(db, caseId);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && (error as { code?: string }).code === 'CLIENT_UPGRADE_REQUIRED') {
+      throw new CaseLogError('该案件或日志已启用个人空间同步，旧本机日志入口已冻结，请使用新版协议', 426, 'CLIENT_UPGRADE_REQUIRED');
+    }
+    throw error;
   }
 }
 

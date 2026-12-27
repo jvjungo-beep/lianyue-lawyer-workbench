@@ -404,6 +404,7 @@ export class WorkLogV2Simulator {
       if (logMatch) {
         const logId = decodeURIComponent(logMatch[1]!);
         const sub = logMatch[2];
+        if (method === 'GET' && !sub) { this.handleGetLog(res, logId); return; }
         if (method === 'PATCH' && !sub) { this.handlePatch(res, record, body, logId, deviceId, origin); return; }
         if (method === 'POST' && sub === 'delete') { this.handleDelete(res, record, body, logId, deviceId, origin); return; }
         if (method === 'POST' && sub === 'restore') { this.handleRestore(res, record, body, logId, deviceId, origin); return; }
@@ -419,7 +420,8 @@ export class WorkLogV2Simulator {
         if (!operation) {
           this.send(res, 200, {
             status: 'not_found', operationId, authoritative: true, ledger: 'complete',
-            protocolVersion: 2, memberUuid: this.memberUuid
+            protocolVersion: 2, memberUuid: this.memberUuid,
+            epoch: this.epoch, authzVersion: this.authzVersion, serverInstanceId: this.serverInstanceId
           });
           return;
         }
@@ -931,6 +933,22 @@ export class WorkLogV2Simulator {
     });
     if (this.dropNextWriteResponse) { this.dropNextWriteResponse = false; res.socket?.destroy(); return; }
     this.send(res, 200, { receipt, replayed: false, result });
+  }
+
+  private handleGetLog(res: http.ServerResponse, logId: string): void {
+    const log = this.logs.get(logId);
+    if (!log) { this.error(res, 404, 'NOT_FOUND'); return; }
+    this.send(res, 200, {
+      log: {
+        logId: log.logId, portableCaseId: log.portableCaseId, caseName: log.caseName,
+        caseNumber: log.caseNumber, logDate: log.logDate,
+        content: log.deleted ? null : log.content, authorMemberUuid: log.authorMemberUuid,
+        revision: log.revision, deleted: log.deleted, audience: 'personal',
+        clientVisible: log.deleted ? false : log.clientVisible, lastSeq: log.lastSeq
+      },
+      allowedActions: ['read', 'append', 'edit', 'delete', 'restore', 'history', 'view_deleted',
+        'client_export', 'log_backup', 'mark_client', 'audit_read']
+    });
   }
 
   private handleRestorePreview(res: http.ServerResponse, body: Record<string, unknown>, logId: string): void {

@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { WorkLogProfileInfo, WorkLogV2Draft } from '@litigation/shared';
 import {
   applyOperationErrorV2, buildThreeWayComparison, classifyWorkLogReceiptV2, createPersonalLogState,
-  mapDraftToView, resolveThreeWayChoice, shouldDiscardPersonalDraftV2, summarizeTwoDeviceRestore,
+  mapDraftToView, normalizeLogV2ConflictCurrent, resolveThreeWayChoice, shouldDiscardPersonalDraftV2, summarizeTwoDeviceRestore,
   switchPersonalProfile, validatePersonalDeleteConfirmation, verifyWorkLogReceiptV2
 } from './logPersonalV2';
 import { LogAudiencePicker, audienceSummary } from './components/LogAudiencePicker';
@@ -69,6 +69,12 @@ test('M2.3 三方对照只建议不自动合并；逐字段选择以当前版为
     localDraft: { date: '2026-12-21', content: '离线改稿' },
     current: { date: '2026-12-20', content: '', revision: 2, deleted: true }
   });
+  // P1-8：中央 409 current 使用 logDate，归一化为 date；缺失 revision 视为无效。
+  const normalized = normalizeLogV2ConflictCurrent({
+    logDate: '2026-12-22', content: '中央当前正文', revision: 3, deleted: false
+  });
+  assert.deepEqual(normalized, { date: '2026-12-22', content: '中央当前正文', revision: 3, deleted: false });
+  assert.equal(normalizeLogV2ConflictCurrent({ logDate: '2026-12-22', content: 'x', revision: 0 }), null);
   const blocked = resolveThreeWayChoice(deleted, { date: 'local', content: 'local' });
   assert.equal(blocked.blocked, true);
   if (blocked.blocked) {
@@ -162,10 +168,21 @@ test('M2.3 读者范围选择器：默认个人空间与默认不对客；团队
   assert.match(panelHtml, /默认不对客/);
   assert.match(panelHtml, /不会把团队稿或个人稿自动互转/);
   const source = fs.readFileSync(new URL('./components/PersonalLogV2Panel.tsx', import.meta.url), 'utf8');
-  assert.match(source, /userConfirmed: true/);
+  assert.match(source, /previewToken/);
   assert.match(source, /再次点击确认清理草稿/);
   assert.match(source, /回查原号/);
   assert.match(source, /不会自动合并/);
+  // P1-8：三方对照消费中央 409 current（logDate 归一化），不依赖未同步的旧投影。
+  assert.match(source, /conflictCurrent/);
+  assert.match(source, /normalizeLogV2ConflictCurrent/);
+  // P2-5：版本历史/已删恢复/设备吊销 UI 已接线至工作台会话保护的 V2 接口。
+  assert.match(source, /listWorkLogV2Versions/);
+  assert.match(source, /previewWorkLogV2Restore/);
+  assert.match(source, /listWorkLogV2Deleted/);
+  assert.match(source, /listWorkLogV2Devices/);
+  assert.match(source, /previewWorkLogV2DeviceRevoke/);
+  assert.match(source, /previewWorkLogV2Delete/);
+  assert.match(source, /previewWorkLogV2DraftClear/);
   const history = fs.readFileSync(new URL('./components/CaseLogHistory.tsx', import.meta.url), 'utf8');
   assert.match(history, /三方对照：打开时/);
   assert.match(history, /不会自动合并/);

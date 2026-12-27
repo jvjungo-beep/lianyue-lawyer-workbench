@@ -223,7 +223,8 @@ function toPublic(key: Buffer, row: OutboxInternalRow): WorkLogOutboxRecordV2 {
     ...(row.next_retry_at ? { nextRetryAt: row.next_retry_at } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    ...(row.receipt ? { receipt: row.receipt as any } : {})
+    ...(row.receipt ? { receipt: row.receipt as any } : {}),
+    ...(row.conflictCurrent ? { conflictCurrent: row.conflictCurrent } : {})
   };
 }
 
@@ -439,9 +440,16 @@ export async function flushWorkLogOutboxV2(
           'REVISION_CONFLICT', 'DELETED', 'EPOCH_MISMATCH', 'AUTHZ_VERSION_MISMATCH',
           'OPERATION_UNKNOWN', 'OPERATION_REJECTED', 'OPERATION_IN_PROGRESS'
         ]);
+        const detailsCurrent = error.details && typeof error.details === 'object'
+          ? (error.details as Record<string, unknown>).current
+          : undefined;
+        const conflictCurrent = code === 'REVISION_CONFLICT' && detailsCurrent && typeof detailsCurrent === 'object'
+          ? detailsCurrent as Record<string, unknown>
+          : null;
         updateOutboxV2(db, credential.key, profileId, row.operation_id, {
           state: conflictCodes.has(code) ? 'conflict' : 'rejected',
-          errorCode: code, leaseUntil: null, senderToken: null, now: nowIso(now)
+          errorCode: code, leaseUntil: null, senderToken: null, now: nowIso(now),
+          ...(conflictCurrent ? { conflictCurrent } : {})
         });
         errors.push({ operationId: row.operation_id, code });
         continue;
@@ -528,11 +536,19 @@ export async function reconcileWorkLogOperationV2(
     return toPublic(credential.key, getOutboxInternalV2(db, credential.key, profileId, operationId)!);
   }
   if (status === 'not_found') {
+    const expectedEpoch = Number(row.request.epoch);
+    const epochMatches = response.epoch !== undefined && Number(response.epoch) === expectedEpoch;
+    const instanceMatches = response.serverInstanceId === undefined
+      || response.serverInstanceId === profile.serverInstanceId;
     const authoritative = response.authoritative === true && response.ledger === 'complete'
-      && (response.memberUuid === undefined || response.memberUuid === profile.memberUuid);
+      && (response.memberUuid === undefined || response.memberUuid === profile.memberUuid)
+      && epochMatches && instanceMatches;
     if (!authoritative) {
       updateOutboxV2(db, credential.key, profileId, operationId, {
-        state: 'unknown', errorCode: 'UNCONFIRMED_NOT_FOUND', now: nowIso(now)
+        state: 'unknown',
+        errorCode: !epochMatches ? 'EPOCH_MISMATCH_NO_AUTO_RESEND'
+          : !instanceMatches ? 'SERVER_INSTANCE_MISMATCH' : 'UNCONFIRMED_NOT_FOUND',
+        now: nowIso(now)
       });
       return toPublic(credential.key, getOutboxInternalV2(db, credential.key, profileId, operationId)!);
     }

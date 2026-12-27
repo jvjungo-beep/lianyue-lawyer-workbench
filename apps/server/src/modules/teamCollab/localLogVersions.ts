@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { CaseLogVersion } from '@litigation/shared';
 import { digestCollabContent } from '@litigation/shared';
 import { ensureCollabLocalSchema } from './localStore.js';
+import { assertLogNotTakenOverByV2 } from './logAuthorityV2.js';
 
 export class LocalLogVersionError extends Error {
   constructor(message: string, readonly statusCode = 409, readonly code = 'LOCAL_LOG_VERSION_ERROR') {
@@ -247,9 +248,12 @@ export function restoreLocalLogVersionInTx(
   db: DatabaseSync,
   caseId: string | null,
   logId: string,
-  input: { ownerKey: string; operationId: string; sourceRevision: number; expectedRevision: number; reason: string }
+  input: {
+    ownerKey: string; operationId: string; sourceRevision: number; expectedRevision: number; reason: string
+  }
 ): CaseLogVersion {
   ensureCollabLocalSchema(db);
+  assertLogNotTakenOverByV2(db, logId, caseId);
   if (!input.reason.trim()) throw new LocalLogVersionError('回退原因不能为空', 400, 'INVALID_INPUT');
   const row = requireRow(db, logId);
   if (row.case_id !== caseId) throw new LocalLogVersionError('日志不属于当前案件', 403, 'CASE_SCOPE_VIOLATION');
