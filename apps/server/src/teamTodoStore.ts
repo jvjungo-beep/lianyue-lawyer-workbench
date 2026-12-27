@@ -40,10 +40,43 @@ export function defaultTeamTodoConfig(): TeamTodoConfig {
   return {
     todoRoot: '',
     workLogRoot: '',
+    excludedMemberFolders: [],
     currentOperatorPersonKey: null,
     wechatBindings: {},
     members: []
   };
+}
+
+const MAX_EXCLUDED_MEMBER_FOLDERS = 200;
+const MAX_MEMBER_FOLDER_NAME_LENGTH = 200;
+
+/** 排除列表只接受直接子文件夹 basename（不含任何路径分隔符或路径穿越），NFC 归一化并去重。 */
+export function normalizeExcludedMemberFolderNames(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw teamTodoError('排除的成员文件夹必须是数组', 400);
+  if (value.length > MAX_EXCLUDED_MEMBER_FOLDERS) {
+    throw teamTodoError(`排除的成员文件夹最多 ${MAX_EXCLUDED_MEMBER_FOLDERS} 项`, 400);
+  }
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of value) {
+    if (typeof raw !== 'string') throw teamTodoError('排除的成员文件夹名称必须是字符串', 400);
+    const name = raw.trim().normalize('NFC');
+    if (!name) throw teamTodoError('排除的成员文件夹名称不能为空', 400);
+    if (Array.from(name).length > MAX_MEMBER_FOLDER_NAME_LENGTH) {
+      throw teamTodoError(`排除的成员文件夹名称不能超过 ${MAX_MEMBER_FOLDER_NAME_LENGTH} 字`, 400);
+    }
+    if (
+      name === '.' || name === '..'
+      || name.includes('/') || name.includes('\\') || name.includes('\0')
+    ) {
+      throw teamTodoError(`排除的成员文件夹名称非法（只填写文件夹名，不含路径）：${raw}`, 400);
+    }
+    if (seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return names;
 }
 
 export function teamTodoPrivateRoot(): string {
@@ -291,7 +324,8 @@ function parsePerson(value: unknown): TeamPerson {
       memberUuid: raw.memberUuid, identityConfirmed: raw.identityConfirmed === true,
       aliases: Array.isArray(raw.aliases) ? raw.aliases.filter(k => typeof k === 'string') : []
     } : {}),
-    available: raw.available
+    available: raw.available,
+    ...(raw.excluded === true ? { excluded: true } : {})
   };
 }
 
@@ -324,6 +358,7 @@ export function readTeamTodoConfig(): TeamTodoConfig {
     todoRoot: record.todoRoot ? requiredString(record.todoRoot, 'todoRoot', 4000) : '',
     workLogRoot: record.workLogRoot ? requiredString(record.workLogRoot, 'workLogRoot', 4000) : '',
     ...(Array.isArray(record.memberFolders) ? { memberFolders: record.memberFolders.map(p => requiredString(p, '成员目录', 4000)) } : {}),
+    excludedMemberFolders: normalizeExcludedMemberFolderNames(record.excludedMemberFolders),
     currentOperatorPersonKey,
     wechatBindings: normalizeBindings(record.wechatBindings),
     members
@@ -334,7 +369,17 @@ export function writeTeamTodoConfig(config: TeamTodoConfig): void {
   assertSafeLocalSqliteRoot(teamTodoPrivateRoot());
   ensurePrivateDirectory(teamTodoPrivateRoot());
   const target = teamTodoConfigPath();
-  const payload = encodedRecord({ schemaVersion: 1, ...config });
+  // 显式列出持久化字段，运行时的 discoveryWarning / memberFolderCandidates 绝不落盘。
+  const payload = encodedRecord({
+    schemaVersion: 1,
+    todoRoot: config.todoRoot,
+    workLogRoot: config.workLogRoot,
+    ...(config.memberFolders !== undefined ? { memberFolders: config.memberFolders } : {}),
+    excludedMemberFolders: normalizeExcludedMemberFolderNames(config.excludedMemberFolders),
+    currentOperatorPersonKey: config.currentOperatorPersonKey,
+    wechatBindings: config.wechatBindings,
+    members: config.members
+  });
   atomicReplace(target, payload);
   const stat = fs.lstatSync(target);
   if (stat.isSymbolicLink() || !stat.isFile()) {

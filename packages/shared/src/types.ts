@@ -1365,6 +1365,8 @@ export interface TeamPerson {
   lawyerId?: string;
   /** 目录不可用时保留历史成员，但标记为不可用。 */
   available: boolean;
+  /** 仅在私有配置快照中标记：所在文件夹已被排除为团队非成员目录，不对外作为可用成员展示。 */
+  excluded?: boolean;
 }
 
 export interface TeamTodoEvent {
@@ -1410,6 +1412,19 @@ export interface TeamTodoIssue {
   eventId?: string;
 }
 
+/** GET /api/team-todos/config 运行时计算的候选成员文件夹，不持久化、不包含本机绝对路径。 */
+export interface TeamTodoMemberFolderCandidate {
+  /** workLogRoot 直接子文件夹名称（NFC basename）。 */
+  name: string;
+  /** 是否在 excludedMemberFolders 中（界面显示为未勾选「作为团队成员」）。 */
+  excluded: boolean;
+  /** 该文件夹目录当前是否在磁盘上可用。 */
+  available: boolean;
+  /** 若该文件夹对应已发现成员或被排除的历史成员，提供其标识用于恢复与当前操作人标记。 */
+  personKey?: string;
+  memberName?: string;
+}
+
 export interface TeamTodoConfig {
   /** 运行时发现的目录异常，不写入私有配置。 */
   discoveryWarning?: string;
@@ -1419,6 +1434,10 @@ export interface TeamTodoConfig {
   workLogRoot: string;
   /** 可补充独立同步到本机其他位置的成员目录，仅保存在私有设置。 */
   memberFolders?: string[];
+  /** 不纳入团队成员的 workLogRoot 直接子文件夹名称（basename），仅保存在私有设置。 */
+  excludedMemberFolders?: string[];
+  /** 运行时计算的候选文件夹列表，不写入私有配置。 */
+  memberFolderCandidates?: TeamTodoMemberFolderCandidate[];
   currentOperatorPersonKey: string | null;
   /** fromUserId -> TeamPerson.personKey，仅存本机私有配置。 */
   wechatBindings: Record<string, string>;
@@ -1427,7 +1446,7 @@ export interface TeamTodoConfig {
 }
 
 export type TeamTodoConfigPatch = Partial<Pick<TeamTodoConfig,
-  'todoRoot' | 'workLogRoot' | 'memberFolders' | 'currentOperatorPersonKey' | 'wechatBindings'>>;
+  'todoRoot' | 'workLogRoot' | 'memberFolders' | 'excludedMemberFolders' | 'currentOperatorPersonKey' | 'wechatBindings'>>;
 
 export interface TeamTodoOverview {
   configured: boolean;

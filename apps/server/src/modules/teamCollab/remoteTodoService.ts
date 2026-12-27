@@ -172,7 +172,9 @@ export async function getRemoteTeamTodoOverview(): Promise<TeamTodoOverview> {
   const items = cachedItems(db);
   const local = readTeamTodoConfig();
   const ids = new Set(items.flatMap(item => [item.recordedBy, item.assignee]));
-  const members = [...local.members];
+  const members = local.members
+    .filter(member => !member.excluded)
+    .map(({ excluded: _excluded, ...member }) => member);
   for (const id of ids) {
     if (!members.some(member => member.personKey === id || member.memberUuid === id)) {
       members.push({ personKey: id, memberUuid: id, name: id, workLogFolder: '', available: false });

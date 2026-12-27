@@ -252,3 +252,25 @@ test('M0.1 旧本机日志入口行为冻结：来源、授权、版本断言且
     globalThis.fetch = originalFetch;
   }
 });
+
+test('v0.189 团队任务配置接口返回候选成员文件夹并校验排除列表 400', async () => {
+  const initial = await app.inject({ method: 'GET', url: '/api/team-todos/config' });
+  assert.equal(initial.statusCode, 200, initial.body);
+  const body = initial.json();
+  assert.deepEqual(body.excludedMemberFolders, []);
+  assert.ok(Array.isArray(body.memberFolderCandidates));
+  assert.ok(body.memberFolderCandidates.some((candidate: { name: string; excluded: boolean; available: boolean }) =>
+    candidate.name === '甲' && candidate.excluded === false && candidate.available === true));
+  assert.ok(!JSON.stringify(body.memberFolderCandidates).includes(shared), '候选文件夹不得返回绝对路径');
+
+  const invalid = await app.inject({ method: 'PATCH', url: '/api/team-todos/config', payload: { excludedMemberFolders: ['../越界'] } });
+  assert.equal(invalid.statusCode, 400, invalid.body);
+
+  const updated = await app.inject({ method: 'PATCH', url: '/api/team-todos/config', payload: { excludedMemberFolders: ['甲'] } });
+  assert.equal(updated.statusCode, 200, updated.body);
+  const config = updated.json();
+  assert.deepEqual(config.excludedMemberFolders, ['甲']);
+  assert.ok(!config.members.some((member: { name: string }) => member.name === '甲'));
+  assert.equal(config.memberFolderCandidates.find((candidate: { name: string }) => candidate.name === '甲')?.excluded, true);
+  assert.equal(config.currentOperatorPersonKey, null, '排除当前操作人文件夹后清空当前操作人');
+});
