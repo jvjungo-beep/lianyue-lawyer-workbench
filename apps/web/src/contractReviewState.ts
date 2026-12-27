@@ -1,4 +1,8 @@
-import type { ContractReviewConversionResponse, ContractReviewRecord } from '@litigation/shared';
+import type { CaseSummary, ContractReviewConversionResponse, ContractReviewRecord } from '@litigation/shared';
+
+export function currentTransferCaseId(selected: string, cases: Pick<CaseSummary, 'id' | 'excluded'>[]) {
+  return cases.some(item => !item.excluded && item.id === selected) ? selected : '';
+}
 
 export function supplementAnswers(ids: string[], answers: ReadonlyMap<string, string>) {
   return ids.map(question_id => ({ question_id, answer: answers.get(question_id)?.trim() || '' }))

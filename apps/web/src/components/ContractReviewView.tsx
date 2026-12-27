@@ -24,7 +24,7 @@ import type {
 import { api } from '../api';
 import { ApiError } from '../api/client';
 import { contractReviewFileError } from '../contractReviewEntry';
-import { createReviewRequests, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, reviewAfterConversion, transferSummary } from '../contractReviewState';
+import { createReviewRequests, currentTransferCaseId, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, reviewAfterConversion, transferSummary } from '../contractReviewState';
 import type { ContractReviewReportPartMeta, ContractReviewReportPartView } from '../api/contractReview';
 import { InternalReportView } from './InternalReportView';
 import { reviewActionLabel } from './ContractReviewEdit';
@@ -71,34 +71,35 @@ interface TransferModalProps {
 }
 
 const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, reviews, cases, onClose, onConverted, notify }) => {
-  const linkableCases = useMemo(() => cases.filter((item) => !item.excluded), [cases]);
+  const [pendingCases, setPendingCases] = useState<CaseSummary[] | null>(null);
+  const busy = pendingCases !== null;
+  const linkableCases = useMemo(() => pendingCases ?? cases.filter(item => !item.excluded), [cases, pendingCases]);
   const [mode, setMode] = useState<TempProjectConversionMode>(linkableCases.length ? 'link_case' : 'new_retainer');
   const [caseId, setCaseId] = useState(linkableCases[0]?.id || '');
   const [caseName, setCaseName] = useState(review.tempProjectName.replace(/（临时）$/, ''));
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const selectedId = currentTransferCaseId(caseId, linkableCases);
 
   useEffect(() => {
-    if (mode === 'link_case' && !linkableCases.some((item) => item.id === caseId)) {
-      setCaseId(linkableCases[0]?.id || '');
-    }
-  }, [mode, caseId, linkableCases]);
+    if (caseId && !selectedId) setCaseId('');
+  }, [caseId, selectedId]);
 
   const submit = async () => {
-    if (mode === 'link_case' && !caseId) {
-      setError('请选择要关联的已有案件');
+    if (busy) return;
+    if (mode === 'link_case' && !currentTransferCaseId(caseId, cases)) {
+      setError('请重新选择要关联的已有案件');
       return;
     }
     if (mode === 'new_retainer' && !caseName.trim()) {
       setError('请填写要新建/归入的常年顾问容器名称');
       return;
     }
-    setBusy(true);
+    setPendingCases(linkableCases);
     setError('');
     try {
       const result = await api.convertTempProject(review.tempProjectId, {
         mode,
-        ...(mode === 'link_case' ? { caseId } : { caseName: caseName.trim() }),
+        ...(mode === 'link_case' ? { caseId: selectedId } : { caseName: caseName.trim() }),
         confirm: true
       });
       await onConverted(result);
@@ -110,7 +111,7 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, reviews
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setPendingCases(null);
     }
   };
 
@@ -140,20 +141,25 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, reviews
           </div>
 
           <label className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 ${mode === 'link_case' ? 'border-[#a61e3c] bg-rose-50/50' : 'border-slate-200 bg-white'}`}>
-            <input type="radio" name="transfer-mode" checked={mode === 'link_case'} onChange={() => setMode('link_case')} className="mt-0.5" />
+            <input type="radio" name="transfer-mode" disabled={busy} checked={mode === 'link_case'} onChange={() => setMode('link_case')} className="mt-0.5" />
             <span className="min-w-0 flex-1">
               <span className="block font-medium text-slate-900">关联已有案件（不新建案件）</span>
               <span className="mt-0.5 block text-[11px] text-slate-500">适用于这项审查已经属于某个正式诉讼案件或常年顾问案件。</span>
+              {mode === 'link_case' && !selectedId && linkableCases.length > 0 && (
+                <span role="alert" className="mt-1 block text-amber-900">请重新选择要关联的案件。</span>
+              )}
               {mode === 'link_case' && (
                 linkableCases.length === 0 ? (
-                  <span className="mt-2 block rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-900">当前没有可关联的正式案件，请改选下方常年顾问容器。</span>
+                  <span className="mt-2 block rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-900">当前没有可关联的正式案件，请待列表恢复后重新选择，或改选下方常年顾问容器。</span>
                 ) : (
                   <select
-                    value={caseId}
-                    onChange={(event) => { event.stopPropagation(); setCaseId(event.target.value); }}
+                    value={selectedId}
+                    disabled={busy}
+                    onChange={(event) => { event.stopPropagation(); if (!busy) setCaseId(event.target.value); }}
                     onClick={(event) => event.stopPropagation()}
                     className="mt-2 w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
                   >
+                    {!selectedId && <option value="" disabled>请选择案件</option>}
                     {linkableCases.map((item) => (
                       <option key={item.id} value={item.id}>{item.name}{item.caseNumber ? ` · ${item.caseNumber}` : ''}</option>
                     ))}
@@ -164,13 +170,14 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, reviews
           </label>
 
           <label className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 ${mode === 'new_retainer' ? 'border-[#a61e3c] bg-rose-50/50' : 'border-slate-200 bg-white'}`}>
-            <input type="radio" name="transfer-mode" checked={mode === 'new_retainer'} onChange={() => setMode('new_retainer')} className="mt-0.5" />
+            <input type="radio" name="transfer-mode" disabled={busy} checked={mode === 'new_retainer'} onChange={() => setMode('new_retainer')} className="mt-0.5" />
             <span className="min-w-0 flex-1">
               <span className="block font-medium text-slate-900">新建 / 归入常年顾问容器</span>
               <span className="mt-0.5 block text-[11px] text-slate-500">仅在你明确选择时新建常年法律顾问容器，不会计入非诉专项。“客户/对方名称”保留在临时项目中，不会自动填为我方当事人。</span>
               {mode === 'new_retainer' && (
                 <input
                   value={caseName}
+                  disabled={busy}
                   onChange={(event) => setCaseName(event.target.value)}
                   onClick={(event) => event.stopPropagation()}
                   placeholder="例：某某公司常年法律顾问"
@@ -193,7 +200,7 @@ const TempProjectConvertModal: React.FC<TransferModalProps> = ({ review, reviews
           <button
             type="button"
             onClick={() => void submit()}
-            disabled={busy || (mode === 'link_case' ? !caseId : !caseName.trim())}
+            disabled={busy || (mode === 'link_case' ? !selectedId : !caseName.trim())}
             className="flex items-center gap-1.5 rounded-md bg-[#a61e3c] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#8e1833] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
           >
             {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}

@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ContractReviewConversionResponse, ContractReviewRecord } from '@litigation/shared';
-import { createReviewRequests, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, reviewAfterConversion, supplementAnswers, transferSummary } from './contractReviewState';
+import { createReviewRequests, currentTransferCaseId, expectedTransfer, hasRevisionHistory, missingReviewFiles, prependReview, reviewAfterConversion, supplementAnswers, transferSummary } from './contractReviewState';
+
+test('转正选案按编号保留，移除或排除后清空，恢复列表也不代选首案', () => {
+  const cases = [{ id: 'A', excluded: false }, { id: 'B', excluded: false }, { id: 'C', excluded: false }];
+  assert.equal(currentTransferCaseId('B', [...cases].reverse()), 'B');
+  assert.equal(currentTransferCaseId('B', [{ id: 'B', excluded: true }, cases[0]]), '');
+  const cleared = currentTransferCaseId('B', [cases[0], cases[2]]);
+  assert.equal(cleared, '');
+  assert.equal(currentTransferCaseId(cleared, cases), '');
+  assert.equal(currentTransferCaseId('C', cases), 'C');
+});
 
 test('补审答案只认实际填写的编号，原型同名编号可填写、调序与清空', () => {
   const ids = ['constructor', 'toString', 'Q2'];
