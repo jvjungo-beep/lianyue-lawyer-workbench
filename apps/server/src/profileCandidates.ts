@@ -14,6 +14,7 @@ import { getCaseRow, getDb, getDocument, withDocumentTransaction } from './db.js
 import { normalizeQuoteText } from './extraction/quoteVerify.js';
 import { candidateBasis, MAX_PROFILE_DISK_BYTES, profileSourceVersion, type CandidateBasis, type ProfileSourceSnapshot } from './modules/caseAnalysis/profileSource.js';
 import { updateCaseProfile } from './caseManager.js';
+import { OCR_OUTPUT_DIR } from './caseOcrService.js';
 import { sourceLabel } from './modules/caseAnalysis/sourceLabel.js';
 import {
   readProfileFieldManualEdits,
@@ -340,6 +341,8 @@ export function getProfileCandidate(caseId: string, candidateIdValue: string): S
 }
 
 function needsLegacyDiskText(candidate: StoredProfileCandidate): boolean {
+  if (candidate.status === 'pending' && !candidate.basis && !candidate.docId &&
+      candidate.source.startsWith(`${OCR_OUTPUT_DIR}/`) && /\.md$/i.test(candidate.source)) return true;
   return candidate.status === 'pending' && !candidate.basis && candidate.pageNumber > 0 &&
     (candidate.sourceKind === 'disk_preview' || (!candidate.docId && candidate.sourceKind === 'case_number_cluster')) &&
     /\.(txt|md|csv|json)$/i.test(candidate.source);
@@ -370,7 +373,7 @@ function candidateSourceIssue(candidate: StoredProfileCandidate, cache?: SourceC
   const { caseId, docId, pageNumber, source, basis, field, quote, sourceKind } = candidate;
   const doc = docId ? getDocument(docId) ?? undefined : undefined;
   const legacyDisk = needsLegacyDiskText(candidate);
-  if (!basis && !doc && !sourceKind) return;
+  if (!basis && !doc && !sourceKind && !legacyDisk) return;
   if (!basis && !docId && sourceKind !== 'document_text' && !legacyDisk) return;
   const changed = '候选依据已变更或不可用，请核对材料和登记页后重新提取';
   const row = getCaseRow(caseId);
