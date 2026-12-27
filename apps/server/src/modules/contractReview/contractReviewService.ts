@@ -871,7 +871,8 @@ function readValidatedOutput(input: {
   return { data, outcome, applied, appended, skipped, redlinePath, cleanPath, redlineSha, cleanSha, workbench };
 }
 
-const GENERIC_STANCE_CHECK = 'reviewer-and-impact-v2';
+// Earlier previews could rank one party first even in a neutral review.
+const GENERIC_STANCE_CHECK = 'reviewer-and-impact-v3';
 
 function supplementPreviewDir(reviewRow: ReviewRow, previewId: string): string {
   if (!/^prev_[a-z0-9]{4,40}$/.test(previewId)) throw new ContractReviewError('补参数预览标识非法', 400, 'CONTRACT_SUPPLEMENT_INVALID');
