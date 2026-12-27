@@ -21,6 +21,7 @@ const PROSE_RE = new RegExp(String.raw`(?:查封|冻结|扣押|保全)[^\n。；
 const PROCEDURAL_DEADLINE_RE = /补交|补正|补充提交|补缴|补件|(?:提交|递交).{0,12}(?:材料|申请书)|保全(?:申请材料|申请书|材料|担保(?:函|书|材料)|保险保函)|(?:申请|材料).{0,8}(?:递交|提交)期限/;
 const PRESERVATION_RELEASED_RE = /解除|解封|撤销|已到期|期满失效/;
 const PRINTED_DATE = new RegExp(DATE);
+const IMPLEMENTED_ON = new RegExp(String.raw`^(?:已经|已|现)?于${DATE}`);
 
 function toIsoDate(year: string, month: string, day: string): string | null {
   const y = Number(year);
@@ -51,7 +52,9 @@ function joinPreservationLines(text: string): string {
       !PRINTED_DATE.test(previous.slice(previous.lastIndexOf(action))) && !PRESERVATION_RELEASED_RE.test(previous);
     const continuesRequest = /(?:补交|补正|补充提交|补缴|提交|递交)(?:以下|下列|上述)?(?:财产)?(?:保全(?:申请)?)?$/.test(previous)
       && /^\s*(?:(?:财产)?保全)?(?:申请书|申请材料|材料)/.test(line);
-    if (continuesMeasure || continuesRequest) {
+    // 法院全称或谓词中的折行仍属本项。只接回当前分句的末尾，保留相邻对象的边界。
+    const tail = previous.slice(Math.max(previous.lastIndexOf('，'), previous.lastIndexOf(',')) + 1).trim();
+    if (continuesMeasure || continuesRequest || continuesCourtAction(tail, line, tail !== previous)) {
       lines[lines.length - 1] += ' ' + line.trimStart();
     } else {
       lines.push(line);
@@ -83,12 +86,42 @@ function originalQuote(page: string, quote: string): string {
   return page.match(new RegExp(pattern))?.[0] ?? quote;
 }
 
-function courtFromText(text: string): string {
-  // “申请人甲请求人民法院”是请求的受词，不能成为同页真实措施的法院名。
-  for (const m of text.matchAll(/^[ \t]*([一-龥]{2,30}人民法院)/gm)) {
-    if (!requestsMeasure(m[1]) && !/申请人|请人民法院/.test(m[1])) return m[1];
+/** 仅识别句首法院主语。连接词属于原引句，不是名称的一部分；简称沿用文头。 */
+function courtSubject(value: string) {
+  const start = value.replace(/\s/g, '').replace(/^(?:另行|同时|并|另)/, '');
+  const match = /^(本院|法院|人民法院|[一-龥]{2,30}?人民法院)(.*)$/.exec(start);
+  if (!match || /申请|要求|请/.test(match[1])) return;
+  const name = match[1].length > '人民法院'.length ? match[1] : undefined;
+  return { name, predicate: match[2] };
+}
+
+function continuesCourtAction(tail: string, next: string, afterComma: boolean) {
+  if (!tail || tail.length > 42) return false;
+  const subject = courtSubject(tail);
+  if (!subject) {
+    // 下一行本身有完整主语时，不能把独立标题或上一项财产拼进法院全称。
+    if ((!afterComma && courtSubject(next)) || classifyProperty(tail) || PRINTED_DATE.test(tail)) return false;
+    return !!courtSubject(tail + next) && beginsMeasure(tail + next);
   }
-  return '';
+  if (!subject.name) return false;
+  if (!subject.predicate) return /^(?:已|现|依法|决定|裁定)/.test(next.trimStart());
+  return /^(?:已|现|依法|决定|裁定|如下|[：:])+$/.test(subject.predicate) && beginsMeasure(next);
+}
+
+function openRequest(value: string) {
+  // “撤回保全申请”末尾的申请是名词，不支配后面法院的动作。
+  return /(?:(?<!保全)申请|请求|要求|提请|拟请)(?:如下)?[：:]?$/.test(value.replace(/\s/g, ''));
+}
+
+function headingCourt(text: string) {
+  let previous = '';
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const court = courtSubject(line);
+    if (court?.name && !openRequest(previous) &&
+        (!court.predicate || /^(?:民事|刑事|行政|执行)?(?:裁定书|决定书|通知书|公告)$/.test(court.predicate))) return court.name;
+    previous = line;
+  }
 }
 
 export function extractPreservationExpiries(pages: DocumentPage[]): PreservationExpiryDraft[] {
@@ -97,9 +130,10 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
   for (const page of pages) {
     const text = page.text || '';
     if (!/查封|冻结|扣押|保全/.test(text)) continue;
-    const pageCourt = courtFromText(text) || undefined;
+    const pageCourt = headingCourt(text);
 
     const extractSegments = (segments: string[]) => {
+      let lastCourt = pageCourt;
       for (let index = 0; index < segments.length; index += 1) {
         const segment = segments[index].trim();
         if (!segment || PRESERVATION_RELEASED_RE.test(segment)) continue;
@@ -110,7 +144,10 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
         const property = classifyProperty(segment);
         const nearby = hasTableRow ? precedingTableProperty(segments, index, property) : '';
         const propertySummary = property || classifyProperty(nearby) || undefined;
-        const preservationCourt = courtFromText(segment) || pageCourt;
+        const actor = courtSubject(segment);
+        // 日期失效只排除本项，不改变同句下一项共用的实施法院。
+        if (actor && beginsMeasure(segment)) lastCourt = actor.name ?? pageCourt;
+        const preservationCourt = actor ? actor.name ?? pageCourt : lastCourt;
         const pushCandidate = (expiry: string, quote: string) => {
           // 候选身份关联页、对象、引句与日期：同日不同对象分别保留，绝不按日期合并。
           const key = `${page.pageNumber}|${expiry}|${propertySummary || ''}|${quote.replace(/\s+/g, ' ')}`;
@@ -182,7 +219,9 @@ function requestsMeasure(value: string) {
 function beginsMeasure(value: string) {
   const clause = value.replace(/\s/g, '');
   if (PROCEDURAL_DEADLINE_RE.test(clause) || requestsMeasure(clause)) return false;
-  const action = measureAction(clause).replace(/^(?:本院|法院|依法|另行|另|同时|并|现|已|继续|决定|裁定|予以|采取)+/, '');
+  const predicate = courtSubject(clause)?.predicate ?? clause;
+  const action = measureAction(predicate).replace(IMPLEMENTED_ON, '')
+    .replace(/^(?:依法|另行|另|同时|并|现|已经|已|继续|决定|裁定|如下|[：:]|予以|采取)+/, '');
   if (/^(?:续封|轮候查封|查封|冻结|扣押|保全)(?!期限|期间|到期|止|申请|材料)/.test(action)) return true;
   return /^对[^，,。；;]{1,64}?(?:依法|予以|采取|进行)?(?:查封|冻结|扣押|保全)(?!期限|期间|到期|止|申请|材料)/.test(action) &&
     !/解除|撤销/.test(action);
@@ -201,20 +240,22 @@ function splitPreservationClauses(text: string): string[] {
     const next = tokens[index + 1] || '';
     const hasDate = PRINTED_DATE.test(current);
     const awaiting = !PROCEDURAL_DEADLINE_RE.test(current) && requestsMeasure(current);
+    // “请求某院依法冻结”中的法院是受词。“申请保全，某院已冻结”中法院是新主语。
+    const measure = beginsMeasure(next);
+    const issued = measure && !!courtSubject(next) && !(awaiting && openRequest(current));
     let separate: boolean;
     if (separator.includes('\n')) {
       // 冒号后的措施、分项清单仍可共用前面的请求，明确的法院动作另起。
-      const issued = /^(?:另行|同时|并|另)?(?:本院|(?:人民)?法院)(?:已|现|依法|决定|裁定)/.test(next.trim());
       const parallel = /^(?:并|另|同时|[一二三四五六七八九十\d]+[、.])/.test(next.trim());
       separate = !awaiting || issued || (hasDate && !parallel);
     } else {
       // 只在后段出现新的动作时拆逗号，排除「查封期限/期间/到期/止」等同一动作的说明。
       const action = /查封|冻结|扣押|保全/.test(next);
       const newObject = hasDate && /至/.test(current) && action && Boolean(classifyProperty(next));
-      const courtAction = /^(?:另行|同时|并|另)?(?:本院|法院|裁定|决定|已)/.test(next.trim());
+      const courtAction = issued || /^(?:另行|同时|并|另)?(?:裁定|决定|已)/.test(next.trim());
       const newRequest = requestsMeasure(next) && (action || hasDate);
       const followingSubmission = hasDate && PROCEDURAL_DEADLINE_RE.test(next);
-      separate = newRequest || followingSubmission || ((newObject || beginsMeasure(next)) && (!awaiting || courtAction));
+      separate = newRequest || followingSubmission || ((newObject || measure) && (!awaiting || courtAction));
     }
     if (separate) {
       if (current.trim()) result.push(current.trim());
