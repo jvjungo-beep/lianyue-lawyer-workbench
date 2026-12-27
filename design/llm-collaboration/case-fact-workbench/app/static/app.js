@@ -211,6 +211,7 @@
     activeTab: 'overview',
     actionMessage: null,
     reviewMessage: null,
+    reviewTarget: null,
     reviewSubmitting: false,
     exporting: null,
     busyAction: null,
@@ -1116,13 +1117,23 @@
     }
   }
 
-  function resetReviewInputs() {
+  function clearReviewConfirmation() {
     const reviewer = $('reviewer-input');
     const confirm = $('review-confirm');
     if (reviewer) reviewer.value = '';
     if (confirm) confirm.checked = false;
-    state.reviewMessage = null;
+    state.reviewTarget = null;
     state.reviewSubmitting = false;
+  }
+
+  function matchesReviewTarget(target) {
+    return Boolean(target && target.caseId === state.selectedCaseId &&
+      state.tables && target.revisionId === state.tables.revision_id);
+  }
+
+  function resetReviewInputs() {
+    clearReviewConfirmation();
+    state.reviewMessage = null;
     state.exporting = null;
   }
 
@@ -1151,8 +1162,6 @@
     if (!options.silent) {
       resetDetailMessages();
       state.reviewMessage = null;
-      $('reviewer-input').value = '';
-      $('review-confirm').checked = false;
     }
     $('search-view').hidden = true;
     $('detail-view').hidden = false;
@@ -1186,7 +1195,11 @@
     const tablesRes = results[2];
 
     if (!overviewRes.ok) {
+      clearReviewConfirmation();
+      state.tablesLoading = false;
       if (options.silent) {
+        state.tablesError = overviewRes.error.message;
+        renderReview();
         showGlobalStatus(`刷新案件失败：${overviewRes.error.message}`, 'error');
         return;
       }
@@ -1228,6 +1241,11 @@
     state.jobError = null;
     state.jobLoading = Boolean(state.job && state.job.job_id);
     if (state.job && state.job.job_id) {
+      // 静默刷新还要等待任务详情。两表和复核对象须同时切换，期间不能沿用旧勾选。
+      if (options.silent) {
+        renderTables();
+        renderReview();
+      }
       renderJob();
       try {
         const jobData = await apiFetch(API.job(state.job.job_id));
@@ -1966,25 +1984,26 @@
 
   async function loadTablesOnly() {
     const caseId = state.selectedCaseId;
+    const seq = state.detailSeq;
     if (!caseId || state.tablesLoading) return;
     state.tablesLoading = true;
     state.tablesError = null;
     renderTables();
     try {
       const data = await apiFetch(API.tables(caseId));
-      if (state.selectedCaseId !== caseId) return;
+      if (state.selectedCaseId !== caseId || seq !== state.detailSeq) return;
       state.tables = data || null;
       state.tablesLoaded = true;
     } catch (error) {
-      if (state.selectedCaseId !== caseId) return;
+      if (state.selectedCaseId !== caseId || seq !== state.detailSeq) return;
+      state.tables = null;
       if (Number(error.status) === 404) {
-        state.tables = null;
         state.tablesError = null;
       } else {
         state.tablesError = error.message;
       }
     } finally {
-      if (state.selectedCaseId === caseId) {
+      if (state.selectedCaseId === caseId && seq === state.detailSeq) {
         state.tablesLoading = false;
         state.tablesLoaded = true;
         renderTables();
@@ -2004,6 +2023,15 @@
     const sealed = isTablesSealed(tables);
     const hasRevision = Boolean(tables && tables.revision_id);
     const statusInfoValue = tablesStatusInfo(tables);
+    if (!canEdit || !hasRevision || sealed || !state.selectedCaseId || state.tablesError) {
+      clearReviewConfirmation();
+    } else if (!matchesReviewTarget(state.reviewTarget)) {
+      if (state.reviewTarget) {
+        state.reviewMessage = { text: '修订已更新，请重新核对两表并填写复核信息。', tone: '' };
+      }
+      clearReviewConfirmation();
+      state.reviewTarget = { caseId: state.selectedCaseId, revisionId: tables.revision_id };
+    }
 
     if (state.exporting && state.exporting.revisionId !== (tables && tables.revision_id)) {
       state.exporting = null;
@@ -2023,7 +2051,7 @@
     const confirmInput = $('review-confirm');
     const submitButton = $('review-submit');
     const exportButton = $('export-button');
-    const locked = !canEdit || !hasRevision || sealed || state.reviewSubmitting;
+    const locked = !state.reviewTarget || state.reviewSubmitting;
 
     reviewerInput.disabled = locked;
     confirmInput.disabled = locked;
@@ -2077,6 +2105,14 @@
       renderReview();
       return;
     }
+    const target = state.reviewTarget;
+    if (!matchesReviewTarget(target) || state.tablesError) {
+      clearReviewConfirmation();
+      state.reviewMessage = { text: '复核对象已变化，请重新核对当前修订并确认。', tone: 'error' };
+      renderTables();
+      renderReview();
+      return;
+    }
     const reviewerInput = $('reviewer-input');
     const confirmInput = $('review-confirm');
     const reviewer = reviewerInput.value.trim();
@@ -2102,7 +2138,7 @@
         method: 'POST',
         body: { reviewer: reviewer, confirmation: confirmation }
       });
-      if (state.selectedCaseId !== caseId) return;
+      if (state.reviewTarget !== target || !matchesReviewTarget(target)) return;
       const sealed = Boolean(data && data.sealed === true);
       const returnedStatus = data && data.status ? statusInfo(data.status, RESULT_STATUS_LABELS).label : '';
       let text = `复核已记录（复核人：${reviewer}）`;
@@ -2114,7 +2150,7 @@
       showGlobalStatus(text, 'success');
       await loadDetail(caseId, { silent: true });
     } catch (error) {
-      if (state.selectedCaseId !== caseId) return;
+      if (state.reviewTarget !== target || !matchesReviewTarget(target)) return;
       const status = Number(error && error.status);
       const detail = error && (error.detail || (error.data && error.data.detail));
       const code = (detail && typeof detail === 'object' && detail.code) || (error && error.code) || '';
@@ -2132,6 +2168,7 @@
         : (status === 403 ? '无权复核：' : '复核提交失败：');
       const text = `${prefix}${reason}`;
       state.reviewSubmitting = false;
+      if (status === 409 || status === 403) clearReviewConfirmation();
       state.reviewMessage = { text: text, tone: 'error' };
       renderReview();
       showGlobalStatus(text, 'error');
