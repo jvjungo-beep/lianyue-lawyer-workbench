@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CaseDocument, RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerGeneratedFile, RetainerPartyFact, RetainerTemplateGenerationRecord } from '@litigation/shared';
+import type { RetainerChecks, CaseDocument, RetainerFieldIssue, RetainerGenerateRequest, RetainerGenerateResult, RetainerGeneratedFile, RetainerPartyFact, RetainerTemplateGenerationRecord } from '@litigation/shared';
 import { INBOX_FOLDER_PATH, parseMoneyToCents, resolveFilingFee } from '@litigation/shared';
 import { deleteDocumentRow, getCaseRow, upsertDocument } from './db.js';
 import { caseEvents } from './caseManager.js';
@@ -47,7 +47,7 @@ export class RetainerTemplateSlotError extends Error {
 }
 
 /** types.ts 由主接线维护；这里先接收新增结构化固定金额，旧调用仍可只传 feeDesc。 */
-export interface RetainerGenerationRequest extends RetainerGenerateRequest {
+export interface RetainerGenerationRequest extends RetainerGenerateRequest, RetainerChecks {
   /** 固定收费的结构化金额（元）；半风险收费不得传此字段。 */
   feeAmount?: string;
   /** 向导确认的姓名，顺序与 lawyerIds 相同。旧调用方可以省略。 */

@@ -56,3 +56,26 @@ export function invalidRetainerName(name: string, type?: unknown): boolean {
   return splitRetainerNames(name, /[、；;/／\\|\r\n]/).length > 1 ||
     !organizationEnd.test(parts.at(-1)!) || parts.slice(0, -1).some((item) => organizationEnd.test(item));
 }
+
+/** 选案和选择输出目录时取得的身份，默认目录未建立时绑定到已有祖先。 */
+export interface RetainerTargetSnapshot {
+  expectedDirectory: string;
+  expectedTarget: string;
+  targetDir: string;
+}
+
+type Profile = import('./types.js').CaseProfile;
+
+export type RetainerProfile = Pick<Profile,
+  'businessCategory' | 'stage' | 'causeOfAction' | 'caseNumber' | 'court' | 'attorney' | 'ourParties' | 'opponentParties'>;
+
+export function retainerProfileSnapshot(profile: RetainerProfile): RetainerProfile {
+  const { businessCategory, stage, causeOfAction, caseNumber, court, attorney, ourParties, opponentParties } = profile;
+  return { businessCategory, stage, causeOfAction, caseNumber, court, attorney: attorney ?? '', ourParties, opponentParties };
+}
+
+export interface RetainerChecks {
+  expectedDirectory?: string;
+  expectedTarget?: string;
+  expectedProfile?: Partial<Profile>;
+}
