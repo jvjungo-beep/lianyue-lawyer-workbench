@@ -1,0 +1,165 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { getPortableId } from './caseIdentity.js';
+import { caseIdentityMarkerPath, readCaseIdentityMarker } from './caseIdentityMarker.js';
+import {
+  isPortableCaseId, legacyProfilePath, mergePortableProfile, notACaseMarkerPath,
+  portableMetadataPath, readCaseMetadataFile, readPortableCaseMetadata
+} from './casePortableMetadata.js';
+import { getCaseRow, getDb } from './db.js';
+import { isPathInside } from './excludedSyncRoots.js';
+import {
+  canonicalPathForGuard, isIgnoredSyncNoiseFile, isNutstoreConflictFileName, normalizeSyncPathNFC
+} from './nutstoreGuard.js';
+
+export interface CaseDirectoryCheck {
+  expectedDirectory?: string;
+  targetDir?: string;
+  expectedTarget?: string;
+}
+
+function conflict(reason: string): never {
+  throw Object.assign(new Error(`${reason}，请核对案件、重新定位或手动勾选登记后再选择保存位置`), {
+    statusCode: 409, code: 'CASE_DIRECTORY_CONFLICT'
+  });
+}
+
+function digest(...values: unknown[]): string {
+  return createHash('sha256').update(JSON.stringify(values)).digest('hex');
+}
+
+// 目录改名或增加文件不改变身份。绝对路径不作为归属依据，也不写入同步文件。
+export function directoryIdentity(dir: string): string {
+  const stat = fs.statSync(dir, { bigint: true });
+  if (!stat.isDirectory()) conflict('保存位置不是目录');
+  return digest(String(stat.dev), String(stat.ino), String(stat.birthtimeNs));
+}
+
+function entry(file: string) {
+  return fs.lstatSync(file, { throwIfNoEntry: false });
+}
+
+function checkConflictCopies(dir: string, prefix: RegExp): void {
+  for (const name of fs.readdirSync(dir)) {
+    if (!isIgnoredSyncNoiseFile(name)) continue;
+    if (isNutstoreConflictFileName(name) && prefix.test(name.normalize('NFC'))) conflict('案卷身份或元数据存在冲突副本');
+  }
+}
+
+function verifyRoot(root: string, portableId: string | null, registered: boolean): void {
+  checkConflictCopies(root, /^_案件(?:标识|元数据)/);
+  const marker = readCaseIdentityMarker(root);
+  if (marker.state === 'invalid') conflict('案件标识不可读');
+  if (marker.state === 'ok' && marker.marker.portableCaseId !== portableId) conflict('案件标识与本机绑定不一致');
+  const legacy = legacyProfilePath(root);
+  const parent = entry(path.dirname(legacy));
+  if (parent?.isSymbolicLink()) conflict('旧档案目录不能是符号链接');
+  if (parent?.isDirectory()) checkConflictCopies(path.dirname(legacy), /^case_profile/i);
+  if (entry(notACaseMarkerPath(root))) conflict('目录已标为非案件项目');
+  if (entry(path.join(root, '_案件摘要.md'))?.isSymbolicLink()) conflict('案件摘要不能是符号链接');
+  // 两份文件必须分别检查，不能让正常的新文件遮住异案旧档，或用旧档掩盖损坏的新文件。
+  for (const file of [portableMetadataPath(root), legacy]) {
+    if (!entry(file)) continue;
+    const metadata = readCaseMetadataFile(file);
+    if (!metadata) conflict('案卷元数据不可读');
+    if (metadata.caseId !== undefined && (!isPortableCaseId(metadata.caseId) || metadata.caseId !== portableId)) {
+      conflict('案卷元数据与本机绑定不一致');
+    }
+  }
+  if (!registered && marker.state !== 'ok') conflict('旧案缺少可信的本机目录登记或案件标识');
+}
+
+function ancestors(dir: string): string[] {
+  const result = [dir];
+  while (path.dirname(dir) !== dir) {
+    dir = path.dirname(dir);
+    result.push(dir);
+  }
+  return result;
+}
+
+function resolveTarget(requested: string, root: string, rootReal: string) {
+  if (!path.isAbsolute(requested)) conflict('保存位置须为绝对路径');
+  let probe = path.resolve(requested);
+  const missing: string[] = [];
+  while (!entry(probe)) {
+    if (path.dirname(probe) === probe) conflict('保存位置离线');
+    missing.unshift(path.basename(probe));
+    probe = path.dirname(probe);
+  }
+  const real = fs.realpathSync.native(probe);
+  const targetPath = path.join(real, ...missing);
+  const targetInsideCase = isPathInside(rootReal, targetPath);
+  if (!targetInsideCase && (missing.length || isPathInside(root, requested) || isPathInside(rootReal, requested))) {
+    conflict('保存位置离线或通过符号链接跳到案外');
+  }
+  if (entry(probe)?.isSymbolicLink()) conflict('保存位置不能是符号链接');
+  // 同时检查实际路径和选择路径，防止借其他案件下的链接把案内位置伪装为案外。
+  const parents = new Set([...ancestors(real), ...ancestors(probe), ...ancestors(rootReal), ...ancestors(root)]);
+  return { targetPath, targetInsideCase, parents, real };
+}
+
+interface Registration {
+  id: string;
+  root_path: string;
+  directory_id: string | null;
+  mapping_version: number;
+}
+
+function checkOwners(others: Registration[], parents: Set<string>, rootReal: string, targetPath: string) {
+  const otherIds = new Set(others.map(item => item.directory_id));
+  const checked = new Set<string>();
+  for (const dir of parents) {
+    const real = fs.realpathSync.native(dir);
+    if (checked.has(real)) continue;
+    checked.add(real);
+    if (otherIds.has(directoryIdentity(real))) conflict('保存位置或上级目录已登记给另一案件');
+    if (real === rootReal) continue;
+    if (entry(caseIdentityMarkerPath(real)) || entry(portableMetadataPath(real)) ||
+        entry(legacyProfilePath(real)) || entry(notACaseMarkerPath(real))) {
+      conflict('保存位置或上级目录另有案件身份');
+    }
+  }
+  for (const other of others) {
+    const otherPath = normalizeSyncPathNFC(other.root_path);
+    if (parents.has(otherPath) || checked.has(canonicalPathForGuard(otherPath)) ||
+        isPathInside(otherPath, normalizeSyncPathNFC(targetPath))) {
+      conflict('保存位置或上级目录已归另一案件');
+    }
+  }
+}
+
+/** 只读核验。预检时冻结当时已有的目录，允许在核验通过后逐级建立案内子目录。 */
+export function verifyCaseDirectory(caseId: string, options: CaseDirectoryCheck = {}) {
+  const rows = getDb().prepare(`SELECT id, root_path, COALESCE(mapping_version, 1) AS mapping_version, directory_id
+    FROM cases LEFT JOIN case_directory_registration ON cases.id = case_directory_registration.case_id`).all() as unknown as Registration[];
+  const registration = rows.find(row => row.id === caseId);
+  if (!registration) throw Object.assign(new Error('案件不存在'), { statusCode: 404, code: 'CASE_NOT_FOUND' });
+  const rootPath = registration.root_path;
+  const portableId = getPortableId(caseId);
+  try {
+    if (!path.isAbsolute(rootPath) || entry(rootPath)?.isSymbolicLink()) conflict('案件目录不是可信的真实路径');
+    const rootReal = fs.realpathSync.native(rootPath);
+    const identity = directoryIdentity(rootReal);
+    if (registration.directory_id && registration.directory_id !== identity) conflict('案件目录与登记时的实体不一致');
+    verifyRoot(rootReal, portableId, !!registration.directory_id);
+    const directoryToken = digest(caseId, portableId, registration.mapping_version, normalizeSyncPathNFC(rootReal), identity);
+    if (options.expectedDirectory !== undefined && options.expectedDirectory !== directoryToken) conflict('所选案件目录已变更');
+    const target = options.targetDir === undefined ? rootReal : options.targetDir;
+    const { targetPath, targetInsideCase, parents, real } = resolveTarget(target, rootPath, rootReal);
+    checkOwners(rows.filter(row => row.id !== caseId), parents, rootReal, targetPath);
+    const snapshot = (dir: string) => digest(directoryToken, normalizeSyncPathNFC(targetPath), normalizeSyncPathNFC(dir), directoryIdentity(dir));
+    if (options.expectedTarget !== undefined &&
+        !ancestors(real).some(dir => snapshot(dir) === options.expectedTarget)) conflict('保存位置或上级目录已变更');
+    const targetToken = snapshot(real);
+    const row = getCaseRow(caseId);
+    if (!row || row.rootPath !== rootPath || directoryIdentity(rootPath) !== identity) conflict('案件目录在核对期间已变更');
+    const profile = mergePortableProfile(row.profile, readPortableCaseMetadata(rootReal)?.profile);
+    if (profile.excluded) conflict('该案件已排除');
+    return { rootPath, rootReal, profile, directoryToken, targetPath, targetToken, targetInsideCase };
+  } catch (error) {
+    if ((error as { statusCode?: number }).statusCode === 409) throw error;
+    conflict('案件目录或保存位置离线、不可访问');
+  }
+}

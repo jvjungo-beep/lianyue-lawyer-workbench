@@ -10,6 +10,7 @@ import {
   type IncrementalScanConfig
 } from '@litigation/shared';
 import { expandHome, runtimeConfig } from '../config.js';
+import { verifyCaseDirectory } from '../caseDirectoryGuard.js';
 import {
   getCaseRow,
   getDb,
@@ -303,6 +304,17 @@ export function registerCasesAndDashboardRoutes(app: FastifyInstance): void {
       rootPath: row.rootPath,
       documents: listDocuments(req.params.caseId)
     };
+  });
+
+  app.get<{ Params: { caseId: string } }>('/api/cases/:caseId/directory', async (req, reply) => {
+    try {
+      const { rootPath, profile, directoryToken } = verifyCaseDirectory(req.params.caseId);
+      return { rootPath, profile, directoryToken };
+    } catch (error) {
+      const { statusCode, code } = error as { statusCode?: number; code?: string };
+      if (!statusCode) throw error;
+      return reply.code(statusCode).send({ error: (error as Error).message, code });
+    }
   });
 
   const PROFILE_PATCH_FIELDS = [
