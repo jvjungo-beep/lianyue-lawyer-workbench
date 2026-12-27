@@ -66,14 +66,36 @@ export function styleKind(item: Pick<Item, 'id' | 'name' | 'docType'>): string {
 /** 只识别槽位所属的明确语境。同一行可以分别有本案和另案字段。 */
 function currentCaseSlot(before: string, after: string) {
   const otherCase = /原审|一审|二审|另案|他案|前案|原案|关联案|其他案/;
-  // 同一分句的法院、案号可以共用“原审”等前缀，紧跟前一槽的括注则只限定前一槽。
-  const prefix = before.split(/[；;。，,]/).at(-1)!
-    .replace(/\s/g, '')
-    .replace(/【[^【】]*】(?:[）)]?[（(][^）)【]*[）)])?/g, '');
-  if (otherCase.test(prefix.split(/本案|当前案/).at(-1)!)) return false;
-  // 兼容“（【案号】）（另案）”和“【案号】为原审案号”，不跨到下一栏。
-  const suffix = after.match(/^\s*[）)]?\s*(?:[（(]|为|是)\s*/);
-  return !suffix || after.slice(suffix[0].length).search(otherCase) !== 0;
+  // 紧邻括注只修饰本槽，包括“（【案号】）（系原审案号）”。
+  const suffix = after.match(/^\s*[）)]?\s*(?:[（(](?=[^（()）【】]*[）)])\s*[为是系]?|[为是系])\s*(本案|当前案)?/);
+  if (suffix) {
+    if (after.slice(suffix[0].length).search(otherCase) === 0) return false;
+    if (suffix[1]) return true;
+  }
+
+  // 去掉前一槽的括注，保留“法院（原审）”这类栏名注释。用【】标记含槽的括号组。
+  const prefix = before.replace(/\s/g, '')
+    .replace(/【[^【】]*】([）)]?)(?:[（(][^（()）【】]*[）)])?/g, '【】$1')
+    .replace(/[（(]([^（()）【】]*)[）)]/g, '$1');
+  // 括号中的逗号不截断“另案（案号…，法院…）”。嵌套括号退出后恢复外组。
+  const scopes: boolean[] = [];
+  let current = true;
+  for (const part of prefix.split(/([（()）；;。，,]|【】)/)) {
+    if (part === '（' || part === '(') scopes.push(current);
+    else if (part === '）' || part === ')') {
+      scopes.pop();
+      current = scopes.at(-1) ?? true;
+    } else if (part === '【】') {
+      if (scopes.length) scopes[scopes.length - 1] = current;
+    } else if (/[；;。，,]/.test(part)) {
+      if (!scopes.length) current = true;
+    } else {
+      const clauses = part.split(/本案|当前案/);
+      if (clauses.length > 1) current = true;
+      if (otherCase.test(clauses.at(-1)!)) current = false;
+    }
+  }
+  return current;
 }
 
 export function fieldsFor(lines: string[], profile?: { caseNumber: string; court: string } | null) {

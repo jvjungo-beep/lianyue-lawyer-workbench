@@ -169,6 +169,38 @@ test('同一分句的法院和案号共用原审限定，明确转入本案时�
   assert.deepEqual(current.map((f) => f.value), ['', '本案号']);
 });
 
+test('另案括号中的逗号不截断限定，闭括号或明确本案时恢复当前案', () => {
+  const profile = { caseNumber: '本案号', court: '本院' };
+  for (const line of [
+    '另案（案号：【案号】，法院：【法院全称】）',
+    '原审(法院：【法院全称】,案号：【案号】)',
+    '原审（法院：【法院全称】（全称），案号：【案号】）',
+    '另案（案号：（【案号】），法院：【法院全称】）',
+    '（原审法院：【法院全称】，案号：【案号】）',
+    '【法院全称】（系原审法院），【案号】（系原审案号）',
+    '【法院全称】系另案法院，（【案号】）( 系 原审案号 )',
+    '【法院全称】（本案原审法院），【案号】（本案原审案号）',
+  ]) {
+    assert.deepEqual(fieldsFor([line], profile).map(f => [f.value, f.reuseKey]), [['', ''], ['', '']], line);
+  }
+  for (const line of [
+    '另案（法院：【法院全称】）案号：【案号】',
+    '原审（法院：【法院全称】，本案案号：【案号】）',
+    '另案(法院：【法院全称】,案号：【案号】（本案）)',
+    '原审法院：【法院全称】与案号：【案号】（本案）',
+    '原审法院：【法院全称】（本案案号：【案号】）',
+    '【法院全称】（系原审法院）及【案号】',
+    '另案法院：【法院全称】，案号：【案号】',
+  ]) {
+    assert.deepEqual(fieldsFor([line], profile).map(f => [f.value, f.reuseKey]), [['', ''], ['本案号', '案号']], line);
+  }
+  for (const line of ['（原审）法院：【法院全称】', '(另案)案号：【案号】', '原审法院（全称）：【法院全称】', '法院（原审）：【法院全称】']) {
+    assert.deepEqual(fieldsFor([line], profile).map(f => [f.value, f.reuseKey]), [['', '']], line);
+  }
+  const nested = '本案（案号：【案号】，另案（法院：【法院全称】），法院：【法院全称】）';
+  assert.deepEqual(fieldsFor([nested], profile).map(f => f.value), ['本案号', '', '本院']);
+});
+
 test('空白主体推断不误判签名行，并保留证件、日期、案号和法院推断', () => {
   const fields = fieldsFor(
     [

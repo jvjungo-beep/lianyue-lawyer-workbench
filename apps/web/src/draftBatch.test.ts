@@ -60,6 +60,25 @@ test('原审和另案字段不作为本案补填的来源或目标', () => {
   assert.deepEqual(share([a, c], 0)[1].values, ['本案号', '', '本院']);
 });
 
+test('批量初始化与双向复用均跳过括号内的另案和原审字段，不影响同段本案字段', () => {
+  const profile = { court: '本院', caseNumber: '本号' };
+  const current = doc('本案', ['法院：【法院全称】', '案号：【案号】']);
+  const source = batchDoc(current.item, current.lines, profile);
+  for (const line of [
+    '原审（法院：【法院全称】，案号：【案号】）',
+    '另案(法院：【法院全称】,案号：【案号】)',
+    '【法院全称】（系原审法院），【案号】（系原审案号）',
+  ]) {
+    const other = doc('另案', [line]);
+    assert.deepEqual(batchDoc(other.item, other.lines, profile).values, ['', ''], line);
+    assert.deepEqual(share([source, other], 0)[1].values, ['', ''], line);
+    other.values = ['另院', '另号'];
+    assert.deepEqual(share([other, current], 0)[1].values, ['', ''], line);
+    const mixed = doc('混合', [line + '，本案案号：【案号】']);
+    assert.deepEqual(share([source, mixed], 0)[1].values, ['', '', '本号'], line);
+  }
+});
+
 test('整段身份与金额不自动复用，红旗涵盖同名异角色和不同案号', () => {
   const a = doc('甲', ['申请人：【姓名】', '【保全金额】', '【案号】']),
     b = doc('乙', ['被申请人：【姓名】', '【请求金额】', '【案号】']);
