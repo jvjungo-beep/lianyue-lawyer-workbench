@@ -197,7 +197,7 @@ test('3.4.2 刑事与常顾预检、直接生成均拒绝当事人明细，省�
 test('M5-35 两版逐项核对代理阶段，拒绝被清洗为空的项目，保留自由填写', async () => {
   const ctx = fixture();
   const input = { ...letter, contentVersion: '342', includeIntakeProfile: true };
-  for (const stage of ['阶段', '阶段待填', '一审／阶段：待补充', '代理阶段 暂缺', '一审\n待填阶段', '一审、、二审', '、、', '阶段、 / 仲裁阶段，和解磋商；', '待填阶段', '一审/待填阶段', '阶段 、 阶段，,；; / \n阶段阶段']) {
+  for (const stage of ['阶段', '阶段待填', '（待填）阶段', '待填阶段。', '一审阶段、（待填）阶段', '一审／阶段：待补充', '代理阶段 暂缺', '一审\n待填阶段', '一审、、二审', '、、', '阶段、 / 仲裁阶段，和解磋商；', '待填阶段', '一审/待填阶段', '阶段 、 阶段，,；; / \n阶段阶段']) {
     const check = (await ctx.validate({ ...input, stage })).json();
     assert.equal(check.ok, false);
     assert.deepEqual(check.issues.map((item: { field: string }) => item.field), ['stage']);
@@ -207,7 +207,7 @@ test('M5-35 两版逐项核对代理阶段，拒绝被清洗为空的项目，�
     assert.match(generated.json().message, /代理阶段不能为空/);
   }
   ctx.untouched();
-  for (const stage of ['阶段', '/', '阶段待填', '代理阶段：待核实', '一审/阶段待定', '一审\n待填阶段', '一审、、二审', '待填阶段', '一审、待核实阶段', '待补充阶段，二审']) {
+  for (const stage of ['阶段', '/', '阶段待填', '（待填）阶段', '待填阶段。', '一审阶段、（待填）阶段', '代理阶段：待核实', '一审/阶段待定', '一审\n待填阶段', '一审、、二审', '待填阶段', '一审、待核实阶段', '待补充阶段，二审']) {
     const legacy = { ...letter, contentVersion: 'legacy', stage };
     assert.equal((await ctx.validate(legacy)).json().issues[0]?.field, 'stage');
     assert.equal((await ctx.generate(legacy)).statusCode, 400);
@@ -263,10 +263,18 @@ test('M5-28、29 两版组织名称保留成对括注与英文逗号，代表人
   for (const contentVersion of ['342', 'legacy']) {
     const ctx = fixture();
     const base = { ...letter, partyType: 'organization', contentVersion, feeAmount: '2000', documentKinds: undefined };
-    for (const name of ['合成甲，待填', '甲公司,乙公司']) {
+    for (const name of ['合成甲，待填', '甲公司,乙公司', '（待 填）', '待 填，甲有限公司']) {
       const bad = { ...base, plaintiff: undefined, parties: [{ name, partyType: 'organization' }] };
       assert.equal((await ctx.validate(bad)).json().issues[0]?.field, 'parties');
       assert.equal((await ctx.generate(bad)).statusCode, 400);
+    }
+    ctx.untouched();
+    for (const name of ['合成乙、待 填', '甲、（待填）', '待 填，合成甲有限公司']) {
+      for (const key of ['plaintiff', 'defendant']) {
+        const bad = { ...letter, contentVersion, [key]: name };
+        assert.equal((await ctx.validate(bad)).json().issues[0]?.field, key);
+        assert.equal((await ctx.generate(bad)).statusCode, 400);
+      }
     }
     ctx.untouched();
     for (const name of ['合成甲（设备、材料）有限公司', 'Example Co., Ltd.']) {

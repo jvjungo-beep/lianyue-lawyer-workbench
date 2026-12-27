@@ -599,12 +599,17 @@ def ensure_templates(profile: str = None):
     return {name: validate_template_profile(name) for name in TEMPLATE_MANIFEST}
 
 
+def _fact_label(value):
+    # 仅检查占位词，出件仍使用原始名称和阶段。
+    return re.sub(r"[\s()（）\[\]〔〕【】「」『』\"'“”‘’。．.!！?？:：]", "", value)
+
+
 def _normalize_stages(stage_text: str, version="legacy"):
     parts = re.split(r"[、,，;；/]" if version == "342" else r"[、,，;；]", stage_text or "")
     stages = []
     for part in parts:
         for segment in re.split(r"[\r\n／/|]+", part.strip()):
-            label = re.sub(r"^(?:代理)?阶段[:：]?", "", re.sub(r"\s+", "", segment))
+            label = re.sub(r"^(?:代理)?阶段", "", _fact_label(segment))
             label = re.sub(r"(?:阶段)+$", "", label)
             if _is_placeholder(label) or label in {"待定", "暂缺", "占位"}:
                 raise ValidationError("代理阶段不能为空或使用占位内容，请逐项核对真实代理阶段")
@@ -685,7 +690,8 @@ def _party_names(value, separators="、;；\r\n"):
 def _check_party_name(name, party_type=None):
     separators = "、,，;；/／\\|\r\n"
     parts = _party_names(name, separators)
-    if not parts or any(_is_placeholder(item) or item in {"占位", "暂缺", "待定", "对方", "对方当事人"} for item in parts):
+    labels = map(_fact_label, parts)
+    if not parts or any(_is_placeholder(item) or item in {"占位", "暂缺", "待定", "对方", "对方当事人"} for item in labels):
         raise ValidationError("当事人姓名含占位内容，请逐人核对")
     if not any(char in separators for char in name):
         return

@@ -12,12 +12,17 @@ export function usableRetainerCaseNo(value: string): string {
   return whole === year + body || whole === '(' + year + ')' + body ? text : '';
 }
 
+// 只用于占位核验，不改动姓名、代理阶段的展示和出件原文。
+function factLabel(value: string): string {
+  return value.replace(/[\s()（）[\]〔〕【】「」『』"'“”‘’。．.!！?？:：]/g, '');
+}
+
 export function validRetainerStage(value: string, version: 'legacy' | '342' = 'legacy'): boolean {
   const stages = value.split(version === '342' ? /[、，,；;\/]/ : /[、，,；;]/);
   // 自由文本中的换行、全角斜线等仍可能分隔出占位词，只核验，不改变版本各自的出件分段。
   return stages.every((item) => item.trim().split(/[\r\n／/|]+/).every((part) => {
     // 标签和后缀仅供核验时剥离，不能让“代理阶段：待填”变成有效事实。
-    const stage = part.replace(/\s+/g, '').replace(/^(?:代理)?阶段[:：]?/, '').replace(/(?:阶段)+$/, '');
+    const stage = factLabel(part).replace(/^(?:代理)?阶段/, '').replace(/(?:阶段)+$/, '');
     return !!stage && !stage.includes('______') && !/^(待填|待补充|待核实|待定|暂缺|占位)$/.test(stage);
   }));
 }
@@ -48,7 +53,8 @@ const organizationEnd = /(?:公司|集团|企业|商行|中心|事务所|合伙|
 export function invalidRetainerName(name: string, type?: unknown): boolean {
   if (!name.trim() || name.includes('______')) return true;
   const parts = splitRetainerNames(name, allSeparators);
-  if (!parts.length || parts.some((item) => /^(?:待填|待补充|待核实|暂缺|占位|待定|对方当事人|对方)$/.test(item.trim()))) return true;
+  const labels = parts.map(factLabel);
+  if (!labels.length || labels.some((item) => !item || /^(?:待填|待补充|待核实|暂缺|占位|待定|对方当事人|对方)$/.test(item))) return true;
   if (!allSeparators.test(name)) return false;
   if (/[\r\n]/.test(name) || type === 'individual') return true;
   if (allSeparators.test(name.trim()[0]) || allSeparators.test(name.trim().slice(-1))) return true;
