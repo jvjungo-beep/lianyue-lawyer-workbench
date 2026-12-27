@@ -36,6 +36,10 @@ function evidenceUnavailable(): never {
   });
 }
 
+function readOnlyDatabase(): boolean {
+  return !!getDb().prepare('PRAGMA query_only').get()?.query_only;
+}
+
 // 精确旧链接确定归属。原批未记摘要时用空值表示版本待核，绝不能借当前登记给它补版本。
 function remember(doc: CaseDocument, originalSha: string, verifiedOriginal = false): void {
   const saved = lookup(doc);
@@ -183,13 +187,23 @@ export function withRetainerDownloadEvidence<T>(doc: CaseDocument | null, rootPa
   if (saved) {
     if (saved.case_id !== doc.caseId || saved.rel_path !== pathKey(doc.relPath)) changed();
     // 前次读取可能已记下归属。即使无需再次插入，也要在改动 Word 和备份前识别只读库。
-    if (getDb().prepare('PRAGMA query_only').get()?.query_only) evidenceUnavailable();
+    if (readOnlyDatabase()) evidenceUnavailable();
+    // 仅记身份时旧记录仍互相冲突，未核实唯一版本前不得借写盘绕过冲突。
+    if (!saved.sha256) {
+      const local = localSource(doc, '/api/documents/' + doc.id + '/raw?download=1');
+      if (fs.existsSync(templateGenerationRecordsDir(rootPath))) collectLegacy(local.source, doc.caseId, rootPath);
+      if (new Set(local.source.digests()).size > 1) changed();
+    }
+    return write();
+  }
+  const local = localSource(doc, '/api/documents/' + doc.id + '/raw?download=1');
+  // 已有精确本机链接即不会退回普通取件。只保护仍依赖旧 JSON 辨认的登记。
+  if (local.exact) {
+    // 本机生成行给出精确链接但尚无独立凭据时，只读库也要在写盘和备份前拒绝。
+    if (readOnlyDatabase()) evidenceUnavailable();
     return write();
   }
   if (!fs.existsSync(templateGenerationRecordsDir(rootPath))) return write();
-  const local = localSource(doc, '/api/documents/' + doc.id + '/raw?download=1');
-  // 已有精确本机链接即不会退回普通取件。只保护仍依赖旧 JSON 辨认的登记。
-  if (local.exact) return write();
   const targetDir = path.dirname(path.resolve(rootPath, doc.relPath));
   let checked;
   try {
@@ -276,6 +290,7 @@ export function readRetainerDownload(
   const versions = new Set(source.digests());
   if (saved?.sha256) versions.add(saved.sha256);
   const [original] = versions;
+  const conflict = versions.size > 1;
   const needsIdentity = !marked && !saved && !local.exact && source.hasLinkedPath();
   const needsVersion = !marked && !saved?.sha256 && !localVersion && source.hasLinkedPath() && original === sha;
   // 仅弱线索的旧登记保留同路径同摘要的核对方式，明确的手续号不得借用其他批次的同名稿。
@@ -285,7 +300,7 @@ export function readRetainerDownload(
     // 包括只有批次线索的登记，也只允许核实当前稿内联预览。不得借此下载或补记原件。
     if (preview.download !== undefined || typeof preview.currentSha !== 'string' ||
         !/^[a-f0-9]{64}$/.test(preview.currentSha) || preview.currentSha !== sha) changed();
-  } else if (versions.size > 1 || (!authorized && !needsIdentity)) changed();
+  } else if ((conflict || !authorized) && !needsIdentity) changed();
   if (inspectSafeCasePath(rootPath, doc.relPath, 'file')?.stat.size !== doc.sizeBytes) changed();
   // 返回核过摘要的同一份字节，不能验完再按原路径打开一次。
   const file = readSafeCaseFile(rootPath, doc.relPath);
@@ -296,6 +311,11 @@ export function readRetainerDownload(
   if (file.sourceSha !== sha || !latest || latest.caseId !== doc.caseId || latest.relPath !== doc.relPath ||
       latest.sha256 !== doc.sha256 || latest.sizeBytes !== doc.sizeBytes) changed();
   if (!current) {
+    if (conflict) {
+      // 冲突只能证明旧号归属，不能任选摘要或授权版本；核实案、目录、登记和盘上字节后只记空版本身份。
+      remember(doc, '');
+      changed();
+    }
     // 旧号可能已经登记为中间稿。目录、登记、磁盘一致时保留独立的旧批依据，
     // 即使本次不能交付，也不能让旧 JSON 暂离后退回普通件。绝不拿中间稿补摘要。
     if (needsIdentity || needsVersion) remember(doc, original ?? '', original === sha);
