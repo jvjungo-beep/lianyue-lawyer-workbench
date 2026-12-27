@@ -179,6 +179,8 @@ class ProcessingSources(unittest.TestCase):
         self.provider.add("补交收款凭证", ["另一份收款凭证"])
         for index, (locator, valid) in enumerate((
             ("见收款凭证.txt 第1页", True), ("收款凭证.txtP.1", True),
+            ("第1页 签收段（No.AB）", True), ("第1页 网址 example.com 签收段", True),
+            ("未入卷.pdf 第1页", False),
             ("收款凭证.txtP.2", False), ("见收款凭证.txt2页", False),
             ("见补交收款凭证.txt 第1页", False),
             ("收款凭证.txt 原文摘自送达回证.txt 第1页", False),

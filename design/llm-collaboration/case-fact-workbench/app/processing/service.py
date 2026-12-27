@@ -157,9 +157,10 @@ def _citation_page(key, record, pages, material_names):
                 raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
             # 文件名前可有中文说明，文件名后可紧接页号。两侧分别识别原有页码格式。
             position = "\n".join(part.lstrip(" \t\r\n　:：,，、;；|｜") for part in position.split(name))
-        if name not in locator and re.search(r"\S\.[a-zA-Z][a-zA-Z0-9]+(?=$|[^\w]|第)", position):
-            raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
         if name not in locator:
+            # 未入卷的名称只认开头的文件标注，不能把段落说明中的编号或网址当作另一材料。
+            if re.match(r"\S+\.[a-zA-Z][a-zA-Z0-9]+(?=$|\s|第|[:：,，、;；|｜])", position):
+                raise FragmentValidationError("CITATION_ERROR", "来源 %s 标注文件与引文所属材料不符" % key)
             locator = "%s %s" % (name, locator)
     # “第1/2页”的分母是总页数；范围或多个标注不能代替唯一页码。
     page_token = r"[\d零〇一二三四五六七八九十百千]+"
