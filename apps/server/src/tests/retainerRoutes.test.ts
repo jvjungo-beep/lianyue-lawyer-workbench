@@ -326,6 +326,36 @@ test('M5-28、29 两版组织名称保留成对括注与英文逗号，代表人
   }
 });
 
+test('M5-28 两版清单的六字简称不截断双方成对括注，普通简称与刑事标题不变', async () => {
+  for (const contentVersion of ['legacy', '342']) {
+    const ctx = fixture();
+    const base = { ...letter, contentVersion, feeAmount: '2000', partyType: 'organization', documentKinds: ['client_checklist_org'] };
+    for (const [plaintiff, defendant, expected] of [
+      ['虚构星环（器件、配套）有限公司', '虚构乙（原料、集成）有限公司', '虚构星环（器件、配套）vs虚构乙（原料、集成）'],
+      ['合成甲乙丙(机电、维护)商行', '合成乙【材料〔集成〕】商行', '合成甲乙丙(机电、维护)vs合成乙【材料〔集成〕】'],
+      ['合成（甲）乙科技有限公司', '虚构机构名称（深圳）有限公司', '合成（甲）乙vs虚构机构名称'],
+      ['普通甲有限公司', '普通乙有限责任公司', '普通甲vs普通乙']
+    ]) {
+      const parties = [{ name: plaintiff, partyType: 'organization' }];
+      const result = await ctx.generate({ ...base, plaintiff, defendant, parties });
+      assert.equal(result.statusCode, 200, result.body);
+      const { files, recordId } = result.json();
+      const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, files[0].relPath) });
+      assert.ok(doc.value.includes(expected + ' ' + letter.cause), doc.value);
+      const record = ctx.records().find(row => row.id === recordId)!;
+      assert.equal(record.inputsSnapshot.plaintiff, plaintiff);
+      assert.equal(record.inputsSnapshot.defendant, defendant);
+      assert.equal(record.outputFiles[0].sha256, files[0].sha256);
+    }
+    const result = await ctx.generate({ contentVersion, caseType: 'criminal', lawyerIds: letter.lawyerIds, stage: '一审',
+      plaintiff: '合成李甲', defendant: '合成刑事当事人甲', crime: '盗窃罪', feeAmount: '2000',
+      clientRelationship: '朋友', documentKinds: ['client_checklist_criminal'] });
+    assert.equal(result.statusCode, 200, result.body);
+    const doc = await mammoth.extractRawText({ path: path.join(ctx.rootPath, result.json().files[0].relPath) });
+    assert.ok(doc.value.includes('合成刑事当事人甲涉嫌盗窃罪一案'), doc.value);
+  }
+});
+
 test('刑事双方各一人时按有效姓名核对本人关系，授权书与留痕去掉空分隔项', async () => {
   const client = '合成陈甲';
   const other = '合成吴乙';
