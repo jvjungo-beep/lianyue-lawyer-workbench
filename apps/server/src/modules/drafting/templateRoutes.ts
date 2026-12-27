@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { runtimeConfig } from '../../config.js';
 import { fail } from './index.js';
-import { library, loadTemplate, installTemplate, renderTemplate } from './templates.js';
+import { library, loadTemplate, installTemplate, renderTemplate, templateBytes } from './templates.js';
 import {
   DRAFTING_TEMPLATE_LIMITS as limits,
   isDraftingTemplateDocType,
@@ -28,7 +28,7 @@ export function registerTemplateCenter(app: FastifyInstance) {
     );
   });
   app.post<{ Params: { id: string } }>(url + '/:id/word', async (req, reply) => {
-    const { contents } = loadTemplate(runtimeConfig.caseStorageRoot, req.params.id);
+    const data = templateBytes(runtimeConfig.caseStorageRoot, req.params.id);
     const input = z
       .object({
         parties: z
@@ -42,7 +42,7 @@ export function registerTemplateCenter(app: FastifyInstance) {
       .strict()
       .safeParse(req.body);
     if (!input.success) return fail('填写内容无效');
-    const out = renderTemplate(Buffer.from(contents, 'base64'), input.data.values, input.data.parties);
+    const out = renderTemplate(data, input.data.values, input.data.parties);
     return reply.type('application/vnd.openxmlformats-officedocument.wordprocessingml.document').send(out);
   });
 }

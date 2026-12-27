@@ -157,6 +157,7 @@
   box-shadow: 0 2px 16px #1d31400d;
 }
 .tc-line {
+  white-space: pre-wrap;
   font:
     17px/2 STFangsong,
     FangSong,

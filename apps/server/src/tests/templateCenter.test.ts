@@ -37,6 +37,50 @@ test('recognize split Word runs, repeated names and unnamed dates independently'
   assert.doesNotMatch(xml, /【/);
   assert.throws(() => renderTemplate(sample, []));
 });
+
+test('显示保留正文制表与换行，不把制表位设置当作正文，跨片段写回仍按文字定位', () => {
+  const stops = '<w:pPr><w:tabs><w:tab w:val="left" w:pos="320"/></w:tabs></w:pPr>';
+  const start = '题头</w:t></w:r></w:p><w:p>' + stops + '<w:r><w:t>';
+  for (const [separator, visible] of [
+    ['<w:tab/>', '\t'], ['<w:ptab w:alignment="left" />', '\t'],
+    ['<w:br/>', '\n'], ['<w:br w:type="page"/>', '\n'], ['<w:cr></w:cr>', '\n'],
+  ]) {
+    const input = doc(start + '1</w:t>' + separator + '<w:t>【金</w:t></w:r><w:r><w:t>额】元，2</w:t>' +
+      separator + '<w:t>【金额】元，尾注&amp;【备注】。');
+    const line = '1' + visible + '【金额】元，2' + visible + '【金额】元，尾注&【备注】。';
+    assert.deepEqual(parseTemplate(input), ['题头', line]);
+    const body = strFromU8(unzipSync(renderTemplate(input, ['100.00', '55.00', '']))[key]);
+    scanXmlElementTags(body);
+    assert(body.includes(stops));
+    assert(body.includes('1</w:t>' + separator + '<w:t>100.00</w:t></w:r><w:r><w:t>元，2</w:t>' +
+      separator + '<w:t>55.00元，尾注&amp;【备注】。'));
+  }
+});
+
+test('占位符跨片段且内部含分隔时，审校顺序与写回后的位置一致', () => {
+  const input = doc('序号【序</w:t><w:tab/><w:br/><w:t>号】【金额】元。');
+  assert.deepEqual(parseTemplate(input), ['序号【序号】\t\n【金额】元。']);
+  const body = strFromU8(unzipSync(renderTemplate(input, ['1', '100.00']))[key]);
+  assert(body.includes('序号1</w:t><w:tab/><w:br/><w:t>100.00元。'));
+});
+
+test('旧模板按已校验的原件恢复显示行，不覆盖缓存，不改文书类型与数量', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ly7-old-breaks-'));
+  const data = doc('1</w:t><w:tab/><w:t>【金额】元</w:t><w:cr/><w:t>2、【金额】元');
+  const { id } = installTemplate(root, '旧表.docx', '示例', data, 'other');
+  const file = join(root, '.letter-drafts', 'templates', id + '.json');
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  const expected = ['1\t【金额】元\n2、【金额】元'];
+  assert.deepEqual(saved.lines, expected);
+  saved.lines = ['1【金额】元2、【金额】元'];
+  const old = JSON.stringify(saved);
+  writeFileSync(file, old);
+  assert.deepEqual(loadTemplate(root, id).lines, expected);
+  assert.equal(library(root)[0].count, 2);
+  assert.equal(installTemplate(root, '副本.docx', '示例', data, 'preserve').docType, 'other');
+  assert.equal(readFileSync(file, 'utf8'), old);
+});
+
 test('local library deduplicates by file, rejects invalid templates and paths', () => {
   const root = mkdtempSync(join(tmpdir(), 'ly7-library-'));
   for (let n = 0; n < 2; n++) installTemplate(root, '示例.docx', '示例', sample);
