@@ -646,11 +646,25 @@ def _validate_criminal_relationship(params: dict) -> None:
         )
 
 
-def _case_label(plaintiff: str, defendant: str, cause: str) -> str:
+def _checklist_name(name: str) -> str:
+    """沿用六字简称；截点在完整括注内时保留至该层闭符，不改主体原文。"""
     for suffix in ["有限责任公司", "股份有限公司", "有限公司", "有限合伙"]:
-        plaintiff = plaintiff.replace(suffix, "")
-        defendant = defendant.replace(suffix, "")
-    return f"{plaintiff[:6]}vs{defendant[:6]} {cause}"
+        name = name.replace(suffix, "")
+    pairs = dict(zip("(（[［【〔{｛「『〈《", ")）]］】〕}｝」』〉》"))
+    stack = []
+    for end, char in enumerate(name, 1):
+        if char in pairs:
+            stack.append(pairs[char])
+        elif stack and char == stack[-1]:
+            stack.pop()
+        if end >= 6 and not stack:
+            return name[:end]
+    # 原输入缺少闭符时不猜补，也不把后面的其他主体拼入简称。
+    return name[:6]
+
+
+def _case_label(plaintiff: str, defendant: str, cause: str) -> str:
+    return f"{_checklist_name(plaintiff)}vs{_checklist_name(defendant)} {cause}"
 
 
 def _optional_fact(value) -> str:

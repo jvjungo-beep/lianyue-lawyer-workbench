@@ -120,12 +120,6 @@ def parse_fee_342(desc, fee_type, *, contract=True):
         raise FeeDescriptionError(str(exc)) from exc
 
 
-def _trim_name(name):
-    for suffix in ['有限责任公司', '股份有限公司', '有限公司', '有限合伙']:
-        name = name.replace(suffix, '')
-    return name[:6]
-
-
 def _display_lawyer(name, title):
     if name.endswith(title) or name.endswith('律师') or name.endswith('实习律师'):
         return name
@@ -291,7 +285,7 @@ def normalize_342(inp):
     cause = re.sub(r'纠纷$', '', p['cause'])
     crime = re.sub(r'^涉嫌\s*', '', p['cause'])
     crime = re.sub(r'罪$', '', crime) + '罪'
-    label = (p['defendant'] + '涉嫌' + crime + '一案') if case_type == 'criminal' else (_trim_name(p['plaintiff']) + 'vs' + _trim_name(p['defendant']) + ' ' + p['cause'])
+    label = (p['defendant'] + '涉嫌' + crime + '一案') if case_type == 'criminal' else legacy._case_label(p['plaintiff'], p['defendant'], p['cause'])
     stage_map = {'侦查': '①', '审查起诉': '②', '一审': '③', '二审': '④', '再审': '⑤', '申诉': '申诉'}
     last = stages[-1]
     relationship = p['client_relationship']
