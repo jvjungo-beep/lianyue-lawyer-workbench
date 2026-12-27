@@ -120,7 +120,8 @@ class ProcessingSources(unittest.TestCase):
         for index, value in enumerate(("2024 年4月3日", "2024年4月3日", "2024-04-03",
                                        "2024/4/3", "2024.4.3", "2024-04-03 09:00",
                                        "于2024-04-03", "2024-04-03上午", "2024/04/03至2025/04/03",
-                                       "自2025.4.3至2024.4.3下午")):
+                                       "自2025.4.3至2024.4.3下午", "约2024-04-03晚", "截至2024/4/3当天",
+                                       "2024.4.3发生", "2024-04-03日", "2025-04-03-2024-04-03")):
             with self.subTest(time=value):
                 self.provider.add("A", ["2025年4月3日 签收", "2024年4月3日 另事"], f"v{index}")
                 with patch.object(self.gateway, "generate", wrong_year):
@@ -608,18 +609,25 @@ class ProcessingSources(unittest.TestCase):
         self.assertEqual(self.run_job(job)["job"]["state"], "completed")
         self.assertEqual([r["materials"][0]["material_id"] for r in self.gateway.calls], ["C", "A"])
 
-    def test_year_supported_by_resolved_filename_keeps_response_reusable(self):
-        self.provider.add("A", ["4月3日 签收"])
-        self.provider._materials["A"]["name"] = "2025年记录.txt"
+    def test_year_requires_cited_quote_not_filename_locator_or_model_description(self):
         generate = self.gateway.generate
 
         def with_year(request):
             draft = generate(request)
-            draft["sources"]["S1"]["locator"] = "第1页"
-            draft["events"][0]["time"] = "2025-04-03"
+            draft["events"][0].update(time="2025-04-03", detail="模型自述2025年")
+            draft["sources"]["S1"]["locator"] = locator
+            if extra:
+                draft["sources"]["S1"] = [draft["sources"]["S1"], {"quote": extra, "locator": "第1页"}]
             return draft
 
         with patch.object(self.gateway, "generate", with_year):
+            extra = None
+            for version, locator in enumerate(("第1页", "第1页（2025年4月3日）")):
+                self.provider.add("A", ["4月3日 签收"], str(version))
+                self.provider._materials["A"]["name"] = "2025年记录.txt"
+                self.assertEqual(self.sync()["units"][1]["error_code"], "CITATION_ERROR")
+            extra = "另记2025/4/3当天"
+            self.provider.add("A", ["4月3日 签收。" + extra], "v3")
             self.assertEqual(self.sync()["job"]["state"], "completed")
         self.provider.add("B", ["2026年5月1日 后续"])
         self.assertEqual(self.sync()["units"][1]["state"], "reused")
