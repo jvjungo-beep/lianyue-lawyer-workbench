@@ -156,3 +156,33 @@ test('案内跳案外、案外跳异案、异案祖先指向案外及未登记�
   fs.copyFileSync(caseIdentityMarkerPath(b.rootPath), caseIdentityMarkerPath(external));
   assert.throws(() => verifyCaseDirectory(a.profile.caseId, { targetDir: path.join(external, sub) }), conflict);
 });
+
+test('独立登记子案可用，父案不能写到子案；案外祖先只剩身份冲突副本也要拦截', () => {
+  const parent = fixture();
+  const child = createNewCase({ caseName: '独立子案', parentDir: parent.rootPath });
+  const targetDir = path.join(child.rootPath, '工作底稿');
+  assert.equal(verifyCaseDirectory(child.profile.caseId, { targetDir }).targetInsideCase, true);
+  assert.throws(() => verifyCaseDirectory(parent.profile.caseId, { targetDir }), conflict);
+  const external = temp();
+  const selected = path.join(external, '自选');
+  fs.mkdirSync(selected);
+  fs.writeFileSync(path.join(external, '_案件元数据（冲突副本）.json'), '{}');
+  assert.throws(() => verifyCaseDirectory(parent.profile.caseId, { targetDir: selected }), /冲突副本/);
+  assert.deepEqual(fs.readdirSync(selected), []);
+});
+
+test('旧案明确指认后首次写档补上本机 ID，仍可沿用同目录预检快照', async () => {
+  const caseId = 'case_ab120001';
+  saveCaseRow({ ...fixture().profile, caseId }, temp(), true);
+  const dest = temp();
+  await relocateCaseFolder(caseId, { newPath: dest, expectedKeyVersion: 1, acknowledgeManual: true });
+  const { directoryToken: expectedDirectory, profile } = verifyCaseDirectory(caseId);
+  assert.deepEqual(fs.readdirSync(dest), []);
+  const saved = await app.inject({
+    method: 'PATCH', url: '/api/cases/' + caseId + '/profile',
+    payload: { expectedDirectory, expectedProfile: { court: profile.court }, court: '合成新法院' }
+  });
+  assert.equal(saved.statusCode, 200);
+  assert.equal(verifyCaseDirectory(caseId, { expectedDirectory }).profile.court, '合成新法院');
+  assert.equal(fs.existsSync(caseIdentityMarkerPath(dest)), false);
+});

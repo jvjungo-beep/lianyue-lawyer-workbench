@@ -56,6 +56,14 @@ export interface CaseProfile {
   updatedAt: string;
 }
 
+/** 向导按所选目录和依赖字段原值保存。普通档案编辑仍使用无条件 PATCH。 */
+export interface CaseProfileWriteCondition {
+  expectedProfile: Partial<CaseProfile>;
+  expectedDirectory: string;
+  targetDir?: string;
+  expectedTarget?: string;
+}
+
 export interface CaseMetadataIssue {
   caseId?: string;
   rootPath?: string;
