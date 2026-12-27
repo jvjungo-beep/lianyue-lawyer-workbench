@@ -34,6 +34,10 @@ test('CaseInfoPanel 最小接线：挂载候选确认区、按案件拉取 pendi
   const source = readSource('./components/CaseInfoPanel.tsx');
   assert.match(source, /listProfileCandidates\(requestCaseId, \{ status: 'pending' \}\)/, '进入案件即拉取 pending 候选');
   assert.match(source, /groupCandidatesForReview\(candidates, conflicts\)/, '抽取结果刷新确认区分组');
+  assert.match(source, /await api\.extractCaseProfile\(requestCaseId\)[\s\S]*?await loadPendingCandidates\(requestCaseId, result\.conflicts\)/,
+    '提取完成后拉取当前待确认全集，只传递本次冲突说明');
+  assert.match(source, /pendingCandidateSnapshot\(pending\.candidates \?\? \[\], snapshot\)/,
+    '按当前待确认成员核对快照，不用抽取增量代替整表');
   assert.match(source, /acceptCandidateAndRefresh/, '采纳沿用既有编排 helper');
   assert.match(source, /rejectCandidateAndRefresh/, '忽略沿用既有编排 helper');
   assert.match(source, /<ProfileCandidateReview/, '挂载候选确认区组件');

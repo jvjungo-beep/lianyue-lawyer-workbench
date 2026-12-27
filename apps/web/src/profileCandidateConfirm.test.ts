@@ -11,10 +11,12 @@ import {
   MANUAL_OVERWRITE_CONFIRM,
   acceptCandidateAndRefresh,
   candidateErrorMessage,
+  CandidateReviewRequests,
   candidatesFromExtraction,
   classifyCandidateActionError,
   formatCandidateLocator,
   groupCandidatesForReview,
+  pendingCandidateSnapshot,
   rejectCandidateAndRefresh
 } from './profileCandidateReview';
 import type { CandidateReviewDeps } from './profileCandidateReview';
@@ -232,6 +234,58 @@ test('处理唯一异值后保留同值的两个来源，清除当前冲突提�
   assert.ok(html.includes('起诉状.md') && html.includes('裁定书.md'));
   assert.equal(groupCandidatesForReview([a, { ...other, value: a.value }], conflicts)[0].conflictId, undefined);
   assert.match(renderReview(groupCandidatesForReview([a, b, other], conflicts)), /side-by-side/);
+});
+
+test('重提后按完整待确认集合呈现四份新来源和一份旧异值，不从旧冲突复活已决定项', () => {
+  const first = candidateFixture({ id: 'old', field: 'court', value: '合成甲区人民法院', source: '99通知.txt' });
+  const recent = Array.from({ length: 4 }, (_, i) => candidateFixture({
+    id: 'new' + i, field: 'court', value: '合成乙区人民法院', source: i + '通知.txt'
+  }));
+  const pending = [...recent, first];
+  const conflict: ProfileConflict = {
+    id: 'courts', field: 'court', candidates: pending, message: '本次法院冲突说明', resolution: 'pending_manual'
+  };
+  const full = pendingCandidateSnapshot(pending);
+  const groups = groupCandidatesForReview(candidatesFromExtraction(full.candidates, full.conflicts), full.conflicts);
+  assert.equal(groups[0].entries.length, 5);
+  assert.ok(groups[0].entries.every(entry => entry.sideBySide));
+  const html = renderReview(groups);
+  assert.match(html, /合成甲区人民法院/);
+  assert.match(html, /合成乙区人民法院/);
+  assert.match(html, /2 个不同取值/);
+  assert.deepEqual(pendingCandidateSnapshot(pending, [conflict]).conflicts, [conflict]);
+  const duplicates = { ...conflict, candidates: [...recent, recent[0]] };
+  assert.deepEqual(pendingCandidateSnapshot(pending, [duplicates]).conflicts, []);
+  const remaining = pendingCandidateSnapshot(recent, [conflict]);
+  assert.deepEqual(remaining.conflicts, []);
+  assert.deepEqual(candidatesFromExtraction(remaining.candidates, remaining.conflicts), recent);
+  assert.doesNotMatch(renderReview(groupCandidatesForReview(recent, [conflict])), /合成甲区|side-by-side/);
+  assert.deepEqual(pendingCandidateSnapshot([], [conflict]), { candidates: [], conflicts: [] });
+});
+
+test('迟到的重提或决定列表不得覆盖更新的决定和恢复结果', async () => {
+  const requests = new CandidateReviewRequests();
+  const beforeDecision = requests.currentDecision();
+  const delayed = requests.beginRead();
+  let displayed = '初始';
+  let resolve!: () => void;
+  const oldRead = new Promise<void>(done => { resolve = done; }).then(() => {
+    if (delayed()) displayed = '过期提取';
+  });
+  const decision = requests.beginDecision();
+  assert.equal(beforeDecision(), false);
+  assert.equal(delayed(), false);
+  const pendingAfterDecision = requests.beginRead();
+  const restored = requests.beginRead();
+  if (restored()) displayed = '恢复后列表';
+  if (pendingAfterDecision()) displayed = '过期决定列表';
+  resolve();
+  await oldRead;
+  assert.equal(displayed, '恢复后列表');
+  assert.equal(decision(), true);
+  requests.beginDecision();
+  assert.equal(restored(), false);
+  assert.equal(decision(), false);
 });
 
 test('刷新后无冲突快照时按当前待选值并列，保留同值来源及其余待确认原因', () => {

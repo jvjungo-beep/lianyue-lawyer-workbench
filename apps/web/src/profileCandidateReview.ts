@@ -112,24 +112,60 @@ export function candidatesFromExtraction(
   return [...initial.values()];
 }
 
+/** 待确认列表是当前全集。仅复用成员、取值和来源仍逐一匹配的抽取说明。 */
+export function pendingCandidateSnapshot(
+  candidates: readonly ProfileCandidate[], conflicts: readonly ProfileConflict[] = []
+) {
+  const byId = new Map(candidates.filter(item => item.status === 'pending').map(item => [item.id, item]));
+  const pending = [...byId.values()];
+  return {
+    candidates: pending,
+    conflicts: conflicts.filter(conflict =>
+      conflict.candidates.length === pending.filter(item => item.field === conflict.field).length &&
+      new Set(conflict.candidates.map(item => item.id)).size === conflict.candidates.length &&
+      conflict.candidates.every(previous => {
+        const current = byId.get(previous.id);
+        return current?.field === conflict.field && current.value === previous.value && current.source === previous.source;
+      }))
+  };
+}
+
+/** 每次进入案件各持一份。决定发起时立即使旧读取失效，各次刷新以实际发出顺序为准。 */
+export class CandidateReviewRequests {
+  private read = 0;
+  private decision = 0;
+
+  beginRead() {
+    const serial = ++this.read;
+    return () => this.read === serial;
+  }
+
+  beginDecision() {
+    this.read++;
+    this.decision++;
+    return this.currentDecision();
+  }
+
+  currentDecision() {
+    const serial = this.decision;
+    return () => this.decision === serial;
+  }
+}
+
 /** 当前待确认的单值字段决定是否并列，抽取快照只补充仍匹配的说明。 */
 export function groupCandidatesForReview(
   candidates: readonly ProfileCandidate[],
   conflicts: readonly ProfileConflict[] = []
 ): CandidateReviewGroup[] {
   const conflictByField = new Map<ProfileExtractionField, ProfileConflict>();
-  const pendingById = new Map(candidates.filter(candidate => candidate.status === 'pending').map(candidate => [candidate.id, candidate]));
+  const current = pendingCandidateSnapshot(candidates, conflicts);
   const scalarFields: readonly ProfileExtractionField[] = ['caseNumber', 'court', 'causeOfAction'];
   for (const field of scalarFields) {
-    const pending = [...pendingById.values()].filter(candidate => candidate.field === field);
+    const pending = current.candidates.filter(candidate => candidate.field === field);
     // 与服务端 detectConflicts 一致，多个来源可以指向同一取值。
     const values = new Set(pending.map(candidate => candidate.value.normalize('NFKC').replace(/\s+/g, '').toLowerCase()).filter(Boolean));
     if (values.size < 2) continue;
-    const snapshot = conflicts.find(conflict => conflict.field === field && pending.length === conflict.candidates.length &&
-      conflict.candidates.every(previous => {
-        const current = pendingById.get(previous.id);
-        return current?.field === field && current.value === previous.value && current.source === previous.source;
-      }));
+    const snapshot = current.conflicts.find(conflict => conflict.field === field);
     conflictByField.set(field, snapshot ?? {
       id: `conflict_${field}`, field, candidates: pending, resolution: 'pending_manual',
       message: `${PROFILE_FIELD_LABELS[field]}有 ${values.size} 个不同取值待确认`
@@ -140,7 +176,7 @@ export function groupCandidatesForReview(
     PROFILE_EXTRACTION_FIELDS.map((field, index) => [field, index])
   );
   const groups = new Map<ProfileExtractionField, CandidateReviewGroup>();
-  for (const candidate of pendingById.values()) {
+  for (const candidate of current.candidates) {
     const conflict = conflictByField.get(candidate.field);
     const entry = toReviewEntry(candidate, conflict, Boolean(conflict));
     if (!conflict && scalarFields.includes(candidate.field)) {
