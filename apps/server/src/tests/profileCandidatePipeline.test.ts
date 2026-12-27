@@ -74,6 +74,33 @@ test('概况读取登记页和磁盘时只跳过本案转正清单的三类审�
   }
 });
 
+test('M6-46 置信度为零的待定法院仍阻断后批案号，驳回后解除', async () => {
+  const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成未决冲突' });
+  const add = async (i: number, value: string) => {
+    const file = i + '受理通知书.txt';
+    writeMaterial(rootPath, file, '民事受理通知书。' + value);
+    await registerCaseFile(caseId, file, { previewOnly: true });
+  };
+  const courts = ['北京市合成甲区人民法院', '上海市合成乙区人民法院'];
+  for (const [i, court] of courts.entries()) await add(97 + i, court);
+  const first = await extractCaseProfileFromMaterials(caseId, async ({ materials }) => {
+    const court = courts.find(name => materials.includes(name))!;
+    return extraction({ court, confidence: 0, evidence: [{ field: 'court', quote: court }] });
+  });
+  const ids = first.candidates.map(item => item.id);
+  assert.equal(ids.length, 2);
+  for (let i = 10; i < 15; i++) await add(i, '本案案号：（2028）沪0115民初728号');
+  const next = () => extractCaseProfileFromMaterials(caseId, async () => extraction({}));
+  for (const id of ids) {
+    const report = await next();
+    assert.equal(report.profile.caseNumber, '');
+    if (id === ids[0]) assert.deepEqual(new Set(report.conflicts[0].candidates.map(c => c.id)), new Set(ids));
+    assert.match(report.candidates.find(c => c.field === 'caseNumber')?.reason ?? '', /法院尚待确认/);
+    rejectProfileCandidate(caseId, id);
+  }
+  assert.equal((await next()).profile.caseNumber, '(2028)沪0115民初728号');
+});
+
 test('M6-38 再现同号完整留痕后拒绝旧候选与等待中生成件，独立通知仍可用', async () => {
   for (const registered of [false, true]) for (const during of [false, true]) {
     const { profile: { caseId }, rootPath } = createNewCase({ caseName: '合成留痕恢复' });

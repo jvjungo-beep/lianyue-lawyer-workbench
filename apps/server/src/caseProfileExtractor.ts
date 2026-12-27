@@ -1041,8 +1041,9 @@ export async function extractCaseProfileFromMaterials(
           const top = pickBestSeed(supported.length ? supported : list);
           const parsed = parseCaseNumber(top?.value ?? '');
           const effectiveCourt = latest.profile.court.trim() || patch.court || '';
-          if (!effectiveCourt && (grouped.get('court')?.some(seed => !seed.supportIssue) ||
-              previous.some(item => item.field === 'court' && item.confidence > 0))) {
+          // 与冲突展示共用有效待决集合，零置信度不会解除法院待定状态。
+          if (!effectiveCourt && (conflictFields.has('court') || grouped.get('court')?.some(seed => !seed.supportIssue) ||
+              previous.some(item => item.field === 'court'))) {
             reasons.push('法院尚待确认，案号需人工核对');
           }
           const validation = validateCaseNumberWithCourt(parsed, effectiveCourt);
