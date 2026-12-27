@@ -43,10 +43,20 @@ const files = await Promise.all(docs.map(doc => Packer.toBuffer(
   new Document({ sections: [{ children: [new Paragraph(doc.fileName)] }] })
 )));
 const responses = new Map();
+const retries = [];
+let completeRetry;
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname === '/') return res.end('<div id="root"></div><script type="module" src="/app.js"></script>');
   if (url.pathname === '/app.js') return res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(script);
+  if (req.method === 'POST' && url.pathname === '/api/cases/case_a/register-file') {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    retries.push(JSON.parse(body));
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    await new Promise(resolve => { completeRetry = resolve; });
+    return res.end(JSON.stringify({ document: { ...docs[1], sha256: 'c'.repeat(64), updatedAt: 'v3' }, pages: [] }));
+  }
   const i = docs.findIndex(d => url.pathname.startsWith('/api/documents/' + d.id + '/'));
   if (i < 0) return res.writeHead(404).end();
   if (url.pathname.endsWith('/docx-preview')) return res.end(files[i]);
@@ -62,7 +72,7 @@ const server = createServer(async (req, res) => {
     return res.end(JSON.stringify(gate.status === 200
       ? { document: gate.document, pages: [], formatNotice: '合成回执' }
       : gate.status === 500
-        ? { code: 'RETAINER_EDIT_INDEX_FAILED', message: '手续编辑稿已写入磁盘，原件已备份，索引登记失败，请核对后重新登记。' }
+        ? { code: 'RETAINER_EDIT_INDEX_FAILED', retainerEditReceipt: 'receipt-a', message: '手续编辑稿已写入磁盘，原件已备份，索引登记失败，请核对后重新登记。' }
         : { message: '合成冲突' }));
   }
   res.end(JSON.stringify({ pages: [], text: docs[i].fileName, sourceSha: docs[i].sha256, formatNotice: '' }));
@@ -184,6 +194,28 @@ try {
   assert.equal(await field.inputValue(), '甲重入新稿');
   assert.deepEqual(await page.evaluate(() => window.saved), [plain.id]);
   assert.deepEqual(errors, []);
+  const retry = page.getByRole('button', { name: '核对后重新登记' });
+  assert.equal(await retry.count(), 1);
+  assert.equal(retries.length, 0);
+  await retry.click(); // 未确认不提交
+  assert.equal(retries.length, 0);
+  assert(await save.isDisabled());
+  await field.fill('甲登记期间追加');
+  page.once('dialog', dialog => dialog.accept());
+  const submitted = page.waitForRequest(r => r.url().endsWith('/register-file'));
+  await retry.click();
+  await submitted;
+  assert(await page.getByRole('button', { name: '正在登记…' }).isDisabled());
+  await edit(plain, '乙仍在编辑');
+  assert.equal(await retry.count(), 0);
+  assert.deepEqual(retries, [{ documentId: updated.id, retainerEditReceipt: 'receipt-a', confirmed: true, previewOnly: true }]);
+  completeRetry();
+  await page.waitForFunction(() => window.updates === 3);
+  assert.equal(await field.inputValue(), '乙仍在编辑');
+  assert.deepEqual(await page.evaluate(() => window.saved), [plain.id]);
+  assert.equal(await page.evaluate(() => window.versions[0].updatedAt), 'v3');
+  assert.deepEqual(errors, []);
+  console.log('通过 手动确认、等待登记时切件和迟到回执');
   console.log('通过 手续落盘后登记失败保留草稿与核对提示');
   console.log('通过 双件保存、重入、迟到成功与冲突、当前冲突保留草稿');
 } finally {
