@@ -361,6 +361,32 @@ function mockListTreeCall(round: number): MockDelta {
   };
 }
 
+test('direct 证据清单工具按正安全整数登记页数，小数等无效值统一占位一页', async () => {
+  const { listDocuments, getDocumentPages } = await import('../db.js');
+  const { default: mammoth } = await import('mammoth');
+  const entries = [3.8, 3, 0, -1, Number.MAX_SAFE_INTEGER + 1, '3.8', '4'].map((pageCount, index) => ({
+    name: '合成凭证' + index, pageCount, purpose: '证明收讫'
+  }));
+  await withMockDirectModel(
+    round => round === 1 ? {
+      tool_calls: [{ index: 0, id: 'evidence_pages', type: 'function', function: {
+        name: 'generate_evidence_list_docx', arguments: JSON.stringify({ entries })
+      } }]
+    } : { content: '已生成合成清单' },
+    async ({ run }) => {
+      await run();
+      const doc = listDocuments(caseId).find(item => item.docType === '证据清单');
+      assert.ok(doc);
+      const text = getDocumentPages(doc.id)[0].text;
+      const { value } = await mammoth.extractRawText({ path: path.join(created.rootPath, doc.relPath) });
+      const expected = [1, 3, 1, 1, 1, 1, 4];
+      assert.deepEqual([...text.matchAll(/\| (\d+)页 \|/g)].map(match => Number(match[1])), expected);
+      assert.deepEqual([...value.matchAll(/合成凭证\d+\s+我方｜原件\/复印件\s+(\d+)\s+证明收讫/g)]
+        .map(match => Number(match[1])), expected);
+    }
+  );
+});
+
 test('direct 八轮工具耗尽必须失败，不返回可持久化的成功结果', async () => {
   let liveRequests = 0;
   await withMockDirectModel(

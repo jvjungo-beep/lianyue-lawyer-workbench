@@ -1188,7 +1188,7 @@ async function runDirectDeepSeekLoop(params: {
                 : typeof record.pageCount === 'string'
                   ? Number(record.pageCount)
                   : 1;
-            const pageCount = Number.isFinite(rawPageCount) && rawPageCount > 0 ? Math.floor(rawPageCount) : 1;
+            const pageCount = Number.isSafeInteger(rawPageCount) && rawPageCount > 0 ? rawPageCount : 1;
             return { indexLabel, name, sourceForm, pageCount, purpose };
           });
           const created = await generateEvidenceListDocx({
