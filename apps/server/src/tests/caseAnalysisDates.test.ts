@@ -125,6 +125,54 @@ test('保全明示起止期只续接本条未完日期，不拼接下一财产�
   assert.equal(expiries('查封房屋，期限至2028年1月1日，请补交材料。')[0]?.eventDate, '2028-01-01');
 });
 
+test('保全折行只连接本项措施或补交动作，邻接的完整合法项保留', () => {
+  const bank = '冻结甲银行账户，冻结期限至2027年4月3日。';
+  const house = '查封乙房产\n期限自2026年4月8日起至2027年4月8日。';
+  for (const text of [house, house.replace('期限自', '查封期限自'), house.replace('期限自2026年4月8日起', '查封期限')]) {
+    const items = expiries(bank + text);
+    assert.deepEqual(items.map(e => [e.eventDate, e.propertySummary]), [
+      ['2027-04-03', '银行存款'], ['2027-04-08', '不动产']
+    ]);
+    assert.match(items[1].quote, /乙房产/);
+    assert.doesNotMatch(items[1].quote, /银行/);
+  }
+  for (const request of ['请补交\n保全申请材料', '请补正\n保全申请书', '请提交\n保全材料', '请补交保全\n申请材料']) {
+    const items = expiries(request + '，期限至2027年4月1日。' + bank);
+    assert.deepEqual(items.map(e => e.eventDate), ['2027-04-03']);
+  }
+  assert.deepEqual(expiries('查封乙房产。\n期限自2026年4月8日起至2027年4月8日。'), []);
+});
+
+test('保全表格不跨已完项目取财产，相同日期和种类仍按各自对象留引句', () => {
+  const row = '2026年4月8日 一年 2027年4月8日';
+  const rows = ['冻结甲银行账户', row, '查封乙房产', row, '扣押丙车辆', row];
+  const items = expiries(rows.join('\n'));
+  assert.deepEqual(items.map(item => item.propertySummary), ['银行存款', '不动产', '车辆']);
+  assert.doesNotMatch(items[1].quote, /银行/);
+  assert.doesNotMatch(items[2].quote, /房产/);
+  const accounts = expiries(['冻结甲银行账户', '账户内的存款', row, '冻结乙银行账户', '账户内的存款', row].join('\n'));
+  assert.equal(accounts.length, 2);
+  assert.match(accounts[0].quote, /甲银行/);
+  assert.match(accounts[1].quote, /乙银行/);
+  const other = expiries('冻结甲银行账户，期限一年。\n查封其他财产\n' + row);
+  assert.equal(other[0].propertySummary, undefined);
+  assert.doesNotMatch(other[0].quote, /银行/);
+});
+
+test('同一明示区间核对起始日，正文允许同日且不影响相邻合法项或仅到期日', () => {
+  const valid = '冻结甲银行账户，期限至2027年4月3日。';
+  for (const start of ['2028年4月8日', '2028年2月31日']) {
+    for (const separator of ['，', '\n']) {
+      const invalid = '查封乙房产' + separator + '期限自' + start + '起至2027年4月8日。';
+      for (const text of [invalid + valid, valid + invalid, invalid.replace('起至', '\n起至') + valid]) {
+        assert.deepEqual(expiries(text).map(item => item.eventDate), ['2027-04-03']);
+      }
+    }
+  }
+  assert.deepEqual(expiries('查封房屋\n期限自2027年4月8日起至2027年4月8日。').map(e => e.eventDate), ['2027-04-08']);
+  assert.deepEqual(expiries('冻结甲银行账户\n2028年4月8日 一年 2027年4月8日'), []);
+});
+
 test('保全候选排除程序性日期和期限推算，定位保留文本行段', () => {
   for (const text of ['补交保全申请材料的期限延长至2027年4月1日。', '保全申请材料的补交期限延长至2027年4月1日。', '冻结银行存款，期限一年。', '冻结期限至2027年2月30日。']) {
     assert.deepEqual(expiries(text), []);

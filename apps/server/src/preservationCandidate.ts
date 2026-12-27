@@ -14,6 +14,8 @@ const EXPLICIT_RANGE_RE = new RegExp(String.raw`(?:期限|期间)\s*自\s*${DATE
 const PROSE_RE = new RegExp(String.raw`(?:查封|冻结|扣押|保全)[^\n。；;]{0,40}?(?:\r?\n[ \t]*(?:期限|期间)?)?至\s*${DATE}`, 'g');
 const PROCEDURAL_DEADLINE_RE = /补交|补正|补充提交|补缴|提交.{0,8}(?:材料|申请书)|(?:申请|材料).{0,8}(?:递交|提交)期限/;
 const PRESERVATION_RELEASED_RE = /解除|解封|撤销|已到期|期满失效/;
+const PRINTED_DATE = new RegExp(DATE);
+const RANGE_START = new RegExp('自\\s*' + DATE + '\\s*起?\\s*至');
 
 function toIsoDate(year: string, month: string, day: string): string | null {
   const y = Number(year);
@@ -31,6 +33,42 @@ function classifyProperty(text: string): string {
   if (/不动产|房产|房屋|土地/.test(text)) return '不动产';
   if (/车辆|机动车/.test(text)) return '车辆';
   return '';
+}
+
+/** 只把未结束的措施、补交动作接到紧随其后的本项期限或申请材料。 */
+function joinPreservationLines(text: string): string {
+  const lines: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const previous = lines.at(-1)?.trim() || '';
+    const action = previous.match(/查封|冻结|扣押|保全/g)?.at(-1);
+    const term = line.match(/^\s*(查封|冻结|扣押|保全)?(?:期限|期间)\s*(?:自|至)/);
+    const continuesMeasure = action && term && (!term[1] || term[1] === action) &&
+      !PRINTED_DATE.test(previous.slice(previous.lastIndexOf(action))) && !PRESERVATION_RELEASED_RE.test(previous);
+    const continuesRequest = /(?:补交|补正|补充提交|补缴|提交)(?:保全(?:申请)?)?$/.test(previous)
+      && /^\s*(?:保全)?(?:申请书|申请材料|材料)/.test(line);
+    if (continuesMeasure || continuesRequest) {
+      lines[lines.length - 1] += ' ' + line.trimStart();
+    } else {
+      lines.push(line);
+    }
+  }
+  return lines.join('\n');
+}
+
+function precedingTableProperty(segments: string[], index: number, property: string): string {
+  const parts: string[] = [];
+  let nearest = property;
+  for (let i = index - 1; i >= Math.max(0, index - 3); i--) {
+    const row = segments[i];
+    if (PRINTED_DATE.test(row) || PRESERVATION_RELEASED_RE.test(row) || PROCEDURAL_DEADLINE_RE.test(row)) break;
+    const kind = classifyProperty(row);
+    if (nearest && kind && nearest !== kind) break;
+    nearest ||= kind;
+    parts.unshift(row);
+    // “账户内的存款”等通用词上方可能才是银行或账户标识，仅回溯至本项措施。
+    if (/^(?:本院|依法|现)?\s*(?:查封|冻结|扣押|保全)|^\d+$/.test(row)) break;
+  }
+  return parts.join(' ');
 }
 
 function courtFromText(text: string): string {
@@ -54,8 +92,9 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
         const hasTableRow = TABLE_ROW_RE.test(segment);
         TABLE_ROW_RE.lastIndex = 0;
         if (!hasTableRow && !/查封|冻结|扣押|保全/.test(segment)) continue;
-        const nearby = segments.slice(Math.max(0, index - 3), index).join(' ');
-        const propertySummary = classifyProperty(segment) || classifyProperty(nearby) || undefined;
+        const property = classifyProperty(segment);
+        const nearby = hasTableRow ? precedingTableProperty(segments, index, property) : '';
+        const propertySummary = property || classifyProperty(nearby) || undefined;
         const preservationCourt = courtFromText(segment) || pageCourt;
         const pushCandidate = (expiry: string, quote: string) => {
           // 候选身份关联页、对象、引句与日期：同日不同对象分别保留，绝不按日期合并。
@@ -89,6 +128,11 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
           if (PROCEDURAL_DEADLINE_RE.test(segment.slice(0, PROSE_RE.lastIndex))) continue;
           const expiry = toIsoDate(match[1], match[2], match[3]);
           if (!expiry) continue;
+          const start = match[0].match(RANGE_START);
+          if (start) {
+            const implemented = toIsoDate(start[1], start[2], start[3]);
+            if (!implemented || implemented > expiry) continue;
+          }
           pushCandidate(expiry, segment);
         }
       }
@@ -96,18 +140,21 @@ export function extractPreservationExpiries(pages: DocumentPage[]): Preservation
 
     // 只接回明示的日期、期限内的换行，保留相邻财产行的边界。
     const unwrap = (value: string) => value.replace(/\s*\n\s*/g, ' ');
-    extractSegments(splitPreservationClauses(text.replace(TABLE_ROW_RE, unwrap).replace(EXPLICIT_RANGE_RE, unwrap).replace(PROSE_RE, unwrap)));
+    const unwrapped = text.replace(TABLE_ROW_RE, unwrap).replace(EXPLICIT_RANGE_RE, unwrap).replace(PROSE_RE, unwrap);
+    for (const sentence of unwrapped.split(/[。；;]/)) {
+      extractSegments(splitPreservationClauses(joinPreservationLines(sentence)));
+    }
   }
   return results;
 }
 
 /**
- * 保全条款切分：只按换行/句号/分号切；逗号仅在后段以新的保全动词开头时才拆分，
+ * 句号与分号已分开处理。句内按换行切分，逗号仅在后段以新的保全动词开头时才拆分，
  * 避免把“查封…，期限至…”或千分位金额 “1,000,000” 截断造成漏提。
  */
 function splitPreservationClauses(text: string): string[] {
   const result: string[] = [];
-  for (const sentence of text.split(/[\n。；;]/)) {
+  for (const sentence of text.split('\n')) {
     const tokens = sentence.split(/([，,])/);
     let current = tokens[0] || '';
     for (let index = 1; index < tokens.length; index += 2) {
