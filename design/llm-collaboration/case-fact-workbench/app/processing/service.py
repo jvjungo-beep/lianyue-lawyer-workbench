@@ -408,16 +408,19 @@ def _namespace_fragment(fragment, prefix):
     return result
 
 
-_DAY_PERIOD = r"(?:凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚|夜间)"
+_DAY_PERIOD = r"(?:凌晨|清晨|早晨|早上|早间|早|上午|中午|午后|下午|傍晚|晚上|晚间|晚|夜间|夜里|夜)"
+_HOUR = r"(?:[01]?\d|2[0-3]|[零〇]?[一二两三四五六七八九]|零|一?十[一二三四五六七八九]?|二十[一二三]?)"
+_MINUTE = r"(?:[0-5]?\d|[零〇]?[一二两三四五六七八九]|零|[一二三四五]?十[一二三四五六七八九]?)"
 _SINGLE_CLOCK = re.compile(
-    rf"(?:(?<=日)\s*|\s+|T|(?={_DAY_PERIOD}))(?:{_DAY_PERIOD}\s*)?"
-    r"(?:[01]?\d|2[0-3])(?:\s*[:：]\s*[0-5]\d|\s*[时点](?:\s*[0-5]?\d\s*分)?)$"
+    rf"(?:(?<=日)\s*|\s+|[Tt]|(?={_DAY_PERIOD}))(?:{_DAY_PERIOD}\s*)?"
+    r"(?:(?:[01]?\d|2[0-3])\s*:\s*[0-5]\d(?:\s*:\s*[0-5]\d)?|"
+    rf"{_HOUR}\s*[时点](?:\s*(?:半|[一三]刻|{_MINUTE}\s*分(?:\s*{_MINUTE}\s*秒)?))?)$"
 )
 
 
 def _event_day(value):
     # 仅去掉一个明确时刻。日期或时刻区间、相对时间、无效日期均不选取其中一天。
-    value = _SINGLE_CLOCK.sub("", value.strip())
+    value = _SINGLE_CLOCK.sub("", value.strip().translate(_DATE_WIDTH))
     match = re.fullmatch(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", value)
     if match:
         return _calendar_day(*match.groups())

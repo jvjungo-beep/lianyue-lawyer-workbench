@@ -176,6 +176,20 @@ class ProcessingSources(unittest.TestCase):
         self.assertEqual([row.split("|")[1].strip() for row in chronology.splitlines()
                           if row.startswith(("| 20", "| 翌"))], expected)
 
+    def test_clock_variants_only_sort_explicit_calendar_days(self):
+        from app.processing.service import _sort_dated_events
+
+        for clock in ("早晨8时15分", "午后3时30分", "早8时15分", "上午九时十分", "晚上十点半",
+                      "中午十二点零五分三十秒", "夜里十一点一刻", "T09:30:00", " ０９：３０：０１"):
+            times = ["2026-03-01", "次日", "2024-06-01 19:30", "2020-01-01 08:00至09:00",
+                     "２０２３－０４－０５" + clock, "2024-06-01 08:00", "2022-01-01 08:00:60",
+                     "2022年3月2日二十五点", "2021年1月1日至2021年2月1日", "2025/1/2"]
+            rows = [{"time": time} for time in times]
+            _sort_dated_events(rows)
+            with self.subTest(clock=clock):
+                self.assertEqual([row["time"] for row in rows],
+                                 [times[i] for i in (4, 1, 2, 3, 5, 9, 6, 7, 8, 0)])
+
     def test_sort_leaves_relative_partial_invalid_and_deadline_text_in_place(self):
         times = ["2026-10-02", "次日", "2026年3月", "2026年2月30日", "2026年1月1日前", "2025 年 8 月 3 日"]
         self.provider.add("A", [t + " 记载" for t in times])
