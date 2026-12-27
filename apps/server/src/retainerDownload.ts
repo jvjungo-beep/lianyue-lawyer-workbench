@@ -4,7 +4,7 @@ import type { CaseDocument, RetainerGeneratedFile, RetainerTemplateGenerationRec
 import { verifyCaseDirectory } from './caseDirectoryGuard.js';
 import { inspectSafeCasePath, readSafeCaseFile } from './caseFiles.js';
 import { getDb, getDocument, withDocumentTransaction } from './db.js';
-import { readLegacyTemplateGenerationRecords, templateGenerationRecordsDir } from './templateRegistry.js';
+import { readLegacyTemplateGenerationRecords, templateGenerationRecordsDir, type UnverifiedLegacyLink } from './templateRegistry.js';
 
 type Output = RetainerGeneratedFile & { sha256?: string };
 type Evidence = { case_id: string; rel_path: string; sha256: string };
@@ -30,25 +30,36 @@ function matches(doc: CaseDocument, output: Output): boolean {
   return digest?.toLowerCase() === doc.sha256.toLowerCase();
 }
 
+function evidenceUnavailable(): never {
+  throw Object.assign(new Error('无法保存旧手续的下载依据，请核对本机存储状态后重试'), {
+    statusCode: 503, code: 'RETAINER_EVIDENCE_UNAVAILABLE'
+  });
+}
+
 // 精确旧链接确定归属。原批未记摘要时用空值表示版本待核，绝不能借当前登记给它补版本。
-function remember(doc: CaseDocument, originalSha: string): void {
+function remember(doc: CaseDocument, originalSha: string, verifiedOriginal = false): void {
   const saved = lookup(doc);
   if (saved) {
     if (saved.case_id !== doc.caseId || saved.rel_path !== pathKey(doc.relPath) || (saved.sha256 && saved.sha256 !== originalSha)) changed();
-    return;
+    if (saved.sha256 || !verifiedOriginal || !originalSha) return;
   }
   try {
-    getDb().prepare('INSERT INTO retainer_download_evidence(case_id, document_id, rel_path, sha256) VALUES (?,?,?,?)')
-      .run(doc.caseId, doc.id, pathKey(doc.relPath), originalSha);
+    // 只在原批唯一摘要、登记和实际取出字节三者一致时补空。不得改绑或替换非空版本。
+    const result = saved
+      ? getDb().prepare("UPDATE retainer_download_evidence SET sha256=? WHERE case_id=? AND document_id=? AND rel_path=? AND sha256=''")
+        .run(originalSha, doc.caseId, doc.id, pathKey(doc.relPath))
+      : getDb().prepare('INSERT INTO retainer_download_evidence(case_id, document_id, rel_path, sha256) VALUES (?,?,?,?)')
+        .run(doc.caseId, doc.id, pathKey(doc.relPath), originalSha);
+    if (!result.changes) evidenceUnavailable();
   } catch {
-    throw Object.assign(new Error('无法保存旧手续的下载依据，请核对本机存储状态后重试'), {
-      statusCode: 503, code: 'RETAINER_EVIDENCE_UNAVAILABLE'
-    });
+    evidenceUnavailable();
   }
 }
 
 /** 仅在已核对目录的列表出口登记来源。只读取材和本机降级展示不写入。 */
-export function prepareRetainerDownloads(records: RetainerTemplateGenerationRecord[], warnings: string[]): void {
+export function prepareRetainerDownloads(
+  records: RetainerTemplateGenerationRecord[], warnings: string[], unverifiedLinks: UnverifiedLegacyLink[] = []
+): void {
   let unavailable = false;
   for (const record of records) {
     for (const output of record.outputFiles as Output[]) {
@@ -64,6 +75,17 @@ export function prepareRetainerDownloads(records: RetainerTemplateGenerationReco
         // 无法保留可跨重启核对的来源时，只展示这条历史明细。
       }
       delete output.downloadUrl;
+      unavailable = true;
+    }
+  }
+  for (const link of unverifiedLinks) {
+    const id = oldLink.exec(link.downloadUrl)?.[1];
+    if (!id) continue;
+    try {
+      const doc = getDocument(id);
+      if (doc?.caseId === link.caseId && doc.ext.toLowerCase() === '.docx' &&
+          pathKey(link.relPath) === pathKey(doc.relPath) && !lookup(doc)) remember(doc, '');
+    } catch {
       unavailable = true;
     }
   }
@@ -99,7 +121,11 @@ function generationVersions(doc: CaseDocument, link: string) {
     return { downloadUrl, samePath, digest };
   }
   return {
-    collect, batches, hasLinkedPath: () => linkedPath,
+    collect, batches,
+    collectUnverified(item: UnverifiedLegacyLink) {
+      if (item.downloadUrl === link && pathKey(item.relPath) === pathKey(doc.relPath)) collect(item.batchId, item);
+    },
+    hasLinkedPath: () => linkedPath,
     digests: () => [...batches].flatMap(batch => [...(versions.get(batch) ?? [])])
   };
 }
@@ -143,15 +169,24 @@ function localSource(doc: CaseDocument, link: string) {
 }
 
 function collectLegacy(source: ReturnType<typeof generationVersions>, caseId: string, rootPath: string) {
-  for (const record of readLegacyTemplateGenerationRecords(caseId, rootPath, [], { separate: true })) {
+  const unverifiedLinks: UnverifiedLegacyLink[] = [];
+  for (const record of readLegacyTemplateGenerationRecords(caseId, rootPath, [], { separate: true, unverifiedLinks })) {
     for (const item of record.outputFiles) source.collect(record.id, item);
   }
+  for (const link of unverifiedLinks) source.collectUnverified(link);
 }
 
 /** 旧链接在本机尚无归属时，同号换稿前保存独立的原批依据。登记可能已经是中间稿。 */
 export function withRetainerDownloadEvidence<T>(doc: CaseDocument | null, rootPath: string, write: () => T): T {
-  if (!doc || doc.ext.toLowerCase() !== '.docx' || !/^doc_[a-f0-9]{8}$/.test(doc.id) ||
-      !fs.existsSync(templateGenerationRecordsDir(rootPath)) || lookup(doc)) return write();
+  if (!doc || doc.ext.toLowerCase() !== '.docx' || !/^doc_[a-f0-9]{8}$/.test(doc.id)) return write();
+  const saved = lookup(doc);
+  if (saved) {
+    if (saved.case_id !== doc.caseId || saved.rel_path !== pathKey(doc.relPath)) changed();
+    // 前次读取可能已记下归属。即使无需再次插入，也要在改动 Word 和备份前识别只读库。
+    if (getDb().prepare('PRAGMA query_only').get()?.query_only) evidenceUnavailable();
+    return write();
+  }
+  if (!fs.existsSync(templateGenerationRecordsDir(rootPath))) return write();
   const local = localSource(doc, '/api/documents/' + doc.id + '/raw?download=1');
   // 已有精确本机链接即不会退回普通取件。只保护仍依赖旧 JSON 辨认的登记。
   if (local.exact) return write();
@@ -234,21 +269,23 @@ export function readRetainerDownload(
   }
   // 重新登记及正文保存可以复用 doc_retainer_ 号。两类编号都要查旧 JSON，包括本机已知链接的残缺行。
   const { source } = local;
+  const localVersion = source.digests().length > 0;
   if (hasLegacy) collectLegacy(source, doc.caseId, rootPath);
   if (!known && !source.batches.size) return;
   const sha = doc.sha256.toLowerCase();
+  const versions = new Set(source.digests());
+  if (saved?.sha256) versions.add(saved.sha256);
+  const [original] = versions;
+  const needsIdentity = !marked && !saved && !local.exact && source.hasLinkedPath();
+  const needsVersion = !marked && !saved?.sha256 && !localVersion && source.hasLinkedPath() && original === sha;
+  // 仅弱线索的旧登记保留同路径同摘要的核对方式，明确的手续号不得借用其他批次的同名稿。
+  const authorized = original ? original === sha : !marked && !saved && !source.batches.size && local.sameVersion;
   const current = preview?.currentSha !== undefined;
   if (current) {
     // 包括只有批次线索的登记，也只允许核实当前稿内联预览。不得借此下载或补记原件。
     if (preview.download !== undefined || typeof preview.currentSha !== 'string' ||
         !/^[a-f0-9]{64}$/.test(preview.currentSha) || preview.currentSha !== sha) changed();
-  } else {
-    const versions = source.digests();
-    if (saved?.sha256) versions.push(saved.sha256);
-    if (versions.some(version => version !== sha)) changed();
-    // 仅弱线索的旧登记可用同路径同摘要作核对。明确的手续号不能借用另一批的同名新稿。
-    if (!versions.length && (marked || saved || source.batches.size || !local.sameVersion)) changed();
-  }
+  } else if (versions.size > 1 || (!authorized && !needsIdentity)) changed();
   if (inspectSafeCasePath(rootPath, doc.relPath, 'file')?.stat.size !== doc.sizeBytes) changed();
   // 返回核过摘要的同一份字节，不能验完再按原路径打开一次。
   const file = readSafeCaseFile(rootPath, doc.relPath);
@@ -258,7 +295,11 @@ export function readRetainerDownload(
   const latest = getDocument(doc.id);
   if (file.sourceSha !== sha || !latest || latest.caseId !== doc.caseId || latest.relPath !== doc.relPath ||
       latest.sha256 !== doc.sha256 || latest.sizeBytes !== doc.sizeBytes) changed();
-  // 校验目录和实际字节后才可记住从旧 JSON 找回的精确链接。失败的首次打开不产生依据。
-  if (!current && !marked && !saved && !local.exact && source.hasLinkedPath()) remember(doc, sha);
+  if (!current) {
+    // 旧号可能已经登记为中间稿。目录、登记、磁盘一致时保留独立的旧批依据，
+    // 即使本次不能交付，也不能让旧 JSON 暂离后退回普通件。绝不拿中间稿补摘要。
+    if (needsIdentity || needsVersion) remember(doc, original ?? '', original === sha);
+    if (!authorized) changed();
+  }
   return file.buffer;
 }

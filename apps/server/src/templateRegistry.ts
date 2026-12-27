@@ -149,6 +149,8 @@ export function templateGenerationRecordsDir(caseRootPath: string): string {
 
 type Output = RetainerTemplateGenerationRecord['outputFiles'][number];
 type CheckedRecord = { record: RetainerTemplateGenerationRecord; partial: boolean };
+// 仅向已核目录的取件出口提供损坏明细的归属线索，不把坏摘要回填成可下载的历史记录。
+export type UnverifiedLegacyLink = { caseId: string; batchId: string; relPath: string; downloadUrl: string };
 
 function readableOutput(item: unknown): Output | undefined {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return;
@@ -194,13 +196,21 @@ function mergeOutputs(first: CheckedRecord | undefined, next: CheckedRecord): Ch
 }
 
 /** 两种来源都先核对必要结构再按 ID 去重，不限制旧时间格式或快照内部字段。 */
-function readableTemplateRecord(record: Record<string, unknown>): CheckedRecord | null {
+function readableTemplateRecord(record: Record<string, unknown>, links?: UnverifiedLegacyLink[]): CheckedRecord | null {
   const { id, caseId, templateSnapshot, inputsSnapshot, outputFiles, createdAt } = record;
   if (typeof id !== 'string' || !id.trim() || typeof caseId !== 'string' ||
       typeof createdAt !== 'string' || !createdAt.trim() ||
       !Array.isArray(templateSnapshot) || !Array.isArray(outputFiles) ||
       !inputsSnapshot || typeof inputsSnapshot !== 'object' || Array.isArray(inputsSnapshot)) return null;
-  const files = outputFiles.map(readableOutput).filter((file): file is Output => !!file);
+  const files: Output[] = [];
+  for (const item of outputFiles) {
+    const file = readableOutput(item);
+    if (file) files.push(file);
+    if (links && (!file || !('downloadUrl' in file)) && typeof item?.downloadUrl === 'string' &&
+        typeof item.relPath === 'string' && item.relPath) {
+      links.push({ caseId, batchId: id, relPath: item.relPath, downloadUrl: item.downloadUrl });
+    }
+  }
   if (outputFiles.length && !files.length) return null;
   return {
     partial: files.length !== outputFiles.length,
@@ -217,7 +227,7 @@ function readableTemplateRecord(record: Record<string, unknown>): CheckedRecord 
  * 损坏的单个 JSON 不阻断其余记录；不删除、不改写旧文件。
  */
 export function readLegacyTemplateGenerationRecords(
-  caseId: string, caseRootPath: string, warnings: string[], options?: { separate?: boolean }
+  caseId: string, caseRootPath: string, warnings: string[], options?: { separate?: boolean; unverifiedLinks?: UnverifiedLegacyLink[] }
 ): RetainerTemplateGenerationRecord[] {
   const dir = templateGenerationRecordsDir(caseRootPath);
   let names: string[];
@@ -242,7 +252,7 @@ export function readLegacyTemplateGenerationRecords(
     try {
       const record = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf-8')) as Partial<RetainerTemplateGenerationRecord> | null;
       if (record?.caseId !== caseId) continue;
-      const valid = readableTemplateRecord(record);
+      const valid = readableTemplateRecord(record, options?.unverifiedLinks);
       if (!valid) {
         unreadable++;
         continue;
@@ -329,9 +339,9 @@ export function listTemplateGenerationRecords(
   caseId: string,
   caseRootPath: string,
   warnings: string[] = [],
-  options: { backfill?: boolean; localOnly?: boolean } = {}
+  options: { backfill?: boolean; localOnly?: boolean; unverifiedLinks?: UnverifiedLegacyLink[] } = {}
 ): RetainerTemplateGenerationRecord[] {
-  const legacy = options.localOnly ? [] : readLegacyTemplateGenerationRecords(caseId, caseRootPath, warnings);
+  const legacy = options.localOnly ? [] : readLegacyTemplateGenerationRecords(caseId, caseRootPath, warnings, options);
   let local: RetainerTemplateGenerationRecord[];
   try {
     const rows = getDb()

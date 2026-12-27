@@ -7,7 +7,7 @@ import { prepareRetainerDownloads } from '../retainerDownload.js';
 import { verifyCaseDirectory } from '../caseDirectoryGuard.js';
 import { replyRetainerError } from './shared.js';
 import { getCaseRow } from '../db.js';
-import { getRetainerTemplateRegistryReport, listTemplateGenerationRecords, selectRetainerTemplates } from '../templateRegistry.js';
+import { getRetainerTemplateRegistryReport, listTemplateGenerationRecords, selectRetainerTemplates, type UnverifiedLegacyLink } from '../templateRegistry.js';
 import { collectRetainerFieldIssues } from '../retainerValidation.js';
 import { checkRetainerGeneratorFields, getRetainer342TemplateCatalog, selectRetainer342Templates } from '../retainer342Service.js';
 
@@ -31,11 +31,12 @@ export function registerTemplateRoutes(app: FastifyInstance) {
     } catch (error) {
       warnings.push('仅展示本机留痕。' + (error as Error).message);
     }
-    let records = listTemplateGenerationRecords(req.params.caseId, row.rootPath, warnings, { localOnly: !expectedDirectory });
+    const unverifiedLinks: UnverifiedLegacyLink[] = [];
+    let records = listTemplateGenerationRecords(req.params.caseId, row.rootPath, warnings, { localOnly: !expectedDirectory, unverifiedLinks });
     if (expectedDirectory) {
       try {
         verifyCaseDirectory(req.params.caseId, { expectedDirectory });
-        prepareRetainerDownloads(records, warnings);
+        prepareRetainerDownloads(records, warnings, unverifiedLinks);
       } catch (error) {
         warnings.push('仅展示本机留痕。' + (error as Error).message);
         records = listTemplateGenerationRecords(req.params.caseId, row.rootPath, warnings, { localOnly: true });

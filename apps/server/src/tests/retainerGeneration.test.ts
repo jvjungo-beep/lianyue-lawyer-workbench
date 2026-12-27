@@ -1261,7 +1261,7 @@ test('M5-27、33 旧号已登记中间稿，未先列表再换稿也不丢原批
   app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
   registerSystemRoutes(app);
   for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
-    for (const mode of ['register', 'word', 'superdoc', 'missing']) {
+    for (const mode of ['register', 'word', 'superdoc', 'missing', 'seenGone', 'malformed', 'badBeforeWrite']) {
       const { profile: { caseId }, rootPath } = newCase();
       const [file] = (await generate({ ...civilRequest(caseId), documentKinds: ['law_firm_letter'] })).files;
       const [doc] = listDocuments(caseId);
@@ -1272,8 +1272,9 @@ test('M5-27、33 旧号已登记中间稿，未先列表再换稿也不丢原批
       const original = fs.readFileSync(source);
       const old = path.join(templateGenerationRecordsDir(rootPath), 'old.json');
       fs.mkdirSync(path.dirname(old), { recursive: true });
+      const incomplete = ['missing', 'malformed', 'badBeforeWrite'].includes(mode);
       const history = JSON.stringify({ ...record, outputFiles: [{ ...record.outputFiles[0], downloadUrl: download,
-        sha256: mode === 'missing' ? undefined : doc.sha256 }] });
+        sha256: mode === 'missing' ? undefined : incomplete ? 'partial-digest' : doc.sha256 }] });
       fs.writeFileSync(old + '.offline', history);
       db.prepare('UPDATE documents SET id=? WHERE id=?').run(id, doc.id);
       db.prepare('DELETE FROM template_generation_records WHERE id=?').run(record.id);
@@ -1285,8 +1286,18 @@ test('M5-27、33 旧号已登记中间稿，未先列表再换稿也不丢原批
       assert.equal(middle.id, id);
       assert.notEqual(middle.sha256, doc.sha256);
       fs.renameSync(old + '.offline', old);
-      assert.equal((await app.inject({ url: download })).statusCode, 409);
       assert.deepEqual(evidence(), []);
+      if (mode !== 'badBeforeWrite') {
+        assert.equal((await app.inject({ url: download })).statusCode, 409);
+        // 已核实旧链接，拒绝的是中间稿，不能把它记成原件，也不能忘记这是手续。
+        assert.deepEqual(evidence().map(r => r.sha256), [incomplete ? '' : doc.sha256]);
+        assert.equal(listDocuments(caseId)[0].sha256, middle.sha256);
+      }
+      const offline = mode === 'seenGone' || mode === 'malformed';
+      if (offline) fs.renameSync(old, old + '.offline');
+      if (mode !== 'badBeforeWrite') {
+        assert.deepEqual((await app.inject({ url: preview + '?currentSha=' + middle.sha256 })).rawPayload, fs.readFileSync(source));
+      }
       const third = await pack('合成第三稿');
       if (mode === 'register') fs.writeFileSync(source, third);
       const result = mode === 'register' ? await register() : mode === 'superdoc'
@@ -1298,21 +1309,107 @@ test('M5-27、33 旧号已登记中间稿，未先列表再换稿也不丢原批
       const current = result.json().document;
       assert.equal(current.id, id);
       assert.notEqual(current.sha256, middle.sha256);
-      fs.renameSync(old, old + '.offline');
+      if (!offline) fs.renameSync(old, old + '.offline');
       for (const route of [download, url + '/raw', preview, preview + '?currentSha=' + middle.sha256]) {
         assert.equal((await app.inject({ url: route })).statusCode, 409, mode + route);
       }
       assert.deepEqual((await app.inject({ url: preview + '?currentSha=' + current.sha256 })).rawPayload, fs.readFileSync(source));
-      assert.deepEqual(evidence().map(r => r.sha256), [mode === 'missing' ? '' : doc.sha256]);
+      assert.deepEqual(evidence().map(r => r.sha256), [incomplete ? '' : doc.sha256]);
       fs.writeFileSync(source, original);
       assert.equal((await register()).statusCode, 200);
-      if (mode === 'missing') {
+      if (incomplete) {
         assert.equal((await app.inject({ url: download })).statusCode, 409);
         fs.writeFileSync(old, JSON.stringify(record).replaceAll(doc.id, id));
+        fs.writeFileSync(old + '.json', fs.readFileSync(old, 'utf8').replace(doc.sha256, middle.sha256));
+        assert.equal((await app.inject({ url: download })).statusCode, 409);
+        assert.deepEqual(evidence().map(r => r.sha256), ['']);
+        fs.renameSync(old + '.json', old + '.conflicting');
+        assert.deepEqual((await app.inject({ url: download })).rawPayload, original);
+        fs.renameSync(old, old + '.recovered');
+        assert.deepEqual(evidence().map(r => r.sha256), [doc.sha256]);
       }
       assert.deepEqual((await app.inject({ url: download })).rawPayload, original);
       assert.equal(fs.readFileSync(old + '.offline', 'utf8'), history);
       assert.deepEqual(db.prepare('SELECT id FROM template_generation_records WHERE case_id=?').all(caseId), []);
+    }
+  }
+});
+
+test('M5-27、33 旧链接先列再离线，截断摘要不认领当前稿，补回依据后直接取件可再离线', async (t) => {
+  const { default: Fastify } = await import('fastify');
+  const { registerSystemRoutes } = await import('../routes/system.js');
+  const { registerTemplateRoutes } = await import('../routes/templates.js');
+  const { templateGenerationRecordsDir } = await import('../templateRegistry.js');
+  const app = Fastify();
+  t.after(() => app.close());
+  registerSystemRoutes(app);
+  registerTemplateRoutes(app);
+  const db = getDb();
+  for (const generate of [generateRetainerDocuments, generateRetainer342Documents]) {
+    for (const truncated of [true, false]) {
+      const { profile: { caseId }, rootPath } = newCase();
+      const [file] = (await generate({ ...civilRequest(caseId), documentKinds: ['law_firm_letter'] })).files;
+      const [doc] = listDocuments(caseId);
+      const [record] = listTemplateGenerationRecords(caseId, rootPath);
+      const id = doc.id.replace('doc_retainer_', 'doc_');
+      const url = file.downloadUrl!.replace(doc.id, id);
+      const bytes = fs.readFileSync(path.join(rootPath, file.relPath));
+      const get = (url: string) => app.inject({ url });
+      const evidence = () => db.prepare('SELECT sha256 FROM retainer_download_evidence WHERE document_id=?').all(id);
+      const old = path.join(templateGenerationRecordsDir(rootPath), 'legacy.json');
+      fs.mkdirSync(path.dirname(old), { recursive: true });
+      db.prepare('UPDATE documents SET id=? WHERE id=?').run(id, doc.id);
+      db.prepare('DELETE FROM template_generation_records WHERE id=?').run(record.id);
+      const damaged = JSON.stringify({ ...record, outputFiles: [{ ...record.outputFiles[0],
+        downloadUrl: url, sha256: truncated ? doc.sha256.slice(0, -1) : undefined }] });
+      if (truncated) {
+        // 只有同案、同路径、精确原号才能约束旧链接。邻件和带额外参数的地址不认领普通稿。
+        for (const unrelated of [
+          { caseId: 'other-case' }, { relPath: '其他目录/' + file.relPath }, { downloadUrl: url + '&x=1' }
+        ]) {
+          const candidate = JSON.parse(damaged);
+          if (unrelated.caseId) candidate.caseId = unrelated.caseId;
+          else Object.assign(candidate.outputFiles[0], unrelated);
+          fs.writeFileSync(old, JSON.stringify(candidate));
+          await get('/api/cases/' + caseId + '/template-generations');
+          assert.deepEqual((await get(url)).rawPayload, bytes);
+          assert.deepEqual(evidence(), []);
+        }
+      }
+      fs.writeFileSync(old, damaged);
+      listTemplateGenerationRecords(caseId, rootPath, [], { backfill: false });
+      assert.deepEqual(evidence(), []);
+      const view = (await get('/api/cases/' + caseId + '/template-generations')).json();
+      assert.equal(view.degraded, true);
+      assert.equal(view.records.length, truncated ? 0 : 1);
+      assert.equal(view.records[0]?.outputFiles[0].downloadUrl, undefined);
+      const rows = () => db.prepare('SELECT * FROM template_generation_records WHERE case_id=?').all(caseId);
+      const before = rows();
+      assert.equal(before.length, truncated ? 0 : 1);
+      fs.renameSync(old, old + '.offline');
+      assert.equal((await get(url)).statusCode, 409);
+      const preview = '/api/documents/' + id + '/docx-preview';
+      assert.deepEqual((await get(preview + '?currentSha=' + doc.sha256)).rawPayload, bytes);
+      fs.writeFileSync(old, JSON.stringify(record).replaceAll(doc.id, id));
+      const pending = evidence();
+      db.exec('PRAGMA query_only=ON');
+      try {
+        assert.deepEqual((await get(preview + '?currentSha=' + doc.sha256)).rawPayload, bytes);
+        const denied = await get(url);
+        assert.equal(denied.statusCode, 503);
+        assert.match(denied.json().message, /下载依据/);
+        assert.deepEqual(evidence(), pending);
+      } finally { db.exec('PRAGMA query_only=OFF'); }
+      assert.deepEqual((await get(url)).rawPayload, bytes);
+      fs.renameSync(old, old + '.recovered');
+      db.exec('PRAGMA query_only=ON');
+      try {
+        assert.deepEqual((await get(url)).rawPayload, bytes);
+        assert.deepEqual((await get(preview)).rawPayload, bytes);
+      } finally { db.exec('PRAGMA query_only=OFF'); }
+      assert.deepEqual(evidence().map(r => r.sha256), [doc.sha256]);
+      assert.deepEqual(rows(), before);
+      assert.equal(fs.readFileSync(old + '.offline', 'utf8'), damaged);
     }
   }
 });
