@@ -767,6 +767,53 @@ test('M5-27 默认目录创建的最后时点换案，不能在乙案建目录',
   assert.equal(fs.existsSync(path.join(a.rootPath, parent, segment)), false);
 });
 
+test('M5-27 发布凭据交接和登记后接手的版本不可认领或撤销，即使字节相同', t => {
+  const { lstatSync, linkSync } = fs;
+  for (const phase of ['handoff', 'different', 'ctime', 'registered', 'rollback']) {
+    const { profile: { caseId }, rootPath } = newCase();
+    const target = resolveRetainerTarget(caseId, rootPath, rootPath);
+    const name = '已发布.docx', final = path.join(rootPath, name);
+    const source = path.join(root, caseId + '-原材料');
+    const held = path.join(root, caseId + '-本批');
+    fs.writeFileSync(source, '合成原件');
+    let reads = 0, changed = false;
+    const next = phase === 'different' ? '合成接手' : '合成原件';
+    const swap = () => {
+      changed = true;
+      if (phase === 'ctime') {
+        linkSync(final, held);
+      } else {
+        fs.renameSync(final, held);
+        fs.writeFileSync(final, next, { flag: 'wx' });
+      }
+    };
+    const check = target.checkTarget;
+    const late = phase === 'registered' || phase === 'rollback';
+    target.checkTarget = () => {
+      check();
+      if (late && !changed && listDocuments(caseId).length) {
+        swap();
+        if (phase === 'rollback') throw new Error('本批中断');
+      }
+    };
+    t.mock.method(fs, 'lstatSync', (...args: Parameters<typeof lstatSync>) => {
+      const result = lstatSync(...args);
+      // N5 在正式件读回前后各取一次状态，令第二次返回的凭据与随后的同名件分离。
+      if (!late && !changed && result && path.basename(String(args[0])) === name && ++reads === 2) swap();
+      return result;
+    });
+    try {
+      assert.throws(() => registerGeneratedDocs(target, { success: true, files: { [name]: source } }), /核对/);
+      assert.equal(changed, true, phase);
+      assert.equal(fs.readFileSync(held, 'utf8'), '合成原件');
+      assert.equal(fs.readFileSync(final, 'utf8'), next);
+      assert.equal(lstatSync(final).ino === lstatSync(held).ino, phase === 'ctime');
+      assert.deepEqual(listDocuments(caseId), []);
+      assert.deepEqual(listTemplateGenerationRecords(caseId, rootPath), []);
+    } finally { t.mock.restoreAll(); }
+  }
+});
+
 test('M5-27 回滚读后及实际移走时换稿，保留本批、接手稿及另一案登记状态', t => {
   const { readFileSync, renameSync, linkSync } = fs;
   for (const phase of ['read', 'move', 'same', 'missing', 'normal']) {

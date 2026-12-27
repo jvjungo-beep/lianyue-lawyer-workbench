@@ -381,9 +381,9 @@ function uniqueTargetFile(target: RetainerTarget, fileName: string, sourceAbs: s
     target.checkTarget();
     try {
       // N5 会在建临时文件、硬链接发布和每次清理前复核。完成后也不能沿换主路径取文件属性。
-      atomicPublishImmutableFile(candidate, data, target.checkDirectory);
+      const stat = atomicPublishImmutableFile(candidate, data, target.checkDirectory);
       target.checkDirectory();
-      return { file: candidate, stat: fs.lstatSync(candidate, { bigint: true }), sha256 };
+      return { file: candidate, stat, sha256 };
     } catch (error) {
       const { statusCode, code } = error as { statusCode?: number; code?: string };
       // 只有 N5 的无业务错误码同名冲突允许避让。目录冲突不能换一个文件名重试。
@@ -395,12 +395,33 @@ function uniqueTargetFile(target: RetainerTarget, fileName: string, sourceAbs: s
   throw new Error(`同名文件过多，无法自动命名：${fileName}`);
 }
 
+type RetainerPublication = { file: string; stat?: fs.BigIntStats; sha256?: string };
+
+// 正式名可能已由同字节的新稿接手。只与 N5 从原写入实体核得的最终版本比对，不从路径重新认领。
+function samePublication(current: fs.BigIntStats | undefined, receipt: fs.BigIntStats | undefined) {
+  return current?.isFile() && receipt?.ino && current.ctimeNs === receipt.ctimeNs &&
+    syncFileIdentity(current) === syncFileIdentity(receipt);
+}
+
+function checkPublications(target: RetainerTarget, files: RetainerPublication[]) {
+  withVerifiedSyncDirectory(target.targetDirAbs, target.checkDirectory, dir => {
+    for (const { file, stat } of files) {
+      const current = fs.lstatSync(path.join(dir, path.basename(file)), { bigint: true, throwIfNoEntry: false });
+      if (!samePublication(current, stat)) {
+        throw Object.assign(new Error('刚发布的文件已变化，请核对保存位置：' + path.basename(file)), {
+          code: 'IMMUTABLE_PUBLISH_UNCERTAIN', statusCode: 409
+        });
+      }
+    }
+  });
+}
+
 type RegisteredRetainerFile = RetainerGeneratedFile & { sha256: string };
 
 export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJsonResult): RegisteredRetainerFile[] {
   const { caseId, targetDirAbs, targetInsideCase, targetRelDir } = target;
   const registered: RegisteredRetainerFile[] = [];
-  const attemptedFiles: Array<{ file: string; stat?: fs.BigIntStats; sha256?: string }> = [];
+  const attemptedFiles: RetainerPublication[] = [];
   const newDocIds: string[] = [];
   const newDocs: CaseDocument[] = [];
   const currentCase = () => {
@@ -416,10 +437,9 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
       const published = uniqueTargetFile(target, fileName, absPath);
       attemptedFiles.push(published);
       target.checkTarget();
-      const { file: finalAbs, stat } = published;
+      // N5 已从稳定目录读回并逐字节核对；登记与留痕沿用同一份内容摘要。
+      const { file: finalAbs, stat, sha256 } = published;
       const finalName = path.basename(finalAbs);
-      const sha256 = crypto.createHash('sha256').update(fs.readFileSync(finalAbs)).digest('hex');
-      if (sha256 !== published.sha256) throw new Error('刚发布的文件已变化，请核对保存位置');
       const meta = result.manifest?.[fileName];
       // 选择案件根目录时 targetRelDir===''，仍是案内文件，relPath 应仅为文件名。
       const relPath = targetInsideCase ? (targetRelDir ? `${targetRelDir}/${finalName}` : finalName) : '';
@@ -447,6 +467,7 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
           updatedAt: new Date().toISOString()
         };
         target.checkTarget();
+        checkPublications(target, [published]);
         // upsert 同时推进案件时间。仅在本次登记的短事务中取基线，两次登记之间的独立编辑成为新基线。
         touch = withDocumentTransaction(() => {
           const before = currentCase();
@@ -461,12 +482,15 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
       registered.push({ fileName: finalName, kind: meta?.kind || 'other', role: meta?.role || '委托手续', relPath, downloadUrl, sha256 });
     }
     target.checkTarget();
+    checkPublications(target, attemptedFiles);
     for (const doc of newDocs) caseEvents.emit('case_update', { caseId, type: 'doc_moved', docId: doc.id });
     target.checkTarget();
+    checkPublications(target, attemptedFiles);
     return registered;
   } catch (error) {
     const rollbackErrors: string[] = [];
-    let uncertainCode: string | undefined;
+    let uncertainCode = (error as NodeJS.ErrnoException)?.code === 'IMMUTABLE_PUBLISH_UNCERTAIN'
+      ? 'IMMUTABLE_PUBLISH_UNCERTAIN' : undefined;
     if (error instanceof RetainerPublishError) {
       const code = (error.cause as NodeJS.ErrnoException)?.code;
       if (code === 'CASE_DIRECTORY_CONFLICT' || code === 'CASE_NOT_FOUND' || code === 'IMMUTABLE_PUBLISH_UNCERTAIN') {
@@ -511,12 +535,16 @@ export function registerGeneratedDocs(target: RetainerTarget, result: GenerateJs
             return;
           }
           // 只撤回本批已确认的原件，保留后来替换的同名稿件。
-          if (!stat?.ino || !sha256 || !current.isFile() || syncFileIdentity(current) !== syncFileIdentity(stat) ||
+          if (!stat || !sha256 || !samePublication(current, stat) ||
               crypto.createHash('sha256').update(fs.readFileSync(stable)).digest('hex') !== sha256) {
             rollbackErrors.push(`无法确认“${path.basename(file)}”的归属，已保留`);
             return;
           }
           target.checkDirectory();
+          if (!samePublication(fs.lstatSync(stable, { bigint: true, throwIfNoEntry: false }), stat)) {
+            rollbackErrors.push(`撤回前“${path.basename(file)}”已变化，已保留`);
+            return;
+          }
           discardVerifiedSyncFile(stable, syncFileIdentity(stat), sha256);
           target.checkDirectory();
         });
